@@ -5,6 +5,8 @@ package fdbcell
 import (
 	"context"
 	"encoding/binary"
+	"errors"
+	"sync"
 	"time"
 
 	"connectrpc.com/connect/v2"
@@ -40,7 +42,7 @@ func (g *gateway) commitStampedGroup(jobs []*job, holder *timing) groupResults {
 		future = nil
 		hinted = false
 		if firstAttempt && g.hint != nil {
-			if v := g.hint.version(g.now()); v > 0 {
+			if v := g.hint.version(g.clockNow()); v > 0 {
 				tx.SetReadVersion(v)
 				hinted = true
 				t.hinted = true
@@ -60,17 +62,21 @@ func (g *gateway) commitStampedGroup(jobs []*job, holder *timing) groupResults {
 		}
 		t.issued = time.Now()
 		if string(audit.MustGet()) == "halt" {
-			return nil, connect.NewError(connect.CodeDataLoss, "log audit halted")
+			return nil, errAuditHalted
 		}
 		for i, x := range jobs {
 			a := &reads[i]
 			a.headData = a.h.MustGet()
-			_, count, e := g.splitHead(a.headData)
-			if e != nil {
-				return nil, e
-			}
-			confirmed[i] = count + 1
-			if !g.index.absent(streamRef(x.r), x.r.GetCommandId(), count) {
+			if g.index != nil {
+				_, count, e := g.splitHead(a.headData)
+				if e != nil {
+					return nil, e
+				}
+				confirmed[i] = count + 1
+				if !g.index.absent(streamRef(x.r), x.r.GetCommandId(), count) {
+					a.o = tx.Get(a.key)
+				}
+			} else if x.r.GetExpectedVersion() != 0 || a.headData != nil {
 				a.o = tx.Get(a.key)
 			}
 		}
@@ -122,7 +128,7 @@ func (g *gateway) commitStampedGroup(jobs []*job, holder *timing) groupResults {
 	t.returned = time.Now()
 	// The members that follow a failed group commit one by one. The
 	// packet keeps the timing of the shared attempt and says it split.
-	t.split = err != nil && connect.CodeOf(err) != connect.CodeUnavailable
+	t.split = err != nil && connect.CodeOf(err) != connect.CodeUnavailable && !errors.Is(err, errAuditHalted)
 	if holder != nil {
 		*holder = t
 	} else {
@@ -143,7 +149,7 @@ func (g *gateway) commitStampedGroup(jobs []*job, holder *timing) groupResults {
 		stamp, e := future.Get()
 		if e == nil && len(stamp) == 10 {
 			if g.hint != nil {
-				g.hint.observe(int64(binary.BigEndian.Uint64(stamp)), g.now())
+				g.hint.observe(int64(binary.BigEndian.Uint64(stamp)), g.clockNow())
 			}
 			for i, res := range *results {
 				if res.err == nil && !res.out.GetReplayed() && len(jobs[i].r.GetEvents()) != 0 {
@@ -154,18 +160,24 @@ func (g *gateway) commitStampedGroup(jobs []*job, holder *timing) groupResults {
 		}
 		err = connect.NewError(connect.CodeUnavailable, "unresolved group stamp")
 	}
-	// A stale member or a bad encoding aborts staging. Retry independently
-	// so unrelated streams can still progress. Leave uncertain commits to
-	// normal command-ID recovery at the caller.
+	// A stale member, bad encoding, or single-stream corruption aborts staging.
+	// Retry independently in parallel so unrelated streams can still progress.
+	// Leave uncertain commits and cell-wide halts to normal caller recovery.
 	answers := make(groupResults, len(jobs))
-	for i, x := range jobs {
-		if code := connect.CodeOf(err); code == connect.CodeUnavailable || code == connect.CodeDataLoss {
+	if connect.CodeOf(err) == connect.CodeUnavailable || errors.Is(err, errAuditHalted) {
+		for i := range jobs {
 			answers[i].err = err
-		} else {
-			callCtx, cancel := context.WithTimeout(x.ctx, packetTimeout)
-			answers[i].out, answers[i].err = g.commitStamped(withTiming(callCtx, nil), x.r)
-			cancel()
 		}
+		return answers
 	}
+	var wg sync.WaitGroup
+	for i, x := range jobs {
+		wg.Go(func() {
+			callCtx, cancel := context.WithTimeout(x.ctx, packetTimeout)
+			defer cancel()
+			answers[i].out, answers[i].err = g.commitStamped(withTiming(callCtx, nil), x.r)
+		})
+	}
+	wg.Wait()
 	return answers
 }

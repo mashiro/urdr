@@ -26,14 +26,18 @@ const (
 	skew         = time.Second
 )
 
+var errLaneHalted = connect.NewError(connect.CodeDataLoss, "subscriber lane halted")
+
 type lane struct {
 	Position               string `json:",omitempty"`
 	Checkpoint, Generation uint64
 	Active                 *grant
+	Halted                 bool `json:",omitempty"`
 }
 
 // grantToken is the immutable identity of a delivery grant returned as grant_id.
-// Expiry lives only on the lane's active grant so RenewGrant keeps grant_id stable.
+// Issued and Expires live only on the lane's active grant so RenewGrant keeps
+// grant_id stable.
 type grantToken struct {
 	Start, Stop               string `json:",omitempty"`
 	Source, Subscriber, Nonce string
@@ -43,6 +47,7 @@ type grantToken struct {
 
 type grant struct {
 	grantToken
+	Issued  time.Time `json:",omitempty"`
 	Expires time.Time
 }
 
@@ -123,10 +128,16 @@ func (g *gateway) pull(ctx context.Context, r *v.PullRequest, assigned int) (*v.
 				return nil, err
 			}
 			hint, err := readLane(lanes[j].MustGet())
-			if err != nil || !g.validLane(hint, tail) {
+			if err != nil {
 				return nil, gap()
 			}
-			if !hint.available(tail, g.now()) {
+			if hint.Halted {
+				return nil, errLaneHalted
+			}
+			if !g.validLane(hint, tail) {
+				return nil, gap()
+			}
+			if !hint.available(tail, g.clockNow()) {
 				continue
 			}
 			key := g.key("lane", name, j)
@@ -134,7 +145,10 @@ func (g *gateway) pull(ctx context.Context, r *v.PullRequest, assigned int) (*v.
 			if err != nil || l.Generation == math.MaxUint64 {
 				return nil, gap()
 			}
-			if !l.available(tail, g.now()) {
+			if l.Halted {
+				return nil, errLaneHalted
+			}
+			if !l.available(tail, g.clockNow()) {
 				continue
 			}
 			p, err := g.reserve(tx, name, j, l, tail)
@@ -176,6 +190,7 @@ func (g *gateway) reserve(tx fdb.Transaction, name string, j int, l lane, tail u
 		return nil, gap()
 	}
 	l.Generation++
+	now := g.clockNow().UTC()
 	l.Active = &grant{
 		grantToken: grantToken{
 			Start:      l.Position,
@@ -188,7 +203,8 @@ func (g *gateway) reserve(tx fdb.Transaction, name string, j int, l lane, tail u
 			After:      l.Checkpoint,
 			End:        end,
 		},
-		Expires: g.now().UTC().Add(lease),
+		Issued:  now,
+		Expires: now.Add(lease),
 	}
 
 	tx.Set(g.key("lane", name, j), encode(l))
@@ -211,15 +227,21 @@ func (g *gateway) RenewGrant(ctx context.Context, r *v.RenewGrantRequest) (*v.Re
 		if err != nil {
 			return nil, err
 		}
+		if l.Halted {
+			return nil, errLaneHalted
+		}
 		if l.Active == nil || ticket.Source != g.source || ticket.Subscriber != name || ticket.Generation != l.Generation || ticket.After != l.Checkpoint || r.GetGrantId() != string(encode(l.Active.grantToken)) {
 			return nil, connect.NewError(connect.CodeAborted, "stale grant")
 		}
 		if !g.validLane(l, ticket.End) || ticket.Start != l.Position {
 			return nil, gap()
 		}
-		now := g.now()
+		now := g.clockNow()
 		if !now.Add(skew).Before(l.Active.Expires) {
 			return nil, connect.NewError(connect.CodeAborted, "expired grant")
+		}
+		if g.maxGrantAge > 0 && !l.Active.Issued.IsZero() && !now.Before(l.Active.Issued.Add(g.maxGrantAge)) {
+			return nil, connect.NewError(connect.CodeAborted, "grant max age reached")
 		}
 		l.Active.Expires = now.UTC().Add(lease)
 		tx.Set(key, encode(l))
@@ -258,6 +280,9 @@ func (g *gateway) ack(ctx context.Context, r *v.AckRequest, advance bool) (*v.Pu
 		if err != nil {
 			return nil, err
 		}
+		if l.Halted {
+			return nil, errLaneHalted
+		}
 		if l.Active == nil || ticket.Source != g.source || ticket.Subscriber != name || ticket.Generation != l.Generation || ticket.After != l.Checkpoint || r.GetGrantId() != string(encode(l.Active.grantToken)) {
 			return nil, connect.NewError(connect.CodeAborted, "stale grant")
 		}
@@ -269,7 +294,7 @@ func (g *gateway) ack(ctx context.Context, r *v.AckRequest, advance bool) (*v.Pu
 		}
 		expires := l.Active.Expires
 		l.Position = l.Active.Stop
-		if !g.now().Add(skew).Before(expires) {
+		if !g.clockNow().Add(skew).Before(expires) {
 			return nil, connect.NewError(connect.CodeAborted, "expired grant")
 		}
 		l.Checkpoint = l.Active.End
@@ -287,7 +312,7 @@ func (g *gateway) ack(ctx context.Context, r *v.AckRequest, advance bool) (*v.Pu
 				if e != nil {
 					return nil, e
 				}
-				if !g.now().Add(skew).Before(expires) {
+				if !g.clockNow().Add(skew).Before(expires) {
 					return nil, connect.NewError(connect.CodeAborted, "expired grant")
 				}
 				return p, nil

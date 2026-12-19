@@ -4,11 +4,27 @@
 package foundationdb
 
 import (
+	"context"
+	"errors"
 	"time"
 
 	"github.com/mashiro/urdr"
 	"github.com/mashiro/urdr/internal/fdbcell"
 )
+
+// Auditor verifies every shard prefix from offset 0 and checks subscriber lanes.
+type Auditor interface {
+	Audit(ctx context.Context) error
+}
+
+// Audit runs a full log audit from offset 0 on a FoundationDB cluster client.
+func Audit(ctx context.Context, client urdr.ClusterClient) error {
+	a, ok := client.(Auditor)
+	if !ok {
+		return errors.New("foundationdb: client does not support Audit")
+	}
+	return a.Audit(ctx)
+}
 
 // Option configures a FoundationDB cluster client.
 type Option func(*config)
@@ -19,10 +35,19 @@ type config struct {
 
 // WithOutcomeRetention sets how long explicit command outcomes remain eligible
 // for duplicate replay before expiry and background pruning (0 keeps explicit
-// outcomes indefinitely).
+// outcomes indefinitely). Positive values below 10s are raised to 10s to stay
+// safely above clock skew.
 func WithOutcomeRetention(d time.Duration) Option {
 	return func(c *config) {
 		c.opts = append(c.opts, fdbcell.WithOutcomeRetention(d))
+	}
+}
+
+// WithMaxGrantAge bounds how long one delivery grant can be renewed before
+// RenewGrant rejects it with Aborted (default 5m; 0 disables the cap).
+func WithMaxGrantAge(d time.Duration) Option {
+	return func(c *config) {
+		c.opts = append(c.opts, fdbcell.WithMaxGrantAge(d))
 	}
 }
 

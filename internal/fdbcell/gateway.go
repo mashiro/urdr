@@ -10,6 +10,7 @@ import (
 	"math"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -25,7 +26,11 @@ const (
 	pageSize                  = 32
 	maxValue                  = 64 << 10
 	ephemeralOutcomeRetention = time.Hour
-	outcomePurgeInterval      = time.Hour
+	minOutcomeRetention       = 10 * skew
+	outcomePurgeBatch         = 4096
+	outcomePurgeIdleInterval  = time.Hour
+	outcomePurgeBusyInterval  = 500 * time.Millisecond
+	defaultMaxGrantAge        = 5 * time.Minute
 )
 
 type gateway struct {
@@ -41,7 +46,8 @@ type gateway struct {
 	shards             int
 	outcomeRetention   time.Duration
 	ephemeralRetention time.Duration
-	now                func() time.Time
+	maxGrantAge        time.Duration
+	clock              atomic.Pointer[func() time.Time]
 	turns              sync.Map
 }
 
@@ -50,13 +56,42 @@ type Option func(*gateway)
 
 // WithOutcomeRetention sets how long explicit command outcomes remain eligible
 // for duplicate replay before expiry and background pruning (0 keeps explicit
-// outcomes indefinitely).
+// outcomes indefinitely). Positive values below 10s are raised to 10s to stay
+// safely above clock skew.
 func WithOutcomeRetention(d time.Duration) Option {
 	return func(g *gateway) {
 		if d > 0 {
+			if d < minOutcomeRetention {
+				d = minOutcomeRetention
+			}
 			g.outcomeRetention = d
 		}
 	}
+}
+
+// WithMaxGrantAge bounds how long one delivery grant can be renewed before
+// RenewGrant rejects it with Aborted (default 5m; 0 disables the cap).
+func WithMaxGrantAge(d time.Duration) Option {
+	return func(g *gateway) {
+		if d >= 0 {
+			g.maxGrantAge = d
+		}
+	}
+}
+
+func (g *gateway) clockNow() time.Time {
+	if fn := g.clock.Load(); fn != nil && *fn != nil {
+		return (*fn)()
+	}
+	return time.Now()
+}
+
+func (g *gateway) setClock(fn func() time.Time) {
+	if fn == nil {
+		g.clock.Store(nil)
+		return
+	}
+	g.clock.Store(&fn)
 }
 
 // Open binds an immutable stream type set and shard count to a domain.
@@ -122,7 +157,7 @@ func OpenWithOptions(path, domain, source string, shards int, types []string, op
 		source:             source,
 		shards:             shards,
 		ephemeralRetention: ephemeralOutcomeRetention,
-		now:                time.Now,
+		maxGrantAge:        defaultMaxGrantAge,
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -182,7 +217,8 @@ func (g *gateway) readWindow(ctx context.Context, r *v.ReadHistoryRequest, limit
 		return nil, invalid()
 	}
 	var copies func() map[uint64]*v.ClusterRecord
-	if g.replica != nil {
+	wantSnapshot := r.GetAfterVersion() == 0 && r.GetSnapshotStateVersion() != "" && valid(r.GetSnapshotStateVersion())
+	if g.replica != nil && !wantSnapshot {
 		// Start once outside the retry loop. Join even on an empty or invalid range.
 		readCtx, cancel := context.WithCancel(ctx)
 		ready := make(chan struct{})
@@ -252,7 +288,7 @@ func (g *gateway) ReadStreamPage(ctx context.Context, r *v.ReadStreamPageRequest
 	if r.GetReverse() && after > 0 {
 		return nil, invalid()
 	}
-	limit := pageSize
+	limit := widePageSize
 	if reqLimit := int(r.GetLimit()); reqLimit > 0 && reqLimit < limit {
 		limit = reqLimit
 	}
@@ -418,12 +454,33 @@ func (g *gateway) LookupDecision(ctx context.Context, r *v.LookupDecisionRequest
 	})
 }
 
+// decisionSize returns the serialized decision size excluding snapshots that
+// exceed FDB's per-value cap and will not be stored.
+func decisionSize(r *v.CommitDecisionRequest) int {
+	size := proto.Size(r)
+	if r.HasSnapshot() && 8+len(r.GetSnapshot().GetData()) > maxValue {
+		size -= proto.Size(r.GetSnapshot())
+	}
+	return size
+}
+
 func (g *gateway) validateDecision(r *v.CommitDecisionRequest) error {
 	ref, cmd := streamRef(r), r.GetCommandId()
 	n := uint64(len(r.GetEvents()))
 	expected := r.GetExpectedVersion()
-	if !g.accepts(ref) || !valid(cmd) || !valid(r.GetCommand()) || n > 256 || expected > math.MaxInt64-n || n > 0 && len(r.GetRejection()) > 0 || len(r.GetPayload()) > maxValue || proto.Size(r) > 1<<20 {
+	if !g.accepts(ref) || !valid(cmd) || !valid(r.GetCommand()) || n > 256 || expected > math.MaxInt64-n || n > 0 && len(r.GetRejection()) > 0 || len(r.GetPayload()) > maxValue || decisionSize(r) > 1<<20 {
 		return invalid()
+	}
+	if n > 0 {
+		if _, err := store.ParseEventKey(r.GetCausedBy()); err != nil {
+			return connect.NewError(connect.CodeInvalidArgument, "invalid caused_by event key")
+		}
+		if r.HasSnapshot() {
+			snap := r.GetSnapshot()
+			if !valid(snap.GetStateVersion()) || snap.GetVersion() != expected+n {
+				return invalid()
+			}
+		}
 	}
 	for _, e := range r.GetEvents() {
 		if !valid(e.GetEventCase()) {
@@ -473,7 +530,7 @@ func (g *gateway) Check(ctx context.Context) error {
 			return nil, gap()
 		}
 		if string(audit.MustGet()) == "halt" {
-			return nil, connect.NewError(connect.CodeDataLoss, "log audit halted")
+			return nil, errAuditHalted
 		}
 		return &struct{}{}, nil
 	})

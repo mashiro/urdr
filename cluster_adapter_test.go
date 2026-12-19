@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -236,12 +237,13 @@ func TestRemoteWithGiveUpAfterPanics(t *testing.T) {
 
 type stubRenewCluster struct {
 	urdrv1connect.ClusterServiceClient
-	records     []*v1.ClusterRecord
-	abortRenew  bool
-	renews      atomic.Int32
-	acks        atomic.Int32
-	mu          sync.Mutex
-	ackedGrants []string
+	records        []*v1.ClusterRecord
+	abortRenew     bool
+	failRenewCount int32 // <0 fails all renewals with Unavailable; >0 fails first N
+	renews         atomic.Int32
+	acks           atomic.Int32
+	mu             sync.Mutex
+	ackedGrants    []string
 }
 
 func (*stubRenewCluster) StreamTypes() []string       { return []string{"task"} }
@@ -261,6 +263,9 @@ func (s *stubRenewCluster) RenewGrant(_ context.Context, req *v1.RenewGrantReque
 	n := s.renews.Add(1)
 	if s.abortRenew {
 		return nil, connect.NewError(connect.CodeAborted, "grant lost")
+	}
+	if s.failRenewCount < 0 || n <= s.failRenewCount {
+		return nil, connect.NewError(connect.CodeUnavailable, "transient renew failure")
 	}
 	return v1.RenewGrantResponse_builder{GrantId: fmt.Sprintf("g-%d", n)}.Build(), nil
 }
@@ -652,5 +657,199 @@ func TestRemoteSnapshotPersistenceAndCorruptFallback(t *testing.T) {
 	}
 	if stub.readCalls != 2 || stub.readSnapState[0] != "task-v1" || stub.readSnapState[1] != "" {
 		t.Fatalf("corrupt fallback readCalls=%d snapStates=%v, want 2 [task-v1 \"\"]", stub.readCalls, stub.readSnapState)
+	}
+}
+
+func TestRemoteObserverRetriesTransientRenewAndCancelsAtDeadline(t *testing.T) {
+	t.Run("recovers after transient failure", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			stub := &stubRenewCluster{
+				records:        []*v1.ClusterRecord{mustTaskRecord(t, "0:1", 1, "transient")},
+				failRenewCount: 2, // first 2 attempts fail (t=4s, t=4.5s), 3rd succeeds (t=5s) well before 9s deadline
+			}
+			app := urdr.ConnectClient(stub)
+			stream := urdr.NewStream[tasks.Task, *task.TaskEvent](app, "task")
+			r := urdr.NewReactor(app, "retry-sub")
+			urdr.ObserveBatch(r, stream, func(ctx context.Context, _ []urdr.Delivery[*task.TaskEvent]) error {
+				select {
+				case <-time.After(11 * time.Second):
+					return nil
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+			})
+
+			ctx, cancel := context.WithCancel(t.Context())
+			done := make(chan struct{})
+			go func() { defer close(done); app.Run(ctx) }()
+
+			time.Sleep(12 * time.Second)
+			synctest.Wait()
+			cancel()
+			<-done
+
+			if stub.renews.Load() < 3 {
+				t.Fatalf("RenewGrant attempts = %d, want >= 3", stub.renews.Load())
+			}
+			if stub.acks.Load() != 1 {
+				t.Fatalf("Ack count = %d, want 1", stub.acks.Load())
+			}
+		})
+	})
+
+	t.Run("cancels at grant deadline when renewals keep failing", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			stub := &stubRenewCluster{
+				records:        []*v1.ClusterRecord{mustTaskRecord(t, "0:1", 1, "expired")},
+				failRenewCount: -1,
+			}
+			app := urdr.ConnectClient(stub)
+			stream := urdr.NewStream[tasks.Task, *task.TaskEvent](app, "task")
+			r := urdr.NewReactor(app, "deadline-sub")
+			var canceledAt atomic.Int64
+			start := time.Now()
+			urdr.ObserveBatch(r, stream, func(ctx context.Context, _ []urdr.Delivery[*task.TaskEvent]) error {
+				<-ctx.Done()
+				canceledAt.CompareAndSwap(0, int64(time.Since(start)))
+				return ctx.Err()
+			})
+
+			ctx, cancel := context.WithCancel(t.Context())
+			done := make(chan struct{})
+			go func() { defer close(done); app.Run(ctx) }()
+
+			time.Sleep(9500 * time.Millisecond)
+			synctest.Wait()
+			cancel()
+			<-done
+
+			got := time.Duration(canceledAt.Load())
+			if got == 0 || got > 9200*time.Millisecond {
+				t.Fatalf("handler canceled at %v, want <= 9.2s", got)
+			}
+			if stub.acks.Load() != 0 {
+				t.Fatalf("Ack count = %d, want 0", stub.acks.Load())
+			}
+		})
+	})
+}
+
+func TestRemoteObserverStopsAtMaxGrantDuration(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		stub := &stubRenewCluster{
+			records: []*v1.ClusterRecord{mustTaskRecord(t, "0:1", 1, "hung")},
+		}
+		app := urdr.ConnectClient(stub)
+		stream := urdr.NewStream[tasks.Task, *task.TaskEvent](app, "task")
+		r := urdr.NewReactor(app, "hung-sub")
+		var canceled atomic.Bool
+		urdr.ObserveBatch(r, stream, func(ctx context.Context, _ []urdr.Delivery[*task.TaskEvent]) error {
+			<-ctx.Done()
+			canceled.Store(true)
+			return ctx.Err()
+		})
+
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan struct{})
+		go func() { defer close(done); app.Run(ctx) }()
+
+		time.Sleep(5*time.Minute + time.Second)
+		synctest.Wait()
+		cancel()
+		<-done
+
+		if !canceled.Load() {
+			t.Fatal("hung handler was not canceled at max grant duration")
+		}
+		if stub.acks.Load() != 0 {
+			t.Fatalf("Ack count = %d, want 0", stub.acks.Load())
+		}
+	})
+}
+
+func TestSnapshotEveryPanicsOnInvalidStateVersion(t *testing.T) {
+	for _, bad := range []string{"", strings.Repeat("a", 513), string([]byte{0xff})} {
+		func() {
+			defer func() {
+				if recover() == nil {
+					t.Fatalf("SnapshotEvery(10, %q) did not panic", bad)
+				}
+			}()
+			app := urdr.ConnectClient(unavailableCluster{})
+			s := urdr.NewStream[tasks.Task, *task.TaskEvent](app, "task")
+			s.SnapshotEvery(10, bad)
+		}()
+	}
+}
+
+type flakyReplayCluster struct {
+	urdrv1connect.ClusterServiceClient
+	records         []*v1.ClusterRecord
+	captureAttempts atomic.Int32
+	readAttempts    atomic.Int32
+}
+
+func (*flakyReplayCluster) StreamTypes() []string       { return []string{"task"} }
+func (*flakyReplayCluster) Check(context.Context) error { return nil }
+
+func (f *flakyReplayCluster) CaptureReplay(_ context.Context, _ *v1.CaptureReplayRequest) (*v1.CaptureReplayResponse, error) {
+	if f.captureAttempts.Add(1) == 1 {
+		return nil, connect.NewError(connect.CodeUnavailable, "transient capture error")
+	}
+	return v1.CaptureReplayResponse_builder{
+		Cuts: []*v1.ReplayCut{
+			v1.ReplayCut_builder{Source: "src1", Shard: 0, EndPosition: f.records[len(f.records)-1].GetPosition()}.Build(),
+		},
+	}.Build(), nil
+}
+
+func (f *flakyReplayCluster) ReadReplay(_ context.Context, req *v1.ReadReplayRequest) (*v1.ReadReplayResponse, error) {
+	attempt := f.readAttempts.Add(1)
+	if attempt == 2 {
+		// Fail first attempt at page 2; client must retry from after without re-reading page 1.
+		return nil, connect.NewError(connect.CodeUnavailable, "transient page error")
+	}
+	start := 0
+	if req.GetAfterPosition() != "" {
+		for i, rec := range f.records {
+			if rec.GetPosition() == req.GetAfterPosition() {
+				start = i + 1
+				break
+			}
+		}
+	}
+	if start >= len(f.records) {
+		return v1.ReadReplayResponse_builder{NextPosition: req.GetEndPosition(), Done: true}.Build(), nil
+	}
+	rec := f.records[start]
+	done := start+1 >= len(f.records)
+	return v1.ReadReplayResponse_builder{
+		Records:      []*v1.ClusterRecord{rec},
+		NextPosition: rec.GetPosition(),
+		Done:         done,
+	}.Build(), nil
+}
+
+func TestRemoteReplayRetriesTransientUnavailable(t *testing.T) {
+	stub := &flakyReplayCluster{
+		records: []*v1.ClusterRecord{
+			mustTaskRecord(t, "0:1", 1, "first"),
+			mustTaskRecord(t, "0:2", 2, "second"),
+		},
+	}
+	app := urdr.ConnectClient(stub)
+	stream := urdr.NewStream[tasks.Task, *task.TaskEvent](app, "task")
+	var got []string
+	if err := stream.Replay(t.Context(), func(_ context.Context, d urdr.Delivery[*task.TaskEvent]) error {
+		got = append(got, d.Position)
+		return nil
+	}); err != nil {
+		t.Fatalf("Replay = %v", err)
+	}
+	if len(got) != 2 || got[0] != stub.records[0].GetPosition() || got[1] != stub.records[1].GetPosition() {
+		t.Fatalf("replayed positions = %v, want 2 distinct records", got)
+	}
+	if stub.captureAttempts.Load() != 2 || stub.readAttempts.Load() != 3 {
+		t.Fatalf("attempts capture=%d read=%d, want 2, 3", stub.captureAttempts.Load(), stub.readAttempts.Load())
 	}
 }

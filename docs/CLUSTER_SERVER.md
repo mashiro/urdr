@@ -23,9 +23,12 @@ either serialized events or a rejection. The server selects the owner and
 checks its bucket guard and expected version in the transaction that writes
 the events, snapshot, and outcome. Empty decisions and rejections undergo both checks.
 No transaction extends across RPCs. On a cold fold (`after_version == 0`) with
-`snapshot_state_version`, `ReadHistory` and `LookupDecision` return the latest
-matching snapshot together with only the tail events after it (after a bucket
-handoff, `urdr_snapshots` is rebuilt on the next `SnapshotEvery` commit).
+`snapshot_state_version`, `ReadHistory` returns the latest matching snapshot
+together with a bounded page (up to 256 events) of the tail after it (after a
+bucket handoff, `urdr_snapshots` is rebuilt on the next `SnapshotEvery`
+commit). On PostgreSQL, `LookupDecision` returns only the recorded outcome and
+the client falls back to `ReadHistory`; the FoundationDB client may return the
+snapshot and first tail page directly on a `LookupDecision` miss.
 
 The retry identity is scoped to the same logical stream. A matching retry
 returns the original result version, rejection or success, and original
@@ -273,7 +276,10 @@ db-1 active generation=1 buckets=6 moving=0 health=ok rebalance=false export=0 i
   its ack advances as the head grows. An absent subscriber has no recorded
   grant. A zero lag does not verify the application's external effects.
 
-A handler must commit and acknowledge its batch of up to 128 records within ten seconds. An expired
+Each grant has a ten-second lease; while a handler runs, the client
+automatically extends it via `RenewGrant` up to the five-minute maximum grant
+age (configurable via `WithMaxGrantAge`), after which renewal returns
+`Aborted` and the client cancels the batch context. An expired
 grant allows another App to repeat the work while the first is still
 running. Repeated expiry warrants investigating destination latency and
 handler failures. The directory is shared by all grants and archives.

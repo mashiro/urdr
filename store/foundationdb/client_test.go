@@ -100,6 +100,9 @@ func TestTasks(t *testing.T) {
 	if err := r.Await(ctx, result.Token); err != nil {
 		t.Fatal(err)
 	}
+	if err := foundationdb.Audit(ctx, probe.ClusterClient); err != nil {
+		t.Fatalf("foundationdb.Audit = %v", err)
+	}
 	if len(positions) != 3 || <-positions != first.Token || <-positions == "" || <-positions != result.Token {
 		t.Fatal("delivery positions")
 	}
