@@ -166,9 +166,12 @@ queries to every cell. Global uniqueness requires an explicit owning domain.
 separates forwarding from assignment decisions and checks serving authority
 at the destination. urdr applies this separation by persisting routing hints
 per cell and retaining a local ownership guard. Slicer uses leases for
-consistent assignments. urdr permanently retires the former guard for a
-moved key. A later move must choose a fresh destination. The number of
-former owners therefore orders the route versions. Each service address
+consistent assignments. Explicit per-key partitions (`Partitions`) permanently
+retire the former guard for a moved key so a later move must choose a fresh
+destination. Bucketed cells (`JoinCell` / `OpenCluster` / `urdr server`) track
+per-bucket hop counts in `urdr_meta` so a retired bucket can return to a former
+member under a strictly higher hop generation (for example, when retiring another
+member). In both cases, the hop count orders route versions. Each service address
 has its own increasing version. Repeated or reordered updates cannot roll
 either value back.
 
