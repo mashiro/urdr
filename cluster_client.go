@@ -861,7 +861,19 @@ func (r *Reactor) pull(ctx context.Context) error {
 	var runErr error
 	if len(records) > 0 {
 		shard := workerShard{records[0].Source, records[0].Shard}
-		if r.batch != nil {
+		if r.relay != nil {
+			n, _, err := r.relay.batch()(batchCtx, records, nil)
+			if err != nil {
+				r.setErr(shard, err)
+				runErr = err
+			} else if n != len(records) {
+				err := errors.New("urdr: remote relay did not publish all records")
+				r.setErr(shard, err)
+				runErr = err
+			} else {
+				r.setErr(shard, nil)
+			}
+		} else if r.batch != nil {
 			n, _, err := r.batch(batchCtx, nil, records, nil)
 			if err != nil {
 				r.setErr(shard, err)

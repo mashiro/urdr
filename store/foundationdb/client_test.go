@@ -5,6 +5,7 @@ package foundationdb_test
 import (
 	"context"
 	"strconv"
+	"sync"
 	"testing"
 	"time"
 
@@ -15,8 +16,10 @@ import (
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	load "github.com/mashiro/urdr/internal/gen/urdrtest/load/v1"
 	"github.com/mashiro/urdr/internal/loadcart"
+	"github.com/mashiro/urdr/publish"
 	"github.com/mashiro/urdr/store/foundationdb"
 	"github.com/mashiro/urdr/urdrtest"
+	"google.golang.org/protobuf/proto"
 )
 
 type interrupted struct {
@@ -192,5 +195,117 @@ func TestDomain(t *testing.T) {
 				t.Fatal("wrong deliveries")
 			}
 		})
+	}
+}
+
+type fdbMemPublisher struct {
+	mu   sync.Mutex
+	msgs []publish.Message
+}
+
+func (p *fdbMemPublisher) Publish(_ context.Context, msgs []publish.Message) error {
+	p.mu.Lock()
+	p.msgs = append(p.msgs, msgs...)
+	p.mu.Unlock()
+	return nil
+}
+
+func TestRelayAndSaga(t *testing.T) {
+	ctx, cancel := context.WithTimeout(urdr.WithCorrelationID(urdr.WithActor(t.Context(), "owner"), "fdb-corr"), 15*time.Second)
+	defer cancel()
+
+	client, err := foundationdb.Open("/tmp/4501.cluster", "relay-saga", "relay-saga", 4, "task")
+	if err != nil {
+		t.Fatal(err)
+	}
+	app := urdr.ConnectClient(client)
+	stream := urdr.NewStream[tasks.Task, *task.TaskEvent](app, "task")
+	create := task.NewTaskServiceCreateTaskCommand(stream, tasks.Task.Create)
+	rename := task.NewTaskServiceRenameTaskCommand(stream, tasks.Task.Rename)
+
+	// Pre-create "mirror-taken" so SendDelivery receives AlreadyExists and triggers compensation.
+	if _, err := create.Execute(ctx, task.CreateTaskRequest_builder{TaskId: "mirror-taken", Title: "existing"}.Build()); err != nil {
+		t.Fatal(err)
+	}
+
+	saga := urdr.NewReactor(app, "saga")
+	urdr.ObserveTo(saga, stream, (*task.TaskEvent).GetCreated, func(ctx context.Context, d urdr.Delivery[*task.TaskEvent], ev *task.Created) error {
+		if d.ID != "src-ok" && d.ID != "src-taken" {
+			return nil
+		}
+		targetID := "mirror-ok"
+		if d.ID == "src-taken" {
+			targetID = "mirror-taken"
+		}
+		if d.EffectKey("mirror") != d.EffectKey("mirror") {
+			t.Errorf("non-deterministic EffectKey")
+		}
+		_, rej, err := create.SendDelivery(ctx, d, "mirror", task.CreateTaskRequest_builder{
+			TaskId: targetID, Title: "copy:" + ev.GetTitle(),
+		}.Build())
+		if err != nil {
+			return err
+		}
+		if rej != nil {
+			_, compRej, compErr := rename.SendDelivery(ctx, d, "compensate", task.RenameTaskRequest_builder{
+				TaskId: d.ID, Title: "compensated",
+			}.Build())
+			if compErr != nil {
+				return compErr
+			}
+			if compRej != nil {
+				return compRej
+			}
+			return nil
+		}
+		return nil
+	})
+
+	pub := &fdbMemPublisher{}
+	relay := urdr.NewRelay(app, "outbox", pub)
+	urdr.Publish(relay, stream)
+
+	urdrtest.RunContext(ctx, t, app)
+
+	okRes, err := create.Execute(ctx, task.CreateTaskRequest_builder{TaskId: "src-ok", Title: "hello"}.Build())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := create.Execute(ctx, task.CreateTaskRequest_builder{TaskId: "src-taken", Title: "dup"}.Build()); err != nil {
+		t.Fatal(err)
+	}
+
+	urdrtest.Settle(t, app)
+	if err := relay.Await(ctx, okRes.Token); err != nil {
+		t.Fatalf("relay.Await = %v", err)
+	}
+
+	mirrored, ver, err := stream.State(ctx, "mirror-ok")
+	if err != nil || ver != 1 || mirrored.Title != "copy:hello" {
+		t.Fatalf("mirrored = %+v ver=%d err=%v", mirrored, ver, err)
+	}
+	comp, cver, err := stream.State(ctx, "src-taken")
+	if err != nil || cver != 2 || comp.Title != "compensated" {
+		t.Fatalf("compensated = %+v ver=%d err=%v", comp, cver, err)
+	}
+
+	pub.mu.Lock()
+	defer pub.mu.Unlock()
+	found := false
+	for _, m := range pub.msgs {
+		if m.ID == okRes.Token {
+			var ev v.Event
+			if err := proto.Unmarshal(m.Value, &ev); err != nil {
+				t.Fatalf("unmarshal relay message = %v", err)
+			}
+			if ev.GetEventKey() != okRes.Token || ev.GetMetadata().GetCorrelationId() != "fdb-corr" {
+				t.Fatalf("published FDB event = key=%q corr=%q", ev.GetEventKey(), ev.GetMetadata().GetCorrelationId())
+			}
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("relay did not publish okRes token %q (got %d messages)", okRes.Token, len(pub.msgs))
 	}
 }

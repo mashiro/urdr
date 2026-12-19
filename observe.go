@@ -4,19 +4,50 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"unicode/utf8"
 
 	"google.golang.org/protobuf/proto"
 
 	"github.com/mashiro/urdr/internal/engine"
+	"github.com/mashiro/urdr/internal/idempotency"
 	"github.com/mashiro/urdr/store"
 )
 
-// Delivery is a committed event for an application-owned read model.
+// EventDelivery identifies a committed event delivered to an observer
+// (Delivery[E]) for deterministic idempotency keys and saga follow-up
+// commands (Command.SendDelivery, RemoteCommand.SendDelivery).
+type EventDelivery interface {
+	deliveryMeta() (position, reactor string, stream store.StreamRef, version uint64, origin store.Origin)
+}
+
+// Delivery is a committed event for an application-owned read model or saga.
 // Position identifies this event across sources, retries and replays.
 // It is opaque and unordered. Use it to deduplicate writes per read model.
 type Delivery[E proto.Message] struct {
 	Envelope[E]
 	Position string
+	reactor  string
+}
+
+func (d Delivery[E]) deliveryMeta() (position, reactor string, stream store.StreamRef, version uint64, origin store.Origin) {
+	return d.Position, d.reactor, store.StreamRef{Type: d.Type, ID: d.ID}, d.Version, store.Origin{
+		CausedBy:      d.Key(),
+		CorrelationID: d.Metadata.CorrelationID,
+		Actor:         d.Metadata.Actor,
+	}
+}
+
+// EffectKey returns a deterministic UUIDv5 idempotency key for one named side
+// effect triggered by this delivery in its observer reactor. Redelivering the
+// same event produces the same key; different effects or reactors produce
+// distinct keys. Use it as an Idempotency-Key for external APIs or receipt
+// tables. It panics if d.Position or effect is empty, or effect exceeds 200
+// characters.
+func (d Delivery[E]) EffectKey(effect string) string {
+	if d.Position == "" || effect == "" || utf8.RuneCountInString(effect) > 200 {
+		panic("urdr: Delivery.EffectKey requires a delivery position and an effect name of 1-200 characters")
+	}
+	return idempotency.Key(d.Position, d.reactor, d.ID, d.Version, effect)
 }
 
 func delivery[E proto.Message](source string, e Envelope[E]) Delivery[E] {
@@ -78,7 +109,9 @@ func observe[S State[S, E], E proto.Message](r *Reactor, stream *Stream[S, E], c
 				return err
 			}
 		}
-		return apply(ctx, observedDelivery(source, event.c.eventRecord, event.Envelope))
+		d := observedDelivery(source, event.c.eventRecord, event.Envelope)
+		d.reactor = r.name
+		return apply(ctx, d)
 	})
 }
 
@@ -115,7 +148,9 @@ func ObserveBatch[S State[S, E], E proto.Message](r *Reactor, stream *Stream[S, 
 					return 0, nil, err
 				}
 			}
-			batch = append(batch, observedDelivery(source, rec, envelope(rec, event)))
+			d := observedDelivery(source, rec, envelope(rec, event))
+			d.reactor = r.name
+			batch = append(batch, d)
 		}
 		if first < 0 {
 			return len(records), nil, nil

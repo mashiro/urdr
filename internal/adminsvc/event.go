@@ -18,7 +18,9 @@ import (
 // data, the event encoded as a message of the union, in an Any.
 func EventOf(r store.Record, union string, data []byte) *urdrv1.Event {
 	key := r.Key().String()
-	if r.Source != "" {
+	if r.RemotePosition != "" {
+		key = r.RemotePosition
+	} else if r.Source != "" {
 		key = store.ScopePosition(r.Source, key)
 	}
 	return urdrv1.Event_builder{
