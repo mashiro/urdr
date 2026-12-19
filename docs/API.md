@@ -1013,12 +1013,15 @@ Gateway supplies pages. The PostgreSQL service uses separate reads.
 
 `State` / `StateAt` read the current state or a particular version. Connected
 Apps support `History`, `HistoryBefore`, `Replay`, `ReplayBatch`, `Observe`,
-`ObserveTo`, `ObserveBatch`, and `Await` (plus `App.Status`, `urdrtest.Settle`,
-and OpenTelemetry lag metrics when the `ClusterClient` implements
-`urdr.ClusterStatus`, such as FoundationDB and `urdrtest.NewCluster`).
+`ObserveTo`, `ObserveBatch`, broker relays (`NewRelay`, `Publish`,
+`Relay.Await`), idempotent saga follow-ups (`Delivery.EffectKey`,
+`Command.SendDelivery`, `RemoteCommand.SendDelivery`), and `Await` (plus
+`App.Status`, `urdrtest.Settle`, and OpenTelemetry lag metrics when the
+`ClusterClient` implements `urdr.ClusterStatus`, such as FoundationDB and
+`urdrtest.NewCluster`).
 Administrative history, transactional callbacks, multi-stream commands,
-`Unique`, reactions, timers and relays require other modes. Use a new subscriber
-name to consume the log from the beginning. See the
+`Unique`, step-recorded reactions, and timers require other modes. Use a new
+subscriber name to consume the log from the beginning. See the
 [operations guide](CLUSTER_SERVER.md).
 
 ### In-process cluster clients

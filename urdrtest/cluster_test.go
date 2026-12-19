@@ -5,10 +5,14 @@ import (
 	"sync"
 	"testing"
 
+	"connectrpc.com/connect/v2"
 	"github.com/mashiro/urdr"
 	task "github.com/mashiro/urdr/examples/starter/gen/tasks/v1"
 	"github.com/mashiro/urdr/examples/starter/tasks"
+	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/publish"
 	"github.com/mashiro/urdr/urdrtest"
+	"google.golang.org/protobuf/proto"
 )
 
 func TestClusterEndToEnd(t *testing.T) {
@@ -113,5 +117,163 @@ func TestClusterEndToEnd(t *testing.T) {
 	}
 	if len(replayed) != 3 || replayed[0] != 1 || replayed[1] != 2 || replayed[2] != 3 {
 		t.Fatalf("replayed versions = %v, want [1 2 3]", replayed)
+	}
+}
+
+type memPublisher struct {
+	mu   sync.Mutex
+	msgs []publish.Message
+}
+
+func (p *memPublisher) Publish(_ context.Context, msgs []publish.Message) error {
+	p.mu.Lock()
+	p.msgs = append(p.msgs, msgs...)
+	p.mu.Unlock()
+	return nil
+}
+
+func (p *memPublisher) snapshot() []publish.Message {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	out := make([]publish.Message, len(p.msgs))
+	copy(out, p.msgs)
+	return out
+}
+
+func TestClusterCrossCellSagaAndRelay(t *testing.T) {
+	ctx := urdr.WithCorrelationID(urdr.WithActor(t.Context(), "alice"), "corr-42")
+
+	// Two independent cells: sourceCell drives targetCell via SendDelivery,
+	// and publishes outbox events through a broker relay.
+	sourceApp := urdr.ConnectClient(urdrtest.NewCluster("task"))
+	sourceTasks := urdr.NewStream[tasks.Task, *task.TaskEvent](sourceApp, "task")
+	srcCreate := task.NewTaskServiceCreateTaskCommand(sourceTasks, tasks.Task.Create)
+	srcRename := task.NewTaskServiceRenameTaskCommand(sourceTasks, tasks.Task.Rename)
+
+	targetApp := urdr.ConnectClient(urdrtest.NewCluster("task"))
+	targetTasks := urdr.NewStream[tasks.Task, *task.TaskEvent](targetApp, "task")
+	tgtCreate := task.NewTaskServiceCreateTaskCommand(targetTasks, tasks.Task.Create)
+
+	// Pre-create "conflict" in targetCell so the saga hits AlreadyExists and compensates.
+	if _, err := tgtCreate.Execute(ctx, task.CreateTaskRequest_builder{TaskId: "conflict", Title: "taken"}.Build()); err != nil {
+		t.Fatal(err)
+	}
+
+	var remoteMu sync.Mutex
+	var remoteCmdIDs []string
+	remoteNotify := urdr.NewRemoteCommand("notifier.notify",
+		func(_ context.Context, req *task.CreateTaskRequest) (*task.CreateTaskResponse, error) {
+			remoteMu.Lock()
+			remoteCmdIDs = append(remoteCmdIDs, req.GetCommandId())
+			remoteMu.Unlock()
+			return task.CreateTaskResponse_builder{TaskId: req.GetTaskId()}.Build(), nil
+		},
+		(*task.CreateTaskRequest).SetCommandId,
+	)
+
+	var effectKeys []string
+	var effectMu sync.Mutex
+	saga := urdr.NewReactor(sourceApp, "mirror-saga")
+	urdr.ObserveTo(saga, sourceTasks, (*task.TaskEvent).GetCreated, func(ctx context.Context, d urdr.Delivery[*task.TaskEvent], ev *task.Created) error {
+		k1 := d.EffectKey("step-a")
+		k2 := d.EffectKey("step-a")
+		k3 := d.EffectKey("step-b")
+		if k1 != k2 || k1 == k3 {
+			t.Errorf("EffectKey mismatch: %q vs %q vs %q", k1, k2, k3)
+		}
+		effectMu.Lock()
+		effectKeys = append(effectKeys, k1)
+		effectMu.Unlock()
+
+		_, rejected, err := tgtCreate.SendDelivery(ctx, d, "mirror", task.CreateTaskRequest_builder{
+			TaskId: d.ID, Title: "mirror:" + ev.GetTitle(),
+		}.Build())
+		if err != nil {
+			return err
+		}
+		if rejected != nil {
+			if rejected.Code() != connect.CodeAlreadyExists {
+				return rejected
+			}
+			// Explicit compensation back on sourceCell when targetCell rejects.
+			_, compRej, compErr := srcRename.SendDelivery(ctx, d, "compensate", task.RenameTaskRequest_builder{
+				TaskId: d.ID, Title: "compensated",
+			}.Build())
+			if compErr != nil {
+				return compErr
+			}
+			if compRej != nil {
+				return compRej
+			}
+			return nil
+		}
+		// RemoteCommand.SendDelivery sends idempotent RPC without mutating caller's request.
+		orig := task.CreateTaskRequest_builder{TaskId: d.ID, Title: ev.GetTitle()}.Build()
+		if _, rRej, rErr := remoteNotify.SendDelivery(ctx, d, "notify", orig); rErr != nil || rRej != nil {
+			t.Errorf("RemoteCommand.SendDelivery = rej=%v err=%v", rRej, rErr)
+		}
+		if orig.GetCommandId() != "" {
+			t.Errorf("RemoteCommand.SendDelivery mutated caller request CommandId=%q", orig.GetCommandId())
+		}
+		return nil
+	})
+
+	pub := &memPublisher{}
+	relay := urdr.NewRelay(sourceApp, "broker", pub)
+	urdr.Publish(relay, sourceTasks)
+
+	urdrtest.Run(t, sourceApp)
+
+	resOK, err := srcCreate.Execute(ctx, task.CreateTaskRequest_builder{TaskId: "ok-1", Title: "hello"}.Build())
+	if err != nil {
+		t.Fatal(err)
+	}
+	resConflict, err := srcCreate.Execute(ctx, task.CreateTaskRequest_builder{TaskId: "conflict", Title: "dup"}.Build())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	urdrtest.Settle(t, sourceApp)
+	if err := relay.Await(ctx, resConflict.Token); err != nil {
+		t.Fatalf("relay.Await = %v", err)
+	}
+
+	// Verify mirror succeeded in targetCell with CorrelationID and Actor propagated.
+	mirrored, ver, err := targetTasks.State(ctx, "ok-1")
+	if err != nil || ver != 1 || mirrored.Title != "mirror:hello" || mirrored.Owner != "alice" {
+		t.Fatalf("mirrored = %+v ver=%d err=%v", mirrored, ver, err)
+	}
+	hist, err := targetTasks.History(ctx, "ok-1", 0, 10)
+	if err != nil || len(hist.Events) != 1 || hist.Events[0].Metadata.CorrelationID != "corr-42" || hist.Events[0].Metadata.Actor != "alice" {
+		t.Fatalf("target metadata = %+v, %v", hist, err)
+	}
+
+	// Verify compensation ran in sourceCell for the rejected target command.
+	comp, cver, err := sourceTasks.State(ctx, "conflict")
+	if err != nil || cver != 2 || comp.Title != "compensated" {
+		t.Fatalf("compensated = %+v ver=%d err=%v", comp, cver, err)
+	}
+
+	// Verify remoteNotify got a deterministic non-empty command ID.
+	remoteMu.Lock()
+	if len(remoteCmdIDs) != 1 || remoteCmdIDs[0] == "" {
+		t.Fatalf("remoteCmdIDs = %v, want 1 non-empty ID", remoteCmdIDs)
+	}
+	remoteMu.Unlock()
+
+	// Verify broker relay published all 3 source events with scoped positions as Message.ID and EventKey.
+	msgs := pub.snapshot()
+	if len(msgs) != 3 {
+		t.Fatalf("published %d messages, want 3", len(msgs))
+	}
+	if msgs[0].ID != resOK.Token || msgs[0].Key != "task-ok-1" {
+		t.Fatalf("msg[0] = ID=%q Key=%q, want ID=%q Key=task-ok-1", msgs[0].ID, msgs[0].Key, resOK.Token)
+	}
+	var ev urdrv1.Event
+	if err := proto.Unmarshal(msgs[0].Value, &ev); err != nil {
+		t.Fatalf("unmarshal published event = %v", err)
+	}
+	if ev.GetEventKey() != resOK.Token || ev.GetStreamId() != "ok-1" {
+		t.Fatalf("published Event = key=%q stream=%q, want %q ok-1", ev.GetEventKey(), ev.GetStreamId(), resOK.Token)
 	}
 }

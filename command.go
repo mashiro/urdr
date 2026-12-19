@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"slices"
 	"time"
+	"unicode/utf8"
 
 	"connectrpc.com/connect/v2"
 	"go.opentelemetry.io/otel/attribute"
@@ -14,6 +15,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/mashiro/urdr/internal/engine"
+	"github.com/mashiro/urdr/internal/idempotency"
 	"github.com/mashiro/urdr/store"
 )
 
@@ -499,6 +501,43 @@ func (c *Command[S, C]) Send(ctx context.Context, cause Cause, cmd C) (res Resul
 		return c.sendInTest(withOrigin(ctx, rc.origin), rc.test, cmd)
 	}
 	res, err = c.execute(withOrigin(ctx, rc.origin), cmd, rc.nextKey(), true, nil)
+	if ce := new(connect.Error); errors.As(err, &ce) && engine.IsDecision(ce.Code()) {
+		return res, ce, nil
+	}
+	return res, nil, err
+}
+
+// SendDelivery executes the command on behalf of an observer delivery
+// (Observe, ObserveTo, or ObserveBatch) under a deterministic command ID
+// derived from the event's durable position, observer reactor, command name,
+// and effect. It works across FoundationDB cells, cluster servers, and
+// PostgreSQL stores, separating business rejections (rejected) from retryable
+// delivery or storage errors (err). Return err from the observer to retry;
+// handle rejected with a business transition or compensating command.
+func (c *Command[S, C]) SendDelivery(ctx context.Context, d EventDelivery, effect string, cmd C) (res Result[S], rejected *connect.Error, err error) {
+	if d == nil || effect == "" || utf8.RuneCountInString(effect) > 200 || !cmd.ProtoReflect().IsValid() {
+		return Result[S]{}, nil, connect.NewError(connect.CodeInvalidArgument, "delivery send needs a delivery, command, and effect name of 1-200 characters")
+	}
+	pos, reactor, stream, version, origin := d.deliveryMeta()
+	if pos == "" {
+		return Result[S]{}, nil, connect.NewError(connect.CodeFailedPrecondition, "delivery send needs the triggering event's durable position")
+	}
+	eventKey := idempotency.Key(pos, reactor, stream.Type, version, effect)
+	key := "delivery/" + idempotency.Key(eventKey, reactor, c.name, 0, "command")
+	o := originFrom(ctx)
+	if o.CausedBy.IsZero() {
+		o.CausedBy = origin.CausedBy
+	}
+	if o.CorrelationID == "" {
+		o.CorrelationID = origin.CorrelationID
+	}
+	if o.Actor == "" {
+		o.Actor = origin.Actor
+	}
+	res, err = c.execute(withOrigin(ctx, o), cmd, key, false, nil)
+	if engine.IDReused(err) {
+		return Result[S]{}, nil, connect.Errorf(connect.CodeFailedPrecondition, "delivery effect %q on %q changed its request", effect, c.name).WithCause(err)
+	}
 	if ce := new(connect.Error); errors.As(err, &ce) && engine.IsDecision(ce.Code()) {
 		return res, ce, nil
 	}

@@ -15,7 +15,8 @@ import (
 )
 
 // Relay publishes events to a message broker through a publish.Publisher,
-// sharded across the PostgreSQL event log.
+// sharded across the event log (both PostgreSQL and connected cluster clients
+// such as FoundationDB).
 type Relay struct {
 	r       *Reactor
 	pub     publish.Publisher
@@ -28,7 +29,6 @@ const publishTimeout = 30 * time.Second
 
 // NewRelay registers a broker relay on app.
 func NewRelay(app *App, name string, pub publish.Publisher, opts ...ReactorOption) *Relay {
-	app.singleStore("relays")
 	if pub == nil {
 		panic(fmt.Sprintf("urdr: relay %q given a nil Publisher", name))
 	}
@@ -48,11 +48,13 @@ func Publish(l *Relay, streams ...Exposed) {
 		}
 		l.streams[x.typ] = x
 		l.r.handlers[x.typ] = []reactionHandler{func(ctx context.Context, rec store.Record, _ *cause) error {
-			source, err := l.r.app.engine.Store.Source(ctx)
-			if err != nil {
-				return err
+			if rec.Source == "" {
+				source, err := l.r.app.engine.Store.Source(ctx)
+				if err != nil {
+					return err
+				}
+				rec.Source = source
 			}
-			rec.Source = source
 			m, ok, err := message(x, rec)
 			if err != nil || !ok {
 				return err
@@ -61,6 +63,9 @@ func Publish(l *Relay, streams ...Exposed) {
 		}}
 	}
 }
+
+// Await waits until the relay has published every event named in token.
+func (l *Relay) Await(ctx context.Context, token string) error { return l.r.Await(ctx, token) }
 
 func (l *Relay) Skipped(ctx context.Context) ([]Skipped, error)      { return l.r.Skipped(ctx) }
 func (l *Relay) Retry(ctx context.Context, key store.EventKey) error { return l.r.Retry(ctx, key) }
@@ -87,8 +92,12 @@ func message(x publication, rec store.Record) (publish.Message, bool, error) {
 	if remote(rec.TraceContext).IsValid() {
 		headers = append(headers, publish.Header{Key: publish.HeaderTraceparent, Value: rec.TraceContext})
 	}
+	id := rec.RemotePosition
+	if id == "" {
+		id = store.ScopePosition(rec.Source, rec.Key().String())
+	}
 	return publish.Message{
-		ID:      store.ScopePosition(rec.Source, rec.Key().String()),
+		ID:      id,
 		Key:     rec.Stream.String(),
 		Value:   value,
 		Headers: headers,
@@ -106,11 +115,13 @@ func (l *Relay) batch() store.ReactFunc {
 			if !ok {
 				continue
 			}
-			source, err := l.r.app.engine.Store.Source(ctx)
-			if err != nil {
-				return 0, nil, err
+			if rec.Source == "" {
+				source, err := l.r.app.engine.Store.Source(ctx)
+				if err != nil {
+					return 0, nil, err
+				}
+				rec.Source = source
 			}
-			rec.Source = source
 			m, ok, err := message(x, rec)
 			if err != nil {
 				end, failed = j, l.failure(rec, err)
@@ -141,7 +152,11 @@ func (l *Relay) batch() store.ReactFunc {
 }
 
 func (l *Relay) failure(rec store.Record, err error) error {
-	return engine.ApplyError{Key: rec.Key(), Err: fmt.Errorf("relay %s at %s (%s version %d): %w", l.r.name, rec.Key(), rec.Stream, rec.Version, err)}
+	pos := rec.RemotePosition
+	if pos == "" {
+		pos = rec.Key().String()
+	}
+	return engine.ApplyError{Key: rec.Key(), Err: fmt.Errorf("relay %s at %s (%s version %d): %w", l.r.name, pos, rec.Stream, rec.Version, err)}
 }
 
 func (l *Relay) publish(ctx context.Context, messages []publish.Message) (err error) {
