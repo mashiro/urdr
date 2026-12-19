@@ -388,7 +388,7 @@ func (c *Command[S, C]) execute(ctx context.Context, cmd C, key string, authoriz
 		return Result[S]{}, err
 	}
 	if c.app.remote != nil {
-		return c.executeRemote(ctx, cmd, refs, key, requestHash, expected)
+		return c.executeRemote(ctx, cmd, refs, key, requestHash, expected, meta, traceparent(ctx))
 	}
 	e, err := c.app.owner(refs[0])
 	if err != nil {

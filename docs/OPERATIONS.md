@@ -184,12 +184,16 @@ in-memory caches. Follow the PostgreSQL backup tool's restore instructions.
 
 If you restore to a point in time before recent commits:
 
-1. **Rotate the source identity** while every application process is stopped:
+1. **Rotate the source identity** (standalone single-store databases only) while every application process is stopped:
    ```sql
    UPDATE urdr_meta SET value = gen_random_uuid()::text WHERE key = 'source_id';
    ```
    This invalidates previously issued tokens/cursors without creating gaps in the
-   contiguous log. Do not advance shard sequences artificially.
+   contiguous log. Do not advance shard sequences artificially. **Do not rotate
+   `source_id` on an enrolled cluster or cell member**: cluster membership checks
+   compare each member's `source_id` against `urdr_cells` (`identity-mismatch`),
+   and `urdr_grants`, `urdr_archive`, and `urdr_imports` reference the enrolled
+   source identity. Restore the directory and cluster members together instead.
 2. **Restart all application processes** to clear cached source IDs and state.
 3. **Subscribers** must deliberately reset to an appropriate checkpoint in the
    new source namespace and tolerate replay. Old-source positions are rejected.
@@ -483,7 +487,8 @@ following steps apply to Apps using direct database connections.
    earlier enrollments committed. Retry with the same names and databases.
 2. Give every App the same trusted configuration, including all database
    credentials, stream definition, shard count, bucket count, observer names
-   and outcome retention. Credentials stay in the process. Each App uses a
+   and outcome retention (note that standalone server mode `urdr server`
+   currently retains command outcomes indefinitely with no automatic purge). Credentials stay in the process. Each App uses a
    pool per event database, one shared directory pool and a separate LISTEN
    session per member. Budget connections and workers across all replicas.
    Use PostgreSQL coordination or separate external coordination namespaces

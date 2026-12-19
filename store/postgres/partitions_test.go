@@ -270,3 +270,48 @@ func TestPartitionBoundaries(t *testing.T) {
 		t.Error("accepted a two-stream append")
 	}
 }
+
+func TestOpenPartitionsFencesReadsAndNoEventWrites(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	dir, a, b := postgrestest.Open(t), postgrestest.Open(t), postgrestest.Open(t)
+	cells := map[string]*postgres.Store{"a": a, "b": b}
+	p, err := postgres.OpenPartitions(ctx, dir, "carts", "cart", cells)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.ResolveRoute(ctx, "carts", "hot", "a"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Append(ctx, keyedAppend("hot", 0, "k1", "added"), nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Move(ctx, postgres.Move{Key: "hot", From: "a", To: "b"}); err != nil {
+		t.Fatal(err)
+	}
+	ref := store.StreamRef{Type: "cart", ID: "hot"}
+	if _, err := store.Collect(a.Load(ctx, ref, store.Range{})); !errors.Is(err, postgres.ErrMoving) {
+		t.Errorf("Load on retired OpenPartitions cell = %v, want ErrMoving", err)
+	}
+	if _, _, _, err := a.LoadFromSnapshot(ctx, ref, "v1", 0); !errors.Is(err, postgres.ErrMoving) {
+		t.Errorf("LoadFromSnapshot on retired OpenPartitions cell = %v, want ErrMoving", err)
+	}
+	if _, _, err := a.LoadSnapshot(ctx, ref, "v1", 0); !errors.Is(err, postgres.ErrMoving) {
+		t.Errorf("LoadSnapshot on retired OpenPartitions cell = %v, want ErrMoving", err)
+	}
+	if _, _, err := a.OutcomeFor(ctx, ref, "k1", 0); !errors.Is(err, postgres.ErrMoving) {
+		t.Errorf("OutcomeFor on retired OpenPartitions cell = %v, want ErrMoving", err)
+	}
+	// Unkeyed zero-event Append with snapshot and inline write must be fenced on retired cell a.
+	noEvents := store.Append{
+		Writes: []store.Write{{Stream: ref, Expected: 1}},
+		Snapshots: []store.SnapshotWrite{{
+			Stream: ref, StateVersion: "v1", Snapshot: store.Snapshot{Version: 1, Data: []byte("{}")},
+		}},
+	}
+	if _, err := a.Append(ctx, noEvents, func(ctx context.Context, tx store.Tx, _ []store.Record) error {
+		return tx.Exec(ctx, "SELECT 1")
+	}); err == nil {
+		t.Error("unkeyed zero-event Append committed on retired OpenPartitions cell")
+	}
+}

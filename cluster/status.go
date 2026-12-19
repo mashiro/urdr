@@ -22,13 +22,16 @@ func (o *Operator) Status(ctx context.Context, w io.Writer) error {
 		var source string
 		var pending bool
 		var exported, imported, activating, archived int64
-		err = o.pool.QueryRow(ctx, `SELECT coalesce(source_id,''),coalesce(rebalance,false),
- (SELECT count(*) FROM urdr_routes WHERE previous_cell=name AND phase='export'),
- (SELECT count(*) FROM urdr_routes WHERE target=name AND phase='import'),
- (SELECT count(*) FROM urdr_routes WHERE cell=name AND phase='activate'),
- (SELECT coalesce(sum(last_seq),0) FROM generate_series(0,$2::int-1) i CROSS JOIN LATERAL
- (SELECT max(seq) last_seq FROM urdr_archive WHERE source=source_id AND shard=i) a)
- FROM urdr_members LEFT JOIN urdr_cells ON name=cell WHERE name=$1`, m.Name, store.DefaultShards).Scan(&source, &pending, &exported, &imported, &activating, &archived)
+		err = o.pool.QueryRow(ctx, `SELECT coalesce(c.source_id,''),coalesce(c.rebalance,false),
+ (SELECT count(*) FROM urdr_routes r WHERE r.domain=c.domain AND r.previous_cell=m.name AND r.phase='export'),
+ (SELECT count(*) FROM urdr_routes r WHERE r.domain=c.domain AND r.target=m.name AND r.phase='import'),
+ (SELECT count(*) FROM urdr_routes r WHERE r.domain=c.domain AND r.cell=m.name AND r.phase='activate'),
+ (SELECT coalesce(sum(last_seq),0) FROM generate_series(0,coalesce(d.shards,$2::int)-1) i CROSS JOIN LATERAL
+ (SELECT max(seq) last_seq FROM urdr_archive WHERE source=c.source_id AND shard=i) a)
+ FROM urdr_members m
+ LEFT JOIN urdr_cells c ON m.name=c.cell
+ LEFT JOIN urdr_domains d ON d.domain=c.domain
+ WHERE m.name=$1`, m.Name, store.DefaultShards).Scan(&source, &pending, &exported, &imported, &activating, &archived)
 		if err != nil {
 			return err
 		}

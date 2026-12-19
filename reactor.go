@@ -95,6 +95,9 @@ func NewReactor(app *App, name string, opts ...ReactorOption) *Reactor {
 	if r.newEventsOnly {
 		app.singleStore("WithNewEventsOnly")
 	}
+	if r.giveUpAfter > 0 && app.remote != nil {
+		panic("urdr: WithGiveUpAfter is not supported on a connected App")
+	}
 	app.reactors = append(app.reactors, r)
 	return r
 }

@@ -27,29 +27,18 @@ const historyColumns = `shard,seq,stream_type,stream_id,version,event_case,data,
 const streamHistory = `(SELECT ` + historyColumns + `, ''::text AS origin FROM urdr_events
  UNION ALL SELECT ` + historyColumns + `, origin FROM urdr_imports) AS history`
 
-// checkRead rejects stale routed reads at the serving cell. Delivery and
-// replay continue to use the original log independently of current ownership.
-func (s *Store) checkRead(ctx context.Context, ref store.StreamRef) error {
-	if !s.cellReads.Load() {
-		return nil
-	}
-	var active bool
-	if err := s.pool.QueryRow(ctx, `SELECT EXISTS(SELECT FROM urdr_partitions WHERE stream_type=$1 AND stream_id=urdr_partition_id($2) AND state='active')`, ref.Type, ref.ID).Scan(&active); err != nil {
-		return err
-	}
-	if !active {
-		return ErrMoving
-	}
-	return nil
-}
+// notDeletedSQL filters out streams deleted after a round-trip move without
+// deleting the former owner's immutable urdr_events log. Using query parameters
+// keeps it an uncorrelated InitPlan (one PK lookup per query, never per row).
+const notDeletedSQL = `NOT EXISTS (SELECT 1 FROM urdr_deleted WHERE shard = $1 AND stream_type = $2 AND stream_id = $3)`
+
+// activePartitionSQL checks active ownership in the same MVCC snapshot as a
+// lock-free read query (no FOR SHARE / MultiXact contention on hot buckets).
+const activePartitionSQL = `EXISTS (SELECT 1 FROM urdr_partitions WHERE stream_type = $2 AND stream_id = urdr_partition_id($3) AND state = 'active')`
 
 // Load streams a stream's events in version order (or newest first).
 func (s *Store) Load(ctx context.Context, stream store.StreamRef, r store.Range) iter.Seq2[store.Record, error] {
 	return func(yield func(store.Record, error) bool) {
-		if err := s.checkRead(ctx, stream); err != nil {
-			yield(store.Record{}, err)
-			return
-		}
 		if r.After > math.MaxInt64 {
 			return
 		}
@@ -68,19 +57,44 @@ func (s *Store) Load(ctx context.Context, stream store.StreamRef, r store.Range)
 			limitSQL = " LIMIT $6"
 			args = append(args, r.Limit)
 		}
+		fenced := s.cellReads.Load()
 		var q string
 		if r.DataOnly {
-			q = `SELECT origin, version, seq, data, event_case FROM ` + streamHistory + `
+			body := `SELECT origin, version, seq, data, event_case FROM ` + streamHistory + `
 				WHERE shard = $1 AND stream_type = $2 AND stream_id = $3
+				  AND ` + notDeletedSQL + `
 				  AND version > $4 AND ($5::INT8 = 0 OR version < $5)
 				ORDER BY version ` + order + limitSQL
+			if fenced {
+				// active is a 1-row CTE, so PostgreSQL evaluates the inner ORDER BY
+				// in the Merge Append and streams h in version order when active.ok is true.
+				q = `WITH active AS (SELECT ` + activePartitionSQL + ` AS ok)
+					SELECT 0::INT2 AS kind, ''::text AS origin, 0::INT8 AS version, 0::INT8 AS seq, NULL::bytea AS data, ''::text AS event_case
+					FROM active WHERE NOT active.ok
+					UNION ALL
+					SELECT 1::INT2 AS kind, h.* FROM (` + body + `) h, active WHERE active.ok`
+			} else {
+				q = body
+			}
 		} else {
-			q = `SELECT origin, version, seq, data, event_case, recorded_at,
+			body := `SELECT origin, version, seq, data, event_case, recorded_at,
 				        command, run_id, caused_by, correlation_id, actor, trace_parent, COALESCE(stored_at, recorded_at)
 				FROM ` + streamHistory + `
 				WHERE shard = $1 AND stream_type = $2 AND stream_id = $3
+				  AND ` + notDeletedSQL + `
 				  AND version > $4 AND ($5::INT8 = 0 OR version < $5)
 				ORDER BY version ` + order + limitSQL
+			if fenced {
+				q = `WITH active AS (SELECT ` + activePartitionSQL + ` AS ok)
+					SELECT 0::INT2 AS kind, ''::text AS origin, 0::INT8 AS version, 0::INT8 AS seq, NULL::bytea AS data, ''::text AS event_case,
+					       NULL::timestamptz AS recorded_at, ''::text AS command, ''::text AS run_id, ''::text AS caused_by,
+					       ''::text AS correlation_id, ''::text AS actor, ''::text AS trace_parent, NULL::timestamptz AS stored_at
+					FROM active WHERE NOT active.ok
+					UNION ALL
+					SELECT 1::INT2 AS kind, h.* FROM (` + body + `) h, active WHERE active.ok`
+			} else {
+				q = body
+			}
 		}
 		rows, err := s.pool.Query(ctx, q, args...)
 		if err != nil {
@@ -90,15 +104,45 @@ func (s *Store) Load(ctx context.Context, stream store.StreamRef, r store.Range)
 		defer rows.Close()
 		for rows.Next() {
 			rec := store.Record{Stream: stream, Shard: shard}
+			var kind int16
 			var ver, seq int64
 			if r.DataOnly {
-				if err := rows.Scan(&rec.Source, &ver, &seq, &rec.Data, &rec.Case); err != nil {
+				if fenced {
+					if err := rows.Scan(&kind, &rec.Source, &ver, &seq, &rec.Data, &rec.Case); err != nil {
+						yield(store.Record{}, err)
+						return
+					}
+					if kind == 0 {
+						yield(store.Record{}, ErrMoving)
+						return
+					}
+				} else if err := rows.Scan(&rec.Source, &ver, &seq, &rec.Data, &rec.Case); err != nil {
 					yield(store.Record{}, err)
 					return
 				}
 			} else {
 				var causedBy string
-				if err := rows.Scan(
+				if fenced {
+					var recordedAt, storedAt *time.Time
+					if err := rows.Scan(
+						&kind, &rec.Source, &ver, &seq, &rec.Data, &rec.Case, &recordedAt,
+						&rec.Metadata.Command, &rec.Metadata.RunID, &causedBy,
+						&rec.Metadata.CorrelationID, &rec.Metadata.Actor, &rec.TraceContext, &storedAt,
+					); err != nil {
+						yield(store.Record{}, err)
+						return
+					}
+					if kind == 0 {
+						yield(store.Record{}, ErrMoving)
+						return
+					}
+					if recordedAt != nil {
+						rec.RecordedAt = *recordedAt
+					}
+					if storedAt != nil {
+						rec.StoredAt = *storedAt
+					}
+				} else if err := rows.Scan(
 					&rec.Source, &ver, &seq, &rec.Data, &rec.Case, &rec.RecordedAt,
 					&rec.Metadata.Command, &rec.Metadata.RunID, &causedBy,
 					&rec.Metadata.CorrelationID, &rec.Metadata.Actor, &rec.TraceContext, &rec.StoredAt,
@@ -127,31 +171,53 @@ func (s *Store) Load(ctx context.Context, stream store.StreamRef, r store.Range)
 
 // LoadFromSnapshot loads a stream's snapshot and subsequent events in one query.
 func (s *Store) LoadFromSnapshot(ctx context.Context, stream store.StreamRef, stateVersion string, upTo uint64) (store.Snapshot, bool, []store.Record, error) {
-	if err := s.checkRead(ctx, stream); err != nil {
-		return store.Snapshot{}, false, nil, err
-	}
 	shard := store.Shard(stream, s.shards)
 	upToArg := int64(0)
 	if upTo > 0 && upTo <= math.MaxInt64 {
 		upToArg = int64(upTo)
 	}
-	rows, err := s.pool.Query(ctx, `
+	fenced := s.cellReads.Load()
+	q := `
 		WITH snap AS (
 			SELECT version, data FROM urdr_snapshots
 			WHERE shard = $1 AND stream_type = $2 AND stream_id = $3 AND state_version = $4
+			  AND ` + notDeletedSQL + `
 			  AND ($5::INT8 = 0 OR version <= $5)
 		)
 		SELECT 0::INT2 AS kind, ''::text AS origin, version, 0::INT8 AS seq, data, ''::TEXT AS event_case
 		FROM snap
 		UNION ALL
 		SELECT 1::INT2 AS kind, origin, version, seq, data, event_case
-		FROM `+streamHistory+`
+		FROM ` + streamHistory + `
 		WHERE shard = $1 AND stream_type = $2 AND stream_id = $3
+		  AND ` + notDeletedSQL + `
 		  AND version > COALESCE((SELECT version FROM snap), 0)
 		  AND ($5::INT8 = 0 OR version <= $5)
-		ORDER BY kind, version`,
-		shard, stream.Type, stream.ID, stateVersion, upToArg,
-	)
+		ORDER BY kind, version`
+	if fenced {
+		q = `
+		WITH active AS (SELECT ` + activePartitionSQL + ` AS ok),
+		snap AS (
+			SELECT version, data FROM urdr_snapshots, active
+			WHERE active.ok AND shard = $1 AND stream_type = $2 AND stream_id = $3 AND state_version = $4
+			  AND ` + notDeletedSQL + `
+			  AND ($5::INT8 = 0 OR version <= $5)
+		)
+		SELECT -1::INT2 AS kind, ''::text AS origin, 0::INT8 AS version, 0::INT8 AS seq, NULL::bytea AS data, ''::TEXT AS event_case
+		FROM active WHERE NOT active.ok
+		UNION ALL
+		SELECT 0::INT2 AS kind, ''::text AS origin, version, 0::INT8 AS seq, data, ''::TEXT AS event_case
+		FROM snap
+		UNION ALL
+		SELECT 1::INT2 AS kind, origin, version, seq, data, event_case
+		FROM ` + streamHistory + `, active
+		WHERE active.ok AND shard = $1 AND stream_type = $2 AND stream_id = $3
+		  AND ` + notDeletedSQL + `
+		  AND version > COALESCE((SELECT version FROM snap), 0)
+		  AND ($5::INT8 = 0 OR version <= $5)
+		ORDER BY kind, version`
+	}
+	rows, err := s.pool.Query(ctx, q, shard, stream.Type, stream.ID, stateVersion, upToArg)
 	if err != nil {
 		return store.Snapshot{}, false, nil, err
 	}
@@ -167,6 +233,9 @@ func (s *Store) LoadFromSnapshot(ctx context.Context, stream store.StreamRef, st
 		var evCase string
 		if err := rows.Scan(&kind, &source, &ver, &seq, &data, &evCase); err != nil {
 			return store.Snapshot{}, false, nil, err
+		}
+		if kind < 0 {
+			return store.Snapshot{}, false, nil, ErrMoving
 		}
 		if kind == 0 {
 			snap = store.Snapshot{Version: uint64(ver), Data: data}
@@ -278,29 +347,149 @@ func (s *Store) Streams(ctx context.Context, f store.StreamFilter) ([]store.Stre
 
 // LoadSnapshot returns a stream's snapshot for stateVersion at or before upTo.
 func (s *Store) LoadSnapshot(ctx context.Context, stream store.StreamRef, stateVersion string, upTo uint64) (store.Snapshot, bool, error) {
-	if err := s.checkRead(ctx, stream); err != nil {
-		return store.Snapshot{}, false, err
-	}
 	shard := store.Shard(stream, s.shards)
 	upToArg := int64(0)
 	if upTo > 0 && upTo <= math.MaxInt64 {
 		upToArg = int64(upTo)
 	}
-	var ver int64
+	if !s.cellReads.Load() {
+		var ver int64
+		var data []byte
+		err := s.pool.QueryRow(ctx, `
+			SELECT version, data FROM urdr_snapshots
+			WHERE shard = $1 AND stream_type = $2 AND stream_id = $3 AND state_version = $4
+			  AND `+notDeletedSQL+`
+			  AND ($5::INT8 = 0 OR version <= $5)`,
+			shard, stream.Type, stream.ID, stateVersion, upToArg,
+		).Scan(&ver, &data)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return store.Snapshot{}, false, nil
+		}
+		if err != nil {
+			return store.Snapshot{}, false, err
+		}
+		return store.Snapshot{Version: uint64(ver), Data: data}, true, nil
+	}
+	var active bool
+	var ver *int64
 	var data []byte
 	err := s.pool.QueryRow(ctx, `
-		SELECT version, data FROM urdr_snapshots
-		WHERE shard = $1 AND stream_type = $2 AND stream_id = $3 AND state_version = $4
-		  AND ($5::INT8 = 0 OR version <= $5)`,
+		SELECT `+activePartitionSQL+`, s.version, s.data
+		FROM (SELECT 1) AS _
+		LEFT JOIN urdr_snapshots s
+		  ON s.shard = $1 AND s.stream_type = $2 AND s.stream_id = $3 AND s.state_version = $4
+		 AND `+notDeletedSQL+`
+		 AND ($5::INT8 = 0 OR s.version <= $5)`,
 		shard, stream.Type, stream.ID, stateVersion, upToArg,
-	).Scan(&ver, &data)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return store.Snapshot{}, false, nil
-	}
+	).Scan(&active, &ver, &data)
 	if err != nil {
 		return store.Snapshot{}, false, err
 	}
-	return store.Snapshot{Version: uint64(ver), Data: data}, true, nil
+	if !active {
+		return store.Snapshot{}, false, ErrMoving
+	}
+	if ver == nil {
+		return store.Snapshot{}, false, nil
+	}
+	return store.Snapshot{Version: uint64(*ver), Data: data}, true, nil
+}
+
+// ReadHistoryPage atomically reads a stream's head version (when through is 0)
+// and up to limit events in (after, through] in a single lock-free MVCC snapshot.
+func (s *Store) ReadHistoryPage(ctx context.Context, stream store.StreamRef, after, through uint64, limit int) (uint64, []store.Record, error) {
+	if after > math.MaxInt64 || through > math.MaxInt64 {
+		return 0, nil, errors.New("postgres: version out of range")
+	}
+	shard := store.Shard(stream, s.shards)
+	fenced := s.cellReads.Load()
+	q := `
+		WITH head AS (
+			SELECT CASE WHEN $5::INT8 > 0 THEN $5::INT8 ELSE COALESCE((
+				SELECT version FROM ` + streamHistory + `
+				WHERE shard = $1 AND stream_type = $2 AND stream_id = $3
+				  AND ` + notDeletedSQL + `
+				ORDER BY version DESC LIMIT 1
+			), 0) END AS v
+		)
+		SELECT 0::INT2 AS kind, ''::text AS origin, head.v AS version, 0::INT8 AS seq, NULL::bytea AS data, ''::text AS event_case
+		FROM head
+		UNION ALL
+		SELECT 1::INT2 AS kind, h.origin, h.version, h.seq, h.data, h.event_case
+		FROM (
+			SELECT origin, version, seq, data, event_case
+			FROM ` + streamHistory + `
+			WHERE shard = $1 AND stream_type = $2 AND stream_id = $3
+			  AND ` + notDeletedSQL + `
+			  AND version > $4 AND version <= (SELECT v FROM head)
+			ORDER BY version ASC
+			LIMIT $6
+		) h
+		ORDER BY kind, version`
+	if fenced {
+		q = `
+		WITH active AS (SELECT ` + activePartitionSQL + ` AS ok),
+		head AS (
+			SELECT CASE WHEN NOT active.ok THEN -1::INT8
+			            WHEN $5::INT8 > 0 THEN $5::INT8
+			            ELSE COALESCE((
+				SELECT version FROM ` + streamHistory + `
+				WHERE shard = $1 AND stream_type = $2 AND stream_id = $3
+				  AND ` + notDeletedSQL + `
+				ORDER BY version DESC LIMIT 1
+			), 0) END AS v, active.ok
+			FROM active
+		)
+		SELECT 0::INT2 AS kind, ''::text AS origin, head.v AS version, 0::INT8 AS seq, NULL::bytea AS data, ''::text AS event_case
+		FROM head
+		UNION ALL
+		SELECT 1::INT2 AS kind, h.origin, h.version, h.seq, h.data, h.event_case
+		FROM (
+			SELECT origin, version, seq, data, event_case
+			FROM ` + streamHistory + `
+			WHERE (SELECT ok FROM head) AND shard = $1 AND stream_type = $2 AND stream_id = $3
+			  AND ` + notDeletedSQL + `
+			  AND version > $4 AND version <= (SELECT v FROM head)
+			ORDER BY version ASC
+			LIMIT $6
+		) h
+		ORDER BY kind, version`
+	}
+	rows, err := s.pool.Query(ctx, q, shard, stream.Type, stream.ID, int64(after), int64(through), limit)
+	if err != nil {
+		return 0, nil, err
+	}
+	defer rows.Close()
+	var resolved uint64
+	var records []store.Record
+	for rows.Next() {
+		var kind int16
+		var origin, evCase string
+		var ver, seq int64
+		var data []byte
+		if err := rows.Scan(&kind, &origin, &ver, &seq, &data, &evCase); err != nil {
+			return 0, nil, err
+		}
+		if kind == 0 {
+			if ver < 0 {
+				return 0, nil, ErrMoving
+			}
+			resolved = uint64(ver)
+			continue
+		}
+		records = append(records, store.Record{
+			Stream:  stream,
+			Source:  origin,
+			Shard:   shard,
+			Version: uint64(ver),
+			Seq:     uint64(seq),
+			Data:    data,
+			Case:    evCase,
+		})
+	}
+	if err := rows.Err(); err != nil {
+		return 0, nil, err
+	}
+	return resolved, records, nil
 }
 
 // appendSnapshotSQL stores a snapshot with an append that stands, unless a
@@ -1047,6 +1236,53 @@ func (s *Store) Outcome(ctx context.Context, key string, retention time.Duration
 	}
 	if retention > 0 && time.Since(recordedAt) > retention {
 		return store.Outcome{}, false, nil
+	}
+	return o, true, nil
+}
+
+// OutcomeFor returns the recorded outcome for key in the same lock-free MVCC
+// snapshot as stream's active partition ownership check when cellReads is enabled.
+func (s *Store) OutcomeFor(ctx context.Context, stream store.StreamRef, key string, retention time.Duration) (store.Outcome, bool, error) {
+	if !s.cellReads.Load() {
+		return s.Outcome(ctx, key, retention)
+	}
+	var active bool
+	var k, st1, id1, st2, id2, cmd, tok *string
+	var v1, v2 *int64
+	var rej, reqHash []byte
+	var recordedAt *time.Time
+	err := s.pool.QueryRow(ctx, `
+		SELECT `+activePartitionSQL+`,
+		       c.key, c.stream_type, c.stream_id, c.second_type, c.second_id,
+		       c.version, c.second_ver, c.command, c.token, c.rejection, c.recorded_at, c.request_hash
+		FROM (SELECT 1) AS _
+		LEFT JOIN urdr_commands c ON c.key = $1`,
+		key, stream.Type, stream.ID,
+	).Scan(&active, &k, &st1, &id1, &st2, &id2, &v1, &v2, &cmd, &tok, &rej, &recordedAt, &reqHash)
+	if err != nil {
+		return store.Outcome{}, false, err
+	}
+	if !active {
+		return store.Outcome{}, false, ErrMoving
+	}
+	if k == nil {
+		return store.Outcome{}, false, nil
+	}
+	if retention > 0 && recordedAt != nil && time.Since(*recordedAt) > retention {
+		return store.Outcome{}, false, nil
+	}
+	o := store.Outcome{
+		Key:         *k,
+		Command:     *cmd,
+		Token:       *tok,
+		Rejection:   rej,
+		RequestHash: reqHash,
+	}
+	if st1 != nil && *st1 != "" {
+		o.Streams = append(o.Streams, store.StreamVersion{Stream: store.StreamRef{Type: *st1, ID: *id1}, Version: uint64(*v1)})
+	}
+	if st2 != nil && *st2 != "" {
+		o.Streams = append(o.Streams, store.StreamVersion{Stream: store.StreamRef{Type: *st2, ID: *id2}, Version: uint64(*v2)})
 	}
 	return o, true, nil
 }

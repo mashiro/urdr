@@ -2,6 +2,9 @@ package cluster_test
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"math"
 	"os"
 	"strings"
 	"testing"
@@ -10,6 +13,7 @@ import (
 	"connectrpc.com/connect/v2"
 	"github.com/mashiro/urdr/cluster"
 	v1 "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/store"
 	"github.com/mashiro/urdr/store/postgres"
 	"github.com/mashiro/urdr/store/postgres/postgrestest"
 )
@@ -130,4 +134,577 @@ func TestMemberStatus(t *testing.T) {
 	check("lag=unknown")
 	t.Setenv("DB_A", dir.Pool().Config().ConnString())
 	check("health=identity-mismatch")
+}
+
+type pinnedOwnerCluster struct {
+	store.Cluster
+	source string
+	db     store.Store
+}
+
+func (p pinnedOwnerCluster) Owner(store.StreamRef) (string, store.Store, error) {
+	return p.source, p.db, nil
+}
+
+func TestLookupDecisionRejectsRetiredOwner(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	dir, a, b := postgrestest.Open(t), postgrestest.Open(t), postgrestest.Open(t)
+	c, err := postgres.OpenCluster(ctx, dir, postgres.ClusterConfig{Domain: "orders", StreamType: "order", Buckets: 12}, map[string]*postgres.Store{"a": a})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	if err := c.Add(ctx, "b", b); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.WaitRebalanced(ctx); err != nil {
+		t.Fatal(err)
+	}
+	// Find a stream ID owned by b so a is retired for its bucket.
+	sourceB, err := b.Source(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sourceA, err := a.Source(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var movedID string
+	for _, candidate := range []string{"1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16"} {
+		owner, _, err := c.Owner(store.StreamRef{Type: "order", ID: candidate})
+		if err == nil && owner == sourceB {
+			movedID = candidate
+			break
+		}
+	}
+	if movedID == "" {
+		t.Fatal("no stream ID routed to member b")
+	}
+
+	// Point LookupDecision and ReadHistory at retired owner a (simulating stale route cache).
+	staleSvc := cluster.NewService(pinnedOwnerCluster{Cluster: c, source: sourceA, db: a}, nil)
+	if _, err := staleSvc.LookupDecision(ctx, v1.LookupDecisionRequest_builder{
+		StreamType: "order", StreamId: movedID, Command: "order.add", CommandId: "k1",
+	}.Build()); connect.CodeOf(err) != connect.CodeUnavailable {
+		t.Fatalf("LookupDecision on retired owner returned %v, want Unavailable", err)
+	}
+	if _, err := staleSvc.ReadHistory(ctx, v1.ReadHistoryRequest_builder{
+		StreamType: "order", StreamId: movedID,
+	}.Build()); connect.CodeOf(err) != connect.CodeUnavailable {
+		t.Fatalf("ReadHistory on retired owner returned %v, want Unavailable", err)
+	}
+
+	// Reject empty command or command ID.
+	liveSvc := cluster.NewService(c, nil)
+	if _, err := liveSvc.LookupDecision(ctx, v1.LookupDecisionRequest_builder{
+		StreamType: "order", StreamId: movedID,
+	}.Build()); connect.CodeOf(err) != connect.CodeInvalidArgument {
+		t.Fatalf("LookupDecision with empty command/id returned %v, want InvalidArgument", err)
+	}
+}
+
+func TestRoundTripBucketMoveAfterDelete(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	dir, a, b, c3 := postgrestest.Open(t), postgrestest.Open(t), postgrestest.Open(t), postgrestest.Open(t)
+	cl, err := postgres.OpenCluster(ctx, dir, postgres.ClusterConfig{Domain: "orders", StreamType: "order", Buckets: 12}, map[string]*postgres.Store{"a": a})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cl.Close()
+	reg, err := cluster.Bootstrap(ctx, dir, map[string]string{"a": "DB_A"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Create streams with snapshots on founding member a across multiple buckets.
+	appendedByID := map[string]store.Record{}
+	for _, id := range []string{"1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12"} {
+		ref := store.StreamRef{Type: "order", ID: id}
+		recs, err := a.Append(ctx, store.Append{
+			Writes: []store.Write{{Stream: ref, Expected: 0, Events: []store.NewEvent{{Case: "added", Data: []byte("1")}}}},
+			Snapshots: []store.SnapshotWrite{{
+				Stream: ref, StateVersion: "v1", Snapshot: store.Snapshot{Version: 1, Data: []byte(`{"n":1}`)},
+			}},
+		}, nil)
+		if err != nil || len(recs) != 1 {
+			t.Fatalf("append %s on a: %v %v", id, recs, err)
+		}
+		appendedByID[id] = recs[0]
+	}
+
+	// Move half the buckets from a -> b.
+	if err := reg.Add(ctx, "b", "DB_B"); err != nil {
+		t.Fatal(err)
+	}
+	if err := cl.Add(ctx, "b", b); err != nil {
+		t.Fatal(err)
+	}
+	if err := cl.WaitRebalanced(ctx); err != nil {
+		t.Fatal(err)
+	}
+	sourceA, err := a.Source(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sourceB, err := b.Source(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var movedID string
+	for id := range appendedByID {
+		owner, _, err := cl.Owner(store.StreamRef{Type: "order", ID: id})
+		if err == nil && owner == sourceB {
+			movedID = id
+			break
+		}
+	}
+	if movedID == "" {
+		t.Fatal("no stream ID routed to member b")
+	}
+	ref := store.StreamRef{Type: "order", ID: movedID}
+
+	// On retired cell a after moving a -> b, snapshot reads must also fail with ErrMoving.
+	if _, _, _, err := a.LoadFromSnapshot(ctx, ref, "v1", 0); !errors.Is(err, postgres.ErrMoving) {
+		t.Fatalf("LoadFromSnapshot on retired bucket cell a = %v, want ErrMoving", err)
+	}
+	if _, _, err := a.LoadSnapshot(ctx, ref, "v1", 0); !errors.Is(err, postgres.ErrMoving) {
+		t.Fatalf("LoadSnapshot on retired bucket cell a = %v, want ErrMoving", err)
+	}
+
+	// Delete the stream on b, then retire b so its bucket moves back b -> a.
+	if err := b.Delete(ctx, ref, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := reg.Remove(ctx, "b"); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		done, err := reg.Archive(ctx, "b", b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if done {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+	if err := cl.WaitRebalanced(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if owner, _, err := cl.Owner(ref); err != nil || owner != sourceA {
+		t.Fatalf("owner after draining b = %q (%v), want %q", owner, err, sourceA)
+	}
+
+	// On a (former owner), deleted events and snapshots must not resurrect.
+	if recs, err := store.Collect(a.Load(ctx, ref, store.Range{})); err != nil || len(recs) != 0 {
+		t.Fatalf("Load after round-trip delete = %v, %v; want empty", recs, err)
+	}
+	if _, hasSnap, tail, err := a.LoadFromSnapshot(ctx, ref, "v1", 0); err != nil || hasSnap || len(tail) != 0 {
+		t.Fatalf("LoadFromSnapshot after round-trip delete = hasSnap:%v tail:%v err:%v; want empty", hasSnap, tail, err)
+	}
+	if _, hasSnap, err := a.LoadSnapshot(ctx, ref, "v1", 0); err != nil || hasSnap {
+		t.Fatalf("LoadSnapshot after round-trip delete = hasSnap:%v err:%v; want none", hasSnap, err)
+	}
+	if _, err := a.Append(ctx, store.Append{Writes: []store.Write{{Stream: ref, Expected: 0, Events: []store.NewEvent{{Case: "added", Data: []byte("2")}}}}}, nil); !errors.Is(err, store.ErrDeleted) {
+		t.Fatalf("Append after round-trip delete = %v, want ErrDeleted", err)
+	}
+	// Original log on a remains intact for delivery/archive.
+	orig := appendedByID[movedID]
+	origLog, err := a.ReadShardAfter(ctx, orig.Shard, orig.Seq-1, 1)
+	if err != nil || len(origLog) != 1 || origLog[0].Seq != orig.Seq {
+		t.Fatalf("original log on a = %v, %v; want immutable record at %v", origLog, err, orig.Key())
+	}
+
+	// Moving the bucket away from a again (a -> c3) must succeed without copyStream failing on leftover events.
+	if err := reg.Add(ctx, "c3", "DB_C3"); err != nil {
+		t.Fatal(err)
+	}
+	if err := cl.Add(ctx, "c3", c3); err != nil {
+		t.Fatal(err)
+	}
+	if err := cl.WaitRebalanced(ctx); err != nil {
+		t.Fatalf("subsequent move after round-trip delete failed: %v", err)
+	}
+}
+
+func TestPassedValidatesSourceShardAndHead(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	dir, a := postgrestest.Open(t), postgrestest.Open(t)
+	cl, err := postgres.OpenCluster(ctx, dir, postgres.ClusterConfig{Domain: "orders", StreamType: "order", Buckets: 12}, map[string]*postgres.Store{"a": a})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cl.Close()
+	reg, err := cluster.Bootstrap(ctx, dir, map[string]string{"a": "DB_A"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := cluster.NewService(cl, reg)
+	out, err := svc.CommitDecision(ctx, v1.CommitDecisionRequest_builder{
+		StreamId: "11", Command: "order.add", CommandId: "k1",
+		Events: []*v1.DecidedEvent{v1.DecidedEvent_builder{EventCase: "added", Data: []byte("1")}.Build()},
+	}.Build())
+	if err != nil {
+		t.Fatal(err)
+	}
+	srcA, err := a.Source(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, localPos, err := store.PositionSource(out.GetToken())
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := store.ParseEventKey(localPos)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Empty token, unknown source, out-of-range shard, and ahead-of-head seq must be rejected.
+	for _, tc := range []struct {
+		name  string
+		token string
+	}{
+		{"empty", ""},
+		{"foreign_source", store.ScopePosition("foreign-db", "0:1")},
+		{"shard_out_of_range", store.ScopePosition(srcA, "99:1")},
+		{"ahead_of_head", store.ScopePosition(srcA, fmt.Sprintf("%d:%d", key.Shard, key.Seq+5))},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := svc.Passed(ctx, v1.PassedRequest_builder{Subscriber: "sub", Token: tc.token}.Build()); connect.CodeOf(err) != connect.CodeInvalidArgument {
+				t.Errorf("Passed(%s) = %v, want InvalidArgument", tc.name, err)
+			}
+		})
+	}
+
+	// Valid unacked token returns Passed=false; after Pull+Ack it returns Passed=true.
+	res, err := svc.Passed(ctx, v1.PassedRequest_builder{Subscriber: "sub", Token: out.GetToken()}.Build())
+	if err != nil || res.GetPassed() {
+		t.Fatalf("before ack: %v %v", res, err)
+	}
+	batch, err := svc.Pull(ctx, v1.PullRequest_builder{Subscriber: "sub"}.Build())
+	if err != nil || len(batch.GetRecords()) != 1 {
+		t.Fatalf("pull: %v %v", batch, err)
+	}
+	if _, err := svc.Ack(ctx, v1.AckRequest_builder{Subscriber: "sub", GrantId: batch.GetGrantId()}.Build()); err != nil {
+		t.Fatal(err)
+	}
+	res, err = svc.Passed(ctx, v1.PassedRequest_builder{Subscriber: "sub", Token: out.GetToken()}.Build())
+	if err != nil || !res.GetPassed() {
+		t.Fatalf("after ack: %v %v", res, err)
+	}
+}
+
+func TestDeliveryAndArchiveHandleDeletedStreamGaps(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	dir, a, b := postgrestest.Open(t), postgrestest.Open(t), postgrestest.Open(t)
+
+	// Find two stream IDs on the same shard.
+	firstID := "gap-1"
+	firstRef := store.StreamRef{Type: "order", ID: firstID}
+	targetShard := store.Shard(firstRef, a.Shards())
+	var secondID string
+	for i := 2; i < 10000; i++ {
+		cand := fmt.Sprintf("gap-%d", i)
+		if store.Shard(store.StreamRef{Type: "order", ID: cand}, a.Shards()) == targetShard {
+			secondID = cand
+			break
+		}
+	}
+	if secondID == "" {
+		t.Fatal("failed to find colliding shard stream")
+	}
+
+	// Append to both on founding DB a, then delete firstID to create a seq=1 gap before enrollment.
+	if _, err := a.Append(ctx, store.Append{Writes: []store.Write{{Stream: firstRef, Expected: 0, Events: []store.NewEvent{{Case: "added", Data: []byte("1")}}}}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	secondRef := store.StreamRef{Type: "order", ID: secondID}
+	kept, err := a.Append(ctx, store.Append{Writes: []store.Write{{Stream: secondRef, Expected: 0, Events: []store.NewEvent{{Case: "added", Data: []byte("2")}}}}}, nil)
+	if err != nil || len(kept) != 1 || kept[0].Seq != 2 {
+		t.Fatalf("append second: %v %v", kept, err)
+	}
+	if err := a.Delete(ctx, firstRef, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	cl, err := postgres.OpenCluster(ctx, dir, postgres.ClusterConfig{Domain: "orders", StreamType: "order", Buckets: 12}, map[string]*postgres.Store{"a": a})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cl.Close()
+	reg, err := cluster.Bootstrap(ctx, dir, map[string]string{"a": "DB_A"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := cluster.NewService(cl, reg)
+	srcA, err := a.Source(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keptToken := store.ScopePosition(srcA, kept[0].Key().String())
+
+	// Pull and Ack must cross the seq=1 gap cleanly on live DB a.
+	batch, err := svc.Pull(ctx, v1.PullRequest_builder{Subscriber: "live-sub"}.Build())
+	if err != nil || len(batch.GetRecords()) != 1 || batch.GetRecords()[0].GetPosition() != keptToken {
+		t.Fatalf("live pull across gap: %v %v", batch, err)
+	}
+	if _, err := svc.Ack(ctx, v1.AckRequest_builder{Subscriber: "live-sub", GrantId: batch.GetGrantId()}.Build()); err != nil {
+		t.Fatal(err)
+	}
+	if res, err := svc.Passed(ctx, v1.PassedRequest_builder{Subscriber: "live-sub", Token: keptToken}.Build()); err != nil || !res.GetPassed() {
+		t.Fatalf("live Passed across gap: %v %v", res, err)
+	}
+
+	// Add b, drain a, and Archive a despite the deleted-stream gap.
+	if err := reg.Add(ctx, "b", "DB_B"); err != nil {
+		t.Fatal(err)
+	}
+	if err := cl.Add(ctx, "b", b); err != nil {
+		t.Fatal(err)
+	}
+	if err := cl.WaitRebalanced(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := reg.Remove(ctx, "a"); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		done, err := reg.Archive(ctx, "a", a)
+		if err != nil {
+			t.Fatalf("Archive failed on deleted-stream gap: %v", err)
+		}
+		if done {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+
+	// A new subscriber pulling from archived source a must also succeed across the gap.
+	archBatch, err := svc.Pull(ctx, v1.PullRequest_builder{Subscriber: "arch-sub"}.Build())
+	if err != nil || len(archBatch.GetRecords()) != 1 || archBatch.GetRecords()[0].GetPosition() != keptToken {
+		t.Fatalf("archived pull across gap: %v %v", archBatch, err)
+	}
+	if _, err := svc.Ack(ctx, v1.AckRequest_builder{Subscriber: "arch-sub", GrantId: archBatch.GetGrantId()}.Build()); err != nil {
+		t.Fatal(err)
+	}
+	if res, err := svc.Passed(ctx, v1.PassedRequest_builder{Subscriber: "arch-sub", Token: keptToken}.Build()); err != nil || !res.GetPassed() {
+		t.Fatalf("archived Passed across gap: %v %v", res, err)
+	}
+}
+
+func TestDeliverySupportsMoreThanDefaultShards(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	dir := postgrestest.Open(t)
+	aPool := postgrestest.Pool(t)
+	a := postgres.New(aPool, postgres.WithShards(96))
+	if err := a.Migrate(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	cl, err := postgres.OpenCluster(ctx, dir, postgres.ClusterConfig{Domain: "orders", StreamType: "order", Buckets: 12}, map[string]*postgres.Store{"a": a})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cl.Close()
+	reg, err := cluster.Bootstrap(ctx, dir, map[string]string{"a": "DB_A"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := cluster.NewService(cl, reg)
+
+	// Find a stream ID hashing to shard >= 64.
+	var highShardID string
+	for i := range 1000 {
+		cand := fmt.Sprintf("hi-%d", i)
+		if store.Shard(store.StreamRef{Type: "order", ID: cand}, 96) >= 64 {
+			highShardID = cand
+			break
+		}
+	}
+	if highShardID == "" {
+		t.Fatal("failed to find stream ID for shard >= 64")
+	}
+	out, err := svc.CommitDecision(ctx, v1.CommitDecisionRequest_builder{
+		StreamId: highShardID, Command: "order.add", CommandId: "k1",
+		Events: []*v1.DecidedEvent{v1.DecidedEvent_builder{EventCase: "added", Data: []byte("1")}.Build()},
+	}.Build())
+	if err != nil {
+		t.Fatal(err)
+	}
+	batch, err := svc.Pull(ctx, v1.PullRequest_builder{Subscriber: "sub"}.Build())
+	if err != nil || len(batch.GetRecords()) != 1 || batch.GetRecords()[0].GetPosition() != out.GetToken() {
+		t.Fatalf("pull for shard >= 64: %v %v", batch, err)
+	}
+	if _, err := svc.Ack(ctx, v1.AckRequest_builder{Subscriber: "sub", GrantId: batch.GetGrantId()}.Build()); err != nil {
+		t.Fatal(err)
+	}
+	if res, err := svc.Passed(ctx, v1.PassedRequest_builder{Subscriber: "sub", Token: out.GetToken()}.Build()); err != nil || !res.GetPassed() {
+		t.Fatalf("Passed for shard >= 64: %v %v", res, err)
+	}
+}
+
+func TestReadHistoryPinnedThroughAndBounds(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	dir, a := postgrestest.Open(t), postgrestest.Open(t)
+	cl, err := postgres.OpenCluster(ctx, dir, postgres.ClusterConfig{Domain: "orders", StreamType: "order", Buckets: 12}, map[string]*postgres.Store{"a": a})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cl.Close()
+	svc := cluster.NewService(cl, nil)
+
+	events := make([]*v1.DecidedEvent, 300)
+	for i := range events {
+		events[i] = v1.DecidedEvent_builder{EventCase: "added", Data: []byte("1")}.Build()
+	}
+	if _, err := svc.CommitDecision(ctx, v1.CommitDecisionRequest_builder{
+		StreamId: "long-1", Command: "order.add", CommandId: "seed-300", Events: events,
+	}.Build()); err != nil {
+		t.Fatal(err)
+	}
+
+	// Pinned through_version well below stream head must return exactly 1..10.
+	page, err := svc.ReadHistory(ctx, v1.ReadHistoryRequest_builder{
+		StreamType: "order", StreamId: "long-1", AfterVersion: 0, ThroughVersion: 10,
+	}.Build())
+	if err != nil || page.GetThroughVersion() != 10 || len(page.GetRecords()) != 10 || page.GetRecords()[9].GetVersion() != 10 {
+		t.Fatalf("pinned ReadHistory(0..10) = through:%d len:%d err:%v", page.GetThroughVersion(), len(page.GetRecords()), err)
+	}
+
+	// Verify EXPLAIN ANALYZE stops at ~10 rows rather than scanning all 300.
+	ref := store.StreamRef{Type: "order", ID: "long-1"}
+	shard := store.Shard(ref, a.Shards())
+	rows, err := a.Pool().Query(ctx, `EXPLAIN (ANALYZE, FORMAT TEXT)
+		WITH active AS (SELECT EXISTS (SELECT 1 FROM urdr_partitions WHERE stream_type = $2 AND stream_id = urdr_partition_id($3) AND state = 'active') AS ok),
+		head AS (
+			SELECT CASE WHEN NOT active.ok THEN -1::INT8 WHEN $5::INT8 > 0 THEN $5::INT8 ELSE 0 END AS v, active.ok FROM active
+		)
+		SELECT 0::INT2 AS kind, ''::text AS origin, head.v AS version, 0::INT8 AS seq, NULL::bytea AS data, ''::text AS event_case FROM head
+		UNION ALL
+		SELECT 1::INT2 AS kind, h.origin, h.version, h.seq, h.data, h.event_case
+		FROM (
+			SELECT origin, version, seq, data, event_case
+			FROM (SELECT shard,seq,stream_type,stream_id,version,event_case,data,''::text AS origin FROM urdr_events
+			      UNION ALL SELECT shard,seq,stream_type,stream_id,version,event_case,data,origin FROM urdr_imports) AS history
+			WHERE (SELECT ok FROM head) AND shard = $1 AND stream_type = $2 AND stream_id = $3
+			  AND NOT EXISTS (SELECT 1 FROM urdr_deleted WHERE shard = $1 AND stream_type = $2 AND stream_id = $3)
+			  AND version > $4 AND version <= (SELECT v FROM head)
+			ORDER BY version ASC LIMIT $6
+		) h ORDER BY kind, version`, shard, "order", "long-1", int64(0), int64(10), 256)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var planLines []string
+	for rows.Next() {
+		var line string
+		if err := rows.Scan(&line); err != nil {
+			t.Fatal(err)
+		}
+		planLines = append(planLines, line)
+	}
+	fullPlan := strings.Join(planLines, "\n")
+	if strings.Contains(fullPlan, "rows=300") {
+		t.Errorf("ReadHistoryPage scanned all 300 rows instead of bounding by through_version:\n%s", fullPlan)
+	}
+
+	// after > head and after > MaxInt64 must both return InvalidArgument.
+	if _, err := svc.ReadHistory(ctx, v1.ReadHistoryRequest_builder{
+		StreamType: "order", StreamId: "long-1", AfterVersion: 301,
+	}.Build()); connect.CodeOf(err) != connect.CodeInvalidArgument {
+		t.Errorf("after > head returned %v, want InvalidArgument", err)
+	}
+	if _, err := svc.ReadHistory(ctx, v1.ReadHistoryRequest_builder{
+		StreamType: "order", StreamId: "long-1", AfterVersion: uint64(math.MaxInt64) + 1,
+	}.Build()); connect.CodeOf(err) != connect.CodeInvalidArgument {
+		t.Errorf("after > MaxInt64 returned %v, want InvalidArgument", err)
+	}
+}
+
+func TestDeliveryAdvancesDeletedTail(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	dir, a := postgrestest.Open(t), postgrestest.Open(t)
+	cl, err := postgres.OpenCluster(ctx, dir, postgres.ClusterConfig{Domain: "orders", StreamType: "order", Buckets: 12}, map[string]*postgres.Store{"a": a})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cl.Close()
+	reg, err := cluster.Bootstrap(ctx, dir, map[string]string{"a": "DB_A"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := cluster.NewService(cl, reg)
+
+	// Find two stream IDs on the same shard.
+	firstID := "tail-1"
+	targetShard := store.Shard(store.StreamRef{Type: "order", ID: firstID}, a.Shards())
+	var secondID string
+	for i := 2; i < 10000; i++ {
+		cand := fmt.Sprintf("tail-%d", i)
+		if store.Shard(store.StreamRef{Type: "order", ID: cand}, a.Shards()) == targetShard {
+			secondID = cand
+			break
+		}
+	}
+	if secondID == "" {
+		t.Fatal("failed to find colliding shard stream")
+	}
+	out1, err := svc.CommitDecision(ctx, v1.CommitDecisionRequest_builder{
+		StreamId: firstID, Command: "order.add", CommandId: "t1",
+		Events: []*v1.DecidedEvent{v1.DecidedEvent_builder{EventCase: "added", Data: []byte("1")}.Build()},
+	}.Build())
+	if err != nil {
+		t.Fatal(err)
+	}
+	out2, err := svc.CommitDecision(ctx, v1.CommitDecisionRequest_builder{
+		StreamId: secondID, Command: "order.add", CommandId: "t2",
+		Events: []*v1.DecidedEvent{v1.DecidedEvent_builder{EventCase: "added", Data: []byte("2")}.Build()},
+	}.Build())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Delete the tail stream (seq=2) before the subscriber pulls.
+	if err := a.Delete(ctx, store.StreamRef{Type: "order", ID: secondID}, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	// First Pull delivers seq=1; Ack advances ack to 1.
+	batch, err := svc.Pull(ctx, v1.PullRequest_builder{Subscriber: "sub"}.Build())
+	if err != nil || len(batch.GetRecords()) != 1 || batch.GetRecords()[0].GetPosition() != out1.GetToken() {
+		t.Fatalf("first pull: %v %v", batch, err)
+	}
+	if _, err := svc.Ack(ctx, v1.AckRequest_builder{Subscriber: "sub", GrantId: batch.GetGrantId()}.Build()); err != nil {
+		t.Fatal(err)
+	}
+
+	// Next Pull sees no live events past ack=1 and advances ack past the deleted tail (seq=2).
+	empty, err := svc.Pull(ctx, v1.PullRequest_builder{Subscriber: "sub"}.Build())
+	if err != nil || empty.GetGrantId() != "" {
+		t.Fatalf("second pull: %v %v", empty, err)
+	}
+	if res, err := svc.Passed(ctx, v1.PassedRequest_builder{Subscriber: "sub", Token: out2.GetToken()}.Build()); err != nil || !res.GetPassed() {
+		t.Fatalf("Passed on deleted tail after pull = %v, %v; want Passed=true", res, err)
+	}
 }

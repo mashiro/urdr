@@ -129,8 +129,9 @@ an external application actually performed its work.
 ## Audit, repair and rollout
 
 Capture an immutable per-shard upper key and total in the same read.
-Scan up to that cut in bounded transactions. Check count, log against
-history, stream versions, replay outcomes and checkpoint membership.
+Scan up to that cut in bounded transactions. Check count, log row digests,
+log-to-history links, and stream versions (current implementation does not yet
+audit `outcome` keys or subscriber `lane` checkpoints; see issue #235).
 Use the original positions to reconcile application receipts through
 an independently captured acknowledged cut. The application owns SQL
 access. Include periodic full rescans to catch damage below an earlier

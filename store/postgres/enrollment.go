@@ -43,6 +43,7 @@ BEGIN
  RETURN NEW;
 END $$;
 CREATE TRIGGER urdr_ownership BEFORE INSERT OR UPDATE OR DELETE ON urdr_streams FOR EACH ROW EXECUTE FUNCTION urdr_check_owner();
+CREATE TRIGGER urdr_ownership BEFORE INSERT OR UPDATE ON urdr_snapshots FOR EACH ROW EXECUTE FUNCTION urdr_check_owner();
 CREATE TRIGGER urdr_ownership BEFORE INSERT OR UPDATE ON urdr_commands FOR EACH ROW EXECUTE FUNCTION urdr_check_owner();
 CREATE TRIGGER urdr_ownership BEFORE INSERT OR UPDATE ON urdr_deleted FOR EACH ROW EXECUTE FUNCTION urdr_check_owner();
 CREATE TRIGGER urdr_ownership BEFORE INSERT OR UPDATE ON urdr_unique FOR EACH ROW EXECUTE FUNCTION urdr_check_owner();
@@ -52,7 +53,7 @@ CREATE TRIGGER urdr_ownership BEFORE INSERT OR UPDATE ON urdr_timers FOR EACH RO
 // enroll serializes local setup across replicas. The directory can commit
 // first, so installing the local guard must be safe to retry.
 func (p partitionDomain) enroll(ctx context.Context, cell *Store, name, directory, source string) error {
-	return pgx.BeginFunc(ctx, cell.pool, func(tx pgx.Tx) error {
+	if err := pgx.BeginFunc(ctx, cell.pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(1970431090)`); err != nil {
 			return err
 		}
@@ -86,13 +87,17 @@ func (p partitionDomain) enroll(ctx context.Context, cell *Store, name, director
 		}
 		_, err = tx.Exec(ctx, `INSERT INTO urdr_meta VALUES('partition_cell',json_build_array($1::text,$2::text,$3::text,$4::text)::text)`, directory, p.domain, p.typ, name)
 		return err
-	})
+	}); err != nil {
+		return err
+	}
+	cell.cellReads.Store(true)
+	return nil
 }
 
 // lockForEnrollment prevents writes from invalidating the initial checks
 // before ownership triggers are installed.
 func (p partitionDomain) lockForEnrollment(ctx context.Context, tx pgx.Tx) error {
-	if _, err := tx.Exec(ctx, `LOCK TABLE urdr_streams,urdr_commands,urdr_deleted,urdr_unique,urdr_schedule,urdr_timers IN SHARE ROW EXCLUSIVE MODE`); err != nil {
+	if _, err := tx.Exec(ctx, `LOCK TABLE urdr_streams,urdr_snapshots,urdr_commands,urdr_deleted,urdr_unique,urdr_schedule,urdr_timers IN SHARE ROW EXCLUSIVE MODE`); err != nil {
 		return err
 	}
 	var incompatible bool

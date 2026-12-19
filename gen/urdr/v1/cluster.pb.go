@@ -201,6 +201,11 @@ type ClusterRecord struct {
 	xxx_hidden_RecordedMicros int64                  `protobuf:"varint,5,opt,name=recorded_micros,json=recordedMicros,proto3"`
 	xxx_hidden_Command        string                 `protobuf:"bytes,6,opt,name=command,proto3"`
 	xxx_hidden_StreamType     string                 `protobuf:"bytes,7,opt,name=stream_type,json=streamType,proto3"`
+	xxx_hidden_RunId          string                 `protobuf:"bytes,8,opt,name=run_id,json=runId,proto3"`
+	xxx_hidden_CausedBy       string                 `protobuf:"bytes,9,opt,name=caused_by,json=causedBy,proto3"`
+	xxx_hidden_CorrelationId  string                 `protobuf:"bytes,10,opt,name=correlation_id,json=correlationId,proto3"`
+	xxx_hidden_Actor          string                 `protobuf:"bytes,11,opt,name=actor,proto3"`
+	xxx_hidden_TraceParent    string                 `protobuf:"bytes,12,opt,name=trace_parent,json=traceParent,proto3"`
 	unknownFields             protoimpl.UnknownFields
 	sizeCache                 protoimpl.SizeCache
 }
@@ -279,6 +284,41 @@ func (x *ClusterRecord) GetStreamType() string {
 	return ""
 }
 
+func (x *ClusterRecord) GetRunId() string {
+	if x != nil {
+		return x.xxx_hidden_RunId
+	}
+	return ""
+}
+
+func (x *ClusterRecord) GetCausedBy() string {
+	if x != nil {
+		return x.xxx_hidden_CausedBy
+	}
+	return ""
+}
+
+func (x *ClusterRecord) GetCorrelationId() string {
+	if x != nil {
+		return x.xxx_hidden_CorrelationId
+	}
+	return ""
+}
+
+func (x *ClusterRecord) GetActor() string {
+	if x != nil {
+		return x.xxx_hidden_Actor
+	}
+	return ""
+}
+
+func (x *ClusterRecord) GetTraceParent() string {
+	if x != nil {
+		return x.xxx_hidden_TraceParent
+	}
+	return ""
+}
+
 func (x *ClusterRecord) SetStreamId(v string) {
 	x.xxx_hidden_StreamId = v
 }
@@ -307,6 +347,26 @@ func (x *ClusterRecord) SetStreamType(v string) {
 	x.xxx_hidden_StreamType = v
 }
 
+func (x *ClusterRecord) SetRunId(v string) {
+	x.xxx_hidden_RunId = v
+}
+
+func (x *ClusterRecord) SetCausedBy(v string) {
+	x.xxx_hidden_CausedBy = v
+}
+
+func (x *ClusterRecord) SetCorrelationId(v string) {
+	x.xxx_hidden_CorrelationId = v
+}
+
+func (x *ClusterRecord) SetActor(v string) {
+	x.xxx_hidden_Actor = v
+}
+
+func (x *ClusterRecord) SetTraceParent(v string) {
+	x.xxx_hidden_TraceParent = v
+}
+
 func (x *ClusterRecord) HasEvent() bool {
 	if x == nil {
 		return false
@@ -328,6 +388,11 @@ type ClusterRecord_builder struct {
 	RecordedMicros int64
 	Command        string
 	StreamType     string
+	RunId          string
+	CausedBy       string
+	CorrelationId  string
+	Actor          string
+	TraceParent    string
 }
 
 func (b0 ClusterRecord_builder) Build() *ClusterRecord {
@@ -341,6 +406,11 @@ func (b0 ClusterRecord_builder) Build() *ClusterRecord {
 	x.xxx_hidden_RecordedMicros = b.RecordedMicros
 	x.xxx_hidden_Command = b.Command
 	x.xxx_hidden_StreamType = b.StreamType
+	x.xxx_hidden_RunId = b.RunId
+	x.xxx_hidden_CausedBy = b.CausedBy
+	x.xxx_hidden_CorrelationId = b.CorrelationId
+	x.xxx_hidden_Actor = b.Actor
+	x.xxx_hidden_TraceParent = b.TraceParent
 	return m0
 }
 
@@ -671,6 +741,11 @@ type CommitDecisionRequest struct {
 	xxx_hidden_Events          *[]*DecidedEvent       `protobuf:"bytes,6,rep,name=events,proto3"`
 	xxx_hidden_Rejection       []byte                 `protobuf:"bytes,7,opt,name=rejection,proto3"`
 	xxx_hidden_StreamType      string                 `protobuf:"bytes,8,opt,name=stream_type,json=streamType,proto3"`
+	xxx_hidden_RunId           string                 `protobuf:"bytes,9,opt,name=run_id,json=runId,proto3"`
+	xxx_hidden_CausedBy        string                 `protobuf:"bytes,10,opt,name=caused_by,json=causedBy,proto3"`
+	xxx_hidden_CorrelationId   string                 `protobuf:"bytes,11,opt,name=correlation_id,json=correlationId,proto3"`
+	xxx_hidden_Actor           string                 `protobuf:"bytes,12,opt,name=actor,proto3"`
+	xxx_hidden_TraceParent     string                 `protobuf:"bytes,13,opt,name=trace_parent,json=traceParent,proto3"`
 	unknownFields              protoimpl.UnknownFields
 	sizeCache                  protoimpl.SizeCache
 }
@@ -758,6 +833,41 @@ func (x *CommitDecisionRequest) GetStreamType() string {
 	return ""
 }
 
+func (x *CommitDecisionRequest) GetRunId() string {
+	if x != nil {
+		return x.xxx_hidden_RunId
+	}
+	return ""
+}
+
+func (x *CommitDecisionRequest) GetCausedBy() string {
+	if x != nil {
+		return x.xxx_hidden_CausedBy
+	}
+	return ""
+}
+
+func (x *CommitDecisionRequest) GetCorrelationId() string {
+	if x != nil {
+		return x.xxx_hidden_CorrelationId
+	}
+	return ""
+}
+
+func (x *CommitDecisionRequest) GetActor() string {
+	if x != nil {
+		return x.xxx_hidden_Actor
+	}
+	return ""
+}
+
+func (x *CommitDecisionRequest) GetTraceParent() string {
+	if x != nil {
+		return x.xxx_hidden_TraceParent
+	}
+	return ""
+}
+
 func (x *CommitDecisionRequest) SetStreamId(v string) {
 	x.xxx_hidden_StreamId = v
 }
@@ -796,6 +906,26 @@ func (x *CommitDecisionRequest) SetStreamType(v string) {
 	x.xxx_hidden_StreamType = v
 }
 
+func (x *CommitDecisionRequest) SetRunId(v string) {
+	x.xxx_hidden_RunId = v
+}
+
+func (x *CommitDecisionRequest) SetCausedBy(v string) {
+	x.xxx_hidden_CausedBy = v
+}
+
+func (x *CommitDecisionRequest) SetCorrelationId(v string) {
+	x.xxx_hidden_CorrelationId = v
+}
+
+func (x *CommitDecisionRequest) SetActor(v string) {
+	x.xxx_hidden_Actor = v
+}
+
+func (x *CommitDecisionRequest) SetTraceParent(v string) {
+	x.xxx_hidden_TraceParent = v
+}
+
 type CommitDecisionRequest_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
@@ -807,8 +937,13 @@ type CommitDecisionRequest_builder struct {
 	Payload []byte
 	Events  []*DecidedEvent
 	// Serialized application rejection; mutually exclusive with events.
-	Rejection  []byte
-	StreamType string
+	Rejection     []byte
+	StreamType    string
+	RunId         string
+	CausedBy      string
+	CorrelationId string
+	Actor         string
+	TraceParent   string
 }
 
 func (b0 CommitDecisionRequest_builder) Build() *CommitDecisionRequest {
@@ -823,6 +958,11 @@ func (b0 CommitDecisionRequest_builder) Build() *CommitDecisionRequest {
 	x.xxx_hidden_Events = &b.Events
 	x.xxx_hidden_Rejection = b.Rejection
 	x.xxx_hidden_StreamType = b.StreamType
+	x.xxx_hidden_RunId = b.RunId
+	x.xxx_hidden_CausedBy = b.CausedBy
+	x.xxx_hidden_CorrelationId = b.CorrelationId
+	x.xxx_hidden_Actor = b.Actor
+	x.xxx_hidden_TraceParent = b.TraceParent
 	return m0
 }
 
@@ -1313,7 +1453,7 @@ const file_urdr_v1_cluster_proto_rawDesc = "" +
 	"streamType\"p\n" +
 	"\x13ReadHistoryResponse\x120\n" +
 	"\arecords\x18\x01 \x03(\v2\x16.urdr.v1.ClusterRecordR\arecords\x12'\n" +
-	"\x0fthrough_version\x18\x02 \x01(\x04R\x0ethroughVersion\"\xf3\x01\n" +
+	"\x0fthrough_version\x18\x02 \x01(\x04R\x0ethroughVersion\"\x87\x03\n" +
 	"\rClusterRecord\x12\x1b\n" +
 	"\tstream_id\x18\x01 \x01(\tR\bstreamId\x12\x18\n" +
 	"\aversion\x18\x02 \x01(\x04R\aversion\x12\x1a\n" +
@@ -1322,7 +1462,13 @@ const file_urdr_v1_cluster_proto_rawDesc = "" +
 	"\x0frecorded_micros\x18\x05 \x01(\x03R\x0erecordedMicros\x12\x18\n" +
 	"\acommand\x18\x06 \x01(\tR\acommand\x12\x1f\n" +
 	"\vstream_type\x18\a \x01(\tR\n" +
-	"streamType\"A\n" +
+	"streamType\x12\x15\n" +
+	"\x06run_id\x18\b \x01(\tR\x05runId\x12\x1b\n" +
+	"\tcaused_by\x18\t \x01(\tR\bcausedBy\x12%\n" +
+	"\x0ecorrelation_id\x18\n" +
+	" \x01(\tR\rcorrelationId\x12\x14\n" +
+	"\x05actor\x18\v \x01(\tR\x05actor\x12!\n" +
+	"\ftrace_parent\x18\f \x01(\tR\vtraceParent\"A\n" +
 	"\fDecidedEvent\x12\x1d\n" +
 	"\n" +
 	"event_case\x18\x01 \x01(\tR\teventCase\x12\x12\n" +
@@ -1339,7 +1485,7 @@ const file_urdr_v1_cluster_proto_rawDesc = "" +
 	"\x16_history_after_version\"\x8b\x01\n" +
 	"\x16LookupDecisionResponse\x129\n" +
 	"\aoutcome\x18\x01 \x01(\v2\x1f.urdr.v1.CommitDecisionResponseR\aoutcome\x126\n" +
-	"\ahistory\x18\x02 \x01(\v2\x1c.urdr.v1.ReadHistoryResponseR\ahistory\"\xa0\x02\n" +
+	"\ahistory\x18\x02 \x01(\v2\x1c.urdr.v1.ReadHistoryResponseR\ahistory\"\xb4\x03\n" +
 	"\x15CommitDecisionRequest\x12\x1b\n" +
 	"\tstream_id\x18\x01 \x01(\tR\bstreamId\x12)\n" +
 	"\x10expected_version\x18\x02 \x01(\x04R\x0fexpectedVersion\x12\x18\n" +
@@ -1350,7 +1496,13 @@ const file_urdr_v1_cluster_proto_rawDesc = "" +
 	"\x06events\x18\x06 \x03(\v2\x15.urdr.v1.DecidedEventR\x06events\x12\x1c\n" +
 	"\trejection\x18\a \x01(\fR\trejection\x12\x1f\n" +
 	"\vstream_type\x18\b \x01(\tR\n" +
-	"streamType\"\x82\x01\n" +
+	"streamType\x12\x15\n" +
+	"\x06run_id\x18\t \x01(\tR\x05runId\x12\x1b\n" +
+	"\tcaused_by\x18\n" +
+	" \x01(\tR\bcausedBy\x12%\n" +
+	"\x0ecorrelation_id\x18\v \x01(\tR\rcorrelationId\x12\x14\n" +
+	"\x05actor\x18\f \x01(\tR\x05actor\x12!\n" +
+	"\ftrace_parent\x18\r \x01(\tR\vtraceParent\"\x82\x01\n" +
 	"\x16CommitDecisionResponse\x12\x18\n" +
 	"\aversion\x18\x01 \x01(\x04R\aversion\x12\x14\n" +
 	"\x05token\x18\x02 \x01(\tR\x05token\x12\x1c\n" +

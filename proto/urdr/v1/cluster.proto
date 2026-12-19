@@ -34,6 +34,11 @@ message ClusterRecord {
   int64 recorded_micros = 5;
   string command = 6;
   string stream_type = 7;
+  string run_id = 8;
+  string caused_by = 9;
+  string correlation_id = 10;
+  string actor = 11;
+  string trace_parent = 12;
 }
 
 message DecidedEvent {
@@ -68,6 +73,11 @@ message CommitDecisionRequest {
   // Serialized application rejection; mutually exclusive with events.
   bytes rejection = 7;
   string stream_type = 8;
+  string run_id = 9;
+  string caused_by = 10;
+  string correlation_id = 11;
+  string actor = 12;
+  string trace_parent = 13;
 }
 
 message CommitDecisionResponse {

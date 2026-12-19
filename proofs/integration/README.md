@@ -13,8 +13,10 @@ streams is intentional. In store/postgres/followers.go, ReadAfter tracks
 selected shards while building its merge queues. Each selected shard
 contributes once. The public API is unchanged.
 
-[Results](../results.md) include eight passing configurations,
-eleven injected violations and the previous ordering failure as a control.
+[Results](../results.md) summarize 27 TLC configurations across commands,
+handoff, subscriber, and FoundationDB models (including passing runs and
+injected fault controls); `proofs/integration/cases` runs 34 configurations in
+total including the 7 consistency/read runs documented in their subdirectories.
 The [read checks](../consistency/read/README.md) cover 22,826 Go cases
 and replay the former conversion failure separately. The [snapshot
 exercise](../consistency/README.md) also passed with its control detected.

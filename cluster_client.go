@@ -2,6 +2,7 @@ package urdr
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"slices"
 	"strings"
@@ -15,6 +16,7 @@ import (
 	"github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
 	"github.com/mashiro/urdr/internal/engine"
 	"github.com/mashiro/urdr/store"
+	"go.opentelemetry.io/otel/trace"
 	statuspb "google.golang.org/genproto/googleapis/rpc/status"
 	"google.golang.org/protobuf/proto"
 )
@@ -153,7 +155,7 @@ func (s *Stream[S, E]) remoteFold(ctx context.Context, id string, through uint64
 	}
 }
 
-func (c *Command[S, C]) executeRemote(ctx context.Context, cmd C, refs []store.StreamRef, key string, hash []byte, expected uint64) (Result[S], error) {
+func (c *Command[S, C]) executeRemote(ctx context.Context, cmd C, refs []store.StreamRef, key string, hash []byte, expected uint64, meta store.Metadata, traceParent string) (Result[S], error) {
 	var zero Result[S]
 	if len(refs) != 1 {
 		return zero, singleStoreError()
@@ -213,7 +215,19 @@ func (c *Command[S, C]) executeRemote(ctx context.Context, cmd C, refs []store.S
 			}
 			return zero, err
 		}
-		req := v1.CommitDecisionRequest_builder{StreamType: refs[0].Type, StreamId: refs[0].ID, ExpectedVersion: versions[0], Command: c.name, CommandId: key, Payload: hash}.Build()
+		req := v1.CommitDecisionRequest_builder{
+			StreamType:      refs[0].Type,
+			StreamId:        refs[0].ID,
+			ExpectedVersion: versions[0],
+			Command:         c.name,
+			CommandId:       key,
+			Payload:         hash,
+			RunId:           meta.RunID,
+			CausedBy:        meta.CausedBy.String(),
+			CorrelationId:   meta.CorrelationID,
+			Actor:           meta.Actor,
+			TraceParent:     traceParent,
+		}.Build()
 		var next S
 		var events [][]store.NewEvent
 		if expected != 0 && versions[0] != expected {
@@ -392,21 +406,42 @@ func (r *Reactor) pull(ctx context.Context) error {
 		record.Version = rec.GetVersion()
 		record.RecordedAt = time.UnixMicro(rec.GetRecordedMicros())
 		record.Metadata.Command = rec.GetCommand()
+		record.Metadata.RunID = rec.GetRunId()
+		record.Metadata.CorrelationID = rec.GetCorrelationId()
+		record.Metadata.Actor = rec.GetActor()
+		record.TraceContext = rec.GetTraceParent()
+		if cb := rec.GetCausedBy(); cb != "" {
+			key, err := store.ParseEventKey(cb)
+			if err != nil {
+				return connect.NewError(connect.CodeDataLoss, "invalid caused_by event key")
+			}
+			record.Metadata.CausedBy = key
+		}
 		record.Case = rec.GetEvent().GetEventCase()
 		record.Data = rec.GetEvent().GetData()
 		records = append(records, record)
 	}
-	if r.batch != nil {
-		n, _, err := r.batch(ctx, nil, records, nil)
-		if err != nil || n != len(records) {
-			return err
-		}
-	} else {
-		for _, rec := range records {
-			for _, h := range r.handlers[rec.Stream.Type] {
-				if err := h(ctx, rec, &cause{eventRecord: rec}); err != nil {
+	if len(records) > 0 {
+		shard := workerShard{records[0].Source, records[0].Shard}
+		if r.batch != nil {
+			n, _, err := r.batch(ctx, nil, records, nil)
+			if err != nil {
+				r.setErr(shard, err)
+				return err
+			}
+			if n != len(records) {
+				err := errors.New("urdr: remote batch observer did not consume all records")
+				r.setErr(shard, err)
+				return err
+			}
+			r.setErr(shard, nil)
+		} else {
+			for _, rec := range records {
+				if err := r.observeRemote(ctx, rec); err != nil {
+					r.setErr(workerShard{rec.Source, rec.Shard}, err)
 					return err
 				}
+				r.setErr(workerShard{rec.Source, rec.Shard}, nil)
 			}
 		}
 	}
@@ -415,6 +450,27 @@ func (r *Reactor) pull(ctx context.Context) error {
 	}
 	_, err = c.Ack(ctx, v1.AckRequest_builder{Subscriber: r.name, GrantId: batch.GetGrantId()}.Build())
 	return err
+}
+
+func (r *Reactor) observeRemote(ctx context.Context, rec store.Record) (err error) {
+	handlers := r.handlers[rec.Stream.Type]
+	if len(handlers) == 0 {
+		return nil
+	}
+	t := r.app.telemetry
+	who := reactorAttrs(r)
+	ctx, links := continuing(ctx, rec.TraceContext)
+	ctx, span := t.tracer.Start(ctx, "urdr.observe "+r.name, trace.WithSpanKind(trace.SpanKindConsumer), trace.WithLinks(links...),
+		trace.WithAttributes(append(who, streamAttr(rec.Stream.String()), eventAttr(rec), eventKeyAttr(rec.Key()))...))
+	defer func() { t.endReaction(ctx, span, who, 1, err) }()
+	c := &cause{eventRecord: rec, reactor: r.name, key: rec.Key(), storedAt: storedAt(rec), origin: following(rec), app: r.app}
+	ctx = withOrigin(ctx, c.origin)
+	for _, h := range handlers {
+		if err = h(ctx, rec, c); err != nil {
+			return engine.ApplyError{Key: rec.Key(), Err: err}
+		}
+	}
+	return nil
 }
 
 func checkEndpoint(ctx context.Context, client *http.Client, endpoint string) error {

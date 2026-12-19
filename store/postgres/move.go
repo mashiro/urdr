@@ -222,7 +222,7 @@ func copyStream(ctx context.Context, from, to pgx.Tx, ref store.StreamRef, shard
 	} else {
 		rows, err = from.Query(ctx, `SELECT `+historyColumns+`,
     COALESCE(NULLIF(origin,''),$4) AS origin FROM `+streamHistory+`
-    WHERE shard=$1 AND stream_type=$2 AND stream_id=$3 ORDER BY version`, shard, ref.Type, ref.ID, origin)
+    WHERE shard=$1 AND stream_type=$2 AND stream_id=$3 AND `+notDeletedSQL+` ORDER BY version`, shard, ref.Type, ref.ID, origin)
 	}
 	if err != nil {
 		return err
