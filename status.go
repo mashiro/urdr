@@ -36,10 +36,35 @@ type Progress struct {
 	Paused      bool
 }
 
-// Status reads aggregate progress across all shards from PostgreSQL.
+// Status reads aggregate progress across all shards from storage.
 func (a *App) Status(ctx context.Context) (Status, error) {
 	if a.remote != nil {
-		return Status{}, singleStoreError()
+		if a.remote.status == nil {
+			return Status{}, singleStoreError()
+		}
+		reactors := make([]string, len(a.reactors))
+		for i, r := range a.reactors {
+			reactors[i] = r.name
+		}
+		ps, err := a.remote.status(ctx, reactors)
+		if err != nil {
+			return Status{}, err
+		}
+		byName := make(map[string]*Reactor, len(a.reactors))
+		for _, r := range a.reactors {
+			byName[r.name] = r
+		}
+		for i := range ps {
+			if r := byName[ps[i].Name]; r != nil {
+				if err := r.Err(); err != nil {
+					if ps[i].Err == nil {
+						ps[i].Err = err
+					}
+					ps[i].Stopped = true
+				}
+			}
+		}
+		return Status{Reactors: ps}, nil
 	}
 	reactors := make([]string, len(a.reactors))
 	for i, r := range a.reactors {

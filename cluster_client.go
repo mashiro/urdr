@@ -31,6 +31,13 @@ type ClusterClient interface {
 	Check(context.Context) error
 }
 
+// ClusterStatus is an optional interface a ClusterClient can implement to
+// report per-subscriber delivery progress for App.Status, urdrtest.Settle,
+// and OpenTelemetry lag metrics.
+type ClusterStatus interface {
+	SubscriberProgress(ctx context.Context, subscribers []string) ([]Progress, error)
+}
+
 // ConnectClient attaches typed handlers to an in-process cluster client.
 // The caller owns the client. The same feature limits as Connect apply.
 func ConnectClient(client ClusterClient, opts ...Option) *App {
@@ -38,15 +45,20 @@ func ConnectClient(client ClusterClient, opts ...Option) *App {
 	if len(types) == 0 || slices.Contains(types, "") {
 		panic("urdr: empty cluster stream type")
 	}
+	var statusFn func(context.Context, []string) ([]Progress, error)
+	if cs, ok := client.(ClusterStatus); ok {
+		statusFn = cs.SubscriberProgress
+	}
 	return newApp(nil, nil, append(opts, func(a *App) {
-		a.remote = &remoteClient{ClusterServiceClient: client, types: types, check: client.Check}
+		a.remote = &remoteClient{ClusterServiceClient: client, types: types, check: client.Check, status: statusFn}
 	})...)
 }
 
 type remoteClient struct {
 	urdrv1connect.ClusterServiceClient
-	types []string
-	check func(context.Context) error
+	types  []string
+	check  func(context.Context) error
+	status func(context.Context, []string) ([]Progress, error)
 }
 
 // proposalRef limits a speculative fold to the initial CAS for one stream.
@@ -423,10 +435,25 @@ func (a *App) runRemote(ctx context.Context, c *runConfig) {
 		}
 		for range r.workers {
 			wg.Go(func() {
+				var lastWarn time.Time
+				fails := 0
 				for ctx.Err() == nil {
-					if err := r.pull(ctx); err != nil && !remotePause(ctx) {
-						return
+					if err := r.pull(ctx); err != nil {
+						if ctx.Err() != nil {
+							return
+						}
+						fails++
+						if now := time.Now(); lastWarn.IsZero() || now.Sub(lastWarn) >= 10*time.Second {
+							slog.WarnContext(ctx, "urdr: remote observer failed; retrying", "reactor", r.name, "err", err)
+							lastWarn = now
+						}
+						if !remoteRetry(ctx, fails) {
+							return
+						}
+						continue
 					}
+					fails = 0
+					lastWarn = time.Time{}
 				}
 			})
 		}

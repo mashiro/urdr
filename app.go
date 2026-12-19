@@ -93,7 +93,7 @@ func newApp(s store.Store, c store.Cluster, opts ...Option) *App {
 	if a.tracerProvider != nil && s != nil {
 		s.Trace(a.tracerProvider)
 	}
-	if a.remote == nil {
+	if a.remote == nil || a.remote.status != nil {
 		a.observeStatus(a.telemetry.meter)
 	}
 	return a

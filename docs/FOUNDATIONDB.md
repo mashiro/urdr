@@ -59,10 +59,13 @@ func create(ctx context.Context, file, id, commandID string) error {
 ```
 
 See [TestTasks](../store/foundationdb/client_test.go) for two writers,
-a lost response, a cold StateAt read, Observe, Run and Await. The client
+a lost response, a cold `State` read, `Observe`, `ObserveTo`, `Run`, `Await`,
+`App.Status`, `urdrtest.Settle`, and `foundationdb.Audit`. The client
 implements all `ClusterService` operations directly (`ReadHistory`,
 `ReadStreamPage`, `LookupDecision`, `CommitDecision`, `Pull`, `RenewGrant`,
-`Ack`, `Passed`, `CaptureReplay`, and `ReadReplay`), including per-stream
+`Ack`, `Passed`, `CaptureReplay`, and `ReadReplay`) as well as
+`urdr.ClusterStatus` (enabling `App.Status`, `urdrtest.Settle`, and
+OpenTelemetry `urdr.lag.events` / `urdr.stopped` metrics), including per-stream
 snapshots (up to 64 KiB; larger snapshots are skipped without failing the
 commit) when `SnapshotEvery` is configured and adaptive sharded background
 pruning of ephemeral unkeyed outcomes after one hour (use
@@ -70,7 +73,9 @@ pruning of ephemeral unkeyed outcomes after one hour (use
 expire explicit command outcomes as well — positive values below 10s are
 raised to 10s, and after expiry a retried or redelivered command with the
 same key executes again, so size retention above your maximum retry and
-redelivery window). App.Store returns nil and
+redelivery window). For fast unit and integration tests without a running
+FoundationDB server or cgo, pass `urdrtest.NewCluster(streamTypes...)` to
+`urdr.ConnectClient`. App.Store returns nil and
 App.Migrate does nothing. App.Check verifies the durable binding and fails
 with `DataLoss` if the log audit has halted the cell; it does not certify
 delivery progress. Use the PostgreSQL store for multi-stream commands,

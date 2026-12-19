@@ -3,6 +3,7 @@
 package fdbcell
 
 import (
+	"context"
 	"fmt"
 	"sort"
 	"strings"
@@ -11,6 +12,78 @@ import (
 	"github.com/apple/foundationdb/bindings/go/src/fdb/tuple"
 	"github.com/mashiro/urdr/store"
 )
+
+// SubscriberProgress reports one subscriber's aggregate progress across all shards.
+type SubscriberProgress struct {
+	Source      string
+	Name        string
+	TotalEvents uint64
+	Behind      uint64
+	Halted      bool
+}
+
+// SubscriberProgress reads all shard counters and each named subscriber's lanes
+// at one read version.
+func (g *gateway) SubscriberProgress(ctx context.Context, names []string) ([]SubscriberProgress, error) {
+	if len(names) == 0 {
+		return nil, nil
+	}
+	out, err := run(ctx, g.db.ReadTransact, func(tx fdb.ReadTransaction) (*[]SubscriberProgress, error) {
+		tails := make([]fdb.FutureByteSlice, g.shards)
+		for j := range g.shards {
+			tails[j] = tx.Get(g.key("counter", j))
+		}
+		lanes := make([][]fdb.FutureByteSlice, len(names))
+		for i, name := range names {
+			if !valid(name) {
+				return nil, invalid()
+			}
+			lanes[i] = make([]fdb.FutureByteSlice, g.shards)
+			for j := range g.shards {
+				lanes[i][j] = tx.Get(g.key("lane", name, j))
+			}
+		}
+		counts := make([]uint64, g.shards)
+		var total uint64
+		for j := range g.shards {
+			n, err := g.total(tails[j].MustGet())
+			if err != nil {
+				return nil, err
+			}
+			counts[j] = n
+			total += n
+		}
+		ps := make([]SubscriberProgress, len(names))
+		for i, name := range names {
+			var acked uint64
+			halted := false
+			for j := range g.shards {
+				l, err := readLane(lanes[i][j].MustGet())
+				if err != nil || l.Halted || !g.validLane(l, counts[j]) {
+					halted = true
+					continue
+				}
+				acked += l.Checkpoint
+			}
+			var behind uint64
+			if total > acked {
+				behind = total - acked
+			}
+			ps[i] = SubscriberProgress{
+				Source:      g.source,
+				Name:        name,
+				TotalEvents: total,
+				Behind:      behind,
+				Halted:      halted,
+			}
+		}
+		return &ps, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return *out, nil
+}
 
 // Progress reads all shard counters and subscriber checkpoints at one read version.
 func (g *gateway) Progress(name string) (uint64, uint64, error) {

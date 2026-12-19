@@ -16,6 +16,7 @@ import (
 	load "github.com/mashiro/urdr/internal/gen/urdrtest/load/v1"
 	"github.com/mashiro/urdr/internal/loadcart"
 	"github.com/mashiro/urdr/store/foundationdb"
+	"github.com/mashiro/urdr/urdrtest"
 )
 
 type interrupted struct {
@@ -75,8 +76,9 @@ func TestTasks(t *testing.T) {
 	if err != nil || probe.attempts != 2 || result.Version != 3 || result.Token == "" {
 		t.Fatal(result, probe.attempts, err)
 	}
-	cold := urdr.NewStream[tasks.Task, *task.TaskEvent](urdr.ConnectClient(open()), "task")
-	state, version, err := cold.StateAt(ctx, id, 0)
+	coldApp := urdr.ConnectClient(open())
+	cold := urdr.NewStream[tasks.Task, *task.TaskEvent](coldApp, "task")
+	state, version, err := cold.State(ctx, id)
 	if err != nil || version != 3 || state.Title != "third" {
 		t.Fatal(state, version, err)
 	}
@@ -84,9 +86,9 @@ func TestTasks(t *testing.T) {
 	if err != nil || replay.Token != result.Token {
 		t.Fatal(replay, err)
 	}
-	r := urdr.NewReactor(app, "titles")
+	r := urdr.NewReactor(coldApp, "titles")
 	positions := make(chan string, 3)
-	urdr.Observe(r, stream, func(ctx context.Context, d urdr.Delivery[*task.TaskEvent]) error {
+	urdr.Observe(r, cold, func(ctx context.Context, d urdr.Delivery[*task.TaskEvent]) error {
 		select {
 		case positions <- d.Position:
 			return nil
@@ -94,17 +96,33 @@ func TestTasks(t *testing.T) {
 			return ctx.Err()
 		}
 	})
-	done := make(chan struct{})
-	go func() { defer close(done); app.Run(ctx) }()
-	defer func() { cancel(); <-done }()
+	renames := urdr.NewReactor(coldApp, "renames")
+	renamed := make(chan string, 2)
+	urdr.ObserveTo(renames, cold, (*task.TaskEvent).GetRenamed, func(ctx context.Context, _ urdr.Delivery[*task.TaskEvent], ev *task.Renamed) error {
+		select {
+		case renamed <- ev.GetTitle():
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	})
+	urdrtest.RunContext(ctx, t, coldApp)
 	if err := r.Await(ctx, result.Token); err != nil {
 		t.Fatal(err)
+	}
+	urdrtest.Settle(t, coldApp)
+	st, err := coldApp.Status(ctx)
+	if err != nil || len(st.Reactors) != 2 || st.Reactors[0].Behind != 0 || st.Reactors[1].Behind != 0 {
+		t.Fatalf("Status = %+v, %v", st, err)
 	}
 	if err := foundationdb.Audit(ctx, probe.ClusterClient); err != nil {
 		t.Fatalf("foundationdb.Audit = %v", err)
 	}
 	if len(positions) != 3 || <-positions != first.Token || <-positions == "" || <-positions != result.Token {
 		t.Fatal("delivery positions")
+	}
+	if len(renamed) != 2 || <-renamed != "second" || <-renamed != "third" {
+		t.Fatal("ObserveTo renames")
 	}
 }
 
