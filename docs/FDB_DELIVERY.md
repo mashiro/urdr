@@ -129,20 +129,24 @@ an external application actually performed its work.
 ## Audit, repair and rollout
 
 Capture an immutable per-shard upper key and total in the same read.
-Scan up to that cut in bounded transactions. Check count, log row digests,
-log-to-history links, and stream versions (current implementation does not yet
-audit `outcome` keys or subscriber `lane` checkpoints; see issue #235).
+Periodic client renewal runs incrementally from each shard's recorded
+`audit_cut` watermark (bounded to newly appended events) and renews
+proactively in the background before the audit window expires so `Pull`
+and `Passed` do not block on history size. Full `Audit(ctx)` scans from
+offset 0 to catch damage below an earlier cut. Both paths check shard
+counts, log row digests, log-to-history links, stream versions, and
+subscriber `lane` checkpoints (`outcome` keys and unreferenced orphan
+heads are not scanned). Audit expiry updates monotonically
+(compare-and-max) so slower clients cannot roll back a fresher expiry.
 Use the original positions to reconcile application receipts through
 an independently captured acknowledged cut. The application owns SQL
-access. Include periodic full rescans to catch damage below an earlier
-cut. An audit over multiple reads assumes immutability and cannot promise
-instant detection. Report the last completed cut, time and failures.
-Agree on a maximum audit age and stop issuing new grants when it is
-exceeded before enabling this policy.
+access. An audit over multiple reads assumes immutability and cannot
+promise instant detection.
 
-On a mismatch, fence the affected lane, revoke live grants, fail waits
-for that lane and retain evidence. A stalled audit must not appear
-healthy. Reconcile from a verified source, rebuild affected projections
+On a mismatch, write `"halt"` to the cell's audit key so `Check()`
+(`/readyz`), `CommitDecision`, `Pull`, `Ack`, and `Passed` all fail with
+`DataLoss`, and retain evidence. A halted cell does not report healthy.
+Reconcile from a verified source, rebuild affected projections
 and account for irreversible external effects before reopening. Never
 silently adjust a count or skip a row. A lost cell can still stop all
 its lanes. Hot streams still serialize on their heads. Adding Gateways

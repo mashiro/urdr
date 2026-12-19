@@ -112,7 +112,8 @@ func run[Tx, T any](ctx context.Context, runner func(func(Tx) (any, error)) (any
 		}
 		return fn(tx)
 	})
-	if _, ok := err.(fdb.Error); ok {
+	var fdbErr fdb.Error
+	if errors.As(err, &fdbErr) {
 		return nil, connect.NewError(connect.CodeUnavailable, "storage outcome unresolved").WithCause(err)
 	}
 	if err != nil {
@@ -287,13 +288,17 @@ func binding(domain, source string, types []string, shards int) (fdb.Key, fdb.Ke
 // StreamTypes returns the types bound to the domain.
 func (g *gateway) StreamTypes() []string { return slices.Clone(g.types) }
 
-// Check verifies that storage still has the expected layout and source.
+// Check verifies that storage still has the expected layout and source and
+// that the log audit has not halted the cell.
 func (g *gateway) Check(ctx context.Context) error {
 	_, err := run(ctx, g.db.ReadTransact, func(tx fdb.ReadTransaction) (*struct{}, error) {
 		layoutKey, ownerKey, config := binding(g.domain, g.source, g.types, g.shards)
-		layout, owner := tx.Get(layoutKey), tx.Get(ownerKey)
+		layout, owner, audit := tx.Get(layoutKey), tx.Get(ownerKey), tx.Get(g.auditKey())
 		if !bytes.Equal(layout.MustGet(), config) || string(owner.MustGet()) != g.domain {
 			return nil, gap()
+		}
+		if string(audit.MustGet()) == "halt" {
+			return nil, connect.NewError(connect.CodeDataLoss, "log audit halted")
 		}
 		return &struct{}{}, nil
 	})

@@ -3,6 +3,10 @@
 package fdbcell
 
 import (
+	"context"
+	"encoding/binary"
+	"errors"
+	"fmt"
 	"strconv"
 	"testing"
 	"time"
@@ -412,6 +416,12 @@ func TestTypedPacket(t *testing.T) {
 	if _, e = open().Pull(ctx, req); connect.CodeOf(e) != connect.CodeDataLoss {
 		t.Fatal("audit halt lost", e)
 	}
+	if e = open().Check(ctx); connect.CodeOf(e) != connect.CodeDataLoss {
+		t.Fatal("Check did not surface audit halt", e)
+	}
+	if _, e = open().CommitDecision(ctx, decision("after-halt", "key", 0, 1)); connect.CodeOf(e) != connect.CodeDataLoss {
+		t.Fatal("CommitDecision did not surface audit halt", e)
+	}
 }
 
 func TestShardBoundary(t *testing.T) {
@@ -463,5 +473,138 @@ func TestShardBoundary(t *testing.T) {
 		if _, e = g.Ack(ctx, v.AckRequest_builder{Subscriber: "reader", GrantId: p.GetGrantId()}.Build()); e != nil {
 			t.Fatal(e)
 		}
+	}
+}
+
+func TestCommitDecisionContextAndValidation(t *testing.T) {
+	ctx := t.Context()
+	g, err := openCart("/tmp/4500.cluster", "ctx-val", "ctx-val")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := g.Client()
+
+	// Pre-canceled context returns immediately.
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, err := c.CommitDecision(canceled, decision("pre-cancel", "k1", 0, 1)); !errors.Is(err, context.Canceled) {
+		t.Fatalf("pre-canceled CommitDecision = %v, want context.Canceled", err)
+	}
+
+	// Wrapped fdb.Error is mapped to CodeUnavailable via errors.As.
+	_, err = run(ctx, func(fn func(struct{}) (any, error)) (any, error) {
+		return nil, fmt.Errorf("wrapped: %w", fdb.Error{Code: 1020})
+	}, func(struct{}) (*struct{}, error) {
+		return &struct{}{}, nil
+	})
+	if connect.CodeOf(err) != connect.CodeUnavailable {
+		t.Fatalf("wrapped fdb.Error code = %v, want CodeUnavailable", connect.CodeOf(err))
+	}
+
+	// Event exceeding maxValue when accounting for the 32-byte SHA-256 prefix is rejected.
+	big := v.CommitDecisionRequest_builder{
+		StreamType: "cart", StreamId: "big-stream", Command: "add", CommandId: "big-1",
+		Events: []*v.DecidedEvent{v.DecidedEvent_builder{EventCase: "added", Data: make([]byte, maxValue-24)}.Build()},
+	}.Build()
+	if _, err := g.CommitDecision(ctx, big); connect.CodeOf(err) != connect.CodeInvalidArgument {
+		t.Fatalf("oversized event = %v, want InvalidArgument", err)
+	}
+
+	// Invalid caused_by is rejected before staging.
+	badCause := decision("cause-stream", "k2", 0, 1)
+	badCause.SetCausedBy("not-an-event-key")
+	if _, err := g.CommitDecision(ctx, badCause); connect.CodeOf(err) != connect.CodeInvalidArgument {
+		t.Fatalf("invalid caused_by = %v, want InvalidArgument", err)
+	}
+}
+
+func TestAuditIncrementalMonotonicAndHalt(t *testing.T) {
+	ctx := t.Context()
+	base := time.Now().Truncate(time.Microsecond)
+	now := base
+	open := func() *gateway {
+		g, err := Open("/tmp/4501.cluster", "inc-audit", "inc-audit", 2, "cart")
+		if err != nil {
+			t.Fatal(err)
+		}
+		g.now = func() time.Time { return now }
+		return g
+	}
+	g := open()
+	if err := g.Check(ctx); err != nil {
+		t.Fatalf("Check on fresh cell = %v", err)
+	}
+
+	for i := range 5 {
+		if _, err := g.CommitDecision(ctx, decision("s1", fmt.Sprintf("k-%d", i), uint64(i), 1)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exp1, err := g.auditIncremental(ctx)
+	if err != nil {
+		t.Fatalf("first incremental audit = %v", err)
+	}
+	j := g.shard(store.StreamRef{Type: "cart", ID: "s1"})
+	cutCount, err := g.db.ReadTransact(func(tx fdb.ReadTransaction) (any, error) {
+		n, _, e := decodeAuditCut(tx.Get(g.auditShardKey(j)).MustGet())
+		return n, e
+	})
+	if err != nil || cutCount.(uint64) != 5 {
+		t.Fatalf("audit_cut after 5 events = %v, %v; want 5", cutCount, err)
+	}
+
+	// A slower client with an earlier clock must not roll back the published audit expiry.
+	slower := open()
+	slower.now = func() time.Time { return base.Add(-30 * time.Second) }
+	if _, err := slower.auditIncremental(ctx); err != nil {
+		t.Fatalf("slower incremental audit = %v", err)
+	}
+	rawExp, err := g.db.ReadTransact(func(tx fdb.ReadTransaction) (any, error) {
+		return tx.Get(g.auditKey()).MustGet(), nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := binary.BigEndian.Uint64(rawExp.([]byte)); got != uint64(exp1.UnixNano()) {
+		t.Fatalf("audit expiry rolled back: got %d, want %d", got, exp1.UnixNano())
+	}
+
+	// Appending more events advances the watermark incrementally.
+	for i := 5; i < 8; i++ {
+		if _, err := g.CommitDecision(ctx, decision("s1", fmt.Sprintf("k-%d", i), uint64(i), 1)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	now = base.Add(10 * time.Second)
+	if _, err := g.auditIncremental(ctx); err != nil {
+		t.Fatalf("second incremental audit = %v", err)
+	}
+	cutCount, err = g.db.ReadTransact(func(tx fdb.ReadTransaction) (any, error) {
+		n, _, e := decodeAuditCut(tx.Get(g.auditShardKey(j)).MustGet())
+		return n, e
+	})
+	if err != nil || cutCount.(uint64) != 8 {
+		t.Fatalf("audit_cut after 8 events = %v, %v; want 8", cutCount, err)
+	}
+
+	// A corrupt subscriber lane triggers audit halt and blocks Check and CommitDecision.
+	if _, err := g.db.Transact(func(tx fdb.Transaction) (any, error) {
+		tx.Set(g.key("lane", "broken", j), encode(lane{Checkpoint: 999, Generation: 1, Position: "bad"}))
+		return nil, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.auditIncremental(ctx); connect.CodeOf(err) != connect.CodeDataLoss {
+		t.Fatalf("corrupt lane audit = %v, want DataLoss", err)
+	}
+	if err := g.Check(ctx); connect.CodeOf(err) != connect.CodeDataLoss {
+		t.Fatalf("Check after halt = %v, want DataLoss", err)
+	}
+	if _, err := g.CommitDecision(ctx, decision("s2", "after-halt", 0, 1)); connect.CodeOf(err) != connect.CodeDataLoss {
+		t.Fatalf("CommitDecision after halt = %v, want DataLoss", err)
+	}
+	c := g.Client()
+	if _, err := c.CommitDecision(ctx, decision("s3", "after-halt-client", 0, 1)); connect.CodeOf(err) != connect.CodeDataLoss {
+		t.Fatalf("Client.CommitDecision after halt = %v, want DataLoss", err)
 	}
 }

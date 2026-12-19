@@ -118,8 +118,12 @@ func (g *gateway) commitStamped(ctx context.Context, r *v.CommitDecisionRequest)
 		future = nil
 		confirmed = 0
 		head, key := g.streamKey("head", ref), g.streamKey("outcome", ref, r.GetCommandId())
+		audit := tx.Snapshot().Get(g.auditKey())
 		h := tx.Get(head)
 		t.issued = time.Now()
+		if string(audit.MustGet()) == "halt" {
+			return nil, connect.NewError(connect.CodeDataLoss, "log audit halted")
+		}
 		// A normal conflict read serializes concurrent first decisions. Keep
 		// both reads in flight for proposals on existing versions.
 		if r.GetExpectedVersion() != 0 || h.MustGet() != nil {
@@ -247,87 +251,278 @@ func (g *gateway) decodeLogRow(j int, prefix fdb.Key, row fdb.KeyValue, rec *v.C
 
 func (g *gateway) auditKey() fdb.Key { return tuple.Tuple{"audit", g.domain, g.source}.Pack() }
 
+func (g *gateway) auditShardKey(j int) fdb.Key {
+	return tuple.Tuple{"audit_cut", g.domain, g.source, j}.Pack()
+}
+
+func decodeAuditCut(raw []byte) (uint64, tuple.Versionstamp, error) {
+	if raw == nil {
+		return 0, tuple.Versionstamp{}, nil
+	}
+	if len(raw) != 20 {
+		return 0, tuple.Versionstamp{}, gap()
+	}
+	n := binary.BigEndian.Uint64(raw[:8])
+	if n == 0 || n > math.MaxInt64 {
+		return 0, tuple.Versionstamp{}, gap()
+	}
+	return n, decodeStamp(raw[8:20]), nil
+}
+
+func encodeAuditCut(n uint64, s tuple.Versionstamp) []byte {
+	buf := make([]byte, 20)
+	binary.BigEndian.PutUint64(buf[:8], n)
+	copy(buf[8:20], s.Bytes())
+	return buf
+}
+
 func (g *gateway) audited(tx fdb.ReadTransaction) error {
 	raw := tx.Get(g.auditKey()).MustGet()
-	if len(raw) == 8 && binary.BigEndian.Uint64(raw) <= uint64(g.now().UnixNano()) {
-		return connect.NewError(connect.CodeDataLoss, "log audit expired")
+	if string(raw) == "halt" {
+		return connect.NewError(connect.CodeDataLoss, "log audit halted")
 	}
 	if len(raw) != 8 {
 		return gap()
 	}
+	if binary.BigEndian.Uint64(raw) <= uint64(g.now().UnixNano()) {
+		return connect.NewError(connect.CodeDataLoss, "log audit expired")
+	}
 	return nil
 }
 
-// Audit verifies all shard prefixes and renews delivery eligibility.
+// Audit performs a full verification of all shard prefixes and subscriber lanes
+// and renews delivery eligibility.
 func (g *gateway) Audit(ctx context.Context) error {
-	start := g.now()
 	for j := range g.shards {
-		if err := g.auditShard(ctx, j); err != nil {
+		if err := g.auditShard(ctx, j, false); err != nil {
 			return err
 		}
 	}
-	return g.publishAudit(start)
+	if err := g.auditLanes(ctx); err != nil {
+		return err
+	}
+	_, err := g.publishAudit(ctx)
+	return err
 }
 
-func (g *gateway) auditShard(ctx context.Context, j int) error {
-	type cut struct {
-		n    uint64
-		last string
+// auditIncremental verifies only events appended after each shard's recorded
+// audit watermark, plus subscriber lane invariants, and renews delivery
+// eligibility monotonically.
+func (g *gateway) auditIncremental(ctx context.Context) (time.Time, error) {
+	for j := range g.shards {
+		if err := g.auditShard(ctx, j, true); err != nil {
+			return time.Time{}, err
+		}
 	}
-	x, err := g.db.ReadTransact(func(tx fdb.ReadTransaction) (any, error) {
-		r, e := fdb.PrefixRange(g.key("log", j))
+	if err := g.auditLanes(ctx); err != nil {
+		return time.Time{}, err
+	}
+	return g.publishAudit(ctx)
+}
+
+func (g *gateway) auditShard(ctx context.Context, j int, incremental bool) error {
+	type cut struct {
+		n         uint64
+		last      string
+		prevCount uint64
+		prevStamp tuple.Versionstamp
+	}
+	c, err := run(ctx, g.db.ReadTransact, func(tx fdb.ReadTransaction) (*cut, error) {
+		prefix := g.key("log", j)
+		r, e := fdb.PrefixRange(prefix)
 		if e != nil {
 			return nil, e
 		}
-		n, e := g.total(tx.Get(g.key("counter", j)).MustGet())
-		if e != nil {
-			return nil, e
+		counterF := tx.Get(g.key("counter", j))
+		var cutF fdb.FutureByteSlice
+		if incremental {
+			cutF = tx.Get(g.auditShardKey(j))
 		}
 		rows := tx.GetRange(r, fdb.RangeOptions{Limit: 1, Reverse: true}).GetSliceOrPanic()
+		n, e := g.total(counterF.MustGet())
+		if e != nil {
+			return nil, e
+		}
+		var prevCount uint64
+		var prevStamp tuple.Versionstamp
+		if incremental {
+			prevCount, prevStamp, e = decodeAuditCut(cutF.MustGet())
+			if e != nil {
+				return nil, e
+			}
+		}
 		if len(rows) == 0 && n == 0 {
-			return cut{}, nil
+			if prevCount != 0 {
+				return nil, gap()
+			}
+			return &cut{}, nil
 		}
 		if len(rows) != 1 || n == 0 {
 			return nil, gap()
 		}
-		return cut{n, string(rows[0].Key)}, nil
+		last := string(rows[0].Key)
+		if prevCount > n {
+			return nil, gap()
+		}
+		if prevCount > 0 {
+			prevKey := g.key("log", j, prevStamp)
+			prevVal := tx.Get(prevKey).MustGet()
+			if prevVal == nil {
+				return nil, gap()
+			}
+			if _, e := g.decodeLogRow(j, prefix, fdb.KeyValue{Key: prevKey, Value: prevVal}, new(v.ClusterRecord)); e != nil {
+				return nil, e
+			}
+			if prevCount == n {
+				if string(prevKey) != last {
+					return nil, gap()
+				}
+			} else if bytes.Compare(prevKey, rows[0].Key) >= 0 {
+				return nil, gap()
+			}
+		}
+		return &cut{n: n, last: last, prevCount: prevCount, prevStamp: prevStamp}, nil
 	})
 	if err != nil {
 		return g.auditError(err)
 	}
-	c := x.(cut)
+	if c.n == 0 || (incremental && c.prevCount == c.n) {
+		return nil
+	}
 	after := ""
-	left := c.n
+	verified := uint64(0)
+	if incremental && c.prevCount > 0 {
+		after = g.token(j, c.prevStamp.Bytes())
+		verified = c.prevCount
+	}
+	left := c.n - verified
+	pagesSinceSave := 0
 	for left > 0 {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		n := int(min(left, 256))
-		page, e := g.db.ReadTransact(func(tx fdb.ReadTransaction) (any, error) { return g.stampedPage(tx, j, after, n, true) })
+		page, e := run(ctx, g.db.ReadTransact, func(tx fdb.ReadTransaction) (*[]*v.ClusterRecord, error) {
+			recs, err := g.stampedPage(tx, j, after, n, true)
+			if err != nil {
+				return nil, err
+			}
+			return &recs, nil
+		})
 		if e != nil {
 			return g.auditError(e)
 		}
-		after = page.([]*v.ClusterRecord)[n-1].GetPosition()
+		after = (*page)[n-1].GetPosition()
+		verified += uint64(n)
 		left -= uint64(n)
-	}
-	if c.n != 0 {
-		s, _ := g.stamp(j, after)
-		if string(g.key("log", j, s)) != c.last {
-			return g.auditError(gap())
+		pagesSinceSave++
+		if pagesSinceSave >= 16 && left > 0 {
+			s, e := g.stamp(j, after)
+			if e != nil {
+				return g.auditError(gap())
+			}
+			if e := g.saveAuditCut(ctx, j, verified, s); e != nil {
+				return e
+			}
+			pagesSinceSave = 0
 		}
+	}
+	s, e := g.stamp(j, after)
+	if e != nil || string(g.key("log", j, s)) != c.last {
+		return g.auditError(gap())
+	}
+	return g.saveAuditCut(ctx, j, c.n, s)
+}
+
+func (g *gateway) saveAuditCut(ctx context.Context, j int, count uint64, s tuple.Versionstamp) error {
+	_, err := run(ctx, g.db.Transact, func(tx fdb.Transaction) (*struct{}, error) {
+		if string(tx.Get(g.auditKey()).MustGet()) == "halt" {
+			return nil, connect.NewError(connect.CodeDataLoss, "log audit halted")
+		}
+		curCount, _, err := decodeAuditCut(tx.Get(g.auditShardKey(j)).MustGet())
+		if err != nil {
+			return nil, err
+		}
+		if curCount >= count {
+			return &struct{}{}, nil
+		}
+		tx.Set(g.auditShardKey(j), encodeAuditCut(count, s))
+		return &struct{}{}, nil
+	})
+	return err
+}
+
+func (g *gateway) auditLanes(ctx context.Context) error {
+	_, err := run(ctx, g.db.ReadTransact, func(tx fdb.ReadTransaction) (*struct{}, error) {
+		r, e := fdb.PrefixRange(g.key("lane"))
+		if e != nil {
+			return nil, e
+		}
+		tails := make([]fdb.FutureByteSlice, g.shards)
+		for j := range g.shards {
+			tails[j] = tx.Get(g.key("counter", j))
+		}
+		rows := tx.GetRange(r, fdb.RangeOptions{Mode: fdb.StreamingModeWantAll}).GetSliceOrPanic()
+		counts := make([]uint64, g.shards)
+		for j := range g.shards {
+			n, e := g.total(tails[j].MustGet())
+			if e != nil {
+				return nil, e
+			}
+			counts[j] = n
+		}
+		for _, kv := range rows {
+			parts, e := tuple.Unpack(kv.Key)
+			if e != nil || len(parts) != 4 {
+				return nil, gap()
+			}
+			name, nameOK := parts[2].(string)
+			shardNum, shardOK := parts[3].(int64)
+			if !nameOK || !shardOK || !valid(name) || shardNum < 0 || shardNum >= int64(g.shards) {
+				return nil, gap()
+			}
+			j := int(shardNum)
+			l, e := readLane(kv.Value)
+			if e != nil || !g.validLane(l, counts[j]) || (l.Checkpoint == 0) != (l.Position == "") {
+				return nil, gap()
+			}
+			if l.Checkpoint > 0 {
+				if _, e := g.stamp(j, l.Position); e != nil {
+					return nil, gap()
+				}
+			}
+		}
+		return &struct{}{}, nil
+	})
+	if err != nil {
+		return g.auditError(err)
 	}
 	return nil
 }
 
-func (g *gateway) publishAudit(start time.Time) error {
-	_, err := g.db.Transact(func(tx fdb.Transaction) (any, error) {
-		if string(tx.Get(g.auditKey()).MustGet()) == "halt" {
+func (g *gateway) publishAudit(ctx context.Context) (time.Time, error) {
+	expiry := g.now().Add(auditLifetime)
+	want := uint64(expiry.UnixNano())
+	var published time.Time
+	_, err := run(ctx, g.db.Transact, func(tx fdb.Transaction) (*struct{}, error) {
+		cur := tx.Get(g.auditKey()).MustGet()
+		if string(cur) == "halt" {
+			return nil, connect.NewError(connect.CodeDataLoss, "log audit halted")
+		}
+		if cur != nil && len(cur) != 8 {
 			return nil, gap()
 		}
-		tx.Set(g.auditKey(), binary.BigEndian.AppendUint64(nil, uint64(start.Add(auditLifetime).UnixNano())))
-		return nil, nil
+		if len(cur) == 8 {
+			if existing := binary.BigEndian.Uint64(cur); existing >= want {
+				published = time.Unix(0, int64(existing))
+				return &struct{}{}, nil
+			}
+		}
+		tx.Set(g.auditKey(), binary.BigEndian.AppendUint64(nil, want))
+		published = expiry
+		return &struct{}{}, nil
 	})
-	return err
+	return published, err
 }
 
 func (g *gateway) auditError(err error) error {

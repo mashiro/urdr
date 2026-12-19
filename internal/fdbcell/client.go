@@ -5,6 +5,7 @@ package fdbcell
 import (
 	"context"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	v "github.com/mashiro/urdr/gen/urdr/v1"
@@ -13,6 +14,7 @@ import (
 )
 
 type packet struct {
+	ctxs      []context.Context
 	requests  []*v.CommitDecisionRequest
 	responses []*v.CommitDecisionResponse
 	errors    []error
@@ -26,10 +28,12 @@ type packet struct {
 
 type client struct {
 	*gateway
-	mu      sync.Mutex
-	pending *packet
-	auditMu sync.Mutex
-	renew   time.Time
+	mu         sync.Mutex
+	pending    *packet
+	auditMu    sync.Mutex
+	renewAt    atomic.Int64
+	validUntil atomic.Int64
+	bgRunning  atomic.Bool
 }
 
 // Client returns a co-located client with one bounded packet queue.
@@ -58,6 +62,7 @@ func (c *client) CommitDecision(ctx context.Context, r *v.CommitDecisionRequest)
 		})
 	}
 	i := len(p.requests)
+	p.ctxs = append(p.ctxs, ctx)
 	p.requests = append(p.requests, r)
 	full := len(p.requests) == 8
 	if full {
@@ -66,9 +71,17 @@ func (c *client) CommitDecision(ctx context.Context, r *v.CommitDecisionRequest)
 	}
 	c.mu.Unlock()
 	if full {
-		c.send(p)
+		go c.send(p)
 	}
-	<-p.done
+	select {
+	case <-p.done:
+	default:
+		select {
+		case <-p.done:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
 	if span := trace.SpanFromContext(ctx); span.IsRecording() {
 		span.SetAttributes(attribute.Int("urdr.fdb.packet", len(p.requests)), attribute.Int64("urdr.fdb.queue_us", micros(queued, p.sent)))
 		if p.tx.attempts > 0 {
@@ -82,9 +95,7 @@ func (c *client) CommitDecision(ctx context.Context, r *v.CommitDecisionRequest)
 func (c *client) send(p *packet) {
 	defer close(p.done)
 	p.sent = time.Now()
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	p.responses, p.errors = c.commitPacket(withTiming(ctx, &p.tx), p.requests)
+	p.responses, p.errors = c.commitPacketWithContexts(p.ctxs, p.requests, &p.tx)
 }
 
 // Pull renews the shared audit before delivery, without a background worker.
@@ -96,19 +107,47 @@ func (c *client) Pull(ctx context.Context, r *v.PullRequest) (*v.PullResponse, e
 }
 
 func (c *client) ensureAudit(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	now := c.now()
+	nowNS := now.UnixNano()
+	if nowNS < c.renewAt.Load() {
+		return nil
+	}
+	if until := c.validUntil.Load(); until > 0 && nowNS < until-int64(skew) {
+		if c.bgRunning.CompareAndSwap(false, true) {
+			go func() {
+				defer c.bgRunning.Store(false)
+				bgCtx, cancel := context.WithTimeout(context.Background(), auditLifetime/2)
+				defer cancel()
+				_ = c.runIncrementalAudit(bgCtx)
+			}()
+		}
+		return nil
+	}
 	c.auditMu.Lock()
 	defer c.auditMu.Unlock()
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	now := c.now()
-	if now.Before(c.renew) {
+	if c.now().UnixNano() < c.renewAt.Load() {
 		return nil
 	}
-	if err := c.Audit(ctx); err != nil {
+	return c.runIncrementalAudit(ctx)
+}
+
+func (c *client) runIncrementalAudit(ctx context.Context) error {
+	expiry, err := c.auditIncremental(ctx)
+	if err != nil {
 		return err
 	}
-	c.renew = now.Add(auditLifetime / 2)
+	untilNS := expiry.UnixNano()
+	renewNS := expiry.Add(-auditLifetime / 2).UnixNano()
+	for cur := c.validUntil.Load(); untilNS > cur && !c.validUntil.CompareAndSwap(cur, untilNS); cur = c.validUntil.Load() {
+	}
+	for cur := c.renewAt.Load(); renewNS > cur && !c.renewAt.CompareAndSwap(cur, renewNS); cur = c.renewAt.Load() {
+	}
 	return nil
 }
 
