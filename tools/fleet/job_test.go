@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -28,6 +29,7 @@ func simulate(t *testing.T, r run, nodes []instance, mode string) error {
 	var mu sync.Mutex
 	calls := map[string][]string{}
 	stalls := 0
+	broken := map[string]bool{}
 	contents := map[string][]byte{}
 	outputs := map[string]string{}
 	stop := r.start.Add(r.limit() - 5*time.Minute).Unix()
@@ -136,11 +138,16 @@ func simulate(t *testing.T, r run, nodes []instance, mode string) error {
 		paths[r.role(i)] = filepath.Join(r.root, "stop")
 	}
 	tx := func(ctx context.Context, id string, port int, path string, upload bool, size int64, sha string) error {
+		mu.Lock()
+		defer mu.Unlock()
+		// Each kind of transfer to one host breaks once.
+		if key := fmt.Sprint(port); mode == "flaky" && id == "i-1" && !broken[key] {
+			broken[key] = true
+			return errors.New("session closed")
+		}
 		if upload {
 			return nil
 		}
-		mu.Lock()
-		defer mu.Unlock()
 		data := contents[map[int]string{18988: "progress", 18989: "export", 18990: "seal"}[port]+id]
 		if int64(len(data)) != size || fmt.Sprintf("%x", sha256.Sum256(data)) != sha {
 			return errors.New("truncated")
@@ -190,10 +197,15 @@ func simulate(t *testing.T, r run, nodes []instance, mode string) error {
 			t.Fatal(calls, string(b))
 		}
 	} else {
-		if len(calls["export"]) != len(nodes) || len(calls["start"]) != len(nodes) {
+		// A failed transfer is asked for again, so count hosts, not requests.
+		hosts := func(phase string) int { return len(slices.Compact(slices.Sorted(slices.Values(calls[phase])))) }
+		if hosts("export") != len(nodes) || len(calls["start"]) != len(nodes) {
 			t.Fatal(calls)
 		}
-		if r.enabled() && len(calls["seal"]) != 1 {
+		if r.enabled() && hosts("seal") != 1 {
+			t.Fatal(calls)
+		}
+		if mode == "flaky" && (len(calls["bootstrap"]) != len(nodes)+1 || len(calls["export"]) != len(nodes)+1) {
 			t.Fatal(calls)
 		}
 		if mode == "corrupt" || mode == "lost" {

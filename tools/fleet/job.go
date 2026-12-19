@@ -90,6 +90,16 @@ func (j job) command(ctx context.Context, i int, phase, script string) (string, 
 		return "", fmt.Errorf("%s %s %.300s", key, status.Status, status.StandardErrorContent)
 	}
 }
+
+// again runs fn up to n times while ctx lasts and returns its last error.
+func again(ctx context.Context, n int, pause time.Duration, fn func() error) (err error) {
+	for i := range n {
+		if err = fn(); err == nil || i == n-1 || wait(ctx, pause) != nil {
+			break
+		}
+	}
+	return err
+}
 func (j job) each(ctx context.Context, name string, fn func(context.Context, int) error) error {
 	var wg sync.WaitGroup
 	errs := make([]error, len(j.nodes))
@@ -116,14 +126,22 @@ func (j job) deploy(ctx context.Context, i int) error {
 		return err
 	}
 	// The AMI supplies systemd-socket-activate. Bootstrap the Go binary
-	// without a public listener or a preinstalled file server.
-	_, err = j.command(ctx, i, "bootstrap", fmt.Sprintf(`
-install -d -m 700 -o ubuntu -g ubuntu %s
-systemd-run --unit=width-upload --uid=ubuntu --working-directory=%s /usr/bin/systemd-socket-activate --inetd --accept --listen=127.0.0.1:18987 -- /bin/sh -ec 'set -C; echo %s; /usr/bin/head -c %d >bundle; echo OK'`, work, work, sha, size))
+	// without a public listener or a preinstalled file server. A broken
+	// session is expected now and then, so each try starts the listener
+	// afresh and drops what an earlier try left.
+	err = again(ctx, 3, j.pause, func() error {
+		_, err := j.command(ctx, i, "bootstrap", fmt.Sprintf(`
+install -d -m 700 -o ubuntu -g ubuntu %[1]s
+systemctl stop width-upload 2>/dev/null || true
+systemctl reset-failed width-upload 2>/dev/null || true
+rm -f %[1]s/bundle
+systemd-run --unit=width-upload --uid=ubuntu --working-directory=%[1]s /usr/bin/systemd-socket-activate --inetd --accept --listen=127.0.0.1:18987 -- /bin/sh -ec 'set -C; echo %[2]s; /usr/bin/head -c %[3]d >bundle; echo OK'`, work, sha, size))
+		if err != nil {
+			return err
+		}
+		return j.tx(ctx, j.nodes[i].InstanceId, 18987, path, true, size, sha)
+	})
 	if err != nil {
-		return err
-	}
-	if err = j.tx(ctx, j.nodes[i].InstanceId, 18987, path, true, size, sha); err != nil {
 		return err
 	}
 	_, err = j.command(ctx, i, "install", fmt.Sprintf(`

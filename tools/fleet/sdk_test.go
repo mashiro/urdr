@@ -8,8 +8,10 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/smithy-go"
 )
 
 func TestSDK(t *testing.T) {
@@ -65,5 +67,76 @@ func TestStackSDK(t *testing.T) {
 	var result struct{ StackId string }
 	if err := call(t.Context(), cfg.Region, "cloudformation", "create-stack", object{"StackName": "urdr-load-vpc-1", "TemplateBody": stackTemplate, "Capabilities": []string{"CAPABILITY_IAM"}}, &result); err != nil || result.StackId != "id" {
 		t.Fatal(err, result)
+	}
+}
+
+func TestTry(t *testing.T) {
+	throttle := &smithy.GenericAPIError{Code: "ThrottlingException"}
+	timeout := &smithy.GenericAPIError{Code: "RequestTimeout"}
+	denied := &smithy.GenericAPIError{Code: "AccessDeniedException"}
+	for _, c := range []struct {
+		name, action string
+		errs         []error
+		stall        bool
+		calls        int
+		ok           bool
+	}{
+		{"first", "send-command", nil, false, 1, true},
+		// A throttled request never ran, so every action sends it again.
+		{"throttled write", "send-command", []error{throttle, throttle}, false, 3, true},
+		{"throttled launch", "create-fleet", []error{throttle}, false, 2, true},
+		// An unknown outcome is only repeated where a repeat does no harm.
+		{"unknown write", "send-command", []error{timeout}, false, 1, false},
+		{"unknown launch", "create-fleet", []error{timeout}, false, 1, false},
+		{"unknown read", "get-command-invocation", []error{timeout, timeout}, false, 3, true},
+		{"unknown stop", "terminate-instances", []error{timeout}, false, 2, true},
+		{"stalled read", "describe-instances", nil, true, 2, true},
+		{"refused", "describe-instances", []error{denied}, false, 1, false},
+		{"exhausted", "describe-instances", []error{throttle, throttle, throttle, throttle, throttle, throttle}, false, 5, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			calls := 0
+			_, err := try(t.Context(), c.action, 20*time.Millisecond, time.Millisecond, func(ctx context.Context) (object, error) {
+				calls++
+				if c.stall && calls == 1 {
+					<-ctx.Done()
+					return nil, ctx.Err()
+				}
+				if calls <= len(c.errs) {
+					return nil, c.errs[calls-1]
+				}
+				return object{}, nil
+			})
+			if calls != c.calls || (err == nil) != c.ok {
+				t.Fatal(calls, err)
+			}
+		})
+	}
+	// A canceled run stops at once.
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	calls := 0
+	if _, err := try(ctx, "describe-instances", time.Second, time.Second, func(context.Context) (object, error) {
+		calls++
+		return nil, throttle
+	}); err == nil || calls != 1 {
+		t.Fatal(calls, err)
+	}
+}
+
+func TestServerError(t *testing.T) {
+	calls := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if calls++; calls == 1 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		_, _ = fmt.Fprint(w, "<DescribeVolumesResponse><volumeSet/></DescribeVolumesResponse>")
+	}))
+	defer srv.Close()
+	cfg := aws.Config{Region: "us-east-1", BaseEndpoint: &srv.URL, Credentials: aws.AnonymousCredentials{}, RetryMaxAttempts: 1}
+	var out struct{ Volumes []object }
+	if err := sdk(cfg)(t.Context(), cfg.Region, "ec2", "describe-volumes", object{}, &out); err != nil || calls != 2 {
+		t.Fatal(err, calls)
 	}
 }

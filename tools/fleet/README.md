@@ -383,6 +383,16 @@ tokens use the run name with a group suffix after the first request.
 Never repeat an ambiguous launch. Different IDs, regions or discarded
 state bypass duplicate protection.
 
+The controller sends a throttled request again, up to five times with
+growing waits, because it never ran. A request that failed in transit,
+met a server error or stalled for 15 seconds is sent again only when a
+repeat is harmless: reads, schedule changes, termination and Fleet
+deletion. CreateFleet, CreateStack, SendCommand and StartSession are
+never repeated while their outcome is unknown. A bundle upload, an
+evidence export and the receiver copy are each tried again from the
+start after a broken session, and host downloads retry. The monitor
+treats a host as lost after three failed rounds in a row.
+
 Every agent must be online and installed before start. Inspect
 commands-RANK.log, diagnostic-RANK and errors.log for failed hosts.
 The controller targets survivors independently. If a peer fails, use the

@@ -144,7 +144,9 @@ func (j job) capture(ctx context.Context) error {
 	go func() {
 		c, cancel := context.WithTimeout(ctx, time.Minute)
 		defer cancel()
-		exported <- j.each(c, "export", func(ctx context.Context, i int) error { return j.fetch(ctx, i, j.root, "export", 18989) })
+		exported <- j.each(c, "export", func(ctx context.Context, i int) error {
+			return again(ctx, 2, time.Second, func() error { return j.fetch(ctx, i, j.root, "export", 18989) })
+		})
 	}()
 	var seal error
 	if rank, ok := j.receiver(); ok {
@@ -155,7 +157,8 @@ func (j job) capture(ctx context.Context) error {
 			name += ".unconfirmed"
 		}
 		if seal == nil {
-			seal = j.download(ctx, rank, "seal", filepath.Join(dest, name), 18990)
+			// The receiver stays closed, so asking again only repeats the copy.
+			seal = again(ctx, 2, time.Second, func() error { return j.download(ctx, rank, "seal", filepath.Join(dest, name), 18990) })
 		}
 		if seal == nil && drain == nil {
 			seal = os.WriteFile(filepath.Join(dest, "done"), nil, 0600)

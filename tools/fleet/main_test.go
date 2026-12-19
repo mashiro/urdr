@@ -14,11 +14,11 @@ import (
 )
 
 func TestLifecycle(t *testing.T) {
-	for _, mode := range []string{"ok", "lag", "slow", "single", "interrupt", "stall", "driver-lost", "partial", "lost", "ambiguous", "unarmed", "residue", "mixed", "online", "install", "corrupt", "volume", "audit"} {
+	for _, mode := range []string{"ok", "lag", "slow", "single", "interrupt", "stall", "flaky", "driver-lost", "partial", "lost", "ambiguous", "unarmed", "residue", "mixed", "online", "install", "corrupt", "volume", "audit"} {
 		t.Run(mode, func(t *testing.T) {
 			root := t.TempDir()
 			p := pool{Region: "region-1", Template: "lt-1", Version: "2", Subnets: []string{"subnet-a", "subnet-b"}}
-			success := mode == "ok" || mode == "single" || mode == "lag" || mode == "slow" || mode == "stall"
+			success := mode == "ok" || mode == "single" || mode == "lag" || mode == "slow" || mode == "stall" || mode == "flaky"
 			if mode == "single" {
 				p.Subnets = p.Subnets[:1]
 			}

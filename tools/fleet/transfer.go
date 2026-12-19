@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -55,15 +56,12 @@ func stream(conn net.Conn, path string, upload bool, size int64, sha string) err
 	}
 	h := sha256.New()
 	_, err = io.CopyN(io.MultiWriter(f, h), conn, size)
-	closeErr := f.Close()
+	if err = errors.Join(err, f.Close()); err == nil && fmt.Sprintf("%x", h.Sum(nil)) != sha {
+		err = fmt.Errorf("capture digest mismatch")
+	}
 	if err != nil {
-		return err
-	}
-	if closeErr != nil {
-		return closeErr
-	}
-	if fmt.Sprintf("%x", h.Sum(nil)) != sha {
-		return fmt.Errorf("capture digest mismatch")
+		// Leave nothing behind that would refuse the next attempt.
+		return errors.Join(err, os.Remove(part))
 	}
 	return os.Rename(part, path)
 }
