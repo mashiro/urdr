@@ -438,10 +438,20 @@ For an offline rebuild, stop all writers to that read model and the
 corresponding reactor on every process. Keep the source event log and
 reactor checkpoints. Prepare an empty destination, including empty deduplication
 state, and run `stream.Replay(ctx, apply)` for the registered stream type.
+On a connected App (`urdr.Connect` / `urdr.ConnectClient`), `Replay` and
+`ReplayBatch` capture cuts across all live cells and archived retired members;
+if any non-detached cell is unreachable at capture time or during reads, replay
+fails with `Unavailable` rather than silently skipping that cell.
 The application owns the destination schema and credentials. A crash can
 leave a partial result. Restart replay with the same idempotent handler.
 Keep reads off the partial result. Switch to the rebuilt destination,
 resume the reactor and verify catch-up before serving fresh reads.
+
+On the PostgreSQL cluster server, optional `outcome_retention` bounds how long
+explicit command IDs remain in `urdr_commands`. Unkeyed commands marked
+`ephemeral_outcome` are pruned in bounded batches after one hour by a dedicated
+background goroutine using the `urdr_commands_ephemeral_recorded_at` partial
+index without blocking membership sync.
 
 Live processing may repeat events in the replay range. Keep receipts with
 the data they describe. Restoring the destination to an earlier point than

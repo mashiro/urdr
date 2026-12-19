@@ -21,15 +21,22 @@ import (
 
 type database struct{ Name, DSN string }
 type config struct {
-	Listen, Domain string
-	StreamType     string `yaml:"stream_type"`
-	Buckets        int
-	Directory      database
-	Databases      []database
-	Token          string
-	Cert, Key      string
-	Insecure       bool
+	Listen, Domain   string
+	StreamType       string `yaml:"stream_type"`
+	Buckets          int
+	OutcomeRetention string `yaml:"outcome_retention"`
+	Directory        database
+	Databases        []database
+	Token            string
+	Cert, Key        string
+	Insecure         bool
 }
+
+const (
+	ephemeralOutcomeRetention = time.Hour
+	outcomePurgeInterval      = time.Hour
+	outcomePurgeBatchSize     = 5000
+)
 
 func reference(s string) string {
 	if strings.HasPrefix(s, "${") && strings.HasSuffix(s, "}") {
@@ -70,6 +77,12 @@ func (cfg *config) validate(server bool) (map[string]string, error) {
 	}
 	if cfg.Domain == "" || cfg.StreamType == "" || cfg.Buckets < 1 || cfg.Buckets > 65536 {
 		return nil, errors.New("domain and stream_type required, buckets must be 1..65536")
+	}
+	if cfg.OutcomeRetention != "" {
+		d, err := time.ParseDuration(cfg.OutcomeRetention)
+		if err != nil || d < 0 {
+			return nil, errors.New("outcome_retention must be a non-negative duration")
+		}
 	}
 	if reference(cfg.Directory.DSN) == "" {
 		return nil, errors.New("directory.dsn must reference an environment variable")
@@ -245,7 +258,11 @@ func (o *Operator) Serve(parent context.Context) error {
 	if err := rt.sync(ctx); err != nil {
 		return errors.New("cluster enrollment failed: check directory access and run cluster status with member credentials")
 	}
-	data := Handler(rt.c, o.Registry)
+	var retention time.Duration
+	if cfg.OutcomeRetention != "" {
+		retention, _ = time.ParseDuration(cfg.OutcomeRetention)
+	}
+	data := Handler(rt.c, o.Registry, WithOutcomeRetention(retention))
 	srv := http.Server{Addr: cfg.Listen, ReadHeaderTimeout: 5 * time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if token != "" && subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+token)) != 1 {
 			w.WriteHeader(401)
@@ -263,6 +280,15 @@ func (o *Operator) Serve(parent context.Context) error {
 	}()
 	ticker := time.NewTicker(500 * time.Millisecond)
 	defer ticker.Stop()
+	purgeDone := make(chan struct{})
+	go func() {
+		defer close(purgeDone)
+		runOutcomePurge(ctx, rt.c, retention, ephemeralOutcomeRetention, outcomePurgeInterval)
+	}()
+	defer func() {
+		cancel()
+		<-purgeDone
+	}()
 	for {
 		select {
 		case <-ctx.Done():
@@ -284,4 +310,75 @@ func (o *Operator) Serve(parent context.Context) error {
 			}
 		}
 	}
+}
+
+func runOutcomePurge(ctx context.Context, c *postgres.Cluster, retention, ephemeral, interval time.Duration) {
+	purge := func() {
+		sources, _ := c.Sources()
+		for src, st := range sources {
+			if ctx.Err() != nil {
+				return
+			}
+			pool := postgres.Pool(st)
+			if pool == nil {
+				continue
+			}
+			if err := PurgePoolOutcomes(ctx, pool, retention, ephemeral); err != nil && ctx.Err() == nil {
+				slog.WarnContext(ctx, "cluster outcome purge failed", "source", src, "err", err)
+			}
+		}
+	}
+	purge()
+	if interval <= 0 {
+		return
+	}
+	t := time.NewTicker(interval)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			purge()
+		}
+	}
+}
+
+// PurgePoolOutcomes deletes expired outcomes in bounded batches so large tables
+// do not time out or stall cluster reconciliation.
+func PurgePoolOutcomes(ctx context.Context, pool *pgxpool.Pool, retention, ephemeral time.Duration) error {
+	const batchTimeout = 10 * time.Second
+	if retention > 0 {
+		cutoff := time.Now().Add(-retention)
+		for {
+			bctx, cancel := context.WithTimeout(ctx, batchTimeout)
+			tag, err := pool.Exec(bctx, `DELETE FROM urdr_commands WHERE key IN (
+ SELECT key FROM urdr_commands WHERE recorded_at < $1 ORDER BY recorded_at LIMIT $2
+)`, cutoff, outcomePurgeBatchSize)
+			cancel()
+			if err != nil {
+				return err
+			}
+			if tag.RowsAffected() < outcomePurgeBatchSize {
+				break
+			}
+		}
+	}
+	if ephemeral > 0 {
+		cutoff := time.Now().Add(-ephemeral)
+		for {
+			bctx, cancel := context.WithTimeout(ctx, batchTimeout)
+			tag, err := pool.Exec(bctx, `DELETE FROM urdr_commands WHERE key IN (
+ SELECT key FROM urdr_commands WHERE recorded_at < $1 AND key LIKE 'g.%' ORDER BY recorded_at LIMIT $2
+)`, cutoff, outcomePurgeBatchSize)
+			cancel()
+			if err != nil {
+				return err
+			}
+			if tag.RowsAffected() < outcomePurgeBatchSize {
+				break
+			}
+		}
+	}
+	return nil
 }

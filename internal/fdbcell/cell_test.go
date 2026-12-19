@@ -608,3 +608,103 @@ func TestAuditIncrementalMonotonicAndHalt(t *testing.T) {
 		t.Fatalf("Client.CommitDecision after halt = %v, want DataLoss", err)
 	}
 }
+
+func TestHistoryReverseRenewAndReplay(t *testing.T) {
+	ctx := t.Context()
+	base := time.Now().Truncate(time.Microsecond)
+	now := base
+	g, err := Open("/tmp/4500.cluster", "enh-238", "enh-238", 2, "cart", "task")
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.now = func() time.Time { return now }
+	c := g.Client()
+
+	for i := range 5 {
+		if _, err := c.CommitDecision(ctx, decision("h1", fmt.Sprintf("k-%d", i), uint64(i), 1)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	taskReq := decision("t1", "tk-0", 0, 2)
+	taskReq.SetStreamType("task")
+	if _, err := c.CommitDecision(ctx, taskReq); err != nil {
+		t.Fatal(err)
+	}
+
+	// Ascending & reverse ReadStreamPage pagination with More flags.
+	asc, err := c.ReadStreamPage(ctx, v.ReadStreamPageRequest_builder{StreamType: "cart", StreamId: "h1", AfterVersion: 1, Limit: 2}.Build())
+	if err != nil || len(asc.GetRecords()) != 2 || !asc.GetMore() || asc.GetRecords()[0].GetVersion() != 2 || asc.GetRecords()[1].GetVersion() != 3 {
+		t.Fatalf("asc ReadStreamPage = %v, %v", asc, err)
+	}
+	rev1, err := c.ReadStreamPage(ctx, v.ReadStreamPageRequest_builder{StreamType: "cart", StreamId: "h1", Limit: 2, Reverse: true}.Build())
+	if err != nil || len(rev1.GetRecords()) != 2 || !rev1.GetMore() || rev1.GetRecords()[0].GetVersion() != 5 || rev1.GetRecords()[1].GetVersion() != 4 {
+		t.Fatalf("rev1 ReadStreamPage = %v, %v", rev1, err)
+	}
+	rev2, err := c.ReadStreamPage(ctx, v.ReadStreamPageRequest_builder{StreamType: "cart", StreamId: "h1", BeforeVersion: 4, Limit: 2, Reverse: true}.Build())
+	if err != nil || len(rev2.GetRecords()) != 2 || !rev2.GetMore() || rev2.GetRecords()[0].GetVersion() != 3 || rev2.GetRecords()[1].GetVersion() != 2 {
+		t.Fatalf("rev2 ReadStreamPage = %v, %v", rev2, err)
+	}
+	rev3, err := c.ReadStreamPage(ctx, v.ReadStreamPageRequest_builder{StreamType: "cart", StreamId: "h1", BeforeVersion: 2, Limit: 2, Reverse: true}.Build())
+	if err != nil || len(rev3.GetRecords()) != 1 || rev3.GetMore() || rev3.GetRecords()[0].GetVersion() != 1 {
+		t.Fatalf("rev3 ReadStreamPage = %v, %v", rev3, err)
+	}
+
+	// Pull, renew grant before expiry (grant ID stays immutable and renewal is idempotent),
+	// advance past original expiry, and Ack with the same grant ID.
+	pulled, err := c.Pull(ctx, v.PullRequest_builder{Subscriber: "slow"}.Build())
+	if err != nil || pulled.GetGrantId() == "" {
+		t.Fatalf("Pull = %v, %v", pulled, err)
+	}
+	now = base.Add(lease / 2)
+	renewed, err := c.RenewGrant(ctx, v.RenewGrantRequest_builder{Subscriber: "slow", GrantId: pulled.GetGrantId()}.Build())
+	if err != nil || renewed.GetGrantId() != pulled.GetGrantId() {
+		t.Fatalf("RenewGrant = %v, %v (want immutable grant ID %q)", renewed, err, pulled.GetGrantId())
+	}
+	// Repeating RenewGrant with the same grant ID (simulating retry after commit_unknown) succeeds idempotently.
+	if renewed2, err := c.RenewGrant(ctx, v.RenewGrantRequest_builder{Subscriber: "slow", GrantId: pulled.GetGrantId()}.Build()); err != nil || renewed2.GetGrantId() != pulled.GetGrantId() {
+		t.Fatalf("idempotent RenewGrant = %v, %v", renewed2, err)
+	}
+	now = base.Add(lease + skew)
+	if _, err := c.Ack(ctx, v.AckRequest_builder{Subscriber: "slow", GrantId: pulled.GetGrantId()}.Build()); err != nil {
+		t.Fatalf("Ack with renewed grant = %v", err)
+	}
+	if _, err := c.RenewGrant(ctx, v.RenewGrantRequest_builder{Subscriber: "slow", GrantId: pulled.GetGrantId()}.Build()); connect.CodeOf(err) != connect.CodeAborted {
+		t.Fatalf("RenewGrant after Ack = %v, want Aborted", err)
+	}
+
+	// CaptureReplay + ReadReplay scoped to "cart" returns only the 5 cart events even with "task" on the same cell.
+	capRes, err := c.CaptureReplay(ctx, v.CaptureReplayRequest_builder{StreamType: "cart"}.Build())
+	if err != nil || len(capRes.GetCuts()) == 0 {
+		t.Fatalf("CaptureReplay = %v, %v", capRes, err)
+	}
+	var cartVersions []uint64
+	for _, cut := range capRes.GetCuts() {
+		after := ""
+		for {
+			page, err := c.ReadReplay(ctx, v.ReadReplayRequest_builder{
+				StreamType:    "cart",
+				Source:        cut.GetSource(),
+				Shard:         cut.GetShard(),
+				AfterPosition: after,
+				EndPosition:   cut.GetEndPosition(),
+				Limit:         2,
+			}.Build())
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, rec := range page.GetRecords() {
+				if rec.GetStreamType() != "cart" {
+					t.Fatalf("unexpected stream type in cart replay: %s", rec.GetStreamType())
+				}
+				cartVersions = append(cartVersions, rec.GetVersion())
+			}
+			if page.GetDone() {
+				break
+			}
+			after = page.GetNextPosition()
+		}
+	}
+	if len(cartVersions) != 5 {
+		t.Fatalf("replayed cart events = %v, want 5", cartVersions)
+	}
+}

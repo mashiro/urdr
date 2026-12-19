@@ -24,8 +24,9 @@ type sourceShard struct {
 
 // Service routes opaque stream records to their fenced owners.
 type Service struct {
-	cluster  store.Cluster
-	registry *Registry
+	cluster   store.Cluster
+	registry  *Registry
+	retention time.Duration
 
 	headsMu    sync.RWMutex
 	knownHeads map[sourceShard]uint64
@@ -34,14 +35,27 @@ type Service struct {
 	lastWarnAt map[string]time.Time
 }
 
+// ServiceOption configures a Service.
+type ServiceOption func(*Service)
+
+// WithOutcomeRetention sets how long command outcomes remain eligible for
+// duplicate replay before expiration (0 keeps explicit outcomes permanently).
+func WithOutcomeRetention(d time.Duration) ServiceOption {
+	return func(s *Service) { s.retention = d }
+}
+
 // NewService uses the domain and stream type enrolled on the cluster.
-func NewService(c store.Cluster, r *Registry) *Service {
-	return &Service{
+func NewService(c store.Cluster, r *Registry, opts ...ServiceOption) *Service {
+	s := &Service{
 		cluster:    c,
 		registry:   r,
 		knownHeads: map[sourceShard]uint64{},
 		lastWarnAt: map[string]time.Time{},
 	}
+	for _, opt := range opts {
+		opt(s)
+	}
+	return s
 }
 
 func (s *Service) recordHead(source string, shard int16, seq uint64) {
@@ -116,6 +130,26 @@ func storageError(err error) error {
 	}
 }
 
+func clusterRecordFromStore(ref store.StreamRef, source string, rec store.Record, full bool) *v1.ClusterRecord {
+	b := v1.ClusterRecord_builder{
+		StreamType: ref.Type,
+		StreamId:   ref.ID,
+		Version:    rec.Version,
+		Position:   store.ScopePosition(cmp.Or(rec.Source, source), rec.Key().String()),
+		Event:      v1.DecidedEvent_builder{EventCase: rec.Case, Data: rec.Data}.Build(),
+	}
+	if full {
+		b.RecordedMicros = rec.RecordedAt.UnixMicro()
+		b.Command = rec.Metadata.Command
+		b.RunId = rec.Metadata.RunID
+		b.CausedBy = rec.Metadata.CausedBy.String()
+		b.CorrelationId = rec.Metadata.CorrelationID
+		b.Actor = rec.Metadata.Actor
+		b.TraceParent = rec.TraceContext
+	}
+	return b.Build()
+}
+
 // ReadHistory returns at most 256 records through a fixed version.
 func (s *Service) ReadHistory(ctx context.Context, r *v1.ReadHistoryRequest) (*v1.ReadHistoryResponse, error) {
 	ref, source, db, err := s.owner(r.GetStreamType(), r.GetStreamId())
@@ -123,7 +157,8 @@ func (s *Service) ReadHistory(ctx context.Context, r *v1.ReadHistoryRequest) (*v
 		return nil, err
 	}
 	through := r.GetThroughVersion()
-	if r.GetAfterVersion() > math.MaxInt64 || through > math.MaxInt64 || (through > 0 && r.GetAfterVersion() > through) {
+	after := r.GetAfterVersion()
+	if after > math.MaxInt64 || through > math.MaxInt64 || (through > 0 && after > through) {
 		return nil, connect.NewError(connect.CodeInvalidArgument, "invalid version range")
 	}
 	type historyPageReader interface {
@@ -131,11 +166,11 @@ func (s *Service) ReadHistory(ctx context.Context, r *v1.ReadHistoryRequest) (*v
 	}
 	var raw []store.Record
 	if reader, ok := db.(historyPageReader); ok {
-		through, raw, err = reader.ReadHistoryPage(ctx, ref, r.GetAfterVersion(), through, 256)
+		through, raw, err = reader.ReadHistoryPage(ctx, ref, after, through, 256)
 		if err != nil {
 			return nil, storageError(err)
 		}
-		if through > math.MaxInt64 || r.GetAfterVersion() > through {
+		if through > math.MaxInt64 || after > through {
 			return nil, connect.NewError(connect.CodeInvalidArgument, "invalid version range")
 		}
 	} else {
@@ -147,11 +182,11 @@ func (s *Service) ReadHistory(ctx context.Context, r *v1.ReadHistoryRequest) (*v
 				through = rec.Version
 			}
 		}
-		if through > math.MaxInt64 || r.GetAfterVersion() > through {
+		if through > math.MaxInt64 || after > through {
 			return nil, connect.NewError(connect.CodeInvalidArgument, "invalid version range")
 		}
-		if through > r.GetAfterVersion() {
-			for rec, err := range db.Load(ctx, ref, store.Range{After: r.GetAfterVersion(), Before: through + 1, Limit: 256, DataOnly: true}) {
+		if through > after {
+			for rec, err := range db.Load(ctx, ref, store.Range{After: after, Before: through + 1, Limit: 256, DataOnly: true}) {
 				if err != nil {
 					return nil, storageError(err)
 				}
@@ -160,7 +195,7 @@ func (s *Service) ReadHistory(ctx context.Context, r *v1.ReadHistoryRequest) (*v
 		}
 	}
 	out := v1.ReadHistoryResponse_builder{ThroughVersion: through}.Build()
-	if through == r.GetAfterVersion() {
+	if through == after {
 		return out, nil
 	}
 	if len(raw) == 0 {
@@ -168,10 +203,56 @@ func (s *Service) ReadHistory(ctx context.Context, r *v1.ReadHistoryRequest) (*v
 	}
 	records := make([]*v1.ClusterRecord, 0, len(raw))
 	for _, rec := range raw {
-		records = append(records, v1.ClusterRecord_builder{StreamType: ref.Type, StreamId: ref.ID, Version: rec.Version, Position: store.ScopePosition(cmp.Or(rec.Source, source), rec.Key().String()), Event: v1.DecidedEvent_builder{EventCase: rec.Case, Data: rec.Data}.Build()}.Build())
+		records = append(records, clusterRecordFromStore(ref, source, rec, false))
 	}
 	out.SetRecords(records)
 	return out, nil
+}
+
+// ReadStreamPage returns a bounded page of one stream's history with full
+// metadata, in ascending or reverse order.
+func (s *Service) ReadStreamPage(ctx context.Context, r *v1.ReadStreamPageRequest) (*v1.ReadStreamPageResponse, error) {
+	ref, source, db, err := s.owner(r.GetStreamType(), r.GetStreamId())
+	if err != nil {
+		return nil, err
+	}
+	after := r.GetAfterVersion()
+	before := r.GetBeforeVersion()
+	if after > math.MaxInt64 || before > math.MaxInt64 {
+		return nil, connect.NewError(connect.CodeInvalidArgument, "invalid version range")
+	}
+	limit := 256
+	if reqLimit := int(r.GetLimit()); reqLimit > 0 && reqLimit < limit {
+		limit = reqLimit
+	}
+	var rng store.Range
+	if r.GetReverse() {
+		if after > 0 {
+			return nil, connect.NewError(connect.CodeInvalidArgument, "invalid version range")
+		}
+		rng = store.Range{Before: before, Limit: limit + 1, Newest: true}
+	} else {
+		if before > 0 && after >= before {
+			return v1.ReadStreamPageResponse_builder{}.Build(), nil
+		}
+		rng = store.Range{After: after, Before: before, Limit: limit + 1}
+	}
+	var raw []store.Record
+	for rec, err := range db.Load(ctx, ref, rng) {
+		if err != nil {
+			return nil, storageError(err)
+		}
+		raw = append(raw, rec)
+	}
+	more := len(raw) > limit
+	if more {
+		raw = raw[:limit]
+	}
+	records := make([]*v1.ClusterRecord, 0, len(raw))
+	for _, rec := range raw {
+		records = append(records, clusterRecordFromStore(ref, source, rec, true))
+	}
+	return v1.ReadStreamPageResponse_builder{Records: records, More: more}.Build(), nil
 }
 
 // CommitDecision atomically validates a decision and records its outcome.
@@ -185,7 +266,7 @@ func (s *Service) CommitDecision(ctx context.Context, r *v1.CommitDecisionReques
 		return nil, connect.NewError(connect.CodeInvalidArgument, "invalid command decision")
 	}
 	hash := sha256.Sum256(r.GetPayload())
-	key := decisionKey(ref.ID, r.GetCommandId())
+	key := decisionKey(ref.ID, r.GetCommandId(), r.GetEphemeralOutcome())
 	out := store.Outcome{Key: key, Command: r.GetCommand(), RequestHash: hash[:], Rejection: r.GetRejection(), Streams: []store.StreamVersion{{Stream: ref, Version: expected + uint64(len(r.GetEvents()))}}}
 	write := store.Write{Stream: ref, Expected: expected}
 	for _, event := range r.GetEvents() {
@@ -195,7 +276,7 @@ func (s *Service) CommitDecision(ctx context.Context, r *v1.CommitDecisionReques
 		write.Events = append(write.Events, store.NewEvent{Case: event.GetEventCase(), Data: event.GetData()})
 	}
 	if len(out.Rejection) > 0 {
-		err = db.Reject(ctx, out, out.Streams, 0)
+		err = db.Reject(ctx, out, out.Streams, s.retention)
 	} else {
 		causedBy, cerr := store.ParseEventKey(r.GetCausedBy())
 		if cerr != nil {
@@ -211,7 +292,7 @@ func (s *Service) CommitDecision(ctx context.Context, r *v1.CommitDecisionReques
 			},
 		}
 		var records []store.Record
-		records, err = db.Append(ctx, store.Append{Writes: []store.Write{write}, Outcome: &out, Metadata: meta, TraceContext: r.GetTraceParent()}, nil)
+		records, err = db.Append(ctx, store.Append{Writes: []store.Write{write}, Outcome: &out, Retention: s.retention, Metadata: meta, TraceContext: r.GetTraceParent()}, nil)
 		if len(records) > 0 {
 			last := records[len(records)-1]
 			out.Token = last.Key().String()
@@ -225,7 +306,7 @@ func (s *Service) CommitDecision(ctx context.Context, r *v1.CommitDecisionReques
 			out = taken.Outcome
 		} else {
 			var ok bool
-			out, ok, err = db.Outcome(ctx, key, 0)
+			out, ok, err = db.Outcome(ctx, key, s.retention)
 			if err != nil || !ok {
 				return nil, connect.NewError(connect.CodeUnavailable, "command outcome unavailable")
 			}
@@ -237,9 +318,17 @@ func (s *Service) CommitDecision(ctx context.Context, r *v1.CommitDecisionReques
 	return v1.CommitDecisionResponse_builder{Replayed: replayed, Version: out.Streams[0].Version, Token: store.ScopeOutcome(source, out.Token), Rejection: out.Rejection}.Build(), nil
 }
 
-func decisionKey(stream, id string) string {
+const ephemeralKeyPrefix = "g."
+
+func decisionKey(stream, id string, ephemeral bool) string {
 	enc := base64.RawURLEncoding
-	return enc.EncodeToString([]byte(stream)) + "." + enc.EncodeToString([]byte(id))
+	key := enc.EncodeToString([]byte(stream)) + "." + enc.EncodeToString([]byte(id))
+	// Non-empty base64url stream IDs are always >= 2 chars, so "g." is disjoint
+	// from explicit keys and lets the server prune unreplayable generated outcomes.
+	if ephemeral {
+		return ephemeralKeyPrefix + key
+	}
+	return key
 }
 
 func recorded(ref store.StreamRef, source string, out store.Outcome, command string, hash []byte) (*v1.CommitDecisionResponse, error) {
@@ -259,16 +348,16 @@ func (s *Service) LookupDecision(ctx context.Context, r *v1.LookupDecisionReques
 	if r.GetCommandId() == "" || r.GetCommand() == "" {
 		return nil, connect.NewError(connect.CodeInvalidArgument, "command and command ID required")
 	}
-	key := decisionKey(ref.ID, r.GetCommandId())
+	key := decisionKey(ref.ID, r.GetCommandId(), r.GetEphemeralOutcome())
 	type fencedOutcomeReader interface {
 		OutcomeFor(ctx context.Context, stream store.StreamRef, key string, retention time.Duration) (store.Outcome, bool, error)
 	}
 	var out store.Outcome
 	var exists bool
 	if reader, ok := db.(fencedOutcomeReader); ok {
-		out, exists, err = reader.OutcomeFor(ctx, ref, key, 0)
+		out, exists, err = reader.OutcomeFor(ctx, ref, key, s.retention)
 	} else {
-		out, exists, err = db.Outcome(ctx, key, 0)
+		out, exists, err = db.Outcome(ctx, key, s.retention)
 	}
 	if err != nil {
 		return nil, storageError(err)

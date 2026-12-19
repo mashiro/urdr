@@ -175,6 +175,77 @@ func (g *gateway) readWindow(ctx context.Context, r *v.ReadHistoryRequest, limit
 	})
 }
 
+// ReadStreamPage returns a bounded page of one stream's history in ascending
+// or reverse order together with whether additional records remain.
+func (g *gateway) ReadStreamPage(ctx context.Context, r *v.ReadStreamPageRequest) (*v.ReadStreamPageResponse, error) {
+	ref := streamRef(r)
+	if !g.accepts(ref) {
+		return nil, invalid()
+	}
+	after := r.GetAfterVersion()
+	before := r.GetBeforeVersion()
+	if after > math.MaxInt64 || before > math.MaxInt64 {
+		return nil, invalid()
+	}
+	if r.GetReverse() && after > 0 {
+		return nil, invalid()
+	}
+	limit := pageSize
+	if reqLimit := int(r.GetLimit()); reqLimit > 0 && reqLimit < limit {
+		limit = reqLimit
+	}
+	return run(ctx, g.db.ReadTransact, func(tx fdb.ReadTransaction) (*v.ReadStreamPageResponse, error) {
+		raw := tx.Get(g.streamKey("head", ref)).MustGet()
+		n, err := g.headNumber(raw)
+		if err != nil {
+			return nil, err
+		}
+		if r.GetReverse() {
+			end := n
+			if before > 0 {
+				if before == 1 {
+					end = 0
+				} else if before-1 < end {
+					end = before - 1
+				}
+			}
+			if end == 0 {
+				return v.ReadStreamPageResponse_builder{}.Build(), nil
+			}
+			startAfter := uint64(0)
+			if end > uint64(limit) {
+				startAfter = end - uint64(limit)
+			}
+			page, err := g.blockPage(tx, ref, startAfter, end, raw, nil, limit)
+			if err != nil {
+				return nil, err
+			}
+			recs := page.GetRecords()
+			slices.Reverse(recs)
+			more := len(recs) > 0 && recs[len(recs)-1].GetVersion() > 1
+			return v.ReadStreamPageResponse_builder{Records: recs, More: more}.Build(), nil
+		}
+		end := n
+		if before > 0 {
+			if before == 1 {
+				end = 0
+			} else if before-1 < end {
+				end = before - 1
+			}
+		}
+		if after >= end {
+			return v.ReadStreamPageResponse_builder{}.Build(), nil
+		}
+		page, err := g.blockPage(tx, ref, after, end, raw, nil, limit)
+		if err != nil {
+			return nil, err
+		}
+		recs := page.GetRecords()
+		more := len(recs) > 0 && recs[len(recs)-1].GetVersion() < end
+		return v.ReadStreamPageResponse_builder{Records: recs, More: more}.Build(), nil
+	})
+}
+
 func saved(raw []byte, name string, payload []byte) (*v.CommitDecisionResponse, error) {
 	if raw == nil {
 		return nil, nil

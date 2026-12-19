@@ -158,3 +158,24 @@ func (c *client) Passed(ctx context.Context, r *v.PassedRequest) (*v.PassedRespo
 	}
 	return c.gateway.Passed(ctx, r)
 }
+
+func (c *client) RenewGrant(ctx context.Context, r *v.RenewGrantRequest) (*v.RenewGrantResponse, error) {
+	if err := c.ensureAudit(ctx); err != nil {
+		return nil, err
+	}
+	return c.gateway.RenewGrant(ctx, r)
+}
+
+func (c *client) CaptureReplay(ctx context.Context, r *v.CaptureReplayRequest) (*v.CaptureReplayResponse, error) {
+	if err := c.ensureAudit(ctx); err != nil {
+		return nil, err
+	}
+	return c.gateway.CaptureReplay(ctx, r)
+}
+
+func (c *client) ReadReplay(ctx context.Context, r *v.ReadReplayRequest) (*v.ReadReplayResponse, error) {
+	if err := c.ensureAudit(ctx); err != nil {
+		return nil, err
+	}
+	return c.gateway.ReadReplay(ctx, r)
+}

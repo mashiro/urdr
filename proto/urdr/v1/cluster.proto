@@ -7,11 +7,15 @@ option go_package = "github.com/mashiro/urdr/gen/urdr/v1;urdrv1";
 // Storage protocol for an application with independently deployed business types.
 service ClusterService {
   rpc ReadHistory(ReadHistoryRequest) returns (ReadHistoryResponse);
+  rpc ReadStreamPage(ReadStreamPageRequest) returns (ReadStreamPageResponse);
   rpc LookupDecision(LookupDecisionRequest) returns (LookupDecisionResponse);
   rpc CommitDecision(CommitDecisionRequest) returns (CommitDecisionResponse);
   rpc Pull(PullRequest) returns (PullResponse);
+  rpc RenewGrant(RenewGrantRequest) returns (RenewGrantResponse);
   rpc Ack(AckRequest) returns (AckResponse);
   rpc Passed(PassedRequest) returns (PassedResponse);
+  rpc CaptureReplay(CaptureReplayRequest) returns (CaptureReplayResponse);
+  rpc ReadReplay(ReadReplayRequest) returns (ReadReplayResponse);
 }
 
 message ReadHistoryRequest {
@@ -24,6 +28,20 @@ message ReadHistoryRequest {
 message ReadHistoryResponse {
   repeated ClusterRecord records = 1;
   uint64 through_version = 2;
+}
+
+message ReadStreamPageRequest {
+  string stream_type = 1;
+  string stream_id = 2;
+  uint64 after_version = 3;
+  uint64 before_version = 4;
+  uint32 limit = 5;
+  bool reverse = 6;
+}
+
+message ReadStreamPageResponse {
+  repeated ClusterRecord records = 1;
+  bool more = 2;
 }
 
 message ClusterRecord {
@@ -54,6 +72,7 @@ message LookupDecisionRequest {
   // On a miss, request the first history page after this immutable prefix.
   optional uint64 history_after_version = 5;
   string stream_type = 6;
+  bool ephemeral_outcome = 7;
 }
 
 message LookupDecisionResponse {
@@ -78,6 +97,8 @@ message CommitDecisionRequest {
   string correlation_id = 11;
   string actor = 12;
   string trace_parent = 13;
+  // Marks an internally generated retry key that no caller can replay after the request finishes.
+  bool ephemeral_outcome = 14;
 }
 
 message CommitDecisionResponse {
@@ -94,6 +115,13 @@ message PullResponse {
   string grant_id = 1;
   repeated ClusterRecord records = 2;
 }
+message RenewGrantRequest {
+  string subscriber = 1;
+  string grant_id = 2;
+}
+message RenewGrantResponse {
+  string grant_id = 1;
+}
 message AckRequest {
   string subscriber = 1;
   string grant_id = 2;
@@ -105,4 +133,28 @@ message PassedRequest {
 }
 message PassedResponse {
   bool passed = 1;
+}
+message CaptureReplayRequest {
+  string stream_type = 1;
+}
+message ReplayCut {
+  string source = 1;
+  int32 shard = 2;
+  string end_position = 3;
+}
+message CaptureReplayResponse {
+  repeated ReplayCut cuts = 1;
+}
+message ReadReplayRequest {
+  string stream_type = 1;
+  string source = 2;
+  int32 shard = 3;
+  string after_position = 4;
+  string end_position = 5;
+  uint32 limit = 6;
+}
+message ReadReplayResponse {
+  repeated ClusterRecord records = 1;
+  string next_position = 2;
+  bool done = 3;
 }

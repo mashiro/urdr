@@ -931,7 +931,8 @@ directory on misses. Global lists need a dedicated read model.
 
 `urdr.Connect(endpoint, httpClient, opts...)` returns an App for one stream
 type. Pass nil for the default HTTP client. Register the same generated
-single-stream commands, state queries, Observe or ObserveBatch and use
+single-stream commands, state queries, `History` / `HistoryBefore`,
+`Replay` / `ReplayBatch`, `Observe` or `ObserveBatch` and use
 `app.Run(ctx)`. Use `app.Check(ctx)` for readiness. Migrate runs on the
 server. See the [cart application](../examples/cart/cmd/cluster/main.go)
 and [wire protocol](../proto/urdr/v1/cluster.proto).
@@ -940,11 +941,17 @@ A connected App runs one Pull loop per active observer by default.
 Use `urdr.NewReactor(app, "reports", urdr.WithWorkers(2))` to run two
 loops for that subscriber in each App. The handler and its dependencies
 must support concurrent calls. Each loop finishes one batch and waits for
-its Ack before pulling again. The server assigns available shards.
+its Ack before pulling again. While a slow handler runs, the client
+periodically calls `RenewGrant` to keep its lease alive (and cancels the
+batch context if renewal returns `Aborted`). The server assigns available shards.
 Different shards can finish in either order. Because `ClusterService` has
 no durable skip store, returning an error (including `urdr.Skip`) leaves
 the batch unacknowledged so the shard retries after the grant expires;
-`WithGiveUpAfter` panics on a connected App.
+`WithGiveUpAfter` panics on a connected App. To isolate a poison record on
+a connected App without stalling its shard, record the failed
+`Delivery.Position` and payload in an application-owned dead-letter table
+(deduplicated by `Delivery.Position`) inside the observer and return `nil`
+so the batch acknowledges.
 
 Use the complete `Delivery.Position` for receipt keys. The
 [FoundationDB client](FOUNDATIONDB.md)
@@ -952,9 +959,14 @@ returns a scoped opaque position. Its `Envelope.Key().IsZero()` is true
 because it has no numeric sequence. Stream versions still start at one.
 
 Supply stable stream IDs and command IDs for caller retries. Without an
-ID, only retries inside the current call share a generated ID. The request
-fingerprint excludes the ID. The server retains outcomes indefinitely.
-The App folds paginated history and retries conflicts within WithMaxAttempts.
+ID, only retries inside the current call share a generated ID marked
+`ephemeral_outcome`; on the PostgreSQL cluster server, a background task
+prunes ephemeral outcomes older than one hour in bounded batches and honors
+optional `outcome_retention` in cluster YAML for explicit keys (the
+FoundationDB client currently retains outcomes indefinitely). The request
+fingerprint excludes the ID.
+The App folds paginated history, updates its local cache after committed
+decisions, and retries conflicts within WithMaxAttempts.
 `WithStateCache` bounds the local event cache (64 MiB by default, zero
 disables it). Current reads ask the owner for the tail after a cached
 prefix. Each fold starts with fresh state and decodes the original bytes

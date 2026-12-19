@@ -3,16 +3,19 @@
 package fdbcell
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/json"
 	"math"
 	random "math/rand/v2"
+	"slices"
 	"sync/atomic"
 	"time"
 
 	"connectrpc.com/connect/v2"
 	"github.com/apple/foundationdb/bindings/go/src/fdb"
+	"github.com/apple/foundationdb/bindings/go/src/fdb/tuple"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/store"
 )
@@ -29,12 +32,18 @@ type lane struct {
 	Active                 *grant
 }
 
-type grant struct {
+// grantToken is the immutable identity of a delivery grant returned as grant_id.
+// Expiry lives only on the lane's active grant so RenewGrant keeps grant_id stable.
+type grantToken struct {
 	Start, Stop               string `json:",omitempty"`
 	Source, Subscriber, Nonce string
 	Shard                     int
 	Generation, After, End    uint64
-	Expires                   time.Time
+}
+
+type grant struct {
+	grantToken
+	Expires time.Time
 }
 
 func encode(x any) []byte {
@@ -167,12 +176,55 @@ func (g *gateway) reserve(tx fdb.Transaction, name string, j int, l lane, tail u
 		return nil, gap()
 	}
 	l.Generation++
-	l.Active = &grant{Source: g.source, Subscriber: name, Nonce: rand.Text(), Shard: j, Generation: l.Generation, After: l.Checkpoint, End: end, Expires: g.now().UTC().Add(lease)}
-	l.Active.Start = l.Position
-	l.Active.Stop = records[len(records)-1].GetPosition()
+	l.Active = &grant{
+		grantToken: grantToken{
+			Start:      l.Position,
+			Stop:       records[len(records)-1].GetPosition(),
+			Source:     g.source,
+			Subscriber: name,
+			Nonce:      rand.Text(),
+			Shard:      j,
+			Generation: l.Generation,
+			After:      l.Checkpoint,
+			End:        end,
+		},
+		Expires: g.now().UTC().Add(lease),
+	}
 
 	tx.Set(g.key("lane", name, j), encode(l))
-	return v.PullResponse_builder{GrantId: string(encode(l.Active)), Records: records}.Build(), nil
+	return v.PullResponse_builder{GrantId: string(encode(l.Active.grantToken)), Records: records}.Build(), nil
+}
+
+func (g *gateway) RenewGrant(ctx context.Context, r *v.RenewGrantRequest) (*v.RenewGrantResponse, error) {
+	name := r.GetSubscriber()
+	var ticket grantToken
+	if !valid(name) || len(r.GetGrantId()) > 8192 || json.Unmarshal([]byte(r.GetGrantId()), &ticket) != nil || ticket.Shard < 0 || ticket.Shard >= g.shards {
+		return nil, invalid()
+	}
+	return run(ctx, g.db.Transact, func(tx fdb.Transaction) (*v.RenewGrantResponse, error) {
+		key := g.key("lane", name, ticket.Shard)
+		current := tx.Get(key)
+		if e := g.audited(tx); e != nil {
+			return nil, e
+		}
+		l, err := readLane(current.MustGet())
+		if err != nil {
+			return nil, err
+		}
+		if l.Active == nil || ticket.Source != g.source || ticket.Subscriber != name || ticket.Generation != l.Generation || ticket.After != l.Checkpoint || r.GetGrantId() != string(encode(l.Active.grantToken)) {
+			return nil, connect.NewError(connect.CodeAborted, "stale grant")
+		}
+		if !g.validLane(l, ticket.End) || ticket.Start != l.Position {
+			return nil, gap()
+		}
+		now := g.now()
+		if !now.Add(skew).Before(l.Active.Expires) {
+			return nil, connect.NewError(connect.CodeAborted, "expired grant")
+		}
+		l.Active.Expires = now.UTC().Add(lease)
+		tx.Set(key, encode(l))
+		return v.RenewGrantResponse_builder{GrantId: r.GetGrantId()}.Build(), nil
+	})
 }
 
 func (g *gateway) Ack(ctx context.Context, r *v.AckRequest) (*v.AckResponse, error) {
@@ -187,7 +239,7 @@ func (g *gateway) Ack(ctx context.Context, r *v.AckRequest) (*v.AckResponse, err
 // transaction leaves the old page eligible for redelivery after expiry.
 func (g *gateway) ack(ctx context.Context, r *v.AckRequest, advance bool) (*v.PullResponse, error) {
 	name := r.GetSubscriber()
-	var ticket grant
+	var ticket grantToken
 	if !valid(name) || len(r.GetGrantId()) > 8192 || json.Unmarshal([]byte(r.GetGrantId()), &ticket) != nil || ticket.Shard < 0 || ticket.Shard >= g.shards {
 		return nil, invalid()
 	}
@@ -206,7 +258,7 @@ func (g *gateway) ack(ctx context.Context, r *v.AckRequest, advance bool) (*v.Pu
 		if err != nil {
 			return nil, err
 		}
-		if l.Active == nil || ticket.Source != g.source || ticket.Subscriber != name || ticket.Generation != l.Generation || ticket.After != l.Checkpoint || r.GetGrantId() != string(encode(l.Active)) {
+		if l.Active == nil || ticket.Source != g.source || ticket.Subscriber != name || ticket.Generation != l.Generation || ticket.After != l.Checkpoint || r.GetGrantId() != string(encode(l.Active.grantToken)) {
 			return nil, connect.NewError(connect.CodeAborted, "stale grant")
 		}
 		if !g.validLane(l, ticket.End) || ticket.Start != l.Position {
@@ -215,8 +267,9 @@ func (g *gateway) ack(ctx context.Context, r *v.AckRequest, advance bool) (*v.Pu
 		if _, e := g.stamp(ticket.Shard, ticket.Stop); e != nil {
 			return nil, gap()
 		}
+		expires := l.Active.Expires
 		l.Position = l.Active.Stop
-		if !g.now().Add(skew).Before(ticket.Expires) {
+		if !g.now().Add(skew).Before(expires) {
 			return nil, connect.NewError(connect.CodeAborted, "expired grant")
 		}
 		l.Checkpoint = l.Active.End
@@ -234,7 +287,7 @@ func (g *gateway) ack(ctx context.Context, r *v.AckRequest, advance bool) (*v.Pu
 				if e != nil {
 					return nil, e
 				}
-				if !g.now().Add(skew).Before(ticket.Expires) {
+				if !g.now().Add(skew).Before(expires) {
 					return nil, connect.NewError(connect.CodeAborted, "expired grant")
 				}
 				return p, nil
@@ -252,4 +305,130 @@ func (g *gateway) Passed(ctx context.Context, r *v.PassedRequest) (*v.PassedResp
 		return nil, invalid()
 	}
 	return g.passedStamp(ctx, name, r.GetToken(), local)
+}
+
+func (g *gateway) CaptureReplay(ctx context.Context, r *v.CaptureReplayRequest) (*v.CaptureReplayResponse, error) {
+	if typ := r.GetStreamType(); typ != "" {
+		if _, ok := slices.BinarySearch(g.types, typ); !ok {
+			return nil, invalid()
+		}
+	}
+	return run(ctx, g.db.ReadTransact, func(tx fdb.ReadTransaction) (*v.CaptureReplayResponse, error) {
+		tails := make([]fdb.FutureByteSlice, g.shards)
+		for j := range g.shards {
+			tails[j] = tx.Get(g.key("counter", j))
+		}
+		if e := g.audited(tx); e != nil {
+			return nil, e
+		}
+		var cuts []*v.ReplayCut
+		for j := range g.shards {
+			n, err := g.total(tails[j].MustGet())
+			if err != nil {
+				return nil, err
+			}
+			if n == 0 {
+				continue
+			}
+			prefix := g.key("log", j)
+			rng, err := fdb.PrefixRange(prefix)
+			if err != nil {
+				return nil, err
+			}
+			rows := tx.GetRange(rng, fdb.RangeOptions{Limit: 1, Reverse: true}).GetSliceOrPanic()
+			if len(rows) != 1 {
+				return nil, gap()
+			}
+			s, err := g.decodeLogRow(j, prefix, rows[0], new(v.ClusterRecord))
+			if err != nil {
+				return nil, err
+			}
+			cuts = append(cuts, v.ReplayCut_builder{
+				Source:      g.source,
+				Shard:       int32(j),
+				EndPosition: g.token(j, s.Bytes()),
+			}.Build())
+		}
+		return v.CaptureReplayResponse_builder{Cuts: cuts}.Build(), nil
+	})
+}
+
+func (g *gateway) ReadReplay(ctx context.Context, r *v.ReadReplayRequest) (*v.ReadReplayResponse, error) {
+	typ := r.GetStreamType()
+	if typ != "" {
+		if _, ok := slices.BinarySearch(g.types, typ); !ok {
+			return nil, invalid()
+		}
+	}
+	if r.GetSource() != g.source || r.GetShard() < 0 || int(r.GetShard()) >= g.shards || r.GetEndPosition() == "" {
+		return nil, invalid()
+	}
+	j := int(r.GetShard())
+	endStamp, err := g.stamp(j, r.GetEndPosition())
+	if err != nil {
+		return nil, invalid()
+	}
+	var afterStamp tuple.Versionstamp
+	hasAfter := r.GetAfterPosition() != ""
+	if hasAfter {
+		afterStamp, err = g.stamp(j, r.GetAfterPosition())
+		if err != nil {
+			return nil, invalid()
+		}
+		if bytes.Compare(afterStamp.Bytes(), endStamp.Bytes()) >= 0 {
+			return v.ReadReplayResponse_builder{NextPosition: r.GetEndPosition(), Done: true}.Build(), nil
+		}
+	}
+	limit := widePageSize
+	if reqLimit := int(r.GetLimit()); reqLimit > 0 && reqLimit < limit {
+		limit = reqLimit
+	}
+	return run(ctx, g.db.ReadTransact, func(tx fdb.ReadTransaction) (*v.ReadReplayResponse, error) {
+		if e := g.audited(tx); e != nil {
+			return nil, e
+		}
+		prefix := g.key("log", j)
+		rng, err := fdb.PrefixRange(prefix)
+		if err != nil {
+			return nil, err
+		}
+		if hasAfter {
+			rng.Begin = append(g.key("log", j, afterStamp), 0)
+		}
+		rng.End = append(g.key("log", j, endStamp), 0)
+		iter := tx.GetRange(rng, fdb.RangeOptions{Limit: limit, Mode: fdb.StreamingModeLarge}).Iterator()
+		var records []*v.ClusterRecord
+		var lastStamp tuple.Versionstamp
+		var lastPos string
+		scanned, size := 0, 0
+		capped := false
+		for scanned < limit {
+			if !iter.Advance() {
+				break
+			}
+			row := iter.MustGet()
+			size += len(row.Value)
+			if scanned >= pageSize && size > pageSize*maxValue {
+				capped = true
+				break
+			}
+			rec := new(v.ClusterRecord)
+			s, err := g.decodeLogRow(j, prefix, row, rec)
+			if err != nil {
+				return nil, err
+			}
+			pos := g.token(j, s.Bytes())
+			rec.SetPosition(pos)
+			lastStamp, lastPos = s, pos
+			scanned++
+			if typ == "" || rec.GetStreamType() == typ {
+				records = append(records, rec)
+			}
+		}
+		done := scanned == 0 || (!capped && scanned < limit) || bytes.Compare(lastStamp.Bytes(), endStamp.Bytes()) >= 0
+		if done && lastPos == "" {
+			lastPos = r.GetEndPosition()
+		}
+		return v.ReadReplayResponse_builder{Records: records, NextPosition: lastPos, Done: done}.Build(), nil
+	})
 }
