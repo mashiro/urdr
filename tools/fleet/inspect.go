@@ -25,28 +25,19 @@ func query(ctx context.Context, db, sql string, out any) error {
 	return json.Unmarshal(b, out)
 }
 
-const stageSQL = `WITH totals AS (
-      SELECT s.series_key, s.metric_name, max(coalesce(value_double,value_int)) AS peak
-      FROM metric_points p JOIN metric_series s USING(series_key)
-      WHERE s.service_name='urdr-k6' AND (s.attributes->>'rate')='%[1]d'
-        AND (s.attributes->>'phase')='earlythree' AND metric_name IN ('http_reqs','capacity_unsent')
-      GROUP BY s.series_key, s.metric_name
-    ), m AS (
-      SELECT DISTINCT r.service_name AS service, r.attributes->>'service.instance.id' AS instance,
-        s.attributes->>'rate' AS target, s.attributes->>'phase' AS phase, s.metric_name
+// windowSQL counts what a measured window must have left behind: host
+// metrics of every rank, spans of the Apps, and the busyness of each
+// App's FoundationDB client.
+const windowSQL = `WITH m AS (
+      SELECT DISTINCT r.service_name AS service, r.attributes->>'service.instance.id' AS instance, s.metric_name
       FROM metric_points p JOIN metric_series s USING(series_key)
       JOIN resources r ON s.resource_hash=r.resource_hash
-      WHERE epoch_ms(p.ts) >= %[2]d+10000 AND epoch_ms(p.ts) < %[2]d+50000
+      WHERE epoch_us(p.ts) >= %[1]d AND epoch_us(p.ts) < %[2]d
     )
-    SELECT coalesce((SELECT sum(peak) FROM totals WHERE metric_name='http_reqs'),0) AS sent,
-      coalesce((SELECT sum(peak) FROM totals WHERE metric_name='capacity_unsent'),0) AS unsent,
-      (SELECT count(*) FROM spans JOIN resources r USING(resource_hash)
-            WHERE r.service_name='urdr-fdb-writer' AND (r.attributes->>'urdr.fdb.phase')='earlythree'
-            AND epoch_ms(start_ts) >= %[2]d+10000 AND epoch_ms(start_ts) < %[2]d+50000) AS spans,
-      count(DISTINCT instance) FILTER (WHERE service='urdr-host' AND regexp_full_match(instance,'fdb-[0-6]')
-        AND metric_name='system.cpu.time') AS hosts,
-      count(*) FILTER (WHERE service='urdr-k6' AND target='%[1]d' AND phase='earlythree') AS k6,
-      count(DISTINCT instance) FILTER (WHERE service='urdr-fdb-gateway' AND instance IN ('gateway-3','gateway-4')) AS gateways
+    SELECT (SELECT count(*) FROM spans JOIN resources r USING(resource_hash)
+            WHERE r.service_name='urdr-fdb-app' AND epoch_us(start_ts) >= %[1]d AND epoch_us(start_ts) < %[2]d) AS spans,
+      count(DISTINCT instance) FILTER (WHERE service='urdr-host' AND metric_name='system.cpu.utilization') AS hosts,
+      count(DISTINCT instance) FILTER (WHERE service='urdr-fdb-app' AND metric_name='urdr.fdb.client.busyness') AS clients
     FROM m;`
 
 func (r run) inspect(ctx context.Context) error {
@@ -65,30 +56,36 @@ func (r run) inspect(ctx context.Context) error {
 	if r.cart != nil {
 		return r.inspectCart(ctx, db)
 	}
+	return r.inspectFDB(ctx, db)
+}
+
+// inspectFDB checks that each measured window can be explained from the
+// receiver's database.
+func (r run) inspectFDB(ctx context.Context, db string) error {
 	var result report
-	if err = json.Unmarshal([]byte(read(r.root, "results.json")), &result); err != nil {
+	if err := json.Unmarshal([]byte(read(r.root, "results.json")), &result); err != nil {
 		return err
 	}
-	if len(result.Stages) != len(rates) {
-		return fmt.Errorf("incomplete stages")
+	if len(result.Stages) == 0 {
+		return fmt.Errorf("no measured stage")
 	}
-	telemetry := map[int]map[string]float64{}
+	window, _ := time.ParseDuration(r.fdb.Window)
+	telemetry := map[string]map[string]float64{}
 	for i, s := range result.Stages {
-		if rates[i] != s.Rate {
-			return fmt.Errorf("unexpected rate")
+		for _, w := range s.Windows {
+			var rows []map[string]float64
+			if err := query(ctx, db, fmt.Sprintf(windowSQL, w.Start, w.Start+window.Microseconds()), &rows); err != nil {
+				return err
+			}
+			if len(rows) != 1 {
+				return fmt.Errorf("no telemetry")
+			}
+			row := rows[0]
+			if int(row["hosts"]) != len(r.layout.Types()) || int(row["clients"]) != r.fdb.Stages[i].App || row["spans"] < 1 {
+				return fmt.Errorf("missing telemetry in stage %s at %d: %v", s.Name, w.Target, row)
+			}
+			telemetry[fmt.Sprintf("%s-%d", s.Name, w.Target)] = row
 		}
-		var rows []map[string]float64
-		if err = query(ctx, db, fmt.Sprintf(stageSQL, s.Rate, s.Start), &rows); err != nil {
-			return err
-		}
-		if len(rows) != 1 {
-			return fmt.Errorf("no telemetry")
-		}
-		row := rows[0]
-		if row["hosts"] != 7 || row["gateways"] != 2 || row["spans"] < 1 || row["sent"] < 1 || row["k6"] < 1 {
-			return fmt.Errorf("missing telemetry at %d: %v", s.Rate, row)
-		}
-		telemetry[s.Rate] = row
 	}
 	return r.save("telemetry.json", telemetry)
 }
@@ -107,9 +104,9 @@ func (r run) checkHosts(rows []sample, start, end int64) error {
 			present[row.Host+"/"+row.Metric] = true
 		}
 	}
-	for i := range r.cart.Types() {
+	for i := range r.layout.Types() {
 		for _, metric := range hostMetrics {
-			key := r.cart.Name(i) + "/" + metric
+			key := r.name(i) + "/" + metric
 			if !present[key] {
 				return fmt.Errorf("missing or incomplete %s", key)
 			}

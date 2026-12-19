@@ -112,11 +112,14 @@ func (g *gateway) commitStamped(ctx context.Context, r *v.CommitDecisionRequest)
 	n := uint64(len(r.GetEvents()))
 	var confirmed uint64
 	var future fdb.FutureKey
+	var t timing
 	out, err := run(ctx, g.db.Transact, func(tx fdb.Transaction) (*v.CommitDecisionResponse, error) {
+		t.begin()
 		future = nil
 		confirmed = 0
 		head, key := g.streamKey("head", ref), g.streamKey("outcome", ref, r.GetCommandId())
 		h := tx.Get(head)
+		t.issued = time.Now()
 		// A normal conflict read serializes concurrent first decisions. Keep
 		// both reads in flight for proposals on existing versions.
 		if r.GetExpectedVersion() != 0 || h.MustGet() != nil {
@@ -125,7 +128,9 @@ func (g *gateway) commitStamped(ctx context.Context, r *v.CommitDecisionRequest)
 			}
 		}
 		headData := h.MustGet()
+		t.read = time.Now()
 		out, err := g.stageStamped(tx, j, r, head, key, headData, 0)
+		t.staged = time.Now()
 		if err == nil && g.index != nil {
 			_, count, e := g.splitHead(headData)
 			if e != nil {
@@ -139,6 +144,8 @@ func (g *gateway) commitStamped(ctx context.Context, r *v.CommitDecisionRequest)
 		future = tx.GetVersionstamp()
 		return out, nil
 	})
+	t.returned = time.Now()
+	t.keep(ctx, timing.commit)
 	if err == nil && confirmed != 0 {
 		g.index.confirm(ref, r.GetCommandId(), confirmed)
 	}

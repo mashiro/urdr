@@ -21,7 +21,11 @@ func (n host) standard(g *group) error {
 	pool := max(8, min(64, 256/(3*c.App.Count)))
 	switch {
 	case rank < len(db):
-		return n.postgres(g, max(300, 32+c.App.Count*(3*pool+4)))
+		names := []string{"events"}
+		if rank == 0 {
+			names = append(names, "directory", "reports")
+		}
+		return n.postgres(g, max(300, 32+c.App.Count*(3*pool+4)), names...)
 	case rank < len(db)+len(apps):
 		for _, ip := range db {
 			if err := ready(g.ctx, ip+":55432"); err != nil {
@@ -46,8 +50,8 @@ func (n host) standard(g *group) error {
 		}
 		env := []string{"PGPASSWORD=" + string(pass), "ADDR=" + n.ip() + ":8080", "LOAD_DIRECTORY_URL=" + url(db[0], "directory"), "REPORT_URL=" + url(db[0], "reports"), "LOAD_EVENT_URLS=" + strings.Join(events, " "), "OTEL_SDK_DISABLED=true"}
 		if c.Otelop.Count > 0 {
-			env = append(env, n.telemetry("app")...)
-			env = append(env, "OTEL_SERVICE_NAME=urdr-load", "OTEL_RESOURCE_ATTRIBUTES=service.instance.id="+c.Name(rank), "OTEL_TRACES_SAMPLER_ARG="+strconv.FormatFloat(c.Sample, 'g', -1, 64))
+			env = append(env, n.telemetry("urdr-load")...)
+			env = append(env, "OTEL_TRACES_SAMPLER_ARG="+strconv.FormatFloat(c.Sample, 'g', -1, 64))
 		}
 		return g.start("app", []string{"./load"}, env...)
 	case rank < len(db)+len(apps)+c.K6.Count:
@@ -64,7 +68,10 @@ func (n host) standard(g *group) error {
 	}
 	return nil
 }
-func (n host) postgres(g *group, connections int) error {
+
+// postgres starts a server that opens its network listener only once
+// the named databases exist.
+func (n host) postgres(g *group, connections int, names ...string) error {
 	ctx := g.ctx
 	if err := exec.CommandContext(ctx, "initdb", "--locale=C", "-E", "UTF8", "-U", "postgres", "--auth-local=trust", "--auth-host=scram-sha-256", "--pwfile=password").Run(); err != nil {
 		return err
@@ -81,10 +88,6 @@ func (n host) postgres(g *group, connections int) error {
 	// Do not open the network listener until every database exists.
 	if err = exec.CommandContext(ctx, "pg_ctl", "-l", "setup.log", "-o", "-k /tmp -p 55432 -h ''", "-w", "start").Run(); err != nil {
 		return err
-	}
-	names := []string{"events"}
-	if n.rank == 0 {
-		names = append(names, "directory", "reports")
 	}
 	for _, name := range names {
 		if err = exec.CommandContext(ctx, "createdb", "-p", "55432", name).Run(); err != nil {

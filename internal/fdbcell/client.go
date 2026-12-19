@@ -8,6 +8,8 @@ import (
 	"time"
 
 	v "github.com/mashiro/urdr/gen/urdr/v1"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
 )
 
 type packet struct {
@@ -16,6 +18,10 @@ type packet struct {
 	errors    []error
 	done      chan struct{}
 	timer     *time.Timer
+	// sent is when the packet left the queue. tx is how its transaction
+	// went, or zero when its members committed separately.
+	sent time.Time
+	tx   timing
 }
 
 type client struct {
@@ -34,6 +40,7 @@ func (c *client) CommitDecision(ctx context.Context, r *v.CommitDecisionRequest)
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	queued := time.Now()
 	c.mu.Lock()
 	p := c.pending
 	if p == nil {
@@ -62,14 +69,22 @@ func (c *client) CommitDecision(ctx context.Context, r *v.CommitDecisionRequest)
 		c.send(p)
 	}
 	<-p.done
+	if span := trace.SpanFromContext(ctx); span.IsRecording() {
+		span.SetAttributes(attribute.Int("urdr.fdb.packet", len(p.requests)), attribute.Int64("urdr.fdb.queue_us", micros(queued, p.sent)))
+		if p.tx.attempts > 0 {
+			span.SetAttributes(attribute.Int64("urdr.fdb.dispatch_us", micros(p.sent, p.tx.start)))
+			span.SetAttributes(p.tx.commit()...)
+		}
+	}
 	return p.responses[i], p.errors[i]
 }
 
 func (c *client) send(p *packet) {
 	defer close(p.done)
+	p.sent = time.Now()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	p.responses, p.errors = c.commitPacket(ctx, p.requests)
+	p.responses, p.errors = c.commitPacket(withTiming(ctx, &p.tx), p.requests)
 }
 
 // Pull renews the shared audit before delivery, without a background worker.

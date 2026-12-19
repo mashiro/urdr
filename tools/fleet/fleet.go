@@ -19,9 +19,6 @@ import (
 type object = map[string]any
 type api func(context.Context, string, string, string, object, any) error
 
-const kind = "c7i.xlarge"
-const count = 7
-
 type pool struct {
 	Vpc, Image                                               string `json:",omitempty"`
 	Region, Template, Version, SchedulerRole, AutomationRole string
@@ -40,13 +37,17 @@ type receipt struct {
 	Errors    []json.RawMessage
 }
 
+// run is one trial. Exactly one of cart and fdb is set, and layout is
+// the same value seen through what both workloads share.
 type run struct {
 	root, id string
 	pool     pool
 	aws      api
 	start    time.Time
 	pause    time.Duration
+	layout   spec.Layout
 	cart     *spec.Cart
+	fdb      *spec.FDB
 }
 
 func (r run) save(name string, v any) error {
@@ -57,18 +58,8 @@ func (r run) save(name string, v any) error {
 	return os.WriteFile(filepath.Join(r.root, name), b, 0600)
 }
 
-func (p pool) types() []string {
-	if len(p.Types) > 0 {
-		return p.Types
-	}
-	return []string{kind, kind, kind, kind, kind, kind, kind}
-}
-func (r run) limit() time.Duration {
-	if r.cart != nil {
-		return time.Hour
-	}
-	return 30 * time.Minute
-}
+func (p pool) types() []string     { return p.Types }
+func (r run) limit() time.Duration { return r.layout.Limit() }
 func (r run) arm(ctx context.Context, ids []string) error {
 	action, target := "create-schedule", "ssm:startAutomationExecution"
 	params := object{
@@ -104,7 +95,6 @@ func (r run) arm(ctx context.Context, ids []string) error {
 	return r.save(action+".json", result)
 }
 
-func (r run) request() object { return r.order(kind, count, r.id) }
 func (r run) order(kind string, count int, token string) object {
 	var overrides, tags []object
 	for _, s := range r.pool.Subnets {

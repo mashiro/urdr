@@ -7,8 +7,8 @@ if [[ -f fdb ]]; then
     # shellcheck source=tools/fleet/fdb-release.sh
     . ./fdb-release.sh
     url=https://github.com/apple/foundationdb/releases/download/${fdb_version}
-    curl -fsSL --max-time 120 "$url/foundationdb-clients_${fdb_version}-1_amd64.deb" -o clients.deb
-    curl -fsSL --max-time 120 "$url/fdbserver.x86_64" -o fdbserver
+    curl -fsSL --retry 3 --retry-all-errors --max-time 120 "$url/foundationdb-clients_${fdb_version}-1_amd64.deb" -o clients.deb
+    curl -fsSL --retry 3 --retry-all-errors --max-time 120 "$url/fdbserver.x86_64" -o fdbserver
     echo "$fdb_server_amd64  fdbserver" | sha256sum -c -
     echo "$fdb_client_amd64  clients.deb" | sha256sum -c -
     dpkg-deb -x clients.deb client

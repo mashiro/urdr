@@ -44,7 +44,8 @@ const usage = `Usage: fleet COMMAND [options]
 Run from the repository root. NAME is cart (default) or fdb.
 Set LOAD_POOLS to the pool file for create, delete, plan and launch.
 For launch set LOAD_RUN to a unique 32-digit lowercase hexadecimal ID.
-RUN accepts that ID or the saved run directory. LOAD_CART overrides cart.json.
+RUN accepts that ID or the saved run directory. LOAD_CART overrides cart.json
+and LOAD_FDB overrides fdb.json.
 `
 
 var runID = regexp.MustCompile("^[a-f0-9]{32}$")
@@ -68,16 +69,39 @@ func runDir(id string) (string, error) {
 	return filepath.Join(base, "urdr-"+id), nil
 }
 
-func readCart(path string) (*spec.Cart, error) {
+// workload reads a scenario's topology file into the fields of a run
+// that describe what it measures.
+func workload(scenario, path string) (run, error) {
+	var r run
 	b, err := os.ReadFile(path)
 	if err != nil {
-		return nil, err
+		return r, err
 	}
-	var cart spec.Cart
-	if err = json.Unmarshal(b, &cart); err != nil {
-		return nil, err
+	switch scenario {
+	case "cart":
+		r.cart = new(spec.Cart)
+		err = json.Unmarshal(b, r.cart)
+		r.layout = *r.cart
+	case "fdb":
+		r.fdb = new(spec.FDB)
+		err = json.Unmarshal(b, r.fdb)
+		r.layout = *r.fdb
+	default:
+		return r, fmt.Errorf("unknown scenario %q, choose cart or fdb", scenario)
 	}
-	return &cart, cart.Validate()
+	if err != nil {
+		return r, err
+	}
+	r.pool.Types = r.layout.Types()
+	return r, r.layout.Validate()
+}
+
+// scenario returns the scenario a run holds.
+func (r run) scenario() string {
+	if r.fdb != nil {
+		return "fdb"
+	}
+	return "cart"
 }
 
 func savedRun(ctx context.Context, action, root string, call api) error {
@@ -91,11 +115,18 @@ func savedRun(ctx context.Context, action, root string, call api) error {
 	if action != "inspect" {
 		return resumeCleanup(ctx, root, call, action == "cleanup")
 	}
-	cart, err := readCart(filepath.Join(root, "cart.json"))
-	if err != nil && !os.IsNotExist(err) {
-		return err
+	for _, scenario := range []string{"cart", "fdb"} {
+		r, err := workload(scenario, filepath.Join(root, scenario+".json"))
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		r.root = root
+		return r.inspect(ctx)
 	}
-	return (run{root: root, cart: cart}).inspect(ctx)
+	return errors.New("the run directory holds no workload file")
 }
 
 func driver(ctx context.Context, args []string, call api) error {
@@ -142,48 +173,38 @@ func driver(ctx context.Context, args []string, call api) error {
 	if action != "build" && action != "regions" && poolsFile == "" {
 		return errors.New("set LOAD_POOLS to a private pool file")
 	}
-	var cart *spec.Cart
+	var r run
 	if !manage {
-		switch scenario {
-		case "cart":
-			path := os.Getenv("LOAD_CART")
-			if path == "" {
-				path = source + "cart.json"
-			}
-			var err error
-			cart, err = readCart(path)
-			if err != nil {
-				return err
-			}
-		case "fdb":
-		default:
-			return fmt.Errorf("unknown scenario %q, choose cart or fdb", scenario)
+		path := os.Getenv("LOAD_" + strings.ToUpper(scenario))
+		if path == "" {
+			path = source + scenario + ".json"
+		}
+		var err error
+		if r, err = workload(scenario, path); err != nil {
+			return err
 		}
 	}
 	if action == "build" || launch {
-		if err := buildPayload(ctx, cart == nil); err != nil {
+		if err := buildPayload(ctx, r.fdb != nil); err != nil {
 			return err
 		}
 	}
 	if action == "build" {
-		return checkBundles(cart)
+		return r.checkBundles()
 	}
 	if action == "regions" && poolsFile == "" {
-		return selectRegion(ctx, call, action, cart, id, nil)
+		return selectRegion(ctx, call, action, r, id, nil)
 	}
-	return withPools(ctx, call, action, poolsFile, cart, id)
+	return withPools(ctx, call, action, poolsFile, r, id)
 }
 
-func checkBundles(cart *spec.Cart) error {
+func (r run) checkBundles() error {
 	dir, err := os.MkdirTemp(output, "bundle-")
 	if err != nil {
 		return err
 	}
 	defer func() { _ = os.RemoveAll(dir) }()
-	r := run{root: dir, cart: cart}
-	if cart != nil {
-		r.pool.Types = cart.Types()
-	}
+	r.root = dir
 	paths, err := r.bundles()
 	if err != nil {
 		return err
@@ -198,7 +219,7 @@ func checkBundles(cart *spec.Cart) error {
 	return nil
 }
 
-func withPools(ctx context.Context, call api, action, poolsFile string, cart *spec.Cart, id string) error {
+func withPools(ctx context.Context, call api, action, poolsFile string, r run, id string) error {
 	manage := action == "create" || action == "delete"
 	b, err := os.ReadFile(poolsFile)
 	if err != nil {
@@ -224,7 +245,7 @@ func withPools(ctx context.Context, call api, action, poolsFile string, cart *sp
 		}
 	}
 	if !manage {
-		return selectRegion(ctx, call, action, cart, id, pools)
+		return selectRegion(ctx, call, action, r, id, pools)
 	}
 	for _, p := range pools {
 		if _, err = p.shared(ctx, call, action); err != nil {
@@ -249,12 +270,8 @@ func (p pool) resolve(ctx context.Context, call api) (pool, error) {
 	return p, nil
 }
 
-func selectRegion(ctx context.Context, call api, action string, cart *spec.Cart, id string, pools []pool) error {
-	var machines []string
-	if cart != nil {
-		machines = cart.Types()
-	}
-	rows, err := survey(ctx, call, pools, machines, time.Now())
+func selectRegion(ctx context.Context, call api, action string, r run, id string, pools []pool) error {
+	rows, err := survey(ctx, call, pools, r.layout, time.Now())
 	if err != nil {
 		return err
 	}
@@ -292,11 +309,11 @@ func selectRegion(ctx context.Context, call api, action string, cart *spec.Cart,
 	if action != "launch" {
 		return nil
 	}
-	return launchTrial(ctx, call, cart, id, rows)
+	return launchTrial(ctx, call, r, id, rows)
 }
 
-func launchTrial(ctx context.Context, call api, cart *spec.Cart, id string, plans []candidate) error {
-	r := run{cart: cart, id: "urdr-" + id, pool: plans[0].pool, pause: 5 * time.Second, aws: call}
+func launchTrial(ctx context.Context, call api, r run, id string, plans []candidate) error {
+	r.id, r.pool, r.pause, r.aws = "urdr-"+id, plans[0].pool, 5*time.Second, call
 	if err := r.checkTools(); err != nil {
 		return err
 	}
@@ -315,10 +332,8 @@ func launchTrial(ctx context.Context, call api, cart *spec.Cart, id string, plan
 	if err = r.save("plan.json", plans); err != nil {
 		return err
 	}
-	if cart != nil {
-		if err = r.save("cart.json", cart); err != nil {
-			return err
-		}
+	if err = r.save(r.scenario()+".json", r.layout); err != nil {
+		return err
 	}
 	paths, err := r.bundles()
 	defer func() {

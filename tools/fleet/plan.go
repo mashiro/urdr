@@ -12,6 +12,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/mashiro/urdr/tools/fleet/internal/spec"
 )
 
 type zone struct {
@@ -43,7 +45,8 @@ type candidate struct {
 
 // survey asks for scores separately per region because a cross-region request
 // returns only the top pools. Only configured subnets may reach CreateFleet.
-func survey(ctx context.Context, call api, pools []pool, machines []string, now time.Time) ([]candidate, error) {
+func survey(ctx context.Context, call api, pools []pool, layout spec.Layout, now time.Time) ([]candidate, error) {
+	machines := layout.Types()
 	var enabled struct{ Regions []struct{ RegionName string } }
 	if err := call(ctx, "", "ec2", "describe-regions", object{}, &enabled); err != nil {
 		return nil, err
@@ -78,10 +81,7 @@ func survey(ctx context.Context, call api, pools []pool, machines []string, now 
 		sem <- struct{}{}
 		wg.Go(func() {
 			defer func() { <-sem }()
-			c := candidate{pool: p, Configured: ok, Checked: now.UTC(), Machines: p.types(), Zones: map[string]*zone{}, BudgetHours: .5}
-			if len(machines) > 0 {
-				c.BudgetHours = 1
-			}
+			c := candidate{pool: p, Configured: ok, Checked: now.UTC(), Machines: p.types(), Zones: map[string]*zone{}, BudgetHours: layout.Limit().Hours()}
 			c.Subnets = nil
 			unique := slices.Clone(c.Machines)
 			slices.Sort(unique)

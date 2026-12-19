@@ -66,6 +66,10 @@ func (g *gateway) commitPacket(ctx context.Context, commands []*v.CommitDecision
 			out[i], errs[i] = a.out, a.err
 		}
 	} else {
+		// Concurrent transactions cannot share the packet's one timing.
+		if len(commands) > 1 {
+			ctx = withTiming(ctx, nil)
+		}
 		var wg sync.WaitGroup
 		for i, r := range commands {
 			wg.Go(func() { out[i], errs[i] = g.CommitDecision(ctx, r) })

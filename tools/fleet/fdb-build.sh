@@ -1,5 +1,7 @@
 #!/bin/bash
-# Invoke under the shared lock with a cached Linux amd64 toolchain.
+# Builds the FoundationDB workload for the hosts. The Go binding links
+# the C client, so build in a Linux amd64 container with the client
+# installed. Invoke under the shared lock with a cached toolchain.
 set -euo pipefail
 : "${FDB_AMD:?cached amd64 assets}"
 cd "$(dirname "$0")/../.."
@@ -16,10 +18,6 @@ docker run --rm --platform linux/amd64 --network none --pull=never --memory=2g -
   -v "$out/cache:/root/.cache/go-build" -v "$(go env GOMODCACHE):/go/pkg/mod:ro" -w /repo -e GOPROXY=off -e GOSUMDB=off \
   -e fdb_version="$fdb_version" -e GOWORK=off -e GOTOOLCHAIN=local -e GOMAXPROCS=2 -e GOTELEMETRY=off golang:1.27.5 bash -ec '
 dpkg-deb -x /assets/foundationdb-clients_${fdb_version}-1_amd64.deb / && ldconfig
-flags=(-trimpath -p=1 -tags=fdb -mod=readonly)
-pkg=./tools/fleet/capacity
-go build "${flags[@]}" -o /out/gateway "$pkg"
-go test "${flags[@]}" -c -o /out/systemtest "$pkg"
-/out/systemtest -test.run "^Test(CapacityK6Receipts|CapacityOwners|CapacityPlan)$" -test.v
-ldd /out/systemtest
+go build -trimpath -p=1 -tags=fdb -mod=readonly -o /out/fdbload ./tools/fleet/fdbload
+ldd /out/fdbload
 '

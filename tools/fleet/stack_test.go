@@ -78,7 +78,7 @@ func TestSharedStack(t *testing.T) {
 		t.Setenv("LOAD_POOLS", file)
 		args := []string{action}
 		if action == "plan" {
-			args = append(args, "--scenario", "fdb")
+			planSeven(t)
 		}
 		return driver(t.Context(), args, withSurvey(call, "eu-west-1"))
 	}

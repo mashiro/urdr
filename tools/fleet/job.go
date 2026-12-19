@@ -22,9 +22,6 @@ type job struct {
 }
 
 func (j job) stop() time.Time { return j.start.Add(j.limit() - 5*time.Minute) }
-func connection(nodes []instance, stop int64) string {
-	return fmt.Sprintf("trial:earlythree%d@%s:4500,%s:4500,%s:4500", stop, nodes[0].PrivateIpAddress, nodes[1].PrivateIpAddress, nodes[2].PrivateIpAddress)
-}
 func (j job) log(file, line string) {
 	f, err := os.OpenFile(filepath.Join(j.root, file), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
 	if err == nil {
@@ -93,6 +90,16 @@ func (j job) command(ctx context.Context, i int, phase, script string) (string, 
 		return "", fmt.Errorf("%s %s %.300s", key, status.Status, status.StandardErrorContent)
 	}
 }
+
+// again runs fn up to n times while ctx lasts and returns its last error.
+func again(ctx context.Context, n int, pause time.Duration, fn func() error) (err error) {
+	for i := range n {
+		if err = fn(); err == nil || i == n-1 || wait(ctx, pause) != nil {
+			break
+		}
+	}
+	return err
+}
 func (j job) each(ctx context.Context, name string, fn func(context.Context, int) error) error {
 	var wg sync.WaitGroup
 	errs := make([]error, len(j.nodes))
@@ -119,24 +126,48 @@ func (j job) deploy(ctx context.Context, i int) error {
 		return err
 	}
 	// The AMI supplies systemd-socket-activate. Bootstrap the Go binary
-	// without a public listener or a preinstalled file server.
-	_, err = j.command(ctx, i, "bootstrap", fmt.Sprintf(`
-install -d -m 700 -o ubuntu -g ubuntu %s
-systemd-run --unit=width-upload --uid=ubuntu --working-directory=%s /usr/bin/systemd-socket-activate --inetd --accept --listen=127.0.0.1:18987 -- /bin/sh -ec 'set -C; echo %s; /usr/bin/head -c %d >bundle; echo OK'`, work, work, sha, size))
+	// without a public listener or a preinstalled file server. A broken
+	// session is expected now and then, so each try starts the listener
+	// afresh and drops what an earlier try left.
+	err = again(ctx, 3, j.pause, func() error {
+		_, err := j.command(ctx, i, "bootstrap", fmt.Sprintf(`
+install -d -m 700 -o ubuntu -g ubuntu %[1]s
+systemctl stop width-upload 2>/dev/null || true
+systemctl reset-failed width-upload 2>/dev/null || true
+rm -f %[1]s/bundle
+systemd-run --unit=width-upload --uid=ubuntu --working-directory=%[1]s /usr/bin/systemd-socket-activate --inetd --accept --listen=127.0.0.1:18987 -- /bin/sh -ec 'set -C; echo %[2]s; /usr/bin/head -c %[3]d >bundle; echo OK'`, work, sha, size))
+		if err != nil {
+			return err
+		}
+		return j.tx(ctx, j.nodes[i].InstanceId, 18987, path, true, size, sha)
+	})
 	if err != nil {
-		return err
-	}
-	if err = j.tx(ctx, j.nodes[i].InstanceId, 18987, path, true, size, sha); err != nil {
 		return err
 	}
 	_, err = j.command(ctx, i, "install", fmt.Sprintf(`
 systemctl stop width-upload
-cd %s
+%scd %s
 echo '%s  bundle' | sha256sum -c -
 runuser -u ubuntu -- tar xzf bundle
 rm bundle
-runuser -u ubuntu -- env HOME=/home/ubuntu timeout 300 bash install.sh`, work, sha))
+runuser -u ubuntu -- env HOME=/home/ubuntu timeout 300 bash install.sh`, j.disk(i), work, sha))
 	return err
+}
+
+// disk returns the commands that put a FoundationDB host's data
+// directory on its instance store, so that no process shares a network
+// volume. A host without such a disk fails the installation.
+func (j job) disk(i int) string {
+	if j.fdb == nil || j.role(i) != "log" && j.role(i) != "storage" {
+		return ""
+	}
+	return fmt.Sprintf(`disk=$(lsblk -dno NAME,MODEL | awk '/Instance Storage/ {print "/dev/" $1; exit}')
+test -b "$disk"
+mkfs.ext4 -q -E nodiscard "$disk"
+install -d %[1]s
+mount -o defaults,noatime,discard "$disk" %[1]s
+chown ubuntu:ubuntu %[1]s
+`, j.fdb.DataDir)
 }
 func (j job) startNode(ctx context.Context, i int) error {
 	var ips []string
@@ -146,8 +177,12 @@ func (j job) startNode(ctx context.Context, i int) error {
 	_, err := j.command(ctx, i, "start", fmt.Sprintf(`systemd-run --unit=width --uid=ubuntu --working-directory=%s --setenv=HOME=/home/ubuntu --setenv=MISE_OFFLINE=1 --setenv=PGDATA=%s/pg --setenv=PGHOST=/tmp --setenv=PGUSER=postgres --setenv=SYSTEM_SQL=postgres --setenv=LD_LIBRARY_PATH=%s/client/usr/lib:%s/client/usr/lib/x86_64-linux-gnu --setenv=PATH=%s/client/usr/bin:/usr/local/bin:/usr/bin:/bin /bin/sh -ec 'if test -x ./mise; then exec ./mise exec -- ./agent "$@"; fi; exec ./agent "$@"' node %d %d %s`, work, work, work, work, work, i, j.stop().Unix(), strings.Join(ips, " ")))
 	return err
 }
+
+// monitor waits for the workload to finish. One round that cannot reach
+// a host says little, because Run Command itself stalls now and then, so
+// only three rounds in a row count as a lost host.
 func (j job) monitor(ctx context.Context) error {
-	for {
+	for missed := 0; ; {
 		done := make([]bool, len(j.nodes))
 		err := j.phase(ctx, 25*time.Second, "monitor", func(ctx context.Context, i int) error {
 			state, err := j.command(ctx, i, "monitor", "cd "+work+"; systemctl is-active --quiet width; test ! -f failed; if test -f complete; then echo complete; else echo running; fi")
@@ -158,9 +193,16 @@ func (j job) monitor(ctx context.Context) error {
 			return nil
 		})
 		if err != nil {
+			if missed++; missed < 3 && ctx.Err() == nil {
+				if err = wait(ctx, 2*j.pause); err != nil {
+					return err
+				}
+				continue
+			}
 			_ = j.save("node-loss.json", object{"unconfirmed": err.Error()})
 			return err
 		}
+		missed = 0
 		all := true
 		for _, v := range done {
 			all = all && v
@@ -200,7 +242,7 @@ func (j job) execute(ctx context.Context) (err error) {
 	err = j.phase(workCtx, 40*time.Second, "start", j.startNode)
 	var wg sync.WaitGroup
 	if err == nil {
-		if j.cart == nil {
+		if j.fdb != nil {
 			wg.Go(func() {
 				tick := time.NewTicker(time.Minute)
 				defer tick.Stop()
@@ -219,9 +261,9 @@ func (j job) execute(ctx context.Context) (err error) {
 		err = j.monitor(workCtx)
 	}
 	cancel()
-	capture, end := context.WithTimeout(recovery, 3*time.Minute)
-	defer end()
-	result := j.capture(capture)
+	// Results are what the run was for. Collecting them may take all the
+	// time that is left before teardown.
+	result := j.capture(recovery)
 	wg.Wait()
 	return errors.Join(err, result, j.check())
 }

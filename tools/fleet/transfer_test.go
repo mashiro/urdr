@@ -48,6 +48,10 @@ func TestStream(t *testing.T) {
 			if (err == nil) != success || (stat == nil) != success {
 				t.Fatal(err, stat)
 			}
+			// A failed download leaves nothing that would block the next try.
+			if _, part := os.Stat(path + ".part"); part == nil {
+				t.Fatal("left a partial file")
+			}
 		})
 	}
 }
