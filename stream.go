@@ -436,7 +436,7 @@ func (s *Stream[S, E]) HistoryBefore(ctx context.Context, id string, before uint
 
 func (s *Stream[S, E]) history(ctx context.Context, id string, from uint64, r store.Range) (HistoryPage[E], error) {
 	if s.app.remote != nil {
-		return HistoryPage[E]{}, singleStoreError()
+		return s.remoteHistory(ctx, id, from, r)
 	}
 	limit := r.Limit
 	if limit > 0 && limit < math.MaxInt {

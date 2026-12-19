@@ -708,3 +708,165 @@ func TestDeliveryAdvancesDeletedTail(t *testing.T) {
 		t.Fatalf("Passed on deleted tail after pull = %v, %v; want Passed=true", res, err)
 	}
 }
+
+func TestClusterHistoryReplayRenewAndRetention(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	dir, a, b := postgrestest.Open(t), postgrestest.Open(t), postgrestest.Open(t)
+	cl, err := postgres.OpenCluster(ctx, dir, postgres.ClusterConfig{Domain: "orders", StreamType: "order", Buckets: 12}, map[string]*postgres.Store{"a": a, "b": b})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cl.Close()
+	if err := cl.WaitRebalanced(ctx); err != nil {
+		t.Fatal(err)
+	}
+	reg, err := cluster.Bootstrap(ctx, dir, map[string]string{"a": "DB_A", "b": "DB_B"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := cluster.NewService(cl, reg, cluster.WithOutcomeRetention(time.Hour))
+
+	// Commit 5 events to stream "h1" plus events on multiple streams so both a and b have logs.
+	for i := range 5 {
+		if _, err := svc.CommitDecision(ctx, v1.CommitDecisionRequest_builder{
+			StreamId: "h1", ExpectedVersion: uint64(i), Command: "order.add", CommandId: fmt.Sprintf("hk-%d", i),
+			RunId: "run-1", CorrelationId: "corr-1", Actor: "alice",
+			Events: []*v1.DecidedEvent{v1.DecidedEvent_builder{EventCase: "added", Data: []byte(fmt.Sprintf("v%d", i+1))}.Build()},
+		}.Build()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := range 12 {
+		id := fmt.Sprintf("other-%d", i)
+		if _, err := svc.CommitDecision(ctx, v1.CommitDecisionRequest_builder{
+			StreamId: id, Command: "order.add", CommandId: "generated/" + id, EphemeralOutcome: true,
+			Events: []*v1.DecidedEvent{v1.DecidedEvent_builder{EventCase: "added", Data: []byte("x")}.Build()},
+		}.Build()); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Verify ascending ReadStreamPage preserves metadata and sets More accurately.
+	asc, err := svc.ReadStreamPage(ctx, v1.ReadStreamPageRequest_builder{StreamId: "h1", AfterVersion: 1, Limit: 2}.Build())
+	if err != nil || len(asc.GetRecords()) != 2 || !asc.GetMore() || asc.GetRecords()[0].GetVersion() != 2 || asc.GetRecords()[1].GetVersion() != 3 || asc.GetRecords()[0].GetActor() != "alice" {
+		t.Fatalf("asc ReadStreamPage = %v, %v", asc, err)
+	}
+	// Verify reverse ReadStreamPage (HistoryBefore) returns newest-first pages.
+	rev1, err := svc.ReadStreamPage(ctx, v1.ReadStreamPageRequest_builder{StreamId: "h1", Limit: 2, Reverse: true}.Build())
+	if err != nil || len(rev1.GetRecords()) != 2 || !rev1.GetMore() || rev1.GetRecords()[0].GetVersion() != 5 || rev1.GetRecords()[1].GetVersion() != 4 {
+		t.Fatalf("rev1 ReadStreamPage = %v, %v", rev1, err)
+	}
+	rev2, err := svc.ReadStreamPage(ctx, v1.ReadStreamPageRequest_builder{StreamId: "h1", BeforeVersion: 4, Limit: 2, Reverse: true}.Build())
+	if err != nil || len(rev2.GetRecords()) != 2 || !rev2.GetMore() || rev2.GetRecords()[0].GetVersion() != 3 || rev2.GetRecords()[1].GetVersion() != 2 {
+		t.Fatalf("rev2 ReadStreamPage = %v, %v", rev2, err)
+	}
+	rev3, err := svc.ReadStreamPage(ctx, v1.ReadStreamPageRequest_builder{StreamId: "h1", BeforeVersion: 2, Limit: 2, Reverse: true}.Build())
+	if err != nil || len(rev3.GetRecords()) != 1 || rev3.GetMore() || rev3.GetRecords()[0].GetVersion() != 1 {
+		t.Fatalf("rev3 ReadStreamPage = %v, %v", rev3, err)
+	}
+
+	// Verify RenewGrant extends active grants and rejects unknown/expired grants.
+	pulled, err := svc.Pull(ctx, v1.PullRequest_builder{Subscriber: "renewer"}.Build())
+	if err != nil || pulled.GetGrantId() == "" {
+		t.Fatalf("Pull = %v, %v", pulled, err)
+	}
+	renewed, err := svc.RenewGrant(ctx, v1.RenewGrantRequest_builder{Subscriber: "renewer", GrantId: pulled.GetGrantId()}.Build())
+	if err != nil || renewed.GetGrantId() != pulled.GetGrantId() {
+		t.Fatalf("RenewGrant = %v, %v", renewed, err)
+	}
+	if _, err := svc.Ack(ctx, v1.AckRequest_builder{Subscriber: "renewer", GrantId: renewed.GetGrantId()}.Build()); err != nil {
+		t.Fatalf("Ack after renew = %v", err)
+	}
+	if _, err := svc.RenewGrant(ctx, v1.RenewGrantRequest_builder{Subscriber: "renewer", GrantId: renewed.GetGrantId()}.Build()); connect.CodeOf(err) != connect.CodeAborted {
+		t.Fatalf("RenewGrant after Ack = %v, want Aborted", err)
+	}
+
+	// Retire and archive member b, then verify CaptureReplay + ReadReplay reads all 17 events across live a and archived b.
+	if err := reg.Remove(ctx, "b"); err != nil {
+		t.Fatal(err)
+	}
+	if err := cl.WaitRebalanced(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		done, err := reg.Archive(ctx, "b", b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if done {
+			break
+		}
+	}
+	cl.Detach("b")
+
+	capRes, err := svc.CaptureReplay(ctx, v1.CaptureReplayRequest_builder{StreamType: "order"}.Build())
+	if err != nil || len(capRes.GetCuts()) == 0 {
+		t.Fatalf("CaptureReplay = %v, %v", capRes, err)
+	}
+	seen := map[string]bool{}
+	for _, cut := range capRes.GetCuts() {
+		after := ""
+		for {
+			page, err := svc.ReadReplay(ctx, v1.ReadReplayRequest_builder{
+				StreamType:    "order",
+				Source:        cut.GetSource(),
+				Shard:         cut.GetShard(),
+				AfterPosition: after,
+				EndPosition:   cut.GetEndPosition(),
+				Limit:         2,
+			}.Build())
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, rec := range page.GetRecords() {
+				if seen[rec.GetPosition()] {
+					t.Fatalf("duplicate replay position %s", rec.GetPosition())
+				}
+				seen[rec.GetPosition()] = true
+			}
+			if page.GetDone() {
+				break
+			}
+			after = page.GetNextPosition()
+		}
+	}
+	if len(seen) != 17 {
+		t.Fatalf("replayed %d unique events across live + archived cells, want 17", len(seen))
+	}
+
+	// Verify ephemeral outcomes use the "g." prefix and PurgePoolOutcomes prunes
+	// only aged ephemeral rows when explicit retention is 0, then prunes aged
+	// explicit rows when explicit retention is enabled.
+	var genCount, expCount int
+	if err := a.Pool().QueryRow(ctx, `SELECT count(*) FILTER (WHERE key LIKE 'g.%'), count(*) FILTER (WHERE key NOT LIKE 'g.%') FROM urdr_commands`).Scan(&genCount, &expCount); err != nil {
+		t.Fatal(err)
+	}
+	if genCount != 12 || expCount != 5 {
+		t.Fatalf("urdr_commands counts: ephemeral=%d explicit=%d, want 12 and 5", genCount, expCount)
+	}
+	// Backdate all outcomes by 2 hours, then run ephemeral-only purge (retention=0, ephemeral=1h).
+	if _, err := a.Pool().Exec(ctx, `UPDATE urdr_commands SET recorded_at = now() - interval '2 hours'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := cluster.PurgePoolOutcomes(ctx, a.Pool(), 0, time.Hour); err != nil {
+		t.Fatalf("PurgePoolOutcomes(ephemeral) = %v", err)
+	}
+	if err := a.Pool().QueryRow(ctx, `SELECT count(*) FILTER (WHERE key LIKE 'g.%'), count(*) FILTER (WHERE key NOT LIKE 'g.%') FROM urdr_commands`).Scan(&genCount, &expCount); err != nil {
+		t.Fatal(err)
+	}
+	if genCount != 0 || expCount != 5 {
+		t.Fatalf("after ephemeral purge: ephemeral=%d explicit=%d, want 0 and 5", genCount, expCount)
+	}
+	// Now purge with explicit retention=1h and confirm aged explicit rows are removed.
+	if err := cluster.PurgePoolOutcomes(ctx, a.Pool(), time.Hour, time.Hour); err != nil {
+		t.Fatalf("PurgePoolOutcomes(explicit) = %v", err)
+	}
+	if err := a.Pool().QueryRow(ctx, `SELECT count(*) FROM urdr_commands`).Scan(&expCount); err != nil {
+		t.Fatal(err)
+	}
+	if expCount != 0 {
+		t.Fatalf("after explicit purge: remaining=%d, want 0", expCount)
+	}
+}

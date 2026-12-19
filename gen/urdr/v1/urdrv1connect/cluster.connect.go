@@ -26,6 +26,9 @@ const (
 const (
 	// ClusterServiceReadHistoryProcedure is the procedure name of the ClusterService's ReadHistory RPC.
 	ClusterServiceReadHistoryProcedure = "/urdr.v1.ClusterService/ReadHistory"
+	// ClusterServiceReadStreamPageProcedure is the procedure name of the ClusterService's
+	// ReadStreamPage RPC.
+	ClusterServiceReadStreamPageProcedure = "/urdr.v1.ClusterService/ReadStreamPage"
 	// ClusterServiceLookupDecisionProcedure is the procedure name of the ClusterService's
 	// LookupDecision RPC.
 	ClusterServiceLookupDecisionProcedure = "/urdr.v1.ClusterService/LookupDecision"
@@ -34,10 +37,17 @@ const (
 	ClusterServiceCommitDecisionProcedure = "/urdr.v1.ClusterService/CommitDecision"
 	// ClusterServicePullProcedure is the procedure name of the ClusterService's Pull RPC.
 	ClusterServicePullProcedure = "/urdr.v1.ClusterService/Pull"
+	// ClusterServiceRenewGrantProcedure is the procedure name of the ClusterService's RenewGrant RPC.
+	ClusterServiceRenewGrantProcedure = "/urdr.v1.ClusterService/RenewGrant"
 	// ClusterServiceAckProcedure is the procedure name of the ClusterService's Ack RPC.
 	ClusterServiceAckProcedure = "/urdr.v1.ClusterService/Ack"
 	// ClusterServicePassedProcedure is the procedure name of the ClusterService's Passed RPC.
 	ClusterServicePassedProcedure = "/urdr.v1.ClusterService/Passed"
+	// ClusterServiceCaptureReplayProcedure is the procedure name of the ClusterService's CaptureReplay
+	// RPC.
+	ClusterServiceCaptureReplayProcedure = "/urdr.v1.ClusterService/CaptureReplay"
+	// ClusterServiceReadReplayProcedure is the procedure name of the ClusterService's ReadReplay RPC.
+	ClusterServiceReadReplayProcedure = "/urdr.v1.ClusterService/ReadReplay"
 )
 
 var (
@@ -46,6 +56,13 @@ var (
 			StreamType: connect.StreamTypeUnary,
 			Schema:     v1.File_urdr_v1_cluster_proto.Services().ByName("ClusterService").Methods().ByName("ReadHistory"),
 			Procedure:  ClusterServiceReadHistoryProcedure,
+		}
+	})
+	clusterServiceReadStreamPageSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_urdr_v1_cluster_proto.Services().ByName("ClusterService").Methods().ByName("ReadStreamPage"),
+			Procedure:  ClusterServiceReadStreamPageProcedure,
 		}
 	})
 	clusterServiceLookupDecisionSpec = sync.OnceValue(func() connect.Spec {
@@ -69,6 +86,13 @@ var (
 			Procedure:  ClusterServicePullProcedure,
 		}
 	})
+	clusterServiceRenewGrantSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_urdr_v1_cluster_proto.Services().ByName("ClusterService").Methods().ByName("RenewGrant"),
+			Procedure:  ClusterServiceRenewGrantProcedure,
+		}
+	})
 	clusterServiceAckSpec = sync.OnceValue(func() connect.Spec {
 		return connect.Spec{
 			StreamType: connect.StreamTypeUnary,
@@ -83,16 +107,34 @@ var (
 			Procedure:  ClusterServicePassedProcedure,
 		}
 	})
+	clusterServiceCaptureReplaySpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_urdr_v1_cluster_proto.Services().ByName("ClusterService").Methods().ByName("CaptureReplay"),
+			Procedure:  ClusterServiceCaptureReplayProcedure,
+		}
+	})
+	clusterServiceReadReplaySpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_urdr_v1_cluster_proto.Services().ByName("ClusterService").Methods().ByName("ReadReplay"),
+			Procedure:  ClusterServiceReadReplayProcedure,
+		}
+	})
 )
 
 // ClusterServiceClient is a client for the urdr.v1.ClusterService service.
 type ClusterServiceClient interface {
 	ReadHistory(context.Context, *v1.ReadHistoryRequest) (*v1.ReadHistoryResponse, error)
+	ReadStreamPage(context.Context, *v1.ReadStreamPageRequest) (*v1.ReadStreamPageResponse, error)
 	LookupDecision(context.Context, *v1.LookupDecisionRequest) (*v1.LookupDecisionResponse, error)
 	CommitDecision(context.Context, *v1.CommitDecisionRequest) (*v1.CommitDecisionResponse, error)
 	Pull(context.Context, *v1.PullRequest) (*v1.PullResponse, error)
+	RenewGrant(context.Context, *v1.RenewGrantRequest) (*v1.RenewGrantResponse, error)
 	Ack(context.Context, *v1.AckRequest) (*v1.AckResponse, error)
 	Passed(context.Context, *v1.PassedRequest) (*v1.PassedResponse, error)
+	CaptureReplay(context.Context, *v1.CaptureReplayRequest) (*v1.CaptureReplayResponse, error)
+	ReadReplay(context.Context, *v1.ReadReplayRequest) (*v1.ReadReplayResponse, error)
 }
 
 // NewClusterServiceClient constructs a client for the urdr.v1.ClusterService service. Multiple
@@ -104,11 +146,15 @@ func NewClusterServiceClient(client *connect.Client) ClusterServiceClient {
 // ClusterServiceHandler is an implementation of the urdr.v1.ClusterService service.
 type ClusterServiceHandler interface {
 	ReadHistory(context.Context, *v1.ReadHistoryRequest) (*v1.ReadHistoryResponse, error)
+	ReadStreamPage(context.Context, *v1.ReadStreamPageRequest) (*v1.ReadStreamPageResponse, error)
 	LookupDecision(context.Context, *v1.LookupDecisionRequest) (*v1.LookupDecisionResponse, error)
 	CommitDecision(context.Context, *v1.CommitDecisionRequest) (*v1.CommitDecisionResponse, error)
 	Pull(context.Context, *v1.PullRequest) (*v1.PullResponse, error)
+	RenewGrant(context.Context, *v1.RenewGrantRequest) (*v1.RenewGrantResponse, error)
 	Ack(context.Context, *v1.AckRequest) (*v1.AckResponse, error)
 	Passed(context.Context, *v1.PassedRequest) (*v1.PassedResponse, error)
+	CaptureReplay(context.Context, *v1.CaptureReplayRequest) (*v1.CaptureReplayResponse, error)
+	ReadReplay(context.Context, *v1.ReadReplayRequest) (*v1.ReadReplayResponse, error)
 }
 
 // RegisterClusterServiceHandler registers svc as the urdr.v1.ClusterService implementation on
@@ -117,11 +163,15 @@ func RegisterClusterServiceHandler(server *connect.Server, svc ClusterServiceHan
 	adapter := clusterServiceHandler{svc: svc}
 	server.Register(
 		connect.Method{Spec: clusterServiceReadHistorySpec(), Handler: adapter.readHistory},
+		connect.Method{Spec: clusterServiceReadStreamPageSpec(), Handler: adapter.readStreamPage},
 		connect.Method{Spec: clusterServiceLookupDecisionSpec(), Handler: adapter.lookupDecision},
 		connect.Method{Spec: clusterServiceCommitDecisionSpec(), Handler: adapter.commitDecision},
 		connect.Method{Spec: clusterServicePullSpec(), Handler: adapter.pull},
+		connect.Method{Spec: clusterServiceRenewGrantSpec(), Handler: adapter.renewGrant},
 		connect.Method{Spec: clusterServiceAckSpec(), Handler: adapter.ack},
 		connect.Method{Spec: clusterServicePassedSpec(), Handler: adapter.passed},
+		connect.Method{Spec: clusterServiceCaptureReplaySpec(), Handler: adapter.captureReplay},
+		connect.Method{Spec: clusterServiceReadReplaySpec(), Handler: adapter.readReplay},
 	)
 }
 
@@ -130,6 +180,10 @@ type UnimplementedClusterServiceHandler struct{}
 
 func (UnimplementedClusterServiceHandler) ReadHistory(context.Context, *v1.ReadHistoryRequest) (*v1.ReadHistoryResponse, error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.ClusterService.ReadHistory is not implemented")
+}
+
+func (UnimplementedClusterServiceHandler) ReadStreamPage(context.Context, *v1.ReadStreamPageRequest) (*v1.ReadStreamPageResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.ClusterService.ReadStreamPage is not implemented")
 }
 
 func (UnimplementedClusterServiceHandler) LookupDecision(context.Context, *v1.LookupDecisionRequest) (*v1.LookupDecisionResponse, error) {
@@ -144,12 +198,24 @@ func (UnimplementedClusterServiceHandler) Pull(context.Context, *v1.PullRequest)
 	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.ClusterService.Pull is not implemented")
 }
 
+func (UnimplementedClusterServiceHandler) RenewGrant(context.Context, *v1.RenewGrantRequest) (*v1.RenewGrantResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.ClusterService.RenewGrant is not implemented")
+}
+
 func (UnimplementedClusterServiceHandler) Ack(context.Context, *v1.AckRequest) (*v1.AckResponse, error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.ClusterService.Ack is not implemented")
 }
 
 func (UnimplementedClusterServiceHandler) Passed(context.Context, *v1.PassedRequest) (*v1.PassedResponse, error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.ClusterService.Passed is not implemented")
+}
+
+func (UnimplementedClusterServiceHandler) CaptureReplay(context.Context, *v1.CaptureReplayRequest) (*v1.CaptureReplayResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.ClusterService.CaptureReplay is not implemented")
+}
+
+func (UnimplementedClusterServiceHandler) ReadReplay(context.Context, *v1.ReadReplayRequest) (*v1.ReadReplayResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.ClusterService.ReadReplay is not implemented")
 }
 
 type clusterServiceClient struct {
@@ -159,6 +225,14 @@ type clusterServiceClient struct {
 func (c *clusterServiceClient) ReadHistory(ctx context.Context, req *v1.ReadHistoryRequest) (*v1.ReadHistoryResponse, error) {
 	var res v1.ReadHistoryResponse
 	if err := c.client.CallUnary(ctx, clusterServiceReadHistorySpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *clusterServiceClient) ReadStreamPage(ctx context.Context, req *v1.ReadStreamPageRequest) (*v1.ReadStreamPageResponse, error) {
+	var res v1.ReadStreamPageResponse
+	if err := c.client.CallUnary(ctx, clusterServiceReadStreamPageSpec(), req, &res); err != nil {
 		return nil, err
 	}
 	return &res, nil
@@ -188,6 +262,14 @@ func (c *clusterServiceClient) Pull(ctx context.Context, req *v1.PullRequest) (*
 	return &res, nil
 }
 
+func (c *clusterServiceClient) RenewGrant(ctx context.Context, req *v1.RenewGrantRequest) (*v1.RenewGrantResponse, error) {
+	var res v1.RenewGrantResponse
+	if err := c.client.CallUnary(ctx, clusterServiceRenewGrantSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
 func (c *clusterServiceClient) Ack(ctx context.Context, req *v1.AckRequest) (*v1.AckResponse, error) {
 	var res v1.AckResponse
 	if err := c.client.CallUnary(ctx, clusterServiceAckSpec(), req, &res); err != nil {
@@ -204,6 +286,22 @@ func (c *clusterServiceClient) Passed(ctx context.Context, req *v1.PassedRequest
 	return &res, nil
 }
 
+func (c *clusterServiceClient) CaptureReplay(ctx context.Context, req *v1.CaptureReplayRequest) (*v1.CaptureReplayResponse, error) {
+	var res v1.CaptureReplayResponse
+	if err := c.client.CallUnary(ctx, clusterServiceCaptureReplaySpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *clusterServiceClient) ReadReplay(ctx context.Context, req *v1.ReadReplayRequest) (*v1.ReadReplayResponse, error) {
+	var res v1.ReadReplayResponse
+	if err := c.client.CallUnary(ctx, clusterServiceReadReplaySpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
 type clusterServiceHandler struct{ svc ClusterServiceHandler }
 
 func (h clusterServiceHandler) readHistory(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
@@ -212,6 +310,18 @@ func (h clusterServiceHandler) readHistory(ctx context.Context, _ connect.Spec, 
 		return err
 	}
 	res, err := h.svc.ReadHistory(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h clusterServiceHandler) readStreamPage(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.ReadStreamPageRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.ReadStreamPage(ctx, &req)
 	if err != nil {
 		return err
 	}
@@ -254,6 +364,18 @@ func (h clusterServiceHandler) pull(ctx context.Context, _ connect.Spec, stream 
 	return stream.Send(res)
 }
 
+func (h clusterServiceHandler) renewGrant(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.RenewGrantRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.RenewGrant(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
 func (h clusterServiceHandler) ack(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
 	var req v1.AckRequest
 	if err := stream.Receive(&req); err != nil {
@@ -272,6 +394,30 @@ func (h clusterServiceHandler) passed(ctx context.Context, _ connect.Spec, strea
 		return err
 	}
 	res, err := h.svc.Passed(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h clusterServiceHandler) captureReplay(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.CaptureReplayRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.CaptureReplay(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h clusterServiceHandler) readReplay(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.ReadReplayRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.ReadReplay(ctx, &req)
 	if err != nil {
 		return err
 	}

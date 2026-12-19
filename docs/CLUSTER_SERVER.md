@@ -40,12 +40,28 @@ the original ID for any retry after exhaustion.
 Pull grants a bounded contiguous batch from one source and shard for a
 logical subscriber. The server records its start, end, random grant ID
 and expiry in PostgreSQL. A new grant replaces an expired one using
-database time. Ack advances the cursor only under the matching unexpired
-grant, in one transaction. App instances share a subscriber name. After
+database time. RenewGrant extends an active grant before expiry while keeping
+the same grant ID so slow handlers do not lose their lease; each renewal call
+has a bounded RPC timeout and cancels the batch context if renewal aborts or
+fails past the local lease deadline. Ack advances the cursor only under the matching unexpired
+grant, in one transaction. ReadStreamPage serves paginated ascending or reverse
+stream history with full metadata without affecting the ReadHistory fold path.
+CaptureReplay and ReadReplay support bounded stateless rebuilds across live cells
+and archived retired members: CaptureReplay fails with `Unavailable` if any
+non-detached member is unreachable, ReadReplay fails with `Unavailable` if a live
+member goes down mid-replay (continuing seamlessly from `urdr_archive` if a member
+detaches mid-replay), and clients restart from the beginning with position-based
+deduplication after a crash. App instances share a subscriber name. After
 the callback commits its own effects, it acknowledges the batch. A crash
 between the two can repeat delivery. The destination commits a receipt
 keyed by original position together with its effect. Wait resolves the
 token's source and checks that subscriber's durable cursor.
+
+The cluster YAML accepts an optional `outcome_retention` duration (for example
+`24h`; `0` or omitted keeps explicit command outcomes indefinitely). A dedicated
+background task on the PostgreSQL cluster server prunes expired explicit
+outcomes (when `outcome_retention > 0`) and ephemeral unkeyed outcomes older
+than one hour in bounded batches on startup and every hour thereafter.
 
 The [FoundationDB client](FOUNDATIONDB.md)
 uses the same RPC fields. Its scoped local identity contains the two bytes

@@ -3,11 +3,15 @@ package urdr_test
 import (
 	"context"
 	"errors"
+	"fmt"
+	"math"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
 
+	"connectrpc.com/connect/v2"
 	"github.com/mashiro/urdr"
 	task "github.com/mashiro/urdr/examples/starter/gen/tasks/v1"
 	"github.com/mashiro/urdr/examples/starter/tasks"
@@ -228,4 +232,309 @@ func TestRemoteWithGiveUpAfterPanics(t *testing.T) {
 		}
 	}()
 	urdr.NewReactor(app, "r", urdr.WithGiveUpAfter(time.Second))
+}
+
+type stubRenewCluster struct {
+	urdrv1connect.ClusterServiceClient
+	records     []*v1.ClusterRecord
+	abortRenew  bool
+	renews      atomic.Int32
+	acks        atomic.Int32
+	mu          sync.Mutex
+	ackedGrants []string
+}
+
+func (*stubRenewCluster) StreamTypes() []string       { return []string{"task"} }
+func (*stubRenewCluster) Check(context.Context) error { return nil }
+
+func (s *stubRenewCluster) Pull(ctx context.Context, _ *v1.PullRequest) (*v1.PullResponse, error) {
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if s.acks.Load() > 0 {
+		return v1.PullResponse_builder{}.Build(), nil
+	}
+	return v1.PullResponse_builder{GrantId: "g-0", Records: s.records}.Build(), nil
+}
+
+func (s *stubRenewCluster) RenewGrant(_ context.Context, req *v1.RenewGrantRequest) (*v1.RenewGrantResponse, error) {
+	n := s.renews.Add(1)
+	if s.abortRenew {
+		return nil, connect.NewError(connect.CodeAborted, "grant lost")
+	}
+	return v1.RenewGrantResponse_builder{GrantId: fmt.Sprintf("g-%d", n)}.Build(), nil
+}
+
+func (s *stubRenewCluster) Ack(_ context.Context, req *v1.AckRequest) (*v1.AckResponse, error) {
+	s.mu.Lock()
+	s.ackedGrants = append(s.ackedGrants, req.GetGrantId())
+	s.mu.Unlock()
+	s.acks.Add(1)
+	return v1.AckResponse_builder{}.Build(), nil
+}
+
+func TestRemoteObserverRenewsGrantAndUpdatesAckID(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		stub := &stubRenewCluster{records: []*v1.ClusterRecord{mustTaskRecord(t, "0:1", 1, "slow")}}
+		app := urdr.ConnectClient(stub)
+		stream := urdr.NewStream[tasks.Task, *task.TaskEvent](app, "task")
+		r := urdr.NewReactor(app, "slow-sub")
+		urdr.ObserveBatch(r, stream, func(ctx context.Context, _ []urdr.Delivery[*task.TaskEvent]) error {
+			select {
+			case <-time.After(9 * time.Second):
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		})
+
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan struct{})
+		go func() { defer close(done); app.Run(ctx) }()
+
+		time.Sleep(10 * time.Second)
+		synctest.Wait()
+		cancel()
+		<-done
+
+		if stub.renews.Load() < 2 {
+			t.Fatalf("RenewGrant called %d times during 9s handler, want >= 2", stub.renews.Load())
+		}
+		if stub.acks.Load() != 1 {
+			t.Fatalf("Ack called %d times, want 1", stub.acks.Load())
+		}
+		if got := stub.ackedGrants[0]; got == "g-0" {
+			t.Fatalf("Ack used stale initial grant ID %q, want renewed grant ID", got)
+		}
+	})
+}
+
+func TestRemoteObserverCancelsBatchWhenRenewalAborts(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		stub := &stubRenewCluster{records: []*v1.ClusterRecord{mustTaskRecord(t, "0:1", 1, "aborted")}, abortRenew: true}
+		app := urdr.ConnectClient(stub)
+		stream := urdr.NewStream[tasks.Task, *task.TaskEvent](app, "task")
+		r := urdr.NewReactor(app, "abort-sub")
+		var canceled atomic.Bool
+		urdr.ObserveBatch(r, stream, func(ctx context.Context, _ []urdr.Delivery[*task.TaskEvent]) error {
+			select {
+			case <-time.After(15 * time.Second):
+				return nil
+			case <-ctx.Done():
+				canceled.Store(true)
+				return ctx.Err()
+			}
+		})
+
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan struct{})
+		go func() { defer close(done); app.Run(ctx) }()
+
+		time.Sleep(6 * time.Second)
+		synctest.Wait()
+		cancel()
+		<-done
+
+		if !canceled.Load() {
+			t.Fatal("handler context was not canceled when RenewGrant returned Aborted")
+		}
+		if stub.acks.Load() != 0 {
+			t.Fatalf("Ack called %d times after renewal abort, want 0", stub.acks.Load())
+		}
+	})
+}
+
+type stubHistoryReplayCluster struct {
+	urdrv1connect.ClusterServiceClient
+	mu          sync.Mutex
+	records     []*v1.ClusterRecord
+	readAfter   []uint64
+	pageCalls   int
+	commitCount int
+}
+
+func (*stubHistoryReplayCluster) StreamTypes() []string       { return []string{"task"} }
+func (*stubHistoryReplayCluster) Check(context.Context) error { return nil }
+
+func (s *stubHistoryReplayCluster) ReadHistory(_ context.Context, req *v1.ReadHistoryRequest) (*v1.ReadHistoryResponse, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.readAfter = append(s.readAfter, req.GetAfterVersion())
+	var filtered []*v1.ClusterRecord
+	for _, r := range s.records {
+		if r.GetStreamId() == req.GetStreamId() {
+			filtered = append(filtered, r)
+		}
+	}
+	var out []*v1.ClusterRecord
+	for _, r := range filtered {
+		if r.GetVersion() <= req.GetAfterVersion() {
+			continue
+		}
+		out = append(out, r)
+	}
+	through := uint64(len(filtered))
+	return v1.ReadHistoryResponse_builder{Records: out, ThroughVersion: through}.Build(), nil
+}
+
+func (s *stubHistoryReplayCluster) ReadStreamPage(_ context.Context, req *v1.ReadStreamPageRequest) (*v1.ReadStreamPageResponse, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.pageCalls++
+	var filtered []*v1.ClusterRecord
+	for _, r := range s.records {
+		if r.GetStreamId() == req.GetStreamId() {
+			filtered = append(filtered, r)
+		}
+	}
+	limit := int(req.GetLimit())
+	if limit <= 0 || limit > 256 {
+		limit = 256
+	}
+	if req.GetReverse() {
+		var out []*v1.ClusterRecord
+		for i := len(filtered) - 1; i >= 0; i-- {
+			if req.GetBeforeVersion() > 0 && filtered[i].GetVersion() >= req.GetBeforeVersion() {
+				continue
+			}
+			out = append(out, filtered[i])
+			if len(out) > limit {
+				break
+			}
+		}
+		more := len(out) > limit
+		if more {
+			out = out[:limit]
+		}
+		return v1.ReadStreamPageResponse_builder{Records: out, More: more}.Build(), nil
+	}
+	var out []*v1.ClusterRecord
+	for _, r := range filtered {
+		if r.GetVersion() <= req.GetAfterVersion() {
+			continue
+		}
+		if req.GetBeforeVersion() > 0 && r.GetVersion() >= req.GetBeforeVersion() {
+			continue
+		}
+		out = append(out, r)
+		if len(out) > limit {
+			break
+		}
+	}
+	more := len(out) > limit
+	if more {
+		out = out[:limit]
+	}
+	return v1.ReadStreamPageResponse_builder{Records: out, More: more}.Build(), nil
+}
+
+func (s *stubHistoryReplayCluster) CommitDecision(_ context.Context, req *v1.CommitDecisionRequest) (*v1.CommitDecisionResponse, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.commitCount++
+	ver := req.GetExpectedVersion()
+	var lastPos string
+	for _, ev := range req.GetEvents() {
+		ver++
+		lastPos = store.ScopePosition("src1", fmt.Sprintf("0:%d", len(s.records)+1))
+		s.records = append(s.records, v1.ClusterRecord_builder{
+			StreamType: req.GetStreamType(),
+			StreamId:   req.GetStreamId(),
+			Version:    ver,
+			Position:   lastPos,
+			Command:    req.GetCommand(),
+			Event:      ev,
+		}.Build())
+	}
+	return v1.CommitDecisionResponse_builder{Version: ver, Token: lastPos}.Build(), nil
+}
+
+func (s *stubHistoryReplayCluster) CaptureReplay(_ context.Context, _ *v1.CaptureReplayRequest) (*v1.CaptureReplayResponse, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.records) == 0 {
+		return v1.CaptureReplayResponse_builder{}.Build(), nil
+	}
+	return v1.CaptureReplayResponse_builder{Cuts: []*v1.ReplayCut{
+		v1.ReplayCut_builder{Source: "src1", Shard: 0, EndPosition: fmt.Sprintf("0:%d", len(s.records))}.Build(),
+	}}.Build(), nil
+}
+
+func (s *stubHistoryReplayCluster) ReadReplay(_ context.Context, req *v1.ReadReplayRequest) (*v1.ReadReplayResponse, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var after uint64
+	if req.GetAfterPosition() != "" {
+		k, _ := store.ParseEventKey(req.GetAfterPosition())
+		after = k.Seq
+	}
+	end, _ := store.ParseEventKey(req.GetEndPosition())
+	var out []*v1.ClusterRecord
+	var last uint64
+	for i, r := range s.records {
+		seq := uint64(i + 1)
+		if seq <= after || seq > end.Seq {
+			continue
+		}
+		out = append(out, r)
+		last = seq
+		if len(out) >= 2 {
+			break
+		}
+	}
+	done := len(out) == 0 || last >= end.Seq
+	next := req.GetEndPosition()
+	if last > 0 {
+		next = fmt.Sprintf("0:%d", last)
+	}
+	return v1.ReadReplayResponse_builder{Records: out, NextPosition: next, Done: done}.Build(), nil
+}
+
+func TestRemoteHistoryReplayAndPostCommitCache(t *testing.T) {
+	stub := &stubHistoryReplayCluster{}
+	app := urdr.ConnectClient(stub)
+	stream := urdr.NewStream[tasks.Task, *task.TaskEvent](app, "task")
+	create := urdr.NewCommand(stream, (*task.CreateTaskRequest).GetTaskId, tasks.Task.Create)
+	ctx := t.Context()
+
+	if _, err := create.Execute(ctx, task.CreateTaskRequest_builder{TaskId: "t1", Title: "first"}.Build()); err != nil {
+		t.Fatal(err)
+	}
+	// Second read on t1 must ask ReadHistory with AfterVersion=1 thanks to post-commit caching.
+	if _, ver, err := stream.StateAt(ctx, "t1", 0); err != nil || ver != 1 {
+		t.Fatalf("StateAt = %d, %v", ver, err)
+	}
+	if len(stub.readAfter) < 2 || stub.readAfter[len(stub.readAfter)-1] != 1 {
+		t.Fatalf("post-commit cache missed: readAfter = %v, want last=1", stub.readAfter)
+	}
+
+	// Add more tasks for History/HistoryBefore/Replay checks.
+	if _, err := create.Execute(ctx, task.CreateTaskRequest_builder{TaskId: "t2", Title: "second"}.Build()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := create.Execute(ctx, task.CreateTaskRequest_builder{TaskId: "t3", Title: "third"}.Build()); err != nil {
+		t.Fatal(err)
+	}
+
+	// History with math.MaxInt must not overflow and must stop in 1 RPC (no trailing empty RPC).
+	stub.pageCalls = 0
+	hist, err := stream.History(ctx, "t1", 0, math.MaxInt)
+	if err != nil || len(hist.Events) != 1 || hist.More || hist.Next != 1 || stub.pageCalls != 1 {
+		t.Fatalf("History = %+v, calls=%d, err=%v", hist, stub.pageCalls, err)
+	}
+	rev, err := stream.HistoryBefore(ctx, "t1", 0, 10)
+	if err != nil || len(rev.Events) != 1 || rev.More || rev.Next != 1 {
+		t.Fatalf("HistoryBefore = %+v, %v", rev, err)
+	}
+
+	var replayed []string
+	if err := stream.Replay(ctx, func(_ context.Context, d urdr.Delivery[*task.TaskEvent]) error {
+		replayed = append(replayed, d.ID)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(replayed) != 3 || replayed[0] != "t1" || replayed[1] != "t2" || replayed[2] != "t3" {
+		t.Fatalf("Replay IDs = %v, want [t1 t2 t3]", replayed)
+	}
 }
