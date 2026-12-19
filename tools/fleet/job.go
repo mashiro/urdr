@@ -159,8 +159,12 @@ func (j job) startNode(ctx context.Context, i int) error {
 	_, err := j.command(ctx, i, "start", fmt.Sprintf(`systemd-run --unit=width --uid=ubuntu --working-directory=%s --setenv=HOME=/home/ubuntu --setenv=MISE_OFFLINE=1 --setenv=PGDATA=%s/pg --setenv=PGHOST=/tmp --setenv=PGUSER=postgres --setenv=SYSTEM_SQL=postgres --setenv=LD_LIBRARY_PATH=%s/client/usr/lib:%s/client/usr/lib/x86_64-linux-gnu --setenv=PATH=%s/client/usr/bin:/usr/local/bin:/usr/bin:/bin /bin/sh -ec 'if test -x ./mise; then exec ./mise exec -- ./agent "$@"; fi; exec ./agent "$@"' node %d %d %s`, work, work, work, work, work, i, j.stop().Unix(), strings.Join(ips, " ")))
 	return err
 }
+
+// monitor waits for the workload to finish. One round that cannot reach
+// a host says little, because Run Command itself stalls now and then, so
+// only three rounds in a row count as a lost host.
 func (j job) monitor(ctx context.Context) error {
-	for {
+	for missed := 0; ; {
 		done := make([]bool, len(j.nodes))
 		err := j.phase(ctx, 25*time.Second, "monitor", func(ctx context.Context, i int) error {
 			state, err := j.command(ctx, i, "monitor", "cd "+work+"; systemctl is-active --quiet width; test ! -f failed; if test -f complete; then echo complete; else echo running; fi")
@@ -171,9 +175,16 @@ func (j job) monitor(ctx context.Context) error {
 			return nil
 		})
 		if err != nil {
+			if missed++; missed < 3 && ctx.Err() == nil {
+				if err = wait(ctx, 2*j.pause); err != nil {
+					return err
+				}
+				continue
+			}
 			_ = j.save("node-loss.json", object{"unconfirmed": err.Error()})
 			return err
 		}
+		missed = 0
 		all := true
 		for _, v := range done {
 			all = all && v

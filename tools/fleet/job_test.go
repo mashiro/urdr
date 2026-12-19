@@ -27,6 +27,7 @@ func simulate(t *testing.T, r run, nodes []instance, mode string) error {
 	defer cancel()
 	var mu sync.Mutex
 	calls := map[string][]string{}
+	stalls := 0
 	contents := map[string][]byte{}
 	outputs := map[string]string{}
 	stop := r.start.Add(r.limit() - 5*time.Minute).Unix()
@@ -72,6 +73,10 @@ func simulate(t *testing.T, r run, nodes []instance, mode string) error {
 			if mode == "interrupt" && phase == "monitor" {
 				cancel()
 				return ctx.Err()
+			}
+			if mode == "stall" && phase == "monitor" && id == driver && stalls < 2 {
+				stalls++
+				return errors.New("command stalled")
 			}
 			if mode == "driver-lost" && id == driver && (phase == "monitor" || phase == "drain" || phase == "export") {
 				return errors.New("driver unreachable")

@@ -263,7 +263,10 @@ func (d *driver) run(ctx context.Context, file string, db *pgxpool.Pool) error {
 	d.left = d.drain
 	for _, addr := range strings.Split(d.apps, ",") {
 		tr := http.DefaultTransport.(*http.Transport).Clone()
-		tr.MaxIdleConnsPerHost = d.lanes
+		// Every lane keeps its connection. The default pool of 100 would
+		// close the rest after each command and redial until the host
+		// runs out of ports.
+		tr.MaxIdleConns, tr.MaxIdleConnsPerHost = 0, d.lanes
 		d.clients = append(d.clients, rpc.NewLoadServiceClient(connect.NewClient(connecthttp.NewTransport(&http.Client{Transport: tr, Timeout: 10 * time.Second}, "http://"+addr))))
 	}
 	store, err := fdbcell.Open(file, domain, source, shards, "cart")
