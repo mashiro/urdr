@@ -46,7 +46,7 @@ func ConnectClient(client ClusterClient, opts ...Option) *App {
 	if cs, ok := client.(ClusterStatus); ok {
 		statusFn = cs.SubscriberProgress
 	}
-	return newApp(nil, nil, append(opts, func(a *App) {
+	return newApp(nil, nil, append(slices.Clip(opts), func(a *App) {
 		a.remote = &remoteClient{ClusterServiceClient: client, types: types, check: client.Check, status: statusFn}
 	})...)
 }
