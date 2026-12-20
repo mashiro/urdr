@@ -1,0 +1,110 @@
+package urdr
+
+import (
+	"context"
+	"net/http"
+	"slices"
+	"strings"
+
+	"connectrpc.com/connect/v2"
+	"connectrpc.com/connect/v2/connecthttp"
+	v "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
+	"github.com/mashiro/urdr/internal/logposition"
+	"google.golang.org/protobuf/proto"
+)
+
+// Cell owns one event log, its command outcomes and subscriber progress.
+// All methods support concurrent use.
+type Cell interface {
+	ClusterClient
+	ClusterStatus
+	CellSetup
+}
+
+// CellSetup initializes storage and interprets opaque event positions.
+// Only Migrate may perform I/O.
+type CellSetup interface {
+	Migrate(context.Context) error
+	Shards() int
+	ShardOf(position string) (int, error)
+	// ComparePositions returns -1, 0 or 1 for positions on the same shard.
+	// Unrelated or invalid positions return ok=false.
+	ComparePositions(a, b string) (cmp int, ok bool)
+	// PositionInfo describes the log to clients of cluster.Handler.
+	PositionInfo() *v.PositionInfo
+}
+
+type httpCell struct {
+	urdrv1connect.ClusterServiceClient
+	logposition.Log
+	info     urdrv1connect.CellInfoServiceClient
+	types    []string
+	endpoint string
+	client   *http.Client
+}
+
+// Connect reads the configuration of a cell served by cluster.Handler.
+// Supply an HTTP client with the endpoint's TLS and authentication settings.
+// A nil client selects http.DefaultClient. The caller owns the client.
+func Connect(ctx context.Context, endpoint string, client *http.Client) (Cell, error) {
+	if client == nil {
+		client = http.DefaultClient
+	}
+	endpoint = strings.TrimRight(endpoint, "/")
+	rpc := connect.NewClient(connecthttp.NewTransport(client, endpoint))
+	info := urdrv1connect.NewCellInfoServiceClient(rpc)
+	desc, err := info.DescribeCell(ctx, &v.DescribeCellRequest{})
+	if err != nil {
+		return nil, err
+	}
+	log, err := logposition.Parse(desc.GetPositions())
+	if err != nil {
+		return nil, err
+	}
+	types := slices.Clone(desc.GetStreamTypes())
+	slices.Sort(types)
+	if len(types) == 0 || types[0] == "" || len(slices.Compact(types)) != len(types) {
+		return nil, connect.NewError(connect.CodeDataLoss, "invalid cell stream types")
+	}
+	return &httpCell{ClusterServiceClient: urdrv1connect.NewClusterServiceClient(rpc), Log: log, info: info, types: types, endpoint: endpoint, client: client}, nil
+}
+
+func (c *httpCell) StreamTypes() []string           { return slices.Clone(c.types) }
+func (c *httpCell) Check(ctx context.Context) error { return checkEndpoint(ctx, c.client, c.endpoint) }
+
+func (c *httpCell) Migrate(ctx context.Context) error {
+	desc, err := c.info.DescribeCell(ctx, &v.DescribeCellRequest{})
+	if err != nil {
+		return err
+	}
+	types := desc.GetStreamTypes()
+	slices.Sort(types)
+	if !slices.Equal(c.types, types) || !proto.Equal(c.PositionInfo(), desc.GetPositions()) {
+		return connect.NewError(connect.CodeFailedPrecondition, "cell configuration changed")
+	}
+	return c.Check(ctx)
+}
+
+func (c *httpCell) SubscriberProgress(ctx context.Context, names []string) ([]Progress, error) {
+	resp, err := c.info.ReadSubscriberProgress(ctx, v.ReadSubscriberProgressRequest_builder{Subscribers: names}.Build())
+	if err != nil {
+		return nil, err
+	}
+	out := make([]Progress, len(resp.GetSubscribers()))
+	for i, s := range resp.GetSubscribers() {
+		p := s.GetProgress()
+		item := Progress{Source: s.GetSource(), Name: p.GetName(), TotalEvents: p.GetTotalEvents(), Behind: p.GetBehind(), Lag: p.GetLag().AsDuration(), Skipped: int(p.GetSkipped()), Stopped: p.GetStopped(), Failing: p.GetFailing(), Paused: p.GetPaused()}
+		if p.HasSince() {
+			item.Since = p.GetSince().AsTime()
+		}
+		if p.HasUpdatedAt() {
+			item.UpdatedAt = p.GetUpdatedAt().AsTime()
+		}
+		if s.GetErrorCode() != 0 {
+			item.Err = connect.NewError(connect.Code(s.GetErrorCode()), p.GetError())
+		}
+		out[i] = item
+	}
+	return out, nil
+}

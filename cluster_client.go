@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"connectrpc.com/connect/v2"
-	"connectrpc.com/connect/v2/connecthttp"
 	v1 "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
 	"github.com/mashiro/urdr/internal/engine"
@@ -35,8 +34,8 @@ type ClusterStatus interface {
 	SubscriberProgress(ctx context.Context, subscribers []string) ([]Progress, error)
 }
 
-// ConnectClient attaches typed handlers to an in-process cluster client.
-// The caller owns the client. The same feature limits as Connect apply.
+// ConnectClient attaches typed handlers to a caller-owned storage client.
+// Both in-process and HTTP cells support the same connected App features.
 func ConnectClient(client ClusterClient, opts ...Option) *App {
 	types := slices.Clone(client.StreamTypes())
 	if len(types) == 0 || slices.Contains(types, "") {
@@ -46,16 +45,21 @@ func ConnectClient(client ClusterClient, opts ...Option) *App {
 	if cs, ok := client.(ClusterStatus); ok {
 		statusFn = cs.SubscriberProgress
 	}
+	var migrate func(context.Context) error
+	if cell, ok := client.(Cell); ok {
+		migrate = cell.Migrate
+	}
 	return New(nil, append(slices.Clip(opts), func(a *App) {
-		a.remote = &remoteClient{ClusterServiceClient: client, types: types, check: client.Check, status: statusFn}
+		a.remote = &remoteClient{ClusterServiceClient: client, types: types, check: client.Check, status: statusFn, migrate: migrate}
 	})...)
 }
 
 type remoteClient struct {
 	urdrv1connect.ClusterServiceClient
-	types  []string
-	check  func(context.Context) error
-	status func(context.Context, []string) ([]Progress, error)
+	types   []string
+	check   func(context.Context) error
+	migrate func(context.Context) error
+	status  func(context.Context, []string) ([]Progress, error)
 }
 
 // proposalRef limits a speculative fold to the initial CAS for one stream.
@@ -77,20 +81,6 @@ func (c *Command[S, C]) ExecuteSpeculative(ctx context.Context, cmd C) (Result[S
 type historyPrefix struct {
 	ref   store.StreamRef
 	after uint64
-}
-
-// Connect attaches typed handlers to a single storage endpoint. Supply an
-// HTTP client with the endpoint's TLS and authentication configuration.
-func Connect(endpoint string, client *http.Client, opts ...Option) *App {
-	if client == nil {
-		client = http.DefaultClient
-	}
-	rpc := urdrv1connect.NewClusterServiceClient(connect.NewClient(connecthttp.NewTransport(client, endpoint)))
-	endpoint = strings.TrimRight(endpoint, "/")
-	check := func(ctx context.Context) error { return checkEndpoint(ctx, client, endpoint) }
-	return New(nil, append(slices.Clip(opts), func(a *App) {
-		a.remote = &remoteClient{ClusterServiceClient: rpc, check: check}
-	})...)
 }
 
 func (s *Stream[S, E]) remoteFold(ctx context.Context, id string, through uint64) (state S, version uint64, err error) {

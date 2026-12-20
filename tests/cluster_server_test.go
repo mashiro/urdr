@@ -18,6 +18,15 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
+func connectedApp(t *testing.T, srv *httptest.Server) *urdr.App {
+	t.Helper()
+	c, err := urdr.Connect(t.Context(), srv.URL, srv.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return urdr.ConnectClient(c)
+}
+
 func TestRemoteRoundTrip(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
@@ -40,7 +49,7 @@ func TestRemoteRoundTrip(t *testing.T) {
 		handler.ServeHTTP(w, r)
 	}))
 	defer srv.Close()
-	app := urdr.Connect(srv.URL, srv.Client())
+	app := connectedApp(t, srv)
 	if err := app.Check(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -105,7 +114,7 @@ func TestRemoteHistoryTail(t *testing.T) {
 	h := cluster.Handler(service)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { reads.Add(1); h.ServeHTTP(w, r) }))
 	defer srv.Close()
-	accounts := urdr.NewStream[Account, *testv1.AccountEvent](urdr.Connect(srv.URL, srv.Client()), "account")
+	accounts := urdr.NewStream[Account, *testv1.AccountEvent](connectedApp(t, srv), "account")
 	accounts.Upcast(func(e *testv1.AccountEvent) *testv1.AccountEvent {
 		d := e.GetDeposited()
 		d.SetAmount(d.GetAmount() + 1)
@@ -139,7 +148,7 @@ func TestRemoteMetadataPropagation(t *testing.T) {
 	srv := httptest.NewServer(cluster.Handler(urdrtest.NewCluster("account")))
 	defer srv.Close()
 
-	app := urdr.Connect(srv.URL, srv.Client())
+	app := connectedApp(t, srv)
 	if err := app.Check(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -155,7 +164,7 @@ func TestRemoteMetadataPropagation(t *testing.T) {
 
 	assertDelivery := func(subName string) string {
 		t.Helper()
-		client := urdr.Connect(srv.URL, srv.Client())
+		client := connectedApp(t, srv)
 		stream := urdr.NewStream[Account, *testv1.AccountEvent](client, "account")
 		r := urdr.NewReactor(client, subName)
 		gotCh := make(chan urdr.Delivery[*testv1.AccountEvent], 1)

@@ -505,7 +505,7 @@ urdr.ReactTo(fulfilment, orders, (*orderv1.OrderEvent).GetPlaced,
   `cmd.ScheduleAt(ctx, key, due, req)` and `cmd.Unschedule(ctx, key)`.
 - **Failure handling & operations**:
   - Return `urdr.Skip(err)` to give up on an event immediately on a direct
-    store (on a connected App via `urdr.Connect` / `urdr.ConnectClient`,
+    store (on a connected App via `urdr.ConnectClient`,
     `urdr.Skip` is treated as a regular delivery error and retried without
     acking because `ClusterService` has no skip table).
   - `WithGiveUpAfter(d)` automatically skips an event after failing for
@@ -685,7 +685,7 @@ app := urdr.New(s,
   `urdrtest.Scheduled`, `urdrtest.Canceled`.
 - **Connected / FoundationDB app tests (no database or cgo)**:
   `urdrtest.NewCluster("cart", "order")` creates an in-memory
-  `urdr.ClusterClient` and `urdr.ClusterStatus` that you pass to
+  `urdr.Cell` that you pass to
   `urdr.ConnectClient`. Commands, snapshots, `History`, `HistoryBefore`,
   `Replay`, `Observe`, `ObserveTo`, `ObserveBatch`, `Await`, `App.Status`,
   `urdrtest.Run(t, app)`, and `urdrtest.Settle(t, app)` all run in-process.
@@ -717,7 +717,7 @@ need them — never in `urdr`, `store`, `coord`, or `publish`.
 
 | Package | Contents |
 | --- | --- |
-| `github.com/mashiro/urdr` | Core CQRS + ES API: `App`, `Stream`, `Command`, `Observe`, `ObserveTo`, `ObserveBatch`, `ClusterClient`, `ClusterStatus`, `Unique`, `UniqueTx`, `Reactor`, `Relay`, `StateQuery`, `AwaitQuery`, `Awaiter`, `Paginate`, `ServeEvents`, `Expose`, `Authorized`, `AdminServer`, `WithCloser`, `ErrClosed` |
+| `github.com/mashiro/urdr` | Core CQRS + ES API: `App`, `Stream`, `Command`, `Observe`, `ObserveTo`, `ObserveBatch`, `Cell`, `CellSetup`, `Connect`, `ConnectClient`, `ClusterClient`, `ClusterStatus`, `Unique`, `UniqueTx`, `Reactor`, `Relay`, `StateQuery`, `AwaitQuery`, `Awaiter`, `Paginate`, `ServeEvents`, `Expose`, `Authorized`, `AdminServer`, `WithCloser`, `ErrClosed` |
 | `github.com/mashiro/urdr/store` | Adapter contract: `Store`, `Database`, `Events`, `Uniques`, `Log`, `Followers`, `Steps`, `Overview`, `Timers`, `RequestQueue`, `Notices`, `Tx`, `EventKey`, `Cursor`, `TokenFor` |
 | `github.com/mashiro/urdr/store/postgres` | PostgreSQL native adapter (`pgx/v5`): `Open`, `New`, `Store`, `Option`, `WithShards`, `WithOutcomeRetention`, `WithCheckpointWriters`, `WithSignal`, `WithLeases`, `WithLeaseTTL`, `WithPollInterval`, `Pool`, `Tx` |
 | `github.com/mashiro/urdr/store/foundationdb` | FoundationDB cluster client (`-tags=fdb`, cgo): `Open`, `OpenWithOptions`; its `Option`s build in every build |
@@ -951,15 +951,36 @@ are not intercepted by `urdrtest.Sent`.
 
 ### Independent storage service
 
-`urdr.Connect(endpoint, httpClient, opts...)` returns an App for one stream
-type. Pass nil for the default HTTP client. Register the same generated
-single-stream commands, state queries, `History` / `HistoryBefore`,
-`Replay` / `ReplayBatch`, `Observe` or `ObserveBatch` and use
-`app.Run(ctx)`. Use `app.Check(ctx)` for readiness. To serve an existing
-`urdr.ClusterClient`, mount `cluster.Handler(client)` at the root of an
-HTTP server. It exposes the [wire protocol](../proto/urdr/v1/cluster.proto)
-and calls `client.Check` on `GET /readyz`. Secure access to the endpoint
-and keep the client open until the server stops.
+Call `cell.Migrate(ctx)` on the server before mounting
+`cluster.Handler(cell)` at the root of an HTTP server. Secure the endpoint
+and keep the cell open until the server stops. The handler exposes the
+[storage RPCs](../proto/urdr/v1/cluster.proto), a read-only
+[configuration and progress service](../proto/urdr/v1/cell.proto),
+and a readiness probe (`GET /readyz`) that calls `cell.Check`.
+
+```go
+cell, err := urdr.Connect(ctx, endpoint, httpClient)
+if err != nil {
+    return err
+}
+app := urdr.ConnectClient(cell, opts...)
+```
+
+A nil HTTP client selects the default client. Connect fetches the stream types
+and log configuration once and returns an error if that fails. Register the
+advertised streams, their generated single-stream commands, state queries
+and observers on the App, then use `app.Run(ctx)`. Call `app.Check(ctx)` for
+readiness. Over HTTP, `Migrate` checks the original configuration and
+readiness. Schema changes run only on the server.
+
+`urdr.Cell` combines `ClusterClient`, `ClusterStatus`, and `CellSetup`.
+`Shards()` returns the log width. `ShardOf(position)` validates an event
+position and returns its shard. `ComparePositions(a, b)` returns -1, 0 or 1
+and true for positions on the same shard, or false for invalid or unrelated
+positions. These methods and `PositionInfo()`, which describes the log for
+the HTTP service, perform no I/O. Keep event positions opaque in applications.
+Use `celltest.Run(t, cell)` on a fresh cell serving the cart stream type
+to test the contract.
 
 A connected App runs one Pull loop per active observer by default.
 Use `urdr.NewReactor(app, "reports", urdr.WithWorkers(2))` to run two
@@ -1036,7 +1057,7 @@ implement `urdr.ClusterStatus` (`SubscriberProgress`) enable `App.Status`,
 `urdrtest.Settle`, and OpenTelemetry `urdr.lag.events` / `urdr.stopped` metrics. Register any
 of the advertised types on the same App. An undeclared type panics.
 Requests and records carry both `stream_type` and `stream_id`. Each command
-still targets one stream. The HTTP endpoint serves one type. See the
+still targets one stream. See the
 [FoundationDB example](FOUNDATIONDB.md) for
 `foundationdb.Open(clusterFile, domain, source, shards, streamTypes...)`.
 
@@ -1147,7 +1168,7 @@ lists. It lacks the following, which need PostgreSQL:
 - **Returns `FailedPrecondition`**: `Command.Send`, timers (`Schedule`, `ScheduleAt`,
   `Unschedule`, `Cancel`), `Stream.Delete`, and the reactor operations
   `Retry`, `SkipFailed`, `Skipped`, `Pause` and `Resume`.
-- **Behaves differently**: `Migrate` does nothing. A command with a command ID
+- **Behaves differently**: `Migrate` verifies the FoundationDB binding. A command with a command ID
   must name its stream ID: `new_id` generates one only for a command
   without a command ID, and otherwise the command is `InvalidArgument`.
 

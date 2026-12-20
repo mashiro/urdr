@@ -158,6 +158,9 @@ func (s *seeding) once(ctx context.Context) bool {
 // Migrate initializes the event database and seeds new reactors.
 func (a *App) Migrate(ctx context.Context) (err error) {
 	if a.remote != nil {
+		if a.remote.migrate != nil {
+			return a.remote.migrate(ctx)
+		}
 		return nil
 	}
 	ctx, end := a.telemetry.start(ctx, "urdr.migrate")

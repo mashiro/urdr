@@ -227,7 +227,7 @@ func TestRemoteObserveBatchDecodeErrorDoesNotAck(t *testing.T) {
 }
 
 func TestRemoteWithGiveUpAfterPanics(t *testing.T) {
-	app := urdr.Connect("http://unused", nil)
+	app := urdr.ConnectClient(&stubRenewCluster{})
 	defer func() {
 		if recover() == nil {
 			t.Fatal("NewReactor with WithGiveUpAfter on connected App did not panic")

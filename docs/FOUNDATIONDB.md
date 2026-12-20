@@ -73,7 +73,7 @@ See [TestTasks and TestRelayAndSaga](../store/foundationdb/client_test.go) for
 two writers, a lost response, a cold `State` read, `Observe`, `ObserveTo`,
 cross-stream sagas with `SendDelivery` and `Delivery.EffectKey`, broker outbox
 relays (`NewRelay`, `Publish`, `Relay.Await`), `Run`, `Await`, `App.Status`,
-`urdrtest.Settle`, and `foundationdb.Audit`. The client implements all
+`urdrtest.Settle`, and `foundationdb.Audit`. The returned `urdr.Cell` implements all
 `ClusterService` operations directly (`ReadHistory`, `ReadStreamPage`,
 `LookupDecision`, `CommitDecision`, `Pull`, `RenewGrant`, `Ack`, `Passed`,
 `CaptureReplay`, and `ReadReplay`) as well as `urdr.ClusterStatus` (enabling
@@ -87,7 +87,8 @@ outcomes after one hour (use `foundationdb.OpenWithOptions` with
 redelivered command with the same key executes again, so size retention above
 your maximum retry and redelivery window). For fast unit and integration tests
 without a running FoundationDB server or cgo, pass
-`urdrtest.NewCluster(streamTypes...)` to `urdr.ConnectClient`. App.Migrate does nothing. App.Check verifies the durable binding and
+`urdrtest.NewCluster(streamTypes...)` to `urdr.ConnectClient`. On FoundationDB, `App.Migrate`
+reapplies the binding check used by Open. `App.Check` verifies the durable binding and
 fails with `DataLoss` if the log audit has halted the cell; it does not certify
 delivery progress. Use the PostgreSQL store for multi-stream commands, Unique,
 timers, and step-recorded reactions.

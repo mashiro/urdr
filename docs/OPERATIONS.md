@@ -454,7 +454,12 @@ For an offline rebuild, stop all writers to that read model and the
 corresponding reactor on every process. Keep the source event log and
 reactor checkpoints. Prepare an empty destination, including empty deduplication
 state, and run `stream.Replay(ctx, apply)` for the registered stream type.
-On a connected App (`urdr.Connect` / `urdr.ConnectClient`), `Replay` and
+Migrate a cell before exposing it with `cluster.Handler`. HTTP clients
+read its configuration on connection. An HTTP `Migrate` verifies the same
+configuration and probes readiness. It cannot create or alter a schema.
+Reconnect after changing the endpoint to a different cell.
+
+On a connected App (`urdr.ConnectClient`), `Replay` and
 `ReplayBatch` capture the initial shard heads from the storage endpoint.
 The application owns the destination schema and credentials. A crash can
 leave a partial result. Restart replay with the same idempotent handler.

@@ -10,8 +10,8 @@ user renames and completes.
   bearer-token check.
 - `cmd/server/`: the server, set up from environment variables.
 
-Single-stream command bindings also accept streams registered on an
-`urdr.Connect` application. This starter uses embedded PostgreSQL and
+Single-stream command bindings also accept streams registered on a
+connected App created with `urdr.ConnectClient`. This starter uses embedded PostgreSQL and
 a recorded reaction. For an application that selects PostgreSQL or
 FoundationDB at startup, see the [backend example](https://github.com/mashiro/urdr/blob/main/docs/API.md#choosing-a-database-at-startup).
 This starter runs on PostgreSQL only: its recorded reaction (`ReactTo`)

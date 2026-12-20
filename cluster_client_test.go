@@ -24,7 +24,7 @@ func (b blockedPulls) Pull(ctx context.Context, req *v1.PullRequest) (*v1.PullRe
 
 func TestRemoteWorkers(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		a := Connect("http://unused", nil)
+		a := New(nil, func(a *App) { a.remote = &remoteClient{types: []string{"cart"}} })
 		entered := make(chan string, 16)
 		a.remote.ClusterServiceClient = blockedPulls{entered: entered}
 		first := NewReactor(a, "first")
@@ -59,8 +59,8 @@ func (*batchPullClient) Pull(context.Context, *v1.PullRequest) (*v1.PullResponse
 	return v1.PullResponse_builder{
 		GrantId: "grant",
 		Records: []*v1.ClusterRecord{
-			v1.ClusterRecord_builder{Position: store.ScopePosition("src", "2:1")}.Build(),
-			v1.ClusterRecord_builder{Position: store.ScopePosition("src", "2:2")}.Build(),
+			v1.ClusterRecord_builder{StreamType: "cart", Position: store.ScopePosition("src", "2:1")}.Build(),
+			v1.ClusterRecord_builder{StreamType: "cart", Position: store.ScopePosition("src", "2:2")}.Build(),
 		},
 	}.Build(), nil
 }
@@ -72,7 +72,7 @@ func (c *batchPullClient) Ack(_ context.Context, req *v1.AckRequest) (*v1.AckRes
 
 func TestRemoteBatchRetry(t *testing.T) {
 	t.Parallel()
-	app := Connect("http://unused", nil)
+	app := New(nil, func(a *App) { a.remote = &remoteClient{types: []string{"cart"}} })
 	client := new(batchPullClient)
 	app.remote.ClusterServiceClient = client
 	r := NewReactor(app, "batch")

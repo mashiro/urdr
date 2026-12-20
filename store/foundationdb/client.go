@@ -10,6 +10,7 @@ import (
 	"connectrpc.com/connect/v2"
 	"github.com/mashiro/urdr"
 	"github.com/mashiro/urdr/internal/fdbcell"
+	"github.com/mashiro/urdr/internal/logposition"
 )
 
 // Auditor verifies every shard prefix from offset 0 and checks subscriber lanes.
@@ -38,17 +39,19 @@ func (c config) cellOptions() []fdbcell.Option {
 // Open binds domain to source, shards (1–256) and the set of stream types in the database identified by
 // clusterFile. Pass the returned client to urdr.ConnectClient. Never run
 // writable copies of a source in different databases.
-func Open(clusterFile, domain, source string, shards int, streamTypes ...string) (urdr.ClusterClient, error) {
+func Open(clusterFile, domain, source string, shards int, streamTypes ...string) (urdr.Cell, error) {
 	return OpenWithOptions(clusterFile, domain, source, shards, streamTypes)
 }
 
 type cellClient interface {
 	urdr.ClusterClient
+	Migrate(context.Context) error
 	Audit(context.Context) error
 	SubscriberProgress(context.Context, []string) ([]fdbcell.SubscriberProgress, error)
 }
 
 type clientAdapter struct {
+	logposition.Log
 	cellClient
 }
 
@@ -76,7 +79,7 @@ func (c *clientAdapter) SubscriberProgress(ctx context.Context, subscribers []st
 // OpenWithOptions binds domain to source, shards (1–256), and streamTypes with
 // optional client settings. Its errors begin with "foundationdb:" and name
 // the domain; errors.Is and errors.As reach the underlying error.
-func OpenWithOptions(clusterFile, domain, source string, shards int, streamTypes []string, opts ...Option) (urdr.ClusterClient, error) {
+func OpenWithOptions(clusterFile, domain, source string, shards int, streamTypes []string, opts ...Option) (urdr.Cell, error) {
 	var cfg config
 	for _, opt := range opts {
 		opt(&cfg)
@@ -85,5 +88,5 @@ func OpenWithOptions(clusterFile, domain, source string, shards int, streamTypes
 	if err != nil {
 		return nil, fmt.Errorf("foundationdb: open domain %q: %w", domain, err)
 	}
-	return &clientAdapter{cellClient: g.Client()}, nil
+	return &clientAdapter{cellClient: g.Client(), Log: logposition.Versionstamp(source, shards)}, nil
 }

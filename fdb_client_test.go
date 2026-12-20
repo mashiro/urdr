@@ -78,3 +78,14 @@ func TestCellClient(t *testing.T) {
 	}
 	add(cold, "fifth", 5)
 }
+
+func TestFoundationDBCell(t *testing.T) {
+	testCell(t, func(t *testing.T) urdr.Cell {
+		name := urdr.NewID()
+		c, err := foundationdb.Open("/tmp/4500.cluster", name, name, 4, "cart")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
+	})
+}

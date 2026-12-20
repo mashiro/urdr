@@ -33,8 +33,8 @@ among others; the backend section lists them.
   `(shard, seq)`. Writes, reactors and
   relays share one database across App instances.
 - **[Storage over HTTP](docs/API.md#independent-storage-service)**.
-  Expose a storage client with `cluster.Handler` and point the App at
-  that endpoint with `urdr.Connect`.
+  Expose an initialized cell with `cluster.Handler`. Pass the cell returned
+  by `urdr.Connect` to `urdr.ConnectClient`.
 - **Application-owned read models**: use `Observe` or `ObserveBatch` on
   a reactor. The application chooses its database, schema and indexes.
   Deduplicate by `Delivery.Position` and acknowledge after committing.

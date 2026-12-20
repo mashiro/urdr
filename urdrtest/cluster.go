@@ -13,6 +13,7 @@ import (
 	"connectrpc.com/connect/v2"
 	"github.com/mashiro/urdr"
 	v1 "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/internal/logposition"
 	"github.com/mashiro/urdr/store"
 	"google.golang.org/protobuf/proto"
 )
@@ -23,11 +24,14 @@ const (
 	clusterTestMaxGrantAge = 5 * time.Minute
 )
 
-// Cluster is an in-memory urdr.ClusterClient and urdr.ClusterStatus for fast
+type positions = logposition.Log
+
+// Cluster is an in-memory urdr.Cell for fast
 // tests of urdr.ConnectClient applications without external databases or cgo.
 // Pass it to urdr.ConnectClient and use urdrtest.Run and urdrtest.Settle as
 // usual.
 type Cluster struct {
+	positions
 	mu      sync.Mutex
 	source  string
 	types   []string
@@ -74,10 +78,10 @@ type testLane struct {
 	active *testGrant
 }
 
-var (
-	_ urdr.ClusterClient = (*Cluster)(nil)
-	_ urdr.ClusterStatus = (*Cluster)(nil)
-)
+var _ urdr.Cell = (*Cluster)(nil)
+
+// Migrate needs no setup for an in-memory log.
+func (*Cluster) Migrate(ctx context.Context) error { return ctx.Err() }
 
 // NewCluster creates an in-memory cluster client serving streamTypes.
 // It panics if streamTypes is empty or contains an empty or duplicate type.
@@ -92,8 +96,9 @@ func NewCluster(streamTypes ...string) *Cluster {
 			panic(fmt.Sprintf("urdrtest: invalid stream type %q", typ))
 		}
 	}
+	source := "test-" + rand.Text()[:8]
 	return &Cluster{
-		source:  "test-" + rand.Text()[:8],
+		positions: logposition.Sequence(source, clusterTestShards), source: source,
 		types:   types,
 		shards:  clusterTestShards,
 		logs:    make([][]*v1.ClusterRecord, clusterTestShards),

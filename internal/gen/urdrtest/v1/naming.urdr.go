@@ -11,7 +11,7 @@ import (
 
 // NewUserServiceCreateCommand binds UserServiceCreateRequest to the stream and the handler: the stream id is
 // its reset and its command id is its string. urdrOpts are the command's other options.
-// The same binding works with urdr.Connect. Supply a stable stream ID for retries.
+// The same binding works with urdr.ConnectClient. Supply a stable stream ID for retries.
 // Use ExecuteSpeculative only for pure decisions that can be discarded on replay.
 func NewUserServiceCreateCommand[S urdr.State[S, E], E proto.Message](urdrStream *urdr.Stream[S, E], urdrDecide urdr.Decide[S, E, *UserServiceCreateRequest], urdrOpts ...urdr.CommandOption[*UserServiceCreateRequest]) *urdr.Command[S, *UserServiceCreateRequest] {
 	return urdr.NewCommand(urdrStream, (*UserServiceCreateRequest).GetReset, urdrDecide, append([]urdr.CommandOption[*UserServiceCreateRequest]{urdr.WithCommandID((*UserServiceCreateRequest).GetString, (*UserServiceCreateRequest).SetString)}, urdrOpts...)...)
@@ -61,7 +61,7 @@ func (c UserServiceCommands) Create(ctx context.Context, req *UserServiceCreateR
 
 // NewOrderServiceCreateCommand binds OrderServiceCreateRequest to the stream and the handler: the stream id is
 // its order_id. urdrOpts are the command's other options.
-// The same binding works with urdr.Connect. Supply a stable stream ID for retries.
+// The same binding works with urdr.ConnectClient. Supply a stable stream ID for retries.
 // Use ExecuteSpeculative only for pure decisions that can be discarded on replay.
 func NewOrderServiceCreateCommand[S urdr.State[S, E], E proto.Message](urdrStream *urdr.Stream[S, E], urdrDecide urdr.Decide[S, E, *OrderServiceCreateRequest], urdrOpts ...urdr.CommandOption[*OrderServiceCreateRequest]) *urdr.Command[S, *OrderServiceCreateRequest] {
 	return urdr.NewCommand(urdrStream, (*OrderServiceCreateRequest).GetOrderId, urdrDecide, urdrOpts...)

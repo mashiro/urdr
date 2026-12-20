@@ -113,10 +113,6 @@ func OpenWithOptions(path, domain, source string, shards int, types []string, op
 			return nil, errors.New("invalid stream type")
 		}
 	}
-	layout, owner, config := binding(domain, source, types, shards)
-	if len(config) > maxValue {
-		return nil, errors.New("invalid layout")
-	}
 	if err := fdb.APIVersion(740); err != nil {
 		return nil, err
 	}
@@ -128,21 +124,6 @@ func OpenWithOptions(path, domain, source string, shards int, types []string, op
 		return nil, err
 	}
 	if err = db.Options().SetTransactionRetryLimit(20); err != nil {
-		return nil, err
-	}
-
-	_, err = db.Transact(func(tx fdb.Transaction) (any, error) {
-		a, b := tx.Get(layout), tx.Get(owner)
-		old, bound := a.MustGet(), b.MustGet()
-		if old == nil && bound == nil {
-			tx.Set(layout, config)
-			tx.Set(owner, []byte(domain))
-		} else if !bytes.Equal(old, config) || string(bound) != domain {
-			return nil, errors.New("layout mismatch")
-		}
-		return nil, nil
-	})
-	if err != nil {
 		return nil, err
 	}
 
@@ -162,7 +143,37 @@ func OpenWithOptions(path, domain, source string, shards int, types []string, op
 	for _, opt := range opts {
 		opt(g)
 	}
+	if err := g.Migrate(context.Background()); err != nil {
+		return nil, err
+	}
 	return g, nil
+}
+
+// Migrate creates the immutable binding or verifies the existing one.
+func (g *gateway) Migrate(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	domain, source, types, shards := g.domain, g.source, g.types, g.shards
+	layout, owner, config := binding(domain, source, types, shards)
+	if len(config) > maxValue {
+		return errors.New("invalid layout")
+	}
+	_, err := g.db.Transact(func(tx fdb.Transaction) (any, error) {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		a, b := tx.Get(layout), tx.Get(owner)
+		old, bound := a.MustGet(), b.MustGet()
+		if old == nil && bound == nil {
+			tx.Set(layout, config)
+			tx.Set(owner, []byte(domain))
+		} else if !bytes.Equal(old, config) || string(bound) != domain {
+			return nil, errors.New("layout mismatch")
+		}
+		return nil, nil
+	})
+	return err
 }
 
 func (g *gateway) key(j int, kind string, parts ...tuple.TupleElement) fdb.Key {

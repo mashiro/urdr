@@ -334,8 +334,11 @@ steps, and timers), and tag-based dynamic consistency boundaries (DCB).
 ## Connected storage
 
 The application owns the typed decision and projection.
-[`cluster.Handler`](API.md#independent-storage-service) exposes one storage
-client to trusted Apps over HTTP.
+[`cluster.Handler`](API.md#independent-storage-service) exposes one
+`urdr.Cell` to trusted Apps over HTTP. The server initializes storage.
+Clients fetch the stream types, source identity, position format and shard
+count at connection time. They can compare positions within a shard and
+identify the shard of an event without contacting the server.
 The App can reuse an immutable prefix of the stream. A current read always
 contacts the owner to discover the head and fetch missing events.
 The owner can include the first history page in a command lookup miss.

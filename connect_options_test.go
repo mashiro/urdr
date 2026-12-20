@@ -1,10 +1,19 @@
 package urdr_test
 
 import (
+	"context"
+	"net/http/httptest"
+	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
+	"connectrpc.com/connect/v2"
 	"github.com/mashiro/urdr"
+	"github.com/mashiro/urdr/cluster"
+	v "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/store"
 	"github.com/mashiro/urdr/urdrtest"
 )
 
@@ -22,15 +31,113 @@ func TestConnectClientSharedOptions(t *testing.T) {
 	}
 }
 
-func TestConnectSharedOptions(t *testing.T) {
-	opts := make([]urdr.Option, 2)
-	opts[0] = urdr.WithMaxAttempts(2)
-	var wg sync.WaitGroup
-	for range 8 {
-		wg.Go(func() { urdr.Connect("http://127.0.0.1:1", nil, opts[:1]...) })
+func TestConnectConfiguration(t *testing.T) {
+	c := urdrtest.NewCluster("task", "cart")
+	srv := httptest.NewServer(cluster.Handler(c))
+	defer srv.Close()
+	ctx := t.Context()
+	remote, err := urdr.Connect(ctx, srv.URL, srv.Client())
+	if err != nil {
+		t.Fatal(err)
 	}
-	wg.Wait()
-	if opts[1] != nil {
-		t.Fatal("Connect wrote beyond the caller slice")
+	if err := remote.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	srv.Close()
+	if _, err := urdr.Connect(ctx, srv.URL, srv.Client()); err == nil {
+		t.Fatal("connected to stopped server")
+	}
+	if err := remote.Migrate(ctx); err == nil {
+		t.Fatal("validated stopped server")
+	}
+	if !slices.Equal(remote.StreamTypes(), c.StreamTypes()) || remote.Shards() != c.Shards() {
+		t.Fatal("wrong configuration")
+	}
+	src := c.PositionInfo().GetSource()
+	p := store.ScopePosition(src, "1:9")
+	q := store.ScopePosition(src, "1:10")
+	if j, err := remote.ShardOf(p); err != nil || j != 1 {
+		t.Fatal(j, err)
+	}
+	if cmp, ok := remote.ComparePositions(p, q); !ok || cmp != -1 {
+		t.Fatal(cmp, ok)
+	}
+	if _, ok := remote.ComparePositions(p, store.ScopePosition(src, "2:10")); ok {
+		t.Fatal("compared different shards")
+	}
+}
+
+type remoteSetupProbe struct {
+	urdr.Cell
+	migrations   atomic.Int32
+	descriptions atomic.Int32
+	changed      atomic.Bool
+	down         atomic.Bool
+}
+
+func (c *remoteSetupProbe) Migrate(context.Context) error {
+	c.migrations.Add(1)
+	return nil
+}
+func (c *remoteSetupProbe) Check(context.Context) error {
+	if c.down.Load() {
+		return connect.NewError(connect.CodeUnavailable, "offline")
+	}
+	return nil
+}
+func (c *remoteSetupProbe) PositionInfo() *v.PositionInfo {
+	c.descriptions.Add(1)
+	p := c.Cell.PositionInfo()
+	if c.changed.Load() {
+		p.SetSource("replacement")
+	}
+	return p
+}
+
+func (c *remoteSetupProbe) SubscriberProgress(_ context.Context, names []string) ([]urdr.Progress, error) {
+	return []urdr.Progress{{Source: "source", Name: names[0], TotalEvents: 5, Behind: 2, Lag: time.Second, Skipped: 1, Err: connect.NewError(connect.CodeDataLoss, "halted"), Stopped: true, Failing: "position", Since: time.Unix(8, 9).UTC(), UpdatedAt: time.Unix(10, 11).UTC(), Paused: true}}, nil
+}
+
+func TestHTTPCellSetupAndProgress(t *testing.T) {
+	c := &remoteSetupProbe{Cell: urdrtest.NewCluster("task")}
+	srv := httptest.NewServer(cluster.Handler(c))
+	defer srv.Close()
+	ctx := t.Context()
+	remote, err := urdr.Connect(ctx, srv.URL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	app := urdr.ConnectClient(remote)
+	if c.descriptions.Load() != 1 {
+		t.Fatal("expected one initial configuration request")
+	}
+	if err := app.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	c.down.Store(true)
+	if err := app.Migrate(ctx); connect.CodeOf(err) != connect.CodeUnavailable {
+		t.Fatal(err)
+	}
+	c.down.Store(false)
+	c.changed.Store(true)
+	if err := app.Migrate(ctx); connect.CodeOf(err) != connect.CodeFailedPrecondition {
+		t.Fatal(err)
+	}
+	if c.migrations.Load() != 0 {
+		t.Fatal("remote client migrated the database")
+	}
+	names := []string{"sub"}
+	got, err := remote.SubscriberProgress(ctx, names)
+	if err != nil || len(got) != 1 {
+		t.Fatal(got, err)
+	}
+	want, _ := c.SubscriberProgress(ctx, names)
+	if connect.CodeOf(got[0].Err) != connect.CodeDataLoss || got[0].Err.Error() != want[0].Err.Error() {
+		t.Fatal(got)
+	}
+	got[0].Err = nil
+	want[0].Err = nil
+	if got[0] != want[0] {
+		t.Fatal(got)
 	}
 }

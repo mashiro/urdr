@@ -11,7 +11,7 @@ import (
 
 // NewLoadServiceCreateCartCommand binds CreateCartRequest to the stream and the handler: the stream id is
 // its cart_id (a new one when it is empty) and its command id is its command_id. urdrOpts are the command's other options.
-// The same binding works with urdr.Connect. Supply a stable stream ID for retries.
+// The same binding works with urdr.ConnectClient. Supply a stable stream ID for retries.
 // Use ExecuteSpeculative only for pure decisions that can be discarded on replay.
 func NewLoadServiceCreateCartCommand[S urdr.State[S, E], E proto.Message](urdrStream *urdr.Stream[S, E], urdrDecide urdr.Decide[S, E, *CreateCartRequest], urdrOpts ...urdr.CommandOption[*CreateCartRequest]) *urdr.Command[S, *CreateCartRequest] {
 	return urdr.NewCommand(urdrStream, (*CreateCartRequest).GetCartId, urdrDecide, append([]urdr.CommandOption[*CreateCartRequest]{urdr.WithCommandID((*CreateCartRequest).GetCommandId, (*CreateCartRequest).SetCommandId), urdr.WithNewID[*CreateCartRequest](urdr.NewID)}, urdrOpts...)...)
@@ -42,7 +42,7 @@ func NewLoadServiceCreateCartRemote(call func(context.Context, *CreateCartReques
 
 // NewLoadServiceAddItemCommand binds AddItemRequest to the stream and the handler: the stream id is
 // its cart_id and its command id is its command_id. urdrOpts are the command's other options.
-// The same binding works with urdr.Connect. Supply a stable stream ID for retries.
+// The same binding works with urdr.ConnectClient. Supply a stable stream ID for retries.
 // Use ExecuteSpeculative only for pure decisions that can be discarded on replay.
 func NewLoadServiceAddItemCommand[S urdr.State[S, E], E proto.Message](urdrStream *urdr.Stream[S, E], urdrDecide urdr.Decide[S, E, *AddItemRequest], urdrOpts ...urdr.CommandOption[*AddItemRequest]) *urdr.Command[S, *AddItemRequest] {
 	return urdr.NewCommand(urdrStream, (*AddItemRequest).GetCartId, urdrDecide, append([]urdr.CommandOption[*AddItemRequest]{urdr.WithCommandID((*AddItemRequest).GetCommandId, (*AddItemRequest).SetCommandId)}, urdrOpts...)...)
