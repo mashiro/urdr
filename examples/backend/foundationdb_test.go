@@ -22,10 +22,10 @@ func TestFoundationDB(t *testing.T) {
 		ClusterFile: file, Domain: id, Source: id, Shards: 2, StreamTypes: []string{"task"},
 		Options: []foundationdb.Option{foundationdb.WithOutcomeRetention(7 * 24 * time.Hour)},
 	}
-	exercise(t, cfg.Open)
+	exercise(t, cfg)
 	cfg.Shards++
-	app, closeDB, err := cfg.Open(t.Context())
-	if err == nil || app != nil || closeDB != nil {
+	app, err := cfg.Open(t.Context())
+	if err == nil || app != nil {
 		t.Fatal("expected only a binding error")
 	}
 }

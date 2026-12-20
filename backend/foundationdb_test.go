@@ -12,8 +12,8 @@ import (
 func TestFoundationDBCanceled(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	app, closeDB, err := (backend.FoundationDB{}).Open(ctx)
-	if err != context.Canceled || app != nil || closeDB != nil {
+	app, err := (backend.FoundationDB{}).Open(ctx)
+	if err != context.Canceled || app != nil {
 		t.Fatal("expected cancellation before binding", err)
 	}
 }

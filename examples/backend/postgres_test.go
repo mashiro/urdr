@@ -11,11 +11,11 @@ import (
 func TestPostgres(t *testing.T) {
 	t.Parallel()
 	pool := postgrestest.Pool(t)
-	cfg := backend.Postgres{URL: pool.Config().ConnString()}
+	cfg := backend.Postgres{ConnString: pool.Config().ConnString()}
 	var app *urdr.App
-	t.Run("tasks", func(t *testing.T) { app = exercise(t, cfg.Open) })
+	t.Run("tasks", func(t *testing.T) { app = exercise(t, cfg) })
 	if app != nil && app.Check(t.Context()) == nil {
-		t.Fatal("pool still open after cleanup")
+		t.Fatal("pool still open after Close")
 	}
 	if err := pool.Ping(t.Context()); err != nil {
 		t.Fatal(err)

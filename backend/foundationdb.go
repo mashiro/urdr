@@ -1,33 +1,26 @@
-//go:build fdb
-
 package backend
 
-import (
-	"context"
+import "github.com/mashiro/urdr/store/foundationdb"
 
-	"github.com/mashiro/urdr"
-	"github.com/mashiro/urdr/store/foundationdb"
-)
-
-// FoundationDB binds a domain to a fixed source, shard count and stream set.
+// FoundationDB opens a connected App on a FoundationDB domain. The first
+// open binds the domain to its source, shard count and stream types; later
+// opens must use the same values.
 type FoundationDB struct {
+	// ClusterFile is the path of the FoundationDB cluster file; empty uses
+	// the client's default. Use a file for urdr alone: Open sets a
+	// five-second transaction timeout and a retry limit on its handle.
 	ClusterFile string
-	Domain      string
-	Source      string
-	Shards      int
+	// Domain names the logical database inside the cluster.
+	Domain string
+	// Source is the durable identity of the domain's log. Never use it for
+	// a domain in another database.
+	Source string
+	// Shards is the number of log shards, 1 to 256, fixed on first open.
+	Shards int
+	// StreamTypes lists every stream type the App registers with
+	// urdr.NewStream, fixed on first open. Registering another panics.
 	StreamTypes []string
-	Options     []foundationdb.Option
-}
-
-// Open checks cancellation before the synchronous binding call. The client
-// exposes no Close method, so the returned cleanup function does nothing.
-func (f FoundationDB) Open(ctx context.Context, opts ...urdr.Option) (*urdr.App, func(), error) {
-	if err := ctx.Err(); err != nil {
-		return nil, nil, err
-	}
-	client, err := foundationdb.OpenWithOptions(f.ClusterFile, f.Domain, f.Source, f.Shards, f.StreamTypes, f.Options...)
-	if err != nil {
-		return nil, nil, err
-	}
-	return urdr.ConnectClient(client, opts...), func() {}, nil
+	// Options configure the client, for example
+	// foundationdb.WithOutcomeRetention.
+	Options []foundationdb.Option
 }

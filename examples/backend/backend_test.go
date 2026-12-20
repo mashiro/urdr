@@ -13,15 +13,19 @@ import (
 	"github.com/mashiro/urdr/urdrtest"
 )
 
-func exercise(t *testing.T, open backend.OpenFunc) *urdr.App {
+func exercise(t *testing.T, open backend.Opener) *urdr.App {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(urdr.WithActor(t.Context(), "alice"), 15*time.Second)
 	defer cancel()
-	app, closeDB, err := open(ctx)
+	app, err := open.Open(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(closeDB)
+	t.Cleanup(func() {
+		if err := app.Close(); err != nil {
+			t.Error(err)
+		}
+	})
 	stream := urdr.NewStream[tasks.Task, *task.TaskEvent](app, "task")
 	create := task.NewTaskServiceCreateTaskCommand(stream, tasks.Task.Create)
 	r := urdr.NewReactor(app, "titles")

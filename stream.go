@@ -53,12 +53,12 @@ func NewStream[S State[S, E], E proto.Message](app *App, typ string) *Stream[S, 
 			// An HTTP endpoint serves one type, declared by the first registration.
 			app.remote.types = []string{typ}
 		} else if !slices.Contains(app.remote.types, typ) {
-			panic("urdr: stream type does not match the cluster")
+			panic(fmt.Sprintf("urdr: stream type %q is not served by the cluster, which serves %q", typ, app.remote.types))
 		}
 	}
 	app.register("registering stream type " + typ)
 	if app.cluster != nil && typ != app.cluster.StreamType() {
-		panic("urdr: stream type does not match the cluster")
+		panic(fmt.Sprintf("urdr: stream type %q is not served by the cluster, which serves %q", typ, []string{app.cluster.StreamType()}))
 	}
 	if t := reflect.TypeFor[S](); t.Kind() == reflect.Pointer || t.Kind() == reflect.Interface {
 		panic(fmt.Sprintf("urdr: stream type %q has the state %v, whose zero value is nil; use a struct type", typ, t))
