@@ -845,31 +845,9 @@ func (r *Reactor) pull(ctx context.Context) error {
 	defer stopRenew()
 	var runErr error
 	if len(records) > 0 {
-		shard := workerShard{records[0].Source, records[0].Shard}
-		if r.relay != nil {
-			n, _, err := r.relay.batch()(batchCtx, records, nil)
-			if err != nil {
-				r.setErr(shard, err)
-				runErr = err
-			} else if n != len(records) {
-				err := errors.New("urdr: remote relay did not publish all records")
-				r.setErr(shard, err)
-				runErr = err
-			} else {
-				r.setErr(shard, nil)
-			}
-		} else if r.batch != nil {
-			n, _, err := r.batch(batchCtx, nil, records, nil)
-			if err != nil {
-				r.setErr(shard, err)
-				runErr = err
-			} else if n != len(records) {
-				err := errors.New("urdr: remote batch observer did not consume all records")
-				r.setErr(shard, err)
-				runErr = err
-			} else {
-				r.setErr(shard, nil)
-			}
+		if r.relay != nil || r.batch != nil {
+			runErr = r.runRemoteBatch(batchCtx, records)
+			r.setErr(workerShard{records[0].Source, records[0].Shard}, runErr)
 		} else {
 			for _, rec := range records {
 				if err := r.observeRemote(batchCtx, rec); err != nil {
@@ -901,6 +879,23 @@ func (r *Reactor) pull(ctx context.Context) error {
 	finalGrantID := grantID
 	grantMu.Unlock()
 	_, err = c.Ack(ctx, v1.AckRequest_builder{Subscriber: r.name, GrantId: finalGrantID}.Build())
+	return err
+}
+
+func (r *Reactor) runRemoteBatch(ctx context.Context, records []store.Record) error {
+	var n int
+	var err error
+	var incomplete string
+	if r.relay != nil {
+		n, _, err = r.relay.batch()(ctx, records, nil)
+		incomplete = "urdr: remote relay did not publish all records"
+	} else {
+		n, _, err = r.batch(ctx, nil, records, nil)
+		incomplete = "urdr: remote batch observer did not consume all records"
+	}
+	if err == nil && n != len(records) {
+		return errors.New(incomplete)
+	}
 	return err
 }
 
