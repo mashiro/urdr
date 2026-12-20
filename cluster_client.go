@@ -13,14 +13,11 @@ import (
 
 	"connectrpc.com/connect/v2"
 	"connectrpc.com/connect/v2/connecthttp"
-	"connectrpc.com/connect/v2/connectproto"
 	v1 "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
 	"github.com/mashiro/urdr/internal/engine"
 	"github.com/mashiro/urdr/store"
 	"go.opentelemetry.io/otel/trace"
-	statuspb "google.golang.org/genproto/googleapis/rpc/status"
-	"google.golang.org/protobuf/proto"
 )
 
 // ClusterClient serves a fixed set of stream types through the cluster protocol.
@@ -303,11 +300,7 @@ func (c *Command[S, C]) executeRemote(ctx context.Context, cmd C, refs []store.S
 				}
 				return zero, err
 			}
-			status := &statuspb.Status{Code: int32(rej.Code()), Message: rej.Message()}
-			for _, d := range rej.Details() {
-				status.Details = append(status.Details, connectproto.ErrorDetailToAny(d))
-			}
-			data, err := proto.Marshal(status)
+			data, err := engine.MarshalRejection(rej)
 			if err != nil {
 				return zero, err
 			}
@@ -367,17 +360,9 @@ func (c *Command[S, C]) remoteResult(ctx context.Context, refs []store.StreamRef
 	var zero Result[S]
 	var err error
 	if len(out.GetRejection()) > 0 {
-		st := new(statuspb.Status)
-		if err := proto.Unmarshal(out.GetRejection(), st); err != nil {
+		rejection, err := engine.UnmarshalRejection(out.GetRejection())
+		if err != nil {
 			return zero, err
-		}
-		rejection := connect.NewError(connect.Code(st.GetCode()), st.GetMessage())
-		for _, d := range st.GetDetails() {
-			detail, err := connectproto.NewErrorDetail(d)
-			if err != nil {
-				return zero, err
-			}
-			rejection = rejection.WithDetail(detail)
 		}
 		return zero, rejection
 	}
