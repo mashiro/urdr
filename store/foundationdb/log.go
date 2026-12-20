@@ -122,6 +122,9 @@ func (s *localStore) ShardHeads(ctx context.Context) (heads []uint64, err error)
 }
 
 func (s *localStore) ReadShardAfter(ctx context.Context, sh int16, after uint64, limit int) (rs []store.Record, err error) {
+	if limit <= 0 {
+		return nil, nil
+	}
 	err = s.run(ctx, func(t *transaction) error {
 		rs = t.records(t.key("log", sh), store.Range{After: after, Limit: limit})
 		return nil
@@ -154,11 +157,11 @@ func (s *localStore) page(ctx context.Context, c store.Cursor, shards []int16, n
 			if latest && h > 0 {
 				next[sh] = h
 			}
-			if h > c[sh] && (len(shards) == 0 || slices.Contains(shards, sh)) {
+			if n > 0 && h > c[sh] && (len(shards) == 0 || slices.Contains(shards, sh)) {
 				lanes[i] = t.records(t.key("log", sh), store.Range{After: c[sh], Limit: n, Newest: latest})
 			}
 		}
-		for n <= 0 || len(out) < n {
+		for len(out) < n {
 			pick := -1
 			for i, rs := range lanes {
 				if len(rs) == 0 {

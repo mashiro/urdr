@@ -126,6 +126,9 @@ func (s *localStore) PassShard(ctx context.Context, name string, sh int16, from,
 }
 
 func (s *localStore) ReactShard(ctx context.Context, name string, sh int16, n int, react store.ReactFunc) (int, int, bool, error) {
+	if n <= 0 {
+		return 0, 0, false, nil
+	}
 	var rs []store.Record
 	var steps []store.Step
 	var from uint64
