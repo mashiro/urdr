@@ -911,3 +911,62 @@ func TestRemoteRecordedRejection(t *testing.T) {
 		t.Fatalf("corrupt replay = %+v, %v", res, err)
 	}
 }
+
+type retrySnapshotCluster struct {
+	stubSnapshotCluster
+	lookups []*v1.LookupDecisionRequest
+	commits []*v1.CommitDecisionRequest
+}
+
+func (s *retrySnapshotCluster) LookupDecision(_ context.Context, req *v1.LookupDecisionRequest) (*v1.LookupDecisionResponse, error) {
+	s.lookups = append(s.lookups, proto.CloneOf(req))
+	return v1.LookupDecisionResponse_builder{
+		History: v1.ReadHistoryResponse_builder{ThroughVersion: uint64(len(s.records))}.Build(),
+	}.Build(), nil
+}
+
+func (s *retrySnapshotCluster) CommitDecision(ctx context.Context, req *v1.CommitDecisionRequest) (*v1.CommitDecisionResponse, error) {
+	s.commits = append(s.commits, proto.CloneOf(req))
+	if len(s.commits) == 1 {
+		return nil, connect.NewError(connect.CodeAborted, "retry")
+	}
+	return s.stubSnapshotCluster.CommitDecision(ctx, req)
+}
+
+func TestRemoteRetryUsesCommittedPrefix(t *testing.T) {
+	t.Parallel()
+	stub := new(retrySnapshotCluster)
+	stream := urdr.NewStream[tasks.Task, *task.TaskEvent](urdr.ConnectClient(stub), "task")
+	stream.SnapshotEvery(2, "task-v1")
+	create := urdr.NewCommand(stream, (*task.CreateTaskRequest).GetTaskId, tasks.Task.Create,
+		urdr.WithCommandID((*task.CreateTaskRequest).GetCommandId, (*task.CreateTaskRequest).SetCommandId))
+	rename := urdr.NewCommand(stream, (*task.RenameTaskRequest).GetTaskId, tasks.Task.Rename,
+		urdr.WithCommandID((*task.RenameTaskRequest).GetCommandId, (*task.RenameTaskRequest).SetCommandId))
+	if _, err := create.Execute(t.Context(), task.CreateTaskRequest_builder{TaskId: "1", CommandId: "create", Title: "first"}.Build()); err != nil {
+		t.Fatal(err)
+	}
+	for _, title := range []string{"second", "third"} {
+		if _, err := rename.Execute(t.Context(), task.RenameTaskRequest_builder{TaskId: "1", CommandId: title, Title: title}.Build()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(stub.lookups) != 4 || len(stub.commits) != 4 || stub.readCalls != 0 {
+		t.Fatalf("lookups = %d, commits = %d, separate reads = %d", len(stub.lookups), len(stub.commits), stub.readCalls)
+	}
+	if !proto.Equal(stub.lookups[0], stub.lookups[1]) || !proto.Equal(stub.commits[0], stub.commits[1]) {
+		t.Fatal("retry changed the lookup or commit request")
+	}
+	for i, version := range []uint64{0, 0, 1, 2} {
+		req := stub.lookups[i]
+		wantSnapshot := ""
+		if version == 0 {
+			wantSnapshot = "task-v1"
+		}
+		if !req.HasHistoryAfterVersion() || req.GetHistoryAfterVersion() != version || req.GetSnapshotStateVersion() != wantSnapshot {
+			t.Fatalf("lookup %d = %v", i, req)
+		}
+		if commit := stub.commits[i]; commit.GetExpectedVersion() != version || commit.HasSnapshot() != (version == 1) {
+			t.Fatalf("commit %d = %v", i, commit)
+		}
+	}
+}
