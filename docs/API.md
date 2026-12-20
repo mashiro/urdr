@@ -39,18 +39,32 @@ Design rules:
 ### Choosing a database at startup
 
 Import [`github.com/mashiro/urdr/backend`](../backend). Both configurations
-provide an `Open` method with the `backend.OpenFunc` signature. For a
-PostgreSQL-only build, omit the `if` block. With `-tags=fdb` and the
-[native client](FOUNDATIONDB.md), select either method at runtime.
+provide an `Open` method with the `backend.OpenFunc` signature.
+Choose one of the following declarations at startup.
+
+The [PostgreSQL example](../examples/backend/postgres_test.go) works in
+ordinary builds, including builds with cgo disabled.
 
 ```go
 var open backend.OpenFunc = backend.Postgres{URL: databaseURL}.Open
-if useFoundationDB {
-    open = backend.FoundationDB{
-        ClusterFile: clusterFile, Domain: "work", Source: "work-east-1",
-        Shards: 2, StreamTypes: []string{"task"},
-    }.Open
-}
+```
+
+The [FoundationDB example](../examples/backend/foundationdb_test.go)
+requires the [native client](FOUNDATIONDB.md). Keep this declaration
+in a file with `//go:build fdb` and build with `-tags=fdb`. This build
+can also select PostgreSQL at runtime.
+
+```go
+var open backend.OpenFunc = backend.FoundationDB{
+    ClusterFile: clusterFile, Domain: "work", Source: "work-east-1",
+    Shards: 2, StreamTypes: []string{"task"},
+    Options: []foundationdb.Option{foundationdb.WithOutcomeRetention(7 * 24 * time.Hour)},
+}.Open
+```
+
+Use the same startup code with either declaration.
+
+```go
 app, closeDB, err := open(ctx)
 if err != nil {
     return err
@@ -72,22 +86,31 @@ with a nil App and nil cleanup on error. After success, defer cleanup
 immediately so it also runs if migration, checks or registration fail.
 
 - PostgreSQL uses `postgres.Open` with the supplied context and store
-  options. A failed ping closes the new pool. If `urdr.New` panics, the
+  options. A failed ping closes the new pool. If store option validation
+  or `urdr.New` panics, the
   opener closes the pool and the panic propagates. On success the caller
   owns that pool until cleanup. Canceling the context does not close it.
   Use `postgres.New` and `urdr.New` for a caller-supplied pool.
-- FoundationDB checks cancellation before calling `foundationdb.Open`.
+- FoundationDB checks cancellation before calling `foundationdb.OpenWithOptions`.
   Cancellation cannot interrupt the synchronous bind. The Go binding
   caches handles by cluster file and the client passed to
   `urdr.ConnectClient` exposes no Close method. Cleanup does nothing and
-  does not undo the durable binding. Use `foundationdb.OpenWithOptions`
-  and `urdr.ConnectClient` for custom retention.
+  does not undo the durable binding.
+
+`urdr.WithCommandIDRetention` controls local PostgreSQL outcomes only.
+Connected Apps use the storage service's policy. Set FoundationDB retention
+with `foundationdb.WithOutcomeRetention` in `backend.FoundationDB.Options`.
+Choose a duration longer than the retry and redelivery window. After
+expiry the same command ID can execute again.
 
 FoundationDB fixes the source, shard count and stream set on first open.
 Its `Migrate` does nothing and `Store` returns nil. Use PostgreSQL for
 two-stream commands, Unique, transactional callbacks, timers and recorded
 steps. The example uses reactor observers for subscriptions.
 
+With cgo and native headers available, `mise run check` includes
+`mise run lint:fdb`, which type-checks both packages and their tests
+with the tag, without connecting to a database.
 Run `mise run test ./backend ./examples/backend` for PostgreSQL. For FoundationDB,
 point `URDR_TEST_FDB_CLUSTER_FILE` at a disposable 8.0.1 cluster file and
 run `go test -tags=fdb -run FoundationDB ./backend ./examples/backend`. Each run
@@ -965,8 +988,8 @@ event, so that the retries send the request it sent and do not call the
 destination again once it answered; a reaction that finishes writes nothing for
 them, and one that runs again before its progress was recorded (a process that
 stopped) sends its request again, which the destination answers from its record
-(an urdr application keeps command outcomes forever unless
-`WithCommandIDRetention` says otherwise). Changing a request under the same
+(explicit outcomes remain indefinitely by default, subject to the
+[backend retention policy](#choosing-a-database-at-startup)). Changing a request under the same
 effect is an error (`FailedPrecondition`, never a rejection): before delivery
 when the request was recorded or sent in the same reaction, and otherwise from
 an urdr destination, which holds a command id for the request it took. A

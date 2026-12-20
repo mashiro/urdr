@@ -13,6 +13,12 @@ per domain and a fixed initial shard count (1–256). It uses fixed
 ownership, per-stream compare-and-set, single-stream commands and
 opaque, source-scoped positions. Its delivery order is per shard.
 
+The [backend package](API.md#choosing-a-database-at-startup) opens either
+configuration as an App. Single-stream commands, state reads and observers
+share the same application code. Storage capabilities and command outcome
+retention follow the selected backend. Opening an App does not move data
+or change cell ownership.
+
 ## 1. Requirements
 
 - **Easy**: an application developer writes domain logic and typed read

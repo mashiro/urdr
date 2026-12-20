@@ -10,6 +10,16 @@ For the optional FoundationDB client, follow the
 [ownership, audit and recovery guide](FOUNDATIONDB.md).
 Reopen with the same domain, source, stream type set and shard count.
 An incompatible layout fails to open. There is no online repartitioning.
+
+When using [backend.OpenFunc](API.md#choosing-a-database-at-startup),
+register cleanup immediately after a successful open. Stop workers before
+cleanup so they can return PostgreSQL connections. Cleanup closes the new
+pool. FoundationDB shares cached handles and its cleanup does nothing.
+Canceling the startup context cannot interrupt a synchronous FoundationDB
+bind or undo it. A failed open returns no cleanup function.
+Use `urdr.WithCommandIDRetention` for local PostgreSQL and
+`foundationdb.WithOutcomeRetention` in `backend.FoundationDB.Options`
+for FoundationDB. Keep outcomes beyond the longest possible redelivery.
 A failed audit blocks delivery even when command writes continue.
 
 For [speculative calls](API.md#speculative-execution), retry a lost reply

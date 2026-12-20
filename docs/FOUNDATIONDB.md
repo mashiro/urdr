@@ -18,6 +18,13 @@ The Go binding caches database handles by cluster file. Use a dedicated
 cluster file because Open sets a five-second transaction timeout and a
 retry limit of 20 on that handle. Reuse the client across requests.
 
+For [shared application startup](API.md#choosing-a-database-at-startup),
+`backend.FoundationDB.Open` forwards `Options` to `foundationdb.OpenWithOptions`
+and passes the client to `urdr.ConnectClient`. Set `WithOutcomeRetention`
+and `WithMaxGrantAge` from the foundationdb package there.
+`urdr.WithCommandIDRetention` has no effect on this client. The returned
+cleanup function leaves the shared handle and domain binding intact.
+
 A single App can issue independent cart and task commands with the same
 stream ID and command ID. Supply stable IDs on retries. Each command
 commits separately, so the cart can exist even if task creation fails.

@@ -10,23 +10,8 @@ import (
 	"github.com/mashiro/urdr/backend"
 	task "github.com/mashiro/urdr/examples/starter/gen/tasks/v1"
 	"github.com/mashiro/urdr/examples/starter/tasks"
-	"github.com/mashiro/urdr/store/postgres/postgrestest"
 	"github.com/mashiro/urdr/urdrtest"
 )
-
-func TestPostgres(t *testing.T) {
-	t.Parallel()
-	pool := postgrestest.Pool(t)
-	cfg := backend.Postgres{URL: pool.Config().ConnString()}
-	var app *urdr.App
-	t.Run("tasks", func(t *testing.T) { app = exercise(t, cfg.Open) })
-	if app != nil && app.Check(t.Context()) == nil {
-		t.Fatal("pool still open after cleanup")
-	}
-	if err := pool.Ping(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-}
 
 func exercise(t *testing.T, open backend.OpenFunc) *urdr.App {
 	t.Helper()

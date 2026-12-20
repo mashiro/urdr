@@ -16,6 +16,7 @@ type FoundationDB struct {
 	Source      string
 	Shards      int
 	StreamTypes []string
+	Options     []foundationdb.Option
 }
 
 // Open checks cancellation before the synchronous binding call. The client
@@ -24,7 +25,7 @@ func (f FoundationDB) Open(ctx context.Context, opts ...urdr.Option) (*urdr.App,
 	if err := ctx.Err(); err != nil {
 		return nil, nil, err
 	}
-	client, err := foundationdb.Open(f.ClusterFile, f.Domain, f.Source, f.Shards, f.StreamTypes...)
+	client, err := foundationdb.OpenWithOptions(f.ClusterFile, f.Domain, f.Source, f.Shards, f.StreamTypes, f.Options...)
 	if err != nil {
 		return nil, nil, err
 	}

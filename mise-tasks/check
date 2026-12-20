@@ -1,3 +1,3 @@
 #!/usr/bin/env bash
 #MISE description="Runs every check; the tasks run in parallel"
-#MISE depends=["lint:go", "lint:proto", "lint:breaking", "lint:tidy", "gen:check", "console:check", "test"]
+#MISE depends=["lint:go", "lint:fdb", "lint:proto", "lint:breaking", "lint:tidy", "gen:check", "console:check", "test"]
