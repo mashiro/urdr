@@ -36,6 +36,55 @@ Design rules:
   `(shard, seq)`. Commands return a compact string consistency `Token`
   scoped to the database source instead of a global monotonic counter.
 
+### Choosing a database at startup
+
+The [backend example](../examples/backend) keeps the choice in application
+startup. A PostgreSQL-only build needs just the first assignment. With
+`-tags=fdb` and the [native client](FOUNDATIONDB.md), select either
+method at runtime.
+
+```go
+open := backend.Postgres{URL: databaseURL}.Open
+if useFoundationDB {
+    open = backend.FoundationDB{
+        ClusterFile: clusterFile, Domain: "work", Source: "work-east-1",
+        Shards: 2, StreamTypes: []string{"task"},
+    }.Open
+}
+app, closeDB, err := open(ctx)
+if err != nil {
+    return err
+}
+defer closeDB()
+return runTasks(ctx, app)
+```
+
+The [shared test](../examples/backend/backend_test.go) shows the body of
+the application. Register the stream, generated command and observer on
+the same `*urdr.App`. Call `Migrate` after registration, check readiness
+with `Check`, then run workers. Use `Execute`, `State` and the reactor's
+`Await` unchanged. A successful wait confirms acknowledgement through
+the token. A crash after a write can still cause redelivery, so deduplicate
+external effects by `Delivery.Position`. Stop workers before returning.
+
+PostgreSQL opens a new pool and passes its store to `urdr.New`. Cleanup
+closes only that pool. FoundationDB calls `foundationdb.Open` and passes
+the client to `urdr.ConnectClient`. Cancellation is checked before binding
+and cannot interrupt the binding call. The binding caches handles, the
+client exposes no Close method and cleanup is a no-op. Both paths return
+open errors directly. Use the original constructors for caller-owned
+connections or `foundationdb.OpenWithOptions` for custom retention.
+
+FoundationDB fixes the source, shard count and stream set on first open.
+Its `Migrate` does nothing and `Store` returns nil. Use PostgreSQL for
+two-stream commands, Unique, transactional callbacks, timers and recorded
+steps. The example uses reactor observers for subscriptions.
+
+Run `mise run test ./examples/backend` for PostgreSQL. For FoundationDB,
+point `URDR_TEST_FDB_CLUSTER_FILE` at a disposable 8.0.1 cluster file and
+run `go test -tags=fdb -run FoundationDB ./examples/backend`. Each run
+creates a new domain there.
+
 ## 1. Proto
 
 Commands, responses, events, and query messages are defined in `.proto`.

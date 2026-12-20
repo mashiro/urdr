@@ -16,6 +16,9 @@ The optional [FoundationDB client](docs/FOUNDATIONDB.md)
 supports multiple stream types in one App, configurable shards,
 single-stream commands, state reads and observers.
 It requires the `fdb` build tag. PostgreSQL remains the full-featured store.
+See [choosing a database at startup](docs/API.md#choosing-a-database-at-startup)
+for a task application that uses the same commands, state reads and
+observer with either database.
 
 ## What it does
 
