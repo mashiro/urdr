@@ -96,6 +96,10 @@ func testAnAbortedCommandCanBeSentAgainWithItsID(t *testing.T, newFixture fixtur
 // For a command on two streams, the expected version is the first
 // stream's.
 func TestACommandOnTwoStreamsExpectsTheFirstStreamsVersion(t *testing.T) {
+	accountApps(t, testACommandOnTwoStreamsExpectsTheFirstStreamsVersion)
+}
+
+func testACommandOnTwoStreamsExpectsTheFirstStreamsVersion(t *testing.T, newFixture fixtureFactory) {
 	t.Parallel()
 	ctx := context.Background()
 	f := newFixture(t)

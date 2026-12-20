@@ -22,8 +22,7 @@ type Decide2[A State[A, EA], EA proto.Message, B State[B, EB], EB proto.Message,
 // Decide2With is Decide2 receiving external input I loaded by Load.
 type Decide2With[A State[A, EA], EA proto.Message, B State[B, EB], EB proto.Message, C proto.Message, I any] func(state Both[A, B], ctx context.Context, cmd C, in I) ([]EA, []EB, error)
 
-// NewCommand2 binds command C to two streams atomically in one PostgreSQL
-// SERIALIZABLE transaction.
+// NewCommand2 binds command C to two streams in one atomic decision.
 func NewCommand2[A State[A, EA], EA proto.Message, B State[B, EB], EB proto.Message, C proto.Message](
 	a *Stream[A, EA], aID func(C) string,
 	b *Stream[B, EB], bID func(C) string,
@@ -43,7 +42,9 @@ func NewCommand2With[A State[A, EA], EA proto.Message, B State[B, EB], EB proto.
 	decide Decide2With[A, EA, B, EB, C, I],
 	opts ...CommandOption[C],
 ) *Command[Both[A, B], C] {
-	b.app.singleStore("two-stream commands")
+	if b.app != a.app {
+		panic("urdr: both streams must belong to the same App")
+	}
 	learnedA, learnedB := &newStreams{}, &newStreams{}
 	return newCommand(a.app, opts, []string{a.typ, b.typ}, []keptStream{a, b},
 		func(m C) []store.StreamRef { return []store.StreamRef{a.ref(aID(m)), b.ref(bID(m))} },

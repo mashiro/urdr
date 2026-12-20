@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/mashiro/urdr/coord"
+	"github.com/mashiro/urdr/internal/cellatomic"
 	"github.com/mashiro/urdr/store"
 )
 
@@ -676,7 +677,25 @@ func (s *Store) appendBatch(ctx context.Context, a store.Append, inline func(con
 	var err error
 	if inline == nil {
 		err = retryTx(ctx, func() error {
-			return s.inTurn(ctx, moved, func() error { return s.batchTx(ctx, queue(guardsWrites), read(guardsWrites)) })
+			return s.inTurn(ctx, moved, func() error {
+				if s.cell && len(a.Uniques) > 0 {
+					// Verify final ownership before committing the batch. A failed
+					// limit check rolls back both streams and the command outcome.
+					return s.begunTx(ctx, queue(guardsWrites), read(guardsWrites), func(tx pgx.Tx) error {
+						for _, w := range a.Writes {
+							var count int
+							if err := tx.QueryRow(ctx, `SELECT count(*) FROM urdr_unique WHERE stream_type=$1 AND stream_id=$2`, w.Stream.Type, w.Stream.ID).Scan(&count); err != nil {
+								return err
+							}
+							if count > cellatomic.MaxClaims {
+								return cellatomic.ClaimLimit()
+							}
+						}
+						return nil
+					})
+				}
+				return s.batchTx(ctx, queue(guardsWrites), read(guardsWrites))
+			})
 		})
 	} else {
 		err = retryTx(ctx, func() error {

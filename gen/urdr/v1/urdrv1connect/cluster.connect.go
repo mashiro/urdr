@@ -20,6 +20,8 @@ const (
 	CellInspectServiceName = "urdr.v1.CellInspectService"
 	// CellStateServiceName is the fully-qualified name of the CellStateService service.
 	CellStateServiceName = "urdr.v1.CellStateService"
+	// CellAtomicServiceName is the fully-qualified name of the CellAtomicService service.
+	CellAtomicServiceName = "urdr.v1.CellAtomicService"
 )
 
 // These constants are the procedure names of the RPCs defined in this package. They're exposed at
@@ -79,6 +81,15 @@ const (
 	// CellStateServiceApplyStateProcedure is the procedure name of the CellStateService's ApplyState
 	// RPC.
 	CellStateServiceApplyStateProcedure = "/urdr.v1.CellStateService/ApplyState"
+	// CellAtomicServiceCommitAtomicProcedure is the procedure name of the CellAtomicService's
+	// CommitAtomic RPC.
+	CellAtomicServiceCommitAtomicProcedure = "/urdr.v1.CellAtomicService/CommitAtomic"
+	// CellAtomicServiceLookupAtomicProcedure is the procedure name of the CellAtomicService's
+	// LookupAtomic RPC.
+	CellAtomicServiceLookupAtomicProcedure = "/urdr.v1.CellAtomicService/LookupAtomic"
+	// CellAtomicServiceLookupUniqueProcedure is the procedure name of the CellAtomicService's
+	// LookupUnique RPC.
+	CellAtomicServiceLookupUniqueProcedure = "/urdr.v1.CellAtomicService/LookupUnique"
 )
 
 var (
@@ -857,6 +868,142 @@ func (h cellStateServiceHandler) applyState(ctx context.Context, _ connect.Spec,
 		return err
 	}
 	res, err := h.svc.ApplyState(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+var (
+	cellAtomicServiceCommitAtomicSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_urdr_v1_cluster_proto.Services().ByName("CellAtomicService").Methods().ByName("CommitAtomic"),
+			Procedure:  CellAtomicServiceCommitAtomicProcedure,
+		}
+	})
+	cellAtomicServiceLookupAtomicSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_urdr_v1_cluster_proto.Services().ByName("CellAtomicService").Methods().ByName("LookupAtomic"),
+			Procedure:  CellAtomicServiceLookupAtomicProcedure,
+		}
+	})
+	cellAtomicServiceLookupUniqueSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_urdr_v1_cluster_proto.Services().ByName("CellAtomicService").Methods().ByName("LookupUnique"),
+			Procedure:  CellAtomicServiceLookupUniqueProcedure,
+		}
+	})
+)
+
+// CellAtomicServiceClient is a client for the urdr.v1.CellAtomicService service.
+type CellAtomicServiceClient interface {
+	CommitAtomic(context.Context, *v1.CommitAtomicRequest) (*v1.CommitAtomicResponse, error)
+	LookupAtomic(context.Context, *v1.LookupAtomicRequest) (*v1.LookupAtomicResponse, error)
+	LookupUnique(context.Context, *v1.LookupUniqueRequest) (*v1.LookupUniqueResponse, error)
+}
+
+// NewCellAtomicServiceClient constructs a client for the urdr.v1.CellAtomicService service.
+// Multiple service clients may share a single connect.Client.
+func NewCellAtomicServiceClient(client *connect.Client) CellAtomicServiceClient {
+	return &cellAtomicServiceClient{client: client}
+}
+
+// CellAtomicServiceHandler is an implementation of the urdr.v1.CellAtomicService service.
+type CellAtomicServiceHandler interface {
+	CommitAtomic(context.Context, *v1.CommitAtomicRequest) (*v1.CommitAtomicResponse, error)
+	LookupAtomic(context.Context, *v1.LookupAtomicRequest) (*v1.LookupAtomicResponse, error)
+	LookupUnique(context.Context, *v1.LookupUniqueRequest) (*v1.LookupUniqueResponse, error)
+}
+
+// RegisterCellAtomicServiceHandler registers svc as the urdr.v1.CellAtomicService implementation on
+// server.
+func RegisterCellAtomicServiceHandler(server *connect.Server, svc CellAtomicServiceHandler) {
+	adapter := cellAtomicServiceHandler{svc: svc}
+	server.Register(
+		connect.Method{Spec: cellAtomicServiceCommitAtomicSpec(), Handler: adapter.commitAtomic},
+		connect.Method{Spec: cellAtomicServiceLookupAtomicSpec(), Handler: adapter.lookupAtomic},
+		connect.Method{Spec: cellAtomicServiceLookupUniqueSpec(), Handler: adapter.lookupUnique},
+	)
+}
+
+// UnimplementedCellAtomicServiceHandler returns CodeUnimplemented from all methods.
+type UnimplementedCellAtomicServiceHandler struct{}
+
+func (UnimplementedCellAtomicServiceHandler) CommitAtomic(context.Context, *v1.CommitAtomicRequest) (*v1.CommitAtomicResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.CellAtomicService.CommitAtomic is not implemented")
+}
+
+func (UnimplementedCellAtomicServiceHandler) LookupAtomic(context.Context, *v1.LookupAtomicRequest) (*v1.LookupAtomicResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.CellAtomicService.LookupAtomic is not implemented")
+}
+
+func (UnimplementedCellAtomicServiceHandler) LookupUnique(context.Context, *v1.LookupUniqueRequest) (*v1.LookupUniqueResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.CellAtomicService.LookupUnique is not implemented")
+}
+
+type cellAtomicServiceClient struct {
+	client *connect.Client
+}
+
+func (c *cellAtomicServiceClient) CommitAtomic(ctx context.Context, req *v1.CommitAtomicRequest) (*v1.CommitAtomicResponse, error) {
+	var res v1.CommitAtomicResponse
+	if err := c.client.CallUnary(ctx, cellAtomicServiceCommitAtomicSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *cellAtomicServiceClient) LookupAtomic(ctx context.Context, req *v1.LookupAtomicRequest) (*v1.LookupAtomicResponse, error) {
+	var res v1.LookupAtomicResponse
+	if err := c.client.CallUnary(ctx, cellAtomicServiceLookupAtomicSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *cellAtomicServiceClient) LookupUnique(ctx context.Context, req *v1.LookupUniqueRequest) (*v1.LookupUniqueResponse, error) {
+	var res v1.LookupUniqueResponse
+	if err := c.client.CallUnary(ctx, cellAtomicServiceLookupUniqueSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+type cellAtomicServiceHandler struct{ svc CellAtomicServiceHandler }
+
+func (h cellAtomicServiceHandler) commitAtomic(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.CommitAtomicRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.CommitAtomic(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h cellAtomicServiceHandler) lookupAtomic(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.LookupAtomicRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.LookupAtomic(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h cellAtomicServiceHandler) lookupUnique(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.LookupUniqueRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.LookupUnique(ctx, &req)
 	if err != nil {
 		return err
 	}

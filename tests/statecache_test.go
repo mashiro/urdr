@@ -17,6 +17,11 @@ import (
 // anotherProcess is a second App on the fixture's database, as another
 // process of the application would be, with its own state cache.
 func (f *fixture) anotherProcess() *fixture {
+	if f.cell != nil {
+		other := accountFixture(f.db, nil, urdr.ConnectClient(f.cell))
+		other.cell = f.cell
+		return other
+	}
 	return newFixtureFor(f.db, f.another)
 }
 
@@ -229,6 +234,10 @@ func TestAStaleStateIsNotALostRace(t *testing.T) {
 }
 
 func TestACommandOnTwoStreamsKeepsBothAndChecksTheOneWithoutEvents(t *testing.T) {
+	accountApps(t, testACommandOnTwoStreamsKeepsBothAndChecksTheOneWithoutEvents)
+}
+
+func testACommandOnTwoStreamsKeepsBothAndChecksTheOneWithoutEvents(t *testing.T, newFixture fixtureFactory) {
 	t.Parallel()
 	f := newFixture(t)
 	f.migrate(t)

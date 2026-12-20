@@ -191,9 +191,6 @@ func (s *Stream[S, E]) remoteFold(ctx context.Context, id string, through uint64
 
 func (c *Command[S, C]) executeRemote(ctx context.Context, cmd C, refs []store.StreamRef, key string, hash []byte, expected uint64, meta store.Metadata, traceParent string, authorizeOnce bool) (Result[S], error) {
 	var zero Result[S]
-	if len(refs) != 1 {
-		return zero, singleStoreError()
-	}
 	staleDecides := authorizeOnce
 	ephemeral := key == ""
 	if ephemeral {
@@ -201,7 +198,7 @@ func (c *Command[S, C]) executeRemote(ctx context.Context, cmd C, refs []store.S
 	}
 	var input any
 	prepared := false
-	propose := len(hash) > 0 && c.load == nil && c.expected == nil && c.app.cache != nil && ctx.Value(proposalCommand{}) == c
+	propose := len(refs) == 1 && len(hash) > 0 && c.load == nil && c.expected == nil && c.app.cache != nil && ctx.Value(proposalCommand{}) == c
 	var last error
 	for attempt := 0; attempt < c.app.engine.MaxAttempts; attempt++ {
 		refresh := propose && attempt == 1 && connect.CodeOf(last) == connect.CodeAborted
@@ -214,6 +211,21 @@ func (c *Command[S, C]) executeRemote(ctx context.Context, cmd C, refs []store.S
 				return zero, err
 			}
 			foldCtx = context.WithValue(ctx, proposalRef{}, refs[0])
+		} else if len(refs) == 2 {
+			if attempt > 0 || len(hash) > 0 {
+				found, err := c.lookupPair(ctx, refs, key, hash, ephemeral)
+				if err != nil {
+					last = err
+					if connect.CodeOf(err) == connect.CodeUnavailable {
+						continue
+					}
+					return zero, err
+				}
+				if found.HasOutcome() {
+					var empty S
+					return c.atomicResult(ctx, refs, found.GetOutcome(), empty, attempt)
+				}
+			}
 		} else if attempt > 0 || len(hash) > 0 {
 			req := c.remoteLookupRequest(refs[0], key, hash, ephemeral, expected)
 			lookup, err := c.app.remote.LookupDecision(ctx, req)
@@ -226,7 +238,7 @@ func (c *Command[S, C]) executeRemote(ctx context.Context, cmd C, refs []store.S
 			}
 			if lookup.HasOutcome() {
 				var empty S
-				return c.remoteResult(ctx, refs, lookup.GetOutcome(), empty, attempt)
+				return c.remoteResult(ctx, refs, lookup.GetOutcome(), empty, attempt, nil)
 			}
 			if req.HasHistoryAfterVersion() && lookup.HasHistory() {
 				foldCtx = context.WithValue(ctx, historyPrefix{refs[0], req.GetHistoryAfterVersion()}, lookup.GetHistory())
@@ -295,7 +307,25 @@ func (c *Command[S, C]) executeRemote(ctx context.Context, cmd C, refs []store.S
 				return zero, err
 			}
 			req.SetRejection(data)
-		} else {
+		}
+		if len(refs) == 2 || (len(c.app.uniques) > 0 && len(events) > 0) {
+			atomic, err := c.atomicRequest(req, refs, versions, events, next)
+			if err != nil {
+				return zero, err
+			}
+			if atomic != nil {
+				out, err := c.app.remote.cell.CommitAtomic(ctx, atomic)
+				if err != nil {
+					last = err
+					if connect.CodeOf(err) == connect.CodeAborted || connect.CodeOf(err) == connect.CodeUnavailable {
+						continue
+					}
+					return zero, err
+				}
+				return c.atomicResult(ctx, refs, out, next, attempt)
+			}
+		}
+		if len(events) > 0 {
 			snaps = c.setRemoteEvents(req, refs, versions, events[0], next)
 		}
 		out, err := c.app.remote.CommitDecision(ctx, req)
@@ -307,7 +337,7 @@ func (c *Command[S, C]) executeRemote(ctx context.Context, cmd C, refs []store.S
 			return zero, err
 		}
 		c.app.cache.recordRemoteCommit(refs[0], versions[0], req, out, snaps)
-		return c.remoteResult(ctx, refs, out, next, attempt)
+		return c.remoteResult(ctx, refs, out, next, attempt, nil)
 	}
 	return zero, last
 }
@@ -379,7 +409,10 @@ func (cache *stateCache) recordRemoteCommit(ref store.StreamRef, before uint64, 
 	cache.appended(ref, appended)
 }
 
-func (c *Command[S, C]) remoteResult(ctx context.Context, refs []store.StreamRef, out *v1.CommitDecisionResponse, next S, attempt int) (Result[S], error) {
+func (c *Command[S, C]) remoteResult(ctx context.Context, refs []store.StreamRef, out *v1.CommitDecisionResponse, next S, attempt int, versions []uint64) (Result[S], error) {
+	if versions == nil {
+		versions = []uint64{out.GetVersion()}
+	}
 	var zero Result[S]
 	var err error
 	if len(out.GetRejection()) > 0 {
@@ -393,7 +426,7 @@ func (c *Command[S, C]) remoteResult(ctx context.Context, refs []store.StreamRef
 		// A lost response can be recovered while the new owner is still
 		// catching up. Retry only the pinned read within the original budget.
 		for {
-			next, _, _, err = c.fold(ctx, nil, refs, []uint64{out.GetVersion()}, true)
+			next, _, _, err = c.fold(ctx, nil, refs, versions, true)
 			if err == nil {
 				break
 			}
@@ -406,7 +439,7 @@ func (c *Command[S, C]) remoteResult(ctx context.Context, refs []store.StreamRef
 			}
 		}
 	}
-	return result(engine.Result[S]{Streams: refs, Versions: []uint64{out.GetVersion()}, Token: out.GetToken(), State: next}), nil
+	return result(engine.Result[S]{Streams: refs, Versions: versions, Token: out.GetToken(), State: next}), nil
 }
 
 func remotePause(ctx context.Context) bool { return remoteRetry(ctx, 1) }

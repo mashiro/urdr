@@ -10,14 +10,13 @@ on the use case, let the application choose.**
 The full storage contract below describes PostgreSQL. An optional
 [FoundationDB client](FOUNDATIONDB.md) supports multiple stream types
 per domain and a fixed initial shard count (1–256). It uses fixed
-ownership, per-stream compare-and-set, single-stream commands and
+ownership, per-stream compare-and-set, atomic commands and
 opaque, source-scoped positions. Its delivery order is per shard.
 
 The [backend package](API.md#choosing-a-database-at-startup) opens either
 configuration as an App. On FoundationDB it is a connected App with
-single-stream commands, state reads and observers, without reactions,
-timers, uniqueness, two-stream commands or the admin server; an
-application that uses those runs on PostgreSQL only. Command outcome
+commands on one or two streams, state reads, observers, reactions,
+timers, uniqueness and the admin server. Command outcome
 retention is configured on the selected store. Such an App owns the storage it
 opened and releases it when it is closed; an App closes nothing it was
 given. Opening an App does not move data or change cell ownership.
@@ -125,11 +124,11 @@ it commits. Ordinary calls retain their lookup order.
   when the request names none, and reports it; repeated with the same
   command id, it reports the stream it created the first time.
 - **Commands on two streams**: a command may decide on two streams'
-  states and append to both in one PostgreSQL `SERIALIZABLE` transaction,
+  states and append to both in one transaction,
   or to neither, for a decision that needs both to agree (a transfer
   between two accounts). When the two streams belong to different shards,
-  the shards are updated in ascending shard order to prevent deadlocks,
-  and the returned consistency `token` names both `(shard, seq)` pairs
+  PostgreSQL updates them in ascending order to prevent deadlocks.
+  The returned consistency `token` names both final positions
   within the same source namespace. This is the only consistency across streams
   besides unique claims (§5); urdr does not take the tag-based (DCB)
   approach.
@@ -211,8 +210,10 @@ it commits. Ordinary calls retain their lookup order.
   Receipts and effects belong in the same destination transaction.
 - **First-class cross-stream uniqueness (`Unique`)**: declarative claims
   and releases bound to stream events (`Claim`, `Release`, `ReleaseAll`),
-  stored in a `urdr_unique` table inside the command's
-  transaction. Collisions return `AlreadyExists`, and `Lookup` resolves a
+  committed with the command's events and outcome. A Cell limits each
+  namespace and value to 512 UTF-8 bytes, each command to 256 changes
+  and each stream to 256 values across namespaces. This bounds the work
+  of releasing every value in one transaction. Collisions return `AlreadyExists`, and `Lookup` resolves a
   claimed value to its stream id in O(1).
 - **Reading a stream**: history (with version cursor and newest-first
   support) and state at any version are read directly from the stream.
@@ -338,7 +339,10 @@ The application owns the typed decision and projection.
 `urdr.Cell` to trusted Apps over HTTP. The server initializes storage.
 Both PostgreSQL and FoundationDB bind the stream types and shard count
 when opening a cell. A command ID identifies a decision on one logical
-stream, including its type and ID. PostgreSQL stores each subscriber's
+stream, including its type and ID. For an ordered pair the first stream
+owns the command ID. The outcome includes the second stream and both
+versions. A command checks a stream even if it emits no events for it.
+PostgreSQL stores each subscriber's
 grant and checkpoint in the event database. Pull locks only a candidate
 lane, and a successful Ack advances it only for a current unexpired grant.
 An expired grant allows redelivery. Each backend can serve a cell through

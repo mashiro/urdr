@@ -56,6 +56,10 @@ func TestCommandsOnOneStreamOfOneProcessAreEachDecidedOnce(t *testing.T) {
 }
 
 func TestCommandsOnTheSameTwoStreamsInEitherOrderAllSucceed(t *testing.T) {
+	accountApps(t, testCommandsOnTheSameTwoStreamsInEitherOrderAllSucceed)
+}
+
+func testCommandsOnTheSameTwoStreamsInEitherOrderAllSucceed(t *testing.T, newFixture fixtureFactory) {
 	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()

@@ -36,6 +36,17 @@ losing power. Everything urdr stores commits in one PostgreSQL
 either happened in full or did not happen. What matters is which side of a
 commit the process stopped on.
 
+For a two-stream command on a Cell, retry with the same ordered stream
+IDs, command ID and payload. The first stream owns the outcome. Reversing
+the streams can run a new command. Wait for the entire returned token
+before answering a query that depends on both deliveries.
+
+A Cell rejects more than 256 unique changes per command or more than 256
+values owned by one stream with `ResourceExhausted`. Release unused values
+or split independent changes before retrying. A bulk release counts once.
+A collision with another stream returns `AlreadyExists`. In either case
+neither stream advances and the command ID remains available.
+
 | Where the process stopped | What PostgreSQL holds | What happens next |
 | --- | --- | --- |
 | A command before commit | No events, unique claims or outcome | Retry with the same command ID |

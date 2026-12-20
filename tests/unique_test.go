@@ -11,7 +11,9 @@ import (
 	"github.com/mashiro/urdr/store"
 )
 
-func TestUniqueClaimConflictAndLookup(t *testing.T) {
+func TestUniqueClaimConflictAndLookup(t *testing.T) { accountApps(t, testUniqueClaimConflictAndLookup) }
+
+func testUniqueClaimConflictAndLookup(t *testing.T, newFixture fixtureFactory) {
 	t.Parallel()
 	ctx := awaitCtx(t)
 	f := newFixture(t)
@@ -60,6 +62,10 @@ func TestUniqueClaimConflictAndLookup(t *testing.T) {
 }
 
 func TestUniqueSameStreamReclaimIsIdempotent(t *testing.T) {
+	accountApps(t, testUniqueSameStreamReclaimIsIdempotent)
+}
+
+func testUniqueSameStreamReclaimIsIdempotent(t *testing.T, newFixture fixtureFactory) {
 	t.Parallel()
 	ctx := awaitCtx(t)
 	f := newFixture(t)
@@ -177,7 +183,9 @@ func TestUniqueReleaseReleaseAllAndStreamDelete(t *testing.T) {
 	}
 }
 
-func TestUniqueInTwoStreamCommand(t *testing.T) {
+func TestUniqueInTwoStreamCommand(t *testing.T) { accountApps(t, testUniqueInTwoStreamCommand) }
+
+func testUniqueInTwoStreamCommand(t *testing.T, newFixture fixtureFactory) {
 	t.Parallel()
 	ctx := awaitCtx(t)
 	f := newFixture(t)

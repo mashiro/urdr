@@ -161,6 +161,10 @@ func testALoadConnectErrorIsADecision(t *testing.T, newFixture fixtureFactory) {
 }
 
 func TestACommandOnTwoStreamsTakesAnInputToo(t *testing.T) {
+	accountApps(t, testACommandOnTwoStreamsTakesAnInputToo)
+}
+
+func testACommandOnTwoStreamsTakesAnInputToo(t *testing.T, newFixture fixtureFactory) {
 	t.Parallel()
 	ctx := context.Background()
 	f := newFixture(t)

@@ -6,6 +6,7 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
+	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/store"
 )
 
@@ -48,7 +49,9 @@ func (u *UniqueTx) ReleaseAll() {
 
 // NewUnique registers a cross-stream uniqueness namespace on app.
 func NewUnique(app *App, namespace string) *Unique {
-	app.singleStore("Unique")
+	if app.remote != nil && app.remote.cell == nil {
+		app.singleStore("Unique")
+	}
 	app.register("registering unique namespace " + namespace)
 	if namespace == "" {
 		panic("urdr: NewUnique requires a non-empty namespace")
@@ -61,14 +64,15 @@ func NewUnique(app *App, namespace string) *Unique {
 }
 
 // ClaimUnique binds uniqueness claims/releases to stream's events. The
-// callback runs before Store.Append so all claims pipeline in the command's
-// PostgreSQL transaction.
+// callback describes changes to commit atomically with the events.
 func ClaimUnique[S State[S, E], E proto.Message](
 	u *Unique,
 	stream *Stream[S, E],
 	fn func(e Envelope[E], tx *UniqueTx),
 ) {
-	stream.app.singleStore("Unique")
+	if stream.app != u.app {
+		panic("urdr: the unique namespace and stream must belong to the same App")
+	}
 	u.app.register("binding unique namespace " + u.namespace + " on stream " + stream.typ)
 	stream.uniques = append(stream.uniques, func(ref store.StreamRef, version uint64, ev store.NewEvent) (store.UniqueOp, bool, error) {
 		var msg E
@@ -98,7 +102,7 @@ func ClaimUnique[S State[S, E], E proto.Message](
 
 // Lookup resolves a claimed value to the owning stream's ID in O(1).
 func (u *Unique) Lookup(ctx context.Context, value string) (string, bool, error) {
-	ref, ok, err := u.app.engine.Store.LookupUnique(ctx, u.namespace, value)
+	ref, ok, err := u.LookupStream(ctx, value)
 	if err != nil || !ok {
 		return "", false, err
 	}
@@ -107,5 +111,12 @@ func (u *Unique) Lookup(ctx context.Context, value string) (string, bool, error)
 
 // LookupStream resolves a claimed value to the owning StreamRef (type and ID).
 func (u *Unique) LookupStream(ctx context.Context, value string) (store.StreamRef, bool, error) {
+	if u.app.remote != nil {
+		res, err := u.app.remote.cell.LookupUnique(ctx, v.LookupUniqueRequest_builder{Namespace: u.namespace, Value: value}.Build())
+		if err != nil {
+			return store.StreamRef{}, false, err
+		}
+		return store.StreamRef{Type: res.GetStreamType(), ID: res.GetStreamId()}, res.GetStreamType() != "", nil
+	}
 	return u.app.engine.Store.LookupUnique(ctx, u.namespace, value)
 }

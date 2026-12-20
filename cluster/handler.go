@@ -19,6 +19,7 @@ import (
 // Call c.Migrate before making the handler available to clients.
 func Handler(c urdr.Cell) http.Handler {
 	srv := connect.NewServer()
+	urdrv1connect.RegisterCellAtomicServiceHandler(srv, c)
 	urdrv1connect.RegisterCellStateServiceHandler(srv, c)
 	urdrv1connect.RegisterCellInspectServiceHandler(srv, c)
 	urdrv1connect.RegisterCellSubscribersServiceHandler(srv, c)

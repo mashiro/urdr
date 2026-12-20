@@ -306,3 +306,45 @@ message ApplyStateRequest {
   uint64 generation = 4;
 }
 message ApplyStateResponse {}
+
+// CellAtomicService records one command on one or two streams. The first
+// stream owns the outcome, including the versions of both streams.
+service CellAtomicService {
+  rpc CommitAtomic(CommitAtomicRequest) returns (CommitAtomicResponse);
+  rpc LookupAtomic(LookupAtomicRequest) returns (LookupAtomicResponse);
+  rpc LookupUnique(LookupUniqueRequest) returns (LookupUniqueResponse);
+}
+
+message CommitAtomicRequest {
+  repeated CommitDecisionRequest decisions = 1;
+  repeated UniqueChange uniques = 2;
+}
+message UniqueChange {
+  uint32 stream_index = 1;
+  string namespace = 2;
+  repeated string claim = 3;
+  repeated string release = 4;
+  bool release_all = 5;
+}
+message CommitAtomicResponse {
+  repeated uint64 versions = 1;
+  string token = 2;
+  bytes rejection = 3;
+  bool replayed = 4;
+}
+message LookupAtomicRequest {
+  LookupDecisionRequest first = 1;
+  string second_stream_type = 2;
+  string second_stream_id = 3;
+}
+message LookupAtomicResponse {
+  CommitAtomicResponse outcome = 1;
+}
+message LookupUniqueRequest {
+  string namespace = 1;
+  string value = 2;
+}
+message LookupUniqueResponse {
+  string stream_type = 1;
+  string stream_id = 2;
+}

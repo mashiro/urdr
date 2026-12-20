@@ -91,6 +91,18 @@ func TestFoundationDBCell(t *testing.T) {
 	})
 }
 
+func TestFoundationDBAtomicAudit(t *testing.T) {
+	name := urdr.NewID()
+	c, err := foundationdb.Open("/tmp/4500.cluster", name, name, 4, "cart")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cellAtomicOrder(t, c)
+	if err := foundationdb.Audit(t.Context(), c); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestFoundationDBCellPauseBounded(t *testing.T) {
 	name := urdr.NewID()
 	c, err := foundationdb.Open("/tmp/4500.cluster", name, name, 256, "cart")

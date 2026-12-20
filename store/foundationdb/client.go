@@ -47,6 +47,7 @@ type cellClient interface {
 	urdr.ClusterClient
 	urdr.CellSubscribers
 	urdr.CellInspect
+	urdr.CellAtomic
 	urdr.CellState
 	Migrate(context.Context) error
 	Audit(context.Context) error

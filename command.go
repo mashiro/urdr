@@ -60,9 +60,8 @@ type Result[S any] struct {
 	IDs      []string
 	Version  uint64
 	Versions []uint64
-	// Token is the consistency token naming the shard(s) and seq(s) written
-	// by the command (e.g. "17:40291" or "17:40291,42:8810"), empty when no
-	// events were appended.
+	// Token is the opaque consistency token for every shard written by
+	// this command. It is empty when no events were appended.
 	Token string
 	State S
 }
@@ -219,7 +218,7 @@ func newCommand[S any, C proto.Message](
 	buildUniques func(streams []store.StreamRef, versions []uint64, events [][]store.NewEvent) ([]store.UniqueOp, error),
 	snapshot func(refs []store.StreamRef, before, after []uint64, state S) []store.SnapshotWrite,
 ) *Command[S, C] {
-	if len(types) > 1 {
+	if len(types) > 1 && app.remote != nil && app.remote.cell == nil {
 		app.singleStore("two-stream commands")
 	}
 	var zero C
@@ -346,7 +345,12 @@ func (c *Command[S, C]) execute(ctx context.Context, cmd C, key string, authoriz
 			return Result[S]{}, connect.Errorf(connect.CodeInvalidArgument, "the command names no %s id", ref.Type)
 		}
 		if c.app.remote != nil && key != "" {
-			refs[i].ID = idempotency.Key(key, ref.Type, c.name, uint64(i), "stream")
+			scope := key
+			if i > 0 {
+				// A command ID is unique within the first stream only.
+				scope = idempotency.Key(key, refs[0].Type, refs[0].ID, 0, c.name)
+			}
+			refs[i].ID = idempotency.Key(scope, ref.Type, c.name, uint64(i), "stream")
 		} else {
 			refs[i].ID = c.newID()
 		}
@@ -387,6 +391,17 @@ func (c *Command[S, C]) execute(ctx context.Context, cmd C, key string, authoriz
 		return Result[S]{}, err
 	}
 	if c.app.remote != nil {
+		if len(refs) > 1 {
+			if c.app.remote.cell == nil {
+				return Result[S]{}, singleStoreError()
+			}
+			in, give, err := c.app.engine.TakeTurns(ctx, refs)
+			if err != nil {
+				return Result[S]{}, err
+			}
+			defer give()
+			ctx = in
+		}
 		out, err := c.executeRemote(ctx, cmd, refs, key, requestHash, expected, meta, traceparent(ctx), authorizeOnce)
 		if err != nil {
 			if _, ok := engine.ContextCode(err); ok {

@@ -132,81 +132,11 @@ func (c *cell) ReadStreamPage(ctx context.Context, r *v1.ReadStreamPageRequest) 
 
 // CommitDecision atomically validates a decision and records its outcome.
 func (c *cell) CommitDecision(ctx context.Context, r *v1.CommitDecisionRequest) (*v1.CommitDecisionResponse, error) {
-	ref := store.StreamRef{Type: r.GetStreamType(), ID: r.GetStreamId()}
-	if !c.accepts(ref.Type, ref.ID) {
-		return nil, invalidCellRequest()
+	out, err := c.CommitAtomic(ctx, v1.CommitAtomicRequest_builder{Decisions: []*v1.CommitDecisionRequest{r}}.Build())
+	if err != nil {
+		return nil, err
 	}
-	expected := r.GetExpectedVersion()
-	if !validName(r.GetCommandId()) || !validName(r.GetCommand()) || len(r.GetEvents()) > 256 || expected > math.MaxInt64-uint64(len(r.GetEvents())) || len(r.GetRejection()) > 0 && len(r.GetEvents()) > 0 {
-		return nil, connect.NewError(connect.CodeInvalidArgument, "invalid command decision")
-	}
-	hash := sha256.Sum256(r.GetPayload())
-	key := decisionKey(ref, r.GetCommandId(), r.GetEphemeralOutcome())
-	out := store.Outcome{Key: key, Command: r.GetCommand(), RequestHash: hash[:], Rejection: r.GetRejection(), Streams: []store.StreamVersion{{Stream: ref, Version: expected + uint64(len(r.GetEvents()))}}}
-	write := store.Write{Stream: ref, Expected: expected}
-	for _, event := range r.GetEvents() {
-		if !validName(event.GetEventCase()) {
-			return nil, connect.NewError(connect.CodeInvalidArgument, "event case required")
-		}
-		write.Events = append(write.Events, store.NewEvent{Case: event.GetEventCase(), Data: event.GetData()})
-	}
-	db, source := c.db, c.source
-	var err error
-	c.purgeOutcomes(ctx)
-	retention := c.retention(r.GetEphemeralOutcome())
-	if len(out.Rejection) > 0 {
-		err = db.Reject(ctx, out, out.Streams, retention)
-	} else {
-		_, _, cerr := store.PositionSource(r.GetCausedBy())
-		if cerr != nil {
-			return nil, connect.NewError(connect.CodeInvalidArgument, "invalid caused_by position")
-		}
-		meta := store.Metadata{
-			Command: r.GetCommand(),
-			RunID:   r.GetRunId(),
-			Origin: store.Origin{
-				CausedBy:      r.GetCausedBy(),
-				CorrelationID: r.GetCorrelationId(),
-				Actor:         r.GetActor(),
-			},
-		}
-		var snapshots []store.SnapshotWrite
-		if r.HasSnapshot() && len(write.Events) > 0 {
-			snap := r.GetSnapshot()
-			if snap.GetStateVersion() == "" || snap.GetVersion() != expected+uint64(len(write.Events)) {
-				return nil, connect.NewError(connect.CodeInvalidArgument, "invalid snapshot")
-			}
-			snapshots = []store.SnapshotWrite{{
-				Stream:       ref,
-				StateVersion: snap.GetStateVersion(),
-				Snapshot:     store.Snapshot{Version: snap.GetVersion(), Data: snap.GetData()},
-			}}
-		}
-		var records []store.Record
-		records, err = db.Append(ctx, store.Append{Writes: []store.Write{write}, Snapshots: snapshots, Outcome: &out, Retention: retention, Metadata: meta, TraceContext: r.GetTraceParent()}, nil)
-		if len(records) > 0 {
-			last := records[len(records)-1]
-			out.Token = last.Key().String()
-
-		}
-	}
-	replayed := errors.Is(err, store.ErrDuplicateCommand)
-	if replayed {
-		var taken *store.DuplicateCommandError
-		if errors.As(err, &taken) {
-			out = taken.Outcome
-		} else {
-			var ok bool
-			out, ok, err = db.Outcome(ctx, key, retention)
-			if err != nil || !ok {
-				return nil, connect.NewError(connect.CodeUnavailable, "command outcome unavailable")
-			}
-		}
-		return recorded(ref, source, out, r.GetCommand(), hash[:])
-	} else if err != nil {
-		return nil, storageError(err)
-	}
-	return v1.CommitDecisionResponse_builder{Replayed: replayed, Version: out.Streams[0].Version, Token: store.ScopeOutcome(source, out.Token), Rejection: out.Rejection}.Build(), nil
+	return v1.CommitDecisionResponse_builder{Version: out.GetVersions()[0], Token: out.GetToken(), Rejection: out.GetRejection(), Replayed: out.GetReplayed()}.Build(), nil
 }
 
 func (c *cell) retention(ephemeral bool) time.Duration {

@@ -96,8 +96,23 @@ without a running FoundationDB server or cgo, pass
 `urdrtest.NewCluster(streamTypes...)` to `urdr.ConnectClient`. On FoundationDB, `App.Migrate`
 reapplies the binding check used by Open. `App.Check` verifies the durable binding and
 fails with `DataLoss` if the log audit has halted the cell; it does not certify
-delivery progress. Use the embedded PostgreSQL store for multi-stream
-commands and Unique.
+delivery progress.
+
+Two-stream decisions use one transaction outside the packet of independent
+commands. The gateway reads both heads, checks both versions and assigns
+one sequence of ordinals to the two event blocks. It stores both resulting
+versions and both block lengths under the first stream. After an ambiguous
+commit, `LookupAtomic` reconstructs the same token from those lengths and
+the committed versionstamp. A wait covers both shards.
+
+A claim uses a forward key under the shard of the namespace and value,
+plus a reverse key under the stream's shard. Lookup reads one forward
+key. A command with claims runs outside the packet and reads its values
+with conflict tracking. It reads the existing streams' reverse indexes to
+apply bulk releases and enforce the ownership limit. When two streams
+race to claim a value, one can win. The loser rolls back its entire command.
+Distinct values spread by hash, while heavy contention for one value
+remains concentrated on its key.
 
 Cell state uses the shard prefix of layout 18. Timer entries and their
 due indexes share the shard selected by the timer name. Steps, skips and

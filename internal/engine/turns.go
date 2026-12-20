@@ -99,3 +99,10 @@ func (t *turns) leave(ref store.StreamRef, s *turn) {
 		delete(t.streams, ref)
 	}
 }
+
+// TakeTurns serializes overlapping multi-stream decisions in this App.
+// Storage still validates both heads against concurrent processes.
+func (e *Engine) TakeTurns(ctx context.Context, refs []store.StreamRef) (context.Context, func(), error) {
+	in, give, _, err := e.turns.take(ctx, refs)
+	return in, give, err
+}

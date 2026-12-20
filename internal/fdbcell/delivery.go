@@ -13,6 +13,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/mashiro/urdr/internal/cellatomic"
+
 	"connectrpc.com/connect/v2"
 	"github.com/apple/foundationdb/bindings/go/src/fdb"
 	"github.com/apple/foundationdb/bindings/go/src/fdb/tuple"
@@ -326,6 +328,10 @@ func (g *gateway) ack(ctx context.Context, r *v.AckRequest, advance bool) (*v.Pu
 }
 
 func (g *gateway) Passed(ctx context.Context, r *v.PassedRequest) (*v.PassedResponse, error) {
+	return cellatomic.Passed(ctx, r, g.passedOne)
+}
+
+func (g *gateway) passedOne(ctx context.Context, r *v.PassedRequest) (*v.PassedResponse, error) {
 	name := r.GetSubscriber()
 	local, err := store.LocalPosition(g.source, r.GetToken())
 	if err != nil || !valid(name) || local == "" || len(local) > g.shards*32 {

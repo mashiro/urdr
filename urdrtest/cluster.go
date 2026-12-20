@@ -10,6 +10,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/mashiro/urdr/internal/cellatomic"
+
 	"connectrpc.com/connect/v2"
 	"github.com/mashiro/urdr"
 	v1 "github.com/mashiro/urdr/gen/urdr/v1"
@@ -41,6 +43,7 @@ type Cluster struct {
 	streams map[store.StreamRef][]*v1.ClusterRecord
 	snaps   map[snapKey]*v1.StreamSnapshot
 	outs    map[outcomeKey]savedOutcome
+	claims  map[cellatomic.Key]store.StreamRef
 	lanes   map[laneKey]*testLane
 	grants  map[string]laneKey
 	state   map[int32]map[string]*v1.StateEntry
@@ -59,7 +62,8 @@ type outcomeKey struct {
 type savedOutcome struct {
 	command string
 	hash    [32]byte
-	resp    *v1.CommitDecisionResponse
+	second  store.StreamRef
+	resp    *v1.CommitAtomicResponse
 }
 
 type laneKey struct {
@@ -108,6 +112,7 @@ func NewCluster(streamTypes ...string) *Cluster {
 		streams: map[store.StreamRef][]*v1.ClusterRecord{},
 		snaps:   map[snapKey]*v1.StreamSnapshot{},
 		outs:    map[outcomeKey]savedOutcome{},
+		claims:  make(map[cellatomic.Key]store.StreamRef),
 		lanes:   map[laneKey]*testLane{},
 		grants:  map[string]laneKey{},
 		state:   map[int32]map[string]*v1.StateEntry{},
@@ -236,10 +241,10 @@ func (c *Cluster) LookupDecision(ctx context.Context, req *v1.LookupDecisionRequ
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if prior, ok := c.outs[outcomeKey{stream: ref, commandID: req.GetCommandId()}]; ok {
-		if prior.command != req.GetCommand() || !bytes.Equal(prior.hash[:], hash[:]) {
+		if prior.second.Type != "" || prior.command != req.GetCommand() || !bytes.Equal(prior.hash[:], hash[:]) {
 			return nil, connect.NewError(connect.CodeInvalidArgument, "command ID reused")
 		}
-		out := proto.CloneOf(prior.resp)
+		out := oneDecision(prior.resp)
 		out.SetReplayed(true)
 		return v1.LookupDecisionResponse_builder{Outcome: out}.Build(), nil
 	}
@@ -258,45 +263,25 @@ func (c *Cluster) CommitDecision(ctx context.Context, req *v1.CommitDecisionRequ
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if !c.accepts(req.GetStreamType(), req.GetStreamId()) || req.GetCommand() == "" || req.GetCommandId() == "" || (len(req.GetEvents()) > 0 && len(req.GetRejection()) > 0) {
-		return nil, connect.NewError(connect.CodeInvalidArgument, "invalid decision")
+	out, err := c.CommitAtomic(ctx, v1.CommitAtomicRequest_builder{Decisions: []*v1.CommitDecisionRequest{req}}.Build())
+	if err != nil {
+		return nil, err
 	}
-	if len(req.GetEvents()) > 0 {
-		if _, _, err := store.PositionSource(req.GetCausedBy()); err != nil {
-			return nil, connect.NewError(connect.CodeInvalidArgument, "invalid caused_by position")
-		}
-	}
-	ref := store.StreamRef{Type: req.GetStreamType(), ID: req.GetStreamId()}
-	hash := sha256.Sum256(req.GetPayload())
+	return oneDecision(out), nil
+}
 
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if prior, ok := c.outs[outcomeKey{stream: ref, commandID: req.GetCommandId()}]; ok {
-		if prior.command != req.GetCommand() || !bytes.Equal(prior.hash[:], hash[:]) {
-			return nil, connect.NewError(connect.CodeInvalidArgument, "command ID reused")
-		}
-		out := proto.CloneOf(prior.resp)
-		out.SetReplayed(true)
-		return out, nil
-	}
-	current := uint64(len(c.streams[ref]))
-	if current != req.GetExpectedVersion() {
-		return nil, connect.NewError(connect.CodeAborted, "stale version")
-	}
-	n := uint64(len(req.GetEvents()))
-	if n > 0 && req.HasSnapshot() {
-		snap := req.GetSnapshot()
-		if snap.GetStateVersion() == "" || snap.GetVersion() != current+n {
-			return nil, connect.NewError(connect.CodeInvalidArgument, "invalid snapshot")
-		}
-	}
+func oneDecision(out *v1.CommitAtomicResponse) *v1.CommitDecisionResponse {
+	return v1.CommitDecisionResponse_builder{Version: out.GetVersions()[0], Replayed: out.GetReplayed(), Token: out.GetToken(), Rejection: slices.Clone(out.GetRejection())}.Build()
+}
+
+func (c *Cluster) appendDecision(req *v1.CommitDecisionRequest) string {
+	ref := cellatomic.Ref(req)
+	current := req.GetExpectedVersion()
+	n := len(req.GetEvents())
 	shard := int(store.Shard(ref, c.shards))
 	nowMicros := time.Now().UnixMicro()
 	var token string
 	for i, ev := range req.GetEvents() {
-		if ev.GetEventCase() == "" {
-			return nil, connect.NewError(connect.CodeInvalidArgument, "event case required")
-		}
 		seq := uint64(len(c.logs[shard]) + 1)
 		pos := store.ScopePosition(c.source, fmt.Sprintf("%d:%d", shard, seq))
 		rec := v1.ClusterRecord_builder{
@@ -321,17 +306,7 @@ func (c *Cluster) CommitDecision(ctx context.Context, req *v1.CommitDecisionRequ
 		snap := req.GetSnapshot()
 		c.snaps[snapKey{stream: ref, stateVersion: snap.GetStateVersion()}] = proto.CloneOf(snap)
 	}
-	resp := v1.CommitDecisionResponse_builder{
-		Version:   current + n,
-		Token:     token,
-		Rejection: slices.Clone(req.GetRejection()),
-	}.Build()
-	c.outs[outcomeKey{stream: ref, commandID: req.GetCommandId()}] = savedOutcome{
-		command: req.GetCommand(),
-		hash:    hash,
-		resp:    proto.CloneOf(resp),
-	}
-	return resp, nil
+	return token
 }
 
 // Pull leases an unacknowledged contiguous batch on one shard for subscriber.
@@ -432,6 +407,10 @@ func (c *Cluster) Ack(ctx context.Context, req *v1.AckRequest) (*v1.AckResponse,
 
 // Passed reports whether subscriber has acknowledged the event position in token.
 func (c *Cluster) Passed(ctx context.Context, req *v1.PassedRequest) (*v1.PassedResponse, error) {
+	return cellatomic.Passed(ctx, req, c.passedOne)
+}
+
+func (c *Cluster) passedOne(ctx context.Context, req *v1.PassedRequest) (*v1.PassedResponse, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}

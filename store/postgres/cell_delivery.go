@@ -6,6 +6,8 @@ import (
 	"math"
 	"slices"
 
+	"github.com/mashiro/urdr/internal/cellatomic"
+
 	"connectrpc.com/connect/v2"
 	"github.com/jackc/pgx/v5"
 
@@ -116,6 +118,10 @@ func (c *cell) eventKey(position string) (store.EventKey, error) {
 }
 
 func (c *cell) Passed(ctx context.Context, r *v.PassedRequest) (*v.PassedResponse, error) {
+	return cellatomic.Passed(ctx, r, c.passedOne)
+}
+
+func (c *cell) passedOne(ctx context.Context, r *v.PassedRequest) (*v.PassedResponse, error) {
 	if !validName(r.GetSubscriber()) {
 		return nil, invalidCellRequest()
 	}

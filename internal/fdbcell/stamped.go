@@ -674,24 +674,30 @@ func (g *gateway) stageStamped(tx fdb.Transaction, j int, r *v.CommitDecisionReq
 	if current != r.GetExpectedVersion() {
 		return nil, connect.NewError(connect.CodeAborted, "stale version")
 	}
-	out := v.CommitDecisionResponse_builder{Version: current + n, Rejection: r.GetRejection()}.Build()
-	hash := sha256.Sum256(r.GetPayload())
-	data, err := proto.Marshal(out)
-	if err != nil {
-		return nil, err
-	}
-	expiresAt := g.outcomeExpiry(r.GetEphemeralOutcome())
+	var out *v.CommitDecisionResponse
 	var raw []byte
-	if expiresAt > 0 {
-		raw = tuple.Tuple{r.GetCommand(), hash[:], data, expiresAt}.Pack()
-	} else {
-		raw = tuple.Tuple{r.GetCommand(), hash[:], data}.Pack()
-	}
-	if len(raw)+12 > maxValue {
-		return nil, invalid()
-	}
-	if expiresAt > 0 {
-		tx.Set(g.outcomeExpiryKey(j, expiresAt, ref, r.GetCommandId()), nil)
+	// A pair has one outcome for both streams. Its caller writes that
+	// outcome after staging the streams with a nil key.
+	if key != nil {
+		out = v.CommitDecisionResponse_builder{Version: current + n, Rejection: r.GetRejection()}.Build()
+		hash := sha256.Sum256(r.GetPayload())
+		data, err := proto.Marshal(out)
+		if err != nil {
+			return nil, err
+		}
+		expiresAt := g.outcomeExpiry(r.GetEphemeralOutcome())
+
+		if expiresAt > 0 {
+			raw = tuple.Tuple{r.GetCommand(), hash[:], data, expiresAt}.Pack()
+		} else {
+			raw = tuple.Tuple{r.GetCommand(), hash[:], data}.Pack()
+		}
+		if len(raw)+12 > maxValue {
+			return nil, invalid()
+		}
+		if expiresAt > 0 {
+			tx.Set(g.outcomeExpiryKey(j, expiresAt, ref, r.GetCommandId()), nil)
+		}
 	}
 	if n == 0 {
 		if g.index != nil {
@@ -706,7 +712,9 @@ func (g *gateway) stageStamped(tx fdb.Transaction, j int, r *v.CommitDecisionReq
 		} else if headData == nil {
 			tx.Set(head, []byte(emptyHead))
 		}
-		tx.Set(key, append(make([]byte, 12), raw...))
+		if key != nil {
+			tx.Set(key, append(make([]byte, 12), raw...))
+		}
 		return out, nil
 	}
 	if _, _, err := store.PositionSource(r.GetCausedBy()); err != nil {
@@ -749,7 +757,9 @@ func (g *gateway) stageStamped(tx fdb.Transaction, j int, r *v.CommitDecisionReq
 		}
 	}
 	tx.Add(g.key(j, "counter"), binary.LittleEndian.AppendUint64(nil, n))
-	stampedValue(tx, key, base+uint16(n-1), raw)
+	if key != nil {
+		stampedValue(tx, key, base+uint16(n-1), raw)
+	}
 	return out, nil
 }
 

@@ -14,12 +14,11 @@ subscriptions over Connect, and telemetry.
 
 The optional [FoundationDB client](docs/FOUNDATIONDB.md)
 supports multiple stream types in one App, configurable shards,
-single-stream commands, state reads and observers.
+commands on one or two streams, state reads and observers.
 It requires the `fdb` build tag. PostgreSQL remains the full-featured store.
 Use [`github.com/mashiro/urdr/backend`](docs/API.md#choosing-a-database-at-startup)
-to select either database at startup. On FoundationDB an App lacks
-reactions, timers, `Unique`, two-stream commands and the admin server,
-among others; the backend section lists them.
+to select either database at startup. The backend section lists the features
+available on each database.
 
 ## What it does
 
