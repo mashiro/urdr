@@ -22,8 +22,10 @@ func TestEmbeddedFDB(t *testing.T) {
 		"retryBatch":           retryBatch,
 		"failedRequest":        failedRequest,
 		"runSchedule":          runSchedule,
+		"giveUp":               giveUp,
 		"unique":               uniqueTransfer,
 		"release":              uniqueRelease,
+		"multiType":            transferBetweenTypes,
 		"atomic":               atomicTransfer,
 		"steps":                stepsTimers,
 		"pause":                pauseRestart,
@@ -32,8 +34,12 @@ func TestEmbeddedFDB(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			domain := rand.Text()
+			shards := 4
+			if name == "giveUp" {
+				shards = 1
+			}
 			open := func() store.Store {
-				s, err := foundationdb.OpenStore("/tmp/4500.cluster", domain, domain, 4)
+				s, err := foundationdb.OpenStore("/tmp/4500.cluster", domain, domain, shards)
 				if err != nil {
 					t.Fatal(err)
 				}

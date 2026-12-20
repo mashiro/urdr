@@ -6,12 +6,11 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/mashiro/urdr/store"
-
 	"connectrpc.com/connect/v2"
 
 	"github.com/mashiro/urdr"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
+	"github.com/mashiro/urdr/store"
 	"github.com/mashiro/urdr/urdrtest"
 )
 
@@ -223,6 +222,7 @@ func TestAtomicTransfer(t *testing.T) {
 	t.Parallel()
 	atomicTransfer(t, newFixture(t))
 }
+
 func atomicTransfer(t *testing.T, f *fixture) {
 	ctx := awaitCtx(t)
 	db := &faultyStore{Store: f.another()}
@@ -246,7 +246,11 @@ func atomicTransfer(t *testing.T, f *fixture) {
 		}
 		req := withID(transferReq(from, to, 4), "lost-"+from)
 		db.failNext(faultAck, 1)
-		_, _ = move.Execute(ctx, req)
+		_, lost := move.Execute(ctx, req)
+		wantCode(t, lost, connect.CodeInternal)
+		if f.balance(t, from) != 6 || f.balance(t, to) != 4 {
+			t.Fatal("lost reply did not leave both writes committed")
+		}
 		res, err := peer.Execute(ctx, req)
 		if err != nil || res.State.A.Balance != 6 || res.State.B.Balance != 4 {
 			t.Fatalf("replay: %+v %v", res, err)
@@ -267,5 +271,42 @@ func atomicTransfer(t *testing.T, f *fixture) {
 		if b != nil || connect.CodeOf(a) != connect.CodeFailedPrecondition || f.balance(t, from) != 1 || f.balance(t, to) != 9 {
 			t.Fatalf("concurrent transfer %v / %v", a, b)
 		}
+	}
+}
+
+func TestTransferBetweenTypes(t *testing.T) {
+	t.Parallel()
+	transferBetweenTypes(t, newFixture(t))
+}
+
+func transferBetweenTypes(t *testing.T, f *fixture) {
+	ctx := awaitCtx(t)
+	savings := urdr.NewStream[Account, *testv1.AccountEvent](f.app, "savings")
+	move := testv1.NewAccountServiceTransferCommand(f.accounts, savings, transfer)
+	claims := urdr.NewUnique(f.app, "savings-id")
+	urdr.ClaimUnique(claims, savings, func(e urdr.Envelope[*testv1.AccountEvent], tx *urdr.UniqueTx) { tx.Claim(e.ID) })
+	f.migrate(t)
+	if _, err := f.deposit.Execute(ctx, depositReq("shared", 8)); err != nil {
+		t.Fatal(err)
+	}
+	rejected := withID(transferReq("shared", "shared", 9), "declined")
+	_, err := move.Execute(ctx, rejected)
+	wantCode(t, err, connect.CodeFailedPrecondition)
+	if _, err := f.deposit.Execute(ctx, depositReq("shared", 2)); err != nil {
+		t.Fatal(err)
+	}
+	_, err = move.Execute(ctx, rejected)
+	wantCode(t, err, connect.CodeFailedPrecondition)
+	if _, err := move.Execute(ctx, withID(transferReq("shared", "shared", 3), "accepted")); err != nil {
+		t.Fatal(err)
+	}
+	owner, ok, err := claims.LookupStream(ctx, "shared")
+	if err != nil || !ok || owner != (store.StreamRef{Type: "savings", ID: "shared"}) {
+		t.Fatalf("claim: %v %v %v", owner, ok, err)
+	}
+	peer := urdr.New(f.another())
+	saved, v, err := urdr.NewStream[Account, *testv1.AccountEvent](peer, "savings").State(ctx, "shared")
+	if err != nil || v != 1 || saved.Balance != 3 || f.balance(t, "shared") != 7 {
+		t.Fatalf("savings = %+v, version %d, %v", saved, v, err)
 	}
 }

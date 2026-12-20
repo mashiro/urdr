@@ -11,7 +11,8 @@
 //		})
 //	}
 //
-// The tests call the adapter as urdr does, through store.Store alone . What they check is what urdr counts on: an event is appended
+// The tests call the adapter as urdr does, through store.Store alone.
+// What they check is what urdr counts on: an event is appended
 // only at the version after the one expected, a command's key is recorded once,
 // unique claims commit atomically with events, each shard's
 // log is contiguous and ordered, followers advance atomically per shard, and
