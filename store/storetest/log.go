@@ -8,17 +8,18 @@ import (
 	"sync"
 	"time"
 
+	"github.com/mashiro/urdr/internal/logcursor"
 	"github.com/mashiro/urdr/store"
 )
 
 // readLog reads the entire log across shards a page at a time via ReadAfter,
 // round-tripping the opaque cursor through Encode/DecodeCursor on every page.
-func readLog(ctx context.Context, s store.Store, shards []int16, page int) ([]store.Record, store.Cursor, error) {
+func readLog(ctx context.Context, s store.Store, shards []int16, page int) ([]store.Record, logcursor.Cursor, error) {
 	var out []store.Record
-	cursor := store.Cursor{}
+	cursor := logcursor.Cursor{}
 	for {
 		enc := cursor.Encode()
-		dec, err := store.DecodeCursor(enc)
+		dec, err := logcursor.Decode(enc)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -150,10 +151,10 @@ var logTests = map[string]func(*env){
 		if err != nil {
 			e.Fatal(err)
 		}
-		if _, _, err := e.s.ReadAfter(e.ctx, store.Cursor{targetShard: heads[targetShard] + 1}, nil, 10); !errors.Is(err, store.ErrUnknownPosition) {
+		if _, _, err := e.s.ReadAfter(e.ctx, logcursor.Cursor{targetShard: heads[targetShard] + 1}, nil, 10); !errors.Is(err, store.ErrUnknownPosition) {
 			e.Errorf("ReadAfter ahead of shard head = %v, want ErrUnknownPosition", err)
 		}
-		if _, _, err := e.s.ReadAfter(e.ctx, store.Cursor{int16(e.s.Shards() + 1): 1}, nil, 10); !errors.Is(err, store.ErrUnknownPosition) {
+		if _, _, err := e.s.ReadAfter(e.ctx, logcursor.Cursor{int16(e.s.Shards() + 1): 1}, nil, 10); !errors.Is(err, store.ErrUnknownPosition) {
 			e.Errorf("ReadAfter invalid shard = %v, want ErrUnknownPosition", err)
 		}
 

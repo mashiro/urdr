@@ -11,7 +11,6 @@ import (
 	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
-	"github.com/mashiro/urdr/store"
 )
 
 // operatorClient serves the admin API with an interceptor that identifies the operator.
@@ -64,7 +63,7 @@ func TestARetryWhoseHandlerFindsNothingFails(t *testing.T) {
 	client := adminClient(t, f)
 	res := deposits(t, f, 1)
 	eventually(t, "the observer stops", func() bool { return ledger.Err() != nil })
-	if err := ledger.SkipFailed(ctx, store.EventKey{}); err != nil {
+	if err := ledger.SkipFailed(ctx, ""); err != nil {
 		t.Fatal(err)
 	}
 	retried, err := client.RetrySkippedEvent(ctx, urdrv1.RetrySkippedEventRequest_builder{Name: "ledger", EventKey: res.Token}.Build())

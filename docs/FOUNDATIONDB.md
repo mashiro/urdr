@@ -105,7 +105,9 @@ Heads, command outcomes and history directories use separate type and ID
 tuple fields. `store.Shard` hashes both fields. Types share each shard's
 log and subscriber cursor. A position contains the source, a one-byte
 shard number, the transaction stamp and an event ordinal unique within
-the packet. Delivery follows log order within a shard. There is no order
+the packet. Preserve the full opaque position in receipts and in
+`caused_by`, including when the triggering event came from another source.
+Delivery follows log order within a shard. There is no order
 across shards. A reactor advances past types it does not observe. Keep
 the same handlers on all workers sharing a reactor name.
 

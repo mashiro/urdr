@@ -25,13 +25,12 @@ type EventDelivery interface {
 // It is opaque and unordered. Use it to deduplicate writes per read model.
 type Delivery[E proto.Message] struct {
 	Envelope[E]
-	Position string
-	reactor  string
+	reactor string
 }
 
 func (d Delivery[E]) deliveryMeta() (position, reactor string, stream store.StreamRef, version uint64, origin store.Origin) {
 	return d.Position, d.reactor, store.StreamRef{Type: d.Type, ID: d.ID}, d.Version, store.Origin{
-		CausedBy:      d.Key(),
+		CausedBy:      d.Position,
 		CorrelationID: d.Metadata.CorrelationID,
 		Actor:         d.Metadata.Actor,
 	}
@@ -48,17 +47,6 @@ func (d Delivery[E]) EffectKey(effect string) string {
 		panic("urdr: Delivery.EffectKey requires a delivery position and an effect name of 1-200 characters")
 	}
 	return idempotency.Key(d.Position, d.reactor, d.ID, d.Version, effect)
-}
-
-func delivery[E proto.Message](source string, e Envelope[E]) Delivery[E] {
-	return Delivery[E]{Envelope: e, Position: store.ScopePosition(source, e.Key().String())}
-}
-
-func observedDelivery[E proto.Message](source string, r store.Record, e Envelope[E]) Delivery[E] {
-	if r.RemotePosition != "" {
-		return Delivery[E]{Envelope: e, Position: r.RemotePosition}
-	}
-	return delivery(source, e)
 }
 
 // Observe registers a typed event handler on r. Return nil only after the
@@ -101,17 +89,7 @@ func ObserveTo[S State[S, E], E, V proto.Message](
 
 func observe[S State[S, E], E proto.Message](r *Reactor, stream *Stream[S, E], cases []string, apply func(context.Context, Delivery[E]) error) {
 	react(r, stream, cases, func(ctx context.Context, event Reaction[E]) error {
-		source := event.c.eventRecord.Source
-		if source == "" {
-			var err error
-			source, err = event.c.db.Source(ctx)
-			if err != nil {
-				return err
-			}
-		}
-		d := observedDelivery(source, event.c.eventRecord, event.Envelope)
-		d.reactor = r.name
-		return apply(ctx, d)
+		return apply(ctx, Delivery[E]{Envelope: event.Envelope, reactor: r.name})
 	})
 }
 
@@ -141,15 +119,13 @@ func ObserveBatch[S State[S, E], E proto.Message](r *Reactor, stream *Stream[S, 
 				}
 				return r.reactBatch(ctx, db, records, steps)
 			}
-			source := rec.Source
-			if source == "" {
-				source, err = db.Source(ctx)
+			if rec.Source == "" {
+				rec.Source, err = db.Source(ctx)
 				if err != nil {
 					return 0, nil, err
 				}
 			}
-			d := observedDelivery(source, rec, envelope(rec, event))
-			d.reactor = r.name
+			d := Delivery[E]{Envelope: envelope(rec, event), reactor: r.name}
 			batch = append(batch, d)
 		}
 		if first < 0 {
@@ -181,7 +157,7 @@ func (s *Stream[S, E]) Replay(ctx context.Context, apply func(context.Context, D
 				return err
 			}
 			if err := apply(ctx, d); err != nil {
-				return fmt.Errorf("urdr: replay %s at %s: %w", d.ID, d.Key(), err)
+				return fmt.Errorf("urdr: replay %s at %s: %w", d.ID, d.Position, err)
 			}
 		}
 		return nil
@@ -240,7 +216,8 @@ func (s *Stream[S, E]) replayShard(ctx context.Context, db store.Store, source s
 			if err != nil {
 				return err
 			}
-			batch = append(batch, delivery(source, envelope(rec, event)))
+			rec.Source = source
+			batch = append(batch, Delivery[E]{Envelope: envelope(rec, event)})
 		}
 		if len(batch) > 0 {
 			if err := apply(ctx, batch); err != nil {

@@ -254,14 +254,14 @@ func TestARetryOfASkippedEventGoesOnAfterItsSteps(t *testing.T) {
 		t.Fatalf("the steps recorded = %q, want the skipped event's charge", left)
 	}
 	// Skipped again: they stay.
-	if err := billing.Retry(ctx, tokenKey(t, res.Token)); err != nil {
+	if err := billing.Retry(ctx, res.Token); err != nil {
 		t.Fatal(err)
 	}
 	if left := stepsRecorded(t, f.db, "billing"); !slices.Equal(left, []string{"charge"}) {
 		t.Fatalf("the steps recorded = %q after a retry that skipped again, want the charge", left)
 	}
 	down.Store(false)
-	if err := billing.Retry(ctx, tokenKey(t, res.Token)); err != nil {
+	if err := billing.Retry(ctx, res.Token); err != nil {
 		t.Fatal(err)
 	}
 	if n := pay.charges.Load(); n != 1 {
@@ -307,7 +307,7 @@ func TestAStepRecordedWithAnotherResultFailsTheReaction(t *testing.T) {
 		t.Fatal(err)
 	}
 	urdrtest.Settle(t, f.app)
-	err = billing.Retry(ctx, tokenKey(t, res.Token))
+	err = billing.Retry(ctx, res.Token)
 	if err == nil || !strings.Contains(err.Error(), `step "charge" is recorded with a urdrtest.v1.Receipt, not a urdrtest.v1.OpenResponse`) {
 		t.Errorf("Retry = %v, want the step's error", err)
 	}
@@ -767,7 +767,7 @@ func TestAnEventGivenUpOnKeepsItsStepsForItsRetry(t *testing.T) {
 				t.Fatal(err)
 			}
 			if how == "SkipFailed" {
-				key := tokenKey(t, res.Token)
+				key := res.Token
 				eventually(t, "the reactor fails on the event", func() bool { return reactor(t, f.app, "billing").Failing == key })
 				if err := billing.SkipFailed(ctx, key); err != nil {
 					t.Fatal(err)
@@ -785,7 +785,7 @@ func TestAnEventGivenUpOnKeepsItsStepsForItsRetry(t *testing.T) {
 				t.Fatalf("the steps recorded = %q, want the skipped event's charge", left)
 			}
 			down.Store(false)
-			if err := billing.Retry(ctx, tokenKey(t, res.Token)); err != nil {
+			if err := billing.Retry(ctx, res.Token); err != nil {
 				t.Fatal(err)
 			}
 			if n := pay.charges.Load(); n != 1 {

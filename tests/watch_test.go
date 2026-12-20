@@ -13,7 +13,7 @@ import (
 	"github.com/mashiro/urdr"
 	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
-	"github.com/mashiro/urdr/store"
+	"github.com/mashiro/urdr/internal/logcursor"
 )
 
 // deposited deposits each amount into account 1 and returns the event keys
@@ -131,7 +131,7 @@ func TestWatchEventsSendsOnlyTheStreamTypesItCanRead(t *testing.T) {
 	for _, req := range []*urdrv1.WatchEventsRequest{
 		urdrv1.WatchEventsRequest_builder{StreamTypes: []string{"account"}}.Build(),
 		urdrv1.WatchEventsRequest_builder{Latest: 1001}.Build(),
-		urdrv1.WatchEventsRequest_builder{Cursor: store.Cursor{0: 100}.Encode()}.Build(),
+		urdrv1.WatchEventsRequest_builder{Cursor: logcursor.Cursor{0: 100}.Encode()}.Build(),
 	} {
 		_, err := watch(t, adminClientAt(srv.URL), req).Receive()
 		want := connect.CodeInvalidArgument

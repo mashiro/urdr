@@ -250,6 +250,17 @@ func tokenKey(t *testing.T, token string) store.EventKey {
 }
 
 // localToken is only for assertions about database-local keys and span attributes.
+func nextPosition(t *testing.T, position string) string {
+	t.Helper()
+	source, _, err := store.PositionSource(position)
+	if err != nil {
+		t.Fatal(err)
+	}
+	k := tokenKey(t, position)
+	k.Seq++
+	return store.ScopePosition(source, k.String())
+}
+
 func localToken(token string) string {
 	_, local, err := store.PositionSource(token)
 	if err != nil {

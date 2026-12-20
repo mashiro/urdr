@@ -15,6 +15,7 @@ import (
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/mashiro/urdr/coord"
+	"github.com/mashiro/urdr/internal/logcursor"
 )
 
 // Store is what a database adapter implements, composed of one interface
@@ -149,11 +150,11 @@ type Log interface {
 	// the updated cursor. Shard heads are merged by (StoredAt, Shard); wall
 	// time is not a global order and never overrides per-shard sequence order. Returns ErrUnknownPosition if cursor names a seq ahead
 	// of a shard's head.
-	ReadAfter(ctx context.Context, cursor Cursor, shards []int16, limit int) (records []Record, next Cursor, err error)
+	ReadAfter(ctx context.Context, cursor logcursor.Cursor, shards []int16, limit int) (records []Record, next logcursor.Cursor, err error)
 
 	// ReadLatest reads up to limit most recent events across all shards in
 	// chronological order together with the current shard heads as cursor.
-	ReadLatest(ctx context.Context, limit int) (records []Record, cursor Cursor, err error)
+	ReadLatest(ctx context.Context, limit int) (records []Record, cursor logcursor.Cursor, err error)
 }
 
 // Followers advances sharded reactors,
@@ -511,7 +512,7 @@ type StreamInfo struct {
 
 // Origin records what caused a command.
 type Origin struct {
-	CausedBy      EventKey
+	CausedBy      string
 	CorrelationID string
 	Actor         string
 }
@@ -623,6 +624,17 @@ type Record struct {
 
 // Key returns the event's EventKey.
 func (r Record) Key() EventKey { return EventKey{Shard: r.Shard, Seq: r.Seq} }
+
+// Position returns the opaque identity of the event in its source database.
+func (r Record) Position() string {
+	if r.RemotePosition != "" {
+		return r.RemotePosition
+	}
+	if r.Source == "" {
+		return ""
+	}
+	return ScopePosition(r.Source, r.Key().String())
+}
 
 // NewEvent is an event to append.
 type NewEvent struct {

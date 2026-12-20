@@ -67,10 +67,10 @@ func Publish(l *Relay, streams ...Exposed) {
 // Await waits until the relay has published every event named in token.
 func (l *Relay) Await(ctx context.Context, token string) error { return l.r.Await(ctx, token) }
 
-func (l *Relay) Skipped(ctx context.Context) ([]Skipped, error)      { return l.r.Skipped(ctx) }
-func (l *Relay) Retry(ctx context.Context, key store.EventKey) error { return l.r.Retry(ctx, key) }
-func (l *Relay) SkipFailed(ctx context.Context, key store.EventKey) error {
-	return l.r.SkipFailed(ctx, key)
+func (l *Relay) Skipped(ctx context.Context) ([]Skipped, error)   { return l.r.Skipped(ctx) }
+func (l *Relay) Retry(ctx context.Context, position string) error { return l.r.Retry(ctx, position) }
+func (l *Relay) SkipFailed(ctx context.Context, position string) error {
+	return l.r.SkipFailed(ctx, position)
 }
 func (l *Relay) Pause(ctx context.Context) error  { return l.r.Pause(ctx) }
 func (l *Relay) Resume(ctx context.Context) error { return l.r.Resume(ctx) }
@@ -92,12 +92,8 @@ func message(x publication, rec store.Record) (publish.Message, bool, error) {
 	if remote(rec.TraceContext).IsValid() {
 		headers = append(headers, publish.Header{Key: publish.HeaderTraceparent, Value: rec.TraceContext})
 	}
-	id := rec.RemotePosition
-	if id == "" {
-		id = store.ScopePosition(rec.Source, rec.Key().String())
-	}
 	return publish.Message{
-		ID:      id,
+		ID:      rec.Position(),
 		Key:     rec.Stream.String(),
 		Value:   value,
 		Headers: headers,

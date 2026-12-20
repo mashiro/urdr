@@ -495,7 +495,7 @@ type Metadata_builder struct {
 	Command string
 	// The run id of the command that appended the event.
 	RunId string
-	// The event_key ("<shard>:<seq>") of the event whose reaction sent the
+	// The opaque event position of the event whose reaction sent the
 	// command, or empty when a request ran it.
 	CausedBy string
 	// Shared by everything that follows from one request.

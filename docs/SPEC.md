@@ -174,9 +174,9 @@ it commits. Ordinary calls retain their lookup order.
   sequence number `seq` (`1, 2, 3, ...`) assigned atomically inside the
   appending `SERIALIZABLE` transaction.
 - **Event addressing**:
-  - `EventKey` (`"<shard>:<seq>"`, e.g. `"17:40291"`) uniquely addresses a
-    stored event in the sharded log (used for steps, skipped events,
-    failures, `caused_by`, and admin inspection).
+  - An opaque, source-scoped position identifies each event in history,
+    delivery, failures, skipped events, `caused_by` and admin inspection.
+    A consumer must preserve the whole position.
   - Natural identity `(stream_type, stream_id, version)` is immutable
     across restores and used to derive idempotency keys.
   - An opaque, source-scoped consistency `Token` lets a query wait on only

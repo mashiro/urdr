@@ -253,8 +253,8 @@ func (c *Cluster) CommitDecision(ctx context.Context, req *v1.CommitDecisionRequ
 		return nil, connect.NewError(connect.CodeInvalidArgument, "invalid decision")
 	}
 	if len(req.GetEvents()) > 0 {
-		if _, err := store.ParseEventKey(req.GetCausedBy()); err != nil {
-			return nil, connect.NewError(connect.CodeInvalidArgument, "invalid caused_by event key")
+		if _, _, err := store.PositionSource(req.GetCausedBy()); err != nil {
+			return nil, connect.NewError(connect.CodeInvalidArgument, "invalid caused_by position")
 		}
 	}
 	ref := store.StreamRef{Type: req.GetStreamType(), ID: req.GetStreamId()}

@@ -266,7 +266,7 @@ func (c *Command[S, C]) executeRemote(ctx context.Context, cmd C, refs []store.S
 			CommandId:        key,
 			Payload:          hash,
 			RunId:            meta.RunID,
-			CausedBy:         meta.CausedBy.String(),
+			CausedBy:         meta.CausedBy,
 			CorrelationId:    meta.CorrelationID,
 			Actor:            meta.Actor,
 			TraceParent:      traceParent,
@@ -504,11 +504,11 @@ func decodeClusterRecord(rec *v1.ClusterRecord, allowedTypes []string) (store.Re
 	record.Metadata.Actor = rec.GetActor()
 	record.TraceContext = rec.GetTraceParent()
 	if cb := rec.GetCausedBy(); cb != "" {
-		key, err := store.ParseEventKey(cb)
+		_, _, err := store.PositionSource(cb)
 		if err != nil {
-			return store.Record{}, connect.NewError(connect.CodeDataLoss, "invalid caused_by event key")
+			return store.Record{}, connect.NewError(connect.CodeDataLoss, "invalid caused_by position")
 		}
-		record.Metadata.CausedBy = key
+		record.Metadata.CausedBy = cb
 	}
 	record.Case = rec.GetEvent().GetEventCase()
 	record.Data = rec.GetEvent().GetData()
@@ -662,7 +662,7 @@ func (s *Stream[S, E]) remoteReplayBatch(ctx context.Context, apply func(context
 					if err != nil {
 						return err
 					}
-					batch = append(batch, observedDelivery(record.Source, record, envelope(record, ev)))
+					batch = append(batch, Delivery[E]{Envelope: envelope(record, ev)})
 				}
 				if len(batch) > 0 {
 					if err := apply(ctx, batch); err != nil {

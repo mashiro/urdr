@@ -18,6 +18,7 @@ import (
 	"github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
 	"github.com/mashiro/urdr/internal/adminsvc"
 	"github.com/mashiro/urdr/internal/engine"
+	"github.com/mashiro/urdr/internal/logcursor"
 	"github.com/mashiro/urdr/store"
 )
 
@@ -286,7 +287,7 @@ func (s *EventService) Subscribe(ctx context.Context, req *urdrv1.SubscribeReque
 	if err != nil {
 		return connect.NewError(connect.CodeInvalidArgument, err.Error())
 	}
-	cursor, err := store.DecodeCursor(local)
+	cursor, err := logcursor.Decode(local)
 	if err != nil {
 		return connect.NewError(connect.CodeInvalidArgument, "invalid cursor").WithCause(err)
 	}
@@ -302,9 +303,10 @@ func (s *EventService) Subscribe(ctx context.Context, req *urdrv1.SubscribeReque
 		}
 	}
 	var left int
-	err = s.app.engine.Tail(ctx, cursor, shards, func(r store.Record, cur store.Cursor) error {
+	err = s.app.engine.Tail(ctx, cursor, shards, func(r store.Record, cur logcursor.Cursor) error {
 		x, ok := f.streams[r.Stream.Type]
 		if ok {
+			r.Source = source
 			data, c, sent, err := x.encode(r)
 			if err != nil {
 				return engine.Failure(err)
@@ -407,7 +409,7 @@ func (s *EventService) filter(ctx context.Context, req *urdrv1.SubscribeRequest)
 // that links to the command that appended the event: the delivery belongs to
 // the subscriber's request, and the link leads back to where the event came
 // from.
-func (s *EventService) deliver(ctx context.Context, stream urdrv1connect.EventServiceSubscribeServerStream, x publication, r store.Record, data []byte, cur store.Cursor, source string) (err error) {
+func (s *EventService) deliver(ctx context.Context, stream urdrv1connect.EventServiceSubscribeServerStream, x publication, r store.Record, data []byte, cur logcursor.Cursor, source string) (err error) {
 	var links []trace.Link
 	if sc := remote(r.TraceContext); sc.IsValid() {
 		links = append(links, trace.Link{SpanContext: sc})
@@ -420,7 +422,6 @@ func (s *EventService) deliver(ctx context.Context, stream urdrv1connect.EventSe
 		}
 		span.End()
 	}()
-	r.Source = source
 	return stream.Send(urdrv1.SubscribeResponse_builder{Event: x.event(r, data), Cursor: store.ScopePosition(source, cur.Encode())}.Build())
 }
 

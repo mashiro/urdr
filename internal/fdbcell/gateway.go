@@ -470,8 +470,8 @@ func (g *gateway) validateDecision(r *v.CommitDecisionRequest) error {
 		return invalid()
 	}
 	if n > 0 {
-		if _, err := store.ParseEventKey(r.GetCausedBy()); err != nil {
-			return connect.NewError(connect.CodeInvalidArgument, "invalid caused_by event key")
+		if _, _, err := store.PositionSource(r.GetCausedBy()); err != nil {
+			return connect.NewError(connect.CodeInvalidArgument, "invalid caused_by position")
 		}
 		if r.HasSnapshot() {
 			snap := r.GetSnapshot()

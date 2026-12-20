@@ -12,7 +12,6 @@ import (
 	"github.com/mashiro/urdr/coord"
 	"github.com/mashiro/urdr/coord/coordtest"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
-	"github.com/mashiro/urdr/store"
 )
 
 // These tests run the application on stores whose Signal and Leases
@@ -35,7 +34,7 @@ type replica struct {
 // reactionCounts counts the reactions to each event, in every process.
 type reactionCounts struct {
 	mu sync.Mutex
-	n  map[store.EventKey]int
+	n  map[string]int
 }
 
 func newReplica(f *fixture, name string, seen *reactionCounts, opts ...urdr.ReactorOption) *replica {
@@ -49,7 +48,7 @@ func newReplica(f *fixture, name string, seen *reactionCounts, opts ...urdr.Reac
 	})
 	urdr.React(urdr.NewReactor(app, "bonus", opts...), accounts, func(ctx context.Context, r urdr.Reaction[*testv1.AccountEvent]) error {
 		seen.mu.Lock()
-		seen.n[r.Key()]++
+		seen.n[r.Position]++
 		seen.mu.Unlock()
 		switch r.Event.WhichEvent() {
 		case testv1.AccountEvent_Opened_case:
@@ -165,7 +164,7 @@ func TestASignalThatLosesEveryNoticeOnlyDelays(t *testing.T) {
 				return s, nil
 			}, nil)
 			f.migrate(t, appliedTable)
-			seen := &reactionCounts{n: map[store.EventKey]int{}}
+			seen := &reactionCounts{n: map[string]int{}}
 			// One process runs the background work, another the commands.
 			worker, writer := newReplica(f, "worker", seen), newReplica(f, "writer", seen)
 			run(t, worker.app)
@@ -196,7 +195,7 @@ func TestProcessesThatAllHoldALeaseRecordOnce(t *testing.T) {
 	leases := &coordtest.SharedLeases{}
 	f := newFixtureWith(t, func() (coord.Signal, coord.Leases) { return nil, leases }, []poolOption{maxConns(32)})
 	f.migrate(t, appliedTable)
-	seen := &reactionCounts{n: map[store.EventKey]int{}}
+	seen := &reactionCounts{n: map[string]int{}}
 	var procs []*replica
 	for i := range 3 {
 		p := newReplica(f, "process-"+strconv.Itoa(i), seen, urdr.WithWorkers(2))
@@ -233,7 +232,7 @@ func TestLeasesThatFailLeaveTheDatabasesLocks(t *testing.T) {
 	leases := &coordtest.DownLeases{}
 	f := newFixtureWith(t, func() (coord.Signal, coord.Leases) { return nil, leases }, []poolOption{maxConns(16)})
 	f.migrate(t, appliedTable)
-	seen := &reactionCounts{n: map[store.EventKey]int{}}
+	seen := &reactionCounts{n: map[string]int{}}
 	a, b := newReplica(f, "a", seen), newReplica(f, "b", seen)
 	run(t, a.app)
 	run(t, b.app)

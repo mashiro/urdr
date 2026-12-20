@@ -50,7 +50,7 @@ key, opened with Ctrl+K (⌘K) or the header's search button. -->
 </Button>
 
 <Command.Dialog bind:open title="Search the console" description="Go to a page, a reactor, a stream type or an event">
-	<Command.Input placeholder="Search pages, reactors, stream types, or type an event key (e.g. 0:1)…" bind:value={search} />
+	<Command.Input placeholder="Search pages, reactors, stream types, or paste an event position…" bind:value={search} />
 	<Command.List>
 		<Command.Empty>Nothing matches.</Command.Empty>
 		{#if eventKey !== undefined && readable}

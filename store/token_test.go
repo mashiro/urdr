@@ -3,6 +3,7 @@ package store_test
 import (
 	"testing"
 
+	"github.com/mashiro/urdr/internal/logcursor"
 	"github.com/mashiro/urdr/store"
 )
 
@@ -38,12 +39,12 @@ func TestEventKeyAndToken(t *testing.T) {
 }
 
 func TestCursorRoundTrip(t *testing.T) {
-	c := store.Cursor{0: 1, 5: 42, 63: 999999999}
+	c := logcursor.Cursor{0: 1, 5: 42, 63: 999999999}
 	enc := c.Encode()
 	if enc == "" {
 		t.Fatal("empty encoding")
 	}
-	dec, err := store.DecodeCursor(enc)
+	dec, err := logcursor.Decode(enc)
 	if err != nil {
 		t.Fatalf("DecodeCursor: %v", err)
 	}
@@ -55,7 +56,7 @@ func TestCursorRoundTrip(t *testing.T) {
 			t.Fatalf("dec[%d] = %d, want %d", sh, dec[sh], seq)
 		}
 	}
-	empty, err := store.DecodeCursor("")
+	empty, err := logcursor.Decode("")
 	if err != nil || len(empty) != 0 {
 		t.Fatalf("empty decode = %v, %v", empty, err)
 	}

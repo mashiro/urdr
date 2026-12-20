@@ -25,6 +25,7 @@ import (
 	"github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
 	"github.com/mashiro/urdr/internal/adminsvc"
 	"github.com/mashiro/urdr/internal/engine"
+	"github.com/mashiro/urdr/internal/logcursor"
 	"github.com/mashiro/urdr/store"
 )
 
@@ -154,7 +155,7 @@ func (a *standalone) State(context.Context, string, string, uint64) (string, str
 }
 
 // Tail implements adminsvc.App, listening for appended events while it runs.
-func (a *standalone) Tail(ctx context.Context, cursor store.Cursor, send func(store.Record, store.Cursor) error) error {
+func (a *standalone) Tail(ctx context.Context, cursor logcursor.Cursor, send func(store.Record, logcursor.Cursor) error) error {
 	defer a.listen()()
 	return a.engine.Tail(ctx, cursor, nil, send)
 }

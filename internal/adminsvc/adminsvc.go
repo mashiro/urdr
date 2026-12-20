@@ -11,7 +11,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strings"
 	"sync"
 	"time"
 
@@ -22,6 +21,7 @@ import (
 	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
 	"github.com/mashiro/urdr/internal/engine"
+	"github.com/mashiro/urdr/internal/logcursor"
 	"github.com/mashiro/urdr/store"
 )
 
@@ -52,7 +52,7 @@ type App interface {
 	State(ctx context.Context, streamType, id string, version uint64) (json, previous string, at uint64, err error)
 	// Tail sends every event after cursor, then each new one, until ctx ends
 	// or send fails (ErrUnknownPosition when cursor is ahead of a shard head).
-	Tail(ctx context.Context, cursor store.Cursor, send func(store.Record, store.Cursor) error) error
+	Tail(ctx context.Context, cursor logcursor.Cursor, send func(store.Record, logcursor.Cursor) error) error
 }
 
 // Events reads an application's stored events and scheduled commands.
@@ -176,7 +176,7 @@ func progressMessages(ps []Progress) []*urdrv1.Progress {
 			Skipped:     uint32(p.Skipped),
 			Error:       f.Error,
 			Stopped:     f.Stopped,
-			Failing:     f.Key.String(),
+			Failing:     p.Failing,
 			Paused:      p.Paused,
 		}
 		if f.Name != "" {
@@ -237,9 +237,13 @@ func (s *Service) ListSkippedEvents(ctx context.Context, req *urdrv1.ListSkipped
 	if err != nil {
 		return nil, err
 	}
+	source, err := s.store.Source(ctx)
+	if err != nil {
+		return nil, engine.Failure(err)
+	}
 	events := make([]*urdrv1.SkippedEvent, len(skipped))
 	for i, sk := range skipped {
-		events[i] = urdrv1.SkippedEvent_builder{EventKey: sk.Key.String(), Error: sk.Error, RecordedAt: timestamppb.New(sk.RecordedAt)}.Build()
+		events[i] = urdrv1.SkippedEvent_builder{EventKey: store.ScopePosition(source, sk.Key.String()), Error: sk.Error, RecordedAt: timestamppb.New(sk.RecordedAt)}.Build()
 	}
 	return urdrv1.ListSkippedEventsResponse_builder{Events: events}.Build(), nil
 }
@@ -325,9 +329,13 @@ func (s *Service) ListRequests(ctx context.Context, req *urdrv1.ListRequestsRequ
 	if err != nil {
 		return nil, engine.Failure(err)
 	}
+	source, err := s.store.Source(ctx)
+	if err != nil {
+		return nil, engine.Failure(err)
+	}
 	out := make([]*urdrv1.Request, len(rs))
 	for i, r := range rs {
-		out[i] = requestMessage(r)
+		out[i] = requestMessage(source, r)
 	}
 	return urdrv1.ListRequestsResponse_builder{Requests: out}.Build(), nil
 }
@@ -338,7 +346,11 @@ func (s *Service) GetRequest(ctx context.Context, req *urdrv1.GetRequestRequest)
 	if err != nil {
 		return nil, err
 	}
-	return urdrv1.GetRequestResponse_builder{Request: requestMessage(r)}.Build(), nil
+	source, err := s.store.Source(ctx)
+	if err != nil {
+		return nil, engine.Failure(err)
+	}
+	return urdrv1.GetRequestResponse_builder{Request: requestMessage(source, r)}.Build(), nil
 }
 
 // CancelRequest implements urdrv1connect.AdminServiceHandler.
@@ -407,7 +419,7 @@ func (s *Service) ListScheduledCommands(ctx context.Context, req *urdrv1.ListSch
 			DueAt:         timestamppb.New(sc.Due),
 			NextAt:        timestamppb.New(sc.Next),
 			Attempts:      uint32(sc.Attempts),
-			CausedBy:      sc.Origin.CausedBy.String(),
+			CausedBy:      sc.Origin.CausedBy,
 			CorrelationId: sc.Origin.CorrelationID,
 			Actor:         sc.Origin.Actor,
 		}.Build()
@@ -448,12 +460,12 @@ var (
 	}
 )
 
-func requestMessage(r store.Request) *urdrv1.Request {
+func requestMessage(source string, r store.Request) *urdrv1.Request {
 	b := urdrv1.Request_builder{
 		Id:          r.ID,
 		Kind:        requestKinds[r.Kind],
 		Name:        r.Name,
-		EventKey:    r.Key.String(),
+		EventKey:    store.ScopePosition(source, r.Key.String()),
 		Actor:       r.Actor,
 		State:       requestStates[r.State],
 		Error:       r.Error,
@@ -585,15 +597,15 @@ func (s *Service) WatchEvents(ctx context.Context, req *urdrv1.WatchEventsReques
 	defer context.AfterFunc(s.stopped, cancel)()
 
 	var mu sync.Mutex
-	var passed store.Cursor
+	var passed logcursor.Cursor
 	var left int
 	sentAt := time.Now()
-	checkpoint := func(cur store.Cursor) error {
+	checkpoint := func(cur logcursor.Cursor) error {
 		left, sentAt = 0, time.Now()
 		return stream.Send(urdrv1.WatchEventsResponse_builder{Cursor: store.ScopePosition(source, cur.Encode())}.Build())
 	}
 	readAt := time.Now()
-	send := func(r store.Record, cur store.Cursor) error {
+	send := func(r store.Record, cur logcursor.Cursor) error {
 		mu.Lock()
 		defer mu.Unlock()
 		if time.Since(readAt) > time.Minute {
@@ -621,13 +633,13 @@ func (s *Service) WatchEvents(ctx context.Context, req *urdrv1.WatchEventsReques
 		return nil
 	}
 
-	var startCursor store.Cursor
+	var startCursor logcursor.Cursor
 	if req.GetCursor() != "" {
 		local, scopeErr := store.LocalPosition(source, req.GetCursor())
 		if scopeErr != nil {
 			return connect.NewError(connect.CodeInvalidArgument, scopeErr.Error())
 		}
-		startCursor, err = store.DecodeCursor(local)
+		startCursor, err = logcursor.Decode(local)
 		if err != nil {
 			return connect.NewError(connect.CodeInvalidArgument, "invalid cursor").WithCause(err)
 		}
@@ -727,6 +739,7 @@ type Progress struct {
 	Lag         time.Duration
 	Skipped     int
 	Failure     store.Failure
+	Failing     string
 	Paused      bool
 }
 
@@ -779,6 +792,13 @@ func progress(ctx context.Context, s store.Store, name string, f store.Failure) 
 		return Progress{}, engine.Failure(err)
 	}
 	out := Progress{Name: name, TotalEvents: p.TotalEvents, Behind: p.Behind, Skipped: len(list), Failure: f}
+	if !f.Key.IsZero() {
+		source, err := s.Source(ctx)
+		if err != nil {
+			return Progress{}, engine.Failure(err)
+		}
+		out.Failing = store.ScopePosition(source, f.Key.String())
+	}
 	if !p.Oldest.IsZero() {
 		out.Lag = max(time.Since(p.Oldest), 0)
 	}
@@ -786,18 +806,7 @@ func progress(ctx context.Context, s store.Store, name string, f store.Failure) 
 }
 
 func (s *Service) eventKey(ctx context.Context, key string) (store.EventKey, error) {
-	if strings.HasPrefix(key, "s1.") {
-		source, err := s.store.Source(ctx)
-		if err != nil {
-			return store.EventKey{}, err
-		}
-		local, err := store.LocalPosition(source, key)
-		if err != nil {
-			return store.EventKey{}, err
-		}
-		key = local
-	}
-	return store.ParseEventKey(key)
+	return engine.EventKey(ctx, s.store, key)
 }
 
 func (s *Service) readEvent(ctx context.Context, reader Events, r store.Record) (*urdrv1.AdminEvent, error) {

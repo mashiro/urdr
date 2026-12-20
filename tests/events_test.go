@@ -19,6 +19,7 @@ import (
 	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
+	"github.com/mashiro/urdr/internal/logcursor"
 	"github.com/mashiro/urdr/store"
 	"github.com/mashiro/urdr/subscriber"
 )
@@ -142,7 +143,7 @@ func TestSubscriptionAfterAnUnknownPositionIsRefused(t *testing.T) {
 	ctx := awaitCtx(t)
 	client := eventClient(t, f)
 
-	stream, err := client.Subscribe(ctx, urdrv1.SubscribeRequest_builder{Cursor: store.Cursor{0: 99}.Encode()}.Build())
+	stream, err := client.Subscribe(ctx, urdrv1.SubscribeRequest_builder{Cursor: logcursor.Cursor{0: 99}.Encode()}.Build())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -204,7 +205,7 @@ func TestASubscriptionSendsOnlyTheEventsAskedFor(t *testing.T) {
 	defer func() { _ = stream.Close() }()
 	got := receiveResponses(t, stream, 3)
 	lastKey := tokenKey(t, last)
-	cpCur, err := store.DecodeCursor(got[1].GetCursor())
+	cpCur, err := logcursor.Decode(localToken(got[1].GetCursor()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -253,7 +254,7 @@ func (c *memoryCheckpoint) reached(t *testing.T, token string) bool {
 	if raw == "" {
 		return false
 	}
-	cur, err := store.DecodeCursor(raw)
+	cur, err := logcursor.Decode(localToken(raw))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -330,7 +331,7 @@ func TestASubscriptionResumesAfterADeletedEvent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	stream, err := client.Subscribe(ctx, urdrv1.SubscribeRequest_builder{Cursor: store.ScopePosition(source, store.Cursor{goneKey.Shard: goneKey.Seq}.Encode())}.Build())
+	stream, err := client.Subscribe(ctx, urdrv1.SubscribeRequest_builder{Cursor: store.ScopePosition(source, logcursor.Cursor{goneKey.Shard: goneKey.Seq}.Encode())}.Build())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -407,7 +408,7 @@ func TestAnExposedStreamTypeSendsItsTranslation(t *testing.T) {
 		w := want[i]
 		if w.event == nil {
 			k := tokenKey(t, w.key)
-			cur, err := store.DecodeCursor(msg.GetCursor())
+			cur, err := logcursor.Decode(localToken(msg.GetCursor()))
 			if err != nil {
 				t.Fatal(err)
 			}

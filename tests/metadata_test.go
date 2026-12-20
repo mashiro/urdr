@@ -61,13 +61,13 @@ func TestEventsRecordWhereTheyCameFrom(t *testing.T) {
 	eventually(t, "the scheduled withdrawal is made", func() bool { _, ok := s.at(3); return ok })
 
 	open, _ := s.at(1)
-	if open.Command != "urdrtest.v1.OpenRequest" || open.RunID == "" || !open.CausedBy.IsZero() ||
+	if open.Command != "urdrtest.v1.OpenRequest" || open.RunID == "" || open.CausedBy != "" ||
 		open.CorrelationID != "request-1" || open.Actor != "user:7" {
 		t.Errorf("the opening's metadata = %+v", open)
 	}
 	for v, command := range map[uint64]string{2: "urdrtest.v1.DepositRequest", 3: "urdrtest.v1.WithdrawRequest"} {
 		m, _ := s.at(v)
-		if m.Command != command || m.CausedBy.String() != localToken(opened.Token) || m.CorrelationID != "request-1" || m.Actor != "user:7" {
+		if m.Command != command || m.CausedBy != opened.Token || m.CorrelationID != "request-1" || m.Actor != "user:7" {
 			t.Errorf("version %d's metadata = %+v; want %s caused by %s in request-1 by user:7", v, m, command, opened.Token)
 		}
 		if m.RunID == open.RunID || m.RunID == "" {
@@ -84,6 +84,28 @@ func TestEventsRecordWhereTheyCameFrom(t *testing.T) {
 	got := receive(t, stream, 1)[0].GetMetadata()
 	if got.GetCommand() != open.Command || got.GetRunId() != open.RunID || got.GetCorrelationId() != "request-1" || got.GetActor() != "user:7" {
 		t.Errorf("the subscriber's metadata = %v", got)
+	}
+}
+
+func TestHistoryScopesAnOlderLocalCause(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	f := newFixture(t)
+	f.migrate(t)
+	first, err := f.deposit.Execute(ctx, depositReq("1", 1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := f.deposit.Execute(ctx, depositReq("1", 2))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.db.Exec(ctx, `UPDATE urdr_events SET caused_by = $1 WHERE version = 2`, localToken(first.Token)); err != nil {
+		t.Fatal(err)
+	}
+	page, err := f.accounts.History(ctx, "1", 1, 1)
+	if err != nil || len(page.Events) != 1 || page.Events[0].Position != second.Token || page.Events[0].Metadata.CausedBy != first.Token {
+		t.Fatalf("history = %+v, %v", page, err)
 	}
 }
 

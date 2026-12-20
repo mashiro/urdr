@@ -26,7 +26,7 @@ func TestAnIdempotencyKeyIsTheEventsAndTheEffects(t *testing.T) {
 	urdr.React(urdr.NewReactor(f.app, "mailer"), f.accounts, func(_ context.Context, r urdr.Reaction[*testv1.AccountEvent]) error {
 		mu.Lock()
 		defer mu.Unlock()
-		k := r.Key().String()
+		k := r.Position
 		keys[k] = append(keys[k], r.IdempotencyKey("receipt"))
 		if tries[k]++; tries[k] == 1 {
 			return errors.New("the mail server is down")
@@ -56,7 +56,7 @@ func TestAnIdempotencyKeyIsTheEventsAndTheEffects(t *testing.T) {
 	defer mu.Unlock()
 	seen := map[string]bool{}
 	for _, e := range events {
-		k := keys[localToken(e.GetEventKey())]
+		k := keys[e.GetEventKey()]
 		if len(k) != 2 || k[0] != k[1] {
 			t.Errorf("event %s: keys %v, want the same on both tries", e.GetEventKey(), k)
 			continue

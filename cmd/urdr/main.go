@@ -126,7 +126,7 @@ func (c *cli) command() *ucli.Command {
 			{
 				Name: "skip", Usage: "gives up on the event a reactor fails on, and goes on after it", Arguments: args("name"), Action: c.skip,
 				Flags: []ucli.Flag{
-					&ucli.StringFlag{Name: "event", Usage: "skip only if it fails on this `event-key` (shard:seq), as status shows it (FAILING)"},
+					&ucli.StringFlag{Name: "event", Usage: "skip only if it fails on this `event-key`, as status shows it (FAILING)"},
 				},
 			},
 			{Name: "skipped", Usage: "lists the events a reactor gave up on", Arguments: args("name"), Action: c.skipped},

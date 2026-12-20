@@ -16,7 +16,6 @@ import (
 	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
 	"github.com/mashiro/urdr/publish"
-	"github.com/mashiro/urdr/store"
 	"github.com/mashiro/urdr/urdrtest"
 )
 
@@ -345,7 +344,6 @@ func TestARelaySkipsTheEventItsPublisherRefuses(t *testing.T) {
 	}
 	refused := 4
 	unlucky := tokens[refused]
-	unluckyKey := tokenKey(t, unlucky)
 	b.refusing(func(messages []publish.Message) error {
 		if slices.Contains(ids(messages), unlucky) {
 			return errors.New("too large")
@@ -358,9 +356,9 @@ func TestARelaySkipsTheEventItsPublisherRefuses(t *testing.T) {
 	// first of the batch it was in.
 	eventually(t, "the relay fails on the refused event", func() bool {
 		st, err := f.app.Status(ctx)
-		return err == nil && st.Reactors[0].Failing == unluckyKey && st.Reactors[0].TotalEvents == uint64(refused)
+		return err == nil && st.Reactors[0].Failing == unlucky && st.Reactors[0].TotalEvents == uint64(refused)
 	})
-	if err := relay.SkipFailed(ctx, store.EventKey{}); err != nil {
+	if err := relay.SkipFailed(ctx, ""); err != nil {
 		t.Fatal(err)
 	}
 	urdrtest.Settle(t, f.app)
@@ -374,19 +372,19 @@ func TestARelaySkipsTheEventItsPublisherRefuses(t *testing.T) {
 		t.Errorf("the broker took %v, want the events around the skipped one: %v", got, want)
 	}
 	skipped, err := relay.Skipped(ctx)
-	if err != nil || len(skipped) != 1 || skipped[0].Key != unluckyKey {
+	if err != nil || len(skipped) != 1 || skipped[0].Position != unlucky {
 		t.Fatalf("skipped = %+v (err %v), want the refused event", skipped, err)
 	}
 
 	// Retried once the broker takes it.
 	b.refusing(nil)
-	if err := relay.Retry(ctx, unluckyKey); err != nil {
+	if err := relay.Retry(ctx, unlucky); err != nil {
 		t.Fatal(err)
 	}
 	if got := ids(b.messages()); !slices.Equal(got, append(want, unlucky)) {
 		t.Errorf("the broker took %v, want the retried event last", got)
 	}
-	wantCode(t, relay.Retry(ctx, unluckyKey), connect.CodeNotFound)
+	wantCode(t, relay.Retry(ctx, unlucky), connect.CodeNotFound)
 }
 
 func TestRunWithoutARelayPublishesNothing(t *testing.T) {

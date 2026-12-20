@@ -329,9 +329,16 @@ func (r *Reactor) Skipped(ctx context.Context) ([]Skipped, error) {
 }
 
 // Retry reacts again to a skipped event.
-func (r *Reactor) Retry(ctx context.Context, key store.EventKey) (err error) {
+func (r *Reactor) Retry(ctx context.Context, position string) error {
 	if r.app.remote != nil {
 		return singleStoreError()
+	}
+	key, err := engine.EventKey(ctx, r.app.engine.Store, position)
+	if err != nil {
+		return err
+	}
+	if key.IsZero() {
+		return connect.NewError(connect.CodeInvalidArgument, "missing event position")
 	}
 	return r.retry(ctx, r.app.engine.Store, key)
 }
@@ -358,14 +365,17 @@ func (r *Reactor) retry(ctx context.Context, st store.Store, key store.EventKey)
 	}
 }
 
-// SkipFailed skips the failing event key (or the first failing shard when key
-// is zero).
-func (r *Reactor) SkipFailed(ctx context.Context, key store.EventKey) (err error) {
-	ctx, end := r.app.telemetry.start(ctx, "urdr.skip "+r.name, attribute.String("urdr.reactor", r.name), eventKeyAttr(key))
-	defer func() { end(err) }()
+// SkipFailed skips the event at position, or the first failing shard if empty.
+func (r *Reactor) SkipFailed(ctx context.Context, position string) (err error) {
 	if r.app.remote != nil {
 		return singleStoreError()
 	}
+	key, err := engine.EventKey(ctx, r.app.engine.Store, position)
+	if err != nil {
+		return err
+	}
+	ctx, end := r.app.telemetry.start(ctx, "urdr.skip "+r.name, attribute.String("urdr.reactor", r.name), eventKeyAttr(key))
+	defer func() { end(err) }()
 	defer r.app.engine.Resume()
 	if err := r.app.engine.Store.SkipReaction(ctx, r.name, key, ActorFrom(ctx)); err != nil {
 		return skipFailedErr(err, "reactor "+r.name, key)
@@ -557,6 +567,12 @@ func (r *Reactor) react(ctx context.Context, db store.Store, rec store.Record, t
 	ctx, span := t.tracer.Start(ctx, "urdr.react "+r.name, trace.WithSpanKind(trace.SpanKindConsumer), trace.WithLinks(links...),
 		trace.WithAttributes(append(who, streamAttr(rec.Stream.String()), eventAttr(rec), eventKeyAttr(rec.Key()))...))
 	defer func() { t.endReaction(ctx, span, who, 1, err) }()
+	if rec.Source == "" && db != nil {
+		rec.Source, err = db.Source(ctx)
+		if err != nil {
+			return nil, err
+		}
+	}
 	c = &cause{db: db, eventRecord: rec, reactor: r.name, key: rec.Key(), storedAt: storedAt(rec), origin: following(rec), app: r.app, test: test}
 	if recorded != nil {
 		c.steps, c.running, c.written = recorded, map[string]chan struct{}{}, len(recorded) > 0

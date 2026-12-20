@@ -9,6 +9,7 @@ import (
 
 	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/adminsvc"
+	"github.com/mashiro/urdr/internal/logcursor"
 	"github.com/mashiro/urdr/store"
 )
 
@@ -111,7 +112,7 @@ func (a *adminApp) State(ctx context.Context, streamType, id string, version uin
 
 // Tail implements adminsvc.App with the App's engine, which Run keeps
 // listening.
-func (a *adminApp) Tail(ctx context.Context, cursor store.Cursor, send func(store.Record, store.Cursor) error) error {
+func (a *adminApp) Tail(ctx context.Context, cursor logcursor.Cursor, send func(store.Record, logcursor.Cursor) error) error {
 	return a.app.engine.Tail(ctx, cursor, nil, send)
 }
 

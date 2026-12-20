@@ -508,7 +508,7 @@ func reactionCutShort(t *testing.T, c *crashed, at string) {
 		t.Errorf("%d steps are recorded once the reaction succeeded, want none", got)
 	}
 	bonus := timers(t, c.another())["mailer/urdrtest.v1.DepositRequest/bonus/a"]
-	if want := fmt.Sprintf("reaction/mailer/%s/2", history.Events[0].Key()); bonus.Key != want || c.count(t, `SELECT count(*) FROM urdr_schedule`) != 1 {
+	if want := fmt.Sprintf("reaction/mailer/%s/2", localToken(history.Events[0].Position)); bonus.Key != want || c.count(t, `SELECT count(*) FROM urdr_schedule`) != 1 {
 		t.Errorf("timer = %+v, want one under %s", bonus, want)
 	}
 }

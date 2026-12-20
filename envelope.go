@@ -15,7 +15,7 @@ import (
 )
 
 // Envelope is a stored event together with its stream, version, timestamp,
-// and metadata. Its place in the log is Key.
+// and metadata. Position is its opaque identity across retries and replays.
 type Envelope[E proto.Message] struct {
 	Origin     string // Source database identity when supplied.
 	Type       string
@@ -24,21 +24,7 @@ type Envelope[E proto.Message] struct {
 	RecordedAt time.Time
 	Metadata   Metadata
 	Event      E
-
-	key store.EventKey
-}
-
-// Key returns the event's numeric log key, "<shard>:<seq>".
-// For remote deliveries without a numeric sequence it is unset.
-// Use Delivery.Position for deduplication across all layouts.
-func (e Envelope[E]) Key() store.EventKey {
-	return e.key
-}
-
-// WithKey returns e with the given key, for a test that makes an event.
-func (e Envelope[E]) WithKey(key store.EventKey) Envelope[E] {
-	e.key = key
-	return e
+	Position   string
 }
 
 // IdempotencyKey derives a deterministic UUID for one external side effect
@@ -53,7 +39,7 @@ func envelope[E proto.Message](r store.Record, e E) Envelope[E] {
 		Type:       r.Stream.Type,
 		ID:         r.Stream.ID,
 		Version:    r.Version,
-		key:        r.Key(),
+		Position:   r.Position(),
 		RecordedAt: r.RecordedAt,
 		Metadata:   metadataOf(r.Metadata),
 		Event:      e,
@@ -80,7 +66,7 @@ func awaitFollower(ctx context.Context, app *App, name, token string) error {
 
 // Skipped is an event a reactor gave up on.
 type Skipped struct {
-	Key        store.EventKey
+	Position   string
 	Error      string
 	RecordedAt time.Time
 }
@@ -93,9 +79,13 @@ func skipped(ctx context.Context, app *App, name string) ([]Skipped, error) {
 	if err != nil {
 		return nil, engine.Failure(err)
 	}
+	source, err := app.engine.Store.Source(ctx)
+	if err != nil {
+		return nil, engine.Failure(err)
+	}
 	out := make([]Skipped, len(records))
 	for i, r := range records {
-		out[i] = Skipped(r)
+		out[i] = Skipped{Position: store.ScopePosition(source, r.Key.String()), Error: r.Error, RecordedAt: r.RecordedAt}
 	}
 	return out, nil
 }

@@ -10,7 +10,6 @@ import (
 	"go.opentelemetry.io/otel/metric"
 
 	"github.com/mashiro/urdr/internal/adminsvc"
-	"github.com/mashiro/urdr/store"
 )
 
 // Status summarizes the lag, failures, pauses, and overdue schedules of an App.
@@ -29,7 +28,7 @@ type Progress struct {
 	Lag         time.Duration
 	Skipped     int
 	Err         error
-	Failing     store.EventKey
+	Failing     string
 	Since       time.Time
 	UpdatedAt   time.Time
 	Stopped     bool
@@ -90,7 +89,7 @@ func progresses(ps []adminsvc.Progress) []Progress {
 		}
 		if f := p.Failure; f.Name != "" {
 			out[i].Err = errors.New(f.Error)
-			out[i].Failing = f.Key
+			out[i].Failing = p.Failing
 			out[i].Since = f.Since
 			out[i].UpdatedAt = f.UpdatedAt
 			out[i].Stopped = f.Stopped

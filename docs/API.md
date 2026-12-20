@@ -404,14 +404,13 @@ type Envelope[E proto.Message] struct {
 	RecordedAt time.Time      // the clock of the process that appended it
 	Metadata   Metadata
 	Event      E
+	Position   string         // opaque event identity, including its source
 }
-
-func (e Envelope[E]) Key() store.EventKey // sharded log key "<shard>:<seq>"
 ```
 
-A test that makes an event gives it a key with `e.WithKey(key)`.
+A test that makes an event can set `Position` directly.
 
-`urdr.Metadata` records `Command`, `RunID`, `CausedBy` (`store.EventKey`),
+`urdr.Metadata` records `Command`, `RunID`, `CausedBy` (the triggering event’s position, empty for a request),
 `CorrelationID`, and `Actor`. Set request context with
 `urdr.WithActor(ctx, actor)` and `urdr.WithCorrelationID(ctx, id)`, and
 read the actor with `urdr.ActorFrom(ctx)`.
@@ -496,7 +495,7 @@ urdr.ReactTo(fulfilment, orders, (*orderv1.OrderEvent).GetPlaced,
   commits its shard progress.
 - **Commands & timers**: `cmd.Send(ctx, r, req)` returns
   `(result, rejected, err)` with a deterministic idempotency key derived
-  from `(reactor, r.Key(), ordinal)`. `cmd.SendAccepted(ctx, r, req)` returns
+  from `(reactor, event position, ordinal)`. `cmd.SendAccepted(ctx, r, req)` returns
   only an error, for a reaction that expects no rejection: a rejection is
   recorded under that key and a retry would get it again, so it comes back
   as a `urdr.Skip` error carrying the `*connect.Error` and the reactor
@@ -514,10 +513,10 @@ urdr.ReactTo(fulfilment, orders, (*orderv1.OrderEvent).GetPlaced,
   - `reactor.Pause(ctx)` / `reactor.Resume(ctx)` pause/resume across all
     processes. Another process reacts to the events it appends itself until
     the notice of the pause reaches it, at the latest by its next poll.
-  - `reactor.SkipFailed(ctx, key)` skips a failing event (`store.EventKey{}`
+  - `reactor.SkipFailed(ctx, position)` skips the event at `Progress.Failing` (`""`
     skips the first failing shard).
-  - `reactor.Skipped(ctx)` and `reactor.Retry(ctx, key)` inspect and
-    re-run skipped events.
+  - `reactor.Skipped(ctx)` and `reactor.Retry(ctx, position)` inspect and
+    re-run skipped events using `Skipped.Position`.
 - **Answering after a reaction**: `reactor.Await(ctx, token)` waits until
   the reactor has handled the events named in a command's token (its
   reaction returned, or the event was skipped or given up on), so a handler
@@ -609,9 +608,9 @@ urdr.ReactTo(fulfilment, orders, (*orderv1.OrderEvent).GetPlaced,
   Or serve standalone directly from PostgreSQL via `admin.Serve(ctx, addr, s, opts...)` / `admin.Standalone(s, opts...)` with `admin.BasicAuth`, `admin.OIDCAuth`, or `admin.AuthFunc`.
 - **CLI (`cmd/urdr`)**: operates `AdminService` over Connect.
   Application administration commands include
-  `status`, `pause`, `resume`, `skip [--event <shard:seq>]`,
-  `skipped`, `retry <name> <shard:seq>`, `requests`, `scheduled`,
-  `unschedule`, `streams`, `read`, `event <shard:seq>`, `state`,
+  `status`, `pause`, `resume`, `skip [--event <position>]`,
+  `skipped`, `retry <name> <position>`, `requests`, `scheduled`,
+  `unschedule`, `streams`, `read`, `event <position>`, `state`,
   `watch [--cursor <tok>]`, `proto <dir>`, `new <dir>`.
 
 ## 10. The application & Testing
@@ -982,8 +981,7 @@ so the batch acknowledges.
 
 Use the complete `Delivery.Position` for receipt keys. The
 [FoundationDB client](FOUNDATIONDB.md)
-returns a scoped opaque position. Its `Envelope.Key().IsZero()` is true
-because it has no numeric sequence. Stream versions still start at one.
+returns a scoped opaque position. Use `Envelope.Position` in history and reactions. Stream versions still start at one.
 
 Supply stable stream IDs and command IDs for caller retries. Without an
 ID, only retries inside the current call share a generated ID marked
@@ -1161,8 +1159,8 @@ deduplicate by `Delivery.Position`.
 
 Command tokens, subscription cursors, and exported event keys contain a persistent
 database source ID. `Await` and subscriptions reject another database's position
-with `InvalidArgument`. Positions are opaque to applications. Local store rows,
-failure positions, and SQL span keys still use local shard/sequence coordinates.
+with `InvalidArgument`. Positions are opaque to applications, including failure
+positions. Local store rows and SQL spans still use shard/sequence coordinates.
 `store.LocalPosition` validates source identity; diagnostic parsers such as
 `ParseToken` do not establish ownership. Separate read-model databases need their
 own durable consumed-source checkpoints; local `Await` is not a cross-DB barrier.

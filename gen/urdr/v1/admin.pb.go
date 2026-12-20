@@ -1510,7 +1510,7 @@ type Progress_builder struct {
 	Error string
 	// Historical workers could stop on a failed event.
 	Stopped bool
-	// The event_key ("<shard>:<seq>") it fails on (empty when unknown), when it
+	// The opaque event position it fails on (empty when unknown), when it
 	// began failing there, and when that was last recorded; unset when it
 	// runs fine.
 	Failing   string
@@ -1600,7 +1600,7 @@ type SkipFailedEventRequest_builder struct {
 	// A reactor partition's name as GetStatus
 	// names it.
 	Name string
-	// The event_key ("<shard>:<seq>") it fails on, or empty for whichever
+	// The opaque event position it fails on, or empty for whichever
 	// failing shard comes first.
 	EventKey string
 }
@@ -2763,7 +2763,7 @@ type Request_builder struct {
 	// The reactor's name, or the key of the scheduled
 	// command an unschedule deleted.
 	Name string
-	// The event_key ("<shard>:<seq>") a retry applies again, a skip gave up
+	// The opaque event position a retry applies again, a skip gave up
 	// on, or an older worker stopped on.
 	EventKey string
 	// Who requested it, as the admin server's interceptors named them
@@ -4247,7 +4247,7 @@ type ScheduledCommand_builder struct {
 	NextAt *timestamppb.Timestamp
 	// How many times it failed and was put off.
 	Attempts uint32
-	// The event_key ("<shard>:<seq>") of the event whose reaction scheduled
+	// The opaque event position of the event whose reaction scheduled
 	// it (empty for a request), the correlation id and the actor.
 	CausedBy      string
 	CorrelationId string

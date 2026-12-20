@@ -503,7 +503,7 @@ func (c *Command[S, C]) SendDelivery(ctx context.Context, d EventDelivery, effec
 	eventKey := idempotency.Key(pos, reactor, stream.Type, version, effect)
 	key := "delivery/" + idempotency.Key(eventKey, reactor, c.name, 0, "command")
 	o := originFrom(ctx)
-	if o.CausedBy.IsZero() {
+	if o.CausedBy == "" {
 		o.CausedBy = origin.CausedBy
 	}
 	if o.CorrelationID == "" {

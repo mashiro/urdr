@@ -720,8 +720,8 @@ func (g *gateway) stageStamped(tx fdb.Transaction, j int, r *v.CommitDecisionReq
 		tx.Set(key, append(make([]byte, 12), raw...))
 		return out, nil
 	}
-	if _, err := store.ParseEventKey(r.GetCausedBy()); err != nil {
-		return nil, connect.NewError(connect.CodeInvalidArgument, "invalid caused_by event key")
+	if _, _, err := store.PositionSource(r.GetCausedBy()); err != nil {
+		return nil, connect.NewError(connect.CodeInvalidArgument, "invalid caused_by position")
 	}
 	now := g.clockNow().UnixMicro()
 	for i, event := range r.GetEvents() {

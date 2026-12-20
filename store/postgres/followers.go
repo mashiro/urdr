@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/mashiro/urdr/coord"
+	"github.com/mashiro/urdr/internal/logcursor"
 	"github.com/mashiro/urdr/internal/tracing"
 	"github.com/mashiro/urdr/store"
 )
@@ -56,13 +57,13 @@ func (s *Store) ReadShardAfter(ctx context.Context, shard int16, afterSeq uint64
 		return nil, err
 	}
 	defer rows.Close()
-	return scanRecords(rows)
+	return s.scanRecords(rows)
 }
 
-func scanRecords(rows pgx.Rows) ([]store.Record, error) {
+func (s *Store) scanRecords(rows pgx.Rows) ([]store.Record, error) {
 	var out []store.Record
 	for rows.Next() {
-		rec, err := scanRecord(rows)
+		rec, err := s.scanRecord(rows)
 		if err != nil {
 			return nil, err
 		}
@@ -73,7 +74,7 @@ func scanRecords(rows pgx.Rows) ([]store.Record, error) {
 
 // ReadAfter reads up to limit events across shards (all shards when empty)
 // after cursor, preserving sequence order within each shard.
-func (s *Store) ReadAfter(ctx context.Context, cursor store.Cursor, shards []int16, limit int) ([]store.Record, store.Cursor, error) {
+func (s *Store) ReadAfter(ctx context.Context, cursor logcursor.Cursor, shards []int16, limit int) ([]store.Record, logcursor.Cursor, error) {
 	heads, err := s.ShardHeads(ctx)
 	if err != nil {
 		return nil, nil, err
@@ -121,7 +122,7 @@ func (s *Store) ReadAfter(ctx context.Context, cursor store.Cursor, shards []int
 			_ = br.Close()
 			return nil, nil, err
 		}
-		recs, err := scanRecords(rows)
+		recs, err := s.scanRecords(rows)
 		rows.Close()
 		if err != nil {
 			_ = br.Close()
@@ -161,12 +162,12 @@ func (s *Store) ReadAfter(ctx context.Context, cursor store.Cursor, shards []int
 
 // ReadLatest reads the latest limit events across all shards in chronological
 // order together with the current shard heads as cursor.
-func (s *Store) ReadLatest(ctx context.Context, limit int) ([]store.Record, store.Cursor, error) {
+func (s *Store) ReadLatest(ctx context.Context, limit int) ([]store.Record, logcursor.Cursor, error) {
 	heads, err := s.ShardHeads(ctx)
 	if err != nil {
 		return nil, nil, err
 	}
-	cursor := store.Cursor{}
+	cursor := logcursor.Cursor{}
 	for sh, seq := range heads {
 		if seq > 0 {
 			cursor[int16(sh)] = seq
@@ -186,7 +187,7 @@ func (s *Store) ReadLatest(ctx context.Context, limit int) ([]store.Record, stor
 		return nil, nil, err
 	}
 	defer rows.Close()
-	recs, err := scanRecords(rows)
+	recs, err := s.scanRecords(rows)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -402,7 +403,7 @@ func (s *Store) ReactShard(ctx context.Context, reactor string, shard int16, lim
 	}
 	rows, err := br.Query()
 	if err == nil {
-		recs, err = scanRecords(rows)
+		recs, err = s.scanRecords(rows)
 		rows.Close()
 	}
 	if err == nil {

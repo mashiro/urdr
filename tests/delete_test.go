@@ -76,8 +76,7 @@ func TestRetryingASkippedEventOfADeletedStreamClearsIt(t *testing.T) {
 	if err := f.accounts.Delete(ctx, "1"); err != nil {
 		t.Fatal(err)
 	}
-	key := tokenKey(t, res.Token)
-	if err := skipper.Retry(ctx, key); err != nil {
+	if err := skipper.Retry(ctx, res.Token); err != nil {
 		t.Fatalf("Retry = %v, want the entry cleared", err)
 	}
 	if skipped, err := skipper.Skipped(ctx); err != nil || len(skipped) != 0 {
@@ -116,7 +115,7 @@ func TestSeveralEventsAtOnceToADeletedStreamAreRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(history.Events) != 2 || history.Events[0].Version != 1 || history.Events[1].Version != 2 ||
-		history.Events[0].Key().Shard != history.Events[1].Key().Shard || history.Events[0].Key().Seq >= history.Events[1].Key().Seq {
+		tokenKey(t, history.Events[0].Position).Shard != tokenKey(t, history.Events[1].Position).Shard || tokenKey(t, history.Events[0].Position).Seq >= tokenKey(t, history.Events[1].Position).Seq {
 		t.Errorf("history = %v, want versions 1 and 2 in order", history.Events)
 	}
 	if err := accounts.Delete(ctx, "1"); err != nil {

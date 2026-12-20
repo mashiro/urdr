@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/mashiro/urdr/coord"
+	"github.com/mashiro/urdr/internal/logcursor"
 	"github.com/mashiro/urdr/store"
 	"github.com/mashiro/urdr/store/postgres"
 	"github.com/mashiro/urdr/store/postgres/postgrestest"
@@ -241,7 +242,7 @@ func TestConcurrentShardedAppendsAndFollowers(t *testing.T) {
 	if err != nil || prog.Behind != workers*perWorker {
 		t.Fatalf("Progress = %+v, %v; want Behind=%d", prog, err, workers*perWorker)
 	}
-	var cursor store.Cursor
+	var cursor logcursor.Cursor
 	seen := 0
 	for {
 		recs, next, err := s.ReadAfter(ctx, cursor, nil, 15)

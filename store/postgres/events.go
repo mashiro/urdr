@@ -78,12 +78,7 @@ func (s *Store) Load(ctx context.Context, stream store.StreamRef, r store.Range)
 					yield(store.Record{}, err)
 					return
 				}
-				cb, err := store.ParseEventKey(causedBy)
-				if err != nil {
-					yield(store.Record{}, err)
-					return
-				}
-				rec.Metadata.CausedBy = cb
+				rec.Metadata.CausedBy = s.causePosition(causedBy)
 			}
 			rec.Version = uint64(ver)
 			rec.Seq = uint64(seq)
@@ -160,7 +155,7 @@ func (s *Store) Event(ctx context.Context, key store.EventKey) (store.Record, er
 	if key.IsZero() {
 		return store.Record{}, store.ErrUnknownPosition
 	}
-	return scanRecord(s.pool.QueryRow(ctx, eventByKeySQL, key.Shard, int64(key.Seq)))
+	return s.scanRecord(s.pool.QueryRow(ctx, eventByKeySQL, key.Shard, int64(key.Seq)))
 }
 
 const eventByKeySQL = `
@@ -169,8 +164,17 @@ const eventByKeySQL = `
 		FROM urdr_events
 		WHERE shard = $1 AND seq = $2`
 
+// causePosition binds older local event keys to the source read by Migrate.
+// Newer rows already preserve the triggering event's source.
+func (s *Store) causePosition(cause string) string {
+	if source := s.source.Load(); source != nil && cause != "" {
+		return store.ScopeOutcome(*source, cause)
+	}
+	return cause
+}
+
 // scanRecord decodes the event columns shared by point reads and log batches.
-func scanRecord(row pgx.Row) (store.Record, error) {
+func (s *Store) scanRecord(row pgx.Row) (store.Record, error) {
 	var rec store.Record
 	var ver, seq int64
 	var causedBy string
@@ -186,13 +190,9 @@ func scanRecord(row pgx.Row) (store.Record, error) {
 	if err != nil {
 		return store.Record{}, err
 	}
-	cb, err := store.ParseEventKey(causedBy)
-	if err != nil {
-		return store.Record{}, err
-	}
 	rec.Version = uint64(ver)
 	rec.Seq = uint64(seq)
-	rec.Metadata.CausedBy = cb
+	rec.Metadata.CausedBy = s.causePosition(causedBy)
 	return rec, nil
 }
 
@@ -611,7 +611,7 @@ func (s *Store) appendBatch(ctx context.Context, a store.Append, inline func(con
 				}
 				query := appendEventsSQL
 				args := []any{shards[i], w.Stream.Type, w.Stream.ID, int64(w.Expected), int64(len(w.Events)), ords, cases, datas,
-					a.Metadata.Command, a.Metadata.RunID, a.Metadata.CausedBy.String(), a.Metadata.CorrelationID, a.Metadata.Actor, a.TraceContext, at}
+					a.Metadata.Command, a.Metadata.RunID, a.Metadata.CausedBy, a.Metadata.CorrelationID, a.Metadata.Actor, a.TraceContext, at}
 				switch last := n == len(writes)-1; {
 				case last && keyed:
 					query += appendOutcomeSQL + appendSeqSQL
@@ -810,7 +810,7 @@ func (s *Store) appendFast(ctx context.Context, a store.Append) ([]store.Record,
 						RETURNING seq, recorded_at
 					)`
 		args = []any{sh, w.Stream.Type, w.Stream.ID, int64(w.Expected), ev.Case, ev.Data,
-			a.Metadata.Command, a.Metadata.RunID, a.Metadata.CausedBy.String(), a.Metadata.CorrelationID, a.Metadata.Actor, a.TraceContext, s.recordedNow()}
+			a.Metadata.Command, a.Metadata.RunID, a.Metadata.CausedBy, a.Metadata.CorrelationID, a.Metadata.Actor, a.TraceContext, s.recordedNow()}
 	} else {
 		ords := make([]int64, n)
 		cases := make([]string, n)
@@ -841,7 +841,7 @@ func (s *Store) appendFast(ctx context.Context, a store.Append) ([]store.Record,
 					RETURNING seq, recorded_at
 				)`
 		args = []any{sh, w.Stream.Type, w.Stream.ID, int64(w.Expected), n, ords, cases, datas,
-			a.Metadata.Command, a.Metadata.RunID, a.Metadata.CausedBy.String(), a.Metadata.CorrelationID, a.Metadata.Actor, a.TraceContext, s.recordedNow()}
+			a.Metadata.Command, a.Metadata.RunID, a.Metadata.CausedBy, a.Metadata.CorrelationID, a.Metadata.Actor, a.TraceContext, s.recordedNow()}
 	}
 	var isDel bool
 	var endSeq *int64

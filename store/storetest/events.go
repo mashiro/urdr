@@ -227,7 +227,7 @@ var eventsTests = map[string]func(*env){
 			}
 		}
 		meta := store.Metadata{Command: "x.v1.Open", RunID: "run", Origin: store.Origin{
-			CausedBy: store.EventKey{Shard: 3, Seq: 7}, CorrelationID: "corr", Actor: "alice"}}
+			CausedBy: store.ScopePosition("source", "3:7"), CorrelationID: "corr", Actor: "alice"}}
 		trace := "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"
 		one, err := e.s.Append(e.ctx, store.Append{TraceContext: trace, Metadata: meta,
 			Writes: []store.Write{{Stream: ref("same-1"), Events: []store.NewEvent{{Case: "opened", Data: []byte("a")}}}}}, nil)
@@ -267,7 +267,7 @@ var eventsTests = map[string]func(*env){
 
 	"AppendStoresTheEvents": func(e *env) {
 		before := time.Now().Add(-time.Minute)
-		causedBy := store.EventKey{Shard: 0, Seq: 7}
+		causedBy := store.ScopePosition("source", "0:7")
 		a := store.Append{
 			Writes: []store.Write{{Stream: ref("1"), Events: []store.NewEvent{
 				{Case: "opened", Data: []byte("first")},

@@ -72,7 +72,7 @@ var timersTests = map[string]func(*env){
 		first := store.Scheduled{
 			Key: "k", Command: "x.v1.Do", Data: []byte("first"), Due: at,
 			TraceContext: "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01",
-			Origin:       store.Origin{CausedBy: store.EventKey{Shard: 0, Seq: 7}, CorrelationID: "corr", Actor: "app"},
+			Origin:       store.Origin{CausedBy: store.ScopePosition("source", "0:7"), CorrelationID: "corr", Actor: "app"},
 		}
 		e.schedule(first)
 		e.schedule(store.Scheduled{Key: "k", Command: "x.v1.Other", Data: []byte("second"), Due: at.Add(time.Hour)})
@@ -425,7 +425,7 @@ var timersTests = map[string]func(*env){
 	// Schedules lists soonest first by command and page, and CancelScheduled records RequestUnschedule.
 	"SchedulesListsAndCancelScheduledCancels": func(e *env) {
 		at := time.Now().Add(time.Hour).Truncate(time.Millisecond)
-		causedBy := store.EventKey{Shard: 0, Seq: 7}
+		causedBy := store.ScopePosition("source", "0:7")
 		for i, key := range []string{"b", "a", "c"} {
 			sc := store.Scheduled{
 				Key: key, Command: "x.v1.Do", Data: []byte(key), Due: at.Add(time.Duration(i%2) * time.Minute),

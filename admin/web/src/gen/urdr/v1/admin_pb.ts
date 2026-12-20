@@ -462,7 +462,7 @@ export type Progress = Message<"urdr.v1.Progress"> & {
   stopped: boolean;
 
   /**
-   * The event_key ("<shard>:<seq>") it fails on (empty when unknown), when it
+   * The opaque event position it fails on (empty when unknown), when it
    * began failing there, and when that was last recorded; unset when it
    * runs fine.
    *
@@ -509,7 +509,7 @@ export type SkipFailedEventRequest = Message<"urdr.v1.SkipFailedEventRequest"> &
   name: string;
 
   /**
-   * The event_key ("<shard>:<seq>") it fails on, or empty for whichever
+   * The opaque event position it fails on, or empty for whichever
    * failing shard comes first.
    *
    * @generated from field: string event_key = 2;
@@ -857,7 +857,7 @@ export type Request = Message<"urdr.v1.Request"> & {
   name: string;
 
   /**
-   * The event_key ("<shard>:<seq>") a retry applies again, a skip gave up
+   * The opaque event position a retry applies again, a skip gave up
    * on, or an older worker stopped on.
    *
    * @generated from field: string event_key = 4;
@@ -1389,7 +1389,7 @@ export type ScheduledCommand = Message<"urdr.v1.ScheduledCommand"> & {
   attempts: number;
 
   /**
-   * The event_key ("<shard>:<seq>") of the event whose reaction scheduled
+   * The opaque event position of the event whose reaction scheduled
    * it (empty for a request), the correlation id and the actor.
    *
    * @generated from field: string caused_by = 8;

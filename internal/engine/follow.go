@@ -15,6 +15,7 @@ import (
 	"connectrpc.com/connect/v2"
 	"go.opentelemetry.io/otel/attribute"
 
+	"github.com/mashiro/urdr/internal/logcursor"
 	"github.com/mashiro/urdr/internal/tracing"
 	"github.com/mashiro/urdr/store"
 )
@@ -421,7 +422,7 @@ func (e *Engine) Await(ctx context.Context, name string, token string) (err erro
 
 // Tail streams every event after cursor on shards (all shards when empty),
 // sharing concurrent reads at identical (cursor, shards) keys.
-func (e *Engine) Tail(ctx context.Context, cursor store.Cursor, shards []int16, send func(store.Record, store.Cursor) error) error {
+func (e *Engine) Tail(ctx context.Context, cursor logcursor.Cursor, shards []int16, send func(store.Record, logcursor.Cursor) error) error {
 	w := waiter{e: e}
 	cur := cursor.Clone()
 	for {
@@ -498,11 +499,11 @@ type sharedRead struct {
 	joined  int
 	done    chan struct{}
 	records []store.Record
-	next    store.Cursor
+	next    logcursor.Cursor
 	err     error
 }
 
-func tailKey(cursor store.Cursor, shards []int16) string {
+func tailKey(cursor logcursor.Cursor, shards []int16) string {
 	enc := cursor.Encode()
 	if len(shards) == 0 {
 		return enc
@@ -519,7 +520,7 @@ func tailKey(cursor store.Cursor, shards []int16) string {
 	return b.String()
 }
 
-func (s *sharedReads) read(ctx context.Context, e *Engine, cursor store.Cursor, shards []int16, gen uint64) ([]store.Record, store.Cursor, error) {
+func (s *sharedReads) read(ctx context.Context, e *Engine, cursor logcursor.Cursor, shards []int16, gen uint64) ([]store.Record, logcursor.Cursor, error) {
 	key := tailKey(cursor, shards)
 	for {
 		s.mu.Lock()

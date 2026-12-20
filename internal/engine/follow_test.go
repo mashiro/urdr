@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mashiro/urdr/internal/logcursor"
 	"github.com/mashiro/urdr/store"
 )
 
@@ -18,7 +19,7 @@ type readStore struct {
 	release chan struct{}
 }
 
-func (s *readStore) ReadAfter(_ context.Context, cursor store.Cursor, _ []int16, _ int) ([]store.Record, store.Cursor, error) {
+func (s *readStore) ReadAfter(_ context.Context, cursor logcursor.Cursor, _ []int16, _ int) ([]store.Record, logcursor.Cursor, error) {
 	s.calls.Add(1)
 	s.started <- struct{}{}
 	<-s.release
@@ -31,8 +32,8 @@ func TestTailsAtOneCursorShareARead(t *testing.T) {
 	s := &readStore{started: make(chan struct{}, 10), release: make(chan struct{})}
 	e := New(s)
 	ctx := t.Context()
-	c1 := store.Cursor{0: 1}
-	c5 := store.Cursor{0: 5}
+	c1 := logcursor.Cursor{0: 1}
+	c5 := logcursor.Cursor{0: 5}
 	var wg sync.WaitGroup
 	results := make([][]store.Record, 3)
 	wg.Go(func() { results[0], _, _ = e.tails.read(ctx, e, c1, nil, 0) })
@@ -59,7 +60,7 @@ func TestATailWokenAfterAReadBeganReadsAgain(t *testing.T) {
 	s := &readStore{started: make(chan struct{}, 10), release: make(chan struct{})}
 	e := New(s)
 	ctx := t.Context()
-	c1 := store.Cursor{0: 1}
+	c1 := logcursor.Cursor{0: 1}
 	var wg sync.WaitGroup
 	wg.Go(func() { _, _, _ = e.tails.read(ctx, e, c1, nil, 0) })
 	<-s.started

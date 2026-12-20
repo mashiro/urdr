@@ -13,6 +13,7 @@ import (
 	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
 	"github.com/mashiro/urdr/internal/engine"
+	"github.com/mashiro/urdr/internal/logcursor"
 	"github.com/mashiro/urdr/store"
 	"github.com/mashiro/urdr/store/postgres/postgrestest"
 )
@@ -30,7 +31,7 @@ func (quietApp) Event(store.Record) (*urdrv1.AdminEvent, error) {
 	panic("no event is readable")
 }
 func (quietApp) Command(string, []byte) string { return "" }
-func (a quietApp) Tail(ctx context.Context, cursor store.Cursor, send func(store.Record, store.Cursor) error) error {
+func (a quietApp) Tail(ctx context.Context, cursor logcursor.Cursor, send func(store.Record, logcursor.Cursor) error) error {
 	return a.engine.Tail(ctx, cursor, nil, send)
 }
 

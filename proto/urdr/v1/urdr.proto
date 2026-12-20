@@ -62,7 +62,7 @@ message Metadata {
   string command = 1;
   // The run id of the command that appended the event.
   string run_id = 2;
-  // The event_key ("<shard>:<seq>") of the event whose reaction sent the
+  // The opaque event position of the event whose reaction sent the
   // command, or empty when a request ran it.
   string caused_by = 3;
   // Shared by everything that follows from one request.

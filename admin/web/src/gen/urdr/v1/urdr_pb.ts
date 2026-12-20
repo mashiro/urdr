@@ -168,7 +168,7 @@ export type Metadata = Message<"urdr.v1.Metadata"> & {
   runId: string;
 
   /**
-   * The event_key ("<shard>:<seq>") of the event whose reaction sent the
+   * The opaque event position of the event whose reaction sent the
    * command, or empty when a request ran it.
    *
    * @generated from field: string caused_by = 3;

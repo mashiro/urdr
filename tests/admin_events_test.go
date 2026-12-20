@@ -64,8 +64,9 @@ func TestAdminServiceReadsTheEventsAsJSON(t *testing.T) {
 		t.Errorf("event = %v", got)
 	}
 	wantJSON(t, got.GetEvent(), `{"deposited": {"amount": "4"}}`, true)
-	k := tokenKey(t, last.Token)
-	_, err = client.GetEvent(ctx, urdrv1.GetEventRequest_builder{EventKey: store.EventKey{Shard: k.Shard, Seq: k.Seq + 1}.String()}.Build())
+	_, err = client.GetEvent(ctx, urdrv1.GetEventRequest_builder{EventKey: localToken(last.Token)}.Build())
+	wantCode(t, err, connect.CodeInvalidArgument)
+	_, err = client.GetEvent(ctx, urdrv1.GetEventRequest_builder{EventKey: nextPosition(t, last.Token)}.Build())
 	wantCode(t, err, connect.CodeNotFound)
 
 	for _, tt := range []struct {

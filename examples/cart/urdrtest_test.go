@@ -11,7 +11,6 @@ import (
 	"github.com/mashiro/urdr"
 	"github.com/mashiro/urdr/examples/cart"
 	cartv1 "github.com/mashiro/urdr/examples/cart/gen/cart/v1"
-	"github.com/mashiro/urdr/store"
 	"github.com/mashiro/urdr/urdrtest"
 )
 
@@ -137,13 +136,13 @@ func TestObserveCartWithoutADatabase(t *testing.T) {
 		}
 		return nil
 	})
-	event := urdr.Envelope[*cartv1.CartEvent]{ID: "1", Version: 1, Event: added("apple", 2)}.WithKey(store.EventKey{Shard: 1, Seq: 1})
+	event := urdr.Envelope[*cartv1.CartEvent]{ID: "1", Version: 1, Event: added("apple", 2), Position: "example-position"}
 	for range 2 {
 		if got := urdrtest.React(t, index, carts, event); got.Err != nil {
 			t.Fatal(got.Err)
 		}
 	}
-	if len(items) != 1 || items[store.ScopePosition("urdrtest", "1:1")] != 2 {
+	if len(items) != 1 || items[event.Position] != 2 {
 		t.Fatalf("indexed items = %v", items)
 	}
 }

@@ -525,7 +525,7 @@ func TestWhatRunDoesBesidesFollowingIsTraced(t *testing.T) {
 	// Skipping the event ends the wait.
 	skip, end := tr.tracer.Start(t.Context(), "operator")
 	eventually(t, "the failing event is skipped", func() bool {
-		return mailer.SkipFailed(skip, tokenKey(t, res.Token)) == nil
+		return mailer.SkipFailed(skip, res.Token) == nil
 	})
 	end.End()
 	tr.spanWhere(t, "urdr.backoff mailer", at)
@@ -694,7 +694,7 @@ func operationsAreTraced(t *testing.T, c components) {
 
 	ctx, operator := tr.tracer.Start(t.Context(), "operator")
 	// Skipped again: not an error.
-	if err := skipper.Retry(ctx, tokenKey(t, res.Token)); err != nil {
+	if err := skipper.Retry(ctx, res.Token); err != nil {
 		t.Fatal(err)
 	}
 	if err := tr.accounts.Delete(ctx, "1"); err != nil {

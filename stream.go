@@ -445,6 +445,10 @@ func (s *Stream[S, E]) history(ctx context.Context, id string, from uint64, r st
 	if err != nil {
 		return HistoryPage[E]{}, engine.Failure(err)
 	}
+	source, err := s.app.engine.Store.Source(ctx)
+	if err != nil {
+		return HistoryPage[E]{}, engine.Failure(err)
+	}
 	page := HistoryPage[E]{Next: from}
 	if limit > 0 && len(records) > limit {
 		records, page.More = records[:limit], true
@@ -455,6 +459,7 @@ func (s *Stream[S, E]) history(ctx context.Context, id string, from uint64, r st
 		if err != nil {
 			return HistoryPage[E]{}, engine.Failure(err)
 		}
+		rec.Source = source
 		page.Events[i] = envelope(rec, event)
 	}
 	if n := len(page.Events); n > 0 {

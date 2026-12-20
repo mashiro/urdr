@@ -524,13 +524,13 @@ func TestEventsWithNoHandlerAreNotTraced(t *testing.T) {
 	urdr.React(urdr.NewReactor(tr.app, "mailer"), tr.accounts, func(_ context.Context, r urdr.Reaction[*testv1.AccountEvent]) error {
 		mu.Lock()
 		defer mu.Unlock()
-		reacted = append(reacted, r.Key().String())
+		reacted = append(reacted, r.Position)
 		return nil
 	})
 	urdr.Observe(urdr.NewReactor(tr.app, "seen"), tr.accounts, func(_ context.Context, e urdr.Delivery[*testv1.AccountEvent]) error {
 		mu.Lock()
 		defer mu.Unlock()
-		projected = append(projected, e.Key().String())
+		projected = append(projected, e.Position)
 		return nil
 	})
 	tr.migrate(t)
@@ -551,8 +551,8 @@ func TestEventsWithNoHandlerAreNotTraced(t *testing.T) {
 	// SERIALIZABLE may repeat a callback after rolling its transaction back.
 	// Every attempt must still belong only to the handled event.
 	if len(reacted) == 0 || len(projected) == 0 ||
-		slices.ContainsFunc(reacted, func(key string) bool { return key != localToken(res.Token) }) ||
-		slices.ContainsFunc(projected, func(key string) bool { return key != localToken(res.Token) }) {
+		slices.ContainsFunc(reacted, func(key string) bool { return key != res.Token }) ||
+		slices.ContainsFunc(projected, func(key string) bool { return key != res.Token }) {
 		t.Errorf("reacted to %v and projected %v, want only %s", reacted, projected, res.Token)
 	}
 	mu.Unlock()

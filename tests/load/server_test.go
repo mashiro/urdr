@@ -77,7 +77,7 @@ func TestReportDeduplicatesAcrossBatchBoundaries(t *testing.T) {
 	s := &server{reports: reports}
 	item := func(position string, quantity int32) urdr.Delivery[*loadv1.CartEvent] {
 		e := loadv1.ItemAdded_builder{Sku: "apple", Quantity: quantity}.CartEvent()
-		return urdr.Delivery[*loadv1.CartEvent]{Position: position, Envelope: urdr.Envelope[*loadv1.CartEvent]{Event: e}}
+		return urdr.Delivery[*loadv1.CartEvent]{Envelope: urdr.Envelope[*loadv1.CartEvent]{Position: position, Event: e}}
 	}
 	a, b, c := item("a", 2), item("b", 3), item("c", 7)
 	if err := s.writeReports(ctx, [][]urdr.Delivery[*loadv1.CartEvent]{{a}, {a, b}}); err != nil {
@@ -107,7 +107,7 @@ func TestFailedReportBatchLeavesNoReceipts(t *testing.T) {
 	s := &server{reports: reports}
 	delivery := func(sku string) []urdr.Delivery[*loadv1.CartEvent] {
 		event := loadv1.ItemAdded_builder{Sku: sku, Quantity: 3}.CartEvent()
-		return []urdr.Delivery[*loadv1.CartEvent]{{Position: sku, Envelope: urdr.Envelope[*loadv1.CartEvent]{Event: event}}}
+		return []urdr.Delivery[*loadv1.CartEvent]{{Envelope: urdr.Envelope[*loadv1.CartEvent]{Position: sku, Event: event}}}
 	}
 	good, bad := delivery("accepted"), delivery("rejected")
 	if err := s.writeReports(ctx, [][]urdr.Delivery[*loadv1.CartEvent]{good, bad}); err == nil {

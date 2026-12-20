@@ -20,7 +20,7 @@
 </script>
 
 {#if eventKey === undefined}
-	<Empty>That is not an event key (expected &lt;shard&gt;:&lt;seq&gt;, such as 17:40291).</Empty>
+	<Empty>Enter an event position.</Empty>
 {:else}
 	<h1 class="text-2xl font-semibold tracking-tight">Event <span class="font-mono">{eventKey}</span></h1>
 	{#if event.error}

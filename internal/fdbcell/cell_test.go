@@ -31,8 +31,8 @@ func newTestClock(t time.Time) *testClock {
 	return c
 }
 
-func (c *testClock) Now() time.Time   { return time.Unix(0, c.ns.Load()) }
-func (c *testClock) Set(t time.Time)  { c.ns.Store(t.UnixNano()) }
+func (c *testClock) Now() time.Time      { return time.Unix(0, c.ns.Load()) }
+func (c *testClock) Set(t time.Time)     { c.ns.Store(t.UnixNano()) }
 func (c *testClock) Add(d time.Duration) { c.ns.Add(int64(d)) }
 
 // openCart binds a two-shard cart gateway to one durable layout-17 database.
@@ -527,9 +527,15 @@ func TestCommitDecisionContextAndValidation(t *testing.T) {
 
 	// Invalid caused_by is rejected before staging.
 	badCause := decision("cause-stream", "k2", 0, 1)
-	badCause.SetCausedBy("not-an-event-key")
-	if _, err := g.CommitDecision(ctx, badCause); connect.CodeOf(err) != connect.CodeInvalidArgument {
-		t.Fatalf("invalid caused_by = %v, want InvalidArgument", err)
+	for _, bad := range []string{"not-an-event-key", "1:1", "s1..aA"} {
+		badCause.SetCausedBy(bad)
+		if _, err := g.CommitDecision(ctx, badCause); connect.CodeOf(err) != connect.CodeInvalidArgument {
+			t.Fatalf("invalid caused_by %q = %v, want InvalidArgument", bad, err)
+		}
+	}
+	badCause.SetCausedBy(store.ScopePosition("remote", "v1\x07abcdefghijkl"))
+	if _, err := g.CommitDecision(ctx, badCause); err != nil {
+		t.Fatalf("opaque caused_by: %v", err)
 	}
 }
 

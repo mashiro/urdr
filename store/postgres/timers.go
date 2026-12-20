@@ -28,7 +28,7 @@ func (s *Store) Schedule(ctx context.Context, sc store.Scheduled) error {
 			VALUES ($1, $2, $3, $4, $5, $5, $6, $7, $8, $9)
 			ON CONFLICT (key) DO NOTHING`,
 			sc.Key, sc.Timer, sc.Command, sc.Data, sc.Due.UTC(),
-			sc.TraceContext, sc.Origin.CausedBy.String(), sc.Origin.CorrelationID, sc.Origin.Actor,
+			sc.TraceContext, sc.Origin.CausedBy, sc.Origin.CorrelationID, sc.Origin.Actor,
 		)
 		if err != nil {
 			return err
@@ -120,7 +120,7 @@ func (s *Store) ChangeTimer(ctx context.Context, tx store.Writer, c store.TimerC
 	return tx.Exec(ctx, timerChangeSQL,
 		c.Timer, c.Key.Shard, int64(c.Key.Seq), at, recorded,
 		sc.Key, sc.Command, sc.Data, due,
-		sc.TraceContext, sc.Origin.CausedBy.String(), sc.Origin.CorrelationID, sc.Origin.Actor,
+		sc.TraceContext, sc.Origin.CausedBy, sc.Origin.CorrelationID, sc.Origin.Actor,
 		c.Schedule != nil)
 }
 
@@ -181,12 +181,7 @@ func (s *Store) Due(ctx context.Context, limit int) ([]store.Scheduled, time.Dur
 				rows.Close()
 				return err
 			}
-			cb, err := store.ParseEventKey(causedBy)
-			if err != nil {
-				rows.Close()
-				return err
-			}
-			sc.Origin.CausedBy = cb
+			sc.Origin.CausedBy = s.causePosition(causedBy)
 			due = append(due, sc)
 		}
 		rows.Close()
@@ -289,11 +284,7 @@ func (s *Store) Schedules(ctx context.Context, f store.ScheduleFilter) ([]store.
 		); err != nil {
 			return nil, err
 		}
-		cb, err := store.ParseEventKey(causedBy)
-		if err != nil {
-			return nil, err
-		}
-		sc.Origin.CausedBy = cb
+		sc.Origin.CausedBy = s.causePosition(causedBy)
 		out = append(out, sc)
 	}
 	return out, rows.Err()

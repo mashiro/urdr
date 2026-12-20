@@ -152,6 +152,9 @@ Reactors and relays deliver events **at least once**. Use:
   `(reactor, event_key, step_name)` so a partial failure does not repeat
   earlier steps.
 
+When inspecting, skipping or retrying an event, copy the complete position
+from status or the skipped list. A position from another source is rejected.
+
 ## 4. Backing up and restoring
 
 An App uses one event database. Losing it stops the App. A hot stream
