@@ -116,7 +116,7 @@ func TestAReactorSkipsTheEventItKeepsFailingOn(t *testing.T) {
 	}
 	// It goes on at once, without waiting out its backoff.
 	eventually(t, "the next event is reacted to", func() bool { return s.reacted("next") })
-	skipped, err := mail.Skipped(ctx)
+	skipped, _, err := mail.Skipped(ctx, "", 100)
 	if err != nil || len(skipped) != 1 || skipped[0].Position != stuck.Token || skipped[0].Error == "" {
 		t.Fatalf("skipped = %+v, %v; want the stuck event with its error", skipped, err)
 	}
@@ -159,7 +159,7 @@ func TestAReactorGivesUpOnAnEventAfterAWhile(t *testing.T) {
 	if since := time.Since(start); since < 300*time.Millisecond {
 		t.Errorf("gave up after %v, want 300ms", since)
 	}
-	skipped, err := mail.Skipped(ctx)
+	skipped, _, err := mail.Skipped(ctx, "", 100)
 	if err != nil || len(skipped) != 1 || skipped[0].Position != stuck.Token || skipped[0].Error == "" {
 		t.Fatalf("skipped = %+v, %v; want the stuck event with its error", skipped, err)
 	}
@@ -280,7 +280,7 @@ func TestSkipFailedEventSkipsTheEventAReactorPartitionFailsOn(t *testing.T) {
 	}
 	s.stuck.Store(false)
 	eventually(t, "the stream's next event is reacted to", func() bool { return s.reacted("stuck") })
-	skipped, err := mail.Skipped(ctx)
+	skipped, _, err := mail.Skipped(ctx, "", 100)
 	if err != nil || len(skipped) != 1 || skipped[0].Position != stuck.Token {
 		t.Errorf("skipped = %+v, %v; want the stuck event under the reactor's name", skipped, err)
 	}

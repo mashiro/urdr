@@ -8,10 +8,19 @@ import (
 	"connectrpc.com/connect/v2"
 
 	"github.com/mashiro/urdr"
+	"github.com/mashiro/urdr/internal/cellstate"
+	"github.com/mashiro/urdr/store"
 )
 
 // scheduled counts the commands scheduled in the database.
 func scheduled(t *testing.T, f *fixture) int {
+	if f.cell != nil {
+		items, err := cellstate.Schedules(t.Context(), f.cell, store.ScheduleFilter{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(items)
+	}
 	t.Helper()
 	var n int
 	if err := f.db.QueryRow(t.Context(), `SELECT count(*) FROM urdr_schedule`).Scan(&n); err != nil {
@@ -20,7 +29,8 @@ func scheduled(t *testing.T, f *fixture) int {
 	return n
 }
 
-func TestARequestSchedulesACommand(t *testing.T) {
+func TestARequestSchedulesACommand(t *testing.T) { accountApps(t, testARequestSchedulesACommand) }
+func testARequestSchedulesACommand(t *testing.T, newFixture fixtureFactory) {
 	t.Parallel()
 	ctx := urdr.WithActor(context.Background(), "user:7")
 	f := newFixture(t)
@@ -63,6 +73,9 @@ func TestARequestSchedulesACommand(t *testing.T) {
 }
 
 func TestUnscheduleCancelsAScheduledCommand(t *testing.T) {
+	accountApps(t, testUnscheduleCancelsAScheduledCommand)
+}
+func testUnscheduleCancelsAScheduledCommand(t *testing.T, newFixture fixtureFactory) {
 	t.Parallel()
 	ctx := context.Background()
 	f := newFixture(t)
@@ -86,7 +99,8 @@ func TestUnscheduleCancelsAScheduledCommand(t *testing.T) {
 	}
 }
 
-func TestAScheduledCommandNeedsAnID(t *testing.T) {
+func TestAScheduledCommandNeedsAnID(t *testing.T) { accountApps(t, testAScheduledCommandNeedsAnID) }
+func testAScheduledCommandNeedsAnID(t *testing.T, newFixture fixtureFactory) {
 	t.Parallel()
 	f := newFixture(t)
 	f.migrate(t)
@@ -97,6 +111,9 @@ func TestAScheduledCommandNeedsAnID(t *testing.T) {
 // A command that already ran under an id is not run again by a schedule
 // under that id.
 func TestASchedulePlayedAfterTheCommandRanIsReplayed(t *testing.T) {
+	accountApps(t, testASchedulePlayedAfterTheCommandRanIsReplayed)
+}
+func testASchedulePlayedAfterTheCommandRanIsReplayed(t *testing.T, newFixture fixtureFactory) {
 	t.Parallel()
 	ctx := context.Background()
 	f := newFixture(t)

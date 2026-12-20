@@ -79,7 +79,7 @@ func TestRetryingASkippedEventOfADeletedStreamClearsIt(t *testing.T) {
 	if err := skipper.Retry(ctx, res.Token); err != nil {
 		t.Fatalf("Retry = %v, want the entry cleared", err)
 	}
-	if skipped, err := skipper.Skipped(ctx); err != nil || len(skipped) != 0 {
+	if skipped, _, err := skipper.Skipped(ctx, "", 100); err != nil || len(skipped) != 0 {
 		t.Errorf("skipped = %v, %v; want none", skipped, err)
 	}
 }

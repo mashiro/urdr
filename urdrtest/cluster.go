@@ -13,6 +13,7 @@ import (
 	"connectrpc.com/connect/v2"
 	"github.com/mashiro/urdr"
 	v1 "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/internal/cellstate"
 	"github.com/mashiro/urdr/internal/logposition"
 	"github.com/mashiro/urdr/store"
 	"google.golang.org/protobuf/proto"
@@ -42,6 +43,7 @@ type Cluster struct {
 	outs    map[outcomeKey]savedOutcome
 	lanes   map[laneKey]*testLane
 	grants  map[string]laneKey
+	state   map[int32]map[string]*v1.StateEntry
 }
 
 type snapKey struct {
@@ -108,6 +110,7 @@ func NewCluster(streamTypes ...string) *Cluster {
 		outs:    map[outcomeKey]savedOutcome{},
 		lanes:   map[laneKey]*testLane{},
 		grants:  map[string]laneKey{},
+		state:   map[int32]map[string]*v1.StateEntry{},
 	}
 }
 
@@ -582,7 +585,7 @@ func (*Cluster) Close() error { return nil }
 
 // StartSubscriber initializes every shard once.
 func (c *Cluster) StartSubscriber(ctx context.Context, r *v1.StartSubscriberRequest) (*v1.StartSubscriberResponse, error) {
-	if err := c.configure(ctx, r.GetSubscriber(), r.GetFromNow(), nil); err != nil {
+	if err := c.configure(ctx, r.GetSubscriber(), r.GetFromNow(), nil, ""); err != nil {
 		return nil, err
 	}
 	return &v1.StartSubscriberResponse{}, nil
@@ -591,13 +594,13 @@ func (c *Cluster) StartSubscriber(ctx context.Context, r *v1.StartSubscriberRequ
 // PauseSubscriber blocks new grants without revoking an active one.
 func (c *Cluster) PauseSubscriber(ctx context.Context, r *v1.PauseSubscriberRequest) (*v1.PauseSubscriberResponse, error) {
 	paused := r.GetPaused()
-	if err := c.configure(ctx, r.GetSubscriber(), false, &paused); err != nil {
+	if err := c.configure(ctx, r.GetSubscriber(), false, &paused, r.GetActor()); err != nil {
 		return nil, err
 	}
 	return &v1.PauseSubscriberResponse{}, nil
 }
 
-func (c *Cluster) configure(ctx context.Context, sub string, now bool, paused *bool) error {
+func (c *Cluster) configure(ctx context.Context, sub string, now bool, paused *bool, actor string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -606,7 +609,15 @@ func (c *Cluster) configure(ctx context.Context, sub string, now bool, paused *b
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	changed := false
+	if paused != nil {
+		l := c.lanes[laneKey{sub, 0}]
+		if *paused == (l != nil && l.paused) {
+			return connect.NewError(connect.CodeFailedPrecondition, "subscriber already in requested state")
+		}
+		if _, err := c.applyState(cellstate.Control(sub, actor, *paused)); err != nil {
+			return err
+		}
+	}
 	for j, log := range c.logs {
 		k := laneKey{sub, j}
 		l := c.lanes[k]
@@ -622,11 +633,7 @@ func (c *Cluster) configure(ctx context.Context, sub string, now bool, paused *b
 		}
 		if paused != nil {
 			l.paused = *paused
-			changed = true
 		}
-	}
-	if paused != nil && !changed {
-		return connect.NewError(connect.CodeFailedPrecondition, "subscriber already in requested state")
 	}
 	return nil
 }

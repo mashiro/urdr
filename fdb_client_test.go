@@ -4,6 +4,7 @@ package urdr_test
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"connectrpc.com/connect/v2"
@@ -88,4 +89,13 @@ func TestFoundationDBCell(t *testing.T) {
 		}
 		return c
 	})
+}
+
+func TestFoundationDBCellPauseBounded(t *testing.T) {
+	name := urdr.NewID()
+	c, err := foundationdb.Open("/tmp/4500.cluster", name, name, 256, "cart")
+	if err != nil {
+		t.Fatal(err)
+	}
+	testPauseGeneration(t, c, strings.Repeat("x", 48<<10))
 }

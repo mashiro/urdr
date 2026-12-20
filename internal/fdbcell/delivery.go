@@ -17,6 +17,7 @@ import (
 	"github.com/apple/foundationdb/bindings/go/src/fdb"
 	"github.com/apple/foundationdb/bindings/go/src/fdb/tuple"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/internal/cellstate"
 	"github.com/mashiro/urdr/store"
 )
 
@@ -466,7 +467,7 @@ func (g *gateway) readReplay(ctx context.Context, r *v.ReadReplayRequest, audit 
 }
 
 func (g *gateway) StartSubscriber(ctx context.Context, r *v.StartSubscriberRequest) (*v.StartSubscriberResponse, error) {
-	if err := g.configureSubscriber(ctx, r.GetSubscriber(), r.GetFromNow(), nil); err != nil {
+	if err := g.configureSubscriber(ctx, r.GetSubscriber(), r.GetFromNow(), nil, ""); err != nil {
 		return nil, err
 	}
 	return &v.StartSubscriberResponse{}, nil
@@ -474,13 +475,13 @@ func (g *gateway) StartSubscriber(ctx context.Context, r *v.StartSubscriberReque
 
 func (g *gateway) PauseSubscriber(ctx context.Context, r *v.PauseSubscriberRequest) (*v.PauseSubscriberResponse, error) {
 	paused := r.GetPaused()
-	if err := g.configureSubscriber(ctx, r.GetSubscriber(), false, &paused); err != nil {
+	if err := g.configureSubscriber(ctx, r.GetSubscriber(), false, &paused, r.GetActor()); err != nil {
 		return nil, err
 	}
 	return &v.PauseSubscriberResponse{}, nil
 }
 
-func (g *gateway) configureSubscriber(ctx context.Context, name string, now bool, paused *bool) error {
+func (g *gateway) configureSubscriber(ctx context.Context, name string, now bool, paused *bool, actor string) error {
 	if !valid(name) {
 		return invalid()
 	}
@@ -526,6 +527,11 @@ func (g *gateway) configureSubscriber(ctx context.Context, name string, now bool
 		}
 		if paused != nil && !changed {
 			return nil, connect.NewError(connect.CodeFailedPrecondition, "subscriber already in requested state")
+		}
+		if paused != nil {
+			if _, err := g.applyState(tx, cellstate.Control(name, actor, *paused)); err != nil {
+				return nil, err
+			}
 		}
 		return &struct{}{}, nil
 	})

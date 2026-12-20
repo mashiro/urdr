@@ -515,8 +515,10 @@ urdr.ReactTo(fulfilment, orders, (*orderv1.OrderEvent).GetPlaced,
     the notice of the pause reaches it, at the latest by its next poll.
   - `reactor.SkipFailed(ctx, position)` skips the event at `Progress.Failing` (`""`
     skips the first failing shard).
-  - `reactor.Skipped(ctx)` and `reactor.Retry(ctx, position)` inspect and
-    re-run skipped events using `Skipped.Position`.
+  - `page, next, err := reactor.Skipped(ctx, after, limit)` lists skipped
+    events. Start with an empty `after` and pass `next` until it is empty.
+    Use `reactor.Retry(ctx, position)` with `Skipped.Position` to retry one.
+    A relay uses the same paging and retry methods.
 - **Answering after a reaction**: `reactor.Await(ctx, token)` waits until
   the reactor has handled the events named in a command's token (its
   reaction returned, or the event was skipped or given up on), so a handler
@@ -605,7 +607,7 @@ urdr.ReactTo(fulfilment, orders, (*orderv1.OrderEvent).GetPlaced,
   ```
   `urdr.AdminStreams(app.Streams()...)` lets it read every stream type of
   the application.
-  Or serve standalone directly from PostgreSQL via `admin.Serve(ctx, addr, s, opts...)` / `admin.Standalone(s, opts...)` with `admin.BasicAuth`, `admin.OIDCAuth`, or `admin.AuthFunc`.
+  Or serve from a migrated Cell via `admin.Serve(ctx, addr, cell, opts...)` / `admin.Standalone(cell, opts...)` with `admin.BasicAuth`, `admin.OIDCAuth`, or `admin.AuthFunc`.
 - **CLI (`cmd/urdr`)**: operates `AdminService` over Connect.
   Application administration commands include
   `status`, `pause`, `resume`, `skip [--event <position>]`,
@@ -717,7 +719,7 @@ need them — never in `urdr`, `store`, `coord`, or `publish`.
 
 | Package | Contents |
 | --- | --- |
-| `github.com/mashiro/urdr` | Core CQRS + ES API: `App`, `Stream`, `Command`, `Observe`, `ObserveTo`, `ObserveBatch`, `Cell`, `CellSetup`, `CellSubscribers`, `CellInspect`, `Connect`, `ConnectClient`, `ClusterClient`, `ClusterStatus`, `Unique`, `UniqueTx`, `Reactor`, `Relay`, `StateQuery`, `AwaitQuery`, `Awaiter`, `Paginate`, `ServeEvents`, `Expose`, `Authorized`, `AdminServer`, `WithCloser`, `ErrClosed` |
+| `github.com/mashiro/urdr` | Core CQRS + ES API: `App`, `Stream`, `Command`, `Observe`, `ObserveTo`, `ObserveBatch`, `Cell`, `CellSetup`, `CellSubscribers`, `CellInspect`, `CellState`, `Connect`, `ConnectClient`, `ClusterClient`, `ClusterStatus`, `Unique`, `UniqueTx`, `Reactor`, `Relay`, `StateQuery`, `AwaitQuery`, `Awaiter`, `Paginate`, `ServeEvents`, `Expose`, `Authorized`, `AdminServer`, `WithCloser`, `ErrClosed` |
 | `github.com/mashiro/urdr/store` | Adapter contract: `Store`, `Database`, `Events`, `Uniques`, `Log`, `Followers`, `Steps`, `Overview`, `Timers`, `RequestQueue`, `Notices`, `Tx`, `EventKey`, `Cursor`, `TokenFor` |
 | `github.com/mashiro/urdr/store/postgres` | PostgreSQL native adapter (`pgx/v5`): `Open`, `New`, `Store`, `Option`, `WithShards`, `WithOutcomeRetention`, `WithCheckpointWriters`, `WithSignal`, `WithLeases`, `WithLeaseTTL`, `WithPollInterval`, `Pool`, `Tx` |
 | `github.com/mashiro/urdr/store/foundationdb` | FoundationDB cluster client (`-tags=fdb`, cgo): `Open`, `OpenWithOptions`; its `Option`s build in every build |
@@ -981,7 +983,14 @@ readiness. Over HTTP, `Migrate` checks the original configuration and
 readiness. Schema changes run only on the server.
 
 `urdr.Cell` combines `ClusterClient`, `ClusterStatus`, `io.Closer`, `CellSetup`,
-`CellSubscribers` and `CellInspect`.
+`CellSubscribers`, `CellInspect` and `CellState`.
+`GetState` reads keys in request order, with version zero for absence.
+`ScanState` reads a prefix on one shard in byte order, starting after a
+key. `ApplyState` checks and applies a list of changes on one shard in
+order, committing all or none. A condition of -1 accepts any version.
+Failure and skip updates also check the subscriber generation read with
+the batch. A pause or resume advances that generation and records the
+operator in the same transaction.
 `Shards()` returns the log width. `ShardOf(position)` validates an event
 position and returns its shard. `ComparePositions(a, b)` returns -1, 0 or 1
 and true for positions on the same shard, or false for invalid or unrelated
@@ -1013,14 +1022,12 @@ its Ack before pulling again. While a slow handler runs, the client periodically
 up to the five-minute maximum grant age, and cancels the batch context if
 renewal aborts or reaches the deadline or maximum duration. The server
 assigns available shards.
-Different shards can finish in either order. Because `ClusterService` has
-no durable skip store, returning an error (including `urdr.Skip`) leaves
-the batch unacknowledged so the shard retries after the grant expires;
-`WithGiveUpAfter` panics on a connected App. To isolate a poison record on
-a connected App without stalling its shard, record the failed
-`Delivery.Position` and payload in an application-owned dead-letter table
-(deduplicated by `Delivery.Position`) inside the observer and return `nil`
-so the batch acknowledges.
+Different shards can finish in either order. A Cell retries a failed
+grant from the first event. Explicit `urdr.Skip` and `WithGiveUpAfter`
+record a durable skip, allowing the rest of the grant to proceed.
+Use `Retry` to run a skipped reaction again. A client implementing only
+the original `ClusterService` lacks this state service. It leaves failed
+grants unacknowledged until lease expiry.
 
 Use the complete `Delivery.Position` for receipt keys. The
 [FoundationDB client](FOUNDATIONDB.md)
@@ -1066,8 +1073,9 @@ Apps support `History`, `HistoryBefore`, `Replay`, `ReplayBatch`, `Observe`,
 `App.Status`, `urdrtest.Settle`, and OpenTelemetry lag metrics when the
 `ClusterClient` implements `urdr.ClusterStatus`, such as FoundationDB and
 `urdrtest.NewCluster`).
-Administrative history, multi-stream commands,
-`Unique`, step-recorded reactions, and timers require other modes. Use a new
+A full `Cell` also supports administration, reactions, steps, scheduled
+commands and timers. Multi-stream commands and `Unique` still require the
+embedded store. Use a new
 subscriber name to consume the log from the beginning.
 
 ### In-process cluster clients
@@ -1195,18 +1203,12 @@ FoundationDB returns a connected App. It has single-stream commands
 `Replay`, observers (`Observe`, `ObserveTo`, `ObserveBatch`), relays,
 `Await`, `Check`, `Status`, `Run` and `Serve` with the application's
 services, as [Independent storage service](#independent-storage-service)
-lists. It lacks the following, which need PostgreSQL:
-
-- **Panics when registered or served**: reactions (`React`, `ReactTo`,
-  and with them `Step` and `StepResult`), the reactor option
-  `WithGiveUpAfter`, two-stream commands (`NewCommand2`, `NewCommand2With`),
-  `NewUnique` and `ClaimUnique`.
-- **Returns `FailedPrecondition`**: `Command.Send`, timers (`Schedule`, `ScheduleAt`,
-  `Unschedule`, `Cancel`), `Stream.Delete`, and the reactor operations
-  `Retry`, `SkipFailed` and `Skipped`.
-- **Behaves differently**: `Migrate` verifies the FoundationDB binding. A command with a command ID
-  must name its stream ID: `new_id` generates one only for a command
-  without a command ID, and otherwise the command is `InvalidArgument`.
+lists. A Cell also runs `React`, `ReactTo`, `Command.Send`, `Step` and
+`StepResult`. Timers, `WithGiveUpAfter`, skipping and retrying are
+available on both databases. A keyed command with a generated stream ID
+derives the ID deterministically so a retry reaches the same stream.
+Two-stream commands, unique claims and `Stream.Delete` still require the
+embedded store.
 
 A successful `Await` means the observer acknowledged the event. A crash
 after the observer's own write can deliver the event again, so

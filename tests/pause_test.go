@@ -20,6 +20,7 @@ import (
 	"github.com/mashiro/urdr/coord/coordtest"
 	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
+	"github.com/mashiro/urdr/store/postgres"
 	"github.com/mashiro/urdr/urdrtest"
 )
 
@@ -416,9 +417,11 @@ func TestAReactionThatFailsAfterThePauseIsTriedAgainOnceResumed(t *testing.T) {
 // WithGiveUpAfter counts from the first failure after the resume: the
 // time an event failed for before the pause, and the pause, do not count.
 func TestAResumedReactorGivesUpCountingFromItsResume(t *testing.T) {
-	t.Parallel()
+	t.Run("embedded", func(t *testing.T) { resumeGiveUp(t, newFixtureOn(t, partitioned)) })
+	t.Run("cell", func(t *testing.T) { resumeGiveUp(t, newCellFixtureWith(t, []postgres.Option{postgres.WithShards(4)})) })
+}
+func resumeGiveUp(t *testing.T, f *fixture) {
 	ctx := awaitCtx(t)
-	f := newFixtureOn(t, partitioned)
 	const after = 300 * time.Millisecond
 	down := func(_ context.Context, r urdr.Reaction[*testv1.AccountEvent]) error {
 		if r.ID == "stuck" {
@@ -437,7 +440,7 @@ func TestAResumedReactorGivesUpCountingFromItsResume(t *testing.T) {
 	urdrtest.Run(t, f.app)
 	skipped := func(r *urdr.Reactor) int {
 		t.Helper()
-		sk, err := r.Skipped(ctx)
+		sk, _, err := r.Skipped(ctx, "", 100)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -577,7 +580,7 @@ func TestAPausedRelayPublishesNothingUntilItIsResumed(t *testing.T) {
 func TestAnOperatorPausesAndResumesAReactor(t *testing.T) {
 	t.Parallel()
 	ctx := awaitCtx(t)
-	f := newFixture(t)
+	f := newCellFixture(t)
 	var mails reacted
 	urdr.React(urdr.NewReactor(f.app, "mailer"), f.accounts, mails.react)
 	// The ledger keeps running while the mailer is paused.
@@ -778,6 +781,9 @@ func TestWithNewEventsOnlyDoesNothingForAReactorThatHasRun(t *testing.T) {
 // new, so that an event stored before Run first runs the reactor is
 // reacted to.
 func TestMigrateDecidesWhereANewReactorWithNewEventsOnlyStarts(t *testing.T) {
+	accountApps(t, testMigrateDecidesWhereANewReactorWithNewEventsOnlyStarts)
+}
+func testMigrateDecidesWhereANewReactorWithNewEventsOnlyStarts(t *testing.T, newFixture fixtureFactory) {
 	t.Parallel()
 	f := newFixture(t)
 	var fresh reacted

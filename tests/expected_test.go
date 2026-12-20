@@ -191,6 +191,10 @@ func TestARequestSentAgainWhileTheFirstRunsGetsItsOutcome(t *testing.T) {
 // message: a stream at another version than it expects is its decision,
 // recorded, and it is not retried.
 func TestAScheduledCommandAtAStaleVersionIsRejected(t *testing.T) {
+	accountApps(t, testAScheduledCommandAtAStaleVersionIsRejected)
+}
+
+func testAScheduledCommandAtAStaleVersionIsRejected(t *testing.T, newFixture fixtureFactory) {
 	t.Parallel()
 	ctx := context.Background()
 	f := newFixture(t)
@@ -205,10 +209,7 @@ func TestAScheduledCommandAtAStaleVersionIsRejected(t *testing.T) {
 	}
 	urdrtest.Run(t, f.app)
 	urdrtest.Settle(t, f.app)
-	var scheduled int
-	if err := f.db.QueryRow(ctx, `SELECT count(*) FROM urdr_schedule`).Scan(&scheduled); err != nil {
-		t.Fatal(err)
-	}
+	scheduled := scheduled(t, f)
 	if scheduled != 0 || f.balance(t, "1") != 20 {
 		t.Errorf("%d scheduled, balance %d; want the command rejected, not retried, and 20", scheduled, f.balance(t, "1"))
 	}

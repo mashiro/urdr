@@ -104,6 +104,21 @@ func (c *cell) Migrate(ctx context.Context) error {
 		if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(1970431090)"); err != nil {
 			return err
 		}
+		var legacyState bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM urdr_steps)
+ OR EXISTS(SELECT FROM urdr_schedule) OR EXISTS(SELECT FROM urdr_timers)
+ OR EXISTS(SELECT FROM urdr_failures) OR EXISTS(SELECT FROM urdr_skipped)
+ OR EXISTS(SELECT FROM urdr_requests)`).Scan(&legacyState); err != nil {
+			return err
+		}
+		if legacyState {
+			return errors.New("postgres: legacy reactor state cannot be opened by a Cell")
+		}
+		if _, err := tx.Exec(ctx, `CREATE TABLE IF NOT EXISTS urdr_cell_state (
+ shard int2 NOT NULL, key text COLLATE "C" NOT NULL, version int8 NOT NULL, value bytea,
+ PRIMARY KEY(shard,key))`); err != nil {
+			return err
+		}
 		var current string
 		err := tx.QueryRow(ctx, "SELECT value FROM urdr_meta WHERE key='cell_types'").Scan(&current)
 		if err == nil {

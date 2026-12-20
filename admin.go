@@ -11,6 +11,7 @@ import (
 
 	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/adminsvc"
+	"github.com/mashiro/urdr/internal/celltail"
 	"github.com/mashiro/urdr/internal/logcursor"
 	"github.com/mashiro/urdr/store"
 )
@@ -135,17 +136,17 @@ func (a *adminApp) reactor(name string) (*Reactor, error) {
 
 // Decode converts a storage record for the typed event reader.
 func (a *adminApp) Decode(rec *urdrv1.ClusterRecord) (store.Record, error) {
-	return decodeClusterRecord(rec, a.app.remote.types)
+	return celltail.Decode(rec, a.app.remote.types)
 }
 
 // OpenWatch uses operator reads, including while an audit blocks delivery.
 func (a *adminApp) OpenWatch(ctx context.Context, r *urdrv1.WatchEventsRequest) ([]store.Record, string, adminsvc.Follow, error) {
-	t := &cellTail{cell: a.app.remote.cell, operator: true}
-	records, err := t.open(ctx, r.GetCursor(), r.GetLatest())
+	t := celltail.New(a.app.remote.cell, true, nil)
+	records, err := t.Open(ctx, r.GetCursor(), r.GetLatest())
 	if err != nil {
 		return nil, "", nil, err
 	}
-	return records, t.cursor(), t.follow, nil
+	return records, t.Cursor(), t.Follow, nil
 }
 
 // CellStatus includes worker errors as well as durable storage progress.

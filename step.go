@@ -229,7 +229,7 @@ func (c *cause) claim(ctx context.Context, name string) (store.Step, bool, error
 					steps[name] = store.Step{Reactor: c.reactor, Key: c.key, Name: name, Type: st.Type, Data: st.Data}
 				}
 			} else {
-				recorded, err := c.db.Steps(ctx, c.reactor, c.key)
+				recorded, err := c.readSteps(ctx)
 				if err != nil {
 					c.stepMu.Unlock()
 					return store.Step{}, false, err
@@ -331,7 +331,12 @@ func (c *cause) record(ctx context.Context, st store.Step) (store.Step, error) {
 	}
 	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), store.RecordTimeout)
 	defer cancel()
-	st, err := c.db.RecordStep(rctx, st)
+	var err error
+	if c.app.remote != nil {
+		st, err = c.recordCellStep(rctx, st)
+	} else {
+		st, err = c.db.RecordStep(rctx, st)
+	}
 	if err == nil {
 		c.stepMu.Lock()
 		c.written = true

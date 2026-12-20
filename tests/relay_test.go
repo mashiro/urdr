@@ -379,7 +379,7 @@ func TestARelaySkipsTheEventItsPublisherRefuses(t *testing.T) {
 	if got := ids(b.messages()); !slices.Equal(got, want) {
 		t.Errorf("the broker took %v, want the events around the skipped one: %v", got, want)
 	}
-	skipped, err := relay.Skipped(ctx)
+	skipped, _, err := relay.Skipped(ctx, "", 100)
 	if err != nil || len(skipped) != 1 || skipped[0].Position != unlucky {
 		t.Fatalf("skipped = %+v (err %v), want the refused event", skipped, err)
 	}

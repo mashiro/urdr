@@ -1,0 +1,134 @@
+package postgres
+
+import (
+	"context"
+
+	"connectrpc.com/connect/v2"
+	"github.com/jackc/pgx/v5"
+	v "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/internal/cellstate"
+	"github.com/mashiro/urdr/store"
+)
+
+type stateReader interface {
+	Query(context.Context, string, ...any) (pgx.Rows, error)
+}
+
+func readState(ctx context.Context, db stateReader, j int32, keys []string) (map[string]*v.StateEntry, error) {
+	rows, err := db.Query(ctx, "SELECT key,version,value FROM urdr_cell_state WHERE shard=$1 AND key=ANY($2::text[])", j, keys)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]*v.StateEntry{}
+	for rows.Next() {
+		var e v.StateEntry_builder
+		if err := rows.Scan(&e.Key, &e.Version, &e.Value); err != nil {
+			return nil, err
+		}
+		out[e.Key] = e.Build()
+	}
+	return out, rows.Err()
+}
+
+func (c *cell) GetState(ctx context.Context, r *v.GetStateRequest) (*v.GetStateResponse, error) {
+	if err := cellstate.Validate(c.Shards(), r.GetShard(), r.GetKeys()...); err != nil {
+		return nil, err
+	}
+	var marker *v.StateEntry
+	var curr map[string]*v.StateEntry
+	var err error
+	if name := r.GetSubscriber(); name != "" {
+		err = c.db.runTx(ctx, func(tx pgx.Tx) error {
+			k := cellstate.GenerationKey(name)
+			ms, e := readState(ctx, tx, 0, []string{k})
+			if e != nil {
+				return e
+			}
+			marker = ms[k]
+			curr, e = readState(ctx, tx, r.GetShard(), r.GetKeys())
+			return e
+		})
+	} else {
+		curr, err = readState(ctx, c.db.pool, r.GetShard(), r.GetKeys())
+	}
+	if err != nil {
+		return nil, storageError(err)
+	}
+	return cellstate.Snapshot(cellstate.Entries(r.GetKeys(), curr), marker)
+}
+
+func (c *cell) ScanState(ctx context.Context, r *v.ScanStateRequest) (*v.ScanStateResponse, error) {
+	if err := cellstate.Validate(c.Shards(), r.GetShard()); err != nil {
+		return nil, err
+	}
+	f := store.StreamFilter{Prefix: r.GetPrefix(), After: r.GetAfter()}
+	from, _, to := f.Bounds()
+	rows, err := c.db.pool.Query(ctx, `SELECT key,version,value FROM urdr_cell_state
+ WHERE shard=$1 AND key>=$2 AND key>$3 AND ($4::text='' OR key<$4) ORDER BY key LIMIT $5`, r.GetShard(), from, r.GetAfter(), to, r.GetLimit())
+	if err != nil {
+		return nil, storageError(err)
+	}
+	defer rows.Close()
+	out := v.ScanStateResponse_builder{}
+	for rows.Next() {
+		var e v.StateEntry_builder
+		if err := rows.Scan(&e.Key, &e.Version, &e.Value); err != nil {
+			return nil, storageError(err)
+		}
+		out.Entries = append(out.Entries, e.Build())
+	}
+	if err := rows.Err(); err != nil {
+		return nil, storageError(err)
+	}
+	return out.Build(), nil
+}
+
+func (c *cell) ApplyState(ctx context.Context, r *v.ApplyStateRequest) (*v.ApplyStateResponse, error) {
+	j, keys := r.GetShard(), cellstate.Keys(r)
+	if err := cellstate.Validate(c.Shards(), j, keys...); err != nil {
+		return nil, err
+	}
+	err := c.db.runTx(ctx, func(tx pgx.Tx) error {
+		return applyStateTx(ctx, tx, r)
+	})
+	if err != nil {
+		if connect.CodeOf(err) != connect.CodeUnknown {
+			return nil, err
+		}
+		return nil, storageError(err)
+	}
+	return &v.ApplyStateResponse{}, nil
+}
+
+func applyStateTx(ctx context.Context, tx pgx.Tx, r *v.ApplyStateRequest) error {
+	j, keys := r.GetShard(), cellstate.Keys(r)
+	if name := r.GetSubscriber(); name != "" {
+		k := cellstate.GenerationKey(name)
+		marker, err := readState(ctx, tx, 0, []string{k})
+		if err != nil {
+			return err
+		}
+		if err := cellstate.CheckGeneration(marker[k], r.GetGeneration()); err != nil {
+			return err
+		}
+	}
+	curr, err := readState(ctx, tx, j, keys)
+	if err != nil {
+		return err
+	}
+	next, err := cellstate.Update(curr, r)
+	if err != nil {
+		return err
+	}
+	batch := new(pgx.Batch)
+	for _, k := range keys {
+		if e := next[k]; e == nil {
+			batch.Queue("DELETE FROM urdr_cell_state WHERE shard=$1 AND key=$2", j, k)
+		} else {
+			batch.Queue(`INSERT INTO urdr_cell_state(shard,key,version,value) VALUES($1,$2,$3,$4)
+ ON CONFLICT(shard,key) DO UPDATE SET version=excluded.version,value=excluded.value`, j, k, e.GetVersion(), e.GetValue())
+		}
+	}
+	return tx.SendBatch(ctx, batch).Close()
+}

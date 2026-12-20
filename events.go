@@ -17,6 +17,7 @@ import (
 	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
 	"github.com/mashiro/urdr/internal/adminsvc"
+	"github.com/mashiro/urdr/internal/celltail"
 	"github.com/mashiro/urdr/internal/engine"
 	"github.com/mashiro/urdr/internal/logcursor"
 	"github.com/mashiro/urdr/store"
@@ -301,9 +302,9 @@ func (s *EventService) Subscribe(ctx context.Context, req *urdrv1.SubscribeReque
 		return nil
 	}
 	if s.app.remote != nil {
-		tail := cellTail{cell: s.app.remote.cell, shards: req.GetShards()}
-		if _, err = tail.open(ctx, req.GetCursor(), 0); err == nil {
-			err = tail.follow(ctx, send)
+		tail := celltail.New(s.app.remote.cell, false, req.GetShards())
+		if _, err = tail.Open(ctx, req.GetCursor(), 0); err == nil {
+			err = tail.Follow(ctx, send)
 		}
 	} else {
 		err = s.tailStore(ctx, req, send)

@@ -277,6 +277,16 @@ func runCrashChild(at string) {
 	if err != nil {
 		fail(err)
 	}
+	if at == crashBeforeCellAck {
+		c, err := postgres.NewCell(ctx, pool, []string{"account"}, postgres.WithShards(4))
+		if err != nil {
+			fail(err)
+		}
+		f, _ := crashCellApp(&beforeAck{Cell: c, crash: crash}, os.Getenv(envCrashMails))
+		f.app.Run(ctx)
+		fail(ctx.Err())
+		return
+	}
 	s := postgres.New(pool, postgres.WithLeaseTTL(2*time.Second))
 	bonusAfter := time.Hour
 	switch at {

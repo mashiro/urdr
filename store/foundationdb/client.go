@@ -47,6 +47,7 @@ type cellClient interface {
 	urdr.ClusterClient
 	urdr.CellSubscribers
 	urdr.CellInspect
+	urdr.CellState
 	Migrate(context.Context) error
 	Audit(context.Context) error
 	SubscriberProgress(context.Context, []string) ([]fdbcell.SubscriberProgress, error)

@@ -56,7 +56,7 @@ among others; the backend section lists them.
   or Redis Streams (`publish/redis`).
 - **Operations**: retrying or skipping failed deliveries,
   pausing/resuming reactors, exact O(1) lag metrics, an admin service with
-  a web console (embedded or standalone against PostgreSQL), the `urdr`
+  a web console (embedded or standalone against a Cell), the `urdr`
   CLI, gRPC reflection, snapshots, stream history and deletion, and
   OpenTelemetry via the `otel` extension.
 - **PostgreSQL standalone or with Redis**: runs with PostgreSQL alone

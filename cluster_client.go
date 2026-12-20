@@ -6,17 +6,19 @@ import (
 	"log/slog"
 	"net/http"
 	"slices"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"connectrpc.com/connect/v2"
+	"go.opentelemetry.io/otel/trace"
+
 	v1 "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
+	"github.com/mashiro/urdr/internal/cellstate"
+	"github.com/mashiro/urdr/internal/celltail"
 	"github.com/mashiro/urdr/internal/engine"
 	"github.com/mashiro/urdr/store"
-	"go.opentelemetry.io/otel/trace"
 )
 
 // ClusterClient serves a fixed set of stream types through the cluster protocol.
@@ -187,11 +189,12 @@ func (s *Stream[S, E]) remoteFold(ctx context.Context, id string, through uint64
 	}
 }
 
-func (c *Command[S, C]) executeRemote(ctx context.Context, cmd C, refs []store.StreamRef, key string, hash []byte, expected uint64, meta store.Metadata, traceParent string) (Result[S], error) {
+func (c *Command[S, C]) executeRemote(ctx context.Context, cmd C, refs []store.StreamRef, key string, hash []byte, expected uint64, meta store.Metadata, traceParent string, authorizeOnce bool) (Result[S], error) {
 	var zero Result[S]
 	if len(refs) != 1 {
 		return zero, singleStoreError()
 	}
+	staleDecides := authorizeOnce
 	ephemeral := key == ""
 	if ephemeral {
 		key = "generated/" + NewID()
@@ -229,6 +232,12 @@ func (c *Command[S, C]) executeRemote(ctx context.Context, cmd C, refs []store.S
 				foldCtx = context.WithValue(ctx, historyPrefix{refs[0], req.GetHistoryAfterVersion()}, lookup.GetHistory())
 			}
 		}
+		if authorizeOnce {
+			if err := c.authorized(ctx, cmd); err != nil {
+				return zero, err
+			}
+			authorizeOnce = false
+		}
 		if !prepared && c.load != nil {
 			var err error
 			input, err = c.load(ctx, cmd)
@@ -262,7 +271,10 @@ func (c *Command[S, C]) executeRemote(ctx context.Context, cmd C, refs []store.S
 		var next S
 		var events [][]store.NewEvent
 		if expected != 0 && versions[0] != expected {
-			return zero, connect.NewError(connect.CodeAborted, "unexpected stream version")
+			if !staleDecides {
+				return zero, connect.NewError(connect.CodeAborted, "unexpected stream version")
+			}
+			err = connect.Errorf(connect.CodeFailedPrecondition, "%s is at version %d, not %d", refs[0], versions[0], expected)
 		} else {
 			events, next, err = c.decide(ctx, state, cmd, input)
 		}
@@ -436,8 +448,15 @@ func (a *App) runRemote(ctx context.Context, c *runConfig) {
 		}
 	}
 	var wg sync.WaitGroup
+	if a.remote.cell != nil {
+		wg.Go(func() { a.runCellRequests(ctx, c) })
+		wg.Go(func() { a.record(ctx, nil) })
+	}
+	if a.remote.cell != nil && c.runs(Schedules) && len(a.commands) > 0 {
+		wg.Go(func() { a.runCellTimers(ctx) })
+	}
 	for _, r := range a.reactors {
-		if !c.runs(r) || len(r.handlers) == 0 {
+		if !c.runs(r.asFollower()) || (len(r.handlers) == 0 && a.remote.cell == nil) {
 			continue
 		}
 		for range r.workers {
@@ -469,50 +488,6 @@ func (a *App) runRemote(ctx context.Context, c *runConfig) {
 	wg.Wait()
 }
 
-// remoteRecord retains the entire scoped identity for nonnumeric remote positions.
-func remoteRecord(token string) (store.Record, error) {
-	source, pos, err := store.PositionSource(token)
-	if err != nil || pos == "" {
-		return store.Record{}, connect.NewError(connect.CodeDataLoss, "invalid remote position")
-	}
-	if len(pos) == 15 && strings.HasPrefix(pos, "v1") && token == store.ScopePosition(source, pos) {
-		return store.Record{Source: source, RemotePosition: token, Shard: int16(pos[2])}, nil
-	}
-	key, err := store.ParseEventKey(pos)
-	if err != nil {
-		return store.Record{}, err
-	}
-	return store.Record{Source: source, Shard: key.Shard, Seq: key.Seq}, nil
-}
-
-func decodeClusterRecord(rec *v1.ClusterRecord, allowedTypes []string) (store.Record, error) {
-	record, err := remoteRecord(rec.GetPosition())
-	if err != nil {
-		return store.Record{}, err
-	}
-	if len(allowedTypes) > 0 && !slices.Contains(allowedTypes, rec.GetStreamType()) {
-		return store.Record{}, connect.NewError(connect.CodeDataLoss, "unknown stream type")
-	}
-	record.Stream = store.StreamRef{ID: rec.GetStreamId(), Type: rec.GetStreamType()}
-	record.Version = rec.GetVersion()
-	record.RecordedAt = time.UnixMicro(rec.GetRecordedMicros())
-	record.Metadata.Command = rec.GetCommand()
-	record.Metadata.RunID = rec.GetRunId()
-	record.Metadata.CorrelationID = rec.GetCorrelationId()
-	record.Metadata.Actor = rec.GetActor()
-	record.TraceContext = rec.GetTraceParent()
-	if cb := rec.GetCausedBy(); cb != "" {
-		_, _, err := store.PositionSource(cb)
-		if err != nil {
-			return store.Record{}, connect.NewError(connect.CodeDataLoss, "invalid caused_by position")
-		}
-		record.Metadata.CausedBy = cb
-	}
-	record.Case = rec.GetEvent().GetEventCase()
-	record.Data = rec.GetEvent().GetData()
-	return record, nil
-}
-
 func (s *Stream[S, E]) remoteHistory(ctx context.Context, id string, from uint64, r store.Range) (HistoryPage[E], error) {
 	page := HistoryPage[E]{Next: from}
 	want := r.Limit
@@ -539,7 +514,7 @@ func (s *Stream[S, E]) remoteHistory(ctx context.Context, id string, from uint64
 				if rec.GetStreamId() != id || rec.GetStreamType() != s.typ {
 					return HistoryPage[E]{}, connect.NewError(connect.CodeDataLoss, "history stream mismatch")
 				}
-				record, err := decodeClusterRecord(rec, nil)
+				record, err := celltail.Decode(rec, nil)
 				if err != nil {
 					return HistoryPage[E]{}, err
 				}
@@ -586,7 +561,7 @@ func (s *Stream[S, E]) remoteHistory(ctx context.Context, id string, from uint64
 			if rec.GetStreamId() != id || rec.GetStreamType() != s.typ {
 				return HistoryPage[E]{}, connect.NewError(connect.CodeDataLoss, "history stream mismatch")
 			}
-			record, err := decodeClusterRecord(rec, nil)
+			record, err := celltail.Decode(rec, nil)
 			if err != nil {
 				return HistoryPage[E]{}, err
 			}
@@ -652,7 +627,7 @@ func (s *Stream[S, E]) remoteReplayBatch(ctx context.Context, apply func(context
 					if rec.GetStreamType() != s.typ {
 						continue
 					}
-					record, err := decodeClusterRecord(rec, nil)
+					record, err := celltail.Decode(rec, nil)
 					if err != nil {
 						return err
 					}
@@ -848,7 +823,7 @@ func (r *Reactor) pull(ctx context.Context) error {
 	}
 	var records []store.Record
 	for _, rec := range batch.GetRecords() {
-		record, err := decodeClusterRecord(rec, c.types)
+		record, err := celltail.Decode(rec, c.types)
 		if err != nil {
 			return err
 		}
@@ -866,9 +841,12 @@ func (r *Reactor) pull(ctx context.Context) error {
 	})
 	defer stopRenew()
 	var runErr error
-	if len(records) > 0 {
+	var forget []cellCleanup
+	if len(records) > 0 && c.cell != nil {
+		forget, runErr = r.deliverCell(batchCtx, records)
+	} else if len(records) > 0 {
 		if r.relay != nil || r.batch != nil {
-			runErr = r.runRemoteBatch(batchCtx, records)
+			_, runErr = r.runRemoteBatch(batchCtx, records)
 			r.setErr(workerShard{records[0].Source, records[0].Shard}, runErr)
 		} else {
 			for _, rec := range records {
@@ -901,10 +879,21 @@ func (r *Reactor) pull(ctx context.Context) error {
 	finalGrantID := grantID
 	grantMu.Unlock()
 	_, err = c.Ack(ctx, v1.AckRequest_builder{Subscriber: r.name, GrantId: finalGrantID}.Build())
+	if err == nil {
+		for _, item := range forget {
+			clean := cellstate.ForgetSteps
+			if item.skipped {
+				clean = cellstate.ForgetRetry
+			}
+			if e := clean(ctx, c.cell, r.name, item.position); e != nil {
+				return e
+			}
+		}
+	}
 	return err
 }
 
-func (r *Reactor) runRemoteBatch(ctx context.Context, records []store.Record) error {
+func (r *Reactor) runRemoteBatch(ctx context.Context, records []store.Record) (int, error) {
 	var n int
 	var err error
 	var incomplete string
@@ -916,9 +905,9 @@ func (r *Reactor) runRemoteBatch(ctx context.Context, records []store.Record) er
 		incomplete = "urdr: remote batch observer did not consume all records"
 	}
 	if err == nil && n != len(records) {
-		return errors.New(incomplete)
+		return n, errors.New(incomplete)
 	}
-	return err
+	return n, err
 }
 
 func (r *Reactor) observeRemote(ctx context.Context, rec store.Record) (err error) {
@@ -962,6 +951,6 @@ func (r *Reactor) pauseRemote(ctx context.Context, paused bool) error {
 	if r.app.remote.cell == nil {
 		return singleStoreError()
 	}
-	_, err := r.app.remote.cell.PauseSubscriber(ctx, v1.PauseSubscriberRequest_builder{Subscriber: r.name, Paused: paused}.Build())
+	_, err := r.app.remote.cell.PauseSubscriber(ctx, v1.PauseSubscriberRequest_builder{Subscriber: r.name, Paused: paused, Actor: ActorFrom(ctx)}.Build())
 	return err
 }

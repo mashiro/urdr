@@ -152,7 +152,7 @@ func testWatchEventsSendsOnlyTheStreamTypesItCanRead(t *testing.T, newFixture fi
 
 func TestStandaloneWatchesTheEventsOtherProcessesAppend(t *testing.T) {
 	t.Parallel()
-	f := newFixture(t)
+	f := newCellFixture(t)
 	f.migrate(t)
 	run(t, f.app)
 	client := standaloneClient(t, f)

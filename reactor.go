@@ -17,7 +17,9 @@ import (
 	"google.golang.org/protobuf/reflect/protoreflect"
 
 	"github.com/mashiro/urdr/internal/adminsvc"
+	"github.com/mashiro/urdr/internal/cellstate"
 	"github.com/mashiro/urdr/internal/engine"
+	"github.com/mashiro/urdr/internal/idempotency"
 	"github.com/mashiro/urdr/internal/testreact"
 	"github.com/mashiro/urdr/internal/tracing"
 	"github.com/mashiro/urdr/store"
@@ -95,7 +97,7 @@ func NewReactor(app *App, name string, opts ...ReactorOption) *Reactor {
 	if r.newEventsOnly && app.remote != nil && app.remote.cell == nil {
 		app.singleStore("WithNewEventsOnly")
 	}
-	if r.giveUpAfter > 0 && app.remote != nil {
+	if r.giveUpAfter > 0 && app.remote != nil && app.remote.cell == nil {
 		panic("urdr: WithGiveUpAfter is not supported on a connected App")
 	}
 	app.reactors = append(app.reactors, r)
@@ -170,6 +172,9 @@ func (c *cause) write(s store.Store) func(context.Context, store.Writer) error {
 
 func (c *cause) nextKey() string {
 	c.issued++
+	if c.app != nil && c.app.remote != nil {
+		return "reaction/" + idempotency.Key(c.eventRecord.Position(), c.reactor, "", uint64(c.issued), "command")
+	}
 	return reactionKey(c.reactor, c.key, c.issued)
 }
 
@@ -183,7 +188,9 @@ func (c *cause) changeTimer(command, id string, sc *store.Scheduled) {
 
 // React registers a handler for stream's events on reactor r.
 func React[S State[S, E], E proto.Message](r *Reactor, stream *Stream[S, E], fn func(ctx context.Context, r Reaction[E]) error) {
-	r.app.singleStore("React")
+	if r.app.remote != nil && r.app.remote.cell == nil {
+		r.app.singleStore("React")
+	}
 	react(r, stream, nil, fn)
 }
 
@@ -216,7 +223,9 @@ func react[S State[S, E], E proto.Message](r *Reactor, stream *Stream[S, E], cas
 // ReactTo registers a handler for a single event case of stream on reactor r.
 func ReactTo[S State[S, E], E, V proto.Message](r *Reactor, stream *Stream[S, E], get func(E) V,
 	fn func(ctx context.Context, r Reaction[E], event V) error) {
-	r.app.singleStore("ReactTo")
+	if r.app.remote != nil && r.app.remote.cell == nil {
+		r.app.singleStore("ReactTo")
+	}
 	react(r, stream, casesTaken(stream.oneof, get), func(ctx context.Context, re Reaction[E]) error {
 		if v := get(re.Event); v.ProtoReflect().IsValid() {
 			return fn(ctx, re, v)
@@ -323,13 +332,45 @@ type skipError struct{ err error }
 func (e skipError) Error() string { return e.err.Error() }
 func (e skipError) Unwrap() error { return e.err }
 
-// Skipped returns events r gave up on.
-func (r *Reactor) Skipped(ctx context.Context) ([]Skipped, error) {
-	return skipped(ctx, r.app, r.name)
+// Skipped lists one page of skipped events. Pass the next position as
+// after to continue. The last page has an empty next position.
+func (r *Reactor) Skipped(ctx context.Context, after string, limit int) ([]Skipped, string, error) {
+	if r.app.remote != nil && r.app.remote.cell != nil {
+		page, next, err := cellstate.ListSkipped(ctx, r.app.remote.cell, r.name, after, limit)
+		if err != nil {
+			return nil, "", err
+		}
+		out := make([]Skipped, len(page))
+		for i, sk := range page {
+			out[i] = Skipped(sk)
+		}
+		return out, next, nil
+	}
+	out, err := skipped(ctx, r.app, r.name)
+	if err != nil {
+		return nil, "", err
+	}
+	if after != "" {
+		i := slices.IndexFunc(out, func(s Skipped) bool { return s.Position == after })
+		if i < 0 {
+			return nil, "", connect.NewError(connect.CodeInvalidArgument, "unknown skipped position")
+		}
+		out = out[i+1:]
+	}
+	if limit <= 0 {
+		limit = 100
+	}
+	if limit < len(out) {
+		return out[:limit], out[limit-1].Position, nil
+	}
+	return out, "", nil
 }
 
 // Retry reacts again to a skipped event.
 func (r *Reactor) Retry(ctx context.Context, position string) error {
+	if r.app.remote != nil && r.app.remote.cell != nil {
+		return r.retryCell(ctx, position)
+	}
 	if r.app.remote != nil {
 		return singleStoreError()
 	}
@@ -367,6 +408,9 @@ func (r *Reactor) retry(ctx context.Context, st store.Store, key store.EventKey)
 
 // SkipFailed skips the event at position, or the first failing shard if empty.
 func (r *Reactor) SkipFailed(ctx context.Context, position string) (err error) {
+	if r.app.remote != nil && r.app.remote.cell != nil {
+		return r.skipCell(ctx, position)
+	}
 	if r.app.remote != nil {
 		return singleStoreError()
 	}

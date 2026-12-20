@@ -231,7 +231,7 @@ func TestAdminServerServesTheConsoleBesideAdminService(t *testing.T) {
 
 func TestStandaloneServesTheConsole(t *testing.T) {
 	t.Parallel()
-	s := postgrestest.Open(t)
+	s := migrated(t)
 	srv := httptest.NewServer(admin.Standalone(s))
 	t.Cleanup(srv.Close)
 	res, index := get(t, srv.URL+"/")

@@ -93,6 +93,7 @@ func Run(t *testing.T, c urdr.Cell) {
 		t.Fatal(positions)
 	}
 	checkInspection(t, c, p, q)
+	checkState(t, c)
 	checkSubscribers(t, c, q)
 }
 
@@ -264,5 +265,67 @@ func checkInspection(t *testing.T, c urdr.Cell, p, q string) {
 		if err != nil || a.GetTotalEvents() != 2 || a.GetPartial() != (limit == 1) || len(a.GetCounts()) != 1 || a.GetCounts()[0].GetCount() != limit || a.GetCounts()[0].GetEvent() != "added" {
 			t.Fatal(a, err)
 		}
+	}
+}
+
+func checkState(t *testing.T, c urdr.Cell) {
+	t.Helper()
+	ctx := t.Context()
+	apply := func(changes ...*v.StateChange) error {
+		_, err := c.ApplyState(ctx, v.ApplyStateRequest_builder{Changes: changes}.Build())
+		return err
+	}
+	put := func(k string, data []byte, version int64) *v.StateChange {
+		return v.StateChange_builder{Key: k, Value: data, IfVersion: version}.Build()
+	}
+	get := func(shard int32, keys ...string) []*v.StateEntry {
+		t.Helper()
+		res, err := c.GetState(ctx, v.GetStateRequest_builder{Shard: shard, Keys: keys}.Build())
+		if err != nil || len(res.GetEntries()) != len(keys) {
+			t.Fatal(res, err)
+		}
+		return res.GetEntries()
+	}
+	if got := get(0, "step/b")[0]; got.GetVersion() != 0 || got.GetKey() != "step/b" {
+		t.Fatal(got)
+	}
+	large := make([]byte, 150000)
+	large[149999] = 9
+	if err := apply(put("step/b", large, 0), put("step/a", nil, -1), put("timer/a", nil, 0)); err != nil {
+		t.Fatal(err)
+	}
+	large[0] = 5
+	if err := apply(put("step/c", nil, 0), put("step/b", nil, 0)); connect.CodeOf(err) != connect.CodeAborted {
+		t.Fatal(err)
+	}
+	got := get(0, "step/c", "step/b", "timer/a")
+	if got[0].GetVersion() != 0 || got[1].GetVersion() != 1 || len(got[1].GetValue()) != 150000 || got[1].GetValue()[0] != 0 || got[1].GetValue()[149999] != 9 || got[2].GetVersion() != 1 {
+		t.Fatal("atomic state change or large value mismatch")
+	}
+	for _, after := range []string{"", "step/a"} {
+		out, err := c.ScanState(ctx, v.ScanStateRequest_builder{Prefix: "step/", After: after, Limit: 1}.Build())
+		if err != nil || len(out.GetEntries()) != 1 || out.GetEntries()[0].GetKey() <= after || out.GetEntries()[0].GetKey() > "step/b" {
+			t.Fatal(out, err)
+		}
+	}
+	if c.Shards() > 1 && get(1, "step/b")[0].GetVersion() != 0 {
+		t.Fatal("state crossed shards")
+	}
+	errs := make(chan error, 2)
+	for range 2 {
+		go func() { errs <- apply(put("step/b", []byte{2}, 1)) }()
+	}
+	a, b := <-errs, <-errs
+	if a == nil {
+		a, b = b, a
+	}
+	if b != nil || connect.CodeOf(a) != connect.CodeAborted || get(0, "step/b")[0].GetVersion() != 2 {
+		t.Fatal(a, b)
+	}
+	if err := apply(v.StateChange_builder{Key: "step/b", Delete: true, IfVersion: 2}.Build()); err != nil || get(0, "step/b")[0].GetVersion() != 0 {
+		t.Fatal(err)
+	}
+	if _, err := c.ScanState(ctx, v.ScanStateRequest_builder{Shard: int32(c.Shards()), Limit: 1}.Build()); connect.CodeOf(err) != connect.CodeInvalidArgument {
+		t.Fatal(err)
 	}
 }

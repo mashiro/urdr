@@ -283,7 +283,7 @@ tag; old snapshots are ignored when the state version changes.
 - Processes register their stream types, event unions,
   reactors, and commands in `urdr_registry` so the admin service, CLI
   (`urdr`), and web console work both embedded and standalone against
-  PostgreSQL alone.
+  PostgreSQL alone in embedded mode. The standalone console reads a Cell.
 - Exact lag (`EventsBehind`) and oldest-event age are computed directly
   from the 64-row `urdr_shards` / `urdr_followers` join without scanning
   `urdr_events`.
@@ -362,6 +362,12 @@ model and the acknowledgement.
 On a Cell, a subscriber starts once at the beginning or at the current ends
 of all shards. A pause applies to every shard. It prevents new grants and
 preserves the right to acknowledge an outstanding grant until it expires.
+Each grant is acknowledged in full. When a handler fails, delivery
+starts again at the first event of the grant. Durable skip markers suppress
+individual events. A step result or timer change commits before Ack under
+a deterministic key. An operator retry retains a skipped event's steps
+until it succeeds. The standalone console discovers stream, command and
+reactor descriptions through the Cell registry on shard zero.
 The operator can inspect a log even when a FoundationDB audit has stopped
 delivery. A watch reads a bounded initial selection and continues after
 the same shard cuts. External subscribers go through the replay audit

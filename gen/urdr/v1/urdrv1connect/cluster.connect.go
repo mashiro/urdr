@@ -18,6 +18,8 @@ const (
 	CellSubscribersServiceName = "urdr.v1.CellSubscribersService"
 	// CellInspectServiceName is the fully-qualified name of the CellInspectService service.
 	CellInspectServiceName = "urdr.v1.CellInspectService"
+	// CellStateServiceName is the fully-qualified name of the CellStateService service.
+	CellStateServiceName = "urdr.v1.CellStateService"
 )
 
 // These constants are the procedure names of the RPCs defined in this package. They're exposed at
@@ -70,6 +72,13 @@ const (
 	// CellInspectServiceReadActivityProcedure is the procedure name of the CellInspectService's
 	// ReadActivity RPC.
 	CellInspectServiceReadActivityProcedure = "/urdr.v1.CellInspectService/ReadActivity"
+	// CellStateServiceGetStateProcedure is the procedure name of the CellStateService's GetState RPC.
+	CellStateServiceGetStateProcedure = "/urdr.v1.CellStateService/GetState"
+	// CellStateServiceScanStateProcedure is the procedure name of the CellStateService's ScanState RPC.
+	CellStateServiceScanStateProcedure = "/urdr.v1.CellStateService/ScanState"
+	// CellStateServiceApplyStateProcedure is the procedure name of the CellStateService's ApplyState
+	// RPC.
+	CellStateServiceApplyStateProcedure = "/urdr.v1.CellStateService/ApplyState"
 )
 
 var (
@@ -712,6 +721,142 @@ func (h cellInspectServiceHandler) readActivity(ctx context.Context, _ connect.S
 		return err
 	}
 	res, err := h.svc.ReadActivity(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+var (
+	cellStateServiceGetStateSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_urdr_v1_cluster_proto.Services().ByName("CellStateService").Methods().ByName("GetState"),
+			Procedure:  CellStateServiceGetStateProcedure,
+		}
+	})
+	cellStateServiceScanStateSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_urdr_v1_cluster_proto.Services().ByName("CellStateService").Methods().ByName("ScanState"),
+			Procedure:  CellStateServiceScanStateProcedure,
+		}
+	})
+	cellStateServiceApplyStateSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_urdr_v1_cluster_proto.Services().ByName("CellStateService").Methods().ByName("ApplyState"),
+			Procedure:  CellStateServiceApplyStateProcedure,
+		}
+	})
+)
+
+// CellStateServiceClient is a client for the urdr.v1.CellStateService service.
+type CellStateServiceClient interface {
+	GetState(context.Context, *v1.GetStateRequest) (*v1.GetStateResponse, error)
+	ScanState(context.Context, *v1.ScanStateRequest) (*v1.ScanStateResponse, error)
+	ApplyState(context.Context, *v1.ApplyStateRequest) (*v1.ApplyStateResponse, error)
+}
+
+// NewCellStateServiceClient constructs a client for the urdr.v1.CellStateService service. Multiple
+// service clients may share a single connect.Client.
+func NewCellStateServiceClient(client *connect.Client) CellStateServiceClient {
+	return &cellStateServiceClient{client: client}
+}
+
+// CellStateServiceHandler is an implementation of the urdr.v1.CellStateService service.
+type CellStateServiceHandler interface {
+	GetState(context.Context, *v1.GetStateRequest) (*v1.GetStateResponse, error)
+	ScanState(context.Context, *v1.ScanStateRequest) (*v1.ScanStateResponse, error)
+	ApplyState(context.Context, *v1.ApplyStateRequest) (*v1.ApplyStateResponse, error)
+}
+
+// RegisterCellStateServiceHandler registers svc as the urdr.v1.CellStateService implementation on
+// server.
+func RegisterCellStateServiceHandler(server *connect.Server, svc CellStateServiceHandler) {
+	adapter := cellStateServiceHandler{svc: svc}
+	server.Register(
+		connect.Method{Spec: cellStateServiceGetStateSpec(), Handler: adapter.getState},
+		connect.Method{Spec: cellStateServiceScanStateSpec(), Handler: adapter.scanState},
+		connect.Method{Spec: cellStateServiceApplyStateSpec(), Handler: adapter.applyState},
+	)
+}
+
+// UnimplementedCellStateServiceHandler returns CodeUnimplemented from all methods.
+type UnimplementedCellStateServiceHandler struct{}
+
+func (UnimplementedCellStateServiceHandler) GetState(context.Context, *v1.GetStateRequest) (*v1.GetStateResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.CellStateService.GetState is not implemented")
+}
+
+func (UnimplementedCellStateServiceHandler) ScanState(context.Context, *v1.ScanStateRequest) (*v1.ScanStateResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.CellStateService.ScanState is not implemented")
+}
+
+func (UnimplementedCellStateServiceHandler) ApplyState(context.Context, *v1.ApplyStateRequest) (*v1.ApplyStateResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.CellStateService.ApplyState is not implemented")
+}
+
+type cellStateServiceClient struct {
+	client *connect.Client
+}
+
+func (c *cellStateServiceClient) GetState(ctx context.Context, req *v1.GetStateRequest) (*v1.GetStateResponse, error) {
+	var res v1.GetStateResponse
+	if err := c.client.CallUnary(ctx, cellStateServiceGetStateSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *cellStateServiceClient) ScanState(ctx context.Context, req *v1.ScanStateRequest) (*v1.ScanStateResponse, error) {
+	var res v1.ScanStateResponse
+	if err := c.client.CallUnary(ctx, cellStateServiceScanStateSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *cellStateServiceClient) ApplyState(ctx context.Context, req *v1.ApplyStateRequest) (*v1.ApplyStateResponse, error) {
+	var res v1.ApplyStateResponse
+	if err := c.client.CallUnary(ctx, cellStateServiceApplyStateSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+type cellStateServiceHandler struct{ svc CellStateServiceHandler }
+
+func (h cellStateServiceHandler) getState(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.GetStateRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.GetState(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h cellStateServiceHandler) scanState(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.ScanStateRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.ScanState(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h cellStateServiceHandler) applyState(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.ApplyStateRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.ApplyState(ctx, &req)
 	if err != nil {
 		return err
 	}

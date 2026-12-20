@@ -193,6 +193,7 @@ message PauseSubscriberRequest {
   string subscriber = 1;
   // Existing grants may still be acknowledged.
   bool paused = 2;
+  string actor = 3;
 }
 message PauseSubscriberResponse {}
 
@@ -249,3 +250,59 @@ message ReadActivityResponse {
   repeated ActivityCount counts = 2;
   bool partial = 3;
 }
+
+// CellStateService stores urdr's versioned worker state, one shard per call.
+service CellStateService {
+  rpc GetState(GetStateRequest) returns (GetStateResponse);
+  rpc ScanState(ScanStateRequest) returns (ScanStateResponse);
+  rpc ApplyState(ApplyStateRequest) returns (ApplyStateResponse);
+}
+
+message StateEntry {
+  string key = 1;
+  bytes value = 2;
+  // Zero means absent. A new entry starts at one.
+  uint64 version = 3;
+}
+
+message StateChange {
+  string key = 1;
+  bytes value = 2;
+  bool delete = 3;
+  // Require this version, zero for absence or -1 for any version.
+  int64 if_version = 4;
+}
+
+message GetStateRequest {
+  int32 shard = 1;
+  repeated string keys = 2;
+  // Include the generation of this subscriber in the same snapshot.
+  string subscriber = 3;
+}
+message GetStateResponse {
+  // One result per requested key, in request order.
+  repeated StateEntry entries = 1;
+  uint64 generation = 2;
+  bool paused = 3;
+}
+
+message ScanStateRequest {
+  int32 shard = 1;
+  string prefix = 2;
+  // The last key of the preceding page, excluded.
+  string after = 3;
+  uint32 limit = 4;
+}
+message ScanStateResponse {
+  repeated StateEntry entries = 1;
+}
+
+message ApplyStateRequest {
+  int32 shard = 1;
+  // Apply all changes in order, or abort the entire call.
+  repeated StateChange changes = 2;
+  // When set, require an unpaused subscriber at this generation.
+  string subscriber = 3;
+  uint64 generation = 4;
+}
+message ApplyStateResponse {}

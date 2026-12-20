@@ -108,3 +108,18 @@ func TestPostgresCellGrantExpiry(t *testing.T) {
 		t.Fatal(passed, err)
 	}
 }
+
+func TestPostgresCellRejectsEmbeddedState(t *testing.T) {
+	ctx := t.Context()
+	db := postgrestest.Open(t)
+	if _, err := db.Pool().Exec(ctx, "INSERT INTO urdr_steps(reactor,shard,seq,step_name) VALUES('r',0,1,'charged')"); err != nil {
+		t.Fatal(err)
+	}
+	cfg := backend.Postgres{ConnString: db.Pool().Config().ConnString(), StreamTypes: []string{"cart"}}
+	if cell, err := cfg.OpenCell(ctx); err == nil || cell != nil || !strings.Contains(err.Error(), "legacy reactor state") {
+		t.Fatal(cell, err)
+	}
+	if err := db.Migrate(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+}

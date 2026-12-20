@@ -14,6 +14,7 @@ import (
 	"go.opentelemetry.io/otel/trace"
 	"google.golang.org/protobuf/proto"
 
+	"github.com/mashiro/urdr/internal/cellstate"
 	"github.com/mashiro/urdr/internal/engine"
 	"github.com/mashiro/urdr/internal/idempotency"
 	"github.com/mashiro/urdr/store"
@@ -341,10 +342,14 @@ func (c *Command[S, C]) execute(ctx context.Context, cmd C, key string, authoriz
 		if ref.ID != "" {
 			continue
 		}
-		if c.newID == nil || (c.app.remote != nil && key != "") {
+		if c.newID == nil || (c.app.remote != nil && c.app.remote.cell == nil && key != "") {
 			return Result[S]{}, connect.Errorf(connect.CodeInvalidArgument, "the command names no %s id", ref.Type)
 		}
-		refs[i].ID = c.newID()
+		if c.app.remote != nil && key != "" {
+			refs[i].ID = idempotency.Key(key, ref.Type, c.name, uint64(i), "stream")
+		} else {
+			refs[i].ID = c.newID()
+		}
 		generated[i] = true
 		c.kept[i].seed(refs[i].ID)
 	}
@@ -382,7 +387,7 @@ func (c *Command[S, C]) execute(ctx context.Context, cmd C, key string, authoriz
 		return Result[S]{}, err
 	}
 	if c.app.remote != nil {
-		out, err := c.executeRemote(ctx, cmd, refs, key, requestHash, expected, meta, traceparent(ctx))
+		out, err := c.executeRemote(ctx, cmd, refs, key, requestHash, expected, meta, traceparent(ctx), authorizeOnce)
 		if err != nil {
 			if _, ok := engine.ContextCode(err); ok {
 				return out, queryFailure(err)
@@ -473,7 +478,7 @@ func (c *Command[S, C]) authorized(ctx context.Context, cmd C) error {
 // Send runs the command on behalf of a reaction under a deterministic
 // command id derived from the triggering event.
 func (c *Command[S, C]) Send(ctx context.Context, cause Cause, cmd C) (res Result[S], rejected *connect.Error, err error) {
-	if c.app.remote != nil {
+	if c.app.remote != nil && c.app.remote.cell == nil {
 		return Result[S]{}, nil, singleStoreError()
 	}
 	rc := reactionOf(cause)
@@ -583,7 +588,7 @@ func (c *Command[S, C]) sendInTest(ctx context.Context, test *testReaction, cmd 
 
 // ScheduleAt schedules cmd to run at at under app command id.
 func (c *Command[S, C]) ScheduleAt(ctx context.Context, id string, at time.Time, cmd C) error {
-	if c.app.remote != nil {
+	if c.app.remote != nil && c.app.remote.cell == nil {
 		return singleStoreError()
 	}
 	if id == "" {
@@ -596,9 +601,13 @@ func (c *Command[S, C]) ScheduleAt(ctx context.Context, id string, at time.Time,
 	if err != nil {
 		return engine.Failure(err)
 	}
-	err = c.app.engine.Store.Schedule(ctx, store.Scheduled{
+	sc := store.Scheduled{
 		Key: appKey(id), Command: c.name, Data: data, Due: at, TraceContext: traceparent(ctx), Origin: originFrom(ctx),
-	})
+	}
+	if c.app.remote != nil {
+		return cellstate.Schedule(ctx, c.app.remote.cell, sc)
+	}
+	err = c.app.engine.Store.Schedule(ctx, sc)
 	if err != nil {
 		return engine.Failure(err)
 	}
@@ -607,8 +616,15 @@ func (c *Command[S, C]) ScheduleAt(ctx context.Context, id string, at time.Time,
 
 // Unschedule cancels a command scheduled via ScheduleAt.
 func (c *Command[S, C]) Unschedule(ctx context.Context, id string) error {
-	if c.app.remote != nil {
+	if c.app.remote != nil && c.app.remote.cell == nil {
 		return singleStoreError()
+	}
+	if c.app.remote != nil {
+		err := cellstate.Cancel(ctx, c.app.remote.cell, store.Scheduled{Key: appKey(id)})
+		if errors.Is(err, store.ErrNotScheduled) {
+			return nil
+		}
+		return err
 	}
 	if err := c.app.engine.Store.Unschedule(ctx, appKey(id)); err != nil {
 		return engine.Failure(err)
@@ -618,7 +634,7 @@ func (c *Command[S, C]) Unschedule(ctx context.Context, id string) error {
 
 // Schedule sets a reactor timer named id to send cmd at at.
 func (c *Command[S, C]) Schedule(ctx context.Context, cause Cause, id string, at time.Time, cmd C) error {
-	if c.app.remote != nil {
+	if c.app.remote != nil && c.app.remote.cell == nil {
 		return singleStoreError()
 	}
 	rc := reactionOf(cause)
@@ -640,7 +656,7 @@ func (c *Command[S, C]) Schedule(ctx context.Context, cause Cause, id string, at
 
 // Cancel cancels a reactor timer named id.
 func (c *Command[S, C]) Cancel(ctx context.Context, cause Cause, id string) error {
-	if c.app.remote != nil {
+	if c.app.remote != nil && c.app.remote.cell == nil {
 		return singleStoreError()
 	}
 	rc := reactionOf(cause)

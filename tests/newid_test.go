@@ -55,6 +55,9 @@ func testACommandNamingNoIDCreatesAStream(t *testing.T, newFixture fixtureFactor
 // A create sent again with the same command id gets the stream it created
 // the first time, not a second one.
 func TestARepeatedCreateGetsTheSameStream(t *testing.T) {
+	accountApps(t, testARepeatedCreateGetsTheSameStream)
+}
+func testARepeatedCreateGetsTheSameStream(t *testing.T, newFixture fixtureFactory) {
 	t.Parallel()
 	ctx := context.Background()
 	f := newFixture(t)

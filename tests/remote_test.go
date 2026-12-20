@@ -250,7 +250,7 @@ func TestSendAcceptedSkipsTheEventOnARejection(t *testing.T) {
 		})
 	runSourceDeposit(t, source)
 	for name, r := range map[string]*urdr.Reactor{"overdraw": overdraw, "reserve": reserve} {
-		skipped, err := r.Skipped(t.Context())
+		skipped, _, err := r.Skipped(t.Context(), "", 100)
 		if err != nil || len(skipped) != 1 {
 			t.Fatalf("%s skipped = %v, %v; want the deposit", name, skipped, err)
 		}

@@ -94,6 +94,10 @@ func TestReactorSendsACommandOncePerEventAcrossRetries(t *testing.T) {
 }
 
 func TestReactorReportsTheErrorItRetries(t *testing.T) {
+	accountApps(t, testReactorReportsTheErrorItRetries)
+}
+
+func testReactorReportsTheErrorItRetries(t *testing.T, newFixture fixtureFactory) {
 	t.Parallel()
 	ctx := context.Background()
 	f := newFixture(t)
@@ -236,6 +240,10 @@ func TestAReactionMovesOnWhenTheCommandItSendsIsRejected(t *testing.T) {
 }
 
 func TestAClientCannotTakeTheIDOfACommandAReactionSends(t *testing.T) {
+	accountApps(t, testAClientCannotTakeTheIDOfACommandAReactionSends)
+}
+
+func testAClientCannotTakeTheIDOfACommandAReactionSends(t *testing.T, newFixture fixtureFactory) {
 	t.Parallel()
 	ctx := context.Background()
 	f := newFixture(t)
@@ -356,6 +364,10 @@ func TestAReactorResumesWhereItStoppedInANewProcess(t *testing.T) {
 // holds up neither commands nor other followers: nothing is written for it
 // until it ends.
 func TestASlowReactionHoldsUpNothingElse(t *testing.T) {
+	accountApps(t, testASlowReactionHoldsUpNothingElse)
+}
+
+func testASlowReactionHoldsUpNothingElse(t *testing.T, newFixture fixtureFactory) {
 	t.Parallel()
 	ctx := awaitCtx(t)
 	f := newFixture(t)
@@ -452,7 +464,9 @@ func TestASlowRetriedReactionHoldsUpNothingElse(t *testing.T) {
 }
 
 // Two retries of the same skipped event at once react to it once.
-func TestConcurrentRetriesReactOnce(t *testing.T) {
+func TestConcurrentRetriesReactOnce(t *testing.T) { accountApps(t, testConcurrentRetriesReactOnce) }
+
+func testConcurrentRetriesReactOnce(t *testing.T, newFixture fixtureFactory) {
 	t.Parallel()
 	ctx := awaitCtx(t)
 	f := newFixture(t)
@@ -474,7 +488,7 @@ func TestConcurrentRetriesReactOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	eventually(t, "the reactor skips the event", func() bool {
-		skipped, err := r.Skipped(ctx)
+		skipped, _, err := r.Skipped(ctx, "", 100)
 		return err == nil && len(skipped) == 1
 	})
 
@@ -509,7 +523,9 @@ func TestConcurrentRetriesReactOnce(t *testing.T) {
 	}
 }
 
-func TestReactToHandlesOnlyItsEvent(t *testing.T) {
+func TestReactToHandlesOnlyItsEvent(t *testing.T) { accountApps(t, testReactToHandlesOnlyItsEvent) }
+
+func testReactToHandlesOnlyItsEvent(t *testing.T, newFixture fixtureFactory) {
 	t.Parallel()
 	ctx := context.Background()
 	f := newFixture(t)
@@ -530,7 +546,9 @@ func TestReactToHandlesOnlyItsEvent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	eventually(t, "the reactor passes the deposit", func() bool { return passed(t, f.db, "deposits", res.Token) })
+	if err := deposits.Await(awaitCtx(t), res.Token); err != nil {
+		t.Fatal(err)
+	}
 	if got.Load() != 7 {
 		t.Errorf("reacted to deposits of %d, want 7", got.Load())
 	}

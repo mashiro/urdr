@@ -24,6 +24,7 @@ type Cell interface {
 	CellSetup
 	CellSubscribers
 	CellInspect
+	CellState
 }
 
 // CellSetup initializes storage and interprets opaque event positions.
@@ -49,7 +50,16 @@ type CellInspect interface {
 	urdrv1connect.CellInspectServiceClient
 }
 
+// CellState stores versioned steps, skips, timers and operator state.
+type CellState interface {
+	urdrv1connect.CellStateServiceClient
+}
+
+// AnyVersion permits an unconditional state write.
+const AnyVersion int64 = -1
+
 type httpCell struct {
+	CellState
 	CellInspect
 	CellSubscribers
 	urdrv1connect.ClusterServiceClient
@@ -83,7 +93,7 @@ func Connect(ctx context.Context, endpoint string, client *http.Client) (Cell, e
 	if len(types) == 0 || types[0] == "" || len(slices.Compact(types)) != len(types) {
 		return nil, connect.NewError(connect.CodeDataLoss, "invalid cell stream types")
 	}
-	return &httpCell{CellInspect: urdrv1connect.NewCellInspectServiceClient(rpc), CellSubscribers: urdrv1connect.NewCellSubscribersServiceClient(rpc), ClusterServiceClient: urdrv1connect.NewClusterServiceClient(rpc), Log: log, info: info, types: types, endpoint: endpoint, client: client}, nil
+	return &httpCell{CellState: urdrv1connect.NewCellStateServiceClient(rpc), CellInspect: urdrv1connect.NewCellInspectServiceClient(rpc), CellSubscribers: urdrv1connect.NewCellSubscribersServiceClient(rpc), ClusterServiceClient: urdrv1connect.NewClusterServiceClient(rpc), Log: log, info: info, types: types, endpoint: endpoint, client: client}, nil
 }
 
 // Close leaves the caller-owned HTTP client open.

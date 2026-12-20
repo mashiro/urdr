@@ -3,11 +3,13 @@ package adminsvc
 import (
 	"context"
 	"errors"
+	"sync"
 	"time"
 
 	"connectrpc.com/connect/v2"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
+	"github.com/mashiro/urdr/internal/cellstate"
 	"github.com/mashiro/urdr/internal/engine"
 	"github.com/mashiro/urdr/internal/logcursor"
 	"github.com/mashiro/urdr/store"
@@ -15,6 +17,7 @@ import (
 
 // CellReader provides the storage reads used by the application admin server.
 type CellReader interface {
+	cellstate.Storage
 	urdrv1connect.CellInspectServiceClient
 	ReadStreamPage(context.Context, *v.ReadStreamPageRequest) (*v.ReadStreamPageResponse, error)
 }
@@ -24,7 +27,7 @@ type Follow func(context.Context, func(store.Record, string) error) error
 
 // CellApp supplies the application's decoder, progress and operator watch.
 type CellApp interface {
-	App
+	Reader
 	Decode(*v.ClusterRecord) (store.Record, error)
 	CellStatus(context.Context) (*v.GetStatusResponse, error)
 	OpenWatch(context.Context, *v.WatchEventsRequest) ([]store.Record, string, Follow, error)
@@ -32,7 +35,8 @@ type CellApp interface {
 
 // NewCell serves the app's exposed streams and reactor controls on a cell.
 func NewCell(app CellApp, cell CellReader) *Service {
-	s := New(nil, app)
+	s := New(nil, nil)
+	s.app = app
 	s.cell = cell
 	s.connected = app
 	return s
@@ -147,9 +151,91 @@ func (s *Service) openWatch(ctx context.Context, req *v.WatchEventsRequest) ([]s
 		}
 	}
 	follow := func(ctx context.Context, send func(store.Record, string) error) error {
-		return s.app.Tail(ctx, start, func(r store.Record, cur logcursor.Cursor) error {
+		return s.embedded.Tail(ctx, start, func(r store.Record, cur logcursor.Cursor) error {
 			return send(r, store.ScopePosition(source, cur.Encode()))
 		})
 	}
 	return latest, store.ScopePosition(source, start.Encode()), follow, nil
+}
+
+// Message encodes a durable status snapshot for the admin service.
+func (s Status) Message() *v.GetStatusResponse {
+	return v.GetStatusResponse_builder{Reactors: progressMessages(s.Reactors), Overdue: uint32(s.Overdue)}.Build()
+}
+
+// ReadCellStatus checks due work on both sides of a checkpoint read so
+// settling cannot miss a timer that completed and appended new work.
+func ReadCellStatus(ctx context.Context, c cellstate.Storage, progress func() ([]Progress, error)) (Status, error) {
+	before, err := countShards(c.Shards(), func(j int) (int, error) { return cellstate.Overdue(ctx, c, j, time.Now()) })
+	if err != nil {
+		return Status{}, err
+	}
+	ps, err := progress()
+	if err != nil {
+		return Status{}, err
+	}
+	for i := range ps {
+		p := &ps[i]
+		p.Skipped, err = countShards(c.Shards(), func(j int) (int, error) {
+			n := 0
+			err := cellstate.Walk(ctx, c, j, cellstate.SkipKey(p.Name, ""), func(e *v.StateEntry) error {
+				var sk cellstate.SkipRecord
+				if err := cellstate.Decode(e, &sk); err != nil {
+					return err
+				}
+				if !sk.Retried {
+					n++
+				}
+				return nil
+			})
+			return n, err
+		})
+		if err != nil {
+			return Status{}, err
+		}
+		if p.Paused {
+			continue
+		}
+		f, _, _, err := cellstate.FailureAt(ctx, c, p.Name, "")
+		if connect.CodeOf(err) == connect.CodeFailedPrecondition {
+			continue
+		}
+		if err != nil {
+			return Status{}, err
+		}
+		p.Failing = f.Position
+		p.Failure = store.Failure{Name: p.Name, Error: f.Error, Since: f.Since, UpdatedAt: f.UpdatedAt, Stopped: true}
+	}
+	after, err := countShards(c.Shards(), func(j int) (int, error) { return cellstate.Overdue(ctx, c, j, time.Now()) })
+	if err != nil {
+		return Status{}, err
+	}
+	return Status{Reactors: ps, Overdue: max(before, after)}, nil
+}
+
+func countShards(shards int, count func(int) (int, error)) (int, error) {
+	var wg sync.WaitGroup
+	n := min(shards, 8)
+	counts, errs := make([]int, n), make([]error, n)
+	for i := range n {
+		wg.Go(func() {
+			for j := i; j < shards; j += n {
+				x, err := count(j)
+				if err != nil {
+					errs[i] = err
+					return
+				}
+				counts[i] += x
+			}
+		})
+	}
+	wg.Wait()
+	total := 0
+	for i, err := range errs {
+		if err != nil {
+			return 0, err
+		}
+		total += counts[i]
+	}
+	return total, nil
 }

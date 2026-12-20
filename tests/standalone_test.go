@@ -18,6 +18,8 @@ import (
 	"github.com/mashiro/urdr/admin"
 	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
+	"github.com/mashiro/urdr/internal/cellstate"
+	"github.com/mashiro/urdr/store"
 )
 
 // standaloneClient serves admin.Standalone on the fixture's database,
@@ -25,7 +27,7 @@ import (
 // and returns its client.
 func standaloneClient(t *testing.T, f *fixture, opts ...admin.Option) urdrv1connect.AdminServiceClient {
 	t.Helper()
-	srv := httptest.NewServer(admin.Standalone(f.another(), opts...))
+	srv := httptest.NewServer(admin.Standalone(f.cell, opts...))
 	t.Cleanup(srv.Close)
 	return urdrv1connect.NewAdminServiceClient(connect.NewClient(connecthttp.NewTransport(srv.Client(), srv.URL)))
 }
@@ -48,7 +50,7 @@ func awaitRecorded(t *testing.T, client urdrv1connect.AdminServiceClient) *urdrv
 func TestStandaloneOperatesTheApplicationFromItsDatabase(t *testing.T) {
 	t.Parallel()
 	ctx := awaitCtx(t)
-	f := newFixture(t)
+	f := newCellFixture(t)
 	ledger, u := f.unluckyLedger(t)
 	run(t, f.app)
 	client := standaloneClient(t, f, admin.WithActor("ops"))
@@ -60,7 +62,11 @@ func TestStandaloneOperatesTheApplicationFromItsDatabase(t *testing.T) {
 	if len(app.GetReactors()) != 1 || app.GetReactors()[0].GetName() != "ledger" {
 		t.Fatalf("reactors = %v", app.GetReactors())
 	}
-	last := deposits(t, f, 1, 13, 2)
+	// Give the first deposit its own grant. A failed grant is replayed in full.
+	if err := ledger.Await(ctx, deposits(t, f, 1).Token); err != nil {
+		t.Fatal(err)
+	}
+	last := deposits(t, f, 13, 2)
 	eventually(t, "the observer stops", func() bool { return ledger.Err() != nil })
 	status, err := client.GetStatus(ctx, &urdrv1.GetStatusRequest{})
 	if err != nil {
@@ -141,7 +147,7 @@ func TestStandaloneOperatesTheApplicationFromItsDatabase(t *testing.T) {
 func TestStandaloneReadOnlyRefusesChanges(t *testing.T) {
 	t.Parallel()
 	ctx := awaitCtx(t)
-	f := newFixture(t)
+	f := newCellFixture(t)
 	urdr.NewReactor(f.app, "ledger")
 	f.migrate(t, ledgerTable)
 	run(t, f.app)
@@ -173,7 +179,7 @@ func TestStandaloneReadOnlyRefusesChanges(t *testing.T) {
 		"ListScheduledCommands":  false,
 		"CancelScheduledCommand": true,
 	}
-	srv := httptest.NewServer(admin.Standalone(f.another(), admin.WithReadOnly()))
+	srv := httptest.NewServer(admin.Standalone(f.cell, admin.WithReadOnly()))
 	t.Cleanup(srv.Close)
 	methods := urdrv1.File_urdr_v1_admin_proto.Services().ByName("AdminService").Methods()
 	for i := range methods.Len() {
@@ -197,7 +203,7 @@ func TestStandaloneReadOnlyRefusesChanges(t *testing.T) {
 
 func TestStandaloneAnswersOnlyTheHostsItAllows(t *testing.T) {
 	t.Parallel()
-	f := newFixture(t)
+	f := newCellFixture(t)
 	f.migrate(t)
 	for _, tc := range []struct {
 		name    string
@@ -209,7 +215,7 @@ func TestStandaloneAnswersOnlyTheHostsItAllows(t *testing.T) {
 		{"WithHosts", []admin.Option{admin.WithHosts("admin.internal")}, []string{"admin.internal", "Admin.Internal:8090", "localhost:8090", "10.0.0.5:8090", "[fd00::1]:8090"}, []string{"attacker.example:8090"}},
 		{"WithOnlyHosts", []admin.Option{admin.WithOnlyHosts("admin.internal")}, []string{"admin.internal:8090"}, []string{"localhost:8090", "127.0.0.1:8090", "10.0.0.5:8090", "[::1]:8090", "attacker.example:8090"}},
 	} {
-		srv := httptest.NewServer(admin.Standalone(f.another(), tc.opts...))
+		srv := httptest.NewServer(admin.Standalone(f.cell, tc.opts...))
 		t.Cleanup(srv.Close)
 		status := func(host string) int {
 			req, err := http.NewRequest(http.MethodPost, srv.URL+urdrv1connect.AdminServiceGetStatusProcedure, strings.NewReader("{}"))
@@ -240,19 +246,19 @@ func TestStandaloneAnswersOnlyTheHostsItAllows(t *testing.T) {
 
 func TestStandalonePanicsWhenItWouldAnswerNoHost(t *testing.T) {
 	t.Parallel()
-	f := newFixture(t)
+	f := newCellFixture(t)
 	defer func() {
 		if recover() == nil {
 			t.Error("Standalone(WithOnlyHosts()) did not panic")
 		}
 	}()
-	admin.Standalone(f.another(), admin.WithOnlyHosts())
+	admin.Standalone(f.cell, admin.WithOnlyHosts())
 }
 
 func TestStandaloneForgetsWhatNoProcessRecordsAnyMore(t *testing.T) {
 	t.Parallel()
 	ctx := awaitCtx(t)
-	f := newFixture(t)
+	f := newCellFixture(t)
 	urdr.NewReactor(f.app, "ledger")
 	f.migrate(t, ledgerTable)
 	run(t, f.app)
@@ -266,10 +272,9 @@ func TestStandaloneForgetsWhatNoProcessRecordsAnyMore(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		insert := `INSERT INTO urdr_registry (kind, name, digest, data, version, first_seen_at, last_seen_at)
-			VALUES ('reactor', $1, 'old', $2, '', $3, $3)`
 		seenAt := time.Now().Add(-ago)
-		if _, err := f.db.Exec(ctx, insert, name, data, seenAt); err != nil {
+		e := store.RegistryEntry{Kind: store.KindReactor, Name: name, Digest: "old", Data: data, FirstSeenAt: seenAt, LastSeenAt: seenAt}
+		if err := cellstate.Apply(ctx, f.cell, 0, cellstate.Put("registry/reactor/"+name+"/old", e, 0)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -287,4 +292,40 @@ func TestStandaloneForgetsWhatNoProcessRecordsAnyMore(t *testing.T) {
 	}
 	_, err = client.PauseReactor(ctx, urdrv1.PauseReactorRequest_builder{Name: "old_ledger"}.Build())
 	wantCode(t, err, connect.CodeNotFound)
+}
+
+func TestStandaloneKeepsTheFirstRegistrationAcrossRestarts(t *testing.T) {
+	t.Parallel()
+	ctx := awaitCtx(t)
+	f := newCellFixture(t)
+	urdr.NewReactor(f.app, "ledger")
+	f.migrate(t)
+	client := standaloneClient(t, f)
+	stop := run(t, f.app)
+	awaitRecorded(t, client)
+	stop()
+	entries, err := cellstate.Scan(ctx, f.cell, 0, "registry/reactor/ledger/", "", 2)
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("ledger entries = %d, %v", len(entries), err)
+	}
+	row := entries[0]
+	var first store.RegistryEntry
+	if err := cellstate.Decode(row, &first); err != nil {
+		t.Fatal(err)
+	}
+	if first.FirstSeenAt.IsZero() || !first.FirstSeenAt.Equal(first.LastSeenAt) {
+		t.Fatalf("first registration = %v to %v", first.FirstSeenAt, first.LastSeenAt)
+	}
+	run(t, f.app)
+	var next store.RegistryEntry
+	eventually(t, "registry updated on restart", func() bool {
+		n, err := cellstate.Get(ctx, f.cell, 0, row.GetKey(), &next)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return n > int64(row.GetVersion())
+	})
+	if !next.FirstSeenAt.Equal(first.FirstSeenAt) || !next.LastSeenAt.After(first.LastSeenAt) {
+		t.Fatalf("new registration = %v to %v, first seen at %v", next.FirstSeenAt, next.LastSeenAt, first.FirstSeenAt)
+	}
 }

@@ -110,9 +110,34 @@ is not recorded.
 | Stream is not at `WithExpectedVersion` | `Aborted` (for reaction/timer commands: `FailedPrecondition`, recorded) | No (Yes for reaction/timer) |
 | Authorization check (`WithAuthorization`) denied or failed | Its error | No (denial recorded for reaction/timer) |
 
+### Cell reactions and recovery
+
+A crash before Ack leaves the whole grant eligible for redelivery after
+expiry. Deduplicate external effects by position. A completed step can
+be reused on redelivery, but a crash between the effect and saving the
+step can repeat it. A crash after Ack can leave unused step records.
+The skip list holds events for operator retry. A pending retry is claimed
+for one minute and renewed while running. A later worker can reclaim it
+after expiry.
+
+Timers and their due indexes share a shard chosen by the timer name.
+Every new name costs a persistent record. Canceling or firing removes
+the payload and due index and keeps the last position and timestamp so
+an older delivery cannot recreate the timer. The log orders changes on
+one shard. Across shards the recorded time decides, subject to clock skew.
+Each timer scan visits all shards. A failed Cell prevents progress on all
+of them. Adding storage does not split one busy timer across machines.
+
+A PostgreSQL Cell refuses a database containing legacy steps, timers,
+scheduled commands, failures, skips or operator requests. Keep such a
+database on its embedded store. There is no automatic conversion.
+
 ### A paused reactor
 
-A Cell stores the pause flag with each shard grant. The pause and the
+A Cell stores the pause flag with each shard grant. A pause or resume
+also records the actor and advances one generation marker on shard zero.
+This invalidates existing failures without rewriting any failure payload.
+The give-up interval starts again at the first failure after resume. The pause and the
 decision to grant work serialize on the same row or key. Workers may
 finish an outstanding batch and acknowledge it. After a crash, an
 unacknowledged batch can be redelivered once its lease expires and

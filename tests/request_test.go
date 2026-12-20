@@ -51,6 +51,9 @@ func wantSucceeded(t *testing.T, client urdrv1connect.AdminServiceClient, id uin
 }
 
 func TestARetryWhoseHandlerFindsNothingFails(t *testing.T) {
+	accountApps(t, testARetryWhoseHandlerFindsNothingFails)
+}
+func testARetryWhoseHandlerFindsNothingFails(t *testing.T, newFixture fixtureFactory) {
 	t.Parallel()
 	ctx := awaitCtx(t)
 	f := newFixture(t)

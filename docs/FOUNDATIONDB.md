@@ -25,9 +25,9 @@ and `WithMaxGrantAge` from the foundationdb package there; the options
 build without the tag. PostgreSQL takes `postgres.WithOutcomeRetention`
 with the same meaning. Without the tag, `backend.FoundationDB.Open`
 returns an error wrapping `errors.ErrUnsupported`. `App.Close` leaves
-the shared handle and domain binding intact. The App is a connected App:
-the backend section lists the features it lacks, such as reactions,
-timers, `Unique`, two-stream commands and `AdminServer`.
+the shared handle and domain binding intact. The App supports reactions, steps,
+timers and the admin service. The standalone console reads the Cell
+registry and its durable operator requests.
 
 A single App can issue independent cart and task commands with the same
 stream ID and command ID. Supply stable IDs on retries. Each command
@@ -96,8 +96,15 @@ without a running FoundationDB server or cgo, pass
 `urdrtest.NewCluster(streamTypes...)` to `urdr.ConnectClient`. On FoundationDB, `App.Migrate`
 reapplies the binding check used by Open. `App.Check` verifies the durable binding and
 fails with `DataLoss` if the log audit has halted the cell; it does not certify
-delivery progress. Use the PostgreSQL store for multi-stream commands, Unique,
-timers, and step-recorded reactions.
+delivery progress. Use the embedded PostgreSQL store for multi-stream
+commands and Unique.
+
+Cell state uses the shard prefix of layout 18. Timer entries and their
+due indexes share the shard selected by the timer name. Steps, skips and
+failures live on the event shard. A pause or resume updates the subscriber
+lanes and writes one generation marker and one audit entry on shard zero.
+It does not scan the failure records. A stale worker cannot restore a
+previous generation's failure.
 
 ## Write and delivery limits
 

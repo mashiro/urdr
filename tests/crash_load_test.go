@@ -149,6 +149,7 @@ func TestCrashesUnderLoad(t *testing.T) {
 	if rounds == 0 {
 		t.Skip("mise run crash runs it")
 	}
+	t.Run("cell-before-ack", crashCellBeforeAck)
 	crashesUnderLoad(t, newCrashed(t), rounds)
 }
 

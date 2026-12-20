@@ -67,7 +67,9 @@ func Publish(l *Relay, streams ...Exposed) {
 // Await waits until the relay has published every event named in token.
 func (l *Relay) Await(ctx context.Context, token string) error { return l.r.Await(ctx, token) }
 
-func (l *Relay) Skipped(ctx context.Context) ([]Skipped, error)   { return l.r.Skipped(ctx) }
+func (l *Relay) Skipped(ctx context.Context, after string, limit int) ([]Skipped, string, error) {
+	return l.r.Skipped(ctx, after, limit)
+}
 func (l *Relay) Retry(ctx context.Context, position string) error { return l.r.Retry(ctx, position) }
 func (l *Relay) SkipFailed(ctx context.Context, position string) error {
 	return l.r.SkipFailed(ctx, position)

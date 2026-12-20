@@ -10,6 +10,7 @@ import (
 	"slices"
 	"time"
 
+	"connectrpc.com/connect/v2"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protodesc"
 	"google.golang.org/protobuf/reflect/protoreflect"
@@ -17,6 +18,7 @@ import (
 
 	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/adminsvc"
+	"github.com/mashiro/urdr/internal/cellstate"
 	"github.com/mashiro/urdr/internal/engine"
 	"github.com/mashiro/urdr/store"
 )
@@ -169,7 +171,12 @@ func (a *App) record(ctx context.Context, db store.Store) {
 	for {
 		for backoff := time.Second; ; backoff = min(backoff*2, time.Minute) {
 			rctx, end := a.telemetry.startRoot(ctx, "urdr.register")
-			err := db.Register(rctx, entries)
+			var err error
+			if a.remote != nil {
+				err = recordCell(rctx, a.remote.cell, entries)
+			} else {
+				err = db.Register(rctx, entries)
+			}
 			end(err)
 			if err == nil || ctx.Err() != nil {
 				break
@@ -181,6 +188,45 @@ func (a *App) record(ctx context.Context, db store.Store) {
 		}
 		if !engine.Sleep(ctx, adminsvc.RecordEvery) {
 			return
+		}
+	}
+}
+
+// recordCell preserves a descriptor's first appearance across rolling
+// deployments. A concurrent registration retries with the winning timestamps.
+func recordCell(ctx context.Context, cell Cell, entries []store.RegistryEntry) error {
+	if len(entries) == 0 {
+		return nil
+	}
+	keys := make([]string, len(entries))
+	for i, e := range entries {
+		keys[i] = "registry/" + string(e.Kind) + "/" + cellstate.Component(e.Name) + "/" + e.Digest
+	}
+	for {
+		res, err := cell.GetState(ctx, urdrv1.GetStateRequest_builder{Keys: keys}.Build())
+		if err != nil {
+			return err
+		}
+		if len(res.GetEntries()) != len(keys) {
+			return connect.NewError(connect.CodeDataLoss, "incomplete registry")
+		}
+		now := time.Now().UTC()
+		changes := make([]*urdrv1.StateChange, len(keys))
+		for i, row := range res.GetEntries() {
+			e := entries[i]
+			e.FirstSeenAt, e.LastSeenAt = now, now
+			if row.GetVersion() != 0 {
+				var prev store.RegistryEntry
+				if err := cellstate.Decode(row, &prev); err != nil {
+					return err
+				}
+				e.FirstSeenAt = prev.FirstSeenAt
+			}
+			changes[i] = cellstate.Put(keys[i], e, int64(row.GetVersion()))
+		}
+		err = cellstate.Apply(ctx, cell, 0, changes...)
+		if connect.CodeOf(err) != connect.CodeAborted {
+			return err
 		}
 	}
 }

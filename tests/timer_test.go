@@ -252,6 +252,9 @@ func anotherProcess(f *fixture) *fixture {
 // events, which the reaction skipped after setting the timers, and which
 // it now reacts to by canceling another timer first.
 func TestReactingAgainDoesNotSetATimerAgain(t *testing.T) {
+	accountApps(t, testReactingAgainDoesNotSetATimerAgain)
+}
+func testReactingAgainDoesNotSetATimerAgain(t *testing.T, newFixture fixtureFactory) {
 	t.Parallel()
 	ctx := awaitCtx(t)
 	f := newFixture(t)
@@ -347,7 +350,9 @@ func TestATimerIsSetAgainByALaterEvent(t *testing.T) {
 	eventually(t, "nothing is left scheduled", func() bool { return scheduled(t, f) == 0 })
 }
 
-func TestATimerNeedsAnID(t *testing.T) {
+func TestATimerNeedsAnID(t *testing.T) { accountApps(t, testATimerNeedsAnID) }
+
+func testATimerNeedsAnID(t *testing.T, newFixture fixtureFactory) {
 	t.Parallel()
 	f := newFixture(t)
 	errs := make(chan error, 2)
@@ -366,6 +371,10 @@ func TestATimerNeedsAnID(t *testing.T) {
 }
 
 func TestAdminServiceListsAReactorsTimers(t *testing.T) {
+	accountApps(t, testAdminServiceListsAReactorsTimers)
+}
+
+func testAdminServiceListsAReactorsTimers(t *testing.T, newFixture fixtureFactory) {
 	t.Parallel()
 	ctx := awaitCtx(t)
 	f := newFixture(t)

@@ -11,6 +11,7 @@ import (
 
 	"github.com/mashiro/urdr"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/internal/cellstate"
 	"github.com/mashiro/urdr/store"
 )
 
@@ -239,14 +240,23 @@ func (c *cell) PauseSubscriber(ctx context.Context, r *v.PauseSubscriberRequest)
 	if !validName(r.GetSubscriber()) {
 		return nil, invalidCellRequest()
 	}
-	result, err := c.db.pool.Exec(ctx, `INSERT INTO urdr_grants(name,shard,paused)
+	err := c.db.runTx(ctx, func(tx pgx.Tx) error {
+		result, err := tx.Exec(ctx, `INSERT INTO urdr_grants(name,shard,paused)
  SELECT $1,shard,$2 FROM urdr_shards WHERE $2 OR EXISTS(SELECT FROM urdr_grants WHERE name=$1) ORDER BY shard
  ON CONFLICT(name,shard) DO UPDATE SET paused=excluded.paused WHERE urdr_grants.paused<>excluded.paused`, r.GetSubscriber(), r.GetPaused())
+		if err != nil {
+			return err
+		}
+		if result.RowsAffected() == 0 {
+			return connect.NewError(connect.CodeFailedPrecondition, "subscriber already in requested state")
+		}
+		return applyStateTx(ctx, tx, cellstate.Control(r.GetSubscriber(), r.GetActor(), r.GetPaused()))
+	})
 	if err != nil {
+		if connect.CodeOf(err) != connect.CodeUnknown {
+			return nil, err
+		}
 		return nil, storageError(err)
-	}
-	if result.RowsAffected() == 0 {
-		return nil, connect.NewError(connect.CodeFailedPrecondition, "subscriber already in requested state")
 	}
 	return &v.PauseSubscriberResponse{}, nil
 }

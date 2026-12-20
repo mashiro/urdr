@@ -124,6 +124,10 @@ func TestARetriedReactionGoesOnAfterTheStepsDone(t *testing.T) {
 }
 
 func TestAStepsNameIsOneStepOfTheReaction(t *testing.T) {
+	accountApps(t, testAStepsNameIsOneStepOfTheReaction)
+}
+
+func testAStepsNameIsOneStepOfTheReaction(t *testing.T, newFixture fixtureFactory) {
 	t.Parallel()
 	f := newFixture(t)
 	var pay payments
@@ -273,7 +277,7 @@ func TestARetryOfASkippedEventGoesOnAfterItsSteps(t *testing.T) {
 	if left := stepsRecorded(t, f.db, "billing"); len(left) != 0 {
 		t.Errorf("the steps %q are still recorded once the retry succeeded", left)
 	}
-	if skipped, err := billing.Skipped(ctx); err != nil || len(skipped) != 0 {
+	if skipped, _, err := billing.Skipped(ctx, "", 100); err != nil || len(skipped) != 0 {
 		t.Errorf("skipped = %+v, %v; want none", skipped, err)
 	}
 }
@@ -450,7 +454,9 @@ func TestAStepsNameFitsEveryAdapter(t *testing.T) {
 	}
 }
 
-func TestStepsOfOneReactionRunAtOnce(t *testing.T) {
+func TestStepsOfOneReactionRunAtOnce(t *testing.T) { accountApps(t, testStepsOfOneReactionRunAtOnce) }
+
+func testStepsOfOneReactionRunAtOnce(t *testing.T, newFixture fixtureFactory) {
 	t.Parallel()
 	f := newFixture(t)
 	var pay payments
@@ -704,7 +710,9 @@ func (d *doneSignal) Done() <-chan struct{} {
 // A step called with its own name inside its function, which would wait
 // for itself, fails as FailedPrecondition instead, without running the
 // function again; another step inside it runs.
-func TestAStepInsideItselfFails(t *testing.T) {
+func TestAStepInsideItselfFails(t *testing.T) { accountApps(t, testAStepInsideItselfFails) }
+
+func testAStepInsideItselfFails(t *testing.T, newFixture fixtureFactory) {
 	t.Parallel()
 	f := newFixture(t)
 	var inner, other error
@@ -774,7 +782,7 @@ func TestAnEventGivenUpOnKeepsItsStepsForItsRetry(t *testing.T) {
 				}
 			}
 			eventually(t, "the reactor gives up on the event", func() bool {
-				skipped, err := billing.Skipped(ctx)
+				skipped, _, err := billing.Skipped(ctx, "", 100)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -846,6 +854,10 @@ func TestAReactionWithStepsAndTimersStoresBoth(t *testing.T) {
 // runs it, not only in urdrtest.React: FailedPrecondition, which fails
 // the reaction, so that it is retried.
 func TestSendInAStepsFunctionFailsTheReaction(t *testing.T) {
+	accountApps(t, testSendInAStepsFunctionFailsTheReaction)
+}
+
+func testSendInAStepsFunctionFailsTheReaction(t *testing.T, newFixture fixtureFactory) {
 	t.Parallel()
 	f := newFixture(t)
 	var errs []error

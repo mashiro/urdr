@@ -29,6 +29,17 @@ func (e *Engine) Register(name string, run func(ctx context.Context, s store.Sch
 	return true
 }
 
+// RunScheduled invokes the registered command under its durable timer ID.
+// An unbound command or a transient failure leaves the timer pending.
+func (e *Engine) RunScheduled(ctx context.Context, sc store.Scheduled) bool {
+	run, ok := e.commands[sc.Command]
+	if !ok {
+		return false
+	}
+	_, err := run(ctx, sc)
+	return err == nil || IsDecision(connect.CodeOf(err))
+}
+
 // schedule runs scheduled commands when they are due.
 func (e *Engine) schedule(ctx context.Context) {
 	for {

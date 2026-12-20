@@ -20,6 +20,7 @@ import (
 
 	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
+	"github.com/mashiro/urdr/internal/cellstate"
 	"github.com/mashiro/urdr/internal/engine"
 	"github.com/mashiro/urdr/internal/logcursor"
 	"github.com/mashiro/urdr/store"
@@ -34,8 +35,8 @@ const (
 	ForgetAfter = time.Hour
 )
 
-// App is the application a Service operates.
-type App interface {
+// Reader provides application data and operator controls.
+type Reader interface {
 	// Application is what the application registered.
 	Application(ctx context.Context) (*urdrv1.Application, error)
 	// Events returns what reads the events, as the application is now.
@@ -50,6 +51,11 @@ type App interface {
 	// the state before that version's event (the initial state for version
 	// 1), and the version it is at.
 	State(ctx context.Context, streamType, id string, version uint64) (json, previous string, at uint64, err error)
+}
+
+// App is an embedded application with a store cursor.
+type App interface {
+	Reader
 	// Tail sends every event after cursor, then each new one, until ctx ends
 	// or send fails (ErrUnknownPosition when cursor is ahead of a shard head).
 	Tail(ctx context.Context, cursor logcursor.Cursor, send func(store.Record, logcursor.Cursor) error) error
@@ -70,7 +76,8 @@ type Events interface {
 // Service implements urdrv1connect.AdminServiceHandler.
 type Service struct {
 	store     store.Store
-	app       App
+	app       Reader
+	embedded  App
 	cell      CellReader
 	connected CellApp
 	// stopped ends the watches when Stop is called.
@@ -83,7 +90,7 @@ var _ urdrv1connect.AdminServiceHandler = (*Service)(nil)
 // New returns a Service operating the application on the store.
 func New(s store.Store, app App) *Service {
 	stopped, stop := context.WithCancel(context.Background())
-	return &Service{store: s, app: app, stopped: stopped, stop: stop}
+	return &Service{store: s, app: app, embedded: app, stopped: stopped, stop: stop}
 }
 
 // Stop ends the watches (WatchEvents) running and those started later, as
@@ -194,7 +201,11 @@ func progressMessages(ps []Progress) []*urdrv1.Progress {
 
 func (s *Service) SkipFailedEvent(ctx context.Context, req *urdrv1.SkipFailedEventRequest) (*urdrv1.SkipFailedEventResponse, error) {
 	if s.cell != nil {
-		return nil, connect.NewError(connect.CodeUnimplemented, "operation requires subscriber state")
+		if err := s.reactor(ctx, req.GetName()); err != nil {
+			return nil, err
+		}
+		_, err := cellstate.SkipFailed(ctx, s.cell, req.GetName(), req.GetEventKey(), s.app.Actor(ctx))
+		return &urdrv1.SkipFailedEventResponse{}, err
 	}
 	app, err := s.app.Application(ctx)
 	if err != nil {
@@ -242,7 +253,24 @@ func (s *Service) ResumeReactor(ctx context.Context, req *urdrv1.ResumeReactorRe
 // ListSkippedEvents implements urdrv1connect.AdminServiceHandler.
 func (s *Service) ListSkippedEvents(ctx context.Context, req *urdrv1.ListSkippedEventsRequest) (*urdrv1.ListSkippedEventsResponse, error) {
 	if s.cell != nil {
-		return nil, connect.NewError(connect.CodeUnimplemented, "operation requires subscriber state")
+		if err := s.reactor(ctx, req.GetName()); err != nil {
+			return nil, err
+		}
+		var out urdrv1.ListSkippedEventsResponse_builder
+		after := ""
+		for {
+			entries, next, err := cellstate.ListSkipped(ctx, s.cell, req.GetName(), after, 100)
+			if err != nil {
+				return nil, err
+			}
+			for _, sk := range entries {
+				out.Events = append(out.Events, urdrv1.SkippedEvent_builder{EventKey: sk.Position, Error: sk.Error, RecordedAt: timestamppb.New(sk.RecordedAt)}.Build())
+			}
+			if next == "" {
+				return out.Build(), nil
+			}
+			after = next
+		}
 	}
 	skipped, err := s.skipped(ctx, req.GetName())
 	if err != nil {
@@ -262,7 +290,14 @@ func (s *Service) ListSkippedEvents(ctx context.Context, req *urdrv1.ListSkipped
 // RetrySkippedEvent implements urdrv1connect.AdminServiceHandler.
 func (s *Service) RetrySkippedEvent(ctx context.Context, req *urdrv1.RetrySkippedEventRequest) (*urdrv1.RetrySkippedEventResponse, error) {
 	if s.cell != nil {
-		return nil, connect.NewError(connect.CodeUnimplemented, "operation requires subscriber state")
+		if err := s.reactor(ctx, req.GetName()); err != nil {
+			return nil, err
+		}
+		id, err := cellstate.EnqueueRetry(ctx, s.cell, req.GetName(), req.GetEventKey(), s.app.Actor(ctx))
+		if err != nil {
+			return nil, err
+		}
+		return urdrv1.RetrySkippedEventResponse_builder{RequestId: id}.Build(), nil
 	}
 	key, err := s.eventKey(ctx, req.GetEventKey())
 	if err != nil || key.IsZero() {
@@ -335,14 +370,23 @@ const defaultRequests = 100
 
 // ListRequests implements urdrv1connect.AdminServiceHandler.
 func (s *Service) ListRequests(ctx context.Context, req *urdrv1.ListRequestsRequest) (*urdrv1.ListRequestsResponse, error) {
-	if s.cell != nil {
-		return nil, connect.NewError(connect.CodeUnimplemented, "operation requires subscriber state")
-	}
 	limit := int(req.GetLimit())
 	if limit == 0 {
 		limit = defaultRequests
 	}
-	rs, err := s.store.Requests(ctx, store.RequestFilter{Name: req.GetName(), Before: req.GetBefore(), Limit: limit, Open: req.GetOpen()})
+	filter := store.RequestFilter{Name: req.GetName(), Before: req.GetBefore(), Limit: limit, Open: req.GetOpen()}
+	if s.cell != nil {
+		ops, err := cellstate.Requests(ctx, s.cell, filter)
+		if err != nil {
+			return nil, err
+		}
+		var out urdrv1.ListRequestsResponse_builder
+		for _, op := range ops {
+			out.Requests = append(out.Requests, operationMessage(op))
+		}
+		return out.Build(), nil
+	}
+	rs, err := s.store.Requests(ctx, filter)
 	if err != nil {
 		return nil, engine.Failure(err)
 	}
@@ -360,7 +404,11 @@ func (s *Service) ListRequests(ctx context.Context, req *urdrv1.ListRequestsRequ
 // GetRequest implements urdrv1connect.AdminServiceHandler.
 func (s *Service) GetRequest(ctx context.Context, req *urdrv1.GetRequestRequest) (*urdrv1.GetRequestResponse, error) {
 	if s.cell != nil {
-		return nil, connect.NewError(connect.CodeUnimplemented, "operation requires subscriber state")
+		op, _, err := cellstate.Request(ctx, s.cell, req.GetId())
+		if err != nil {
+			return nil, err
+		}
+		return urdrv1.GetRequestResponse_builder{Request: operationMessage(op)}.Build(), nil
 	}
 	r, err := s.requestByID(ctx, req.GetId())
 	if err != nil {
@@ -376,7 +424,7 @@ func (s *Service) GetRequest(ctx context.Context, req *urdrv1.GetRequestRequest)
 // CancelRequest implements urdrv1connect.AdminServiceHandler.
 func (s *Service) CancelRequest(ctx context.Context, req *urdrv1.CancelRequestRequest) (*urdrv1.CancelRequestResponse, error) {
 	if s.cell != nil {
-		return nil, connect.NewError(connect.CodeUnimplemented, "operation requires subscriber state")
+		return &urdrv1.CancelRequestResponse{}, cellstate.CancelRequest(ctx, s.cell, req.GetId())
 	}
 	if _, err := s.requestByID(ctx, req.GetId()); err != nil {
 		return nil, err
@@ -410,9 +458,6 @@ const defaultSchedules = 100
 
 // ListScheduledCommands implements urdrv1connect.AdminServiceHandler.
 func (s *Service) ListScheduledCommands(ctx context.Context, req *urdrv1.ListScheduledCommandsRequest) (*urdrv1.ListScheduledCommandsResponse, error) {
-	if s.cell != nil {
-		return nil, connect.NewError(connect.CodeUnimplemented, "operation requires subscriber state")
-	}
 	limit := int(req.GetLimit())
 	if limit == 0 {
 		limit = defaultSchedules
@@ -424,7 +469,13 @@ func (s *Service) ListScheduledCommands(ctx context.Context, req *urdrv1.ListSch
 		}
 		f.After = store.Scheduled{Key: req.GetAfterKey(), Next: req.GetAfterNextAt().AsTime()}
 	}
-	scheduled, err := s.store.Schedules(ctx, f)
+	var scheduled []store.Scheduled
+	var err error
+	if s.cell != nil {
+		scheduled, err = cellstate.Schedules(ctx, s.cell, f)
+	} else {
+		scheduled, err = s.store.Schedules(ctx, f)
+	}
 	if err != nil {
 		return nil, engine.Failure(err)
 	}
@@ -455,13 +506,16 @@ func (s *Service) ListScheduledCommands(ctx context.Context, req *urdrv1.ListSch
 
 // CancelScheduledCommand implements urdrv1connect.AdminServiceHandler.
 func (s *Service) CancelScheduledCommand(ctx context.Context, req *urdrv1.CancelScheduledCommandRequest) (*urdrv1.CancelScheduledCommandResponse, error) {
-	if s.cell != nil {
-		return nil, connect.NewError(connect.CodeUnimplemented, "operation requires subscriber state")
-	}
 	if req.GetKey() == "" {
 		return nil, connect.Errorf(connect.CodeInvalidArgument, "a scheduled command's key is not empty")
 	}
-	switch err := s.store.CancelScheduled(ctx, req.GetKey(), s.app.Actor(ctx)); {
+	var err error
+	if s.cell != nil {
+		err = cellstate.CancelScheduled(ctx, s.cell, req.GetKey(), s.app.Actor(ctx))
+	} else {
+		err = s.store.CancelScheduled(ctx, req.GetKey(), s.app.Actor(ctx))
+	}
+	switch {
 	case errors.Is(err, store.ErrNotScheduled):
 		return nil, connect.Errorf(connect.CodeNotFound, "no command is scheduled with the key %q", req.GetKey())
 	case err != nil:
@@ -488,6 +542,12 @@ var (
 		store.RequestExpired:   urdrv1.RequestState_REQUEST_STATE_EXPIRED,
 	}
 )
+
+func operationMessage(op cellstate.Operation) *urdrv1.Request {
+	m := requestMessage("", op.Request)
+	m.SetEventKey(op.Position)
+	return m
+}
 
 func requestMessage(source string, r store.Request) *urdrv1.Request {
 	b := urdrv1.Request_builder{
@@ -753,6 +813,7 @@ type Status struct {
 
 // Progress summarizes one reactor across all shards.
 type Progress struct {
+	Source      string
 	Name        string
 	TotalEvents uint64
 	Behind      uint64

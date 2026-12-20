@@ -3,6 +3,7 @@ package urdr
 import (
 	"context"
 	"errors"
+	"slices"
 	"time"
 
 	"connectrpc.com/connect/v2"
@@ -45,6 +46,24 @@ func (a *App) Status(ctx context.Context) (Status, error) {
 		for i, r := range a.reactors {
 			reactors[i] = r.name
 		}
+		if a.remote.cell != nil {
+			slices.Sort(reactors)
+			st, err := adminsvc.ReadCellStatus(ctx, a.remote.cell, func() ([]adminsvc.Progress, error) {
+				ps, err := a.remote.status(ctx, reactors)
+				if err != nil {
+					return nil, err
+				}
+				out := make([]adminsvc.Progress, len(ps))
+				for i, p := range ps {
+					out[i] = adminsvc.Progress{Source: p.Source, Name: p.Name, TotalEvents: p.TotalEvents, Behind: p.Behind, Lag: p.Lag, Paused: p.Paused}
+				}
+				return out, nil
+			})
+			if err != nil {
+				return Status{}, err
+			}
+			return Status{Reactors: progresses(st.Reactors), Overdue: st.Overdue}, nil
+		}
 		ps, err := a.remote.status(ctx, reactors)
 		if err != nil {
 			return Status{}, err
@@ -80,6 +99,7 @@ func progresses(ps []adminsvc.Progress) []Progress {
 	out := make([]Progress, len(ps))
 	for i, p := range ps {
 		out[i] = Progress{
+			Source:      p.Source,
 			Name:        p.Name,
 			TotalEvents: p.TotalEvents,
 			Behind:      p.Behind,
