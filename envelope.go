@@ -17,7 +17,7 @@ import (
 // Envelope is a stored event together with its stream, version, timestamp,
 // and metadata. Its place in the log is Key.
 type Envelope[E proto.Message] struct {
-	Origin     string // Original database for imported history, empty for local events.
+	Origin     string // Source database identity when supplied.
 	Type       string
 	ID         string
 	Version    uint64
@@ -67,11 +67,7 @@ func awaitFollower(ctx context.Context, app *App, name, token string) error {
 	if app.remote != nil {
 		return app.remote.await(ctx, name, token)
 	}
-	e, err := app.tokenEngine(token)
-	if err != nil {
-		return err
-	}
-	err = e.Await(ctx, name, token)
+	err := app.engine.Await(ctx, name, token)
 	switch {
 	case err == nil || errors.Is(err, ctx.Err()) || connect.CodeOf(err) == connect.CodeInvalidArgument:
 		return err
@@ -90,7 +86,7 @@ type Skipped struct {
 }
 
 func skipped(ctx context.Context, app *App, name string) ([]Skipped, error) {
-	if app.cluster != nil || app.remote != nil {
+	if app.remote != nil {
 		return nil, singleStoreError()
 	}
 	records, err := app.engine.Store.Skipped(ctx, name)

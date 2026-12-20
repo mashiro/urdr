@@ -330,7 +330,7 @@ func (r *Reactor) Skipped(ctx context.Context) ([]Skipped, error) {
 
 // Retry reacts again to a skipped event.
 func (r *Reactor) Retry(ctx context.Context, key store.EventKey) (err error) {
-	if r.app.cluster != nil || r.app.remote != nil {
+	if r.app.remote != nil {
 		return singleStoreError()
 	}
 	return r.retry(ctx, r.app.engine.Store, key)
@@ -363,7 +363,7 @@ func (r *Reactor) retry(ctx context.Context, st store.Store, key store.EventKey)
 func (r *Reactor) SkipFailed(ctx context.Context, key store.EventKey) (err error) {
 	ctx, end := r.app.telemetry.start(ctx, "urdr.skip "+r.name, attribute.String("urdr.reactor", r.name), eventKeyAttr(key))
 	defer func() { end(err) }()
-	if r.app.cluster != nil || r.app.remote != nil {
+	if r.app.remote != nil {
 		return singleStoreError()
 	}
 	defer r.app.engine.Resume()
@@ -378,7 +378,7 @@ func (r *Reactor) Pause(ctx context.Context) (err error) {
 	ctx, end := r.app.telemetry.start(ctx, "urdr.pause "+r.name, attribute.String("urdr.reactor", r.name))
 	defer func() { end(err) }()
 	// The reactors of this process know before the store's notice comes.
-	if r.app.cluster != nil || r.app.remote != nil {
+	if r.app.remote != nil {
 		return singleStoreError()
 	}
 	defer r.app.engine.Resume()
@@ -389,7 +389,7 @@ func (r *Reactor) Pause(ctx context.Context) (err error) {
 func (r *Reactor) Resume(ctx context.Context) (err error) {
 	ctx, end := r.app.telemetry.start(ctx, "urdr.resume "+r.name, attribute.String("urdr.reactor", r.name))
 	defer func() { end(err) }()
-	if r.app.cluster != nil || r.app.remote != nil {
+	if r.app.remote != nil {
 		return singleStoreError()
 	}
 	defer r.app.engine.Resume()

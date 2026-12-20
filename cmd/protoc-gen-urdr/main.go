@@ -6,9 +6,7 @@
 //	  option (urdr.v1.command) = {stream_id: "cart_id", command_id: "command_id"};
 //	}
 //
-// The stream_id getter also selects the database on urdr.NewCluster.
-// A retryable cluster command must supply this ID even with new_id.
-// The generated query and command bindings are independent of placement.
+// A connected App requires an explicit stream ID for retryable commands.
 //
 // For each service with commands it writes, in the service's Go package,
 // for each command:

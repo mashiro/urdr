@@ -37,13 +37,11 @@ bin/fleet-lock bin/fleet build
 ## PostgreSQL cart workload
 
 Copy [cart.json](cart.json) and set LOAD_CART to its absolute path to
-change the defaults. DB, App and K6 each need at least one host. Set
+change the defaults. Use one DB host and at least one App and K6 host each. Set
 Otelop.Count to zero to disable telemetry or one for a dedicated receiver.
-Choose supported x86 c or m instance types per role. Each database has
-a fresh event store. The first database also hosts the directory and
-reports. Only DB and App receive a random per-run password in their
+Choose supported x86 c or m instance types per role. The DB host runs a fresh event database and a separate reports database. Only DB and App receive a random per-run password in their
 private bundles. Treat the run directory as sensitive even after aborts.
-App replicas use all event databases. Each k6 generator waits at a
+App replicas share the event database. Each k6 generator waits at a
 barrier and drives [cart.js](../../tests/load/cart.js) at each VUs level for Duration
 with a five-second gap. Mode accepts cart, aggregate or await.
 CommandIDs enables retry identities. Sample controls trace sampling.

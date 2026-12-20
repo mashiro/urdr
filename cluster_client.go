@@ -46,7 +46,7 @@ func ConnectClient(client ClusterClient, opts ...Option) *App {
 	if cs, ok := client.(ClusterStatus); ok {
 		statusFn = cs.SubscriberProgress
 	}
-	return newApp(nil, nil, append(slices.Clip(opts), func(a *App) {
+	return New(nil, append(slices.Clip(opts), func(a *App) {
 		a.remote = &remoteClient{ClusterServiceClient: client, types: types, check: client.Check, status: statusFn}
 	})...)
 }
@@ -88,7 +88,7 @@ func Connect(endpoint string, client *http.Client, opts ...Option) *App {
 	rpc := urdrv1connect.NewClusterServiceClient(connect.NewClient(connecthttp.NewTransport(client, endpoint)))
 	endpoint = strings.TrimRight(endpoint, "/")
 	check := func(ctx context.Context) error { return checkEndpoint(ctx, client, endpoint) }
-	return newApp(nil, nil, append(slices.Clip(opts), func(a *App) {
+	return New(nil, append(slices.Clip(opts), func(a *App) {
 		a.remote = &remoteClient{ClusterServiceClient: rpc, check: check}
 	})...)
 }

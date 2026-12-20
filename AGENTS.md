@@ -11,9 +11,8 @@ and how to back up and restore. The code and those documents must agree.
 Follow these unless the owner says otherwise:
 
 - **Design for large-scale commerce.** A shop must be able to start on one
-  node and grow to serve a global customer base across many independently
-  operated cells without rewriting its business logic. Keep this growth
-  path open when simplifying local development or optimizing one database.
+  node and grow within one FoundationDB cluster without rewriting its
+  business logic. Independent shops own their storage and workers.
 - **CQRS convenience over strict event sourcing.** When a design choice is
   between an event-sourcing purist mechanism and something easier to use,
   pick the easier one. Dynamic Consistency Boundaries (DCB) were left out
@@ -35,31 +34,24 @@ Follow these unless the owner says otherwise:
   module changes, replace `validate.proto` (and its `LICENSE`) with the
   one of the commit in the module's version, from
   github.com/bufbuild/protovalidate.
-- **PostgreSQL for urdr's own storage.** The sole built-in event store
-  adapter is `store/postgres` on `pgx/v5`. PostgreSQL-specific optimizations
-  belong inside that adapter. Events live in a sharded log
-  (default 64 shards) with per-shard contiguous sequences `(shard, seq)`,
-  never a single global monotonic counter. Application processes stay
-  stateless.
+- **One event store per App.** Design around FoundationDB, using one
+  domain in one cluster, or one PostgreSQL database. Keep database
+  optimizations in their adapters. Use sharded logs (default 64 shards)
+  with per-shard positions and stateless application processes.
 - **Ask before pushing.** Work on a branch and commit there; do not push,
   open pull requests or change remotes unless the owner asks.
 
-## Scaling beyond one database
+## Scaling one event store
 
-- Scale domains such as orders and inventory independently. Each domain
-  must itself be partitionable across cells. A cell owns its event database
-  and workers. Adding log shards inside one database does not add cells.
-- Keep atomic operations within one cell. Use typed routing, durable
-  event delivery, idempotent commands and explicit compensation across
-  cells. Avoid a global write coordinator or queries that must contact
-  every cell to serve a request.
-- For changes to routing, storage or delivery, explain what happens when
-  one partition gets hot, a cell fails or capacity is added. Identify
-  shared bottlenecks and the work needed to move existing data safely.
-- Follow [docs/DISTRIBUTION.md](docs/DISTRIBUTION.md) for current limits
-  and acceptance tests. Report measured throughput, latency and failure
-  isolation only for the configuration tested. Keep design goals separate
-  from guarantees the implementation provides today.
+- FoundationDB splits and moves ranges when storage is added. Scale
+  PostgreSQL by increasing capacity on the database host. Applications
+  handle any routing between independent shops. Use durable delivery,
+  idempotency and compensation for effects across shops.
+- For storage and delivery changes explain contention on a hot stream,
+  shared bottlenecks, loss of storage and adding capacity. Moving between
+  databases requires an offline export and import outside urdr.
+- Report throughput, latency and recovery only for tested configurations.
+  Distinguish goals from guarantees the implementation provides today.
 
 ## Application data belongs to the application
 

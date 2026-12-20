@@ -70,20 +70,11 @@ func (a *App) Status(ctx context.Context) (Status, error) {
 	for i, r := range a.reactors {
 		reactors[i] = r.name
 	}
-	var result Status
-	for _, log := range a.logs() {
-		st, err := adminsvc.ReadStatus(ctx, log.db, reactors)
-		if err != nil {
-			return Status{}, err
-		}
-		ps := progresses(st.Reactors)
-		for i := range ps {
-			ps[i].Source = log.id
-		}
-		result.Reactors = append(result.Reactors, ps...)
-		result.Overdue += st.Overdue
+	st, err := adminsvc.ReadStatus(ctx, a.engine.Store, reactors)
+	if err != nil {
+		return Status{}, err
 	}
-	return result, nil
+	return Status{Reactors: progresses(st.Reactors), Overdue: st.Overdue}, nil
 }
 
 func progresses(ps []adminsvc.Progress) []Progress {
@@ -112,12 +103,6 @@ func progresses(ps []adminsvc.Progress) []Progress {
 func (a *App) Check(ctx context.Context) error {
 	if a.remote != nil {
 		return a.remote.check(ctx)
-	}
-	if a.cluster != nil {
-		if a.cluster.Ready() {
-			return nil
-		}
-		return connect.NewError(connect.CodeUnavailable, "no available cluster member")
 	}
 	if _, err := a.engine.Store.Overdue(ctx); err != nil {
 		return connect.NewError(connect.CodeUnavailable, "the database cannot be reached").WithCause(err)

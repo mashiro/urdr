@@ -194,29 +194,18 @@ func (s *Stream[S, E]) ReplayBatch(ctx context.Context, apply func(context.Conte
 	if s.app.remote != nil {
 		return s.remoteReplayBatch(ctx, apply)
 	}
-	type capture struct {
-		db     store.Store
-		source string
-		heads  []uint64
+	db := s.app.engine.Store
+	source, err := db.Source(ctx)
+	if err != nil {
+		return err
 	}
-	var logs []capture
-	for _, member := range s.app.logs() {
-		log := member.db
-		source, err := log.Source(ctx)
-		if err != nil {
-			return err
-		}
-		heads, err := log.ShardHeads(ctx)
-		if err != nil {
-			return err
-		}
-		logs = append(logs, capture{log, source, heads})
+	heads, err := db.ShardHeads(ctx)
+	if err != nil {
+		return err
 	}
-	for _, log := range logs {
-		for shard, head := range log.heads {
-			if err := s.replayShard(ctx, log.db, log.source, int16(shard), head, apply); err != nil {
-				return err
-			}
+	for shard, head := range heads {
+		if err := s.replayShard(ctx, db, source, int16(shard), head, apply); err != nil {
+			return err
 		}
 	}
 	return nil

@@ -17,47 +17,6 @@ import (
 const schemaVersion = "14"
 
 var schemaDDL = []string{
-	`CREATE TABLE IF NOT EXISTS urdr_routes (
- domain TEXT NOT NULL, partition_key TEXT NOT NULL, cell TEXT NOT NULL,
- PRIMARY KEY(domain,partition_key)
- )`,
-	`ALTER TABLE urdr_routes ADD COLUMN IF NOT EXISTS target TEXT NOT NULL DEFAULT ''`,
-	`ALTER TABLE urdr_routes ADD COLUMN IF NOT EXISTS previous_cell TEXT NOT NULL DEFAULT ''`,
-	`ALTER TABLE urdr_routes ADD COLUMN IF NOT EXISTS visited TEXT[] NOT NULL DEFAULT '{}'`,
-	`ALTER TABLE urdr_routes ADD COLUMN IF NOT EXISTS phase TEXT NOT NULL DEFAULT ''`,
-	`CREATE TABLE IF NOT EXISTS urdr_domains (
-       domain TEXT PRIMARY KEY, stream_type TEXT NOT NULL, shards INT NOT NULL)`,
-	`CREATE TABLE IF NOT EXISTS urdr_cells (
-       domain TEXT NOT NULL, cell TEXT NOT NULL, stream_type TEXT NOT NULL, source_id TEXT UNIQUE NOT NULL,
-       PRIMARY KEY(domain,cell))`,
-	`ALTER TABLE urdr_cells ADD COLUMN IF NOT EXISTS rebalance BOOLEAN NOT NULL DEFAULT false`,
-	`ALTER TABLE urdr_domains ADD COLUMN IF NOT EXISTS buckets INT NOT NULL DEFAULT 0`,
-	`ALTER TABLE urdr_domains ADD COLUMN IF NOT EXISTS storage BOOLEAN NOT NULL DEFAULT false`,
-	`ALTER TABLE urdr_domains ADD COLUMN IF NOT EXISTS discovery BOOLEAN NOT NULL DEFAULT false`,
-	`ALTER TABLE urdr_cells ADD COLUMN IF NOT EXISTS endpoint TEXT NOT NULL DEFAULT ''`,
-	`ALTER TABLE urdr_cells ADD COLUMN IF NOT EXISTS seeded BOOLEAN NOT NULL DEFAULT false`,
-	`ALTER TABLE urdr_cells ADD COLUMN IF NOT EXISTS address_version BIGINT NOT NULL DEFAULT 0`,
-	`ALTER TABLE urdr_cells ADD COLUMN IF NOT EXISTS live_until TIMESTAMPTZ`,
-	`CREATE TABLE IF NOT EXISTS urdr_route_queue (
- domain TEXT NOT NULL, recipient TEXT NOT NULL, partition_key TEXT NOT NULL,
- receipt UUID NOT NULL DEFAULT gen_random_uuid(), PRIMARY KEY(domain,recipient,partition_key))`,
-	`CREATE INDEX IF NOT EXISTS urdr_queue_key ON urdr_route_queue(domain,partition_key)`,
-	`CREATE TABLE IF NOT EXISTS urdr_route_replica (
- partition_key TEXT PRIMARY KEY, owner TEXT NOT NULL, hops INT NOT NULL)`,
-	`CREATE TABLE IF NOT EXISTS urdr_peer_replica (
- cell TEXT PRIMARY KEY, endpoint TEXT NOT NULL, address_version BIGINT NOT NULL)`,
-	routePublication,
-	`CREATE UNIQUE INDEX IF NOT EXISTS urdr_cell_endpoint ON urdr_cells(domain,endpoint) WHERE endpoint<>''`,
-	`CREATE INDEX IF NOT EXISTS urdr_route_work ON urdr_routes(domain,cell,phase,partition_key) WHERE phase<>''`,
-	`CREATE INDEX IF NOT EXISTS urdr_route_target ON urdr_routes(domain,target,phase,partition_key) WHERE phase<>''`,
-	`CREATE TABLE IF NOT EXISTS urdr_partitions (
-       stream_type TEXT NOT NULL, stream_id TEXT NOT NULL, state TEXT NOT NULL, peer TEXT NOT NULL DEFAULT '',
-       PRIMARY KEY(stream_type,stream_id))`,
-	`CREATE OR REPLACE FUNCTION urdr_lock_owner(typ text,id text) RETURNS void LANGUAGE plpgsql AS $$
- BEGIN
- PERFORM 1 FROM urdr_partitions WHERE stream_type=typ AND stream_id=urdr_partition_id(id) AND state='active' FOR SHARE;
- IF NOT FOUND THEN RAISE EXCEPTION 'urdr: partition %/% is fenced',typ,id USING ERRCODE='UR001'; END IF;
- END $$`,
 	`CREATE TABLE IF NOT EXISTS urdr_workers (
   scope TEXT NOT NULL, id TEXT NOT NULL, disabled INT8[] NOT NULL,
   expires_at TIMESTAMPTZ NOT NULL, PRIMARY KEY(scope,id)
@@ -235,18 +194,6 @@ var schemaDDL = []string{
 	// recorded_at was the database's.
 	`ALTER TABLE urdr_events ADD COLUMN IF NOT EXISTS stored_at TIMESTAMPTZ`,
 	`ALTER TABLE urdr_events ALTER COLUMN stored_at SET DEFAULT now()`,
-	// Imported history participates in folds but never in local log delivery.
-	`CREATE TABLE IF NOT EXISTS urdr_imports (LIKE urdr_events, origin TEXT NOT NULL,
-       PRIMARY KEY(shard,stream_type,stream_id,version))`,
-	`CREATE TABLE IF NOT EXISTS urdr_transfers (
- domain TEXT NOT NULL, stream_id TEXT NOT NULL, version BIGINT NOT NULL,
- updated_at TIMESTAMPTZ, deleted_at TIMESTAMPTZ, PRIMARY KEY(domain,stream_id))`,
-	`ALTER TABLE urdr_transfers ADD COLUMN IF NOT EXISTS bucket TEXT`,
-	`CREATE INDEX IF NOT EXISTS urdr_transfer_bucket ON urdr_transfers(domain,bucket)`,
-	`CREATE TABLE IF NOT EXISTS urdr_transfer_events (LIKE urdr_imports, domain TEXT NOT NULL,
- PRIMARY KEY(domain,stream_id,version))`,
-	`CREATE TABLE IF NOT EXISTS urdr_transfer_commands (LIKE urdr_commands, domain TEXT NOT NULL,
- PRIMARY KEY(domain,stream_id,key))`,
 	`CREATE UNIQUE INDEX IF NOT EXISTS urdr_events_log ON urdr_events (shard, seq)`,
 	`CREATE INDEX IF NOT EXISTS urdr_events_recent ON urdr_events (recorded_at DESC)`,
 	`CREATE INDEX IF NOT EXISTS urdr_commands_recorded_at ON urdr_commands (recorded_at)`,
@@ -320,6 +267,12 @@ func (s *Store) migrated(ctx context.Context) (bool, error) {
 	for _, kv := range vals {
 		meta[kv[0]] = kv[1]
 	}
+	// A former member can hold imported history outside its local log.
+	for _, key := range []string{"partition_cell", "partition_endpoint"} {
+		if _, enrolled := meta[key]; enrolled {
+			return false, errors.New("postgres: cannot migrate a former cluster member: imported history requires the original cluster")
+		}
+	}
 	sc, ok := meta["shard_count"]
 	if !ok {
 		return false, nil
@@ -339,11 +292,6 @@ func (s *Store) migrated(ctx context.Context) (bool, error) {
 	id := meta["source_id"]
 	if id == "" {
 		return false, nil
-	}
-	if _, enrolled := meta["partition_endpoint"]; enrolled {
-		s.cellReads.Store(true)
-	} else if _, enrolled := meta["partition_cell"]; enrolled {
-		s.cellReads.Store(true)
 	}
 	s.source.Store(&id)
 	return true, nil

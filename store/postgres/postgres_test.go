@@ -386,36 +386,3 @@ func TestConcurrentFreshMigration(t *testing.T) {
 		}
 	}
 }
-
-func TestRoutingAssignmentsSurviveConcurrentCandidatesAndReopen(t *testing.T) {
-	s := postgrestest.Open(t)
-	results := make(chan string, 16)
-	for i := range 16 {
-		go func() {
-			candidate := "a"
-			if i%2 == 1 {
-				candidate = "b"
-			}
-			owner, err := s.ResolveRoute(t.Context(), "orders", "customer", candidate)
-			if err != nil {
-				t.Error(err)
-			}
-			results <- owner
-		}()
-	}
-	first := <-results
-	for range 15 {
-		if got := <-results; got != first {
-			t.Errorf("owners disagree: %q vs %q", first, got)
-		}
-	}
-	reopened := postgres.New(postgres.Pool(s))
-	got, err := reopened.ResolveRoute(t.Context(), "orders", "customer", "new-cell")
-	if err != nil || got != first {
-		t.Fatalf("reopen changed owner: %q %v", got, err)
-	}
-	other, err := s.ResolveRoute(t.Context(), "payments", "customer", "payment-cell")
-	if err != nil || other != "payment-cell" {
-		t.Fatalf("domains share assignment: %q %v", other, err)
-	}
-}

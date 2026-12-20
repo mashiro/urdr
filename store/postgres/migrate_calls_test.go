@@ -301,3 +301,34 @@ func TestPurgingIsACallEachOnAConnectionThatHasNotPurged(t *testing.T) {
 		t.Fatalf("the outcome after a purge that keeps 10 ms: %v, %v", ok, err)
 	}
 }
+
+func TestMigrateRejectsFormerClusterMembers(t *testing.T) {
+	t.Parallel()
+	for _, key := range []string{"partition_cell", "partition_endpoint"} {
+		t.Run(key, func(t *testing.T) {
+			s := postgrestest.Open(t)
+			ctx := t.Context()
+			if _, err := s.Pool().Exec(ctx, "INSERT INTO urdr_meta VALUES ($1,'old')", key); err != nil {
+				t.Fatal(err)
+			}
+			if err := postgres.New(s.Pool()).Migrate(ctx, nil); err == nil || !strings.Contains(err.Error(), "former cluster member") {
+				t.Fatalf("expected former cluster member error, got %v", err)
+			}
+		})
+	}
+}
+
+func TestStandaloneSchema(t *testing.T) {
+	t.Parallel()
+	s := postgrestest.Open(t)
+	ctx := t.Context()
+	var obsolete int
+	if err := s.Pool().QueryRow(ctx, `SELECT count(*) FROM pg_tables WHERE schemaname=current_schema() AND tablename IN
+ ('urdr_routes','urdr_domains','urdr_cells','urdr_route_queue','urdr_route_replica','urdr_peer_replica',
+  'urdr_partitions','urdr_imports','urdr_transfers','urdr_transfer_events','urdr_transfer_commands')`).Scan(&obsolete); err != nil || obsolete != 0 {
+		t.Fatalf("obsolete tables = %d, err = %v", obsolete, err)
+	}
+	if err := postgres.New(s.Pool()).Migrate(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+}

@@ -17,29 +17,7 @@ import (
 	"github.com/mashiro/urdr/store/postgres/postgrestest"
 )
 
-func TestLoadCluster(t *testing.T) {
-	t.Parallel()
-	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
-	defer cancel()
-	db := func() string { return postgrestest.Pool(t).Config().ConnString() }
-	directory := db()
-	members := []string{db(), db()}
-	for range 2 {
-		cluster, closeAll, err := openLoadCluster(ctx, directory, members)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer closeAll()
-		if err := cluster.WaitRebalanced(ctx); err != nil {
-			t.Fatal(err)
-		}
-		if sources, _ := cluster.Sources(); len(sources) != len(members) {
-			t.Fatalf("got %d event stores", len(sources))
-		}
-	}
-}
-
-func TestClusterTelemetry(t *testing.T) {
+func TestLoadTelemetry(t *testing.T) {
 	t.Setenv("OTEL_SDK_DISABLED", "false")
 	recorder := tracetest.NewSpanRecorder()
 	provider := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(recorder))
@@ -49,11 +27,14 @@ func TestClusterTelemetry(t *testing.T) {
 	ctx, parent := provider.Tracer("test").Start(t.Context(), "request")
 	defer parent.End()
 	db := func() string { return postgrestest.Pool(t).Config().ConnString() }
-	_, closeAll, err := openLoadCluster(ctx, db(), []string{db()})
+	events, err := loadPool(ctx, db(), "events")
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer closeAll()
+	defer events.Close()
+	if err := events.Ping(ctx); err != nil {
+		t.Fatal(err)
+	}
 	reports, err := loadPool(ctx, db(), "reports")
 	if err != nil {
 		t.Fatal(err)
@@ -62,7 +43,7 @@ func TestClusterTelemetry(t *testing.T) {
 	if _, err := reports.Exec(ctx, "SELECT 1"); err != nil {
 		t.Fatal(err)
 	}
-	missing := map[string]bool{"directory": true, "event-0000": true, "reports": true}
+	missing := map[string]bool{"events": true, "reports": true}
 	for _, span := range recorder.Ended() {
 		for _, attr := range span.Attributes() {
 			if attr.Key == "urdr.load.database" {
@@ -84,9 +65,9 @@ func TestClusterTelemetry(t *testing.T) {
 	}
 }
 
-// TestClusterMetricShutdown cancels serving after the first status export.
+// TestLoadMetricShutdown cancels serving after the first status export.
 // The SDK collects database-backed gauges once more during shutdown.
-func TestClusterMetricShutdown(t *testing.T) {
+func TestLoadMetricShutdown(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
 	var final atomic.Bool
@@ -108,8 +89,7 @@ func TestClusterMetricShutdown(t *testing.T) {
 	defer otel.SetMeterProvider(otel.GetMeterProvider())
 	defer otel.SetTextMapPropagator(otel.GetTextMapPropagator())
 	db := func() string { return postgrestest.Pool(t).Config().ConnString() }
-	t.Setenv("LOAD_DIRECTORY_URL", db())
-	t.Setenv("LOAD_EVENT_URLS", db())
+	t.Setenv("DATABASE_URL", db())
 	t.Setenv("REPORT_URL", db())
 	t.Setenv("ADDR", "127.0.0.1:0")
 	t.Setenv("OTEL_SDK_DISABLED", "false")

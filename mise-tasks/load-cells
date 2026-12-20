@@ -1,4 +1,0 @@
-#!/usr/bin/env bash
-#MISE description="Compare routed cart writes across CPU- and memory-limited PostgreSQL cells"
-set -euo pipefail
-exec "${MISE_PROJECT_ROOT:-$(git rev-parse --show-toplevel)}/scripts/load-cells" cells

@@ -1204,8 +1204,8 @@ it appended itself without it, from the records it has: it would then learn
 of a pause by the store's notice, up to a poll later than now, and the
 append would have to return the time the store gave its events, which a
 reaction's timers are ordered by. The request is recorded before delivery
-so that a reaction run again sends what it sent, which DISTRIBUTION.md
-promises. Both were kept then; the read is gone for a process's own events
+so that a reaction run again sends what it sent, as the distribution design then
+required. Both were kept then; the read is gone for a process's own events
 since, and so is the request's write for a reaction that finishes, as told
 below.
 

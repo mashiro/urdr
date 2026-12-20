@@ -10,8 +10,6 @@ user renames and completes.
   bearer-token check.
 - `cmd/server/`: the server, set up from environment variables.
 
-For an independently deployed storage service, see the
-[cluster example](https://github.com/mashiro/urdr/blob/main/docs/CLUSTER_SERVER.md).
 Single-stream command bindings also accept streams registered on an
 `urdr.Connect` application. This starter uses embedded PostgreSQL and
 a recorded reaction. For an application that selects PostgreSQL or
@@ -78,7 +76,6 @@ application index with `urdr.ObserveBatch` and filter by owner in the query.
 ## Scaling storage
 
 This starter uses one event database. Multiple servers can share it.
-For independent event databases, see the [storage cluster API](https://github.com/mashiro/urdr/blob/main/docs/API.md#storage-clusters).
 Keep the generated single-stream commands and state query. Supply stable
 task IDs on retryable creates. Replace the list scan with a shared index
 maintained by an observer and use an observer for completion notices.

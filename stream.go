@@ -57,9 +57,6 @@ func NewStream[S State[S, E], E proto.Message](app *App, typ string) *Stream[S, 
 		}
 	}
 	app.register("registering stream type " + typ)
-	if app.cluster != nil && typ != app.cluster.StreamType() {
-		panic(fmt.Sprintf("urdr: stream type %q is not served by the cluster, which serves %q", typ, []string{app.cluster.StreamType()}))
-	}
 	if t := reflect.TypeFor[S](); t.Kind() == reflect.Pointer || t.Kind() == reflect.Interface {
 		panic(fmt.Sprintf("urdr: stream type %q has the state %v, whose zero value is nil; use a struct type", typ, t))
 	}
@@ -286,16 +283,7 @@ func (s *Stream[S, E]) fold(ctx context.Context, id string, upTo uint64) (S, uin
 	if s.app.remote != nil {
 		return s.remoteFold(ctx, id, upTo)
 	}
-	e, err := s.app.owner(s.ref(id))
-	if err != nil {
-		var zero S
-		return zero, 0, err
-	}
-	state, v, err := s.foldKeeping(ctx, e.Store, id, upTo, false, false)
-	if err != nil {
-		return state, v, s.app.ownerError(e.Store, err)
-	}
-	return state, v, nil
+	return s.foldKeeping(ctx, s.app.engine.Store, id, upTo, false, false)
 }
 
 func (s *Stream[S, E]) foldKeeping(ctx context.Context, st store.Store, id string, upTo uint64, keep, replace bool) (S, uint64, error) {
@@ -453,13 +441,9 @@ func (s *Stream[S, E]) history(ctx context.Context, id string, from uint64, r st
 	if limit > 0 && limit < math.MaxInt {
 		r.Limit++
 	}
-	e, err := s.app.owner(s.ref(id))
+	records, err := store.Collect(s.app.engine.Store.Load(ctx, s.ref(id), r))
 	if err != nil {
-		return HistoryPage[E]{}, err
-	}
-	records, err := store.Collect(e.Store.Load(ctx, s.ref(id), r))
-	if err != nil {
-		return HistoryPage[E]{}, s.app.ownerError(e.Store, engine.Failure(err))
+		return HistoryPage[E]{}, engine.Failure(err)
 	}
 	page := HistoryPage[E]{Next: from}
 	if limit > 0 && len(records) > limit {
@@ -504,7 +488,7 @@ func (s *Stream[S, E]) StateAt(ctx context.Context, id string, version uint64) (
 // Delete permanently deletes a stream's events, snapshots, unique claims, and
 // steps once every reactor has passed it.
 func (s *Stream[S, E]) Delete(ctx context.Context, id string) error {
-	if s.app.cluster != nil || s.app.remote != nil {
+	if s.app.remote != nil {
 		return singleStoreError()
 	}
 	var followers []string

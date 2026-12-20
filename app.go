@@ -26,8 +26,6 @@ import (
 // reactors, and relays. Register everything before calling Migrate or Run.
 type App struct {
 	remote       *remoteClient
-	cluster      store.Cluster
-	engines      sync.Map
 	engine       *engine.Engine
 	telemetry    telemetry
 	cache        *stateCache
@@ -63,12 +61,7 @@ func WithMaxAttempts(n int) Option {
 
 // New returns an App backed by store s.
 func New(s store.Store, opts ...Option) *App {
-	return newApp(s, nil, opts...)
-}
-
-func newApp(s store.Store, c store.Cluster, opts ...Option) *App {
 	a := &App{
-		cluster:      c,
 		engine:       engine.New(s),
 		streams:      map[string]protoreflect.OneofDescriptor{},
 		commands:     map[string]boundCommand{},
@@ -102,8 +95,6 @@ func (a *App) defaultWorkers() int {
 	shards := store.DefaultShards
 	if a.engine.Store != nil {
 		shards = a.engine.Store.Shards()
-	} else if a.cluster != nil {
-		shards = a.logs()[0].db.Shards()
 	}
 	return min(shards, 8)
 }
@@ -171,15 +162,11 @@ func (a *App) Migrate(ctx context.Context) (err error) {
 	}
 	ctx, end := a.telemetry.start(ctx, "urdr.migrate")
 	defer func() { end(err) }()
-	for _, log := range a.logs() {
-		if err := log.db.Migrate(ctx, nil); err != nil {
-			return err
-		}
-		if err := a.seed(ctx, log.db, a.telemetry.start, a.reactors); err != nil {
-			return err
-		}
+	db := a.engine.Store
+	if err := db.Migrate(ctx, nil); err != nil {
+		return err
 	}
-	return nil
+	return a.seed(ctx, db, a.telemetry.start, a.reactors)
 }
 
 // Follower selects a reactor, relay or scheduler for Run.
@@ -246,17 +233,10 @@ func (a *App) Run(ctx context.Context, opts ...RunOption) {
 		a.runRemote(ctx, &c)
 		return
 	}
-	if a.cluster != nil {
-		a.runCluster(ctx, &c)
-		return
-	}
-	a.runSource(ctx, &c, "", a.engine)
-}
-
-func (a *App) runSource(ctx context.Context, c *runConfig, source string, e *engine.Engine) {
+	e := a.engine
 	followers := []func(context.Context){
 		func(ctx context.Context) { a.record(ctx, e.Store) },
-		func(ctx context.Context) { a.serveRequests(ctx, c, e) },
+		func(ctx context.Context) { a.serveRequests(ctx, &c, e) },
 	}
 	seeds := &seeding{app: a, db: e.Store}
 	for _, r := range a.reactors {
@@ -264,12 +244,12 @@ func (a *App) runSource(ctx context.Context, c *runConfig, source string, e *eng
 			seeds.reactors = append(seeds.reactors, r)
 			followers = append(followers, func(ctx context.Context) {
 				if seeds.once(ctx) {
-					r.run(ctx, source, e)
+					r.run(ctx, "", e)
 				}
 			})
 		}
 	}
-	e.Run(ctx, a.cluster == nil && c.runs(Schedules), followers...)
+	e.Run(ctx, c.runs(Schedules), followers...)
 }
 
 func (a *App) register(what string) {
@@ -287,4 +267,14 @@ func (a *App) addReactor(name string) {
 		panic(fmt.Sprintf("urdr: reactor %q is already registered", name))
 	}
 	a.reactorNames[name] = true
+}
+
+func (a *App) singleStore(feature string) {
+	if a.remote != nil {
+		panic("urdr: " + feature + " requires a single store")
+	}
+}
+
+func singleStoreError() error {
+	return connect.NewError(connect.CodeFailedPrecondition, "operation requires a single store")
 }

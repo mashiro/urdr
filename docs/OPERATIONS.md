@@ -154,6 +154,18 @@ Reactors and relays deliver events **at least once**. Use:
 
 ## 4. Backing up and restoring
 
+An App uses one event database. Losing it stops the App. A hot stream
+still serializes writes at its head. PostgreSQL shards share one host's
+CPU, storage and WAL. FoundationDB can redistribute ranges to new
+storage processes, but commit proxies, resolvers and logs remain shared.
+Moving between stores requires an offline export and import outside urdr.
+
+PostgreSQL `Migrate` rejects former cluster members marked with
+`partition_cell` or `partition_endpoint`. Their history can include
+imported events that a standalone database cannot serve. Keep the original
+databases and backups together. Do not clear those markers. Existing
+standalone databases can still be opened. Migration leaves old tables intact.
+
 ### What a backup holds
 
 Back up urdr's entire PostgreSQL database as one consistent snapshot.
@@ -169,13 +181,6 @@ ahead of its data.
 | `urdr_streams` | Per-stream latest version and update time |
 | `urdr_events` | All events, indexed by `(shard, stream_type, stream_id, version)` and `(shard, seq)` |
 | `urdr_commands` | Command deduplication outcomes and immutable request hashes |
-| `urdr_routes` | Domain and key assignments, previous owners and handoff phases |
-| `urdr_domains`, `urdr_cells` | Movable domains, cell identities, endpoints and pending expansions |
-| `urdr_route_queue` | Outstanding route and address updates per recipient in the directory |
-| `urdr_route_replica`, `urdr_peer_replica` | Local key owners and service addresses |
-| `urdr_transfers`, `urdr_transfer_events`, `urdr_transfer_commands` | Temporary copies for self-registering cells in the directory |
-| `urdr_partitions` | Per-stream write permissions and peer cell |
-| `urdr_imports` | Imported stream history with original source IDs |
 | `urdr_unique` | Cross-stream unique claims (`urdr.Unique`) |
 | `urdr_followers` | Per-shard `seq` for every reactor, and relay |
 | `urdr_paused`, `urdr_failures`, `urdr_skipped` | Reactor pause state, active failures, and skipped events |
@@ -201,11 +206,7 @@ If you restore to a point in time before recent commits:
    UPDATE urdr_meta SET value = gen_random_uuid()::text WHERE key = 'source_id';
    ```
    This invalidates previously issued tokens/cursors without creating gaps in the
-   contiguous log. Do not advance shard sequences artificially. **Do not rotate
-   `source_id` on an enrolled cluster or cell member**: cluster membership checks
-   compare each member's `source_id` against `urdr_cells` (`identity-mismatch`),
-   and `urdr_grants`, `urdr_archive`, and `urdr_imports` reference the enrolled
-   source identity. Restore the directory and cluster members together instead.
+   contiguous log. Do not advance shard sequences artificially.
 2. **Restart all application processes** to clear cached source IDs and state.
 3. **Subscribers** must deliberately reset to an appropriate checkpoint in the
    new source namespace and tolerate replay. Old-source positions are rejected.
@@ -451,19 +452,11 @@ corresponding reactor on every process. Keep the source event log and
 reactor checkpoints. Prepare an empty destination, including empty deduplication
 state, and run `stream.Replay(ctx, apply)` for the registered stream type.
 On a connected App (`urdr.Connect` / `urdr.ConnectClient`), `Replay` and
-`ReplayBatch` capture cuts across all live cells and archived retired members;
-if any non-detached cell is unreachable at capture time or during reads, replay
-fails with `Unavailable` rather than silently skipping that cell.
+`ReplayBatch` capture the initial shard heads from the storage endpoint.
 The application owns the destination schema and credentials. A crash can
 leave a partial result. Restart replay with the same idempotent handler.
 Keep reads off the partial result. Switch to the rebuilt destination,
 resume the reactor and verify catch-up before serving fresh reads.
-
-On the PostgreSQL cluster server, optional `outcome_retention` bounds how long
-explicit command IDs remain in `urdr_commands`. Unkeyed commands marked
-`ephemeral_outcome` are pruned in bounded batches after one hour by a dedicated
-background goroutine using the `urdr_commands_ephemeral_recorded_at` partial
-index without blocking membership sync.
 
 Live processing may repeat events in the replay range. Keep receipts with
 the data they describe. Restoring the destination to an earlier point than
@@ -483,214 +476,6 @@ application choice. It preserves local causes for diagnostics but forwards no
 HTTP metadata and performs no automatic retry. A failed forwarded command can
 have an unknown outcome; retry only with its original command ID. Durable
 background delivery still requires `RemoteCommand.Send`.
-
-### Storage clusters
-
-For independent servers follow the [server runbook](CLUSTER_SERVER.md#runbook).
-Increase `WithWorkers` on a connected App when independent shards wait
-on I/O. Watch durable acknowledgements, lag per shard, empty requests,
-and destination lock waits. Adding Apps multiplies the polling budget.
-A single busy shard still has one current grant. If an App fails, another
-can retry after grant expiry using the same subscriber name and receipts.
-Changing the worker count requires no data migration.
-When measuring command traffic, a lookup miss can also supply the first
-history page. Count both lookup and history calls when comparing servers.
-Use `urdr cluster status` on a server host to check placement, member
-identity, archive progress and subscriber lag. A missing member credential
-in the operator shell leaves its live head and lag unknown.
-Only server replicas and local operators need storage credentials. The
-following steps apply to Apps using direct database connections.
-
-1. Back up the directory and event databases together. Use a fresh storage
-   domain and a dedicated database per member. Never mix URL-based cells
-   and direct storage members in one domain. Quiesce writers and workers
-   before adopting an existing single database. Enroll it alone first.
-   Initial map entries are processed in name order. An error can leave
-   earlier enrollments committed. Retry with the same names and databases.
-2. Give every App the same trusted configuration, including all database
-   credentials, stream definition, shard count, bucket count, observer names
-   and outcome retention (note that standalone server mode `urdr server`
-   currently retains command outcomes indefinitely with no automatic purge). Credentials stay in the process. Each App uses a
-   pool per event database, one shared directory pool and a separate LISTEN
-   session per member. Budget connections and workers across all replicas.
-   Use PostgreSQL coordination or separate external coordination namespaces
-   for each database. The directory temporarily holds sensitive event data.
-3. Add an empty database with a new identity. Roll out its pool to every
-   App. The first `Add` or updated startup map requests a rebalance.
-   For continuous coverage, drain instances with the old configuration
-   from traffic before enabling expansion. There is no simultaneous
-   configuration switch. A stale route may hit a fence until the local
-   background refresh catches up. Retry transient failures with the same
-   IDs and payload. A timeout can mean the write committed.
-4. Monitor `urdr_cells.rebalance` and `urdr_routes.phase` as below.
-   `WaitRebalanced` covers the members attached at the start of the call
-   and refreshes this handle. It does not wait for every App's in-memory
-   map. The export, import and activation procedure below applies unchanged.
-   Drain lag and resolve skipped events at the original source. A stopped
-   worker or a failed member can delay expansion. A hot stream stays on
-   one writer. Splitting independent work requires independent stream IDs.
-5. A running App can continue serving healthy owners and their observers
-   during a database outage. No failover writer is elected. Restore the
-   same database with its ownership history. An unavailable original log
-   can block a token wait even after its stream moved. `Check` and `/readyz`
-   report whether a background probe saw at least one reachable member.
-   Inspect each database independently for full health. Startup requires
-   all configured event stores to be reachable. An enrolled set can reopen
-   offline with the directory pool disconnected (use `postgres.New` with
-   a lazy pool). Enrollment and transfers require directory recovery.
-6. Keep former owners for delivery, replay and token waits. Removing a
-   database, replacing a source with a clone or independently restoring
-   ownership metadata is unsafe. Restore a consistent backup of the entire
-   set with traffic stopped. An external index needs its own backup and
-   receipt recovery or a replay into a new destination.
-
-### Self-registering cells
-
-Follow [the setup example](API.md#starting-a-self-registering-cell). Back up
-the directory and cells together. Stop traffic and workers before enrolling
-an existing database. Use identical stream definitions, reactor registrations,
-shard counts, bucket counts and command retention. Start with a fresh domain.
-Only the founding cell may adopt an existing unenrolled database. Use empty
-databases for subsequent cells. Keep the service
-endpoint ready for local requests when advertising a new cell. Check
-readiness at the service load balancer. Each replica needs the directory
-and its own database credentials. Restrict directory writes to trusted
-services and authenticate requests to the advertised endpoints. Use TLS.
-The directory holds sensitive event history and outcomes during moves.
-Include it in the same access, backup and retention controls as event logs.
-
-Each process uses one extra directory connection for `LISTEN`. The workers
-check durable state periodically even if notifications are missed. A worker
-renews membership after checking the local database and syncing routes.
-After ten seconds without renewal, cutovers stop waiting for its receipts.
-An unavailable owner blocks all its buckets, including new keys. Restore
-service at the same address or rejoin with the same name and database and
-a new endpoint. Never start a fresh database under an existing identity.
-
-The inbound worker plans up to 100 bucket transfers per round.
-The next batch in that domain waits for current transfers to finish, so
-a stalled move delays later expansions. Other active buckets can still serve requests.
-During `export` the source fences the bucket, enumerates its streams and
-checks reactor progress. Lag rolls back the fence for retry. A directory
-transaction stores every member's history, tombstone and command outcomes
-and marks `import`. The destination commits its staged copy. The directory
-then switches owners, deletes the temporary rows and records `activate`.
-Before enabling the new guard, the destination waits for the current
-members to persist the new route. A member that stops renewing eventually
-drops out of this wait and catches up from its queue on return. The source
-stays fenced throughout. The destination clears the phase after enabling
-its guard. A crash can leave
-a bucket unavailable. Restart the affected services with the same configuration.
-Workers retry these durable steps. Check `urdr_routes.phase` and
-`urdr_cells.rebalance` using the queries below. Resolve any skipped events
-or reactor lag. Never edit assignments to force a transfer.
-
-The old logs and checkpoints remain on their original owners for delivery,
-replay and waits. Keep former owners and separately manage application read
-models. Deletion on a new owner cannot erase the old copies. The same hot
-key limits and consistent backup requirements apply to both modes.
-
-#### Directory outages
-
-Each self-registering cell stores the domain's routing map on disk. The local
-guard grants service to an owner. A replicated route only supplies a client
-address. Notifications wake the sync worker. Polling and a durable queue
-also cover missed notifications and restarts. Monitor pending replication
-in the directory with the following query.
-
-```sql
-SELECT domain, recipient, count(*) AS outstanding
-FROM urdr_route_queue
-GROUP BY domain, recipient;
-```
-
-- During a directory outage, serve new and existing keys in settled buckets
-  with reachable owners. Keep the database, bucket count and service address
-  intact on restart. Workers resume after verifying the original directory.
-- Enrollment, endpoint updates and moves need the directory. A bucket fenced
-  midway through a transfer can stay unavailable.
-  Other active keys remain usable. If a cell is down, its own keys and work
-  depending on them can fail or stall. Never promote a stale copy.
-- Address changes allow up to 500 ms for replication before
-  returning. A lagging or partitioned router may still miss a recent change.
-  Keep old service addresses available during endpoint changes. Check the
-  queue before planned maintenance. A retired owner rejects live stream
-  reads and writes even when a disconnected router still targets it.
-- Previous per-stream discovery domains and explicit maps cannot be opened
-  as bucket domains. Schema migration alone cannot safely reassign their data.
-  Keep the previous deployment until an offline repartition into a fresh
-  domain is possible. There is no automated conversion. Avoid mixed versions.
-  Let initial synchronization finish before serving. Back up all databases
-  consistently. Independent rollback or two writable copies of one database
-  can invalidate the fences. Database failover is an operator responsibility.
-
-### Moving streams between cells
-
-The following procedure uses the explicit `OpenPartitions` store map.
-
-1. Back up the directory and cells together. Stop traffic and workers for
-   initial enrollment. Check that keys equal stream IDs, command IDs are
-   unique across the domain, and all cells have identical stream definitions,
-   shard counts, reactor registrations and outcome retention. Use distinct
-   databases and permanent names. Upgrade all processes and migrate every
-   database. A restored clone has the same source ID and cannot be a new cell.
-2. Call [`OpenPartitions`](API.md#moving-existing-streams) with the full set
-   of cells. It registers existing streams, tombstones and command outcomes,
-   takes table locks and installs persistent ownership triggers. Enrollment
-   commits per cell. On error keep traffic stopped, correct the cause and
-   reopen with the same identities. Never edit routes or disable the triggers.
-   Dedicated cells exclude unique claims, scheduled work, two-stream commands
-   and application writes through the event transaction.
-3. Deploy routers using `Partitions` for all reads and writes. Start workers
-   on each cell. Use shared application read models or arrange their transfer
-   separately. Keep operator access to all stores inside trusted infrastructure.
-4. To expand, prepare the new cell and its workers. Open the full map with
-   the new cell and switch traffic to updated routers. An older router may
-   fail requests for keys owned by the new cell. During a staged rollout,
-   use `postgres.WithAutoRebalance(false)` on all processes and keep traffic
-   on the old set until the expanded routers are ready. The flag only
-   suppresses moves. A router can still place new keys on any configured cell.
-   Reopen with the default settings to start pending work.
-5. The first enrollment and schema upgrades leave existing placements intact.
-   Each added cell gets a durable request. A directory lease coordinates
-   routers. A worker plans up to 100 keys per target per round, moves them
-   serially and repeats until no candidates remain. It logs errors and retries
-   with backoff. Keep a process with the complete map running. Restarting
-   with the same configuration resumes unfinished work. For manual moves
-   use `Plan`, `Rebalance` or `Move` with a deadline.
-6. A move locks one directory row,
-   drains writers on the source and checks reactor progress. For
-   `store.ErrBehind`, catch up lagging reactors and resolve skipped events
-   before retrying. Keep reactor registrations stable throughout. A long
-   stream increases the write pause, storage cost and first fold latency.
-   Snapshots rebuild from history. Other keys remain writable subject to
-   shared connection pools, database capacity and shard contention.
-
-Inspect pending expansions and unfinished moves on the directory database.
-
-```sql
-SELECT domain, cell FROM urdr_cells WHERE rebalance;
-
-SELECT domain, partition_key, previous_cell, target, phase
-FROM urdr_routes WHERE phase <> '';
-```
-
-For manual recovery, retry `Move` with the same key, previous cell and target after a timeout,
-crash or lost reply. In `copying` the source may already be fenced. The
-destination stages history and outcomes only after the source fence commits.
-In `copied` the destination is staged. In `activating` the directory points
-to it and the final step enables writes. Recovery proceeds forward. Never
-promote a partial copy during an outage. A failed dependency can leave the
-key unavailable until recovery. Retry requests through the router with the
-original command ID. Verify the new owner, stream version and worker progress.
-
-Retain every former owner, including its log, checkpoints and ownership rows.
-An old token still requires `Await` on its original database. A new owner
-delivers only new events. Rebuild application data from every original log,
-preserving per-stream version order across moves and deduplicating by scoped
-position. External effects and independent subscriptions have their own
-progress. Deleting a stream on the current cell does not erase former copies.
-Restore a consistent set of directory and cell backups with traffic stopped.
 
 ## FoundationDB audit and recovery
 

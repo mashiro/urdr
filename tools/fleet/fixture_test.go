@@ -16,7 +16,7 @@ const kind = "c7i.xlarge"
 // seven is a cart workload of seven hosts of one type.
 func seven() run {
 	two := spec.Role{Count: 2, Type: kind}
-	c := spec.Cart{DB: two, App: two, K6: two, Otelop: spec.Role{Count: 1, Type: kind}, Sample: .01, Mode: "cart", VUs: "1", Duration: "5s"}
+	c := spec.Cart{DB: spec.Role{Count: 1, Type: kind}, App: spec.Role{Count: 3, Type: kind}, K6: two, Otelop: spec.Role{Count: 1, Type: kind}, Sample: .01, Mode: "cart", VUs: "1", Duration: "5s"}
 	return run{cart: &c, layout: c, pool: pool{Types: c.Types()}}
 }
 

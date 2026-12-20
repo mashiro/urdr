@@ -187,8 +187,6 @@ func (c *cli) command() *ucli.Command {
 					&ucli.StringFlag{Name: "cursor", Usage: "resume watching after this opaque `cursor`"},
 				},
 			},
-			c.serverCommand(),
-			c.clusterCommand(),
 			c.protoCommand(),
 			c.newCommand(),
 		},

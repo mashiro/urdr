@@ -29,8 +29,7 @@ given. Opening an App does not move data or change cell ownership.
   pagination, event delivery, reactions, timers and operations.
 - **Horizontally scalable, easy to operate**: one container and one Go
   process is a complete local deployment. Multiple stateless Go processes
-  can share one PostgreSQL database. A storage cluster can also distribute
-  writes for one stream type across independent databases. No mandatory sidecar.
+  can share one PostgreSQL database. An App uses a single event store. No mandatory sidecar.
 - **Go**.
 - **Clients call commands and queries over Connect** (connect-go v2), or
   through another web framework's handlers, which call them as Go
@@ -332,16 +331,16 @@ broker), durable multi-event workflow coroutines (use events, reactors,
 steps, and timers), and tag-based dynamic consistency boundaries (DCB).
 
 
-## Storage clusters
+## Connected storage
 
-In [server mode](CLUSTER_SERVER.md), the application owns the typed
-decision and projection. A separate generic service owns the pools,
-placement and delivery. One logical endpoint serves one trusted domain.
+The application owns the typed decision and projection.
+[`cluster.Handler`](API.md#independent-storage-service) exposes one storage
+client to trusted Apps over HTTP.
 The App can reuse an immutable prefix of the stream. A current read always
 contacts the owner to discover the head and fetch missing events.
 The owner can include the first history page in a command lookup miss.
 Saved outcomes take precedence over current history.
-The owner checks version and ownership when recording every decision.
+The owner checks the stream version when recording every decision.
 A retried command returns its original result at the recorded version.
 Delivery is at least once per original source and shard. A connected App
 can run concurrent Pull loops per subscriber. Only one unexpired grant
@@ -355,20 +354,6 @@ preserves all committed events. Its wait checks the target and subscriber
 checkpoint. Damage to an earlier event can go undetected until audit.
 This layout is opt-in and does not change PostgreSQL delivery.
 
-The following describes direct connections.
-
-A [cluster](API.md#storage-clusters) separates App membership from event
-database ownership. One registration serves every member. Each App resolves
-stream IDs locally, and each PostgreSQL owner validates authority. No
-command needs a global counter, write coordinator or directory lookup.
-Within a bucket the handoff drains writers and transfers stream histories
-and outcomes. Single-stream atomicity and original source identities
-survive moves. The original logs retain independent shard sequences,
-delivery progress, retries and token waits. Capacity grows by adding named
-databases and updating each App's configuration. A failed owner retains
-its buckets. See [DISTRIBUTION.md](DISTRIBUTION.md#direct-database-routing)
-for the failure model and measurements.
-
 ## Independent cells
 
 PostgreSQL remains authoritative within each independently writable cell. Events
@@ -379,26 +364,13 @@ and response checkpoints for reactions that do not finish. Delivery is at least
 once. Business rejections require explicit transitions/compensation; transport
 failures remain pending and retry. There is no atomic cross-cell commit.
 
-`routing` persists placements and exposes typed method bindings. Self-registering
-cells publish stable service addresses in the directory. Each cell stores
-a fixed set of hash bucket assignments locally. New streams and existing
-streams in settled buckets can reach their owners during directory outages.
-A failed cell retains its buckets, including future keys in those buckets.
-Adding a cell schedules redistribution by bucket count. The directory
-carries temporary copies of moving streams. Pending work survives restarts.
-Explicit store maps use per-key assignments and balance by key count. They
-can disable automatic execution per process. A write lock on the
-partition drains writers before copying. The old owner becomes permanently
-read-only for that stream before the destination can accept commands.
-Imported events rebuild stream state while original logs retain responsibility
-for delivery. Cross-cell operational dashboards remain future work. Tokens and
+Applications route requests between independent shops. Tokens and
 subscription cursors identify their source database and reject a different source.
 Application storage is independent of urdr's PostgreSQL store. An application
 can consume committed events without accepting a database transaction.
 `Observe` delivers typed events at least once on a reactor. The application
 owns its writes and deduplicates by source-scoped position. `Stream.Replay`
-can reconstruct an index without rewinding live consumers. See
-[DISTRIBUTION.md](DISTRIBUTION.md) for guarantees and limits.
+can reconstruct an index without rewinding live consumers.
 
 ### Explicit RPC error contracts
 

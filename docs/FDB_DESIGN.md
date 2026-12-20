@@ -31,7 +31,7 @@ The cell shares capacity and failure risk across all its Apps.
 | Baseline | Constraint on this proposal |
 | --- | --- |
 | [README](../README.md), [SPEC](SPEC.md), [API](API.md), [Store](../store/store.go), [positions](../store/token.go) | Local Append allocates consecutive sequences from 1 per shard, default 64. Stream version and shard sequence differ. EventKey, cursor vectors, exact lag and progress use the latter. |
-| [Cluster server](CLUSTER_SERVER.md), [decisions](../cluster/service.go), [delivery](../cluster/delivery.go) | Today the server resolves a fenced owner, calls Append or Reject and uses PostgreSQL Directory grants per subscriber, source and shard with database time. Keep pinned reads, replay and range grants. The remote API covers one stream type and single-stream commands including empty success. Local NewCommand2 and Unique are outside that API. |
+| [Storage endpoint](../cluster/handler.go) | The HTTP handler serves the same storage client as an in-process App. It forwards single-stream decisions, paged reads, replay and range grants. |
 | [Trial service](https://github.com/mashiro/urdr/blob/7452ca518cced4dba8b722252f0e8945cb459bfa/experiments/foundationdbcart/_trial/service.go), [App patch](https://github.com/mashiro/urdr/blob/7452ca518cced4dba8b722252f0e8945cb459bfa/experiments/foundationdbcart/command.patch), [SQL](https://github.com/mashiro/urdr/blob/7452ca518cced4dba8b722252f0e8945cb459bfa/experiments/foundationdbcart/_trial/main.go) | The trial accepts one event or rejection. It writes h/e/o and one L + ten-byte stamp key per success. It encodes the stamp as source and stream version as seq. Pull reads up to 512 after one progress key. Ack takes a maximum using the last stamp as grant ID. Two consumers can advance each other's progress, and there is no proof of an unbroken acknowledged prefix. Keep combined lookup with first history page, serial paging and synchronous commit as experimental controls. |
 
 ## Layout A — keep the contract
@@ -234,22 +234,8 @@ before exhaustion. Independent cells require separate infrastructure.
 
 Adding storage inside FDB leaves S and j unchanged. Verify actual range
 placement and evacuation before removing capacity. Changing shard count
-requires migration. For a future move between clusters, follow the
-[distribution boundary](DISTRIBUTION.md) and Record Layer's incarnation
-idea. Cluster stamps are incomparable. Fence the old bucket by committing
-a higher generation that disables writes before final copy. Drain in-flight
-work through conflict checks, seal the cut, copy history, outcomes, claims,
-snapshots and tombstones, and verify counts and identities. Move coupled
-streams and claim scopes together or refuse the move. Activate the target
-once under a new incarnation and source, then publish routing. Keep the
-old fence permanent. Resume interrupted moves from durable phase markers
-and fail closed when ownership is uncertain.
-
-Preserve old positions and tokens. Keep sealed logs, grants and checkpoints
-servable at their original source until a verified archive can take over
-with the old grant authority fenced. Imported history must never enqueue
-again. Use per-stream versions and predecessor barriers across incarnations
-for ordered projections. No global version or cross-cluster transaction.
+requires migration. Moving between clusters requires an offline export
+and import outside urdr. Cluster stamps are incomparable.
 Restore a source with its data and reconcile external receipts before
 reopening. Never run two writable clones of one source.
 

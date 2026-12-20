@@ -15,6 +15,8 @@ import (
 
 	"github.com/exaring/otelpgx"
 	"github.com/jackc/pgx/v5/pgxpool"
+	otelapi "go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
 
 	"github.com/mashiro/urdr"
 	"github.com/mashiro/urdr/otel"
@@ -68,9 +70,6 @@ func run(ctx context.Context) (err error) {
 		defer cancel()
 		err = errors.Join(err, shutdown(flush))
 	}()
-	if urls := strings.Fields(os.Getenv("LOAD_EVENT_URLS")); len(urls) > 0 {
-		return db.serveCluster(ctx, urls)
-	}
 	checkpointWriters, err := writerSetting("CHECKPOINT_WRITERS")
 	if err != nil {
 		return err
@@ -79,25 +78,45 @@ func run(ctx context.Context) (err error) {
 	if err != nil {
 		return err
 	}
-	cfg, err := pgxpool.ParseConfig(os.Getenv("DATABASE_URL"))
-	if err != nil {
-		return err
-	}
-	cfg.ConnConfig.Tracer = otelpgx.NewTracer()
-	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	pool, err := loadPool(ctx, os.Getenv("DATABASE_URL"), "events")
 	if err != nil {
 		return err
 	}
 	db.closeEvents = pool.Close
-	db.reports, err = pgxpool.New(ctx, os.Getenv("REPORT_URL"))
+	db.reports, err = loadPool(ctx, os.Getenv("REPORT_URL"), "reports")
 	if err != nil {
 		return err
 	}
 	events := postgres.New(pool, postgres.WithCheckpointWriters(checkpointWriters))
 	app, service, err := newServer(ctx, events, db.reports, reportWriters,
-		urdr.WithExtensions(otel.New(otel.WithoutSDKSetup())))
+		urdr.WithExtensions(otel.New(otel.WithoutSDKSetup(), otel.WithTracerProvider(otelapi.GetTracerProvider()), otel.WithMeterProvider(otelapi.GetMeterProvider()))))
 	if err != nil {
 		return err
 	}
 	return app.Serve(ctx, os.Getenv("ADDR"), service)
+}
+
+func telemetryEnabled() bool {
+	return !strings.EqualFold(strings.TrimSpace(os.Getenv("OTEL_SDK_DISABLED")), "true")
+}
+
+func loadPool(ctx context.Context, url, name string) (*pgxpool.Pool, error) {
+	if !telemetryEnabled() {
+		return pgxpool.New(ctx, url)
+	}
+	cfg, err := pgxpool.ParseConfig(url)
+	if err != nil {
+		return nil, err
+	}
+	label := attribute.String("urdr.load.database", name)
+	cfg.ConnConfig.Tracer = otelpgx.NewTracer(otelpgx.WithTracerAttributes(label), otelpgx.WithMeterAttributes(label))
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		return nil, err
+	}
+	if err := otelpgx.RecordStats(pool, otelpgx.WithStatsAttributes(label)); err != nil {
+		pool.Close()
+		return nil, err
+	}
+	return pool, nil
 }

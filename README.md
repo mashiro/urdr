@@ -31,16 +31,10 @@ among others; the backend section lists them.
 - **Sharded event log on PostgreSQL**: every stream hashes to a logical
   shard (default 64) with its own strictly contiguous, gap-free sequence
   `(shard, seq)`. Writes, reactors and
-  relays can share one database. For a dedicated stream type, a
-  [storage cluster](docs/API.md#storage-clusters) lets any number of App
-  instances use multiple writable PostgreSQL databases. Add a database
-  without adding an API server or changing the command and query handlers.
-- **[Independent storage server](docs/CLUSTER_SERVER.md)**. Run
-  `urdr server --config urdr.yaml` and point Apps at one endpoint with
-  `urdr.Connect`. Add or retire databases without changing the Apps.
-  Try the [Docker walkthrough](docs/CLUSTER_SERVER.md#runbook) with
-  `mise exec -- python3 tests/cluster/run.py` and inspect placement and
-  delivery with `urdr cluster status`.
+  relays share one database across App instances.
+- **[Storage over HTTP](docs/API.md#independent-storage-service)**.
+  Expose a storage client with `cluster.Handler` and point the App at
+  that endpoint with `urdr.Connect`.
 - **Application-owned read models**: use `Observe` or `ObserveBatch` on
   a reactor. The application chooses its database, schema and indexes.
   Deduplicate by `Delivery.Position` and acknowledge after committing.
@@ -138,8 +132,6 @@ mise run load           # cart state and item count
 mise run load -e MODE=aggregate  # read SKU counts as projected
 mise run load -e MODE=await      # wait for the write before reading SKU counts
 mise run build:fleet    # build the developer-only AWS Spot test CLI
-mise run load-cluster   # compare one App on 1, 2 and 4 event databases
-mise run load-cells     # compare routed writes with 1, 2 and 4 limited PostgreSQL cells
 mise run crash          # crash-recovery test loop on PostgreSQL
 mise run gen            # regenerate protobuf and urdr wiring code
 mise run console:build  # rebuild the embedded web console
@@ -175,10 +167,6 @@ after each addition, using the same SKUs across each user's successive
 carts. Compare those two modes to measure the cost of waiting. Compare
 `AddItem` rates across workloads since the number of reads differs.
 
-`mise run load-cells` uses the same cart service to measure routed writes
-on disposable PostgreSQL instances. See [cell load tests](docs/DISTRIBUTION.md#cell-load-tests)
-for the resource limits, workload and interpretation.
-
 ## Repository layout
 
 - `store/` — database contract, `store/postgres` adapter, and `store/storetest`.
@@ -192,29 +180,3 @@ for the resource limits, workload and interpretation.
 - `cmd/urdr/`, `cmd/protoc-gen-urdr/` — CLI and protobuf code generator.
 - `tests/load/` — standalone k6 server and workloads.
 - `examples/cart/`, `examples/starter/` — example applications.
-
-For the independent-database design, see [DISTRIBUTION.md](docs/DISTRIBUTION.md).
-
-### One application on several event databases
-
-Use `postgres.OpenCluster` with a directory and named event stores, then
-`urdr.NewCluster`. Each App binds its streams, commands and observers once.
-A request uses the stream ID to reach one database directly. Background
-workers follow each original log independently. The application owns any
-shared index. See the [cart test](examples/cart/cart_test.go) for adopting
-a single database and the [operating limits](docs/OPERATIONS.md#storage-clusters)
-before expanding.
-
-### Independent PostgreSQL cells
-
-Typed remote commands and durable reactor retries connect independently
-operated event-sourced databases. `routing` assigns new partition keys to cells.
-For dedicated single-stream-type cells, [`postgres.OpenCell`](docs/API.md#starting-a-self-registering-cell)
-takes just the shared directory connection and this cell's name, service URL
-and database. Each cell stores the same fixed-size map of hash buckets.
-Starting another cell automatically redistributes buckets. Existing routers
-discover it without a restart. During [directory outages](docs/OPERATIONS.md#directory-outages)
-new and existing keys in settled buckets can reach their owners. A handoff
-pauses writes to the moving bucket and preserves original logs for delivery.
-Applications own their [read models](docs/API.md#application-owned-read-models).
-See [DISTRIBUTION.md](docs/DISTRIBUTION.md) for limits and acceptance tests.
