@@ -44,6 +44,7 @@ type App struct {
 	interceptors   []connect.ServerInterceptor
 	starts         []func(context.Context) (func(context.Context) error, error)
 	running        atomic.Bool
+	life           lifecycle
 }
 
 // Streams returns the application's stream types in the order they were
@@ -75,6 +76,7 @@ func newApp(s store.Store, c store.Cluster, opts ...Option) *App {
 		uniques:      map[string]bool{},
 		cache:        newStateCache(defaultStateCache),
 	}
+	a.initLifecycle()
 	for _, opt := range opts {
 		opt(a)
 	}
@@ -234,9 +236,14 @@ func (c *runConfig) runs(f Follower) bool {
 
 // Run executes all selected reactors,
 // relays, scheduled commands, registry heartbeats, and operator requests
-// until ctx ends.
+// until ctx ends or Close is called. After Close it returns at once.
 func (a *App) Run(ctx context.Context, opts ...RunOption) {
 	a.running.Store(true)
+	ctx, done, ok := a.enter(ctx)
+	if !ok {
+		return
+	}
+	defer done()
 	var c runConfig
 	for _, opt := range opts {
 		opt(&c)

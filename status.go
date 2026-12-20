@@ -154,7 +154,7 @@ func (a *App) observeStatus(meter metric.Meter) {
 		metric.WithDescription("1 when a reactor is paused."))
 	overdue, _ := meter.Int64ObservableGauge("urdr.scheduled.overdue",
 		metric.WithDescription("Scheduled commands that are due and not yet run."))
-	_, _ = meter.RegisterCallback(func(ctx context.Context, o metric.Observer) error {
+	a.life.status, _ = meter.RegisterCallback(func(ctx context.Context, o metric.Observer) error {
 		if !a.running.Load() {
 			return nil
 		}
