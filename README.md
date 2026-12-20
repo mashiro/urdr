@@ -17,8 +17,9 @@ supports multiple stream types in one App, configurable shards,
 single-stream commands, state reads and observers.
 It requires the `fdb` build tag. PostgreSQL remains the full-featured store.
 Use [`github.com/mashiro/urdr/backend`](docs/API.md#choosing-a-database-at-startup)
-to select either database at startup and keep the same commands, state
-reads and observer.
+to select either database at startup. On FoundationDB an App lacks
+reactions, timers, `Unique`, two-stream commands and the admin server,
+among others; the backend section lists them.
 
 ## What it does
 

@@ -18,12 +18,16 @@ The Go binding caches database handles by cluster file. Use a dedicated
 cluster file because Open sets a five-second transaction timeout and a
 retry limit of 20 on that handle. Reuse the client across requests.
 
-For [shared application startup](API.md#choosing-a-database-at-startup),
+For [startup through package backend](API.md#choosing-a-database-at-startup),
 `backend.FoundationDB.Open` forwards `Options` to `foundationdb.OpenWithOptions`
 and passes the client to `urdr.ConnectClient`. Set `WithOutcomeRetention`
-and `WithMaxGrantAge` from the foundationdb package there.
-PostgreSQL takes `postgres.WithOutcomeRetention` with the same meaning. The returned
-cleanup function leaves the shared handle and domain binding intact.
+and `WithMaxGrantAge` from the foundationdb package there; the options
+build without the tag. PostgreSQL takes `postgres.WithOutcomeRetention`
+with the same meaning. Without the tag, `backend.FoundationDB.Open`
+returns an error wrapping `errors.ErrUnsupported`. `App.Close` leaves
+the shared handle and domain binding intact. The App is a connected App:
+the backend section lists the features it lacks, such as reactions,
+timers, `Unique`, two-stream commands and `AdminServer`.
 
 A single App can issue independent cart and task commands with the same
 stream ID and command ID. Supply stable IDs on retries. Each command

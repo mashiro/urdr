@@ -65,7 +65,10 @@ keyed by original position together with its effect. Wait resolves the
 token's source and checks that subscriber's durable cursor.
 
 The cluster YAML accepts an optional `outcome_retention` duration (for example
-`24h`; `0` or omitted keeps explicit command outcomes indefinitely). A dedicated
+`24h`; `0` or omitted keeps explicit command outcomes indefinitely). The
+server opens each member database's store with it
+(`postgres.WithOutcomeRetention`), and the service uses the owner store's
+value for every command. A dedicated
 background task on the PostgreSQL cluster server prunes expired explicit
 outcomes (when `outcome_retention > 0`) and ephemeral unkeyed outcomes older
 than one hour in bounded batches on startup and every hour thereafter.

@@ -36,88 +36,6 @@ Design rules:
   `(shard, seq)`. Commands return a compact string consistency `Token`
   scoped to the database source instead of a global monotonic counter.
 
-### Choosing a database at startup
-
-Import [`github.com/mashiro/urdr/backend`](../backend). Both configurations
-provide an `Open` method with the `backend.OpenFunc` signature.
-Choose one of the following declarations at startup.
-
-The [PostgreSQL example](../examples/backend/postgres_test.go) works in
-ordinary builds, including builds with cgo disabled.
-
-```go
-var open backend.OpenFunc = backend.Postgres{URL: databaseURL}.Open
-```
-
-The [FoundationDB example](../examples/backend/foundationdb_test.go)
-requires the [native client](FOUNDATIONDB.md). Keep this declaration
-in a file with `//go:build fdb` and build with `-tags=fdb`. This build
-can also select PostgreSQL at runtime.
-
-```go
-var open backend.OpenFunc = backend.FoundationDB{
-    ClusterFile: clusterFile, Domain: "work", Source: "work-east-1",
-    Shards: 2, StreamTypes: []string{"task"},
-    Options: []foundationdb.Option{foundationdb.WithOutcomeRetention(7 * 24 * time.Hour)},
-}.Open
-```
-
-Use the same startup code with either declaration.
-
-```go
-app, closeDB, err := open(ctx)
-if err != nil {
-    return err
-}
-defer closeDB()
-return runTasks(ctx, app)
-```
-
-The [shared test](../examples/backend/backend_test.go) shows the body of
-the application. Register the stream, generated command and observer on
-the same `*urdr.App`. Call `Migrate` after registration, check readiness
-with `Check`, then run workers. Use `Execute`, `State` and the reactor's
-`Await` unchanged. A successful wait confirms acknowledgement through
-the token. A crash after a write can still cause redelivery, so deduplicate
-external effects by `Delivery.Position`. Stop workers before returning.
-
-Both methods pass App options through and return open errors unchanged,
-with a nil App and nil cleanup on error. After success, defer cleanup
-immediately so it also runs if migration, checks or registration fail.
-
-- PostgreSQL uses `postgres.Open` with the supplied context and store
-  options. A failed ping closes the new pool. If store option validation
-  or `urdr.New` panics, the
-  opener closes the pool and the panic propagates. On success the caller
-  owns that pool until cleanup. Canceling the context does not close it.
-  Use `postgres.New` and `urdr.New` for a caller-supplied pool.
-- FoundationDB checks cancellation before calling `foundationdb.OpenWithOptions`.
-  Cancellation cannot interrupt the synchronous bind. The Go binding
-  caches handles by cluster file and the client passed to
-  `urdr.ConnectClient` exposes no Close method. Cleanup does nothing and
-  does not undo the durable binding.
-
-Command outcome retention is a store option with the same name and meaning
-on both databases: `postgres.WithOutcomeRetention` in
-`backend.Postgres.Options` and `foundationdb.WithOutcomeRetention` in
-`backend.FoundationDB.Options`. App options carry no storage policy.
-FoundationDB raises positive values below 10s to 10s.
-Choose a duration longer than the retry and redelivery window. After
-expiry the same command ID can execute again.
-
-FoundationDB fixes the source, shard count and stream set on first open.
-Its `Migrate` does nothing and `Store` returns nil. Use PostgreSQL for
-two-stream commands, Unique, transactional callbacks, timers and recorded
-steps. The example uses reactor observers for subscriptions.
-
-With cgo and native headers available, `mise run check` includes
-`mise run lint:fdb`, which type-checks both packages and their tests
-with the tag, without connecting to a database.
-Run `mise run test ./backend ./examples/backend` for PostgreSQL. For FoundationDB,
-point `URDR_TEST_FDB_CLUSTER_FILE` at a disposable 8.0.1 cluster file and
-run `go test -tags=fdb -run FoundationDB ./backend ./examples/backend`. Each run
-creates a new domain there.
-
 ## 1. Proto
 
 Commands, responses, events, and query messages are defined in `.proto`.
@@ -724,6 +642,20 @@ app := urdr.New(s,
   HTTP/1.1 + h2c with `GET /readyz`. Use `app.Handler` / `app.AdminHandler`
   / `httpjson.Handle` / `httpjson.HandleQuery` to integrate with custom
   HTTP servers or web frameworks.
+- `app.Close()` (an `io.Closer`) stops the App and releases what it
+  owns. It ends the contexts of running `Run` and `Serve` calls, waits for
+  them to return, stops the status metrics and closes what
+  `urdr.WithCloser(c)` handed to it, in reverse order. The App closes only
+  what it opened: a store passed to `urdr.New` and a client passed to
+  `urdr.Connect` or `urdr.ConnectClient` stay the caller's, to close after
+  `app.Close()`. An App from `backend` owns the storage it opened
+  ([Choosing a database at startup](#choosing-a-database-at-startup)).
+  The first call returns the closers' errors joined; later calls wait for
+  it and return nil, as `sql.DB.Close` does. Afterwards `Run` returns at
+  once and `Serve` returns `urdr.ErrClosed`; commands and reads still go
+  to the storage, which fails if `Close` closed it. Do not call it from
+  the App's own handlers, which it waits for. On a nil App it returns an
+  error wrapping `fs.ErrInvalid`.
 - **PostgreSQL options (`store/postgres`)**:
   - `postgres.WithShards(n)` (default 64)
   - `postgres.WithOutcomeRetention(d)` keeps explicit command outcomes for
@@ -788,9 +720,11 @@ need them — never in `urdr`, `store`, `coord`, or `publish`.
 
 | Package | Contents |
 | --- | --- |
-| `github.com/mashiro/urdr` | Core CQRS + ES API: `App`, `Stream`, `Command`, `Observe`, `ObserveTo`, `ObserveBatch`, `ClusterClient`, `ClusterStatus`, `Unique`, `UniqueTx`, `Reactor`, `Relay`, `StateQuery`, `AwaitQuery`, `Awaiter`, `Paginate`, `ServeEvents`, `Expose`, `Authorized`, `AdminServer` |
+| `github.com/mashiro/urdr` | Core CQRS + ES API: `App`, `Stream`, `Command`, `Observe`, `ObserveTo`, `ObserveBatch`, `ClusterClient`, `ClusterStatus`, `Unique`, `UniqueTx`, `Reactor`, `Relay`, `StateQuery`, `AwaitQuery`, `Awaiter`, `Paginate`, `ServeEvents`, `Expose`, `Authorized`, `AdminServer`, `WithCloser`, `ErrClosed` |
 | `github.com/mashiro/urdr/store` | Adapter contract: `Store`, `Database`, `Events`, `Uniques`, `Log`, `Followers`, `Steps`, `Overview`, `Timers`, `RequestQueue`, `Notices`, `Tx`, `EventKey`, `Cursor`, `TokenFor` |
-| `github.com/mashiro/urdr/store/postgres` | PostgreSQL native adapter (`pgx/v5`): `New`, `Store`, `Option`, `WithShards`, `WithCheckpointWriters`, `WithSignal`, `WithLeases`, `WithLeaseTTL`, `WithPollInterval`, `Pool`, `Tx` |
+| `github.com/mashiro/urdr/store/postgres` | PostgreSQL native adapter (`pgx/v5`): `Open`, `New`, `Store`, `Option`, `WithShards`, `WithOutcomeRetention`, `WithCheckpointWriters`, `WithSignal`, `WithLeases`, `WithLeaseTTL`, `WithPollInterval`, `Pool`, `Tx` |
+| `github.com/mashiro/urdr/store/foundationdb` | FoundationDB cluster client (`-tags=fdb`, cgo): `Open`, `OpenWithOptions`; its `Option`s build in every build |
+| `github.com/mashiro/urdr/backend` | Opening an App on a database chosen at startup: `Opener`, `Postgres`, `FoundationDB` |
 | `github.com/mashiro/urdr/store/postgres/postgrestest` | Isolated per-test PostgreSQL database helper: `Open`, `Pool`, `URL` |
 | `github.com/mashiro/urdr/store/storetest` | Store contract test suite: `TestStore`, `Harness` |
 | `github.com/mashiro/urdr/coord` | Coordination contract: `Signal`, `Leases`, `Lease`, `Notice` |
@@ -812,6 +746,7 @@ need them — never in `urdr`, `store`, `coord`, or `publish`.
 | `github.com/mashiro/urdr/gen/urdr/v1` | Generated Go protobuf and Connect bindings |
 | `github.com/mashiro/urdr/examples/cart` | Shopping-cart example application |
 | `github.com/mashiro/urdr/examples/starter` | Generated `urdr new` starter application |
+| `github.com/mashiro/urdr/examples/backend` | Server choosing PostgreSQL or FoundationDB at startup |
 | `github.com/mashiro/urdr/tests` | Integration, crash, outage, and benchmark suite on PostgreSQL |
 
 ## 13. The adapter contract
@@ -1124,6 +1059,123 @@ still targets one stream. The HTTP endpoint serves one type. See the
 [FoundationDB example](FOUNDATIONDB.md) for
 `foundationdb.Open(clusterFile, domain, source, shards, streamTypes...)`.
 
+### Choosing a database at startup
+
+Package [`backend`](../backend) opens an App on a database the application
+chooses when it starts. `backend.Postgres` and `backend.FoundationDB` are
+configurations, and both are a `backend.Opener`:
+
+```go
+type Opener interface {
+    Open(ctx context.Context, opts ...urdr.Option) (*urdr.App, error)
+}
+```
+
+The [server example](../examples/backend/cmd/server/main.go) chooses with
+a switch. The code after `Open` uses only features both databases have;
+FoundationDB lacks several (see the list below), so an application that
+uses them runs on PostgreSQL only:
+
+```go
+func chooseBackend(name string) (backend.Opener, error) {
+    switch name {
+    case "postgres":
+        return backend.Postgres{
+            ConnString: os.Getenv("DATABASE_URL"),
+            Options:    []postgres.Option{postgres.WithOutcomeRetention(retention)},
+        }, nil
+    case "foundationdb":
+        domain := cmp.Or(os.Getenv("FDB_DOMAIN"), "tasks")
+        return backend.FoundationDB{
+            ClusterFile: os.Getenv("FDB_CLUSTER_FILE"),
+            Domain:      domain, Source: domain, Shards: 2,
+            StreamTypes: []string{"task"},
+            Options:     []foundationdb.Option{foundationdb.WithOutcomeRetention(retention)},
+        }, nil
+    }
+    return nil, fmt.Errorf("URDR_BACKEND %q: want postgres or foundationdb", name)
+}
+
+func run(ctx context.Context) (err error) {
+    opener, err := chooseBackend(cmp.Or(os.Getenv("URDR_BACKEND"), "postgres"))
+    if err != nil {
+        return err
+    }
+    app, err := opener.Open(ctx)
+    if err != nil {
+        return err
+    }
+    defer func() { err = errors.Join(err, app.Close()) }()
+    // Register streams, commands and observers; then Migrate, Check and Serve.
+}
+```
+
+Both types exist in every build, so the file needs no build tag.
+`FoundationDB.Open` needs a binary built with `-tags=fdb`, cgo and the
+[native client](FOUNDATIONDB.md). In any other build it returns an error
+wrapping `errors.ErrUnsupported`, which `errors.Is` detects. A build
+without the tag needs neither cgo nor the FoundationDB binding, so
+`CGO_ENABLED=0` builds work.
+
+The App that `Open` returns owns what `Open` opened, and `App.Close`
+(§10) releases it. Defer it right after a successful `Open`, so that it
+also runs when registration, `Migrate` or `Check` fails. On failure
+`Open` returns a nil App and has released what it opened. `Open` passes
+the App options through and returns the database's errors.
+
+- **PostgreSQL**: `ConnString` is a pgx connection string, a URL or
+  keyword/value settings. Empty uses pgx's defaults and the `PG*`
+  environment variables, as `pgxpool.New` does. Its `pool_max_conns`
+  sizes the pool (pgxpool's default is the greater of 4 and the number of
+  CPUs); size it for the requests and the background work. `Options` are
+  the store options of `postgres.Open`. `Open` connects and pings with
+  `ctx`; canceling `ctx` afterwards does not close the pool. `Close`
+  closes the pool after the App stops, waiting for connections in use. To
+  share a pool, use `postgres.New` and `urdr.New` and close the pool
+  yourself after `App.Close`.
+- **FoundationDB**: the first open binds the domain to its `Source`,
+  `Shards` (1–256) and `StreamTypes`; later opens must use the same
+  values. `Options` are `foundationdb.WithOutcomeRetention` and
+  `foundationdb.WithMaxGrantAge`. `Open` checks `ctx` before the
+  synchronous bind, which cancellation cannot interrupt. Its errors begin
+  with `foundationdb:` and wrap the cause. The Go binding keeps one handle
+  per cluster file for the whole process, so `Close` releases no storage
+  and leaves the domain binding as it is.
+
+Command outcome retention is a store option with the same name and meaning
+on both databases: `postgres.WithOutcomeRetention` in
+`backend.Postgres.Options` and `foundationdb.WithOutcomeRetention` in
+`backend.FoundationDB.Options`. App options carry no storage policy.
+FoundationDB raises positive values below 10s to 10s.
+Choose a duration longer than the retry and redelivery window. After
+expiry the same command ID can execute again.
+
+FoundationDB returns a connected App. It has single-stream commands
+(`Execute`, `ExecuteSpeculative`), `State` and `StateAt`, `History`,
+`Replay`, observers (`Observe`, `ObserveTo`, `ObserveBatch`), relays,
+`Await`, `Check`, `Status`, `Run` and `Serve` with the application's
+services, as [Independent storage service](#independent-storage-service)
+lists. It lacks the following, which need PostgreSQL:
+
+- **Panics when registered or served**: reactions (`React`, `ReactTo`,
+  and with them `Step` and `StepResult`), the reactor options
+  `WithNewEventsOnly` and `WithGiveUpAfter`, two-stream commands
+  (`NewCommand2`, `NewCommand2With`), `NewUnique` and `ClaimUnique`,
+  `AdminServer` (the admin API and web console) and `ServeEvents`
+  (`EventService`).
+- **Returns `FailedPrecondition`**: `ExecuteWith` with a transactional
+  callback, `Command.Send`, timers (`Schedule`, `ScheduleAt`,
+  `Unschedule`, `Cancel`), `Stream.Delete`, and the reactor operations
+  `Retry`, `SkipFailed`, `Skipped`, `Pause` and `Resume`.
+- **Behaves differently**: `Migrate` does nothing and `Store` returns nil,
+  so there is no SQL access (`postgres.Pool`). A command with a command ID
+  must name its stream ID: `new_id` generates one only for a command
+  without a command ID, and otherwise the command is `InvalidArgument`.
+
+A successful `Await` means the observer acknowledged the event. A crash
+after the observer's own write can deliver the event again, so
+deduplicate by `Delivery.Position`.
+
 ### Storage clusters
 
 The rest of this section covers direct connections.
@@ -1172,7 +1224,7 @@ return cluster.WaitRebalanced(waitCtx)
 
 - `OpenCluster` and `Add` migrate stores. Use the same shard count throughout.
   `ClusterConfig.Buckets` is fixed at enrollment (default 1024, range 1–65536).
-  Stop the App before closing the cluster, then close the pools.
+  Close the App (`App.Close`) before closing the cluster, then close the pools.
 - Commands, including `NewCommandWith`, state queries, `StateAt`, `History`
   and `HistoryBefore` use the stream ID. A command pins one store for
   the entire attempt including optimistic retries and outcome lookup.

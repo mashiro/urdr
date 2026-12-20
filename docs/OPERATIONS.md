@@ -11,12 +11,14 @@ For the optional FoundationDB client, follow the
 Reopen with the same domain, source, stream type set and shard count.
 An incompatible layout fails to open. There is no online repartitioning.
 
-When using [backend.OpenFunc](API.md#choosing-a-database-at-startup),
-register cleanup immediately after a successful open. Stop workers before
-cleanup so they can return PostgreSQL connections. Cleanup closes the new
-pool. FoundationDB shares cached handles and its cleanup does nothing.
-Canceling the startup context cannot interrupt a synchronous FoundationDB
-bind or undo it. A failed open returns no cleanup function.
+An App opened with [package backend](API.md#choosing-a-database-at-startup)
+owns its storage: defer `App.Close` right after a successful open.
+`Close` stops the App's `Run` and `Serve` calls and waits for them
+before it closes the PostgreSQL pool, so workers return their
+connections first. On FoundationDB it releases nothing: the binding keeps
+one handle per cluster file for the process. Canceling the startup
+context cannot interrupt a synchronous FoundationDB bind or undo it. A
+failed open returns no App and leaves nothing open.
 Set `WithOutcomeRetention` in the store options of either database
 (`postgres` or `foundationdb`). Keep outcomes beyond the longest possible
 redelivery.

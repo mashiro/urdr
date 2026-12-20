@@ -16,8 +16,10 @@ Single-stream command bindings also accept streams registered on an
 `urdr.Connect` application. This starter uses embedded PostgreSQL and
 a recorded reaction. For an application that selects PostgreSQL or
 FoundationDB at startup, see the [backend example](https://github.com/mashiro/urdr/blob/main/docs/API.md#choosing-a-database-at-startup).
-Register the task stream and commands on the returned App and use an
-observer for notifications. The starter's recorded reaction requires PostgreSQL.
+This starter runs on PostgreSQL only: its recorded reaction (`ReactTo`)
+and `AdminServer` are among the features a FoundationDB App lacks. On
+FoundationDB, register the task stream and commands on the returned App
+and use an observer for notifications.
 On a connected App, keep using Execute unless the decision is pure and
 safe to discard on replay. See [ExecuteSpeculative](https://github.com/mashiro/urdr/blob/main/docs/API.md#speculative-execution).
 

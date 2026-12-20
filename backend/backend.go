@@ -6,10 +6,11 @@
 // needs a binary built with the fdb tag and the native FoundationDB client;
 // in other builds it returns an error wrapping errors.ErrUnsupported.
 //
-// Registration, Migrate, Check, Run and the command, state and observer
-// APIs are the same on both. FoundationDB returns a connected App, which
-// lacks the PostgreSQL-only features listed in docs/API.md ("Connected
-// Apps"); registering one of them panics.
+// FoundationDB returns a connected App, which has single-stream commands,
+// state reads and observers but lacks reactions, timers, Unique,
+// two-stream commands, AdminServer and other features docs/API.md lists
+// under "Choosing a database at startup". Registering some of them panics;
+// the others fail with FailedPrecondition.
 package backend
 
 import (

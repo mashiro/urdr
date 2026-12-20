@@ -14,10 +14,13 @@ ownership, per-stream compare-and-set, single-stream commands and
 opaque, source-scoped positions. Its delivery order is per shard.
 
 The [backend package](API.md#choosing-a-database-at-startup) opens either
-configuration as an App. Single-stream commands, state reads and observers
-share the same application code. Storage capabilities and command outcome
-retention follow the selected backend. Opening an App does not move data
-or change cell ownership.
+configuration as an App. On FoundationDB it is a connected App with
+single-stream commands, state reads and observers, without reactions,
+timers, uniqueness, two-stream commands or the admin server; an
+application that uses those runs on PostgreSQL only. Command outcome
+retention is configured on the selected store. Such an App owns the storage it
+opened and releases it when it is closed; an App closes nothing it was
+given. Opening an App does not move data or change cell ownership.
 
 ## 1. Requirements
 
@@ -151,7 +154,7 @@ it commits. Ordinary calls retain their lookup order.
   whatever they fail with or decide then, and its first run costs no read.
   The refusal of a taken id, of an append or of a rejection, comes with
   the outcome recorded under it. Ids are one namespace for all clients (UUIDs), kept forever by
-  default or purged after a configured retention period.
+  default or purged after the retention period configured on the store.
 - **Errors** map to Connect codes: a handler rejection is a Connect error
   with its code; a conflict → `Aborted`; a unique-value collision (§5) →
   `AlreadyExists`. Any other error from the handler is `Internal` and is
