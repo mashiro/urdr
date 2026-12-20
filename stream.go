@@ -432,6 +432,9 @@ func (s *Stream[S, E]) HistoryBefore(ctx context.Context, id string, before uint
 
 func (s *Stream[S, E]) history(ctx context.Context, id string, from uint64, r store.Range) (HistoryPage[E], error) {
 	if s.app.remote != nil {
+		if r.After > math.MaxInt64 {
+			return HistoryPage[E]{Next: from}, nil
+		}
 		return s.remoteHistory(ctx, id, from, r)
 	}
 	limit := r.Limit
@@ -476,6 +479,10 @@ func (s *Stream[S, E]) StateAt(ctx context.Context, id string, version uint64) (
 		return state, version, nil
 	}
 	state, at, err := s.fold(ctx, id, version)
+	if version > 0 && connect.CodeOf(err) == connect.CodeOutOfRange {
+		var zero S
+		return zero, 0, connect.Errorf(connect.CodeNotFound, "%s has no version %d", s.ref(id), version)
+	}
 	if err != nil {
 		var zero S
 		return zero, 0, queryFailure(err)

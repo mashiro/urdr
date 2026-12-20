@@ -336,6 +336,13 @@ steps, and timers), and tag-based dynamic consistency boundaries (DCB).
 The application owns the typed decision and projection.
 [`cluster.Handler`](API.md#independent-storage-service) exposes one
 `urdr.Cell` to trusted Apps over HTTP. The server initializes storage.
+Both PostgreSQL and FoundationDB bind the stream types and shard count
+when opening a cell. A command ID identifies a decision on one logical
+stream, including its type and ID. PostgreSQL stores each subscriber's
+grant and checkpoint in the event database. Pull locks only a candidate
+lane, and a successful Ack advances it only for a current unexpired grant.
+An expired grant allows redelivery. Each backend can serve a cell through
+`urdr server`. Closing a cell releases the resources it owns.
 Clients fetch the stream types, source identity, position format and shard
 count at connection time. They can compare positions within a shard and
 identify the shard of an event without contacting the server.

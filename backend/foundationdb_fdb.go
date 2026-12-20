@@ -13,12 +13,17 @@ import (
 // and returns a connected App. The Go binding shares database handles in
 // the process, so the App owns nothing and App.Close releases no handle.
 func (f FoundationDB) Open(ctx context.Context, opts ...urdr.Option) (*urdr.App, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	client, err := foundationdb.OpenWithOptions(f.ClusterFile, f.Domain, f.Source, f.Shards, f.StreamTypes, f.Options...)
+	client, err := f.OpenCell(ctx)
 	if err != nil {
 		return nil, err
 	}
 	return urdr.ConnectClient(client, opts...), nil
+}
+
+// OpenCell binds a FoundationDB domain and returns a caller-owned cell.
+func (f FoundationDB) OpenCell(ctx context.Context) (urdr.Cell, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return foundationdb.OpenWithOptions(f.ClusterFile, f.Domain, f.Source, f.Shards, f.StreamTypes, f.Options...)
 }

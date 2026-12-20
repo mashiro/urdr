@@ -23,5 +23,7 @@ import (
 // with App.Close after use. On failure Open returns a nil App and releases
 // what it opened.
 type Opener interface {
+	// OpenCell returns a caller-owned storage endpoint. Close it after use.
+	OpenCell(ctx context.Context) (urdr.Cell, error)
 	Open(ctx context.Context, opts ...urdr.Option) (*urdr.App, error)
 }

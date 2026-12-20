@@ -11,6 +11,10 @@ import (
 )
 
 func TestACommandNamingNoIDCreatesAStream(t *testing.T) {
+	accountApps(t, testACommandNamingNoIDCreatesAStream)
+}
+
+func testACommandNamingNoIDCreatesAStream(t *testing.T, newFixture fixtureFactory) {
 	t.Parallel()
 	ctx := context.Background()
 	f := newFixture(t)

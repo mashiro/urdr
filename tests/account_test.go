@@ -105,6 +105,7 @@ func testStoreWith(t *testing.T, c components, opts ...poolOption) (*pgxpool.Poo
 // commands.
 type fixture struct {
 	// another opens the database again, as another process would.
+	cell     urdr.Cell
 	another  func() store.Store
 	db       *pgxpool.Pool
 	app      *urdr.App
@@ -144,7 +145,40 @@ func newRetainingFixture(t *testing.T, retention time.Duration) *fixture {
 // newFixtureFor is the fixture on the database db is a connection to,
 // which another opens.
 func newFixtureFor(db *pgxpool.Pool, another func() store.Store, opts ...urdr.Option) *fixture {
-	app := urdr.New(another(), opts...)
+	return accountFixture(db, another, urdr.New(another(), opts...))
+}
+
+type fixtureFactory func(*testing.T, ...urdr.Option) *fixture
+
+func accountApps(t *testing.T, run func(*testing.T, fixtureFactory)) {
+	t.Helper()
+	t.Run("embedded", func(t *testing.T) { run(t, newFixture) })
+	t.Run("cell", func(t *testing.T) { run(t, newCellFixture) })
+}
+
+func newCellFixture(t *testing.T, opts ...urdr.Option) *fixture {
+	t.Helper()
+	return newCellFixtureWith(t, nil, opts...)
+}
+
+func newCellFixtureWith(t *testing.T, pgOpts []postgres.Option, opts ...urdr.Option) *fixture {
+	t.Helper()
+	db := postgrestest.Pool(t)
+	c, err := postgres.NewCell(t.Context(), db, []string{"account", "late"}, pgOpts...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := c.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	f := accountFixture(db, nil, urdr.ConnectClient(c, opts...))
+	f.cell = c
+	return f
+}
+
+func accountFixture(db *pgxpool.Pool, another func() store.Store, app *urdr.App) *fixture {
 	accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
 	return &fixture{
 		another:  another,
@@ -178,6 +212,14 @@ func (f *fixture) readable(t *testing.T, n int) {
 // balance reads committed state through a fresh stream.
 func (f *fixture) balance(t *testing.T, id string) int64 {
 	t.Helper()
+	if f.cell != nil {
+		stream := urdr.NewStream[Account, *testv1.AccountEvent](urdr.ConnectClient(f.cell), "account")
+		state, _, err := stream.StateAt(t.Context(), id, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return state.Balance
+	}
 	return accountBalance(t, f.another(), id)
 }
 

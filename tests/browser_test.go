@@ -158,7 +158,9 @@ func TestCORSFromEveryOriginSendsNoCredentials(t *testing.T) {
 }
 
 // A handler's answer to a page from the origin carries the CORS headers.
-func TestCORSHeadersAreOnTheAnswers(t *testing.T) {
+func TestCORSHeadersAreOnTheAnswers(t *testing.T) { accountApps(t, testCORSHeadersAreOnTheAnswers) }
+
+func testCORSHeadersAreOnTheAnswers(t *testing.T, newFixture fixtureFactory) {
 	t.Parallel()
 	f := newFixture(t)
 	f.migrate(t)
@@ -176,7 +178,9 @@ func TestCORSHeadersAreOnTheAnswers(t *testing.T) {
 
 // CORS panics on what is not an origin it takes, which would otherwise
 // never match or allow more than meant.
-func TestCORSRefusesWhatIsNotAnOrigin(t *testing.T) {
+func TestCORSRefusesWhatIsNotAnOrigin(t *testing.T) { accountApps(t, testCORSRefusesWhatIsNotAnOrigin) }
+
+func testCORSRefusesWhatIsNotAnOrigin(t *testing.T, newFixture fixtureFactory) {
 	t.Parallel()
 	for _, origins := range [][]string{
 		nil,

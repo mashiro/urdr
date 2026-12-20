@@ -30,6 +30,7 @@
 //	event <event-key>               an event
 //	state <stream-type> <stream-id> a stream's state at --version (the latest by default), as the application's admin server folds it
 //	watch [stream-type...]          the events of the stream types (all when none) among the --latest (10) latest, or after --cursor, then each one appended, tab-separated, until interrupted or the server ends the watch (an error)
+//	server                         serves one PostgreSQL database or FoundationDB domain over HTTP
 //	proto <dir>                     writes urdr's protos (urdr/v1) and protovalidate's (buf/validate) into dir, for the application's buf workspace
 //	new <dir>                       starts an application in a new directory: a module (--module, the directory's name by default) with a service of tasks, its buf workspace and urdr's protos
 //
@@ -189,6 +190,7 @@ func (c *cli) command() *ucli.Command {
 			},
 			c.protoCommand(),
 			c.newCommand(),
+			c.serverCommand(),
 		},
 		Before: func(ctx context.Context, cmd *ucli.Command) (context.Context, error) {
 			c.headers = parseHeaders(cmd.StringSlice("header"))

@@ -276,11 +276,10 @@ func (s *Store) ReadHistoryPage(ctx context.Context, stream store.StreamRef, aft
 	shard := store.Shard(stream, s.shards)
 	q := `
 		WITH head AS (
-			SELECT CASE WHEN $5::INT8 > 0 THEN $5::INT8 ELSE COALESCE((
-				SELECT version FROM urdr_events
+			SELECT LEAST(NULLIF($5::INT8,0), COALESCE((
+				SELECT version FROM urdr_streams
 				WHERE shard = $1 AND stream_type = $2 AND stream_id = $3
-				ORDER BY version DESC LIMIT 1
-			), 0) END AS v
+			), 0)) AS v
 		)
 		SELECT 0::INT2 AS kind, head.v AS version, 0::INT8 AS seq, NULL::bytea AS data, ''::text AS event_case
 		FROM head

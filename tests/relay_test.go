@@ -93,6 +93,10 @@ func ids(messages []publish.Message) []string {
 }
 
 func TestARelayPublishesEachEventWithItsStreamAsTheKey(t *testing.T) {
+	accountApps(t, testARelayPublishesEachEventWithItsStreamAsTheKey)
+}
+
+func testARelayPublishesEachEventWithItsStreamAsTheKey(t *testing.T, newFixture fixtureFactory) {
 	t.Parallel()
 	ctx := context.Background()
 	f := newFixture(t)
@@ -150,6 +154,10 @@ func TestARelayPublishesEachEventWithItsStreamAsTheKey(t *testing.T) {
 }
 
 func TestARelayPublishesAnExposedStreamTypesTranslation(t *testing.T) {
+	accountApps(t, testARelayPublishesAnExposedStreamTypesTranslation)
+}
+
+func testARelayPublishesAnExposedStreamTypesTranslation(t *testing.T, newFixture fixtureFactory) {
 	t.Parallel()
 	ctx := context.Background()
 	f := newFixture(t)
@@ -409,7 +417,9 @@ func TestRunWithoutARelayPublishesNothing(t *testing.T) {
 	}
 }
 
-func TestRegisteringARelayWrongPanics(t *testing.T) {
+func TestRegisteringARelayWrongPanics(t *testing.T) { accountApps(t, testRegisteringARelayWrongPanics) }
+
+func testRegisteringARelayWrongPanics(t *testing.T, newFixture fixtureFactory) {
 	t.Parallel()
 	f := newFixture(t)
 	relay := urdr.NewRelay(f.app, "broker", &broker{})

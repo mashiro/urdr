@@ -29,6 +29,10 @@ func getAccountReq(id string) *testv1.GetAccountRequest {
 }
 
 func TestStateQueryAnswersFromTheStreamsState(t *testing.T) {
+	accountApps(t, testStateQueryAnswersFromTheStreamsState)
+}
+
+func testStateQueryAnswersFromTheStreamsState(t *testing.T, newFixture fixtureFactory) {
 	t.Parallel()
 	ctx := awaitCtx(t)
 	f := newFixture(t)
@@ -118,6 +122,10 @@ func listLedgerReq(id, after, token string, size int32) *testv1.ListLedgerReques
 }
 
 func TestAwaitQueryReadsAfterTheCommandsEvent(t *testing.T) {
+	accountApps(t, testAwaitQueryReadsAfterTheCommandsEvent)
+}
+
+func testAwaitQueryReadsAfterTheCommandsEvent(t *testing.T, newFixture fixtureFactory) {
 	t.Parallel()
 	ctx := awaitCtx(t)
 	f := newFixture(t)
@@ -332,7 +340,9 @@ func TestPaginateMisusedPanics(t *testing.T) {
 	}
 }
 
-func TestQueryErrors(t *testing.T) {
+func TestQueryErrors(t *testing.T) { accountApps(t, testQueryErrors) }
+
+func testQueryErrors(t *testing.T, newFixture fixtureFactory) {
 	t.Parallel()
 	ctx := awaitCtx(t)
 	f := newFixture(t)

@@ -15,9 +15,14 @@ import (
 
 	"github.com/mashiro/urdr"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
+	"github.com/mashiro/urdr/store/postgres"
 )
 
 func TestExecuteAppendsEventsAndReportsWhereTheyLanded(t *testing.T) {
+	accountApps(t, testExecuteAppendsEventsAndReportsWhereTheyLanded)
+}
+
+func testExecuteAppendsEventsAndReportsWhereTheyLanded(t *testing.T, newFixture fixtureFactory) {
 	t.Parallel()
 	ctx := context.Background()
 	f := newFixture(t)
@@ -53,6 +58,10 @@ func TestExecuteAppendsEventsAndReportsWhereTheyLanded(t *testing.T) {
 }
 
 func TestRespondServesTheCommandAsAnRPC(t *testing.T) {
+	accountApps(t, testRespondServesTheCommandAsAnRPC)
+}
+
+func testRespondServesTheCommandAsAnRPC(t *testing.T, newFixture fixtureFactory) {
 	t.Parallel()
 	ctx := context.Background()
 	f := newFixture(t)
@@ -73,6 +82,10 @@ func TestRespondServesTheCommandAsAnRPC(t *testing.T) {
 }
 
 func TestHandlerDecidesOnTheStreamsState(t *testing.T) {
+	accountApps(t, testHandlerDecidesOnTheStreamsState)
+}
+
+func testHandlerDecidesOnTheStreamsState(t *testing.T, newFixture fixtureFactory) {
 	t.Parallel()
 	ctx := context.Background()
 	f := newFixture(t)
@@ -92,6 +105,10 @@ func TestHandlerDecidesOnTheStreamsState(t *testing.T) {
 }
 
 func TestHandlerConnectErrorKeepsItsCode(t *testing.T) {
+	accountApps(t, testHandlerConnectErrorKeepsItsCode)
+}
+
+func testHandlerConnectErrorKeepsItsCode(t *testing.T, newFixture fixtureFactory) {
 	t.Parallel()
 	f := newFixture(t)
 	f.migrate(t)
@@ -100,7 +117,9 @@ func TestHandlerConnectErrorKeepsItsCode(t *testing.T) {
 	wantCode(t, err, connect.CodeInvalidArgument)
 }
 
-func TestStreamsAreSeparate(t *testing.T) {
+func TestStreamsAreSeparate(t *testing.T) { accountApps(t, testStreamsAreSeparate) }
+
+func testStreamsAreSeparate(t *testing.T, newFixture fixtureFactory) {
 	t.Parallel()
 	ctx := context.Background()
 	f := newFixture(t)
@@ -113,7 +132,9 @@ func TestStreamsAreSeparate(t *testing.T) {
 	wantCode(t, err, connect.CodeFailedPrecondition)
 }
 
-func TestExecuteReturnsTheNewState(t *testing.T) {
+func TestExecuteReturnsTheNewState(t *testing.T) { accountApps(t, testExecuteReturnsTheNewState) }
+
+func testExecuteReturnsTheNewState(t *testing.T, newFixture fixtureFactory) {
 	t.Parallel()
 	ctx := context.Background()
 	f := newFixture(t)
@@ -143,7 +164,9 @@ func TestExecuteReturnsTheNewState(t *testing.T) {
 	}
 }
 
-func TestNoEventsIsASuccess(t *testing.T) {
+func TestNoEventsIsASuccess(t *testing.T) { accountApps(t, testNoEventsIsASuccess) }
+
+func testNoEventsIsASuccess(t *testing.T, newFixture fixtureFactory) {
 	t.Parallel()
 	ctx := context.Background()
 	f := newFixture(t)
@@ -163,6 +186,10 @@ func TestNoEventsIsASuccess(t *testing.T) {
 }
 
 func TestAnEventWithoutItsCaseSetIsRefused(t *testing.T) {
+	accountApps(t, testAnEventWithoutItsCaseSetIsRefused)
+}
+
+func testAnEventWithoutItsCaseSetIsRefused(t *testing.T, newFixture fixtureFactory) {
 	t.Parallel()
 	f := newFixture(t)
 	f.migrate(t)
@@ -179,6 +206,10 @@ func TestAnEventWithoutItsCaseSetIsRefused(t *testing.T) {
 }
 
 func TestRepeatedCommandGetsTheFirstResult(t *testing.T) {
+	accountApps(t, testRepeatedCommandGetsTheFirstResult)
+}
+
+func testRepeatedCommandGetsTheFirstResult(t *testing.T, newFixture fixtureFactory) {
 	t.Parallel()
 	ctx := context.Background()
 	f := newFixture(t)
@@ -201,6 +232,10 @@ func TestRepeatedCommandGetsTheFirstResult(t *testing.T) {
 }
 
 func TestRepeatedRejectionGetsTheFirstRejection(t *testing.T) {
+	accountApps(t, testRepeatedRejectionGetsTheFirstRejection)
+}
+
+func testRepeatedRejectionGetsTheFirstRejection(t *testing.T, newFixture fixtureFactory) {
 	t.Parallel()
 	ctx := context.Background()
 	f := newFixture(t)
@@ -238,7 +273,9 @@ func TestAKeyReusedForAnotherCommandIsRefused(t *testing.T) {
 	wantCode(t, err, connect.CodeInvalidArgument)
 }
 
-func TestConcurrentRepeatsRunOnce(t *testing.T) {
+func TestConcurrentRepeatsRunOnce(t *testing.T) { accountApps(t, testConcurrentRepeatsRunOnce) }
+
+func testConcurrentRepeatsRunOnce(t *testing.T, newFixture fixtureFactory) {
 	t.Parallel()
 	ctx := context.Background()
 	// One attempt: a repeat returns the outcome recorded for its id
@@ -277,6 +314,10 @@ func TestConcurrentRepeatsRunOnce(t *testing.T) {
 }
 
 func TestConcurrentCommandsAreDecidedAgain(t *testing.T) {
+	accountApps(t, testConcurrentCommandsAreDecidedAgain)
+}
+
+func testConcurrentCommandsAreDecidedAgain(t *testing.T, newFixture fixtureFactory) {
 	t.Parallel()
 	ctx := context.Background()
 	f := newFixture(t, urdr.WithMaxAttempts(100))
@@ -306,6 +347,10 @@ func TestConcurrentCommandsAreDecidedAgain(t *testing.T) {
 }
 
 func TestLosingTooManyRacesIsAConflict(t *testing.T) {
+	accountApps(t, testLosingTooManyRacesIsAConflict)
+}
+
+func testLosingTooManyRacesIsAConflict(t *testing.T, newFixture fixtureFactory) {
 	t.Parallel()
 	ctx := context.Background()
 	f := newFixture(t, urdr.WithMaxAttempts(3))
@@ -330,6 +375,14 @@ func TestLosingTooManyRacesIsAConflict(t *testing.T) {
 }
 
 func TestCommandIDsExpireAfterTheRetention(t *testing.T) {
+	t.Run("embedded", func(t *testing.T) { testCommandIDsExpireAfterTheRetention(t, newRetainingFixture) })
+	t.Run("cell", func(t *testing.T) {
+		testCommandIDsExpireAfterTheRetention(t, func(t *testing.T, d time.Duration) *fixture {
+			return newCellFixtureWith(t, []postgres.Option{postgres.WithOutcomeRetention(d)})
+		})
+	})
+}
+func testCommandIDsExpireAfterTheRetention(t *testing.T, newRetainingFixture func(*testing.T, time.Duration) *fixture) {
 	t.Parallel()
 	ctx := context.Background()
 	f := newRetainingFixture(t, time.Millisecond)
@@ -349,6 +402,14 @@ func TestCommandIDsExpireAfterTheRetention(t *testing.T) {
 // A retention longer than 32 bits of microseconds (about 36 minutes), as
 // a real one is, still keeps the command id.
 func TestCommandIDsAreKeptWithinALongRetention(t *testing.T) {
+	t.Run("embedded", func(t *testing.T) { testCommandIDsAreKeptWithinALongRetention(t, newRetainingFixture) })
+	t.Run("cell", func(t *testing.T) {
+		testCommandIDsAreKeptWithinALongRetention(t, func(t *testing.T, d time.Duration) *fixture {
+			return newCellFixtureWith(t, []postgres.Option{postgres.WithOutcomeRetention(d)})
+		})
+	})
+}
+func testCommandIDsAreKeptWithinALongRetention(t *testing.T, newRetainingFixture func(*testing.T, time.Duration) *fixture) {
 	t.Parallel()
 	ctx := context.Background()
 	f := newRetainingFixture(t, 24*time.Hour)
@@ -364,7 +425,9 @@ func TestCommandIDsAreKeptWithinALongRetention(t *testing.T) {
 	}
 }
 
-func TestStreamTypesAreUnique(t *testing.T) {
+func TestStreamTypesAreUnique(t *testing.T) { accountApps(t, testStreamTypesAreUnique) }
+
+func testStreamTypesAreUnique(t *testing.T, newFixture fixtureFactory) {
 	t.Parallel()
 	f := newFixture(t)
 	defer func() {
@@ -376,6 +439,10 @@ func TestStreamTypesAreUnique(t *testing.T) {
 }
 
 func TestAFailureThatIsNotADecisionIsNotRecordedUnderTheCommandID(t *testing.T) {
+	accountApps(t, testAFailureThatIsNotADecisionIsNotRecordedUnderTheCommandID)
+}
+
+func testAFailureThatIsNotADecisionIsNotRecordedUnderTheCommandID(t *testing.T, newFixture fixtureFactory) {
 	t.Parallel()
 	ctx := context.Background()
 	f := newFixture(t)
@@ -399,6 +466,10 @@ func TestAFailureThatIsNotADecisionIsNotRecordedUnderTheCommandID(t *testing.T) 
 }
 
 func TestACancelledRequestIsCanceledNotInternal(t *testing.T) {
+	accountApps(t, testACancelledRequestIsCanceledNotInternal)
+}
+
+func testACancelledRequestIsCanceledNotInternal(t *testing.T, newFixture fixtureFactory) {
 	t.Parallel()
 	f := newFixture(t)
 	f.migrate(t)
@@ -420,6 +491,10 @@ func TestMaxAttemptsBelowOneIsRefused(t *testing.T) {
 }
 
 func TestARepeatedCommandThatAppendedNothingReplaysTheStateAtItsVersion(t *testing.T) {
+	accountApps(t, testARepeatedCommandThatAppendedNothingReplaysTheStateAtItsVersion)
+}
+
+func testARepeatedCommandThatAppendedNothingReplaysTheStateAtItsVersion(t *testing.T, newFixture fixtureFactory) {
 	t.Parallel()
 	ctx := context.Background()
 	f := newFixture(t)
@@ -450,6 +525,10 @@ func TestARepeatedCommandThatAppendedNothingReplaysTheStateAtItsVersion(t *testi
 // A command naming no stream id is invalid, rather than every such command
 // sharing one stream.
 func TestACommandWithoutAStreamIDIsInvalid(t *testing.T) {
+	accountApps(t, testACommandWithoutAStreamIDIsInvalid)
+}
+
+func testACommandWithoutAStreamIDIsInvalid(t *testing.T, newFixture fixtureFactory) {
 	t.Parallel()
 	f := newFixture(t)
 	f.migrate(t)
@@ -563,6 +642,10 @@ func TestRepeatedRejectionPreservesDetails(t *testing.T) {
 }
 
 func TestCommandIDRejectsChangedPayload(t *testing.T) {
+	accountApps(t, testCommandIDRejectsChangedPayload)
+}
+
+func testCommandIDRejectsChangedPayload(t *testing.T, newFixture fixtureFactory) {
 	t.Parallel()
 	f := newFixture(t)
 	f.migrate(t)

@@ -738,7 +738,7 @@ need them — never in `urdr`, `store`, `coord`, or `publish`.
 | `github.com/mashiro/urdr/admin` | Embedded web console, `Standalone`, `Serve`, Basic/OIDC auth |
 | `github.com/mashiro/urdr/otel` | OpenTelemetry SDK extension |
 | `github.com/mashiro/urdr/cmd/protoc-gen-urdr` | Code generator for command/query wiring and event unions |
-| `github.com/mashiro/urdr/cmd/urdr` | Operations CLI, `urdr proto`, and `urdr new` |
+| `github.com/mashiro/urdr/cmd/urdr` | Operations CLI, `urdr server`, `urdr proto`, and `urdr new` |
 | `github.com/mashiro/urdr/proto` | Embedded `.proto` files (`urdr/v1` and `buf/validate`) |
 | `github.com/mashiro/urdr/gen/urdr/v1` | Generated Go protobuf and Connect bindings |
 | `github.com/mashiro/urdr/examples/cart` | Shopping-cart example application |
@@ -951,7 +951,13 @@ are not intercepted by `urdrtest.Sent`.
 
 ### Independent storage service
 
-Call `cell.Migrate(ctx)` on the server before mounting
+Run `urdr server --backend postgres --stream cart --stream order` with
+`DATABASE_URL` set, or use a binary built with `-tags=fdb` and run
+`urdr server --backend foundationdb --domain shop --source shop-east --stream cart --stream order`.
+The default listen address is `127.0.0.1:8080`. Both use 64 shards by
+default. Set `--shards` on the first and every subsequent open.
+
+To serve a cell in your own process, call `cell.Migrate(ctx)` on the server before mounting
 `cluster.Handler(cell)` at the root of an HTTP server. Secure the endpoint
 and keep the cell open until the server stops. The handler exposes the
 [storage RPCs](../proto/urdr/v1/cluster.proto), a read-only
@@ -963,6 +969,7 @@ cell, err := urdr.Connect(ctx, endpoint, httpClient)
 if err != nil {
     return err
 }
+defer cell.Close()
 app := urdr.ConnectClient(cell, opts...)
 ```
 
@@ -973,7 +980,7 @@ and observers on the App, then use `app.Run(ctx)`. Call `app.Check(ctx)` for
 readiness. Over HTTP, `Migrate` checks the original configuration and
 readiness. Schema changes run only on the server.
 
-`urdr.Cell` combines `ClusterClient`, `ClusterStatus`, and `CellSetup`.
+`urdr.Cell` combines `ClusterClient`, `ClusterStatus`, `io.Closer`, and `CellSetup`.
 `Shards()` returns the log width. `ShardOf(position)` validates an event
 position and returns its shard. `ComparePositions(a, b)` returns -1, 0 or 1
 and true for positions on the same shard, or false for invalid or unrelated
@@ -1070,6 +1077,7 @@ configurations, and both are a `backend.Opener`:
 ```go
 type Opener interface {
     Open(ctx context.Context, opts ...urdr.Option) (*urdr.App, error)
+    OpenCell(ctx context.Context) (urdr.Cell, error)
 }
 ```
 
@@ -1118,6 +1126,21 @@ Both types exist in every build, so the file needs no build tag.
 wrapping `errors.ErrUnsupported`, which `errors.Is` detects. A build
 without the tag needs neither cgo nor the FoundationDB binding, so
 `CGO_ENABLED=0` builds work.
+
+Use `OpenCell` for a storage server or to pass a cell to `urdr.ConnectClient`.
+It opens and initializes storage, returning a caller-owned cell. Close it
+after stopping its clients and handlers. PostgreSQL closes its pool.
+FoundationDB shares its process-wide handle. Closing an HTTP cell leaves
+the caller's HTTP client open.
+
+For `backend.Postgres.OpenCell`, set `StreamTypes` to the complete set.
+The database binds those types and its shard count on the first open.
+`postgres.OpenCell(ctx, connString, streamTypes, opts...)` opens a pool.
+`postgres.NewCell(ctx, pool, streamTypes, opts...)` takes ownership of an
+existing pool on success. These cells use the connected App feature set
+and per-stream command IDs. They reject databases with legacy durable
+command outcomes. Keep embedded and connected usage in separate databases.
+`backend.Postgres.Open` continues to open an embedded App.
 
 The App that `Open` returns owns what `Open` opened, and `App.Close`
 (§10) releases it. Defer it right after a successful `Open`, so that it

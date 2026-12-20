@@ -106,6 +106,10 @@ func answers(t *testing.T, addr string, served chan error) bool {
 }
 
 func TestServeServesUntilTheContextEnds(t *testing.T) {
+	accountApps(t, testServeServesUntilTheContextEnds)
+}
+
+func testServeServesUntilTheContextEnds(t *testing.T, newFixture fixtureFactory) {
 	t.Parallel()
 	j := &journal{}
 	f := newFixture(t, urdr.WithExtensions(recording(j, "extension", nil)))
@@ -143,6 +147,10 @@ func TestServeServesUntilTheContextEnds(t *testing.T) {
 }
 
 func TestServeReturnsWhenAnExtensionFailsToStart(t *testing.T) {
+	accountApps(t, testServeReturnsWhenAnExtensionFailsToStart)
+}
+
+func testServeReturnsWhenAnExtensionFailsToStart(t *testing.T, newFixture fixtureFactory) {
 	t.Parallel()
 	failed := errors.New("no collector")
 	f := newFixture(t, urdr.WithExtensions(recording(&journal{}, "extension", failed)))
@@ -156,6 +164,10 @@ func TestServeReturnsWhenAnExtensionFailsToStart(t *testing.T) {
 }
 
 func TestServeReturnsWhenTheAddressIsTaken(t *testing.T) {
+	accountApps(t, testServeReturnsWhenTheAddressIsTaken)
+}
+
+func testServeReturnsWhenTheAddressIsTaken(t *testing.T, newFixture fixtureFactory) {
 	t.Parallel()
 	f := newFixture(t)
 	f.migrate(t)

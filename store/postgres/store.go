@@ -101,6 +101,7 @@ func WithPollInterval(d time.Duration) Option {
 
 // Store implements store.Store on PostgreSQL.
 type Store struct {
+	cell         bool
 	progress     *coalesce.Group[checkpoint]
 	source       atomic.Pointer[string]
 	pool         *pgxpool.Pool

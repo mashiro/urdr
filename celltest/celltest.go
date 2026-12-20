@@ -57,6 +57,10 @@ func Run(t *testing.T, c urdr.Cell) {
 	if err != nil || len(h.GetRecords()) != 2 || h.GetThroughVersion() != 2 {
 		t.Fatal(h, err)
 	}
+	missing := v.ReadHistoryRequest_builder{StreamType: "cart", StreamId: "a", ThroughVersion: 3, AfterVersion: 3}.Build()
+	if _, err := c.ReadHistory(ctx, missing); connect.CodeOf(err) != connect.CodeOutOfRange {
+		t.Fatal("version beyond head", err)
+	}
 	p, q := h.GetRecords()[0].GetPosition(), h.GetRecords()[1].GetPosition()
 	if q != out.GetToken() {
 		t.Fatal("token is not the last position")

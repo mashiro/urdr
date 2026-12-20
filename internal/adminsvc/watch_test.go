@@ -1,4 +1,4 @@
-package adminsvc
+package adminsvc_test
 
 import (
 	"context"
@@ -12,6 +12,7 @@ import (
 
 	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
+	"github.com/mashiro/urdr/internal/adminsvc"
 	"github.com/mashiro/urdr/internal/engine"
 	"github.com/mashiro/urdr/internal/logcursor"
 	"github.com/mashiro/urdr/store"
@@ -21,12 +22,12 @@ import (
 // quietApp is an application with no stream type to read, whose events
 // are tailed from the store.
 type quietApp struct {
-	App
+	adminsvc.App
 	engine *engine.Engine
 }
 
-func (a quietApp) Events(context.Context) (Events, error) { return a, nil }
-func (quietApp) Readable(string) bool                     { return false }
+func (a quietApp) Events(context.Context) (adminsvc.Events, error) { return a, nil }
+func (quietApp) Readable(string) bool                              { return false }
 func (quietApp) Event(store.Record) (*urdrv1.AdminEvent, error) {
 	panic("no event is readable")
 }
@@ -36,15 +37,13 @@ func (a quietApp) Tail(ctx context.Context, cursor logcursor.Cursor, send func(s
 }
 
 func TestWatchEventsSendsACheckpointWhileQuiet(t *testing.T) {
-	quiet := quietEvery
-	quietEvery = 50 * time.Millisecond
-	t.Cleanup(func() { quietEvery = quiet })
+	adminsvc.SetQuietEvery(t, 50*time.Millisecond)
 	s := postgrestest.Open(t)
 	if err := s.Migrate(t.Context(), nil); err != nil {
 		t.Fatal(err)
 	}
 	server := connect.NewServer()
-	urdrv1connect.RegisterAdminServiceHandler(server, New(s, quietApp{engine: engine.New(s)}))
+	urdrv1connect.RegisterAdminServiceHandler(server, adminsvc.New(s, quietApp{engine: engine.New(s)}))
 	mux := http.NewServeMux()
 	connecthttp.Mount(mux, server)
 	srv := httptest.NewServer(mux)
@@ -75,7 +74,7 @@ func TestWatchEventsIsUnavailableOnceStopped(t *testing.T) {
 	if err := s.Migrate(t.Context(), nil); err != nil {
 		t.Fatal(err)
 	}
-	service := New(s, quietApp{engine: engine.New(s)})
+	service := adminsvc.New(s, quietApp{engine: engine.New(s)})
 	service.Stop()
 	server := connect.NewServer()
 	urdrv1connect.RegisterAdminServiceHandler(server, service)

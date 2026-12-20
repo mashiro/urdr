@@ -22,6 +22,10 @@ func expecting(req *testv1.WithdrawRequest, version uint64) *testv1.WithdrawRequ
 // expecting an older version, someone else having changed the stream
 // since, is Aborted without running.
 func TestACommandRunsOnlyAtTheVersionItExpects(t *testing.T) {
+	accountApps(t, testACommandRunsOnlyAtTheVersionItExpects)
+}
+
+func testACommandRunsOnlyAtTheVersionItExpects(t *testing.T, newFixture fixtureFactory) {
 	t.Parallel()
 	ctx := context.Background()
 	f := newFixture(t)
@@ -63,6 +67,10 @@ func TestACommandRunsOnlyAtTheVersionItExpects(t *testing.T) {
 // with the version the client then reads, it runs, and sent once more it
 // gets that outcome.
 func TestAnAbortedCommandCanBeSentAgainWithItsID(t *testing.T) {
+	accountApps(t, testAnAbortedCommandCanBeSentAgainWithItsID)
+}
+
+func testAnAbortedCommandCanBeSentAgainWithItsID(t *testing.T, newFixture fixtureFactory) {
 	t.Parallel()
 	ctx := context.Background()
 	f := newFixture(t)

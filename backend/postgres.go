@@ -10,6 +10,8 @@ import (
 
 // Postgres opens an App on a PostgreSQL pool of its own.
 type Postgres struct {
+	// StreamTypes lists the stream types served by OpenCell.
+	StreamTypes []string
 	// ConnString is a pgx connection string: a URL or keyword/value
 	// settings. Empty uses pgx's defaults and the PG* environment
 	// variables. Its pool_max_conns sets the pool size (default the greater
@@ -19,6 +21,11 @@ type Postgres struct {
 	// Options configure the store, for example postgres.WithShards and
 	// postgres.WithOutcomeRetention.
 	Options []postgres.Option
+}
+
+// OpenCell opens a migrated cell on a dedicated pool.
+func (p Postgres) OpenCell(ctx context.Context) (urdr.Cell, error) {
+	return postgres.OpenCell(ctx, p.ConnString, p.StreamTypes, p.Options...)
 }
 
 // Open connects with ctx and pings. The App owns the pool: App.Close stops

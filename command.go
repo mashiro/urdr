@@ -382,7 +382,13 @@ func (c *Command[S, C]) execute(ctx context.Context, cmd C, key string, authoriz
 		return Result[S]{}, err
 	}
 	if c.app.remote != nil {
-		return c.executeRemote(ctx, cmd, refs, key, requestHash, expected, meta, traceparent(ctx))
+		out, err := c.executeRemote(ctx, cmd, refs, key, requestHash, expected, meta, traceparent(ctx))
+		if err != nil {
+			if _, ok := engine.ContextCode(err); ok {
+				return out, queryFailure(err)
+			}
+		}
+		return out, err
 	}
 	e := c.app.engine
 	res, err := engine.Execute(ctx, e, engine.Command[S]{

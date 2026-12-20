@@ -12,15 +12,28 @@ import (
 	"github.com/mashiro/urdr"
 	loadv1 "github.com/mashiro/urdr/internal/gen/urdrtest/load/v1"
 	"github.com/mashiro/urdr/internal/gen/urdrtest/load/v1/loadv1connect"
+	"github.com/mashiro/urdr/store/postgres"
 	"github.com/mashiro/urdr/store/postgres/postgrestest"
 	"github.com/mashiro/urdr/urdrtest"
 )
 
 func TestLoadReads(t *testing.T) {
 	t.Parallel()
+	t.Run("embedded", func(t *testing.T) { testLoadReads(t, urdr.New(postgrestest.Open(t))) })
+	t.Run("cell", func(t *testing.T) {
+		c, err := postgres.NewCell(t.Context(), postgrestest.Pool(t), []string{"cart"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = c.Close() })
+		testLoadReads(t, urdr.ConnectClient(c))
+	})
+}
+
+func testLoadReads(t *testing.T, target *urdr.App) {
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
-	app, service, err := newServer(ctx, postgrestest.Open(t), postgrestest.Pool(t), 0)
+	app, service, err := bindServer(ctx, target, postgrestest.Pool(t), 0)
 	if err != nil {
 		t.Fatal(err)
 	}

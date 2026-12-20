@@ -573,3 +573,6 @@ func (c *Cluster) SubscriberProgress(ctx context.Context, subscribers []string) 
 	}
 	return out, nil
 }
+
+// Close has no per-cell resources to release.
+func (*Cluster) Close() error { return nil }

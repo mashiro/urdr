@@ -279,7 +279,7 @@ func (c *Command[S, C]) executeRemote(ctx context.Context, cmd C, refs []store.S
 					attempt--
 					continue
 				}
-				return zero, err
+				return zero, rej
 			}
 			data, err := engine.MarshalRejection(rej)
 			if err != nil {

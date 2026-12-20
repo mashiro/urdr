@@ -90,3 +90,6 @@ func OpenWithOptions(clusterFile, domain, source string, shards int, streamTypes
 	}
 	return &clientAdapter{cellClient: g.Client(), Log: logposition.Versionstamp(source, shards)}, nil
 }
+
+// Close has no per-cell resources to release.
+func (*clientAdapter) Close() error { return nil }

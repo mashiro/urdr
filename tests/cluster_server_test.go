@@ -14,6 +14,8 @@ import (
 	"github.com/mashiro/urdr/cluster"
 	v1 "github.com/mashiro/urdr/gen/urdr/v1"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
+	"github.com/mashiro/urdr/store/postgres"
+	"github.com/mashiro/urdr/store/postgres/postgrestest"
 	"github.com/mashiro/urdr/urdrtest"
 	"google.golang.org/protobuf/proto"
 )
@@ -27,11 +29,30 @@ func connectedApp(t *testing.T, srv *httptest.Server) *urdr.App {
 	return urdr.ConnectClient(c)
 }
 
-func TestRemoteRoundTrip(t *testing.T) {
+func accountServers(t *testing.T, test func(*testing.T, urdr.Cell)) {
+	t.Helper()
+	t.Run("memory", func(t *testing.T) { test(t, urdrtest.NewCluster("account")) })
+	t.Run("postgres", func(t *testing.T) {
+		c, err := postgres.NewCell(t.Context(), postgrestest.Pool(t), []string{"account"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if err := c.Close(); err != nil {
+				t.Error(err)
+			}
+		})
+		test(t, c)
+	})
+}
+
+func TestRemoteRoundTrip(t *testing.T) { accountServers(t, testRemoteRoundTrip) }
+
+func testRemoteRoundTrip(t *testing.T, cell urdr.Cell) {
 	t.Parallel()
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
-	handler := cluster.Handler(urdrtest.NewCluster("account"))
+	handler := cluster.Handler(cell)
 	var lost, interrupted atomic.Bool
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if lost.Load() && strings.HasSuffix(r.URL.Path, "/ReadHistory") && interrupted.CompareAndSwap(false, true) {
@@ -91,10 +112,12 @@ func TestRemoteRoundTrip(t *testing.T) {
 	}
 }
 
-func TestRemoteHistoryTail(t *testing.T) {
+func TestRemoteHistoryTail(t *testing.T) { accountServers(t, testRemoteHistoryTail) }
+
+func testRemoteHistoryTail(t *testing.T, cell urdr.Cell) {
 	t.Parallel()
 	ctx := t.Context()
-	service := urdrtest.NewCluster("account")
+	service := cell
 	seed, err := proto.Marshal(testv1.AccountEvent_builder{Deposited: testv1.Deposited_builder{Amount: 1}.Build()}.Build())
 	if err != nil {
 		t.Fatal(err)
@@ -109,7 +132,8 @@ func TestRemoteHistoryTail(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	commit(0, "initial", events)
+	commit(0, "initial", events[:256])
+	commit(256, "tail", events[256:])
 	var reads atomic.Int32
 	h := cluster.Handler(service)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { reads.Add(1); h.ServeHTTP(w, r) }))
@@ -141,11 +165,13 @@ func TestRemoteHistoryTail(t *testing.T) {
 	}
 }
 
-func TestRemoteMetadataPropagation(t *testing.T) {
+func TestRemoteMetadataPropagation(t *testing.T) { accountServers(t, testRemoteMetadataPropagation) }
+
+func testRemoteMetadataPropagation(t *testing.T, cell urdr.Cell) {
 	t.Parallel()
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
-	srv := httptest.NewServer(cluster.Handler(urdrtest.NewCluster("account")))
+	srv := httptest.NewServer(cluster.Handler(cell))
 	defer srv.Close()
 
 	app := connectedApp(t, srv)

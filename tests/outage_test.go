@@ -203,6 +203,10 @@ func TestARejectionNotRecordedIsDecidedAgain(t *testing.T) {
 // error that is not a *connect.Error, is not recorded under the command's
 // id either; a *connect.Error with a decision's code is.
 func TestAnOutageInApplicationCodeIsNotRecorded(t *testing.T) {
+	accountApps(t, testAnOutageInApplicationCodeIsNotRecorded)
+}
+
+func testAnOutageInApplicationCodeIsNotRecorded(t *testing.T, newFixture fixtureFactory) {
 	t.Parallel()
 	for _, c := range []struct {
 		name     string

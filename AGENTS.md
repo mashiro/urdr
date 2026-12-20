@@ -103,7 +103,7 @@ they are scripts in `mise-tasks/`.
 - `mise run test:redis`: runs `coord/redis` and `publish/redis` tests.
 - `mise run lint:fdb`: with cgo and the FoundationDB 8.0.1 headers
   installed, vets the code built with `-tags=fdb` (`backend`,
-  `examples/backend`, `store/foundationdb`, `internal/fdbcell`,
+  `cmd/urdr`, `examples/backend`, `store/foundationdb`, `internal/fdbcell`,
   `tools/fleet/fdbload` and the root package) and its tests without
   connecting to a database; skipped otherwise. `mise run check` runs it.
   On macOS the FoundationDB 8.0.1 client package is enough (headers in
@@ -130,7 +130,8 @@ they are scripts in `mise-tasks/`.
   PostgreSQL (`mise run db:up`).
 - `mise run load [k6 flags]`: builds the dedicated server in `tests/load`
   on a fresh PostgreSQL database and drives it with `tests/load/cart.js`.
-  Use this for local smoke tests. Its OTLP service name is `urdr-load`. Telemetry
+  Use this for local smoke tests. Set `LOAD_CELL=1` to use the PostgreSQL
+  cell for the event log. Its OTLP service name is `urdr-load`. Telemetry
   is off by default (`OTEL_SDK_DISABLED=true`); pass
   `OTEL_SDK_DISABLED=false` when inspecting traces with `otelop`. Set
   `LOAD_ADDR` when something else serves `127.0.0.1:8080`, and pass

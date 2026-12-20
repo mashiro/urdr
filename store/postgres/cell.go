@@ -1,0 +1,165 @@
+package postgres
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"time"
+	"unicode/utf8"
+
+	"connectrpc.com/connect/v2"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/mashiro/urdr"
+	"github.com/mashiro/urdr/internal/logposition"
+)
+
+type cell struct {
+	logposition.Log
+	db        *Store
+	source    string
+	types     []string
+	nextPurge atomic.Int64
+}
+
+// OpenCell opens a dedicated pool and initializes one log serving streamTypes.
+// The caller closes the returned cell.
+func OpenCell(ctx context.Context, connString string, streamTypes []string, opts ...Option) (urdr.Cell, error) {
+	db, err := Open(ctx, connString, opts...)
+	if err != nil {
+		return nil, err
+	}
+	c, err := bindCell(ctx, db, streamTypes)
+	if err != nil {
+		db.Close()
+		return nil, err
+	}
+	return c, nil
+}
+
+// NewCell initializes a cell on pool. On success the cell owns the pool.
+func NewCell(ctx context.Context, pool *pgxpool.Pool, streamTypes []string, opts ...Option) (urdr.Cell, error) {
+	return bindCell(ctx, New(pool, opts...), streamTypes)
+}
+
+func validName(s string) bool {
+	return len(s) > 0 && len(s) <= 512 && utf8.ValidString(s) && !strings.ContainsRune(s, 0)
+}
+
+func bindCell(ctx context.Context, db *Store, streamTypes []string) (urdr.Cell, error) {
+	types := slices.Clone(streamTypes)
+	slices.Sort(types)
+	if len(types) == 0 {
+		return nil, errors.New("postgres: cell requires stream types")
+	}
+	for i, typ := range types {
+		if !validName(typ) || i > 0 && types[i-1] == typ {
+			return nil, errors.New("postgres: invalid or duplicate stream type")
+		}
+	}
+	db.cell = true
+	c := &cell{db: db, types: types}
+	if err := c.Migrate(ctx); err != nil {
+		return nil, err
+	}
+	c.source = *db.source.Load()
+	c.Log = logposition.Sequence(c.source, db.shards)
+	return c, nil
+}
+
+func (c *cell) Close() error          { c.db.Close(); return nil }
+func (c *cell) StreamTypes() []string { return slices.Clone(c.types) }
+
+func (c *cell) Check(ctx context.Context) error {
+	var source, types string
+	err := c.db.pool.QueryRow(ctx, `SELECT s.value,t.value FROM urdr_meta s, urdr_meta t WHERE s.key='source_id' AND t.key='cell_types'`).Scan(&source, &types)
+	if err != nil {
+		return err
+	}
+	if source != c.source || types != c.typeConfig() {
+		return errors.New("postgres: cell binding changed")
+	}
+	return nil
+}
+
+func (c *cell) typeConfig() string {
+	data, _ := json.Marshal(c.types)
+	return string(data)
+}
+
+// Migrate serializes the first binding with schema changes. Legacy command
+// keys are global and cannot safely be replayed as per-stream decisions.
+func (c *cell) Migrate(ctx context.Context) error {
+	if err := c.db.Migrate(ctx, nil); err != nil {
+		return err
+	}
+	if c.source != "" && *c.db.source.Load() != c.source {
+		return errors.New("postgres: cell source changed")
+	}
+	return pgx.BeginFunc(ctx, c.db.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(1970431090)"); err != nil {
+			return err
+		}
+		var current string
+		err := tx.QueryRow(ctx, "SELECT value FROM urdr_meta WHERE key='cell_types'").Scan(&current)
+		if err == nil {
+			if current != c.typeConfig() {
+				return errors.New("postgres: cell stream types do not match the database")
+			}
+			return nil
+		}
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		var legacy, unknown bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM urdr_commands WHERE key NOT LIKE 'g.%'),
+ EXISTS(SELECT FROM urdr_streams WHERE NOT (stream_type=ANY($1::text[])))`, c.types).Scan(&legacy, &unknown); err != nil {
+			return err
+		}
+		if legacy {
+			return errors.New("postgres: legacy command outcomes cannot be replayed by a Cell")
+		}
+		if unknown {
+			return errors.New("postgres: cell configuration omits stored stream types")
+		}
+		if _, err := tx.Exec(ctx, `CREATE TABLE urdr_grants (
+ name text NOT NULL, shard int2 NOT NULL, checkpoint int8 NOT NULL DEFAULT 0,
+ grant_id text, end_seq int8, issued_at timestamptz, expires_at timestamptz,
+ PRIMARY KEY(name,shard), UNIQUE(grant_id)
+ );
+ INSERT INTO urdr_grants (name,shard,checkpoint) SELECT name,shard,seq FROM urdr_followers;
+ ALTER TABLE urdr_commands ADD CONSTRAINT urdr_cell_command_key CHECK (key LIKE 'c.%' OR key LIKE 'g.%')`); err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `INSERT INTO urdr_meta(key,value) VALUES('cell_types',$1)`, c.typeConfig())
+		return err
+	})
+}
+
+func (c *cell) accepts(typ, id string) bool {
+	_, ok := slices.BinarySearch(c.types, typ)
+	return ok && validName(id)
+}
+
+func invalidCellRequest() error {
+	return connect.NewError(connect.CodeInvalidArgument, "invalid cell request")
+}
+
+// purgeOutcomes bounds cleanup work per call, including unkeyed retries.
+func (c *cell) purgeOutcomes(ctx context.Context) {
+	now := time.Now()
+	next := c.nextPurge.Load()
+	if next > now.UnixNano() || !c.nextPurge.CompareAndSwap(next, now.Add(time.Minute).UnixNano()) {
+		return
+	}
+	result, err := c.db.pool.Exec(ctx, `DELETE FROM urdr_commands WHERE ctid IN (
+ SELECT ctid FROM urdr_commands WHERE (key LIKE 'g.%' AND recorded_at < now()-interval '1 hour')
+ OR (key LIKE 'c.%' AND recorded_at < $1) LIMIT 4096 FOR UPDATE SKIP LOCKED)`, outcomeCutoff(c.db.retention))
+	if err != nil || result.RowsAffected() == 4096 {
+		c.nextPurge.Store(0)
+	}
+}

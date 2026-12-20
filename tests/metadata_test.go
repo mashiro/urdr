@@ -88,6 +88,10 @@ func TestEventsRecordWhereTheyCameFrom(t *testing.T) {
 }
 
 func TestHistoryScopesAnOlderLocalCause(t *testing.T) {
+	accountApps(t, testHistoryScopesAnOlderLocalCause)
+}
+
+func testHistoryScopesAnOlderLocalCause(t *testing.T, newFixture fixtureFactory) {
 	t.Parallel()
 	ctx := t.Context()
 	f := newFixture(t)
@@ -110,6 +114,10 @@ func TestHistoryScopesAnOlderLocalCause(t *testing.T) {
 }
 
 func TestARequestsRunIsItsCorrelationByDefault(t *testing.T) {
+	accountApps(t, testARequestsRunIsItsCorrelationByDefault)
+}
+
+func testARequestsRunIsItsCorrelationByDefault(t *testing.T, newFixture fixtureFactory) {
 	t.Parallel()
 	f := newFixture(t)
 	s := &seen{meta: map[uint64]urdr.Metadata{}}

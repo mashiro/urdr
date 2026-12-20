@@ -12,7 +12,9 @@ import (
 	"github.com/mashiro/urdr/store"
 )
 
-func TestHistoryReadsAStreamsEvents(t *testing.T) {
+func TestHistoryReadsAStreamsEvents(t *testing.T) { accountApps(t, testHistoryReadsAStreamsEvents) }
+
+func testHistoryReadsAStreamsEvents(t *testing.T, newFixture fixtureFactory) {
 	t.Parallel()
 	ctx := context.Background()
 	f := newFixture(t)
@@ -73,7 +75,9 @@ func TestHistoryReadsAStreamsEvents(t *testing.T) {
 	}
 }
 
-func TestStateAtBuildsAPastState(t *testing.T) {
+func TestStateAtBuildsAPastState(t *testing.T) { accountApps(t, testStateAtBuildsAPastState) }
+
+func testStateAtBuildsAPastState(t *testing.T, newFixture fixtureFactory) {
 	t.Parallel()
 	ctx := context.Background()
 	f := newFixture(t)
@@ -98,6 +102,10 @@ func TestStateAtBuildsAPastState(t *testing.T) {
 }
 
 func TestHistoryBeforePagesNewestFirstWhileNewEventsArrive(t *testing.T) {
+	accountApps(t, testHistoryBeforePagesNewestFirstWhileNewEventsArrive)
+}
+
+func testHistoryBeforePagesNewestFirstWhileNewEventsArrive(t *testing.T, newFixture fixtureFactory) {
 	t.Parallel()
 	f := newFixture(t)
 	f.migrate(t)
@@ -146,6 +154,10 @@ func TestHistoryBeforePagesNewestFirstWhileNewEventsArrive(t *testing.T) {
 }
 
 func TestHistoryTakesVersionsAbove32Bits(t *testing.T) {
+	accountApps(t, testHistoryTakesVersionsAbove32Bits)
+}
+
+func testHistoryTakesVersionsAbove32Bits(t *testing.T, newFixture fixtureFactory) {
 	t.Parallel()
 	f := newFixture(t)
 	f.accounts.SnapshotEvery(1, "account-v1")

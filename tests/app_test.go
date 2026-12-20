@@ -17,7 +17,9 @@ func panics(fn func()) (v any) {
 	return nil
 }
 
-func TestRegisteringAfterRunPanics(t *testing.T) {
+func TestRegisteringAfterRunPanics(t *testing.T) { accountApps(t, testRegisteringAfterRunPanics) }
+
+func testRegisteringAfterRunPanics(t *testing.T, newFixture fixtureFactory) {
 	t.Parallel()
 	f := newFixture(t)
 	ledger := urdr.NewReactor(f.app, "ledger")
@@ -62,6 +64,10 @@ func TestAPointerStatePanics(t *testing.T) {
 // partition of another reactor: pausing that one would forget its
 // failure.
 func TestANameHoldingThePartitionsMarkerPanics(t *testing.T) {
+	accountApps(t, testANameHoldingThePartitionsMarkerPanics)
+}
+
+func testANameHoldingThePartitionsMarkerPanics(t *testing.T, newFixture fixtureFactory) {
 	t.Parallel()
 	f := newFixture(t)
 	app := f.app

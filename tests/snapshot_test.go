@@ -10,6 +10,10 @@ import (
 )
 
 func TestSnapshotsLetLoadingSkipTheEventsBeforeThem(t *testing.T) {
+	accountApps(t, testSnapshotsLetLoadingSkipTheEventsBeforeThem)
+}
+
+func testSnapshotsLetLoadingSkipTheEventsBeforeThem(t *testing.T, newFixture fixtureFactory) {
 	t.Parallel()
 	ctx := context.Background()
 	f := newFixture(t)
@@ -73,6 +77,10 @@ func TestSnapshotsOfAnotherStateVersionAreIgnored(t *testing.T) {
 }
 
 func TestRepeatedCommandsReplayTheStateAtTheirVersionPastASnapshot(t *testing.T) {
+	accountApps(t, testRepeatedCommandsReplayTheStateAtTheirVersionPastASnapshot)
+}
+
+func testRepeatedCommandsReplayTheStateAtTheirVersionPastASnapshot(t *testing.T, newFixture fixtureFactory) {
 	t.Parallel()
 	ctx := context.Background()
 	f := newFixture(t)
@@ -98,6 +106,10 @@ func TestRepeatedCommandsReplayTheStateAtTheirVersionPastASnapshot(t *testing.T)
 }
 
 func TestSnapshotsUseTheEncodingTheStreamSets(t *testing.T) {
+	accountApps(t, testSnapshotsUseTheEncodingTheStreamSets)
+}
+
+func testSnapshotsUseTheEncodingTheStreamSets(t *testing.T, newFixture fixtureFactory) {
 	t.Parallel()
 	ctx := context.Background()
 	f := newFixture(t)

@@ -73,7 +73,13 @@ See [TestTasks and TestRelayAndSaga](../store/foundationdb/client_test.go) for
 two writers, a lost response, a cold `State` read, `Observe`, `ObserveTo`,
 cross-stream sagas with `SendDelivery` and `Delivery.EffectKey`, broker outbox
 relays (`NewRelay`, `Publish`, `Relay.Await`), `Run`, `Await`, `App.Status`,
-`urdrtest.Settle`, and `foundationdb.Audit`. The returned `urdr.Cell` implements all
+`urdrtest.Settle`, and `foundationdb.Audit`. To serve that same domain over HTTP, build
+`go build -tags=fdb ./cmd/urdr` with the native client and use
+[`urdr server`](API.md#independent-storage-service). A client of that
+server needs no FoundationDB binding. The server verifies the domain before
+serving. Closing the cell keeps the shared database handle alive.
+
+The returned `urdr.Cell` implements all
 `ClusterService` operations directly (`ReadHistory`, `ReadStreamPage`,
 `LookupDecision`, `CommitDecision`, `Pull`, `RenewGrant`, `Ack`, `Passed`,
 `CaptureReplay`, and `ReadReplay`) as well as `urdr.ClusterStatus` (enabling

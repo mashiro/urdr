@@ -251,7 +251,7 @@ func (s *Store) Migrate(ctx context.Context, also func(context.Context, store.Tx
 // another number of shards is an error, whatever its version.
 func (s *Store) migrated(ctx context.Context) (bool, error) {
 	// The rows carry an error of the query.
-	rows, _ := s.pool.Query(ctx, `SELECT key, value FROM urdr_meta WHERE key IN ('schema_version', 'shard_count', 'source_id', 'partition_endpoint', 'partition_cell')`, once)
+	rows, _ := s.pool.Query(ctx, `SELECT key, value FROM urdr_meta WHERE key IN ('schema_version', 'shard_count', 'source_id', 'partition_endpoint', 'partition_cell', 'cell_types')`, once)
 	vals, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) ([2]string, error) {
 		var kv [2]string
 		return kv, row.Scan(&kv[0], &kv[1])
@@ -272,6 +272,9 @@ func (s *Store) migrated(ctx context.Context) (bool, error) {
 		if _, enrolled := meta[key]; enrolled {
 			return false, errors.New("postgres: cannot migrate a former cluster member: imported history requires the original cluster")
 		}
+	}
+	if !s.cell && meta["cell_types"] != "" {
+		return false, errors.New("postgres: database is bound to a Cell and cannot serve an embedded store")
 	}
 	sc, ok := meta["shard_count"]
 	if !ok {

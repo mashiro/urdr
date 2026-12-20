@@ -58,6 +58,10 @@ func recording(j *journal, name string, fail error) urdr.Extension {
 }
 
 func TestExtensionsStartInOrderAndStopInReverse(t *testing.T) {
+	accountApps(t, testExtensionsStartInOrderAndStopInReverse)
+}
+
+func testExtensionsStartInOrderAndStopInReverse(t *testing.T, newFixture fixtureFactory) {
 	t.Parallel()
 	j := &journal{}
 	f := newFixture(t, urdr.WithExtensions(recording(j, "a", nil), recording(j, "b", nil)))
@@ -74,6 +78,10 @@ func TestExtensionsStartInOrderAndStopInReverse(t *testing.T) {
 }
 
 func TestAnExtensionFailingToStartStopsThoseStarted(t *testing.T) {
+	accountApps(t, testAnExtensionFailingToStartStopsThoseStarted)
+}
+
+func testAnExtensionFailingToStartStopsThoseStarted(t *testing.T, newFixture fixtureFactory) {
 	t.Parallel()
 	j := &journal{}
 	failed := errors.New("no collector")
@@ -103,6 +111,10 @@ func TestExtensionsInterceptorsWrapTheApplications(t *testing.T) {
 }
 
 func TestUsingAnExtenderAfterItsExtensionPanics(t *testing.T) {
+	accountApps(t, testUsingAnExtenderAfterItsExtensionPanics)
+}
+
+func testUsingAnExtenderAfterItsExtensionPanics(t *testing.T, newFixture fixtureFactory) {
 	t.Parallel()
 	var kept *urdr.Extender
 	newFixture(t, urdr.WithExtensions(func(x *urdr.Extender) { kept = x }))

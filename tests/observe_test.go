@@ -94,6 +94,10 @@ func testInterruptedDelivery(t *testing.T, batch bool) {
 }
 
 func TestReplayStopsAtInitialHeadsAndLeavesLiveProgressAlone(t *testing.T) {
+	accountApps(t, testReplayStopsAtInitialHeadsAndLeavesLiveProgressAlone)
+}
+
+func testReplayStopsAtInitialHeadsAndLeavesLiveProgressAlone(t *testing.T, newFixture fixtureFactory) {
 	t.Parallel()
 	f := newFixture(t)
 	ctx := awaitCtx(t)
@@ -132,6 +136,10 @@ func TestReplayStopsAtInitialHeadsAndLeavesLiveProgressAlone(t *testing.T) {
 }
 
 func TestObserveBatchRetriesAndReplays(t *testing.T) {
+	accountApps(t, testObserveBatchRetriesAndReplays)
+}
+
+func testObserveBatchRetriesAndReplays(t *testing.T, newFixture fixtureFactory) {
 	t.Parallel()
 	ctx := awaitCtx(t)
 	f := newFixture(t)

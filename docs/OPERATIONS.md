@@ -448,6 +448,30 @@ a name can skip history needed by the new destination.
    lag, skipped events and totals before switching readers. Keep the old
    data for rollback. Migration does not drop legacy tables or copy rows.
 
+### Serving a cell
+
+Use `urdr server --backend postgres --stream cart` with `DATABASE_URL`,
+or `urdr server --backend foundationdb --cluster-file /path/to/fdb.cluster --domain shop --source shop-east --stream cart`
+in a build with the native FoundationDB client. Repeat `--stream` for each
+type. Keep the types, shard count, and durable identity fixed. Serve only
+trusted clients. The listener defaults to loopback and needs an authenticating
+TLS proxy on a shared network. Stop the server before closing storage.
+
+PostgreSQL uses one event database. Back up `urdr_grants` together with
+the log, command outcomes, and metadata. The database clock controls
+leases. An unacknowledged page becomes eligible for delivery after ten
+seconds without renewal. A grant can be renewed for up to five minutes.
+A replacement worker uses the same subscriber name to resume.
+
+Do not run embedded and cell writers against the same database. Stop
+embedded applications before binding a database. A former cluster
+member or a database containing legacy durable command outcomes cannot
+be opened as a cell. Old command IDs were database-wide, and retrying
+them under a per-stream key could execute an already completed command.
+Keep such a database with its original application. There is no outcome
+conversion tool. After a successful binding, embedded migration rejects
+the database.
+
 ### Rebuilding an application-owned read model
 
 For an offline rebuild, stop all writers to that read model and the

@@ -2,6 +2,7 @@ package urdr
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"slices"
 	"strings"
@@ -17,6 +18,7 @@ import (
 // Cell owns one event log, its command outcomes and subscriber progress.
 // All methods support concurrent use.
 type Cell interface {
+	io.Closer
 	ClusterClient
 	ClusterStatus
 	CellSetup
@@ -69,6 +71,9 @@ func Connect(ctx context.Context, endpoint string, client *http.Client) (Cell, e
 	}
 	return &httpCell{ClusterServiceClient: urdrv1connect.NewClusterServiceClient(rpc), Log: log, info: info, types: types, endpoint: endpoint, client: client}, nil
 }
+
+// Close leaves the caller-owned HTTP client open.
+func (*httpCell) Close() error { return nil }
 
 func (c *httpCell) StreamTypes() []string           { return slices.Clone(c.types) }
 func (c *httpCell) Check(ctx context.Context) error { return checkEndpoint(ctx, c.client, c.endpoint) }
