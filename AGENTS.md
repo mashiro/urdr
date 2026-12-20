@@ -114,6 +114,10 @@ they are scripts in `mise-tasks/`.
   `examples/backend`, `store/foundationdb`, `internal/fdbcell`,
   `tools/fleet/fdbload` and the root package) and its tests without
   connecting to a database; skipped otherwise. `mise run check` runs it.
+  On macOS the FoundationDB 8.0.1 client package is enough (headers in
+  `/usr/local/include/foundationdb`, `libfdb_c.dylib` in `/usr/local/lib`):
+  the Go binding adds those paths, so `-tags=fdb` builds, vets and tests
+  run on the Mac without extra flags.
 - FoundationDB tests need cgo, the native client and a disposable 8.0.1
   cluster. Point `URDR_TEST_FDB_CLUSTER_FILE` at its cluster file and run
   `go test -tags=fdb ./backend/... ./examples/backend/...`; each run uses
@@ -121,6 +125,14 @@ they are scripts in `mise-tasks/`.
   `internal/fdbcell` and the root package's tests use fresh databases at
   `/tmp/4500.cluster` and `/tmp/4501.cluster`;
   [proofs/foundationdb](proofs/foundationdb/README.md) runs them in a
+  container. The macOS client package has no server: run the release's
+  Linux `fdbserver` in a container with the public address
+  `127.0.0.1:<port>` and `-l 0.0.0.0:<port>`, publish it on the host's
+  loopback at the same port, write the cluster file
+  (`cell:c4500@127.0.0.1:4500`) and run `configure new single ssd` with
+  the Mac's `fdbcli`. `TestRecovery`, `TestSourceScope` and
+  `TestTypedPacket` in `internal/fdbcell` connect to PostgreSQL on the
+  Unix socket `/var/run/postgresql`, which macOS lacks; run them in the
   container.
 - `mise run bench [flags]`: runs benchmarks (`tests/bench_test.go`) on
   PostgreSQL (`mise run db:up`).
