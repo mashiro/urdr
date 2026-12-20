@@ -141,6 +141,12 @@ mise run gen            # regenerate protobuf and urdr wiring code
 mise run console:build  # rebuild the embedded web console
 ```
 
+After updating GitHub Actions, regenerate the lockfile with
+[`gh actions-lock --no-narrow`](https://github.com/github/gh-actions-lock)
+to keep full commit SHAs in workflows. Run
+`gh actions-lock --verify-local` and `gh actions-lock --verify`. Review and
+commit `.github/workflows/actions.lock` with the workflow changes.
+
 For separate k6, application and database hosts, see the
 [EC2 Fleet and SSM developer CLI](tools/fleet/README.md).
 See [local consistency checks](proofs/README.md) for the TLA+ models and
