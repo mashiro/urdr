@@ -51,7 +51,7 @@ func schedKeys(scs []store.Scheduled) []string {
 
 func (e *env) changeTimer(c store.TimerChange) {
 	e.Helper()
-	e.inTx(func(ctx context.Context, tx store.Writer) error { return e.s.ChangeTimer(ctx, tx, c) })
+	e.inTx(func(ctx context.Context, tx store.Tx) error { return e.s.ChangeTimer(ctx, tx, c) })
 }
 
 func (e *env) timers() map[string]store.Scheduled {
@@ -370,7 +370,7 @@ var timersTests = map[string]func(*env){
 	"ATimerChangeIsInItsTransaction": func(e *env) {
 		sc := command("k", time.Now().Add(time.Hour))
 		unlucky := errors.New("unlucky")
-		err := e.s.Migrate(e.ctx, func(ctx context.Context, tx store.Writer) error {
+		err := e.s.Migrate(e.ctx, func(ctx context.Context, tx store.Tx) error {
 			if err := e.s.ChangeTimer(ctx, tx, store.TimerChange{Timer: "r/x.v1.Do/t", Key: store.EventKey{Shard: 0, Seq: 5}, Schedule: &sc}); err != nil {
 				return err
 			}
@@ -400,7 +400,7 @@ var timersTests = map[string]func(*env){
 			s := e.h.Open()
 			wg.Go(func() {
 				sc := command(fmt.Sprintf("k%02d", i+1), at)
-				errs[i] = s.Migrate(e.ctx, func(ctx context.Context, tx store.Writer) error {
+				errs[i] = s.Migrate(e.ctx, func(ctx context.Context, tx store.Tx) error {
 					return s.ChangeTimer(ctx, tx, store.TimerChange{
 						Timer:    timer,
 						Key:      store.EventKey{Shard: 0, Seq: uint64(i + 1)},

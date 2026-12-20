@@ -49,7 +49,7 @@ func TestATimerIsOrderedByTheDatabasesClock(t *testing.T) {
 				key = "second"
 			}
 			sc := store.Scheduled{Key: fmt.Sprintf("%s/%d", key, i), Command: "x.v1.Do", Data: []byte("x"), Due: time.Now().Add(time.Hour)}
-			err := s.Migrate(ctx, func(ctx context.Context, tx store.Writer) error {
+			err := s.Migrate(ctx, func(ctx context.Context, tx store.Tx) error {
 				return s.ChangeTimer(ctx, tx, store.TimerChange{Timer: timer, Key: r.Key(), StoredAt: r.StoredAt, Schedule: &sc})
 			})
 			if err != nil {

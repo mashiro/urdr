@@ -33,7 +33,7 @@ func TestAppendsToDifferentStreamsDoNotConflict(t *testing.T) {
 			return err
 		},
 		"with an inline callback": func(ctx context.Context, s *postgres.Store, ref, _ store.StreamRef, v uint64) error {
-			_, err := s.Append(ctx, store.Append{Writes: one(ref, v)}, func(context.Context, store.Writer, []store.Record) error { return nil })
+			_, err := s.Append(ctx, store.Append{Writes: one(ref, v)}, func(context.Context, store.Tx, []store.Record) error { return nil })
 			return err
 		},
 		"on two streams": func(ctx context.Context, s *postgres.Store, ref, other store.StreamRef, v uint64) error {
@@ -105,7 +105,7 @@ func TestAnAppendExpectingEventsOfANewStreamWritesNothing(t *testing.T) {
 	}
 	ref, other := store.StreamRef{Type: "cart", ID: "1"}, store.StreamRef{Type: "cart", ID: "2"}
 	events := []store.NewEvent{{Case: "added", Data: []byte("x")}}
-	inline := func(context.Context, store.Writer, []store.Record) error { return nil }
+	inline := func(context.Context, store.Tx, []store.Record) error { return nil }
 	for name, try := range map[string]func() error{
 		"alone": func() error {
 			_, err := s.Append(ctx, store.Append{Writes: []store.Write{{Stream: ref, Expected: 3, Events: events}}}, nil)
@@ -192,8 +192,8 @@ func TestChangesOfDifferentRowsOfASmallTableDoNotConflict(t *testing.T) {
 		wg.Go(func() {
 			for v := range uint64(20) {
 				_, err := s.Append(ctx, store.Append{Writes: []store.Write{{Stream: ref, Expected: v, Events: []store.NewEvent{{Case: "added", Data: []byte("x")}}}}},
-					func(ctx context.Context, tx store.Writer, _ []store.Record) error {
-						return postgres.ExecForTest(ctx, tx, `UPDATE carts SET items = items + 1 WHERE cart_id = $1`, ref.ID)
+					func(ctx context.Context, tx store.Tx, _ []store.Record) error {
+						return tx.Exec(ctx, `UPDATE carts SET items = items + 1 WHERE cart_id = $1`, ref.ID)
 					})
 				if err != nil {
 					t.Error(err)
@@ -218,8 +218,8 @@ func TestCallbacksOfTheStoreRunWithoutSequentialScans(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	s := postgres.New(postgrestest.Pool(t))
-	setting := func(path string) func(context.Context, store.Writer) error {
-		return func(ctx context.Context, tx store.Writer) error {
+	setting := func(path string) func(context.Context, store.Tx) error {
+		return func(ctx context.Context, tx store.Tx) error {
 			var v string
 			if err := postgres.Tx(tx).QueryRow(ctx, `SHOW enable_seqscan`).Scan(&v); err != nil {
 				return err
@@ -243,7 +243,7 @@ func TestCallbacksOfTheStoreRunWithoutSequentialScans(t *testing.T) {
 		{"an append to two streams", []store.Write{{Stream: a, Expected: 1, Events: events}, {Stream: b, Events: events}}},
 	} {
 		check := setting(c.path)
-		_, err := s.Append(ctx, store.Append{Writes: c.writes}, func(ctx context.Context, tx store.Writer, _ []store.Record) error {
+		_, err := s.Append(ctx, store.Append{Writes: c.writes}, func(ctx context.Context, tx store.Tx, _ []store.Record) error {
 			return check(ctx, tx)
 		})
 		if err != nil {

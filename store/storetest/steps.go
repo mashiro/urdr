@@ -272,9 +272,7 @@ var stepsTests = map[string]func(*env){
 	"ADeletedStreamsStepsAreForgotten": func(e *env) {
 		log := e.log(2)
 		gone, kept := log[0], log[1]
-		e.inTx(func(ctx context.Context, tx store.Writer) error {
-			return e.s.Skip(ctx, tx, "mailer", gone.Key(), "down")
-		})
+		e.inTx(func(ctx context.Context, tx store.Tx) error { return e.s.Skip(ctx, tx, "mailer", gone.Key(), "down") })
 		e.record(step(gone.Key(), "charge", "receipt"))
 		e.record(store.Step{Reactor: "billing", Key: gone.Key(), Name: "charge"})
 		stays := step(kept.Key(), "charge", "receipt 2")

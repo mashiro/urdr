@@ -27,15 +27,11 @@ To run all native tests with the race detector and standard pointer checks, use
 
     go run ./tools/fleet/lock env GOFLAGS=-race sh proofs/foundationdb/native.sh
 
-The runner builds five test binaries offline, verifies that the gateway
+The runner builds four test binaries offline, verifies that the gateway
 and core have no pgx dependency and runs two single-process FDB databases
 on loopback. The history replica and Fleet test driver use pgx. PostgreSQL is reached over
 a private socket. Docker removes the services and socket volume on exit.
-The embedded binary runs the shared application tests from `tests/` on
-fresh `OpenStore` domains. The adapter binary also runs `storetest.TestStore`
-and races the two storage formats during initialization. The native run
-is separate from the portable model runner. The stamp and grant models
-describe the cluster client. They do not model the embedded store's keys.
+The native run is separate from the portable model runner.
 
 ## What corresponds to the code
 

@@ -32,7 +32,6 @@ go list -mod=readonly -tags=fdb -deps . ./internal/fdbcell ./store/foundationdb 
 if grep -F github.com/jackc/pgx /out/deps; then exit 1; fi
 go test -mod=readonly -tags=fdb -c -o /out/cell.test ./internal/fdbcell
 go test -mod=readonly -tags=fdb -c -o /out/client.test .
-go test -mod=readonly -tags=fdb -c -o /out/embedded.test ./tests
 go test -mod=readonly -tags=fdb -c -o /out/tasks.test ./store/foundationdb
 go test -mod=readonly -tags=fdb -c -o /out/fdbload.test ./tools/fleet/fdbload
 for port in 4500 4501; do
@@ -42,7 +41,6 @@ for port in 4500 4501; do
 done
 cp /tmp/4500.cluster /tmp/fdb.cluster
 ROLE=native PGHOST=/var/run/postgresql PGUSER=postgres PGDATABASE=postgres /out/fdbload.test -test.v -test.timeout=110s
-/out/embedded.test -test.v -test.run "^TestEmbeddedFDB$" -test.timeout=90s
 /out/tasks.test -test.v -test.timeout=60s
 /out/cell.test -test.v -test.timeout=60s
 /out/client.test -test.v -test.run "^TestCellClient$" -test.timeout=60s'

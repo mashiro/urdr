@@ -804,11 +804,7 @@ func TestAnEventGivenUpOnKeepsItsStepsForItsRetry(t *testing.T) {
 // step.
 func TestAReactionWithStepsAndTimersStoresBoth(t *testing.T) {
 	t.Parallel()
-	stepsTimers(t, newFixture(t))
-}
-
-func stepsTimers(t *testing.T, f *fixture) {
-
+	f := newFixture(t)
 	var pay payments
 	var failed atomic.Bool
 	due := time.Now().Add(time.Hour)
@@ -827,21 +823,22 @@ func stepsTimers(t *testing.T, f *fixture) {
 		})
 	f.migrate(t)
 	urdrtest.Run(t, f.app)
-	res, err := f.open.Execute(t.Context(), openReq("1", "a@example.com"))
-	if err != nil {
+	if _, err := f.open.Execute(t.Context(), openReq("1", "a@example.com")); err != nil {
 		t.Fatal(err)
 	}
 	urdrtest.Settle(t, f.app)
 	if n := pay.charges.Load(); n != 1 {
 		t.Errorf("the account was charged %d times, want once", n)
 	}
-	timers, err := f.app.Store().Schedules(t.Context(), store.ScheduleFilter{})
-	if err != nil || len(timers) != 1 {
-		t.Fatalf("timers = %v, %v", timers, err)
+	var timers int
+	if err := f.db.QueryRow(t.Context(), `SELECT count(*) FROM urdr_schedule`).Scan(&timers); err != nil {
+		t.Fatal(err)
 	}
-	left, err := f.app.Store().Steps(t.Context(), "billing", tokenKey(t, res.Token))
-	if err != nil || len(left) != 0 {
-		t.Fatalf("steps = %v, %v", left, err)
+	if timers != 1 {
+		t.Errorf("%d commands scheduled, want the reaction's timer", timers)
+	}
+	if left := stepsRecorded(t, f.db, "billing"); len(left) != 0 {
+		t.Errorf("the steps %q are still recorded once the reaction succeeded", left)
 	}
 }
 

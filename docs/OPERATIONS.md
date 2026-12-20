@@ -6,12 +6,7 @@ and its operators do. [SPEC.md](SPEC.md) says what urdr guarantees and
 [API.md](API.md) how an application uses it; this document follows those
 guarantees through failures on PostgreSQL.
 
-For the embedded FoundationDB store, back up and restore the entire
-database, including domain reservations, data and overflow chunks.
-[Embedded store recovery](FOUNDATIONDB.md#embedded-store) lists the prefixes,
-failure boundaries and cutover checks. The SQL examples below apply to PostgreSQL.
-
-For the optional FoundationDB cluster client, follow the
+For the optional FoundationDB client, follow the
 [ownership, audit and recovery guide](FOUNDATIONDB.md).
 Reopen with the same domain, source, stream type set and shard count.
 An incompatible layout fails to open. There is no online repartitioning.
@@ -239,7 +234,7 @@ the round trip of its first statements. PostgreSQL scans a table of few rows fro
 end to end even to change one row by key, and under SERIALIZABLE such a scan
 locks all of the table, so that transactions changing different rows fail
 each other with SQLSTATE 40001: urdr's own small tables (the cleanup of
-`urdr_steps`). With the setting
+`urdr_steps`) and tables accessed through `ExecuteWith`. With the setting
 PostgreSQL uses an index where one serves; a statement that no index serves
 still scans, and still locks the table. A scan of an index locks the page of
 the index it reads, not the row: transactions that change different rows of
@@ -687,7 +682,7 @@ Restore a consistent set of directory and cell backups with traffic stopped.
 
 ## FoundationDB audit and recovery
 
-The `foundationdb.Open` cluster client stores cell data under the tuple prefix
+The FoundationDB adapter stores cell data under the tuple prefix
 `(domain, ...)` and audit metadata under `("audit", domain, source)` and
 `("audit_cut", domain, source, shard)`.
 

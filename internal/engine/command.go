@@ -35,7 +35,9 @@ type Command[S any] struct {
 	BuildUniques func(streams []store.StreamRef, versions []uint64, events [][]store.NewEvent) ([]store.UniqueOp, error)
 	// Snapshots returns the snapshots to store with the events that take
 	// the streams from the versions before to those after, in state next.
-	Snapshots    func(streams []store.StreamRef, before, after []uint64, next S) []store.SnapshotWrite
+	Snapshots func(streams []store.StreamRef, before, after []uint64, next S) []store.SnapshotWrite
+	// Also runs inside Append's transaction after Inline with the Result.
+	Also         func(ctx context.Context, tx store.Tx, res Result[S]) error
 	TraceContext string
 	Metadata     store.Metadata
 }
@@ -121,8 +123,12 @@ func Execute[S any](ctx context.Context, e *Engine, c Command[S]) (result Result
 			Streams: c.Streams, Before: versions, Versions: after,
 			State: next, Attempts: attempt, Cached: cached,
 		}
+		var inline func(context.Context, store.Tx, []store.Record) error
+		if c.Also != nil {
+			inline = c.withResult(source, res)
+		}
 		flight := e.heads.begin()
-		records, err := e.Store.Append(ctx, a, nil)
+		records, err := e.Store.Append(ctx, a, inline)
 		if err == nil {
 			e.appended(records)
 		}
@@ -130,7 +136,10 @@ func Execute[S any](ctx context.Context, e *Engine, c Command[S]) (result Result
 			// Heads the store saw meanwhile, which are not this append's.
 			e.lagged.tell(coord.NoticeEvents)
 		}
+		var also alsoError
 		switch {
+		case errors.As(err, &also):
+			return Result[S]{}, also.err
 		case errors.Is(err, store.ErrVersionConflict):
 			if cached {
 				attempt--
@@ -198,6 +207,31 @@ func (c *Command[S]) buildAppend(retention time.Duration, versions []uint64, eve
 	return a, after, nil
 }
 
+// withResult runs the caller's transaction callback after appending the events.
+// The callback sees a scoped token even before Execute returns.
+func (c *Command[S]) withResult(source string, base Result[S]) func(context.Context, store.Tx, []store.Record) error {
+	return func(ctx context.Context, tx store.Tx, records []store.Record) error {
+		// Also is given the append's result: it runs once the events
+		// have their sequences.
+		if len(records) > 0 && records[0].Seq == 0 {
+			return store.ErrUnconfirmed
+		}
+		res := base
+		res.Token = store.ScopePosition(source, tokenOf(records))
+		// The failure of a statement of Also is Also's, not the command's:
+		// its statements are sent as it executes them.
+		if im, ok := tx.(store.Immediate); ok {
+			if err := im.Immediately(ctx); err != nil {
+				return err
+			}
+		}
+		if err := c.Also(ctx, tx, res); err != nil {
+			return alsoError{err}
+		}
+		return nil
+	}
+}
+
 // unlessRecorded returns the failure of a command, or the outcome recorded
 // under its key: a command sent again may fail where the first did not, and
 // gets the first result all the same.
@@ -223,6 +257,11 @@ func tokenOf(records []store.Record) string {
 	}
 	return store.FormatToken(keys...)
 }
+
+type alsoError struct{ err error }
+
+func (e alsoError) Error() string { return e.err.Error() }
+func (e alsoError) Unwrap() error { return e.err }
 
 func stale[S any](ctx context.Context, e *Engine, c Command[S], version uint64) (Result[S], error) {
 	if c.Key != "" {

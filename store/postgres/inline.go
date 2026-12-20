@@ -5,9 +5,11 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/mashiro/urdr/store"
 )
 
-// inlineTx is the store.Writer of a command's inline callback. It keeps what
+// inlineTx is the store.Tx of a command's inline callback. It keeps what
 // the callback executes and sends it as one batch: before the callback's
 // next read, or with what ends the transaction, so that the statements of a
 // callback that only writes cost no round trip of their own. A kept
@@ -35,12 +37,12 @@ type inlineTx struct {
 	script  []string
 }
 
-func (t *inlineTx) exec(ctx context.Context, sql string, args ...any) error {
+func (t *inlineTx) Exec(ctx context.Context, sql string, args ...any) error {
 	if t.failed != nil {
 		return t.failed
 	}
 	if t.direct {
-		return t.pgxTx.exec(ctx, sql, args...)
+		return t.pgxTx.Exec(ctx, sql, args...)
 	}
 	if t.scripts && len(args) == 0 {
 		// After what was executed before it.
@@ -72,6 +74,20 @@ func (t *inlineTx) sendScript(ctx context.Context) error {
 	t.script = nil
 	_, t.failed = t.tx.Exec(ctx, script)
 	return t.failed
+}
+
+func (t *inlineTx) Query(ctx context.Context, sql string, args ...any) (store.Rows, error) {
+	if err := t.flush(ctx); err != nil {
+		return nil, err
+	}
+	return t.pgxTx.Query(ctx, sql, args...)
+}
+
+func (t *inlineTx) QueryRow(ctx context.Context, sql string, args ...any) store.Row {
+	if err := t.flush(ctx); err != nil {
+		return failedRow{err}
+	}
+	return t.pgxTx.QueryRow(ctx, sql, args...)
 }
 
 // Immediately sends the kept statements, and has Exec send each statement

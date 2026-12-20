@@ -95,11 +95,8 @@ func ids(messages []publish.Message) []string {
 
 func TestARelayPublishesEachEventWithItsStreamAsTheKey(t *testing.T) {
 	t.Parallel()
-	publishEvents(t, newFixture(t))
-}
-
-func publishEvents(t *testing.T, f *fixture) {
 	ctx := context.Background()
+	f := newFixture(t)
 	b := &broker{}
 	relay := urdr.NewRelay(f.app, "broker", b)
 	urdr.Publish(relay, f.accounts)

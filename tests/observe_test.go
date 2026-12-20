@@ -6,8 +6,6 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/mashiro/urdr/store"
-
 	"github.com/mashiro/urdr"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
 	"github.com/mashiro/urdr/urdrtest"
@@ -17,11 +15,11 @@ import (
 // Only the application knows how to make that write idempotent.
 func TestObserveRedeliversWithTheSamePositionAfterRestart(t *testing.T) {
 	t.Parallel()
-	t.Run("single", func(t *testing.T) { testInterruptedDelivery(t, false, newFixture(t)) })
-	t.Run("batch", func(t *testing.T) { testInterruptedDelivery(t, true, newFixture(t)) })
+	t.Run("single", func(t *testing.T) { testInterruptedDelivery(t, false) })
+	t.Run("batch", func(t *testing.T) { testInterruptedDelivery(t, true) })
 }
 
-func testInterruptedDelivery(t *testing.T, batch bool, f *fixture) {
+func testInterruptedDelivery(t *testing.T, batch bool) {
 	register := func(r *urdr.Reactor, f *fixture, handle func(context.Context, urdr.Delivery[*testv1.AccountEvent]) error) {
 		if !batch {
 			urdr.Observe(r, f.accounts, handle)
@@ -36,7 +34,9 @@ func testInterruptedDelivery(t *testing.T, batch bool, f *fixture) {
 			return nil
 		})
 	}
+	t.Parallel()
 	ctx := awaitCtx(t)
+	f := newFixture(t)
 	first := urdr.NewReactor(f.app, "statement")
 	written := make(chan string, 1)
 	register(first, f, func(ctx context.Context, d urdr.Delivery[*testv1.AccountEvent]) error {
@@ -63,7 +63,7 @@ func testInterruptedDelivery(t *testing.T, batch bool, f *fixture) {
 		t.Fatal(ctx.Err())
 	}
 	stop()
-	if ok, err := f.app.Store().Reached(ctx, "statement", []store.EventKey{tokenKey(t, result.Token)}); err != nil || ok {
+	if passed(t, f.db, "statement", result.Token) {
 		t.Fatal("acknowledged an interrupted write")
 	}
 	next := newFixtureFor(f.db, f.another)
@@ -133,11 +133,8 @@ func TestReplayStopsAtInitialHeadsAndLeavesLiveProgressAlone(t *testing.T) {
 
 func TestObserveBatchRetriesAndReplays(t *testing.T) {
 	t.Parallel()
-	retryBatch(t, newFixture(t))
-}
-
-func retryBatch(t *testing.T, f *fixture) {
 	ctx := awaitCtx(t)
+	f := newFixture(t)
 	reader := urdr.NewReactor(f.app, "daily")
 	var attempts [][]string
 	apply := func(_ context.Context, batch []urdr.Delivery[*testv1.AccountEvent]) error {
