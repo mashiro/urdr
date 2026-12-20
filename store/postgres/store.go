@@ -139,7 +139,7 @@ var _ store.Store = (*Store)(nil)
 
 // Open connects a pgxpool.Pool to connString and returns a Store.
 // Close the underlying pool via Pool(s).Close() when done.
-func Open(ctx context.Context, connString string, opts ...Option) (*Store, error) {
+func Open(ctx context.Context, connString string, opts ...Option) (s *Store, err error) {
 	cfg, err := pgxpool.ParseConfig(connString)
 	if err != nil {
 		return nil, fmt.Errorf("postgres: parse config: %w", err)
@@ -151,8 +151,13 @@ func Open(ctx context.Context, connString string, opts ...Option) (*Store, error
 	if err != nil {
 		return nil, fmt.Errorf("postgres: connect: %w", err)
 	}
+	// Keep ownership until New has also validated the store options.
+	defer func() {
+		if s == nil {
+			pool.Close()
+		}
+	}()
 	if err := pool.Ping(ctx); err != nil {
-		pool.Close()
 		return nil, fmt.Errorf("postgres: ping: %w", err)
 	}
 	return New(pool, opts...), nil
