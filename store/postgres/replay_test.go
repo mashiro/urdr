@@ -2,8 +2,9 @@ package postgres_test
 
 import (
 	"context"
-	"github.com/mashiro/urdr/store/postgres"
 	"testing"
+
+	"github.com/mashiro/urdr/store/postgres"
 
 	"github.com/mashiro/urdr/store"
 )
