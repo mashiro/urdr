@@ -158,7 +158,7 @@ func (g *gateway) blockPage(tx fdb.ReadTransaction, ref store.StreamRef, after, 
 				continue
 			}
 		}
-		bodies[i] = tx.Get(g.key("log", j, s))
+		bodies[i] = tx.Get(g.key(j, "log", s))
 	}
 	for i, f := range bodies {
 		if records[i] != nil {

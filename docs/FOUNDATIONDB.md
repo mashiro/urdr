@@ -48,7 +48,7 @@ import (
 )
 
 func create(ctx context.Context, file, id, commandID string) error {
-    client, err := foundationdb.Open(file, "work", "work-east-1", 3, "cart", "task")
+    client, err := foundationdb.Open(file, "work", "work-east-1", 64, "cart", "task")
     if err != nil {
         return err
     }
@@ -94,12 +94,19 @@ timers, and step-recorded reactions.
 
 ## Write and delivery limits
 
-Open atomically binds layout 17, a durable source ID, 1–256 shards and
+Open atomically binds layout 18, a durable source ID, 1–256 shards and
 a nonempty set of distinct stream types to the domain. Reordering the
 types is safe. Changing the set, source or shard count fails on reopen.
 Use a fresh domain and source for a new layout. There is no migration
-from layout 16 or live resharding. Names and IDs must be nonempty UTF-8
+from layout 17 or earlier and no live resharding. Names and IDs must be nonempty UTF-8
 of at most 512 bytes. The packed configuration must fit in 64 KiB.
+
+Within a domain, the shard number precedes the key kind for log rows,
+counters, subscriber lanes, heads, snapshots, history directories, outcomes
+and their expiry index. The audit key and domain binding remain shared.
+This lets FoundationDB split ranges containing both log rows and the keys
+updated alongside them. A hot stream still maps to one shard. A worker
+polling every shard may read from multiple storage servers.
 
 Heads, command outcomes and history directories use separate type and ID
 tuple fields. `store.Shard` hashes both fields. Types share each shard's

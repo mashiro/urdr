@@ -19,6 +19,7 @@ import (
 
 	"github.com/apple/foundationdb/bindings/go/src/fdb"
 	"github.com/exaring/otelpgx"
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/mashiro/urdr"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
@@ -127,6 +128,14 @@ const schema = "CREATE TABLE receipts(position text PRIMARY KEY,cart text UNIQUE
 
 type deliveries = []urdr.Delivery[*load.CartEvent]
 
+func validCartID(id string) bool {
+	if drive.Index(id) >= 0 {
+		return true
+	}
+	u, err := uuid.Parse(id)
+	return err == nil && u.Version() == 7 && u.Variant() == uuid.RFC4122 && u.String() == id
+}
+
 // project stores the receipts of a batch. A redelivered batch finds its
 // rows and changes nothing.
 func project(ctx context.Context, db *pgxpool.Pool, b deliveries) error {
@@ -134,7 +143,7 @@ func project(ctx context.Context, db *pgxpool.Pool, b deliveries) error {
 	tokens := make([]string, len(b))
 	for i, d := range b {
 		item := d.Event.GetItemAdded()
-		if d.Version != 1 || item.GetSku() != "sku" || item.GetQuantity() != 2 || drive.Index(d.ID) < 0 || d.Position == "" {
+		if d.Version != 1 || item.GetSku() != "sku" || item.GetQuantity() != 2 || !validCartID(d.ID) || d.Position == "" {
 			return errors.New("invalid cart event")
 		}
 		ids[i], tokens[i] = d.ID, d.Position

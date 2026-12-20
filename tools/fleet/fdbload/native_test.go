@@ -32,6 +32,23 @@ func results(t *testing.T, out string, tag string, into any) int {
 
 // TestNative runs the three roles against a real database: an App and a
 // subscriber over HTTP, and two driver stages on the same cluster.
+func TestCartIDs(t *testing.T) {
+	d := driver{}
+	if id := d.cartID(42); id != drive.ID(42) || !validCartID(id) {
+		t.Fatal(id)
+	}
+	d.timeIDs = true
+	id := d.cartID(42)
+	if id == drive.ID(42) || !validCartID(id) || id == d.cartID(42) {
+		t.Fatal(id)
+	}
+	for _, bad := range []string{"", "cart7", "018f710f-7234-4b01-995f-55c0842232ac", "018f710f-7234-7b01-095f-55c0842232ac"} {
+		if validCartID(bad) {
+			t.Fatal(bad)
+		}
+	}
+}
+
 func TestNative(t *testing.T) {
 	if os.Getenv("ROLE") != "native" {
 		t.Skip()

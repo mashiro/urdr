@@ -113,8 +113,8 @@ func (g *gateway) pull(ctx context.Context, r *v.PullRequest, assigned int) (*v.
 		lanes := make([]fdb.FutureByteSlice, g.shards)
 		for k := range count {
 			j := (start + k) % g.shards
-			tails[j] = tx.Snapshot().Get(g.key("counter", j))
-			lanes[j] = tx.Snapshot().Get(g.key("lane", name, j))
+			tails[j] = tx.Snapshot().Get(g.key(j, "counter"))
+			lanes[j] = tx.Snapshot().Get(g.key(j, "lane", name))
 		}
 		// Overlap the first probes with the conflict-tracked audit read.
 		// Validate the audit before consuming any hints.
@@ -140,7 +140,7 @@ func (g *gateway) pull(ctx context.Context, r *v.PullRequest, assigned int) (*v.
 			if !hint.available(tail, g.clockNow()) {
 				continue
 			}
-			key := g.key("lane", name, j)
+			key := g.key(j, "lane", name)
 			l, err := readLane(tx.Get(key).MustGet())
 			if err != nil || l.Generation == math.MaxUint64 {
 				return nil, gap()
@@ -207,7 +207,7 @@ func (g *gateway) reserve(tx fdb.Transaction, name string, j int, l lane, tail u
 		Expires: now.Add(lease),
 	}
 
-	tx.Set(g.key("lane", name, j), encode(l))
+	tx.Set(g.key(j, "lane", name), encode(l))
 	return v.PullResponse_builder{GrantId: string(encode(l.Active.grantToken)), Records: records}.Build(), nil
 }
 
@@ -218,7 +218,7 @@ func (g *gateway) RenewGrant(ctx context.Context, r *v.RenewGrantRequest) (*v.Re
 		return nil, invalid()
 	}
 	return run(ctx, g.db.Transact, func(tx fdb.Transaction) (*v.RenewGrantResponse, error) {
-		key := g.key("lane", name, ticket.Shard)
+		key := g.key(ticket.Shard, "lane", name)
 		current := tx.Get(key)
 		if e := g.audited(tx); e != nil {
 			return nil, e
@@ -266,12 +266,12 @@ func (g *gateway) ack(ctx context.Context, r *v.AckRequest, advance bool) (*v.Pu
 		return nil, invalid()
 	}
 	return run(ctx, g.db.Transact, func(tx fdb.Transaction) (*v.PullResponse, error) {
-		key := g.key("lane", name, ticket.Shard)
+		key := g.key(ticket.Shard, "lane", name)
 		current := tx.Get(key)
 		// Launch both reads together. Concurrent appends can only raise the tail.
 		var counter fdb.FutureByteSlice
 		if advance {
-			counter = tx.Snapshot().Get(g.key("counter", ticket.Shard))
+			counter = tx.Snapshot().Get(g.key(ticket.Shard, "counter"))
 		}
 		if e := g.audited(tx); e != nil {
 			return nil, e
@@ -341,7 +341,7 @@ func (g *gateway) CaptureReplay(ctx context.Context, r *v.CaptureReplayRequest) 
 	return run(ctx, g.db.ReadTransact, func(tx fdb.ReadTransaction) (*v.CaptureReplayResponse, error) {
 		tails := make([]fdb.FutureByteSlice, g.shards)
 		for j := range g.shards {
-			tails[j] = tx.Get(g.key("counter", j))
+			tails[j] = tx.Get(g.key(j, "counter"))
 		}
 		if e := g.audited(tx); e != nil {
 			return nil, e
@@ -355,7 +355,7 @@ func (g *gateway) CaptureReplay(ctx context.Context, r *v.CaptureReplayRequest) 
 			if n == 0 {
 				continue
 			}
-			prefix := g.key("log", j)
+			prefix := g.key(j, "log")
 			rng, err := fdb.PrefixRange(prefix)
 			if err != nil {
 				return nil, err
@@ -412,15 +412,15 @@ func (g *gateway) ReadReplay(ctx context.Context, r *v.ReadReplayRequest) (*v.Re
 		if e := g.audited(tx); e != nil {
 			return nil, e
 		}
-		prefix := g.key("log", j)
+		prefix := g.key(j, "log")
 		rng, err := fdb.PrefixRange(prefix)
 		if err != nil {
 			return nil, err
 		}
 		if hasAfter {
-			rng.Begin = append(g.key("log", j, afterStamp), 0)
+			rng.Begin = append(g.key(j, "log", afterStamp), 0)
 		}
-		rng.End = append(g.key("log", j, endStamp), 0)
+		rng.End = append(g.key(j, "log", endStamp), 0)
 		iter := tx.GetRange(rng, fdb.RangeOptions{Limit: limit, Mode: fdb.StreamingModeLarge}).Iterator()
 		var records []*v.ClusterRecord
 		var lastStamp tuple.Versionstamp

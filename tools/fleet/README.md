@@ -55,6 +55,12 @@ cart.json, plan.json, the closed otelop-0/otelop.duckdb and telemetry.json.
 
 ## FoundationDB workload
 
+The FoundationDB driver's `drive` command scatters cart IDs by default.
+Pass `-time-ids` to generate a UUIDv7 with `urdr.NewID()` when sending each
+command. With `-placement`, the driver reports the storage teams holding
+the last 512 sampled carts, the latest log row, counter and subscriber lane
+of each active shard, and the shared audit key after delivery catches up.
+
 `bin/fleet launch --scenario fdb` measures AddItem through the
 [FoundationDB client](../../docs/FOUNDATIONDB.md) in the stages of
 [fdb.json](fdb.json). Copy it and set LOAD_FDB to its absolute path to

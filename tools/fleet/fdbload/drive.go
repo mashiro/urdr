@@ -20,9 +20,11 @@ import (
 	"connectrpc.com/connect/v2"
 	"connectrpc.com/connect/v2/connecthttp"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/mashiro/urdr"
 	"github.com/mashiro/urdr/internal/fdbcell"
 	load "github.com/mashiro/urdr/internal/gen/urdrtest/load/v1"
 	rpc "github.com/mashiro/urdr/internal/gen/urdrtest/load/v1/loadv1connect"
+	"github.com/mashiro/urdr/store"
 	"github.com/mashiro/urdr/tools/fleet/internal/cluster"
 	"github.com/mashiro/urdr/tools/fleet/internal/drive"
 )
@@ -36,6 +38,7 @@ type progress interface {
 // driver sends AddItem commands for new carts to the Apps. Each stage
 // of a run is one invocation.
 type driver struct {
+	timeIDs, placement                 bool
 	stage, apps, rates, status, fdbcli string
 	lanes, seed, base, warm            int
 	window, settle, drain, chunk       time.Duration
@@ -54,6 +57,8 @@ type driver struct {
 }
 
 func (d *driver) flags(f *flag.FlagSet) {
+	f.BoolVar(&d.timeIDs, "time-ids", false, "use time-ordered UUIDv7 cart IDs")
+	f.BoolVar(&d.placement, "placement", false, "report the storage teams of the last 512 carts and the active shards")
 	f.StringVar(&d.stage, "stage", "", "stage name for the output")
 	f.StringVar(&d.apps, "apps", "", "comma-separated App addresses")
 	f.StringVar(&d.rates, "rates", "", "comma-separated commands per second, one window each")
@@ -82,13 +87,22 @@ func (d *driver) add(ctx context.Context, i int, id string) (string, error) {
 	return r.GetToken(), nil
 }
 
+func (d *driver) cartID(i int) string {
+	if d.timeIDs {
+		return urdr.NewID()
+	}
+	return drive.ID(i)
+}
+
 // send schedules count new carts at the rate and sends each when it is
 // due and a lane is free. Commands still unsent when the window ends
 // are skipped. A zero window sends them all.
 func (d *driver) send(ctx context.Context, rate, count int, window time.Duration) ([]drive.Slot, time.Time) {
 	slots := make([]drive.Slot, count)
 	for i := range slots {
-		slots[i].ID = drive.ID(d.next + i)
+		if !d.timeIDs {
+			slots[i].ID = d.cartID(d.next + i)
+		}
 		slots[i].Due = drive.Arrival(i, rate)
 	}
 	d.next += count
@@ -103,6 +117,10 @@ func (d *driver) send(ctx context.Context, rate, count int, window time.Duration
 				if window > 0 && s.Sent >= window || ctx.Err() != nil {
 					s.Skip = true
 					continue
+				}
+				// Generate time-ordered IDs at issue time, even in a long window.
+				if d.timeIDs {
+					s.ID = d.cartID(0)
 				}
 				token, err := d.add(ctx, drive.Destination(i, len(d.clients)), s.ID)
 				s.Done = time.Since(start)
@@ -269,11 +287,11 @@ func (d *driver) run(ctx context.Context, file string, db *pgxpool.Pool) error {
 		tr.MaxIdleConns, tr.MaxIdleConnsPerHost = 0, d.lanes
 		d.clients = append(d.clients, rpc.NewLoadServiceClient(connect.NewClient(connecthttp.NewTransport(&http.Client{Transport: tr, Timeout: 10 * time.Second}, "http://"+addr))))
 	}
-	store, err := fdbcell.Open(file, domain, source, shards, "cart")
+	gateway, err := fdbcell.Open(file, domain, source, shards, "cart")
 	if err != nil {
 		return err
 	}
-	d.store, d.sent, d.open, d.next = store, map[string]string{}, map[string]bool{}, d.base
+	d.store, d.sent, d.open, d.next = gateway, map[string]string{}, map[string]bool{}, d.base
 	if d.out == nil {
 		d.out = os.Stdout
 	}
@@ -314,6 +332,7 @@ func (d *driver) run(ctx context.Context, file string, db *pgxpool.Pool) error {
 			return e
 		}
 	}
+	var samples []fdbcell.Sample
 	complete := true
 	for _, rate := range rates {
 		// Status rates are averages over the last seconds. Sample
@@ -351,12 +370,31 @@ func (d *driver) run(ctx context.Context, file string, db *pgxpool.Pool) error {
 		}
 		complete = drained.Complete
 		_, _ = d.sample(ctx, file)
+		if d.placement && complete {
+			samples = samples[:0]
+			for i := len(slots) - 1; i >= 0 && len(samples) < 512; i-- {
+				s := slots[i]
+				if s.Token != "" {
+					samples = append(samples, fdbcell.Sample{Ref: store.StreamRef{Type: "cart", ID: s.ID}, CommandID: "app/once", Position: s.Token})
+				}
+			}
+		}
 	}
 	// NEXT is the first cart a later stage on this cluster may create.
 	d.emit("NEXT", d.next)
 	if !complete {
 		d.emit("AUDIT", "unconfirmed")
 		return nil
+	}
+	if d.placement {
+		boundaries, owners, err := gateway.Placement(ctx, projection, samples)
+		if err != nil {
+			return err
+		}
+		d.emit("PLACEMENT", struct {
+			Boundaries int
+			Owners     map[string]map[string]int
+		}{boundaries, owners})
 	}
 	audit, err := d.audit(ctx, db)
 	// A repeated command returns its first outcome.

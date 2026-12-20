@@ -165,14 +165,14 @@ func OpenWithOptions(path, domain, source string, shards int, types []string, op
 	return g, nil
 }
 
-func (g *gateway) key(kind string, parts ...tuple.TupleElement) fdb.Key {
-	return append(tuple.Tuple{[]byte(g.domain), kind}, parts...).Pack()
+func (g *gateway) key(j int, kind string, parts ...tuple.TupleElement) fdb.Key {
+	return append(tuple.Tuple{[]byte(g.domain), j, kind}, parts...).Pack()
 }
 
 func (g *gateway) shard(ref store.StreamRef) int { return int(store.Shard(ref, g.shards)) }
 
 func (g *gateway) streamKey(kind string, ref store.StreamRef, parts ...tuple.TupleElement) fdb.Key {
-	return g.key(kind, append(tuple.Tuple{ref.Type, ref.ID}, parts...)...)
+	return g.key(g.shard(ref), kind, append(tuple.Tuple{ref.Type, ref.ID}, parts...)...)
 }
 
 func (g *gateway) accepts(ref store.StreamRef) bool {
@@ -508,7 +508,7 @@ func (g *gateway) CompactPosition(rec *v.ClusterRecord) ([]byte, error) {
 }
 
 func binding(domain, source string, types []string, shards int) (fdb.Key, fdb.Key, []byte) {
-	config := tuple.Tuple{17, source, shards}
+	config := tuple.Tuple{18, source, shards}
 	for _, typ := range types {
 		config = append(config, typ)
 	}
