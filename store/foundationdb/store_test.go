@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/apple/foundationdb/bindings/go/src/fdb"
+	"github.com/apple/foundationdb/bindings/go/src/fdb/tuple"
 	"github.com/mashiro/urdr/store"
 	"github.com/mashiro/urdr/store/storetest"
 )
@@ -19,18 +21,80 @@ func TestExclusiveLayout(t *testing.T) {
 		domain := rand.Text()
 		start := make(chan struct{})
 		result := make(chan error, 2)
-		go func() { <-start; _, err := Open(clusterFile, domain, domain, 2, "task"); result <- err }()
-		go func() { <-start; _, err := OpenStore(clusterFile, domain, domain, 2); result <- err }()
+		for _, n := range []int{2, 4} {
+			go func() { <-start; _, err := OpenStore(clusterFile, domain, domain, n); result <- err }()
+		}
 		close(start)
 		a, b := <-result, <-result
 		if (a == nil) == (b == nil) {
 			t.Fatalf("opens: %v / %v", a, b)
 		}
-		_, a = Open(clusterFile, domain, domain, 2, "task")
-		_, b = OpenStore(clusterFile, domain, domain, 2)
-		if (a == nil) == (b == nil) {
-			t.Fatalf("reopens: %v / %v", a, b)
-		}
+	}
+}
+
+func TestLegacyLayout(t *testing.T) {
+	if err := fdb.APIVersion(740); err != nil {
+		t.Fatal(err)
+	}
+	db, err := fdb.OpenDatabase(clusterFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range []string{"legacy", "layout only", "source only", "orphan log", "mixed", "orphan store", "orphan chunks"} {
+		t.Run(mode, func(t *testing.T) {
+			domain, source := rand.Text(), rand.Text()
+			layout := tuple.Tuple{"dense", "layout", domain}
+			owner := tuple.Tuple{"dense", "source", source}
+			data := tuple.Tuple{[]byte(domain), "log", 0}
+			config := tuple.Tuple{17, source, 2, "cart"}.Pack()
+			binding := []byte(domain)
+			value := []byte("sentinel")
+			switch mode {
+			case "layout only":
+				binding, value = nil, nil
+			case "source only":
+				config, value = nil, nil
+			case "mixed":
+				config = tuple.Tuple{"store-v1", source, 2}.Pack()
+			case "orphan log":
+				config, binding = nil, nil
+			case "orphan store":
+				config, binding = nil, nil
+				data = tuple.Tuple{"urdr-store", domain, "head", 0}
+			case "orphan chunks":
+				config, binding = nil, nil
+				data = tuple.Tuple{"urdr-chunks", "urdr-store", domain, "log", 0, 1, 0}
+			}
+			_, err := db.Transact(func(tx fdb.Transaction) (any, error) {
+				if config != nil {
+					tx.Set(layout, config)
+				}
+				if binding != nil {
+					tx.Set(owner, binding)
+				}
+				if value != nil {
+					tx.Set(data, value)
+				}
+				return nil, nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := OpenStore(clusterFile, domain, source, 2); err == nil {
+				t.Fatal("accepted legacy domain")
+			}
+			_, err = db.ReadTransact(func(tx fdb.ReadTransaction) (any, error) {
+				if !bytes.Equal(tx.Get(layout).MustGet(), config) ||
+					!bytes.Equal(tx.Get(owner).MustGet(), binding) ||
+					!bytes.Equal(tx.Get(data).MustGet(), value) {
+					t.Error("legacy data changed")
+				}
+				return nil, nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }
 
@@ -92,31 +156,17 @@ func TestLargeRecord(t *testing.T) {
 }
 
 func TestStoreReservations(t *testing.T) {
-	for _, legacyFirst := range []bool{true, false} {
-		domain, source := rand.Text(), rand.Text()
-		if legacyFirst {
-			if _, err := Open(clusterFile, domain, source, 2, "cart"); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := OpenStore(clusterFile, domain, source, 2); err == nil {
-				t.Fatal("accepted legacy domain")
-			}
-			continue
-		}
-		if _, err := OpenStore(clusterFile, domain, source, 2); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := Open(clusterFile, domain, source, 2, "cart"); err == nil {
-			t.Fatal("accepted embedded domain")
-		}
-		if _, err := OpenStore(clusterFile, rand.Text(), source, 2); err == nil {
-			t.Fatal("accepted reused source")
-		}
-		if _, err := OpenStore(clusterFile, domain, rand.Text(), 2); err == nil {
-			t.Fatal("accepted changed source")
-		}
-		if _, err := OpenStore(clusterFile, domain, source, 4); err == nil {
-			t.Fatal("accepted changed shard count")
-		}
+	domain, source := rand.Text(), rand.Text()
+	if _, err := OpenStore(clusterFile, domain, source, 2); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := OpenStore(clusterFile, rand.Text(), source, 2); err == nil {
+		t.Fatal("accepted reused source")
+	}
+	if _, err := OpenStore(clusterFile, domain, rand.Text(), 2); err == nil {
+		t.Fatal("accepted changed source")
+	}
+	if _, err := OpenStore(clusterFile, domain, source, 4); err == nil {
+		t.Fatal("accepted changed shard count")
 	}
 }

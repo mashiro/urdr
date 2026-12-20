@@ -1,5 +1,6 @@
 //go:build fdb
 
+// Package foundationdb implements store.Store on FoundationDB.
 package foundationdb
 
 import (
@@ -37,8 +38,8 @@ type transaction struct {
 
 func (*transaction) StoreWriter() {}
 
-// OpenStore reserves a domain for the embedded engine. It shares the domain
-// and source reservations with Open, but uses an incompatible log format.
+// OpenStore reserves a domain for the embedded engine. It refuses
+// legacy layouts and incomplete restores without changing their reservations.
 func OpenStore(path, domain, source string, shards int) (store.Store, error) {
 	if shards < 1 || shards > 256 || domain == "" || source == "" || len(domain) > 512 || len(source) > 512 || !utf8.ValidString(domain) || !utf8.ValidString(source) {
 		return nil, errors.New("invalid store layout")
@@ -63,7 +64,18 @@ func (t *transaction) binding(create bool) error {
 	s := t.s
 	a, b := tuple.Tuple{"dense", "layout", s.domain}, tuple.Tuple{"dense", "source", s.source}
 	cfg, owner := t.db.Get(a), t.db.Get(b)
+	// Layout 17 stored records under a byte-string domain. Check even
+	// when both reservations are missing or were restored incorrectly.
+	occupied := func(prefix tuple.Tuple) bool {
+		return len(t.db.GetRange(prefix, fdb.RangeOptions{Limit: 1}).GetSliceOrPanic()) != 0
+	}
+	if occupied(tuple.Tuple{[]byte(s.domain)}) {
+		return errors.New("legacy FoundationDB domain")
+	}
 	if create && cfg.MustGet() == nil && owner.MustGet() == nil {
+		if occupied(t.key()) || occupied(tuple.Tuple{"urdr-chunks", "urdr-store", s.domain}) {
+			return errors.New("missing FoundationDB reservations")
+		}
 		t.db.Set(a, s.config)
 		t.db.Set(b, []byte(s.domain))
 		return nil
