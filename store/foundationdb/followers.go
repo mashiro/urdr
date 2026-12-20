@@ -14,6 +14,7 @@ import (
 func (t *transaction) position(name string, sh int16) uint64 {
 	return t.number(t.key("position", name, sh))
 }
+
 func (t *transaction) paused(name string) bool { var v string; return t.get(t.key("paused", name), &v) }
 func (s *localStore) Seed(ctx context.Context, names map[string]bool) error {
 	return s.run(ctx, func(t *transaction) error {
@@ -32,6 +33,7 @@ func (s *localStore) Seed(ctx context.Context, names map[string]bool) error {
 		return nil
 	})
 }
+
 func (s *localStore) FollowerPositions(ctx context.Context, name string, shards []int16) (out []store.FollowerPosition, err error) {
 	err = s.run(ctx, func(t *transaction) error {
 		out = nil
@@ -46,6 +48,7 @@ func (s *localStore) FollowerPositions(ctx context.Context, name string, shards 
 	})
 	return
 }
+
 func (s *localStore) BehindShards(ctx context.Context, name string, shards []int16) (out []int16, err error) {
 	err = s.run(ctx, func(t *transaction) error {
 		out = nil
@@ -59,6 +62,7 @@ func (s *localStore) BehindShards(ctx context.Context, name string, shards []int
 	})
 	return
 }
+
 func (s *localStore) Reached(ctx context.Context, name string, keys []store.EventKey) (ok bool, err error) {
 	err = s.run(ctx, func(t *transaction) error {
 		ok = true
@@ -74,6 +78,7 @@ func (s *localStore) Reached(ctx context.Context, name string, keys []store.Even
 	})
 	return
 }
+
 func (s *localStore) Progress(ctx context.Context, name string) (p store.Progress, err error) {
 	err = s.run(ctx, func(t *transaction) error {
 		p = store.Progress{}
@@ -93,15 +98,17 @@ func (s *localStore) Progress(ctx context.Context, name string) (p store.Progres
 	})
 	return
 }
+
 func (t *transaction) advance(name string, sh int16, to uint64) {
 	t.put(t.key("position", name, sh), to)
 	k := t.key("failure", name, sh)
 	var f store.Failure
 	if t.get(k, &f) && f.Key.Seq <= to {
-		t.db.Clear(k)
+		t.clear(k)
 	}
 	t.signal(coord.NoticeAdvanced)
 }
+
 func (s *localStore) PassShard(ctx context.Context, name string, sh int16, from, to uint64) (passed bool, err error) {
 	err = s.run(ctx, func(t *transaction) error {
 		var pos uint64
@@ -113,6 +120,7 @@ func (s *localStore) PassShard(ctx context.Context, name string, sh int16, from,
 	})
 	return
 }
+
 func (s *localStore) ReactShard(ctx context.Context, name string, sh int16, n int, react store.ReactFunc) (int, int, bool, error) {
 	var rs []store.Record
 	var steps []store.Step
@@ -137,6 +145,7 @@ func (s *localStore) ReactShard(ctx context.Context, name string, sh int16, n in
 	done, paused, err := s.react(ctx, name, sh, from, rs, steps, react)
 	return len(rs), done, paused, err
 }
+
 func (s *localStore) ReactRecords(ctx context.Context, name string, sh int16, from uint64, rs []store.Record, react store.ReactFunc) (done int, paused bool, err error) {
 	return s.react(ctx, name, sh, from, rs, nil, react)
 }
@@ -189,10 +198,12 @@ func (s *localStore) react(ctx context.Context, name string, sh int16, from uint
 	}
 	return
 }
+
 func (s *localStore) Steps(ctx context.Context, name string, key store.EventKey) (out []store.Step, err error) {
 	err = s.run(ctx, func(t *transaction) error { out = list[store.Step](t, t.key("step", key, name)); return nil })
 	return
 }
+
 func (s *localStore) RecordStep(ctx context.Context, step store.Step) (out store.Step, err error) {
 	err = s.run(ctx, func(t *transaction) error {
 		k := t.key("step", step.Key, step.Reactor, step.Name)
@@ -204,8 +215,9 @@ func (s *localStore) RecordStep(ctx context.Context, step store.Step) (out store
 	})
 	return
 }
+
 func (s *localStore) ForgetSteps(ctx context.Context, w store.Writer, name string, key store.EventKey) error {
 	t := w.(*transaction)
-	t.db.ClearRange(t.key("step", key, name))
+	t.clearRange(t.key("step", key, name))
 	return ctx.Err()
 }

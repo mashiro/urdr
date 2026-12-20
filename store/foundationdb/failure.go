@@ -35,32 +35,36 @@ func (s *localStore) ReportFailure(ctx context.Context, name string, f store.Fai
 	})
 	return
 }
+
 func (s *localStore) Failures(ctx context.Context) (out []store.Failure, err error) {
 	err = s.run(ctx, func(t *transaction) error { out = list[store.Failure](t, t.key("failure")); return nil })
 	return
 }
+
 func (s *localStore) Paused(ctx context.Context) (out []string, err error) {
 	err = s.run(ctx, func(t *transaction) error { out = list[string](t, t.key("paused")); return nil })
 	return
 }
+
 func (s *localStore) Pause(ctx context.Context, name, actor string) error {
 	return s.run(ctx, func(t *transaction) error {
 		if t.paused(name) {
 			return store.ErrPaused
 		}
 		t.put(t.key("paused", name), name)
-		t.db.ClearRange(t.key("failure", name))
+		t.clearRange(t.key("failure", name))
 		t.instant(store.RequestPause, name, store.EventKey{}, actor)
 		t.signal(coord.NoticeResumed)
 		return nil
 	})
 }
+
 func (s *localStore) Unpause(ctx context.Context, name, actor string) error {
 	return s.run(ctx, func(t *transaction) error {
 		if !t.paused(name) {
 			return store.ErrNotPaused
 		}
-		t.db.Clear(t.key("paused", name))
+		t.clear(t.key("paused", name))
 		t.instant(store.RequestResume, name, store.EventKey{}, actor)
 		t.signal(coord.NoticeResumed)
 		return nil
@@ -77,6 +81,7 @@ func (s *localStore) Skip(ctx context.Context, w store.Writer, name string, key 
 	t.put(t.key("skip", key, name), skip{name, store.Skipped{Key: key, Error: reason, RecordedAt: time.Now().UTC()}})
 	return ctx.Err()
 }
+
 func (s *localStore) Skipped(ctx context.Context, name string) (out []store.Skipped, err error) {
 	err = s.run(ctx, func(t *transaction) error {
 		out = nil
@@ -90,6 +95,7 @@ func (s *localStore) Skipped(ctx context.Context, name string) (out []store.Skip
 	})
 	return
 }
+
 func (s *localStore) RetryReaction(ctx context.Context, name string, key store.EventKey, react store.RetryFunc) error {
 	var rec store.Record
 	var before skip
@@ -117,7 +123,7 @@ func (s *localStore) RetryReaction(ctx context.Context, name string, key store.E
 		if !t.get(k, &cur) || before != cur {
 			return store.ErrNotSkipped
 		}
-		t.db.Clear(k)
+		t.clear(k)
 		if !exists {
 			return s.ForgetSteps(ctx, t, name, key)
 		}
@@ -127,6 +133,7 @@ func (s *localStore) RetryReaction(ctx context.Context, name string, key store.E
 		return nil
 	})
 }
+
 func (s *localStore) SkipReaction(ctx context.Context, name string, key store.EventKey, actor string) error {
 	return s.run(ctx, func(t *transaction) error {
 		if t.paused(name) {

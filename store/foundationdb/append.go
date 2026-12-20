@@ -14,10 +14,12 @@ type streamHead struct {
 	Last    store.EventKey
 	Deleted bool
 }
+
 type decision struct {
 	Outcome store.Outcome
 	At      time.Time
 }
+
 type claim struct{ Namespace, Value string }
 
 func (t *transaction) head(ref store.StreamRef) streamHead {
@@ -25,6 +27,7 @@ func (t *transaction) head(ref store.StreamRef) streamHead {
 	t.get(t.key("stream", ref), &h)
 	return h
 }
+
 func (t *transaction) outcome(key string, d time.Duration) (store.Outcome, bool) {
 	var o decision
 	if !t.get(t.key("outcome", key), &o) || d > 0 && time.Since(o.At) >= d {
@@ -32,6 +35,7 @@ func (t *transaction) outcome(key string, d time.Duration) (store.Outcome, bool)
 	}
 	return o.Outcome, true
 }
+
 func (t *transaction) reserve(o *store.Outcome, d time.Duration) error {
 	if o != nil {
 		if prev, ok := t.outcome(o.Key, d); ok {
@@ -40,6 +44,7 @@ func (t *transaction) reserve(o *store.Outcome, d time.Duration) error {
 	}
 	return nil
 }
+
 func (s *localStore) Append(ctx context.Context, a store.Append, inline func(context.Context, store.Writer, []store.Record) error) ([]store.Record, error) {
 	var records []store.Record
 	err := s.run(ctx, func(t *transaction) error {
@@ -108,6 +113,7 @@ func (s *localStore) Append(ctx context.Context, a store.Append, inline func(con
 	}
 	return records, nil
 }
+
 func (s *localStore) Reject(ctx context.Context, o store.Outcome, at []store.StreamVersion, d time.Duration) error {
 	return s.run(ctx, func(t *transaction) error {
 		if err := t.reserve(&o, d); err != nil {
@@ -122,10 +128,12 @@ func (s *localStore) Reject(ctx context.Context, o store.Outcome, at []store.Str
 		return nil
 	})
 }
+
 func (s *localStore) Outcome(ctx context.Context, key string, d time.Duration) (o store.Outcome, ok bool, err error) {
 	err = s.run(ctx, func(t *transaction) error { o, ok = t.outcome(key, d); return nil })
 	return
 }
+
 func (s *localStore) Purge(ctx context.Context, d time.Duration) error {
 	if d <= 0 {
 		return nil
@@ -133,24 +141,27 @@ func (s *localStore) Purge(ctx context.Context, d time.Duration) error {
 	return s.run(ctx, func(t *transaction) error {
 		for _, o := range list[decision](t, t.key("outcome")) {
 			if time.Since(o.At) >= d {
-				t.db.Clear(t.key("outcome", o.Outcome.Key))
+				t.clear(t.key("outcome", o.Outcome.Key))
 			}
 		}
 		return nil
 	})
 }
+
 func (s *localStore) LookupUnique(ctx context.Context, ns, v string) (ref store.StreamRef, ok bool, err error) {
 	err = s.run(ctx, func(t *transaction) error { ok = t.get(t.key("unique", ns, v), &ref); return nil })
 	return
 }
+
 func (t *transaction) release(ref store.StreamRef, ns, v string) {
 	k := t.key("unique", ns, v)
 	var owner store.StreamRef
 	if t.get(k, &owner) && owner == ref {
-		t.db.Clear(k)
-		t.db.Clear(t.key("claim", ref, ns, v))
+		t.clear(k)
+		t.clear(t.key("claim", ref, ns, v))
 	}
 }
+
 func (t *transaction) unique(u store.UniqueOp) error {
 	if u.ReleaseAll {
 		for _, c := range list[claim](t, t.key("claim", u.Stream, u.Namespace)) {
@@ -171,6 +182,7 @@ func (t *transaction) unique(u store.UniqueOp) error {
 	}
 	return nil
 }
+
 func (s *localStore) Delete(ctx context.Context, ref store.StreamRef, followers []string) error {
 	return s.run(ctx, func(t *transaction) error {
 		h := t.head(ref)
@@ -186,12 +198,11 @@ func (s *localStore) Delete(ctx context.Context, ref store.StreamRef, followers 
 			t.release(ref, c.Namespace, c.Value)
 		}
 		for _, r := range list[store.Record](t, t.key("history", ref)) {
-			t.db.Clear(t.key("log", r.Key()))
-			t.db.ClearRange(t.key("step", r.Key()))
-
+			t.clear(t.key("log", r.Key()))
+			t.clearRange(t.key("step", r.Key()))
 		}
-		t.db.ClearRange(t.key("history", ref))
-		t.db.ClearRange(t.key("snapshot", ref))
+		t.clearRange(t.key("history", ref))
+		t.clearRange(t.key("snapshot", ref))
 		t.put(t.key("stream", ref), streamHead{Deleted: true})
 		return nil
 	})

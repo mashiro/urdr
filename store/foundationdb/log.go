@@ -29,10 +29,11 @@ func (t *transaction) records(prefix tuple.Tuple, r store.Range) []store.Record 
 	rows := t.db.GetRange(fdb.KeyRange{Begin: begin, End: end}, fdb.RangeOptions{Limit: max(r.Limit, 0), Reverse: r.Newest}).GetSliceOrPanic()
 	records := make([]store.Record, len(rows))
 	for i, row := range rows {
-		t.decode(row.Value, &records[i])
+		t.decode(row.Key, row.Value, &records[i])
 	}
 	return records
 }
+
 func (s *localStore) Load(ctx context.Context, ref store.StreamRef, r store.Range) iter.Seq2[store.Record, error] {
 	return func(yield func(store.Record, error) bool) {
 		var rs []store.Record
@@ -48,6 +49,7 @@ func (s *localStore) Load(ctx context.Context, ref store.StreamRef, r store.Rang
 		}
 	}
 }
+
 func (t *transaction) snapshot(ref store.StreamRef, v string, up uint64) (store.Snapshot, bool) {
 	var snap store.Snapshot
 	if t.get(t.key("snapshot", ref, v), &snap) && (up == 0 || snap.Version <= up) {
@@ -55,10 +57,12 @@ func (t *transaction) snapshot(ref store.StreamRef, v string, up uint64) (store.
 	}
 	return store.Snapshot{}, false
 }
+
 func (s *localStore) LoadSnapshot(ctx context.Context, ref store.StreamRef, v string, up uint64) (snap store.Snapshot, ok bool, err error) {
 	err = s.run(ctx, func(t *transaction) error { snap, ok = t.snapshot(ref, v, up); return nil })
 	return
 }
+
 func (s *localStore) LoadFromSnapshot(ctx context.Context, ref store.StreamRef, v string, up uint64) (snap store.Snapshot, ok bool, rs []store.Record, err error) {
 	err = s.run(ctx, func(t *transaction) error {
 		snap, ok = t.snapshot(ref, v, up)
@@ -71,6 +75,7 @@ func (s *localStore) LoadFromSnapshot(ctx context.Context, ref store.StreamRef, 
 	})
 	return
 }
+
 func (s *localStore) Event(ctx context.Context, k store.EventKey) (r store.Record, err error) {
 	err = s.run(ctx, func(t *transaction) error {
 		if !t.get(t.key("log", k), &r) {
@@ -80,6 +85,7 @@ func (s *localStore) Event(ctx context.Context, k store.EventKey) (r store.Recor
 	})
 	return
 }
+
 func (s *localStore) Streams(ctx context.Context, f store.StreamFilter) (out []store.StreamInfo, err error) {
 	err = s.run(ctx, func(t *transaction) error {
 		out = nil
@@ -95,6 +101,7 @@ func (s *localStore) Streams(ctx context.Context, f store.StreamFilter) (out []s
 	})
 	return
 }
+
 func (t *transaction) heads() []uint64 {
 	ns := make([]uint64, t.s.shards)
 	futures := make([]fdb.FutureByteSlice, len(ns))
@@ -103,15 +110,17 @@ func (t *transaction) heads() []uint64 {
 	}
 	for i, f := range futures {
 		if b := f.MustGet(); b != nil {
-			t.decode(b, &ns[i])
+			t.decode(nil, b, &ns[i])
 		}
 	}
 	return ns
 }
+
 func (s *localStore) ShardHeads(ctx context.Context) (heads []uint64, err error) {
 	err = s.run(ctx, func(t *transaction) error { heads = t.heads(); return nil })
 	return
 }
+
 func (s *localStore) ReadShardAfter(ctx context.Context, sh int16, after uint64, limit int) (rs []store.Record, err error) {
 	err = s.run(ctx, func(t *transaction) error {
 		rs = t.records(t.key("log", sh), store.Range{After: after, Limit: limit})
@@ -119,12 +128,15 @@ func (s *localStore) ReadShardAfter(ctx context.Context, sh int16, after uint64,
 	})
 	return
 }
+
 func (s *localStore) ReadAfter(ctx context.Context, c store.Cursor, shards []int16, n int) ([]store.Record, store.Cursor, error) {
 	return s.page(ctx, c, shards, n, false)
 }
+
 func (s *localStore) ReadLatest(ctx context.Context, n int) ([]store.Record, store.Cursor, error) {
 	return s.page(ctx, nil, nil, n, true)
 }
+
 func (s *localStore) page(ctx context.Context, c store.Cursor, shards []int16, n int, latest bool) (out []store.Record, next store.Cursor, err error) {
 	err = s.run(ctx, func(t *transaction) error {
 		heads := t.heads()

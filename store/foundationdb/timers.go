@@ -20,6 +20,7 @@ func (t *transaction) schedule(sc store.Scheduled) {
 	t.put(t.key("schedule", sc.Key), sc)
 	t.signal(coord.NoticeScheduled)
 }
+
 func (s *localStore) Schedule(ctx context.Context, sc store.Scheduled) error {
 	return s.run(ctx, func(t *transaction) error {
 		var prior store.Scheduled
@@ -29,6 +30,7 @@ func (s *localStore) Schedule(ctx context.Context, sc store.Scheduled) error {
 		return nil
 	})
 }
+
 func (s *localStore) ChangeTimer(ctx context.Context, w store.Writer, c store.TimerChange) error {
 	t := w.(*transaction)
 	k := t.key("timer", c.Timer)
@@ -45,7 +47,7 @@ func (s *localStore) ChangeTimer(ctx context.Context, w store.Writer, c store.Ti
 			sk := t.key("schedule", old.Schedule.Key)
 			var sc store.Scheduled
 			if t.get(sk, &sc) && sc.Timer == c.Timer {
-				t.db.Clear(sk)
+				t.clear(sk)
 			}
 		}
 	}
@@ -61,14 +63,17 @@ func (s *localStore) ChangeTimer(ctx context.Context, w store.Writer, c store.Ti
 	t.put(k, c)
 	return ctx.Err()
 }
+
 func scheduleOrder(a, b store.Scheduled) int {
 	return cmp.Or(a.Next.Compare(b.Next), cmp.Compare(a.Key, b.Key))
 }
+
 func (t *transaction) schedules() []store.Scheduled {
 	all := list[store.Scheduled](t, t.key("schedule"))
 	slices.SortFunc(all, scheduleOrder)
 	return all
 }
+
 func (s *localStore) Due(ctx context.Context, n int) (out []store.Scheduled, next time.Duration, err error) {
 	if n <= 0 {
 		return nil, -1, nil
@@ -92,6 +97,7 @@ func (s *localStore) Due(ctx context.Context, n int) (out []store.Scheduled, nex
 	})
 	return
 }
+
 func (s *localStore) finish(ctx context.Context, sc store.Scheduled, retry bool) error {
 	return s.run(ctx, func(t *transaction) error {
 		k := t.key("schedule", sc.Key)
@@ -105,20 +111,24 @@ func (s *localStore) finish(ctx context.Context, sc store.Scheduled, retry bool)
 			cur.Claim = time.Time{}
 			t.put(k, cur)
 		} else {
-			t.db.Clear(k)
+			t.clear(k)
 		}
 		return nil
 	})
 }
+
 func (s *localStore) Done(ctx context.Context, sc store.Scheduled) error {
 	return s.finish(ctx, sc, false)
 }
+
 func (s *localStore) PutOff(ctx context.Context, sc store.Scheduled) error {
 	return s.finish(ctx, sc, true)
 }
+
 func (s *localStore) Unschedule(ctx context.Context, key string) error {
-	return s.run(ctx, func(t *transaction) error { t.db.Clear(t.key("schedule", key)); return nil })
+	return s.run(ctx, func(t *transaction) error { t.clear(t.key("schedule", key)); return nil })
 }
+
 func (s *localStore) CancelScheduled(ctx context.Context, key, actor string) error {
 	return s.run(ctx, func(t *transaction) error {
 		k := t.key("schedule", key)
@@ -126,11 +136,12 @@ func (s *localStore) CancelScheduled(ctx context.Context, key, actor string) err
 		if !t.get(k, &sc) {
 			return store.ErrNotScheduled
 		}
-		t.db.Clear(k)
+		t.clear(k)
 		t.instant(store.RequestUnschedule, key, store.EventKey{}, actor)
 		return nil
 	})
 }
+
 func (s *localStore) Overdue(ctx context.Context) (n int, err error) {
 	err = s.run(ctx, func(t *transaction) error {
 		n = 0
@@ -143,6 +154,7 @@ func (s *localStore) Overdue(ctx context.Context) (n int, err error) {
 	})
 	return
 }
+
 func (s *localStore) Schedules(ctx context.Context, f store.ScheduleFilter) (out []store.Scheduled, err error) {
 	err = s.run(ctx, func(t *transaction) error {
 		out = nil

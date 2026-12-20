@@ -28,9 +28,11 @@ func (t *transaction) enqueue(r store.Request) uint64 {
 	t.put(t.key("request", r.ID), request{Request: r})
 	return r.ID
 }
+
 func (t *transaction) instant(kind store.RequestKind, name string, key store.EventKey, actor string) {
 	t.enqueue(store.Request{Kind: kind, Name: name, Key: key, Actor: actor, State: store.RequestSucceeded})
 }
+
 func (s *localStore) Request(ctx context.Context, r store.Request) (id uint64, err error) {
 	err = s.run(ctx, func(t *transaction) error {
 		r.State = store.RequestPending
@@ -40,6 +42,7 @@ func (s *localStore) Request(ctx context.Context, r store.Request) (id uint64, e
 	})
 	return
 }
+
 func (r *request) expire(now time.Time) {
 	if r.State == store.RequestRunning && !r.Claim.After(now) {
 		r.State = store.RequestPending
@@ -49,6 +52,7 @@ func (r *request) expire(now time.Time) {
 		r.FinishedAt = now
 	}
 }
+
 func (s *localStore) ClaimRequests(ctx context.Context, names []string, n int) (out []store.Request, err error) {
 	err = s.run(ctx, func(t *transaction) error {
 		out = nil
@@ -73,6 +77,7 @@ func (s *localStore) ClaimRequests(ctx context.Context, names []string, n int) (
 	})
 	return
 }
+
 func (s *localStore) updateRequest(ctx context.Context, id uint64, fn func(*request) error) error {
 	return s.run(ctx, func(t *transaction) error {
 		k := t.key("request", id)
@@ -87,6 +92,7 @@ func (s *localStore) updateRequest(ctx context.Context, id uint64, fn func(*requ
 		return nil
 	})
 }
+
 func (s *localStore) ExtendRequest(ctx context.Context, id uint64) error {
 	return s.updateRequest(ctx, id, func(r *request) error {
 		if r.State == store.RequestRunning {
@@ -95,19 +101,21 @@ func (s *localStore) ExtendRequest(ctx context.Context, id uint64) error {
 		return nil
 	})
 }
+
 func (s *localStore) FinishRequest(ctx context.Context, id uint64, failure string) error {
 	return s.updateRequest(ctx, id, func(r *request) error {
-		if r.State == store.RequestRunning {
-			r.State = store.RequestSucceeded
-			if failure != "" {
-				r.State = store.RequestFailed
-			}
-			r.Error = failure
-			r.FinishedAt = time.Now().UTC()
+		// A worker may finish after its claim expired and an operator canceled it.
+		r.State = store.RequestSucceeded
+		if failure != "" {
+			r.State = store.RequestFailed
 		}
+		r.Error = failure
+		r.FinishedAt = time.Now().UTC()
+		r.Claim = time.Time{}
 		return nil
 	})
 }
+
 func (s *localStore) CancelRequest(ctx context.Context, id uint64) error {
 	return s.updateRequest(ctx, id, func(r *request) error {
 		r.expire(time.Now().UTC())
@@ -119,6 +127,7 @@ func (s *localStore) CancelRequest(ctx context.Context, id uint64) error {
 		return nil
 	})
 }
+
 func (s *localStore) Requests(ctx context.Context, f store.RequestFilter) (out []store.Request, err error) {
 	err = s.run(ctx, func(t *transaction) error {
 		out = nil
@@ -137,17 +146,19 @@ func (s *localStore) Requests(ctx context.Context, f store.RequestFilter) (out [
 	})
 	return
 }
+
 func (s *localStore) PurgeRequests(ctx context.Context, age time.Duration) error {
 	return s.run(ctx, func(t *transaction) error {
 		for _, r := range list[request](t, t.key("request")) {
 			r.expire(time.Now().UTC())
 			if !r.FinishedAt.IsZero() && time.Since(r.FinishedAt) >= age {
-				t.db.Clear(t.key("request", r.ID))
+				t.clear(t.key("request", r.ID))
 			}
 		}
 		return nil
 	})
 }
+
 func (s *localStore) Register(ctx context.Context, entries []store.RegistryEntry) error {
 	return s.run(ctx, func(t *transaction) error {
 		for _, e := range entries {
@@ -163,6 +174,7 @@ func (s *localStore) Register(ctx context.Context, entries []store.RegistryEntry
 		return nil
 	})
 }
+
 func (s *localStore) Registry(ctx context.Context) (out []store.RegistryEntry, err error) {
 	err = s.run(ctx, func(t *transaction) error {
 		out = list[store.RegistryEntry](t, t.key("registry"))
@@ -173,6 +185,7 @@ func (s *localStore) Registry(ctx context.Context) (out []store.RegistryEntry, e
 	})
 	return
 }
+
 func (s *localStore) RegistryData(ctx context.Context, entries []store.RegistryEntry) error {
 	return s.run(ctx, func(t *transaction) error {
 		for i, e := range entries {
@@ -183,6 +196,7 @@ func (s *localStore) RegistryData(ctx context.Context, entries []store.RegistryE
 		return nil
 	})
 }
+
 func (s *localStore) Activity(ctx context.Context, since time.Time, bucket time.Duration, n int) (out store.Activity, err error) {
 	err = s.run(ctx, func(t *transaction) error {
 		out = store.Activity{}

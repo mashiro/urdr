@@ -23,7 +23,7 @@ func (s *localStore) HeartbeatWorker(ctx context.Context, scope string, w store.
 		now := time.Now().UTC()
 		k := t.key("member", scope, w.ID)
 		if ttl <= 0 {
-			t.db.Clear(k)
+			t.clear(k)
 		} else {
 			t.put(k, member{w, now.Add(ttl)})
 		}
@@ -32,7 +32,7 @@ func (s *localStore) HeartbeatWorker(ctx context.Context, scope string, w store.
 			if m.Until.After(now) {
 				out = append(out, m.Worker)
 			} else {
-				t.db.Clear(t.key("member", scope, m.Worker.ID))
+				t.clear(t.key("member", scope, m.Worker.ID))
 			}
 		}
 		return nil
@@ -46,6 +46,7 @@ type lease struct {
 	lost     chan struct{}
 	once     sync.Once
 }
+
 type holder struct {
 	ID    string
 	Until time.Time
@@ -59,11 +60,12 @@ func (l *lease) Release(ctx context.Context) error {
 		k := t.key("lease", l.name)
 		var h holder
 		if t.get(k, &h) && h.ID == l.id {
-			t.db.Clear(k)
+			t.clear(k)
 		}
 		return nil
 	})
 }
+
 func (l *lease) take(ctx context.Context, renew bool) (ok bool, err error) {
 	err = l.s.run(ctx, func(t *transaction) error {
 		k := t.key("lease", l.name)
@@ -77,6 +79,7 @@ func (l *lease) take(ctx context.Context, renew bool) (ok bool, err error) {
 	})
 	return
 }
+
 func (s *localStore) AcquireLease(ctx context.Context, name string) (coord.Lease, bool, error) {
 	l := &lease{s: s, name: name, id: rand.Text(), lost: make(chan struct{})}
 	ok, err := l.take(ctx, false)
@@ -100,12 +103,14 @@ func (s *localStore) AcquireLease(ctx context.Context, name string) (coord.Lease
 	}()
 	return l, true, nil
 }
+
 func (s *localStore) SeenHeads() []uint64 {
 	if p := s.heads.Load(); p != nil {
 		return slices.Clone(*p)
 	}
 	return nil
 }
+
 func (s *localStore) Listen(ctx context.Context, notify func(coord.Notice)) error {
 	var prev [coord.NoticeRequested + 1]string
 	ticker := time.NewTicker(50 * time.Millisecond)
