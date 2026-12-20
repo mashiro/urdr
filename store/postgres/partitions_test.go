@@ -37,7 +37,7 @@ func TestMovePartition(t *testing.T) {
 		t.Fatal(got, err)
 	}
 	cmd := keyedAppend("hot", 0, "k", "added", "updated")
-	old, err := a.Append(ctx, cmd, func(ctx context.Context, _ store.Tx, records []store.Record) error {
+	old, err := a.Append(ctx, cmd, func(ctx context.Context, _ store.Writer, records []store.Record) error {
 		if records[0].Seq == 0 {
 			return store.ErrUnconfirmed
 		}
@@ -309,8 +309,8 @@ func TestOpenPartitionsFencesReadsAndNoEventWrites(t *testing.T) {
 			Stream: ref, StateVersion: "v1", Snapshot: store.Snapshot{Version: 1, Data: []byte("{}")},
 		}},
 	}
-	if _, err := a.Append(ctx, noEvents, func(ctx context.Context, tx store.Tx, _ []store.Record) error {
-		return tx.Exec(ctx, "SELECT 1")
+	if _, err := a.Append(ctx, noEvents, func(ctx context.Context, tx store.Writer, _ []store.Record) error {
+		return postgres.ExecForTest(ctx, tx, "SELECT 1")
 	}); err == nil {
 		t.Error("unkeyed zero-event Append committed on retired OpenPartitions cell")
 	}

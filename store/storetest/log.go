@@ -221,7 +221,7 @@ var logTests = map[string]func(*env){
 			writing.Go(func() {
 				s := stores[w%len(stores)]
 				for i := range each {
-					_, err := s.Append(ctx, events(fmt.Sprintf("%d-%d", w, i), 0, 1), func(context.Context, store.Tx, []store.Record) error {
+					_, err := s.Append(ctx, events(fmt.Sprintf("%d-%d", w, i), 0, 1), func(context.Context, store.Writer, []store.Record) error {
 						if (w+i)%3 == 0 {
 							time.Sleep(2 * time.Millisecond)
 						}
@@ -255,7 +255,7 @@ var logTests = map[string]func(*env){
 					didWork := false
 					for _, sh := range behind {
 						_, n, _, err := s.ReactShard(ctx, "ledger", sh, 1+p*3, func(_ context.Context, rs []store.Record, _ []store.Step) (int, func(context.Context, store.Writer) error, error) {
-							return len(rs), func(ctx context.Context, w store.Writer) error { return see(ctx, w, "ledger", eventKeys(rs)...) }, nil
+							return len(rs), func(ctx context.Context, w store.Writer) error { return e.see(ctx, w, "ledger", eventKeys(rs)...) }, nil
 						})
 						if err != nil {
 							if ctx.Err() == nil {
@@ -313,7 +313,7 @@ var logTests = map[string]func(*env){
 		}
 
 		e.eventually("reactor applies every event", func() bool {
-			return e.count(`SELECT count(*) FROM storetest_seen WHERE tag = 'ledger'`) >= total
+			return len(e.seen("ledger")) >= total
 		})
 		stop()
 		advancing.Wait()

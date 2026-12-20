@@ -656,8 +656,7 @@ app := urdr.New(s,
     `urdr_leases`)
   - `postgres.WithLeaseTTL(d)` (default 15s)
   - `postgres.WithPollInterval(d)` (default 100ms)
-  - `postgres.Pool(s)` and `postgres.Tx(tx)` unwrap `*pgxpool.Pool` and
-    `pgx.Tx` for raw SQL escape hatches.
+  - `postgres.Pool(s)` unwraps the PostgreSQL pool.
 
 ### Testing
 
@@ -704,7 +703,7 @@ need them — never in `urdr`, `store`, `coord`, or `publish`.
 | Package | Contents |
 | --- | --- |
 | `github.com/mashiro/urdr` | Core CQRS + ES API: `App`, `Stream`, `Command`, `Observe`, `ObserveTo`, `ObserveBatch`, `ClusterClient`, `ClusterStatus`, `Unique`, `UniqueTx`, `Reactor`, `Relay`, `StateQuery`, `AwaitQuery`, `Awaiter`, `Paginate`, `ServeEvents`, `Expose`, `Authorized`, `AdminServer` |
-| `github.com/mashiro/urdr/store` | Adapter contract: `Store`, `Database`, `Events`, `Uniques`, `Log`, `Followers`, `Steps`, `Overview`, `Timers`, `RequestQueue`, `Notices`, `Tx`, `EventKey`, `Cursor`, `TokenFor` |
+| `github.com/mashiro/urdr/store` | Adapter contract: `Store`, `Database`, `Events`, `Uniques`, `Log`, `Followers`, `Steps`, `Overview`, `Timers`, `RequestQueue`, `Notices`, `Writer`, `EventKey`, `Cursor`, `TokenFor` |
 | `github.com/mashiro/urdr/store/postgres` | PostgreSQL native adapter (`pgx/v5`): `New`, `Store`, `Option`, `WithShards`, `WithCheckpointWriters`, `WithSignal`, `WithLeases`, `WithLeaseTTL`, `WithPollInterval`, `Pool`, `Tx` |
 | `github.com/mashiro/urdr/store/postgres/postgrestest` | Isolated per-test PostgreSQL database helper: `Open`, `Pool`, `URL` |
 | `github.com/mashiro/urdr/store/storetest` | Store contract test suite: `TestStore`, `Harness` |
@@ -744,7 +743,7 @@ Key invariants every adapter satisfies (verified by `store/storetest`):
 - **Atomic command commit**: `Append` atomically checks deleted streams,
   expected versions, and `Outcome.Key` deduplication; increments shard
   sequences; inserts events; applies `Uniques` and any
-  raw SQL callback on `store.Tx`; stores `Snapshots`; and records
+  internal writes through the opaque `store.Writer`; stores `Snapshots`; and records
   `Outcome` with its compact consistency `Token`. A store may call the
   callback before the append is confirmed, with records whose `Seq` is 0,
   so that what it executes travels with the append; a callback that needs

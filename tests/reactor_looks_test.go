@@ -666,7 +666,7 @@ type slowAppend struct {
 	slow, release chan struct{}
 }
 
-func (s slowAppend) Append(ctx context.Context, a store.Append, inline func(context.Context, store.Tx, []store.Record) error) ([]store.Record, error) {
+func (s slowAppend) Append(ctx context.Context, a store.Append, inline func(context.Context, store.Writer, []store.Record) error) ([]store.Record, error) {
 	close(s.slow)
 	<-s.release
 	return s.Store.Append(ctx, a, inline)

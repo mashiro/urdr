@@ -59,8 +59,8 @@ var databaseTests = map[string]func(*env){
 		for i := range errs {
 			s := e.h.Open()
 			wg.Go(func() {
-				errs[i] = s.Migrate(e.ctx, func(ctx context.Context, tx store.Tx) error {
-					return see(ctx, tx, "migrated", store.EventKey{Shard: 0, Seq: uint64(i + 1)})
+				errs[i] = s.Migrate(e.ctx, func(ctx context.Context, tx store.Writer) error {
+					return e.see(ctx, tx, "migrated", store.EventKey{Shard: 0, Seq: uint64(i + 1)})
 				})
 			})
 		}
@@ -83,8 +83,8 @@ var databaseTests = map[string]func(*env){
 	// What Migrate is given fails: nothing it wrote is kept.
 	"MigrateRollsBackWhatFails": func(e *env) {
 		unlucky := errors.New("unlucky")
-		err := e.s.Migrate(e.ctx, func(ctx context.Context, tx store.Tx) error {
-			if err := see(ctx, tx, "migrated", store.EventKey{Shard: 0, Seq: 1}); err != nil {
+		err := e.s.Migrate(e.ctx, func(ctx context.Context, tx store.Writer) error {
+			if err := e.see(ctx, tx, "migrated", store.EventKey{Shard: 0, Seq: 1}); err != nil {
 				return err
 			}
 			return unlucky
@@ -100,22 +100,6 @@ var databaseTests = map[string]func(*env){
 	// IsUniqueViolation tells a duplicate unique value from other errors, and
 	// IsTransient rejects non-transient errors.
 	"IsUniqueViolation": func(e *env) {
-		e.exec(`INSERT INTO storetest_once (id) VALUES (1)`)
-		err := e.s.Migrate(e.ctx, func(ctx context.Context, tx store.Tx) error {
-			return tx.Exec(ctx, `INSERT INTO storetest_once (id) VALUES (1)`)
-		})
-		if err == nil || !e.s.IsUniqueViolation(err) {
-			e.Errorf("IsUniqueViolation(%v) = false for a duplicate key", err)
-		}
-		if e.s.IsTransient(err) {
-			e.Errorf("IsTransient(%v) = true for a duplicate key, which retrying does not cure", err)
-		}
-		err = e.s.Migrate(e.ctx, func(ctx context.Context, tx store.Tx) error {
-			return tx.Exec(ctx, `SELECT * FROM storetest_no_such_table`)
-		})
-		if err == nil || e.s.IsUniqueViolation(err) {
-			e.Errorf("IsUniqueViolation(%v) = true for a missing table", err)
-		}
 		for _, err := range []error{nil, errors.New("the handler's own"), context.Canceled} {
 			if e.s.IsUniqueViolation(err) || e.s.IsTransient(err) {
 				e.Errorf("IsUniqueViolation or IsTransient is true for %v", err)
@@ -253,7 +237,7 @@ var eventsTests = map[string]func(*env){
 		same("two streams", several)
 		inline, err := e.s.Append(e.ctx, store.Append{TraceContext: trace, Metadata: meta,
 			Writes: []store.Write{{Stream: ref("same-3"), Events: []store.NewEvent{{Case: "opened", Data: []byte("e")}}}}},
-			func(_ context.Context, _ store.Tx, rs []store.Record) error {
+			func(_ context.Context, _ store.Writer, rs []store.Record) error {
 				if rs[0].Seq == 0 {
 					return store.ErrUnconfirmed
 				}
@@ -278,7 +262,7 @@ var eventsTests = map[string]func(*env){
 				CausedBy: causedBy, CorrelationID: "corr", Actor: "alice"}},
 		}
 		var inlined, early []store.Record
-		records, err := e.s.Append(e.ctx, a, func(_ context.Context, _ store.Tx, rs []store.Record) error {
+		records, err := e.s.Append(e.ctx, a, func(_ context.Context, _ store.Writer, rs []store.Record) error {
 			if rs[0].Seq == 0 {
 				early = slices.Clone(rs)
 				return store.ErrUnconfirmed
@@ -401,7 +385,7 @@ var eventsTests = map[string]func(*env){
 			errs := make([]error, writers)
 			for i := range writers {
 				wg.Go(func() {
-					_, errs[i] = stores[i%len(stores)].Append(e.ctx, events("1", round, 1), seeRecords(fmt.Sprintf("writer-%d", i)))
+					_, errs[i] = stores[i%len(stores)].Append(e.ctx, events("1", round, 1), e.seeRecords(fmt.Sprintf("writer-%d", i)))
 				})
 			}
 			wg.Wait()
@@ -422,7 +406,11 @@ var eventsTests = map[string]func(*env){
 		if err != nil || len(got) != rounds {
 			e.Fatalf("the stream has %d events, %v; want %d", len(got), err, rounds)
 		}
-		if n := e.count(`SELECT count(*) FROM storetest_seen`); n != rounds {
+		n := 0
+		for i := range writers {
+			n += len(e.seen(fmt.Sprintf("writer-%d", i)))
+		}
+		if n != rounds {
 			e.Errorf("the inline handlers left %d rows, want the %d winners'", n, rounds)
 		}
 	},
@@ -430,8 +418,8 @@ var eventsTests = map[string]func(*env){
 	// What inline writes is stored with the events or not at all.
 	"InlineIsInTheAppendsTransaction": func(e *env) {
 		unlucky := errors.New("unlucky")
-		_, err := e.s.Append(e.ctx, events("1", 0, 2), func(ctx context.Context, tx store.Tx, rs []store.Record) error {
-			if err := see(ctx, tx, "inline", eventKeys(rs)...); err != nil {
+		_, err := e.s.Append(e.ctx, events("1", 0, 2), func(ctx context.Context, tx store.Writer, rs []store.Record) error {
+			if err := e.see(ctx, tx, "inline", eventKeys(rs)...); err != nil {
 				return err
 			}
 			return unlucky
@@ -445,90 +433,26 @@ var eventsTests = map[string]func(*env){
 		if got := e.seen("inline"); len(got) != 0 {
 			e.Errorf("after inline failed its rows are kept: %v", got)
 		}
-		records, err := e.s.Append(e.ctx, events("1", 0, 2), seeRecords("inline"))
+		records, err := e.s.Append(e.ctx, events("1", 0, 2), e.seeRecords("inline"))
 		if err != nil {
 			e.Fatalf("Append: %v", err)
 		}
 		if got := e.seen("inline"); !slices.Equal(got, eventKeys(records)) {
 			e.Errorf("inline wrote %v, want the events' keys %v", got, eventKeys(records))
 		}
-		// A duplicate unique value in inline is told as one and rolls back events.
-		e.exec(`INSERT INTO storetest_once (id) VALUES (1)`)
-		_, err = e.s.Append(e.ctx, events("1", 2, 1), func(ctx context.Context, tx store.Tx, _ []store.Record) error {
-			return tx.Exec(ctx, `INSERT INTO storetest_once (id) VALUES (1)`)
-		})
-		if err == nil || !e.s.IsUniqueViolation(err) {
-			e.Errorf("Append whose inline breaks a unique key = %v, want an error IsUniqueViolation tells", err)
-		}
 		if got, err := store.Collect(e.s.Load(e.ctx, ref("1"), store.Range{})); err != nil || len(got) != 2 {
 			e.Errorf("the stream has %d events, %v; want 2", len(got), err)
 		}
 	},
 
-	// What inline executes without asking for the records' sequences is
-	// stored with the events too, and not at all for an append that is
-	// refused, whenever the store called inline.
-	"InlineOfARefusedAppendWritesNothing": func(e *env) {
-		// An inline that only writes, one that reads before it writes, and
-		// one that reads and then asks for the sequences.
-		writes := func(id int) func(context.Context, store.Tx, []store.Record) error {
-			return func(ctx context.Context, tx store.Tx, _ []store.Record) error {
-				return tx.Exec(ctx, `INSERT INTO storetest_once (id) VALUES ($1)`, id)
-			}
-		}
-		reads := func(id int) func(context.Context, store.Tx, []store.Record) error {
-			return func(ctx context.Context, tx store.Tx, rs []store.Record) error {
-				var n int
-				if err := tx.QueryRow(ctx, `SELECT count(*) FROM storetest_once WHERE id = $1`, id).Scan(&n); err != nil {
-					return err
-				}
-				return writes(id+n)(ctx, tx, rs)
-			}
-		}
-		asks := func(id int) func(context.Context, store.Tx, []store.Record) error {
-			return func(ctx context.Context, tx store.Tx, rs []store.Record) error {
-				if err := reads(id)(ctx, tx, rs); err != nil {
-					return err
-				}
-				if len(rs) > 0 && rs[0].Seq == 0 {
-					return store.ErrUnconfirmed
-				}
-				return nil
-			}
-		}
-		id, stored, version := 0, 0, uint64(0)
-		for name, inline := range map[string]func(int) func(context.Context, store.Tx, []store.Record) error{
-			"writes": writes, "reads": reads, "reads and asks for the sequences": asks,
-		} {
-			key := "k " + name
-			first := keyed(events("1", version, 1), key)
-			id++
-			if _, err := e.s.Append(e.ctx, first, inline(id)); err != nil {
-				e.Fatalf("an inline that %s: Append: %v", name, err)
-			}
-			stored += id
-			id++
-			if _, err := e.s.Append(e.ctx, events("1", version, 1), inline(id)); !errors.Is(err, store.ErrVersionConflict) {
-				e.Errorf("an inline that %s: a stale append = %v, want ErrVersionConflict", name, err)
-			}
-			version++
-			again := keyed(events("1", version, 1), key)
-			id++
-			if _, err := e.s.Append(e.ctx, again, inline(id)); !errors.Is(err, store.ErrDuplicateCommand) {
-				e.Errorf("an inline that %s: an append with a taken command id = %v, want ErrDuplicateCommand", name, err)
-			}
-			if n, sum := e.count(`SELECT count(*) FROM storetest_once`), e.count(`SELECT coalesce(sum(id), 0) FROM storetest_once`); n != int(version) || sum != stored {
-				e.Errorf("an inline that %s left %d rows whose ids add up to %d, want only those of the %d appends that were stored (%d)", name, n, sum, version, stored)
-			}
-			if got, err := store.Collect(e.s.Load(e.ctx, ref("1"), store.Range{})); err != nil || len(got) != int(version) {
-				e.Errorf("an inline that %s: the stream has %d events, %v; want %d", name, len(got), err, version)
-			}
-		}
+	"EmptyAppendConfirmation": func(e *env) {
+		e.append("1", 0, 1)
+		version := uint64(1)
 		// An append without an event has no record its inline could tell an
 		// unconfirmed call by: it is called once, and only for the append
 		// that stands.
 		called := 0
-		counts := func(context.Context, store.Tx, []store.Record) error { called++; return nil }
+		counts := func(context.Context, store.Writer, []store.Record) error { called++; return nil }
 		for i, want := range []error{nil, store.ErrDuplicateCommand} {
 			none := keyed(events("1", version, 0), "k none")
 			if _, err := e.s.Append(e.ctx, none, counts); !errors.Is(err, want) {
@@ -577,7 +501,7 @@ var eventsTests = map[string]func(*env){
 			e.Errorf("Append of no event with stale expected = %v, want ErrVersionConflict", err)
 		}
 		var passed []store.Record
-		if rs, err := e.s.Append(e.ctx, store.Append{Writes: []store.Write{{Stream: a, Expected: 1}}}, func(_ context.Context, _ store.Tx, rs []store.Record) error {
+		if rs, err := e.s.Append(e.ctx, store.Append{Writes: []store.Write{{Stream: a, Expected: 1}}}, func(_ context.Context, _ store.Writer, rs []store.Record) error {
 			passed = rs
 			return nil
 		}); err != nil || len(rs) != 0 || len(passed) != 0 {
@@ -638,7 +562,7 @@ var eventsTests = map[string]func(*env){
 		}
 		// Sent again, on the stream as it is now or on another.
 		for _, again := range []store.Append{events("1", 2, 1), events("2", 0, 1)} {
-			if _, err := e.s.Append(e.ctx, keyed(again, "app/k"), seeRecords("again")); !errors.Is(err, store.ErrDuplicateCommand) {
+			if _, err := e.s.Append(e.ctx, keyed(again, "app/k"), e.seeRecords("again")); !errors.Is(err, store.ErrDuplicateCommand) {
 				e.Errorf("Append with a recorded key = %v, want ErrDuplicateCommand", err)
 			}
 		}
@@ -712,7 +636,7 @@ var eventsTests = map[string]func(*env){
 			e.Fatalf("Append: %v", err)
 		}
 		stored("two", 2)
-		if _, err := e.s.Append(e.ctx, with(keyed(events("1", 2, 1), "app/snap"), 3, "three"), seeRecords("snap")); err != nil {
+		if _, err := e.s.Append(e.ctx, with(keyed(events("1", 2, 1), "app/snap"), 3, "three"), e.seeRecords("snap")); err != nil {
 			e.Fatalf("Append with a command id and inline: %v", err)
 		}
 		stored("three", 3)

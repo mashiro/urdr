@@ -200,23 +200,6 @@ func Pool(s store.Store) *pgxpool.Pool {
 	return nil
 }
 
-// Tx unwraps the underlying pgx.Tx from a store.Tx created by *postgres.Store.
-// In a command's inline callback it first sends what the callback executed
-// through tx, and from then on tx sends each statement as it is executed.
-func Tx(tx store.Tx) pgx.Tx {
-	switch t := tx.(type) {
-	case *pgxTx:
-		return t.tx
-	case *inlineTx:
-		if err := t.Immediately(t.ctx); t.tx == nil {
-			// The append could not be sent: no transaction is open.
-			return failedTx{err}
-		}
-		return t.tx
-	}
-	return nil
-}
-
 // Pool returns the underlying connection pool.
 func (s *Store) Pool() *pgxpool.Pool { return s.pool }
 
@@ -454,46 +437,24 @@ func sleepJitter(ctx context.Context, base time.Duration) bool {
 	}
 }
 
-// pgxTx adapts pgx.Tx to store.Tx.
+// pgxTx adapts pgx.Tx to store.Writer.
 type pgxTx struct {
 	tx pgx.Tx
 }
 
-func (p *pgxTx) Exec(ctx context.Context, sql string, args ...any) error {
+func (p *pgxTx) exec(ctx context.Context, sql string, args ...any) error {
 	_, err := p.tx.Exec(ctx, sql, args...)
 	return err
 }
 
-func (p *pgxTx) Query(ctx context.Context, sql string, args ...any) (store.Rows, error) {
-	rows, err := p.tx.Query(ctx, sql, args...)
-	if err != nil {
-		return nil, err
-	}
-	return &pgxRows{rows: rows}, nil
+func (*pgxTx) StoreWriter()        {}
+func (*queuedWrites) StoreWriter() {}
+
+type sqlWriter interface {
+	exec(context.Context, string, ...any) error
 }
 
-func (p *pgxTx) QueryRow(ctx context.Context, sql string, args ...any) store.Row {
-	return &pgxRow{row: p.tx.QueryRow(ctx, sql, args...)}
-}
-
-type pgxRows struct{ rows pgx.Rows }
-
-func (r *pgxRows) Next() bool             { return r.rows.Next() }
-func (r *pgxRows) Scan(dest ...any) error { return r.rows.Scan(dest...) }
-func (r *pgxRows) Err() error             { return r.rows.Err() }
-func (r *pgxRows) Close()                 { r.rows.Close() }
-
-type pgxRow struct{ row pgx.Row }
-
-func (r *pgxRow) Scan(dest ...any) error {
-	err := r.row.Scan(dest...)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return store.ErrNoRows
-	}
-	return err
-}
-
-// Source returns the database identity persisted by Migrate, cached per store.
+// Source reads the durable database identity.
 func (s *Store) Source(ctx context.Context) (string, error) {
 	if id := s.source.Load(); id != nil {
 		return *id, nil

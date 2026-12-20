@@ -69,7 +69,7 @@ func (s *faultyStore) Outcome(ctx context.Context, key string, retention time.Du
 	return s.Store.Outcome(ctx, key, retention)
 }
 
-func (s *faultyStore) Append(ctx context.Context, a store.Append, inline func(context.Context, store.Tx, []store.Record) error) ([]store.Record, error) {
+func (s *faultyStore) Append(ctx context.Context, a store.Append, inline func(context.Context, store.Writer, []store.Record) error) ([]store.Record, error) {
 	if s.fails(faultAppend) {
 		return nil, errLost
 	}

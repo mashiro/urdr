@@ -35,12 +35,12 @@ func TestAppendsOfAProcessToOneShardAreNotSentAgain(t *testing.T) {
 				wg.Go(func() {
 					for i := range each {
 						a := keyedAppend(id, uint64(i), fmt.Sprintf("%d/%d", w, i), "added")
-						var inline func(context.Context, store.Tx, []store.Record) error
+						var inline func(context.Context, store.Writer, []store.Record) error
 						switch kind {
 						case "alone":
 							a.Outcome = nil
 						case "with an inline callback":
-							inline = func(context.Context, store.Tx, []store.Record) error { return nil }
+							inline = func(context.Context, store.Writer, []store.Record) error { return nil }
 						}
 						if _, err := s.Append(ctx, a, inline); err != nil {
 							t.Error(err)

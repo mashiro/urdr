@@ -211,9 +211,9 @@ func (s crashStore) PassShard(ctx context.Context, reactor string, shard int16, 
 	return ok, err
 }
 
-func (s crashStore) Append(ctx context.Context, a store.Append, inline func(context.Context, store.Tx, []store.Record) error) ([]store.Record, error) {
+func (s crashStore) Append(ctx context.Context, a store.Append, inline func(context.Context, store.Writer, []store.Record) error) ([]store.Record, error) {
 	if len(a.Writes) == 2 {
-		inline = func(_ context.Context, _ store.Tx, records []store.Record) error {
+		inline = func(_ context.Context, _ store.Writer, records []store.Record) error {
 			if records[0].Seq == 0 {
 				return store.ErrUnconfirmed
 			}

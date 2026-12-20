@@ -113,11 +113,11 @@ func (s *Store) ChangeTimer(ctx context.Context, tx store.Writer, c store.TimerC
 		due = &d
 	}
 	if ctx.Value(retakeKey{}) != nil {
-		if err := tx.Exec(ctx, `DELETE FROM urdr_schedule WHERE key = $1 AND timer <> $2`, sc.Key, c.Timer); err != nil {
+		if err := tx.(sqlWriter).exec(ctx, `DELETE FROM urdr_schedule WHERE key = $1 AND timer <> $2`, sc.Key, c.Timer); err != nil {
 			return err
 		}
 	}
-	return tx.Exec(ctx, timerChangeSQL,
+	return tx.(sqlWriter).exec(ctx, timerChangeSQL,
 		c.Timer, c.Key.Shard, int64(c.Key.Seq), at, recorded,
 		sc.Key, sc.Command, sc.Data, due,
 		sc.TraceContext, sc.Origin.CausedBy.String(), sc.Origin.CorrelationID, sc.Origin.Actor,

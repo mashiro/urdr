@@ -55,7 +55,7 @@ var uniquesTests = map[string]func(*env){
 		}
 		b := events("bob", 0, 1)
 		b.Uniques = []store.UniqueOp{{Namespace: "email", Stream: ref("bob"), Claim: []string{"bob@example.com", "taken@example.com"}}}
-		_, err := e.s.Append(e.ctx, b, seeRecords("bob"))
+		_, err := e.s.Append(e.ctx, b, e.seeRecords("bob"))
 		if err == nil || !e.s.IsUniqueViolation(err) {
 			e.Fatalf("Append claiming taken value = %v, want IsUniqueViolation", err)
 		}

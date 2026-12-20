@@ -43,9 +43,9 @@ type Database interface {
 	Shards() int
 
 	// Migrate creates urdr's tables and then, in the same transaction when
-	// possible, runs also when non-nil (for application SQL tables). Safe to
+	// possible, runs also when non-nil (for store operations). Safe to
 	// run concurrently and repeatedly.
-	Migrate(ctx context.Context, also func(context.Context, Tx) error) error
+	Migrate(ctx context.Context, also func(context.Context, Writer) error) error
 
 	// Ping verifies the database is reachable.
 	Ping(ctx context.Context) error
@@ -103,7 +103,7 @@ type Events interface {
 	// with the events or not at all, and its reads are answered in the
 	// append's transaction. inline may be called more than once, and for an
 	// append that is refused.
-	Append(ctx context.Context, a Append, inline func(context.Context, Tx, []Record) error) ([]Record, error)
+	Append(ctx context.Context, a Append, inline func(context.Context, Writer, []Record) error) ([]Record, error)
 
 	// Delete atomically deletes a stream's events, snapshots, unique claims,
 	// and steps and records it as deleted so future Append fails with
