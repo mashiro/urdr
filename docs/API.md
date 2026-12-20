@@ -287,14 +287,14 @@ A type constraint narrows what such an option accepts: one declared for
 `interface{ proto.Message; GetEmail() string }` compiles only on commands that
 name an email.
 
-**`Command.Execute` and `Command.ExecuteWith`**:
+**`Command.Execute`**
 
-`cmd.Execute(ctx, req)` runs a command directly in Go.
-`cmd.ExecuteWith(ctx, req, also)` also runs
-`also(ctx, tx store.Tx, res urdr.Result[S]) error` inside the same
-PostgreSQL transaction before commit (for application writes that must
-commit atomically with the command). Use `postgres.Tx(tx)` if native
-`pgx.Tx` features are needed.
+`cmd.Execute(ctx, req)` runs a command directly in Go. The former
+`ExecuteWith` callback depended on sharing a PostgreSQL transaction.
+Move invariants into the decision, a second stream or Unique. Migrate
+application tables independently. Write projections in an observer and
+deduplicate by delivery position in the destination transaction. This is
+a separate commit and can be retried after an acknowledgement is lost.
 
 ### Speculative execution
 

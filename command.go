@@ -256,7 +256,7 @@ func newCommand[S any, C proto.Message](
 			fail(span, err)
 			return ctx, engine.Failure(err)
 		}
-		_, err := c.execute(withOrigin(ctx, s.Origin), m, s.Key, true, nil)
+		_, err := c.execute(withOrigin(ctx, s.Origin), m, s.Key, true)
 		if err != nil && !engine.IsDecision(connect.CodeOf(err)) {
 			fail(span, err)
 		}
@@ -286,22 +286,13 @@ func Respond[S any, C, R proto.Message](c *Command[S, C], respond func(Result[S]
 
 // Execute runs the command and returns its Result.
 func (c *Command[S, C]) Execute(ctx context.Context, cmd C) (Result[S], error) {
-	return c.ExecuteWith(ctx, cmd, nil)
-}
-
-// ExecuteWith runs the command and also runs also inside the appending
-// PostgreSQL transaction after appending the events.
-func (c *Command[S, C]) ExecuteWith(ctx context.Context, cmd C, also func(ctx context.Context, tx store.Tx, res Result[S]) error) (Result[S], error) {
-	if also != nil && (c.app.cluster != nil || c.app.remote != nil) {
-		return Result[S]{}, singleStoreError()
-	}
 	var key string
 	if c.commandID != nil {
 		if id := c.commandID(cmd); id != "" {
 			key = appKey(id)
 		}
 	}
-	return c.execute(ctx, cmd, key, false, also)
+	return c.execute(ctx, cmd, key, false)
 }
 
 func appKey(id string) string { return "app/" + id }
@@ -343,7 +334,7 @@ func (c *Command[S, C]) cacheAppended(refs []store.StreamRef, records []store.Re
 	}
 }
 
-func (c *Command[S, C]) execute(ctx context.Context, cmd C, key string, authorizeOnce bool, also func(context.Context, store.Tx, Result[S]) error) (_ Result[S], err error) {
+func (c *Command[S, C]) execute(ctx context.Context, cmd C, key string, authorizeOnce bool) (_ Result[S], err error) {
 	refs := c.streams(cmd)
 	generated := make([]bool, len(refs))
 	for i, ref := range refs {
@@ -433,7 +424,6 @@ func (c *Command[S, C]) execute(ctx context.Context, cmd C, key string, authoriz
 			snapshots = c.snapshot(refs, before, after, next)
 			return snapshots
 		},
-		Also: c.also(also),
 	})
 	observation.replayed, observation.stale = res.Replayed, res.Stale
 	if err != nil {
@@ -467,15 +457,6 @@ func result[S any](res engine.Result[S]) Result[S] {
 	}
 }
 
-func (c *Command[S, C]) also(also func(context.Context, store.Tx, Result[S]) error) func(context.Context, store.Tx, engine.Result[S]) error {
-	if also == nil {
-		return nil
-	}
-	return func(ctx context.Context, tx store.Tx, res engine.Result[S]) error {
-		return also(ctx, tx, result(res))
-	}
-}
-
 func (c *Command[S, C]) authorized(ctx context.Context, cmd C) error {
 	if c.authorize == nil {
 		return nil
@@ -500,7 +481,7 @@ func (c *Command[S, C]) Send(ctx context.Context, cause Cause, cmd C) (res Resul
 		rc.nextKey()
 		return c.sendInTest(withOrigin(ctx, rc.origin), rc.test, cmd)
 	}
-	res, err = c.execute(withOrigin(ctx, rc.origin), cmd, rc.nextKey(), true, nil)
+	res, err = c.execute(withOrigin(ctx, rc.origin), cmd, rc.nextKey(), true)
 	if ce := new(connect.Error); errors.As(err, &ce) && engine.IsDecision(ce.Code()) {
 		return res, ce, nil
 	}
@@ -534,7 +515,7 @@ func (c *Command[S, C]) SendDelivery(ctx context.Context, d EventDelivery, effec
 	if o.Actor == "" {
 		o.Actor = origin.Actor
 	}
-	res, err = c.execute(withOrigin(ctx, o), cmd, key, false, nil)
+	res, err = c.execute(withOrigin(ctx, o), cmd, key, false)
 	if engine.IDReused(err) {
 		return Result[S]{}, nil, connect.Errorf(connect.CodeFailedPrecondition, "delivery effect %q on %q changed its request", effect, c.name).WithCause(err)
 	}
