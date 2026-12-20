@@ -57,11 +57,8 @@ func passed(t *testing.T, db *pgxpool.Pool, name, token string) bool {
 
 func TestReactorSendsACommandOncePerEventAcrossRetries(t *testing.T) {
 	t.Parallel()
-	sendOnce(t, newFixture(t))
-}
-
-func sendOnce(t *testing.T, f *fixture) {
 	ctx := context.Background()
+	f := newFixture(t)
 	bonus := urdr.NewReactor(f.app, "bonus")
 	var calls atomic.Int32
 	urdr.React(bonus, f.accounts, func(ctx context.Context, r urdr.Reaction[*testv1.AccountEvent]) error {
@@ -85,9 +82,7 @@ func sendOnce(t *testing.T, f *fixture) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := bonus.Await(awaitCtx(t), res.Token); err != nil {
-		t.Fatal(err)
-	}
+	eventually(t, "the reactor passes the opening", func() bool { return passed(t, f.db, "bonus", res.Token) })
 	if got := calls.Load(); got != 2 {
 		t.Errorf("calls = %d, want 2", got)
 	}

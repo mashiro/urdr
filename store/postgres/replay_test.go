@@ -4,8 +4,6 @@ import (
 	"context"
 	"testing"
 
-	"github.com/mashiro/urdr/store/postgres"
-
 	"github.com/mashiro/urdr/store"
 )
 
@@ -33,7 +31,7 @@ func TestARetriedReactionsWritesAreSentTogether(t *testing.T) {
 		if err := s.RetryReaction(ctx, "r", key, func(context.Context, store.Record) (func(context.Context, store.Writer) error, error) {
 			return func(ctx context.Context, tx store.Writer) error {
 				for i := range statements {
-					if err := postgres.ExecForTest(ctx, tx, `INSERT INTO applied VALUES ($1) ON CONFLICT DO NOTHING`, int64(i)); err != nil {
+					if err := tx.Exec(ctx, `INSERT INTO applied VALUES ($1) ON CONFLICT DO NOTHING`, int64(i)); err != nil {
 						return err
 					}
 				}

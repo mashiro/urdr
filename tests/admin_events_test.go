@@ -50,11 +50,8 @@ func versions(events []*urdrv1.AdminEvent) []uint64 {
 
 func TestAdminServiceReadsTheEventsAsJSON(t *testing.T) {
 	t.Parallel()
-	readAdminEvents(t, newFixture(t))
-}
-
-func readAdminEvents(t *testing.T, f *fixture) {
 	ctx := awaitCtx(t)
+	f := newFixture(t)
 	f.migrate(t)
 	client := adminClient(t, f)
 	last := deposits(t, f, 1, 2, 3, 4)
@@ -160,7 +157,7 @@ func TestAdminServiceListsTheStreamsOfAType(t *testing.T) {
 	// A stream of another type, and a deleted one, are not listed.
 	other := store.Write{Stream: store.StreamRef{Type: "other", ID: "a3"}, Events: []store.NewEvent{{Case: "x", Data: []byte{}}}}
 	if _, err := f.another().Append(ctx, store.Append{Writes: []store.Write{other}},
-		func(context.Context, store.Writer, []store.Record) error { return nil }); err != nil {
+		func(context.Context, store.Tx, []store.Record) error { return nil }); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.accounts.Delete(ctx, "a2"); err != nil {

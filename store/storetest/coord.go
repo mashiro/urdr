@@ -228,9 +228,7 @@ var coordTests = map[string]func(*env){
 				if !writes {
 					return len(records), nil, nil
 				}
-				return len(records), func(ctx context.Context, tx store.Writer) error {
-					return e.see(ctx, tx, reactor, eventKeys(records)...)
-				}, nil
+				return len(records), func(ctx context.Context, tx store.Writer) error { return see(ctx, tx, reactor, eventKeys(records)...) }, nil
 			}
 			type result struct {
 				read, done int
@@ -277,7 +275,7 @@ var coordTests = map[string]func(*env){
 
 		// Two processes racing RetryReaction: one succeeds, the other gets ErrNotSkipped.
 		a, b := open(), open()
-		e.inTx(func(ctx context.Context, tx store.Writer) error {
+		e.inTx(func(ctx context.Context, tx store.Tx) error {
 			return a.Skip(ctx, tx, "retry-racer", keys[0], "unlucky")
 		})
 		read := make(chan struct{}, 2)
@@ -291,7 +289,7 @@ var coordTests = map[string]func(*env){
 			case <-ctx.Done():
 				return nil, ctx.Err()
 			}
-			return func(ctx context.Context, tx store.Writer) error { return e.see(ctx, tx, "retry-racer", r.Key()) }, nil
+			return func(ctx context.Context, tx store.Writer) error { return see(ctx, tx, "retry-racer", r.Key()) }, nil
 		}
 		errs := make(chan error, 2)
 		for _, s := range []store.Store{a, b} {
@@ -355,7 +353,7 @@ var coordTests = map[string]func(*env){
 						if !writes {
 							return len(records), nil, nil
 						}
-						return len(records), func(ctx context.Context, tx store.Writer) error { return e.see(ctx, tx, name, records[0].Key()) }, nil
+						return len(records), func(ctx context.Context, tx store.Writer) error { return see(ctx, tx, name, records[0].Key()) }, nil
 					})
 					lost <- result{read, done, err}
 				}()

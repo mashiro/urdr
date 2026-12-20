@@ -100,10 +100,7 @@ func TestSubscriptionSendsStoredAndNewEvents(t *testing.T) {
 
 func TestSubscriptionResumesAfterAPosition(t *testing.T) {
 	t.Parallel()
-	resumeSubscription(t, newFixture(t))
-}
-
-func resumeSubscription(t *testing.T, f *fixture) {
+	f := newFixture(t)
 	f.migrate(t)
 	ctx := awaitCtx(t)
 	client := eventClient(t, f)
@@ -313,11 +310,8 @@ func TestASubscriberHandlesEachEventAndKeepsItsPlace(t *testing.T) {
 
 func TestASubscriptionResumesAfterADeletedEvent(t *testing.T) {
 	t.Parallel()
-	subscribeAfterDelete(t, newFixture(t))
-}
-
-func subscribeAfterDelete(t *testing.T, f *fixture) {
 	ctx := awaitCtx(t)
+	f := newFixture(t)
 	f.migrate(t)
 	client := eventClient(t, f)
 	gone, err := f.deposit.Execute(ctx, depositReq("1", 1))

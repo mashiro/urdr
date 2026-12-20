@@ -194,7 +194,7 @@ func TestTimerChangesAtTheSameTimeAreOrderedByShard(t *testing.T) {
 	at := time.Date(2026, 1, 2, 3, 4, 5, 123456500, time.UTC)
 	change := func(timer string, shard int16, at time.Time, key string) {
 		t.Helper()
-		err := s.Migrate(ctx, func(ctx context.Context, tx store.Writer) error {
+		err := s.Migrate(ctx, func(ctx context.Context, tx store.Tx) error {
 			return s.ChangeTimer(ctx, tx, store.TimerChange{Timer: timer, Key: store.EventKey{Shard: shard, Seq: 1}, StoredAt: at,
 				Schedule: &store.Scheduled{Key: key, Command: "x.v1.Do", Data: []byte("x"), Due: time.Now().Add(time.Hour)}})
 		})

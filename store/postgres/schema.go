@@ -263,7 +263,7 @@ var schemaDDL = []string{
 
 // Migrate creates urdr's PostgreSQL tables, persists/verifies shard_count,
 // initializes all shard rows, and runs also if non-nil.
-func (s *Store) Migrate(ctx context.Context, also func(context.Context, store.Writer) error) error {
+func (s *Store) Migrate(ctx context.Context, also func(context.Context, store.Tx) error) error {
 	// A migrated database of this version and shard count is found so in
 	// one call, so concurrent and repeated Migrate calls are instant.
 	ok, err := s.migrated(ctx)

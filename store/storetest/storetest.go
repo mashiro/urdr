@@ -11,8 +11,9 @@
 //		})
 //	}
 //
-// The tests call the adapter as urdr does, through store.Store alone.
-// What they check is what urdr counts on: an event is appended
+// The tests call the adapter as urdr does, through store.Store alone (using
+// Migrate's store.Tx for a few tables of their own, whose names begin with
+// storetest_). What they check is what urdr counts on: an event is appended
 // only at the version after the one expected, a command's key is recorded once,
 // unique claims commit atomically with events, each shard's
 // log is contiguous and ordered, followers advance atomically per shard, and
@@ -28,7 +29,6 @@ package storetest
 import (
 	"context"
 	"fmt"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -101,12 +101,19 @@ func TestStore(t *testing.T, newHarness func(t *testing.T) Harness) {
 
 // env is one test on its database.
 type env struct {
-	observation atomic.Uint64
 	*testing.T
 	h   Harness
 	ctx context.Context
 	// s is a Store on the database, migrated.
 	s store.Store
+}
+
+// The tests' own tables. storetest_seen records what a handler was passed, in
+// the handler's transaction: it has no key, so an event recorded twice is two
+// rows. storetest_once has a primary key.
+var tables = []string{
+	`CREATE TABLE IF NOT EXISTS storetest_seen (shard INT2 NOT NULL, seq INT8 NOT NULL, ord INT8 NOT NULL, tag TEXT NOT NULL)`,
+	`CREATE TABLE IF NOT EXISTS storetest_once (id INT8 PRIMARY KEY)`,
 }
 
 func start(t *testing.T, newHarness func(t *testing.T) Harness) *env {
@@ -119,41 +126,77 @@ func start(t *testing.T, newHarness func(t *testing.T) Harness) *env {
 	t.Cleanup(cancel)
 	e := &env{T: t, h: h, ctx: ctx}
 	e.s = e.h.Open()
-	if err := e.s.Migrate(ctx, nil); err != nil {
-		t.Fatal(err)
+	if err := e.s.Migrate(ctx, func(ctx context.Context, tx store.Tx) error {
+		for _, ddl := range tables {
+			if err := tx.Exec(ctx, ddl); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("Migrate: %v", err)
 	}
 	return e
 }
 
 // inTx runs fn in a transaction of the adapter's via Migrate.
-func (e *env) inTx(fn func(ctx context.Context, tx store.Writer) error) {
+func (e *env) inTx(fn func(ctx context.Context, tx store.Tx) error) {
 	e.Helper()
 	if err := e.s.Migrate(e.ctx, fn); err != nil {
 		e.Fatal(err)
 	}
 }
 
-// Use durable skip records to check the same transaction boundary on every adapter.
-func (e *env) seen(tag string) []store.EventKey {
-	rows, err := e.s.Skipped(e.ctx, "seen/"+tag)
-	if err != nil {
-		e.Fatal(err)
-	}
-	var keys []store.EventKey
-	for _, r := range rows {
-		key, err := store.ParseEventKey(r.Error)
-		if err != nil {
-			e.Fatal(err)
-		}
-		keys = append(keys, key)
-	}
-	return keys
+// exec runs a statement of the tests' own on the database.
+func (e *env) exec(query string, args ...any) {
+	e.Helper()
+	e.inTx(func(ctx context.Context, tx store.Tx) error {
+		return tx.Exec(ctx, query, args...)
+	})
 }
 
-// Use a fresh key for every write so an upsert cannot hide a duplicate.
-func (e *env) see(ctx context.Context, w store.Writer, tag string, keys ...store.EventKey) error {
-	for _, key := range keys {
-		if err := e.s.Skip(ctx, w, "seen/"+tag, store.EventKey{Seq: e.observation.Add(1)}, key.String()); err != nil {
+// count returns the integer selected by query.
+func (e *env) count(query string, args ...any) int {
+	e.Helper()
+	var n int
+	e.inTx(func(ctx context.Context, tx store.Tx) error {
+		return tx.QueryRow(ctx, query, args...).Scan(&n)
+	})
+	return n
+}
+
+// seen returns the event keys recorded in storetest_seen under tag, in the
+// order they were recorded.
+func (e *env) seen(tag string) []store.EventKey {
+	e.Helper()
+	var out []store.EventKey
+	e.inTx(func(ctx context.Context, tx store.Tx) error {
+		out = out[:0]
+		rows, err := tx.Query(ctx, `SELECT shard, seq FROM storetest_seen WHERE tag = $1 ORDER BY ord`, tag)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var sh int16
+			var seq int64
+			if err := rows.Scan(&sh, &seq); err != nil {
+				return err
+			}
+			out = append(out, store.EventKey{Shard: sh, Seq: uint64(seq)})
+		}
+		return rows.Err()
+	})
+	return out
+}
+
+// see records keys in storetest_seen under tag inside tx.
+func see(ctx context.Context, tx store.Writer, tag string, keys ...store.EventKey) error {
+	for _, k := range keys {
+		if err := tx.Exec(ctx,
+			`INSERT INTO storetest_seen (shard, seq, ord, tag) SELECT $1, $2, coalesce(max(ord), 0) + 1, $3 FROM storetest_seen`,
+			k.Shard, int64(k.Seq), tag,
+		); err != nil {
 			return err
 		}
 	}
@@ -161,12 +204,12 @@ func (e *env) see(ctx context.Context, w store.Writer, tag string, keys ...store
 }
 
 // seeRecords is a callback that records what it is passed under tag.
-func (e *env) seeRecords(tag string) func(context.Context, store.Writer, []store.Record) error {
-	return func(ctx context.Context, tx store.Writer, records []store.Record) error {
+func seeRecords(tag string) func(context.Context, store.Tx, []store.Record) error {
+	return func(ctx context.Context, tx store.Tx, records []store.Record) error {
 		if records[0].Seq == 0 {
 			return store.ErrUnconfirmed
 		}
-		return e.see(ctx, tx, tag, eventKeys(records)...)
+		return see(ctx, tx, tag, eventKeys(records)...)
 	}
 }
 
@@ -179,7 +222,7 @@ func eventKeys(records []store.Record) []store.EventKey {
 }
 
 // none is a callback that does nothing.
-func none(context.Context, store.Writer, []store.Record) error { return nil }
+func none(context.Context, store.Tx, []store.Record) error { return nil }
 
 func acknowledge(_ context.Context, rs []store.Record, _ []store.Step) (int, func(context.Context, store.Writer) error, error) {
 	return len(rs), nil, nil

@@ -147,9 +147,9 @@ func TestAppendDoesNotPredicateLockOtherShards(t *testing.T) {
 				for range events {
 					a.Writes[0].Events = append(a.Writes[0].Events, store.NewEvent{Case: "added", Data: []byte("event")})
 				}
-				var apply func(context.Context, store.Writer, []store.Record) error
+				var apply func(context.Context, store.Tx, []store.Record) error
 				if callback {
-					apply = func(context.Context, store.Writer, []store.Record) error { return nil }
+					apply = func(context.Context, store.Tx, []store.Record) error { return nil }
 				}
 				for batch := range 2 {
 					a.Writes[0].Expected = uint64(batch * events)
@@ -212,7 +212,7 @@ func TestCommandClaimRollsBackWithInlineFailure(t *testing.T) {
 	}
 	a := store.Append{Writes: []store.Write{{Stream: store.StreamRef{Type: "cart", ID: "rollback"}, Events: []store.NewEvent{{Case: "added", Data: []byte("event")}}}}, Outcome: &store.Outcome{Key: "claim", Command: "add"}}
 	failed := errors.New("inline failure")
-	_, err := s.Append(ctx, a, func(context.Context, store.Writer, []store.Record) error {
+	_, err := s.Append(ctx, a, func(context.Context, store.Tx, []store.Record) error {
 		// Another connection must never observe the incomplete reservation.
 		if _, found, err := s.Outcome(ctx, "claim", 0); err != nil || found {
 			t.Errorf("uncommitted outcome visible: found=%v err=%v", found, err)
@@ -313,11 +313,11 @@ func TestKeyedAppendBoundsDatabaseCalls(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	s, calls := tracedStore(t)
-	noSQL := func(context.Context, store.Writer, []store.Record) error { return nil }
+	noSQL := func(context.Context, store.Tx, []store.Record) error { return nil }
 	steps := []struct {
 		name   string
 		a      store.Append
-		inline func(context.Context, store.Writer, []store.Record) error
+		inline func(context.Context, store.Tx, []store.Record) error
 		events int
 	}{
 		{"new stream", keyedAppend("1", 0, "k1", "added", "added"), nil, 2},
@@ -332,7 +332,7 @@ func TestKeyedAppendBoundsDatabaseCalls(t *testing.T) {
 	steps = append(steps, struct {
 		name   string
 		a      store.Append
-		inline func(context.Context, store.Writer, []store.Record) error
+		inline func(context.Context, store.Tx, []store.Record) error
 		events int
 	}{"unique claims", withClaim, nil, 1})
 	for _, step := range steps {
@@ -481,11 +481,11 @@ func TestStaleAppendWaitsForNoLock(t *testing.T) {
 		a.Uniques[0].ReleaseAll = true
 		return a
 	}
-	noSQL := func(context.Context, store.Writer, []store.Record) error { return nil }
+	noSQL := func(context.Context, store.Tx, []store.Record) error { return nil }
 	for _, c := range []struct {
 		name   string
 		a      store.Append
-		inline func(context.Context, store.Writer, []store.Record) error
+		inline func(context.Context, store.Tx, []store.Record) error
 	}{
 		{"with a command id", claimsMore(keyedAppend("1", 5, "k2", "added")), nil},
 		{"with an inline callback", claimsMore(store.Append{Writes: keyedAppend("1", 5, "", "added").Writes}), noSQL},
@@ -743,9 +743,9 @@ func TestInlineCallbackRunsInTheAppendsTransaction(t *testing.T) {
 
 	// A statement that failed fails the append, even if the callback hides
 	// the error: nothing is stored.
-	_, err := s.Append(ctx, keyedAppend("1", 0, "k1", "added"), func(ctx context.Context, tx store.Writer, _ []store.Record) error {
-		_ = postgres.ExecForTest(ctx, tx, `INSERT INTO notes VALUES ('a')`)
-		_ = postgres.ExecForTest(ctx, tx, `INSERT INTO missing VALUES (1)`)
+	_, err := s.Append(ctx, keyedAppend("1", 0, "k1", "added"), func(ctx context.Context, tx store.Tx, _ []store.Record) error {
+		_ = tx.Exec(ctx, `INSERT INTO notes VALUES ('a')`)
+		_ = tx.Exec(ctx, `INSERT INTO missing VALUES (1)`)
 		return nil
 	})
 	var missing *pgconn.PgError
@@ -758,8 +758,8 @@ func TestInlineCallbackRunsInTheAppendsTransaction(t *testing.T) {
 
 	// An error of the callback rolls everything back.
 	failed := errors.New("no")
-	if _, err := s.Append(ctx, keyedAppend("1", 0, "k1", "added"), func(ctx context.Context, tx store.Writer, _ []store.Record) error {
-		if err := postgres.ExecForTest(ctx, tx, `INSERT INTO notes VALUES ('a')`); err != nil {
+	if _, err := s.Append(ctx, keyedAppend("1", 0, "k1", "added"), func(ctx context.Context, tx store.Tx, _ []store.Record) error {
+		if err := tx.Exec(ctx, `INSERT INTO notes VALUES ('a')`); err != nil {
 			return err
 		}
 		return failed
@@ -773,7 +773,7 @@ func TestInlineCallbackRunsInTheAppendsTransaction(t *testing.T) {
 	// A nested transaction is a savepoint: rolled back it undoes its own
 	// statements alone, committed it keeps them.
 	calls.calls.Store(0)
-	if _, err := s.Append(ctx, keyedAppend("1", 0, "k1", "added"), func(ctx context.Context, tx store.Writer, _ []store.Record) error {
+	if _, err := s.Append(ctx, keyedAppend("1", 0, "k1", "added"), func(ctx context.Context, tx store.Tx, _ []store.Record) error {
 		native := postgres.Tx(tx)
 		if _, err := native.Exec(ctx, `INSERT INTO notes VALUES ('outer')`); err != nil {
 			return err
@@ -827,7 +827,7 @@ func TestInlineCallbackUsesTheWholeOfPgxTx(t *testing.T) {
 	ctx := t.Context()
 	s, _ := tracedStore(t)
 	var oid uint32
-	if _, err := s.Append(ctx, keyedAppend("1", 0, "k1", "added"), func(ctx context.Context, tx store.Writer, _ []store.Record) error {
+	if _, err := s.Append(ctx, keyedAppend("1", 0, "k1", "added"), func(ctx context.Context, tx store.Tx, _ []store.Record) error {
 		native := postgres.Tx(tx)
 		los := native.LargeObjects()
 		var err error
@@ -854,7 +854,7 @@ func TestInlineCallbackUsesTheWholeOfPgxTx(t *testing.T) {
 		t.Fatalf("large object = %q, %v; want urdr", data, err)
 	}
 
-	_, err := s.Append(ctx, keyedAppend("2", 0, "k2", "added"), func(ctx context.Context, tx store.Writer, _ []store.Record) error {
+	_, err := s.Append(ctx, keyedAppend("2", 0, "k2", "added"), func(ctx context.Context, tx store.Tx, _ []store.Record) error {
 		native := postgres.Tx(tx)
 		if err := native.Rollback(ctx); err != nil {
 			return err
@@ -935,13 +935,13 @@ func TestACommandsBatchHasAStatementForItsIDItsStreamAndItsEvents(t *testing.T) 
 	if _, err := s.Pool().Exec(ctx, `CREATE TABLE seen (stream text)`); err != nil {
 		t.Fatal(err)
 	}
-	writes := func(ctx context.Context, tx store.Writer, records []store.Record) error {
-		return postgres.ExecForTest(ctx, tx, `INSERT INTO seen VALUES ($1)`, records[0].Stream.ID)
+	writes := func(ctx context.Context, tx store.Tx, records []store.Record) error {
+		return tx.Exec(ctx, `INSERT INTO seen VALUES ($1)`, records[0].Stream.ID)
 	}
 	for _, step := range []struct {
 		name   string
 		a      store.Append
-		inline func(context.Context, store.Writer, []store.Record) error
+		inline func(context.Context, store.Tx, []store.Record) error
 		want   int64
 	}{
 		{"with an id", keyedAppend("1", 0, "k1", "added"), nil, 5},
@@ -990,9 +990,9 @@ func TestACommandsClaimLeavesNoPredicateLockOnItsKeysIndex(t *testing.T) {
 	// More appends than PostgreSQL plans for their values, after which it
 	// may keep one plan for all.
 	for i := range 12 {
-		var inline func(context.Context, store.Writer, []store.Record) error
+		var inline func(context.Context, store.Tx, []store.Record) error
 		if i%2 == 1 {
-			inline = func(context.Context, store.Writer, []store.Record) error { return nil }
+			inline = func(context.Context, store.Tx, []store.Record) error { return nil }
 		}
 		if _, err := s.Append(ctx, keyedAppend("1", uint64(i), fmt.Sprintf("k%d", i), "added"), inline); err != nil {
 			t.Fatal(err)

@@ -1,6 +1,6 @@
 //go:build fdb
 
-// Package foundationdb provides an embedded Store and a separate ClusterClient.
+// Package foundationdb provides a sharded cluster client for FoundationDB.
 package foundationdb
 
 import (

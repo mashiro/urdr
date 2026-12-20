@@ -504,7 +504,7 @@ const appendSnapshotSQL = `INSERT INTO urdr_snapshots (shard, stream_type, strea
 // Append atomically appends events across one or more streams, applies unique
 // claims and any transaction callback, and records the
 // command outcome in one SERIALIZABLE transaction.
-func (s *Store) Append(ctx context.Context, a store.Append, inline func(context.Context, store.Writer, []store.Record) error) ([]store.Record, error) {
+func (s *Store) Append(ctx context.Context, a store.Append, inline func(context.Context, store.Tx, []store.Record) error) ([]store.Record, error) {
 	if len(a.Writes) == 0 {
 		return nil, nil
 	}
@@ -708,7 +708,7 @@ const appendOutcomeSQL = `, cmd AS (
 // do. Stream rows are written in the order of the streams' types and ids and
 // sequences assigned in the order of the shards, so that commands on the
 // same streams or shards wait for each other in one order.
-func (s *Store) appendBatch(ctx context.Context, a store.Append, inline func(context.Context, store.Writer, []store.Record) error) ([]store.Record, error) {
+func (s *Store) appendBatch(ctx context.Context, a store.Append, inline func(context.Context, store.Tx, []store.Record) error) ([]store.Record, error) {
 	keyed := a.Outcome != nil && a.Outcome.Key != ""
 	shards := make([]int16, len(a.Writes))
 	checks := make([]int, len(a.Writes))
@@ -1399,7 +1399,7 @@ func bytesOrEmpty(b []byte) []byte {
 // transaction of the append, once that is confirmed, with the records it
 // stored.
 func (s *Store) appendInline(ctx context.Context, moved []int16, queues func(appendGuard) func(*pgx.Batch), reads func(appendGuard) func(br pgx.BatchResults, statements int) error,
-	inline func(context.Context, store.Writer, []store.Record) error, unconfirmed, confirmed func() []store.Record) error {
+	inline func(context.Context, store.Tx, []store.Record) error, unconfirmed, confirmed func() []store.Record) error {
 	queue, read := queues(unguarded), reads(unguarded)
 	var conn *pgxpool.Conn
 	var refused error

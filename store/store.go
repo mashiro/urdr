@@ -1,6 +1,6 @@
 // Package store is the contract between urdr and a distributed database
-// adapter whose transactions alone decide what is stored. Built-in adapters live
-// in store/postgres and store/foundationdb (build tag fdb). Optional external
+// adapter whose transactions alone decide what is stored. The built-in
+// adapter is github.com/mashiro/urdr/store/postgres. Optional external
 // coordination (Signal and Leases) is in github.com/mashiro/urdr/coord.
 package store
 
@@ -42,10 +42,10 @@ type Database interface {
 	// Shards returns the number of logical shards in the event log (e.g. 64).
 	Shards() int
 
-	// Migrate initializes the store and runs also when non-nil for transactional
-	// store operations. Callbacks may run again after a conflict. Safe to
+	// Migrate creates urdr's tables and then, in the same transaction when
+	// possible, runs also when non-nil (for application SQL tables). Safe to
 	// run concurrently and repeatedly.
-	Migrate(ctx context.Context, also func(context.Context, Writer) error) error
+	Migrate(ctx context.Context, also func(context.Context, Tx) error) error
 
 	// Ping verifies the database is reachable.
 	Ping(ctx context.Context) error
@@ -99,10 +99,11 @@ type Events interface {
 	// needs those returns ErrUnconfirmed to be called again with them. An
 	// append without an event has no record to tell it by: inline is called
 	// for it only once it is confirmed.
-	// Whenever inline is called, what it records through the Writer
-	// commits with the events or is discarded. The callback may run more
-	// than once, including for an append that is refused.
-	Append(ctx context.Context, a Append, inline func(context.Context, Writer, []Record) error) ([]Record, error)
+	// Whenever inline is called, what it executes through its Tx is stored
+	// with the events or not at all, and its reads are answered in the
+	// append's transaction. inline may be called more than once, and for an
+	// append that is refused.
+	Append(ctx context.Context, a Append, inline func(context.Context, Tx, []Record) error) ([]Record, error)
 
 	// Delete atomically deletes a stream's events, snapshots, unique claims,
 	// and steps and records it as deleted so future Append fails with

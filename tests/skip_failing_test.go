@@ -129,10 +129,7 @@ func TestAReactorSkipsTheEventItKeepsFailingOn(t *testing.T) {
 
 func TestAReactorGivesUpOnAnEventAfterAWhile(t *testing.T) {
 	t.Parallel()
-	giveUp(t, newSingleShardFixture(t))
-}
-
-func giveUp(t *testing.T, f *fixture) {
+	f := newSingleShardFixture(t)
 	ctx := awaitCtx(t)
 	s := &stuckReactor{}
 	s.stuck.Store(true)
