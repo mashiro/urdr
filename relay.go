@@ -15,8 +15,7 @@ import (
 )
 
 // Relay publishes events to a message broker through a publish.Publisher,
-// sharded across the event log (both PostgreSQL and connected cluster clients
-// such as FoundationDB).
+// sharded across the event log on embedded and connected Apps.
 type Relay struct {
 	r       *Reactor
 	pub     publish.Publisher

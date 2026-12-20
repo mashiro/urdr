@@ -43,7 +43,6 @@ run paths.log go test -mod=readonly -overlay=proofs/integration/overlay.json -co
 for name in Race Move LostReply Delivery Empty Read CachedConversion; do
   grep -q "^--- PASS: TestProof$name " paths.log
 done
-run stamps.log sh proofs/foundationdb/stamps.sh
 run cursor.log sh proofs/subscriber/cursor.sh
 sh proofs/integration/tlc.sh
 verify final
