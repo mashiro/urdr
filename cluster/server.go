@@ -48,7 +48,7 @@ func reference(s string) string {
 	return s
 }
 
-func openDB(ctx context.Context, ref string) (*postgres.Store, error) {
+func openDB(ctx context.Context, ref string, opts ...postgres.Option) (*postgres.Store, error) {
 	name := reference(ref)
 	if name == "" {
 		return nil, errors.New("expected an environment variable name")
@@ -61,7 +61,7 @@ func openDB(ctx context.Context, ref string) (*postgres.Store, error) {
 	if err != nil {
 		return nil, errors.New("invalid database configuration")
 	}
-	return postgres.New(pool), nil
+	return postgres.New(pool, opts...), nil
 }
 
 // Operator owns server-side credentials and a dedicated directory pool.
@@ -111,6 +111,12 @@ func (cfg *config) validate(server bool) (map[string]string, error) {
 		}
 	}
 	return seed, nil
+}
+
+// outcomeRetention returns the validated outcome_retention (0 when unset).
+func (cfg *config) outcomeRetention() time.Duration {
+	d, _ := time.ParseDuration(cfg.OutcomeRetention)
+	return d
 }
 
 // Open reads YAML and connects to the directory. Only the server seeds it.
@@ -208,7 +214,7 @@ func (rt *runtime) sync(ctx context.Context) error {
 			continue
 		}
 		if db == nil {
-			db, err = openDB(ctx, m.Env)
+			db, err = openDB(ctx, m.Env, postgres.WithOutcomeRetention(rt.cfg.outcomeRetention()))
 			if err != nil {
 				continue
 			}
@@ -258,11 +264,8 @@ func (o *Operator) Serve(parent context.Context) error {
 	if err := rt.sync(ctx); err != nil {
 		return errors.New("cluster enrollment failed: check directory access and run cluster status with member credentials")
 	}
-	var retention time.Duration
-	if cfg.OutcomeRetention != "" {
-		retention, _ = time.ParseDuration(cfg.OutcomeRetention)
-	}
-	data := Handler(rt.c, o.Registry, WithOutcomeRetention(retention))
+	retention := cfg.outcomeRetention()
+	data := Handler(rt.c, o.Registry)
 	srv := http.Server{Addr: cfg.Listen, ReadHeaderTimeout: 5 * time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if token != "" && subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+token)) != 1 {
 			w.WriteHeader(401)

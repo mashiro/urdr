@@ -850,6 +850,28 @@ var eventsTests = map[string]func(*env){
 		}
 	},
 
+	// The store's own retention, which urdr passes back to it, keeps a
+	// fresh outcome.
+	"OutcomesLastForTheStoresRetention": func(e *env) {
+		retention := e.s.OutcomeRetention()
+		if retention < 0 {
+			e.Fatalf("OutcomeRetention = %v, want 0 or more", retention)
+		}
+		a := keyed(events("1", 0, 1), "app/own")
+		a.Retention = retention
+		if _, err := e.s.Append(e.ctx, a, nil); err != nil {
+			e.Fatal(err)
+		}
+		if _, ok, err := e.s.Outcome(e.ctx, "app/own", retention); err != nil || !ok {
+			e.Errorf("Outcome within the store's retention = %v, %v", ok, err)
+		}
+		again := keyed(events("1", 1, 1), "app/own")
+		again.Retention = retention
+		if _, err := e.s.Append(e.ctx, again, nil); !errors.Is(err, store.ErrDuplicateCommand) {
+			e.Errorf("Append with a key within the store's retention = %v, want ErrDuplicateCommand", err)
+		}
+	},
+
 	// An outcome older than the retention expires, and Purge deletes it.
 	"OutcomesLastForTheRetention": func(e *env) {
 		a := keyed(events("1", 0, 1), "app/old")

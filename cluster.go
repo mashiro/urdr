@@ -29,7 +29,7 @@ func (a *App) sourceEngine(source string, db store.Store) *engine.Engine {
 		return e.(*engine.Engine)
 	}
 	e := engine.New(db)
-	e.MaxAttempts, e.Retention, e.Tracer = a.engine.MaxAttempts, a.engine.Retention, a.engine.Tracer
+	e.MaxAttempts, e.Tracer = a.engine.MaxAttempts, a.engine.Tracer
 	if a.tracerProvider != nil {
 		db.Trace(a.tracerProvider)
 	}

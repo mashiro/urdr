@@ -125,6 +125,13 @@ type Events interface {
 
 	// Purge deletes recorded command outcomes older than retention.
 	Purge(ctx context.Context, retention time.Duration) error
+
+	// OutcomeRetention returns how long explicit command outcomes recorded
+	// for an App on this store remain eligible for duplicate replay (0
+	// keeps them forever). It is the store's configuration: urdr passes it
+	// as the retention of Append, Reject, Outcome and Purge, and purges
+	// expired outcomes only when it is positive.
+	OutcomeRetention() time.Duration
 }
 
 // Log reads events from the sharded log for subscriptions, watches, and

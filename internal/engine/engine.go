@@ -37,9 +37,6 @@ const retryDelay = time.Second
 type Engine struct {
 	Store       store.Store
 	MaxAttempts int
-	// Retention is how long command outcomes are kept; 0 keeps them
-	// forever.
-	Retention time.Duration
 	// Tracer starts the spans of the background work that is the
 	// engine's own (waiting for a reactor, running the due scheduled
 	// commands, backing off, purging); the global provider's unless set
@@ -153,8 +150,8 @@ const RequestRetention = 30 * 24 * time.Hour
 
 func (e *Engine) purge(ctx context.Context) {
 	every := time.Hour
-	if e.Retention > 0 {
-		every = max(min(e.Retention, every), time.Minute)
+	if retention := e.Store.OutcomeRetention(); retention > 0 {
+		every = max(min(retention, every), time.Minute)
 	}
 	for {
 		e.purgeOnce(ctx)
@@ -174,8 +171,8 @@ func (e *Engine) purgeOnce(ctx context.Context) {
 	ctx, span := e.Tracer.Start(ctx, "urdr.purge", rootOpts...)
 	var failed []error
 	defer func() { tracing.End(span, errors.Join(failed...)) }()
-	if e.Retention > 0 {
-		if err := e.Store.Purge(ctx, e.Retention); err != nil && ctx.Err() == nil {
+	if retention := e.Store.OutcomeRetention(); retention > 0 {
+		if err := e.Store.Purge(ctx, retention); err != nil && ctx.Err() == nil {
 			failed = append(failed, err)
 			slog.WarnContext(ctx, "urdr: purging expired command ids failed", "err", err)
 		}

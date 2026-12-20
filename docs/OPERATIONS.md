@@ -17,9 +17,9 @@ cleanup so they can return PostgreSQL connections. Cleanup closes the new
 pool. FoundationDB shares cached handles and its cleanup does nothing.
 Canceling the startup context cannot interrupt a synchronous FoundationDB
 bind or undo it. A failed open returns no cleanup function.
-Use `urdr.WithCommandIDRetention` for local PostgreSQL and
-`foundationdb.WithOutcomeRetention` in `backend.FoundationDB.Options`
-for FoundationDB. Keep outcomes beyond the longest possible redelivery.
+Set `WithOutcomeRetention` in the store options of either database
+(`postgres` or `foundationdb`). Keep outcomes beyond the longest possible
+redelivery.
 A failed audit blocks delivery even when command writes continue.
 
 For [speculative calls](API.md#speculative-execution), retry a lost reply
@@ -407,7 +407,7 @@ operational APIs and telemetry. Inspect the destination as well as the source.
 There is no separate remote-delivery queue dashboard yet.
 
 Remote delivery is at least once. Keep destination command outcomes for the entire
-supported outage/replay period (`WithCommandIDRetention` must reflect this).
+supported outage/replay period (the destination store's `WithOutcomeRetention` must reflect this).
 The request and response steps are written when the reaction fails or gives up on
 its event; a reaction that finishes writes neither. A reaction that runs again with
 nothing recorded (its process stopped) sends its request again under the same

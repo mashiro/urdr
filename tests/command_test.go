@@ -332,7 +332,7 @@ func TestLosingTooManyRacesIsAConflict(t *testing.T) {
 func TestCommandIDsExpireAfterTheRetention(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	f := newFixture(t, urdr.WithCommandIDRetention(time.Millisecond))
+	f := newRetainingFixture(t, time.Millisecond)
 	f.migrate(t)
 
 	for range 2 {
@@ -351,7 +351,7 @@ func TestCommandIDsExpireAfterTheRetention(t *testing.T) {
 func TestCommandIDsAreKeptWithinALongRetention(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	f := newFixture(t, urdr.WithCommandIDRetention(24*time.Hour))
+	f := newRetainingFixture(t, 24*time.Hour)
 	f.migrate(t)
 
 	for range 2 {

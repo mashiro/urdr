@@ -3,6 +3,7 @@ package urdr_test
 import (
 	"context"
 	"testing"
+	"time"
 
 	"connectrpc.com/connect/v2"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -130,6 +131,14 @@ func newFixtureWith(t *testing.T, c components, pgOpts []poolOption, opts ...urd
 	t.Helper()
 	db, another := testStoreWith(t, c, pgOpts...)
 	return newFixtureFor(db, another, opts...)
+}
+
+// newRetainingFixture is newFixture on a store that keeps command outcomes
+// for retention (postgres.WithOutcomeRetention).
+func newRetainingFixture(t *testing.T, retention time.Duration) *fixture {
+	t.Helper()
+	db, _ := testStoreWith(t, own)
+	return newFixtureFor(db, func() store.Store { return postgres.New(db, postgres.WithOutcomeRetention(retention)) })
 }
 
 // newFixtureFor is the fixture on the database db is a connection to,

@@ -97,9 +97,11 @@ immediately so it also runs if migration, checks or registration fail.
   `urdr.ConnectClient` exposes no Close method. Cleanup does nothing and
   does not undo the durable binding.
 
-`urdr.WithCommandIDRetention` controls local PostgreSQL outcomes only.
-Connected Apps use the storage service's policy. Set FoundationDB retention
-with `foundationdb.WithOutcomeRetention` in `backend.FoundationDB.Options`.
+Command outcome retention is a store option with the same name and meaning
+on both databases: `postgres.WithOutcomeRetention` in
+`backend.Postgres.Options` and `foundationdb.WithOutcomeRetention` in
+`backend.FoundationDB.Options`. App options carry no storage policy.
+FoundationDB raises positive values below 10s to 10s.
 Choose a duration longer than the retry and redelivery window. After
 expiry the same command ID can execute again.
 
@@ -701,13 +703,13 @@ urdr.ReactTo(fulfilment, orders, (*orderv1.OrderEvent).GetPlaced,
 pool, err := pgxpool.New(ctx, os.Getenv("DATABASE_URL"))
 s := postgres.New(pool,
 	postgres.WithShards(64),               // default 64
+	postgres.WithOutcomeRetention(7*24*time.Hour), // default forever
 	postgres.WithSignal(urdrredis.Signal(rc)), // optional Redis pub/sub
 	postgres.WithLeases(urdrredis.Leases(rc)), // optional Redis leases
 )
 app := urdr.New(s,
 	urdr.WithExtensions(otel.New(otel.WithServiceName("cart"))),
 	urdr.WithMaxAttempts(5),
-	urdr.WithCommandIDRetention(7*24*time.Hour),
 	urdr.WithStateCache(64<<20),
 )
 ```
@@ -724,6 +726,9 @@ app := urdr.New(s,
   HTTP servers or web frameworks.
 - **PostgreSQL options (`store/postgres`)**:
   - `postgres.WithShards(n)` (default 64)
+  - `postgres.WithOutcomeRetention(d)` keeps explicit command outcomes for
+    `d` (default forever). Apps on the store and a `cluster.Service` over
+    it pass it to every command and purge what expired.
   - `postgres.WithCheckpointWriters(n)` limits concurrent checkpoint-only
     transactions per reactor in this store, including individual retries.
     Omit it or pass zero to use `ceil(GOMAXPROCS / 4)`. A positive value
@@ -832,6 +837,8 @@ Key invariants every adapter satisfies (verified by `store/storetest`):
   callback of an append without an event is called only once it is
   confirmed. Whenever it is called, what it executes is stored with the
   events or not at all.
+- **Outcome retention**: `OutcomeRetention()` is the store's configured
+  retention. urdr passes it to `Append`, `Reject`, `Outcome` and `Purge`.
 - **Rejections**: `Reject(ctx, outcome, at, retention)` records a rejected
   command under its key, on the condition that the streams in `at` are at
   the versions given: a rejection decided on a state the process kept is

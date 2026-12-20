@@ -22,7 +22,7 @@ For [shared application startup](API.md#choosing-a-database-at-startup),
 `backend.FoundationDB.Open` forwards `Options` to `foundationdb.OpenWithOptions`
 and passes the client to `urdr.ConnectClient`. Set `WithOutcomeRetention`
 and `WithMaxGrantAge` from the foundationdb package there.
-`urdr.WithCommandIDRetention` has no effect on this client. The returned
+PostgreSQL takes `postgres.WithOutcomeRetention` with the same meaning. The returned
 cleanup function leaves the shared handle and domain binding intact.
 
 A single App can issue independent cart and task commands with the same

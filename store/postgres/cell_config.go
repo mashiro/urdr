@@ -13,7 +13,8 @@ import (
 // OpenCell reads one YAML document with directory and cell.{name,endpoint,database}.
 // Optional cell.buckets fixes the bucket count at initial enrollment.
 // It opens and migrates the directory and local store with default options.
-// Use JoinCell for caller-owned pools or a custom shard count.
+// Use JoinCell for caller-owned pools, a custom shard count or outcome
+// retention.
 func OpenCell(ctx context.Context, domain, streamType string, config io.Reader) (*Cell, error) {
 	var settings struct {
 		Directory string

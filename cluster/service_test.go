@@ -713,7 +713,8 @@ func TestClusterHistoryReplayRenewAndRetention(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
-	dir, a, b := postgrestest.Open(t), postgrestest.Open(t), postgrestest.Open(t)
+	dir := postgrestest.Open(t)
+	a, b := postgrestest.Open(t, postgres.WithOutcomeRetention(time.Hour)), postgrestest.Open(t, postgres.WithOutcomeRetention(time.Hour))
 	cl, err := postgres.OpenCluster(ctx, dir, postgres.ClusterConfig{Domain: "orders", StreamType: "order", Buckets: 12}, map[string]*postgres.Store{"a": a, "b": b})
 	if err != nil {
 		t.Fatal(err)
@@ -726,7 +727,7 @@ func TestClusterHistoryReplayRenewAndRetention(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	svc := cluster.NewService(cl, reg, cluster.WithOutcomeRetention(time.Hour))
+	svc := cluster.NewService(cl, reg)
 
 	// Commit 5 events to stream "h1" plus events on multiple streams so both a and b have logs.
 	for i := range 5 {
@@ -938,5 +939,45 @@ func TestClusterSnapshotPersistence(t *testing.T) {
 	}.Build())
 	if err != nil || miss.HasSnapshot() || len(miss.GetRecords()) != 15 {
 		t.Fatalf("mismatched state_version = snap=%v len=%d err=%v", miss.HasSnapshot(), len(miss.GetRecords()), err)
+	}
+}
+
+// The owner store's outcome retention decides when a command ID is free
+// again, as for an App on the store.
+func TestServiceUsesStoreOutcomeRetention(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	dir, a := postgrestest.Open(t), postgrestest.Open(t, postgres.WithOutcomeRetention(50*time.Millisecond))
+	cl, err := postgres.OpenCluster(ctx, dir, postgres.ClusterConfig{Domain: "orders", StreamType: "order", Buckets: 4}, map[string]*postgres.Store{"a": a})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cl.Close()
+	reg, err := cluster.Bootstrap(ctx, dir, map[string]string{"a": "DB_A"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := cluster.NewService(cl, reg)
+	commit := func(expected uint64) *v1.CommitDecisionResponse {
+		t.Helper()
+		res, err := svc.CommitDecision(ctx, v1.CommitDecisionRequest_builder{
+			StreamId: "r1", ExpectedVersion: expected, Command: "order.add", CommandId: "once",
+			Events: []*v1.DecidedEvent{v1.DecidedEvent_builder{EventCase: "added", Data: []byte("x")}.Build()},
+		}.Build())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res
+	}
+	if res := commit(0); res.GetReplayed() || res.GetVersion() != 1 {
+		t.Fatalf("first commit = %v", res)
+	}
+	if res := commit(0); !res.GetReplayed() || res.GetVersion() != 1 {
+		t.Fatalf("commit within the retention = %v, want the replayed version 1", res)
+	}
+	time.Sleep(100 * time.Millisecond)
+	if res := commit(1); res.GetReplayed() || res.GetVersion() != 2 {
+		t.Fatalf("commit after the retention = %v, want a new version 2", res)
 	}
 }

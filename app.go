@@ -60,13 +60,6 @@ func WithMaxAttempts(n int) Option {
 	return func(a *App) { a.engine.MaxAttempts = n }
 }
 
-// WithCommandIDRetention sets the retention of explicit command outcomes
-// on the local store (forever by default). Connected Apps use the storage
-// service's policy. For FoundationDB use foundationdb.WithOutcomeRetention.
-func WithCommandIDRetention(d time.Duration) Option {
-	return func(a *App) { a.engine.Retention = d }
-}
-
 // New returns an App backed by store s.
 func New(s store.Store, opts ...Option) *App {
 	return newApp(s, nil, opts...)

@@ -26,7 +26,6 @@ type sourceShard struct {
 type Service struct {
 	cluster     store.Cluster
 	registry    *Registry
-	retention   time.Duration
 	maxGrantAge time.Duration
 
 	headsMu    sync.RWMutex
@@ -41,12 +40,6 @@ const defaultMaxGrantAge = 5 * time.Minute
 // ServiceOption configures a Service.
 type ServiceOption func(*Service)
 
-// WithOutcomeRetention sets how long command outcomes remain eligible for
-// duplicate replay before expiration (0 keeps explicit outcomes permanently).
-func WithOutcomeRetention(d time.Duration) ServiceOption {
-	return func(s *Service) { s.retention = d }
-}
-
 // WithMaxGrantAge bounds how long one delivery grant can be renewed before
 // RenewGrant rejects it with Aborted (default 5m; 0 disables the cap).
 func WithMaxGrantAge(d time.Duration) ServiceOption {
@@ -58,6 +51,8 @@ func WithMaxGrantAge(d time.Duration) ServiceOption {
 }
 
 // NewService uses the domain and stream type enrolled on the cluster.
+// Command outcomes last for the owner store's OutcomeRetention
+// (postgres.WithOutcomeRetention).
 func NewService(c store.Cluster, r *Registry, opts ...ServiceOption) *Service {
 	s := &Service{
 		cluster:     c,
@@ -352,7 +347,7 @@ func (s *Service) CommitDecision(ctx context.Context, r *v1.CommitDecisionReques
 		write.Events = append(write.Events, store.NewEvent{Case: event.GetEventCase(), Data: event.GetData()})
 	}
 	if len(out.Rejection) > 0 {
-		err = db.Reject(ctx, out, out.Streams, s.retention)
+		err = db.Reject(ctx, out, out.Streams, db.OutcomeRetention())
 	} else {
 		causedBy, cerr := store.ParseEventKey(r.GetCausedBy())
 		if cerr != nil {
@@ -380,7 +375,7 @@ func (s *Service) CommitDecision(ctx context.Context, r *v1.CommitDecisionReques
 			}}
 		}
 		var records []store.Record
-		records, err = db.Append(ctx, store.Append{Writes: []store.Write{write}, Snapshots: snapshots, Outcome: &out, Retention: s.retention, Metadata: meta, TraceContext: r.GetTraceParent()}, nil)
+		records, err = db.Append(ctx, store.Append{Writes: []store.Write{write}, Snapshots: snapshots, Outcome: &out, Retention: db.OutcomeRetention(), Metadata: meta, TraceContext: r.GetTraceParent()}, nil)
 		if len(records) > 0 {
 			last := records[len(records)-1]
 			out.Token = last.Key().String()
@@ -394,7 +389,7 @@ func (s *Service) CommitDecision(ctx context.Context, r *v1.CommitDecisionReques
 			out = taken.Outcome
 		} else {
 			var ok bool
-			out, ok, err = db.Outcome(ctx, key, s.retention)
+			out, ok, err = db.Outcome(ctx, key, db.OutcomeRetention())
 			if err != nil || !ok {
 				return nil, connect.NewError(connect.CodeUnavailable, "command outcome unavailable")
 			}
@@ -443,9 +438,9 @@ func (s *Service) LookupDecision(ctx context.Context, r *v1.LookupDecisionReques
 	var out store.Outcome
 	var exists bool
 	if reader, ok := db.(fencedOutcomeReader); ok {
-		out, exists, err = reader.OutcomeFor(ctx, ref, key, s.retention)
+		out, exists, err = reader.OutcomeFor(ctx, ref, key, db.OutcomeRetention())
 	} else {
-		out, exists, err = db.Outcome(ctx, key, s.retention)
+		out, exists, err = db.Outcome(ctx, key, db.OutcomeRetention())
 	}
 	if err != nil {
 		return nil, storageError(err)

@@ -47,6 +47,8 @@ type rejectionStore struct {
 	outcome store.Outcome
 }
 
+func (*rejectionStore) OutcomeRetention() time.Duration { return 0 }
+
 func (s *rejectionStore) Reject(_ context.Context, o store.Outcome, _ []store.StreamVersion, _ time.Duration) error {
 	s.outcome = o
 	return nil

@@ -115,7 +115,7 @@ func Execute[S any](ctx context.Context, e *Engine, c Command[S]) (result Result
 			}
 			return decided(ctx, e, c, err)
 		}
-		a, after, err := c.buildAppend(e.Retention, versions, events, next)
+		a, after, err := c.buildAppend(e.Store.OutcomeRetention(), versions, events, next)
 		if err != nil {
 			return Result[S]{}, Failure(err)
 		}
@@ -237,7 +237,7 @@ func (c *Command[S]) withResult(source string, base Result[S]) func(context.Cont
 // gets the first result all the same.
 func unlessRecorded[S any](ctx context.Context, e *Engine, c Command[S], failure error) (Result[S], error) {
 	if c.Key != "" {
-		if o, ok, err := e.Store.Outcome(ctx, c.Key, e.Retention); err == nil && ok {
+		if o, ok, err := e.Store.Outcome(ctx, c.Key, e.Store.OutcomeRetention()); err == nil && ok {
 			return replay(ctx, c, o)
 		}
 	}
@@ -265,7 +265,7 @@ func (e alsoError) Unwrap() error { return e.err }
 
 func stale[S any](ctx context.Context, e *Engine, c Command[S], version uint64) (Result[S], error) {
 	if c.Key != "" {
-		o, ok, err := e.Store.Outcome(ctx, c.Key, e.Retention)
+		o, ok, err := e.Store.Outcome(ctx, c.Key, e.Store.OutcomeRetention())
 		if err != nil {
 			return Result[S]{}, Failure(err)
 		}
@@ -325,7 +325,7 @@ func rejectAt[S any](ctx context.Context, e *Engine, c Command[S], rej *connect.
 		Streams:     streamVersions(c.Streams, nil),
 		Command:     c.Name,
 		Rejection:   data,
-	}, at, e.Retention)
+	}, at, e.Store.OutcomeRetention())
 	switch taken := new(*store.DuplicateCommandError); {
 	case errors.As(err, taken):
 		res, err = replay(ctx, c, (*taken).Outcome)
@@ -342,7 +342,7 @@ func rejectAt[S any](ctx context.Context, e *Engine, c Command[S], rej *connect.
 }
 
 func replayRecorded[S any](ctx context.Context, e *Engine, c Command[S]) (Result[S], error) {
-	o, ok, err := e.Store.Outcome(ctx, c.Key, e.Retention)
+	o, ok, err := e.Store.Outcome(ctx, c.Key, e.Store.OutcomeRetention())
 	if err != nil {
 		return Result[S]{}, Failure(err)
 	}

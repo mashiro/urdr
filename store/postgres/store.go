@@ -46,12 +46,23 @@ type options struct {
 	leases            coord.Leases
 	leaseTTL          time.Duration
 	pollInterval      time.Duration
+	outcomeRetention  time.Duration
 }
 
 // WithShards sets the number of logical shards in the event log (default 64).
 // This is persisted on the first Migrate and must match on subsequent runs.
 func WithShards(n int) Option {
 	return func(o *options) { o.shards = n }
+}
+
+// WithOutcomeRetention sets how long explicit command outcomes remain
+// eligible for duplicate replay before expiry and background pruning (0, the
+// default, or less keeps them forever). After expiry the same command ID can
+// execute again. An App on the store passes it to every command and purges
+// expired outcomes while it runs. Unlike foundationdb.WithOutcomeRetention,
+// short values are not raised.
+func WithOutcomeRetention(d time.Duration) Option {
+	return func(o *options) { o.outcomeRetention = max(d, 0) }
 }
 
 // WithCheckpointWriters limits concurrent checkpoint-only transactions per
@@ -99,6 +110,7 @@ type Store struct {
 	leases       coord.Leases
 	leaseTTL     time.Duration
 	pollInterval time.Duration
+	retention    time.Duration
 
 	tracer tracing.Tracer
 
@@ -183,6 +195,7 @@ func New(pool *pgxpool.Pool, opts ...Option) *Store {
 		leases:       o.leases,
 		leaseTTL:     o.leaseTTL,
 		pollInterval: o.pollInterval,
+		retention:    o.outcomeRetention,
 		noticeSubs:   map[uint64]chan coord.Notice{},
 		pubPending:   map[coord.Notice]struct{}{},
 		shardTurns:   make([]chan struct{}, o.shards),
@@ -227,6 +240,9 @@ func (s *Store) Pool() *pgxpool.Pool { return s.pool }
 
 // Close closes the underlying connection pool.
 func (s *Store) Close() { s.pool.Close() }
+
+// OutcomeRetention returns the retention set by WithOutcomeRetention.
+func (s *Store) OutcomeRetention() time.Duration { return s.retention }
 
 // Shards returns the configured shard count.
 func (s *Store) Shards() int { return s.shards }
