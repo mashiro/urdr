@@ -160,9 +160,7 @@ func OpenWithOptions(path, domain, source string, shards int, types []string, op
 		maxGrantAge:        defaultMaxGrantAge,
 	}
 	for _, opt := range opts {
-		if opt != nil {
-			opt(g)
-		}
+		opt(g)
 	}
 	return g, nil
 }

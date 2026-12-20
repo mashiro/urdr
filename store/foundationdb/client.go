@@ -1,12 +1,11 @@
 //go:build fdb
 
-// Package foundationdb provides a sharded cluster client for FoundationDB.
 package foundationdb
 
 import (
 	"context"
 	"errors"
-	"time"
+	"fmt"
 
 	"connectrpc.com/connect/v2"
 	"github.com/mashiro/urdr"
@@ -27,29 +26,13 @@ func Audit(ctx context.Context, client urdr.ClusterClient) error {
 	return a.Audit(ctx)
 }
 
-// Option configures a FoundationDB cluster client.
-type Option func(*config)
-
-type config struct {
-	opts []fdbcell.Option
-}
-
-// WithOutcomeRetention sets how long explicit command outcomes remain eligible
-// for duplicate replay before expiry and background pruning (0 keeps explicit
-// outcomes indefinitely). Positive values below 10s are raised to 10s to stay
-// safely above clock skew.
-func WithOutcomeRetention(d time.Duration) Option {
-	return func(c *config) {
-		c.opts = append(c.opts, fdbcell.WithOutcomeRetention(d))
+// cellOptions converts the client settings to the gateway's.
+func (c config) cellOptions() []fdbcell.Option {
+	opts := []fdbcell.Option{fdbcell.WithOutcomeRetention(c.outcomeRetention)}
+	if c.maxGrantAge != nil {
+		opts = append(opts, fdbcell.WithMaxGrantAge(*c.maxGrantAge))
 	}
-}
-
-// WithMaxGrantAge bounds how long one delivery grant can be renewed before
-// RenewGrant rejects it with Aborted (default 5m; 0 disables the cap).
-func WithMaxGrantAge(d time.Duration) Option {
-	return func(c *config) {
-		c.opts = append(c.opts, fdbcell.WithMaxGrantAge(d))
-	}
+	return opts
 }
 
 // Open binds domain to source, shards (1–256) and the set of stream types in the database identified by
@@ -91,17 +74,16 @@ func (c *clientAdapter) SubscriberProgress(ctx context.Context, subscribers []st
 }
 
 // OpenWithOptions binds domain to source, shards (1–256), and streamTypes with
-// optional client settings.
+// optional client settings. Its errors begin with "foundationdb:" and name
+// the domain; errors.Is and errors.As reach the underlying error.
 func OpenWithOptions(clusterFile, domain, source string, shards int, streamTypes []string, opts ...Option) (urdr.ClusterClient, error) {
 	var cfg config
 	for _, opt := range opts {
-		if opt != nil {
-			opt(&cfg)
-		}
+		opt(&cfg)
 	}
-	g, err := fdbcell.OpenWithOptions(clusterFile, domain, source, shards, streamTypes, cfg.opts...)
+	g, err := fdbcell.OpenWithOptions(clusterFile, domain, source, shards, streamTypes, cfg.cellOptions()...)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("foundationdb: open domain %q: %w", domain, err)
 	}
 	return &clientAdapter{cellClient: g.Client()}, nil
 }
