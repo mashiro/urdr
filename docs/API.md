@@ -668,7 +668,7 @@ app := urdr.New(s,
   `urdrtest.React` with `urdrtest.Rejecting`, `urdrtest.Recorded`,
   `urdrtest.RecordedResult`, `urdrtest.Sent`, `urdrtest.ThenSent`,
   `urdrtest.Scheduled`, `urdrtest.Canceled`.
-- **Connected / FoundationDB app tests (no database or cgo)**:
+- **Connected app tests (no database or cgo)**:
   `urdrtest.NewCluster("cart", "order")` creates an in-memory
   `urdr.ClusterClient` and `urdr.ClusterStatus` that you pass to
   `urdr.ConnectClient`. Commands, snapshots, `History`, `HistoryBefore`,
@@ -705,7 +705,7 @@ need them — never in `urdr`, `store`, `coord`, or `publish`.
 | `github.com/mashiro/urdr` | Core CQRS + ES API: `App`, `Stream`, `Command`, `Observe`, `ObserveTo`, `ObserveBatch`, `ClusterClient`, `ClusterStatus`, `Unique`, `UniqueTx`, `Reactor`, `Relay`, `StateQuery`, `AwaitQuery`, `Awaiter`, `Paginate`, `ServeEvents`, `Expose`, `Authorized`, `AdminServer` |
 | `github.com/mashiro/urdr/store` | Adapter contract: `Store`, `Database`, `Events`, `Uniques`, `Log`, `Followers`, `Steps`, `Overview`, `Timers`, `RequestQueue`, `Notices`, `Writer`, `EventKey`, `Cursor`, `TokenFor` |
 | `github.com/mashiro/urdr/store/postgres` | PostgreSQL native adapter (`pgx/v5`): `New`, `Store`, `Option`, `WithShards`, `WithCheckpointWriters`, `WithSignal`, `WithLeases`, `WithLeaseTTL`, `WithPollInterval`, `Pool` |
-| `github.com/mashiro/urdr/store/foundationdb` | Embedded `OpenStore` and cluster client `Open` (build tag `fdb`) |
+| `github.com/mashiro/urdr/store/foundationdb` | Embedded `OpenStore` (build tag `fdb`) |
 | `github.com/mashiro/urdr/store/postgres/postgrestest` | Isolated per-test PostgreSQL database helper: `Open`, `Pool`, `URL` |
 | `github.com/mashiro/urdr/store/storetest` | Store contract test suite: `TestStore`, `Harness` |
 | `github.com/mashiro/urdr/coord` | Coordination contract: `Signal`, `Leases`, `Lease`, `Notice` |
@@ -736,7 +736,7 @@ For the embedded FoundationDB engine, call
 returned `store.Store` to `urdr.New`. Register the same streams, commands,
 observers, reactions and services as on PostgreSQL. See
 [the storage limits and startup example](FOUNDATIONDB.md#embedded-store).
-`foundationdb.Open` continues to return a `ClusterClient` for `ConnectClient`.
+See [layout 17 recovery](FOUNDATIONDB.md#upgrading-from-layout-17) before upgrading.
 
 Store adapters now receive an opaque `store.Writer` for transactional
 urdr operations. The SQL methods of `store.Tx`, `store.Writer.Exec` and
@@ -983,19 +983,13 @@ a connected App without stalling its shard, record the failed
 (deduplicated by `Delivery.Position`) inside the observer and return `nil`
 so the batch acknowledges.
 
-Use the complete `Delivery.Position` for receipt keys. The
-[FoundationDB client](FOUNDATIONDB.md)
-returns a scoped opaque position. Its `Envelope.Key().IsZero()` is true
-because it has no numeric sequence. Stream versions still start at one.
+Use the complete `Delivery.Position` for receipt keys.
 
 Supply stable stream IDs and command IDs for caller retries. Without an
 ID, only retries inside the current call share a generated ID marked
-`ephemeral_outcome`; both the PostgreSQL cluster server and the
-FoundationDB client prune ephemeral outcomes older than one hour in bounded
-background batches, and honor optional outcome retention
-(`outcome_retention` in cluster YAML for PostgreSQL, or
-`foundationdb.OpenWithOptions(..., foundationdb.WithOutcomeRetention(d))`
-for FoundationDB) for explicit keys. Once an outcome expires, a subsequent
+`ephemeral_outcome`. The PostgreSQL cluster server prunes ephemeral outcomes
+older than one hour in bounded background batches. Configure
+`outcome_retention` in cluster YAML for explicit keys. Once an outcome expires, a subsequent
 retry or redelivery with the same command ID executes the command again, so
 size explicit retention above the longest retry and redelivery window. The
 request fingerprint excludes the ID.
@@ -1004,9 +998,7 @@ decisions, and retries conflicts within WithMaxAttempts. When a stream
 configures `SnapshotEvery` (requiring a valid 1–512 byte UTF-8
 `stateVersion`), `CommitDecision` persists the encoded snapshot atomically
 whenever a commit crosses a multiple of `n` (in `urdr_snapshots` on
-PostgreSQL and under a per-stream `snap` key up to 64 KiB on FoundationDB;
-larger snapshots on FoundationDB are skipped without failing the commit),
-and cold reads (`after_version == 0`) load the latest matching snapshot
+PostgreSQL). Cold reads (`after_version == 0`) load the latest matching snapshot
 together with only the tail events after it.
 `WithStateCache` bounds the local event cache (64 MiB by default, zero
 disables it). Current reads ask the owner for the tail after a cached
@@ -1020,8 +1012,7 @@ the client asks `LookupDecision` for the first history page after its
 cached version. A server may return that page on a miss. The client
 uses it only for that attempt and prefix, then reads any remaining
 pages through the same version. When the prefix changes or the server
-omits the page, the client calls `ReadHistory`. The experimental FDB
-Gateway supplies pages. The PostgreSQL service uses separate reads.
+omits the page, the client calls `ReadHistory`. The PostgreSQL service uses separate reads.
 
 `State` / `StateAt` read the current state or a particular version. Connected
 Apps support `History`, `HistoryBefore`, `Replay`, `ReplayBatch`, `Observe`,
@@ -1029,7 +1020,7 @@ Apps support `History`, `HistoryBefore`, `Replay`, `ReplayBatch`, `Observe`,
 `Relay.Await`), idempotent saga follow-ups (`Delivery.EffectKey`,
 `Command.SendDelivery`, `RemoteCommand.SendDelivery`), and `Await` (plus
 `App.Status`, `urdrtest.Settle`, and OpenTelemetry lag metrics when the
-`ClusterClient` implements `urdr.ClusterStatus`, such as FoundationDB and
+`ClusterClient` implements `urdr.ClusterStatus`, such as
 `urdrtest.NewCluster`).
 Administrative history, transactional callbacks, multi-stream commands,
 `Unique`, step-recorded reactions, and timers require other modes. Use a new
@@ -1045,9 +1036,7 @@ implement `urdr.ClusterStatus` (`SubscriberProgress`) enable `App.Status`,
 `urdrtest.Settle`, and OpenTelemetry `urdr.lag.events` / `urdr.stopped` metrics. Register any
 of the advertised types on the same App. An undeclared type panics.
 Requests and records carry both `stream_type` and `stream_id`. Each command
-still targets one stream. The HTTP endpoint serves one type. See the
-[FoundationDB example](FOUNDATIONDB.md) for
-`foundationdb.Open(clusterFile, domain, source, shards, streamTypes...)`.
+still targets one stream. The HTTP endpoint serves one type.
 
 ### Storage clusters
 

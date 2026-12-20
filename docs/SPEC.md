@@ -12,11 +12,7 @@ with `foundationdb.OpenStore`. Both check versions and store events, claims
 and command outcomes atomically. PostgreSQL examples below use SQL to
 describe the storage operations. FoundationDB uses serializable transactions
 on tuple keys, with [different physical limits](FOUNDATIONDB.md#embedded-store).
-The separate
-[FoundationDB client](FOUNDATIONDB.md) supports multiple stream types
-per domain and a fixed initial shard count (1–256). It uses fixed
-ownership, per-stream compare-and-set, single-stream commands and
-opaque, source-scoped positions. Its delivery order is per shard.
+Both adapters use numeric shard sequences and source-scoped delivery positions.
 
 ## 1. Requirements
 
@@ -342,11 +338,6 @@ can advance a given subscriber on a given source and shard. A successful wait
 confirms the named subscriber acknowledged through that position. There
 is no total order across sources and no transaction spanning the read
 model and the acknowledgement.
-
-The experimental [stamped layout](FDB_DELIVERY.md) assumes the writer
-preserves all committed events. Its wait checks the target and subscriber
-checkpoint. Damage to an earlier event can go undetected until audit.
-This layout is opt-in and does not change PostgreSQL delivery.
 
 The following describes direct connections.
 

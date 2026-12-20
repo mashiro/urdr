@@ -15,8 +15,7 @@ subscriptions over Connect, and telemetry.
 Use `urdr.New` with `postgres.New` or [`foundationdb.OpenStore`](docs/FOUNDATIONDB.md#embedded-store)
 for the embedded engine. Both support atomic two-stream commands, uniqueness,
 reactions, timers, subscriptions and administration. FoundationDB requires
-the `fdb` build tag and native client. The separate `foundationdb.Open` client
-continues to use the cluster protocol and its own storage format.
+the `fdb` build tag and native client. See the [layout 17 migration limits](docs/FOUNDATIONDB.md#recovery-and-format-selection) before upgrading.
 
 ## What it does
 

@@ -6,7 +6,7 @@
 | Expected versions, command identity and lost responses | [Decisions](commands/README.md) |
 | Ownership transfer, interruption and history | [Handoff](handoff/README.md) |
 | Delivery, grants, acknowledgement, shard order and restart | [Grants, Cursor and Checkpoint](subscriber/README.md) |
-| Two fixed cells, transaction stamps, SQL replay and native tests | [Cells and Stamps](foundationdb/README.md) |
+| Native tests and historical cell and stamp models | [Cells and Stamps](foundationdb/README.md) |
 
 [Recorded model results](results.md) and [PostgreSQL regression tests](integration/README.md)
 describe the cache and shard fixes. These are bounded safety checks. Stuttering
@@ -34,7 +34,7 @@ configuration to run and specifies the expected invariant for each negative
 control. The 34 configurations comprise 14 ordinary checks and 20 expected
 violations, including the two previous regressions. All Go tests must pass.
 
-The manifest pins the reviewed source revision, including the tagged FDB gateway.
+The manifest pins the reviewed source revision, including the tagged FDB store.
 If local edits differ, reproduce the committed tree without touching the
 checkout. With TLA_JAR and the tool paths already exported, run the following
 from the root of this commit.

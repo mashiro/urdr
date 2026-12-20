@@ -133,8 +133,8 @@ Periodic client renewal runs incrementally in parallel across shards from
 each shard's recorded `audit_cut` watermark (bounded to newly appended
 events) and renews proactively in the background with singleflight
 coalescing before the audit window expires so `Pull`, `RenewGrant`, and
-`Passed` do not block on history size. Call `foundationdb.Audit(ctx, client)`
-for an on-demand full scan from offset 0 to catch damage below an earlier
+`Passed` do not block on history size. The historical client offered
+an on-demand full scan from offset 0 to catch damage below an earlier
 cut. Both paths check shard counts, log row digests, log-to-history links,
 stream versions, and paginated subscriber `lane` checkpoints (`outcome` keys
 and unreferenced orphan heads are not scanned). Audit expiry updates

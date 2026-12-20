@@ -1,8 +1,8 @@
 # FoundationDB design history
 
-The [current client](FOUNDATIONDB.md) uses layout 17. The
-[Fleet workload](../tools/fleet/README.md#foundationdb-workload) exercises one database
-through that client. No historical rate describes this configuration.
+Layout 17 was retired after `e820e48`. The [current store](FOUNDATIONDB.md)
+and [Fleet workload](../tools/fleet/README.md#foundationdb-workload) use
+the embedded engine. No historical rate describes this configuration.
 
 - [Position comparison](https://github.com/mashiro/urdr/blob/7452ca5/experiments/fdbpositions/OWNED.md).
   Per-shard counts measure lag. Commit stamps and ordinals order events
@@ -21,11 +21,8 @@ through that client. No historical rate describes this configuration.
 
 The [replicated pair](https://github.com/mashiro/urdr/blob/19afdb4/experiments/foundationdbcart/HYBRID_FLEET.md)
 ran two independent shops at a fixed offer with a shared driver and SQL
-host. Recompute the combined append rate from the published fixtures
-in the current checkout with
-`go test -count=1 -v ./tools/fleet -run '^TestHybridSummary$'`.
-This checks the timing and counts only. It cannot prove placement, SQL
-effects, acknowledgement or telemetry coverage.
+host. Its timing and counts cannot prove placement, SQL effects,
+acknowledgement or telemetry coverage.
 
 To reconstruct the historical controller offline with cached modules,
 use a disposable checkout of the patch base.

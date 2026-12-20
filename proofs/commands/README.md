@@ -8,7 +8,7 @@ on replay. store/postgres/events.go:318-359,395-410,503-522,565-676,696-748
 implements conditional stream creation/update, key claim, events and
 outcome in the keyed transaction. The unkeyed fast path is excluded.
 Read may choose any committed prefix to cover the initial local proposal
-in [the two-cell client](../foundationdb/README.md). Allowing stale reads
+in a connected App. Allowing stale reads
 on retries overapproximates the client. Read and Commit are separate. Commit abstracts one successful database
 transaction. Conflict leaves no durable changes. Resolve models returning
 the saved version or rejecting a different payload. Lose discards the

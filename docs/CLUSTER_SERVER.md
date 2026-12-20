@@ -27,8 +27,7 @@ No transaction extends across RPCs. On a cold fold (`after_version == 0`) with
 together with a bounded page (up to 256 events) of the tail after it (after a
 bucket handoff, `urdr_snapshots` is rebuilt on the next `SnapshotEvery`
 commit). On PostgreSQL, `LookupDecision` returns only the recorded outcome and
-the client falls back to `ReadHistory`; the FoundationDB client may return the
-snapshot and first tail page directly on a `LookupDecision` miss.
+the client falls back to `ReadHistory`.
 
 The retry identity is scoped to the same logical stream. A matching retry
 returns the original result version, rejection or success, and original
@@ -69,11 +68,6 @@ The cluster YAML accepts an optional `outcome_retention` duration (for example
 background task on the PostgreSQL cluster server prunes expired explicit
 outcomes (when `outcome_retention > 0`) and ephemeral unkeyed outcomes older
 than one hour in bounded batches on startup and every hour thereafter.
-
-The [FoundationDB client](FOUNDATIONDB.md)
-uses the same RPC fields. Its scoped local identity contains the two bytes
-`v1`, one unsigned shard byte and 12 opaque bytes. Receivers preserve the
-entire token for deduplication. Only the originating Gateway orders it.
 
 With `urdr.WithWorkers(n)` each connected App can hold up to n batches
 in progress per observer, including handlers waiting on the destination.

@@ -11,11 +11,7 @@ database, including domain reservations, data and overflow chunks.
 [Embedded store recovery](FOUNDATIONDB.md#embedded-store) lists the prefixes,
 failure boundaries and cutover checks. The SQL examples below apply to PostgreSQL.
 
-For the optional FoundationDB cluster client, follow the
-[ownership, audit and recovery guide](FOUNDATIONDB.md).
-Reopen with the same domain, source, stream type set and shard count.
-An incompatible layout fails to open. There is no online repartitioning.
-A failed audit blocks delivery even when command writes continue.
+For layout 17, follow the [legacy restore procedure](FOUNDATIONDB.md#upgrading-from-layout-17).
 
 For [speculative calls](API.md#speculative-execution), retry a lost reply
 with the same ID and payload. The decision can run again before the saved
@@ -684,52 +680,3 @@ preserving per-stream version order across moves and deduplicating by scoped
 position. External effects and independent subscriptions have their own
 progress. Deleting a stream on the current cell does not erase former copies.
 Restore a consistent set of directory and cell backups with traffic stopped.
-
-## FoundationDB audit and recovery
-
-The `foundationdb.Open` cluster client stores cell data under the tuple prefix
-`(domain, ...)` and audit metadata under `("audit", domain, source)` and
-`("audit_cut", domain, source, shard)`.
-
-### Periodic full audits
-
-Delivery paths run incremental audits from each shard's `audit_cut` watermark.
-To verify historical records below the current watermark (for example, on a
-scheduled maintenance job or after a restore), call
-`foundationdb.Audit(ctx, client)` on an open client. It scans every shard from
-offset 0 in parallel and verifies every log digest, directory link, stream
-version, and subscriber lane.
-
-### Recovering from an isolated subscriber lane halt
-
-If an audit finds an inconsistent subscriber `lane` row, it marks only that
-subscriber's lane `Halted: true` so cell writes and unrelated subscribers keep
-running, while `Pull`, `RenewGrant`, `Ack`, and `Passed` for that subscriber
-return `DataLoss`. To recover:
-
-1. Preserve the corrupted lane record and compare the subscriber's external
-   receipts against the cell log.
-2. Either start a new subscriber name to rebuild from the log (or via
-   `Replay` / `ReplayBatch`), or—after reconciling receipts—clear the halted
-   lane key `(domain, "lane", subscriber, shard)` while that subscriber's
-   workers are stopped.
-
-### Recovering from a cell-wide audit halt
-
-If an audit finds shard log or directory corruption, it writes `"halt"` to
-`("audit", domain, source)`. `Check()` (`/readyz`), `CommitDecision`, and all
-delivery RPCs fail with `DataLoss`. Never clear `"halt"` to bypass
-verification. To recover:
-
-1. Stop all writers and consumers for the halted cell.
-2. Preserve a backup/snapshot of the halted database for investigation.
-3. Restore the complete database from a verified consistent backup (or rebuild
-   into a fresh source), and reconcile any external effects committed after
-   the backup point.
-4. If restoring an earlier snapshot into the same database or intentionally
-   wiping a test/staging domain, clear both the domain prefix `(domain, ...)`
-   and its external audit keys `("audit", domain, source)` and
-   `("audit_cut", domain, source, *)` while traffic is stopped so stale
-   `audit_cut` watermarks do not mismatch the restored log.
-5. Run `foundationdb.Audit(ctx, client)` against the restored database and
-   confirm it returns `nil` before re-enabling traffic.
