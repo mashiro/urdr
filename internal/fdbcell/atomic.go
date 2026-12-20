@@ -139,7 +139,11 @@ func (g *gateway) CommitAtomic(ctx context.Context, r *v.CommitAtomicRequest) (*
 		}
 		versions := make([]uint64, len(ds))
 		for i, d := range ds {
-			current, err := g.headNumber(heads[i].MustGet())
+			raw := heads[i].MustGet()
+			if string(raw) == deletedHead {
+				return nil, cellatomic.Deleted()
+			}
+			current, err := g.headNumber(raw)
 			if err != nil {
 				return nil, err
 			}

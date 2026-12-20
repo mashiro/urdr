@@ -18,6 +18,7 @@ import (
 	"github.com/apple/foundationdb/bindings/go/src/fdb"
 	"github.com/apple/foundationdb/bindings/go/src/fdb/tuple"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/internal/cellatomic"
 	"github.com/mashiro/urdr/store"
 	"google.golang.org/protobuf/proto"
 )
@@ -34,10 +35,10 @@ func (g *gateway) total(raw []byte) (uint64, error) {
 	if raw == nil {
 		return 0, nil
 	}
-	if len(raw) != 8 || binary.LittleEndian.Uint64(raw) > math.MaxInt64 {
+	if len(raw) != 8 {
 		return 0, gap()
 	}
-	return binary.LittleEndian.Uint64(raw), nil
+	return binary.LittleEndian.Uint64(raw) & math.MaxInt64, nil
 }
 
 func (g *gateway) token(j int, stamp []byte) string {
@@ -107,7 +108,7 @@ func (g *gateway) headNumber(raw []byte) (uint64, error) {
 	if err != nil {
 		return 0, err
 	}
-	if string(raw) == emptyHead {
+	if string(raw) == emptyHead || string(raw) == deletedHead {
 		return 0, nil
 	}
 	if raw != nil {
@@ -220,7 +221,7 @@ func (g *gateway) stampedPage(tx fdb.ReadTransaction, j int, after string, n int
 		}
 		rec.SetPosition(g.token(j, s.Bytes()))
 		records[i] = rec
-		if verify {
+		if verify && rec.HasEvent() {
 			ref := streamRef(rec)
 			byStream[ref] = append(byStream[ref], rec)
 		}
@@ -234,7 +235,11 @@ func (g *gateway) stampedPage(tx fdb.ReadTransaction, j int, after string, n int
 	}
 	for ref, group := range byStream {
 		after := group[0].GetVersion() - 1
-		stamps, err := g.positions(tx, ref, after, len(group), heads[ref].MustGet())
+		head, err := g.auditHead(tx, ref, heads[ref].MustGet())
+		if err != nil {
+			return nil, err
+		}
+		stamps, err := g.positions(tx, ref, after, len(group), head)
 		if err != nil {
 			return nil, err
 		}
@@ -254,6 +259,9 @@ func (g *gateway) decodeLogRow(j int, prefix fdb.Key, row fdb.KeyValue, rec *v.C
 	suffix, ok := bytes.CutPrefix(row.Key, prefix)
 	if !ok || len(suffix) != 13 || suffix[0] != logStampTag {
 		return tuple.Versionstamp{}, gap()
+	}
+	if isTombstone(row.Key, row.Value) {
+		return decodeStamp(suffix[1:]), nil
 	}
 	row.Value = checkedBody(row.Value)
 	if proto.Unmarshal(row.Value, rec) != nil || !rec.HasEvent() || !g.accepts(streamRef(rec)) || g.shard(streamRef(rec)) != j || rec.GetVersion() == 0 || rec.GetPosition() != "" {
@@ -390,7 +398,13 @@ func (g *gateway) auditShard(ctx context.Context, j int, incremental bool) error
 			cutF = tx.Get(g.auditShardKey(j))
 		}
 		rows := tx.GetRange(r, fdb.RangeOptions{Limit: 1, Reverse: true}).GetSliceOrPanic()
-		n, e := g.total(counterF.MustGet())
+		counter := counterF.MustGet()
+		if deleting(counter) {
+			if _, err := g.deletingRef(tx, j, counter); err != nil {
+				return nil, err
+			}
+		}
+		n, e := g.total(counter)
 		if e != nil {
 			return nil, e
 		}
@@ -630,14 +644,15 @@ func (g *gateway) passedStamp(ctx context.Context, name, token, local string) (*
 		if e := g.audited(tx); e != nil {
 			return nil, e
 		}
-		data := tx.Get(g.key(j, "log", s)).MustGet()
+		key := g.key(j, "log", s)
 		rec := new(v.ClusterRecord)
-		data = checkedBody(data)
-		if proto.Unmarshal(data, rec) != nil || !rec.HasEvent() || rec.GetPosition() != "" || !g.accepts(streamRef(rec)) || rec.GetVersion() == 0 || g.shard(streamRef(rec)) != j {
-			return nil, gap()
-		}
-		if err := g.checkPosition(tx, rec, s); err != nil {
+		if _, err := g.decodeLogRow(j, g.key(j, "log"), fdb.KeyValue{Key: key, Value: tx.Get(key).MustGet()}, rec); err != nil {
 			return nil, err
+		}
+		if rec.HasEvent() {
+			if err := g.checkPosition(tx, rec, s); err != nil {
+				return nil, err
+			}
 		}
 		l, e := readLane(tx.Get(g.key(j, "lane", name)).MustGet())
 		n, err := g.total(tx.Get(g.key(j, "counter")).MustGet())
@@ -666,6 +681,9 @@ func (g *gateway) passedStamp(ctx context.Context, name, token, local string) (*
 func (g *gateway) stageStamped(tx fdb.Transaction, j int, r *v.CommitDecisionRequest, head, key fdb.Key, headData []byte, base uint16) (*v.CommitDecisionResponse, error) {
 	ref := streamRef(r)
 	n := uint64(len(r.GetEvents()))
+	if string(headData) == deletedHead {
+		return nil, cellatomic.Deleted()
+	}
 	current, err := g.headNumber(headData)
 
 	if err != nil {

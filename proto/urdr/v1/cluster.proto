@@ -310,6 +310,7 @@ message ApplyStateResponse {}
 // CellAtomicService records one command on one or two streams. The first
 // stream owns the outcome, including the versions of both streams.
 service CellAtomicService {
+  rpc DeleteStream(DeleteStreamRequest) returns (DeleteStreamResponse);
   rpc CommitAtomic(CommitAtomicRequest) returns (CommitAtomicResponse);
   rpc LookupAtomic(LookupAtomicRequest) returns (LookupAtomicResponse);
   rpc LookupUnique(LookupUniqueRequest) returns (LookupUniqueResponse);
@@ -348,3 +349,10 @@ message LookupUniqueResponse {
   string stream_type = 1;
   string stream_id = 2;
 }
+
+message DeleteStreamRequest {
+  string stream_type = 1;
+  string stream_id = 2;
+  repeated string reactors = 3;
+}
+message DeleteStreamResponse {}

@@ -47,6 +47,8 @@ func testCell(t *testing.T, open func(*testing.T) urdr.Cell) {
 				}
 				return remote
 			}
+			t.Run("delete-race", func(t *testing.T) { cellDeleteRace(t, fresh(t)) })
+			t.Run("delete", func(t *testing.T) { cellDelete(t, fresh(t)) })
 			t.Run("atomic-limits", func(t *testing.T) { cellClaimLimits(t, fresh(t)) })
 			t.Run("atomic-order", func(t *testing.T) { cellAtomicOrder(t, fresh(t)) })
 			t.Run("atomic-claims", func(t *testing.T) { cellClaims(t, fresh(t)) })

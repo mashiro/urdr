@@ -103,6 +103,10 @@ func testUniqueSameStreamReclaimIsIdempotent(t *testing.T, newFixture fixtureFac
 }
 
 func TestUniqueReleaseReleaseAllAndStreamDelete(t *testing.T) {
+	accountApps(t, testUniqueReleaseReleaseAllAndStreamDelete)
+}
+
+func testUniqueReleaseReleaseAllAndStreamDelete(t *testing.T, newFixture fixtureFactory) {
 	t.Parallel()
 	ctx := awaitCtx(t)
 	f := newFixture(t)

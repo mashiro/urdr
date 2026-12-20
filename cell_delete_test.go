@@ -1,0 +1,184 @@
+package urdr_test
+
+import (
+	"context"
+	"testing"
+
+	"connectrpc.com/connect/v2"
+	"github.com/mashiro/urdr"
+	v "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/internal/cellstate"
+	load "github.com/mashiro/urdr/internal/gen/urdrtest/load/v1"
+	"github.com/mashiro/urdr/internal/loadcart"
+)
+
+func cellDelete(t *testing.T, c urdr.Cell) {
+	ctx := t.Context()
+	app := urdr.ConnectClient(c)
+	defer func() {
+		if err := app.Close(); err != nil {
+			t.Error(err)
+		}
+	}()
+	cart := urdr.NewStream[loadcart.State, *load.CartEvent](app, "cart")
+	cart.SnapshotEvery(1, "v1")
+	cart.SnapshotWith(loadcart.Encode, loadcart.Decode)
+	owner := urdr.NewUnique(app, "sku")
+	urdr.ClaimUnique(owner, cart, func(e urdr.Envelope[*load.CartEvent], tx *urdr.UniqueTx) { tx.Claim(e.Event.GetItemAdded().GetSku()) })
+	add := load.NewLoadServiceAddItemCommand(cart, loadcart.State.Add)
+	r := urdr.NewReactor(app, "required")
+	urdr.Observe(r, cart, func(context.Context, urdr.Delivery[*load.CartEvent]) error { return nil })
+	if err := app.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.StartSubscriber(ctx, v.StartSubscriberRequest_builder{Subscriber: "retired"}.Build()); err != nil {
+		t.Fatal(err)
+	}
+	put := func(id, key, sku string) (string, error) {
+		result, err := add.Execute(ctx, load.AddItemRequest_builder{CartId: id, CommandId: key, Sku: sku, Quantity: 1}.Build())
+		return result.Token, err
+	}
+	first, err := put("gone", "one", "tea")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cart.Delete(ctx, "gone"); connect.CodeOf(err) != connect.CodeFailedPrecondition {
+		t.Fatalf("delete before ack: %v", err)
+	}
+	grant, err := c.Pull(ctx, v.PullRequest_builder{Subscriber: "required"}.Build())
+	if err != nil || len(grant.GetRecords()) != 1 {
+		t.Fatal(grant, err)
+	}
+	if err := cart.Delete(ctx, "gone"); connect.CodeOf(err) != connect.CodeFailedPrecondition {
+		t.Fatal(err)
+	}
+	if _, err := c.Ack(ctx, v.AckRequest_builder{Subscriber: "required", GrantId: grant.GetGrantId()}.Build()); err != nil {
+		t.Fatal(err)
+	}
+	j, err := c.ShardOf(first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	step := cellstate.StepPrefix("retired", first) + "receipt"
+	if err := cellstate.Apply(ctx, c, j, v.StateChange_builder{Key: step, Value: make([]byte, 72000)}.Build()); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := cart.Delete(ctx, "gone"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if res, err := c.GetState(ctx, v.GetStateRequest_builder{Shard: int32(j), Keys: []string{step}}.Build()); err != nil || res.GetEntries()[0].GetVersion() != 0 {
+		t.Fatal("orphaned step", err)
+	}
+	if _, ok, err := owner.Lookup(ctx, "tea"); ok || err != nil {
+		t.Fatal(ok, err)
+	}
+	if _, err := c.ReadEvent(ctx, v.ReadEventRequest_builder{Position: first}.Build()); connect.CodeOf(err) != connect.CodeNotFound {
+		t.Fatal(err)
+	}
+	if p, err := cart.History(ctx, "gone", 0, 0); err != nil || len(p.Events) != 0 {
+		t.Fatal(p, err)
+	}
+	if _, version, err := cart.State(ctx, "gone"); err != nil || version != 0 {
+		t.Fatal(version, err)
+	}
+	if _, err := c.CommitDecision(ctx, v.CommitDecisionRequest_builder{StreamType: "cart", StreamId: "gone", Command: "decline", CommandId: "denied", Rejection: []byte("denied")}.Build()); connect.CodeOf(err) != connect.CodeFailedPrecondition {
+		t.Fatalf("rejection on deleted ID: %v", err)
+	}
+	pair := v.CommitAtomicRequest_builder{Decisions: []*v.CommitDecisionRequest{
+		v.CommitDecisionRequest_builder{StreamType: "cart", StreamId: "other", Command: "pair", CommandId: "pair1", Events: []*v.DecidedEvent{v.DecidedEvent_builder{EventCase: "item"}.Build()}}.Build(),
+		v.CommitDecisionRequest_builder{StreamType: "cart", StreamId: "gone", Command: "pair", CommandId: "pair1"}.Build(),
+	}}.Build()
+	if _, err := c.CommitAtomic(ctx, pair); connect.CodeOf(err) != connect.CodeFailedPrecondition {
+		t.Fatal("deleted second stream", err)
+	}
+	if _, err := put("gone", "two", "cake"); connect.CodeOf(err) != connect.CodeFailedPrecondition {
+		t.Fatal(err)
+	}
+	if err := cart.Delete(ctx, "never"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := put("never", "three", "cake"); connect.CodeOf(err) != connect.CodeFailedPrecondition {
+		t.Fatal(err)
+	}
+	if _, err := put("alive", "four", "tea"); err != nil {
+		t.Fatal(err)
+	}
+	latest, err := c.ReadLatest(ctx, v.ReadLatestRequest_builder{Limit: 10}.Build())
+	if err != nil || len(latest.GetRecords()) != 1 || latest.GetRecords()[0].GetStreamId() != "alive" {
+		t.Fatal(latest, err)
+	}
+	for _, cut := range latest.GetCuts() {
+		p, err := c.ReadReplay(ctx, v.ReadReplayRequest_builder{Source: cut.GetSource(), Shard: cut.GetShard(), EndPosition: cut.GetEndPosition()}.Build())
+		if err != nil || !p.GetDone() {
+			t.Fatal(p, err)
+		}
+		for _, rec := range p.GetRecords() {
+			if rec.GetStreamId() != "alive" {
+				t.Fatal(rec)
+			}
+		}
+	}
+	seen := 0
+	for range 3 {
+		p, err := c.Pull(ctx, v.PullRequest_builder{Subscriber: "retired"}.Build())
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, rec := range p.GetRecords() {
+			if rec.GetStreamId() != "alive" {
+				t.Fatal(rec)
+			}
+			seen++
+		}
+		if p.GetGrantId() != "" {
+			if _, err := c.Ack(ctx, v.AckRequest_builder{Subscriber: "retired", GrantId: p.GetGrantId()}.Build()); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if seen != 1 {
+		t.Fatal(seen)
+	}
+	if p, err := c.Passed(ctx, v.PassedRequest_builder{Subscriber: "retired", Token: first}.Build()); err != nil || !p.GetPassed() {
+		t.Fatal(p, err)
+	}
+}
+
+// cellDeleteRace leaves the new event unacknowledged. It must either beat
+// deletion and prevent it or lose to the permanent marker.
+func cellDeleteRace(t *testing.T, c urdr.Cell) {
+	ctx := t.Context()
+	if err := c.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.StartSubscriber(ctx, v.StartSubscriberRequest_builder{Subscriber: "live"}.Build()); err != nil {
+		t.Fatal(err)
+	}
+	ready := make(chan struct{})
+	write, remove := make(chan error, 1), make(chan error, 1)
+	go func() {
+		<-ready
+		_, err := c.CommitDecision(ctx, v.CommitDecisionRequest_builder{StreamType: "cart", StreamId: "race", Command: "add", CommandId: "one", Events: []*v.DecidedEvent{v.DecidedEvent_builder{EventCase: "added"}.Build()}}.Build())
+		write <- err
+	}()
+	go func() {
+		<-ready
+		_, err := c.DeleteStream(ctx, v.DeleteStreamRequest_builder{StreamType: "cart", StreamId: "race", Reactors: []string{"live"}}.Build())
+		remove <- err
+	}()
+	close(ready)
+	w, d := <-write, <-remove
+	out, err := c.ReadHistory(ctx, v.ReadHistoryRequest_builder{StreamType: "cart", StreamId: "race"}.Build())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w == nil && connect.CodeOf(d) == connect.CodeFailedPrecondition && out.GetThroughVersion() == 1 {
+		return
+	}
+	if d == nil && connect.CodeOf(w) == connect.CodeFailedPrecondition && out.GetThroughVersion() == 0 {
+		return
+	}
+	t.Fatalf("write = %v, delete = %v, history = %v", w, d, out)
+}

@@ -454,9 +454,12 @@ read the actor with `urdr.ActorFrom(ctx)`.
     asks for the state at its event's or its command's version in the
     process that appended it reads nothing. The latest state is always
     read.
-  - `carts.Delete(ctx, id)` deletes events, snapshots, and recorded
-    steps once all reactors have passed
-    the stream's last event; future commands fail with `FailedPrecondition`.
+  - `carts.Delete(ctx, id)` deletes events, snapshots, unique claims and
+    recorded steps after every reactor registered in the calling App has
+    passed the stream's last event. Register every reactor that must see
+    those events. A lagging reactor or a new command on the deleted ID
+    returns `FailedPrecondition`. Deletion is idempotent. Even an ID with
+    no events stays reserved.
 
 ## 6. Reacting to events
 
@@ -1223,8 +1226,8 @@ lists. A Cell also runs `React`, `ReactTo`, `Command.Send`, `Step` and
 `StepResult`. Timers, `WithGiveUpAfter`, skipping and retrying are
 available on both databases. A keyed command with a generated stream ID
 derives the ID deterministically so a retry reaches the same stream.
-Two-stream commands and unique claims work across shards of one Cell. `Stream.Delete` still
-requires the embedded store.
+Two-stream commands and unique claims work across shards of one Cell. `Stream.Delete`
+checks the calling App's reactors on both databases.
 
 A successful `Await` means the observer acknowledged the event. A crash
 after the observer's own write can deliver the event again, so

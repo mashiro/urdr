@@ -1,0 +1,64 @@
+package urdrtest
+
+import (
+	"context"
+
+	v "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/internal/cellatomic"
+	"github.com/mashiro/urdr/internal/cellstate"
+	"github.com/mashiro/urdr/store"
+)
+
+// DeleteStream keeps each position in the shard while removing its contents.
+func (c *Cluster) DeleteStream(ctx context.Context, r *v.DeleteStreamRequest) (*v.DeleteStreamResponse, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if err := cellatomic.CheckDelete(r, c.accepts); err != nil {
+		return nil, err
+	}
+	ref := cellatomic.Ref(r)
+	j := int(store.Shard(ref, c.shards))
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	records := c.streams[ref]
+	if len(records) > 0 {
+		last, err := store.ParseEventKey(records[len(records)-1].GetPosition())
+		if err != nil {
+			return nil, err
+		}
+		for _, name := range r.GetReactors() {
+			if lane := c.lanes[laneKey{name, j}]; lane == nil || lane.ack < last.Seq {
+				return nil, cellatomic.Behind()
+			}
+		}
+		gone := map[string]bool{}
+		for _, rec := range records {
+			pos := rec.GetPosition()
+			gone[pos] = true
+			key, err := store.ParseEventKey(pos)
+			if err != nil {
+				return nil, err
+			}
+			c.logs[j][key.Seq-1] = v.ClusterRecord_builder{Position: pos}.Build()
+		}
+		for key := range c.state[int32(j)] {
+			if gone[cellstate.StepPosition(key)] {
+				delete(c.state[int32(j)], key)
+			}
+		}
+	}
+	for k := range c.snaps {
+		if k.stream == ref {
+			delete(c.snaps, k)
+		}
+	}
+	for k, owner := range c.claims {
+		if owner == ref {
+			delete(c.claims, k)
+		}
+	}
+	delete(c.streams, ref)
+	c.deleted[ref] = true
+	return &v.DeleteStreamResponse{}, nil
+}

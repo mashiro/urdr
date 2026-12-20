@@ -15,7 +15,9 @@ import (
 	"github.com/mashiro/urdr/store"
 )
 
-func TestADeletedStreamIsGoneForGood(t *testing.T) {
+func TestADeletedStreamIsGoneForGood(t *testing.T) { accountApps(t, testADeletedStreamIsGoneForGood) }
+
+func testADeletedStreamIsGoneForGood(t *testing.T, newFixture fixtureFactory) {
 	t.Parallel()
 	ctx := awaitCtx(t)
 	f := newFixture(t)
@@ -59,6 +61,10 @@ func TestADeletedStreamIsGoneForGood(t *testing.T) {
 // Retrying an event a reactor skipped, after its stream was deleted, clears
 // the skipped entry: there is nothing left to react to.
 func TestRetryingASkippedEventOfADeletedStreamClearsIt(t *testing.T) {
+	accountApps(t, testRetryingASkippedEventOfADeletedStreamClearsIt)
+}
+
+func testRetryingASkippedEventOfADeletedStreamClearsIt(t *testing.T, newFixture fixtureFactory) {
 	t.Parallel()
 	ctx := awaitCtx(t)
 	f := newFixture(t)
@@ -72,7 +78,9 @@ func TestRetryingASkippedEventOfADeletedStreamClearsIt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	eventually(t, "the reactor passes the event", func() bool { return passed(t, f.db, "skipper", res.Token) })
+	if err := skipper.Await(ctx, res.Token); err != nil {
+		t.Fatal(err)
+	}
 	if err := f.accounts.Delete(ctx, "1"); err != nil {
 		t.Fatal(err)
 	}
@@ -88,12 +96,21 @@ func TestRetryingASkippedEventOfADeletedStreamClearsIt(t *testing.T) {
 // refused too, and one appending several to a live stream stores them in
 // order.
 func TestSeveralEventsAtOnceToADeletedStreamAreRefused(t *testing.T) {
+	accountApps(t, testSeveralEventsAtOnceToADeletedStreamAreRefused)
+}
+
+func testSeveralEventsAtOnceToADeletedStreamAreRefused(t *testing.T, newFixture fixtureFactory) {
 	t.Parallel()
 	ctx := awaitCtx(t)
 	f := newFixture(t)
 	f.migrate(t)
 	// An app of its own: the fixture's binds DepositRequest already.
-	app := urdr.New(f.another())
+	var app *urdr.App
+	if f.cell != nil {
+		app = urdr.ConnectClient(f.cell)
+	} else {
+		app = urdr.New(f.another())
+	}
 	accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
 	twice := urdr.NewCommand(accounts, (*testv1.DepositRequest).GetAccountId,
 		func(_ Account, _ context.Context, cmd *testv1.DepositRequest) ([]*testv1.AccountEvent, error) {
@@ -193,11 +210,15 @@ func (s rejectSpy) Reject(ctx context.Context, o store.Outcome, at []store.Strea
 // answers the state at a version from them until a command of its own on
 // the stream finds it deleted.
 func TestTheKeptStateOfAStreamAnotherProcessDeletedGoesWithItsNextCommand(t *testing.T) {
+	accountApps(t, testTheKeptStateOfAStreamAnotherProcessDeletedGoesWithItsNextCommand)
+}
+
+func testTheKeptStateOfAStreamAnotherProcessDeletedGoesWithItsNextCommand(t *testing.T, newFixture fixtureFactory) {
 	t.Parallel()
 	ctx := awaitCtx(t)
 	f := newFixture(t)
 	f.migrate(t)
-	kept := newFixtureFor(f.db, f.another)
+	kept := f.anotherProcess()
 	for _, d := range []*fixture{f, kept} {
 		if _, err := d.deposit.Execute(ctx, depositReq("1", 10)); err != nil {
 			t.Fatal(err)

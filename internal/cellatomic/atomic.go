@@ -166,3 +166,24 @@ func Passed(ctx context.Context, r *v.PassedRequest, check func(context.Context,
 	}
 	return v.PassedResponse_builder{Passed: passed}.Build(), nil
 }
+
+// CheckDelete validates the stream and the registered reactors of the caller.
+func CheckDelete(r *v.DeleteStreamRequest, accepts func(string, string) bool) error {
+	if !accepts(r.GetStreamType(), r.GetStreamId()) {
+		return invalid()
+	}
+	for _, name := range r.GetReactors() {
+		if !valid(name) {
+			return invalid()
+		}
+	}
+	return nil
+}
+
+// Behind reports a deletion that would lose undelivered events.
+func Behind() error {
+	return connect.NewError(connect.CodeFailedPrecondition, "a reactor has not passed the stream yet")
+}
+
+// Deleted prevents a deleted ID from acquiring a new history.
+func Deleted() error { return connect.NewError(connect.CodeFailedPrecondition, "stream deleted") }

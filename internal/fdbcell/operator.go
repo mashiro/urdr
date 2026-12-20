@@ -35,6 +35,9 @@ func (g *gateway) ReadEvent(ctx context.Context, r *v.ReadEventRequest) (*v.Read
 		if _, err := g.decodeLogRow(j, g.key(j, "log"), fdb.KeyValue{Key: key, Value: raw}, rec); err != nil {
 			return nil, err
 		}
+		if !rec.HasEvent() || string(tx.Get(g.streamKey("head", streamRef(rec))).MustGet()) == deletedHead {
+			return nil, connect.NewError(connect.CodeNotFound, "no event at position")
+		}
 		rec.SetPosition(r.GetPosition())
 		return v.ReadEventResponse_builder{Record: rec}.Build(), nil
 	})
@@ -122,6 +125,7 @@ type reverseLane struct {
 	prefix    fdb.Key
 	rows      []fdb.KeyValue
 	remaining uint64
+	gone      store.StreamRef
 }
 
 func (g *gateway) captureLatest(ctx context.Context, withCuts bool) (*reverseScan, error) {
@@ -147,7 +151,11 @@ func (g *gateway) captureLatest(ctx context.Context, withCuts bool) (*reverseSca
 				return nil, err
 			}
 			ranges[j] = tx.GetRange(rng, fdb.RangeOptions{Limit: 1, Reverse: true})
-			scan.lanes = append(scan.lanes, reverseLane{shard: j, prefix: prefix, remaining: n - 1})
+			gone, err := g.deletingRef(tx, j, f.MustGet())
+			if err != nil {
+				return nil, err
+			}
+			scan.lanes = append(scan.lanes, reverseLane{shard: j, prefix: prefix, remaining: n - 1, gone: gone})
 		}
 		for i := range scan.lanes {
 			l := &scan.lanes[i]
@@ -209,7 +217,7 @@ func (s *reverseScan) walk(ctx context.Context, g *gateway, visit func(*v.Cluste
 			return err
 		}
 		rec.SetPosition(g.token(l.shard, stamp.Bytes()))
-		if !visit(rec) {
+		if rec.HasEvent() && streamRef(rec) != l.gone && !visit(rec) {
 			return nil
 		}
 		l.rows = l.rows[1:]

@@ -59,19 +59,15 @@ func (c *cell) CommitAtomic(ctx context.Context, req *v.CommitAtomicRequest) (*v
 		a.Uniques = append(a.Uniques, store.UniqueOp{Stream: refs[u.GetStreamIndex()], Namespace: u.GetNamespace(), Claim: u.GetClaim(), Release: u.GetRelease(), ReleaseAll: u.GetReleaseAll()})
 	}
 	c.purgeOutcomes(ctx)
-	var err error
-	if len(out.Rejection) > 0 {
-		err = c.db.Reject(ctx, out, out.Streams, a.Retention)
-	} else {
-		var records []store.Record
-		records, err = c.db.Append(ctx, a, nil)
-		if err == nil && len(records) > 0 {
-			keys := make([]store.EventKey, len(records))
-			for i, r := range records {
-				keys[i] = r.Key()
-			}
-			out.Token = store.FormatToken(keys...)
+	// Eventless decisions, including rejections, must check the deletion
+	// marker and their versions in the same transaction as the outcome.
+	records, err := c.db.Append(ctx, a, nil)
+	if err == nil && len(records) > 0 {
+		keys := make([]store.EventKey, len(records))
+		for i, r := range records {
+			keys[i] = r.Key()
 		}
+		out.Token = store.FormatToken(keys...)
 	}
 	replayed := errors.Is(err, store.ErrDuplicateCommand)
 	if replayed {

@@ -945,6 +945,10 @@ func appendResultSQL(n int64) string {
 // stream row, and marks it deleted. Under PostgreSQL SERIALIZABLE, concurrent
 // Append and Delete on the same stream strictly serialize.
 func (s *Store) Delete(ctx context.Context, stream store.StreamRef, followers []string) error {
+	return s.deleteStream(ctx, stream, followers, nil)
+}
+
+func (s *Store) deleteStream(ctx context.Context, stream store.StreamRef, followers []string, c *cell) error {
 	shard := store.Shard(stream, s.shards)
 	return s.runTx(ctx, func(tx pgx.Tx) error {
 		var maxSeq int64
@@ -958,10 +962,11 @@ func (s *Store) Delete(ctx context.Context, stream store.StreamRef, followers []
 		if maxSeq > 0 && len(followers) > 0 {
 			for _, f := range followers {
 				var fSeq int64
-				err := tx.QueryRow(ctx,
-					`SELECT seq FROM urdr_followers WHERE name = $1 AND shard = $2`,
-					f, shard,
-				).Scan(&fSeq)
+				query := `SELECT seq FROM urdr_followers WHERE name = $1 AND shard = $2`
+				if c != nil {
+					query = `SELECT checkpoint FROM urdr_grants WHERE name = $1 AND shard = $2`
+				}
+				err := tx.QueryRow(ctx, query, f, shard).Scan(&fSeq)
 				if errors.Is(err, pgx.ErrNoRows) {
 					fSeq = 0
 				} else if err != nil {
@@ -970,6 +975,11 @@ func (s *Store) Delete(ctx context.Context, stream store.StreamRef, followers []
 				if fSeq < maxSeq {
 					return store.ErrBehind
 				}
+			}
+		}
+		if c != nil && maxSeq > 0 {
+			if err := c.deleteSteps(ctx, tx, stream, shard); err != nil {
+				return err
 			}
 		}
 		var batch pgx.Batch

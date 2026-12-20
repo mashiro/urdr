@@ -180,6 +180,22 @@ reflect the pause without failing `/readyz`. Scheduled commands already in
 `urdr_schedule` still run when due, and streams with un-reacted events
 cannot be deleted until resumed and passed.
 
+### Deleting a stream through a Cell
+
+Run `Stream.Delete` from an App with all required reactors registered.
+Names left in storage by older releases alone do not protect events.
+An uninitialized reactor counts as having passed no events. Use
+`Await` to wait for the last event before retrying a refused deletion.
+Retrying a skipped event after deletion clears the skip without calling
+its handler. Command outcomes retain their normal expiration policy.
+
+FoundationDB hides the stream and releases claims before cleaning up
+the log. If a timeout interrupts a deletion, repeat it with the same
+ID to finish cleanup. A subsequent deletion on that shard also resumes
+the sweep. A large backlog of uncollected steps or a long history can
+extend cleanup. Deletion cannot retract events already delivered to an
+application or erase copies in its read models, caches or backups.
+
 ### A Signal or Leases outside PostgreSQL
 
 `postgres.WithSignal` and `postgres.WithLeases` accept `coord/redis` (or

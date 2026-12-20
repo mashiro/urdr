@@ -2,6 +2,7 @@ package cellstate
 
 import (
 	"context"
+	"strings"
 	"time"
 
 	"connectrpc.com/connect/v2"
@@ -235,4 +236,22 @@ func ForgetRetry(ctx context.Context, c Storage, name, pos string) error {
 		return nil
 	}
 	return err
+}
+
+// StepPosition extracts the scoped event position from a recorded step.
+// A retired reactor may have left effects behind after acknowledging.
+func StepPosition(key string) string {
+	rest, ok := strings.CutPrefix(key, "step/")
+	if !ok {
+		return ""
+	}
+	_, rest, ok = strings.Cut(rest, "/")
+	if !ok {
+		return ""
+	}
+	pos, _, ok := strings.Cut(rest, "/")
+	if !ok {
+		return ""
+	}
+	return pos
 }

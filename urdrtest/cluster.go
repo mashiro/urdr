@@ -41,6 +41,7 @@ type Cluster struct {
 	shards  int
 	logs    [][]*v1.ClusterRecord
 	streams map[store.StreamRef][]*v1.ClusterRecord
+	deleted map[store.StreamRef]bool
 	snaps   map[snapKey]*v1.StreamSnapshot
 	outs    map[outcomeKey]savedOutcome
 	claims  map[cellatomic.Key]store.StreamRef
@@ -110,6 +111,7 @@ func NewCluster(streamTypes ...string) *Cluster {
 		shards:  clusterTestShards,
 		logs:    make([][]*v1.ClusterRecord, clusterTestShards),
 		streams: map[store.StreamRef][]*v1.ClusterRecord{},
+		deleted: map[store.StreamRef]bool{},
 		snaps:   map[snapKey]*v1.StreamSnapshot{},
 		outs:    map[outcomeKey]savedOutcome{},
 		claims:  make(map[cellatomic.Key]store.StreamRef),
@@ -353,7 +355,15 @@ func (c *Cluster) Pull(ctx context.Context, req *v1.PullRequest) (*v1.PullRespon
 		c.grants[gid] = lk
 		recs := make([]*v1.ClusterRecord, 0, end-l.ack)
 		for idx := l.ack; idx < end; idx++ {
-			recs = append(recs, proto.CloneOf(c.logs[j][idx]))
+			if rec := c.logs[j][idx]; rec.HasEvent() {
+				recs = append(recs, proto.CloneOf(rec))
+			}
+		}
+		if len(recs) == 0 {
+			delete(c.grants, gid)
+			l.active = nil
+			l.ack = end
+			continue
 		}
 		return v1.PullResponse_builder{GrantId: gid, Records: recs}.Build(), nil
 	}
@@ -511,7 +521,7 @@ func (c *Cluster) ReadReplay(ctx context.Context, req *v1.ReadReplayRequest) (*v
 	var recs []*v1.ClusterRecord
 	for idx := afterSeq; idx < stop; idx++ {
 		rec := c.logs[j][idx]
-		if typ == "" || rec.GetStreamType() == typ {
+		if rec.HasEvent() && (typ == "" || rec.GetStreamType() == typ) {
 			recs = append(recs, proto.CloneOf(rec))
 		}
 	}

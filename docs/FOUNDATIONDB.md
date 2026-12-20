@@ -121,6 +121,24 @@ lanes and writes one generation marker and one audit entry on shard zero.
 It does not scan the failure records. A stale worker cannot restore a
 previous generation's failure.
 
+## Deleting streams
+
+`DeleteStream` checks the calling App's reactor positions and replaces
+the head with a permanent deletion marker. The same transaction releases
+claims, clears snapshots and saves the current directory head in one
+temporary `deleting` key on that shard. The low 63 bits of the shard
+counter still count every event. An atomic bit operation sets the high
+bit during cleanup so a grant reads the deletion cursor only while it
+is needed. Ordinary appends still add their event count atomically.
+
+Readers exclude the marked stream immediately. Cleanup checks outstanding
+step positions, then walks the frozen directory in transactions of at
+most 32 log rows. Each row becomes a digest of its exact key without
+event data. The last transaction removes the directory and cursor and
+clears the high bit. Audits count these tombstones and reject missing
+or misplaced ones. Replay and delivery advance across them without
+passing them to handlers. Repeat an interrupted deletion to finish it.
+
 ## Write and delivery limits
 
 Open atomically binds layout 18, a durable source ID, 1–256 shards and

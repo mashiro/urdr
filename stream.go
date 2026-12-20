@@ -16,6 +16,7 @@ import (
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
 
+	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/engine"
 	"github.com/mashiro/urdr/store"
 )
@@ -238,7 +239,7 @@ func (s *Stream[S, E]) foldAt(ctx context.Context, st store.Store, id string, up
 // process keeps, when it keeps them up to there: the events up to a version
 // do not change, so they serve even when the stream has more by now.
 func (s *Stream[S, E]) keptAt(id string, version uint64) (state S, ok bool) {
-	if s.app.remote != nil || version == 0 || !s.cacheable() {
+	if version == 0 || !s.cacheable() {
 		return state, false
 	}
 	kept, _, ok := s.app.cache.get(s.ref(id))
@@ -497,7 +498,7 @@ func (s *Stream[S, E]) StateAt(ctx context.Context, id string, version uint64) (
 // Delete permanently deletes a stream's events, snapshots, unique claims, and
 // steps once every reactor has passed it.
 func (s *Stream[S, E]) Delete(ctx context.Context, id string) error {
-	if s.app.remote != nil {
+	if s.app.remote != nil && s.app.remote.cell == nil {
 		return singleStoreError()
 	}
 	var followers []string
@@ -505,6 +506,12 @@ func (s *Stream[S, E]) Delete(ctx context.Context, id string) error {
 		followers = append(followers, r.name)
 	}
 	ctx, end := s.app.telemetry.start(ctx, "urdr.delete "+s.typ, streamAttr(s.ref(id).String()))
+	if s.app.remote != nil {
+		_, err := s.app.remote.cell.DeleteStream(ctx, v.DeleteStreamRequest_builder{StreamType: s.typ, StreamId: id, Reactors: followers}.Build())
+		end(err)
+		s.app.cache.forget(s.ref(id))
+		return err
+	}
 	err := s.app.engine.Store.Delete(ctx, s.ref(id), followers)
 	end(err)
 	s.app.cache.forget(s.ref(id))

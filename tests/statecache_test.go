@@ -170,6 +170,10 @@ func TestADecisionWithoutEventsIsMadeOnTheDatabasesState(t *testing.T) {
 }
 
 func TestACommandOnADeletedStreamIsRefused(t *testing.T) {
+	accountApps(t, testACommandOnADeletedStreamIsRefused)
+}
+
+func testACommandOnADeletedStreamIsRefused(t *testing.T, newFixture fixtureFactory) {
 	t.Parallel()
 	f := newFixture(t)
 	f.migrate(t)

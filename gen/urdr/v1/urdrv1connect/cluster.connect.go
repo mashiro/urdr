@@ -81,6 +81,9 @@ const (
 	// CellStateServiceApplyStateProcedure is the procedure name of the CellStateService's ApplyState
 	// RPC.
 	CellStateServiceApplyStateProcedure = "/urdr.v1.CellStateService/ApplyState"
+	// CellAtomicServiceDeleteStreamProcedure is the procedure name of the CellAtomicService's
+	// DeleteStream RPC.
+	CellAtomicServiceDeleteStreamProcedure = "/urdr.v1.CellAtomicService/DeleteStream"
 	// CellAtomicServiceCommitAtomicProcedure is the procedure name of the CellAtomicService's
 	// CommitAtomic RPC.
 	CellAtomicServiceCommitAtomicProcedure = "/urdr.v1.CellAtomicService/CommitAtomic"
@@ -875,6 +878,13 @@ func (h cellStateServiceHandler) applyState(ctx context.Context, _ connect.Spec,
 }
 
 var (
+	cellAtomicServiceDeleteStreamSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_urdr_v1_cluster_proto.Services().ByName("CellAtomicService").Methods().ByName("DeleteStream"),
+			Procedure:  CellAtomicServiceDeleteStreamProcedure,
+		}
+	})
 	cellAtomicServiceCommitAtomicSpec = sync.OnceValue(func() connect.Spec {
 		return connect.Spec{
 			StreamType: connect.StreamTypeUnary,
@@ -900,6 +910,7 @@ var (
 
 // CellAtomicServiceClient is a client for the urdr.v1.CellAtomicService service.
 type CellAtomicServiceClient interface {
+	DeleteStream(context.Context, *v1.DeleteStreamRequest) (*v1.DeleteStreamResponse, error)
 	CommitAtomic(context.Context, *v1.CommitAtomicRequest) (*v1.CommitAtomicResponse, error)
 	LookupAtomic(context.Context, *v1.LookupAtomicRequest) (*v1.LookupAtomicResponse, error)
 	LookupUnique(context.Context, *v1.LookupUniqueRequest) (*v1.LookupUniqueResponse, error)
@@ -913,6 +924,7 @@ func NewCellAtomicServiceClient(client *connect.Client) CellAtomicServiceClient 
 
 // CellAtomicServiceHandler is an implementation of the urdr.v1.CellAtomicService service.
 type CellAtomicServiceHandler interface {
+	DeleteStream(context.Context, *v1.DeleteStreamRequest) (*v1.DeleteStreamResponse, error)
 	CommitAtomic(context.Context, *v1.CommitAtomicRequest) (*v1.CommitAtomicResponse, error)
 	LookupAtomic(context.Context, *v1.LookupAtomicRequest) (*v1.LookupAtomicResponse, error)
 	LookupUnique(context.Context, *v1.LookupUniqueRequest) (*v1.LookupUniqueResponse, error)
@@ -923,6 +935,7 @@ type CellAtomicServiceHandler interface {
 func RegisterCellAtomicServiceHandler(server *connect.Server, svc CellAtomicServiceHandler) {
 	adapter := cellAtomicServiceHandler{svc: svc}
 	server.Register(
+		connect.Method{Spec: cellAtomicServiceDeleteStreamSpec(), Handler: adapter.deleteStream},
 		connect.Method{Spec: cellAtomicServiceCommitAtomicSpec(), Handler: adapter.commitAtomic},
 		connect.Method{Spec: cellAtomicServiceLookupAtomicSpec(), Handler: adapter.lookupAtomic},
 		connect.Method{Spec: cellAtomicServiceLookupUniqueSpec(), Handler: adapter.lookupUnique},
@@ -931,6 +944,10 @@ func RegisterCellAtomicServiceHandler(server *connect.Server, svc CellAtomicServ
 
 // UnimplementedCellAtomicServiceHandler returns CodeUnimplemented from all methods.
 type UnimplementedCellAtomicServiceHandler struct{}
+
+func (UnimplementedCellAtomicServiceHandler) DeleteStream(context.Context, *v1.DeleteStreamRequest) (*v1.DeleteStreamResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.CellAtomicService.DeleteStream is not implemented")
+}
 
 func (UnimplementedCellAtomicServiceHandler) CommitAtomic(context.Context, *v1.CommitAtomicRequest) (*v1.CommitAtomicResponse, error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.CellAtomicService.CommitAtomic is not implemented")
@@ -946,6 +963,14 @@ func (UnimplementedCellAtomicServiceHandler) LookupUnique(context.Context, *v1.L
 
 type cellAtomicServiceClient struct {
 	client *connect.Client
+}
+
+func (c *cellAtomicServiceClient) DeleteStream(ctx context.Context, req *v1.DeleteStreamRequest) (*v1.DeleteStreamResponse, error) {
+	var res v1.DeleteStreamResponse
+	if err := c.client.CallUnary(ctx, cellAtomicServiceDeleteStreamSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
 }
 
 func (c *cellAtomicServiceClient) CommitAtomic(ctx context.Context, req *v1.CommitAtomicRequest) (*v1.CommitAtomicResponse, error) {
@@ -973,6 +998,18 @@ func (c *cellAtomicServiceClient) LookupUnique(ctx context.Context, req *v1.Look
 }
 
 type cellAtomicServiceHandler struct{ svc CellAtomicServiceHandler }
+
+func (h cellAtomicServiceHandler) deleteStream(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.DeleteStreamRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.DeleteStream(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
 
 func (h cellAtomicServiceHandler) commitAtomic(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
 	var req v1.CommitAtomicRequest

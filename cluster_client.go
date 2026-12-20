@@ -119,6 +119,17 @@ func (s *Stream[S, E]) remoteFold(ctx context.Context, id string, through uint64
 				req.SetSnapshotStateVersion(s.snapshotVersion)
 			}
 			page, err = s.app.remote.ReadHistory(ctx, req)
+			// A deletion in another App invalidates an immutable prefix.
+			// Re-read from the beginning only when that prefix was refused.
+			if err != nil && through == 0 && version > 0 && connect.CodeOf(err) == connect.CodeInvalidArgument {
+				cache.forget(ref)
+				req.SetAfterVersion(0)
+				page, err = s.app.remote.ReadHistory(ctx, req)
+				if err == nil && page.GetThroughVersion() == 0 {
+					var empty S
+					return empty, 0, nil
+				}
+			}
 			if err != nil {
 				return state, version, err
 			}
@@ -229,6 +240,11 @@ func (c *Command[S, C]) executeRemote(ctx context.Context, cmd C, refs []store.S
 		} else if attempt > 0 || len(hash) > 0 {
 			req := c.remoteLookupRequest(refs[0], key, hash, ephemeral, expected)
 			lookup, err := c.app.remote.LookupDecision(ctx, req)
+			if err != nil && req.GetHistoryAfterVersion() > 0 && connect.CodeOf(err) == connect.CodeInvalidArgument {
+				c.app.cache.forget(refs[0])
+				req.SetHistoryAfterVersion(0)
+				lookup, err = c.app.remote.LookupDecision(ctx, req)
+			}
 			if err != nil {
 				last = err
 				if connect.CodeOf(err) == connect.CodeUnavailable {

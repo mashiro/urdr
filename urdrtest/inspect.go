@@ -28,7 +28,7 @@ func (c *Cluster) ReadEvent(ctx context.Context, r *v.ReadEventRequest) (*v.Read
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if k.Seq > uint64(len(c.logs[j])) {
+	if k.Seq > uint64(len(c.logs[j])) || !c.logs[j][k.Seq-1].HasEvent() {
 		return nil, connect.NewError(connect.CodeNotFound, "no event at position")
 	}
 	return v.ReadEventResponse_builder{Record: proto.CloneOf(c.logs[j][k.Seq-1])}.Build(), nil
@@ -46,7 +46,7 @@ func (c *Cluster) recent(typ string) ([]*v.ClusterRecord, []*v.ReplayCut) {
 		}
 		cuts = append(cuts, v.ReplayCut_builder{Source: c.source, Shard: int32(j), EndPosition: log[len(log)-1].GetPosition()}.Build())
 		for _, rec := range log {
-			if typ == "" || typ == rec.GetStreamType() {
+			if rec.HasEvent() && (typ == "" || typ == rec.GetStreamType()) {
 				records = append(records, rec)
 			}
 		}
@@ -111,5 +111,11 @@ func (c *Cluster) ReadActivity(ctx context.Context, r *v.ReadActivityRequest) (*
 			}
 		}
 	}
-	return a.Result(uint64(len(records))), nil
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var total uint64
+	for _, log := range c.logs {
+		total += uint64(len(log))
+	}
+	return a.Result(total), nil
 }

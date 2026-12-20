@@ -258,6 +258,10 @@ func (r *Reactor) retryCell(ctx context.Context, pos string) error {
 	cell := r.app.remote.cell
 	err := cellstate.Retry(ctx, cell, r.name, pos, func(ctx context.Context) error {
 		raw, err := cell.ReadEvent(ctx, v.ReadEventRequest_builder{Position: pos}.Build())
+		if connect.CodeOf(err) == connect.CodeNotFound {
+			// Deletion left no event to retry. Complete the skip instead.
+			return nil
+		}
 		if err != nil {
 			return err
 		}

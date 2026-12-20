@@ -155,7 +155,7 @@ func (g *gateway) pull(ctx context.Context, r *v.PullRequest, assigned int) (*v.
 			if !l.available(tail, g.clockNow()) {
 				continue
 			}
-			p, err := g.reserve(tx, name, j, l, tail)
+			p, err := g.reserve(tx, name, j, l, tail, tails[j].MustGet())
 			if err != nil {
 				return nil, err
 			}
@@ -175,7 +175,7 @@ func (g *gateway) pull(ctx context.Context, r *v.PullRequest, assigned int) (*v.
 }
 
 // reserve runs after the lane has been conflict-read and validated.
-func (g *gateway) reserve(tx fdb.Transaction, name string, j int, l lane, tail uint64) (*v.PullResponse, error) {
+func (g *gateway) reserve(tx fdb.Transaction, name string, j int, l lane, tail uint64, counter []byte) (*v.PullResponse, error) {
 	var err error
 	end := min(tail, l.Checkpoint+widePageSize)
 	if l.Active != nil {
@@ -193,12 +193,25 @@ func (g *gateway) reserve(tx fdb.Transaction, name string, j int, l lane, tail u
 	if l.Active != nil && (l.Active.End != end || l.Active.Start != l.Position || l.Active.Stop != records[len(records)-1].GetPosition()) {
 		return nil, gap()
 	}
+	stop := records[len(records)-1].GetPosition()
+	gone, err := g.deletingRef(tx, j, counter)
+	if err != nil {
+		return nil, err
+	}
+	records = slices.DeleteFunc(records, func(rec *v.ClusterRecord) bool { return !rec.HasEvent() || gone.Type != "" && streamRef(rec) == gone })
+	if len(records) == 0 {
+		l.Position = stop
+		l.Checkpoint = end
+		l.Active = nil
+		tx.Set(g.key(j, "lane", name), encode(l))
+		return new(v.PullResponse), nil
+	}
 	l.Generation++
 	now := g.clockNow().UTC()
 	l.Active = &grant{
 		grantToken: grantToken{
 			Start:      l.Position,
-			Stop:       records[len(records)-1].GetPosition(),
+			Stop:       stop,
 			Source:     g.source,
 			Subscriber: name,
 			Nonce:      rand.Text(),
@@ -312,7 +325,7 @@ func (g *gateway) ack(ctx context.Context, r *v.AckRequest, advance bool) (*v.Pu
 				if l.Generation == math.MaxUint64 {
 					return nil, gap()
 				}
-				p, e := g.reserve(tx, name, ticket.Shard, l, tail)
+				p, e := g.reserve(tx, name, ticket.Shard, l, tail, counter.MustGet())
 				if e != nil {
 					return nil, e
 				}
@@ -436,6 +449,10 @@ func (g *gateway) readReplay(ctx context.Context, r *v.ReadReplayRequest, audit 
 		}
 		rng.End = append(g.key(j, "log", endStamp), 0)
 		iter := tx.GetRange(rng, fdb.RangeOptions{Limit: limit, Mode: fdb.StreamingModeLarge}).Iterator()
+		pending, err := g.pendingDelete(tx, j)
+		if err != nil {
+			return nil, err
+		}
 		var records []*v.ClusterRecord
 		var lastStamp tuple.Versionstamp
 		var lastPos string
@@ -460,7 +477,7 @@ func (g *gateway) readReplay(ctx context.Context, r *v.ReadReplayRequest, audit 
 			rec.SetPosition(pos)
 			lastStamp, lastPos = s, pos
 			scanned++
-			if typ == "" || rec.GetStreamType() == typ {
+			if rec.HasEvent() && (pending == nil || pending.Ref != streamRef(rec)) && (typ == "" || rec.GetStreamType() == typ) {
 				records = append(records, rec)
 			}
 		}
