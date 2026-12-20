@@ -97,6 +97,23 @@ func (s *localStore) Skipped(ctx context.Context, name string) (out []store.Skip
 }
 
 func (s *localStore) RetryReaction(ctx context.Context, name string, key store.EventKey, react store.RetryFunc) error {
+	// Serialize retries of the same skipped event across operators. The
+	// comparison below still fences a replacement if the lease is lost.
+	for {
+		lease, ok, err := s.AcquireLease(ctx, "retry/"+key.String()+"/"+name)
+		if err != nil {
+			return err
+		}
+		if ok {
+			defer func() { _ = lease.Release(context.Background()) }()
+			break
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
 	var rec store.Record
 	var before skip
 	var exists bool

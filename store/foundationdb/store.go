@@ -26,7 +26,7 @@ type localStore struct {
 	shards         int
 	config         []byte
 	heads          atomic.Pointer[[]uint64]
-	tracer         trace.Tracer
+	tracer         atomic.Pointer[trace.Tracer]
 }
 
 type transaction struct {
@@ -50,7 +50,8 @@ func OpenStore(path, domain, source string, shards int) (store.Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &localStore{db: db, domain: domain, source: source, shards: shards, config: tuple.Tuple{"store-v1", source, shards}.Pack(), tracer: otel.Tracer("urdr/foundationdb")}
+	s := &localStore{db: db, domain: domain, source: source, shards: shards, config: tuple.Tuple{"store-v1", source, shards}.Pack()}
+	s.Trace(otel.GetTracerProvider())
 	err = s.run(context.Background(), func(t *transaction) error { return t.binding(true) })
 	if err != nil {
 		return nil, err
@@ -189,7 +190,12 @@ func (t *transaction) put(k tuple.Tuple, v any) {
 	t.db.Set(key, raw)
 }
 
-func (t *transaction) number(k tuple.Tuple) uint64 { var n uint64; t.get(k, &n); return n }
+func (t *transaction) number(k tuple.Tuple) uint64 {
+	var n uint64
+	t.get(k, &n)
+	return n
+}
+
 func (t *transaction) rows(k tuple.Tuple) []fdb.KeyValue {
 	return t.db.GetRange(k, fdb.RangeOptions{}).GetSliceOrPanic()
 }
@@ -222,7 +228,10 @@ func (s *localStore) Migrate(ctx context.Context, also func(context.Context, sto
 }
 
 func (s *localStore) Ping(ctx context.Context) error { return s.Migrate(ctx, nil) }
-func (s *localStore) Trace(tp trace.TracerProvider)  { s.tracer = tp.Tracer("urdr/foundationdb") }
+func (s *localStore) Trace(tp trace.TracerProvider) {
+	tracer := tp.Tracer("urdr/foundationdb")
+	s.tracer.Store(&tracer)
+}
 
 var errTaken = errors.New("unique value already claimed")
 

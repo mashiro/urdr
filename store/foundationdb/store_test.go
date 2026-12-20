@@ -49,8 +49,9 @@ func TestStore(t *testing.T) {
 			err := s.run(t.Context(), func(tx *transaction) error {
 				past := time.Now().Add(-time.Hour)
 				for _, sc := range tx.schedules() {
+					tx.removeSchedule(sc)
 					sc.Next = past
-					tx.put(tx.key("schedule", sc.Key), sc)
+					tx.saveSchedule(sc)
 				}
 				for _, r := range list[request](tx, tx.key("request")) {
 					r.Claim = past
@@ -87,5 +88,35 @@ func TestLargeRecord(t *testing.T) {
 	}
 	if err := s.Delete(t.Context(), ref, nil); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestStoreReservations(t *testing.T) {
+	for _, legacyFirst := range []bool{true, false} {
+		domain, source := rand.Text(), rand.Text()
+		if legacyFirst {
+			if _, err := Open(clusterFile, domain, source, 2, "cart"); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := OpenStore(clusterFile, domain, source, 2); err == nil {
+				t.Fatal("accepted legacy domain")
+			}
+			continue
+		}
+		if _, err := OpenStore(clusterFile, domain, source, 2); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Open(clusterFile, domain, source, 2, "cart"); err == nil {
+			t.Fatal("accepted embedded domain")
+		}
+		if _, err := OpenStore(clusterFile, rand.Text(), source, 2); err == nil {
+			t.Fatal("accepted reused source")
+		}
+		if _, err := OpenStore(clusterFile, domain, rand.Text(), 2); err == nil {
+			t.Fatal("accepted changed source")
+		}
+		if _, err := OpenStore(clusterFile, domain, source, 4); err == nil {
+			t.Fatal("accepted changed shard count")
+		}
 	}
 }

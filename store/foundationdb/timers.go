@@ -5,19 +5,33 @@ package foundationdb
 import (
 	"cmp"
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/apple/foundationdb/bindings/go/src/fdb"
 	"github.com/mashiro/urdr/coord"
 	"github.com/mashiro/urdr/store"
 )
+
+// The timer worker needs only the earliest deadlines, even with many
+// future commands. Keep the ordered index and the claim in one transaction.
+func (t *transaction) removeSchedule(sc store.Scheduled) {
+	t.clear(t.key("schedule", sc.Key))
+	t.db.Clear(t.key("due", sc.Next.Unix(), sc.Next.Nanosecond(), sc.Key))
+}
+
+func (t *transaction) saveSchedule(sc store.Scheduled) {
+	t.put(t.key("schedule", sc.Key), sc)
+	t.db.Set(t.key("due", sc.Next.Unix(), sc.Next.Nanosecond(), sc.Key), []byte(sc.Key))
+}
 
 func (t *transaction) schedule(sc store.Scheduled) {
 	sc.Next = sc.Due
 	sc.Claim = time.Time{}
 	sc.Attempts = 0
-	t.put(t.key("schedule", sc.Key), sc)
+	t.saveSchedule(sc)
 	t.signal(coord.NoticeScheduled)
 }
 
@@ -47,7 +61,7 @@ func (s *localStore) ChangeTimer(ctx context.Context, w store.Writer, c store.Ti
 			sk := t.key("schedule", old.Schedule.Key)
 			var sc store.Scheduled
 			if t.get(sk, &sc) && sc.Timer == c.Timer {
-				t.clear(sk)
+				t.removeSchedule(sc)
 			}
 		}
 	}
@@ -57,6 +71,10 @@ func (s *localStore) ChangeTimer(ctx context.Context, w store.Writer, c store.Ti
 	if c.Schedule != nil {
 		sc := *c.Schedule
 		sc.Timer = c.Timer
+		var prev store.Scheduled
+		if t.get(t.key("schedule", sc.Key), &prev) {
+			t.removeSchedule(prev)
+		}
 		t.schedule(sc)
 		c.Schedule = &store.Scheduled{Key: sc.Key}
 	}
@@ -82,12 +100,18 @@ func (s *localStore) Due(ctx context.Context, n int) (out []store.Scheduled, nex
 		now := time.Now().UTC()
 		out = nil
 		next = -1
-		for _, sc := range t.schedules() {
+		rows := t.db.GetRange(t.key("due"), fdb.RangeOptions{Limit: n + 1}).GetSliceOrPanic()
+		for _, row := range rows {
+			var sc store.Scheduled
+			if !t.get(t.key("schedule", string(row.Value)), &sc) {
+				return errors.New("dangling timer deadline")
+			}
 			if !sc.Next.After(now) && len(out) < n {
+				t.db.Clear(row.Key)
 				sc.Claim = now.Add(time.Minute)
 				out = append(out, sc)
 				sc.Next = sc.Claim
-				t.put(t.key("schedule", sc.Key), sc)
+				t.saveSchedule(sc)
 			}
 			if sc.Next.After(now) && (next < 0 || sc.Next.Sub(now) < next) {
 				next = sc.Next.Sub(now)
@@ -105,13 +129,12 @@ func (s *localStore) finish(ctx context.Context, sc store.Scheduled, retry bool)
 		if sc.Claim.IsZero() || !t.get(k, &cur) || !sc.Claim.Equal(cur.Claim) {
 			return nil
 		}
+		t.removeSchedule(cur)
 		if retry {
 			cur.Next = time.Now().UTC().Add(min(time.Hour, time.Second<<min(cur.Attempts, 12)))
 			cur.Attempts++
 			cur.Claim = time.Time{}
-			t.put(k, cur)
-		} else {
-			t.clear(k)
+			t.saveSchedule(cur)
 		}
 		return nil
 	})
@@ -126,7 +149,13 @@ func (s *localStore) PutOff(ctx context.Context, sc store.Scheduled) error {
 }
 
 func (s *localStore) Unschedule(ctx context.Context, key string) error {
-	return s.run(ctx, func(t *transaction) error { t.clear(t.key("schedule", key)); return nil })
+	return s.run(ctx, func(t *transaction) error {
+		var sc store.Scheduled
+		if t.get(t.key("schedule", key), &sc) {
+			t.removeSchedule(sc)
+		}
+		return nil
+	})
 }
 
 func (s *localStore) CancelScheduled(ctx context.Context, key, actor string) error {
@@ -136,7 +165,7 @@ func (s *localStore) CancelScheduled(ctx context.Context, key, actor string) err
 		if !t.get(k, &sc) {
 			return store.ErrNotScheduled
 		}
-		t.clear(k)
+		t.removeSchedule(sc)
 		t.instant(store.RequestUnschedule, key, store.EventKey{}, actor)
 		return nil
 	})

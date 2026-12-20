@@ -112,6 +112,7 @@ func (s *localStore) SeenHeads() []uint64 {
 }
 
 func (s *localStore) Listen(ctx context.Context, notify func(coord.Notice)) error {
+	var previousHeads []uint64
 	var prev [coord.NoticeRequested + 1]string
 	ticker := time.NewTicker(50 * time.Millisecond)
 	defer ticker.Stop()
@@ -128,11 +129,23 @@ func (s *localStore) Listen(ctx context.Context, notify func(coord.Notice)) erro
 		if err != nil {
 			return err
 		}
-		old := s.heads.Swap(&heads)
+		// Concurrent listeners may complete out of order. Never regress the
+		// high-water mark already advertised to an engine.
+		for {
+			old := s.heads.Load()
+			if old != nil {
+				for i, n := range *old {
+					heads[i] = max(heads[i], n)
+				}
+			}
+			if s.heads.CompareAndSwap(old, &heads) {
+				break
+			}
+		}
 		if first {
 			notify(coord.NoticeListening)
 		} else {
-			if old == nil || !slices.Equal(*old, heads) {
+			if !slices.Equal(previousHeads, heads) {
 				notify(coord.NoticeEvents)
 			}
 			for n := coord.NoticeAdvanced; n <= coord.NoticeRequested; n++ {
@@ -141,6 +154,7 @@ func (s *localStore) Listen(ctx context.Context, notify func(coord.Notice)) erro
 				}
 			}
 		}
+		previousHeads = heads
 		prev = cur
 		select {
 		case <-ctx.Done():

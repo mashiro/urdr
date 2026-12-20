@@ -28,6 +28,7 @@ package storetest
 import (
 	"context"
 	"fmt"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -100,6 +101,7 @@ func TestStore(t *testing.T, newHarness func(t *testing.T) Harness) {
 
 // env is one test on its database.
 type env struct {
+	observation atomic.Uint64
 	*testing.T
 	h   Harness
 	ctx context.Context
@@ -139,13 +141,19 @@ func (e *env) seen(tag string) []store.EventKey {
 	}
 	var keys []store.EventKey
 	for _, r := range rows {
-		keys = append(keys, r.Key)
+		key, err := store.ParseEventKey(r.Error)
+		if err != nil {
+			e.Fatal(err)
+		}
+		keys = append(keys, key)
 	}
 	return keys
 }
+
+// Use a fresh key for every write so an upsert cannot hide a duplicate.
 func (e *env) see(ctx context.Context, w store.Writer, tag string, keys ...store.EventKey) error {
 	for _, key := range keys {
-		if err := e.s.Skip(ctx, w, "seen/"+tag, key, "seen"); err != nil {
+		if err := e.s.Skip(ctx, w, "seen/"+tag, store.EventKey{Seq: e.observation.Add(1)}, key.String()); err != nil {
 			return err
 		}
 	}

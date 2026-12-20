@@ -15,7 +15,11 @@ func (t *transaction) position(name string, sh int16) uint64 {
 	return t.number(t.key("position", name, sh))
 }
 
-func (t *transaction) paused(name string) bool { var v string; return t.get(t.key("paused", name), &v) }
+func (t *transaction) paused(name string) bool {
+	var v string
+	return t.get(t.key("paused", name), &v)
+}
+
 func (s *localStore) Seed(ctx context.Context, names map[string]bool) error {
 	return s.run(ctx, func(t *transaction) error {
 		for name, newOnly := range names {
@@ -154,7 +158,7 @@ var errMoved = errors.New("follower advanced")
 
 func (s *localStore) react(ctx context.Context, name string, sh int16, from uint64, rs []store.Record, steps []store.Step, react store.ReactFunc) (done int, paused bool, err error) {
 	if len(rs) > 0 {
-		_, span := s.tracer.Start(ctx, "urdr.fdb.react")
+		_, span := (*s.tracer.Load()).Start(ctx, "urdr.fdb.react")
 		defer span.End()
 	}
 	for done < len(rs) {
