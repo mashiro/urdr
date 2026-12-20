@@ -315,11 +315,7 @@ func rejectAt[S any](ctx context.Context, e *Engine, c Command[S], rej *connect.
 	if c.Key == "" {
 		return Result[S]{}, false, rej
 	}
-	status := &statuspb.Status{Code: int32(rej.Code()), Message: rej.Message()}
-	for _, detail := range rej.Details() {
-		status.Details = append(status.Details, connectproto.ErrorDetailToAny(detail))
-	}
-	data, err := proto.Marshal(status)
+	data, err := MarshalRejection(rej)
 	if err != nil {
 		return Result[S]{}, false, Failure(err)
 	}
@@ -367,17 +363,9 @@ func replay[S any](ctx context.Context, c Command[S], o store.Outcome) (Result[S
 		return Result[S]{}, idReused()
 	}
 	if len(o.Rejection) > 0 {
-		status := new(statuspb.Status)
-		if err := proto.Unmarshal(o.Rejection, status); err != nil {
+		rejection, err := UnmarshalRejection(o.Rejection)
+		if err != nil {
 			return Result[S]{}, Failure(err)
-		}
-		rejection := connect.NewError(connect.Code(status.GetCode()), status.GetMessage())
-		for _, a := range status.GetDetails() {
-			detail, err := connectproto.NewErrorDetail(a)
-			if err != nil {
-				return Result[S]{}, Failure(err)
-			}
-			rejection = rejection.WithDetail(detail)
 		}
 		return Result[S]{Streams: streams, Replayed: true}, rejection
 	}
@@ -396,6 +384,32 @@ func replay[S any](ctx context.Context, c Command[S], o store.Outcome) (Result[S
 		Token:    o.Token,
 		State:    state,
 	}, nil
+}
+
+// MarshalRejection encodes a command rejection as a google.rpc.Status.
+func MarshalRejection(rej *connect.Error) ([]byte, error) {
+	status := &statuspb.Status{Code: int32(rej.Code()), Message: rej.Message()}
+	for _, detail := range rej.Details() {
+		status.Details = append(status.Details, connectproto.ErrorDetailToAny(detail))
+	}
+	return proto.Marshal(status)
+}
+
+// UnmarshalRejection restores a recorded rejection and its ordered details.
+func UnmarshalRejection(data []byte) (*connect.Error, error) {
+	status := new(statuspb.Status)
+	if err := proto.Unmarshal(data, status); err != nil {
+		return nil, err
+	}
+	rejection := connect.NewError(connect.Code(status.GetCode()), status.GetMessage())
+	for _, a := range status.GetDetails() {
+		detail, err := connectproto.NewErrorDetail(a)
+		if err != nil {
+			return nil, err
+		}
+		rejection = rejection.WithDetail(detail)
+	}
+	return rejection, nil
 }
 
 // Rejection returns err as a *connect.Error (wrapping non-Connect errors as

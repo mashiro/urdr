@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -851,5 +852,62 @@ func TestRemoteReplayRetriesTransientUnavailable(t *testing.T) {
 	}
 	if stub.captureAttempts.Load() != 2 || stub.readAttempts.Load() != 3 {
 		t.Fatalf("attempts capture=%d read=%d, want 2, 3", stub.captureAttempts.Load(), stub.readAttempts.Load())
+	}
+}
+
+type rejectionCluster struct {
+	stubHistoryReplayCluster
+	rejection []byte
+}
+
+func (s *rejectionCluster) LookupDecision(context.Context, *v1.LookupDecisionRequest) (*v1.LookupDecisionResponse, error) {
+	res := v1.LookupDecisionResponse_builder{}.Build()
+	if s.rejection != nil {
+		res.SetOutcome(v1.CommitDecisionResponse_builder{Replayed: true, Rejection: s.rejection}.Build())
+	}
+	return res, nil
+}
+
+func (s *rejectionCluster) CommitDecision(_ context.Context, req *v1.CommitDecisionRequest) (*v1.CommitDecisionResponse, error) {
+	s.rejection = req.GetRejection()
+	return v1.CommitDecisionResponse_builder{Rejection: s.rejection}.Build(), nil
+}
+
+func TestRemoteRecordedRejection(t *testing.T) {
+	t.Parallel()
+	stub := new(rejectionCluster)
+	stream := urdr.NewStream[tasks.Task, *task.TaskEvent](urdr.ConnectClient(stub), "task")
+	rejection := connect.NewError(connect.CodeInvalidArgument, "bad").
+		WithDetail(&connect.ErrorDetail{Type: "A", Value: []byte{8, 1}}).
+		WithDetail(&connect.ErrorDetail{Type: "B", Value: []byte{8, 2}})
+	calls := 0
+	cmd := urdr.NewCommand(stream, (*task.CreateTaskRequest).GetTaskId, func(tasks.Task, context.Context, *task.CreateTaskRequest) ([]*task.TaskEvent, error) {
+		calls++
+		return nil, rejection
+	}, urdr.WithCommandID((*task.CreateTaskRequest).GetCommandId, (*task.CreateTaskRequest).SetCommandId))
+	req := task.CreateTaskRequest_builder{TaskId: "1", CommandId: "key", Title: "first"}.Build()
+	var zero urdr.Result[tasks.Task]
+	for i := range 2 {
+		res, err := cmd.Execute(t.Context(), req)
+		var got *connect.Error
+		if !reflect.DeepEqual(res, zero) || !errors.As(err, &got) || got.Code() != rejection.Code() || got.Message() != rejection.Message() || !reflect.DeepEqual(got.Details(), rejection.Details()) {
+			t.Fatalf("attempt %d = %+v, %v", i, res, err)
+		}
+	}
+	if calls != 1 {
+		t.Fatalf("decisions = %d, want 1", calls)
+	}
+	// A stored google.rpc.Status with two unregistered detail types.
+	const wire = "\x08\x03\x12\x03bad" +
+		"\x1a\x1b\x0a\x15type.googleapis.com/A\x12\x02\x08\x01" +
+		"\x1a\x1b\x0a\x15type.googleapis.com/B\x12\x02\x08\x02"
+	if string(stub.rejection) != wire {
+		t.Fatalf("committed rejection = %q", stub.rejection)
+	}
+	stub.rejection = []byte{0xff}
+	res, err := cmd.Execute(t.Context(), req)
+	var wrapped *connect.Error
+	if !reflect.DeepEqual(res, zero) || !errors.Is(err, proto.Error) || errors.As(err, &wrapped) {
+		t.Fatalf("corrupt replay = %+v, %v", res, err)
 	}
 }
