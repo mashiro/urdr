@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"github.com/mashiro/urdr"
-	"github.com/mashiro/urdr/examples/backend"
+	"github.com/mashiro/urdr/backend"
 	task "github.com/mashiro/urdr/examples/starter/gen/tasks/v1"
 	"github.com/mashiro/urdr/examples/starter/tasks"
 	"github.com/mashiro/urdr/store/postgres/postgrestest"
@@ -28,15 +28,7 @@ func TestPostgres(t *testing.T) {
 	}
 }
 
-func TestPostgresError(t *testing.T) {
-	cfg := backend.Postgres{URL: "postgres://%"}
-	app, closeDB, err := cfg.Open(t.Context())
-	if err == nil || app != nil || closeDB != nil {
-		t.Fatal("expected only an open error")
-	}
-}
-
-func exercise(t *testing.T, open func(context.Context, ...urdr.Option) (*urdr.App, func(), error)) *urdr.App {
+func exercise(t *testing.T, open backend.OpenFunc) *urdr.App {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(urdr.WithActor(t.Context(), "alice"), 15*time.Second)
 	defer cancel()

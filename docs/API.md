@@ -38,13 +38,13 @@ Design rules:
 
 ### Choosing a database at startup
 
-The [backend example](../examples/backend) keeps the choice in application
-startup. A PostgreSQL-only build needs just the first assignment. With
-`-tags=fdb` and the [native client](FOUNDATIONDB.md), select either
-method at runtime.
+Import [`github.com/mashiro/urdr/backend`](../backend). Both configurations
+provide an `Open` method with the `backend.OpenFunc` signature. For a
+PostgreSQL-only build, omit the `if` block. With `-tags=fdb` and the
+[native client](FOUNDATIONDB.md), select either method at runtime.
 
 ```go
-open := backend.Postgres{URL: databaseURL}.Open
+var open backend.OpenFunc = backend.Postgres{URL: databaseURL}.Open
 if useFoundationDB {
     open = backend.FoundationDB{
         ClusterFile: clusterFile, Domain: "work", Source: "work-east-1",
@@ -67,22 +67,30 @@ with `Check`, then run workers. Use `Execute`, `State` and the reactor's
 the token. A crash after a write can still cause redelivery, so deduplicate
 external effects by `Delivery.Position`. Stop workers before returning.
 
-PostgreSQL opens a new pool and passes its store to `urdr.New`. Cleanup
-closes only that pool. FoundationDB calls `foundationdb.Open` and passes
-the client to `urdr.ConnectClient`. Cancellation is checked before binding
-and cannot interrupt the binding call. The binding caches handles, the
-client exposes no Close method and cleanup is a no-op. Both paths return
-open errors directly. Use the original constructors for caller-owned
-connections or `foundationdb.OpenWithOptions` for custom retention.
+Both methods pass App options through and return open errors unchanged,
+with a nil App and nil cleanup on error. After success, defer cleanup
+immediately so it also runs if migration, checks or registration fail.
+
+- PostgreSQL uses `postgres.Open` with the supplied context and store
+  options. A failed ping closes the new pool. If `urdr.New` panics, the
+  opener closes the pool and the panic propagates. On success the caller
+  owns that pool until cleanup. Canceling the context does not close it.
+  Use `postgres.New` and `urdr.New` for a caller-supplied pool.
+- FoundationDB checks cancellation before calling `foundationdb.Open`.
+  Cancellation cannot interrupt the synchronous bind. The Go binding
+  caches handles by cluster file and the client passed to
+  `urdr.ConnectClient` exposes no Close method. Cleanup does nothing and
+  does not undo the durable binding. Use `foundationdb.OpenWithOptions`
+  and `urdr.ConnectClient` for custom retention.
 
 FoundationDB fixes the source, shard count and stream set on first open.
 Its `Migrate` does nothing and `Store` returns nil. Use PostgreSQL for
 two-stream commands, Unique, transactional callbacks, timers and recorded
 steps. The example uses reactor observers for subscriptions.
 
-Run `mise run test ./examples/backend` for PostgreSQL. For FoundationDB,
+Run `mise run test ./backend ./examples/backend` for PostgreSQL. For FoundationDB,
 point `URDR_TEST_FDB_CLUSTER_FILE` at a disposable 8.0.1 cluster file and
-run `go test -tags=fdb -run FoundationDB ./examples/backend`. Each run
+run `go test -tags=fdb -run FoundationDB ./backend ./examples/backend`. Each run
 creates a new domain there.
 
 ## 1. Proto

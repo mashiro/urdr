@@ -3,12 +3,11 @@
 package backend_test
 
 import (
-	"context"
 	"os"
 	"testing"
 
 	"github.com/mashiro/urdr"
-	"github.com/mashiro/urdr/examples/backend"
+	"github.com/mashiro/urdr/backend"
 )
 
 func TestFoundationDB(t *testing.T) {
@@ -23,14 +22,5 @@ func TestFoundationDB(t *testing.T) {
 	app, closeDB, err := cfg.Open(t.Context())
 	if err == nil || app != nil || closeDB != nil {
 		t.Fatal("expected only a binding error")
-	}
-}
-
-func TestFoundationDBCanceled(t *testing.T) {
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-	app, closeDB, err := (backend.FoundationDB{}).Open(ctx)
-	if err != context.Canceled || app != nil || closeDB != nil {
-		t.Fatal("expected cancellation before binding", err)
 	}
 }
