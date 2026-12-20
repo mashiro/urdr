@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/mashiro/urdr"
+	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
 	"github.com/mashiro/urdr/store"
 	"github.com/mashiro/urdr/store/postgres"
@@ -199,6 +200,13 @@ func accountFixture(db *pgxpool.Pool, another func() store.Store, app *urdr.App)
 // readable waits until the log has n events to read.
 func (f *fixture) readable(t *testing.T, n int) {
 	t.Helper()
+	if f.cell != nil {
+		res, err := f.cell.ReadLatest(t.Context(), urdrv1.ReadLatestRequest_builder{Limit: uint32(n)}.Build())
+		if err != nil || len(res.GetRecords()) != n {
+			t.Fatal(res, err)
+		}
+		return
+	}
 	log := f.another()
 	eventually(t, "the log has the events to read", func() bool {
 		records, _, err := log.ReadAfter(t.Context(), nil, nil, n)

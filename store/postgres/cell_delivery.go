@@ -27,7 +27,7 @@ func (c *cell) seed(ctx context.Context, name string, latest bool) error {
 const claimLane = `
 WITH candidate AS (
  SELECT g.shard, s.seq FROM urdr_grants g JOIN urdr_shards s USING(shard)
- WHERE g.name=$1 AND g.checkpoint<s.seq
+ WHERE g.name=$1 AND NOT g.paused AND g.checkpoint<s.seq
  AND (g.grant_id IS NULL OR g.expires_at<=clock_timestamp())
  ORDER BY g.issued_at NULLS FIRST,g.shard
  LIMIT 1 FOR UPDATE OF g SKIP LOCKED
@@ -135,7 +135,7 @@ func (c *cell) Passed(ctx context.Context, r *v.PassedRequest) (*v.PassedRespons
 }
 
 func (c *cell) SubscriberProgress(ctx context.Context, names []string) ([]urdr.Progress, error) {
-	rows, err := c.db.pool.Query(ctx, `SELECT n.name,sum(s.seq)::bigint,sum(s.seq-coalesce(g.checkpoint,0))::bigint
+	rows, err := c.db.pool.Query(ctx, `SELECT n.name,sum(s.seq)::bigint,sum(s.seq-coalesce(g.checkpoint,0))::bigint,coalesce(bool_or(g.paused),false)
  FROM unnest($1::text[]) WITH ORDINALITY n(name,i) CROSS JOIN urdr_shards s
  LEFT JOIN urdr_grants g ON g.name=n.name AND g.shard=s.shard
  GROUP BY n.i,n.name ORDER BY n.i`, names)
@@ -146,7 +146,7 @@ func (c *cell) SubscriberProgress(ctx context.Context, names []string) ([]urdr.P
 	var out []urdr.Progress
 	for rows.Next() {
 		p := urdr.Progress{Source: c.source}
-		if err := rows.Scan(&p.Name, &p.TotalEvents, &p.Behind); err != nil {
+		if err := rows.Scan(&p.Name, &p.TotalEvents, &p.Behind, &p.Paused); err != nil {
 			return nil, storageError(err)
 		}
 		out = append(out, p)
@@ -223,4 +223,30 @@ func (c *cell) ReadReplay(ctx context.Context, r *v.ReadReplayRequest) (*v.ReadR
 	}
 	next := store.ScopePosition(c.source, store.EventKey{Shard: end.Shard, Seq: stop}.String())
 	return v.ReadReplayResponse_builder{Records: records, NextPosition: next, Done: stop == end.Seq}.Build(), nil
+}
+
+func (c *cell) StartSubscriber(ctx context.Context, r *v.StartSubscriberRequest) (*v.StartSubscriberResponse, error) {
+	if !validName(r.GetSubscriber()) {
+		return nil, invalidCellRequest()
+	}
+	if err := c.seed(ctx, r.GetSubscriber(), r.GetFromNow()); err != nil {
+		return nil, storageError(err)
+	}
+	return &v.StartSubscriberResponse{}, nil
+}
+
+func (c *cell) PauseSubscriber(ctx context.Context, r *v.PauseSubscriberRequest) (*v.PauseSubscriberResponse, error) {
+	if !validName(r.GetSubscriber()) {
+		return nil, invalidCellRequest()
+	}
+	result, err := c.db.pool.Exec(ctx, `INSERT INTO urdr_grants(name,shard,paused)
+ SELECT $1,shard,$2 FROM urdr_shards WHERE $2 OR EXISTS(SELECT FROM urdr_grants WHERE name=$1) ORDER BY shard
+ ON CONFLICT(name,shard) DO UPDATE SET paused=excluded.paused WHERE urdr_grants.paused<>excluded.paused`, r.GetSubscriber(), r.GetPaused())
+	if err != nil {
+		return nil, storageError(err)
+	}
+	if result.RowsAffected() == 0 {
+		return nil, connect.NewError(connect.CodeFailedPrecondition, "subscriber already in requested state")
+	}
+	return &v.PauseSubscriberResponse{}, nil
 }

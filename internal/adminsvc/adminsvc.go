@@ -69,8 +69,10 @@ type Events interface {
 
 // Service implements urdrv1connect.AdminServiceHandler.
 type Service struct {
-	store store.Store
-	app   App
+	store     store.Store
+	app       App
+	cell      CellReader
+	connected CellApp
 	// stopped ends the watches when Stop is called.
 	stopped context.Context
 	stop    context.CancelFunc
@@ -102,6 +104,9 @@ func (s *Service) GetApplication(ctx context.Context, _ *urdrv1.GetApplicationRe
 
 // GetStatus implements urdrv1connect.AdminServiceHandler.
 func (s *Service) GetStatus(ctx context.Context, _ *urdrv1.GetStatusRequest) (*urdrv1.GetStatusResponse, error) {
+	if s.cell != nil {
+		return s.connected.CellStatus(ctx)
+	}
 	app, err := s.app.Application(ctx)
 	if err != nil {
 		return nil, err
@@ -141,7 +146,7 @@ func (s *Service) GetActivity(ctx context.Context, req *urdrv1.GetActivityReques
 	// The buckets end now, whole from start.
 	n := (window + bucket - 1) / bucket
 	start := time.Now().Add(-n * bucket).Truncate(time.Second)
-	a, err := s.store.Activity(ctx, start, bucket, ActivityLimit)
+	a, err := s.activity(ctx, start, bucket)
 	if err != nil {
 		return nil, err
 	}
@@ -188,6 +193,9 @@ func progressMessages(ps []Progress) []*urdrv1.Progress {
 }
 
 func (s *Service) SkipFailedEvent(ctx context.Context, req *urdrv1.SkipFailedEventRequest) (*urdrv1.SkipFailedEventResponse, error) {
+	if s.cell != nil {
+		return nil, connect.NewError(connect.CodeUnimplemented, "operation requires subscriber state")
+	}
 	app, err := s.app.Application(ctx)
 	if err != nil {
 		return nil, err
@@ -233,6 +241,9 @@ func (s *Service) ResumeReactor(ctx context.Context, req *urdrv1.ResumeReactorRe
 
 // ListSkippedEvents implements urdrv1connect.AdminServiceHandler.
 func (s *Service) ListSkippedEvents(ctx context.Context, req *urdrv1.ListSkippedEventsRequest) (*urdrv1.ListSkippedEventsResponse, error) {
+	if s.cell != nil {
+		return nil, connect.NewError(connect.CodeUnimplemented, "operation requires subscriber state")
+	}
 	skipped, err := s.skipped(ctx, req.GetName())
 	if err != nil {
 		return nil, err
@@ -250,6 +261,9 @@ func (s *Service) ListSkippedEvents(ctx context.Context, req *urdrv1.ListSkipped
 
 // RetrySkippedEvent implements urdrv1connect.AdminServiceHandler.
 func (s *Service) RetrySkippedEvent(ctx context.Context, req *urdrv1.RetrySkippedEventRequest) (*urdrv1.RetrySkippedEventResponse, error) {
+	if s.cell != nil {
+		return nil, connect.NewError(connect.CodeUnimplemented, "operation requires subscriber state")
+	}
 	key, err := s.eventKey(ctx, req.GetEventKey())
 	if err != nil || key.IsZero() {
 		return nil, connect.Errorf(connect.CodeInvalidArgument, "invalid event key %q", req.GetEventKey())
@@ -321,6 +335,9 @@ const defaultRequests = 100
 
 // ListRequests implements urdrv1connect.AdminServiceHandler.
 func (s *Service) ListRequests(ctx context.Context, req *urdrv1.ListRequestsRequest) (*urdrv1.ListRequestsResponse, error) {
+	if s.cell != nil {
+		return nil, connect.NewError(connect.CodeUnimplemented, "operation requires subscriber state")
+	}
 	limit := int(req.GetLimit())
 	if limit == 0 {
 		limit = defaultRequests
@@ -342,6 +359,9 @@ func (s *Service) ListRequests(ctx context.Context, req *urdrv1.ListRequestsRequ
 
 // GetRequest implements urdrv1connect.AdminServiceHandler.
 func (s *Service) GetRequest(ctx context.Context, req *urdrv1.GetRequestRequest) (*urdrv1.GetRequestResponse, error) {
+	if s.cell != nil {
+		return nil, connect.NewError(connect.CodeUnimplemented, "operation requires subscriber state")
+	}
 	r, err := s.requestByID(ctx, req.GetId())
 	if err != nil {
 		return nil, err
@@ -355,6 +375,9 @@ func (s *Service) GetRequest(ctx context.Context, req *urdrv1.GetRequestRequest)
 
 // CancelRequest implements urdrv1connect.AdminServiceHandler.
 func (s *Service) CancelRequest(ctx context.Context, req *urdrv1.CancelRequestRequest) (*urdrv1.CancelRequestResponse, error) {
+	if s.cell != nil {
+		return nil, connect.NewError(connect.CodeUnimplemented, "operation requires subscriber state")
+	}
 	if _, err := s.requestByID(ctx, req.GetId()); err != nil {
 		return nil, err
 	}
@@ -387,6 +410,9 @@ const defaultSchedules = 100
 
 // ListScheduledCommands implements urdrv1connect.AdminServiceHandler.
 func (s *Service) ListScheduledCommands(ctx context.Context, req *urdrv1.ListScheduledCommandsRequest) (*urdrv1.ListScheduledCommandsResponse, error) {
+	if s.cell != nil {
+		return nil, connect.NewError(connect.CodeUnimplemented, "operation requires subscriber state")
+	}
 	limit := int(req.GetLimit())
 	if limit == 0 {
 		limit = defaultSchedules
@@ -429,6 +455,9 @@ func (s *Service) ListScheduledCommands(ctx context.Context, req *urdrv1.ListSch
 
 // CancelScheduledCommand implements urdrv1connect.AdminServiceHandler.
 func (s *Service) CancelScheduledCommand(ctx context.Context, req *urdrv1.CancelScheduledCommandRequest) (*urdrv1.CancelScheduledCommandResponse, error) {
+	if s.cell != nil {
+		return nil, connect.NewError(connect.CodeUnimplemented, "operation requires subscriber state")
+	}
 	if req.GetKey() == "" {
 		return nil, connect.Errorf(connect.CodeInvalidArgument, "a scheduled command's key is not empty")
 	}
@@ -485,6 +514,13 @@ func (s *Service) ListStreams(ctx context.Context, req *urdrv1.ListStreamsReques
 	if _, err := s.eventReader(ctx, req.GetStreamType()); err != nil {
 		return nil, err
 	}
+	if s.cell != nil {
+		out, err := s.cell.ListStreams(ctx, urdrv1.Inspection_ListStreamsRequest_builder{StreamType: req.GetStreamType(), AfterId: req.GetAfterId(), IdPrefix: req.GetIdPrefix(), Limit: req.GetLimit()}.Build())
+		if err != nil {
+			return nil, err
+		}
+		return urdrv1.ListStreamsResponse_builder{Streams: out.GetStreams(), NextId: out.GetNextId()}.Build(), nil
+	}
 	limit := cmp.Or(int(req.GetLimit()), defaultPage)
 	streams, err := s.store.Streams(ctx, store.StreamFilter{
 		Type:   req.GetStreamType(),
@@ -514,6 +550,9 @@ func (s *Service) ReadStream(ctx context.Context, req *urdrv1.ReadStreamRequest)
 		return nil, err
 	}
 	limit := cmp.Or(int(req.GetLimit()), defaultPage)
+	if s.cell != nil {
+		return s.readCellStream(ctx, reader, req, limit)
+	}
 	ref := store.StreamRef{Type: req.GetStreamType(), ID: req.GetStreamId()}
 	records, err := store.Collect(s.store.Load(ctx, ref, store.Range{After: req.GetAfter(), Before: req.GetBefore(), Newest: req.GetNewest(), Limit: limit}))
 	if err != nil {
@@ -530,6 +569,9 @@ func (s *Service) ReadStream(ctx context.Context, req *urdrv1.ReadStreamRequest)
 
 // GetEvent implements urdrv1connect.AdminServiceHandler.
 func (s *Service) GetEvent(ctx context.Context, req *urdrv1.GetEventRequest) (*urdrv1.GetEventResponse, error) {
+	if s.cell != nil {
+		return s.readCellEvent(ctx, req)
+	}
 	key, err := s.eventKey(ctx, req.GetEventKey())
 	if err != nil || key.IsZero() {
 		return nil, connect.Errorf(connect.CodeInvalidArgument, "invalid event key %q", req.GetEventKey())
@@ -583,10 +625,6 @@ func (s *Service) WatchEvents(ctx context.Context, req *urdrv1.WatchEventsReques
 	if req.GetLatest() > maxLatest {
 		return connect.Errorf(connect.CodeInvalidArgument, "latest is %d, more than %d", req.GetLatest(), maxLatest)
 	}
-	source, err := s.store.Source(ctx)
-	if err != nil {
-		return engine.Failure(err)
-	}
 	types := req.GetStreamTypes()
 	reader, err := s.eventReader(ctx, types...)
 	if err != nil {
@@ -597,15 +635,15 @@ func (s *Service) WatchEvents(ctx context.Context, req *urdrv1.WatchEventsReques
 	defer context.AfterFunc(s.stopped, cancel)()
 
 	var mu sync.Mutex
-	var passed logcursor.Cursor
+	var passed string
 	var left int
 	sentAt := time.Now()
-	checkpoint := func(cur logcursor.Cursor) error {
+	checkpoint := func(cur string) error {
 		left, sentAt = 0, time.Now()
-		return stream.Send(urdrv1.WatchEventsResponse_builder{Cursor: store.ScopePosition(source, cur.Encode())}.Build())
+		return stream.Send(urdrv1.WatchEventsResponse_builder{Cursor: cur}.Build())
 	}
 	readAt := time.Now()
-	send := func(r store.Record, cur logcursor.Cursor) error {
+	send := func(r store.Record, cur string) error {
 		mu.Lock()
 		defer mu.Unlock()
 		if time.Since(readAt) > time.Minute {
@@ -620,47 +658,29 @@ func (s *Service) WatchEvents(ctx context.Context, req *urdrv1.WatchEventsReques
 				return engine.Failure(err)
 			}
 			left, sentAt = 0, time.Now()
-			if err := stream.Send(urdrv1.WatchEventsResponse_builder{Event: e, Cursor: store.ScopePosition(source, cur.Encode())}.Build()); err != nil {
+			if err := stream.Send(urdrv1.WatchEventsResponse_builder{Event: e, Cursor: cur}.Build()); err != nil {
 				return err
 			}
-			passed = cur.Clone()
+			passed = cur
 			return nil
 		}
-		passed = cur.Clone()
+		passed = cur
 		if left++; left == checkpointEvery {
 			return checkpoint(cur)
 		}
 		return nil
 	}
 
-	var startCursor logcursor.Cursor
-	if req.GetCursor() != "" {
-		local, scopeErr := store.LocalPosition(source, req.GetCursor())
-		if scopeErr != nil {
-			return connect.NewError(connect.CodeInvalidArgument, scopeErr.Error())
-		}
-		startCursor, err = logcursor.Decode(local)
-		if err != nil {
-			return connect.NewError(connect.CodeInvalidArgument, "invalid cursor").WithCause(err)
-		}
-		if _, _, err := s.store.ReadAfter(ctx, startCursor, nil, 0); errors.Is(err, store.ErrUnknownPosition) {
-			return connect.NewError(connect.CodeInvalidArgument, "cursor is ahead of the event store")
-		} else if err != nil {
-			return engine.Failure(err)
-		}
-	} else {
-		latest, heads, err := s.store.ReadLatest(ctx, int(req.GetLatest()))
-		if err != nil {
-			return engine.Failure(err)
-		}
-		startCursor = heads
-		for _, r := range latest {
-			if err := send(r, heads); err != nil {
-				return err
-			}
+	latest, startCursor, follow, err := s.openWatch(ctx, req)
+	if err != nil {
+		return err
+	}
+	for _, r := range latest {
+		if err := send(r, startCursor); err != nil {
+			return err
 		}
 	}
-	passed = startCursor.Clone()
+	passed = startCursor
 	if err := checkpoint(startCursor); err != nil {
 		return err
 	}
@@ -693,7 +713,7 @@ func (s *Service) WatchEvents(ctx context.Context, req *urdrv1.WatchEventsReques
 			}
 		}
 	}()
-	err = s.app.Tail(ctx, startCursor, send)
+	err = follow(ctx, send)
 	var ce *connect.Error
 	switch {
 	case errors.Is(err, store.ErrUnknownPosition):
@@ -810,11 +830,11 @@ func (s *Service) eventKey(ctx context.Context, key string) (store.EventKey, err
 }
 
 func (s *Service) readEvent(ctx context.Context, reader Events, r store.Record) (*urdrv1.AdminEvent, error) {
-	source, err := s.store.Source(ctx)
-	if err != nil {
-		return nil, err
-	}
 	if r.Source == "" {
+		source, err := s.store.Source(ctx)
+		if err != nil {
+			return nil, err
+		}
 		r.Source = source
 	}
 	return reader.Event(r)

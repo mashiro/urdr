@@ -359,6 +359,14 @@ confirms the named subscriber acknowledged through that position. There
 is no total order across sources and no transaction spanning the read
 model and the acknowledgement.
 
+On a Cell, a subscriber starts once at the beginning or at the current ends
+of all shards. A pause applies to every shard. It prevents new grants and
+preserves the right to acknowledge an outstanding grant until it expires.
+The operator can inspect a log even when a FoundationDB audit has stopped
+delivery. A watch reads a bounded initial selection and continues after
+the same shard cuts. External subscribers go through the replay audit
+gate. Stream listings use storage order, which can group IDs by shard.
+
 The experimental [stamped layout](FDB_DELIVERY.md) assumes the writer
 preserves all committed events. Its wait checks the target and subscriber
 checkpoint. Damage to an earlier event can go undetected until audit.

@@ -22,6 +22,8 @@ type Cell interface {
 	ClusterClient
 	ClusterStatus
 	CellSetup
+	CellSubscribers
+	CellInspect
 }
 
 // CellSetup initializes storage and interprets opaque event positions.
@@ -37,7 +39,19 @@ type CellSetup interface {
 	PositionInfo() *v.PositionInfo
 }
 
+// CellSubscribers registers subscribers and controls new grants.
+type CellSubscribers interface {
+	urdrv1connect.CellSubscribersServiceClient
+}
+
+// CellInspect reads events, stream heads and activity for operators.
+type CellInspect interface {
+	urdrv1connect.CellInspectServiceClient
+}
+
 type httpCell struct {
+	CellInspect
+	CellSubscribers
 	urdrv1connect.ClusterServiceClient
 	logposition.Log
 	info     urdrv1connect.CellInfoServiceClient
@@ -69,7 +83,7 @@ func Connect(ctx context.Context, endpoint string, client *http.Client) (Cell, e
 	if len(types) == 0 || types[0] == "" || len(slices.Compact(types)) != len(types) {
 		return nil, connect.NewError(connect.CodeDataLoss, "invalid cell stream types")
 	}
-	return &httpCell{ClusterServiceClient: urdrv1connect.NewClusterServiceClient(rpc), Log: log, info: info, types: types, endpoint: endpoint, client: client}, nil
+	return &httpCell{CellInspect: urdrv1connect.NewCellInspectServiceClient(rpc), CellSubscribers: urdrv1connect.NewCellSubscribersServiceClient(rpc), ClusterServiceClient: urdrv1connect.NewClusterServiceClient(rpc), Log: log, info: info, types: types, endpoint: endpoint, client: client}, nil
 }
 
 // Close leaves the caller-owned HTTP client open.

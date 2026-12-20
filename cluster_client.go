@@ -45,21 +45,18 @@ func ConnectClient(client ClusterClient, opts ...Option) *App {
 	if cs, ok := client.(ClusterStatus); ok {
 		statusFn = cs.SubscriberProgress
 	}
-	var migrate func(context.Context) error
-	if cell, ok := client.(Cell); ok {
-		migrate = cell.Migrate
-	}
+	cell, _ := client.(Cell)
 	return New(nil, append(slices.Clip(opts), func(a *App) {
-		a.remote = &remoteClient{ClusterServiceClient: client, types: types, check: client.Check, status: statusFn, migrate: migrate}
+		a.remote = &remoteClient{ClusterServiceClient: client, types: types, check: client.Check, status: statusFn, cell: cell}
 	})...)
 }
 
 type remoteClient struct {
 	urdrv1connect.ClusterServiceClient
-	types   []string
-	check   func(context.Context) error
-	migrate func(context.Context) error
-	status  func(context.Context, []string) ([]Progress, error)
+	types  []string
+	check  func(context.Context) error
+	cell   Cell
+	status func(context.Context, []string) ([]Progress, error)
 }
 
 // proposalRef limits a speculative fold to the initial CAS for one stream.
@@ -427,6 +424,17 @@ func (c *remoteClient) await(ctx context.Context, name, token string) error {
 }
 
 func (a *App) runRemote(ctx context.Context, c *runConfig) {
+	if a.remote.cell != nil {
+		seeds := &seeding{app: a}
+		for _, r := range a.reactors {
+			if c.runs(r.asFollower()) {
+				seeds.reactors = append(seeds.reactors, r)
+			}
+		}
+		if !seeds.once(ctx) {
+			return
+		}
+	}
 	var wg sync.WaitGroup
 	for _, r := range a.reactors {
 		if !c.runs(r) || len(r.handlers) == 0 {
@@ -948,4 +956,12 @@ func checkEndpoint(ctx context.Context, client *http.Client, endpoint string) er
 		return connect.NewError(connect.CodeUnavailable, "storage endpoint not ready")
 	}
 	return nil
+}
+
+func (r *Reactor) pauseRemote(ctx context.Context, paused bool) error {
+	if r.app.remote.cell == nil {
+		return singleStoreError()
+	}
+	_, err := r.app.remote.cell.PauseSubscriber(ctx, v1.PauseSubscriberRequest_builder{Subscriber: r.name, Paused: paused}.Build())
+	return err
 }

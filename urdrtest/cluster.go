@@ -74,6 +74,7 @@ type testGrant struct {
 }
 
 type testLane struct {
+	paused bool
 	ack    uint64
 	active *testGrant
 }
@@ -353,7 +354,7 @@ func (c *Cluster) Pull(ctx context.Context, req *v1.PullRequest) (*v1.PullRespon
 			l = &testLane{}
 			c.lanes[lk] = l
 		}
-		if l.ack >= tail {
+		if l.paused || l.ack >= tail {
 			continue
 		}
 		if l.active != nil && now.Before(l.active.expires) {
@@ -555,8 +556,10 @@ func (c *Cluster) SubscriberProgress(ctx context.Context, subscribers []string) 
 	out := make([]urdr.Progress, len(subscribers))
 	for i, sub := range subscribers {
 		var acked uint64
+		paused := false
 		for j := range c.shards {
 			if l := c.lanes[laneKey{subscriber: sub, shard: j}]; l != nil {
+				paused = paused || l.paused
 				acked += l.ack
 			}
 		}
@@ -568,7 +571,7 @@ func (c *Cluster) SubscriberProgress(ctx context.Context, subscribers []string) 
 			Source:      c.source,
 			Name:        sub,
 			TotalEvents: total,
-			Behind:      behind,
+			Behind:      behind, Paused: paused,
 		}
 	}
 	return out, nil
@@ -576,3 +579,54 @@ func (c *Cluster) SubscriberProgress(ctx context.Context, subscribers []string) 
 
 // Close has no per-cell resources to release.
 func (*Cluster) Close() error { return nil }
+
+// StartSubscriber initializes every shard once.
+func (c *Cluster) StartSubscriber(ctx context.Context, r *v1.StartSubscriberRequest) (*v1.StartSubscriberResponse, error) {
+	if err := c.configure(ctx, r.GetSubscriber(), r.GetFromNow(), nil); err != nil {
+		return nil, err
+	}
+	return &v1.StartSubscriberResponse{}, nil
+}
+
+// PauseSubscriber blocks new grants without revoking an active one.
+func (c *Cluster) PauseSubscriber(ctx context.Context, r *v1.PauseSubscriberRequest) (*v1.PauseSubscriberResponse, error) {
+	paused := r.GetPaused()
+	if err := c.configure(ctx, r.GetSubscriber(), false, &paused); err != nil {
+		return nil, err
+	}
+	return &v1.PauseSubscriberResponse{}, nil
+}
+
+func (c *Cluster) configure(ctx context.Context, sub string, now bool, paused *bool) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if sub == "" {
+		return connect.NewError(connect.CodeInvalidArgument, "subscriber required")
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	changed := false
+	for j, log := range c.logs {
+		k := laneKey{sub, j}
+		l := c.lanes[k]
+		if paused != nil && *paused == (l != nil && l.paused) {
+			continue
+		}
+		if l == nil {
+			l = &testLane{}
+			if now {
+				l.ack = uint64(len(log))
+			}
+			c.lanes[k] = l
+		}
+		if paused != nil {
+			l.paused = *paused
+			changed = true
+		}
+	}
+	if paused != nil && !changed {
+		return connect.NewError(connect.CodeFailedPrecondition, "subscriber already in requested state")
+	}
+	return nil
+}

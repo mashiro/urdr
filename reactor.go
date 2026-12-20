@@ -92,7 +92,7 @@ func NewReactor(app *App, name string, opts ...ReactorOption) *Reactor {
 	for _, opt := range opts {
 		opt(r)
 	}
-	if r.newEventsOnly {
+	if r.newEventsOnly && app.remote != nil && app.remote.cell == nil {
 		app.singleStore("WithNewEventsOnly")
 	}
 	if r.giveUpAfter > 0 && app.remote != nil {
@@ -389,7 +389,7 @@ func (r *Reactor) Pause(ctx context.Context) (err error) {
 	defer func() { end(err) }()
 	// The reactors of this process know before the store's notice comes.
 	if r.app.remote != nil {
-		return singleStoreError()
+		return r.pauseRemote(ctx, true)
 	}
 	defer r.app.engine.Resume()
 	return adminsvc.PauseError(r.app.engine.Store.Pause(ctx, r.name, ActorFrom(ctx)), r.name)
@@ -400,7 +400,7 @@ func (r *Reactor) Resume(ctx context.Context) (err error) {
 	ctx, end := r.app.telemetry.start(ctx, "urdr.resume "+r.name, attribute.String("urdr.reactor", r.name))
 	defer func() { end(err) }()
 	if r.app.remote != nil {
-		return singleStoreError()
+		return r.pauseRemote(ctx, false)
 	}
 	defer r.app.engine.Resume()
 	return adminsvc.PauseError(r.app.engine.Store.Unpause(ctx, r.name, ActorFrom(ctx)), r.name)

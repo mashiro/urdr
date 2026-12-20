@@ -18,6 +18,7 @@ import (
 	"go.opentelemetry.io/otel/trace"
 	"google.golang.org/protobuf/reflect/protoreflect"
 
+	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/engine"
 	"github.com/mashiro/urdr/store"
 )
@@ -117,6 +118,14 @@ func (a *App) seed(ctx context.Context, db store.Store, start func(context.Conte
 	}
 	ctx, end := start(ctx, "urdr.seed", attribute.StringSlice("urdr.reactors", names))
 	defer func() { end(err) }()
+	if a.remote != nil {
+		for _, r := range reactors {
+			if _, err := a.remote.cell.StartSubscriber(ctx, v.StartSubscriberRequest_builder{Subscriber: r.name, FromNow: r.newEventsOnly}.Build()); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
 	if err := db.Seed(ctx, newEventsOnly); err != nil {
 		return fmt.Errorf("seeding reactors: %w", err)
 	}
@@ -158,8 +167,11 @@ func (s *seeding) once(ctx context.Context) bool {
 // Migrate initializes the event database and seeds new reactors.
 func (a *App) Migrate(ctx context.Context) (err error) {
 	if a.remote != nil {
-		if a.remote.migrate != nil {
-			return a.remote.migrate(ctx)
+		if a.remote.cell != nil {
+			if err := a.remote.cell.Migrate(ctx); err != nil {
+				return err
+			}
+			return a.seed(ctx, nil, a.telemetry.start, a.reactors)
 		}
 		return nil
 	}

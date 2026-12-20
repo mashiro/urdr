@@ -717,7 +717,7 @@ need them — never in `urdr`, `store`, `coord`, or `publish`.
 
 | Package | Contents |
 | --- | --- |
-| `github.com/mashiro/urdr` | Core CQRS + ES API: `App`, `Stream`, `Command`, `Observe`, `ObserveTo`, `ObserveBatch`, `Cell`, `CellSetup`, `Connect`, `ConnectClient`, `ClusterClient`, `ClusterStatus`, `Unique`, `UniqueTx`, `Reactor`, `Relay`, `StateQuery`, `AwaitQuery`, `Awaiter`, `Paginate`, `ServeEvents`, `Expose`, `Authorized`, `AdminServer`, `WithCloser`, `ErrClosed` |
+| `github.com/mashiro/urdr` | Core CQRS + ES API: `App`, `Stream`, `Command`, `Observe`, `ObserveTo`, `ObserveBatch`, `Cell`, `CellSetup`, `CellSubscribers`, `CellInspect`, `Connect`, `ConnectClient`, `ClusterClient`, `ClusterStatus`, `Unique`, `UniqueTx`, `Reactor`, `Relay`, `StateQuery`, `AwaitQuery`, `Awaiter`, `Paginate`, `ServeEvents`, `Expose`, `Authorized`, `AdminServer`, `WithCloser`, `ErrClosed` |
 | `github.com/mashiro/urdr/store` | Adapter contract: `Store`, `Database`, `Events`, `Uniques`, `Log`, `Followers`, `Steps`, `Overview`, `Timers`, `RequestQueue`, `Notices`, `Tx`, `EventKey`, `Cursor`, `TokenFor` |
 | `github.com/mashiro/urdr/store/postgres` | PostgreSQL native adapter (`pgx/v5`): `Open`, `New`, `Store`, `Option`, `WithShards`, `WithOutcomeRetention`, `WithCheckpointWriters`, `WithSignal`, `WithLeases`, `WithLeaseTTL`, `WithPollInterval`, `Pool`, `Tx` |
 | `github.com/mashiro/urdr/store/foundationdb` | FoundationDB cluster client (`-tags=fdb`, cgo): `Open`, `OpenWithOptions`; its `Option`s build in every build |
@@ -980,7 +980,8 @@ and observers on the App, then use `app.Run(ctx)`. Call `app.Check(ctx)` for
 readiness. Over HTTP, `Migrate` checks the original configuration and
 readiness. Schema changes run only on the server.
 
-`urdr.Cell` combines `ClusterClient`, `ClusterStatus`, `io.Closer`, and `CellSetup`.
+`urdr.Cell` combines `ClusterClient`, `ClusterStatus`, `io.Closer`, `CellSetup`,
+`CellSubscribers` and `CellInspect`.
 `Shards()` returns the log width. `ShardOf(position)` validates an event
 position and returns its shard. `ComparePositions(a, b)` returns -1, 0 or 1
 and true for positions on the same shard, or false for invalid or unrelated
@@ -988,6 +989,20 @@ positions. These methods and `PositionInfo()`, which describes the log for
 the HTTP service, perform no I/O. Keep event positions opaque in applications.
 Use `celltest.Run(t, cell)` on a fresh cell serving the cart stream type
 to test the contract.
+
+On a Cell, `Migrate` seeds each subscriber once. `Run` seeds any selected
+subscriber still missing. `WithNewEventsOnly` starts at the first seed's
+shard ends. `Pause` prevents new grants and allows workers to finish and
+acknowledge grants they hold. `Resume` restarts delivery at the durable
+checkpoints. Repeating either transition returns `FailedPrecondition`.
+
+`AdminServer` and `AdminHandler` expose application metadata, status,
+activity, reactor pause and resume, and the streams named by `AdminStreams`.
+`ListStreams` follows storage order. Pass `next_id` as `after_id` for the
+next page. `WatchEvents` starts at the captured ends of all shards and can
+send the latest events first. `ServeEvents` uses audited replay to deliver
+events to external consumers. Restrict the storage endpoint to trusted
+clients. Operator reads can access the log during a delivery audit halt.
 
 A connected App runs one Pull loop per active observer by default.
 Use `urdr.NewReactor(app, "reports", urdr.WithWorkers(2))` to run two
@@ -1183,14 +1198,12 @@ services, as [Independent storage service](#independent-storage-service)
 lists. It lacks the following, which need PostgreSQL:
 
 - **Panics when registered or served**: reactions (`React`, `ReactTo`,
-  and with them `Step` and `StepResult`), the reactor options
-  `WithNewEventsOnly` and `WithGiveUpAfter`, two-stream commands
-  (`NewCommand2`, `NewCommand2With`), `NewUnique` and `ClaimUnique`,
-  `AdminServer` (the admin API and web console) and `ServeEvents`
-  (`EventService`).
+  and with them `Step` and `StepResult`), the reactor option
+  `WithGiveUpAfter`, two-stream commands (`NewCommand2`, `NewCommand2With`),
+  `NewUnique` and `ClaimUnique`.
 - **Returns `FailedPrecondition`**: `Command.Send`, timers (`Schedule`, `ScheduleAt`,
   `Unschedule`, `Cancel`), `Stream.Delete`, and the reactor operations
-  `Retry`, `SkipFailed`, `Skipped`, `Pause` and `Resume`.
+  `Retry`, `SkipFailed` and `Skipped`.
 - **Behaves differently**: `Migrate` verifies the FoundationDB binding. A command with a command ID
   must name its stream ID: `new_id` generates one only for a command
   without a command ID, and otherwise the command is `InvalidArgument`.

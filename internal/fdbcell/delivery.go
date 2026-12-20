@@ -32,6 +32,7 @@ type lane struct {
 	Position               string `json:",omitempty"`
 	Checkpoint, Generation uint64
 	Active                 *grant
+	Paused                 bool `json:",omitempty"`
 	Halted                 bool `json:",omitempty"`
 }
 
@@ -80,7 +81,7 @@ func (l lane) validWidth(tail, width uint64) bool {
 }
 
 func (l lane) available(tail uint64, now time.Time) bool {
-	return l.Checkpoint < tail && (l.Active == nil || !now.Before(l.Active.Expires.Add(skew)))
+	return !l.Paused && l.Checkpoint < tail && (l.Active == nil || !now.Before(l.Active.Expires.Add(skew)))
 }
 
 func (g *gateway) Pull(ctx context.Context, r *v.PullRequest) (*v.PullResponse, error) {
@@ -304,7 +305,7 @@ func (g *gateway) ack(ctx context.Context, r *v.AckRequest, advance bool) (*v.Pu
 			if e != nil || tail < l.Checkpoint {
 				return nil, gap()
 			}
-			if tail > l.Checkpoint {
+			if !l.Paused && tail > l.Checkpoint {
 				if l.Generation == math.MaxUint64 {
 					return nil, gap()
 				}
@@ -379,6 +380,10 @@ func (g *gateway) CaptureReplay(ctx context.Context, r *v.CaptureReplayRequest) 
 }
 
 func (g *gateway) ReadReplay(ctx context.Context, r *v.ReadReplayRequest) (*v.ReadReplayResponse, error) {
+	return g.readReplay(ctx, r, true)
+}
+
+func (g *gateway) readReplay(ctx context.Context, r *v.ReadReplayRequest, audit bool) (*v.ReadReplayResponse, error) {
 	typ := r.GetStreamType()
 	if typ != "" {
 		if _, ok := slices.BinarySearch(g.types, typ); !ok {
@@ -409,8 +414,10 @@ func (g *gateway) ReadReplay(ctx context.Context, r *v.ReadReplayRequest) (*v.Re
 		limit = reqLimit
 	}
 	return run(ctx, g.db.ReadTransact, func(tx fdb.ReadTransaction) (*v.ReadReplayResponse, error) {
-		if e := g.audited(tx); e != nil {
-			return nil, e
+		if audit {
+			if e := g.audited(tx); e != nil {
+				return nil, e
+			}
 		}
 		prefix := g.key(j, "log")
 		rng, err := fdb.PrefixRange(prefix)
@@ -456,4 +463,88 @@ func (g *gateway) ReadReplay(ctx context.Context, r *v.ReadReplayRequest) (*v.Re
 		}
 		return v.ReadReplayResponse_builder{Records: records, NextPosition: lastPos, Done: done}.Build(), nil
 	})
+}
+
+func (g *gateway) StartSubscriber(ctx context.Context, r *v.StartSubscriberRequest) (*v.StartSubscriberResponse, error) {
+	if err := g.configureSubscriber(ctx, r.GetSubscriber(), r.GetFromNow(), nil); err != nil {
+		return nil, err
+	}
+	return &v.StartSubscriberResponse{}, nil
+}
+
+func (g *gateway) PauseSubscriber(ctx context.Context, r *v.PauseSubscriberRequest) (*v.PauseSubscriberResponse, error) {
+	paused := r.GetPaused()
+	if err := g.configureSubscriber(ctx, r.GetSubscriber(), false, &paused); err != nil {
+		return nil, err
+	}
+	return &v.PauseSubscriberResponse{}, nil
+}
+
+func (g *gateway) configureSubscriber(ctx context.Context, name string, now bool, paused *bool) error {
+	if !valid(name) {
+		return invalid()
+	}
+	_, err := run(ctx, g.db.Transact, func(tx fdb.Transaction) (*struct{}, error) {
+		lanes := make([]fdb.FutureByteSlice, g.shards)
+		for j := range g.shards {
+			lanes[j] = tx.Get(g.key(j, "lane", name))
+		}
+		changed := false
+		for j, f := range lanes {
+			raw := f.MustGet()
+			l, e := readLane(raw)
+			if e != nil {
+				return nil, e
+			}
+			if paused != nil && *paused == l.Paused {
+				continue
+			}
+			if raw == nil {
+				l.Generation = 1
+				if now {
+					// Both the count and the position must belong to the same read
+					// version. Concurrent appends need not conflict with registration.
+					l.Checkpoint, e = g.total(tx.Snapshot().Get(g.key(j, "counter")).MustGet())
+					if e != nil {
+						return nil, e
+					}
+					if l.Checkpoint != 0 {
+						l.Position, e = g.lastPosition(tx.Snapshot(), j)
+						if e != nil {
+							return nil, e
+						}
+					}
+				}
+			} else if paused == nil {
+				continue
+			}
+			if paused != nil {
+				l.Paused = *paused
+			}
+			changed = true
+			tx.Set(g.key(j, "lane", name), encode(l))
+		}
+		if paused != nil && !changed {
+			return nil, connect.NewError(connect.CodeFailedPrecondition, "subscriber already in requested state")
+		}
+		return &struct{}{}, nil
+	})
+	return err
+}
+
+func (g *gateway) lastPosition(tx fdb.ReadTransaction, j int) (string, error) {
+	prefix := g.key(j, "log")
+	rng, err := fdb.PrefixRange(prefix)
+	if err != nil {
+		return "", err
+	}
+	rows := tx.GetRange(rng, fdb.RangeOptions{Limit: 1, Reverse: true}).GetSliceOrPanic()
+	if len(rows) != 1 {
+		return "", gap()
+	}
+	s, err := g.decodeLogRow(j, prefix, rows[0], new(v.ClusterRecord))
+	if err != nil {
+		return "", err
+	}
+	return g.token(j, s.Bytes()), nil
 }

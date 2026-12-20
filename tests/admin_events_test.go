@@ -49,6 +49,10 @@ func versions(events []*urdrv1.AdminEvent) []uint64 {
 }
 
 func TestAdminServiceReadsTheEventsAsJSON(t *testing.T) {
+	accountApps(t, testAdminServiceReadsTheEventsAsJSON)
+}
+
+func testAdminServiceReadsTheEventsAsJSON(t *testing.T, newFixture fixtureFactory) {
 	t.Parallel()
 	ctx := awaitCtx(t)
 	f := newFixture(t)
@@ -97,6 +101,10 @@ func TestAdminServiceReadsTheEventsAsJSON(t *testing.T) {
 }
 
 func TestAdminServiceGivesNoJSONForFieldsTheUnionDoesNotHave(t *testing.T) {
+	accountApps(t, testAdminServiceGivesNoJSONForFieldsTheUnionDoesNotHave)
+}
+
+func testAdminServiceGivesNoJSONForFieldsTheUnionDoesNotHave(t *testing.T, newFixture fixtureFactory) {
 	t.Parallel()
 	ctx := awaitCtx(t)
 	f := newFixture(t)

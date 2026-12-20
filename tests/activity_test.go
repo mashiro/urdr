@@ -12,6 +12,10 @@ import (
 )
 
 func TestGetActivityCountsTheEventsStoredLately(t *testing.T) {
+	accountApps(t, testGetActivityCountsTheEventsStoredLately)
+}
+
+func testGetActivityCountsTheEventsStoredLately(t *testing.T, newFixture fixtureFactory) {
 	t.Parallel()
 	ctx := awaitCtx(t)
 	f := newFixture(t)

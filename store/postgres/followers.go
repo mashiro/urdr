@@ -163,6 +163,10 @@ func (s *Store) ReadAfter(ctx context.Context, cursor logcursor.Cursor, shards [
 // ReadLatest reads the latest limit events across all shards in chronological
 // order together with the current shard heads as cursor.
 func (s *Store) ReadLatest(ctx context.Context, limit int) ([]store.Record, logcursor.Cursor, error) {
+	return s.readLatest(ctx, limit, "")
+}
+
+func (s *Store) readLatest(ctx context.Context, limit int, typ string) ([]store.Record, logcursor.Cursor, error) {
 	heads, err := s.ShardHeads(ctx)
 	if err != nil {
 		return nil, nil, err
@@ -179,9 +183,9 @@ func (s *Store) ReadLatest(ctx context.Context, limit int) ([]store.Record, logc
 	rows, err := s.pool.Query(ctx, `
 		SELECT shard, seq, stream_type, stream_id, version, event_case, data, recorded_at,
 		       command, run_id, caused_by, correlation_id, actor, trace_parent, COALESCE(stored_at, recorded_at)
-		FROM urdr_events
+		FROM urdr_events WHERE ($2::text='' OR stream_type=$2)
 		ORDER BY recorded_at DESC, shard DESC, seq DESC
-		LIMIT $1`, limit,
+		LIMIT $1`, limit, typ,
 	)
 	if err != nil {
 		return nil, nil, err

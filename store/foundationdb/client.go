@@ -45,6 +45,8 @@ func Open(clusterFile, domain, source string, shards int, streamTypes ...string)
 
 type cellClient interface {
 	urdr.ClusterClient
+	urdr.CellSubscribers
+	urdr.CellInspect
 	Migrate(context.Context) error
 	Audit(context.Context) error
 	SubscriberProgress(context.Context, []string) ([]fdbcell.SubscriberProgress, error)
@@ -66,7 +68,7 @@ func (c *clientAdapter) SubscriberProgress(ctx context.Context, subscribers []st
 			Source:      p.Source,
 			Name:        p.Name,
 			TotalEvents: p.TotalEvents,
-			Behind:      p.Behind,
+			Behind:      p.Behind, Paused: p.Paused,
 		}
 		if p.Halted {
 			out[i].Err = connect.NewError(connect.CodeDataLoss, "subscriber lane halted")

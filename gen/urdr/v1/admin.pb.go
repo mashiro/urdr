@@ -2901,6 +2901,7 @@ func (b0 ListStreamsRequest_builder) Build() *ListStreamsRequest {
 type ListStreamsResponse struct {
 	state              protoimpl.MessageState `protogen:"opaque.v1"`
 	xxx_hidden_Streams *[]*StreamSummary      `protobuf:"bytes,1,rep,name=streams,proto3"`
+	xxx_hidden_NextId  string                 `protobuf:"bytes,2,opt,name=next_id,json=nextId,proto3"`
 	unknownFields      protoimpl.UnknownFields
 	sizeCache          protoimpl.SizeCache
 }
@@ -2939,14 +2940,27 @@ func (x *ListStreamsResponse) GetStreams() []*StreamSummary {
 	return nil
 }
 
+func (x *ListStreamsResponse) GetNextId() string {
+	if x != nil {
+		return x.xxx_hidden_NextId
+	}
+	return ""
+}
+
 func (x *ListStreamsResponse) SetStreams(v []*StreamSummary) {
 	x.xxx_hidden_Streams = &v
+}
+
+func (x *ListStreamsResponse) SetNextId(v string) {
+	x.xxx_hidden_NextId = v
 }
 
 type ListStreamsResponse_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
 	Streams []*StreamSummary
+	// Pass this ID as after_id to continue in storage order.
+	NextId string
 }
 
 func (b0 ListStreamsResponse_builder) Build() *ListStreamsResponse {
@@ -2954,6 +2968,7 @@ func (b0 ListStreamsResponse_builder) Build() *ListStreamsResponse {
 	b, x := &b0, m0
 	_, _ = b, x
 	x.xxx_hidden_Streams = &b.Streams
+	x.xxx_hidden_NextId = b.NextId
 	return m0
 }
 
@@ -4502,9 +4517,10 @@ const file_urdr_v1_admin_proto_rawDesc = "" +
 	"streamType\x12\x1b\n" +
 	"\tid_prefix\x18\x02 \x01(\tR\bidPrefix\x12\x19\n" +
 	"\bafter_id\x18\x03 \x01(\tR\aafterId\x12\x14\n" +
-	"\x05limit\x18\x04 \x01(\rR\x05limit\"G\n" +
+	"\x05limit\x18\x04 \x01(\rR\x05limit\"`\n" +
 	"\x13ListStreamsResponse\x120\n" +
-	"\astreams\x18\x01 \x03(\v2\x16.urdr.v1.StreamSummaryR\astreams\"\xa2\x01\n" +
+	"\astreams\x18\x01 \x03(\v2\x16.urdr.v1.StreamSummaryR\astreams\x12\x17\n" +
+	"\anext_id\x18\x02 \x01(\tR\x06nextId\"\xa2\x01\n" +
 	"\rStreamSummary\x12\x1f\n" +
 	"\vstream_type\x18\x01 \x01(\tR\n" +
 	"streamType\x12\x1b\n" +

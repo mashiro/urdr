@@ -257,7 +257,9 @@ var _ urdrv1connect.EventServiceHandler = (*EventService)(nil)
 // NewEventService returns an EventService exposing the stream types. It
 // panics if a stream type is exposed twice.
 func NewEventService(app *App, streams ...Exposed) *EventService {
-	app.singleStore("EventService")
+	if app.remote != nil && app.remote.cell == nil {
+		app.singleStore("EventService")
+	}
 	exposed := map[string]publication{}
 	for _, s := range streams {
 		x := s.published()
@@ -279,49 +281,33 @@ func (s *EventService) Subscribe(ctx context.Context, req *urdrv1.SubscribeReque
 	if err != nil {
 		return err
 	}
-	source, err := s.app.engine.Store.Source(ctx)
-	if err != nil {
-		return engine.Failure(err)
-	}
-	local, err := store.LocalPosition(source, req.GetCursor())
-	if err != nil {
-		return connect.NewError(connect.CodeInvalidArgument, err.Error())
-	}
-	cursor, err := logcursor.Decode(local)
-	if err != nil {
-		return connect.NewError(connect.CodeInvalidArgument, "invalid cursor").WithCause(err)
-	}
-	var shards []int16
-	if raw := req.GetShards(); len(raw) > 0 {
-		shards = make([]int16, len(raw))
-		total := s.app.engine.Store.Shards()
-		for i, sh := range raw {
-			if int(sh) >= total {
-				return connect.Errorf(connect.CodeInvalidArgument, "shard %d out of range [0, %d)", sh, total)
-			}
-			shards[i] = int16(sh)
-		}
-	}
 	var left int
-	err = s.app.engine.Tail(ctx, cursor, shards, func(r store.Record, cur logcursor.Cursor) error {
+	send := func(r store.Record, cursor string) error {
 		x, ok := f.streams[r.Stream.Type]
 		if ok {
-			r.Source = source
 			data, c, sent, err := x.encode(r)
 			if err != nil {
 				return engine.Failure(err)
 			}
 			if sent && (len(f.events) == 0 || f.events[r.Stream.Type+"."+c]) {
 				left = 0
-				return s.deliver(ctx, stream, x, r, data, cur, source)
+				return s.deliver(ctx, stream, x, r, data, cursor)
 			}
 		}
 		if left++; left == checkpointEvery {
 			left = 0
-			return stream.Send(urdrv1.SubscribeResponse_builder{Cursor: store.ScopePosition(source, cur.Encode())}.Build())
+			return stream.Send(urdrv1.SubscribeResponse_builder{Cursor: cursor}.Build())
 		}
 		return nil
-	})
+	}
+	if s.app.remote != nil {
+		tail := cellTail{cell: s.app.remote.cell, shards: req.GetShards()}
+		if _, err = tail.open(ctx, req.GetCursor(), 0); err == nil {
+			err = tail.follow(ctx, send)
+		}
+	} else {
+		err = s.tailStore(ctx, req, send)
+	}
 	switch {
 	case errors.Is(err, store.ErrUnknownPosition):
 		return connect.NewError(connect.CodeInvalidArgument, "cursor is ahead of the event store")
@@ -409,7 +395,7 @@ func (s *EventService) filter(ctx context.Context, req *urdrv1.SubscribeRequest)
 // that links to the command that appended the event: the delivery belongs to
 // the subscriber's request, and the link leads back to where the event came
 // from.
-func (s *EventService) deliver(ctx context.Context, stream urdrv1connect.EventServiceSubscribeServerStream, x publication, r store.Record, data []byte, cur logcursor.Cursor, source string) (err error) {
+func (s *EventService) deliver(ctx context.Context, stream urdrv1connect.EventServiceSubscribeServerStream, x publication, r store.Record, data []byte, cursor string) (err error) {
 	var links []trace.Link
 	if sc := remote(r.TraceContext); sc.IsValid() {
 		links = append(links, trace.Link{SpanContext: sc})
@@ -422,7 +408,7 @@ func (s *EventService) deliver(ctx context.Context, stream urdrv1connect.EventSe
 		}
 		span.End()
 	}()
-	return stream.Send(urdrv1.SubscribeResponse_builder{Event: x.event(r, data), Cursor: store.ScopePosition(source, cur.Encode())}.Build())
+	return stream.Send(urdrv1.SubscribeResponse_builder{Event: x.event(r, data), Cursor: cursor}.Build())
 }
 
 // event returns a stored event, with its union or its translation encoded
@@ -460,4 +446,33 @@ func (x exposure) admin(r store.Record) *urdrv1.AdminEvent {
 // urdr.v1.Event the admin server returns.
 func (x exposure) event(r store.Record, data []byte) *urdrv1.Event {
 	return adminsvc.EventOf(r, x.union, data)
+}
+func (s *EventService) tailStore(ctx context.Context, req *urdrv1.SubscribeRequest, send func(store.Record, string) error) error {
+	source, err := s.app.engine.Store.Source(ctx)
+	if err != nil {
+		return engine.Failure(err)
+	}
+	local, err := store.LocalPosition(source, req.GetCursor())
+	if err != nil {
+		return connect.NewError(connect.CodeInvalidArgument, err.Error())
+	}
+	cursor, err := logcursor.Decode(local)
+	if err != nil {
+		return connect.NewError(connect.CodeInvalidArgument, "invalid cursor").WithCause(err)
+	}
+	var shards []int16
+	if raw := req.GetShards(); len(raw) > 0 {
+		shards = make([]int16, len(raw))
+		total := s.app.engine.Store.Shards()
+		for i, sh := range raw {
+			if int(sh) >= total {
+				return connect.Errorf(connect.CodeInvalidArgument, "shard %d out of range [0, %d)", sh, total)
+			}
+			shards[i] = int16(sh)
+		}
+	}
+	return s.app.engine.Tail(ctx, cursor, shards, func(r store.Record, cur logcursor.Cursor) error {
+		r.Source = source
+		return send(r, store.ScopePosition(source, cur.Encode()))
+	})
 }

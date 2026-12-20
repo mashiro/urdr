@@ -2,6 +2,8 @@ syntax = "proto3";
 
 package urdr.v1;
 
+import "urdr/v1/admin.proto";
+
 option go_package = "github.com/mashiro/urdr/gen/urdr/v1;urdrv1";
 
 // Storage protocol for an application with independently deployed business types.
@@ -172,4 +174,78 @@ message ReadReplayResponse {
   repeated ClusterRecord records = 1;
   string next_position = 2;
   bool done = 3;
+}
+
+// CellSubscribersService controls durable delivery across all workers.
+service CellSubscribersService {
+  rpc StartSubscriber(StartSubscriberRequest) returns (StartSubscriberResponse);
+  rpc PauseSubscriber(PauseSubscriberRequest) returns (PauseSubscriberResponse);
+}
+
+message StartSubscriberRequest {
+  string subscriber = 1;
+  // Only the first registration chooses the initial checkpoint.
+  bool from_now = 2;
+}
+message StartSubscriberResponse {}
+
+message PauseSubscriberRequest {
+  string subscriber = 1;
+  // Existing grants may still be acknowledged.
+  bool paused = 2;
+}
+message PauseSubscriberResponse {}
+
+// CellInspectService is for operators. External event consumers use audited replay.
+service CellInspectService {
+  rpc ReadEvent(ReadEventRequest) returns (ReadEventResponse);
+  rpc ReadLatest(ReadLatestRequest) returns (ReadLatestResponse);
+  rpc ListStreams(Inspection.ListStreamsRequest) returns (Inspection.ListStreamsResponse);
+  rpc ReadActivity(ReadActivityRequest) returns (ReadActivityResponse);
+}
+
+message Inspection {
+  message ListStreamsRequest {
+    string stream_type = 1;
+    string id_prefix = 2;
+    string after_id = 3;
+    uint32 limit = 4;
+  }
+  message ListStreamsResponse {
+    repeated StreamSummary streams = 1;
+    string next_id = 2;
+  }
+}
+
+message ReadEventRequest {
+  string position = 1;
+}
+message ReadEventResponse {
+  ClusterRecord record = 1;
+}
+
+message ReadLatestRequest {
+  string stream_type = 1;
+  uint32 limit = 2;
+  // When set, read a forward page on one shard through a captured cut.
+  ReadReplayRequest page = 3;
+}
+
+message ReadLatestResponse {
+  // The latest records in chronological order, bounded by cuts.
+  repeated ClusterRecord records = 1;
+  repeated ReplayCut cuts = 2;
+  ReadReplayResponse page = 3;
+}
+
+message ReadActivityRequest {
+  int64 since_micros = 1;
+  int64 bucket_nanos = 2;
+  uint32 limit = 3;
+}
+
+message ReadActivityResponse {
+  uint64 total_events = 1;
+  repeated ActivityCount counts = 2;
+  bool partial = 3;
 }

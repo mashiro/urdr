@@ -982,3 +982,59 @@ func TestRenewGrantMaxAgeCap(t *testing.T) {
 		t.Fatalf("RenewGrant at maxGrantAge = %v, want Aborted", err)
 	}
 }
+
+func TestOperatorReadsDuringAuditHalt(t *testing.T) {
+	ctx := t.Context()
+	g, err := openCart("/tmp/4500.cluster", "audit-inspection", "audit-inspection")
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := g.CommitDecision(ctx, decision("one", "one", 0, 1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = g.db.Transact(func(tx fdb.Transaction) (any, error) { tx.Set(g.auditKey(), []byte("halt")); return nil, nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = g.CaptureReplay(ctx, &v.CaptureReplayRequest{}); !errors.Is(err, errAuditHalted) {
+		t.Fatal(err)
+	}
+	latest, err := g.ReadLatest(ctx, v.ReadLatestRequest_builder{Limit: 1}.Build())
+	if err != nil || len(latest.GetCuts()) != 1 {
+		t.Fatal(latest, err)
+	}
+	cut := latest.GetCuts()[0]
+	req := v.ReadReplayRequest_builder{Source: g.source, Shard: cut.GetShard(), EndPosition: cut.GetEndPosition()}.Build()
+	if _, err = g.ReadReplay(ctx, req); !errors.Is(err, errAuditHalted) {
+		t.Fatal(err)
+	}
+	page, err := g.ReadLatest(ctx, v.ReadLatestRequest_builder{Page: req}.Build())
+	if err != nil || len(page.GetPage().GetRecords()) != 1 {
+		t.Fatal(page, err)
+	}
+	if _, err = g.ReadEvent(ctx, v.ReadEventRequest_builder{Position: out.GetToken()}.Build()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = g.ListStreams(ctx, v.Inspection_ListStreamsRequest_builder{StreamType: "cart"}.Build()); err != nil {
+		t.Fatal(err)
+	}
+	// The lifetime total does not depend on the log ranges being readable.
+	_, err = g.db.Transact(func(tx fdb.Transaction) (any, error) {
+		for j := range g.shards {
+			rng, e := fdb.PrefixRange(g.key(j, "log"))
+			if e != nil {
+				return nil, e
+			}
+			tx.ClearRange(rng)
+		}
+		return nil, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := g.ReadActivity(ctx, v.ReadActivityRequest_builder{BucketNanos: int64(time.Minute)}.Build())
+	if err != nil || a.GetTotalEvents() != 1 {
+		t.Fatal(a, err)
+	}
+}

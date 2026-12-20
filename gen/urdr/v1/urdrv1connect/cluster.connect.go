@@ -14,6 +14,10 @@ import (
 const (
 	// ClusterServiceName is the fully-qualified name of the ClusterService service.
 	ClusterServiceName = "urdr.v1.ClusterService"
+	// CellSubscribersServiceName is the fully-qualified name of the CellSubscribersService service.
+	CellSubscribersServiceName = "urdr.v1.CellSubscribersService"
+	// CellInspectServiceName is the fully-qualified name of the CellInspectService service.
+	CellInspectServiceName = "urdr.v1.CellInspectService"
 )
 
 // These constants are the procedure names of the RPCs defined in this package. They're exposed at
@@ -48,6 +52,24 @@ const (
 	ClusterServiceCaptureReplayProcedure = "/urdr.v1.ClusterService/CaptureReplay"
 	// ClusterServiceReadReplayProcedure is the procedure name of the ClusterService's ReadReplay RPC.
 	ClusterServiceReadReplayProcedure = "/urdr.v1.ClusterService/ReadReplay"
+	// CellSubscribersServiceStartSubscriberProcedure is the procedure name of the
+	// CellSubscribersService's StartSubscriber RPC.
+	CellSubscribersServiceStartSubscriberProcedure = "/urdr.v1.CellSubscribersService/StartSubscriber"
+	// CellSubscribersServicePauseSubscriberProcedure is the procedure name of the
+	// CellSubscribersService's PauseSubscriber RPC.
+	CellSubscribersServicePauseSubscriberProcedure = "/urdr.v1.CellSubscribersService/PauseSubscriber"
+	// CellInspectServiceReadEventProcedure is the procedure name of the CellInspectService's ReadEvent
+	// RPC.
+	CellInspectServiceReadEventProcedure = "/urdr.v1.CellInspectService/ReadEvent"
+	// CellInspectServiceReadLatestProcedure is the procedure name of the CellInspectService's
+	// ReadLatest RPC.
+	CellInspectServiceReadLatestProcedure = "/urdr.v1.CellInspectService/ReadLatest"
+	// CellInspectServiceListStreamsProcedure is the procedure name of the CellInspectService's
+	// ListStreams RPC.
+	CellInspectServiceListStreamsProcedure = "/urdr.v1.CellInspectService/ListStreams"
+	// CellInspectServiceReadActivityProcedure is the procedure name of the CellInspectService's
+	// ReadActivity RPC.
+	CellInspectServiceReadActivityProcedure = "/urdr.v1.CellInspectService/ReadActivity"
 )
 
 var (
@@ -418,6 +440,278 @@ func (h clusterServiceHandler) readReplay(ctx context.Context, _ connect.Spec, s
 		return err
 	}
 	res, err := h.svc.ReadReplay(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+var (
+	cellSubscribersServiceStartSubscriberSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_urdr_v1_cluster_proto.Services().ByName("CellSubscribersService").Methods().ByName("StartSubscriber"),
+			Procedure:  CellSubscribersServiceStartSubscriberProcedure,
+		}
+	})
+	cellSubscribersServicePauseSubscriberSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_urdr_v1_cluster_proto.Services().ByName("CellSubscribersService").Methods().ByName("PauseSubscriber"),
+			Procedure:  CellSubscribersServicePauseSubscriberProcedure,
+		}
+	})
+)
+
+// CellSubscribersServiceClient is a client for the urdr.v1.CellSubscribersService service.
+type CellSubscribersServiceClient interface {
+	StartSubscriber(context.Context, *v1.StartSubscriberRequest) (*v1.StartSubscriberResponse, error)
+	PauseSubscriber(context.Context, *v1.PauseSubscriberRequest) (*v1.PauseSubscriberResponse, error)
+}
+
+// NewCellSubscribersServiceClient constructs a client for the urdr.v1.CellSubscribersService
+// service. Multiple service clients may share a single connect.Client.
+func NewCellSubscribersServiceClient(client *connect.Client) CellSubscribersServiceClient {
+	return &cellSubscribersServiceClient{client: client}
+}
+
+// CellSubscribersServiceHandler is an implementation of the urdr.v1.CellSubscribersService service.
+type CellSubscribersServiceHandler interface {
+	StartSubscriber(context.Context, *v1.StartSubscriberRequest) (*v1.StartSubscriberResponse, error)
+	PauseSubscriber(context.Context, *v1.PauseSubscriberRequest) (*v1.PauseSubscriberResponse, error)
+}
+
+// RegisterCellSubscribersServiceHandler registers svc as the urdr.v1.CellSubscribersService
+// implementation on server.
+func RegisterCellSubscribersServiceHandler(server *connect.Server, svc CellSubscribersServiceHandler) {
+	adapter := cellSubscribersServiceHandler{svc: svc}
+	server.Register(
+		connect.Method{Spec: cellSubscribersServiceStartSubscriberSpec(), Handler: adapter.startSubscriber},
+		connect.Method{Spec: cellSubscribersServicePauseSubscriberSpec(), Handler: adapter.pauseSubscriber},
+	)
+}
+
+// UnimplementedCellSubscribersServiceHandler returns CodeUnimplemented from all methods.
+type UnimplementedCellSubscribersServiceHandler struct{}
+
+func (UnimplementedCellSubscribersServiceHandler) StartSubscriber(context.Context, *v1.StartSubscriberRequest) (*v1.StartSubscriberResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.CellSubscribersService.StartSubscriber is not implemented")
+}
+
+func (UnimplementedCellSubscribersServiceHandler) PauseSubscriber(context.Context, *v1.PauseSubscriberRequest) (*v1.PauseSubscriberResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.CellSubscribersService.PauseSubscriber is not implemented")
+}
+
+type cellSubscribersServiceClient struct {
+	client *connect.Client
+}
+
+func (c *cellSubscribersServiceClient) StartSubscriber(ctx context.Context, req *v1.StartSubscriberRequest) (*v1.StartSubscriberResponse, error) {
+	var res v1.StartSubscriberResponse
+	if err := c.client.CallUnary(ctx, cellSubscribersServiceStartSubscriberSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *cellSubscribersServiceClient) PauseSubscriber(ctx context.Context, req *v1.PauseSubscriberRequest) (*v1.PauseSubscriberResponse, error) {
+	var res v1.PauseSubscriberResponse
+	if err := c.client.CallUnary(ctx, cellSubscribersServicePauseSubscriberSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+type cellSubscribersServiceHandler struct{ svc CellSubscribersServiceHandler }
+
+func (h cellSubscribersServiceHandler) startSubscriber(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.StartSubscriberRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.StartSubscriber(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h cellSubscribersServiceHandler) pauseSubscriber(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.PauseSubscriberRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.PauseSubscriber(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+var (
+	cellInspectServiceReadEventSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_urdr_v1_cluster_proto.Services().ByName("CellInspectService").Methods().ByName("ReadEvent"),
+			Procedure:  CellInspectServiceReadEventProcedure,
+		}
+	})
+	cellInspectServiceReadLatestSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_urdr_v1_cluster_proto.Services().ByName("CellInspectService").Methods().ByName("ReadLatest"),
+			Procedure:  CellInspectServiceReadLatestProcedure,
+		}
+	})
+	cellInspectServiceListStreamsSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_urdr_v1_cluster_proto.Services().ByName("CellInspectService").Methods().ByName("ListStreams"),
+			Procedure:  CellInspectServiceListStreamsProcedure,
+		}
+	})
+	cellInspectServiceReadActivitySpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_urdr_v1_cluster_proto.Services().ByName("CellInspectService").Methods().ByName("ReadActivity"),
+			Procedure:  CellInspectServiceReadActivityProcedure,
+		}
+	})
+)
+
+// CellInspectServiceClient is a client for the urdr.v1.CellInspectService service.
+type CellInspectServiceClient interface {
+	ReadEvent(context.Context, *v1.ReadEventRequest) (*v1.ReadEventResponse, error)
+	ReadLatest(context.Context, *v1.ReadLatestRequest) (*v1.ReadLatestResponse, error)
+	ListStreams(context.Context, *v1.Inspection_ListStreamsRequest) (*v1.Inspection_ListStreamsResponse, error)
+	ReadActivity(context.Context, *v1.ReadActivityRequest) (*v1.ReadActivityResponse, error)
+}
+
+// NewCellInspectServiceClient constructs a client for the urdr.v1.CellInspectService service.
+// Multiple service clients may share a single connect.Client.
+func NewCellInspectServiceClient(client *connect.Client) CellInspectServiceClient {
+	return &cellInspectServiceClient{client: client}
+}
+
+// CellInspectServiceHandler is an implementation of the urdr.v1.CellInspectService service.
+type CellInspectServiceHandler interface {
+	ReadEvent(context.Context, *v1.ReadEventRequest) (*v1.ReadEventResponse, error)
+	ReadLatest(context.Context, *v1.ReadLatestRequest) (*v1.ReadLatestResponse, error)
+	ListStreams(context.Context, *v1.Inspection_ListStreamsRequest) (*v1.Inspection_ListStreamsResponse, error)
+	ReadActivity(context.Context, *v1.ReadActivityRequest) (*v1.ReadActivityResponse, error)
+}
+
+// RegisterCellInspectServiceHandler registers svc as the urdr.v1.CellInspectService implementation
+// on server.
+func RegisterCellInspectServiceHandler(server *connect.Server, svc CellInspectServiceHandler) {
+	adapter := cellInspectServiceHandler{svc: svc}
+	server.Register(
+		connect.Method{Spec: cellInspectServiceReadEventSpec(), Handler: adapter.readEvent},
+		connect.Method{Spec: cellInspectServiceReadLatestSpec(), Handler: adapter.readLatest},
+		connect.Method{Spec: cellInspectServiceListStreamsSpec(), Handler: adapter.listStreams},
+		connect.Method{Spec: cellInspectServiceReadActivitySpec(), Handler: adapter.readActivity},
+	)
+}
+
+// UnimplementedCellInspectServiceHandler returns CodeUnimplemented from all methods.
+type UnimplementedCellInspectServiceHandler struct{}
+
+func (UnimplementedCellInspectServiceHandler) ReadEvent(context.Context, *v1.ReadEventRequest) (*v1.ReadEventResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.CellInspectService.ReadEvent is not implemented")
+}
+
+func (UnimplementedCellInspectServiceHandler) ReadLatest(context.Context, *v1.ReadLatestRequest) (*v1.ReadLatestResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.CellInspectService.ReadLatest is not implemented")
+}
+
+func (UnimplementedCellInspectServiceHandler) ListStreams(context.Context, *v1.Inspection_ListStreamsRequest) (*v1.Inspection_ListStreamsResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.CellInspectService.ListStreams is not implemented")
+}
+
+func (UnimplementedCellInspectServiceHandler) ReadActivity(context.Context, *v1.ReadActivityRequest) (*v1.ReadActivityResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.CellInspectService.ReadActivity is not implemented")
+}
+
+type cellInspectServiceClient struct {
+	client *connect.Client
+}
+
+func (c *cellInspectServiceClient) ReadEvent(ctx context.Context, req *v1.ReadEventRequest) (*v1.ReadEventResponse, error) {
+	var res v1.ReadEventResponse
+	if err := c.client.CallUnary(ctx, cellInspectServiceReadEventSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *cellInspectServiceClient) ReadLatest(ctx context.Context, req *v1.ReadLatestRequest) (*v1.ReadLatestResponse, error) {
+	var res v1.ReadLatestResponse
+	if err := c.client.CallUnary(ctx, cellInspectServiceReadLatestSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *cellInspectServiceClient) ListStreams(ctx context.Context, req *v1.Inspection_ListStreamsRequest) (*v1.Inspection_ListStreamsResponse, error) {
+	var res v1.Inspection_ListStreamsResponse
+	if err := c.client.CallUnary(ctx, cellInspectServiceListStreamsSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *cellInspectServiceClient) ReadActivity(ctx context.Context, req *v1.ReadActivityRequest) (*v1.ReadActivityResponse, error) {
+	var res v1.ReadActivityResponse
+	if err := c.client.CallUnary(ctx, cellInspectServiceReadActivitySpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+type cellInspectServiceHandler struct{ svc CellInspectServiceHandler }
+
+func (h cellInspectServiceHandler) readEvent(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.ReadEventRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.ReadEvent(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h cellInspectServiceHandler) readLatest(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.ReadLatestRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.ReadLatest(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h cellInspectServiceHandler) listStreams(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.Inspection_ListStreamsRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.ListStreams(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h cellInspectServiceHandler) readActivity(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.ReadActivityRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.ReadActivity(ctx, &req)
 	if err != nil {
 		return err
 	}

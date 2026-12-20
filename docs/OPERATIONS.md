@@ -112,6 +112,20 @@ is not recorded.
 
 ### A paused reactor
 
+A Cell stores the pause flag with each shard grant. The pause and the
+decision to grant work serialize on the same row or key. Workers may
+finish an outstanding batch and acknowledge it. After a crash, an
+unacknowledged batch can be redelivered once its lease expires and
+delivery resumes. Deduplicate by event position. Starting the subscriber
+again leaves its checkpoint and pause flag intact.
+
+During a FoundationDB audit halt, operators can inspect events, stream
+heads and activity. External event delivery still requires a successful
+audit. Restrict the storage service to trusted callers with permission
+to inspect the entire log.
+
+#### Embedded PostgreSQL
+
 Pausing a reactor or relay (`Reactor.Pause`, `urdr pause`, or the console)
 writes a row to `urdr_paused` under the reactor's name, forgets recorded
 failures across all of its shards, and announces `coord.NoticeResumed`.

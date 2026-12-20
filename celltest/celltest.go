@@ -3,6 +3,7 @@ package celltest
 
 import (
 	"testing"
+	"time"
 
 	"connectrpc.com/connect/v2"
 	"github.com/mashiro/urdr"
@@ -91,6 +92,8 @@ func Run(t *testing.T, c urdr.Cell) {
 	if len(positions) != 2 || positions[0] != p || positions[1] != q {
 		t.Fatal(positions)
 	}
+	checkInspection(t, c, p, q)
+	checkSubscribers(t, c, q)
 }
 
 func checkPositions(t *testing.T, c urdr.Cell, p, q string) {
@@ -152,4 +155,114 @@ func checkDelivery(t *testing.T, c urdr.Cell, token string) {
 		t.Fatal(err)
 	}
 	check(true, 0)
+}
+
+func checkSubscribers(t *testing.T, c urdr.Cell, token string) {
+	t.Helper()
+	ctx := t.Context()
+	start := func(name string, now bool) {
+		t.Helper()
+		if _, err := c.StartSubscriber(ctx, v.StartSubscriberRequest_builder{Subscriber: name, FromNow: now}.Build()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	start("new", true)
+	start("new", false)
+	passed, err := c.Passed(ctx, v.PassedRequest_builder{Subscriber: "new", Token: token}.Build())
+	if err != nil || !passed.GetPassed() {
+		t.Fatal(passed, err)
+	}
+	const sub = "race"
+	start(sub, false)
+	start(sub, true)
+	pull := func() (*v.PullResponse, error) { return c.Pull(ctx, v.PullRequest_builder{Subscriber: sub}.Build()) }
+	pause := func(paused bool) {
+		t.Helper()
+		if _, err := c.PauseSubscriber(ctx, v.PauseSubscriberRequest_builder{Subscriber: sub, Paused: paused}.Build()); err != nil {
+			t.Fatal(err)
+		}
+		ps, err := c.SubscriberProgress(ctx, []string{sub})
+		if err != nil || len(ps) != 1 || ps[0].Paused != paused {
+			t.Fatal(ps, err)
+		}
+	}
+	active, err := pull()
+	if err != nil || active.GetGrantId() == "" {
+		t.Fatal(active, err)
+	}
+	pause(true)
+	if _, err := c.PauseSubscriber(ctx, v.PauseSubscriberRequest_builder{Subscriber: sub, Paused: true}.Build()); connect.CodeOf(err) != connect.CodeFailedPrecondition {
+		t.Fatal("duplicate pause", err)
+	}
+	ack := func(g *v.PullResponse) {
+		t.Helper()
+		if _, err := c.Ack(ctx, v.AckRequest_builder{Subscriber: sub, GrantId: g.GetGrantId()}.Build()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ack(active)
+	add := func(id string) {
+		t.Helper()
+		_, err := c.CommitDecision(ctx, v.CommitDecisionRequest_builder{StreamType: "cart", StreamId: id, Command: "add", CommandId: "k", Events: []*v.DecidedEvent{v.DecidedEvent_builder{EventCase: "added", Data: []byte{1}}.Build()}}.Build())
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	add("b")
+	blocked := func() {
+		t.Helper()
+		if g, err := pull(); err != nil || g.GetGrantId() != "" || len(g.GetRecords()) != 0 {
+			t.Fatal("grant while paused", g, err)
+		}
+	}
+	blocked()
+	pause(false)
+	// Pull and pause race for the same lane. A grant that won the race
+	// remains valid, but no later pull may acquire the next event.
+	ready := make(chan struct{})
+	var racing *v.PullResponse
+	var raceErr error
+	go func() { defer close(ready); racing, raceErr = pull() }()
+	pause(true)
+	<-ready
+	if raceErr != nil {
+		t.Fatal(raceErr)
+	}
+	if racing.GetGrantId() != "" {
+		ack(racing)
+	}
+	add("c")
+	blocked()
+	pause(false)
+	if g, err := pull(); err != nil || g.GetGrantId() == "" {
+		t.Fatal("no grant after resume", g, err)
+	}
+}
+
+func checkInspection(t *testing.T, c urdr.Cell, p, q string) {
+	t.Helper()
+	ctx := t.Context()
+	one, err := c.ReadEvent(ctx, v.ReadEventRequest_builder{Position: p}.Build())
+	if err != nil || one.GetRecord().GetPosition() != p || one.GetRecord().GetVersion() != 1 {
+		t.Fatal(one, err)
+	}
+	latest, err := c.ReadLatest(ctx, v.ReadLatestRequest_builder{StreamType: "cart", Limit: 1}.Build())
+	if err != nil || len(latest.GetRecords()) != 1 || latest.GetRecords()[0].GetPosition() != q || len(latest.GetCuts()) != 1 {
+		t.Fatal(latest, err)
+	}
+	cut := latest.GetCuts()[0]
+	page, err := c.ReadLatest(ctx, v.ReadLatestRequest_builder{Page: v.ReadReplayRequest_builder{Source: cut.GetSource(), Shard: cut.GetShard(), AfterPosition: p, EndPosition: cut.GetEndPosition()}.Build()}.Build())
+	if err != nil || !page.GetPage().GetDone() || len(page.GetPage().GetRecords()) != 1 || page.GetPage().GetRecords()[0].GetPosition() != q {
+		t.Fatal(page, err)
+	}
+	heads, err := c.ListStreams(ctx, v.Inspection_ListStreamsRequest_builder{StreamType: "cart", IdPrefix: "a", Limit: 1}.Build())
+	if err != nil || len(heads.GetStreams()) != 1 || heads.GetStreams()[0].GetVersion() != 2 || heads.GetStreams()[0].GetStreamId() != "a" || !heads.GetStreams()[0].HasUpdatedAt() {
+		t.Fatal(heads, err)
+	}
+	for _, limit := range []uint32{1, 2} {
+		a, err := c.ReadActivity(ctx, v.ReadActivityRequest_builder{SinceMicros: time.Now().Add(-time.Minute).UnixMicro(), BucketNanos: int64(time.Hour), Limit: limit}.Build())
+		if err != nil || a.GetTotalEvents() != 2 || a.GetPartial() != (limit == 1) || len(a.GetCounts()) != 1 || a.GetCounts()[0].GetCount() != limit || a.GetCounts()[0].GetEvent() != "added" {
+			t.Fatal(a, err)
+		}
+	}
 }

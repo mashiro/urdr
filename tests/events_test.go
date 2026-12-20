@@ -59,6 +59,10 @@ func receive(t *testing.T, stream urdrv1connect.EventServiceSubscribeClientStrea
 }
 
 func TestSubscriptionSendsStoredAndNewEvents(t *testing.T) {
+	accountApps(t, testSubscriptionSendsStoredAndNewEvents)
+}
+
+func testSubscriptionSendsStoredAndNewEvents(t *testing.T, newFixture fixtureFactory) {
 	t.Parallel()
 	f := newFixture(t)
 	f.migrate(t)
@@ -100,6 +104,10 @@ func TestSubscriptionSendsStoredAndNewEvents(t *testing.T) {
 }
 
 func TestSubscriptionResumesAfterAPosition(t *testing.T) {
+	accountApps(t, testSubscriptionResumesAfterAPosition)
+}
+
+func testSubscriptionResumesAfterAPosition(t *testing.T, newFixture fixtureFactory) {
 	t.Parallel()
 	f := newFixture(t)
 	f.migrate(t)
@@ -137,6 +145,10 @@ func TestSubscriptionResumesAfterAPosition(t *testing.T) {
 }
 
 func TestSubscriptionAfterAnUnknownPositionIsRefused(t *testing.T) {
+	accountApps(t, testSubscriptionAfterAnUnknownPositionIsRefused)
+}
+
+func testSubscriptionAfterAnUnknownPositionIsRefused(t *testing.T, newFixture fixtureFactory) {
 	t.Parallel()
 	f := newFixture(t)
 	f.migrate(t)
@@ -181,6 +193,10 @@ func receiveResponses(t *testing.T, stream urdrv1connect.EventServiceSubscribeCl
 }
 
 func TestASubscriptionSendsOnlyTheEventsAskedFor(t *testing.T) {
+	accountApps(t, testASubscriptionSendsOnlyTheEventsAskedFor)
+}
+
+func testASubscriptionSendsOnlyTheEventsAskedFor(t *testing.T, newFixture fixtureFactory) {
 	t.Parallel()
 	f := newFixture(t)
 	f.migrate(t)
@@ -271,6 +287,10 @@ func (c *memoryCheckpoint) reached(t *testing.T, token string) bool {
 }
 
 func TestASubscriberHandlesEachEventAndKeepsItsPlace(t *testing.T) {
+	accountApps(t, testASubscriberHandlesEachEventAndKeepsItsPlace)
+}
+
+func testASubscriberHandlesEachEventAndKeepsItsPlace(t *testing.T, newFixture fixtureFactory) {
 	t.Parallel()
 	ctx, cancel := context.WithCancel(awaitCtx(t))
 	defer cancel()
@@ -362,6 +382,10 @@ func publicAccount(e urdr.Envelope[*testv1.AccountEvent]) (*testv1.PublicAccount
 }
 
 func TestAnExposedStreamTypeSendsItsTranslation(t *testing.T) {
+	accountApps(t, testAnExposedStreamTypeSendsItsTranslation)
+}
+
+func testAnExposedStreamTypeSendsItsTranslation(t *testing.T, newFixture fixtureFactory) {
 	t.Parallel()
 	ctx := awaitCtx(t)
 	f := newFixture(t)
@@ -447,6 +471,10 @@ func TestAnExposedStreamTypeSendsItsTranslation(t *testing.T) {
 }
 
 func TestATranslationToNoCaseFailsTheSubscription(t *testing.T) {
+	accountApps(t, testATranslationToNoCaseFailsTheSubscription)
+}
+
+func testATranslationToNoCaseFailsTheSubscription(t *testing.T, newFixture fixtureFactory) {
 	t.Parallel()
 	for name, union := range map[string]*testv1.PublicAccountEvent{
 		"nil":     nil,
@@ -473,6 +501,10 @@ func TestATranslationToNoCaseFailsTheSubscription(t *testing.T) {
 }
 
 func TestATranslationLeavesOutTheCommandAndTheActor(t *testing.T) {
+	accountApps(t, testATranslationLeavesOutTheCommandAndTheActor)
+}
+
+func testATranslationLeavesOutTheCommandAndTheActor(t *testing.T, newFixture fixtureFactory) {
 	t.Parallel()
 	ctx := urdr.WithCorrelationID(urdr.WithActor(awaitCtx(t), "alice"), "request-1")
 	f := newFixture(t)
@@ -501,7 +533,9 @@ func TestATranslationLeavesOutTheCommandAndTheActor(t *testing.T) {
 	}
 }
 
-func TestExposingMisusePanics(t *testing.T) {
+func TestExposingMisusePanics(t *testing.T) { accountApps(t, testExposingMisusePanics) }
+
+func testExposingMisusePanics(t *testing.T, newFixture fixtureFactory) {
 	t.Parallel()
 	f := newFixture(t)
 	if v := panics(func() {

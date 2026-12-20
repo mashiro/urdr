@@ -110,7 +110,8 @@ func (c *cell) Migrate(ctx context.Context) error {
 			if current != c.typeConfig() {
 				return errors.New("postgres: cell stream types do not match the database")
 			}
-			return nil
+			_, err = tx.Exec(ctx, `ALTER TABLE urdr_grants ADD COLUMN IF NOT EXISTS paused boolean NOT NULL DEFAULT false`)
+			return err
 		}
 		if !errors.Is(err, pgx.ErrNoRows) {
 			return err
@@ -128,10 +129,13 @@ func (c *cell) Migrate(ctx context.Context) error {
 		}
 		if _, err := tx.Exec(ctx, `CREATE TABLE urdr_grants (
  name text NOT NULL, shard int2 NOT NULL, checkpoint int8 NOT NULL DEFAULT 0,
- grant_id text, end_seq int8, issued_at timestamptz, expires_at timestamptz,
+ paused boolean NOT NULL DEFAULT false, grant_id text, end_seq int8, issued_at timestamptz, expires_at timestamptz,
  PRIMARY KEY(name,shard), UNIQUE(grant_id)
  );
- INSERT INTO urdr_grants (name,shard,checkpoint) SELECT name,shard,seq FROM urdr_followers;
+ INSERT INTO urdr_grants (name,shard,checkpoint,paused)
+ SELECT n.name,s.shard,coalesce(f.seq,0),p.name IS NOT NULL
+ FROM (SELECT name FROM urdr_followers UNION SELECT name FROM urdr_paused) n CROSS JOIN urdr_shards s
+ LEFT JOIN urdr_followers f ON f.name=n.name AND f.shard=s.shard LEFT JOIN urdr_paused p ON p.name=n.name;
  ALTER TABLE urdr_commands ADD CONSTRAINT urdr_cell_command_key CHECK (key LIKE 'c.%' OR key LIKE 'g.%')`); err != nil {
 			return err
 		}

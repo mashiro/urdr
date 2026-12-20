@@ -2383,11 +2383,951 @@ func (b0 ReadReplayResponse_builder) Build() *ReadReplayResponse {
 	return m0
 }
 
+type StartSubscriberRequest struct {
+	state                 protoimpl.MessageState `protogen:"opaque.v1"`
+	xxx_hidden_Subscriber string                 `protobuf:"bytes,1,opt,name=subscriber,proto3"`
+	xxx_hidden_FromNow    bool                   `protobuf:"varint,2,opt,name=from_now,json=fromNow,proto3"`
+	unknownFields         protoimpl.UnknownFields
+	sizeCache             protoimpl.SizeCache
+}
+
+func (x *StartSubscriberRequest) Reset() {
+	*x = StartSubscriberRequest{}
+	mi := &file_urdr_v1_cluster_proto_msgTypes[24]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *StartSubscriberRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*StartSubscriberRequest) ProtoMessage() {}
+
+func (x *StartSubscriberRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_urdr_v1_cluster_proto_msgTypes[24]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+func (x *StartSubscriberRequest) GetSubscriber() string {
+	if x != nil {
+		return x.xxx_hidden_Subscriber
+	}
+	return ""
+}
+
+func (x *StartSubscriberRequest) GetFromNow() bool {
+	if x != nil {
+		return x.xxx_hidden_FromNow
+	}
+	return false
+}
+
+func (x *StartSubscriberRequest) SetSubscriber(v string) {
+	x.xxx_hidden_Subscriber = v
+}
+
+func (x *StartSubscriberRequest) SetFromNow(v bool) {
+	x.xxx_hidden_FromNow = v
+}
+
+type StartSubscriberRequest_builder struct {
+	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
+
+	Subscriber string
+	// Only the first registration chooses the initial checkpoint.
+	FromNow bool
+}
+
+func (b0 StartSubscriberRequest_builder) Build() *StartSubscriberRequest {
+	m0 := &StartSubscriberRequest{}
+	b, x := &b0, m0
+	_, _ = b, x
+	x.xxx_hidden_Subscriber = b.Subscriber
+	x.xxx_hidden_FromNow = b.FromNow
+	return m0
+}
+
+type StartSubscriberResponse struct {
+	state         protoimpl.MessageState `protogen:"opaque.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *StartSubscriberResponse) Reset() {
+	*x = StartSubscriberResponse{}
+	mi := &file_urdr_v1_cluster_proto_msgTypes[25]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *StartSubscriberResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*StartSubscriberResponse) ProtoMessage() {}
+
+func (x *StartSubscriberResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_urdr_v1_cluster_proto_msgTypes[25]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+type StartSubscriberResponse_builder struct {
+	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
+
+}
+
+func (b0 StartSubscriberResponse_builder) Build() *StartSubscriberResponse {
+	m0 := &StartSubscriberResponse{}
+	b, x := &b0, m0
+	_, _ = b, x
+	return m0
+}
+
+type PauseSubscriberRequest struct {
+	state                 protoimpl.MessageState `protogen:"opaque.v1"`
+	xxx_hidden_Subscriber string                 `protobuf:"bytes,1,opt,name=subscriber,proto3"`
+	xxx_hidden_Paused     bool                   `protobuf:"varint,2,opt,name=paused,proto3"`
+	unknownFields         protoimpl.UnknownFields
+	sizeCache             protoimpl.SizeCache
+}
+
+func (x *PauseSubscriberRequest) Reset() {
+	*x = PauseSubscriberRequest{}
+	mi := &file_urdr_v1_cluster_proto_msgTypes[26]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PauseSubscriberRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PauseSubscriberRequest) ProtoMessage() {}
+
+func (x *PauseSubscriberRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_urdr_v1_cluster_proto_msgTypes[26]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+func (x *PauseSubscriberRequest) GetSubscriber() string {
+	if x != nil {
+		return x.xxx_hidden_Subscriber
+	}
+	return ""
+}
+
+func (x *PauseSubscriberRequest) GetPaused() bool {
+	if x != nil {
+		return x.xxx_hidden_Paused
+	}
+	return false
+}
+
+func (x *PauseSubscriberRequest) SetSubscriber(v string) {
+	x.xxx_hidden_Subscriber = v
+}
+
+func (x *PauseSubscriberRequest) SetPaused(v bool) {
+	x.xxx_hidden_Paused = v
+}
+
+type PauseSubscriberRequest_builder struct {
+	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
+
+	Subscriber string
+	// Existing grants may still be acknowledged.
+	Paused bool
+}
+
+func (b0 PauseSubscriberRequest_builder) Build() *PauseSubscriberRequest {
+	m0 := &PauseSubscriberRequest{}
+	b, x := &b0, m0
+	_, _ = b, x
+	x.xxx_hidden_Subscriber = b.Subscriber
+	x.xxx_hidden_Paused = b.Paused
+	return m0
+}
+
+type PauseSubscriberResponse struct {
+	state         protoimpl.MessageState `protogen:"opaque.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *PauseSubscriberResponse) Reset() {
+	*x = PauseSubscriberResponse{}
+	mi := &file_urdr_v1_cluster_proto_msgTypes[27]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PauseSubscriberResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PauseSubscriberResponse) ProtoMessage() {}
+
+func (x *PauseSubscriberResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_urdr_v1_cluster_proto_msgTypes[27]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+type PauseSubscriberResponse_builder struct {
+	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
+
+}
+
+func (b0 PauseSubscriberResponse_builder) Build() *PauseSubscriberResponse {
+	m0 := &PauseSubscriberResponse{}
+	b, x := &b0, m0
+	_, _ = b, x
+	return m0
+}
+
+type Inspection struct {
+	state         protoimpl.MessageState `protogen:"opaque.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *Inspection) Reset() {
+	*x = Inspection{}
+	mi := &file_urdr_v1_cluster_proto_msgTypes[28]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *Inspection) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*Inspection) ProtoMessage() {}
+
+func (x *Inspection) ProtoReflect() protoreflect.Message {
+	mi := &file_urdr_v1_cluster_proto_msgTypes[28]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+type Inspection_builder struct {
+	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
+
+}
+
+func (b0 Inspection_builder) Build() *Inspection {
+	m0 := &Inspection{}
+	b, x := &b0, m0
+	_, _ = b, x
+	return m0
+}
+
+type ReadEventRequest struct {
+	state               protoimpl.MessageState `protogen:"opaque.v1"`
+	xxx_hidden_Position string                 `protobuf:"bytes,1,opt,name=position,proto3"`
+	unknownFields       protoimpl.UnknownFields
+	sizeCache           protoimpl.SizeCache
+}
+
+func (x *ReadEventRequest) Reset() {
+	*x = ReadEventRequest{}
+	mi := &file_urdr_v1_cluster_proto_msgTypes[29]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ReadEventRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ReadEventRequest) ProtoMessage() {}
+
+func (x *ReadEventRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_urdr_v1_cluster_proto_msgTypes[29]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+func (x *ReadEventRequest) GetPosition() string {
+	if x != nil {
+		return x.xxx_hidden_Position
+	}
+	return ""
+}
+
+func (x *ReadEventRequest) SetPosition(v string) {
+	x.xxx_hidden_Position = v
+}
+
+type ReadEventRequest_builder struct {
+	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
+
+	Position string
+}
+
+func (b0 ReadEventRequest_builder) Build() *ReadEventRequest {
+	m0 := &ReadEventRequest{}
+	b, x := &b0, m0
+	_, _ = b, x
+	x.xxx_hidden_Position = b.Position
+	return m0
+}
+
+type ReadEventResponse struct {
+	state             protoimpl.MessageState `protogen:"opaque.v1"`
+	xxx_hidden_Record *ClusterRecord         `protobuf:"bytes,1,opt,name=record,proto3"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
+}
+
+func (x *ReadEventResponse) Reset() {
+	*x = ReadEventResponse{}
+	mi := &file_urdr_v1_cluster_proto_msgTypes[30]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ReadEventResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ReadEventResponse) ProtoMessage() {}
+
+func (x *ReadEventResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_urdr_v1_cluster_proto_msgTypes[30]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+func (x *ReadEventResponse) GetRecord() *ClusterRecord {
+	if x != nil {
+		return x.xxx_hidden_Record
+	}
+	return nil
+}
+
+func (x *ReadEventResponse) SetRecord(v *ClusterRecord) {
+	x.xxx_hidden_Record = v
+}
+
+func (x *ReadEventResponse) HasRecord() bool {
+	if x == nil {
+		return false
+	}
+	return x.xxx_hidden_Record != nil
+}
+
+func (x *ReadEventResponse) ClearRecord() {
+	x.xxx_hidden_Record = nil
+}
+
+type ReadEventResponse_builder struct {
+	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
+
+	Record *ClusterRecord
+}
+
+func (b0 ReadEventResponse_builder) Build() *ReadEventResponse {
+	m0 := &ReadEventResponse{}
+	b, x := &b0, m0
+	_, _ = b, x
+	x.xxx_hidden_Record = b.Record
+	return m0
+}
+
+type ReadLatestRequest struct {
+	state                 protoimpl.MessageState `protogen:"opaque.v1"`
+	xxx_hidden_StreamType string                 `protobuf:"bytes,1,opt,name=stream_type,json=streamType,proto3"`
+	xxx_hidden_Limit      uint32                 `protobuf:"varint,2,opt,name=limit,proto3"`
+	xxx_hidden_Page       *ReadReplayRequest     `protobuf:"bytes,3,opt,name=page,proto3"`
+	unknownFields         protoimpl.UnknownFields
+	sizeCache             protoimpl.SizeCache
+}
+
+func (x *ReadLatestRequest) Reset() {
+	*x = ReadLatestRequest{}
+	mi := &file_urdr_v1_cluster_proto_msgTypes[31]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ReadLatestRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ReadLatestRequest) ProtoMessage() {}
+
+func (x *ReadLatestRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_urdr_v1_cluster_proto_msgTypes[31]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+func (x *ReadLatestRequest) GetStreamType() string {
+	if x != nil {
+		return x.xxx_hidden_StreamType
+	}
+	return ""
+}
+
+func (x *ReadLatestRequest) GetLimit() uint32 {
+	if x != nil {
+		return x.xxx_hidden_Limit
+	}
+	return 0
+}
+
+func (x *ReadLatestRequest) GetPage() *ReadReplayRequest {
+	if x != nil {
+		return x.xxx_hidden_Page
+	}
+	return nil
+}
+
+func (x *ReadLatestRequest) SetStreamType(v string) {
+	x.xxx_hidden_StreamType = v
+}
+
+func (x *ReadLatestRequest) SetLimit(v uint32) {
+	x.xxx_hidden_Limit = v
+}
+
+func (x *ReadLatestRequest) SetPage(v *ReadReplayRequest) {
+	x.xxx_hidden_Page = v
+}
+
+func (x *ReadLatestRequest) HasPage() bool {
+	if x == nil {
+		return false
+	}
+	return x.xxx_hidden_Page != nil
+}
+
+func (x *ReadLatestRequest) ClearPage() {
+	x.xxx_hidden_Page = nil
+}
+
+type ReadLatestRequest_builder struct {
+	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
+
+	StreamType string
+	Limit      uint32
+	// When set, read a forward page on one shard through a captured cut.
+	Page *ReadReplayRequest
+}
+
+func (b0 ReadLatestRequest_builder) Build() *ReadLatestRequest {
+	m0 := &ReadLatestRequest{}
+	b, x := &b0, m0
+	_, _ = b, x
+	x.xxx_hidden_StreamType = b.StreamType
+	x.xxx_hidden_Limit = b.Limit
+	x.xxx_hidden_Page = b.Page
+	return m0
+}
+
+type ReadLatestResponse struct {
+	state              protoimpl.MessageState `protogen:"opaque.v1"`
+	xxx_hidden_Records *[]*ClusterRecord      `protobuf:"bytes,1,rep,name=records,proto3"`
+	xxx_hidden_Cuts    *[]*ReplayCut          `protobuf:"bytes,2,rep,name=cuts,proto3"`
+	xxx_hidden_Page    *ReadReplayResponse    `protobuf:"bytes,3,opt,name=page,proto3"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
+}
+
+func (x *ReadLatestResponse) Reset() {
+	*x = ReadLatestResponse{}
+	mi := &file_urdr_v1_cluster_proto_msgTypes[32]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ReadLatestResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ReadLatestResponse) ProtoMessage() {}
+
+func (x *ReadLatestResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_urdr_v1_cluster_proto_msgTypes[32]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+func (x *ReadLatestResponse) GetRecords() []*ClusterRecord {
+	if x != nil {
+		if x.xxx_hidden_Records != nil {
+			return *x.xxx_hidden_Records
+		}
+	}
+	return nil
+}
+
+func (x *ReadLatestResponse) GetCuts() []*ReplayCut {
+	if x != nil {
+		if x.xxx_hidden_Cuts != nil {
+			return *x.xxx_hidden_Cuts
+		}
+	}
+	return nil
+}
+
+func (x *ReadLatestResponse) GetPage() *ReadReplayResponse {
+	if x != nil {
+		return x.xxx_hidden_Page
+	}
+	return nil
+}
+
+func (x *ReadLatestResponse) SetRecords(v []*ClusterRecord) {
+	x.xxx_hidden_Records = &v
+}
+
+func (x *ReadLatestResponse) SetCuts(v []*ReplayCut) {
+	x.xxx_hidden_Cuts = &v
+}
+
+func (x *ReadLatestResponse) SetPage(v *ReadReplayResponse) {
+	x.xxx_hidden_Page = v
+}
+
+func (x *ReadLatestResponse) HasPage() bool {
+	if x == nil {
+		return false
+	}
+	return x.xxx_hidden_Page != nil
+}
+
+func (x *ReadLatestResponse) ClearPage() {
+	x.xxx_hidden_Page = nil
+}
+
+type ReadLatestResponse_builder struct {
+	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
+
+	// The latest records in chronological order, bounded by cuts.
+	Records []*ClusterRecord
+	Cuts    []*ReplayCut
+	Page    *ReadReplayResponse
+}
+
+func (b0 ReadLatestResponse_builder) Build() *ReadLatestResponse {
+	m0 := &ReadLatestResponse{}
+	b, x := &b0, m0
+	_, _ = b, x
+	x.xxx_hidden_Records = &b.Records
+	x.xxx_hidden_Cuts = &b.Cuts
+	x.xxx_hidden_Page = b.Page
+	return m0
+}
+
+type ReadActivityRequest struct {
+	state                  protoimpl.MessageState `protogen:"opaque.v1"`
+	xxx_hidden_SinceMicros int64                  `protobuf:"varint,1,opt,name=since_micros,json=sinceMicros,proto3"`
+	xxx_hidden_BucketNanos int64                  `protobuf:"varint,2,opt,name=bucket_nanos,json=bucketNanos,proto3"`
+	xxx_hidden_Limit       uint32                 `protobuf:"varint,3,opt,name=limit,proto3"`
+	unknownFields          protoimpl.UnknownFields
+	sizeCache              protoimpl.SizeCache
+}
+
+func (x *ReadActivityRequest) Reset() {
+	*x = ReadActivityRequest{}
+	mi := &file_urdr_v1_cluster_proto_msgTypes[33]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ReadActivityRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ReadActivityRequest) ProtoMessage() {}
+
+func (x *ReadActivityRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_urdr_v1_cluster_proto_msgTypes[33]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+func (x *ReadActivityRequest) GetSinceMicros() int64 {
+	if x != nil {
+		return x.xxx_hidden_SinceMicros
+	}
+	return 0
+}
+
+func (x *ReadActivityRequest) GetBucketNanos() int64 {
+	if x != nil {
+		return x.xxx_hidden_BucketNanos
+	}
+	return 0
+}
+
+func (x *ReadActivityRequest) GetLimit() uint32 {
+	if x != nil {
+		return x.xxx_hidden_Limit
+	}
+	return 0
+}
+
+func (x *ReadActivityRequest) SetSinceMicros(v int64) {
+	x.xxx_hidden_SinceMicros = v
+}
+
+func (x *ReadActivityRequest) SetBucketNanos(v int64) {
+	x.xxx_hidden_BucketNanos = v
+}
+
+func (x *ReadActivityRequest) SetLimit(v uint32) {
+	x.xxx_hidden_Limit = v
+}
+
+type ReadActivityRequest_builder struct {
+	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
+
+	SinceMicros int64
+	BucketNanos int64
+	Limit       uint32
+}
+
+func (b0 ReadActivityRequest_builder) Build() *ReadActivityRequest {
+	m0 := &ReadActivityRequest{}
+	b, x := &b0, m0
+	_, _ = b, x
+	x.xxx_hidden_SinceMicros = b.SinceMicros
+	x.xxx_hidden_BucketNanos = b.BucketNanos
+	x.xxx_hidden_Limit = b.Limit
+	return m0
+}
+
+type ReadActivityResponse struct {
+	state                  protoimpl.MessageState `protogen:"opaque.v1"`
+	xxx_hidden_TotalEvents uint64                 `protobuf:"varint,1,opt,name=total_events,json=totalEvents,proto3"`
+	xxx_hidden_Counts      *[]*ActivityCount      `protobuf:"bytes,2,rep,name=counts,proto3"`
+	xxx_hidden_Partial     bool                   `protobuf:"varint,3,opt,name=partial,proto3"`
+	unknownFields          protoimpl.UnknownFields
+	sizeCache              protoimpl.SizeCache
+}
+
+func (x *ReadActivityResponse) Reset() {
+	*x = ReadActivityResponse{}
+	mi := &file_urdr_v1_cluster_proto_msgTypes[34]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ReadActivityResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ReadActivityResponse) ProtoMessage() {}
+
+func (x *ReadActivityResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_urdr_v1_cluster_proto_msgTypes[34]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+func (x *ReadActivityResponse) GetTotalEvents() uint64 {
+	if x != nil {
+		return x.xxx_hidden_TotalEvents
+	}
+	return 0
+}
+
+func (x *ReadActivityResponse) GetCounts() []*ActivityCount {
+	if x != nil {
+		if x.xxx_hidden_Counts != nil {
+			return *x.xxx_hidden_Counts
+		}
+	}
+	return nil
+}
+
+func (x *ReadActivityResponse) GetPartial() bool {
+	if x != nil {
+		return x.xxx_hidden_Partial
+	}
+	return false
+}
+
+func (x *ReadActivityResponse) SetTotalEvents(v uint64) {
+	x.xxx_hidden_TotalEvents = v
+}
+
+func (x *ReadActivityResponse) SetCounts(v []*ActivityCount) {
+	x.xxx_hidden_Counts = &v
+}
+
+func (x *ReadActivityResponse) SetPartial(v bool) {
+	x.xxx_hidden_Partial = v
+}
+
+type ReadActivityResponse_builder struct {
+	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
+
+	TotalEvents uint64
+	Counts      []*ActivityCount
+	Partial     bool
+}
+
+func (b0 ReadActivityResponse_builder) Build() *ReadActivityResponse {
+	m0 := &ReadActivityResponse{}
+	b, x := &b0, m0
+	_, _ = b, x
+	x.xxx_hidden_TotalEvents = b.TotalEvents
+	x.xxx_hidden_Counts = &b.Counts
+	x.xxx_hidden_Partial = b.Partial
+	return m0
+}
+
+type Inspection_ListStreamsRequest struct {
+	state                 protoimpl.MessageState `protogen:"opaque.v1"`
+	xxx_hidden_StreamType string                 `protobuf:"bytes,1,opt,name=stream_type,json=streamType,proto3"`
+	xxx_hidden_IdPrefix   string                 `protobuf:"bytes,2,opt,name=id_prefix,json=idPrefix,proto3"`
+	xxx_hidden_AfterId    string                 `protobuf:"bytes,3,opt,name=after_id,json=afterId,proto3"`
+	xxx_hidden_Limit      uint32                 `protobuf:"varint,4,opt,name=limit,proto3"`
+	unknownFields         protoimpl.UnknownFields
+	sizeCache             protoimpl.SizeCache
+}
+
+func (x *Inspection_ListStreamsRequest) Reset() {
+	*x = Inspection_ListStreamsRequest{}
+	mi := &file_urdr_v1_cluster_proto_msgTypes[35]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *Inspection_ListStreamsRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*Inspection_ListStreamsRequest) ProtoMessage() {}
+
+func (x *Inspection_ListStreamsRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_urdr_v1_cluster_proto_msgTypes[35]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+func (x *Inspection_ListStreamsRequest) GetStreamType() string {
+	if x != nil {
+		return x.xxx_hidden_StreamType
+	}
+	return ""
+}
+
+func (x *Inspection_ListStreamsRequest) GetIdPrefix() string {
+	if x != nil {
+		return x.xxx_hidden_IdPrefix
+	}
+	return ""
+}
+
+func (x *Inspection_ListStreamsRequest) GetAfterId() string {
+	if x != nil {
+		return x.xxx_hidden_AfterId
+	}
+	return ""
+}
+
+func (x *Inspection_ListStreamsRequest) GetLimit() uint32 {
+	if x != nil {
+		return x.xxx_hidden_Limit
+	}
+	return 0
+}
+
+func (x *Inspection_ListStreamsRequest) SetStreamType(v string) {
+	x.xxx_hidden_StreamType = v
+}
+
+func (x *Inspection_ListStreamsRequest) SetIdPrefix(v string) {
+	x.xxx_hidden_IdPrefix = v
+}
+
+func (x *Inspection_ListStreamsRequest) SetAfterId(v string) {
+	x.xxx_hidden_AfterId = v
+}
+
+func (x *Inspection_ListStreamsRequest) SetLimit(v uint32) {
+	x.xxx_hidden_Limit = v
+}
+
+type Inspection_ListStreamsRequest_builder struct {
+	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
+
+	StreamType string
+	IdPrefix   string
+	AfterId    string
+	Limit      uint32
+}
+
+func (b0 Inspection_ListStreamsRequest_builder) Build() *Inspection_ListStreamsRequest {
+	m0 := &Inspection_ListStreamsRequest{}
+	b, x := &b0, m0
+	_, _ = b, x
+	x.xxx_hidden_StreamType = b.StreamType
+	x.xxx_hidden_IdPrefix = b.IdPrefix
+	x.xxx_hidden_AfterId = b.AfterId
+	x.xxx_hidden_Limit = b.Limit
+	return m0
+}
+
+type Inspection_ListStreamsResponse struct {
+	state              protoimpl.MessageState `protogen:"opaque.v1"`
+	xxx_hidden_Streams *[]*StreamSummary      `protobuf:"bytes,1,rep,name=streams,proto3"`
+	xxx_hidden_NextId  string                 `protobuf:"bytes,2,opt,name=next_id,json=nextId,proto3"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
+}
+
+func (x *Inspection_ListStreamsResponse) Reset() {
+	*x = Inspection_ListStreamsResponse{}
+	mi := &file_urdr_v1_cluster_proto_msgTypes[36]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *Inspection_ListStreamsResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*Inspection_ListStreamsResponse) ProtoMessage() {}
+
+func (x *Inspection_ListStreamsResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_urdr_v1_cluster_proto_msgTypes[36]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+func (x *Inspection_ListStreamsResponse) GetStreams() []*StreamSummary {
+	if x != nil {
+		if x.xxx_hidden_Streams != nil {
+			return *x.xxx_hidden_Streams
+		}
+	}
+	return nil
+}
+
+func (x *Inspection_ListStreamsResponse) GetNextId() string {
+	if x != nil {
+		return x.xxx_hidden_NextId
+	}
+	return ""
+}
+
+func (x *Inspection_ListStreamsResponse) SetStreams(v []*StreamSummary) {
+	x.xxx_hidden_Streams = &v
+}
+
+func (x *Inspection_ListStreamsResponse) SetNextId(v string) {
+	x.xxx_hidden_NextId = v
+}
+
+type Inspection_ListStreamsResponse_builder struct {
+	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
+
+	Streams []*StreamSummary
+	NextId  string
+}
+
+func (b0 Inspection_ListStreamsResponse_builder) Build() *Inspection_ListStreamsResponse {
+	m0 := &Inspection_ListStreamsResponse{}
+	b, x := &b0, m0
+	_, _ = b, x
+	x.xxx_hidden_Streams = &b.Streams
+	x.xxx_hidden_NextId = b.NextId
+	return m0
+}
+
 var File_urdr_v1_cluster_proto protoreflect.FileDescriptor
 
 const file_urdr_v1_cluster_proto_rawDesc = "" +
 	"\n" +
-	"\x15urdr/v1/cluster.proto\x12\aurdr.v1\"c\n" +
+	"\x15urdr/v1/cluster.proto\x12\aurdr.v1\x1a\x13urdr/v1/admin.proto\"c\n" +
 	"\x0eStreamSnapshot\x12#\n" +
 	"\rstate_version\x18\x01 \x01(\tR\fstateVersion\x12\x18\n" +
 	"\aversion\x18\x02 \x01(\x04R\aversion\x12\x12\n" +
@@ -2520,7 +3460,51 @@ const file_urdr_v1_cluster_proto_rawDesc = "" +
 	"\x12ReadReplayResponse\x120\n" +
 	"\arecords\x18\x01 \x03(\v2\x16.urdr.v1.ClusterRecordR\arecords\x12#\n" +
 	"\rnext_position\x18\x02 \x01(\tR\fnextPosition\x12\x12\n" +
-	"\x04done\x18\x03 \x01(\bR\x04done2\xd3\x05\n" +
+	"\x04done\x18\x03 \x01(\bR\x04done\"S\n" +
+	"\x16StartSubscriberRequest\x12\x1e\n" +
+	"\n" +
+	"subscriber\x18\x01 \x01(\tR\n" +
+	"subscriber\x12\x19\n" +
+	"\bfrom_now\x18\x02 \x01(\bR\afromNow\"\x19\n" +
+	"\x17StartSubscriberResponse\"P\n" +
+	"\x16PauseSubscriberRequest\x12\x1e\n" +
+	"\n" +
+	"subscriber\x18\x01 \x01(\tR\n" +
+	"subscriber\x12\x16\n" +
+	"\x06paused\x18\x02 \x01(\bR\x06paused\"\x19\n" +
+	"\x17PauseSubscriberResponse\"\xf4\x01\n" +
+	"\n" +
+	"Inspection\x1a\x83\x01\n" +
+	"\x12ListStreamsRequest\x12\x1f\n" +
+	"\vstream_type\x18\x01 \x01(\tR\n" +
+	"streamType\x12\x1b\n" +
+	"\tid_prefix\x18\x02 \x01(\tR\bidPrefix\x12\x19\n" +
+	"\bafter_id\x18\x03 \x01(\tR\aafterId\x12\x14\n" +
+	"\x05limit\x18\x04 \x01(\rR\x05limit\x1a`\n" +
+	"\x13ListStreamsResponse\x120\n" +
+	"\astreams\x18\x01 \x03(\v2\x16.urdr.v1.StreamSummaryR\astreams\x12\x17\n" +
+	"\anext_id\x18\x02 \x01(\tR\x06nextId\".\n" +
+	"\x10ReadEventRequest\x12\x1a\n" +
+	"\bposition\x18\x01 \x01(\tR\bposition\"C\n" +
+	"\x11ReadEventResponse\x12.\n" +
+	"\x06record\x18\x01 \x01(\v2\x16.urdr.v1.ClusterRecordR\x06record\"z\n" +
+	"\x11ReadLatestRequest\x12\x1f\n" +
+	"\vstream_type\x18\x01 \x01(\tR\n" +
+	"streamType\x12\x14\n" +
+	"\x05limit\x18\x02 \x01(\rR\x05limit\x12.\n" +
+	"\x04page\x18\x03 \x01(\v2\x1a.urdr.v1.ReadReplayRequestR\x04page\"\x9f\x01\n" +
+	"\x12ReadLatestResponse\x120\n" +
+	"\arecords\x18\x01 \x03(\v2\x16.urdr.v1.ClusterRecordR\arecords\x12&\n" +
+	"\x04cuts\x18\x02 \x03(\v2\x12.urdr.v1.ReplayCutR\x04cuts\x12/\n" +
+	"\x04page\x18\x03 \x01(\v2\x1b.urdr.v1.ReadReplayResponseR\x04page\"q\n" +
+	"\x13ReadActivityRequest\x12!\n" +
+	"\fsince_micros\x18\x01 \x01(\x03R\vsinceMicros\x12!\n" +
+	"\fbucket_nanos\x18\x02 \x01(\x03R\vbucketNanos\x12\x14\n" +
+	"\x05limit\x18\x03 \x01(\rR\x05limit\"\x83\x01\n" +
+	"\x14ReadActivityResponse\x12!\n" +
+	"\ftotal_events\x18\x01 \x01(\x04R\vtotalEvents\x12.\n" +
+	"\x06counts\x18\x02 \x03(\v2\x16.urdr.v1.ActivityCountR\x06counts\x12\x18\n" +
+	"\apartial\x18\x03 \x01(\bR\apartial2\xd3\x05\n" +
 	"\x0eClusterService\x12H\n" +
 	"\vReadHistory\x12\x1b.urdr.v1.ReadHistoryRequest\x1a\x1c.urdr.v1.ReadHistoryResponse\x12Q\n" +
 	"\x0eReadStreamPage\x12\x1e.urdr.v1.ReadStreamPageRequest\x1a\x1f.urdr.v1.ReadStreamPageResponse\x12Q\n" +
@@ -2533,35 +3517,59 @@ const file_urdr_v1_cluster_proto_rawDesc = "" +
 	"\x06Passed\x12\x16.urdr.v1.PassedRequest\x1a\x17.urdr.v1.PassedResponse\x12N\n" +
 	"\rCaptureReplay\x12\x1d.urdr.v1.CaptureReplayRequest\x1a\x1e.urdr.v1.CaptureReplayResponse\x12E\n" +
 	"\n" +
-	"ReadReplay\x12\x1a.urdr.v1.ReadReplayRequest\x1a\x1b.urdr.v1.ReadReplayResponseB\x84\x01\n" +
+	"ReadReplay\x12\x1a.urdr.v1.ReadReplayRequest\x1a\x1b.urdr.v1.ReadReplayResponse2\xc4\x01\n" +
+	"\x16CellSubscribersService\x12T\n" +
+	"\x0fStartSubscriber\x12\x1f.urdr.v1.StartSubscriberRequest\x1a .urdr.v1.StartSubscriberResponse\x12T\n" +
+	"\x0fPauseSubscriber\x12\x1f.urdr.v1.PauseSubscriberRequest\x1a .urdr.v1.PauseSubscriberResponse2\xcc\x02\n" +
+	"\x12CellInspectService\x12B\n" +
+	"\tReadEvent\x12\x19.urdr.v1.ReadEventRequest\x1a\x1a.urdr.v1.ReadEventResponse\x12E\n" +
+	"\n" +
+	"ReadLatest\x12\x1a.urdr.v1.ReadLatestRequest\x1a\x1b.urdr.v1.ReadLatestResponse\x12^\n" +
+	"\vListStreams\x12&.urdr.v1.Inspection.ListStreamsRequest\x1a'.urdr.v1.Inspection.ListStreamsResponse\x12K\n" +
+	"\fReadActivity\x12\x1c.urdr.v1.ReadActivityRequest\x1a\x1d.urdr.v1.ReadActivityResponseB\x84\x01\n" +
 	"\vcom.urdr.v1B\fClusterProtoP\x01Z*github.com/mashiro/urdr/gen/urdr/v1;urdrv1\xa2\x02\x03UXX\xaa\x02\aUrdr.V1\xca\x02\aUrdr\\V1\xe2\x02\x13Urdr\\V1\\GPBMetadata\xea\x02\bUrdr::V1b\x06proto3"
 
-var file_urdr_v1_cluster_proto_msgTypes = make([]protoimpl.MessageInfo, 24)
+var file_urdr_v1_cluster_proto_msgTypes = make([]protoimpl.MessageInfo, 37)
 var file_urdr_v1_cluster_proto_goTypes = []any{
-	(*StreamSnapshot)(nil),         // 0: urdr.v1.StreamSnapshot
-	(*ReadHistoryRequest)(nil),     // 1: urdr.v1.ReadHistoryRequest
-	(*ReadHistoryResponse)(nil),    // 2: urdr.v1.ReadHistoryResponse
-	(*ReadStreamPageRequest)(nil),  // 3: urdr.v1.ReadStreamPageRequest
-	(*ReadStreamPageResponse)(nil), // 4: urdr.v1.ReadStreamPageResponse
-	(*ClusterRecord)(nil),          // 5: urdr.v1.ClusterRecord
-	(*DecidedEvent)(nil),           // 6: urdr.v1.DecidedEvent
-	(*LookupDecisionRequest)(nil),  // 7: urdr.v1.LookupDecisionRequest
-	(*LookupDecisionResponse)(nil), // 8: urdr.v1.LookupDecisionResponse
-	(*CommitDecisionRequest)(nil),  // 9: urdr.v1.CommitDecisionRequest
-	(*CommitDecisionResponse)(nil), // 10: urdr.v1.CommitDecisionResponse
-	(*PullRequest)(nil),            // 11: urdr.v1.PullRequest
-	(*PullResponse)(nil),           // 12: urdr.v1.PullResponse
-	(*RenewGrantRequest)(nil),      // 13: urdr.v1.RenewGrantRequest
-	(*RenewGrantResponse)(nil),     // 14: urdr.v1.RenewGrantResponse
-	(*AckRequest)(nil),             // 15: urdr.v1.AckRequest
-	(*AckResponse)(nil),            // 16: urdr.v1.AckResponse
-	(*PassedRequest)(nil),          // 17: urdr.v1.PassedRequest
-	(*PassedResponse)(nil),         // 18: urdr.v1.PassedResponse
-	(*CaptureReplayRequest)(nil),   // 19: urdr.v1.CaptureReplayRequest
-	(*ReplayCut)(nil),              // 20: urdr.v1.ReplayCut
-	(*CaptureReplayResponse)(nil),  // 21: urdr.v1.CaptureReplayResponse
-	(*ReadReplayRequest)(nil),      // 22: urdr.v1.ReadReplayRequest
-	(*ReadReplayResponse)(nil),     // 23: urdr.v1.ReadReplayResponse
+	(*StreamSnapshot)(nil),                 // 0: urdr.v1.StreamSnapshot
+	(*ReadHistoryRequest)(nil),             // 1: urdr.v1.ReadHistoryRequest
+	(*ReadHistoryResponse)(nil),            // 2: urdr.v1.ReadHistoryResponse
+	(*ReadStreamPageRequest)(nil),          // 3: urdr.v1.ReadStreamPageRequest
+	(*ReadStreamPageResponse)(nil),         // 4: urdr.v1.ReadStreamPageResponse
+	(*ClusterRecord)(nil),                  // 5: urdr.v1.ClusterRecord
+	(*DecidedEvent)(nil),                   // 6: urdr.v1.DecidedEvent
+	(*LookupDecisionRequest)(nil),          // 7: urdr.v1.LookupDecisionRequest
+	(*LookupDecisionResponse)(nil),         // 8: urdr.v1.LookupDecisionResponse
+	(*CommitDecisionRequest)(nil),          // 9: urdr.v1.CommitDecisionRequest
+	(*CommitDecisionResponse)(nil),         // 10: urdr.v1.CommitDecisionResponse
+	(*PullRequest)(nil),                    // 11: urdr.v1.PullRequest
+	(*PullResponse)(nil),                   // 12: urdr.v1.PullResponse
+	(*RenewGrantRequest)(nil),              // 13: urdr.v1.RenewGrantRequest
+	(*RenewGrantResponse)(nil),             // 14: urdr.v1.RenewGrantResponse
+	(*AckRequest)(nil),                     // 15: urdr.v1.AckRequest
+	(*AckResponse)(nil),                    // 16: urdr.v1.AckResponse
+	(*PassedRequest)(nil),                  // 17: urdr.v1.PassedRequest
+	(*PassedResponse)(nil),                 // 18: urdr.v1.PassedResponse
+	(*CaptureReplayRequest)(nil),           // 19: urdr.v1.CaptureReplayRequest
+	(*ReplayCut)(nil),                      // 20: urdr.v1.ReplayCut
+	(*CaptureReplayResponse)(nil),          // 21: urdr.v1.CaptureReplayResponse
+	(*ReadReplayRequest)(nil),              // 22: urdr.v1.ReadReplayRequest
+	(*ReadReplayResponse)(nil),             // 23: urdr.v1.ReadReplayResponse
+	(*StartSubscriberRequest)(nil),         // 24: urdr.v1.StartSubscriberRequest
+	(*StartSubscriberResponse)(nil),        // 25: urdr.v1.StartSubscriberResponse
+	(*PauseSubscriberRequest)(nil),         // 26: urdr.v1.PauseSubscriberRequest
+	(*PauseSubscriberResponse)(nil),        // 27: urdr.v1.PauseSubscriberResponse
+	(*Inspection)(nil),                     // 28: urdr.v1.Inspection
+	(*ReadEventRequest)(nil),               // 29: urdr.v1.ReadEventRequest
+	(*ReadEventResponse)(nil),              // 30: urdr.v1.ReadEventResponse
+	(*ReadLatestRequest)(nil),              // 31: urdr.v1.ReadLatestRequest
+	(*ReadLatestResponse)(nil),             // 32: urdr.v1.ReadLatestResponse
+	(*ReadActivityRequest)(nil),            // 33: urdr.v1.ReadActivityRequest
+	(*ReadActivityResponse)(nil),           // 34: urdr.v1.ReadActivityResponse
+	(*Inspection_ListStreamsRequest)(nil),  // 35: urdr.v1.Inspection.ListStreamsRequest
+	(*Inspection_ListStreamsResponse)(nil), // 36: urdr.v1.Inspection.ListStreamsResponse
+	(*ActivityCount)(nil),                  // 37: urdr.v1.ActivityCount
+	(*StreamSummary)(nil),                  // 38: urdr.v1.StreamSummary
 }
 var file_urdr_v1_cluster_proto_depIdxs = []int32{
 	5,  // 0: urdr.v1.ReadHistoryResponse.records:type_name -> urdr.v1.ClusterRecord
@@ -2575,31 +3583,50 @@ var file_urdr_v1_cluster_proto_depIdxs = []int32{
 	5,  // 8: urdr.v1.PullResponse.records:type_name -> urdr.v1.ClusterRecord
 	20, // 9: urdr.v1.CaptureReplayResponse.cuts:type_name -> urdr.v1.ReplayCut
 	5,  // 10: urdr.v1.ReadReplayResponse.records:type_name -> urdr.v1.ClusterRecord
-	1,  // 11: urdr.v1.ClusterService.ReadHistory:input_type -> urdr.v1.ReadHistoryRequest
-	3,  // 12: urdr.v1.ClusterService.ReadStreamPage:input_type -> urdr.v1.ReadStreamPageRequest
-	7,  // 13: urdr.v1.ClusterService.LookupDecision:input_type -> urdr.v1.LookupDecisionRequest
-	9,  // 14: urdr.v1.ClusterService.CommitDecision:input_type -> urdr.v1.CommitDecisionRequest
-	11, // 15: urdr.v1.ClusterService.Pull:input_type -> urdr.v1.PullRequest
-	13, // 16: urdr.v1.ClusterService.RenewGrant:input_type -> urdr.v1.RenewGrantRequest
-	15, // 17: urdr.v1.ClusterService.Ack:input_type -> urdr.v1.AckRequest
-	17, // 18: urdr.v1.ClusterService.Passed:input_type -> urdr.v1.PassedRequest
-	19, // 19: urdr.v1.ClusterService.CaptureReplay:input_type -> urdr.v1.CaptureReplayRequest
-	22, // 20: urdr.v1.ClusterService.ReadReplay:input_type -> urdr.v1.ReadReplayRequest
-	2,  // 21: urdr.v1.ClusterService.ReadHistory:output_type -> urdr.v1.ReadHistoryResponse
-	4,  // 22: urdr.v1.ClusterService.ReadStreamPage:output_type -> urdr.v1.ReadStreamPageResponse
-	8,  // 23: urdr.v1.ClusterService.LookupDecision:output_type -> urdr.v1.LookupDecisionResponse
-	10, // 24: urdr.v1.ClusterService.CommitDecision:output_type -> urdr.v1.CommitDecisionResponse
-	12, // 25: urdr.v1.ClusterService.Pull:output_type -> urdr.v1.PullResponse
-	14, // 26: urdr.v1.ClusterService.RenewGrant:output_type -> urdr.v1.RenewGrantResponse
-	16, // 27: urdr.v1.ClusterService.Ack:output_type -> urdr.v1.AckResponse
-	18, // 28: urdr.v1.ClusterService.Passed:output_type -> urdr.v1.PassedResponse
-	21, // 29: urdr.v1.ClusterService.CaptureReplay:output_type -> urdr.v1.CaptureReplayResponse
-	23, // 30: urdr.v1.ClusterService.ReadReplay:output_type -> urdr.v1.ReadReplayResponse
-	21, // [21:31] is the sub-list for method output_type
-	11, // [11:21] is the sub-list for method input_type
-	11, // [11:11] is the sub-list for extension type_name
-	11, // [11:11] is the sub-list for extension extendee
-	0,  // [0:11] is the sub-list for field type_name
+	5,  // 11: urdr.v1.ReadEventResponse.record:type_name -> urdr.v1.ClusterRecord
+	22, // 12: urdr.v1.ReadLatestRequest.page:type_name -> urdr.v1.ReadReplayRequest
+	5,  // 13: urdr.v1.ReadLatestResponse.records:type_name -> urdr.v1.ClusterRecord
+	20, // 14: urdr.v1.ReadLatestResponse.cuts:type_name -> urdr.v1.ReplayCut
+	23, // 15: urdr.v1.ReadLatestResponse.page:type_name -> urdr.v1.ReadReplayResponse
+	37, // 16: urdr.v1.ReadActivityResponse.counts:type_name -> urdr.v1.ActivityCount
+	38, // 17: urdr.v1.Inspection.ListStreamsResponse.streams:type_name -> urdr.v1.StreamSummary
+	1,  // 18: urdr.v1.ClusterService.ReadHistory:input_type -> urdr.v1.ReadHistoryRequest
+	3,  // 19: urdr.v1.ClusterService.ReadStreamPage:input_type -> urdr.v1.ReadStreamPageRequest
+	7,  // 20: urdr.v1.ClusterService.LookupDecision:input_type -> urdr.v1.LookupDecisionRequest
+	9,  // 21: urdr.v1.ClusterService.CommitDecision:input_type -> urdr.v1.CommitDecisionRequest
+	11, // 22: urdr.v1.ClusterService.Pull:input_type -> urdr.v1.PullRequest
+	13, // 23: urdr.v1.ClusterService.RenewGrant:input_type -> urdr.v1.RenewGrantRequest
+	15, // 24: urdr.v1.ClusterService.Ack:input_type -> urdr.v1.AckRequest
+	17, // 25: urdr.v1.ClusterService.Passed:input_type -> urdr.v1.PassedRequest
+	19, // 26: urdr.v1.ClusterService.CaptureReplay:input_type -> urdr.v1.CaptureReplayRequest
+	22, // 27: urdr.v1.ClusterService.ReadReplay:input_type -> urdr.v1.ReadReplayRequest
+	24, // 28: urdr.v1.CellSubscribersService.StartSubscriber:input_type -> urdr.v1.StartSubscriberRequest
+	26, // 29: urdr.v1.CellSubscribersService.PauseSubscriber:input_type -> urdr.v1.PauseSubscriberRequest
+	29, // 30: urdr.v1.CellInspectService.ReadEvent:input_type -> urdr.v1.ReadEventRequest
+	31, // 31: urdr.v1.CellInspectService.ReadLatest:input_type -> urdr.v1.ReadLatestRequest
+	35, // 32: urdr.v1.CellInspectService.ListStreams:input_type -> urdr.v1.Inspection.ListStreamsRequest
+	33, // 33: urdr.v1.CellInspectService.ReadActivity:input_type -> urdr.v1.ReadActivityRequest
+	2,  // 34: urdr.v1.ClusterService.ReadHistory:output_type -> urdr.v1.ReadHistoryResponse
+	4,  // 35: urdr.v1.ClusterService.ReadStreamPage:output_type -> urdr.v1.ReadStreamPageResponse
+	8,  // 36: urdr.v1.ClusterService.LookupDecision:output_type -> urdr.v1.LookupDecisionResponse
+	10, // 37: urdr.v1.ClusterService.CommitDecision:output_type -> urdr.v1.CommitDecisionResponse
+	12, // 38: urdr.v1.ClusterService.Pull:output_type -> urdr.v1.PullResponse
+	14, // 39: urdr.v1.ClusterService.RenewGrant:output_type -> urdr.v1.RenewGrantResponse
+	16, // 40: urdr.v1.ClusterService.Ack:output_type -> urdr.v1.AckResponse
+	18, // 41: urdr.v1.ClusterService.Passed:output_type -> urdr.v1.PassedResponse
+	21, // 42: urdr.v1.ClusterService.CaptureReplay:output_type -> urdr.v1.CaptureReplayResponse
+	23, // 43: urdr.v1.ClusterService.ReadReplay:output_type -> urdr.v1.ReadReplayResponse
+	25, // 44: urdr.v1.CellSubscribersService.StartSubscriber:output_type -> urdr.v1.StartSubscriberResponse
+	27, // 45: urdr.v1.CellSubscribersService.PauseSubscriber:output_type -> urdr.v1.PauseSubscriberResponse
+	30, // 46: urdr.v1.CellInspectService.ReadEvent:output_type -> urdr.v1.ReadEventResponse
+	32, // 47: urdr.v1.CellInspectService.ReadLatest:output_type -> urdr.v1.ReadLatestResponse
+	36, // 48: urdr.v1.CellInspectService.ListStreams:output_type -> urdr.v1.Inspection.ListStreamsResponse
+	34, // 49: urdr.v1.CellInspectService.ReadActivity:output_type -> urdr.v1.ReadActivityResponse
+	34, // [34:50] is the sub-list for method output_type
+	18, // [18:34] is the sub-list for method input_type
+	18, // [18:18] is the sub-list for extension type_name
+	18, // [18:18] is the sub-list for extension extendee
+	0,  // [0:18] is the sub-list for field type_name
 }
 
 func init() { file_urdr_v1_cluster_proto_init() }
@@ -2607,6 +3634,7 @@ func file_urdr_v1_cluster_proto_init() {
 	if File_urdr_v1_cluster_proto != nil {
 		return
 	}
+	file_urdr_v1_admin_proto_init()
 	file_urdr_v1_cluster_proto_msgTypes[7].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
@@ -2614,9 +3642,9 @@ func file_urdr_v1_cluster_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_urdr_v1_cluster_proto_rawDesc), len(file_urdr_v1_cluster_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   24,
+			NumMessages:   37,
 			NumExtensions: 0,
-			NumServices:   1,
+			NumServices:   3,
 		},
 		GoTypes:           file_urdr_v1_cluster_proto_goTypes,
 		DependencyIndexes: file_urdr_v1_cluster_proto_depIdxs,

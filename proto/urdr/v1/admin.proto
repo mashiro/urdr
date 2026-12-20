@@ -357,6 +357,8 @@ message ListStreamsRequest {
 
 message ListStreamsResponse {
   repeated StreamSummary streams = 1;
+  // Pass this ID as after_id to continue in storage order.
+  string next_id = 2;
 }
 
 // A stream that has events.

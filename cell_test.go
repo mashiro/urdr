@@ -6,6 +6,11 @@ import (
 	"testing"
 	"time"
 
+	"connectrpc.com/connect/v2"
+	"connectrpc.com/connect/v2/connecthttp"
+	v "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
+
 	"github.com/mashiro/urdr"
 	"github.com/mashiro/urdr/celltest"
 	"github.com/mashiro/urdr/cluster"
@@ -39,6 +44,7 @@ func testCell(t *testing.T, open func(*testing.T) urdr.Cell) {
 				return remote
 			}
 			t.Run("contract", func(t *testing.T) { celltest.Run(t, fresh(t)) })
+			t.Run("operators", func(t *testing.T) { cellOperators(t, fresh(t)) })
 			t.Run("app", func(t *testing.T) {
 				ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 				defer cancel()
@@ -80,5 +86,92 @@ func testCell(t *testing.T, open func(*testing.T) urdr.Cell) {
 				}
 			})
 		})
+	}
+}
+
+func cellOperators(t *testing.T, c urdr.Cell) {
+	ctx, cancel := context.WithTimeout(t.Context(), 12*time.Second)
+	defer cancel()
+	app := urdr.ConnectClient(c)
+	stream := urdr.NewStream[loadcart.State, *load.CartEvent](app, "cart")
+	command := load.NewLoadServiceAddItemCommand(stream, loadcart.State.Add)
+	add := func(id string) string {
+		t.Helper()
+		resp, err := command.Execute(ctx, load.AddItemRequest_builder{CartId: "basket", CommandId: id, Sku: "tea", Quantity: 1}.Build())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resp.Token
+	}
+	if err := app.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	first := add("one")
+	reactor := urdr.NewReactor(app, "fresh", urdr.WithNewEventsOnly())
+	seen := make(chan string, 3)
+	urdr.Observe(reactor, stream, func(_ context.Context, d urdr.Delivery[*load.CartEvent]) error { seen <- d.Position; return nil })
+	if err := app.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	admin := httptest.NewServer(app.AdminHandler(urdr.AdminStreams(stream)))
+	defer admin.Close()
+	ops := urdrv1connect.NewAdminServiceClient(connect.NewClient(connecthttp.NewTransport(admin.Client(), admin.URL)))
+	if _, err := ops.PauseReactor(ctx, v.PauseReactorRequest_builder{Name: "fresh"}.Build()); err != nil {
+		t.Fatal(err)
+	}
+	second := add("two")
+	if err := app.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	urdrtest.Run(t, app)
+	status, err := ops.GetStatus(ctx, &v.GetStatusRequest{})
+	if err != nil || len(status.GetReactors()) != 1 || !status.GetReactors()[0].GetPaused() || status.GetReactors()[0].GetBehind() != 1 {
+		t.Fatal(status, err)
+	}
+	if _, err := ops.ResumeReactor(ctx, v.ResumeReactorRequest_builder{Name: "fresh"}.Build()); err != nil {
+		t.Fatal(err)
+	}
+	if err := reactor.Await(ctx, second); err != nil {
+		t.Fatal(err)
+	}
+	if len(seen) != 1 || <-seen != second {
+		t.Fatal("new subscriber started at wrong position")
+	}
+	event, err := ops.GetEvent(ctx, v.GetEventRequest_builder{EventKey: first}.Build())
+	if err != nil || event.GetEvent().GetEvent().GetEventKey() != first {
+		t.Fatal(event, err)
+	}
+	activity, err := ops.GetActivity(ctx, &v.GetActivityRequest{})
+	if err != nil || activity.GetTotalEvents() != 2 {
+		t.Fatal(activity, err)
+	}
+	watch, err := ops.WatchEvents(ctx, v.WatchEventsRequest_builder{Latest: 1}.Build())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = watch.Close() }()
+	latest, err := watch.Receive()
+	if err != nil || latest.GetEvent().GetEvent().GetEventKey() != second {
+		t.Fatal(latest, err)
+	}
+	if checkpoint, err := watch.Receive(); err != nil || checkpoint.GetCursor() != latest.GetCursor() {
+		t.Fatal(checkpoint, err)
+	}
+	third := add("three")
+	next, err := watch.Receive()
+	if err != nil || next.GetEvent().GetEvent().GetEventKey() != third {
+		t.Fatal(next, err)
+	}
+	server := httptest.NewServer(app.Handler(urdr.ServeEvents(stream)))
+	defer server.Close()
+	external := urdrv1connect.NewEventServiceClient(connect.NewClient(connecthttp.NewTransport(server.Client(), server.URL)))
+	sub, err := external.Subscribe(ctx, v.SubscribeRequest_builder{Cursor: latest.GetCursor()}.Build())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = sub.Close() }()
+	published, err := sub.Receive()
+	if err != nil || published.GetEvent().GetEventKey() != third {
+		t.Fatal(published, err)
 	}
 }
