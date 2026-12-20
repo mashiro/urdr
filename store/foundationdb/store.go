@@ -1,0 +1,172 @@
+//go:build fdb
+
+package foundationdb
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"slices"
+	"sync/atomic"
+	"unicode/utf8"
+
+	"github.com/apple/foundationdb/bindings/go/src/fdb"
+	"github.com/apple/foundationdb/bindings/go/src/fdb/tuple"
+	"github.com/mashiro/urdr/coord"
+	"github.com/mashiro/urdr/store"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/trace"
+)
+
+type localStore struct {
+	db             fdb.Database
+	domain, source string
+	shards         int
+	config         []byte
+	heads          atomic.Pointer[[]uint64]
+	tracer         trace.Tracer
+}
+type transaction struct {
+	db  fdb.Transaction
+	s   *localStore
+	err error
+}
+
+func (*transaction) StoreWriter() {}
+
+// OpenStore reserves a domain for the embedded engine. It shares the domain
+// and source reservations with Open, but uses an incompatible log format.
+func OpenStore(path, domain, source string, shards int) (store.Store, error) {
+	if shards < 1 || shards > 256 || domain == "" || source == "" || len(domain) > 512 || len(source) > 512 || !utf8.ValidString(domain+source) {
+		return nil, errors.New("invalid store layout")
+	}
+	if err := fdb.APIVersion(740); err != nil {
+		return nil, err
+	}
+	db, err := fdb.OpenDatabase(path)
+	if err != nil {
+		return nil, err
+	}
+	s := &localStore{db: db, domain: domain, source: source, shards: shards, config: tuple.Tuple{"store-v1", source, shards}.Pack(), tracer: otel.Tracer("urdr/foundationdb")}
+	err = s.run(context.Background(), func(t *transaction) error { return t.binding(true) })
+	if err != nil {
+		return nil, err
+	}
+	return s, nil
+}
+func (t *transaction) binding(create bool) error {
+	s := t.s
+	a, b := tuple.Tuple{"dense", "layout", s.domain}, tuple.Tuple{"dense", "source", s.source}
+	cfg, owner := t.db.Get(a), t.db.Get(b)
+	if create && cfg.MustGet() == nil && owner.MustGet() == nil {
+		t.db.Set(a, s.config)
+		t.db.Set(b, []byte(s.domain))
+		return nil
+	}
+	if !bytes.Equal(cfg.MustGet(), s.config) || string(owner.MustGet()) != s.domain {
+		return errors.New("layout mismatch")
+	}
+	return nil
+}
+func (s *localStore) run(ctx context.Context, fn func(*transaction) error) error {
+	_, err := s.db.Transact(func(db fdb.Transaction) (any, error) {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if err := db.Options().SetTimeout(5000); err != nil {
+			return nil, err
+		}
+		if err := db.Options().SetRetryLimit(20); err != nil {
+			return nil, err
+		}
+		if err := db.Options().SetAutomaticIdempotency(); err != nil {
+			return nil, err
+		}
+		t := &transaction{db: db, s: s}
+		err := fn(t)
+		if t.err != nil {
+			return nil, t.err
+		}
+		if err != nil {
+			return nil, err
+		}
+		return nil, ctx.Err()
+	})
+	return err
+}
+func (t *transaction) key(parts ...any) tuple.Tuple {
+	k := tuple.Tuple{"urdr-store", t.s.domain}
+	for _, p := range parts {
+		switch v := p.(type) {
+		case int16:
+			k = append(k, int(v))
+		case store.StreamRef:
+			k = append(k, v.Type, v.ID)
+		case store.EventKey:
+			k = append(k, int(v.Shard), v.Seq)
+		default:
+			k = append(k, v)
+		}
+	}
+	return k
+}
+func (t *transaction) decode(raw []byte, out any) {
+	if t.err == nil {
+		t.err = json.Unmarshal(raw, out)
+	}
+}
+func (t *transaction) get(k tuple.Tuple, out any) bool {
+	raw := t.db.Get(k).MustGet()
+	if raw == nil {
+		return false
+	}
+	t.decode(raw, out)
+	return true
+}
+func (t *transaction) put(k tuple.Tuple, v any) {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		t.err = err
+		return
+	}
+	t.db.Set(k, raw)
+}
+func (t *transaction) number(k tuple.Tuple) uint64 { var n uint64; t.get(k, &n); return n }
+func (t *transaction) rows(k tuple.Tuple) []fdb.KeyValue {
+	return t.db.GetRange(k, fdb.RangeOptions{}).GetSliceOrPanic()
+}
+func list[T any](t *transaction, k tuple.Tuple) []T {
+	rows := t.rows(k)
+	out := make([]T, len(rows))
+	for i, r := range rows {
+		t.decode(r.Value, &out[i])
+	}
+	return out
+}
+func (t *transaction) signal(n coord.Notice) {
+	t.db.Add(t.key("notice", int(n)), []byte{1, 0, 0, 0, 0, 0, 0, 0})
+}
+func (s *localStore) Source(ctx context.Context) (string, error) { return s.source, ctx.Err() }
+func (s *localStore) Shards() int                                { return s.shards }
+func (s *localStore) Migrate(ctx context.Context, also func(context.Context, store.Writer) error) error {
+	return s.run(ctx, func(t *transaction) error {
+		if err := t.binding(false); err != nil {
+			return err
+		}
+		if also != nil {
+			return also(ctx, t)
+		}
+		return nil
+	})
+}
+func (s *localStore) Ping(ctx context.Context) error { return s.Migrate(ctx, nil) }
+func (s *localStore) Trace(tp trace.TracerProvider)  { s.tracer = tp.Tracer("urdr/foundationdb") }
+
+var errTaken = errors.New("unique value already claimed")
+
+func (s *localStore) IsUniqueViolation(err error) bool { return errors.Is(err, errTaken) }
+func (s *localStore) IsTransient(err error) bool {
+	var e fdb.Error
+	return errors.As(err, &e) && slices.Contains([]int{1007, 1009, 1020, 1021, 1031}, e.Code)
+}
