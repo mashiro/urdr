@@ -87,11 +87,10 @@ outcomes after one hour (use `foundationdb.OpenWithOptions` with
 redelivered command with the same key executes again, so size retention above
 your maximum retry and redelivery window). For fast unit and integration tests
 without a running FoundationDB server or cgo, pass
-`urdrtest.NewCluster(streamTypes...)` to `urdr.ConnectClient`. App.Store returns
-nil and App.Migrate does nothing. App.Check verifies the durable binding and
+`urdrtest.NewCluster(streamTypes...)` to `urdr.ConnectClient`. App.Migrate does nothing. App.Check verifies the durable binding and
 fails with `DataLoss` if the log audit has halted the cell; it does not certify
 delivery progress. Use the PostgreSQL store for multi-stream commands, Unique,
-transactional callbacks, timers, and step-recorded reactions. The storage server
+timers, and step-recorded reactions. The storage server
 CLI and dynamic placement remain PostgreSQL features.
 
 ## Write and delivery limits

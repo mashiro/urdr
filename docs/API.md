@@ -287,14 +287,14 @@ A type constraint narrows what such an option accepts: one declared for
 `interface{ proto.Message; GetEmail() string }` compiles only on commands that
 name an email.
 
-**`Command.Execute` and `Command.ExecuteWith`**:
+**`Command.Execute`**
 
-`cmd.Execute(ctx, req)` runs a command directly in Go.
-`cmd.ExecuteWith(ctx, req, also)` also runs
-`also(ctx, tx store.Tx, res urdr.Result[S]) error` inside the same
-PostgreSQL transaction before commit (for application writes that must
-commit atomically with the command). Use `postgres.Tx(tx)` if native
-`pgx.Tx` features are needed.
+`cmd.Execute(ctx, req)` runs a command directly in Go. Use a stable command
+ID for retries. Write application data through `Observe` using the
+application's own database connection. Deduplicate by `Delivery.Position`
+and acknowledge after committing. Use `Await` with the result token to
+wait for that acknowledgement. A crash between commit and acknowledgement
+can cause redelivery.
 
 ### Speculative execution
 
@@ -1041,7 +1041,7 @@ Apps support `History`, `HistoryBefore`, `Replay`, `ReplayBatch`, `Observe`,
 `App.Status`, `urdrtest.Settle`, and OpenTelemetry lag metrics when the
 `ClusterClient` implements `urdr.ClusterStatus`, such as FoundationDB and
 `urdrtest.NewCluster`).
-Administrative history, transactional callbacks, multi-stream commands,
+Administrative history, multi-stream commands,
 `Unique`, step-recorded reactions, and timers require other modes. Use a new
 subscriber name to consume the log from the beginning. See the
 [operations guide](CLUSTER_SERVER.md).
@@ -1163,12 +1163,10 @@ lists. It lacks the following, which need PostgreSQL:
   (`NewCommand2`, `NewCommand2With`), `NewUnique` and `ClaimUnique`,
   `AdminServer` (the admin API and web console) and `ServeEvents`
   (`EventService`).
-- **Returns `FailedPrecondition`**: `ExecuteWith` with a transactional
-  callback, `Command.Send`, timers (`Schedule`, `ScheduleAt`,
+- **Returns `FailedPrecondition`**: `Command.Send`, timers (`Schedule`, `ScheduleAt`,
   `Unschedule`, `Cancel`), `Stream.Delete`, and the reactor operations
   `Retry`, `SkipFailed`, `Skipped`, `Pause` and `Resume`.
-- **Behaves differently**: `Migrate` does nothing and `Store` returns nil,
-  so there is no SQL access (`postgres.Pool`). A command with a command ID
+- **Behaves differently**: `Migrate` does nothing. A command with a command ID
   must name its stream ID: `new_id` generates one only for a command
   without a command ID, and otherwise the command is `InvalidArgument`.
 
@@ -1246,11 +1244,11 @@ return cluster.WaitRebalanced(waitCtx)
   Rebuild order-sensitive indexes by stream version or buffer gaps.
   `Status` reports each reactor separately by `Progress.Source`. These
   explicit operations read all attached databases. Avoid them on request paths.
-- `App.Store()` returns nil. A cluster accepts one stream type, single-stream
+- A cluster accepts one stream type, single-stream
   commands and observers. Registration rejects two-stream commands, unique
   claims, `React`/`ReactTo`, relays, `WithNewEventsOnly`, the embedded admin
-  service and event subscriptions. Scheduling, reaction sends, inline
-  transaction callbacks, deletion and unscoped reactor controls return
+  service and event subscriptions. Scheduling, reaction sends,
+  deletion and unscoped reactor controls return
   `FailedPrecondition`. Use per-database operator tools for local progress.
 
 ### Starting a self-registering cell

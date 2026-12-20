@@ -95,12 +95,6 @@ func newApp(s store.Store, c store.Cluster, opts ...Option) *App {
 	return a
 }
 
-// Store returns the underlying store.Store (for passing to postgres.Pool
-// when running raw SQL queries). It returns nil for a cluster.
-func (a *App) Store() store.Store {
-	return a.engine.Store
-}
-
 func (a *App) defaultWorkers() int {
 	if a.remote != nil {
 		return 1

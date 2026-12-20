@@ -671,7 +671,8 @@ func TestAnotherProcesssEventDoesNotWaitForASlowAppend(t *testing.T) {
 	var once sync.Once
 	free := func() { once.Do(func() { close(release) }) }
 	defer free()
-	app := urdr.New(another())
+	var entered sync.Once
+	app := urdr.New(gatedStore{another(), func(store.Tx) { entered.Do(func() { close(slow); <-release }) }})
 	accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
 	var reacted atomic.Int32
 	urdr.React(urdr.NewReactor(app, "bonus"), accounts, func(_ context.Context, r urdr.Reaction[*testv1.AccountEvent]) error {
@@ -688,7 +689,7 @@ func TestAnotherProcesssEventDoesNotWaitForASlowAppend(t *testing.T) {
 	urdrtest.Settle(t, app)
 	done := make(chan error, 1)
 	go func() {
-		_, err := deposit.ExecuteWith(t.Context(), depositReq("slow", 1), func(context.Context, store.Tx, urdr.Result[Account]) error { close(slow); <-release; return nil })
+		_, err := deposit.Execute(t.Context(), depositReq("slow", 1))
 		done <- err
 	}()
 	<-slow

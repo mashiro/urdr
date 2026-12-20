@@ -301,8 +301,9 @@ func catchUp(b *testing.B, newDB newDB) (*urdr.App, *urdr.Stream[Account, *testv
 		}
 		keys = append(keys, ks...)
 	}
-	app := urdr.New(open())
-	source, err := app.Store().Source(ctx)
+	db := open()
+	app := urdr.New(db)
+	source, err := db.Source(ctx)
 	if err != nil {
 		b.Fatal(err)
 	}

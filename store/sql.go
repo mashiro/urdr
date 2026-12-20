@@ -36,7 +36,7 @@ type Writer interface {
 	Exec(ctx context.Context, sql string, args ...any) error
 }
 
-// Tx provides transactional access for ExecuteWith and migration hooks.
+// Tx provides transactional access for append and migration hooks.
 // On PostgreSQL, postgres.Tx unwraps the underlying pgx.Tx.
 type Tx interface {
 	Exec(ctx context.Context, sql string, args ...any) error

@@ -42,7 +42,9 @@ given. Opening an App does not move data or change cell ownership.
   **PostgreSQL** (`store/postgres`), built on `pgx/v5` and PostgreSQL's
   `SERIALIZABLE` transactions.
 - **Read models belong to applications.** Current state is available
-  immediately. An asynchronous index can wait for delivery by token.
+  immediately. Applications own their connections and write read models
+  in observers outside the command transaction. An asynchronous index
+  can wait for delivery by token.
 
 ## 2. What a developer writes
 

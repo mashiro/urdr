@@ -305,32 +305,52 @@ func TestAnOutageInBackgroundCommandsIsRetried(t *testing.T) {
 	}
 }
 
+// gatedStore lets a test hold or cut the connection after the append has
+// been confirmed inside the transaction, before commit.
+type gatedStore struct {
+	store.Store
+	gate func(store.Tx)
+}
+
+func (s gatedStore) Append(ctx context.Context, a store.Append, inline func(context.Context, store.Tx, []store.Record) error) ([]store.Record, error) {
+	return s.Store.Append(ctx, a, func(ctx context.Context, tx store.Tx, records []store.Record) error {
+		if len(records) > 0 && records[0].Seq == 0 {
+			return store.ErrUnconfirmed
+		}
+		s.gate(tx)
+		if inline != nil {
+			return inline(ctx, tx, records)
+		}
+		return nil
+	})
+}
+
 // The database itself failing: the connection running a command's
 // transaction is cut. It is not recorded, and the command runs once when
 // sent again.
 func TestARealDatabaseFailureLeavesTheCommandToRunAgain(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	f := newFixture(t)
+	db, another := testStore(t)
 	reached := make(chan struct{})
 	release := make(chan struct{})
 	var cutOnce sync.Once
 	var cutConn func()
-	gate := func(_ context.Context, tx store.Tx, _ urdr.Result[Account]) error {
+	gate := func(tx store.Tx) {
 		cutOnce.Do(func() {
 			netConn := postgres.Tx(tx).Conn().PgConn().Conn()
 			cutConn = func() { _ = netConn.Close() }
 			close(reached)
 			<-release
 		})
-		return nil
 	}
+	f := newFixtureFor(db, func() store.Store { return gatedStore{another(), gate} })
 	f.migrate(t)
 	req := withID(depositReq("1", 5), "k")
 
 	errc := make(chan error, 1)
 	go func() {
-		_, err := f.deposit.ExecuteWith(ctx, req, gate)
+		_, err := f.deposit.Execute(ctx, req)
 		errc <- err
 	}()
 	<-reached

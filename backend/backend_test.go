@@ -8,7 +8,6 @@ import (
 
 	"github.com/mashiro/urdr"
 	"github.com/mashiro/urdr/backend"
-	"github.com/mashiro/urdr/store/postgres"
 	"github.com/mashiro/urdr/store/postgres/postgrestest"
 )
 
@@ -45,13 +44,13 @@ func TestPostgresCanceled(t *testing.T) {
 
 func TestPostgresAppPanicClosesPool(t *testing.T) {
 	t.Parallel()
-	cfg := backend.Postgres{ConnString: postgrestest.URL(t)}
+	cfg := backend.Postgres{ConnString: postgrestest.Open(t).Pool().Config().ConnString()}
 	var captured *urdr.App
 	defer func() {
 		if recover() == nil || captured == nil {
 			t.Fatal("expected app initialization panic")
 		}
-		if postgres.Pool(captured.Store()).Ping(t.Context()) == nil {
+		if captured.Check(t.Context()) == nil {
 			t.Fatal("pool still open after panic")
 		}
 	}()
@@ -61,18 +60,18 @@ func TestPostgresAppPanicClosesPool(t *testing.T) {
 // The App owns the pool its opener opened: Close closes it, once.
 func TestPostgresCloseClosesPool(t *testing.T) {
 	t.Parallel()
-	app, err := backend.Postgres{ConnString: postgrestest.URL(t)}.Open(t.Context())
+	db := postgrestest.Open(t).Pool()
+	app, err := backend.Postgres{ConnString: db.Config().ConnString()}.Open(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
-	pool := postgres.Pool(app.Store())
-	if err := pool.Ping(t.Context()); err != nil {
+	if err := app.Check(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	if err := app.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if pool.Ping(t.Context()) == nil {
+	if app.Check(t.Context()) == nil {
 		t.Fatal("pool still open after Close")
 	}
 	if err := app.Close(); err != nil {
@@ -84,13 +83,32 @@ func TestPostgresCloseClosesPool(t *testing.T) {
 // pool, as pgxpool.Pool.Close does.
 func TestPostgresCloseWaitsForConnections(t *testing.T) {
 	t.Parallel()
-	app, err := backend.Postgres{ConnString: postgrestest.URL(t)}.Open(t.Context())
+	db := postgrestest.Open(t).Pool()
+	app, err := backend.Postgres{ConnString: db.Config().ConnString()}.Open(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
-	conn, err := postgres.Pool(app.Store()).Acquire(t.Context())
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	tx, err := db.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(t.Context()) }()
+	if _, err := tx.Exec(ctx, "LOCK TABLE urdr_schedule IN ACCESS EXCLUSIVE MODE"); err != nil {
+		t.Fatal(err)
+	}
+	checked := make(chan error, 1)
+	go func() { checked <- app.Check(ctx) }()
+	// Wait until Check holds a connection and is blocked by this transaction.
+	for {
+		var blocked bool
+		if err := db.QueryRow(ctx, "SELECT EXISTS (SELECT FROM pg_locks WHERE relation = 'urdr_schedule'::regclass AND database = (SELECT oid FROM pg_database WHERE datname = current_database()) AND NOT granted)").Scan(&blocked); err != nil {
+			t.Fatal(err)
+		}
+		if blocked {
+			break
+		}
 	}
 	closed := make(chan error, 1)
 	go func() { closed <- app.Close() }()
@@ -99,7 +117,12 @@ func TestPostgresCloseWaitsForConnections(t *testing.T) {
 		t.Fatalf("Close returned with a connection in use: %v", err)
 	case <-time.After(100 * time.Millisecond):
 	}
-	conn.Release()
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-checked; err != nil {
+		t.Fatal(err)
+	}
 	select {
 	case err := <-closed:
 		if err != nil {

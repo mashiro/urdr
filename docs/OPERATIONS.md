@@ -245,8 +245,8 @@ Every transaction of the store sets `enable_seqscan` to `off` for itself, in
 the round trip of its first statements. PostgreSQL scans a table of few rows from
 end to end even to change one row by key, and under SERIALIZABLE such a scan
 locks all of the table, so that transactions changing different rows fail
-each other with SQLSTATE 40001: urdr's own small tables (the cleanup of
-`urdr_steps`) and tables accessed through `ExecuteWith`. With the setting
+each other with SQLSTATE 40001. This can happen during cleanup of
+`urdr_steps`, for example. With the setting
 PostgreSQL uses an index where one serves; a statement that no index serves
 still scans, and still locks the table. A scan of an index locks the page of
 the index it reads, not the row: transactions that change different rows of
