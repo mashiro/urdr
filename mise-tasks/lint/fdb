@@ -12,4 +12,4 @@ if ! printf '#include <foundationdb/fdb_c.h>\n' | "${cc[@]}" "${flags[@]}" -DFDB
     echo "Skipping FoundationDB type check (native headers unavailable)"
     exit 0
 fi
-go vet -tags=fdb ./backend ./examples/backend
+go vet -tags=fdb . ./backend/... ./examples/backend/... ./store/foundationdb/... ./internal/fdbcell/... ./tools/fleet/fdbload/...

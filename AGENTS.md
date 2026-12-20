@@ -109,6 +109,19 @@ they are scripts in `mise-tasks/`.
   `go test` invocations can use
   `scripts/with-test-db postgres redis -- go test ./...`.
 - `mise run test:redis`: runs `coord/redis` and `publish/redis` tests.
+- `mise run lint:fdb`: with cgo and the FoundationDB 8.0.1 headers
+  installed, vets the code built with `-tags=fdb` (`backend`,
+  `examples/backend`, `store/foundationdb`, `internal/fdbcell`,
+  `tools/fleet/fdbload` and the root package) and its tests without
+  connecting to a database; skipped otherwise. `mise run check` runs it.
+- FoundationDB tests need cgo, the native client and a disposable 8.0.1
+  cluster. Point `URDR_TEST_FDB_CLUSTER_FILE` at its cluster file and run
+  `go test -tags=fdb ./backend/... ./examples/backend/...`; each run uses
+  new domains. `store/foundationdb`,
+  `internal/fdbcell` and the root package's tests use fresh databases at
+  `/tmp/4500.cluster` and `/tmp/4501.cluster`;
+  [proofs/foundationdb](proofs/foundationdb/README.md) runs them in a
+  container.
 - `mise run bench [flags]`: runs benchmarks (`tests/bench_test.go`) on
   PostgreSQL (`mise run db:up`).
 - `mise run load [k6 flags]`: builds the dedicated server in `tests/load`
@@ -145,6 +158,12 @@ no Go code and keeps `node_modules` out of the module.
     `coord/coordtest`.
   - `publish` with `publish/kafka` and `publish/redis` and
     `publish/publishtest`.
+- `backend` opens an App on `store/postgres` or `store/foundationdb`
+  chosen at startup. Its types and the foundationdb options build
+  without the `fdb` tag; only `FoundationDB.Open` has a tagged
+  implementation, and the untagged one returns an error wrapping
+  `errors.ErrUnsupported`. A build without the tag must need neither cgo
+  nor the FoundationDB binding (`CGO_ENABLED=0 go build ./backend`).
 - Keep heavy dependencies (`pgx/v5`, `go-redis`, `franz-go`, OTel SDK) in
   the packages that need them, never in `urdr` core, `store`, `coord` or
   `publish`.
