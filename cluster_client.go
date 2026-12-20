@@ -225,16 +225,7 @@ func (c *Command[S, C]) executeRemote(ctx context.Context, cmd C, refs []store.S
 			}
 			foldCtx = context.WithValue(ctx, proposalRef{}, refs[0])
 		} else if attempt > 0 || len(hash) > 0 {
-			req := v1.LookupDecisionRequest_builder{StreamType: refs[0].Type, StreamId: refs[0].ID, Command: c.name, CommandId: key, Payload: hash, EphemeralOutcome: ephemeral}.Build()
-			if c.load == nil && expected == 0 {
-				after := c.app.cache.prefixVersion(refs[0])
-				req.SetHistoryAfterVersion(after)
-				if after == 0 && len(c.kept) > 0 {
-					if sv := c.kept[0].snapshotStateVersion(); sv != "" {
-						req.SetSnapshotStateVersion(sv)
-					}
-				}
-			}
+			req := c.remoteLookupRequest(refs[0], key, hash, ephemeral, expected)
 			lookup, err := c.app.remote.LookupDecision(ctx, req)
 			if err != nil {
 				last = err
@@ -306,21 +297,7 @@ func (c *Command[S, C]) executeRemote(ctx context.Context, cmd C, refs []store.S
 			}
 			req.SetRejection(data)
 		} else {
-			var batch []*v1.DecidedEvent
-			for _, e := range events[0] {
-				batch = append(batch, v1.DecidedEvent_builder{EventCase: e.Case, Data: e.Data}.Build())
-			}
-			req.SetEvents(batch)
-			if len(batch) > 0 {
-				snaps = c.snapshot(refs, versions, []uint64{versions[0] + uint64(len(batch))}, next)
-				if len(snaps) > 0 {
-					req.SetSnapshot(v1.StreamSnapshot_builder{
-						StateVersion: snaps[0].StateVersion,
-						Version:      snaps[0].Snapshot.Version,
-						Data:         snaps[0].Snapshot.Data,
-					}.Build())
-				}
-			}
+			snaps = c.setRemoteEvents(req, refs, versions, events[0], next)
 		}
 		out, err := c.app.remote.CommitDecision(ctx, req)
 		if err != nil {
@@ -330,30 +307,77 @@ func (c *Command[S, C]) executeRemote(ctx context.Context, cmd C, refs []store.S
 			}
 			return zero, err
 		}
-		// Publish only newly committed state. A replay belongs to another decision.
-		if c.app.cache != nil && !out.GetReplayed() && len(out.GetRejection()) == 0 && len(req.GetEvents()) > 0 && out.GetVersion() == versions[0]+uint64(len(req.GetEvents())) {
-			if len(snaps) > 0 {
-				for _, w := range snaps {
-					if c.app.cache.fits(w.Stream, int64(len(w.Snapshot.Data))) {
-						c.app.cache.put(w.Stream, cachedState{base: w.Snapshot.Version, snapshot: slices.Clone(w.Snapshot.Data)}, false)
-					}
-				}
-			} else {
-				appended := make([]store.Record, len(req.GetEvents()))
-				for i, e := range req.GetEvents() {
-					appended[i] = store.Record{
-						Stream:  refs[0],
-						Version: versions[0] + uint64(i) + 1,
-						Case:    e.GetEventCase(),
-						Data:    e.GetData(),
-					}
-				}
-				c.app.cache.appended(refs[0], appended)
-			}
-		}
+		c.app.cache.recordRemoteCommit(refs[0], versions[0], req, out, snaps)
 		return c.remoteResult(ctx, refs, out, next, attempt)
 	}
 	return zero, last
+}
+
+func (c *Command[S, C]) remoteLookupRequest(ref store.StreamRef, key string, hash []byte, ephemeral bool, expected uint64) *v1.LookupDecisionRequest {
+	req := v1.LookupDecisionRequest_builder{
+		StreamType: ref.Type, StreamId: ref.ID, Command: c.name,
+		CommandId: key, Payload: hash, EphemeralOutcome: ephemeral,
+	}.Build()
+	if c.load != nil || expected != 0 {
+		return req
+	}
+	after := c.app.cache.prefixVersion(ref)
+	req.SetHistoryAfterVersion(after)
+	if after == 0 && len(c.kept) > 0 {
+		if sv := c.kept[0].snapshotStateVersion(); sv != "" {
+			req.SetSnapshotStateVersion(sv)
+		}
+	}
+	return req
+}
+
+func (c *Command[S, C]) setRemoteEvents(req *v1.CommitDecisionRequest, refs []store.StreamRef, versions []uint64, events []store.NewEvent, next S) []store.SnapshotWrite {
+	var batch []*v1.DecidedEvent
+	for _, e := range events {
+		batch = append(batch, v1.DecidedEvent_builder{EventCase: e.Case, Data: e.Data}.Build())
+	}
+	req.SetEvents(batch)
+	if len(batch) == 0 {
+		return nil
+	}
+	snaps := c.snapshot(refs, versions, []uint64{versions[0] + uint64(len(batch))}, next)
+	if len(snaps) > 0 {
+		req.SetSnapshot(v1.StreamSnapshot_builder{
+			StateVersion: snaps[0].StateVersion,
+			Version:      snaps[0].Snapshot.Version,
+			Data:         snaps[0].Snapshot.Data,
+		}.Build())
+	}
+	return snaps
+}
+
+func (cache *stateCache) recordRemoteCommit(ref store.StreamRef, before uint64, req *v1.CommitDecisionRequest, out *v1.CommitDecisionResponse, snaps []store.SnapshotWrite) {
+	// A replay belongs to another decision. Only cache our own committed state.
+	if cache == nil || out.GetReplayed() || len(out.GetRejection()) > 0 {
+		return
+	}
+	events := req.GetEvents()
+	if len(events) == 0 || out.GetVersion() != before+uint64(len(events)) {
+		return
+	}
+	if len(snaps) > 0 {
+		for _, w := range snaps {
+			if cache.fits(w.Stream, int64(len(w.Snapshot.Data))) {
+				cache.put(w.Stream, cachedState{base: w.Snapshot.Version, snapshot: slices.Clone(w.Snapshot.Data)}, false)
+			}
+		}
+		return
+	}
+	appended := make([]store.Record, len(events))
+	for i, e := range events {
+		appended[i] = store.Record{
+			Stream:  ref,
+			Version: before + uint64(i) + 1,
+			Case:    e.GetEventCase(),
+			Data:    e.GetData(),
+		}
+	}
+	cache.appended(ref, appended)
 }
 
 func (c *Command[S, C]) remoteResult(ctx context.Context, refs []store.StreamRef, out *v1.CommitDecisionResponse, next S, attempt int) (Result[S], error) {
