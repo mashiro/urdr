@@ -151,8 +151,13 @@ func TestAPausedReactorWaitsWithItsEventsUntilItIsResumed(t *testing.T) {
 
 func TestAPauseHoldsInEveryProcessAndAfterARestart(t *testing.T) {
 	t.Parallel()
+	pauseRestart(t, newFixtureOn(t, partitioned))
+}
+
+func pauseRestart(t *testing.T, f *fixture) {
+
 	ctx := awaitCtx(t)
-	f := newFixtureOn(t, partitioned)
+
 	// A process that runs nothing pauses the reactor, before any process
 	// has run it.
 	operator := urdr.NewReactor(f.app, "mailer", urdr.WithWorkers(2))
@@ -723,7 +728,10 @@ func TestPausingAndResumingAReactorIsTracedAndAMetric(t *testing.T) {
 
 func TestANewReactorWithNewEventsOnlyStartsAfterTheEventsThereAre(t *testing.T) {
 	t.Parallel()
-	f := newFixture(t)
+	newEventsOnly(t, newFixture(t))
+}
+
+func newEventsOnly(t *testing.T, f *fixture) {
 	f.migrate(t)
 	// Stored before the reactor first runs.
 	deposits(t, f, 1, 2)

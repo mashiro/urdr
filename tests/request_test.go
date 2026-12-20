@@ -53,8 +53,11 @@ func wantSucceeded(t *testing.T, client urdrv1connect.AdminServiceClient, id uin
 
 func TestARetryWhoseHandlerFindsNothingFails(t *testing.T) {
 	t.Parallel()
+	failedRequest(t, newFixture(t))
+}
+
+func failedRequest(t *testing.T, f *fixture) {
 	ctx := awaitCtx(t)
-	f := newFixture(t)
 	ledger := urdr.NewReactor(f.app, "ledger")
 	urdr.Observe(ledger, f.accounts, func(context.Context, urdr.Delivery[*testv1.AccountEvent]) error {
 		return connect.Errorf(connect.CodeNotFound, "no such row")

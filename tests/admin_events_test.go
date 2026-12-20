@@ -50,8 +50,11 @@ func versions(events []*urdrv1.AdminEvent) []uint64 {
 
 func TestAdminServiceReadsTheEventsAsJSON(t *testing.T) {
 	t.Parallel()
+	readAdminEvents(t, newFixture(t))
+}
+
+func readAdminEvents(t *testing.T, f *fixture) {
 	ctx := awaitCtx(t)
-	f := newFixture(t)
 	f.migrate(t)
 	client := adminClient(t, f)
 	last := deposits(t, f, 1, 2, 3, 4)
