@@ -34,7 +34,7 @@ func (*proofPathOwner) StreamType() string { return "counter" }
 func (o *proofPathOwner) Owner(store.StreamRef) (string, store.Store, error) {
 	return o.source, o.db, nil
 }
-func (d *proofPathDB) Append(_ context.Context, a store.Append, _ func(context.Context, store.Tx, []store.Record) error) ([]store.Record, error) {
+func (d *proofPathDB) Append(_ context.Context, a store.Append, _ func(context.Context, store.Writer, []store.Record) error) ([]store.Record, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	out := *a.Outcome
@@ -211,7 +211,7 @@ func TestProofLostReply(t *testing.T) {
 		decisions++
 		return Events(structpb.NewNumberValue(1)), nil
 	})
-	r, err := c.executeRemote(t.Context(), structpb.NewStringValue("request"), []store.StreamRef{stream.ref("s")}, "k", []byte("k"), 0)
+	r, err := c.executeRemote(t.Context(), structpb.NewStringValue("request"), []store.StreamRef{stream.ref("s")}, "k", []byte("k"), 0, store.Metadata{}, "")
 	if err != nil || r.Version != 1 || r.State != 1 || r.Token != store.ScopePosition("A", "0:1") || len(o.db.log) != 2 || remote.commits != 1 || decisions != 1 || remote.lookups != 2 || remote.pinned != 2 {
 		t.Fatal(r, err, remote, decisions)
 	}

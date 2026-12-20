@@ -8,6 +8,7 @@ import (
 	"connectrpc.com/connect/v2"
 
 	"github.com/mashiro/urdr"
+	"github.com/mashiro/urdr/store"
 )
 
 // scheduled counts the commands scheduled in the database.
@@ -22,8 +23,11 @@ func scheduled(t *testing.T, f *fixture) int {
 
 func TestARequestSchedulesACommand(t *testing.T) {
 	t.Parallel()
+	runSchedule(t, newFixture(t))
+}
+
+func runSchedule(t *testing.T, f *fixture) {
 	ctx := urdr.WithActor(context.Background(), "user:7")
-	f := newFixture(t)
 	f.migrate(t)
 	run(t, f.app)
 	const delay = 300 * time.Millisecond
@@ -43,7 +47,10 @@ func TestARequestSchedulesACommand(t *testing.T) {
 	if got := f.balance(t, "1"); got != 5 {
 		t.Errorf("balance = %d, want 5: the first schedule", got)
 	}
-	eventually(t, "the schedule is cleared", func() bool { return scheduled(t, f) == 0 })
+	eventually(t, "the schedule is cleared", func() bool {
+		rows, err := f.app.Store().Schedules(ctx, store.ScheduleFilter{})
+		return err == nil && len(rows) == 0
+	})
 	// The command ran under the id: sending it with the same id replays it.
 	res, err := f.deposit.Execute(ctx, withID(depositReq("1", 5), "bonus-1"))
 	if err != nil {

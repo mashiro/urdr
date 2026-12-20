@@ -14,6 +14,103 @@ The placement probe copies each address pointer into aligned storage
 because [the upstream Go call](https://github.com/apple/foundationdb/issues/14894)
 can still fail pointer checks on Linux arm64 with 8.0.1.
 
+## Embedded store
+
+Use `OpenStore` for the same application and worker engine as an embedded
+PostgreSQL store. A single App connects directly to the database. Start
+additional Apps with the same cluster file, domain, source, shard count
+and reactor registrations. Set the shard count between 1 and 256.
+
+```go
+db, err := foundationdb.OpenStore(clusterFile, "orders", "orders-a", 64)
+if err != nil {
+    return err
+}
+app := urdr.New(db)
+// Register stream types, commands and workers here.
+if err := app.Migrate(ctx); err != nil {
+    return err
+}
+app.Run(ctx)
+return ctx.Err()
+```
+
+The store accepts multiple stream types. The pair of type and ID names a
+stream. Command IDs are scoped to the whole store. Use a distinct ID for
+each logical request and reuse it with the same payload after a timeout
+or lost reply. The transaction may already have committed. Retain command
+outcomes longer than the maximum resend window.
+
+A command checks the expected versions of both streams and changes their
+heads, events, shard counters, snapshots, unique claims and outcome in a
+single transaction. A rejected command can record its outcome without
+moving either stream. A conflict can repeat the transaction and the
+decision. Keep both free of external effects. Application SQL runs on the
+application's own connection. See [the API migration notes](API.md#13-the-adapter-contract).
+
+Each touched shard allocates a contiguous sequence by updating its head.
+Concurrent writers to a hot shard contend on that key even when they
+change different streams. A two-stream write can contend on two heads.
+Additional workers can distribute independent work. They cannot increase
+one shard's write concurrency. The timer worker reads an ordered deadline
+index. Administrative request IDs share a counter within the domain.
+Some administrative listings, outcome cleanup and request scans still
+read a whole key range. Measure those operations with the intended data
+volume. No distributed throughput or failover rate is implied.
+
+Observers, replay, relays, reactions, steps, Send, scheduling, persistent
+pause and failure controls use the same APIs as on PostgreSQL. Run
+`ServeEvents` for external subscribers and `AdminServer` for the management
+service and console. Progress and the reaction's internal writes commit
+together after a position check. Application writes, remote commands and
+broker acknowledgements remain separate commits. A crash can repeat
+delivery. Deduplicate on the full source-scoped position in the destination.
+Await confirms the named follower passed a position, including skipped
+events. A skip does not establish that an external write succeeded.
+
+Keep App clocks synchronized. The store uses host UTC for timestamps,
+retention, timer deadlines and lease expiry. Clock skew can change
+cross-shard timer ordering or cause early claims. Sequence checks protect
+progress even if workers overlap. The 20-second leases are renewed every
+four seconds. A stopped process leaves its claims until expiry. Notifications
+poll heads and control counters every 50 ms. A database outage affects
+every domain there. Operations fail or retry and resume from durable
+positions when service returns. Independent databases have independent
+failure boundaries.
+
+The adapter sets a five-second transaction timeout and a retry limit of 20.
+Large JSON values use 80,000-byte chunks within the original transaction.
+FoundationDB key and aggregate transaction limits still apply. Allow for
+base64 expansion, both log and history entries and all indexes. Large
+appends, deletes and long reads can fail. Never split an atomic command
+into independent commits to work around these limits.
+
+### Recovery and format selection
+
+`OpenStore` reserves the domain and source using the same two reservation
+keys as `Open`. Its format is `store-v1`. Either opener rejects the other's
+format, even during concurrent first use. The embedded keys start with
+`("urdr-store", domain)`. Overflow keys start with `("urdr-chunks", "urdr-store", domain)`.
+The reservations start with `("dense", "layout", domain)` and
+`("dense", "source", source)`. Keep all of them in the same consistent backup.
+
+Fence writers and workers before switching databases. Restore the full
+backup to an isolated destination. Reopen with the original identifiers
+and shard count, check readiness, compare heads, claims and worker positions
+and replay a known command ID before enabling traffic. Reconcile external
+effects after a restore. Never run two writable copies of a source. To roll
+back before accepting new writes, stop the destination and reopen the
+untouched original. After new writes, reconcile those writes first.
+
+There is no in-place conversion from PostgreSQL or the cluster client,
+no automatic movement of existing streams and no live change of shard
+count. Use a fresh domain and source when changing formats. Plan a separate
+migration of history, outcomes, claims, timers and subscriber checkpoints.
+The cluster client's stamp audits and grants below are specific to `Open`.
+Embedded readiness checks the binding and connectivity.
+
+## Cluster client
+
 The Go binding caches database handles by cluster file. Use a dedicated
 cluster file because Open sets a five-second transaction timeout and a
 retry limit of 20 on that handle. Reuse the client across requests.
@@ -79,8 +176,8 @@ without a running FoundationDB server or cgo, pass
 `urdrtest.NewCluster(streamTypes...)` to `urdr.ConnectClient`. App.Store returns
 nil and App.Migrate does nothing. App.Check verifies the durable binding and
 fails with `DataLoss` if the log audit has halted the cell; it does not certify
-delivery progress. Use the PostgreSQL store for multi-stream commands, Unique,
-transactional callbacks, timers, and step-recorded reactions. The storage server
+delivery progress. Use an embedded store for multi-stream commands, Unique,
+timers and step-recorded reactions. The storage server
 CLI and dynamic placement remain PostgreSQL features.
 
 ## Write and delivery limits

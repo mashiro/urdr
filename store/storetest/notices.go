@@ -181,7 +181,7 @@ var noticesTests = map[string]func(*env){
 	"ListenHearsNothingOfARollback": func(e *env) {
 		l := e.listen(e.s)
 		failed := errors.New("inline failed")
-		if _, err := e.s.Append(e.ctx, events("1", 0, 1), func(context.Context, store.Tx, []store.Record) error { return failed }); !errors.Is(err, failed) {
+		if _, err := e.s.Append(e.ctx, events("1", 0, 1), func(context.Context, store.Writer, []store.Record) error { return failed }); !errors.Is(err, failed) {
 			e.Fatalf("Append = %v, want inline error", err)
 		}
 		timeout := time.After(quiet)

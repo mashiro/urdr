@@ -1,5 +1,5 @@
 // Package urdr builds distributed CQRS + Event Sourcing applications on
-// PostgreSQL. Applications handle typed events and own their read models.
+// PostgreSQL or FoundationDB. Applications handle typed events and own their read models.
 package urdr
 
 import (

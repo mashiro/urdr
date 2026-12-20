@@ -41,7 +41,10 @@ func adminClientAt(url string) urdrv1connect.AdminServiceClient {
 
 func TestServeServesAdminServiceOnTheAdminAddressAlone(t *testing.T) {
 	t.Parallel()
-	f := newFixture(t)
+	serveAdmin(t, newFixture(t))
+}
+
+func serveAdmin(t *testing.T, f *fixture) {
 	f.migrate(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

@@ -116,9 +116,9 @@ func TestACallbackWithPgxsTransactionInARefusedAppendWritesNothing(t *testing.T)
 	ctx := t.Context()
 	s, _ := tracedStore(t)
 	notes(t, s)
-	write := func(id string) func(context.Context, store.Tx, []store.Record) error {
-		return func(ctx context.Context, tx store.Tx, _ []store.Record) error {
-			if err := tx.Exec(ctx, `INSERT INTO notes VALUES ($1, 1)`, id+" kept"); err != nil {
+	write := func(id string) func(context.Context, store.Writer, []store.Record) error {
+		return func(ctx context.Context, tx store.Writer, _ []store.Record) error {
+			if err := postgres.ExecForTest(ctx, tx, `INSERT INTO notes VALUES ($1, 1)`, id+" kept"); err != nil {
 				return err
 			}
 			_, err := postgres.Tx(tx).Exec(ctx, `INSERT INTO notes VALUES ($1, 1)`, id)

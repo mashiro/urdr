@@ -661,6 +661,17 @@ func TestAReactorPassesNoEventAnUpcasterOrAFunctionMayTake(t *testing.T) {
 	}
 }
 
+type slowAppend struct {
+	store.Store
+	slow, release chan struct{}
+}
+
+func (s slowAppend) Append(ctx context.Context, a store.Append, inline func(context.Context, store.Writer, []store.Record) error) ([]store.Record, error) {
+	close(s.slow)
+	<-s.release
+	return s.Store.Append(ctx, a, inline)
+}
+
 // Another process's event that the store sees while the process waits for
 // an append of its own does not wait for that append: one that takes long
 // would keep the reactors from the events of every other process.
@@ -671,7 +682,7 @@ func TestAnotherProcesssEventDoesNotWaitForASlowAppend(t *testing.T) {
 	var once sync.Once
 	free := func() { once.Do(func() { close(release) }) }
 	defer free()
-	app := urdr.New(another())
+	app := urdr.New(slowAppend{another(), slow, release})
 	accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
 	var reacted atomic.Int32
 	urdr.React(urdr.NewReactor(app, "bonus"), accounts, func(_ context.Context, r urdr.Reaction[*testv1.AccountEvent]) error {
@@ -688,7 +699,7 @@ func TestAnotherProcesssEventDoesNotWaitForASlowAppend(t *testing.T) {
 	urdrtest.Settle(t, app)
 	done := make(chan error, 1)
 	go func() {
-		_, err := deposit.ExecuteWith(t.Context(), depositReq("slow", 1), func(context.Context, store.Tx, urdr.Result[Account]) error { close(slow); <-release; return nil })
+		_, err := deposit.Execute(t.Context(), depositReq("slow", 1))
 		done <- err
 	}()
 	<-slow

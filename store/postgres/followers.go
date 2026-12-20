@@ -349,7 +349,7 @@ type queuedWrite struct {
 }
 
 // Exec keeps the statement; its failure is the round's.
-func (q *queuedWrites) Exec(_ context.Context, sql string, args ...any) error {
+func (q *queuedWrites) exec(_ context.Context, sql string, args ...any) error {
 	*q = append(*q, queuedWrite{sql: sql, args: args})
 	return nil
 }
@@ -834,7 +834,7 @@ func (s *Store) Progress(ctx context.Context, name string) (store.Progress, erro
 
 // Skip records an event a follower gave up on inside tx.
 func (s *Store) Skip(ctx context.Context, tx store.Writer, name string, key store.EventKey, reason string) error {
-	return tx.Exec(ctx, `
+	return tx.(sqlWriter).exec(ctx, `
 		INSERT INTO urdr_skipped (name, shard, seq, error, recorded_at)
 		VALUES ($1, $2, $3, $4, now()) ON CONFLICT (name, shard, seq) DO UPDATE SET error = EXCLUDED.error, recorded_at = EXCLUDED.recorded_at `,
 		name, key.Shard, int64(key.Seq), reason,
@@ -1064,7 +1064,7 @@ func (s *Store) RecordStep(ctx context.Context, st store.Step) (store.Step, erro
 
 // ForgetSteps deletes recorded steps for (reactor, key) inside tx.
 func (s *Store) ForgetSteps(ctx context.Context, tx store.Writer, reactor string, key store.EventKey) error {
-	return tx.Exec(ctx,
+	return tx.(sqlWriter).exec(ctx,
 		`DELETE FROM urdr_steps WHERE reactor = $1 AND shard = $2 AND seq = $3`,
 		reactor, key.Shard, int64(key.Seq),
 	)

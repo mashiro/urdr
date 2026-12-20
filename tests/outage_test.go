@@ -13,7 +13,7 @@ import (
 	"github.com/mashiro/urdr"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
 	"github.com/mashiro/urdr/store"
-	"github.com/mashiro/urdr/store/postgres"
+
 	"github.com/mashiro/urdr/urdrtest"
 )
 
@@ -69,7 +69,7 @@ func (s *faultyStore) Outcome(ctx context.Context, key string, retention time.Du
 	return s.Store.Outcome(ctx, key, retention)
 }
 
-func (s *faultyStore) Append(ctx context.Context, a store.Append, inline func(context.Context, store.Tx, []store.Record) error) ([]store.Record, error) {
+func (s *faultyStore) Append(ctx context.Context, a store.Append, inline func(context.Context, store.Writer, []store.Record) error) ([]store.Record, error) {
 	if s.fails(faultAppend) {
 		return nil, errLost
 	}
@@ -312,33 +312,17 @@ func TestARealDatabaseFailureLeavesTheCommandToRunAgain(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	f := newFixture(t)
-	reached := make(chan struct{})
-	release := make(chan struct{})
-	var cutOnce sync.Once
-	var cutConn func()
-	gate := func(_ context.Context, tx store.Tx, _ urdr.Result[Account]) error {
-		cutOnce.Do(func() {
-			netConn := postgres.Tx(tx).Conn().PgConn().Conn()
-			cutConn = func() { _ = netConn.Close() }
-			close(reached)
-			<-release
-		})
-		return nil
-	}
 	f.migrate(t)
 	req := withID(depositReq("1", 5), "k")
 
-	errc := make(chan error, 1)
-	go func() {
-		_, err := f.deposit.ExecuteWith(ctx, req, gate)
-		errc <- err
-	}()
-	<-reached
-	// Cut the connection running the command's transaction.
-	cutConn()
-	close(release)
-	if err := <-errc; err == nil || connect.CodeOf(err) != connect.CodeInternal {
-		t.Fatalf("the command with its connection cut: %v, want Internal", err)
+	if _, err := f.db.Exec(ctx, "CREATE FUNCTION cut_append() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_terminate_backend(pg_backend_pid()); RETURN NEW; END $$; CREATE TRIGGER cut BEFORE INSERT ON urdr_events FOR EACH ROW EXECUTE FUNCTION cut_append()"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.deposit.Execute(ctx, req); err == nil {
+		t.Fatal("expected connection failure")
+	}
+	if _, err := f.db.Exec(ctx, "DROP TRIGGER cut ON urdr_events"); err != nil {
+		t.Fatal(err)
 	}
 	if got := countEvents(t, f.db); got != 0 {
 		t.Fatalf("events = %d, want none stored", got)

@@ -98,8 +98,11 @@ func TestUniqueSameStreamReclaimIsIdempotent(t *testing.T) {
 
 func TestUniqueReleaseReleaseAllAndStreamDelete(t *testing.T) {
 	t.Parallel()
+	uniqueRelease(t, newFixture(t))
+}
+
+func uniqueRelease(t *testing.T, f *fixture) {
 	ctx := awaitCtx(t)
-	f := newFixture(t)
 
 	tags := urdr.NewUnique(f.app, "account_tag")
 	urdr.ClaimUnique(tags, f.accounts, func(e urdr.Envelope[*testv1.AccountEvent], tx *urdr.UniqueTx) {
@@ -179,8 +182,12 @@ func TestUniqueReleaseReleaseAllAndStreamDelete(t *testing.T) {
 
 func TestUniqueInTwoStreamCommand(t *testing.T) {
 	t.Parallel()
+	uniqueTransfer(t, newFixture(t))
+}
+
+func uniqueTransfer(t *testing.T, f *fixture) {
+
 	ctx := awaitCtx(t)
-	f := newFixture(t)
 
 	// Each deposit claims "amt-<N>" so a two-stream TransferRequest claims "amt-<N>"
 	// on the recipient stream atomically with the sender's withdrawal.

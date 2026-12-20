@@ -35,6 +35,23 @@ func readLog(ctx context.Context, s store.Store, shards []int16, page int) ([]st
 }
 
 var logTests = map[string]func(*env){
+	"NonpositivePageDoesNotConsumeEvents": func(e *env) {
+		_, sh := e.sameShard("page", 2)
+		for _, limit := range []int{0, -1} {
+			if rs, err := e.s.ReadShardAfter(e.ctx, sh, 0, limit); err != nil || len(rs) != 0 {
+				e.Errorf("read shard: %d, %v", len(rs), err)
+			}
+			if rs, c, err := e.s.ReadAfter(e.ctx, store.Cursor{sh: 1}, nil, limit); err != nil || len(rs) != 0 || c[sh] != 1 {
+				e.Errorf("page: %d, %v, %v", len(rs), c, err)
+			}
+			if rs, c, err := e.s.ReadLatest(e.ctx, limit); err != nil || len(rs) != 0 || c[sh] != 2 {
+				e.Errorf("latest: %d, %v, %v", len(rs), c, err)
+			}
+			if read, done, _, err := e.s.ReactShard(e.ctx, "page", sh, limit, acknowledge); err != nil || read != 0 || done != 0 {
+				e.Errorf("react: %d/%d, %v", read, done, err)
+			}
+		}
+	},
 	// ShardHeads reports every shard's sequence head and ReadShardAfter reads
 	// one shard's contiguous sequence log in ascending order.
 	"ShardHeadsAndReadShardAfter": func(e *env) {
@@ -221,7 +238,7 @@ var logTests = map[string]func(*env){
 			writing.Go(func() {
 				s := stores[w%len(stores)]
 				for i := range each {
-					_, err := s.Append(ctx, events(fmt.Sprintf("%d-%d", w, i), 0, 1), func(context.Context, store.Tx, []store.Record) error {
+					_, err := s.Append(ctx, events(fmt.Sprintf("%d-%d", w, i), 0, 1), func(context.Context, store.Writer, []store.Record) error {
 						if (w+i)%3 == 0 {
 							time.Sleep(2 * time.Millisecond)
 						}
@@ -255,7 +272,7 @@ var logTests = map[string]func(*env){
 					didWork := false
 					for _, sh := range behind {
 						_, n, _, err := s.ReactShard(ctx, "ledger", sh, 1+p*3, func(_ context.Context, rs []store.Record, _ []store.Step) (int, func(context.Context, store.Writer) error, error) {
-							return len(rs), func(ctx context.Context, w store.Writer) error { return see(ctx, w, "ledger", eventKeys(rs)...) }, nil
+							return len(rs), func(ctx context.Context, w store.Writer) error { return e.see(ctx, w, "ledger", eventKeys(rs)...) }, nil
 						})
 						if err != nil {
 							if ctx.Err() == nil {
@@ -313,7 +330,7 @@ var logTests = map[string]func(*env){
 		}
 
 		e.eventually("reactor applies every event", func() bool {
-			return e.count(`SELECT count(*) FROM storetest_seen WHERE tag = 'ledger'`) >= total
+			return len(e.seen("ledger")) >= total
 		})
 		stop()
 		advancing.Wait()

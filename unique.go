@@ -62,7 +62,7 @@ func NewUnique(app *App, namespace string) *Unique {
 
 // ClaimUnique binds uniqueness claims/releases to stream's events. The
 // callback runs before Store.Append so all claims pipeline in the command's
-// PostgreSQL transaction.
+// store transaction.
 func ClaimUnique[S State[S, E], E proto.Message](
 	u *Unique,
 	stream *Stream[S, E],
