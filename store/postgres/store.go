@@ -149,9 +149,11 @@ type Store struct {
 
 var _ store.Store = (*Store)(nil)
 
-// Open connects a pgxpool.Pool to connString and returns a Store.
-// Close the underlying pool via Pool(s).Close() when done.
-func Open(ctx context.Context, connString string, opts ...Option) (s *Store, err error) {
+// Open connects a pgxpool.Pool to connString, pings it and returns a Store
+// that owns the pool: close it with Store.Close when done. Invalid options
+// panic before Open connects.
+func Open(ctx context.Context, connString string, opts ...Option) (*Store, error) {
+	o := newOptions(opts)
 	cfg, err := pgxpool.ParseConfig(connString)
 	if err != nil {
 		return nil, fmt.Errorf("postgres: parse config: %w", err)
@@ -163,20 +165,21 @@ func Open(ctx context.Context, connString string, opts ...Option) (s *Store, err
 	if err != nil {
 		return nil, fmt.Errorf("postgres: connect: %w", err)
 	}
-	// Keep ownership until New has also validated the store options.
-	defer func() {
-		if s == nil {
-			pool.Close()
-		}
-	}()
 	if err := pool.Ping(ctx); err != nil {
+		pool.Close()
 		return nil, fmt.Errorf("postgres: ping: %w", err)
 	}
-	return New(pool, opts...), nil
+	return newStore(pool, o), nil
 }
 
-// New wraps an existing pgxpool.Pool as a Store.
+// New wraps an existing pgxpool.Pool as a Store. Store.Close closes the
+// pool.
 func New(pool *pgxpool.Pool, opts ...Option) *Store {
+	return newStore(pool, newOptions(opts))
+}
+
+// newOptions applies opts to the defaults and panics if they are invalid.
+func newOptions(opts []Option) options {
 	o := options{
 		shards:       store.DefaultShards,
 		leaseTTL:     defaultLeaseTTL,
@@ -188,6 +191,10 @@ func New(pool *pgxpool.Pool, opts ...Option) *Store {
 	if o.shards < 1 || o.shards > 1024 {
 		panic(fmt.Sprintf("postgres: invalid shard count %d (want 1..1024)", o.shards))
 	}
+	return o
+}
+
+func newStore(pool *pgxpool.Pool, o options) *Store {
 	s := &Store{
 		pool:         pool,
 		shards:       o.shards,
