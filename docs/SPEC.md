@@ -7,7 +7,12 @@ applications easily, without having to think about the machinery.
 what makes the better CQRS implementation; where the better choice depends
 on the use case, let the application choose.**
 
-The full storage contract below describes PostgreSQL. An optional
+The embedded engine runs on PostgreSQL or a FoundationDB domain opened
+with `foundationdb.OpenStore`. Both check versions and store events, claims
+and command outcomes atomically. PostgreSQL examples below use SQL to
+describe the storage operations. FoundationDB uses serializable transactions
+on tuple keys, with [different physical limits](FOUNDATIONDB.md#embedded-store).
+The separate
 [FoundationDB client](FOUNDATIONDB.md) supports multiple stream types
 per domain and a fixed initial shard count (1–256). It uses fixed
 ownership, per-stream compare-and-set, single-stream commands and
@@ -29,9 +34,8 @@ opaque, source-scoped positions. Its delivery order is per shard.
   Connect server would.
 - **Commands, events and queries are types defined in `.proto`.**
 - **The database sits behind an adapter (`store.Store`)**, so another
-  transactional database can be plugged in. The sole built-in adapter is
-  **PostgreSQL** (`store/postgres`), built on `pgx/v5` and PostgreSQL's
-  `SERIALIZABLE` transactions.
+  transactional database can be plugged in. The built-in adapters are
+  `store/postgres` on `pgx/v5` and `store/foundationdb` with build tag `fdb`.
 - **Read models belong to applications.** Current state is available
   immediately. An asynchronous index can wait for delivery by token.
 

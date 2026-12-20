@@ -1,7 +1,7 @@
 # urdr
 
 urdr is a Go framework for building distributed CQRS applications on
-PostgreSQL 19 or later. Define commands, events and queries in `.proto`,
+PostgreSQL 19 or later or FoundationDB 8.0.1. Define commands, events and queries in `.proto`,
 write state transitions and event handlers in Go, and choose where to
 store your read models. urdr provides sharded event storage, optimistic
 concurrency, typed batch delivery, replay, reactions, timers,
@@ -12,16 +12,17 @@ subscriptions over Connect, and telemetry.
 > application gets urdr's own protos (`urdr/v1/options.proto` and the rest)
 > from `urdr proto`, without the Buf Schema Registry (docs/API.md §3).
 
-The optional [FoundationDB client](docs/FOUNDATIONDB.md)
-supports multiple stream types in one App, configurable shards,
-single-stream commands, state reads and observers.
-It requires the `fdb` build tag. PostgreSQL remains the full-featured store.
+Use `urdr.New` with `postgres.New` or [`foundationdb.OpenStore`](docs/FOUNDATIONDB.md#embedded-store)
+for the embedded engine. Both support atomic two-stream commands, uniqueness,
+reactions, timers, subscriptions and administration. FoundationDB requires
+the `fdb` build tag and native client. The separate `foundationdb.Open` client
+continues to use the cluster protocol and its own storage format.
 
 ## What it does
 
 - **Commands over Connect** (connect-go v2): a command loads its stream's
-  state, decides events, and appends them in one PostgreSQL `SERIALIZABLE`
-  transaction with optimistic concurrency and automatic `40001` retry. A
+  state, decides events, and appends them in one serializable
+  transaction with optimistic concurrency and conflict retries. A
   command id makes retries return the first outcome. A command can also
   decide on two streams atomically (`NewCommand2`).
 - **Sharded event log on PostgreSQL**: every stream hashes to a logical

@@ -22,8 +22,7 @@ type Decide2[A State[A, EA], EA proto.Message, B State[B, EB], EB proto.Message,
 // Decide2With is Decide2 receiving external input I loaded by Load.
 type Decide2With[A State[A, EA], EA proto.Message, B State[B, EB], EB proto.Message, C proto.Message, I any] func(state Both[A, B], ctx context.Context, cmd C, in I) ([]EA, []EB, error)
 
-// NewCommand2 binds command C to two streams atomically in one PostgreSQL
-// SERIALIZABLE transaction.
+// NewCommand2 binds command C to two streams atomically in one store transaction.
 func NewCommand2[A State[A, EA], EA proto.Message, B State[B, EB], EB proto.Message, C proto.Message](
 	a *Stream[A, EA], aID func(C) string,
 	b *Stream[B, EB], bID func(C) string,

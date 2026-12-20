@@ -704,7 +704,8 @@ need them — never in `urdr`, `store`, `coord`, or `publish`.
 | --- | --- |
 | `github.com/mashiro/urdr` | Core CQRS + ES API: `App`, `Stream`, `Command`, `Observe`, `ObserveTo`, `ObserveBatch`, `ClusterClient`, `ClusterStatus`, `Unique`, `UniqueTx`, `Reactor`, `Relay`, `StateQuery`, `AwaitQuery`, `Awaiter`, `Paginate`, `ServeEvents`, `Expose`, `Authorized`, `AdminServer` |
 | `github.com/mashiro/urdr/store` | Adapter contract: `Store`, `Database`, `Events`, `Uniques`, `Log`, `Followers`, `Steps`, `Overview`, `Timers`, `RequestQueue`, `Notices`, `Writer`, `EventKey`, `Cursor`, `TokenFor` |
-| `github.com/mashiro/urdr/store/postgres` | PostgreSQL native adapter (`pgx/v5`): `New`, `Store`, `Option`, `WithShards`, `WithCheckpointWriters`, `WithSignal`, `WithLeases`, `WithLeaseTTL`, `WithPollInterval`, `Pool`, `Tx` |
+| `github.com/mashiro/urdr/store/postgres` | PostgreSQL native adapter (`pgx/v5`): `New`, `Store`, `Option`, `WithShards`, `WithCheckpointWriters`, `WithSignal`, `WithLeases`, `WithLeaseTTL`, `WithPollInterval`, `Pool` |
+| `github.com/mashiro/urdr/store/foundationdb` | Embedded `OpenStore` and cluster client `Open` (build tag `fdb`) |
 | `github.com/mashiro/urdr/store/postgres/postgrestest` | Isolated per-test PostgreSQL database helper: `Open`, `Pool`, `URL` |
 | `github.com/mashiro/urdr/store/storetest` | Store contract test suite: `TestStore`, `Harness` |
 | `github.com/mashiro/urdr/coord` | Coordination contract: `Signal`, `Leases`, `Lease`, `Notice` |
@@ -730,14 +731,27 @@ need them — never in `urdr`, `store`, `coord`, or `publish`.
 
 ## 13. The adapter contract
 
+For the embedded FoundationDB engine, call
+`foundationdb.OpenStore(clusterFile, domain, source, shards)` and pass the
+returned `store.Store` to `urdr.New`. Register the same streams, commands,
+observers, reactions and services as on PostgreSQL. See
+[the storage limits and startup example](FOUNDATIONDB.md#embedded-store).
+`foundationdb.Open` continues to return a `ClusterClient` for `ConnectClient`.
+
+Store adapters now receive an opaque `store.Writer` for transactional
+urdr operations. The SQL methods of `store.Tx`, `store.Writer.Exec` and
+`postgres.Tx` have been removed. Move application DDL out of migration
+callbacks and run it with the application's database client. Never perform
+external effects in an adapter callback. Retries can run it more than once.
+
 `store.Store` is composed of focused interfaces: `Database`, `Events`,
 `Uniques`, `Log`, `Followers`, `Steps`, `Overview`,
 `Timers`, `RequestQueue`, and `Notices`.
 
 Key invariants every adapter satisfies (verified by `store/storetest`):
 
-- **Sharded gap-free sequences**: `ShardCount()` logical shards
-  (`ShardOf(ref)`), with per-shard contiguous sequences assigned inside
+- **Sharded gap-free sequences**: `Shards()` logical shards
+  (`store.Shard(ref, shards)`), with per-shard contiguous sequences assigned inside
   `Append`'s `SERIALIZABLE` transaction so readers never skip or reorder
   within a shard.
 - **Atomic command commit**: `Append` atomically checks deleted streams,
@@ -766,8 +780,7 @@ Key invariants every adapter satisfies (verified by `store/storetest`):
   `ReportFailure`/`Failures`, `SkipReaction`/`Skipped`,
   `RetryReaction`, and `AcquireLease`. What a reaction records
   with its progress (`Skip`, `ChangeTimer`, `ForgetSteps`) it writes through
-  a `store.Writer`, which executes and reads nothing, so that a store can
-  send the statements with the progress and its commit. `ReactShard` gives
+  an opaque `store.Writer` supplied by the same adapter. `ReactShard` gives
   the reaction the steps recorded for the events it read. `ReactRecords`
   is the round for events the caller has, as an append returned them,
   from the position it gives: it reads nothing, and records progress as
@@ -776,8 +789,8 @@ Key invariants every adapter satisfies (verified by `store/storetest`):
   moves a reactor's position from one given to another with no reaction,
   for a caller that knows the events between and that the reactor reacts
   to none.
-- **1-RT snapshot loading**: `LoadFromSnapshot` returns the latest
-  snapshot and all subsequent events in a single round trip.
+- **Snapshot loading**: `LoadFromSnapshot` returns the latest
+  snapshot and all subsequent events in one consistent read.
 - **Transient retries**: `store/postgres` automatically retries
   PostgreSQL `SERIALIZABLE` conflicts (`SQLSTATE 40001`) with jittered
   backoff inside every transaction.

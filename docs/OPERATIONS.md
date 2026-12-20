@@ -6,7 +6,12 @@ and its operators do. [SPEC.md](SPEC.md) says what urdr guarantees and
 [API.md](API.md) how an application uses it; this document follows those
 guarantees through failures on PostgreSQL.
 
-For the optional FoundationDB client, follow the
+For the embedded FoundationDB store, back up and restore the entire
+database, including domain reservations, data and overflow chunks.
+[Embedded store recovery](FOUNDATIONDB.md#embedded-store) lists the prefixes,
+failure boundaries and cutover checks. The SQL examples below apply to PostgreSQL.
+
+For the optional FoundationDB cluster client, follow the
 [ownership, audit and recovery guide](FOUNDATIONDB.md).
 Reopen with the same domain, source, stream type set and shard count.
 An incompatible layout fails to open. There is no online repartitioning.
@@ -682,7 +687,7 @@ Restore a consistent set of directory and cell backups with traffic stopped.
 
 ## FoundationDB audit and recovery
 
-The FoundationDB adapter stores cell data under the tuple prefix
+The `foundationdb.Open` cluster client stores cell data under the tuple prefix
 `(domain, ...)` and audit metadata under `("audit", domain, source)` and
 `("audit_cut", domain, source, shard)`.
 
