@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mashiro/urdr/store/foundationdb"
 	"github.com/mashiro/urdr/tools/fleet/internal/drive"
 )
 
@@ -48,6 +49,9 @@ func TestNative(t *testing.T) {
 		t.Fatal(err)
 	}
 	served := make(chan error, 2)
+	if _, err := foundationdb.OpenStore(file, domain, source, shards); err != nil {
+		t.Fatal(err)
+	}
 	a, h, err := app(file)
 	if err != nil {
 		t.Fatal(err)

@@ -1,7 +1,7 @@
 //go:build fdb
 
 // Command fdbload is the Fleet's FoundationDB workload: an App that
-// serves the generated AddItem command with the public client, a
+// serves the generated AddItem command with the embedded store, a
 // subscriber that stores one SQL receipt per event, and the driver that
 // sends commands at a set rate and audits what was delivered.
 package main
@@ -21,15 +21,14 @@ import (
 	"github.com/exaring/otelpgx"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/mashiro/urdr"
-	v "github.com/mashiro/urdr/gen/urdr/v1"
 	load "github.com/mashiro/urdr/internal/gen/urdrtest/load/v1"
 	rpc "github.com/mashiro/urdr/internal/gen/urdrtest/load/v1/loadv1connect"
 	"github.com/mashiro/urdr/internal/loadcart"
 	sdk "github.com/mashiro/urdr/otel"
+	"github.com/mashiro/urdr/store"
 	"github.com/mashiro/urdr/store/foundationdb"
 	"github.com/mashiro/urdr/tools/fleet/internal/drive"
 	"go.opentelemetry.io/otel"
-	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
 )
 
@@ -40,32 +39,8 @@ const (
 	scope          = "urdr.fleet.fdb"
 )
 
-func open(cluster string) (urdr.ClusterClient, error) {
-	return foundationdb.Open(cluster, domain, source, shards, "cart")
-}
-
-// traced gives each storage call a span, which the client fills with
-// where the call spent its time.
-type traced struct{ urdr.ClusterClient }
-
-func (t traced) LookupDecision(ctx context.Context, r *v.LookupDecisionRequest) (*v.LookupDecisionResponse, error) {
-	ctx, span := otel.Tracer(scope).Start(ctx, "LookupDecision")
-	defer span.End()
-	out, err := t.ClusterClient.LookupDecision(ctx, r)
-	span.SetAttributes(attribute.Bool("history", out.GetHistory() != nil))
-	return out, err
-}
-
-func (t traced) ReadHistory(ctx context.Context, r *v.ReadHistoryRequest) (*v.ReadHistoryResponse, error) {
-	ctx, span := otel.Tracer(scope).Start(ctx, "ReadHistory")
-	defer span.End()
-	return t.ClusterClient.ReadHistory(ctx, r)
-}
-
-func (t traced) CommitDecision(ctx context.Context, r *v.CommitDecisionRequest) (*v.CommitDecisionResponse, error) {
-	ctx, span := otel.Tracer(scope).Start(ctx, "CommitDecision")
-	defer span.End()
-	return t.ClusterClient.CommitDecision(ctx, r)
+func open(cluster string) (store.Store, error) {
+	return foundationdb.OpenStore(cluster, domain, source, shards)
 }
 
 type service struct {
@@ -82,16 +57,16 @@ func (s service) AddItem(ctx context.Context, r *load.AddItemRequest) (*load.Add
 }
 
 // app serves the cart commands as any App would: the generated command
-// loads the stream's state through the client and commits its decision.
+// loads the stream's state through the store and commits its decision.
 func app(cluster string) (*urdr.App, http.Handler, error) {
-	client, err := open(cluster)
+	storage, err := open(cluster)
 	if err != nil {
 		return nil, nil, err
 	}
-	a := urdr.ConnectClient(traced{client})
+	a := urdr.New(storage)
 	stream := urdr.NewStream[loadcart.State, *load.CartEvent](a, "cart")
 	commands := load.BindLoadServiceCommands(load.NewLoadServiceCreateCartCommand(stream, loadcart.State.Create), load.NewLoadServiceAddItemCommand(stream, loadcart.State.Add))
-	// The binding returns the handle the client opened for this file.
+	// The binding returns the handle the store opened for this file.
 	db, err := fdb.OpenDatabase(cluster)
 	if err != nil {
 		return nil, nil, err
@@ -155,11 +130,11 @@ func project(ctx context.Context, db *pgxpool.Pool, b deliveries) error {
 // subscriber follows the cart events and acknowledges each batch after
 // its receipts are committed in the application's own database.
 func subscriber(cluster string, db *pgxpool.Pool) (*urdr.App, error) {
-	client, err := open(cluster)
+	storage, err := open(cluster)
 	if err != nil {
 		return nil, err
 	}
-	a := urdr.ConnectClient(client)
+	a := urdr.New(storage)
 	stream := urdr.NewStream[loadcart.State, *load.CartEvent](a, "cart")
 	reactor := urdr.NewReactor(a, projection, urdr.WithWorkers(4))
 	urdr.ObserveBatch(reactor, stream, func(ctx context.Context, b deliveries) error {
@@ -184,6 +159,9 @@ func ready(next http.Handler) http.Handler {
 // serve runs the App's workers and its HTTP server until a signal, then
 // stops both so the telemetry of the last requests is exported.
 func serve(ctx context.Context, addr string, a *urdr.App, h http.Handler) error {
+	if err := a.Migrate(ctx); err != nil {
+		return err
+	}
 	done := make(chan struct{})
 	go func() { defer close(done); a.Run(ctx) }()
 	server := &http.Server{Addr: addr, Handler: ready(h)}

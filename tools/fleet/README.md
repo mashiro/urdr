@@ -58,7 +58,7 @@ cart.json, plan.json, the closed otelop-0/otelop.duckdb and telemetry.json.
 ## FoundationDB workload
 
 `bin/fleet launch --scenario fdb` measures AddItem through the
-[FoundationDB client](../../docs/FOUNDATIONDB.md) in the stages of
+[embedded FoundationDB store](../../docs/FOUNDATIONDB.md) in the stages of
 [fdb.json](fdb.json). Copy it and set LOAD_FDB to its absolute path to
 change them. The run answers whether throughput grows when storage, Apps
 or commit roles are added, so every stage states all three.
@@ -98,7 +98,13 @@ processes its role has in that state. For each stage the driver
    window ends count as Unsent,
 6. waits after each window for the subscriber, while the stage has
    Drain left, and
-7. compares every answered command with the receipts in PostgreSQL.
+7. checks contiguous shard logs against the issued carts and compares
+   answered commands with PostgreSQL receipts by source-scoped position.
+
+Each cart ID also identifies its single AddItem command across the store.
+The subscriber uses ObserveBatch. The driver reads Store progress and
+replays one command to check its original token. Use fresh store-v1
+databases for new runs. Layout 17 measurements are historical.
 
 A stage records what goes wrong and carries on: commands that fail or
 stay unsent, a status the cluster cannot give, a subscriber that falls
@@ -136,7 +142,7 @@ The driver's directory also holds `status/STAGE-TIME.json`, a cluster
 status sample every five seconds of a window and after every warm-up
 step. Use them for per-process load. The closed
 `otelop-0/otelop.duckdb` holds host metrics of every rank, App spans
-with the [transaction timings](../../docs/FOUNDATIONDB.md#where-a-decision-spends-its-time)
+from the embedded engine
 and `urdr.fdb.client.busyness`. `bin/fleet inspect` requires all three
 in every measured window and writes telemetry.json.
 

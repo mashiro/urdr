@@ -20,18 +20,12 @@ import (
 	"connectrpc.com/connect/v2"
 	"connectrpc.com/connect/v2/connecthttp"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/mashiro/urdr/internal/fdbcell"
 	load "github.com/mashiro/urdr/internal/gen/urdrtest/load/v1"
 	rpc "github.com/mashiro/urdr/internal/gen/urdrtest/load/v1/loadv1connect"
+	"github.com/mashiro/urdr/store"
 	"github.com/mashiro/urdr/tools/fleet/internal/cluster"
 	"github.com/mashiro/urdr/tools/fleet/internal/drive"
 )
-
-// progress is the store's own count of committed and acknowledged events.
-type progress interface {
-	Progress(string) (uint64, uint64, error)
-	Audit(context.Context) error
-}
 
 // driver sends AddItem commands for new carts to the Apps. Each stage
 // of a run is one invocation.
@@ -41,7 +35,7 @@ type driver struct {
 	window, settle, drain, chunk       time.Duration
 
 	clients []rpc.LoadServiceClient
-	store   progress
+	store   store.Store
 	// sent holds every answered command of the cluster's run so far,
 	// and open the commands whose answer never arrived. Those may have
 	// committed all the same.
@@ -72,7 +66,7 @@ func (d *driver) flags(f *flag.FlagSet) {
 func (d *driver) emit(tag string, value any) { drive.Emit(d.out, tag, d.stage, value) }
 
 func (d *driver) add(ctx context.Context, i int, id string) (string, error) {
-	r, err := d.clients[i].AddItem(ctx, load.AddItemRequest_builder{CartId: id, CommandId: "once", Sku: "sku", Quantity: 2}.Build())
+	r, err := d.clients[i].AddItem(ctx, load.AddItemRequest_builder{CartId: id, CommandId: id, Sku: "sku", Quantity: 2}.Build())
 	if err != nil {
 		return "", err
 	}
@@ -143,7 +137,8 @@ func (d *driver) wait(ctx context.Context) (drive.Drained, error) {
 	start := time.Now()
 	defer func() { d.left -= time.Since(start) }()
 	for {
-		n, a, err := d.store.Progress(projection)
+		p, err := d.store.Progress(ctx, projection)
+		n, a := p.TotalEvents+p.Behind, p.TotalEvents
 		out := drive.Drained{Seconds: time.Since(start).Seconds(), Committed: n, Acked: a, Complete: n == a}
 		if err != nil || n < uint64(len(d.sent)) {
 			return out, fmt.Errorf("store counts %d events for %d answered commands: %v", n, len(d.sent), err)
@@ -201,9 +196,40 @@ func (d *driver) warmup(ctx context.Context, file string) (drive.Gate, error) {
 	return out, ctx.Err()
 }
 
+// auditLog checks every shard after draining. Each cart has one event,
+// so the command token must match the full position of that event.
+func (d *driver) auditLog(ctx context.Context) error {
+	heads, err := d.store.ShardHeads(ctx)
+	if err != nil {
+		return err
+	}
+	for i, head := range heads {
+		sh := int16(i)
+		for seq := uint64(0); seq < head; {
+			rows, err := d.store.ReadShardAfter(ctx, sh, seq, 256)
+			if err != nil {
+				return err
+			}
+			if len(rows) == 0 {
+				return fmt.Errorf("missing event after %d:%d", sh, seq)
+			}
+			for _, r := range rows {
+				seq++
+				id := r.Stream.ID
+				if r.Shard != sh || r.Seq != seq || seq > head ||
+					r.Version != 1 || r.Stream.Type != "cart" || store.Shard(r.Stream, shards) != sh ||
+					(!d.open[id] && d.sent[id] != store.ScopePosition(source, r.Key().String())) {
+					return fmt.Errorf("unexpected cart event at %d:%d for %q", sh, seq, id)
+				}
+			}
+		}
+	}
+	return nil
+}
+
 func (d *driver) audit(ctx context.Context, db *pgxpool.Pool) (drive.Audit, error) {
 	var out drive.Audit
-	if err := d.store.Audit(ctx); err != nil {
+	if err := d.auditLog(ctx); err != nil {
 		return out, err
 	}
 	rows, err := db.Query(ctx, "SELECT cart,position,units FROM receipts")
@@ -269,7 +295,7 @@ func (d *driver) run(ctx context.Context, file string, db *pgxpool.Pool) error {
 		tr.MaxIdleConns, tr.MaxIdleConnsPerHost = 0, d.lanes
 		d.clients = append(d.clients, rpc.NewLoadServiceClient(connect.NewClient(connecthttp.NewTransport(&http.Client{Transport: tr, Timeout: 10 * time.Second}, "http://"+addr))))
 	}
-	store, err := fdbcell.Open(file, domain, source, shards, "cart")
+	store, err := open(file)
 	if err != nil {
 		return err
 	}
@@ -361,7 +387,9 @@ func (d *driver) run(ctx context.Context, file string, db *pgxpool.Pool) error {
 	audit, err := d.audit(ctx, db)
 	// A repeated command returns its first outcome.
 	for id, token := range d.sent {
-		if again, e := d.add(ctx, 0, id); e == nil && again != token {
+		if again, e := d.add(ctx, 0, id); e != nil {
+			return fmt.Errorf("replay of %s: %w", id, e)
+		} else if again != token {
 			return fmt.Errorf("replay of %s returned another outcome", id)
 		}
 		break
