@@ -14,7 +14,7 @@ permissions:
   contents: read
 
 env:
-  MISE_DISABLE_TOOLS: github:mashiro/otelop
+  MISE_ENV: ci
 
 jobs:
   dependencies:
@@ -40,11 +40,9 @@ jobs:
           restore-keys: |
             check-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('mise.toml', 'tools/fleet/fdb-release.sh') }}-${{ hashFiles('go.mod', 'go.sum', 'admin/web/package-lock.json') }}-
             check-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('mise.toml', 'tools/fleet/fdb-release.sh') }}-
-      - &go
-        name: Install mise and Go
+      - &mise
+        name: Install CI tools
         uses: jdx/mise-action@v5.6.1
-        with:
-          install_args: go
       - name: Wait for the Go cache
         wait: cache
 
@@ -62,10 +60,7 @@ jobs:
         id: client
         background: true
         run: sudo scripts/install-fdb-client
-      - name: Install Fleet tools
-        uses: jdx/mise-action@v5.6.1
-        with:
-          install_args: go node golangci-lint
+      - *mise
       - &ready
         name: Wait for the cache and FoundationDB client
         wait: [cache, client]
@@ -80,10 +75,7 @@ jobs:
       - *checkout
       - *restore
       - *client
-      - name: Install lint and generation tools
-        uses: jdx/mise-action@v5.6.1
-        with:
-          install_args: go node golangci-lint buf
+      - *mise
       - *ready
 
       - name: Check Go, protobuf, generated code and the web console
@@ -122,7 +114,7 @@ jobs:
           echo "URDR_TEST_REDIS_URL=redis://$redis/0" >> "$GITHUB_ENV"
       - *restore
       - *client
-      - *go
+      - *mise
       - name: Wait for databases, cache and FoundationDB client
         wait: [databases, cache, client]
 
@@ -150,7 +142,7 @@ jobs:
         cell: [postgres, memory, foundationdb]
     steps:
       - *checkout
-      - *go
+      - *mise
       - name: Restore the shared Go container cache
         id: cache
         background: true

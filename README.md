@@ -133,8 +133,10 @@ Repository-wide builds, vet, lint and tests require cgo and the
 The CLI and PostgreSQL applications build without them.
 CI runs `scripts/check-database-deps` on a runner without the client.
 
-Tools are managed by [mise](https://mise.jdx.dev/) (`mise.toml`) and
-databases by Docker Compose (`compose.yaml`):
+[mise](https://mise.jdx.dev/) installs the shared tools in `mise.toml`.
+By default, `.miserc.toml` selects `development`, which adds k6 and otelop
+from `mise.development.toml`. CI sets `MISE_ENV=ci` to use only the shared
+tools. Docker Compose manages the databases in `compose.yaml`.
 
 ```sh
 mise run check          # lint, generated code, console check, and default tests

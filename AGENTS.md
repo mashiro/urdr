@@ -51,8 +51,8 @@ Keep the code and these documents in agreement.
 - **Framework contributors build and test all adapters.** Repository-wide
   builds, lint and tests require cgo and the FoundationDB client and
   headers. Docker runs disposable test services. Run `mise install` for
-  the tools in `mise.toml` and `mise tasks` to list the scripts in
-  `mise-tasks/`.
+  the tools in `mise.toml` and `mise.development.toml`. Run `mise tasks`
+  to list the scripts in `mise-tasks/`.
 
 ## Ground rules
 
