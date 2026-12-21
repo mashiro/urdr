@@ -980,7 +980,7 @@ destination again once it answered; a reaction that finishes writes nothing for
 them, and one that runs again before its progress was recorded (a process that
 stopped) sends its request again, which the destination answers from its record
 (explicit outcomes remain indefinitely by default, subject to the
-[outcome retention policy](#choosing-a-database-at-startup)). Changing a request under the same
+[outcome retention policy](#opening-storage-directly)). Changing a request under the same
 effect is an error (`FailedPrecondition`, never a rejection): before delivery
 when the request was recorded or sent in the same reaction, and otherwise from
 an urdr destination, which holds a command id for the request it took. A
@@ -1016,6 +1016,8 @@ import (
     "log"
     "net/http"
     "os"
+    "os/signal"
+    "syscall"
     "time"
 
     "github.com/mashiro/urdr/cluster"
@@ -1023,7 +1025,8 @@ import (
 )
 
 func main() {
-    ctx := context.Background()
+    ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+    defer stop()
     cell, err := postgres.Open(ctx, os.Getenv("DATABASE_URL"))
     if err != nil {
         log.Fatal(err)
@@ -1037,14 +1040,23 @@ func main() {
         Addr: "127.0.0.1:8080", Handler: cluster.Handler(cell),
         ReadHeaderTimeout: 10 * time.Second,
     }
-    log.Print(srv.ListenAndServe())
+    done := make(chan error, 1)
+    go func() { done <- srv.ListenAndServe() }()
+    select {
+    case err := <-done:
+        log.Print(err)
+    case <-ctx.Done():
+        if err := srv.Shutdown(context.Background()); err != nil {
+            log.Print(err)
+        }
+    }
 }
 ```
 
 To serve a FoundationDB domain, import `run/foundationdb`, use
-`foundationdb.Open` and supply its [URL](#choosing-a-database-at-startup).
-Allow only trusted clients. In production, wait for `srv.Shutdown` to
-finish before closing the Cell.
+`foundationdb.Open` and supply its [URL](#choosing-a-database-by-import).
+Allow only trusted clients. On interrupt or SIGTERM the server waits for
+active requests to finish before closing the Cell.
 
 The handler exposes the
 [storage RPCs](../proto/urdr/v1/cluster.proto), a read-only
@@ -1209,13 +1221,15 @@ Requests and records carry both `stream_type` and `stream_id`. See the
 [FoundationDB example](FOUNDATIONDB.md) for
 `foundationdb.Open(clusterFile, domain, source, shards)`.
 
-### Choosing a database at startup
+### Choosing a database by import
 
 Import `github.com/mashiro/urdr/run/postgres` or
 `github.com/mashiro/urdr/run/foundationdb` and set `run.Config.Open`
 to `postgres.Open` or `foundationdb.Open`.
 The runner passes the context and `DATABASE_URL` (or `DefaultURL`)
 to that function. Each opener checks the URL before connecting.
+The runner labels URL validation errors with `DATABASE_URL`. Connection
+errors come from the database client.
 
 The [starter](../examples/starter/cmd/server/main.go) sets a pool limit of
 20 with `postgres.Driver{MaxConns: 20}.Open`. To use FoundationDB, install
@@ -1249,8 +1263,9 @@ DATABASE_URL='fdb://tasks?source=tasks-east&shards=2&cluster_file=/etc/foundatio
 - Both drivers take store options in `Driver.Options`. Changing the URL
   does not move any data.
 
-To ship both versions, share the configuration in `internal/start/start.go`.
-Here the module is `example.com/app`. Each command imports only its own opener.
+For PostgreSQL in local development and FoundationDB in production, put
+the shared configuration in `internal/start/start.go`. In this example
+the module is `example.com/app`. Each main imports one database opener.
 
 ```go
 package start
@@ -1270,7 +1285,7 @@ func Main(open run.OpenCell) {
 ```
 
 ```go
-// cmd/postgres/main.go
+// cmd/dev/main.go
 package main
 
 import (
@@ -1282,7 +1297,7 @@ func main() { start.Main(postgres.Open) }
 ```
 
 ```go
-// cmd/foundationdb/main.go
+// cmd/server/main.go
 package main
 
 import (
@@ -1293,9 +1308,9 @@ import (
 func main() { start.Main(foundationdb.Open) }
 ```
 
-Set `DATABASE_URL` and run `go run ./cmd/postgres` or
-`go run ./cmd/foundationdb`. The PostgreSQL command builds with
-`CGO_ENABLED=0`.
+Set `DATABASE_URL` to your local PostgreSQL URL for `go run ./cmd/dev`.
+It builds with `CGO_ENABLED=0`. Build `./cmd/server` with the native client
+and supply the production FoundationDB URL when running it.
 
 ### Opening storage directly
 

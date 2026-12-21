@@ -12,12 +12,11 @@ subscriptions over Connect, and telemetry.
 > application gets urdr's own protos (`urdr/v1/options.proto` and the rest)
 > from `urdr proto`, without the Buf Schema Registry (docs/API.md §3).
 
-Each App uses one `urdr.Cell`. Choose one PostgreSQL database or one
-[FoundationDB domain](docs/FOUNDATIONDB.md) in a cluster at startup with
-[`run`](docs/API.md#choosing-a-database-at-startup). Both implement the
-same command, delivery and administration APIs. Import the opener for your database.
-Only the FoundationDB opener needs cgo and the native client. Pass a Cell
-directly to `urdr.New` or connect over HTTP.
+Each App uses one `urdr.Cell`. Import the [opener](docs/API.md#choosing-a-database-by-import)
+for PostgreSQL or [FoundationDB](docs/FOUNDATIONDB.md) and pass it to
+`run.Config.Open`. Both stores implement the same command, delivery and
+administration APIs. Only FoundationDB needs cgo and the native client.
+You can also pass a Cell directly to `urdr.New` or connect over HTTP.
 
 ## What it does
 
@@ -30,9 +29,7 @@ directly to `urdr.New` or connect over HTTP.
   shard (default 64) with its own strictly contiguous, gap-free sequence
   `(shard, seq)`. Writes, reactors and
   relays share one database across App instances.
-- **[Storage over HTTP](docs/API.md#independent-storage-service)**.
-  Mount `cluster.Handler(cell)` on a trusted endpoint in your own server.
-  Clients pass the Cell returned by `urdr.Connect` to `urdr.New`.
+- **[Storage over HTTP](docs/API.md#independent-storage-service)**. Serve a Cell with `cluster.Handler` and connect with `urdr.Connect`.
 - **Application-owned read models**: use `Observe` or `ObserveBatch` on
   a reactor. The application chooses its database, schema and indexes.
   Deduplicate by `Delivery.Position` and acknowledge after committing.
@@ -110,7 +107,7 @@ go run github.com/mashiro/urdr/cmd/urdr@latest new myapp
 ```
 
 The [starter](examples/starter/cmd/server/main.go) declares its PostgreSQL
-driver, task handlers, CORS and telemetry in `run.Config`. It has no
+opener, task handlers, CORS and telemetry in `run.Config`. It has no
 authentication. [Add authentication](docs/API.md#adding-authentication)
 before exposing it publicly.
 
@@ -120,30 +117,12 @@ runner or the storage service.
 
 Set `Open: postgres.Open` in `run.Config` for the default PostgreSQL pool,
 or pass a configured method such as `postgres.Driver{MaxConns: 20}.Open`.
-To [switch to FoundationDB](docs/API.md#choosing-a-database-at-startup),
+To [switch to FoundationDB](docs/API.md#choosing-a-database-by-import),
 import `github.com/mashiro/urdr/run/foundationdb`, set
 `Open: foundationdb.Open` and supply a FoundationDB URL in `DATABASE_URL`.
 The runner migrates, checks and serves the App, then closes it and the
 Cell on interrupt or SIGTERM. Use `run.Run(ctx, cfg)` to manage cancellation
 and handle errors yourself.
-
-## Serving a Cell over HTTP
-
-With a Cell open in your own `main`, migrate it before serving.
-Keep it open until the server has stopped. See the
-[complete example](docs/API.md#independent-storage-service).
-
-```go
-if err := cell.Migrate(ctx); err != nil {
-    log.Print(err)
-    return
-}
-srv := &http.Server{
-    Addr: "127.0.0.1:8080", Handler: cluster.Handler(cell),
-    ReadHeaderTimeout: 10 * time.Second,
-}
-log.Print(srv.ListenAndServe())
-```
 
 ## Documentation
 

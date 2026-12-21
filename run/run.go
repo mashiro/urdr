@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/mashiro/urdr"
+	"github.com/mashiro/urdr/run/internal/dburl"
 )
 
 // Config selects the database opener and the application to serve.
@@ -83,6 +84,9 @@ func Run(ctx context.Context, cfg Config) (err error) {
 		}
 	}
 	cell, err := cfg.Open(ctx, env.databaseURL)
+	if errors.Is(err, dburl.ErrInvalid) {
+		return fmt.Errorf("DATABASE_URL: %w", err)
+	}
 	if err != nil {
 		return err
 	}

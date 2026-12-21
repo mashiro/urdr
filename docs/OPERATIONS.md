@@ -11,7 +11,7 @@ For FoundationDB-specific audit and recovery procedures, follow the
 Reopen with the same domain, source and shard count.
 An incompatible layout fails to open. There is no online repartitioning.
 
-With [run.Main](API.md#choosing-a-database-at-startup), send SIGTERM or
+With [run.Main](API.md#choosing-a-database-by-import), send SIGTERM or
 interrupt to stop serving. The runner closes the App and Cell before
 flushing optional telemetry with a ten-second timeout. Startup and cleanup
 errors go to stderr and produce exit status 1. A failed check or restore

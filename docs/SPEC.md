@@ -13,7 +13,7 @@ in one cluster or one PostgreSQL database. Both provide the same handlers,
 atomic commands on one or two streams, conditional state and delivery
 ordered by shard. Stream listings use the storage implementation's order.
 
-The optional [run package](API.md#choosing-a-database-at-startup) passes
+The optional [run package](API.md#choosing-a-database-by-import) passes
 `DATABASE_URL` to the opener supplied by the application. It opens the
 Cell, builds the App, migrates and checks it before serving, and closes
 the App before the Cell. Applications can control these steps directly.

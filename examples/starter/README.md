@@ -13,7 +13,7 @@ before making the service public.
 
 This starter opens a PostgreSQL Cell for its commands, recorded reaction
 and admin server. To switch to FoundationDB, change the opener and
-[set DATABASE_URL](https://github.com/mashiro/urdr/blob/main/docs/API.md#choosing-a-database-at-startup).
+[set DATABASE_URL](https://github.com/mashiro/urdr/blob/main/docs/API.md#choosing-a-database-by-import).
 Both support the same handlers. To use a storage server, pass the Cell
 returned by `urdr.Connect` to `urdr.New`.
 Keep using Execute unless the decision is pure and
