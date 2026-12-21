@@ -1,4 +1,4 @@
-# CI combines coverage from check and both Cell suites in coverage.out.
+# CI combines coverage from package tests and all three Cell suites in coverage.out.
 # On main, octocov stores the report as an artifact for pull requests
 # to compare against.
 # Rendering the HTML report can exhaust the default 30 seconds before

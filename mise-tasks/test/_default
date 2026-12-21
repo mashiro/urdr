@@ -1,9 +1,15 @@
 #!/usr/bin/env bash
 #MISE description="Runs the tests (or the given packages): Cell implementations and each publisher with its contract's tests, and urdr's own in tests/ on PostgreSQL; writes their coverage of urdr's code to coverage.out"
+#USAGE flag "--packages-only" help="Run package tests without the shared ./tests suite"
 #USAGE arg "[packages]..." help="the packages to test; all of them by default"
 set -euo pipefail
 root="${MISE_PROJECT_ROOT:-$(git rev-parse --show-toplevel)}"
 cd "$root"
+packages_only=${usage_packages_only:-false}
+if [[ $packages_only == true && $# -gt 1 ]]; then
+    echo "Choose either --packages-only or explicit packages" >&2
+    exit 2
+fi
 if [[ -z ${URDR_TEST_POSTGRES_URL:-} || -z ${URDR_TEST_REDIS_URL:-} ]]; then
     exec scripts/with-test-db postgres redis -- "$0" "$@"
 fi
@@ -16,11 +22,20 @@ cover() {
     # Individual tests retain their own deadlines and concurrency stays bounded.
     go test -timeout 30m -p 2 -parallel 4 -coverprofile="$profiles/$name.out" "$@"
 }
-if [ $# -gt 0 ]; then
+if [[ $# -gt 0 && $packages_only != true ]]; then
     cover packages -coverpkg=./... "$@"
 else
-    cover packages $(go list ./... | grep -v '/tests$')
-    cover tests -coverpkg=./... ./tests
+    go list ./... >"$profiles/packages"
+    packages=()
+    while IFS= read -r pkg; do
+        if [[ $pkg != github.com/mashiro/urdr/tests ]]; then
+            packages+=("$pkg")
+        fi
+    done <"$profiles/packages"
+    cover packages "${packages[@]}"
+    if [[ $packages_only != true ]]; then
+        cover tests -coverpkg=./... ./tests
+    fi
 fi
 scripts/merge-coverage "$profiles"/*.out >coverage.out
 go tool cover -func=coverage.out | tail -n 1
