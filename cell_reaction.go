@@ -277,7 +277,16 @@ func (b *cellBatch) run(ctx context.Context, records []store.Record) (int, error
 	// Give the first event the full lease. Once a prefix can be acknowledged,
 	// leave time to commit it even when the next handler blocks.
 	work := ctx
+	started := time.Now()
 	for i := start; i < len(records); i++ {
+		// Some external calls cannot stop immediately on cancellation. Use
+		// the mean time per completed record to decide whether to start another.
+		if i > start {
+			now := time.Now()
+			if b.cutoff.Sub(now) <= now.Sub(started)/time.Duration(i-start) {
+				return i, nil
+			}
+		}
 		if i == max(start, 1) {
 			var cancel context.CancelFunc
 			work, cancel = context.WithDeadline(ctx, b.cutoff)

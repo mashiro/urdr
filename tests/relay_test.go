@@ -378,17 +378,7 @@ func TestARelaySkipsTheEventItsPublisherRefuses(t *testing.T) {
 		}
 	}
 	got := ids(b.messages())
-	// Every retry publishes the accepted prefix again, then omits the skip.
-	prefix := tokens[:refused]
-	if len(got) < len(prefix)+len(want) {
-		t.Fatalf("missing replayed prefix: %v", got)
-	}
-	for len(got) > len(want) {
-		if len(got) < len(prefix) || !slices.Equal(got[:len(prefix)], prefix) {
-			t.Fatalf("wrong prefix in %v", got)
-		}
-		got = got[len(prefix):]
-	}
+	// The acknowledged prefix stays published once across the skip.
 	if !slices.Equal(got, want) {
 		t.Errorf("the broker took %v, want the events around the skipped one: %v", got, want)
 	}

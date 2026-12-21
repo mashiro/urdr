@@ -518,7 +518,7 @@ func TestReactToHandlesOnlyItsEvent(t *testing.T) {
 
 // A batch's reactions before a failing one are recorded with it, so that
 // retrying the failing reaction does not repeat them.
-func TestAFailedGrantRepeatsEarlierReactions(t *testing.T) {
+func TestAFailedGrantAcknowledgesEarlierReactions(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	f := newFixture(t)
@@ -548,7 +548,7 @@ func TestAFailedGrantRepeatsEarlierReactions(t *testing.T) {
 	eventually(t, "the reactor passes the deposits", func() bool { return passed(t, f.cell, "counter", last) })
 	mu.Lock()
 	defer mu.Unlock()
-	want := map[int64]int{1: 2, 2: 2, 3: 2, 4: 2, 5: 1}
+	want := map[int64]int{1: 1, 2: 1, 3: 1, 4: 2, 5: 1}
 	if !maps.Equal(calls, want) {
 		t.Errorf("reactions by deposit = %v, want %v", calls, want)
 	}

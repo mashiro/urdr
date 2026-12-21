@@ -42,7 +42,7 @@ func preloadGrant(t *testing.T, c urdr.Cell, count int, handle func(context.Cont
 func cellRetryPrefix(t *testing.T, c urdr.Cell) {
 	var first, failed atomic.Int32
 	var ready atomic.Bool
-	times := make(chan time.Time, 2)
+	times := make(chan time.Time, 3)
 	r, tokens := preloadGrant(t, c, 2, func(_ context.Context, d urdr.Delivery[*load.CartEvent]) error {
 		if d.Version == 1 {
 			first.Add(1)
@@ -51,7 +51,7 @@ func cellRetryPrefix(t *testing.T, c urdr.Cell) {
 		if ready.Load() {
 			return nil
 		}
-		if failed.Add(1) <= 2 {
+		if failed.Add(1) <= 3 {
 			times <- time.Now()
 		}
 		return connect.NewError(connect.CodeAborted, "retry later")
@@ -59,7 +59,7 @@ func cellRetryPrefix(t *testing.T, c urdr.Cell) {
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 	defer cancel()
 	var start time.Time
-	for range 2 {
+	for range 3 {
 		select {
 		case at := <-times:
 			if !start.IsZero() && at.Sub(start) < 90*time.Millisecond {
@@ -183,4 +183,22 @@ func cellPrefixBounds(t *testing.T, c urdr.Cell) {
 	if err := ack(""); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// A slow external call can take a fixed amount of time even when the
+// caller cancels it. Each call fits, but three do not fit in one grant.
+func TestSlowUninterruptibleGrant(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var calls atomic.Int32
+		r, tokens := preloadGrant(t, urdrtest.NewCluster("cart"), 3, func(_ context.Context, d urdr.Delivery[*load.CartEvent]) error {
+			time.Sleep(2 * time.Minute)
+			calls.Add(1)
+			return nil
+		})
+		ctx, cancel := context.WithTimeout(t.Context(), 9*time.Minute)
+		defer cancel()
+		if err := r.Await(ctx, tokens[2]); err != nil || calls.Load() != 3 {
+			t.Fatal(calls.Load(), err)
+		}
+	})
 }
