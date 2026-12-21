@@ -303,8 +303,9 @@ The application owns the typed decision and projection.
 `urdr.Cell` to trusted Apps over HTTP. The server initializes storage.
 PostgreSQL and FoundationDB keep the source and shard count fixed.
 Only `urdr.NewStream` declares stream types. Adding a type leaves existing
-data in place and requires no change to the Cell or its configuration. A command ID identifies a decision on one logical
-stream, including its type and ID. For an ordered pair the first stream
+data in place and requires no change to the Cell or its configuration.
+A command ID identifies a decision on one logical stream, including its
+type and ID. For an ordered pair the first stream
 owns the command ID. The outcome includes the second stream and both
 versions. A command checks a stream even if it emits no events for it.
 PostgreSQL stores each subscriber's

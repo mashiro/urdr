@@ -2,8 +2,8 @@
 
 [Domain](Domain.tla) · [Cells](Cells.tla) · [Stamps](Stamps.tla) · [Results](../results.md) · [Model runner](../README.md)
 
-The [public client](../../docs/FOUNDATIONDB.md) binds a set of stream
-types and an initial shard count per domain. The [historical pair](../../docs/FDB_HISTORY.md)
+The [public client](../../docs/FOUNDATIONDB.md) binds a source ID and
+shard count per domain. The [historical pair](../../docs/FDB_HISTORY.md)
 motivated the local commit and replay tests. TestCellClient uses
 ExecuteSpeculative. TestNative runs the [Fleet workload](../../tools/fleet/README.md#foundationdb-workload)
 with an App, SQL receipts, a real subscriber, the warm-up gate and the
