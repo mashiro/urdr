@@ -10,7 +10,7 @@ key, opened with Ctrl+K (⌘K) or the header's search button. -->
 	import { Button } from '#lib/components/ui/button/index.js';
 	import * as Command from '#lib/components/ui/command/index.js';
 	import { Kbd } from '#lib/components/ui/kbd/index.js';
-	import { parseEventKey } from '#lib/api.js';
+	import { searchEventKey } from '#lib/event-key.js';
 	import { links } from '#lib/links.js';
 	import { live } from '#lib/live.svelte.js';
 	import { groups } from '#lib/nav.js';
@@ -19,7 +19,7 @@ key, opened with Ctrl+K (⌘K) or the header's search button. -->
 	let search = $state('');
 	const mac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform);
 	const readable = $derived(live.readableTypes.length > 0);
-	const eventKey = $derived(parseEventKey(search.trim().replace(/^#/, '')));
+	const eventKey = $derived(searchEventKey(search));
 
 	function onkeydown(e: KeyboardEvent) {
 		if (e.key?.toLowerCase() === 'k' && (e.metaKey || e.ctrlKey)) {
