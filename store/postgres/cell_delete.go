@@ -12,7 +12,7 @@ import (
 )
 
 func (c *cell) DeleteStream(ctx context.Context, r *v.DeleteStreamRequest) (*v.DeleteStreamResponse, error) {
-	if err := cellatomic.CheckDelete(r, c.accepts); err != nil {
+	if err := cellatomic.CheckDelete(r); err != nil {
 		return nil, err
 	}
 	err := c.db.deleteStream(ctx, r, c)

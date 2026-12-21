@@ -27,7 +27,7 @@ func TestRunPostgres(t *testing.T) {
 // exerciseRun runs the server as the environment configures it, creates a
 // task over Connect, reads it back, and stops the server.
 func exerciseRun(t *testing.T, open run.OpenCell) {
-	cfg := run.Config{Open: open, StreamTypes: []string{"task"}, App: tasks.New, CORS: true}
+	cfg := run.Config{Open: open, App: tasks.New, CORS: true}
 	t.Helper()
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

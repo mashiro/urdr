@@ -17,7 +17,7 @@ func TestConfiguration(t *testing.T) {
 	t.Setenv("CORS_ORIGINS", "*,https://example.com")
 	t.Setenv("DATABASE_URL", "postgres://user:secret@localhost/db")
 	err := Run(t.Context(), cfg)
-	for _, want := range []string{"ADDR", "CORS_ORIGINS", "Open", "App", "StreamTypes"} {
+	for _, want := range []string{"ADDR", "CORS_ORIGINS", "Open", "App"} {
 		if err == nil || !strings.Contains(err.Error(), want) || strings.Contains(err.Error(), "secret") {
 			t.Errorf("want %s without secrets, got %v", want, err)
 		}
@@ -66,18 +66,18 @@ func TestStartupFailures(t *testing.T) {
 		t.Run(fail, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
-			p := &probe{Cell: urdrtest.NewCluster("task"), fail: fail}
+			p := &probe{Cell: urdrtest.NewCluster(), fail: fail}
 			cfg := Config{
-				Open: func(_ context.Context, raw string, types []string) (urdr.Cell, error) {
-					if raw != "test://db" || !slices.Equal(types, []string{"task"}) {
-						t.Fatal(types)
+				Open: func(_ context.Context, raw string) (urdr.Cell, error) {
+					if raw != "test://db" {
+						t.Fatal(raw)
 					}
 					if err := p.step("open"); err != nil {
 						return nil, err
 					}
 					return p, nil
 				},
-				StreamTypes: []string{"task"},
+
 				Telemetry: func(context.Context) (urdr.Option, func(context.Context) error, error) {
 					_ = p.step("start")
 					return urdr.WithCloser(appCloser{p}), func(flush context.Context) error {
@@ -122,7 +122,7 @@ func TestStartupFailures(t *testing.T) {
 
 func TestDriverSelection(t *testing.T) {
 	// A single opener always receives the configured URL, independent of scheme.
-	cfg := Config{StreamTypes: []string{"task"}, DefaultURL: "test://default",
+	cfg := Config{DefaultURL: "test://default",
 		App: func(urdr.Cell, ...urdr.Option) (*urdr.App, Server) { panic("unexpected app") },
 	}
 	for _, raw := range []string{"", "postgresql://localhost/db", "fdb://tasks?source=id&shards=2", "mysql://localhost/db"} {
@@ -131,7 +131,7 @@ func TestDriverSelection(t *testing.T) {
 		if raw == "" {
 			want = cfg.DefaultURL
 		}
-		cfg.Open = func(_ context.Context, got string, _ []string) (urdr.Cell, error) {
+		cfg.Open = func(_ context.Context, got string) (urdr.Cell, error) {
 			if got != want {
 				t.Errorf("URL = %q, want %q", got, want)
 			}

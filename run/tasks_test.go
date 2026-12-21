@@ -17,7 +17,7 @@ func exercise(t *testing.T, open run.OpenCell, raw string) *urdr.App {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
-	cell, err := open(ctx, raw, []string{"task"})
+	cell, err := open(ctx, raw)
 	if err != nil {
 		t.Fatal(err)
 	}

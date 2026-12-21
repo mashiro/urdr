@@ -18,7 +18,7 @@ import (
 
 func TestClusterEndToEnd(t *testing.T) {
 	ctx := t.Context()
-	cl := urdrtest.NewCluster("task")
+	cl := urdrtest.NewCluster()
 	app := urdr.New(cl)
 	stream := urdr.NewStream[tasks.Task, *task.TaskEvent](app, "task")
 	stream.SnapshotEvery(2, "task-v1")
@@ -146,12 +146,12 @@ func TestClusterCrossCellSagaAndRelay(t *testing.T) {
 
 	// Two independent cells: sourceCell drives targetCell via SendDelivery,
 	// and publishes outbox events through a broker relay.
-	sourceApp := urdr.New(urdrtest.NewCluster("task"))
+	sourceApp := urdr.New(urdrtest.NewCluster())
 	sourceTasks := urdr.NewStream[tasks.Task, *task.TaskEvent](sourceApp, "task")
 	srcCreate := task.NewTaskServiceCreateTaskCommand(sourceTasks, tasks.Task.Create)
 	srcRename := task.NewTaskServiceRenameTaskCommand(sourceTasks, tasks.Task.Rename)
 
-	targetApp := urdr.New(urdrtest.NewCluster("task"))
+	targetApp := urdr.New(urdrtest.NewCluster())
 	targetTasks := urdr.NewStream[tasks.Task, *task.TaskEvent](targetApp, "task")
 	tgtCreate := task.NewTaskServiceCreateTaskCommand(targetTasks,
 		func(state tasks.Task, ctx context.Context, req *task.CreateTaskRequest) ([]*task.TaskEvent, error) {

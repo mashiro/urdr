@@ -572,7 +572,7 @@ func (s *Stream[S, E]) remoteHistory(ctx context.Context, id string, from uint64
 				if rec.GetStreamId() != id || rec.GetStreamType() != s.typ {
 					return HistoryPage[E]{}, connect.NewError(connect.CodeDataLoss, "history stream mismatch")
 				}
-				record, err := celltail.Decode(rec, nil)
+				record, err := celltail.Decode(rec)
 				if err != nil {
 					return HistoryPage[E]{}, err
 				}
@@ -619,7 +619,7 @@ func (s *Stream[S, E]) remoteHistory(ctx context.Context, id string, from uint64
 			if rec.GetStreamId() != id || rec.GetStreamType() != s.typ {
 				return HistoryPage[E]{}, connect.NewError(connect.CodeDataLoss, "history stream mismatch")
 			}
-			record, err := celltail.Decode(rec, nil)
+			record, err := celltail.Decode(rec)
 			if err != nil {
 				return HistoryPage[E]{}, err
 			}
@@ -685,7 +685,7 @@ func (s *Stream[S, E]) remoteReplayBatch(ctx context.Context, apply func(context
 					if rec.GetStreamType() != s.typ {
 						continue
 					}
-					record, err := celltail.Decode(rec, nil)
+					record, err := celltail.Decode(rec)
 					if err != nil {
 						return err
 					}
@@ -882,7 +882,7 @@ func (r *Reactor) pull(ctx context.Context) error {
 	}
 	var records []store.Record
 	for _, rec := range batch.GetRecords() {
-		record, err := celltail.Decode(rec, r.app.types)
+		record, err := celltail.Decode(rec)
 		if err != nil {
 			return err
 		}

@@ -8,7 +8,7 @@ guarantees through failures on a Cell.
 
 For FoundationDB-specific audit and recovery procedures, follow the
 [ownership, audit and recovery guide](FOUNDATIONDB.md).
-Reopen with the same domain, source, stream type set and shard count.
+Reopen with the same domain, source and shard count.
 An incompatible layout fails to open. There is no online repartitioning.
 
 With [run.Main](API.md#choosing-a-database-at-startup), send SIGTERM or
@@ -310,7 +310,7 @@ ahead of its data.
 
 | Table | What it keeps |
 | --- | --- |
-| `urdr_meta` | Database configuration including source ID, bound stream types, shard count and schema version |
+| `urdr_meta` | Database configuration including source ID, shard count and schema version |
 | `urdr_shards` | Per-shard latest `seq` (`0..N-1`) |
 | `urdr_streams` | Per-stream latest version and update time |
 | `urdr_events` | All events, indexed by `(shard, stream_type, stream_id, version)` and `(shard, seq)` |
@@ -454,8 +454,9 @@ a name can skip history needed by the new destination.
 ### Serving a cell
 
 [Mount `cluster.Handler(cell)`](API.md#independent-storage-service) after
-`cell.Migrate(ctx)`. Open the Cell with all the stream types it serves.
-Keep the types, shard count and durable identity fixed. Serve only
+`cell.Migrate(ctx)`. Keep the shard count and durable identity fixed.
+To add a stream type, deploy the App with another `urdr.NewStream`
+registration. The storage service can stay running. Serve only
 trusted clients. Bind to loopback or use an authenticating TLS proxy on a
 shared network. Stop the server before closing storage.
 

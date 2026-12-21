@@ -36,7 +36,7 @@ func TestRunFoundationDB(t *testing.T) {
 		q.Set("source", binding.source)
 		q.Set("shards", binding.shards)
 		u.RawQuery = q.Encode()
-		if cell, err := foundationdb.Open(t.Context(), u.String(), []string{"task"}); err == nil {
+		if cell, err := foundationdb.Open(t.Context(), u.String()); err == nil {
 			_ = cell.Close()
 			t.Fatalf("accepted incompatible binding %+v", binding)
 		}

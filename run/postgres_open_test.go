@@ -23,7 +23,7 @@ func closeOnCleanup(t *testing.T, app *urdr.App) {
 }
 
 func TestPostgresError(t *testing.T) {
-	cell, err := postgres.Open(t.Context(), "postgres://%", []string{"task"})
+	cell, err := postgres.Open(t.Context(), "postgres://%")
 	if err == nil || cell != nil {
 		t.Fatal("expected only an open error")
 	}
@@ -32,7 +32,7 @@ func TestPostgresError(t *testing.T) {
 func TestPostgresCanceled(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	cell, err := postgres.Open(ctx, postgrestest.URL(t), []string{"task"})
+	cell, err := postgres.Open(ctx, postgrestest.URL(t))
 	if !errors.Is(err, context.Canceled) || cell != nil {
 		t.Fatal("expected cancellation", err)
 	}
@@ -50,7 +50,7 @@ func TestPostgresAppPanicClosesPool(t *testing.T) {
 		}
 	}()
 	_ = run.Run(t.Context(), run.Config{
-		Open: postgres.Open, StreamTypes: []string{"task"},
+		Open: postgres.Open,
 		App: func(c urdr.Cell, _ ...urdr.Option) (*urdr.App, run.Server) {
 			return urdr.New(c, func(app *urdr.App) { captured = app }, urdr.WithMaxAttempts(0)), run.Server{}
 		},
@@ -61,7 +61,7 @@ func TestPostgresAppPanicClosesPool(t *testing.T) {
 func TestPostgresCloseClosesPool(t *testing.T) {
 	t.Parallel()
 	db := postgrestest.Pool(t)
-	cell, err := postgres.Open(t.Context(), db.Config().ConnString(), []string{"task"})
+	cell, err := postgres.Open(t.Context(), db.Config().ConnString())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -85,7 +85,7 @@ func TestPostgresCloseClosesPool(t *testing.T) {
 func TestPostgresCloseWaitsForConnections(t *testing.T) {
 	t.Parallel()
 	db := postgrestest.Pool(t)
-	cell, err := postgres.Open(t.Context(), db.Config().ConnString(), []string{"task"})
+	cell, err := postgres.Open(t.Context(), db.Config().ConnString())
 	if err != nil {
 		t.Fatal(err)
 	}

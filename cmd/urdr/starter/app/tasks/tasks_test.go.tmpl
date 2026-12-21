@@ -42,7 +42,7 @@ func TestRename(t *testing.T) {
 // serve runs the application on a fresh PostgreSQL database.
 func serve(t *testing.T) tasksv1connect.TaskServiceClient {
 	t.Helper()
-	app, server := tasks.New(postgrestest.Open(t, "task"))
+	app, server := tasks.New(postgrestest.Open(t))
 	if err := app.Migrate(t.Context()); err != nil {
 		t.Fatal(err)
 	}

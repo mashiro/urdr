@@ -42,6 +42,7 @@ func Publish(l *Relay, streams ...Exposed) {
 	l.r.app.register("adding a stream type to " + l.r.name)
 	for _, s := range streams {
 		x := s.published()
+		l.r.app.requireStream(x.typ)
 		if _, ok := l.streams[x.typ]; ok {
 			panic(fmt.Sprintf("urdr: relay %q publishes stream type %q twice", l.r.name, x.typ))
 		}

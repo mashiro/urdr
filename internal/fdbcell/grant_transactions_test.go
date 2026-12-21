@@ -47,7 +47,7 @@ func TestGrantTransactionCount(t *testing.T) {
 			defer cancel()
 			name := rand.Text()
 			open := func() *client {
-				g, err := Open("/tmp/4500.cluster", name, name, 1, "cart")
+				g, err := Open("/tmp/4500.cluster", name, name, 1)
 				if err != nil {
 					t.Fatal(err)
 				}

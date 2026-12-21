@@ -21,6 +21,9 @@ func ValidName(s string) bool {
 	return s != "" && len(s) <= 512 && !strings.ContainsRune(s, 0) && utf8.ValidString(s)
 }
 
+// ValidStream checks the type and ID of a stream.
+func ValidStream(typ, id string) bool { return ValidName(typ) && ValidName(id) }
+
 func invalid() error { return connect.NewError(connect.CodeInvalidArgument, "invalid atomic command") }
 
 // Ref identifies the stream of a single decision.
@@ -32,7 +35,7 @@ func Ref(r interface {
 }
 
 // Lookup checks the complete ordered pair, with the outcome on the first stream.
-func Lookup(req *v.LookupAtomicRequest, accepts func(string, string) bool) ([]store.StreamRef, error) {
+func Lookup(req *v.LookupAtomicRequest) ([]store.StreamRef, error) {
 	r := req.GetFirst()
 	refs := []store.StreamRef{Ref(r)}
 	if req.GetSecondStreamType() != "" || req.GetSecondStreamId() != "" {
@@ -42,7 +45,7 @@ func Lookup(req *v.LookupAtomicRequest, accepts func(string, string) bool) ([]st
 		}
 	}
 	for _, ref := range refs {
-		if !accepts(ref.Type, ref.ID) {
+		if !ValidStream(ref.Type, ref.ID) {
 			return nil, invalid()
 		}
 	}
@@ -61,7 +64,7 @@ func sameCommand(a, b *v.CommitDecisionRequest) bool {
 }
 
 // Validate rejects incomplete or inconsistent requests before staging writes.
-func Validate(req *v.CommitAtomicRequest, accepts func(string, string) bool) error {
+func Validate(req *v.CommitAtomicRequest) error {
 	ds := req.GetDecisions()
 	if len(ds) < 1 || len(ds) > 2 || len(ds) == 2 && Ref(ds[0]) == Ref(ds[1]) {
 		return invalid()
@@ -78,7 +81,7 @@ func Validate(req *v.CommitAtomicRequest, accepts func(string, string) bool) err
 	}
 
 	for _, r := range ds {
-		if !accepts(r.GetStreamType(), r.GetStreamId()) || !sameCommand(first, r) {
+		if !ValidStream(r.GetStreamType(), r.GetStreamId()) || !sameCommand(first, r) {
 			return invalid()
 		}
 		n := len(r.GetEvents())
@@ -165,8 +168,8 @@ func Passed(ctx context.Context, r *v.PassedRequest, check func(context.Context,
 }
 
 // CheckDelete validates the stream and subscriber names.
-func CheckDelete(r *v.DeleteStreamRequest, accepts func(string, string) bool) error {
-	if !accepts(r.GetStreamType(), r.GetStreamId()) {
+func CheckDelete(r *v.DeleteStreamRequest) error {
+	if !ValidStream(r.GetStreamType(), r.GetStreamId()) {
 		return invalid()
 	}
 	for _, names := range [][]string{r.GetReactors(), r.GetIgnoredSubscribers()} {

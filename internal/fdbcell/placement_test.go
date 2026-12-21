@@ -16,7 +16,7 @@ import (
 func TestPlacementIncludesLiveLaneAndLogTip(t *testing.T) {
 	fdbtest.RequireClusters(t)
 	ctx := t.Context()
-	g, err := Open("/tmp/4500.cluster", "probe-lane", "probe-lane", 2, "cart")
+	g, err := Open("/tmp/4500.cluster", "probe-lane", "probe-lane", 2)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -48,11 +48,11 @@ func TestPlacementIncludesLiveLaneAndLogTip(t *testing.T) {
 func TestPlacementRetry(t *testing.T) {
 	fdbtest.RequireClusters(t)
 	const path = "/tmp/4500.cluster"
-	g, err := Open(path, "placement", "placement", 2, "cart")
+	g, err := Open(path, "placement", "placement", 2)
 	if err != nil {
 		t.Fatal(err)
 	}
-	layout, _, _ := binding(g.domain, g.source, g.types, g.shards)
+	layout, _, _ := binding(g.domain, g.source, g.shards)
 	attempts := 0
 	result, err := inspectPlacement(path, func(p probe) (any, error) {
 		attempts++

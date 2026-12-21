@@ -641,7 +641,7 @@ urdr.ReactTo(fulfilment, orders, (*orderv1.OrderEvent).GetPlaced,
 ## 10. The application & Testing
 
 The [starter server](../examples/starter/cmd/server/main.go) passes
-`run.Main` its database opener, stream types and a function that registers the
+`run.Main` its database opener and a function that registers the
 application. The function takes a Cell and App options and returns an App
 and a `run.Server`. See [tasks.New](../examples/starter/tasks/tasks.go)
 for the service and admin options and [cart.New](../examples/cart/cart.go)
@@ -650,11 +650,10 @@ for a local index restored by `AfterMigrate`.
 ```go
 func main() {
     run.Main(run.Config{
-        Open:        postgres.Driver{MaxConns: 20}.Open,
-        StreamTypes: []string{"task"},
-        App:         tasks.New,
-        CORS:        true,
-        Telemetry:   run.IfOTLP(otel.Startup("starter")),
+        Open:       postgres.Driver{MaxConns: 20}.Open,
+        App:        tasks.New,
+        CORS:       true,
+        Telemetry:  run.IfOTLP(otel.Startup("starter")),
     })
 }
 ```
@@ -723,7 +722,7 @@ The separate admin listener needs its own protection.
 To manage storage and the App separately, use the lower-level APIs.
 
 ```go
-cell, err := postgres.OpenCell(ctx, os.Getenv("DATABASE_URL"), []string{"cart"},
+cell, err := postgres.OpenCell(ctx, os.Getenv("DATABASE_URL"),
     postgres.WithShards(64),
     postgres.WithOutcomeRetention(7*24*time.Hour),
 )
@@ -777,14 +776,14 @@ app := urdr.New(cell,
   `urdrtest.RecordedResult`, `urdrtest.Sent`, `urdrtest.ThenSent`,
   `urdrtest.Scheduled`, `urdrtest.Canceled`.
 - **App tests without an event database or cgo**. Pass
-  `urdrtest.NewCluster("cart", "order")` to `urdr.New`. To configure retention
+  `urdrtest.NewCluster()` to `urdr.New`. To configure retention
   and log width use `urdrtest.NewClusterWithOptions(urdrtest.ClusterOptions{
-  Shards: 4, OutcomeRetention: time.Minute}, "cart", "order")`.
+  Shards: 4, OutcomeRetention: time.Minute})`.
   Commands, snapshots, `History`, `HistoryBefore`,
   `Replay`, `Observe`, `ObserveTo`, `ObserveBatch`, `Await`, `App.Status`,
   `urdrtest.Run(t, app)`, and `urdrtest.Settle(t, app)` all run in-process.
 - **PostgreSQL integration tests**:
-  `postgrestest.Open(t, "cart")` or `postgrestest.Pool(t)` (package
+  `postgrestest.Open(t)` or `postgrestest.Pool(t)` (package
   `store/postgres/postgrestest`) creates an isolated PostgreSQL
   database per test on `URDR_TEST_POSTGRES_URL` and drops it in
   `t.Cleanup`. Use `urdrtest.Run(t, app)` and `urdrtest.Settle(t, app)`
@@ -1007,7 +1006,7 @@ are not intercepted by `urdrtest.Sent`.
 ### Independent storage service
 
 Mount `cluster.Handler` in your own server. This local example opens a
-PostgreSQL Cell for two stream types. Set `DATABASE_URL` before starting it.
+PostgreSQL Cell. Set `DATABASE_URL` before starting it.
 
 ```go
 package main
@@ -1025,7 +1024,7 @@ import (
 
 func main() {
     ctx := context.Background()
-    cell, err := postgres.Open(ctx, os.Getenv("DATABASE_URL"), []string{"cart", "order"})
+    cell, err := postgres.Open(ctx, os.Getenv("DATABASE_URL"))
     if err != nil {
         log.Fatal(err)
     }
@@ -1061,16 +1060,16 @@ defer cell.Close()
 app := urdr.New(cell, opts...)
 ```
 
-A nil HTTP client selects the default client. Connect fetches the stream types
-and log configuration once and returns an error if that fails. Register the
-advertised streams, their generated commands, state queries
+A nil HTTP client selects the default client. Connect fetches the log
+configuration once and returns an error if that fails. Register the
+streams your App uses, their generated commands, state queries
 and observers on the App, then use `app.Run(ctx)`. Call `app.Check(ctx)` for
 readiness. Over HTTP, `Migrate` checks the original configuration and
 readiness. Schema changes run only on the server.
 
 `urdr.Cell` embeds `urdrv1connect.ClusterServiceClient`, `io.Closer`, `CellSetup`,
 `CellSubscribers`, `CellInspect`, `CellState` and `CellAtomic`. It also exposes
-`StreamTypes`, `Check` and `SubscriberProgress`.
+`Check` and `SubscriberProgress`.
 `CommitAtomic` accepts one or two decisions with a common command identity
 and optional unique changes. `LookupAtomic` recovers the versions, token
 or rejection before an App reloads external inputs or repeats a decision.
@@ -1096,14 +1095,14 @@ and true for positions on the same shard, or false for invalid or unrelated
 positions. These methods and `PositionInfo()`, which describes the log for
 the HTTP service, perform no I/O. Keep event positions opaque in applications.
 To test a Cell implementation, pass `celltest.Run(t, open)` a function
-of type `func(*testing.T) urdr.Cell`. Each call must return a fresh Cell
-serving only `cart`. Register cleanup with the supplied test's `t.Cleanup`.
+of type `func(*testing.T) urdr.Cell`. Each call must return a fresh Cell.
+Register cleanup with the supplied test's `t.Cleanup`.
 The cases need independent logs, claims, subscribers and deletion markers.
 
 ```go
 func TestCell(t *testing.T) {
     celltest.Run(t, func(t *testing.T) urdr.Cell {
-        return urdrtest.NewCluster("cart")
+        return urdrtest.NewCluster()
     })
 }
 ```
@@ -1198,19 +1197,25 @@ subscriber name to consume the log from the beginning.
 
 ### In-process Cells
 
-`urdr.New(cell, opts...)` accepts a caller-owned Cell. Register streams
-from `cell.StreamTypes()` on the App. An undeclared type is refused.
+`urdr.New(cell, opts...)` accepts a caller-owned Cell. Declare each type
+once with `urdr.NewStream` on the App. A type name must be nonempty,
+valid UTF-8, at most 512 bytes and free of NUL bytes. Registering the
+same type twice on one App panics. To add a type, register it when
+building the App and reopen the same database. Storage needs no list.
+Only types registered on that App can be exposed through its admin server,
+subscriptions or relays. The standalone console uses the App registrations
+recorded in the Cell.
 Requests and records carry both `stream_type` and `stream_id`. See the
 [FoundationDB example](FOUNDATIONDB.md) for
-`foundationdb.Open(clusterFile, domain, source, shards, streamTypes...)`.
+`foundationdb.Open(clusterFile, domain, source, shards)`.
 
 ### Choosing a database at startup
 
 Import `github.com/mashiro/urdr/run/postgres` or
 `github.com/mashiro/urdr/run/foundationdb` and set `run.Config.Open`
 to `postgres.Open` or `foundationdb.Open`.
-The runner passes the context, `DATABASE_URL` (or `DefaultURL`) and
-`StreamTypes` to that function. Each opener checks the URL before connecting.
+The runner passes the context and `DATABASE_URL` (or `DefaultURL`)
+to that function. Each opener checks the URL before connecting.
 
 The [starter](../examples/starter/cmd/server/main.go) sets a pool limit of
 20 with `postgres.Driver{MaxConns: 20}.Open`. To use FoundationDB, install
@@ -1223,9 +1228,9 @@ the [native client](FOUNDATIONDB.md) and change `cmd/server/main.go`.
 -    "github.com/mashiro/urdr/run/postgres"
 +    "github.com/mashiro/urdr/run/foundationdb"
 @@
--        Open:        postgres.Driver{MaxConns: 20}.Open,
--        DefaultURL:  "postgres://postgres:urdr@127.0.0.1:55432/postgres?sslmode=disable",
-+        Open:        foundationdb.Open,
+-        Open:       postgres.Driver{MaxConns: 20}.Open,
+-        DefaultURL: "postgres://postgres:urdr@127.0.0.1:55432/postgres?sslmode=disable",
++        Open:       foundationdb.Open,
 ```
 
 ```sh
@@ -1239,8 +1244,8 @@ DATABASE_URL='fdb://tasks?source=tasks-east&shards=2&cluster_file=/etc/foundatio
 - `fdb://domain?source=identity&shards=count` requires an explicit
   source and shard count (1–256). Omit `cluster_file` for the native
   client's default. URL-encode query values. Unknown, empty or repeated
-  settings fail validation. Reopen with the same source, shard count and
-  stream types. Never reuse the source for another log.
+  settings fail validation. Reopen with the same source and shard count.
+  Never reuse the source for another log.
 - Both drivers take store options in `Driver.Options`. Changing the URL
   does not move any data.
 
@@ -1258,7 +1263,7 @@ import (
 
 func Main(open run.OpenCell) {
     run.Main(run.Config{
-        Open: open, StreamTypes: []string{"task"}, App: tasks.New,
+        Open: open, App: tasks.New,
         CORS: true, Telemetry: run.IfOTLP(otel.Startup("app")),
     })
 }
@@ -1300,15 +1305,15 @@ workers before storage closes. Alternatively, pass `urdr.WithCloser(cell)`
 to `urdr.New` to transfer ownership to the App. An HTTP cell leaves the
 caller's HTTP client open.
 
-- `store/postgres.OpenCell(ctx, connString, streamTypes, opts...)` opens a
+- `store/postgres.OpenCell(ctx, connString, opts...)` opens a
   dedicated pool. Supply a pgx URL, keyword/value settings or an empty
   string for pgx defaults and `PG*` variables. Canceling the context
   after opening leaves the pool open. Closing waits for connections in use.
-  `postgres.NewCell(ctx, pool, streamTypes, opts...)` takes ownership of an
-  existing pool on success. Both bind the complete set of stream types and
-  shard count and reject former cluster members, legacy outcomes and
+  `postgres.NewCell(ctx, pool, opts...)` takes ownership of an
+  existing pool on success. Both bind the shard count and reject
+  former cluster members, legacy outcomes and
   incompatible reactor state. No data conversion runs on startup.
-- `store/foundationdb.Open(clusterFile, domain, source, shards, streamTypes...)`
+- `store/foundationdb.Open(clusterFile, domain, source, shards)`
   binds a domain synchronously. Use `foundationdb.OpenWithOptions` for
   `WithOutcomeRetention` and `WithMaxGrantAge`. The runner's opener checks
   the context before binding. Cancellation cannot interrupt the bind.

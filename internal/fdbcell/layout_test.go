@@ -27,29 +27,31 @@ func TestLayoutShardPrefix(t *testing.T) {
 	}
 }
 
-func TestLayoutRejects17(t *testing.T) {
+func TestLayoutRejectsOlderBindings(t *testing.T) {
 	fdbtest.RequireClusters(t)
 	const file = "/tmp/4500.cluster"
-	g, err := Open(file, "old-layout", "old-source", 2, "cart")
+	g, err := Open(file, "old-layout", "old-source", 2)
 	if err != nil {
 		t.Fatal(err)
 	}
-	layout, _, _ := binding(g.domain, g.source, g.types, g.shards)
-	_, err = g.db.Transact(func(tx fdb.Transaction) (any, error) {
-		tx.Set(layout, tuple.Tuple{17, g.source, g.shards, "cart"}.Pack())
-		return nil, nil
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := Open(file, g.domain, g.source, g.shards, "cart"); err == nil || err.Error() != "layout mismatch" {
-		t.Fatalf("reopened layout 17: %v", err)
+	layout, _, _ := binding(g.domain, g.source, g.shards)
+	for _, version := range []int{17, 18} {
+		_, err = g.db.Transact(func(tx fdb.Transaction) (any, error) {
+			tx.Set(layout, tuple.Tuple{version, g.source, g.shards, "cart"}.Pack())
+			return nil, nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Open(file, g.domain, g.source, g.shards); err == nil || err.Error() != "layout mismatch" {
+			t.Fatalf("reopened layout %d: %v", version, err)
+		}
 	}
 }
 
 func TestLayoutAuditLanePages(t *testing.T) {
 	fdbtest.RequireClusters(t)
-	g, err := Open("/tmp/4500.cluster", "lane-pages", "lane-pages", 3, "cart")
+	g, err := Open("/tmp/4500.cluster", "lane-pages", "lane-pages", 3)
 	if err != nil {
 		t.Fatal(err)
 	}

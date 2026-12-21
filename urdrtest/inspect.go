@@ -65,7 +65,7 @@ func (c *Cluster) ReadLatest(ctx context.Context, r *v.ReadLatestRequest) (*v.Re
 	if r.HasPage() {
 		return cellinspect.Page(c.ReadReplay(ctx, r.GetPage()))
 	}
-	if r.GetStreamType() != "" && !slices.Contains(c.types, r.GetStreamType()) {
+	if r.GetStreamType() != "" && !cellatomic.ValidName(r.GetStreamType()) {
 		return nil, connect.NewError(connect.CodeInvalidArgument, "unknown stream type")
 	}
 	records, cuts := c.recent(r.GetStreamType())
@@ -81,7 +81,7 @@ func (c *Cluster) ListStreams(ctx context.Context, r *v.Inspection_ListStreamsRe
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if !slices.Contains(c.types, r.GetStreamType()) {
+	if !cellatomic.ValidName(r.GetStreamType()) {
 		return nil, connect.NewError(connect.CodeInvalidArgument, "unknown stream type")
 	}
 	c.mu.Lock()

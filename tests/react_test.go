@@ -28,7 +28,7 @@ type welcome struct {
 var feeDue = time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 
 func newWelcome() welcome {
-	app := urdr.New(urdrtest.NewCluster(accountTypes...)) // nothing runs against the store
+	app := urdr.New(urdrtest.NewCluster()) // nothing runs against the store
 	accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
 	deposit := urdr.NewCommand(accounts, (*testv1.DepositRequest).GetAccountId, Account.Deposit)
 	withdraw := urdr.NewCommand(accounts, (*testv1.WithdrawRequest).GetAccountId, Account.Withdraw)
@@ -133,7 +133,7 @@ func TestReactRunsAsTheEventsActorAndNamesTheStreamsSent(t *testing.T) {
 
 func TestReactRejectsACommandNamingNoStream(t *testing.T) {
 	t.Parallel()
-	app := urdr.New(urdrtest.NewCluster(accountTypes...))
+	app := urdr.New(urdrtest.NewCluster())
 	accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
 	deposit := urdr.NewCommand(accounts, (*testv1.DepositRequest).GetAccountId, Account.Deposit)
 	reactor := urdr.NewReactor(app, "r")
@@ -151,7 +151,7 @@ func TestReactRejectsACommandNamingNoStream(t *testing.T) {
 
 func TestReactFailsWithNoHandlerForTheStream(t *testing.T) {
 	t.Parallel()
-	app := urdr.New(urdrtest.NewCluster(accountTypes...))
+	app := urdr.New(urdrtest.NewCluster())
 	accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
 	others := urdr.NewStream[Account, *testv1.AccountEvent](app, "other")
 	reactor := urdr.NewReactor(app, "r")

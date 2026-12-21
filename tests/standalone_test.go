@@ -329,3 +329,20 @@ func TestStandaloneKeepsTheFirstRegistrationAcrossRestarts(t *testing.T) {
 		t.Fatalf("new registration = %v to %v, first seen at %v", next.FirstSeenAt, next.LastSeenAt, first.FirstSeenAt)
 	}
 }
+
+func TestStandaloneRequiresARecordedStream(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.migrate(t)
+	token := deposits(t, f, 1).Token
+	client := standaloneClient(t, f)
+	req := urdrv1.GetEventRequest_builder{EventKey: token}.Build()
+	_, err := client.GetEvent(t.Context(), req)
+	wantCode(t, err, connect.CodeNotFound)
+	run(t, f.app)
+	awaitRecorded(t, client)
+	got, err := client.GetEvent(t.Context(), req)
+	if err != nil || got.GetEvent().GetEvent().GetEventKey() != token {
+		t.Fatal(got, err)
+	}
+}

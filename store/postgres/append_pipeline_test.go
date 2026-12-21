@@ -650,7 +650,7 @@ func TestUniqueSweepPages(t *testing.T) {
 	calls := new(appendCalls)
 	pool := tracedPool(t, calls)
 	open := func() urdr.Cell {
-		cell, err := postgres.NewCell(ctx, pool, []string{"cart"})
+		cell, err := postgres.NewCell(ctx, pool)
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -11,7 +11,6 @@ import (
 	"strings"
 
 	"github.com/mashiro/urdr"
-	"github.com/mashiro/urdr/internal/cellatomic"
 )
 
 type environment struct {
@@ -33,10 +32,6 @@ func readEnv(cfg Config) (environment, error) {
 	}
 	if cfg.App == nil {
 		errs = append(errs, errors.New("run: missing App"))
-	}
-	types := slices.Sorted(slices.Values(cfg.StreamTypes))
-	if len(types) == 0 || len(slices.Compact(types)) != len(types) || slices.ContainsFunc(types, func(t string) bool { return !cellatomic.ValidName(t) }) {
-		errs = append(errs, errors.New("run: StreamTypes must list valid, distinct stream types"))
 	}
 	if cfg.Open == nil {
 		errs = append(errs, errors.New("run: missing Open"))

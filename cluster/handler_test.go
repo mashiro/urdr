@@ -5,7 +5,6 @@ import (
 	"crypto/rand"
 	"net/http/httptest"
 	"os"
-	"slices"
 	"testing"
 	"time"
 
@@ -17,12 +16,11 @@ import (
 )
 
 func TestServerCell(t *testing.T) {
-	types := []string{"cart", "order"}
-	cell, err := postgres.OpenCell(t.Context(), postgrestest.Pool(t).Config().ConnString(), types)
+	cell, err := postgres.OpenCell(t.Context(), postgrestest.Pool(t).Config().ConnString())
 	if err != nil {
 		t.Fatal(err)
 	}
-	testServerCell(t, cell, types)
+	testServerCell(t, cell)
 }
 
 func TestServerFoundationDB(t *testing.T) {
@@ -30,16 +28,15 @@ func TestServerFoundationDB(t *testing.T) {
 	if file == "" {
 		t.Skip("requires URDR_TEST_FDB_CLUSTER_FILE")
 	}
-	types := []string{"cart", "order"}
 	id := rand.Text()
-	cell, err := foundationdb.Open(file, id, id, 4, types...)
+	cell, err := foundationdb.Open(file, id, id, 4)
 	if err != nil {
 		t.Fatal(err)
 	}
-	testServerCell(t, cell, types)
+	testServerCell(t, cell)
 }
 
-func testServerCell(t *testing.T, cell urdr.Cell, types []string) {
+func testServerCell(t *testing.T, cell urdr.Cell) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
@@ -62,9 +59,6 @@ func testServerCell(t *testing.T, cell urdr.Cell, types []string) {
 			t.Error(err)
 		}
 	}()
-	if !slices.Equal(c.StreamTypes(), types) {
-		t.Fatal(c.StreamTypes())
-	}
 	if err := c.Migrate(ctx); err != nil {
 		t.Fatal(err)
 	}

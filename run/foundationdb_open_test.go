@@ -10,7 +10,7 @@ import (
 func TestFoundationDBCanceled(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	cell, err := foundationdb.Open(ctx, "fdb://work?source=work&shards=2", []string{"task"})
+	cell, err := foundationdb.Open(ctx, "fdb://work?source=work&shards=2")
 	if err != context.Canceled || cell != nil {
 		t.Fatal("expected cancellation before binding", err)
 	}

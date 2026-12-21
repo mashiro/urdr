@@ -18,12 +18,12 @@ import (
 type Driver struct{ Options []foundationdb.Option }
 
 // Open opens a FoundationDB Cell with the default driver settings.
-func Open(ctx context.Context, raw string, types []string) (urdr.Cell, error) {
-	return Driver{}.Open(ctx, raw, types)
+func Open(ctx context.Context, raw string) (urdr.Cell, error) {
+	return Driver{}.Open(ctx, raw)
 }
 
 // Open validates the URL and checks ctx before the synchronous domain bind.
-func (d Driver) Open(ctx context.Context, raw string, types []string) (urdr.Cell, error) {
+func (d Driver) Open(ctx context.Context, raw string) (urdr.Cell, error) {
 	u, err := url.Parse(raw)
 	if err != nil || !strings.HasPrefix(raw, "fdb://") || u.User != nil || u.Path != "" || u.Fragment != "" || strings.ContainsAny(u.Host, ":[]") || !cellatomic.ValidName(u.Host) {
 		return nil, errors.New("DATABASE_URL: expected fdb://domain?source=identity&shards=count")
@@ -45,5 +45,5 @@ func (d Driver) Open(ctx context.Context, raw string, types []string) (urdr.Cell
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	return foundationdb.OpenWithOptions(file, domain, source, shards, types, d.Options...)
+	return foundationdb.OpenWithOptions(file, domain, source, shards, d.Options...)
 }

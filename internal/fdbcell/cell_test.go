@@ -34,9 +34,9 @@ func (c *testClock) Now() time.Time      { return time.Unix(0, c.ns.Load()) }
 func (c *testClock) Set(t time.Time)     { c.ns.Store(t.UnixNano()) }
 func (c *testClock) Add(d time.Duration) { c.ns.Add(int64(d)) }
 
-// openCart binds a two-shard cart gateway to one durable layout-18 database.
+// openCart binds a two-shard cart gateway to one durable layout-19 database.
 func openCart(path, domain, source string) (*gateway, error) {
-	return Open(path, domain, source, 2, "cart")
+	return Open(path, domain, source, 2)
 }
 
 func TestCells(t *testing.T) {
@@ -329,7 +329,7 @@ func TestSourceScope(t *testing.T) {
 func TestAuditRenewal(t *testing.T) {
 	fdbtest.RequireClusters(t)
 	ctx := t.Context()
-	g, err := Open("/tmp/4500.cluster", "renew", "renew", 2, "cart")
+	g, err := Open("/tmp/4500.cluster", "renew", "renew", 2)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -362,7 +362,7 @@ func TestTypedPacket(t *testing.T) {
 	fdbtest.RequireClusters(t)
 	ctx := t.Context()
 	open := func() *gateway {
-		g, e := Open("/tmp/4500.cluster", "typed-packet", "packet-source", 1, "task", "cart")
+		g, e := Open("/tmp/4500.cluster", "typed-packet", "packet-source", 1)
 		if e != nil {
 			t.Fatal(e)
 		}
@@ -450,22 +450,17 @@ func TestShardBoundary(t *testing.T) {
 	fdbtest.RequireClusters(t)
 	const file = "/tmp/4500.cluster"
 	for _, n := range []int{-1, 0, 257} {
-		if _, e := Open(file, "bounds", "bounds", n, "cart"); e == nil {
+		if _, e := Open(file, "bounds", "bounds", n); e == nil {
 			t.Fatal(n)
 		}
 	}
-	for _, types := range [][]string{nil, {""}, {"cart", "cart"}} {
-		if _, e := Open(file, "bounds", "bounds", 256, types...); e == nil {
-			t.Fatal(types)
-		}
-	}
-	g, e := Open(file, "bounds", "bounds", 256, "cart")
+	g, e := Open(file, "bounds", "bounds", 256)
 	if e != nil {
 		t.Fatal(e)
 	}
 	ctx := t.Context()
 	bad := decision("same", "key", 0, 1)
-	bad.SetStreamType("unknown")
+	bad.SetStreamType("bad\x00type")
 	if _, e = g.Client().CommitDecision(ctx, bad); connect.CodeOf(e) != connect.CodeInvalidArgument {
 		t.Fatal(e)
 	}
@@ -554,7 +549,7 @@ func TestAuditIncrementalMonotonicAndHalt(t *testing.T) {
 	base := time.Now().Truncate(time.Microsecond)
 	clk := newTestClock(base)
 	open := func() *gateway {
-		g, err := Open("/tmp/4501.cluster", "inc-audit", "inc-audit", 2, "cart")
+		g, err := Open("/tmp/4501.cluster", "inc-audit", "inc-audit", 2)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -680,7 +675,7 @@ func TestHistoryReverseRenewAndReplay(t *testing.T) {
 	ctx := t.Context()
 	base := time.Now().Truncate(time.Microsecond)
 	clk := newTestClock(base)
-	g, err := Open("/tmp/4500.cluster", "enh-238", "enh-238", 2, "cart", "task")
+	g, err := Open("/tmp/4500.cluster", "enh-238", "enh-238", 2)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -779,7 +774,7 @@ func TestHistoryReverseRenewAndReplay(t *testing.T) {
 func TestSnapshotPersistence(t *testing.T) {
 	fdbtest.RequireClusters(t)
 	ctx := t.Context()
-	g, err := Open("/tmp/4501.cluster", "snap-238", "snap-238", 2, "cart")
+	g, err := Open("/tmp/4501.cluster", "snap-238", "snap-238", 2)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -846,7 +841,7 @@ func TestOutcomeRetentionAndPurge(t *testing.T) {
 	clk := newTestClock(base)
 
 	// 1. Default retention=0: explicit outcomes stay forever, ephemeral outcomes expire after 1h and get purged across shards.
-	g, err := Open("/tmp/4500.cluster", "ret-default", "ret-default", 8, "cart")
+	g, err := Open("/tmp/4500.cluster", "ret-default", "ret-default", 8)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -902,7 +897,7 @@ func TestOutcomeRetentionAndPurge(t *testing.T) {
 	// 2. Explicit retention=10m: outcome expires, can be reused with a new payload, and purging
 	// the old expiry index entry must NOT delete the newer reused outcome.
 	clk.Set(base)
-	g2, err := OpenWithOptions("/tmp/4501.cluster", "ret-explicit", "ret-explicit", 2, []string{"cart"}, WithOutcomeRetention(10*time.Minute))
+	g2, err := OpenWithOptions("/tmp/4501.cluster", "ret-explicit", "ret-explicit", 2, WithOutcomeRetention(10*time.Minute))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -942,7 +937,7 @@ func TestOutcomeRetentionAndPurge(t *testing.T) {
 func TestGroupCommitIsolatesStreamCorruption(t *testing.T) {
 	fdbtest.RequireClusters(t)
 	ctx := t.Context()
-	g, err := Open("/tmp/4500.cluster", "group-isolate", "group-isolate", 2, "cart")
+	g, err := Open("/tmp/4500.cluster", "group-isolate", "group-isolate", 2)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -971,7 +966,7 @@ func TestRenewGrantMaxAgeCap(t *testing.T) {
 	ctx := t.Context()
 	base := time.Now().Truncate(time.Second)
 	clk := newTestClock(base)
-	g, err := OpenWithOptions("/tmp/4501.cluster", "grant-cap", "grant-cap", 2, []string{"cart"}, WithMaxGrantAge(25*time.Second))
+	g, err := OpenWithOptions("/tmp/4501.cluster", "grant-cap", "grant-cap", 2, WithMaxGrantAge(25*time.Second))
 	if err != nil {
 		t.Fatal(err)
 	}

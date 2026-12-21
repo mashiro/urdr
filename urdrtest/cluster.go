@@ -38,7 +38,6 @@ type Cluster struct {
 	positions
 	mu        sync.Mutex
 	source    string
-	types     []string
 	shards    int
 	logs      [][]*v1.ClusterRecord
 	streams   map[store.StreamRef][]*v1.ClusterRecord
@@ -99,10 +98,9 @@ var _ urdr.Cell = (*Cluster)(nil)
 // Migrate needs no setup for an in-memory log.
 func (*Cluster) Migrate(ctx context.Context) error { return ctx.Err() }
 
-// NewCluster creates an in-memory cluster client serving streamTypes.
-// It panics if streamTypes is empty or contains an empty or duplicate type.
-func NewCluster(streamTypes ...string) *Cluster {
-	return NewClusterWithOptions(ClusterOptions{}, streamTypes...)
+// NewCluster creates an in-memory cluster client.
+func NewCluster() *Cluster {
+	return NewClusterWithOptions(ClusterOptions{})
 }
 
 // ClusterOptions configures an in-memory Cell.
@@ -115,7 +113,7 @@ type ClusterOptions struct {
 }
 
 // NewClusterWithOptions creates a cluster with the given options.
-func NewClusterWithOptions(opts ClusterOptions, streamTypes ...string) *Cluster {
+func NewClusterWithOptions(opts ClusterOptions) *Cluster {
 	shards, d := opts.Shards, opts.OutcomeRetention
 	if shards == 0 {
 		shards = clusterTestShards
@@ -126,20 +124,9 @@ func NewClusterWithOptions(opts ClusterOptions, streamTypes ...string) *Cluster 
 	if d > 0 {
 		d = max(d, 10*time.Second)
 	}
-	if len(streamTypes) == 0 {
-		panic("urdrtest: NewCluster requires at least one stream type")
-	}
-	types := slices.Clone(streamTypes)
-	slices.Sort(types)
-	for i, typ := range types {
-		if typ == "" || (i > 0 && types[i-1] == typ) {
-			panic(fmt.Sprintf("urdrtest: invalid stream type %q", typ))
-		}
-	}
 	source := "test-" + rand.Text()[:8]
 	return &Cluster{retention: d,
 		positions: logposition.Sequence(source, shards), source: source,
-		types:   types,
 		shards:  shards,
 		logs:    make([][]*v1.ClusterRecord, shards),
 		streams: map[store.StreamRef][]*v1.ClusterRecord{},
@@ -154,16 +141,8 @@ func NewClusterWithOptions(opts ClusterOptions, streamTypes ...string) *Cluster 
 	}
 }
 
-// StreamTypes returns the stream types served by this test cluster.
-func (c *Cluster) StreamTypes() []string { return slices.Clone(c.types) }
-
 // Check reports whether the context is still active.
 func (c *Cluster) Check(ctx context.Context) error { return ctx.Err() }
-
-func (c *Cluster) accepts(typ, id string) bool {
-	_, ok := slices.BinarySearch(c.types, typ)
-	return ok && cellatomic.ValidName(id)
-}
 
 func (c *Cluster) readHistoryLocked(ref store.StreamRef, after, through uint64, sv string) (*v1.ReadHistoryResponse, error) {
 	recs := c.streams[ref]
@@ -202,7 +181,7 @@ func (c *Cluster) ReadHistory(ctx context.Context, req *v1.ReadHistoryRequest) (
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if !c.accepts(req.GetStreamType(), req.GetStreamId()) {
+	if !cellatomic.ValidStream(req.GetStreamType(), req.GetStreamId()) {
 		return nil, connect.NewError(connect.CodeInvalidArgument, "invalid stream")
 	}
 	c.mu.Lock()
@@ -216,7 +195,7 @@ func (c *Cluster) ReadStreamPage(ctx context.Context, req *v1.ReadStreamPageRequ
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if !c.accepts(req.GetStreamType(), req.GetStreamId()) {
+	if !cellatomic.ValidStream(req.GetStreamType(), req.GetStreamId()) {
 		return nil, connect.NewError(connect.CodeInvalidArgument, "invalid stream")
 	}
 	if req.GetReverse() && req.GetAfterVersion() > 0 {
@@ -270,7 +249,7 @@ func (c *Cluster) LookupDecision(ctx context.Context, req *v1.LookupDecisionRequ
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if !c.accepts(req.GetStreamType(), req.GetStreamId()) || !cellatomic.ValidName(req.GetCommand()) || !cellatomic.ValidName(req.GetCommandId()) {
+	if !cellatomic.ValidStream(req.GetStreamType(), req.GetStreamId()) || !cellatomic.ValidName(req.GetCommand()) || !cellatomic.ValidName(req.GetCommandId()) {
 		return nil, connect.NewError(connect.CodeInvalidArgument, "invalid lookup")
 	}
 	ref := store.StreamRef{Type: req.GetStreamType(), ID: req.GetStreamId()}
@@ -517,7 +496,7 @@ func (c *Cluster) CaptureReplay(ctx context.Context, req *v1.CaptureReplayReques
 		return nil, err
 	}
 	if typ := req.GetStreamType(); typ != "" {
-		if _, ok := slices.BinarySearch(c.types, typ); !ok {
+		if !cellatomic.ValidName(typ) {
 			return nil, connect.NewError(connect.CodeInvalidArgument, "unknown stream type")
 		}
 	}
@@ -543,7 +522,7 @@ func (c *Cluster) ReadReplay(ctx context.Context, req *v1.ReadReplayRequest) (*v
 	}
 	typ := req.GetStreamType()
 	if typ != "" {
-		if _, ok := slices.BinarySearch(c.types, typ); !ok {
+		if !cellatomic.ValidName(typ) {
 			return nil, connect.NewError(connect.CodeInvalidArgument, "unknown stream type")
 		}
 	}

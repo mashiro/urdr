@@ -165,9 +165,9 @@ func Pool(t testing.TB, maxConns ...int32) *pgxpool.Pool {
 }
 
 // Open creates a fresh PostgreSQL cell and closes it after the test.
-func Open(t testing.TB, types ...string) urdr.Cell {
+func Open(t testing.TB) urdr.Cell {
 	t.Helper()
-	c, err := postgres.NewCell(t.Context(), Pool(t), types)
+	c, err := postgres.NewCell(t.Context(), Pool(t))
 	if err != nil {
 		t.Fatal(err)
 	}

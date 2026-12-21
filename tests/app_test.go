@@ -51,7 +51,7 @@ func (p *pointerState) Apply(*testv1.AccountEvent) *pointerState { return p }
 
 func TestAPointerStatePanics(t *testing.T) {
 	t.Parallel()
-	app := urdr.New(urdrtest.NewCluster(accountTypes...))
+	app := urdr.New(urdrtest.NewCluster())
 	v := panics(func() { urdr.NewStream[*pointerState, *testv1.AccountEvent](app, "pointer") })
 	if v == nil || !strings.Contains(v.(string), "zero value is nil") {
 		t.Errorf("panic = %v, want one about a pointer state", v)
@@ -76,5 +76,20 @@ func TestANameHoldingThePartitionsMarkerPanics(t *testing.T) {
 	// What was refused registered nothing: the names are free.
 	if v := panics(func() { urdr.NewReactor(app, "mail") }); v != nil {
 		t.Errorf("registering a reactor named for what is before the #: panic = %v", v)
+	}
+}
+
+func TestUnregisteredStreamIsNotExposed(t *testing.T) {
+	c := urdrtest.NewCluster()
+	other := urdr.NewStream[Account, *testv1.AccountEvent](urdr.New(c), "account")
+	app := urdr.New(c)
+	for name, expose := range map[string]func(){
+		"subscription": func() { urdr.NewEventService(app, other) },
+		"admin":        func() { app.AdminHandler(urdr.AdminStreams(other)) },
+		"relay":        func() { urdr.Publish(urdr.NewRelay(app, "publish", new(broker)), other) },
+	} {
+		if v := panics(expose); v == nil || !strings.Contains(fmt.Sprint(v), "not registered") {
+			t.Errorf("%s panic = %v", name, v)
+		}
 	}
 }

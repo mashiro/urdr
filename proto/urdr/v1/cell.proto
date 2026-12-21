@@ -28,7 +28,8 @@ message PositionInfo {
 message DescribeCellRequest {}
 
 message DescribeCellResponse {
-  repeated string stream_types = 1;
+  reserved 1;
+  reserved "stream_types";
   PositionInfo positions = 2;
   bool supports_ack_prefix = 3;
 }

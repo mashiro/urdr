@@ -41,7 +41,7 @@ func (c *Cluster) LookupAtomic(ctx context.Context, r *v.LookupAtomicRequest) (*
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	refs, err := cellatomic.Lookup(r, c.accepts)
+	refs, err := cellatomic.Lookup(r)
 	if err != nil {
 		return nil, err
 	}
@@ -64,7 +64,7 @@ func (c *Cluster) CommitAtomic(ctx context.Context, r *v.CommitAtomicRequest) (*
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if err := cellatomic.Validate(r, c.accepts); err != nil {
+	if err := cellatomic.Validate(r); err != nil {
 		return nil, err
 	}
 	ds := r.GetDecisions()

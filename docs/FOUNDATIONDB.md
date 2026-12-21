@@ -52,7 +52,7 @@ import (
 )
 
 func create(ctx context.Context, file, id, commandID string) error {
-    client, err := foundationdb.Open(file, "work", "work-east-1", 64, "cart", "task")
+    client, err := foundationdb.Open(file, "work", "work-east-1", 64)
     if err != nil {
         return err
     }
@@ -97,7 +97,7 @@ outcomes after one hour or the configured retention, whichever is shorter (use `
 redelivered command with the same key executes again, so size retention above
 your maximum retry and redelivery window). For fast unit and integration tests
 without a running FoundationDB server or cgo, pass
-`urdrtest.NewCluster(streamTypes...)` to `urdr.New`. On FoundationDB, `App.Migrate`
+`urdrtest.NewCluster()` to `urdr.New`. On FoundationDB, `App.Migrate`
 reapplies the binding check used by Open. `App.Check` verifies the durable binding and
 fails with `DataLoss` if the log audit has halted the cell; it does not certify
 delivery progress.
@@ -112,8 +112,8 @@ the committed versionstamp. A wait covers both shards.
 A claim uses a forward key under the shard of the namespace and value,
 plus a reverse key under the stream's shard. Lookup reads the forward
 key, then checks the owner's namespace generation and stream-wide
-invalidation marker at the same read version. Generation zero uses the
-original layout 18 keys. Later reverse keys include the generation before
+invalidation marker at the same read version. Generation zero omits the
+generation field. Later reverse keys include the generation before
 the namespace. Commands with claims run outside the packet. They read
 the values named by the command and their generations with conflict
 tracking. When two streams race for a value, one can win. The loser
@@ -134,7 +134,7 @@ reverse entry in the same transaction. Conflicting claims force a retry.
 A committed page leaves the next page at the front of the range. A watch
 on the wake counter suppresses idle database transactions.
 
-Cell state uses the shard prefix of layout 18. Timer entries and their
+Cell state uses the shard prefix of layout 19. Timer entries and their
 due indexes share the shard selected by the timer name. Steps, skips and
 failures live on the event shard. A pause or resume updates the subscriber
 lanes and writes one generation marker and one audit entry on shard zero.
@@ -180,11 +180,11 @@ passing them to handlers. Repeat an interrupted deletion to finish it.
 
 ## Write and delivery limits
 
-Open atomically binds layout 18, a durable source ID, 1–256 shards and
-a nonempty set of distinct stream types to the domain. Reordering the
-types is safe. Changing the set, source or shard count fails on reopen.
+Open atomically binds layout 19, a durable source ID and 1–256 shards
+to the domain. Changing the source or shard count fails on reopen.
+Adding a stream type with `urdr.NewStream` leaves the binding unchanged.
 Use a fresh domain and source for a new layout. There is no migration
-from layout 17 or earlier and no live resharding. Names and IDs must be nonempty UTF-8
+from layout 18 or earlier and no live resharding. Names and IDs must be nonempty UTF-8
 of at most 512 bytes without NUL. If a previous build stored stream IDs
 containing NUL, rebuild the data in a fresh domain with valid IDs before
 upgrading. Such records fail delivery validation and can halt the domain

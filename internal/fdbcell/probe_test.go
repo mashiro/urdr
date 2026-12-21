@@ -13,7 +13,7 @@ func TestBusyLaneProbes(t *testing.T) {
 	fdbtest.RequireClusters(t)
 	const shards = 64
 	name := rand.Text()
-	g, err := Open("/tmp/4500.cluster", name, name, shards, "cart")
+	g, err := Open("/tmp/4500.cluster", name, name, shards)
 	if err != nil {
 		t.Fatal(err)
 	}

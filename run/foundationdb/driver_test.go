@@ -15,20 +15,20 @@ func TestBinding(t *testing.T) {
 		"fdb://tasks/foo?source=id&shards=2", "fdb://tasks?source=id&shards=2#other",
 		"fdb://?source=id&shards=2", "fdb://tasks?source=id&shards=2&cluster_file=%xx",
 	} {
-		if _, err := Open(t.Context(), raw, []string{"task"}); err == nil {
+		if _, err := Open(t.Context(), raw); err == nil {
 			t.Error(raw)
 		}
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if _, err := Open(ctx, "fdb://tasks?cluster_file=%2Ftmp%2Ftest.cluster&source=id&shards=2", []string{"task"}); err != context.Canceled {
+	if _, err := Open(ctx, "fdb://tasks?cluster_file=%2Ftmp%2Ftest.cluster&source=id&shards=2"); err != context.Canceled {
 		t.Fatal(err)
 	}
 }
 
 func TestWrongScheme(t *testing.T) {
 	for _, raw := range []string{"postgres://user:secret@host/db", "mysql://secret@host/db", "postgres:localhost", "fdb:tasks", ""} {
-		cell, err := Open(t.Context(), raw, []string{"task"})
+		cell, err := Open(t.Context(), raw)
 		if cell != nil || err == nil || !strings.Contains(err.Error(), "fdb://") || strings.Contains(err.Error(), "secret") {
 			t.Errorf("unexpected result: %v, %v", cell, err)
 		}

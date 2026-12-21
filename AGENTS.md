@@ -38,6 +38,9 @@ Follow these unless the owner says otherwise:
   domain in one cluster, or one PostgreSQL database. Keep database
   optimizations in their adapters. Use sharded logs (default 64 shards)
   with per-shard positions and stateless application processes.
+- **Declare stream types only with `urdr.NewStream`.** Never bind the list
+  to the database. Adding a type must leave the existing database usable
+  without reconfiguration.
 - **Choose the database by import.** Pass one opener to `run.Config.Open`.
   Do not select storage with build tags. Use separate main packages for
   environments that need different databases. Each urdr package, command
