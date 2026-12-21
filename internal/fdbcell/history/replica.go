@@ -1,5 +1,3 @@
-//go:build fdb
-
 // Package history stores immutable delivery copies outside the event store.
 package history
 
@@ -81,7 +79,7 @@ func (r *Replica) Save(ctx context.Context, records []*v.ClusterRecord) error {
  AND saved.kind=excluded.kind`, row...)
 		}
 		results := tx.SendBatch(ctx, &batch)
-		defer results.Close()
+		defer func() { _ = results.Close() }()
 		for range records {
 			tag, err := results.Exec()
 			if err != nil {

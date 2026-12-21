@@ -1,5 +1,3 @@
-//go:build fdb
-
 package fdbcell
 
 import (
@@ -7,10 +5,12 @@ import (
 	"testing"
 
 	v "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/internal/fdbtest"
 	"github.com/mashiro/urdr/store"
 )
 
 func TestBusyLaneProbes(t *testing.T) {
+	fdbtest.RequireClusters(t)
 	const shards = 64
 	name := rand.Text()
 	g, err := Open("/tmp/4500.cluster", name, name, shards, "cart")

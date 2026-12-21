@@ -10,9 +10,9 @@ linters:
           files: ["${base-path}/*.go", "!**/*_test.go"]
           deny:
             - pkg: github.com/mashiro/urdr/store/postgres
-              desc: Accept a Cell and leave database selection to backend.
+              desc: Accept a Cell and leave database selection to the application.
             - pkg: github.com/mashiro/urdr/store/foundationdb
-              desc: Accept a Cell and leave database selection to backend.
+              desc: Accept a Cell and leave database selection to the application.
         load:
           files: ["**/tests/load/*.go", "**/tests/load/**/*.go", "**/tools/fleet/*.go", "**/tools/fleet/**/*.go"]
           deny:

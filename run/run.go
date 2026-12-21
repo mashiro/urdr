@@ -1,5 +1,5 @@
-// Package run starts an urdr application with explicitly selected database
-// drivers and server options. Only Main installs signal handlers and exits.
+// Package run starts an urdr application with an explicit database
+// opener and server options. Only Main installs signal handlers and exits.
 package run
 
 import (
@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"net/url"
 	"os"
 	"os/signal"
 	"slices"
@@ -15,11 +14,12 @@ import (
 	"time"
 
 	"github.com/mashiro/urdr"
+	"github.com/mashiro/urdr/run/internal/dburl"
 )
 
-// Config selects the drivers and the application to serve.
+// Config selects the database opener and the application to serve.
 type Config struct {
-	Drivers     []Driver
+	Open        OpenCell
 	StreamTypes []string
 	// App registers streams and handlers. Apply the supplied options to
 	// urdr.New and leave the Cell open for Run to close.
@@ -45,14 +45,9 @@ type Server struct {
 	AfterMigrate func(context.Context) error
 }
 
-// Driver validates a database URL without connecting.
-type Driver interface {
-	Schemes() []string
-	ParseURL(*url.URL) (OpenCell, error)
-}
-
-// OpenCell opens a Cell for the supplied stream types. Run owns it on success.
-type OpenCell func(context.Context, []string) (urdr.Cell, error)
+// OpenCell validates the database URL and opens a Cell for the supplied
+// stream types. Run owns the Cell on success.
+type OpenCell func(context.Context, string, []string) (urdr.Cell, error)
 
 // Main runs until interrupt or SIGTERM. It reports errors to stderr and exits 1.
 func Main(cfg Config) {
@@ -90,7 +85,10 @@ func Run(ctx context.Context, cfg Config) (err error) {
 			opts = append(opts, opt)
 		}
 	}
-	cell, err := env.open(ctx, cfg.StreamTypes)
+	cell, err := cfg.Open(ctx, env.databaseURL, cfg.StreamTypes)
+	if errors.Is(err, dburl.ErrInvalid) {
+		return fmt.Errorf("DATABASE_URL: %w", err)
+	}
 	if err != nil {
 		return err
 	}

@@ -39,11 +39,12 @@ The native run is separate from the portable model runner.
 with the host's Go, install the [client](../../docs/FOUNDATIONDB.md) and
 start disposable 8.0.1 clusters.
 
-- `go test -tags=fdb ./backend/... ./examples/backend/...` creates new
-  domains. Set `URDR_TEST_FDB_CLUSTER_FILE` to any disposable cluster file.
+- `go test ./run/... ./cluster` creates new domains. Set
+  `URDR_TEST_FDB_CLUSTER_FILE` to any disposable cluster file.
 - The tests in `store/foundationdb`, `internal/fdbcell` and the root
-  package use fixed domains. They need `-tags=fdb` and two fresh databases
-  at `/tmp/4500.cluster` and `/tmp/4501.cluster`.
+  package use fixed domains. They need two fresh databases at
+  `/tmp/4500.cluster` and `/tmp/4501.cluster`, and
+  `URDR_TEST_FDB_CLUSTER_FILE=/tmp/4500.cluster`.
 
 The macOS client package has no server. Run the release's Linux
 `fdbserver` in a container with the public address `127.0.0.1:<port>` and

@@ -12,11 +12,11 @@ subscriptions over Connect, and telemetry.
 > application gets urdr's own protos (`urdr/v1/options.proto` and the rest)
 > from `urdr proto`, without the Buf Schema Registry (docs/API.md §3).
 
-Each App uses one `urdr.Cell`. Choose one PostgreSQL database or one
-[FoundationDB domain](docs/FOUNDATIONDB.md) in a cluster at startup with
-[`run`](docs/API.md#choosing-a-database-at-startup). Both implement the
-same command, delivery and administration APIs. FoundationDB requires
-the `fdb` build tag. Pass a Cell directly to `urdr.New` or connect over HTTP.
+Each App uses one `urdr.Cell`. Import the [opener](docs/API.md#choosing-a-database-by-import)
+for PostgreSQL or [FoundationDB](docs/FOUNDATIONDB.md) and pass it to
+`run.Config.Open`. Both stores implement the same command, delivery and
+administration APIs. Only FoundationDB needs cgo and the native client.
+You can also pass a Cell directly to `urdr.New` or connect over HTTP.
 
 ## What it does
 
@@ -29,10 +29,7 @@ the `fdb` build tag. Pass a Cell directly to `urdr.New` or connect over HTTP.
   shard (default 64) with its own strictly contiguous, gap-free sequence
   `(shard, seq)`. Writes, reactors and
   relays share one database across App instances.
-- **[Storage over HTTP](docs/API.md#independent-storage-service)**.
-  Serve a PostgreSQL database or FoundationDB domain with `urdr server`
-  or mount `cluster.Handler` yourself. Pass the cell returned
-  by `urdr.Connect` to `urdr.New`.
+- **[Storage over HTTP](docs/API.md#independent-storage-service)**. Serve a Cell with `cluster.Handler` and connect with `urdr.Connect`.
 - **Application-owned read models**: use `Observe` or `ObserveBatch` on
   a reactor. The application chooses its database, schema and indexes.
   Deduplicate by `Delivery.Position` and acknowledge after committing.
@@ -105,34 +102,23 @@ It commits receipts and increments together in a separate database.
 
 ## Starting an application
 
-Build `urdr` (`mise run build`) and scaffold a starter application:
-
 ```sh
-./bin/urdr new myapp
+go run github.com/mashiro/urdr/cmd/urdr@latest new myapp
 ```
 
 The [starter](examples/starter/cmd/server/main.go) declares its PostgreSQL
-driver, task handlers, CORS and telemetry in `run.Config`. It has no
+opener, task handlers, CORS and telemetry in `run.Config`. It has no
 authentication. [Add authentication](docs/API.md#adding-authentication)
 before exposing it publicly.
-The [two-database example](examples/backend/cmd/server/main.go) uses the
-same `tasks.New` function with both drivers. Here is a minimal version.
 
-```go
-func main() {
-    run.Main(run.Config{
-        Drivers:     []run.Driver{postgres.Driver{}, foundationdb.Driver{}},
-        StreamTypes: []string{"task"},
-        App:         tasks.New,
-    })
-}
-```
-
-Choose a [database URL](docs/API.md#choosing-a-database-at-startup)
-with `DATABASE_URL`. Import drivers from `github.com/mashiro/urdr/run/postgres`
-and `github.com/mashiro/urdr/run/foundationdb`. The runner migrates, checks
-and serves the App, then closes it and the Cell on interrupt or SIGTERM.
-Use `run.Run(ctx, cfg)` to manage cancellation and handle errors yourself.
+Set `Open: postgres.Open` in `run.Config` for the default PostgreSQL pool,
+or pass a configured method such as `postgres.Driver{MaxConns: 20}.Open`.
+To [switch to FoundationDB](docs/API.md#choosing-a-database-by-import),
+import `github.com/mashiro/urdr/run/foundationdb`, set
+`Open: foundationdb.Open` and supply a FoundationDB URL in `DATABASE_URL`.
+The runner migrates, checks and serves the App, then closes it and the
+Cell on interrupt or SIGTERM. Use `run.Run(ctx, cfg)` to manage cancellation
+and handle errors yourself.
 
 ## Documentation
 
@@ -141,6 +127,11 @@ Use `run.Run(ctx, cfg)` to manage cancellation and handle errors yourself.
 - [docs/OPERATIONS.md](docs/OPERATIONS.md) — crashes, outages, and PostgreSQL backups.
 
 ## Developing urdr
+
+Repository-wide builds, vet, lint and tests require cgo and the
+[FoundationDB 8.0.1 client and headers](docs/FOUNDATIONDB.md).
+The CLI and PostgreSQL applications build without them.
+CI checks this with `scripts/check-database-deps` before installing the client.
 
 Tools are managed by [mise](https://mise.jdx.dev/) (`mise.toml`) and
 databases by Docker Compose (`compose.yaml`):
@@ -164,7 +155,7 @@ The two extra CI jobs run `mise run test:cells memory` and
 Omit the argument to run both locally. Docker provides PostgreSQL for
 application data and a Linux Go environment. The FoundationDB suite
 verifies the client and server against the [Fleet release hashes](tools/fleet/fdb-release.sh)
-and creates two fresh clusters. No local FoundationDB installation is needed.
+and creates two fresh clusters. Neither container suite needs a local FoundationDB installation.
 
 After updating GitHub Actions, regenerate the lockfile with
 [`gh actions-lock --no-narrow`](https://github.com/github/gh-actions-lock)

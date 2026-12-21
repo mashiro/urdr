@@ -1,5 +1,3 @@
-//go:build fdb
-
 package fdbcell
 
 import (
@@ -9,6 +7,7 @@ import (
 	"github.com/apple/foundationdb/bindings/go/src/fdb"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/cellstate"
+	"github.com/mashiro/urdr/internal/fdbtest"
 )
 
 // beforeGrant commits an operator action after the grant has been staged
@@ -31,6 +30,7 @@ func (db *beforeGrant) Transact(f func(fdb.Transaction) (any, error)) (any, erro
 }
 
 func TestOperatorWinsBeforeGrantCommit(t *testing.T) {
+	fdbtest.RequireClusters(t)
 	ctx := t.Context()
 	name := rand.Text()
 	g, err := Open("/tmp/4500.cluster", name, name, 1, "cart")

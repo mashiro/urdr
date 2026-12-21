@@ -13,15 +13,11 @@ in one cluster or one PostgreSQL database. Both provide the same handlers,
 atomic commands on one or two streams, conditional state and delivery
 ordered by shard. Stream listings use the storage implementation's order.
 
-The optional [run package](API.md#choosing-a-database-at-startup) selects
-one explicitly registered driver by URL. It opens the Cell, builds the App,
-migrates and checks it before serving, and closes the App before the Cell.
-Applications can also control these steps directly.
-
-The [backend package](API.md#choosing-a-database-at-startup) opens either
-configuration as an App and passes retention options to the selected Cell.
-`App.Close` releases storage the backend opened. An App constructed with
-`urdr.New(cell)` leaves the caller responsible for closing the Cell.
+The optional [run package](API.md#choosing-a-database-by-import) passes
+`DATABASE_URL` to the opener supplied by the application. It opens the
+Cell, builds the App, migrates and checks it before serving, and closes
+the App before the Cell. Applications can control these steps directly.
+With `urdr.New(cell)` the caller is responsible for closing the Cell.
 Opening an App does not move data or change ownership.
 
 ## 1. Requirements
@@ -313,8 +309,9 @@ versions. A command checks a stream even if it emits no events for it.
 PostgreSQL stores each subscriber's
 grant and checkpoint in the event database. Pull locks only a candidate
 lane, and a successful Ack advances it only for a current unexpired grant.
-An expired grant allows redelivery. Each backend can serve a cell through
-`urdr server`. Closing a cell releases the resources it owns.
+An expired grant allows redelivery. An application can expose either Cell
+with `cluster.Handler` and connect to it with `urdr.Connect`. Closing a Cell
+releases the resources it owns.
 Clients fetch the stream types, source identity, position format and shard
 count at connection time. They can compare positions within a shard and
 identify the shard of an event without contacting the server.

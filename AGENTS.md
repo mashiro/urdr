@@ -22,10 +22,9 @@ restore. Keep the code and those documents in agreement.
 ## Setup
 
 `mise install` installs the tools in `mise.toml`. Tests need Docker.
-Code behind the `fdb` build tag also needs cgo and the
-[FoundationDB client](docs/FOUNDATIONDB.md). `mise run lint:fdb`, part of
-`check`, skips that code when the client is not installed. The tasks are
-scripts in `mise-tasks/`; `mise tasks` lists them.
+Building, linting or testing the whole repository also needs cgo and the
+[FoundationDB client](docs/FOUNDATIONDB.md). The tasks are scripts in
+`mise-tasks/`; `mise tasks` lists them.
 
 ## Checking a change
 
@@ -37,7 +36,8 @@ scripts in `mise-tasks/`; `mise tasks` lists them.
 - `mise run test:cells [memory|foundationdb]` runs `tests/` on those Cells
   in containers, and the native FoundationDB tests. Run it after changing
   a Cell, delivery or anything under `internal/fdbcell`. `check` does not
-  include it. CI runs it and `mise run test:fleet` as well.
+  include it. CI runs it, `mise run test:fleet` and
+  `scripts/check-database-deps` as well.
 - To run FoundationDB tests without that container, see
   [Run tests against a local cluster](proofs/foundationdb/README.md#run-tests-against-a-local-cluster).
 
@@ -76,6 +76,9 @@ Never edit generated files. Change the source and run the task:
   it.
 - Keep `pgx`, `go-redis`, `franz-go`, the OpenTelemetry SDK and the
   FoundationDB binding out of `urdr`, `store`, `publish` and `run`.
+- No package, command or example imports both PostgreSQL and FoundationDB,
+  except tests and `tools/fleet/fdbload`. `cmd/urdr` is meant to ship as a
+  prebuilt binary, so it imports neither and builds without cgo.
 - urdr must not need the connection, driver or schema of an application's
   own database.
 - Run `mise run tidy` after a dependency changes.

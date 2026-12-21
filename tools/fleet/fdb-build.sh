@@ -18,6 +18,6 @@ docker run --rm --platform linux/amd64 --network none --pull=never --memory=2g -
   -v "$out/cache:/root/.cache/go-build" -v "$(go env GOMODCACHE):/go/pkg/mod:ro" -w /repo -e GOPROXY=off -e GOSUMDB=off \
   -e fdb_version="$fdb_version" -e GOWORK=off -e GOTOOLCHAIN=local -e GOMAXPROCS=2 -e GOTELEMETRY=off golang:1.27.5 bash -ec '
 dpkg-deb -x /assets/foundationdb-clients_${fdb_version}-1_amd64.deb / && ldconfig
-go build -trimpath -p=1 -tags=fdb -mod=readonly -o /out/fdbload ./tools/fleet/fdbload
+go build -trimpath -p=1 -mod=readonly -o /out/fdbload ./tools/fleet/fdbload
 ldd /out/fdbload
 '

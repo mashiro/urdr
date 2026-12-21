@@ -1,5 +1,3 @@
-//go:build fdb
-
 // Command fdbload is the Fleet's FoundationDB workload: an App that
 // serves the generated AddItem command with the public client, a
 // subscriber that stores one SQL receipt per event, and the driver that

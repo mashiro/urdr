@@ -1,5 +1,3 @@
-//go:build fdb
-
 package fdbcell
 
 import (
@@ -11,10 +9,12 @@ import (
 
 	"github.com/apple/foundationdb/bindings/go/src/fdb"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/internal/fdbtest"
 	"github.com/mashiro/urdr/store"
 )
 
 func TestPlacementIncludesLiveLaneAndLogTip(t *testing.T) {
+	fdbtest.RequireClusters(t)
 	ctx := t.Context()
 	g, err := Open("/tmp/4500.cluster", "probe-lane", "probe-lane", 2, "cart")
 	if err != nil {
@@ -46,6 +46,7 @@ func TestPlacementIncludesLiveLaneAndLogTip(t *testing.T) {
 }
 
 func TestPlacementRetry(t *testing.T) {
+	fdbtest.RequireClusters(t)
 	const path = "/tmp/4500.cluster"
 	g, err := Open(path, "placement", "placement", 2, "cart")
 	if err != nil {

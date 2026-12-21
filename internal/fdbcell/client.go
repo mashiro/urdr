@@ -1,5 +1,3 @@
-//go:build fdb
-
 package fdbcell
 
 import (
@@ -153,7 +151,7 @@ func (c *client) PullDelivery(ctx context.Context, r *v.PullDeliveryRequest) (*v
 	if err := c.ensureAudit(ctx); err != nil {
 		return nil, err
 	}
-	return c.gateway.pullDelivery(ctx, r.GetSubscriber(), -1)
+	return c.pullDelivery(ctx, r.GetSubscriber(), -1)
 }
 
 func (c *client) ensureAudit(ctx context.Context) error {
