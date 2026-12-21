@@ -70,6 +70,8 @@ Keep the code and these documents in agreement.
   and `mise run test`. Run it before calling a change done. CI runs
   `mise run lint` and `mise run test --packages-only` so that only the
   Cell matrix runs the shared suite.
+- When changing GitHub Actions workflows, run `arbitre` from the repository
+  root to lint the workflows and their lockfile.
 - `mise run test [packages]` starts disposable PostgreSQL and Redis
   containers. To pass other `go test` flags, use
   `scripts/with-test-db postgres redis -- go test <flags> <packages>`.
