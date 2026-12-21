@@ -42,7 +42,11 @@ Follow these unless the owner says otherwise:
   Do not select storage with build tags. Use separate main packages for
   environments that need different databases. Each urdr package, command
   and example imports at most one database, except for urdr's own tests
-  and `tools/fleet/fdbload`. The `urdr` CLI imports neither database.
+  and `tools/fleet/fdbload`.
+- **Design `urdr` for binary distribution.** Users should not have to
+  compile the CLI. Keep it free of database and cgo dependencies.
+  Wait for the owner's explicit request before creating releases, tags
+  or release automation.
 - **Ask before pushing.** Work on a branch and commit there; do not push,
   open pull requests or change remotes unless the owner asks.
 
@@ -112,7 +116,6 @@ they are scripts in `mise-tasks/`.
   socket tests and the native Fleet test. It verifies both downloads
   against `tools/fleet/fdb-release.sh` before starting fresh clusters.
 - `mise run test:redis` runs the `publish/redis` tests.
-- `mise run lint:fdb` vets the FoundationDB integrations and their tests.
 - Repository-wide builds, lint, vet and tests require cgo and the
   [FoundationDB 8.0.1 client and headers](docs/FOUNDATIONDB.md).
   The container suites install the verified client themselves.

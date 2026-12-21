@@ -1,5 +1,0 @@
-#!/usr/bin/env bash
-#MISE description="Vet FoundationDB integrations and their tests with the native client"
-set -euo pipefail
-cd "${MISE_PROJECT_ROOT:-$(git rev-parse --show-toplevel)}"
-go vet . ./run/... ./cluster ./store/foundationdb/... ./internal/fdbcell/... ./tools/fleet/fdbload/...
