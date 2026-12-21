@@ -58,7 +58,7 @@ const (
 )
 
 func TestMain(m *testing.M) {
-	// Restart tests allow both a ten-second grant and a one-minute timer claim to expire.
+	// Restart tests must allow outstanding delivery grants to expire.
 	urdrtest.SettleTimeout = 90 * time.Second
 	if at := os.Getenv(envCrashAt); at != "" {
 		runCrashChild(at)
@@ -534,16 +534,22 @@ func TestATimersCommandCommittedBeforeACrashRunsOnce(t *testing.T) {
 
 func timersCommandRunsOnce(t *testing.T, c *crashed, canceled bool) {
 	t.Helper()
+	started := time.Now()
 	c.crash(t, crashTimerAfterCommit)
 
-	if c.events(t, "bonus-a") != 1 || len(timers(t, c.cell)) != 1 {
+	pending := timers(t, c.cell)
+	if c.events(t, "bonus-a") != 1 || len(pending) != 1 {
 		t.Fatalf("bonus-a's events %d, scheduled %d; want the command run and its timer still set",
-			c.events(t, "bonus-a"), len(timers(t, c.cell)))
+			c.events(t, "bonus-a"), len(pending))
 	}
 	a := c.app(time.Hour)
 	if canceled {
 		if _, err := a.withdraw.Execute(t.Context(), withdrawReq("a", 1)); err != nil {
 			t.Fatal(err)
+		}
+	} else {
+		for name := range pending {
+			expireTimerClaim(t, c.cell, name, started)
 		}
 	}
 	urdrtest.Run(t, a.app)
@@ -551,5 +557,39 @@ func timersCommandRunsOnce(t *testing.T, c *crashed, canceled bool) {
 	eventually(t, "the timer is cleared", func() bool { return len(timers(t, c.cell)) == 0 })
 	if c.events(t, "bonus-a") != 1 || c.balance(t, "bonus-a") != 1 {
 		t.Errorf("bonus-a: %d events, balance %d; want the command run once", c.events(t, "bonus-a"), c.balance(t, "bonus-a"))
+	}
+}
+
+// expireTimerClaim moves the crashed worker's claim and its due index into
+// the past. The replacement worker must reclaim the original command.
+func expireTimerClaim(t *testing.T, c urdr.Cell, name string, started time.Time) {
+	t.Helper()
+	ctx := t.Context()
+	key := "timer/" + name
+	shard := cellstate.TimerShard(c, key)
+	var old cellstate.Timer
+	version, err := cellstate.Get(ctx, c, shard, key, &old)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if old.Schedule == nil || old.Schedule.Claim.IsZero() || !old.Schedule.Claim.Equal(old.Schedule.Next) {
+		t.Fatalf("expected a claimed timer, got %+v", old.Schedule)
+	}
+	// The child acquired the one-minute claim between launch and exit.
+	claimedAt := old.Schedule.Claim.Add(-time.Minute)
+	if claimedAt.Before(started) || claimedAt.After(time.Now()) {
+		t.Fatalf("unexpected timer claim deadline %v", old.Schedule.Claim)
+	}
+	entries, err := cellstate.Scan(ctx, c, shard, "due/", "", 2)
+	if err != nil || len(entries) != 1 || cellstate.NextAttempt(entries[0].GetKey()).UnixMicro() != old.Schedule.Next.UnixMicro() {
+		t.Fatalf("missing or inconsistent claim index: %v, %v", entries, err)
+	}
+	sc := *old.Schedule
+	sc.Claim = sc.Due
+	sc.Next = sc.Claim
+	expired := old
+	expired.Schedule = &sc
+	if err := cellstate.WriteTimer(ctx, c, shard, key, version, old, expired); err != nil {
+		t.Fatal(err)
 	}
 }

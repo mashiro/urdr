@@ -8,23 +8,21 @@ guarantees through failures on a Cell.
 
 For FoundationDB-specific audit and recovery procedures, follow the
 [ownership, audit and recovery guide](FOUNDATIONDB.md).
-Reopen with the same domain, source, stream type set and shard count.
+Reopen with the same domain, source and shard count.
 An incompatible layout fails to open. There is no online repartitioning.
 
-With [run.Main](API.md#choosing-a-database-at-startup), send SIGTERM or
+With [run.Main](API.md#choosing-a-database-by-import), send SIGTERM or
 interrupt to stop serving. The runner closes the App and Cell before
 flushing optional telemetry with a ten-second timeout. Startup and cleanup
 errors go to stderr and produce exit status 1. A failed check or restore
 does not undo a migration or a domain binding.
 
-An App opened with [package backend](API.md#choosing-a-database-at-startup)
-owns its storage: defer `App.Close` right after a successful open.
-`Close` stops the App's `Run` and `Serve` calls and waits for them
-before it closes the PostgreSQL pool, so workers return their
-connections first. On FoundationDB it cancels queue watches. The binding keeps
-one handle per cluster file for the process. Canceling the startup
-context cannot interrupt a synchronous FoundationDB bind or undo it. A
-failed open returns no App and leaves nothing open.
+When [opening storage directly](API.md#opening-storage-directly), close
+the App before the Cell. `App.Close` stops the App's `Run` and `Serve`
+calls and waits for them to return. Closing a PostgreSQL Cell waits for
+connections to return to its pool. Closing a FoundationDB Cell cancels
+queue watches. The binding keeps one handle per cluster file for the
+process. Canceling startup cannot interrupt a synchronous bind or undo it.
 Set `WithOutcomeRetention` in the store options of either database
 (`postgres` or `foundationdb`). Keep outcomes beyond the longest possible
 redelivery.
@@ -280,6 +278,11 @@ CPU, storage and WAL. FoundationDB can redistribute ranges to new
 storage processes, but commit proxies, resolvers and logs remain shared.
 Moving between stores requires an offline export and import outside urdr.
 
+Opening a PostgreSQL Cell initializes the schema and grant tables. On an
+up-to-date database, opening the Cell requires no grant table changes.
+`App.Migrate` verifies the schema, shard count and source identity and
+starts new subscribers.
+
 PostgreSQL `Migrate` rejects former cluster members marked with
 `partition_cell` or `partition_endpoint`. Their history can include
 imported events that a standalone database cannot serve. Keep the original
@@ -312,7 +315,7 @@ ahead of its data.
 
 | Table | What it keeps |
 | --- | --- |
-| `urdr_meta` | Database configuration including source ID, bound stream types, shard count and schema version |
+| `urdr_meta` | Database configuration including source ID, shard count and schema version |
 | `urdr_shards` | Per-shard latest `seq` (`0..N-1`) |
 | `urdr_streams` | Per-stream latest version and update time |
 | `urdr_events` | All events, indexed by `(shard, stream_type, stream_id, version)` and `(shard, seq)` |
@@ -455,12 +458,12 @@ a name can skip history needed by the new destination.
 
 ### Serving a cell
 
-Use `urdr server --backend postgres --stream cart` with `DATABASE_URL`,
-or `urdr server --backend foundationdb --cluster-file /path/to/fdb.cluster --domain shop --source shop-east --stream cart`
-in a build with the native FoundationDB client. Repeat `--stream` for each
-type. Keep the types, shard count, and durable identity fixed. Serve only
-trusted clients. The listener defaults to loopback and needs an authenticating
-TLS proxy on a shared network. Stop the server before closing storage.
+[Mount `cluster.Handler(cell)`](API.md#independent-storage-service) after
+`cell.Migrate(ctx)`. Keep the shard count and durable identity fixed.
+To add a stream type, deploy the App with another `urdr.NewStream`
+registration. The storage service can stay running. Serve only
+trusted clients. Bind to loopback or use an authenticating TLS proxy on a
+shared network. Stop the server before closing storage.
 
 PostgreSQL uses one event database. Back up `urdr_grants` together with
 the log, command outcomes, and metadata. The database clock controls

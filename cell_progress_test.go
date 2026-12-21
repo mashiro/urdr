@@ -90,7 +90,7 @@ func cellRetryPrefix(t *testing.T, c urdr.Cell) {
 
 func TestSlowGrant(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		slowGrant(t, urdrtest.NewCluster("cart"), time.Minute)
+		slowGrant(t, urdrtest.NewCluster(), time.Minute)
 	})
 }
 
@@ -196,7 +196,7 @@ func cellPrefixBounds(t *testing.T, c urdr.Cell) {
 func TestSlowUninterruptibleGrant(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var calls atomic.Int32
-		r, tokens := preloadGrant(t, urdrtest.NewCluster("cart"), 3, func(_ context.Context, d urdr.Delivery[*load.CartEvent]) error {
+		r, tokens := preloadGrant(t, urdrtest.NewCluster(), 3, func(_ context.Context, d urdr.Delivery[*load.CartEvent]) error {
 			time.Sleep(2 * time.Minute)
 			calls.Add(1)
 			return nil
@@ -214,7 +214,7 @@ func TestSlowUninterruptibleGrant(t *testing.T) {
 func TestSlowMixedGrant(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var calls atomic.Int32
-		r, tokens := preloadGrant(t, urdrtest.NewCluster("cart"), 101, func(_ context.Context, d urdr.Delivery[*load.CartEvent]) error {
+		r, tokens := preloadGrant(t, urdrtest.NewCluster(), 101, func(_ context.Context, d urdr.Delivery[*load.CartEvent]) error {
 			calls.Add(1)
 			if d.Version == 101 {
 				time.Sleep(150 * time.Second)
@@ -441,7 +441,7 @@ type oldCellServer struct {
 }
 
 func (s oldCellServer) DescribeCell(context.Context, *v.DescribeCellRequest) (*v.DescribeCellResponse, error) {
-	return v.DescribeCellResponse_builder{StreamTypes: s.StreamTypes(), Positions: s.PositionInfo()}.Build(), nil
+	return v.DescribeCellResponse_builder{Positions: s.PositionInfo()}.Build(), nil
 }
 
 // Ack emulates a server that knows only subscriber and grant_id.

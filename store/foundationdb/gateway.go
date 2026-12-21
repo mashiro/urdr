@@ -1,5 +1,3 @@
-//go:build fdb
-
 package foundationdb
 
 import (
@@ -43,7 +41,6 @@ type gateway struct {
 	db                 fdb.Transactor
 	clusterFile        string
 	domain, source     string
-	types              []string
 	shards             int
 	outcomeRetention   time.Duration
 	ephemeralRetention time.Duration
@@ -68,24 +65,17 @@ func (g *gateway) setClock(fn func() time.Time) {
 	g.clock.Store(&fn)
 }
 
-// openGateway binds an immutable stream type set and shard count to a domain.
-func openGateway(path, domain, source string, shards int, types ...string) (*gateway, error) {
-	return openGatewayWithOptions(path, domain, source, shards, types)
+// openGateway binds a source and shard count to a domain.
+func openGateway(path, domain, source string, shards int) (*gateway, error) {
+	return openGatewayWithOptions(path, domain, source, shards)
 }
 
-// openGatewayWithOptions binds an immutable stream type set and shard count to a
-// domain with optional gateway settings.
-func openGatewayWithOptions(path, domain, source string, shards int, types []string, opts ...Option) (*gateway, error) {
+// openGatewayWithOptions binds a source and shard count to a domain with
+// optional gateway settings.
+func openGatewayWithOptions(path, domain, source string, shards int, opts ...Option) (*gateway, error) {
 	// Tokens and replica positions encode the shard in one byte.
-	if shards < 1 || shards > 256 || len(types) == 0 || !valid(domain) || !valid(source) {
+	if shards < 1 || shards > 256 || !valid(domain) || !valid(source) {
 		return nil, errors.New("invalid layout")
-	}
-	types = slices.Clone(types)
-	slices.Sort(types)
-	for i, typ := range types {
-		if !valid(typ) || i > 0 && types[i-1] == typ {
-			return nil, errors.New("invalid stream type")
-		}
 	}
 	if err := fdb.APIVersion(740); err != nil {
 		return nil, err
@@ -108,7 +98,6 @@ func openGatewayWithOptions(path, domain, source string, shards int, types []str
 		hint:               new(readHint),
 		db:                 db,
 		domain:             domain,
-		types:              types,
 		source:             source,
 		shards:             shards,
 		ephemeralRetention: ephemeralOutcomeRetention,
@@ -135,8 +124,8 @@ func (g *gateway) Migrate(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	domain, source, types, shards := g.domain, g.source, g.types, g.shards
-	layout, owner, config := binding(domain, source, types, shards)
+	domain, source, shards := g.domain, g.source, g.shards
+	layout, owner, config := binding(domain, source, shards)
 	if len(config) > maxValue {
 		return errors.New("invalid layout")
 	}
@@ -175,11 +164,6 @@ func (g *gateway) streamKeyAt(j int, kind tuple.TupleElement, ref store.StreamRe
 	return append(key, parts...).Pack()
 }
 
-func (g *gateway) accepts(ref store.StreamRef) bool {
-	_, ok := slices.BinarySearch(g.types, ref.Type)
-	return ok && valid(ref.ID)
-}
-
 func run[Tx, T any](ctx context.Context, runner func(func(Tx) (any, error)) (any, error), fn func(Tx) (*T, error)) (*T, error) {
 	result, err := runner(func(tx Tx) (any, error) {
 		if ctx.Err() != nil {
@@ -211,7 +195,7 @@ func (g *gateway) readWindow(ctx context.Context, r *v.ReadHistoryRequest, limit
 		return nil, invalid()
 	}
 	ref := streamRef(r)
-	if !g.accepts(ref) {
+	if !validStream(ref) {
 		return nil, invalid()
 	}
 	var copies func() map[uint64]*v.ClusterRecord
@@ -275,7 +259,7 @@ func (g *gateway) readWindow(ctx context.Context, r *v.ReadHistoryRequest, limit
 // or reverse order together with whether additional records remain.
 func (g *gateway) ReadStreamPage(ctx context.Context, r *v.ReadStreamPageRequest) (*v.ReadStreamPageResponse, error) {
 	ref := streamRef(r)
-	if !g.accepts(ref) {
+	if !validStream(ref) {
 		return nil, invalid()
 	}
 	after := r.GetAfterVersion()
@@ -393,7 +377,7 @@ func outcomeExpired(raw []byte, now time.Time) bool {
 }
 
 func (g *gateway) LookupDecision(ctx context.Context, r *v.LookupDecisionRequest) (*v.LookupDecisionResponse, error) {
-	if !g.accepts(streamRef(r)) || !valid(r.GetCommandId()) || !valid(r.GetCommand()) || len(r.GetPayload()) > maxValue {
+	if !validStream(streamRef(r)) || !valid(r.GetCommandId()) || !valid(r.GetCommand()) || len(r.GetPayload()) > maxValue {
 		return nil, invalid()
 	}
 
@@ -468,7 +452,7 @@ func (g *gateway) validateDecision(r *v.CommitDecisionRequest) error {
 	ref, cmd := streamRef(r), r.GetCommandId()
 	n := uint64(len(r.GetEvents()))
 	expected := r.GetExpectedVersion()
-	if !g.accepts(ref) || !valid(cmd) || !valid(r.GetCommand()) || expected > math.MaxInt64-n || n > 0 && len(r.GetRejection()) > 0 || len(r.GetPayload()) > maxValue {
+	if !validStream(ref) || !valid(cmd) || !valid(r.GetCommand()) || expected > math.MaxInt64-n || n > 0 && len(r.GetRejection()) > 0 || len(r.GetPayload()) > maxValue {
 		return invalid()
 	}
 	if n > 0 {
@@ -498,6 +482,8 @@ func (g *gateway) CommitDecision(ctx context.Context, r *v.CommitDecisionRequest
 	return g.commitStamped(ctx, r)
 }
 
+func validStream(ref store.StreamRef) bool { return cellatomic.ValidStream(ref.Type, ref.ID) }
+
 func valid(s string) bool { return cellatomic.ValidName(s) }
 
 // compactPosition validates a scoped token before storing it in SQL.
@@ -510,22 +496,16 @@ func (g *gateway) compactPosition(rec *v.ClusterRecord) ([]byte, error) {
 	return append([]byte{byte(j)}, s.Bytes()...), nil
 }
 
-func binding(domain, source string, types []string, shards int) (fdb.Key, fdb.Key, []byte) {
-	config := tuple.Tuple{18, source, shards}
-	for _, typ := range types {
-		config = append(config, typ)
-	}
+func binding(domain, source string, shards int) (fdb.Key, fdb.Key, []byte) {
+	config := tuple.Tuple{19, source, shards}
 	return tuple.Tuple{"dense", "layout", domain}.Pack(), tuple.Tuple{"dense", "source", source}.Pack(), config.Pack()
 }
-
-// StreamTypes returns the types bound to the domain.
-func (g *gateway) StreamTypes() []string { return slices.Clone(g.types) }
 
 // Check verifies that storage still has the expected layout and source and
 // that the log audit has not halted the cell.
 func (g *gateway) Check(ctx context.Context) error {
 	_, err := run(ctx, g.db.ReadTransact, func(tx fdb.ReadTransaction) (*struct{}, error) {
-		layoutKey, ownerKey, config := binding(g.domain, g.source, g.types, g.shards)
+		layoutKey, ownerKey, config := binding(g.domain, g.source, g.shards)
 		layout, owner, audit := tx.Get(layoutKey), tx.Get(ownerKey), tx.Get(g.auditKey())
 		if !bytes.Equal(layout.MustGet(), config) || string(owner.MustGet()) != g.domain {
 			return nil, gap()

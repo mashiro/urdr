@@ -1,5 +1,3 @@
-//go:build fdb
-
 package foundationdb
 
 import (
@@ -16,6 +14,7 @@ import (
 	"github.com/apple/foundationdb/bindings/go/src/fdb"
 	"github.com/jackc/pgx/v5/pgxpool"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/internal/testutil/fdbtest"
 	"github.com/mashiro/urdr/store"
 	"github.com/mashiro/urdr/store/foundationdb/internal/history"
 	"google.golang.org/protobuf/proto"
@@ -35,12 +34,13 @@ func (c *testClock) Now() time.Time      { return time.Unix(0, c.ns.Load()) }
 func (c *testClock) Set(t time.Time)     { c.ns.Store(t.UnixNano()) }
 func (c *testClock) Add(d time.Duration) { c.ns.Add(int64(d)) }
 
-// openCart binds a two-shard cart gateway to one durable layout-18 database.
+// openCart binds a two-shard cart gateway to one durable layout-19 database.
 func openCart(path, domain, source string) (*gateway, error) {
-	return openGateway(path, domain, source, 2, "cart")
+	return openGateway(path, domain, source, 2)
 }
 
 func TestCells(t *testing.T) {
+	fdbtest.RequireClusters(t)
 	a, err := openCart("/tmp/4500.cluster", "left", "A")
 	if err != nil {
 		t.Fatal(err)
@@ -90,6 +90,7 @@ func decision(id, key string, expected uint64, n int) *v.CommitDecisionRequest {
 }
 
 func TestPacket(t *testing.T) {
+	fdbtest.RequireClusters(t)
 	ctx := t.Context()
 	g, e := openCart("/tmp/4500.cluster", "packet", "packet")
 	if e != nil {
@@ -126,6 +127,7 @@ func TestPacket(t *testing.T) {
 }
 
 func TestRecovery(t *testing.T) {
+	fdbtest.RequireClusters(t)
 	ctx := t.Context()
 	clk := newTestClock(time.Now())
 	reopen := func() *gateway {
@@ -213,8 +215,61 @@ func TestRecovery(t *testing.T) {
 	}
 }
 
+func TestRecentEvents(t *testing.T) {
+	fdbtest.RequireClusters(t)
+	ctx := t.Context()
+	g, err := openCart("/tmp/4500.cluster", "recent", "recent")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.CommitDecision(ctx, decision("one", "add", 0, 1)); err != nil {
+		t.Fatal(err)
+	}
+	g.tail = new(recentEvents)
+	read := func(t *testing.T) *v.ClusterRecord {
+		t.Helper()
+		page, err := g.ReadHistory(ctx, v.ReadHistoryRequest_builder{StreamType: "cart", StreamId: "one"}.Build())
+		if err != nil || len(page.GetRecords()) != 1 {
+			t.Fatalf("ReadHistory = %v, %v", page, err)
+		}
+		return page.GetRecords()[0]
+	}
+	want := read(t)
+	g.tail.put(proto.CloneOf(want))
+	got := read(t)
+	if !proto.Equal(got, want) || g.tail.hits.Load() != 1 {
+		t.Fatalf("read = %v, hits = %d, want the cached record", got, g.tail.hits.Load())
+	}
+	got.GetEvent().SetData([]byte("changed by reader"))
+	if again := read(t); !proto.Equal(again, want) || g.tail.hits.Load() != 2 {
+		t.Fatalf("second read = %v, want an independent copy", again)
+	}
+
+	for _, tc := range []struct {
+		name   string
+		change func(*v.ClusterRecord)
+	}{
+		{"type", func(r *v.ClusterRecord) { r.SetStreamType("task") }},
+		{"id", func(r *v.ClusterRecord) { r.SetStreamId("two") }},
+		{"version", func(r *v.ClusterRecord) { r.SetVersion(2) }},
+		{"position", func(r *v.ClusterRecord) { r.SetPosition("stale") }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// Force a collision in the requested slot regardless of the hash.
+			other := proto.CloneOf(want)
+			tc.change(other)
+			g.tail.slot(streamRef(want)).Store(other)
+			before := g.tail.hits.Load()
+			if got := read(t); !proto.Equal(got, want) || g.tail.hits.Load() != before {
+				t.Fatalf("read = %v, want a cache miss and the original log record", got)
+			}
+		})
+	}
+}
+
 // TestIndependentBindings shows the limit of database-local ownership.
 func TestIndependentBindings(t *testing.T) {
+	fdbtest.RequireClusters(t)
 	for _, path := range []string{"/tmp/4500.cluster", "/tmp/4501.cluster"} {
 		g, err := openCart(path, "duplicated", "duplicated")
 		if err != nil {
@@ -227,6 +282,7 @@ func TestIndependentBindings(t *testing.T) {
 }
 
 func TestConcurrentReplay(t *testing.T) {
+	fdbtest.RequireClusters(t)
 	g, e := openCart("/tmp/4500.cluster", "replay", "replay")
 	if e != nil {
 		t.Fatal(e)
@@ -271,6 +327,7 @@ func TestConcurrentReplay(t *testing.T) {
 }
 
 func TestSourceScope(t *testing.T) {
+	fdbtest.RequireClusters(t)
 	ctx := t.Context()
 	db, e := pgxpool.New(ctx, "host=/var/run/postgresql user=postgres dbname=postgres")
 	if e != nil {
@@ -322,8 +379,9 @@ func TestSourceScope(t *testing.T) {
 }
 
 func TestAuditRenewal(t *testing.T) {
+	fdbtest.RequireClusters(t)
 	ctx := t.Context()
-	g, err := openGateway("/tmp/4500.cluster", "renew", "renew", 2, "cart")
+	g, err := openGateway("/tmp/4500.cluster", "renew", "renew", 2)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -353,9 +411,10 @@ func TestAuditRenewal(t *testing.T) {
 }
 
 func TestTypedPacket(t *testing.T) {
+	fdbtest.RequireClusters(t)
 	ctx := t.Context()
 	open := func() *gateway {
-		g, e := openGateway("/tmp/4500.cluster", "typed-packet", "packet-source", 1, "task", "cart")
+		g, e := openGateway("/tmp/4500.cluster", "typed-packet", "packet-source", 1)
 		if e != nil {
 			t.Fatal(e)
 		}
@@ -440,24 +499,20 @@ func TestTypedPacket(t *testing.T) {
 }
 
 func TestShardBoundary(t *testing.T) {
+	fdbtest.RequireClusters(t)
 	const file = "/tmp/4500.cluster"
 	for _, n := range []int{-1, 0, 257} {
-		if _, e := openGateway(file, "bounds", "bounds", n, "cart"); e == nil {
+		if _, e := openGateway(file, "bounds", "bounds", n); e == nil {
 			t.Fatal(n)
 		}
 	}
-	for _, types := range [][]string{nil, {""}, {"cart", "cart"}} {
-		if _, e := openGateway(file, "bounds", "bounds", 256, types...); e == nil {
-			t.Fatal(types)
-		}
-	}
-	g, e := openGateway(file, "bounds", "bounds", 256, "cart")
+	g, e := openGateway(file, "bounds", "bounds", 256)
 	if e != nil {
 		t.Fatal(e)
 	}
 	ctx := t.Context()
 	bad := decision("same", "key", 0, 1)
-	bad.SetStreamType("unknown")
+	bad.SetStreamType("bad\x00type")
 	if _, e = g.client().CommitDecision(ctx, bad); connect.CodeOf(e) != connect.CodeInvalidArgument {
 		t.Fatal(e)
 	}
@@ -492,6 +547,7 @@ func TestShardBoundary(t *testing.T) {
 }
 
 func TestCommitDecisionContextAndValidation(t *testing.T) {
+	fdbtest.RequireClusters(t)
 	ctx := t.Context()
 	g, err := openCart("/tmp/4500.cluster", "ctx-val", "ctx-val")
 	if err != nil {
@@ -540,11 +596,12 @@ func TestCommitDecisionContextAndValidation(t *testing.T) {
 }
 
 func TestAuditIncrementalMonotonicAndHalt(t *testing.T) {
+	fdbtest.RequireClusters(t)
 	ctx := t.Context()
 	base := time.Now().Truncate(time.Microsecond)
 	clk := newTestClock(base)
 	open := func() *gateway {
-		g, err := openGateway("/tmp/4501.cluster", "inc-audit", "inc-audit", 2, "cart")
+		g, err := openGateway("/tmp/4501.cluster", "inc-audit", "inc-audit", 2)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -666,10 +723,11 @@ func TestAuditIncrementalMonotonicAndHalt(t *testing.T) {
 }
 
 func TestHistoryReverseRenewAndReplay(t *testing.T) {
+	fdbtest.RequireClusters(t)
 	ctx := t.Context()
 	base := time.Now().Truncate(time.Microsecond)
 	clk := newTestClock(base)
-	g, err := openGateway("/tmp/4500.cluster", "enh-238", "enh-238", 2, "cart", "task")
+	g, err := openGateway("/tmp/4500.cluster", "enh-238", "enh-238", 2)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -766,8 +824,9 @@ func TestHistoryReverseRenewAndReplay(t *testing.T) {
 }
 
 func TestSnapshotPersistence(t *testing.T) {
+	fdbtest.RequireClusters(t)
 	ctx := t.Context()
-	g, err := openGateway("/tmp/4501.cluster", "snap-238", "snap-238", 2, "cart")
+	g, err := openGateway("/tmp/4501.cluster", "snap-238", "snap-238", 2)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -828,12 +887,13 @@ func TestSnapshotPersistence(t *testing.T) {
 }
 
 func TestOutcomeRetentionAndPurge(t *testing.T) {
+	fdbtest.RequireClusters(t)
 	ctx := t.Context()
 	base := time.Now().Truncate(time.Second)
 	clk := newTestClock(base)
 
 	// 1. Default retention=0: explicit outcomes stay forever, ephemeral outcomes expire after 1h and get purged across shards.
-	g, err := openGateway("/tmp/4500.cluster", "ret-default", "ret-default", 8, "cart")
+	g, err := openGateway("/tmp/4500.cluster", "ret-default", "ret-default", 8)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -889,7 +949,7 @@ func TestOutcomeRetentionAndPurge(t *testing.T) {
 	// 2. Explicit retention=10m: outcome expires, can be reused with a new payload, and purging
 	// the old expiry index entry must NOT delete the newer reused outcome.
 	clk.Set(base)
-	g2, err := openGatewayWithOptions("/tmp/4501.cluster", "ret-explicit", "ret-explicit", 2, []string{"cart"}, WithOutcomeRetention(10*time.Minute))
+	g2, err := openGatewayWithOptions("/tmp/4501.cluster", "ret-explicit", "ret-explicit", 2, WithOutcomeRetention(10*time.Minute))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -927,8 +987,9 @@ func TestOutcomeRetentionAndPurge(t *testing.T) {
 }
 
 func TestGroupCommitIsolatesStreamCorruption(t *testing.T) {
+	fdbtest.RequireClusters(t)
 	ctx := t.Context()
-	g, err := openGateway("/tmp/4500.cluster", "group-isolate", "group-isolate", 2, "cart")
+	g, err := openGateway("/tmp/4500.cluster", "group-isolate", "group-isolate", 2)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -953,10 +1014,11 @@ func TestGroupCommitIsolatesStreamCorruption(t *testing.T) {
 }
 
 func TestRenewGrantMaxAgeCap(t *testing.T) {
+	fdbtest.RequireClusters(t)
 	ctx := t.Context()
 	base := time.Now().Truncate(time.Second)
 	clk := newTestClock(base)
-	g, err := openGatewayWithOptions("/tmp/4501.cluster", "grant-cap", "grant-cap", 2, []string{"cart"}, WithMaxGrantAge(25*time.Second))
+	g, err := openGatewayWithOptions("/tmp/4501.cluster", "grant-cap", "grant-cap", 2, WithMaxGrantAge(25*time.Second))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -984,6 +1046,7 @@ func TestRenewGrantMaxAgeCap(t *testing.T) {
 }
 
 func TestOperatorReadsDuringAuditHalt(t *testing.T) {
+	fdbtest.RequireClusters(t)
 	ctx := t.Context()
 	g, err := openCart("/tmp/4500.cluster", "audit-inspection", "audit-inspection")
 	if err != nil {

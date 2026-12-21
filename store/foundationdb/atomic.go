@@ -1,5 +1,3 @@
-//go:build fdb
-
 package foundationdb
 
 import (
@@ -17,10 +15,6 @@ import (
 	"github.com/mashiro/urdr/internal/cellatomic"
 	"github.com/mashiro/urdr/store"
 )
-
-func (g *gateway) acceptsAtomic(typ, id string) bool {
-	return g.accepts(store.StreamRef{Type: typ, ID: id})
-}
 
 // pairDigest binds the second stream even when the caller chooses its ID
 // independently of the serialized command. The first stream owns the key.
@@ -83,7 +77,7 @@ func (g *gateway) atomicOutcome(refs []store.StreamRef, raw []byte, name string,
 }
 
 func (g *gateway) LookupAtomic(ctx context.Context, r *v.LookupAtomicRequest) (*v.LookupAtomicResponse, error) {
-	refs, err := cellatomic.Lookup(r, g.acceptsAtomic)
+	refs, err := cellatomic.Lookup(r)
 	if err != nil {
 		return nil, err
 	}
@@ -108,7 +102,7 @@ func (c *client) CommitAtomic(ctx context.Context, r *v.CommitAtomicRequest) (*v
 // CommitAtomic uses a separate transaction. It never joins a packet of
 // independent commands. All reads precede the shared versionstamp.
 func (g *gateway) CommitAtomic(ctx context.Context, r *v.CommitAtomicRequest) (*v.CommitAtomicResponse, error) {
-	if err := cellatomic.Validate(r, g.acceptsAtomic); err != nil {
+	if err := cellatomic.Validate(r); err != nil {
 		return nil, err
 	}
 	ds := r.GetDecisions()

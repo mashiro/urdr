@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# Both go tool cover and octocov take the union of duplicate blocks in set mode.
+set -euo pipefail
+for profile in "$@"; do
+    if [[ $(head -n 1 "$profile") != "mode: set" ]]; then
+        echo "Expected a set coverage profile in $profile" >&2
+        exit 1
+    fi
+done
+echo "mode: set"
+tail -q -n +2 "$@" |
+    grep -v -e '/gen/' -e '/examples/' -e '/celltest/' -e '/publishtest/'

@@ -22,9 +22,5 @@ else
     cover packages $(go list ./... | grep -v '/tests$')
     cover tests -coverpkg=./... ./tests
 fi
-{
-    echo "mode: set"
-    tail -q -n +2 "$profiles"/*.out |
-        grep -v -e '/gen/' -e '/examples/' -e '/celltest/' -e '/publishtest/'
-} >coverage.out
+scripts/merge-coverage "$profiles"/*.out >coverage.out
 go tool cover -func=coverage.out | tail -n 1

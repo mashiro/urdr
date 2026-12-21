@@ -1,5 +1,3 @@
-//go:build fdb
-
 package foundationdb
 
 import (
@@ -41,7 +39,7 @@ func (g *gateway) pendingDelete(tx fdb.ReadTransaction, j int) (*deletion, error
 		return nil, nil
 	}
 	var d deletion
-	if json.Unmarshal(raw, &d) != nil || !g.accepts(d.Ref) || g.shard(d.Ref) != j {
+	if json.Unmarshal(raw, &d) != nil || !validStream(d.Ref) || g.shard(d.Ref) != j {
 		return nil, gap()
 	}
 	n, err := g.headNumber(d.Head)
@@ -66,7 +64,7 @@ func (g *gateway) deletingRef(tx fdb.ReadTransaction, j int, counter []byte) (st
 // that checks the last acknowledged position. Retries and later deletions
 // on the same shard finish an interrupted sweep before starting another.
 func (g *gateway) DeleteStream(ctx context.Context, r *v.DeleteStreamRequest) (*v.DeleteStreamResponse, error) {
-	if err := cellatomic.CheckDelete(r, g.acceptsAtomic); err != nil {
+	if err := cellatomic.CheckDelete(r); err != nil {
 		return nil, err
 	}
 	ref := cellatomic.Ref(r)

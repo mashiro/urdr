@@ -1,9 +1,15 @@
 # FoundationDB domains and shards
 
-Build with `go build -tags=fdb`, cgo enabled and FoundationDB 8.0.1
-C headers and client library installed. Use the matching server and
-[Go binding](https://github.com/apple/foundationdb/tree/8.0.1/bindings/go)
-pinned in go.mod. Ordinary builds and PostgreSQL Apps need none of these.
+Building either FoundationDB package or checking the entire repository
+requires cgo, a C compiler, the C headers and the native client library.
+Install the [FoundationDB 8.0.1 client package](https://github.com/apple/foundationdb/releases/tag/8.0.1)
+for your platform. On macOS the package supplies the headers under
+`/usr/local/include/foundationdb` and `libfdb_c.dylib` under `/usr/local/lib`.
+On a disposable Debian or Ubuntu runner, `sudo scripts/install-fdb-client`
+verifies the client package against the [pinned hashes](../tools/fleet/fdb-release.sh)
+and installs its files. The client library must also be available at runtime.
+Use the matching server and [Go binding](https://github.com/apple/foundationdb/tree/8.0.1/bindings/go)
+pinned in go.mod. The CLI and PostgreSQL applications need none of these.
 
 The 8.0.1 binding supports API versions 200 through 800. The client
 and its C placement probe retain API 740 to preserve process-wide
@@ -18,14 +24,12 @@ The Go binding caches database handles by cluster file. Use a dedicated
 cluster file because Open sets a five-second transaction timeout and a
 retry limit of 20 on that handle. Reuse the client across requests.
 
-For [startup through package backend](API.md#choosing-a-database-at-startup),
-`backend.FoundationDB.Open` forwards `Options` to `foundationdb.OpenWithOptions`
-and passes the client to `urdr.New`. Set `WithOutcomeRetention`
-and `WithMaxGrantAge` from the foundationdb package there; the options
-build without the tag. PostgreSQL takes `postgres.WithOutcomeRetention`
-with the same meaning. Without the tag, `backend.FoundationDB.Open`
-returns an error wrapping `errors.ErrUnsupported`. `App.Close` cancels queue
-watches and leaves the shared handle and domain binding intact. The App supports reactions, steps,
+For [application startup](API.md#choosing-a-database-by-import), use
+`run/foundationdb.Open` or pass a configured `Driver.Open` method.
+Set `Driver.Options` with `WithOutcomeRetention` and `WithMaxGrantAge`
+from `store/foundationdb`. The runner closes the Cell after the App,
+canceling queue watches and leaving the shared handle and binding intact.
+The App supports reactions, steps,
 timers and the admin service. The standalone console reads the Cell
 registry and its durable operator requests.
 
@@ -48,7 +52,7 @@ import (
 )
 
 func create(ctx context.Context, file, id, commandID string) error {
-    client, err := foundationdb.Open(file, "work", "work-east-1", 64, "cart", "task")
+    client, err := foundationdb.Open(file, "work", "work-east-1", 64)
     if err != nil {
         return err
     }
@@ -73,11 +77,11 @@ See [TestTasks and TestRelayAndSaga](../store/foundationdb/client_test.go) for
 two writers, a lost response, a cold `State` read, `Observe`, `ObserveTo`,
 cross-stream sagas with `SendDelivery` and `Delivery.EffectKey`, broker outbox
 relays (`NewRelay`, `Publish`, `Relay.Await`), `Run`, `Await`, `App.Status`,
-`urdrtest.Settle`, and `foundationdb.Audit`. To serve that same domain over HTTP, build
-`go build -tags=fdb ./cmd/urdr` with the native client and use
-[`urdr server`](API.md#independent-storage-service). A client of that
-server needs no FoundationDB binding. The server verifies the domain before
-serving. Closing the cell keeps the shared database handle alive.
+`urdrtest.Settle`, and `foundationdb.Audit`. To serve that same domain over HTTP,
+[mount `cluster.Handler(client)`](API.md#independent-storage-service)
+after migration. A client of that server needs no FoundationDB binding.
+`Open` verifies the domain before serving. Closing the Cell keeps the
+shared database handle alive.
 
 The returned `urdr.Cell` implements all
 `ClusterService` operations directly (`ReadHistory`, `ReadStreamPage`,
@@ -93,7 +97,7 @@ outcomes after one hour or the configured retention, whichever is shorter (use `
 redelivered command with the same key executes again, so size retention above
 your maximum retry and redelivery window). For fast unit and integration tests
 without a running FoundationDB server or cgo, pass
-`urdrtest.NewCluster(streamTypes...)` to `urdr.New`. On FoundationDB, `App.Migrate`
+`urdrtest.NewCluster()` to `urdr.New`. On FoundationDB, `App.Migrate`
 reapplies the binding check used by Open. `App.Check` verifies the durable binding and
 fails with `DataLoss` if the log audit has halted the cell; it does not certify
 delivery progress.
@@ -108,8 +112,8 @@ the committed versionstamp. A wait covers both shards.
 A claim uses a forward key under the shard of the namespace and value,
 plus a reverse key under the stream's shard. Lookup reads the forward
 key, then checks the owner's namespace generation and stream-wide
-invalidation marker at the same read version. Generation zero uses the
-original layout 18 keys. Later reverse keys include the generation before
+invalidation marker at the same read version. Generation zero omits the
+generation field. Later reverse keys include the generation before
 the namespace. Commands with claims run outside the packet. They read
 the values named by the command and their generations with conflict
 tracking. When two streams race for a value, one can win. The loser
@@ -130,7 +134,7 @@ reverse entry in the same transaction. Conflicting claims force a retry.
 A committed page leaves the next page at the front of the range. A watch
 on the wake counter suppresses idle database transactions.
 
-Cell state uses the shard prefix of layout 18. Timer entries and their
+Cell state uses the shard prefix of layout 19. Timer entries and their
 due indexes share the shard selected by the timer name. Steps, skips and
 failures live on the event shard. A pause or resume updates the subscriber
 lanes and writes one generation marker and one audit entry on shard zero.
@@ -154,7 +158,7 @@ wakeups, even though an idle poll with a live watch needs no transaction.
 
 ## Local diagnostics
 
-With the `fdb` build tag, obtain `inspector, ok := cell.(foundationdb.Inspector)`
+Obtain `inspector, ok := cell.(foundationdb.Inspector)`
 from a Cell opened by `foundationdb.Open` or `OpenWithOptions`. Check `ok` when
 the Cell may come from another source. The HTTP client does not expose these
 diagnostics.
@@ -194,11 +198,11 @@ passing them to handlers. Repeat an interrupted deletion to finish it.
 
 ## Write and delivery limits
 
-Open atomically binds layout 18, a durable source ID, 1–256 shards and
-a nonempty set of distinct stream types to the domain. Reordering the
-types is safe. Changing the set, source or shard count fails on reopen.
+Open atomically binds layout 19, a durable source ID and 1–256 shards
+to the domain. Changing the source or shard count fails on reopen.
+Adding a stream type with `urdr.NewStream` leaves the binding unchanged.
 Use a fresh domain and source for a new layout. There is no migration
-from layout 17 or earlier and no live resharding. Names and IDs must be nonempty UTF-8
+from layout 18 or earlier and no live resharding. Names and IDs must be nonempty UTF-8
 of at most 512 bytes without NUL. If a previous build stored stream IDs
 containing NUL, rebuild the data in a fresh domain with valid IDs before
 upgrading. Such records fail delivery validation and can halt the domain

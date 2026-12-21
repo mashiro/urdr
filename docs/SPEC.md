@@ -15,15 +15,11 @@ ordered by shard. Stream listings use the storage implementation's order.
 Storage-specific diagnostics such as FoundationDB key placement are optional
 and outside the shared Cell contract.
 
-The optional [run package](API.md#choosing-a-database-at-startup) selects
-one explicitly registered driver by URL. It opens the Cell, builds the App,
-migrates and checks it before serving, and closes the App before the Cell.
-Applications can also control these steps directly.
-
-The [backend package](API.md#choosing-a-database-at-startup) opens either
-configuration as an App and passes retention options to the selected Cell.
-`App.Close` releases storage the backend opened. An App constructed with
-`urdr.New(cell)` leaves the caller responsible for closing the Cell.
+The optional [run package](API.md#choosing-a-database-by-import) passes
+`DATABASE_URL` to the opener supplied by the application. It opens the
+Cell, builds the App, migrates and checks it before serving, and closes
+the App before the Cell. Applications can control these steps directly.
+With `urdr.New(cell)` the caller is responsible for closing the Cell.
 Opening an App does not move data or change ownership.
 
 ## 1. Requirements
@@ -34,6 +30,9 @@ Opening an App does not move data or change ownership.
 - **Horizontally scalable, easy to operate**: one container and one Go
   process is a complete local deployment. Multiple stateless Go processes
   can share one Cell. An App uses a single log. No mandatory sidecar.
+- **Grows with a shop**: a shop can start on one node and grow within one
+  FoundationDB cluster without rewriting its business logic. Independent
+  shops own their storage and workers.
 - **Go**.
 - **Clients call commands and queries over Connect** (connect-go v2), or
   through another web framework's handlers, which call them as Go
@@ -287,28 +286,37 @@ them using replay and receipts. See [OPERATIONS.md](OPERATIONS.md).
 
 ## Not in scope
 
-An automatic deployment/control plane (process discovery and partition migration),
-exactly-once publishing to an external broker (two-phase commit with the
-broker), durable multi-event workflow coroutines (use events, reactors,
-steps, and timers), and tag-based dynamic consistency boundaries (DCB).
-
+- An automatic deployment/control plane (process discovery and partition
+  migration).
+- Exactly-once publishing to an external broker (two-phase commit with the
+  broker).
+- Durable multi-event workflow coroutines (use events, reactors, steps, and
+  timers).
+- Tag-based dynamic consistency boundaries (DCB).
+- Archiving tiers and crypto-shredding.
+- Moving a log between databases (export and import it offline, outside
+  urdr).
+- Adapters for an application's own database.
 
 ## Connected storage
 
 The application owns the typed decision and projection.
 [`cluster.Handler`](API.md#independent-storage-service) exposes one
 `urdr.Cell` to trusted Apps over HTTP. The server initializes storage.
-Both PostgreSQL and FoundationDB bind the stream types and shard count
-when opening a cell. A command ID identifies a decision on one logical
-stream, including its type and ID. For an ordered pair the first stream
+PostgreSQL and FoundationDB keep the source and shard count fixed.
+Only `urdr.NewStream` declares stream types. Adding a type leaves existing
+data in place and requires no change to the Cell or its configuration.
+A command ID identifies a decision on one logical stream, including its
+type and ID. For an ordered pair the first stream
 owns the command ID. The outcome includes the second stream and both
 versions. A command checks a stream even if it emits no events for it.
 PostgreSQL stores each subscriber's
 grant and checkpoint in the event database. Pull locks only a candidate
 lane, and a successful Ack advances it only for a current unexpired grant.
-An expired grant allows redelivery. Each backend can serve a cell through
-`urdr server`. Closing a cell releases the resources it owns.
-Clients fetch the stream types, source identity, position format and shard
+An expired grant allows redelivery. An application can expose either Cell
+with `cluster.Handler` and connect to it with `urdr.Connect`. Closing a Cell
+releases the resources it owns.
+Clients fetch the source identity, position format and shard
 count at connection time. They can compare positions within a shard and
 identify the shard of an event without contacting the server.
 The App can reuse an immutable prefix of the stream. A current read always

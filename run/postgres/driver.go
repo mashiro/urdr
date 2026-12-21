@@ -3,14 +3,15 @@ package postgres
 
 import (
 	"context"
-	"errors"
+	"fmt"
 	"net/url"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/mashiro/urdr"
-	"github.com/mashiro/urdr/run"
+	"github.com/mashiro/urdr/run/internal/dburl"
 	"github.com/mashiro/urdr/store/postgres"
 )
 
@@ -22,17 +23,18 @@ type Driver struct {
 	Options  []postgres.Option
 }
 
-// Schemes returns both PostgreSQL URL spellings.
-func (Driver) Schemes() []string { return []string{"postgres", "postgresql"} }
-
-func (d Driver) poolConfig(u *url.URL) (*pgxpool.Config, error) {
+func (d Driver) poolConfig(raw string) (*pgxpool.Config, error) {
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "postgres" && u.Scheme != "postgresql") || !strings.HasPrefix(raw, u.Scheme+"://") {
+		return nil, fmt.Errorf("%w: expected postgres://host/db or postgresql://host/db", dburl.ErrInvalid)
+	}
 	query, err := url.ParseQuery(u.RawQuery)
 	if err != nil || u.Fragment != "" {
-		return nil, errors.New("invalid PostgreSQL URL")
+		return nil, fmt.Errorf("%w: malformed PostgreSQL query or unexpected fragment", dburl.ErrInvalid)
 	}
 	cfg, err := pgxpool.ParseConfig(u.String())
 	if err != nil {
-		return nil, errors.New("invalid PostgreSQL connection settings")
+		return nil, fmt.Errorf("%w: check PostgreSQL connection settings", dburl.ErrInvalid)
 	}
 	if d.MaxConns > 0 && !query.Has("pool_max_conns") {
 		cfg.MaxConns = d.MaxConns
@@ -41,22 +43,25 @@ func (d Driver) poolConfig(u *url.URL) (*pgxpool.Config, error) {
 	return cfg, nil
 }
 
-// ParseURL validates pool settings before opening a connection.
-func (d Driver) ParseURL(u *url.URL) (run.OpenCell, error) {
-	cfg, err := d.poolConfig(u)
+// Open opens a PostgreSQL Cell with the default driver settings.
+func Open(ctx context.Context, raw string) (urdr.Cell, error) {
+	return Driver{}.Open(ctx, raw)
+}
+
+// Open validates the URL before creating a dedicated pool owned by the Cell.
+func (d Driver) Open(ctx context.Context, raw string) (cell urdr.Cell, err error) {
+	cfg, err := d.poolConfig(raw)
 	if err != nil {
 		return nil, err
 	}
-	return func(ctx context.Context, types []string) (cell urdr.Cell, err error) {
-		pool, err := pgxpool.NewWithConfig(ctx, cfg)
-		if err != nil {
-			return nil, err
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if cell == nil {
+			pool.Close()
 		}
-		defer func() {
-			if cell == nil {
-				pool.Close()
-			}
-		}()
-		return postgres.NewCell(ctx, pool, types, d.Options...)
-	}, nil
+	}()
+	return postgres.NewCell(ctx, pool, d.Options...)
 }

@@ -1,5 +1,3 @@
-//go:build fdb
-
 package foundationdb_test
 
 import (
@@ -10,6 +8,8 @@ import (
 	"time"
 
 	"connectrpc.com/connect/v2"
+	"github.com/apple/foundationdb/bindings/go/src/fdb"
+	"github.com/apple/foundationdb/bindings/go/src/fdb/tuple"
 	"google.golang.org/protobuf/proto"
 
 	"github.com/mashiro/urdr"
@@ -17,6 +17,7 @@ import (
 	"github.com/mashiro/urdr/examples/starter/tasks"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	load "github.com/mashiro/urdr/internal/gen/urdrtest/load/v1"
+	"github.com/mashiro/urdr/internal/testutil/fdbtest"
 	"github.com/mashiro/urdr/internal/testutil/loadcart"
 	"github.com/mashiro/urdr/publish"
 	"github.com/mashiro/urdr/store/foundationdb"
@@ -42,20 +43,91 @@ func (c *interrupted) CommitDecision(ctx context.Context, req *v.CommitDecisionR
 	return out, err
 }
 
+func TestMaxGrantAge(t *testing.T) {
+	fdbtest.RequireClusters(t)
+	ctx := t.Context()
+	open := func(age time.Duration) urdr.Cell {
+		c, err := foundationdb.OpenWithOptions("/tmp/4500.cluster", "public-grant", "public-grant", 1,
+			foundationdb.WithMaxGrantAge(age))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	capped, unlimited := open(time.Nanosecond), open(0)
+	stream := urdr.NewStream[tasks.Task, *task.TaskEvent](urdr.New(capped), "task")
+	create := task.NewTaskServiceCreateTaskCommand(stream, tasks.Task.Create)
+	result, err := create.Execute(ctx, task.CreateTaskRequest_builder{TaskId: "one", Title: "first"}.Build())
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := capped.Pull(ctx, v.PullRequest_builder{Subscriber: "reader"}.Build())
+	if err != nil || p.GetGrantId() == "" || len(p.GetRecords()) != 1 || p.GetRecords()[0].GetPosition() != result.Token {
+		t.Fatalf("Pull = %v, %v", p, err)
+	}
+	if p.GetMaxAgeMillis() != 1 {
+		t.Fatalf("grant age = %d ms, want the minimum advertised 1 ms", p.GetMaxAgeMillis())
+	}
+	req := v.RenewGrantRequest_builder{Subscriber: "reader", GrantId: p.GetGrantId()}.Build()
+	if _, err := capped.RenewGrant(ctx, req); connect.CodeOf(err) != connect.CodeAborted {
+		t.Fatalf("renew past the cap = %v, want Aborted", err)
+	}
+	// The same grant is still current and its lease has not expired.
+	if renewed, err := unlimited.RenewGrant(ctx, req); err != nil || renewed.GetGrantId() != p.GetGrantId() {
+		t.Fatalf("renew without a cap = %v, %v", renewed, err)
+	}
+}
+
+func TestHaltedSubscriberProgress(t *testing.T) {
+	fdbtest.RequireClusters(t)
+	ctx := t.Context()
+	const file, domain = "/tmp/4500.cluster", "halted-progress"
+	c, err := foundationdb.Open(file, domain, domain, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Corrupt just one shard. Audit replaces the damaged lane with a halt.
+	db, err := fdb.OpenDatabase(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Transact(func(tx fdb.Transaction) (any, error) {
+		tx.Set(tuple.Tuple{[]byte(domain), 0, "lane", "broken"}, []byte("corrupt"))
+		return nil, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := foundationdb.Audit(ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Pull(ctx, v.PullRequest_builder{Subscriber: "broken"}.Build()); connect.CodeOf(err) != connect.CodeDataLoss {
+		t.Fatalf("Pull = %v, want DataLoss", err)
+	}
+	ps, err := c.SubscriberProgress(ctx, []string{"broken", "healthy"})
+	if err != nil || len(ps) != 2 {
+		t.Fatalf("SubscriberProgress = %+v, %v", ps, err)
+	}
+	if p := ps[0]; p.Name != "broken" || !p.Stopped || connect.CodeOf(p.Err) != connect.CodeDataLoss {
+		t.Fatalf("halted subscriber = %+v, want Stopped and DataLoss", p)
+	}
+	if p := ps[1]; p.Name != "healthy" || p.Stopped || p.Err != nil {
+		t.Fatalf("unaffected subscriber = %+v", p)
+	}
+}
+
 func TestTasks(t *testing.T) {
+	fdbtest.RequireClusters(t)
 	ctx, cancel := context.WithTimeout(urdr.WithActor(t.Context(), "owner"), 10*time.Second)
 	defer cancel()
 	open := func() urdr.Cell {
-		client, err := foundationdb.Open("/tmp/4500.cluster", "tasks", "tasks-a", 2, "task")
+		client, err := foundationdb.Open("/tmp/4500.cluster", "tasks", "tasks-a", 2)
 		if err != nil {
 			t.Fatal(err)
 		}
 		return client
 	}
 	peer := urdr.NewStream[tasks.Task, *task.TaskEvent](urdr.New(open()), "task")
-	if _, err := foundationdb.Open("/tmp/4500.cluster", "tasks", "tasks-a", 2, "other"); err == nil {
-		t.Fatal("rebound stream type")
-	}
+
 	id := urdr.NewID()
 	create := task.NewTaskServiceCreateTaskCommand(peer, tasks.Task.Create)
 	first, err := create.Execute(ctx, task.CreateTaskRequest_builder{TaskId: id, Title: "first", CommandId: urdr.NewID()}.Build())
@@ -131,24 +203,23 @@ func TestTasks(t *testing.T) {
 }
 
 func TestDomain(t *testing.T) {
+	fdbtest.RequireClusters(t)
 	const file = "/tmp/4500.cluster"
 	for _, n := range []int{1, 2, 3, 256} {
 		t.Run(strconv.Itoa(n), func(t *testing.T) {
 			domain := "typed" + strconv.Itoa(n)
-			open := func(types ...string) *urdr.App {
-				c, e := foundationdb.Open(file, domain, domain, n, types...)
+			open := func() *urdr.App {
+				c, e := foundationdb.Open(file, domain, domain, n)
 				if e != nil {
 					t.Fatal(e)
 				}
 				return urdr.New(c)
 			}
-			app := open("task", "cart")
-			if _, e := foundationdb.Open(file, domain, domain, 257-n, "task", "cart"); e == nil {
+			app := open()
+			if _, e := foundationdb.Open(file, domain, domain, 257-n); e == nil {
 				t.Fatal("changed shards")
 			}
-			if _, e := foundationdb.Open(file, domain, domain, n, "task"); e == nil {
-				t.Fatal("changed types")
-			}
+
 			ctx, cancel := context.WithTimeout(urdr.WithActor(t.Context(), "owner"), 20*time.Second)
 			defer cancel()
 			id, key := urdr.NewID(), urdr.NewID()
@@ -166,7 +237,7 @@ func TestDomain(t *testing.T) {
 			if e != nil || y.Version != 1 || x.Token == y.Token {
 				t.Fatal(y, e)
 			}
-			cold := open("cart", "task")
+			cold := open()
 			if e := cold.Check(ctx); e != nil {
 				t.Fatal(e)
 			}
@@ -212,10 +283,11 @@ func (p *fdbMemPublisher) Publish(_ context.Context, msgs []publish.Message) err
 }
 
 func TestRelayAndSaga(t *testing.T) {
+	fdbtest.RequireClusters(t)
 	ctx, cancel := context.WithTimeout(urdr.WithCorrelationID(urdr.WithActor(t.Context(), "owner"), "fdb-corr"), 15*time.Second)
 	defer cancel()
 
-	client, err := foundationdb.Open("/tmp/4501.cluster", "relay-saga", "relay-saga", 4, "task")
+	client, err := foundationdb.Open("/tmp/4501.cluster", "relay-saga", "relay-saga", 4)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -238,7 +310,7 @@ func TestRelayAndSaga(t *testing.T) {
 		if d.ID == "src-taken" {
 			targetID = "mirror-taken"
 		}
-		if d.EffectKey("mirror") != d.EffectKey("mirror") {
+		if key := d.EffectKey("mirror"); key == "" || key != d.EffectKey("mirror") {
 			t.Errorf("non-deterministic EffectKey")
 		}
 		_, rej, err := create.SendDelivery(ctx, d, "mirror", task.CreateTaskRequest_builder{

@@ -133,6 +133,7 @@ func stopAfterDelivery(t *testing.T, source *fixture, delivered <-chan struct{})
 }
 
 func TestRemoteCommandRestartsAfterDelivery(t *testing.T) {
+	t.Parallel()
 	source, destination := newFixture(t), newFixture(t)
 	destination.migrate(t)
 	var calls atomic.Int32
@@ -206,7 +207,7 @@ func TestNamedRemoteEffectsSeparateReactorsAndRejectChangedPayload(t *testing.T)
 }
 
 func TestRemoteCommandWithFakeClientNeedsNoDatabase(t *testing.T) {
-	app := urdr.New(urdrtest.NewCluster(accountTypes...))
+	app := urdr.New(urdrtest.NewCluster())
 	accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
 	calls := 0
 	remote := testv1.NewAccountServiceDepositRemote(func(_ context.Context, req *testv1.DepositRequest) (*testv1.DepositResponse, error) {

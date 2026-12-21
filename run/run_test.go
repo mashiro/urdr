@@ -3,7 +3,6 @@ package run
 import (
 	"context"
 	"errors"
-	"net/url"
 	"slices"
 	"strings"
 	"testing"
@@ -12,21 +11,20 @@ import (
 	"github.com/mashiro/urdr/urdrtest"
 )
 
-type testDriver struct{ open OpenCell }
-
-func (testDriver) Schemes() []string                     { return []string{"test"} }
-func (d testDriver) ParseURL(*url.URL) (OpenCell, error) { return d.open, nil }
-
 func TestConfiguration(t *testing.T) {
 	cfg := Config{CORS: true}
 	t.Setenv("ADDR", "broken")
 	t.Setenv("CORS_ORIGINS", "*,https://example.com")
 	t.Setenv("DATABASE_URL", "postgres://user:secret@localhost/db")
 	err := Run(t.Context(), cfg)
-	for _, want := range []string{"ADDR", "CORS_ORIGINS", "DATABASE_URL", "postgres.Driver", "App", "StreamTypes"} {
+	for _, want := range []string{"ADDR", "CORS_ORIGINS", "Open", "App"} {
 		if err == nil || !strings.Contains(err.Error(), want) || strings.Contains(err.Error(), "secret") {
 			t.Errorf("want %s without secrets, got %v", want, err)
 		}
+	}
+	t.Setenv("DATABASE_URL", "")
+	if err := Run(t.Context(), cfg); err == nil || !strings.Contains(err.Error(), "DATABASE_URL") {
+		t.Fatalf("missing URL: %v", err)
 	}
 	for _, bad := range []string{"null", "https://example.com/path", "*,https://example.com", "http://localhost:80"} {
 		if _, err := corsOrigins(bad); err == nil {
@@ -68,18 +66,17 @@ func TestStartupFailures(t *testing.T) {
 		t.Run(fail, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
-			p := &probe{Cell: urdrtest.NewCluster("task"), fail: fail}
+			p := &probe{Cell: urdrtest.NewCluster(), fail: fail}
 			cfg := Config{
-				Drivers: []Driver{testDriver{func(_ context.Context, types []string) (urdr.Cell, error) {
-					if !slices.Equal(types, []string{"task"}) {
-						t.Fatal(types)
+				Open: func(_ context.Context, raw string) (urdr.Cell, error) {
+					if raw != "test://db" {
+						t.Fatal(raw)
 					}
 					if err := p.step("open"); err != nil {
 						return nil, err
 					}
 					return p, nil
-				}}},
-				StreamTypes: []string{"task"},
+				},
 				Telemetry: func(context.Context) (urdr.Option, func(context.Context) error, error) {
 					_ = p.step("start")
 					return urdr.WithCloser(appCloser{p}), func(flush context.Context) error {
@@ -122,17 +119,25 @@ func TestStartupFailures(t *testing.T) {
 	}
 }
 
-func TestDriverSelection(t *testing.T) {
-	for _, tc := range []struct{ url, want string }{
-		{"fdb://tasks?source=id&shards=2", "foundationdb.Driver"},
-		{"postgresql://localhost/db", "postgres.Driver"},
-		{"mysql://localhost/db", "mysql"},
-		{"postgres:localhost", "URL"},
-		{"test://db", "multiple"},
-	} {
-		_, err := selectDriver(tc.url, []Driver{testDriver{}, testDriver{}})
-		if err == nil || !strings.Contains(err.Error(), tc.want) {
-			t.Errorf("%s: %v", tc.url, err)
+func TestOpenReceivesDatabaseURLOrDefault(t *testing.T) {
+	// A single opener always receives the configured URL, independent of scheme.
+	cfg := Config{DefaultURL: "test://default",
+		App: func(urdr.Cell, ...urdr.Option) (*urdr.App, Server) { panic("unexpected app") },
+	}
+	for _, raw := range []string{"", "postgresql://localhost/db", "fdb://tasks?source=id&shards=2", "mysql://localhost/db"} {
+		t.Setenv("DATABASE_URL", raw)
+		want := raw
+		if raw == "" {
+			want = cfg.DefaultURL
+		}
+		cfg.Open = func(_ context.Context, got string) (urdr.Cell, error) {
+			if got != want {
+				t.Errorf("URL = %q, want %q", got, want)
+			}
+			return nil, errStartup
+		}
+		if err := Run(t.Context(), cfg); !errors.Is(err, errStartup) {
+			t.Fatal(err)
 		}
 	}
 }
@@ -150,5 +155,25 @@ func TestIfOTLP(t *testing.T) {
 	t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "http://localhost:4318")
 	if _, _, err := start(t.Context()); err != nil || !called {
 		t.Fatalf("telemetry did not start: %v", err)
+	}
+}
+
+func TestListenerAddress(t *testing.T) {
+	cfg := Config{
+		DefaultURL: "test://db",
+		Open:       func(context.Context, string) (urdr.Cell, error) { return nil, nil },
+		App:        func(urdr.Cell, ...urdr.Option) (*urdr.App, Server) { return nil, Server{} },
+	}
+	for _, tc := range []struct{ fallback, addr, want string }{
+		{"", "", ":8080"},
+		{"127.0.0.1:8080", "", "127.0.0.1:8080"},
+		{"127.0.0.1:8080", ":9091", ":9091"},
+	} {
+		t.Setenv("ADDR", tc.addr)
+		cfg.DefaultAddr = tc.fallback
+		env, err := readEnv(cfg)
+		if err != nil || env.addr != tc.want {
+			t.Errorf("default %q, ADDR %q: got %q, %v, want %q", tc.fallback, tc.addr, env.addr, err, tc.want)
+		}
 	}
 }

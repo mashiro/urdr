@@ -1,5 +1,3 @@
-//go:build fdb
-
 // Command fdbload is the Fleet's FoundationDB workload: an App that
 // serves the generated AddItem command with the public client, a
 // subscriber that stores one SQL receipt per event, and the driver that
@@ -43,7 +41,7 @@ const (
 )
 
 func open(cluster string) (urdr.Cell, error) {
-	return foundationdb.Open(cluster, domain, source, shards, "cart")
+	return foundationdb.Open(cluster, domain, source, shards)
 }
 
 // traced gives each storage call a span, which the client fills with

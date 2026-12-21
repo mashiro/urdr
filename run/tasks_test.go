@@ -1,4 +1,4 @@
-package backend_test
+package run_test
 
 import (
 	"context"
@@ -7,25 +7,22 @@ import (
 	"time"
 
 	"github.com/mashiro/urdr"
-	"github.com/mashiro/urdr/backend"
 	task "github.com/mashiro/urdr/examples/starter/gen/tasks/v1"
 	"github.com/mashiro/urdr/examples/starter/tasks"
+	"github.com/mashiro/urdr/run"
 	"github.com/mashiro/urdr/urdrtest"
 )
 
-func exercise(t *testing.T, open backend.Opener) *urdr.App {
+func exercise(t *testing.T, open run.OpenCell, raw string) *urdr.App {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
-	app, err := open.Open(ctx)
+	cell, err := open(ctx, raw)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() {
-		if err := app.Close(); err != nil {
-			t.Error(err)
-		}
-	})
+	app := urdr.New(cell, urdr.WithCloser(cell))
+	closeOnCleanup(t, app)
 	stream := urdr.NewStream[tasks.Task, *task.TaskEvent](app, "task")
 	create := task.NewTaskServiceCreateTaskCommand(stream, tasks.Task.Create)
 	r := urdr.NewReactor(app, "titles")

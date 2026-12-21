@@ -117,6 +117,9 @@ func TestNewWritesAnApplication(t *testing.T) {
 			t.Errorf("%s not written", path)
 		}
 	}
+	if !strings.Contains(files["cmd/server/main.go"], "127.0.0.1:8080") {
+		t.Error("starter must listen on loopback by default")
+	}
 	if _, ok := files["tasks/auth.go"]; ok {
 		t.Error("starter includes an authentication implementation")
 	}

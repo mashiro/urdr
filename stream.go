@@ -15,6 +15,7 @@ import (
 	"google.golang.org/protobuf/reflect/protoreflect"
 
 	v "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/internal/cellatomic"
 	"github.com/mashiro/urdr/internal/engine"
 	"github.com/mashiro/urdr/store"
 )
@@ -47,8 +48,8 @@ type Stream[S State[S, E], E proto.Message] struct {
 
 // NewStream registers a stream type.
 func NewStream[S State[S, E], E proto.Message](app *App, typ string) *Stream[S, E] {
-	if !slices.Contains(app.types, typ) {
-		panic(fmt.Sprintf("urdr: stream type %q is not served by the cluster, which serves %q", typ, app.types))
+	if !cellatomic.ValidName(typ) {
+		panic(fmt.Sprintf("urdr: invalid stream type %q", typ))
 	}
 
 	app.register("registering stream type " + typ)

@@ -324,7 +324,7 @@ func TestAStepRecordedWithAnotherResultFailsTheReaction(t *testing.T) {
 
 func TestAStepsFunctionSendsNoCommand(t *testing.T) {
 	t.Parallel()
-	app := urdr.New(urdrtest.NewCluster(accountTypes...)) // nothing runs against the store
+	app := urdr.New(urdrtest.NewCluster()) // nothing runs against the store
 	accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
 	deposit := urdr.NewCommand(accounts, (*testv1.DepositRequest).GetAccountId, Account.Deposit)
 	r := urdr.NewReactor(app, "billing")
@@ -351,7 +351,7 @@ func TestAStepsFunctionSendsNoCommand(t *testing.T) {
 // deposits a bonus named after the receipt, on an App with no store, for
 // urdrtest.React.
 func newBilling(pay *payments) (*urdr.Reactor, *urdr.Stream[Account, *testv1.AccountEvent]) {
-	app := urdr.New(urdrtest.NewCluster(accountTypes...)) // nothing runs against the store
+	app := urdr.New(urdrtest.NewCluster()) // nothing runs against the store
 	accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
 	deposit := urdr.NewCommand(accounts, (*testv1.DepositRequest).GetAccountId, Account.Deposit)
 	r := urdr.NewReactor(app, "billing")
@@ -421,7 +421,7 @@ func TestReactReturnsTheStepsGivenAsRecorded(t *testing.T) {
 
 func TestAStepNeedsAName(t *testing.T) {
 	t.Parallel()
-	app := urdr.New(urdrtest.NewCluster(accountTypes...)) // nothing runs against the store
+	app := urdr.New(urdrtest.NewCluster()) // nothing runs against the store
 	accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
 	r := urdr.NewReactor(app, "billing")
 	urdr.React(r, accounts, func(ctx context.Context, re urdr.Reaction[*testv1.AccountEvent]) error {
@@ -437,7 +437,7 @@ func TestAStepNeedsAName(t *testing.T) {
 
 func TestAStepsNameFitsEveryAdapter(t *testing.T) {
 	t.Parallel()
-	app := urdr.New(urdrtest.NewCluster(accountTypes...)) // nothing runs against the store
+	app := urdr.New(urdrtest.NewCluster()) // nothing runs against the store
 	accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
 	r := urdr.NewReactor(app, "billing")
 	name := strings.Repeat("é", store.MaxStepName)

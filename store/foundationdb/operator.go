@@ -1,5 +1,3 @@
-//go:build fdb
-
 package foundationdb
 
 import (
@@ -47,7 +45,7 @@ func (g *gateway) ReadEvent(ctx context.Context, r *v.ReadEventRequest) (*v.Read
 
 func (g *gateway) ListStreams(ctx context.Context, r *v.Inspection_ListStreamsRequest) (*v.Inspection_ListStreamsResponse, error) {
 	typ := r.GetStreamType()
-	if !slices.Contains(g.types, typ) {
+	if !valid(typ) {
 		return nil, invalid()
 	}
 	limit := cellinspect.Filter(r)
@@ -238,7 +236,7 @@ func (g *gateway) ReadLatest(ctx context.Context, r *v.ReadLatestRequest) (*v.Re
 	if r.HasPage() {
 		return cellinspect.Page(g.readReplay(ctx, r.GetPage(), false))
 	}
-	if typ := r.GetStreamType(); typ != "" && !slices.Contains(g.types, typ) {
+	if typ := r.GetStreamType(); typ != "" && !valid(typ) {
 		return nil, invalid()
 	}
 	scan, err := g.captureLatest(ctx, true)

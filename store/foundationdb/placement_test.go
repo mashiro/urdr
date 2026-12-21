@@ -1,5 +1,3 @@
-//go:build fdb
-
 package foundationdb
 
 import (
@@ -11,12 +9,14 @@ import (
 
 	"github.com/apple/foundationdb/bindings/go/src/fdb"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/internal/testutil/fdbtest"
 	"github.com/mashiro/urdr/store"
 )
 
 func TestPlacementIncludesLiveLaneAndLogTip(t *testing.T) {
+	fdbtest.RequireClusters(t)
 	ctx := t.Context()
-	g, err := openGateway("/tmp/4500.cluster", "probe-lane", "probe-lane", 2, "cart")
+	g, err := openGateway("/tmp/4500.cluster", "probe-lane", "probe-lane", 2)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -46,12 +46,13 @@ func TestPlacementIncludesLiveLaneAndLogTip(t *testing.T) {
 }
 
 func TestPlacementRetry(t *testing.T) {
+	fdbtest.RequireClusters(t)
 	const path = "/tmp/4500.cluster"
-	g, err := openGateway(path, "placement", "placement", 2, "cart")
+	g, err := openGateway(path, "placement", "placement", 2)
 	if err != nil {
 		t.Fatal(err)
 	}
-	layout, _, _ := binding(g.domain, g.source, g.types, g.shards)
+	layout, _, _ := binding(g.domain, g.source, g.shards)
 	attempts := 0
 	result, err := inspectPlacement(path, func(p probe) (any, error) {
 		attempts++

@@ -31,7 +31,7 @@ func onStores(b *testing.B, fn func(b *testing.B, newDB newDB)) {
 	b.Run("postgres", func(b *testing.B) {
 		fn(b, func(b *testing.B) func() urdr.Cell {
 			pool := postgrestest.Pool(b, 32)
-			cell, err := postgres.NewCell(b.Context(), pool, accountTypes)
+			cell, err := postgres.NewCell(b.Context(), pool)
 			if err != nil {
 				b.Fatal(err)
 			}

@@ -1,5 +1,3 @@
-//go:build fdb
-
 package foundationdb
 
 import (
@@ -15,6 +13,7 @@ import (
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/cellstate"
 	"github.com/mashiro/urdr/internal/logposition"
+	"github.com/mashiro/urdr/internal/testutil/fdbtest"
 )
 
 type pollCounter struct {
@@ -33,6 +32,7 @@ func (c *pollCounter) Transact(f func(fdb.Transaction) (any, error)) (any, error
 }
 
 func TestIdleWorkerPolls(t *testing.T) {
+	fdbtest.RequireClusters(t)
 	ctx := t.Context()
 	domain := rand.Text()
 	open := func() (*gateway, *pollCounter) {
@@ -127,6 +127,7 @@ func (g *gateway) applyPollTest(ctx context.Context, change *v.StateChange) erro
 }
 
 func TestWorkerDeadline(t *testing.T) {
+	fdbtest.RequireClusters(t)
 	domain := rand.Text()
 	g, err := openCart("/tmp/4500.cluster", domain, domain)
 	if err != nil {

@@ -1,7 +1,7 @@
 package postgres
 
 import (
-	"net/url"
+	"strings"
 	"testing"
 )
 
@@ -11,8 +11,7 @@ func TestPoolSize(t *testing.T) {
 		"postgres://localhost/pool_max_conns":        20,
 		"postgresql://localhost/db?pool_max_conns=7": 7,
 	} {
-		u, _ := url.Parse(raw)
-		cfg, err := d.poolConfig(u)
+		cfg, err := d.poolConfig(raw)
 		if err != nil || cfg.MaxConns != want {
 			t.Fatal(raw, cfg, err)
 		}
@@ -21,12 +20,17 @@ func TestPoolSize(t *testing.T) {
 
 func TestInvalidPoolSettings(t *testing.T) {
 	for _, raw := range []string{"postgres://localhost/db?pool_max_conns=bad", "postgres://localhost/db?pool_max_conns=%xx", "postgres://localhost/db#other"} {
-		u, err := url.Parse(raw)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := (Driver{}).ParseURL(u); err == nil {
+		if _, err := Open(t.Context(), raw); err == nil {
 			t.Errorf("accepted %s", raw)
+		}
+	}
+}
+
+func TestWrongScheme(t *testing.T) {
+	for _, raw := range []string{"fdb://tasks?source=secret&shards=2", "mysql://secret@host/db", "postgres:localhost", "fdb:tasks", ""} {
+		cell, err := Open(t.Context(), raw)
+		if cell != nil || err == nil || !strings.Contains(err.Error(), "postgres://") || strings.Contains(err.Error(), "secret") {
+			t.Errorf("unexpected result: %v, %v", cell, err)
 		}
 	}
 }

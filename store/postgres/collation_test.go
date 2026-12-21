@@ -42,7 +42,7 @@ func TestListStreamsUsesByteOrder(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	pool := englishPool(t)
-	cell, err := postgres.NewCell(ctx, pool, []string{"account"})
+	cell, err := postgres.NewCell(ctx, pool)
 	if err != nil {
 		t.Fatal(err)
 	}

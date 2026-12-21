@@ -2,8 +2,8 @@
 
 [Domain](Domain.tla) · [Cells](Cells.tla) · [Stamps](Stamps.tla) · [Results](../results.md) · [Model runner](../README.md)
 
-The [public client](../../docs/FOUNDATIONDB.md) binds a set of stream
-types and an initial shard count per domain. The [historical pair](../../docs/FDB_HISTORY.md)
+The [public client](../../docs/FOUNDATIONDB.md) binds a source ID and
+shard count per domain. The [historical pair](../../docs/FDB_HISTORY.md)
 motivated the local commit and replay tests. TestCellClient uses
 ExecuteSpeculative. TestNative runs the [Fleet workload](../../tools/fleet/README.md#foundationdb-workload)
 with an App, SQL receipts, a real subscriber, the warm-up gate and the
@@ -33,11 +33,33 @@ on loopback. The history replica and Fleet test driver use pgx. PostgreSQL is re
 a private socket. Docker removes the services and socket volume on exit.
 The native run is separate from the portable model runner.
 
+## Run tests against a local cluster
+
+`mise run test:cells foundationdb` needs none of this. To run the tests
+with the host's Go, install the [client](../../docs/FOUNDATIONDB.md) and
+start disposable 8.0.1 clusters.
+
+- `go test ./run/... ./cluster` creates new domains. Set
+  `URDR_TEST_FDB_CLUSTER_FILE` to any disposable cluster file.
+- The tests in `store/foundationdb` and the root
+  package use fixed domains. They need two fresh databases at
+  `/tmp/4500.cluster` and `/tmp/4501.cluster`, and
+  `URDR_TEST_FDB_CLUSTER_FILE=/tmp/4500.cluster`.
+
+The macOS client package has no server. Run the release's Linux
+`fdbserver` in a container with the public address `127.0.0.1:<port>` and
+`-l 0.0.0.0:<port>`, and publish it on the host's loopback at the same
+port. Write the cluster file (`cell:c4500@127.0.0.1:4500`) and run
+`configure new single ssd` with the Mac's `fdbcli`. `TestRecovery`,
+`TestSourceScope` and `TestTypedPacket` in `store/foundationdb` need
+PostgreSQL on the Unix socket `/var/run/postgresql`, which macOS lacks.
+Run them in the container.
+
 ## What corresponds to the code
 
 | Safety check | Go path and witness |
 | --- | --- |
-| Cells.Bind and Pinned | Open atomically binds domain, layout 18, stream types, source and shard count to one database. TestCells rejects both directions of reassignment. |
+| Cells.Bind and Pinned | Open atomically binds domain, layout 19, source and shard count to one database. TestCells rejects both directions of reassignment. |
 | Decisions.Read, Commit and Resolve | TestCellClient runs the generated command with loadcart.State.Add and binary snapshots. executeRemote proposes a cached prefix once, refreshes on conflict, and recovers the original version and token after a dropped successful reply. TestCells races two writers at one expected version. TestConcurrentReplay sends eight identical commands and checks one fresh result, then reads across two sealed blocks. |
 | Stamps.Read, Conflict and Commit | Client admits up to eight requests in 250 microseconds. commitPacket groups distinct streams within the byte and 256-event limits. commitStampedGroup reads heads with conflicts, checks the complete decision prefix and recalculates ordinals on retry. TestPacket checks a shared ten-byte stamp, final ordinals 1 and 4, independent fallback, replay and payload mismatch. |
 | Stamps.Consume and Resume | stampedPage resumes after the full stamp and ordinal. Audit checks the directory and shard cut. TestRecovery verifies all 256 rows on redelivery, then version 257 through ACK and advance. |

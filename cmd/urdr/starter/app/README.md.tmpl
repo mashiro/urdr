@@ -12,8 +12,8 @@ before making the service public.
 - `cmd/server/`: the server, set up from environment variables.
 
 This starter opens a PostgreSQL Cell for its commands, recorded reaction
-and admin server. For an application that selects PostgreSQL or
-FoundationDB at startup, see the [backend example](https://github.com/mashiro/urdr/blob/main/docs/API.md#choosing-a-database-at-startup).
+and admin server. To switch to FoundationDB, change the opener and
+[set DATABASE_URL](https://github.com/mashiro/urdr/blob/main/docs/API.md#choosing-a-database-by-import).
 Both support the same handlers. To use a storage server, pass the Cell
 returned by `urdr.Connect` to `urdr.New`.
 Keep using Execute unless the decision is pure and
@@ -52,7 +52,8 @@ and protovalidate's rules). Commit it, and write it again with
 go run ./cmd/server
 ```
 
-It serves on `:8080` against PostgreSQL at `DATABASE_URL`
+It listens on `127.0.0.1:8080` by default. Set `ADDR` to change the
+listener. It connects to PostgreSQL at `DATABASE_URL`
 (`postgres://postgres:urdr@127.0.0.1:55432/postgres?sslmode=disable` by default).
 
 ```sh

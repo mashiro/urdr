@@ -1,5 +1,3 @@
-//go:build fdb
-
 package main
 
 import (
@@ -272,7 +270,7 @@ func (d *driver) known(ctx context.Context, db *pgxpool.Pool) error {
 	return rows.Err()
 }
 
-func (d *driver) run(ctx context.Context, file string, db *pgxpool.Pool) error {
+func (d *driver) run(ctx context.Context, file string, db *pgxpool.Pool) (runErr error) {
 	var rates []int
 	for _, s := range strings.Split(d.rates, ",") {
 		n, err := strconv.Atoi(s)
@@ -293,11 +291,15 @@ func (d *driver) run(ctx context.Context, file string, db *pgxpool.Pool) error {
 		tr.MaxIdleConns, tr.MaxIdleConnsPerHost = 0, d.lanes
 		d.clients = append(d.clients, rpc.NewLoadServiceClient(connect.NewClient(connecthttp.NewTransport(&http.Client{Transport: tr, Timeout: 10 * time.Second}, "http://"+addr))))
 	}
-	cell, err := foundationdb.Open(file, domain, source, shards, "cart")
+	cell, err := foundationdb.Open(file, domain, source, shards)
 	if err != nil {
 		return err
 	}
-	defer cell.Close()
+	defer func() {
+		if err := cell.Close(); err != nil {
+			runErr = errors.Join(runErr, err)
+		}
+	}()
 	inspector, ok := cell.(foundationdb.Inspector)
 	if !ok {
 		return fmt.Errorf("FoundationDB cell %T lacks Fleet diagnostics", cell)

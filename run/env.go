@@ -6,27 +6,25 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"net/url"
 	"os"
 	"slices"
 	"strings"
 
 	"github.com/mashiro/urdr"
-	"github.com/mashiro/urdr/internal/cellatomic"
 )
 
 type environment struct {
 	addr, adminAddr string
-	open            OpenCell
+	databaseURL     string
 	options         []urdr.ServeOption
 }
 
 func readEnv(cfg Config) (environment, error) {
 	env := environment{
-		addr:      cmp.Or(os.Getenv("ADDR"), ":8080"),
-		adminAddr: cmp.Or(os.Getenv("ADMIN_ADDR"), "127.0.0.1:9090"),
+		addr:        cmp.Or(os.Getenv("ADDR"), cfg.DefaultAddr, ":8080"),
+		adminAddr:   cmp.Or(os.Getenv("ADMIN_ADDR"), "127.0.0.1:9090"),
+		databaseURL: cmp.Or(os.Getenv("DATABASE_URL"), cfg.DefaultURL),
 	}
-	raw := cmp.Or(os.Getenv("DATABASE_URL"), cfg.DefaultURL)
 	origins := os.Getenv("CORS_ORIGINS")
 	var errs []error
 	if _, _, err := net.SplitHostPort(env.addr); err != nil {
@@ -35,15 +33,12 @@ func readEnv(cfg Config) (environment, error) {
 	if cfg.App == nil {
 		errs = append(errs, errors.New("run: missing App"))
 	}
-	types := slices.Sorted(slices.Values(cfg.StreamTypes))
-	if len(types) == 0 || len(slices.Compact(types)) != len(types) || slices.ContainsFunc(types, func(t string) bool { return !cellatomic.ValidName(t) }) {
-		errs = append(errs, errors.New("run: StreamTypes must list valid, distinct stream types"))
+	if cfg.Open == nil {
+		errs = append(errs, errors.New("run: missing Open"))
 	}
-	open, err := selectDriver(raw, cfg.Drivers)
-	if err != nil {
-		errs = append(errs, fmt.Errorf("DATABASE_URL: %w", err))
+	if env.databaseURL == "" {
+		errs = append(errs, errors.New("DATABASE_URL is required"))
 	}
-	env.open = open
 	if cfg.CORS && origins != "" {
 		cors, err := corsOrigins(origins)
 		if err != nil {
@@ -63,32 +58,6 @@ func IfOTLP(start Telemetry) Telemetry {
 		}
 		return start(ctx)
 	}
-}
-
-func selectDriver(raw string, drivers []Driver) (OpenCell, error) {
-	u, err := url.Parse(raw)
-	if err != nil || u.Scheme == "" || !strings.HasPrefix(raw, u.Scheme+"://") {
-		return nil, errors.New("expected a database URL such as postgres://host/db")
-	}
-	var selected Driver
-	for _, driver := range drivers {
-		if slices.Contains(driver.Schemes(), u.Scheme) {
-			if selected != nil {
-				return nil, fmt.Errorf("multiple drivers for %q", u.Scheme)
-			}
-			selected = driver
-		}
-	}
-	if selected != nil {
-		return selected.ParseURL(u)
-	}
-	switch u.Scheme {
-	case "postgres", "postgresql":
-		return nil, errors.New("add postgres.Driver{} from github.com/mashiro/urdr/run/postgres to Drivers")
-	case "fdb":
-		return nil, errors.New("add foundationdb.Driver{} from github.com/mashiro/urdr/run/foundationdb to Drivers")
-	}
-	return nil, fmt.Errorf("add a run.Driver for scheme %q to Drivers", u.Scheme)
 }
 
 func corsOrigins(s string) (opt urdr.ServeOption, err error) {

@@ -26,9 +26,9 @@ func TestMainSIGTERM(t *testing.T) {
 		}
 		return
 	}
-	driver := testDriver{func(context.Context, []string) (urdr.Cell, error) {
-		return urdrtest.NewCluster("task"), nil
-	}}
+	open := func(context.Context, string) (urdr.Cell, error) {
+		return urdrtest.NewCluster(), nil
+	}
 	stopped := false
 	onStart := func(x *urdr.Extender) {
 		x.OnStart(func(context.Context) (func(context.Context) error, error) {
@@ -36,8 +36,8 @@ func TestMainSIGTERM(t *testing.T) {
 		})
 	}
 	Main(Config{
-		Drivers:     []Driver{driver},
-		StreamTypes: []string{"task"},
+		Open: open,
+
 		App: func(cell urdr.Cell, _ ...urdr.Option) (*urdr.App, Server) {
 			return urdr.New(cell, urdr.WithExtensions(onStart)), Server{}
 		},

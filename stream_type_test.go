@@ -1,7 +1,6 @@
 package urdr_test
 
 import (
-	"fmt"
 	"strings"
 	"testing"
 
@@ -11,15 +10,15 @@ import (
 	"github.com/mashiro/urdr/urdrtest"
 )
 
-// A stream type the cluster does not serve panics with both the type and
-// the types served.
-func TestStreamTypeMismatchNamesTypes(t *testing.T) {
-	app := urdr.New(urdrtest.NewCluster("cart", "order"))
-	defer func() {
-		msg := fmt.Sprint(recover())
-		if !strings.Contains(msg, `"task"`) || !strings.Contains(msg, `["cart" "order"]`) {
-			t.Fatalf("panic = %q, want the type and the served types", msg)
-		}
-	}()
-	urdr.NewStream[tasks.Task, *task.TaskEvent](app, "task")
+func TestNewStreamRejectsInvalidNames(t *testing.T) {
+	for _, name := range []string{"", "a\x00b", "\xff", strings.Repeat("a", 513)} {
+		func() {
+			defer func() {
+				if recover() == nil {
+					t.Errorf("accepted %q", name)
+				}
+			}()
+			urdr.NewStream[tasks.Task, *task.TaskEvent](urdr.New(urdrtest.NewCluster()), name)
+		}()
+	}
 }

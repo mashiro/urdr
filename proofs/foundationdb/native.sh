@@ -28,16 +28,17 @@ fdbserver --version
 fdbcli --version
 go list -mod=readonly -deps . ./store/postgres >/out/default-deps
 if grep -F github.com/apple/foundationdb /out/default-deps; then exit 1; fi
-go list -mod=readonly -tags=fdb -deps . ./store/foundationdb >/out/deps
+go list -mod=readonly -deps . ./store/foundationdb >/out/deps
 if grep -F github.com/jackc/pgx /out/deps; then exit 1; fi
-go test -mod=readonly -tags=fdb -c -o /out/cell.test ./store/foundationdb
-go test -mod=readonly -tags=fdb -c -o /out/client.test .
-go test -mod=readonly -tags=fdb -c -o /out/fdbload.test ./tools/fleet/fdbload
+go test -mod=readonly -c -o /out/cell.test ./store/foundationdb
+go test -mod=readonly -c -o /out/client.test .
+go test -mod=readonly -c -o /out/fdbload.test ./tools/fleet/fdbload
 for port in 4500 4501; do
   echo cell:c$port@127.0.0.1:$port >/tmp/$port.cluster
   fdbserver -C /tmp/$port.cluster -p 127.0.0.1:$port -d /tmp/data$port -L /tmp -m 1GiB -M 128MB --cache-memory 64MiB &
   fdbcli -C /tmp/$port.cluster --timeout 20 --exec "configure new single ssd"
 done
+export URDR_TEST_FDB_CLUSTER_FILE=/tmp/4500.cluster
 cp /tmp/4500.cluster /tmp/fdb.cluster
 ROLE=native PGHOST=/var/run/postgresql PGUSER=postgres PGDATABASE=postgres /out/fdbload.test -test.v -test.timeout=110s
 /out/cell.test -test.v -test.timeout=60s

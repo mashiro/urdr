@@ -11,7 +11,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/mashiro/urdr"
-	"github.com/mashiro/urdr/backend"
 	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
 	"github.com/mashiro/urdr/store"
@@ -80,8 +79,6 @@ func maxConns(n int32) poolOption {
 	return func(cfg *pgxpool.Config) { cfg.MaxConns = n }
 }
 
-var accountTypes = []string{"account", "late", "ledger", "mirror", "other", "pointer", "savings"}
-
 // testStore opens the same Cell for each App. Only application tables use
 // the pool directly. The memory and FDB suites keep those tables in PostgreSQL.
 func testStore(t *testing.T, opts ...poolOption) (*pgxpool.Pool, func() urdr.Cell) {
@@ -109,12 +106,12 @@ func testCellStore(t *testing.T, shards int, retention time.Duration, opts ...po
 	var err error
 	switch os.Getenv("URDR_TEST_CELL") {
 	case "memory":
-		c = urdrtest.NewClusterWithOptions(urdrtest.ClusterOptions{Shards: shards, OutcomeRetention: retention}, accountTypes...)
+		c = urdrtest.NewClusterWithOptions(urdrtest.ClusterOptions{Shards: shards, OutcomeRetention: retention})
 	case "foundationdb":
 		id := "test-" + rand.Text()
-		c, err = backend.FoundationDB{ClusterFile: os.Getenv("URDR_TEST_FDB_CLUSTER_FILE"), Domain: id, Source: id, Shards: shards, StreamTypes: accountTypes, Options: []foundationdb.Option{foundationdb.WithOutcomeRetention(retention)}}.OpenCell(t.Context())
+		c, err = foundationdb.OpenWithOptions(os.Getenv("URDR_TEST_FDB_CLUSTER_FILE"), id, id, shards, foundationdb.WithOutcomeRetention(retention))
 	case "postgres", "":
-		c, err = postgres.NewCell(t.Context(), pool, accountTypes, postgres.WithShards(shards), postgres.WithOutcomeRetention(retention))
+		c, err = postgres.NewCell(t.Context(), pool, postgres.WithShards(shards), postgres.WithOutcomeRetention(retention))
 	default:
 		t.Fatal("unknown URDR_TEST_CELL")
 	}

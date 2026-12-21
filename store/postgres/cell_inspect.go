@@ -3,7 +3,6 @@ package postgres
 import (
 	"context"
 	"errors"
-	"slices"
 	"time"
 
 	"github.com/mashiro/urdr/internal/cellatomic"
@@ -35,7 +34,7 @@ func (c *cell) ReadLatest(ctx context.Context, r *v.ReadLatestRequest) (*v.ReadL
 		return cellinspect.Page(c.ReadReplay(ctx, r.GetPage()))
 	}
 	typ := r.GetStreamType()
-	if typ != "" && !slices.Contains(c.types, typ) {
+	if typ != "" && !validName(typ) {
 		return nil, invalidCellRequest()
 	}
 	records, heads, err := c.db.readLatest(ctx, int(r.GetLimit()), typ)
@@ -57,7 +56,7 @@ func (c *cell) ReadLatest(ctx context.Context, r *v.ReadLatestRequest) (*v.ReadL
 }
 
 func (c *cell) ListStreams(ctx context.Context, r *v.Inspection_ListStreamsRequest) (*v.Inspection_ListStreamsResponse, error) {
-	if !slices.Contains(c.types, r.GetStreamType()) {
+	if !validName(r.GetStreamType()) {
 		return nil, invalidCellRequest()
 	}
 	limit := cellinspect.Filter(r)

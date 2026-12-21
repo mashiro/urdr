@@ -29,7 +29,6 @@ type unavailableCluster struct {
 	err error
 }
 
-func (unavailableCluster) StreamTypes() []string         { return []string{"task"} }
 func (c unavailableCluster) Check(context.Context) error { return c.err }
 
 func TestNew(t *testing.T) {
@@ -38,12 +37,6 @@ func TestNew(t *testing.T) {
 	if err := app.Check(t.Context()); !errors.Is(err, offline) {
 		t.Fatalf("Check returned %v", err)
 	}
-	defer func() {
-		if recover() == nil {
-			t.Fatal("registered another type on the task client")
-		}
-	}()
-	urdr.NewStream[tasks.Task, *task.TaskEvent](app, "other")
 }
 
 type stubPullCluster struct {
@@ -53,7 +46,6 @@ type stubPullCluster struct {
 	acks    atomic.Int32
 }
 
-func (*stubPullCluster) StreamTypes() []string       { return []string{"task"} }
 func (*stubPullCluster) Check(context.Context) error { return nil }
 
 func (s *stubPullCluster) PullDelivery(ctx context.Context, _ *v1.PullDeliveryRequest) (*v1.PullDeliveryResponse, error) {
@@ -108,7 +100,7 @@ func TestRemoteObserveBatchFailureDoesNotAckOrBusyLoop(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				stub := &stubPullCluster{Cell: urdrtest.NewCluster("task"), records: tc.records}
+				stub := &stubPullCluster{Cell: urdrtest.NewCluster(), records: tc.records}
 				app := urdr.New(stub)
 				stream := urdr.NewStream[tasks.Task, *task.TaskEvent](app, "task")
 				r := urdr.NewReactor(app, "batch")
@@ -146,7 +138,7 @@ func TestRemoteObserveBatchFailureDoesNotAckOrBusyLoop(t *testing.T) {
 
 func TestRemoteObserveTracksErrorAndClearsOnRecovery(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		stub := &stubPullCluster{Cell: urdrtest.NewCluster("task"), records: []*v1.ClusterRecord{mustTaskRecord(t, "0:1", 1, "one")}}
+		stub := &stubPullCluster{Cell: urdrtest.NewCluster(), records: []*v1.ClusterRecord{mustTaskRecord(t, "0:1", 1, "one")}}
 		app := urdr.New(stub)
 		stream := urdr.NewStream[tasks.Task, *task.TaskEvent](app, "task")
 		r := urdr.NewReactor(app, "single")
@@ -201,7 +193,7 @@ func TestRemoteObserveBatchDecodeErrorDoesNotAck(t *testing.T) {
 			Position:   store.ScopePosition("src1", "0:1"),
 			Event:      v1.DecidedEvent_builder{EventCase: "created", Data: []byte{0xff, 0xff}}.Build(),
 		}.Build()
-		stub := &stubPullCluster{Cell: urdrtest.NewCluster("task"), records: []*v1.ClusterRecord{bad}}
+		stub := &stubPullCluster{Cell: urdrtest.NewCluster(), records: []*v1.ClusterRecord{bad}}
 		app := urdr.New(stub)
 		stream := urdr.NewStream[tasks.Task, *task.TaskEvent](app, "task")
 		r := urdr.NewReactor(app, "decode")
@@ -238,7 +230,6 @@ type stubRenewCluster struct {
 	ackedGrants    []string
 }
 
-func (*stubRenewCluster) StreamTypes() []string       { return []string{"task"} }
 func (*stubRenewCluster) Check(context.Context) error { return nil }
 
 func (s *stubRenewCluster) PullDelivery(ctx context.Context, _ *v1.PullDeliveryRequest) (*v1.PullDeliveryResponse, error) {
@@ -272,7 +263,7 @@ func (s *stubRenewCluster) Ack(_ context.Context, req *v1.AckRequest) (*v1.AckRe
 
 func TestRemoteObserverRenewsGrantAndUpdatesAckID(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		stub := &stubRenewCluster{Cell: urdrtest.NewCluster("task"), records: []*v1.ClusterRecord{mustTaskRecord(t, "0:1", 1, "slow")}}
+		stub := &stubRenewCluster{Cell: urdrtest.NewCluster(), records: []*v1.ClusterRecord{mustTaskRecord(t, "0:1", 1, "slow")}}
 		app := urdr.New(stub)
 		stream := urdr.NewStream[tasks.Task, *task.TaskEvent](app, "task")
 		r := urdr.NewReactor(app, "slow-sub")
@@ -308,7 +299,7 @@ func TestRemoteObserverRenewsGrantAndUpdatesAckID(t *testing.T) {
 
 func TestRemoteObserverCancelsBatchWhenRenewalAborts(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		stub := &stubRenewCluster{Cell: urdrtest.NewCluster("task"), records: []*v1.ClusterRecord{mustTaskRecord(t, "0:1", 1, "aborted")}, abortRenew: true}
+		stub := &stubRenewCluster{Cell: urdrtest.NewCluster(), records: []*v1.ClusterRecord{mustTaskRecord(t, "0:1", 1, "aborted")}, abortRenew: true}
 		app := urdr.New(stub)
 		stream := urdr.NewStream[tasks.Task, *task.TaskEvent](app, "task")
 		r := urdr.NewReactor(app, "abort-sub")
@@ -350,7 +341,6 @@ type stubHistoryReplayCluster struct {
 	commitCount int
 }
 
-func (*stubHistoryReplayCluster) StreamTypes() []string       { return []string{"task"} }
 func (*stubHistoryReplayCluster) Check(context.Context) error { return nil }
 
 func (s *stubHistoryReplayCluster) ReadHistory(_ context.Context, req *v1.ReadHistoryRequest) (*v1.ReadHistoryResponse, error) {
@@ -546,7 +536,6 @@ type stubSnapshotCluster struct {
 	readSnapState []string
 }
 
-func (*stubSnapshotCluster) StreamTypes() []string       { return []string{"task"} }
 func (*stubSnapshotCluster) Check(context.Context) error { return nil }
 
 func (s *stubSnapshotCluster) ReadHistory(_ context.Context, req *v1.ReadHistoryRequest) (*v1.ReadHistoryResponse, error) {
@@ -655,7 +644,7 @@ func TestRemoteSnapshotPersistenceAndCorruptFallback(t *testing.T) {
 func TestRemoteObserverRetriesTransientRenewAndCancelsAtDeadline(t *testing.T) {
 	t.Run("recovers after transient failure", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
-			stub := &stubRenewCluster{Cell: urdrtest.NewCluster("task"),
+			stub := &stubRenewCluster{Cell: urdrtest.NewCluster(),
 				records:        []*v1.ClusterRecord{mustTaskRecord(t, "0:1", 1, "transient")},
 				failRenewCount: 2, // first 2 attempts fail (t=4s, t=4.5s), 3rd succeeds (t=5s) well before 9s deadline
 			}
@@ -691,7 +680,7 @@ func TestRemoteObserverRetriesTransientRenewAndCancelsAtDeadline(t *testing.T) {
 
 	t.Run("cancels at grant deadline when renewals keep failing", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
-			stub := &stubRenewCluster{Cell: urdrtest.NewCluster("task"),
+			stub := &stubRenewCluster{Cell: urdrtest.NewCluster(),
 				records:        []*v1.ClusterRecord{mustTaskRecord(t, "0:1", 1, "expired")},
 				failRenewCount: -1,
 			}
@@ -728,7 +717,7 @@ func TestRemoteObserverRetriesTransientRenewAndCancelsAtDeadline(t *testing.T) {
 
 func TestRemoteObserverStopsAtMaxGrantDuration(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		stub := &stubRenewCluster{Cell: urdrtest.NewCluster("task"),
+		stub := &stubRenewCluster{Cell: urdrtest.NewCluster(),
 			records: []*v1.ClusterRecord{mustTaskRecord(t, "0:1", 1, "hung")},
 		}
 		app := urdr.New(stub)
@@ -781,7 +770,6 @@ type flakyReplayCluster struct {
 	readAttempts    atomic.Int32
 }
 
-func (*flakyReplayCluster) StreamTypes() []string       { return []string{"task"} }
 func (*flakyReplayCluster) Check(context.Context) error { return nil }
 
 func (f *flakyReplayCluster) CaptureReplay(_ context.Context, _ *v1.CaptureReplayRequest) (*v1.CaptureReplayResponse, error) {

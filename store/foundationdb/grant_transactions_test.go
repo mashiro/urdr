@@ -1,5 +1,3 @@
-//go:build fdb
-
 package foundationdb
 
 import (
@@ -12,6 +10,7 @@ import (
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/cellstate"
 	load "github.com/mashiro/urdr/internal/gen/urdrtest/load/v1"
+	"github.com/mashiro/urdr/internal/testutil/fdbtest"
 	"github.com/mashiro/urdr/internal/testutil/loadcart"
 	"github.com/mashiro/urdr/urdrtest"
 )
@@ -35,13 +34,14 @@ func (c countedGrants) GetState(ctx context.Context, r *v.GetStateRequest) (*v.G
 }
 
 func TestGrantTransactionCount(t *testing.T) {
+	fdbtest.RequireClusters(t)
 	for _, state := range []string{"healthy", "failure", "skip", "both"} {
 		t.Run(state, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 			defer cancel()
 			name := rand.Text()
 			open := func() *client {
-				g, err := openGateway("/tmp/4500.cluster", name, name, 1, "cart")
+				g, err := openGateway("/tmp/4500.cluster", name, name, 1)
 				if err != nil {
 					t.Fatal(err)
 				}

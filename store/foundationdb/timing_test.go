@@ -1,5 +1,3 @@
-//go:build fdb
-
 package foundationdb
 
 import (
@@ -8,6 +6,7 @@ import (
 	"testing"
 
 	v "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/internal/testutil/fdbtest"
 	"go.opentelemetry.io/otel/attribute"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
@@ -32,6 +31,7 @@ func spanAttrs(t *testing.T, rec *tracetest.SpanRecorder, name string) []map[att
 // TestTiming checks that a caller's recording span says where one
 // decision spent its time, alone and in a shared transaction.
 func TestTiming(t *testing.T) {
+	fdbtest.RequireClusters(t)
 	g, err := openCart("/tmp/4500.cluster", "timing", "timing")
 	if err != nil {
 		t.Fatal(err)

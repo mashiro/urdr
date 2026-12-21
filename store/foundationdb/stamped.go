@@ -1,5 +1,3 @@
-//go:build fdb
-
 package foundationdb
 
 import (
@@ -99,7 +97,7 @@ func (g *gateway) outcome(j int, raw []byte, command string, payload []byte) (*v
 	return out, nil
 }
 
-// Layout 18 gives even a stream with only no-event outcomes a head.
+// Even a stream with only no-event outcomes has a head.
 // The absence of a head therefore rules out every prior command ID.
 const emptyHead = "empty"
 
@@ -264,7 +262,7 @@ func (g *gateway) decodeLogRow(j int, prefix fdb.Key, row fdb.KeyValue, rec *v.C
 		return decodeStamp(suffix[1:]), nil
 	}
 	row.Value = checkedBody(row.Value)
-	if proto.Unmarshal(row.Value, rec) != nil || !rec.HasEvent() || !g.accepts(streamRef(rec)) || g.shard(streamRef(rec)) != j || rec.GetVersion() == 0 || rec.GetPosition() != "" {
+	if proto.Unmarshal(row.Value, rec) != nil || !rec.HasEvent() || !validStream(streamRef(rec)) || g.shard(streamRef(rec)) != j || rec.GetVersion() == 0 || rec.GetPosition() != "" {
 		return tuple.Versionstamp{}, gap()
 	}
 	return decodeStamp(suffix[1:]), nil
