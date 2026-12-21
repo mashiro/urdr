@@ -468,8 +468,9 @@ read the actor with `urdr.ActorFrom(ctx)`.
     recorded steps. Every subscriber started in the Cell must have passed
     the stream's last event, including subscribers of other Apps. The
     calling App's reactors count even before they start. If one is behind,
-    deletion fails with `FailedPrecondition` naming a subscriber to wait
-    for. Deletion is idempotent. Even an ID with no events stays reserved.
+    deletion fails with `FailedPrecondition` listing up to five unread
+    subscribers in name order and the number of remaining subscribers.
+    Deletion is idempotent. Even an ID with no events stays reserved.
     A new command on the deleted ID returns `FailedPrecondition`.
   - `carts.Delete(ctx, id, urdr.WithIgnoredSubscribers("old_index", "old_mailer"))`
     allows just those names to miss unread events permanently for this

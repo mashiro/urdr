@@ -5,6 +5,8 @@ import (
 	"bytes"
 	"context"
 	"math"
+	"slices"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -191,22 +193,36 @@ func NewUnread(r *v.DeleteStreamRequest) Unread {
 	return unread
 }
 
-// Check reports the first unread subscriber in name order after exclusions.
+// Check lists unread subscribers in name order after exclusions.
 func (u Unread) Check(ignored []string) error {
 	for _, name := range ignored {
 		delete(u, name)
 	}
-	var first string
+	var names []string
 	for name, behind := range u {
-		if behind && (first == "" || name < first) {
-			first = name
+		if behind {
+			names = append(names, name)
 		}
 	}
-	if first != "" {
+	switch len(names) {
+	case 0:
+		return nil
+	case 1:
 		return connect.Errorf(connect.CodeFailedPrecondition,
-			"subscriber %q has unread events. Wait for it to catch up or allow it to miss them with WithIgnoredSubscribers (ignored_subscribers)", first)
+			"subscriber %q has unread events. Wait for it to catch up or allow it to miss them with WithIgnoredSubscribers (ignored_subscribers)", names[0])
 	}
-	return nil
+	const limit = 5
+	slices.Sort(names)
+	shown := names[:min(len(names), limit)]
+	for i, name := range shown {
+		shown[i] = strconv.Quote(name)
+	}
+	list := strings.Join(shown, ", ")
+	if extra := len(names) - len(shown); extra > 0 {
+		list += " and " + strconv.Itoa(extra) + " more"
+	}
+	return connect.Errorf(connect.CodeFailedPrecondition,
+		"subscribers %s have unread events. Wait for them to catch up or allow them to miss events with WithIgnoredSubscribers (ignored_subscribers)", list)
 }
 
 // Deleted prevents a deleted ID from acquiring a new history.

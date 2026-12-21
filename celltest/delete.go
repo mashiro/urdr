@@ -189,7 +189,24 @@ func cellDeleteSubscribers(t *testing.T, c urdr.Cell) {
 	if err := remove("unstarted"); connect.CodeOf(err) != connect.CodeFailedPrecondition || !strings.Contains(err.Error(), "paused") {
 		t.Fatalf("paused subscriber: %v", err)
 	}
-	if err := remove("unstarted", "paused"); err != nil {
+	additional := []string{"warehouse", "billing", "archive", "mail", "index", "catalog"}
+	for _, name := range additional {
+		if _, err := c.StartSubscriber(ctx, v.StartSubscriberRequest_builder{Subscriber: name}.Build()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	checkUnread := func(names string, ignored ...string) {
+		t.Helper()
+		want := connect.NewError(connect.CodeFailedPrecondition, "subscribers "+names+
+			" have unread events. Wait for them to catch up or allow them to miss events with WithIgnoredSubscribers (ignored_subscribers)")
+		if err := remove(ignored...); connect.CodeOf(err) != want.Code() || err.Error() != want.Error() {
+			t.Fatalf("delete ignoring %q = %v, want %v", ignored, err, want)
+		}
+	}
+	checkUnread(`"billing", "catalog", "index", "mail", "paused" and 2 more`, "archive")
+	checkUnread(`"catalog", "index", "paused", "unstarted", "warehouse"`, "archive", "billing", "mail")
+	checkUnread(`"paused", "unstarted"`, additional...)
+	if err := remove(append(additional, "unstarted", "paused")...); err != nil {
 		t.Fatal(err)
 	}
 }

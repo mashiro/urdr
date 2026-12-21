@@ -190,8 +190,9 @@ During an upgrade, update all direct writers that delete streams and all
 Cell servers before relying on this check. An old implementation can
 still delete events after checking only the calling App's reactors.
 
-`FailedPrecondition` names an unread subscriber. Resume it if paused and
-let it catch up. For a reactor, use `Await` on the last event's token
+`FailedPrecondition` lists up to five unread subscribers in name order
+after exclusions and counts any others. Resume paused subscribers and
+let them catch up. For a reactor, use `Await` on the last event's token
 before retrying. Even a reactor that handles other event types must
 advance through that position. An outstanding delivery needs an
 acknowledgement.
