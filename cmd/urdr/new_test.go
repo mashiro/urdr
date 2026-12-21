@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -84,8 +85,26 @@ func TestExamplesStarterIsWhatUrdrNewWrites(t *testing.T) {
 func TestNewWritesAnApplication(t *testing.T) {
 	t.Parallel()
 	dir := filepath.Join(t.TempDir(), "todo")
-	if code, stdout, stderr := urdr(t, "new", dir); code != 0 || !strings.Contains(stdout, "go get tool") {
+	code, stdout, stderr := urdr(t, "new", dir)
+	if code != 0 {
 		t.Fatalf("exit %d: %s%s", code, stdout, stderr)
+	}
+	var steps []string
+	for line := range strings.Lines(stdout) {
+		if strings.HasPrefix(line, "  ") {
+			command, _, _ := strings.Cut(line, "#")
+			steps = append(steps, strings.TrimSpace(command))
+		}
+	}
+	want := []string{
+		"mise install", "go get tool", "buf generate", "go mod tidy",
+		"go test ./...", "golangci-lint run", "go run ./cmd/server",
+	}
+	if !slices.Equal(steps, want) {
+		t.Errorf("urdr new steps = %q, want %q", steps, want)
+	}
+	if code, help, stderr := urdr(t, "new", "--help"); code != 0 || strings.Contains(help, "authentication") {
+		t.Errorf("urdr new --help: exit %d: %s%s", code, help, stderr)
 	}
 	files := readTree(t, dir)
 	for _, path := range []string{
