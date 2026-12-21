@@ -650,10 +650,11 @@ for a local index restored by `AfterMigrate`.
 ```go
 func main() {
     run.Main(run.Config{
-        Open:      postgres.Driver{MaxConns: 20}.Open,
-        App:       tasks.New,
-        CORS:      true,
-        Telemetry: run.IfOTLP(otel.Startup("starter")),
+        DefaultAddr:  "127.0.0.1:8080",
+        Open:         postgres.Driver{MaxConns: 20}.Open,
+        App:          tasks.New,
+        CORS:         true,
+        Telemetry:    run.IfOTLP(otel.Startup("starter")),
     })
 }
 ```
@@ -664,7 +665,7 @@ This snippet requires a database URL. The scaffold also supplies a local
 | Environment variable | Default and use |
 | --- | --- |
 | `DATABASE_URL` | `Config.DefaultURL`, required if empty. The starter uses `postgres://postgres:urdr@127.0.0.1:55432/postgres?sslmode=disable`. |
-| `ADDR` | `:8080` for application requests. |
+| `ADDR` | `Config.DefaultAddr`, or `:8080` if unset. The starter uses `127.0.0.1:8080`. |
 | `ADMIN_ADDR` | `127.0.0.1:9090` when `Server.Admin` is non-nil. Keep it private. |
 | `CORS_ORIGINS` | With `CORS: true`, empty disables CORS. Supply comma-separated browser origins or `*` alone. |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | Empty disables a telemetry function wrapped with `run.IfOTLP`. The SDK reads its usual `OTEL_*` settings. |

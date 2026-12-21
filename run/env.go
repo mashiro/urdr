@@ -21,7 +21,7 @@ type environment struct {
 
 func readEnv(cfg Config) (environment, error) {
 	env := environment{
-		addr:        cmp.Or(os.Getenv("ADDR"), ":8080"),
+		addr:        cmp.Or(os.Getenv("ADDR"), cfg.DefaultAddr, ":8080"),
 		adminAddr:   cmp.Or(os.Getenv("ADMIN_ADDR"), "127.0.0.1:9090"),
 		databaseURL: cmp.Or(os.Getenv("DATABASE_URL"), cfg.DefaultURL),
 	}

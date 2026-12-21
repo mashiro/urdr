@@ -52,7 +52,8 @@ and protovalidate's rules). Commit it, and write it again with
 go run ./cmd/server
 ```
 
-It serves on `:8080` against PostgreSQL at `DATABASE_URL`
+It listens on `127.0.0.1:8080` by default. Set `ADDR` to change the
+listener. It connects to PostgreSQL at `DATABASE_URL`
 (`postgres://postgres:urdr@127.0.0.1:55432/postgres?sslmode=disable` by default).
 
 ```sh
