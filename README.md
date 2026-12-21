@@ -133,8 +133,11 @@ Repository-wide builds, vet, lint and tests require cgo and the
 The CLI and PostgreSQL applications build without them.
 CI runs `scripts/check-database-deps` on a runner without the client.
 
-Tools are managed by [mise](https://mise.jdx.dev/) (`mise.toml`) and
-databases by Docker Compose (`compose.yaml`):
+Run `mise install` to install the development tools. [mise](https://mise.jdx.dev/)
+reads `mise.lock` on Linux and macOS (x64 and arm64). CI uses `--locked`. After
+changing `mise.toml`, run `mise lock` and commit the updated lockfile.
+Use `mise lock --bump github:mashiro/otelop` to update otelop to the
+latest release. Docker Compose manages the databases in `compose.yaml`.
 
 ```sh
 mise run check          # lint, generated code, console check, and default tests
