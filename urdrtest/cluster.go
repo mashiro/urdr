@@ -7,14 +7,19 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
 	"connectrpc.com/connect/v2"
+	"google.golang.org/protobuf/proto"
+
 	"github.com/mashiro/urdr"
 	v1 "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/internal/cellatomic"
+	"github.com/mashiro/urdr/internal/cellstate"
+	"github.com/mashiro/urdr/internal/logposition"
 	"github.com/mashiro/urdr/store"
-	"google.golang.org/protobuf/proto"
 )
 
 const (
@@ -23,21 +28,30 @@ const (
 	clusterTestMaxGrantAge = 5 * time.Minute
 )
 
-// Cluster is an in-memory urdr.ClusterClient and urdr.ClusterStatus for fast
-// tests of urdr.ConnectClient applications without external databases or cgo.
-// Pass it to urdr.ConnectClient and use urdrtest.Run and urdrtest.Settle as
+type positions = logposition.Log
+
+// Cluster is an in-memory urdr.Cell for fast
+// tests of urdr.New applications without external databases or cgo.
+// Pass it to urdr.New and use urdrtest.Run and urdrtest.Settle as
 // usual.
 type Cluster struct {
-	mu      sync.Mutex
-	source  string
-	types   []string
-	shards  int
-	logs    [][]*v1.ClusterRecord
-	streams map[store.StreamRef][]*v1.ClusterRecord
-	snaps   map[snapKey]*v1.StreamSnapshot
-	outs    map[outcomeKey]savedOutcome
-	lanes   map[laneKey]*testLane
-	grants  map[string]laneKey
+	positions
+	mu        sync.Mutex
+	source    string
+	types     []string
+	shards    int
+	logs      [][]*v1.ClusterRecord
+	streams   map[store.StreamRef][]*v1.ClusterRecord
+	deleted   map[store.StreamRef]bool
+	snaps     map[snapKey]*v1.StreamSnapshot
+	retention time.Duration
+	outs      map[outcomeKey]savedOutcome
+	claims    map[cellatomic.Key]*claimGroup
+	groups    map[store.StreamRef]map[string]*claimGroup
+	stale     []map[string]*claimGroup
+	lanes     map[laneKey]*testLane
+	grants    map[string]laneKey
+	state     map[int32]map[string]*v1.StateEntry
 }
 
 type snapKey struct {
@@ -48,12 +62,15 @@ type snapKey struct {
 type outcomeKey struct {
 	stream    store.StreamRef
 	commandID string
+	ephemeral bool
 }
 
 type savedOutcome struct {
+	expires time.Time
 	command string
 	hash    [32]byte
-	resp    *v1.CommitDecisionResponse
+	second  store.StreamRef
+	resp    *v1.CommitAtomicResponse
 }
 
 type laneKey struct {
@@ -70,18 +87,43 @@ type testGrant struct {
 }
 
 type testLane struct {
+	paused bool
 	ack    uint64
 	active *testGrant
 }
 
-var (
-	_ urdr.ClusterClient = (*Cluster)(nil)
-	_ urdr.ClusterStatus = (*Cluster)(nil)
-)
+var _ urdr.Cell = (*Cluster)(nil)
+
+// Migrate needs no setup for an in-memory log.
+func (*Cluster) Migrate(ctx context.Context) error { return ctx.Err() }
 
 // NewCluster creates an in-memory cluster client serving streamTypes.
 // It panics if streamTypes is empty or contains an empty or duplicate type.
 func NewCluster(streamTypes ...string) *Cluster {
+	return NewClusterWithOptions(ClusterOptions{}, streamTypes...)
+}
+
+// ClusterOptions configures an in-memory Cell.
+type ClusterOptions struct {
+	// Shards defaults to four.
+	Shards int
+	// OutcomeRetention retains explicit command IDs forever if nonpositive.
+	// Positive durations have a minimum of ten seconds.
+	OutcomeRetention time.Duration
+}
+
+// NewClusterWithOptions creates a cluster with the given options.
+func NewClusterWithOptions(opts ClusterOptions, streamTypes ...string) *Cluster {
+	shards, d := opts.Shards, opts.OutcomeRetention
+	if shards == 0 {
+		shards = clusterTestShards
+	}
+	if shards < 1 || shards > 256 {
+		panic("urdrtest: invalid shard count")
+	}
+	if d > 0 {
+		d = max(d, 10*time.Second)
+	}
 	if len(streamTypes) == 0 {
 		panic("urdrtest: NewCluster requires at least one stream type")
 	}
@@ -92,16 +134,21 @@ func NewCluster(streamTypes ...string) *Cluster {
 			panic(fmt.Sprintf("urdrtest: invalid stream type %q", typ))
 		}
 	}
-	return &Cluster{
-		source:  "test-" + rand.Text()[:8],
+	source := "test-" + rand.Text()[:8]
+	return &Cluster{retention: d,
+		positions: logposition.Sequence(source, shards), source: source,
 		types:   types,
-		shards:  clusterTestShards,
-		logs:    make([][]*v1.ClusterRecord, clusterTestShards),
+		shards:  shards,
+		logs:    make([][]*v1.ClusterRecord, shards),
 		streams: map[store.StreamRef][]*v1.ClusterRecord{},
+		deleted: map[store.StreamRef]bool{},
 		snaps:   map[snapKey]*v1.StreamSnapshot{},
 		outs:    map[outcomeKey]savedOutcome{},
+		claims:  make(map[cellatomic.Key]*claimGroup),
+		groups:  make(map[store.StreamRef]map[string]*claimGroup),
 		lanes:   map[laneKey]*testLane{},
 		grants:  map[string]laneKey{},
+		state:   map[int32]map[string]*v1.StateEntry{},
 	}
 }
 
@@ -113,7 +160,7 @@ func (c *Cluster) Check(ctx context.Context) error { return ctx.Err() }
 
 func (c *Cluster) accepts(typ, id string) bool {
 	_, ok := slices.BinarySearch(c.types, typ)
-	return ok && id != ""
+	return ok && cellatomic.ValidName(id)
 }
 
 func (c *Cluster) readHistoryLocked(ref store.StreamRef, after, through uint64, sv string) (*v1.ReadHistoryResponse, error) {
@@ -137,7 +184,8 @@ func (c *Cluster) readHistoryLocked(ref store.StreamRef, after, through uint64, 
 	}
 	end := min(through, after+256)
 	var out []*v1.ClusterRecord
-	for v := after; v < end; v++ {
+	var budget cellatomic.PageBudget
+	for v := after; v < end && budget.Add(recs[v]); v++ {
 		out = append(out, proto.CloneOf(recs[v]))
 	}
 	res := v1.ReadHistoryResponse_builder{ThroughVersion: through, Records: out}.Build()
@@ -196,10 +244,11 @@ func (c *Cluster) ReadStreamPage(ctx context.Context, req *v1.ReadStreamPageRequ
 			start = end - uint64(limit)
 		}
 		out := make([]*v1.ClusterRecord, 0, end-start)
-		for v := end; v > start; v-- {
+		var budget cellatomic.PageBudget
+		for v := end; v > start && budget.Add(recs[v-1]); v-- {
 			out = append(out, proto.CloneOf(recs[v-1]))
 		}
-		return v1.ReadStreamPageResponse_builder{Records: out, More: start > 0}.Build(), nil
+		return v1.ReadStreamPageResponse_builder{Records: out, More: uint64(len(out)) < end}.Build(), nil
 	}
 	after := req.GetAfterVersion()
 	if after >= end {
@@ -207,10 +256,11 @@ func (c *Cluster) ReadStreamPage(ctx context.Context, req *v1.ReadStreamPageRequ
 	}
 	stop := min(end, after+uint64(limit))
 	out := make([]*v1.ClusterRecord, 0, stop-after)
-	for v := after; v < stop; v++ {
+	var budget cellatomic.PageBudget
+	for v := after; v < stop && budget.Add(recs[v]); v++ {
 		out = append(out, proto.CloneOf(recs[v]))
 	}
-	return v1.ReadStreamPageResponse_builder{Records: out, More: stop < end}.Build(), nil
+	return v1.ReadStreamPageResponse_builder{Records: out, More: after+uint64(len(out)) < end}.Build(), nil
 }
 
 // LookupDecision checks a recorded outcome and optionally returns the first history page on miss.
@@ -218,7 +268,7 @@ func (c *Cluster) LookupDecision(ctx context.Context, req *v1.LookupDecisionRequ
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if !c.accepts(req.GetStreamType(), req.GetStreamId()) || req.GetCommand() == "" || req.GetCommandId() == "" {
+	if !c.accepts(req.GetStreamType(), req.GetStreamId()) || !cellatomic.ValidName(req.GetCommand()) || !cellatomic.ValidName(req.GetCommandId()) {
 		return nil, connect.NewError(connect.CodeInvalidArgument, "invalid lookup")
 	}
 	ref := store.StreamRef{Type: req.GetStreamType(), ID: req.GetStreamId()}
@@ -226,11 +276,11 @@ func (c *Cluster) LookupDecision(ctx context.Context, req *v1.LookupDecisionRequ
 
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if prior, ok := c.outs[outcomeKey{stream: ref, commandID: req.GetCommandId()}]; ok {
-		if prior.command != req.GetCommand() || !bytes.Equal(prior.hash[:], hash[:]) {
-			return nil, connect.NewError(connect.CodeInvalidArgument, "command ID reused")
+	if prior, ok := c.lookup(outcomeKey{ref, req.GetCommandId(), req.GetEphemeralOutcome()}); ok {
+		if prior.second.Type != "" || prior.command != req.GetCommand() || !bytes.Equal(prior.hash[:], hash[:]) {
+			return nil, cellatomic.ReusedID()
 		}
-		out := proto.CloneOf(prior.resp)
+		out := oneDecision(prior.resp)
 		out.SetReplayed(true)
 		return v1.LookupDecisionResponse_builder{Outcome: out}.Build(), nil
 	}
@@ -249,45 +299,25 @@ func (c *Cluster) CommitDecision(ctx context.Context, req *v1.CommitDecisionRequ
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if !c.accepts(req.GetStreamType(), req.GetStreamId()) || req.GetCommand() == "" || req.GetCommandId() == "" || (len(req.GetEvents()) > 0 && len(req.GetRejection()) > 0) {
-		return nil, connect.NewError(connect.CodeInvalidArgument, "invalid decision")
+	out, err := c.CommitAtomic(ctx, v1.CommitAtomicRequest_builder{Decisions: []*v1.CommitDecisionRequest{req}}.Build())
+	if err != nil {
+		return nil, err
 	}
-	if len(req.GetEvents()) > 0 {
-		if _, err := store.ParseEventKey(req.GetCausedBy()); err != nil {
-			return nil, connect.NewError(connect.CodeInvalidArgument, "invalid caused_by event key")
-		}
-	}
-	ref := store.StreamRef{Type: req.GetStreamType(), ID: req.GetStreamId()}
-	hash := sha256.Sum256(req.GetPayload())
+	return oneDecision(out), nil
+}
 
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if prior, ok := c.outs[outcomeKey{stream: ref, commandID: req.GetCommandId()}]; ok {
-		if prior.command != req.GetCommand() || !bytes.Equal(prior.hash[:], hash[:]) {
-			return nil, connect.NewError(connect.CodeInvalidArgument, "command ID reused")
-		}
-		out := proto.CloneOf(prior.resp)
-		out.SetReplayed(true)
-		return out, nil
-	}
-	current := uint64(len(c.streams[ref]))
-	if current != req.GetExpectedVersion() {
-		return nil, connect.NewError(connect.CodeAborted, "stale version")
-	}
-	n := uint64(len(req.GetEvents()))
-	if n > 0 && req.HasSnapshot() {
-		snap := req.GetSnapshot()
-		if snap.GetStateVersion() == "" || snap.GetVersion() != current+n {
-			return nil, connect.NewError(connect.CodeInvalidArgument, "invalid snapshot")
-		}
-	}
+func oneDecision(out *v1.CommitAtomicResponse) *v1.CommitDecisionResponse {
+	return v1.CommitDecisionResponse_builder{Version: out.GetVersions()[0], Replayed: out.GetReplayed(), Token: out.GetToken(), Rejection: slices.Clone(out.GetRejection())}.Build()
+}
+
+func (c *Cluster) appendDecision(req *v1.CommitDecisionRequest) string {
+	ref := cellatomic.Ref(req)
+	current := req.GetExpectedVersion()
+	n := len(req.GetEvents())
 	shard := int(store.Shard(ref, c.shards))
 	nowMicros := time.Now().UnixMicro()
 	var token string
 	for i, ev := range req.GetEvents() {
-		if ev.GetEventCase() == "" {
-			return nil, connect.NewError(connect.CodeInvalidArgument, "event case required")
-		}
 		seq := uint64(len(c.logs[shard]) + 1)
 		pos := store.ScopePosition(c.source, fmt.Sprintf("%d:%d", shard, seq))
 		rec := v1.ClusterRecord_builder{
@@ -312,25 +342,24 @@ func (c *Cluster) CommitDecision(ctx context.Context, req *v1.CommitDecisionRequ
 		snap := req.GetSnapshot()
 		c.snaps[snapKey{stream: ref, stateVersion: snap.GetStateVersion()}] = proto.CloneOf(snap)
 	}
-	resp := v1.CommitDecisionResponse_builder{
-		Version:   current + n,
-		Token:     token,
-		Rejection: slices.Clone(req.GetRejection()),
-	}.Build()
-	c.outs[outcomeKey{stream: ref, commandID: req.GetCommandId()}] = savedOutcome{
-		command: req.GetCommand(),
-		hash:    hash,
-		resp:    proto.CloneOf(resp),
-	}
-	return resp, nil
+	return token
 }
 
 // Pull leases an unacknowledged contiguous batch on one shard for subscriber.
 func (c *Cluster) Pull(ctx context.Context, req *v1.PullRequest) (*v1.PullResponse, error) {
+	d, err := c.pullDelivery(ctx, req.GetSubscriber())
+	return d.GetGrant(), err
+}
+
+// PullDelivery reads skips and failures while holding the grant lock.
+func (c *Cluster) PullDelivery(ctx context.Context, req *v1.PullDeliveryRequest) (*v1.PullDeliveryResponse, error) {
+	return c.pullDelivery(ctx, req.GetSubscriber())
+}
+
+func (c *Cluster) pullDelivery(ctx context.Context, sub string) (*v1.PullDeliveryResponse, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	sub := req.GetSubscriber()
 	if sub == "" {
 		return nil, connect.NewError(connect.CodeInvalidArgument, "subscriber required")
 	}
@@ -348,7 +377,7 @@ func (c *Cluster) Pull(ctx context.Context, req *v1.PullRequest) (*v1.PullRespon
 			l = &testLane{}
 			c.lanes[lk] = l
 		}
-		if l.ack >= tail {
+		if l.paused || l.ack >= tail {
 			continue
 		}
 		if l.active != nil && now.Before(l.active.expires) {
@@ -368,12 +397,28 @@ func (c *Cluster) Pull(ctx context.Context, req *v1.PullRequest) (*v1.PullRespon
 		}
 		c.grants[gid] = lk
 		recs := make([]*v1.ClusterRecord, 0, end-l.ack)
+		var budget cellatomic.PageBudget
 		for idx := l.ack; idx < end; idx++ {
-			recs = append(recs, proto.CloneOf(c.logs[j][idx]))
+			if rec := c.logs[j][idx]; rec.HasEvent() {
+				if !budget.Add(rec) {
+					l.active.end = idx
+					break
+				}
+				recs = append(recs, proto.CloneOf(rec))
+			}
 		}
-		return v1.PullResponse_builder{GrantId: gid, Records: recs}.Build(), nil
+		if len(recs) == 0 {
+			delete(c.grants, gid)
+			l.active = nil
+			l.ack = end
+			continue
+		}
+		grant := v1.PullResponse_builder{GrantId: gid, Records: recs}.Build()
+		epoch := c.state[0][cellstate.GenerationKey(sub)].GetVersion()
+		failure := proto.CloneOf(c.state[int32(j)][cellstate.Failing(sub)])
+		return cellstate.Delivery(grant, epoch, failure, func(pos string) bool { return c.state[int32(j)][cellstate.SkipKey(sub, pos)] != nil }), nil
 	}
-	return v1.PullResponse_builder{}.Build(), nil
+	return v1.PullDeliveryResponse_builder{Grant: &v1.PullResponse{}}.Build(), nil
 }
 
 // RenewGrant extends an active delivery grant up to the maximum grant age.
@@ -415,7 +460,19 @@ func (c *Cluster) Ack(ctx context.Context, req *v1.AckRequest) (*v1.AckResponse,
 	if l == nil || l.active == nil || l.active.id != req.GetGrantId() || !now.Before(l.active.expires) {
 		return nil, connect.NewError(connect.CodeAborted, "expired grant")
 	}
-	l.ack = l.active.end
+	end := l.active.end
+	if pos := req.GetThroughPosition(); pos != "" {
+		records := c.logs[lk.shard][l.ack:end]
+		i := slices.IndexFunc(records, func(rec *v1.ClusterRecord) bool { return rec.GetPosition() == pos })
+		if i < 0 {
+			return nil, connect.NewError(connect.CodeInvalidArgument, "position outside grant")
+		}
+		if !records[i].HasEvent() {
+			return nil, connect.NewError(connect.CodeAborted, "grant position deleted")
+		}
+		end = l.ack + uint64(i+1)
+	}
+	l.ack = end
 	delete(c.grants, l.active.id)
 	l.active = nil
 	return v1.AckResponse_builder{}.Build(), nil
@@ -423,6 +480,10 @@ func (c *Cluster) Ack(ctx context.Context, req *v1.AckRequest) (*v1.AckResponse,
 
 // Passed reports whether subscriber has acknowledged the event position in token.
 func (c *Cluster) Passed(ctx context.Context, req *v1.PassedRequest) (*v1.PassedResponse, error) {
+	return cellatomic.Passed(ctx, req, c.passedOne)
+}
+
+func (c *Cluster) passedOne(ctx context.Context, req *v1.PassedRequest) (*v1.PassedResponse, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -521,9 +582,14 @@ func (c *Cluster) ReadReplay(ctx context.Context, req *v1.ReadReplayRequest) (*v
 	}
 	stop := min(endKey.Seq, afterSeq+uint64(limit))
 	var recs []*v1.ClusterRecord
+	var budget cellatomic.PageBudget
 	for idx := afterSeq; idx < stop; idx++ {
 		rec := c.logs[j][idx]
-		if typ == "" || rec.GetStreamType() == typ {
+		if rec.HasEvent() && (typ == "" || rec.GetStreamType() == typ) {
+			if !budget.Add(rec) {
+				stop = idx
+				break
+			}
 			recs = append(recs, proto.CloneOf(rec))
 		}
 	}
@@ -550,9 +616,32 @@ func (c *Cluster) SubscriberProgress(ctx context.Context, subscribers []string) 
 	out := make([]urdr.Progress, len(subscribers))
 	for i, sub := range subscribers {
 		var acked uint64
+		var skipped int
+		prefix := cellstate.SkipKey(sub, "")
+		var lag time.Duration
+		paused := false
 		for j := range c.shards {
+			for k, e := range c.state[int32(j)] {
+				if strings.HasPrefix(k, prefix) {
+					var sk cellstate.SkipRecord
+					if err := cellstate.Decode(e, &sk); err != nil {
+						return nil, err
+					}
+					if !sk.Retried {
+						skipped++
+					}
+				}
+			}
+			var checkpoint uint64
 			if l := c.lanes[laneKey{subscriber: sub, shard: j}]; l != nil {
+				paused = paused || l.paused
 				acked += l.ack
+				checkpoint = l.ack
+			}
+			if checkpoint < uint64(len(c.logs[j])) {
+				if at := c.logs[j][checkpoint].GetRecordedMicros(); at > 0 {
+					lag = max(lag, time.Since(time.UnixMicro(at)))
+				}
 			}
 		}
 		var behind uint64
@@ -563,8 +652,66 @@ func (c *Cluster) SubscriberProgress(ctx context.Context, subscribers []string) 
 			Source:      c.source,
 			Name:        sub,
 			TotalEvents: total,
-			Behind:      behind,
+			Behind:      behind, Lag: lag, Paused: paused, Skipped: skipped,
 		}
 	}
 	return out, nil
+}
+
+// Close has no per-cell resources to release.
+func (*Cluster) Close() error { return nil }
+
+// StartSubscriber initializes every shard once.
+func (c *Cluster) StartSubscriber(ctx context.Context, r *v1.StartSubscriberRequest) (*v1.StartSubscriberResponse, error) {
+	if err := c.configure(ctx, r.GetSubscriber(), r.GetFromNow(), nil, ""); err != nil {
+		return nil, err
+	}
+	return &v1.StartSubscriberResponse{}, nil
+}
+
+// PauseSubscriber blocks new grants without revoking an active one.
+func (c *Cluster) PauseSubscriber(ctx context.Context, r *v1.PauseSubscriberRequest) (*v1.PauseSubscriberResponse, error) {
+	paused := r.GetPaused()
+	if err := c.configure(ctx, r.GetSubscriber(), false, &paused, r.GetActor()); err != nil {
+		return nil, err
+	}
+	return &v1.PauseSubscriberResponse{}, nil
+}
+
+func (c *Cluster) configure(ctx context.Context, sub string, now bool, paused *bool, actor string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if sub == "" {
+		return connect.NewError(connect.CodeInvalidArgument, "subscriber required")
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if paused != nil {
+		l := c.lanes[laneKey{sub, 0}]
+		if *paused == (l != nil && l.paused) {
+			return connect.NewError(connect.CodeFailedPrecondition, "subscriber already in requested state")
+		}
+		if _, err := c.applyState(cellstate.Control(sub, actor, *paused)); err != nil {
+			return err
+		}
+	}
+	for j, log := range c.logs {
+		k := laneKey{sub, j}
+		l := c.lanes[k]
+		if paused != nil && *paused == (l != nil && l.paused) {
+			continue
+		}
+		if l == nil {
+			l = &testLane{}
+			if now {
+				l.ack = uint64(len(log))
+			}
+			c.lanes[k] = l
+		}
+		if paused != nil {
+			l.paused = *paused
+		}
+	}
+	return nil
 }

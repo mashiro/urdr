@@ -57,7 +57,7 @@ func TestStandaloneAuthenticatesTheOperatorsAndTheViewers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv := httptest.NewServer(admin.Standalone(f.another(), admin.WithAuth(auth)))
+	srv := httptest.NewServer(admin.Standalone(f.cell, admin.WithAuth(auth)))
 	t.Cleanup(srv.Close)
 	as := func(name, password string) urdrv1connect.AdminServiceClient {
 		c := &http.Client{Transport: basicTransport{name, password}}
@@ -124,7 +124,7 @@ func TestStandaloneAuthenticatesTheOperatorsAndTheViewers(t *testing.T) {
 	wantCode(t, err, connect.CodeUnauthenticated)
 
 	// WithReadOnly refuses the operators too.
-	ro := httptest.NewServer(admin.Standalone(f.another(), admin.WithAuth(auth), admin.WithReadOnly()))
+	ro := httptest.NewServer(admin.Standalone(f.cell, admin.WithAuth(auth), admin.WithReadOnly()))
 	t.Cleanup(ro.Close)
 	c := &http.Client{Transport: basicTransport{"alice", "alice-password"}}
 	_, err = urdrv1connect.NewAdminServiceClient(connect.NewClient(connecthttp.NewTransport(c, ro.URL))).
@@ -168,7 +168,7 @@ func TestStandalonePanicsOnAuthItCannotUse(t *testing.T) {
 	}
 	f := newFixture(t)
 	for name, fn := range map[string]func(){
-		"an actor": func() { admin.Standalone(f.another(), admin.WithAuth(auth), admin.WithActor("ops")) },
+		"an actor": func() { admin.Standalone(f.cell, admin.WithAuth(auth), admin.WithActor("ops")) },
 		"zero":     func() { admin.WithAuth(admin.Auth{}) },
 	} {
 		func() {

@@ -27,7 +27,7 @@ func (c Cart) Validate() error {
 			return fmt.Errorf("invalid count or x86 instance type %v", r)
 		}
 	}
-	if c.DB.Count < 1 || c.App.Count < 1 || c.K6.Count < 1 || c.Otelop.Count > 1 || c.Sample <= 0 || c.Sample > 1 || c.Mode != "cart" && c.Mode != "aggregate" && c.Mode != "await" {
+	if c.DB.Count != 1 || c.App.Count < 1 || c.K6.Count < 1 || c.Otelop.Count > 1 || c.Sample <= 0 || c.Sample > 1 || c.Mode != "cart" && c.Mode != "aggregate" && c.Mode != "await" {
 		return fmt.Errorf("invalid roles, mode or sample ratio")
 	}
 	seen := map[int]bool{}

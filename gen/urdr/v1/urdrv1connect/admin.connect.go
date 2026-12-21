@@ -226,8 +226,7 @@ type AdminServiceClient interface {
 	GetRequest(context.Context, *v1.GetRequestRequest) (*v1.GetRequestResponse, error)
 	// Cancels a request no process runs yet.
 	CancelRequest(context.Context, *v1.CancelRequestRequest) (*v1.CancelRequestResponse, error)
-	// The streams of a type that have events, in the byte order of their
-	// ids.
+	// The streams of a type that have events, in storage order.
 	ListStreams(context.Context, *v1.ListStreamsRequest) (*v1.ListStreamsResponse, error)
 	// A page of a stream's events.
 	ReadStream(context.Context, *v1.ReadStreamRequest) (*v1.ReadStreamResponse, error)
@@ -302,8 +301,7 @@ type AdminServiceHandler interface {
 	GetRequest(context.Context, *v1.GetRequestRequest) (*v1.GetRequestResponse, error)
 	// Cancels a request no process runs yet.
 	CancelRequest(context.Context, *v1.CancelRequestRequest) (*v1.CancelRequestResponse, error)
-	// The streams of a type that have events, in the byte order of their
-	// ids.
+	// The streams of a type that have events, in storage order.
 	ListStreams(context.Context, *v1.ListStreamsRequest) (*v1.ListStreamsResponse, error)
 	// A page of a stream's events.
 	ReadStream(context.Context, *v1.ReadStreamRequest) (*v1.ReadStreamResponse, error)

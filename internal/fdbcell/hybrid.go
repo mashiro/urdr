@@ -31,7 +31,7 @@ func (g *gateway) blockEnd(raw []byte) (uint64, error) {
 	return end, nil
 }
 
-func (g *gateway) stageBlock(tx fdb.Transaction, ref store.StreamRef, prior []byte, end uint64, last, count uint16) error {
+func (g *gateway) stageBlock(tx fdb.Transaction, ref store.StreamRef, head fdb.Key, prior []byte, end uint64, last, count uint16) error {
 	prior, decisions, err := g.splitHead(prior)
 	if err != nil {
 		return err
@@ -50,7 +50,7 @@ func (g *gateway) stageBlock(tx fdb.Transaction, ref store.StreamRef, prior []by
 		data = binary.BigEndian.AppendUint64(data, decisions+1)
 	}
 
-	stampedValue(tx, g.streamKey("head", ref), last, data)
+	stampedValue(tx, head, last, data)
 	return nil
 }
 
@@ -95,10 +95,7 @@ func (g *gateway) positions(tx fdb.ReadTransaction, ref store.StreamRef, after u
 		return nil, err
 	}
 	if result[0] == (tuple.Versionstamp{}) {
-		bounds, err := fdb.PrefixRange(g.streamKey("directory", ref))
-		if err != nil {
-			return nil, err
-		}
+		bounds := tupleChildren(g.streamKey("directory", ref))
 		bounds.Begin = g.streamKey("directory", ref, after+1)
 		rows := tx.GetRange(bounds, fdb.RangeOptions{Limit: 1 + (n+g.blockEntries-2)/g.blockEntries}).GetSliceOrPanic()
 		for _, row := range rows {
@@ -158,7 +155,7 @@ func (g *gateway) blockPage(tx fdb.ReadTransaction, ref store.StreamRef, after, 
 				continue
 			}
 		}
-		bodies[i] = tx.Get(g.key("log", j, s))
+		bodies[i] = tx.Get(g.key(j, "log", s))
 	}
 	for i, f := range bodies {
 		if records[i] != nil {
@@ -175,7 +172,12 @@ func (g *gateway) blockPage(tx fdb.ReadTransaction, ref store.StreamRef, after, 
 }
 
 func (g *gateway) checkPosition(tx fdb.ReadTransaction, rec *v.ClusterRecord, s tuple.Versionstamp) error {
-	positions, err := g.positions(tx, streamRef(rec), rec.GetVersion()-1, 1, tx.Get(g.streamKey("head", streamRef(rec))).MustGet())
+	ref := streamRef(rec)
+	head, err := g.auditHead(tx, ref, tx.Get(g.streamKey("head", ref)).MustGet())
+	if err != nil {
+		return err
+	}
+	positions, err := g.positions(tx, ref, rec.GetVersion()-1, 1, head)
 	if err != nil || positions[0] != s {
 		return gap()
 	}

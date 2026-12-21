@@ -86,7 +86,7 @@ func TestRepartitioningGoesOnFromWhereTheReactorWas(t *testing.T) {
 	f.migrate(t)
 	stop := runContext(ctx, t, f.app)
 	last := deposits(t, f, 1, 2, 3)
-	eventually(t, "the reactor passes the deposits", func() bool { return passed(t, f.db, "mail", last.Token) })
+	eventually(t, "the reactor passes the deposits", func() bool { return passed(t, f.cell, "mail", last.Token) })
 	stop()
 
 	// The same reactor with 3 worker groups, in a new process.
@@ -100,7 +100,7 @@ func TestRepartitioningGoesOnFromWhereTheReactorWas(t *testing.T) {
 		t.Fatal(err)
 	}
 	eventually(t, "the reactor passes the new deposit", func() bool {
-		return passed(t, f.db, "mail", res.Token)
+		return passed(t, f.cell, "mail", res.Token)
 	})
 	mu.Lock()
 	defer mu.Unlock()
@@ -136,7 +136,7 @@ func TestRepartitioningBackDoesNotReactAgain(t *testing.T) {
 			t.Fatal(err)
 		}
 		eventually(t, "the reactor passes the deposit", func() bool {
-			return passed(t, f.db, "mail", res.Token)
+			return passed(t, f.cell, "mail", res.Token)
 		})
 	}
 	process(1, 1)
@@ -183,7 +183,7 @@ func TestRepartitioningLeavesARunningOldProcessWhereItWas(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	eventually(t, "the reactor passes the new deposit", func() bool { return passed(t, f.db, "mail", res.Token) })
+	eventually(t, "the reactor passes the new deposit", func() bool { return passed(t, f.cell, "mail", res.Token) })
 	if got := old.Load() + added.Load(); got < 3 {
 		t.Errorf("total reactions = %d, want at least 3", got)
 	}

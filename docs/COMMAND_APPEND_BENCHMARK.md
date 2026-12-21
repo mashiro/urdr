@@ -596,9 +596,9 @@ What is left is the read of the command's recorded outcome
 (`urdr_commands`), for a state that is not cached the read of the stream's
 events, the batch that begins and appends, and the batch that commits. An
 inline view that reads its row adds that read; what it writes travels with
-COMMIT too. The statements of `ExecuteWith`'s function are sent as it
-executes them, as before: a failure of one is the function's, returned as
-it is, and not the command's recorded outcome.
+COMMIT too. These measurements used an earlier command API that
+allowed an application callback in the append transaction. It sent each
+statement immediately and returned any failure directly to the caller.
 
 A test with eight writers that each update their own row of a table of
 eight rows in the callback rolled back more often with the statements kept
@@ -1204,8 +1204,8 @@ it appended itself without it, from the records it has: it would then learn
 of a pause by the store's notice, up to a poll later than now, and the
 append would have to return the time the store gave its events, which a
 reaction's timers are ordered by. The request is recorded before delivery
-so that a reaction run again sends what it sent, which DISTRIBUTION.md
-promises. Both were kept then; the read is gone for a process's own events
+so that a reaction run again sends what it sent, as the distribution design then
+required. Both were kept then; the read is gone for a process's own events
 since, and so is the request's write for a reaction that finishes, as told
 below.
 

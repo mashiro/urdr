@@ -1,14 +1,10 @@
 package postgres_test
 
 import (
-	"context"
-	"errors"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/mashiro/urdr/store"
-	"github.com/mashiro/urdr/store/postgres"
 	"github.com/mashiro/urdr/store/postgres/postgrestest"
 )
 
@@ -105,39 +101,5 @@ func TestABatchWithoutBeginIsOneSerializableTransaction(t *testing.T) {
 	var level, seqscan string
 	if err := conn.QueryRow(ctx, `SELECT current_setting('transaction_isolation'), current_setting('enable_seqscan')`).Scan(&level, &seqscan); err != nil || level != "read committed" || seqscan != "on" {
 		t.Errorf("after the batches the session is at %s with sequential scans %s, %v; want read committed and on", level, seqscan, err)
-	}
-}
-
-// A callback that takes pgx's transaction in an append that is refused runs
-// on in a transaction that rolls back: nothing of it is kept, and the
-// append's answer is the refusal.
-func TestACallbackWithPgxsTransactionInARefusedAppendWritesNothing(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	s, _ := tracedStore(t)
-	notes(t, s)
-	write := func(id string) func(context.Context, store.Tx, []store.Record) error {
-		return func(ctx context.Context, tx store.Tx, _ []store.Record) error {
-			if err := tx.Exec(ctx, `INSERT INTO notes VALUES ($1, 1)`, id+" kept"); err != nil {
-				return err
-			}
-			_, err := postgres.Tx(tx).Exec(ctx, `INSERT INTO notes VALUES ($1, 1)`, id)
-			return err
-		}
-	}
-	if _, err := s.Append(ctx, keyedAppend("1", 0, "k", "added"), write("stored")); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.Append(ctx, unkeyed("1", 0), write("stale")); !errors.Is(err, store.ErrVersionConflict) {
-		t.Errorf("a stale append = %v, want ErrVersionConflict", err)
-	}
-	if _, err := s.Append(ctx, keyedAppend("1", 1, "k", "added"), write("again")); !errors.Is(err, store.ErrDuplicateCommand) {
-		t.Errorf("an append with a taken command id = %v, want ErrDuplicateCommand", err)
-	}
-	if n := countNotes(t, s); n != 2 {
-		t.Errorf("%d notes, want the 2 of the append that was stored", n)
-	}
-	if recs, err := s.Append(ctx, unkeyed("1", 1), write("next")); err != nil || len(recs) != 1 || recs[0].Version != 2 {
-		t.Errorf("the append after the refused ones = %v, %v; want version 2", recs, err)
 	}
 }

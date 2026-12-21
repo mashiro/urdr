@@ -2,22 +2,22 @@ package urdr_test
 
 import (
 	"context"
-	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
 	"testing"
 
 	"connectrpc.com/connect/v2"
-	"connectrpc.com/connect/v2/connecthttp"
-	"github.com/mashiro/urdr"
-	v1 "github.com/mashiro/urdr/gen/urdr/v1"
-	"github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
-	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
 	"google.golang.org/protobuf/proto"
+
+	"github.com/mashiro/urdr"
+	"github.com/mashiro/urdr/cluster"
+	v1 "github.com/mashiro/urdr/gen/urdr/v1"
+	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
+	"github.com/mashiro/urdr/urdrtest"
 )
 
 type lookupHistory struct {
-	urdrv1connect.UnimplementedClusterServiceHandler
+	urdr.Cell
 	page            *v1.ReadHistoryResponse
 	started, resume chan struct{}
 	reads, commits  atomic.Int32
@@ -59,14 +59,10 @@ func TestLookupPageAfterConcurrentCacheFill(t *testing.T) {
 	record := v1.ClusterRecord_builder{StreamType: "account", StreamId: "11", Version: 1, Event: event}.Build()
 	page := v1.ReadHistoryResponse_builder{ThroughVersion: 1, Records: []*v1.ClusterRecord{record}}.Build()
 	for _, fill := range []bool{false, true} {
-		s := &lookupHistory{page: page, started: make(chan struct{}), resume: make(chan struct{})}
-		server := connect.NewServer()
-		urdrv1connect.RegisterClusterServiceHandler(server, s)
-		mux := http.NewServeMux()
-		connecthttp.Mount(mux, server)
-		srv := httptest.NewServer(mux)
+		s := &lookupHistory{Cell: urdrtest.NewCluster("account"), page: page, started: make(chan struct{}), resume: make(chan struct{})}
+		srv := httptest.NewServer(cluster.Handler(s))
 		defer srv.Close()
-		app := urdr.Connect(srv.URL, srv.Client())
+		app := connectedApp(t, srv)
 		accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
 		cmd := urdr.NewCommand(accounts, (*testv1.DepositRequest).GetAccountId, Account.Deposit, urdr.WithCommandID((*testv1.DepositRequest).GetCommandId, (*testv1.DepositRequest).SetCommandId))
 		ctx, cancel := context.WithCancel(t.Context())
@@ -103,7 +99,7 @@ func TestExplicitProposal(t *testing.T) {
 	t.Parallel()
 	s := &lookupHistory{started: make(chan struct{}), resume: make(chan struct{})}
 	close(s.resume)
-	app := urdr.ConnectClient(s)
+	app := urdr.New(s)
 	accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
 	cmd := urdr.NewCommand(accounts, (*testv1.DepositRequest).GetAccountId, Account.Deposit, urdr.WithCommandID((*testv1.DepositRequest).GetCommandId, (*testv1.DepositRequest).SetCommandId))
 	got, err := cmd.ExecuteSpeculative(t.Context(), withID(depositReq("11", 3), "first"))
@@ -128,9 +124,9 @@ func TestSpeculativeFailureRefreshesState(t *testing.T) {
 	}
 	event := v1.DecidedEvent_builder{EventCase: "deposited", Data: data}.Build()
 	record := v1.ClusterRecord_builder{StreamType: "account", StreamId: "11", Version: 1, Event: event}.Build()
-	s := &lookupHistory{page: v1.ReadHistoryResponse_builder{ThroughVersion: 1, Records: []*v1.ClusterRecord{record}}.Build(), started: make(chan struct{}), resume: make(chan struct{})}
+	s := &lookupHistory{Cell: urdrtest.NewCluster("account"), page: v1.ReadHistoryResponse_builder{ThroughVersion: 1, Records: []*v1.ClusterRecord{record}}.Build(), started: make(chan struct{}), resume: make(chan struct{})}
 	close(s.resume)
-	accounts := urdr.NewStream[Account, *testv1.AccountEvent](urdr.ConnectClient(s), "account")
+	accounts := urdr.NewStream[Account, *testv1.AccountEvent](urdr.New(s), "account")
 	decide := func(a Account, ctx context.Context, r *testv1.DepositRequest) ([]*testv1.AccountEvent, error) {
 		if a.Balance == 0 {
 			return nil, connect.NewError(connect.CodeInternal, "missing prefix")

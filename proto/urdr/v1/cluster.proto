@@ -2,6 +2,8 @@ syntax = "proto3";
 
 package urdr.v1;
 
+import "urdr/v1/admin.proto";
+
 option go_package = "github.com/mashiro/urdr/gen/urdr/v1;urdrv1";
 
 // Storage protocol for an application with independently deployed business types.
@@ -127,6 +129,8 @@ message PullRequest {
   string subscriber = 1;
 }
 message PullResponse {
+  // A shorter renewal budget, in milliseconds. Zero uses the worker default.
+  int64 max_age_millis = 3;
   string grant_id = 1;
   repeated ClusterRecord records = 2;
 }
@@ -138,6 +142,9 @@ message RenewGrantResponse {
   string grant_id = 1;
 }
 message AckRequest {
+  // Last completed position, inclusive. Empty acknowledges the entire grant.
+  // The next grant starts after the acknowledged prefix.
+  string through_position = 3;
   string subscriber = 1;
   string grant_id = 2;
 }
@@ -173,3 +180,212 @@ message ReadReplayResponse {
   string next_position = 2;
   bool done = 3;
 }
+
+// CellSubscribersService controls durable delivery across all workers.
+service CellSubscribersService {
+  // PullDelivery reads worker state in the transaction issuing the grant.
+  rpc PullDelivery(PullDeliveryRequest) returns (PullDeliveryResponse);
+  rpc StartSubscriber(StartSubscriberRequest) returns (StartSubscriberResponse);
+  rpc PauseSubscriber(PauseSubscriberRequest) returns (PauseSubscriberResponse);
+}
+
+message PullDeliveryRequest {
+  string subscriber = 1;
+}
+message PullDeliveryResponse {
+  PullResponse grant = 1;
+  uint64 generation = 2;
+  StateEntry failure = 3;
+  // Zero-based indexes in grant.records, including retried skips until Ack.
+  repeated uint32 skipped = 4;
+}
+
+message StartSubscriberRequest {
+  string subscriber = 1;
+  // Only the first registration chooses the initial checkpoint.
+  bool from_now = 2;
+}
+message StartSubscriberResponse {}
+
+message PauseSubscriberRequest {
+  string subscriber = 1;
+  // Existing grants may still be acknowledged.
+  bool paused = 2;
+  string actor = 3;
+}
+message PauseSubscriberResponse {}
+
+// CellInspectService is for operators. External event consumers use audited replay.
+service CellInspectService {
+  rpc ReadEvent(ReadEventRequest) returns (ReadEventResponse);
+  rpc ReadLatest(ReadLatestRequest) returns (ReadLatestResponse);
+  rpc ListStreams(Inspection.ListStreamsRequest) returns (Inspection.ListStreamsResponse);
+  rpc ReadActivity(ReadActivityRequest) returns (ReadActivityResponse);
+}
+
+message Inspection {
+  message ListStreamsRequest {
+    string stream_type = 1;
+    string id_prefix = 2;
+    string after_id = 3;
+    uint32 limit = 4;
+  }
+  message ListStreamsResponse {
+    repeated StreamSummary streams = 1;
+    string next_id = 2;
+  }
+}
+
+message ReadEventRequest {
+  string position = 1;
+}
+message ReadEventResponse {
+  ClusterRecord record = 1;
+}
+
+message ReadLatestRequest {
+  string stream_type = 1;
+  uint32 limit = 2;
+  // When set, read a forward page on one shard through a captured cut.
+  ReadReplayRequest page = 3;
+}
+
+message ReadLatestResponse {
+  // The latest records in chronological order, bounded by cuts.
+  repeated ClusterRecord records = 1;
+  repeated ReplayCut cuts = 2;
+  ReadReplayResponse page = 3;
+}
+
+message ReadActivityRequest {
+  int64 since_micros = 1;
+  int64 bucket_nanos = 2;
+  uint32 limit = 3;
+}
+
+message ReadActivityResponse {
+  uint64 total_events = 1;
+  repeated ActivityCount counts = 2;
+  bool partial = 3;
+}
+
+// CellStateService stores urdr's versioned worker state, one shard per call.
+service CellStateService {
+  rpc GetState(GetStateRequest) returns (GetStateResponse);
+  rpc ScanState(ScanStateRequest) returns (ScanStateResponse);
+  rpc ApplyState(ApplyStateRequest) returns (ApplyStateResponse);
+}
+
+message StateEntry {
+  string key = 1;
+  bytes value = 2;
+  // Zero means absent. A new entry starts at one.
+  uint64 version = 3;
+}
+
+message StateChange {
+  string key = 1;
+  bytes value = 2;
+  bool delete = 3;
+  // Require this version, zero for absence or -1 for any version.
+  int64 if_version = 4;
+}
+
+message GetStateRequest {
+  int32 shard = 1;
+  repeated string keys = 2;
+  // Include the generation of this subscriber in the same snapshot.
+  string subscriber = 3;
+}
+message GetStateResponse {
+  // One result per requested key, in request order.
+  repeated StateEntry entries = 1;
+  uint64 generation = 2;
+  bool paused = 3;
+}
+
+message ScanStateRequest {
+  int32 shard = 1;
+  string prefix = 2;
+  // The last key of the preceding page, excluded.
+  string after = 3;
+  uint32 limit = 4;
+  // Set only when polling a work queue. A worker may receive an empty
+  // page while the queue is idle or another worker is polling the shard.
+  // Leave unset for a current snapshot, including administrative reads.
+  string poller = 5;
+}
+message ScanStateResponse {
+  repeated StateEntry entries = 1;
+}
+
+message ApplyStateRequest {
+  int32 shard = 1;
+  // Apply all changes in order, or abort the entire call.
+  repeated StateChange changes = 2;
+  // When set, require an unpaused subscriber at this generation.
+  string subscriber = 3;
+  uint64 generation = 4;
+}
+message ApplyStateResponse {}
+
+// CellAtomicService records one command on one or two streams. The first
+// stream owns the outcome, including the versions of both streams.
+service CellAtomicService {
+  rpc DeleteStream(DeleteStreamRequest) returns (DeleteStreamResponse);
+  rpc CommitAtomic(CommitAtomicRequest) returns (CommitAtomicResponse);
+  rpc LookupAtomic(LookupAtomicRequest) returns (LookupAtomicResponse);
+  rpc LookupUnique(LookupUniqueRequest) returns (LookupUniqueResponse);
+  // SweepUnique removes at most one page of invalidated claims.
+  rpc SweepUnique(SweepUniqueRequest) returns (SweepUniqueResponse);
+}
+
+message CommitAtomicRequest {
+  repeated CommitDecisionRequest decisions = 1;
+  repeated UniqueChange uniques = 2;
+}
+message UniqueChange {
+  uint32 stream_index = 1;
+  string namespace = 2;
+  repeated string claim = 3;
+  repeated string release = 4;
+  bool release_all = 5;
+}
+message CommitAtomicResponse {
+  repeated uint64 versions = 1;
+  string token = 2;
+  bytes rejection = 3;
+  bool replayed = 4;
+}
+message LookupAtomicRequest {
+  LookupDecisionRequest first = 1;
+  string second_stream_type = 2;
+  string second_stream_id = 3;
+}
+message LookupAtomicResponse {
+  CommitAtomicResponse outcome = 1;
+}
+message LookupUniqueRequest {
+  string namespace = 1;
+  string value = 2;
+}
+message LookupUniqueResponse {
+  string stream_type = 1;
+  string stream_id = 2;
+}
+
+message SweepUniqueRequest {
+  // A background worker may reuse an idle queue watch.
+  bool poll = 1;
+}
+message SweepUniqueResponse {
+  // A worker that made progress should ask for the next page.
+  bool progress = 1;
+}
+
+message DeleteStreamRequest {
+  string stream_type = 1;
+  string stream_id = 2;
+  repeated string reactors = 3;
+}
+message DeleteStreamResponse {}

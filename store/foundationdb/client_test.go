@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"connectrpc.com/connect/v2"
+	"google.golang.org/protobuf/proto"
+
 	"github.com/mashiro/urdr"
 	task "github.com/mashiro/urdr/examples/starter/gen/tasks/v1"
 	"github.com/mashiro/urdr/examples/starter/tasks"
@@ -19,11 +21,10 @@ import (
 	"github.com/mashiro/urdr/publish"
 	"github.com/mashiro/urdr/store/foundationdb"
 	"github.com/mashiro/urdr/urdrtest"
-	"google.golang.org/protobuf/proto"
 )
 
 type interrupted struct {
-	urdr.ClusterClient
+	urdr.Cell
 	before   func()
 	attempts int
 }
@@ -34,7 +35,7 @@ func (c *interrupted) CommitDecision(ctx context.Context, req *v.CommitDecisionR
 		c.before()
 		c.before = nil
 	}
-	out, err := c.ClusterClient.CommitDecision(ctx, req)
+	out, err := c.Cell.CommitDecision(ctx, req)
 	if err == nil && c.attempts == 2 {
 		return nil, connect.NewError(connect.CodeUnavailable, "lost reply")
 	}
@@ -44,14 +45,14 @@ func (c *interrupted) CommitDecision(ctx context.Context, req *v.CommitDecisionR
 func TestTasks(t *testing.T) {
 	ctx, cancel := context.WithTimeout(urdr.WithActor(t.Context(), "owner"), 10*time.Second)
 	defer cancel()
-	open := func() urdr.ClusterClient {
+	open := func() urdr.Cell {
 		client, err := foundationdb.Open("/tmp/4500.cluster", "tasks", "tasks-a", 2, "task")
 		if err != nil {
 			t.Fatal(err)
 		}
 		return client
 	}
-	peer := urdr.NewStream[tasks.Task, *task.TaskEvent](urdr.ConnectClient(open()), "task")
+	peer := urdr.NewStream[tasks.Task, *task.TaskEvent](urdr.New(open()), "task")
 	if _, err := foundationdb.Open("/tmp/4500.cluster", "tasks", "tasks-a", 2, "other"); err == nil {
 		t.Fatal("rebound stream type")
 	}
@@ -61,14 +62,14 @@ func TestTasks(t *testing.T) {
 	if err != nil || first.Version != 1 {
 		t.Fatal(first, err)
 	}
-	probe := &interrupted{ClusterClient: open(), before: func() {
+	probe := &interrupted{Cell: open(), before: func() {
 		other := task.NewTaskServiceRenameTaskCommand(peer, tasks.Task.Rename)
 		result, e := other.Execute(ctx, task.RenameTaskRequest_builder{TaskId: id, Title: "second", CommandId: urdr.NewID()}.Build())
 		if e != nil || result.Version != 2 {
 			t.Fatal(result, e)
 		}
 	}}
-	app := urdr.ConnectClient(probe)
+	app := urdr.New(probe)
 	if err := app.Check(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -79,7 +80,7 @@ func TestTasks(t *testing.T) {
 	if err != nil || probe.attempts != 2 || result.Version != 3 || result.Token == "" {
 		t.Fatal(result, probe.attempts, err)
 	}
-	coldApp := urdr.ConnectClient(open())
+	coldApp := urdr.New(open())
 	cold := urdr.NewStream[tasks.Task, *task.TaskEvent](coldApp, "task")
 	state, version, err := cold.State(ctx, id)
 	if err != nil || version != 3 || state.Title != "third" {
@@ -118,7 +119,7 @@ func TestTasks(t *testing.T) {
 	if err != nil || len(st.Reactors) != 2 || st.Reactors[0].Behind != 0 || st.Reactors[1].Behind != 0 {
 		t.Fatalf("Status = %+v, %v", st, err)
 	}
-	if err := foundationdb.Audit(ctx, probe.ClusterClient); err != nil {
+	if err := foundationdb.Audit(ctx, probe.Cell); err != nil {
 		t.Fatalf("foundationdb.Audit = %v", err)
 	}
 	if len(positions) != 3 || <-positions != first.Token || <-positions == "" || <-positions != result.Token {
@@ -139,7 +140,7 @@ func TestDomain(t *testing.T) {
 				if e != nil {
 					t.Fatal(e)
 				}
-				return urdr.ConnectClient(c)
+				return urdr.New(c)
 			}
 			app := open("task", "cart")
 			if _, e := foundationdb.Open(file, domain, domain, 257-n, "task", "cart"); e == nil {
@@ -218,7 +219,7 @@ func TestRelayAndSaga(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	app := urdr.ConnectClient(client)
+	app := urdr.New(client)
 	stream := urdr.NewStream[tasks.Task, *task.TaskEvent](app, "task")
 	create := task.NewTaskServiceCreateTaskCommand(stream, tasks.Task.Create)
 	rename := task.NewTaskServiceRenameTaskCommand(stream, tasks.Task.Rename)

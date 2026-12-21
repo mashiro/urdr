@@ -35,9 +35,9 @@ import (
 // waits for it (or for ctx to end), and runs fn itself when that one
 // failed, also when its fn succeeded and the step's write failed. A step
 // called with its own name inside its fn is FailedPrecondition, since it
-// would wait for itself. The steps of an event are forgotten in the transaction that
-// records the reactor's position past it once a reaction to it that
-// called a step has succeeded; a reaction that calls none (a version of
+// would wait for itself. The reactor cleans up steps separately after Ack
+// for an event whose successful reaction called a step. A crash between
+// Ack and cleanup can leave step records behind. A reaction that calls none (a version of
 // the application whose handler no longer calls them) leaves those
 // recorded before, until the stream is deleted or the rows are deleted
 // by hand. Those of an event the reaction gave up on (Skip, SkipFailed,
@@ -229,7 +229,7 @@ func (c *cause) claim(ctx context.Context, name string) (store.Step, bool, error
 					steps[name] = store.Step{Reactor: c.reactor, Key: c.key, Name: name, Type: st.Type, Data: st.Data}
 				}
 			} else {
-				recorded, err := c.db.Steps(ctx, c.reactor, c.key)
+				recorded, err := c.readSteps(ctx)
 				if err != nil {
 					c.stepMu.Unlock()
 					return store.Step{}, false, err
@@ -331,7 +331,10 @@ func (c *cause) record(ctx context.Context, st store.Step) (store.Step, error) {
 	}
 	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), store.RecordTimeout)
 	defer cancel()
-	st, err := c.db.RecordStep(rctx, st)
+	var err error
+
+	st, err = c.recordCellStep(rctx, st)
+
 	if err == nil {
 		c.stepMu.Lock()
 		c.written = true

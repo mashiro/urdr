@@ -13,31 +13,12 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/mashiro/urdr/coord"
 	"github.com/mashiro/urdr/store"
 )
 
-const historyColumns = `shard,seq,stream_type,stream_id,version,event_case,data,recorded_at,stored_at,
- command,run_id,caused_by,correlation_id,actor,trace_parent`
-
-// streamHistory is only for stream reads. Imported events keep their source
-// key and must never enter the destination's reactor or subscription log.
-const streamHistory = `(SELECT ` + historyColumns + `, ''::text AS origin FROM urdr_events
- UNION ALL SELECT ` + historyColumns + `, origin FROM urdr_imports) AS history`
-
-// notDeletedSQL filters out streams deleted after a round-trip move without
-// deleting the former owner's immutable urdr_events log. Using query parameters
-// keeps it an uncorrelated InitPlan (one PK lookup per query, never per row).
-const notDeletedSQL = `NOT EXISTS (SELECT 1 FROM urdr_deleted WHERE shard = $1 AND stream_type = $2 AND stream_id = $3)`
-
-// activePartitionSQL checks active ownership in the same MVCC snapshot as a
-// lock-free read query (no FOR SHARE / MultiXact contention on hot buckets).
-const activePartitionSQL = `EXISTS (SELECT 1 FROM urdr_partitions WHERE stream_type = $2 AND stream_id = urdr_partition_id($3) AND state = 'active')`
-
 // Load streams a stream's events in version order (or newest first).
-func (s *Store) Load(ctx context.Context, stream store.StreamRef, r store.Range) iter.Seq2[store.Record, error] {
+func (s *database) Load(ctx context.Context, stream store.StreamRef, r store.Range) iter.Seq2[store.Record, error] {
 	return func(yield func(store.Record, error) bool) {
 		if r.After > math.MaxInt64 {
 			return
@@ -57,44 +38,19 @@ func (s *Store) Load(ctx context.Context, stream store.StreamRef, r store.Range)
 			limitSQL = " LIMIT $6"
 			args = append(args, r.Limit)
 		}
-		fenced := s.cellReads.Load()
 		var q string
 		if r.DataOnly {
-			body := `SELECT origin, version, seq, data, event_case FROM ` + streamHistory + `
+			q = `SELECT version, seq, data, event_case FROM urdr_events
 				WHERE shard = $1 AND stream_type = $2 AND stream_id = $3
-				  AND ` + notDeletedSQL + `
 				  AND version > $4 AND ($5::INT8 = 0 OR version < $5)
 				ORDER BY version ` + order + limitSQL
-			if fenced {
-				// active is a 1-row CTE, so PostgreSQL evaluates the inner ORDER BY
-				// in the Merge Append and streams h in version order when active.ok is true.
-				q = `WITH active AS (SELECT ` + activePartitionSQL + ` AS ok)
-					SELECT 0::INT2 AS kind, ''::text AS origin, 0::INT8 AS version, 0::INT8 AS seq, NULL::bytea AS data, ''::text AS event_case
-					FROM active WHERE NOT active.ok
-					UNION ALL
-					SELECT 1::INT2 AS kind, h.* FROM (` + body + `) h, active WHERE active.ok`
-			} else {
-				q = body
-			}
 		} else {
-			body := `SELECT origin, version, seq, data, event_case, recorded_at,
+			q = `SELECT version, seq, data, event_case, recorded_at,
 				        command, run_id, caused_by, correlation_id, actor, trace_parent, COALESCE(stored_at, recorded_at)
-				FROM ` + streamHistory + `
+				FROM urdr_events
 				WHERE shard = $1 AND stream_type = $2 AND stream_id = $3
-				  AND ` + notDeletedSQL + `
 				  AND version > $4 AND ($5::INT8 = 0 OR version < $5)
 				ORDER BY version ` + order + limitSQL
-			if fenced {
-				q = `WITH active AS (SELECT ` + activePartitionSQL + ` AS ok)
-					SELECT 0::INT2 AS kind, ''::text AS origin, 0::INT8 AS version, 0::INT8 AS seq, NULL::bytea AS data, ''::text AS event_case,
-					       NULL::timestamptz AS recorded_at, ''::text AS command, ''::text AS run_id, ''::text AS caused_by,
-					       ''::text AS correlation_id, ''::text AS actor, ''::text AS trace_parent, NULL::timestamptz AS stored_at
-					FROM active WHERE NOT active.ok
-					UNION ALL
-					SELECT 1::INT2 AS kind, h.* FROM (` + body + `) h, active WHERE active.ok`
-			} else {
-				q = body
-			}
 		}
 		rows, err := s.pool.Query(ctx, q, args...)
 		if err != nil {
@@ -104,58 +60,23 @@ func (s *Store) Load(ctx context.Context, stream store.StreamRef, r store.Range)
 		defer rows.Close()
 		for rows.Next() {
 			rec := store.Record{Stream: stream, Shard: shard}
-			var kind int16
 			var ver, seq int64
 			if r.DataOnly {
-				if fenced {
-					if err := rows.Scan(&kind, &rec.Source, &ver, &seq, &rec.Data, &rec.Case); err != nil {
-						yield(store.Record{}, err)
-						return
-					}
-					if kind == 0 {
-						yield(store.Record{}, ErrMoving)
-						return
-					}
-				} else if err := rows.Scan(&rec.Source, &ver, &seq, &rec.Data, &rec.Case); err != nil {
+				if err := rows.Scan(&ver, &seq, &rec.Data, &rec.Case); err != nil {
 					yield(store.Record{}, err)
 					return
 				}
 			} else {
 				var causedBy string
-				if fenced {
-					var recordedAt, storedAt *time.Time
-					if err := rows.Scan(
-						&kind, &rec.Source, &ver, &seq, &rec.Data, &rec.Case, &recordedAt,
-						&rec.Metadata.Command, &rec.Metadata.RunID, &causedBy,
-						&rec.Metadata.CorrelationID, &rec.Metadata.Actor, &rec.TraceContext, &storedAt,
-					); err != nil {
-						yield(store.Record{}, err)
-						return
-					}
-					if kind == 0 {
-						yield(store.Record{}, ErrMoving)
-						return
-					}
-					if recordedAt != nil {
-						rec.RecordedAt = *recordedAt
-					}
-					if storedAt != nil {
-						rec.StoredAt = *storedAt
-					}
-				} else if err := rows.Scan(
-					&rec.Source, &ver, &seq, &rec.Data, &rec.Case, &rec.RecordedAt,
+				if err := rows.Scan(
+					&ver, &seq, &rec.Data, &rec.Case, &rec.RecordedAt,
 					&rec.Metadata.Command, &rec.Metadata.RunID, &causedBy,
 					&rec.Metadata.CorrelationID, &rec.Metadata.Actor, &rec.TraceContext, &rec.StoredAt,
 				); err != nil {
 					yield(store.Record{}, err)
 					return
 				}
-				cb, err := store.ParseEventKey(causedBy)
-				if err != nil {
-					yield(store.Record{}, err)
-					return
-				}
-				rec.Metadata.CausedBy = cb
+				rec.Metadata.CausedBy = s.causePosition(causedBy)
 			}
 			rec.Version = uint64(ver)
 			rec.Seq = uint64(seq)
@@ -169,100 +90,12 @@ func (s *Store) Load(ctx context.Context, stream store.StreamRef, r store.Range)
 	}
 }
 
-// LoadFromSnapshot loads a stream's snapshot and subsequent events in one query.
-func (s *Store) LoadFromSnapshot(ctx context.Context, stream store.StreamRef, stateVersion string, upTo uint64) (store.Snapshot, bool, []store.Record, error) {
-	shard := store.Shard(stream, s.shards)
-	upToArg := int64(0)
-	if upTo > 0 && upTo <= math.MaxInt64 {
-		upToArg = int64(upTo)
-	}
-	fenced := s.cellReads.Load()
-	q := `
-		WITH snap AS (
-			SELECT version, data FROM urdr_snapshots
-			WHERE shard = $1 AND stream_type = $2 AND stream_id = $3 AND state_version = $4
-			  AND ` + notDeletedSQL + `
-			  AND ($5::INT8 = 0 OR version <= $5)
-		)
-		SELECT 0::INT2 AS kind, ''::text AS origin, version, 0::INT8 AS seq, data, ''::TEXT AS event_case
-		FROM snap
-		UNION ALL
-		SELECT 1::INT2 AS kind, origin, version, seq, data, event_case
-		FROM ` + streamHistory + `
-		WHERE shard = $1 AND stream_type = $2 AND stream_id = $3
-		  AND ` + notDeletedSQL + `
-		  AND version > COALESCE((SELECT version FROM snap), 0)
-		  AND ($5::INT8 = 0 OR version <= $5)
-		ORDER BY kind, version`
-	if fenced {
-		q = `
-		WITH active AS (SELECT ` + activePartitionSQL + ` AS ok),
-		snap AS (
-			SELECT version, data FROM urdr_snapshots, active
-			WHERE active.ok AND shard = $1 AND stream_type = $2 AND stream_id = $3 AND state_version = $4
-			  AND ` + notDeletedSQL + `
-			  AND ($5::INT8 = 0 OR version <= $5)
-		)
-		SELECT -1::INT2 AS kind, ''::text AS origin, 0::INT8 AS version, 0::INT8 AS seq, NULL::bytea AS data, ''::TEXT AS event_case
-		FROM active WHERE NOT active.ok
-		UNION ALL
-		SELECT 0::INT2 AS kind, ''::text AS origin, version, 0::INT8 AS seq, data, ''::TEXT AS event_case
-		FROM snap
-		UNION ALL
-		SELECT 1::INT2 AS kind, origin, version, seq, data, event_case
-		FROM ` + streamHistory + `, active
-		WHERE active.ok AND shard = $1 AND stream_type = $2 AND stream_id = $3
-		  AND ` + notDeletedSQL + `
-		  AND version > COALESCE((SELECT version FROM snap), 0)
-		  AND ($5::INT8 = 0 OR version <= $5)
-		ORDER BY kind, version`
-	}
-	rows, err := s.pool.Query(ctx, q, shard, stream.Type, stream.ID, stateVersion, upToArg)
-	if err != nil {
-		return store.Snapshot{}, false, nil, err
-	}
-	defer rows.Close()
-	var snap store.Snapshot
-	var hasSnap bool
-	var records []store.Record
-	for rows.Next() {
-		var kind int16
-		var source string
-		var ver, seq int64
-		var data []byte
-		var evCase string
-		if err := rows.Scan(&kind, &source, &ver, &seq, &data, &evCase); err != nil {
-			return store.Snapshot{}, false, nil, err
-		}
-		if kind < 0 {
-			return store.Snapshot{}, false, nil, ErrMoving
-		}
-		if kind == 0 {
-			snap = store.Snapshot{Version: uint64(ver), Data: data}
-			hasSnap = true
-			continue
-		}
-		records = append(records, store.Record{
-			Stream: stream, Source: source,
-			Shard:   shard,
-			Version: uint64(ver),
-			Seq:     uint64(seq),
-			Data:    data,
-			Case:    evCase,
-		})
-	}
-	if err := rows.Err(); err != nil {
-		return store.Snapshot{}, false, nil, err
-	}
-	return snap, hasSnap, records, nil
-}
-
 // Event returns the stored event at key.
-func (s *Store) Event(ctx context.Context, key store.EventKey) (store.Record, error) {
+func (s *database) Event(ctx context.Context, key store.EventKey) (store.Record, error) {
 	if key.IsZero() {
 		return store.Record{}, store.ErrUnknownPosition
 	}
-	return scanRecord(s.pool.QueryRow(ctx, eventByKeySQL, key.Shard, int64(key.Seq)))
+	return s.scanRecord(s.pool.QueryRow(ctx, eventByKeySQL, key.Shard, int64(key.Seq)))
 }
 
 const eventByKeySQL = `
@@ -271,8 +104,17 @@ const eventByKeySQL = `
 		FROM urdr_events
 		WHERE shard = $1 AND seq = $2`
 
+// causePosition binds older local event keys to the source read by Migrate.
+// Newer rows already preserve the triggering event's source.
+func (s *database) causePosition(cause string) string {
+	if source := s.source.Load(); source != nil && cause != "" {
+		return store.ScopeOutcome(*source, cause)
+	}
+	return cause
+}
+
 // scanRecord decodes the event columns shared by point reads and log batches.
-func scanRecord(row pgx.Row) (store.Record, error) {
+func (s *database) scanRecord(row pgx.Row) (store.Record, error) {
 	var rec store.Record
 	var ver, seq int64
 	var causedBy string
@@ -288,18 +130,14 @@ func scanRecord(row pgx.Row) (store.Record, error) {
 	if err != nil {
 		return store.Record{}, err
 	}
-	cb, err := store.ParseEventKey(causedBy)
-	if err != nil {
-		return store.Record{}, err
-	}
 	rec.Version = uint64(ver)
 	rec.Seq = uint64(seq)
-	rec.Metadata.CausedBy = cb
+	rec.Metadata.CausedBy = s.causePosition(causedBy)
 	return rec, nil
 }
 
 // Streams lists streams of f.Type in UTF-8 byte order (1 row per stream).
-func (s *Store) Streams(ctx context.Context, f store.StreamFilter) ([]store.StreamInfo, error) {
+func (s *database) Streams(ctx context.Context, f store.StreamFilter) ([]store.StreamInfo, error) {
 	from, inclusive, to := f.Bounds()
 	q := `SELECT stream_id, version, updated_at FROM urdr_streams WHERE stream_type = $1`
 	args := []any{f.Type}
@@ -346,114 +184,56 @@ func (s *Store) Streams(ctx context.Context, f store.StreamFilter) ([]store.Stre
 }
 
 // LoadSnapshot returns a stream's snapshot for stateVersion at or before upTo.
-func (s *Store) LoadSnapshot(ctx context.Context, stream store.StreamRef, stateVersion string, upTo uint64) (store.Snapshot, bool, error) {
+func (s *database) LoadSnapshot(ctx context.Context, stream store.StreamRef, stateVersion string, upTo uint64) (store.Snapshot, bool, error) {
 	shard := store.Shard(stream, s.shards)
 	upToArg := int64(0)
 	if upTo > 0 && upTo <= math.MaxInt64 {
 		upToArg = int64(upTo)
 	}
-	if !s.cellReads.Load() {
-		var ver int64
-		var data []byte
-		err := s.pool.QueryRow(ctx, `
-			SELECT version, data FROM urdr_snapshots
-			WHERE shard = $1 AND stream_type = $2 AND stream_id = $3 AND state_version = $4
-			  AND `+notDeletedSQL+`
-			  AND ($5::INT8 = 0 OR version <= $5)`,
-			shard, stream.Type, stream.ID, stateVersion, upToArg,
-		).Scan(&ver, &data)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return store.Snapshot{}, false, nil
-		}
-		if err != nil {
-			return store.Snapshot{}, false, err
-		}
-		return store.Snapshot{Version: uint64(ver), Data: data}, true, nil
-	}
-	var active bool
-	var ver *int64
+	var ver int64
 	var data []byte
 	err := s.pool.QueryRow(ctx, `
-		SELECT `+activePartitionSQL+`, s.version, s.data
-		FROM (SELECT 1) AS _
-		LEFT JOIN urdr_snapshots s
-		  ON s.shard = $1 AND s.stream_type = $2 AND s.stream_id = $3 AND s.state_version = $4
-		 AND `+notDeletedSQL+`
-		 AND ($5::INT8 = 0 OR s.version <= $5)`,
+			SELECT version, data FROM urdr_snapshots
+			WHERE shard = $1 AND stream_type = $2 AND stream_id = $3 AND state_version = $4
+			  AND ($5::INT8 = 0 OR version <= $5)`,
 		shard, stream.Type, stream.ID, stateVersion, upToArg,
-	).Scan(&active, &ver, &data)
+	).Scan(&ver, &data)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return store.Snapshot{}, false, nil
+	}
 	if err != nil {
 		return store.Snapshot{}, false, err
 	}
-	if !active {
-		return store.Snapshot{}, false, ErrMoving
-	}
-	if ver == nil {
-		return store.Snapshot{}, false, nil
-	}
-	return store.Snapshot{Version: uint64(*ver), Data: data}, true, nil
+	return store.Snapshot{Version: uint64(ver), Data: data}, true, nil
 }
 
 // ReadHistoryPage atomically reads a stream's head version (when through is 0)
 // and up to limit events in (after, through] in a single lock-free MVCC snapshot.
-func (s *Store) ReadHistoryPage(ctx context.Context, stream store.StreamRef, after, through uint64, limit int) (uint64, []store.Record, error) {
+func (s *database) ReadHistoryPage(ctx context.Context, stream store.StreamRef, after, through uint64, limit int) (uint64, []store.Record, error) {
 	if after > math.MaxInt64 || through > math.MaxInt64 {
 		return 0, nil, errors.New("postgres: version out of range")
 	}
 	shard := store.Shard(stream, s.shards)
-	fenced := s.cellReads.Load()
 	q := `
 		WITH head AS (
-			SELECT CASE WHEN $5::INT8 > 0 THEN $5::INT8 ELSE COALESCE((
-				SELECT version FROM ` + streamHistory + `
+			SELECT LEAST(NULLIF($5::INT8,0), COALESCE((
+				SELECT version FROM urdr_streams
 				WHERE shard = $1 AND stream_type = $2 AND stream_id = $3
-				  AND ` + notDeletedSQL + `
-				ORDER BY version DESC LIMIT 1
-			), 0) END AS v
+			), 0)) AS v
 		)
-		SELECT 0::INT2 AS kind, ''::text AS origin, head.v AS version, 0::INT8 AS seq, NULL::bytea AS data, ''::text AS event_case
+		SELECT 0::INT2 AS kind, head.v AS version, 0::INT8 AS seq, NULL::bytea AS data, ''::text AS event_case
 		FROM head
 		UNION ALL
-		SELECT 1::INT2 AS kind, h.origin, h.version, h.seq, h.data, h.event_case
+		SELECT 1::INT2 AS kind, h.version, h.seq, h.data, h.event_case
 		FROM (
-			SELECT origin, version, seq, data, event_case
-			FROM ` + streamHistory + `
+			SELECT version, seq, data, event_case
+			FROM urdr_events
 			WHERE shard = $1 AND stream_type = $2 AND stream_id = $3
-			  AND ` + notDeletedSQL + `
 			  AND version > $4 AND version <= (SELECT v FROM head)
 			ORDER BY version ASC
 			LIMIT $6
 		) h
 		ORDER BY kind, version`
-	if fenced {
-		q = `
-		WITH active AS (SELECT ` + activePartitionSQL + ` AS ok),
-		head AS (
-			SELECT CASE WHEN NOT active.ok THEN -1::INT8
-			            WHEN $5::INT8 > 0 THEN $5::INT8
-			            ELSE COALESCE((
-				SELECT version FROM ` + streamHistory + `
-				WHERE shard = $1 AND stream_type = $2 AND stream_id = $3
-				  AND ` + notDeletedSQL + `
-				ORDER BY version DESC LIMIT 1
-			), 0) END AS v, active.ok
-			FROM active
-		)
-		SELECT 0::INT2 AS kind, ''::text AS origin, head.v AS version, 0::INT8 AS seq, NULL::bytea AS data, ''::text AS event_case
-		FROM head
-		UNION ALL
-		SELECT 1::INT2 AS kind, h.origin, h.version, h.seq, h.data, h.event_case
-		FROM (
-			SELECT origin, version, seq, data, event_case
-			FROM ` + streamHistory + `
-			WHERE (SELECT ok FROM head) AND shard = $1 AND stream_type = $2 AND stream_id = $3
-			  AND ` + notDeletedSQL + `
-			  AND version > $4 AND version <= (SELECT v FROM head)
-			ORDER BY version ASC
-			LIMIT $6
-		) h
-		ORDER BY kind, version`
-	}
 	rows, err := s.pool.Query(ctx, q, shard, stream.Type, stream.ID, int64(after), int64(through), limit)
 	if err != nil {
 		return 0, nil, err
@@ -463,22 +243,18 @@ func (s *Store) ReadHistoryPage(ctx context.Context, stream store.StreamRef, aft
 	var records []store.Record
 	for rows.Next() {
 		var kind int16
-		var origin, evCase string
+		var evCase string
 		var ver, seq int64
 		var data []byte
-		if err := rows.Scan(&kind, &origin, &ver, &seq, &data, &evCase); err != nil {
+		if err := rows.Scan(&kind, &ver, &seq, &data, &evCase); err != nil {
 			return 0, nil, err
 		}
 		if kind == 0 {
-			if ver < 0 {
-				return 0, nil, ErrMoving
-			}
 			resolved = uint64(ver)
 			continue
 		}
 		records = append(records, store.Record{
 			Stream:  stream,
-			Source:  origin,
 			Shard:   shard,
 			Version: uint64(ver),
 			Seq:     uint64(seq),
@@ -500,31 +276,6 @@ const appendSnapshotSQL = `INSERT INTO urdr_snapshots (shard, stream_type, strea
  ON CONFLICT (shard, stream_type, stream_id, state_version)
  DO UPDATE SET version = excluded.version, data = excluded.data, recorded_at = excluded.recorded_at
  WHERE excluded.version > urdr_snapshots.version`
-
-// Append atomically appends events across one or more streams, applies unique
-// claims and any transaction callback, and records the
-// command outcome in one SERIALIZABLE transaction.
-func (s *Store) Append(ctx context.Context, a store.Append, inline func(context.Context, store.Tx, []store.Record) error) ([]store.Record, error) {
-	if len(a.Writes) == 0 {
-		return nil, nil
-	}
-	// Validate and append a single stream in one CTE, including independent
-	// metadata. Stateful callbacks use the general path.
-	if len(a.Writes) == 1 && len(a.Writes[0].Events) > 0 &&
-		a.Outcome == nil && len(a.Uniques) == 0 && len(a.Snapshots) == 0 && inline == nil {
-		recs, err := s.appendFast(ctx, a)
-		if err == nil && len(recs) > 0 {
-			s.announce(coord.NoticeEvents)
-		}
-		return recs, err
-	}
-
-	records, err := s.appendBatch(ctx, a, inline)
-	if err == nil && len(records) > 0 {
-		s.announce(coord.NoticeEvents)
-	}
-	return records, err
-}
 
 // streamWrite moves a stream's row from version $4 to the version after n
 // more events, or makes the row of a new stream. It is how a write with
@@ -617,10 +368,6 @@ const (
 	// that a command sent again is not a failed statement in PostgreSQL's
 	// log.
 	guardsWrites
-	// guardsAll is the check of a batch that carries the statements of an
-	// inline callback. Those do not depend on the claim of a key, and must
-	// not be committed for a command whose key was taken either.
-	guardsAll
 )
 
 // column is the column of a check statement that fails in the commands g
@@ -635,8 +382,6 @@ func (g appendGuard) column(ok string) string {
 		return ""
 	case guardsWrites:
 		refused = appendClaimed + ` AND NOT (` + ok + `)`
-	case guardsAll:
-		refused = `NOT (` + ok + ` AND ` + appendClaimed + `)`
 	}
 	return `,
  CASE WHEN ` + refused + ` THEN ('` + appendRefused + `' || d.deleted::text || ')')::int END`
@@ -644,9 +389,9 @@ func (g appendGuard) column(ok string) string {
 
 // appendChecks holds the check statements by whether the stream has events,
 // whether it is the command's second, and the guard.
-var appendChecks = func() (sql [2][2][3]string) {
+var appendChecks = func() (sql [2][2][2]string) {
 	for also, gate := range []string{``, ` AND ` + appendGate} {
-		for _, guard := range []appendGuard{unguarded, guardsWrites, guardsAll} {
+		for _, guard := range []appendGuard{unguarded, guardsWrites} {
 			sql[0][also][guard] = appendCheck(gate, guard)
 			sql[1][also][guard] = appendWrite(gate, guard)
 		}
@@ -698,17 +443,16 @@ const appendOutcomeSQL = `, cmd AS (
  ON CONFLICT (key) DO UPDATE SET stream_type = EXCLUDED.stream_type, stream_id = EXCLUDED.stream_id, second_type = EXCLUDED.second_type, second_id = EXCLUDED.second_id, version = EXCLUDED.version, second_ver = EXCLUDED.second_ver, command = EXCLUDED.command, token = EXCLUDED.token, rejection = EXCLUDED.rejection, recorded_at = EXCLUDED.recorded_at, request_hash = EXCLUDED.request_hash
 )`
 
-// appendBatch appends to one stream or two. The key claim, the streams'
+// AppendBatch appends to one stream or two. The key claim, the streams'
 // validation, the sequences, the events, the unique claims and the
-// outcome travel as one batch that is its own transaction, one round trip in
-// all; what an inline callback executes travels with them (appendInline).
+// outcome travel as one batch that is its own transaction, one round trip.
 // Every statement is sent before the first answer arrives,
 // so a refused claim or a stale version is reported from its own result, and
 // the transaction rolls back whatever the later statements did or failed to
 // do. Stream rows are written in the order of the streams' types and ids and
 // sequences assigned in the order of the shards, so that commands on the
 // same streams or shards wait for each other in one order.
-func (s *Store) appendBatch(ctx context.Context, a store.Append, inline func(context.Context, store.Tx, []store.Record) error) ([]store.Record, error) {
+func (s *database) AppendBatch(ctx context.Context, a store.Append) ([]store.Record, error) {
 	keyed := a.Outcome != nil && a.Outcome.Key != ""
 	shards := make([]int16, len(a.Writes))
 	checks := make([]int, len(a.Writes))
@@ -747,24 +491,8 @@ func (s *Store) appendBatch(ctx context.Context, a store.Append, inline func(con
 		}
 		return recs
 	}
-	// No stream row or outcome trigger fires for an unkeyed decision
-	// without events. Lock its bucket in the same transaction, including
-	// when only the inline callback has writes.
-	lockOwner := s.cellReads.Load() && len(checks) == 1 && len(writes) == 0 && !keyed
 	queue := func(guard appendGuard) func(*pgx.Batch) {
 		return func(batch *pgx.Batch) {
-			if len(checks) > 1 {
-				// Fail inside the batch so even a pipelined commit rolls back.
-				batch.Queue(`DO $$ BEGIN
- IF EXISTS (SELECT FROM urdr_meta WHERE key='partition_cell') THEN
-  RAISE EXCEPTION 'urdr: movable cells require single-stream commands';
- END IF;
-END $$`)
-			}
-			if lockOwner {
-				ref := a.Writes[0].Stream
-				batch.Queue(`SELECT urdr_lock_owner($1,$2)`, ref.Type, ref.ID)
-			}
 			if keyed {
 				batch.Queue(appendClaimSQL, a.Outcome.Key, outcomeCutoff(a.Retention))
 			}
@@ -790,7 +518,7 @@ END $$`)
 				}
 				query := appendEventsSQL
 				args := []any{shards[i], w.Stream.Type, w.Stream.ID, int64(w.Expected), int64(len(w.Events)), ords, cases, datas,
-					a.Metadata.Command, a.Metadata.RunID, a.Metadata.CausedBy.String(), a.Metadata.CorrelationID, a.Metadata.Actor, a.TraceContext, at}
+					a.Metadata.Command, a.Metadata.RunID, a.Metadata.CausedBy, a.Metadata.CorrelationID, a.Metadata.Actor, a.TraceContext, at}
 				switch last := n == len(writes)-1; {
 				case last && keyed:
 					query += appendOutcomeSQL + appendSeqSQL
@@ -808,7 +536,7 @@ END $$`)
 			if keyed && len(writes) == 0 {
 				queueOutcome(batch, *a.Outcome)
 			}
-			queueUniques(batch, a.Uniques, appendGate)
+			queueUniques(batch, a.Uniques)
 			for _, w := range a.Snapshots {
 				batch.Queue(appendSnapshotSQL, store.Shard(w.Stream, s.shards), w.Stream.Type, w.Stream.ID, w.StateVersion, int64(w.Snapshot.Version), w.Snapshot.Data)
 			}
@@ -819,12 +547,6 @@ END $$`)
 	read := func(guard appendGuard) func(br pgx.BatchResults, more int) error {
 		return func(br pgx.BatchResults, more int) error {
 			clear(perWrite)
-			if len(checks) > 1 || lockOwner {
-				more--
-				if _, err := br.Exec(); err != nil {
-					return err
-				}
-			}
 			if keyed {
 				more--
 				if err := readAppendClaim(br); err != nil {
@@ -859,22 +581,11 @@ END $$`)
 			return nil
 		}
 	}
-	var err error
-	if inline == nil {
-		err = retryTx(ctx, func() error {
-			return s.inTurn(ctx, moved, func() error { return s.batchTx(ctx, queue(guardsWrites), read(guardsWrites)) })
+	err := retryTx(ctx, func() error {
+		return s.inTurn(ctx, moved, func() error {
+			return s.batchTx(ctx, queue(guardsWrites), read(guardsWrites))
 		})
-	} else {
-		err = retryTx(ctx, func() error {
-			return s.appendInline(ctx, moved, queue, read, inline, func() []store.Record {
-				unconfirmed := make([][]store.Record, len(a.Writes))
-				for i := range a.Writes {
-					unconfirmed[i] = records(i, 0, time.Time{})
-				}
-				return slices.Concat(unconfirmed...)
-			}, func() []store.Record { return slices.Concat(perWrite...) })
-		})
-	}
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -935,183 +646,15 @@ func readAppendCheck(row pgx.Row, guarded bool) error {
 
 const appendGate = `current_setting('urdr.append', true) = 'true'`
 
-// queueUniques queues the releases and claims of unique values, each
-// depending on gate when one is given.
-func queueUniques(batch *pgx.Batch, uniques []store.UniqueOp, gate string) {
-	and, where := "", ""
-	if gate != "" {
-		and, where = " AND "+gate, " WHERE "+gate
-	}
-	release := `DELETE FROM urdr_unique WHERE namespace = $1 AND value = $2 AND stream_type = $3 AND stream_id = $4` + and
-	for _, u := range uniques {
-		if u.ReleaseAll {
-			batch.Queue(
-				`DELETE FROM urdr_unique WHERE stream_type = $1 AND stream_id = $2 AND namespace = $3`+and,
-				u.Stream.Type, u.Stream.ID, u.Namespace,
-			)
-		}
-		for _, v := range u.Release {
-			batch.Queue(release, u.Namespace, v, u.Stream.Type, u.Stream.ID)
-		}
-		for _, v := range u.Claim {
-			// Re-claiming a value already owned by the same stream is idempotent,
-			// while claiming a value owned by another stream still triggers 23505.
-			batch.Queue(release, u.Namespace, v, u.Stream.Type, u.Stream.ID)
-			batch.Queue(
-				`INSERT INTO urdr_unique (namespace, value, stream_type, stream_id) SELECT $1::TEXT, $2::TEXT, $3::TEXT, $4::TEXT`+where,
-				u.Namespace, v, u.Stream.Type, u.Stream.ID,
-			)
-		}
-	}
-}
-
-// appendFast validates a single stream and assigns its shard sequence in one
-// statement.
-func (s *Store) appendFast(ctx context.Context, a store.Append) ([]store.Record, error) {
-	w := a.Writes[0]
-	sh := store.Shard(w.Stream, s.shards)
-	n := int64(len(w.Events))
-	var query string
-	var args []any
-	if n == 1 {
-		ev := w.Events[0]
-		query = `
-				WITH
-					del AS (SELECT 1 FROM urdr_deleted WHERE shard = $1 AND stream_type = $2 AND stream_id = $3),
-					st AS (` + streamWrite(`1`, `$13::timestamptz`, ` WHERE NOT EXISTS (SELECT 1 FROM del)`) + `),
-					s AS (
-						INSERT INTO urdr_shards (shard, seq)
-						SELECT $1, 1 FROM st WHERE ` + appendFastWritten + `
-						ON CONFLICT (shard) DO UPDATE SET seq = urdr_shards.seq + EXCLUDED.seq
-						RETURNING seq
-					),
-					ins AS (
-						INSERT INTO urdr_events
-							(shard, seq, stream_type, stream_id, version, event_case, data, recorded_at,
-							 command, run_id, caused_by, correlation_id, actor, trace_parent)
-						SELECT $1, s.seq, $2, $3, $4 + 1, $5, $6, st.updated_at,
-						       $7, $8, $9, $10, $11, $12
-						FROM s CROSS JOIN st
-						RETURNING seq, recorded_at
-					)`
-		args = []any{sh, w.Stream.Type, w.Stream.ID, int64(w.Expected), ev.Case, ev.Data,
-			a.Metadata.Command, a.Metadata.RunID, a.Metadata.CausedBy.String(), a.Metadata.CorrelationID, a.Metadata.Actor, a.TraceContext, s.recordedNow()}
-	} else {
-		ords := make([]int64, n)
-		cases := make([]string, n)
-		datas := make([][]byte, n)
-		for i, ev := range w.Events {
-			ords[i], cases[i], datas[i] = int64(i+1), ev.Case, ev.Data
-		}
-		query = `
-			WITH
-				del AS (SELECT 1 FROM urdr_deleted WHERE shard = $1 AND stream_type = $2 AND stream_id = $3),
-				st AS (` + streamWrite(`$5`, `$15::timestamptz`, ` WHERE NOT EXISTS (SELECT 1 FROM del)`) + `),
-				s AS (
-					INSERT INTO urdr_shards (shard, seq)
-					SELECT $1, $5 FROM st WHERE ` + appendFastWritten + `
-					ON CONFLICT (shard) DO UPDATE SET seq = urdr_shards.seq + EXCLUDED.seq
-					RETURNING seq
-				),
-				ev(ord, event_case, data) AS (
-					SELECT * FROM UNNEST($6::INT8[], $7::TEXT[], $8::BYTEA[])
-				),
-				ins AS (
-					INSERT INTO urdr_events
-						(shard, seq, stream_type, stream_id, version, event_case, data, recorded_at,
-						 command, run_id, caused_by, correlation_id, actor, trace_parent)
-					SELECT $1, s.seq - $5 + ev.ord, $2, $3, $4 + ev.ord, ev.event_case, ev.data, st.updated_at,
-					       $9, $10, $11, $12, $13, $14
-					FROM s CROSS JOIN st CROSS JOIN ev
-					RETURNING seq, recorded_at
-				)`
-		args = []any{sh, w.Stream.Type, w.Stream.ID, int64(w.Expected), n, ords, cases, datas,
-			a.Metadata.Command, a.Metadata.RunID, a.Metadata.CausedBy.String(), a.Metadata.CorrelationID, a.Metadata.Actor, a.TraceContext, s.recordedNow()}
-	}
-	var isDel bool
-	var endSeq *int64
-	var recordedAt *time.Time
-	var storedAt time.Time
-	scan := func(row pgx.Row) error {
-		return row.Scan(&isDel, &endSeq, &recordedAt, &storedAt)
-	}
-	validate := func() error {
-		if isDel {
-			return store.ErrDeleted
-		}
-		if endSeq == nil {
-			return store.ErrVersionConflict
-		}
-		return nil
-	}
-	query += appendResultSQL(n)
-	err := retryTx(ctx, func() error {
-		return s.inTurn(ctx, []int16{sh}, func() error {
-			return s.batchTx(ctx, func(batch *pgx.Batch) {
-				batch.Queue(query, args...)
-			}, func(br pgx.BatchResults, _ int) error {
-				return scan(br.QueryRow())
-			})
-		})
-	})
-	if err == nil {
-		err = validate()
-	}
-	if isNoSuchStream(err) {
-		return nil, store.ErrVersionConflict
-	}
-	if err != nil {
-		return nil, err
-	}
-	records := make([]store.Record, n)
-	startSeq := uint64(*endSeq - n + 1)
-	for i, ev := range w.Events {
-		records[i] = store.Record{Stream: w.Stream, Version: w.Expected + uint64(i) + 1,
-			Shard: sh, Seq: startSeq + uint64(i), RecordedAt: *recordedAt, StoredAt: storedAt,
-			Data: ev.Data, Case: ev.Case, TraceContext: a.TraceContext, Metadata: a.Metadata, Decoded: ev.Decoded}
-	}
-	return records, nil
-}
-
 // recordedNow is the time an append records its events at: this process's,
-// which an inline callback called before the append is sent has to know
-// before PostgreSQL answers, to the microsecond PostgreSQL keeps.
-func (s *Store) recordedNow() time.Time {
+func (s *database) recordedNow() time.Time {
 	if s.now != nil {
 		return s.now().UTC().Truncate(time.Microsecond)
 	}
 	return time.Now().UTC().Truncate(time.Microsecond)
 }
 
-// appendFastWritten is true of the stream row appendFast's statement wrote. A
-// row made for a stream that was expected to have events fails the statement:
-// nothing after it can take the row back, since the batch commits with
-// it. The cast reads the row, so it is evaluated for such a row only and
-// never while planning.
-const appendFastWritten = `(NOT st.inserted OR $4 = 0 OR ('` + noSuchStream + ` (' || st.inserted::text || ')')::int = 0)`
-
-// noSuchStream begins the message of the error appendFastWritten fails with.
-const noSuchStream = `urdr: the expected stream has no events`
-
-// isNoSuchStream reports whether err is the failure of appendFastWritten.
-func isNoSuchStream(err error) bool {
-	var pgErr *pgconn.PgError
-	return errors.As(err, &pgErr) && pgErr.Code == "22P02" && strings.Contains(pgErr.Message, noSuchStream)
-}
-
-func appendResultSQL(n int64) string {
-	if n == 1 {
-		return ` SELECT EXISTS (SELECT 1 FROM del),
-   (SELECT seq FROM ins), (SELECT recorded_at FROM ins), now()`
-	}
-	return ` SELECT EXISTS (SELECT 1 FROM del),
-  (SELECT MAX(seq) FROM ins), (SELECT MIN(recorded_at) FROM ins), now()`
-}
-
-// Delete removes a stream's events, snapshots, steps, unique claims, and
-// stream row, and marks it deleted. Under PostgreSQL SERIALIZABLE, concurrent
-// Append and Delete on the same stream strictly serialize.
-func (s *Store) Delete(ctx context.Context, stream store.StreamRef, followers []string) error {
+func (s *database) deleteStream(ctx context.Context, stream store.StreamRef, followers []string, c *cell) error {
 	shard := store.Shard(stream, s.shards)
 	return s.runTx(ctx, func(tx pgx.Tx) error {
 		var maxSeq int64
@@ -1125,10 +668,8 @@ func (s *Store) Delete(ctx context.Context, stream store.StreamRef, followers []
 		if maxSeq > 0 && len(followers) > 0 {
 			for _, f := range followers {
 				var fSeq int64
-				err := tx.QueryRow(ctx,
-					`SELECT seq FROM urdr_followers WHERE name = $1 AND shard = $2`,
-					f, shard,
-				).Scan(&fSeq)
+				query := `SELECT checkpoint FROM urdr_grants WHERE name = $1 AND shard = $2`
+				err := tx.QueryRow(ctx, query, f, shard).Scan(&fSeq)
 				if errors.Is(err, pgx.ErrNoRows) {
 					fSeq = 0
 				} else if err != nil {
@@ -1139,20 +680,23 @@ func (s *Store) Delete(ctx context.Context, stream store.StreamRef, followers []
 				}
 			}
 		}
+		if maxSeq > 0 {
+			if err := c.deleteSteps(ctx, tx, stream, shard); err != nil {
+				return err
+			}
+		}
 		var batch pgx.Batch
-		batch.Queue(`
-			DELETE FROM urdr_steps
-			WHERE shard = $1 AND seq IN (
-				SELECT seq FROM urdr_events WHERE shard = $1 AND stream_type = $2 AND stream_id = $3
-			)`, shard, stream.Type, stream.ID)
 		batch.Queue(`DELETE FROM urdr_events WHERE shard = $1 AND stream_type = $2 AND stream_id = $3`,
 			shard, stream.Type, stream.ID)
-		batch.Queue(`DELETE FROM urdr_imports WHERE shard = $1 AND stream_type = $2 AND stream_id = $3`, shard, stream.Type, stream.ID)
 		batch.Queue(`DELETE FROM urdr_snapshots WHERE shard = $1 AND stream_type = $2 AND stream_id = $3`,
 			shard, stream.Type, stream.ID)
 		batch.Queue(`DELETE FROM urdr_streams WHERE stream_type = $1 AND stream_id = $2`,
 			stream.Type, stream.ID)
-		batch.Queue(`DELETE FROM urdr_unique WHERE stream_type = $1 AND stream_id = $2`,
+		// An empty namespace invalidates every generation of this permanent deletion.
+		batch.Queue(`INSERT INTO urdr_unique_generation
+            SELECT $1::text,$2::text,'',1,true
+            WHERE EXISTS (SELECT 1 FROM urdr_unique WHERE stream_type=$1 AND stream_id=$2)
+            ON CONFLICT DO NOTHING`,
 			stream.Type, stream.ID)
 		batch.Queue(`
 			INSERT INTO urdr_deleted (shard, stream_type, stream_id, deleted_at)
@@ -1169,64 +713,8 @@ func (s *Store) Delete(ctx context.Context, stream store.StreamRef, followers []
 	})
 }
 
-// rejectSQL records a rejection under a key, in one statement: the key
-// decides between two writers, and only a record older than the retention
-// ($12) gives way. It records nothing unless the streams of the outcome are
-// at the versions the rejection was decided on, where $13 and $15 say that
-// one is named. It answers whether they were and whether it recorded.
-const rejectSQL = `WITH fresh AS (
- SELECT (NOT $13::bool OR COALESCE((SELECT version FROM urdr_streams WHERE stream_type = $2 AND stream_id = $3), 0) = $14::int8)
-    AND (NOT $15::bool OR COALESCE((SELECT version FROM urdr_streams WHERE stream_type = $4 AND stream_id = $5), 0) = $16::int8) AS ok
-), ins AS (
- INSERT INTO urdr_commands (key, stream_type, stream_id, second_type, second_id,
-  version, second_ver, command, rejection, request_hash, token, recorded_at)
- SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, now() FROM fresh WHERE fresh.ok
- ON CONFLICT (key) DO UPDATE SET stream_type = EXCLUDED.stream_type, stream_id = EXCLUDED.stream_id, second_type = EXCLUDED.second_type, second_id = EXCLUDED.second_id, version = EXCLUDED.version, second_ver = EXCLUDED.second_ver, command = EXCLUDED.command, rejection = EXCLUDED.rejection, request_hash = EXCLUDED.request_hash, token = EXCLUDED.token, recorded_at = EXCLUDED.recorded_at
- WHERE $12::timestamptz IS NOT NULL AND urdr_commands.recorded_at < $12
- RETURNING key
-)
-SELECT fresh.ok, EXISTS (SELECT 1 FROM ins) FROM fresh`
-
-// Reject records a rejected command outcome under o.Key, in one round trip:
-// the statement that records it, and the read of the outcome that a key
-// already taken is refused with. With at the record depends on the streams'
-// versions.
-func (s *Store) Reject(ctx context.Context, o store.Outcome, at []store.StreamVersion, retention time.Duration) error {
-	args := append(outcomeArgs(o), o.Token, outcomeCutoff(retention), false, int64(0), false, int64(0))
-	for _, v := range at {
-		for i, named := range o.Streams {
-			if i < 2 && named.Stream == v.Stream {
-				args[12+2*i], args[13+2*i] = true, int64(v.Version)
-			}
-		}
-	}
-	var batch pgx.Batch
-	batch.Queue(rejectSQL, args...)
-	batch.Queue(`SELECT `+outcomeColumns+` FROM urdr_commands WHERE key = $1`, o.Key)
-	br := s.pool.SendBatch(ctx, &batch)
-	defer func() { _ = br.Close() }()
-	var fresh, recorded bool
-	if err := br.QueryRow().Scan(&fresh, &recorded); err != nil {
-		return err
-	}
-	if recorded {
-		return br.Close()
-	}
-	taken, recordedAt, err := scanOutcome(br.QueryRow())
-	switch {
-	case err == nil && (retention <= 0 || time.Since(recordedAt) <= retention):
-		return &store.DuplicateCommandError{Outcome: taken}
-	case err != nil && !errors.Is(err, pgx.ErrNoRows):
-		return err
-	case !fresh:
-		return store.ErrVersionConflict
-	}
-	// Another command holds the key and has not recorded its outcome yet.
-	return store.ErrDuplicateCommand
-}
-
 // Outcome returns the recorded outcome for key within retention.
-func (s *Store) Outcome(ctx context.Context, key string, retention time.Duration) (store.Outcome, bool, error) {
+func (s *database) Outcome(ctx context.Context, key string, retention time.Duration) (store.Outcome, bool, error) {
 	o, recordedAt, err := scanOutcome(s.pool.QueryRow(ctx, `SELECT `+outcomeColumns+` FROM urdr_commands WHERE key = $1`, key))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return store.Outcome{}, false, nil
@@ -1236,53 +724,6 @@ func (s *Store) Outcome(ctx context.Context, key string, retention time.Duration
 	}
 	if retention > 0 && time.Since(recordedAt) > retention {
 		return store.Outcome{}, false, nil
-	}
-	return o, true, nil
-}
-
-// OutcomeFor returns the recorded outcome for key in the same lock-free MVCC
-// snapshot as stream's active partition ownership check when cellReads is enabled.
-func (s *Store) OutcomeFor(ctx context.Context, stream store.StreamRef, key string, retention time.Duration) (store.Outcome, bool, error) {
-	if !s.cellReads.Load() {
-		return s.Outcome(ctx, key, retention)
-	}
-	var active bool
-	var k, st1, id1, st2, id2, cmd, tok *string
-	var v1, v2 *int64
-	var rej, reqHash []byte
-	var recordedAt *time.Time
-	err := s.pool.QueryRow(ctx, `
-		SELECT `+activePartitionSQL+`,
-		       c.key, c.stream_type, c.stream_id, c.second_type, c.second_id,
-		       c.version, c.second_ver, c.command, c.token, c.rejection, c.recorded_at, c.request_hash
-		FROM (SELECT 1) AS _
-		LEFT JOIN urdr_commands c ON c.key = $1`,
-		key, stream.Type, stream.ID,
-	).Scan(&active, &k, &st1, &id1, &st2, &id2, &v1, &v2, &cmd, &tok, &rej, &recordedAt, &reqHash)
-	if err != nil {
-		return store.Outcome{}, false, err
-	}
-	if !active {
-		return store.Outcome{}, false, ErrMoving
-	}
-	if k == nil {
-		return store.Outcome{}, false, nil
-	}
-	if retention > 0 && recordedAt != nil && time.Since(*recordedAt) > retention {
-		return store.Outcome{}, false, nil
-	}
-	o := store.Outcome{
-		Key:         *k,
-		Command:     *cmd,
-		Token:       *tok,
-		Rejection:   rej,
-		RequestHash: reqHash,
-	}
-	if st1 != nil && *st1 != "" {
-		o.Streams = append(o.Streams, store.StreamVersion{Stream: store.StreamRef{Type: *st1, ID: *id1}, Version: uint64(*v1)})
-	}
-	if st2 != nil && *st2 != "" {
-		o.Streams = append(o.Streams, store.StreamVersion{Stream: store.StreamRef{Type: *st2, ID: *id2}, Version: uint64(*v2)})
 	}
 	return o, true, nil
 }
@@ -1306,24 +747,11 @@ func scanOutcome(row pgx.Row) (o store.Outcome, recordedAt time.Time, err error)
 	return o, recordedAt, nil
 }
 
-// Purge deletes expired command outcomes older than retention.
-func (s *Store) Purge(ctx context.Context, retention time.Duration) error {
-	if retention <= 0 {
-		return nil
-	}
-	cutoff := time.Now().Add(-retention)
-	// A purge is an hour after the last, and a pool keeps a connection no
-	// longer by default: preparing the statement would be a round trip
-	// for each purge.
-	_, err := s.pool.Exec(ctx, `DELETE FROM urdr_commands WHERE recorded_at < $1`, once, cutoff)
-	return err
-}
-
 // LookupUnique resolves a claimed value in namespace to its owning stream.
-func (s *Store) LookupUnique(ctx context.Context, namespace, value string) (store.StreamRef, bool, error) {
+func (s *database) LookupUnique(ctx context.Context, namespace, value string) (store.StreamRef, bool, error) {
 	var ref store.StreamRef
 	err := s.pool.QueryRow(ctx,
-		`SELECT stream_type, stream_id FROM urdr_unique WHERE namespace = $1 AND value = $2`,
+		`SELECT stream_type, stream_id FROM urdr_unique u WHERE namespace = $1 AND value = $2 AND NOT `+staleClaim,
 		namespace, value,
 	).Scan(&ref.Type, &ref.ID)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -1382,90 +810,4 @@ func bytesOrEmpty(b []byte) []byte {
 		return []byte{}
 	}
 	return b
-}
-
-// appendInline is one attempt of an append with an inline callback. The
-// callback runs before the append is sent, with the records as they will be
-// but for their sequences (unconfirmed), and what it executed travels with
-// the append: one round trip in all. The check then fails in every refused
-// command, one whose key was taken too (guardsAll), since what the callback
-// executed must not be committed.
-//
-// A callback that reads, or takes pgx's transaction, has the append sent at
-// that moment and goes on in its transaction, whose COMMIT follows; so that
-// a refused append is told from the callback's own failures, the callback of
-// one runs on in a transaction that rolls back. A callback that fails, or
-// asks for the sequences (store.ErrUnconfirmed), is called again in the
-// transaction of the append, once that is confirmed, with the records it
-// stored.
-func (s *Store) appendInline(ctx context.Context, moved []int16, queues func(appendGuard) func(*pgx.Batch), reads func(appendGuard) func(br pgx.BatchResults, statements int) error,
-	inline func(context.Context, store.Tx, []store.Record) error, unconfirmed, confirmed func() []store.Record) error {
-	queue, read := queues(unguarded), reads(unguarded)
-	var conn *pgxpool.Conn
-	var refused error
-	release := func() {
-		if conn != nil {
-			rollbackUnlessIdle(ctx, conn)
-			conn.Release()
-			conn = nil
-		}
-	}
-	defer release()
-	kept := &inlineTx{ctx: ctx}
-	kept.begin = func(ctx context.Context) error {
-		c, err := s.pool.Acquire(ctx)
-		if err != nil {
-			return err
-		}
-		conn = c
-		refused = begin(ctx, c, queue, read)
-		kept.tx = &begunTx{conn: c.Conn()}
-		return nil
-	}
-	again := func() error {
-		release()
-		return s.begunTx(ctx, queue, read, func(tx pgx.Tx) error {
-			kept := &inlineTx{pgxTx: pgxTx{tx: tx}, ctx: ctx}
-			if err := kept.run(func() error { return inline(ctx, kept, confirmed()) }); err != nil {
-				return err
-			}
-			// What the callback executed travels with COMMIT.
-			return tx.(*begunTx).commitWith(ctx, kept.take(), readKept)
-		})
-	}
-	early := unconfirmed()
-	if len(early) == 0 {
-		// Without an event there is nothing to tell the callback before the
-		// append stands, and nothing by which it could tell.
-		return again()
-	}
-	err := kept.run(func() error { return inline(ctx, kept, early) })
-	switch {
-	case kept.begin != nil && err == nil:
-		// The callback has run and has sent nothing: the append and what it
-		// executed are one round trip, which takes the shards' turns. An
-		// append whose callback goes on in its transaction takes none, since
-		// the callback may send appends of its own.
-		batch := kept.take()
-		return s.inTurn(ctx, moved, func() error {
-			return s.batchTx(ctx, func(b *pgx.Batch) {
-				queues(guardsAll)(b)
-				for _, q := range batch.QueuedQueries {
-					b.Queue(q.SQL, q.Arguments...)
-				}
-			}, reads(guardsAll))
-		})
-	case kept.begin != nil:
-		return again()
-	case kept.tx == nil:
-		// The append could not be sent.
-		return err
-	case refused != nil:
-		return refused
-	case errors.Is(err, store.ErrUnconfirmed):
-		return again()
-	case err != nil:
-		return err
-	}
-	return kept.tx.(*begunTx).commitWith(ctx, kept.take(), readKept)
 }

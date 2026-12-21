@@ -8,10 +8,10 @@ import (
 
 	"github.com/redis/go-redis/v9"
 
-	"github.com/mashiro/urdr/coord/redis/redistest"
 	"github.com/mashiro/urdr/publish"
 	"github.com/mashiro/urdr/publish/publishtest"
 	urdrredis "github.com/mashiro/urdr/publish/redis"
+	"github.com/mashiro/urdr/publish/redis/redistest"
 )
 
 // client skips tests that need Redis unless a server URL is set.

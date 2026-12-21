@@ -59,7 +59,7 @@ func (b bearer) RoundTrip(r *http.Request) (*http.Response, error) {
 // clients sending a token.
 func serve(t *testing.T) func(token string) tasksv1connect.TaskServiceClient {
 	t.Helper()
-	app, server, err := tasks.New(t.Context(), postgrestest.Open(t))
+	app, server, err := tasks.New(t.Context(), postgrestest.Open(t, "task"))
 	if err != nil {
 		t.Fatal(err)
 	}

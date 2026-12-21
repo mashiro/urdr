@@ -18,9 +18,13 @@ import (
 
 func TestLoadReads(t *testing.T) {
 	t.Parallel()
+	testLoadReads(t, urdr.New(postgrestest.Open(t, "cart")))
+}
+
+func testLoadReads(t *testing.T, target *urdr.App) {
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
-	app, service, err := newServer(ctx, postgrestest.Open(t), postgrestest.Pool(t), 0)
+	app, service, err := bindServer(ctx, target, postgrestest.Pool(t), 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -71,13 +75,13 @@ func TestReportDeduplicatesAcrossBatchBoundaries(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	reports := postgrestest.Pool(t)
-	if _, _, err := newServer(ctx, postgrestest.Open(t), reports, 1); err != nil {
+	if _, _, err := newServer(ctx, postgrestest.Open(t, "cart"), reports, 1); err != nil {
 		t.Fatal(err)
 	}
 	s := &server{reports: reports}
 	item := func(position string, quantity int32) urdr.Delivery[*loadv1.CartEvent] {
 		e := loadv1.ItemAdded_builder{Sku: "apple", Quantity: quantity}.CartEvent()
-		return urdr.Delivery[*loadv1.CartEvent]{Position: position, Envelope: urdr.Envelope[*loadv1.CartEvent]{Event: e}}
+		return urdr.Delivery[*loadv1.CartEvent]{Envelope: urdr.Envelope[*loadv1.CartEvent]{Position: position, Event: e}}
 	}
 	a, b, c := item("a", 2), item("b", 3), item("c", 7)
 	if err := s.writeReports(ctx, [][]urdr.Delivery[*loadv1.CartEvent]{{a}, {a, b}}); err != nil {
@@ -98,7 +102,7 @@ func TestFailedReportBatchLeavesNoReceipts(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	reports := postgrestest.Pool(t)
-	if _, _, err := newServer(ctx, postgrestest.Open(t), reports, 1); err != nil {
+	if _, _, err := newServer(ctx, postgrestest.Open(t, "cart"), reports, 1); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := reports.Exec(ctx, "ALTER TABLE totals ADD CHECK (sku <> 'rejected')"); err != nil {
@@ -107,7 +111,7 @@ func TestFailedReportBatchLeavesNoReceipts(t *testing.T) {
 	s := &server{reports: reports}
 	delivery := func(sku string) []urdr.Delivery[*loadv1.CartEvent] {
 		event := loadv1.ItemAdded_builder{Sku: sku, Quantity: 3}.CartEvent()
-		return []urdr.Delivery[*loadv1.CartEvent]{{Position: sku, Envelope: urdr.Envelope[*loadv1.CartEvent]{Event: event}}}
+		return []urdr.Delivery[*loadv1.CartEvent]{{Envelope: urdr.Envelope[*loadv1.CartEvent]{Position: sku, Event: event}}}
 	}
 	good, bad := delivery("accepted"), delivery("rejected")
 	if err := s.writeReports(ctx, [][]urdr.Delivery[*loadv1.CartEvent]{good, bad}); err == nil {
@@ -133,8 +137,8 @@ func TestWriterSetting(t *testing.T) {
 		}
 	}
 	for _, raw := range []string{"-1", "many"} {
-		t.Setenv("CHECKPOINT_WRITERS", raw)
-		if _, err := writerSetting("CHECKPOINT_WRITERS"); err == nil {
+		t.Setenv("REPORT_WRITERS", raw)
+		if _, err := writerSetting("REPORT_WRITERS"); err == nil {
 			t.Errorf("accepted %q", raw)
 		}
 	}

@@ -41,7 +41,7 @@ func TestACommandRunsOnlyAtTheVersionItExpects(t *testing.T) {
 
 	_, err = f.withdraw.Execute(ctx, expecting(withdrawReq("1", 3), 2))
 	wantCode(t, err, connect.CodeAborted)
-	if got := countEvents(t, f.db); got != 3 {
+	if got := countEvents(t, f.cell); got != 3 {
 		t.Errorf("events = %d, want 3: an Aborted command appends nothing", got)
 	}
 	_, err = f.withdraw.Execute(ctx, expecting(withdrawReq("1", 3), 4))
@@ -131,7 +131,7 @@ func TestARequestSentAgainWhileTheFirstRunsGetsItsOutcome(t *testing.T) {
 	db, another := testStore(t)
 	app := urdr.New(another())
 	accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
-	f := &fixture{another: another, db: db, app: app, accounts: accounts,
+	f := &fixture{cell: another(), another: another, db: db, app: app, accounts: accounts,
 		deposit: urdr.NewCommand(accounts, (*testv1.DepositRequest).GetAccountId, Account.Deposit)}
 	waiting, release := make(chan struct{}), make(chan struct{})
 	var calls atomic.Int32
@@ -197,10 +197,7 @@ func TestAScheduledCommandAtAStaleVersionIsRejected(t *testing.T) {
 	}
 	urdrtest.Run(t, f.app)
 	urdrtest.Settle(t, f.app)
-	var scheduled int
-	if err := f.db.QueryRow(ctx, `SELECT count(*) FROM urdr_schedule`).Scan(&scheduled); err != nil {
-		t.Fatal(err)
-	}
+	scheduled := scheduled(t, f)
 	if scheduled != 0 || f.balance(t, "1") != 20 {
 		t.Errorf("%d scheduled, balance %d; want the command rejected, not retried, and 20", scheduled, f.balance(t, "1"))
 	}

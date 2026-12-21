@@ -12,14 +12,15 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
-	"unicode/utf8"
 
 	"connectrpc.com/connect/v2"
 	"github.com/apple/foundationdb/bindings/go/src/fdb"
 	"github.com/apple/foundationdb/bindings/go/src/fdb/tuple"
-	v "github.com/mashiro/urdr/gen/urdr/v1"
-	"github.com/mashiro/urdr/store"
 	"google.golang.org/protobuf/proto"
+
+	v "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/internal/cellatomic"
+	"github.com/mashiro/urdr/store"
 )
 
 const (
@@ -49,6 +50,7 @@ type gateway struct {
 	maxGrantAge        time.Duration
 	clock              atomic.Pointer[func() time.Time]
 	turns              sync.Map
+	polls              sync.Map // queueKey -> *queuePoll
 }
 
 // Option configures a FoundationDB gateway.
@@ -113,10 +115,6 @@ func OpenWithOptions(path, domain, source string, shards int, types []string, op
 			return nil, errors.New("invalid stream type")
 		}
 	}
-	layout, owner, config := binding(domain, source, types, shards)
-	if len(config) > maxValue {
-		return nil, errors.New("invalid layout")
-	}
 	if err := fdb.APIVersion(740); err != nil {
 		return nil, err
 	}
@@ -128,21 +126,6 @@ func OpenWithOptions(path, domain, source string, shards int, types []string, op
 		return nil, err
 	}
 	if err = db.Options().SetTransactionRetryLimit(20); err != nil {
-		return nil, err
-	}
-
-	_, err = db.Transact(func(tx fdb.Transaction) (any, error) {
-		a, b := tx.Get(layout), tx.Get(owner)
-		old, bound := a.MustGet(), b.MustGet()
-		if old == nil && bound == nil {
-			tx.Set(layout, config)
-			tx.Set(owner, []byte(domain))
-		} else if !bytes.Equal(old, config) || string(bound) != domain {
-			return nil, errors.New("layout mismatch")
-		}
-		return nil, nil
-	})
-	if err != nil {
 		return nil, err
 	}
 
@@ -160,21 +143,57 @@ func OpenWithOptions(path, domain, source string, shards int, types []string, op
 		maxGrantAge:        defaultMaxGrantAge,
 	}
 	for _, opt := range opts {
-		if opt != nil {
-			opt(g)
-		}
+		opt(g)
+	}
+	if err := g.Migrate(context.Background()); err != nil {
+		return nil, err
 	}
 	return g, nil
 }
 
-func (g *gateway) key(kind string, parts ...tuple.TupleElement) fdb.Key {
-	return append(tuple.Tuple{[]byte(g.domain), kind}, parts...).Pack()
+// Migrate creates the immutable binding or verifies the existing one.
+func (g *gateway) Migrate(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	domain, source, types, shards := g.domain, g.source, g.types, g.shards
+	layout, owner, config := binding(domain, source, types, shards)
+	if len(config) > maxValue {
+		return errors.New("invalid layout")
+	}
+	_, err := g.db.Transact(func(tx fdb.Transaction) (any, error) {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		a, b := tx.Get(layout), tx.Get(owner)
+		old, bound := a.MustGet(), b.MustGet()
+		if old == nil && bound == nil {
+			tx.Set(layout, config)
+			tx.Set(owner, []byte(domain))
+		} else if !bytes.Equal(old, config) || string(bound) != domain {
+			return nil, errors.New("layout mismatch")
+		}
+		return nil, nil
+	})
+	return err
+}
+
+func (g *gateway) key(j int, kind string, parts ...tuple.TupleElement) fdb.Key {
+	return append(tuple.Tuple{[]byte(g.domain), j, kind}, parts...).Pack()
 }
 
 func (g *gateway) shard(ref store.StreamRef) int { return int(store.Shard(ref, g.shards)) }
 
-func (g *gateway) streamKey(kind string, ref store.StreamRef, parts ...tuple.TupleElement) fdb.Key {
-	return g.key(kind, append(tuple.Tuple{ref.Type, ref.ID}, parts...)...)
+func (g *gateway) streamKey(kind tuple.TupleElement, ref store.StreamRef, parts ...tuple.TupleElement) fdb.Key {
+	return g.streamKeyAt(g.shard(ref), kind, ref, parts...)
+}
+
+// streamKeyAt packs the stream and its suffix in one tuple. Leave room for
+// the two suffix fields of an owner key without allocating another slice.
+func (g *gateway) streamKeyAt(j int, kind tuple.TupleElement, ref store.StreamRef, parts ...tuple.TupleElement) fdb.Key {
+	var fields [7]tuple.TupleElement
+	key := append(tuple.Tuple(fields[:0]), []byte(g.domain), j, kind, ref.Type, ref.ID)
+	return append(key, parts...).Pack()
 }
 
 func (g *gateway) accepts(ref store.StreamRef) bool {
@@ -320,6 +339,7 @@ func (g *gateway) ReadStreamPage(ctx context.Context, r *v.ReadStreamPageRequest
 			}
 			recs := page.GetRecords()
 			slices.Reverse(recs)
+			recs = cellatomic.Page(recs)
 			more := len(recs) > 0 && recs[len(recs)-1].GetVersion() > 1
 			return v.ReadStreamPageResponse_builder{Records: recs, More: more}.Build(), nil
 		}
@@ -338,7 +358,7 @@ func (g *gateway) ReadStreamPage(ctx context.Context, r *v.ReadStreamPageRequest
 		if err != nil {
 			return nil, err
 		}
-		recs := page.GetRecords()
+		recs := cellatomic.Page(page.GetRecords())
 		more := len(recs) > 0 && recs[len(recs)-1].GetVersion() < end
 		return v.ReadStreamPageResponse_builder{Records: recs, More: more}.Build(), nil
 	})
@@ -369,7 +389,7 @@ func saved(raw []byte, name string, payload []byte, now time.Time) (*v.CommitDec
 	}
 	hash := sha256.Sum256(payload)
 	if name != command || !bytes.Equal(digest, hash[:]) {
-		return nil, connect.NewError(connect.CodeInvalidArgument, "command ID reused")
+		return nil, cellatomic.ReusedID()
 	}
 	out := new(v.CommitDecisionResponse)
 	if proto.Unmarshal(data, out) != nil {
@@ -403,20 +423,21 @@ func (g *gateway) LookupDecision(ctx context.Context, r *v.LookupDecisionRequest
 	return run(ctx, g.db.ReadTransact, func(tx fdb.ReadTransaction) (*v.LookupDecisionResponse, error) {
 		t.begin()
 		ref := streamRef(r)
-		prior := tx.Get(g.streamKey("outcome", ref, r.GetCommandId()))
+		j := g.shard(ref)
+		prior := tx.Get(g.streamKeyAt(j, "outcome", ref, r.GetCommandId()))
 		var head fdb.FutureByteSlice
 		var snapF fdb.FutureByteSlice
 		sv := r.GetSnapshotStateVersion()
 		if r.HasHistoryAfterVersion() {
-			head = tx.Get(g.streamKey("head", ref))
+			head = tx.Get(g.streamKeyAt(j, "head", ref))
 			if r.GetHistoryAfterVersion() == 0 && sv != "" && valid(sv) {
-				snapF = tx.Get(g.streamKey("snap", ref, sv))
+				snapF = tx.Get(g.streamKeyAt(j, "snap", ref, sv))
 			}
 		}
 		t.issued = time.Now()
 		data := prior.MustGet()
 		t.read = time.Now()
-		out, err := g.outcome(g.shard(ref), data, r.GetCommand(), r.GetPayload())
+		out, err := g.outcome(j, data, r.GetCommand(), r.GetPayload())
 		if err != nil || out != nil || head == nil {
 			return v.LookupDecisionResponse_builder{Outcome: out}.Build(), err
 		}
@@ -468,12 +489,12 @@ func (g *gateway) validateDecision(r *v.CommitDecisionRequest) error {
 	ref, cmd := streamRef(r), r.GetCommandId()
 	n := uint64(len(r.GetEvents()))
 	expected := r.GetExpectedVersion()
-	if !g.accepts(ref) || !valid(cmd) || !valid(r.GetCommand()) || n > 256 || expected > math.MaxInt64-n || n > 0 && len(r.GetRejection()) > 0 || len(r.GetPayload()) > maxValue || decisionSize(r) > 1<<20 {
+	if !g.accepts(ref) || !valid(cmd) || !valid(r.GetCommand()) || expected > math.MaxInt64-n || n > 0 && len(r.GetRejection()) > 0 || len(r.GetPayload()) > maxValue {
 		return invalid()
 	}
 	if n > 0 {
-		if _, err := store.ParseEventKey(r.GetCausedBy()); err != nil {
-			return connect.NewError(connect.CodeInvalidArgument, "invalid caused_by event key")
+		if _, _, err := store.PositionSource(r.GetCausedBy()); err != nil {
+			return connect.NewError(connect.CodeInvalidArgument, "invalid caused_by position")
 		}
 		if r.HasSnapshot() {
 			snap := r.GetSnapshot()
@@ -482,10 +503,11 @@ func (g *gateway) validateDecision(r *v.CommitDecisionRequest) error {
 			}
 		}
 	}
-	for _, e := range r.GetEvents() {
-		if !valid(e.GetEventCase()) {
-			return invalid()
-		}
+	if err := cellatomic.CheckEvents(r); err != nil {
+		return err
+	}
+	if size := decisionSize(r); size > 1<<20 {
+		return connect.Errorf(connect.CodeInvalidArgument, "decision size %d bytes exceeds limit %d", size, 1<<20)
 	}
 	return nil
 }
@@ -497,7 +519,7 @@ func (g *gateway) CommitDecision(ctx context.Context, r *v.CommitDecisionRequest
 	return g.commitStamped(ctx, r)
 }
 
-func valid(s string) bool { return len(s) > 0 && len(s) <= 512 && utf8.ValidString(s) }
+func valid(s string) bool { return cellatomic.ValidName(s) }
 
 // CompactPosition validates a scoped token before storing it in SQL.
 func (g *gateway) CompactPosition(rec *v.ClusterRecord) ([]byte, error) {
@@ -510,7 +532,7 @@ func (g *gateway) CompactPosition(rec *v.ClusterRecord) ([]byte, error) {
 }
 
 func binding(domain, source string, types []string, shards int) (fdb.Key, fdb.Key, []byte) {
-	config := tuple.Tuple{17, source, shards}
+	config := tuple.Tuple{18, source, shards}
 	for _, typ := range types {
 		config = append(config, typ)
 	}
@@ -535,4 +557,11 @@ func (g *gateway) Check(ctx context.Context) error {
 		return &struct{}{}, nil
 	})
 	return err
+}
+
+// tupleChildren excludes a longer final string or byte slice whose next
+// byte is NUL. Tuple encoding escapes that byte as 00 ff.
+func tupleChildren(prefix fdb.Key) fdb.KeyRange {
+	p := prefix[:len(prefix):len(prefix)]
+	return fdb.KeyRange{Begin: append(p, 0), End: append(p, 0xff)}
 }

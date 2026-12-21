@@ -13,25 +13,14 @@ import (
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
 )
 
-// countedDeposit is the deposit command, counting how often it is decided.
-func countedDeposit(f *fixture, decided *atomic.Int64) *urdr.Command[Account, *testv1.ContendedDepositRequest] {
-	return urdr.NewCommand(f.accounts, (*testv1.ContendedDepositRequest).GetAccountId,
-		func(a Account, ctx context.Context, cmd *testv1.ContendedDepositRequest) ([]*testv1.AccountEvent, error) {
-			decided.Add(1)
-			return a.Deposit(ctx, depositReq(cmd.GetAccountId(), cmd.GetAmount()))
-		})
-}
-
 func contendedReq(id string, amount int64) *testv1.ContendedDepositRequest {
 	return testv1.ContendedDepositRequest_builder{AccountId: id, Amount: amount}.Build()
 }
 
-func TestCommandsOnOneStreamOfOneProcessAreEachDecidedOnce(t *testing.T) {
+func TestCommandsOnOneStreamOfOneProcessAllCount(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	f := newFixture(t)
-	var decided atomic.Int64
-	deposit := countedDeposit(f, &decided)
+	f := newFixture(t, urdr.WithMaxAttempts(100))
 	f.migrate(t)
 
 	const senders, each = 16, 10
@@ -39,7 +28,7 @@ func TestCommandsOnOneStreamOfOneProcessAreEachDecidedOnce(t *testing.T) {
 	for range senders {
 		wg.Go(func() {
 			for range each {
-				if _, err := deposit.Execute(ctx, contendedReq("a", 1)); err != nil {
+				if _, err := f.deposit.Execute(ctx, depositReq("a", 1)); err != nil {
 					t.Error(err)
 					return
 				}
@@ -50,8 +39,48 @@ func TestCommandsOnOneStreamOfOneProcessAreEachDecidedOnce(t *testing.T) {
 	if got := f.balance(t, "a"); got != senders*each {
 		t.Errorf("balance = %d; want %d", got, senders*each)
 	}
-	if got := decided.Load(); got != senders*each {
-		t.Errorf("decided %d times; want %d, once a command", got, senders*each)
+}
+
+func TestSingleStreamDecisionCanBeOvertakenInTheSameApp(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	deciding, release := make(chan struct{}), make(chan struct{})
+	var calls atomic.Int32
+	slow := urdr.NewCommand(f.accounts, (*testv1.ContendedDepositRequest).GetAccountId,
+		func(a Account, ctx context.Context, req *testv1.ContendedDepositRequest) ([]*testv1.AccountEvent, error) {
+			if calls.Add(1) == 1 {
+				close(deciding)
+				<-release
+			}
+			return a.Deposit(ctx, depositReq(req.GetAccountId(), req.GetAmount()))
+		})
+	f.migrate(t)
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := slow.Execute(t.Context(), contendedReq("a", 1))
+		done <- err
+	}()
+	select {
+	case <-deciding:
+	case err := <-done:
+		t.Fatalf("first command stopped before deciding: %v", err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	first, err := f.deposit.Execute(ctx, depositReq("a", 2))
+	close(release)
+	if slowErr := <-done; slowErr != nil {
+		t.Fatal(slowErr)
+	}
+	if err != nil || first.Version != 1 {
+		t.Fatalf("concurrent command at version %d: %v, want version 1", first.Version, err)
+	}
+	if got := calls.Load(); got != 2 {
+		t.Errorf("slow command decided %d times, want a retry on the new version", got)
+	}
+	if got := f.balance(t, "a"); got != 3 {
+		t.Errorf("balance = %d, want 3", got)
 	}
 }
 
@@ -89,7 +118,7 @@ func TestCommandsOnTheSameTwoStreamsInEitherOrderAllSucceed(t *testing.T) {
 	}
 }
 
-func TestACommandWaitingForItsStreamEndsWithItsContext(t *testing.T) {
+func TestCanceledCommandCannotOvertakeAnActiveDecision(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	deciding, release := make(chan struct{}), make(chan struct{})

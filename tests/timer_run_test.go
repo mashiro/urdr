@@ -8,6 +8,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/mashiro/urdr"
+	"github.com/mashiro/urdr/internal/cellstate"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
 	"github.com/mashiro/urdr/store"
 	"github.com/mashiro/urdr/urdrtest"
@@ -60,9 +61,9 @@ func fireNext(t *testing.T, f *fixture, account string) {
 }
 
 // scheduledKey returns the command scheduled under the key, if any.
-func scheduledKey(t *testing.T, s store.Store, key string) (store.Scheduled, bool) {
+func scheduledKey(t *testing.T, s urdr.Cell, key string) (store.Scheduled, bool) {
 	t.Helper()
-	all, err := s.Schedules(t.Context(), store.ScheduleFilter{})
+	all, err := cellstate.Schedules(t.Context(), s, store.ScheduleFilter{})
 	if err != nil {
 		t.Fatal(err)
 	}

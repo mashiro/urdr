@@ -1,0 +1,88 @@
+package urdrtest
+
+import (
+	"context"
+	"slices"
+	"strings"
+
+	v "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/internal/cellstate"
+)
+
+// GetState reads a snapshot of all requested entries.
+func (c *Cluster) GetState(ctx context.Context, r *v.GetStateRequest) (*v.GetStateResponse, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	j := r.GetShard()
+	if err := cellstate.Validate(c.shards, j, r.GetKeys()...); err != nil {
+		return nil, err
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var marker *v.StateEntry
+	if r.GetSubscriber() != "" {
+		marker = c.state[0][cellstate.GenerationKey(r.GetSubscriber())]
+	}
+	return cellstate.Snapshot(cellstate.Entries(r.GetKeys(), c.state[j]), marker)
+}
+
+// ScanState returns a page of matching keys in byte order.
+func (c *Cluster) ScanState(ctx context.Context, r *v.ScanStateRequest) (*v.ScanStateResponse, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	j := r.GetShard()
+	if err := cellstate.Validate(c.shards, j); err != nil {
+		return nil, err
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var keys []string
+	for k := range c.state[j] {
+		if strings.HasPrefix(k, r.GetPrefix()) && k > r.GetAfter() {
+			keys = append(keys, k)
+		}
+	}
+	slices.Sort(keys)
+	keys = keys[:min(len(keys), int(r.GetLimit()))]
+	return v.ScanStateResponse_builder{Entries: cellstate.Entries(keys, c.state[j])}.Build(), nil
+}
+
+// ApplyState checks all versions before publishing any changes.
+func (c *Cluster) ApplyState(ctx context.Context, r *v.ApplyStateRequest) (*v.ApplyStateResponse, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	j := r.GetShard()
+	if err := cellstate.Validate(c.shards, j, cellstate.Keys(r)...); err != nil {
+		return nil, err
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.applyState(r)
+}
+
+func (c *Cluster) applyState(r *v.ApplyStateRequest) (*v.ApplyStateResponse, error) {
+	j := r.GetShard()
+	if name := r.GetSubscriber(); name != "" {
+		if err := cellstate.CheckGeneration(c.state[0][cellstate.GenerationKey(name)], r.GetGeneration()); err != nil {
+			return nil, err
+		}
+	}
+	next, err := cellstate.Update(c.state[j], r)
+	if err != nil {
+		return nil, err
+	}
+	if c.state[j] == nil {
+		c.state[j] = map[string]*v.StateEntry{}
+	}
+	for k, e := range next {
+		if e == nil {
+			delete(c.state[j], k)
+		} else {
+			c.state[j][k] = e
+		}
+	}
+	return &v.ApplyStateResponse{}, nil
+}

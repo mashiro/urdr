@@ -13,7 +13,6 @@ import (
 	"github.com/mashiro/urdr/admin"
 	cartv1 "github.com/mashiro/urdr/examples/cart/gen/cart/v1"
 	"github.com/mashiro/urdr/examples/cart/gen/cart/v1/cartv1connect"
-	"github.com/mashiro/urdr/store"
 )
 
 // Cart is a cart's state.
@@ -117,8 +116,8 @@ type Server struct {
 	// The command and query RPCs, from protoc-gen-urdr.
 	cartv1.CartServiceCommands
 	cartv1.CartServiceQueries
-	source string
-	carts  *urdr.Stream[Cart, *cartv1.CartEvent]
+	cell  urdr.Cell
+	carts *urdr.Stream[Cart, *cartv1.CartEvent]
 }
 
 var _ cartv1connect.CartServiceHandler = (*Server)(nil)
@@ -129,7 +128,7 @@ var _ cartv1connect.CartServiceHandler = (*Server)(nil)
 // and AdminService with gRPC reflection and the web console on
 // 127.0.0.1:9090; app.Serve or app.Handler serves them (Handler leaves out
 // the admin server), checking each request against its proto's rules.
-func New(ctx context.Context, s store.Store, opts ...urdr.Option) (*urdr.App, []urdr.ServeOption, error) {
+func New(ctx context.Context, s urdr.Cell, opts ...urdr.Option) (*urdr.App, []urdr.ServeOption, error) {
 	app := urdr.New(s, opts...)
 	carts := urdr.NewStream[Cart, *cartv1.CartEvent](app, "cart")
 	index := &skuIndex{versions: map[string]uint64{}, counts: map[string]int64{}}
@@ -141,12 +140,8 @@ func New(ctx context.Context, s store.Store, opts ...urdr.Option) (*urdr.App, []
 	if err := carts.ReplayBatch(ctx, index.apply); err != nil {
 		return nil, nil, err
 	}
-	source, err := s.Source(ctx)
-	if err != nil {
-		return nil, nil, err
-	}
 	server := &Server{
-		source: source,
+		cell: s,
 		CartServiceCommands: cartv1.BindCartServiceCommands(
 			cartv1.NewCartServiceCreateCartCommand(carts, Cart.Create),
 			cartv1.NewCartServiceAddItemCommand(carts, Cart.AddItem),
@@ -168,10 +163,7 @@ func New(ctx context.Context, s store.Store, opts ...urdr.Option) (*urdr.App, []
 // GetTotals reads current state even when workers are down.
 func (s *Server) GetTotals(ctx context.Context, req *cartv1.GetTotalsRequest) (*cartv1.GetTotalsResponse, error) {
 	if token := req.GetAfter(); token != "" {
-		local, err := store.LocalPosition(s.source, token)
-		if err == nil {
-			_, err = store.ParseToken(local)
-		}
+		_, err := s.cell.ShardOf(token)
 		if err != nil {
 			return nil, connect.NewError(connect.CodeInvalidArgument, err.Error())
 		}

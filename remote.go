@@ -10,6 +10,7 @@ import (
 	"connectrpc.com/connect/v2"
 	"google.golang.org/protobuf/proto"
 
+	"github.com/mashiro/urdr/internal/cellatomic"
 	"github.com/mashiro/urdr/internal/engine"
 	"github.com/mashiro/urdr/internal/idempotency"
 )
@@ -113,7 +114,7 @@ func (c *RemoteCommand[C, R]) Send(ctx context.Context, cause Cause, effect stri
 		defer cancel()
 		response, callErr := c.call(attempt, proto.Clone(saved).(C))
 		var decision *connect.Error
-		if reused = engine.IDReused(callErr); !reused && errors.As(callErr, &decision) && engine.IsDecision(decision.Code()) {
+		if reused = cellatomic.IDReused(callErr); !reused && errors.As(callErr, &decision) && engine.IsDecision(decision.Code()) {
 			rejected = decision
 		}
 		return response, callErr
@@ -137,8 +138,8 @@ func (c *RemoteCommand[C, R]) Send(ctx context.Context, cause Cause, effect stri
 // SendDelivery sends the request to a remote service on behalf of an observer
 // delivery (Observe, ObserveTo, or ObserveBatch) under a deterministic command
 // ID derived from the event's durable position, observer reactor, destination
-// name, and effect. It requires no local step table and works on FoundationDB
-// cells and connected cluster Apps. Business rejections are returned as
+// name, and effect. It requires no local step table.
+// Business rejections are returned as
 // rejected; transport/storage failures and request-payload mismatches are
 // returned as err. The caller's request is never mutated.
 func (c *RemoteCommand[C, R]) SendDelivery(ctx context.Context, d EventDelivery, effect string, req C) (result R, rejected *connect.Error, err error) {
@@ -156,7 +157,7 @@ func (c *RemoteCommand[C, R]) SendDelivery(ctx context.Context, d EventDelivery,
 	attempt, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
 	response, callErr := c.call(attempt, request)
-	if engine.IDReused(callErr) {
+	if cellatomic.IDReused(callErr) {
 		return result, nil, connect.Errorf(connect.CodeFailedPrecondition, "remote effect %q on %q changed its request", effect, c.name).WithCause(callErr)
 	}
 	var decision *connect.Error

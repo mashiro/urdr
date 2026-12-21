@@ -25,7 +25,6 @@ func TestTheCommandLinksOnlyClusterDependencies(t *testing.T) {
 		"github.com/redis/go-redis",
 		"github.com/twmb/franz-go",
 
-		urdrModule + "/coord/redis",
 		urdrModule + "/publish/kafka",
 		urdrModule + "/publish/redis",
 	}

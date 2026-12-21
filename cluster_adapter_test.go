@@ -14,26 +14,27 @@ import (
 	"time"
 
 	"connectrpc.com/connect/v2"
+	"google.golang.org/protobuf/proto"
+
 	"github.com/mashiro/urdr"
 	task "github.com/mashiro/urdr/examples/starter/gen/tasks/v1"
 	"github.com/mashiro/urdr/examples/starter/tasks"
 	v1 "github.com/mashiro/urdr/gen/urdr/v1"
-	"github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
 	"github.com/mashiro/urdr/store"
-	"google.golang.org/protobuf/proto"
+	"github.com/mashiro/urdr/urdrtest"
 )
 
 type unavailableCluster struct {
-	urdrv1connect.ClusterServiceClient
+	urdr.Cell
 	err error
 }
 
 func (unavailableCluster) StreamTypes() []string         { return []string{"task"} }
 func (c unavailableCluster) Check(context.Context) error { return c.err }
 
-func TestConnectClient(t *testing.T) {
+func TestNew(t *testing.T) {
 	offline := errors.New("offline")
-	app := urdr.ConnectClient(unavailableCluster{err: offline})
+	app := urdr.New(unavailableCluster{err: offline})
 	if err := app.Check(t.Context()); !errors.Is(err, offline) {
 		t.Fatalf("Check returned %v", err)
 	}
@@ -46,7 +47,7 @@ func TestConnectClient(t *testing.T) {
 }
 
 type stubPullCluster struct {
-	urdrv1connect.ClusterServiceClient
+	urdr.Cell
 	records []*v1.ClusterRecord
 	pulls   atomic.Int32
 	acks    atomic.Int32
@@ -55,15 +56,15 @@ type stubPullCluster struct {
 func (*stubPullCluster) StreamTypes() []string       { return []string{"task"} }
 func (*stubPullCluster) Check(context.Context) error { return nil }
 
-func (s *stubPullCluster) Pull(ctx context.Context, _ *v1.PullRequest) (*v1.PullResponse, error) {
+func (s *stubPullCluster) PullDelivery(ctx context.Context, _ *v1.PullDeliveryRequest) (*v1.PullDeliveryResponse, error) {
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
 	s.pulls.Add(1)
 	if s.acks.Load() > 0 {
-		return v1.PullResponse_builder{}.Build(), nil
+		return &v1.PullDeliveryResponse{}, nil
 	}
-	return v1.PullResponse_builder{GrantId: "g1", Records: s.records}.Build(), nil
+	return v1.PullDeliveryResponse_builder{Grant: v1.PullResponse_builder{GrantId: "g1", Records: s.records}.Build()}.Build(), nil
 }
 
 func (s *stubPullCluster) Ack(context.Context, *v1.AckRequest) (*v1.AckResponse, error) {
@@ -88,7 +89,7 @@ func mustTaskRecord(t *testing.T, pos string, ver uint64, title string) *v1.Clus
 	}.Build()
 }
 
-func TestRemoteObserveBatchSkipDoesNotAckOrBusyLoop(t *testing.T) {
+func TestRemoteObserveBatchFailureDoesNotAckOrBusyLoop(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		records []*v1.ClusterRecord
@@ -107,14 +108,14 @@ func TestRemoteObserveBatchSkipDoesNotAckOrBusyLoop(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				stub := &stubPullCluster{records: tc.records}
-				app := urdr.ConnectClient(stub)
+				stub := &stubPullCluster{Cell: urdrtest.NewCluster("task"), records: tc.records}
+				app := urdr.New(stub)
 				stream := urdr.NewStream[tasks.Task, *task.TaskEvent](app, "task")
 				r := urdr.NewReactor(app, "batch")
 				var calls atomic.Int32
 				urdr.ObserveBatch(r, stream, func(_ context.Context, _ []urdr.Delivery[*task.TaskEvent]) error {
 					calls.Add(1)
-					return urdr.Skip(errors.New("poison"))
+					return errors.New("poison")
 				})
 
 				ctx, cancel := context.WithCancel(t.Context())
@@ -130,13 +131,13 @@ func TestRemoteObserveBatchSkipDoesNotAckOrBusyLoop(t *testing.T) {
 					t.Fatal("ObserveBatch handler was never called")
 				}
 				if got := stub.acks.Load(); got != 0 {
-					t.Errorf("Ack called %d times on Skip, want 0", got)
+					t.Errorf("Ack called %d times on failure, want 0", got)
 				}
 				if got := stub.pulls.Load(); got > 10 {
 					t.Errorf("Pull called %d times in 100ms, indicates busy loop", got)
 				}
 				if r.Err() == nil {
-					t.Error("reactor Err() is nil after ObserveBatch Skip failure, want error")
+					t.Error("reactor Err() is nil after ObserveBatch failure, want error")
 				}
 			})
 		})
@@ -145,8 +146,8 @@ func TestRemoteObserveBatchSkipDoesNotAckOrBusyLoop(t *testing.T) {
 
 func TestRemoteObserveTracksErrorAndClearsOnRecovery(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		stub := &stubPullCluster{records: []*v1.ClusterRecord{mustTaskRecord(t, "0:1", 1, "one")}}
-		app := urdr.ConnectClient(stub)
+		stub := &stubPullCluster{Cell: urdrtest.NewCluster("task"), records: []*v1.ClusterRecord{mustTaskRecord(t, "0:1", 1, "one")}}
+		app := urdr.New(stub)
 		stream := urdr.NewStream[tasks.Task, *task.TaskEvent](app, "task")
 		r := urdr.NewReactor(app, "single")
 		var fail atomic.Bool
@@ -155,7 +156,7 @@ func TestRemoteObserveTracksErrorAndClearsOnRecovery(t *testing.T) {
 		urdr.Observe(r, stream, func(_ context.Context, _ urdr.Delivery[*task.TaskEvent]) error {
 			calls.Add(1)
 			if fail.Load() {
-				return urdr.Skip(errors.New("temporary"))
+				return errors.New("temporary")
 			}
 			return nil
 		})
@@ -200,8 +201,8 @@ func TestRemoteObserveBatchDecodeErrorDoesNotAck(t *testing.T) {
 			Position:   store.ScopePosition("src1", "0:1"),
 			Event:      v1.DecidedEvent_builder{EventCase: "created", Data: []byte{0xff, 0xff}}.Build(),
 		}.Build()
-		stub := &stubPullCluster{records: []*v1.ClusterRecord{bad}}
-		app := urdr.ConnectClient(stub)
+		stub := &stubPullCluster{Cell: urdrtest.NewCluster("task"), records: []*v1.ClusterRecord{bad}}
+		app := urdr.New(stub)
 		stream := urdr.NewStream[tasks.Task, *task.TaskEvent](app, "task")
 		r := urdr.NewReactor(app, "decode")
 		urdr.ObserveBatch(r, stream, func(_ context.Context, _ []urdr.Delivery[*task.TaskEvent]) error {
@@ -226,18 +227,8 @@ func TestRemoteObserveBatchDecodeErrorDoesNotAck(t *testing.T) {
 	})
 }
 
-func TestRemoteWithGiveUpAfterPanics(t *testing.T) {
-	app := urdr.Connect("http://unused", nil)
-	defer func() {
-		if recover() == nil {
-			t.Fatal("NewReactor with WithGiveUpAfter on connected App did not panic")
-		}
-	}()
-	urdr.NewReactor(app, "r", urdr.WithGiveUpAfter(time.Second))
-}
-
 type stubRenewCluster struct {
-	urdrv1connect.ClusterServiceClient
+	urdr.Cell
 	records        []*v1.ClusterRecord
 	abortRenew     bool
 	failRenewCount int32 // <0 fails all renewals with Unavailable; >0 fails first N
@@ -250,14 +241,14 @@ type stubRenewCluster struct {
 func (*stubRenewCluster) StreamTypes() []string       { return []string{"task"} }
 func (*stubRenewCluster) Check(context.Context) error { return nil }
 
-func (s *stubRenewCluster) Pull(ctx context.Context, _ *v1.PullRequest) (*v1.PullResponse, error) {
+func (s *stubRenewCluster) PullDelivery(ctx context.Context, _ *v1.PullDeliveryRequest) (*v1.PullDeliveryResponse, error) {
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
 	if s.acks.Load() > 0 {
-		return v1.PullResponse_builder{}.Build(), nil
+		return &v1.PullDeliveryResponse{}, nil
 	}
-	return v1.PullResponse_builder{GrantId: "g-0", Records: s.records}.Build(), nil
+	return v1.PullDeliveryResponse_builder{Grant: v1.PullResponse_builder{GrantId: "g-0", Records: s.records}.Build()}.Build(), nil
 }
 
 func (s *stubRenewCluster) RenewGrant(_ context.Context, req *v1.RenewGrantRequest) (*v1.RenewGrantResponse, error) {
@@ -281,8 +272,8 @@ func (s *stubRenewCluster) Ack(_ context.Context, req *v1.AckRequest) (*v1.AckRe
 
 func TestRemoteObserverRenewsGrantAndUpdatesAckID(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		stub := &stubRenewCluster{records: []*v1.ClusterRecord{mustTaskRecord(t, "0:1", 1, "slow")}}
-		app := urdr.ConnectClient(stub)
+		stub := &stubRenewCluster{Cell: urdrtest.NewCluster("task"), records: []*v1.ClusterRecord{mustTaskRecord(t, "0:1", 1, "slow")}}
+		app := urdr.New(stub)
 		stream := urdr.NewStream[tasks.Task, *task.TaskEvent](app, "task")
 		r := urdr.NewReactor(app, "slow-sub")
 		urdr.ObserveBatch(r, stream, func(ctx context.Context, _ []urdr.Delivery[*task.TaskEvent]) error {
@@ -317,8 +308,8 @@ func TestRemoteObserverRenewsGrantAndUpdatesAckID(t *testing.T) {
 
 func TestRemoteObserverCancelsBatchWhenRenewalAborts(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		stub := &stubRenewCluster{records: []*v1.ClusterRecord{mustTaskRecord(t, "0:1", 1, "aborted")}, abortRenew: true}
-		app := urdr.ConnectClient(stub)
+		stub := &stubRenewCluster{Cell: urdrtest.NewCluster("task"), records: []*v1.ClusterRecord{mustTaskRecord(t, "0:1", 1, "aborted")}, abortRenew: true}
+		app := urdr.New(stub)
 		stream := urdr.NewStream[tasks.Task, *task.TaskEvent](app, "task")
 		r := urdr.NewReactor(app, "abort-sub")
 		var canceled atomic.Bool
@@ -351,7 +342,7 @@ func TestRemoteObserverCancelsBatchWhenRenewalAborts(t *testing.T) {
 }
 
 type stubHistoryReplayCluster struct {
-	urdrv1connect.ClusterServiceClient
+	urdr.Cell
 	mu          sync.Mutex
 	records     []*v1.ClusterRecord
 	readAfter   []uint64
@@ -498,7 +489,7 @@ func (s *stubHistoryReplayCluster) ReadReplay(_ context.Context, req *v1.ReadRep
 
 func TestRemoteHistoryReplayAndPostCommitCache(t *testing.T) {
 	stub := &stubHistoryReplayCluster{}
-	app := urdr.ConnectClient(stub)
+	app := urdr.New(stub)
 	stream := urdr.NewStream[tasks.Task, *task.TaskEvent](app, "task")
 	create := urdr.NewCommand(stream, (*task.CreateTaskRequest).GetTaskId, tasks.Task.Create)
 	ctx := t.Context()
@@ -546,7 +537,7 @@ func TestRemoteHistoryReplayAndPostCommitCache(t *testing.T) {
 }
 
 type stubSnapshotCluster struct {
-	urdrv1connect.ClusterServiceClient
+	urdr.Cell
 	mu            sync.Mutex
 	records       []*v1.ClusterRecord
 	snapshot      *v1.StreamSnapshot
@@ -614,7 +605,7 @@ func (s *stubSnapshotCluster) CommitDecision(_ context.Context, req *v1.CommitDe
 
 func TestRemoteSnapshotPersistenceAndCorruptFallback(t *testing.T) {
 	stub := &stubSnapshotCluster{}
-	writer := urdr.ConnectClient(stub)
+	writer := urdr.New(stub)
 	ws := urdr.NewStream[tasks.Task, *task.TaskEvent](writer, "task")
 	ws.SnapshotEvery(2, "task-v1")
 	create := urdr.NewCommand(ws, (*task.CreateTaskRequest).GetTaskId, tasks.Task.Create)
@@ -637,7 +628,7 @@ func TestRemoteSnapshotPersistenceAndCorruptFallback(t *testing.T) {
 	// Cold reader (cache disabled) loads snapshot@2 + 1 tail event in 1 RPC.
 	stub.readCalls = 0
 	stub.readSnapState = nil
-	cold := urdr.ConnectClient(stub, urdr.WithStateCache(0))
+	cold := urdr.New(stub, urdr.WithStateCache(0))
 	cs := urdr.NewStream[tasks.Task, *task.TaskEvent](cold, "task")
 	cs.SnapshotEvery(2, "task-v1")
 	state, ver, err := cs.StateAt(ctx, "t1", 0)
@@ -664,11 +655,11 @@ func TestRemoteSnapshotPersistenceAndCorruptFallback(t *testing.T) {
 func TestRemoteObserverRetriesTransientRenewAndCancelsAtDeadline(t *testing.T) {
 	t.Run("recovers after transient failure", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
-			stub := &stubRenewCluster{
+			stub := &stubRenewCluster{Cell: urdrtest.NewCluster("task"),
 				records:        []*v1.ClusterRecord{mustTaskRecord(t, "0:1", 1, "transient")},
 				failRenewCount: 2, // first 2 attempts fail (t=4s, t=4.5s), 3rd succeeds (t=5s) well before 9s deadline
 			}
-			app := urdr.ConnectClient(stub)
+			app := urdr.New(stub)
 			stream := urdr.NewStream[tasks.Task, *task.TaskEvent](app, "task")
 			r := urdr.NewReactor(app, "retry-sub")
 			urdr.ObserveBatch(r, stream, func(ctx context.Context, _ []urdr.Delivery[*task.TaskEvent]) error {
@@ -700,11 +691,11 @@ func TestRemoteObserverRetriesTransientRenewAndCancelsAtDeadline(t *testing.T) {
 
 	t.Run("cancels at grant deadline when renewals keep failing", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
-			stub := &stubRenewCluster{
+			stub := &stubRenewCluster{Cell: urdrtest.NewCluster("task"),
 				records:        []*v1.ClusterRecord{mustTaskRecord(t, "0:1", 1, "expired")},
 				failRenewCount: -1,
 			}
-			app := urdr.ConnectClient(stub)
+			app := urdr.New(stub)
 			stream := urdr.NewStream[tasks.Task, *task.TaskEvent](app, "task")
 			r := urdr.NewReactor(app, "deadline-sub")
 			var canceledAt atomic.Int64
@@ -737,10 +728,10 @@ func TestRemoteObserverRetriesTransientRenewAndCancelsAtDeadline(t *testing.T) {
 
 func TestRemoteObserverStopsAtMaxGrantDuration(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		stub := &stubRenewCluster{
+		stub := &stubRenewCluster{Cell: urdrtest.NewCluster("task"),
 			records: []*v1.ClusterRecord{mustTaskRecord(t, "0:1", 1, "hung")},
 		}
-		app := urdr.ConnectClient(stub)
+		app := urdr.New(stub)
 		stream := urdr.NewStream[tasks.Task, *task.TaskEvent](app, "task")
 		r := urdr.NewReactor(app, "hung-sub")
 		var canceled atomic.Bool
@@ -776,7 +767,7 @@ func TestSnapshotEveryPanicsOnInvalidStateVersion(t *testing.T) {
 					t.Fatalf("SnapshotEvery(10, %q) did not panic", bad)
 				}
 			}()
-			app := urdr.ConnectClient(unavailableCluster{})
+			app := urdr.New(unavailableCluster{})
 			s := urdr.NewStream[tasks.Task, *task.TaskEvent](app, "task")
 			s.SnapshotEvery(10, bad)
 		}()
@@ -784,7 +775,7 @@ func TestSnapshotEveryPanicsOnInvalidStateVersion(t *testing.T) {
 }
 
 type flakyReplayCluster struct {
-	urdrv1connect.ClusterServiceClient
+	urdr.Cell
 	records         []*v1.ClusterRecord
 	captureAttempts atomic.Int32
 	readAttempts    atomic.Int32
@@ -838,7 +829,7 @@ func TestRemoteReplayRetriesTransientUnavailable(t *testing.T) {
 			mustTaskRecord(t, "0:2", 2, "second"),
 		},
 	}
-	app := urdr.ConnectClient(stub)
+	app := urdr.New(stub)
 	stream := urdr.NewStream[tasks.Task, *task.TaskEvent](app, "task")
 	var got []string
 	if err := stream.Replay(t.Context(), func(_ context.Context, d urdr.Delivery[*task.TaskEvent]) error {
@@ -876,7 +867,7 @@ func (s *rejectionCluster) CommitDecision(_ context.Context, req *v1.CommitDecis
 func TestRemoteRecordedRejection(t *testing.T) {
 	t.Parallel()
 	stub := new(rejectionCluster)
-	stream := urdr.NewStream[tasks.Task, *task.TaskEvent](urdr.ConnectClient(stub), "task")
+	stream := urdr.NewStream[tasks.Task, *task.TaskEvent](urdr.New(stub), "task")
 	rejection := connect.NewError(connect.CodeInvalidArgument, "bad").
 		WithDetail(&connect.ErrorDetail{Type: "A", Value: []byte{8, 1}}).
 		WithDetail(&connect.ErrorDetail{Type: "B", Value: []byte{8, 2}})
@@ -936,7 +927,7 @@ func (s *retrySnapshotCluster) CommitDecision(ctx context.Context, req *v1.Commi
 func TestRemoteRetryUsesCommittedPrefix(t *testing.T) {
 	t.Parallel()
 	stub := new(retrySnapshotCluster)
-	stream := urdr.NewStream[tasks.Task, *task.TaskEvent](urdr.ConnectClient(stub), "task")
+	stream := urdr.NewStream[tasks.Task, *task.TaskEvent](urdr.New(stub), "task")
 	stream.SnapshotEvery(2, "task-v1")
 	create := urdr.NewCommand(stream, (*task.CreateTaskRequest).GetTaskId, tasks.Task.Create,
 		urdr.WithCommandID((*task.CreateTaskRequest).GetCommandId, (*task.CreateTaskRequest).SetCommandId))

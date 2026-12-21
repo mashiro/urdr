@@ -3,14 +3,13 @@ package urdr
 import (
 	"context"
 	"errors"
+	"slices"
 	"time"
 
-	"connectrpc.com/connect/v2"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
 
 	"github.com/mashiro/urdr/internal/adminsvc"
-	"github.com/mashiro/urdr/store"
 )
 
 // Status summarizes the lag, failures, pauses, and overdue schedules of an App.
@@ -29,7 +28,7 @@ type Progress struct {
 	Lag         time.Duration
 	Skipped     int
 	Err         error
-	Failing     store.EventKey
+	Failing     string
 	Since       time.Time
 	UpdatedAt   time.Time
 	Stopped     bool
@@ -38,58 +37,41 @@ type Progress struct {
 
 // Status reads aggregate progress across all shards from storage.
 func (a *App) Status(ctx context.Context) (Status, error) {
-	if a.remote != nil {
-		if a.remote.status == nil {
-			return Status{}, singleStoreError()
-		}
-		reactors := make([]string, len(a.reactors))
-		for i, r := range a.reactors {
-			reactors[i] = r.name
-		}
-		ps, err := a.remote.status(ctx, reactors)
-		if err != nil {
-			return Status{}, err
-		}
-		byName := make(map[string]*Reactor, len(a.reactors))
-		for _, r := range a.reactors {
-			byName[r.name] = r
-		}
-		for i := range ps {
-			if r := byName[ps[i].Name]; r != nil {
-				if err := r.Err(); err != nil {
-					if ps[i].Err == nil {
-						ps[i].Err = err
-					}
-					ps[i].Stopped = true
-				}
-			}
-		}
-		return Status{Reactors: ps}, nil
+	st, err := adminsvc.ReadCellStatus(ctx, a.cell, func() ([]adminsvc.Progress, error) {
+		return a.cellProgress(ctx)
+	})
+	if err != nil {
+		return Status{}, err
 	}
+	return Status{Reactors: progresses(st.Reactors), Overdue: st.Overdue}, nil
+}
+
+func (a *App) cellProgress(ctx context.Context) ([]adminsvc.Progress, error) {
 	reactors := make([]string, len(a.reactors))
 	for i, r := range a.reactors {
 		reactors[i] = r.name
 	}
-	var result Status
-	for _, log := range a.logs() {
-		st, err := adminsvc.ReadStatus(ctx, log.db, reactors)
-		if err != nil {
-			return Status{}, err
-		}
-		ps := progresses(st.Reactors)
-		for i := range ps {
-			ps[i].Source = log.id
-		}
-		result.Reactors = append(result.Reactors, ps...)
-		result.Overdue += st.Overdue
+
+	slices.Sort(reactors)
+	ps, err := a.cell.SubscriberProgress(ctx, reactors)
+	if err != nil {
+		return nil, err
 	}
-	return result, nil
+	out := make([]adminsvc.Progress, len(ps))
+	for i, p := range ps {
+		out[i] = adminsvc.Progress{Source: p.Source, Name: p.Name, TotalEvents: p.TotalEvents, Behind: p.Behind, Lag: p.Lag, Paused: p.Paused, Skipped: p.Skipped}
+		if p.Stopped {
+			out[i].Halt(p.Err)
+		}
+	}
+	return out, nil
 }
 
 func progresses(ps []adminsvc.Progress) []Progress {
 	out := make([]Progress, len(ps))
 	for i, p := range ps {
 		out[i] = Progress{
+			Source:      p.Source,
 			Name:        p.Name,
 			TotalEvents: p.TotalEvents,
 			Behind:      p.Behind,
@@ -99,7 +81,7 @@ func progresses(ps []adminsvc.Progress) []Progress {
 		}
 		if f := p.Failure; f.Name != "" {
 			out[i].Err = errors.New(f.Error)
-			out[i].Failing = f.Key
+			out[i].Failing = p.Failing
 			out[i].Since = f.Since
 			out[i].UpdatedAt = f.UpdatedAt
 			out[i].Stopped = f.Stopped
@@ -110,19 +92,7 @@ func progresses(ps []adminsvc.Progress) []Progress {
 
 // Check verifies connectivity to the event database.
 func (a *App) Check(ctx context.Context) error {
-	if a.remote != nil {
-		return a.remote.check(ctx)
-	}
-	if a.cluster != nil {
-		if a.cluster.Ready() {
-			return nil
-		}
-		return connect.NewError(connect.CodeUnavailable, "no available cluster member")
-	}
-	if _, err := a.engine.Store.Overdue(ctx); err != nil {
-		return connect.NewError(connect.CodeUnavailable, "the database cannot be reached").WithCause(err)
-	}
-	return nil
+	return a.cell.Check(ctx)
 }
 
 type localFollower struct{ source, name string }
@@ -153,15 +123,19 @@ func (a *App) observeStatus(meter metric.Meter) {
 	paused, _ := meter.Int64ObservableGauge("urdr.paused",
 		metric.WithDescription("1 when a reactor is paused."))
 	overdue, _ := meter.Int64ObservableGauge("urdr.scheduled.overdue",
-		metric.WithDescription("Scheduled commands that are due and not yet run."))
-	_, _ = meter.RegisterCallback(func(ctx context.Context, o metric.Observer) error {
+		metric.WithDescription("Ready timers on the latest pages polled by this scheduler."))
+	a.life.status, _ = meter.RegisterCallback(func(ctx context.Context, o metric.Observer) error {
 		if !a.running.Load() {
+			return nil
+		}
+		o.ObserveInt64(overdue, a.overdue.Load())
+		if len(a.reactors) == 0 {
 			return nil
 		}
 		ctx, cancel := context.WithTimeout(ctx, statusTimeout)
 		defer cancel()
 		ctx, end := a.telemetry.startRoot(ctx, "urdr.observe")
-		s, err := a.Status(ctx)
+		ps, err := a.cellProgress(ctx)
 		end(err)
 		if err != nil {
 			return err
@@ -191,8 +165,7 @@ func (a *App) observeStatus(meter metric.Meter) {
 				}
 			}
 		}
-		report("reactor", s.Reactors)
-		o.ObserveInt64(overdue, int64(s.Overdue))
+		report("reactor", progresses(ps))
 		return nil
 	}, behind, lag, stopped, skipped, paused, overdue)
 }

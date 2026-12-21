@@ -106,23 +106,23 @@ func TestActivityIsPartialPastTheLimit(t *testing.T) {
 	deposits(t, f, 1, 2, 3)
 	s := f.another()
 
-	a, err := s.Activity(ctx, time.Now().Add(-time.Hour), time.Minute, 2)
+	a, err := s.ReadActivity(ctx, urdrv1.ReadActivityRequest_builder{SinceMicros: time.Now().Add(-time.Hour).UnixMicro(), BucketNanos: int64(time.Minute), Limit: 2}.Build())
 	if err != nil {
 		t.Fatal(err)
 	}
 	n := 0
-	for _, c := range a.Counts {
-		n += c.Count
+	for _, c := range a.GetCounts() {
+		n += int(c.GetCount())
 	}
-	if !a.Partial || n != 2 || a.TotalEvents == 0 {
+	if !a.GetPartial() || n != 2 || a.GetTotalEvents() == 0 {
 		t.Errorf("activity = %+v, want the latest 2 counted, partial", a)
 	}
 	// Since after every event: nothing counted, and not partial.
-	a, err = s.Activity(ctx, time.Now().Add(time.Minute), time.Minute, 2)
+	a, err = s.ReadActivity(ctx, urdrv1.ReadActivityRequest_builder{SinceMicros: time.Now().Add(time.Minute).UnixMicro(), BucketNanos: int64(time.Minute), Limit: 2}.Build())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if a.Partial || len(a.Counts) != 0 {
+	if a.GetPartial() || len(a.GetCounts()) != 0 {
 		t.Errorf("activity since later = %+v, want nothing, not partial", a)
 	}
 }

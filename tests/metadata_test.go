@@ -61,13 +61,13 @@ func TestEventsRecordWhereTheyCameFrom(t *testing.T) {
 	eventually(t, "the scheduled withdrawal is made", func() bool { _, ok := s.at(3); return ok })
 
 	open, _ := s.at(1)
-	if open.Command != "urdrtest.v1.OpenRequest" || open.RunID == "" || !open.CausedBy.IsZero() ||
+	if open.Command != "urdrtest.v1.OpenRequest" || open.RunID == "" || open.CausedBy != "" ||
 		open.CorrelationID != "request-1" || open.Actor != "user:7" {
 		t.Errorf("the opening's metadata = %+v", open)
 	}
 	for v, command := range map[uint64]string{2: "urdrtest.v1.DepositRequest", 3: "urdrtest.v1.WithdrawRequest"} {
 		m, _ := s.at(v)
-		if m.Command != command || m.CausedBy.String() != localToken(opened.Token) || m.CorrelationID != "request-1" || m.Actor != "user:7" {
+		if m.Command != command || m.CausedBy != opened.Token || m.CorrelationID != "request-1" || m.Actor != "user:7" {
 			t.Errorf("version %d's metadata = %+v; want %s caused by %s in request-1 by user:7", v, m, command, opened.Token)
 		}
 		if m.RunID == open.RunID || m.RunID == "" {

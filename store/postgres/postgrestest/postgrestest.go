@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/mashiro/urdr"
 	"github.com/mashiro/urdr/store/postgres"
 )
 
@@ -163,14 +164,17 @@ func Pool(t testing.TB, maxConns ...int32) *pgxpool.Pool {
 	return pool
 }
 
-// Open creates a fresh PostgreSQL database, migrates urdr's schema, and
-// returns a ready *postgres.Store.
-func Open(t testing.TB, opts ...postgres.Option) *postgres.Store {
+// Open creates a fresh PostgreSQL cell and closes it after the test.
+func Open(t testing.TB, types ...string) urdr.Cell {
 	t.Helper()
-	pool := Pool(t)
-	s := postgres.New(pool, opts...)
-	if err := s.Migrate(context.Background(), nil); err != nil {
-		t.Fatalf("postgrestest: migrate: %v", err)
+	c, err := postgres.NewCell(t.Context(), Pool(t), types)
+	if err != nil {
+		t.Fatal(err)
 	}
-	return s
+	t.Cleanup(func() {
+		if err := c.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	return c
 }

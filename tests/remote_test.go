@@ -14,11 +14,14 @@ import (
 
 	"connectrpc.com/connect/v2"
 	"connectrpc.com/connect/v2/connecthttp"
+	"google.golang.org/protobuf/proto"
+
 	"github.com/mashiro/urdr"
+	v "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/internal/cellstate"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
 	"github.com/mashiro/urdr/internal/gen/urdrtest/v1/urdrtestv1connect"
 	"github.com/mashiro/urdr/urdrtest"
-	"google.golang.org/protobuf/proto"
 )
 
 // runSourceDeposit starts the source and waits for its reactions to a deposit.
@@ -78,7 +81,7 @@ func TestRemoteCommandRetriesLostReplyWithoutRepeatingWrite(t *testing.T) {
 			if calls.Load() < 2 {
 				t.Fatalf("calls = %d, want the lost reply retried", calls.Load())
 			}
-			if n := countEvents(t, destination.db); n != 1 {
+			if n := countEvents(t, destination.cell); n != 1 {
 				t.Fatalf("destination events = %d", n)
 			}
 		})
@@ -107,7 +110,7 @@ func TestRemoteCommandSeparatesBusinessRejection(t *testing.T) {
 	if rejected.Load() != 1 {
 		t.Fatalf("rejections = %d", rejected.Load())
 	}
-	if n := countEvents(t, destination.db); n != 0 {
+	if n := countEvents(t, destination.cell); n != 0 {
 		t.Fatalf("destination events = %d", n)
 	}
 }
@@ -165,7 +168,7 @@ func TestRemoteCommandRestartsAfterDelivery(t *testing.T) {
 		})
 	urdrtest.Run(t, app)
 	urdrtest.Settle(t, app)
-	if calls.Load() != 1 || countEvents(t, destination.db) != 1 {
+	if calls.Load() != 1 || countEvents(t, destination.cell) != 1 {
 		t.Fatalf("delivery repeated after restart: calls=%d", calls.Load())
 	}
 }
@@ -197,13 +200,13 @@ func TestNamedRemoteEffectsSeparateReactorsAndRejectChangedPayload(t *testing.T)
 			})
 	}
 	runSourceDeposit(t, source)
-	if calls.Load() != 2 || changed.Load() != 2 || countEvents(t, destination.db) != 2 {
+	if calls.Load() != 2 || changed.Load() != 2 || countEvents(t, destination.cell) != 2 {
 		t.Fatalf("effects collided or changed: calls=%d changed=%d", calls.Load(), changed.Load())
 	}
 }
 
 func TestRemoteCommandWithFakeClientNeedsNoDatabase(t *testing.T) {
-	app := urdr.New(nil)
+	app := urdr.New(urdrtest.NewCluster(accountTypes...))
 	accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
 	calls := 0
 	remote := testv1.NewAccountServiceDepositRemote(func(_ context.Context, req *testv1.DepositRequest) (*testv1.DepositResponse, error) {
@@ -250,7 +253,7 @@ func TestSendAcceptedSkipsTheEventOnARejection(t *testing.T) {
 		})
 	runSourceDeposit(t, source)
 	for name, r := range map[string]*urdr.Reactor{"overdraw": overdraw, "reserve": reserve} {
-		skipped, err := r.Skipped(t.Context())
+		skipped, _, err := r.Skipped(t.Context(), "", 100)
 		if err != nil || len(skipped) != 1 {
 			t.Fatalf("%s skipped = %v, %v; want the deposit", name, skipped, err)
 		}
@@ -261,7 +264,6 @@ func TestSendAcceptedSkipsTheEventOnARejection(t *testing.T) {
 	if local.Load() != 1 || away.Load() != 1 {
 		t.Errorf("reactions ran %d and %d times, want once each", local.Load(), away.Load())
 	}
-
 }
 
 // Without a database, a rejected SendAccepted is a skip too.
@@ -290,8 +292,9 @@ func TestSendAcceptedSkipsInAReactionTest(t *testing.T) {
 // keeps both.
 func TestRemoteCommandRecordsItsStepsOnlyForAReactionThatDoesNotFinish(t *testing.T) {
 	t.Parallel()
-	log := &sqlLog{}
-	source, destination := newFixtureWith(t, own, log.option()), newFixture(t)
+	source, destination := newFixture(t), newFixture(t)
+	spy := &stepSpy{Cell: source.cell}
+	source = newFixtureFor(source.db, func() urdr.Cell { return spy })
 	destination.migrate(t)
 	var calls, fails atomic.Int32
 	remote := testv1.NewAccountServiceDepositRemote(func(ctx context.Context, req *testv1.DepositRequest) (*testv1.DepositResponse, error) {
@@ -318,12 +321,12 @@ func TestRemoteCommandRecordsItsStepsOnlyForAReactionThatDoesNotFinish(t *testin
 		})
 	source.migrate(t)
 	urdrtest.Run(t, source.app)
-	const steps, forgets = "INSERT INTO urdr_steps", "DELETE FROM urdr_steps"
+
 	if _, err := source.deposit.Execute(t.Context(), depositReq("1", 10)); err != nil {
 		t.Fatal(err)
 	}
 	urdrtest.Settle(t, source.app)
-	if got, forgot, events := log.with(steps), log.with(forgets), countEvents(t, destination.db); got != 0 || forgot != 0 || events != 1 {
+	if got, forgot, events := spy.puts.Load(), spy.deletes.Load(), countEvents(t, destination.cell); got != 0 || forgot != 0 || events != 1 {
 		t.Fatalf("a send in a reaction that finished wrote %d steps and forgot steps %d times for %d events of the destination, want no step and one event", got, forgot, events)
 	}
 	calls.Store(1)
@@ -331,13 +334,12 @@ func TestRemoteCommandRecordsItsStepsOnlyForAReactionThatDoesNotFinish(t *testin
 		t.Fatal(err)
 	}
 	urdrtest.Settle(t, source.app)
-	if got := log.with(steps); got != 2 || calls.Load() != 2 || fails.Load() != 2 {
+	if got := spy.puts.Load(); got != 2 || calls.Load() != 2 || fails.Load() != 2 {
 		t.Fatalf("a send in a reaction that failed after it wrote %d steps in %d calls and %d runs, want the request and the response, one call and two runs",
 			got, calls.Load()-1, fails.Load())
 	}
-	var left int
-	if err := source.db.QueryRow(t.Context(), `SELECT COUNT(*) FROM urdr_steps`).Scan(&left); err != nil || left != 0 {
-		t.Fatalf("steps left = %d, %v; want none once the reactions finished", left, err)
+	if left := stepsRecorded(t, source.cell, "transfer"); len(left) != 0 {
+		t.Fatal(left)
 	}
 }
 
@@ -375,11 +377,7 @@ func TestRemoteCommandSentAgainGetsTheResponseTheDestinationRecorded(t *testing.
 
 	// The reaction that was stopped recorded its request and its response;
 	// a process that stops with no time for that leaves nothing.
-	tag, err := source.db.Exec(t.Context(), `DELETE FROM urdr_steps`)
-	if err != nil || tag.RowsAffected() != 2 {
-		t.Fatalf("deleting the steps recorded = %v, %v; want the request and the response of the reaction that was stopped", tag, err)
-	}
-
+	clearSteps(t, source.cell)
 	app := urdr.New(source.another())
 	accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
 	var again *testv1.DepositResponse
@@ -396,8 +394,8 @@ func TestRemoteCommandSentAgainGetsTheResponseTheDestinationRecorded(t *testing.
 	urdrtest.Settle(t, app)
 	mu.Lock()
 	defer mu.Unlock()
-	if len(requests) < 2 || countEvents(t, destination.db) != 1 {
-		t.Fatalf("calls = %d and the destination's events = %d, want the request sent again and one event", len(requests), countEvents(t, destination.db))
+	if len(requests) < 2 || countEvents(t, destination.cell) != 1 {
+		t.Fatalf("calls = %d and the destination's events = %d, want the request sent again and one event", len(requests), countEvents(t, destination.cell))
 	}
 	for i := 1; i < len(requests); i++ {
 		if !proto.Equal(requests[i], requests[0]) || !proto.Equal(responses[i], responses[0]) {
@@ -470,10 +468,7 @@ func changedWhenSentAgain(t *testing.T, source *fixture, deposit func(context.Co
 	stopAfterDelivery(t, source, delivered)
 
 	// A process that stops with no time to record its steps leaves none.
-	if _, err := source.db.Exec(t.Context(), `DELETE FROM urdr_steps`); err != nil {
-		t.Fatal(err)
-	}
-
+	clearSteps(t, source.cell)
 	app := urdr.New(source.another())
 	accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
 	var mu sync.Mutex
@@ -494,7 +489,7 @@ func changedWhenSentAgain(t *testing.T, source *fixture, deposit func(context.Co
 	if len(errs) != 1 || decisions[0] != nil || connect.CodeOf(errs[0]) != connect.CodeFailedPrecondition || !strings.Contains(errs[0].Error(), "changed its request") {
 		t.Fatalf("the changed request sent again = rejections %v, errors %v; want one error that it changed, FailedPrecondition", decisions, errs)
 	}
-	if events := countEvents(t, destination.db); events != 1 {
+	if events := countEvents(t, destination.cell); events != 1 {
 		t.Fatalf("the destination's events = %d, want the first request's one", events)
 	}
 }
@@ -549,7 +544,42 @@ func TestAReactionSendsRemoteCommandsAtOnce(t *testing.T) {
 	if runs.Load() != 2 || calls.Load() != sends {
 		t.Fatalf("the reaction ran %d times and called the destination %d times, want 2 and %d", runs.Load(), calls.Load(), sends)
 	}
-	if n := countEvents(t, destination.db); n != sends {
+	if n := countEvents(t, destination.cell); n != sends {
 		t.Fatalf("destination events = %d, want %d", n, sends)
+	}
+}
+
+type stepSpy struct {
+	urdr.Cell
+	puts, deletes atomic.Int32
+}
+
+func (s *stepSpy) ApplyState(ctx context.Context, r *v.ApplyStateRequest) (*v.ApplyStateResponse, error) {
+	for _, change := range r.GetChanges() {
+		if strings.HasPrefix(change.GetKey(), "step/") {
+			if change.GetDelete() {
+				s.deletes.Add(1)
+			} else {
+				s.puts.Add(1)
+			}
+		}
+	}
+	return s.Cell.ApplyState(ctx, r)
+}
+
+func clearSteps(t *testing.T, c urdr.Cell) {
+	t.Helper()
+	n := 0
+	for j := range c.Shards() {
+		err := cellstate.Walk(t.Context(), c, j, "step/", func(e *v.StateEntry) error {
+			n++
+			return cellstate.Apply(t.Context(), c, j, cellstate.Delete(e.GetKey(), int64(e.GetVersion())))
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n != 2 {
+		t.Fatalf("cleared %d steps, want request and response", n)
 	}
 }

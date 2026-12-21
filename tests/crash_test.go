@@ -6,7 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/url"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,14 +15,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgxpool"
-
 	"github.com/mashiro/urdr"
+	"github.com/mashiro/urdr/cluster"
+	v "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/internal/cellstate"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
+	"github.com/mashiro/urdr/internal/idempotency"
 	"github.com/mashiro/urdr/publish"
-	"github.com/mashiro/urdr/store"
-	"github.com/mashiro/urdr/store/postgres"
-	"github.com/mashiro/urdr/store/postgres/postgrestest"
 	"github.com/mashiro/urdr/urdrtest"
 )
 
@@ -31,8 +30,7 @@ import (
 // guarantees are at stake, then check what the database holds and what
 // the application does when it runs again.
 
-// Variables a child process reads: the point it stops at, its PostgreSQL
-// database URL, and the file its mailer writes to.
+// Variables a child process reads: the point it stops at, its Cell endpoint, and the file its mailer writes to.
 const (
 	envCrashAt    = "URDR_CRASH_AT"
 	envCrashDB    = "URDR_CRASH_DB"
@@ -43,15 +41,15 @@ const (
 const (
 	// After a command with the id c1 commits, before it returns.
 	crashAfterCommit = "after-commit"
-	// In a transfer's transaction, between its two streams' events in the
-	// transaction callback.
+	// Before sending the two-stream decision.
 	crashInAppend = "in-append"
 	// After the mailer's reaction did everything, before its progress is
 	// stored.
 	crashAfterReaction = "after-reaction"
-	// In the transaction storing the mailer's progress, after its timer
-	// was set, before it commits.
+	// After setting the timer, before acknowledging delivery.
 	crashInProgress = "in-progress"
+	// After the Cell confirms Ack, before the worker forgets the steps.
+	crashAfterAck = "after-ack"
 	// After a bonus timer's command commits, before it is cleared.
 	crashTimerAfterCommit = "timer-after-commit"
 	// After the relay's Publisher took a batch, before the relay's
@@ -60,6 +58,8 @@ const (
 )
 
 func TestMain(m *testing.M) {
+	// Restart tests allow both a ten-second grant and a one-minute timer claim to expire.
+	urdrtest.SettleTimeout = 90 * time.Second
 	if at := os.Getenv(envCrashAt); at != "" {
 		runCrashChild(at)
 		return
@@ -68,7 +68,7 @@ func TestMain(m *testing.M) {
 }
 
 // crashApp is the application the crash tests run: accounts, with the
-// balances projected inline, and a mailer reacting to each deposit on an
+// a mailer reacting to each deposit on an
 // account named without a dash by depositing as much on copy-<id> (a
 // command it sends), mailing a receipt (a line in a file, outside the
 // database), mailing a notice as a step (a line in another file) and
@@ -86,7 +86,7 @@ type crashApp struct {
 // newCrashApp builds the application on the store; crash stops the
 // process when it runs the application at the point it names (in the
 // test's own process, it does nothing).
-func newCrashApp(s store.Store, mails string, bonusAfter time.Duration, crash func(at string)) *crashApp {
+func newCrashApp(s urdr.Cell, mails string, bonusAfter time.Duration, crash func(at string)) *crashApp {
 	app := urdr.New(s)
 	a := &crashApp{app: app, accounts: urdr.NewStream[Account, *testv1.AccountEvent](app, "account")}
 	a.deposit = urdr.NewCommand(a.accounts, (*testv1.DepositRequest).GetAccountId, Account.Deposit,
@@ -186,80 +186,42 @@ func mails(t *testing.T, path string) []string {
 	return strings.Fields(string(data))
 }
 
-// crashStore stops the process after a command commits, or in the
-// transaction storing a reaction's progress, at the points it names.
-type crashStore struct {
-	store.Store
-	crash func(at string)
-	// taken is the file the store notes in which way a reactor went on:
-	// the crash tests tell from it that each way was taken.
-	taken string
+// crashCell kills the HTTP client at a protocol boundary. The parent
+// continues serving the same Cell across process restarts.
+type crashCell struct {
+	urdr.Cell
+	crash func(string)
 }
 
-// The ways a reactor goes on without a round's read.
-const (
-	wayPassed  = "passed"
-	wayNoRead  = "no-read"
-	takenAfter = ".taken"
-)
-
-func (s crashStore) PassShard(ctx context.Context, reactor string, shard int16, from, to uint64) (bool, error) {
-	ok, err := s.Store.PassShard(ctx, reactor, shard, from, to)
-	if ok && s.taken != "" {
-		_ = mail(s.taken, wayPassed)
+func (s crashCell) CommitAtomic(ctx context.Context, r *v.CommitAtomicRequest) (*v.CommitAtomicResponse, error) {
+	if len(r.GetDecisions()) == 2 {
+		s.crash(crashInAppend)
 	}
-	return ok, err
+	return s.Cell.CommitAtomic(ctx, r)
 }
 
-func (s crashStore) Append(ctx context.Context, a store.Append, inline func(context.Context, store.Tx, []store.Record) error) ([]store.Record, error) {
-	if len(a.Writes) == 2 {
-		inline = func(_ context.Context, _ store.Tx, records []store.Record) error {
-			if records[0].Seq == 0 {
-				return store.ErrUnconfirmed
-			}
-			s.crash(crashInAppend)
-			return nil
-		}
-	}
-	records, err := s.Store.Append(ctx, a, inline)
-	if err == nil && a.Outcome != nil {
-		switch {
-		case a.Outcome.Key == "app/c1":
+func (s crashCell) CommitDecision(ctx context.Context, r *v.CommitDecisionRequest) (*v.CommitDecisionResponse, error) {
+	out, err := s.Cell.CommitDecision(ctx, r)
+	if err == nil {
+		if r.GetCommandId() == "app/c1" {
 			s.crash(crashAfterCommit)
-		case strings.HasPrefix(a.Writes[0].Stream.ID, "bonus-"):
+		}
+		if strings.HasPrefix(r.GetStreamId(), "bonus-") {
 			s.crash(crashTimerAfterCommit)
 		}
 	}
-	return records, err
+	return out, err
 }
 
-func (s crashStore) ReactShard(ctx context.Context, reactor string, shard int16, limit int, react store.ReactFunc) (int, int, bool, error) {
-	return s.Store.ReactShard(ctx, reactor, shard, limit, s.inProgress(react))
-}
-
-func (s crashStore) ReactRecords(ctx context.Context, reactor string, shard int16, from uint64, records []store.Record, react store.ReactFunc) (int, bool, error) {
-	if s.taken != "" {
-		_ = mail(s.taken, wayNoRead)
+func (s crashCell) Ack(ctx context.Context, r *v.AckRequest) (*v.AckResponse, error) {
+	if r.GetSubscriber() == "mailer" {
+		s.crash(crashInProgress)
 	}
-	return s.Store.ReactRecords(ctx, reactor, shard, from, records, s.inProgress(react))
-}
-
-// inProgress is react with the crash in the transaction storing its
-// progress.
-func (s crashStore) inProgress(react store.ReactFunc) store.ReactFunc {
-	return func(ctx context.Context, records []store.Record, steps []store.Step) (int, func(context.Context, store.Writer) error, error) {
-		n, write, err := react(ctx, records, steps)
-		if write == nil {
-			return n, nil, err
-		}
-		return n, func(ctx context.Context, tx store.Writer) error {
-			if err := write(ctx, tx); err != nil {
-				return err
-			}
-			s.crash(crashInProgress)
-			return nil
-		}, err
+	out, err := s.Cell.Ack(ctx, r)
+	if err == nil && r.GetSubscriber() == "mailer" {
+		s.crash(crashAfterAck)
 	}
+	return out, err
 }
 
 // runCrashChild runs the application as the point at needs, until it
@@ -273,11 +235,18 @@ func runCrashChild(at string) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	pool, err := pgxpool.New(ctx, os.Getenv(envCrashDB))
+	s, err := urdr.Connect(ctx, os.Getenv(envCrashDB), nil)
 	if err != nil {
 		fail(err)
 	}
-	s := postgres.New(pool, postgres.WithLeaseTTL(2*time.Second))
+	if at == crashBeforeCellAck {
+		c := s
+		f, _ := crashCellApp(&beforeAck{Cell: c, crash: crash}, os.Getenv(envCrashMails))
+		f.app.Run(ctx)
+		fail(ctx.Err())
+		return
+	}
+
 	bonusAfter := time.Hour
 	switch at {
 	case crashTimerAfterCommit:
@@ -285,7 +254,7 @@ func runCrashChild(at string) {
 	case crashUnderLoad:
 		bonusAfter = 20 * time.Millisecond
 	}
-	a := newCrashApp(crashStore{Store: s, crash: crash, taken: os.Getenv(envCrashMails) + takenAfter}, os.Getenv(envCrashMails), bonusAfter, crash)
+	a := newCrashApp(crashCell{Cell: s, crash: crash}, os.Getenv(envCrashMails), bonusAfter, crash)
 	switch at {
 	case crashAfterCommit:
 		_, err = a.deposit.Execute(ctx, withID(depositReq("a", 5), "c1"))
@@ -295,7 +264,7 @@ func runCrashChild(at string) {
 		}
 	case crashUnderLoad:
 		err = runLoad(ctx, a, os.Getenv(envCrashRound), os.Getenv(envCrashLog))
-	case crashAfterReaction, crashInProgress, crashTimerAfterCommit, crashAfterPublish:
+	case crashAfterReaction, crashInProgress, crashAfterAck, crashTimerAfterCommit, crashAfterPublish:
 		if _, err = a.deposit.Execute(ctx, withID(depositReq("a", 5), "c0")); err == nil {
 			a.app.Run(ctx)
 		}
@@ -314,25 +283,19 @@ func fail(err error) {
 
 // crashed is a database the crash tests share with a child process.
 type crashed struct {
-	db      *pgxpool.Pool
-	another func() store.Store
-	dsn     string
-	mails   string
+	cell  urdr.Cell
+	dsn   string
+	mails string
 }
 
 func newCrashed(t *testing.T) *crashed {
 	t.Helper()
-	pool := postgrestest.Pool(t)
-	u, err := url.Parse(pool.Config().ConnString())
-	if err != nil {
-		t.Fatal(err)
-	}
-	u.Path = "/" + pool.Config().ConnConfig.Database
-	c := &crashed{
-		db:      pool,
-		another: func() store.Store { return postgres.New(pool) },
-		dsn:     u.String(),
-		mails:   filepath.Join(t.TempDir(), "mails"),
+	_, open := testStore(t)
+	cell := open()
+	srv := httptest.NewServer(cluster.Handler(cell))
+	t.Cleanup(srv.Close)
+	c := &crashed{cell: cell, dsn: srv.URL,
+		mails: filepath.Join(t.TempDir(), "mails"),
 	}
 	// The child process finds the tables made.
 	a := c.app(time.Hour)
@@ -345,7 +308,7 @@ func newCrashed(t *testing.T) *crashed {
 // app is the application in the test's process, as it runs again after
 // the child stopped.
 func (c *crashed) app(bonusAfter time.Duration) *crashApp {
-	return newCrashApp(c.another(), c.mails, bonusAfter, func(string) {})
+	return newCrashApp(c.cell, c.mails, bonusAfter, func(string) {})
 }
 
 // crash runs a child process until it stops at the point, and fails the
@@ -364,36 +327,34 @@ func (c *crashed) crash(t *testing.T, at string) {
 	}
 }
 
-// count runs a query counting rows.
-func (c *crashed) count(t *testing.T, query string, args ...any) int {
+func (c *crashed) events(t *testing.T, id string) int {
 	t.Helper()
-	var n int
-	if err := c.db.QueryRow(t.Context(), query, args...).Scan(&n); err != nil {
+	_, n, err := c.app(time.Hour).accounts.StateAt(t.Context(), id, 0)
+	if err != nil {
 		t.Fatal(err)
+	}
+	return int(n)
+}
+
+func countState(t *testing.T, c urdr.Cell, prefix string) int {
+	t.Helper()
+	n := 0
+	for j := range c.Shards() {
+		if err := cellstate.Walk(t.Context(), c, j, prefix, func(*v.StateEntry) error { n++; return nil }); err != nil {
+			t.Fatal(err)
+		}
 	}
 	return n
 }
 
-// events counts the events of an account.
-func (c *crashed) events(t *testing.T, stream string) int {
-	t.Helper()
-	return c.count(t, `SELECT count(*) FROM urdr_events WHERE stream_type = 'account' AND stream_id = $1`, stream)
-}
-
-// outcomes counts the outcomes recorded under a command's key.
-func (c *crashed) outcomes(t *testing.T, key string) int {
-	t.Helper()
-	return c.count(t, `SELECT count(*) FROM urdr_commands WHERE key = $1`, key)
-}
-
 func (c *crashed) balance(t *testing.T, id string) int64 {
 	t.Helper()
-	return accountBalance(t, c.another(), id)
+	return accountBalance(t, c.cell, id)
 }
 
 // A command that committed before its process stopped, so that its client
 // got no response, is replayed when the client sends it again with its
-// id: the events, its outcome and the transaction callback were stored
+// id: the events and outcome were stored
 // together, and it does not run twice.
 func TestACommandCommittedBeforeACrashIsReplayed(t *testing.T) {
 	t.Parallel()
@@ -403,21 +364,20 @@ func TestACommandCommittedBeforeACrashIsReplayed(t *testing.T) {
 	if got := c.events(t, "a"); got != 1 {
 		t.Fatalf("events = %d, want the deposit's", got)
 	}
-	if c.outcomes(t, "app/c1") != 1 || c.balance(t, "a") != 5 {
-		t.Fatalf("outcome recorded %d times, balance %d; want 1 and 5", c.outcomes(t, "app/c1"), c.balance(t, "a"))
+	if c.balance(t, "a") != 5 {
+		t.Fatal("missing committed deposit")
 	}
 	a := c.app(time.Hour)
 	res, err := a.deposit.Execute(t.Context(), withID(depositReq("a", 5), "c1"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	var shard int16
-	var seq uint64
-	if err := c.db.QueryRow(t.Context(), `SELECT shard, seq FROM urdr_events WHERE stream_id = 'a'`).Scan(&shard, &seq); err != nil {
+	history, err := a.accounts.History(t.Context(), "a", 0, 1)
+	if err != nil {
 		t.Fatal(err)
 	}
-	wantTok := store.EventKey{Shard: shard, Seq: seq}.String()
-	if res.Version != 1 || localToken(res.Token) != wantTok || res.State.Balance != 5 {
+	wantTok := history.Events[0].Position
+	if res.Version != 1 || res.Token != wantTok || res.State.Balance != 5 {
 		t.Errorf("result = version %d, token %q, balance %d; want 1, %q, 5", res.Version, res.Token, res.State.Balance, wantTok)
 	}
 	if c.events(t, "a") != 1 || c.balance(t, "a") != 5 {
@@ -425,10 +385,7 @@ func TestACommandCommittedBeforeACrashIsReplayed(t *testing.T) {
 	}
 }
 
-// A process stopping inside a command's transaction, on two streams, after
-// its events were appended and while the transaction callback applied them,
-// leaves nothing of it: no events on either stream, no outcome under its
-// id, no row of the observer. Sent again, it runs once.
+// Killing a client before it sends an atomic decision leaves both streams unchanged.
 func TestACrashInsideACommandLeavesNothingOfIt(t *testing.T) {
 	t.Parallel()
 	c := newCrashed(t)
@@ -436,9 +393,6 @@ func TestACrashInsideACommandLeavesNothingOfIt(t *testing.T) {
 
 	if c.events(t, "a") != 1 || c.events(t, "b") != 0 {
 		t.Errorf("events on a, b = %d, %d; want the deposit only", c.events(t, "a"), c.events(t, "b"))
-	}
-	if got := c.outcomes(t, "app/t1"); got != 0 {
-		t.Errorf("the transfer's outcome is recorded %d times, want none", got)
 	}
 	if c.balance(t, "a") != 10 || c.events(t, "b") != 0 {
 		t.Errorf("balance of a = %d, b has a row: want 10 and no row", c.balance(t, "a"))
@@ -452,6 +406,24 @@ func TestACrashInsideACommandLeavesNothingOfIt(t *testing.T) {
 	if c.events(t, "a") != 2 || c.events(t, "b") != 1 || c.balance(t, "a") != 7 || c.balance(t, "b") != 3 {
 		t.Errorf("events on a, b = %d, %d, balances %d, %d; want the transfer once: 2, 1, 7, 3",
 			c.events(t, "a"), c.events(t, "b"), c.balance(t, "a"), c.balance(t, "b"))
+	}
+}
+
+func TestRestartForgetsStepsAfterConfirmedAck(t *testing.T) {
+	t.Parallel()
+	c := newCrashed(t)
+	c.crash(t, crashAfterAck)
+	if got := countState(t, c.cell, "step/"); got != 1 {
+		t.Fatalf("recorded steps at crash = %d, want 1", got)
+	}
+	a := c.app(time.Hour)
+	urdrtest.Run(t, a.app)
+	urdrtest.Settle(t, a.app)
+	eventually(t, "the acknowledged step is removed", func() bool {
+		return countState(t, c.cell, "step/") == 0
+	})
+	if got := len(mails(t, c.mails)); got != 1 {
+		t.Errorf("receipt count after restart = %d, want 1", got)
 	}
 }
 
@@ -478,11 +450,11 @@ func reactionCutShort(t *testing.T, c *crashed, at string) {
 	if len(before) != 1 || c.events(t, "copy-a") != 1 {
 		t.Fatalf("mails %v, copy-a's events %d; want the reaction's", before, c.events(t, "copy-a"))
 	}
-	if got := c.count(t, `SELECT count(*) FROM urdr_schedule`); got != 0 {
+	if got := len(timers(t, c.cell)); got != 0 && at == crashAfterReaction {
 		t.Errorf("scheduled = %d, want nothing stored for the reaction", got)
 	}
 	// The step is recorded, though the reaction's progress is not.
-	if notices, steps := mails(t, noticesPath(c.mails)), c.count(t, `SELECT count(*) FROM urdr_steps`); len(notices) != 1 || steps != 1 {
+	if notices, steps := mails(t, noticesPath(c.mails)), countState(t, c.cell, "step/"); len(notices) != 1 || steps != 1 {
 		t.Fatalf("notices %v and %d steps recorded, want the reaction's one step", notices, steps)
 	}
 	a := c.app(time.Hour)
@@ -504,11 +476,11 @@ func reactionCutShort(t *testing.T, c *crashed, at string) {
 	if got := mails(t, noticesPath(c.mails)); len(got) != 1 || got[0] != history.Events[0].IdempotencyKey("notice") {
 		t.Errorf("notices = %v, want the one the step sent before the crash", got)
 	}
-	if got := c.count(t, `SELECT count(*) FROM urdr_steps`); got != 0 {
+	if got := countState(t, c.cell, "step/"); got != 0 {
 		t.Errorf("%d steps are recorded once the reaction succeeded, want none", got)
 	}
-	bonus := timers(t, c.another())["mailer/urdrtest.v1.DepositRequest/bonus/a"]
-	if want := fmt.Sprintf("reaction/mailer/%s/2", history.Events[0].Key()); bonus.Key != want || c.count(t, `SELECT count(*) FROM urdr_schedule`) != 1 {
+	bonus := timers(t, c.cell)["mailer/urdrtest.v1.DepositRequest/bonus/a"]
+	if want := "reaction/" + idempotency.Key(history.Events[0].Position, "mailer", "", 2, "command"); bonus.Key != want || len(timers(t, c.cell)) != 1 {
 		t.Errorf("timer = %+v, want one under %s", bonus, want)
 	}
 }
@@ -524,8 +496,9 @@ func TestABatchPublishedBeforeACrashIsPublishedAgain(t *testing.T) {
 	if len(before) == 0 {
 		t.Fatal("nothing was published before the process stopped")
 	}
-	if got := c.count(t, `SELECT count(*) FROM urdr_followers WHERE name = 'outbox' AND seq > 0`); got != 0 {
-		t.Fatalf("the relay's cursor was stored %d times, want the process stopped before", got)
+	ps, err := c.cell.SubscriberProgress(t.Context(), []string{"outbox"})
+	if err != nil || len(ps) != 1 || ps[0].Behind != ps[0].TotalEvents {
+		t.Fatal(ps, err)
 	}
 	a := c.app(time.Hour)
 	urdrtest.Run(t, a.app)
@@ -540,7 +513,7 @@ func TestABatchPublishedBeforeACrashIsPublishedAgain(t *testing.T) {
 			t.Errorf("event %s was published %d times, want again after the crash", id, counts[id])
 		}
 	}
-	if events := countEvents(t, c.db); len(counts) != events {
+	if events := countEvents(t, c.cell); len(counts) != events {
 		t.Errorf("%d events were published, want all %d", len(counts), events)
 	}
 }
@@ -563,24 +536,19 @@ func timersCommandRunsOnce(t *testing.T, c *crashed, canceled bool) {
 	t.Helper()
 	c.crash(t, crashTimerAfterCommit)
 
-	if c.events(t, "bonus-a") != 1 || c.count(t, `SELECT count(*) FROM urdr_schedule`) != 1 {
+	if c.events(t, "bonus-a") != 1 || len(timers(t, c.cell)) != 1 {
 		t.Fatalf("bonus-a's events %d, scheduled %d; want the command run and its timer still set",
-			c.events(t, "bonus-a"), c.count(t, `SELECT count(*) FROM urdr_schedule`))
+			c.events(t, "bonus-a"), len(timers(t, c.cell)))
 	}
 	a := c.app(time.Hour)
 	if canceled {
 		if _, err := a.withdraw.Execute(t.Context(), withdrawReq("a", 1)); err != nil {
 			t.Fatal(err)
 		}
-	} else {
-		// The stopped process's claim runs out.
-		if _, err := c.db.Exec(t.Context(), `UPDATE urdr_schedule SET next_at = due_at, claim_until = NULL`); err != nil {
-			t.Fatal(err)
-		}
 	}
 	urdrtest.Run(t, a.app)
 	urdrtest.Settle(t, a.app)
-	eventually(t, "the timer is cleared", func() bool { return c.count(t, `SELECT count(*) FROM urdr_schedule`) == 0 })
+	eventually(t, "the timer is cleared", func() bool { return len(timers(t, c.cell)) == 0 })
 	if c.events(t, "bonus-a") != 1 || c.balance(t, "bonus-a") != 1 {
 		t.Errorf("bonus-a: %d events, balance %d; want the command run once", c.events(t, "bonus-a"), c.balance(t, "bonus-a"))
 	}

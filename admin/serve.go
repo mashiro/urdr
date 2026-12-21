@@ -10,14 +10,14 @@ import (
 	"strings"
 	"time"
 
-	"github.com/mashiro/urdr/store"
+	"github.com/mashiro/urdr"
 )
 
 // shutdownGrace is how long Serve waits for the requests in flight once
 // ctx ends.
 const shutdownGrace = 10 * time.Second
 
-// Serve serves Standalone for the store, with the options, on the address
+// Serve serves Standalone for the Cell, with the options, on the address
 // over HTTP/1.1 and unencrypted HTTP/2 until ctx ends; an empty address is
 // 127.0.0.1:8090. The requests' contexts end with ctx, so that the
 // console's watches end too; Serve then waits up to 10 seconds for the
@@ -31,10 +31,10 @@ const shutdownGrace = 10 * time.Second
 // the address does not reach the console around the proxy. At a loopback
 // address it answers IP addresses and localhost, and WithHosts names more.
 //
-// The store's database must be migrated by the application; Serve neither
-// creates nor migrates it, nor closes the store. To serve with TLS or with
+// The application migrates the Cell before serving and closes it after
+// Serve returns. To serve with TLS or with
 // other settings, serve Standalone with an http.Server of your own.
-func Serve(ctx context.Context, addr string, s store.Store, opts ...Option) error {
+func Serve(ctx context.Context, addr string, s urdr.Cell, opts ...Option) error {
 	if addr == "" {
 		addr = "127.0.0.1:8090"
 	}
@@ -61,7 +61,7 @@ func Serve(ctx context.Context, addr string, s store.Store, opts ...Option) erro
 	select {
 	case err := <-served:
 		// The connections it accepted would go on being served, on the
-		// store the caller closes next.
+		// Cell the caller closes next.
 		_ = srv.Close()
 		return err
 	case <-ctx.Done():

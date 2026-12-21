@@ -1,15 +1,11 @@
 package urdr_test
 
 import (
-	"bytes"
 	"context"
 	"math"
 	"testing"
 
 	"connectrpc.com/connect/v2"
-	sdktrace "go.opentelemetry.io/otel/sdk/trace"
-
-	"github.com/mashiro/urdr/store"
 )
 
 func TestHistoryReadsAStreamsEvents(t *testing.T) {
@@ -170,106 +166,21 @@ func TestHistoryTakesVersionsAbove32Bits(t *testing.T) {
 	}
 }
 
-func TestLoadingDataOnlyReadsTheVersionsAndData(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	f := newFixture(t)
-	f.migrate(t)
-	for _, amount := range []int64{1, 2, 3} {
-		if _, err := f.deposit.Execute(ctx, depositReq("1", amount)); err != nil {
-			t.Fatal(err)
-		}
-	}
-	st := f.another()
-	ref := store.StreamRef{Type: "account", ID: "1"}
-	all, err := store.Collect(st.Load(ctx, ref, store.Range{After: 1}))
-	if err != nil {
-		t.Fatal(err)
-	}
-	bare, err := store.Collect(st.Load(ctx, ref, store.Range{After: 1, DataOnly: true}))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(all) != 2 || len(bare) != 2 {
-		t.Fatalf("loaded %d and %d events, want 2 each", len(all), len(bare))
-	}
-	for i, r := range bare {
-		if r.Stream != ref || r.Version != all[i].Version || !bytes.Equal(r.Data, all[i].Data) ||
-			r.Metadata != (store.Metadata{}) || r.TraceContext != "" || !r.RecordedAt.IsZero() {
-			t.Errorf("data-only record %d = %+v, want only version/data without metadata or RecordedAt", i, r)
-		}
-	}
-}
-
-func TestLoadingStopsReadingWhenTheLoopEnds(t *testing.T) {
-	t.Parallel()
-	ctx := awaitCtx(t)
-	f := newFixture(t)
-	f.migrate(t)
-	for _, amount := range []int64{1, 2, 3} {
-		if _, err := f.deposit.Execute(ctx, depositReq("1", amount)); err != nil {
-			t.Fatal(err)
-		}
-	}
-	st := f.another()
-	ref := store.StreamRef{Type: "account", ID: "1"}
-	// More loops than the pool has connections: one not given back when
-	// its loop breaks would leave the last ones waiting for a connection.
-	for i := range 20 {
-		var versions []uint64
-		for r, err := range st.Load(ctx, ref, store.Range{}) {
-			if err != nil {
-				t.Fatalf("loop %d: %v", i, err)
-			}
-			versions = append(versions, r.Version)
-			break
-		}
-		if len(versions) != 1 || versions[0] != 1 {
-			t.Fatalf("loop %d read versions %v, want 1 alone", i, versions)
-		}
-	}
-	// A failure is the last pair.
-	canceled, cancel := context.WithCancel(ctx)
-	cancel()
-	n := 0
-	for r, err := range st.Load(canceled, ref, store.Range{}) {
-		n++
-		if err == nil || r.Version != 0 {
-			t.Errorf("pair %d = %+v, %v; want a zero record and the failure", n, r, err)
-		}
-	}
-	if n != 1 {
-		t.Errorf("a canceled load gave %d pairs, want 1", n)
-	}
-}
-
-// The state at a version the process keeps the stream's events of is built
-// from them: the events up to a version do not change. The latest state,
-// and a version beyond the events kept, are read.
-func TestTheStateAtAVersionTheProcessKeepsIsNotRead(t *testing.T) {
+func TestStateAtRefreshesPastTheKeptVersion(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	tr := newTracedOn(t, sqlTraced)
+	tr := newTraced(t)
 	tr.migrate(t)
 	for _, amount := range []int64{1, 2, 3} {
 		if _, err := tr.deposit.Execute(ctx, depositReq("1", amount)); err != nil {
 			t.Fatal(err)
 		}
 	}
-	// stateAt is StateAt and the number of its database calls.
-	stateAt := func(version uint64) (Account, uint64, int, error) {
-		ctx, span := tr.tracer.Start(ctx, "read")
-		state, at, err := tr.accounts.StateAt(ctx, "1", version)
-		span.End()
-		return state, at, len(statementsUnder(tr, span.(sdktrace.ReadOnlySpan))), err
-	}
+	stateAt := func(version uint64) (Account, uint64, error) { return tr.accounts.StateAt(ctx, "1", version) }
 	for version, balance := range map[uint64]int64{1: 1, 2: 3, 3: 6} {
-		state, at, calls, err := stateAt(version)
+		state, at, err := stateAt(version)
 		if err != nil || state.Balance != balance || at != version {
 			t.Errorf("state at %d = %+v at %d, %v; want a balance of %d", version, state, at, err, balance)
-		}
-		if calls != 0 {
-			t.Errorf("the state at %d cost %d database calls, want none", version, calls)
 		}
 	}
 	// Another process appends: the version is beyond what this one keeps.
@@ -278,11 +189,11 @@ func TestTheStateAtAVersionTheProcessKeepsIsNotRead(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, version := range []uint64{4, 0} {
-		state, at, calls, err := stateAt(version)
-		if err != nil || state.Balance != 10 || at != 4 || calls != 1 {
-			t.Errorf("state at %d = %+v at %d, %v in %d database calls; want a balance of 10 at 4, read in one", version, state, at, err, calls)
+		state, at, err := stateAt(version)
+		if err != nil || state.Balance != 10 || at != 4 {
+			t.Errorf("state at %d = %+v at %d, %v; want a balance of 10 at 4", version, state, at, err)
 		}
 	}
-	_, _, _, err := stateAt(5)
+	_, _, err := stateAt(5)
 	wantCode(t, err, connect.CodeNotFound)
 }

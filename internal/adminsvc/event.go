@@ -17,23 +17,17 @@ import (
 // EventOf returns a stored event as the urdr.v1.Event others get, with
 // data, the event encoded as a message of the union, in an Any.
 func EventOf(r store.Record, union string, data []byte) *urdrv1.Event {
-	key := r.Key().String()
-	if r.RemotePosition != "" {
-		key = r.RemotePosition
-	} else if r.Source != "" {
-		key = store.ScopePosition(r.Source, key)
-	}
 	return urdrv1.Event_builder{
 		StreamType: r.Stream.Type,
 		StreamId:   r.Stream.ID,
 		Version:    r.Version,
-		EventKey:   key,
+		EventKey:   r.Position(),
 		RecordedAt: timestamppb.New(r.RecordedAt),
 		Event:      &anypb.Any{TypeUrl: "type.googleapis.com/" + union, Value: data},
 		Metadata: urdrv1.Metadata_builder{
 			Command:       r.Metadata.Command,
 			RunId:         r.Metadata.RunID,
-			CausedBy:      r.Metadata.CausedBy.String(),
+			CausedBy:      r.Metadata.CausedBy,
 			CorrelationId: r.Metadata.CorrelationID,
 			Actor:         r.Metadata.Actor,
 		}.Build(),

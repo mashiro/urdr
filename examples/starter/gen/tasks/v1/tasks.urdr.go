@@ -11,7 +11,7 @@ import (
 
 // NewTaskServiceCreateTaskCommand binds CreateTaskRequest to the stream and the handler: the stream id is
 // its task_id (a new one when it is empty) and its command id is its command_id. urdrOpts are the command's other options.
-// The same binding works with urdr.Connect. Supply a stable stream ID for retries.
+// The same binding works with urdr.New. Supply a stable stream ID for retries.
 // Use ExecuteSpeculative only for pure decisions that can be discarded on replay.
 func NewTaskServiceCreateTaskCommand[S urdr.State[S, E], E proto.Message](urdrStream *urdr.Stream[S, E], urdrDecide urdr.Decide[S, E, *CreateTaskRequest], urdrOpts ...urdr.CommandOption[*CreateTaskRequest]) *urdr.Command[S, *CreateTaskRequest] {
 	return urdr.NewCommand(urdrStream, (*CreateTaskRequest).GetTaskId, urdrDecide, append([]urdr.CommandOption[*CreateTaskRequest]{urdr.WithCommandID((*CreateTaskRequest).GetCommandId, (*CreateTaskRequest).SetCommandId), urdr.WithNewID[*CreateTaskRequest](urdr.NewID)}, urdrOpts...)...)
@@ -42,7 +42,7 @@ func NewTaskServiceCreateTaskRemote(call func(context.Context, *CreateTaskReques
 
 // NewTaskServiceRenameTaskCommand binds RenameTaskRequest to the stream and the handler: the stream id is
 // its task_id, its command id is its command_id and the version it expects the stream at is its expected_version. urdrOpts are the command's other options.
-// The same binding works with urdr.Connect. Supply a stable stream ID for retries.
+// The same binding works with urdr.New. Supply a stable stream ID for retries.
 // Use ExecuteSpeculative only for pure decisions that can be discarded on replay.
 func NewTaskServiceRenameTaskCommand[S urdr.State[S, E], E proto.Message](urdrStream *urdr.Stream[S, E], urdrDecide urdr.Decide[S, E, *RenameTaskRequest], urdrOpts ...urdr.CommandOption[*RenameTaskRequest]) *urdr.Command[S, *RenameTaskRequest] {
 	return urdr.NewCommand(urdrStream, (*RenameTaskRequest).GetTaskId, urdrDecide, append([]urdr.CommandOption[*RenameTaskRequest]{urdr.WithCommandID((*RenameTaskRequest).GetCommandId, (*RenameTaskRequest).SetCommandId), urdr.WithExpectedVersion((*RenameTaskRequest).GetExpectedVersion)}, urdrOpts...)...)
@@ -72,7 +72,7 @@ func NewTaskServiceRenameTaskRemote(call func(context.Context, *RenameTaskReques
 
 // NewTaskServiceCompleteTaskCommand binds CompleteTaskRequest to the stream and the handler: the stream id is
 // its task_id, its command id is its command_id and the version it expects the stream at is its expected_version. urdrOpts are the command's other options.
-// The same binding works with urdr.Connect. Supply a stable stream ID for retries.
+// The same binding works with urdr.New. Supply a stable stream ID for retries.
 // Use ExecuteSpeculative only for pure decisions that can be discarded on replay.
 func NewTaskServiceCompleteTaskCommand[S urdr.State[S, E], E proto.Message](urdrStream *urdr.Stream[S, E], urdrDecide urdr.Decide[S, E, *CompleteTaskRequest], urdrOpts ...urdr.CommandOption[*CompleteTaskRequest]) *urdr.Command[S, *CompleteTaskRequest] {
 	return urdr.NewCommand(urdrStream, (*CompleteTaskRequest).GetTaskId, urdrDecide, append([]urdr.CommandOption[*CompleteTaskRequest]{urdr.WithCommandID((*CompleteTaskRequest).GetCommandId, (*CompleteTaskRequest).SetCommandId), urdr.WithExpectedVersion((*CompleteTaskRequest).GetExpectedVersion)}, urdrOpts...)...)

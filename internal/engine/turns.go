@@ -32,8 +32,8 @@ type inTurn struct{}
 
 // take waits for the turns of the streams and returns the context to
 // run the command in and what gives the turns back. A command sent
-// while another has its turns in the same context, such as from an
-// transaction callback, takes none: waiting for a stream its sender holds
+// while another has its turns in the same context, such as from a
+// decide function, takes none: waiting for a stream its sender holds
 // would never end. waited is how long the command waited, 0 when every
 // turn was free.
 func (t *turns) take(ctx context.Context, streams []store.StreamRef) (in context.Context, give func(), waited time.Duration, err error) {
@@ -98,4 +98,11 @@ func (t *turns) leave(ref store.StreamRef, s *turn) {
 	if s.users--; s.users == 0 {
 		delete(t.streams, ref)
 	}
+}
+
+// TakeTurns serializes overlapping multi-stream decisions in this App.
+// Storage still validates both heads against concurrent processes.
+func (e *Engine) TakeTurns(ctx context.Context, refs []store.StreamRef) (context.Context, func(), error) {
+	in, give, _, err := e.turns.take(ctx, refs)
+	return in, give, err
 }

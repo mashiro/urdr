@@ -9,8 +9,10 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/mashiro/urdr"
+	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/store"
 	"github.com/mashiro/urdr/store/postgres"
 	"github.com/mashiro/urdr/store/postgres/postgrestest"
@@ -27,6 +29,7 @@ type appendCalls struct {
 func (c *appendCalls) TracePrepareStart(ctx context.Context, _ *pgx.Conn, _ pgx.TracePrepareStartData) context.Context {
 	return ctx
 }
+
 func (c *appendCalls) TracePrepareEnd(_ context.Context, _ *pgx.Conn, data pgx.TracePrepareEndData) {
 	if !data.AlreadyPrepared {
 		c.prepares.Add(1)
@@ -38,14 +41,17 @@ func (c *appendCalls) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.Tr
 	c.statements.Add(1)
 	return ctx
 }
+
 func (*appendCalls) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 func (c *appendCalls) TraceBatchStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceBatchStartData) context.Context {
 	c.calls.Add(1)
 	return ctx
 }
+
 func (c *appendCalls) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {
 	c.statements.Add(1)
 }
+
 func (*appendCalls) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
 
 func TestAppendBatchReusesConnectionAfterRollback(t *testing.T) {
@@ -60,8 +66,8 @@ func TestAppendBatchReusesConnectionAfterRollback(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer pool.Close()
-			s := postgres.New(pool)
-			if err := s.Migrate(ctx, nil); err != nil {
+			s := postgres.NewTestDatabase(pool)
+			if err := s.Migrate(ctx); err != nil {
 				t.Fatal(err)
 			}
 			code := "23514"
@@ -83,7 +89,7 @@ func TestAppendBatchReusesConnectionAfterRollback(t *testing.T) {
 				t.Fatal(err)
 			}
 			a := store.Append{Writes: []store.Write{{Stream: store.StreamRef{Type: "cart", ID: "retry"}, Events: []store.NewEvent{{Case: "added", Data: []byte("event")}}}}}
-			records, err := s.Append(ctx, a, nil)
+			records, err := s.AppendBatch(ctx, a)
 			if retryable && err != nil {
 				t.Fatal(err)
 			}
@@ -91,7 +97,7 @@ func TestAppendBatchReusesConnectionAfterRollback(t *testing.T) {
 				if err == nil {
 					t.Fatal("non-retryable error was swallowed")
 				}
-				records, err = s.Append(ctx, a, nil)
+				records, err = s.AppendBatch(ctx, a)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -111,25 +117,24 @@ func TestAppendBatchReusesConnectionAfterRollback(t *testing.T) {
 
 func TestAppendDoesNotPredicateLockOtherShards(t *testing.T) {
 	for _, events := range []int{1, 2} {
-		for _, callback := range []bool{false, true} {
-			t.Run(fmt.Sprintf("events=%d/callback=%v", events, callback), func(t *testing.T) {
-				t.Parallel()
-				ctx := t.Context()
-				cfg := postgrestest.Pool(t).Config()
-				// Tiny analyzed counter tables favor sequential scans. Force that plan
-				// preference so the regression does not depend on server cost settings.
-				cfg.ConnConfig.RuntimeParams["enable_indexscan"] = "off"
-				cfg.ConnConfig.RuntimeParams["enable_bitmapscan"] = "off"
-				pool, err := pgxpool.NewWithConfig(ctx, cfg)
-				if err != nil {
-					t.Fatal(err)
-				}
-				defer pool.Close()
-				s := postgres.New(pool)
-				if err := s.Migrate(ctx, nil); err != nil {
-					t.Fatal(err)
-				}
-				_, err = pool.Exec(ctx, `ANALYZE urdr_shards;
+		t.Run(fmt.Sprintf("events=%d", events), func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			cfg := postgrestest.Pool(t).Config()
+			// Tiny analyzed counter tables favor sequential scans. Force that plan
+			// preference so the regression does not depend on server cost settings.
+			cfg.ConnConfig.RuntimeParams["enable_indexscan"] = "off"
+			cfg.ConnConfig.RuntimeParams["enable_bitmapscan"] = "off"
+			pool, err := pgxpool.NewWithConfig(ctx, cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer pool.Close()
+			s := postgres.NewTestDatabase(pool)
+			if err := s.Migrate(ctx); err != nil {
+				t.Fatal(err)
+			}
+			_, err = pool.Exec(ctx, `ANALYZE urdr_shards;
      CREATE FUNCTION check_shard_predicate() RETURNS trigger LANGUAGE plpgsql AS $$
      BEGIN
       IF EXISTS(SELECT 1 FROM pg_locks WHERE pid=pg_backend_pid() AND mode='SIReadLock'
@@ -140,29 +145,24 @@ func TestAppendDoesNotPredicateLockOtherShards(t *testing.T) {
      END $$;
      CREATE TRIGGER check_shard_predicate BEFORE INSERT ON urdr_events
       FOR EACH ROW EXECUTE FUNCTION check_shard_predicate()`)
+			if err != nil {
+				t.Fatal(err)
+			}
+			a := store.Append{Writes: []store.Write{{Stream: store.StreamRef{Type: "cart", ID: "counter"}}}}
+			for range events {
+				a.Writes[0].Events = append(a.Writes[0].Events, store.NewEvent{Case: "added", Data: []byte("event")})
+			}
+			for batch := range 2 {
+				a.Writes[0].Expected = uint64(batch * events)
+				records, err := s.AppendBatch(ctx, a)
 				if err != nil {
 					t.Fatal(err)
 				}
-				a := store.Append{Writes: []store.Write{{Stream: store.StreamRef{Type: "cart", ID: "counter"}}}}
-				for range events {
-					a.Writes[0].Events = append(a.Writes[0].Events, store.NewEvent{Case: "added", Data: []byte("event")})
+				if len(records) != events || records[len(records)-1].Seq != uint64((batch+1)*events) {
+					t.Fatalf("counter gap: %+v", records)
 				}
-				var apply func(context.Context, store.Tx, []store.Record) error
-				if callback {
-					apply = func(context.Context, store.Tx, []store.Record) error { return nil }
-				}
-				for batch := range 2 {
-					a.Writes[0].Expected = uint64(batch * events)
-					records, err := s.Append(ctx, a, apply)
-					if err != nil {
-						t.Fatal(err)
-					}
-					if len(records) != events || records[len(records)-1].Seq != uint64((batch+1)*events) {
-						t.Fatalf("counter gap: %+v", records)
-					}
-				}
-			})
-		}
+			}
+		})
 	}
 }
 
@@ -177,8 +177,8 @@ func TestCommandClaimDoesNotPredicateLockOtherKeys(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer pool.Close()
-	s := postgres.New(pool)
-	if err := s.Migrate(ctx, nil); err != nil {
+	s := postgres.NewTestDatabase(pool)
+	if err := s.Migrate(ctx); err != nil {
 		t.Fatal(err)
 	}
 	_, err = pool.Exec(ctx, `CREATE FUNCTION check_command_predicate() RETURNS trigger LANGUAGE plpgsql AS $$
@@ -195,46 +195,14 @@ func TestCommandClaimDoesNotPredicateLockOtherKeys(t *testing.T) {
 		t.Fatal(err)
 	}
 	a := store.Append{Writes: []store.Write{{Stream: store.StreamRef{Type: "cart", ID: "claimed"}, Events: []store.NewEvent{{Case: "added", Data: []byte("event")}}}}, Outcome: &store.Outcome{Key: "append"}}
-	if _, err := s.Append(ctx, a, nil); err != nil {
+	if _, err := s.AppendBatch(ctx, a); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Reject(ctx, store.Outcome{Key: "reject", Rejection: []byte("rejected")}, nil, 0); err != nil {
+	a.Outcome = &store.Outcome{Key: "reject", Rejection: []byte("rejected")}
+	a.Writes[0].Expected = 1
+	a.Writes[0].Events = nil
+	if _, err := s.AppendBatch(ctx, a); err != nil {
 		t.Fatal(err)
-	}
-}
-
-func TestCommandClaimRollsBackWithInlineFailure(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	s := postgres.New(postgrestest.Pool(t))
-	if err := s.Migrate(ctx, nil); err != nil {
-		t.Fatal(err)
-	}
-	a := store.Append{Writes: []store.Write{{Stream: store.StreamRef{Type: "cart", ID: "rollback"}, Events: []store.NewEvent{{Case: "added", Data: []byte("event")}}}}, Outcome: &store.Outcome{Key: "claim", Command: "add"}}
-	failed := errors.New("inline failure")
-	_, err := s.Append(ctx, a, func(context.Context, store.Tx, []store.Record) error {
-		// Another connection must never observe the incomplete reservation.
-		if _, found, err := s.Outcome(ctx, "claim", 0); err != nil || found {
-			t.Errorf("uncommitted outcome visible: found=%v err=%v", found, err)
-		}
-		return failed
-	})
-	if !errors.Is(err, failed) {
-		t.Fatalf("Append = %v, want inline failure", err)
-	}
-	if _, found, err := s.Outcome(ctx, "claim", 0); err != nil || found {
-		t.Fatalf("rolled-back outcome visible: found=%v err=%v", found, err)
-	}
-	records, err := s.Append(ctx, a, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(records) != 1 || records[0].Seq != 1 || records[0].Version != 1 {
-		t.Fatalf("rollback leaked writes: %+v", records)
-	}
-	outcome, found, err := s.Outcome(ctx, "claim", 0)
-	if err != nil || !found || outcome.Command != "add" || outcome.Token == "" {
-		t.Fatalf("completed outcome = %+v, found=%v err=%v", outcome, found, err)
 	}
 }
 
@@ -249,8 +217,8 @@ func TestKeyedNewStreamDoesNotPredicateLockOtherStreams(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer pool.Close()
-	s := postgres.New(pool)
-	if err := s.Migrate(ctx, nil); err != nil {
+	s := postgres.NewTestDatabase(pool)
+	if err := s.Migrate(ctx); err != nil {
 		t.Fatal(err)
 	}
 	_, err = pool.Exec(ctx, `CREATE FUNCTION check_stream_predicate() RETURNS trigger LANGUAGE plpgsql AS $$
@@ -263,7 +231,7 @@ func TestKeyedNewStreamDoesNotPredicateLockOtherStreams(t *testing.T) {
 		t.Fatal(err)
 	}
 	a := store.Append{Writes: []store.Write{{Stream: store.StreamRef{Type: "cart", ID: "new"}, Events: []store.NewEvent{{Case: "created", Data: []byte("event")}}}}, Outcome: &store.Outcome{Key: "new"}}
-	if _, err := s.Append(ctx, a, nil); err != nil {
+	if _, err := s.AppendBatch(ctx, a); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -282,14 +250,14 @@ func tracedPool(t *testing.T, tracer pgx.QueryTracer) *pgxpool.Pool {
 }
 
 // tracedStore opens a migrated store whose database calls are counted.
-func tracedStore(t *testing.T) (*postgres.Store, *appendCalls) {
+func tracedStore(t *testing.T) (*postgres.TestDatabase, *appendCalls) {
 	t.Helper()
 	ctx := t.Context()
 	calls := &appendCalls{}
 	pool := tracedPool(t, calls)
 	t.Cleanup(pool.Close)
-	s := postgres.New(pool)
-	if err := s.Migrate(ctx, nil); err != nil {
+	s := postgres.NewTestDatabase(pool)
+	if err := s.Migrate(ctx); err != nil {
 		t.Fatal(err)
 	}
 	return s, calls
@@ -306,47 +274,35 @@ func keyedAppend(id string, expected uint64, key string, cases ...string) store.
 }
 
 // A command with a command id sends its key claim, validation, sequence,
-// events, unique claims and outcome together. BEGIN and COMMIT travel
-// with them; with an inline callback BEGIN travels with them and COMMIT
-// follows the callback.
+// events, unique claims and outcome together in one round trip.
 func TestKeyedAppendBoundsDatabaseCalls(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	s, calls := tracedStore(t)
-	noSQL := func(context.Context, store.Tx, []store.Record) error { return nil }
 	steps := []struct {
 		name   string
 		a      store.Append
-		inline func(context.Context, store.Tx, []store.Record) error
 		events int
 	}{
-		{"new stream", keyedAppend("1", 0, "k1", "added", "added"), nil, 2},
-		{"existing stream", keyedAppend("1", 2, "k2", "added"), nil, 1},
-		{"inline callback", keyedAppend("1", 3, "k3", "added"), noSQL, 1},
-		{"new stream with an inline callback", keyedAppend("2", 0, "k4", "added"), noSQL, 1},
-		{"no events", keyedAppend("1", 4, "k5"), nil, 0},
-		{"no events with an inline callback", keyedAppend("1", 4, "k6"), noSQL, 0},
+		{"new stream", keyedAppend("1", 0, "k1", "added", "added"), 2},
+		{"existing stream", keyedAppend("1", 2, "k2", "added"), 1},
+		{"no events", keyedAppend("1", 3, "k5"), 0},
 	}
-	withClaim := keyedAppend("1", 4, "k7", "added")
+	withClaim := keyedAppend("1", 3, "k7", "added")
 	withClaim.Uniques = []store.UniqueOp{{Namespace: "sku", Stream: withClaim.Writes[0].Stream, Claim: []string{"a"}}}
 	steps = append(steps, struct {
 		name   string
 		a      store.Append
-		inline func(context.Context, store.Tx, []store.Record) error
 		events int
-	}{"unique claims", withClaim, nil, 1})
+	}{"unique claims", withClaim, 1})
 	for _, step := range steps {
 		calls.calls.Store(0)
-		records, err := s.Append(ctx, step.a, step.inline)
+		records, err := s.AppendBatch(ctx, step.a)
 		if err != nil {
 			t.Fatalf("%s: %v", step.name, err)
 		}
-		limit := int64(1)
-		if step.inline != nil {
-			limit = 2
-		}
-		if got := calls.calls.Load(); got > limit {
-			t.Errorf("%s: %d database calls, want at most %d", step.name, got, limit)
+		if got := calls.calls.Load(); got != 1 {
+			t.Errorf("%s: %d database calls, want 1", step.name, got)
 		}
 		if len(records) != step.events {
 			t.Fatalf("%s: %d records, want %d", step.name, len(records), step.events)
@@ -391,14 +347,17 @@ func TestKeyedAppendReportsItsOwnRefusal(t *testing.T) {
 	s, _ := tracedStore(t)
 	taken := keyedAppend("1", 0, "k1", "added")
 	taken.Uniques = []store.UniqueOp{{Namespace: "sku", Stream: taken.Writes[0].Stream, Claim: []string{"a"}}}
-	if _, err := s.Append(ctx, taken, nil); err != nil {
+	if _, err := s.AppendBatch(ctx, taken); err != nil {
 		t.Fatal(err)
 	}
 	claims := func(a store.Append) store.Append {
 		a.Uniques = []store.UniqueOp{{Namespace: "sku", Stream: a.Writes[0].Stream, Claim: []string{"a"}}}
 		return a
 	}
-	if err := s.Delete(ctx, store.StreamRef{Type: "cart", ID: "gone"}, nil); err != nil {
+	if err := func() error {
+		_, err := s.TestPool().Exec(ctx, "INSERT INTO urdr_deleted VALUES ($1,'cart','gone',now())", store.Shard(store.StreamRef{Type: "cart", ID: "gone"}, store.DefaultShards))
+		return err
+	}(); err != nil {
 		t.Fatal(err)
 	}
 	for _, c := range []struct {
@@ -413,7 +372,7 @@ func TestKeyedAppendReportsItsOwnRefusal(t *testing.T) {
 		{"stale version without events", keyedAppend("1", 5, "k4"), store.ErrVersionConflict},
 		{"deleted stream", claims(keyedAppend("gone", 0, "k5", "added")), store.ErrDeleted},
 	} {
-		_, err := s.Append(ctx, c.a, nil)
+		_, err := s.AppendBatch(ctx, c.a)
 		if !errors.Is(err, c.want) {
 			t.Errorf("%s: %v, want %v", c.name, err, c.want)
 		}
@@ -441,7 +400,7 @@ func TestKeyedAppendReportsItsOwnRefusal(t *testing.T) {
 		t.Errorf("stream 1 has %d events, want 1", n)
 	}
 	other := claims(keyedAppend("2", 0, "k6", "added"))
-	if _, err := s.Append(ctx, other, nil); !s.IsUniqueViolation(err) {
+	if _, err := s.AppendBatch(ctx, other); !s.IsUniqueViolation(err) {
 		t.Errorf("claim of a taken value = %v, want a unique violation", err)
 	}
 }
@@ -458,10 +417,10 @@ func TestStaleAppendWaitsForNoLock(t *testing.T) {
 		a.Uniques = []store.UniqueOp{{Namespace: "sku", Stream: ref, Claim: []string{"a"}, Release: []string{"b"}}}
 		return a
 	}
-	if _, err := s.Append(ctx, withWrites(keyedAppend("1", 0, "k1", "added")), nil); err != nil {
+	if _, err := s.AppendBatch(ctx, withWrites(keyedAppend("1", 0, "k1", "added"))); err != nil {
 		t.Fatal(err)
 	}
-	writer, err := s.Pool().Begin(ctx)
+	writer, err := s.TestPool().Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -481,19 +440,16 @@ func TestStaleAppendWaitsForNoLock(t *testing.T) {
 		a.Uniques[0].ReleaseAll = true
 		return a
 	}
-	noSQL := func(context.Context, store.Tx, []store.Record) error { return nil }
 	for _, c := range []struct {
-		name   string
-		a      store.Append
-		inline func(context.Context, store.Tx, []store.Record) error
+		name string
+		a    store.Append
 	}{
-		{"with a command id", claimsMore(keyedAppend("1", 5, "k2", "added")), nil},
-		{"with an inline callback", claimsMore(store.Append{Writes: keyedAppend("1", 5, "", "added").Writes}), noSQL},
-		{"claimed as new", claimsMore(keyedAppend("1", 0, "k3", "added")), noSQL},
-		{"without events", claimsMore(keyedAppend("1", 5, "k4")), nil},
+		{"with a command id", claimsMore(keyedAppend("1", 5, "k2", "added"))},
+		{"claimed as new", claimsMore(keyedAppend("1", 0, "k3", "added"))},
+		{"without events", claimsMore(keyedAppend("1", 5, "k4"))},
 	} {
 		waited, cancel := context.WithTimeout(ctx, 5*time.Second)
-		_, err := s.Append(waited, c.a, c.inline)
+		_, err := s.AppendBatch(waited, c.a)
 		cancel()
 		if !errors.Is(err, store.ErrVersionConflict) {
 			t.Errorf("%s: %v, want ErrVersionConflict without waiting", c.name, err)
@@ -513,8 +469,8 @@ func TestRefusedAppendCommitsNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(pool.Close)
-	s := postgres.New(pool)
-	if err := s.Migrate(ctx, nil); err != nil {
+	s := postgres.NewTestDatabase(pool)
+	if err := s.Migrate(ctx); err != nil {
 		t.Fatal(err)
 	}
 	writes := func(a store.Append, value string) store.Append {
@@ -524,11 +480,14 @@ func TestRefusedAppendCommitsNothing(t *testing.T) {
 	}
 	// One connection runs every statement often enough to use generic plans.
 	for i := range 8 {
-		if _, err := s.Append(ctx, writes(keyedAppend("1", uint64(i), fmt.Sprint("ok", i), "added"), "first"), nil); err != nil {
+		if _, err := s.AppendBatch(ctx, writes(keyedAppend("1", uint64(i), fmt.Sprint("ok", i), "added"), "first")); err != nil {
 			t.Fatalf("accepted append %d: %v", i, err)
 		}
 	}
-	if err := s.Delete(ctx, store.StreamRef{Type: "cart", ID: "gone"}, nil); err != nil {
+	if err := func() error {
+		_, err := s.TestPool().Exec(ctx, "INSERT INTO urdr_deleted VALUES ($1,'cart','gone',now())", store.Shard(store.StreamRef{Type: "cart", ID: "gone"}, store.DefaultShards))
+		return err
+	}(); err != nil {
 		t.Fatal(err)
 	}
 	count := func(query string, args ...any) int {
@@ -552,7 +511,7 @@ func TestRefusedAppendCommitsNothing(t *testing.T) {
 		{"stale version without events", keyedAppend("1", 3, "stale"), store.ErrVersionConflict},
 		{"deleted stream", writes(keyedAppend("gone", 0, "deleted", "added"), "gone"), store.ErrDeleted},
 	} {
-		if _, err := s.Append(ctx, c.a, nil); !errors.Is(err, c.want) {
+		if _, err := s.AppendBatch(ctx, c.a); !errors.Is(err, c.want) {
 			t.Fatalf("%s: %v, want %v", c.name, err, c.want)
 		}
 		if got := pool.Stat().AcquiredConns(); got != 0 {
@@ -571,354 +530,8 @@ func TestRefusedAppendCommitsNothing(t *testing.T) {
 			t.Errorf("%s: %d unique values left", c.name, n)
 		}
 	}
-	if _, err := s.Append(ctx, writes(keyedAppend("1", 8, "ok8", "added"), "first"), nil); err != nil {
+	if _, err := s.AppendBatch(ctx, writes(keyedAppend("1", 8, "ok8", "added"), "first")); err != nil {
 		t.Fatalf("append after refusals: %v", err)
-	}
-}
-
-// A step can start while another process is still recording its result.
-// The winner is then absent from the losing statement's initial snapshot.
-func TestRecordStepReturnsConcurrentWinnerInOneCall(t *testing.T) {
-	t.Parallel()
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
-	defer cancel()
-	s, calls := tracedStore(t)
-
-	// Keep the writer and the lock check out of the call count.
-	cfg := s.Pool().Config().ConnConfig
-	cfg.Tracer = nil
-	writer, err := pgx.ConnectConfig(ctx, cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = writer.Close(ctx) }()
-	tx, err := writer.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := tx.Exec(ctx, `INSERT INTO urdr_steps (reactor, shard, seq, step_name, result_type, data)
-		VALUES ('mail', 3, 7, 'send', 'x.v1.Receipt', 'first')`); err != nil {
-		t.Fatal(err)
-	}
-
-	calls.calls.Store(0)
-	done := make(chan error, 1)
-	var got store.Step
-	go func() {
-		var err error
-		got, err = s.RecordStep(ctx, store.Step{Reactor: "mail", Key: store.EventKey{Shard: 3, Seq: 7}, Name: "send", Data: []byte("second")})
-		done <- err
-	}()
-	for blocked := false; !blocked; {
-		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT FROM pg_stat_activity
-			WHERE datname = current_database() AND pg_backend_pid() = ANY(pg_blocking_pids(pid)))`).Scan(&blocked); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if err := <-done; err != nil || got.Type != "x.v1.Receipt" || string(got.Data) != "first" {
-		t.Fatalf("RecordStep = %+v, %v", got, err)
-	}
-	if n := calls.calls.Load(); n != 1 {
-		t.Errorf("recording a contested step used %d database calls, want 1", n)
-	}
-}
-
-// A reaction records each step before it goes on: one statement, not a
-// transaction of its own around it.
-func TestRecordStepIsOneDatabaseCall(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	s, calls := tracedStore(t)
-	key := store.EventKey{Shard: 3, Seq: 7}
-	first := store.Step{Reactor: "mail", Key: key, Name: "send", Type: "x.v1.Receipt", Data: []byte("first")}
-	calls.calls.Store(0)
-	got, err := s.RecordStep(ctx, first)
-	if err != nil || got.Type != first.Type || string(got.Data) != "first" {
-		t.Fatalf("RecordStep = %+v, %v", got, err)
-	}
-	if n := calls.calls.Load(); n != 1 {
-		t.Errorf("recording a step used %d database calls, want 1", n)
-	}
-	calls.calls.Store(0)
-	again, err := s.RecordStep(ctx, store.Step{Reactor: "mail", Key: key, Name: "send", Type: "x.v1.Other", Data: []byte("second")})
-	if err != nil || again.Type != first.Type || string(again.Data) != "first" || again.Reactor != "mail" || again.Key != key || again.Name != "send" {
-		t.Fatalf("RecordStep again = %+v, %v; want the first record", again, err)
-	}
-	if n := calls.calls.Load(); n != 1 {
-		t.Errorf("reading a recorded step used %d database calls, want 1", n)
-	}
-	if _, err := s.RecordStep(ctx, store.Step{Reactor: "mail", Key: key, Name: "empty"}); err != nil {
-		t.Fatal(err)
-	}
-	steps, err := s.Steps(ctx, "mail", key)
-	if err != nil || len(steps) != 2 {
-		t.Fatalf("steps = %+v, %v; want two", steps, err)
-	}
-}
-
-// A rejection is recorded by one statement: its key decides between two
-// writers, and an expired record gives way.
-func TestRejectIsOneDatabaseCall(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	s, calls := tracedStore(t)
-	ref := store.StreamRef{Type: "cart", ID: "1"}
-	o := store.Outcome{Key: "k", Command: "x.v1.Do", RequestHash: []byte("h"), Rejection: []byte("no"),
-		Streams: []store.StreamVersion{{Stream: ref}}}
-	calls.calls.Store(0)
-	if err := s.Reject(ctx, o, nil, 0); err != nil {
-		t.Fatal(err)
-	}
-	if n := calls.calls.Load(); n != 1 {
-		t.Errorf("recording a rejection used %d database calls, want 1", n)
-	}
-	again := o
-	again.Rejection = []byte("other")
-	calls.calls.Store(0)
-	if err := s.Reject(ctx, again, nil, 0); !errors.Is(err, store.ErrDuplicateCommand) {
-		t.Fatalf("second rejection = %v, want ErrDuplicateCommand", err)
-	}
-	if n := calls.calls.Load(); n != 1 {
-		t.Errorf("a duplicate rejection used %d database calls, want 1", n)
-	}
-	// The refusal comes with the outcome recorded under the key.
-	if taken := new(*store.DuplicateCommandError); !errors.As(s.Reject(ctx, again, nil, 0), taken) || string((*taken).Outcome.Rejection) != "no" {
-		t.Errorf("a duplicate rejection came with %+v, want the outcome recorded first", *taken)
-	}
-	// A rejection that depends on its stream's version is one call too,
-	// recorded or refused.
-	for _, c := range []struct {
-		key     string
-		version uint64
-		want    error
-	}{{"stale", 1, store.ErrVersionConflict}, {"fresh", 0, nil}} {
-		at := o
-		at.Key = c.key
-		calls.calls.Store(0)
-		if err := s.Reject(ctx, at, []store.StreamVersion{{Stream: ref, Version: c.version}}, 0); !errors.Is(err, c.want) {
-			t.Errorf("a rejection at version %d of a stream without events = %v, want %v", c.version, err, c.want)
-		}
-		if n := calls.calls.Load(); n != 1 {
-			t.Errorf("a rejection at version %d used %d database calls, want 1", c.version, n)
-		}
-	}
-	got, ok, err := s.Outcome(ctx, "k", 0)
-	if err != nil || !ok || string(got.Rejection) != "no" || got.Command != "x.v1.Do" || got.Streams[0].Stream != ref || string(got.RequestHash) != "h" {
-		t.Fatalf("outcome = %+v, %v, %v; want the first rejection", got, ok, err)
-	}
-	// Within the retention the record stands; past it the key is free again.
-	if err := s.Reject(ctx, again, nil, time.Hour); !errors.Is(err, store.ErrDuplicateCommand) {
-		t.Fatalf("rejection within the retention = %v, want ErrDuplicateCommand", err)
-	}
-	if _, err := s.Pool().Exec(ctx, `UPDATE urdr_commands SET recorded_at = now() - interval '2 hours' WHERE key = 'k'`); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.Reject(ctx, again, nil, time.Hour); err != nil {
-		t.Fatalf("rejection after the retention: %v", err)
-	}
-	if got, _, _ := s.Outcome(ctx, "k", 0); string(got.Rejection) != "other" {
-		t.Errorf("outcome after the retention = %q, want the new rejection", got.Rejection)
-	}
-}
-
-// An inline callback gets a pgx.Tx inside the transaction that BEGIN opened
-// in the append's batch.
-func TestInlineCallbackRunsInTheAppendsTransaction(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	s, calls := tracedStore(t)
-	if _, err := s.Pool().Exec(ctx, `CREATE TABLE notes (id text PRIMARY KEY)`); err != nil {
-		t.Fatal(err)
-	}
-	count := func(query string) (n int) {
-		t.Helper()
-		if err := s.Pool().QueryRow(ctx, query).Scan(&n); err != nil {
-			t.Fatal(err)
-		}
-		return n
-	}
-
-	// A statement that failed fails the append, even if the callback hides
-	// the error: nothing is stored.
-	_, err := s.Append(ctx, keyedAppend("1", 0, "k1", "added"), func(ctx context.Context, tx store.Tx, _ []store.Record) error {
-		_ = tx.Exec(ctx, `INSERT INTO notes VALUES ('a')`)
-		_ = tx.Exec(ctx, `INSERT INTO missing VALUES (1)`)
-		return nil
-	})
-	var missing *pgconn.PgError
-	if !errors.As(err, &missing) || missing.Code != "42P01" {
-		t.Fatalf("append after a hidden failure = %v, want the failure of the statement on a missing table", err)
-	}
-	if n := count(`SELECT (SELECT count(*) FROM urdr_events) + (SELECT count(*) FROM urdr_commands) + (SELECT count(*) FROM notes)`); n != 0 {
-		t.Fatalf("%d rows stored by an aborted append, want none", n)
-	}
-
-	// An error of the callback rolls everything back.
-	failed := errors.New("no")
-	if _, err := s.Append(ctx, keyedAppend("1", 0, "k1", "added"), func(ctx context.Context, tx store.Tx, _ []store.Record) error {
-		if err := tx.Exec(ctx, `INSERT INTO notes VALUES ('a')`); err != nil {
-			return err
-		}
-		return failed
-	}); !errors.Is(err, failed) {
-		t.Fatalf("append = %v, want the callback's error", err)
-	}
-	if n := count(`SELECT (SELECT count(*) FROM urdr_events) + (SELECT count(*) FROM urdr_commands) + (SELECT count(*) FROM notes)`); n != 0 {
-		t.Fatalf("%d rows stored by a failed callback, want none", n)
-	}
-
-	// A nested transaction is a savepoint: rolled back it undoes its own
-	// statements alone, committed it keeps them.
-	calls.calls.Store(0)
-	if _, err := s.Append(ctx, keyedAppend("1", 0, "k1", "added"), func(ctx context.Context, tx store.Tx, _ []store.Record) error {
-		native := postgres.Tx(tx)
-		if _, err := native.Exec(ctx, `INSERT INTO notes VALUES ('outer')`); err != nil {
-			return err
-		}
-		undone, err := native.Begin(ctx)
-		if err != nil {
-			return err
-		}
-		if _, err := undone.Exec(ctx, `INSERT INTO notes VALUES ('undone')`); err != nil {
-			return err
-		}
-		if err := undone.Rollback(ctx); err != nil {
-			return err
-		}
-		if err := undone.Rollback(ctx); !errors.Is(err, pgx.ErrTxClosed) {
-			return fmt.Errorf("second rollback of a nested transaction = %v, want ErrTxClosed", err)
-		}
-		kept, err := native.Begin(ctx)
-		if err != nil {
-			return err
-		}
-		if _, err := kept.Exec(ctx, `INSERT INTO notes VALUES ('kept')`); err != nil {
-			return err
-		}
-		return kept.Commit(ctx)
-	}); err != nil {
-		t.Fatal(err)
-	}
-	// The batch with BEGIN, four statements and three savepoint commands of
-	// the callback, and COMMIT.
-	if n := calls.calls.Load(); n != 9 {
-		t.Errorf("%d database calls, want 9", n)
-	}
-	var notes []string
-	rows, err := s.Pool().Query(ctx, `SELECT id FROM notes ORDER BY id`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if notes, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil {
-		t.Fatal(err)
-	}
-	if fmt.Sprint(notes) != "[kept outer]" || count(`SELECT count(*) FROM urdr_events`) != 1 {
-		t.Errorf("notes = %v with %d events, want [kept outer] with 1", notes, count(`SELECT count(*) FROM urdr_events`))
-	}
-}
-
-// Large objects work in an inline callback's transaction, and a callback
-// that ends the transaction itself fails the append.
-func TestInlineCallbackUsesTheWholeOfPgxTx(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	s, _ := tracedStore(t)
-	var oid uint32
-	if _, err := s.Append(ctx, keyedAppend("1", 0, "k1", "added"), func(ctx context.Context, tx store.Tx, _ []store.Record) error {
-		native := postgres.Tx(tx)
-		los := native.LargeObjects()
-		var err error
-		if oid, err = los.Create(ctx, 0); err != nil {
-			return err
-		}
-		lo, err := los.Open(ctx, oid, pgx.LargeObjectModeWrite)
-		if err != nil {
-			return err
-		}
-		if _, err := lo.Write([]byte("urdr")); err != nil {
-			return err
-		}
-		var one int
-		if err := native.QueryRow(ctx, `SELECT 1`).Scan(&one); err != nil {
-			return err
-		}
-		return lo.Close()
-	}); err != nil {
-		t.Fatal(err)
-	}
-	var data []byte
-	if err := s.Pool().QueryRow(ctx, `SELECT lo_get($1)`, oid).Scan(&data); err != nil || string(data) != "urdr" {
-		t.Fatalf("large object = %q, %v; want urdr", data, err)
-	}
-
-	_, err := s.Append(ctx, keyedAppend("2", 0, "k2", "added"), func(ctx context.Context, tx store.Tx, _ []store.Record) error {
-		native := postgres.Tx(tx)
-		if err := native.Rollback(ctx); err != nil {
-			return err
-		}
-		if _, err := native.Exec(ctx, `SELECT 1`); !errors.Is(err, pgx.ErrTxClosed) {
-			return fmt.Errorf("statement after the rollback = %v, want ErrTxClosed", err)
-		}
-		if err := native.QueryRow(ctx, `SELECT 1`).Scan(new(int)); !errors.Is(err, pgx.ErrTxClosed) {
-			return fmt.Errorf("query after the rollback = %v, want ErrTxClosed", err)
-		}
-		return nil
-	})
-	if !errors.Is(err, pgx.ErrTxClosed) {
-		t.Fatalf("append whose callback rolled back = %v, want ErrTxClosed", err)
-	}
-	var events int
-	if err := s.Pool().QueryRow(ctx, `SELECT count(*) FROM urdr_events WHERE stream_id = '2'`).Scan(&events); err != nil || events != 0 {
-		t.Fatalf("%d events of the rolled back append, %v; want none", events, err)
-	}
-}
-
-func TestReactShardBoundsDatabaseCalls(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	s, calls := tracedStore(t)
-	a := keyedAppend("1", 0, "", "added", "added")
-	a.Outcome = nil
-	records, err := s.Append(ctx, a, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	shard := records[0].Shard
-	wrote := 0
-	react := func(_ context.Context, recs []store.Record, _ []store.Step) (int, func(context.Context, store.Writer) error, error) {
-		return len(recs), func(context.Context, store.Writer) error { wrote++; return nil }, nil
-	}
-	calls.calls.Store(0)
-	read, done, paused, err := s.ReactShard(ctx, "mailer", shard, 10, react)
-	if err != nil || read != 2 || done != 2 || paused || wrote != 1 {
-		t.Fatalf("ReactShard = %d read, %d done, paused %v, %v, %d writes; want 2, 2, false, nil, 1", read, done, paused, err, wrote)
-	}
-	if n := calls.calls.Load(); n != 2 {
-		t.Errorf("a reactor's round used %d database calls, want 2", n)
-	}
-	if ok, err := s.Reached(ctx, "mailer", []store.EventKey{records[1].Key()}); err != nil || !ok {
-		t.Fatalf("Reached = %v, %v; want the reactor past both events", ok, err)
-	}
-	// Nothing left to read is one round trip, and so is a paused reactor.
-	calls.calls.Store(0)
-	if read, _, _, err := s.ReactShard(ctx, "mailer", shard, 10, react); err != nil || read != 0 {
-		t.Fatalf("ReactShard with nothing to read = %d, %v; want 0", read, err)
-	}
-	if n := calls.calls.Load(); n != 1 {
-		t.Errorf("an empty round used %d database calls, want 1", n)
-	}
-	if err := s.Pause(ctx, "idle", ""); err != nil {
-		t.Fatal(err)
-	}
-	calls.calls.Store(0)
-	if read, _, paused, err := s.ReactShard(ctx, "idle", shard, 10, react); err != nil || read != 0 || !paused {
-		t.Fatalf("ReactShard of a paused reactor = %d, paused %v, %v; want 0, true", read, paused, err)
-	}
-	if n := calls.calls.Load(); n != 1 {
-		t.Errorf("a paused round used %d database calls, want 1", n)
 	}
 }
 
@@ -930,28 +543,17 @@ func TestACommandsBatchHasAStatementForItsIDItsStreamAndItsEvents(t *testing.T) 
 	t.Parallel()
 	ctx := t.Context()
 	s, calls := tracedStore(t)
-	unkeyed := keyedAppend("2", 0, "", "added")
-	unkeyed.Outcome = nil
-	if _, err := s.Pool().Exec(ctx, `CREATE TABLE seen (stream text)`); err != nil {
-		t.Fatal(err)
-	}
-	writes := func(ctx context.Context, tx store.Tx, records []store.Record) error {
-		return tx.Exec(ctx, `INSERT INTO seen VALUES ($1)`, records[0].Stream.ID)
-	}
 	for _, step := range []struct {
-		name   string
-		a      store.Append
-		inline func(context.Context, store.Tx, []store.Record) error
-		want   int64
+		name string
+		a    store.Append
+		want int64
 	}{
-		{"with an id", keyedAppend("1", 0, "k1", "added"), nil, 5},
-		{"with an id and no events", keyedAppend("1", 1, "k2"), nil, 5},
-		{"with an id and a callback's statement", keyedAppend("1", 1, "k3", "added"), writes, 6},
-		{"without an id", unkeyed, nil, 3},
+		{"with an id", keyedAppend("1", 0, "k1", "added"), 5},
+		{"with an id and no events", keyedAppend("1", 1, "k2"), 5},
 	} {
 		calls.calls.Store(0)
 		calls.statements.Store(0)
-		if _, err := s.Append(ctx, step.a, step.inline); err != nil {
+		if _, err := s.AppendBatch(ctx, step.a); err != nil {
 			t.Fatalf("%s: %v", step.name, err)
 		}
 		if got := calls.calls.Load(); got != 1 {
@@ -970,8 +572,8 @@ func TestACommandsClaimLeavesNoPredicateLockOnItsKeysIndex(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	pool := postgrestest.Pool(t)
-	s := postgres.New(pool)
-	if err := s.Migrate(ctx, nil); err != nil {
+	s := postgres.NewTestDatabase(pool)
+	if err := s.Migrate(ctx); err != nil {
 		t.Fatal(err)
 	}
 	_, err := pool.Exec(ctx, `CREATE FUNCTION check_claim_predicate() RETURNS trigger LANGUAGE plpgsql AS $$
@@ -990,12 +592,117 @@ func TestACommandsClaimLeavesNoPredicateLockOnItsKeysIndex(t *testing.T) {
 	// More appends than PostgreSQL plans for their values, after which it
 	// may keep one plan for all.
 	for i := range 12 {
-		var inline func(context.Context, store.Tx, []store.Record) error
-		if i%2 == 1 {
-			inline = func(context.Context, store.Tx, []store.Record) error { return nil }
-		}
-		if _, err := s.Append(ctx, keyedAppend("1", uint64(i), fmt.Sprintf("k%d", i), "added"), inline); err != nil {
+		if _, err := s.AppendBatch(ctx, keyedAppend("1", uint64(i), fmt.Sprintf("k%d", i), "added")); err != nil {
 			t.Fatal(err)
 		}
 	}
+}
+
+// interruptedBatch cuts the actual connection just before pgx sends an append.
+type interruptedBatch struct {
+	appendCalls
+	armed atomic.Bool
+}
+
+func (c *interruptedBatch) TraceBatchStart(ctx context.Context, conn *pgx.Conn, _ pgx.TraceBatchStartData) context.Context {
+	if c.armed.Swap(false) {
+		_ = conn.PgConn().Conn().Close()
+	}
+	return ctx
+}
+
+func TestARealDatabaseFailureLeavesTheCommandToRunAgain(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	cfg := postgrestest.Pool(t).Config()
+	cut := &interruptedBatch{}
+	cfg.ConnConfig.Tracer = cut
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	db := postgres.NewTestDatabase(pool)
+	if err := db.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	a := keyedAppend("1", 0, "cut", "added")
+	cut.armed.Store(true)
+	if _, err := db.AppendBatch(ctx, a); err == nil || cut.armed.Load() {
+		t.Fatal("the append missed the interruption")
+	}
+	count := func(want int) {
+		t.Helper()
+		var n int
+		if err := pool.QueryRow(ctx, "SELECT count(*) FROM urdr_events").Scan(&n); err != nil || n != want {
+			t.Fatalf("events=%d, %v, want %d", n, err, want)
+		}
+	}
+	count(0)
+	if _, err := db.AppendBatch(ctx, a); err != nil {
+		t.Fatal(err)
+	}
+	count(1)
+}
+
+func TestUniqueSweepPages(t *testing.T) {
+	ctx := t.Context()
+	calls := new(appendCalls)
+	pool := tracedPool(t, calls)
+	open := func() urdr.Cell {
+		cell, err := postgres.NewCell(ctx, pool, []string{"cart"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return cell
+	}
+	defer pool.Close()
+	c := open()
+	if _, err := c.SweepUnique(ctx, v.SweepUniqueRequest_builder{Poll: true}.Build()); err != nil {
+		t.Fatal(err)
+	}
+	calls.calls.Store(0)
+	for range 100 {
+		if _, err := c.SweepUnique(ctx, v.SweepUniqueRequest_builder{Poll: true}.Build()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := calls.calls.Load(); n != 0 {
+		t.Fatal("idle database calls", n)
+	}
+	values := make([]string, 160)
+	for i := range values {
+		values[i] = fmt.Sprint(i)
+	}
+	commit := func(ver uint64, claims []string, all bool) {
+		_, err := c.CommitAtomic(ctx, v.CommitAtomicRequest_builder{
+			Decisions: []*v.CommitDecisionRequest{v.CommitDecisionRequest_builder{Command: "reserve", CommandId: fmt.Sprint(ver), ExpectedVersion: ver, StreamType: "cart", StreamId: "one", Events: []*v.DecidedEvent{v.DecidedEvent_builder{EventCase: "add"}.Build()}}.Build()},
+			Uniques:   []*v.UniqueChange{v.UniqueChange_builder{Namespace: "sku", Claim: claims, ReleaseAll: all}.Build()},
+		}.Build())
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(want int) {
+		var n int
+		if err := pool.QueryRow(ctx, "SELECT count(*) FROM urdr_unique").Scan(&n); err != nil || n != want {
+			t.Fatal(n, want, err)
+		}
+	}
+	commit(0, values, false)
+	commit(1, nil, true)
+	check(160)
+	poll := func() {
+		page, err := c.SweepUnique(ctx, v.SweepUniqueRequest_builder{Poll: true}.Build())
+		if err != nil || !page.GetProgress() {
+			t.Fatal(page, err)
+		}
+	}
+	poll()
+	check(96)
+	c = open()
+	poll()
+	check(32)
+	poll()
+	check(0)
 }

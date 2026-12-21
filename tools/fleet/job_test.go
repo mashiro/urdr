@@ -231,7 +231,7 @@ func TestStandard(t *testing.T) {
 		if err := json.Unmarshal([]byte(read(".", "cart.json")), &c); err != nil {
 			t.Fatal(err)
 		}
-		c.DB.Count, c.App.Count, c.K6.Count, c.Otelop.Count = 2, 2, 2, telemetry
+		c.DB.Count, c.App.Count, c.K6.Count, c.Otelop.Count = 1, 2, 2, telemetry
 		c.App.Type = "m7i.xlarge"
 		r := run{root: t.TempDir(), start: time.Now(), cart: &c, layout: c}
 		if err := r.save("stop", r.start.Add(r.limit()-5*time.Minute).Unix()); err != nil {

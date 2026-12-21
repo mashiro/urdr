@@ -1,0 +1,357 @@
+package postgres
+
+import (
+	"context"
+
+	"math"
+	"slices"
+	"time"
+
+	"connectrpc.com/connect/v2"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/mashiro/urdr"
+	v "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/internal/cellatomic"
+	"github.com/mashiro/urdr/internal/cellstate"
+	"github.com/mashiro/urdr/store"
+)
+
+const seedLane = `INSERT INTO urdr_grants(name,shard,checkpoint)
+ SELECT $1,shard,CASE WHEN $2 THEN seq ELSE 0 END FROM urdr_shards
+ WHERE NOT EXISTS (SELECT FROM urdr_grants WHERE name=$1)
+ ORDER BY shard ON CONFLICT DO NOTHING`
+
+// Lock only the candidate subscriber lane. Appends never wait for a handler
+// and multiple workers can lease distinct shards of the same subscription.
+const claimLane = `
+WITH candidate AS (
+ SELECT g.shard, g.checkpoint, least(s.seq,g.checkpoint+256) AS stop FROM urdr_grants g JOIN urdr_shards s USING(shard)
+ WHERE g.name=$1 AND NOT g.paused AND g.checkpoint<s.seq
+ AND (g.grant_id IS NULL OR g.expires_at<=clock_timestamp())
+ ORDER BY g.issued_at NULLS FIRST,g.shard
+ LIMIT 1 FOR UPDATE OF g SKIP LOCKED
+)
+SELECT e.shard, e.seq, e.stream_type, e.stream_id, e.version, e.event_case, e.data, e.recorded_at,
+ e.command, e.run_id, e.caused_by, e.correlation_id, e.actor, e.trace_parent, coalesce(e.stored_at,e.recorded_at),
+ c.shard, c.stop
+FROM candidate c LEFT JOIN urdr_events e ON e.shard=c.shard AND e.seq>c.checkpoint AND e.seq<=c.stop
+ORDER BY e.seq`
+
+// The left join returns one empty row when all events have been deleted.
+// Capture the locked lane even then, so we can advance past those holes.
+type grantRow struct {
+	pgx.Rows
+	shard int16
+	stop  uint64
+}
+
+func (r *grantRow) Scan(fields ...any) error {
+	if r.RawValues()[0] == nil {
+		clear(fields)
+	}
+	return r.Rows.Scan(append(fields, &r.shard, &r.stop)...)
+}
+
+func (c *cell) Pull(ctx context.Context, r *v.PullRequest) (*v.PullResponse, error) {
+	d, err := c.pullDelivery(ctx, r.GetSubscriber())
+	return d.GetGrant(), err
+}
+
+func (c *cell) PullDelivery(ctx context.Context, r *v.PullDeliveryRequest) (*v.PullDeliveryResponse, error) {
+	return c.pullDelivery(ctx, r.GetSubscriber())
+}
+
+func (c *cell) pullDelivery(ctx context.Context, name string) (*v.PullDeliveryResponse, error) {
+	if !validName(name) {
+		return nil, invalidCellRequest()
+	}
+	var d *v.PullDeliveryResponse
+	err := c.db.runTx(ctx, func(tx pgx.Tx) error {
+		d = v.PullDeliveryResponse_builder{Grant: &v.PullResponse{}}.Build()
+		if _, err := tx.Exec(ctx, seedLane, name, false); err != nil {
+			return err
+		}
+		rows, err := tx.Query(ctx, claimLane, name)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		lane := grantRow{Rows: rows}
+		var records []*v.ClusterRecord
+		var budget cellatomic.PageBudget
+		for rows.Next() {
+			rec, err := c.db.scanRecord(&lane)
+			if err != nil {
+				return err
+			}
+			if rec.Seq == 0 {
+				break
+			}
+			e := c.clusterRecord(rec)
+			if !budget.Add(e) {
+				lane.stop = rec.Seq - 1
+				break
+			}
+			records = append(records, e)
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil || lane.stop == 0 {
+			return err
+		}
+		j := lane.shard
+		if len(records) == 0 {
+			_, err := tx.Exec(ctx, `UPDATE urdr_grants SET checkpoint=$3,grant_id=NULL,end_seq=NULL,expires_at=NULL WHERE name=$1 AND shard=$2`, name, j, lane.stop)
+			return err
+		}
+		// Store the byte-limited end once, while holding the original lane lock.
+		var id string
+		var epoch uint64
+		var failed, skipped bool
+		err = tx.QueryRow(ctx, `UPDATE urdr_grants SET grant_id=gen_random_uuid()::text,
+ issued_at=clock_timestamp(), expires_at=clock_timestamp()+interval '10 seconds',end_seq=$3
+ WHERE name=$1 AND shard=$2 RETURNING grant_id,epoch,failed,skips>0`, name, j, lane.stop).Scan(&id, &epoch, &failed, &skipped)
+		if err != nil {
+			return err
+		}
+		var keys []string
+		if failed {
+			keys = append(keys, cellstate.Failing(name))
+		}
+		if skipped {
+			for _, e := range records {
+				keys = append(keys, cellstate.SkipKey(name, e.GetPosition()))
+			}
+		}
+		grant := v.PullResponse_builder{GrantId: id, Records: records}.Build()
+		if len(keys) == 0 {
+			d = cellstate.Delivery(grant, epoch, nil, nil)
+			return nil
+		}
+		entries, err := readState(ctx, tx, int32(j), keys)
+		if err != nil {
+			return err
+		}
+		d = cellstate.Delivery(grant, epoch, entries[cellstate.Failing(name)], func(pos string) bool { return entries[cellstate.SkipKey(name, pos)] != nil })
+		return nil
+	})
+	if err != nil {
+		return nil, storageError(err)
+	}
+	return d, nil
+}
+
+func (c *cell) updateGrant(ctx context.Context, query, name, id string, args ...any) error {
+	if !validName(name) || !validName(id) {
+		return invalidCellRequest()
+	}
+	result, err := c.db.pool.Exec(ctx, query, append([]any{name, id}, args...)...)
+	if err != nil {
+		return storageError(err)
+	}
+	if result.RowsAffected() != 1 {
+		return connect.NewError(connect.CodeAborted, "stale or expired grant")
+	}
+	return nil
+}
+
+const currentGrant = ` WHERE name=$1 AND grant_id=$2 AND expires_at>clock_timestamp()`
+
+func (c *cell) RenewGrant(ctx context.Context, r *v.RenewGrantRequest) (*v.RenewGrantResponse, error) {
+	err := c.updateGrant(ctx, `UPDATE urdr_grants SET expires_at=clock_timestamp()+interval '10 seconds'`+currentGrant+
+		` AND issued_at>clock_timestamp()-interval '5 minutes'`, r.GetSubscriber(), r.GetGrantId())
+	if err != nil {
+		return nil, err
+	}
+	return v.RenewGrantResponse_builder{GrantId: r.GetGrantId()}.Build(), nil
+}
+
+const ackGrant = `UPDATE urdr_grants SET checkpoint=end_seq,grant_id=NULL,end_seq=NULL,expires_at=NULL` + currentGrant
+
+func (c *cell) Ack(ctx context.Context, r *v.AckRequest) (*v.AckResponse, error) {
+	var err error
+	if pos := r.GetThroughPosition(); pos != "" {
+		k, e := c.eventKey(pos)
+		if e != nil {
+			return nil, e
+		}
+		const prefix = `UPDATE urdr_grants SET checkpoint=$4,grant_id=NULL,end_seq=NULL,expires_at=NULL` + currentGrant +
+			` AND shard=$3 AND checkpoint<$4 AND $4<=end_seq AND EXISTS (SELECT FROM urdr_events WHERE shard=$3 AND seq=$4)`
+		err = c.updateGrant(ctx, prefix, r.GetSubscriber(), r.GetGrantId(), k.Shard, k.Seq)
+	} else {
+		err = c.updateGrant(ctx, ackGrant, r.GetSubscriber(), r.GetGrantId())
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &v.AckResponse{}, nil
+}
+
+func (c *cell) eventKey(position string) (store.EventKey, error) {
+	if _, err := c.ShardOf(position); err != nil {
+		return store.EventKey{}, err
+	}
+	key, err := store.ParseEventKey(position)
+	if err != nil || key.Seq > math.MaxInt64 {
+		return store.EventKey{}, invalidCellRequest()
+	}
+	return key, nil
+}
+
+func (c *cell) Passed(ctx context.Context, r *v.PassedRequest) (*v.PassedResponse, error) {
+	return cellatomic.Passed(ctx, r, c.passedOne)
+}
+
+func (c *cell) passedOne(ctx context.Context, r *v.PassedRequest) (*v.PassedResponse, error) {
+	if !validName(r.GetSubscriber()) {
+		return nil, invalidCellRequest()
+	}
+	key, err := c.eventKey(r.GetToken())
+	if err != nil {
+		return nil, err
+	}
+	var head, ack uint64
+	err = c.db.pool.QueryRow(ctx, `SELECT s.seq,coalesce(g.checkpoint,0) FROM urdr_shards s
+ LEFT JOIN urdr_grants g ON g.shard=s.shard AND g.name=$1 WHERE s.shard=$2`, r.GetSubscriber(), key.Shard).Scan(&head, &ack)
+	if err != nil {
+		return nil, storageError(err)
+	}
+	if key.Seq > head {
+		return nil, invalidCellRequest()
+	}
+	return v.PassedResponse_builder{Passed: ack >= key.Seq}.Build(), nil
+}
+
+func (c *cell) SubscriberProgress(ctx context.Context, names []string) ([]urdr.Progress, error) {
+	rows, err := c.db.pool.Query(ctx, `SELECT n.name,sum(s.seq)::bigint,sum(s.seq-coalesce(g.checkpoint,0))::bigint,coalesce(bool_or(g.paused),false),min(e.recorded_at),coalesce(sum(g.skips-g.retried),0)::bigint
+ FROM unnest($1::text[]) WITH ORDINALITY n(name,i) CROSS JOIN urdr_shards s
+ LEFT JOIN urdr_grants g ON g.name=n.name AND g.shard=s.shard
+ LEFT JOIN urdr_events e ON e.shard=s.shard AND e.seq=coalesce(g.checkpoint,0)+1
+ GROUP BY n.i,n.name ORDER BY n.i`, names)
+	if err != nil {
+		return nil, storageError(err)
+	}
+	defer rows.Close()
+	var out []urdr.Progress
+	for rows.Next() {
+		p := urdr.Progress{Source: c.source}
+		var oldest *time.Time
+		if err := rows.Scan(&p.Name, &p.TotalEvents, &p.Behind, &p.Paused, &oldest, &p.Skipped); err != nil {
+			return nil, storageError(err)
+		}
+		if oldest != nil {
+			p.Lag = max(0, time.Since(*oldest))
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
+func (c *cell) CaptureReplay(ctx context.Context, r *v.CaptureReplayRequest) (*v.CaptureReplayResponse, error) {
+	if typ := r.GetStreamType(); typ != "" && !slices.Contains(c.types, typ) {
+		return nil, invalidCellRequest()
+	}
+	heads, err := c.db.ShardHeads(ctx)
+	if err != nil {
+		return nil, storageError(err)
+	}
+	var cuts []*v.ReplayCut
+	for j, seq := range heads {
+		if seq == 0 {
+			continue
+		}
+		end := store.ScopePosition(c.source, store.EventKey{Shard: int16(j), Seq: seq}.String())
+		cuts = append(cuts, v.ReplayCut_builder{Source: c.source, Shard: int32(j), EndPosition: end}.Build())
+	}
+	return v.CaptureReplayResponse_builder{Cuts: cuts}.Build(), nil
+}
+
+// page scans at most 256 sequence numbers, including other stream types
+// and holes left by deleted streams.
+func (c *cell) page(ctx context.Context, j int16, after, end uint64, typ string) ([]*v.ClusterRecord, error) {
+	raw, err := c.db.ReadShardAfter(ctx, j, after, int(end-after))
+	if err != nil {
+		return nil, storageError(err)
+	}
+	var records []*v.ClusterRecord
+	for _, rec := range raw {
+		if rec.Seq > end {
+			break
+		}
+		if typ == "" || rec.Stream.Type == typ {
+			records = append(records, c.clusterRecord(rec))
+		}
+	}
+	return records, nil
+}
+
+func (c *cell) ReadReplay(ctx context.Context, r *v.ReadReplayRequest) (*v.ReadReplayResponse, error) {
+	typ := r.GetStreamType()
+	if r.GetSource() != c.source || typ != "" && !slices.Contains(c.types, typ) {
+		return nil, invalidCellRequest()
+	}
+	end, err := c.eventKey(r.GetEndPosition())
+	if err != nil || int32(end.Shard) != r.GetShard() {
+		return nil, invalidCellRequest()
+	}
+	var after uint64
+	if r.GetAfterPosition() != "" {
+		key, err := c.eventKey(r.GetAfterPosition())
+		if err != nil || key.Shard != end.Shard {
+			return nil, invalidCellRequest()
+		}
+		after = key.Seq
+	}
+	if after >= end.Seq {
+		return v.ReadReplayResponse_builder{NextPosition: r.GetEndPosition(), Done: true}.Build(), nil
+	}
+	limit := uint64(r.GetLimit())
+	if limit == 0 || limit > 256 {
+		limit = 256
+	}
+	stop := min(end.Seq, after+limit)
+	records, err := c.page(ctx, end.Shard, after, stop, typ)
+	if err != nil {
+		return nil, err
+	}
+	if page := cellatomic.Page(records); len(page) < len(records) {
+		return v.ReadReplayResponse_builder{Records: page, NextPosition: page[len(page)-1].GetPosition()}.Build(), nil
+	}
+	next := store.ScopePosition(c.source, store.EventKey{Shard: end.Shard, Seq: stop}.String())
+	return v.ReadReplayResponse_builder{Records: records, NextPosition: next, Done: stop == end.Seq}.Build(), nil
+}
+
+func (c *cell) StartSubscriber(ctx context.Context, r *v.StartSubscriberRequest) (*v.StartSubscriberResponse, error) {
+	if !validName(r.GetSubscriber()) {
+		return nil, invalidCellRequest()
+	}
+	if _, err := c.db.pool.Exec(ctx, seedLane, r.GetSubscriber(), r.GetFromNow()); err != nil {
+		return nil, storageError(err)
+	}
+	return &v.StartSubscriberResponse{}, nil
+}
+
+func (c *cell) PauseSubscriber(ctx context.Context, r *v.PauseSubscriberRequest) (*v.PauseSubscriberResponse, error) {
+	if !validName(r.GetSubscriber()) {
+		return nil, invalidCellRequest()
+	}
+	err := c.db.runTx(ctx, func(tx pgx.Tx) error {
+		result, err := tx.Exec(ctx, `INSERT INTO urdr_grants(name,shard,paused,epoch)
+ SELECT $1,shard,$2,1 FROM urdr_shards WHERE $2 OR EXISTS(SELECT FROM urdr_grants WHERE name=$1) ORDER BY shard
+ ON CONFLICT(name,shard) DO UPDATE SET paused=excluded.paused,epoch=urdr_grants.epoch+1 WHERE urdr_grants.paused<>excluded.paused`, r.GetSubscriber(), r.GetPaused())
+		if err != nil {
+			return err
+		}
+		if result.RowsAffected() == 0 {
+			return connect.NewError(connect.CodeFailedPrecondition, "subscriber already in requested state")
+		}
+		return applyStateTx(ctx, tx, cellstate.Control(r.GetSubscriber(), r.GetActor(), r.GetPaused()))
+	})
+	if err != nil {
+		if connect.CodeOf(err) != connect.CodeUnknown {
+			return nil, err
+		}
+		return nil, storageError(err)
+	}
+	return &v.PauseSubscriberResponse{}, nil
+}

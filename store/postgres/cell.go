@@ -2,171 +2,216 @@ package postgres
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
-	"net/url"
-	"strings"
+	"slices"
 	"sync/atomic"
 	"time"
 
+	"github.com/mashiro/urdr/internal/cellatomic"
+
+	"connectrpc.com/connect/v2"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/mashiro/urdr"
+	"github.com/mashiro/urdr/internal/logposition"
 )
 
-// ErrDirectoryUnavailable indicates that a restarted cell has not verified
-// its directory yet. Previously replicated routes remain usable.
-var ErrDirectoryUnavailable = errors.New("postgres: directory unavailable")
-
-// CellConfig describes just the local member. Endpoint is a stable service
-// URL shared by all replicas of this cell, never a database connection string.
-type CellConfig struct {
-	Domain, StreamType string
-	Name, Endpoint     string
-	// Buckets sets the immutable partition count. Zero selects 1024.
-	Buckets int
+type cell struct {
+	logposition.Log
+	db        *database
+	source    string
+	types     []string
+	nextPurge atomic.Int64
+	nextSweep atomic.Int64
 }
 
-// Cell discovers service addresses through a shared directory. Only the local
-// store and directory are accessible to its background workers.
-type Cell struct {
-	renewed               time.Time
-	offline               atomic.Bool
-	reachable             atomic.Bool
-	cfg                   CellConfig
-	dir, local            *Store
-	source, directory     string
-	cancel                context.CancelFunc
-	stopped               chan struct{}
-	ownsPools             bool
-	moveWake, replicaWake chan struct{}
-}
-
-// JoinCell enrolls a local database and advertises its endpoint after enrollment.
-// Use a service lifetime context. All replicas must advertise the same endpoint.
-func JoinCell(ctx context.Context, dir, local *Store, cfg CellConfig) (*Cell, error) {
-	u, err := url.Parse(cfg.Endpoint)
-	if err != nil || u.Hostname() == "" || (u.Scheme != "http" && u.Scheme != "https") || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
-		return nil, errors.New("postgres: cell endpoint must be an HTTP(S) service URL without credentials, query or fragment")
-	}
-	return joinCell(ctx, ctx, dir, local, cfg)
-}
-
-// A storage member has no service endpoint. Only JoinCell accepts a URL.
-func joinCell(ctx, lifetime context.Context, dir, local *Store, cfg CellConfig) (*Cell, error) {
-	if dir == nil || local == nil || cfg.Domain == "" || cfg.StreamType == "" || cfg.Name == "" {
-		return nil, errors.New("postgres: directory, local database, domain, stream type and cell name required")
-	}
-	if cfg.Buckets == 0 {
-		cfg.Buckets = 1024
-	}
-	if cfg.Buckets < 1 || cfg.Buckets > 65536 {
-		return nil, errors.New("postgres: bucket count must be between 1 and 65536")
-	}
-	cfg.Endpoint = strings.TrimRight(cfg.Endpoint, "/")
-	source, err := partitionSource(ctx, local)
+// OpenCell opens a dedicated pool and initializes one log serving streamTypes.
+// The caller closes the returned cell.
+func OpenCell(ctx context.Context, connString string, streamTypes []string, opts ...Option) (urdr.Cell, error) {
+	db, err := openDatabase(ctx, connString, opts...)
 	if err != nil {
 		return nil, err
 	}
-	probe, cancel := context.WithTimeout(ctx, 2*time.Second)
-	directory, err := partitionSource(probe, dir)
-	if err != nil && dir.pool.Ping(probe) == nil {
-		cancel()
-		return nil, err
-	}
-	cancel()
+	c, err := bindCell(ctx, db, streamTypes)
 	if err != nil {
-		return resumeCell(ctx, lifetime, dir, local, cfg, source, err)
-	}
-	if directory == source {
-		return nil, errors.New("postgres: directory and cell need distinct databases")
-	}
-	p := partitionDomain{storage: cfg.Endpoint == "", buckets: cfg.Buckets, dir: dir, domain: cfg.Domain, typ: cfg.StreamType, shards: local.shards}
-	if err := p.enroll(ctx, local, cfg.Name, directory, source); err != nil {
+		db.Close()
 		return nil, err
-	}
-	tag, err := dir.pool.Exec(ctx, `UPDATE urdr_cells SET endpoint=$3,address_version=address_version+1,live_until=now()+interval '10 seconds' WHERE domain=$1 AND cell=$2 AND (endpoint<>$3 OR live_until IS NULL)
- RETURNING pg_notify('urdr_cell_changes','')`, cfg.Domain, cfg.Name, cfg.Endpoint)
-	if err != nil {
-		return nil, err
-	}
-	if _, err := local.pool.Exec(ctx, `INSERT INTO urdr_meta(key,value) VALUES('partition_endpoint',$1)
- ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value WHERE urdr_meta.value<>EXCLUDED.value`, cfg.Endpoint); err != nil {
-		return nil, err
-	}
-	c, worker := newCell(lifetime, dir, local, cfg, source, directory)
-	for {
-		more, err := c.syncRoutes(ctx)
-		if err != nil {
-			c.cancel()
-			return nil, err
-		}
-		if !more {
-			break
-		}
-	}
-	go c.run(worker)
-	if tag.RowsAffected() > 0 {
-		key := ""
-		if err := c.waitPublished(ctx, &key); err != nil {
-			c.Close()
-			return nil, err
-		}
 	}
 	return c, nil
 }
 
-func newCell(ctx context.Context, dir, local *Store, cfg CellConfig, source, directory string) (*Cell, context.Context) {
-	local.cellReads.Store(true)
-	worker, cancel := context.WithCancel(ctx)
-	c := &Cell{cfg: cfg, dir: dir, local: local, source: source, directory: directory, cancel: cancel, stopped: make(chan struct{}), moveWake: make(chan struct{}, 1), replicaWake: make(chan struct{}, 1)}
-	return c, worker
+// NewCell initializes a cell on pool. On success the cell owns the pool.
+func NewCell(ctx context.Context, pool *pgxpool.Pool, streamTypes []string, opts ...Option) (urdr.Cell, error) {
+	return bindCell(ctx, newStore(pool, newOptions(opts)), streamTypes)
 }
 
-// Close stops local work. The durable owner and service address survive a
-// process restart. It closes pools created by OpenCell. For JoinCell the
-// caller closes both pools after Close returns.
-func (c *Cell) Close() {
-	c.cancel()
-	<-c.stopped
-	if c.ownsPools {
-		c.local.Close()
-		c.dir.Close()
-	}
+func validName(s string) bool {
+	return cellatomic.ValidName(s)
 }
 
-// WaitRebalanced waits for this cell's inbound redistribution to finish.
-func (c *Cell) WaitRebalanced(ctx context.Context) error {
-	if c.offline.Load() {
-		return ErrDirectoryUnavailable
+func bindCell(ctx context.Context, db *database, streamTypes []string) (urdr.Cell, error) {
+	types := slices.Clone(streamTypes)
+	slices.Sort(types)
+	if len(types) == 0 {
+		return nil, errors.New("postgres: cell requires stream types")
 	}
-	for {
-		var pending bool
-		if err := c.dir.pool.QueryRow(ctx, `SELECT rebalance FROM urdr_cells WHERE domain=$1 AND cell=$2`, c.cfg.Domain, c.cfg.Name).Scan(&pending); err != nil {
+	for i, typ := range types {
+		if !validName(typ) || i > 0 && types[i-1] == typ {
+			return nil, errors.New("postgres: invalid or duplicate stream type")
+		}
+	}
+
+	c := &cell{db: db, types: types}
+	if err := c.Migrate(ctx); err != nil {
+		return nil, err
+	}
+	c.source = *db.source.Load()
+	c.Log = logposition.Sequence(c.source, db.shards)
+	return c, nil
+}
+
+func (c *cell) Close() error          { c.db.Close(); return nil }
+func (c *cell) StreamTypes() []string { return slices.Clone(c.types) }
+
+func (c *cell) Check(ctx context.Context) error {
+	var source, types string
+	err := c.db.pool.QueryRow(ctx, `SELECT s.value,t.value FROM urdr_meta s, urdr_meta t WHERE s.key='source_id' AND t.key='cell_types'`).Scan(&source, &types)
+	if err != nil {
+		return err
+	}
+	if source != c.source || types != c.typeConfig() {
+		return errors.New("postgres: cell binding changed")
+	}
+	return nil
+}
+
+func (c *cell) typeConfig() string {
+	data, _ := json.Marshal(c.types)
+	return string(data)
+}
+
+// Migrate serializes the first binding with schema changes. Legacy command
+// keys are global and cannot safely be replayed as per-stream decisions.
+func (c *cell) Migrate(ctx context.Context) error {
+	if err := c.db.Migrate(ctx); err != nil {
+		return err
+	}
+	if c.source != "" && *c.db.source.Load() != c.source {
+		return errors.New("postgres: cell source changed")
+	}
+	return pgx.BeginFunc(ctx, c.db.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(1970431090)"); err != nil {
 			return err
 		}
-		if !pending {
-			return c.waitPublished(ctx, nil)
+		if _, err := tx.Exec(ctx, `CREATE TABLE IF NOT EXISTS urdr_cell_state (
+ shard int2 NOT NULL, key text COLLATE "C" NOT NULL, version int8 NOT NULL, value bytea,
+ PRIMARY KEY(shard,key))`); err != nil {
+			return err
 		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-c.stopped:
-			return context.Canceled
-		case <-time.After(20 * time.Millisecond):
+		var current string
+		err := tx.QueryRow(ctx, "SELECT value FROM urdr_meta WHERE key='cell_types'").Scan(&current)
+		if err == nil {
+			if current != c.typeConfig() {
+				return errors.New("postgres: cell stream types do not match the database")
+			}
+			_, err = tx.Exec(ctx, `ALTER TABLE urdr_grants ADD COLUMN IF NOT EXISTS paused boolean NOT NULL DEFAULT false,
+ ADD COLUMN IF NOT EXISTS epoch int8 NOT NULL DEFAULT 0,
+ ADD COLUMN IF NOT EXISTS failed boolean NOT NULL DEFAULT false,
+ ADD COLUMN IF NOT EXISTS skips int8 NOT NULL DEFAULT 0,
+ ADD COLUMN IF NOT EXISTS retried int8 NOT NULL DEFAULT 0`)
+			return err
 		}
-	}
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		var legacy, unknown bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM urdr_commands WHERE key NOT LIKE 'g.%'),
+ EXISTS(SELECT FROM urdr_streams WHERE NOT (stream_type=ANY($1::text[])))`, c.types).Scan(&legacy, &unknown); err != nil {
+			return err
+		}
+		if legacy {
+			return errors.New("postgres: legacy command outcomes cannot be replayed by a Cell")
+		}
+		if unknown {
+			return errors.New("postgres: cell configuration omits stored stream types")
+		}
+		if _, err := tx.Exec(ctx, `CREATE TABLE urdr_grants (
+ name text NOT NULL, shard int2 NOT NULL, checkpoint int8 NOT NULL DEFAULT 0,
+ paused boolean NOT NULL DEFAULT false, epoch int8 NOT NULL DEFAULT 0,
+ failed boolean NOT NULL DEFAULT false, skips int8 NOT NULL DEFAULT 0, retried int8 NOT NULL DEFAULT 0,
+ grant_id text, end_seq int8, issued_at timestamptz, expires_at timestamptz,
+ PRIMARY KEY(name,shard), UNIQUE(grant_id)
+ );
+ ALTER TABLE urdr_commands ADD CONSTRAINT urdr_cell_command_key CHECK (key LIKE 'c.%' OR key LIKE 'g.%')`); err != nil {
+			return err
+		}
+		if err := bindLegacyProgress(ctx, tx); err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `INSERT INTO urdr_meta(key,value) VALUES('cell_types',$1)`, c.typeConfig())
+		return err
+	})
 }
 
-// ResolveEndpoint resolves even unseen IDs from the local bucket map.
-// A retired or staged local owner must never serve a stale assignment.
-func (c *Cell) ResolveEndpoint(ctx context.Context, key string) (string, string, error) {
-	if key == "" {
-		return "", "", errors.New("postgres: empty partition key")
+// bindLegacyProgress runs only on the first binding. Existing subscriber
+// positions and pauses are compatible. Refuse any other durable work that
+// the Cell would otherwise leave invisible. Never drop a legacy table.
+func bindLegacyProgress(ctx context.Context, tx pgx.Tx) error {
+	names := []string{"urdr_steps", "urdr_schedule", "urdr_timers", "urdr_failures", "urdr_skipped", "urdr_requests", "urdr_followers", "urdr_paused"}
+	var present []string
+	if err := tx.QueryRow(ctx, `SELECT ARRAY(SELECT name FROM unnest($1::text[]) name WHERE to_regclass(name) IS NOT NULL)`, names).Scan(&present); err != nil {
+		return err
 	}
-	var owner, endpoint string
-	err := c.local.pool.QueryRow(ctx, `SELECT r.owner,p.endpoint FROM urdr_route_replica r
- JOIN urdr_peer_replica p ON p.cell=r.owner WHERE r.partition_key=urdr_partition_id($1)
- AND (r.owner<>$2 OR EXISTS(SELECT FROM urdr_partitions WHERE stream_type=$3 AND stream_id=r.partition_key AND state='active'))`, key, c.cfg.Name, c.cfg.StreamType).Scan(&owner, &endpoint)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return "", "", ErrMoving
+	for _, name := range present {
+		if name == "urdr_followers" || name == "urdr_paused" {
+			continue
+		}
+		var work bool
+		if err := tx.QueryRow(ctx, "SELECT EXISTS(SELECT FROM "+pgx.Identifier{name}.Sanitize()+")").Scan(&work); err != nil {
+			return err
+		}
+		if work {
+			return errors.New("postgres: legacy reactor state cannot be opened by a Cell")
+		}
 	}
-	return owner, endpoint, err
+	if slices.Contains(present, "urdr_followers") {
+		if _, err := tx.Exec(ctx, `INSERT INTO urdr_grants(name,shard,checkpoint)
+ SELECT n.name,s.shard,coalesce(f.seq,0) FROM (SELECT DISTINCT name FROM urdr_followers) n
+ CROSS JOIN urdr_shards s LEFT JOIN urdr_followers f ON f.name=n.name AND f.shard=s.shard`); err != nil {
+			return err
+		}
+	}
+	if slices.Contains(present, "urdr_paused") {
+		_, err := tx.Exec(ctx, `INSERT INTO urdr_grants(name,shard,paused)
+ SELECT p.name,s.shard,true FROM urdr_paused p CROSS JOIN urdr_shards s
+ ON CONFLICT(name,shard) DO UPDATE SET paused=true`)
+		return err
+	}
+	return nil
+}
+
+func (c *cell) accepts(typ, id string) bool {
+	_, ok := slices.BinarySearch(c.types, typ)
+	return ok && validName(id)
+}
+
+func invalidCellRequest() error {
+	return connect.NewError(connect.CodeInvalidArgument, "invalid cell request")
+}
+
+// purgeOutcomes bounds cleanup work per call, including unkeyed retries.
+func (c *cell) purgeOutcomes(ctx context.Context) {
+	now := time.Now()
+	next := c.nextPurge.Load()
+	if next > now.UnixNano() || !c.nextPurge.CompareAndSwap(next, now.Add(time.Minute).UnixNano()) {
+		return
+	}
+	result, err := c.db.pool.Exec(ctx, `DELETE FROM urdr_commands WHERE ctid IN (
+ SELECT ctid FROM urdr_commands WHERE (key LIKE 'g.%' AND recorded_at < $2)
+ OR (key LIKE 'c.%' AND recorded_at < $1) LIMIT 4096 FOR UPDATE SKIP LOCKED)`, outcomeCutoff(c.db.retention), outcomeCutoff(c.retention(true)))
+	if err != nil || result.RowsAffected() == 4096 {
+		c.nextPurge.Store(0)
+	}
 }

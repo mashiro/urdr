@@ -1,0 +1,363 @@
+// Package celltest exercises the storage contract shared by Cell implementations.
+package celltest
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"google.golang.org/protobuf/proto"
+
+	"connectrpc.com/connect/v2"
+	"github.com/mashiro/urdr"
+	v "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/store"
+)
+
+// Run checks a fresh cell serving the cart stream type.
+func Run(t *testing.T, c urdr.Cell) {
+	t.Helper()
+	ctx := t.Context()
+	if err := c.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Check(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if c.Shards() < 1 {
+		t.Fatal("no shards")
+	}
+	types := c.StreamTypes()
+	if len(types) != 1 || types[0] != "cart" {
+		t.Fatal(types)
+	}
+	types[0] = "other"
+	if c.StreamTypes()[0] != "cart" {
+		t.Fatal("mutable stream types")
+	}
+	t.Run("limits", func(t *testing.T) { checkLimits(t, c) })
+	ev := v.DecidedEvent_builder{EventCase: "added", Data: []byte{1}}.Build()
+	req := v.CommitDecisionRequest_builder{StreamType: "cart", StreamId: "a", Command: "add", CommandId: "k", Events: []*v.DecidedEvent{ev, ev}}.Build()
+	out, err := c.CommitDecision(ctx, req)
+	if err != nil || out.GetVersion() != 2 || out.GetToken() == "" {
+		t.Fatal(out, err)
+	}
+	again, err := c.CommitDecision(ctx, req)
+	if err != nil || !again.GetReplayed() || again.GetToken() != out.GetToken() {
+		t.Fatal(again, err)
+	}
+	lookup, err := c.LookupDecision(ctx, v.LookupDecisionRequest_builder{StreamType: "cart", StreamId: "a", Command: "add", CommandId: "k"}.Build())
+	if err != nil || lookup.GetOutcome().GetToken() != out.GetToken() {
+		t.Fatal(lookup, err)
+	}
+	req.SetPayload([]byte{1})
+	if _, err = c.CommitDecision(ctx, req); connect.CodeOf(err) != connect.CodeInvalidArgument {
+		t.Fatal("conflicting payload", err)
+	}
+	req.SetCommandId("another")
+	if _, err = c.CommitDecision(ctx, req); connect.CodeOf(err) != connect.CodeAborted {
+		t.Fatal("stale head", err)
+	}
+	h, err := c.ReadHistory(ctx, v.ReadHistoryRequest_builder{StreamType: "cart", StreamId: "a"}.Build())
+	if err != nil || len(h.GetRecords()) != 2 || h.GetThroughVersion() != 2 {
+		t.Fatal(h, err)
+	}
+	missing := v.ReadHistoryRequest_builder{StreamType: "cart", StreamId: "a", ThroughVersion: 3, AfterVersion: 3}.Build()
+	if _, err := c.ReadHistory(ctx, missing); connect.CodeOf(err) != connect.CodeOutOfRange {
+		t.Fatal("version beyond head", err)
+	}
+	p, q := h.GetRecords()[0].GetPosition(), h.GetRecords()[1].GetPosition()
+	if q != out.GetToken() {
+		t.Fatal("token is not the last position")
+	}
+	checkPositions(t, c, p, q)
+	page, err := c.ReadStreamPage(ctx, v.ReadStreamPageRequest_builder{StreamType: "cart", StreamId: "a", Limit: 1}.Build())
+	if err != nil || !page.GetMore() || len(page.GetRecords()) != 1 || page.GetRecords()[0].GetPosition() != p {
+		t.Fatal(page, err)
+	}
+	checkDelivery(t, c, q)
+	cuts, err := c.CaptureReplay(ctx, v.CaptureReplayRequest_builder{StreamType: "cart"}.Build())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var positions []string
+	for _, cut := range cuts.GetCuts() {
+		if cut.GetEndPosition() == "" {
+			continue
+		}
+		r, err := c.ReadReplay(ctx, v.ReadReplayRequest_builder{StreamType: "cart", Source: cut.GetSource(), Shard: cut.GetShard(), EndPosition: cut.GetEndPosition(), Limit: 10}.Build())
+		if err != nil || !r.GetDone() {
+			t.Fatal(r, err)
+		}
+		for _, rec := range r.GetRecords() {
+			positions = append(positions, rec.GetPosition())
+		}
+	}
+	if len(positions) != 2 || positions[0] != p || positions[1] != q {
+		t.Fatal(positions)
+	}
+	checkInspection(t, c, p, q)
+	checkState(t, c)
+	checkSubscribers(t, c, q)
+}
+
+func checkPositions(t *testing.T, c urdr.Cell, p, q string) {
+	t.Helper()
+	j, err := c.ShardOf(p)
+	if err != nil || j < 0 || j >= c.Shards() {
+		t.Fatal(j, err)
+	}
+	if k, err := c.ShardOf(q); err != nil || j != k {
+		t.Fatal(k, err)
+	}
+	for _, tc := range []struct {
+		a, b string
+		want int
+	}{{p, q, -1}, {q, p, 1}, {q, q, 0}} {
+		if got, ok := c.ComparePositions(tc.a, tc.b); !ok || got != tc.want {
+			t.Fatal(got, ok)
+		}
+	}
+	src, local, err := store.PositionSource(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{"", "bad", store.ScopePosition(src+"x", local), store.ScopePosition(src, "bad")} {
+		if _, err := c.ShardOf(bad); connect.CodeOf(err) != connect.CodeInvalidArgument {
+			t.Fatal(bad, err)
+		}
+		if _, ok := c.ComparePositions(p, bad); ok {
+			t.Fatal(bad)
+		}
+	}
+}
+
+func checkDelivery(t *testing.T, c urdr.Cell, token string) {
+	t.Helper()
+	ctx := t.Context()
+	const sub = "audit"
+	check := func(passed bool, behind uint64) {
+		t.Helper()
+		got, err := c.Passed(ctx, v.PassedRequest_builder{Subscriber: sub, Token: token}.Build())
+		if err != nil || got.GetPassed() != passed {
+			t.Fatal(got, err)
+		}
+		ps, err := c.SubscriberProgress(ctx, []string{sub})
+		if err != nil || len(ps) != 1 || ps[0].Name != sub || ps[0].Source == "" || ps[0].TotalEvents != 2 || ps[0].Behind != behind {
+			t.Fatal(ps, err)
+		}
+	}
+	check(false, 2)
+	grant, err := c.Pull(ctx, v.PullRequest_builder{Subscriber: sub}.Build())
+	if err != nil || len(grant.GetRecords()) != 2 || grant.GetGrantId() == "" {
+		t.Fatal(grant, err)
+	}
+	renewed, err := c.RenewGrant(ctx, v.RenewGrantRequest_builder{Subscriber: sub, GrantId: grant.GetGrantId()}.Build())
+	if err != nil || renewed.GetGrantId() == "" {
+		t.Fatal(renewed, err)
+	}
+	if _, err = c.Ack(ctx, v.AckRequest_builder{Subscriber: sub, GrantId: renewed.GetGrantId()}.Build()); err != nil {
+		t.Fatal(err)
+	}
+	check(true, 0)
+}
+
+func checkSubscribers(t *testing.T, c urdr.Cell, token string) {
+	t.Helper()
+	ctx := t.Context()
+	start := func(name string, now bool) {
+		t.Helper()
+		if _, err := c.StartSubscriber(ctx, v.StartSubscriberRequest_builder{Subscriber: name, FromNow: now}.Build()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	start("new", true)
+	start("new", false)
+	passed, err := c.Passed(ctx, v.PassedRequest_builder{Subscriber: "new", Token: token}.Build())
+	if err != nil || !passed.GetPassed() {
+		t.Fatal(passed, err)
+	}
+	const sub = "race"
+	start(sub, false)
+	start(sub, true)
+	pull := func() (*v.PullResponse, error) { return c.Pull(ctx, v.PullRequest_builder{Subscriber: sub}.Build()) }
+	pause := func(paused bool) {
+		t.Helper()
+		if _, err := c.PauseSubscriber(ctx, v.PauseSubscriberRequest_builder{Subscriber: sub, Paused: paused}.Build()); err != nil {
+			t.Fatal(err)
+		}
+		ps, err := c.SubscriberProgress(ctx, []string{sub})
+		if err != nil || len(ps) != 1 || ps[0].Paused != paused {
+			t.Fatal(ps, err)
+		}
+	}
+	active, err := pull()
+	if err != nil || active.GetGrantId() == "" {
+		t.Fatal(active, err)
+	}
+	pause(true)
+	if _, err := c.PauseSubscriber(ctx, v.PauseSubscriberRequest_builder{Subscriber: sub, Paused: true}.Build()); connect.CodeOf(err) != connect.CodeFailedPrecondition {
+		t.Fatal("duplicate pause", err)
+	}
+	ack := func(g *v.PullResponse) {
+		t.Helper()
+		if _, err := c.Ack(ctx, v.AckRequest_builder{Subscriber: sub, GrantId: g.GetGrantId()}.Build()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ack(active)
+	add := func(id string) {
+		t.Helper()
+		_, err := c.CommitDecision(ctx, v.CommitDecisionRequest_builder{StreamType: "cart", StreamId: id, Command: "add", CommandId: "k", Events: []*v.DecidedEvent{v.DecidedEvent_builder{EventCase: "added", Data: []byte{1}}.Build()}}.Build())
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	add("b")
+	blocked := func() {
+		t.Helper()
+		if g, err := pull(); err != nil || g.GetGrantId() != "" || len(g.GetRecords()) != 0 {
+			t.Fatal("grant while paused", g, err)
+		}
+	}
+	blocked()
+	pause(false)
+	// Pull and pause race for the same lane. A grant that won the race
+	// remains valid, but no later pull may acquire the next event.
+	ready := make(chan struct{})
+	var racing *v.PullResponse
+	var raceErr error
+	go func() { defer close(ready); racing, raceErr = pull() }()
+	pause(true)
+	<-ready
+	if raceErr != nil {
+		t.Fatal(raceErr)
+	}
+	if racing.GetGrantId() != "" {
+		ack(racing)
+	}
+	add("c")
+	blocked()
+	pause(false)
+	if g, err := pull(); err != nil || g.GetGrantId() == "" {
+		t.Fatal("no grant after resume", g, err)
+	}
+}
+
+func checkInspection(t *testing.T, c urdr.Cell, p, q string) {
+	t.Helper()
+	ctx := t.Context()
+	one, err := c.ReadEvent(ctx, v.ReadEventRequest_builder{Position: p}.Build())
+	if err != nil || one.GetRecord().GetPosition() != p || one.GetRecord().GetVersion() != 1 {
+		t.Fatal(one, err)
+	}
+	latest, err := c.ReadLatest(ctx, v.ReadLatestRequest_builder{StreamType: "cart", Limit: 1}.Build())
+	if err != nil || len(latest.GetRecords()) != 1 || latest.GetRecords()[0].GetPosition() != q || len(latest.GetCuts()) != 1 {
+		t.Fatal(latest, err)
+	}
+	cut := latest.GetCuts()[0]
+	page, err := c.ReadLatest(ctx, v.ReadLatestRequest_builder{Page: v.ReadReplayRequest_builder{Source: cut.GetSource(), Shard: cut.GetShard(), AfterPosition: p, EndPosition: cut.GetEndPosition()}.Build()}.Build())
+	if err != nil || !page.GetPage().GetDone() || len(page.GetPage().GetRecords()) != 1 || page.GetPage().GetRecords()[0].GetPosition() != q {
+		t.Fatal(page, err)
+	}
+	heads, err := c.ListStreams(ctx, v.Inspection_ListStreamsRequest_builder{StreamType: "cart", IdPrefix: "a", Limit: 1}.Build())
+	if err != nil || len(heads.GetStreams()) != 1 || heads.GetStreams()[0].GetVersion() != 2 || heads.GetStreams()[0].GetStreamId() != "a" || !heads.GetStreams()[0].HasUpdatedAt() {
+		t.Fatal(heads, err)
+	}
+	for _, limit := range []uint32{1, 2} {
+		a, err := c.ReadActivity(ctx, v.ReadActivityRequest_builder{SinceMicros: time.Now().Add(-time.Minute).UnixMicro(), BucketNanos: int64(time.Hour), Limit: limit}.Build())
+		if err != nil || a.GetTotalEvents() != 2 || a.GetPartial() != (limit == 1) || len(a.GetCounts()) != 1 || a.GetCounts()[0].GetCount() != limit || a.GetCounts()[0].GetEvent() != "added" {
+			t.Fatal(a, err)
+		}
+	}
+}
+
+func checkState(t *testing.T, c urdr.Cell) {
+	t.Helper()
+	ctx := t.Context()
+	apply := func(changes ...*v.StateChange) error {
+		_, err := c.ApplyState(ctx, v.ApplyStateRequest_builder{Changes: changes}.Build())
+		return err
+	}
+	put := func(k string, data []byte, version int64) *v.StateChange {
+		return v.StateChange_builder{Key: k, Value: data, IfVersion: version}.Build()
+	}
+	get := func(shard int32, keys ...string) []*v.StateEntry {
+		t.Helper()
+		res, err := c.GetState(ctx, v.GetStateRequest_builder{Shard: shard, Keys: keys}.Build())
+		if err != nil || len(res.GetEntries()) != len(keys) {
+			t.Fatal(res, err)
+		}
+		return res.GetEntries()
+	}
+	if got := get(0, "step/b")[0]; got.GetVersion() != 0 || got.GetKey() != "step/b" {
+		t.Fatal(got)
+	}
+	large := make([]byte, 150000)
+	large[149999] = 9
+	if err := apply(put("step/b", large, 0), put("step/a", nil, -1), put("timer/a", nil, 0)); err != nil {
+		t.Fatal(err)
+	}
+	large[0] = 5
+	if err := apply(put("step/c", nil, 0), put("step/b", nil, 0)); connect.CodeOf(err) != connect.CodeAborted {
+		t.Fatal(err)
+	}
+	got := get(0, "step/c", "step/b", "timer/a")
+	if got[0].GetVersion() != 0 || got[1].GetVersion() != 1 || len(got[1].GetValue()) != 150000 || got[1].GetValue()[0] != 0 || got[1].GetValue()[149999] != 9 || got[2].GetVersion() != 1 {
+		t.Fatal("atomic state change or large value mismatch")
+	}
+	for _, after := range []string{"", "step/a"} {
+		out, err := c.ScanState(ctx, v.ScanStateRequest_builder{Prefix: "step/", After: after, Limit: 1}.Build())
+		if err != nil || len(out.GetEntries()) != 1 || out.GetEntries()[0].GetKey() <= after || out.GetEntries()[0].GetKey() > "step/b" {
+			t.Fatal(out, err)
+		}
+	}
+	if c.Shards() > 1 && get(1, "step/b")[0].GetVersion() != 0 {
+		t.Fatal("state crossed shards")
+	}
+	errs := make(chan error, 2)
+	for range 2 {
+		go func() { errs <- apply(put("step/b", []byte{2}, 1)) }()
+	}
+	a, b := <-errs, <-errs
+	if a == nil {
+		a, b = b, a
+	}
+	if b != nil || connect.CodeOf(a) != connect.CodeAborted || get(0, "step/b")[0].GetVersion() != 2 {
+		t.Fatal(a, b)
+	}
+	if err := apply(v.StateChange_builder{Key: "step/b", Delete: true, IfVersion: 2}.Build()); err != nil || get(0, "step/b")[0].GetVersion() != 0 {
+		t.Fatal(err)
+	}
+	if _, err := c.ScanState(ctx, v.ScanStateRequest_builder{Shard: int32(c.Shards()), Limit: 1}.Build()); connect.CodeOf(err) != connect.CodeInvalidArgument {
+		t.Fatal(err)
+	}
+}
+
+func checkLimits(t *testing.T, c urdr.Cell) {
+	ctx := t.Context()
+	for _, id := range []string{"x\x00y", strings.Repeat("x", 513), "\xff"} {
+		if _, err := c.ReadHistory(ctx, v.ReadHistoryRequest_builder{StreamType: "cart", StreamId: id}.Build()); err == nil || id != "\xff" && connect.CodeOf(err) != connect.CodeInvalidArgument {
+			t.Errorf("invalid id of length %d: %v", len(id), err)
+		}
+	}
+	if _, err := c.ReadHistory(ctx, v.ReadHistoryRequest_builder{StreamType: "cart", StreamId: strings.Repeat("x", 512)}.Build()); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ count, size, limit int }{{257, 1, 256}, {1, 70000, 65536}, {18, 60000, 1048576}} {
+		e := v.DecidedEvent_builder{EventCase: "added", Data: make([]byte, tc.size)}.Build()
+		events := make([]*v.DecidedEvent, tc.count)
+		for i := range events {
+			events[i] = e
+		}
+		_, err := c.CommitDecision(ctx, v.CommitDecisionRequest_builder{StreamType: "cart", StreamId: "limits", Command: "add", CommandId: "k", Events: events}.Build())
+		actual := tc.count
+		if tc.size > 1 {
+			actual *= proto.Size(e)
+		}
+		if connect.CodeOf(err) != connect.CodeInvalidArgument || !strings.Contains(err.Error(), fmt.Sprint(tc.limit)) || !strings.Contains(err.Error(), fmt.Sprint(actual)) {
+			t.Errorf("want actual %d and limit %d, got %v", actual, tc.limit, err)
+		}
+	}
+}

@@ -50,13 +50,7 @@ func TestLateJoiningObserverReceivesWorkAndLeavingReassignsIt(t *testing.T) {
 	t.Cleanup(func() { cancel(); <-done })
 	eventually(t, "late joining process receives observer groups", func() bool { write(); return late.Load() > 0 })
 	cancel()
-	eventually(t, "departing worker unregisters", func() bool {
-		var n int
-		if err := f.db.QueryRow(t.Context(), `SELECT count(*) FROM urdr_workers WHERE scope LIKE 'urdr:react:distributed/%'`).Scan(&n); err != nil {
-			t.Fatal(err)
-		}
-		return n == 1
-	})
+	<-done
 	before := first.Load()
 	write()
 	if first.Load() <= before {

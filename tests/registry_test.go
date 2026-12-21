@@ -5,7 +5,6 @@ import (
 	"net/http/httptest"
 	"slices"
 	"testing"
-	"time"
 
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protodesc"
@@ -14,8 +13,10 @@ import (
 
 	"github.com/mashiro/urdr"
 	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/internal/cellstate"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
 	"github.com/mashiro/urdr/store"
+	"github.com/mashiro/urdr/urdrtest"
 )
 
 func TestRunRecordsWhatTheAppRegistered(t *testing.T) {
@@ -33,14 +34,11 @@ func TestRunRecordsWhatTheAppRegistered(t *testing.T) {
 	var entries []store.RegistryEntry
 	eventually(t, "Run records the registry", func() bool {
 		var err error
-		if entries, err = s.Registry(ctx); err != nil {
+		if entries, err = readRegistry(ctx, s); err != nil {
 			t.Fatal(err)
 		}
 		return len(entries) > 0
 	})
-	if err := s.RegistryData(ctx, entries); err != nil {
-		t.Fatal(err)
-	}
 	type key struct {
 		kind store.Kind
 		name string
@@ -151,49 +149,53 @@ func TestGetApplicationReadsOnlyTheStreamTypesAdminStreamsNames(t *testing.T) {
 	}
 }
 
+func readRegistry(ctx context.Context, s urdr.Cell) ([]store.RegistryEntry, error) {
+	var entries []store.RegistryEntry
+	err := cellstate.Walk(ctx, s, 0, "registry/", func(row *urdrv1.StateEntry) error {
+		var e store.RegistryEntry
+		if err := cellstate.Decode(row, &e); err != nil {
+			return err
+		}
+		entries = append(entries, e)
+		return nil
+	})
+	return entries, err
+}
+
 func TestTheRegistryReturnsEveryEntry(t *testing.T) {
 	t.Parallel()
-	ctx := awaitCtx(t)
 	f := newFixture(t)
 	f.migrate(t)
-	s := f.another()
-	register := func(digest string) {
-		t.Helper()
-		// Each after the clock moved on, which SQLite's times need.
-		time.Sleep(20 * time.Millisecond)
-		err := s.Register(ctx, []store.RegistryEntry{
-			{Kind: store.KindReactor, Name: "p", Digest: digest, Data: []byte(digest), Version: "v" + digest},
-			{Kind: store.KindUnion, Name: "u", Digest: digest, Data: []byte(digest), Version: "v" + digest},
-		})
+	for range 2 {
+		ctx, cancel := context.WithCancel(t.Context())
+		old, err := readRegistry(ctx, f.cell)
 		if err != nil {
 			t.Fatal(err)
 		}
-	}
-	register("a")
-	register("b")
-	// An older version recorded again (a rollback, or an old process
-	// restarting) is seen again, and first seen as before.
-	register("a")
-	got, err := s.Registry(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, e := range got {
-		if e.Data != nil {
-			t.Errorf("entry %s %s has its data", e.Name, e.Digest)
-		}
-	}
-	if err := s.RegistryData(ctx, got); err != nil {
-		t.Fatal(err)
-	}
-	var digests []string
-	for _, e := range got {
-		digests = append(digests, string(e.Kind)+":"+e.Digest+":"+string(e.Data)+":"+e.Version)
-	}
-	if want := []string{"reactor:a:a:va", "reactor:b:b:vb", "union:a:a:va", "union:b:b:vb"}; !slices.Equal(digests, want) {
-		t.Fatalf("registry = %v, want %v", digests, want)
-	}
-	if a, b := got[0], got[1]; !a.FirstSeenAt.Before(b.FirstSeenAt) || !a.LastSeenAt.After(b.LastSeenAt) {
-		t.Errorf("a seen %v to %v, b %v to %v; want a first seen first and last seen last", a.FirstSeenAt, a.LastSeenAt, b.FirstSeenAt, b.LastSeenAt)
+		urdrtest.RunContext(ctx, t, f.app)
+		eventually(t, "registry refresh", func() bool {
+			got, err := readRegistry(ctx, f.cell)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(got) == 0 {
+				return false
+			}
+			if len(old) > 0 {
+				if len(got) != len(old) {
+					t.Fatal("duplicate registry entries")
+				}
+				for i, e := range got {
+					if e.FirstSeenAt != old[i].FirstSeenAt || e.Digest != old[i].Digest {
+						t.Fatal("registry identity changed")
+					}
+					if !e.LastSeenAt.After(old[i].LastSeenAt) {
+						return false
+					}
+				}
+			}
+			return true
+		})
+		cancel()
 	}
 }

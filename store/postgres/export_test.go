@@ -1,6 +1,15 @@
 package postgres
 
-import "time"
+import (
+	"github.com/jackc/pgx/v5/pgxpool"
+)
 
-// SetClock replaces the clock an append records its events at.
-func (s *Store) SetClock(now func() time.Time) { s.now = now }
+// TestDatabase exposes SQL primitives only to the adapter tests.
+type TestDatabase = database
+
+func NewTestDatabase(pool *pgxpool.Pool, opts ...Option) *TestDatabase {
+	return newStore(pool, newOptions(opts))
+}
+
+func (s *database) TestPool() *pgxpool.Pool { return s.pool }
+func (s *database) TestSource() string      { return *s.source.Load() }

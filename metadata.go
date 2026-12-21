@@ -16,9 +16,9 @@ import (
 type Metadata struct {
 	Command string
 	RunID   string
-	// CausedBy is the EventKey ("<shard>:<seq>") of the event whose reaction
-	// sent or scheduled the command, or zero when a request ran it.
-	CausedBy      store.EventKey
+	// CausedBy is the opaque position of the event whose reaction
+	// sent or scheduled the command, or empty when a request ran it.
+	CausedBy      string
 	CorrelationID string
 	Actor         string
 }
@@ -65,7 +65,7 @@ func withOrigin(ctx context.Context, o store.Origin) context.Context {
 
 func following(r store.Record) store.Origin {
 	return store.Origin{
-		CausedBy:      r.Key(),
+		CausedBy:      r.Position(),
 		CorrelationID: r.Metadata.CorrelationID,
 		Actor:         r.Metadata.Actor,
 	}

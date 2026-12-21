@@ -13,18 +13,28 @@ import (
 	"connectrpc.com/connect/v2"
 	"connectrpc.com/connect/v2/connecthttp"
 
+	"github.com/mashiro/urdr"
 	"github.com/mashiro/urdr/admin"
 	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
-	"github.com/mashiro/urdr/store"
+	"github.com/mashiro/urdr/store/postgres"
 	"github.com/mashiro/urdr/store/postgres/postgrestest"
 )
 
 // migrated returns a store on a migrated PostgreSQL database, as an
 // application leaves it.
-func migrated(t *testing.T) store.Store {
+func migrated(t *testing.T) urdr.Cell {
 	t.Helper()
-	return postgrestest.Open(t)
+	c, err := postgres.NewCell(t.Context(), postgrestest.Pool(t), []string{"account"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := c.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	return c
 }
 
 // freeAddr returns a loopback address nothing listens on.
@@ -44,7 +54,7 @@ func freeAddr(t *testing.T) string {
 // it accepts connections. Another process can take freeAddr's port
 // before Serve listens on it (mise run test runs several test binaries
 // at once), so it tries other ports then.
-func serve(t *testing.T, s store.Store, opts ...admin.Option) (addr string, stop func() error) {
+func serve(t *testing.T, s urdr.Cell, opts ...admin.Option) (addr string, stop func() error) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())
 	t.Cleanup(cancel)

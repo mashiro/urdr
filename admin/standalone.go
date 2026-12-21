@@ -3,14 +3,13 @@
 // database alone, without the application's code, serving AdminService
 // from what the application recorded there. Serve serves Standalone on an
 // address, for a small command of the application's own that opens its
-// store; the urdr command reaches it with --addr.
+// Cell. The urdr command reaches it with --addr.
 package admin
 
 import (
 	"context"
 	"net/http"
 	"slices"
-	"sync"
 
 	"connectrpc.com/connect/v2"
 	"connectrpc.com/connect/v2/connecthttp"
@@ -21,9 +20,12 @@ import (
 	"google.golang.org/protobuf/types/dynamicpb"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
+	"github.com/mashiro/urdr"
 	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
 	"github.com/mashiro/urdr/internal/adminsvc"
+	"github.com/mashiro/urdr/internal/cellstate"
+	"github.com/mashiro/urdr/internal/celltail"
 	"github.com/mashiro/urdr/internal/engine"
 	"github.com/mashiro/urdr/store"
 )
@@ -93,18 +95,17 @@ func WithReadOnly() Option {
 }
 
 // Standalone returns an HTTP handler serving urdr.v1.AdminService over
-// Connect for the application whose database the store opens, from what
-// its processes record there while they run (see inUse): it reports the
+// Connect for the application registered in the Cell. It reports the
 // status, reads the events of every stream type recorded (as stored, since
 // upcasting is the application's code) and the scheduled commands, pauses and resumes
 // reactors, skips failures and cancels scheduled
 // commands itself, and records retries for a process running
 // the reactor to carry out. It serves the web console at "/"
-// (ConsoleHandler). The store's database must be migrated by the
+// (ConsoleHandler). The Cell must be migrated by the
 // application. A WatchEvents stream ends when its request's context does,
 // which an http.Server's Shutdown does not end: give the server a
 // BaseContext that ends when it shuts down, or Close it after a while.
-func Standalone(s store.Store, opts ...Option) http.Handler {
+func Standalone(s urdr.Cell, opts ...Option) http.Handler {
 	var c config
 	for _, opt := range opts {
 		opt(&c)
@@ -116,7 +117,7 @@ func Standalone(s store.Store, opts ...Option) http.Handler {
 		panic("admin: WithActor given with WithAuth, whose users are the actors")
 	}
 	srv := connect.NewServer(c.refuse)
-	urdrv1connect.RegisterAdminServiceHandler(srv, adminsvc.New(s, &standalone{store: s, actor: c.actor, engine: engine.New(s)}))
+	urdrv1connect.RegisterAdminServiceHandler(srv, adminsvc.NewCell(&standalone{cell: s, actor: c.actor}, s))
 	mux := http.NewServeMux()
 	// As urdr's servers do: compressing a small message, such as each
 	// event WatchEvents sends, costs more CPU than the bytes it saves.
@@ -133,73 +134,76 @@ func Standalone(s store.Store, opts ...Option) http.Handler {
 
 // standalone is the application an AdminService reads from its database.
 type standalone struct {
-	store store.Store
+	cell  urdr.Cell
 	actor string
-	// engine tails the events, listening while a watch runs (listen).
-	engine *engine.Engine
-
-	mu       sync.Mutex
-	watches  int
-	unlisten context.CancelFunc
-	listened chan struct{}
 }
 
-var _ adminsvc.App = (*standalone)(nil)
+var _ adminsvc.CellApp = (*standalone)(nil)
 
-// State implements adminsvc.App: folding a stream's events is the
+// State implements adminsvc.Reader: folding a stream's events is the
 // application's code, which a console reading the database alone does not
 // have.
 func (a *standalone) State(context.Context, string, string, uint64) (string, string, uint64, error) {
 	return "", "", 0, connect.Errorf(connect.CodeUnimplemented, "this AdminService reads the database alone: a stream's state is the application's code, which its admin server has")
 }
 
-// Tail implements adminsvc.App, listening for appended events while it runs.
-func (a *standalone) Tail(ctx context.Context, cursor store.Cursor, send func(store.Record, store.Cursor) error) error {
-	defer a.listen()()
-	return a.engine.Tail(ctx, cursor, nil, send)
+// Decode converts a raw event to the record used by the registry decoder.
+func (a *standalone) Decode(r *urdrv1.ClusterRecord) (store.Record, error) {
+	return celltail.Decode(r, a.cell.StreamTypes())
 }
 
-// listen has the engine listen until the returned function is called, on
-// one listening connection for every watch at once.
-func (a *standalone) listen() (done func()) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.watches++; a.watches == 1 {
-		if a.listened != nil {
-			// The last listening must end before another begins, or its end
-			// would leave the engine thinking no notices arrive.
-			<-a.listened
-		}
-		ctx, cancel := context.WithCancel(context.Background())
-		listened := make(chan struct{})
-		a.unlisten, a.listened = cancel, listened
-		go func() {
-			defer close(listened)
-			a.engine.Listen(ctx)
-		}()
+// OpenWatch follows operator reads from the requested cut.
+func (a *standalone) OpenWatch(ctx context.Context, r *urdrv1.WatchEventsRequest) ([]store.Record, string, adminsvc.Follow, error) {
+	tail := celltail.New(a.cell, true, nil)
+	records, err := tail.Open(ctx, r.GetCursor(), r.GetLatest())
+	return records, tail.Cursor(), tail.Follow, err
+}
+
+// CellStatus reads durable state without depending on a running application.
+func (a *standalone) CellStatus(ctx context.Context) (*urdrv1.GetStatusResponse, error) {
+	app, err := a.Application(ctx)
+	if err != nil {
+		return nil, err
 	}
-	return sync.OnceFunc(func() {
-		a.mu.Lock()
-		defer a.mu.Unlock()
-		if a.watches--; a.watches == 0 {
-			a.unlisten()
+	var names []string
+	for _, r := range app.GetReactors() {
+		names = append(names, r.GetName())
+	}
+	st, err := adminsvc.ReadCellStatus(ctx, a.cell, func() ([]adminsvc.Progress, error) {
+		ps, err := a.cell.SubscriberProgress(ctx, names)
+		if err != nil {
+			return nil, err
 		}
+		out := make([]adminsvc.Progress, len(ps))
+		for i, p := range ps {
+			out[i] = adminsvc.Progress{Source: p.Source, Name: p.Name, TotalEvents: p.TotalEvents, Behind: p.Behind, Lag: p.Lag, Paused: p.Paused, Skipped: p.Skipped}
+			if p.Stopped {
+				out[i].Halt(p.Err)
+			}
+		}
+		return out, nil
 	})
+	if err != nil {
+		return nil, err
+	}
+	return st.Message(), nil
 }
 
-// Application implements adminsvc.App: what the application's processes
-// recorded, each in the version in use, with when a process last recorded
-// it, and leaving out what no process runs any more (inUse). Every stream
-// type is readable.
+// Application reads the registrations of recently active application processes.
 func (a *standalone) Application(ctx context.Context) (*urdrv1.Application, error) {
-	entries, err := a.store.Registry(ctx)
+	var entries []store.RegistryEntry
+	err := cellstate.Walk(ctx, a.cell, 0, "registry/", func(row *urdrv1.StateEntry) error {
+		var e store.RegistryEntry
+		if err := cellstate.Decode(row, &e); err != nil {
+			return err
+		}
+		entries = append(entries, e)
+		return nil
+	})
 	if err != nil {
 		return nil, engine.Failure(err)
 	}
 	entries, version := inUse(entries)
-	if err := a.store.RegistryData(ctx, entries); err != nil {
-		return nil, engine.Failure(err)
-	}
 	var b urdrv1.Application_builder
 	for _, e := range entries {
 		seen := timestamppb.New(e.LastSeenAt)
@@ -241,7 +245,7 @@ func badEntry(e store.RegistryEntry, err error) error {
 	return connect.Errorf(connect.CodeInternal, "reading the recorded %s %s: %v", e.Kind, e.Name, err)
 }
 
-// Events implements adminsvc.App: the events of every stream type
+// Events implements adminsvc.Reader: the events of every stream type
 // recorded, decoded with the union's descriptors recorded.
 func (a *standalone) Events(ctx context.Context) (adminsvc.Events, error) {
 	app, err := a.Application(ctx)
@@ -261,17 +265,19 @@ func (a *standalone) Events(ctx context.Context) (adminsvc.Events, error) {
 	return d, nil
 }
 
-// Pause implements adminsvc.App.
+// Pause implements adminsvc.Reader.
 func (a *standalone) Pause(ctx context.Context, reactor string) error {
-	return adminsvc.PauseError(a.store.Pause(ctx, reactor, a.Actor(ctx)), reactor)
+	_, err := a.cell.PauseSubscriber(ctx, urdrv1.PauseSubscriberRequest_builder{Subscriber: reactor, Actor: a.Actor(ctx), Paused: true}.Build())
+	return err
 }
 
-// ResumeReactor implements adminsvc.App.
+// ResumeReactor implements adminsvc.Reader.
 func (a *standalone) ResumeReactor(ctx context.Context, reactor string) error {
-	return adminsvc.PauseError(a.store.Unpause(ctx, reactor, a.Actor(ctx)), reactor)
+	_, err := a.cell.PauseSubscriber(ctx, urdrv1.PauseSubscriberRequest_builder{Subscriber: reactor, Actor: a.Actor(ctx)}.Build())
+	return err
 }
 
-// Actor implements adminsvc.App: the user WithAuth authenticated, or
+// Actor implements adminsvc.Reader: the user WithAuth authenticated, or
 // WithActor's name.
 func (a *standalone) Actor(ctx context.Context) string {
 	if u, ok := userFrom(ctx); ok {
