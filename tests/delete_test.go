@@ -3,6 +3,8 @@ package urdr_test
 import (
 	"context"
 	"errors"
+	"strings"
+	"sync/atomic"
 	"testing"
 
 	"connectrpc.com/connect/v2"
@@ -10,7 +12,41 @@ import (
 	"github.com/mashiro/urdr"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
+	"github.com/mashiro/urdr/urdrtest"
 )
+
+func TestDeleteWaitsForAnotherAppsReactor(t *testing.T) {
+	t.Parallel()
+	ctx := awaitCtx(t)
+	a := newFixture(t)
+	b := a.anotherProcess()
+	local := urdr.NewReactor(a.app, "local")
+	urdr.Observe(local, a.accounts, func(context.Context, urdr.Delivery[*testv1.AccountEvent]) error { return nil })
+	a.migrate(t)
+	remote := urdr.NewReactor(b.app, "remote")
+	var seen atomic.Bool
+	urdr.Observe(remote, b.accounts, func(context.Context, urdr.Delivery[*testv1.AccountEvent]) error {
+		seen.Store(true)
+		return nil
+	})
+	b.migrate(t)
+	last := deposit(t, a, "1", 1)
+	urdrtest.Run(t, a.app)
+	if err := local.Await(ctx, last.Token); err != nil {
+		t.Fatal(err)
+	}
+	err := a.accounts.Delete(ctx, "1")
+	if connect.CodeOf(err) != connect.CodeFailedPrecondition || !strings.Contains(err.Error(), "remote") {
+		t.Fatalf("delete before remote ack = %v, want FailedPrecondition naming remote", err)
+	}
+	urdrtest.Run(t, b.app)
+	if err := remote.Await(ctx, last.Token); err != nil || !seen.Load() {
+		t.Fatalf("remote delivery = %t, await = %v", seen.Load(), err)
+	}
+	if err := a.accounts.Delete(ctx, "1"); err != nil {
+		t.Fatal(err)
+	}
+}
 
 func TestADeletedStreamIsGoneForGood(t *testing.T) {
 	t.Parallel()

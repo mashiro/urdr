@@ -465,11 +465,18 @@ read the actor with `urdr.ActorFrom(ctx)`.
     process that appended it reads nothing. The latest state is always
     read.
   - `carts.Delete(ctx, id)` deletes events, snapshots, unique claims and
-    recorded steps after every reactor registered in the calling App has
-    passed the stream's last event. Register every reactor that must see
-    those events. A lagging reactor or a new command on the deleted ID
-    returns `FailedPrecondition`. Deletion is idempotent. Even an ID with
-    no events stays reserved.
+    recorded steps. Every subscriber started in the Cell must have passed
+    the stream's last event, including subscribers of other Apps. The
+    calling App's reactors count even before they start. If one is behind,
+    deletion fails with `FailedPrecondition` listing up to five unread
+    subscribers in name order and the number of remaining subscribers.
+    Deletion is idempotent. Even an ID with no events stays reserved.
+    A new command on the deleted ID returns `FailedPrecondition`.
+  - `carts.Delete(ctx, id, urdr.WithIgnoredSubscribers("old_index", "old_mailer"))`
+    allows just those names to miss unread events permanently for this
+    deletion. It leaves their progress and all other streams protected as
+    before. The Cell HTTP API takes the same names in
+    `DeleteStreamRequest.ignored_subscribers`.
 
 ## 6. Reacting to events
 
@@ -1197,7 +1204,7 @@ lists. A Cell also runs `React`, `ReactTo`, `Command.Send`, `Step` and
 available on both databases. A keyed command with a generated stream ID
 derives the ID deterministically so a retry reaches the same stream.
 Two-stream commands and unique claims work across shards of one Cell. `Stream.Delete`
-checks the calling App's reactors on both databases.
+checks subscribers across Apps on both databases.
 
 A successful `Await` means the observer acknowledged the event. A crash
 after the observer's own write can deliver the event again, so

@@ -2,8 +2,8 @@ package postgres
 
 import (
 	"context"
-	"errors"
 
+	"connectrpc.com/connect/v2"
 	"github.com/jackc/pgx/v5"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/cellatomic"
@@ -15,15 +15,37 @@ func (c *cell) DeleteStream(ctx context.Context, r *v.DeleteStreamRequest) (*v.D
 	if err := cellatomic.CheckDelete(r, c.accepts); err != nil {
 		return nil, err
 	}
-	err := c.db.deleteStream(ctx, cellatomic.Ref(r), r.GetReactors(), c)
-	if errors.Is(err, store.ErrBehind) {
-		return nil, cellatomic.Behind()
-	}
+	err := c.db.deleteStream(ctx, r, c)
 	if err != nil {
+		if connect.CodeOf(err) == connect.CodeFailedPrecondition {
+			return nil, err
+		}
 		return nil, storageError(err)
 	}
 	c.nextSweep.Store(0)
 	return &v.DeleteStreamResponse{}, nil
+}
+
+func checkSubscribers(ctx context.Context, tx pgx.Tx, r *v.DeleteStreamRequest, shard int16, last int64) error {
+	unread := cellatomic.NewUnread(r)
+	rows, err := tx.Query(ctx, `SELECT name, checkpoint < $2 FROM urdr_grants
+ WHERE shard = $1 AND NOT unstarted AND (checkpoint < $2 OR name = ANY($3::text[]))`, shard, last, r.GetReactors())
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var name string
+		var behind bool
+		if err := rows.Scan(&name, &behind); err != nil {
+			return err
+		}
+		unread[name] = behind
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	return unread.Check(r.GetIgnoredSubscribers())
 }
 
 // deleteSteps considers uncollected effects even for retired reactors.

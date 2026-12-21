@@ -155,11 +155,15 @@ it commits. Ordinary calls retain their lookup order.
 - **Metadata**: every event records its command name, run id, causing
   event key (`caused_by`), correlation id, and actor.
 - **Deleting a stream**: a stream's events, snapshots, unique claims, and
-  steps can be deleted once every reactor registered in the deleting
-  App has passed its last event on that shard. Its ID is never reused.
-  The storage transaction checks those checkpoints and marks the stream
-  deleted together. A subscriber registered only in another App cannot
-  block deletion. Its outstanding grants may already contain copies.
+  steps can be deleted once every subscriber started in the Cell and
+  every reactor registered in the deleting App has passed its last event
+  on that shard. A caller may explicitly exempt names for one deletion,
+  accepting that those subscribers can lose unread events. The storage
+  transaction checks progress and marks the stream deleted together.
+  Concurrent registration and deletion can occur in either order. A
+  subscriber started first is protected. One started after deletion
+  cannot recover deleted events. Outstanding grants may contain copies.
+  A deleted stream's ID is never reused.
   A deleted position still counts toward progress and cumulative activity.
   Replay and new grants skip its contents. Under
   PostgreSQL `SERIALIZABLE`, `Delete` and `Append` on the same stream
