@@ -139,7 +139,7 @@ databases by Docker Compose (`compose.yaml`):
 ```sh
 mise run check          # lint, generated code, console check, and default tests
 mise run test           # runs tests against disposable PostgreSQL and Redis
-mise run test:cells     # run tests/ on memory and FoundationDB plus native FDB tests
+mise run test:cells     # run tests/ on all three Cells plus native FoundationDB tests
 mise run bench          # benchmarks on PostgreSQL
 mise run load           # cart state and item count
 mise run load -e MODE=aggregate  # read SKU counts as projected
@@ -150,16 +150,28 @@ mise run gen            # regenerate protobuf and urdr wiring code
 mise run console:build  # rebuild the embedded web console
 ```
 
-The two extra CI jobs run `mise run test:cells memory` and
-`mise run test:cells foundationdb` in parallel with the default checks.
-Omit the argument to run both locally. Docker provides PostgreSQL for
-application data and a Linux Go environment. The FoundationDB suite
-verifies the client and server against the [Fleet release hashes](tools/fleet/fdb-release.sh)
-and creates two fresh clusters. Neither container suite needs a local FoundationDB installation.
+CI runs the shared `tests/` suite in three parallel jobs. To reproduce one,
+run `mise run test:cells postgres`, `mise run test:cells memory` or
+`mise run test:cells foundationdb`. Omit the argument to run all three.
+Each job uses a disposable Linux Go container and PostgreSQL for application
+data. All three verify the native client against the
+[Fleet release hashes](tools/fleet/fdb-release.sh). The FoundationDB job
+also verifies the server and creates two fresh clusters for native tests.
 
-After updating GitHub Actions, regenerate the lockfile with
-[`gh actions-lock --no-narrow`](https://github.com/github/gh-actions-lock)
-to keep full commit SHAs in workflows. Run
+The CI `check` job runs the dependency and Fleet checks, `mise run lint`
+and `mise run test --packages-only`. Package tests still need PostgreSQL
+and Redis. CI merges their coverage with the three Cell profiles.
+Locally, `mise run check` still includes the shared suite on PostgreSQL.
+
+The Cell jobs restore Go modules and compiled packages from a common cache.
+Only the FoundationDB job on main saves it, since that job builds the most
+packages. Tests run with `-count=1`, even on a cache hit. To reuse these
+caches locally, set `URDR_CELL_CACHE` to a dedicated absolute directory
+writable by Docker. By default, the containers discard their caches.
+
+Use full version tags in GitHub Actions workflows. After updating an action,
+run [`gh actions-lock`](https://github.com/github/gh-actions-lock)
+to pin commit SHAs in the lockfile. Run
 `gh actions-lock --verify-local` and `gh actions-lock --verify`. Review and
 commit `.github/workflows/actions.lock` with the workflow changes.
 

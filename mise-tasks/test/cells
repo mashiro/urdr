@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-#MISE description="Run the memory and FoundationDB Cell suites in disposable Linux containers"
-#USAGE arg "[cell]" help="memory or foundationdb (default: both)"
+#MISE description="Run the shared suite on all three Cells in disposable Linux containers"
+#USAGE arg "[cell]" help="postgres, memory or foundationdb (default: all)"
 set -euo pipefail
 cd "${MISE_PROJECT_ROOT:-$(git rev-parse --show-toplevel)}"
 project=$(mktemp -d "${TMPDIR:-/tmp}/urdr-cells-XXXXXXXX")
@@ -10,14 +10,19 @@ GO_VERSION=$(go env GOVERSION)
 export GO_VERSION=${GO_VERSION#go}
 cleanup() {
     "${compose[@]}" down --volumes
-    rm -f "$project/memory.out" "$project/foundationdb.out"
+    rm -f "$project/postgres.out" "$project/memory.out" "$project/foundationdb.out"
     rmdir "$project"
 }
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 "${compose[@]}" up -d --wait postgres
-"${compose[@]}" run --rm -T -v "$project:/coverage" cells "$@"
+mounts=(-v "$project:/coverage")
+if [[ -n ${URDR_CELL_CACHE:-} ]]; then
+    mkdir -p "$URDR_CELL_CACHE"
+    mounts+=(-v "$URDR_CELL_CACHE:/cache" -e GOMODCACHE=/cache/mod -e GOCACHE=/cache/build)
+fi
+"${compose[@]}" run --rm -T "${mounts[@]}" cells "$@"
 for profile in "$project"/*.out; do
     scripts/merge-coverage "$profile" >"coverage-${profile##*/}"
 done

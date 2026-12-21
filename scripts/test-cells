@@ -59,8 +59,8 @@ run_suite() {
     done
 }
 
-case "${1:-both}" in
-    memory|foundationdb) run_suite "$1" ;;
-    both) run_suite memory; run_suite foundationdb ;;
+case "${1:-all}" in
+    postgres|memory|foundationdb) run_suite "$1" ;;
+    all) run_suite postgres; run_suite memory; run_suite foundationdb ;;
     *) exit 2 ;;
 esac
