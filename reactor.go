@@ -430,9 +430,8 @@ func init() {
 	}
 }
 
-// storedAt is the time a timer's changes by events of different shards are
-// ordered by: the store's at the append, or the event's own for a record a
-// test made.
+// storedAt orders timer changes across shards. Cell deliveries carry the
+// time recorded by the appending process.
 func storedAt(rec store.Record) time.Time {
 	if rec.StoredAt.IsZero() {
 		return rec.RecordedAt

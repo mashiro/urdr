@@ -95,9 +95,9 @@ message GetSkuTotalsResponse { int64 items = 1; }
 message CartSummary       { string cart_id = 1; int32 lines = 2; int32 items = 3; }
 ```
 
-`GetTotals` reads `cart_summaries` directly. An empty cart has no row and
-returns zero. Its optional `after` is checked for token format and source
-only, since the cart write already committed the summary.
+`GetTotals` reads the current cart state, even when workers are down.
+An empty cart returns zero. The optional `after` is checked for token
+format and source only.
 `GetSkuTotals` counts units of a SKU across carts. The generated query
 waits for the positions in `after` when provided. Other shards may still
 have work to do.

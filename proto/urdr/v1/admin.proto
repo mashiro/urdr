@@ -37,8 +37,7 @@ service AdminService {
   rpc GetRequest(GetRequestRequest) returns (GetRequestResponse);
   // Cancels a request no process runs yet.
   rpc CancelRequest(CancelRequestRequest) returns (CancelRequestResponse);
-  // The streams of a type that have events, in the byte order of their
-  // ids.
+  // The streams of a type that have events, in storage order.
   rpc ListStreams(ListStreamsRequest) returns (ListStreamsResponse);
   // A page of a stream's events.
   rpc ReadStream(ReadStreamRequest) returns (ReadStreamResponse);

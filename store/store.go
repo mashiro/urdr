@@ -145,8 +145,9 @@ func ParseTimer(name string) (reactor, command, id string, ok bool) {
 var timerEscaper = strings.NewReplacer("%", "%25", "/", "%2F")
 
 // TimerChange schedules or cancels a reactor timer ordered by the event
-// that triggered it: by Key among the events of one shard, and by StoredAt,
-// the event's, among those of different shards.
+// that triggered it. Changes on one shard follow event positions.
+// Across shards, Cells use the appending process's recorded time, so
+// clock skew can change which update wins.
 type TimerChange struct {
 	Timer    string
 	Key      EventKey
@@ -298,11 +299,8 @@ type Record struct {
 	// RecordedAt is the time of the event, by the clock of the process that
 	// appended it.
 	RecordedAt time.Time
-	// StoredAt is the store's clock at the append, set on a record read from
-	// the log and on those an append returns, not on those an inline
-	// callback has before the append. An event appended after another was stored has a later
-	// StoredAt whichever processes appended them, which RecordedAt does not
-	// promise: it orders the events of different shards.
+	// StoredAt is optional storage time. Cell events carry RecordedAt,
+	// which supplies the cross-shard timer ordering time.
 	StoredAt     time.Time
 	Data         []byte
 	Case         string

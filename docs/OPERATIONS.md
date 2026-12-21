@@ -112,7 +112,7 @@ is not recorded.
 | Handler returned a non-Connect error, or `Unavailable`, `Internal`, `Unknown`, `Aborted`, `Canceled`, `DeadlineExceeded` | `Internal` or that code | No |
 | `Load` returned a non-Connect error | `Unavailable` | No |
 | PostgreSQL serialization conflict (`40001`) | Transparently retried by `store/postgres`; `Aborted` if retries exhaust | No |
-| PostgreSQL unreachable, connection cut, or timeout | `Internal` (or `Canceled` / `DeadlineExceeded`) | No |
+| PostgreSQL unreachable, connection cut, or timeout | `Unavailable` (or `Canceled` / `DeadlineExceeded`) | No |
 | Command lost optimistic version race too many times | `Aborted` | No |
 | Stream is not at `WithExpectedVersion` | `Aborted` (for reaction/timer commands: `FailedPrecondition`, recorded) | No (Yes for reaction/timer) |
 | Authorization check (`WithAuthorization`) denied or failed | Its error | No (denial recorded for reaction/timer) |
@@ -471,7 +471,7 @@ return `DataLoss`. To recover:
    receipts against the cell log.
 2. Either start a new subscriber name to rebuild from the log (or via
    `Replay` / `ReplayBatch`), or—after reconciling receipts—clear the halted
-   lane key `(domain, "lane", subscriber, shard)` while that subscriber's
+   lane key `(domain bytes, shard, "lane", subscriber)` while that subscriber's
    workers are stopped.
 
 ### Recovering from a cell-wide audit halt
