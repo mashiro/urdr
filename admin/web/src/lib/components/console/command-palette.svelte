@@ -10,7 +10,7 @@ key, opened with Ctrl+K (⌘K) or the header's search button. -->
 	import { Button } from '#lib/components/ui/button/index.js';
 	import * as Command from '#lib/components/ui/command/index.js';
 	import { Kbd } from '#lib/components/ui/kbd/index.js';
-	import { parseEventKey } from '#lib/api.js';
+	import { searchEventKey } from '#lib/event-key.js';
 	import { links } from '#lib/links.js';
 	import { live } from '#lib/live.svelte.js';
 	import { groups } from '#lib/nav.js';
@@ -19,7 +19,7 @@ key, opened with Ctrl+K (⌘K) or the header's search button. -->
 	let search = $state('');
 	const mac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform);
 	const readable = $derived(live.readableTypes.length > 0);
-	const eventKey = $derived(parseEventKey(search.trim().replace(/^#/, '')));
+	const eventKey = $derived(searchEventKey(search));
 
 	function onkeydown(e: KeyboardEvent) {
 		if (e.key?.toLowerCase() === 'k' && (e.metaKey || e.ctrlKey)) {
@@ -50,7 +50,7 @@ key, opened with Ctrl+K (⌘K) or the header's search button. -->
 </Button>
 
 <Command.Dialog bind:open title="Search the console" description="Go to a page, a reactor, a stream type or an event">
-	<Command.Input placeholder="Search pages, reactors, stream types, or type an event key (e.g. 0:1)…" bind:value={search} />
+	<Command.Input placeholder="Search pages, reactors, stream types, or paste an event position…" bind:value={search} />
 	<Command.List>
 		<Command.Empty>Nothing matches.</Command.Empty>
 		{#if eventKey !== undefined && readable}

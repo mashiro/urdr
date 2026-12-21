@@ -10,6 +10,7 @@ import (
 	"connectrpc.com/connect/v2"
 	"google.golang.org/protobuf/proto"
 
+	"github.com/mashiro/urdr/internal/cellatomic"
 	"github.com/mashiro/urdr/internal/engine"
 	"github.com/mashiro/urdr/internal/idempotency"
 )
@@ -113,7 +114,7 @@ func (c *RemoteCommand[C, R]) Send(ctx context.Context, cause Cause, effect stri
 		defer cancel()
 		response, callErr := c.call(attempt, proto.Clone(saved).(C))
 		var decision *connect.Error
-		if reused = engine.IDReused(callErr); !reused && errors.As(callErr, &decision) && engine.IsDecision(decision.Code()) {
+		if reused = cellatomic.IDReused(callErr); !reused && errors.As(callErr, &decision) && engine.IsDecision(decision.Code()) {
 			rejected = decision
 		}
 		return response, callErr
@@ -132,6 +133,41 @@ func (c *RemoteCommand[C, R]) Send(ctx context.Context, cause Cause, effect stri
 		return result, nil, fmt.Errorf("remote %s effect %s: %w", c.name, effect, err)
 	}
 	return result, nil, nil
+}
+
+// SendDelivery sends the request to a remote service on behalf of an observer
+// delivery (Observe, ObserveTo, or ObserveBatch) under a deterministic command
+// ID derived from the event's durable position, observer reactor, destination
+// name, and effect. It requires no local step table.
+// Business rejections are returned as
+// rejected; transport/storage failures and request-payload mismatches are
+// returned as err. The caller's request is never mutated.
+func (c *RemoteCommand[C, R]) SendDelivery(ctx context.Context, d EventDelivery, effect string, req C) (result R, rejected *connect.Error, err error) {
+	if d == nil || effect == "" || utf8.RuneCountInString(effect) > 200 || !req.ProtoReflect().IsValid() {
+		return result, nil, connect.NewError(connect.CodeInvalidArgument, "remote send needs a delivery, request, and effect name of 1-200 characters")
+	}
+	pos, reactor, stream, version, _ := d.deliveryMeta()
+	if pos == "" {
+		return result, nil, connect.NewError(connect.CodeFailedPrecondition, "remote send needs the triggering event's durable position")
+	}
+	eventKey := idempotency.Key(pos, reactor, stream.Type, version, effect)
+	key := idempotency.Key(eventKey, reactor, c.name, 0, "remote")
+	request := proto.Clone(req).(C)
+	c.setID(request, key)
+	attempt, cancel := context.WithTimeout(ctx, c.timeout)
+	defer cancel()
+	response, callErr := c.call(attempt, request)
+	if cellatomic.IDReused(callErr) {
+		return result, nil, connect.Errorf(connect.CodeFailedPrecondition, "remote effect %q on %q changed its request", effect, c.name).WithCause(callErr)
+	}
+	var decision *connect.Error
+	if errors.As(callErr, &decision) && engine.IsDecision(decision.Code()) {
+		return result, decision, nil
+	}
+	if callErr != nil {
+		return result, nil, fmt.Errorf("remote %s effect %s: %w", c.name, effect, callErr)
+	}
+	return response, nil, nil
 }
 
 // SendAccepted is Send for a reaction that expects the destination to accept

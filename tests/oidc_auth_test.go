@@ -103,7 +103,7 @@ func TestStandaloneSignsInWithOIDC(t *testing.T) {
 	f.unluckyLedger(t)
 	run(t, f.app)
 	idp := oidctest.New(t)
-	url := oidcServer(t, idp, "", func(a admin.Auth) http.Handler { return admin.Standalone(f.another(), admin.WithAuth(a)) })
+	url := oidcServer(t, idp, "", func(a admin.Auth) http.Handler { return admin.Standalone(f.cell, admin.WithAuth(a)) })
 	at, _ := neturl.Parse(url)
 
 	// Without a sign-in, an RPC is Unauthenticated, and a page sends the
@@ -239,7 +239,7 @@ func TestStandaloneSignsInWithOIDC(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	other := httptest.NewServer(admin.Standalone(f.another(), admin.WithAuth(strict)))
+	other := httptest.NewServer(admin.Standalone(f.cell, admin.WithAuth(strict)))
 	t.Cleanup(other.Close)
 	otherAt, _ := neturl.Parse(other.URL)
 	copied := browser(t)
@@ -318,7 +318,7 @@ func TestOIDCSignsInBehindAProxySendingALocalHost(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	backend.Config.Handler = admin.Standalone(f.another(), admin.WithAuth(auth))
+	backend.Config.Handler = admin.Standalone(f.cell, admin.WithAuth(auth))
 	backend.Start()
 
 	b := browser(t)
@@ -354,7 +354,7 @@ func TestOIDCSignsInBehindALocalProxyStrippingAPrefix(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	backend.Config.Handler = http.StripPrefix("/ops", admin.Standalone(f.another(), admin.WithAuth(auth)))
+	backend.Config.Handler = http.StripPrefix("/ops", admin.Standalone(f.cell, admin.WithAuth(auth)))
 	backend.Start()
 
 	// Opened on 127.0.0.1, the console signs in on localhost and comes
@@ -371,7 +371,7 @@ func TestOIDCSaysWhenTheRedirectURLMissesTheCallback(t *testing.T) {
 	// A proxy adds a prefix, so the server never sees the redirect URL's
 	// path: the browser is told so instead of sent round and round.
 	url := oidcServer(t, idp, "", func(a admin.Auth) http.Handler {
-		h := admin.Standalone(f.another(), admin.WithAuth(a))
+		h := admin.Standalone(f.cell, admin.WithAuth(a))
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			r.URL.Path = "/x" + r.URL.Path
 			h.ServeHTTP(w, r)

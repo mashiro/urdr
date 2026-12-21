@@ -3,52 +3,81 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
+	"net"
+	"net/http"
+	"time"
 
-	"github.com/mashiro/urdr/cluster"
 	ucli "github.com/urfave/cli/v3"
+
+	"github.com/mashiro/urdr/backend"
+	"github.com/mashiro/urdr/cluster"
+	"github.com/mashiro/urdr/store/postgres"
 )
 
-func configFlag() ucli.Flag {
-	return &ucli.StringFlag{Name: "config", Usage: "cluster YAML with environment references for credentials", Value: "urdr.yaml", Sources: ucli.EnvVars("URDR_CONFIG")}
-}
-
 func (c *cli) serverCommand() *ucli.Command {
-	return &ucli.Command{Name: "server", Usage: "serve a storage cluster", Flags: []ucli.Flag{configFlag()}, Action: func(_ context.Context, cmd *ucli.Command) error {
-		op, err := cluster.Open(c.ctx, cmd.String("config"), true)
-		if err != nil {
-			return err
-		}
-		defer op.Close()
-		return op.Serve(c.ctx)
-	}}
+	return &ucli.Command{
+		Name: "server", Usage: "serve one cell for trusted clients over HTTP",
+		Flags: []ucli.Flag{
+			&ucli.StringFlag{Name: "listen", Value: "127.0.0.1:8080", Usage: "HTTP listen address"},
+			&ucli.StringFlag{Name: "backend", Required: true, Usage: "postgres or foundationdb"},
+			&ucli.StringSliceFlag{Name: "stream", Required: true, Usage: "stream type to serve (repeat for each type)"},
+			&ucli.IntFlag{Name: "shards", Value: 64, Usage: "log shard count"},
+			&ucli.StringFlag{Name: "postgres", Sources: ucli.EnvVars("DATABASE_URL"), Usage: "PostgreSQL connection string (defaults to PG* settings)"},
+			&ucli.StringFlag{Name: "cluster-file", Usage: "FoundationDB cluster file"},
+			&ucli.StringFlag{Name: "domain", Usage: "FoundationDB domain"},
+			&ucli.StringFlag{Name: "source", Usage: "durable FoundationDB source identity"},
+		},
+		Action: func(ctx context.Context, cmd *ucli.Command) error {
+			types, n := cmd.StringSlice("stream"), cmd.Int("shards")
+			var opener backend.Opener
+			switch cmd.String("backend") {
+			case "postgres":
+				if n < 1 || n > 1024 {
+					return errors.New("postgres requires 1 to 1024 shards")
+				}
+				opener = backend.Postgres{ConnString: cmd.String("postgres"), Options: []postgres.Option{postgres.WithShards(n)}, StreamTypes: types}
+			case "foundationdb":
+				if cmd.String("source") == "" || cmd.String("domain") == "" {
+					return errors.New("foundationdb requires --domain and --source")
+				}
+				opener = backend.FoundationDB{ClusterFile: cmd.String("cluster-file"), Domain: cmd.String("domain"), Source: cmd.String("source"), Shards: n, StreamTypes: types}
+			default:
+				return fmt.Errorf("unknown storage backend %q", cmd.String("backend"))
+			}
+			ln, err := net.Listen("tcp", cmd.String("listen"))
+			if err != nil {
+				return err
+			}
+			defer func() { _ = ln.Close() }()
+			// The global timeout limits startup, not the lifetime of the server.
+			return c.serveCell(ctx, ln, opener)
+		},
+	}
 }
 
-func (c *cli) clusterCommand() *ucli.Command {
-	action := func(ctx context.Context, cmd *ucli.Command) error {
-		op, err := cluster.Open(ctx, cmd.String("config"), false)
-		if err != nil {
-			return err
-		}
-		defer op.Close()
-		switch cmd.Name {
-		case "add":
-			if err := op.Add(ctx, cmd.StringArg("database"), cmd.String("dsn-env")); err != nil {
-				return errors.New("add failed: check directory access, unique member name and environment reference, and pending drains with cluster status")
-			}
-		case "remove":
-			if err := op.Remove(ctx, cmd.StringArg("database")); err != nil {
-				return errors.New("remove failed: check directory access and cluster status for two active members and settled placement")
-			}
-		case "status":
-			if err := op.Status(ctx, c.stdout); err != nil {
-				return errors.New("cannot read cluster status: check directory access")
-			}
-		}
-		return nil
+func (c *cli) serveCell(start context.Context, ln net.Listener, opener backend.Opener) (err error) {
+	cell, err := opener.OpenCell(start)
+	if err != nil {
+		return err
 	}
-	return &ucli.Command{Name: "cluster", Usage: "manage database membership locally", Commands: []*ucli.Command{
-		{Name: "add", Usage: "request enrollment and redistribution, then follow cluster status", Arguments: args("database"), Flags: []ucli.Flag{configFlag(), &ucli.StringFlag{Name: "dsn-env", Usage: "name of the database URL environment variable on every server", Required: true}}, Action: action},
-		{Name: "remove", Usage: "drain a member, keeping it online until cluster status shows detached", Arguments: args("database"), Flags: []ucli.Flag{configFlag()}, Action: action},
-		{Name: "status", Usage: "show placement, local member probes and unacknowledged events by subscriber", Flags: []ucli.Flag{configFlag()}, Action: action},
-	}}
+	defer func() { err = errors.Join(err, cell.Close()) }()
+	if err := cell.Migrate(start); err != nil {
+		return err
+	}
+	srv := &http.Server{Handler: cluster.Handler(cell), ReadHeaderTimeout: 10 * time.Second}
+	stopped := make(chan error, 1)
+	stop := context.AfterFunc(c.ctx, func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		stopped <- srv.Shutdown(ctx)
+	})
+	err = srv.Serve(ln)
+	if !stop() {
+		if errors.Is(err, http.ErrServerClosed) {
+			err = nil
+		}
+		err = errors.Join(err, <-stopped)
+	}
+	return err
 }

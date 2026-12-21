@@ -21,11 +21,7 @@ func (n host) standard(g *group) error {
 	pool := max(8, min(64, 256/(3*c.App.Count)))
 	switch {
 	case rank < len(db):
-		names := []string{"events"}
-		if rank == 0 {
-			names = append(names, "directory", "reports")
-		}
-		return n.postgres(g, max(300, 32+c.App.Count*(3*pool+4)), names...)
+		return n.postgres(g, max(300, 32+c.App.Count*(3*pool+4)), "events", "reports")
 	case rank < len(db)+len(apps):
 		for _, ip := range db {
 			if err := ready(g.ctx, ip+":55432"); err != nil {
@@ -44,11 +40,7 @@ func (n host) standard(g *group) error {
 		url := func(ip, name string) string {
 			return fmt.Sprintf("postgres://postgres@%s:55432/%s?sslmode=disable&pool_max_conns=%d", ip, name, pool)
 		}
-		var events []string
-		for _, ip := range db {
-			events = append(events, url(ip, "events"))
-		}
-		env := []string{"PGPASSWORD=" + string(pass), "ADDR=" + n.ip() + ":8080", "LOAD_DIRECTORY_URL=" + url(db[0], "directory"), "REPORT_URL=" + url(db[0], "reports"), "LOAD_EVENT_URLS=" + strings.Join(events, " "), "OTEL_SDK_DISABLED=true"}
+		env := []string{"PGPASSWORD=" + string(pass), "ADDR=" + n.ip() + ":8080", "REPORT_URL=" + url(db[0], "reports"), "DATABASE_URL=" + url(db[0], "events"), "OTEL_SDK_DISABLED=true"}
 		if c.Otelop.Count > 0 {
 			env = append(env, n.telemetry("urdr-load")...)
 			env = append(env, "OTEL_TRACES_SAMPLER_ARG="+strconv.FormatFloat(c.Sample, 'g', -1, 64))

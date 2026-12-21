@@ -17,6 +17,7 @@ import (
 	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
 	"github.com/mashiro/urdr/internal/adminsvc"
+	"github.com/mashiro/urdr/internal/celltail"
 	"github.com/mashiro/urdr/internal/engine"
 	"github.com/mashiro/urdr/store"
 )
@@ -256,7 +257,6 @@ var _ urdrv1connect.EventServiceHandler = (*EventService)(nil)
 // NewEventService returns an EventService exposing the stream types. It
 // panics if a stream type is exposed twice.
 func NewEventService(app *App, streams ...Exposed) *EventService {
-	app.singleStore("EventService")
 	exposed := map[string]publication{}
 	for _, s := range streams {
 		x := s.published()
@@ -278,31 +278,8 @@ func (s *EventService) Subscribe(ctx context.Context, req *urdrv1.SubscribeReque
 	if err != nil {
 		return err
 	}
-	source, err := s.app.engine.Store.Source(ctx)
-	if err != nil {
-		return engine.Failure(err)
-	}
-	local, err := store.LocalPosition(source, req.GetCursor())
-	if err != nil {
-		return connect.NewError(connect.CodeInvalidArgument, err.Error())
-	}
-	cursor, err := store.DecodeCursor(local)
-	if err != nil {
-		return connect.NewError(connect.CodeInvalidArgument, "invalid cursor").WithCause(err)
-	}
-	var shards []int16
-	if raw := req.GetShards(); len(raw) > 0 {
-		shards = make([]int16, len(raw))
-		total := s.app.engine.Store.Shards()
-		for i, sh := range raw {
-			if int(sh) >= total {
-				return connect.Errorf(connect.CodeInvalidArgument, "shard %d out of range [0, %d)", sh, total)
-			}
-			shards[i] = int16(sh)
-		}
-	}
 	var left int
-	err = s.app.engine.Tail(ctx, cursor, shards, func(r store.Record, cur store.Cursor) error {
+	send := func(r store.Record, cursor string) error {
 		x, ok := f.streams[r.Stream.Type]
 		if ok {
 			data, c, sent, err := x.encode(r)
@@ -311,15 +288,21 @@ func (s *EventService) Subscribe(ctx context.Context, req *urdrv1.SubscribeReque
 			}
 			if sent && (len(f.events) == 0 || f.events[r.Stream.Type+"."+c]) {
 				left = 0
-				return s.deliver(ctx, stream, x, r, data, cur, source)
+				return s.deliver(ctx, stream, x, r, data, cursor)
 			}
 		}
 		if left++; left == checkpointEvery {
 			left = 0
-			return stream.Send(urdrv1.SubscribeResponse_builder{Cursor: store.ScopePosition(source, cur.Encode())}.Build())
+			return stream.Send(urdrv1.SubscribeResponse_builder{Cursor: cursor}.Build())
 		}
 		return nil
-	})
+	}
+
+	tail := celltail.New(s.app.cell, false, req.GetShards())
+	if _, err = tail.Open(ctx, req.GetCursor(), 0); err == nil {
+		err = tail.Follow(ctx, send)
+	}
+
 	switch {
 	case errors.Is(err, store.ErrUnknownPosition):
 		return connect.NewError(connect.CodeInvalidArgument, "cursor is ahead of the event store")
@@ -407,21 +390,20 @@ func (s *EventService) filter(ctx context.Context, req *urdrv1.SubscribeRequest)
 // that links to the command that appended the event: the delivery belongs to
 // the subscriber's request, and the link leads back to where the event came
 // from.
-func (s *EventService) deliver(ctx context.Context, stream urdrv1connect.EventServiceSubscribeServerStream, x publication, r store.Record, data []byte, cur store.Cursor, source string) (err error) {
+func (s *EventService) deliver(ctx context.Context, stream urdrv1connect.EventServiceSubscribeServerStream, x publication, r store.Record, data []byte, cursor string) (err error) {
 	var links []trace.Link
 	if sc := remote(r.TraceContext); sc.IsValid() {
 		links = append(links, trace.Link{SpanContext: sc})
 	}
 	_, span := s.app.telemetry.tracer.Start(ctx, "urdr.deliver "+r.Stream.Type, trace.WithSpanKind(trace.SpanKindProducer),
-		trace.WithLinks(links...), trace.WithAttributes(streamAttr(r.Stream.String()), eventAttr(r), eventKeyAttr(r.Key())))
+		trace.WithLinks(links...), trace.WithAttributes(streamAttr(r.Stream.String()), eventAttr(r), eventKeyAttr(r.Position())))
 	defer func() {
 		if err != nil {
 			fail(span, err)
 		}
 		span.End()
 	}()
-	r.Source = source
-	return stream.Send(urdrv1.SubscribeResponse_builder{Event: x.event(r, data), Cursor: store.ScopePosition(source, cur.Encode())}.Build())
+	return stream.Send(urdrv1.SubscribeResponse_builder{Event: x.event(r, data), Cursor: cursor}.Build())
 }
 
 // event returns a stored event, with its union or its translation encoded

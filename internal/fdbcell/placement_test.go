@@ -10,7 +10,40 @@ import (
 	"testing"
 
 	"github.com/apple/foundationdb/bindings/go/src/fdb"
+	v "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/store"
 )
+
+func TestPlacementIncludesLiveLaneAndLogTip(t *testing.T) {
+	ctx := t.Context()
+	g, err := Open("/tmp/4500.cluster", "probe-lane", "probe-lane", 2, "cart")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.CommitDecision(ctx, decision("cart1", "k", 0, 1)); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.Audit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	page, err := g.Pull(ctx, v.PullRequest_builder{Subscriber: "projection"}.Build())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.Ack(ctx, v.AckRequest_builder{Subscriber: "projection", GrantId: page.GetGrantId()}.Build()); err != nil {
+		t.Fatal(err)
+	}
+	samples := []Sample{{Ref: store.StreamRef{Type: "cart", ID: "cart1"}, CommandID: "k"}}
+	_, owners, err := g.Placement(ctx, "projection", samples)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, kind := range []string{"head", "outcome", "log", "counter", "lane", "audit"} {
+		if owners[kind]["127.0.0.1:4500"] != 1 {
+			t.Fatalf("%s: %v", kind, owners)
+		}
+	}
+}
 
 func TestPlacementRetry(t *testing.T) {
 	const path = "/tmp/4500.cluster"

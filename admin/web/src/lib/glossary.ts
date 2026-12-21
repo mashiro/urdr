@@ -2,7 +2,7 @@
 // them.
 export const glossary = {
 	eventKey:
-		'Every exported event has an opaque key containing its source database and log position. Local failures show <shard>:<seq>: the logical shard and its sequence number.',
+		'An opaque position identifies an event and its source database. Copy the entire position to look up the event.',
 	totalEvents:
 		'The total number of stored events across all shards, or the total number of events a reactor has passed across all shards.',
 	behind:

@@ -20,14 +20,18 @@ func Forward[C, R proto.Message](call func(context.Context, C) (R, error)) Handl
 	}
 	return func(ctx context.Context, req C) (R, error) {
 		response, err := call(ctx, req)
-		var remote *connect.Error
-		if !errors.As(err, &remote) || !remote.IsRemote() {
-			return response, err
-		}
-		verdict := connect.NewError(remote.Code(), remote.Message()).WithCause(err)
-		for _, detail := range remote.Details() {
-			verdict = verdict.WithDetail(detail)
-		}
-		return response, verdict
+		return response, localVerdict(err)
 	}
+}
+
+func localVerdict(err error) error {
+	var remote *connect.Error
+	if !errors.As(err, &remote) || !remote.IsRemote() {
+		return err
+	}
+	verdict := connect.NewError(remote.Code(), remote.Message()).WithCause(err)
+	for _, detail := range remote.Details() {
+		verdict = verdict.WithDetail(detail)
+	}
+	return verdict
 }

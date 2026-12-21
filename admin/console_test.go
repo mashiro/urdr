@@ -210,7 +210,7 @@ func TestConsolePanicsOnAPrefixThatIsNotAPath(t *testing.T) {
 
 func TestAdminServerServesTheConsoleBesideAdminService(t *testing.T) {
 	t.Parallel()
-	app := urdr.New(postgrestest.Open(t))
+	app := urdr.New(postgrestest.Open(t, "cart"))
 	srv := httptest.NewServer(app.AdminHandler(admin.Console("/")))
 	t.Cleanup(srv.Close)
 
@@ -231,7 +231,7 @@ func TestAdminServerServesTheConsoleBesideAdminService(t *testing.T) {
 
 func TestStandaloneServesTheConsole(t *testing.T) {
 	t.Parallel()
-	s := postgrestest.Open(t)
+	s := migrated(t)
 	srv := httptest.NewServer(admin.Standalone(s))
 	t.Cleanup(srv.Close)
 	res, index := get(t, srv.URL+"/")

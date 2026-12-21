@@ -18,6 +18,17 @@ The Go binding caches database handles by cluster file. Use a dedicated
 cluster file because Open sets a five-second transaction timeout and a
 retry limit of 20 on that handle. Reuse the client across requests.
 
+For [startup through package backend](API.md#choosing-a-database-at-startup),
+`backend.FoundationDB.Open` forwards `Options` to `foundationdb.OpenWithOptions`
+and passes the client to `urdr.New`. Set `WithOutcomeRetention`
+and `WithMaxGrantAge` from the foundationdb package there; the options
+build without the tag. PostgreSQL takes `postgres.WithOutcomeRetention`
+with the same meaning. Without the tag, `backend.FoundationDB.Open`
+returns an error wrapping `errors.ErrUnsupported`. `App.Close` cancels queue
+watches and leaves the shared handle and domain binding intact. The App supports reactions, steps,
+timers and the admin service. The standalone console reads the Cell
+registry and its durable operator requests.
+
 A single App can issue independent cart and task commands with the same
 stream ID and command ID. Supply stable IDs on retries. Each command
 commits separately, so the cart can exist even if task creation fails.
@@ -37,11 +48,11 @@ import (
 )
 
 func create(ctx context.Context, file, id, commandID string) error {
-    client, err := foundationdb.Open(file, "work", "work-east-1", 3, "cart", "task")
+    client, err := foundationdb.Open(file, "work", "work-east-1", 64, "cart", "task")
     if err != nil {
         return err
     }
-    app := urdr.ConnectClient(client)
+    app := urdr.New(client)
     carts := urdr.NewStream[cart.Cart, *cartv1.CartEvent](app, "cart")
     stream := urdr.NewStream[tasks.Task, *task.TaskEvent](app, "task")
     command := task.NewTaskServiceCreateTaskCommand(stream, tasks.Task.Create)
@@ -58,52 +69,170 @@ func create(ctx context.Context, file, id, commandID string) error {
 }
 ```
 
-See [TestTasks](../store/foundationdb/client_test.go) for two writers,
-a lost response, a cold StateAt read, Observe, Run and Await. The client
-implements the six ClusterService operations directly. App.Store returns
-nil and App.Migrate does nothing. App.Check reads the durable binding.
-It does not certify delivery progress. Use the PostgreSQL store for
-multi-stream commands, Unique, transactional callbacks, administrative
-history, explicit Replay, stored snapshots, timers, reactions and relays.
-The storage server CLI and dynamic placement remain PostgreSQL features.
+See [TestTasks and TestRelayAndSaga](../store/foundationdb/client_test.go) for
+two writers, a lost response, a cold `State` read, `Observe`, `ObserveTo`,
+cross-stream sagas with `SendDelivery` and `Delivery.EffectKey`, broker outbox
+relays (`NewRelay`, `Publish`, `Relay.Await`), `Run`, `Await`, `App.Status`,
+`urdrtest.Settle`, and `foundationdb.Audit`. To serve that same domain over HTTP, build
+`go build -tags=fdb ./cmd/urdr` with the native client and use
+[`urdr server`](API.md#independent-storage-service). A client of that
+server needs no FoundationDB binding. The server verifies the domain before
+serving. Closing the cell keeps the shared database handle alive.
+
+The returned `urdr.Cell` implements all
+`ClusterService` operations directly (`ReadHistory`, `ReadStreamPage`,
+`LookupDecision`, `CommitDecision`, `Pull`, `RenewGrant`, `Ack`, `Passed`,
+`CaptureReplay`, and `ReadReplay`) as well as `SubscriberProgress` (enabling
+`App.Status`, `urdrtest.Settle`, and OpenTelemetry `urdr.lag.events` /
+`urdr.stopped` metrics), including per-stream snapshots (up to 64 KiB; larger
+snapshots are skipped without failing the commit) when `SnapshotEvery` is
+configured and adaptive sharded background pruning of ephemeral unkeyed
+outcomes after one hour or the configured retention, whichever is shorter (use `foundationdb.OpenWithOptions` with
+`foundationdb.WithOutcomeRetention` to expire explicit command outcomes as well
+— positive values below 10s are raised to 10s, and after expiry a retried or
+redelivered command with the same key executes again, so size retention above
+your maximum retry and redelivery window). For fast unit and integration tests
+without a running FoundationDB server or cgo, pass
+`urdrtest.NewCluster(streamTypes...)` to `urdr.New`. On FoundationDB, `App.Migrate`
+reapplies the binding check used by Open. `App.Check` verifies the durable binding and
+fails with `DataLoss` if the log audit has halted the cell; it does not certify
+delivery progress.
+
+Two-stream decisions use one transaction outside the packet of independent
+commands. The gateway reads both heads, checks both versions and assigns
+one sequence of ordinals to the two event blocks. It stores both resulting
+versions and both block lengths under the first stream. After an ambiguous
+commit, `LookupAtomic` reconstructs the same token from those lengths and
+the committed versionstamp. A wait covers both shards.
+
+A claim uses a forward key under the shard of the namespace and value,
+plus a reverse key under the stream's shard. Lookup reads the forward
+key, then checks the owner's namespace generation and stream-wide
+invalidation marker at the same read version. Generation zero uses the
+original layout 18 keys. Later reverse keys include the generation before
+the namespace. Commands with claims run outside the packet. They read
+the values named by the command and their generations with conflict
+tracking. When two streams race for a value, one can win. The loser
+rolls back its entire command.
+Distinct values spread by hash, while heavy contention for one value
+remains concentrated on its key.
+
+A stream can hold any number of values. The 256-operation limit applies
+to a single command. `ReleaseAll` counts once and advances the generation
+of the stream's namespace. A deletion invalidates every namespace with a
+single marker if the stream has claims. Both queue cleanup on shard zero
+in the same transaction. The queue and its wake counter are shared by
+bulk releases and deletions. Ordinary commands do not touch either key.
+
+A sweep reads at most 64 reverse entries. It clears a forward key only
+if the owner and generation still match, then clears the corresponding
+reverse entry in the same transaction. Conflicting claims force a retry.
+A committed page leaves the next page at the front of the range. A watch
+on the wake counter suppresses idle database transactions.
+
+Cell state uses the shard prefix of layout 18. Timer entries and their
+due indexes share the shard selected by the timer name. Steps, skips and
+failures live on the event shard. A pause or resume updates the subscriber
+lanes and writes one generation marker and one audit entry on shard zero.
+It does not scan the failure records. A stale worker cannot restore a
+previous generation's failure.
+
+The subscriber lane also holds the control generation, a failure flag
+and counts of skipped and retried entries. Failure and skip writes update
+the lane in the same transaction. An ordinary grant uses the lane it
+already reads with conflict tracking. It reads the failure key only if
+the flag is set and checks skip keys only when the lane has skips.
+Progress reads the counts from those same lanes.
+
+Each gateway watches one wake counter per idle queue and shard. Changes
+to a due or pending index advance its counter in the same transaction.
+A watch error, a changed counter or the earliest deadline triggers another
+read. A shard's timer poller holds a three-second lease while work is ready.
+Standbys recheck the lease on expiry. Conditional claims still protect each
+timer if a worker stalls or clocks disagree. More gateways add watches and
+wakeups, even though an idle poll with a live watch needs no transaction.
+
+## Deleting streams
+
+`DeleteStream` checks the calling App's reactor positions and replaces
+the head with a permanent deletion marker. The same transaction releases
+claims, clears snapshots and saves the current directory head in one
+temporary `deleting` key on that shard. The low 63 bits of the shard
+counter still count every event. An atomic bit operation sets the high
+bit during cleanup so a grant reads the deletion cursor only while it
+is needed. Ordinary appends still add their event count atomically.
+
+Readers exclude the marked stream immediately. Cleanup checks outstanding
+step positions, then walks the frozen directory in transactions of at
+most 32 log rows. Each row becomes a digest of its exact key without
+event data. The last transaction removes the directory and cursor and
+clears the high bit. Audits count these tombstones and reject missing
+or misplaced ones. Replay and delivery advance across them without
+passing them to handlers. Repeat an interrupted deletion to finish it.
 
 ## Write and delivery limits
 
-Open atomically binds layout 17, a durable source ID, 1–256 shards and
+Open atomically binds layout 18, a durable source ID, 1–256 shards and
 a nonempty set of distinct stream types to the domain. Reordering the
 types is safe. Changing the set, source or shard count fails on reopen.
 Use a fresh domain and source for a new layout. There is no migration
-from layout 16 or live resharding. Names and IDs must be nonempty UTF-8
-of at most 512 bytes. The packed configuration must fit in 64 KiB.
+from layout 17 or earlier and no live resharding. Names and IDs must be nonempty UTF-8
+of at most 512 bytes without NUL. If a previous build stored stream IDs
+containing NUL, rebuild the data in a fresh domain with valid IDs before
+upgrading. Such records fail delivery validation and can halt the domain
+during audit. The packed configuration must fit in 64 KiB.
+
+Within a domain, the shard number precedes the key kind for log rows,
+counters, subscriber lanes, heads, snapshots, history directories, outcomes
+and their expiry index. The audit key and domain binding remain shared.
+This lets FoundationDB split ranges containing both log rows and the keys
+updated alongside them. A hot stream still maps to one shard. A worker
+polling every shard may read from multiple storage servers.
 
 Heads, command outcomes and history directories use separate type and ID
 tuple fields. `store.Shard` hashes both fields. Types share each shard's
 log and subscriber cursor. A position contains the source, a one-byte
 shard number, the transaction stamp and an event ordinal unique within
-the packet. Delivery follows log order within a shard. There is no order
+the packet. Preserve the full opaque position in receipts and in
+`caused_by`, including when the triggering event came from another source.
+Delivery follows log order within a shard. There is no order
 across shards. A reactor advances past types it does not observe. Keep
 the same handlers on all workers sharing a reactor name.
 
-A decision can contain up to 256 events and fit in a 1 MiB
-request. Each encoded record and outcome including stamp must fit in
-64 KiB. The client can group up to eight different streams in one
-transaction. An admitted write may complete after cancellation. Retry
-the same command ID with the same payload to resolve uncertain results.
+A decision can contain up to 256 events and fit in a 1 MiB request
+(excluding snapshots larger than 64 KiB, which are skipped on FoundationDB).
+Each encoded record and outcome including stamp must fit in 64 KiB. The
+client can group up to eight different streams in one transaction. An
+admitted write may complete after cancellation. Retry the same command ID
+with the same payload to resolve uncertain results.
 
 Each subscriber has durable per-shard grants. Commit application effects
 before returning success and deduplicate on the full Delivery.Position.
-The grant lasts ten seconds with a 250 ms clock skew allowance. Keep clocks
-synchronized and handlers short. A lost acknowledgement or expired grant
+The grant lasts ten seconds with a 1 s clock skew allowance. While a slow
+handler runs, the client automatically renews its grant up to a maximum
+grant age of five minutes by default (configurable via
+`foundationdb.WithMaxGrantAge`; after that cap `RenewGrant` returns
+`Aborted` and the client cancels the batch context). Keep clocks
+synchronized and handlers bounded. When work fails or time runs short,
+the worker can acknowledge a completed prefix. The Cell checks that
+position against the granted log entries and counts intervening tombstones.
+A full acknowledgement needs no extra log read. A lost acknowledgement or expired grant
 can cause redelivery. Await confirms progress through the token on its
 shard. It cannot make external effects atomic with the acknowledgement.
 
-Pull and Passed run an initial full log audit and renew it on demand after
-45 seconds per client. Verification scans all shards and competes with
-traffic. Logs must remain small enough to finish within the 90-second
-validity window. Expiry stops delivery until renewal. A detected integrity
-failure can persist a halt while commands still commit. Stop writers,
-investigate and recover a consistent copy before restarting. Never clear a
-halt to bypass verification.
+Delivery RPCs renew the shared audit incrementally in parallel across shards
+from each shard's recorded `audit_cut` watermark, with proactive background
+renewal after 45 seconds and singleflight coalescing with exponential backoff
+on failure. Call `foundationdb.Audit(ctx, client)` to run an on-demand full
+audit from offset 0 across every shard. If audit renewal lags past the
+90-second validity window, delivery RPCs return retryable `Unavailable` until
+renewal succeeds. A detected shard log or directory integrity failure writes
+`"halt"` to the cell's audit key so `Check()` (`/readyz`), `CommitDecision`,
+and all delivery RPCs fail with `DataLoss`. A corrupt subscriber `lane` is
+isolated by marking only that subscriber lane halted without halting cell
+writes or unrelated subscribers. Stop writers, investigate and recover a
+consistent copy before clearing a cell halt (see [OPERATIONS.md](OPERATIONS.md#foundationdb-audit-and-recovery)).
+Never clear a halt to bypass verification.
 
 ## Where a decision spends its time
 
@@ -122,7 +251,7 @@ lookup adds `urdr.fdb.lookup.attempts`, `issue_us`, `outcome_us` and
 `head_us` under the same prefix. Nothing is recorded for a caller
 without a recording span.
 
-## Connected commands
+## Commands
 
 The [Fleet workload](../tools/fleet/fdbload/main.go) runs generated
 commands beside the client with the default lookup. An App opts into

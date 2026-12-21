@@ -129,20 +129,31 @@ an external application actually performed its work.
 ## Audit, repair and rollout
 
 Capture an immutable per-shard upper key and total in the same read.
-Scan up to that cut in bounded transactions. Check count, log against
-history, stream versions, replay outcomes and checkpoint membership.
-Use the original positions to reconcile application receipts through
-an independently captured acknowledged cut. The application owns SQL
-access. Include periodic full rescans to catch damage below an earlier
-cut. An audit over multiple reads assumes immutability and cannot promise
-instant detection. Report the last completed cut, time and failures.
-Agree on a maximum audit age and stop issuing new grants when it is
-exceeded before enabling this policy.
+Periodic client renewal runs incrementally in parallel across shards from
+each shard's recorded `audit_cut` watermark (bounded to newly appended
+events) and renews proactively in the background with singleflight
+coalescing before the audit window expires so `Pull`, `RenewGrant`, and
+`Passed` do not block on history size. Call `foundationdb.Audit(ctx, client)`
+for an on-demand full scan from offset 0 to catch damage below an earlier
+cut. Both paths check shard counts, log row digests, log-to-history links,
+stream versions, and paginated subscriber `lane` checkpoints (`outcome` keys
+and unreferenced orphan heads are not scanned). Audit expiry updates
+monotonically (compare-and-max) so slower clients cannot roll back a fresher
+expiry. If audit renewal falls behind the 90-second window, delivery RPCs
+return retryable `Unavailable` until renewal completes. Use the original
+positions to reconcile application receipts through an independently captured
+acknowledged cut. The application owns SQL access. An audit over multiple
+reads assumes immutability and cannot promise instant detection.
 
-On a mismatch, fence the affected lane, revoke live grants, fail waits
-for that lane and retain evidence. A stalled audit must not appear
+On a shard log or directory mismatch, write `"halt"` to the cell's audit key
+so `Check()` (`/readyz`), `CommitDecision`, `Pull`, `RenewGrant`, `Ack`,
+`Passed`, `CaptureReplay`, and `ReadReplay` all fail with `DataLoss`, and
+retain evidence. A corrupt subscriber `lane` marks only that subscriber lane
+`Halted` (returning `DataLoss` for that subscriber's delivery RPCs) without
+halting cell writes or healthy subscribers. A halted cell does not report
 healthy. Reconcile from a verified source, rebuild affected projections
-and account for irreversible external effects before reopening. Never
+and account for irreversible external effects before reopening (see
+[OPERATIONS.md](OPERATIONS.md#foundationdb-audit-and-recovery)). Never
 silently adjust a count or skip a row. A lost cell can still stop all
 its lanes. Hot streams still serialize on their heads. Adding Gateways
 does not change shard mapping or existing positions.

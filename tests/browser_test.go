@@ -1,10 +1,13 @@
 package urdr_test
 
 import (
+	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/mashiro/urdr"
@@ -40,11 +43,25 @@ func get(t *testing.T, srv *httptest.Server, method, path string, header http.He
 	return res, string(body)
 }
 
+type readinessCell struct {
+	urdr.Cell
+	down atomic.Bool
+}
+
+func (c *readinessCell) Check(ctx context.Context) error {
+	if c.down.Load() {
+		return errors.New("database offline")
+	}
+	return c.Cell.Check(ctx)
+}
+
 // The application's server answers GET /readyz with App.Check, before
 // the middleware, and without the reason it is not ready.
 func TestTheServerAnswersReadyz(t *testing.T) {
 	t.Parallel()
-	f := newFixture(t)
+	db, open := testStore(t)
+	c := &readinessCell{Cell: open()}
+	f := newFixtureFor(db, func() urdr.Cell { return c })
 	f.migrate(t)
 	srv := httptest.NewServer(f.app.Handler(urdr.Middleware(denyAll)))
 	t.Cleanup(srv.Close)
@@ -60,7 +77,7 @@ func TestTheServerAnswersReadyz(t *testing.T) {
 		t.Errorf("POST /readyz = %d, want the middleware's 401", res.StatusCode)
 	}
 
-	f.db.Close()
+	c.down.Store(true)
 	// The last check's answer stands for up to a second.
 	eventually(t, "GET /readyz answers 503 not ready", func() bool {
 		res, body := get(t, srv, http.MethodGet, "/readyz", nil)

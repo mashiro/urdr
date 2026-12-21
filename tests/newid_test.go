@@ -68,7 +68,7 @@ func TestARepeatedCreateGetsTheSameStream(t *testing.T) {
 	if again.ID != first.ID || again.Version != 1 || again.Token != first.Token || !again.State.Open {
 		t.Errorf("repeat = %+v, want the first result %+v", again, first)
 	}
-	if n := countEvents(t, f.db); n != 1 {
+	if n := countEvents(t, f.cell); n != 1 {
 		t.Errorf("events = %d, want 1", n)
 	}
 	// A rejection is replayed too, naming the stream the run made up.

@@ -19,7 +19,12 @@ import (
 
 	"github.com/apple/foundationdb/bindings/go/src/fdb"
 	"github.com/exaring/otelpgx"
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/metric"
+
 	"github.com/mashiro/urdr"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	load "github.com/mashiro/urdr/internal/gen/urdrtest/load/v1"
@@ -28,9 +33,6 @@ import (
 	sdk "github.com/mashiro/urdr/otel"
 	"github.com/mashiro/urdr/store/foundationdb"
 	"github.com/mashiro/urdr/tools/fleet/internal/drive"
-	"go.opentelemetry.io/otel"
-	"go.opentelemetry.io/otel/attribute"
-	"go.opentelemetry.io/otel/metric"
 )
 
 const (
@@ -40,18 +42,19 @@ const (
 	scope          = "urdr.fleet.fdb"
 )
 
-func open(cluster string) (urdr.ClusterClient, error) {
+func open(cluster string) (urdr.Cell, error) {
 	return foundationdb.Open(cluster, domain, source, shards, "cart")
 }
 
 // traced gives each storage call a span, which the client fills with
-// where the call spent its time.
-type traced struct{ urdr.ClusterClient }
+// where the call spent its time. Embed the full Cell so App.Run starts
+// the same workers and metric callbacks as a direct connection.
+type traced struct{ urdr.Cell }
 
 func (t traced) LookupDecision(ctx context.Context, r *v.LookupDecisionRequest) (*v.LookupDecisionResponse, error) {
 	ctx, span := otel.Tracer(scope).Start(ctx, "LookupDecision")
 	defer span.End()
-	out, err := t.ClusterClient.LookupDecision(ctx, r)
+	out, err := t.Cell.LookupDecision(ctx, r)
 	span.SetAttributes(attribute.Bool("history", out.GetHistory() != nil))
 	return out, err
 }
@@ -59,13 +62,13 @@ func (t traced) LookupDecision(ctx context.Context, r *v.LookupDecisionRequest) 
 func (t traced) ReadHistory(ctx context.Context, r *v.ReadHistoryRequest) (*v.ReadHistoryResponse, error) {
 	ctx, span := otel.Tracer(scope).Start(ctx, "ReadHistory")
 	defer span.End()
-	return t.ClusterClient.ReadHistory(ctx, r)
+	return t.Cell.ReadHistory(ctx, r)
 }
 
 func (t traced) CommitDecision(ctx context.Context, r *v.CommitDecisionRequest) (*v.CommitDecisionResponse, error) {
 	ctx, span := otel.Tracer(scope).Start(ctx, "CommitDecision")
 	defer span.End()
-	return t.ClusterClient.CommitDecision(ctx, r)
+	return t.Cell.CommitDecision(ctx, r)
 }
 
 type service struct {
@@ -88,7 +91,7 @@ func app(cluster string) (*urdr.App, http.Handler, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	a := urdr.ConnectClient(traced{client})
+	a := urdr.New(traced{client})
 	stream := urdr.NewStream[loadcart.State, *load.CartEvent](a, "cart")
 	commands := load.BindLoadServiceCommands(load.NewLoadServiceCreateCartCommand(stream, loadcart.State.Create), load.NewLoadServiceAddItemCommand(stream, loadcart.State.Add))
 	// The binding returns the handle the client opened for this file.
@@ -127,6 +130,14 @@ const schema = "CREATE TABLE receipts(position text PRIMARY KEY,cart text UNIQUE
 
 type deliveries = []urdr.Delivery[*load.CartEvent]
 
+func validCartID(id string) bool {
+	if drive.Index(id) >= 0 {
+		return true
+	}
+	u, err := uuid.Parse(id)
+	return err == nil && u.Version() == 7 && u.Variant() == uuid.RFC4122 && u.String() == id
+}
+
 // project stores the receipts of a batch. A redelivered batch finds its
 // rows and changes nothing.
 func project(ctx context.Context, db *pgxpool.Pool, b deliveries) error {
@@ -134,7 +145,7 @@ func project(ctx context.Context, db *pgxpool.Pool, b deliveries) error {
 	tokens := make([]string, len(b))
 	for i, d := range b {
 		item := d.Event.GetItemAdded()
-		if d.Version != 1 || item.GetSku() != "sku" || item.GetQuantity() != 2 || drive.Index(d.ID) < 0 || d.Position == "" {
+		if d.Version != 1 || item.GetSku() != "sku" || item.GetQuantity() != 2 || !validCartID(d.ID) || d.Position == "" {
 			return errors.New("invalid cart event")
 		}
 		ids[i], tokens[i] = d.ID, d.Position
@@ -159,7 +170,7 @@ func subscriber(cluster string, db *pgxpool.Pool) (*urdr.App, error) {
 	if err != nil {
 		return nil, err
 	}
-	a := urdr.ConnectClient(client)
+	a := urdr.New(client)
 	stream := urdr.NewStream[loadcart.State, *load.CartEvent](a, "cart")
 	reactor := urdr.NewReactor(a, projection, urdr.WithWorkers(4))
 	urdr.ObserveBatch(reactor, stream, func(ctx context.Context, b deliveries) error {

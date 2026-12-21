@@ -5,21 +5,26 @@ package foundationdb_test
 import (
 	"context"
 	"strconv"
+	"sync"
 	"testing"
 	"time"
 
 	"connectrpc.com/connect/v2"
+	"google.golang.org/protobuf/proto"
+
 	"github.com/mashiro/urdr"
 	task "github.com/mashiro/urdr/examples/starter/gen/tasks/v1"
 	"github.com/mashiro/urdr/examples/starter/tasks"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	load "github.com/mashiro/urdr/internal/gen/urdrtest/load/v1"
 	"github.com/mashiro/urdr/internal/loadcart"
+	"github.com/mashiro/urdr/publish"
 	"github.com/mashiro/urdr/store/foundationdb"
+	"github.com/mashiro/urdr/urdrtest"
 )
 
 type interrupted struct {
-	urdr.ClusterClient
+	urdr.Cell
 	before   func()
 	attempts int
 }
@@ -30,7 +35,7 @@ func (c *interrupted) CommitDecision(ctx context.Context, req *v.CommitDecisionR
 		c.before()
 		c.before = nil
 	}
-	out, err := c.ClusterClient.CommitDecision(ctx, req)
+	out, err := c.Cell.CommitDecision(ctx, req)
 	if err == nil && c.attempts == 2 {
 		return nil, connect.NewError(connect.CodeUnavailable, "lost reply")
 	}
@@ -40,14 +45,14 @@ func (c *interrupted) CommitDecision(ctx context.Context, req *v.CommitDecisionR
 func TestTasks(t *testing.T) {
 	ctx, cancel := context.WithTimeout(urdr.WithActor(t.Context(), "owner"), 10*time.Second)
 	defer cancel()
-	open := func() urdr.ClusterClient {
+	open := func() urdr.Cell {
 		client, err := foundationdb.Open("/tmp/4500.cluster", "tasks", "tasks-a", 2, "task")
 		if err != nil {
 			t.Fatal(err)
 		}
 		return client
 	}
-	peer := urdr.NewStream[tasks.Task, *task.TaskEvent](urdr.ConnectClient(open()), "task")
+	peer := urdr.NewStream[tasks.Task, *task.TaskEvent](urdr.New(open()), "task")
 	if _, err := foundationdb.Open("/tmp/4500.cluster", "tasks", "tasks-a", 2, "other"); err == nil {
 		t.Fatal("rebound stream type")
 	}
@@ -57,14 +62,14 @@ func TestTasks(t *testing.T) {
 	if err != nil || first.Version != 1 {
 		t.Fatal(first, err)
 	}
-	probe := &interrupted{ClusterClient: open(), before: func() {
+	probe := &interrupted{Cell: open(), before: func() {
 		other := task.NewTaskServiceRenameTaskCommand(peer, tasks.Task.Rename)
 		result, e := other.Execute(ctx, task.RenameTaskRequest_builder{TaskId: id, Title: "second", CommandId: urdr.NewID()}.Build())
 		if e != nil || result.Version != 2 {
 			t.Fatal(result, e)
 		}
 	}}
-	app := urdr.ConnectClient(probe)
+	app := urdr.New(probe)
 	if err := app.Check(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -75,8 +80,9 @@ func TestTasks(t *testing.T) {
 	if err != nil || probe.attempts != 2 || result.Version != 3 || result.Token == "" {
 		t.Fatal(result, probe.attempts, err)
 	}
-	cold := urdr.NewStream[tasks.Task, *task.TaskEvent](urdr.ConnectClient(open()), "task")
-	state, version, err := cold.StateAt(ctx, id, 0)
+	coldApp := urdr.New(open())
+	cold := urdr.NewStream[tasks.Task, *task.TaskEvent](coldApp, "task")
+	state, version, err := cold.State(ctx, id)
 	if err != nil || version != 3 || state.Title != "third" {
 		t.Fatal(state, version, err)
 	}
@@ -84,9 +90,9 @@ func TestTasks(t *testing.T) {
 	if err != nil || replay.Token != result.Token {
 		t.Fatal(replay, err)
 	}
-	r := urdr.NewReactor(app, "titles")
+	r := urdr.NewReactor(coldApp, "titles")
 	positions := make(chan string, 3)
-	urdr.Observe(r, stream, func(ctx context.Context, d urdr.Delivery[*task.TaskEvent]) error {
+	urdr.Observe(r, cold, func(ctx context.Context, d urdr.Delivery[*task.TaskEvent]) error {
 		select {
 		case positions <- d.Position:
 			return nil
@@ -94,14 +100,33 @@ func TestTasks(t *testing.T) {
 			return ctx.Err()
 		}
 	})
-	done := make(chan struct{})
-	go func() { defer close(done); app.Run(ctx) }()
-	defer func() { cancel(); <-done }()
+	renames := urdr.NewReactor(coldApp, "renames")
+	renamed := make(chan string, 2)
+	urdr.ObserveTo(renames, cold, (*task.TaskEvent).GetRenamed, func(ctx context.Context, _ urdr.Delivery[*task.TaskEvent], ev *task.Renamed) error {
+		select {
+		case renamed <- ev.GetTitle():
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	})
+	urdrtest.RunContext(ctx, t, coldApp)
 	if err := r.Await(ctx, result.Token); err != nil {
 		t.Fatal(err)
 	}
+	urdrtest.Settle(t, coldApp)
+	st, err := coldApp.Status(ctx)
+	if err != nil || len(st.Reactors) != 2 || st.Reactors[0].Behind != 0 || st.Reactors[1].Behind != 0 {
+		t.Fatalf("Status = %+v, %v", st, err)
+	}
+	if err := foundationdb.Audit(ctx, probe.Cell); err != nil {
+		t.Fatalf("foundationdb.Audit = %v", err)
+	}
 	if len(positions) != 3 || <-positions != first.Token || <-positions == "" || <-positions != result.Token {
 		t.Fatal("delivery positions")
+	}
+	if len(renamed) != 2 || <-renamed != "second" || <-renamed != "third" {
+		t.Fatal("ObserveTo renames")
 	}
 }
 
@@ -115,7 +140,7 @@ func TestDomain(t *testing.T) {
 				if e != nil {
 					t.Fatal(e)
 				}
-				return urdr.ConnectClient(c)
+				return urdr.New(c)
 			}
 			app := open("task", "cart")
 			if _, e := foundationdb.Open(file, domain, domain, 257-n, "task", "cart"); e == nil {
@@ -171,5 +196,117 @@ func TestDomain(t *testing.T) {
 				t.Fatal("wrong deliveries")
 			}
 		})
+	}
+}
+
+type fdbMemPublisher struct {
+	mu   sync.Mutex
+	msgs []publish.Message
+}
+
+func (p *fdbMemPublisher) Publish(_ context.Context, msgs []publish.Message) error {
+	p.mu.Lock()
+	p.msgs = append(p.msgs, msgs...)
+	p.mu.Unlock()
+	return nil
+}
+
+func TestRelayAndSaga(t *testing.T) {
+	ctx, cancel := context.WithTimeout(urdr.WithCorrelationID(urdr.WithActor(t.Context(), "owner"), "fdb-corr"), 15*time.Second)
+	defer cancel()
+
+	client, err := foundationdb.Open("/tmp/4501.cluster", "relay-saga", "relay-saga", 4, "task")
+	if err != nil {
+		t.Fatal(err)
+	}
+	app := urdr.New(client)
+	stream := urdr.NewStream[tasks.Task, *task.TaskEvent](app, "task")
+	create := task.NewTaskServiceCreateTaskCommand(stream, tasks.Task.Create)
+	rename := task.NewTaskServiceRenameTaskCommand(stream, tasks.Task.Rename)
+
+	// Pre-create "mirror-taken" so SendDelivery receives AlreadyExists and triggers compensation.
+	if _, err := create.Execute(ctx, task.CreateTaskRequest_builder{TaskId: "mirror-taken", Title: "existing"}.Build()); err != nil {
+		t.Fatal(err)
+	}
+
+	saga := urdr.NewReactor(app, "saga")
+	urdr.ObserveTo(saga, stream, (*task.TaskEvent).GetCreated, func(ctx context.Context, d urdr.Delivery[*task.TaskEvent], ev *task.Created) error {
+		if d.ID != "src-ok" && d.ID != "src-taken" {
+			return nil
+		}
+		targetID := "mirror-ok"
+		if d.ID == "src-taken" {
+			targetID = "mirror-taken"
+		}
+		if d.EffectKey("mirror") != d.EffectKey("mirror") {
+			t.Errorf("non-deterministic EffectKey")
+		}
+		_, rej, err := create.SendDelivery(ctx, d, "mirror", task.CreateTaskRequest_builder{
+			TaskId: targetID, Title: "copy:" + ev.GetTitle(),
+		}.Build())
+		if err != nil {
+			return err
+		}
+		if rej != nil {
+			_, compRej, compErr := rename.SendDelivery(ctx, d, "compensate", task.RenameTaskRequest_builder{
+				TaskId: d.ID, Title: "compensated",
+			}.Build())
+			if compErr != nil {
+				return compErr
+			}
+			if compRej != nil {
+				return compRej
+			}
+			return nil
+		}
+		return nil
+	})
+
+	pub := &fdbMemPublisher{}
+	relay := urdr.NewRelay(app, "outbox", pub)
+	urdr.Publish(relay, stream)
+
+	urdrtest.RunContext(ctx, t, app)
+
+	okRes, err := create.Execute(ctx, task.CreateTaskRequest_builder{TaskId: "src-ok", Title: "hello"}.Build())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := create.Execute(ctx, task.CreateTaskRequest_builder{TaskId: "src-taken", Title: "dup"}.Build()); err != nil {
+		t.Fatal(err)
+	}
+
+	urdrtest.Settle(t, app)
+	if err := relay.Await(ctx, okRes.Token); err != nil {
+		t.Fatalf("relay.Await = %v", err)
+	}
+
+	mirrored, ver, err := stream.State(ctx, "mirror-ok")
+	if err != nil || ver != 1 || mirrored.Title != "copy:hello" {
+		t.Fatalf("mirrored = %+v ver=%d err=%v", mirrored, ver, err)
+	}
+	comp, cver, err := stream.State(ctx, "src-taken")
+	if err != nil || cver != 2 || comp.Title != "compensated" {
+		t.Fatalf("compensated = %+v ver=%d err=%v", comp, cver, err)
+	}
+
+	pub.mu.Lock()
+	defer pub.mu.Unlock()
+	found := false
+	for _, m := range pub.msgs {
+		if m.ID == okRes.Token {
+			var ev v.Event
+			if err := proto.Unmarshal(m.Value, &ev); err != nil {
+				t.Fatalf("unmarshal relay message = %v", err)
+			}
+			if ev.GetEventKey() != okRes.Token || ev.GetMetadata().GetCorrelationId() != "fdb-corr" {
+				t.Fatalf("published FDB event = key=%q corr=%q", ev.GetEventKey(), ev.GetMetadata().GetCorrelationId())
+			}
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("relay did not publish okRes token %q (got %d messages)", okRes.Token, len(pub.msgs))
 	}
 }

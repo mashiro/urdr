@@ -2,16 +2,23 @@ package urdr_test
 
 import (
 	"context"
+	"crypto/rand"
+	"os"
 	"testing"
+	"time"
 
 	"connectrpc.com/connect/v2"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/mashiro/urdr"
+	"github.com/mashiro/urdr/backend"
+	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
 	"github.com/mashiro/urdr/store"
+	"github.com/mashiro/urdr/store/foundationdb"
 	"github.com/mashiro/urdr/store/postgres"
 	"github.com/mashiro/urdr/store/postgres/postgrestest"
+	"github.com/mashiro/urdr/urdrtest"
 )
 
 // Account is the domain urdr's tests run on.
@@ -73,15 +80,16 @@ func maxConns(n int32) poolOption {
 	return func(cfg *pgxpool.Config) { cfg.MaxConns = n }
 }
 
-// testStore returns a fresh PostgreSQL database for the test, and a way to
-// open stores on it.
-func testStore(t *testing.T, opts ...poolOption) (*pgxpool.Pool, func() store.Store) {
+var accountTypes = []string{"account", "late", "ledger", "mirror", "other", "pointer", "savings"}
+
+// testStore opens the same Cell for each App. Only application tables use
+// the pool directly. The memory and FDB suites keep those tables in PostgreSQL.
+func testStore(t *testing.T, opts ...poolOption) (*pgxpool.Pool, func() urdr.Cell) {
 	t.Helper()
-	return testStoreWith(t, own, opts...)
+	return testCellStore(t, 4, 0, opts...)
 }
 
-// testStoreWith is testStore with the stores' Signal and Leases.
-func testStoreWith(t *testing.T, c components, opts ...poolOption) (*pgxpool.Pool, func() store.Store) {
+func testCellStore(t *testing.T, shards int, retention time.Duration, opts ...poolOption) (*pgxpool.Pool, func() urdr.Cell) {
 	t.Helper()
 	pool := postgrestest.Pool(t)
 	if len(opts) > 0 {
@@ -97,14 +105,36 @@ func testStoreWith(t *testing.T, c components, opts ...poolOption) (*pgxpool.Poo
 		pool = custom
 		t.Cleanup(pool.Close)
 	}
-	return pool, func() store.Store { return postgres.New(pool, c.options()...) }
+	var c urdr.Cell
+	var err error
+	switch os.Getenv("URDR_TEST_CELL") {
+	case "memory":
+		c = urdrtest.NewClusterWithOptions(urdrtest.ClusterOptions{Shards: shards, OutcomeRetention: retention}, accountTypes...)
+	case "foundationdb":
+		id := "test-" + rand.Text()
+		c, err = backend.FoundationDB{ClusterFile: os.Getenv("URDR_TEST_FDB_CLUSTER_FILE"), Domain: id, Source: id, Shards: shards, StreamTypes: accountTypes, Options: []foundationdb.Option{foundationdb.WithOutcomeRetention(retention)}}.OpenCell(t.Context())
+	case "postgres", "":
+		c, err = postgres.NewCell(t.Context(), pool, accountTypes, postgres.WithShards(shards), postgres.WithOutcomeRetention(retention))
+	default:
+		t.Fatal("unknown URDR_TEST_CELL")
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := c.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	return pool, func() urdr.Cell { return c }
 }
 
 // fixture is an app on a fresh database with the account stream, its
 // commands.
 type fixture struct {
 	// another opens the database again, as another process would.
-	another  func() store.Store
+	cell     urdr.Cell
+	another  func() urdr.Cell
 	db       *pgxpool.Pool
 	app      *urdr.App
 	accounts *urdr.Stream[Account, *testv1.AccountEvent]
@@ -122,20 +152,26 @@ func newFixture(t *testing.T, opts ...urdr.Option) *fixture {
 // whose Run needs more connections than the default pool has.
 func newFixtureOn(t *testing.T, pgOpts []poolOption, opts ...urdr.Option) *fixture {
 	t.Helper()
-	return newFixtureWith(t, own, pgOpts, opts...)
+	db, another := testStore(t, pgOpts...)
+	return newFixtureFor(db, another, opts...)
 }
 
-// newFixtureWith is newFixtureOn with the stores' Signal and Leases.
-func newFixtureWith(t *testing.T, c components, pgOpts []poolOption, opts ...urdr.Option) *fixture {
+func newRetainingFixture(t *testing.T, retention time.Duration) *fixture {
 	t.Helper()
-	db, another := testStoreWith(t, c, pgOpts...)
-	return newFixtureFor(db, another, opts...)
+	db, another := testCellStore(t, 4, retention)
+	return newFixtureFor(db, another)
 }
 
 // newFixtureFor is the fixture on the database db is a connection to,
 // which another opens.
-func newFixtureFor(db *pgxpool.Pool, another func() store.Store, opts ...urdr.Option) *fixture {
-	app := urdr.New(another(), opts...)
+func newFixtureFor(db *pgxpool.Pool, another func() urdr.Cell, opts ...urdr.Option) *fixture {
+	c := another()
+	f := accountFixture(db, another, urdr.New(c, opts...))
+	f.cell = c
+	return f
+}
+
+func accountFixture(db *pgxpool.Pool, another func() urdr.Cell, app *urdr.App) *fixture {
 	accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
 	return &fixture{
 		another:  another,
@@ -156,25 +192,20 @@ func newFixtureFor(db *pgxpool.Pool, another func() store.Store, opts ...urdr.Op
 // readable waits until the log has n events to read.
 func (f *fixture) readable(t *testing.T, n int) {
 	t.Helper()
-	log := f.another()
-	eventually(t, "the log has the events to read", func() bool {
-		records, _, err := log.ReadAfter(t.Context(), nil, nil, n)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return len(records) >= n
-	})
+	res, err := f.cell.ReadLatest(t.Context(), urdrv1.ReadLatestRequest_builder{Limit: uint32(n)}.Build())
+	if err != nil || len(res.GetRecords()) != n {
+		t.Fatal(res, err)
+	}
 }
 
-// balance reads committed state through a fresh stream.
 func (f *fixture) balance(t *testing.T, id string) int64 {
 	t.Helper()
-	return accountBalance(t, f.another(), id)
+	return accountBalance(t, f.cell, id)
 }
 
-func accountBalance(t *testing.T, s store.Store, id string) int64 {
+func accountBalance(t *testing.T, c urdr.Cell, id string) int64 {
 	t.Helper()
-	stream := urdr.NewStream[Account, *testv1.AccountEvent](urdr.New(s), "account")
+	stream := urdr.NewStream[Account, *testv1.AccountEvent](urdr.New(c), "account")
 	state, _, err := stream.StateAt(t.Context(), id, 0)
 	if err != nil {
 		t.Fatal(err)
@@ -222,25 +253,35 @@ func wantCode(t *testing.T, err error, want connect.Code) {
 	}
 }
 
-func countEvents(t *testing.T, db *pgxpool.Pool) int {
+func countEvents(t *testing.T, c urdr.Cell) int {
 	t.Helper()
-	var n int
-	if err := db.QueryRow(t.Context(), `SELECT count(*) FROM urdr_events`).Scan(&n); err != nil {
+	out, err := c.ReadActivity(t.Context(), urdrv1.ReadActivityRequest_builder{BucketNanos: int64(time.Hour)}.Build())
+	if err != nil {
 		t.Fatal(err)
 	}
-	return n
+	return int(out.GetTotalEvents())
 }
 
-func tokenKey(t *testing.T, token string) store.EventKey {
+// nextPosition constructs a well-formed position not yet in the log.
+func nextPosition(t *testing.T, position string) string {
 	t.Helper()
-	k, err := store.ParseEventKey(token)
+	source, local, err := store.PositionSource(position)
 	if err != nil {
-		t.Fatalf("ParseEventKey(%q): %v", token, err)
+		t.Fatal(err)
 	}
-	return k
+	if len(local) == 15 && local[:2] == "v1" {
+		b := []byte(local)
+		b[len(b)-1]++
+		return store.ScopePosition(source, string(b))
+	}
+	k, err := store.ParseEventKey(local)
+	if err != nil {
+		t.Fatal(err)
+	}
+	k.Seq++
+	return store.ScopePosition(source, k.String())
 }
 
-// localToken is only for assertions about database-local keys and span attributes.
 func localToken(token string) string {
 	_, local, err := store.PositionSource(token)
 	if err != nil {

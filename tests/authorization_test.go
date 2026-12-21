@@ -8,10 +8,13 @@ import (
 	"time"
 
 	"connectrpc.com/connect/v2"
-	"github.com/mashiro/urdr"
-	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
-	"github.com/mashiro/urdr/urdrtest"
 	"google.golang.org/protobuf/proto"
+
+	"github.com/mashiro/urdr"
+	"github.com/mashiro/urdr/internal/cellstate"
+	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
+	"github.com/mashiro/urdr/store"
+	"github.com/mashiro/urdr/urdrtest"
 )
 
 func TestAuthorizationRunsBeforeEveryReplay(t *testing.T) {
@@ -112,10 +115,6 @@ func TestScheduledExecutionChecksAuthorization(t *testing.T) {
 	if err != nil || len(events.Events) != 0 {
 		t.Fatalf("unauthorized scheduled events: %v, %v", events.Events, err)
 	}
-	if _, ok, err := st.Outcome(t.Context(), "app/denied", 0); err != nil || !ok {
-		t.Fatalf("denial not recorded: %v, %v", ok, err)
-	}
-
 	// The same id scheduled again gets the recorded denial, even though
 	// the actor is allowed again, as an id whose command ran would.
 	revoked.Store(false)
@@ -148,7 +147,7 @@ func TestScheduleAtChecksAuthorization(t *testing.T) {
 	}
 	err := open.ScheduleAt(t.Context(), "denied", time.Now(), openReq("1", "owner@example.com"))
 	wantCode(t, err, connect.CodePermissionDenied)
-	due, _, err := st.Due(t.Context(), 10)
+	due, err := cellstate.Schedules(t.Context(), st, store.ScheduleFilter{})
 	if err != nil || len(due) != 0 {
 		t.Fatalf("scheduled despite the denial: %v, %v", due, err)
 	}

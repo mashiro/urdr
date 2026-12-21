@@ -62,10 +62,11 @@ func TestUpcastRewritesOldEventsWhereverTheyAreRead(t *testing.T) {
 	mu.Unlock()
 
 	// What is stored stays as it was written.
-	var stored string
-	if err := f.db.QueryRow(ctx, `SELECT event_case FROM urdr_events WHERE version = 1`).Scan(&stored); err != nil {
-		t.Fatal(err)
+	raw, err := f.cell.ReadLatest(ctx, urdrv1.ReadLatestRequest_builder{Limit: 2}.Build())
+	if err != nil || len(raw.GetRecords()) != 2 {
+		t.Fatal(raw, err)
 	}
+	stored := raw.GetRecords()[0].GetEvent().GetEventCase()
 	if stored != "deposited" {
 		t.Errorf("stored %q, want deposited", stored)
 	}

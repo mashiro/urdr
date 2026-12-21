@@ -81,6 +81,11 @@ func (g *gateway) splitHead(raw []byte) ([]byte, uint64, error) {
 		return raw, 0, nil
 	}
 	if len(raw) <= 8 {
+		// The reserved count prevents the index from excluding an
+		// existing outcome after the head lost its decision count.
+		if string(raw) == deletedHead {
+			return raw, ^uint64(0), nil
+		}
 		return nil, 0, gap()
 	}
 	data := raw[: len(raw)-8 : len(raw)-8]

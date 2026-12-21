@@ -5,10 +5,10 @@ package fdbcell
 import (
 	"context"
 	"sync"
+	"time"
 
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/store"
-	"google.golang.org/protobuf/proto"
 )
 
 type streamMessage interface {
@@ -48,31 +48,69 @@ func width(waiting []*job, limit int) int {
 	return len(waiting)
 }
 
+const packetTimeout = 5 * time.Second
+
 // commitPacket batches distinct streams and falls back to independent decisions.
 func (g *gateway) commitPacket(ctx context.Context, commands []*v.CommitDecisionRequest) ([]*v.CommitDecisionResponse, []error) {
-	jobs := make([]*job, len(commands))
-	batch := len(commands) > 1 && len(commands) <= 8
-	for i, r := range commands {
-		if g.validateDecision(r) != nil {
-			batch = false
-			break
-		}
-		jobs[i] = &job{ctx: ctx, r: r, size: proto.Size(r)}
+	ctxs := make([]context.Context, len(commands))
+	for i := range ctxs {
+		ctxs[i] = ctx
 	}
+	var holder *timing
+	if h, ok := ctx.Value(timingKey{}).(*timing); ok {
+		holder = h
+	}
+	return g.commitPacketWithContexts(ctxs, commands, holder)
+}
+
+func (g *gateway) commitPacketWithContexts(ctxs []context.Context, commands []*v.CommitDecisionRequest, holder *timing) ([]*v.CommitDecisionResponse, []error) {
 	out := make([]*v.CommitDecisionResponse, len(commands))
 	errs := make([]error, len(commands))
-	if batch && width(jobs, 8) == len(jobs) {
-		for i, a := range g.commitStampedGroup(jobs) {
+	if len(commands) == 0 {
+		return out, errs
+	}
+	liveIdx := make([]int, 0, len(commands))
+	liveJobs := make([]*job, 0, len(commands))
+	for i, r := range commands {
+		if err := ctxs[i].Err(); err != nil {
+			errs[i] = err
+			continue
+		}
+		liveIdx = append(liveIdx, i)
+		liveJobs = append(liveJobs, &job{ctx: ctxs[i], r: r, size: decisionSize(r)})
+	}
+	if len(liveJobs) == 0 {
+		return out, errs
+	}
+	batch := len(liveJobs) > 1 && len(liveJobs) <= 8
+	if batch {
+		for _, j := range liveJobs {
+			if g.validateDecision(j.r) != nil {
+				batch = false
+				break
+			}
+		}
+	}
+	if batch && width(liveJobs, 8) == len(liveJobs) {
+		for k, a := range g.commitStampedGroup(liveJobs, holder) {
+			i := liveIdx[k]
 			out[i], errs[i] = a.out, a.err
 		}
+	} else if len(liveJobs) == 1 {
+		i := liveIdx[0]
+		callCtx, cancel := context.WithTimeout(ctxs[i], packetTimeout)
+		defer cancel()
+		out[i], errs[i] = g.CommitDecision(withTiming(callCtx, holder), commands[i])
 	} else {
 		// Concurrent transactions cannot share the packet's one timing.
-		if len(commands) > 1 {
-			ctx = withTiming(ctx, nil)
-		}
 		var wg sync.WaitGroup
-		for i, r := range commands {
-			wg.Go(func() { out[i], errs[i] = g.CommitDecision(ctx, r) })
+		for _, i := range liveIdx {
+			r := commands[i]
+			wg.Go(func() {
+				callCtx, cancel := context.WithTimeout(ctxs[i], packetTimeout)
+				defer cancel()
+				out[i], errs[i] = g.CommitDecision(withTiming(callCtx, nil), r)
+			})
 		}
 		wg.Wait()
 	}

@@ -7,13 +7,17 @@ import (
 	"fmt"
 	"slices"
 	"time"
+	"unicode/utf8"
 
 	"connectrpc.com/connect/v2"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
 	"google.golang.org/protobuf/proto"
 
+	"github.com/mashiro/urdr/internal/cellatomic"
+	"github.com/mashiro/urdr/internal/cellstate"
 	"github.com/mashiro/urdr/internal/engine"
+	"github.com/mashiro/urdr/internal/idempotency"
 	"github.com/mashiro/urdr/store"
 )
 
@@ -36,7 +40,7 @@ type Command[S any, C proto.Message] struct {
 	newID        func() string
 	expected     func(C) uint64
 	streams      func(C) []store.StreamRef
-	fold         func(ctx context.Context, db store.Store, refs []store.StreamRef, upTo []uint64, fresh bool) (S, []uint64, bool, error)
+	fold         func(ctx context.Context, refs []store.StreamRef, upTo []uint64) (S, []uint64, bool, error)
 	kept         []keptStream
 	load         func(ctx context.Context, cmd C) (any, error)
 	decide       func(ctx context.Context, state S, cmd C, in any) ([][]store.NewEvent, S, error)
@@ -46,7 +50,7 @@ type Command[S any, C proto.Message] struct {
 
 type keptStream interface {
 	seed(id string)
-	appended(ref store.StreamRef, records []store.Record)
+	snapshotStateVersion() string
 }
 
 // Result is the outcome of executing a command.
@@ -56,9 +60,8 @@ type Result[S any] struct {
 	IDs      []string
 	Version  uint64
 	Versions []uint64
-	// Token is the consistency token naming the shard(s) and seq(s) written
-	// by the command (e.g. "17:40291" or "17:40291,42:8810"), empty when no
-	// events were appended.
+	// Token is the opaque consistency token for every shard written by
+	// this command. It is empty when no events were appended.
 	Token string
 	State S
 }
@@ -135,11 +138,10 @@ func NewCommand[S State[S, E], E, C proto.Message](stream *Stream[S, E], id func
 
 // NewCommandWith binds command message C with an external Load function.
 func NewCommandWith[S State[S, E], E, C proto.Message, I any](stream *Stream[S, E], id func(C) string, load Load[C, I], decide DecideWith[S, E, C, I], opts ...CommandOption[C]) *Command[S, C] {
-	learned := &newStreams{}
 	return newCommand(stream.app, opts, []string{stream.typ}, []keptStream{stream},
 		func(m C) []store.StreamRef { return []store.StreamRef{stream.ref(id(m))} },
-		func(ctx context.Context, db store.Store, refs []store.StreamRef, upTo []uint64, fresh bool) (S, []uint64, bool, error) {
-			state, version, cached, err := stream.foldAt(ctx, db, refs[0].ID, at(upTo, 0), fresh, learned)
+		func(ctx context.Context, refs []store.StreamRef, upTo []uint64) (S, []uint64, bool, error) {
+			state, version, cached, err := stream.foldAt(ctx, refs[0].ID, at(upTo, 0))
 			return state, []uint64{version}, cached, err
 		},
 		loader(load),
@@ -209,15 +211,13 @@ func newCommand[S any, C proto.Message](
 	types []string,
 	kept []keptStream,
 	streams func(C) []store.StreamRef,
-	fold func(ctx context.Context, db store.Store, refs []store.StreamRef, upTo []uint64, fresh bool) (S, []uint64, bool, error),
+	fold func(ctx context.Context, refs []store.StreamRef, upTo []uint64) (S, []uint64, bool, error),
 	load func(ctx context.Context, cmd C) (any, error),
 	decide func(ctx context.Context, state S, cmd C, in any) ([][]store.NewEvent, S, error),
 	buildUniques func(streams []store.StreamRef, versions []uint64, events [][]store.NewEvent) ([]store.UniqueOp, error),
 	snapshot func(refs []store.StreamRef, before, after []uint64, state S) []store.SnapshotWrite,
 ) *Command[S, C] {
-	if len(types) > 1 {
-		app.singleStore("two-stream commands")
-	}
+
 	var zero C
 	msg := zero.ProtoReflect().Type()
 	app.register("binding " + string(msg.Descriptor().FullName()))
@@ -253,7 +253,7 @@ func newCommand[S any, C proto.Message](
 			fail(span, err)
 			return ctx, engine.Failure(err)
 		}
-		_, err := c.execute(withOrigin(ctx, s.Origin), m, s.Key, true, nil)
+		_, err := c.execute(withOrigin(ctx, s.Origin), m, s.Key, true)
 		if err != nil && !engine.IsDecision(connect.CodeOf(err)) {
 			fail(span, err)
 		}
@@ -283,29 +283,16 @@ func Respond[S any, C, R proto.Message](c *Command[S, C], respond func(Result[S]
 
 // Execute runs the command and returns its Result.
 func (c *Command[S, C]) Execute(ctx context.Context, cmd C) (Result[S], error) {
-	return c.ExecuteWith(ctx, cmd, nil)
-}
-
-// ExecuteWith runs the command and also runs also inside the appending
-// PostgreSQL transaction after appending the events.
-func (c *Command[S, C]) ExecuteWith(ctx context.Context, cmd C, also func(ctx context.Context, tx store.Tx, res Result[S]) error) (Result[S], error) {
-	if also != nil && (c.app.cluster != nil || c.app.remote != nil) {
-		return Result[S]{}, singleStoreError()
-	}
 	var key string
 	if c.commandID != nil {
 		if id := c.commandID(cmd); id != "" {
 			key = appKey(id)
 		}
 	}
-	return c.execute(ctx, cmd, key, false, also)
+	return c.execute(ctx, cmd, key, false)
 }
 
 func appKey(id string) string { return "app/" + id }
-
-func reactionKey(reactor string, key store.EventKey, n int) string {
-	return fmt.Sprintf("reaction/%s/%s/%d", reactor, key.String(), n)
-}
 
 // requestHash binds an idempotency key to the payload independently of
 // the command ID, which may be assigned by the caller or a reaction.
@@ -325,52 +312,41 @@ func (c *Command[S, C]) requestHash(cmd C, key string) ([]byte, error) {
 	return hash[:], nil
 }
 
-// cacheAppended gives each stream its contiguous run of committed events.
-func (c *Command[S, C]) cacheAppended(refs []store.StreamRef, records []store.Record) {
-	for i, ref := range refs {
-		from := slices.IndexFunc(records, func(r store.Record) bool { return r.Stream == ref })
-		if from < 0 {
-			continue
-		}
-		to := from + 1
-		for to < len(records) && records[to].Stream == ref {
-			to++
-		}
-		c.kept[i].appended(ref, records[from:to])
-	}
-}
-
-func (c *Command[S, C]) execute(ctx context.Context, cmd C, key string, authorizeOnce bool, also func(context.Context, store.Tx, Result[S]) error) (_ Result[S], err error) {
+func (c *Command[S, C]) execute(ctx context.Context, cmd C, key string, authorizeOnce bool) (_ Result[S], err error) {
 	refs := c.streams(cmd)
-	generated := make([]bool, len(refs))
+
 	for i, ref := range refs {
 		if ref.ID != "" {
 			continue
 		}
-		if c.newID == nil || ((c.app.cluster != nil || c.app.remote != nil) && key != "") {
+		if c.newID == nil {
 			return Result[S]{}, connect.Errorf(connect.CodeInvalidArgument, "the command names no %s id", ref.Type)
 		}
-		refs[i].ID = c.newID()
-		generated[i] = true
+		if key != "" {
+			scope := key
+			if i > 0 {
+				// A command ID is unique within the first stream only.
+				scope = idempotency.Key(key, refs[0].Type, refs[0].ID, 0, c.name)
+			}
+			refs[i].ID = idempotency.Key(scope, ref.Type, c.name, uint64(i), "stream")
+		} else {
+			refs[i].ID = c.newID()
+		}
+
 		c.kept[i].seed(refs[i].ID)
 	}
 	ctx, observation := c.app.telemetry.startCommand(ctx, c.name, refs[0])
 	defer func() { observation.end(ctx, err) }()
-	authorize := func(ctx context.Context) error {
-		err := c.authorized(ctx, cmd)
-		observation.denied = err != nil
-		return err
-	}
+	denial := c.authorized(ctx, cmd)
+	observation.denied = denial != nil
 	if len(refs) == 2 && refs[0] == refs[1] {
 		return Result[S]{}, connect.Errorf(connect.CodeInvalidArgument, "the command names %s twice", refs[0])
 	}
 	if len(refs) == 2 && observation.span.IsRecording() {
 		observation.span.SetAttributes(attribute.String("urdr.stream.other", refs[1].String()))
 	}
-	if !authorizeOnce {
-		if err := authorize(ctx); err != nil {
-			return Result[S]{}, err
-		}
+	if denial != nil && (!authorizeOnce || !engine.IsDecision(connect.CodeOf(denial))) {
+		return Result[S]{}, denial
 	}
 	meta := store.Metadata{Command: c.name, RunID: newRunID(), Origin: originFrom(ctx)}
 	if meta.CorrelationID == "" {
@@ -380,75 +356,36 @@ func (c *Command[S, C]) execute(ctx context.Context, cmd C, key string, authoriz
 	if c.expected != nil {
 		expected = c.expected(cmd)
 	}
-	var in any
-	// snapshots is what the last append was to store with its events.
-	var snapshots []store.SnapshotWrite
 	requestHash, err := c.requestHash(cmd, key)
 	if err != nil {
 		return Result[S]{}, err
 	}
-	if c.app.remote != nil {
-		return c.executeRemote(ctx, cmd, refs, key, requestHash, expected)
+
+	// Concurrent two-stream commands take both turns in a stable order.
+	// A single stream relies on the Cell's version check alone.
+	if len(refs) == 2 {
+		in, give, err := c.app.engine.TakeTurns(ctx, refs)
+		if err != nil {
+			return Result[S]{}, err
+		}
+		defer give()
+		ctx = in
 	}
-	e, err := c.app.owner(refs[0])
+	out, err := c.executeRemote(ctx, cmd, refs, key, requestHash, expected, meta, traceparent(ctx), authorizeOnce, denial, &observation)
 	if err != nil {
-		return Result[S]{}, err
-	}
-	res, err := engine.Execute(ctx, e, engine.Command[S]{
-		RequestHash:  requestHash,
-		Streams:      refs,
-		Expected:     expected,
-		StaleDecides: authorizeOnce,
-		Name:         c.name,
-		Key:          key,
-		Generated:    generated,
-		TraceContext: traceparent(ctx),
-		Metadata:     meta,
-		Prepare: func(ctx context.Context) (err error) {
-			if authorizeOnce {
-				if err := authorize(ctx); err != nil {
-					return err
-				}
+		if connect.CodeOf(err) == connect.CodeFailedPrecondition {
+			for _, ref := range refs {
+				c.app.cache.forget(ref)
 			}
-			if c.load == nil {
-				return nil
-			}
-			in, err = c.load(ctx, cmd)
-			return err
-		},
-		Fold: func(ctx context.Context, refs []store.StreamRef, upTo []uint64, fresh bool) (S, []uint64, bool, error) {
-			return c.fold(ctx, e.Store, refs, upTo, fresh)
-		},
-		Appended: func(records []store.Record) {
-			c.cacheAppended(refs, records)
-		},
-		Decide: func(ctx context.Context, state S) ([][]store.NewEvent, S, error) {
-			return c.decide(ctx, state, cmd, in)
-		},
-		BuildUniques: c.buildUniques,
-		Snapshots: func(refs []store.StreamRef, before, after []uint64, next S) []store.SnapshotWrite {
-			snapshots = c.snapshot(refs, before, after, next)
-			return snapshots
-		},
-		Also: c.also(also),
-	})
-	observation.replayed, observation.stale = res.Replayed, res.Stale
-	if err != nil {
-		return Result[S]{}, c.app.ownerError(e.Store, err)
-	}
-	recordCommandResult(observation.span, &res, generated)
-	// What the process keeps of a stream starts at the snapshot the
-	// append stored.
-	if !res.Replayed {
-		for _, w := range snapshots {
-			c.app.cache.snapshotted(w.Stream, w.Snapshot.Version, w.Snapshot.Data)
+		}
+		if _, ok := engine.ContextCode(err); ok {
+			return out, queryFailure(err)
 		}
 	}
-	return result(res), nil
+	return out, err
 }
 
-func result[S any](res engine.Result[S]) Result[S] {
-	refs := res.Streams
+func result[S any](refs []store.StreamRef, versions []uint64, token string, state S) Result[S] {
 	ids := make([]string, len(refs))
 	for i, r := range refs {
 		ids[i] = r.ID
@@ -457,19 +394,8 @@ func result[S any](res engine.Result[S]) Result[S] {
 		Type:     refs[0].Type,
 		ID:       refs[0].ID,
 		IDs:      ids,
-		Version:  res.Versions[0],
-		Versions: res.Versions,
-		Token:    res.Token,
-		State:    res.State,
-	}
-}
-
-func (c *Command[S, C]) also(also func(context.Context, store.Tx, Result[S]) error) func(context.Context, store.Tx, engine.Result[S]) error {
-	if also == nil {
-		return nil
-	}
-	return func(ctx context.Context, tx store.Tx, res engine.Result[S]) error {
-		return also(ctx, tx, result(res))
+		Version:  versions[0],
+		Versions: versions, Token: token, State: state,
 	}
 }
 
@@ -486,9 +412,6 @@ func (c *Command[S, C]) authorized(ctx context.Context, cmd C) error {
 // Send runs the command on behalf of a reaction under a deterministic
 // command id derived from the triggering event.
 func (c *Command[S, C]) Send(ctx context.Context, cause Cause, cmd C) (res Result[S], rejected *connect.Error, err error) {
-	if c.app.cluster != nil || c.app.remote != nil {
-		return Result[S]{}, nil, singleStoreError()
-	}
 	rc := reactionOf(cause)
 	if err := outsideSteps(ctx, "Send"); err != nil {
 		return Result[S]{}, nil, err
@@ -497,7 +420,44 @@ func (c *Command[S, C]) Send(ctx context.Context, cause Cause, cmd C) (res Resul
 		rc.nextKey()
 		return c.sendInTest(withOrigin(ctx, rc.origin), rc.test, cmd)
 	}
-	res, err = c.execute(withOrigin(ctx, rc.origin), cmd, rc.nextKey(), true, nil)
+	res, err = c.execute(withOrigin(ctx, rc.origin), cmd, rc.nextKey(), true)
+	if ce := new(connect.Error); errors.As(err, &ce) && engine.IsDecision(ce.Code()) {
+		return res, ce, nil
+	}
+	return res, nil, err
+}
+
+// SendDelivery executes the command on behalf of an observer delivery
+// (Observe, ObserveTo, or ObserveBatch) under a deterministic command ID
+// derived from the event's durable position, observer reactor, command name,
+// and effect. It works across FoundationDB cells, cluster servers, and
+// PostgreSQL stores, separating business rejections (rejected) from retryable
+// delivery or storage errors (err). Return err from the observer to retry;
+// handle rejected with a business transition or compensating command.
+func (c *Command[S, C]) SendDelivery(ctx context.Context, d EventDelivery, effect string, cmd C) (res Result[S], rejected *connect.Error, err error) {
+	if d == nil || effect == "" || utf8.RuneCountInString(effect) > 200 || !cmd.ProtoReflect().IsValid() {
+		return Result[S]{}, nil, connect.NewError(connect.CodeInvalidArgument, "delivery send needs a delivery, command, and effect name of 1-200 characters")
+	}
+	pos, reactor, stream, version, origin := d.deliveryMeta()
+	if pos == "" {
+		return Result[S]{}, nil, connect.NewError(connect.CodeFailedPrecondition, "delivery send needs the triggering event's durable position")
+	}
+	eventKey := idempotency.Key(pos, reactor, stream.Type, version, effect)
+	key := "delivery/" + idempotency.Key(eventKey, reactor, c.name, 0, "command")
+	o := originFrom(ctx)
+	if o.CausedBy == "" {
+		o.CausedBy = origin.CausedBy
+	}
+	if o.CorrelationID == "" {
+		o.CorrelationID = origin.CorrelationID
+	}
+	if o.Actor == "" {
+		o.Actor = origin.Actor
+	}
+	res, err = c.execute(withOrigin(ctx, o), cmd, key, false)
+	if cellatomic.IDReused(err) {
+		return Result[S]{}, nil, connect.Errorf(connect.CodeFailedPrecondition, "delivery effect %q on %q changed its request", effect, c.name).WithCause(err)
+	}
 	if ce := new(connect.Error); errors.As(err, &ce) && engine.IsDecision(ce.Code()) {
 		return res, ce, nil
 	}
@@ -559,9 +519,6 @@ func (c *Command[S, C]) sendInTest(ctx context.Context, test *testReaction, cmd 
 
 // ScheduleAt schedules cmd to run at at under app command id.
 func (c *Command[S, C]) ScheduleAt(ctx context.Context, id string, at time.Time, cmd C) error {
-	if c.app.cluster != nil || c.app.remote != nil {
-		return singleStoreError()
-	}
 	if id == "" {
 		return connect.NewError(connect.CodeInvalidArgument, "a scheduled command needs an id")
 	}
@@ -572,31 +529,24 @@ func (c *Command[S, C]) ScheduleAt(ctx context.Context, id string, at time.Time,
 	if err != nil {
 		return engine.Failure(err)
 	}
-	err = c.app.engine.Store.Schedule(ctx, store.Scheduled{
+	sc := store.Scheduled{
 		Key: appKey(id), Command: c.name, Data: data, Due: at, TraceContext: traceparent(ctx), Origin: originFrom(ctx),
-	})
-	if err != nil {
-		return engine.Failure(err)
 	}
-	return nil
+
+	return cellstate.Schedule(ctx, c.app.cell, sc)
 }
 
 // Unschedule cancels a command scheduled via ScheduleAt.
 func (c *Command[S, C]) Unschedule(ctx context.Context, id string) error {
-	if c.app.cluster != nil || c.app.remote != nil {
-		return singleStoreError()
+	err := cellstate.Cancel(ctx, c.app.cell, store.Scheduled{Key: appKey(id)})
+	if errors.Is(err, store.ErrNotScheduled) {
+		return nil
 	}
-	if err := c.app.engine.Store.Unschedule(ctx, appKey(id)); err != nil {
-		return engine.Failure(err)
-	}
-	return nil
+	return err
 }
 
 // Schedule sets a reactor timer named id to send cmd at at.
 func (c *Command[S, C]) Schedule(ctx context.Context, cause Cause, id string, at time.Time, cmd C) error {
-	if c.app.cluster != nil || c.app.remote != nil {
-		return singleStoreError()
-	}
 	rc := reactionOf(cause)
 	if err := outsideSteps(ctx, "Schedule"); err != nil {
 		return err
@@ -616,9 +566,6 @@ func (c *Command[S, C]) Schedule(ctx context.Context, cause Cause, id string, at
 
 // Cancel cancels a reactor timer named id.
 func (c *Command[S, C]) Cancel(ctx context.Context, cause Cause, id string) error {
-	if c.app.cluster != nil || c.app.remote != nil {
-		return singleStoreError()
-	}
 	rc := reactionOf(cause)
 	if err := outsideSteps(ctx, "Cancel"); err != nil {
 		return err

@@ -13,7 +13,7 @@ import (
 const alive = 2 * adminsvc.RecordEvery
 
 // inUse returns, by kind and name, the version in use of each kind and
-// name the entries (store.Store.Registry's) hold, with LastSeenAt the last
+// name the Cell registry entries hold, with LastSeenAt the last
 // time any version of it was recorded, and the version of urdr of the
 // entry recorded last.
 //

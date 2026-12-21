@@ -30,6 +30,7 @@
 //	event <event-key>               an event
 //	state <stream-type> <stream-id> a stream's state at --version (the latest by default), as the application's admin server folds it
 //	watch [stream-type...]          the events of the stream types (all when none) among the --latest (10) latest, or after --cursor, then each one appended, tab-separated, until interrupted or the server ends the watch (an error)
+//	server                         serves one PostgreSQL database or FoundationDB domain over HTTP
 //	proto <dir>                     writes urdr's protos (urdr/v1) and protovalidate's (buf/validate) into dir, for the application's buf workspace
 //	new <dir>                       starts an application in a new directory: a module (--module, the directory's name by default) with a service of tasks, its buf workspace and urdr's protos
 //
@@ -126,7 +127,7 @@ func (c *cli) command() *ucli.Command {
 			{
 				Name: "skip", Usage: "gives up on the event a reactor fails on, and goes on after it", Arguments: args("name"), Action: c.skip,
 				Flags: []ucli.Flag{
-					&ucli.StringFlag{Name: "event", Usage: "skip only if it fails on this `event-key` (shard:seq), as status shows it (FAILING)"},
+					&ucli.StringFlag{Name: "event", Usage: "skip only if it fails on this `event-key`, as status shows it (FAILING)"},
 				},
 			},
 			{Name: "skipped", Usage: "lists the events a reactor gave up on", Arguments: args("name"), Action: c.skipped},
@@ -187,10 +188,9 @@ func (c *cli) command() *ucli.Command {
 					&ucli.StringFlag{Name: "cursor", Usage: "resume watching after this opaque `cursor`"},
 				},
 			},
-			c.serverCommand(),
-			c.clusterCommand(),
 			c.protoCommand(),
 			c.newCommand(),
+			c.serverCommand(),
 		},
 		Before: func(ctx context.Context, cmd *ucli.Command) (context.Context, error) {
 			c.headers = parseHeaders(cmd.StringSlice("header"))

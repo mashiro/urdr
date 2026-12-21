@@ -13,6 +13,7 @@ import (
 	"github.com/mashiro/urdr"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	rpc "github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
+	"github.com/mashiro/urdr/internal/logcursor"
 	"github.com/mashiro/urdr/store"
 	"github.com/mashiro/urdr/subscriber"
 	"google.golang.org/protobuf/types/known/structpb"
@@ -92,7 +93,7 @@ func (c *checkpoint) Save(_ context.Context, s string) error {
 	if err != nil {
 		return err
 	}
-	cur, err := store.DecodeCursor(local)
+	cur, err := logcursor.Decode(local)
 	if err != nil {
 		return err
 	}

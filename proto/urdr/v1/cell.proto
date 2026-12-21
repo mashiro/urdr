@@ -1,0 +1,47 @@
+syntax = "proto3";
+
+package urdr.v1;
+
+import "urdr/v1/admin.proto";
+
+option go_package = "github.com/mashiro/urdr/gen/urdr/v1;urdrv1";
+
+// CellInfoService exposes read-only configuration and delivery progress.
+// Only the storage process may migrate the database.
+service CellInfoService {
+  rpc DescribeCell(DescribeCellRequest) returns (DescribeCellResponse);
+  rpc ReadSubscriberProgress(ReadSubscriberProgressRequest) returns (ReadSubscriberProgressResponse);
+}
+
+enum PositionFormat {
+  POSITION_FORMAT_UNSPECIFIED = 0;
+  POSITION_FORMAT_SEQUENCE = 1;
+  POSITION_FORMAT_VERSIONSTAMP = 2;
+}
+
+message PositionInfo {
+  string source = 1;
+  uint32 shards = 2;
+  PositionFormat format = 3;
+}
+
+message DescribeCellRequest {}
+
+message DescribeCellResponse {
+  repeated string stream_types = 1;
+  PositionInfo positions = 2;
+}
+
+message ReadSubscriberProgressRequest {
+  repeated string subscribers = 1;
+}
+
+message SubscriberProgress {
+  string source = 1;
+  Progress progress = 2;
+  uint32 error_code = 3;
+}
+
+message ReadSubscriberProgressResponse {
+  repeated SubscriberProgress subscribers = 1;
+}

@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/mashiro/urdr"
+	v "github.com/mashiro/urdr/gen/urdr/v1"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
 )
 
@@ -21,19 +22,17 @@ func TestSnapshotsLetLoadingSkipTheEventsBeforeThem(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	var version int64
-	if err := f.db.QueryRow(ctx, `SELECT version FROM urdr_snapshots WHERE stream_id = '1'`).Scan(&version); err != nil {
-		t.Fatal(err)
+	page, err := f.cell.ReadHistory(ctx, v.ReadHistoryRequest_builder{StreamType: "account", StreamId: "1", SnapshotStateVersion: "account-1"}.Build())
+	if err != nil || len(page.GetRecords()) != 1 || page.GetRecords()[0].GetVersion() != 5 {
+		t.Fatal(page, err)
 	}
+	version := page.GetSnapshot().GetVersion()
 	if version != 4 {
 		t.Errorf("snapshot at version %d, want 4", version)
 	}
 
-	// Without the events the snapshot covers, the state still comes out
-	// right: it was loaded from the snapshot.
-	if _, err := f.db.Exec(ctx, `DELETE FROM urdr_events WHERE version <= 4`); err != nil {
-		t.Fatal(err)
-	}
+	f = f.anotherProcess()
+	f.accounts.SnapshotEvery(2, "account-1")
 	res, err := f.deposit.Execute(ctx, depositReq("1", 1))
 	if err != nil {
 		t.Fatal(err)
@@ -54,11 +53,10 @@ func TestSnapshotsOfAnotherStateVersionAreIgnored(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// A snapshot the new state type could not read.
-	if _, err := f.db.Exec(ctx, `UPDATE urdr_snapshots SET data = '"not an account"'`); err != nil {
-		t.Fatal(err)
+	page, err := f.cell.ReadHistory(ctx, v.ReadHistoryRequest_builder{StreamType: "account", StreamId: "1", SnapshotStateVersion: "account-2"}.Build())
+	if err != nil || page.HasSnapshot() || len(page.GetRecords()) != 4 {
+		t.Fatal(page, err)
 	}
-
 	app := urdr.New(f.another())
 	accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
 	accounts.SnapshotEvery(2, "account-2")
@@ -114,15 +112,13 @@ func TestSnapshotsUseTheEncodingTheStreamSets(t *testing.T) {
 	if _, err := f.deposit.Execute(ctx, depositReq("1", 7)); err != nil {
 		t.Fatal(err)
 	}
-	var data []byte
-	if err := f.db.QueryRow(ctx, `SELECT data FROM urdr_snapshots`).Scan(&data); err != nil {
-		t.Fatal(err)
+	page, err := f.cell.ReadHistory(ctx, v.ReadHistoryRequest_builder{StreamType: "account", StreamId: "1", SnapshotStateVersion: "account-text"}.Build())
+	if err != nil || len(page.GetRecords()) != 0 {
+		t.Fatal(page, err)
 	}
+	data := page.GetSnapshot().GetData()
 	if string(data) != "balance=7" {
 		t.Errorf("snapshot = %q, want the stream's encoding", data)
-	}
-	if _, err := f.db.Exec(ctx, `DELETE FROM urdr_events`); err != nil {
-		t.Fatal(err)
 	}
 	res, err := f.deposit.Execute(ctx, depositReq("1", 1))
 	if err != nil {

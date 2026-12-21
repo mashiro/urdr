@@ -57,7 +57,7 @@ func TestACommandOnTwoStreamsAppendsToBothOrNeither(t *testing.T) {
 
 	_, err = move.Execute(ctx, transferReq("a", "b", 4))
 	wantCode(t, err, connect.CodeFailedPrecondition)
-	if got := countEvents(t, f.db); got != 3 {
+	if got := countEvents(t, f.cell); got != 3 {
 		t.Errorf("events = %d, want 3: a rejection appends to neither", got)
 	}
 	_, err = move.Execute(ctx, transferReq("a", "a", 1))
@@ -88,8 +88,12 @@ func TestARepeatedCommandOnTwoStreamsReplaysBothStates(t *testing.T) {
 	if again.Token != first.Token || again.State.B.Balance != 4 || again.Versions[1] != 1 {
 		t.Errorf("replayed %+v, want the first result %+v", again, first)
 	}
-	// The id names this command on these streams only.
+	// Reversing the pair changes the stream that owns the command ID.
 	_, err = move.Execute(ctx, withID(transferReq("b", "a", 4), "move-1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = move.Execute(ctx, withID(transferReq("a", "c", 4), "move-1"))
 	wantCode(t, err, connect.CodeInvalidArgument)
 }
 
@@ -173,12 +177,10 @@ func TestACommandOnTwoStreamsSeesTheirIDs(t *testing.T) {
 	if resp.GetFromId() != "a" || resp.GetToId() != seen[1] || resp.GetToken() != res.Token {
 		t.Errorf("response %v, want from a to %s at %s", resp, seen[1], res.Token)
 	}
-	// The id still names the command on a: from another account, it is
-	// another command, although the second stream's id is made up again.
-	_, err = move.Execute(ctx, withID(transferReq("c", "", 7), "move-1"))
-	wantCode(t, err, connect.CodeInvalidArgument)
-	if got := f.balance(t, "c"); got != 10 {
-		t.Errorf("balance of c = %d, want 10", got)
+	// The second ID is stable per first stream and command ID.
+	other, err := move.Execute(ctx, withID(transferReq("c", "", 7), "move-1"))
+	if err != nil || other.IDs[1] == res.IDs[1] || f.balance(t, "c") != 3 {
+		t.Fatalf("command on a new first stream reused its destination: %v, %v", other.IDs, err)
 	}
 	// With the first stream's id made up, the second must be the same.
 	res, err = move.Execute(ctx, withID(transferReq("", "c", 0), "move-2"))

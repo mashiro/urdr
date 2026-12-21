@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"connectrpc.com/connect/v2"
+
 	"github.com/mashiro/urdr"
 	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/store"
@@ -39,7 +40,7 @@ func TestCommandTokensAreBoundToTheirDatabase(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Source identity belongs to storage, not to the process that opened it.
-	id, err := a.another().Source(t.Context())
+	id := a.cell.PositionInfo().GetSource()
 	if err != nil || id != sourceA {
 		t.Fatalf("source changed on reopen: %q %v", id, err)
 	}

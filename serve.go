@@ -504,10 +504,11 @@ func newHTTPServer(h http.Handler) *http.Server {
 // serves what the options name (Handler) on the address, and the admin
 // server's (AdminHandler) on AdminServer's address, over HTTP/1.1 and
 // unencrypted HTTP/2 (Connect, gRPC and gRPC-Web all work), until ctx
-// ends; an empty address is ":http", as for http.Server. It listens on the
+// ends or Close is called; an empty address is ":http", as for
+// http.Server. After Close it returns ErrClosed. It listens on the
 // addresses before starting anything, and returns the error if one cannot
 // be listened on or an extension fails to start.
-// Once ctx ends, it stops accepting requests, waits up to 10 seconds for
+// Once ctx ends or Close is called, it stops accepting requests, waits up to 10 seconds for
 // those in flight (and closes the rest, e.g. Subscribe streams), stops
 // Run, stops the extensions, and returns nil; if a server fails, it stops
 // the other the same way and returns the error.
@@ -516,6 +517,11 @@ func newHTTPServer(h http.Handler) *http.Server {
 // other settings, serve Handler (and AdminHandler) with an http.Server
 // and run StartExtensions and Run beside it.
 func (a *App) Serve(ctx context.Context, addr string, opts ...ServeOption) error {
+	ctx, done, ok := a.enter(ctx)
+	if !ok {
+		return ErrClosed
+	}
+	defer done()
 	c := newServeConfig(opts)
 	if addr == "" {
 		addr = ":http"

@@ -16,7 +16,6 @@ import (
 	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
 	"github.com/mashiro/urdr/publish"
-	"github.com/mashiro/urdr/store"
 	"github.com/mashiro/urdr/urdrtest"
 )
 
@@ -260,7 +259,7 @@ func TestARelayResumesWhereItStoppedInANewProcess(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	eventually(t, "the first process passes the deposit", func() bool { return passed(t, f.db, "broker", first.Token) })
+	eventually(t, "the first process passes the deposit", func() bool { return passed(t, f.cell, "broker", first.Token) })
 	stop()
 	// Stored while no process runs the relay.
 	second, err := f.deposit.Execute(ctx, depositReq("1", 2))
@@ -311,7 +310,16 @@ func TestAPartitionedRelayKeepsEachStreamsOrder(t *testing.T) {
 	urdrtest.Settle(t, f.app)
 
 	versions := map[string]uint64{}
+	// A partial publish can replay earlier messages from the same grant.
+	seen := map[string]*urdrv1.Event{}
 	for _, e := range b.published(t) {
+		if prior, ok := seen[e.GetEventKey()]; ok {
+			if !proto.Equal(prior, e) {
+				t.Fatalf("redelivery changed %v into %v", prior, e)
+			}
+			continue
+		}
+		seen[e.GetEventKey()] = e
 		if e.GetVersion() != versions[e.GetStreamId()]+1 {
 			t.Fatalf("account %s's version %d was published after its version %d", e.GetStreamId(), e.GetVersion(), versions[e.GetStreamId()])
 		}
@@ -345,7 +353,6 @@ func TestARelaySkipsTheEventItsPublisherRefuses(t *testing.T) {
 	}
 	refused := 4
 	unlucky := tokens[refused]
-	unluckyKey := tokenKey(t, unlucky)
 	b.refusing(func(messages []publish.Message) error {
 		if slices.Contains(ids(messages), unlucky) {
 			return errors.New("too large")
@@ -358,9 +365,9 @@ func TestARelaySkipsTheEventItsPublisherRefuses(t *testing.T) {
 	// first of the batch it was in.
 	eventually(t, "the relay fails on the refused event", func() bool {
 		st, err := f.app.Status(ctx)
-		return err == nil && st.Reactors[0].Failing == unluckyKey && st.Reactors[0].TotalEvents == uint64(refused)
+		return err == nil && st.Reactors[0].Failing == unlucky && st.Reactors[0].TotalEvents == uint64(len(tokens))
 	})
-	if err := relay.SkipFailed(ctx, store.EventKey{}); err != nil {
+	if err := relay.SkipFailed(ctx, ""); err != nil {
 		t.Fatal(err)
 	}
 	urdrtest.Settle(t, f.app)
@@ -370,23 +377,25 @@ func TestARelaySkipsTheEventItsPublisherRefuses(t *testing.T) {
 			want = append(want, tok)
 		}
 	}
-	if got := ids(b.messages()); !slices.Equal(got, want) {
+	got := ids(b.messages())
+	// The acknowledged prefix stays published once across the skip.
+	if !slices.Equal(got, want) {
 		t.Errorf("the broker took %v, want the events around the skipped one: %v", got, want)
 	}
-	skipped, err := relay.Skipped(ctx)
-	if err != nil || len(skipped) != 1 || skipped[0].Key != unluckyKey {
+	skipped, _, err := relay.Skipped(ctx, "", 100)
+	if err != nil || len(skipped) != 1 || skipped[0].Position != unlucky {
 		t.Fatalf("skipped = %+v (err %v), want the refused event", skipped, err)
 	}
 
 	// Retried once the broker takes it.
 	b.refusing(nil)
-	if err := relay.Retry(ctx, unluckyKey); err != nil {
+	if err := relay.Retry(ctx, unlucky); err != nil {
 		t.Fatal(err)
 	}
-	if got := ids(b.messages()); !slices.Equal(got, append(want, unlucky)) {
+	if got := ids(b.messages()); got[len(got)-1] != unlucky {
 		t.Errorf("the broker took %v, want the retried event last", got)
 	}
-	wantCode(t, relay.Retry(ctx, unluckyKey), connect.CodeNotFound)
+	wantCode(t, relay.Retry(ctx, unlucky), connect.CodeNotFound)
 }
 
 func TestRunWithoutARelayPublishesNothing(t *testing.T) {
@@ -405,7 +414,7 @@ func TestRunWithoutARelayPublishesNothing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	eventually(t, "the reactor passes the deposit", func() bool { return passed(t, f.db, "counter", res.Token) })
+	eventually(t, "the reactor passes the deposit", func() bool { return passed(t, f.cell, "counter", res.Token) })
 	if got := b.messages(); len(got) != 0 {
 		t.Errorf("the broker took %v, want nothing from a process that does not run the relay", ids(got))
 	}

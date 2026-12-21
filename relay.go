@@ -15,7 +15,7 @@ import (
 )
 
 // Relay publishes events to a message broker through a publish.Publisher,
-// sharded across the PostgreSQL event log.
+// sharded across the Cell's event log.
 type Relay struct {
 	r       *Reactor
 	pub     publish.Publisher
@@ -28,7 +28,6 @@ const publishTimeout = 30 * time.Second
 
 // NewRelay registers a broker relay on app.
 func NewRelay(app *App, name string, pub publish.Publisher, opts ...ReactorOption) *Relay {
-	app.singleStore("relays")
 	if pub == nil {
 		panic(fmt.Sprintf("urdr: relay %q given a nil Publisher", name))
 	}
@@ -48,11 +47,6 @@ func Publish(l *Relay, streams ...Exposed) {
 		}
 		l.streams[x.typ] = x
 		l.r.handlers[x.typ] = []reactionHandler{func(ctx context.Context, rec store.Record, _ *cause) error {
-			source, err := l.r.app.engine.Store.Source(ctx)
-			if err != nil {
-				return err
-			}
-			rec.Source = source
 			m, ok, err := message(x, rec)
 			if err != nil || !ok {
 				return err
@@ -62,11 +56,18 @@ func Publish(l *Relay, streams ...Exposed) {
 	}
 }
 
-func (l *Relay) Skipped(ctx context.Context) ([]Skipped, error)      { return l.r.Skipped(ctx) }
-func (l *Relay) Retry(ctx context.Context, key store.EventKey) error { return l.r.Retry(ctx, key) }
-func (l *Relay) SkipFailed(ctx context.Context, key store.EventKey) error {
-	return l.r.SkipFailed(ctx, key)
+// Await waits until the relay has published every event named in token.
+func (l *Relay) Await(ctx context.Context, token string) error { return l.r.Await(ctx, token) }
+
+func (l *Relay) Skipped(ctx context.Context, after string, limit int) ([]Skipped, string, error) {
+	return l.r.Skipped(ctx, after, limit)
 }
+
+func (l *Relay) Retry(ctx context.Context, position string) error { return l.r.Retry(ctx, position) }
+func (l *Relay) SkipFailed(ctx context.Context, position string) error {
+	return l.r.SkipFailed(ctx, position)
+}
+
 func (l *Relay) Pause(ctx context.Context) error  { return l.r.Pause(ctx) }
 func (l *Relay) Resume(ctx context.Context) error { return l.r.Resume(ctx) }
 func (l *Relay) Err() error                       { return l.r.Err() }
@@ -88,15 +89,15 @@ func message(x publication, rec store.Record) (publish.Message, bool, error) {
 		headers = append(headers, publish.Header{Key: publish.HeaderTraceparent, Value: rec.TraceContext})
 	}
 	return publish.Message{
-		ID:      store.ScopePosition(rec.Source, rec.Key().String()),
+		ID:      rec.Position(),
 		Key:     rec.Stream.String(),
 		Value:   value,
 		Headers: headers,
 	}, true, nil
 }
 
-func (l *Relay) batch() store.ReactFunc {
-	return func(ctx context.Context, records []store.Record, _ []store.Step) (int, func(context.Context, store.Writer) error, error) {
+func (l *Relay) batch() func(context.Context, []store.Record) (int, error) {
+	return func(ctx context.Context, records []store.Record) (int, error) {
 		var messages []publish.Message
 		var at []int
 		end := len(records)
@@ -106,11 +107,6 @@ func (l *Relay) batch() store.ReactFunc {
 			if !ok {
 				continue
 			}
-			source, err := l.r.app.engine.Store.Source(ctx)
-			if err != nil {
-				return 0, nil, err
-			}
-			rec.Source = source
 			m, ok, err := message(x, rec)
 			if err != nil {
 				end, failed = j, l.failure(rec, err)
@@ -123,25 +119,29 @@ func (l *Relay) batch() store.ReactFunc {
 			at = append(at, j)
 		}
 		if len(messages) == 0 {
-			return end, nil, failed
+			return end, failed
 		}
 		err := l.publish(ctx, messages)
 		if err != nil && len(messages) > 1 && ctx.Err() == nil {
 			for k, m := range messages {
 				if err = l.publish(ctx, []publish.Message{m}); err != nil {
-					return at[k], nil, l.failure(records[at[k]], err)
+					return at[k], l.failure(records[at[k]], err)
 				}
 			}
 		}
 		if err != nil {
-			return at[0], nil, l.failure(records[at[0]], err)
+			return at[0], l.failure(records[at[0]], err)
 		}
-		return end, nil, failed
+		return end, failed
 	}
 }
 
 func (l *Relay) failure(rec store.Record, err error) error {
-	return engine.ApplyError{Key: rec.Key(), Err: fmt.Errorf("relay %s at %s (%s version %d): %w", l.r.name, rec.Key(), rec.Stream, rec.Version, err)}
+	pos := rec.RemotePosition
+	if pos == "" {
+		pos = rec.Key().String()
+	}
+	return engine.ApplyError{Key: rec.Key(), Err: fmt.Errorf("relay %s at %s (%s version %d): %w", l.r.name, pos, rec.Stream, rec.Version, err)}
 }
 
 func (l *Relay) publish(ctx context.Context, messages []publish.Message) (err error) {

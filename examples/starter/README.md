@@ -10,11 +10,12 @@ user renames and completes.
   bearer-token check.
 - `cmd/server/`: the server, set up from environment variables.
 
-For an independently deployed storage service, see the
-[cluster example](https://github.com/mashiro/urdr/blob/main/docs/CLUSTER_SERVER.md).
-Single-stream command bindings also accept streams registered on an
-`urdr.Connect` application. This starter uses embedded storage.
-On a connected App, keep using Execute unless the decision is pure and
+This starter opens a PostgreSQL Cell for its commands, recorded reaction
+and admin server. For an application that selects PostgreSQL or
+FoundationDB at startup, see the [backend example](https://github.com/mashiro/urdr/blob/main/docs/API.md#choosing-a-database-at-startup).
+Both support the same handlers. To use a storage server, pass the Cell
+returned by `urdr.Connect` to `urdr.New`.
+Keep using Execute unless the decision is pure and
 safe to discard on replay. See [ExecuteSpeculative](https://github.com/mashiro/urdr/blob/main/docs/API.md#speculative-execution).
 
 ## Setting up
@@ -72,7 +73,6 @@ application index with `urdr.ObserveBatch` and filter by owner in the query.
 ## Scaling storage
 
 This starter uses one event database. Multiple servers can share it.
-For independent event databases, see the [storage cluster API](https://github.com/mashiro/urdr/blob/main/docs/API.md#storage-clusters).
 Keep the generated single-stream commands and state query. Supply stable
 task IDs on retryable creates. Replace the list scan with a shared index
 maintained by an observer and use an observer for completion notices.

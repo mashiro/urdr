@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-#MISE description="Runs coord/redis's and publish/redis's tests: the part of test that needs Redis, by itself"
+#MISE description="Runs publish/redis's tests: the part of test that needs Redis, by itself"
 set -euo pipefail
 root="${MISE_PROJECT_ROOT:-$(git rev-parse --show-toplevel)}"
 cd "$root"
-exec scripts/with-test-db redis -- go test ./coord/redis/... ./publish/redis/...
+exec scripts/with-test-db redis -- go test ./publish/redis/...

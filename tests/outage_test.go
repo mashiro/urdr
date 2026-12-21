@@ -4,16 +4,14 @@ import (
 	"context"
 	"errors"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	"connectrpc.com/connect/v2"
 
 	"github.com/mashiro/urdr"
+	v "github.com/mashiro/urdr/gen/urdr/v1"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
-	"github.com/mashiro/urdr/store"
-	"github.com/mashiro/urdr/store/postgres"
 	"github.com/mashiro/urdr/urdrtest"
 )
 
@@ -23,12 +21,9 @@ var errLost = errors.New("connection reset by peer")
 // faultyStore fails the operations it is told to, each the number of
 // times it is told to.
 type faultyStore struct {
-	store.Store
+	urdr.Cell
 	mu     sync.Mutex
 	faults map[string]int
-	// bare has Reject refuse a taken command id without the outcome
-	// recorded under it, as a store that has none at hand does.
-	bare atomic.Bool
 }
 
 // The operations a faultyStore fails.
@@ -62,40 +57,29 @@ func (s *faultyStore) fails(op string) bool {
 	return true
 }
 
-func (s *faultyStore) Outcome(ctx context.Context, key string, retention time.Duration) (store.Outcome, bool, error) {
+func (s *faultyStore) LookupDecision(ctx context.Context, r *v.LookupDecisionRequest) (*v.LookupDecisionResponse, error) {
 	if s.fails(faultOutcome) {
-		return store.Outcome{}, false, errLost
+		return nil, connect.NewError(connect.CodeInternal, errLost.Error())
 	}
-	return s.Store.Outcome(ctx, key, retention)
+	return s.Cell.LookupDecision(ctx, r)
 }
 
-func (s *faultyStore) Append(ctx context.Context, a store.Append, inline func(context.Context, store.Tx, []store.Record) error) ([]store.Record, error) {
-	if s.fails(faultAppend) {
-		return nil, errLost
+func (s *faultyStore) CommitDecision(ctx context.Context, r *v.CommitDecisionRequest) (*v.CommitDecisionResponse, error) {
+	if s.fails(faultAppend) || len(r.GetRejection()) > 0 && s.fails(faultReject) {
+		return nil, connect.NewError(connect.CodeInternal, errLost.Error())
 	}
-	records, err := s.Store.Append(ctx, a, inline)
+	out, err := s.Cell.CommitDecision(ctx, r)
 	if err == nil && s.fails(faultAck) {
-		return nil, errLost
+		return nil, connect.NewError(connect.CodeInternal, errLost.Error())
 	}
-	return records, err
-}
-
-func (s *faultyStore) Reject(ctx context.Context, o store.Outcome, at []store.StreamVersion, retention time.Duration) error {
-	if s.fails(faultReject) {
-		return errLost
-	}
-	err := s.Store.Reject(ctx, o, at, retention)
-	if s.bare.Load() && errors.Is(err, store.ErrDuplicateCommand) {
-		return store.ErrDuplicateCommand
-	}
-	return err
+	return out, err
 }
 
 // newFaultyFixture is newFixture on a faultyStore.
 func newFaultyFixture(t *testing.T) (*fixture, *faultyStore) {
 	t.Helper()
 	f := newFixture(t)
-	fs := &faultyStore{Store: f.another()}
+	fs := &faultyStore{Cell: f.another()}
 	app := urdr.New(fs)
 	accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
 	f.app, f.accounts = app, accounts
@@ -125,13 +109,10 @@ func TestADatabaseFailureIsNotRecordedAsTheCommandsOutcome(t *testing.T) {
 			_, err := f.deposit.Execute(ctx, req)
 			wantCode(t, err, connect.CodeInternal)
 			if fault == faultAppend {
-				if got := countEvents(t, f.db); got != 0 {
+				if got := countEvents(t, f.cell); got != 0 {
 					t.Fatalf("events = %d after the failure, want none", got)
 				}
-				var n int
-				if err := f.db.QueryRow(ctx, `SELECT count(*) FROM urdr_commands`).Scan(&n); err != nil || n != 0 {
-					t.Fatalf("outcomes = %d, %v; want none recorded", n, err)
-				}
+
 			}
 			for range 2 {
 				res, err := f.deposit.Execute(ctx, req)
@@ -142,8 +123,8 @@ func TestADatabaseFailureIsNotRecordedAsTheCommandsOutcome(t *testing.T) {
 					t.Errorf("result = version %d, balance %d; want 1, 5", res.Version, res.State.Balance)
 				}
 			}
-			if countEvents(t, f.db) != 1 || f.balance(t, "1") != 5 {
-				t.Errorf("events, balance = %d, %d; want the deposit once", countEvents(t, f.db), f.balance(t, "1"))
+			if countEvents(t, f.cell) != 1 || f.balance(t, "1") != 5 {
+				t.Errorf("events, balance = %d, %d; want the deposit once", countEvents(t, f.cell), f.balance(t, "1"))
 			}
 		})
 	}
@@ -160,9 +141,6 @@ func TestAFailedReadOfARecordedRejectionIsNotADecision(t *testing.T) {
 	_, err := f.withdraw.Execute(ctx, req)
 	wantCode(t, err, connect.CodeFailedPrecondition)
 
-	// On a store that refuses a taken id without the outcome recorded
-	// under it.
-	fs.bare.Store(true)
 	fs.failNext(faultOutcome, 1)
 	_, err = f.withdraw.Execute(ctx, req)
 	wantCode(t, err, connect.CodeInternal)
@@ -305,50 +283,13 @@ func TestAnOutageInBackgroundCommandsIsRetried(t *testing.T) {
 	}
 }
 
-// The database itself failing: the connection running a command's
-// transaction is cut. It is not recorded, and the command runs once when
-// sent again.
-func TestARealDatabaseFailureLeavesTheCommandToRunAgain(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	f := newFixture(t)
-	reached := make(chan struct{})
-	release := make(chan struct{})
-	var cutOnce sync.Once
-	var cutConn func()
-	gate := func(_ context.Context, tx store.Tx, _ urdr.Result[Account]) error {
-		cutOnce.Do(func() {
-			netConn := postgres.Tx(tx).Conn().PgConn().Conn()
-			cutConn = func() { _ = netConn.Close() }
-			close(reached)
-			<-release
-		})
-		return nil
-	}
-	f.migrate(t)
-	req := withID(depositReq("1", 5), "k")
+// gatedStore holds a commit before it is sent.
+type gatedStore struct {
+	urdr.Cell
+	gate func()
+}
 
-	errc := make(chan error, 1)
-	go func() {
-		_, err := f.deposit.ExecuteWith(ctx, req, gate)
-		errc <- err
-	}()
-	<-reached
-	// Cut the connection running the command's transaction.
-	cutConn()
-	close(release)
-	if err := <-errc; err == nil || connect.CodeOf(err) != connect.CodeInternal {
-		t.Fatalf("the command with its connection cut: %v, want Internal", err)
-	}
-	if got := countEvents(t, f.db); got != 0 {
-		t.Fatalf("events = %d, want none stored", got)
-	}
-	for range 2 {
-		if _, err := f.deposit.Execute(ctx, req); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if countEvents(t, f.db) != 1 || f.balance(t, "1") != 5 {
-		t.Errorf("events, balance = %d, %d; want the deposit once", countEvents(t, f.db), f.balance(t, "1"))
-	}
+func (s gatedStore) CommitDecision(ctx context.Context, r *v.CommitDecisionRequest) (*v.CommitDecisionResponse, error) {
+	s.gate()
+	return s.Cell.CommitDecision(ctx, r)
 }

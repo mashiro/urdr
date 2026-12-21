@@ -19,7 +19,8 @@ import (
 	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
-	"github.com/mashiro/urdr/store"
+	"github.com/mashiro/urdr/internal/logcursor"
+	"github.com/mashiro/urdr/internal/logposition"
 	"github.com/mashiro/urdr/subscriber"
 )
 
@@ -142,7 +143,7 @@ func TestSubscriptionAfterAnUnknownPositionIsRefused(t *testing.T) {
 	ctx := awaitCtx(t)
 	client := eventClient(t, f)
 
-	stream, err := client.Subscribe(ctx, urdrv1.SubscribeRequest_builder{Cursor: store.Cursor{0: 99}.Encode()}.Build())
+	stream, err := client.Subscribe(ctx, urdrv1.SubscribeRequest_builder{Cursor: logcursor.Cursor{0: 99}.Encode()}.Build())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -203,12 +204,8 @@ func TestASubscriptionSendsOnlyTheEventsAskedFor(t *testing.T) {
 	}
 	defer func() { _ = stream.Close() }()
 	got := receiveResponses(t, stream, 3)
-	lastKey := tokenKey(t, last)
-	cpCur, err := store.DecodeCursor(got[1].GetCursor())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got[0].GetEvent().GetVersion() != 1 || got[1].HasEvent() || cpCur[lastKey.Shard] != lastKey.Seq || got[2].GetEvent().GetEventKey() != deposited.Token {
+	cp := cursorAt(t, f.cell, got[1].GetCursor(), last)
+	if got[0].GetEvent().GetVersion() != 1 || got[1].HasEvent() || cp != last || got[2].GetEvent().GetEventKey() != deposited.Token {
 		t.Errorf("got %v; want the opening, a checkpoint at %s, and the deposit %s", got, last, deposited.Token)
 	}
 
@@ -245,7 +242,24 @@ func (c *memoryCheckpoint) Save(_ context.Context, cur string) error {
 	return nil
 }
 
-func (c *memoryCheckpoint) reached(t *testing.T, token string) bool {
+func cursorAt(t *testing.T, cell urdr.Cell, cursor, pos string) string {
+	t.Helper()
+	l, err := logposition.Parse(cell.PositionInfo())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cur, err := l.DecodeCursor(cursor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	j, err := cell.ShardOf(pos)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cur[j]
+}
+
+func (c *memoryCheckpoint) reached(t *testing.T, cell urdr.Cell, token string) bool {
 	t.Helper()
 	c.mu.Lock()
 	raw := c.cursor
@@ -253,20 +267,8 @@ func (c *memoryCheckpoint) reached(t *testing.T, token string) bool {
 	if raw == "" {
 		return false
 	}
-	cur, err := store.DecodeCursor(raw)
-	if err != nil {
-		t.Fatal(err)
-	}
-	keys, err := store.ParseToken(token)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, k := range keys {
-		if cur[k.Shard] < k.Seq {
-			return false
-		}
-	}
-	return true
+	n, ok := cell.ComparePositions(cursorAt(t, cell, raw, token), token)
+	return ok && n >= 0
 }
 
 func TestASubscriberHandlesEachEventAndKeepsItsPlace(t *testing.T) {
@@ -298,7 +300,7 @@ func TestASubscriberHandlesEachEventAndKeepsItsPlace(t *testing.T) {
 			return nil
 		}), subscriber.Events("account.deposited"))
 	}()
-	eventually(t, "the subscriber reaches the last deposit", func() bool { return cp.reached(t, last.Token) })
+	eventually(t, "the subscriber reaches the last deposit", func() bool { return cp.reached(t, f.cell, last.Token) })
 	cancel()
 	if err := <-done; !errors.Is(err, context.Canceled) {
 		t.Errorf("Run() = %v, want context.Canceled", err)
@@ -318,7 +320,10 @@ func TestASubscriptionResumesAfterADeletedEvent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	goneKey := tokenKey(t, gone.Token)
+	goneKey, err := f.cell.ShardOf(gone.Token)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := f.accounts.Delete(ctx, "1"); err != nil {
 		t.Fatal(err)
 	}
@@ -326,11 +331,11 @@ func TestASubscriptionResumesAfterADeletedEvent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	source, _, err := store.PositionSource(gone.Token)
+	l, err := logposition.Parse(f.cell.PositionInfo())
 	if err != nil {
 		t.Fatal(err)
 	}
-	stream, err := client.Subscribe(ctx, urdrv1.SubscribeRequest_builder{Cursor: store.ScopePosition(source, store.Cursor{goneKey.Shard: goneKey.Seq}.Encode())}.Build())
+	stream, err := client.Subscribe(ctx, urdrv1.SubscribeRequest_builder{Cursor: l.Cursor(map[int]string{goneKey: gone.Token})}.Build())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -406,12 +411,7 @@ func TestAnExposedStreamTypeSendsItsTranslation(t *testing.T) {
 	for i, msg := range got {
 		w := want[i]
 		if w.event == nil {
-			k := tokenKey(t, w.key)
-			cur, err := store.DecodeCursor(msg.GetCursor())
-			if err != nil {
-				t.Fatal(err)
-			}
-			if cur[k.Shard] != k.Seq || msg.HasEvent() {
+			if cursorAt(t, f.cell, msg.GetCursor(), w.key) != w.key || msg.HasEvent() {
 				t.Errorf("sent %d = %v, want a checkpoint at %s", i, msg, w.key)
 			}
 			continue

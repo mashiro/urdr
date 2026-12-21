@@ -11,12 +11,11 @@ import (
 	"time"
 
 	"connectrpc.com/connect/v2"
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/mashiro/urdr"
+	v "github.com/mashiro/urdr/gen/urdr/v1"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
-	"github.com/mashiro/urdr/store"
+	"github.com/mashiro/urdr/urdrtest"
 )
 
 // eventually fails the test unless cond holds within ten seconds.
@@ -33,26 +32,13 @@ func eventually(t *testing.T, what string, cond func() bool) {
 
 // passed reports whether the reactor has passed every shard/seq
 // named in token.
-func passed(t *testing.T, db *pgxpool.Pool, name, token string) bool {
+func passed(t *testing.T, c urdr.Cell, name, token string) bool {
 	t.Helper()
-	keys, err := store.ParseToken(token)
+	res, err := c.Passed(t.Context(), v.PassedRequest_builder{Subscriber: name, Token: token}.Build())
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, k := range keys {
-		var seq uint64
-		err := db.QueryRow(t.Context(), `SELECT seq FROM urdr_followers WHERE name = $1 AND shard = $2`, name, k.Shard).Scan(&seq)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return false
-		}
-		if err != nil {
-			t.Fatal(err)
-		}
-		if seq < k.Seq {
-			return false
-		}
-	}
-	return true
+	return res.GetPassed()
 }
 
 func TestReactorSendsACommandOncePerEventAcrossRetries(t *testing.T) {
@@ -82,7 +68,7 @@ func TestReactorSendsACommandOncePerEventAcrossRetries(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	eventually(t, "the reactor passes the opening", func() bool { return passed(t, f.db, "bonus", res.Token) })
+	eventually(t, "the reactor passes the opening", func() bool { return passed(t, f.cell, "bonus", res.Token) })
 	if got := calls.Load(); got != 2 {
 		t.Errorf("calls = %d, want 2", got)
 	}
@@ -134,14 +120,15 @@ func TestReactorSkipsAnEventItGivesUpOn(t *testing.T) {
 		}
 		last = res
 	}
-	eventually(t, "the reactor passes the last event", func() bool { return passed(t, f.db, "skipper", last.Token) })
+	eventually(t, "the reactor passes the last event", func() bool { return passed(t, f.cell, "skipper", last.Token) })
 	if got := seen.Load(); got != 3 {
 		t.Errorf("seen = %d, want 1 + 2", got)
 	}
-	var reason string
-	if err := f.db.QueryRow(ctx, `SELECT error FROM urdr_skipped WHERE name = 'skipper'`).Scan(&reason); err != nil {
-		t.Fatal(err)
+	skipped, _, err := skipper.Skipped(ctx, "", 10)
+	if err != nil || len(skipped) != 1 {
+		t.Fatal(skipped, err)
 	}
+	reason := skipped[0].Error
 	if reason != "unlucky" {
 		t.Errorf("skipped because %q, want unlucky", reason)
 	}
@@ -181,10 +168,7 @@ func TestScheduledCommandRunsWhenDue(t *testing.T) {
 		t.Errorf("the deposit came after %v, before it was due", elapsed)
 	}
 	eventually(t, "the schedule is cleared", func() bool {
-		var n int
-		if err := f.db.QueryRow(ctx, `SELECT count(*) FROM urdr_schedule`).Scan(&n); err != nil {
-			t.Fatal(err)
-		}
+		n := scheduled(t, f)
 		return n == 0
 	})
 	if got := f.balance(t, "1"); got != 1 {
@@ -229,7 +213,7 @@ func TestAReactionMovesOnWhenTheCommandItSendsIsRejected(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	eventually(t, "the reactor passes the opening", func() bool { return passed(t, f.db, "overdraw", res.Token) })
+	eventually(t, "the reactor passes the opening", func() bool { return passed(t, f.cell, "overdraw", res.Token) })
 	if got := rejections.Load(); got != 1 {
 		t.Errorf("rejections = %d, want 1", got)
 	}
@@ -283,7 +267,7 @@ func TestASkipLeavesTheOtherHandlersOfTheEventRunning(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	eventually(t, "the reactor passes the deposit", func() bool { return passed(t, f.db, "two", res.Token) })
+	eventually(t, "the reactor passes the deposit", func() bool { return passed(t, f.cell, "two", res.Token) })
 	if second.Load() != 1 {
 		t.Errorf("the second handler ran %d times, want 1", second.Load())
 	}
@@ -306,13 +290,10 @@ func TestAScheduledCommandThatIsRejectedIsCleared(t *testing.T) {
 	if _, err := f.open.Execute(ctx, openReq("1", "a@example.com")); err != nil {
 		t.Fatal(err)
 	}
-	eventually(t, "the rejected withdrawal is cleared", func() bool {
-		var scheduled, decided int
-		if err := f.db.QueryRow(ctx, `SELECT (SELECT count(*) FROM urdr_schedule), (SELECT count(*) FROM urdr_commands WHERE rejection IS NOT NULL)`).Scan(&scheduled, &decided); err != nil {
-			t.Fatal(err)
-		}
-		return scheduled == 0 && decided == 1
-	})
+	urdrtest.Settle(t, f.app)
+	if n := scheduled(t, f); n != 0 {
+		t.Fatalf("rejected withdrawal still scheduled: %d", n)
+	}
 }
 
 func TestAReactorResumesWhereItStoppedInANewProcess(t *testing.T) {
@@ -330,7 +311,7 @@ func TestAReactorResumesWhereItStoppedInANewProcess(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	eventually(t, "the first process passes the deposit", func() bool { return passed(t, f.db, "counter", res.Token) })
+	eventually(t, "the first process passes the deposit", func() bool { return passed(t, f.cell, "counter", res.Token) })
 	stop()
 
 	app := urdr.New(f.another())
@@ -346,7 +327,7 @@ func TestAReactorResumesWhereItStoppedInANewProcess(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	eventually(t, "the second process passes the next deposit", func() bool { return passed(t, f.db, "counter", res.Token) })
+	eventually(t, "the second process passes the next deposit", func() bool { return passed(t, f.cell, "counter", res.Token) })
 	if first.Load() != 1 || second.Load() != 1 {
 		t.Errorf("reactions: first process %d, second %d; want 1 each", first.Load(), second.Load())
 	}
@@ -427,12 +408,11 @@ func TestASlowRetriedReactionHoldsUpNothingElse(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	eventually(t, "the reactor skips the event", func() bool { return passed(t, f.db, "slow", res.Token) })
+	eventually(t, "the reactor skips the event", func() bool { return passed(t, f.cell, "slow", res.Token) })
 
 	retrying.Store(true)
-	resKey := tokenKey(t, res.Token)
 	done := make(chan error, 1)
-	go func() { done <- slow.Retry(ctx, resKey) }()
+	go func() { done <- slow.Retry(ctx, res.Token) }()
 	<-started
 	short, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
@@ -443,10 +423,7 @@ func TestASlowRetriedReactionHoldsUpNothingElse(t *testing.T) {
 	if err := <-done; err != nil {
 		t.Fatal(err)
 	}
-	var scheduled int
-	if err := f.db.QueryRow(ctx, `SELECT count(*) FROM urdr_schedule`).Scan(&scheduled); err != nil {
-		t.Fatal(err)
-	}
+	scheduled := scheduled(t, f)
 	if scheduled != 1 {
 		t.Errorf("scheduled = %d, want the retried reaction's command", scheduled)
 	}
@@ -475,15 +452,14 @@ func TestConcurrentRetriesReactOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	eventually(t, "the reactor skips the event", func() bool {
-		skipped, err := r.Skipped(ctx)
+		skipped, _, err := r.Skipped(ctx, "", 100)
 		return err == nil && len(skipped) == 1
 	})
 
 	retrying.Store(true)
-	resKey := tokenKey(t, res.Token)
 	errs := make(chan error, 2)
 	for range 2 {
-		go func() { errs <- r.Retry(ctx, resKey) }()
+		go func() { errs <- r.Retry(ctx, res.Token) }()
 	}
 	var ok, notFound int
 	for range 2 {
@@ -532,7 +508,9 @@ func TestReactToHandlesOnlyItsEvent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	eventually(t, "the reactor passes the deposit", func() bool { return passed(t, f.db, "deposits", res.Token) })
+	if err := deposits.Await(awaitCtx(t), res.Token); err != nil {
+		t.Fatal(err)
+	}
 	if got.Load() != 7 {
 		t.Errorf("reacted to deposits of %d, want 7", got.Load())
 	}
@@ -540,7 +518,7 @@ func TestReactToHandlesOnlyItsEvent(t *testing.T) {
 
 // A batch's reactions before a failing one are recorded with it, so that
 // retrying the failing reaction does not repeat them.
-func TestReactionsBeforeAFailingOneAreNotRepeated(t *testing.T) {
+func TestAFailedGrantAcknowledgesEarlierReactions(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	f := newFixture(t)
@@ -567,7 +545,7 @@ func TestReactionsBeforeAFailingOneAreNotRepeated(t *testing.T) {
 		return nil
 	})
 	run(t, f.app)
-	eventually(t, "the reactor passes the deposits", func() bool { return passed(t, f.db, "counter", last) })
+	eventually(t, "the reactor passes the deposits", func() bool { return passed(t, f.cell, "counter", last) })
 	mu.Lock()
 	defer mu.Unlock()
 	want := map[int64]int{1: 1, 2: 1, 3: 1, 4: 2, 5: 1}
@@ -576,7 +554,7 @@ func TestReactionsBeforeAFailingOneAreNotRepeated(t *testing.T) {
 	}
 }
 
-func TestStoppingRecordsTheReactionsDoneAndBeginsNoMore(t *testing.T) {
+func TestStoppingLeavesAnUnfinishedGrantUnacknowledged(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	f := newFixture(t)
@@ -616,10 +594,10 @@ func TestStoppingRecordsTheReactionsDoneAndBeginsNoMore(t *testing.T) {
 	if !maps.Equal(calls, want) {
 		t.Errorf("reactions by deposit = %v, want %v", calls, want)
 	}
-	if !passed(t, f.db, "counter", tokens[3]) {
-		t.Error("the reactions done before stopping are not recorded")
+	if passed(t, f.cell, "counter", tokens[3]) {
+		t.Error("an unfinished grant was acknowledged")
 	}
-	if passed(t, f.db, "counter", tokens[4]) {
+	if passed(t, f.cell, "counter", tokens[4]) {
 		t.Error("a deposit not reacted to is recorded")
 	}
 }

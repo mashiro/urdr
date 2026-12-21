@@ -3,7 +3,12 @@
 package fdbcell
 
 import (
+	"context"
+	"encoding/binary"
+	"errors"
+	"fmt"
 	"strconv"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -16,7 +21,21 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-// openCart binds a two-shard cart gateway to one durable layout-17 database.
+type testClock struct {
+	ns atomic.Int64
+}
+
+func newTestClock(t time.Time) *testClock {
+	c := &testClock{}
+	c.ns.Store(t.UnixNano())
+	return c
+}
+
+func (c *testClock) Now() time.Time      { return time.Unix(0, c.ns.Load()) }
+func (c *testClock) Set(t time.Time)     { c.ns.Store(t.UnixNano()) }
+func (c *testClock) Add(d time.Duration) { c.ns.Add(int64(d)) }
+
+// openCart binds a two-shard cart gateway to one durable layout-18 database.
 func openCart(path, domain, source string) (*gateway, error) {
 	return Open(path, domain, source, 2, "cart")
 }
@@ -108,13 +127,13 @@ func TestPacket(t *testing.T) {
 
 func TestRecovery(t *testing.T) {
 	ctx := t.Context()
-	now := time.Now()
+	clk := newTestClock(time.Now())
 	reopen := func() *gateway {
 		g, e := openCart("/tmp/4501.cluster", "delivery", "delivery")
 		if e != nil {
 			t.Fatal(e)
 		}
-		g.now = func() time.Time { return now }
+		g.setClock(clk.Now)
 		return g
 	}
 	g := reopen()
@@ -155,7 +174,7 @@ func TestRecovery(t *testing.T) {
 		}
 	}
 	passed(false)
-	now = now.Add(lease + 2*skew)
+	clk.Add(lease + 2*skew)
 	g = reopen()
 	q, e := g.Pull(ctx, req)
 	if e != nil || len(q.GetRecords()) != 256 || q.GetGrantId() == p.GetGrantId() {
@@ -308,8 +327,8 @@ func TestAuditRenewal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	now := time.Now()
-	g.now = func() time.Time { return now }
+	clk := newTestClock(time.Now())
+	g.setClock(clk.Now)
 	c := g.Client()
 	out, err := c.CommitDecision(ctx, decision("order", "write", 0, 1))
 	if err != nil {
@@ -319,7 +338,7 @@ func TestAuditRenewal(t *testing.T) {
 	if passed, err := c.Passed(ctx, req); err != nil || passed.GetPassed() {
 		t.Fatal(passed, err)
 	}
-	now = now.Add(auditLifetime + time.Second)
+	clk.Add(auditLifetime + time.Second)
 	page, err := c.Pull(ctx, v.PullRequest_builder{Subscriber: "reader"}.Build())
 	if err != nil || len(page.GetRecords()) != 1 {
 		t.Fatal(page, err)
@@ -327,7 +346,7 @@ func TestAuditRenewal(t *testing.T) {
 	if _, err = c.Ack(ctx, v.AckRequest_builder{Subscriber: "reader", GrantId: page.GetGrantId()}.Build()); err != nil {
 		t.Fatal(err)
 	}
-	now = now.Add(auditLifetime + time.Second)
+	clk.Add(auditLifetime + time.Second)
 	if passed, err := c.Passed(ctx, req); err != nil || !passed.GetPassed() {
 		t.Fatal(passed, err)
 	}
@@ -412,6 +431,12 @@ func TestTypedPacket(t *testing.T) {
 	if _, e = open().Pull(ctx, req); connect.CodeOf(e) != connect.CodeDataLoss {
 		t.Fatal("audit halt lost", e)
 	}
+	if e = open().Check(ctx); connect.CodeOf(e) != connect.CodeDataLoss {
+		t.Fatal("Check did not surface audit halt", e)
+	}
+	if _, e = open().CommitDecision(ctx, decision("after-halt", "key", 0, 1)); connect.CodeOf(e) != connect.CodeDataLoss {
+		t.Fatal("CommitDecision did not surface audit halt", e)
+	}
 }
 
 func TestShardBoundary(t *testing.T) {
@@ -463,5 +488,553 @@ func TestShardBoundary(t *testing.T) {
 		if _, e = g.Ack(ctx, v.AckRequest_builder{Subscriber: "reader", GrantId: p.GetGrantId()}.Build()); e != nil {
 			t.Fatal(e)
 		}
+	}
+}
+
+func TestCommitDecisionContextAndValidation(t *testing.T) {
+	ctx := t.Context()
+	g, err := openCart("/tmp/4500.cluster", "ctx-val", "ctx-val")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := g.Client()
+
+	// Pre-canceled context returns immediately.
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, err := c.CommitDecision(canceled, decision("pre-cancel", "k1", 0, 1)); !errors.Is(err, context.Canceled) {
+		t.Fatalf("pre-canceled CommitDecision = %v, want context.Canceled", err)
+	}
+
+	// Wrapped fdb.Error is mapped to CodeUnavailable via errors.As.
+	_, err = run(ctx, func(fn func(struct{}) (any, error)) (any, error) {
+		return nil, fmt.Errorf("wrapped: %w", fdb.Error{Code: 1020})
+	}, func(struct{}) (*struct{}, error) {
+		return &struct{}{}, nil
+	})
+	if connect.CodeOf(err) != connect.CodeUnavailable {
+		t.Fatalf("wrapped fdb.Error code = %v, want CodeUnavailable", connect.CodeOf(err))
+	}
+
+	// Event exceeding maxValue when accounting for the 32-byte SHA-256 prefix is rejected.
+	big := v.CommitDecisionRequest_builder{
+		StreamType: "cart", StreamId: "big-stream", Command: "add", CommandId: "big-1",
+		Events: []*v.DecidedEvent{v.DecidedEvent_builder{EventCase: "added", Data: make([]byte, maxValue-24)}.Build()},
+	}.Build()
+	if _, err := g.CommitDecision(ctx, big); connect.CodeOf(err) != connect.CodeInvalidArgument {
+		t.Fatalf("oversized event = %v, want InvalidArgument", err)
+	}
+
+	// Invalid caused_by is rejected before staging.
+	badCause := decision("cause-stream", "k2", 0, 1)
+	for _, bad := range []string{"not-an-event-key", "1:1", "s1..aA"} {
+		badCause.SetCausedBy(bad)
+		if _, err := g.CommitDecision(ctx, badCause); connect.CodeOf(err) != connect.CodeInvalidArgument {
+			t.Fatalf("invalid caused_by %q = %v, want InvalidArgument", bad, err)
+		}
+	}
+	badCause.SetCausedBy(store.ScopePosition("remote", "v1\x07abcdefghijkl"))
+	if _, err := g.CommitDecision(ctx, badCause); err != nil {
+		t.Fatalf("opaque caused_by: %v", err)
+	}
+}
+
+func TestAuditIncrementalMonotonicAndHalt(t *testing.T) {
+	ctx := t.Context()
+	base := time.Now().Truncate(time.Microsecond)
+	clk := newTestClock(base)
+	open := func() *gateway {
+		g, err := Open("/tmp/4501.cluster", "inc-audit", "inc-audit", 2, "cart")
+		if err != nil {
+			t.Fatal(err)
+		}
+		g.setClock(clk.Now)
+		return g
+	}
+	g := open()
+	if err := g.Check(ctx); err != nil {
+		t.Fatalf("Check on fresh cell = %v", err)
+	}
+
+	var lastTok string
+	for i := range 5 {
+		out, err := g.CommitDecision(ctx, decision("s1", fmt.Sprintf("k-%d", i), uint64(i), 1))
+		if err != nil {
+			t.Fatal(err)
+		}
+		lastTok = out.GetToken()
+	}
+	exp1, err := g.auditIncremental(ctx)
+	if err != nil {
+		t.Fatalf("first incremental audit = %v", err)
+	}
+	j := g.shard(store.StreamRef{Type: "cart", ID: "s1"})
+	cutCount, err := g.db.ReadTransact(func(tx fdb.ReadTransaction) (any, error) {
+		n, _, e := decodeAuditCut(tx.Get(g.auditShardKey(j)).MustGet())
+		return n, e
+	})
+	if err != nil || cutCount.(uint64) != 5 {
+		t.Fatalf("audit_cut after 5 events = %v, %v; want 5", cutCount, err)
+	}
+
+	// A slower client with an earlier clock must not roll back the published audit expiry.
+	slower := open()
+	slower.setClock(func() time.Time { return base.Add(-30 * time.Second) })
+	if _, err := slower.auditIncremental(ctx); err != nil {
+		t.Fatalf("slower incremental audit = %v", err)
+	}
+	rawExp, err := g.db.ReadTransact(func(tx fdb.ReadTransaction) (any, error) {
+		return tx.Get(g.auditKey()).MustGet(), nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := binary.BigEndian.Uint64(rawExp.([]byte)); got != uint64(exp1.UnixNano()) {
+		t.Fatalf("audit expiry rolled back: got %d, want %d", got, exp1.UnixNano())
+	}
+
+	// Appending more events advances the watermark incrementally.
+	for i := 5; i < 8; i++ {
+		out, err := g.CommitDecision(ctx, decision("s1", fmt.Sprintf("k-%d", i), uint64(i), 1))
+		if err != nil {
+			t.Fatal(err)
+		}
+		lastTok = out.GetToken()
+	}
+	clk.Set(base.Add(10 * time.Second))
+	if _, err := g.auditIncremental(ctx); err != nil {
+		t.Fatalf("second incremental audit = %v", err)
+	}
+	cutCount, err = g.db.ReadTransact(func(tx fdb.ReadTransaction) (any, error) {
+		n, _, e := decodeAuditCut(tx.Get(g.auditShardKey(j)).MustGet())
+		return n, e
+	})
+	if err != nil || cutCount.(uint64) != 8 {
+		t.Fatalf("audit_cut after 8 events = %v, %v; want 8", cutCount, err)
+	}
+
+	// A corrupt subscriber lane is isolated to that subscriber without halting cell-wide writes.
+	if _, err := g.db.Transact(func(tx fdb.Transaction) (any, error) {
+		tx.Set(g.key(j, "lane", "broken"), encode(lane{Checkpoint: 999, Generation: 1, Position: "bad"}))
+		return nil, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.auditIncremental(ctx); err != nil {
+		t.Fatalf("audit with corrupt subscriber lane = %v, want isolated lane halt without cell halt", err)
+	}
+	if _, err := g.Pull(ctx, v.PullRequest_builder{Subscriber: "broken"}.Build()); connect.CodeOf(err) != connect.CodeDataLoss {
+		t.Fatalf("Pull on halted subscriber lane = %v, want DataLoss", err)
+	}
+	if _, err := g.Passed(ctx, v.PassedRequest_builder{Subscriber: "broken", Token: lastTok}.Build()); connect.CodeOf(err) != connect.CodeDataLoss {
+		t.Fatalf("Passed on halted subscriber lane = %v, want DataLoss", err)
+	}
+	if err := g.Check(ctx); err != nil {
+		t.Fatalf("Check after single-lane halt = %v, want healthy cell", err)
+	}
+	if p, err := g.Pull(ctx, v.PullRequest_builder{Subscriber: "healthy"}.Build()); err != nil || len(p.GetRecords()) == 0 {
+		t.Fatalf("healthy subscriber Pull after broken-lane halt = %v, %v", p, err)
+	}
+	if _, err := g.CommitDecision(ctx, decision("s2", "after-lane-halt", 0, 1)); err != nil {
+		t.Fatalf("CommitDecision after single-lane halt = %v, want success", err)
+	}
+
+	// Corrupting the shard log itself triggers cell-wide audit halt and blocks Check and CommitDecision.
+	if _, err := g.db.Transact(func(tx fdb.Transaction) (any, error) {
+		s, e := g.stamp(j, lastTok)
+		if e != nil {
+			return nil, e
+		}
+		tx.Set(g.key(j, "log", s), []byte("corrupted-log-row"))
+		return nil, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.auditIncremental(ctx); connect.CodeOf(err) != connect.CodeDataLoss {
+		t.Fatalf("corrupt log audit = %v, want DataLoss", err)
+	}
+	if err := g.Check(ctx); connect.CodeOf(err) != connect.CodeDataLoss {
+		t.Fatalf("Check after cell halt = %v, want DataLoss", err)
+	}
+	if _, err := g.CommitDecision(ctx, decision("s2", "after-halt", 1, 1)); connect.CodeOf(err) != connect.CodeDataLoss {
+		t.Fatalf("CommitDecision after cell halt = %v, want DataLoss", err)
+	}
+	c := g.Client()
+	if _, err := c.CommitDecision(ctx, decision("s3", "after-halt-client", 0, 1)); connect.CodeOf(err) != connect.CodeDataLoss {
+		t.Fatalf("Client.CommitDecision after cell halt = %v, want DataLoss", err)
+	}
+}
+
+func TestHistoryReverseRenewAndReplay(t *testing.T) {
+	ctx := t.Context()
+	base := time.Now().Truncate(time.Microsecond)
+	clk := newTestClock(base)
+	g, err := Open("/tmp/4500.cluster", "enh-238", "enh-238", 2, "cart", "task")
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.setClock(clk.Now)
+	c := g.Client()
+
+	for i := range 5 {
+		if _, err := c.CommitDecision(ctx, decision("h1", fmt.Sprintf("k-%d", i), uint64(i), 1)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	taskReq := decision("t1", "tk-0", 0, 2)
+	taskReq.SetStreamType("task")
+	if _, err := c.CommitDecision(ctx, taskReq); err != nil {
+		t.Fatal(err)
+	}
+
+	// Ascending & reverse ReadStreamPage pagination with More flags.
+	asc, err := c.ReadStreamPage(ctx, v.ReadStreamPageRequest_builder{StreamType: "cart", StreamId: "h1", AfterVersion: 1, Limit: 2}.Build())
+	if err != nil || len(asc.GetRecords()) != 2 || !asc.GetMore() || asc.GetRecords()[0].GetVersion() != 2 || asc.GetRecords()[1].GetVersion() != 3 {
+		t.Fatalf("asc ReadStreamPage = %v, %v", asc, err)
+	}
+	rev1, err := c.ReadStreamPage(ctx, v.ReadStreamPageRequest_builder{StreamType: "cart", StreamId: "h1", Limit: 2, Reverse: true}.Build())
+	if err != nil || len(rev1.GetRecords()) != 2 || !rev1.GetMore() || rev1.GetRecords()[0].GetVersion() != 5 || rev1.GetRecords()[1].GetVersion() != 4 {
+		t.Fatalf("rev1 ReadStreamPage = %v, %v", rev1, err)
+	}
+	rev2, err := c.ReadStreamPage(ctx, v.ReadStreamPageRequest_builder{StreamType: "cart", StreamId: "h1", BeforeVersion: 4, Limit: 2, Reverse: true}.Build())
+	if err != nil || len(rev2.GetRecords()) != 2 || !rev2.GetMore() || rev2.GetRecords()[0].GetVersion() != 3 || rev2.GetRecords()[1].GetVersion() != 2 {
+		t.Fatalf("rev2 ReadStreamPage = %v, %v", rev2, err)
+	}
+	rev3, err := c.ReadStreamPage(ctx, v.ReadStreamPageRequest_builder{StreamType: "cart", StreamId: "h1", BeforeVersion: 2, Limit: 2, Reverse: true}.Build())
+	if err != nil || len(rev3.GetRecords()) != 1 || rev3.GetMore() || rev3.GetRecords()[0].GetVersion() != 1 {
+		t.Fatalf("rev3 ReadStreamPage = %v, %v", rev3, err)
+	}
+
+	// Pull, renew grant before expiry (grant ID stays immutable and renewal is idempotent),
+	// advance past original expiry, and Ack with the same grant ID.
+	pulled, err := c.Pull(ctx, v.PullRequest_builder{Subscriber: "slow"}.Build())
+	if err != nil || pulled.GetGrantId() == "" {
+		t.Fatalf("Pull = %v, %v", pulled, err)
+	}
+	clk.Set(base.Add(lease / 2))
+	renewed, err := c.RenewGrant(ctx, v.RenewGrantRequest_builder{Subscriber: "slow", GrantId: pulled.GetGrantId()}.Build())
+	if err != nil || renewed.GetGrantId() != pulled.GetGrantId() {
+		t.Fatalf("RenewGrant = %v, %v (want immutable grant ID %q)", renewed, err, pulled.GetGrantId())
+	}
+	// Repeating RenewGrant with the same grant ID (simulating retry after commit_unknown) succeeds idempotently.
+	if renewed2, err := c.RenewGrant(ctx, v.RenewGrantRequest_builder{Subscriber: "slow", GrantId: pulled.GetGrantId()}.Build()); err != nil || renewed2.GetGrantId() != pulled.GetGrantId() {
+		t.Fatalf("idempotent RenewGrant = %v, %v", renewed2, err)
+	}
+	clk.Set(base.Add(lease + skew))
+	if _, err := c.Ack(ctx, v.AckRequest_builder{Subscriber: "slow", GrantId: pulled.GetGrantId()}.Build()); err != nil {
+		t.Fatalf("Ack with renewed grant = %v", err)
+	}
+	if _, err := c.RenewGrant(ctx, v.RenewGrantRequest_builder{Subscriber: "slow", GrantId: pulled.GetGrantId()}.Build()); connect.CodeOf(err) != connect.CodeAborted {
+		t.Fatalf("RenewGrant after Ack = %v, want Aborted", err)
+	}
+
+	// CaptureReplay + ReadReplay scoped to "cart" returns only the 5 cart events even with "task" on the same cell.
+	capRes, err := c.CaptureReplay(ctx, v.CaptureReplayRequest_builder{StreamType: "cart"}.Build())
+	if err != nil || len(capRes.GetCuts()) == 0 {
+		t.Fatalf("CaptureReplay = %v, %v", capRes, err)
+	}
+	var cartVersions []uint64
+	for _, cut := range capRes.GetCuts() {
+		after := ""
+		for {
+			page, err := c.ReadReplay(ctx, v.ReadReplayRequest_builder{
+				StreamType:    "cart",
+				Source:        cut.GetSource(),
+				Shard:         cut.GetShard(),
+				AfterPosition: after,
+				EndPosition:   cut.GetEndPosition(),
+				Limit:         2,
+			}.Build())
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, rec := range page.GetRecords() {
+				if rec.GetStreamType() != "cart" {
+					t.Fatalf("unexpected stream type in cart replay: %s", rec.GetStreamType())
+				}
+				cartVersions = append(cartVersions, rec.GetVersion())
+			}
+			if page.GetDone() {
+				break
+			}
+			after = page.GetNextPosition()
+		}
+	}
+	if len(cartVersions) != 5 {
+		t.Fatalf("replayed cart events = %v, want 5", cartVersions)
+	}
+}
+
+func TestSnapshotPersistence(t *testing.T) {
+	ctx := t.Context()
+	g, err := Open("/tmp/4501.cluster", "snap-238", "snap-238", 2, "cart")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := g.Client()
+
+	// Commit 40 events (> pageSize 32) with snapshot persisted at version 35.
+	for i := range 40 {
+		req := decision("snap-stream", fmt.Sprintf("k-%d", i), uint64(i), 1)
+		if i+1 == 35 {
+			req.SetSnapshot(v.StreamSnapshot_builder{StateVersion: "v1", Version: 35, Data: []byte("snap-35")}.Build())
+		}
+		if _, err := c.CommitDecision(ctx, req); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Cold ReadHistory with snapshot_state_version returns snapshot@35 + 5 tail events in 1 RPC.
+	res, err := c.ReadHistory(ctx, v.ReadHistoryRequest_builder{
+		StreamType: "cart", StreamId: "snap-stream", SnapshotStateVersion: "v1",
+	}.Build())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.GetThroughVersion() != 40 || !res.HasSnapshot() || res.GetSnapshot().GetVersion() != 35 || string(res.GetSnapshot().GetData()) != "snap-35" {
+		t.Fatalf("FDB snapshot ReadHistory = through=%d snap=%v", res.GetThroughVersion(), res.GetSnapshot())
+	}
+	if len(res.GetRecords()) != 5 || res.GetRecords()[0].GetVersion() != 36 || res.GetRecords()[4].GetVersion() != 40 {
+		t.Fatalf("FDB tail records = %d", len(res.GetRecords()))
+	}
+
+	// LookupDecision miss with history_after_version=0 also returns snapshot@35 + tail.
+	zero := uint64(0)
+	lookup, err := c.LookupDecision(ctx, v.LookupDecisionRequest_builder{
+		StreamType: "cart", StreamId: "snap-stream", Command: "add", CommandId: "unseen",
+		HistoryAfterVersion: &zero, SnapshotStateVersion: "v1",
+	}.Build())
+	if err != nil || !lookup.HasHistory() || !lookup.GetHistory().HasSnapshot() || lookup.GetHistory().GetSnapshot().GetVersion() != 35 || len(lookup.GetHistory().GetRecords()) != 5 {
+		t.Fatalf("FDB LookupDecision snapshot = %v, %v", lookup, err)
+	}
+
+	// Oversized snapshot (> maxValue and even > 1 MiB) is skipped without failing or wedging the stream.
+	bigSnap := decision("snap-stream", "k-big", 40, 1)
+	bigSnap.SetSnapshot(v.StreamSnapshot_builder{StateVersion: "v1", Version: 41, Data: make([]byte, maxValue)}.Build())
+	if _, err := c.CommitDecision(ctx, bigSnap); err != nil {
+		t.Fatalf("CommitDecision with oversized snapshot = %v", err)
+	}
+	hugeSnap := decision("snap-stream", "k-huge", 41, 1)
+	hugeSnap.SetSnapshot(v.StreamSnapshot_builder{StateVersion: "v1", Version: 42, Data: make([]byte, 1500<<10)}.Build())
+	if _, err := c.CommitDecision(ctx, hugeSnap); err != nil {
+		t.Fatalf("CommitDecision with >1MiB snapshot = %v", err)
+	}
+	res2, err := c.ReadHistory(ctx, v.ReadHistoryRequest_builder{
+		StreamType: "cart", StreamId: "snap-stream", SnapshotStateVersion: "v1",
+	}.Build())
+	if err != nil || !res2.HasSnapshot() || res2.GetSnapshot().GetVersion() != 35 || len(res2.GetRecords()) != 7 {
+		t.Fatalf("after oversized snapshots, expected snap@35 + 7 tail, got snap=%v tail=%d err=%v", res2.GetSnapshot(), len(res2.GetRecords()), err)
+	}
+}
+
+func TestOutcomeRetentionAndPurge(t *testing.T) {
+	ctx := t.Context()
+	base := time.Now().Truncate(time.Second)
+	clk := newTestClock(base)
+
+	// 1. Default retention=0: explicit outcomes stay forever, ephemeral outcomes expire after 1h and get purged across shards.
+	g, err := Open("/tmp/4500.cluster", "ret-default", "ret-default", 8, "cart")
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.setClock(clk.Now)
+
+	expReq := decision("s1", "explicit-1", 0, 1)
+	if _, err := g.CommitDecision(ctx, expReq); err != nil {
+		t.Fatal(err)
+	}
+	ephReq := decision("s1", "generated/ephemeral-1", 1, 1)
+	ephReq.SetEphemeralOutcome(true)
+	if _, err := g.CommitDecision(ctx, ephReq); err != nil {
+		t.Fatal(err)
+	}
+	// Commit additional ephemeral outcomes spread across multiple shards.
+	for i := range 12 {
+		req := decision(fmt.Sprintf("shard-s-%d", i), fmt.Sprintf("generated/e-%d", i), 0, 1)
+		req.SetEphemeralOutcome(true)
+		if _, err := g.CommitDecision(ctx, req); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Within 1h: both replay and purge deletes nothing.
+	clk.Set(base.Add(30 * time.Minute))
+	if n, err := g.PurgeExpiredOutcomes(ctx, 0); err != nil || n != 0 {
+		t.Fatalf("PurgeExpiredOutcomes before expiry = %d, %v; want 0", n, err)
+	}
+	if out, err := g.CommitDecision(ctx, ephReq); err != nil || !out.GetReplayed() {
+		t.Fatalf("ephemeral replay before 1h = %v, %v; want replayed", out, err)
+	}
+
+	// Past 1h: all 13 ephemeral outcomes across all shards expire and get purged;
+	// explicit outcome remains intact and still replays.
+	clk.Set(base.Add(time.Hour + time.Second))
+	if lk, err := g.LookupDecision(ctx, v.LookupDecisionRequest_builder{
+		StreamType: "cart", StreamId: "s1", Command: "add", CommandId: "generated/ephemeral-1", Payload: []byte("generated/ephemeral-1"),
+	}.Build()); err != nil || lk.HasOutcome() {
+		t.Fatalf("LookupDecision on expired ephemeral = %v, %v; want absent", lk, err)
+	}
+	if n, err := g.PurgeExpiredOutcomes(ctx, 0); err != nil || n != 13 {
+		t.Fatalf("PurgeExpiredOutcomes after 1h = %d, %v; want 13", n, err)
+	}
+	if raw, err := g.db.ReadTransact(func(tx fdb.ReadTransaction) (any, error) {
+		return tx.Get(g.streamKey("outcome", store.StreamRef{Type: "cart", ID: "s1"}, "generated/ephemeral-1")).MustGet(), nil
+	}); err != nil || raw.([]byte) != nil {
+		t.Fatalf("ephemeral outcome key still exists after purge: %v, %v", raw, err)
+	}
+	if out, err := g.CommitDecision(ctx, expReq); err != nil || !out.GetReplayed() {
+		t.Fatalf("explicit outcome after ephemeral purge = %v, %v; want replayed", out, err)
+	}
+
+	// 2. Explicit retention=10m: outcome expires, can be reused with a new payload, and purging
+	// the old expiry index entry must NOT delete the newer reused outcome.
+	clk.Set(base)
+	g2, err := OpenWithOptions("/tmp/4501.cluster", "ret-explicit", "ret-explicit", 2, []string{"cart"}, WithOutcomeRetention(10*time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	g2.setClock(clk.Now)
+
+	first := decision("s2", "cmd-reuse", 0, 1)
+	if _, err := g2.CommitDecision(ctx, first); err != nil {
+		t.Fatal(err)
+	}
+	// Advance past 10m WITHOUT purging yet, and reuse "cmd-reuse" with a new payload & expected version 1.
+	clk.Set(base.Add(11 * time.Minute))
+	second := decision("s2", "cmd-reuse", 1, 1)
+	second.SetPayload([]byte("new-payload"))
+	out2, err := g2.CommitDecision(ctx, second)
+	if err != nil || out2.GetReplayed() || out2.GetVersion() != 2 {
+		t.Fatalf("reused expired command = %v, %v; want fresh version 2", out2, err)
+	}
+	// Now purge cleans the stale 10m index entry, while keeping the live 21m outcome intact!
+	if n, err := g2.PurgeExpiredOutcomes(ctx, 0); err != nil || n != 1 {
+		t.Fatalf("purge stale index entry = %d, %v; want 1", n, err)
+	}
+	if replay2, err := g2.CommitDecision(ctx, second); err != nil || !replay2.GetReplayed() || replay2.GetVersion() != 2 {
+		t.Fatalf("live reused outcome after stale purge = %v, %v; want replayed version 2", replay2, err)
+	}
+	// Advance past 21m and verify the newer outcome is purged cleanly.
+	clk.Set(base.Add(22 * time.Minute))
+	if n, err := g2.PurgeExpiredOutcomes(ctx, 0); err != nil || n != 1 {
+		t.Fatalf("purge second outcome = %d, %v; want 1", n, err)
+	}
+	if raw, err := g2.db.ReadTransact(func(tx fdb.ReadTransaction) (any, error) {
+		return tx.Get(g2.streamKey("outcome", store.StreamRef{Type: "cart", ID: "s2"}, "cmd-reuse")).MustGet(), nil
+	}); err != nil || raw.([]byte) != nil {
+		t.Fatalf("expired explicit outcome key still exists after purge: %v, %v", raw, err)
+	}
+}
+
+func TestGroupCommitIsolatesStreamCorruption(t *testing.T) {
+	ctx := t.Context()
+	g, err := Open("/tmp/4500.cluster", "group-isolate", "group-isolate", 2, "cart")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Corrupt one stream's head so splitHead returns gap() (DataLoss).
+	badRef := store.StreamRef{Type: "cart", ID: "corrupt-stream"}
+	if _, err := g.db.Transact(func(tx fdb.Transaction) (any, error) {
+		tx.Set(g.streamKey("head", badRef), []byte("bad"))
+		return nil, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	outs, errs := g.commitPacket(ctx, []*v.CommitDecisionRequest{
+		decision("corrupt-stream", "k-bad", 0, 1),
+		decision("healthy-stream", "k-good", 0, 1),
+	})
+	if connect.CodeOf(errs[0]) != connect.CodeDataLoss {
+		t.Fatalf("corrupt member err = %v, want DataLoss", errs[0])
+	}
+	if errs[1] != nil || outs[1].GetVersion() != 1 {
+		t.Fatalf("healthy sibling failed in group packet: out=%v err=%v", outs[1], errs[1])
+	}
+}
+
+func TestRenewGrantMaxAgeCap(t *testing.T) {
+	ctx := t.Context()
+	base := time.Now().Truncate(time.Second)
+	clk := newTestClock(base)
+	g, err := OpenWithOptions("/tmp/4501.cluster", "grant-cap", "grant-cap", 2, []string{"cart"}, WithMaxGrantAge(25*time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.setClock(clk.Now)
+	c := g.Client()
+	if _, err := c.CommitDecision(ctx, decision("s1", "k1", 0, 1)); err != nil {
+		t.Fatal(err)
+	}
+	pulled, err := c.Pull(ctx, v.PullRequest_builder{Subscriber: "capped"}.Build())
+	if err != nil || pulled.GetGrantId() == "" {
+		t.Fatalf("Pull = %v, %v", pulled, err)
+	}
+	// Renew cleanly at t=8s, t=16s, t=22s.
+	for _, off := range []time.Duration{8 * time.Second, 16 * time.Second, 22 * time.Second} {
+		clk.Set(base.Add(off))
+		if _, err := c.RenewGrant(ctx, v.RenewGrantRequest_builder{Subscriber: "capped", GrantId: pulled.GetGrantId()}.Build()); err != nil {
+			t.Fatalf("RenewGrant at %v = %v, want nil", off, err)
+		}
+	}
+	// At t=25s (before lease expires at 32s, but at maxGrantAge=25s), RenewGrant must abort.
+	clk.Set(base.Add(25 * time.Second))
+	if _, err := c.RenewGrant(ctx, v.RenewGrantRequest_builder{Subscriber: "capped", GrantId: pulled.GetGrantId()}.Build()); connect.CodeOf(err) != connect.CodeAborted {
+		t.Fatalf("RenewGrant at maxGrantAge = %v, want Aborted", err)
+	}
+}
+
+func TestOperatorReadsDuringAuditHalt(t *testing.T) {
+	ctx := t.Context()
+	g, err := openCart("/tmp/4500.cluster", "audit-inspection", "audit-inspection")
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := g.CommitDecision(ctx, decision("one", "one", 0, 1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = g.db.Transact(func(tx fdb.Transaction) (any, error) { tx.Set(g.auditKey(), []byte("halt")); return nil, nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = g.CaptureReplay(ctx, &v.CaptureReplayRequest{}); !errors.Is(err, errAuditHalted) {
+		t.Fatal(err)
+	}
+	latest, err := g.ReadLatest(ctx, v.ReadLatestRequest_builder{Limit: 1}.Build())
+	if err != nil || len(latest.GetCuts()) != 1 {
+		t.Fatal(latest, err)
+	}
+	cut := latest.GetCuts()[0]
+	req := v.ReadReplayRequest_builder{Source: g.source, Shard: cut.GetShard(), EndPosition: cut.GetEndPosition()}.Build()
+	if _, err = g.ReadReplay(ctx, req); !errors.Is(err, errAuditHalted) {
+		t.Fatal(err)
+	}
+	page, err := g.ReadLatest(ctx, v.ReadLatestRequest_builder{Page: req}.Build())
+	if err != nil || len(page.GetPage().GetRecords()) != 1 {
+		t.Fatal(page, err)
+	}
+	if _, err = g.ReadEvent(ctx, v.ReadEventRequest_builder{Position: out.GetToken()}.Build()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = g.ListStreams(ctx, v.Inspection_ListStreamsRequest_builder{StreamType: "cart"}.Build()); err != nil {
+		t.Fatal(err)
+	}
+	// The lifetime total does not depend on the log ranges being readable.
+	_, err = g.db.Transact(func(tx fdb.Transaction) (any, error) {
+		for j := range g.shards {
+			rng, e := fdb.PrefixRange(g.key(j, "log"))
+			if e != nil {
+				return nil, e
+			}
+			tx.ClearRange(rng)
+		}
+		return nil, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := g.ReadActivity(ctx, v.ReadActivityRequest_builder{BucketNanos: int64(time.Minute)}.Build())
+	if err != nil || a.GetTotalEvents() != 1 {
+		t.Fatal(a, err)
 	}
 }

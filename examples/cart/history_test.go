@@ -7,7 +7,6 @@ import (
 	"github.com/mashiro/urdr"
 	"github.com/mashiro/urdr/examples/cart"
 	cartv1 "github.com/mashiro/urdr/examples/cart/gen/cart/v1"
-	"github.com/mashiro/urdr/store/postgres"
 	"github.com/mashiro/urdr/store/postgres/postgrestest"
 )
 
@@ -15,7 +14,7 @@ import (
 // first, without loading the whole stream.
 func TestHistoryBeforePagesTheLatestEvents(t *testing.T) {
 	t.Parallel()
-	app := urdr.New(postgres.New(postgrestest.Pool(t)))
+	app := urdr.New(postgrestest.Open(t, "cart"))
 	carts := urdr.NewStream[cart.Cart, *cartv1.CartEvent](app, "cart")
 	add := cartv1.NewCartServiceAddItemCommand(carts, cart.Cart.AddItem)
 	if err := app.Migrate(t.Context()); err != nil {

@@ -8,6 +8,7 @@ import (
 
 	"github.com/mashiro/urdr"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
+	"github.com/mashiro/urdr/urdrtest"
 )
 
 // panics returns what fn panicked with, or nil.
@@ -50,7 +51,7 @@ func (p *pointerState) Apply(*testv1.AccountEvent) *pointerState { return p }
 
 func TestAPointerStatePanics(t *testing.T) {
 	t.Parallel()
-	app := urdr.New(nil)
+	app := urdr.New(urdrtest.NewCluster(accountTypes...))
 	v := panics(func() { urdr.NewStream[*pointerState, *testv1.AccountEvent](app, "pointer") })
 	if v == nil || !strings.Contains(v.(string), "zero value is nil") {
 		t.Errorf("panic = %v, want one about a pointer state", v)

@@ -8,7 +8,6 @@ import (
 
 	"github.com/mashiro/urdr"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
-	"github.com/mashiro/urdr/store"
 	"github.com/mashiro/urdr/urdrtest"
 )
 
@@ -16,14 +15,16 @@ import (
 // caught up: a status read while a scheduled command runs can miss it and
 // its events alike.
 type staleStore struct {
-	store.Store
+	urdr.Cell
 	armed atomic.Bool
 }
 
-func (s *staleStore) Progress(ctx context.Context, name string) (store.Progress, error) {
-	p, err := s.Store.Progress(ctx, name)
+func (s *staleStore) SubscriberProgress(ctx context.Context, names []string) ([]urdr.Progress, error) {
+	p, err := s.Cell.SubscriberProgress(ctx, names)
 	if err == nil && s.armed.CompareAndSwap(true, false) {
-		p.Behind, p.Oldest = 0, time.Time{}
+		for i := range p {
+			p[i].Behind, p[i].Lag = 0, 0
+		}
 	}
 	return p, err
 }
@@ -31,7 +32,7 @@ func (s *staleStore) Progress(ctx context.Context, name string) (store.Progress,
 func TestSettleDoesNotTrustOneStatus(t *testing.T) {
 	t.Parallel()
 	_, another := testStore(t)
-	st := &staleStore{Store: another()}
+	st := &staleStore{Cell: another()}
 	app := urdr.New(st)
 	accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
 	open := testv1.NewAccountServiceOpenCommand(accounts, Account.OpenAccount)

@@ -1,5 +1,5 @@
 // Package urdr builds distributed CQRS + Event Sourcing applications on
-// PostgreSQL. Applications handle typed events and own their read models.
+// a Cell. Applications handle typed events and own their read models.
 package urdr
 
 import (
@@ -18,16 +18,15 @@ import (
 	"go.opentelemetry.io/otel/trace"
 	"google.golang.org/protobuf/reflect/protoreflect"
 
+	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/engine"
-	"github.com/mashiro/urdr/store"
 )
 
 // App holds an application's streams, unique namespaces,
 // reactors, and relays. Register everything before calling Migrate or Run.
 type App struct {
-	remote       *remoteClient
-	cluster      store.Cluster
-	engines      sync.Map
+	cell         Cell
+	types        []string
 	engine       *engine.Engine
 	telemetry    telemetry
 	cache        *stateCache
@@ -44,6 +43,8 @@ type App struct {
 	interceptors   []connect.ServerInterceptor
 	starts         []func(context.Context) (func(context.Context) error, error)
 	running        atomic.Bool
+	overdue        atomic.Int64 // ready entries observed by this scheduler
+	life           lifecycle
 }
 
 // Streams returns the application's stream types in the order they were
@@ -60,27 +61,21 @@ func WithMaxAttempts(n int) Option {
 	return func(a *App) { a.engine.MaxAttempts = n }
 }
 
-// WithCommandIDRetention sets how long command deduplication outcomes are
-// retained (forever by default).
-func WithCommandIDRetention(d time.Duration) Option {
-	return func(a *App) { a.engine.Retention = d }
-}
-
-// New returns an App backed by store s.
-func New(s store.Store, opts ...Option) *App {
-	return newApp(s, nil, opts...)
-}
-
-func newApp(s store.Store, c store.Cluster, opts ...Option) *App {
-	a := &App{
-		cluster:      c,
-		engine:       engine.New(s),
+// New binds handlers to cell. The caller owns the cell unless WithCloser is supplied.
+func New(cell Cell, opts ...Option) *App {
+	types := slices.Clone(cell.StreamTypes())
+	if len(types) == 0 || slices.Contains(types, "") {
+		panic("urdr: empty cell stream type")
+	}
+	a := &App{cell: cell, types: types,
+		engine:       engine.New(),
 		streams:      map[string]protoreflect.OneofDescriptor{},
 		commands:     map[string]boundCommand{},
 		reactorNames: map[string]bool{},
 		uniques:      map[string]bool{},
 		cache:        newStateCache(defaultStateCache),
 	}
+	a.initLifecycle()
 	for _, opt := range opts {
 		opt(a)
 	}
@@ -89,33 +84,9 @@ func newApp(s store.Store, c store.Cluster, opts ...Option) *App {
 	}
 	a.extend()
 	a.telemetry = newTelemetry(a.tracerProvider, a.meterProvider)
-	a.engine.Tracer = a.telemetry.tracer
-	if a.tracerProvider != nil && s != nil {
-		s.Trace(a.tracerProvider)
-	}
-	if a.remote == nil {
-		a.observeStatus(a.telemetry.meter)
-	}
+
+	a.observeStatus(a.telemetry.meter)
 	return a
-}
-
-// Store returns the underlying store.Store (for passing to postgres.Pool
-// when running raw SQL queries). It returns nil for a cluster.
-func (a *App) Store() store.Store {
-	return a.engine.Store
-}
-
-func (a *App) defaultWorkers() int {
-	if a.remote != nil {
-		return 1
-	}
-	shards := store.DefaultShards
-	if a.engine.Store != nil {
-		shards = a.engine.Store.Shards()
-	} else if a.cluster != nil {
-		shards = a.logs()[0].db.Shards()
-	}
-	return min(shards, 8)
 }
 
 type boundCommand struct {
@@ -123,21 +94,22 @@ type boundCommand struct {
 	streamTypes []string
 }
 
-// database call for them all, in a span start begins.
-func (a *App) seed(ctx context.Context, db store.Store, start func(context.Context, string, ...attribute.KeyValue) (context.Context, func(error)), reactors []*Reactor) (err error) {
+// seed registers the selected subscribers before any worker pulls.
+func (a *App) seed(ctx context.Context, start func(context.Context, string, ...attribute.KeyValue) (context.Context, func(error)), reactors []*Reactor) (err error) {
 	if len(reactors) == 0 {
 		return nil
 	}
 	names := make([]string, len(reactors))
-	newEventsOnly := make(map[string]bool, len(reactors))
 	for i, r := range reactors {
 		names[i] = r.name
-		newEventsOnly[r.name] = r.newEventsOnly
 	}
 	ctx, end := start(ctx, "urdr.seed", attribute.StringSlice("urdr.reactors", names))
 	defer func() { end(err) }()
-	if err := db.Seed(ctx, newEventsOnly); err != nil {
-		return fmt.Errorf("seeding reactors: %w", err)
+
+	for _, r := range reactors {
+		if _, err := a.cell.StartSubscriber(ctx, v.StartSubscriberRequest_builder{Subscriber: r.name, FromNow: r.newEventsOnly}.Build()); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -146,7 +118,6 @@ func (a *App) seed(ctx context.Context, db store.Store, start func(context.Conte
 // first of them follows.
 type seeding struct {
 	app      *App
-	db       store.Store
 	reactors []*Reactor
 	mu       sync.Mutex
 	done     bool
@@ -161,7 +132,7 @@ func (s *seeding) once(ctx context.Context) bool {
 		if ctx.Err() != nil {
 			return false
 		}
-		err := s.app.seed(ctx, s.db, s.app.telemetry.startRoot, s.reactors)
+		err := s.app.seed(ctx, s.app.telemetry.startRoot, s.reactors)
 		if err == nil {
 			s.done = true
 			break
@@ -176,20 +147,12 @@ func (s *seeding) once(ctx context.Context) bool {
 
 // Migrate initializes the event database and seeds new reactors.
 func (a *App) Migrate(ctx context.Context) (err error) {
-	if a.remote != nil {
-		return nil
-	}
 	ctx, end := a.telemetry.start(ctx, "urdr.migrate")
 	defer func() { end(err) }()
-	for _, log := range a.logs() {
-		if err := log.db.Migrate(ctx, nil); err != nil {
-			return err
-		}
-		if err := a.seed(ctx, log.db, a.telemetry.start, a.reactors); err != nil {
-			return err
-		}
+	if err := a.cell.Migrate(ctx); err != nil {
+		return err
 	}
-	return nil
+	return a.seed(ctx, a.telemetry.start, a.reactors)
 }
 
 // Follower selects a reactor, relay or scheduler for Run.
@@ -240,41 +203,20 @@ func (c *runConfig) runs(f Follower) bool {
 
 // Run executes all selected reactors,
 // relays, scheduled commands, registry heartbeats, and operator requests
-// until ctx ends.
+// until ctx ends or Close is called. After Close it returns at once.
 func (a *App) Run(ctx context.Context, opts ...RunOption) {
 	a.running.Store(true)
+	ctx, done, ok := a.enter(ctx)
+	if !ok {
+		return
+	}
+	defer done()
 	var c runConfig
 	for _, opt := range opts {
 		opt(&c)
 	}
-	if a.remote != nil {
-		a.runRemote(ctx, &c)
-		return
-	}
-	if a.cluster != nil {
-		a.runCluster(ctx, &c)
-		return
-	}
-	a.runSource(ctx, &c, "", a.engine)
-}
 
-func (a *App) runSource(ctx context.Context, c *runConfig, source string, e *engine.Engine) {
-	followers := []func(context.Context){
-		func(ctx context.Context) { a.record(ctx, e.Store) },
-		func(ctx context.Context) { a.serveRequests(ctx, c, e) },
-	}
-	seeds := &seeding{app: a, db: e.Store}
-	for _, r := range a.reactors {
-		if c.runs(r.asFollower()) {
-			seeds.reactors = append(seeds.reactors, r)
-			followers = append(followers, func(ctx context.Context) {
-				if seeds.once(ctx) {
-					r.run(ctx, source, e)
-				}
-			})
-		}
-	}
-	e.Run(ctx, a.cluster == nil && c.runs(Schedules), followers...)
+	a.runRemote(ctx, &c)
 }
 
 func (a *App) register(what string) {

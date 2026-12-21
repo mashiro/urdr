@@ -4,31 +4,32 @@ package urdr_test
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"connectrpc.com/connect/v2"
+
 	"github.com/mashiro/urdr"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
-
 	load "github.com/mashiro/urdr/internal/gen/urdrtest/load/v1"
 	"github.com/mashiro/urdr/internal/loadcart"
 	"github.com/mashiro/urdr/store/foundationdb"
 )
 
 type clientProbe struct {
-	urdr.ClusterClient
+	urdr.Cell
 	commits, lookups int
 	lose             bool
 }
 
 func (c *clientProbe) LookupDecision(ctx context.Context, r *v.LookupDecisionRequest) (*v.LookupDecisionResponse, error) {
 	c.lookups++
-	return c.ClusterClient.LookupDecision(ctx, r)
+	return c.Cell.LookupDecision(ctx, r)
 }
 
 func (c *clientProbe) CommitDecision(ctx context.Context, r *v.CommitDecisionRequest) (*v.CommitDecisionResponse, error) {
 	c.commits++
-	out, err := c.ClusterClient.CommitDecision(ctx, r)
+	out, err := c.Cell.CommitDecision(ctx, r)
 	if err == nil && c.lose {
 		c.lose = false
 		return nil, connect.NewError(connect.CodeUnavailable, "reply lost")
@@ -42,8 +43,8 @@ func TestCellClient(t *testing.T) {
 		if e != nil {
 			t.Fatal(e)
 		}
-		probe := &clientProbe{ClusterClient: g}
-		stream := urdr.NewStream[loadcart.State, *load.CartEvent](urdr.ConnectClient(probe), "cart")
+		probe := &clientProbe{Cell: g}
+		stream := urdr.NewStream[loadcart.State, *load.CartEvent](urdr.New(probe), "cart")
 		stream.SnapshotEvery(1, "load-cart-binary-v1")
 		stream.SnapshotWith(loadcart.Encode, loadcart.Decode)
 		return probe, load.NewLoadServiceAddItemCommand(stream, loadcart.State.Add)
@@ -77,4 +78,36 @@ func TestCellClient(t *testing.T) {
 		t.Fatal("original token changed")
 	}
 	add(cold, "fifth", 5)
+}
+
+func TestFoundationDBCell(t *testing.T) {
+	testCell(t, func(t *testing.T) urdr.Cell {
+		name := urdr.NewID()
+		c, err := foundationdb.Open("/tmp/4500.cluster", name, name, 4, "cart")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
+	})
+}
+
+func TestFoundationDBAtomicAudit(t *testing.T) {
+	name := urdr.NewID()
+	c, err := foundationdb.Open("/tmp/4500.cluster", name, name, 4, "cart")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cellAtomicOrder(t, c)
+	if err := foundationdb.Audit(t.Context(), c); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestFoundationDBCellPauseBounded(t *testing.T) {
+	name := urdr.NewID()
+	c, err := foundationdb.Open("/tmp/4500.cluster", name, name, 256, "cart")
+	if err != nil {
+		t.Fatal(err)
+	}
+	testPauseGeneration(t, c, strings.Repeat("x", 48<<10))
 }

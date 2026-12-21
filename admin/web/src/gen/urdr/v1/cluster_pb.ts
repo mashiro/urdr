@@ -4,13 +4,42 @@
 
 import type { GenFile, GenMessage, GenService } from "@bufbuild/protobuf/codegenv2";
 import { fileDesc, messageDesc, serviceDesc } from "@bufbuild/protobuf/codegenv2";
+import type { ActivityCount, StreamSummary } from "./admin_pb";
+import { file_urdr_v1_admin } from "./admin_pb";
 import type { Message } from "@bufbuild/protobuf";
 
 /**
  * Describes the file urdr/v1/cluster.proto.
  */
 export const file_urdr_v1_cluster: GenFile = /*@__PURE__*/
-  fileDesc("ChV1cmRyL3YxL2NsdXN0ZXIucHJvdG8SB3VyZHIudjEibAoSUmVhZEhpc3RvcnlSZXF1ZXN0EhEKCXN0cmVhbV9pZBgBIAEoCRIVCg1hZnRlcl92ZXJzaW9uGAIgASgEEhcKD3Rocm91Z2hfdmVyc2lvbhgDIAEoBBITCgtzdHJlYW1fdHlwZRgEIAEoCSJXChNSZWFkSGlzdG9yeVJlc3BvbnNlEicKB3JlY29yZHMYASADKAsyFi51cmRyLnYxLkNsdXN0ZXJSZWNvcmQSFwoPdGhyb3VnaF92ZXJzaW9uGAIgASgEIqoBCg1DbHVzdGVyUmVjb3JkEhEKCXN0cmVhbV9pZBgBIAEoCRIPCgd2ZXJzaW9uGAIgASgEEhAKCHBvc2l0aW9uGAMgASgJEiQKBWV2ZW50GAQgASgLMhUudXJkci52MS5EZWNpZGVkRXZlbnQSFwoPcmVjb3JkZWRfbWljcm9zGAUgASgDEg8KB2NvbW1hbmQYBiABKAkSEwoLc3RyZWFtX3R5cGUYByABKAkiMAoMRGVjaWRlZEV2ZW50EhIKCmV2ZW50X2Nhc2UYASABKAkSDAoEZGF0YRgCIAEoDCKzAQoVTG9va3VwRGVjaXNpb25SZXF1ZXN0EhEKCXN0cmVhbV9pZBgBIAEoCRIPCgdjb21tYW5kGAIgASgJEhIKCmNvbW1hbmRfaWQYAyABKAkSDwoHcGF5bG9hZBgEIAEoDBIiChVoaXN0b3J5X2FmdGVyX3ZlcnNpb24YBSABKARIAIgBARITCgtzdHJlYW1fdHlwZRgGIAEoCUIYChZfaGlzdG9yeV9hZnRlcl92ZXJzaW9uInkKFkxvb2t1cERlY2lzaW9uUmVzcG9uc2USMAoHb3V0Y29tZRgBIAEoCzIfLnVyZHIudjEuQ29tbWl0RGVjaXNpb25SZXNwb25zZRItCgdoaXN0b3J5GAIgASgLMhwudXJkci52MS5SZWFkSGlzdG9yeVJlc3BvbnNlIskBChVDb21taXREZWNpc2lvblJlcXVlc3QSEQoJc3RyZWFtX2lkGAEgASgJEhgKEGV4cGVjdGVkX3ZlcnNpb24YAiABKAQSDwoHY29tbWFuZBgDIAEoCRISCgpjb21tYW5kX2lkGAQgASgJEg8KB3BheWxvYWQYBSABKAwSJQoGZXZlbnRzGAYgAygLMhUudXJkci52MS5EZWNpZGVkRXZlbnQSEQoJcmVqZWN0aW9uGAcgASgMEhMKC3N0cmVhbV90eXBlGAggASgJIl0KFkNvbW1pdERlY2lzaW9uUmVzcG9uc2USDwoHdmVyc2lvbhgBIAEoBBINCgV0b2tlbhgCIAEoCRIRCglyZWplY3Rpb24YAyABKAwSEAoIcmVwbGF5ZWQYBCABKAgiIQoLUHVsbFJlcXVlc3QSEgoKc3Vic2NyaWJlchgBIAEoCSJJCgxQdWxsUmVzcG9uc2USEAoIZ3JhbnRfaWQYASABKAkSJwoHcmVjb3JkcxgCIAMoCzIWLnVyZHIudjEuQ2x1c3RlclJlY29yZCIyCgpBY2tSZXF1ZXN0EhIKCnN1YnNjcmliZXIYASABKAkSEAoIZ3JhbnRfaWQYAiABKAkiDQoLQWNrUmVzcG9uc2UiMgoNUGFzc2VkUmVxdWVzdBISCgpzdWJzY3JpYmVyGAEgASgJEg0KBXRva2VuGAIgASgJIiAKDlBhc3NlZFJlc3BvbnNlEg4KBnBhc3NlZBgBIAEoCDKiAwoOQ2x1c3RlclNlcnZpY2USSAoLUmVhZEhpc3RvcnkSGy51cmRyLnYxLlJlYWRIaXN0b3J5UmVxdWVzdBocLnVyZHIudjEuUmVhZEhpc3RvcnlSZXNwb25zZRJRCg5Mb29rdXBEZWNpc2lvbhIeLnVyZHIudjEuTG9va3VwRGVjaXNpb25SZXF1ZXN0Gh8udXJkci52MS5Mb29rdXBEZWNpc2lvblJlc3BvbnNlElEKDkNvbW1pdERlY2lzaW9uEh4udXJkci52MS5Db21taXREZWNpc2lvblJlcXVlc3QaHy51cmRyLnYxLkNvbW1pdERlY2lzaW9uUmVzcG9uc2USMwoEUHVsbBIULnVyZHIudjEuUHVsbFJlcXVlc3QaFS51cmRyLnYxLlB1bGxSZXNwb25zZRIwCgNBY2sSEy51cmRyLnYxLkFja1JlcXVlc3QaFC51cmRyLnYxLkFja1Jlc3BvbnNlEjkKBlBhc3NlZBIWLnVyZHIudjEuUGFzc2VkUmVxdWVzdBoXLnVyZHIudjEuUGFzc2VkUmVzcG9uc2VCLFoqZ2l0aHViLmNvbS9tYXNoaXJvL3VyZHIvZ2VuL3VyZHIvdjE7dXJkcnYxYgZwcm90bzM");
+  fileDesc("ChV1cmRyL3YxL2NsdXN0ZXIucHJvdG8SB3VyZHIudjEiRgoOU3RyZWFtU25hcHNob3QSFQoNc3RhdGVfdmVyc2lvbhgBIAEoCRIPCgd2ZXJzaW9uGAIgASgEEgwKBGRhdGEYAyABKAwijAEKElJlYWRIaXN0b3J5UmVxdWVzdBIRCglzdHJlYW1faWQYASABKAkSFQoNYWZ0ZXJfdmVyc2lvbhgCIAEoBBIXCg90aHJvdWdoX3ZlcnNpb24YAyABKAQSEwoLc3RyZWFtX3R5cGUYBCABKAkSHgoWc25hcHNob3Rfc3RhdGVfdmVyc2lvbhgFIAEoCSKCAQoTUmVhZEhpc3RvcnlSZXNwb25zZRInCgdyZWNvcmRzGAEgAygLMhYudXJkci52MS5DbHVzdGVyUmVjb3JkEhcKD3Rocm91Z2hfdmVyc2lvbhgCIAEoBBIpCghzbmFwc2hvdBgDIAEoCzIXLnVyZHIudjEuU3RyZWFtU25hcHNob3QijgEKFVJlYWRTdHJlYW1QYWdlUmVxdWVzdBITCgtzdHJlYW1fdHlwZRgBIAEoCRIRCglzdHJlYW1faWQYAiABKAkSFQoNYWZ0ZXJfdmVyc2lvbhgDIAEoBBIWCg5iZWZvcmVfdmVyc2lvbhgEIAEoBBINCgVsaW1pdBgFIAEoDRIPCgdyZXZlcnNlGAYgASgIIk8KFlJlYWRTdHJlYW1QYWdlUmVzcG9uc2USJwoHcmVjb3JkcxgBIAMoCzIWLnVyZHIudjEuQ2x1c3RlclJlY29yZBIMCgRtb3JlGAIgASgIIooCCg1DbHVzdGVyUmVjb3JkEhEKCXN0cmVhbV9pZBgBIAEoCRIPCgd2ZXJzaW9uGAIgASgEEhAKCHBvc2l0aW9uGAMgASgJEiQKBWV2ZW50GAQgASgLMhUudXJkci52MS5EZWNpZGVkRXZlbnQSFwoPcmVjb3JkZWRfbWljcm9zGAUgASgDEg8KB2NvbW1hbmQYBiABKAkSEwoLc3RyZWFtX3R5cGUYByABKAkSDgoGcnVuX2lkGAggASgJEhEKCWNhdXNlZF9ieRgJIAEoCRIWCg5jb3JyZWxhdGlvbl9pZBgKIAEoCRINCgVhY3RvchgLIAEoCRIUCgx0cmFjZV9wYXJlbnQYDCABKAkiMAoMRGVjaWRlZEV2ZW50EhIKCmV2ZW50X2Nhc2UYASABKAkSDAoEZGF0YRgCIAEoDCLuAQoVTG9va3VwRGVjaXNpb25SZXF1ZXN0EhEKCXN0cmVhbV9pZBgBIAEoCRIPCgdjb21tYW5kGAIgASgJEhIKCmNvbW1hbmRfaWQYAyABKAkSDwoHcGF5bG9hZBgEIAEoDBIiChVoaXN0b3J5X2FmdGVyX3ZlcnNpb24YBSABKARIAIgBARITCgtzdHJlYW1fdHlwZRgGIAEoCRIZChFlcGhlbWVyYWxfb3V0Y29tZRgHIAEoCBIeChZzbmFwc2hvdF9zdGF0ZV92ZXJzaW9uGAggASgJQhgKFl9oaXN0b3J5X2FmdGVyX3ZlcnNpb24ieQoWTG9va3VwRGVjaXNpb25SZXNwb25zZRIwCgdvdXRjb21lGAEgASgLMh8udXJkci52MS5Db21taXREZWNpc2lvblJlc3BvbnNlEi0KB2hpc3RvcnkYAiABKAsyHC51cmRyLnYxLlJlYWRIaXN0b3J5UmVzcG9uc2Ui7wIKFUNvbW1pdERlY2lzaW9uUmVxdWVzdBIRCglzdHJlYW1faWQYASABKAkSGAoQZXhwZWN0ZWRfdmVyc2lvbhgCIAEoBBIPCgdjb21tYW5kGAMgASgJEhIKCmNvbW1hbmRfaWQYBCABKAkSDwoHcGF5bG9hZBgFIAEoDBIlCgZldmVudHMYBiADKAsyFS51cmRyLnYxLkRlY2lkZWRFdmVudBIRCglyZWplY3Rpb24YByABKAwSEwoLc3RyZWFtX3R5cGUYCCABKAkSDgoGcnVuX2lkGAkgASgJEhEKCWNhdXNlZF9ieRgKIAEoCRIWCg5jb3JyZWxhdGlvbl9pZBgLIAEoCRINCgVhY3RvchgMIAEoCRIUCgx0cmFjZV9wYXJlbnQYDSABKAkSGQoRZXBoZW1lcmFsX291dGNvbWUYDiABKAgSKQoIc25hcHNob3QYDyABKAsyFy51cmRyLnYxLlN0cmVhbVNuYXBzaG90Il0KFkNvbW1pdERlY2lzaW9uUmVzcG9uc2USDwoHdmVyc2lvbhgBIAEoBBINCgV0b2tlbhgCIAEoCRIRCglyZWplY3Rpb24YAyABKAwSEAoIcmVwbGF5ZWQYBCABKAgiIQoLUHVsbFJlcXVlc3QSEgoKc3Vic2NyaWJlchgBIAEoCSJhCgxQdWxsUmVzcG9uc2USFgoObWF4X2FnZV9taWxsaXMYAyABKAMSEAoIZ3JhbnRfaWQYASABKAkSJwoHcmVjb3JkcxgCIAMoCzIWLnVyZHIudjEuQ2x1c3RlclJlY29yZCI5ChFSZW5ld0dyYW50UmVxdWVzdBISCgpzdWJzY3JpYmVyGAEgASgJEhAKCGdyYW50X2lkGAIgASgJIiYKElJlbmV3R3JhbnRSZXNwb25zZRIQCghncmFudF9pZBgBIAEoCSJMCgpBY2tSZXF1ZXN0EhgKEHRocm91Z2hfcG9zaXRpb24YAyABKAkSEgoKc3Vic2NyaWJlchgBIAEoCRIQCghncmFudF9pZBgCIAEoCSINCgtBY2tSZXNwb25zZSIyCg1QYXNzZWRSZXF1ZXN0EhIKCnN1YnNjcmliZXIYASABKAkSDQoFdG9rZW4YAiABKAkiIAoOUGFzc2VkUmVzcG9uc2USDgoGcGFzc2VkGAEgASgIIisKFENhcHR1cmVSZXBsYXlSZXF1ZXN0EhMKC3N0cmVhbV90eXBlGAEgASgJIkAKCVJlcGxheUN1dBIOCgZzb3VyY2UYASABKAkSDQoFc2hhcmQYAiABKAUSFAoMZW5kX3Bvc2l0aW9uGAMgASgJIjkKFUNhcHR1cmVSZXBsYXlSZXNwb25zZRIgCgRjdXRzGAEgAygLMhIudXJkci52MS5SZXBsYXlDdXQihAEKEVJlYWRSZXBsYXlSZXF1ZXN0EhMKC3N0cmVhbV90eXBlGAEgASgJEg4KBnNvdXJjZRgCIAEoCRINCgVzaGFyZBgDIAEoBRIWCg5hZnRlcl9wb3NpdGlvbhgEIAEoCRIUCgxlbmRfcG9zaXRpb24YBSABKAkSDQoFbGltaXQYBiABKA0iYgoSUmVhZFJlcGxheVJlc3BvbnNlEicKB3JlY29yZHMYASADKAsyFi51cmRyLnYxLkNsdXN0ZXJSZWNvcmQSFQoNbmV4dF9wb3NpdGlvbhgCIAEoCRIMCgRkb25lGAMgASgIIikKE1B1bGxEZWxpdmVyeVJlcXVlc3QSEgoKc3Vic2NyaWJlchgBIAEoCSKHAQoUUHVsbERlbGl2ZXJ5UmVzcG9uc2USJAoFZ3JhbnQYASABKAsyFS51cmRyLnYxLlB1bGxSZXNwb25zZRISCgpnZW5lcmF0aW9uGAIgASgEEiQKB2ZhaWx1cmUYAyABKAsyEy51cmRyLnYxLlN0YXRlRW50cnkSDwoHc2tpcHBlZBgEIAMoDSI+ChZTdGFydFN1YnNjcmliZXJSZXF1ZXN0EhIKCnN1YnNjcmliZXIYASABKAkSEAoIZnJvbV9ub3cYAiABKAgiGQoXU3RhcnRTdWJzY3JpYmVyUmVzcG9uc2UiSwoWUGF1c2VTdWJzY3JpYmVyUmVxdWVzdBISCgpzdWJzY3JpYmVyGAEgASgJEg4KBnBhdXNlZBgCIAEoCBINCgVhY3RvchgDIAEoCSIZChdQYXVzZVN1YnNjcmliZXJSZXNwb25zZSK8AQoKSW5zcGVjdGlvbhpdChJMaXN0U3RyZWFtc1JlcXVlc3QSEwoLc3RyZWFtX3R5cGUYASABKAkSEQoJaWRfcHJlZml4GAIgASgJEhAKCGFmdGVyX2lkGAMgASgJEg0KBWxpbWl0GAQgASgNGk8KE0xpc3RTdHJlYW1zUmVzcG9uc2USJwoHc3RyZWFtcxgBIAMoCzIWLnVyZHIudjEuU3RyZWFtU3VtbWFyeRIPCgduZXh0X2lkGAIgASgJIiQKEFJlYWRFdmVudFJlcXVlc3QSEAoIcG9zaXRpb24YASABKAkiOwoRUmVhZEV2ZW50UmVzcG9uc2USJgoGcmVjb3JkGAEgASgLMhYudXJkci52MS5DbHVzdGVyUmVjb3JkImEKEVJlYWRMYXRlc3RSZXF1ZXN0EhMKC3N0cmVhbV90eXBlGAEgASgJEg0KBWxpbWl0GAIgASgNEigKBHBhZ2UYAyABKAsyGi51cmRyLnYxLlJlYWRSZXBsYXlSZXF1ZXN0IooBChJSZWFkTGF0ZXN0UmVzcG9uc2USJwoHcmVjb3JkcxgBIAMoCzIWLnVyZHIudjEuQ2x1c3RlclJlY29yZBIgCgRjdXRzGAIgAygLMhIudXJkci52MS5SZXBsYXlDdXQSKQoEcGFnZRgDIAEoCzIbLnVyZHIudjEuUmVhZFJlcGxheVJlc3BvbnNlIlAKE1JlYWRBY3Rpdml0eVJlcXVlc3QSFAoMc2luY2VfbWljcm9zGAEgASgDEhQKDGJ1Y2tldF9uYW5vcxgCIAEoAxINCgVsaW1pdBgDIAEoDSJlChRSZWFkQWN0aXZpdHlSZXNwb25zZRIUCgx0b3RhbF9ldmVudHMYASABKAQSJgoGY291bnRzGAIgAygLMhYudXJkci52MS5BY3Rpdml0eUNvdW50Eg8KB3BhcnRpYWwYAyABKAgiOQoKU3RhdGVFbnRyeRILCgNrZXkYASABKAkSDQoFdmFsdWUYAiABKAwSDwoHdmVyc2lvbhgDIAEoBCJNCgtTdGF0ZUNoYW5nZRILCgNrZXkYASABKAkSDQoFdmFsdWUYAiABKAwSDgoGZGVsZXRlGAMgASgIEhIKCmlmX3ZlcnNpb24YBCABKAMiQgoPR2V0U3RhdGVSZXF1ZXN0Eg0KBXNoYXJkGAEgASgFEgwKBGtleXMYAiADKAkSEgoKc3Vic2NyaWJlchgDIAEoCSJcChBHZXRTdGF0ZVJlc3BvbnNlEiQKB2VudHJpZXMYASADKAsyEy51cmRyLnYxLlN0YXRlRW50cnkSEgoKZ2VuZXJhdGlvbhgCIAEoBBIOCgZwYXVzZWQYAyABKAgiXwoQU2NhblN0YXRlUmVxdWVzdBINCgVzaGFyZBgBIAEoBRIOCgZwcmVmaXgYAiABKAkSDQoFYWZ0ZXIYAyABKAkSDQoFbGltaXQYBCABKA0SDgoGcG9sbGVyGAUgASgJIjkKEVNjYW5TdGF0ZVJlc3BvbnNlEiQKB2VudHJpZXMYASADKAsyEy51cmRyLnYxLlN0YXRlRW50cnkicQoRQXBwbHlTdGF0ZVJlcXVlc3QSDQoFc2hhcmQYASABKAUSJQoHY2hhbmdlcxgCIAMoCzIULnVyZHIudjEuU3RhdGVDaGFuZ2USEgoKc3Vic2NyaWJlchgDIAEoCRISCgpnZW5lcmF0aW9uGAQgASgEIhQKEkFwcGx5U3RhdGVSZXNwb25zZSJwChNDb21taXRBdG9taWNSZXF1ZXN0EjEKCWRlY2lzaW9ucxgBIAMoCzIeLnVyZHIudjEuQ29tbWl0RGVjaXNpb25SZXF1ZXN0EiYKB3VuaXF1ZXMYAiADKAsyFS51cmRyLnYxLlVuaXF1ZUNoYW5nZSJsCgxVbmlxdWVDaGFuZ2USFAoMc3RyZWFtX2luZGV4GAEgASgNEhEKCW5hbWVzcGFjZRgCIAEoCRINCgVjbGFpbRgDIAMoCRIPCgdyZWxlYXNlGAQgAygJEhMKC3JlbGVhc2VfYWxsGAUgASgIIlwKFENvbW1pdEF0b21pY1Jlc3BvbnNlEhAKCHZlcnNpb25zGAEgAygEEg0KBXRva2VuGAIgASgJEhEKCXJlamVjdGlvbhgDIAEoDBIQCghyZXBsYXllZBgEIAEoCCJ6ChNMb29rdXBBdG9taWNSZXF1ZXN0Ei0KBWZpcnN0GAEgASgLMh4udXJkci52MS5Mb29rdXBEZWNpc2lvblJlcXVlc3QSGgoSc2Vjb25kX3N0cmVhbV90eXBlGAIgASgJEhgKEHNlY29uZF9zdHJlYW1faWQYAyABKAkiRgoUTG9va3VwQXRvbWljUmVzcG9uc2USLgoHb3V0Y29tZRgBIAEoCzIdLnVyZHIudjEuQ29tbWl0QXRvbWljUmVzcG9uc2UiNwoTTG9va3VwVW5pcXVlUmVxdWVzdBIRCgluYW1lc3BhY2UYASABKAkSDQoFdmFsdWUYAiABKAkiPgoUTG9va3VwVW5pcXVlUmVzcG9uc2USEwoLc3RyZWFtX3R5cGUYASABKAkSEQoJc3RyZWFtX2lkGAIgASgJIiIKElN3ZWVwVW5pcXVlUmVxdWVzdBIMCgRwb2xsGAEgASgIIicKE1N3ZWVwVW5pcXVlUmVzcG9uc2USEAoIcHJvZ3Jlc3MYASABKAgiTwoTRGVsZXRlU3RyZWFtUmVxdWVzdBITCgtzdHJlYW1fdHlwZRgBIAEoCRIRCglzdHJlYW1faWQYAiABKAkSEAoIcmVhY3RvcnMYAyADKAkiFgoURGVsZXRlU3RyZWFtUmVzcG9uc2Uy0wUKDkNsdXN0ZXJTZXJ2aWNlEkgKC1JlYWRIaXN0b3J5EhsudXJkci52MS5SZWFkSGlzdG9yeVJlcXVlc3QaHC51cmRyLnYxLlJlYWRIaXN0b3J5UmVzcG9uc2USUQoOUmVhZFN0cmVhbVBhZ2USHi51cmRyLnYxLlJlYWRTdHJlYW1QYWdlUmVxdWVzdBofLnVyZHIudjEuUmVhZFN0cmVhbVBhZ2VSZXNwb25zZRJRCg5Mb29rdXBEZWNpc2lvbhIeLnVyZHIudjEuTG9va3VwRGVjaXNpb25SZXF1ZXN0Gh8udXJkci52MS5Mb29rdXBEZWNpc2lvblJlc3BvbnNlElEKDkNvbW1pdERlY2lzaW9uEh4udXJkci52MS5Db21taXREZWNpc2lvblJlcXVlc3QaHy51cmRyLnYxLkNvbW1pdERlY2lzaW9uUmVzcG9uc2USMwoEUHVsbBIULnVyZHIudjEuUHVsbFJlcXVlc3QaFS51cmRyLnYxLlB1bGxSZXNwb25zZRJFCgpSZW5ld0dyYW50EhoudXJkci52MS5SZW5ld0dyYW50UmVxdWVzdBobLnVyZHIudjEuUmVuZXdHcmFudFJlc3BvbnNlEjAKA0FjaxITLnVyZHIudjEuQWNrUmVxdWVzdBoULnVyZHIudjEuQWNrUmVzcG9uc2USOQoGUGFzc2VkEhYudXJkci52MS5QYXNzZWRSZXF1ZXN0GhcudXJkci52MS5QYXNzZWRSZXNwb25zZRJOCg1DYXB0dXJlUmVwbGF5Eh0udXJkci52MS5DYXB0dXJlUmVwbGF5UmVxdWVzdBoeLnVyZHIudjEuQ2FwdHVyZVJlcGxheVJlc3BvbnNlEkUKClJlYWRSZXBsYXkSGi51cmRyLnYxLlJlYWRSZXBsYXlSZXF1ZXN0GhsudXJkci52MS5SZWFkUmVwbGF5UmVzcG9uc2UykQIKFkNlbGxTdWJzY3JpYmVyc1NlcnZpY2USSwoMUHVsbERlbGl2ZXJ5EhwudXJkci52MS5QdWxsRGVsaXZlcnlSZXF1ZXN0Gh0udXJkci52MS5QdWxsRGVsaXZlcnlSZXNwb25zZRJUCg9TdGFydFN1YnNjcmliZXISHy51cmRyLnYxLlN0YXJ0U3Vic2NyaWJlclJlcXVlc3QaIC51cmRyLnYxLlN0YXJ0U3Vic2NyaWJlclJlc3BvbnNlElQKD1BhdXNlU3Vic2NyaWJlchIfLnVyZHIudjEuUGF1c2VTdWJzY3JpYmVyUmVxdWVzdBogLnVyZHIudjEuUGF1c2VTdWJzY3JpYmVyUmVzcG9uc2UyzAIKEkNlbGxJbnNwZWN0U2VydmljZRJCCglSZWFkRXZlbnQSGS51cmRyLnYxLlJlYWRFdmVudFJlcXVlc3QaGi51cmRyLnYxLlJlYWRFdmVudFJlc3BvbnNlEkUKClJlYWRMYXRlc3QSGi51cmRyLnYxLlJlYWRMYXRlc3RSZXF1ZXN0GhsudXJkci52MS5SZWFkTGF0ZXN0UmVzcG9uc2USXgoLTGlzdFN0cmVhbXMSJi51cmRyLnYxLkluc3BlY3Rpb24uTGlzdFN0cmVhbXNSZXF1ZXN0GicudXJkci52MS5JbnNwZWN0aW9uLkxpc3RTdHJlYW1zUmVzcG9uc2USSwoMUmVhZEFjdGl2aXR5EhwudXJkci52MS5SZWFkQWN0aXZpdHlSZXF1ZXN0Gh0udXJkci52MS5SZWFkQWN0aXZpdHlSZXNwb25zZTLeAQoQQ2VsbFN0YXRlU2VydmljZRI/CghHZXRTdGF0ZRIYLnVyZHIudjEuR2V0U3RhdGVSZXF1ZXN0GhkudXJkci52MS5HZXRTdGF0ZVJlc3BvbnNlEkIKCVNjYW5TdGF0ZRIZLnVyZHIudjEuU2NhblN0YXRlUmVxdWVzdBoaLnVyZHIudjEuU2NhblN0YXRlUmVzcG9uc2USRQoKQXBwbHlTdGF0ZRIaLnVyZHIudjEuQXBwbHlTdGF0ZVJlcXVlc3QaGy51cmRyLnYxLkFwcGx5U3RhdGVSZXNwb25zZTKRAwoRQ2VsbEF0b21pY1NlcnZpY2USSwoMRGVsZXRlU3RyZWFtEhwudXJkci52MS5EZWxldGVTdHJlYW1SZXF1ZXN0Gh0udXJkci52MS5EZWxldGVTdHJlYW1SZXNwb25zZRJLCgxDb21taXRBdG9taWMSHC51cmRyLnYxLkNvbW1pdEF0b21pY1JlcXVlc3QaHS51cmRyLnYxLkNvbW1pdEF0b21pY1Jlc3BvbnNlEksKDExvb2t1cEF0b21pYxIcLnVyZHIudjEuTG9va3VwQXRvbWljUmVxdWVzdBodLnVyZHIudjEuTG9va3VwQXRvbWljUmVzcG9uc2USSwoMTG9va3VwVW5pcXVlEhwudXJkci52MS5Mb29rdXBVbmlxdWVSZXF1ZXN0Gh0udXJkci52MS5Mb29rdXBVbmlxdWVSZXNwb25zZRJICgtTd2VlcFVuaXF1ZRIbLnVyZHIudjEuU3dlZXBVbmlxdWVSZXF1ZXN0GhwudXJkci52MS5Td2VlcFVuaXF1ZVJlc3BvbnNlQixaKmdpdGh1Yi5jb20vbWFzaGlyby91cmRyL2dlbi91cmRyL3YxO3VyZHJ2MWIGcHJvdG8z", [file_urdr_v1_admin]);
+
+/**
+ * @generated from message urdr.v1.StreamSnapshot
+ */
+export type StreamSnapshot = Message<"urdr.v1.StreamSnapshot"> & {
+  /**
+   * @generated from field: string state_version = 1;
+   */
+  stateVersion: string;
+
+  /**
+   * @generated from field: uint64 version = 2;
+   */
+  version: bigint;
+
+  /**
+   * @generated from field: bytes data = 3;
+   */
+  data: Uint8Array;
+};
+
+/**
+ * Describes the message urdr.v1.StreamSnapshot.
+ * Use `create(StreamSnapshotSchema)` to create a new message.
+ */
+export const StreamSnapshotSchema: GenMessage<StreamSnapshot> = /*@__PURE__*/
+  messageDesc(file_urdr_v1_cluster, 0);
 
 /**
  * @generated from message urdr.v1.ReadHistoryRequest
@@ -35,6 +64,14 @@ export type ReadHistoryRequest = Message<"urdr.v1.ReadHistoryRequest"> & {
    * @generated from field: string stream_type = 4;
    */
   streamType: string;
+
+  /**
+   * When after_version == 0, ask storage to return the latest snapshot for this
+   * state_version together with the tail after it.
+   *
+   * @generated from field: string snapshot_state_version = 5;
+   */
+  snapshotStateVersion: string;
 };
 
 /**
@@ -42,7 +79,7 @@ export type ReadHistoryRequest = Message<"urdr.v1.ReadHistoryRequest"> & {
  * Use `create(ReadHistoryRequestSchema)` to create a new message.
  */
 export const ReadHistoryRequestSchema: GenMessage<ReadHistoryRequest> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_cluster, 0);
+  messageDesc(file_urdr_v1_cluster, 1);
 
 /**
  * @generated from message urdr.v1.ReadHistoryResponse
@@ -57,6 +94,11 @@ export type ReadHistoryResponse = Message<"urdr.v1.ReadHistoryResponse"> & {
    * @generated from field: uint64 through_version = 2;
    */
   throughVersion: bigint;
+
+  /**
+   * @generated from field: urdr.v1.StreamSnapshot snapshot = 3;
+   */
+  snapshot?: StreamSnapshot | undefined;
 };
 
 /**
@@ -64,7 +106,71 @@ export type ReadHistoryResponse = Message<"urdr.v1.ReadHistoryResponse"> & {
  * Use `create(ReadHistoryResponseSchema)` to create a new message.
  */
 export const ReadHistoryResponseSchema: GenMessage<ReadHistoryResponse> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_cluster, 1);
+  messageDesc(file_urdr_v1_cluster, 2);
+
+/**
+ * @generated from message urdr.v1.ReadStreamPageRequest
+ */
+export type ReadStreamPageRequest = Message<"urdr.v1.ReadStreamPageRequest"> & {
+  /**
+   * @generated from field: string stream_type = 1;
+   */
+  streamType: string;
+
+  /**
+   * @generated from field: string stream_id = 2;
+   */
+  streamId: string;
+
+  /**
+   * @generated from field: uint64 after_version = 3;
+   */
+  afterVersion: bigint;
+
+  /**
+   * @generated from field: uint64 before_version = 4;
+   */
+  beforeVersion: bigint;
+
+  /**
+   * @generated from field: uint32 limit = 5;
+   */
+  limit: number;
+
+  /**
+   * @generated from field: bool reverse = 6;
+   */
+  reverse: boolean;
+};
+
+/**
+ * Describes the message urdr.v1.ReadStreamPageRequest.
+ * Use `create(ReadStreamPageRequestSchema)` to create a new message.
+ */
+export const ReadStreamPageRequestSchema: GenMessage<ReadStreamPageRequest> = /*@__PURE__*/
+  messageDesc(file_urdr_v1_cluster, 3);
+
+/**
+ * @generated from message urdr.v1.ReadStreamPageResponse
+ */
+export type ReadStreamPageResponse = Message<"urdr.v1.ReadStreamPageResponse"> & {
+  /**
+   * @generated from field: repeated urdr.v1.ClusterRecord records = 1;
+   */
+  records: ClusterRecord[];
+
+  /**
+   * @generated from field: bool more = 2;
+   */
+  more: boolean;
+};
+
+/**
+ * Describes the message urdr.v1.ReadStreamPageResponse.
+ * Use `create(ReadStreamPageResponseSchema)` to create a new message.
+ */
+export const ReadStreamPageResponseSchema: GenMessage<ReadStreamPageResponse> = /*@__PURE__*/
+  messageDesc(file_urdr_v1_cluster, 4);
 
 /**
  * @generated from message urdr.v1.ClusterRecord
@@ -104,6 +210,31 @@ export type ClusterRecord = Message<"urdr.v1.ClusterRecord"> & {
    * @generated from field: string stream_type = 7;
    */
   streamType: string;
+
+  /**
+   * @generated from field: string run_id = 8;
+   */
+  runId: string;
+
+  /**
+   * @generated from field: string caused_by = 9;
+   */
+  causedBy: string;
+
+  /**
+   * @generated from field: string correlation_id = 10;
+   */
+  correlationId: string;
+
+  /**
+   * @generated from field: string actor = 11;
+   */
+  actor: string;
+
+  /**
+   * @generated from field: string trace_parent = 12;
+   */
+  traceParent: string;
 };
 
 /**
@@ -111,7 +242,7 @@ export type ClusterRecord = Message<"urdr.v1.ClusterRecord"> & {
  * Use `create(ClusterRecordSchema)` to create a new message.
  */
 export const ClusterRecordSchema: GenMessage<ClusterRecord> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_cluster, 2);
+  messageDesc(file_urdr_v1_cluster, 5);
 
 /**
  * @generated from message urdr.v1.DecidedEvent
@@ -133,7 +264,7 @@ export type DecidedEvent = Message<"urdr.v1.DecidedEvent"> & {
  * Use `create(DecidedEventSchema)` to create a new message.
  */
 export const DecidedEventSchema: GenMessage<DecidedEvent> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_cluster, 3);
+  messageDesc(file_urdr_v1_cluster, 6);
 
 /**
  * @generated from message urdr.v1.LookupDecisionRequest
@@ -170,6 +301,19 @@ export type LookupDecisionRequest = Message<"urdr.v1.LookupDecisionRequest"> & {
    * @generated from field: string stream_type = 6;
    */
   streamType: string;
+
+  /**
+   * @generated from field: bool ephemeral_outcome = 7;
+   */
+  ephemeralOutcome: boolean;
+
+  /**
+   * When history_after_version == 0, ask storage to include the latest snapshot
+   * for this state_version in the miss history response.
+   *
+   * @generated from field: string snapshot_state_version = 8;
+   */
+  snapshotStateVersion: string;
 };
 
 /**
@@ -177,7 +321,7 @@ export type LookupDecisionRequest = Message<"urdr.v1.LookupDecisionRequest"> & {
  * Use `create(LookupDecisionRequestSchema)` to create a new message.
  */
 export const LookupDecisionRequestSchema: GenMessage<LookupDecisionRequest> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_cluster, 4);
+  messageDesc(file_urdr_v1_cluster, 7);
 
 /**
  * @generated from message urdr.v1.LookupDecisionResponse
@@ -201,7 +345,7 @@ export type LookupDecisionResponse = Message<"urdr.v1.LookupDecisionResponse"> &
  * Use `create(LookupDecisionResponseSchema)` to create a new message.
  */
 export const LookupDecisionResponseSchema: GenMessage<LookupDecisionResponse> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_cluster, 5);
+  messageDesc(file_urdr_v1_cluster, 8);
 
 /**
  * @generated from message urdr.v1.CommitDecisionRequest
@@ -250,6 +394,45 @@ export type CommitDecisionRequest = Message<"urdr.v1.CommitDecisionRequest"> & {
    * @generated from field: string stream_type = 8;
    */
   streamType: string;
+
+  /**
+   * @generated from field: string run_id = 9;
+   */
+  runId: string;
+
+  /**
+   * @generated from field: string caused_by = 10;
+   */
+  causedBy: string;
+
+  /**
+   * @generated from field: string correlation_id = 11;
+   */
+  correlationId: string;
+
+  /**
+   * @generated from field: string actor = 12;
+   */
+  actor: string;
+
+  /**
+   * @generated from field: string trace_parent = 13;
+   */
+  traceParent: string;
+
+  /**
+   * Marks an internally generated retry key that no caller can replay after the request finishes.
+   *
+   * @generated from field: bool ephemeral_outcome = 14;
+   */
+  ephemeralOutcome: boolean;
+
+  /**
+   * Optional encoded stream state at expected_version + len(events) to persist atomically.
+   *
+   * @generated from field: urdr.v1.StreamSnapshot snapshot = 15;
+   */
+  snapshot?: StreamSnapshot | undefined;
 };
 
 /**
@@ -257,7 +440,7 @@ export type CommitDecisionRequest = Message<"urdr.v1.CommitDecisionRequest"> & {
  * Use `create(CommitDecisionRequestSchema)` to create a new message.
  */
 export const CommitDecisionRequestSchema: GenMessage<CommitDecisionRequest> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_cluster, 6);
+  messageDesc(file_urdr_v1_cluster, 9);
 
 /**
  * @generated from message urdr.v1.CommitDecisionResponse
@@ -289,7 +472,7 @@ export type CommitDecisionResponse = Message<"urdr.v1.CommitDecisionResponse"> &
  * Use `create(CommitDecisionResponseSchema)` to create a new message.
  */
 export const CommitDecisionResponseSchema: GenMessage<CommitDecisionResponse> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_cluster, 7);
+  messageDesc(file_urdr_v1_cluster, 10);
 
 /**
  * @generated from message urdr.v1.PullRequest
@@ -306,12 +489,19 @@ export type PullRequest = Message<"urdr.v1.PullRequest"> & {
  * Use `create(PullRequestSchema)` to create a new message.
  */
 export const PullRequestSchema: GenMessage<PullRequest> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_cluster, 8);
+  messageDesc(file_urdr_v1_cluster, 11);
 
 /**
  * @generated from message urdr.v1.PullResponse
  */
 export type PullResponse = Message<"urdr.v1.PullResponse"> & {
+  /**
+   * A shorter renewal budget, in milliseconds. Zero uses the worker default.
+   *
+   * @generated from field: int64 max_age_millis = 3;
+   */
+  maxAgeMillis: bigint;
+
   /**
    * @generated from field: string grant_id = 1;
    */
@@ -328,12 +518,59 @@ export type PullResponse = Message<"urdr.v1.PullResponse"> & {
  * Use `create(PullResponseSchema)` to create a new message.
  */
 export const PullResponseSchema: GenMessage<PullResponse> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_cluster, 9);
+  messageDesc(file_urdr_v1_cluster, 12);
+
+/**
+ * @generated from message urdr.v1.RenewGrantRequest
+ */
+export type RenewGrantRequest = Message<"urdr.v1.RenewGrantRequest"> & {
+  /**
+   * @generated from field: string subscriber = 1;
+   */
+  subscriber: string;
+
+  /**
+   * @generated from field: string grant_id = 2;
+   */
+  grantId: string;
+};
+
+/**
+ * Describes the message urdr.v1.RenewGrantRequest.
+ * Use `create(RenewGrantRequestSchema)` to create a new message.
+ */
+export const RenewGrantRequestSchema: GenMessage<RenewGrantRequest> = /*@__PURE__*/
+  messageDesc(file_urdr_v1_cluster, 13);
+
+/**
+ * @generated from message urdr.v1.RenewGrantResponse
+ */
+export type RenewGrantResponse = Message<"urdr.v1.RenewGrantResponse"> & {
+  /**
+   * @generated from field: string grant_id = 1;
+   */
+  grantId: string;
+};
+
+/**
+ * Describes the message urdr.v1.RenewGrantResponse.
+ * Use `create(RenewGrantResponseSchema)` to create a new message.
+ */
+export const RenewGrantResponseSchema: GenMessage<RenewGrantResponse> = /*@__PURE__*/
+  messageDesc(file_urdr_v1_cluster, 14);
 
 /**
  * @generated from message urdr.v1.AckRequest
  */
 export type AckRequest = Message<"urdr.v1.AckRequest"> & {
+  /**
+   * Last completed position, inclusive. Empty acknowledges the entire grant.
+   * The next grant starts after the acknowledged prefix.
+   *
+   * @generated from field: string through_position = 3;
+   */
+  throughPosition: string;
+
   /**
    * @generated from field: string subscriber = 1;
    */
@@ -350,7 +587,7 @@ export type AckRequest = Message<"urdr.v1.AckRequest"> & {
  * Use `create(AckRequestSchema)` to create a new message.
  */
 export const AckRequestSchema: GenMessage<AckRequest> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_cluster, 10);
+  messageDesc(file_urdr_v1_cluster, 15);
 
 /**
  * @generated from message urdr.v1.AckResponse
@@ -363,7 +600,7 @@ export type AckResponse = Message<"urdr.v1.AckResponse"> & {
  * Use `create(AckResponseSchema)` to create a new message.
  */
 export const AckResponseSchema: GenMessage<AckResponse> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_cluster, 11);
+  messageDesc(file_urdr_v1_cluster, 16);
 
 /**
  * @generated from message urdr.v1.PassedRequest
@@ -385,7 +622,7 @@ export type PassedRequest = Message<"urdr.v1.PassedRequest"> & {
  * Use `create(PassedRequestSchema)` to create a new message.
  */
 export const PassedRequestSchema: GenMessage<PassedRequest> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_cluster, 12);
+  messageDesc(file_urdr_v1_cluster, 17);
 
 /**
  * @generated from message urdr.v1.PassedResponse
@@ -402,7 +639,967 @@ export type PassedResponse = Message<"urdr.v1.PassedResponse"> & {
  * Use `create(PassedResponseSchema)` to create a new message.
  */
 export const PassedResponseSchema: GenMessage<PassedResponse> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_cluster, 13);
+  messageDesc(file_urdr_v1_cluster, 18);
+
+/**
+ * @generated from message urdr.v1.CaptureReplayRequest
+ */
+export type CaptureReplayRequest = Message<"urdr.v1.CaptureReplayRequest"> & {
+  /**
+   * @generated from field: string stream_type = 1;
+   */
+  streamType: string;
+};
+
+/**
+ * Describes the message urdr.v1.CaptureReplayRequest.
+ * Use `create(CaptureReplayRequestSchema)` to create a new message.
+ */
+export const CaptureReplayRequestSchema: GenMessage<CaptureReplayRequest> = /*@__PURE__*/
+  messageDesc(file_urdr_v1_cluster, 19);
+
+/**
+ * @generated from message urdr.v1.ReplayCut
+ */
+export type ReplayCut = Message<"urdr.v1.ReplayCut"> & {
+  /**
+   * @generated from field: string source = 1;
+   */
+  source: string;
+
+  /**
+   * @generated from field: int32 shard = 2;
+   */
+  shard: number;
+
+  /**
+   * @generated from field: string end_position = 3;
+   */
+  endPosition: string;
+};
+
+/**
+ * Describes the message urdr.v1.ReplayCut.
+ * Use `create(ReplayCutSchema)` to create a new message.
+ */
+export const ReplayCutSchema: GenMessage<ReplayCut> = /*@__PURE__*/
+  messageDesc(file_urdr_v1_cluster, 20);
+
+/**
+ * @generated from message urdr.v1.CaptureReplayResponse
+ */
+export type CaptureReplayResponse = Message<"urdr.v1.CaptureReplayResponse"> & {
+  /**
+   * @generated from field: repeated urdr.v1.ReplayCut cuts = 1;
+   */
+  cuts: ReplayCut[];
+};
+
+/**
+ * Describes the message urdr.v1.CaptureReplayResponse.
+ * Use `create(CaptureReplayResponseSchema)` to create a new message.
+ */
+export const CaptureReplayResponseSchema: GenMessage<CaptureReplayResponse> = /*@__PURE__*/
+  messageDesc(file_urdr_v1_cluster, 21);
+
+/**
+ * @generated from message urdr.v1.ReadReplayRequest
+ */
+export type ReadReplayRequest = Message<"urdr.v1.ReadReplayRequest"> & {
+  /**
+   * @generated from field: string stream_type = 1;
+   */
+  streamType: string;
+
+  /**
+   * @generated from field: string source = 2;
+   */
+  source: string;
+
+  /**
+   * @generated from field: int32 shard = 3;
+   */
+  shard: number;
+
+  /**
+   * @generated from field: string after_position = 4;
+   */
+  afterPosition: string;
+
+  /**
+   * @generated from field: string end_position = 5;
+   */
+  endPosition: string;
+
+  /**
+   * @generated from field: uint32 limit = 6;
+   */
+  limit: number;
+};
+
+/**
+ * Describes the message urdr.v1.ReadReplayRequest.
+ * Use `create(ReadReplayRequestSchema)` to create a new message.
+ */
+export const ReadReplayRequestSchema: GenMessage<ReadReplayRequest> = /*@__PURE__*/
+  messageDesc(file_urdr_v1_cluster, 22);
+
+/**
+ * @generated from message urdr.v1.ReadReplayResponse
+ */
+export type ReadReplayResponse = Message<"urdr.v1.ReadReplayResponse"> & {
+  /**
+   * @generated from field: repeated urdr.v1.ClusterRecord records = 1;
+   */
+  records: ClusterRecord[];
+
+  /**
+   * @generated from field: string next_position = 2;
+   */
+  nextPosition: string;
+
+  /**
+   * @generated from field: bool done = 3;
+   */
+  done: boolean;
+};
+
+/**
+ * Describes the message urdr.v1.ReadReplayResponse.
+ * Use `create(ReadReplayResponseSchema)` to create a new message.
+ */
+export const ReadReplayResponseSchema: GenMessage<ReadReplayResponse> = /*@__PURE__*/
+  messageDesc(file_urdr_v1_cluster, 23);
+
+/**
+ * @generated from message urdr.v1.PullDeliveryRequest
+ */
+export type PullDeliveryRequest = Message<"urdr.v1.PullDeliveryRequest"> & {
+  /**
+   * @generated from field: string subscriber = 1;
+   */
+  subscriber: string;
+};
+
+/**
+ * Describes the message urdr.v1.PullDeliveryRequest.
+ * Use `create(PullDeliveryRequestSchema)` to create a new message.
+ */
+export const PullDeliveryRequestSchema: GenMessage<PullDeliveryRequest> = /*@__PURE__*/
+  messageDesc(file_urdr_v1_cluster, 24);
+
+/**
+ * @generated from message urdr.v1.PullDeliveryResponse
+ */
+export type PullDeliveryResponse = Message<"urdr.v1.PullDeliveryResponse"> & {
+  /**
+   * @generated from field: urdr.v1.PullResponse grant = 1;
+   */
+  grant?: PullResponse | undefined;
+
+  /**
+   * @generated from field: uint64 generation = 2;
+   */
+  generation: bigint;
+
+  /**
+   * @generated from field: urdr.v1.StateEntry failure = 3;
+   */
+  failure?: StateEntry | undefined;
+
+  /**
+   * Zero-based indexes in grant.records, including retried skips until Ack.
+   *
+   * @generated from field: repeated uint32 skipped = 4;
+   */
+  skipped: number[];
+};
+
+/**
+ * Describes the message urdr.v1.PullDeliveryResponse.
+ * Use `create(PullDeliveryResponseSchema)` to create a new message.
+ */
+export const PullDeliveryResponseSchema: GenMessage<PullDeliveryResponse> = /*@__PURE__*/
+  messageDesc(file_urdr_v1_cluster, 25);
+
+/**
+ * @generated from message urdr.v1.StartSubscriberRequest
+ */
+export type StartSubscriberRequest = Message<"urdr.v1.StartSubscriberRequest"> & {
+  /**
+   * @generated from field: string subscriber = 1;
+   */
+  subscriber: string;
+
+  /**
+   * Only the first registration chooses the initial checkpoint.
+   *
+   * @generated from field: bool from_now = 2;
+   */
+  fromNow: boolean;
+};
+
+/**
+ * Describes the message urdr.v1.StartSubscriberRequest.
+ * Use `create(StartSubscriberRequestSchema)` to create a new message.
+ */
+export const StartSubscriberRequestSchema: GenMessage<StartSubscriberRequest> = /*@__PURE__*/
+  messageDesc(file_urdr_v1_cluster, 26);
+
+/**
+ * @generated from message urdr.v1.StartSubscriberResponse
+ */
+export type StartSubscriberResponse = Message<"urdr.v1.StartSubscriberResponse"> & {
+};
+
+/**
+ * Describes the message urdr.v1.StartSubscriberResponse.
+ * Use `create(StartSubscriberResponseSchema)` to create a new message.
+ */
+export const StartSubscriberResponseSchema: GenMessage<StartSubscriberResponse> = /*@__PURE__*/
+  messageDesc(file_urdr_v1_cluster, 27);
+
+/**
+ * @generated from message urdr.v1.PauseSubscriberRequest
+ */
+export type PauseSubscriberRequest = Message<"urdr.v1.PauseSubscriberRequest"> & {
+  /**
+   * @generated from field: string subscriber = 1;
+   */
+  subscriber: string;
+
+  /**
+   * Existing grants may still be acknowledged.
+   *
+   * @generated from field: bool paused = 2;
+   */
+  paused: boolean;
+
+  /**
+   * @generated from field: string actor = 3;
+   */
+  actor: string;
+};
+
+/**
+ * Describes the message urdr.v1.PauseSubscriberRequest.
+ * Use `create(PauseSubscriberRequestSchema)` to create a new message.
+ */
+export const PauseSubscriberRequestSchema: GenMessage<PauseSubscriberRequest> = /*@__PURE__*/
+  messageDesc(file_urdr_v1_cluster, 28);
+
+/**
+ * @generated from message urdr.v1.PauseSubscriberResponse
+ */
+export type PauseSubscriberResponse = Message<"urdr.v1.PauseSubscriberResponse"> & {
+};
+
+/**
+ * Describes the message urdr.v1.PauseSubscriberResponse.
+ * Use `create(PauseSubscriberResponseSchema)` to create a new message.
+ */
+export const PauseSubscriberResponseSchema: GenMessage<PauseSubscriberResponse> = /*@__PURE__*/
+  messageDesc(file_urdr_v1_cluster, 29);
+
+/**
+ * @generated from message urdr.v1.Inspection
+ */
+export type Inspection = Message<"urdr.v1.Inspection"> & {
+};
+
+/**
+ * Describes the message urdr.v1.Inspection.
+ * Use `create(InspectionSchema)` to create a new message.
+ */
+export const InspectionSchema: GenMessage<Inspection> = /*@__PURE__*/
+  messageDesc(file_urdr_v1_cluster, 30);
+
+/**
+ * @generated from message urdr.v1.Inspection.ListStreamsRequest
+ */
+export type Inspection_ListStreamsRequest = Message<"urdr.v1.Inspection.ListStreamsRequest"> & {
+  /**
+   * @generated from field: string stream_type = 1;
+   */
+  streamType: string;
+
+  /**
+   * @generated from field: string id_prefix = 2;
+   */
+  idPrefix: string;
+
+  /**
+   * @generated from field: string after_id = 3;
+   */
+  afterId: string;
+
+  /**
+   * @generated from field: uint32 limit = 4;
+   */
+  limit: number;
+};
+
+/**
+ * Describes the message urdr.v1.Inspection.ListStreamsRequest.
+ * Use `create(Inspection_ListStreamsRequestSchema)` to create a new message.
+ */
+export const Inspection_ListStreamsRequestSchema: GenMessage<Inspection_ListStreamsRequest> = /*@__PURE__*/
+  messageDesc(file_urdr_v1_cluster, 30, 0);
+
+/**
+ * @generated from message urdr.v1.Inspection.ListStreamsResponse
+ */
+export type Inspection_ListStreamsResponse = Message<"urdr.v1.Inspection.ListStreamsResponse"> & {
+  /**
+   * @generated from field: repeated urdr.v1.StreamSummary streams = 1;
+   */
+  streams: StreamSummary[];
+
+  /**
+   * @generated from field: string next_id = 2;
+   */
+  nextId: string;
+};
+
+/**
+ * Describes the message urdr.v1.Inspection.ListStreamsResponse.
+ * Use `create(Inspection_ListStreamsResponseSchema)` to create a new message.
+ */
+export const Inspection_ListStreamsResponseSchema: GenMessage<Inspection_ListStreamsResponse> = /*@__PURE__*/
+  messageDesc(file_urdr_v1_cluster, 30, 1);
+
+/**
+ * @generated from message urdr.v1.ReadEventRequest
+ */
+export type ReadEventRequest = Message<"urdr.v1.ReadEventRequest"> & {
+  /**
+   * @generated from field: string position = 1;
+   */
+  position: string;
+};
+
+/**
+ * Describes the message urdr.v1.ReadEventRequest.
+ * Use `create(ReadEventRequestSchema)` to create a new message.
+ */
+export const ReadEventRequestSchema: GenMessage<ReadEventRequest> = /*@__PURE__*/
+  messageDesc(file_urdr_v1_cluster, 31);
+
+/**
+ * @generated from message urdr.v1.ReadEventResponse
+ */
+export type ReadEventResponse = Message<"urdr.v1.ReadEventResponse"> & {
+  /**
+   * @generated from field: urdr.v1.ClusterRecord record = 1;
+   */
+  record?: ClusterRecord | undefined;
+};
+
+/**
+ * Describes the message urdr.v1.ReadEventResponse.
+ * Use `create(ReadEventResponseSchema)` to create a new message.
+ */
+export const ReadEventResponseSchema: GenMessage<ReadEventResponse> = /*@__PURE__*/
+  messageDesc(file_urdr_v1_cluster, 32);
+
+/**
+ * @generated from message urdr.v1.ReadLatestRequest
+ */
+export type ReadLatestRequest = Message<"urdr.v1.ReadLatestRequest"> & {
+  /**
+   * @generated from field: string stream_type = 1;
+   */
+  streamType: string;
+
+  /**
+   * @generated from field: uint32 limit = 2;
+   */
+  limit: number;
+
+  /**
+   * When set, read a forward page on one shard through a captured cut.
+   *
+   * @generated from field: urdr.v1.ReadReplayRequest page = 3;
+   */
+  page?: ReadReplayRequest | undefined;
+};
+
+/**
+ * Describes the message urdr.v1.ReadLatestRequest.
+ * Use `create(ReadLatestRequestSchema)` to create a new message.
+ */
+export const ReadLatestRequestSchema: GenMessage<ReadLatestRequest> = /*@__PURE__*/
+  messageDesc(file_urdr_v1_cluster, 33);
+
+/**
+ * @generated from message urdr.v1.ReadLatestResponse
+ */
+export type ReadLatestResponse = Message<"urdr.v1.ReadLatestResponse"> & {
+  /**
+   * The latest records in chronological order, bounded by cuts.
+   *
+   * @generated from field: repeated urdr.v1.ClusterRecord records = 1;
+   */
+  records: ClusterRecord[];
+
+  /**
+   * @generated from field: repeated urdr.v1.ReplayCut cuts = 2;
+   */
+  cuts: ReplayCut[];
+
+  /**
+   * @generated from field: urdr.v1.ReadReplayResponse page = 3;
+   */
+  page?: ReadReplayResponse | undefined;
+};
+
+/**
+ * Describes the message urdr.v1.ReadLatestResponse.
+ * Use `create(ReadLatestResponseSchema)` to create a new message.
+ */
+export const ReadLatestResponseSchema: GenMessage<ReadLatestResponse> = /*@__PURE__*/
+  messageDesc(file_urdr_v1_cluster, 34);
+
+/**
+ * @generated from message urdr.v1.ReadActivityRequest
+ */
+export type ReadActivityRequest = Message<"urdr.v1.ReadActivityRequest"> & {
+  /**
+   * @generated from field: int64 since_micros = 1;
+   */
+  sinceMicros: bigint;
+
+  /**
+   * @generated from field: int64 bucket_nanos = 2;
+   */
+  bucketNanos: bigint;
+
+  /**
+   * @generated from field: uint32 limit = 3;
+   */
+  limit: number;
+};
+
+/**
+ * Describes the message urdr.v1.ReadActivityRequest.
+ * Use `create(ReadActivityRequestSchema)` to create a new message.
+ */
+export const ReadActivityRequestSchema: GenMessage<ReadActivityRequest> = /*@__PURE__*/
+  messageDesc(file_urdr_v1_cluster, 35);
+
+/**
+ * @generated from message urdr.v1.ReadActivityResponse
+ */
+export type ReadActivityResponse = Message<"urdr.v1.ReadActivityResponse"> & {
+  /**
+   * @generated from field: uint64 total_events = 1;
+   */
+  totalEvents: bigint;
+
+  /**
+   * @generated from field: repeated urdr.v1.ActivityCount counts = 2;
+   */
+  counts: ActivityCount[];
+
+  /**
+   * @generated from field: bool partial = 3;
+   */
+  partial: boolean;
+};
+
+/**
+ * Describes the message urdr.v1.ReadActivityResponse.
+ * Use `create(ReadActivityResponseSchema)` to create a new message.
+ */
+export const ReadActivityResponseSchema: GenMessage<ReadActivityResponse> = /*@__PURE__*/
+  messageDesc(file_urdr_v1_cluster, 36);
+
+/**
+ * @generated from message urdr.v1.StateEntry
+ */
+export type StateEntry = Message<"urdr.v1.StateEntry"> & {
+  /**
+   * @generated from field: string key = 1;
+   */
+  key: string;
+
+  /**
+   * @generated from field: bytes value = 2;
+   */
+  value: Uint8Array;
+
+  /**
+   * Zero means absent. A new entry starts at one.
+   *
+   * @generated from field: uint64 version = 3;
+   */
+  version: bigint;
+};
+
+/**
+ * Describes the message urdr.v1.StateEntry.
+ * Use `create(StateEntrySchema)` to create a new message.
+ */
+export const StateEntrySchema: GenMessage<StateEntry> = /*@__PURE__*/
+  messageDesc(file_urdr_v1_cluster, 37);
+
+/**
+ * @generated from message urdr.v1.StateChange
+ */
+export type StateChange = Message<"urdr.v1.StateChange"> & {
+  /**
+   * @generated from field: string key = 1;
+   */
+  key: string;
+
+  /**
+   * @generated from field: bytes value = 2;
+   */
+  value: Uint8Array;
+
+  /**
+   * @generated from field: bool delete = 3;
+   */
+  delete: boolean;
+
+  /**
+   * Require this version, zero for absence or -1 for any version.
+   *
+   * @generated from field: int64 if_version = 4;
+   */
+  ifVersion: bigint;
+};
+
+/**
+ * Describes the message urdr.v1.StateChange.
+ * Use `create(StateChangeSchema)` to create a new message.
+ */
+export const StateChangeSchema: GenMessage<StateChange> = /*@__PURE__*/
+  messageDesc(file_urdr_v1_cluster, 38);
+
+/**
+ * @generated from message urdr.v1.GetStateRequest
+ */
+export type GetStateRequest = Message<"urdr.v1.GetStateRequest"> & {
+  /**
+   * @generated from field: int32 shard = 1;
+   */
+  shard: number;
+
+  /**
+   * @generated from field: repeated string keys = 2;
+   */
+  keys: string[];
+
+  /**
+   * Include the generation of this subscriber in the same snapshot.
+   *
+   * @generated from field: string subscriber = 3;
+   */
+  subscriber: string;
+};
+
+/**
+ * Describes the message urdr.v1.GetStateRequest.
+ * Use `create(GetStateRequestSchema)` to create a new message.
+ */
+export const GetStateRequestSchema: GenMessage<GetStateRequest> = /*@__PURE__*/
+  messageDesc(file_urdr_v1_cluster, 39);
+
+/**
+ * @generated from message urdr.v1.GetStateResponse
+ */
+export type GetStateResponse = Message<"urdr.v1.GetStateResponse"> & {
+  /**
+   * One result per requested key, in request order.
+   *
+   * @generated from field: repeated urdr.v1.StateEntry entries = 1;
+   */
+  entries: StateEntry[];
+
+  /**
+   * @generated from field: uint64 generation = 2;
+   */
+  generation: bigint;
+
+  /**
+   * @generated from field: bool paused = 3;
+   */
+  paused: boolean;
+};
+
+/**
+ * Describes the message urdr.v1.GetStateResponse.
+ * Use `create(GetStateResponseSchema)` to create a new message.
+ */
+export const GetStateResponseSchema: GenMessage<GetStateResponse> = /*@__PURE__*/
+  messageDesc(file_urdr_v1_cluster, 40);
+
+/**
+ * @generated from message urdr.v1.ScanStateRequest
+ */
+export type ScanStateRequest = Message<"urdr.v1.ScanStateRequest"> & {
+  /**
+   * @generated from field: int32 shard = 1;
+   */
+  shard: number;
+
+  /**
+   * @generated from field: string prefix = 2;
+   */
+  prefix: string;
+
+  /**
+   * The last key of the preceding page, excluded.
+   *
+   * @generated from field: string after = 3;
+   */
+  after: string;
+
+  /**
+   * @generated from field: uint32 limit = 4;
+   */
+  limit: number;
+
+  /**
+   * Set only when polling a work queue. A worker may receive an empty
+   * page while the queue is idle or another worker is polling the shard.
+   * Leave unset for a current snapshot, including administrative reads.
+   *
+   * @generated from field: string poller = 5;
+   */
+  poller: string;
+};
+
+/**
+ * Describes the message urdr.v1.ScanStateRequest.
+ * Use `create(ScanStateRequestSchema)` to create a new message.
+ */
+export const ScanStateRequestSchema: GenMessage<ScanStateRequest> = /*@__PURE__*/
+  messageDesc(file_urdr_v1_cluster, 41);
+
+/**
+ * @generated from message urdr.v1.ScanStateResponse
+ */
+export type ScanStateResponse = Message<"urdr.v1.ScanStateResponse"> & {
+  /**
+   * @generated from field: repeated urdr.v1.StateEntry entries = 1;
+   */
+  entries: StateEntry[];
+};
+
+/**
+ * Describes the message urdr.v1.ScanStateResponse.
+ * Use `create(ScanStateResponseSchema)` to create a new message.
+ */
+export const ScanStateResponseSchema: GenMessage<ScanStateResponse> = /*@__PURE__*/
+  messageDesc(file_urdr_v1_cluster, 42);
+
+/**
+ * @generated from message urdr.v1.ApplyStateRequest
+ */
+export type ApplyStateRequest = Message<"urdr.v1.ApplyStateRequest"> & {
+  /**
+   * @generated from field: int32 shard = 1;
+   */
+  shard: number;
+
+  /**
+   * Apply all changes in order, or abort the entire call.
+   *
+   * @generated from field: repeated urdr.v1.StateChange changes = 2;
+   */
+  changes: StateChange[];
+
+  /**
+   * When set, require an unpaused subscriber at this generation.
+   *
+   * @generated from field: string subscriber = 3;
+   */
+  subscriber: string;
+
+  /**
+   * @generated from field: uint64 generation = 4;
+   */
+  generation: bigint;
+};
+
+/**
+ * Describes the message urdr.v1.ApplyStateRequest.
+ * Use `create(ApplyStateRequestSchema)` to create a new message.
+ */
+export const ApplyStateRequestSchema: GenMessage<ApplyStateRequest> = /*@__PURE__*/
+  messageDesc(file_urdr_v1_cluster, 43);
+
+/**
+ * @generated from message urdr.v1.ApplyStateResponse
+ */
+export type ApplyStateResponse = Message<"urdr.v1.ApplyStateResponse"> & {
+};
+
+/**
+ * Describes the message urdr.v1.ApplyStateResponse.
+ * Use `create(ApplyStateResponseSchema)` to create a new message.
+ */
+export const ApplyStateResponseSchema: GenMessage<ApplyStateResponse> = /*@__PURE__*/
+  messageDesc(file_urdr_v1_cluster, 44);
+
+/**
+ * @generated from message urdr.v1.CommitAtomicRequest
+ */
+export type CommitAtomicRequest = Message<"urdr.v1.CommitAtomicRequest"> & {
+  /**
+   * @generated from field: repeated urdr.v1.CommitDecisionRequest decisions = 1;
+   */
+  decisions: CommitDecisionRequest[];
+
+  /**
+   * @generated from field: repeated urdr.v1.UniqueChange uniques = 2;
+   */
+  uniques: UniqueChange[];
+};
+
+/**
+ * Describes the message urdr.v1.CommitAtomicRequest.
+ * Use `create(CommitAtomicRequestSchema)` to create a new message.
+ */
+export const CommitAtomicRequestSchema: GenMessage<CommitAtomicRequest> = /*@__PURE__*/
+  messageDesc(file_urdr_v1_cluster, 45);
+
+/**
+ * @generated from message urdr.v1.UniqueChange
+ */
+export type UniqueChange = Message<"urdr.v1.UniqueChange"> & {
+  /**
+   * @generated from field: uint32 stream_index = 1;
+   */
+  streamIndex: number;
+
+  /**
+   * @generated from field: string namespace = 2;
+   */
+  namespace: string;
+
+  /**
+   * @generated from field: repeated string claim = 3;
+   */
+  claim: string[];
+
+  /**
+   * @generated from field: repeated string release = 4;
+   */
+  release: string[];
+
+  /**
+   * @generated from field: bool release_all = 5;
+   */
+  releaseAll: boolean;
+};
+
+/**
+ * Describes the message urdr.v1.UniqueChange.
+ * Use `create(UniqueChangeSchema)` to create a new message.
+ */
+export const UniqueChangeSchema: GenMessage<UniqueChange> = /*@__PURE__*/
+  messageDesc(file_urdr_v1_cluster, 46);
+
+/**
+ * @generated from message urdr.v1.CommitAtomicResponse
+ */
+export type CommitAtomicResponse = Message<"urdr.v1.CommitAtomicResponse"> & {
+  /**
+   * @generated from field: repeated uint64 versions = 1;
+   */
+  versions: bigint[];
+
+  /**
+   * @generated from field: string token = 2;
+   */
+  token: string;
+
+  /**
+   * @generated from field: bytes rejection = 3;
+   */
+  rejection: Uint8Array;
+
+  /**
+   * @generated from field: bool replayed = 4;
+   */
+  replayed: boolean;
+};
+
+/**
+ * Describes the message urdr.v1.CommitAtomicResponse.
+ * Use `create(CommitAtomicResponseSchema)` to create a new message.
+ */
+export const CommitAtomicResponseSchema: GenMessage<CommitAtomicResponse> = /*@__PURE__*/
+  messageDesc(file_urdr_v1_cluster, 47);
+
+/**
+ * @generated from message urdr.v1.LookupAtomicRequest
+ */
+export type LookupAtomicRequest = Message<"urdr.v1.LookupAtomicRequest"> & {
+  /**
+   * @generated from field: urdr.v1.LookupDecisionRequest first = 1;
+   */
+  first?: LookupDecisionRequest | undefined;
+
+  /**
+   * @generated from field: string second_stream_type = 2;
+   */
+  secondStreamType: string;
+
+  /**
+   * @generated from field: string second_stream_id = 3;
+   */
+  secondStreamId: string;
+};
+
+/**
+ * Describes the message urdr.v1.LookupAtomicRequest.
+ * Use `create(LookupAtomicRequestSchema)` to create a new message.
+ */
+export const LookupAtomicRequestSchema: GenMessage<LookupAtomicRequest> = /*@__PURE__*/
+  messageDesc(file_urdr_v1_cluster, 48);
+
+/**
+ * @generated from message urdr.v1.LookupAtomicResponse
+ */
+export type LookupAtomicResponse = Message<"urdr.v1.LookupAtomicResponse"> & {
+  /**
+   * @generated from field: urdr.v1.CommitAtomicResponse outcome = 1;
+   */
+  outcome?: CommitAtomicResponse | undefined;
+};
+
+/**
+ * Describes the message urdr.v1.LookupAtomicResponse.
+ * Use `create(LookupAtomicResponseSchema)` to create a new message.
+ */
+export const LookupAtomicResponseSchema: GenMessage<LookupAtomicResponse> = /*@__PURE__*/
+  messageDesc(file_urdr_v1_cluster, 49);
+
+/**
+ * @generated from message urdr.v1.LookupUniqueRequest
+ */
+export type LookupUniqueRequest = Message<"urdr.v1.LookupUniqueRequest"> & {
+  /**
+   * @generated from field: string namespace = 1;
+   */
+  namespace: string;
+
+  /**
+   * @generated from field: string value = 2;
+   */
+  value: string;
+};
+
+/**
+ * Describes the message urdr.v1.LookupUniqueRequest.
+ * Use `create(LookupUniqueRequestSchema)` to create a new message.
+ */
+export const LookupUniqueRequestSchema: GenMessage<LookupUniqueRequest> = /*@__PURE__*/
+  messageDesc(file_urdr_v1_cluster, 50);
+
+/**
+ * @generated from message urdr.v1.LookupUniqueResponse
+ */
+export type LookupUniqueResponse = Message<"urdr.v1.LookupUniqueResponse"> & {
+  /**
+   * @generated from field: string stream_type = 1;
+   */
+  streamType: string;
+
+  /**
+   * @generated from field: string stream_id = 2;
+   */
+  streamId: string;
+};
+
+/**
+ * Describes the message urdr.v1.LookupUniqueResponse.
+ * Use `create(LookupUniqueResponseSchema)` to create a new message.
+ */
+export const LookupUniqueResponseSchema: GenMessage<LookupUniqueResponse> = /*@__PURE__*/
+  messageDesc(file_urdr_v1_cluster, 51);
+
+/**
+ * @generated from message urdr.v1.SweepUniqueRequest
+ */
+export type SweepUniqueRequest = Message<"urdr.v1.SweepUniqueRequest"> & {
+  /**
+   * A background worker may reuse an idle queue watch.
+   *
+   * @generated from field: bool poll = 1;
+   */
+  poll: boolean;
+};
+
+/**
+ * Describes the message urdr.v1.SweepUniqueRequest.
+ * Use `create(SweepUniqueRequestSchema)` to create a new message.
+ */
+export const SweepUniqueRequestSchema: GenMessage<SweepUniqueRequest> = /*@__PURE__*/
+  messageDesc(file_urdr_v1_cluster, 52);
+
+/**
+ * @generated from message urdr.v1.SweepUniqueResponse
+ */
+export type SweepUniqueResponse = Message<"urdr.v1.SweepUniqueResponse"> & {
+  /**
+   * A worker that made progress should ask for the next page.
+   *
+   * @generated from field: bool progress = 1;
+   */
+  progress: boolean;
+};
+
+/**
+ * Describes the message urdr.v1.SweepUniqueResponse.
+ * Use `create(SweepUniqueResponseSchema)` to create a new message.
+ */
+export const SweepUniqueResponseSchema: GenMessage<SweepUniqueResponse> = /*@__PURE__*/
+  messageDesc(file_urdr_v1_cluster, 53);
+
+/**
+ * @generated from message urdr.v1.DeleteStreamRequest
+ */
+export type DeleteStreamRequest = Message<"urdr.v1.DeleteStreamRequest"> & {
+  /**
+   * @generated from field: string stream_type = 1;
+   */
+  streamType: string;
+
+  /**
+   * @generated from field: string stream_id = 2;
+   */
+  streamId: string;
+
+  /**
+   * @generated from field: repeated string reactors = 3;
+   */
+  reactors: string[];
+};
+
+/**
+ * Describes the message urdr.v1.DeleteStreamRequest.
+ * Use `create(DeleteStreamRequestSchema)` to create a new message.
+ */
+export const DeleteStreamRequestSchema: GenMessage<DeleteStreamRequest> = /*@__PURE__*/
+  messageDesc(file_urdr_v1_cluster, 54);
+
+/**
+ * @generated from message urdr.v1.DeleteStreamResponse
+ */
+export type DeleteStreamResponse = Message<"urdr.v1.DeleteStreamResponse"> & {
+};
+
+/**
+ * Describes the message urdr.v1.DeleteStreamResponse.
+ * Use `create(DeleteStreamResponseSchema)` to create a new message.
+ */
+export const DeleteStreamResponseSchema: GenMessage<DeleteStreamResponse> = /*@__PURE__*/
+  messageDesc(file_urdr_v1_cluster, 55);
 
 /**
  * Storage protocol for an application with independently deployed business types.
@@ -417,6 +1614,14 @@ export const ClusterService: GenService<{
     methodKind: "unary";
     input: typeof ReadHistoryRequestSchema;
     output: typeof ReadHistoryResponseSchema;
+  },
+  /**
+   * @generated from rpc urdr.v1.ClusterService.ReadStreamPage
+   */
+  readStreamPage: {
+    methodKind: "unary";
+    input: typeof ReadStreamPageRequestSchema;
+    output: typeof ReadStreamPageResponseSchema;
   },
   /**
    * @generated from rpc urdr.v1.ClusterService.LookupDecision
@@ -443,6 +1648,14 @@ export const ClusterService: GenService<{
     output: typeof PullResponseSchema;
   },
   /**
+   * @generated from rpc urdr.v1.ClusterService.RenewGrant
+   */
+  renewGrant: {
+    methodKind: "unary";
+    input: typeof RenewGrantRequestSchema;
+    output: typeof RenewGrantResponseSchema;
+  },
+  /**
    * @generated from rpc urdr.v1.ClusterService.Ack
    */
   ack: {
@@ -458,6 +1671,183 @@ export const ClusterService: GenService<{
     input: typeof PassedRequestSchema;
     output: typeof PassedResponseSchema;
   },
+  /**
+   * @generated from rpc urdr.v1.ClusterService.CaptureReplay
+   */
+  captureReplay: {
+    methodKind: "unary";
+    input: typeof CaptureReplayRequestSchema;
+    output: typeof CaptureReplayResponseSchema;
+  },
+  /**
+   * @generated from rpc urdr.v1.ClusterService.ReadReplay
+   */
+  readReplay: {
+    methodKind: "unary";
+    input: typeof ReadReplayRequestSchema;
+    output: typeof ReadReplayResponseSchema;
+  },
 }> = /*@__PURE__*/
   serviceDesc(file_urdr_v1_cluster, 0);
+
+/**
+ * CellSubscribersService controls durable delivery across all workers.
+ *
+ * @generated from service urdr.v1.CellSubscribersService
+ */
+export const CellSubscribersService: GenService<{
+  /**
+   * PullDelivery reads worker state in the transaction issuing the grant.
+   *
+   * @generated from rpc urdr.v1.CellSubscribersService.PullDelivery
+   */
+  pullDelivery: {
+    methodKind: "unary";
+    input: typeof PullDeliveryRequestSchema;
+    output: typeof PullDeliveryResponseSchema;
+  },
+  /**
+   * @generated from rpc urdr.v1.CellSubscribersService.StartSubscriber
+   */
+  startSubscriber: {
+    methodKind: "unary";
+    input: typeof StartSubscriberRequestSchema;
+    output: typeof StartSubscriberResponseSchema;
+  },
+  /**
+   * @generated from rpc urdr.v1.CellSubscribersService.PauseSubscriber
+   */
+  pauseSubscriber: {
+    methodKind: "unary";
+    input: typeof PauseSubscriberRequestSchema;
+    output: typeof PauseSubscriberResponseSchema;
+  },
+}> = /*@__PURE__*/
+  serviceDesc(file_urdr_v1_cluster, 1);
+
+/**
+ * CellInspectService is for operators. External event consumers use audited replay.
+ *
+ * @generated from service urdr.v1.CellInspectService
+ */
+export const CellInspectService: GenService<{
+  /**
+   * @generated from rpc urdr.v1.CellInspectService.ReadEvent
+   */
+  readEvent: {
+    methodKind: "unary";
+    input: typeof ReadEventRequestSchema;
+    output: typeof ReadEventResponseSchema;
+  },
+  /**
+   * @generated from rpc urdr.v1.CellInspectService.ReadLatest
+   */
+  readLatest: {
+    methodKind: "unary";
+    input: typeof ReadLatestRequestSchema;
+    output: typeof ReadLatestResponseSchema;
+  },
+  /**
+   * @generated from rpc urdr.v1.CellInspectService.ListStreams
+   */
+  listStreams: {
+    methodKind: "unary";
+    input: typeof Inspection_ListStreamsRequestSchema;
+    output: typeof Inspection_ListStreamsResponseSchema;
+  },
+  /**
+   * @generated from rpc urdr.v1.CellInspectService.ReadActivity
+   */
+  readActivity: {
+    methodKind: "unary";
+    input: typeof ReadActivityRequestSchema;
+    output: typeof ReadActivityResponseSchema;
+  },
+}> = /*@__PURE__*/
+  serviceDesc(file_urdr_v1_cluster, 2);
+
+/**
+ * CellStateService stores urdr's versioned worker state, one shard per call.
+ *
+ * @generated from service urdr.v1.CellStateService
+ */
+export const CellStateService: GenService<{
+  /**
+   * @generated from rpc urdr.v1.CellStateService.GetState
+   */
+  getState: {
+    methodKind: "unary";
+    input: typeof GetStateRequestSchema;
+    output: typeof GetStateResponseSchema;
+  },
+  /**
+   * @generated from rpc urdr.v1.CellStateService.ScanState
+   */
+  scanState: {
+    methodKind: "unary";
+    input: typeof ScanStateRequestSchema;
+    output: typeof ScanStateResponseSchema;
+  },
+  /**
+   * @generated from rpc urdr.v1.CellStateService.ApplyState
+   */
+  applyState: {
+    methodKind: "unary";
+    input: typeof ApplyStateRequestSchema;
+    output: typeof ApplyStateResponseSchema;
+  },
+}> = /*@__PURE__*/
+  serviceDesc(file_urdr_v1_cluster, 3);
+
+/**
+ * CellAtomicService records one command on one or two streams. The first
+ * stream owns the outcome, including the versions of both streams.
+ *
+ * @generated from service urdr.v1.CellAtomicService
+ */
+export const CellAtomicService: GenService<{
+  /**
+   * @generated from rpc urdr.v1.CellAtomicService.DeleteStream
+   */
+  deleteStream: {
+    methodKind: "unary";
+    input: typeof DeleteStreamRequestSchema;
+    output: typeof DeleteStreamResponseSchema;
+  },
+  /**
+   * @generated from rpc urdr.v1.CellAtomicService.CommitAtomic
+   */
+  commitAtomic: {
+    methodKind: "unary";
+    input: typeof CommitAtomicRequestSchema;
+    output: typeof CommitAtomicResponseSchema;
+  },
+  /**
+   * @generated from rpc urdr.v1.CellAtomicService.LookupAtomic
+   */
+  lookupAtomic: {
+    methodKind: "unary";
+    input: typeof LookupAtomicRequestSchema;
+    output: typeof LookupAtomicResponseSchema;
+  },
+  /**
+   * @generated from rpc urdr.v1.CellAtomicService.LookupUnique
+   */
+  lookupUnique: {
+    methodKind: "unary";
+    input: typeof LookupUniqueRequestSchema;
+    output: typeof LookupUniqueResponseSchema;
+  },
+  /**
+   * SweepUnique removes at most one page of invalidated claims.
+   *
+   * @generated from rpc urdr.v1.CellAtomicService.SweepUnique
+   */
+  sweepUnique: {
+    methodKind: "unary";
+    input: typeof SweepUniqueRequestSchema;
+    output: typeof SweepUniqueResponseSchema;
+  },
+}> = /*@__PURE__*/
+  serviceDesc(file_urdr_v1_cluster, 4);
 

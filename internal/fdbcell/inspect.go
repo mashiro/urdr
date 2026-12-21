@@ -3,14 +3,106 @@
 package fdbcell
 
 import (
+	"context"
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/apple/foundationdb/bindings/go/src/fdb"
 	"github.com/apple/foundationdb/bindings/go/src/fdb/tuple"
+
+	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/store"
 )
+
+// SubscriberProgress reports one subscriber's aggregate progress across all shards.
+type SubscriberProgress struct {
+	Source      string
+	Name        string
+	TotalEvents uint64
+	Behind      uint64
+	Lag         time.Duration
+	Halted      bool
+	Paused      bool
+	Skipped     int
+}
+
+// SubscriberProgress reads all shard counters and each named subscriber's lanes
+// at one read version.
+func (g *gateway) SubscriberProgress(ctx context.Context, names []string) ([]SubscriberProgress, error) {
+	if len(names) == 0 {
+		return nil, nil
+	}
+	out, err := run(ctx, g.db.ReadTransact, func(tx fdb.ReadTransaction) (*[]SubscriberProgress, error) {
+		tails := make([]fdb.FutureByteSlice, g.shards)
+		for j := range g.shards {
+			tails[j] = tx.Get(g.key(j, "counter"))
+		}
+		lanes := make([][]fdb.FutureByteSlice, len(names))
+		for i, name := range names {
+			if !valid(name) {
+				return nil, invalid()
+			}
+			lanes[i] = make([]fdb.FutureByteSlice, g.shards)
+			for j := range g.shards {
+				lanes[i][j] = tx.Get(g.key(j, "lane", name))
+			}
+		}
+		counts := make([]uint64, g.shards)
+		var total uint64
+		for j := range g.shards {
+			n, err := g.total(tails[j].MustGet())
+			if err != nil {
+				return nil, err
+			}
+			counts[j] = n
+			total += n
+		}
+		ps := make([]SubscriberProgress, len(names))
+		for i, name := range names {
+			var acked uint64
+			var skipped int
+			var lag time.Duration
+			halted, paused := false, false
+			for j := range g.shards {
+				l, err := readLane(lanes[i][j].MustGet())
+				if err != nil || l.Halted || !g.validLane(l, counts[j]) {
+					halted = true
+					continue
+				}
+				paused = paused || l.Paused
+				skipped += l.Skips - l.Retried
+				acked += l.Checkpoint
+				if l.Checkpoint < counts[j] {
+					first, err := g.stampedPage(tx, j, l.Position, 1, false)
+					if err != nil {
+						return nil, err
+					}
+					if at := first[0].GetRecordedMicros(); at > 0 {
+						lag = max(lag, time.Since(time.UnixMicro(at)))
+					}
+				}
+			}
+			var behind uint64
+			if total > acked {
+				behind = total - acked
+			}
+			ps[i] = SubscriberProgress{
+				Source:      g.source,
+				Name:        name,
+				TotalEvents: total,
+				Behind:      behind, Lag: lag,
+				Halted: halted, Paused: paused, Skipped: skipped,
+			}
+		}
+		return &ps, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return *out, nil
+}
 
 // Progress reads all shard counters and subscriber checkpoints at one read version.
 func (g *gateway) Progress(name string) (uint64, uint64, error) {
@@ -18,8 +110,8 @@ func (g *gateway) Progress(name string) (uint64, uint64, error) {
 		tails := make([]fdb.FutureByteSlice, g.shards)
 		lanes := make([]fdb.FutureByteSlice, g.shards)
 		for j := range g.shards {
-			tails[j] = tx.Get(g.key("counter", j))
-			lanes[j] = tx.Get(g.key("lane", name, j))
+			tails[j] = tx.Get(g.key(j, "counter"))
+			lanes[j] = tx.Get(g.key(j, "lane", name))
 		}
 		var totals [2]uint64
 		for j := range g.shards {
@@ -49,30 +141,66 @@ type Sample struct {
 	CommandID, Position string
 }
 
-// Placement reports storage teams for the sampled heads, log rows and outcomes.
-func (g *gateway) Placement(samples []Sample) (int, map[string]map[string]int, error) {
+// Placement reports the teams holding sampled decisions and the keys written
+// at each active shard's tail after the subscriber catches up.
+func (g *gateway) Placement(ctx context.Context, subscriber string, samples []Sample) (int, map[string]map[string]int, error) {
 	bounds, err := g.db.(fdb.Database).LocalityGetBoundaryKeys(tuple.Tuple{[]byte(g.domain)}, 0, 0)
+	if err != nil {
+		return 0, nil, err
+	}
+	cuts, err := g.CaptureReplay(ctx, new(v.CaptureReplayRequest))
 	if err != nil {
 		return 0, nil, err
 	}
 	result, err := inspectPlacement(g.clusterFile, func(tx probe) (any, error) {
 		owners := map[string]map[string]int{}
-		for _, s := range samples {
-			j := g.shard(s.Ref)
-			stamp, e := g.stamp(j, s.Position)
-			if e != nil {
-				return nil, e
+		record := func(kind string, key fdb.Key) error {
+			addresses, err := tx.addresses(key)
+			if err != nil {
+				return fmt.Errorf("%s %x: %w", kind, []byte(key), err)
 			}
-			for kind, key := range map[string]fdb.Key{"head": g.streamKey("head", s.Ref), "history": g.key("log", j, stamp), "outcome": g.streamKey("outcome", s.Ref, s.CommandID)} {
-				addresses, err := tx.addresses(key)
+			sort.Strings(addresses)
+			if owners[kind] == nil {
+				owners[kind] = map[string]int{}
+			}
+			owners[kind][strings.Join(addresses, ",")]++
+			return nil
+		}
+		if err := record("audit", g.auditKey()); err != nil {
+			return nil, err
+		}
+		for _, cut := range cuts.GetCuts() {
+			j := int(cut.GetShard())
+			stamp, err := g.stamp(j, cut.GetEndPosition())
+			if err != nil {
+				return nil, err
+			}
+			if err := record("log", g.key(j, "log", stamp)); err != nil {
+				return nil, err
+			}
+			if err := record("counter", g.key(j, "counter")); err != nil {
+				return nil, err
+			}
+			if err := record("lane", g.key(j, "lane", subscriber)); err != nil {
+				return nil, err
+			}
+		}
+		for _, s := range samples {
+			if err := record("head", g.streamKey("head", s.Ref)); err != nil {
+				return nil, err
+			}
+			if err := record("outcome", g.streamKey("outcome", s.Ref, s.CommandID)); err != nil {
+				return nil, err
+			}
+			if s.Position != "" {
+				j := g.shard(s.Ref)
+				stamp, err := g.stamp(j, s.Position)
 				if err != nil {
-					return nil, fmt.Errorf("%s %s: %w", kind, s.Ref.ID, err)
+					return nil, err
 				}
-				sort.Strings(addresses)
-				if owners[kind] == nil {
-					owners[kind] = map[string]int{}
+				if err := record("history", g.key(j, "log", stamp)); err != nil {
+					return nil, err
 				}
-				owners[kind][strings.Join(addresses, ",")]++
 			}
 		}
 		return owners, nil

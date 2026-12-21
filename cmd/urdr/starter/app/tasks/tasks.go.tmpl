@@ -14,7 +14,6 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/mashiro/urdr"
-	"github.com/mashiro/urdr/store"
 
 	tasksv1 "{{.Module}}/gen/tasks/v1"
 	"{{.Module}}/gen/tasks/v1/tasksv1connect"
@@ -152,7 +151,7 @@ var _ tasksv1connect.TaskServiceHandler = (*Server)(nil)
 // New wires the application on the store, with the App's options, and
 // creates its tables. app.Serve (or app.Handler) serves the Server with
 // tasksv1connect.ServeTaskService.
-func New(ctx context.Context, s store.Store, opts ...urdr.Option) (*urdr.App, *Server, error) {
+func New(ctx context.Context, s urdr.Cell, opts ...urdr.Option) (*urdr.App, *Server, error) {
 	app := urdr.New(s, opts...)
 	tasks := urdr.NewStream[Task, *tasksv1.TaskEvent](app, "task")
 	// A reactor runs side effects in the background, at least once per

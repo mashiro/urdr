@@ -1,8 +1,6 @@
 // Package redis publishes an application's events to a Redis stream, on
 // github.com/redis/go-redis/v9: a publish.Publisher for a relay
-// (urdr.NewRelay). It is apart from github.com/mashiro/urdr/coord/redis,
-// which coordinates urdr's own processes and holds nothing; an
-// application may use either or both, on one Redis or on two.
+// (urdr.NewRelay).
 //
 //	c := redis.NewClient(&redis.Options{Addr: "localhost:6379", ContextTimeoutEnabled: true})
 //	relay := urdr.NewRelay(app, "redis", urdrredis.New(c, "cart-events"))

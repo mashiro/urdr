@@ -10,7 +10,11 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
+
+	load "github.com/mashiro/urdr/internal/gen/urdrtest/load/v1"
+	rpc "github.com/mashiro/urdr/internal/gen/urdrtest/load/v1/loadv1connect"
 
 	"github.com/mashiro/urdr/tools/fleet/internal/drive"
 )
@@ -32,6 +36,23 @@ func results(t *testing.T, out string, tag string, into any) int {
 
 // TestNative runs the three roles against a real database: an App and a
 // subscriber over HTTP, and two driver stages on the same cluster.
+func TestCartIDs(t *testing.T) {
+	d := driver{}
+	if id := d.cartID(42); id != drive.ID(42) || !validCartID(id) {
+		t.Fatal(id)
+	}
+	d.timeIDs = true
+	id := d.cartID(42)
+	if id == drive.ID(42) || !validCartID(id) || id == d.cartID(42) {
+		t.Fatal(id)
+	}
+	for _, bad := range []string{"", "cart7", "018f710f-7234-4b01-995f-55c0842232ac", "018f710f-7234-7b01-095f-55c0842232ac"} {
+		if validCartID(bad) {
+			t.Fatal(bad)
+		}
+	}
+}
+
 func TestNative(t *testing.T) {
 	if os.Getenv("ROLE") != "native" {
 		t.Skip()
@@ -92,7 +113,7 @@ func TestNative(t *testing.T) {
 	var gate drive.Gate
 	// One storage process takes every write. The gate opens three
 	// samples after status first reports its write rate.
-	if results(t, out, "GATE", &gate) != 1 || !gate.Settled || gate.Commands < 450 || gate.Commands%150 != 0 {
+	if results(t, out, "GATE", &gate) != 1 || !gate.Settled || gate.Commands+gate.Unsent < 450 || (gate.Commands+gate.Unsent)%150 != 0 {
 		t.Fatal(out)
 	}
 	var w drive.Window
@@ -100,36 +121,38 @@ func TestNative(t *testing.T) {
 		t.Fatal(out)
 	}
 	var audit drive.Audit
-	if results(t, out, "AUDIT", &audit) != 1 || audit.Confirmed != next || next != 64+gate.Commands+50+100 || audit.Lost+audit.Invalid != 0 {
+	if results(t, out, "AUDIT", &audit) != 1 || audit.Confirmed != 64+gate.Commands+50+100 || next != audit.Confirmed+gate.Unsent || audit.Lost+audit.Invalid != 0 {
 		t.Fatal(out, next)
 	}
 	// A later stage on the same cluster continues after the earlier carts.
+	answered := audit.Confirmed
 	out, last := stage("B", 0, next, 8, "50,100")
 	if results(t, out, "GATE", &gate) != 1 || !gate.Settled {
 		t.Fatal(out)
 	}
-	if results(t, out, "AUDIT", &audit) != 1 || audit.Confirmed != last || last != next+gate.Commands+50+100 {
+	if results(t, out, "AUDIT", &audit) != 1 || audit.Confirmed != answered+gate.Commands+50+100 || last != next+gate.Commands+gate.Unsent+50+100 {
 		t.Fatal(out, last)
 	}
 	var seed drive.Drained
-	if results(t, out, "SEED", &seed) != 1 || !seed.Complete || seed.Committed != uint64(next) {
+	if results(t, out, "SEED", &seed) != 1 || !seed.Complete || seed.Committed != uint64(answered) {
 		t.Fatal("a reused cluster starts from its receipts", out)
 	}
 	// One lane cannot send what the rate asks for. The commands left
 	// unsent take their carts with them, and the stage after still
 	// finds every answer in the receipts.
+	answered = audit.Confirmed
 	out, over := stage("C", 0, last, 1, "20000")
 	if results(t, out, "GATE", &gate) != 1 {
 		t.Fatal(out)
 	}
-	if results(t, out, "WINDOW", &w) != 1 || w.Offered != 20000 || w.Unsent == 0 || w.Sent != w.OK || w.Failed != 0 || over != last+gate.Commands+20000 {
+	if results(t, out, "WINDOW", &w) != 1 || w.Offered != 20000 || w.Unsent == 0 || w.Sent != w.OK || w.Failed != 0 || over != last+gate.Commands+gate.Unsent+20000 {
 		t.Fatal(out, over)
 	}
 	sent := w.OK
-	if results(t, out, "AUDIT", &audit) != 1 || audit.Confirmed != last+gate.Commands+sent || audit.Lost+audit.Invalid+audit.Unanswered != 0 {
+	if results(t, out, "AUDIT", &audit) != 1 || audit.Confirmed != answered+gate.Commands+sent || audit.Lost+audit.Invalid+audit.Unanswered != 0 {
 		t.Fatal(out)
 	}
-	answered := audit.Confirmed
+	answered = audit.Confirmed
 	out, _ = stage("D", 0, over, 8, "50")
 	if results(t, out, "GATE", &gate) != 1 || results(t, out, "AUDIT", &audit) != 1 || audit.Confirmed != answered+gate.Commands+50 || audit.Lost+audit.Invalid != 0 {
 		t.Fatal(out)
@@ -140,4 +163,21 @@ func TestNative(t *testing.T) {
 			t.Fatal(e)
 		}
 	}
+}
+
+type stalledWarmupClient struct{ rpc.LoadServiceClient }
+
+func (stalledWarmupClient) AddItem(context.Context, *load.AddItemRequest) (*load.AddItemResponse, error) {
+	time.Sleep(3 * time.Second)
+	return load.AddItemResponse_builder{Version: 1, Token: "ok"}.Build(), nil
+}
+
+func TestWarmupExcludesUnsentCommands(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		d := driver{lanes: 1, warm: 1, settle: time.Second, chunk: 3 * time.Second, sent: map[string]string{}, clients: []rpc.LoadServiceClient{stalledWarmupClient{}}}
+		gate, err := d.warmup(t.Context(), "")
+		if err != nil || gate.Failed != 0 || gate.Commands != 1 || gate.Unsent != 2 || len(d.sent) != 1 || d.next != 3 {
+			t.Fatalf("gate %+v, answered %d, next %d: %v", gate, len(d.sent), d.next, err)
+		}
+	})
 }

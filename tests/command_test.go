@@ -15,6 +15,7 @@ import (
 
 	"github.com/mashiro/urdr"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
+	"github.com/mashiro/urdr/urdrtest"
 )
 
 func TestExecuteAppendsEventsAndReportsWhereTheyLanded(t *testing.T) {
@@ -45,10 +46,8 @@ func TestExecuteAppendsEventsAndReportsWhereTheyLanded(t *testing.T) {
 	if got := res.Version; got != 2 {
 		t.Errorf("version = %d, want 2", got)
 	}
-	k1 := tokenKey(t, first)
-	k2 := tokenKey(t, res.Token)
-	if k2.Shard != k1.Shard || k2.Seq <= k1.Seq {
-		t.Errorf("key = %s, want same shard and seq after %s", k2, k1)
+	if n, ok := f.cell.ComparePositions(first, res.Token); !ok || n >= 0 {
+		t.Errorf("position %s should follow %s", res.Token, first)
 	}
 }
 
@@ -86,7 +85,7 @@ func TestHandlerDecidesOnTheStreamsState(t *testing.T) {
 	}
 	_, err := f.withdraw.Execute(ctx, withdrawReq("1", 1))
 	wantCode(t, err, connect.CodeFailedPrecondition)
-	if got := countEvents(t, f.db); got != 2 {
+	if got := countEvents(t, f.cell); got != 2 {
 		t.Errorf("events = %d, want 2", got)
 	}
 }
@@ -173,7 +172,7 @@ func TestAnEventWithoutItsCaseSetIsRefused(t *testing.T) {
 
 	_, err := bad.Execute(context.Background(), testv1.EmptyEventRequest_builder{AccountId: "1"}.Build())
 	wantCode(t, err, connect.CodeInternal)
-	if got := countEvents(t, f.db); got != 0 {
+	if got := countEvents(t, f.cell); got != 0 {
 		t.Errorf("events = %d, want 0", got)
 	}
 }
@@ -195,7 +194,7 @@ func TestRepeatedCommandGetsTheFirstResult(t *testing.T) {
 	if again.Version != first.Version || again.Token != first.Token {
 		t.Errorf("repeat = %+v, want %+v", again, first)
 	}
-	if got := countEvents(t, f.db); got != 1 {
+	if got := countEvents(t, f.cell); got != 1 {
 		t.Errorf("events = %d, want 1", got)
 	}
 }
@@ -218,7 +217,7 @@ func TestRepeatedRejectionGetsTheFirstRejection(t *testing.T) {
 	if !errors.As(err, &ce) || ce.Message() != "insufficient balance" {
 		t.Errorf("error = %v, want the first rejection's message", err)
 	}
-	if got := countEvents(t, f.db); got != 1 {
+	if got := countEvents(t, f.cell); got != 1 {
 		t.Errorf("events = %d, want 1", got)
 	}
 }
@@ -234,8 +233,10 @@ func TestAKeyReusedForAnotherCommandIsRefused(t *testing.T) {
 	}
 	_, err := f.withdraw.Execute(ctx, withID(withdrawReq("1", 10), "k1"))
 	wantCode(t, err, connect.CodeInvalidArgument)
-	_, err = f.deposit.Execute(ctx, withID(depositReq("2", 10), "k1"))
-	wantCode(t, err, connect.CodeInvalidArgument)
+	// A different first stream owns an independent command ID space.
+	if r, err := f.deposit.Execute(ctx, withID(depositReq("2", 10), "k1")); err != nil || r.State.Balance != 10 {
+		t.Fatalf("second stream = %+v, %v", r, err)
+	}
 }
 
 func TestConcurrentRepeatsRunOnce(t *testing.T) {
@@ -271,7 +272,7 @@ func TestConcurrentRepeatsRunOnce(t *testing.T) {
 			}
 		}
 	}
-	if got := countEvents(t, f.db); got != rounds {
+	if got := countEvents(t, f.cell); got != rounds {
 		t.Errorf("events = %d, want %d", got, rounds)
 	}
 }
@@ -332,16 +333,24 @@ func TestLosingTooManyRacesIsAConflict(t *testing.T) {
 func TestCommandIDsExpireAfterTheRetention(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	f := newFixture(t, urdr.WithCommandIDRetention(time.Millisecond))
+	f := newRetainingFixture(t, time.Millisecond)
 	f.migrate(t)
 
-	for range 2 {
+	send := func() {
+		t.Helper()
 		if _, err := f.deposit.Execute(ctx, withID(depositReq("1", 10), "k1")); err != nil {
 			t.Fatal(err)
 		}
-		time.Sleep(5 * time.Millisecond)
 	}
-	if got := countEvents(t, f.db); got != 2 {
+	send()
+	time.Sleep(5 * time.Millisecond)
+	send()
+	if countEvents(t, f.cell) != 1 {
+		t.Fatal("positive retention shorter than ten seconds")
+	}
+	time.Sleep(11 * time.Second)
+	send()
+	if got := countEvents(t, f.cell); got != 2 {
 		t.Errorf("events = %d, want 2 (the key had expired)", got)
 	}
 }
@@ -351,7 +360,7 @@ func TestCommandIDsExpireAfterTheRetention(t *testing.T) {
 func TestCommandIDsAreKeptWithinALongRetention(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	f := newFixture(t, urdr.WithCommandIDRetention(24*time.Hour))
+	f := newRetainingFixture(t, 24*time.Hour)
 	f.migrate(t)
 
 	for range 2 {
@@ -359,7 +368,7 @@ func TestCommandIDsAreKeptWithinALongRetention(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if got := countEvents(t, f.db); got != 1 {
+	if got := countEvents(t, f.cell); got != 1 {
 		t.Errorf("events = %d, want 1 (the second run replays the first)", got)
 	}
 }
@@ -416,7 +425,7 @@ func TestMaxAttemptsBelowOneIsRefused(t *testing.T) {
 			t.Error("WithMaxAttempts(0) did not panic")
 		}
 	}()
-	urdr.New(nil, urdr.WithMaxAttempts(0))
+	urdr.New(urdrtest.NewCluster(accountTypes...), urdr.WithMaxAttempts(0))
 }
 
 func TestARepeatedCommandThatAppendedNothingReplaysTheStateAtItsVersion(t *testing.T) {
@@ -455,7 +464,7 @@ func TestACommandWithoutAStreamIDIsInvalid(t *testing.T) {
 	f.migrate(t)
 	_, err := f.deposit.Execute(context.Background(), depositReq("", 1))
 	wantCode(t, err, connect.CodeInvalidArgument)
-	if n := countEvents(t, f.db); n != 0 {
+	if n := countEvents(t, f.cell); n != 0 {
 		t.Errorf("events = %d, want none", n)
 	}
 }
@@ -487,9 +496,7 @@ func TestARepeatedCommandTheHandlerNowRejectsReplaysItsSuccess(t *testing.T) {
 	}
 }
 
-// The load of a command sent again runs again, and what it rejects then is
-// not the command's outcome: the first result is.
-func TestALoadRejectionOfACommandSentAgainReplaysItsSuccess(t *testing.T) {
+func TestARepeatedCommandSkipsItsLoader(t *testing.T) {
 	t.Parallel()
 	_, another := testStore(t)
 	app := urdr.New(another())
@@ -519,8 +526,8 @@ func TestALoadRejectionOfACommandSentAgainReplaysItsSuccess(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if loads != 2 || again.Version != first.Version || again.Token != first.Token || again.State != first.State {
-		t.Fatalf("repeat = %+v after %d loads, want %+v after 2", again, loads, first)
+	if loads != 1 || again.Version != first.Version || again.Token != first.Token || again.State != first.State {
+		t.Fatalf("repeat = %+v after %d loads, want %+v after 1", again, loads, first)
 	}
 }
 
@@ -571,7 +578,7 @@ func TestCommandIDRejectsChangedPayload(t *testing.T) {
 	}
 	_, err := f.deposit.Execute(t.Context(), withID(depositReq("1", 20), "immutable"))
 	wantCode(t, err, connect.CodeInvalidArgument)
-	if got := countEvents(t, f.db); got != 1 {
+	if got := countEvents(t, f.cell); got != 1 {
 		t.Errorf("events = %d, want 1", got)
 	}
 }

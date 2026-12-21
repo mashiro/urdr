@@ -55,6 +55,10 @@ type commandTrace struct {
 	replayed  bool
 	denied    bool
 	stale     bool
+	attempts  int
+	cached    bool
+	token     string
+	version   uint64
 }
 
 func (t *telemetry) startCommand(ctx context.Context, name string, stream store.StreamRef) (context.Context, commandTrace) {
@@ -64,7 +68,7 @@ func (t *telemetry) startCommand(ctx context.Context, name string, stream store.
 	return ctx, commandTrace{telemetry: t, name: name, started: started, span: span}
 }
 
-func (c commandTrace) outcome(err error) string {
+func (c *commandTrace) outcome(err error) string {
 	switch {
 	case c.replayed:
 		return "replayed"
@@ -81,10 +85,20 @@ func (c commandTrace) outcome(err error) string {
 	}
 }
 
-func (c commandTrace) end(ctx context.Context, err error) {
+func (c *commandTrace) recordResult(result string) {
+	c.span.SetAttributes(
+		attribute.String("urdr.outcome", result),
+		attribute.Int64("urdr.version", int64(c.version)),
+		attribute.String("urdr.token", c.token),
+		attribute.Int("urdr.attempts", c.attempts),
+		attribute.Bool("urdr.cached", c.cached),
+	)
+}
+
+func (c *commandTrace) end(ctx context.Context, err error) {
 	result := c.outcome(err)
 	if c.span.IsRecording() {
-		c.span.SetAttributes(attribute.String("urdr.outcome", result))
+		c.recordResult(result)
 		if err != nil && !c.stale && !engine.IsDecision(connect.CodeOf(err)) {
 			fail(c.span, err)
 		}
@@ -93,25 +107,6 @@ func (c commandTrace) end(ctx context.Context, err error) {
 	attrs := metric.WithAttributes(attribute.String("urdr.command", c.name), attribute.String("urdr.outcome", result))
 	c.telemetry.commands.Add(ctx, 1, attrs)
 	c.telemetry.duration.Record(ctx, time.Since(c.started).Seconds(), attrs)
-}
-
-func recordCommandResult[S any](span trace.Span, res *engine.Result[S], generated []bool) {
-	if !span.IsRecording() {
-		return
-	}
-	refs := res.Streams
-	if generated[0] {
-		span.SetAttributes(streamAttr(refs[0].String()))
-	}
-	if len(refs) == 2 && generated[1] {
-		span.SetAttributes(attribute.String("urdr.stream.other", refs[1].String()))
-	}
-	span.SetAttributes(
-		attribute.Int64("urdr.version", int64(res.Versions[0])),
-		attribute.String("urdr.token", res.Token),
-		attribute.Int("urdr.attempts", res.Attempts),
-		attribute.Bool("urdr.cached", res.Cached),
-	)
 }
 
 // endReaction counts successful events individually and a failed batch once.
@@ -148,8 +143,8 @@ func ended(ctx context.Context, span trace.Span) (context.Context, func(error)) 
 	}
 }
 
-func eventKeyAttr(key store.EventKey) attribute.KeyValue {
-	return attribute.String("urdr.event_key", key.String())
+func eventKeyAttr(position string) attribute.KeyValue {
+	return attribute.String("urdr.event_key", position)
 }
 
 // traceparent formats the W3C traceparent header for the span in ctx using a

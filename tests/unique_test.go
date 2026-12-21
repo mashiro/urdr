@@ -40,10 +40,10 @@ func TestUniqueClaimConflictAndLookup(t *testing.T) {
 	}
 
 	// Duplicate claim by another stream fails with AlreadyExists and appends no event.
-	before := countEvents(t, f.db)
+	before := countEvents(t, f.cell)
 	_, err = f.open.Execute(ctx, openReq("b", "alice@example.com"))
 	wantCode(t, err, connect.CodeAlreadyExists)
-	if after := countEvents(t, f.db); after != before {
+	if after := countEvents(t, f.cell); after != before {
 		t.Errorf("events = %d after duplicate unique claim, want %d", after, before)
 	}
 	if owner, ok, err := emails.Lookup(ctx, "alice@example.com"); err != nil || !ok || owner != "a" {

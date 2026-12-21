@@ -6,9 +6,7 @@
 //	  option (urdr.v1.command) = {stream_id: "cart_id", command_id: "command_id"};
 //	}
 //
-// The stream_id getter also selects the database on urdr.NewCluster.
-// A retryable cluster command must supply this ID even with new_id.
-// The generated query and command bindings are independent of placement.
+// Retrying a command uses the same ordered stream IDs and command ID.
 //
 // For each service with commands it writes, in the service's Go package,
 // for each command:
@@ -562,7 +560,7 @@ func genCommand1(g *protogen.GeneratedFile, c command, idDoc, streamGetter, opts
 	option := g.QualifiedGoIdent(urdrPkg.Ident("CommandOption"))
 	g.P("// New", c.service.GoName, m.GoName, "Command binds ", m.Input.GoIdent.GoName, " to the stream and the handler: the stream id is")
 	g.P(idDoc, ". urdrOpts are the command's other options.")
-	g.P("// The same binding works with urdr.Connect. Supply a stable stream ID for retries.")
+	g.P("// The same binding works with urdr.New. Supply a stable stream ID for retries.")
 	g.P("// Use ExecuteSpeculative only for pure decisions that can be discarded on replay.")
 	g.P("func New", c.service.GoName, m.GoName, "Command[S ", state, "[S, E], E ", msg, "](urdrStream *", urdrPkg.Ident("Stream"), "[S, E], urdrDecide ",
 		urdrPkg.Ident("Decide"), "[S, E, *", req, "], urdrOpts ...", option, "[*", req, "]) *", urdrPkg.Ident("Command"), "[S, *", req, "] {")
