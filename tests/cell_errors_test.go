@@ -1,12 +1,13 @@
 package urdr_test
 
 import (
-	"connectrpc.com/connect/v2/connectproto"
 	"context"
 	"errors"
-	"google.golang.org/protobuf/proto"
 	"net/http/httptest"
 	"testing"
+
+	"connectrpc.com/connect/v2/connectproto"
+	"google.golang.org/protobuf/proto"
 
 	"connectrpc.com/connect/v2"
 	"connectrpc.com/connect/v2/connecthttp"
@@ -115,7 +116,7 @@ func TestCellCommandErrors(t *testing.T) {
 			}
 			call := func(name string, want connect.Code, r *testv1.OpenRequest) {
 				_, err := client.Open(ctx, r)
-				if connect.CodeOf(err) != want && !(want == 0 && err == nil) {
+				if connect.CodeOf(err) != want && (want != 0 || err != nil) {
 					t.Errorf("%s: got %v (%v), want %v", name, connect.CodeOf(err), err, want)
 				}
 			}

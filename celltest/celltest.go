@@ -3,10 +3,11 @@ package celltest
 
 import (
 	"fmt"
-	"google.golang.org/protobuf/proto"
 	"strings"
 	"testing"
 	"time"
+
+	"google.golang.org/protobuf/proto"
 
 	"connectrpc.com/connect/v2"
 	"github.com/mashiro/urdr"

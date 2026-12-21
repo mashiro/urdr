@@ -1,10 +1,11 @@
 package urdr_test
 
 import (
-	"github.com/mashiro/urdr"
-	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"strconv"
 	"testing"
+
+	"github.com/mashiro/urdr"
+	v "github.com/mashiro/urdr/gen/urdr/v1"
 )
 
 // Even a page of legal events can exceed the RPC message limit.

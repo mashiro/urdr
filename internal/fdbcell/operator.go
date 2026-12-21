@@ -5,8 +5,9 @@ package fdbcell
 import (
 	"bytes"
 	"context"
-	"github.com/mashiro/urdr/internal/cellatomic"
 	"slices"
+
+	"github.com/mashiro/urdr/internal/cellatomic"
 
 	"connectrpc.com/connect/v2"
 	"github.com/apple/foundationdb/bindings/go/src/fdb"

@@ -3,9 +3,10 @@ package urdrtest
 import (
 	"cmp"
 	"context"
-	"github.com/mashiro/urdr/internal/cellatomic"
 	"slices"
 	"strings"
+
+	"github.com/mashiro/urdr/internal/cellatomic"
 
 	"connectrpc.com/connect/v2"
 	v "github.com/mashiro/urdr/gen/urdr/v1"

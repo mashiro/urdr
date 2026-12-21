@@ -3,9 +3,10 @@ package postgres
 import (
 	"context"
 	"errors"
-	"github.com/mashiro/urdr/internal/cellatomic"
 	"slices"
 	"time"
+
+	"github.com/mashiro/urdr/internal/cellatomic"
 
 	"connectrpc.com/connect/v2"
 	v "github.com/mashiro/urdr/gen/urdr/v1"

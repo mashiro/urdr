@@ -4,10 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"github.com/mashiro/urdr/internal/cellatomic"
 	"slices"
 	"sync/atomic"
 	"time"
+
+	"github.com/mashiro/urdr/internal/cellatomic"
 
 	"connectrpc.com/connect/v2"
 	"github.com/jackc/pgx/v5"
