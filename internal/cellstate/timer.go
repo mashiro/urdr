@@ -41,7 +41,8 @@ func NextAttempt(key string) time.Time {
 	return time.UnixMicro(micros)
 }
 
-func writeTimer(ctx context.Context, c Storage, j int, key string, n int64, old, next Timer, changes ...*v.StateChange) error {
+// WriteTimer conditionally updates a timer and its due index together.
+func WriteTimer(ctx context.Context, c Storage, j int, key string, n int64, old, next Timer, changes ...*v.StateChange) error {
 	if next.Schedule == nil && next.Position == "" {
 		changes = append(changes, Delete(key, n))
 	} else {
@@ -81,7 +82,7 @@ func ChangeTimer(ctx context.Context, c Storage, name, pos string, at time.Time,
 				return nil
 			}
 		}
-		err = writeTimer(ctx, c, j, key, n, old, next)
+		err = WriteTimer(ctx, c, j, key, n, old, next)
 		if connect.CodeOf(err) != connect.CodeAborted {
 			return err
 		}
@@ -92,7 +93,7 @@ func ChangeTimer(ctx context.Context, c Storage, name, pos string, at time.Time,
 func Schedule(ctx context.Context, c Storage, sc store.Scheduled) error {
 	key := "timer//" + sc.Key
 	sc.Next = sc.Due
-	err := writeTimer(ctx, c, TimerShard(c, key), key, 0, Timer{}, Timer{Schedule: &sc})
+	err := WriteTimer(ctx, c, TimerShard(c, key), key, 0, Timer{}, Timer{Schedule: &sc})
 	if connect.CodeOf(err) == connect.CodeAborted {
 		return nil
 	}
@@ -137,7 +138,7 @@ func cancel(ctx context.Context, c Storage, sc store.Scheduled, actor *string) e
 		if actor != nil {
 			audit = append(audit, Instant(j, store.RequestUnschedule, sc.Key, "", *actor))
 		}
-		err = writeTimer(ctx, c, j, key, n, old, next, audit...)
+		err = WriteTimer(ctx, c, j, key, n, old, next, audit...)
 		if connect.CodeOf(err) != connect.CodeAborted {
 			return err
 		}
@@ -214,7 +215,7 @@ func FireDue(ctx context.Context, c Storage, j int, poller string, observe func(
 		sc.Next = sc.Claim
 		claim := old
 		claim.Schedule = &sc
-		err = writeTimer(ctx, c, j, key, n, old, claim)
+		err = WriteTimer(ctx, c, j, key, n, old, claim)
 		if connect.CodeOf(err) == connect.CodeAborted {
 			continue
 		}
@@ -234,7 +235,7 @@ func FireDue(ctx context.Context, c Storage, j int, poller string, observe func(
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		err = writeTimer(ctx, c, j, key, n+1, claim, next)
+		err = WriteTimer(ctx, c, j, key, n+1, claim, next)
 		if err != nil && connect.CodeOf(err) != connect.CodeAborted {
 			return err
 		}
