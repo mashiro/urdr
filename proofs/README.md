@@ -34,7 +34,7 @@ configuration to run and specifies the expected invariant for each negative
 control. The 34 configurations comprise 14 ordinary checks and 20 expected
 violations, including the two previous regressions. All Go tests must pass.
 
-The manifest pins the reviewed source revision, including the tagged FDB gateway.
+The manifest pins the reviewed source revision, including the FDB gateway.
 If local edits differ, reproduce the committed tree without touching the
 checkout. With TLA_JAR and the tool paths already exported, run the following
 from the root of this commit.

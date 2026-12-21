@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# Check production dependencies before installing the native client.
+set -euo pipefail
+packages=$(go list -f '{{if or .GoFiles .CgoFiles}}{{.ImportPath}} {{join .Deps " "}}{{end}}' ./... | awk '
+    {
+        pg = / github.com\/jackc\/pgx\//
+        fdb = / github.com\/apple\/foundationdb\//
+        if (fdb && / github.com\/mashiro\/urdr\/store\/postgres( |$)/) {
+            print $1 " depends on both storage adapters" > "/dev/stderr"
+            exit 1
+        }
+        # The Fleet test stores events in FoundationDB and audits projections in PostgreSQL.
+        if (pg && fdb && $1 != "github.com/mashiro/urdr/tools/fleet/fdbload") {
+            print $1 " depends on both database clients" > "/dev/stderr"
+            exit 1
+        }
+        if ($1 !~ /^github.com\/mashiro\/urdr\/(internal\/fdbcell|store\/foundationdb|run\/foundationdb|tools\/fleet\/fdbload)$/) {
+            if (fdb) {
+                print $1 " unexpectedly depends on FoundationDB" > "/dev/stderr"
+                exit 1
+            }
+            print $1
+        }
+    }')
+echo "$packages" | CGO_ENABLED=0 xargs go build

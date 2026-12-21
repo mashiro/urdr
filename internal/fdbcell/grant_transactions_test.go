@@ -1,5 +1,3 @@
-//go:build fdb
-
 package fdbcell
 
 import (
@@ -11,6 +9,7 @@ import (
 	"github.com/mashiro/urdr"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/cellstate"
+	"github.com/mashiro/urdr/internal/fdbtest"
 	load "github.com/mashiro/urdr/internal/gen/urdrtest/load/v1"
 	"github.com/mashiro/urdr/internal/loadcart"
 	"github.com/mashiro/urdr/internal/logposition"
@@ -41,6 +40,7 @@ func (c countedGrants) GetState(ctx context.Context, r *v.GetStateRequest) (*v.G
 }
 
 func TestGrantTransactionCount(t *testing.T) {
+	fdbtest.RequireClusters(t)
 	for _, state := range []string{"healthy", "failure", "skip", "both"} {
 		t.Run(state, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)

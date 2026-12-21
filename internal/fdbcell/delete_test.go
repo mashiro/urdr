@@ -1,5 +1,3 @@
-//go:build fdb
-
 package fdbcell
 
 import (
@@ -8,10 +6,12 @@ import (
 	"connectrpc.com/connect/v2"
 	"github.com/apple/foundationdb/bindings/go/src/fdb"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/internal/fdbtest"
 	"github.com/mashiro/urdr/store"
 )
 
 func TestDeleteTombstoneAudit(t *testing.T) {
+	fdbtest.RequireClusters(t)
 	ctx := t.Context()
 	open := func() *gateway {
 		g, err := openCart("/tmp/4500.cluster", "delete-audit", "delete-audit")
@@ -85,6 +85,7 @@ func TestDeleteTombstoneAudit(t *testing.T) {
 }
 
 func TestDeleteTupleBoundary(t *testing.T) {
+	fdbtest.RequireClusters(t)
 	g, err := openCart("/tmp/4500.cluster", "tuple-delete", "tuple-delete")
 	if err != nil {
 		t.Fatal(err)

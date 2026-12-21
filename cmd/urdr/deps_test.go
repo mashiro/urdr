@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-// The generic cluster server needs PostgreSQL and no business types.
+// The operations CLI needs neither database drivers nor business types.
 func TestTheCommandLinksOnlyClusterDependencies(t *testing.T) {
 	t.Parallel()
 	out, err := exec.CommandContext(t.Context(), "go", "list", "-deps", ".").Output()
@@ -19,6 +19,7 @@ func TestTheCommandLinksOnlyClusterDependencies(t *testing.T) {
 		t.Fatalf("go list -deps: %v", err)
 	}
 	forbidden := []string{
+		"github.com/jackc/pgx", "github.com/apple/foundationdb",
 		urdrModule + "/examples", urdrModule + "/internal/gen/urdrtest",
 		"modernc.org/sqlite",
 		"github.com/go-sql-driver/mysql",

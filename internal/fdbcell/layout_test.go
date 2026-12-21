@@ -1,5 +1,3 @@
-//go:build fdb
-
 package fdbcell
 
 import (
@@ -9,6 +7,7 @@ import (
 
 	"github.com/apple/foundationdb/bindings/go/src/fdb"
 	"github.com/apple/foundationdb/bindings/go/src/fdb/tuple"
+	"github.com/mashiro/urdr/internal/fdbtest"
 	"github.com/mashiro/urdr/store"
 )
 
@@ -29,6 +28,7 @@ func TestLayoutShardPrefix(t *testing.T) {
 }
 
 func TestLayoutRejects17(t *testing.T) {
+	fdbtest.RequireClusters(t)
 	const file = "/tmp/4500.cluster"
 	g, err := Open(file, "old-layout", "old-source", 2, "cart")
 	if err != nil {
@@ -48,6 +48,7 @@ func TestLayoutRejects17(t *testing.T) {
 }
 
 func TestLayoutAuditLanePages(t *testing.T) {
+	fdbtest.RequireClusters(t)
 	g, err := Open("/tmp/4500.cluster", "lane-pages", "lane-pages", 3, "cart")
 	if err != nil {
 		t.Fatal(err)

@@ -1,5 +1,3 @@
-//go:build fdb
-
 package main
 
 import (
@@ -83,7 +81,7 @@ func TestNative(t *testing.T) {
 		for {
 			resp, e := http.Get("http://" + addr + "/readyz")
 			if e == nil {
-				resp.Body.Close()
+				_ = resp.Body.Close()
 				break
 			}
 			if ctx.Err() != nil {

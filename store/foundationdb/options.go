@@ -1,8 +1,6 @@
 // Package foundationdb provides a sharded cluster client for FoundationDB.
 //
-// Open and OpenWithOptions need the fdb build tag and the native
-// FoundationDB client. Option and its constructors are plain Go, so code
-// built without the tag can name them, for example in backend.FoundationDB.
+// It requires cgo and the native FoundationDB client.
 package foundationdb
 
 import "time"

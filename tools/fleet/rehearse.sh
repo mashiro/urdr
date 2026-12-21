@@ -24,7 +24,7 @@ HASH
         -v "$FDB_ARM:/assets:ro" -e client="$client" -v "$PWD:/repo:ro" -v "$OUT:/out" -v "$(go env GOMODCACHE):/go/pkg/mod:ro" \
         -w /repo -e GOPROXY=off -e GOSUMDB=off -e GOCACHE=/out/cache golang:1.27.5 sh -ec '
 dpkg-deb -x "/assets/$client" / && ldconfig
-go build -mod=readonly -tags=fdb -o /out/fdbload ./tools/fleet/fdbload'
+go build -mod=readonly -o /out/fdbload ./tools/fleet/fdbload'
     rm -rf "$OUT/evidence"
     mkdir "$OUT/evidence"
     docker run --rm --platform linux/arm64 --network none --pull=never --cpus=6 --memory=6g --user postgres \

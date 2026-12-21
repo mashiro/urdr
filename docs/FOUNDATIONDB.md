@@ -1,9 +1,15 @@
 # FoundationDB domains and shards
 
-Build with `go build -tags=fdb`, cgo enabled and FoundationDB 8.0.1
-C headers and client library installed. Use the matching server and
-[Go binding](https://github.com/apple/foundationdb/tree/8.0.1/bindings/go)
-pinned in go.mod. Ordinary builds and PostgreSQL Apps need none of these.
+Building either FoundationDB package or checking the entire repository
+requires cgo, a C compiler, the C headers and the native client library.
+Install the [FoundationDB 8.0.1 client package](https://github.com/apple/foundationdb/releases/tag/8.0.1)
+for your platform. On macOS the package supplies the headers under
+`/usr/local/include/foundationdb` and `libfdb_c.dylib` under `/usr/local/lib`.
+On a disposable Debian or Ubuntu runner, `sudo scripts/install-fdb-client`
+verifies the client package against the [pinned hashes](../tools/fleet/fdb-release.sh)
+and installs its files. The client library must also be available at runtime.
+Use the matching server and [Go binding](https://github.com/apple/foundationdb/tree/8.0.1/bindings/go)
+pinned in go.mod. The CLI and PostgreSQL applications need none of these.
 
 The 8.0.1 binding supports API versions 200 through 800. The client
 and its C placement probe retain API 740 to preserve process-wide
@@ -18,14 +24,12 @@ The Go binding caches database handles by cluster file. Use a dedicated
 cluster file because Open sets a five-second transaction timeout and a
 retry limit of 20 on that handle. Reuse the client across requests.
 
-For [startup through package backend](API.md#choosing-a-database-at-startup),
-`backend.FoundationDB.Open` forwards `Options` to `foundationdb.OpenWithOptions`
-and passes the client to `urdr.New`. Set `WithOutcomeRetention`
-and `WithMaxGrantAge` from the foundationdb package there; the options
-build without the tag. PostgreSQL takes `postgres.WithOutcomeRetention`
-with the same meaning. Without the tag, `backend.FoundationDB.Open`
-returns an error wrapping `errors.ErrUnsupported`. `App.Close` cancels queue
-watches and leaves the shared handle and domain binding intact. The App supports reactions, steps,
+For [application startup](API.md#choosing-a-database-at-startup), use
+`run/foundationdb.Open` or pass a configured `Driver.Open` method.
+Set `Driver.Options` with `WithOutcomeRetention` and `WithMaxGrantAge`
+from `store/foundationdb`. The runner closes the Cell after the App,
+canceling queue watches and leaving the shared handle and binding intact.
+The App supports reactions, steps,
 timers and the admin service. The standalone console reads the Cell
 registry and its durable operator requests.
 
@@ -73,11 +77,11 @@ See [TestTasks and TestRelayAndSaga](../store/foundationdb/client_test.go) for
 two writers, a lost response, a cold `State` read, `Observe`, `ObserveTo`,
 cross-stream sagas with `SendDelivery` and `Delivery.EffectKey`, broker outbox
 relays (`NewRelay`, `Publish`, `Relay.Await`), `Run`, `Await`, `App.Status`,
-`urdrtest.Settle`, and `foundationdb.Audit`. To serve that same domain over HTTP, build
-`go build -tags=fdb ./cmd/urdr` with the native client and use
-[`urdr server`](API.md#independent-storage-service). A client of that
-server needs no FoundationDB binding. The server verifies the domain before
-serving. Closing the cell keeps the shared database handle alive.
+`urdrtest.Settle`, and `foundationdb.Audit`. To serve that same domain over HTTP,
+[mount `cluster.Handler(client)`](API.md#independent-storage-service)
+after migration. A client of that server needs no FoundationDB binding.
+`Open` verifies the domain before serving. Closing the Cell keeps the
+shared database handle alive.
 
 The returned `urdr.Cell` implements all
 `ClusterService` operations directly (`ReadHistory`, `ReadStreamPage`,

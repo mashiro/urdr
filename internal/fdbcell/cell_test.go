@@ -1,5 +1,3 @@
-//go:build fdb
-
 package fdbcell
 
 import (
@@ -17,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/fdbcell/history"
+	"github.com/mashiro/urdr/internal/fdbtest"
 	"github.com/mashiro/urdr/store"
 	"google.golang.org/protobuf/proto"
 )
@@ -41,6 +40,7 @@ func openCart(path, domain, source string) (*gateway, error) {
 }
 
 func TestCells(t *testing.T) {
+	fdbtest.RequireClusters(t)
 	a, err := openCart("/tmp/4500.cluster", "left", "A")
 	if err != nil {
 		t.Fatal(err)
@@ -90,6 +90,7 @@ func decision(id, key string, expected uint64, n int) *v.CommitDecisionRequest {
 }
 
 func TestPacket(t *testing.T) {
+	fdbtest.RequireClusters(t)
 	ctx := t.Context()
 	g, e := openCart("/tmp/4500.cluster", "packet", "packet")
 	if e != nil {
@@ -126,6 +127,7 @@ func TestPacket(t *testing.T) {
 }
 
 func TestRecovery(t *testing.T) {
+	fdbtest.RequireClusters(t)
 	ctx := t.Context()
 	clk := newTestClock(time.Now())
 	reopen := func() *gateway {
@@ -215,6 +217,7 @@ func TestRecovery(t *testing.T) {
 
 // TestIndependentBindings shows the limit of database-local ownership.
 func TestIndependentBindings(t *testing.T) {
+	fdbtest.RequireClusters(t)
 	for _, path := range []string{"/tmp/4500.cluster", "/tmp/4501.cluster"} {
 		g, err := openCart(path, "duplicated", "duplicated")
 		if err != nil {
@@ -227,6 +230,7 @@ func TestIndependentBindings(t *testing.T) {
 }
 
 func TestConcurrentReplay(t *testing.T) {
+	fdbtest.RequireClusters(t)
 	g, e := openCart("/tmp/4500.cluster", "replay", "replay")
 	if e != nil {
 		t.Fatal(e)
@@ -271,6 +275,7 @@ func TestConcurrentReplay(t *testing.T) {
 }
 
 func TestSourceScope(t *testing.T) {
+	fdbtest.RequireClusters(t)
 	ctx := t.Context()
 	db, e := pgxpool.New(ctx, "host=/var/run/postgresql user=postgres dbname=postgres")
 	if e != nil {
@@ -322,6 +327,7 @@ func TestSourceScope(t *testing.T) {
 }
 
 func TestAuditRenewal(t *testing.T) {
+	fdbtest.RequireClusters(t)
 	ctx := t.Context()
 	g, err := Open("/tmp/4500.cluster", "renew", "renew", 2, "cart")
 	if err != nil {
@@ -353,6 +359,7 @@ func TestAuditRenewal(t *testing.T) {
 }
 
 func TestTypedPacket(t *testing.T) {
+	fdbtest.RequireClusters(t)
 	ctx := t.Context()
 	open := func() *gateway {
 		g, e := Open("/tmp/4500.cluster", "typed-packet", "packet-source", 1, "task", "cart")
@@ -440,6 +447,7 @@ func TestTypedPacket(t *testing.T) {
 }
 
 func TestShardBoundary(t *testing.T) {
+	fdbtest.RequireClusters(t)
 	const file = "/tmp/4500.cluster"
 	for _, n := range []int{-1, 0, 257} {
 		if _, e := Open(file, "bounds", "bounds", n, "cart"); e == nil {
@@ -492,6 +500,7 @@ func TestShardBoundary(t *testing.T) {
 }
 
 func TestCommitDecisionContextAndValidation(t *testing.T) {
+	fdbtest.RequireClusters(t)
 	ctx := t.Context()
 	g, err := openCart("/tmp/4500.cluster", "ctx-val", "ctx-val")
 	if err != nil {
@@ -540,6 +549,7 @@ func TestCommitDecisionContextAndValidation(t *testing.T) {
 }
 
 func TestAuditIncrementalMonotonicAndHalt(t *testing.T) {
+	fdbtest.RequireClusters(t)
 	ctx := t.Context()
 	base := time.Now().Truncate(time.Microsecond)
 	clk := newTestClock(base)
@@ -666,6 +676,7 @@ func TestAuditIncrementalMonotonicAndHalt(t *testing.T) {
 }
 
 func TestHistoryReverseRenewAndReplay(t *testing.T) {
+	fdbtest.RequireClusters(t)
 	ctx := t.Context()
 	base := time.Now().Truncate(time.Microsecond)
 	clk := newTestClock(base)
@@ -766,6 +777,7 @@ func TestHistoryReverseRenewAndReplay(t *testing.T) {
 }
 
 func TestSnapshotPersistence(t *testing.T) {
+	fdbtest.RequireClusters(t)
 	ctx := t.Context()
 	g, err := Open("/tmp/4501.cluster", "snap-238", "snap-238", 2, "cart")
 	if err != nil {
@@ -828,6 +840,7 @@ func TestSnapshotPersistence(t *testing.T) {
 }
 
 func TestOutcomeRetentionAndPurge(t *testing.T) {
+	fdbtest.RequireClusters(t)
 	ctx := t.Context()
 	base := time.Now().Truncate(time.Second)
 	clk := newTestClock(base)
@@ -927,6 +940,7 @@ func TestOutcomeRetentionAndPurge(t *testing.T) {
 }
 
 func TestGroupCommitIsolatesStreamCorruption(t *testing.T) {
+	fdbtest.RequireClusters(t)
 	ctx := t.Context()
 	g, err := Open("/tmp/4500.cluster", "group-isolate", "group-isolate", 2, "cart")
 	if err != nil {
@@ -953,6 +967,7 @@ func TestGroupCommitIsolatesStreamCorruption(t *testing.T) {
 }
 
 func TestRenewGrantMaxAgeCap(t *testing.T) {
+	fdbtest.RequireClusters(t)
 	ctx := t.Context()
 	base := time.Now().Truncate(time.Second)
 	clk := newTestClock(base)
@@ -984,6 +999,7 @@ func TestRenewGrantMaxAgeCap(t *testing.T) {
 }
 
 func TestOperatorReadsDuringAuditHalt(t *testing.T) {
+	fdbtest.RequireClusters(t)
 	ctx := t.Context()
 	g, err := openCart("/tmp/4500.cluster", "audit-inspection", "audit-inspection")
 	if err != nil {

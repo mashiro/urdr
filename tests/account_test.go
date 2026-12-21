@@ -11,7 +11,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/mashiro/urdr"
-	"github.com/mashiro/urdr/backend"
 	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
 	"github.com/mashiro/urdr/store"
@@ -112,7 +111,7 @@ func testCellStore(t *testing.T, shards int, retention time.Duration, opts ...po
 		c = urdrtest.NewClusterWithOptions(urdrtest.ClusterOptions{Shards: shards, OutcomeRetention: retention}, accountTypes...)
 	case "foundationdb":
 		id := "test-" + rand.Text()
-		c, err = backend.FoundationDB{ClusterFile: os.Getenv("URDR_TEST_FDB_CLUSTER_FILE"), Domain: id, Source: id, Shards: shards, StreamTypes: accountTypes, Options: []foundationdb.Option{foundationdb.WithOutcomeRetention(retention)}}.OpenCell(t.Context())
+		c, err = foundationdb.OpenWithOptions(os.Getenv("URDR_TEST_FDB_CLUSTER_FILE"), id, id, shards, accountTypes, foundationdb.WithOutcomeRetention(retention))
 	case "postgres", "":
 		c, err = postgres.NewCell(t.Context(), pool, accountTypes, postgres.WithShards(shards), postgres.WithOutcomeRetention(retention))
 	default:

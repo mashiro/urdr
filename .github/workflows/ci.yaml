@@ -69,6 +69,8 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-${{ steps.tools.outputs.hash }}-${{ hashFiles('compose.yaml', 'go.mod', 'go.sum', 'admin/web/package-lock.json') }}-
             ${{ runner.os }}-${{ steps.tools.outputs.hash }}-
+      - run: scripts/check-database-deps
+      - run: sudo scripts/install-fdb-client
       - run: mise run test:fleet
       - run: mise run check
       # A run restores the last saved cache and adds to it, so a cache saved

@@ -1,5 +1,3 @@
-//go:build fdb
-
 package foundationdb_test
 
 import (
@@ -16,6 +14,7 @@ import (
 	task "github.com/mashiro/urdr/examples/starter/gen/tasks/v1"
 	"github.com/mashiro/urdr/examples/starter/tasks"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/internal/fdbtest"
 	load "github.com/mashiro/urdr/internal/gen/urdrtest/load/v1"
 	"github.com/mashiro/urdr/internal/loadcart"
 	"github.com/mashiro/urdr/publish"
@@ -43,6 +42,7 @@ func (c *interrupted) CommitDecision(ctx context.Context, req *v.CommitDecisionR
 }
 
 func TestTasks(t *testing.T) {
+	fdbtest.RequireClusters(t)
 	ctx, cancel := context.WithTimeout(urdr.WithActor(t.Context(), "owner"), 10*time.Second)
 	defer cancel()
 	open := func() urdr.Cell {
@@ -131,6 +131,7 @@ func TestTasks(t *testing.T) {
 }
 
 func TestDomain(t *testing.T) {
+	fdbtest.RequireClusters(t)
 	const file = "/tmp/4500.cluster"
 	for _, n := range []int{1, 2, 3, 256} {
 		t.Run(strconv.Itoa(n), func(t *testing.T) {
@@ -212,6 +213,7 @@ func (p *fdbMemPublisher) Publish(_ context.Context, msgs []publish.Message) err
 }
 
 func TestRelayAndSaga(t *testing.T) {
+	fdbtest.RequireClusters(t)
 	ctx, cancel := context.WithTimeout(urdr.WithCorrelationID(urdr.WithActor(t.Context(), "owner"), "fdb-corr"), 15*time.Second)
 	defer cancel()
 
@@ -238,7 +240,7 @@ func TestRelayAndSaga(t *testing.T) {
 		if d.ID == "src-taken" {
 			targetID = "mirror-taken"
 		}
-		if d.EffectKey("mirror") != d.EffectKey("mirror") {
+		if key := d.EffectKey("mirror"); key == "" || key != d.EffectKey("mirror") {
 			t.Errorf("non-deterministic EffectKey")
 		}
 		_, rej, err := create.SendDelivery(ctx, d, "mirror", task.CreateTaskRequest_builder{

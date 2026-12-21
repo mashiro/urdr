@@ -431,6 +431,22 @@ func TestAWrongCommandLineExitsWithUsage(t *testing.T) {
 	}
 }
 
+func TestServerConfiguration(t *testing.T) {
+	t.Parallel()
+	if cmd := (&cli{}).command().Command("server"); cmd != nil {
+		t.Fatal("the operations CLI still serves storage")
+	}
+	for _, args := range [][]string{
+		{"server", "--backend", "other", "--stream", "cart"},
+		{"server", "--backend", "postgres"},
+		{"server", "--backend", "foundationdb", "--stream", "cart"},
+	} {
+		if code, _, stderr := urdr(t, args...); code == 0 {
+			t.Fatal(args, stderr)
+		}
+	}
+}
+
 func TestAnUnknownCommandExitsWithUrfaveCLIsCode(t *testing.T) {
 	t.Parallel()
 	for _, args := range [][]string{{"nothing"}, {"help", "nothing"}} {

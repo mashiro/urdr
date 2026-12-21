@@ -1,5 +1,3 @@
-//go:build fdb
-
 package fdbcell
 
 import (
@@ -12,6 +10,7 @@ import (
 
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/cellatomic"
+	"github.com/mashiro/urdr/internal/fdbtest"
 	"github.com/mashiro/urdr/store"
 )
 
@@ -44,6 +43,7 @@ func (db *claimCounts) Transact(f func(fdb.Transaction) (any, error)) (any, erro
 }
 
 func TestUniqueOperationCounts(t *testing.T) {
+	fdbtest.RequireClusters(t)
 	ctx := t.Context()
 	name := rand.Text()
 	g, err := openCart("/tmp/4500.cluster", name, name)
@@ -73,6 +73,7 @@ func TestUniqueOperationCounts(t *testing.T) {
 }
 
 func TestUniqueSweepRestart(t *testing.T) {
+	fdbtest.RequireClusters(t)
 	ctx := t.Context()
 	name := rand.Text()
 	g, err := openCart("/tmp/4500.cluster", name, name)

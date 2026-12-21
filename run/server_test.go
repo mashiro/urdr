@@ -1,4 +1,4 @@
-package main
+package run_test
 
 import (
 	"context"
@@ -12,18 +12,22 @@ import (
 
 	tasksv1 "github.com/mashiro/urdr/examples/starter/gen/tasks/v1"
 	"github.com/mashiro/urdr/examples/starter/gen/tasks/v1/tasksv1connect"
+	"github.com/mashiro/urdr/examples/starter/tasks"
 	"github.com/mashiro/urdr/run"
+	"github.com/mashiro/urdr/run/postgres"
+	pg "github.com/mashiro/urdr/store/postgres"
 	"github.com/mashiro/urdr/store/postgres/postgrestest"
 )
 
 func TestRunPostgres(t *testing.T) {
 	t.Setenv("DATABASE_URL", postgrestest.Pool(t).Config().ConnString())
-	exerciseRun(t)
+	exerciseRun(t, postgres.Driver{Options: []pg.Option{pg.WithOutcomeRetention(7 * 24 * time.Hour)}}.Open)
 }
 
 // exerciseRun runs the server as the environment configures it, creates a
 // task over Connect, reads it back, and stops the server.
-func exerciseRun(t *testing.T) {
+func exerciseRun(t *testing.T, open run.OpenCell) {
+	cfg := run.Config{Open: open, StreamTypes: []string{"task"}, App: tasks.New, CORS: true}
 	t.Helper()
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -40,7 +44,7 @@ func exerciseRun(t *testing.T) {
 	defer cancel()
 	serving, stop := context.WithCancel(ctx)
 	done := make(chan error, 1)
-	go func() { done <- run.Run(serving, config()); close(done) }()
+	go func() { done <- run.Run(serving, cfg); close(done) }()
 	defer func() {
 		stop()
 		select {

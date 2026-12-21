@@ -1,5 +1,3 @@
-//go:build fdb
-
 package urdr_test
 
 import (
@@ -12,6 +10,7 @@ import (
 	"github.com/mashiro/urdr"
 	"github.com/mashiro/urdr/celltest"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/internal/fdbtest"
 	load "github.com/mashiro/urdr/internal/gen/urdrtest/load/v1"
 	"github.com/mashiro/urdr/internal/loadcart"
 	"github.com/mashiro/urdr/store/foundationdb"
@@ -39,6 +38,7 @@ func (c *clientProbe) CommitDecision(ctx context.Context, r *v.CommitDecisionReq
 }
 
 func TestCellClient(t *testing.T) {
+	fdbtest.RequireClusters(t)
 	open := func() (*clientProbe, *urdr.Command[loadcart.State, *load.AddItemRequest]) {
 		g, e := foundationdb.Open("/tmp/4500.cluster", "client", "client", 2, "cart")
 		if e != nil {
@@ -82,6 +82,7 @@ func TestCellClient(t *testing.T) {
 }
 
 func TestFoundationDBCell(t *testing.T) {
+	fdbtest.RequireClusters(t)
 	testCell(t, func(t *testing.T) urdr.Cell {
 		name := urdr.NewID()
 		c, err := foundationdb.Open("/tmp/4500.cluster", name, name, 4, "cart")
@@ -93,6 +94,7 @@ func TestFoundationDBCell(t *testing.T) {
 }
 
 func TestFoundationDBAtomicAudit(t *testing.T) {
+	fdbtest.RequireClusters(t)
 	name := urdr.NewID()
 	c, err := foundationdb.Open("/tmp/4500.cluster", name, name, 4, "cart")
 	if err != nil {
@@ -105,6 +107,7 @@ func TestFoundationDBAtomicAudit(t *testing.T) {
 }
 
 func TestFoundationDBCellPauseBounded(t *testing.T) {
+	fdbtest.RequireClusters(t)
 	name := urdr.NewID()
 	c, err := foundationdb.Open("/tmp/4500.cluster", name, name, 256, "cart")
 	if err != nil {
