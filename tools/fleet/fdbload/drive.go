@@ -21,10 +21,11 @@ import (
 	"connectrpc.com/connect/v2/connecthttp"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/mashiro/urdr"
-	"github.com/mashiro/urdr/internal/fdbcell"
+	"github.com/mashiro/urdr/internal/fdbprobe"
 	load "github.com/mashiro/urdr/internal/gen/urdrtest/load/v1"
 	rpc "github.com/mashiro/urdr/internal/gen/urdrtest/load/v1/loadv1connect"
 	"github.com/mashiro/urdr/store"
+	"github.com/mashiro/urdr/store/foundationdb"
 	"github.com/mashiro/urdr/tools/fleet/internal/cluster"
 	"github.com/mashiro/urdr/tools/fleet/internal/drive"
 )
@@ -293,11 +294,16 @@ func (d *driver) run(ctx context.Context, file string, db *pgxpool.Pool) error {
 		tr.MaxIdleConns, tr.MaxIdleConnsPerHost = 0, d.lanes
 		d.clients = append(d.clients, rpc.NewLoadServiceClient(connect.NewClient(connecthttp.NewTransport(&http.Client{Transport: tr, Timeout: 10 * time.Second}, "http://"+addr))))
 	}
-	gateway, err := fdbcell.Open(file, domain, source, shards, "cart")
+	cell, err := foundationdb.Open(file, domain, source, shards, "cart")
 	if err != nil {
 		return err
 	}
-	d.store, d.sent, d.open, d.next = gateway, map[string]string{}, map[string]bool{}, d.base
+	defer cell.Close()
+	inspector, ok := cell.(fdbprobe.Inspector)
+	if !ok {
+		return fmt.Errorf("FoundationDB cell %T lacks Fleet diagnostics", cell)
+	}
+	d.store, d.sent, d.open, d.next = inspector, map[string]string{}, map[string]bool{}, d.base
 	if d.out == nil {
 		d.out = os.Stdout
 	}
@@ -338,7 +344,7 @@ func (d *driver) run(ctx context.Context, file string, db *pgxpool.Pool) error {
 			return e
 		}
 	}
-	var samples []fdbcell.Sample
+	var samples []fdbprobe.Sample
 	complete := true
 	for _, rate := range rates {
 		// Status rates are averages over the last seconds. Sample
@@ -381,7 +387,7 @@ func (d *driver) run(ctx context.Context, file string, db *pgxpool.Pool) error {
 			for i := len(slots) - 1; i >= 0 && len(samples) < 512; i-- {
 				s := slots[i]
 				if s.Token != "" {
-					samples = append(samples, fdbcell.Sample{Ref: store.StreamRef{Type: "cart", ID: s.ID}, CommandID: "app/once", Position: s.Token})
+					samples = append(samples, fdbprobe.Sample{Ref: store.StreamRef{Type: "cart", ID: s.ID}, CommandID: "app/once", Position: s.Token})
 				}
 			}
 		}
@@ -393,7 +399,7 @@ func (d *driver) run(ctx context.Context, file string, db *pgxpool.Pool) error {
 		return nil
 	}
 	if d.placement {
-		boundaries, owners, err := gateway.Placement(ctx, projection, samples)
+		boundaries, owners, err := inspector.Placement(ctx, projection, samples)
 		if err != nil {
 			return err
 		}

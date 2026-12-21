@@ -36,7 +36,7 @@ run_suite() {
     local required=(TestHandlerDecidesOnTheStreamsState)
     if [[ $1 == foundationdb ]]; then
         start_fdb
-        args=(-tags=fdb ./tests ./internal/fdbcell ./store/foundationdb . ./backend/...
+        args=(-tags=fdb ./tests ./store/foundationdb . ./backend/...
             ./examples/backend/... ./cmd/urdr ./tools/fleet/fdbload)
         required+=(TestRecovery TestSourceScope TestTypedPacket TestTasks TestFoundationDBCell
             TestFoundationDBRetention TestFoundationDB TestRunFoundationDB TestServerFoundationDB TestNative)
