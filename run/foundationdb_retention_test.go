@@ -22,6 +22,6 @@ func TestFoundationDBRetention(t *testing.T) {
 			options = append(options, foundationdb.WithOutcomeRetention(retention))
 		}
 		id := urdr.NewID()
-		return fdb.Driver{Options: options}.Open(t.Context(), fdbURL(file, id, id, 2), []string{"cart"})
+		return fdb.Driver{Options: options}.Open(t.Context(), fdbURL(file, id, id, 2))
 	}, 10*time.Second, 11*time.Second)
 }

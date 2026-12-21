@@ -14,7 +14,7 @@ func (c *Cluster) DeleteStream(ctx context.Context, r *v.DeleteStreamRequest) (*
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if err := cellatomic.CheckDelete(r, c.accepts); err != nil {
+	if err := cellatomic.CheckDelete(r); err != nil {
 		return nil, err
 	}
 	ref := cellatomic.Ref(r)

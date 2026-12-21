@@ -21,7 +21,7 @@ import (
 // serve leaves background work stopped until the test starts it.
 func serve(t *testing.T) (cartv1connect.CartServiceClient, *urdr.App) {
 	t.Helper()
-	app, server := cart.New(postgrestest.Open(t, "cart"))
+	app, server := cart.New(postgrestest.Open(t))
 	if err := app.Migrate(t.Context()); err != nil {
 		t.Fatal(err)
 	}

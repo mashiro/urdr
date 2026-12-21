@@ -44,12 +44,12 @@ func (d Driver) poolConfig(raw string) (*pgxpool.Config, error) {
 }
 
 // Open opens a PostgreSQL Cell with the default driver settings.
-func Open(ctx context.Context, raw string, types []string) (urdr.Cell, error) {
-	return Driver{}.Open(ctx, raw, types)
+func Open(ctx context.Context, raw string) (urdr.Cell, error) {
+	return Driver{}.Open(ctx, raw)
 }
 
 // Open validates the URL before creating a dedicated pool owned by the Cell.
-func (d Driver) Open(ctx context.Context, raw string, types []string) (cell urdr.Cell, err error) {
+func (d Driver) Open(ctx context.Context, raw string) (cell urdr.Cell, err error) {
 	cfg, err := d.poolConfig(raw)
 	if err != nil {
 		return nil, err
@@ -63,5 +63,5 @@ func (d Driver) Open(ctx context.Context, raw string, types []string) (cell urdr
 			pool.Close()
 		}
 	}()
-	return postgres.NewCell(ctx, pool, types, d.Options...)
+	return postgres.NewCell(ctx, pool, d.Options...)
 }

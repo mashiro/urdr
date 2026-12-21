@@ -2,8 +2,8 @@
 
 [Domain](Domain.tla) · [Cells](Cells.tla) · [Stamps](Stamps.tla) · [Results](../results.md) · [Model runner](../README.md)
 
-The [public client](../../docs/FOUNDATIONDB.md) binds a set of stream
-types and an initial shard count per domain. The [historical pair](../../docs/FDB_HISTORY.md)
+The [public client](../../docs/FOUNDATIONDB.md) binds a source ID and
+shard count per domain. The [historical pair](../../docs/FDB_HISTORY.md)
 motivated the local commit and replay tests. TestCellClient uses
 ExecuteSpeculative. TestNative runs the [Fleet workload](../../tools/fleet/README.md#foundationdb-workload)
 with an App, SQL receipts, a real subscriber, the warm-up gate and the
@@ -59,7 +59,7 @@ Run them in the container.
 
 | Safety check | Go path and witness |
 | --- | --- |
-| Cells.Bind and Pinned | Open atomically binds domain, layout 18, stream types, source and shard count to one database. TestCells rejects both directions of reassignment. |
+| Cells.Bind and Pinned | Open atomically binds domain, layout 19, source and shard count to one database. TestCells rejects both directions of reassignment. |
 | Decisions.Read, Commit and Resolve | TestCellClient runs the generated command with loadcart.State.Add and binary snapshots. executeRemote proposes a cached prefix once, refreshes on conflict, and recovers the original version and token after a dropped successful reply. TestCells races two writers at one expected version. TestConcurrentReplay sends eight identical commands and checks one fresh result, then reads across two sealed blocks. |
 | Stamps.Read, Conflict and Commit | Client admits up to eight requests in 250 microseconds. commitPacket groups distinct streams within the byte and 256-event limits. commitStampedGroup reads heads with conflicts, checks the complete decision prefix and recalculates ordinals on retry. TestPacket checks a shared ten-byte stamp, final ordinals 1 and 4, independent fallback, replay and payload mismatch. |
 | Stamps.Consume and Resume | stampedPage resumes after the full stamp and ordinal. Audit checks the directory and shard cut. TestRecovery verifies all 256 rows on redelivery, then version 257 through ACK and advance. |

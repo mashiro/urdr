@@ -26,8 +26,8 @@ func TestMainSIGTERM(t *testing.T) {
 		}
 		return
 	}
-	open := func(context.Context, string, []string) (urdr.Cell, error) {
-		return urdrtest.NewCluster("task"), nil
+	open := func(context.Context, string) (urdr.Cell, error) {
+		return urdrtest.NewCluster(), nil
 	}
 	stopped := false
 	onStart := func(x *urdr.Extender) {
@@ -36,8 +36,8 @@ func TestMainSIGTERM(t *testing.T) {
 		})
 	}
 	Main(Config{
-		Open:        open,
-		StreamTypes: []string{"task"},
+		Open: open,
+
 		App: func(cell urdr.Cell, _ ...urdr.Option) (*urdr.App, Server) {
 			return urdr.New(cell, urdr.WithExtensions(onStart)), Server{}
 		},

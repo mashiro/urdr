@@ -84,7 +84,7 @@ func run(ctx context.Context) (err error) {
 		return err
 	}
 	opts := []urdr.Option{urdr.WithExtensions(otel.New(otel.WithoutSDKSetup(), otel.WithTracerProvider(otelapi.GetTracerProvider()), otel.WithMeterProvider(otelapi.GetMeterProvider())))}
-	cell, err := postgres.NewCell(ctx, pool, []string{"cart"})
+	cell, err := postgres.NewCell(ctx, pool)
 	if err != nil {
 		return err
 	}

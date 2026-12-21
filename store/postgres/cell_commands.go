@@ -52,7 +52,7 @@ func (c *cell) clusterRecord(rec store.Record) *v1.ClusterRecord {
 func (c *cell) ReadHistory(ctx context.Context, r *v1.ReadHistoryRequest) (*v1.ReadHistoryResponse, error) {
 	ref := store.StreamRef{Type: r.GetStreamType(), ID: r.GetStreamId()}
 	after, through := r.GetAfterVersion(), r.GetThroughVersion()
-	if !c.accepts(ref.Type, ref.ID) || after > math.MaxInt64 || through > math.MaxInt64 || through != 0 && after > through {
+	if !cellatomic.ValidStream(ref.Type, ref.ID) || after > math.MaxInt64 || through > math.MaxInt64 || through != 0 && after > through {
 		return nil, invalidCellRequest()
 	}
 	var snapshot *v1.StreamSnapshot
@@ -90,7 +90,7 @@ func (c *cell) ReadHistory(ctx context.Context, r *v1.ReadHistoryRequest) (*v1.R
 // metadata, in ascending or reverse order.
 func (c *cell) ReadStreamPage(ctx context.Context, r *v1.ReadStreamPageRequest) (*v1.ReadStreamPageResponse, error) {
 	ref := store.StreamRef{Type: r.GetStreamType(), ID: r.GetStreamId()}
-	if !c.accepts(ref.Type, ref.ID) {
+	if !cellatomic.ValidStream(ref.Type, ref.ID) {
 		return nil, invalidCellRequest()
 	}
 	after := r.GetAfterVersion()
@@ -171,7 +171,7 @@ func recorded(ref store.StreamRef, source string, out store.Outcome, command str
 // application reloads its external input or makes a new decision.
 func (c *cell) LookupDecision(ctx context.Context, r *v1.LookupDecisionRequest) (*v1.LookupDecisionResponse, error) {
 	ref := store.StreamRef{Type: r.GetStreamType(), ID: r.GetStreamId()}
-	if !c.accepts(ref.Type, ref.ID) {
+	if !cellatomic.ValidStream(ref.Type, ref.ID) {
 		return nil, invalidCellRequest()
 	}
 	if !validName(r.GetCommandId()) || !validName(r.GetCommand()) {

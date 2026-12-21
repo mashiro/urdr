@@ -41,7 +41,7 @@ func (a quietApp) OpenWatch(ctx context.Context, req *urdrv1.WatchEventsRequest)
 
 func TestWatchEventsSendsACheckpointWhileQuiet(t *testing.T) {
 	adminsvc.SetQuietEvery(t, 50*time.Millisecond)
-	s := urdrtest.NewCluster("cart")
+	s := urdrtest.NewCluster()
 	if err := s.Migrate(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -73,7 +73,7 @@ func TestWatchEventsSendsACheckpointWhileQuiet(t *testing.T) {
 
 func TestWatchEventsIsUnavailableOnceStopped(t *testing.T) {
 	t.Parallel()
-	s := urdrtest.NewCluster("cart")
+	s := urdrtest.NewCluster()
 	if err := s.Migrate(t.Context()); err != nil {
 		t.Fatal(err)
 	}

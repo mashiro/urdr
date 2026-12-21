@@ -36,17 +36,16 @@ func (c config) cellOptions() []fdbcell.Option {
 	return opts
 }
 
-// Open binds domain to source, shards (1–256) and the set of stream types in the database identified by
+// Open binds domain to source and shards (1–256) in the database identified by
 // clusterFile. Pass the returned client to urdr.New. Never run
 // writable copies of a source in different databases.
-func Open(clusterFile, domain, source string, shards int, streamTypes ...string) (urdr.Cell, error) {
-	return OpenWithOptions(clusterFile, domain, source, shards, streamTypes)
+func Open(clusterFile, domain, source string, shards int) (urdr.Cell, error) {
+	return OpenWithOptions(clusterFile, domain, source, shards)
 }
 
 type cellClient interface {
 	Close() error
 	urdrv1connect.ClusterServiceClient
-	StreamTypes() []string
 	Check(context.Context) error
 	urdr.CellSubscribers
 	urdr.CellInspect
@@ -83,15 +82,15 @@ func (c *clientAdapter) SubscriberProgress(ctx context.Context, subscribers []st
 	return out, nil
 }
 
-// OpenWithOptions binds domain to source, shards (1–256), and streamTypes with
+// OpenWithOptions binds domain to source and shards (1–256) with
 // optional client settings. Its errors begin with "foundationdb:" and name
 // the domain; errors.Is and errors.As reach the underlying error.
-func OpenWithOptions(clusterFile, domain, source string, shards int, streamTypes []string, opts ...Option) (urdr.Cell, error) {
+func OpenWithOptions(clusterFile, domain, source string, shards int, opts ...Option) (urdr.Cell, error) {
 	var cfg config
 	for _, opt := range opts {
 		opt(&cfg)
 	}
-	g, err := fdbcell.OpenWithOptions(clusterFile, domain, source, shards, streamTypes, cfg.cellOptions()...)
+	g, err := fdbcell.OpenWithOptions(clusterFile, domain, source, shards, cfg.cellOptions()...)
 	if err != nil {
 		return nil, fmt.Errorf("foundationdb: open domain %q: %w", domain, err)
 	}

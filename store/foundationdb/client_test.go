@@ -46,16 +46,14 @@ func TestTasks(t *testing.T) {
 	ctx, cancel := context.WithTimeout(urdr.WithActor(t.Context(), "owner"), 10*time.Second)
 	defer cancel()
 	open := func() urdr.Cell {
-		client, err := foundationdb.Open("/tmp/4500.cluster", "tasks", "tasks-a", 2, "task")
+		client, err := foundationdb.Open("/tmp/4500.cluster", "tasks", "tasks-a", 2)
 		if err != nil {
 			t.Fatal(err)
 		}
 		return client
 	}
 	peer := urdr.NewStream[tasks.Task, *task.TaskEvent](urdr.New(open()), "task")
-	if _, err := foundationdb.Open("/tmp/4500.cluster", "tasks", "tasks-a", 2, "other"); err == nil {
-		t.Fatal("rebound stream type")
-	}
+
 	id := urdr.NewID()
 	create := task.NewTaskServiceCreateTaskCommand(peer, tasks.Task.Create)
 	first, err := create.Execute(ctx, task.CreateTaskRequest_builder{TaskId: id, Title: "first", CommandId: urdr.NewID()}.Build())
@@ -136,20 +134,18 @@ func TestDomain(t *testing.T) {
 	for _, n := range []int{1, 2, 3, 256} {
 		t.Run(strconv.Itoa(n), func(t *testing.T) {
 			domain := "typed" + strconv.Itoa(n)
-			open := func(types ...string) *urdr.App {
-				c, e := foundationdb.Open(file, domain, domain, n, types...)
+			open := func() *urdr.App {
+				c, e := foundationdb.Open(file, domain, domain, n)
 				if e != nil {
 					t.Fatal(e)
 				}
 				return urdr.New(c)
 			}
-			app := open("task", "cart")
-			if _, e := foundationdb.Open(file, domain, domain, 257-n, "task", "cart"); e == nil {
+			app := open()
+			if _, e := foundationdb.Open(file, domain, domain, 257-n); e == nil {
 				t.Fatal("changed shards")
 			}
-			if _, e := foundationdb.Open(file, domain, domain, n, "task"); e == nil {
-				t.Fatal("changed types")
-			}
+
 			ctx, cancel := context.WithTimeout(urdr.WithActor(t.Context(), "owner"), 20*time.Second)
 			defer cancel()
 			id, key := urdr.NewID(), urdr.NewID()
@@ -167,7 +163,7 @@ func TestDomain(t *testing.T) {
 			if e != nil || y.Version != 1 || x.Token == y.Token {
 				t.Fatal(y, e)
 			}
-			cold := open("cart", "task")
+			cold := open()
 			if e := cold.Check(ctx); e != nil {
 				t.Fatal(e)
 			}
@@ -217,7 +213,7 @@ func TestRelayAndSaga(t *testing.T) {
 	ctx, cancel := context.WithTimeout(urdr.WithCorrelationID(urdr.WithActor(t.Context(), "owner"), "fdb-corr"), 15*time.Second)
 	defer cancel()
 
-	client, err := foundationdb.Open("/tmp/4501.cluster", "relay-saga", "relay-saga", 4, "task")
+	client, err := foundationdb.Open("/tmp/4501.cluster", "relay-saga", "relay-saga", 4)
 	if err != nil {
 		t.Fatal(err)
 	}

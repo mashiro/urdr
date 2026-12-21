@@ -51,7 +51,7 @@ func (s storageService) Ack(ctx context.Context, req *v.AckRequest) (*v.AckRespo
 type infoService struct{ cell urdr.Cell }
 
 func (s infoService) DescribeCell(context.Context, *v.DescribeCellRequest) (*v.DescribeCellResponse, error) {
-	return v.DescribeCellResponse_builder{StreamTypes: s.cell.StreamTypes(), Positions: s.cell.PositionInfo(), SupportsAckPrefix: true}.Build(), nil
+	return v.DescribeCellResponse_builder{Positions: s.cell.PositionInfo(), SupportsAckPrefix: true}.Build(), nil
 }
 
 func (s infoService) ReadSubscriberProgress(ctx context.Context, req *v.ReadSubscriberProgressRequest) (*v.ReadSubscriberProgressResponse, error) {

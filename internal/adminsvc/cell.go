@@ -10,6 +10,7 @@ import (
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
 	"github.com/mashiro/urdr/internal/cellstate"
+	"github.com/mashiro/urdr/internal/celltail"
 	"github.com/mashiro/urdr/internal/engine"
 	"github.com/mashiro/urdr/store"
 )
@@ -27,7 +28,6 @@ type Follow func(context.Context, func(store.Record, string) error) error
 // CellApp supplies the application's decoder, progress and operator watch.
 type CellApp interface {
 	Reader
-	Decode(*v.ClusterRecord) (store.Record, error)
 	CellStatus(context.Context) (*v.GetStatusResponse, error)
 	OpenWatch(context.Context, *v.WatchEventsRequest) ([]store.Record, string, Follow, error)
 }
@@ -59,7 +59,7 @@ func (s *Service) readCellEvent(ctx context.Context, req *v.GetEventRequest) (*v
 	if err != nil {
 		return nil, err
 	}
-	rec, err := s.app.Decode(raw.GetRecord())
+	rec, err := celltail.Decode(raw.GetRecord())
 	if err != nil {
 		return nil, err
 	}
@@ -96,7 +96,7 @@ func (s *Service) readCellStream(ctx context.Context, reader Events, req *v.Read
 			} else {
 				after = raw.GetVersion()
 			}
-			rec, err := s.app.Decode(raw)
+			rec, err := celltail.Decode(raw)
 			if err != nil {
 				return nil, err
 			}

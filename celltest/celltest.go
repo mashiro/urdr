@@ -16,9 +16,10 @@ import (
 )
 
 // Run checks the Cell contract. For each subtest, open must return a fresh
-// Cell serving only "cart" and register any necessary cleanup on that test.
+// Cell and register any necessary cleanup on that test.
 func Run(t *testing.T, open func(*testing.T) urdr.Cell) {
 	t.Helper()
+	t.Run("add-type", func(t *testing.T) { checkAddType(t, open(t)) })
 	t.Run("basic", func(t *testing.T) { checkBasic(t, open(t)) })
 	t.Run("delete-race", func(t *testing.T) { cellDeleteRace(t, open(t)) })
 	t.Run("delete-subscribers", func(t *testing.T) { cellDeleteSubscribers(t, open(t)) })
@@ -43,14 +44,6 @@ func checkBasic(t *testing.T, c urdr.Cell) {
 	}
 	if c.Shards() < 1 {
 		t.Fatal("no shards")
-	}
-	types := c.StreamTypes()
-	if len(types) != 1 || types[0] != "cart" {
-		t.Fatal(types)
-	}
-	types[0] = "other"
-	if c.StreamTypes()[0] != "cart" {
-		t.Fatal("mutable stream types")
 	}
 	t.Run("limits", func(t *testing.T) { checkLimits(t, c) })
 	ev := v.DecidedEvent_builder{EventCase: "added", Data: []byte{1}}.Build()

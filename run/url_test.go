@@ -19,8 +19,8 @@ func runOpen(t *testing.T, open run.OpenCell, raw string) error {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	return run.Run(ctx, run.Config{
-		Open: open, StreamTypes: []string{"task"},
-		App: func(urdr.Cell, ...urdr.Option) (*urdr.App, run.Server) { panic("unexpected app") },
+		Open: open,
+		App:  func(urdr.Cell, ...urdr.Option) (*urdr.App, run.Server) { panic("unexpected app") },
 	})
 }
 
@@ -37,7 +37,7 @@ func TestDatabaseURLErrors(t *testing.T) {
 		{foundationdb.Open, "fdb://tasks?source=secret&shards=0"},
 		{foundationdb.Open, "fdb://tasks?source=id&shards=2&shard=secret"},
 	} {
-		cell, err := tc.open(t.Context(), tc.raw, []string{"task"})
+		cell, err := tc.open(t.Context(), tc.raw)
 		if cell != nil || err == nil || !strings.HasPrefix(err.Error(), "invalid database URL: ") || strings.Contains(err.Error(), "secret") || strings.Contains(err.Error(), "DATABASE_URL") {
 			t.Errorf("direct open: %v", err)
 			continue

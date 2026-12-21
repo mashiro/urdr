@@ -62,7 +62,7 @@ func (c *grantReads) ScanState(ctx context.Context, r *v.ScanStateRequest) (*v.S
 }
 
 func TestMemoryCell(t *testing.T) {
-	testCell(t, func(*testing.T) urdr.Cell { return urdrtest.NewCluster("cart") })
+	testCell(t, func(*testing.T) urdr.Cell { return urdrtest.NewCluster() })
 }
 
 func testCell(t *testing.T, open func(*testing.T) urdr.Cell) {
@@ -452,7 +452,7 @@ func cellRedelivery(t *testing.T, c urdr.Cell) {
 }
 
 func TestNewCellApp(t *testing.T) {
-	c := urdrtest.NewClusterWithOptions(urdrtest.ClusterOptions{OutcomeRetention: time.Millisecond}, "cart")
+	c := urdrtest.NewClusterWithOptions(urdrtest.ClusterOptions{OutcomeRetention: time.Millisecond})
 	app := urdr.New(c)
 	if err := app.Migrate(t.Context()); err != nil {
 		t.Fatal(err)

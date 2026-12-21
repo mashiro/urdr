@@ -425,7 +425,7 @@ func TestMaxAttemptsBelowOneIsRefused(t *testing.T) {
 			t.Error("WithMaxAttempts(0) did not panic")
 		}
 	}()
-	urdr.New(urdrtest.NewCluster(accountTypes...), urdr.WithMaxAttempts(0))
+	urdr.New(urdrtest.NewCluster(), urdr.WithMaxAttempts(0))
 }
 
 func TestARepeatedCommandThatAppendedNothingReplaysTheStateAtItsVersion(t *testing.T) {

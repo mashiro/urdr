@@ -59,7 +59,7 @@ func TestLookupPageAfterConcurrentCacheFill(t *testing.T) {
 	record := v1.ClusterRecord_builder{StreamType: "account", StreamId: "11", Version: 1, Event: event}.Build()
 	page := v1.ReadHistoryResponse_builder{ThroughVersion: 1, Records: []*v1.ClusterRecord{record}}.Build()
 	for _, fill := range []bool{false, true} {
-		s := &lookupHistory{Cell: urdrtest.NewCluster("account"), page: page, started: make(chan struct{}), resume: make(chan struct{})}
+		s := &lookupHistory{Cell: urdrtest.NewCluster(), page: page, started: make(chan struct{}), resume: make(chan struct{})}
 		srv := httptest.NewServer(cluster.Handler(s))
 		defer srv.Close()
 		app := connectedApp(t, srv)
@@ -113,7 +113,6 @@ func TestExplicitProposal(t *testing.T) {
 	}
 }
 
-func (*lookupHistory) StreamTypes() []string       { return []string{"account"} }
 func (*lookupHistory) Check(context.Context) error { return nil }
 
 func TestSpeculativeFailureRefreshesState(t *testing.T) {
@@ -124,7 +123,7 @@ func TestSpeculativeFailureRefreshesState(t *testing.T) {
 	}
 	event := v1.DecidedEvent_builder{EventCase: "deposited", Data: data}.Build()
 	record := v1.ClusterRecord_builder{StreamType: "account", StreamId: "11", Version: 1, Event: event}.Build()
-	s := &lookupHistory{Cell: urdrtest.NewCluster("account"), page: v1.ReadHistoryResponse_builder{ThroughVersion: 1, Records: []*v1.ClusterRecord{record}}.Build(), started: make(chan struct{}), resume: make(chan struct{})}
+	s := &lookupHistory{Cell: urdrtest.NewCluster(), page: v1.ReadHistoryResponse_builder{ThroughVersion: 1, Records: []*v1.ClusterRecord{record}}.Build(), started: make(chan struct{}), resume: make(chan struct{})}
 	close(s.resume)
 	accounts := urdr.NewStream[Account, *testv1.AccountEvent](urdr.New(s), "account")
 	decide := func(a Account, ctx context.Context, r *testv1.DepositRequest) ([]*testv1.AccountEvent, error) {

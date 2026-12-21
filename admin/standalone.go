@@ -147,11 +147,6 @@ func (a *standalone) State(context.Context, string, string, uint64) (string, str
 	return "", "", 0, connect.Errorf(connect.CodeUnimplemented, "this AdminService reads the database alone: a stream's state is the application's code, which its admin server has")
 }
 
-// Decode converts a raw event to the record used by the registry decoder.
-func (a *standalone) Decode(r *urdrv1.ClusterRecord) (store.Record, error) {
-	return celltail.Decode(r, a.cell.StreamTypes())
-}
-
 // OpenWatch follows operator reads from the requested cut.
 func (a *standalone) OpenWatch(ctx context.Context, r *urdrv1.WatchEventsRequest) ([]store.Record, string, adminsvc.Follow, error) {
 	tail := celltail.New(a.cell, true, nil)
