@@ -35,7 +35,7 @@ func TestDatabaseURLErrors(t *testing.T) {
 		{foundationdb.Open, "postgres://user:secret@host/db"},
 		{foundationdb.Open, "fdb://tasks?source=secret&shards=%xx"},
 		{foundationdb.Open, "fdb://tasks?source=secret&shards=0"},
-		{foundationdb.Open, "fdb://tasks?source=id&shards=2&secret=value"},
+		{foundationdb.Open, "fdb://tasks?source=id&shards=2&shard=secret"},
 	} {
 		cell, err := tc.open(t.Context(), tc.raw)
 		if cell != nil || err == nil || !strings.HasPrefix(err.Error(), "invalid database URL: ") || strings.Contains(err.Error(), "secret") || strings.Contains(err.Error(), "DATABASE_URL") {
