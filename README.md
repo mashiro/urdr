@@ -131,7 +131,7 @@ and handle errors yourself.
 Repository-wide builds, vet, lint and tests require cgo and the
 [FoundationDB 8.0.1 client and headers](docs/FOUNDATIONDB.md).
 The CLI and PostgreSQL applications build without them.
-CI checks this with `scripts/check-database-deps` before installing the client.
+CI runs `scripts/check-database-deps` on a runner without the client.
 
 Tools are managed by [mise](https://mise.jdx.dev/) (`mise.toml`) and
 databases by Docker Compose (`compose.yaml`):
@@ -158,9 +158,11 @@ data. All three verify the native client against the
 [Fleet release hashes](tools/fleet/fdb-release.sh). The FoundationDB job
 also verifies the server and creates two fresh clusters for native tests.
 
-The CI `check` job runs the dependency and Fleet checks, `mise run lint`
-and `mise run test --packages-only`. Package tests still need PostgreSQL
-and Redis. CI merges their coverage with the three Cell profiles.
+CI runs dependency checks, offline Fleet tests, lint and package tests in
+four parallel jobs. They restore the same Go and npm cache. Only the lint
+job on main saves it. The package job starts PostgreSQL and Redis while
+preparing its tools, then runs `mise run test --packages-only`. Coverage
+waits only for the package job and the three Cell profiles.
 Locally, `mise run check` still includes the shared suite on PostgreSQL.
 
 The Cell jobs restore Go modules and compiled packages from a common cache.

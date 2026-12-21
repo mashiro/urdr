@@ -17,20 +17,19 @@ env:
   MISE_DISABLE_TOOLS: github:mashiro/otelop
 
 jobs:
-  check:
+  dependencies:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
-      - name: Check out source
+      - &checkout
+        name: Check out source
         uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
-
-      - name: Install development tools
-        uses: jdx/mise-action@v5.6.1
-
-      - name: Restore Go modules, build output and npm downloads
+      - &restore
+        name: Restore Go modules, build output and npm downloads
         id: cache
+        background: true
         uses: actions/cache/restore@v6.1.0
         with:
           path: |
@@ -41,30 +40,56 @@ jobs:
           restore-keys: |
             check-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('mise.toml', 'tools/fleet/fdb-release.sh') }}-${{ hashFiles('go.mod', 'go.sum', 'admin/web/package-lock.json') }}-
             check-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('mise.toml', 'tools/fleet/fdb-release.sh') }}-
+      - &go
+        name: Install mise and Go
+        uses: jdx/mise-action@v5.6.1
+        with:
+          install_args: go
+      - name: Wait for the Go cache
+        wait: cache
 
       - name: Check dependency boundaries and build without cgo
         run: scripts/check-database-deps
 
-      - name: Install the pinned FoundationDB client
+  fleet:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - *checkout
+      - *restore
+      - &client
+        name: Install the pinned FoundationDB client
+        id: client
+        background: true
         run: sudo scripts/install-fdb-client
+      - name: Install Fleet tools
+        uses: jdx/mise-action@v5.6.1
+        with:
+          install_args: go node golangci-lint
+      - &ready
+        name: Wait for the cache and FoundationDB client
+        wait: [cache, client]
 
       - name: Test Fleet and load scripts offline
         run: mise run test:fleet
 
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - *checkout
+      - *restore
+      - *client
+      - name: Install lint and generation tools
+        uses: jdx/mise-action@v5.6.1
+        with:
+          install_args: go node golangci-lint buf
+      - *ready
+
       - name: Check Go, protobuf, generated code and the web console
         run: mise run lint
 
-      - name: Run package tests with PostgreSQL and Redis
-        run: mise run test --packages-only
-
-      - name: Upload package coverage
-        uses: actions/upload-artifact@v7.0.2
-        with:
-          name: coverage-check
-          path: coverage.out
-          if-no-files-found: error
-          retention-days: 1
-
+      # Only lint refreshes the shared host cache, including npm downloads.
       # Go refreshes access timestamps at most once an hour. Saving every
       # restored entry eventually exhausts the runner disk during compression.
       - name: Trim unused Go build entries
@@ -81,6 +106,41 @@ jobs:
             ~/.npm
           key: ${{ steps.cache.outputs.cache-primary-key }}
 
+  packages:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - *checkout
+      - name: Start PostgreSQL and Redis
+        id: databases
+        background: true
+        run: |
+          docker compose up -d --wait postgres redis
+          postgres=$(docker compose port postgres 5432)
+          redis=$(docker compose port redis 6379)
+          echo "URDR_TEST_POSTGRES_URL=postgres://postgres:urdr@$postgres/postgres?sslmode=disable" >> "$GITHUB_ENV"
+          echo "URDR_TEST_REDIS_URL=redis://$redis/0" >> "$GITHUB_ENV"
+      - *restore
+      - *client
+      - *go
+      - name: Wait for databases, cache and FoundationDB client
+        wait: [databases, cache, client]
+
+      - name: Run package tests with PostgreSQL and Redis
+        run: mise run test --packages-only
+
+      - name: Upload package coverage
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: coverage-packages
+          path: coverage.out
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Remove test databases
+        if: always()
+        run: docker compose down --volumes
+
   cells:
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -89,18 +149,11 @@ jobs:
       matrix:
         cell: [postgres, memory, foundationdb]
     steps:
-      - name: Check out source
-        uses: actions/checkout@v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Install mise and Go
-        uses: jdx/mise-action@v5.6.1
-        with:
-          install_args: go
-
+      - *checkout
+      - *go
       - name: Restore the shared Go container cache
         id: cache
+        background: true
         uses: actions/cache/restore@v6.1.0
         with:
           path: ${{ runner.temp }}/cell-cache
@@ -108,6 +161,14 @@ jobs:
           restore-keys: |
             cells-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('mise.toml', 'tools/fleet/fdb-release.sh') }}-${{ hashFiles('go.mod', 'go.sum') }}-
             cells-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('mise.toml', 'tools/fleet/fdb-release.sh') }}-
+
+      - name: Pull PostgreSQL and Go images in parallel
+        run: |
+          version=$(go env GOVERSION)
+          GO_VERSION=${version#go} docker compose -f compose.yaml -f scripts/compose.cells.yaml pull --policy missing postgres cells
+
+      - name: Wait for the container cache
+        wait: cache
 
       - name: Run the ${{ matrix.cell }} Cell suite
         env:
@@ -136,7 +197,7 @@ jobs:
           key: ${{ steps.cache.outputs.cache-primary-key }}
 
   coverage:
-    needs: [check, cells]
+    needs: [packages, cells]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -144,10 +205,7 @@ jobs:
       pull-requests: write
       actions: write
     steps:
-      - name: Check out source
-        uses: actions/checkout@v7.0.1
-        with:
-          persist-credentials: false
+      - *checkout
 
       - name: Download package and Cell coverage
         uses: actions/download-artifact@v8.0.2
