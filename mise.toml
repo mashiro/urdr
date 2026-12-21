@@ -3,3 +3,10 @@ go = "1.27.5"
 buf = "1.76.0"
 golangci-lint = "2.16.0"
 node = "22.24.0"
+k6 = "2.4.0"
+"github:mashiro/otelop" = "latest"
+
+[settings]
+# otelop is followed at its latest release as soon as it is published,
+# so that it matches the otelop-inspect skill.
+minimum_release_age_excludes = ["github:mashiro/otelop"]

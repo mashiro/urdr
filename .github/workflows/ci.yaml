@@ -13,9 +13,6 @@ concurrency:
 permissions:
   contents: read
 
-env:
-  MISE_ENV: ci
-
 jobs:
   dependencies:
     runs-on: ubuntu-latest
@@ -41,7 +38,7 @@ jobs:
             check-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('mise.toml', 'tools/fleet/fdb-release.sh') }}-${{ hashFiles('go.mod', 'go.sum', 'admin/web/package-lock.json') }}-
             check-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('mise.toml', 'tools/fleet/fdb-release.sh') }}-
       - &mise
-        name: Install CI tools
+        name: Install development tools
         uses: jdx/mise-action@v5.6.1
       - name: Wait for the Go cache
         wait: cache

@@ -1,8 +1,0 @@
-[tools]
-k6 = "2.4.0"
-"github:mashiro/otelop" = "latest"
-
-[settings]
-# otelop is followed at its latest release as soon as it is published,
-# so that it matches the otelop-inspect skill.
-minimum_release_age_excludes = ["github:mashiro/otelop"]
