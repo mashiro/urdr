@@ -41,18 +41,9 @@ Follow these unless the owner says otherwise:
 - **Declare stream types only with `urdr.NewStream`.** Never bind the list
   to the database. Adding a type must leave the existing database usable
   without reconfiguration.
-- **Choose the database by import.** Pass one opener to `run.Config.Open`.
-  Do not select storage with build tags. Use separate main packages for
-  environments that need different databases. Each urdr package, command
-  and example imports at most one database, except for urdr's own tests
-  and `tools/fleet/fdbload`.
-- **Design `urdr` for binary distribution.** Users should not have to
-  compile the CLI. Keep it free of database and cgo dependencies.
-  Wait for the owner's explicit request before creating releases, tags
-  or release automation.
-- **Keep application code small.** Do not grow urdr into a rich framework.
 - **Ask before pushing.** Work on a branch and commit there; do not push,
-  open pull requests or change remotes unless the owner asks.
+  open pull requests, change remotes, or create tags, releases or release
+  automation unless the owner asks.
 
 ## Scaling one event store
 
@@ -172,7 +163,8 @@ they are scripts in `mise-tasks/`.
 ## Module
 
 The repository is one Go module, `github.com/mashiro/urdr`. Do not split
-it into several modules. `admin/web/go.mod` holds no Go code and keeps `node_modules` out of the module.
+it into several modules. `admin/web/go.mod` holds no Go code and keeps
+`node_modules` out of the module.
 
 - Contracts and implementations follow `image` / `image/png`:
   - `urdr.Cell` with `store/postgres`, `store/foundationdb`,
@@ -182,6 +174,10 @@ it into several modules. `admin/web/go.mod` holds no Go code and keeps `node_mod
 - Keep heavy dependencies (`pgx/v5`, `go-redis`, `franz-go`, OTel SDK) in
   the packages that need them, never in `urdr` core, `store` or
   `publish`.
+- No package, command or example imports both PostgreSQL and FoundationDB,
+  except tests and `tools/fleet/fdbload`. `cmd/urdr` is meant to ship as a
+  prebuilt binary, so it imports neither and builds without cgo.
+  `scripts/check-database-deps` checks this.
 - After a dependency changes, run `mise run tidy`.
 
 ## Generated code
