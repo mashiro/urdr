@@ -753,8 +753,8 @@ need them — never in `urdr`, `store` or `publish`.
 
 A Cell combines a sharded event log, command outcomes, conditional state,
 subscriber grants and inspection. The operational methods use the generated
-[storage messages](../proto/urdr/v1/cluster.proto). Run `celltest.Run(t, cell)`
-on a fresh Cell and the application suite in `tests/` for each adapter.
+[storage messages](../proto/urdr/v1/cluster.proto). Run `celltest.Run(t, open)`
+and the application suite in `tests/` for each adapter.
 
 - A stream belongs to one shard. Positions increase within a shard and
   identify their source. PostgreSQL allocates contiguous sequences.
@@ -969,8 +969,18 @@ position and returns its shard. `ComparePositions(a, b)` returns -1, 0 or 1
 and true for positions on the same shard, or false for invalid or unrelated
 positions. These methods and `PositionInfo()`, which describes the log for
 the HTTP service, perform no I/O. Keep event positions opaque in applications.
-Use `celltest.Run(t, cell)` on a fresh cell serving the cart stream type
-to test the contract.
+To test a Cell implementation, pass `celltest.Run(t, open)` a function
+of type `func(*testing.T) urdr.Cell`. Each call must return a fresh Cell
+serving only `cart`. Register cleanup with the supplied test's `t.Cleanup`.
+The cases need independent logs, claims, subscribers and deletion markers.
+
+```go
+func TestCell(t *testing.T) {
+    celltest.Run(t, func(t *testing.T) urdr.Cell {
+        return urdrtest.NewCluster("cart")
+    })
+}
+```
 
 On a Cell, `Migrate` seeds each subscriber once. `Run` seeds any selected
 subscriber still missing. `WithNewEventsOnly` starts at the first seed's

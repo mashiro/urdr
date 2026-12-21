@@ -123,8 +123,9 @@ Tools are managed by [mise](https://mise.jdx.dev/) (`mise.toml`) and
 databases by Docker Compose (`compose.yaml`):
 
 ```sh
-mise run check          # lint, generated code, console check, and all tests
+mise run check          # lint, generated code, console check, and default tests
 mise run test           # runs tests against disposable PostgreSQL and Redis
+mise run test:cells     # run tests/ on memory and FoundationDB plus native FDB tests
 mise run bench          # benchmarks on PostgreSQL
 mise run load           # cart state and item count
 mise run load -e MODE=aggregate  # read SKU counts as projected
@@ -134,6 +135,13 @@ mise run crash          # crash-recovery test loop on PostgreSQL
 mise run gen            # regenerate protobuf and urdr wiring code
 mise run console:build  # rebuild the embedded web console
 ```
+
+The two extra CI jobs run `mise run test:cells memory` and
+`mise run test:cells foundationdb` in parallel with the default checks.
+Omit the argument to run both locally. Docker provides PostgreSQL for
+application data and a Linux Go environment. The FoundationDB suite
+verifies the client and server against the [Fleet release hashes](tools/fleet/fdb-release.sh)
+and creates two fresh clusters. No local FoundationDB installation is needed.
 
 After updating GitHub Actions, regenerate the lockfile with
 [`gh actions-lock --no-narrow`](https://github.com/github/gh-actions-lock)

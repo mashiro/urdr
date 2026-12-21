@@ -1,0 +1,18 @@
+services:
+  postgres:
+    volumes:
+      - socket:/var/run/postgresql
+  cells:
+    image: golang:${GO_VERSION:?}
+    working_dir: /repo
+    volumes:
+      - .:/repo:ro
+      - socket:/var/run/postgresql
+    environment:
+      URDR_TEST_POSTGRES_URL: postgres://postgres:urdr@postgres:5432/postgres?sslmode=disable
+      PGHOST: /var/run/postgresql
+      PGUSER: postgres
+      PGDATABASE: postgres
+    entrypoint: ["bash", "scripts/test-cells"]
+volumes:
+  socket:

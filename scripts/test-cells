@@ -1,0 +1,67 @@
+#!/usr/bin/env bash
+# Runs inside the disposable Go container in compose.cells.yaml.
+set -euo pipefail
+
+start_fdb() {
+    . ./tools/fleet/fdb-release.sh
+    local server client server_sha client_sha
+    case "$(go env GOARCH)" in
+        amd64) server=x86_64 client=amd64 server_sha=$fdb_server_amd64 client_sha=$fdb_client_amd64 ;;
+        arm64) server=aarch64 client=aarch64 server_sha=$fdb_server_arm64 client_sha=$fdb_client_arm64 ;;
+        *) echo "Unsupported architecture" >&2; exit 1 ;;
+    esac
+    local url="https://github.com/apple/foundationdb/releases/download/$fdb_version"
+    curl -fsSL --retry 3 --max-time 120 "$url/fdbserver.$server" -o /tmp/fdbserver
+    curl -fsSL --retry 3 --max-time 120 "$url/foundationdb-clients_${fdb_version}-1_$client.deb" -o /tmp/clients.deb
+    echo "$server_sha  /tmp/fdbserver" | sha256sum -c -
+    echo "$client_sha  /tmp/clients.deb" | sha256sum -c -
+    dpkg-deb -x /tmp/clients.deb /
+    ldconfig
+    chmod +x /tmp/fdbserver
+
+    for port in 4500 4501; do
+        echo "cell:c$port@127.0.0.1:$port" >"/tmp/$port.cluster"
+        /tmp/fdbserver -C "/tmp/$port.cluster" -p "127.0.0.1:$port" -d "/tmp/data$port" \
+            -L /tmp -m 1GiB -M 128MB --cache-memory 64MiB &
+        fdbcli -C "/tmp/$port.cluster" --timeout 30 --exec "configure new single ssd"
+    done
+    export URDR_TEST_FDB_CLUSTER_FILE=/tmp/4500.cluster
+    cp "$URDR_TEST_FDB_CLUSTER_FILE" /tmp/fdb.cluster
+    export ROLE=native
+}
+
+run_suite() {
+    export URDR_TEST_CELL=$1
+    local args=(./tests)
+    local required=(TestHandlerDecidesOnTheStreamsState)
+    if [[ $1 == foundationdb ]]; then
+        start_fdb
+        args=(-tags=fdb ./tests ./internal/fdbcell ./store/foundationdb . ./backend/...
+            ./examples/backend/... ./cmd/urdr ./tools/fleet/fdbload)
+        required+=(TestRecovery TestSourceScope TestTypedPacket TestTasks TestFoundationDBCell
+            TestFoundationDBRetention TestFoundationDB TestRunFoundationDB TestServerFoundationDB TestNative)
+    fi
+    echo "Testing $1"
+    # The crash load loop has its own task. The starter build needs buf
+    # and runs in the original check job.
+    go test -count=1 -timeout=30m -parallel=4 -p 2 -v \
+        -skip '^Test(CrashesUnderLoad|ANewApplicationBuildsAndPassesItsTests)$' "${args[@]}" | tee /tmp/results
+    if grep -E '^[[:space:]]*--- SKIP:' /tmp/results; then
+        echo "Unexpected skipped test" >&2
+        exit 1
+    fi
+    # A missing build tag or package can produce no skip record at all.
+    local test
+    for test in "${required[@]}"; do
+        if ! grep -q "^--- PASS: $test " /tmp/results; then
+            echo "Missing passing test: $test" >&2
+            exit 1
+        fi
+    done
+}
+
+case "${1:-both}" in
+    memory|foundationdb) run_suite "$1" ;;
+    both) run_suite memory; run_suite foundationdb ;;
+    *) exit 2 ;;
+esac

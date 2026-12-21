@@ -9,6 +9,7 @@ import (
 
 	"github.com/mashiro/urdr"
 	"github.com/mashiro/urdr/backend"
+	"github.com/mashiro/urdr/celltest"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/store/postgres"
 	"github.com/mashiro/urdr/store/postgres/postgrestest"
@@ -170,7 +171,7 @@ func TestPostgresGrantWrites(t *testing.T) {
  CREATE TRIGGER track_write AFTER UPDATE ON urdr_grants FOR EACH ROW EXECUTE FUNCTION track_grant()`); err != nil {
 		t.Fatal(err)
 	}
-	cellWidePages(t, c)
+	celltest.CheckWidePages(t, c)
 	var grants, acks int
 	if err := db.QueryRow(ctx, `SELECT count(id),count(*) FILTER (WHERE id IS NULL) FROM grant_writes`).Scan(&grants, &acks); err != nil || grants != acks || acks < 2 {
 		t.Fatalf("grant writes %d, acks %d: %v", grants, acks, err)

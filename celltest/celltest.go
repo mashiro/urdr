@@ -15,8 +15,23 @@ import (
 	"github.com/mashiro/urdr/store"
 )
 
-// Run checks a fresh cell serving the cart stream type.
-func Run(t *testing.T, c urdr.Cell) {
+// Run checks the Cell contract. For each subtest, open must return a fresh
+// Cell serving only "cart" and register any necessary cleanup on that test.
+func Run(t *testing.T, open func(*testing.T) urdr.Cell) {
+	t.Helper()
+	t.Run("basic", func(t *testing.T) { checkBasic(t, open(t)) })
+	t.Run("delete-race", func(t *testing.T) { cellDeleteRace(t, open(t)) })
+	t.Run("delete", func(t *testing.T) { cellDelete(t, open(t)) })
+	t.Run("many-claims", func(t *testing.T) { cellManyClaims(t, open(t)) })
+	t.Run("atomic-limits", func(t *testing.T) { cellClaimLimits(t, open(t)) })
+	t.Run("atomic-order", func(t *testing.T) { CheckAtomicOrder(t, open(t)) })
+	t.Run("atomic-claims", func(t *testing.T) { cellClaims(t, open(t)) })
+	t.Run("atomic", func(t *testing.T) { cellAtomic(t, open(t)) })
+	t.Run("pair-limits", func(t *testing.T) { checkPairLimits(t, open(t)) })
+	t.Run("wide", func(t *testing.T) { CheckWidePages(t, open(t)) })
+}
+
+func checkBasic(t *testing.T, c urdr.Cell) {
 	t.Helper()
 	ctx := t.Context()
 	if err := c.Migrate(ctx); err != nil {
@@ -337,7 +352,7 @@ func checkState(t *testing.T, c urdr.Cell) {
 
 func checkLimits(t *testing.T, c urdr.Cell) {
 	ctx := t.Context()
-	for _, id := range []string{"x\x00y", strings.Repeat("x", 513), "\xff"} {
+	for _, id := range []string{"", "x\x00y", strings.Repeat("x", 513), "\xff"} {
 		if _, err := c.ReadHistory(ctx, v.ReadHistoryRequest_builder{StreamType: "cart", StreamId: id}.Build()); err == nil || id != "\xff" && connect.CodeOf(err) != connect.CodeInvalidArgument {
 			t.Errorf("invalid id of length %d: %v", len(id), err)
 		}
