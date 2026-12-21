@@ -34,7 +34,7 @@ func (d Driver) Open(ctx context.Context, raw string, types []string) (urdr.Cell
 	}
 	for key, values := range q {
 		if (key != "source" && key != "shards" && key != "cluster_file") || len(values) != 1 || values[0] == "" {
-			return nil, fmt.Errorf("%w: unknown, empty or repeated FoundationDB setting", dburl.ErrInvalid)
+			return nil, fmt.Errorf("%w: unknown, empty or repeated FoundationDB setting %q", dburl.ErrInvalid, key)
 		}
 	}
 	domain, source, file := u.Host, q.Get("source"), q.Get("cluster_file")

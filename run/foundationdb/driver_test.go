@@ -26,6 +26,13 @@ func TestBinding(t *testing.T) {
 	}
 }
 
+func TestUnknownSettingIsNamed(t *testing.T) {
+	_, err := Open(t.Context(), "fdb://tasks?source=id&shard=2", []string{"task"})
+	if err == nil || !strings.Contains(err.Error(), `"shard"`) {
+		t.Fatal(err)
+	}
+}
+
 func TestWrongScheme(t *testing.T) {
 	for _, raw := range []string{"postgres://user:secret@host/db", "mysql://secret@host/db", "postgres:localhost", "fdb:tasks", ""} {
 		cell, err := Open(t.Context(), raw, []string{"task"})
