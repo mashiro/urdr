@@ -121,26 +121,8 @@ func (g *gateway) beginDelete(ctx context.Context, r *v.DeleteStreamRequest) (*d
 			return nil, err
 		}
 		if n > 0 {
-			last := decodeStamp(raw)
-			lanes := make([]fdb.FutureByteSlice, len(r.GetReactors()))
-			for i, name := range r.GetReactors() {
-				lanes[i] = tx.Get(g.key(j, "lane", name))
-			}
-			for _, f := range lanes {
-				l, err := readLane(f.MustGet())
-				if err != nil {
-					return nil, err
-				}
-				if l.Checkpoint == 0 {
-					return nil, cellatomic.Behind()
-				}
-				at, err := g.stamp(j, l.Position)
-				if err != nil {
-					return nil, gap()
-				}
-				if bytes.Compare(at.Bytes(), last.Bytes()) < 0 {
-					return nil, cellatomic.Behind()
-				}
+			if err := g.checkSubscribers(tx, r, j, decodeStamp(raw)); err != nil {
+				return nil, err
 			}
 			if err := g.releaseClaims(tx, ref); err != nil {
 				return nil, err
@@ -157,6 +139,39 @@ func (g *gateway) beginDelete(ctx context.Context, r *v.DeleteStreamRequest) (*d
 		tx.BitOr(g.key(j, "counter"), binary.LittleEndian.AppendUint64(nil, 1<<63))
 		return d, nil
 	})
+}
+
+// Read the entire range without snapshot reads so a concurrent registration
+// on this shard conflicts with the permanent deletion mark.
+func (g *gateway) checkSubscribers(tx fdb.Transaction, r *v.DeleteStreamRequest, j int, last tuple.Versionstamp) error {
+	unread := cellatomic.NewUnread(r)
+	prefix := g.key(j, "lane")
+	rows := tx.GetRange(tupleChildren(prefix), fdb.RangeOptions{}).Iterator()
+	for rows.Advance() {
+		row := rows.MustGet()
+		fields, err := tuple.Unpack(row.Key[len(prefix):])
+		if err != nil || len(fields) != 1 {
+			return gap()
+		}
+		name, ok := fields[0].(string)
+		if !ok || name == "" {
+			return gap()
+		}
+		l, err := readLane(row.Value)
+		if err != nil {
+			return err
+		}
+		if l.Checkpoint == 0 {
+			unread[name] = true
+			continue
+		}
+		at, err := g.stamp(j, l.Position)
+		if err != nil {
+			return gap()
+		}
+		unread[name] = bytes.Compare(at.Bytes(), last.Bytes()) < 0
+	}
+	return unread.Check(r.GetIgnoredSubscribers())
 }
 
 // A tombstone has no body. Its digest binds it to this exact log slot.

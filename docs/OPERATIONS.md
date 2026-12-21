@@ -180,10 +180,34 @@ to inspect the entire log.
 
 ### Deleting a stream through a Cell
 
-Run `Stream.Delete` from an App with all required reactors registered.
-Names left in storage by older releases alone do not protect events.
-An uninitialized reactor counts as having passed no events. Use
-`Await` to wait for the last event before retrying a refused deletion.
+Run `App.Migrate` to start each App's reactors before allowing deletions.
+`Stream.Delete` checks all subscribers with progress on the stream's shard,
+including paused subscribers and names left by older releases. It also
+checks reactors registered in the calling App even if they have never
+started. A reactor in another App that has never started and an external
+reader with only a subscription cursor have no stored progress to check.
+During an upgrade, update all direct writers that delete streams and all
+Cell servers before relying on this check. An old implementation can
+still delete events after checking only the calling App's reactors.
+
+`FailedPrecondition` names an unread subscriber. Resume it if paused and
+let it catch up. For a reactor, use `Await` on the last event's token
+before retrying. Even a reactor that handles other event types must
+advance through that position. An outstanding delivery needs an
+acknowledgement.
+
+For a retired subscriber or an urgent erasure, decide which subscribers
+may permanently miss the unread events. Pass only those names, for example
+`carts.Delete(ctx, id, urdr.WithIgnoredSubscribers("old_index"))`.
+Each remaining subscriber still protects its unread events. The exception
+applies to that call alone. It neither advances progress nor removes the
+subscriber, so repeat the choice for each affected stream.
+
+The check compares one position per subscriber on the affected shard.
+PostgreSQL and memory may scan entries for other shards. A busy shard
+can cause deletion retries as workers advance. Normal appends and
+deliveries do no extra work for this check.
+
 Retrying a skipped event after deletion clears the skip without calling
 its handler. Command outcomes retain their normal expiration policy.
 

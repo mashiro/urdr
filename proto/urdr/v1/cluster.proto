@@ -386,6 +386,9 @@ message SweepUniqueResponse {
 message DeleteStreamRequest {
   string stream_type = 1;
   string stream_id = 2;
+  // Also require these reactors even if they have not started yet.
   repeated string reactors = 3;
+  // Only for this deletion, allow these subscribers to miss unread events.
+  repeated string ignored_subscribers = 4;
 }
 message DeleteStreamResponse {}

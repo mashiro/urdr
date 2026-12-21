@@ -4776,12 +4776,13 @@ func (b0 SweepUniqueResponse_builder) Build() *SweepUniqueResponse {
 }
 
 type DeleteStreamRequest struct {
-	state                 protoimpl.MessageState `protogen:"opaque.v1"`
-	xxx_hidden_StreamType string                 `protobuf:"bytes,1,opt,name=stream_type,json=streamType,proto3"`
-	xxx_hidden_StreamId   string                 `protobuf:"bytes,2,opt,name=stream_id,json=streamId,proto3"`
-	xxx_hidden_Reactors   []string               `protobuf:"bytes,3,rep,name=reactors,proto3"`
-	unknownFields         protoimpl.UnknownFields
-	sizeCache             protoimpl.SizeCache
+	state                         protoimpl.MessageState `protogen:"opaque.v1"`
+	xxx_hidden_StreamType         string                 `protobuf:"bytes,1,opt,name=stream_type,json=streamType,proto3"`
+	xxx_hidden_StreamId           string                 `protobuf:"bytes,2,opt,name=stream_id,json=streamId,proto3"`
+	xxx_hidden_Reactors           []string               `protobuf:"bytes,3,rep,name=reactors,proto3"`
+	xxx_hidden_IgnoredSubscribers []string               `protobuf:"bytes,4,rep,name=ignored_subscribers,json=ignoredSubscribers,proto3"`
+	unknownFields                 protoimpl.UnknownFields
+	sizeCache                     protoimpl.SizeCache
 }
 
 func (x *DeleteStreamRequest) Reset() {
@@ -4830,6 +4831,13 @@ func (x *DeleteStreamRequest) GetReactors() []string {
 	return nil
 }
 
+func (x *DeleteStreamRequest) GetIgnoredSubscribers() []string {
+	if x != nil {
+		return x.xxx_hidden_IgnoredSubscribers
+	}
+	return nil
+}
+
 func (x *DeleteStreamRequest) SetStreamType(v string) {
 	x.xxx_hidden_StreamType = v
 }
@@ -4842,12 +4850,19 @@ func (x *DeleteStreamRequest) SetReactors(v []string) {
 	x.xxx_hidden_Reactors = v
 }
 
+func (x *DeleteStreamRequest) SetIgnoredSubscribers(v []string) {
+	x.xxx_hidden_IgnoredSubscribers = v
+}
+
 type DeleteStreamRequest_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
 	StreamType string
 	StreamId   string
-	Reactors   []string
+	// Also require these reactors even if they have not started yet.
+	Reactors []string
+	// Only for this deletion, allow these subscribers to miss unread events.
+	IgnoredSubscribers []string
 }
 
 func (b0 DeleteStreamRequest_builder) Build() *DeleteStreamRequest {
@@ -4857,6 +4872,7 @@ func (b0 DeleteStreamRequest_builder) Build() *DeleteStreamRequest {
 	x.xxx_hidden_StreamType = b.StreamType
 	x.xxx_hidden_StreamId = b.StreamId
 	x.xxx_hidden_Reactors = b.Reactors
+	x.xxx_hidden_IgnoredSubscribers = b.IgnoredSubscribers
 	return m0
 }
 
@@ -5343,12 +5359,13 @@ const file_urdr_v1_cluster_proto_rawDesc = "" +
 	"\x12SweepUniqueRequest\x12\x12\n" +
 	"\x04poll\x18\x01 \x01(\bR\x04poll\"1\n" +
 	"\x13SweepUniqueResponse\x12\x1a\n" +
-	"\bprogress\x18\x01 \x01(\bR\bprogress\"o\n" +
+	"\bprogress\x18\x01 \x01(\bR\bprogress\"\xa0\x01\n" +
 	"\x13DeleteStreamRequest\x12\x1f\n" +
 	"\vstream_type\x18\x01 \x01(\tR\n" +
 	"streamType\x12\x1b\n" +
 	"\tstream_id\x18\x02 \x01(\tR\bstreamId\x12\x1a\n" +
-	"\breactors\x18\x03 \x03(\tR\breactors\"\x16\n" +
+	"\breactors\x18\x03 \x03(\tR\breactors\x12/\n" +
+	"\x13ignored_subscribers\x18\x04 \x03(\tR\x12ignoredSubscribers\"\x16\n" +
 	"\x14DeleteStreamResponse2\xd3\x05\n" +
 	"\x0eClusterService\x12H\n" +
 	"\vReadHistory\x12\x1b.urdr.v1.ReadHistoryRequest\x1a\x1c.urdr.v1.ReadHistoryResponse\x12Q\n" +

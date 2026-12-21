@@ -286,7 +286,7 @@ func cellDeletedPrefix(t *testing.T, c urdr.Cell) {
 	if err != nil || len(g.GetRecords()) != 2 {
 		t.Fatal(g, err)
 	}
-	if _, err := c.DeleteStream(ctx, v.DeleteStreamRequest_builder{StreamType: "cart", StreamId: "gone"}.Build()); err != nil {
+	if _, err := c.DeleteStream(ctx, v.DeleteStreamRequest_builder{StreamType: "cart", StreamId: "gone", IgnoredSubscribers: []string{"bounds"}}.Build()); err != nil {
 		t.Fatal(err)
 	}
 	ack := v.AckRequest_builder{Subscriber: "bounds", GrantId: g.GetGrantId(), ThroughPosition: g.GetRecords()[0].GetPosition()}.Build()

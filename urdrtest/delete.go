@@ -27,10 +27,14 @@ func (c *Cluster) DeleteStream(ctx context.Context, r *v.DeleteStreamRequest) (*
 		if err != nil {
 			return nil, err
 		}
-		for _, name := range r.GetReactors() {
-			if lane := c.lanes[laneKey{name, j}]; lane == nil || lane.ack < last.Seq {
-				return nil, cellatomic.Behind()
+		unread := cellatomic.NewUnread(r)
+		for key, lane := range c.lanes {
+			if key.shard == j {
+				unread[key.subscriber] = lane.ack < last.Seq
 			}
+		}
+		if err := unread.Check(r.GetIgnoredSubscribers()); err != nil {
+			return nil, err
 		}
 		gone := map[string]bool{}
 		for _, rec := range records {

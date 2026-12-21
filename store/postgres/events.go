@@ -14,6 +14,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	v "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/internal/cellatomic"
 	"github.com/mashiro/urdr/store"
 )
 
@@ -654,7 +656,8 @@ func (s *database) recordedNow() time.Time {
 	return time.Now().UTC().Truncate(time.Microsecond)
 }
 
-func (s *database) deleteStream(ctx context.Context, stream store.StreamRef, followers []string, c *cell) error {
+func (s *database) deleteStream(ctx context.Context, r *v.DeleteStreamRequest, c *cell) error {
+	stream := cellatomic.Ref(r)
 	shard := store.Shard(stream, s.shards)
 	return s.runTx(ctx, func(tx pgx.Tx) error {
 		var maxSeq int64
@@ -665,22 +668,10 @@ func (s *database) deleteStream(ctx context.Context, stream store.StreamRef, fol
 		).Scan(&maxSeq); err != nil {
 			return err
 		}
-		if maxSeq > 0 && len(followers) > 0 {
-			for _, f := range followers {
-				var fSeq int64
-				query := `SELECT checkpoint FROM urdr_grants WHERE name = $1 AND shard = $2`
-				err := tx.QueryRow(ctx, query, f, shard).Scan(&fSeq)
-				if errors.Is(err, pgx.ErrNoRows) {
-					fSeq = 0
-				} else if err != nil {
-					return err
-				}
-				if fSeq < maxSeq {
-					return store.ErrBehind
-				}
-			}
-		}
 		if maxSeq > 0 {
+			if err := checkSubscribers(ctx, tx, r, shard, maxSeq); err != nil {
+				return err
+			}
 			if err := c.deleteSteps(ctx, tx, stream, shard); err != nil {
 				return err
 			}

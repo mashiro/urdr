@@ -162,22 +162,51 @@ func Passed(ctx context.Context, r *v.PassedRequest, check func(context.Context,
 	return v.PassedResponse_builder{Passed: passed}.Build(), nil
 }
 
-// CheckDelete validates the stream and the registered reactors of the caller.
+// CheckDelete validates the stream and subscriber names.
 func CheckDelete(r *v.DeleteStreamRequest, accepts func(string, string) bool) error {
 	if !accepts(r.GetStreamType(), r.GetStreamId()) {
 		return invalid()
 	}
-	for _, name := range r.GetReactors() {
-		if !ValidName(name) {
-			return invalid()
+	for _, names := range [][]string{r.GetReactors(), r.GetIgnoredSubscribers()} {
+		for _, name := range names {
+			if !ValidName(name) {
+				return invalid()
+			}
 		}
 	}
 	return nil
 }
 
-// Behind reports a deletion that would lose undelivered events.
-func Behind() error {
-	return connect.NewError(connect.CodeFailedPrecondition, "a reactor has not passed the stream yet")
+// Unread tracks subscribers behind the last event on the stream's shard.
+type Unread map[string]bool
+
+// NewUnread starts with the caller's reactors, including those without
+// any stored progress. The Cell sets each stored name to true if behind
+// or false if caught up, in the transaction that marks the stream deleted.
+func NewUnread(r *v.DeleteStreamRequest) Unread {
+	unread := make(Unread, len(r.GetReactors()))
+	for _, name := range r.GetReactors() {
+		unread[name] = true
+	}
+	return unread
+}
+
+// Check reports the first unread subscriber in name order after exclusions.
+func (u Unread) Check(ignored []string) error {
+	for _, name := range ignored {
+		delete(u, name)
+	}
+	var first string
+	for name, behind := range u {
+		if behind && (first == "" || name < first) {
+			first = name
+		}
+	}
+	if first != "" {
+		return connect.Errorf(connect.CodeFailedPrecondition,
+			"subscriber %q has unread events. Wait for it to catch up or allow it to miss them with WithIgnoredSubscribers (ignored_subscribers)", first)
+	}
+	return nil
 }
 
 // Deleted prevents a deleted ID from acquiring a new history.
