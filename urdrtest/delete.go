@@ -29,7 +29,7 @@ func (c *Cluster) DeleteStream(ctx context.Context, r *v.DeleteStreamRequest) (*
 		}
 		unread := cellatomic.NewUnread(r)
 		for key, lane := range c.lanes {
-			if key.shard == j {
+			if key.shard == j && !lane.unstarted {
 				unread[key.subscriber] = lane.ack < last.Seq
 			}
 		}

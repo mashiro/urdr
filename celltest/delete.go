@@ -178,6 +178,21 @@ func cellDeleteSubscribers(t *testing.T, c urdr.Cell) {
 	if err := remove(); connect.CodeOf(err) != connect.CodeFailedPrecondition || !strings.Contains(err.Error(), "unstarted") {
 		t.Fatalf("unstarted reactor: %v", err)
 	}
+	// A pause before first start records no position. Only the caller's
+	// reactor counts until a subscriber starts, even after a resume.
+	for _, name := range []string{"unstarted", "other", "resumed", "billing", "from-now"} {
+		if _, err := c.PauseSubscriber(ctx, v.PauseSubscriberRequest_builder{Subscriber: name, Paused: true}.Build()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := c.PauseSubscriber(ctx, v.PauseSubscriberRequest_builder{Subscriber: "resumed"}.Build()); err != nil {
+		t.Fatal(err)
+	}
+	want := connect.NewError(connect.CodeFailedPrecondition,
+		`subscriber "unstarted" has unread events. Wait for it to catch up or allow it to miss them with WithIgnoredSubscribers (ignored_subscribers)`)
+	if err := remove(); connect.CodeOf(err) != want.Code() || err.Error() != want.Error() {
+		t.Fatalf("delete before first start = %v, want %v", err, want)
+	}
 	for _, name := range []string{"paused", "from-now"} {
 		if _, err := c.StartSubscriber(ctx, v.StartSubscriberRequest_builder{Subscriber: name, FromNow: name == "from-now"}.Build()); err != nil {
 			t.Fatal(err)

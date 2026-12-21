@@ -161,6 +161,9 @@ func (g *gateway) checkSubscribers(tx fdb.Transaction, r *v.DeleteStreamRequest,
 		if err != nil {
 			return err
 		}
+		if l.Unstarted {
+			continue
+		}
 		if l.Checkpoint == 0 {
 			unread[name] = true
 			continue

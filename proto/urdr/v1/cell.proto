@@ -30,6 +30,7 @@ message DescribeCellRequest {}
 message DescribeCellResponse {
   repeated string stream_types = 1;
   PositionInfo positions = 2;
+  bool supports_ack_prefix = 3;
 }
 
 message ReadSubscriberProgressRequest {

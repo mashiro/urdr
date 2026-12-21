@@ -29,7 +29,7 @@ func (c *cell) DeleteStream(ctx context.Context, r *v.DeleteStreamRequest) (*v.D
 func checkSubscribers(ctx context.Context, tx pgx.Tx, r *v.DeleteStreamRequest, shard int16, last int64) error {
 	unread := cellatomic.NewUnread(r)
 	rows, err := tx.Query(ctx, `SELECT name, checkpoint < $2 FROM urdr_grants
- WHERE shard = $1 AND (checkpoint < $2 OR name = ANY($3::text[]))`, shard, last, r.GetReactors())
+ WHERE shard = $1 AND NOT unstarted AND (checkpoint < $2 OR name = ANY($3::text[]))`, shard, last, r.GetReactors())
 	if err != nil {
 		return err
 	}

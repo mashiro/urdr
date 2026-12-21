@@ -183,7 +183,7 @@ func CheckDelete(r *v.DeleteStreamRequest, accepts func(string, string) bool) er
 type Unread map[string]bool
 
 // NewUnread starts with the caller's reactors, including those without
-// any stored progress. The Cell sets each stored name to true if behind
+// any stored progress. The Cell sets each started name to true if behind
 // or false if caught up, in the transaction that marks the stream deleted.
 func NewUnread(r *v.DeleteStreamRequest) Unread {
 	unread := make(Unread, len(r.GetReactors()))
