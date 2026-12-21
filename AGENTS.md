@@ -101,9 +101,6 @@ Never edit generated files. Change the source and run the task:
 - Use `mise run load` for local smoke tests and the
   [EC2 Fleet CLI](tools/fleet/README.md) for distributed measurements.
   Follow its guide for permissions, cost, telemetry and cleanup.
-- To compare versions, use the saved results of the previous version and
-  run only the new one, once. Take repeated samples as separate time
-  windows of that run.
 - Keep the original `otelop.duckdb` with the results and open it read-only.
 - Report throughput, latency and recovery only for tested configurations.
 
