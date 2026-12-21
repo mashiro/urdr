@@ -12,4 +12,6 @@ if ! printf '#include <foundationdb/fdb_c.h>\n' | "${cc[@]}" "${flags[@]}" -DFDB
     echo "Skipping FoundationDB type check (native headers unavailable)"
     exit 0
 fi
-go vet -tags=fdb . ./cmd/urdr ./backend/... ./examples/backend/... ./store/foundationdb/... ./tools/fleet/fdbload/...
+packages=(. ./cmd/urdr ./backend/... ./run/foundationdb ./examples/backend/... ./store/foundationdb/... ./tools/fleet/fdbload/...)
+go vet -tags=fdb "${packages[@]}"
+golangci-lint run --build-tags=fdb --enable-only=depguard "${packages[@]}"

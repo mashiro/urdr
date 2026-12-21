@@ -11,7 +11,6 @@ import (
 
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/logposition"
-	"github.com/mashiro/urdr/internal/testutil/fdbprobe"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
 )
@@ -39,7 +38,7 @@ type packet struct {
 	tx   timing
 }
 
-var _ fdbprobe.Inspector = (*client)(nil)
+var _ Inspector = (*client)(nil)
 
 type client struct {
 	logposition.Log

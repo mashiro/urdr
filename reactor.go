@@ -5,12 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"maps"
-	"slices"
 	"sync"
 	"time"
 
-	"connectrpc.com/connect/v2"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
 	"google.golang.org/protobuf/proto"
@@ -19,13 +16,16 @@ import (
 	"github.com/mashiro/urdr/internal/cellstate"
 	"github.com/mashiro/urdr/internal/engine"
 	"github.com/mashiro/urdr/internal/idempotency"
-	"github.com/mashiro/urdr/internal/testutil/reaction"
 	"github.com/mashiro/urdr/store"
 )
+
+type reactionStream interface{ streamType() string }
+type reactionRunner = engine.ReactionRunner[reactionStream]
 
 // Reactor runs side effects and commands in response to events across the
 // shards of a Cell.
 type Reactor struct {
+	reactionRunner
 	app      *App
 	name     string
 	handlers map[string][]reactionHandler
@@ -88,6 +88,7 @@ func NewReactor(app *App, name string, opts ...ReactorOption) *Reactor {
 		workers:  1,
 		errs:     map[workerShard]error{},
 	}
+	r.reactionRunner = r.runEvent
 	for _, opt := range opts {
 		opt(r)
 	}
@@ -137,7 +138,7 @@ type cause struct {
 	// written tells that steps are recorded for the event in the database,
 	// as far as the reaction knows (stepped).
 	written bool
-	test    *testReaction
+	effects engine.ReactionEffects
 }
 
 func (c *cause) nextKey() string {
@@ -337,7 +338,7 @@ func (r *Reactor) setErr(shard workerShard, err error) {
 	}
 }
 
-func (r *Reactor) react(ctx context.Context, rec store.Record, test *testReaction, recorded map[string]store.Step) (c *cause, err error) {
+func (r *Reactor) react(ctx context.Context, rec store.Record, effects engine.ReactionEffects, recorded map[string]store.Step) (c *cause, err error) {
 	if len(r.handlers[rec.Stream.Type]) == 0 {
 		return &cause{reactor: r.name, key: rec.Key(), storedAt: storedAt(rec)}, nil
 	}
@@ -347,7 +348,7 @@ func (r *Reactor) react(ctx context.Context, rec store.Record, test *testReactio
 	ctx, span := t.tracer.Start(ctx, "urdr.react "+r.name, trace.WithSpanKind(trace.SpanKindConsumer), trace.WithLinks(links...),
 		trace.WithAttributes(append(who, streamAttr(rec.Stream.String()), eventAttr(rec), eventKeyAttr(rec.Position()))...))
 	defer func() { t.endReaction(ctx, span, who, 1, err) }()
-	c = &cause{eventRecord: rec, reactor: r.name, key: rec.Key(), storedAt: storedAt(rec), origin: following(rec), app: r.app, test: test}
+	c = &cause{eventRecord: rec, reactor: r.name, key: rec.Key(), storedAt: storedAt(rec), origin: following(rec), app: r.app, effects: effects}
 	if recorded != nil {
 		c.steps, c.running, c.written = recorded, map[string]chan struct{}{}, len(recorded) > 0
 	}
@@ -373,61 +374,16 @@ func (r *Reactor) react(ctx context.Context, rec store.Record, test *testReactio
 	return c, nil
 }
 
-type testReaction struct {
-	rejections map[string]connect.Code
-	sent       []reaction.Sent
-	recorded   map[string]reaction.Step
-	mu         sync.Mutex
-	ran        []string
-}
-
-func (t *testReaction) record(command string, cmd proto.Message) error {
-	data, err := proto.Marshal(cmd)
+func (r *Reactor) runEvent(ctx context.Context, stream reactionStream, rec store.Record, effects engine.ReactionEffects, steps map[string]store.Step) (engine.ReactionOutcome, error) {
+	rec.Stream.Type = stream.streamType()
+	if len(r.handlers[rec.Stream.Type]) == 0 {
+		return engine.ReactionOutcome{}, fmt.Errorf("%w: reactor %s has no handler for %s events", engine.ErrNoHandler, r.name, rec.Stream.Type)
+	}
+	c, err := r.react(ctx, rec, effects, steps)
 	if err != nil {
-		return err
+		return engine.ReactionOutcome{}, err
 	}
-	t.sent = append(t.sent, reaction.Sent{Command: command, Data: data})
-	return nil
-}
-
-func (t *testReaction) run(step string) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	t.ran = append(t.ran, step)
-}
-
-func (t *testReaction) rejection(command string) *connect.Error {
-	if code, ok := t.rejections[command]; ok {
-		return connect.NewError(code, command+" rejected by the test")
-	}
-	return nil
-}
-
-func init() {
-	reaction.React = func(ctx context.Context, reactor, stream any, rec store.Record, given reaction.Given) reaction.Result {
-		r := reactor.(*Reactor)
-		rec.Stream.Type = stream.(interface{ streamType() string }).streamType()
-		if len(r.handlers[rec.Stream.Type]) == 0 {
-			return reaction.Result{Err: fmt.Errorf("%w: reactor %s has no handler for %s events", reaction.ErrNoHandler, r.name, rec.Stream.Type)}
-		}
-		test := &testReaction{rejections: given.Rejections, recorded: given.Steps}
-		c, err := r.react(ctx, rec, test, nil)
-		out := reaction.Result{Sent: test.sent, Steps: test.ran, Err: err}
-		if err != nil {
-			return out
-		}
-		out.Skipped = c.skipped
-		for _, name := range slices.Sorted(maps.Keys(c.timers)) {
-			ch := c.timers[name]
-			_, command, id, _ := store.ParseTimer(name)
-			t := reaction.Timer{ID: id, Command: command, Canceled: ch.Schedule == nil}
-			if ch.Schedule != nil {
-				t.Due, t.Data = ch.Schedule.Due, ch.Schedule.Data
-			}
-			out.Timers = append(out.Timers, t)
-		}
-		return out
-	}
+	return engine.ReactionOutcome{Timers: c.timers, Skipped: c.skipped}, nil
 }
 
 // storedAt orders timer changes across shards. Cell deliveries carry the

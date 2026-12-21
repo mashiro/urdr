@@ -108,10 +108,10 @@ they are scripts in `mise-tasks/`.
   against `tools/fleet/fdb-release.sh` before starting fresh clusters.
 - `mise run test:redis` runs the `publish/redis` tests.
 - `mise run lint:fdb`: with cgo and the FoundationDB 8.0.1 headers
-  installed, vets the code built with `-tags=fdb` (`backend`,
-  `cmd/urdr`, `examples/backend`, `store/foundationdb`,
-  `tools/fleet/fdbload` and the root package) and its tests without
-  connecting to a database; skipped otherwise. `mise run check` runs it.
+  installed, runs vet and depguard with `-tags=fdb` on the root package,
+  `backend`, `run/foundationdb`, `cmd/urdr`, `examples/backend`,
+  `store/foundationdb`, `tools/fleet/fdbload` and their tests without
+  connecting to a database. Otherwise the task is skipped. `mise run check` runs it.
   On macOS the FoundationDB 8.0.1 client package is enough (headers in
   `/usr/local/include/foundationdb`, `libfdb_c.dylib` in `/usr/local/lib`):
   the Go binding adds those paths, so `-tags=fdb` builds, vets and tests

@@ -11,7 +11,6 @@ import (
 
 	"github.com/apple/foundationdb/bindings/go/src/fdb"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
-	"github.com/mashiro/urdr/internal/testutil/fdbprobe"
 	"github.com/mashiro/urdr/store"
 )
 
@@ -34,7 +33,7 @@ func TestPlacementIncludesLiveLaneAndLogTip(t *testing.T) {
 	if _, err := g.Ack(ctx, v.AckRequest_builder{Subscriber: "projection", GrantId: page.GetGrantId()}.Build()); err != nil {
 		t.Fatal(err)
 	}
-	samples := []fdbprobe.Sample{{Ref: store.StreamRef{Type: "cart", ID: "cart1"}, CommandID: "k"}}
+	samples := []PlacementSample{{Ref: store.StreamRef{Type: "cart", ID: "cart1"}, CommandID: "k"}}
 	_, owners, err := g.Placement(ctx, "projection", samples)
 	if err != nil {
 		t.Fatal(err)

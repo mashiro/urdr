@@ -23,7 +23,6 @@ import (
 	"github.com/mashiro/urdr"
 	load "github.com/mashiro/urdr/internal/gen/urdrtest/load/v1"
 	rpc "github.com/mashiro/urdr/internal/gen/urdrtest/load/v1/loadv1connect"
-	"github.com/mashiro/urdr/internal/testutil/fdbprobe"
 	"github.com/mashiro/urdr/store"
 	"github.com/mashiro/urdr/store/foundationdb"
 	"github.com/mashiro/urdr/tools/fleet/internal/cluster"
@@ -299,7 +298,7 @@ func (d *driver) run(ctx context.Context, file string, db *pgxpool.Pool) error {
 		return err
 	}
 	defer cell.Close()
-	inspector, ok := cell.(fdbprobe.Inspector)
+	inspector, ok := cell.(foundationdb.Inspector)
 	if !ok {
 		return fmt.Errorf("FoundationDB cell %T lacks Fleet diagnostics", cell)
 	}
@@ -344,7 +343,7 @@ func (d *driver) run(ctx context.Context, file string, db *pgxpool.Pool) error {
 			return e
 		}
 	}
-	var samples []fdbprobe.Sample
+	var samples []foundationdb.PlacementSample
 	complete := true
 	for _, rate := range rates {
 		// Status rates are averages over the last seconds. Sample
@@ -387,7 +386,7 @@ func (d *driver) run(ctx context.Context, file string, db *pgxpool.Pool) error {
 			for i := len(slots) - 1; i >= 0 && len(samples) < 512; i-- {
 				s := slots[i]
 				if s.Token != "" {
-					samples = append(samples, fdbprobe.Sample{Ref: store.StreamRef{Type: "cart", ID: s.ID}, CommandID: "app/once", Position: s.Token})
+					samples = append(samples, foundationdb.PlacementSample{Ref: store.StreamRef{Type: "cart", ID: s.ID}, CommandID: "app/once", Position: s.Token})
 				}
 			}
 		}

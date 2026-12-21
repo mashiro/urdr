@@ -1,8 +1,10 @@
 package urdrtest
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"sync"
 	"testing"
 	"time"
 
@@ -12,7 +14,6 @@ import (
 
 	"github.com/mashiro/urdr"
 	"github.com/mashiro/urdr/internal/engine"
-	"github.com/mashiro/urdr/internal/testutil/reaction"
 	"github.com/mashiro/urdr/store"
 )
 
@@ -33,7 +34,8 @@ type Reacted struct {
 	// reaction without an error; a call after one that failed runs the
 	// function again, and is listed again.
 	Steps  []string
-	result reaction.Result
+	sent   []sentCommand
+	timers map[string]store.TimerChange
 }
 
 // React runs the reactor's handlers of the stream's events on the event,
@@ -60,7 +62,7 @@ type Reacted struct {
 // for the stream's events. Observe handlers receive the position as supplied.
 func React[S urdr.State[S, E], E proto.Message](t testing.TB, r *urdr.Reactor, stream *urdr.Stream[S, E], e urdr.Envelope[E], opts ...ReactOption) Reacted {
 	t.Helper()
-	o := &reactSettings{}
+	o := &reactSettings{steps: make(map[string]store.Step)}
 	for _, opt := range opts {
 		opt(o)
 	}
@@ -69,14 +71,65 @@ func React[S urdr.State[S, E], E proto.Message](t testing.TB, r *urdr.Reactor, s
 		t.Fatalf("encoding the event: %v", err)
 	}
 	m := e.Metadata
-	res := reaction.React(t.Context(), r, stream, store.Record{
+	effects := &reactionEffects{rejections: o.rejections}
+	res, err := engine.Runner(r)(t.Context(), stream, store.Record{
 		Source: "urdrtest", Stream: store.StreamRef{ID: e.ID}, Version: e.Version, RemotePosition: e.Position, RecordedAt: e.RecordedAt, Data: data,
 		Metadata: store.Metadata{Command: m.Command, RunID: m.RunID, CausedBy: m.CausedBy, CorrelationID: m.CorrelationID, Actor: m.Actor},
-	}, reaction.Given{Rejections: o.rejections, Steps: o.steps})
-	if errors.Is(res.Err, reaction.ErrNoHandler) {
-		t.Fatal(res.Err)
+	}, effects, o.steps)
+	if errors.Is(err, engine.ErrNoHandler) {
+		t.Fatal(err)
 	}
-	return Reacted{t: t, Err: res.Err, Skipped: res.Skipped, Steps: res.Steps, result: res}
+	return Reacted{t: t, Err: err, Skipped: res.Skipped, Steps: effects.steps, sent: effects.sent, timers: res.Timers}
+}
+
+type sentCommand struct {
+	command string
+	data    []byte
+}
+
+type reactionEffects struct {
+	rejections map[string]connect.Code
+	sent       []sentCommand
+	mu         sync.Mutex
+	steps      []string
+}
+
+func (e *reactionEffects) Send(command string, message proto.Message, refs []store.StreamRef, newID func() string, authorize func() error) error {
+	for i, ref := range refs {
+		if ref.ID == "" && newID != nil {
+			refs[i].ID = newID()
+		}
+	}
+	data, err := proto.Marshal(message)
+	if err != nil {
+		return err
+	}
+	e.sent = append(e.sent, sentCommand{command, data})
+	for _, ref := range refs {
+		if ref.ID == "" {
+			return connect.Errorf(connect.CodeInvalidArgument, "the command names no %s id", ref.Type)
+		}
+	}
+	if len(refs) == 2 && refs[0] == refs[1] {
+		return connect.Errorf(connect.CodeInvalidArgument, "the command names %s twice", refs[0])
+	}
+	if err := authorize(); err != nil {
+		return err
+	}
+	if code, ok := e.rejections[command]; ok {
+		return connect.NewError(code, command+" rejected by the test")
+	}
+	return nil
+}
+
+func (e *reactionEffects) StartStep(name string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.steps = append(e.steps, name)
+}
+
+func (*reactionEffects) RecordStep(_ context.Context, st store.Step) (store.Step, error) {
+	return st, nil
 }
 
 // ReactOption configures React.
@@ -87,7 +140,7 @@ type reactSettings struct {
 	// their message's full name.
 	rejections map[string]connect.Code
 	// steps are the steps recorded for the event, by name.
-	steps map[string]reaction.Step
+	steps map[string]store.Step
 }
 
 // Recorded gives the step with the name as recorded for the event, as it
@@ -96,7 +149,7 @@ type reactSettings struct {
 // calls the step with urdr.StepResult, as it does on a step recorded with
 // another result.
 func Recorded(name string) ReactOption {
-	return func(o *reactSettings) { o.record(name, reaction.Step{}) }
+	return func(o *reactSettings) { o.record(name, store.Step{}) }
 }
 
 // RecordedResult is Recorded for a step with a result: urdr.StepResult
@@ -107,14 +160,12 @@ func RecordedResult[T proto.Message](name string, result T) ReactOption {
 	if err != nil {
 		panic(fmt.Sprintf("urdrtest: RecordedResult(%q): %v", name, err))
 	}
-	return func(o *reactSettings) { o.record(name, reaction.Step{Type: string(messageName[T]()), Data: data}) }
+	return func(o *reactSettings) { o.record(name, store.Step{Type: string(messageName[T]()), Data: data}) }
 }
 
 // record gives a step as recorded.
-func (o *reactSettings) record(name string, st reaction.Step) {
-	if o.steps == nil {
-		o.steps = map[string]reaction.Step{}
-	}
+func (o *reactSettings) record(name string, st store.Step) {
+	st.Name = name
 	o.steps[name] = st
 }
 
@@ -139,9 +190,9 @@ func Rejecting[C proto.Message](code connect.Code) ReactOption {
 func Sent[C proto.Message](r Reacted) []C {
 	r.t.Helper()
 	var sent []C
-	for _, s := range r.result.Sent {
-		if s.Command == string(messageName[C]()) {
-			sent = append(sent, decode[C](r.t, s.Data))
+	for _, s := range r.sent {
+		if s.command == string(messageName[C]()) {
+			sent = append(sent, decode[C](r.t, s.data))
 		}
 	}
 	return sent
@@ -152,23 +203,28 @@ func Sent[C proto.Message](r Reacted) []C {
 // timer (or canceled it).
 func Scheduled[C proto.Message](r Reacted, id string) (cmd C, at time.Time, ok bool) {
 	r.t.Helper()
-	for _, tm := range r.result.Timers {
-		if tm.Command == string(messageName[C]()) && tm.ID == id && !tm.Canceled {
-			return decode[C](r.t, tm.Data), tm.Due, true
-		}
+	tm, ok := r.timer(string(messageName[C]()), id)
+	if !ok || tm == nil {
+		return cmd, at, false
 	}
-	return cmd, at, false
+	return decode[C](r.t, tm.Data), tm.Due, true
 }
 
 // Canceled reports whether the reaction canceled its timer id of the
 // command type C.
 func Canceled[C proto.Message](r Reacted, id string) bool {
-	for _, tm := range r.result.Timers {
-		if tm.Command == string(messageName[C]()) && tm.ID == id {
-			return tm.Canceled
+	tm, ok := r.timer(string(messageName[C]()), id)
+	return ok && tm == nil
+}
+
+func (r Reacted) timer(command, id string) (*store.Scheduled, bool) {
+	for name, change := range r.timers {
+		_, cmd, key, ok := store.ParseTimer(name)
+		if ok && cmd == command && key == id {
+			return change.Schedule, true
 		}
 	}
-	return false
+	return nil, false
 }
 
 // ThenSent fails the test unless the reaction succeeded and sent exactly

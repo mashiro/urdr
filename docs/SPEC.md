@@ -12,6 +12,8 @@ subscriber progress. The Cell represents one [FoundationDB domain](FOUNDATIONDB.
 in one cluster or one PostgreSQL database. Both provide the same handlers,
 atomic commands on one or two streams, conditional state and delivery
 ordered by shard. Stream listings use the storage implementation's order.
+Storage-specific diagnostics such as FoundationDB key placement are optional
+and outside the shared Cell contract.
 
 The optional [run package](API.md#choosing-a-database-at-startup) selects
 one explicitly registered driver by URL. It opens the Cell, builds the App,

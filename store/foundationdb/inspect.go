@@ -15,8 +15,23 @@ import (
 
 	"github.com/mashiro/urdr"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
-	"github.com/mashiro/urdr/internal/testutil/fdbprobe"
+	"github.com/mashiro/urdr/store"
 )
+
+// Inspector exposes diagnostics on a local FoundationDB cell.
+type Inspector interface {
+	Auditor
+	// Progress returns the event and acknowledgement counts for a subscriber.
+	Progress(subscriber string) (events, acknowledged uint64, err error)
+	// Placement returns the boundary count and key counts by category and storage team.
+	Placement(context.Context, string, []PlacementSample) (int, map[string]map[string]int, error)
+}
+
+// PlacementSample identifies a committed command and one event for placement checks.
+type PlacementSample struct {
+	Ref                 store.StreamRef
+	CommandID, Position string
+}
 
 // SubscriberProgress reads all shard counters and each named subscriber's lanes
 // at one read version.
@@ -130,7 +145,7 @@ func (g *gateway) Progress(name string) (uint64, uint64, error) {
 
 // Placement reports the teams holding sampled decisions and the keys written
 // at each active shard's tail after the subscriber catches up.
-func (g *gateway) Placement(ctx context.Context, subscriber string, samples []fdbprobe.Sample) (int, map[string]map[string]int, error) {
+func (g *gateway) Placement(ctx context.Context, subscriber string, samples []PlacementSample) (int, map[string]map[string]int, error) {
 	bounds, err := g.db.(fdb.Database).LocalityGetBoundaryKeys(tuple.Tuple{[]byte(g.domain)}, 0, 0)
 	if err != nil {
 		return 0, nil, err

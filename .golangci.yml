@@ -1,4 +1,6 @@
 version: "2"
+run:
+  allow-serial-runners: true
 linters:
   enable:
     - depguard
@@ -6,6 +8,17 @@ linters:
   settings:
     depguard:
       rules:
+        production:
+          files:
+            - "**/*.go"
+            - "!**/*_test.go"
+            - "!${base-path}/celltest/**"
+            - "!${base-path}/tests/**"
+            - "!${base-path}/tools/fleet/fdbload/**"
+            - "!${base-path}/internal/testutil/**"
+          deny:
+            - pkg: github.com/mashiro/urdr/internal/testutil
+              desc: Keep test fixtures out of production packages.
         core:
           files: ["${base-path}/*.go", "!**/*_test.go"]
           deny:
@@ -26,7 +39,7 @@ linters:
     exhaustive:
       # A switch over an event union's cases must name every event; the
       # not-set case is a corrupt event, not one to handle.
-      ignore-constants: "_not_set_case$"
+      ignore-constants: ["_not_set_case$"]
 formatters:
   enable:
     - gofmt

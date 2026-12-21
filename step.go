@@ -218,25 +218,19 @@ func resultName(typ string) string {
 // step recorded, or, when the other one failed, claims the name itself.
 // The event's steps are those its round read; the first call of a
 // reaction that was given none (a retry of a skipped event) reads them
-// from the database, once for the reaction; a test's are the ones it gave.
+// from the database, once for the reaction.
 func (c *cause) claim(ctx context.Context, name string) (store.Step, bool, error) {
 	for {
 		c.stepMu.Lock()
 		if c.steps == nil {
 			steps := map[string]store.Step{}
-			if c.test != nil {
-				for name, st := range c.test.recorded {
-					steps[name] = store.Step{Reactor: c.reactor, Key: c.key, Name: name, Type: st.Type, Data: st.Data}
-				}
-			} else {
-				recorded, err := c.readSteps(ctx)
-				if err != nil {
-					c.stepMu.Unlock()
-					return store.Step{}, false, err
-				}
-				for _, st := range recorded {
-					steps[st.Name] = st
-				}
+			recorded, err := c.readSteps(ctx)
+			if err != nil {
+				c.stepMu.Unlock()
+				return store.Step{}, false, err
+			}
+			for _, st := range recorded {
+				steps[st.Name] = st
 			}
 			c.steps, c.running, c.written = steps, map[string]chan struct{}{}, len(steps) > 0
 		}
@@ -277,8 +271,8 @@ func (c *cause) run(ctx context.Context, name, typ string, late bool, fn func(co
 		close(c.running[name])
 		delete(c.running, name)
 	}()
-	if c.test != nil {
-		c.test.run(name)
+	if c.effects != nil {
+		c.effects.StartStep(name)
 	}
 	outer, _ := ctx.Value(stepKey{}).(*stepScope)
 	if data, err = fn(context.WithValue(ctx, stepKey{}, &stepScope{c: c, name: name, outer: outer})); err != nil {
@@ -323,11 +317,10 @@ func (c *cause) unlate(name string) {
 // record records a step that ran, and returns the one recorded: another
 // process's when it recorded the step first. It is written even when ctx
 // has ended, within store.RecordTimeout: the step is done, and doing it
-// again is what recording avoids. A test's step is only kept for the
-// reaction.
+// again is what recording avoids.
 func (c *cause) record(ctx context.Context, st store.Step) (store.Step, error) {
-	if c.test != nil {
-		return st, nil
+	if c.effects != nil {
+		return c.effects.RecordStep(ctx, st)
 	}
 	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), store.RecordTimeout)
 	defer cancel()

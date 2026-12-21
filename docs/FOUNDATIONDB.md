@@ -152,6 +152,24 @@ Standbys recheck the lease on expiry. Conditional claims still protect each
 timer if a worker stalls or clocks disagree. More gateways add watches and
 wakeups, even though an idle poll with a live watch needs no transaction.
 
+## Local diagnostics
+
+With the `fdb` build tag, obtain `inspector, ok := cell.(foundationdb.Inspector)`
+from a Cell opened by `foundationdb.Open` or `OpenWithOptions`. Check `ok` when
+the Cell may come from another source. The HTTP client does not expose these
+diagnostics.
+
+- `Audit(ctx)` verifies the log and subscriber lanes.
+- `Progress(subscriber)` reads total events and acknowledged events across
+  all shards at one read version.
+- `Placement(ctx, subscriber, samples)` returns the domain boundary count
+  and counts of sampled keys by category and storage team. Each
+  `foundationdb.PlacementSample` names a stream (`Ref`) and a `CommandID`.
+  Set `Position` to include the event's log key. The probe also checks the
+  audit key and active shards' log tips, counters and subscriber lanes.
+  The result describes placement at sampling time. FoundationDB may move
+  ranges as the cluster changes.
+
 ## Deleting streams
 
 `DeleteStream` reads the subscriber range on the stream's shard with
