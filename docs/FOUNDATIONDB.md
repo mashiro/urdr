@@ -210,7 +210,10 @@ handler runs, the client automatically renews its grant up to a maximum
 grant age of five minutes by default (configurable via
 `foundationdb.WithMaxGrantAge`; after that cap `RenewGrant` returns
 `Aborted` and the client cancels the batch context). Keep clocks
-synchronized and handlers bounded. A lost acknowledgement or expired grant
+synchronized and handlers bounded. When work fails or time runs short,
+the worker can acknowledge a completed prefix. The Cell checks that
+position against the granted log entries and counts intervening tombstones.
+A full acknowledgement needs no extra log read. A lost acknowledgement or expired grant
 can cause redelivery. Await confirms progress through the token on its
 shard. It cannot make external effects atomic with the acknowledgement.
 

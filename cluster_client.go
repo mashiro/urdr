@@ -900,9 +900,9 @@ func (r *Reactor) pull(ctx context.Context) error {
 	})
 	defer stopRenew()
 	var runErr error
-	var forget []cellCleanup
+	var progress cellProgress
 	if len(records) > 0 {
-		forget, runErr = r.deliverCell(batchCtx, records, delivery)
+		progress, runErr = r.deliverCell(batchCtx, records, delivery)
 	}
 	stopRenew()
 	cancelBatch()
@@ -923,9 +923,9 @@ func (r *Reactor) pull(ctx context.Context) error {
 	grantMu.Lock()
 	finalGrantID := grantID
 	grantMu.Unlock()
-	_, err = c.Ack(ctx, v1.AckRequest_builder{Subscriber: r.name, GrantId: finalGrantID}.Build())
+	_, err = c.Ack(ctx, v1.AckRequest_builder{Subscriber: r.name, GrantId: finalGrantID, ThroughPosition: progress.through}.Build())
 	if err == nil {
-		for _, item := range forget {
+		for _, item := range progress.forget {
 			clean := cellstate.ForgetSteps
 			if item.skipped {
 				clean = cellstate.ForgetRetry
@@ -934,6 +934,9 @@ func (r *Reactor) pull(ctx context.Context) error {
 				return e
 			}
 		}
+	}
+	if err == nil && progress.retry {
+		engine.Sleep(ctx, 100*time.Millisecond)
 	}
 	return err
 }

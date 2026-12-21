@@ -129,6 +129,8 @@ message PullRequest {
   string subscriber = 1;
 }
 message PullResponse {
+  // A shorter renewal budget, in milliseconds. Zero uses the worker default.
+  int64 max_age_millis = 3;
   string grant_id = 1;
   repeated ClusterRecord records = 2;
 }
@@ -140,6 +142,9 @@ message RenewGrantResponse {
   string grant_id = 1;
 }
 message AckRequest {
+  // Last completed position, inclusive. Empty acknowledges the entire grant.
+  // The next grant starts after the acknowledged prefix.
+  string through_position = 3;
   string subscriber = 1;
   string grant_id = 2;
 }

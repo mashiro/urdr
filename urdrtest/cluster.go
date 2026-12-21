@@ -460,7 +460,16 @@ func (c *Cluster) Ack(ctx context.Context, req *v1.AckRequest) (*v1.AckResponse,
 	if l == nil || l.active == nil || l.active.id != req.GetGrantId() || !now.Before(l.active.expires) {
 		return nil, connect.NewError(connect.CodeAborted, "expired grant")
 	}
-	l.ack = l.active.end
+	end := l.active.end
+	if pos := req.GetThroughPosition(); pos != "" {
+		records := c.logs[lk.shard][l.ack:end]
+		i := slices.IndexFunc(records, func(rec *v1.ClusterRecord) bool { return rec.HasEvent() && rec.GetPosition() == pos })
+		if i < 0 {
+			return nil, connect.NewError(connect.CodeInvalidArgument, "position outside grant")
+		}
+		end = l.ack + uint64(i+1)
+	}
+	l.ack = end
 	delete(c.grants, l.active.id)
 	l.active = nil
 	return v1.AckResponse_builder{}.Build(), nil

@@ -157,3 +157,22 @@ func TestPostgresCellResumesLegacyProgress(t *testing.T) {
 		t.Fatal(ps, err)
 	}
 }
+
+// A byte-limited page needs only the initial grant write and its Ack.
+func TestPostgresGrantWrites(t *testing.T) {
+	ctx := t.Context()
+	db := postgrestest.Pool(t)
+	c := openPostgres(t, backend.Postgres{ConnString: db.Config().ConnString(), StreamTypes: []string{"cart"}})
+	if _, err := db.Exec(ctx, `CREATE TABLE grant_writes (id text);
+ CREATE FUNCTION track_grant() RETURNS trigger AS $$
+ BEGIN INSERT INTO grant_writes VALUES (NEW.grant_id); RETURN NEW; END;
+ $$ LANGUAGE plpgsql;
+ CREATE TRIGGER track_write AFTER UPDATE ON urdr_grants FOR EACH ROW EXECUTE FUNCTION track_grant()`); err != nil {
+		t.Fatal(err)
+	}
+	cellWidePages(t, c)
+	var grants, acks int
+	if err := db.QueryRow(ctx, `SELECT count(id),count(*) FILTER (WHERE id IS NULL) FROM grant_writes`).Scan(&grants, &acks); err != nil || grants != acks || acks < 2 {
+		t.Fatalf("grant writes %d, acks %d: %v", grants, acks, err)
+	}
+}

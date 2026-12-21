@@ -97,6 +97,9 @@ func testCell(t *testing.T, open func(*testing.T) urdr.Cell) {
 			t.Run("grant-control", func(t *testing.T) { grantControl(t, fresh(t)) })
 			t.Run("pause-generation", func(t *testing.T) { testPauseGeneration(t, fresh(t), "failure") })
 			t.Run("markers", func(t *testing.T) { cellTimerMarkers(t, fresh(t)) })
+			t.Run("short", func(t *testing.T) { cellShortGrant(t, fresh(t)) })
+			t.Run("bounds", func(t *testing.T) { cellPrefixBounds(t, fresh(t)) })
+			t.Run("prefix", func(t *testing.T) { cellRetryPrefix(t, fresh(t)) })
 			t.Run("redelivery", func(t *testing.T) { cellRedelivery(t, fresh(t)) })
 			t.Run("reactions", func(t *testing.T) { cellReactions(t, fresh(t)) })
 			t.Run("operators", func(t *testing.T) { cellOperators(t, fresh(t)) })
@@ -443,7 +446,7 @@ func cellRedelivery(t *testing.T, c urdr.Cell) {
 	if err := reactor.Await(ctx, token); err != nil {
 		t.Fatal(err)
 	}
-	if first.Load() != 2 || second.Load() != 2 || effects.Load() != 1 {
+	if first.Load() != 1 || second.Load() != 2 || effects.Load() != 1 {
 		t.Fatal(first.Load(), second.Load(), effects.Load())
 	}
 }

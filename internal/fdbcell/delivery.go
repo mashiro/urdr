@@ -269,7 +269,11 @@ func (g *gateway) reserve(tx fdb.Transaction, name string, j int, l lane, tail u
 	}
 
 	tx.Set(g.key(j, "lane", name), encode(l))
-	return v.PullResponse_builder{GrantId: string(encode(l.Active.grantToken)), Records: records}.Build(), nil
+	out := v.PullResponse_builder{GrantId: string(encode(l.Active.grantToken)), Records: records}
+	if g.maxGrantAge > 0 && g.maxGrantAge < defaultMaxGrantAge {
+		out.MaxAgeMillis = max(1, g.maxGrantAge.Milliseconds())
+	}
+	return out.Build(), nil
 }
 
 func (g *gateway) RenewGrant(ctx context.Context, r *v.RenewGrantRequest) (*v.RenewGrantResponse, error) {
@@ -359,6 +363,19 @@ func (g *gateway) ack(ctx context.Context, r *v.AckRequest, advance bool) (*v.Pu
 			return nil, connect.NewError(connect.CodeAborted, "expired grant")
 		}
 		l.Checkpoint = l.Active.End
+		if pos := r.GetThroughPosition(); pos != "" {
+			// Count physical entries up to this event, including deleted rows.
+			records, err := g.stampedPage(tx, ticket.Shard, ticket.Start, int(ticket.End-ticket.After), false)
+			if err != nil {
+				return nil, err
+			}
+			i := slices.IndexFunc(records, func(rec *v.ClusterRecord) bool { return rec.HasEvent() && rec.GetPosition() == pos })
+			if i < 0 {
+				return nil, invalid()
+			}
+			l.Checkpoint = ticket.After + uint64(i+1)
+			l.Position = pos
+		}
 		l.Active = nil
 		if advance {
 			tail, e := g.total(counter.MustGet())

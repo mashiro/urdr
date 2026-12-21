@@ -763,6 +763,9 @@ on a fresh Cell and the application suite in `tests/` for each adapter.
   commits events, unique changes and snapshots together, and saves the
   resulting versions and token or the structured rejection. A repeated ID
   recovers that outcome. The first stream owns the ID for a pair.
+- History, inspection, replay and delivery pages can end early at a
+  byte limit. Follow the continuation position or version even when
+  fewer events arrive than requested.
 - A lookup miss may include a history page after the cached prefix.
   A snapshot is usable only with the requested state version. Reading a
   replayed result pins the fold to the original versions.
@@ -772,8 +775,9 @@ on a fresh Cell and the application suite in `tests/` for each adapter.
 - A timer and its due index change together. The last change survives
   cancellation and firing. Compare event positions within a shard and use
   recorded time across shards, where clock skew matters.
-- Each subscriber can hold one current grant per shard. Ack advances the
-  entire grant. If a worker disappears, another can pull the work after
+- Each subscriber can hold one current grant per shard. Ack advances
+  through the whole grant by default. Set `through_position` to the last
+  completed event to acknowledge only a prefix and release the suffix. If a worker disappears, another can pull the work after
   expiry. Renewals are bounded. A pause prevents new grants. Progress reads
   report the total, unacknowledged count, age of the oldest unread event
   and pause state.
@@ -992,8 +996,13 @@ its Ack before pulling again. While a slow handler runs, the client periodically
 up to the five-minute maximum grant age, and cancels the batch context if
 renewal aborts or reaches the deadline or maximum duration. The server
 assigns available shards.
-Different shards can finish in either order. A failure or lost grant permits
-redelivery from the beginning of that grant. Explicit `urdr.Skip` and `WithGiveUpAfter`
+Different shards can finish in either order. If a handler fails or the
+renewal budget runs low, the worker acknowledges the completed prefix
+and resumes at the first unfinished event. A shorter server renewal
+budget is advertised in `PullResponse.max_age_millis`. A single handler
+(including an `ObserveBatch` callback) must finish within its grant.
+Handler errors, including `Aborted`, use retry backoff. Losing the grant
+before Ack can repeat every event in it. Explicit `urdr.Skip` and `WithGiveUpAfter`
 record a durable skip, allowing the rest of the grant to proceed.
 Use `Retry` to run a skipped reaction again.
 

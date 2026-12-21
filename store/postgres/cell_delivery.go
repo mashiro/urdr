@@ -2,7 +2,7 @@ package postgres
 
 import (
 	"context"
-	"errors"
+
 	"math"
 	"slices"
 	"time"
@@ -26,17 +26,32 @@ const seedLane = `INSERT INTO urdr_grants(name,shard,checkpoint)
 // and multiple workers can lease distinct shards of the same subscription.
 const claimLane = `
 WITH candidate AS (
- SELECT g.shard, s.seq FROM urdr_grants g JOIN urdr_shards s USING(shard)
+ SELECT g.shard, g.checkpoint, least(s.seq,g.checkpoint+256) AS stop FROM urdr_grants g JOIN urdr_shards s USING(shard)
  WHERE g.name=$1 AND NOT g.paused AND g.checkpoint<s.seq
  AND (g.grant_id IS NULL OR g.expires_at<=clock_timestamp())
  ORDER BY g.issued_at NULLS FIRST,g.shard
  LIMIT 1 FOR UPDATE OF g SKIP LOCKED
 )
-UPDATE urdr_grants g SET grant_id=gen_random_uuid()::text,
- issued_at=clock_timestamp(), expires_at=clock_timestamp()+interval '10 seconds',
- end_seq=least(candidate.seq,g.checkpoint+256)
-FROM candidate WHERE g.name=$1 AND g.shard=candidate.shard
-RETURNING g.grant_id,g.shard,g.checkpoint,g.end_seq,g.epoch,g.failed,g.skips>0`
+SELECT e.shard, e.seq, e.stream_type, e.stream_id, e.version, e.event_case, e.data, e.recorded_at,
+ e.command, e.run_id, e.caused_by, e.correlation_id, e.actor, e.trace_parent, coalesce(e.stored_at,e.recorded_at),
+ c.shard, c.stop
+FROM candidate c LEFT JOIN urdr_events e ON e.shard=c.shard AND e.seq>c.checkpoint AND e.seq<=c.stop
+ORDER BY e.seq`
+
+// The left join returns one empty row when all events have been deleted.
+// Capture the locked lane even then, so we can advance past those holes.
+type grantRow struct {
+	pgx.Rows
+	shard int16
+	stop  uint64
+}
+
+func (r *grantRow) Scan(fields ...any) error {
+	if r.RawValues()[0] == nil {
+		clear(fields)
+	}
+	return r.Rows.Scan(append(fields, &r.shard, &r.stop)...)
+}
 
 func (c *cell) Pull(ctx context.Context, r *v.PullRequest) (*v.PullResponse, error) {
 	d, err := c.pullDelivery(ctx, r.GetSubscriber())
@@ -57,52 +72,56 @@ func (c *cell) pullDelivery(ctx context.Context, name string) (*v.PullDeliveryRe
 		if _, err := tx.Exec(ctx, seedLane, name, false); err != nil {
 			return err
 		}
-		var id string
-		var j int16
-		var after, end, epoch uint64
-		var failed, skipped bool
-		err := tx.QueryRow(ctx, claimLane, name).Scan(&id, &j, &after, &end, &epoch, &failed, &skipped)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		rows, err := tx.Query(ctx, readShardAfterSQL, j, int64(after), int(end-after))
+		rows, err := tx.Query(ctx, claimLane, name)
 		if err != nil {
 			return err
 		}
 		defer rows.Close()
-		raw, err := c.db.scanRecords(rows)
-		if err != nil {
-			return err
-		}
+		lane := grantRow{Rows: rows}
 		var records []*v.ClusterRecord
 		var budget cellatomic.PageBudget
-		var keys []string
-		if failed {
-			keys = append(keys, cellstate.Failing(name))
-		}
-		for _, rec := range raw {
-			if rec.Seq > end {
+		for rows.Next() {
+			rec, err := c.db.scanRecord(&lane)
+			if err != nil {
+				return err
+			}
+			if rec.Seq == 0 {
 				break
 			}
 			e := c.clusterRecord(rec)
 			if !budget.Add(e) {
-				// Only a byte-limited grant ends before the sequence cap.
-				if _, err := tx.Exec(ctx, `UPDATE urdr_grants SET end_seq=$3 WHERE name=$1 AND shard=$2`, name, j, rec.Seq-1); err != nil {
-					return err
-				}
+				lane.stop = rec.Seq - 1
 				break
 			}
 			records = append(records, e)
-			if skipped {
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil || lane.stop == 0 {
+			return err
+		}
+		j := lane.shard
+		if len(records) == 0 {
+			_, err := tx.Exec(ctx, `UPDATE urdr_grants SET checkpoint=$3,grant_id=NULL,end_seq=NULL,expires_at=NULL WHERE name=$1 AND shard=$2`, name, j, lane.stop)
+			return err
+		}
+		// Store the byte-limited end once, while holding the original lane lock.
+		var id string
+		var epoch uint64
+		var failed, skipped bool
+		err = tx.QueryRow(ctx, `UPDATE urdr_grants SET grant_id=gen_random_uuid()::text,
+ issued_at=clock_timestamp(), expires_at=clock_timestamp()+interval '10 seconds',end_seq=$3
+ WHERE name=$1 AND shard=$2 RETURNING grant_id,epoch,failed,skips>0`, name, j, lane.stop).Scan(&id, &epoch, &failed, &skipped)
+		if err != nil {
+			return err
+		}
+		var keys []string
+		if failed {
+			keys = append(keys, cellstate.Failing(name))
+		}
+		if skipped {
+			for _, e := range records {
 				keys = append(keys, cellstate.SkipKey(name, e.GetPosition()))
 			}
-		}
-		if len(records) == 0 {
-			_, err := tx.Exec(ctx, ackGrant, name, id)
-			return err
 		}
 		grant := v.PullResponse_builder{GrantId: id, Records: records}.Build()
 		if len(keys) == 0 {
@@ -122,11 +141,11 @@ func (c *cell) pullDelivery(ctx context.Context, name string) (*v.PullDeliveryRe
 	return d, nil
 }
 
-func (c *cell) updateGrant(ctx context.Context, query, name, id string) error {
+func (c *cell) updateGrant(ctx context.Context, query, name, id string, args ...any) error {
 	if !validName(name) || !validName(id) {
 		return invalidCellRequest()
 	}
-	result, err := c.db.pool.Exec(ctx, query, name, id)
+	result, err := c.db.pool.Exec(ctx, query, append([]any{name, id}, args...)...)
 	if err != nil {
 		return storageError(err)
 	}
@@ -150,7 +169,18 @@ func (c *cell) RenewGrant(ctx context.Context, r *v.RenewGrantRequest) (*v.Renew
 const ackGrant = `UPDATE urdr_grants SET checkpoint=end_seq,grant_id=NULL,end_seq=NULL,expires_at=NULL` + currentGrant
 
 func (c *cell) Ack(ctx context.Context, r *v.AckRequest) (*v.AckResponse, error) {
-	err := c.updateGrant(ctx, ackGrant, r.GetSubscriber(), r.GetGrantId())
+	var err error
+	if pos := r.GetThroughPosition(); pos != "" {
+		k, e := c.eventKey(pos)
+		if e != nil {
+			return nil, e
+		}
+		const prefix = `UPDATE urdr_grants SET checkpoint=$4,grant_id=NULL,end_seq=NULL,expires_at=NULL` + currentGrant +
+			` AND shard=$3 AND checkpoint<$4 AND $4<=end_seq AND EXISTS (SELECT FROM urdr_events WHERE shard=$3 AND seq=$4)`
+		err = c.updateGrant(ctx, prefix, r.GetSubscriber(), r.GetGrantId(), k.Shard, k.Seq)
+	} else {
+		err = c.updateGrant(ctx, ackGrant, r.GetSubscriber(), r.GetGrantId())
+	}
 	if err != nil {
 		return nil, err
 	}

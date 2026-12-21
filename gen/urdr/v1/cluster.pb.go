@@ -1526,11 +1526,12 @@ func (b0 PullRequest_builder) Build() *PullRequest {
 }
 
 type PullResponse struct {
-	state              protoimpl.MessageState `protogen:"opaque.v1"`
-	xxx_hidden_GrantId string                 `protobuf:"bytes,1,opt,name=grant_id,json=grantId,proto3"`
-	xxx_hidden_Records *[]*ClusterRecord      `protobuf:"bytes,2,rep,name=records,proto3"`
-	unknownFields      protoimpl.UnknownFields
-	sizeCache          protoimpl.SizeCache
+	state                   protoimpl.MessageState `protogen:"opaque.v1"`
+	xxx_hidden_MaxAgeMillis int64                  `protobuf:"varint,3,opt,name=max_age_millis,json=maxAgeMillis,proto3"`
+	xxx_hidden_GrantId      string                 `protobuf:"bytes,1,opt,name=grant_id,json=grantId,proto3"`
+	xxx_hidden_Records      *[]*ClusterRecord      `protobuf:"bytes,2,rep,name=records,proto3"`
+	unknownFields           protoimpl.UnknownFields
+	sizeCache               protoimpl.SizeCache
 }
 
 func (x *PullResponse) Reset() {
@@ -1558,6 +1559,13 @@ func (x *PullResponse) ProtoReflect() protoreflect.Message {
 	return mi.MessageOf(x)
 }
 
+func (x *PullResponse) GetMaxAgeMillis() int64 {
+	if x != nil {
+		return x.xxx_hidden_MaxAgeMillis
+	}
+	return 0
+}
+
 func (x *PullResponse) GetGrantId() string {
 	if x != nil {
 		return x.xxx_hidden_GrantId
@@ -1574,6 +1582,10 @@ func (x *PullResponse) GetRecords() []*ClusterRecord {
 	return nil
 }
 
+func (x *PullResponse) SetMaxAgeMillis(v int64) {
+	x.xxx_hidden_MaxAgeMillis = v
+}
+
 func (x *PullResponse) SetGrantId(v string) {
 	x.xxx_hidden_GrantId = v
 }
@@ -1585,14 +1597,17 @@ func (x *PullResponse) SetRecords(v []*ClusterRecord) {
 type PullResponse_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
-	GrantId string
-	Records []*ClusterRecord
+	// A shorter renewal budget, in milliseconds. Zero uses the worker default.
+	MaxAgeMillis int64
+	GrantId      string
+	Records      []*ClusterRecord
 }
 
 func (b0 PullResponse_builder) Build() *PullResponse {
 	m0 := &PullResponse{}
 	b, x := &b0, m0
 	_, _ = b, x
+	x.xxx_hidden_MaxAgeMillis = b.MaxAgeMillis
 	x.xxx_hidden_GrantId = b.GrantId
 	x.xxx_hidden_Records = &b.Records
 	return m0
@@ -1727,11 +1742,12 @@ func (b0 RenewGrantResponse_builder) Build() *RenewGrantResponse {
 }
 
 type AckRequest struct {
-	state                 protoimpl.MessageState `protogen:"opaque.v1"`
-	xxx_hidden_Subscriber string                 `protobuf:"bytes,1,opt,name=subscriber,proto3"`
-	xxx_hidden_GrantId    string                 `protobuf:"bytes,2,opt,name=grant_id,json=grantId,proto3"`
-	unknownFields         protoimpl.UnknownFields
-	sizeCache             protoimpl.SizeCache
+	state                      protoimpl.MessageState `protogen:"opaque.v1"`
+	xxx_hidden_ThroughPosition string                 `protobuf:"bytes,3,opt,name=through_position,json=throughPosition,proto3"`
+	xxx_hidden_Subscriber      string                 `protobuf:"bytes,1,opt,name=subscriber,proto3"`
+	xxx_hidden_GrantId         string                 `protobuf:"bytes,2,opt,name=grant_id,json=grantId,proto3"`
+	unknownFields              protoimpl.UnknownFields
+	sizeCache                  protoimpl.SizeCache
 }
 
 func (x *AckRequest) Reset() {
@@ -1759,6 +1775,13 @@ func (x *AckRequest) ProtoReflect() protoreflect.Message {
 	return mi.MessageOf(x)
 }
 
+func (x *AckRequest) GetThroughPosition() string {
+	if x != nil {
+		return x.xxx_hidden_ThroughPosition
+	}
+	return ""
+}
+
 func (x *AckRequest) GetSubscriber() string {
 	if x != nil {
 		return x.xxx_hidden_Subscriber
@@ -1773,6 +1796,10 @@ func (x *AckRequest) GetGrantId() string {
 	return ""
 }
 
+func (x *AckRequest) SetThroughPosition(v string) {
+	x.xxx_hidden_ThroughPosition = v
+}
+
 func (x *AckRequest) SetSubscriber(v string) {
 	x.xxx_hidden_Subscriber = v
 }
@@ -1784,14 +1811,18 @@ func (x *AckRequest) SetGrantId(v string) {
 type AckRequest_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
-	Subscriber string
-	GrantId    string
+	// Last completed position, inclusive. Empty acknowledges the entire grant.
+	// The next grant starts after the acknowledged prefix.
+	ThroughPosition string
+	Subscriber      string
+	GrantId         string
 }
 
 func (b0 AckRequest_builder) Build() *AckRequest {
 	m0 := &AckRequest{}
 	b, x := &b0, m0
 	_, _ = b, x
+	x.xxx_hidden_ThroughPosition = b.ThroughPosition
 	x.xxx_hidden_Subscriber = b.Subscriber
 	x.xxx_hidden_GrantId = b.GrantId
 	return m0
@@ -5136,8 +5167,9 @@ const file_urdr_v1_cluster_proto_rawDesc = "" +
 	"\vPullRequest\x12\x1e\n" +
 	"\n" +
 	"subscriber\x18\x01 \x01(\tR\n" +
-	"subscriber\"[\n" +
-	"\fPullResponse\x12\x19\n" +
+	"subscriber\"\x81\x01\n" +
+	"\fPullResponse\x12$\n" +
+	"\x0emax_age_millis\x18\x03 \x01(\x03R\fmaxAgeMillis\x12\x19\n" +
 	"\bgrant_id\x18\x01 \x01(\tR\agrantId\x120\n" +
 	"\arecords\x18\x02 \x03(\v2\x16.urdr.v1.ClusterRecordR\arecords\"N\n" +
 	"\x11RenewGrantRequest\x12\x1e\n" +
@@ -5146,9 +5178,10 @@ const file_urdr_v1_cluster_proto_rawDesc = "" +
 	"subscriber\x12\x19\n" +
 	"\bgrant_id\x18\x02 \x01(\tR\agrantId\"/\n" +
 	"\x12RenewGrantResponse\x12\x19\n" +
-	"\bgrant_id\x18\x01 \x01(\tR\agrantId\"G\n" +
+	"\bgrant_id\x18\x01 \x01(\tR\agrantId\"r\n" +
 	"\n" +
-	"AckRequest\x12\x1e\n" +
+	"AckRequest\x12)\n" +
+	"\x10through_position\x18\x03 \x01(\tR\x0fthroughPosition\x12\x1e\n" +
 	"\n" +
 	"subscriber\x18\x01 \x01(\tR\n" +
 	"subscriber\x12\x19\n" +

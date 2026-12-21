@@ -90,8 +90,7 @@ func (r *Reactor) applyCell(ctx context.Context, rec store.Record) (*cause, erro
 	return c, nil
 }
 
-// cellBatch retains one shard grant until the entire batch succeeds.
-// Retries start at the beginning of the grant and omit skipped events.
+// cellBatch tracks one grant and its durable failure and skip markers.
 type cellBatch struct {
 	r          *Reactor
 	cell       Cell
@@ -100,6 +99,8 @@ type cellBatch struct {
 	version    int64
 	generation uint64
 	paused     bool
+	conflict   bool
+	cutoff     time.Time
 	forget     []cellCleanup
 }
 
@@ -108,25 +109,67 @@ type cellCleanup struct {
 	skipped  bool
 }
 
-func (r *Reactor) deliverCell(ctx context.Context, records []store.Record, delivery *v.PullDeliveryResponse) ([]cellCleanup, error) {
+type cellProgress struct {
+	through string
+	retry   bool
+	forget  []cellCleanup
+}
+
+// prefix includes intervening skips and only cleans up acknowledged work.
+func (b *cellBatch) prefix(records []store.Record, pending store.Record) cellProgress {
+	var done cellProgress
+	for _, rec := range records {
+		if rec.Position() == pending.Position() {
+			break
+		}
+		done.through = rec.Position()
+		for _, step := range b.forget {
+			if step.position == done.through {
+				done.forget = append(done.forget, step)
+			}
+		}
+	}
+	return done
+}
+
+func (r *Reactor) deliverCell(ctx context.Context, records []store.Record, delivery *v.PullDeliveryResponse) (cellProgress, error) {
 	w := workerShard{records[0].Source, records[0].Shard}
 	b := cellBatch{r: r, cell: r.app.cell, shard: int(w.shard)}
+	budget := remoteGrantMaxDuration
+	if age := delivery.GetGrant().GetMaxAgeMillis(); age > 0 && age < budget.Milliseconds() {
+		budget = time.Duration(age) * time.Millisecond
+	}
+	b.cutoff = time.Now().Add(budget - min(5*time.Second, budget/5))
 	for attempt := 1; ctx.Err() == nil; attempt++ {
 		b.forget = nil
+		b.conflict = false
 		active, err := b.active(ctx, records, delivery)
 		// Retries can cross a pause, a new generation or an operator skip.
 		delivery = nil
 		if err != nil {
-			return nil, err
+			return cellProgress{}, err
 		}
 		if b.paused {
 			r.setErr(w, nil)
 			if !remoteRetry(ctx, attempt) {
-				return nil, ctx.Err()
+				return cellProgress{}, ctx.Err()
 			}
 			continue
 		}
-		err = b.run(ctx, active)
+		n, err := b.run(ctx, active)
+		if ctx.Err() != nil {
+			return cellProgress{}, ctx.Err()
+		}
+		if b.conflict {
+			continue
+		}
+		if n < len(active) {
+			if prefix := b.prefix(records, active[n]); prefix.through != "" {
+				prefix.retry = err != nil
+				r.setErr(w, err)
+				return prefix, nil
+			}
+		}
 		if err == nil {
 			if b.failure.Position != "" {
 				err = b.update(ctx, cellstate.Delete(cellstate.Failing(r.name), b.version))
@@ -134,24 +177,18 @@ func (r *Reactor) deliverCell(ctx context.Context, records []store.Record, deliv
 					continue
 				}
 				if err != nil {
-					return nil, err
+					return cellProgress{}, err
 				}
 			}
 			r.setErr(w, nil)
-			return b.forget, nil
-		}
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
-		if connect.CodeOf(err) == connect.CodeAborted {
-			continue
+			return cellProgress{forget: b.forget}, nil
 		}
 		r.setErr(w, err)
 		if !engine.Sleep(ctx, 100*time.Millisecond<<min(5, attempt-1)) {
-			return nil, ctx.Err()
+			return cellProgress{}, ctx.Err()
 		}
 	}
-	return nil, ctx.Err()
+	return cellProgress{}, ctx.Err()
 }
 
 func (b *cellBatch) active(ctx context.Context, records []store.Record, delivery *v.PullDeliveryResponse) ([]store.Record, error) {
@@ -222,46 +259,56 @@ func (b *cellBatch) readFailure(e *v.StateEntry) error {
 	return nil
 }
 
-func (b *cellBatch) run(ctx context.Context, records []store.Record) error {
+func (b *cellBatch) run(ctx context.Context, records []store.Record) (int, error) {
 	if len(records) == 0 {
-		return nil
+		return 0, nil
 	}
+	start := 0
 	if b.r.relay != nil || b.r.batch != nil {
 		n, err := b.r.runRemoteBatch(ctx, records)
 		if err == nil || ctx.Err() != nil || n < 0 || n >= len(records) {
-			return err
+			return len(records), err
 		}
 		if b.r.giveUpAfter == 0 && !errors.As(err, new(skipError)) {
-			return b.failed(ctx, records[n], err)
+			return n, b.failed(ctx, records[n], err)
 		}
-		// Only per-event policies require isolating a failing delivery.
+		start = n
 	}
-	for _, rec := range records {
-		if err := ctx.Err(); err != nil {
-			return err
+	// Give the first event the full lease. Once a prefix can be acknowledged,
+	// leave time to commit it even when the next handler blocks.
+	work := ctx
+	for i := start; i < len(records); i++ {
+		if i == max(start, 1) {
+			var cancel context.CancelFunc
+			work, cancel = context.WithDeadline(ctx, b.cutoff)
+			defer cancel()
 		}
+		if work.Err() != nil {
+			return i, ctx.Err()
+		}
+		rec := records[i]
 		if len(b.r.handlers[rec.Stream.Type]) == 0 {
 			continue
 		}
-		c, err := b.r.applyCell(ctx, rec)
+		c, err := b.r.applyCell(work, rec)
 		if err != nil {
-			if ctx.Err() != nil {
-				return ctx.Err()
+			if work.Err() != nil {
+				return i, ctx.Err()
 			}
 			if err := b.failed(ctx, rec, err); err != nil {
-				return err
+				return i, err
 			}
 			continue
 		}
 		if c.skipped != "" {
 			if err := b.skip(ctx, rec.Position(), c.skipped); err != nil {
-				return err
+				return i, err
 			}
 		} else if c.stepped() {
 			b.forget = append(b.forget, cellCleanup{position: rec.Position()})
 		}
 	}
-	return nil
+	return len(records), nil
 }
 
 func (b *cellBatch) update(ctx context.Context, changes ...*v.StateChange) error {
@@ -286,6 +333,7 @@ func (b *cellBatch) failed(ctx context.Context, rec store.Record, cause error) e
 	}
 	err := b.update(ctx, cellstate.Put(cellstate.Failing(b.r.name), b.failure, b.version))
 	if connect.CodeOf(err) == connect.CodeAborted {
+		b.conflict = true
 		end(nil)
 	} else {
 		end(err)
@@ -311,6 +359,7 @@ func (b *cellBatch) skip(ctx context.Context, pos, message string, audit ...*v.S
 		err = b.update(ctx, changes...)
 	}
 	if err != nil {
+		b.conflict = connect.CodeOf(err) == connect.CodeAborted
 		return err
 	}
 	b.forget = append(b.forget, cellCleanup{position: pos, skipped: true})

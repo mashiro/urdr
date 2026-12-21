@@ -195,9 +195,9 @@ it commits. Ordinary calls retain their lookup order.
 ## 6. Reacting to events
 
 - **Reactors** run across shards. Each subscriber advances by acknowledging
-  a complete grant. The Cell reads the current generation, failure and
-  skipped entries in the transaction that grants the work. A failure
-  starts delivery again from the first event of the grant. Each retry
+  a grant or its completed prefix. The Cell reads the current generation, failure and
+  skipped entries in the transaction that grants the work. After a failure,
+  delivery resumes at the first unacknowledged event with backoff. Each retry
   checks for pauses, generation changes and manual skips.
   A crash before Ack can repeat the entire grant. Named effect keys derive
   from the run ID, stream, version and effect name.
@@ -310,8 +310,9 @@ model and the acknowledgement.
 On a Cell, a subscriber starts once at the beginning or at the current ends
 of all shards. A pause applies to every shard. It prevents new grants and
 preserves the right to acknowledge an outstanding grant until it expires.
-Each grant is acknowledged in full. When a handler fails, delivery
-starts again at the first event of the grant. Durable skip markers suppress
+Successful grants use one Ack. On failure or near the renewal deadline,
+a worker can acknowledge the completed prefix. This releases the rest
+for the next grant in shard order. A stale grant cannot advance progress. Durable skip markers suppress
 individual events. A step result or timer change commits before Ack under
 a deterministic key. An operator retry retains a skipped event's steps
 until it succeeds. The standalone console discovers stream, command and

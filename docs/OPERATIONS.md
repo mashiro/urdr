@@ -119,7 +119,9 @@ is not recorded.
 
 ### Cell reactions and recovery
 
-A crash before Ack leaves the whole grant eligible for redelivery after
+If a handler fails or the worker approaches the renewal deadline, the
+worker can acknowledge a completed prefix. Await can then finish for those
+events while the next event is still pending. A crash before Ack leaves the whole grant eligible for redelivery after
 expiry. Deduplicate external effects by position. A completed step can
 be reused on redelivery, but a crash between the effect and saving the
 step can repeat it. A crash after Ack can leave unused step records.
