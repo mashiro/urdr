@@ -107,9 +107,14 @@ func grantControl(t *testing.T, c urdr.Cell) {
 		if _, err := cellstate.SkipFailed(ctx, c, sub, pos, "operator"); err != nil {
 			t.Fatal(err)
 		}
+		afterSkip := i == 3
 		if i == 2 {
 			<-done
-		} else {
+			// PostgreSQL can skip the locked lane while SkipFailed updates
+			// it. Once the update commits, the next pull must see the skip.
+			afterSkip = pullErr == nil && d.GetGrant().GetGrantId() == ""
+		}
+		if afterSkip {
 			d, pullErr = pull()
 		}
 		if pullErr != nil || d.GetGrant().GetGrantId() == "" || d.GetGeneration() != 2 {
@@ -117,7 +122,7 @@ func grantControl(t *testing.T, c urdr.Cell) {
 		}
 		if d.HasFailure() {
 			var f cellstate.Failure
-			if i == 3 || len(d.GetSkipped()) != 0 || cellstate.Decode(d.GetFailure(), &f) != nil || f.Position != pos || f.Generation != 2 {
+			if afterSkip || len(d.GetSkipped()) != 0 || cellstate.Decode(d.GetFailure(), &f) != nil || f.Position != pos || f.Generation != 2 {
 				t.Fatal("inconsistent pre-skip grant", d)
 			}
 		} else if len(d.GetSkipped()) != 1 || d.GetSkipped()[0] != 0 {
