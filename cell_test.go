@@ -99,6 +99,8 @@ func testCell(t *testing.T, open func(*testing.T) urdr.Cell) {
 			t.Run("markers", func(t *testing.T) { cellTimerMarkers(t, fresh(t)) })
 			t.Run("short", func(t *testing.T) { cellShortGrant(t, fresh(t)) })
 			t.Run("bounds", func(t *testing.T) { cellPrefixBounds(t, fresh(t)) })
+			t.Run("pause-failure", func(t *testing.T) { cellPauseDuringFailure(t, fresh(t)) })
+			t.Run("deleted-prefix", func(t *testing.T) { cellDeletedPrefix(t, fresh(t)) })
 			t.Run("prefix", func(t *testing.T) { cellRetryPrefix(t, fresh(t)) })
 			t.Run("redelivery", func(t *testing.T) { cellRedelivery(t, fresh(t)) })
 			t.Run("reactions", func(t *testing.T) { cellReactions(t, fresh(t)) })

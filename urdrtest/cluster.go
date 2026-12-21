@@ -463,9 +463,12 @@ func (c *Cluster) Ack(ctx context.Context, req *v1.AckRequest) (*v1.AckResponse,
 	end := l.active.end
 	if pos := req.GetThroughPosition(); pos != "" {
 		records := c.logs[lk.shard][l.ack:end]
-		i := slices.IndexFunc(records, func(rec *v1.ClusterRecord) bool { return rec.HasEvent() && rec.GetPosition() == pos })
+		i := slices.IndexFunc(records, func(rec *v1.ClusterRecord) bool { return rec.GetPosition() == pos })
 		if i < 0 {
 			return nil, connect.NewError(connect.CodeInvalidArgument, "position outside grant")
+		}
+		if !records[i].HasEvent() {
+			return nil, connect.NewError(connect.CodeAborted, "grant position deleted")
 		}
 		end = l.ack + uint64(i+1)
 	}

@@ -369,9 +369,12 @@ func (g *gateway) ack(ctx context.Context, r *v.AckRequest, advance bool) (*v.Pu
 			if err != nil {
 				return nil, err
 			}
-			i := slices.IndexFunc(records, func(rec *v.ClusterRecord) bool { return rec.HasEvent() && rec.GetPosition() == pos })
+			i := slices.IndexFunc(records, func(rec *v.ClusterRecord) bool { return rec.GetPosition() == pos })
 			if i < 0 {
 				return nil, invalid()
+			}
+			if !records[i].HasEvent() {
+				return nil, connect.NewError(connect.CodeAborted, "grant position deleted")
 			}
 			l.Checkpoint = ticket.After + uint64(i+1)
 			l.Position = pos

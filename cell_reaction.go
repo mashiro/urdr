@@ -101,6 +101,7 @@ type cellBatch struct {
 	paused     bool
 	conflict   bool
 	cutoff     time.Time
+	halfway    time.Time
 	forget     []cellCleanup
 }
 
@@ -139,7 +140,9 @@ func (r *Reactor) deliverCell(ctx context.Context, records []store.Record, deliv
 	if age := delivery.GetGrant().GetMaxAgeMillis(); age > 0 && age < budget.Milliseconds() {
 		budget = time.Duration(age) * time.Millisecond
 	}
-	b.cutoff = time.Now().Add(budget - min(5*time.Second, budget/5))
+	start := time.Now()
+	b.halfway = start.Add(budget / 2)
+	b.cutoff = start.Add(budget - min(5*time.Second, budget/5))
 	for attempt := 1; ctx.Err() == nil; attempt++ {
 		b.forget = nil
 		b.conflict = false
@@ -160,15 +163,19 @@ func (r *Reactor) deliverCell(ctx context.Context, records []store.Record, deliv
 		if ctx.Err() != nil {
 			return cellProgress{}, ctx.Err()
 		}
-		if b.conflict {
-			continue
-		}
+		// A pause may invalidate a failure write, but the existing grant
+		// still authorizes acknowledgement of its completed prefix.
 		if n < len(active) {
 			if prefix := b.prefix(records, active[n]); prefix.through != "" {
-				prefix.retry = err != nil
-				r.setErr(w, err)
+				if !b.conflict {
+					prefix.retry = err != nil
+					r.setErr(w, err)
+				}
 				return prefix, nil
 			}
+		}
+		if b.conflict {
+			continue
 		}
 		if err == nil {
 			if b.failure.Position != "" {
@@ -277,15 +284,11 @@ func (b *cellBatch) run(ctx context.Context, records []store.Record) (int, error
 	// Give the first event the full lease. Once a prefix can be acknowledged,
 	// leave time to commit it even when the next handler blocks.
 	work := ctx
-	started := time.Now()
 	for i := start; i < len(records); i++ {
-		// Some external calls cannot stop immediately on cancellation. Use
-		// the mean time per completed record to decide whether to start another.
-		if i > start {
-			now := time.Now()
-			if b.cutoff.Sub(now) <= now.Sub(started)/time.Duration(i-start) {
-				return i, nil
-			}
+		// A long call can ignore cancellation even after many quick calls.
+		// Leave at least half the budget for each additional event.
+		if i > 0 && !time.Now().Before(b.halfway) {
+			return i, nil
 		}
 		if i == max(start, 1) {
 			var cancel context.CancelFunc

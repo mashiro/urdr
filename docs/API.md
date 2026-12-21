@@ -999,9 +999,12 @@ its Ack before pulling again. While a slow handler runs, the client periodically
 up to the five-minute maximum grant age, and cancels the batch context if
 renewal aborts or reaches the deadline or maximum duration. The server
 assigns available shards.
-Different shards can finish in either order. If a handler fails or the
-renewal budget runs low, the worker acknowledges the completed prefix
-and resumes at the first unfinished event. A shorter server renewal
+Different shards can finish in either order. After half the grant budget
+has elapsed, a worker acknowledges any completed prefix before starting
+another event. A handler failure also allows the worker to acknowledge
+the prefix, even during a pause. Delivery resumes at the first unfinished
+event. If the event at the prefix boundary was deleted during the grant,
+the Cell returns `Aborted` and leaves the checkpoint unchanged. A shorter server renewal
 budget is advertised in `PullResponse.max_age_millis`. A single handler
 (including an `ObserveBatch` callback) must finish within its grant.
 Handler errors, including `Aborted`, use retry backoff. Losing the grant

@@ -202,3 +202,95 @@ func TestSlowUninterruptibleGrant(t *testing.T) {
 		}
 	})
 }
+
+// The last call ignores cancellation and takes much longer than the mean.
+// Starting it in the first grant would discard all completed work.
+func TestSlowMixedGrant(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var calls atomic.Int32
+		r, tokens := preloadGrant(t, urdrtest.NewCluster("cart"), 101, func(_ context.Context, d urdr.Delivery[*load.CartEvent]) error {
+			calls.Add(1)
+			if d.Version == 101 {
+				time.Sleep(150 * time.Second)
+			} else {
+				time.Sleep(2 * time.Second)
+			}
+			return nil
+		})
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Minute)
+		defer cancel()
+		if err := r.Await(ctx, tokens[100]); err != nil || calls.Load() != 101 {
+			t.Fatalf("calls %d: %v", calls.Load(), err)
+		}
+	})
+}
+
+func cellPauseDuringFailure(t *testing.T, c urdr.Cell) {
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	entered, release := make(chan struct{}), make(chan struct{})
+	var calls [5]atomic.Int32
+	r, tokens := preloadGrant(t, c, len(calls), func(_ context.Context, d urdr.Delivery[*load.CartEvent]) error {
+		if calls[d.Version-1].Add(1) == 1 && d.Version == 4 {
+			close(entered)
+			select {
+			case <-release:
+				return connect.NewError(connect.CodeUnavailable, "failed during pause")
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+		return nil
+	})
+	select {
+	case <-entered:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	if err := r.Pause(ctx); err != nil {
+		t.Fatal(err)
+	}
+	close(release)
+	wait, stop := context.WithTimeout(ctx, 2*time.Second)
+	defer stop()
+	if err := r.Await(wait, tokens[2]); err != nil {
+		t.Error("completed prefix not acknowledged while paused", err)
+	}
+	if calls[3].Load() != 1 || calls[4].Load() != 0 {
+		t.Fatal("suffix delivered during pause")
+	}
+	if err := r.Resume(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Await(ctx, tokens[4]); err != nil {
+		t.Fatal(err)
+	}
+	for i, want := range []int32{1, 1, 1, 2, 1} {
+		if n := calls[i].Load(); n != want {
+			t.Errorf("event %d: %d calls, want %d", i+1, n, want)
+		}
+	}
+}
+
+func cellDeletedPrefix(t *testing.T, c urdr.Cell) {
+	ctx := t.Context()
+	ev := v.DecidedEvent_builder{EventCase: "added"}.Build()
+	_, err := c.CommitDecision(ctx, v.CommitDecisionRequest_builder{StreamType: "cart", StreamId: "gone", Command: "add", CommandId: "one", Events: []*v.DecidedEvent{ev, ev}}.Build())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.StartSubscriber(ctx, v.StartSubscriberRequest_builder{Subscriber: "bounds"}.Build()); err != nil {
+		t.Fatal(err)
+	}
+	g, err := c.Pull(ctx, v.PullRequest_builder{Subscriber: "bounds"}.Build())
+	if err != nil || len(g.GetRecords()) != 2 {
+		t.Fatal(g, err)
+	}
+	if _, err := c.DeleteStream(ctx, v.DeleteStreamRequest_builder{StreamType: "cart", StreamId: "gone"}.Build()); err != nil {
+		t.Fatal(err)
+	}
+	ack := v.AckRequest_builder{Subscriber: "bounds", GrantId: g.GetGrantId(), ThroughPosition: g.GetRecords()[0].GetPosition()}.Build()
+	if _, err := c.Ack(ctx, ack); connect.CodeOf(err) != connect.CodeAborted {
+		t.Fatalf("deleted prefix: %v, want Aborted", err)
+	}
+}
