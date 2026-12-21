@@ -2,6 +2,9 @@
 package celltest
 
 import (
+	"fmt"
+	"google.golang.org/protobuf/proto"
+	"strings"
 	"testing"
 	"time"
 
@@ -32,6 +35,7 @@ func Run(t *testing.T, c urdr.Cell) {
 	if c.StreamTypes()[0] != "cart" {
 		t.Fatal("mutable stream types")
 	}
+	t.Run("limits", func(t *testing.T) { checkLimits(t, c) })
 	ev := v.DecidedEvent_builder{EventCase: "added", Data: []byte{1}}.Build()
 	req := v.CommitDecisionRequest_builder{StreamType: "cart", StreamId: "a", Command: "add", CommandId: "k", Events: []*v.DecidedEvent{ev, ev}}.Build()
 	out, err := c.CommitDecision(ctx, req)
@@ -327,5 +331,32 @@ func checkState(t *testing.T, c urdr.Cell) {
 	}
 	if _, err := c.ScanState(ctx, v.ScanStateRequest_builder{Shard: int32(c.Shards()), Limit: 1}.Build()); connect.CodeOf(err) != connect.CodeInvalidArgument {
 		t.Fatal(err)
+	}
+}
+
+func checkLimits(t *testing.T, c urdr.Cell) {
+	ctx := t.Context()
+	for _, id := range []string{"x\x00y", strings.Repeat("x", 513), "\xff"} {
+		if _, err := c.ReadHistory(ctx, v.ReadHistoryRequest_builder{StreamType: "cart", StreamId: id}.Build()); err == nil || id != "\xff" && connect.CodeOf(err) != connect.CodeInvalidArgument {
+			t.Errorf("invalid id of length %d: %v", len(id), err)
+		}
+	}
+	if _, err := c.ReadHistory(ctx, v.ReadHistoryRequest_builder{StreamType: "cart", StreamId: strings.Repeat("x", 512)}.Build()); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ count, size, limit int }{{257, 1, 256}, {1, 70000, 65536}, {18, 60000, 1048576}} {
+		e := v.DecidedEvent_builder{EventCase: "added", Data: make([]byte, tc.size)}.Build()
+		events := make([]*v.DecidedEvent, tc.count)
+		for i := range events {
+			events[i] = e
+		}
+		_, err := c.CommitDecision(ctx, v.CommitDecisionRequest_builder{StreamType: "cart", StreamId: "limits", Command: "add", CommandId: "k", Events: events}.Build())
+		actual := tc.count
+		if tc.size > 1 {
+			actual *= proto.Size(e)
+		}
+		if connect.CodeOf(err) != connect.CodeInvalidArgument || !strings.Contains(err.Error(), fmt.Sprint(tc.limit)) || !strings.Contains(err.Error(), fmt.Sprint(actual)) {
+			t.Errorf("want actual %d and limit %d, got %v", actual, tc.limit, err)
+		}
 	}
 }

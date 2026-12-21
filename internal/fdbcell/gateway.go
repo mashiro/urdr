@@ -12,7 +12,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
-	"unicode/utf8"
 
 	"connectrpc.com/connect/v2"
 	"github.com/apple/foundationdb/bindings/go/src/fdb"
@@ -489,7 +488,7 @@ func (g *gateway) validateDecision(r *v.CommitDecisionRequest) error {
 	ref, cmd := streamRef(r), r.GetCommandId()
 	n := uint64(len(r.GetEvents()))
 	expected := r.GetExpectedVersion()
-	if !g.accepts(ref) || !valid(cmd) || !valid(r.GetCommand()) || n > 256 || expected > math.MaxInt64-n || n > 0 && len(r.GetRejection()) > 0 || len(r.GetPayload()) > maxValue || decisionSize(r) > 1<<20 {
+	if !g.accepts(ref) || !valid(cmd) || !valid(r.GetCommand()) || expected > math.MaxInt64-n || n > 0 && len(r.GetRejection()) > 0 || len(r.GetPayload()) > maxValue {
 		return invalid()
 	}
 	if n > 0 {
@@ -503,10 +502,11 @@ func (g *gateway) validateDecision(r *v.CommitDecisionRequest) error {
 			}
 		}
 	}
-	for _, e := range r.GetEvents() {
-		if !valid(e.GetEventCase()) {
-			return invalid()
-		}
+	if err := cellatomic.CheckEvents(r); err != nil {
+		return err
+	}
+	if size := decisionSize(r); size > 1<<20 {
+		return connect.Errorf(connect.CodeInvalidArgument, "decision size %d bytes exceeds limit %d", size, 1<<20)
 	}
 	return nil
 }
@@ -518,7 +518,7 @@ func (g *gateway) CommitDecision(ctx context.Context, r *v.CommitDecisionRequest
 	return g.commitStamped(ctx, r)
 }
 
-func valid(s string) bool { return len(s) > 0 && len(s) <= 512 && utf8.ValidString(s) }
+func valid(s string) bool { return cellatomic.ValidName(s) }
 
 // CompactPosition validates a scoped token before storing it in SQL.
 func (g *gateway) CompactPosition(rec *v.ClusterRecord) ([]byte, error) {
@@ -556,4 +556,11 @@ func (g *gateway) Check(ctx context.Context) error {
 		return &struct{}{}, nil
 	})
 	return err
+}
+
+// tupleChildren excludes a longer final string or byte slice whose next
+// byte is NUL. Tuple encoding escapes that byte as 00 ff.
+func tupleChildren(prefix fdb.Key) fdb.KeyRange {
+	p := prefix[:len(prefix):len(prefix)]
+	return fdb.KeyRange{Begin: append(p, 0), End: append(p, 0xff)}
 }

@@ -83,3 +83,28 @@ func TestDeleteTombstoneAudit(t *testing.T) {
 		t.Fatalf("missing tombstone: %v", err)
 	}
 }
+
+func TestDeleteTupleBoundary(t *testing.T) {
+	g, err := openCart("/tmp/4500.cluster", "tuple-delete", "tuple-delete")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	if _, err := g.CommitDecision(ctx, decision("x", "k", 0, 1)); err != nil {
+		t.Fatal(err)
+	}
+	// Simulate a legacy snapshot on the same shard. In tuple encoding a
+	// string containing NUL extends the packed bytes of its prefix.
+	j := g.shard(store.StreamRef{Type: "cart", ID: "x"})
+	neighbor := g.streamKeyAt(j, "snap", store.StreamRef{Type: "cart", ID: "x\x00y"}, "state")
+	if _, err := g.db.Transact(func(tx fdb.Transaction) (any, error) { tx.Set(neighbor, []byte("keep")); return nil, nil }); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.DeleteStream(ctx, v.DeleteStreamRequest_builder{StreamType: "cart", StreamId: "x"}.Build()); err != nil {
+		t.Fatal(err)
+	}
+	got, err := g.db.ReadTransact(func(tx fdb.ReadTransaction) (any, error) { return tx.Get(neighbor).Get() })
+	if err != nil || string(got.([]byte)) != "keep" {
+		t.Fatalf("neighbor after delete: %v %v", got, err)
+	}
+}

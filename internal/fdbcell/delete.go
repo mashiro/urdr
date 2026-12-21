@@ -147,10 +147,7 @@ func (g *gateway) beginDelete(ctx context.Context, r *v.DeleteStreamRequest) (*d
 			}
 		}
 		tx.Set(head, []byte(deletedHead))
-		snaps, err := fdb.PrefixRange(g.streamKey("snap", ref))
-		if err != nil {
-			return nil, err
-		}
+		snaps := tupleChildren(g.streamKey("snap", ref))
 		tx.ClearRange(snaps)
 		if n == 0 {
 			return nil, nil
@@ -212,10 +209,7 @@ func (g *gateway) sweepDelete(tx fdb.Transaction, j int, d *deletion) (bool, err
 		tx.Set(key, encode(d))
 		return false, nil
 	}
-	rng, err := fdb.PrefixRange(g.streamKey("directory", d.Ref))
-	if err != nil {
-		return false, err
-	}
+	rng := tupleChildren(g.streamKey("directory", d.Ref))
 	tx.ClearRange(rng)
 	tx.Clear(key)
 	tx.BitAnd(g.key(j, "counter"), binary.LittleEndian.AppendUint64(nil, math.MaxInt64))
@@ -261,10 +255,7 @@ func (g *gateway) sweepSteps(tx fdb.Transaction, j int, d *deletion) error {
 		if streamRef(rec) != d.Ref {
 			continue
 		}
-		parts, err := fdb.PrefixRange(g.key(j, "state", []byte(name)))
-		if err != nil {
-			return err
-		}
+		parts := tupleChildren(g.key(j, "state", []byte(name)))
 		tx.ClearRange(parts)
 		tx.Clear(row.Key)
 	}

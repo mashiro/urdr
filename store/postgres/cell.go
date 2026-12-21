@@ -4,11 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/mashiro/urdr/internal/cellatomic"
 	"slices"
-	"strings"
 	"sync/atomic"
 	"time"
-	"unicode/utf8"
 
 	"connectrpc.com/connect/v2"
 	"github.com/jackc/pgx/v5"
@@ -48,7 +47,7 @@ func NewCell(ctx context.Context, pool *pgxpool.Pool, streamTypes []string, opts
 }
 
 func validName(s string) bool {
-	return len(s) > 0 && len(s) <= 512 && utf8.ValidString(s) && !strings.ContainsRune(s, 0)
+	return cellatomic.ValidName(s)
 }
 
 func bindCell(ctx context.Context, db *database, streamTypes []string) (urdr.Cell, error) {

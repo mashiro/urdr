@@ -755,7 +755,10 @@ func (g *gateway) stageStamped(tx fdb.Transaction, j int, r *v.CommitDecisionReq
 			Event:          event,
 		}.Build()
 		data, err := proto.Marshal(rec)
-		if err != nil || len(data)+32 > maxValue {
+		if size := len(data) + 32; size > maxValue {
+			return nil, connect.Errorf(connect.CodeInvalidArgument, "stored event size %d bytes exceeds limit %d", size, maxValue)
+		}
+		if err != nil {
 			return nil, invalid()
 		}
 		if err := g.stageRecord(tx, j, base+uint16(i), data); err != nil {

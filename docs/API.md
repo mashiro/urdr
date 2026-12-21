@@ -195,6 +195,14 @@ A `*connect.Error` decision code from `Load` is recorded like a rejection;
 any other error is
 returned as `Unavailable` and not recorded.
 
+Stream IDs must be nonempty UTF-8 strings of at most 512 bytes without NUL.
+Across both streams, one command may emit at most 256 events. Each encoded
+`DecidedEvent` may occupy up to 64 KiB and their combined size may reach
+1 MiB. All Cells reject larger decisions with `InvalidArgument` and report
+the measured count or byte size and the limit. FoundationDB also checks
+the stored record (including metadata and checksum) against 64 KiB and
+the encoded decision against 1 MiB.
+
 ## 3. Wiring a command RPC
 
 A command binds a stream, a stream ID accessor, and a `Decide` handler.

@@ -14,7 +14,8 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-func valid(s string) bool {
+// ValidName checks a name or identifier stored by any Cell.
+func ValidName(s string) bool {
 	return s != "" && len(s) <= 512 && !strings.ContainsRune(s, 0) && utf8.ValidString(s)
 }
 
@@ -43,7 +44,7 @@ func Lookup(req *v.LookupAtomicRequest, accepts func(string, string) bool) ([]st
 			return nil, invalid()
 		}
 	}
-	if !valid(r.GetCommand()) || !valid(r.GetCommandId()) || len(r.GetPayload()) > 64<<10 {
+	if !ValidName(r.GetCommand()) || !ValidName(r.GetCommandId()) || len(r.GetPayload()) > 64<<10 {
 		return nil, invalid()
 	}
 	return refs, nil
@@ -64,48 +65,42 @@ func Validate(req *v.CommitAtomicRequest, accepts func(string, string) bool) err
 		return invalid()
 	}
 	first := ds[0]
-	if !valid(first.GetCommand()) || !valid(first.GetCommandId()) || len(first.GetPayload()) > 64<<10 {
+	if !ValidName(first.GetCommand()) || !ValidName(first.GetCommandId()) || len(first.GetPayload()) > 64<<10 {
 		return invalid()
 	}
 	if len(first.GetRejection()) > 0 && len(req.GetUniques()) > 0 {
 		return invalid()
 	}
-	count, size := 0, 0
+	if err := CheckEvents(ds...); err != nil {
+		return err
+	}
+
 	for _, r := range ds {
 		if !accepts(r.GetStreamType(), r.GetStreamId()) || !sameCommand(first, r) {
 			return invalid()
 		}
 		n := len(r.GetEvents())
-		count += n
-		if count > 256 || r.GetExpectedVersion() > math.MaxInt64-uint64(n) || n > 0 && len(r.GetRejection()) > 0 {
+
+		if r.GetExpectedVersion() > math.MaxInt64-uint64(n) || n > 0 && len(r.GetRejection()) > 0 {
 			return invalid()
 		}
 		if _, _, err := store.PositionSource(r.GetCausedBy()); err != nil {
 			return invalid()
 		}
-		if s := r.GetSnapshot(); s != nil && (!valid(s.GetStateVersion()) || n == 0 || s.GetVersion() != r.GetExpectedVersion()+uint64(n)) {
+		if s := r.GetSnapshot(); s != nil && (!ValidName(s.GetStateVersion()) || n == 0 || s.GetVersion() != r.GetExpectedVersion()+uint64(n)) {
 			return invalid()
 		}
-		for _, e := range r.GetEvents() {
-			if !valid(e.GetEventCase()) || proto.Size(e) > 64<<10 {
-				return invalid()
-			}
-			size += proto.Size(e)
-		}
-	}
-	if size > 1<<20 {
-		return invalid()
 	}
 	operations := 0
 	for _, u := range req.GetUniques() {
-		if !valid(u.GetNamespace()) {
+		if !ValidName(u.GetNamespace()) {
 			return invalid()
 		}
 		before := operations
 		for _, values := range [][]string{u.GetClaim(), u.GetRelease()} {
 			operations += len(values)
 			for _, v := range values {
-				if !valid(v) {
+				if !ValidName(v) {
 					return invalid()
 				}
 			}
@@ -173,7 +168,7 @@ func CheckDelete(r *v.DeleteStreamRequest, accepts func(string, string) bool) er
 		return invalid()
 	}
 	for _, name := range r.GetReactors() {
-		if !valid(name) {
+		if !ValidName(name) {
 			return invalid()
 		}
 	}
@@ -187,3 +182,28 @@ func Behind() error {
 
 // Deleted prevents a deleted ID from acquiring a new history.
 func Deleted() error { return connect.NewError(connect.CodeFailedPrecondition, "stream deleted") }
+
+// CheckEvents applies the event budget across all streams of one command.
+func CheckEvents(ds ...*v.CommitDecisionRequest) error {
+	count, size := 0, 0
+	for _, r := range ds {
+		count += len(r.GetEvents())
+		for _, e := range r.GetEvents() {
+			if !ValidName(e.GetEventCase()) {
+				return invalid()
+			}
+			n := proto.Size(e)
+			if n > 64<<10 {
+				return connect.Errorf(connect.CodeInvalidArgument, "event size %d bytes exceeds limit %d", n, 64<<10)
+			}
+			size += n
+		}
+	}
+	if count > 256 {
+		return connect.Errorf(connect.CodeInvalidArgument, "event count %d exceeds limit 256", count)
+	}
+	if size > 1<<20 {
+		return connect.Errorf(connect.CodeInvalidArgument, "total event size %d bytes exceeds limit %d", size, 1<<20)
+	}
+	return nil
+}

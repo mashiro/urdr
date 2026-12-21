@@ -33,10 +33,7 @@ func (g *gateway) stateEntry(tx fdb.ReadTransaction, j int, k string, raw []byte
 		return nil, gap()
 	}
 	if n > stateInline {
-		rng, err := fdb.PrefixRange(g.key(j, "state", []byte(k)))
-		if err != nil {
-			return nil, err
-		}
+		rng := tupleChildren(g.key(j, "state", []byte(k)))
 		rows := tx.GetRange(rng, fdb.RangeOptions{}).GetSliceOrPanic()
 		for i, row := range rows {
 			if !bytes.Equal(row.Key, g.key(j, "state", []byte(k), i)) {
@@ -156,10 +153,7 @@ func (g *gateway) scanPage(tx fdb.ReadTransaction, r *v.ScanStateRequest, rng fd
 
 func (g *gateway) writeState(tx fdb.Transaction, j int, k string, old, e *v.StateEntry) error {
 	if len(old.GetValue()) > stateInline {
-		rng, err := fdb.PrefixRange(g.key(j, "state", []byte(k)))
-		if err != nil {
-			return err
-		}
+		rng := tupleChildren(g.key(j, "state", []byte(k)))
 		tx.ClearRange(rng)
 	}
 	key := g.key(j, "state", k)

@@ -61,10 +61,7 @@ func (g *gateway) ListStreams(ctx context.Context, r *v.Inspection_ListStreamsRe
 				filter.After = r.GetAfterId()
 			}
 			from, inclusive, to := filter.Bounds()
-			rng, err := fdb.PrefixRange(g.key(j, "head", typ))
-			if err != nil {
-				return nil, err
-			}
+			rng := tupleChildren(g.key(j, "head", typ))
 			if from != "" {
 				rng.Begin = g.key(j, "head", typ, from)
 				if !inclusive {

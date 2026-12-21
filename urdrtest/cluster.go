@@ -160,7 +160,7 @@ func (c *Cluster) Check(ctx context.Context) error { return ctx.Err() }
 
 func (c *Cluster) accepts(typ, id string) bool {
 	_, ok := slices.BinarySearch(c.types, typ)
-	return ok && id != ""
+	return ok && cellatomic.ValidName(id)
 }
 
 func (c *Cluster) readHistoryLocked(ref store.StreamRef, after, through uint64, sv string) (*v1.ReadHistoryResponse, error) {
@@ -265,7 +265,7 @@ func (c *Cluster) LookupDecision(ctx context.Context, req *v1.LookupDecisionRequ
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if !c.accepts(req.GetStreamType(), req.GetStreamId()) || req.GetCommand() == "" || req.GetCommandId() == "" {
+	if !c.accepts(req.GetStreamType(), req.GetStreamId()) || !cellatomic.ValidName(req.GetCommand()) || !cellatomic.ValidName(req.GetCommandId()) {
 		return nil, connect.NewError(connect.CodeInvalidArgument, "invalid lookup")
 	}
 	ref := store.StreamRef{Type: req.GetStreamType(), ID: req.GetStreamId()}

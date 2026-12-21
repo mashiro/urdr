@@ -95,10 +95,7 @@ func (g *gateway) positions(tx fdb.ReadTransaction, ref store.StreamRef, after u
 		return nil, err
 	}
 	if result[0] == (tuple.Versionstamp{}) {
-		bounds, err := fdb.PrefixRange(g.streamKey("directory", ref))
-		if err != nil {
-			return nil, err
-		}
+		bounds := tupleChildren(g.streamKey("directory", ref))
 		bounds.Begin = g.streamKey("directory", ref, after+1)
 		rows := tx.GetRange(bounds, fdb.RangeOptions{Limit: 1 + (n+g.blockEntries-2)/g.blockEntries}).GetSliceOrPanic()
 		for _, row := range rows {

@@ -24,10 +24,7 @@ func (g *gateway) enqueueSweep(tx fdb.Transaction, o claimOwner, ns string) {
 // The deleted stream's marker supersedes every namespace. A stream with
 // no reverse entries needs neither a marker nor a cleanup job.
 func (g *gateway) releaseClaims(tx fdb.Transaction, ref store.StreamRef) error {
-	rng, err := fdb.PrefixRange(g.streamKey("owner", ref))
-	if err != nil {
-		return err
-	}
+	rng := tupleChildren(g.streamKey("owner", ref))
 	if len(tx.GetRange(rng, fdb.RangeOptions{Limit: 1}).GetSliceOrPanic()) != 0 {
 		tx.Set(g.streamKey("unique-generation", ref, ""), []byte{1})
 		g.enqueueSweep(tx, claimOwner{ref, 0}, "")
@@ -93,10 +90,7 @@ func (g *gateway) SweepUnique(ctx context.Context, r *v.SweepUniqueRequest) (*v.
 // Each page removes its reverse rows in the same transaction as the
 // matching forward rows. The first remaining row is the restart cursor.
 func (g *gateway) sweepClaims(tx fdb.Transaction, job fdb.Key, o claimOwner, ns string) error {
-	rng, err := fdb.PrefixRange(g.ownerPrefix(o, ns))
-	if err != nil {
-		return err
-	}
+	rng := tupleChildren(g.ownerPrefix(o, ns))
 	rows := tx.GetRange(rng, fdb.RangeOptions{Limit: cellatomic.SweepSize}).GetSliceOrPanic()
 	type candidate struct {
 		key      fdb.Key

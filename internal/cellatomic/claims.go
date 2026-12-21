@@ -47,7 +47,7 @@ func ClaimLimit() error {
 
 // CheckLookup validates the same key components accepted by CommitAtomic.
 func CheckLookup(r *v.LookupUniqueRequest) error {
-	if !valid(r.GetNamespace()) || !valid(r.GetValue()) {
+	if !ValidName(r.GetNamespace()) || !ValidName(r.GetValue()) {
 		return invalid()
 	}
 	return nil
