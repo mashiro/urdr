@@ -35,8 +35,14 @@ type lane struct {
 	Position               string `json:",omitempty"`
 	Checkpoint, Generation uint64
 	Active                 *grant
-	Paused                 bool `json:",omitempty"`
-	Halted                 bool `json:",omitempty"`
+	// Epoch fences failure writes across pause/resume. Skips includes
+	// retried entries until their original grant is acknowledged.
+	Epoch   uint64 `json:",omitempty"`
+	Failed  bool   `json:",omitempty"`
+	Skips   int    `json:",omitempty"`
+	Retried int    `json:",omitempty"`
+	Paused  bool   `json:",omitempty"`
+	Halted  bool   `json:",omitempty"`
 }
 
 // grantToken is the immutable identity of a delivery grant returned as grant_id.
@@ -94,7 +100,11 @@ func (g *gateway) Pull(ctx context.Context, r *v.PullRequest) (*v.PullResponse, 
 // pull limits discovery to one shard for a dedicated copier. All
 // consumers still compete for the same durable grants.
 func (g *gateway) pull(ctx context.Context, r *v.PullRequest, assigned int) (*v.PullResponse, error) {
-	name := r.GetSubscriber()
+	d, err := g.pullDelivery(ctx, r.GetSubscriber(), assigned)
+	return d.GetGrant(), err
+}
+
+func (g *gateway) pullDelivery(ctx context.Context, name string, assigned int) (*v.PullDeliveryResponse, error) {
 	if !valid(name) || assigned < -1 || assigned >= g.shards {
 		return nil, invalid()
 	}
@@ -111,7 +121,7 @@ func (g *gateway) pull(ctx context.Context, r *v.PullRequest, assigned int) (*v.
 		count = g.shards
 	}
 	selected := start
-	out, err := run(ctx, g.db.Transact, func(tx fdb.Transaction) (*v.PullResponse, error) {
+	out, err := run(ctx, g.db.Transact, func(tx fdb.Transaction) (*v.PullDeliveryResponse, error) {
 		// Snapshot probes are hints only. Read the chosen lane and prefix with conflicts.
 		tails := make([]fdb.FutureByteSlice, g.shards)
 		lanes := make([]fdb.FutureByteSlice, g.shards)
@@ -160,13 +170,13 @@ func (g *gateway) pull(ctx context.Context, r *v.PullRequest, assigned int) (*v.
 				return nil, err
 			}
 			selected = j
-			return p, nil
+			return g.delivery(tx, j, name, l, p)
 		}
-		return new(v.PullResponse), nil
+		return v.PullDeliveryResponse_builder{Grant: &v.PullResponse{}}.Build(), nil
 	})
 	// Skip idle shards on the next turn, without rewinding a concurrent poll.
 	if err == nil && assigned < 0 {
-		if out.GetGrantId() != "" {
+		if out.GetGrant().GetGrantId() != "" {
 			offset := (selected - start + g.shards) % g.shards
 			turn.CompareAndSwap(ticket, ticket+uint64(offset))
 		}
@@ -544,6 +554,7 @@ func (g *gateway) configureSubscriber(ctx context.Context, name string, now bool
 			}
 			if paused != nil {
 				l.Paused = *paused
+				l.Epoch++
 			}
 			changed = true
 			tx.Set(g.key(j, "lane", name), encode(l))

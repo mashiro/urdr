@@ -25,6 +25,7 @@ type SubscriberProgress struct {
 	Lag         time.Duration
 	Halted      bool
 	Paused      bool
+	Skipped     int
 }
 
 // SubscriberProgress reads all shard counters and each named subscriber's lanes
@@ -61,6 +62,7 @@ func (g *gateway) SubscriberProgress(ctx context.Context, names []string) ([]Sub
 		ps := make([]SubscriberProgress, len(names))
 		for i, name := range names {
 			var acked uint64
+			var skipped int
 			var lag time.Duration
 			halted, paused := false, false
 			for j := range g.shards {
@@ -70,6 +72,7 @@ func (g *gateway) SubscriberProgress(ctx context.Context, names []string) ([]Sub
 					continue
 				}
 				paused = paused || l.Paused
+				skipped += l.Skips - l.Retried
 				acked += l.Checkpoint
 				if l.Checkpoint < counts[j] {
 					first, err := g.stampedPage(tx, j, l.Position, 1, false)
@@ -90,7 +93,7 @@ func (g *gateway) SubscriberProgress(ctx context.Context, names []string) ([]Sub
 				Name:        name,
 				TotalEvents: total,
 				Behind:      behind, Lag: lag,
-				Halted: halted, Paused: paused,
+				Halted: halted, Paused: paused, Skipped: skipped,
 			}
 		}
 		return &ps, nil

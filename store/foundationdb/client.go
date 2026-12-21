@@ -75,7 +75,7 @@ func (c *clientAdapter) SubscriberProgress(ctx context.Context, subscribers []st
 			Source:      p.Source,
 			Name:        p.Name,
 			TotalEvents: p.TotalEvents,
-			Behind:      p.Behind, Lag: p.Lag, Paused: p.Paused,
+			Behind:      p.Behind, Lag: p.Lag, Paused: p.Paused, Skipped: p.Skipped,
 		}
 		if p.Halted {
 			out[i].Err = connect.NewError(connect.CodeDataLoss, "subscriber lane halted")

@@ -121,7 +121,18 @@ func applyStateTx(ctx context.Context, tx pgx.Tx, r *v.ApplyStateRequest) error 
 	if err != nil {
 		return err
 	}
+	changes, err := cellstate.DeliveryChanges(curr, next)
+	if err != nil {
+		return err
+	}
 	batch := new(pgx.Batch)
+	// Touch the lane even for a replacement with unchanged counts. A
+	// concurrent grant must serialize with every manual skip and failure.
+	for name, delta := range changes {
+		batch.Queue(seedLane, name, false)
+		batch.Queue(`UPDATE urdr_grants SET failed=coalesce($3,failed),skips=skips+$4,retried=retried+$5
+ WHERE name=$1 AND shard=$2`, name, j, delta.Failed, delta.Skips, delta.Retried)
+	}
 	for _, k := range keys {
 		if e := next[k]; e == nil {
 			batch.Queue("DELETE FROM urdr_cell_state WHERE shard=$1 AND key=$2", j, k)

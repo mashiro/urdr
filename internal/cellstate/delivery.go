@@ -10,6 +10,20 @@ import (
 	"github.com/mashiro/urdr/store"
 )
 
+// Delivery returns only the skipped indexes in this grant. Retried skips
+// still suppress redelivery until the original grant passes.
+func Delivery(grant *v.PullResponse, generation uint64, failure *v.StateEntry, skipped func(string) bool) *v.PullDeliveryResponse {
+	d := v.PullDeliveryResponse_builder{Grant: grant, Generation: generation, Failure: failure}
+	if skipped != nil {
+		for i, rec := range grant.GetRecords() {
+			if skipped(rec.GetPosition()) {
+				d.Skipped = append(d.Skipped, uint32(i))
+			}
+		}
+	}
+	return d.Build()
+}
+
 // Failure is a subscriber's current failure on one shard.
 type Failure struct {
 	Generation       uint64

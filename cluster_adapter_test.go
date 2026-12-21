@@ -56,15 +56,15 @@ type stubPullCluster struct {
 func (*stubPullCluster) StreamTypes() []string       { return []string{"task"} }
 func (*stubPullCluster) Check(context.Context) error { return nil }
 
-func (s *stubPullCluster) Pull(ctx context.Context, _ *v1.PullRequest) (*v1.PullResponse, error) {
+func (s *stubPullCluster) PullDelivery(ctx context.Context, _ *v1.PullDeliveryRequest) (*v1.PullDeliveryResponse, error) {
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
 	s.pulls.Add(1)
 	if s.acks.Load() > 0 {
-		return v1.PullResponse_builder{}.Build(), nil
+		return &v1.PullDeliveryResponse{}, nil
 	}
-	return v1.PullResponse_builder{GrantId: "g1", Records: s.records}.Build(), nil
+	return v1.PullDeliveryResponse_builder{Grant: v1.PullResponse_builder{GrantId: "g1", Records: s.records}.Build()}.Build(), nil
 }
 
 func (s *stubPullCluster) Ack(context.Context, *v1.AckRequest) (*v1.AckResponse, error) {
@@ -241,14 +241,14 @@ type stubRenewCluster struct {
 func (*stubRenewCluster) StreamTypes() []string       { return []string{"task"} }
 func (*stubRenewCluster) Check(context.Context) error { return nil }
 
-func (s *stubRenewCluster) Pull(ctx context.Context, _ *v1.PullRequest) (*v1.PullResponse, error) {
+func (s *stubRenewCluster) PullDelivery(ctx context.Context, _ *v1.PullDeliveryRequest) (*v1.PullDeliveryResponse, error) {
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
 	if s.acks.Load() > 0 {
-		return v1.PullResponse_builder{}.Build(), nil
+		return &v1.PullDeliveryResponse{}, nil
 	}
-	return v1.PullResponse_builder{GrantId: "g-0", Records: s.records}.Build(), nil
+	return v1.PullDeliveryResponse_builder{Grant: v1.PullResponse_builder{GrantId: "g-0", Records: s.records}.Build()}.Build(), nil
 }
 
 func (s *stubRenewCluster) RenewGrant(_ context.Context, req *v1.RenewGrantRequest) (*v1.RenewGrantResponse, error) {

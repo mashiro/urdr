@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -340,10 +341,19 @@ func (c *Cluster) appendDecision(req *v1.CommitDecisionRequest) string {
 
 // Pull leases an unacknowledged contiguous batch on one shard for subscriber.
 func (c *Cluster) Pull(ctx context.Context, req *v1.PullRequest) (*v1.PullResponse, error) {
+	d, err := c.pullDelivery(ctx, req.GetSubscriber())
+	return d.GetGrant(), err
+}
+
+// PullDelivery reads skips and failures while holding the grant lock.
+func (c *Cluster) PullDelivery(ctx context.Context, req *v1.PullDeliveryRequest) (*v1.PullDeliveryResponse, error) {
+	return c.pullDelivery(ctx, req.GetSubscriber())
+}
+
+func (c *Cluster) pullDelivery(ctx context.Context, sub string) (*v1.PullDeliveryResponse, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	sub := req.GetSubscriber()
 	if sub == "" {
 		return nil, connect.NewError(connect.CodeInvalidArgument, "subscriber required")
 	}
@@ -392,9 +402,12 @@ func (c *Cluster) Pull(ctx context.Context, req *v1.PullRequest) (*v1.PullRespon
 			l.ack = end
 			continue
 		}
-		return v1.PullResponse_builder{GrantId: gid, Records: recs}.Build(), nil
+		grant := v1.PullResponse_builder{GrantId: gid, Records: recs}.Build()
+		epoch := c.state[0][cellstate.GenerationKey(sub)].GetVersion()
+		failure := proto.CloneOf(c.state[int32(j)][cellstate.Failing(sub)])
+		return cellstate.Delivery(grant, epoch, failure, func(pos string) bool { return c.state[int32(j)][cellstate.SkipKey(sub, pos)] != nil }), nil
 	}
-	return v1.PullResponse_builder{}.Build(), nil
+	return v1.PullDeliveryResponse_builder{Grant: &v1.PullResponse{}}.Build(), nil
 }
 
 // RenewGrant extends an active delivery grant up to the maximum grant age.
@@ -575,9 +588,22 @@ func (c *Cluster) SubscriberProgress(ctx context.Context, subscribers []string) 
 	out := make([]urdr.Progress, len(subscribers))
 	for i, sub := range subscribers {
 		var acked uint64
+		var skipped int
+		prefix := cellstate.SkipKey(sub, "")
 		var lag time.Duration
 		paused := false
 		for j := range c.shards {
+			for k, e := range c.state[int32(j)] {
+				if strings.HasPrefix(k, prefix) {
+					var sk cellstate.SkipRecord
+					if err := cellstate.Decode(e, &sk); err != nil {
+						return nil, err
+					}
+					if !sk.Retried {
+						skipped++
+					}
+				}
+			}
 			var checkpoint uint64
 			if l := c.lanes[laneKey{subscriber: sub, shard: j}]; l != nil {
 				paused = paused || l.paused
@@ -598,7 +624,7 @@ func (c *Cluster) SubscriberProgress(ctx context.Context, subscribers []string) 
 			Source:      c.source,
 			Name:        sub,
 			TotalEvents: total,
-			Behind:      behind, Lag: lag, Paused: paused,
+			Behind:      behind, Lag: lag, Paused: paused, Skipped: skipped,
 		}
 	}
 	return out, nil

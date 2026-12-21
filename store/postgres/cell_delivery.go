@@ -17,13 +17,10 @@ import (
 	"github.com/mashiro/urdr/store"
 )
 
-func (c *cell) seed(ctx context.Context, name string, latest bool) error {
-	_, err := c.db.pool.Exec(ctx, `INSERT INTO urdr_grants(name,shard,checkpoint)
+const seedLane = `INSERT INTO urdr_grants(name,shard,checkpoint)
  SELECT $1,shard,CASE WHEN $2 THEN seq ELSE 0 END FROM urdr_shards
  WHERE NOT EXISTS (SELECT FROM urdr_grants WHERE name=$1)
- ORDER BY shard ON CONFLICT DO NOTHING`, name, latest)
-	return err
-}
+ ORDER BY shard ON CONFLICT DO NOTHING`
 
 // Lock only the candidate subscriber lane. Appends never wait for a handler
 // and multiple workers can lease distinct shards of the same subscription.
@@ -39,38 +36,82 @@ UPDATE urdr_grants g SET grant_id=gen_random_uuid()::text,
  issued_at=clock_timestamp(), expires_at=clock_timestamp()+interval '10 seconds',
  end_seq=least(candidate.seq,g.checkpoint+256)
 FROM candidate WHERE g.name=$1 AND g.shard=candidate.shard
-RETURNING g.grant_id,g.shard,g.checkpoint,g.end_seq`
+RETURNING g.grant_id,g.shard,g.checkpoint,g.end_seq,g.epoch,g.failed,g.skips>0`
 
 func (c *cell) Pull(ctx context.Context, r *v.PullRequest) (*v.PullResponse, error) {
-	name := r.GetSubscriber()
+	d, err := c.pullDelivery(ctx, r.GetSubscriber())
+	return d.GetGrant(), err
+}
+
+func (c *cell) PullDelivery(ctx context.Context, r *v.PullDeliveryRequest) (*v.PullDeliveryResponse, error) {
+	return c.pullDelivery(ctx, r.GetSubscriber())
+}
+
+func (c *cell) pullDelivery(ctx context.Context, name string) (*v.PullDeliveryResponse, error) {
 	if !validName(name) {
 		return nil, invalidCellRequest()
 	}
-	if err := c.seed(ctx, name, false); err != nil {
-		return nil, storageError(err)
-	}
-	var id string
-	var j int16
-	var after, end uint64
-	err := c.db.pool.QueryRow(ctx, claimLane, name).Scan(&id, &j, &after, &end)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return &v.PullResponse{}, nil
-	}
-	if err != nil {
-		return nil, storageError(err)
-	}
-	records, err := c.page(ctx, j, after, end, "")
-	if err != nil {
-		return nil, err
-	}
-	if len(records) == 0 {
-		_, err = c.Ack(ctx, v.AckRequest_builder{Subscriber: name, GrantId: id}.Build())
-		if err != nil {
-			return nil, err
+	var d *v.PullDeliveryResponse
+	err := c.db.runTx(ctx, func(tx pgx.Tx) error {
+		d = v.PullDeliveryResponse_builder{Grant: &v.PullResponse{}}.Build()
+		if _, err := tx.Exec(ctx, seedLane, name, false); err != nil {
+			return err
 		}
-		return &v.PullResponse{}, nil
+		var id string
+		var j int16
+		var after, end, epoch uint64
+		var failed, skipped bool
+		err := tx.QueryRow(ctx, claimLane, name).Scan(&id, &j, &after, &end, &epoch, &failed, &skipped)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		rows, err := tx.Query(ctx, readShardAfterSQL, j, int64(after), int(end-after))
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		raw, err := c.db.scanRecords(rows)
+		if err != nil {
+			return err
+		}
+		var records []*v.ClusterRecord
+		var keys []string
+		if failed {
+			keys = append(keys, cellstate.Failing(name))
+		}
+		for _, rec := range raw {
+			if rec.Seq > end {
+				break
+			}
+			e := c.clusterRecord(rec)
+			records = append(records, e)
+			if skipped {
+				keys = append(keys, cellstate.SkipKey(name, e.GetPosition()))
+			}
+		}
+		if len(records) == 0 {
+			_, err := tx.Exec(ctx, ackGrant, name, id)
+			return err
+		}
+		grant := v.PullResponse_builder{GrantId: id, Records: records}.Build()
+		if len(keys) == 0 {
+			d = cellstate.Delivery(grant, epoch, nil, nil)
+			return nil
+		}
+		entries, err := readState(ctx, tx, int32(j), keys)
+		if err != nil {
+			return err
+		}
+		d = cellstate.Delivery(grant, epoch, entries[cellstate.Failing(name)], func(pos string) bool { return entries[cellstate.SkipKey(name, pos)] != nil })
+		return nil
+	})
+	if err != nil {
+		return nil, storageError(err)
 	}
-	return v.PullResponse_builder{GrantId: id, Records: records}.Build(), nil
+	return d, nil
 }
 
 func (c *cell) updateGrant(ctx context.Context, query, name, id string) error {
@@ -98,8 +139,10 @@ func (c *cell) RenewGrant(ctx context.Context, r *v.RenewGrantRequest) (*v.Renew
 	return v.RenewGrantResponse_builder{GrantId: r.GetGrantId()}.Build(), nil
 }
 
+const ackGrant = `UPDATE urdr_grants SET checkpoint=end_seq,grant_id=NULL,end_seq=NULL,expires_at=NULL` + currentGrant
+
 func (c *cell) Ack(ctx context.Context, r *v.AckRequest) (*v.AckResponse, error) {
-	err := c.updateGrant(ctx, `UPDATE urdr_grants SET checkpoint=end_seq,grant_id=NULL,end_seq=NULL,expires_at=NULL`+currentGrant, r.GetSubscriber(), r.GetGrantId())
+	err := c.updateGrant(ctx, ackGrant, r.GetSubscriber(), r.GetGrantId())
 	if err != nil {
 		return nil, err
 	}
@@ -142,7 +185,7 @@ func (c *cell) passedOne(ctx context.Context, r *v.PassedRequest) (*v.PassedResp
 }
 
 func (c *cell) SubscriberProgress(ctx context.Context, names []string) ([]urdr.Progress, error) {
-	rows, err := c.db.pool.Query(ctx, `SELECT n.name,sum(s.seq)::bigint,sum(s.seq-coalesce(g.checkpoint,0))::bigint,coalesce(bool_or(g.paused),false),min(e.recorded_at)
+	rows, err := c.db.pool.Query(ctx, `SELECT n.name,sum(s.seq)::bigint,sum(s.seq-coalesce(g.checkpoint,0))::bigint,coalesce(bool_or(g.paused),false),min(e.recorded_at),coalesce(sum(g.skips-g.retried),0)::bigint
  FROM unnest($1::text[]) WITH ORDINALITY n(name,i) CROSS JOIN urdr_shards s
  LEFT JOIN urdr_grants g ON g.name=n.name AND g.shard=s.shard
  LEFT JOIN urdr_events e ON e.shard=s.shard AND e.seq=coalesce(g.checkpoint,0)+1
@@ -155,7 +198,7 @@ func (c *cell) SubscriberProgress(ctx context.Context, names []string) ([]urdr.P
 	for rows.Next() {
 		p := urdr.Progress{Source: c.source}
 		var oldest *time.Time
-		if err := rows.Scan(&p.Name, &p.TotalEvents, &p.Behind, &p.Paused, &oldest); err != nil {
+		if err := rows.Scan(&p.Name, &p.TotalEvents, &p.Behind, &p.Paused, &oldest, &p.Skipped); err != nil {
 			return nil, storageError(err)
 		}
 		if oldest != nil {
@@ -241,7 +284,7 @@ func (c *cell) StartSubscriber(ctx context.Context, r *v.StartSubscriberRequest)
 	if !validName(r.GetSubscriber()) {
 		return nil, invalidCellRequest()
 	}
-	if err := c.seed(ctx, r.GetSubscriber(), r.GetFromNow()); err != nil {
+	if _, err := c.db.pool.Exec(ctx, seedLane, r.GetSubscriber(), r.GetFromNow()); err != nil {
 		return nil, storageError(err)
 	}
 	return &v.StartSubscriberResponse{}, nil
@@ -252,9 +295,9 @@ func (c *cell) PauseSubscriber(ctx context.Context, r *v.PauseSubscriberRequest)
 		return nil, invalidCellRequest()
 	}
 	err := c.db.runTx(ctx, func(tx pgx.Tx) error {
-		result, err := tx.Exec(ctx, `INSERT INTO urdr_grants(name,shard,paused)
- SELECT $1,shard,$2 FROM urdr_shards WHERE $2 OR EXISTS(SELECT FROM urdr_grants WHERE name=$1) ORDER BY shard
- ON CONFLICT(name,shard) DO UPDATE SET paused=excluded.paused WHERE urdr_grants.paused<>excluded.paused`, r.GetSubscriber(), r.GetPaused())
+		result, err := tx.Exec(ctx, `INSERT INTO urdr_grants(name,shard,paused,epoch)
+ SELECT $1,shard,$2,1 FROM urdr_shards WHERE $2 OR EXISTS(SELECT FROM urdr_grants WHERE name=$1) ORDER BY shard
+ ON CONFLICT(name,shard) DO UPDATE SET paused=excluded.paused,epoch=urdr_grants.epoch+1 WHERE urdr_grants.paused<>excluded.paused`, r.GetSubscriber(), r.GetPaused())
 		if err != nil {
 			return err
 		}

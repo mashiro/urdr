@@ -30,7 +30,7 @@ func (blockedPulls) ApplyState(context.Context, *v1.ApplyStateRequest) (*v1.Appl
 	return &v1.ApplyStateResponse{}, nil
 }
 
-func (b blockedPulls) Pull(ctx context.Context, req *v1.PullRequest) (*v1.PullResponse, error) {
+func (b blockedPulls) PullDelivery(ctx context.Context, req *v1.PullDeliveryRequest) (*v1.PullDeliveryResponse, error) {
 	b.entered <- req.GetSubscriber()
 	<-ctx.Done()
 	return nil, ctx.Err()

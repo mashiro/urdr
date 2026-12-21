@@ -152,6 +152,13 @@ A PostgreSQL Cell refuses a database containing legacy steps, timers,
 scheduled commands, failures, skips or operator requests. Keep such a
 database with its original application. There is no automatic conversion.
 
+A grant and the worker state used for its first delivery share a commit.
+An operator change committed first is visible in that grant. A worker
+that already holds a grant can finish its current attempt. Retries read
+the current state again. A successful manual retry stops contributing to
+the skipped count immediately, even when the original grant still needs
+the skip marker to prevent redelivery.
+
 ### A paused reactor
 
 A Cell stores the pause flag with each shard grant. A pause or resume
@@ -226,7 +233,7 @@ ahead of its data.
 | `urdr_streams` | Per-stream latest version and update time |
 | `urdr_events` | All events, indexed by `(shard, stream_type, stream_id, version)` and `(shard, seq)` |
 | `urdr_commands` | Command deduplication outcomes and immutable request hashes |
-| `urdr_grants` | Subscriber checkpoints, pause flags and active grants |
+| `urdr_grants` | Subscriber checkpoints, control generations, failure flags, skip counts and active grants |
 | `urdr_cell_state` | Versioned steps, timers and due indexes, failures, skips, requests and registry |
 | `urdr_unique` | Cross-stream unique claims |
 | `urdr_deleted`, `urdr_snapshots` | Deleted stream tombstones and snapshots |

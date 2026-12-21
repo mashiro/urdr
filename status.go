@@ -59,7 +59,7 @@ func (a *App) cellProgress(ctx context.Context) ([]adminsvc.Progress, error) {
 	}
 	out := make([]adminsvc.Progress, len(ps))
 	for i, p := range ps {
-		out[i] = adminsvc.Progress{Source: p.Source, Name: p.Name, TotalEvents: p.TotalEvents, Behind: p.Behind, Lag: p.Lag, Paused: p.Paused}
+		out[i] = adminsvc.Progress{Source: p.Source, Name: p.Name, TotalEvents: p.TotalEvents, Behind: p.Behind, Lag: p.Lag, Paused: p.Paused, Skipped: p.Skipped}
 		if p.Stopped {
 			out[i].Halt(p.Err)
 		}
@@ -135,9 +135,7 @@ func (a *App) observeStatus(meter metric.Meter) {
 		ctx, cancel := context.WithTimeout(ctx, statusTimeout)
 		defer cancel()
 		ctx, end := a.telemetry.startRoot(ctx, "urdr.observe")
-		ps, err := adminsvc.ReadCellProgress(ctx, a.cell, func() ([]adminsvc.Progress, error) {
-			return a.cellProgress(ctx)
-		})
+		ps, err := a.cellProgress(ctx)
 		end(err)
 		if err != nil {
 			return err

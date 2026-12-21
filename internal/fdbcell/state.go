@@ -200,6 +200,9 @@ func (g *gateway) applyState(tx fdb.Transaction, r *v.ApplyStateRequest) (*v.App
 			return nil, err
 		}
 	}
+	if err := g.indexDelivery(tx, j, current, next); err != nil {
+		return nil, err
+	}
 	g.wakeQueues(tx, j, keys)
 	return &v.ApplyStateResponse{}, nil
 }

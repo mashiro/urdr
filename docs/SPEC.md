@@ -189,7 +189,10 @@ it commits. Ordinary calls retain their lookup order.
 ## 6. Reacting to events
 
 - **Reactors** run across shards. Each subscriber advances by acknowledging
-  a complete grant. A failure starts delivery again from the first event of the grant.
+  a complete grant. The Cell reads the current generation, failure and
+  skipped entries in the transaction that grants the work. A failure
+  starts delivery again from the first event of the grant. Each retry
+  checks for pauses, generation changes and manual skips.
   A crash before Ack can repeat the entire grant. Named effect keys derive
   from the run ID, stream, version and effect name.
 - **Steps**. A named step records its result under the reactor, source-scoped

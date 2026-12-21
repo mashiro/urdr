@@ -23,6 +23,26 @@ import (
 	"github.com/mashiro/urdr/urdrtest"
 )
 
+type grantReads struct {
+	urdr.Cell
+	afterPull atomic.Int64
+	skipScans atomic.Int64
+}
+
+func (c *grantReads) GetState(ctx context.Context, r *v.GetStateRequest) (*v.GetStateResponse, error) {
+	if r.GetSubscriber() == "items" && len(r.GetKeys()) > 1 {
+		c.afterPull.Add(1)
+	}
+	return c.Cell.GetState(ctx, r)
+}
+
+func (c *grantReads) ScanState(ctx context.Context, r *v.ScanStateRequest) (*v.ScanStateResponse, error) {
+	if r.GetPrefix() == cellstate.SkipKey("items", "") {
+		c.skipScans.Add(1)
+	}
+	return c.Cell.ScanState(ctx, r)
+}
+
 func TestMemoryCell(t *testing.T) {
 	testCell(t, func(*testing.T) urdr.Cell { return urdrtest.NewCluster("cart") })
 }
@@ -54,6 +74,7 @@ func testCell(t *testing.T, open func(*testing.T) urdr.Cell) {
 			t.Run("atomic-claims", func(t *testing.T) { cellClaims(t, fresh(t)) })
 			t.Run("atomic", func(t *testing.T) { cellAtomic(t, fresh(t)) })
 			t.Run("contract", func(t *testing.T) { celltest.Run(t, fresh(t)) })
+			t.Run("grant-control", func(t *testing.T) { grantControl(t, fresh(t)) })
 			t.Run("pause-generation", func(t *testing.T) { testPauseGeneration(t, fresh(t), "failure") })
 			t.Run("markers", func(t *testing.T) { cellTimerMarkers(t, fresh(t)) })
 			t.Run("redelivery", func(t *testing.T) { cellRedelivery(t, fresh(t)) })
@@ -62,7 +83,8 @@ func testCell(t *testing.T, open func(*testing.T) urdr.Cell) {
 			t.Run("app", func(t *testing.T) {
 				ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 				defer cancel()
-				app := urdr.New(fresh(t))
+				reads := &grantReads{Cell: fresh(t)}
+				app := urdr.New(reads)
 				stream := urdr.NewStream[loadcart.State, *load.CartEvent](app, "cart")
 				add := load.NewLoadServiceAddItemCommand(stream, loadcart.State.Add)
 				reactor := urdr.NewReactor(app, "items")
@@ -87,6 +109,9 @@ func testCell(t *testing.T, open func(*testing.T) urdr.Cell) {
 					t.Fatal(err)
 				}
 				urdrtest.Settle(t, app)
+				if reads.afterPull.Load() != 0 || reads.skipScans.Load() != 0 {
+					t.Errorf("separate grant reads %d, skip scans %d, want zero", reads.afterPull.Load(), reads.skipScans.Load())
+				}
 				if len(seen) != 1 || <-seen != out.Token {
 					t.Fatal("wrong delivery")
 				}

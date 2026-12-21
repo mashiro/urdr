@@ -148,6 +148,14 @@ func (c *client) Pull(ctx context.Context, r *v.PullRequest) (*v.PullResponse, e
 	return c.gateway.Pull(ctx, r)
 }
 
+// PullDelivery includes the subscriber state at the grant's commit.
+func (c *client) PullDelivery(ctx context.Context, r *v.PullDeliveryRequest) (*v.PullDeliveryResponse, error) {
+	if err := c.ensureAudit(ctx); err != nil {
+		return nil, err
+	}
+	return c.gateway.pullDelivery(ctx, r.GetSubscriber(), -1)
+}
+
 func (c *client) ensureAudit(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err

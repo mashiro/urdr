@@ -178,8 +178,21 @@ message ReadReplayResponse {
 
 // CellSubscribersService controls durable delivery across all workers.
 service CellSubscribersService {
+  // PullDelivery reads worker state in the transaction issuing the grant.
+  rpc PullDelivery(PullDeliveryRequest) returns (PullDeliveryResponse);
   rpc StartSubscriber(StartSubscriberRequest) returns (StartSubscriberResponse);
   rpc PauseSubscriber(PauseSubscriberRequest) returns (PauseSubscriberResponse);
+}
+
+message PullDeliveryRequest {
+  string subscriber = 1;
+}
+message PullDeliveryResponse {
+  PullResponse grant = 1;
+  uint64 generation = 2;
+  StateEntry failure = 3;
+  // Zero-based indexes in grant.records, including retried skips until Ack.
+  repeated uint32 skipped = 4;
 }
 
 message StartSubscriberRequest {

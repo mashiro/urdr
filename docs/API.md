@@ -963,7 +963,11 @@ send the latest events first. `ServeEvents` uses audited replay to deliver
 events to external consumers. Restrict the storage endpoint to trusted
 clients. Operator reads can access the log during a delivery audit halt.
 
-An App runs one Pull loop per active observer by default.
+An App runs one `PullDelivery` loop per active observer by default.
+This subscriber RPC returns the grant, its control generation, any recorded
+failure and the indexes of skipped records from one transaction. A retry
+within a grant refreshes that state before calling the handler again.
+The lower-level `Pull` RPC continues to return just the grant and records.
 Use `urdr.NewReactor(app, "reports", urdr.WithWorkers(2))` to run two
 loops for that subscriber in each App. The handler and its dependencies
 must support concurrent calls. Each loop finishes one batch and waits for

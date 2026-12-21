@@ -121,6 +121,13 @@ lanes and writes one generation marker and one audit entry on shard zero.
 It does not scan the failure records. A stale worker cannot restore a
 previous generation's failure.
 
+The subscriber lane also holds the control generation, a failure flag
+and counts of skipped and retried entries. Failure and skip writes update
+the lane in the same transaction. An ordinary grant uses the lane it
+already reads with conflict tracking. It reads the failure key only if
+the flag is set and checks skip keys only when the lane has skips.
+Progress reads the counts from those same lanes.
+
 Each gateway watches one wake counter per idle queue and shard. Changes
 to a due or pending index advance its counter in the same transaction.
 A watch error, a changed counter or the earliest deadline triggers another

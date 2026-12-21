@@ -56,6 +56,9 @@ const (
 	ClusterServiceCaptureReplayProcedure = "/urdr.v1.ClusterService/CaptureReplay"
 	// ClusterServiceReadReplayProcedure is the procedure name of the ClusterService's ReadReplay RPC.
 	ClusterServiceReadReplayProcedure = "/urdr.v1.ClusterService/ReadReplay"
+	// CellSubscribersServicePullDeliveryProcedure is the procedure name of the CellSubscribersService's
+	// PullDelivery RPC.
+	CellSubscribersServicePullDeliveryProcedure = "/urdr.v1.CellSubscribersService/PullDelivery"
 	// CellSubscribersServiceStartSubscriberProcedure is the procedure name of the
 	// CellSubscribersService's StartSubscriber RPC.
 	CellSubscribersServiceStartSubscriberProcedure = "/urdr.v1.CellSubscribersService/StartSubscriber"
@@ -470,6 +473,13 @@ func (h clusterServiceHandler) readReplay(ctx context.Context, _ connect.Spec, s
 }
 
 var (
+	cellSubscribersServicePullDeliverySpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_urdr_v1_cluster_proto.Services().ByName("CellSubscribersService").Methods().ByName("PullDelivery"),
+			Procedure:  CellSubscribersServicePullDeliveryProcedure,
+		}
+	})
 	cellSubscribersServiceStartSubscriberSpec = sync.OnceValue(func() connect.Spec {
 		return connect.Spec{
 			StreamType: connect.StreamTypeUnary,
@@ -488,6 +498,8 @@ var (
 
 // CellSubscribersServiceClient is a client for the urdr.v1.CellSubscribersService service.
 type CellSubscribersServiceClient interface {
+	// PullDelivery reads worker state in the transaction issuing the grant.
+	PullDelivery(context.Context, *v1.PullDeliveryRequest) (*v1.PullDeliveryResponse, error)
 	StartSubscriber(context.Context, *v1.StartSubscriberRequest) (*v1.StartSubscriberResponse, error)
 	PauseSubscriber(context.Context, *v1.PauseSubscriberRequest) (*v1.PauseSubscriberResponse, error)
 }
@@ -500,6 +512,8 @@ func NewCellSubscribersServiceClient(client *connect.Client) CellSubscribersServ
 
 // CellSubscribersServiceHandler is an implementation of the urdr.v1.CellSubscribersService service.
 type CellSubscribersServiceHandler interface {
+	// PullDelivery reads worker state in the transaction issuing the grant.
+	PullDelivery(context.Context, *v1.PullDeliveryRequest) (*v1.PullDeliveryResponse, error)
 	StartSubscriber(context.Context, *v1.StartSubscriberRequest) (*v1.StartSubscriberResponse, error)
 	PauseSubscriber(context.Context, *v1.PauseSubscriberRequest) (*v1.PauseSubscriberResponse, error)
 }
@@ -509,6 +523,7 @@ type CellSubscribersServiceHandler interface {
 func RegisterCellSubscribersServiceHandler(server *connect.Server, svc CellSubscribersServiceHandler) {
 	adapter := cellSubscribersServiceHandler{svc: svc}
 	server.Register(
+		connect.Method{Spec: cellSubscribersServicePullDeliverySpec(), Handler: adapter.pullDelivery},
 		connect.Method{Spec: cellSubscribersServiceStartSubscriberSpec(), Handler: adapter.startSubscriber},
 		connect.Method{Spec: cellSubscribersServicePauseSubscriberSpec(), Handler: adapter.pauseSubscriber},
 	)
@@ -516,6 +531,10 @@ func RegisterCellSubscribersServiceHandler(server *connect.Server, svc CellSubsc
 
 // UnimplementedCellSubscribersServiceHandler returns CodeUnimplemented from all methods.
 type UnimplementedCellSubscribersServiceHandler struct{}
+
+func (UnimplementedCellSubscribersServiceHandler) PullDelivery(context.Context, *v1.PullDeliveryRequest) (*v1.PullDeliveryResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.CellSubscribersService.PullDelivery is not implemented")
+}
 
 func (UnimplementedCellSubscribersServiceHandler) StartSubscriber(context.Context, *v1.StartSubscriberRequest) (*v1.StartSubscriberResponse, error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.CellSubscribersService.StartSubscriber is not implemented")
@@ -527,6 +546,14 @@ func (UnimplementedCellSubscribersServiceHandler) PauseSubscriber(context.Contex
 
 type cellSubscribersServiceClient struct {
 	client *connect.Client
+}
+
+func (c *cellSubscribersServiceClient) PullDelivery(ctx context.Context, req *v1.PullDeliveryRequest) (*v1.PullDeliveryResponse, error) {
+	var res v1.PullDeliveryResponse
+	if err := c.client.CallUnary(ctx, cellSubscribersServicePullDeliverySpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
 }
 
 func (c *cellSubscribersServiceClient) StartSubscriber(ctx context.Context, req *v1.StartSubscriberRequest) (*v1.StartSubscriberResponse, error) {
@@ -546,6 +573,18 @@ func (c *cellSubscribersServiceClient) PauseSubscriber(ctx context.Context, req 
 }
 
 type cellSubscribersServiceHandler struct{ svc CellSubscribersServiceHandler }
+
+func (h cellSubscribersServiceHandler) pullDelivery(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.PullDeliveryRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.PullDelivery(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
 
 func (h cellSubscribersServiceHandler) startSubscriber(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
 	var req v1.StartSubscriberRequest

@@ -115,7 +115,11 @@ func (c *cell) Migrate(ctx context.Context) error {
 			if current != c.typeConfig() {
 				return errors.New("postgres: cell stream types do not match the database")
 			}
-			_, err = tx.Exec(ctx, `ALTER TABLE urdr_grants ADD COLUMN IF NOT EXISTS paused boolean NOT NULL DEFAULT false`)
+			_, err = tx.Exec(ctx, `ALTER TABLE urdr_grants ADD COLUMN IF NOT EXISTS paused boolean NOT NULL DEFAULT false,
+ ADD COLUMN IF NOT EXISTS epoch int8 NOT NULL DEFAULT 0,
+ ADD COLUMN IF NOT EXISTS failed boolean NOT NULL DEFAULT false,
+ ADD COLUMN IF NOT EXISTS skips int8 NOT NULL DEFAULT 0,
+ ADD COLUMN IF NOT EXISTS retried int8 NOT NULL DEFAULT 0`)
 			return err
 		}
 		if !errors.Is(err, pgx.ErrNoRows) {
@@ -134,7 +138,9 @@ func (c *cell) Migrate(ctx context.Context) error {
 		}
 		if _, err := tx.Exec(ctx, `CREATE TABLE urdr_grants (
  name text NOT NULL, shard int2 NOT NULL, checkpoint int8 NOT NULL DEFAULT 0,
- paused boolean NOT NULL DEFAULT false, grant_id text, end_seq int8, issued_at timestamptz, expires_at timestamptz,
+ paused boolean NOT NULL DEFAULT false, epoch int8 NOT NULL DEFAULT 0,
+ failed boolean NOT NULL DEFAULT false, skips int8 NOT NULL DEFAULT 0, retried int8 NOT NULL DEFAULT 0,
+ grant_id text, end_seq int8, issued_at timestamptz, expires_at timestamptz,
  PRIMARY KEY(name,shard), UNIQUE(grant_id)
  );
  ALTER TABLE urdr_commands ADD CONSTRAINT urdr_cell_command_key CHECK (key LIKE 'c.%' OR key LIKE 'g.%')`); err != nil {

@@ -846,10 +846,11 @@ func (r *Reactor) startGrantRenewal(parent context.Context, grantMu *sync.Mutex,
 
 func (r *Reactor) pull(ctx context.Context) error {
 	c := r.app.cell
-	batch, err := c.Pull(ctx, v1.PullRequest_builder{Subscriber: r.name}.Build())
+	delivery, err := c.PullDelivery(ctx, v1.PullDeliveryRequest_builder{Subscriber: r.name}.Build())
 	if err != nil {
 		return err
 	}
+	batch := delivery.GetGrant()
 	if batch.GetGrantId() == "" {
 		remotePause(ctx)
 		return nil
@@ -876,7 +877,7 @@ func (r *Reactor) pull(ctx context.Context) error {
 	var runErr error
 	var forget []cellCleanup
 	if len(records) > 0 {
-		forget, runErr = r.deliverCell(batchCtx, records)
+		forget, runErr = r.deliverCell(batchCtx, records, delivery)
 	}
 	stopRenew()
 	cancelBatch()

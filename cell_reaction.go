@@ -108,12 +108,14 @@ type cellCleanup struct {
 	skipped  bool
 }
 
-func (r *Reactor) deliverCell(ctx context.Context, records []store.Record) ([]cellCleanup, error) {
+func (r *Reactor) deliverCell(ctx context.Context, records []store.Record, delivery *v.PullDeliveryResponse) ([]cellCleanup, error) {
 	w := workerShard{records[0].Source, records[0].Shard}
 	b := cellBatch{r: r, cell: r.app.cell, shard: int(w.shard)}
 	for attempt := 1; ctx.Err() == nil; attempt++ {
 		b.forget = nil
-		active, err := b.active(ctx, records)
+		active, err := b.active(ctx, records, delivery)
+		// Retries can cross a pause, a new generation or an operator skip.
+		delivery = nil
 		if err != nil {
 			return nil, err
 		}
@@ -152,7 +154,31 @@ func (r *Reactor) deliverCell(ctx context.Context, records []store.Record) ([]ce
 	return nil, ctx.Err()
 }
 
-func (b *cellBatch) active(ctx context.Context, records []store.Record) ([]store.Record, error) {
+func (b *cellBatch) active(ctx context.Context, records []store.Record, delivery *v.PullDeliveryResponse) ([]store.Record, error) {
+	if delivery != nil {
+		b.generation = delivery.GetGeneration()
+		if err := b.readFailure(delivery.GetFailure()); err != nil {
+			return nil, err
+		}
+		skipped := delivery.GetSkipped()
+		if len(skipped) == 0 {
+			return records, nil
+		}
+		active := make([]store.Record, 0, len(records))
+		for i, rec := range records {
+			if len(skipped) > 0 && skipped[0] == uint32(i) {
+				b.forget = append(b.forget, cellCleanup{position: rec.Position(), skipped: true})
+				skipped = skipped[1:]
+			} else {
+				active = append(active, rec)
+			}
+		}
+		if len(skipped) != 0 {
+			return nil, connect.NewError(connect.CodeDataLoss, "invalid skip indexes")
+		}
+		return active, nil
+	}
+
 	keys := make([]string, 1, len(records)+1)
 	keys[0] = cellstate.Failing(b.r.name)
 	for _, rec := range records {
@@ -168,15 +194,8 @@ func (b *cellBatch) active(ctx context.Context, records []store.Record) ([]store
 	}
 	b.generation = res.GetGeneration()
 	b.paused = res.GetPaused()
-	b.version = int64(entries[0].GetVersion())
-	b.failure = cellstate.Failure{}
-	if b.version != 0 {
-		if err := cellstate.Decode(entries[0], &b.failure); err != nil {
-			return nil, err
-		}
-	}
-	if b.failure.Generation != b.generation {
-		b.failure = cellstate.Failure{}
+	if err := b.readFailure(entries[0]); err != nil {
+		return nil, err
 	}
 	active := make([]store.Record, 0, len(records))
 	for i, rec := range records {
@@ -187,6 +206,20 @@ func (b *cellBatch) active(ctx context.Context, records []store.Record) ([]store
 		}
 	}
 	return active, nil
+}
+
+func (b *cellBatch) readFailure(e *v.StateEntry) error {
+	b.version = int64(e.GetVersion())
+	b.failure = cellstate.Failure{}
+	if b.version != 0 {
+		if err := cellstate.Decode(e, &b.failure); err != nil {
+			return err
+		}
+		if b.failure.Generation != b.generation {
+			b.failure = cellstate.Failure{}
+		}
+	}
+	return nil
 }
 
 func (b *cellBatch) run(ctx context.Context, records []store.Record) error {

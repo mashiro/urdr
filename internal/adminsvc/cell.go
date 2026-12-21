@@ -138,7 +138,7 @@ func ReadCellStatus(ctx context.Context, c cellstate.Storage, progress func() ([
 	if err != nil {
 		return Status{}, err
 	}
-	ps, err := ReadCellProgress(ctx, c, progress)
+	ps, err := progress()
 	if err != nil {
 		return Status{}, err
 	}
@@ -162,35 +162,6 @@ func ReadCellStatus(ctx context.Context, c cellstate.Storage, progress func() ([
 		return Status{}, err
 	}
 	return Status{Reactors: ps, Overdue: max(before, after)}, nil
-}
-
-// ReadCellProgress adds skip counts without reading failures or timers.
-func ReadCellProgress(ctx context.Context, c cellstate.Storage, progress func() ([]Progress, error)) ([]Progress, error) {
-	ps, err := progress()
-	if err != nil {
-		return nil, err
-	}
-	for i := range ps {
-		p := &ps[i]
-		p.Skipped, err = countShards(c.Shards(), func(j int) (int, error) {
-			n := 0
-			err := cellstate.Walk(ctx, c, j, cellstate.SkipKey(p.Name, ""), func(e *v.StateEntry) error {
-				var sk cellstate.SkipRecord
-				if err := cellstate.Decode(e, &sk); err != nil {
-					return err
-				}
-				if !sk.Retried {
-					n++
-				}
-				return nil
-			})
-			return n, err
-		})
-		if err != nil {
-			return nil, err
-		}
-	}
-	return ps, nil
 }
 
 func countShards(shards int, count func(int) (int, error)) (int, error) {
