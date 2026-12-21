@@ -72,6 +72,15 @@ func stepsRecorded(t *testing.T, c urdr.Cell, reactor string) []string {
 	return names
 }
 
+// Settle observes the acknowledgement. The worker removes the steps
+// afterwards, in a separate transaction.
+func waitForStepCleanup(t *testing.T, c urdr.Cell, reactor string) {
+	t.Helper()
+	eventually(t, reactor+" removes its acknowledged steps", func() bool {
+		return len(stepsRecorded(t, c, reactor)) == 0
+	})
+}
+
 func TestARetriedReactionGoesOnAfterTheStepsDone(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
@@ -117,10 +126,7 @@ func TestARetriedReactionGoesOnAfterTheStepsDone(t *testing.T) {
 	if got := f.balance(t, "1"); got != int64(len("receipt-1")) {
 		t.Errorf("balance = %d, want the one deposit of %d", got, len("receipt-1"))
 	}
-	// Forgotten with the position that passed the event.
-	if left := stepsRecorded(t, f.cell, "billing"); len(left) != 0 {
-		t.Errorf("the steps %q are still recorded once the reaction succeeded", left)
-	}
+	waitForStepCleanup(t, f.cell, "billing")
 }
 
 func TestAStepsNameIsOneStepOfTheReaction(t *testing.T) {
@@ -216,9 +222,7 @@ func TestAProcessStartedAfterAStepGoesOnAfterIt(t *testing.T) {
 	if want := []string{"receipt-1", "receipt-1"}; !slices.Equal(got.got(), want) {
 		t.Errorf("the receipts = %q, want the first process's in both: %q", got.got(), want)
 	}
-	if left := stepsRecorded(t, f.cell, "billing"); len(left) != 0 {
-		t.Errorf("the steps %q are still recorded once the reaction succeeded", left)
-	}
+	waitForStepCleanup(t, f.cell, "billing")
 }
 
 func TestARetryOfASkippedEventGoesOnAfterItsSteps(t *testing.T) {
@@ -560,9 +564,7 @@ func TestAStepIsTracedInsideItsReaction(t *testing.T) {
 	check("the first try's mail", steps(reactions[0], "mail"), step{"ran", true})
 	check("the retry's charge", steps(reactions[1], "charge"), step{"replayed", false})
 	check("the retry's mail", steps(reactions[1], "mail"), step{"ran", false})
-	if left := stepsRecorded(t, tr.cell, "billing"); len(left) != 0 {
-		t.Errorf("the steps %q are still recorded", left)
-	}
+	waitForStepCleanup(t, tr.cell, "billing")
 }
 
 func TestAStepCalledWhileItRunsWaitsForIt(t *testing.T) {
@@ -753,10 +755,8 @@ func TestAnEventGivenUpOnKeepsItsStepsForItsRetry(t *testing.T) {
 	}
 }
 
-// A reaction that does a step and changes a timer stores both: the
-// timer change and the step's deletion go in the transaction of its
-// position, and a try that failed stored neither the timer nor lost the
-// step.
+// The retry reuses the recorded charge and schedules one timer.
+// The worker removes the charge after acknowledging the event.
 func TestAReactionWithStepsAndTimersStoresBoth(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
@@ -789,9 +789,7 @@ func TestAReactionWithStepsAndTimersStoresBoth(t *testing.T) {
 	if timers != 1 {
 		t.Errorf("%d commands scheduled, want the reaction's timer", timers)
 	}
-	if left := stepsRecorded(t, f.cell, "billing"); len(left) != 0 {
-		t.Errorf("the steps %q are still recorded once the reaction succeeded", left)
-	}
+	waitForStepCleanup(t, f.cell, "billing")
 }
 
 // Send, Schedule and Cancel fail in a step's function as the reactor
