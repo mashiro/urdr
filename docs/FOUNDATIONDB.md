@@ -177,7 +177,10 @@ a nonempty set of distinct stream types to the domain. Reordering the
 types is safe. Changing the set, source or shard count fails on reopen.
 Use a fresh domain and source for a new layout. There is no migration
 from layout 17 or earlier and no live resharding. Names and IDs must be nonempty UTF-8
-of at most 512 bytes. The packed configuration must fit in 64 KiB.
+of at most 512 bytes without NUL. If a previous build stored stream IDs
+containing NUL, rebuild the data in a fresh domain with valid IDs before
+upgrading. Such records fail delivery validation and can halt the domain
+during audit. The packed configuration must fit in 64 KiB.
 
 Within a domain, the shard number precedes the key kind for log rows,
 counters, subscriber lanes, heads, snapshots, history directories, outcomes

@@ -140,7 +140,7 @@ type standalone struct {
 
 var _ adminsvc.CellApp = (*standalone)(nil)
 
-// State implements adminsvc.App: folding a stream's events is the
+// State implements adminsvc.Reader: folding a stream's events is the
 // application's code, which a console reading the database alone does not
 // have.
 func (a *standalone) State(context.Context, string, string, uint64) (string, string, uint64, error) {
@@ -245,7 +245,7 @@ func badEntry(e store.RegistryEntry, err error) error {
 	return connect.Errorf(connect.CodeInternal, "reading the recorded %s %s: %v", e.Kind, e.Name, err)
 }
 
-// Events implements adminsvc.App: the events of every stream type
+// Events implements adminsvc.Reader: the events of every stream type
 // recorded, decoded with the union's descriptors recorded.
 func (a *standalone) Events(ctx context.Context) (adminsvc.Events, error) {
 	app, err := a.Application(ctx)
@@ -265,19 +265,19 @@ func (a *standalone) Events(ctx context.Context) (adminsvc.Events, error) {
 	return d, nil
 }
 
-// Pause implements adminsvc.App.
+// Pause implements adminsvc.Reader.
 func (a *standalone) Pause(ctx context.Context, reactor string) error {
 	_, err := a.cell.PauseSubscriber(ctx, urdrv1.PauseSubscriberRequest_builder{Subscriber: reactor, Actor: a.Actor(ctx), Paused: true}.Build())
 	return err
 }
 
-// ResumeReactor implements adminsvc.App.
+// ResumeReactor implements adminsvc.Reader.
 func (a *standalone) ResumeReactor(ctx context.Context, reactor string) error {
 	_, err := a.cell.PauseSubscriber(ctx, urdrv1.PauseSubscriberRequest_builder{Subscriber: reactor, Actor: a.Actor(ctx)}.Build())
 	return err
 }
 
-// Actor implements adminsvc.App: the user WithAuth authenticated, or
+// Actor implements adminsvc.Reader: the user WithAuth authenticated, or
 // WithActor's name.
 func (a *standalone) Actor(ctx context.Context) string {
 	if u, ok := userFrom(ctx); ok {
