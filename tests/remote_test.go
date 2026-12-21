@@ -338,9 +338,7 @@ func TestRemoteCommandRecordsItsStepsOnlyForAReactionThatDoesNotFinish(t *testin
 		t.Fatalf("a send in a reaction that failed after it wrote %d steps in %d calls and %d runs, want the request and the response, one call and two runs",
 			got, calls.Load()-1, fails.Load())
 	}
-	if left := stepsRecorded(t, source.cell, "transfer"); len(left) != 0 {
-		t.Fatal(left)
-	}
+	waitForStepCleanup(t, source.cell, "transfer")
 }
 
 // A reaction that runs again with nothing recorded (a process that stopped
