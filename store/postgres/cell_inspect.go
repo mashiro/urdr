@@ -3,6 +3,7 @@ package postgres
 import (
 	"context"
 	"errors"
+	"github.com/mashiro/urdr/internal/cellatomic"
 	"slices"
 	"time"
 
@@ -44,6 +45,7 @@ func (c *cell) ReadLatest(ctx context.Context, r *v.ReadLatestRequest) (*v.ReadL
 	for _, rec := range records {
 		out.Records = append(out.Records, c.clusterRecord(rec))
 	}
+	out.Records = cellatomic.Latest(out.Records)
 	for j := range c.Shards() {
 		if n := heads[int16(j)]; n > 0 {
 			end := store.ScopePosition(c.source, store.EventKey{Shard: int16(j), Seq: n}.String())

@@ -339,6 +339,7 @@ func (g *gateway) ReadStreamPage(ctx context.Context, r *v.ReadStreamPageRequest
 			}
 			recs := page.GetRecords()
 			slices.Reverse(recs)
+			recs = cellatomic.Page(recs)
 			more := len(recs) > 0 && recs[len(recs)-1].GetVersion() > 1
 			return v.ReadStreamPageResponse_builder{Records: recs, More: more}.Build(), nil
 		}
@@ -357,7 +358,7 @@ func (g *gateway) ReadStreamPage(ctx context.Context, r *v.ReadStreamPageRequest
 		if err != nil {
 			return nil, err
 		}
-		recs := page.GetRecords()
+		recs := cellatomic.Page(page.GetRecords())
 		more := len(recs) > 0 && recs[len(recs)-1].GetVersion() < end
 		return v.ReadStreamPageResponse_builder{Records: recs, More: more}.Build(), nil
 	})

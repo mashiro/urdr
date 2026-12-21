@@ -3,6 +3,7 @@ package urdrtest
 import (
 	"cmp"
 	"context"
+	"github.com/mashiro/urdr/internal/cellatomic"
 	"slices"
 	"strings"
 
@@ -67,7 +68,7 @@ func (c *Cluster) ReadLatest(ctx context.Context, r *v.ReadLatestRequest) (*v.Re
 		return nil, connect.NewError(connect.CodeInvalidArgument, "unknown stream type")
 	}
 	records, cuts := c.recent(r.GetStreamType())
-	records = records[max(0, len(records)-int(r.GetLimit())):]
+	records = cellatomic.Latest(records[max(0, len(records)-int(r.GetLimit())):])
 	for i, rec := range records {
 		records[i] = proto.CloneOf(rec)
 	}

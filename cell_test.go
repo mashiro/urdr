@@ -92,6 +92,7 @@ func testCell(t *testing.T, open func(*testing.T) urdr.Cell) {
 			t.Run("atomic-order", func(t *testing.T) { cellAtomicOrder(t, fresh(t)) })
 			t.Run("atomic-claims", func(t *testing.T) { cellClaims(t, fresh(t)) })
 			t.Run("atomic", func(t *testing.T) { cellAtomic(t, fresh(t)) })
+			t.Run("wide", func(t *testing.T) { cellWidePages(t, fresh(t)) })
 			t.Run("contract", func(t *testing.T) { celltest.Run(t, fresh(t)) })
 			t.Run("grant-control", func(t *testing.T) { grantControl(t, fresh(t)) })
 			t.Run("pause-generation", func(t *testing.T) { testPauseGeneration(t, fresh(t), "failure") })

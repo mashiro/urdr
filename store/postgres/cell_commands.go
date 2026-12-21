@@ -83,7 +83,7 @@ func (c *cell) ReadHistory(ctx context.Context, r *v1.ReadHistoryRequest) (*v1.R
 	for _, rec := range raw {
 		records = append(records, c.clusterRecord(rec))
 	}
-	return v1.ReadHistoryResponse_builder{ThroughVersion: through, Records: records, Snapshot: snapshot}.Build(), nil
+	return v1.ReadHistoryResponse_builder{ThroughVersion: through, Records: cellatomic.Page(records), Snapshot: snapshot}.Build(), nil
 }
 
 // ReadStreamPage returns a bounded page of one stream's history with full
@@ -129,7 +129,8 @@ func (c *cell) ReadStreamPage(ctx context.Context, r *v1.ReadStreamPageRequest) 
 	for _, rec := range raw {
 		records = append(records, c.clusterRecord(rec))
 	}
-	return v1.ReadStreamPageResponse_builder{Records: records, More: more}.Build(), nil
+	page := cellatomic.Page(records)
+	return v1.ReadStreamPageResponse_builder{Records: page, More: more || len(page) < len(records)}.Build(), nil
 }
 
 // CommitDecision atomically validates a decision and records its outcome.

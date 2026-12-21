@@ -78,6 +78,7 @@ func (c *cell) pullDelivery(ctx context.Context, name string) (*v.PullDeliveryRe
 			return err
 		}
 		var records []*v.ClusterRecord
+		var budget cellatomic.PageBudget
 		var keys []string
 		if failed {
 			keys = append(keys, cellstate.Failing(name))
@@ -87,6 +88,13 @@ func (c *cell) pullDelivery(ctx context.Context, name string) (*v.PullDeliveryRe
 				break
 			}
 			e := c.clusterRecord(rec)
+			if !budget.Add(e) {
+				// Only a byte-limited grant ends before the sequence cap.
+				if _, err := tx.Exec(ctx, `UPDATE urdr_grants SET end_seq=$3 WHERE name=$1 AND shard=$2`, name, j, rec.Seq-1); err != nil {
+					return err
+				}
+				break
+			}
 			records = append(records, e)
 			if skipped {
 				keys = append(keys, cellstate.SkipKey(name, e.GetPosition()))
@@ -275,6 +283,9 @@ func (c *cell) ReadReplay(ctx context.Context, r *v.ReadReplayRequest) (*v.ReadR
 	records, err := c.page(ctx, end.Shard, after, stop, typ)
 	if err != nil {
 		return nil, err
+	}
+	if page := cellatomic.Page(records); len(page) < len(records) {
+		return v.ReadReplayResponse_builder{Records: page, NextPosition: page[len(page)-1].GetPosition()}.Build(), nil
 	}
 	next := store.ScopePosition(c.source, store.EventKey{Shard: end.Shard, Seq: stop}.String())
 	return v.ReadReplayResponse_builder{Records: records, NextPosition: next, Done: stop == end.Seq}.Build(), nil

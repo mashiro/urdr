@@ -5,6 +5,7 @@ package fdbcell
 import (
 	"bytes"
 	"context"
+	"github.com/mashiro/urdr/internal/cellatomic"
 	"slices"
 
 	"connectrpc.com/connect/v2"
@@ -244,9 +245,13 @@ func (g *gateway) ReadLatest(ctx context.Context, r *v.ReadLatestRequest) (*v.Re
 		return nil, err
 	}
 	var records []*v.ClusterRecord
+	var budget cellatomic.PageBudget
 	if r.GetLimit() != 0 {
 		err = scan.walk(ctx, g, func(rec *v.ClusterRecord) bool {
 			if r.GetStreamType() == "" || rec.GetStreamType() == r.GetStreamType() {
+				if !budget.Add(rec) {
+					return false
+				}
 				records = append(records, rec)
 			}
 			return len(records) < int(r.GetLimit())

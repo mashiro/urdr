@@ -184,7 +184,8 @@ func (c *Cluster) readHistoryLocked(ref store.StreamRef, after, through uint64, 
 	}
 	end := min(through, after+256)
 	var out []*v1.ClusterRecord
-	for v := after; v < end; v++ {
+	var budget cellatomic.PageBudget
+	for v := after; v < end && budget.Add(recs[v]); v++ {
 		out = append(out, proto.CloneOf(recs[v]))
 	}
 	res := v1.ReadHistoryResponse_builder{ThroughVersion: through, Records: out}.Build()
@@ -243,10 +244,11 @@ func (c *Cluster) ReadStreamPage(ctx context.Context, req *v1.ReadStreamPageRequ
 			start = end - uint64(limit)
 		}
 		out := make([]*v1.ClusterRecord, 0, end-start)
-		for v := end; v > start; v-- {
+		var budget cellatomic.PageBudget
+		for v := end; v > start && budget.Add(recs[v-1]); v-- {
 			out = append(out, proto.CloneOf(recs[v-1]))
 		}
-		return v1.ReadStreamPageResponse_builder{Records: out, More: start > 0}.Build(), nil
+		return v1.ReadStreamPageResponse_builder{Records: out, More: uint64(len(out)) < end}.Build(), nil
 	}
 	after := req.GetAfterVersion()
 	if after >= end {
@@ -254,10 +256,11 @@ func (c *Cluster) ReadStreamPage(ctx context.Context, req *v1.ReadStreamPageRequ
 	}
 	stop := min(end, after+uint64(limit))
 	out := make([]*v1.ClusterRecord, 0, stop-after)
-	for v := after; v < stop; v++ {
+	var budget cellatomic.PageBudget
+	for v := after; v < stop && budget.Add(recs[v]); v++ {
 		out = append(out, proto.CloneOf(recs[v]))
 	}
-	return v1.ReadStreamPageResponse_builder{Records: out, More: stop < end}.Build(), nil
+	return v1.ReadStreamPageResponse_builder{Records: out, More: after+uint64(len(out)) < end}.Build(), nil
 }
 
 // LookupDecision checks a recorded outcome and optionally returns the first history page on miss.
@@ -394,8 +397,13 @@ func (c *Cluster) pullDelivery(ctx context.Context, sub string) (*v1.PullDeliver
 		}
 		c.grants[gid] = lk
 		recs := make([]*v1.ClusterRecord, 0, end-l.ack)
+		var budget cellatomic.PageBudget
 		for idx := l.ack; idx < end; idx++ {
 			if rec := c.logs[j][idx]; rec.HasEvent() {
+				if !budget.Add(rec) {
+					l.active.end = idx
+					break
+				}
 				recs = append(recs, proto.CloneOf(rec))
 			}
 		}
@@ -562,9 +570,14 @@ func (c *Cluster) ReadReplay(ctx context.Context, req *v1.ReadReplayRequest) (*v
 	}
 	stop := min(endKey.Seq, afterSeq+uint64(limit))
 	var recs []*v1.ClusterRecord
+	var budget cellatomic.PageBudget
 	for idx := afterSeq; idx < stop; idx++ {
 		rec := c.logs[j][idx]
 		if rec.HasEvent() && (typ == "" || rec.GetStreamType() == typ) {
+			if !budget.Add(rec) {
+				stop = idx
+				break
+			}
 			recs = append(recs, proto.CloneOf(rec))
 		}
 	}
