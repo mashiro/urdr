@@ -10,10 +10,14 @@ GO_VERSION=$(go env GOVERSION)
 export GO_VERSION=${GO_VERSION#go}
 cleanup() {
     "${compose[@]}" down --volumes
+    rm -f "$project/memory.out" "$project/foundationdb.out"
     rmdir "$project"
 }
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 "${compose[@]}" up -d --wait postgres
-"${compose[@]}" run --rm -T cells "$@"
+"${compose[@]}" run --rm -T -v "$project:/coverage" cells "$@"
+for profile in "$project"/*.out; do
+    scripts/merge-coverage "$profile" >"coverage-${profile##*/}"
+done

@@ -42,6 +42,7 @@ run_suite() {
     echo "Testing $1"
     # The crash load loop has its own task.
     go test -count=1 -timeout=30m -parallel=4 -p 2 -v \
+        -coverpkg=./... -coverprofile="/coverage/$1.out" \
         -skip '^TestCrashesUnderLoad$' "${args[@]}" | tee /tmp/results
     if grep -E '^[[:space:]]*--- SKIP:' /tmp/results; then
         echo "Unexpected skipped test" >&2
