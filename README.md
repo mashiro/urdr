@@ -169,9 +169,9 @@ packages. Tests run with `-count=1`, even on a cache hit. To reuse these
 caches locally, set `URDR_CELL_CACHE` to a dedicated absolute directory
 writable by Docker. By default, the containers discard their caches.
 
-After updating GitHub Actions, regenerate the lockfile with
-[`gh actions-lock --no-narrow`](https://github.com/github/gh-actions-lock)
-to keep full commit SHAs in workflows. Run
+Use full version tags in GitHub Actions workflows. After updating an action,
+run [`gh actions-lock`](https://github.com/github/gh-actions-lock)
+to pin commit SHAs in the lockfile. Run
 `gh actions-lock --verify-local` and `gh actions-lock --verify`. Review and
 commit `.github/workflows/actions.lock` with the workflow changes.
 
