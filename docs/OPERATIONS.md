@@ -238,6 +238,23 @@ imported events that a standalone database cannot serve. Keep the original
 databases and backups together. Do not clear those markers. Existing
 standalone databases can still be opened. Migration leaves old tables intact.
 
+### PostgreSQL stream order
+
+Schema 16 uses the `C` collation for `urdr_streams.stream_id` so that
+`ListStreams` compares prefixes and page cursors in UTF-8 byte order.
+Restart any listing in progress when upgrading a database that sorted IDs
+differently.
+
+On first open, allow space for a second primary-key index while PostgreSQL
+builds it concurrently. Writes can continue during the scans, with extra
+I/O and temporary index maintenance. The final swap needs an exclusive
+table lock. Each attempt waits up to 10 ms for the lock, then backs off
+and retries. This limits the wait to acquire the lock, not how long the
+swap takes. Long transactions can delay startup. Use a direct connection
+or session pooling for the upgrade because a session advisory lock
+serializes the builds. If interrupted, reopen the database to resume.
+The swap leaves one primary key and no additional index.
+
 ### What a backup holds
 
 Back up urdr's entire PostgreSQL database as one consistent snapshot.

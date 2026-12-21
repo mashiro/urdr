@@ -147,16 +147,16 @@ func (s *database) Streams(ctx context.Context, f store.StreamFilter) ([]store.S
 		if inclusive {
 			op = ">="
 		}
-		q += fmt.Sprintf(" AND stream_id %s $%d", op, argN)
+		q += fmt.Sprintf(` AND stream_id COLLATE "C" %s $%d`, op, argN)
 		args = append(args, from)
 		argN++
 	}
 	if to != "" {
-		q += fmt.Sprintf(" AND stream_id < $%d", argN)
+		q += fmt.Sprintf(` AND stream_id COLLATE "C" < $%d`, argN)
 		args = append(args, to)
 		argN++
 	}
-	q += " ORDER BY stream_id ASC"
+	q += ` ORDER BY stream_id COLLATE "C" ASC`
 	if f.Limit > 0 {
 		q += fmt.Sprintf(" LIMIT $%d", argN)
 		args = append(args, f.Limit)

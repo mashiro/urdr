@@ -13,7 +13,7 @@ import (
 )
 
 const statementsApart = "\n;\n"
-const schemaVersion = "15"
+const schemaVersion = "16"
 
 var schemaDDL = []string{
 	`CREATE TABLE IF NOT EXISTS urdr_meta (
@@ -26,7 +26,7 @@ var schemaDDL = []string{
 	)`,
 	`CREATE TABLE IF NOT EXISTS urdr_streams (
 		stream_type TEXT        NOT NULL,
-		stream_id   TEXT        NOT NULL,
+		stream_id   TEXT COLLATE "C" NOT NULL,
 		shard       INT2        NOT NULL,
 		version     INT8        NOT NULL,
 		updated_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
@@ -118,22 +118,28 @@ func (s *database) Migrate(ctx context.Context) error {
 	// A migrated database of this version and shard count is found so in
 	// one call, so concurrent and repeated Migrate calls are instant.
 	ok, err := s.migrated(ctx)
-	if err != nil {
-		return err
+	if ok {
+		return nil
 	}
-	if !ok {
-		// The schema and what a database starts with are one query, and so
-		// one transaction.
-		if err := s.execDDL(ctx, append(slices.Clone(schemaDDL), s.startStatements()...)...); err != nil {
-			return fmt.Errorf("postgres: migrate DDL: %w", err)
-		}
-		// The read verifies the migration and learns the database's
-		// identity here, not in the first command.
-		if ok, err := s.migrated(ctx); err != nil {
+	if err != nil {
+		// A new database has no meta table or stream index to upgrade.
+		if pgErr, ok := errors.AsType[*pgconn.PgError](err); !ok || pgErr.Code != "42P01" {
 			return err
-		} else if !ok {
-			return errors.New("postgres: the database is not migrated after its migration")
 		}
+	} else if err := s.migrateStreamOrder(ctx); err != nil {
+		return fmt.Errorf("postgres: migrate stream order: %w", err)
+	}
+	// The schema and what a database starts with are one query, and so
+	// one transaction.
+	if err := s.execDDL(ctx, append(slices.Clone(schemaDDL), s.startStatements()...)...); err != nil {
+		return fmt.Errorf("postgres: migrate DDL: %w", err)
+	}
+	// The read verifies the migration and learns the database's
+	// identity here, not in the first command.
+	if ok, err := s.migrated(ctx); err != nil {
+		return err
+	} else if !ok {
+		return errors.New("postgres: the database is not migrated after its migration")
 	}
 	return nil
 }
@@ -149,10 +155,6 @@ func (s *database) migrated(ctx context.Context) (bool, error) {
 		return kv, row.Scan(&kv[0], &kv[1])
 	})
 	if err != nil {
-		// A new database has no table to read.
-		if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok && pgErr.Code == "42P01" {
-			return false, nil
-		}
 		return false, err
 	}
 	meta := map[string]string{}
