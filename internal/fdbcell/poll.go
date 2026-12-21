@@ -60,7 +60,7 @@ type pollResult struct {
 	owner string
 }
 
-func (g *gateway) pollQueue(ctx context.Context, r *v.ScanStateRequest, read func(fdb.ReadTransaction) (*v.ScanStateResponse, error)) (*v.ScanStateResponse, error) {
+func (g *gateway) pollQueue(ctx context.Context, r *v.ScanStateRequest) (*v.ScanStateResponse, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -97,7 +97,11 @@ func (g *gateway) pollQueue(ctx context.Context, r *v.ScanStateRequest, read fun
 				}
 			}
 		}
-		page, err := read(tx.Snapshot())
+		rng, err := g.stateRange(r)
+		if err != nil {
+			return nil, err
+		}
+		page, err := g.scanPage(tx.Snapshot(), r, rng)
 		if err != nil {
 			return nil, err
 		}

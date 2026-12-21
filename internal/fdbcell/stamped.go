@@ -128,7 +128,7 @@ func (g *gateway) commitStamped(ctx context.Context, r *v.CommitDecisionRequest)
 		t.begin()
 		future = nil
 		confirmed = 0
-		head, key := g.streamKey("head", ref), g.streamKey("outcome", ref, r.GetCommandId())
+		head, key := g.streamKeyAt(j, "head", ref), g.streamKeyAt(j, "outcome", ref, r.GetCommandId())
 		audit := tx.Snapshot().Get(g.auditKey())
 		h := tx.Get(head)
 		t.issued = time.Now()
@@ -762,7 +762,7 @@ func (g *gateway) stageStamped(tx fdb.Transaction, j int, r *v.CommitDecisionReq
 			return nil, err
 		}
 	}
-	if err := g.stageBlock(tx, ref, headData, current+n, base+uint16(n-1), uint16(n)); err != nil {
+	if err := g.stageBlock(tx, ref, head, headData, current+n, base+uint16(n-1), uint16(n)); err != nil {
 		return nil, err
 	}
 	if r.HasSnapshot() {
@@ -771,7 +771,7 @@ func (g *gateway) stageStamped(tx fdb.Transaction, j int, r *v.CommitDecisionReq
 			return nil, invalid()
 		}
 		if 8+len(snap.GetData()) <= maxValue {
-			tx.Set(g.streamKey("snap", ref, snap.GetStateVersion()), encodeSnapshot(snap.GetVersion(), snap.GetData()))
+			tx.Set(g.streamKeyAt(j, "snap", ref, snap.GetStateVersion()), encodeSnapshot(snap.GetVersion(), snap.GetData()))
 		}
 	}
 	tx.Add(g.key(j, "counter"), binary.LittleEndian.AppendUint64(nil, n))

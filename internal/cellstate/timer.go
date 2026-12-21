@@ -186,6 +186,10 @@ func FireDue(ctx context.Context, c Storage, j int, poller string, observe func(
 	if err != nil {
 		return err
 	}
+	if len(entries) == 0 {
+		observe(0)
+		return nil
+	}
 	end := dueKey("~", time.Now())
 	ready := 0
 	for ready < len(entries) && entries[ready].GetKey() <= end {

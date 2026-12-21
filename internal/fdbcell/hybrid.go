@@ -31,7 +31,7 @@ func (g *gateway) blockEnd(raw []byte) (uint64, error) {
 	return end, nil
 }
 
-func (g *gateway) stageBlock(tx fdb.Transaction, ref store.StreamRef, prior []byte, end uint64, last, count uint16) error {
+func (g *gateway) stageBlock(tx fdb.Transaction, ref store.StreamRef, head fdb.Key, prior []byte, end uint64, last, count uint16) error {
 	prior, decisions, err := g.splitHead(prior)
 	if err != nil {
 		return err
@@ -50,7 +50,7 @@ func (g *gateway) stageBlock(tx fdb.Transaction, ref store.StreamRef, prior []by
 		data = binary.BigEndian.AppendUint64(data, decisions+1)
 	}
 
-	stampedValue(tx, g.streamKey("head", ref), last, data)
+	stampedValue(tx, head, last, data)
 	return nil
 }
 

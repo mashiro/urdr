@@ -185,8 +185,16 @@ func (g *gateway) key(j int, kind string, parts ...tuple.TupleElement) fdb.Key {
 
 func (g *gateway) shard(ref store.StreamRef) int { return int(store.Shard(ref, g.shards)) }
 
-func (g *gateway) streamKey(kind string, ref store.StreamRef, parts ...tuple.TupleElement) fdb.Key {
-	return g.key(g.shard(ref), kind, append(tuple.Tuple{ref.Type, ref.ID}, parts...)...)
+func (g *gateway) streamKey(kind tuple.TupleElement, ref store.StreamRef, parts ...tuple.TupleElement) fdb.Key {
+	return g.streamKeyAt(g.shard(ref), kind, ref, parts...)
+}
+
+// streamKeyAt packs the stream and its suffix in one tuple. Leave room for
+// the two suffix fields of an owner key without allocating another slice.
+func (g *gateway) streamKeyAt(j int, kind tuple.TupleElement, ref store.StreamRef, parts ...tuple.TupleElement) fdb.Key {
+	var fields [7]tuple.TupleElement
+	key := append(tuple.Tuple(fields[:0]), []byte(g.domain), j, kind, ref.Type, ref.ID)
+	return append(key, parts...).Pack()
 }
 
 func (g *gateway) accepts(ref store.StreamRef) bool {
@@ -415,20 +423,21 @@ func (g *gateway) LookupDecision(ctx context.Context, r *v.LookupDecisionRequest
 	return run(ctx, g.db.ReadTransact, func(tx fdb.ReadTransaction) (*v.LookupDecisionResponse, error) {
 		t.begin()
 		ref := streamRef(r)
-		prior := tx.Get(g.streamKey("outcome", ref, r.GetCommandId()))
+		j := g.shard(ref)
+		prior := tx.Get(g.streamKeyAt(j, "outcome", ref, r.GetCommandId()))
 		var head fdb.FutureByteSlice
 		var snapF fdb.FutureByteSlice
 		sv := r.GetSnapshotStateVersion()
 		if r.HasHistoryAfterVersion() {
-			head = tx.Get(g.streamKey("head", ref))
+			head = tx.Get(g.streamKeyAt(j, "head", ref))
 			if r.GetHistoryAfterVersion() == 0 && sv != "" && valid(sv) {
-				snapF = tx.Get(g.streamKey("snap", ref, sv))
+				snapF = tx.Get(g.streamKeyAt(j, "snap", ref, sv))
 			}
 		}
 		t.issued = time.Now()
 		data := prior.MustGet()
 		t.read = time.Now()
-		out, err := g.outcome(g.shard(ref), data, r.GetCommand(), r.GetPayload())
+		out, err := g.outcome(j, data, r.GetCommand(), r.GetPayload())
 		if err != nil || out != nil || head == nil {
 			return v.LookupDecisionResponse_builder{Outcome: out}.Build(), err
 		}

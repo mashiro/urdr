@@ -84,3 +84,26 @@ func TestLayoutAuditLanePages(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// A lookup needs both keys, but no intermediate tuple backing arrays.
+func TestDecisionKeyPacking(t *testing.T) {
+	g := &gateway{domain: "shop", shards: 64}
+	ref := store.StreamRef{Type: "cart", ID: "cart12345678"}
+	id := "app/once"
+	j := g.shard(ref)
+	var head, outcome, wantHead, wantOutcome fdb.Key
+	direct := testing.AllocsPerRun(100, func() {
+		wantHead = tuple.Tuple{[]byte(g.domain), j, "head", ref.Type, ref.ID}.Pack()
+		wantOutcome = tuple.Tuple{[]byte(g.domain), j, "outcome", ref.Type, ref.ID, id}.Pack()
+	})
+	got := testing.AllocsPerRun(100, func() {
+		head = g.streamKey("head", ref)
+		outcome = g.streamKey("outcome", ref, id)
+	})
+	if !bytes.Equal(head, wantHead) || !bytes.Equal(outcome, wantOutcome) {
+		t.Fatal("decision key layout changed")
+	}
+	if got > direct {
+		t.Fatalf("head and outcome keys used %g allocations, direct packing used %g", got, direct)
+	}
+}

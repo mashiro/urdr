@@ -96,46 +96,62 @@ func (g *gateway) ScanState(ctx context.Context, r *v.ScanStateRequest) (*v.Scan
 	if err := cellstate.Validate(g.shards, r.GetShard()); err != nil {
 		return nil, err
 	}
-	j := int(r.GetShard())
-	prefix := g.key(j, "state", r.GetPrefix())
-	// Exclude the tuple string terminator to match arbitrary suffixes.
-	rng, err := fdb.PrefixRange(prefix[:len(prefix)-1])
-	if err != nil {
-		return nil, err
-	}
-	if r.GetAfter() >= r.GetPrefix() {
-		rng.Begin = append(g.key(j, "state", r.GetAfter()), 0)
-	}
-	if r.GetLimit() == 0 || bytes.Compare(rng.Begin.FDBKey(), rng.End.FDBKey()) >= 0 {
+	if r.GetLimit() == 0 {
 		return &v.ScanStateResponse{}, nil
-	}
-	read := func(tx fdb.ReadTransaction) (*v.ScanStateResponse, error) {
-		rows := tx.GetRange(rng, fdb.RangeOptions{Limit: int(r.GetLimit())}).GetSliceOrPanic()
-		out := v.ScanStateResponse_builder{}
-		for _, row := range rows {
-			parts, err := tuple.Unpack(row.Key)
-			if err != nil || len(parts) != 4 {
-				return nil, gap()
-			}
-			k, ok := parts[3].(string)
-			if !ok {
-				return nil, gap()
-			}
-			e, err := g.stateEntry(tx, j, k, row.Value)
-			if err != nil {
-				return nil, err
-			}
-			out.Entries = append(out.Entries, e)
-		}
-		return out.Build(), nil
 	}
 	if id := r.GetPoller(); id != "" && r.GetAfter() == "" && (r.GetPrefix() == "due/" || r.GetPrefix() == "pending/") {
 		if len(id) > 128 {
 			return nil, invalid()
 		}
-		return g.pollQueue(ctx, r, read)
+		return g.pollQueue(ctx, r)
 	}
-	return run(ctx, g.db.ReadTransact, read)
+	rng, err := g.stateRange(r)
+	if err != nil {
+		return nil, err
+	}
+	if bytes.Compare(rng.Begin.FDBKey(), rng.End.FDBKey()) >= 0 {
+		return &v.ScanStateResponse{}, nil
+	}
+	return run(ctx, g.db.ReadTransact, func(tx fdb.ReadTransaction) (*v.ScanStateResponse, error) {
+		return g.scanPage(tx, r, rng)
+	})
+}
+
+// A sleeping watch can answer an idle poll without packing any keys.
+func (g *gateway) stateRange(r *v.ScanStateRequest) (fdb.KeyRange, error) {
+	j := int(r.GetShard())
+	prefix := g.key(j, "state", r.GetPrefix())
+	// Exclude the tuple string terminator to match arbitrary suffixes.
+	rng, err := fdb.PrefixRange(prefix[:len(prefix)-1])
+	if err != nil {
+		return fdb.KeyRange{}, err
+	}
+	if r.GetAfter() >= r.GetPrefix() {
+		rng.Begin = append(g.key(j, "state", r.GetAfter()), 0)
+	}
+	return rng, nil
+}
+
+func (g *gateway) scanPage(tx fdb.ReadTransaction, r *v.ScanStateRequest, rng fdb.KeyRange) (*v.ScanStateResponse, error) {
+	j := int(r.GetShard())
+	rows := tx.GetRange(rng, fdb.RangeOptions{Limit: int(r.GetLimit())}).GetSliceOrPanic()
+	out := v.ScanStateResponse_builder{}
+	for _, row := range rows {
+		parts, err := tuple.Unpack(row.Key)
+		if err != nil || len(parts) != 4 {
+			return nil, gap()
+		}
+		k, ok := parts[3].(string)
+		if !ok {
+			return nil, gap()
+		}
+		e, err := g.stateEntry(tx, j, k, row.Value)
+		if err != nil {
+			return nil, err
+		}
+		out.Entries = append(out.Entries, e)
+	}
+	return out.Build(), nil
 }
 
 func (g *gateway) writeState(tx fdb.Transaction, j int, k string, old, e *v.StateEntry) error {

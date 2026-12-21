@@ -26,7 +26,11 @@ func (g *gateway) commitStampedGroup(jobs []*job, holder *timing) groupResults {
 	var t timing
 	var confirmed []uint64
 	var future fdb.FutureKey
-	last := make([]uint16, len(jobs))
+	type position struct {
+		shard int16
+		last  uint16
+	}
+	positions := make([]position, len(jobs))
 	stage := func(tx fdb.Transaction) (*groupResults, error) {
 		allDone := true
 		for _, x := range jobs {
@@ -57,7 +61,9 @@ func (g *gateway) commitStampedGroup(jobs []*job, holder *timing) groupResults {
 		reads := make([]read, len(jobs))
 		for i, x := range jobs {
 			ref := streamRef(x.r)
-			h, k := g.streamKey("head", ref), g.streamKey("outcome", ref, x.r.GetCommandId())
+			j := g.shard(ref)
+			positions[i].shard = int16(j)
+			h, k := g.streamKeyAt(j, "head", ref), g.streamKeyAt(j, "outcome", ref, x.r.GetCommandId())
 			reads[i] = read{head: h, key: k, h: tx.Get(h)}
 		}
 		t.issued = time.Now()
@@ -91,7 +97,7 @@ func (g *gateway) commitStampedGroup(jobs []*job, holder *timing) groupResults {
 		answers := make(groupResults, len(jobs))
 		for i, x := range jobs {
 			r := x.r
-			j := g.shard(streamRef(r))
+			j := int(positions[i].shard)
 			a := reads[i]
 			if raw := a.prior; raw != nil {
 				out, err := g.outcome(j, raw, r.GetCommand(), r.GetPayload())
@@ -107,7 +113,7 @@ func (g *gateway) commitStampedGroup(jobs []*job, holder *timing) groupResults {
 			answers[i].out = out
 			if n := len(r.GetEvents()); n > 0 {
 				next += uint16(n)
-				last[i] = next - 1
+				positions[i].last = next - 1
 			}
 		}
 		if next > 0 {
@@ -153,7 +159,7 @@ func (g *gateway) commitStampedGroup(jobs []*job, holder *timing) groupResults {
 			}
 			for i, res := range *results {
 				if res.err == nil && !res.out.GetReplayed() && len(jobs[i].r.GetEvents()) != 0 {
-					res.out.SetToken(g.token(g.shard(streamRef(jobs[i].r)), binary.BigEndian.AppendUint16(stamp, last[i])))
+					res.out.SetToken(g.token(int(positions[i].shard), binary.BigEndian.AppendUint16(stamp, positions[i].last)))
 				}
 			}
 			return *results

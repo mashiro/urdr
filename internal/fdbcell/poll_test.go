@@ -14,6 +14,7 @@ import (
 	"github.com/apple/foundationdb/bindings/go/src/fdb"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/cellstate"
+	"github.com/mashiro/urdr/internal/logposition"
 )
 
 type pollCounter struct {
@@ -171,5 +172,48 @@ func TestWorkerDeadline(t *testing.T) {
 	slot, _ := g.polls.Load(queueKey{0, "due/"})
 	if slot.(*queuePoll).watch != nil {
 		t.Fatal("watch still held")
+	}
+}
+
+type sleepingWatch struct{ fdb.FutureNil }
+
+func (sleepingWatch) IsReady() bool { return false }
+
+func TestIdleWatchAllocations(t *testing.T) {
+	g := &gateway{shards: 64, domain: "shop"}
+	for _, prefix := range []string{"due/", "pending/"} {
+		g.polls.Store(queueKey{0, prefix}, &queuePoll{watch: sleepingWatch{}})
+		req := v.ScanStateRequest_builder{Prefix: prefix, Poller: "worker", Limit: 100}.Build()
+		got := testing.AllocsPerRun(100, func() {
+			res, err := g.ScanState(t.Context(), req)
+			if err != nil || len(res.GetEntries()) != 0 {
+				t.Fatal(res, err)
+			}
+		})
+		// A sleeping watch only needs to return an empty response.
+		if got > 1 {
+			t.Errorf("idle %s poll used %g allocations, want at most 1", prefix, got)
+		}
+	}
+}
+
+func TestIdleTimerScan(t *testing.T) {
+	cell := &struct {
+		*gateway
+		logposition.Log
+	}{&gateway{domain: "shop", shards: 64}, logposition.Versionstamp("src", 64)}
+	cell.polls.Store(queueKey{0, "due/"}, &queuePoll{watch: sleepingWatch{}})
+	ctx := t.Context()
+	ready := -1
+	got := testing.AllocsPerRun(100, func() {
+		ready = -1
+		err := cellstate.FireDue(ctx, cell, 0, "worker", func(n int) { ready = n }, nil)
+		if err != nil || ready != 0 {
+			t.Fatal(ready, err)
+		}
+	})
+	// Only the scan request and response are needed for an empty shard.
+	if got > 2 {
+		t.Fatalf("idle timer scan used %g allocations, want at most 2", got)
 	}
 }
