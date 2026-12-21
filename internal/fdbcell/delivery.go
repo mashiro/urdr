@@ -104,44 +104,75 @@ func (g *gateway) pull(ctx context.Context, r *v.PullRequest, assigned int) (*v.
 	return d.GetGrant(), err
 }
 
+// The last successful first probe only changes prefetching. Workers
+// still visit the same lanes in ticket order, even with a stale hint.
+type laneCursor struct {
+	turn       atomic.Uint64
+	firstReady atomic.Bool
+}
+
+func (c *laneCursor) initialProbes(shards int) int {
+	if c != nil && c.firstReady.Load() {
+		return 1
+	}
+	return shards
+}
+
+type laneProbe struct {
+	counter, lane fdb.FutureByteSlice
+}
+
+func (g *gateway) probeLanes(tx fdb.Transaction, name string, start, count int) []laneProbe {
+	probes := make([]laneProbe, count)
+	for k := range probes {
+		j := (start + k) % g.shards
+		probes[k].counter = tx.Snapshot().Get(g.key(j, "counter"))
+		probes[k].lane = tx.Snapshot().Get(g.key(j, "lane", name))
+	}
+	return probes
+}
+
 func (g *gateway) pullDelivery(ctx context.Context, name string, assigned int) (*v.PullDeliveryResponse, error) {
 	if !valid(name) || assigned < -1 || assigned >= g.shards {
 		return nil, invalid()
 	}
-	var turn *atomic.Uint64
+	var cursor *laneCursor
 	var ticket uint64
 	start, count := assigned, 1
 	if assigned < 0 {
-		initial := new(atomic.Uint64)
-		initial.Store(random.Uint64N(uint64(g.shards)))
-		cursor, _ := g.turns.LoadOrStore(name, initial)
-		turn = cursor.(*atomic.Uint64)
-		ticket = turn.Add(1)
+		slot, ok := g.turns.Load(name)
+		if !ok {
+			initial := new(laneCursor)
+			initial.turn.Store(random.Uint64N(uint64(g.shards)))
+			slot, _ = g.turns.LoadOrStore(name, initial)
+		}
+		cursor = slot.(*laneCursor)
+		ticket = cursor.turn.Add(1)
 		start = int(ticket % uint64(g.shards))
 		count = g.shards
 	}
 	selected := start
 	out, err := run(ctx, g.db.Transact, func(tx fdb.Transaction) (*v.PullDeliveryResponse, error) {
-		// Snapshot probes are hints only. Read the chosen lane and prefix with conflicts.
-		tails := make([]fdb.FutureByteSlice, g.shards)
-		lanes := make([]fdb.FutureByteSlice, g.shards)
-		for k := range count {
-			j := (start + k) % g.shards
-			tails[j] = tx.Snapshot().Get(g.key(j, "counter"))
-			lanes[j] = tx.Snapshot().Get(g.key(j, "lane", name))
-		}
-		// Overlap the first probes with the conflict-tracked audit read.
-		// Validate the audit before consuming any hints.
+		// When the first lane was ready last time, avoid sending reads to
+		// every storage range. The audit overlaps the initial probes.
+		probes := g.probeLanes(tx, name, start, cursor.initialProbes(count))
 		if e := g.audited(tx); e != nil {
 			return nil, e
 		}
 		for i := range count {
 			j := (start + i) % g.shards
-			tail, err := g.total(tails[j].MustGet())
+			if len(probes) == 0 {
+				// A miss still checks every remaining lane at this read version.
+				probes = g.probeLanes(tx, name, j, count-i)
+			}
+			probe := probes[0]
+			probes = probes[1:]
+			counter := probe.counter.MustGet()
+			tail, err := g.total(counter)
 			if err != nil {
 				return nil, err
 			}
-			hint, err := readLane(lanes[j].MustGet())
+			hint, err := readLane(probe.lane.MustGet())
 			if err != nil {
 				return nil, gap()
 			}
@@ -154,6 +185,7 @@ func (g *gateway) pullDelivery(ctx context.Context, name string, assigned int) (
 			if !hint.available(tail, g.clockNow()) {
 				continue
 			}
+			// Snapshot probes are hints only. Conflict-read the chosen lane.
 			key := g.key(j, "lane", name)
 			l, err := readLane(tx.Get(key).MustGet())
 			if err != nil || l.Generation == math.MaxUint64 {
@@ -165,7 +197,7 @@ func (g *gateway) pullDelivery(ctx context.Context, name string, assigned int) (
 			if !l.available(tail, g.clockNow()) {
 				continue
 			}
-			p, err := g.reserve(tx, name, j, l, tail, tails[j].MustGet())
+			p, err := g.reserve(tx, name, j, l, tail, counter)
 			if err != nil {
 				return nil, err
 			}
@@ -176,9 +208,11 @@ func (g *gateway) pullDelivery(ctx context.Context, name string, assigned int) (
 	})
 	// Skip idle shards on the next turn, without rewinding a concurrent poll.
 	if err == nil && assigned < 0 {
-		if out.GetGrant().GetGrantId() != "" {
+		granted := out.GetGrant().GetGrantId() != ""
+		cursor.firstReady.Store(granted && selected == start)
+		if granted {
 			offset := (selected - start + g.shards) % g.shards
-			turn.CompareAndSwap(ticket, ticket+uint64(offset))
+			cursor.turn.CompareAndSwap(ticket, ticket+uint64(offset))
 		}
 	}
 	return out, err
