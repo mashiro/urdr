@@ -33,6 +33,28 @@ on loopback. The history replica and Fleet test driver use pgx. PostgreSQL is re
 a private socket. Docker removes the services and socket volume on exit.
 The native run is separate from the portable model runner.
 
+## Run tests against a local cluster
+
+`mise run test:cells foundationdb` needs none of this. To run the tests
+with the host's Go, install the [client](../../docs/FOUNDATIONDB.md) and
+start disposable 8.0.1 clusters.
+
+- `go test ./run/... ./cluster` creates new domains. Set
+  `URDR_TEST_FDB_CLUSTER_FILE` to any disposable cluster file.
+- The tests in `store/foundationdb`, `internal/fdbcell` and the root
+  package use fixed domains. They need two fresh databases at
+  `/tmp/4500.cluster` and `/tmp/4501.cluster`, and
+  `URDR_TEST_FDB_CLUSTER_FILE=/tmp/4500.cluster`.
+
+The macOS client package has no server. Run the release's Linux
+`fdbserver` in a container with the public address `127.0.0.1:<port>` and
+`-l 0.0.0.0:<port>`, and publish it on the host's loopback at the same
+port. Write the cluster file (`cell:c4500@127.0.0.1:4500`) and run
+`configure new single ssd` with the Mac's `fdbcli`. `TestRecovery`,
+`TestSourceScope` and `TestTypedPacket` in `internal/fdbcell` need
+PostgreSQL on the Unix socket `/var/run/postgresql`, which macOS lacks.
+Run them in the container.
+
 ## What corresponds to the code
 
 | Safety check | Go path and witness |

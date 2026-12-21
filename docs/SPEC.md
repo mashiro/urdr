@@ -28,6 +28,9 @@ Opening an App does not move data or change ownership.
 - **Horizontally scalable, easy to operate**: one container and one Go
   process is a complete local deployment. Multiple stateless Go processes
   can share one Cell. An App uses a single log. No mandatory sidecar.
+- **Grows with a shop**: a shop can start on one node and grow within one
+  FoundationDB cluster without rewriting its business logic. Independent
+  shops own their storage and workers.
 - **Go**.
 - **Clients call commands and queries over Connect** (connect-go v2), or
   through another web framework's handlers, which call them as Go
@@ -281,11 +284,17 @@ them using replay and receipts. See [OPERATIONS.md](OPERATIONS.md).
 
 ## Not in scope
 
-An automatic deployment/control plane (process discovery and partition migration),
-exactly-once publishing to an external broker (two-phase commit with the
-broker), durable multi-event workflow coroutines (use events, reactors,
-steps, and timers), and tag-based dynamic consistency boundaries (DCB).
-
+- An automatic deployment/control plane (process discovery and partition
+  migration).
+- Exactly-once publishing to an external broker (two-phase commit with the
+  broker).
+- Durable multi-event workflow coroutines (use events, reactors, steps, and
+  timers).
+- Tag-based dynamic consistency boundaries (DCB).
+- Archiving tiers and crypto-shredding.
+- Moving a log between databases (export and import it offline, outside
+  urdr).
+- Adapters for an application's own database.
 
 ## Connected storage
 
