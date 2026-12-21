@@ -320,7 +320,16 @@ func (c *Command[S, C]) executeRemote(ctx context.Context, cmd C, refs []store.S
 // staleResult handles an expected-version mismatch after a duplicate may
 // have won the race between lookup and the end of the input loader.
 func (c *Command[S, C]) staleResult(ctx context.Context, refs []store.StreamRef, key string, hash []byte, ephemeral bool, expected uint64, attempt int, observation *commandTrace) (Result[S], error) {
-	if len(hash) > 0 {
+	if len(hash) > 0 && len(refs) == 2 {
+		found, err := c.lookupPair(ctx, refs, key, hash, ephemeral)
+		if err != nil {
+			return Result[S]{}, err
+		}
+		if found.HasOutcome() {
+			var empty S
+			return c.atomicResult(ctx, refs, found.GetOutcome(), empty, attempt, observation)
+		}
+	} else if len(hash) > 0 {
 		lookup, err := c.app.cell.LookupDecision(ctx, c.remoteLookupRequest(refs[0], key, hash, ephemeral, expected))
 		if err != nil {
 			return Result[S]{}, err

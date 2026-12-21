@@ -88,7 +88,7 @@ func Connect(ctx context.Context, endpoint string, client *http.Client) (Cell, e
 		client = http.DefaultClient
 	}
 	endpoint = strings.TrimRight(endpoint, "/")
-	rpc := connect.NewClient(connecthttp.NewTransport(client, endpoint))
+	rpc := connect.NewClient(connecthttp.NewTransport(client, endpoint), cellVerdicts)
 	info := urdrv1connect.NewCellInfoServiceClient(rpc)
 	desc, err := info.DescribeCell(ctx, &v.DescribeCellRequest{})
 	if err != nil {
@@ -154,3 +154,18 @@ func (c *httpCell) SubscriberProgress(ctx context.Context, names []string) ([]Pr
 	}
 	return out, nil
 }
+
+// Errors from the trusted cell are part of the application's RPC contract.
+func cellVerdicts(next connect.ClientFunc) connect.ClientFunc {
+	return func(ctx context.Context, spec connect.Spec) (connect.ClientStream, error) {
+		stream, err := next(ctx, spec)
+		if err != nil {
+			return nil, localVerdict(err)
+		}
+		return verdictStream{stream}, nil
+	}
+}
+
+type verdictStream struct{ connect.ClientStream }
+
+func (s verdictStream) Receive(msg any) error { return localVerdict(s.ClientStream.Receive(msg)) }
