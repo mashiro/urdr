@@ -133,6 +133,7 @@ func stopAfterDelivery(t *testing.T, source *fixture, delivered <-chan struct{})
 }
 
 func TestRemoteCommandRestartsAfterDelivery(t *testing.T) {
+	t.Parallel()
 	source, destination := newFixture(t), newFixture(t)
 	destination.migrate(t)
 	var calls atomic.Int32
