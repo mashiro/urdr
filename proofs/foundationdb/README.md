@@ -41,7 +41,7 @@ start disposable 8.0.1 clusters.
 
 - `go test ./run/... ./cluster` creates new domains. Set
   `URDR_TEST_FDB_CLUSTER_FILE` to any disposable cluster file.
-- The tests in `store/foundationdb`, `internal/fdbcell` and the root
+- The tests in `store/foundationdb` and the root
   package use fixed domains. They need two fresh databases at
   `/tmp/4500.cluster` and `/tmp/4501.cluster`, and
   `URDR_TEST_FDB_CLUSTER_FILE=/tmp/4500.cluster`.
@@ -51,7 +51,7 @@ The macOS client package has no server. Run the release's Linux
 `-l 0.0.0.0:<port>`, and publish it on the host's loopback at the same
 port. Write the cluster file (`cell:c4500@127.0.0.1:4500`) and run
 `configure new single ssd` with the Mac's `fdbcli`. `TestRecovery`,
-`TestSourceScope` and `TestTypedPacket` in `internal/fdbcell` need
+`TestSourceScope` and `TestTypedPacket` in `store/foundationdb` need
 PostgreSQL on the Unix socket `/var/run/postgresql`, which macOS lacks.
 Run them in the container.
 

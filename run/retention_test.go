@@ -6,7 +6,7 @@ import (
 
 	"github.com/mashiro/urdr"
 	load "github.com/mashiro/urdr/internal/gen/urdrtest/load/v1"
-	"github.com/mashiro/urdr/internal/loadcart"
+	"github.com/mashiro/urdr/internal/testutil/loadcart"
 	pg "github.com/mashiro/urdr/run/postgres"
 	"github.com/mashiro/urdr/store/postgres"
 	"github.com/mashiro/urdr/store/postgres/postgrestest"

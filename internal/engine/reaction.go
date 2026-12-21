@@ -1,0 +1,36 @@
+package engine
+
+import (
+	"context"
+	"errors"
+
+	"google.golang.org/protobuf/proto"
+
+	"github.com/mashiro/urdr/store"
+)
+
+// ReactionEffects supplies command dispatch and step persistence when running
+// a single event outside the delivery loop. Send fills in missing stream IDs.
+type ReactionEffects interface {
+	Send(command string, message proto.Message, refs []store.StreamRef, newID func() string, authorize func() error) error
+	StartStep(name string)
+	RecordStep(context.Context, store.Step) (store.Step, error)
+}
+
+// ErrNoHandler reports a stream without a registered reaction.
+var ErrNoHandler = errors.New("no handler")
+
+// ReactionOutcome contains the changes produced by a successful reaction.
+type ReactionOutcome struct {
+	Timers  map[string]store.TimerChange
+	Skipped string
+}
+
+// ReactionRunner binds a reactor's handlers to its stream type contract.
+// Embedding it gives engine access without exposing a public Reactor method.
+type ReactionRunner[S any] func(context.Context, S, store.Record, ReactionEffects, map[string]store.Step) (ReactionOutcome, error)
+
+func (run ReactionRunner[S]) runner() ReactionRunner[S] { return run }
+
+// Runner returns the single-event entry point of a registered reactor.
+func Runner[S any](r interface{ runner() ReactionRunner[S] }) ReactionRunner[S] { return r.runner() }

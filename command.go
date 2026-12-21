@@ -416,11 +416,20 @@ func (c *Command[S, C]) Send(ctx context.Context, cause Cause, cmd C) (res Resul
 	if err := outsideSteps(ctx, "Send"); err != nil {
 		return Result[S]{}, nil, err
 	}
-	if rc.test != nil {
-		rc.nextKey()
-		return c.sendInTest(withOrigin(ctx, rc.origin), rc.test, cmd)
+	ctx = withOrigin(ctx, rc.origin)
+	key := rc.nextKey()
+	if rc.effects == nil {
+		res, err = c.execute(ctx, cmd, key, true)
+	} else {
+		refs := c.streams(cmd)
+		err = rc.effects.Send(c.name, cmd, refs, c.newID, func() error { return c.authorized(ctx, cmd) })
+		if err == nil {
+			res.Type, res.ID = refs[0].Type, refs[0].ID
+			for _, ref := range refs {
+				res.IDs = append(res.IDs, ref.ID)
+			}
+		}
 	}
-	res, err = c.execute(withOrigin(ctx, rc.origin), cmd, rc.nextKey(), true)
 	if ce := new(connect.Error); errors.As(err, &ce) && engine.IsDecision(ce.Code()) {
 		return res, ce, nil
 	}
@@ -483,38 +492,6 @@ func accepted(name string, rejected *connect.Error, err error) error {
 		return Skip(fmt.Errorf("urdr: %s was rejected: %w", name, rejected))
 	}
 	return nil
-}
-
-func (c *Command[S, C]) sendInTest(ctx context.Context, test *testReaction, cmd C) (res Result[S], rejected *connect.Error, err error) {
-	refs := c.streams(cmd)
-	for i, ref := range refs {
-		if ref.ID == "" && c.newID != nil {
-			refs[i].ID = c.newID()
-		}
-		res.IDs = append(res.IDs, refs[i].ID)
-	}
-	res.Type, res.ID = refs[0].Type, refs[0].ID
-	if err := test.record(c.name, cmd); err != nil {
-		return Result[S]{}, nil, err
-	}
-	for _, ref := range refs {
-		if ref.ID == "" {
-			return Result[S]{}, connect.Errorf(connect.CodeInvalidArgument, "the command names no %s id", ref.Type), nil
-		}
-	}
-	if len(refs) == 2 && refs[0] == refs[1] {
-		return Result[S]{}, connect.Errorf(connect.CodeInvalidArgument, "the command names %s twice", refs[0]), nil
-	}
-	if err := c.authorized(ctx, cmd); err != nil {
-		if ce := new(connect.Error); errors.As(err, &ce) && engine.IsDecision(ce.Code()) {
-			return Result[S]{}, ce, nil
-		}
-		return Result[S]{}, nil, err
-	}
-	if rejected := test.rejection(c.name); rejected != nil {
-		return Result[S]{}, rejected, nil
-	}
-	return res, nil, nil
 }
 
 // ScheduleAt schedules cmd to run at at under app command id.

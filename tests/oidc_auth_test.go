@@ -22,7 +22,6 @@ import (
 	"github.com/mashiro/urdr/admin"
 	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
-	"github.com/mashiro/urdr/internal/oidctest"
 )
 
 // The users of the OIDC tests: alice operates (by a role), bob only reads
@@ -37,7 +36,7 @@ var (
 // with the provider, at a redirect URL under prefix, and returns its URL.
 // The operators have the role urdr-operator unless operators says
 // otherwise.
-func oidcServer(t *testing.T, idp *oidctest.Provider, prefix string, handler func(admin.Auth) http.Handler, operators ...string) string {
+func oidcServer(t *testing.T, idp *oidcProvider, prefix string, handler func(admin.Auth) http.Handler, operators ...string) string {
 	t.Helper()
 	srv := httptest.NewUnstartedServer(nil)
 	t.Cleanup(srv.Close)
@@ -71,7 +70,7 @@ func browser(t *testing.T) *http.Client {
 
 // signIn opens the page with the browser, signing in as whom the claims
 // name, and returns where it ended and its status.
-func signIn(t *testing.T, idp *oidctest.Provider, b *http.Client, claims map[string]any, page string) (string, int) {
+func signIn(t *testing.T, idp *oidcProvider, b *http.Client, claims map[string]any, page string) (string, int) {
 	t.Helper()
 	idp.SignInAs(claims)
 	res, err := b.Get(page)
@@ -102,7 +101,7 @@ func TestStandaloneSignsInWithOIDC(t *testing.T) {
 	f := newFixture(t)
 	f.unluckyLedger(t)
 	run(t, f.app)
-	idp := oidctest.New(t)
+	idp := newOIDCProvider(t)
 	url := oidcServer(t, idp, "", func(a admin.Auth) http.Handler { return admin.Standalone(f.cell, admin.WithAuth(a)) })
 	at, _ := neturl.Parse(url)
 
@@ -254,7 +253,7 @@ func TestAdminServerSignsInWithOIDCBehindAProxy(t *testing.T) {
 	f := newFixture(t)
 	f.unluckyLedger(t)
 	run(t, f.app)
-	idp := oidctest.New(t)
+	idp := newOIDCProvider(t)
 	var mu sync.Mutex
 	var actors []string
 	record := func(next connect.ServerFunc) connect.ServerFunc {
@@ -301,7 +300,7 @@ func TestOIDCSignsInBehindAProxySendingALocalHost(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	run(t, f.app)
-	idp := oidctest.New(t)
+	idp := newOIDCProvider(t)
 	backend := httptest.NewUnstartedServer(nil)
 	t.Cleanup(backend.Close)
 	proxied, _ := neturl.Parse("http://" + backend.Listener.Addr().String())
@@ -337,7 +336,7 @@ func TestOIDCSignsInBehindALocalProxyStrippingAPrefix(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	run(t, f.app)
-	idp := oidctest.New(t)
+	idp := newOIDCProvider(t)
 	backend := httptest.NewUnstartedServer(nil)
 	t.Cleanup(backend.Close)
 	proxied, _ := neturl.Parse("http://" + backend.Listener.Addr().String())
@@ -367,7 +366,7 @@ func TestOIDCSignsInBehindALocalProxyStrippingAPrefix(t *testing.T) {
 func TestOIDCSaysWhenTheRedirectURLMissesTheCallback(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
-	idp := oidctest.New(t)
+	idp := newOIDCProvider(t)
 	// A proxy adds a prefix, so the server never sees the redirect URL's
 	// path: the browser is told so instead of sent round and round.
 	url := oidcServer(t, idp, "", func(a admin.Auth) http.Handler {
@@ -384,7 +383,7 @@ func TestOIDCSaysWhenTheRedirectURLMissesTheCallback(t *testing.T) {
 
 func TestOIDCAuthRefusesWhatItCannotUse(t *testing.T) {
 	t.Parallel()
-	idp := oidctest.New(t)
+	idp := newOIDCProvider(t)
 	good := admin.OIDC{
 		Issuer: idp.URL, ClientID: idp.ClientID, ClientSecret: idp.ClientSecret,
 		RedirectURL: "https://admin.example.com/oidc/callback", Operators: []string{"roles=urdr-operator"},

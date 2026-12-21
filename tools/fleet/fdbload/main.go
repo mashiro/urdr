@@ -27,7 +27,7 @@ import (
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	load "github.com/mashiro/urdr/internal/gen/urdrtest/load/v1"
 	rpc "github.com/mashiro/urdr/internal/gen/urdrtest/load/v1/loadv1connect"
-	"github.com/mashiro/urdr/internal/loadcart"
+	"github.com/mashiro/urdr/internal/testutil/loadcart"
 	sdk "github.com/mashiro/urdr/otel"
 	"github.com/mashiro/urdr/store/foundationdb"
 	"github.com/mashiro/urdr/tools/fleet/internal/drive"

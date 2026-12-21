@@ -2,10 +2,17 @@
 # Check production dependencies before installing the native client.
 set -euo pipefail
 packages=$(go list -f '{{if or .GoFiles .CgoFiles}}{{.ImportPath}} {{join .Deps " "}}{{end}}' ./... | awk '
+    # Check the full dependency graph, including native adapters, before
+    # selecting the packages that must also build without cgo.
+    / github[.]com\/mashiro\/urdr\/internal\/testutil(\/| |$)/ &&
+        $1 !~ /^github[.]com\/mashiro\/urdr\/(celltest|tests|tools\/fleet\/fdbload|internal\/testutil)(\/|$)/ {
+        print $1 " unexpectedly depends on internal/testutil" > "/dev/stderr"
+        exit 1
+    }
     / github[.]com\/apple\/foundationdb\// {
         # The Fleet test stores events in FoundationDB and audits projections in PostgreSQL.
         if ($1 == "github.com/mashiro/urdr/tools/fleet/fdbload") next
-        if ($1 !~ /^github[.]com\/mashiro\/urdr\/(internal\/fdbcell|store\/foundationdb|run\/foundationdb)$/) {
+        if ($1 !~ /^github[.]com\/mashiro\/urdr\/(store\/foundationdb|run\/foundationdb)$/) {
             print $1 " unexpectedly depends on FoundationDB" > "/dev/stderr"
             exit 1
         }

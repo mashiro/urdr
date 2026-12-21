@@ -10,9 +10,9 @@ import (
 	"github.com/mashiro/urdr"
 	"github.com/mashiro/urdr/celltest"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
-	"github.com/mashiro/urdr/internal/fdbtest"
 	load "github.com/mashiro/urdr/internal/gen/urdrtest/load/v1"
-	"github.com/mashiro/urdr/internal/loadcart"
+	"github.com/mashiro/urdr/internal/testutil/fdbtest"
+	"github.com/mashiro/urdr/internal/testutil/loadcart"
 	"github.com/mashiro/urdr/store/foundationdb"
 )
 

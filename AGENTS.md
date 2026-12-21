@@ -73,7 +73,7 @@ Keep the code and these documents in agreement.
   `scripts/with-test-db postgres redis -- go test <flags> <packages>`.
 - `mise run test:cells [memory|foundationdb]` runs `tests/` on those Cells
   in containers, and the native FoundationDB tests. Run it after changing
-  a Cell, delivery or anything under `internal/fdbcell`. `check` does not
+  a Cell, delivery or anything under `store/foundationdb`. `check` does not
   include it. CI runs it, `mise run test:fleet` and
   `scripts/check-database-deps` as well.
 - To run FoundationDB tests without that container, see

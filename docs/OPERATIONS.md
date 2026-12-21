@@ -525,6 +525,13 @@ The FoundationDB adapter stores cell data under the tuple prefix
 `(domain, ...)` and audit metadata under `("audit", domain, source)` and
 `("audit_cut", domain, source, shard)`.
 
+### Inspecting a live domain
+
+On a local Cell, [`foundationdb.Inspector`](FOUNDATIONDB.md#local-diagnostics)
+reports event and acknowledgement counts and samples key placement. Use
+`Progress` to check whether a subscriber has caught up before sampling.
+Counts and placement can change between calls.
+
 ### Periodic full audits
 
 Delivery paths run incremental audits from each shard's `audit_cut` watermark.

@@ -1221,6 +1221,8 @@ recorded in the Cell.
 Requests and records carry both `stream_type` and `stream_id`. See the
 [FoundationDB example](FOUNDATIONDB.md) for
 `foundationdb.Open(clusterFile, domain, source, shards)`.
+The returned Cell also implements [`foundationdb.Inspector`](FOUNDATIONDB.md#local-diagnostics)
+for local audits, subscriber counts and storage placement.
 
 ### Choosing a database by import
 
