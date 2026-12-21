@@ -51,7 +51,7 @@ func validName(s string) bool {
 
 func bindCell(ctx context.Context, db *database) (urdr.Cell, error) {
 	c := &cell{db: db}
-	if err := c.Migrate(ctx); err != nil {
+	if err := c.initialize(ctx); err != nil {
 		return nil, err
 	}
 	c.source = *db.source.Load()
@@ -73,14 +73,30 @@ func (c *cell) Check(ctx context.Context) error {
 	return nil
 }
 
-// Migrate serializes the first binding with schema changes. Legacy command
-// keys are global and cannot safely be replayed as per-stream decisions.
+// Migrate verifies the binding established at open. App migration still
+// seeds subscribers, but does not repeat the schema changes.
 func (c *cell) Migrate(ctx context.Context) error {
+	ok, err := c.db.migrated(ctx)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return errors.New("postgres: schema changed since open")
+	}
+	return nil
+}
+
+// initialize serializes the first binding with schema changes.
+func (c *cell) initialize(ctx context.Context) error {
 	if err := c.db.Migrate(ctx); err != nil {
 		return err
 	}
-	if c.source != "" && *c.db.source.Load() != c.source {
-		return errors.New("postgres: cell source changed")
+	// Even ADD COLUMN IF NOT EXISTS takes an exclusive table lock.
+	var ready bool
+	if err := c.db.pool.QueryRow(ctx, `SELECT to_regclass('urdr_cell_state') IS NOT NULL
+ AND ARRAY['paused','unstarted','epoch','failed','skips','retried'] <@ ARRAY(
+ SELECT attname::text FROM pg_attribute WHERE attrelid = to_regclass('urdr_grants') AND NOT attisdropped)`).Scan(&ready); err != nil || ready {
+		return err
 	}
 	return pgx.BeginFunc(ctx, c.db.pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(1970431090)"); err != nil {

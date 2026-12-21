@@ -187,6 +187,9 @@ func (s *database) migrated(ctx context.Context) (bool, error) {
 	if id == "" {
 		return false, nil
 	}
+	if source := s.source.Load(); source != nil && *source != id {
+		return false, errors.New("postgres: cell source changed")
+	}
 	s.source.Store(&id)
 	return true, nil
 }

@@ -189,3 +189,40 @@ func TestPostgresGrantWrites(t *testing.T) {
 		t.Fatalf("grant writes %d, acks %d: %v", grants, acks, err)
 	}
 }
+
+func TestReopenPostgresCellWhileReadingGrants(t *testing.T) {
+	ctx := t.Context()
+	pool := postgrestest.Pool(t)
+	openPostgres(t, pool)
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, "SELECT 1 FROM urdr_grants"); err != nil {
+		t.Fatal(err)
+	}
+	cfg := pool.Config()
+	cfg.ConnConfig.RuntimeParams["lock_timeout"] = "500ms"
+	other, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	if _, err := postgres.NewCell(ctx, other); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestReopenPostgresCellUpgradesGrants(t *testing.T) {
+	ctx := t.Context()
+	pool := postgrestest.Pool(t)
+	openPostgres(t, pool)
+	if _, err := pool.Exec(ctx, "ALTER TABLE urdr_grants DROP COLUMN retried"); err != nil {
+		t.Fatal(err)
+	}
+	openPostgres(t, pool)
+	if _, err := pool.Exec(ctx, "SELECT retried FROM urdr_grants"); err != nil {
+		t.Fatal(err)
+	}
+}

@@ -221,3 +221,28 @@ func TestStandaloneSchema(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestBoundCellMigrationOnlyChecksIdentity(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	calls := &appendCalls{}
+	pool := tracedPool(t, calls)
+	t.Cleanup(pool.Close)
+	cell, err := postgres.NewCell(ctx, pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls.calls.Store(0)
+	if err := cell.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if n := calls.calls.Load(); n > 1 {
+		t.Errorf("bound cell used %d database calls, want at most one", n)
+	}
+	if _, err := pool.Exec(ctx, "UPDATE urdr_meta SET value='changed' WHERE key='source_id'"); err != nil {
+		t.Fatal(err)
+	}
+	if err := cell.Migrate(ctx); err == nil {
+		t.Fatal("accepted changed source")
+	}
+}
