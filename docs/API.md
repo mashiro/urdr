@@ -650,10 +650,10 @@ for a local index restored by `AfterMigrate`.
 ```go
 func main() {
     run.Main(run.Config{
-        Open:       postgres.Driver{MaxConns: 20}.Open,
-        App:        tasks.New,
-        CORS:       true,
-        Telemetry:  run.IfOTLP(otel.Startup("starter")),
+        Open:      postgres.Driver{MaxConns: 20}.Open,
+        App:       tasks.New,
+        CORS:      true,
+        Telemetry: run.IfOTLP(otel.Startup("starter")),
     })
 }
 ```
@@ -1213,7 +1213,7 @@ subscriber name to consume the log from the beginning.
 once with `urdr.NewStream` on the App. A type name must be nonempty,
 valid UTF-8, at most 512 bytes and free of NUL bytes. Registering the
 same type twice on one App panics. To add a type, register it when
-building the App and reopen the same database. Storage needs no list.
+building the App and reopen the same database.
 Only types registered on that App can be exposed through its admin server,
 subscriptions or relays. The standalone console uses the App registrations
 recorded in the Cell.

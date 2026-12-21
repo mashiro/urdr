@@ -111,10 +111,6 @@ opener, task handlers, CORS and telemetry in `run.Config`. It has no
 authentication. [Add authentication](docs/API.md#adding-authentication)
 before exposing it publicly.
 
-Declare each stream type once with `urdr.NewStream` in your application.
-You can add a type and reopen the same database without changing the
-runner or the storage service.
-
 Set `Open: postgres.Open` in `run.Config` for the default PostgreSQL pool,
 or pass a configured method such as `postgres.Driver{MaxConns: 20}.Open`.
 To [switch to FoundationDB](docs/API.md#choosing-a-database-by-import),

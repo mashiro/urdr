@@ -77,7 +77,6 @@ func TestStartupFailures(t *testing.T) {
 					}
 					return p, nil
 				},
-
 				Telemetry: func(context.Context) (urdr.Option, func(context.Context) error, error) {
 					_ = p.step("start")
 					return urdr.WithCloser(appCloser{p}), func(flush context.Context) error {

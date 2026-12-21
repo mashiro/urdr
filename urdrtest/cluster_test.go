@@ -2,6 +2,7 @@ package urdrtest_test
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"testing"
 
@@ -15,6 +16,26 @@ import (
 	"github.com/mashiro/urdr/publish"
 	"github.com/mashiro/urdr/urdrtest"
 )
+
+func TestInvalidStreamType(t *testing.T) {
+	ctx := t.Context()
+	c := urdrtest.NewCluster()
+	const typ = "bad\x00type"
+	check := func(err error) {
+		t.Helper()
+		if e, ok := errors.AsType[*connect.Error](err); !ok || e.Code() != connect.CodeInvalidArgument || e.Message() != "invalid stream type" {
+			t.Errorf("got %v, want InvalidArgument for an invalid stream type", err)
+		}
+	}
+	_, err := c.CaptureReplay(ctx, urdrv1.CaptureReplayRequest_builder{StreamType: typ}.Build())
+	check(err)
+	_, err = c.ReadReplay(ctx, urdrv1.ReadReplayRequest_builder{StreamType: typ}.Build())
+	check(err)
+	_, err = c.ReadLatest(ctx, urdrv1.ReadLatestRequest_builder{StreamType: typ}.Build())
+	check(err)
+	_, err = c.ListStreams(ctx, urdrv1.Inspection_ListStreamsRequest_builder{StreamType: typ}.Build())
+	check(err)
+}
 
 func TestClusterEndToEnd(t *testing.T) {
 	ctx := t.Context()

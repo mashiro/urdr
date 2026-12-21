@@ -497,7 +497,7 @@ func (c *Cluster) CaptureReplay(ctx context.Context, req *v1.CaptureReplayReques
 	}
 	if typ := req.GetStreamType(); typ != "" {
 		if !cellatomic.ValidName(typ) {
-			return nil, connect.NewError(connect.CodeInvalidArgument, "unknown stream type")
+			return nil, connect.NewError(connect.CodeInvalidArgument, "invalid stream type")
 		}
 	}
 	c.mu.Lock()
@@ -523,7 +523,7 @@ func (c *Cluster) ReadReplay(ctx context.Context, req *v1.ReadReplayRequest) (*v
 	typ := req.GetStreamType()
 	if typ != "" {
 		if !cellatomic.ValidName(typ) {
-			return nil, connect.NewError(connect.CodeInvalidArgument, "unknown stream type")
+			return nil, connect.NewError(connect.CodeInvalidArgument, "invalid stream type")
 		}
 	}
 	j := int(req.GetShard())
