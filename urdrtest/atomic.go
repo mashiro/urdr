@@ -91,11 +91,9 @@ func (c *Cluster) CommitAtomic(ctx context.Context, r *v.CommitAtomicRequest) (*
 		versions[i] = d.GetExpectedVersion() + uint64(len(d.GetEvents()))
 	}
 	if len(r.GetUniques()) > 0 {
-		next, err := cellatomic.Changes(c.claims, r)
-		if err != nil {
+		if err := c.applyClaims(r); err != nil {
 			return nil, err
 		}
-		c.claims = next
 	}
 	token := c.appendDecision(f)
 	if len(ds) == 2 {
@@ -124,6 +122,6 @@ func (c *Cluster) LookupUnique(ctx context.Context, r *v.LookupUniqueRequest) (*
 	if err := cellatomic.CheckLookup(r); err != nil {
 		return nil, err
 	}
-	owner := c.claims[cellatomic.Key{Namespace: r.GetNamespace(), Value: r.GetValue()}]
+	owner := c.owner(cellatomic.Key{Namespace: r.GetNamespace(), Value: r.GetValue()})
 	return v.LookupUniqueResponse_builder{StreamType: owner.Type, StreamId: owner.ID}.Build(), nil
 }

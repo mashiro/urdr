@@ -162,18 +162,6 @@ func (g *gateway) beginDelete(ctx context.Context, r *v.DeleteStreamRequest) (*d
 	})
 }
 
-func (g *gateway) releaseClaims(tx fdb.Transaction, ref store.StreamRef) error {
-	owners := map[cellatomic.Key]store.StreamRef{}
-	if err := g.ownedClaims(tx, ref, owners); err != nil {
-		return err
-	}
-	for k := range owners {
-		tx.Clear(g.uniqueKey(k.Namespace, k.Value))
-		tx.Clear(g.ownerKey(ref, k))
-	}
-	return nil
-}
-
 // A tombstone has no body. Its digest binds it to this exact log slot.
 func isTombstone(key fdb.Key, value []byte) bool {
 	if len(value) != sha256.Size {

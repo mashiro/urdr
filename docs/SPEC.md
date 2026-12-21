@@ -177,10 +177,16 @@ it commits. Ordinary calls retain their lookup order.
 - **First-class cross-stream uniqueness (`Unique`)**: declarative claims
   and releases bound to stream events (`Claim`, `Release`, `ReleaseAll`),
   committed with the command's events and outcome. A Cell limits each
-  namespace and value to 512 UTF-8 bytes, each command to 256 changes
-  and each stream to 256 values across namespaces. This bounds the work
-  of releasing every value in one transaction. Collisions return `AlreadyExists`, and `Lookup` resolves a
-  claimed value to its stream id in O(1).
+  namespace and value to 512 UTF-8 bytes and each command to 256 changes
+  across both streams. Each claim or release of one value counts once.
+  `ReleaseAll` counts once regardless of the number of values held.
+  Exceeding the command limit returns `ResourceExhausted`. A stream can
+  hold any number of values. `ReleaseAll` advances the generation of one
+  stream and namespace. Deletion invalidates all its namespaces at once.
+  A new owner can claim the value as soon as the invalidation commits.
+  Cleanup runs in bounded pages and cannot revoke a newer claim.
+  Collisions return `AlreadyExists`. `Lookup` checks a bounded number of
+  keys to resolve a value to its current stream ID.
 - **Reading a stream**: history (with version cursor and newest-first
   support) and state at any version are read directly from the stream.
 - **Queries** read stream state or call application handlers. Generated

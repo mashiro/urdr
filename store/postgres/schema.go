@@ -13,7 +13,7 @@ import (
 )
 
 const statementsApart = "\n;\n"
-const schemaVersion = "14"
+const schemaVersion = "15"
 
 var schemaDDL = []string{
 	`CREATE TABLE IF NOT EXISTS urdr_meta (
@@ -88,6 +88,16 @@ var schemaDDL = []string{
 		stream_id   TEXT NOT NULL,
 		PRIMARY KEY (namespace, value)
 	)`,
+	`ALTER TABLE urdr_unique ADD COLUMN IF NOT EXISTS generation BIGINT NOT NULL DEFAULT 0`,
+	`CREATE TABLE IF NOT EXISTS urdr_unique_generation (
+        stream_type TEXT NOT NULL,
+        stream_id TEXT NOT NULL,
+        namespace TEXT NOT NULL,
+        generation BIGINT NOT NULL,
+        pending BOOLEAN NOT NULL,
+        PRIMARY KEY (stream_type, stream_id, namespace)
+    )`,
+	`CREATE INDEX IF NOT EXISTS urdr_unique_pending ON urdr_unique_generation (stream_type, stream_id, namespace) WHERE pending`,
 	`ALTER TABLE urdr_commands ADD COLUMN IF NOT EXISTS request_hash BYTEA NOT NULL DEFAULT ''`,
 	// The database's clock at the append, beside the appending process's in
 	// recorded_at. An event recorded before the column has none, and its
@@ -98,7 +108,8 @@ var schemaDDL = []string{
 	`CREATE INDEX IF NOT EXISTS urdr_events_recent ON urdr_events (recorded_at DESC)`,
 	`CREATE INDEX IF NOT EXISTS urdr_commands_recorded_at ON urdr_commands (recorded_at)`,
 	`CREATE INDEX IF NOT EXISTS urdr_commands_ephemeral_recorded_at ON urdr_commands (recorded_at) WHERE key LIKE 'g.%'`,
-	`CREATE INDEX IF NOT EXISTS urdr_unique_stream ON urdr_unique (stream_type, stream_id, namespace)`,
+	`CREATE INDEX IF NOT EXISTS urdr_unique_owner ON urdr_unique (stream_type, stream_id, namespace, generation)`,
+	`DROP INDEX IF EXISTS urdr_unique_stream`,
 }
 
 // Migrate creates urdr's PostgreSQL tables, persists/verifies shard_count,

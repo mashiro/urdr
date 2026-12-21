@@ -8,16 +8,41 @@ import (
 	"github.com/mashiro/urdr/store"
 )
 
-// MaxClaims bounds the number of operations in a decision and the
-// resulting ownership per stream, so a bulk release fits one transaction.
+// MaxClaims bounds the work of one command, including both streams.
 const MaxClaims = 256
+
+// SweepSize limits the number of stale values removed in a transaction.
+const SweepSize = 64
+
+// Scope identifies an independently releasable group of claims.
+type Scope struct {
+	Stream    store.StreamRef
+	Namespace string
+}
+
+// Targets lists only the keys named in the command. A release of a
+// namespace changes its generation without expanding it into values.
+func Targets(r *v.CommitAtomicRequest) (map[Key]bool, map[Scope]bool) {
+	keys, reset := make(map[Key]bool), make(map[Scope]bool)
+	for _, u := range r.GetUniques() {
+		if u.GetReleaseAll() {
+			reset[Scope{Ref(r.GetDecisions()[u.GetStreamIndex()]), u.GetNamespace()}] = true
+		}
+		for _, values := range [][]string{u.GetClaim(), u.GetRelease()} {
+			for _, value := range values {
+				keys[Key{u.GetNamespace(), value}] = true
+			}
+		}
+	}
+	return keys, reset
+}
 
 // Key identifies a value in the cell-wide claim index.
 type Key struct{ Namespace, Value string }
 
-// ClaimLimit reports a command or stream exceeding the claim budget.
+// ClaimLimit reports a command exceeding the claim budget.
 func ClaimLimit() error {
-	return connect.NewError(connect.CodeResourceExhausted, "at most 256 unique operations per command and 256 values per stream")
+	return connect.NewError(connect.CodeResourceExhausted, "at most 256 unique operations per command. A stream can own any number of values.")
 }
 
 // CheckLookup validates the same key components accepted by CommitAtomic.
@@ -29,7 +54,7 @@ func CheckLookup(r *v.LookupUniqueRequest) error {
 }
 
 // Changes stages releases and claims in event order. The map must include
-// every value owned by participants and every explicitly addressed value.
+// the active owner of each explicitly addressed value, if any.
 func Changes(current map[Key]store.StreamRef, r *v.CommitAtomicRequest) (map[Key]store.StreamRef, error) {
 	next := maps.Clone(current)
 	for _, u := range r.GetUniques() {
@@ -53,18 +78,6 @@ func Changes(current map[Key]store.StreamRef, r *v.CommitAtomicRequest) (map[Key
 				return nil, connect.NewError(connect.CodeAlreadyExists, "value already claimed")
 			}
 			next[k] = ref
-		}
-	}
-	for _, d := range r.GetDecisions() {
-		ref := Ref(d)
-		count := 0
-		for _, owner := range next {
-			if ref == owner {
-				count++
-			}
-		}
-		if count > MaxClaims {
-			return nil, ClaimLimit()
 		}
 	}
 	return next, nil

@@ -106,13 +106,29 @@ commit, `LookupAtomic` reconstructs the same token from those lengths and
 the committed versionstamp. A wait covers both shards.
 
 A claim uses a forward key under the shard of the namespace and value,
-plus a reverse key under the stream's shard. Lookup reads one forward
-key. A command with claims runs outside the packet and reads its values
-with conflict tracking. It reads the existing streams' reverse indexes to
-apply bulk releases and enforce the ownership limit. When two streams
-race to claim a value, one can win. The loser rolls back its entire command.
+plus a reverse key under the stream's shard. Lookup reads the forward
+key, then checks the owner's namespace generation and stream-wide
+invalidation marker at the same read version. Generation zero uses the
+original layout 18 keys. Later reverse keys include the generation before
+the namespace. Commands with claims run outside the packet. They read
+the values named by the command and their generations with conflict
+tracking. When two streams race for a value, one can win. The loser
+rolls back its entire command.
 Distinct values spread by hash, while heavy contention for one value
 remains concentrated on its key.
+
+A stream can hold any number of values. The 256-operation limit applies
+to a single command. `ReleaseAll` counts once and advances the generation
+of the stream's namespace. A deletion invalidates every namespace with a
+single marker if the stream has claims. Both queue cleanup on shard zero
+in the same transaction. The queue and its wake counter are shared by
+bulk releases and deletions. Ordinary commands do not touch either key.
+
+A sweep reads at most 64 reverse entries. It clears a forward key only
+if the owner and generation still match, then clears the corresponding
+reverse entry in the same transaction. Conflicting claims force a retry.
+A committed page leaves the next page at the front of the range. A watch
+on the wake counter suppresses idle database transactions.
 
 Cell state uses the shard prefix of layout 18. Timer entries and their
 due indexes share the shard selected by the timer name. Steps, skips and

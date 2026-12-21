@@ -4,6 +4,8 @@ package fdbcell
 
 import (
 	"context"
+	"encoding/binary"
+	"math"
 
 	"github.com/apple/foundationdb/bindings/go/src/fdb"
 	"github.com/apple/foundationdb/bindings/go/src/fdb/tuple"
@@ -17,21 +19,72 @@ func (g *gateway) uniqueKey(namespace, value string) fdb.Key {
 	return g.key(j, "unique", namespace, value)
 }
 
-func (g *gateway) ownerKey(ref store.StreamRef, k cellatomic.Key) fdb.Key {
-	return g.streamKey("owner", ref, k.Namespace, k.Value)
+// A generation of zero uses the original pair and reverse index. Nonzero
+// generations start with an integer in the reverse index, so no generation's
+// prefix can include another's. An empty namespace covers a deleted stream.
+type claimOwner struct {
+	ref        store.StreamRef
+	generation int64
 }
 
-func decodePair(raw []byte) (string, string, error) {
-	pair, err := tuple.Unpack(raw)
-	if err != nil || len(pair) != 2 {
-		return "", "", gap()
+func (o claimOwner) pack() []byte {
+	fields := tuple.Tuple{o.ref.Type, o.ref.ID}
+	if o.generation != 0 {
+		fields = append(fields, o.generation)
 	}
-	a, okA := pair[0].(string)
-	b, okB := pair[1].(string)
-	if !okA || !okB || a == "" || b == "" {
-		return "", "", gap()
+	return fields.Pack()
+}
+
+func unpackOwner(raw []byte) (claimOwner, error) {
+	fields, err := tuple.Unpack(raw)
+	if err != nil || len(fields) < 2 || len(fields) > 3 {
+		return claimOwner{}, gap()
 	}
-	return a, b, nil
+	typ, _ := fields[0].(string)
+	id, _ := fields[1].(string)
+	var generation int64
+	if len(fields) == 3 {
+		generation, _ = fields[2].(int64)
+		if generation <= 0 {
+			return claimOwner{}, gap()
+		}
+	}
+	if typ == "" || id == "" {
+		return claimOwner{}, gap()
+	}
+	return claimOwner{store.StreamRef{Type: typ, ID: id}, generation}, nil
+}
+
+func (g *gateway) ownerPrefix(o claimOwner, ns string) fdb.Key {
+	if ns == "" {
+		return g.streamKey("owner", o.ref)
+	}
+	if o.generation == 0 {
+		return g.streamKey("owner", o.ref, ns)
+	}
+	return g.streamKey("owner", o.ref, o.generation, ns)
+}
+
+func (g *gateway) ownerKey(o claimOwner, k cellatomic.Key) fdb.Key {
+	return append(g.ownerPrefix(o, k.Namespace), tuple.Tuple{k.Value}.Pack()...)
+}
+
+func (g *gateway) epochKey(s cellatomic.Scope) fdb.Key {
+	return g.streamKey("unique-generation", s.Stream, s.Namespace)
+}
+
+func epoch(raw []byte) (int64, error) {
+	if raw == nil {
+		return 0, nil
+	}
+	if len(raw) != 8 {
+		return 0, gap()
+	}
+	n := int64(binary.BigEndian.Uint64(raw))
+	if n <= 0 || n == math.MaxInt64 {
+		return 0, gap()
+	}
+	return n, nil
 }
 
 func (g *gateway) LookupUnique(ctx context.Context, r *v.LookupUniqueRequest) (*v.LookupUniqueResponse, error) {
@@ -43,98 +96,96 @@ func (g *gateway) LookupUnique(ctx context.Context, r *v.LookupUniqueRequest) (*
 		if raw == nil {
 			return &v.LookupUniqueResponse{}, nil
 		}
-		typ, id, err := decodePair(raw)
+		o, err := unpackOwner(raw)
 		if err != nil {
 			return nil, err
 		}
-		return v.LookupUniqueResponse_builder{StreamType: typ, StreamId: id}.Build(), nil
+		dead := tx.Get(g.streamKey("unique-generation", o.ref, ""))
+		generation, err := epoch(tx.Get(g.epochKey(cellatomic.Scope{Stream: o.ref, Namespace: r.GetNamespace()})).MustGet())
+		if err != nil {
+			return nil, err
+		}
+		if o.generation != generation || dead.MustGet() != nil {
+			return &v.LookupUniqueResponse{}, nil
+		}
+		return v.LookupUniqueResponse_builder{StreamType: o.ref.Type, StreamId: o.ref.ID}.Build(), nil
 	})
 }
 
-// ownedClaims reads the bounded reverse index of one stream. Reading
-// this range also conflicts with concurrent changes to ownership.
-func (g *gateway) ownedClaims(tx fdb.ReadTransaction, ref store.StreamRef, owners map[cellatomic.Key]store.StreamRef) error {
-	prefix := g.streamKey("owner", ref)
-	rng, err := fdb.PrefixRange(prefix)
-	if err != nil {
-		return err
-	}
-	rows := tx.GetRange(rng, fdb.RangeOptions{Limit: cellatomic.MaxClaims + 1}).GetSliceOrPanic()
-	if len(rows) > cellatomic.MaxClaims {
-		return gap()
-	}
-	for _, row := range rows {
-		ns, value, err := decodePair(row.Key[len(prefix):])
-		if err != nil {
-			return err
-		}
-		k := cellatomic.Key{Namespace: ns, Value: value}
-		if cur, ok := owners[k]; ok && cur != ref {
-			return gap()
-		}
-		owners[k] = ref
-	}
-	return nil
-}
-
+// stageClaims reads only explicitly addressed values and the generations
+// of their owners and participants. All reads conflict with invalidation.
 func (g *gateway) stageClaims(tx fdb.Transaction, r *v.CommitAtomicRequest) error {
-	reads := map[cellatomic.Key]fdb.FutureByteSlice{}
+	keys, reset := cellatomic.Targets(r)
+	reads := make(map[cellatomic.Key]fdb.FutureByteSlice)
+	for k := range keys {
+		reads[k] = tx.Get(g.uniqueKey(k.Namespace, k.Value))
+	}
+	versions := make(map[cellatomic.Scope]fdb.FutureByteSlice)
+	load := func(s cellatomic.Scope) {
+		if versions[s] == nil {
+			versions[s] = tx.Get(g.epochKey(s))
+		}
+	}
 	for _, u := range r.GetUniques() {
-		for _, values := range [][]string{u.GetClaim(), u.GetRelease()} {
-			for _, value := range values {
-				k := cellatomic.Key{Namespace: u.GetNamespace(), Value: value}
-				if _, ok := reads[k]; !ok {
-					reads[k] = tx.Get(g.uniqueKey(k.Namespace, k.Value))
-				}
-			}
-		}
+		load(cellatomic.Scope{Stream: streamRef(r.GetDecisions()[u.GetStreamIndex()]), Namespace: u.GetNamespace()})
 	}
-	current := map[cellatomic.Key]store.StreamRef{}
-	for _, d := range r.GetDecisions() {
-		// A claim is created only by an event, so a new stream owns none.
-		if d.GetExpectedVersion() != 0 {
-			if err := g.ownedClaims(tx, streamRef(d), current); err != nil {
-				return err
-			}
-		}
-	}
-	for k, read := range reads {
-		raw := read.MustGet()
+	owners := make(map[cellatomic.Key]claimOwner)
+	dead := make(map[store.StreamRef]fdb.FutureByteSlice)
+	for k, f := range reads {
+		raw := f.MustGet()
 		if raw == nil {
-			if _, ok := current[k]; ok {
-				return gap()
-			}
 			continue
 		}
-		typ, id, err := decodePair(raw)
+		o, err := unpackOwner(raw)
 		if err != nil {
 			return err
 		}
-		ref := store.StreamRef{Type: typ, ID: id}
-		if owner, ok := current[k]; ok && owner != ref {
-			return gap()
+		owners[k] = o
+		load(cellatomic.Scope{Stream: o.ref, Namespace: k.Namespace})
+		if dead[o.ref] == nil {
+			dead[o.ref] = tx.Get(g.streamKey("unique-generation", o.ref, ""))
 		}
-		current[k] = ref
+	}
+	generations := make(map[cellatomic.Scope]int64)
+	for s, f := range versions {
+		n, err := epoch(f.MustGet())
+		if err != nil {
+			return err
+		}
+		generations[s] = n
+	}
+	current := make(map[cellatomic.Key]store.StreamRef)
+	for k, o := range owners {
+		if o.generation == generations[cellatomic.Scope{Stream: o.ref, Namespace: k.Namespace}] && dead[o.ref].MustGet() == nil {
+			current[k] = o.ref
+		}
 	}
 	next, err := cellatomic.Changes(current, r)
 	if err != nil {
 		return err
 	}
-	for k, owner := range current {
-		if next[k] == owner {
-			continue
-		}
-		tx.Clear(g.ownerKey(owner, k))
-		if _, ok := next[k]; !ok {
-			tx.Clear(g.uniqueKey(k.Namespace, k.Value))
-		}
+	for s := range reset {
+		g.enqueueSweep(tx, claimOwner{s.Stream, generations[s]}, s.Namespace)
+		generations[s]++
+		tx.Set(g.epochKey(s), binary.BigEndian.AppendUint64(nil, uint64(generations[s])))
 	}
-	for k, owner := range next {
-		if current[k] == owner {
+	for k := range keys {
+		before := owners[k]
+		ref := next[k]
+		after := claimOwner{ref, generations[cellatomic.Scope{Stream: ref, Namespace: k.Namespace}]}
+		if before == after {
 			continue
 		}
-		tx.Set(g.uniqueKey(k.Namespace, k.Value), tuple.Tuple{owner.Type, owner.ID}.Pack())
-		tx.Set(g.ownerKey(owner, k), []byte{1})
+		if before.ref.ID != "" {
+			tx.Clear(g.ownerKey(before, k))
+		}
+		key := g.uniqueKey(k.Namespace, k.Value)
+		if ref.ID == "" {
+			tx.Clear(key)
+		} else {
+			tx.Set(key, after.pack())
+			tx.Set(g.ownerKey(after, k), []byte{1})
+		}
 	}
 	return nil
 }

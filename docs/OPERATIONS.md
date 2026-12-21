@@ -40,9 +40,9 @@ IDs, command ID and payload. The first stream owns the outcome. Reversing
 the streams can run a new command. Wait for the entire returned token
 before answering a query that depends on both deliveries.
 
-A Cell rejects more than 256 unique changes per command or more than 256
-values owned by one stream with `ResourceExhausted`. Release unused values
-or split independent changes before retrying. A bulk release counts once.
+A Cell rejects more than 256 unique changes in one command with
+`ResourceExhausted`. A stream can hold any number of values. Split
+independent changes across commands. A bulk release counts once.
 A collision with another stream returns `AlreadyExists`. In either case
 neither stream advances and the command ID remains available.
 
@@ -192,6 +192,23 @@ the sweep. A large backlog of uncollected steps or a long history can
 extend cleanup. Deletion cannot retract events already delivered to an
 application or erase copies in its read models, caches or backups.
 
+### Cleaning up unique claims
+
+A bulk release or stream deletion invalidates the old claims when it
+commits. Lookups and new claims do not wait for cleanup. Run at least one
+App with a registered `Unique` namespace to reclaim space. Multiple Apps
+can do this concurrently. Each sweep removes up to 64 obsolete claims.
+After a restart, the first remaining entry in the owner index is the
+starting point. With no such App running, obsolete entries can remain
+until a worker starts or the same values are claimed again.
+
+On PostgreSQL, local releases wake the next worker poll. A worker on a
+different process can wait up to 30 seconds between idle database checks.
+On FoundationDB, an idle worker watches for a queue change. Generation
+markers persist after cleanup. When upgrading, stop older processes
+before enabling generation-based releases. Older readers do not check
+the generation. Run `Migrate` before serving requests.
+
 ## 3. Side effects outside the database
 
 Reactors and relays deliver events **at least once**. Use:
@@ -235,7 +252,8 @@ ahead of its data.
 | `urdr_commands` | Command deduplication outcomes and immutable request hashes |
 | `urdr_grants` | Subscriber checkpoints, control generations, failure flags, skip counts and active grants |
 | `urdr_cell_state` | Versioned steps, timers and due indexes, failures, skips, requests and registry |
-| `urdr_unique` | Cross-stream unique claims |
+| `urdr_unique` | Cross-stream claims and the generation of each claim |
+| `urdr_unique_generation` | Current generations, stream-wide invalidations and pending cleanup |
 | `urdr_deleted`, `urdr_snapshots` | Deleted stream tombstones and snapshots |
 
 ### PostgreSQL backups

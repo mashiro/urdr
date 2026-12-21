@@ -46,7 +46,9 @@ type Cluster struct {
 	snaps     map[snapKey]*v1.StreamSnapshot
 	retention time.Duration
 	outs      map[outcomeKey]savedOutcome
-	claims    map[cellatomic.Key]store.StreamRef
+	claims    map[cellatomic.Key]*claimGroup
+	groups    map[store.StreamRef]map[string]*claimGroup
+	stale     []map[string]*claimGroup
 	lanes     map[laneKey]*testLane
 	grants    map[string]laneKey
 	state     map[int32]map[string]*v1.StateEntry
@@ -142,7 +144,8 @@ func NewClusterWithOptions(opts ClusterOptions, streamTypes ...string) *Cluster 
 		deleted: map[store.StreamRef]bool{},
 		snaps:   map[snapKey]*v1.StreamSnapshot{},
 		outs:    map[outcomeKey]savedOutcome{},
-		claims:  make(map[cellatomic.Key]store.StreamRef),
+		claims:  make(map[cellatomic.Key]*claimGroup),
+		groups:  make(map[store.StreamRef]map[string]*claimGroup),
 		lanes:   map[laneKey]*testLane{},
 		grants:  map[string]laneKey{},
 		state:   map[int32]map[string]*v1.StateEntry{},

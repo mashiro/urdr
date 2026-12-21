@@ -15,6 +15,7 @@ import (
 	load "github.com/mashiro/urdr/internal/gen/urdrtest/load/v1"
 	"github.com/mashiro/urdr/internal/loadcart"
 	"github.com/mashiro/urdr/store"
+	"github.com/mashiro/urdr/urdrtest"
 )
 
 type lostAtomicReply struct {
@@ -277,7 +278,7 @@ func cellClaimLimits(t *testing.T, c urdr.Cell) {
 			_, err := c.CommitAtomic(ctx, v.CommitAtomicRequest_builder{Decisions: []*v.CommitDecisionRequest{decision(id, strconv.Itoa(int(ver)), ver)}, Uniques: []*v.UniqueChange{v.UniqueChange_builder{Namespace: namespace, Claim: vs}.Build()}}.Build())
 			return err
 		}
-		if err := apply(0, values); connect.CodeOf(err) != connect.CodeResourceExhausted {
+		if err := apply(0, values); connect.CodeOf(err) != connect.CodeResourceExhausted || !strings.Contains(err.Error(), "256 unique operations per command") || !strings.Contains(err.Error(), "any number of values") {
 			t.Fatalf("257 operations: %v", err)
 		}
 		if err := apply(0, []string{values[0] + "x"}); connect.CodeOf(err) != connect.CodeInvalidArgument {
@@ -286,29 +287,35 @@ func cellClaimLimits(t *testing.T, c urdr.Cell) {
 		if err := apply(0, values[:256]); err != nil {
 			t.Fatalf("256 claims: %v", err)
 		}
-		if err := apply(1, values[256:]); connect.CodeOf(err) != connect.CodeResourceExhausted {
+		if err := apply(1, values[256:]); err != nil {
 			t.Fatalf("257 owned: %v", err)
 		}
 		u, err := c.LookupUnique(ctx, v.LookupUniqueRequest_builder{Namespace: namespace, Value: values[256]}.Build())
-		if err != nil || u.GetStreamId() != "" {
-			t.Fatal("overflow leaked claim", u, err)
+		if err != nil || u.GetStreamId() != id {
+			t.Fatal("missing claim", u, err)
 		}
-		if err := apply(1, values[:1]); err != nil {
-			t.Fatal("reclaim at capacity", err)
-		}
+	}
+	// Count both bulk releases once across the pair. The over-budget
+	// attempt must leave the same command ID and stream versions usable.
+	free := func(n int) error {
+		_, err := c.CommitAtomic(ctx, v.CommitAtomicRequest_builder{
+			Decisions: []*v.CommitDecisionRequest{decision(ids[0], "free", 2), decision(ids[1], "free", 2)},
+			Uniques: []*v.UniqueChange{
+				v.UniqueChange_builder{Namespace: ns[:511] + "0", ReleaseAll: true}.Build(),
+				v.UniqueChange_builder{Namespace: ns[:511] + "1", StreamIndex: 1, ReleaseAll: true}.Build(),
+				v.UniqueChange_builder{Namespace: "other", Claim: values[:n]}.Build(),
+			},
+		}.Build())
+		return err
+	}
+	if err := free(255); connect.CodeOf(err) != connect.CodeResourceExhausted {
+		t.Fatalf("257 operations across two streams: %v", err)
 	}
 	start := time.Now()
-	_, err := c.CommitAtomic(ctx, v.CommitAtomicRequest_builder{
-		Decisions: []*v.CommitDecisionRequest{decision(ids[0], "free", 2), decision(ids[1], "free", 2)},
-		Uniques: []*v.UniqueChange{
-			v.UniqueChange_builder{Namespace: ns[:511] + "0", ReleaseAll: true}.Build(),
-			v.UniqueChange_builder{Namespace: ns[:511] + "1", StreamIndex: 1, ReleaseAll: true}.Build(),
-		},
-	}.Build())
-	if err != nil {
+	if err := free(254); err != nil {
 		t.Fatal(err)
 	}
-	t.Logf("released 512 claims in %s", time.Since(start))
+	t.Logf("released 514 claims and took 254 in %s", time.Since(start))
 	for i := range ids {
 		for _, value := range []string{values[0], values[255]} {
 			u, err := c.LookupUnique(ctx, v.LookupUniqueRequest_builder{Namespace: ns[:511] + strconv.Itoa(i), Value: value}.Build())
@@ -317,4 +324,153 @@ func cellClaimLimits(t *testing.T, c urdr.Cell) {
 			}
 		}
 	}
+}
+
+// cellManyClaims runs without an App worker so correctness cannot depend
+// on when obsolete rows are collected.
+func cellManyClaims(t *testing.T, c urdr.Cell) {
+	ctx := t.Context()
+	if err := c.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	versions := map[string]uint64{}
+	change := func(id, ns string, claim, release []string, all bool) {
+		t.Helper()
+		n := versions[id]
+		d := v.CommitDecisionRequest_builder{StreamType: "cart", StreamId: id, Command: "own", CommandId: strconv.FormatUint(n, 10), ExpectedVersion: n, Events: []*v.DecidedEvent{v.DecidedEvent_builder{EventCase: "reserved"}.Build()}}.Build()
+		u := v.UniqueChange_builder{Namespace: ns, Claim: claim, Release: release, ReleaseAll: all}.Build()
+		_, err := c.CommitAtomic(ctx, v.CommitAtomicRequest_builder{Decisions: []*v.CommitDecisionRequest{d}, Uniques: []*v.UniqueChange{u}}.Build())
+		if err != nil {
+			t.Fatal(id, n, err)
+		}
+		versions[id]++
+	}
+	check := func(ns, value, id string) {
+		t.Helper()
+		res, err := c.LookupUnique(ctx, v.LookupUniqueRequest_builder{Namespace: ns, Value: value}.Build())
+		if err != nil || res.GetStreamId() != id {
+			t.Fatalf("%s %s: got %v, %v, want %q", ns, value, res, err, id)
+		}
+	}
+	var values []string
+	for i := range 1280 {
+		values = append(values, strconv.Itoa(i))
+	}
+	for chunk := range slices.Chunk(values, 256) {
+		change("one", "sku", chunk, nil, false)
+	}
+	check("sku", "1279", "one")
+	change("one", "alias", []string{"0"}, nil, false)
+	change("one", "sku", nil, []string{"1"}, false)
+	check("sku", "1", "")
+	change("two", "sku", []string{"1"}, nil, false)
+	change("one", "sku", []string{"0"}, nil, true)
+	check("sku", "0", "one")
+	check("sku", "1", "two")
+	check("sku", "1279", "")
+	check("alias", "0", "one")
+	change("two", "sku", []string{"1279"}, nil, false)
+	page, err := c.SweepUnique(ctx, &v.SweepUniqueRequest{})
+	if err != nil || !page.GetProgress() {
+		t.Fatalf("first page: %v %v", page, err)
+	}
+	// Interrupt the sweep, start two independent sweep loops, and race
+	// both against a new claim for the old owner and a transfer.
+	sweep := func() error {
+		for range 100 {
+			page, err := c.SweepUnique(ctx, &v.SweepUniqueRequest{})
+			if err != nil || !page.GetProgress() {
+				return err
+			}
+		}
+		return context.DeadlineExceeded
+	}
+	race := func(f func()) {
+		t.Helper()
+		done := make(chan error, 2)
+		for range 2 {
+			go func() { done <- sweep() }()
+		}
+		f()
+		for range 2 {
+			if err := <-done; err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := sweep(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	race(func() {
+		change("one", "sku", []string{"998"}, nil, false)
+		change("two", "sku", []string{"999"}, nil, false)
+	})
+	check("sku", "0", "one")
+	check("sku", "998", "one")
+	check("sku", "999", "two")
+	check("sku", "1279", "two")
+	for chunk := range slices.Chunk(values[2:998], 256) {
+		change("one", "sku", chunk, nil, false)
+	}
+	if _, err := c.DeleteStream(ctx, v.DeleteStreamRequest_builder{StreamType: "cart", StreamId: "one"}.Build()); err != nil {
+		t.Fatal(err)
+	}
+	check("alias", "0", "")
+	check("sku", "0", "")
+	check("sku", "997", "")
+	change("two", "alias", []string{"0"}, nil, false)
+	race(func() {
+		for chunk := range slices.Chunk(values[:999], 256) {
+			change("two", "sku", chunk, nil, false)
+		}
+	})
+	for _, value := range []string{"0", "1", "990", "997", "998", "999", "1279"} {
+		check("sku", value, "two")
+	}
+	check("alias", "0", "two")
+
+	// A newly started App drains a persisted backlog even if it receives
+	// no commands. The worker must keep asking until the last page.
+	change("two", "sku", nil, nil, true)
+	worker := &sweepProbe{Cell: c, idle: make(chan int, 1)}
+	app := urdr.New(worker)
+	urdr.NewStream[loadcart.State, *load.CartEvent](app, "cart")
+	urdr.NewUnique(app, "sku")
+	t.Cleanup(func() {
+		if err := app.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	urdrtest.Run(t, app)
+	select {
+	case pages := <-worker.idle:
+		if pages < 2 {
+			t.Fatalf("only %d cleanup pages", pages)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("App did not finish sweeping")
+	}
+	check("sku", "999", "")
+	check("alias", "0", "two")
+}
+
+type sweepProbe struct {
+	urdr.Cell
+	pages int
+	idle  chan int
+}
+
+func (p *sweepProbe) SweepUnique(ctx context.Context, r *v.SweepUniqueRequest) (*v.SweepUniqueResponse, error) {
+	page, err := p.Cell.SweepUnique(ctx, r)
+	if err == nil && r.GetPoll() {
+		if page.GetProgress() {
+			p.pages++
+		} else {
+			select {
+			case p.idle <- p.pages:
+			default:
+			}
+		}
+	}
+	return page, err
 }

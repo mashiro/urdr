@@ -462,6 +462,19 @@ func await(ctx context.Context, c Cell, name, token string) error {
 	}
 }
 
+func (a *App) runUniqueSweep(ctx context.Context) {
+	req := v1.SweepUniqueRequest_builder{Poll: true}.Build()
+	for ctx.Err() == nil {
+		page, err := a.cell.SweepUnique(ctx, req)
+		if err != nil && ctx.Err() == nil {
+			slog.WarnContext(ctx, "urdr: cleaning unique claims", "err", err)
+		}
+		if (err != nil || !page.GetProgress()) && !engine.Sleep(ctx, time.Second) {
+			return
+		}
+	}
+}
+
 func (a *App) runRemote(ctx context.Context, c *runConfig) {
 	seeds := &seeding{app: a}
 	for _, r := range a.reactors {
@@ -478,6 +491,9 @@ func (a *App) runRemote(ctx context.Context, c *runConfig) {
 	wg.Go(func() { a.runCellRequests(ctx, c) })
 	wg.Go(func() { a.record(ctx) })
 
+	if len(a.uniques) > 0 {
+		wg.Go(func() { a.runUniqueSweep(ctx) })
+	}
 	if c.runs(Schedules) && len(a.commands) > 0 {
 		wg.Go(func() { a.runCellTimers(ctx) })
 	}

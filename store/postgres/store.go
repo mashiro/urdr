@@ -202,32 +202,6 @@ func (s *database) batchTx(ctx context.Context, queue func(*pgx.Batch), read fun
 	return sendTxBatch(ctx, conn, &batch, queue, read)
 }
 
-func (s *database) begunTx(ctx context.Context, queue func(*pgx.Batch), read func(br pgx.BatchResults, statements int) error, fn func(tx *pgx.Conn) error) error {
-	conn, err := s.pool.Acquire(ctx)
-	if err != nil {
-		return err
-	}
-	defer conn.Release()
-	defer rollbackUnlessIdle(ctx, conn)
-	if err := begin(ctx, conn, queue, read); err != nil {
-		return err
-	}
-	if err := fn(conn.Conn()); err != nil {
-		return err
-	}
-	_, err = conn.Exec(ctx, "COMMIT")
-	return err
-}
-
-// begin opens a SERIALIZABLE transaction on conn with the statements queue
-// queues, in one round trip, and read reads their results.
-func begin(ctx context.Context, conn *pgxpool.Conn, queue func(*pgx.Batch), read func(br pgx.BatchResults, statements int) error) error {
-	var batch pgx.Batch
-	batch.Queue(beginSQL)
-	batch.Queue(indexScansSQL)
-	return sendTxBatch(ctx, conn, &batch, queue, read)
-}
-
 // sendTxBatch consumes the transaction setup statements before handing
 // the caller its own results. Close reports any remaining server error.
 func sendTxBatch(ctx context.Context, conn *pgxpool.Conn, batch *pgx.Batch, queue func(*pgx.Batch), read func(pgx.BatchResults, int) error) error {

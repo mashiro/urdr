@@ -14,7 +14,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/mashiro/urdr/internal/cellatomic"
 	"github.com/mashiro/urdr/store"
 )
 
@@ -537,7 +536,7 @@ func (s *database) AppendBatch(ctx context.Context, a store.Append) ([]store.Rec
 			if keyed && len(writes) == 0 {
 				queueOutcome(batch, *a.Outcome)
 			}
-			queueUniques(batch, a.Uniques, appendGate)
+			queueUniques(batch, a.Uniques)
 			for _, w := range a.Snapshots {
 				batch.Queue(appendSnapshotSQL, store.Shard(w.Stream, s.shards), w.Stream.Type, w.Stream.ID, w.StateVersion, int64(w.Snapshot.Version), w.Snapshot.Data)
 			}
@@ -584,22 +583,6 @@ func (s *database) AppendBatch(ctx context.Context, a store.Append) ([]store.Rec
 	}
 	err := retryTx(ctx, func() error {
 		return s.inTurn(ctx, moved, func() error {
-			if len(a.Uniques) > 0 {
-				// Verify final ownership before committing the batch. A failed
-				// limit check rolls back both streams and the command outcome.
-				return s.begunTx(ctx, queue(guardsWrites), read(guardsWrites), func(tx *pgx.Conn) error {
-					for _, w := range a.Writes {
-						var count int
-						if err := tx.QueryRow(ctx, `SELECT count(*) FROM urdr_unique WHERE stream_type=$1 AND stream_id=$2`, w.Stream.Type, w.Stream.ID).Scan(&count); err != nil {
-							return err
-						}
-						if count > cellatomic.MaxClaims {
-							return cellatomic.ClaimLimit()
-						}
-					}
-					return nil
-				})
-			}
 			return s.batchTx(ctx, queue(guardsWrites), read(guardsWrites))
 		})
 	})
@@ -663,36 +646,6 @@ func readAppendCheck(row pgx.Row, guarded bool) error {
 
 const appendGate = `current_setting('urdr.append', true) = 'true'`
 
-// queueUniques queues the releases and claims of unique values, each
-// depending on gate when one is given.
-func queueUniques(batch *pgx.Batch, uniques []store.UniqueOp, gate string) {
-	and, where := "", ""
-	if gate != "" {
-		and, where = " AND "+gate, " WHERE "+gate
-	}
-	release := `DELETE FROM urdr_unique WHERE namespace = $1 AND value = $2 AND stream_type = $3 AND stream_id = $4` + and
-	for _, u := range uniques {
-		if u.ReleaseAll {
-			batch.Queue(
-				`DELETE FROM urdr_unique WHERE stream_type = $1 AND stream_id = $2 AND namespace = $3`+and,
-				u.Stream.Type, u.Stream.ID, u.Namespace,
-			)
-		}
-		for _, v := range u.Release {
-			batch.Queue(release, u.Namespace, v, u.Stream.Type, u.Stream.ID)
-		}
-		for _, v := range u.Claim {
-			// Re-claiming a value already owned by the same stream is idempotent,
-			// while claiming a value owned by another stream still triggers 23505.
-			batch.Queue(release, u.Namespace, v, u.Stream.Type, u.Stream.ID)
-			batch.Queue(
-				`INSERT INTO urdr_unique (namespace, value, stream_type, stream_id) SELECT $1::TEXT, $2::TEXT, $3::TEXT, $4::TEXT`+where,
-				u.Namespace, v, u.Stream.Type, u.Stream.ID,
-			)
-		}
-	}
-}
-
 // recordedNow is the time an append records its events at: this process's,
 func (s *database) recordedNow() time.Time {
 	if s.now != nil {
@@ -739,7 +692,11 @@ func (s *database) deleteStream(ctx context.Context, stream store.StreamRef, fol
 			shard, stream.Type, stream.ID)
 		batch.Queue(`DELETE FROM urdr_streams WHERE stream_type = $1 AND stream_id = $2`,
 			stream.Type, stream.ID)
-		batch.Queue(`DELETE FROM urdr_unique WHERE stream_type = $1 AND stream_id = $2`,
+		// An empty namespace invalidates every generation of this permanent deletion.
+		batch.Queue(`INSERT INTO urdr_unique_generation
+            SELECT $1::text,$2::text,'',1,true
+            WHERE EXISTS (SELECT 1 FROM urdr_unique WHERE stream_type=$1 AND stream_id=$2)
+            ON CONFLICT DO NOTHING`,
 			stream.Type, stream.ID)
 		batch.Queue(`
 			INSERT INTO urdr_deleted (shard, stream_type, stream_id, deleted_at)
@@ -794,7 +751,7 @@ func scanOutcome(row pgx.Row) (o store.Outcome, recordedAt time.Time, err error)
 func (s *database) LookupUnique(ctx context.Context, namespace, value string) (store.StreamRef, bool, error) {
 	var ref store.StreamRef
 	err := s.pool.QueryRow(ctx,
-		`SELECT stream_type, stream_id FROM urdr_unique WHERE namespace = $1 AND value = $2`,
+		`SELECT stream_type, stream_id FROM urdr_unique u WHERE namespace = $1 AND value = $2 AND NOT `+staleClaim,
 		namespace, value,
 	).Scan(&ref.Type, &ref.ID)
 	if errors.Is(err, pgx.ErrNoRows) {

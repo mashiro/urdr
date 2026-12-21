@@ -398,9 +398,12 @@ urdr.ClaimUnique(emails, accounts, func(e urdr.Envelope[*accountv1.AccountEvent]
 - A command can make up to 256 changes across both streams. Each value
   claimed or released counts once. Each `ReleaseAll` counts once and
   releases the stream's values in that namespace.
-- Each stream can own up to 256 values across all namespaces after the
-  command. Exceeding either count returns `ResourceExhausted` and rolls
+- A stream can own any number of values across successive commands. A
+  command exceeding 256 operations returns `ResourceExhausted` and rolls
   back both streams, all claims and the outcome.
+- Once a bulk release commits, another stream can claim any released
+  value immediately. Deleting a stream releases all its namespaces.
+  Neither operation waits for background removal of obsolete claims.
 - `id, ok, err := emails.Lookup(ctx, "a@example.com")` and
   `ref, ok, err := emails.LookupStream(ctx, "a@example.com")` resolve an
   owner in O(1).
@@ -930,7 +933,12 @@ readiness. Schema changes run only on the server.
 `CommitAtomic` accepts one or two decisions with a common command identity
 and optional unique changes. `LookupAtomic` recovers the versions, token
 or rejection before an App reloads external inputs or repeats a decision.
-`LookupUnique` returns the stream type and ID of a claim owner.
+`LookupUnique` checks the current generation and returns the stream
+type and ID of a live claim owner. `SweepUnique` processes one page of
+obsolete claims and returns `progress` if the worker should continue.
+Only background workers set `poll`, allowing an idle Cell to reuse a
+watch or wait before checking again. Apps run this worker only when
+they have registered a `Unique` namespace.
 `GetState` reads keys in request order, with version zero for absence.
 `ScanState` reads a prefix on one shard in byte order, starting after a
 key. Only workers set `poller` on the first page of a due or pending queue.

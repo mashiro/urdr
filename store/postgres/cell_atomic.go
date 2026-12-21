@@ -64,6 +64,12 @@ func (c *cell) CommitAtomic(ctx context.Context, req *v.CommitAtomicRequest) (*v
 	// marker and their versions in the same transaction as the outcome.
 	records, err := c.db.AppendBatch(ctx, a)
 	if err == nil && len(records) > 0 {
+		for _, u := range a.Uniques {
+			if u.ReleaseAll {
+				c.nextSweep.Store(0)
+				break
+			}
+		}
 		keys := make([]store.EventKey, len(records))
 		for i, r := range records {
 			keys[i] = r.Key()

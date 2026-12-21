@@ -53,10 +53,9 @@ func (c *Cluster) DeleteStream(ctx context.Context, r *v.DeleteStreamRequest) (*
 			delete(c.snaps, k)
 		}
 	}
-	for k, owner := range c.claims {
-		if owner == ref {
-			delete(c.claims, k)
-		}
+	if groups := c.groups[ref]; len(groups) != 0 {
+		c.stale = append(c.stale, groups)
+		delete(c.groups, ref)
 	}
 	delete(c.streams, ref)
 	c.deleted[ref] = true

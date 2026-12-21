@@ -96,6 +96,9 @@ const (
 	// CellAtomicServiceLookupUniqueProcedure is the procedure name of the CellAtomicService's
 	// LookupUnique RPC.
 	CellAtomicServiceLookupUniqueProcedure = "/urdr.v1.CellAtomicService/LookupUnique"
+	// CellAtomicServiceSweepUniqueProcedure is the procedure name of the CellAtomicService's
+	// SweepUnique RPC.
+	CellAtomicServiceSweepUniqueProcedure = "/urdr.v1.CellAtomicService/SweepUnique"
 )
 
 var (
@@ -945,6 +948,13 @@ var (
 			Procedure:  CellAtomicServiceLookupUniqueProcedure,
 		}
 	})
+	cellAtomicServiceSweepUniqueSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_urdr_v1_cluster_proto.Services().ByName("CellAtomicService").Methods().ByName("SweepUnique"),
+			Procedure:  CellAtomicServiceSweepUniqueProcedure,
+		}
+	})
 )
 
 // CellAtomicServiceClient is a client for the urdr.v1.CellAtomicService service.
@@ -953,6 +963,8 @@ type CellAtomicServiceClient interface {
 	CommitAtomic(context.Context, *v1.CommitAtomicRequest) (*v1.CommitAtomicResponse, error)
 	LookupAtomic(context.Context, *v1.LookupAtomicRequest) (*v1.LookupAtomicResponse, error)
 	LookupUnique(context.Context, *v1.LookupUniqueRequest) (*v1.LookupUniqueResponse, error)
+	// SweepUnique removes at most one page of invalidated claims.
+	SweepUnique(context.Context, *v1.SweepUniqueRequest) (*v1.SweepUniqueResponse, error)
 }
 
 // NewCellAtomicServiceClient constructs a client for the urdr.v1.CellAtomicService service.
@@ -967,6 +979,8 @@ type CellAtomicServiceHandler interface {
 	CommitAtomic(context.Context, *v1.CommitAtomicRequest) (*v1.CommitAtomicResponse, error)
 	LookupAtomic(context.Context, *v1.LookupAtomicRequest) (*v1.LookupAtomicResponse, error)
 	LookupUnique(context.Context, *v1.LookupUniqueRequest) (*v1.LookupUniqueResponse, error)
+	// SweepUnique removes at most one page of invalidated claims.
+	SweepUnique(context.Context, *v1.SweepUniqueRequest) (*v1.SweepUniqueResponse, error)
 }
 
 // RegisterCellAtomicServiceHandler registers svc as the urdr.v1.CellAtomicService implementation on
@@ -978,6 +992,7 @@ func RegisterCellAtomicServiceHandler(server *connect.Server, svc CellAtomicServ
 		connect.Method{Spec: cellAtomicServiceCommitAtomicSpec(), Handler: adapter.commitAtomic},
 		connect.Method{Spec: cellAtomicServiceLookupAtomicSpec(), Handler: adapter.lookupAtomic},
 		connect.Method{Spec: cellAtomicServiceLookupUniqueSpec(), Handler: adapter.lookupUnique},
+		connect.Method{Spec: cellAtomicServiceSweepUniqueSpec(), Handler: adapter.sweepUnique},
 	)
 }
 
@@ -998,6 +1013,10 @@ func (UnimplementedCellAtomicServiceHandler) LookupAtomic(context.Context, *v1.L
 
 func (UnimplementedCellAtomicServiceHandler) LookupUnique(context.Context, *v1.LookupUniqueRequest) (*v1.LookupUniqueResponse, error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.CellAtomicService.LookupUnique is not implemented")
+}
+
+func (UnimplementedCellAtomicServiceHandler) SweepUnique(context.Context, *v1.SweepUniqueRequest) (*v1.SweepUniqueResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.CellAtomicService.SweepUnique is not implemented")
 }
 
 type cellAtomicServiceClient struct {
@@ -1031,6 +1050,14 @@ func (c *cellAtomicServiceClient) LookupAtomic(ctx context.Context, req *v1.Look
 func (c *cellAtomicServiceClient) LookupUnique(ctx context.Context, req *v1.LookupUniqueRequest) (*v1.LookupUniqueResponse, error) {
 	var res v1.LookupUniqueResponse
 	if err := c.client.CallUnary(ctx, cellAtomicServiceLookupUniqueSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *cellAtomicServiceClient) SweepUnique(ctx context.Context, req *v1.SweepUniqueRequest) (*v1.SweepUniqueResponse, error) {
+	var res v1.SweepUniqueResponse
+	if err := c.client.CallUnary(ctx, cellAtomicServiceSweepUniqueSpec(), req, &res); err != nil {
 		return nil, err
 	}
 	return &res, nil
@@ -1080,6 +1107,18 @@ func (h cellAtomicServiceHandler) lookupUnique(ctx context.Context, _ connect.Sp
 		return err
 	}
 	res, err := h.svc.LookupUnique(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h cellAtomicServiceHandler) sweepUnique(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.SweepUniqueRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.SweepUnique(ctx, &req)
 	if err != nil {
 		return err
 	}

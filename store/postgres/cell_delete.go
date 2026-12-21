@@ -22,6 +22,7 @@ func (c *cell) DeleteStream(ctx context.Context, r *v.DeleteStreamRequest) (*v.D
 	if err != nil {
 		return nil, storageError(err)
 	}
+	c.nextSweep.Store(0)
 	return &v.DeleteStreamResponse{}, nil
 }
 

@@ -11,6 +11,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/mashiro/urdr"
+	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/store"
 	"github.com/mashiro/urdr/store/postgres"
 	"github.com/mashiro/urdr/store/postgres/postgrestest"
@@ -272,7 +274,7 @@ func keyedAppend(id string, expected uint64, key string, cases ...string) store.
 }
 
 // A command with a command id sends its key claim, validation, sequence,
-// events, unique claims and outcome together. BEGIN and COMMIT travel
+// events, unique claims and outcome together in one round trip.
 func TestKeyedAppendBoundsDatabaseCalls(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -299,12 +301,8 @@ func TestKeyedAppendBoundsDatabaseCalls(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", step.name, err)
 		}
-		limit := int64(1)
-		if len(step.a.Uniques) > 0 {
-			limit = 3
-		}
-		if got := calls.calls.Load(); got > limit {
-			t.Errorf("%s: %d database calls, want at most %d", step.name, got, limit)
+		if got := calls.calls.Load(); got != 1 {
+			t.Errorf("%s: %d database calls, want 1", step.name, got)
 		}
 		if len(records) != step.events {
 			t.Fatalf("%s: %d records, want %d", step.name, len(records), step.events)
@@ -645,4 +643,66 @@ func TestARealDatabaseFailureLeavesTheCommandToRunAgain(t *testing.T) {
 		t.Fatal(err)
 	}
 	count(1)
+}
+
+func TestUniqueSweepPages(t *testing.T) {
+	ctx := t.Context()
+	calls := new(appendCalls)
+	pool := tracedPool(t, calls)
+	open := func() urdr.Cell {
+		cell, err := postgres.NewCell(ctx, pool, []string{"cart"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return cell
+	}
+	defer pool.Close()
+	c := open()
+	if _, err := c.SweepUnique(ctx, v.SweepUniqueRequest_builder{Poll: true}.Build()); err != nil {
+		t.Fatal(err)
+	}
+	calls.calls.Store(0)
+	for range 100 {
+		if _, err := c.SweepUnique(ctx, v.SweepUniqueRequest_builder{Poll: true}.Build()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := calls.calls.Load(); n != 0 {
+		t.Fatal("idle database calls", n)
+	}
+	values := make([]string, 160)
+	for i := range values {
+		values[i] = fmt.Sprint(i)
+	}
+	commit := func(ver uint64, claims []string, all bool) {
+		_, err := c.CommitAtomic(ctx, v.CommitAtomicRequest_builder{
+			Decisions: []*v.CommitDecisionRequest{v.CommitDecisionRequest_builder{Command: "reserve", CommandId: fmt.Sprint(ver), ExpectedVersion: ver, StreamType: "cart", StreamId: "one", Events: []*v.DecidedEvent{v.DecidedEvent_builder{EventCase: "add"}.Build()}}.Build()},
+			Uniques:   []*v.UniqueChange{v.UniqueChange_builder{Namespace: "sku", Claim: claims, ReleaseAll: all}.Build()},
+		}.Build())
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(want int) {
+		var n int
+		if err := pool.QueryRow(ctx, "SELECT count(*) FROM urdr_unique").Scan(&n); err != nil || n != want {
+			t.Fatal(n, want, err)
+		}
+	}
+	commit(0, values, false)
+	commit(1, nil, true)
+	check(160)
+	poll := func() {
+		page, err := c.SweepUnique(ctx, v.SweepUniqueRequest_builder{Poll: true}.Build())
+		if err != nil || !page.GetProgress() {
+			t.Fatal(page, err)
+		}
+	}
+	poll()
+	check(96)
+	c = open()
+	poll()
+	check(32)
+	poll()
+	check(0)
 }

@@ -24,6 +24,7 @@ type cell struct {
 	source    string
 	types     []string
 	nextPurge atomic.Int64
+	nextSweep atomic.Int64
 }
 
 // OpenCell opens a dedicated pool and initializes one log serving streamTypes.

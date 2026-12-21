@@ -25,8 +25,26 @@ import (
 
 type grantReads struct {
 	urdr.Cell
-	afterPull atomic.Int64
-	skipScans atomic.Int64
+	sweeps      atomic.Int64
+	atomicCalls atomic.Int64
+	lookups     atomic.Int64
+	afterPull   atomic.Int64
+	skipScans   atomic.Int64
+}
+
+func (c *grantReads) SweepUnique(ctx context.Context, r *v.SweepUniqueRequest) (*v.SweepUniqueResponse, error) {
+	c.sweeps.Add(1)
+	return c.Cell.SweepUnique(ctx, r)
+}
+
+func (c *grantReads) CommitAtomic(ctx context.Context, r *v.CommitAtomicRequest) (*v.CommitAtomicResponse, error) {
+	c.atomicCalls.Add(1)
+	return c.Cell.CommitAtomic(ctx, r)
+}
+
+func (c *grantReads) LookupUnique(ctx context.Context, r *v.LookupUniqueRequest) (*v.LookupUniqueResponse, error) {
+	c.lookups.Add(1)
+	return c.Cell.LookupUnique(ctx, r)
 }
 
 func (c *grantReads) GetState(ctx context.Context, r *v.GetStateRequest) (*v.GetStateResponse, error) {
@@ -69,6 +87,7 @@ func testCell(t *testing.T, open func(*testing.T) urdr.Cell) {
 			}
 			t.Run("delete-race", func(t *testing.T) { cellDeleteRace(t, fresh(t)) })
 			t.Run("delete", func(t *testing.T) { cellDelete(t, fresh(t)) })
+			t.Run("many-claims", func(t *testing.T) { cellManyClaims(t, fresh(t)) })
 			t.Run("atomic-limits", func(t *testing.T) { cellClaimLimits(t, fresh(t)) })
 			t.Run("atomic-order", func(t *testing.T) { cellAtomicOrder(t, fresh(t)) })
 			t.Run("atomic-claims", func(t *testing.T) { cellClaims(t, fresh(t)) })
@@ -109,6 +128,9 @@ func testCell(t *testing.T, open func(*testing.T) urdr.Cell) {
 					t.Fatal(err)
 				}
 				urdrtest.Settle(t, app)
+				if reads.sweeps.Load() != 0 || reads.atomicCalls.Load() != 0 || reads.lookups.Load() != 0 {
+					t.Errorf("without Unique: sweeps %d, atomic commits %d, lookups %d, want zero", reads.sweeps.Load(), reads.atomicCalls.Load(), reads.lookups.Load())
+				}
 				if reads.afterPull.Load() != 0 || reads.skipScans.Load() != 0 {
 					t.Errorf("separate grant reads %d, skip scans %d, want zero", reads.afterPull.Load(), reads.skipScans.Load())
 				}

@@ -331,6 +331,8 @@ service CellAtomicService {
   rpc CommitAtomic(CommitAtomicRequest) returns (CommitAtomicResponse);
   rpc LookupAtomic(LookupAtomicRequest) returns (LookupAtomicResponse);
   rpc LookupUnique(LookupUniqueRequest) returns (LookupUniqueResponse);
+  // SweepUnique removes at most one page of invalidated claims.
+  rpc SweepUnique(SweepUniqueRequest) returns (SweepUniqueResponse);
 }
 
 message CommitAtomicRequest {
@@ -365,6 +367,15 @@ message LookupUniqueRequest {
 message LookupUniqueResponse {
   string stream_type = 1;
   string stream_id = 2;
+}
+
+message SweepUniqueRequest {
+  // A background worker may reuse an idle queue watch.
+  bool poll = 1;
+}
+message SweepUniqueResponse {
+  // A worker that made progress should ask for the next page.
+  bool progress = 1;
 }
 
 message DeleteStreamRequest {
