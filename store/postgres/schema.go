@@ -10,17 +10,12 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
-
-	"github.com/mashiro/urdr/store"
 )
 
+const statementsApart = "\n;\n"
 const schemaVersion = "14"
 
 var schemaDDL = []string{
-	`CREATE TABLE IF NOT EXISTS urdr_workers (
-  scope TEXT NOT NULL, id TEXT NOT NULL, disabled INT8[] NOT NULL,
-  expires_at TIMESTAMPTZ NOT NULL, PRIMARY KEY(scope,id)
- )`,
 	`CREATE TABLE IF NOT EXISTS urdr_meta (
 		key   TEXT PRIMARY KEY,
 		value TEXT NOT NULL
@@ -93,102 +88,7 @@ var schemaDDL = []string{
 		stream_id   TEXT NOT NULL,
 		PRIMARY KEY (namespace, value)
 	)`,
-	`CREATE TABLE IF NOT EXISTS urdr_followers (
-		name       TEXT        NOT NULL,
-		shard      INT2        NOT NULL,
-		seq        INT8        NOT NULL DEFAULT 0,
-		updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-		PRIMARY KEY (name, shard)
-	)`,
-	`CREATE TABLE IF NOT EXISTS urdr_leases (
-		name       TEXT        PRIMARY KEY,
-		owner      TEXT        NOT NULL,
-		expires_at TIMESTAMPTZ NOT NULL
-	)`,
-	`CREATE TABLE IF NOT EXISTS urdr_paused (
-		name      TEXT        PRIMARY KEY,
-		paused_at TIMESTAMPTZ NOT NULL DEFAULT now()
-	)`,
-	`CREATE TABLE IF NOT EXISTS urdr_failures (
-		name       TEXT        NOT NULL,
-		shard      INT2        NOT NULL,
-		seq        INT8        NOT NULL DEFAULT 0,
-		error      TEXT        NOT NULL,
-		stopped    BOOL        NOT NULL DEFAULT false,
-		since      TIMESTAMPTZ NOT NULL DEFAULT now(),
-		updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-		PRIMARY KEY (name, shard)
-	)`,
-	`CREATE TABLE IF NOT EXISTS urdr_skipped (
-		name        TEXT        NOT NULL,
-		shard       INT2        NOT NULL,
-		seq         INT8        NOT NULL,
-		error       TEXT        NOT NULL,
-		recorded_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-		PRIMARY KEY (name, shard, seq)
-	)`,
-	`CREATE TABLE IF NOT EXISTS urdr_steps (
-		reactor     TEXT        NOT NULL,
-		shard       INT2        NOT NULL,
-		seq         INT8        NOT NULL,
-		step_name   TEXT        NOT NULL,
-		result_type TEXT        NOT NULL DEFAULT '',
-		data        BYTEA,
-		recorded_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-		PRIMARY KEY (reactor, shard, seq, step_name)
-	)`,
-	`CREATE TABLE IF NOT EXISTS urdr_schedule (
-		key            TEXT        NOT NULL,
-		timer          TEXT        NOT NULL DEFAULT '',
-		command        TEXT        NOT NULL,
-		data           BYTEA       NOT NULL,
-		due_at         TIMESTAMPTZ NOT NULL,
-		next_at        TIMESTAMPTZ NOT NULL,
-		attempts       INT4        NOT NULL DEFAULT 0,
-		claim_until    TIMESTAMPTZ,
-		trace_parent   TEXT        NOT NULL DEFAULT '',
-		caused_by      TEXT        NOT NULL DEFAULT '',
-		correlation_id TEXT        NOT NULL DEFAULT '',
-		actor          TEXT        NOT NULL DEFAULT '',
-		PRIMARY KEY (key)
-	)`,
-	`CREATE TABLE IF NOT EXISTS urdr_timers (
-		timer      TEXT        PRIMARY KEY,
-		last_shard INT2        NOT NULL,
-		last_seq   INT8        NOT NULL,
-		last_at    TIMESTAMPTZ NOT NULL
-	)`,
-	`CREATE TABLE IF NOT EXISTS urdr_requests (
-		id           INT8        GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-		kind         TEXT        NOT NULL,
-		name         TEXT        NOT NULL,
-		shard        INT2        NOT NULL DEFAULT 0,
-		seq          INT8        NOT NULL DEFAULT 0,
-		actor        TEXT        NOT NULL DEFAULT '',
-		state        INT2        NOT NULL DEFAULT 0,
-		error        TEXT        NOT NULL DEFAULT '',
-		claims       INT4        NOT NULL DEFAULT 0,
-		claim_until  TIMESTAMPTZ,
-		requested_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-		finished_at  TIMESTAMPTZ
-	)`,
-	`CREATE TABLE IF NOT EXISTS urdr_registry (
-		kind          TEXT        NOT NULL,
-		name          TEXT        NOT NULL,
-		digest        TEXT        NOT NULL,
-		data          BYTEA       NOT NULL,
-		version       TEXT        NOT NULL DEFAULT '',
-		first_seen_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-		last_seen_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
-		PRIMARY KEY (kind, name, digest)
-	)`,
 	`ALTER TABLE urdr_commands ADD COLUMN IF NOT EXISTS request_hash BYTEA NOT NULL DEFAULT ''`,
-	// Whether the timer's last change left a schedule, and whether the one
-	// before did: a cancellation then knows without reading urdr_schedule
-	// whether there can be a row to cancel. Timers recorded before these
-	// columns count as scheduled.
-	`ALTER TABLE urdr_timers ADD COLUMN IF NOT EXISTS scheduled BOOLEAN NOT NULL DEFAULT true`,
-	`ALTER TABLE urdr_timers ADD COLUMN IF NOT EXISTS was_scheduled BOOLEAN NOT NULL DEFAULT true`,
 	// The database's clock at the append, beside the appending process's in
 	// recorded_at. An event recorded before the column has none, and its
 	// recorded_at was the database's.
@@ -199,18 +99,11 @@ var schemaDDL = []string{
 	`CREATE INDEX IF NOT EXISTS urdr_commands_recorded_at ON urdr_commands (recorded_at)`,
 	`CREATE INDEX IF NOT EXISTS urdr_commands_ephemeral_recorded_at ON urdr_commands (recorded_at) WHERE key LIKE 'g.%'`,
 	`CREATE INDEX IF NOT EXISTS urdr_unique_stream ON urdr_unique (stream_type, stream_id, namespace)`,
-	`CREATE INDEX IF NOT EXISTS urdr_schedule_next ON urdr_schedule (next_at, key)`,
-	// A timer has one schedule row, which a timer change replaces through
-	// this index without reading the table.
-	`DROP INDEX IF EXISTS urdr_schedule_timer`,
-	`CREATE UNIQUE INDEX IF NOT EXISTS urdr_schedule_one_per_timer ON urdr_schedule (timer) WHERE timer <> ''`,
-	`CREATE INDEX IF NOT EXISTS urdr_requests_state ON urdr_requests (state, requested_at)`,
-	`CREATE INDEX IF NOT EXISTS urdr_requests_name_state ON urdr_requests (name, state, requested_at)`,
 }
 
 // Migrate creates urdr's PostgreSQL tables, persists/verifies shard_count,
-// initializes all shard rows, and runs also if non-nil.
-func (s *Store) Migrate(ctx context.Context, also func(context.Context, store.Tx) error) error {
+// initializes all shard rows.
+func (s *database) Migrate(ctx context.Context) error {
 	// A migrated database of this version and shard count is found so in
 	// one call, so concurrent and repeated Migrate calls are instant.
 	ok, err := s.migrated(ctx)
@@ -231,27 +124,15 @@ func (s *Store) Migrate(ctx context.Context, also func(context.Context, store.Tx
 			return errors.New("postgres: the database is not migrated after its migration")
 		}
 	}
-	if also == nil {
-		return nil
-	}
-	// Run application migration hook under a migration lease so concurrent
-	// startups take turns cleanly.
-	lease, err := s.waitLease(ctx, "urdr:migrate")
-	if err != nil {
-		return err
-	}
-	defer func() { _ = lease.Release(context.Background()) }()
-	return s.runTx(ctx, func(tx pgx.Tx) error {
-		return also(ctx, &pgxTx{tx: tx})
-	})
+	return nil
 }
 
 // migrated reports whether the database has this version's schema, and
 // learns the database's identity when it has. A database migrated with
 // another number of shards is an error, whatever its version.
-func (s *Store) migrated(ctx context.Context) (bool, error) {
+func (s *database) migrated(ctx context.Context) (bool, error) {
 	// The rows carry an error of the query.
-	rows, _ := s.pool.Query(ctx, `SELECT key, value FROM urdr_meta WHERE key IN ('schema_version', 'shard_count', 'source_id', 'partition_endpoint', 'partition_cell', 'cell_types')`, once)
+	rows, _ := s.pool.Query(ctx, `SELECT key, value FROM urdr_meta WHERE key IN ('schema_version', 'shard_count', 'source_id', 'partition_endpoint', 'partition_cell')`, once)
 	vals, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) ([2]string, error) {
 		var kv [2]string
 		return kv, row.Scan(&kv[0], &kv[1])
@@ -272,9 +153,6 @@ func (s *Store) migrated(ctx context.Context) (bool, error) {
 		if _, enrolled := meta[key]; enrolled {
 			return false, errors.New("postgres: cannot migrate a former cluster member: imported history requires the original cluster")
 		}
-	}
-	if !s.cell && meta["cell_types"] != "" {
-		return false, errors.New("postgres: database is bound to a Cell and cannot serve an embedded store")
 	}
 	sc, ok := meta["shard_count"]
 	if !ok {
@@ -305,7 +183,7 @@ func (s *Store) migrated(ctx context.Context) (bool, error) {
 // execDDL runs statements that change the schema as one transaction, after
 // the others that do: they are one query, which PostgreSQL runs in order as
 // a transaction, in one round trip. The statements take no arguments.
-func (s *Store) execDDL(ctx context.Context, statements ...string) error {
+func (s *database) execDDL(ctx context.Context, statements ...string) error {
 	_, err := s.pool.Exec(ctx, "SELECT pg_advisory_xact_lock(1970431090)"+statementsApart+strings.Join(statements, statementsApart))
 	return err
 }
@@ -314,7 +192,7 @@ func (s *Store) execDDL(ctx context.Context, statements ...string) error {
 // which the first migration decides, the schema's version, the database's
 // identity and a row for each shard. A database of another number of
 // shards keeps its version and its rows.
-func (s *Store) startStatements() []string {
+func (s *database) startStatements() []string {
 	shards := strconv.Itoa(s.shards)
 	mine := `EXISTS (SELECT 1 FROM urdr_meta WHERE key = 'shard_count' AND value = '` + shards + `')`
 	return []string{

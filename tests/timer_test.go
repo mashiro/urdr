@@ -14,14 +14,15 @@ import (
 
 	"github.com/mashiro/urdr"
 	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/internal/cellstate"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
 	"github.com/mashiro/urdr/store"
 )
 
 // timers returns the commands scheduled under reactors' timers, by timer.
-func timers(t *testing.T, s store.Store) map[string]store.Scheduled {
+func timers(t *testing.T, s urdr.Cell) map[string]store.Scheduled {
 	t.Helper()
-	all, err := s.Schedules(context.Background(), store.ScheduleFilter{})
+	all, err := cellstate.Schedules(context.Background(), s, store.ScheduleFilter{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -78,7 +79,7 @@ func TestATimerIsReplacedAndCanceledByItsID(t *testing.T) {
 		t.Fatalf("timers = %+v, want %s depositing 5", timers(t, st), remindA)
 	}
 	second := depositsToA(t, f, 7)
-	eventually(t, "the reactor passes the second deposit", func() bool { return passed(t, f.db, "reminder", second.Token) })
+	eventually(t, "the reactor passes the second deposit", func() bool { return passed(t, f.cell, "reminder", second.Token) })
 	got := timers(t, st)
 	if len(got) != 1 || amount(t, got[remindA]) != 7 || got[remindA].Key == set.Key {
 		t.Fatalf("timers = %+v, want %s replaced by one depositing 7 under another command id", got, remindA)
@@ -90,7 +91,7 @@ func TestATimerIsReplacedAndCanceledByItsID(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	eventually(t, "the reactor passes the withdrawal", func() bool { return passed(t, f.db, "reminder", res.Token) })
+	eventually(t, "the reactor passes the withdrawal", func() bool { return passed(t, f.cell, "reminder", res.Token) })
 	if got := timers(t, st); len(got) != 0 {
 		t.Errorf("timers = %+v, want the timer canceled", got)
 	}
@@ -100,7 +101,7 @@ func TestATimerIsReplacedAndCanceledByItsID(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	eventually(t, "the reactor passes the second withdrawal", func() bool { return passed(t, f.db, "reminder", res.Token) })
+	eventually(t, "the reactor passes the second withdrawal", func() bool { return passed(t, f.cell, "reminder", res.Token) })
 	if err := r.Err(); err != nil {
 		t.Errorf("Err() = %v, want nil", err)
 	}
@@ -142,7 +143,7 @@ func TestTheLastTimerChangeInAReactionWins(t *testing.T) {
 	run(t, f.app)
 
 	res := depositsToA(t, f, 1)
-	eventually(t, "the reactor passes the deposit", func() bool { return passed(t, f.db, "changes", res.Token) })
+	eventually(t, "the reactor passes the deposit", func() bool { return passed(t, f.cell, "changes", res.Token) })
 	got := timers(t, f.another())
 	const prefix = "changes/urdrtest.v1.DepositRequest/"
 	if len(got) != 2 || amount(t, got[prefix+"set"]) != 2 || amount(t, got[prefix+"twice"]) != 4 {
@@ -174,7 +175,7 @@ func TestTimersAreTheReactorsOwnAndTheirCommands(t *testing.T) {
 		t.Fatal(err)
 	}
 	eventually(t, "both reactors pass the withdrawal", func() bool {
-		return passed(t, f.db, "reminder", res.Token) && passed(t, f.db, "other", res.Token)
+		return passed(t, f.cell, "reminder", res.Token) && passed(t, f.cell, "other", res.Token)
 	})
 	got := timers(t, f.another())
 	_, deposit := got["other/urdrtest.v1.DepositRequest/remind/a"]
@@ -194,32 +195,14 @@ func TestATimerKeepsItsIDAcrossPartitions(t *testing.T) {
 	f.migrate(t)
 	stop := runContext(ctx, t, f.app)
 	res := depositsToA(t, f, 5)
-	eventually(t, "the reactor passes the deposit", func() bool { return passed(t, f.db, "reminder", res.Token) })
+	eventually(t, "the reactor passes the deposit", func() bool { return passed(t, f.cell, "reminder", res.Token) })
 	stop()
 
 	g := anotherProcess(f)
 	reminder(g, urdr.NewReactor(g.app, "reminder", urdr.WithWorkers(3)))
 	run(t, g.app)
 	st := f.another()
-	second := depositsToA(t, g, 7)
-	// This wait timed out once on CI with nothing logged: when it does,
-	// tell whether the reactor reacted, and who holds its leases.
-	t.Cleanup(func() {
-		if !t.Failed() {
-			return
-		}
-		ctx := context.Background()
-		var leases string
-		if err := f.db.QueryRow(ctx, `SELECT COALESCE(string_agg(name || ' by ' || owner || ' until ' || expires_at::text, '; '), 'none') FROM urdr_leases`).Scan(&leases); err != nil {
-			leases = err.Error()
-		}
-		var positions string
-		if err := f.db.QueryRow(ctx, `SELECT COALESCE(string_agg(s.shard::text || ': head ' || s.seq::text || ', reminder at ' || COALESCE(w.seq, 0)::text, '; '), 'none')
-			FROM urdr_shards s LEFT JOIN urdr_followers w ON w.name = 'reminder' AND w.shard = s.shard WHERE s.seq > 0`).Scan(&positions); err != nil {
-			positions = err.Error()
-		}
-		t.Logf("the second deposit is at %s; shards: %s; leases: %s; timers: %+v", second.Token, positions, leases, timers(t, st))
-	})
+	depositsToA(t, g, 7)
 	eventually(t, "the timer is replaced", func() bool {
 		got := timers(t, st)
 		return len(got) == 1 && amount(t, got[remindA]) == 7
@@ -252,9 +235,6 @@ func anotherProcess(f *fixture) *fixture {
 // events, which the reaction skipped after setting the timers, and which
 // it now reacts to by canceling another timer first.
 func TestReactingAgainDoesNotSetATimerAgain(t *testing.T) {
-	accountApps(t, testReactingAgainDoesNotSetATimerAgain)
-}
-func testReactingAgainDoesNotSetATimerAgain(t *testing.T, newFixture fixtureFactory) {
 	t.Parallel()
 	ctx := awaitCtx(t)
 	f := newFixture(t)
@@ -341,7 +321,7 @@ func TestATimerIsSetAgainByALaterEvent(t *testing.T) {
 	eventually(t, "the bonus is sent again", func() bool { return f.balance(t, "a") == 22 })
 	// Canceled, then set again.
 	res := depositsToA(t, f, 20, 30)
-	eventually(t, "the bonus is canceled", func() bool { return passed(t, f.db, "bonus", res.Token) })
+	eventually(t, "the bonus is canceled", func() bool { return passed(t, f.cell, "bonus", res.Token) })
 	if got := timers(t, st); len(got) != 0 {
 		t.Errorf("timers = %+v, want the bonus canceled", got)
 	}
@@ -350,9 +330,7 @@ func TestATimerIsSetAgainByALaterEvent(t *testing.T) {
 	eventually(t, "nothing is left scheduled", func() bool { return scheduled(t, f) == 0 })
 }
 
-func TestATimerNeedsAnID(t *testing.T) { accountApps(t, testATimerNeedsAnID) }
-
-func testATimerNeedsAnID(t *testing.T, newFixture fixtureFactory) {
+func TestATimerNeedsAnID(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	errs := make(chan error, 2)
@@ -371,10 +349,6 @@ func testATimerNeedsAnID(t *testing.T, newFixture fixtureFactory) {
 }
 
 func TestAdminServiceListsAReactorsTimers(t *testing.T) {
-	accountApps(t, testAdminServiceListsAReactorsTimers)
-}
-
-func testAdminServiceListsAReactorsTimers(t *testing.T, newFixture fixtureFactory) {
 	t.Parallel()
 	ctx := awaitCtx(t)
 	f := newFixture(t)

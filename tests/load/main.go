@@ -70,10 +70,6 @@ func run(ctx context.Context) (err error) {
 		defer cancel()
 		err = errors.Join(err, shutdown(flush))
 	}()
-	checkpointWriters, err := writerSetting("CHECKPOINT_WRITERS")
-	if err != nil {
-		return err
-	}
 	reportWriters, err := writerSetting("REPORT_WRITERS")
 	if err != nil {
 		return err
@@ -88,17 +84,12 @@ func run(ctx context.Context) (err error) {
 		return err
 	}
 	opts := []urdr.Option{urdr.WithExtensions(otel.New(otel.WithoutSDKSetup(), otel.WithTracerProvider(otelapi.GetTracerProvider()), otel.WithMeterProvider(otelapi.GetMeterProvider())))}
-	var target *urdr.App
-	if os.Getenv("LOAD_CELL") == "1" {
-		cell, err := postgres.NewCell(ctx, pool, []string{"cart"})
-		if err != nil {
-			return err
-		}
-		db.closeEvents = func() { _ = cell.Close() }
-		target = urdr.ConnectClient(cell, opts...)
-	} else {
-		target = urdr.New(postgres.New(pool, postgres.WithCheckpointWriters(checkpointWriters)), opts...)
+	cell, err := postgres.NewCell(ctx, pool, []string{"cart"})
+	if err != nil {
+		return err
 	}
+	db.closeEvents = func() { _ = cell.Close() }
+	target := urdr.New(cell, opts...)
 	app, service, err := bindServer(ctx, target, db.reports, reportWriters)
 	if err != nil {
 		return err

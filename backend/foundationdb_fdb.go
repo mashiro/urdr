@@ -4,20 +4,21 @@ package backend
 
 import (
 	"context"
+	"slices"
 
 	"github.com/mashiro/urdr"
 	"github.com/mashiro/urdr/store/foundationdb"
 )
 
 // Open checks ctx before the synchronous bind, which ctx cannot interrupt,
-// and returns a connected App. The Go binding shares database handles in
-// the process, so the App owns nothing and App.Close releases no handle.
+// and returns an App. The Go binding shares database handles in
+// the process, so App.Close closes the Cell without closing the shared handle.
 func (f FoundationDB) Open(ctx context.Context, opts ...urdr.Option) (*urdr.App, error) {
 	client, err := f.OpenCell(ctx)
 	if err != nil {
 		return nil, err
 	}
-	return urdr.ConnectClient(client, opts...), nil
+	return urdr.New(client, append(slices.Clip(opts), urdr.WithCloser(client))...), nil
 }
 
 // OpenCell binds a FoundationDB domain and returns a caller-owned cell.

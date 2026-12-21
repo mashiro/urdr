@@ -15,12 +15,10 @@ const (
 	entryOverhead     = 128
 )
 
-// WithStateCache sets how many bytes of streams' events the App keeps in
-// memory so commands can fold stream state without reading PostgreSQL
-// (64 MiB by default; 0 disables caching). Of a stream with SnapshotEvery it
-// keeps the latest snapshot it read or stored and the events after it.
-// After detecting another writer, commands load the cached
-// stream's tail before deciding, until three in a row found nothing new.
+// WithStateCache limits the bytes used for cached snapshots and events
+// (64 MiB by default, 0 disables caching). Commands can fetch just the
+// missing tail from the Cell. ExecuteSpeculative can try a decision from
+// cached state before checking the stream version at commit.
 func WithStateCache(bytes int64) Option {
 	return func(a *App) { a.cache = newStateCache(bytes) }
 }
@@ -45,21 +43,8 @@ type cachedEvent struct {
 type cachedStream struct {
 	ref store.StreamRef
 	cachedState
-	size   int64
-	shared bool
-	// quiet counts the reads in a row that found nothing new of a shared
-	// stream.
-	quiet int
+	size int64
 }
-
-// sharedQuietReads is how many commands in a row must have read a shared
-// stream and found nothing new before the stream counts as this process's
-// again. Reckoned with one call for a command on the kept state, two for
-// one that reads first and three and a half for one whose append is
-// refused: when the other process writes before one command in five or
-// fewer, three quiet reads cost 1.01 to 1.75 calls a command where reading
-// first for good costs 2, and at one in two they cost 2.03.
-const sharedQuietReads = 3
 
 // cachedState is a stream's state as its snapshot at version base, or no
 // snapshot at 0, and the events after it.
@@ -119,65 +104,34 @@ func (c *stateCache) prefixVersion(ref store.StreamRef) uint64 {
 	return 0
 }
 
-func (c *stateCache) get(ref store.StreamRef) (state cachedState, shared, ok bool) {
+func (c *stateCache) get(ref store.StreamRef) (state cachedState, ok bool) {
 	if c == nil {
-		return cachedState{}, false, false
+		return cachedState{}, false
 	}
 	sh := c.shard(ref)
 	sh.mu.Lock()
 	defer sh.mu.Unlock()
 	el, ok := sh.streams[ref]
 	if !ok {
-		return cachedState{}, false, false
+		return cachedState{}, false
 	}
 	sh.lru.MoveToFront(el)
 	entry := el.Value.(*cachedStream)
-	return entry.cachedState, entry.shared, true
+	return entry.cachedState, true
 }
 
-func (c *stateCache) put(ref store.StreamRef, state cachedState, replace bool) {
+func (c *stateCache) put(ref store.StreamRef, state cachedState) {
 	if c == nil {
 		return
 	}
 	sh := c.shard(ref)
 	sh.mu.Lock()
 	defer sh.mu.Unlock()
-	if el, ok := sh.streams[ref]; ok && !replace && el.Value.(*cachedStream).version() >= state.version() {
+	if el, ok := sh.streams[ref]; ok && el.Value.(*cachedStream).version() >= state.version() {
 		return
 	}
 	entry := newCachedStream(ref, state)
-	if el, ok := sh.streams[ref]; ok && replace && el.Value.(*cachedStream).version() < entry.version() {
-		// A fresh read found events missing from our optimistic cache.
-		entry.shared = true
-	}
 	sh.set(entry)
-}
-
-// refreshed tells the cache what a read of a shared stream before a command
-// found: events the process did not keep, or nothing new. After
-// sharedQuietReads of the latter in a row the stream is no longer shared,
-// and commands decide on what is kept until an append is refused again.
-func (c *stateCache) refreshed(ref store.StreamRef, found bool) {
-	if c == nil {
-		return
-	}
-	sh := c.shard(ref)
-	sh.mu.Lock()
-	defer sh.mu.Unlock()
-	el, ok := sh.streams[ref]
-	if !ok {
-		return
-	}
-	entry := el.Value.(*cachedStream)
-	switch {
-	case !entry.shared:
-	case found:
-		entry.quiet = 0
-	default:
-		if entry.quiet++; entry.quiet >= sharedQuietReads {
-			entry.shared, entry.quiet = false, 0
-		}
-	}
 }
 
 func (c *stateCache) fits(ref store.StreamRef, size int64) bool {
@@ -260,9 +214,7 @@ func (c *stateCache) forget(ref store.StreamRef) {
 
 func (sh *stateCacheShard) set(entry *cachedStream) {
 	if el, ok := sh.streams[entry.ref]; ok {
-		if old := el.Value.(*cachedStream); old.shared && !entry.shared {
-			entry.shared, entry.quiet = true, old.quiet
-		}
+
 		sh.remove(el)
 	}
 	if entry.size > sh.limit/2 {

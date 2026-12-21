@@ -5,6 +5,8 @@ import (
 	"testing"
 
 	"connectrpc.com/connect/v2"
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/mashiro/urdr"
 	"github.com/mashiro/urdr/backend"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
@@ -25,16 +27,28 @@ func openPostgres(t *testing.T, config backend.Opener) urdr.Cell {
 	})
 	return c
 }
+
 func TestPostgresCell(t *testing.T) {
 	testCell(t, func(t *testing.T) urdr.Cell {
 		return openPostgres(t, backend.Postgres{ConnString: postgrestest.Pool(t).Config().ConnString(), StreamTypes: []string{"cart"}, Options: []postgres.Option{postgres.WithShards(4)}})
 	})
 }
 
+func legacyDatabase(t *testing.T) *pgxpool.Pool {
+	pool := postgrestest.Pool(t)
+	c := openPostgres(t, backend.Postgres{ConnString: pool.Config().ConnString(), StreamTypes: []string{"cart"}})
+	if err := c.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(t.Context(), "DROP TABLE urdr_grants; DELETE FROM urdr_meta WHERE key='cell_types'; ALTER TABLE urdr_commands DROP CONSTRAINT urdr_cell_command_key"); err != nil {
+		t.Fatal(err)
+	}
+	return pool
+}
+
 func TestPostgresCellBinding(t *testing.T) {
 	ctx := t.Context()
-	db := postgrestest.Open(t)
-	pool := db.Pool()
+	pool := legacyDatabase(t)
 	cfg := backend.Postgres{ConnString: pool.Config().ConnString(), StreamTypes: []string{"cart", "order"}}
 	if _, err := pool.Exec(ctx, "insert into urdr_commands(key) values ('app/old')"); err != nil {
 		t.Fatal(err)
@@ -42,16 +56,11 @@ func TestPostgresCellBinding(t *testing.T) {
 	if c, err := cfg.OpenCell(ctx); err == nil || c != nil || !strings.Contains(err.Error(), "legacy command") {
 		t.Fatal(c, err)
 	}
-	if err := db.Migrate(ctx, nil); err != nil {
-		t.Fatal(err)
-	}
+
 	if _, err := pool.Exec(ctx, "delete from urdr_commands where key='app/old'"); err != nil {
 		t.Fatal(err)
 	}
 	c := openPostgres(t, cfg)
-	if err := db.Migrate(ctx, nil); err == nil {
-		t.Fatal("mixed embedded and Cell writers")
-	}
 	cfg.StreamTypes = []string{"order", "cart"}
 	other := openPostgres(t, cfg)
 	cfg.StreamTypes = []string{"cart"}
@@ -111,15 +120,40 @@ func TestPostgresCellGrantExpiry(t *testing.T) {
 
 func TestPostgresCellRejectsEmbeddedState(t *testing.T) {
 	ctx := t.Context()
-	db := postgrestest.Open(t)
-	if _, err := db.Pool().Exec(ctx, "INSERT INTO urdr_steps(reactor,shard,seq,step_name) VALUES('r',0,1,'charged')"); err != nil {
+	db := legacyDatabase(t)
+	if _, err := db.Exec(ctx, "CREATE TABLE urdr_steps(reactor text,shard int2,seq int8,step_name text); INSERT INTO urdr_steps(reactor,shard,seq,step_name) VALUES('r',0,1,'charged')"); err != nil {
 		t.Fatal(err)
 	}
-	cfg := backend.Postgres{ConnString: db.Pool().Config().ConnString(), StreamTypes: []string{"cart"}}
+	cfg := backend.Postgres{ConnString: db.Config().ConnString(), StreamTypes: []string{"cart"}}
 	if cell, err := cfg.OpenCell(ctx); err == nil || cell != nil || !strings.Contains(err.Error(), "legacy reactor state") {
 		t.Fatal(cell, err)
 	}
-	if err := db.Migrate(ctx, nil); err != nil {
+}
+
+func TestPostgresCellUsesOnlyGrantAndStateTables(t *testing.T) {
+	ctx := t.Context()
+	pool := postgrestest.Pool(t)
+	openPostgres(t, backend.Postgres{ConnString: pool.Config().ConnString(), StreamTypes: []string{"cart"}})
+	var obsolete []string
+	if err := pool.QueryRow(ctx, `SELECT ARRAY(SELECT name FROM unnest($1::text[]) name WHERE to_regclass(name) IS NOT NULL)`,
+		[]string{"urdr_workers", "urdr_leases", "urdr_followers", "urdr_paused", "urdr_failures", "urdr_skipped", "urdr_steps", "urdr_schedule", "urdr_timers", "urdr_requests", "urdr_registry"}).Scan(&obsolete); err != nil || len(obsolete) != 0 {
+		t.Fatalf("obsolete tables %v, %v", obsolete, err)
+	}
+}
+
+func TestPostgresCellResumesLegacyProgress(t *testing.T) {
+	ctx := t.Context()
+	db := legacyDatabase(t)
+	if _, err := db.Exec(ctx, `CREATE TABLE IF NOT EXISTS urdr_followers(name text, shard int2, seq bigint);
+ CREATE TABLE IF NOT EXISTS urdr_paused(name text);
+ INSERT INTO urdr_paused(name) VALUES('billing');
+ UPDATE urdr_shards SET seq=3 WHERE shard=0;
+ INSERT INTO urdr_followers(name,shard,seq) VALUES('billing',0,2)`); err != nil {
 		t.Fatal(err)
+	}
+	c := openPostgres(t, backend.Postgres{ConnString: db.Config().ConnString(), StreamTypes: []string{"cart"}})
+	ps, err := c.SubscriberProgress(ctx, []string{"billing"})
+	if err != nil || len(ps) != 1 || !ps[0].Paused || ps[0].Behind != 1 {
+		t.Fatal(ps, err)
 	}
 }

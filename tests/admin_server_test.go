@@ -116,10 +116,6 @@ func TestServeReturnsBeforeStartingWhenTheAdminAddressIsTaken(t *testing.T) {
 }
 
 func TestAdminServiceReadsNoStreamWithoutAdminStreams(t *testing.T) {
-	accountApps(t, testAdminServiceReadsNoStreamWithoutAdminStreams)
-}
-
-func testAdminServiceReadsNoStreamWithoutAdminStreams(t *testing.T, newFixture fixtureFactory) {
 	t.Parallel()
 	f := newFixture(t)
 	f.migrate(t)
@@ -136,10 +132,6 @@ func testAdminServiceReadsNoStreamWithoutAdminStreams(t *testing.T, newFixture f
 // App.Streams names every stream type of the application, for an admin
 // server that may read them all.
 func TestAdminServiceReadsEveryStreamOfTheApp(t *testing.T) {
-	accountApps(t, testAdminServiceReadsEveryStreamOfTheApp)
-}
-
-func testAdminServiceReadsEveryStreamOfTheApp(t *testing.T, newFixture fixtureFactory) {
 	t.Parallel()
 	f := newFixture(t)
 	f.migrate(t)

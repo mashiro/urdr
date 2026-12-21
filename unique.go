@@ -49,9 +49,6 @@ func (u *UniqueTx) ReleaseAll() {
 
 // NewUnique registers a cross-stream uniqueness namespace on app.
 func NewUnique(app *App, namespace string) *Unique {
-	if app.remote != nil && app.remote.cell == nil {
-		app.singleStore("Unique")
-	}
 	app.register("registering unique namespace " + namespace)
 	if namespace == "" {
 		panic("urdr: NewUnique requires a non-empty namespace")
@@ -111,12 +108,9 @@ func (u *Unique) Lookup(ctx context.Context, value string) (string, bool, error)
 
 // LookupStream resolves a claimed value to the owning StreamRef (type and ID).
 func (u *Unique) LookupStream(ctx context.Context, value string) (store.StreamRef, bool, error) {
-	if u.app.remote != nil {
-		res, err := u.app.remote.cell.LookupUnique(ctx, v.LookupUniqueRequest_builder{Namespace: u.namespace, Value: value}.Build())
-		if err != nil {
-			return store.StreamRef{}, false, err
-		}
-		return store.StreamRef{Type: res.GetStreamType(), ID: res.GetStreamId()}, res.GetStreamType() != "", nil
+	res, err := u.app.cell.LookupUnique(ctx, v.LookupUniqueRequest_builder{Namespace: u.namespace, Value: value}.Build())
+	if err != nil {
+		return store.StreamRef{}, false, err
 	}
-	return u.app.engine.Store.LookupUnique(ctx, u.namespace, value)
+	return store.StreamRef{Type: res.GetStreamType(), ID: res.GetStreamId()}, res.GetStreamType() != "", nil
 }

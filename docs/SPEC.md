@@ -7,19 +7,17 @@ applications easily, without having to think about the machinery.
 what makes the better CQRS implementation; where the better choice depends
 on the use case, let the application choose.**
 
-The full storage contract below describes PostgreSQL. An optional
-[FoundationDB client](FOUNDATIONDB.md) supports multiple stream types
-per domain and a fixed initial shard count (1–256). It uses fixed
-ownership, per-stream compare-and-set, atomic commands and
-opaque, source-scoped positions. Its delivery order is per shard.
+Each App uses one `urdr.Cell` for its command outcomes, event log and
+subscriber progress. The Cell represents one [FoundationDB domain](FOUNDATIONDB.md)
+in one cluster or one PostgreSQL database. Both provide the same handlers,
+atomic commands on one or two streams, conditional state and delivery
+ordered by shard. Stream listings use the storage implementation's order.
 
 The [backend package](API.md#choosing-a-database-at-startup) opens either
-configuration as an App. On FoundationDB it is a connected App with
-commands on one or two streams, state reads, observers, reactions,
-timers, uniqueness and the admin server. Command outcome
-retention is configured on the selected store. Such an App owns the storage it
-opened and releases it when it is closed; an App closes nothing it was
-given. Opening an App does not move data or change cell ownership.
+configuration as an App and passes retention options to the selected Cell.
+`App.Close` releases storage the backend opened. An App constructed with
+`urdr.New(cell)` leaves the caller responsible for closing the Cell.
+Opening an App does not move data or change ownership.
 
 ## 1. Requirements
 
@@ -28,17 +26,16 @@ given. Opening an App does not move data or change cell ownership.
   pagination, event delivery, reactions, timers and operations.
 - **Horizontally scalable, easy to operate**: one container and one Go
   process is a complete local deployment. Multiple stateless Go processes
-  can share one PostgreSQL database. An App uses a single event store. No mandatory sidecar.
+  can share one Cell. An App uses a single log. No mandatory sidecar.
 - **Go**.
 - **Clients call commands and queries over Connect** (connect-go v2), or
   through another web framework's handlers, which call them as Go
   functions; `httpjson` answers them over plain HTTP with JSON as a
   Connect server would.
 - **Commands, events and queries are types defined in `.proto`.**
-- **The database sits behind an adapter (`store.Store`)**, so another
-  transactional database can be plugged in. The sole built-in adapter is
-  **PostgreSQL** (`store/postgres`), built on `pgx/v5` and PostgreSQL's
-  `SERIALIZABLE` transactions.
+- **Storage sits behind the Cell contract**. The direct adapters are
+  `store/foundationdb` and `store/postgres`. An HTTP client and an in-memory
+  implementation for tests implement the same contract.
 - **Read models belong to applications.** Current state is available
   immediately. Applications own their connections and write read models
   in observers outside the command transaction. An asynchronous index
@@ -59,7 +56,7 @@ test, waiting until background work has caught up.
 
 ## 3. Commands
 
-A connected App may opt into [speculative execution](API.md#speculative-execution)
+An App may opt into [speculative execution](API.md#speculative-execution)
 for a pure decision. The first attempt may use an unverified cache prefix.
 Only the authoritative command outcome and stream version determine whether
 it commits. Ordinary calls retain their lookup order.
@@ -68,43 +65,19 @@ it commits. Ordinary calls retain their lookup order.
   A stream with no events starts at version 0 from the state type's zero
   value. Every stream maps deterministically to a logical shard
   (`fnv32a(stream_type, "\x00", stream_id) % shard_count`, default 64).
-- **Execution**: loads the stream's state from its events, runs the
-  handler, and appends the new events in one PostgreSQL `SERIALIZABLE`
-  transaction (automatically retrying transient serialization conflicts,
-  SQLSTATE `40001`). On success the response carries the stream's new
-  version and an opaque consistency `token` naming the `(shard, seq)`
-  pair(s) written and the database source identity.
-- **Events kept in memory**: a process keeps the events of the streams its
-  commands used last in a bounded sharded cache, and builds a command's
-  state from them without reading the stream. Of a stream with
-  `SnapshotEvery` it keeps the latest snapshot it read or stored and the
-  events after it. They may be behind the
-  database when another process appended since: the append's version check
-  refuses such a decision and the command is decided again on the
-  database's events. Once a fresh read reveals missing events in a cached
-  stream, that cache entry is treated as shared: subsequent commands load
-  only its tail before deciding, until three commands in a row found
-  nothing new, after which commands decide on the kept events again. The
-  database's version check remains authoritative. A handler's error, a
-  version other than the one expected and a stream deleted since are what
-  the append does not check, so they count only once decided on the
-  database's events. The rejection of a command with an id is the
-  exception: the statement that records it under the id records it only
-  while the streams are at the versions of the kept events, so the command
-  reads nothing first, and is decided again on the database's events when
-  the statement refuses. A stream the decision leaves without an event has its
-  version checked by the append like one it writes to. The state at the
-  version of a command sent again is built from the events kept when they
-  reach that version. Nothing kept is needed by another process.
-- **Streams taken for new**: a command that read four streams in a row and
-  found each without events decides on the next stream the process does not
-  keep as on a new one, without reading it. The state counts as kept state:
-  when the stream has events the append's version check refuses the
-  decision and the command is decided on them, and a refusal of the handler
-  is decided again on the database's events. One wrong guess costs a round
-  trip and a rolled-back transaction, and makes the command read first
-  again until it has found four more. Without the state cache
-  (`WithStateCache(0)`) no stream is taken for new.
+- **Execution**. The App folds history, runs the handler and submits its
+  decision. The Cell checks every expected version, including streams
+  with no new events, and commits the outcome with any events, snapshots
+  and unique changes. PostgreSQL retries serialization conflicts
+  (SQLSTATE `40001`). A successful command returns the new version and
+  a source-scoped consistency token for the written shards.
+- **Events kept in memory**. A bounded, sharded cache holds immutable
+  event bytes and optional snapshots with their state version. Ordinary
+  commands refresh the cached prefix before deciding. On a lookup miss,
+  the Cell may include the first page after that prefix. A version conflict
+  refreshes the state before a new decision. An identified pure command
+  can opt into a speculative first attempt on its cached prefix. A replay
+  loads the state at the versions recorded in the outcome.
 - **Handlers only decide**: a handler decides events from the state and the
   command; it does not call external services. This is what makes
   re-decision safe. Side effects belong in reactors (§6).
@@ -112,14 +85,9 @@ it commits. Ordinary calls retain their lookup order.
   (another service, another database, an index, another stream's state) is
   loaded once per run of the command, before the handler, and passed to it;
   a re-decision reuses it. Loading only reads.
-- **The time of an event**: an event is recorded with the clock of the
-  process that appends it. The commands of one
-  process on a stream take turns, so its events' times follow their
-  versions; processes whose clocks differ can record a stream's later event
-  with an earlier time. Order is the version in a stream and the sequence
-  in a shard, never that time. Across shards, where there is no sequence,
-  the store orders by its own clock at the append, which it keeps beside
-  the event's time.
+- **The time of an event**. The writer records its time. Stream version
+  and shard position determine order. Clocks can differ across writers,
+  so events on different shards have no guaranteed time order.
 - **Creating a stream**: a command may name the new stream's id itself
   when the request names none, and reports it; repeated with the same
   command id, it reports the stream it created the first time.
@@ -135,11 +103,10 @@ it commits. Ordinary calls retain their lookup order.
 - **Concurrent commands on one stream**: optimistic concurrency. The append
   checks the stream's version; a command that lost the race is decided
   again on the new state. After a limited number of lost races in a row it
-  fails with `Aborted`. The commands of one process on a stream take turns
-  (a command on two streams has the turns of both), so only commands of
-  different processes race; a command waits for its turn until its context
-  ends. A command sent while another is being run in the same context,
-  such as from a decide function, does not wait. A command may also name the version the client
+  fails with `Aborted`. Single-stream commands can race even within
+  one App. Two-stream commands in one App take turns on their shared
+  streams in a fixed order to reduce conflicts. Nested commands in the
+  same context skip that wait. A command may also name the version the client
   expects the stream at (`WithExpectedVersion`): at another version a
   client's command fails with `Aborted` without being decided; a command a
   reaction sends or a scheduled one is rejected with `FailedPrecondition`
@@ -148,13 +115,11 @@ it commits. Ordinary calls retain their lookup order.
   the same transaction as the append; without an id it is not
   deduplicated. A command sent again with the same id appends nothing and
   gets the first result, including a rejection and its structured error
-  details. The command
-  learns from the append's claim of the id that it was sent again: its
-  authorization, its load function and its handler run again for nothing,
-  whatever they fail with or decide then, and its first run costs no read.
-  The refusal of a taken id, of an append or of a rejection, comes with
-  the outcome recorded under it. Ids are one namespace for all clients (UUIDs), kept forever by
-  default or purged after the retention period configured on the store.
+  details. An ordinary replay bypasses the loader and handler. The first
+  stream scopes the ID. Reuse on that stream with a different command or
+  payload returns `InvalidArgument`. Explicit IDs are retained forever
+  by default. A positive duration has a ten-second minimum. The lifetime
+  of an internal result is one hour or the configured duration if shorter.
 - **Errors** map to Connect codes: a handler rejection is a Connect error
   with its code; a conflict → `Aborted`; a unique-value collision (§5) →
   `AlreadyExists`. Any other error from the handler is `Internal` and is
@@ -162,16 +127,15 @@ it commits. Ordinary calls retain their lookup order.
 - **Authentication / authorization** is the application's, through Connect
   interceptors or `WithAuthorization`. For requests it runs on every
   attempt, including replays, and a denial records no outcome. For a
-  reaction's or scheduled command it runs once and a denial is recorded.
+  reaction or timer, a denial is recorded and a retry gets the saved decision.
 
 ## 4. Events and Sharded Log
 
 - Each stream type's events are one proto message with a `oneof` (a closed
   union), stored in binary protobuf so proto evolution rules apply.
-- **Sharded log**: every event belongs to its stream's shard (`0..N-1`,
-  default `N = 64`) and receives a strictly contiguous, gap-free per-shard
-  sequence number `seq` (`1, 2, 3, ...`) assigned atomically inside the
-  appending `SERIALIZABLE` transaction.
+- **Sharded log**. Every event belongs to its stream's shard. PostgreSQL
+  assigns contiguous sequences within each shard. FoundationDB orders
+  events by versionstamp and ordinal. The log width is fixed at setup.
 - **Event addressing**:
   - An opaque, source-scoped position identifies each event in history,
     delivery, failures, skipped events, `caused_by` and admin inspection.
@@ -181,13 +145,10 @@ it commits. Ordinary calls retain their lookup order.
   - An opaque, source-scoped consistency `Token` lets a query wait on only
     the shard(s) a command wrote. Exported event keys include the source too.
   - Subscription `Cursor` is an opaque shard-watermark token encoding the
-    last `seq` seen per shard and its source identity.
-- **No global bottleneck, no held events**: because each shard's counter
-  row serializes writes only within that shard, concurrent writes across
-  shards can proceed independently. Logical shards share the database's resources; throughput depends on
-  contention, transaction cost, and available resources. Followers
-  reading `(shard, seq > last)` never skip an event or need a background
-  sequencer.
+    last position seen per shard and its source identity.
+- **Concurrency**. The Cell can commit independent shard writes without
+  serializing them on a global counter. Logical shards share CPU, network
+  and storage capacity. A hot stream still has one version to update.
 - **Schema changes** beyond proto's rules use registered upcasters; stored
   events stay as written.
 - **Metadata**: every event records its command name, run id, causing
@@ -227,47 +188,31 @@ it commits. Ordinary calls retain their lookup order.
 
 ## 6. Reacting to events
 
-- **Reactors** run in the background across the log's shards (replacing
-  virtual stream-hash partitioning: each shard worker reads 100% relevant
-  events and skips 0% of the log). Delivery is at least once with retries;
-  progress per shard is recorded after reactions succeed. PostgreSQL can
-  commit concurrent checkpoints for the same reactor together. Each
-  checkpoint compares its own previous position. The writer limit per
-  reactor follows the Go CPU budget by default and can be fixed per store.
-  Individual retries share that limit. Reactions that also
-  write steps, timers or skips retain their own transaction. Idempotency keys are
-  derived from `(run_id, stream_type, stream_id, version, effect)` so they
-  stay stable across restores.
-- **Steps**: named side effects inside a reaction (`urdr.Step`) record
-  their protobuf result under `(reactor, event_key, step_name)` so retries
-  do not repeat completed steps; steps are deleted when the shard cursor
-  passes the event or the stream is deleted. A reaction knows the steps
-  recorded when its round read its events, and none for an event of its
-  own process that it reacts to for the first time, with no read: while
-  two processes react to one event, as when a lease changes hands, each
-  can run a step the other is recording, and both get the result recorded
-  first.
-- **Pausing a reactor**: recorded in `urdr_paused` under the reactor's
-  name, taking effect across all processes and shards: at once in the
-  process that pauses, and in the others when the store's notice reaches
-  them, at the latest by their next poll. Until then such a process reacts
-  to the events it appends itself. Pausing forgets recorded failures and
-  refuses skips while paused; resuming continues from each shard's
-  recorded sequence.
+- **Reactors** run across shards. Each subscriber advances by acknowledging
+  a complete grant. A failure starts delivery again from the first event of the grant.
+  A crash before Ack can repeat the entire grant. Named effect keys derive
+  from the run ID, stream, version and effect name.
+- **Steps**. A named step records its result under the reactor, source-scoped
+  event position and step name. Concurrent attempts can run an effect twice.
+  The first recorded result wins. On success step cleanup follows Ack.
+  A skipped event retains its steps for operator retry.
+- **Pausing**. A pause stops new grants on every shard. Work already granted
+  may still finish and acknowledge. A pause or resume advances the failure
+  generation, records the operator and updates the grant rows together.
+  Skips of failed events are refused while paused.
 - **Awaiting a reactor**: `Reactor.Await(ctx, token)` returns once the
   reactor has passed every event of the token on this database, whether its
   reaction succeeded or the event was skipped. It is a wait, not a
   guarantee of success: a failing or paused reaction keeps it waiting until
   the context ends.
-- **A new reactor** starts at `seq = 0` on every shard unless registered
-  `WithNewEventsOnly`, in which case `Migrate` (or first `Run`) seeds each
-  shard's cursor to the current `urdr_shards.seq`.
-- **Process managers & timers**: reactions issue deduplicated commands and
-  manage named timers (`ChangeTimer`) ordered by the event: by its sequence
-  among the events of a shard, and by the database's clock at the append
-  among those of different shards, so retries never undo a later timer
-  change and an event appended after another was stored changes the timer
-  after it, whatever the clocks of the appending processes.
+- **New reactors** start at the beginning of each shard. With
+  `WithNewEventsOnly`, migration or the first Run seeds the subscriber
+  at the captured ends instead.
+- **Process managers and timers**. Reactions send deduplicated commands
+  and change named timers before Ack. An older event cannot reverse a
+  newer timer change. Positions decide within a shard. Across shards,
+  recorded time decides and clock skew can affect the result. A cancelled
+  or completed timer retains its last change without its payload.
 - **Subscriptions**: other services follow events over `EventService.Subscribe`
   using an opaque shard-vector `cursor`, optionally filtering by stream
   types, event cases, or specific `shards` for parallel downstream
@@ -286,43 +231,28 @@ tag; old snapshots are ignored when the state version changes.
 - OpenTelemetry spans and metrics via the `otel` extension (trace context
   propagates from commands into reactions, timers, and
   subscriptions).
-- Processes register their stream types, event unions,
-  reactors, and commands in `urdr_registry` so the admin service, CLI
-  (`urdr`), and web console work both embedded and standalone against
-  PostgreSQL alone in embedded mode. The standalone console reads a Cell.
-- Exact lag (`EventsBehind`) and oldest-event age are computed directly
-  from the 64-row `urdr_shards` / `urdr_followers` join without scanning
-  `urdr_events`.
-- Operator requests (retry, resume, skip, pause, cancel schedule)
-  go through `urdr_requests` in the database; no process calls another
-  process directly.
+- The in-app and standalone consoles use the Cell registry for stream
+  types, event unions, reactors and commands. The registry, operator
+  requests and failures use versioned state.
+- Progress reads use shard counters and subscriber checkpoints. The
+  oldest unread event determines lag. Operator requests for retry,
+  resume, skip, pause and cancellation are durable.
 
-## 9. Multi-Node Scale-Out and Coordination
+## 9. Multi-node delivery
 
-Multi-node operation is built in:
+Each App runs one Pull loop per subscriber by default. `WithWorkers(n)`
+sets the number of concurrent loops in that App. Multiple processes may
+pull from the same Cell using the same subscriber name. The Cell grants
+a shard to one worker at a time. Conditional renewal and acknowledgement
+prevent a stale grant from advancing another worker's checkpoint.
+Workers can overlap after expiry. Applications deduplicate external
+effects with durable receipts.
 
-- Application processes are stateless; any process can execute any command
-  and serve any query.
-- reactors, and relays divide the `N`
-  shards into leaseable shard groups. Multiple processes claim and balance
-  shard leases via `urdr_leases` (row-based TTL leases in PostgreSQL) or
-  optionally `coord/redis` (`postgres.WithLeases`). Expiring per-follower
-  membership assigns groups deterministically, rebalancing on joins and leaves.
-  Membership failure falls back to lease arbitration.
-- Concurrent query waiters
-  share queued progress reads; snapshots are never cached across later calls.
-- Log pagination preserves per-shard sequence order even when event wall times
-  run backwards. Cross-shard order is best-effort chronological, not a global
-  sequence.
-- **Wakeups (Notices)**:
-  - Within the committing process: instant in-process broadcast.
-  - Across processes without Redis: bounded polling of `urdr_shards` and control
-    tables discovers committed changes.
-  - Across processes with Redis: optional `postgres.WithSignal` pushes
-    notices over Redis pub/sub.
-- **Correctness**: `coord.Signal` and `coord.Leases` only reduce latency
-  or duplicate work; every shard cursor update is guarded by a
-  `SERIALIZABLE` compare-and-set in PostgreSQL.
+A busy shard limits the rate of its subscriber. Other shards can proceed
+when workers are available. More application processes add Pull loops and
+load on the same Cell. Adding FoundationDB capacity can redistribute
+ranges inside the cluster. A PostgreSQL Cell shares the resources of one
+database. Loss of a Cell interrupts all work on that log.
 
 ## 10. Failures and Backups
 
@@ -361,7 +291,7 @@ The owner can include the first history page in a command lookup miss.
 Saved outcomes take precedence over current history.
 The owner checks the stream version when recording every decision.
 A retried command returns its original result at the recorded version.
-Delivery is at least once per original source and shard. A connected App
+Delivery is at least once per original source and shard. An App
 can run concurrent Pull loops per subscriber. Only one unexpired grant
 can advance a given subscriber on a given source and shard. A successful wait
 confirms the named subscriber acknowledged through that position. There
@@ -389,7 +319,7 @@ This layout is opt-in and does not change PostgreSQL delivery.
 
 ## Independent cells
 
-PostgreSQL remains authoritative within each independently writable cell. Events
+Each Cell is authoritative for its own log. Events
 are the source of truth; events and uniqueness share the local transaction.
 Remote commands run from durable reactors, with named effects, a command id the
 destination binds to the request's payload, destination deduplication, and request
@@ -399,7 +329,7 @@ failures remain pending and retry. There is no atomic cross-cell commit.
 
 Applications route requests between independent shops. Tokens and
 subscription cursors identify their source database and reject a different source.
-Application storage is independent of urdr's PostgreSQL store. An application
+Application storage is independent of the Cell. An application
 can consume committed events without accepting a database transaction.
 `Observe` delivers typed events at least once on a reactor. The application
 owns its writes and deduplicates by source-scoped position. `Stream.Replay`

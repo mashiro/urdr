@@ -26,12 +26,12 @@ func TestMigrateLearnsTheDatabasesIdentity(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(pool.Close)
-		s := postgres.New(pool)
-		if err := s.Migrate(ctx, nil); err != nil {
+		s := postgres.NewTestDatabase(pool)
+		if err := s.Migrate(ctx); err != nil {
 			t.Fatal(err)
 		}
 		calls.calls.Store(0)
-		id, err := s.Source(ctx)
+		id := s.TestSource()
 		if err != nil || id == "" {
 			t.Fatalf("the process that %s: Source = %q, %v", what, id, err)
 		}

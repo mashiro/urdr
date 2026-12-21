@@ -28,9 +28,7 @@ func limitedReq(id string, amount int64) *testv1.LimitedDepositRequest {
 	return testv1.LimitedDepositRequest_builder{AccountId: id, Amount: amount}.Build()
 }
 
-func TestTheHandlerGetsWhatLoadLoaded(t *testing.T) { accountApps(t, testTheHandlerGetsWhatLoadLoaded) }
-
-func testTheHandlerGetsWhatLoadLoaded(t *testing.T, newFixture fixtureFactory) {
+func TestTheHandlerGetsWhatLoadLoaded(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	f := newFixture(t)
@@ -59,10 +57,6 @@ func testTheHandlerGetsWhatLoadLoaded(t *testing.T, newFixture fixtureFactory) {
 // Load runs once per run of the command, however many times the handler
 // is decided.
 func TestLoadRunsOnceWhileTheHandlerIsDecidedAgain(t *testing.T) {
-	accountApps(t, testLoadRunsOnceWhileTheHandlerIsDecidedAgain)
-}
-
-func testLoadRunsOnceWhileTheHandlerIsDecidedAgain(t *testing.T, newFixture fixtureFactory) {
 	t.Parallel()
 	ctx := context.Background()
 	f := newFixture(t, urdr.WithMaxAttempts(3))
@@ -102,10 +96,6 @@ func testLoadRunsOnceWhileTheHandlerIsDecidedAgain(t *testing.T, newFixture fixt
 // A load that fails is an outage, not a decision: the client may send the
 // command again with the same id, and it runs then.
 func TestALoadFailureIsUnavailableAndNotRecorded(t *testing.T) {
-	accountApps(t, testALoadFailureIsUnavailableAndNotRecorded)
-}
-
-func testALoadFailureIsUnavailableAndNotRecorded(t *testing.T, newFixture fixtureFactory) {
 	t.Parallel()
 	ctx := context.Background()
 	f := newFixture(t)
@@ -137,9 +127,7 @@ func testALoadFailureIsUnavailableAndNotRecorded(t *testing.T, newFixture fixtur
 
 // A load returning a *connect.Error decides: it keeps its code and is
 // recorded under the command id.
-func TestALoadConnectErrorIsADecision(t *testing.T) { accountApps(t, testALoadConnectErrorIsADecision) }
-
-func testALoadConnectErrorIsADecision(t *testing.T, newFixture fixtureFactory) {
+func TestALoadConnectErrorIsADecision(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	f := newFixture(t)
@@ -161,10 +149,6 @@ func testALoadConnectErrorIsADecision(t *testing.T, newFixture fixtureFactory) {
 }
 
 func TestACommandOnTwoStreamsTakesAnInputToo(t *testing.T) {
-	accountApps(t, testACommandOnTwoStreamsTakesAnInputToo)
-}
-
-func testACommandOnTwoStreamsTakesAnInputToo(t *testing.T, newFixture fixtureFactory) {
 	t.Parallel()
 	ctx := context.Background()
 	f := newFixture(t)

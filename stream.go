@@ -3,13 +3,11 @@ package urdr
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"log/slog"
 	"math"
 	"reflect"
 	"slices"
-	"sync/atomic"
 	"unicode/utf8"
 
 	"connectrpc.com/connect/v2"
@@ -49,11 +47,10 @@ type Stream[S State[S, E], E proto.Message] struct {
 
 // NewStream registers a stream type.
 func NewStream[S State[S, E], E proto.Message](app *App, typ string) *Stream[S, E] {
-	if app.remote != nil {
-		if !slices.Contains(app.remote.types, typ) {
-			panic(fmt.Sprintf("urdr: stream type %q is not served by the cluster, which serves %q", typ, app.remote.types))
-		}
+	if !slices.Contains(app.types, typ) {
+		panic(fmt.Sprintf("urdr: stream type %q is not served by the cluster, which serves %q", typ, app.types))
 	}
+
 	app.register("registering stream type " + typ)
 	if t := reflect.TypeFor[S](); t.Kind() == reflect.Pointer || t.Kind() == reflect.Interface {
 		panic(fmt.Sprintf("urdr: stream type %q has the state %v, whose zero value is nil; use a struct type", typ, t))
@@ -174,65 +171,11 @@ func (s *Stream[S, E]) uniqueOps(ref store.StreamRef, afterVersion uint64, event
 
 const noVersion = ^uint64(0)
 
-// newStreamsInARow is how many streams in a row a command must have read
-// and found without events before it takes the next stream the process
-// does not keep for a new one. Measured on commands of whose streams not
-// kept a share is new: with four, 1.48 database calls a command at nine in
-// ten new and 1.86 at seven in ten, where eight gave 1.65 and 1.96, and 2.00
-// at three in ten like reading first; with two, 2.05 there.
-const newStreamsInARow = 4
-
-// newStreams is what a command learned about one of its streams: how many
-// in a row it read and found without events. A command that keeps creating
-// streams then decides on a stream the process does not keep without
-// reading it, as on a new one. Nothing depends on the guess being right: the
-// state counts as kept state, which the append's version check refuses when
-// the stream has events, and the command is then decided on those. One
-// wrong guess, a round trip and a transaction rolled back, makes the
-// command read first again.
-type newStreams struct{ inARow atomic.Int32 }
-
-func (n *newStreams) expected() bool { return n.inARow.Load() >= newStreamsInARow }
-
-func (n *newStreams) read(version uint64) {
-	if version > 0 {
-		n.inARow.Store(0)
-	} else if !n.expected() {
-		n.inARow.Add(1)
-	}
-}
-
-// foldAt returns the stream's state for a command: from what the process
-// keeps, as of a new stream when the command expects one (cached is true
-// for both), or from the database.
-func (s *Stream[S, E]) foldAt(ctx context.Context, st store.Store, id string, upTo uint64, fresh bool, learned *newStreams) (state S, version uint64, cached bool, err error) {
+func (s *Stream[S, E]) foldAt(ctx context.Context, id string, upTo uint64) (state S, version uint64, cached bool, err error) {
 	if upTo == noVersion {
 		return state, 0, false, nil
 	}
-	if s.app.remote != nil {
-		state, version, err = s.remoteFold(ctx, id, upTo)
-		return state, version, false, err
-	}
-	// The state at a version, for a command sent again.
-	if state, ok := s.keptAt(id, upTo); ok {
-		return state, upTo, true, nil
-	}
-	if upTo == 0 && !fresh && s.cacheable() {
-		kept, shared, ok := s.app.cache.get(s.ref(id))
-		if ok && !shared {
-			if state, version, err := s.foldKept(id, kept); err == nil {
-				return state, version, true, nil
-			}
-		}
-		if !ok && learned.expected() {
-			return state, 0, true, nil
-		}
-	}
-	state, version, err = s.foldKeeping(ctx, st, id, upTo, true, fresh)
-	if err == nil && upTo == 0 {
-		learned.read(version)
-	}
-	return state, version, false, err
+	return s.remoteFold(ctx, id, upTo)
 }
 
 // keptAt returns the stream's state at a version from the events the
@@ -242,7 +185,7 @@ func (s *Stream[S, E]) keptAt(id string, version uint64) (state S, ok bool) {
 	if version == 0 || !s.cacheable() {
 		return state, false
 	}
-	kept, _, ok := s.app.cache.get(s.ref(id))
+	kept, ok := s.app.cache.get(s.ref(id))
 	if !ok || kept.base > version || version > kept.version() {
 		return state, false
 	}
@@ -278,114 +221,13 @@ func (s *Stream[S, E]) foldKept(id string, kept cachedState) (S, uint64, error) 
 }
 
 func (s *Stream[S, E]) fold(ctx context.Context, id string, upTo uint64) (S, uint64, error) {
-	if s.app.remote != nil {
-		return s.remoteFold(ctx, id, upTo)
-	}
-	return s.foldKeeping(ctx, s.app.engine.Store, id, upTo, false, false)
-}
-
-func (s *Stream[S, E]) foldKeeping(ctx context.Context, st store.Store, id string, upTo uint64, keep, replace bool) (S, uint64, error) {
-	var state S
-	var version uint64
-	ref := s.ref(id)
-
-	keep = keep && upTo == 0 && s.cacheable()
-	var kept cachedState
-	var size int64
-	refreshed := false
-	var refreshedAt uint64
-	if keep && !replace {
-		if cached, shared, ok := s.app.cache.get(ref); ok && shared {
-			// Shared streams refresh the cached state by loading its tail before
-			// deciding, avoiding a predictable failed append on every other process.
-			if folded, v, err := s.foldKept(id, cached); err == nil {
-				state, version, refreshed, refreshedAt = folded, v, true, v
-				kept = cached
-				kept.events = slices.Clone(cached.events)
-				size = int64(len(kept.snapshot))
-				for _, event := range kept.events {
-					size += eventSize(event.data)
-				}
-			}
-		}
-	}
-	if s.snapshotEvery > 0 && !refreshed {
-		snap, ok, tail, err := st.LoadFromSnapshot(ctx, ref, s.snapshotVersion, upTo)
-		if err != nil {
-			return state, 0, err
-		}
-		from := ok
-		if ok {
-			decoded, derr := s.decodeState(snap.Data)
-			if derr != nil {
-				slog.WarnContext(ctx, "urdr: ignoring a snapshot that does not decode", "stream", ref, "err", derr)
-				from = false
-			} else {
-				state, version = decoded, snap.Version
-				kept = cachedState{base: snap.Version, snapshot: snap.Data}
-			}
-		}
-		// Without a snapshot the tail holds all events from version 1; after
-		// one that does not decode, the full event load below reads them.
-		if from || !ok {
-			for _, r := range tail {
-				e, err := s.decode(r)
-				if err != nil {
-					return state, 0, err
-				}
-				state = state.Apply(e)
-				version = r.Version
-				if keep {
-					kept.events = append(kept.events, cachedEvent{data: r.Data, decoded: e})
-					size += eventSize(r.Data)
-				}
-			}
-			if keep && kept.version() == version && s.app.cache.fits(ref, size+int64(len(kept.snapshot))) {
-				s.app.cache.put(ref, kept, replace)
-			}
-			return state, version, nil
-		}
-	}
-	r := store.Range{After: version, DataOnly: true}
-	if upTo != 0 {
-		r.Before = upTo + 1
-	}
-	for rec, err := range st.Load(ctx, ref, r) {
-		if err != nil {
-			return state, 0, err
-		}
-		e, err := s.decode(rec)
-		if err != nil {
-			return state, 0, err
-		}
-		state = state.Apply(e)
-		version = rec.Version
-		if keep {
-			kept.events = append(kept.events, cachedEvent{data: rec.Data, decoded: e})
-			size += eventSize(rec.Data)
-			if !s.app.cache.fits(ref, size) {
-				keep, kept = false, cachedState{}
-			}
-		}
-	}
-	if keep && kept.version() == version {
-		s.app.cache.put(ref, kept, replace)
-	}
-	if refreshed {
-		s.app.cache.refreshed(ref, version > refreshedAt)
-	}
-	return state, version, nil
+	state, version, _, err := s.remoteFold(ctx, id, upTo)
+	return state, version, err
 }
 
 func (s *Stream[S, E]) seed(id string) {
 	if s.cacheable() {
-		s.app.cache.put(s.ref(id), cachedState{}, false)
-	}
-}
-
-func (s *Stream[S, E]) appended(ref store.StreamRef, records []store.Record) {
-	if s.cacheable() {
-		s.app.cache.appended(ref, records)
+		s.app.cache.put(s.ref(id), cachedState{})
 	}
 }
 
@@ -432,41 +274,10 @@ func (s *Stream[S, E]) HistoryBefore(ctx context.Context, id string, before uint
 }
 
 func (s *Stream[S, E]) history(ctx context.Context, id string, from uint64, r store.Range) (HistoryPage[E], error) {
-	if s.app.remote != nil {
-		if r.After > math.MaxInt64 {
-			return HistoryPage[E]{Next: from}, nil
-		}
-		return s.remoteHistory(ctx, id, from, r)
+	if r.After > math.MaxInt64 {
+		return HistoryPage[E]{Next: from}, nil
 	}
-	limit := r.Limit
-	if limit > 0 && limit < math.MaxInt {
-		r.Limit++
-	}
-	records, err := store.Collect(s.app.engine.Store.Load(ctx, s.ref(id), r))
-	if err != nil {
-		return HistoryPage[E]{}, engine.Failure(err)
-	}
-	source, err := s.app.engine.Store.Source(ctx)
-	if err != nil {
-		return HistoryPage[E]{}, engine.Failure(err)
-	}
-	page := HistoryPage[E]{Next: from}
-	if limit > 0 && len(records) > limit {
-		records, page.More = records[:limit], true
-	}
-	page.Events = make([]Envelope[E], len(records))
-	for i, rec := range records {
-		event, err := s.decode(rec)
-		if err != nil {
-			return HistoryPage[E]{}, engine.Failure(err)
-		}
-		rec.Source = source
-		page.Events[i] = envelope(rec, event)
-	}
-	if n := len(page.Events); n > 0 {
-		page.Next = page.Events[n-1].Version
-	}
-	return page, nil
+	return s.remoteHistory(ctx, id, from, r)
 }
 
 // State returns a stream's current state and version.
@@ -498,30 +309,16 @@ func (s *Stream[S, E]) StateAt(ctx context.Context, id string, version uint64) (
 // Delete permanently deletes a stream's events, snapshots, unique claims, and
 // steps once every reactor has passed it.
 func (s *Stream[S, E]) Delete(ctx context.Context, id string) error {
-	if s.app.remote != nil && s.app.remote.cell == nil {
-		return singleStoreError()
-	}
 	var followers []string
 	for _, r := range s.app.reactors {
 		followers = append(followers, r.name)
 	}
 	ctx, end := s.app.telemetry.start(ctx, "urdr.delete "+s.typ, streamAttr(s.ref(id).String()))
-	if s.app.remote != nil {
-		_, err := s.app.remote.cell.DeleteStream(ctx, v.DeleteStreamRequest_builder{StreamType: s.typ, StreamId: id, Reactors: followers}.Build())
-		end(err)
-		s.app.cache.forget(s.ref(id))
-		return err
-	}
-	err := s.app.engine.Store.Delete(ctx, s.ref(id), followers)
+
+	_, err := s.app.cell.DeleteStream(ctx, v.DeleteStreamRequest_builder{StreamType: s.typ, StreamId: id, Reactors: followers}.Build())
 	end(err)
 	s.app.cache.forget(s.ref(id))
-	if errors.Is(err, store.ErrBehind) {
-		return connect.Errorf(connect.CodeFailedPrecondition, "a reactor has not passed the events of %s yet", s.ref(id))
-	}
-	if err != nil {
-		return engine.Failure(err)
-	}
-	return nil
+	return err
 }
 
 func (s *Stream[S, E]) streamType() string { return s.typ }

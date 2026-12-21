@@ -11,9 +11,7 @@ import (
 	"github.com/mashiro/urdr/store"
 )
 
-func TestUniqueClaimConflictAndLookup(t *testing.T) { accountApps(t, testUniqueClaimConflictAndLookup) }
-
-func testUniqueClaimConflictAndLookup(t *testing.T, newFixture fixtureFactory) {
+func TestUniqueClaimConflictAndLookup(t *testing.T) {
 	t.Parallel()
 	ctx := awaitCtx(t)
 	f := newFixture(t)
@@ -42,10 +40,10 @@ func testUniqueClaimConflictAndLookup(t *testing.T, newFixture fixtureFactory) {
 	}
 
 	// Duplicate claim by another stream fails with AlreadyExists and appends no event.
-	before := countEvents(t, f.db)
+	before := countEvents(t, f.cell)
 	_, err = f.open.Execute(ctx, openReq("b", "alice@example.com"))
 	wantCode(t, err, connect.CodeAlreadyExists)
-	if after := countEvents(t, f.db); after != before {
+	if after := countEvents(t, f.cell); after != before {
 		t.Errorf("events = %d after duplicate unique claim, want %d", after, before)
 	}
 	if owner, ok, err := emails.Lookup(ctx, "alice@example.com"); err != nil || !ok || owner != "a" {
@@ -62,10 +60,6 @@ func testUniqueClaimConflictAndLookup(t *testing.T, newFixture fixtureFactory) {
 }
 
 func TestUniqueSameStreamReclaimIsIdempotent(t *testing.T) {
-	accountApps(t, testUniqueSameStreamReclaimIsIdempotent)
-}
-
-func testUniqueSameStreamReclaimIsIdempotent(t *testing.T, newFixture fixtureFactory) {
 	t.Parallel()
 	ctx := awaitCtx(t)
 	f := newFixture(t)
@@ -103,10 +97,6 @@ func testUniqueSameStreamReclaimIsIdempotent(t *testing.T, newFixture fixtureFac
 }
 
 func TestUniqueReleaseReleaseAllAndStreamDelete(t *testing.T) {
-	accountApps(t, testUniqueReleaseReleaseAllAndStreamDelete)
-}
-
-func testUniqueReleaseReleaseAllAndStreamDelete(t *testing.T, newFixture fixtureFactory) {
 	t.Parallel()
 	ctx := awaitCtx(t)
 	f := newFixture(t)
@@ -187,9 +177,7 @@ func testUniqueReleaseReleaseAllAndStreamDelete(t *testing.T, newFixture fixture
 	}
 }
 
-func TestUniqueInTwoStreamCommand(t *testing.T) { accountApps(t, testUniqueInTwoStreamCommand) }
-
-func testUniqueInTwoStreamCommand(t *testing.T, newFixture fixtureFactory) {
+func TestUniqueInTwoStreamCommand(t *testing.T) {
 	t.Parallel()
 	ctx := awaitCtx(t)
 	f := newFixture(t)

@@ -15,8 +15,7 @@ import (
 )
 
 // Relay publishes events to a message broker through a publish.Publisher,
-// sharded across the event log (both PostgreSQL and connected cluster clients
-// such as FoundationDB).
+// sharded across the Cell's event log.
 type Relay struct {
 	r       *Reactor
 	pub     publish.Publisher
@@ -48,13 +47,6 @@ func Publish(l *Relay, streams ...Exposed) {
 		}
 		l.streams[x.typ] = x
 		l.r.handlers[x.typ] = []reactionHandler{func(ctx context.Context, rec store.Record, _ *cause) error {
-			if rec.Source == "" {
-				source, err := l.r.app.engine.Store.Source(ctx)
-				if err != nil {
-					return err
-				}
-				rec.Source = source
-			}
 			m, ok, err := message(x, rec)
 			if err != nil || !ok {
 				return err
@@ -70,10 +62,12 @@ func (l *Relay) Await(ctx context.Context, token string) error { return l.r.Awai
 func (l *Relay) Skipped(ctx context.Context, after string, limit int) ([]Skipped, string, error) {
 	return l.r.Skipped(ctx, after, limit)
 }
+
 func (l *Relay) Retry(ctx context.Context, position string) error { return l.r.Retry(ctx, position) }
 func (l *Relay) SkipFailed(ctx context.Context, position string) error {
 	return l.r.SkipFailed(ctx, position)
 }
+
 func (l *Relay) Pause(ctx context.Context) error  { return l.r.Pause(ctx) }
 func (l *Relay) Resume(ctx context.Context) error { return l.r.Resume(ctx) }
 func (l *Relay) Err() error                       { return l.r.Err() }
@@ -102,8 +96,8 @@ func message(x publication, rec store.Record) (publish.Message, bool, error) {
 	}, true, nil
 }
 
-func (l *Relay) batch() store.ReactFunc {
-	return func(ctx context.Context, records []store.Record, _ []store.Step) (int, func(context.Context, store.Writer) error, error) {
+func (l *Relay) batch() func(context.Context, []store.Record) (int, error) {
+	return func(ctx context.Context, records []store.Record) (int, error) {
 		var messages []publish.Message
 		var at []int
 		end := len(records)
@@ -112,13 +106,6 @@ func (l *Relay) batch() store.ReactFunc {
 			x, ok := l.streams[rec.Stream.Type]
 			if !ok {
 				continue
-			}
-			if rec.Source == "" {
-				source, err := l.r.app.engine.Store.Source(ctx)
-				if err != nil {
-					return 0, nil, err
-				}
-				rec.Source = source
 			}
 			m, ok, err := message(x, rec)
 			if err != nil {
@@ -132,20 +119,20 @@ func (l *Relay) batch() store.ReactFunc {
 			at = append(at, j)
 		}
 		if len(messages) == 0 {
-			return end, nil, failed
+			return end, failed
 		}
 		err := l.publish(ctx, messages)
 		if err != nil && len(messages) > 1 && ctx.Err() == nil {
 			for k, m := range messages {
 				if err = l.publish(ctx, []publish.Message{m}); err != nil {
-					return at[k], nil, l.failure(records[at[k]], err)
+					return at[k], l.failure(records[at[k]], err)
 				}
 			}
 		}
 		if err != nil {
-			return at[0], nil, l.failure(records[at[0]], err)
+			return at[0], l.failure(records[at[0]], err)
 		}
-		return end, nil, failed
+		return end, failed
 	}
 }
 

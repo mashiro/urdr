@@ -6,11 +6,8 @@
 // needs a binary built with the fdb tag and the native FoundationDB client;
 // in other builds it returns an error wrapping errors.ErrUnsupported.
 //
-// FoundationDB returns a connected App, which has single-stream commands,
-// state reads and observers but lacks reactions, timers, Unique,
-// two-stream commands, AdminServer and other features docs/API.md lists
-// under "Choosing a database at startup". Registering some of them panics;
-// the others fail with FailedPrecondition.
+// OpenCell returns a caller-owned Cell. Both adapters support the same
+// App features, including two-stream commands, timers and administration.
 package backend
 
 import (

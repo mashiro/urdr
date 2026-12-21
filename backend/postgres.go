@@ -33,24 +33,16 @@ func (p Postgres) OpenCell(ctx context.Context) (urdr.Cell, error) {
 // Canceling ctx after Open returns does not close the pool. If store or App
 // options panic, Open closes the pool before the panic continues.
 func (p Postgres) Open(ctx context.Context, opts ...urdr.Option) (*urdr.App, error) {
-	db, err := postgres.Open(ctx, p.ConnString, p.Options...)
+	db, err := p.OpenCell(ctx)
 	if err != nil {
 		return nil, err
 	}
 	var app *urdr.App
 	defer func() {
 		if app == nil {
-			db.Close()
+			_ = db.Close()
 		}
 	}()
-	app = urdr.New(db, append(slices.Clip(opts), urdr.WithCloser(closer(db.Close)))...)
+	app = urdr.New(db, append(slices.Clip(opts), urdr.WithCloser(db))...)
 	return app, nil
-}
-
-// closer adapts a Close method without a result to io.Closer.
-type closer func()
-
-func (c closer) Close() error {
-	c()
-	return nil
 }

@@ -12,7 +12,6 @@ import (
 	loadv1 "github.com/mashiro/urdr/internal/gen/urdrtest/load/v1"
 	"github.com/mashiro/urdr/internal/gen/urdrtest/load/v1/loadv1connect"
 	"github.com/mashiro/urdr/internal/loadcart"
-	"github.com/mashiro/urdr/store"
 )
 
 type server struct {
@@ -22,7 +21,7 @@ type server struct {
 	reports *pgxpool.Pool
 }
 
-func newServer(ctx context.Context, s store.Store, reports *pgxpool.Pool, reportWriters int, opts ...urdr.Option) (*urdr.App, urdr.HandlerOption, error) {
+func newServer(ctx context.Context, s urdr.Cell, reports *pgxpool.Pool, reportWriters int, opts ...urdr.Option) (*urdr.App, urdr.HandlerOption, error) {
 	return bindServer(ctx, urdr.New(s, opts...), reports, reportWriters)
 }
 

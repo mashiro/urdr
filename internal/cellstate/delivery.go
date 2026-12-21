@@ -29,8 +29,11 @@ func Failing(name string) string { return "failing/" + Component(name) }
 // SkipKey identifies one durable skip by its scoped position.
 func SkipKey(name, pos string) string { return "skipped/" + Component(name) + "/" + pos }
 
+// StepRoot groups the steps a reactor may need to recover on restart.
+func StepRoot(name string) string { return "step/" + Component(name) + "/" }
+
 // StepPrefix groups completed effects of one event.
-func StepPrefix(name, pos string) string { return "step/" + Component(name) + "/" + pos + "/" }
+func StepPrefix(name, pos string) string { return StepRoot(name) + pos + "/" }
 
 // ListSkipped pages in shard and key order, resuming after an opaque position.
 func ListSkipped(ctx context.Context, c Storage, name, after string, limit int) ([]Skipped, string, error) {

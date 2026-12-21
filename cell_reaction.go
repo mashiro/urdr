@@ -16,12 +16,9 @@ import (
 )
 
 func (c *cause) readSteps(ctx context.Context) ([]store.Step, error) {
-	if c.app.remote == nil {
-		return c.db.Steps(ctx, c.reactor, c.key)
-	}
 	var steps []store.Step
 	prefix := cellstate.StepPrefix(c.reactor, c.eventRecord.Position())
-	err := cellstate.Walk(ctx, c.app.remote.cell, int(c.eventRecord.Shard), prefix, func(e *v.StateEntry) error {
+	err := cellstate.Walk(ctx, c.app.cell, int(c.eventRecord.Shard), prefix, func(e *v.StateEntry) error {
 		var st store.Step
 		if err := cellstate.Decode(e, &st); err != nil {
 			return err
@@ -33,7 +30,7 @@ func (c *cause) readSteps(ctx context.Context) ([]store.Step, error) {
 }
 
 func (c *cause) recordCellStep(ctx context.Context, st store.Step) (store.Step, error) {
-	cell := c.app.remote.cell
+	cell := c.app.cell
 	j := int(c.eventRecord.Shard)
 	key := cellstate.StepPrefix(c.reactor, c.eventRecord.Position()) + cellstate.Component(st.Name)
 	for {
@@ -49,13 +46,43 @@ func (c *cause) recordCellStep(ctx context.Context, st store.Step) (store.Step, 
 	}
 }
 
+// recoverSteps finishes cleanup interrupted between a successful Ack and
+// ForgetSteps. Check progress before reading the skip marker. A skipped
+// event can still need its steps for an operator retry after Ack.
+func (r *Reactor) recoverSteps(ctx context.Context) error {
+	cell := r.app.cell
+	for j := range cell.Shards() {
+		err := cellstate.Walk(ctx, cell, j, cellstate.StepRoot(r.name), func(e *v.StateEntry) error {
+			pos := cellstate.StepPosition(e.GetKey())
+			ack, err := cell.Passed(ctx, v.PassedRequest_builder{Subscriber: r.name, Token: pos}.Build())
+			if err != nil || !ack.GetPassed() {
+				return err
+			}
+			n, err := cellstate.Get(ctx, cell, j, cellstate.SkipKey(r.name, pos), nil)
+			if err != nil || n != 0 {
+				return err
+			}
+			err = cellstate.Apply(ctx, cell, j, cellstate.Delete(e.GetKey(), int64(e.GetVersion())))
+			if connect.CodeOf(err) == connect.CodeAborted {
+				// Another worker already cleaned this version.
+				return nil
+			}
+			return err
+		})
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (r *Reactor) applyCell(ctx context.Context, rec store.Record) (*cause, error) {
-	c, err := r.react(ctx, nil, rec, nil, nil)
+	c, err := r.react(ctx, rec, nil, nil)
 	if err != nil {
 		return nil, err
 	}
 	for _, change := range c.timers {
-		if err := cellstate.ChangeTimer(ctx, r.app.remote.cell, change.Timer, rec.Position(), change.StoredAt, change.Schedule); err != nil {
+		if err := cellstate.ChangeTimer(ctx, r.app.cell, change.Timer, rec.Position(), change.StoredAt, change.Schedule); err != nil {
 			c.keep(ctx)
 			return nil, err
 		}
@@ -64,7 +91,7 @@ func (r *Reactor) applyCell(ctx context.Context, rec store.Record) (*cause, erro
 }
 
 // cellBatch retains one shard grant until the entire batch succeeds.
-// Retries begin at the first event. A skip mark suppresses only its event.
+// Retries start at the beginning of the grant and omit skipped events.
 type cellBatch struct {
 	r          *Reactor
 	cell       Cell
@@ -83,7 +110,7 @@ type cellCleanup struct {
 
 func (r *Reactor) deliverCell(ctx context.Context, records []store.Record) ([]cellCleanup, error) {
 	w := workerShard{records[0].Source, records[0].Shard}
-	b := cellBatch{r: r, cell: r.app.remote.cell, shard: int(w.shard)}
+	b := cellBatch{r: r, cell: r.app.cell, shard: int(w.shard)}
 	for attempt := 1; ctx.Err() == nil; attempt++ {
 		b.forget = nil
 		active, err := b.active(ctx, records)
@@ -114,8 +141,11 @@ func (r *Reactor) deliverCell(ctx context.Context, records []store.Record) ([]ce
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
+		if connect.CodeOf(err) == connect.CodeAborted {
+			continue
+		}
 		r.setErr(w, err)
-		if !remoteRetry(ctx, attempt) {
+		if !engine.Sleep(ctx, 100*time.Millisecond<<min(5, attempt-1)) {
 			return nil, ctx.Err()
 		}
 	}
@@ -209,28 +239,45 @@ func (b *cellBatch) update(ctx context.Context, changes ...*v.StateChange) error
 func (b *cellBatch) failed(ctx context.Context, rec store.Record, cause error) error {
 	now := time.Now().UTC()
 	pos := rec.Position()
+
+	ctx, end := b.r.app.telemetry.start(ctx, "urdr.report "+b.r.name, eventKeyAttr(rec.Position()))
 	if b.failure.Position != pos {
 		b.failure = cellstate.Failure{Position: pos, Since: now, Generation: b.generation}
 	}
 	b.failure.Error = cause.Error()
 	b.failure.UpdatedAt = now
 	if d := b.r.giveUpAfter; d > 0 && now.Sub(b.failure.Since) >= d {
-		return b.skip(ctx, pos, cause.Error())
+		err := b.skip(ctx, pos, cause.Error(), cellstate.Instant(b.shard, store.RequestSkipFailed, b.r.name, pos, giveUpActor))
+		end(err)
+		return err
 	}
-	if err := b.update(ctx, cellstate.Put(cellstate.Failing(b.r.name), b.failure, b.version)); err != nil {
+	err := b.update(ctx, cellstate.Put(cellstate.Failing(b.r.name), b.failure, b.version))
+	if connect.CodeOf(err) == connect.CodeAborted {
+		end(nil)
+	} else {
+		end(err)
+	}
+	if err != nil {
 		return err
 	}
 	return cause
 }
 
-func (b *cellBatch) skip(ctx context.Context, pos, message string) error {
+func (b *cellBatch) skip(ctx context.Context, pos, message string, audit ...*v.StateChange) error {
 	sk := cellstate.Skipped{Position: pos, Error: message, RecordedAt: time.Now().UTC()}
-	changes := []*v.StateChange{cellstate.Put(cellstate.SkipKey(b.r.name, pos), sk, 0)}
+	changes := append(audit, cellstate.Put(cellstate.SkipKey(b.r.name, pos), sk, 0))
 	clear := b.version != 0 && b.failure.Position == pos
 	if clear {
 		changes = append(changes, cellstate.Delete(cellstate.Failing(b.r.name), b.version))
 	}
-	if err := b.update(ctx, changes...); err != nil {
+	// An explicit Skip completes work already granted, even if paused.
+	var err error
+	if !clear && len(audit) == 0 {
+		err = cellstate.Apply(ctx, b.cell, b.shard, changes...)
+	} else {
+		err = b.update(ctx, changes...)
+	}
+	if err != nil {
 		return err
 	}
 	b.forget = append(b.forget, cellCleanup{position: pos, skipped: true})
@@ -242,7 +289,7 @@ func (b *cellBatch) skip(ctx context.Context, pos, message string) error {
 }
 
 func (r *Reactor) skipCell(ctx context.Context, pos string) error {
-	cell := r.app.remote.cell
+	cell := r.app.cell
 	ps, err := cell.SubscriberProgress(ctx, []string{r.name})
 	if err != nil {
 		return err
@@ -255,7 +302,7 @@ func (r *Reactor) skipCell(ctx context.Context, pos string) error {
 }
 
 func (r *Reactor) retryCell(ctx context.Context, pos string) error {
-	cell := r.app.remote.cell
+	cell := r.app.cell
 	err := cellstate.Retry(ctx, cell, r.name, pos, func(ctx context.Context) error {
 		raw, err := cell.ReadEvent(ctx, v.ReadEventRequest_builder{Position: pos}.Build())
 		if connect.CodeOf(err) == connect.CodeNotFound {
@@ -265,7 +312,7 @@ func (r *Reactor) retryCell(ctx context.Context, pos string) error {
 		if err != nil {
 			return err
 		}
-		rec, err := celltail.Decode(raw.GetRecord(), r.app.remote.types)
+		rec, err := celltail.Decode(raw.GetRecord(), r.app.types)
 		if err != nil {
 			return err
 		}
@@ -289,10 +336,22 @@ func (r *Reactor) retryCell(ctx context.Context, pos string) error {
 }
 
 func (a *App) runCellTimers(ctx context.Context) {
-	cell := a.remote.cell
+	cell := a.cell
+	poller := NewID()
+	observed := make([]int, cell.Shards())
+	defer func() {
+		for _, n := range observed {
+			a.overdue.Add(-int64(n))
+		}
+	}()
 	for ctx.Err() == nil {
 		for j := range cell.Shards() {
-			err := cellstate.FireDue(ctx, cell, j, func(sc store.Scheduled) bool { return a.engine.RunScheduled(ctx, sc) })
+			err := cellstate.FireDue(ctx, cell, j, poller, func(n int) {
+				if prior := observed[j]; prior != n {
+					observed[j] = n
+					a.overdue.Add(int64(n - prior))
+				}
+			}, func(sc store.Scheduled) bool { return a.engine.RunScheduled(ctx, sc) })
 			if err != nil {
 				if !errors.Is(err, context.Canceled) && ctx.Err() == nil {
 					slog.WarnContext(ctx, "urdr: processing cell timers", "err", err)
@@ -316,7 +375,7 @@ func (a *App) runCellRequests(ctx context.Context, c *runConfig) {
 	if len(workers) == 0 {
 		return
 	}
-	cell := a.remote.cell
+	cell := a.cell
 	accept := func(name string) bool { return workers[name] != nil }
 	for ctx.Err() == nil {
 		for j := range cell.Shards() {

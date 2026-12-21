@@ -1,4 +1,4 @@
-// Package redistest gives tests a Redis, for testing with coord/redis
+// Package redistest gives tests a Redis, for testing with publish/redis
 // against the real thing. The server is the one URDR_TEST_REDIS_URL
 // names. Each test uses its own Prefix so tests can run in parallel.
 package redistest
@@ -46,7 +46,7 @@ func URL(t testing.TB) string {
 }
 
 // Prefix returns a prefix for the test's channel and keys that no other
-// test has, for coord/redis's WithPrefix.
+// test has, for independent message streams.
 func Prefix(t testing.TB) string {
 	t.Helper()
 	b := make([]byte, 8)

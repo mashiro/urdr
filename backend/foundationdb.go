@@ -2,7 +2,7 @@ package backend
 
 import "github.com/mashiro/urdr/store/foundationdb"
 
-// FoundationDB opens a connected App on a FoundationDB domain. The first
+// FoundationDB opens an App on a FoundationDB domain. The first
 // open binds the domain to its source, shard count and stream types; later
 // opens must use the same values.
 type FoundationDB struct {

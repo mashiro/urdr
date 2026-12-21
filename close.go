@@ -46,7 +46,7 @@ func WithCloser(c io.Closer) Option {
 // Close stops the App and releases what it owns. It ends the contexts of
 // the App's Run and Serve calls, waits for them to return, stops reporting
 // metrics and then closes what was handed to it with WithCloser. Storage
-// passed to New, Connect or ConnectClient stays the caller's.
+// passed to New stays the caller's.
 //
 // Close is safe to call more than once and from several goroutines. The
 // first call returns the closers' errors joined; later calls wait for it to

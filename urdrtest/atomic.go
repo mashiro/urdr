@@ -3,23 +3,33 @@ package urdrtest
 import (
 	"context"
 	"crypto/sha256"
-
 	"slices"
+	"time"
 
 	"connectrpc.com/connect/v2"
+	"google.golang.org/protobuf/proto"
+
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/cellatomic"
 	"github.com/mashiro/urdr/store"
-	"google.golang.org/protobuf/proto"
 )
 
-func (c *Cluster) atomicOutcome(key outcomeKey, name string, hash [32]byte, second store.StreamRef) (*v.CommitAtomicResponse, error) {
+func (c *Cluster) lookup(key outcomeKey) (savedOutcome, bool) {
 	prior, ok := c.outs[key]
+	if ok && !prior.expires.IsZero() && !time.Now().Before(prior.expires) {
+		delete(c.outs, key)
+		return savedOutcome{}, false
+	}
+	return prior, ok
+}
+
+func (c *Cluster) atomicOutcome(key outcomeKey, name string, hash [32]byte, second store.StreamRef) (*v.CommitAtomicResponse, error) {
+	prior, ok := c.lookup(key)
 	if !ok {
 		return nil, nil
 	}
 	if prior.command != name || prior.hash != hash || prior.second != second {
-		return nil, connect.NewError(connect.CodeInvalidArgument, "command ID reused")
+		return nil, cellatomic.ReusedID()
 	}
 	out := proto.CloneOf(prior.resp)
 	out.SetReplayed(true)
@@ -42,7 +52,7 @@ func (c *Cluster) LookupAtomic(ctx context.Context, r *v.LookupAtomicRequest) (*
 	f := r.GetFirst()
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	out, err := c.atomicOutcome(outcomeKey{refs[0], f.GetCommandId()}, f.GetCommand(), sha256.Sum256(f.GetPayload()), second)
+	out, err := c.atomicOutcome(outcomeKey{refs[0], f.GetCommandId(), f.GetEphemeralOutcome()}, f.GetCommand(), sha256.Sum256(f.GetPayload()), second)
 	if err != nil {
 		return nil, err
 	}
@@ -59,7 +69,7 @@ func (c *Cluster) CommitAtomic(ctx context.Context, r *v.CommitAtomicRequest) (*
 	}
 	ds := r.GetDecisions()
 	f := ds[0]
-	key := outcomeKey{cellatomic.Ref(f), f.GetCommandId()}
+	key := outcomeKey{cellatomic.Ref(f), f.GetCommandId(), f.GetEphemeralOutcome()}
 	hash := sha256.Sum256(f.GetPayload())
 	var second store.StreamRef
 	if len(ds) == 2 {
@@ -92,7 +102,15 @@ func (c *Cluster) CommitAtomic(ctx context.Context, r *v.CommitAtomicRequest) (*
 		token = cellatomic.Join(token, c.appendDecision(ds[1]), store.Shard(key.stream, c.shards) == store.Shard(second, c.shards))
 	}
 	out := v.CommitAtomicResponse_builder{Versions: versions, Token: token, Rejection: slices.Clone(f.GetRejection())}.Build()
-	c.outs[key] = savedOutcome{command: f.GetCommand(), hash: hash, second: second, resp: proto.CloneOf(out)}
+	d := c.retention
+	if key.ephemeral && (d <= 0 || d > time.Hour) {
+		d = time.Hour
+	}
+	var expires time.Time
+	if d > 0 {
+		expires = time.Now().Add(d)
+	}
+	c.outs[key] = savedOutcome{expires: expires, command: f.GetCommand(), hash: hash, second: second, resp: proto.CloneOf(out)}
 	return out, nil
 }
 

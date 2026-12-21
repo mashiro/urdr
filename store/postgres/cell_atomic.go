@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"connectrpc.com/connect/v2"
+
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/cellatomic"
 	"github.com/mashiro/urdr/store"
@@ -61,7 +62,7 @@ func (c *cell) CommitAtomic(ctx context.Context, req *v.CommitAtomicRequest) (*v
 	c.purgeOutcomes(ctx)
 	// Eventless decisions, including rejections, must check the deletion
 	// marker and their versions in the same transaction as the outcome.
-	records, err := c.db.Append(ctx, a, nil)
+	records, err := c.db.AppendBatch(ctx, a)
 	if err == nil && len(records) > 0 {
 		keys := make([]store.EventKey, len(records))
 		for i, r := range records {
@@ -93,12 +94,12 @@ func (c *cell) CommitAtomic(ctx context.Context, req *v.CommitAtomicRequest) (*v
 
 func (c *cell) atomicResponse(out store.Outcome, refs []store.StreamRef, name string, hash []byte, replayed bool) (*v.CommitAtomicResponse, error) {
 	if name != out.Command || !bytes.Equal(hash, out.RequestHash) || len(out.Streams) != len(refs) {
-		return nil, invalidCellRequest()
+		return nil, cellatomic.ReusedID()
 	}
 	versions := make([]uint64, len(refs))
 	for i, ref := range refs {
 		if out.Streams[i].Stream != ref {
-			return nil, invalidCellRequest()
+			return nil, cellatomic.ReusedID()
 		}
 		versions[i] = out.Streams[i].Version
 	}

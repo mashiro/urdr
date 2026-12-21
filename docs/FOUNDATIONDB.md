@@ -20,12 +20,12 @@ retry limit of 20 on that handle. Reuse the client across requests.
 
 For [startup through package backend](API.md#choosing-a-database-at-startup),
 `backend.FoundationDB.Open` forwards `Options` to `foundationdb.OpenWithOptions`
-and passes the client to `urdr.ConnectClient`. Set `WithOutcomeRetention`
+and passes the client to `urdr.New`. Set `WithOutcomeRetention`
 and `WithMaxGrantAge` from the foundationdb package there; the options
 build without the tag. PostgreSQL takes `postgres.WithOutcomeRetention`
 with the same meaning. Without the tag, `backend.FoundationDB.Open`
-returns an error wrapping `errors.ErrUnsupported`. `App.Close` leaves
-the shared handle and domain binding intact. The App supports reactions, steps,
+returns an error wrapping `errors.ErrUnsupported`. `App.Close` cancels queue
+watches and leaves the shared handle and domain binding intact. The App supports reactions, steps,
 timers and the admin service. The standalone console reads the Cell
 registry and its durable operator requests.
 
@@ -52,7 +52,7 @@ func create(ctx context.Context, file, id, commandID string) error {
     if err != nil {
         return err
     }
-    app := urdr.ConnectClient(client)
+    app := urdr.New(client)
     carts := urdr.NewStream[cart.Cart, *cartv1.CartEvent](app, "cart")
     stream := urdr.NewStream[tasks.Task, *task.TaskEvent](app, "task")
     command := task.NewTaskServiceCreateTaskCommand(stream, tasks.Task.Create)
@@ -82,18 +82,18 @@ serving. Closing the cell keeps the shared database handle alive.
 The returned `urdr.Cell` implements all
 `ClusterService` operations directly (`ReadHistory`, `ReadStreamPage`,
 `LookupDecision`, `CommitDecision`, `Pull`, `RenewGrant`, `Ack`, `Passed`,
-`CaptureReplay`, and `ReadReplay`) as well as `urdr.ClusterStatus` (enabling
+`CaptureReplay`, and `ReadReplay`) as well as `SubscriberProgress` (enabling
 `App.Status`, `urdrtest.Settle`, and OpenTelemetry `urdr.lag.events` /
 `urdr.stopped` metrics), including per-stream snapshots (up to 64 KiB; larger
 snapshots are skipped without failing the commit) when `SnapshotEvery` is
 configured and adaptive sharded background pruning of ephemeral unkeyed
-outcomes after one hour (use `foundationdb.OpenWithOptions` with
+outcomes after one hour or the configured retention, whichever is shorter (use `foundationdb.OpenWithOptions` with
 `foundationdb.WithOutcomeRetention` to expire explicit command outcomes as well
 — positive values below 10s are raised to 10s, and after expiry a retried or
 redelivered command with the same key executes again, so size retention above
 your maximum retry and redelivery window). For fast unit and integration tests
 without a running FoundationDB server or cgo, pass
-`urdrtest.NewCluster(streamTypes...)` to `urdr.ConnectClient`. On FoundationDB, `App.Migrate`
+`urdrtest.NewCluster(streamTypes...)` to `urdr.New`. On FoundationDB, `App.Migrate`
 reapplies the binding check used by Open. `App.Check` verifies the durable binding and
 fails with `DataLoss` if the log audit has halted the cell; it does not certify
 delivery progress.
@@ -120,6 +120,14 @@ failures live on the event shard. A pause or resume updates the subscriber
 lanes and writes one generation marker and one audit entry on shard zero.
 It does not scan the failure records. A stale worker cannot restore a
 previous generation's failure.
+
+Each gateway watches one wake counter per idle queue and shard. Changes
+to a due or pending index advance its counter in the same transaction.
+A watch error, a changed counter or the earliest deadline triggers another
+read. A shard's timer poller holds a three-second lease while work is ready.
+Standbys recheck the lease on expiry. Conditional claims still protect each
+timer if a worker stalls or clocks disagree. More gateways add watches and
+wakeups, even though an idle poll with a live watch needs no transaction.
 
 ## Deleting streams
 
@@ -214,7 +222,7 @@ lookup adds `urdr.fdb.lookup.attempts`, `issue_us`, `outcome_us` and
 `head_us` under the same prefix. Nothing is recorded for a caller
 without a recording span.
 
-## Connected commands
+## Commands
 
 The [Fleet workload](../tools/fleet/fdbload/main.go) runs generated
 commands beside the client with the default lookup. An App opts into

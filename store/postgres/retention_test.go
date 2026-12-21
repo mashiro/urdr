@@ -11,10 +11,10 @@ import (
 func TestOutcomeRetention(t *testing.T) {
 	t.Parallel()
 	pool := postgrestest.Pool(t)
-	if got := postgres.New(pool).OutcomeRetention(); got != 0 {
+	if got := postgres.NewTestDatabase(pool).OutcomeRetention(); got != 0 {
 		t.Errorf("default OutcomeRetention = %v, want 0 (forever)", got)
 	}
-	if got := postgres.New(pool, postgres.WithOutcomeRetention(time.Hour)).OutcomeRetention(); got != time.Hour {
+	if got := postgres.NewTestDatabase(pool, postgres.WithOutcomeRetention(time.Hour)).OutcomeRetention(); got != time.Hour {
 		t.Errorf("OutcomeRetention = %v, want 1h", got)
 	}
 }

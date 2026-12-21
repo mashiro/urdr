@@ -19,7 +19,6 @@ import (
 	"github.com/mashiro/urdr/internal/adminsvc"
 	"github.com/mashiro/urdr/internal/celltail"
 	"github.com/mashiro/urdr/internal/engine"
-	"github.com/mashiro/urdr/internal/logcursor"
 	"github.com/mashiro/urdr/store"
 )
 
@@ -258,9 +257,6 @@ var _ urdrv1connect.EventServiceHandler = (*EventService)(nil)
 // NewEventService returns an EventService exposing the stream types. It
 // panics if a stream type is exposed twice.
 func NewEventService(app *App, streams ...Exposed) *EventService {
-	if app.remote != nil && app.remote.cell == nil {
-		app.singleStore("EventService")
-	}
 	exposed := map[string]publication{}
 	for _, s := range streams {
 		x := s.published()
@@ -301,14 +297,12 @@ func (s *EventService) Subscribe(ctx context.Context, req *urdrv1.SubscribeReque
 		}
 		return nil
 	}
-	if s.app.remote != nil {
-		tail := celltail.New(s.app.remote.cell, false, req.GetShards())
-		if _, err = tail.Open(ctx, req.GetCursor(), 0); err == nil {
-			err = tail.Follow(ctx, send)
-		}
-	} else {
-		err = s.tailStore(ctx, req, send)
+
+	tail := celltail.New(s.app.cell, false, req.GetShards())
+	if _, err = tail.Open(ctx, req.GetCursor(), 0); err == nil {
+		err = tail.Follow(ctx, send)
 	}
+
 	switch {
 	case errors.Is(err, store.ErrUnknownPosition):
 		return connect.NewError(connect.CodeInvalidArgument, "cursor is ahead of the event store")
@@ -402,7 +396,7 @@ func (s *EventService) deliver(ctx context.Context, stream urdrv1connect.EventSe
 		links = append(links, trace.Link{SpanContext: sc})
 	}
 	_, span := s.app.telemetry.tracer.Start(ctx, "urdr.deliver "+r.Stream.Type, trace.WithSpanKind(trace.SpanKindProducer),
-		trace.WithLinks(links...), trace.WithAttributes(streamAttr(r.Stream.String()), eventAttr(r), eventKeyAttr(r.Key())))
+		trace.WithLinks(links...), trace.WithAttributes(streamAttr(r.Stream.String()), eventAttr(r), eventKeyAttr(r.Position())))
 	defer func() {
 		if err != nil {
 			fail(span, err)
@@ -447,33 +441,4 @@ func (x exposure) admin(r store.Record) *urdrv1.AdminEvent {
 // urdr.v1.Event the admin server returns.
 func (x exposure) event(r store.Record, data []byte) *urdrv1.Event {
 	return adminsvc.EventOf(r, x.union, data)
-}
-func (s *EventService) tailStore(ctx context.Context, req *urdrv1.SubscribeRequest, send func(store.Record, string) error) error {
-	source, err := s.app.engine.Store.Source(ctx)
-	if err != nil {
-		return engine.Failure(err)
-	}
-	local, err := store.LocalPosition(source, req.GetCursor())
-	if err != nil {
-		return connect.NewError(connect.CodeInvalidArgument, err.Error())
-	}
-	cursor, err := logcursor.Decode(local)
-	if err != nil {
-		return connect.NewError(connect.CodeInvalidArgument, "invalid cursor").WithCause(err)
-	}
-	var shards []int16
-	if raw := req.GetShards(); len(raw) > 0 {
-		shards = make([]int16, len(raw))
-		total := s.app.engine.Store.Shards()
-		for i, sh := range raw {
-			if int(sh) >= total {
-				return connect.Errorf(connect.CodeInvalidArgument, "shard %d out of range [0, %d)", sh, total)
-			}
-			shards[i] = int16(sh)
-		}
-	}
-	return s.app.engine.Tail(ctx, cursor, shards, func(r store.Record, cur logcursor.Cursor) error {
-		r.Source = source
-		return send(r, store.ScopePosition(source, cur.Encode()))
-	})
 }

@@ -16,7 +16,7 @@ import (
 func TestGetStreamStateFoldsTheEventsUpToAVersion(t *testing.T) {
 	t.Parallel()
 	ctx := awaitCtx(t)
-	f := newCellFixture(t)
+	f := newFixture(t)
 	f.migrate(t)
 	deposits(t, f, 1, 2, 3)
 	srv := httptest.NewServer(f.app.AdminHandler(urdr.AdminStreams(f.accounts)))

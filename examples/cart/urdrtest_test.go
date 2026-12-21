@@ -24,6 +24,7 @@ func (r *recorder) Helper() {}
 func (r *recorder) Errorf(format string, args ...any) {
 	r.failures = append(r.failures, fmt.Sprintf(format, args...))
 }
+
 func (r *recorder) Fatalf(format string, args ...any) {
 	r.Errorf(format, args...)
 	runtime.Goexit()
@@ -126,7 +127,7 @@ func TestDecideRunsAsTheActor(t *testing.T) {
 // A cart index can consume events without knowing how urdr stores them.
 func TestObserveCartWithoutADatabase(t *testing.T) {
 	t.Parallel()
-	app := urdr.New(nil)
+	app := urdr.New(urdrtest.NewCluster("cart"))
 	carts := urdr.NewStream[cart.Cart, *cartv1.CartEvent](app, "cart")
 	index := urdr.NewReactor(app, "cart-index")
 	items := map[string]int32{}

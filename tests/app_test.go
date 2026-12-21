@@ -8,6 +8,7 @@ import (
 
 	"github.com/mashiro/urdr"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
+	"github.com/mashiro/urdr/urdrtest"
 )
 
 // panics returns what fn panicked with, or nil.
@@ -17,9 +18,7 @@ func panics(fn func()) (v any) {
 	return nil
 }
 
-func TestRegisteringAfterRunPanics(t *testing.T) { accountApps(t, testRegisteringAfterRunPanics) }
-
-func testRegisteringAfterRunPanics(t *testing.T, newFixture fixtureFactory) {
+func TestRegisteringAfterRunPanics(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	ledger := urdr.NewReactor(f.app, "ledger")
@@ -52,7 +51,7 @@ func (p *pointerState) Apply(*testv1.AccountEvent) *pointerState { return p }
 
 func TestAPointerStatePanics(t *testing.T) {
 	t.Parallel()
-	app := urdr.New(nil)
+	app := urdr.New(urdrtest.NewCluster(accountTypes...))
 	v := panics(func() { urdr.NewStream[*pointerState, *testv1.AccountEvent](app, "pointer") })
 	if v == nil || !strings.Contains(v.(string), "zero value is nil") {
 		t.Errorf("panic = %v, want one about a pointer state", v)
@@ -64,10 +63,6 @@ func TestAPointerStatePanics(t *testing.T) {
 // partition of another reactor: pausing that one would forget its
 // failure.
 func TestANameHoldingThePartitionsMarkerPanics(t *testing.T) {
-	accountApps(t, testANameHoldingThePartitionsMarkerPanics)
-}
-
-func testANameHoldingThePartitionsMarkerPanics(t *testing.T, newFixture fixtureFactory) {
 	t.Parallel()
 	f := newFixture(t)
 	app := f.app

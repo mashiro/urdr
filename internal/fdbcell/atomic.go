@@ -11,10 +11,11 @@ import (
 	"connectrpc.com/connect/v2"
 	"github.com/apple/foundationdb/bindings/go/src/fdb"
 	"github.com/apple/foundationdb/bindings/go/src/fdb/tuple"
+	"google.golang.org/protobuf/proto"
+
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/cellatomic"
 	"github.com/mashiro/urdr/store"
-	"google.golang.org/protobuf/proto"
 )
 
 func (g *gateway) acceptsAtomic(typ, id string) bool {
@@ -66,7 +67,7 @@ func (g *gateway) atomicOutcome(refs []store.StreamRef, raw []byte, name string,
 		return nil, gap()
 	}
 	if fields[0] != "" || !bytes.Equal(digest, pairDigest(refs[1], name, payload)) {
-		return nil, connect.NewError(connect.CodeInvalidArgument, "command ID reused")
+		return nil, cellatomic.ReusedID()
 	}
 	out := new(v.CommitAtomicResponse)
 	if len(data) < 4 || proto.Unmarshal(data[4:], out) != nil || len(out.GetVersions()) != 2 {

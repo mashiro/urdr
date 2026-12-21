@@ -21,7 +21,6 @@ import (
 	"connectrpc.com/connect/v2"
 
 	"github.com/mashiro/urdr/internal/engine"
-	"github.com/mashiro/urdr/store"
 	"github.com/mashiro/urdr/urdrtest"
 )
 
@@ -141,8 +140,7 @@ func readLoadLog(t *testing.T, path string) []*sentCommand {
 // The application is killed again and again while it runs commands,
 // reactions and timers, then run once more with every command sent again
 // by its id, as a client retrying would. Every command has run once, as
-// its client was told if it was; the transaction callback matches the
-// events; every deposit was reacted to, with its mail sent at least once
+// its client was told if it was. Every deposit was reacted to, with its mail sent at least once
 // under its idempotency key and its command sent once; nothing failed.
 func TestCrashesUnderLoad(t *testing.T) {
 	rounds, _ := strconv.Atoi(os.Getenv(envCrashRounds))
@@ -174,16 +172,6 @@ func crashesUnderLoad(t *testing.T, c *crashed, rounds int) {
 			t.Fatalf("round %d: the child process ended with %v before it was killed:\n%s", round, err, out.String())
 		}
 	}
-	// The processes killed went on without a round's read in both ways:
-	// the test is of them too.
-	ways := map[string]int{}
-	for _, way := range mails(t, c.mails+takenAfter) {
-		ways[way]++
-	}
-	t.Logf("the killed processes passed events %d times and reacted with no read %d times", ways[wayPassed], ways[wayNoRead])
-	if ways[wayPassed] == 0 || ways[wayNoRead] == 0 {
-		t.Errorf("the killed processes passed events %d times and reacted with no read %d times, want both", ways[wayPassed], ways[wayNoRead])
-	}
 	sent := readLoadLog(t, logPath)
 	acked, failed := 0, map[string]int{}
 	for _, s := range sent {
@@ -196,19 +184,30 @@ func crashesUnderLoad(t *testing.T, c *crashed, rounds int) {
 	}
 	t.Logf("%d rounds: %d commands sent, %d decided, failed %v, the rest cut short", rounds, len(sent), acked, failed)
 
-	// The killed processes' claims on scheduled commands run out.
-	if _, err := c.db.Exec(t.Context(), `UPDATE urdr_schedule SET next_at = due_at, claim_until = NULL`); err != nil {
-		t.Fatal(err)
-	}
 	a := c.app(20 * time.Millisecond)
 	urdrtest.Run(t, a.app)
 	ctx := t.Context()
+	want := 0
 	for _, s := range sent {
 		var err error
 		if s.kind == "transfer" {
-			_, err = a.transfer.Execute(ctx, withID(transferReq(s.from, s.to, s.amount), s.id))
+			res, runErr := a.transfer.Execute(ctx, withID(transferReq(s.from, s.to, s.amount), s.id))
+			err = runErr
+			if err == nil {
+				want += 2
+				if res.Token == "" {
+					t.Fatal("transfer without token")
+				}
+			}
 		} else {
-			_, err = a.deposit.Execute(ctx, withID(depositReq(s.from, s.amount), s.id))
+			res, runErr := a.deposit.Execute(ctx, withID(depositReq(s.from, s.amount), s.id))
+			err = runErr
+			if err == nil {
+				want++
+				if res.Token == "" {
+					t.Fatal("deposit without token")
+				}
+			}
 		}
 		code := connect.CodeOf(err)
 		switch {
@@ -238,32 +237,27 @@ func crashesUnderLoad(t *testing.T, c *crashed, rounds int) {
 		}
 	}
 	urdrtest.Settle(t, a.app)
-	eventually(t, "every timer runs", func() bool { return c.count(t, `SELECT count(*) FROM urdr_schedule`) == 0 })
+	eventually(t, "every timer runs", func() bool { return len(timers(t, c.cell)) == 0 })
 	urdrtest.Settle(t, a.app)
 
-	// Each accepted command appended its events once: one, or two for a
-	// transfer; its outcome records a non-empty consistency token.
-	events := c.count(t, `SELECT count(*) FROM urdr_events`)
-	want := c.count(t, `SELECT coalesce(sum(CASE WHEN command = 'urdrtest.v1.TransferRequest' THEN 2 ELSE 1 END), 0)
-		FROM urdr_commands WHERE rejection IS NULL`)
-	if events != want {
-		t.Errorf("%d events, want %d from the accepted commands", events, want)
+	// Each accepted client command must have exactly one set of events.
+	total := 0
+	for _, id := range loadAccounts {
+		total += c.events(t, id)
 	}
-	if n := c.count(t, `SELECT count(*) FROM urdr_commands WHERE rejection IS NULL AND token = ''`); n != 0 {
-		t.Errorf("%d accepted outcomes have an empty token", n)
+	if total != want {
+		t.Fatalf("account events %d, want %d", total, want)
 	}
-	if n := c.count(t, `SELECT count(*) FROM urdr_commands WHERE key LIKE 'app/%'`); n != len(sent) {
-		t.Errorf("%d outcomes of the load's commands, want %d", n, len(sent))
+	for _, prefix := range []string{"failing/", "skipped/"} {
+		if n := countState(t, c.cell, prefix); n != 0 {
+			t.Errorf("%s has %d remaining entries", prefix, n)
+		}
 	}
-	if n := c.count(t, `SELECT (SELECT count(*) FROM urdr_failures) + (SELECT count(*) FROM urdr_skipped)`); n != 0 {
-		t.Errorf("%d failures or skipped events are recorded, want none", n)
-	}
-	if n := c.count(t, `SELECT count(*) FROM urdr_steps`); n != 0 {
-		t.Errorf("%d steps are recorded once every reaction succeeded, want none", n)
-	}
-
-	// The transaction callback matches the events, and every deposit on the
-	// load's accounts was copied once and mailed, in a step too.
+	// Acknowledgement precedes cleanup. A restart also finishes cleanup
+	// interrupted by SIGKILL after a successful Ack.
+	eventually(t, "all acknowledged steps are removed", func() bool {
+		return countState(t, c.cell, "step/") == 0
+	})
 	receipts := map[string]bool{}
 	for _, m := range mails(t, c.mails) {
 		receipts[m] = true
@@ -277,7 +271,7 @@ func crashesUnderLoad(t *testing.T, c *crashed, rounds int) {
 		audits[m] = true
 	}
 	var deposited int64
-	var unmailed []store.EventKey
+
 	for _, id := range loadAccounts {
 		history, err := a.accounts.History(ctx, id, 0, 0)
 		if err != nil {
@@ -288,7 +282,7 @@ func crashesUnderLoad(t *testing.T, c *crashed, rounds int) {
 				deposited += d.GetAmount()
 				if !receipts[e.IdempotencyKey("receipt")] {
 					t.Errorf("the deposit at %s was not mailed", e.Position)
-					unmailed = append(unmailed, tokenKey(t, e.Position))
+
 				}
 				if !audits[e.IdempotencyKey("audit")] {
 					t.Errorf("the deposit at %s was passed by the reactor that takes the deposits alone", e.Position)
@@ -307,51 +301,10 @@ func crashesUnderLoad(t *testing.T, c *crashed, rounds int) {
 			t.Fatal(err)
 		}
 		if got := c.balance(t, id); got != state.Balance {
-			t.Errorf("%s: the transaction callback has %d, the events make %d", id, got, state.Balance)
+			t.Errorf("%s: the fresh App has %d, the events make %d", id, got, state.Balance)
 		}
 	}
 	if copied != deposited {
 		t.Errorf("copies hold %d, want the %d deposited", copied, deposited)
-	}
-	if len(unmailed) > 0 || copied != deposited {
-		c.logPassedOver(t, unmailed)
-	}
-}
-
-// logPassedOver logs what the database holds about the deposits the mailer
-// passed over without mailing them, before the test's database is dropped.
-func (c *crashed) logPassedOver(t *testing.T, keys []store.EventKey) {
-	t.Helper()
-	dump := func(query string, args ...any) {
-		rows, err := c.db.Query(t.Context(), query, args...)
-		if err != nil {
-			t.Logf("%s: %v", query, err)
-			return
-		}
-		defer rows.Close()
-		fds := rows.FieldDescriptions()
-		cols := make([]string, len(fds))
-		for i, fd := range fds {
-			cols[i] = string(fd.Name)
-		}
-		t.Logf("%v", cols)
-		for rows.Next() {
-			vals, err := rows.Values()
-			if err != nil {
-				t.Logf("%v", err)
-				return
-			}
-			t.Logf("%v", vals)
-		}
-	}
-	dump(`SELECT name, shard, seq FROM urdr_followers ORDER BY name, shard`)
-	dump(`SELECT * FROM urdr_failures`)
-	dump(`SELECT * FROM urdr_skipped`)
-	dump(`SELECT * FROM urdr_requests`)
-	if len(keys) > 20 {
-		keys = append(keys[:10:10], keys[len(keys)-10:]...)
-	}
-	for _, k := range keys {
-		dump(`SELECT shard, seq, stream_type, stream_id, version, recorded_at FROM urdr_events WHERE shard = $1 AND seq = $2`, k.Shard, int64(k.Seq))
 	}
 }

@@ -5,14 +5,14 @@ import (
 	"errors"
 	"math"
 	"slices"
-
-	"github.com/mashiro/urdr/internal/cellatomic"
+	"time"
 
 	"connectrpc.com/connect/v2"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/mashiro/urdr"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/internal/cellatomic"
 	"github.com/mashiro/urdr/internal/cellstate"
 	"github.com/mashiro/urdr/store"
 )
@@ -142,9 +142,10 @@ func (c *cell) passedOne(ctx context.Context, r *v.PassedRequest) (*v.PassedResp
 }
 
 func (c *cell) SubscriberProgress(ctx context.Context, names []string) ([]urdr.Progress, error) {
-	rows, err := c.db.pool.Query(ctx, `SELECT n.name,sum(s.seq)::bigint,sum(s.seq-coalesce(g.checkpoint,0))::bigint,coalesce(bool_or(g.paused),false)
+	rows, err := c.db.pool.Query(ctx, `SELECT n.name,sum(s.seq)::bigint,sum(s.seq-coalesce(g.checkpoint,0))::bigint,coalesce(bool_or(g.paused),false),min(e.recorded_at)
  FROM unnest($1::text[]) WITH ORDINALITY n(name,i) CROSS JOIN urdr_shards s
  LEFT JOIN urdr_grants g ON g.name=n.name AND g.shard=s.shard
+ LEFT JOIN urdr_events e ON e.shard=s.shard AND e.seq=coalesce(g.checkpoint,0)+1
  GROUP BY n.i,n.name ORDER BY n.i`, names)
 	if err != nil {
 		return nil, storageError(err)
@@ -153,8 +154,12 @@ func (c *cell) SubscriberProgress(ctx context.Context, names []string) ([]urdr.P
 	var out []urdr.Progress
 	for rows.Next() {
 		p := urdr.Progress{Source: c.source}
-		if err := rows.Scan(&p.Name, &p.TotalEvents, &p.Behind, &p.Paused); err != nil {
+		var oldest *time.Time
+		if err := rows.Scan(&p.Name, &p.TotalEvents, &p.Behind, &p.Paused, &oldest); err != nil {
 			return nil, storageError(err)
+		}
+		if oldest != nil {
+			p.Lag = max(0, time.Since(*oldest))
 		}
 		out = append(out, p)
 	}

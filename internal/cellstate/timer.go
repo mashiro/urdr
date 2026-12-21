@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -27,6 +28,17 @@ func TimerShard(c Storage, key string) int {
 
 func dueKey(key string, next time.Time) string {
 	return fmt.Sprintf("due/%020d/%s", max(int64(0), next.UnixMicro()), key)
+}
+
+// NextAttempt returns the first time a due index entry can be claimed.
+// A malformed deadline forces a read instead of suppressing work.
+func NextAttempt(key string) time.Time {
+	stamp, _, ok := strings.Cut(strings.TrimPrefix(key, "due/"), "/")
+	micros, err := strconv.ParseInt(stamp, 10, 64)
+	if !ok || err != nil {
+		return time.Time{}
+	}
+	return time.UnixMicro(micros)
 }
 
 func writeTimer(ctx context.Context, c Storage, j int, key string, n int64, old, next Timer, changes ...*v.StateChange) error {
@@ -169,16 +181,18 @@ func Schedules(ctx context.Context, c Storage, f store.ScheduleFilter) ([]store.
 
 // FireDue leases each ready timer before dispatch and conditionally clears
 // or backs it off. A concurrent replacement always wins over completion.
-func FireDue(ctx context.Context, c Storage, j int, fire func(store.Scheduled) bool) error {
-	entries, err := Scan(ctx, c, j, "due/", "", 100)
+func FireDue(ctx context.Context, c Storage, j int, poller string, observe func(int), fire func(store.Scheduled) bool) error {
+	entries, err := scan(ctx, c, j, "due/", "", 100, poller)
 	if err != nil {
 		return err
 	}
 	end := dueKey("~", time.Now())
-	for _, e := range entries {
-		if e.GetKey() > end {
-			return nil
-		}
+	ready := 0
+	for ready < len(entries) && entries[ready].GetKey() <= end {
+		ready++
+	}
+	observe(ready)
+	for _, e := range entries[:ready] {
 		_, key, ok := strings.Cut(strings.TrimPrefix(e.GetKey(), "due/"), "/")
 		if !ok {
 			return connect.NewError(connect.CodeDataLoss, "invalid due index")

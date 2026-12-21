@@ -50,7 +50,7 @@ func (b basicTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 func TestStandaloneAuthenticatesTheOperatorsAndTheViewers(t *testing.T) {
 	t.Parallel()
 	ctx := awaitCtx(t)
-	f := newCellFixture(t)
+	f := newFixture(t)
 	ledger, _ := f.unluckyLedger(t)
 	run(t, f.app)
 	auth, err := admin.BasicAuth(htpasswd(t, "alice"), htpasswd(t, "bob"))
@@ -166,7 +166,7 @@ func TestStandalonePanicsOnAuthItCannotUse(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f := newCellFixture(t)
+	f := newFixture(t)
 	for name, fn := range map[string]func(){
 		"an actor": func() { admin.Standalone(f.cell, admin.WithAuth(auth), admin.WithActor("ops")) },
 		"zero":     func() { admin.WithAuth(admin.Auth{}) },

@@ -10,15 +10,12 @@ user renames and completes.
   bearer-token check.
 - `cmd/server/`: the server, set up from environment variables.
 
-Single-stream command bindings also accept streams registered on a
-connected App created with `urdr.ConnectClient`. This starter uses embedded PostgreSQL and
-a recorded reaction. For an application that selects PostgreSQL or
+This starter opens a PostgreSQL Cell for its commands, recorded reaction
+and admin server. For an application that selects PostgreSQL or
 FoundationDB at startup, see the [backend example](https://github.com/mashiro/urdr/blob/main/docs/API.md#choosing-a-database-at-startup).
-This starter runs on PostgreSQL only: its recorded reaction (`ReactTo`)
-and `AdminServer` are among the features a FoundationDB App lacks. On
-FoundationDB, register the task stream and commands on the returned App
-and use an observer for notifications.
-On a connected App, keep using Execute unless the decision is pure and
+Both support the same handlers. To use a storage server, pass the Cell
+returned by `urdr.Connect` to `urdr.New`.
+Keep using Execute unless the decision is pure and
 safe to discard on replay. See [ExecuteSpeculative](https://github.com/mashiro/urdr/blob/main/docs/API.md#speculative-execution).
 
 ## Setting up

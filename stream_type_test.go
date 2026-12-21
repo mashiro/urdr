@@ -14,7 +14,7 @@ import (
 // A stream type the cluster does not serve panics with both the type and
 // the types served.
 func TestStreamTypeMismatchNamesTypes(t *testing.T) {
-	app := urdr.ConnectClient(urdrtest.NewCluster("cart", "order"))
+	app := urdr.New(urdrtest.NewCluster("cart", "order"))
 	defer func() {
 		msg := fmt.Sprint(recover())
 		if !strings.Contains(msg, `"task"`) || !strings.Contains(msg, `["cart" "order"]`) {

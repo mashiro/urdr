@@ -4,16 +4,12 @@ package urdr_test
 
 import (
 	"context"
-	"net/url"
-	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/mashiro/urdr"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
-	"github.com/mashiro/urdr/store/postgres"
-	"github.com/mashiro/urdr/store/postgres/postgrestest"
 	"github.com/mashiro/urdr/urdrtest"
 )
 
@@ -30,7 +26,7 @@ func (c *beforeAck) Ack(ctx context.Context, r *v.AckRequest) (*v.AckResponse, e
 }
 
 func crashCellApp(c urdr.Cell, path string) (*fixture, *urdr.Reactor) {
-	f := accountFixture(nil, nil, urdr.ConnectClient(c))
+	f := accountFixture(nil, nil, urdr.New(c))
 	mailer := urdr.NewReactor(f.app, "mailer")
 	urdr.React(mailer, f.accounts, func(ctx context.Context, r urdr.Reaction[*testv1.AccountEvent]) error {
 		if r.ID != "a" {
@@ -47,22 +43,8 @@ func crashCellApp(c urdr.Cell, path string) (*fixture, *urdr.Reactor) {
 func crashCellBeforeAck(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
 	defer cancel()
-	db := postgrestest.Pool(t)
-	u, err := url.Parse(db.Config().ConnString())
-	if err != nil {
-		t.Fatal(err)
-	}
-	u.Path = "/" + db.Config().ConnConfig.Database
-	c, err := postgres.NewCell(ctx, db, []string{"account"}, postgres.WithShards(4))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() {
-		if err := c.Close(); err != nil {
-			t.Error(err)
-		}
-	}()
-	child := &crashed{dsn: u.String(), mails: filepath.Join(t.TempDir(), "mail")}
+	child := newCrashed(t)
+	c := child.cell
 	f, mailer := crashCellApp(c, child.mails)
 	if err := f.app.Migrate(ctx); err != nil {
 		t.Fatal(err)

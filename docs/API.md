@@ -32,9 +32,8 @@ Design rules:
   files stay plain `proto3`.
 - **Application storage**: use typed events to maintain your own indexes.
   urdr manages delivery progress. The handler owns persistence and receipts.
-  sharded log (default 64 shards) with per-shard contiguous sequences
-  `(shard, seq)`. Commands return a compact string consistency `Token`
-  scoped to the database source instead of a global monotonic counter.
+- **Storage**. Each App runs on one Cell with a sharded event log. Preserve
+  each source-scoped position and consistency token as an opaque string.
 
 ## 1. Proto
 
@@ -251,8 +250,8 @@ Pass the entire token to `Await`.
   retries under an optional client-supplied command ID; replays accepted results
   and recorded rejections. The deterministic protobuf payload hash excludes the
   command-ID field. Reusing an ID with a different payload on the same
-  owner returns `InvalidArgument`. On a connected App,
-  always retry with the same stream ID. Generated bindings supply both accessors. Outcomes created
+  first stream returns `InvalidArgument`. Always retry with the same ordered
+  stream IDs. Generated bindings supply both accessors. Outcomes created
   before payload hashing cannot safely match new requests; no compatibility
   fallback is provided.
 - `urdr.WithExpectedVersion(func(C) uint64)`: rejects with `Aborted` (not
@@ -260,7 +259,7 @@ Pass the entire token to `Await`.
   expected version. For `Send`/scheduled commands, returns
   `FailedPrecondition` (recorded).
 - `urdr.WithNewID[C](urdr.NewID)`: generates a UUIDv7 stream ID when the
-  request's stream ID is empty. Retryable commands on a connected App require an explicit ID.
+  request's stream ID is empty. A command ID makes that choice deterministic.
 - `urdr.WithAuthorization(func(context.Context, C) *connect.Error)`:
   checked on every attempt — including retries of recorded outcomes and
   before `expected_version` checks — so unauthorized callers never learn
@@ -304,7 +303,7 @@ can cause redelivery.
 ### Speculative execution
 
 `cmd.ExecuteSpeculative(ctx, req)` can save a lookup for an identified
-single-stream command on a connected App. Use it only when the decision
+single-stream command on an App. Use it only when the decision
 is pure, accepts a possibly empty or stale state, and can be discarded
 even for a duplicate. Authorization still runs. The server checks the
 command identity, payload and expected stream version before appending.
@@ -312,7 +311,7 @@ A conflict triggers a lookup and a fresh fold. A replay returns the
 recorded result. Keep side effects in observers.
 
 Use a stable command ID. Without a request hash or state cache, with an
-input loader or expected-version accessor, or on a local App, this follows
+input loader or expected-version accessor, this follows
 `Execute`. Generated bindings and normal RPC calls continue to use
 `Execute` by default.
 
@@ -464,8 +463,8 @@ read the actor with `urdr.ActorFrom(ctx)`.
 ## 6. Reacting to events
 
 A reactor runs side effects and sends/schedules follow-up commands in the
-background, sharded across the PostgreSQL event log (default
-`min(shards, 8)` worker groups; configure with `urdr.WithWorkers(n)`):
+background. Each subscriber runs one Pull loop per App by default.
+Set `urdr.WithWorkers(n)` to change the number of loops.
 
 ```go
 fulfilment := urdr.NewReactor(app, "fulfilment",
@@ -497,18 +496,12 @@ urdr.ReactTo(fulfilment, orders, (*orderv1.OrderEvent).GetPlaced,
   of the stream's events, the one its accessor returns, and `urdr.React` a
   handler of every case. A reactor passes the events none of its handlers
   takes: its position moves past them, `Await` returns for them, and no
-  handler runs. Those its own process appended it passes in one statement,
-  without a round. It passes none of a stream type
-  that has an upcaster, which may give a stored event another case. An
-  accessor that is another function takes the cases whose message is of the
-  type it returns, and those it returns a message for when the event holds
-  the case's empty message; every case when there is none.
+  handler runs. Registered upcasters run before event selection.
 - **Idempotency & steps**: `r.IdempotencyKey(effect)` derives a
   deterministic UUID from `(run_id, stream_type, stream_id, version, effect)`.
   `urdr.Step` and `urdr.StepResult` record completed side effects in
-  `urdr_steps` keyed by `(reactor, shard, seq, step_name)` so retries do
-  not repeat completed effects; steps are deleted when the reaction
-  commits its shard progress.
+  Cell state keyed by reactor, event position and step name. A retry reuses a
+  saved result. Cleanup follows Ack. Skips retain steps until retried.
 - **Commands & timers**: `cmd.Send(ctx, r, req)` returns
   `(result, rejected, err)` with a deterministic idempotency key derived
   from `(reactor, event position, ordinal)`. `cmd.SendAccepted(ctx, r, req)` returns
@@ -516,19 +509,15 @@ urdr.ReactTo(fulfilment, orders, (*orderv1.OrderEvent).GetPlaced,
   recorded under that key and a retry would get it again, so it comes back
   as a `urdr.Skip` error carrying the `*connect.Error` and the reactor
   gives up on the event. `cmd.Schedule(ctx, r, timerID, due, req)`
-  and `cmd.Cancel(ctx, r, timerID)` manage per-reactor timers atomically
-  with shard progress. Requests outside a reactor use
+  and `cmd.Cancel(ctx, r, timerID)` manage per-reactor timers. Each change
+  is recorded before Ack. Requests outside a reactor use
   `cmd.ScheduleAt(ctx, key, due, req)` and `cmd.Unschedule(ctx, key)`.
 - **Failure handling & operations**:
-  - Return `urdr.Skip(err)` to give up on an event immediately on a direct
-    store (on a connected App via `urdr.ConnectClient`,
-    `urdr.Skip` is treated as a regular delivery error and retried without
-    acking because `ClusterService` has no skip table).
-  - `WithGiveUpAfter(d)` automatically skips an event after failing for
-    `d` (panics on a connected App).
-  - `reactor.Pause(ctx)` / `reactor.Resume(ctx)` pause/resume across all
-    processes. Another process reacts to the events it appends itself until
-    the notice of the pause reaches it, at the latest by its next poll.
+  - Return `urdr.Skip(err)` to durably skip an event and continue delivery.
+  - `WithGiveUpAfter(d)` automatically skips after the failure persists for
+    `d`. The skip and its operator record commit together.
+  - `reactor.Pause(ctx)` / `reactor.Resume(ctx)` stop and resume new grants
+    across all processes. An outstanding grant may still finish and Ack.
   - `reactor.SkipFailed(ctx, position)` skips the event at `Progress.Failing` (`""`
     skips the first failing shard).
   - `page, next, err := reactor.Skipped(ctx, after, limit)` lists skipped
@@ -591,11 +580,11 @@ urdr.ReactTo(fulfilment, orders, (*orderv1.OrderEvent).GetPlaced,
   event cases on every read (commands, queries,
   reactors, subscriptions) while leaving stored bytes immutable.
 - **Snapshots**: `stream.SnapshotEvery(n, stateVersion)` persists state
-  every `n` versions so `LoadFromSnapshot` loads the latest snapshot and
-  tail events in 1 round trip. The command whose events pass a multiple
-  of `n` stores the snapshot with them, in the append's round trip. The
-  state cache keeps the latest snapshot and the events after it, so a
-  process's next command on the stream reads neither. Optional `stream.SnapshotWith(marshal, unmarshal)`
+  when a command crosses a multiple of `n`. The snapshot commits with
+  the events. A history read can return the latest matching snapshot
+  and a page of subsequent events. Commands can reuse a cached prefix
+  and load only the remaining pages.
+  Optional `stream.SnapshotWith(marshal, unmarshal)`
   replaces the default JSON encoding. Bump `stateVersion` whenever the
   state type, encoding, or upcaster changes.
 
@@ -634,14 +623,15 @@ urdr.ReactTo(fulfilment, orders, (*orderv1.OrderEvent).GetPlaced,
 ## 10. The application & Testing
 
 ```go
-pool, err := pgxpool.New(ctx, os.Getenv("DATABASE_URL"))
-s := postgres.New(pool,
-	postgres.WithShards(64),               // default 64
-	postgres.WithOutcomeRetention(7*24*time.Hour), // default forever
-	postgres.WithSignal(urdrredis.Signal(rc)), // optional Redis pub/sub
-	postgres.WithLeases(urdrredis.Leases(rc)), // optional Redis leases
+cell, err := postgres.OpenCell(ctx, os.Getenv("DATABASE_URL"), []string{"cart"},
+    postgres.WithShards(64),
+    postgres.WithOutcomeRetention(7*24*time.Hour),
 )
-app := urdr.New(s,
+if err != nil {
+    return err
+}
+defer cell.Close()
+app := urdr.New(cell,
 	urdr.WithExtensions(otel.New(otel.WithServiceName("cart"))),
 	urdr.WithMaxAttempts(5),
 	urdr.WithStateCache(64<<20),
@@ -661,10 +651,9 @@ app := urdr.New(s,
 - `app.Close()` (an `io.Closer`) stops the App and releases what it
   owns. It ends the contexts of running `Run` and `Serve` calls, waits for
   them to return, stops the status metrics and closes what
-  `urdr.WithCloser(c)` handed to it, in reverse order. The App closes only
-  what it opened: a store passed to `urdr.New` and a client passed to
-  `urdr.Connect` or `urdr.ConnectClient` stay the caller's, to close after
-  `app.Close()`. An App from `backend` owns the storage it opened
+  `urdr.WithCloser(c)` handed to it, in reverse order. The caller closes
+  a Cell passed to `urdr.New` after `app.Close()`, unless ownership was
+  transferred with `WithCloser`. An App from `backend` owns its storage
   ([Choosing a database at startup](#choosing-a-database-at-startup)).
   The first call returns the closers' errors joined; later calls wait for
   it and return nil, as `sql.DB.Close` does. Afterwards `Run` returns at
@@ -674,22 +663,9 @@ app := urdr.New(s,
   error wrapping `fs.ErrInvalid`.
 - **PostgreSQL options (`store/postgres`)**:
   - `postgres.WithShards(n)` (default 64)
-  - `postgres.WithOutcomeRetention(d)` keeps explicit command outcomes for
-    `d` (default forever). Apps on the store pass it to every command and purge what expired.
-  - `postgres.WithCheckpointWriters(n)` limits concurrent checkpoint-only
-    transactions per reactor in this store, including individual retries.
-    Omit it or pass zero to use `ceil(GOMAXPROCS / 4)`. A positive value
-    fixes the limit. Both modes respect the pool's maximum connection
-    count. Negative values panic. This setting is independent of
-    `urdr.WithWorkers`, which controls shard assignments.
-  - `postgres.WithSignal(coord.Signal)` (optional; defaults to in-proc +
-    shard/control-table polling)
-  - `postgres.WithLeases(coord.Leases)` (optional; defaults to row-based
-    `urdr_leases`)
-  - `postgres.WithLeaseTTL(d)` (default 15s)
-  - `postgres.WithPollInterval(d)` (default 100ms)
-  - `postgres.Pool(s)` and `postgres.Tx(tx)` unwrap `*pgxpool.Pool` and
-    `pgx.Tx` for raw SQL escape hatches.
+  - `postgres.WithOutcomeRetention(d)` retains explicit command IDs forever
+    by default. Positive durations below ten seconds round up to ten seconds.
+    Internal results expire after one hour or the shorter configured duration.
 
 ### Testing
 
@@ -701,19 +677,20 @@ app := urdr.New(s,
   `urdrtest.React` with `urdrtest.Rejecting`, `urdrtest.Recorded`,
   `urdrtest.RecordedResult`, `urdrtest.Sent`, `urdrtest.ThenSent`,
   `urdrtest.Scheduled`, `urdrtest.Canceled`.
-- **Connected / FoundationDB app tests (no database or cgo)**:
-  `urdrtest.NewCluster("cart", "order")` creates an in-memory
-  `urdr.Cell` that you pass to
-  `urdr.ConnectClient`. Commands, snapshots, `History`, `HistoryBefore`,
+- **App tests without an event database or cgo**. Pass
+  `urdrtest.NewCluster("cart", "order")` to `urdr.New`. To configure retention
+  and log width use `urdrtest.NewClusterWithOptions(urdrtest.ClusterOptions{
+  Shards: 4, OutcomeRetention: time.Minute}, "cart", "order")`.
+  Commands, snapshots, `History`, `HistoryBefore`,
   `Replay`, `Observe`, `ObserveTo`, `ObserveBatch`, `Await`, `App.Status`,
   `urdrtest.Run(t, app)`, and `urdrtest.Settle(t, app)` all run in-process.
 - **PostgreSQL integration tests**:
-  `postgrestest.Open(t)` or `postgrestest.Pool(t)` (package
+  `postgrestest.Open(t, "cart")` or `postgrestest.Pool(t)` (package
   `store/postgres/postgrestest`) creates an isolated PostgreSQL
   database per test on `URDR_TEST_POSTGRES_URL` and drops it in
   `t.Cleanup`. Use `urdrtest.Run(t, app)` and `urdrtest.Settle(t, app)`
   instead of sleeping. Use `redistest.Client(t)` + `redistest.Prefix(t)`
-  for Redis coordination/publish tests.
+  for Redis publisher tests.
 
 ## 11. What the compiler checks
 
@@ -731,21 +708,18 @@ app := urdr.New(s,
 
 One Go module: `github.com/mashiro/urdr`. Heavy dependencies (`pgx/v5`,
 `go-redis`, `franz-go`, OpenTelemetry SDK) live only in the packages that
-need them — never in `urdr`, `store`, `coord`, or `publish`.
+need them — never in `urdr`, `store` or `publish`.
 
 | Package | Contents |
 | --- | --- |
-| `github.com/mashiro/urdr` | Core CQRS + ES API: `App`, `Stream`, `Command`, `Observe`, `ObserveTo`, `ObserveBatch`, `Cell`, `CellSetup`, `CellSubscribers`, `CellInspect`, `CellState`, `CellAtomic`, `Connect`, `ConnectClient`, `ClusterClient`, `ClusterStatus`, `Unique`, `UniqueTx`, `Reactor`, `Relay`, `StateQuery`, `AwaitQuery`, `Awaiter`, `Paginate`, `ServeEvents`, `Expose`, `Authorized`, `AdminServer`, `WithCloser`, `ErrClosed` |
-| `github.com/mashiro/urdr/store` | Adapter contract: `Store`, `Database`, `Events`, `Uniques`, `Log`, `Followers`, `Steps`, `Overview`, `Timers`, `RequestQueue`, `Notices`, `Tx`, `EventKey`, `Cursor`, `TokenFor` |
-| `github.com/mashiro/urdr/store/postgres` | PostgreSQL native adapter (`pgx/v5`): `Open`, `New`, `Store`, `Option`, `WithShards`, `WithOutcomeRetention`, `WithCheckpointWriters`, `WithSignal`, `WithLeases`, `WithLeaseTTL`, `WithPollInterval`, `Pool`, `Tx` |
+| `github.com/mashiro/urdr` | Core CQRS + ES API: `App`, `Stream`, `Command`, `Observe`, `ObserveTo`, `ObserveBatch`, `Cell`, `CellSetup`, `CellSubscribers`, `CellInspect`, `CellState`, `CellAtomic`, `Connect`, `Unique`, `UniqueTx`, `Reactor`, `Relay`, `StateQuery`, `AwaitQuery`, `Awaiter`, `Paginate`, `ServeEvents`, `Expose`, `Authorized`, `AdminServer`, `WithCloser`, `ErrClosed` |
+| `github.com/mashiro/urdr/store` | Values shared by adapters including `StreamRef`, `Record`, `UniqueOp` and position helpers |
+| `github.com/mashiro/urdr/store/postgres` | PostgreSQL Cell (`pgx/v5`) with `OpenCell`, `NewCell`, `Option`, `WithShards`, `WithOutcomeRetention` |
 | `github.com/mashiro/urdr/store/foundationdb` | FoundationDB cluster client (`-tags=fdb`, cgo): `Open`, `OpenWithOptions`; its `Option`s build in every build |
 | `github.com/mashiro/urdr/backend` | Opening an App on a database chosen at startup: `Opener`, `Postgres`, `FoundationDB` |
 | `github.com/mashiro/urdr/store/postgres/postgrestest` | Isolated per-test PostgreSQL database helper: `Open`, `Pool`, `URL` |
-| `github.com/mashiro/urdr/store/storetest` | Store contract test suite: `TestStore`, `Harness` |
-| `github.com/mashiro/urdr/coord` | Coordination contract: `Signal`, `Leases`, `Lease`, `Notice` |
-| `github.com/mashiro/urdr/coord/redis` | Redis `Signal` and `Leases` (`go-redis/v9`) |
-| `github.com/mashiro/urdr/coord/redis/redistest` | Per-test Redis helper |
-| `github.com/mashiro/urdr/coord/coordtest` | Coordination contract tests and fault injectors |
+| `github.com/mashiro/urdr/celltest` | Cell contract suite (`Run`) |
+| `github.com/mashiro/urdr/publish/redis/redistest` | Per-test Redis helper |
 | `github.com/mashiro/urdr/publish` | Broker publisher contract: `Publisher`, `Message`, `Header` |
 | `github.com/mashiro/urdr/publish/kafka` | Kafka `Publisher` (`franz-go`) |
 | `github.com/mashiro/urdr/publish/redis` | Redis Streams `Publisher` (`go-redis/v9`) |
@@ -762,89 +736,42 @@ need them — never in `urdr`, `store`, `coord`, or `publish`.
 | `github.com/mashiro/urdr/examples/cart` | Shopping-cart example application |
 | `github.com/mashiro/urdr/examples/starter` | Generated `urdr new` starter application |
 | `github.com/mashiro/urdr/examples/backend` | Server choosing PostgreSQL or FoundationDB at startup |
-| `github.com/mashiro/urdr/tests` | Integration, crash, outage, and benchmark suite on PostgreSQL |
+| `github.com/mashiro/urdr/tests` | Integration suite across Cells, PostgreSQL crash tests and benchmarks |
 
 ## 13. The adapter contract
 
-`store.Store` is composed of focused interfaces: `Database`, `Events`,
-`Uniques`, `Log`, `Followers`, `Steps`, `Overview`,
-`Timers`, `RequestQueue`, and `Notices`.
+A Cell combines a sharded event log, command outcomes, conditional state,
+subscriber grants and inspection. The operational methods use the generated
+[storage messages](../proto/urdr/v1/cluster.proto). Run `celltest.Run(t, cell)`
+on a fresh Cell and the application suite in `tests/` for each adapter.
 
-Key invariants every adapter satisfies (verified by `store/storetest`):
+- A stream belongs to one shard. Positions increase within a shard and
+  identify their source. PostgreSQL allocates contiguous sequences.
+  FoundationDB assigns versionstamps. Neither supplies a global event order.
+- A decision checks each stream's expected version and deletion marker,
+  commits events, unique changes and snapshots together, and saves the
+  resulting versions and token or the structured rejection. A repeated ID
+  recovers that outcome. The first stream owns the ID for a pair.
+- A lookup miss may include a history page after the cached prefix.
+  A snapshot is usable only with the requested state version. Reading a
+  replayed result pins the fold to the original versions.
+- State entries have versions. One conditional write applies a list of
+  changes on one shard together. A missing entry has version zero. Step
+  results, timers, skips, failures and operator requests use these entries.
+- A timer and its due index change together. The last change survives
+  cancellation and firing. Compare event positions within a shard and use
+  recorded time across shards, where clock skew matters.
+- Each subscriber can hold one current grant per shard. Ack advances the
+  entire grant. If a worker disappears, another can pull the work after
+  expiry. Renewals are bounded. A pause prevents new grants. Progress reads
+  report the total, unacknowledged count, age of the oldest unread event
+  and pause state.
+- Inspection pages follow storage order. Use the supplied cursor and avoid
+  ordering stream IDs across pages. Replay captures each shard's end and
+  reads through those positions without advancing a live subscriber.
 
-- **Sharded gap-free sequences**: `ShardCount()` logical shards
-  (`ShardOf(ref)`), with per-shard contiguous sequences assigned inside
-  `Append`'s `SERIALIZABLE` transaction so readers never skip or reorder
-  within a shard.
-- **Atomic command commit**: `Append` atomically checks deleted streams,
-  expected versions, and `Outcome.Key` deduplication; increments shard
-  sequences; inserts events; applies `Uniques` and any
-  raw SQL callback on `store.Tx`; stores `Snapshots`; and records
-  `Outcome` with its compact consistency `Token`. A store may call the
-  callback before the append is confirmed, with records whose `Seq` is 0,
-  so that what it executes travels with the append; a callback that needs
-  the sequences returns `store.ErrUnconfirmed` and is called again, and the
-  callback of an append without an event is called only once it is
-  confirmed. Whenever it is called, what it executes is stored with the
-  events or not at all.
-- **Outcome retention**: `OutcomeRetention()` is the store's configured
-  retention. urdr passes it to `Append`, `Reject`, `Outcome` and `Purge`.
-- **Rejections**: `Reject(ctx, outcome, at, retention)` records a rejected
-  command under its key, on the condition that the streams in `at` are at
-  the versions given: a rejection decided on a state the process kept is
-  recorded only if that state is still the stream's (`ErrVersionConflict`
-  otherwise), and a key already taken answers with its recorded outcome
-  (`*store.DuplicateCommandError`).
-- **Two times**: a `Record` has `RecordedAt`, the appending process's
-  clock, and `StoredAt`, the store's at the append. `StoredAt` orders what
-  has no sequence to go by: the shard heads `ReadAfter` merges and a
-  timer's changes by events of different shards (`TimerChange.StoredAt`).
-- **Sharded followers**: `BehindShards`, `ReactShard`,
-  `Reached(ctx, name, token)`, `Progress`, `Pause`/`Unpause`,
-  `ReportFailure`/`Failures`, `SkipReaction`/`Skipped`,
-  `RetryReaction`, and `AcquireLease`. What a reaction records
-  with its progress (`Skip`, `ChangeTimer`, `ForgetSteps`) it writes through
-  a `store.Writer`, which executes and reads nothing, so that a store can
-  send the statements with the progress and its commit. `ReactShard` gives
-  the reaction the steps recorded for the events it read. `ReactRecords`
-  is the round for events the caller has, as an append returned them,
-  from the position it gives: it reads nothing, and records progress as
-  `ReactShard` does. `Append` returns its events as a read does, with the
-  time the store gave them (`Record.StoredAt`). `PassShard`
-  moves a reactor's position from one given to another with no reaction,
-  for a caller that knows the events between and that the reactor reacts
-  to none.
-- **1-RT snapshot loading**: `LoadFromSnapshot` returns the latest
-  snapshot and all subsequent events in a single round trip.
-- **Transient retries**: `store/postgres` automatically retries
-  PostgreSQL `SERIALIZABLE` conflicts (`SQLSTATE 40001`) with jittered
-  backoff inside every transaction.
-
-
-### Follower placement and progress snapshots
-
-Direct database connections default to `min(shards, 8)` lease groups.
-`WithWorkers(n)` sets the group budget across all processes.
-Processes running the same follower and group count register membership,
-rebalance groups, and retain SQL or Redis leases for exclusion. More processes
-than groups do not add follower parallelism. Use consistent group counts across
-a deployment; serializable transactions remain authoritative during transitions.
-
-`store.Followers.AdvanceShards` applies a bounded, sorted multi-shard batch in
-one transaction, and reports whether the shards may have events after the
-batch's. Callbacks may run again after rollback and must keep writes in
-the supplied transaction. `AdvanceShard` remains the per-shard failure-isolation
-path; it applied fewer events than its limit when the shard had no more. `HeartbeatWorker` registers expiring placement hints, and
-`FollowerPositions` returns shard heads and committed follower positions, and
-whether the follower is paused, in one snapshot for only the requested shards.
-Unknown shards are omitted. The engine
-coalesces concurrent worker progress checks and queued await reads without
-retaining results for later callers; each token retains its own unknown-position
-and cancellation semantics.
-
-`Log.ReadAfter` preserves increasing sequences within each shard. It chooses
-among shard heads by event time, but does not promise global timestamp order:
-wall clocks and concurrent transaction serialization can disagree.
+See [Independent storage service](#independent-storage-service) for the
+configuration handshake, position functions and RPC behavior.
 
 ## Application-owned read models
 
@@ -904,8 +831,7 @@ A handler can combine concurrent calls into a destination transaction
 when their effects are independent. The [load application](../tests/load/server.go)
 combines queued SKU increments across shards. It deduplicates positions
 within the transaction and against earlier receipts. Each caller waits for
-commit. Keep separate queues for unrelated destinations. The PostgreSQL
-store groups checkpoint writes independently of the handler.
+commit. Keep separate queues for unrelated destinations. Acknowledgement follows the handler's commit.
 
 Use `carts.ReplayBatch(ctx, apply)` for a bounded
 rebuild into a separate index. The application decides when to switch reads.
@@ -988,7 +914,7 @@ if err != nil {
     return err
 }
 defer cell.Close()
-app := urdr.ConnectClient(cell, opts...)
+app := urdr.New(cell, opts...)
 ```
 
 A nil HTTP client selects the default client. Connect fetches the stream types
@@ -998,15 +924,19 @@ and observers on the App, then use `app.Run(ctx)`. Call `app.Check(ctx)` for
 readiness. Over HTTP, `Migrate` checks the original configuration and
 readiness. Schema changes run only on the server.
 
-`urdr.Cell` combines `ClusterClient`, `ClusterStatus`, `io.Closer`, `CellSetup`,
-`CellSubscribers`, `CellInspect`, `CellState` and `CellAtomic`.
+`urdr.Cell` embeds `urdrv1connect.ClusterServiceClient`, `io.Closer`, `CellSetup`,
+`CellSubscribers`, `CellInspect`, `CellState` and `CellAtomic`. It also exposes
+`StreamTypes`, `Check` and `SubscriberProgress`.
 `CommitAtomic` accepts one or two decisions with a common command identity
 and optional unique changes. `LookupAtomic` recovers the versions, token
 or rejection before an App reloads external inputs or repeats a decision.
 `LookupUnique` returns the stream type and ID of a claim owner.
 `GetState` reads keys in request order, with version zero for absence.
 `ScanState` reads a prefix on one shard in byte order, starting after a
-key. `ApplyState` checks and applies a list of changes on one shard in
+key. Only workers set `poller` on the first page of a due or pending queue.
+A worker can receive an empty page while waiting for a deadline, a change
+or another worker's lease to expire. Omit the hint for an exact read.
+`ApplyState` checks and applies a list of changes on one shard in
 order, committing all or none. A condition of -1 accepts any version.
 Failure and skip updates also check the subscriber generation read with
 the batch. A pause or resume advances that generation and records the
@@ -1033,7 +963,7 @@ send the latest events first. `ServeEvents` uses audited replay to deliver
 events to external consumers. Restrict the storage endpoint to trusted
 clients. Operator reads can access the log during a delivery audit halt.
 
-A connected App runs one Pull loop per active observer by default.
+An App runs one Pull loop per active observer by default.
 Use `urdr.NewReactor(app, "reports", urdr.WithWorkers(2))` to run two
 loops for that subscriber in each App. The handler and its dependencies
 must support concurrent calls. Each loop finishes one batch and waits for
@@ -1042,12 +972,10 @@ its Ack before pulling again. While a slow handler runs, the client periodically
 up to the five-minute maximum grant age, and cancels the batch context if
 renewal aborts or reaches the deadline or maximum duration. The server
 assigns available shards.
-Different shards can finish in either order. A Cell retries a failed
-grant from the first event. Explicit `urdr.Skip` and `WithGiveUpAfter`
+Different shards can finish in either order. A failure or lost grant permits
+redelivery from the beginning of that grant. Explicit `urdr.Skip` and `WithGiveUpAfter`
 record a durable skip, allowing the rest of the grant to proceed.
-Use `Retry` to run a skipped reaction again. A client implementing only
-the original `ClusterService` lacks this state service. It leaves failed
-grants unacknowledged until lease expiry.
+Use `Retry` to run a skipped reaction again.
 
 Use the complete `Delivery.Position` for receipt keys. The
 [FoundationDB client](FOUNDATIONDB.md)
@@ -1055,10 +983,8 @@ returns a scoped opaque position. Use `Envelope.Position` in history and reactio
 
 Supply stable stream IDs and command IDs for caller retries. Without an
 ID, only retries inside the current call share a generated ID marked
-`ephemeral_outcome`; the FoundationDB client prunes ephemeral outcomes older than one hour in bounded
-background batches and honors optional outcome retention
-(`foundationdb.OpenWithOptions(..., foundationdb.WithOutcomeRetention(d))`
-for FoundationDB) for explicit keys. Once an outcome expires, a subsequent
+`ephemeral_outcome`. Its lifetime is the shorter of one hour and the configured
+retention. Once an outcome expires, a subsequent
 retry or redelivery with the same command ID executes the command again, so
 size explicit retention above the longest retry and redelivery window. The
 request fingerprint excludes the ID.
@@ -1085,28 +1011,21 @@ pages through the same version. When the prefix changes or the server
 omits the page, the client calls `ReadHistory`. The experimental FDB
 Gateway supplies pages.
 
-`State` / `StateAt` read the current state or a particular version. Connected
-Apps support `History`, `HistoryBefore`, `Replay`, `ReplayBatch`, `Observe`,
+`State` / `StateAt` read the current state or a particular version. Apps
+support `History`, `HistoryBefore`, `Replay`, `ReplayBatch`, `Observe`,
 `ObserveTo`, `ObserveBatch`, broker relays (`NewRelay`, `Publish`,
 `Relay.Await`), idempotent saga follow-ups (`Delivery.EffectKey`,
-`Command.SendDelivery`, `RemoteCommand.SendDelivery`), and `Await` (plus
-`App.Status`, `urdrtest.Settle`, and OpenTelemetry lag metrics when the
-`ClusterClient` implements `urdr.ClusterStatus`, such as FoundationDB and
-`urdrtest.NewCluster`).
-A full `Cell` also supports administration, reactions, steps, scheduled
+`Command.SendDelivery`, `RemoteCommand.SendDelivery`), and `Await`.
+`App.Status`, `urdrtest.Settle` and OpenTelemetry lag metrics read each
+subscriber's progress. A Cell supports administration, reactions, steps,
 commands, timers, unique claims and commands on any two streams of that Cell. Use a new
 subscriber name to consume the log from the beginning.
 
-### In-process cluster clients
+### In-process Cells
 
-`urdr.ConnectClient(client, opts...)` accepts a caller-owned `urdr.ClusterClient`.
-It embeds the generated `urdrv1connect.ClusterServiceClient` and adds
-`StreamTypes() []string` and `Check(context.Context) error`. Clients that also
-implement `urdr.ClusterStatus` (`SubscriberProgress`) enable `App.Status`,
-`urdrtest.Settle`, and OpenTelemetry `urdr.lag.events` / `urdr.stopped` metrics. Register any
-of the advertised types on the same App. An undeclared type panics.
-Requests and records carry both `stream_type` and `stream_id`. Each command
-still targets one stream. See the
+`urdr.New(cell, opts...)` accepts a caller-owned Cell. Register streams
+from `cell.StreamTypes()` on the App. An undeclared type is refused.
+Requests and records carry both `stream_type` and `stream_id`. See the
 [FoundationDB example](FOUNDATIONDB.md) for
 `foundationdb.Open(clusterFile, domain, source, shards, streamTypes...)`.
 
@@ -1124,9 +1043,7 @@ type Opener interface {
 ```
 
 The [server example](../examples/backend/cmd/server/main.go) chooses with
-a switch. The code after `Open` uses only features both databases have;
-FoundationDB lacks several (see the list below), so an application that
-uses them runs on PostgreSQL only:
+a switch. The same handlers run on both databases.
 
 ```go
 func chooseBackend(name string) (backend.Opener, error) {
@@ -1134,6 +1051,7 @@ func chooseBackend(name string) (backend.Opener, error) {
     case "postgres":
         return backend.Postgres{
             ConnString: os.Getenv("DATABASE_URL"),
+            StreamTypes: []string{"task"},
             Options:    []postgres.Option{postgres.WithOutcomeRetention(retention)},
         }, nil
     case "foundationdb":
@@ -1169,20 +1087,19 @@ wrapping `errors.ErrUnsupported`, which `errors.Is` detects. A build
 without the tag needs neither cgo nor the FoundationDB binding, so
 `CGO_ENABLED=0` builds work.
 
-Use `OpenCell` for a storage server or to pass a cell to `urdr.ConnectClient`.
+Use `OpenCell` for a storage server or to pass a cell to `urdr.New`.
 It opens and initializes storage, returning a caller-owned cell. Close it
 after stopping its clients and handlers. PostgreSQL closes its pool.
-FoundationDB shares its process-wide handle. Closing an HTTP cell leaves
+FoundationDB cancels queue watches and keeps its process-wide handle. Closing an HTTP cell leaves
 the caller's HTTP client open.
 
 For `backend.Postgres.OpenCell`, set `StreamTypes` to the complete set.
 The database binds those types and its shard count on the first open.
 `postgres.OpenCell(ctx, connString, streamTypes, opts...)` opens a pool.
 `postgres.NewCell(ctx, pool, streamTypes, opts...)` takes ownership of an
-existing pool on success. These cells use the connected App feature set
-and per-stream command IDs. They reject databases with legacy durable
-command outcomes. Keep embedded and connected usage in separate databases.
-`backend.Postgres.Open` continues to open an embedded App.
+existing pool on success. Both PostgreSQL openers reject former cluster
+members and databases with legacy outcomes or incompatible reactor state.
+No data conversion runs on startup.
 
 The App that `Open` returns owns what `Open` opened, and `App.Close`
 (§10) releases it. Defer it right after a successful `Open`, so that it
@@ -1195,29 +1112,29 @@ the App options through and returns the database's errors.
   environment variables, as `pgxpool.New` does. Its `pool_max_conns`
   sizes the pool (pgxpool's default is the greater of 4 and the number of
   CPUs); size it for the requests and the background work. `Options` are
-  the store options of `postgres.Open`. `Open` connects and pings with
-  `ctx`; canceling `ctx` afterwards does not close the pool. `Close`
-  closes the pool after the App stops, waiting for connections in use. To
-  share a pool, use `postgres.New` and `urdr.New` and close the pool
-  yourself after `App.Close`.
+  the options of `postgres.OpenCell`. `Open` connects and binds the stream
+  types with `ctx`. Canceling it afterwards leaves the pool open. `Close`
+  waits for connections in use. To supply a pool yourself use
+  `postgres.NewCell`, which takes ownership on success.
 - **FoundationDB**: the first open binds the domain to its `Source`,
   `Shards` (1–256) and `StreamTypes`; later opens must use the same
   values. `Options` are `foundationdb.WithOutcomeRetention` and
   `foundationdb.WithMaxGrantAge`. `Open` checks `ctx` before the
   synchronous bind, which cancellation cannot interrupt. Its errors begin
   with `foundationdb:` and wrap the cause. The Go binding keeps one handle
-  per cluster file for the whole process, so `Close` releases no storage
-  and leaves the domain binding as it is.
+  per cluster file for the whole process, so `Close` cancels queue watches
+  and leaves the handle and domain binding intact.
 
 Command outcome retention is a store option with the same name and meaning
 on both databases: `postgres.WithOutcomeRetention` in
 `backend.Postgres.Options` and `foundationdb.WithOutcomeRetention` in
 `backend.FoundationDB.Options`. App options carry no storage policy.
-FoundationDB raises positive values below 10s to 10s.
+Both databases and the in-memory Cell raise positive values below 10s to
+10s and retain generated outcomes for at most an hour.
 Choose a duration longer than the retry and redelivery window. After
 expiry the same command ID can execute again.
 
-FoundationDB returns a connected App. It has single-stream commands
+Both databases support single-stream commands
 (`Execute`, `ExecuteSpeculative`), `State` and `StateAt`, `History`,
 `Replay`, observers (`Observe`, `ObserveTo`, `ObserveBatch`), relays,
 `Await`, `Check`, `Status`, `Run` and `Serve` with the application's

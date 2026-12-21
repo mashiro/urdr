@@ -9,18 +9,21 @@ import (
 
 	"connectrpc.com/connect/v2"
 	"connectrpc.com/connect/v2/connecthttp"
+	"google.golang.org/protobuf/proto"
+
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
 	"github.com/mashiro/urdr/internal/logposition"
-	"google.golang.org/protobuf/proto"
 )
 
 // Cell owns one event log, its command outcomes and subscriber progress.
 // All methods support concurrent use.
 type Cell interface {
 	io.Closer
-	ClusterClient
-	ClusterStatus
+	urdrv1connect.ClusterServiceClient
+	StreamTypes() []string
+	Check(context.Context) error
+	SubscriberProgress(context.Context, []string) ([]Progress, error)
 	CellSetup
 	CellSubscribers
 	CellInspect

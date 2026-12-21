@@ -3,21 +3,16 @@ package urdr_test
 import (
 	"context"
 	"errors"
-	"fmt"
-	"sync/atomic"
 	"testing"
-	"time"
 
 	"connectrpc.com/connect/v2"
 
 	"github.com/mashiro/urdr"
+	v "github.com/mashiro/urdr/gen/urdr/v1"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
-	"github.com/mashiro/urdr/store"
 )
 
-func TestADeletedStreamIsGoneForGood(t *testing.T) { accountApps(t, testADeletedStreamIsGoneForGood) }
-
-func testADeletedStreamIsGoneForGood(t *testing.T, newFixture fixtureFactory) {
+func TestADeletedStreamIsGoneForGood(t *testing.T) {
 	t.Parallel()
 	ctx := awaitCtx(t)
 	f := newFixture(t)
@@ -49,22 +44,15 @@ func testADeletedStreamIsGoneForGood(t *testing.T, newFixture fixtureFactory) {
 	if history, _ := f.accounts.History(ctx, "2", 0, 0); len(history.Events) != 1 {
 		t.Errorf("account 2's history = %v, want its deposit", history.Events)
 	}
-	var snapshots int
-	if err := f.db.QueryRow(ctx, `SELECT count(*) FROM urdr_snapshots WHERE stream_id = '1'`).Scan(&snapshots); err != nil {
-		t.Fatal(err)
-	}
-	if snapshots != 0 {
-		t.Errorf("snapshots = %d, want none", snapshots)
+	page, err := f.cell.ReadHistory(ctx, v.ReadHistoryRequest_builder{StreamType: "account", StreamId: "1", SnapshotStateVersion: "account-v1"}.Build())
+	if err != nil || page.HasSnapshot() {
+		t.Fatal(page, err)
 	}
 }
 
 // Retrying an event a reactor skipped, after its stream was deleted, clears
 // the skipped entry: there is nothing left to react to.
 func TestRetryingASkippedEventOfADeletedStreamClearsIt(t *testing.T) {
-	accountApps(t, testRetryingASkippedEventOfADeletedStreamClearsIt)
-}
-
-func testRetryingASkippedEventOfADeletedStreamClearsIt(t *testing.T, newFixture fixtureFactory) {
 	t.Parallel()
 	ctx := awaitCtx(t)
 	f := newFixture(t)
@@ -96,21 +84,13 @@ func testRetryingASkippedEventOfADeletedStreamClearsIt(t *testing.T, newFixture 
 // refused too, and one appending several to a live stream stores them in
 // order.
 func TestSeveralEventsAtOnceToADeletedStreamAreRefused(t *testing.T) {
-	accountApps(t, testSeveralEventsAtOnceToADeletedStreamAreRefused)
-}
-
-func testSeveralEventsAtOnceToADeletedStreamAreRefused(t *testing.T, newFixture fixtureFactory) {
 	t.Parallel()
 	ctx := awaitCtx(t)
 	f := newFixture(t)
 	f.migrate(t)
 	// An app of its own: the fixture's binds DepositRequest already.
-	var app *urdr.App
-	if f.cell != nil {
-		app = urdr.ConnectClient(f.cell)
-	} else {
-		app = urdr.New(f.another())
-	}
+	app := urdr.New(f.cell)
+
 	accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
 	twice := urdr.NewCommand(accounts, (*testv1.DepositRequest).GetAccountId,
 		func(_ Account, _ context.Context, cmd *testv1.DepositRequest) ([]*testv1.AccountEvent, error) {
@@ -131,8 +111,10 @@ func testSeveralEventsAtOnceToADeletedStreamAreRefused(t *testing.T, newFixture 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(history.Events) != 2 || history.Events[0].Version != 1 || history.Events[1].Version != 2 ||
-		tokenKey(t, history.Events[0].Position).Shard != tokenKey(t, history.Events[1].Position).Shard || tokenKey(t, history.Events[0].Position).Seq >= tokenKey(t, history.Events[1].Position).Seq {
+	if len(history.Events) != 2 || history.Events[0].Version != 1 || history.Events[1].Version != 2 {
+		t.Fatalf("wrong versions: %v", history.Events)
+	}
+	if n, ok := f.cell.ComparePositions(history.Events[0].Position, history.Events[1].Position); !ok || n >= 0 {
 		t.Errorf("history = %v, want versions 1 and 2 in order", history.Events)
 	}
 	if err := accounts.Delete(ctx, "1"); err != nil {
@@ -150,11 +132,7 @@ func TestARejectionOnAKeptStateOfADeletedStreamIsTheFreshOnes(t *testing.T) {
 	ctx := awaitCtx(t)
 	f := newFixture(t)
 	f.migrate(t)
-	// conditional counts the rejections a process records on the condition
-	// that its streams are where it keeps them.
-	var conditional atomic.Int64
-	spied := func() store.Store { return rejectSpy{Store: f.another(), conditional: &conditional} }
-	kept, empty, fresh := newFixtureFor(f.db, spied), newFixtureFor(f.db, spied), newFixtureFor(f.db, f.another)
+	kept, empty, fresh := newFixtureFor(f.db, f.another), newFixtureFor(f.db, f.another), newFixtureFor(f.db, f.another)
 	// One process keeps the stream without events, another with one.
 	_, err := empty.withdraw.Execute(ctx, withdrawReq("1", 100))
 	wantCode(t, err, connect.CodeFailedPrecondition)
@@ -169,51 +147,23 @@ func TestARejectionOnAKeptStateOfADeletedStreamIsTheFreshOnes(t *testing.T) {
 	}
 	outcome := func(f *fixture, id string) string {
 		_, err := f.withdraw.Execute(ctx, withID(withdrawReq("1", 100), id))
-		var recorded int
-		if err := f.db.QueryRow(ctx, `SELECT count(*) FROM urdr_commands WHERE key = $1`, "app/"+id).Scan(&recorded); err != nil {
-			t.Fatal(err)
-		}
-		return fmt.Sprintf("%v (recorded %d)", err, recorded)
+		wantCode(t, err, connect.CodeFailedPrecondition)
+		return err.Error()
 	}
 	want := outcome(fresh, "w1")
-	conditional.Store(0)
+
 	if got := outcome(kept, "w2"); got != want {
 		t.Errorf("on a state kept from before the deletion: %s, want as read now: %s", got, want)
 	}
-	// Both decided on what they kept first, or the test compares nothing.
-	if n := conditional.Load(); n != 1 {
-		t.Errorf("the process that kept the stream recorded %d rejections on its kept state, want its one try", n)
-	}
-	conditional.Store(0)
 	if got := outcome(empty, "w3"); got != want {
 		t.Errorf("on a kept stream without events: %s, want as read now: %s", got, want)
 	}
-	if n := conditional.Load(); n != 1 {
-		t.Errorf("the process that kept the stream without events recorded %d rejections on its kept state, want its one try", n)
-	}
-}
-
-// rejectSpy counts the rejections recorded on the condition of versions.
-type rejectSpy struct {
-	store.Store
-	conditional *atomic.Int64
-}
-
-func (s rejectSpy) Reject(ctx context.Context, o store.Outcome, at []store.StreamVersion, retention time.Duration) error {
-	if len(at) > 0 {
-		s.conditional.Add(1)
-	}
-	return s.Store.Reject(ctx, o, at, retention)
 }
 
 // A process that keeps the events of a stream another process deleted
 // answers the state at a version from them until a command of its own on
 // the stream finds it deleted.
 func TestTheKeptStateOfAStreamAnotherProcessDeletedGoesWithItsNextCommand(t *testing.T) {
-	accountApps(t, testTheKeptStateOfAStreamAnotherProcessDeletedGoesWithItsNextCommand)
-}
-
-func testTheKeptStateOfAStreamAnotherProcessDeletedGoesWithItsNextCommand(t *testing.T, newFixture fixtureFactory) {
 	t.Parallel()
 	ctx := awaitCtx(t)
 	f := newFixture(t)

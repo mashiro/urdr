@@ -15,7 +15,7 @@ import (
 func TestAdminServiceListsAndCancelsScheduledCommands(t *testing.T) {
 	t.Parallel()
 	ctx := awaitCtx(t)
-	f := newCellFixture(t)
+	f := newFixture(t)
 	f.migrate(t)
 	client := operatorClient(t, f.app, urdr.AdminStreams(f.accounts))
 	at := time.Now().Add(time.Hour)

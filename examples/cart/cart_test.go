@@ -14,7 +14,6 @@ import (
 	"github.com/mashiro/urdr/examples/cart"
 	cartv1 "github.com/mashiro/urdr/examples/cart/gen/cart/v1"
 	"github.com/mashiro/urdr/examples/cart/gen/cart/v1/cartv1connect"
-	"github.com/mashiro/urdr/store/postgres"
 	"github.com/mashiro/urdr/store/postgres/postgrestest"
 	"github.com/mashiro/urdr/urdrtest"
 )
@@ -22,7 +21,7 @@ import (
 // serve leaves background work stopped until the test starts it.
 func serve(t *testing.T) (cartv1connect.CartServiceClient, *urdr.App) {
 	t.Helper()
-	app, services, err := cart.New(t.Context(), postgres.New(postgrestest.Pool(t)))
+	app, services, err := cart.New(t.Context(), postgrestest.Open(t, "cart"))
 	if err != nil {
 		t.Fatal(err)
 	}

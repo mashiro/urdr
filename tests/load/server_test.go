@@ -12,22 +12,13 @@ import (
 	"github.com/mashiro/urdr"
 	loadv1 "github.com/mashiro/urdr/internal/gen/urdrtest/load/v1"
 	"github.com/mashiro/urdr/internal/gen/urdrtest/load/v1/loadv1connect"
-	"github.com/mashiro/urdr/store/postgres"
 	"github.com/mashiro/urdr/store/postgres/postgrestest"
 	"github.com/mashiro/urdr/urdrtest"
 )
 
 func TestLoadReads(t *testing.T) {
 	t.Parallel()
-	t.Run("embedded", func(t *testing.T) { testLoadReads(t, urdr.New(postgrestest.Open(t))) })
-	t.Run("cell", func(t *testing.T) {
-		c, err := postgres.NewCell(t.Context(), postgrestest.Pool(t), []string{"cart"})
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = c.Close() })
-		testLoadReads(t, urdr.ConnectClient(c))
-	})
+	testLoadReads(t, urdr.New(postgrestest.Open(t, "cart")))
 }
 
 func testLoadReads(t *testing.T, target *urdr.App) {
@@ -84,7 +75,7 @@ func TestReportDeduplicatesAcrossBatchBoundaries(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	reports := postgrestest.Pool(t)
-	if _, _, err := newServer(ctx, postgrestest.Open(t), reports, 1); err != nil {
+	if _, _, err := newServer(ctx, postgrestest.Open(t, "cart"), reports, 1); err != nil {
 		t.Fatal(err)
 	}
 	s := &server{reports: reports}
@@ -111,7 +102,7 @@ func TestFailedReportBatchLeavesNoReceipts(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	reports := postgrestest.Pool(t)
-	if _, _, err := newServer(ctx, postgrestest.Open(t), reports, 1); err != nil {
+	if _, _, err := newServer(ctx, postgrestest.Open(t, "cart"), reports, 1); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := reports.Exec(ctx, "ALTER TABLE totals ADD CHECK (sku <> 'rejected')"); err != nil {
@@ -146,8 +137,8 @@ func TestWriterSetting(t *testing.T) {
 		}
 	}
 	for _, raw := range []string{"-1", "many"} {
-		t.Setenv("CHECKPOINT_WRITERS", raw)
-		if _, err := writerSetting("CHECKPOINT_WRITERS"); err == nil {
+		t.Setenv("REPORT_WRITERS", raw)
+		if _, err := writerSetting("REPORT_WRITERS"); err == nil {
 			t.Errorf("accepted %q", raw)
 		}
 	}

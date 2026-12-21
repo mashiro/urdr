@@ -55,10 +55,6 @@ func (accountRPCs) ListLedger(context.Context, *testv1.ListLedgerRequest) (*test
 }
 
 func TestHTTPJSONAnswersCommandsAndQueriesAsConnectServingDoes(t *testing.T) {
-	accountApps(t, testHTTPJSONAnswersCommandsAndQueriesAsConnectServingDoes)
-}
-
-func testHTTPJSONAnswersCommandsAndQueriesAsConnectServingDoes(t *testing.T, newFixture fixtureFactory) {
 	t.Parallel()
 	f := newFixture(t)
 	f.migrate(t)

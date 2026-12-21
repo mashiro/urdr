@@ -22,7 +22,6 @@ import (
 	"github.com/mashiro/urdr"
 	"github.com/mashiro/urdr/examples/cart"
 	"github.com/mashiro/urdr/otel"
-	"github.com/mashiro/urdr/store"
 	"github.com/mashiro/urdr/store/postgres"
 )
 
@@ -58,7 +57,7 @@ func main() {
 }
 
 // openStore opens the PostgreSQL store adapter for DATABASE_URL.
-func openStore(ctx context.Context, url string) (store.Store, func(), error) {
+func openStore(ctx context.Context, url string) (urdr.Cell, func(), error) {
 	if !strings.HasPrefix(url, "postgres://") && !strings.HasPrefix(url, "postgresql://") {
 		return nil, nil, fmt.Errorf("DATABASE_URL %q: want postgres://... (PostgreSQL)", url)
 	}
@@ -73,5 +72,10 @@ func openStore(ctx context.Context, url string) (store.Store, func(), error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	return postgres.New(pool), pool.Close, nil
+	cell, err := postgres.NewCell(ctx, pool, []string{"cart"})
+	if err != nil {
+		pool.Close()
+		return nil, nil, err
+	}
+	return cell, func() { _ = cell.Close() }, nil
 }

@@ -10,15 +10,15 @@ import (
 	"sync"
 	"time"
 
-	"github.com/mashiro/urdr/internal/cellatomic"
-
 	"connectrpc.com/connect/v2"
+	"google.golang.org/protobuf/proto"
+
 	"github.com/mashiro/urdr"
 	v1 "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/internal/cellatomic"
 	"github.com/mashiro/urdr/internal/cellstate"
 	"github.com/mashiro/urdr/internal/logposition"
 	"github.com/mashiro/urdr/store"
-	"google.golang.org/protobuf/proto"
 )
 
 const (
@@ -30,24 +30,25 @@ const (
 type positions = logposition.Log
 
 // Cluster is an in-memory urdr.Cell for fast
-// tests of urdr.ConnectClient applications without external databases or cgo.
-// Pass it to urdr.ConnectClient and use urdrtest.Run and urdrtest.Settle as
+// tests of urdr.New applications without external databases or cgo.
+// Pass it to urdr.New and use urdrtest.Run and urdrtest.Settle as
 // usual.
 type Cluster struct {
 	positions
-	mu      sync.Mutex
-	source  string
-	types   []string
-	shards  int
-	logs    [][]*v1.ClusterRecord
-	streams map[store.StreamRef][]*v1.ClusterRecord
-	deleted map[store.StreamRef]bool
-	snaps   map[snapKey]*v1.StreamSnapshot
-	outs    map[outcomeKey]savedOutcome
-	claims  map[cellatomic.Key]store.StreamRef
-	lanes   map[laneKey]*testLane
-	grants  map[string]laneKey
-	state   map[int32]map[string]*v1.StateEntry
+	mu        sync.Mutex
+	source    string
+	types     []string
+	shards    int
+	logs      [][]*v1.ClusterRecord
+	streams   map[store.StreamRef][]*v1.ClusterRecord
+	deleted   map[store.StreamRef]bool
+	snaps     map[snapKey]*v1.StreamSnapshot
+	retention time.Duration
+	outs      map[outcomeKey]savedOutcome
+	claims    map[cellatomic.Key]store.StreamRef
+	lanes     map[laneKey]*testLane
+	grants    map[string]laneKey
+	state     map[int32]map[string]*v1.StateEntry
 }
 
 type snapKey struct {
@@ -58,9 +59,11 @@ type snapKey struct {
 type outcomeKey struct {
 	stream    store.StreamRef
 	commandID string
+	ephemeral bool
 }
 
 type savedOutcome struct {
+	expires time.Time
 	command string
 	hash    [32]byte
 	second  store.StreamRef
@@ -94,6 +97,30 @@ func (*Cluster) Migrate(ctx context.Context) error { return ctx.Err() }
 // NewCluster creates an in-memory cluster client serving streamTypes.
 // It panics if streamTypes is empty or contains an empty or duplicate type.
 func NewCluster(streamTypes ...string) *Cluster {
+	return NewClusterWithOptions(ClusterOptions{}, streamTypes...)
+}
+
+// ClusterOptions configures an in-memory Cell.
+type ClusterOptions struct {
+	// Shards defaults to four.
+	Shards int
+	// OutcomeRetention retains explicit command IDs forever if nonpositive.
+	// Positive durations have a minimum of ten seconds.
+	OutcomeRetention time.Duration
+}
+
+// NewClusterWithOptions creates a cluster with the given options.
+func NewClusterWithOptions(opts ClusterOptions, streamTypes ...string) *Cluster {
+	shards, d := opts.Shards, opts.OutcomeRetention
+	if shards == 0 {
+		shards = clusterTestShards
+	}
+	if shards < 1 || shards > 256 {
+		panic("urdrtest: invalid shard count")
+	}
+	if d > 0 {
+		d = max(d, 10*time.Second)
+	}
 	if len(streamTypes) == 0 {
 		panic("urdrtest: NewCluster requires at least one stream type")
 	}
@@ -105,11 +132,11 @@ func NewCluster(streamTypes ...string) *Cluster {
 		}
 	}
 	source := "test-" + rand.Text()[:8]
-	return &Cluster{
-		positions: logposition.Sequence(source, clusterTestShards), source: source,
+	return &Cluster{retention: d,
+		positions: logposition.Sequence(source, shards), source: source,
 		types:   types,
-		shards:  clusterTestShards,
-		logs:    make([][]*v1.ClusterRecord, clusterTestShards),
+		shards:  shards,
+		logs:    make([][]*v1.ClusterRecord, shards),
 		streams: map[store.StreamRef][]*v1.ClusterRecord{},
 		deleted: map[store.StreamRef]bool{},
 		snaps:   map[snapKey]*v1.StreamSnapshot{},
@@ -242,9 +269,9 @@ func (c *Cluster) LookupDecision(ctx context.Context, req *v1.LookupDecisionRequ
 
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if prior, ok := c.outs[outcomeKey{stream: ref, commandID: req.GetCommandId()}]; ok {
+	if prior, ok := c.lookup(outcomeKey{ref, req.GetCommandId(), req.GetEphemeralOutcome()}); ok {
 		if prior.second.Type != "" || prior.command != req.GetCommand() || !bytes.Equal(prior.hash[:], hash[:]) {
-			return nil, connect.NewError(connect.CodeInvalidArgument, "command ID reused")
+			return nil, cellatomic.ReusedID()
 		}
 		out := oneDecision(prior.resp)
 		out.SetReplayed(true)
@@ -548,11 +575,19 @@ func (c *Cluster) SubscriberProgress(ctx context.Context, subscribers []string) 
 	out := make([]urdr.Progress, len(subscribers))
 	for i, sub := range subscribers {
 		var acked uint64
+		var lag time.Duration
 		paused := false
 		for j := range c.shards {
+			var checkpoint uint64
 			if l := c.lanes[laneKey{subscriber: sub, shard: j}]; l != nil {
 				paused = paused || l.paused
 				acked += l.ack
+				checkpoint = l.ack
+			}
+			if checkpoint < uint64(len(c.logs[j])) {
+				if at := c.logs[j][checkpoint].GetRecordedMicros(); at > 0 {
+					lag = max(lag, time.Since(time.UnixMicro(at)))
+				}
 			}
 		}
 		var behind uint64
@@ -563,7 +598,7 @@ func (c *Cluster) SubscriberProgress(ctx context.Context, subscribers []string) 
 			Source:      c.source,
 			Name:        sub,
 			TotalEvents: total,
-			Behind:      behind, Paused: paused,
+			Behind:      behind, Lag: lag, Paused: paused,
 		}
 	}
 	return out, nil

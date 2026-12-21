@@ -93,10 +93,6 @@ func ids(messages []publish.Message) []string {
 }
 
 func TestARelayPublishesEachEventWithItsStreamAsTheKey(t *testing.T) {
-	accountApps(t, testARelayPublishesEachEventWithItsStreamAsTheKey)
-}
-
-func testARelayPublishesEachEventWithItsStreamAsTheKey(t *testing.T, newFixture fixtureFactory) {
 	t.Parallel()
 	ctx := context.Background()
 	f := newFixture(t)
@@ -154,10 +150,6 @@ func testARelayPublishesEachEventWithItsStreamAsTheKey(t *testing.T, newFixture 
 }
 
 func TestARelayPublishesAnExposedStreamTypesTranslation(t *testing.T) {
-	accountApps(t, testARelayPublishesAnExposedStreamTypesTranslation)
-}
-
-func testARelayPublishesAnExposedStreamTypesTranslation(t *testing.T, newFixture fixtureFactory) {
 	t.Parallel()
 	ctx := context.Background()
 	f := newFixture(t)
@@ -267,7 +259,7 @@ func TestARelayResumesWhereItStoppedInANewProcess(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	eventually(t, "the first process passes the deposit", func() bool { return passed(t, f.db, "broker", first.Token) })
+	eventually(t, "the first process passes the deposit", func() bool { return passed(t, f.cell, "broker", first.Token) })
 	stop()
 	// Stored while no process runs the relay.
 	second, err := f.deposit.Execute(ctx, depositReq("1", 2))
@@ -318,7 +310,16 @@ func TestAPartitionedRelayKeepsEachStreamsOrder(t *testing.T) {
 	urdrtest.Settle(t, f.app)
 
 	versions := map[string]uint64{}
+	// A partial publish can replay earlier messages from the same grant.
+	seen := map[string]*urdrv1.Event{}
 	for _, e := range b.published(t) {
+		if prior, ok := seen[e.GetEventKey()]; ok {
+			if !proto.Equal(prior, e) {
+				t.Fatalf("redelivery changed %v into %v", prior, e)
+			}
+			continue
+		}
+		seen[e.GetEventKey()] = e
 		if e.GetVersion() != versions[e.GetStreamId()]+1 {
 			t.Fatalf("account %s's version %d was published after its version %d", e.GetStreamId(), e.GetVersion(), versions[e.GetStreamId()])
 		}
@@ -364,7 +365,7 @@ func TestARelaySkipsTheEventItsPublisherRefuses(t *testing.T) {
 	// first of the batch it was in.
 	eventually(t, "the relay fails on the refused event", func() bool {
 		st, err := f.app.Status(ctx)
-		return err == nil && st.Reactors[0].Failing == unlucky && st.Reactors[0].TotalEvents == uint64(refused)
+		return err == nil && st.Reactors[0].Failing == unlucky && st.Reactors[0].TotalEvents == uint64(len(tokens))
 	})
 	if err := relay.SkipFailed(ctx, ""); err != nil {
 		t.Fatal(err)
@@ -376,7 +377,19 @@ func TestARelaySkipsTheEventItsPublisherRefuses(t *testing.T) {
 			want = append(want, tok)
 		}
 	}
-	if got := ids(b.messages()); !slices.Equal(got, want) {
+	got := ids(b.messages())
+	// Every retry publishes the accepted prefix again, then omits the skip.
+	prefix := tokens[:refused]
+	if len(got) < len(prefix)+len(want) {
+		t.Fatalf("missing replayed prefix: %v", got)
+	}
+	for len(got) > len(want) {
+		if len(got) < len(prefix) || !slices.Equal(got[:len(prefix)], prefix) {
+			t.Fatalf("wrong prefix in %v", got)
+		}
+		got = got[len(prefix):]
+	}
+	if !slices.Equal(got, want) {
 		t.Errorf("the broker took %v, want the events around the skipped one: %v", got, want)
 	}
 	skipped, _, err := relay.Skipped(ctx, "", 100)
@@ -389,7 +402,7 @@ func TestARelaySkipsTheEventItsPublisherRefuses(t *testing.T) {
 	if err := relay.Retry(ctx, unlucky); err != nil {
 		t.Fatal(err)
 	}
-	if got := ids(b.messages()); !slices.Equal(got, append(want, unlucky)) {
+	if got := ids(b.messages()); got[len(got)-1] != unlucky {
 		t.Errorf("the broker took %v, want the retried event last", got)
 	}
 	wantCode(t, relay.Retry(ctx, unlucky), connect.CodeNotFound)
@@ -411,15 +424,13 @@ func TestRunWithoutARelayPublishesNothing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	eventually(t, "the reactor passes the deposit", func() bool { return passed(t, f.db, "counter", res.Token) })
+	eventually(t, "the reactor passes the deposit", func() bool { return passed(t, f.cell, "counter", res.Token) })
 	if got := b.messages(); len(got) != 0 {
 		t.Errorf("the broker took %v, want nothing from a process that does not run the relay", ids(got))
 	}
 }
 
-func TestRegisteringARelayWrongPanics(t *testing.T) { accountApps(t, testRegisteringARelayWrongPanics) }
-
-func testRegisteringARelayWrongPanics(t *testing.T, newFixture fixtureFactory) {
+func TestRegisteringARelayWrongPanics(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	relay := urdr.NewRelay(f.app, "broker", &broker{})

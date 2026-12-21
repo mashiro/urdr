@@ -63,7 +63,7 @@ func testInterruptedDelivery(t *testing.T, batch bool) {
 		t.Fatal(ctx.Err())
 	}
 	stop()
-	if passed(t, f.db, "statement", result.Token) {
+	if passed(t, f.cell, "statement", result.Token) {
 		t.Fatal("acknowledged an interrupted write")
 	}
 	next := newFixtureFor(f.db, f.another)
@@ -94,10 +94,6 @@ func testInterruptedDelivery(t *testing.T, batch bool) {
 }
 
 func TestReplayStopsAtInitialHeadsAndLeavesLiveProgressAlone(t *testing.T) {
-	accountApps(t, testReplayStopsAtInitialHeadsAndLeavesLiveProgressAlone)
-}
-
-func testReplayStopsAtInitialHeadsAndLeavesLiveProgressAlone(t *testing.T, newFixture fixtureFactory) {
 	t.Parallel()
 	f := newFixture(t)
 	ctx := awaitCtx(t)
@@ -125,7 +121,7 @@ func testReplayStopsAtInitialHeadsAndLeavesLiveProgressAlone(t *testing.T, newFi
 	if err != nil || !slices.Equal(got, want[:101]) {
 		t.Fatalf("replay returned %d events, error %v", len(got), err)
 	}
-	if passed(t, f.db, "statement", want[0]) {
+	if passed(t, f.cell, "statement", want[0]) {
 		t.Fatal("replay advanced the live reactor")
 	}
 	failed := errors.New("write failed")
@@ -136,10 +132,6 @@ func testReplayStopsAtInitialHeadsAndLeavesLiveProgressAlone(t *testing.T, newFi
 }
 
 func TestObserveBatchRetriesAndReplays(t *testing.T) {
-	accountApps(t, testObserveBatchRetriesAndReplays)
-}
-
-func testObserveBatchRetriesAndReplays(t *testing.T, newFixture fixtureFactory) {
 	t.Parallel()
 	ctx := awaitCtx(t)
 	f := newFixture(t)

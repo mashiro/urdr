@@ -11,10 +11,6 @@ import (
 )
 
 func TestACommandNamingNoIDCreatesAStream(t *testing.T) {
-	accountApps(t, testACommandNamingNoIDCreatesAStream)
-}
-
-func testACommandNamingNoIDCreatesAStream(t *testing.T, newFixture fixtureFactory) {
 	t.Parallel()
 	ctx := context.Background()
 	f := newFixture(t)
@@ -55,9 +51,6 @@ func testACommandNamingNoIDCreatesAStream(t *testing.T, newFixture fixtureFactor
 // A create sent again with the same command id gets the stream it created
 // the first time, not a second one.
 func TestARepeatedCreateGetsTheSameStream(t *testing.T) {
-	accountApps(t, testARepeatedCreateGetsTheSameStream)
-}
-func testARepeatedCreateGetsTheSameStream(t *testing.T, newFixture fixtureFactory) {
 	t.Parallel()
 	ctx := context.Background()
 	f := newFixture(t)
@@ -75,7 +68,7 @@ func testARepeatedCreateGetsTheSameStream(t *testing.T, newFixture fixtureFactor
 	if again.ID != first.ID || again.Version != 1 || again.Token != first.Token || !again.State.Open {
 		t.Errorf("repeat = %+v, want the first result %+v", again, first)
 	}
-	if n := countEvents(t, f.db); n != 1 {
+	if n := countEvents(t, f.cell); n != 1 {
 		t.Errorf("events = %d, want 1", n)
 	}
 	// A rejection is replayed too, naming the stream the run made up.

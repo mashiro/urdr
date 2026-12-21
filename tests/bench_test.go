@@ -12,7 +12,6 @@ import (
 
 	"github.com/mashiro/urdr"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
-	"github.com/mashiro/urdr/store"
 	"github.com/mashiro/urdr/store/postgres"
 	"github.com/mashiro/urdr/store/postgres/postgrestest"
 	"github.com/mashiro/urdr/urdrtest"
@@ -25,14 +24,18 @@ import (
 
 // newDB creates an empty PostgreSQL database for the benchmark and returns
 // a way to open stores on it.
-type newDB func(b *testing.B) func() store.Store
+type newDB func(b *testing.B) func() urdr.Cell
 
 // onStores runs fn on a fresh PostgreSQL database.
 func onStores(b *testing.B, fn func(b *testing.B, newDB newDB)) {
 	b.Run("postgres", func(b *testing.B) {
-		fn(b, func(b *testing.B) func() store.Store {
+		fn(b, func(b *testing.B) func() urdr.Cell {
 			pool := postgrestest.Pool(b, 32)
-			return func() store.Store { return postgres.New(pool) }
+			cell, err := postgres.NewCell(b.Context(), pool, accountTypes)
+			if err != nil {
+				b.Fatal(err)
+			}
+			return func() urdr.Cell { return cell }
 		})
 	})
 }
@@ -47,7 +50,7 @@ type bench struct {
 }
 
 // newBench sets up a bench on the store. Several may share a database.
-func newBench(b *testing.B, s store.Store, opts ...func(*bench)) *bench {
+func newBench(b *testing.B, s urdr.Cell, opts ...func(*bench)) *bench {
 	b.Helper()
 	app := urdr.New(s)
 	accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
@@ -269,7 +272,7 @@ const eventsPerStream = 100
 // catchUp stores b.N deposits on a new database, eventsPerStream to a
 // stream, and returns an app on it with the account stream and a token
 // naming all shards' heads.
-func catchUp(b *testing.B, newDB newDB) (*urdr.App, *urdr.Stream[Account, *testv1.AccountEvent], string) {
+func catchUp(b *testing.B, newDB newDB) (*urdr.App, *urdr.Stream[Account, *testv1.AccountEvent], []string) {
 	b.Helper()
 	b.StopTimer()
 	defer b.StartTimer()
@@ -289,25 +292,21 @@ func catchUp(b *testing.B, newDB newDB) (*urdr.App, *urdr.Stream[Account, *testv
 	if err := writer.Migrate(ctx); err != nil {
 		b.Fatal(err)
 	}
-	var keys []store.EventKey
+	db := open()
+	keys := make([]string, db.Shards())
 	for left := b.N; left > 0; left -= eventsPerStream {
 		res, err := deposits.Execute(ctx, depositReq(urdr.NewID(), int64(min(left, eventsPerStream))))
 		if err != nil {
 			b.Fatal(err)
 		}
-		ks, err := store.ParseToken(res.Token)
+		ks, err := db.ShardOf(res.Token)
 		if err != nil {
 			b.Fatal(err)
 		}
-		keys = append(keys, ks...)
+		keys[ks] = res.Token
 	}
-	db := open()
 	app := urdr.New(db)
-	source, err := db.Source(ctx)
-	if err != nil {
-		b.Fatal(err)
-	}
-	return app, urdr.NewStream[Account, *testv1.AccountEvent](app, "account"), store.ScopePosition(source, store.FormatToken(keys...))
+	return app, urdr.NewStream[Account, *testv1.AccountEvent](app, "account"), keys
 }
 
 func checkPositions(_ context.Context, batch []urdr.Delivery[*testv1.AccountEvent]) error {
@@ -318,6 +317,7 @@ func checkPositions(_ context.Context, batch []urdr.Delivery[*testv1.AccountEven
 	}
 	return nil
 }
+
 func BenchmarkCatchUp(b *testing.B) {
 	onStores(b, func(b *testing.B, newDB newDB) {
 		b.Run("observe-batch", func(b *testing.B) {
@@ -330,7 +330,11 @@ func BenchmarkCatchUp(b *testing.B) {
 			}
 			b.StartTimer()
 			urdrtest.Run(b, app)
-			await(b, ledger, token)
+			for _, pos := range token {
+				if pos != "" {
+					await(b, ledger, pos)
+				}
+			}
 		})
 		b.Run("rebuild", func(b *testing.B) {
 			_, accounts, _ := catchUp(b, newDB)

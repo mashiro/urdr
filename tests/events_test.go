@@ -20,7 +20,7 @@ import (
 	"github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
 	"github.com/mashiro/urdr/internal/logcursor"
-	"github.com/mashiro/urdr/store"
+	"github.com/mashiro/urdr/internal/logposition"
 	"github.com/mashiro/urdr/subscriber"
 )
 
@@ -59,10 +59,6 @@ func receive(t *testing.T, stream urdrv1connect.EventServiceSubscribeClientStrea
 }
 
 func TestSubscriptionSendsStoredAndNewEvents(t *testing.T) {
-	accountApps(t, testSubscriptionSendsStoredAndNewEvents)
-}
-
-func testSubscriptionSendsStoredAndNewEvents(t *testing.T, newFixture fixtureFactory) {
 	t.Parallel()
 	f := newFixture(t)
 	f.migrate(t)
@@ -104,10 +100,6 @@ func testSubscriptionSendsStoredAndNewEvents(t *testing.T, newFixture fixtureFac
 }
 
 func TestSubscriptionResumesAfterAPosition(t *testing.T) {
-	accountApps(t, testSubscriptionResumesAfterAPosition)
-}
-
-func testSubscriptionResumesAfterAPosition(t *testing.T, newFixture fixtureFactory) {
 	t.Parallel()
 	f := newFixture(t)
 	f.migrate(t)
@@ -145,10 +137,6 @@ func testSubscriptionResumesAfterAPosition(t *testing.T, newFixture fixtureFacto
 }
 
 func TestSubscriptionAfterAnUnknownPositionIsRefused(t *testing.T) {
-	accountApps(t, testSubscriptionAfterAnUnknownPositionIsRefused)
-}
-
-func testSubscriptionAfterAnUnknownPositionIsRefused(t *testing.T, newFixture fixtureFactory) {
 	t.Parallel()
 	f := newFixture(t)
 	f.migrate(t)
@@ -193,10 +181,6 @@ func receiveResponses(t *testing.T, stream urdrv1connect.EventServiceSubscribeCl
 }
 
 func TestASubscriptionSendsOnlyTheEventsAskedFor(t *testing.T) {
-	accountApps(t, testASubscriptionSendsOnlyTheEventsAskedFor)
-}
-
-func testASubscriptionSendsOnlyTheEventsAskedFor(t *testing.T, newFixture fixtureFactory) {
 	t.Parallel()
 	f := newFixture(t)
 	f.migrate(t)
@@ -220,12 +204,8 @@ func testASubscriptionSendsOnlyTheEventsAskedFor(t *testing.T, newFixture fixtur
 	}
 	defer func() { _ = stream.Close() }()
 	got := receiveResponses(t, stream, 3)
-	lastKey := tokenKey(t, last)
-	cpCur, err := logcursor.Decode(localToken(got[1].GetCursor()))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got[0].GetEvent().GetVersion() != 1 || got[1].HasEvent() || cpCur[lastKey.Shard] != lastKey.Seq || got[2].GetEvent().GetEventKey() != deposited.Token {
+	cp := cursorAt(t, f.cell, got[1].GetCursor(), last)
+	if got[0].GetEvent().GetVersion() != 1 || got[1].HasEvent() || cp != last || got[2].GetEvent().GetEventKey() != deposited.Token {
 		t.Errorf("got %v; want the opening, a checkpoint at %s, and the deposit %s", got, last, deposited.Token)
 	}
 
@@ -262,7 +242,24 @@ func (c *memoryCheckpoint) Save(_ context.Context, cur string) error {
 	return nil
 }
 
-func (c *memoryCheckpoint) reached(t *testing.T, token string) bool {
+func cursorAt(t *testing.T, cell urdr.Cell, cursor, pos string) string {
+	t.Helper()
+	l, err := logposition.Parse(cell.PositionInfo())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cur, err := l.DecodeCursor(cursor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	j, err := cell.ShardOf(pos)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cur[j]
+}
+
+func (c *memoryCheckpoint) reached(t *testing.T, cell urdr.Cell, token string) bool {
 	t.Helper()
 	c.mu.Lock()
 	raw := c.cursor
@@ -270,27 +267,11 @@ func (c *memoryCheckpoint) reached(t *testing.T, token string) bool {
 	if raw == "" {
 		return false
 	}
-	cur, err := logcursor.Decode(localToken(raw))
-	if err != nil {
-		t.Fatal(err)
-	}
-	keys, err := store.ParseToken(token)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, k := range keys {
-		if cur[k.Shard] < k.Seq {
-			return false
-		}
-	}
-	return true
+	n, ok := cell.ComparePositions(cursorAt(t, cell, raw, token), token)
+	return ok && n >= 0
 }
 
 func TestASubscriberHandlesEachEventAndKeepsItsPlace(t *testing.T) {
-	accountApps(t, testASubscriberHandlesEachEventAndKeepsItsPlace)
-}
-
-func testASubscriberHandlesEachEventAndKeepsItsPlace(t *testing.T, newFixture fixtureFactory) {
 	t.Parallel()
 	ctx, cancel := context.WithCancel(awaitCtx(t))
 	defer cancel()
@@ -319,7 +300,7 @@ func testASubscriberHandlesEachEventAndKeepsItsPlace(t *testing.T, newFixture fi
 			return nil
 		}), subscriber.Events("account.deposited"))
 	}()
-	eventually(t, "the subscriber reaches the last deposit", func() bool { return cp.reached(t, last.Token) })
+	eventually(t, "the subscriber reaches the last deposit", func() bool { return cp.reached(t, f.cell, last.Token) })
 	cancel()
 	if err := <-done; !errors.Is(err, context.Canceled) {
 		t.Errorf("Run() = %v, want context.Canceled", err)
@@ -339,7 +320,10 @@ func TestASubscriptionResumesAfterADeletedEvent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	goneKey := tokenKey(t, gone.Token)
+	goneKey, err := f.cell.ShardOf(gone.Token)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := f.accounts.Delete(ctx, "1"); err != nil {
 		t.Fatal(err)
 	}
@@ -347,11 +331,11 @@ func TestASubscriptionResumesAfterADeletedEvent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	source, _, err := store.PositionSource(gone.Token)
+	l, err := logposition.Parse(f.cell.PositionInfo())
 	if err != nil {
 		t.Fatal(err)
 	}
-	stream, err := client.Subscribe(ctx, urdrv1.SubscribeRequest_builder{Cursor: store.ScopePosition(source, logcursor.Cursor{goneKey.Shard: goneKey.Seq}.Encode())}.Build())
+	stream, err := client.Subscribe(ctx, urdrv1.SubscribeRequest_builder{Cursor: l.Cursor(map[int]string{goneKey: gone.Token})}.Build())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -382,10 +366,6 @@ func publicAccount(e urdr.Envelope[*testv1.AccountEvent]) (*testv1.PublicAccount
 }
 
 func TestAnExposedStreamTypeSendsItsTranslation(t *testing.T) {
-	accountApps(t, testAnExposedStreamTypeSendsItsTranslation)
-}
-
-func testAnExposedStreamTypeSendsItsTranslation(t *testing.T, newFixture fixtureFactory) {
 	t.Parallel()
 	ctx := awaitCtx(t)
 	f := newFixture(t)
@@ -431,12 +411,7 @@ func testAnExposedStreamTypeSendsItsTranslation(t *testing.T, newFixture fixture
 	for i, msg := range got {
 		w := want[i]
 		if w.event == nil {
-			k := tokenKey(t, w.key)
-			cur, err := logcursor.Decode(localToken(msg.GetCursor()))
-			if err != nil {
-				t.Fatal(err)
-			}
-			if cur[k.Shard] != k.Seq || msg.HasEvent() {
+			if cursorAt(t, f.cell, msg.GetCursor(), w.key) != w.key || msg.HasEvent() {
 				t.Errorf("sent %d = %v, want a checkpoint at %s", i, msg, w.key)
 			}
 			continue
@@ -471,10 +446,6 @@ func testAnExposedStreamTypeSendsItsTranslation(t *testing.T, newFixture fixture
 }
 
 func TestATranslationToNoCaseFailsTheSubscription(t *testing.T) {
-	accountApps(t, testATranslationToNoCaseFailsTheSubscription)
-}
-
-func testATranslationToNoCaseFailsTheSubscription(t *testing.T, newFixture fixtureFactory) {
 	t.Parallel()
 	for name, union := range map[string]*testv1.PublicAccountEvent{
 		"nil":     nil,
@@ -501,10 +472,6 @@ func testATranslationToNoCaseFailsTheSubscription(t *testing.T, newFixture fixtu
 }
 
 func TestATranslationLeavesOutTheCommandAndTheActor(t *testing.T) {
-	accountApps(t, testATranslationLeavesOutTheCommandAndTheActor)
-}
-
-func testATranslationLeavesOutTheCommandAndTheActor(t *testing.T, newFixture fixtureFactory) {
 	t.Parallel()
 	ctx := urdr.WithCorrelationID(urdr.WithActor(awaitCtx(t), "alice"), "request-1")
 	f := newFixture(t)
@@ -533,9 +500,7 @@ func testATranslationLeavesOutTheCommandAndTheActor(t *testing.T, newFixture fix
 	}
 }
 
-func TestExposingMisusePanics(t *testing.T) { accountApps(t, testExposingMisusePanics) }
-
-func testExposingMisusePanics(t *testing.T, newFixture fixtureFactory) {
+func TestExposingMisusePanics(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	if v := panics(func() {

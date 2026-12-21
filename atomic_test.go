@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"connectrpc.com/connect/v2"
+
 	"github.com/mashiro/urdr"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	load "github.com/mashiro/urdr/internal/gen/urdrtest/load/v1"
@@ -34,7 +35,7 @@ func cellAtomic(t *testing.T, c urdr.Cell) {
 	lost := &lostAtomicReply{Cell: c}
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
-	app := urdr.ConnectClient(lost)
+	app := urdr.New(lost)
 	t.Cleanup(func() {
 		if err := app.Close(); err != nil {
 			t.Error(err)
@@ -113,7 +114,7 @@ func cellAtomic(t *testing.T, c urdr.Cell) {
 func cellClaims(t *testing.T, c urdr.Cell) {
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
-	app := urdr.ConnectClient(c)
+	app := urdr.New(c)
 	t.Cleanup(func() {
 		if err := app.Close(); err != nil {
 			t.Error(err)

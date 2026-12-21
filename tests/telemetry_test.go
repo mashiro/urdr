@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -43,12 +44,6 @@ func newTraced(t *testing.T) *traced {
 // tracer provider, for tests that record the statements too.
 func newTracedOn(t *testing.T, pgOpts func(trace.TracerProvider) []poolOption) *traced {
 	t.Helper()
-	return newTracedWith(t, own, pgOpts)
-}
-
-// newTracedWith is newTracedOn with the stores' Signal and Leases.
-func newTracedWith(t *testing.T, c components, pgOpts func(trace.TracerProvider) []poolOption) *traced {
-	t.Helper()
 	spans := tracetest.NewSpanRecorder()
 	tp := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(spans))
 	metrics := sdkmetric.NewManualReader()
@@ -58,7 +53,7 @@ func newTracedWith(t *testing.T, c components, pgOpts func(trace.TracerProvider)
 		opts = pgOpts(tp)
 	}
 	return &traced{
-		fixture: newFixtureWith(t, c, opts, urdr.WithExtensions(func(x *urdr.Extender) {
+		fixture: newFixtureOn(t, opts, urdr.WithExtensions(func(x *urdr.Extender) {
 			x.TracerProvider(tp)
 			x.MeterProvider(mp)
 		})),
@@ -67,18 +62,6 @@ func newTracedWith(t *testing.T, c components, pgOpts func(trace.TracerProvider)
 		tracer:  tp.Tracer("test"),
 		metrics: metrics,
 	}
-}
-
-// statementsUnder returns the names of the statements and batches sent
-// directly under the span.
-func statementsUnder(tr *traced, parent sdktrace.ReadOnlySpan) (out []string) {
-	for _, s := range tr.spans.Ended() {
-		if s.InstrumentationScope().Name == "github.com/exaring/otelpgx" && s.Parent().SpanID() == parent.SpanContext().SpanID() &&
-			s.Name() != "pool.acquire" {
-			out = append(out, s.Name())
-		}
-	}
-	return out
 }
 
 // span returns the ended span with the name, failing the test when there is
@@ -363,7 +346,7 @@ func TestADeliveredEventLinksToTheCommandThatAppendedIt(t *testing.T) {
 	if delivery.SpanKind() != trace.SpanKindProducer {
 		t.Errorf("delivery span kind = %v, want producer", delivery.SpanKind())
 	}
-	if attr(delivery, "urdr.event_key").AsString() != localToken(res.Token) {
+	if attr(delivery, "urdr.event_key").AsString() != res.Token {
 		t.Errorf("delivery attributes = %v", delivery.Attributes())
 	}
 	links := delivery.Links()
@@ -479,7 +462,7 @@ func TestAStaleRejectionNotRecordedIsTracedAsAFailure(t *testing.T) {
 	metrics := sdkmetric.NewManualReader()
 	mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(metrics))
 	_, another := testStore(t)
-	fs := &faultyStore{Store: another()}
+	fs := &faultyStore{Cell: another()}
 	app := urdr.New(fs, urdr.WithExtensions(func(x *urdr.Extender) {
 		x.TracerProvider(tp)
 		x.MeterProvider(mp)
@@ -651,4 +634,69 @@ func TestAPartitionedReactorIsNamedWithItsPartition(t *testing.T) {
 			t.Errorf("%s was not reported for mailer", name)
 		}
 	}
+}
+
+type observeScans struct {
+	urdr.Cell
+	due atomic.Int64
+}
+
+func (c *observeScans) ScanState(ctx context.Context, r *urdrv1.ScanStateRequest) (*urdrv1.ScanStateResponse, error) {
+	if r.GetPrefix() == "due/" && r.GetPoller() == "" {
+		c.due.Add(1)
+	}
+	return c.Cell.ScanState(ctx, r)
+}
+
+func TestMetricsDoNotScanSchedules(t *testing.T) {
+	t.Parallel()
+	_, open := testStore(t)
+	cell := &observeScans{Cell: open()}
+	reader := sdkmetric.NewManualReader()
+	mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+	app := urdr.New(cell, urdr.WithExtensions(func(x *urdr.Extender) { x.MeterProvider(mp) }))
+	stream := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
+	entered, release := make(chan struct{}), make(chan struct{})
+	cmd := urdr.NewCommand(stream, (*testv1.DepositRequest).GetAccountId, func(s Account, ctx context.Context, r *testv1.DepositRequest) ([]*testv1.AccountEvent, error) {
+		close(entered)
+		select {
+		case <-release:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+		return s.Deposit(ctx, r)
+	}, urdr.WithCommandID((*testv1.DepositRequest).GetCommandId, (*testv1.DepositRequest).SetCommandId))
+	if err := app.Migrate(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.ScheduleAt(t.Context(), "due", time.Now().Add(-time.Second), depositReq("a", 1)); err != nil {
+		t.Fatal(err)
+	}
+	urdrtest.Run(t, app)
+	defer close(release)
+	select {
+	case <-entered:
+	case <-time.After(10 * time.Second):
+		t.Fatal("timer did not run")
+	}
+	before := cell.due.Load()
+	var rm metricdata.ResourceMetrics
+	if err := reader.Collect(t.Context(), &rm); err != nil {
+		t.Fatal(err)
+	}
+	if n := cell.due.Load() - before; n != 0 {
+		t.Errorf("collecting metrics scanned due/ %d times", n)
+	}
+	for _, sm := range rm.ScopeMetrics {
+		for _, m := range sm.Metrics {
+			if m.Name == "urdr.scheduled.overdue" {
+				points := m.Data.(metricdata.Gauge[int64]).DataPoints
+				if len(points) != 1 || points[0].Value != 1 {
+					t.Fatalf("overdue = %v, want 1", points)
+				}
+				return
+			}
+		}
+	}
+	t.Fatal("no overdue sample from timer worker")
 }

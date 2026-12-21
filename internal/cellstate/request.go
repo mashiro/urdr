@@ -164,7 +164,7 @@ func Claim(ctx context.Context, c Storage, j int, accept func(string) bool) (Ope
 	var claimed Operation
 	var version int64
 	done := errors.New("claimed request")
-	err := Walk(ctx, c, j, "pending/", func(e *v.StateEntry) error {
+	err := walk(ctx, c, j, "pending/", "requests", func(e *v.StateEntry) error {
 		var id uint64
 		if err := Decode(e, &id); err != nil {
 			return err

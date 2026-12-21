@@ -6,6 +6,13 @@ linters:
   settings:
     depguard:
       rules:
+        core:
+          files: ["${base-path}/*.go", "!**/*_test.go"]
+          deny:
+            - pkg: github.com/mashiro/urdr/store/postgres
+              desc: Accept a Cell and leave database selection to backend.
+            - pkg: github.com/mashiro/urdr/store/foundationdb
+              desc: Accept a Cell and leave database selection to backend.
         load:
           files: ["**/tests/load/*.go", "**/tests/load/**/*.go", "**/tools/fleet/*.go", "**/tools/fleet/**/*.go"]
           deny:

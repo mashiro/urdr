@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"connectrpc.com/connect/v2"
+
 	"github.com/mashiro/urdr"
 	"github.com/mashiro/urdr/cluster"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
@@ -17,17 +18,17 @@ import (
 	"github.com/mashiro/urdr/urdrtest"
 )
 
-func TestConnectClientSharedOptions(t *testing.T) {
+func TestNewSharedOptions(t *testing.T) {
 	opts := make([]urdr.Option, 2)
 	opts[0] = urdr.WithMaxAttempts(2)
 	client := urdrtest.NewCluster("task")
 	var wg sync.WaitGroup
 	for range 8 {
-		wg.Go(func() { urdr.ConnectClient(client, opts[:1]...) })
+		wg.Go(func() { urdr.New(client, opts[:1]...) })
 	}
 	wg.Wait()
 	if opts[1] != nil {
-		t.Fatal("ConnectClient wrote beyond the caller slice")
+		t.Fatal("New wrote beyond the caller slice")
 	}
 }
 
@@ -79,12 +80,14 @@ func (c *remoteSetupProbe) Migrate(context.Context) error {
 	c.migrations.Add(1)
 	return nil
 }
+
 func (c *remoteSetupProbe) Check(context.Context) error {
 	if c.down.Load() {
 		return connect.NewError(connect.CodeUnavailable, "offline")
 	}
 	return nil
 }
+
 func (c *remoteSetupProbe) PositionInfo() *v.PositionInfo {
 	c.descriptions.Add(1)
 	p := c.Cell.PositionInfo()
@@ -107,7 +110,7 @@ func TestHTTPCellSetupAndProgress(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	app := urdr.ConnectClient(remote)
+	app := urdr.New(remote)
 	if c.descriptions.Load() != 1 {
 		t.Fatal("expected one initial configuration request")
 	}
@@ -139,5 +142,14 @@ func TestHTTPCellSetupAndProgress(t *testing.T) {
 	want[0].Err = nil
 	if got[0] != want[0] {
 		t.Fatal(got)
+	}
+}
+
+func TestAppReportsHaltedSubscriber(t *testing.T) {
+	app := urdr.New(&remoteSetupProbe{Cell: urdrtest.NewCluster("task")})
+	urdr.NewReactor(app, "halted")
+	got, err := app.Status(t.Context())
+	if err != nil || len(got.Reactors) != 1 || !got.Reactors[0].Stopped || got.Reactors[0].Err == nil {
+		t.Fatalf("lost subscriber halt: %+v, %v", got, err)
 	}
 }

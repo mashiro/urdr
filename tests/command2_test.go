@@ -33,10 +33,6 @@ func newTransfer(f *fixture) *urdr.Command[urdr.Both[Account, Account], *testv1.
 }
 
 func TestACommandOnTwoStreamsAppendsToBothOrNeither(t *testing.T) {
-	accountApps(t, testACommandOnTwoStreamsAppendsToBothOrNeither)
-}
-
-func testACommandOnTwoStreamsAppendsToBothOrNeither(t *testing.T, newFixture fixtureFactory) {
 	t.Parallel()
 	ctx := context.Background()
 	f := newFixture(t)
@@ -61,7 +57,7 @@ func testACommandOnTwoStreamsAppendsToBothOrNeither(t *testing.T, newFixture fix
 
 	_, err = move.Execute(ctx, transferReq("a", "b", 4))
 	wantCode(t, err, connect.CodeFailedPrecondition)
-	if got := countEvents(t, f.db); got != 3 {
+	if got := countEvents(t, f.cell); got != 3 {
 		t.Errorf("events = %d, want 3: a rejection appends to neither", got)
 	}
 	_, err = move.Execute(ctx, transferReq("a", "a", 1))
@@ -69,10 +65,6 @@ func testACommandOnTwoStreamsAppendsToBothOrNeither(t *testing.T, newFixture fix
 }
 
 func TestARepeatedCommandOnTwoStreamsReplaysBothStates(t *testing.T) {
-	accountApps(t, testARepeatedCommandOnTwoStreamsReplaysBothStates)
-}
-
-func testARepeatedCommandOnTwoStreamsReplaysBothStates(t *testing.T, newFixture fixtureFactory) {
 	t.Parallel()
 	ctx := context.Background()
 	f := newFixture(t)
@@ -98,9 +90,7 @@ func testARepeatedCommandOnTwoStreamsReplaysBothStates(t *testing.T, newFixture 
 	}
 	// Reversing the pair changes the stream that owns the command ID.
 	_, err = move.Execute(ctx, withID(transferReq("b", "a", 4), "move-1"))
-	if f.cell == nil {
-		wantCode(t, err, connect.CodeInvalidArgument)
-	} else if err != nil {
+	if err != nil {
 		t.Fatal(err)
 	}
 	_, err = move.Execute(ctx, withID(transferReq("a", "c", 4), "move-1"))
@@ -108,10 +98,6 @@ func testARepeatedCommandOnTwoStreamsReplaysBothStates(t *testing.T, newFixture 
 }
 
 func TestConcurrentCommandsOnTwoStreamsAreDecidedAgain(t *testing.T) {
-	accountApps(t, testConcurrentCommandsOnTwoStreamsAreDecidedAgain)
-}
-
-func testConcurrentCommandsOnTwoStreamsAreDecidedAgain(t *testing.T, newFixture fixtureFactory) {
 	t.Parallel()
 	ctx := context.Background()
 	f := newFixture(t)
@@ -143,10 +129,6 @@ func testConcurrentCommandsOnTwoStreamsAreDecidedAgain(t *testing.T, newFixture 
 }
 
 func TestACommandOnTwoStreamsSeesTheirIDs(t *testing.T) {
-	accountApps(t, testACommandOnTwoStreamsSeesTheirIDs)
-}
-
-func testACommandOnTwoStreamsSeesTheirIDs(t *testing.T, newFixture fixtureFactory) {
 	t.Parallel()
 	ctx := context.Background()
 	f := newFixture(t)
@@ -197,12 +179,7 @@ func testACommandOnTwoStreamsSeesTheirIDs(t *testing.T, newFixture fixtureFactor
 	}
 	// The second ID is stable per first stream and command ID.
 	other, err := move.Execute(ctx, withID(transferReq("c", "", 7), "move-1"))
-	if f.cell == nil {
-		wantCode(t, err, connect.CodeInvalidArgument)
-		if got := f.balance(t, "c"); got != 10 {
-			t.Errorf("balance of c = %d, want 10", got)
-		}
-	} else if err != nil || other.IDs[1] == res.IDs[1] || f.balance(t, "c") != 3 {
+	if err != nil || other.IDs[1] == res.IDs[1] || f.balance(t, "c") != 3 {
 		t.Fatalf("command on a new first stream reused its destination: %v, %v", other.IDs, err)
 	}
 	// With the first stream's id made up, the second must be the same.

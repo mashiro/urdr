@@ -7,13 +7,27 @@ import (
 	"testing/synctest"
 
 	v1 "github.com/mashiro/urdr/gen/urdr/v1"
-	"github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
+	"github.com/mashiro/urdr/internal/celltail"
 	"github.com/mashiro/urdr/store"
 )
 
 type blockedPulls struct {
-	urdrv1connect.ClusterServiceClient
+	Cell
 	entered chan string
+}
+
+func (blockedPulls) StreamTypes() []string { return []string{"cart"} }
+func (blockedPulls) StartSubscriber(context.Context, *v1.StartSubscriberRequest) (*v1.StartSubscriberResponse, error) {
+	return &v1.StartSubscriberResponse{}, nil
+}
+
+func (blockedPulls) GetState(context.Context, *v1.GetStateRequest) (*v1.GetStateResponse, error) {
+	return nil, context.Canceled
+}
+
+func (blockedPulls) Shards() int { return 0 }
+func (blockedPulls) ApplyState(context.Context, *v1.ApplyStateRequest) (*v1.ApplyStateResponse, error) {
+	return &v1.ApplyStateResponse{}, nil
 }
 
 func (b blockedPulls) Pull(ctx context.Context, req *v1.PullRequest) (*v1.PullResponse, error) {
@@ -24,9 +38,8 @@ func (b blockedPulls) Pull(ctx context.Context, req *v1.PullRequest) (*v1.PullRe
 
 func TestRemoteWorkers(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		a := New(nil, func(a *App) { a.remote = &remoteClient{types: []string{"cart"}} })
 		entered := make(chan string, 16)
-		a.remote.ClusterServiceClient = blockedPulls{entered: entered}
+		a := New(blockedPulls{entered: entered})
 		first := NewReactor(a, "first")
 		second := NewReactor(a, "second", WithWorkers(2))
 		skipped := NewReactor(a, "skipped")
@@ -51,10 +64,11 @@ func TestRemoteWorkers(t *testing.T) {
 }
 
 type batchPullClient struct {
-	urdrv1connect.ClusterServiceClient
+	Cell
 	acks []string
 }
 
+func (*batchPullClient) StreamTypes() []string { return []string{"cart"} }
 func (*batchPullClient) Pull(context.Context, *v1.PullRequest) (*v1.PullResponse, error) {
 	return v1.PullResponse_builder{
 		GrantId: "grant",
@@ -72,36 +86,42 @@ func (c *batchPullClient) Ack(_ context.Context, req *v1.AckRequest) (*v1.AckRes
 
 func TestRemoteBatchRetry(t *testing.T) {
 	t.Parallel()
-	app := New(nil, func(a *App) { a.remote = &remoteClient{types: []string{"cart"}} })
 	client := new(batchPullClient)
-	app.remote.ClusterServiceClient = client
+	app := New(client)
 	r := NewReactor(app, "batch")
 	var count int
 	var failure error
-	r.batch = func(_ context.Context, _ store.Store, records []store.Record, _ []store.Step) (int, func(context.Context, store.Writer) error, error) {
+	r.batch = func(_ context.Context, records []store.Record) (int, error) {
 		if len(records) != 2 || records[0].Seq != 1 || records[1].Seq != 2 {
 			t.Fatalf("unexpected records: %+v", records)
 		}
-		return count, nil, failure
+		return count, failure
+	}
+	batch, _ := client.Pull(t.Context(), nil)
+	var records []store.Record
+	for _, e := range batch.GetRecords() {
+		rec, err := celltail.Decode(e, app.types)
+		if err != nil {
+			t.Fatal(err)
+		}
+		records = append(records, rec)
 	}
 	for _, count = range []int{1, 3} {
-		err := r.pull(t.Context())
-		if err == nil || err.Error() != "urdr: remote batch observer did not consume all records" || !errors.Is(r.Err(), err) {
-			t.Fatalf("count %d: pull = %v, reactor = %v", count, err, r.Err())
+		if _, err := r.runRemoteBatch(t.Context(), records); err == nil || err.Error() != "urdr: remote batch observer did not consume all records" {
+			t.Fatal(err)
 		}
 	}
 	failure = errors.New("handler failed")
-	if err := r.pull(t.Context()); err != failure || !errors.Is(r.Err(), failure) || len(client.acks) != 0 {
-		t.Fatalf("pull = %v, reactor = %v, acks = %v", err, r.Err(), client.acks)
+	if _, err := r.runRemoteBatch(t.Context(), records); err != failure {
+		t.Fatal(err)
 	}
 	count, failure = 2, nil
-	if err := r.pull(t.Context()); err != nil || r.Err() != nil || len(client.acks) != 1 || client.acks[0] != "grant" {
-		t.Fatalf("retry = %v, reactor = %v, acks = %v", err, r.Err(), client.acks)
+	if _, err := r.runRemoteBatch(t.Context(), records); err != nil {
+		t.Fatal(err)
 	}
-	// A relay takes priority over an observer and skips unregistered streams.
 	r.relay = &Relay{r: r}
 	failure = errors.New("unexpected observer")
-	if err := r.pull(t.Context()); err != nil || len(client.acks) != 2 {
-		t.Fatalf("relay = %v, acks = %v", err, client.acks)
+	if _, err := r.runRemoteBatch(t.Context(), records); err != nil {
+		t.Fatal(err)
 	}
 }

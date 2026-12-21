@@ -6,19 +6,20 @@ import (
 	"testing"
 
 	"connectrpc.com/connect/v2"
+	"google.golang.org/protobuf/proto"
+
 	"github.com/mashiro/urdr"
 	task "github.com/mashiro/urdr/examples/starter/gen/tasks/v1"
 	"github.com/mashiro/urdr/examples/starter/tasks"
 	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/publish"
 	"github.com/mashiro/urdr/urdrtest"
-	"google.golang.org/protobuf/proto"
 )
 
 func TestClusterEndToEnd(t *testing.T) {
 	ctx := urdr.WithActor(t.Context(), "alice")
 	cl := urdrtest.NewCluster("task")
-	app := urdr.ConnectClient(cl)
+	app := urdr.New(cl)
 	stream := urdr.NewStream[tasks.Task, *task.TaskEvent](app, "task")
 	stream.SnapshotEvery(2, "task-v1")
 	create := task.NewTaskServiceCreateTaskCommand(stream, tasks.Task.Create)
@@ -65,7 +66,7 @@ func TestClusterEndToEnd(t *testing.T) {
 	}
 
 	// Stream.State reads current state without magic version 0.
-	coldApp := urdr.ConnectClient(cl, urdr.WithStateCache(0))
+	coldApp := urdr.New(cl, urdr.WithStateCache(0))
 	coldStream := urdr.NewStream[tasks.Task, *task.TaskEvent](coldApp, "task")
 	coldStream.SnapshotEvery(2, "task-v1")
 	state, ver, err := coldStream.State(ctx, "t1")
@@ -83,7 +84,7 @@ func TestClusterEndToEnd(t *testing.T) {
 		t.Fatalf("HistoryBefore = %+v, %v", desc, err)
 	}
 
-	// urdrtest.Settle + App.Status + Await work seamlessly on ClusterStatus clients.
+	// urdrtest.Settle + App.Status + Await work seamlessly on CellStatus clients.
 	urdrtest.Settle(t, app)
 	if err := r.Await(ctx, res3.Token); err != nil {
 		t.Fatalf("Await = %v", err)
@@ -145,12 +146,12 @@ func TestClusterCrossCellSagaAndRelay(t *testing.T) {
 
 	// Two independent cells: sourceCell drives targetCell via SendDelivery,
 	// and publishes outbox events through a broker relay.
-	sourceApp := urdr.ConnectClient(urdrtest.NewCluster("task"))
+	sourceApp := urdr.New(urdrtest.NewCluster("task"))
 	sourceTasks := urdr.NewStream[tasks.Task, *task.TaskEvent](sourceApp, "task")
 	srcCreate := task.NewTaskServiceCreateTaskCommand(sourceTasks, tasks.Task.Create)
 	srcRename := task.NewTaskServiceRenameTaskCommand(sourceTasks, tasks.Task.Rename)
 
-	targetApp := urdr.ConnectClient(urdrtest.NewCluster("task"))
+	targetApp := urdr.New(urdrtest.NewCluster("task"))
 	targetTasks := urdr.NewStream[tasks.Task, *task.TaskEvent](targetApp, "task")
 	tgtCreate := task.NewTaskServiceCreateTaskCommand(targetTasks, tasks.Task.Create)
 

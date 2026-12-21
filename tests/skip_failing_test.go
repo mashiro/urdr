@@ -13,6 +13,7 @@ import (
 
 	"github.com/mashiro/urdr"
 	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/internal/cellstate"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
 	"github.com/mashiro/urdr/store"
 )
@@ -100,14 +101,14 @@ func TestAReactorSkipsTheEventItKeepsFailingOn(t *testing.T) {
 	if _, err := f.deposit.Execute(ctx, depositReq("next", 1)); err != nil {
 		t.Fatal(err)
 	}
-	stuckKey := tokenKey(t, stuck.Token)
+	stuckKey := localToken(stuck.Token)
 	eventually(t, "the reaction fails", func() bool { return mail.Err() != nil })
 	wantCode(t, mail.SkipFailed(ctx, nextPosition(t, stuck.Token)), connect.CodeFailedPrecondition)
 	source, _, err := store.PositionSource(stuck.Token)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, bad := range []string{stuckKey.String(), store.ScopePosition("foreign", stuckKey.String()), store.ScopePosition(source, stuck.Token)} {
+	for _, bad := range []string{stuckKey, store.ScopePosition("foreign", stuckKey), store.ScopePosition(source, stuck.Token)} {
 		wantCode(t, mail.SkipFailed(ctx, bad), connect.CodeInvalidArgument)
 		wantCode(t, mail.Retry(ctx, bad), connect.CodeInvalidArgument)
 	}
@@ -120,8 +121,8 @@ func TestAReactorSkipsTheEventItKeepsFailingOn(t *testing.T) {
 	if err != nil || len(skipped) != 1 || skipped[0].Position != stuck.Token || skipped[0].Error == "" {
 		t.Fatalf("skipped = %+v, %v; want the stuck event with its error", skipped, err)
 	}
-	rs, err := f.another().Requests(ctx, store.RequestFilter{})
-	if err != nil || len(rs) != 1 || rs[0].Kind != store.RequestSkipFailed || rs[0].Name != "mail" || rs[0].Key != stuckKey {
+	rs, err := cellstate.Requests(ctx, f.cell, store.RequestFilter{})
+	if err != nil || len(rs) != 1 || rs[0].Kind != store.RequestSkipFailed || rs[0].Name != "mail" || rs[0].Position != stuck.Token {
 		t.Errorf("requests = %+v, %v; want the skip", rs, err)
 	}
 	wantCode(t, mail.SkipFailed(ctx, ""), connect.CodeFailedPrecondition)
@@ -151,7 +152,6 @@ func TestAReactorGivesUpOnAnEventAfterAWhile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	stuckKey := tokenKey(t, stuck.Token)
 	if _, err := f.deposit.Execute(ctx, depositReq("next", 1)); err != nil {
 		t.Fatal(err)
 	}
@@ -163,8 +163,8 @@ func TestAReactorGivesUpOnAnEventAfterAWhile(t *testing.T) {
 	if err != nil || len(skipped) != 1 || skipped[0].Position != stuck.Token || skipped[0].Error == "" {
 		t.Fatalf("skipped = %+v, %v; want the stuck event with its error", skipped, err)
 	}
-	rs, err := f.another().Requests(ctx, store.RequestFilter{})
-	if err != nil || len(rs) != 1 || rs[0].Kind != store.RequestSkipFailed || rs[0].Actor != "urdr" || rs[0].Key != stuckKey {
+	rs, err := cellstate.Requests(ctx, f.cell, store.RequestFilter{})
+	if err != nil || len(rs) != 1 || rs[0].Kind != store.RequestSkipFailed || rs[0].Actor != "urdr" || rs[0].Position != stuck.Token {
 		t.Errorf("requests = %+v, %v; want the skip by urdr", rs, err)
 	}
 	// Err clears once the run with the next event is recorded, which can be
@@ -212,10 +212,13 @@ func TestAFailingReactionBacksOffWhileOtherCommandsCommit(t *testing.T) {
 
 // unrecorded is a store that cannot record failures, as one whose
 // database has turned read-only.
-type unrecorded struct{ store.Store }
+type unrecorded struct{ urdr.Cell }
 
-func (unrecorded) ReportFailure(context.Context, string, store.Failure) (store.Failure, bool, error) {
-	return store.Failure{}, false, errors.New("the database is read-only")
+func (u unrecorded) ApplyState(ctx context.Context, r *urdrv1.ApplyStateRequest) (*urdrv1.ApplyStateResponse, error) {
+	if r.GetSubscriber() != "" {
+		return nil, errors.New("the database is read-only")
+	}
+	return u.Cell.ApplyState(ctx, r)
 }
 
 func TestAFailingReactionBacksOffWhenItsFailureCannotBeRecorded(t *testing.T) {

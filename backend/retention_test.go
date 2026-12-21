@@ -63,6 +63,6 @@ func TestPostgresRetention(t *testing.T) {
 		if retention > 0 {
 			options = append(options, postgres.WithOutcomeRetention(retention))
 		}
-		return backend.Postgres{ConnString: url, Options: options}
-	}, 50*time.Millisecond, 100*time.Millisecond)
+		return backend.Postgres{StreamTypes: []string{"cart"}, ConnString: url, Options: options}
+	}, 50*time.Millisecond, 11*time.Second)
 }

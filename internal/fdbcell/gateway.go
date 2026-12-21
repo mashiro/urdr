@@ -17,9 +17,11 @@ import (
 	"connectrpc.com/connect/v2"
 	"github.com/apple/foundationdb/bindings/go/src/fdb"
 	"github.com/apple/foundationdb/bindings/go/src/fdb/tuple"
-	v "github.com/mashiro/urdr/gen/urdr/v1"
-	"github.com/mashiro/urdr/store"
 	"google.golang.org/protobuf/proto"
+
+	v "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/internal/cellatomic"
+	"github.com/mashiro/urdr/store"
 )
 
 const (
@@ -49,6 +51,7 @@ type gateway struct {
 	maxGrantAge        time.Duration
 	clock              atomic.Pointer[func() time.Time]
 	turns              sync.Map
+	polls              sync.Map // queueKey -> *queuePoll
 }
 
 // Option configures a FoundationDB gateway.
@@ -378,7 +381,7 @@ func saved(raw []byte, name string, payload []byte, now time.Time) (*v.CommitDec
 	}
 	hash := sha256.Sum256(payload)
 	if name != command || !bytes.Equal(digest, hash[:]) {
-		return nil, connect.NewError(connect.CodeInvalidArgument, "command ID reused")
+		return nil, cellatomic.ReusedID()
 	}
 	out := new(v.CommitDecisionResponse)
 	if proto.Unmarshal(data, out) != nil {

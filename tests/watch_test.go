@@ -76,10 +76,6 @@ func wantCheckpoint(t *testing.T, stream urdrv1connect.AdminServiceWatchEventsCl
 }
 
 func TestWatchEventsSendsTheLatestEventsThenEachNewOne(t *testing.T) {
-	accountApps(t, testWatchEventsSendsTheLatestEventsThenEachNewOne)
-}
-
-func testWatchEventsSendsTheLatestEventsThenEachNewOne(t *testing.T, newFixture fixtureFactory) {
 	t.Parallel()
 	f := newFixture(t)
 	f.migrate(t)
@@ -120,10 +116,6 @@ func testWatchEventsSendsTheLatestEventsThenEachNewOne(t *testing.T, newFixture 
 }
 
 func TestWatchEventsSendsOnlyTheStreamTypesItCanRead(t *testing.T) {
-	accountApps(t, testWatchEventsSendsOnlyTheStreamTypesItCanRead)
-}
-
-func testWatchEventsSendsOnlyTheStreamTypesItCanRead(t *testing.T, newFixture fixtureFactory) {
 	t.Parallel()
 	f := newFixture(t)
 	f.migrate(t)
@@ -152,7 +144,7 @@ func testWatchEventsSendsOnlyTheStreamTypesItCanRead(t *testing.T, newFixture fi
 
 func TestStandaloneWatchesTheEventsOtherProcessesAppend(t *testing.T) {
 	t.Parallel()
-	f := newCellFixture(t)
+	f := newFixture(t)
 	f.migrate(t)
 	run(t, f.app)
 	client := standaloneClient(t, f)
@@ -167,10 +159,6 @@ func TestStandaloneWatchesTheEventsOtherProcessesAppend(t *testing.T) {
 }
 
 func TestServeEndsTheWatchesWhenItStops(t *testing.T) {
-	accountApps(t, testServeEndsTheWatchesWhenItStops)
-}
-
-func testServeEndsTheWatchesWhenItStops(t *testing.T, newFixture fixtureFactory) {
 	t.Parallel()
 	f := newFixture(t)
 	f.migrate(t)

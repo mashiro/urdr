@@ -10,14 +10,12 @@ import (
 	"time"
 
 	"connectrpc.com/connect/v2"
+	"google.golang.org/protobuf/proto"
+
 	"github.com/mashiro/urdr"
 	"github.com/mashiro/urdr/cluster"
 	v1 "github.com/mashiro/urdr/gen/urdr/v1"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
-	"github.com/mashiro/urdr/store/postgres"
-	"github.com/mashiro/urdr/store/postgres/postgrestest"
-	"github.com/mashiro/urdr/urdrtest"
-	"google.golang.org/protobuf/proto"
 )
 
 func connectedApp(t *testing.T, srv *httptest.Server) *urdr.App {
@@ -26,24 +24,13 @@ func connectedApp(t *testing.T, srv *httptest.Server) *urdr.App {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return urdr.ConnectClient(c)
+	return urdr.New(c)
 }
 
 func accountServers(t *testing.T, test func(*testing.T, urdr.Cell)) {
 	t.Helper()
-	t.Run("memory", func(t *testing.T) { test(t, urdrtest.NewCluster("account")) })
-	t.Run("postgres", func(t *testing.T) {
-		c, err := postgres.NewCell(t.Context(), postgrestest.Pool(t), []string{"account"})
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() {
-			if err := c.Close(); err != nil {
-				t.Error(err)
-			}
-		})
-		test(t, c)
-	})
+	_, open := testStore(t)
+	test(t, open())
 }
 
 func TestRemoteRoundTrip(t *testing.T) { accountServers(t, testRemoteRoundTrip) }
@@ -227,5 +214,4 @@ func testRemoteMetadataPropagation(t *testing.T, cell urdr.Cell) {
 	if assertDelivery("live-meta") == "" {
 		t.Fatal("empty effect key")
 	}
-
 }

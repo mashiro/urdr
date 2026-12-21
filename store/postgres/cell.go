@@ -20,7 +20,7 @@ import (
 
 type cell struct {
 	logposition.Log
-	db        *Store
+	db        *database
 	source    string
 	types     []string
 	nextPurge atomic.Int64
@@ -29,7 +29,7 @@ type cell struct {
 // OpenCell opens a dedicated pool and initializes one log serving streamTypes.
 // The caller closes the returned cell.
 func OpenCell(ctx context.Context, connString string, streamTypes []string, opts ...Option) (urdr.Cell, error) {
-	db, err := Open(ctx, connString, opts...)
+	db, err := openDatabase(ctx, connString, opts...)
 	if err != nil {
 		return nil, err
 	}
@@ -43,14 +43,14 @@ func OpenCell(ctx context.Context, connString string, streamTypes []string, opts
 
 // NewCell initializes a cell on pool. On success the cell owns the pool.
 func NewCell(ctx context.Context, pool *pgxpool.Pool, streamTypes []string, opts ...Option) (urdr.Cell, error) {
-	return bindCell(ctx, New(pool, opts...), streamTypes)
+	return bindCell(ctx, newStore(pool, newOptions(opts)), streamTypes)
 }
 
 func validName(s string) bool {
 	return len(s) > 0 && len(s) <= 512 && utf8.ValidString(s) && !strings.ContainsRune(s, 0)
 }
 
-func bindCell(ctx context.Context, db *Store, streamTypes []string) (urdr.Cell, error) {
+func bindCell(ctx context.Context, db *database, streamTypes []string) (urdr.Cell, error) {
 	types := slices.Clone(streamTypes)
 	slices.Sort(types)
 	if len(types) == 0 {
@@ -61,7 +61,7 @@ func bindCell(ctx context.Context, db *Store, streamTypes []string) (urdr.Cell, 
 			return nil, errors.New("postgres: invalid or duplicate stream type")
 		}
 	}
-	db.cell = true
+
 	c := &cell{db: db, types: types}
 	if err := c.Migrate(ctx); err != nil {
 		return nil, err
@@ -94,7 +94,7 @@ func (c *cell) typeConfig() string {
 // Migrate serializes the first binding with schema changes. Legacy command
 // keys are global and cannot safely be replayed as per-stream decisions.
 func (c *cell) Migrate(ctx context.Context) error {
-	if err := c.db.Migrate(ctx, nil); err != nil {
+	if err := c.db.Migrate(ctx); err != nil {
 		return err
 	}
 	if c.source != "" && *c.db.source.Load() != c.source {
@@ -103,16 +103,6 @@ func (c *cell) Migrate(ctx context.Context) error {
 	return pgx.BeginFunc(ctx, c.db.pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(1970431090)"); err != nil {
 			return err
-		}
-		var legacyState bool
-		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM urdr_steps)
- OR EXISTS(SELECT FROM urdr_schedule) OR EXISTS(SELECT FROM urdr_timers)
- OR EXISTS(SELECT FROM urdr_failures) OR EXISTS(SELECT FROM urdr_skipped)
- OR EXISTS(SELECT FROM urdr_requests)`).Scan(&legacyState); err != nil {
-			return err
-		}
-		if legacyState {
-			return errors.New("postgres: legacy reactor state cannot be opened by a Cell")
 		}
 		if _, err := tx.Exec(ctx, `CREATE TABLE IF NOT EXISTS urdr_cell_state (
  shard int2 NOT NULL, key text COLLATE "C" NOT NULL, version int8 NOT NULL, value bytea,
@@ -147,16 +137,52 @@ func (c *cell) Migrate(ctx context.Context) error {
  paused boolean NOT NULL DEFAULT false, grant_id text, end_seq int8, issued_at timestamptz, expires_at timestamptz,
  PRIMARY KEY(name,shard), UNIQUE(grant_id)
  );
- INSERT INTO urdr_grants (name,shard,checkpoint,paused)
- SELECT n.name,s.shard,coalesce(f.seq,0),p.name IS NOT NULL
- FROM (SELECT name FROM urdr_followers UNION SELECT name FROM urdr_paused) n CROSS JOIN urdr_shards s
- LEFT JOIN urdr_followers f ON f.name=n.name AND f.shard=s.shard LEFT JOIN urdr_paused p ON p.name=n.name;
  ALTER TABLE urdr_commands ADD CONSTRAINT urdr_cell_command_key CHECK (key LIKE 'c.%' OR key LIKE 'g.%')`); err != nil {
+			return err
+		}
+		if err := bindLegacyProgress(ctx, tx); err != nil {
 			return err
 		}
 		_, err = tx.Exec(ctx, `INSERT INTO urdr_meta(key,value) VALUES('cell_types',$1)`, c.typeConfig())
 		return err
 	})
+}
+
+// bindLegacyProgress runs only on the first binding. Existing subscriber
+// positions and pauses are compatible. Refuse any other durable work that
+// the Cell would otherwise leave invisible. Never drop a legacy table.
+func bindLegacyProgress(ctx context.Context, tx pgx.Tx) error {
+	names := []string{"urdr_steps", "urdr_schedule", "urdr_timers", "urdr_failures", "urdr_skipped", "urdr_requests", "urdr_followers", "urdr_paused"}
+	var present []string
+	if err := tx.QueryRow(ctx, `SELECT ARRAY(SELECT name FROM unnest($1::text[]) name WHERE to_regclass(name) IS NOT NULL)`, names).Scan(&present); err != nil {
+		return err
+	}
+	for _, name := range present {
+		if name == "urdr_followers" || name == "urdr_paused" {
+			continue
+		}
+		var work bool
+		if err := tx.QueryRow(ctx, "SELECT EXISTS(SELECT FROM "+pgx.Identifier{name}.Sanitize()+")").Scan(&work); err != nil {
+			return err
+		}
+		if work {
+			return errors.New("postgres: legacy reactor state cannot be opened by a Cell")
+		}
+	}
+	if slices.Contains(present, "urdr_followers") {
+		if _, err := tx.Exec(ctx, `INSERT INTO urdr_grants(name,shard,checkpoint)
+ SELECT n.name,s.shard,coalesce(f.seq,0) FROM (SELECT DISTINCT name FROM urdr_followers) n
+ CROSS JOIN urdr_shards s LEFT JOIN urdr_followers f ON f.name=n.name AND f.shard=s.shard`); err != nil {
+			return err
+		}
+	}
+	if slices.Contains(present, "urdr_paused") {
+		_, err := tx.Exec(ctx, `INSERT INTO urdr_grants(name,shard,paused)
+ SELECT p.name,s.shard,true FROM urdr_paused p CROSS JOIN urdr_shards s
+ ON CONFLICT(name,shard) DO UPDATE SET paused=true`)
+		return err
+	}
+	return nil
 }
 
 func (c *cell) accepts(typ, id string) bool {
@@ -176,8 +202,8 @@ func (c *cell) purgeOutcomes(ctx context.Context) {
 		return
 	}
 	result, err := c.db.pool.Exec(ctx, `DELETE FROM urdr_commands WHERE ctid IN (
- SELECT ctid FROM urdr_commands WHERE (key LIKE 'g.%' AND recorded_at < now()-interval '1 hour')
- OR (key LIKE 'c.%' AND recorded_at < $1) LIMIT 4096 FOR UPDATE SKIP LOCKED)`, outcomeCutoff(c.db.retention))
+ SELECT ctid FROM urdr_commands WHERE (key LIKE 'g.%' AND recorded_at < $2)
+ OR (key LIKE 'c.%' AND recorded_at < $1) LIMIT 4096 FOR UPDATE SKIP LOCKED)`, outcomeCutoff(c.db.retention), outcomeCutoff(c.retention(true)))
 	if err != nil || result.RowsAffected() == 4096 {
 		c.nextPurge.Store(0)
 	}

@@ -10,20 +10,20 @@ import (
 	"connectrpc.com/connect/v2"
 	"connectrpc.com/connect/v2/connecthttp"
 
+	"github.com/mashiro/urdr"
 	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
 	"github.com/mashiro/urdr/internal/adminsvc"
-	"github.com/mashiro/urdr/internal/engine"
-	"github.com/mashiro/urdr/internal/logcursor"
+	"github.com/mashiro/urdr/internal/celltail"
 	"github.com/mashiro/urdr/store"
-	"github.com/mashiro/urdr/store/postgres/postgrestest"
+	"github.com/mashiro/urdr/urdrtest"
 )
 
 // quietApp is an application with no stream type to read, whose events
 // are tailed from the store.
 type quietApp struct {
-	adminsvc.App
-	engine *engine.Engine
+	adminsvc.CellApp
+	cell urdr.Cell
 }
 
 func (a quietApp) Events(context.Context) (adminsvc.Events, error) { return a, nil }
@@ -31,19 +31,22 @@ func (quietApp) Readable(string) bool                              { return fals
 func (quietApp) Event(store.Record) (*urdrv1.AdminEvent, error) {
 	panic("no event is readable")
 }
+
 func (quietApp) Command(string, []byte) string { return "" }
-func (a quietApp) Tail(ctx context.Context, cursor logcursor.Cursor, send func(store.Record, logcursor.Cursor) error) error {
-	return a.engine.Tail(ctx, cursor, nil, send)
+func (a quietApp) OpenWatch(ctx context.Context, req *urdrv1.WatchEventsRequest) ([]store.Record, string, adminsvc.Follow, error) {
+	tail := celltail.New(a.cell, true, nil)
+	records, err := tail.Open(ctx, req.GetCursor(), req.GetLatest())
+	return records, tail.Cursor(), tail.Follow, err
 }
 
 func TestWatchEventsSendsACheckpointWhileQuiet(t *testing.T) {
 	adminsvc.SetQuietEvery(t, 50*time.Millisecond)
-	s := postgrestest.Open(t)
-	if err := s.Migrate(t.Context(), nil); err != nil {
+	s := urdrtest.NewCluster("cart")
+	if err := s.Migrate(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	server := connect.NewServer()
-	urdrv1connect.RegisterAdminServiceHandler(server, adminsvc.New(s, quietApp{engine: engine.New(s)}))
+	urdrv1connect.RegisterAdminServiceHandler(server, adminsvc.NewCell(quietApp{cell: s}, s))
 	mux := http.NewServeMux()
 	connecthttp.Mount(mux, server)
 	srv := httptest.NewServer(mux)
@@ -70,11 +73,11 @@ func TestWatchEventsSendsACheckpointWhileQuiet(t *testing.T) {
 
 func TestWatchEventsIsUnavailableOnceStopped(t *testing.T) {
 	t.Parallel()
-	s := postgrestest.Open(t)
-	if err := s.Migrate(t.Context(), nil); err != nil {
+	s := urdrtest.NewCluster("cart")
+	if err := s.Migrate(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	service := adminsvc.New(s, quietApp{engine: engine.New(s)})
+	service := adminsvc.NewCell(quietApp{cell: s}, s)
 	service.Stop()
 	server := connect.NewServer()
 	urdrv1connect.RegisterAdminServiceHandler(server, service)

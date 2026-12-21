@@ -17,13 +17,13 @@ import (
 	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
 	"github.com/mashiro/urdr/otel"
-	"github.com/mashiro/urdr/store/postgres/postgrestest"
 )
 
 // newApp returns a migrated App extended with otel's options.
 func newApp(t *testing.T, opts ...otel.Option) *urdr.App {
 	t.Helper()
-	app := urdr.New(postgrestest.Open(t), urdr.WithExtensions(otel.New(opts...)))
+	_, openCell := testStore(t)
+	app := urdr.New(openCell(), urdr.WithExtensions(otel.New(opts...)))
 	if err := app.Migrate(t.Context()); err != nil {
 		t.Fatal(err)
 	}

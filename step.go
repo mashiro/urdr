@@ -332,11 +332,9 @@ func (c *cause) record(ctx context.Context, st store.Step) (store.Step, error) {
 	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), store.RecordTimeout)
 	defer cancel()
 	var err error
-	if c.app.remote != nil {
-		st, err = c.recordCellStep(rctx, st)
-	} else {
-		st, err = c.db.RecordStep(rctx, st)
-	}
+
+	st, err = c.recordCellStep(rctx, st)
+
 	if err == nil {
 		c.stepMu.Lock()
 		c.written = true

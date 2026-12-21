@@ -8,7 +8,9 @@ import (
 	"fmt"
 
 	"connectrpc.com/connect/v2"
+
 	"github.com/mashiro/urdr"
+	"github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
 	"github.com/mashiro/urdr/internal/fdbcell"
 	"github.com/mashiro/urdr/internal/logposition"
 )
@@ -19,7 +21,7 @@ type Auditor interface {
 }
 
 // Audit runs a full log audit from offset 0 on a FoundationDB cluster client.
-func Audit(ctx context.Context, client urdr.ClusterClient) error {
+func Audit(ctx context.Context, client urdr.Cell) error {
 	a, ok := client.(Auditor)
 	if !ok {
 		return errors.New("foundationdb: client does not support Audit")
@@ -37,14 +39,17 @@ func (c config) cellOptions() []fdbcell.Option {
 }
 
 // Open binds domain to source, shards (1–256) and the set of stream types in the database identified by
-// clusterFile. Pass the returned client to urdr.ConnectClient. Never run
+// clusterFile. Pass the returned client to urdr.New. Never run
 // writable copies of a source in different databases.
 func Open(clusterFile, domain, source string, shards int, streamTypes ...string) (urdr.Cell, error) {
 	return OpenWithOptions(clusterFile, domain, source, shards, streamTypes)
 }
 
 type cellClient interface {
-	urdr.ClusterClient
+	Close() error
+	urdrv1connect.ClusterServiceClient
+	StreamTypes() []string
+	Check(context.Context) error
 	urdr.CellSubscribers
 	urdr.CellInspect
 	urdr.CellAtomic
@@ -70,7 +75,7 @@ func (c *clientAdapter) SubscriberProgress(ctx context.Context, subscribers []st
 			Source:      p.Source,
 			Name:        p.Name,
 			TotalEvents: p.TotalEvents,
-			Behind:      p.Behind, Paused: p.Paused,
+			Behind:      p.Behind, Lag: p.Lag, Paused: p.Paused,
 		}
 		if p.Halted {
 			out[i].Err = connect.NewError(connect.CodeDataLoss, "subscriber lane halted")
@@ -94,6 +99,3 @@ func OpenWithOptions(clusterFile, domain, source string, shards int, streamTypes
 	}
 	return &clientAdapter{cellClient: g.Client(), Log: logposition.Versionstamp(source, shards)}, nil
 }
-
-// Close has no per-cell resources to release.
-func (*clientAdapter) Close() error { return nil }

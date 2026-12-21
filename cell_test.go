@@ -10,12 +10,12 @@ import (
 
 	"connectrpc.com/connect/v2"
 	"connectrpc.com/connect/v2/connecthttp"
-	v "github.com/mashiro/urdr/gen/urdr/v1"
-	"github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
 
 	"github.com/mashiro/urdr"
 	"github.com/mashiro/urdr/celltest"
 	"github.com/mashiro/urdr/cluster"
+	v "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
 	"github.com/mashiro/urdr/internal/cellstate"
 	load "github.com/mashiro/urdr/internal/gen/urdrtest/load/v1"
 	"github.com/mashiro/urdr/internal/loadcart"
@@ -62,7 +62,7 @@ func testCell(t *testing.T, open func(*testing.T) urdr.Cell) {
 			t.Run("app", func(t *testing.T) {
 				ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 				defer cancel()
-				app := urdr.ConnectClient(fresh(t))
+				app := urdr.New(fresh(t))
 				stream := urdr.NewStream[loadcart.State, *load.CartEvent](app, "cart")
 				add := load.NewLoadServiceAddItemCommand(stream, loadcart.State.Add)
 				reactor := urdr.NewReactor(app, "items")
@@ -106,7 +106,7 @@ func testCell(t *testing.T, open func(*testing.T) urdr.Cell) {
 func cellOperators(t *testing.T, c urdr.Cell) {
 	ctx, cancel := context.WithTimeout(t.Context(), 12*time.Second)
 	defer cancel()
-	app := urdr.ConnectClient(c)
+	app := urdr.New(c)
 	stream := urdr.NewStream[loadcart.State, *load.CartEvent](app, "cart")
 	command := load.NewLoadServiceAddItemCommand(stream, loadcart.State.Add)
 	add := func(id string) string {
@@ -193,7 +193,7 @@ func cellOperators(t *testing.T, c urdr.Cell) {
 func cellReactions(t *testing.T, c urdr.Cell) {
 	ctx, cancel := context.WithTimeout(t.Context(), 12*time.Second)
 	defer cancel()
-	app := urdr.ConnectClient(c)
+	app := urdr.New(c)
 	stream := urdr.NewStream[loadcart.State, *load.CartEvent](app, "cart")
 	command := load.NewLoadServiceAddItemCommand(stream, loadcart.State.Add)
 	r := urdr.NewReactor(app, "react/once")
@@ -291,7 +291,7 @@ func cellTimerMarkers(t *testing.T, c urdr.Cell) {
 		return true
 	}
 	for j := range c.Shards() {
-		if err := cellstate.FireDue(ctx, c, j, fire); err != nil {
+		if err := cellstate.FireDue(ctx, c, j, "timer-test", func(int) {}, fire); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -365,7 +365,7 @@ func testPauseGeneration(t *testing.T, c urdr.Cell, message string) {
 func cellRedelivery(t *testing.T, c urdr.Cell) {
 	ctx, cancel := context.WithTimeout(t.Context(), 12*time.Second)
 	defer cancel()
-	app := urdr.ConnectClient(c)
+	app := urdr.New(c)
 	stream := urdr.NewStream[loadcart.State, *load.CartEvent](app, "cart")
 	add := load.NewLoadServiceAddItemCommand(stream, loadcart.State.Add)
 	reactor := urdr.NewReactor(app, "redelivery", urdr.WithWorkers(1))
@@ -397,5 +397,19 @@ func cellRedelivery(t *testing.T, c urdr.Cell) {
 	}
 	if first.Load() != 2 || second.Load() != 2 || effects.Load() != 1 {
 		t.Fatal(first.Load(), second.Load(), effects.Load())
+	}
+}
+
+func TestNewCellApp(t *testing.T) {
+	c := urdrtest.NewClusterWithOptions(urdrtest.ClusterOptions{OutcomeRetention: time.Millisecond}, "cart")
+	app := urdr.New(c)
+	if err := app.Migrate(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := app.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Check(t.Context()); err != nil {
+		t.Fatal(err)
 	}
 }

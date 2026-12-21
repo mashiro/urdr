@@ -109,7 +109,7 @@ func (g *gateway) ScanState(ctx context.Context, r *v.ScanStateRequest) (*v.Scan
 	if r.GetLimit() == 0 || bytes.Compare(rng.Begin.FDBKey(), rng.End.FDBKey()) >= 0 {
 		return &v.ScanStateResponse{}, nil
 	}
-	return run(ctx, g.db.ReadTransact, func(tx fdb.ReadTransaction) (*v.ScanStateResponse, error) {
+	read := func(tx fdb.ReadTransaction) (*v.ScanStateResponse, error) {
 		rows := tx.GetRange(rng, fdb.RangeOptions{Limit: int(r.GetLimit())}).GetSliceOrPanic()
 		out := v.ScanStateResponse_builder{}
 		for _, row := range rows {
@@ -128,7 +128,14 @@ func (g *gateway) ScanState(ctx context.Context, r *v.ScanStateRequest) (*v.Scan
 			out.Entries = append(out.Entries, e)
 		}
 		return out.Build(), nil
-	})
+	}
+	if id := r.GetPoller(); id != "" && r.GetAfter() == "" && (r.GetPrefix() == "due/" || r.GetPrefix() == "pending/") {
+		if len(id) > 128 {
+			return nil, invalid()
+		}
+		return g.pollQueue(ctx, r, read)
+	}
+	return run(ctx, g.db.ReadTransact, read)
 }
 
 func (g *gateway) writeState(tx fdb.Transaction, j int, k string, old, e *v.StateEntry) error {
@@ -193,5 +200,6 @@ func (g *gateway) applyState(tx fdb.Transaction, r *v.ApplyStateRequest) (*v.App
 			return nil, err
 		}
 	}
+	g.wakeQueues(tx, j, keys)
 	return &v.ApplyStateResponse{}, nil
 }

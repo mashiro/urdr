@@ -1,7 +1,6 @@
 package urdr_test
 
 import (
-	"slices"
 	"testing"
 )
 
@@ -10,7 +9,7 @@ import (
 // events after it once, and across a new snapshot not at all.
 func TestCommandsOnAStreamWithSnapshotsKeepItsState(t *testing.T) {
 	t.Parallel()
-	tr := newTracedOn(t, sqlTraced)
+	tr := newTraced(t)
 	tr.accounts.SnapshotEvery(3, "account-v1")
 	tr.migrate(t)
 	ctx := t.Context()
@@ -28,12 +27,8 @@ func TestCommandsOnAStreamWithSnapshotsKeepItsState(t *testing.T) {
 		if i < 4 {
 			continue
 		}
-		got := statementsUnder(tr, tr.named(name)[before])
-		// The append, with what the transaction callback executed and, at
-		// every third version, the snapshot.
-		want := []string{"batch start"}
-		if !slices.Equal(got, want) {
-			t.Errorf("deposit %d ran %q, want %q: no read of the state", i+1, got, want)
+		if !attr(tr.named(name)[before], "urdr.cached").AsBool() {
+			t.Errorf("deposit %d missed the prefix", i+1)
 		}
 	}
 	// Another process of the application reads the snapshot and what follows.

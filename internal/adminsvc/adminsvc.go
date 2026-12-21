@@ -9,7 +9,6 @@ import (
 	"cmp"
 	"context"
 	"errors"
-	"fmt"
 	"slices"
 	"sync"
 	"time"
@@ -22,7 +21,6 @@ import (
 	"github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
 	"github.com/mashiro/urdr/internal/cellstate"
 	"github.com/mashiro/urdr/internal/engine"
-	"github.com/mashiro/urdr/internal/logcursor"
 	"github.com/mashiro/urdr/store"
 )
 
@@ -53,14 +51,6 @@ type Reader interface {
 	State(ctx context.Context, streamType, id string, version uint64) (json, previous string, at uint64, err error)
 }
 
-// App is an embedded application with a store cursor.
-type App interface {
-	Reader
-	// Tail sends every event after cursor, then each new one, until ctx ends
-	// or send fails (ErrUnknownPosition when cursor is ahead of a shard head).
-	Tail(ctx context.Context, cursor logcursor.Cursor, send func(store.Record, logcursor.Cursor) error) error
-}
-
 // Events reads an application's stored events and scheduled commands.
 type Events interface {
 	// Readable reports whether the stream type's events can be read.
@@ -75,23 +65,14 @@ type Events interface {
 
 // Service implements urdrv1connect.AdminServiceHandler.
 type Service struct {
-	store     store.Store
-	app       Reader
-	embedded  App
-	cell      CellReader
-	connected CellApp
+	app  CellApp
+	cell CellReader
 	// stopped ends the watches when Stop is called.
 	stopped context.Context
 	stop    context.CancelFunc
 }
 
 var _ urdrv1connect.AdminServiceHandler = (*Service)(nil)
-
-// New returns a Service operating the application on the store.
-func New(s store.Store, app App) *Service {
-	stopped, stop := context.WithCancel(context.Background())
-	return &Service{store: s, app: app, embedded: app, stopped: stopped, stop: stop}
-}
 
 // Stop ends the watches (WatchEvents) running and those started later, as
 // a server shutting down does: an http.Server's Shutdown waits for them
@@ -111,25 +92,7 @@ func (s *Service) GetApplication(ctx context.Context, _ *urdrv1.GetApplicationRe
 
 // GetStatus implements urdrv1connect.AdminServiceHandler.
 func (s *Service) GetStatus(ctx context.Context, _ *urdrv1.GetStatusRequest) (*urdrv1.GetStatusResponse, error) {
-	if s.cell != nil {
-		return s.connected.CellStatus(ctx)
-	}
-	app, err := s.app.Application(ctx)
-	if err != nil {
-		return nil, err
-	}
-	var reactors []string
-	for _, r := range app.GetReactors() {
-		reactors = append(reactors, r.GetName())
-	}
-	st, err := ReadStatus(ctx, s.store, reactors)
-	if err != nil {
-		return nil, err
-	}
-	return urdrv1.GetStatusResponse_builder{
-		Reactors: progressMessages(st.Reactors),
-		Overdue:  uint32(st.Overdue),
-	}.Build(), nil
+	return s.app.CellStatus(ctx)
 }
 
 // ActivityLimit is how many of the latest events GetActivity counts at
@@ -200,38 +163,11 @@ func progressMessages(ps []Progress) []*urdrv1.Progress {
 }
 
 func (s *Service) SkipFailedEvent(ctx context.Context, req *urdrv1.SkipFailedEventRequest) (*urdrv1.SkipFailedEventResponse, error) {
-	if s.cell != nil {
-		if err := s.reactor(ctx, req.GetName()); err != nil {
-			return nil, err
-		}
-		_, err := cellstate.SkipFailed(ctx, s.cell, req.GetName(), req.GetEventKey(), s.app.Actor(ctx))
-		return &urdrv1.SkipFailedEventResponse{}, err
-	}
-	app, err := s.app.Application(ctx)
-	if err != nil {
+	if err := s.reactor(ctx, req.GetName()); err != nil {
 		return nil, err
 	}
-	name := req.GetName()
-	key, err := s.eventKey(ctx, req.GetEventKey())
-	if err != nil {
-		return nil, connect.NewError(connect.CodeInvalidArgument, "invalid event key").WithCause(err)
-	}
-	for _, r := range app.GetReactors() {
-		if r.GetName() != name {
-			continue
-		}
-		err := s.store.SkipReaction(ctx, r.GetName(), key, s.app.Actor(ctx))
-		switch {
-		case errors.Is(err, store.ErrNotFailing) && !key.IsZero():
-			return nil, connect.Errorf(connect.CodeFailedPrecondition, "reactor %s does not fail on event %s", name, key)
-		case errors.Is(err, store.ErrNotFailing):
-			return nil, connect.Errorf(connect.CodeFailedPrecondition, "reactor %s does not fail on an event", name)
-		case err != nil:
-			return nil, engine.Failure(err)
-		}
-		return &urdrv1.SkipFailedEventResponse{}, nil
-	}
-	return nil, connect.Errorf(connect.CodeNotFound, "no reactor is named %q", name)
+	_, err := cellstate.SkipFailed(ctx, s.cell, req.GetName(), req.GetEventKey(), s.app.Actor(ctx))
+	return &urdrv1.SkipFailedEventResponse{}, err
 }
 
 // PauseReactor implements urdrv1connect.AdminServiceHandler.
@@ -252,65 +188,32 @@ func (s *Service) ResumeReactor(ctx context.Context, req *urdrv1.ResumeReactorRe
 
 // ListSkippedEvents implements urdrv1connect.AdminServiceHandler.
 func (s *Service) ListSkippedEvents(ctx context.Context, req *urdrv1.ListSkippedEventsRequest) (*urdrv1.ListSkippedEventsResponse, error) {
-	if s.cell != nil {
-		if err := s.reactor(ctx, req.GetName()); err != nil {
-			return nil, err
-		}
-		var out urdrv1.ListSkippedEventsResponse_builder
-		after := ""
-		for {
-			entries, next, err := cellstate.ListSkipped(ctx, s.cell, req.GetName(), after, 100)
-			if err != nil {
-				return nil, err
-			}
-			for _, sk := range entries {
-				out.Events = append(out.Events, urdrv1.SkippedEvent_builder{EventKey: sk.Position, Error: sk.Error, RecordedAt: timestamppb.New(sk.RecordedAt)}.Build())
-			}
-			if next == "" {
-				return out.Build(), nil
-			}
-			after = next
-		}
-	}
-	skipped, err := s.skipped(ctx, req.GetName())
-	if err != nil {
+	if err := s.reactor(ctx, req.GetName()); err != nil {
 		return nil, err
 	}
-	source, err := s.store.Source(ctx)
-	if err != nil {
-		return nil, engine.Failure(err)
+	var out urdrv1.ListSkippedEventsResponse_builder
+	after := ""
+	for {
+		entries, next, err := cellstate.ListSkipped(ctx, s.cell, req.GetName(), after, 100)
+		if err != nil {
+			return nil, err
+		}
+		for _, sk := range entries {
+			out.Events = append(out.Events, urdrv1.SkippedEvent_builder{EventKey: sk.Position, Error: sk.Error, RecordedAt: timestamppb.New(sk.RecordedAt)}.Build())
+		}
+		if next == "" {
+			return out.Build(), nil
+		}
+		after = next
 	}
-	events := make([]*urdrv1.SkippedEvent, len(skipped))
-	for i, sk := range skipped {
-		events[i] = urdrv1.SkippedEvent_builder{EventKey: store.ScopePosition(source, sk.Key.String()), Error: sk.Error, RecordedAt: timestamppb.New(sk.RecordedAt)}.Build()
-	}
-	return urdrv1.ListSkippedEventsResponse_builder{Events: events}.Build(), nil
 }
 
 // RetrySkippedEvent implements urdrv1connect.AdminServiceHandler.
 func (s *Service) RetrySkippedEvent(ctx context.Context, req *urdrv1.RetrySkippedEventRequest) (*urdrv1.RetrySkippedEventResponse, error) {
-	if s.cell != nil {
-		if err := s.reactor(ctx, req.GetName()); err != nil {
-			return nil, err
-		}
-		id, err := cellstate.EnqueueRetry(ctx, s.cell, req.GetName(), req.GetEventKey(), s.app.Actor(ctx))
-		if err != nil {
-			return nil, err
-		}
-		return urdrv1.RetrySkippedEventResponse_builder{RequestId: id}.Build(), nil
-	}
-	key, err := s.eventKey(ctx, req.GetEventKey())
-	if err != nil || key.IsZero() {
-		return nil, connect.Errorf(connect.CodeInvalidArgument, "invalid event key %q", req.GetEventKey())
-	}
-	skipped, err := s.skipped(ctx, req.GetName())
-	if err != nil {
+	if err := s.reactor(ctx, req.GetName()); err != nil {
 		return nil, err
 	}
-	if !slices.ContainsFunc(skipped, func(sk store.Skipped) bool { return sk.Key == key }) {
-		return nil, connect.Errorf(connect.CodeNotFound, "%s did not skip event %s", req.GetName(), key)
-	}
-	id, err := s.request(ctx, store.Request{Kind: store.RequestRetry, Name: req.GetName(), Key: key})
+	id, err := cellstate.EnqueueRetry(ctx, s.cell, req.GetName(), req.GetEventKey(), s.app.Actor(ctx))
 	if err != nil {
 		return nil, err
 	}
@@ -329,42 +232,6 @@ func (s *Service) reactor(ctx context.Context, name string) error {
 	return nil
 }
 
-// PauseError is the error of pausing or resuming the named reactor, from
-// the store's: FailedPrecondition when it already is paused, or is not.
-func PauseError(err error, name string) error {
-	switch {
-	case err == nil:
-		return nil
-	case errors.Is(err, store.ErrPaused):
-		return connect.Errorf(connect.CodeFailedPrecondition, "reactor %s is already paused", name)
-	case errors.Is(err, store.ErrNotPaused):
-		return connect.Errorf(connect.CodeFailedPrecondition, "reactor %s is not paused", name)
-	}
-	return engine.Failure(err)
-}
-
-// skipped returns what the reactor gave up on.
-func (s *Service) skipped(ctx context.Context, name string) ([]store.Skipped, error) {
-	if err := s.reactor(ctx, name); err != nil {
-		return nil, err
-	}
-	skipped, err := s.store.Skipped(ctx, name)
-	if err != nil {
-		return nil, engine.Failure(err)
-	}
-	return skipped, nil
-}
-
-// request records a request by the caller.
-func (s *Service) request(ctx context.Context, r store.Request) (uint64, error) {
-	r.Actor = s.app.Actor(ctx)
-	id, err := s.store.Request(ctx, r)
-	if err != nil {
-		return 0, engine.Failure(err)
-	}
-	return id, nil
-}
-
 // defaultRequests is how many requests ListRequests lists without a limit.
 const defaultRequests = 100
 
@@ -375,81 +242,30 @@ func (s *Service) ListRequests(ctx context.Context, req *urdrv1.ListRequestsRequ
 		limit = defaultRequests
 	}
 	filter := store.RequestFilter{Name: req.GetName(), Before: req.GetBefore(), Limit: limit, Open: req.GetOpen()}
-	if s.cell != nil {
-		ops, err := cellstate.Requests(ctx, s.cell, filter)
-		if err != nil {
-			return nil, err
-		}
-		var out urdrv1.ListRequestsResponse_builder
-		for _, op := range ops {
-			out.Requests = append(out.Requests, operationMessage(op))
-		}
-		return out.Build(), nil
-	}
-	rs, err := s.store.Requests(ctx, filter)
+
+	ops, err := cellstate.Requests(ctx, s.cell, filter)
 	if err != nil {
-		return nil, engine.Failure(err)
+		return nil, err
 	}
-	source, err := s.store.Source(ctx)
-	if err != nil {
-		return nil, engine.Failure(err)
+	var out urdrv1.ListRequestsResponse_builder
+	for _, op := range ops {
+		out.Requests = append(out.Requests, operationMessage(op))
 	}
-	out := make([]*urdrv1.Request, len(rs))
-	for i, r := range rs {
-		out[i] = requestMessage(source, r)
-	}
-	return urdrv1.ListRequestsResponse_builder{Requests: out}.Build(), nil
+	return out.Build(), nil
 }
 
 // GetRequest implements urdrv1connect.AdminServiceHandler.
 func (s *Service) GetRequest(ctx context.Context, req *urdrv1.GetRequestRequest) (*urdrv1.GetRequestResponse, error) {
-	if s.cell != nil {
-		op, _, err := cellstate.Request(ctx, s.cell, req.GetId())
-		if err != nil {
-			return nil, err
-		}
-		return urdrv1.GetRequestResponse_builder{Request: operationMessage(op)}.Build(), nil
-	}
-	r, err := s.requestByID(ctx, req.GetId())
+	op, _, err := cellstate.Request(ctx, s.cell, req.GetId())
 	if err != nil {
 		return nil, err
 	}
-	source, err := s.store.Source(ctx)
-	if err != nil {
-		return nil, engine.Failure(err)
-	}
-	return urdrv1.GetRequestResponse_builder{Request: requestMessage(source, r)}.Build(), nil
+	return urdrv1.GetRequestResponse_builder{Request: operationMessage(op)}.Build(), nil
 }
 
 // CancelRequest implements urdrv1connect.AdminServiceHandler.
 func (s *Service) CancelRequest(ctx context.Context, req *urdrv1.CancelRequestRequest) (*urdrv1.CancelRequestResponse, error) {
-	if s.cell != nil {
-		return &urdrv1.CancelRequestResponse{}, cellstate.CancelRequest(ctx, s.cell, req.GetId())
-	}
-	if _, err := s.requestByID(ctx, req.GetId()); err != nil {
-		return nil, err
-	}
-	switch err := s.store.CancelRequest(ctx, req.GetId()); {
-	case errors.Is(err, store.ErrNotPending):
-		return nil, connect.Errorf(connect.CodeFailedPrecondition, "request %d is not pending", req.GetId())
-	case err != nil:
-		return nil, engine.Failure(err)
-	}
-	return &urdrv1.CancelRequestResponse{}, nil
-}
-
-func (s *Service) requestByID(ctx context.Context, id uint64) (store.Request, error) {
-	if id == 0 {
-		return store.Request{}, connect.Errorf(connect.CodeInvalidArgument, "a request's id is not 0")
-	}
-	rs, err := s.store.Requests(ctx, store.RequestFilter{ID: id})
-	if err != nil {
-		return store.Request{}, engine.Failure(err)
-	}
-	if len(rs) == 0 {
-		return store.Request{}, connect.Errorf(connect.CodeNotFound, "no request has the id %d", id)
-	}
-	return rs[0], nil
+	return &urdrv1.CancelRequestResponse{}, cellstate.CancelRequest(ctx, s.cell, req.GetId())
 }
 
 // defaultSchedules is how many scheduled commands ListScheduledCommands
@@ -471,11 +287,9 @@ func (s *Service) ListScheduledCommands(ctx context.Context, req *urdrv1.ListSch
 	}
 	var scheduled []store.Scheduled
 	var err error
-	if s.cell != nil {
-		scheduled, err = cellstate.Schedules(ctx, s.cell, f)
-	} else {
-		scheduled, err = s.store.Schedules(ctx, f)
-	}
+
+	scheduled, err = cellstate.Schedules(ctx, s.cell, f)
+
 	if err != nil {
 		return nil, engine.Failure(err)
 	}
@@ -509,12 +323,8 @@ func (s *Service) CancelScheduledCommand(ctx context.Context, req *urdrv1.Cancel
 	if req.GetKey() == "" {
 		return nil, connect.Errorf(connect.CodeInvalidArgument, "a scheduled command's key is not empty")
 	}
-	var err error
-	if s.cell != nil {
-		err = cellstate.CancelScheduled(ctx, s.cell, req.GetKey(), s.app.Actor(ctx))
-	} else {
-		err = s.store.CancelScheduled(ctx, req.GetKey(), s.app.Actor(ctx))
-	}
+	err := cellstate.CancelScheduled(ctx, s.cell, req.GetKey(), s.app.Actor(ctx))
+
 	switch {
 	case errors.Is(err, store.ErrNotScheduled):
 		return nil, connect.Errorf(connect.CodeNotFound, "no command is scheduled with the key %q", req.GetKey())
@@ -574,33 +384,12 @@ func (s *Service) ListStreams(ctx context.Context, req *urdrv1.ListStreamsReques
 	if _, err := s.eventReader(ctx, req.GetStreamType()); err != nil {
 		return nil, err
 	}
-	if s.cell != nil {
-		out, err := s.cell.ListStreams(ctx, urdrv1.Inspection_ListStreamsRequest_builder{StreamType: req.GetStreamType(), AfterId: req.GetAfterId(), IdPrefix: req.GetIdPrefix(), Limit: req.GetLimit()}.Build())
-		if err != nil {
-			return nil, err
-		}
-		return urdrv1.ListStreamsResponse_builder{Streams: out.GetStreams(), NextId: out.GetNextId()}.Build(), nil
-	}
-	limit := cmp.Or(int(req.GetLimit()), defaultPage)
-	streams, err := s.store.Streams(ctx, store.StreamFilter{
-		Type:   req.GetStreamType(),
-		Prefix: req.GetIdPrefix(),
-		After:  req.GetAfterId(),
-		Limit:  limit,
-	})
+
+	out, err := s.cell.ListStreams(ctx, urdrv1.Inspection_ListStreamsRequest_builder{StreamType: req.GetStreamType(), AfterId: req.GetAfterId(), IdPrefix: req.GetIdPrefix(), Limit: req.GetLimit()}.Build())
 	if err != nil {
-		return nil, engine.Failure(err)
+		return nil, err
 	}
-	out := make([]*urdrv1.StreamSummary, len(streams))
-	for i, st := range streams {
-		out[i] = urdrv1.StreamSummary_builder{
-			StreamType: st.Stream.Type,
-			StreamId:   st.Stream.ID,
-			Version:    st.Version,
-			UpdatedAt:  timestamppb.New(st.UpdatedAt),
-		}.Build()
-	}
-	return urdrv1.ListStreamsResponse_builder{Streams: out}.Build(), nil
+	return urdrv1.ListStreamsResponse_builder{Streams: out.GetStreams(), NextId: out.GetNextId()}.Build(), nil
 }
 
 // ReadStream implements urdrv1connect.AdminServiceHandler.
@@ -610,48 +399,13 @@ func (s *Service) ReadStream(ctx context.Context, req *urdrv1.ReadStreamRequest)
 		return nil, err
 	}
 	limit := cmp.Or(int(req.GetLimit()), defaultPage)
-	if s.cell != nil {
-		return s.readCellStream(ctx, reader, req, limit)
-	}
-	ref := store.StreamRef{Type: req.GetStreamType(), ID: req.GetStreamId()}
-	records, err := store.Collect(s.store.Load(ctx, ref, store.Range{After: req.GetAfter(), Before: req.GetBefore(), Newest: req.GetNewest(), Limit: limit}))
-	if err != nil {
-		return nil, engine.Failure(err)
-	}
-	events := make([]*urdrv1.AdminEvent, len(records))
-	for i, r := range records {
-		if events[i], err = s.readEvent(ctx, reader, r); err != nil {
-			return nil, engine.Failure(err)
-		}
-	}
-	return urdrv1.ReadStreamResponse_builder{Events: events}.Build(), nil
+
+	return s.readCellStream(ctx, reader, req, limit)
 }
 
 // GetEvent implements urdrv1connect.AdminServiceHandler.
 func (s *Service) GetEvent(ctx context.Context, req *urdrv1.GetEventRequest) (*urdrv1.GetEventResponse, error) {
-	if s.cell != nil {
-		return s.readCellEvent(ctx, req)
-	}
-	key, err := s.eventKey(ctx, req.GetEventKey())
-	if err != nil || key.IsZero() {
-		return nil, connect.Errorf(connect.CodeInvalidArgument, "invalid event key %q", req.GetEventKey())
-	}
-	reader, err := s.app.Events(ctx)
-	if err != nil {
-		return nil, err
-	}
-	r, err := s.store.Event(ctx, key)
-	switch {
-	case errors.Is(err, store.ErrUnknownPosition) || err == nil && !reader.Readable(r.Stream.Type):
-		return nil, connect.Errorf(connect.CodeNotFound, "no readable event is at %s", key)
-	case err != nil:
-		return nil, engine.Failure(err)
-	}
-	e, err := s.readEvent(ctx, reader, r)
-	if err != nil {
-		return nil, engine.Failure(err)
-	}
-	return urdrv1.GetEventResponse_builder{Event: e}.Build(), nil
+	return s.readCellEvent(ctx, req)
 }
 
 // GetStreamState implements urdrv1connect.AdminServiceHandler.
@@ -824,79 +578,6 @@ type Progress struct {
 	Paused      bool
 }
 
-// ReadStatus reads aggregate follower status across all shards from store s.
-func ReadStatus(ctx context.Context, s store.Store, reactors []string) (Status, error) {
-	var out Status
-	before, err := s.Overdue(ctx)
-	if err != nil {
-		return Status{}, engine.Failure(err)
-	}
-	list, err := s.Failures(ctx)
-	if err != nil {
-		return Status{}, engine.Failure(err)
-	}
-	failures := map[string]store.Failure{}
-	for _, f := range list {
-		if _, ok := failures[f.Name]; !ok || f.Stopped {
-			failures[f.Name] = f
-		}
-	}
-	var paused []string
-	if len(reactors) > 0 {
-		if paused, err = s.Paused(ctx); err != nil {
-			return Status{}, engine.Failure(err)
-		}
-	}
-	for _, name := range reactors {
-		p, err := progress(ctx, s, name, failures[name])
-		if err != nil {
-			return Status{}, err
-		}
-		p.Paused = slices.Contains(paused, name)
-		out.Reactors = append(out.Reactors, p)
-	}
-	after, err := s.Overdue(ctx)
-	if err != nil {
-		return Status{}, engine.Failure(err)
-	}
-	out.Overdue = max(before, after)
-	return out, nil
-}
-
-func progress(ctx context.Context, s store.Store, name string, f store.Failure) (Progress, error) {
-	p, err := s.Progress(ctx, name)
-	if err != nil {
-		return Progress{}, engine.Failure(fmt.Errorf("progress of %s: %w", name, err))
-	}
-	list, err := s.Skipped(ctx, name)
-	if err != nil {
-		return Progress{}, engine.Failure(err)
-	}
-	out := Progress{Name: name, TotalEvents: p.TotalEvents, Behind: p.Behind, Skipped: len(list), Failure: f}
-	if !f.Key.IsZero() {
-		source, err := s.Source(ctx)
-		if err != nil {
-			return Progress{}, engine.Failure(err)
-		}
-		out.Failing = store.ScopePosition(source, f.Key.String())
-	}
-	if !p.Oldest.IsZero() {
-		out.Lag = max(time.Since(p.Oldest), 0)
-	}
-	return out, nil
-}
-
-func (s *Service) eventKey(ctx context.Context, key string) (store.EventKey, error) {
-	return engine.EventKey(ctx, s.store, key)
-}
-
 func (s *Service) readEvent(ctx context.Context, reader Events, r store.Record) (*urdrv1.AdminEvent, error) {
-	if r.Source == "" {
-		source, err := s.store.Source(ctx)
-		if err != nil {
-			return nil, err
-		}
-		r.Source = source
-	}
 	return reader.Event(r)
 }

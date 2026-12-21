@@ -17,11 +17,6 @@ import (
 // anotherProcess is a second App on the fixture's database, as another
 // process of the application would be, with its own state cache.
 func (f *fixture) anotherProcess() *fixture {
-	if f.cell != nil {
-		other := accountFixture(f.db, nil, urdr.ConnectClient(f.cell))
-		other.cell = f.cell
-		return other
-	}
 	return newFixtureFor(f.db, f.another)
 }
 
@@ -170,10 +165,6 @@ func TestADecisionWithoutEventsIsMadeOnTheDatabasesState(t *testing.T) {
 }
 
 func TestACommandOnADeletedStreamIsRefused(t *testing.T) {
-	accountApps(t, testACommandOnADeletedStreamIsRefused)
-}
-
-func testACommandOnADeletedStreamIsRefused(t *testing.T, newFixture fixtureFactory) {
 	t.Parallel()
 	f := newFixture(t)
 	f.migrate(t)
@@ -238,10 +229,6 @@ func TestAStaleStateIsNotALostRace(t *testing.T) {
 }
 
 func TestACommandOnTwoStreamsKeepsBothAndChecksTheOneWithoutEvents(t *testing.T) {
-	accountApps(t, testACommandOnTwoStreamsKeepsBothAndChecksTheOneWithoutEvents)
-}
-
-func testACommandOnTwoStreamsKeepsBothAndChecksTheOneWithoutEvents(t *testing.T, newFixture fixtureFactory) {
 	t.Parallel()
 	f := newFixture(t)
 	f.migrate(t)
@@ -348,10 +335,8 @@ func TestCommandsRefreshStreamsKnownToHaveOtherWriters(t *testing.T) {
 	}
 }
 
-// A stream another process wrote once is not read before every command for
-// good: after three commands in a row found nothing new, commands decide on
-// the kept state again, until the append tells that the other process wrote.
-func TestCommandsStopRefreshingAStreamTheOtherWriterLeft(t *testing.T) {
+// Each ordinary command refreshes its prefix before deciding.
+func TestCommandsRefreshThePrefixAfterOtherWriters(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	decisions := 0
@@ -374,10 +359,8 @@ func TestCommandsStopRefreshingAStreamTheOtherWriterLeft(t *testing.T) {
 	}
 	deposit(t, f, "shared", 10)
 	deposit(t, other, "shared", 5)
-	// Decided twice: on the kept state, which the append refuses, and on the
-	// database's. The stream is known to have another writer from here.
-	if _, n := run(); n != 2 {
-		t.Fatalf("decided %d times on a stream another process wrote, want twice", n)
+	if _, n := run(); n != 1 {
+		t.Fatalf("decided %d times on a stream another process wrote, want once", n)
 	}
 	// While the other process keeps writing, every command reads first and
 	// decides once.
@@ -387,9 +370,6 @@ func TestCommandsStopRefreshingAStreamTheOtherWriterLeft(t *testing.T) {
 			t.Fatalf("decided %d times on a known shared stream, want once", n)
 		}
 	}
-	// Three commands that read nothing new, and the stream counts as this
-	// process's again: the next command decides on the kept state, which the
-	// other process's write makes stale.
 	for range 3 {
 		if _, n := run(); n != 1 {
 			t.Fatalf("decided %d times with no other writer, want once", n)
@@ -397,8 +377,8 @@ func TestCommandsStopRefreshingAStreamTheOtherWriterLeft(t *testing.T) {
 	}
 	deposit(t, other, "shared", 5)
 	res, n := run()
-	if n != 2 {
-		t.Errorf("decided %d times after three commands found nothing new and the other process wrote, want twice", n)
+	if n != 1 {
+		t.Errorf("decided %d times after three commands found nothing new and the other process wrote, want once", n)
 	}
 	if want := int64(10 + 5 + 1 + 4*6 + 3 + 5 + 1); res.State.Balance != want {
 		t.Errorf("balance = %d, want %d", res.State.Balance, want)

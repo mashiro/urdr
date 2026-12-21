@@ -87,37 +87,7 @@ func TestEventsRecordWhereTheyCameFrom(t *testing.T) {
 	}
 }
 
-func TestHistoryScopesAnOlderLocalCause(t *testing.T) {
-	accountApps(t, testHistoryScopesAnOlderLocalCause)
-}
-
-func testHistoryScopesAnOlderLocalCause(t *testing.T, newFixture fixtureFactory) {
-	t.Parallel()
-	ctx := t.Context()
-	f := newFixture(t)
-	f.migrate(t)
-	first, err := f.deposit.Execute(ctx, depositReq("1", 1))
-	if err != nil {
-		t.Fatal(err)
-	}
-	second, err := f.deposit.Execute(ctx, depositReq("1", 2))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := f.db.Exec(ctx, `UPDATE urdr_events SET caused_by = $1 WHERE version = 2`, localToken(first.Token)); err != nil {
-		t.Fatal(err)
-	}
-	page, err := f.accounts.History(ctx, "1", 1, 1)
-	if err != nil || len(page.Events) != 1 || page.Events[0].Position != second.Token || page.Events[0].Metadata.CausedBy != first.Token {
-		t.Fatalf("history = %+v, %v", page, err)
-	}
-}
-
 func TestARequestsRunIsItsCorrelationByDefault(t *testing.T) {
-	accountApps(t, testARequestsRunIsItsCorrelationByDefault)
-}
-
-func testARequestsRunIsItsCorrelationByDefault(t *testing.T, newFixture fixtureFactory) {
 	t.Parallel()
 	f := newFixture(t)
 	s := &seen{meta: map[uint64]urdr.Metadata{}}

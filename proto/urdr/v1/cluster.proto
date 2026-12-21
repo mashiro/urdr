@@ -292,6 +292,10 @@ message ScanStateRequest {
   // The last key of the preceding page, excluded.
   string after = 3;
   uint32 limit = 4;
+  // Set only when polling a work queue. A worker may receive an empty
+  // page while the queue is idle or another worker is polling the shard.
+  // Leave unset for a current snapshot, including administrative reads.
+  string poller = 5;
 }
 message ScanStateResponse {
   repeated StateEntry entries = 1;

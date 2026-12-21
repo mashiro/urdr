@@ -1,7 +1,7 @@
 # urdr
 
 urdr is a Go framework for building distributed CQRS applications on
-PostgreSQL 19 or later. Define commands, events and queries in `.proto`,
+PostgreSQL 19 or later and FoundationDB 8.0.1. Define commands, events and queries in `.proto`,
 write state transitions and event handlers in Go, and choose where to
 store your read models. urdr provides sharded event storage, optimistic
 concurrency, typed batch delivery, replay, reactions, timers,
@@ -12,19 +12,17 @@ subscriptions over Connect, and telemetry.
 > application gets urdr's own protos (`urdr/v1/options.proto` and the rest)
 > from `urdr proto`, without the Buf Schema Registry (docs/API.md §3).
 
-The optional [FoundationDB client](docs/FOUNDATIONDB.md)
-supports multiple stream types in one App, configurable shards,
-commands on one or two streams, state reads and observers.
-It requires the `fdb` build tag. PostgreSQL remains the full-featured store.
-Use [`github.com/mashiro/urdr/backend`](docs/API.md#choosing-a-database-at-startup)
-to select either database at startup. The backend section lists the features
-available on each database.
+Each App uses one `urdr.Cell`. Choose one PostgreSQL database or one
+[FoundationDB domain](docs/FOUNDATIONDB.md) in a cluster at startup with
+[`backend`](docs/API.md#choosing-a-database-at-startup). Both implement the
+same command, delivery and administration APIs. FoundationDB requires
+the `fdb` build tag. Pass a Cell directly to `urdr.New` or connect over HTTP.
 
 ## What it does
 
 - **Commands over Connect** (connect-go v2): a command loads its stream's
-  state, decides events, and appends them in one PostgreSQL `SERIALIZABLE`
-  transaction with optimistic concurrency and automatic `40001` retry. A
+  state, decides events, then checks the versions and appends the events
+  in one transaction. PostgreSQL retries serialization conflicts. A
   command id makes retries return the first outcome. A command can also
   decide on two streams atomically (`NewCommand2`).
 - **Sharded event log on PostgreSQL**: every stream hashes to a logical
@@ -34,7 +32,7 @@ available on each database.
 - **[Storage over HTTP](docs/API.md#independent-storage-service)**.
   Serve a PostgreSQL database or FoundationDB domain with `urdr server`
   or mount `cluster.Handler` yourself. Pass the cell returned
-  by `urdr.Connect` to `urdr.ConnectClient`.
+  by `urdr.Connect` to `urdr.New`.
 - **Application-owned read models**: use `Observe` or `ObserveBatch` on
   a reactor. The application chooses its database, schema and indexes.
   Deduplicate by `Delivery.Position` and acknowledge after committing.
@@ -54,13 +52,13 @@ available on each database.
   optional `shards` filtering), or receive them via Kafka (`publish/kafka`)
   or Redis Streams (`publish/redis`).
 - **Operations**: retrying or skipping failed deliveries,
-  pausing/resuming reactors, exact O(1) lag metrics, an admin service with
+  pausing/resuming reactors, per-shard lag metrics, an admin service with
   a web console (embedded or standalone against a Cell), the `urdr`
   CLI, gRPC reflection, snapshots, stream history and deletion, and
   OpenTelemetry via the `otel` extension.
-- **PostgreSQL standalone or with Redis**: runs with PostgreSQL alone
-  (row-based `urdr_leases` and shard/control-table polling); optionally accepts
-  `coord/redis` for cross-process signaling and lease offloading.
+- **Shared delivery progress**. Workers pull shard batches and acknowledge
+  each grant after handling it. A worker that loses its grant can cause
+  redelivery. Redis is optional for publishing events to Redis Streams.
 - **Types over conventions**: generics carry the stream's state, event
   union, command and response, so most wiring mistakes are
   compile errors ([docs/API.md §11](docs/API.md#11-what-the-compiler-checks)).
@@ -169,8 +167,8 @@ carts. Compare those two modes to measure the cost of waiting. Compare
 
 ## Repository layout
 
-- `store/` — database contract, `store/postgres` adapter, and `store/storetest`.
-- `coord/` — optional external signaling and leases (`coord/redis`).
+- `store/` — storage values and the PostgreSQL and FoundationDB adapters.
+- `celltest/` — shared tests of the `urdr.Cell` contract.
 - `publish/` — broker relay contract (`publish/kafka`, `publish/redis`).
 - `admin/` — embedded and standalone admin server + Svelte web console.
 - `subscriber/` — Go client bookkeeping for `EventService.Subscribe`.

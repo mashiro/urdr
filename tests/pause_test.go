@@ -16,11 +16,8 @@ import (
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/mashiro/urdr"
-	"github.com/mashiro/urdr/coord"
-	"github.com/mashiro/urdr/coord/coordtest"
 	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
-	"github.com/mashiro/urdr/store/postgres"
 	"github.com/mashiro/urdr/urdrtest"
 )
 
@@ -188,54 +185,7 @@ func TestAPauseHoldsInEveryProcessAndAfterARestart(t *testing.T) {
 	}
 }
 
-// A pause and a resume are in the database: with a Signal that tells of
-// neither, the process running the reactor still finds both there, the
-// resume later.
-func TestAPauseAndAResumeAreFoundWithoutTheirNotices(t *testing.T) {
-	t.Parallel()
-	for name, signal := range map[string]func() coord.Signal{
-		"lost": func() coord.Signal { return &coordtest.LostSignal{} },
-		"down": func() coord.Signal { return &coordtest.DownSignal{} },
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			ctx := awaitCtx(t)
-			// Two reactors need more connections than the default pool
-			// has.
-			f := newFixtureWith(t, func() (coord.Signal, coord.Leases) { return signal(), nil }, partitioned)
-			// The fixture's process runs nothing: it stores the events
-			// and pauses the reactor that another process runs.
-			operator := urdr.NewReactor(f.app, "mailer")
-			f.migrate(t)
-			worker := urdr.New(f.another())
-			var mails reacted
-			accounts := urdr.NewStream[Account, *testv1.AccountEvent](worker, "account")
-			urdr.React(urdr.NewReactor(worker, "mailer"), accounts, mails.react)
-			seen := witness(worker, accounts)
-			urdrtest.Run(t, worker)
-
-			first := deposits(t, f, 1)
-			urdrtest.Settle(t, worker)
-			if err := operator.Pause(ctx); err != nil {
-				t.Fatal(err)
-			}
-			second := deposits(t, f, 2)
-			seen.settled(t, worker, second.Token)
-			if got := mails.to(); !slices.Equal(got, []string{first.Token}) {
-				t.Errorf("the paused reactor reacted to %v, want only the event before the pause, at %s", got, first.Token)
-			}
-			if err := operator.Resume(ctx); err != nil {
-				t.Fatal(err)
-			}
-			urdrtest.Settle(t, worker)
-			if got, want := mails.to(), []string{first.Token, second.Token}; !slices.Equal(got, want) {
-				t.Errorf("the resumed reactor reacted to %v, want each event once: %v", got, want)
-			}
-		})
-	}
-}
-
-func TestAPauseStopsTheReactionsOfABatchAlreadyRead(t *testing.T) {
+func TestAPauseAllowsTheGrantedBatchToFinish(t *testing.T) {
 	t.Parallel()
 	ctx := awaitCtx(t)
 	f := newFixtureOn(t, partitioned)
@@ -254,9 +204,6 @@ func TestAPauseStopsTheReactionsOfABatchAlreadyRead(t *testing.T) {
 			case <-ctx.Done():
 				return ctx.Err()
 			}
-			// Giving up on the event is written with the position, so the
-			// position is recorded after this reaction rather than after
-			// the batch.
 			return urdr.Skip(errors.New("unlucky"))
 		}
 		return nil
@@ -278,19 +225,16 @@ func TestAPauseStopsTheReactionsOfABatchAlreadyRead(t *testing.T) {
 		t.Fatal(err)
 	}
 	close(release)
-	// The reaction in progress finishes and is recorded.
-	eventually(t, "the reaction that was in progress is recorded", func() bool { return passed(t, f.db, "mailer", first.Token) })
-	// An event stored once the position is recorded, which the reactor
-	// would go on to after the batch's other two.
+	// A pause stops new grants. The grant in flight can still finish and ack.
+	eventually(t, "the grant is acknowledged", func() bool { return passed(t, f.cell, "mailer", third.Token) })
 	fourth := deposits(t, f, 4)
 	seen.settled(t, f.app, third.Token, fourth.Token)
-	if got := mails.to(); !slices.Equal(got, []string{first.Token}) {
-		t.Errorf("the reactor reacted to %v, want only the reaction in progress when it was paused, to %s", got, first.Token)
+	if got := mails.to(); !slices.Equal(got, []string{first.Token, second.Token, third.Token}) {
+		t.Errorf("reactions while paused = %v", got)
 	}
-	if p := reactor(t, f.app, "mailer"); !p.Paused || p.Behind != 3 {
-		t.Errorf("progress = %+v, want it paused with the batch's other 2 events and the one stored since to go", p)
+	if p := reactor(t, f.app, "mailer"); !p.Paused || p.Behind != 1 {
+		t.Errorf("progress = %+v, want one ungranted event", p)
 	}
-
 	if err := mailer.Resume(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -388,7 +332,7 @@ func TestAReactionThatFailsAfterThePauseIsTriedAgainOnceResumed(t *testing.T) {
 	// The partition reports the failure, and is told that the reactor is
 	// paused: nothing is recorded.
 	tr.spanWhere(t, "urdr.report mailer", func(s sdktrace.ReadOnlySpan) bool {
-		return attr(s, "urdr.event_key").AsString() == localToken(first.Token) && s.Status().Code != codes.Error
+		return attr(s, "urdr.event_key").AsString() == first.Token && s.Status().Code != codes.Error
 	})
 	second := deposits(t, tr.fixture, 2)
 	seen.settled(t, tr.app, first.Token, second.Token)
@@ -417,9 +361,9 @@ func TestAReactionThatFailsAfterThePauseIsTriedAgainOnceResumed(t *testing.T) {
 // WithGiveUpAfter counts from the first failure after the resume: the
 // time an event failed for before the pause, and the pause, do not count.
 func TestAResumedReactorGivesUpCountingFromItsResume(t *testing.T) {
-	t.Run("embedded", func(t *testing.T) { resumeGiveUp(t, newFixtureOn(t, partitioned)) })
-	t.Run("cell", func(t *testing.T) { resumeGiveUp(t, newCellFixtureWith(t, []postgres.Option{postgres.WithShards(4)})) })
+	resumeGiveUp(t, newFixtureOn(t, partitioned))
 }
+
 func resumeGiveUp(t *testing.T, f *fixture) {
 	ctx := awaitCtx(t)
 	const after = 300 * time.Millisecond
@@ -580,7 +524,7 @@ func TestAPausedRelayPublishesNothingUntilItIsResumed(t *testing.T) {
 func TestAnOperatorPausesAndResumesAReactor(t *testing.T) {
 	t.Parallel()
 	ctx := awaitCtx(t)
-	f := newCellFixture(t)
+	f := newFixture(t)
 	var mails reacted
 	urdr.React(urdr.NewReactor(f.app, "mailer"), f.accounts, mails.react)
 	// The ledger keeps running while the mailer is paused.
@@ -684,6 +628,9 @@ func TestPausingAndResumingAReactorIsTracedAndAMetric(t *testing.T) {
 		return 0
 	}
 
+	// Collection is enabled once App.Run starts.
+	deposits(t, tr.fixture, 1)
+	urdrtest.Settle(t, tr.app)
 	ctx, operator := tr.tracer.Start(t.Context(), "operator")
 	if err := mailer.Pause(ctx); err != nil {
 		t.Fatal(err)
@@ -781,9 +728,6 @@ func TestWithNewEventsOnlyDoesNothingForAReactorThatHasRun(t *testing.T) {
 // new, so that an event stored before Run first runs the reactor is
 // reacted to.
 func TestMigrateDecidesWhereANewReactorWithNewEventsOnlyStarts(t *testing.T) {
-	accountApps(t, testMigrateDecidesWhereANewReactorWithNewEventsOnlyStarts)
-}
-func testMigrateDecidesWhereANewReactorWithNewEventsOnlyStarts(t *testing.T, newFixture fixtureFactory) {
 	t.Parallel()
 	f := newFixture(t)
 	var fresh reacted

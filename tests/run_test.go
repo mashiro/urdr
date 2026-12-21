@@ -46,7 +46,7 @@ func TestOnlyRunsTheNamedFollowers(t *testing.T) {
 		t.Fatal(err)
 	}
 	eventually(t, "the web process reacts", func() bool { return web.reacted.Load() == 1 })
-	if ledgerRows(t, f.db) != 0 || passed(t, f.db, "ledger", res.Token) {
+	if ledgerRows(t, f.db) != 0 || passed(t, f.cell, "ledger", res.Token) {
 		t.Fatal("the web process projected the ledger, which it does not run")
 	}
 
@@ -79,7 +79,7 @@ func TestExceptLeavesTheScheduledCommandsToAnotherProcess(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	eventually(t, "the reactor runs", func() bool { return passed(t, f.db, "mail", res.Token) })
+	eventually(t, "the reactor runs", func() bool { return passed(t, f.cell, "mail", res.Token) })
 	s, err := w.app.Status(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -90,7 +90,7 @@ func TestExceptLeavesTheScheduledCommandsToAnotherProcess(t *testing.T) {
 	// Only() runs nothing but the schedules when asked.
 	run(t, f.app, urdr.Only(urdr.Schedules))
 	eventually(t, "the scheduled deposit is made", func() bool { return f.balance(t, "1") == 6 })
-	if passed(t, f.db, "ledger", res.Token) {
+	if passed(t, f.cell, "ledger", res.Token) {
 		t.Error("the ledger advanced, which no process runs")
 	}
 }

@@ -11,7 +11,7 @@ import (
 func TestPostgres(t *testing.T) {
 	t.Parallel()
 	pool := postgrestest.Pool(t)
-	cfg := backend.Postgres{ConnString: pool.Config().ConnString()}
+	cfg := backend.Postgres{StreamTypes: []string{"task"}, ConnString: pool.Config().ConnString()}
 	var app *urdr.App
 	t.Run("tasks", func(t *testing.T) { app = exercise(t, cfg) })
 	if app != nil && app.Check(t.Context()) == nil {

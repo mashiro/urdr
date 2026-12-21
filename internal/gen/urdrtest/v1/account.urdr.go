@@ -11,7 +11,7 @@ import (
 
 // NewAccountServiceOpenCommand binds OpenRequest to the stream and the handler: the stream id is
 // its account_id (a new one when it is empty) and its command id is its command_id. urdrOpts are the command's other options.
-// The same binding works with urdr.ConnectClient. Supply a stable stream ID for retries.
+// The same binding works with urdr.New. Supply a stable stream ID for retries.
 // Use ExecuteSpeculative only for pure decisions that can be discarded on replay.
 func NewAccountServiceOpenCommand[S urdr.State[S, E], E proto.Message](urdrStream *urdr.Stream[S, E], urdrDecide urdr.Decide[S, E, *OpenRequest], urdrOpts ...urdr.CommandOption[*OpenRequest]) *urdr.Command[S, *OpenRequest] {
 	return urdr.NewCommand(urdrStream, (*OpenRequest).GetAccountId, urdrDecide, append([]urdr.CommandOption[*OpenRequest]{urdr.WithCommandID((*OpenRequest).GetCommandId, (*OpenRequest).SetCommandId), urdr.WithNewID[*OpenRequest](urdr.NewID)}, urdrOpts...)...)
@@ -42,7 +42,7 @@ func NewAccountServiceOpenRemote(call func(context.Context, *OpenRequest) (*Open
 
 // NewAccountServiceDepositCommand binds DepositRequest to the stream and the handler: the stream id is
 // its account_id and its command id is its command_id. urdrOpts are the command's other options.
-// The same binding works with urdr.ConnectClient. Supply a stable stream ID for retries.
+// The same binding works with urdr.New. Supply a stable stream ID for retries.
 // Use ExecuteSpeculative only for pure decisions that can be discarded on replay.
 func NewAccountServiceDepositCommand[S urdr.State[S, E], E proto.Message](urdrStream *urdr.Stream[S, E], urdrDecide urdr.Decide[S, E, *DepositRequest], urdrOpts ...urdr.CommandOption[*DepositRequest]) *urdr.Command[S, *DepositRequest] {
 	return urdr.NewCommand(urdrStream, (*DepositRequest).GetAccountId, urdrDecide, append([]urdr.CommandOption[*DepositRequest]{urdr.WithCommandID((*DepositRequest).GetCommandId, (*DepositRequest).SetCommandId)}, urdrOpts...)...)
@@ -72,7 +72,7 @@ func NewAccountServiceDepositRemote(call func(context.Context, *DepositRequest) 
 
 // NewAccountServiceWithdrawCommand binds WithdrawRequest to the stream and the handler: the stream id is
 // its account_id, its command id is its command_id and the version it expects the stream at is its expected_version. urdrOpts are the command's other options.
-// The same binding works with urdr.ConnectClient. Supply a stable stream ID for retries.
+// The same binding works with urdr.New. Supply a stable stream ID for retries.
 // Use ExecuteSpeculative only for pure decisions that can be discarded on replay.
 func NewAccountServiceWithdrawCommand[S urdr.State[S, E], E proto.Message](urdrStream *urdr.Stream[S, E], urdrDecide urdr.Decide[S, E, *WithdrawRequest], urdrOpts ...urdr.CommandOption[*WithdrawRequest]) *urdr.Command[S, *WithdrawRequest] {
 	return urdr.NewCommand(urdrStream, (*WithdrawRequest).GetAccountId, urdrDecide, append([]urdr.CommandOption[*WithdrawRequest]{urdr.WithCommandID((*WithdrawRequest).GetCommandId, (*WithdrawRequest).SetCommandId), urdr.WithExpectedVersion((*WithdrawRequest).GetExpectedVersion)}, urdrOpts...)...)

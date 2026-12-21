@@ -22,10 +22,6 @@ func expecting(req *testv1.WithdrawRequest, version uint64) *testv1.WithdrawRequ
 // expecting an older version, someone else having changed the stream
 // since, is Aborted without running.
 func TestACommandRunsOnlyAtTheVersionItExpects(t *testing.T) {
-	accountApps(t, testACommandRunsOnlyAtTheVersionItExpects)
-}
-
-func testACommandRunsOnlyAtTheVersionItExpects(t *testing.T, newFixture fixtureFactory) {
 	t.Parallel()
 	ctx := context.Background()
 	f := newFixture(t)
@@ -45,7 +41,7 @@ func testACommandRunsOnlyAtTheVersionItExpects(t *testing.T, newFixture fixtureF
 
 	_, err = f.withdraw.Execute(ctx, expecting(withdrawReq("1", 3), 2))
 	wantCode(t, err, connect.CodeAborted)
-	if got := countEvents(t, f.db); got != 3 {
+	if got := countEvents(t, f.cell); got != 3 {
 		t.Errorf("events = %d, want 3: an Aborted command appends nothing", got)
 	}
 	_, err = f.withdraw.Execute(ctx, expecting(withdrawReq("1", 3), 4))
@@ -67,10 +63,6 @@ func testACommandRunsOnlyAtTheVersionItExpects(t *testing.T, newFixture fixtureF
 // with the version the client then reads, it runs, and sent once more it
 // gets that outcome.
 func TestAnAbortedCommandCanBeSentAgainWithItsID(t *testing.T) {
-	accountApps(t, testAnAbortedCommandCanBeSentAgainWithItsID)
-}
-
-func testAnAbortedCommandCanBeSentAgainWithItsID(t *testing.T, newFixture fixtureFactory) {
 	t.Parallel()
 	ctx := context.Background()
 	f := newFixture(t)
@@ -96,10 +88,6 @@ func testAnAbortedCommandCanBeSentAgainWithItsID(t *testing.T, newFixture fixtur
 // For a command on two streams, the expected version is the first
 // stream's.
 func TestACommandOnTwoStreamsExpectsTheFirstStreamsVersion(t *testing.T) {
-	accountApps(t, testACommandOnTwoStreamsExpectsTheFirstStreamsVersion)
-}
-
-func testACommandOnTwoStreamsExpectsTheFirstStreamsVersion(t *testing.T, newFixture fixtureFactory) {
 	t.Parallel()
 	ctx := context.Background()
 	f := newFixture(t)
@@ -143,7 +131,7 @@ func TestARequestSentAgainWhileTheFirstRunsGetsItsOutcome(t *testing.T) {
 	db, another := testStore(t)
 	app := urdr.New(another())
 	accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
-	f := &fixture{another: another, db: db, app: app, accounts: accounts,
+	f := &fixture{cell: another(), another: another, db: db, app: app, accounts: accounts,
 		deposit: urdr.NewCommand(accounts, (*testv1.DepositRequest).GetAccountId, Account.Deposit)}
 	waiting, release := make(chan struct{}), make(chan struct{})
 	var calls atomic.Int32
@@ -195,10 +183,6 @@ func TestARequestSentAgainWhileTheFirstRunsGetsItsOutcome(t *testing.T) {
 // message: a stream at another version than it expects is its decision,
 // recorded, and it is not retried.
 func TestAScheduledCommandAtAStaleVersionIsRejected(t *testing.T) {
-	accountApps(t, testAScheduledCommandAtAStaleVersionIsRejected)
-}
-
-func testAScheduledCommandAtAStaleVersionIsRejected(t *testing.T, newFixture fixtureFactory) {
 	t.Parallel()
 	ctx := context.Background()
 	f := newFixture(t)

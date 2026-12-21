@@ -99,7 +99,7 @@ func (b bearerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 func TestStandaloneSignsInWithOIDC(t *testing.T) {
 	t.Parallel()
 	ctx := awaitCtx(t)
-	f := newCellFixture(t)
+	f := newFixture(t)
 	f.unluckyLedger(t)
 	run(t, f.app)
 	idp := oidctest.New(t)
@@ -299,7 +299,7 @@ func TestAdminServerSignsInWithOIDCBehindAProxy(t *testing.T) {
 
 func TestOIDCSignsInBehindAProxySendingALocalHost(t *testing.T) {
 	t.Parallel()
-	f := newCellFixture(t)
+	f := newFixture(t)
 	run(t, f.app)
 	idp := oidctest.New(t)
 	backend := httptest.NewUnstartedServer(nil)
@@ -335,7 +335,7 @@ func TestOIDCSignsInBehindAProxySendingALocalHost(t *testing.T) {
 
 func TestOIDCSignsInBehindALocalProxyStrippingAPrefix(t *testing.T) {
 	t.Parallel()
-	f := newCellFixture(t)
+	f := newFixture(t)
 	run(t, f.app)
 	idp := oidctest.New(t)
 	backend := httptest.NewUnstartedServer(nil)
@@ -366,7 +366,7 @@ func TestOIDCSignsInBehindALocalProxyStrippingAPrefix(t *testing.T) {
 
 func TestOIDCSaysWhenTheRedirectURLMissesTheCallback(t *testing.T) {
 	t.Parallel()
-	f := newCellFixture(t)
+	f := newFixture(t)
 	idp := oidctest.New(t)
 	// A proxy adds a prefix, so the server never sees the redirect URL's
 	// path: the browser is told so instead of sent round and round.

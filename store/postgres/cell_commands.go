@@ -10,7 +10,9 @@ import (
 	"time"
 
 	"connectrpc.com/connect/v2"
+
 	v1 "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/internal/cellatomic"
 	"github.com/mashiro/urdr/store"
 )
 
@@ -140,7 +142,7 @@ func (c *cell) CommitDecision(ctx context.Context, r *v1.CommitDecisionRequest) 
 }
 
 func (c *cell) retention(ephemeral bool) time.Duration {
-	if ephemeral {
+	if ephemeral && (c.db.retention == 0 || c.db.retention > time.Hour) {
 		return time.Hour
 	}
 	return c.db.OutcomeRetention()
@@ -159,7 +161,7 @@ func decisionKey(ref store.StreamRef, id string, ephemeral bool) string {
 
 func recorded(ref store.StreamRef, source string, out store.Outcome, command string, hash []byte) (*v1.CommitDecisionResponse, error) {
 	if out.Command != command || !bytes.Equal(out.RequestHash, hash) || len(out.Streams) != 1 || out.Streams[0].Stream != ref {
-		return nil, connect.NewError(connect.CodeInvalidArgument, "command ID already used with another request")
+		return nil, cellatomic.ReusedID()
 	}
 	return v1.CommitDecisionResponse_builder{Replayed: true, Version: out.Streams[0].Version, Token: store.ScopeOutcome(source, out.Token), Rejection: out.Rejection}.Build(), nil
 }

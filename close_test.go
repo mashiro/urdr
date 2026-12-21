@@ -40,7 +40,7 @@ func (c closer) Close() error {
 // handlers running.
 func observed(t *testing.T, opts ...urdr.Option) (*urdr.App, *urdr.Reactor) {
 	t.Helper()
-	app := urdr.ConnectClient(urdrtest.NewCluster("task"), opts...)
+	app := urdr.New(urdrtest.NewCluster("task"), opts...)
 	stream := urdr.NewStream[tasks.Task, *task.TaskEvent](app, "task")
 	r := urdr.NewReactor(app, "titles")
 	urdr.Observe(r, stream, func(context.Context, urdr.Delivery[*task.TaskEvent]) error { return nil })
@@ -51,7 +51,7 @@ func TestCloseClosesOwnedResourcesOnce(t *testing.T) {
 	var mu sync.Mutex
 	var closed []string
 	failed := errors.New("second failed")
-	app := urdr.ConnectClient(urdrtest.NewCluster("task"),
+	app := urdr.New(urdrtest.NewCluster("task"),
 		urdr.WithCloser(closer{"first", nil, &closed, &mu}),
 		urdr.WithCloser(closer{"second", failed, &closed, &mu}))
 	var wg sync.WaitGroup

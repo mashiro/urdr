@@ -55,8 +55,9 @@ func chooseBackend(name string) (backend.Opener, error) {
 	switch name {
 	case "postgres":
 		return backend.Postgres{
-			ConnString: os.Getenv("DATABASE_URL"),
-			Options:    []postgres.Option{postgres.WithOutcomeRetention(retention)},
+			StreamTypes: []string{"task"},
+			ConnString:  os.Getenv("DATABASE_URL"),
+			Options:     []postgres.Option{postgres.WithOutcomeRetention(retention)},
 		}, nil
 	case "foundationdb":
 		domain := cmp.Or(os.Getenv("FDB_DOMAIN"), "tasks")

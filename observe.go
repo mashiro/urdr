@@ -2,7 +2,6 @@ package urdr
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"unicode/utf8"
 
@@ -102,7 +101,7 @@ func ObserveBatch[S State[S, E], E proto.Message](r *Reactor, stream *Stream[S, 
 		panic("urdr: a batch observer needs a handler and its own reactor")
 	}
 	Observe(r, stream, func(ctx context.Context, d Delivery[E]) error { return apply(ctx, []Delivery[E]{d}) })
-	r.batch = func(ctx context.Context, db store.Store, records []store.Record, steps []store.Step) (int, func(context.Context, store.Writer) error, error) {
+	r.batch = func(ctx context.Context, records []store.Record) (int, error) {
 		first := -1
 		batch := make([]Delivery[E], 0, len(records))
 		for i, rec := range records {
@@ -114,22 +113,13 @@ func ObserveBatch[S State[S, E], E proto.Message](r *Reactor, stream *Stream[S, 
 			}
 			event, err := stream.decode(rec)
 			if err != nil {
-				if db == nil {
-					return first, nil, engine.ApplyError{Key: rec.Key(), Err: err}
-				}
-				return r.reactBatch(ctx, db, records, steps)
-			}
-			if rec.Source == "" {
-				rec.Source, err = db.Source(ctx)
-				if err != nil {
-					return 0, nil, err
-				}
+				return first, engine.ApplyError{Key: rec.Key(), Err: err}
 			}
 			d := Delivery[E]{Envelope: envelope(rec, event), reactor: r.name}
 			batch = append(batch, d)
 		}
 		if first < 0 {
-			return len(records), nil, nil
+			return len(records), nil
 		}
 		t := r.app.telemetry
 		who := reactorAttrs(r)
@@ -137,12 +127,9 @@ func ObserveBatch[S State[S, E], E proto.Message](r *Reactor, stream *Stream[S, 
 		err := apply(spanCtx, batch)
 		t.endReaction(spanCtx, span, who, int64(len(batch)), err)
 		if err != nil {
-			if db != nil && (r.giveUpAfter > 0 || errors.As(err, new(skipError))) {
-				return r.reactBatch(ctx, db, records, steps)
-			}
-			return first, nil, engine.ApplyError{Key: records[first].Key(), Err: err}
+			return first, engine.ApplyError{Key: records[first].Key(), Err: err}
 		}
-		return len(records), nil, nil
+		return len(records), nil
 	}
 }
 
@@ -167,63 +154,5 @@ func (s *Stream[S, E]) Replay(ctx context.Context, apply func(context.Context, D
 // ReplayBatch replays bounded batches through the initial shard heads.
 // The destination controls deduplication and publication of the rebuilt data.
 func (s *Stream[S, E]) ReplayBatch(ctx context.Context, apply func(context.Context, []Delivery[E]) error) error {
-	if s.app.remote != nil {
-		return s.remoteReplayBatch(ctx, apply)
-	}
-	db := s.app.engine.Store
-	source, err := db.Source(ctx)
-	if err != nil {
-		return err
-	}
-	heads, err := db.ShardHeads(ctx)
-	if err != nil {
-		return err
-	}
-	for shard, head := range heads {
-		if err := s.replayShard(ctx, db, source, int16(shard), head, apply); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func (s *Stream[S, E]) replayShard(ctx context.Context, db store.Store, source string, shard int16, head uint64, apply func(context.Context, []Delivery[E]) error) error {
-	for after := uint64(0); after < head; {
-		// Bound each read by the captured head even if the handler appends events.
-		records, err := db.ReadShardAfter(ctx, shard, after, int(min(head-after, engine.BatchSize)))
-		if err != nil {
-			return err
-		}
-		if len(records) == 0 {
-			// Deleted streams can leave the rest of the shard empty.
-			return nil
-		}
-		batch := make([]Delivery[E], 0, len(records))
-		for _, rec := range records {
-			if err := ctx.Err(); err != nil {
-				return err
-			}
-			// LIMIT counts surviving rows. A gap can expose a later append.
-			if rec.Seq > head {
-				after = head
-				break
-			}
-			after = rec.Seq
-			if rec.Stream.Type != s.typ {
-				continue
-			}
-			event, err := s.decode(rec)
-			if err != nil {
-				return err
-			}
-			rec.Source = source
-			batch = append(batch, Delivery[E]{Envelope: envelope(rec, event)})
-		}
-		if len(batch) > 0 {
-			if err := apply(ctx, batch); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
+	return s.remoteReplayBatch(ctx, apply)
 }

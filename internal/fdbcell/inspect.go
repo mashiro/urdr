@@ -7,9 +7,11 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/apple/foundationdb/bindings/go/src/fdb"
 	"github.com/apple/foundationdb/bindings/go/src/fdb/tuple"
+
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/store"
 )
@@ -20,6 +22,7 @@ type SubscriberProgress struct {
 	Name        string
 	TotalEvents uint64
 	Behind      uint64
+	Lag         time.Duration
 	Halted      bool
 	Paused      bool
 }
@@ -58,6 +61,7 @@ func (g *gateway) SubscriberProgress(ctx context.Context, names []string) ([]Sub
 		ps := make([]SubscriberProgress, len(names))
 		for i, name := range names {
 			var acked uint64
+			var lag time.Duration
 			halted, paused := false, false
 			for j := range g.shards {
 				l, err := readLane(lanes[i][j].MustGet())
@@ -67,6 +71,15 @@ func (g *gateway) SubscriberProgress(ctx context.Context, names []string) ([]Sub
 				}
 				paused = paused || l.Paused
 				acked += l.Checkpoint
+				if l.Checkpoint < counts[j] {
+					first, err := g.stampedPage(tx, j, l.Position, 1, false)
+					if err != nil {
+						return nil, err
+					}
+					if at := first[0].GetRecordedMicros(); at > 0 {
+						lag = max(lag, time.Since(time.UnixMicro(at)))
+					}
+				}
 			}
 			var behind uint64
 			if total > acked {
@@ -76,8 +89,8 @@ func (g *gateway) SubscriberProgress(ctx context.Context, names []string) ([]Sub
 				Source:      g.source,
 				Name:        name,
 				TotalEvents: total,
-				Behind:      behind,
-				Halted:      halted, Paused: paused,
+				Behind:      behind, Lag: lag,
+				Halted: halted, Paused: paused,
 			}
 		}
 		return &ps, nil

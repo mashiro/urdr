@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"connectrpc.com/connect/v2"
+
 	"github.com/mashiro/urdr"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/cellstate"
@@ -14,7 +15,7 @@ import (
 
 func cellDelete(t *testing.T, c urdr.Cell) {
 	ctx := t.Context()
-	app := urdr.ConnectClient(c)
+	app := urdr.New(c)
 	defer func() {
 		if err := app.Close(); err != nil {
 			t.Error(err)

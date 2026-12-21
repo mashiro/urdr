@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-#MISE description="Runs the tests (or the given packages): store/postgres, coord/redis and each publisher with its contract's tests, and urdr's own in tests/ on PostgreSQL; writes their coverage of urdr's code to coverage.out"
+#MISE description="Runs the tests (or the given packages): Cell implementations and each publisher with its contract's tests, and urdr's own in tests/ on PostgreSQL; writes their coverage of urdr's code to coverage.out"
 #USAGE arg "[packages]..." help="the packages to test; all of them by default"
 set -euo pipefail
 root="${MISE_PROJECT_ROOT:-$(git rev-parse --show-toplevel)}"
@@ -25,6 +25,6 @@ fi
 {
     echo "mode: set"
     tail -q -n +2 "$profiles"/*.out |
-        grep -v -e '/gen/' -e '/examples/' -e '/storetest/' -e '/coordtest/' -e '/publishtest/'
+        grep -v -e '/gen/' -e '/examples/' -e '/celltest/' -e '/publishtest/'
 } >coverage.out
 go tool cover -func=coverage.out | tail -n 1

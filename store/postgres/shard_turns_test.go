@@ -1,7 +1,6 @@
 package postgres_test
 
 import (
-	"context"
 	"fmt"
 	"sync"
 	"testing"
@@ -16,7 +15,7 @@ import (
 func TestAppendsOfAProcessToOneShardAreNotSentAgain(t *testing.T) {
 	t.Parallel()
 	const writers, each = 8, 20
-	for _, kind := range []string{"alone", "with a command id", "with an inline callback"} {
+	for _, kind := range []string{"alone", "with a command id"} {
 		t.Run(kind, func(t *testing.T) {
 			t.Parallel()
 			ctx := t.Context()
@@ -35,14 +34,12 @@ func TestAppendsOfAProcessToOneShardAreNotSentAgain(t *testing.T) {
 				wg.Go(func() {
 					for i := range each {
 						a := keyedAppend(id, uint64(i), fmt.Sprintf("%d/%d", w, i), "added")
-						var inline func(context.Context, store.Tx, []store.Record) error
 						switch kind {
 						case "alone":
 							a.Outcome = nil
-						case "with an inline callback":
-							inline = func(context.Context, store.Tx, []store.Record) error { return nil }
+
 						}
-						if _, err := s.Append(ctx, a, inline); err != nil {
+						if _, err := s.AppendBatch(ctx, a); err != nil {
 							t.Error(err)
 							return
 						}
@@ -71,12 +68,12 @@ func TestAnAppendWithoutEventsWaitsForNoTurn(t *testing.T) {
 			ids = append(ids, id)
 		}
 	}
-	if _, err := s.Append(ctx, keyedAppend(ids[0], 0, "first", "added"), nil); err != nil {
+	if _, err := s.AppendBatch(ctx, keyedAppend(ids[0], 0, "first", "added")); err != nil {
 		t.Fatal(err)
 	}
 	// The shard's sequence is locked, so an append of events waits in
 	// PostgreSQL with its turn.
-	tx, err := s.Pool().Begin(ctx)
+	tx, err := s.TestPool().Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -85,19 +82,19 @@ func TestAnAppendWithoutEventsWaitsForNoTurn(t *testing.T) {
 	}
 	held := make(chan error, 1)
 	go func() {
-		_, err := s.Append(ctx, keyedAppend(ids[1], 0, "held", "added"), nil)
+		_, err := s.AppendBatch(ctx, keyedAppend(ids[1], 0, "held", "added"))
 		held <- err
 	}()
 	// Until PostgreSQL shows the append waiting for the row.
 	for waiting := false; !waiting; {
-		if err := s.Pool().QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+		if err := s.TestPool().QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_stat_activity
  WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE '%urdr_shards%')`).Scan(&waiting); err != nil {
 			t.Fatal(err)
 		}
 	}
 	done := make(chan error, 1)
 	go func() {
-		_, err := s.Append(ctx, keyedAppend(ids[2], 0, "no events"), nil)
+		_, err := s.AppendBatch(ctx, keyedAppend(ids[2], 0, "no events"))
 		done <- err
 	}()
 	select {

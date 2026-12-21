@@ -50,7 +50,7 @@ func awaitRecorded(t *testing.T, client urdrv1connect.AdminServiceClient) *urdrv
 func TestStandaloneOperatesTheApplicationFromItsDatabase(t *testing.T) {
 	t.Parallel()
 	ctx := awaitCtx(t)
-	f := newCellFixture(t)
+	f := newFixture(t)
 	ledger, u := f.unluckyLedger(t)
 	run(t, f.app)
 	client := standaloneClient(t, f, admin.WithActor("ops"))
@@ -147,7 +147,7 @@ func TestStandaloneOperatesTheApplicationFromItsDatabase(t *testing.T) {
 func TestStandaloneReadOnlyRefusesChanges(t *testing.T) {
 	t.Parallel()
 	ctx := awaitCtx(t)
-	f := newCellFixture(t)
+	f := newFixture(t)
 	urdr.NewReactor(f.app, "ledger")
 	f.migrate(t, ledgerTable)
 	run(t, f.app)
@@ -203,7 +203,7 @@ func TestStandaloneReadOnlyRefusesChanges(t *testing.T) {
 
 func TestStandaloneAnswersOnlyTheHostsItAllows(t *testing.T) {
 	t.Parallel()
-	f := newCellFixture(t)
+	f := newFixture(t)
 	f.migrate(t)
 	for _, tc := range []struct {
 		name    string
@@ -246,7 +246,7 @@ func TestStandaloneAnswersOnlyTheHostsItAllows(t *testing.T) {
 
 func TestStandalonePanicsWhenItWouldAnswerNoHost(t *testing.T) {
 	t.Parallel()
-	f := newCellFixture(t)
+	f := newFixture(t)
 	defer func() {
 		if recover() == nil {
 			t.Error("Standalone(WithOnlyHosts()) did not panic")
@@ -258,7 +258,7 @@ func TestStandalonePanicsWhenItWouldAnswerNoHost(t *testing.T) {
 func TestStandaloneForgetsWhatNoProcessRecordsAnyMore(t *testing.T) {
 	t.Parallel()
 	ctx := awaitCtx(t)
-	f := newCellFixture(t)
+	f := newFixture(t)
 	urdr.NewReactor(f.app, "ledger")
 	f.migrate(t, ledgerTable)
 	run(t, f.app)
@@ -297,7 +297,7 @@ func TestStandaloneForgetsWhatNoProcessRecordsAnyMore(t *testing.T) {
 func TestStandaloneKeepsTheFirstRegistrationAcrossRestarts(t *testing.T) {
 	t.Parallel()
 	ctx := awaitCtx(t)
-	f := newCellFixture(t)
+	f := newFixture(t)
 	urdr.NewReactor(f.app, "ledger")
 	f.migrate(t)
 	client := standaloneClient(t, f)

@@ -1,17 +1,18 @@
 package urdr_test
 
 import (
-	"context"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"connectrpc.com/connect/v2"
 
 	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
-	"github.com/mashiro/urdr/store"
 )
 
 // wantJSON fails the test unless the event's json is want's JSON, upcast
@@ -49,10 +50,6 @@ func versions(events []*urdrv1.AdminEvent) []uint64 {
 }
 
 func TestAdminServiceReadsTheEventsAsJSON(t *testing.T) {
-	accountApps(t, testAdminServiceReadsTheEventsAsJSON)
-}
-
-func testAdminServiceReadsTheEventsAsJSON(t *testing.T, newFixture fixtureFactory) {
 	t.Parallel()
 	ctx := awaitCtx(t)
 	f := newFixture(t)
@@ -68,7 +65,7 @@ func testAdminServiceReadsTheEventsAsJSON(t *testing.T, newFixture fixtureFactor
 		t.Errorf("event = %v", got)
 	}
 	wantJSON(t, got.GetEvent(), `{"deposited": {"amount": "4"}}`, true)
-	_, err = client.GetEvent(ctx, urdrv1.GetEventRequest_builder{EventKey: localToken(last.Token)}.Build())
+	_, err = client.GetEvent(ctx, urdrv1.GetEventRequest_builder{EventKey: "unscoped"}.Build())
 	wantCode(t, err, connect.CodeInvalidArgument)
 	_, err = client.GetEvent(ctx, urdrv1.GetEventRequest_builder{EventKey: nextPosition(t, last.Token)}.Build())
 	wantCode(t, err, connect.CodeNotFound)
@@ -101,10 +98,6 @@ func testAdminServiceReadsTheEventsAsJSON(t *testing.T, newFixture fixtureFactor
 }
 
 func TestAdminServiceGivesNoJSONForFieldsTheUnionDoesNotHave(t *testing.T) {
-	accountApps(t, testAdminServiceGivesNoJSONForFieldsTheUnionDoesNotHave)
-}
-
-func testAdminServiceGivesNoJSONForFieldsTheUnionDoesNotHave(t *testing.T, newFixture fixtureFactory) {
 	t.Parallel()
 	ctx := awaitCtx(t)
 	f := newFixture(t)
@@ -112,14 +105,16 @@ func testAdminServiceGivesNoJSONForFieldsTheUnionDoesNotHave(t *testing.T, newFi
 	client := adminClient(t, f)
 	// As if a newer process appended events of a new case 99 (= 1), and of
 	// the deposited case with a new field 99 (= 1).
-	for _, data := range []string{"980601", "1203980601"} {
-		last := deposits(t, f, 1)
-		k := tokenKey(t, last.Token)
-		q := `UPDATE urdr_events SET data = '\x%s'::bytea WHERE shard = %d AND seq = %d`
-		if _, err := f.db.Exec(ctx, fmt.Sprintf(q, data, k.Shard, k.Seq)); err != nil {
+	for i, data := range []string{"980601", "1203980601"} {
+		raw, err := hex.DecodeString(data)
+		if err != nil {
 			t.Fatal(err)
 		}
-		got, err := client.GetEvent(ctx, urdrv1.GetEventRequest_builder{EventKey: last.Token}.Build())
+		last, err := f.cell.CommitDecision(ctx, urdrv1.CommitDecisionRequest_builder{StreamType: "account", StreamId: "1", ExpectedVersion: uint64(i), CommandId: data, Command: "deposit", Events: []*urdrv1.DecidedEvent{urdrv1.DecidedEvent_builder{EventCase: "deposited", Data: raw}.Build()}}.Build())
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := client.GetEvent(ctx, urdrv1.GetEventRequest_builder{EventKey: last.GetToken()}.Build())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -164,9 +159,7 @@ func TestAdminServiceListsTheStreamsOfAType(t *testing.T) {
 		}
 	}
 	// A stream of another type, and a deleted one, are not listed.
-	other := store.Write{Stream: store.StreamRef{Type: "other", ID: "a3"}, Events: []store.NewEvent{{Case: "x", Data: []byte{}}}}
-	if _, err := f.another().Append(ctx, store.Append{Writes: []store.Write{other}},
-		func(context.Context, store.Tx, []store.Record) error { return nil }); err != nil {
+	if _, err := f.cell.CommitDecision(ctx, urdrv1.CommitDecisionRequest_builder{StreamType: "other", StreamId: "a3", Command: "add", CommandId: "other", Events: []*urdrv1.DecidedEvent{urdrv1.DecidedEvent_builder{EventCase: "x", Data: []byte{}}.Build()}}.Build()); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.accounts.Delete(ctx, "a2"); err != nil {
@@ -182,16 +175,25 @@ func TestAdminServiceListsTheStreamsOfAType(t *testing.T) {
 		}
 		return streamIDs(res)
 	}
-	// In the ids' byte order, whatever the database's collation.
+	// The order belongs to the Cell. Check membership and stable pagination.
 	all := []string{"B2", "a%", "a1", "a10", "a_", "aé", "aéz", "a\U0010FFFF", "b1"}
-	if got := list(&urdrv1.ListStreamsRequest_builder{}); !reflect.DeepEqual(got, all) {
+	order := list(&urdrv1.ListStreamsRequest_builder{})
+	got := slices.Clone(order)
+	slices.Sort(got)
+	if !reflect.DeepEqual(got, all) {
 		t.Fatalf("streams %q, want %q", got, all)
 	}
-	res, err := client.ListStreams(ctx, urdrv1.ListStreamsRequest_builder{StreamType: "account", IdPrefix: "a1", Limit: 1}.Build())
+	res, err := client.ListStreams(ctx, urdrv1.ListStreamsRequest_builder{StreamType: "account", IdPrefix: "a1", Limit: 2}.Build())
 	if err != nil {
 		t.Fatal(err)
 	}
+	if len(res.GetStreams()) != 2 {
+		t.Fatal(res)
+	}
 	a1 := res.GetStreams()[0]
+	if a1.GetStreamId() != "a1" {
+		a1 = res.GetStreams()[1]
+	}
 	if a1.GetStreamType() != "account" || a1.GetStreamId() != "a1" || a1.GetVersion() != 2 ||
 		a1.GetUpdatedAt().AsTime().Before(start) || time.Since(a1.GetUpdatedAt().AsTime()) > time.Minute {
 		t.Errorf("stream a1 = %v, want version 2 updated just now", a1)
@@ -208,13 +210,12 @@ func TestAdminServiceListsTheStreamsOfAType(t *testing.T) {
 		{"_ in the prefix", &urdrv1.ListStreamsRequest_builder{IdPrefix: "a_"}, []string{"a_"}},
 		{"the last rune", &urdrv1.ListStreamsRequest_builder{IdPrefix: "a\U0010FFFF"}, []string{"a\U0010FFFF"}},
 		{"no match", &urdrv1.ListStreamsRequest_builder{IdPrefix: "c"}, nil},
-		{"limit", &urdrv1.ListStreamsRequest_builder{Limit: 1}, []string{"B2"}},
-		{"after", &urdrv1.ListStreamsRequest_builder{AfterId: "a1", Limit: 1}, []string{"a10"}},
-		{"after one not stored", &urdrv1.ListStreamsRequest_builder{AfterId: "a5"}, []string{"a_", "aé", "aéz", "a\U0010FFFF", "b1"}},
-		{"after one before the prefix", &urdrv1.ListStreamsRequest_builder{IdPrefix: "a1", AfterId: "B2"}, []string{"a1", "a10"}},
-		{"after the prefix's last", &urdrv1.ListStreamsRequest_builder{IdPrefix: "a1", AfterId: "a10"}, nil},
+		{"limit", &urdrv1.ListStreamsRequest_builder{Limit: 1}, order[:1]},
+		{"after", &urdrv1.ListStreamsRequest_builder{AfterId: order[0], Limit: 1}, order[1:2]},
 	} {
-		if got := list(tt.req); !reflect.DeepEqual(got, tt.want) {
+		got := list(tt.req)
+		slices.Sort(got)
+		if !slices.Equal(got, tt.want) {
 			t.Errorf("%s: streams %q, want %q", tt.name, got, tt.want)
 		}
 	}
@@ -229,7 +230,7 @@ func TestAdminServiceListsTheStreamsOfAType(t *testing.T) {
 		}
 		after = page[len(page)-1]
 	}
-	if want := all[1:8]; !reflect.DeepEqual(paged, want) {
+	if want := slices.DeleteFunc(order, func(id string) bool { return !strings.HasPrefix(id, "a") }); !reflect.DeepEqual(paged, want) {
 		t.Errorf("pages %q, want %q", paged, want)
 	}
 

@@ -174,9 +174,12 @@ func (a *standalone) CellStatus(ctx context.Context) (*urdrv1.GetStatusResponse,
 		if err != nil {
 			return nil, err
 		}
-		var out []adminsvc.Progress
-		for _, p := range ps {
-			out = append(out, adminsvc.Progress{Source: p.Source, Name: p.Name, TotalEvents: p.TotalEvents, Behind: p.Behind, Lag: p.Lag, Paused: p.Paused})
+		out := make([]adminsvc.Progress, len(ps))
+		for i, p := range ps {
+			out[i] = adminsvc.Progress{Source: p.Source, Name: p.Name, TotalEvents: p.TotalEvents, Behind: p.Behind, Lag: p.Lag, Paused: p.Paused}
+			if p.Stopped {
+				out[i].Halt(p.Err)
+			}
 		}
 		return out, nil
 	})
