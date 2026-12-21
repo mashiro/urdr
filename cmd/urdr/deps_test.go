@@ -8,7 +8,7 @@ import (
 )
 
 // The operations CLI needs neither database drivers nor business types.
-func TestTheCommandLinksOnlyClusterDependencies(t *testing.T) {
+func TestCommandDependencies(t *testing.T) {
 	t.Parallel()
 	out, err := exec.CommandContext(t.Context(), "go", "list", "-deps", ".").Output()
 	if err != nil {

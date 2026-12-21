@@ -3,7 +3,7 @@ package postgres
 
 import (
 	"context"
-	"errors"
+	"fmt"
 	"net/url"
 	"strings"
 
@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/mashiro/urdr"
+	"github.com/mashiro/urdr/run/internal/dburl"
 	"github.com/mashiro/urdr/store/postgres"
 )
 
@@ -25,15 +26,15 @@ type Driver struct {
 func (d Driver) poolConfig(raw string) (*pgxpool.Config, error) {
 	u, err := url.Parse(raw)
 	if err != nil || (u.Scheme != "postgres" && u.Scheme != "postgresql") || !strings.HasPrefix(raw, u.Scheme+"://") {
-		return nil, errors.New("DATABASE_URL: expected postgres://host/db or postgresql://host/db")
+		return nil, fmt.Errorf("%w: expected postgres://host/db or postgresql://host/db", dburl.ErrInvalid)
 	}
 	query, err := url.ParseQuery(u.RawQuery)
 	if err != nil || u.Fragment != "" {
-		return nil, errors.New("invalid PostgreSQL URL")
+		return nil, fmt.Errorf("%w: malformed PostgreSQL query or unexpected fragment", dburl.ErrInvalid)
 	}
 	cfg, err := pgxpool.ParseConfig(u.String())
 	if err != nil {
-		return nil, errors.New("invalid PostgreSQL connection settings")
+		return nil, fmt.Errorf("%w: check PostgreSQL connection settings", dburl.ErrInvalid)
 	}
 	if d.MaxConns > 0 && !query.Has("pool_max_conns") {
 		cfg.MaxConns = d.MaxConns

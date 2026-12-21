@@ -3,7 +3,6 @@ package foundationdb
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net/url"
 	"strconv"
@@ -11,6 +10,7 @@ import (
 
 	"github.com/mashiro/urdr"
 	"github.com/mashiro/urdr/internal/cellatomic"
+	"github.com/mashiro/urdr/run/internal/dburl"
 	"github.com/mashiro/urdr/store/foundationdb"
 )
 
@@ -26,21 +26,21 @@ func Open(ctx context.Context, raw string, types []string) (urdr.Cell, error) {
 func (d Driver) Open(ctx context.Context, raw string, types []string) (urdr.Cell, error) {
 	u, err := url.Parse(raw)
 	if err != nil || !strings.HasPrefix(raw, "fdb://") || u.User != nil || u.Path != "" || u.Fragment != "" || strings.ContainsAny(u.Host, ":[]") || !cellatomic.ValidName(u.Host) {
-		return nil, errors.New("DATABASE_URL: expected fdb://domain?source=identity&shards=count")
+		return nil, fmt.Errorf("%w: expected fdb://domain?source=identity&shards=count", dburl.ErrInvalid)
 	}
 	q, err := url.ParseQuery(u.RawQuery)
 	if err != nil {
-		return nil, errors.New("invalid FoundationDB query")
+		return nil, fmt.Errorf("%w: malformed FoundationDB query", dburl.ErrInvalid)
 	}
 	for key, values := range q {
 		if (key != "source" && key != "shards" && key != "cluster_file") || len(values) != 1 || values[0] == "" {
-			return nil, fmt.Errorf("unknown, empty or repeated FoundationDB setting %q", key)
+			return nil, fmt.Errorf("%w: unknown, empty or repeated FoundationDB setting", dburl.ErrInvalid)
 		}
 	}
 	domain, source, file := u.Host, q.Get("source"), q.Get("cluster_file")
 	shards, err := strconv.Atoi(q.Get("shards"))
 	if err != nil || shards < 1 || shards > 256 || !cellatomic.ValidName(source) {
-		return nil, errors.New("FoundationDB requires source and shards (1 to 256)")
+		return nil, fmt.Errorf("%w: FoundationDB requires source and shards (1 to 256)", dburl.ErrInvalid)
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err

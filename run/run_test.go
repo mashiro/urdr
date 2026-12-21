@@ -120,7 +120,7 @@ func TestStartupFailures(t *testing.T) {
 	}
 }
 
-func TestDriverSelection(t *testing.T) {
+func TestOpenReceivesDatabaseURLOrDefault(t *testing.T) {
 	// A single opener always receives the configured URL, independent of scheme.
 	cfg := Config{StreamTypes: []string{"task"}, DefaultURL: "test://default",
 		App: func(urdr.Cell, ...urdr.Option) (*urdr.App, Server) { panic("unexpected app") },

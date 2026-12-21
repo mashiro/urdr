@@ -21,7 +21,7 @@ func TestBinding(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if _, err := Open(ctx, "fdb://tasks?cluster_file=%2Ftmp%2Ftest.cluster&source=id&shards=2", []string{"task"}); err != context.Canceled {
+	if cell, err := Open(ctx, "fdb://tasks?cluster_file=%2Ftmp%2Ftest.cluster&source=id&shards=2", []string{"task"}); err != context.Canceled || cell != nil {
 		t.Fatal(err)
 	}
 }

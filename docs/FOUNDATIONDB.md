@@ -24,7 +24,7 @@ The Go binding caches database handles by cluster file. Use a dedicated
 cluster file because Open sets a five-second transaction timeout and a
 retry limit of 20 on that handle. Reuse the client across requests.
 
-For [application startup](API.md#choosing-a-database-at-startup), use
+For [application startup](API.md#choosing-a-database-by-import), use
 `run/foundationdb.Open` or pass a configured `Driver.Open` method.
 Set `Driver.Options` with `WithOutcomeRetention` and `WithMaxGrantAge`
 from `store/foundationdb`. The runner closes the Cell after the App,
