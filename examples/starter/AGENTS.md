@@ -10,8 +10,7 @@ the directory `go list -m -f '{{.Dir}}' github.com/mashiro/urdr` prints.
 - `proto/tasks/v1/tasks.proto`: the service, its requests and responses,
   and a task's events (`TaskEvent`, a message with a `oneof`).
 - `tasks/tasks.go`: the state (`Task` and its `Apply`), the handlers, the
-  task list, and `New`, which
-  wires them and the reactor. `tasks/auth.go` is the bearer-token check.
+  task list, and `New`, which wires them and the reactor.
 - `cmd/server/main.go`: the server, set up from environment variables.
 - `gen/` is written by `buf generate`, and `third_party/proto` by
   `go tool urdr proto third_party/proto`. Edit neither.
@@ -20,7 +19,7 @@ the directory `go list -m -f '{{.Dir}}' github.com/mashiro/urdr` prints.
 buf generate    # gen/ from proto/
 URDR_TEST_POSTGRES_URL=postgres://postgres:urdr@127.0.0.1:55432/postgres?sslmode=disable go test ./...
 golangci-lint run
-USERS=alice:dev-token go run ./cmd/server
+go run ./cmd/server
 ```
 
 ## Rules
@@ -38,17 +37,16 @@ USERS=alice:dev-token go run ./cmd/server
   an upcaster (the stream's `Upcast`). A `switch` over `WhichEvent()`
   names every case, as `Apply` does: the `exhaustive` linter reports one
   that does not.
-- **A handler only decides** events from the state, the command and the
-  actor (`urdr.ActorFrom`). It may run more than once, so it does no I/O:
+- **A handler only decides** events from the state and the command.
+  It may run more than once, so it does no I/O. For example,
   what it needs from outside the task, a `urdr.Load` reads first and the
   handler takes as its last argument (`NewTaskService<RPC>CommandWith`).
 - **A rejection** is a `*connect.Error` whose code says what the handler
   decided (`FailedPrecondition`, `NotFound`, `AlreadyExists`,
   `InvalidArgument`): the command's decision, which a request with the
   same command id gets again. One with `Unavailable`, `Aborted`,
-  `Internal`, `Unknown`, `Canceled` or `DeadlineExceeded`, any other
-  error (the client gets `Internal`) and what `owned` refuses are not
-  recorded: the client may send the command again.
+  `Internal`, `Unknown`, `Canceled` or `DeadlineExceeded`, or any other
+  error (the client gets `Internal`) is not recorded. The client may retry.
 - **Side effects belong in a reactor** (`notifier` in `tasks.New`),
   which handles each event at least once: give an outside service
   `r.IdempotencyKey(name)`, and do an effect in `urdr.Step` (or
@@ -56,8 +54,7 @@ USERS=alice:dev-token go run ./cmd/server
   does not do it again once it is done. A reaction sends a command (kept in a
   variable in `tasks.New`) with its `Send` or `Schedule`, which give it an
   id from the event; `Send` returns a rejection as a value to handle.
-- **Queries.** Use current stream state for authorization. The small
-  example folds history for a list. For larger lists, maintain an index
+- **Queries.** The example folds history for a list. For larger lists, maintain an index
   with `urdr.ObserveBatch` and query that index.
 - **Application-owned read models.** Use `urdr.Observe` on a reactor to
   deliver typed events to your own handler. Keep storage inside the
@@ -69,11 +66,9 @@ USERS=alice:dev-token go run ./cmd/server
   gets the recorded outcome, if any. On an existing task, the optional
   `expected_version` is the version `GetTask` or the last command
   returned (0 expects nothing); at another, the command is `Aborted`,
-  undecided. `owned`, the check that the task is the user's, runs on
-  every attempt; a handler does not run when an outcome is replayed.
+  undecided. A handler does not run when an outcome is replayed.
 - **Tests.** `urdrtest.Decide(...).Then(events...)` or
-  `.ThenRejected(code)` tests a handler without a database, with
-  `urdrtest.WithActor("alice")`: the handlers decide by the actor. The
-  rest runs on a fresh PostgreSQL database (`postgrestest.Open(t)`)
+  `.ThenRejected(code)` tests a handler without a database.
+  The rest runs on a fresh PostgreSQL database (`postgrestest.Open(t)`)
   with `urdrtest.Run(t, app)`; before reading what a reactor or a
   observer did, call `urdrtest.Settle(t, app)` instead of sleeping.

@@ -35,7 +35,7 @@ func exerciseRun(t *testing.T) {
 	}
 	t.Setenv("ADDR", addr)
 	t.Setenv("ADMIN_ADDR", "127.0.0.1:0")
-	t.Setenv("USERS", "alice:alice-token")
+
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
 	serving, stop := context.WithCancel(ctx)
@@ -70,8 +70,7 @@ func exerciseRun(t *testing.T) {
 		case <-time.After(20 * time.Millisecond):
 		}
 	}
-	c := &http.Client{Transport: bearer{"alice-token", http.DefaultTransport}}
-	client := tasksv1connect.NewTaskServiceClient(connect.NewClient(connecthttp.NewTransport(c, base)))
+	client := tasksv1connect.NewTaskServiceClient(connect.NewClient(connecthttp.NewTransport(http.DefaultClient, base)))
 	created, err := client.CreateTask(ctx, tasksv1.CreateTaskRequest_builder{Title: "Pack"}.Build())
 	if err != nil {
 		t.Fatal(err)
@@ -80,23 +79,11 @@ func exerciseRun(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.GetTask().GetTitle() != "Pack" || got.GetTask().GetOwner() != "alice" || got.GetVersion() != created.GetVersion() {
-		t.Errorf("GetTask = %v, want alice's Pack at version %d", got, created.GetVersion())
+	if got.GetTask().GetTitle() != "Pack" || got.GetVersion() != created.GetVersion() {
+		t.Errorf("GetTask = %v, want Pack at version %d", got, created.GetVersion())
 	}
 	list, err := client.ListTasks(ctx, tasksv1.ListTasksRequest_builder{}.Build())
 	if err != nil || len(list.GetTasks()) != 1 || list.GetTasks()[0].GetTaskId() != created.GetTaskId() || list.GetTasks()[0].GetTitle() != "Pack" {
 		t.Fatalf("ListTasks = %v, %v", list, err)
 	}
-}
-
-// bearer sends a token with each request.
-type bearer struct {
-	token string
-	next  http.RoundTripper
-}
-
-func (b bearer) RoundTrip(r *http.Request) (*http.Response, error) {
-	r = r.Clone(r.Context())
-	r.Header.Set("Authorization", "Bearer "+b.token)
-	return b.next.RoundTrip(r)
 }

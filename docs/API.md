@@ -9,7 +9,7 @@ github.com/mashiro/urdr/cmd/urdr@latest new <dir>`) writes a Go module
 (`--module`, the directory's name by default) with a task service on
 PostgreSQL: commands with ids and expected versions, a query from stream
 state, a task list with keyset pagination,
-a reactor, a bearer-token check setting the actor, handler tests and HTTP
+a reactor, handler tests and HTTP
 tests on `postgrestest.Open(t)`, and a server configured from environment
 variables through [run.Config](#10-the-application--testing). It
 writes the buf workspace (§3) with urdr's protos in `third_party/proto`,
@@ -650,12 +650,11 @@ for a local index restored by `AfterMigrate`.
 ```go
 func main() {
     run.Main(run.Config{
-        Drivers:      []run.Driver{postgres.Driver{MaxConns: 20}},
-        StreamTypes:  []string{"task"},
-        App:          tasks.New,
-        Authenticate: tasks.Authenticate,
-        CORS:         true,
-        Telemetry:    run.IfOTLP(otel.Startup("starter")),
+        Drivers:     []run.Driver{postgres.Driver{MaxConns: 20}},
+        StreamTypes: []string{"task"},
+        App:         tasks.New,
+        CORS:        true,
+        Telemetry:   run.IfOTLP(otel.Startup("starter")),
     })
 }
 ```
@@ -668,7 +667,6 @@ This snippet requires a database URL. The scaffold also supplies a local
 | `DATABASE_URL` | `Config.DefaultURL`, required if empty. The starter uses `postgres://postgres:urdr@127.0.0.1:55432/postgres?sslmode=disable`. |
 | `ADDR` | `:8080` for application requests. |
 | `ADMIN_ADDR` | `127.0.0.1:9090` when `Server.Admin` is non-nil. Keep it private. |
-| `USERS` | Required with `Authenticate`. Use comma-separated `user:token` pairs with distinct users and tokens. |
 | `CORS_ORIGINS` | With `CORS: true`, empty disables CORS. Supply comma-separated browser origins or `*` alone. |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | Empty disables a telemetry function wrapped with `run.IfOTLP`. The SDK reads its usual `OTEL_*` settings. |
 
@@ -686,6 +684,39 @@ The runner has no database or telemetry SDK dependency. Import
 `github.com/mashiro/urdr/otel` for `otel.Startup`, which instruments
 migration and RPCs with one SDK. The cart example always starts it and
 passes a pgx tracer to the PostgreSQL driver.
+
+### Adding authentication
+
+The starter accepts requests without credentials. Before exposing it
+publicly, verify requests in HTTP middleware. Here `verifySession` is
+your application's session check. It returns a verified actor ID and a
+boolean indicating success.
+
+```go
+func authenticate(next http.Handler) http.Handler {
+    return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+        actor, ok := verifySession(r)
+        if !ok || actor == "" {
+            http.Error(w, "unauthenticated", http.StatusUnauthorized)
+            return
+        }
+        next.ServeHTTP(w, r.WithContext(urdr.WithActor(r.Context(), actor)))
+    })
+}
+```
+
+Add the middleware to `run.Server.Services` in `tasks.New`.
+
+```go
+Services: []urdr.ServeOption{
+    tasksv1connect.ServeTaskService(server),
+    urdr.Middleware(authenticate),
+},
+```
+
+Read the actor with `urdr.ActorFrom(ctx)`. Use [`urdr.WithAuthorization`](#3-wiring-a-command-rpc)
+to check command permissions even on replay. Check access in queries too.
+The separate admin listener needs its own protection.
 
 ### Manual startup
 
@@ -1152,20 +1183,18 @@ Pass only the drivers the application needs.
 
 ```go
 cfg := run.Config{
-    Drivers:      []run.Driver{postgres.Driver{}, foundationdb.Driver{}},
-    StreamTypes:  []string{"task"},
-    App:          tasks.New,
-    Authenticate: tasks.Authenticate,
-    CORS:         true,
+    Drivers:     []run.Driver{postgres.Driver{}, foundationdb.Driver{}},
+    StreamTypes: []string{"task"},
+    App:         tasks.New,
+    CORS:        true,
 }
 return run.Run(ctx, cfg)
 ```
 
-Select the database with one URL. Set `USERS` and run one of the
-servers from the repository root.
+Choose a database URL and run one of these commands from the repository
+root. Like the starter, this example has no authentication.
 
 ```sh
-export USERS=alice:dev-token
 DATABASE_URL='postgres://postgres:urdr@127.0.0.1:55432/postgres?sslmode=disable' go run ./examples/backend/cmd/server
 DATABASE_URL='fdb://tasks?source=tasks&shards=2&cluster_file=/etc/foundationdb/fdb.cluster' go run -tags=fdb ./examples/backend/cmd/server
 ```

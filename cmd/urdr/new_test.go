@@ -91,12 +91,15 @@ func TestNewWritesAnApplication(t *testing.T) {
 	for _, path := range []string{
 		"go.mod", "mise.toml", "buf.yaml", ".gitignore", ".golangci.yml", "buf.gen.yaml", "README.md",
 		"AGENTS.md", "CLAUDE.md",
-		"proto/tasks/v1/tasks.proto", "tasks/tasks.go", "tasks/auth.go", "tasks/tasks_test.go", "cmd/server/main.go",
+		"proto/tasks/v1/tasks.proto", "tasks/tasks.go", "tasks/tasks_test.go", "cmd/server/main.go",
 		"third_party/proto/urdr/v1/options.proto", "third_party/proto/buf/validate/validate.proto",
 	} {
 		if _, ok := files[path]; !ok {
 			t.Errorf("%s not written", path)
 		}
+	}
+	if _, ok := files["tasks/auth.go"]; ok {
+		t.Error("starter includes an authentication implementation")
 	}
 	// The module is named after the directory without --module.
 	if !strings.HasPrefix(files["go.mod"], "module todo\n") || !strings.Contains(files["tasks/tasks.go"], `"todo/gen/tasks/v1"`) {

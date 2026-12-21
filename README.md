@@ -112,22 +112,23 @@ Build `urdr` (`mise run build`) and scaffold a starter application:
 ```
 
 The [starter](examples/starter/cmd/server/main.go) declares its PostgreSQL
-driver, task handlers, authentication, CORS and telemetry in `run.Config`.
+driver, task handlers, CORS and telemetry in `run.Config`. It has no
+authentication. [Add authentication](docs/API.md#adding-authentication)
+before exposing it publicly.
 The [two-database example](examples/backend/cmd/server/main.go) uses the
 same `tasks.New` function with both drivers. Here is a minimal version.
 
 ```go
 func main() {
     run.Main(run.Config{
-        Drivers:      []run.Driver{postgres.Driver{}, foundationdb.Driver{}},
-        StreamTypes:  []string{"task"},
-        App:          tasks.New,
-        Authenticate: tasks.Authenticate,
+        Drivers:     []run.Driver{postgres.Driver{}, foundationdb.Driver{}},
+        StreamTypes: []string{"task"},
+        App:         tasks.New,
     })
 }
 ```
 
-Set `USERS=alice:dev-token` and choose a [database URL](docs/API.md#choosing-a-database-at-startup)
+Choose a [database URL](docs/API.md#choosing-a-database-at-startup)
 with `DATABASE_URL`. Import drivers from `github.com/mashiro/urdr/run/postgres`
 and `github.com/mashiro/urdr/run/foundationdb`. The runner migrates, checks
 and serves the App, then closes it and the Cell on interrupt or SIGTERM.

@@ -62,7 +62,7 @@ func create(ctx context.Context, file, id, commandID string) error {
     }.Build()); err != nil {
         return err
     }
-    _, err = command.Execute(urdr.WithActor(ctx, "alice"), task.CreateTaskRequest_builder{
+    _, err = command.Execute(ctx, task.CreateTaskRequest_builder{
         TaskId: id, CommandId: commandID, Title: "Pack order",
     }.Build())
     return err

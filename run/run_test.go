@@ -3,7 +3,6 @@ package run
 import (
 	"context"
 	"errors"
-	"net/http"
 	"net/url"
 	"slices"
 	"strings"
@@ -19,25 +18,15 @@ func (testDriver) Schemes() []string                     { return []string{"test
 func (d testDriver) ParseURL(*url.URL) (OpenCell, error) { return d.open, nil }
 
 func TestConfiguration(t *testing.T) {
-	cfg := Config{CORS: true, Authenticate: func(map[string]string) func(http.Handler) http.Handler { panic("invalid settings must stop startup") }}
+	cfg := Config{CORS: true}
 	t.Setenv("ADDR", "broken")
 	t.Setenv("CORS_ORIGINS", "*,https://example.com")
 	t.Setenv("DATABASE_URL", "postgres://user:secret@localhost/db")
-	t.Setenv("USERS", "a:secret,b:secret")
 	err := Run(t.Context(), cfg)
-	for _, want := range []string{"ADDR", "USERS", "CORS_ORIGINS", "DATABASE_URL", "postgres.Driver", "App", "StreamTypes"} {
+	for _, want := range []string{"ADDR", "CORS_ORIGINS", "DATABASE_URL", "postgres.Driver", "App", "StreamTypes"} {
 		if err == nil || !strings.Contains(err.Error(), want) || strings.Contains(err.Error(), "secret") {
 			t.Errorf("want %s without secrets, got %v", want, err)
 		}
-	}
-	for _, bad := range []string{"", "alice", "a:", ":b", "a:a,a:b", "a:a,b:a"} {
-		if _, err := parseUsers(bad); err == nil {
-			t.Errorf("accepted %q", bad)
-		}
-	}
-	users, err := parseUsers("alice:a, bob:b")
-	if err != nil || users["alice"] != "a" || users["bob"] != "b" {
-		t.Fatal(users, err)
 	}
 	for _, bad := range []string{"null", "https://example.com/path", "*,https://example.com", "http://localhost:80"} {
 		if _, err := corsOrigins(bad); err == nil {

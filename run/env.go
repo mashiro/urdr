@@ -27,7 +27,6 @@ func readEnv(cfg Config) (environment, error) {
 		adminAddr: cmp.Or(os.Getenv("ADMIN_ADDR"), "127.0.0.1:9090"),
 	}
 	raw := cmp.Or(os.Getenv("DATABASE_URL"), cfg.DefaultURL)
-	users := os.Getenv("USERS")
 	origins := os.Getenv("CORS_ORIGINS")
 	var errs []error
 	if _, _, err := net.SplitHostPort(env.addr); err != nil {
@@ -45,14 +44,6 @@ func readEnv(cfg Config) (environment, error) {
 		errs = append(errs, fmt.Errorf("DATABASE_URL: %w", err))
 	}
 	env.open = open
-	if cfg.Authenticate != nil {
-		tokens, err := parseUsers(users)
-		if err != nil {
-			errs = append(errs, err)
-		} else {
-			env.options = append(env.options, urdr.Middleware(cfg.Authenticate(tokens)))
-		}
-	}
 	if cfg.CORS && origins != "" {
 		cors, err := corsOrigins(origins)
 		if err != nil {
@@ -98,23 +89,6 @@ func selectDriver(raw string, drivers []Driver) (OpenCell, error) {
 		return nil, errors.New("add foundationdb.Driver{} from github.com/mashiro/urdr/run/foundationdb to Drivers")
 	}
 	return nil, fmt.Errorf("add a run.Driver for scheme %q to Drivers", u.Scheme)
-}
-
-func parseUsers(s string) (map[string]string, error) {
-	users := map[string]string{}
-	tokens := map[string]bool{}
-	for pair := range strings.SplitSeq(s, ",") {
-		user, token, ok := strings.Cut(strings.TrimSpace(pair), ":")
-		if !ok || user == "" || token == "" {
-			return nil, errors.New("set USERS to comma-separated user:token pairs")
-		}
-		if users[user] != "" || tokens[token] {
-			return nil, errors.New("USERS: a user or token appears twice")
-		}
-		users[user] = token
-		tokens[token] = true
-	}
-	return users, nil
 }
 
 func corsOrigins(s string) (opt urdr.ServeOption, err error) {

@@ -1,13 +1,14 @@
 # {{.Name}}
 
-A web service on [urdr](https://github.com/mashiro/urdr), started by
-`urdr new`: tasks, each belonging to the user who created it, that the
-user renames and completes.
+This [urdr](https://github.com/mashiro/urdr) starter lets you create,
+rename, complete and list tasks.
+
+The starter has no authentication, so [add authentication](https://github.com/mashiro/urdr/blob/main/docs/API.md#adding-authentication)
+before making the service public.
 
 - `proto/tasks/v1/tasks.proto`: the service, its commands and queries, and
   the task's events.
-- `tasks/`: the state, command decisions, the `ListTasks` query, and the
-  bearer-token check.
+- `tasks/`: the state, command decisions, the task queries and the completion reactor.
 - `cmd/server/`: the server, set up from environment variables.
 
 This starter opens a PostgreSQL Cell for its commands, recorded reaction
@@ -48,17 +49,16 @@ and protovalidate's rules). Commit it, and write it again with
 ## Running
 
 ```sh
-USERS=alice:dev-token go run ./cmd/server
+go run ./cmd/server
 ```
 
 It serves on `:8080` against PostgreSQL at `DATABASE_URL`
 (`postgres://postgres:urdr@127.0.0.1:55432/postgres?sslmode=disable` by default).
-Each request names its user's token:
 
 ```sh
-curl -H 'Authorization: Bearer dev-token' -H 'Content-Type: application/json' \
+curl -H 'Content-Type: application/json' \
   -d '{"title": "Write the docs"}' http://localhost:8080/tasks.v1.TaskService/CreateTask
-curl -H 'Authorization: Bearer dev-token' -H 'Content-Type: application/json' \
+curl -H 'Content-Type: application/json' \
   -d '{}' http://localhost:8080/tasks.v1.TaskService/ListTasks
 ```
 
@@ -66,9 +66,9 @@ curl -H 'Authorization: Bearer dev-token' -H 'Content-Type: application/json' \
 is at http://127.0.0.1:9090/. A web front end on another origin is let in
 with `CORS_ORIGINS=http://localhost:5173`.
 
-The example reads up to 100 task IDs individually and filters by owner.
+The example reads up to 100 task IDs individually and omits missing tasks.
 It folds history on demand for `ListTasks`. For larger workloads, maintain an
-application index with `urdr.ObserveBatch` and filter by owner in the query.
+application index with `urdr.ObserveBatch` and query it directly.
 
 ## Scaling storage
 

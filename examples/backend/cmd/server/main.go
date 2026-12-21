@@ -21,9 +21,8 @@ func config() run.Config {
 			postgres.Driver{Options: []pg.Option{pg.WithOutcomeRetention(retention)}},
 			foundationdb.Driver{Options: []fdb.Option{fdb.WithOutcomeRetention(retention)}},
 		},
-		StreamTypes:  []string{"task"},
-		App:          tasks.New,
-		Authenticate: tasks.Authenticate,
-		CORS:         true,
+		StreamTypes: []string{"task"},
+		App:         tasks.New,
+		CORS:        true,
 	}
 }

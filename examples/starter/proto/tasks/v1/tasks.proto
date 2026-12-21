@@ -7,7 +7,7 @@ import "urdr/v1/options.proto";
 
 option go_package = "github.com/mashiro/urdr/examples/starter/gen/tasks/v1;tasksv1";
 
-// Tasks, each owned by the user who created it.
+// TaskService creates, edits and reads tasks.
 service TaskService {
   rpc CreateTask(CreateTaskRequest) returns (CreateTaskResponse) {
     option (urdr.v1.command) = {
@@ -34,9 +34,9 @@ service TaskService {
   rpc GetTask(GetTaskRequest) returns (GetTaskResponse) {
     option (urdr.v1.query) = {stream_id: "task_id"};
   }
-  // Lists the caller's tasks, a page at a time, in task ID order.
+  // Lists tasks, a page at a time, in task ID order.
   rpc ListTasks(ListTasksRequest) returns (ListTasksResponse);
-  // Reads the caller's tasks by ID. Missing and other owners' tasks are omitted.
+  // Reads tasks by ID, omitting missing tasks.
   rpc GetTasks(GetTasksRequest) returns (GetTasksResponse);
 }
 
@@ -51,8 +51,7 @@ message CreateTaskRequest {
     max_len: 200
   }];
   // Optional: a new UUID for each request, which a request sent again
-  // keeps, to get the first outcome. Ids are not per user, so a client
-  // never reuses one for another request.
+  // keeps, to get the first outcome. Never reuse an id for another request.
   string command_id = 3 [
     (buf.validate.field).string.uuid = true,
     (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
@@ -115,8 +114,7 @@ message GetTaskResponse {
 message Task {
   string task_id = 1;
   string title = 2;
-  string owner = 3;
-  bool done = 4;
+  bool done = 3;
 }
 
 message ListTasksRequest {
@@ -142,7 +140,6 @@ message TaskEvent {
 
 message Created {
   string title = 1;
-  string owner = 2;
 }
 
 message Renamed {

@@ -1,6 +1,5 @@
-// Package tasks is the application: tasks that each belong to the user who
-// created it. A task's events are its stream; GetTask reads a task from
-// them, and ListTasks folds the example history on demand.
+// Package tasks demonstrates commands, queries and a completion reactor.
+// Each task has its own event stream.
 package tasks
 
 import (
@@ -10,8 +9,6 @@ import (
 	"slices"
 
 	"connectrpc.com/connect/v2"
-
-	"google.golang.org/protobuf/proto"
 
 	"github.com/mashiro/urdr"
 	"github.com/mashiro/urdr/admin"
@@ -25,7 +22,6 @@ import (
 type Task struct {
 	Created bool
 	Title   string
-	Owner   string
 	Done    bool
 }
 
@@ -35,7 +31,6 @@ func (t Task) Apply(e *tasksv1.TaskEvent) Task {
 	case tasksv1.TaskEvent_Created_case:
 		t.Created = true
 		t.Title = e.GetCreated().GetTitle()
-		t.Owner = e.GetCreated().GetOwner()
 	case tasksv1.TaskEvent_Renamed_case:
 		t.Title = e.GetRenamed().GetTitle()
 	case tasksv1.TaskEvent_Completed_case:
@@ -44,57 +39,18 @@ func (t Task) Apply(e *tasksv1.TaskEvent) Task {
 	return t
 }
 
-// notFound answers for a task that does not exist and for another user's,
-// so that nobody learns which other tasks exist.
-func notFound() *connect.Error {
-	return connect.NewError(connect.CodeNotFound, "no such task")
-}
-
-// mine returns notFound unless the task exists and belongs to the
-// request's user.
-func (t Task) mine(ctx context.Context) error {
-	if !t.Created || t.Owner != urdr.ActorFrom(ctx) {
-		return notFound()
-	}
-	return nil
-}
-
-// owned is the authorization check of the commands on a task: the task
-// must be the request's user's, as the current state says, or it is not
-// found. It runs before the stream's version is compared with the
-// request's expected version and before a recorded outcome is replayed,
-// so that neither tells anything about another user's task.
-func owned[C interface {
-	proto.Message
-	GetTaskId() string
-}](stream *urdr.Stream[Task, *tasksv1.TaskEvent]) urdr.CommandOption[C] {
-	return urdr.WithAuthorization(func(ctx context.Context, req C) *connect.Error {
-		v, _, err := stream.StateAt(ctx, req.GetTaskId(), 0)
-		switch {
-		case err != nil:
-			slog.ErrorContext(ctx, "tasks: reading a task's owner failed", "err", err)
-			return connect.NewError(connect.CodeUnavailable, "the tasks cannot be read now")
-		case !v.Created || v.Owner != urdr.ActorFrom(ctx):
-			return notFound()
-		}
-		return nil
-	})
-}
-
-// Create creates the task, owned by the request's user. A task id the
-// request names that another user's task has is refused as one that
-// exists: ids are UUIDs, which nobody guesses.
-func (t Task) Create(ctx context.Context, cmd *tasksv1.CreateTaskRequest) ([]*tasksv1.TaskEvent, error) {
+// Create creates the task unless it already exists.
+func (t Task) Create(_ context.Context, cmd *tasksv1.CreateTaskRequest) ([]*tasksv1.TaskEvent, error) {
 	if t.Created {
 		return nil, connect.Errorf(connect.CodeAlreadyExists, "the task exists")
 	}
-	return urdr.Events(tasksv1.Created_builder{Title: cmd.GetTitle(), Owner: urdr.ActorFrom(ctx)}.TaskEvent()), nil
+	return urdr.Events(tasksv1.Created_builder{Title: cmd.GetTitle()}.TaskEvent()), nil
 }
 
 // Rename renames the task, unless it is done.
-func (t Task) Rename(ctx context.Context, cmd *tasksv1.RenameTaskRequest) ([]*tasksv1.TaskEvent, error) {
-	if err := t.mine(ctx); err != nil {
-		return nil, err
+func (t Task) Rename(_ context.Context, cmd *tasksv1.RenameTaskRequest) ([]*tasksv1.TaskEvent, error) {
+	if !t.Created {
+		return nil, connect.NewError(connect.CodeNotFound, "no such task")
 	}
 	if t.Done {
 		return nil, connect.Errorf(connect.CodeFailedPrecondition, "the task is done")
@@ -106,9 +62,9 @@ func (t Task) Rename(ctx context.Context, cmd *tasksv1.RenameTaskRequest) ([]*ta
 }
 
 // Complete marks the task done; completing it again changes nothing.
-func (t Task) Complete(ctx context.Context, _ *tasksv1.CompleteTaskRequest) ([]*tasksv1.TaskEvent, error) {
-	if err := t.mine(ctx); err != nil {
-		return nil, err
+func (t Task) Complete(_ context.Context, _ *tasksv1.CompleteTaskRequest) ([]*tasksv1.TaskEvent, error) {
+	if !t.Created {
+		return nil, connect.NewError(connect.CodeNotFound, "no such task")
 	}
 	if t.Done {
 		return nil, nil
@@ -117,26 +73,16 @@ func (t Task) Complete(ctx context.Context, _ *tasksv1.CompleteTaskRequest) ([]*
 }
 
 // Get answers GetTask from the task's state.
-func (t Task) Get(ctx context.Context, req *tasksv1.GetTaskRequest) (*tasksv1.GetTaskResponse, error) {
-	if err := t.mine(ctx); err != nil {
-		return nil, err
+func (t Task) Get(_ context.Context, req *tasksv1.GetTaskRequest) (*tasksv1.GetTaskResponse, error) {
+	if !t.Created {
+		return nil, connect.NewError(connect.CodeNotFound, "no such task")
 	}
-	return tasksv1.GetTaskResponse_builder{Task: tasksv1.Task_builder{
-		TaskId: req.GetTaskId(), Title: t.Title, Owner: t.Owner, Done: t.Done,
-	}.Build()}.Build(), nil
+	return tasksv1.GetTaskResponse_builder{Task: projectTask(req.GetTaskId(), t)}.Build(), nil
 }
 
 // projectTask derives a task's response from its state.
 func projectTask(id string, t Task) *tasksv1.Task {
-	if !t.Created {
-		return nil
-	}
-	return tasksv1.Task_builder{
-		TaskId: id,
-		Title:  t.Title,
-		Owner:  t.Owner,
-		Done:   t.Done,
-	}.Build()
+	return tasksv1.Task_builder{TaskId: id, Title: t.Title, Done: t.Done}.Build()
 }
 
 // Server implements TaskService.
@@ -167,8 +113,8 @@ func New(s urdr.Cell, opts ...urdr.Option) (*urdr.App, run.Server) {
 	server := &Server{
 		TaskServiceCommands: tasksv1.BindTaskServiceCommands(
 			tasksv1.NewTaskServiceCreateTaskCommand(tasks, Task.Create),
-			tasksv1.NewTaskServiceRenameTaskCommand(tasks, Task.Rename, owned[*tasksv1.RenameTaskRequest](tasks)),
-			tasksv1.NewTaskServiceCompleteTaskCommand(tasks, Task.Complete, owned[*tasksv1.CompleteTaskRequest](tasks)),
+			tasksv1.NewTaskServiceRenameTaskCommand(tasks, Task.Rename),
+			tasksv1.NewTaskServiceCompleteTaskCommand(tasks, Task.Complete),
 		),
 		TaskServiceQueries: tasksv1.BindTaskServiceQueries(
 			tasksv1.NewTaskServiceGetTaskQuery(tasks, Task.Get),
@@ -181,7 +127,7 @@ func New(s urdr.Cell, opts ...urdr.Option) (*urdr.App, run.Server) {
 	}
 }
 
-// ListTasks lists the user's tasks by id, a page at a time.
+// ListTasks lists tasks by id, a page at a time.
 func (s *Server) ListTasks(ctx context.Context, req *tasksv1.ListTasksRequest) (*tasksv1.ListTasksResponse, error) {
 	page, err := urdr.Paginate(ctx, req.GetPageToken(), req.GetPageSize(), func(ctx context.Context, after *string, limit int) ([]*tasksv1.Task, error) {
 		states := map[string]Task{}
@@ -196,7 +142,7 @@ func (s *Server) ListTasks(ctx context.Context, req *tasksv1.ListTasksRequest) (
 		}
 		var rows []*tasksv1.Task
 		for _, id := range slices.Sorted(maps.Keys(states)) {
-			if states[id].mine(ctx) == nil {
+			if states[id].Created {
 				rows = append(rows, projectTask(id, states[id]))
 			}
 			if len(rows) == limit {
@@ -211,7 +157,7 @@ func (s *Server) ListTasks(ctx context.Context, req *tasksv1.ListTasksRequest) (
 	return tasksv1.ListTasksResponse_builder{Tasks: page.Items, NextPageToken: page.Next}.Build(), nil
 }
 
-// GetTasks filters a batch by ownership just as the single-task read does.
+// GetTasks returns the requested tasks, omitting missing IDs.
 func (s *Server) GetTasks(ctx context.Context, req *tasksv1.GetTasksRequest) (*tasksv1.GetTasksResponse, error) {
 	tasks := map[string]*tasksv1.Task{}
 	for _, id := range req.GetTaskIds() {
@@ -219,7 +165,7 @@ func (s *Server) GetTasks(ctx context.Context, req *tasksv1.GetTasksRequest) (*t
 		if err != nil {
 			return nil, err
 		}
-		if state.mine(ctx) == nil {
+		if state.Created {
 			tasks[id] = projectTask(id, state)
 		}
 	}

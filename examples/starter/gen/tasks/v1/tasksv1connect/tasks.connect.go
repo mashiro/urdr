@@ -90,9 +90,9 @@ type TaskServiceClient interface {
 	CompleteTask(context.Context, *v1.CompleteTaskRequest) (*v1.CompleteTaskResponse, error)
 	// Reads a task from its events: current once a command on it returned.
 	GetTask(context.Context, *v1.GetTaskRequest) (*v1.GetTaskResponse, error)
-	// Lists the caller's tasks, a page at a time, in task ID order.
+	// Lists tasks, a page at a time, in task ID order.
 	ListTasks(context.Context, *v1.ListTasksRequest) (*v1.ListTasksResponse, error)
-	// Reads the caller's tasks by ID. Missing and other owners' tasks are omitted.
+	// Reads tasks by ID, omitting missing tasks.
 	GetTasks(context.Context, *v1.GetTasksRequest) (*v1.GetTasksResponse, error)
 }
 
@@ -109,9 +109,9 @@ type TaskServiceHandler interface {
 	CompleteTask(context.Context, *v1.CompleteTaskRequest) (*v1.CompleteTaskResponse, error)
 	// Reads a task from its events: current once a command on it returned.
 	GetTask(context.Context, *v1.GetTaskRequest) (*v1.GetTaskResponse, error)
-	// Lists the caller's tasks, a page at a time, in task ID order.
+	// Lists tasks, a page at a time, in task ID order.
 	ListTasks(context.Context, *v1.ListTasksRequest) (*v1.ListTasksResponse, error)
-	// Reads the caller's tasks by ID. Missing and other owners' tasks are omitted.
+	// Reads tasks by ID, omitting missing tasks.
 	GetTasks(context.Context, *v1.GetTasksRequest) (*v1.GetTasksResponse, error)
 }
 

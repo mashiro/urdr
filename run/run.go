@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"net/http"
 	"net/url"
 	"os"
 	"os/signal"
@@ -27,8 +26,6 @@ type Config struct {
 	App func(urdr.Cell, ...urdr.Option) (*urdr.App, Server)
 	// DefaultURL applies when DATABASE_URL is empty. Empty requires a URL.
 	DefaultURL string
-	// Authenticate enables USERS and builds middleware from user-token pairs.
-	Authenticate func(map[string]string) func(http.Handler) http.Handler
 	// CORS enables CORS_ORIGINS.
 	CORS bool
 	// Telemetry starts before opening storage. Run flushes it last.
