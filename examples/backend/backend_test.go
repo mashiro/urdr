@@ -15,7 +15,7 @@ import (
 
 func exercise(t *testing.T, open backend.Opener) *urdr.App {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(urdr.WithActor(t.Context(), "alice"), 15*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
 	app, err := open.Open(ctx)
 	if err != nil {

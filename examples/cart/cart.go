@@ -13,6 +13,7 @@ import (
 	"github.com/mashiro/urdr/admin"
 	cartv1 "github.com/mashiro/urdr/examples/cart/gen/cart/v1"
 	"github.com/mashiro/urdr/examples/cart/gen/cart/v1/cartv1connect"
+	"github.com/mashiro/urdr/run"
 )
 
 // Cart is a cart's state.
@@ -122,24 +123,13 @@ type Server struct {
 
 var _ cartv1connect.CartServiceHandler = (*Server)(nil)
 
-// New wires the application on the store, with the App's options (main's
-// extensions, say), and restores the in-memory index. It returns the App and what it
-// serves: the CartService, the cart events for other services to follow,
-// and AdminService with gRPC reflection and the web console on
-// 127.0.0.1:9090; app.Serve or app.Handler serves them (Handler leaves out
-// the admin server), checking each request against its proto's rules.
-func New(ctx context.Context, s urdr.Cell, opts ...urdr.Option) (*urdr.App, []urdr.ServeOption, error) {
+// New registers the application and describes its servers.
+func New(s urdr.Cell, opts ...urdr.Option) (*urdr.App, run.Server) {
 	app := urdr.New(s, opts...)
 	carts := urdr.NewStream[Cart, *cartv1.CartEvent](app, "cart")
 	index := &skuIndex{versions: map[string]uint64{}, counts: map[string]int64{}}
 	totals := urdr.NewReactor(app, "sku_index")
 	urdr.ObserveBatch(totals, carts, index.apply)
-	if err := app.Migrate(ctx); err != nil {
-		return nil, nil, err
-	}
-	if err := carts.ReplayBatch(ctx, index.apply); err != nil {
-		return nil, nil, err
-	}
 	server := &Server{
 		cell: s,
 		CartServiceCommands: cartv1.BindCartServiceCommands(
@@ -153,11 +143,11 @@ func New(ctx context.Context, s urdr.Cell, opts ...urdr.Option) (*urdr.App, []ur
 		),
 		carts: carts,
 	}
-	return app, []urdr.ServeOption{
-		cartv1connect.ServeCartService(server),
-		urdr.ServeEvents(carts),
-		urdr.AdminServer("127.0.0.1:9090", urdr.AdminStreams(carts), urdr.ServeReflection(), admin.Console("/")),
-	}, nil
+	return app, run.Server{
+		Services:     []urdr.ServeOption{cartv1connect.ServeCartService(server), urdr.ServeEvents(carts)},
+		Admin:        []urdr.AdminOption{urdr.AdminStreams(carts), urdr.ServeReflection(), admin.Console("/")},
+		AfterMigrate: func(ctx context.Context) error { return carts.ReplayBatch(ctx, index.apply) },
+	}
 }
 
 // GetTotals reads current state even when workers are down.

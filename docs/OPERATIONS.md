@@ -11,11 +11,17 @@ For FoundationDB-specific audit and recovery procedures, follow the
 Reopen with the same domain, source, stream type set and shard count.
 An incompatible layout fails to open. There is no online repartitioning.
 
+With [run.Main](API.md#choosing-a-database-at-startup), send SIGTERM or
+interrupt to stop serving. The runner closes the App and Cell before
+flushing optional telemetry with a ten-second timeout. Startup and cleanup
+errors go to stderr and produce exit status 1. A failed check or restore
+does not undo a migration or a domain binding.
+
 An App opened with [package backend](API.md#choosing-a-database-at-startup)
 owns its storage: defer `App.Close` right after a successful open.
 `Close` stops the App's `Run` and `Serve` calls and waits for them
 before it closes the PostgreSQL pool, so workers return their
-connections first. On FoundationDB it releases nothing: the binding keeps
+connections first. On FoundationDB it cancels queue watches. The binding keeps
 one handle per cluster file for the process. Canceling the startup
 context cannot interrupt a synchronous FoundationDB bind or undo it. A
 failed open returns no App and leaves nothing open.

@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -84,19 +85,40 @@ func TestExamplesStarterIsWhatUrdrNewWrites(t *testing.T) {
 func TestNewWritesAnApplication(t *testing.T) {
 	t.Parallel()
 	dir := filepath.Join(t.TempDir(), "todo")
-	if code, stdout, stderr := urdr(t, "new", dir); code != 0 || !strings.Contains(stdout, "go get tool") {
+	code, stdout, stderr := urdr(t, "new", dir)
+	if code != 0 {
 		t.Fatalf("exit %d: %s%s", code, stdout, stderr)
+	}
+	var steps []string
+	for line := range strings.Lines(stdout) {
+		if strings.HasPrefix(line, "  ") {
+			command, _, _ := strings.Cut(line, "#")
+			steps = append(steps, strings.TrimSpace(command))
+		}
+	}
+	want := []string{
+		"mise install", "go get tool", "buf generate", "go mod tidy",
+		"go test ./...", "golangci-lint run", "go run ./cmd/server",
+	}
+	if !slices.Equal(steps, want) {
+		t.Errorf("urdr new steps = %q, want %q", steps, want)
+	}
+	if code, help, stderr := urdr(t, "new", "--help"); code != 0 || strings.Contains(help, "authentication") {
+		t.Errorf("urdr new --help: exit %d: %s%s", code, help, stderr)
 	}
 	files := readTree(t, dir)
 	for _, path := range []string{
 		"go.mod", "mise.toml", "buf.yaml", ".gitignore", ".golangci.yml", "buf.gen.yaml", "README.md",
 		"AGENTS.md", "CLAUDE.md",
-		"proto/tasks/v1/tasks.proto", "tasks/tasks.go", "tasks/auth.go", "tasks/tasks_test.go", "cmd/server/main.go",
+		"proto/tasks/v1/tasks.proto", "tasks/tasks.go", "tasks/tasks_test.go", "cmd/server/main.go",
 		"third_party/proto/urdr/v1/options.proto", "third_party/proto/buf/validate/validate.proto",
 	} {
 		if _, ok := files[path]; !ok {
 			t.Errorf("%s not written", path)
 		}
+	}
+	if _, ok := files["tasks/auth.go"]; ok {
+		t.Error("starter includes an authentication implementation")
 	}
 	// The module is named after the directory without --module.
 	if !strings.HasPrefix(files["go.mod"], "module todo\n") || !strings.Contains(files["tasks/tasks.go"], `"todo/gen/tasks/v1"`) {

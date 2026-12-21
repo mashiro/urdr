@@ -14,7 +14,7 @@ subscriptions over Connect, and telemetry.
 
 Each App uses one `urdr.Cell`. Choose one PostgreSQL database or one
 [FoundationDB domain](docs/FOUNDATIONDB.md) in a cluster at startup with
-[`backend`](docs/API.md#choosing-a-database-at-startup). Both implement the
+[`run`](docs/API.md#choosing-a-database-at-startup). Both implement the
 same command, delivery and administration APIs. FoundationDB requires
 the `fdb` build tag. Pass a Cell directly to `urdr.New` or connect over HTTP.
 
@@ -110,6 +110,29 @@ Build `urdr` (`mise run build`) and scaffold a starter application:
 ```sh
 ./bin/urdr new myapp
 ```
+
+The [starter](examples/starter/cmd/server/main.go) declares its PostgreSQL
+driver, task handlers, CORS and telemetry in `run.Config`. It has no
+authentication. [Add authentication](docs/API.md#adding-authentication)
+before exposing it publicly.
+The [two-database example](examples/backend/cmd/server/main.go) uses the
+same `tasks.New` function with both drivers. Here is a minimal version.
+
+```go
+func main() {
+    run.Main(run.Config{
+        Drivers:     []run.Driver{postgres.Driver{}, foundationdb.Driver{}},
+        StreamTypes: []string{"task"},
+        App:         tasks.New,
+    })
+}
+```
+
+Choose a [database URL](docs/API.md#choosing-a-database-at-startup)
+with `DATABASE_URL`. Import drivers from `github.com/mashiro/urdr/run/postgres`
+and `github.com/mashiro/urdr/run/foundationdb`. The runner migrates, checks
+and serves the App, then closes it and the Cell on interrupt or SIGTERM.
+Use `run.Run(ctx, cfg)` to manage cancellation and handle errors yourself.
 
 ## Documentation
 

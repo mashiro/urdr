@@ -17,7 +17,7 @@ import (
 )
 
 func TestClusterEndToEnd(t *testing.T) {
-	ctx := urdr.WithActor(t.Context(), "alice")
+	ctx := t.Context()
 	cl := urdrtest.NewCluster("task")
 	app := urdr.New(cl)
 	stream := urdr.NewStream[tasks.Task, *task.TaskEvent](app, "task")
@@ -142,7 +142,7 @@ func (p *memPublisher) snapshot() []publish.Message {
 }
 
 func TestClusterCrossCellSagaAndRelay(t *testing.T) {
-	ctx := urdr.WithCorrelationID(urdr.WithActor(t.Context(), "alice"), "corr-42")
+	ctx := urdr.WithCorrelationID(urdr.WithActor(t.Context(), "source-actor"), "corr-42")
 
 	// Two independent cells: sourceCell drives targetCell via SendDelivery,
 	// and publishes outbox events through a broker relay.
@@ -153,7 +153,13 @@ func TestClusterCrossCellSagaAndRelay(t *testing.T) {
 
 	targetApp := urdr.New(urdrtest.NewCluster("task"))
 	targetTasks := urdr.NewStream[tasks.Task, *task.TaskEvent](targetApp, "task")
-	tgtCreate := task.NewTaskServiceCreateTaskCommand(targetTasks, tasks.Task.Create)
+	tgtCreate := task.NewTaskServiceCreateTaskCommand(targetTasks,
+		func(state tasks.Task, ctx context.Context, req *task.CreateTaskRequest) ([]*task.TaskEvent, error) {
+			if actor := urdr.ActorFrom(ctx); actor != "source-actor" {
+				t.Errorf("target command actor = %q", actor)
+			}
+			return state.Create(ctx, req)
+		})
 
 	// Pre-create "conflict" in targetCell so the saga hits AlreadyExists and compensates.
 	if _, err := tgtCreate.Execute(ctx, task.CreateTaskRequest_builder{TaskId: "conflict", Title: "taken"}.Build()); err != nil {
@@ -241,11 +247,11 @@ func TestClusterCrossCellSagaAndRelay(t *testing.T) {
 
 	// Verify mirror succeeded in targetCell with CorrelationID and Actor propagated.
 	mirrored, ver, err := targetTasks.State(ctx, "ok-1")
-	if err != nil || ver != 1 || mirrored.Title != "mirror:hello" || mirrored.Owner != "alice" {
+	if err != nil || ver != 1 || mirrored.Title != "mirror:hello" {
 		t.Fatalf("mirrored = %+v ver=%d err=%v", mirrored, ver, err)
 	}
 	hist, err := targetTasks.History(ctx, "ok-1", 0, 10)
-	if err != nil || len(hist.Events) != 1 || hist.Events[0].Metadata.CorrelationID != "corr-42" || hist.Events[0].Metadata.Actor != "alice" {
+	if err != nil || len(hist.Events) != 1 || hist.Events[0].Metadata.CorrelationID != "corr-42" || hist.Events[0].Metadata.Actor != "source-actor" {
 		t.Fatalf("target metadata = %+v, %v", hist, err)
 	}
 

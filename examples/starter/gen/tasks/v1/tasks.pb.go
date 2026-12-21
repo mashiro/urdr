@@ -96,8 +96,7 @@ type CreateTaskRequest_builder struct {
 	TaskId string
 	Title  string
 	// Optional: a new UUID for each request, which a request sent again
-	// keeps, to get the first outcome. Ids are not per user, so a client
-	// never reuses one for another request.
+	// keeps, to get the first outcome. Never reuse an id for another request.
 	CommandId string
 }
 
@@ -671,8 +670,7 @@ type Task struct {
 	state             protoimpl.MessageState `protogen:"opaque.v1"`
 	xxx_hidden_TaskId string                 `protobuf:"bytes,1,opt,name=task_id,json=taskId,proto3"`
 	xxx_hidden_Title  string                 `protobuf:"bytes,2,opt,name=title,proto3"`
-	xxx_hidden_Owner  string                 `protobuf:"bytes,3,opt,name=owner,proto3"`
-	xxx_hidden_Done   bool                   `protobuf:"varint,4,opt,name=done,proto3"`
+	xxx_hidden_Done   bool                   `protobuf:"varint,3,opt,name=done,proto3"`
 	unknownFields     protoimpl.UnknownFields
 	sizeCache         protoimpl.SizeCache
 }
@@ -716,13 +714,6 @@ func (x *Task) GetTitle() string {
 	return ""
 }
 
-func (x *Task) GetOwner() string {
-	if x != nil {
-		return x.xxx_hidden_Owner
-	}
-	return ""
-}
-
 func (x *Task) GetDone() bool {
 	if x != nil {
 		return x.xxx_hidden_Done
@@ -738,10 +729,6 @@ func (x *Task) SetTitle(v string) {
 	x.xxx_hidden_Title = v
 }
 
-func (x *Task) SetOwner(v string) {
-	x.xxx_hidden_Owner = v
-}
-
 func (x *Task) SetDone(v bool) {
 	x.xxx_hidden_Done = v
 }
@@ -751,7 +738,6 @@ type Task_builder struct {
 
 	TaskId string
 	Title  string
-	Owner  string
 	Done   bool
 }
 
@@ -761,7 +747,6 @@ func (b0 Task_builder) Build() *Task {
 	_, _ = b, x
 	x.xxx_hidden_TaskId = b.TaskId
 	x.xxx_hidden_Title = b.Title
-	x.xxx_hidden_Owner = b.Owner
 	x.xxx_hidden_Done = b.Done
 	return m0
 }
@@ -1129,7 +1114,6 @@ func (*taskEvent_Completed) isTaskEvent_Event() {}
 type Created struct {
 	state            protoimpl.MessageState `protogen:"opaque.v1"`
 	xxx_hidden_Title string                 `protobuf:"bytes,1,opt,name=title,proto3"`
-	xxx_hidden_Owner string                 `protobuf:"bytes,2,opt,name=owner,proto3"`
 	unknownFields    protoimpl.UnknownFields
 	sizeCache        protoimpl.SizeCache
 }
@@ -1166,26 +1150,14 @@ func (x *Created) GetTitle() string {
 	return ""
 }
 
-func (x *Created) GetOwner() string {
-	if x != nil {
-		return x.xxx_hidden_Owner
-	}
-	return ""
-}
-
 func (x *Created) SetTitle(v string) {
 	x.xxx_hidden_Title = v
-}
-
-func (x *Created) SetOwner(v string) {
-	x.xxx_hidden_Owner = v
 }
 
 type Created_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
 	Title string
-	Owner string
 }
 
 func (b0 Created_builder) Build() *Created {
@@ -1193,7 +1165,6 @@ func (b0 Created_builder) Build() *Created {
 	b, x := &b0, m0
 	_, _ = b, x
 	x.xxx_hidden_Title = b.Title
-	x.xxx_hidden_Owner = b.Owner
 	return m0
 }
 
@@ -1448,12 +1419,11 @@ const file_tasks_v1_tasks_proto_rawDesc = "" +
 	"\atask_id\x18\x01 \x01(\tB\a\xbaH\x04r\x02\x10\x01R\x06taskId\"O\n" +
 	"\x0fGetTaskResponse\x12\"\n" +
 	"\x04task\x18\x01 \x01(\v2\x0e.tasks.v1.TaskR\x04task\x12\x18\n" +
-	"\aversion\x18\x02 \x01(\x04R\aversion\"_\n" +
+	"\aversion\x18\x02 \x01(\x04R\aversion\"I\n" +
 	"\x04Task\x12\x17\n" +
 	"\atask_id\x18\x01 \x01(\tR\x06taskId\x12\x14\n" +
-	"\x05title\x18\x02 \x01(\tR\x05title\x12\x14\n" +
-	"\x05owner\x18\x03 \x01(\tR\x05owner\x12\x12\n" +
-	"\x04done\x18\x04 \x01(\bR\x04done\"W\n" +
+	"\x05title\x18\x02 \x01(\tR\x05title\x12\x12\n" +
+	"\x04done\x18\x03 \x01(\bR\x04done\"W\n" +
 	"\x10ListTasksRequest\x12$\n" +
 	"\tpage_size\x18\x01 \x01(\x05B\a\xbaH\x04\x1a\x02(\x00R\bpageSize\x12\x1d\n" +
 	"\n" +
@@ -1465,10 +1435,9 @@ const file_tasks_v1_tasks_proto_rawDesc = "" +
 	"\acreated\x18\x01 \x01(\v2\x11.tasks.v1.CreatedH\x00R\acreated\x12-\n" +
 	"\arenamed\x18\x02 \x01(\v2\x11.tasks.v1.RenamedH\x00R\arenamed\x123\n" +
 	"\tcompleted\x18\x03 \x01(\v2\x13.tasks.v1.CompletedH\x00R\tcompleted:\x04\xb8\xe1\x18\x01B\a\n" +
-	"\x05event\"5\n" +
+	"\x05event\"\x1f\n" +
 	"\aCreated\x12\x14\n" +
-	"\x05title\x18\x01 \x01(\tR\x05title\x12\x14\n" +
-	"\x05owner\x18\x02 \x01(\tR\x05owner\"\x1f\n" +
+	"\x05title\x18\x01 \x01(\tR\x05title\"\x1f\n" +
 	"\aRenamed\x12\x14\n" +
 	"\x05title\x18\x01 \x01(\tR\x05title\"\v\n" +
 	"\tCompleted\"6\n" +

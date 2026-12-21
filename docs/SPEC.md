@@ -13,6 +13,11 @@ in one cluster or one PostgreSQL database. Both provide the same handlers,
 atomic commands on one or two streams, conditional state and delivery
 ordered by shard. Stream listings use the storage implementation's order.
 
+The optional [run package](API.md#choosing-a-database-at-startup) selects
+one explicitly registered driver by URL. It opens the Cell, builds the App,
+migrates and checks it before serving, and closes the App before the Cell.
+Applications can also control these steps directly.
+
 The [backend package](API.md#choosing-a-database-at-startup) opens either
 configuration as an App and passes retention options to the selected Cell.
 `App.Close` releases storage the backend opened. An App constructed with
