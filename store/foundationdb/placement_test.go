@@ -11,7 +11,7 @@ import (
 
 	"github.com/apple/foundationdb/bindings/go/src/fdb"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
-	"github.com/mashiro/urdr/internal/fdbprobe"
+	"github.com/mashiro/urdr/internal/testutil/fdbprobe"
 	"github.com/mashiro/urdr/store"
 )
 

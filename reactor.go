@@ -19,7 +19,7 @@ import (
 	"github.com/mashiro/urdr/internal/cellstate"
 	"github.com/mashiro/urdr/internal/engine"
 	"github.com/mashiro/urdr/internal/idempotency"
-	"github.com/mashiro/urdr/internal/testreact"
+	"github.com/mashiro/urdr/internal/testutil/reaction"
 	"github.com/mashiro/urdr/store"
 )
 
@@ -375,8 +375,8 @@ func (r *Reactor) react(ctx context.Context, rec store.Record, test *testReactio
 
 type testReaction struct {
 	rejections map[string]connect.Code
-	sent       []testreact.Sent
-	recorded   map[string]testreact.Step
+	sent       []reaction.Sent
+	recorded   map[string]reaction.Step
 	mu         sync.Mutex
 	ran        []string
 }
@@ -386,7 +386,7 @@ func (t *testReaction) record(command string, cmd proto.Message) error {
 	if err != nil {
 		return err
 	}
-	t.sent = append(t.sent, testreact.Sent{Command: command, Data: data})
+	t.sent = append(t.sent, reaction.Sent{Command: command, Data: data})
 	return nil
 }
 
@@ -404,15 +404,15 @@ func (t *testReaction) rejection(command string) *connect.Error {
 }
 
 func init() {
-	testreact.React = func(ctx context.Context, reactor, stream any, rec store.Record, given testreact.Given) testreact.Result {
+	reaction.React = func(ctx context.Context, reactor, stream any, rec store.Record, given reaction.Given) reaction.Result {
 		r := reactor.(*Reactor)
 		rec.Stream.Type = stream.(interface{ streamType() string }).streamType()
 		if len(r.handlers[rec.Stream.Type]) == 0 {
-			return testreact.Result{Err: fmt.Errorf("%w: reactor %s has no handler for %s events", testreact.ErrNoHandler, r.name, rec.Stream.Type)}
+			return reaction.Result{Err: fmt.Errorf("%w: reactor %s has no handler for %s events", reaction.ErrNoHandler, r.name, rec.Stream.Type)}
 		}
 		test := &testReaction{rejections: given.Rejections, recorded: given.Steps}
 		c, err := r.react(ctx, rec, test, nil)
-		out := testreact.Result{Sent: test.sent, Steps: test.ran, Err: err}
+		out := reaction.Result{Sent: test.sent, Steps: test.ran, Err: err}
 		if err != nil {
 			return out
 		}
@@ -420,7 +420,7 @@ func init() {
 		for _, name := range slices.Sorted(maps.Keys(c.timers)) {
 			ch := c.timers[name]
 			_, command, id, _ := store.ParseTimer(name)
-			t := testreact.Timer{ID: id, Command: command, Canceled: ch.Schedule == nil}
+			t := reaction.Timer{ID: id, Command: command, Canceled: ch.Schedule == nil}
 			if ch.Schedule != nil {
 				t.Due, t.Data = ch.Schedule.Due, ch.Schedule.Data
 			}

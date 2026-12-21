@@ -10,7 +10,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/mashiro/urdr/internal/coalesce"
+	"github.com/mashiro/urdr/tests/load/internal/coalesce"
 )
 
 func TestConcurrentWrites(t *testing.T) {

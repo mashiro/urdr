@@ -1,6 +1,6 @@
-// Package testreact lets urdrtest run a reactor's reaction to one event
+// Package reaction lets urdrtest run a reactor's reaction to one event
 // without a database: urdr sets React when it is loaded.
-package testreact
+package reaction
 
 import (
 	"context"

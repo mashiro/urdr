@@ -12,7 +12,7 @@ import (
 
 	"github.com/mashiro/urdr"
 	"github.com/mashiro/urdr/internal/engine"
-	"github.com/mashiro/urdr/internal/testreact"
+	"github.com/mashiro/urdr/internal/testutil/reaction"
 	"github.com/mashiro/urdr/store"
 )
 
@@ -33,7 +33,7 @@ type Reacted struct {
 	// reaction without an error; a call after one that failed runs the
 	// function again, and is listed again.
 	Steps  []string
-	result testreact.Result
+	result reaction.Result
 }
 
 // React runs the reactor's handlers of the stream's events on the event,
@@ -69,11 +69,11 @@ func React[S urdr.State[S, E], E proto.Message](t testing.TB, r *urdr.Reactor, s
 		t.Fatalf("encoding the event: %v", err)
 	}
 	m := e.Metadata
-	res := testreact.React(t.Context(), r, stream, store.Record{
+	res := reaction.React(t.Context(), r, stream, store.Record{
 		Source: "urdrtest", Stream: store.StreamRef{ID: e.ID}, Version: e.Version, RemotePosition: e.Position, RecordedAt: e.RecordedAt, Data: data,
 		Metadata: store.Metadata{Command: m.Command, RunID: m.RunID, CausedBy: m.CausedBy, CorrelationID: m.CorrelationID, Actor: m.Actor},
-	}, testreact.Given{Rejections: o.rejections, Steps: o.steps})
-	if errors.Is(res.Err, testreact.ErrNoHandler) {
+	}, reaction.Given{Rejections: o.rejections, Steps: o.steps})
+	if errors.Is(res.Err, reaction.ErrNoHandler) {
 		t.Fatal(res.Err)
 	}
 	return Reacted{t: t, Err: res.Err, Skipped: res.Skipped, Steps: res.Steps, result: res}
@@ -87,7 +87,7 @@ type reactSettings struct {
 	// their message's full name.
 	rejections map[string]connect.Code
 	// steps are the steps recorded for the event, by name.
-	steps map[string]testreact.Step
+	steps map[string]reaction.Step
 }
 
 // Recorded gives the step with the name as recorded for the event, as it
@@ -96,7 +96,7 @@ type reactSettings struct {
 // calls the step with urdr.StepResult, as it does on a step recorded with
 // another result.
 func Recorded(name string) ReactOption {
-	return func(o *reactSettings) { o.record(name, testreact.Step{}) }
+	return func(o *reactSettings) { o.record(name, reaction.Step{}) }
 }
 
 // RecordedResult is Recorded for a step with a result: urdr.StepResult
@@ -107,13 +107,13 @@ func RecordedResult[T proto.Message](name string, result T) ReactOption {
 	if err != nil {
 		panic(fmt.Sprintf("urdrtest: RecordedResult(%q): %v", name, err))
 	}
-	return func(o *reactSettings) { o.record(name, testreact.Step{Type: string(messageName[T]()), Data: data}) }
+	return func(o *reactSettings) { o.record(name, reaction.Step{Type: string(messageName[T]()), Data: data}) }
 }
 
 // record gives a step as recorded.
-func (o *reactSettings) record(name string, st testreact.Step) {
+func (o *reactSettings) record(name string, st reaction.Step) {
 	if o.steps == nil {
-		o.steps = map[string]testreact.Step{}
+		o.steps = map[string]reaction.Step{}
 	}
 	o.steps[name] = st
 }

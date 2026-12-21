@@ -10,8 +10,8 @@ import (
 	"time"
 
 	v "github.com/mashiro/urdr/gen/urdr/v1"
-	"github.com/mashiro/urdr/internal/fdbprobe"
 	"github.com/mashiro/urdr/internal/logposition"
+	"github.com/mashiro/urdr/internal/testutil/fdbprobe"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
 )

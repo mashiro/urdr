@@ -15,7 +15,7 @@ import (
 
 	"github.com/mashiro/urdr"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
-	"github.com/mashiro/urdr/internal/fdbprobe"
+	"github.com/mashiro/urdr/internal/testutil/fdbprobe"
 )
 
 // SubscriberProgress reads all shard counters and each named subscriber's lanes

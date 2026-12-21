@@ -1,7 +1,4 @@
-// Package oidctest is an OpenID Connect provider for tests: it signs in
-// whom the test names without asking anything, and issues ID tokens for
-// them.
-package oidctest
+package urdr_test
 
 import (
 	"crypto/rand"
@@ -20,8 +17,8 @@ import (
 	"github.com/go-jose/go-jose/v4"
 )
 
-// Provider is a provider with one client, ClientID and ClientSecret.
-type Provider struct {
+// oidcProvider is a provider with one client, ClientID and ClientSecret.
+type oidcProvider struct {
 	// URL is its issuer.
 	URL                    string
 	ClientID, ClientSecret string
@@ -32,19 +29,19 @@ type Provider struct {
 	mu sync.Mutex
 	// next is who signs in next, or nobody when nil.
 	next  map[string]any
-	codes map[string]grant
+	codes map[string]oidcGrant
 }
 
-// grant is what an authorization code is exchanged for, once.
-type grant struct {
+// oidcGrant is what an authorization code is exchanged for, once.
+type oidcGrant struct {
 	claims    map[string]any
 	nonce     string
 	challenge string
 	redirect  string
 }
 
-// New starts a provider, stopped when the test ends.
-func New(t testing.TB) *Provider {
+// newOIDCProvider signs in the user selected by the test and stops at cleanup.
+func newOIDCProvider(t testing.TB) *oidcProvider {
 	t.Helper()
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
@@ -55,15 +52,15 @@ func New(t testing.TB) *Provider {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p := &Provider{
+	p := &oidcProvider{
 		ClientID: "urdr-admin", ClientSecret: "client-secret",
 		signer: signer, public: jose.JSONWebKey{Key: &key.PublicKey, KeyID: "test", Algorithm: "RS256", Use: "sig"},
-		codes: map[string]grant{},
+		codes: map[string]oidcGrant{},
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /.well-known/openid-configuration", p.discovery)
 	mux.HandleFunc("GET /jwks", func(w http.ResponseWriter, _ *http.Request) {
-		writeJSON(w, http.StatusOK, jose.JSONWebKeySet{Keys: []jose.JSONWebKey{p.public}})
+		writeOIDCJSON(w, http.StatusOK, jose.JSONWebKeySet{Keys: []jose.JSONWebKey{p.public}})
 	})
 	mux.HandleFunc("GET /authorize", p.authorize)
 	mux.HandleFunc("POST /token", p.token)
@@ -75,7 +72,7 @@ func New(t testing.TB) *Provider {
 
 // SignInAs has whom the claims name (sub among them) sign in from now on;
 // nil has the provider refuse the sign-ins (access_denied).
-func (p *Provider) SignInAs(claims map[string]any) {
+func (p *oidcProvider) SignInAs(claims map[string]any) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.next = claims
@@ -83,7 +80,7 @@ func (p *Provider) SignInAs(claims map[string]any) {
 
 // IDToken returns an ID token with the claims, issued to the client and
 // valid for an hour unless the claims say otherwise.
-func (p *Provider) IDToken(t testing.TB, claims map[string]any) string {
+func (p *oidcProvider) IDToken(t testing.TB, claims map[string]any) string {
 	t.Helper()
 	now := time.Now()
 	c := map[string]any{"iss": p.URL, "aud": p.ClientID, "iat": now.Unix(), "exp": now.Add(time.Hour).Unix()}
@@ -95,7 +92,7 @@ func (p *Provider) IDToken(t testing.TB, claims map[string]any) string {
 	return token
 }
 
-func (p *Provider) sign(claims map[string]any) (string, error) {
+func (p *oidcProvider) sign(claims map[string]any) (string, error) {
 	payload, err := json.Marshal(claims)
 	if err != nil {
 		return "", err
@@ -107,8 +104,8 @@ func (p *Provider) sign(claims map[string]any) (string, error) {
 	return jws.CompactSerialize()
 }
 
-func (p *Provider) discovery(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{
+func (p *oidcProvider) discovery(w http.ResponseWriter, _ *http.Request) {
+	writeOIDCJSON(w, http.StatusOK, map[string]any{
 		"issuer":                                p.URL,
 		"authorization_endpoint":                p.URL + "/authorize",
 		"token_endpoint":                        p.URL + "/token",
@@ -121,7 +118,7 @@ func (p *Provider) discovery(w http.ResponseWriter, _ *http.Request) {
 
 // authorize signs in whom SignInAs named and sends the browser back with
 // a code, or with access_denied.
-func (p *Provider) authorize(w http.ResponseWriter, r *http.Request) {
+func (p *oidcProvider) authorize(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	redirect, err := url.Parse(q.Get("redirect_uri"))
 	if q.Get("client_id") != p.ClientID || q.Get("response_type") != "code" || err != nil || q.Get("code_challenge_method") != "S256" {
@@ -134,7 +131,7 @@ func (p *Provider) authorize(w http.ResponseWriter, r *http.Request) {
 		back.Set("error", "access_denied")
 	} else {
 		code := rand.Text()
-		p.codes[code] = grant{claims: p.next, nonce: q.Get("nonce"), challenge: q.Get("code_challenge"), redirect: redirect.String()}
+		p.codes[code] = oidcGrant{claims: p.next, nonce: q.Get("nonce"), challenge: q.Get("code_challenge"), redirect: redirect.String()}
 		back.Set("code", code)
 	}
 	p.mu.Unlock()
@@ -144,7 +141,7 @@ func (p *Provider) authorize(w http.ResponseWriter, r *http.Request) {
 
 // token exchanges a code for an ID token, checking the client and the PKCE
 // verifier.
-func (p *Provider) token(w http.ResponseWriter, r *http.Request) {
+func (p *oidcProvider) token(w http.ResponseWriter, r *http.Request) {
 	if err := r.ParseForm(); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
@@ -154,7 +151,7 @@ func (p *Provider) token(w http.ResponseWriter, r *http.Request) {
 		id, secret = r.PostForm.Get("client_id"), r.PostForm.Get("client_secret")
 	}
 	if id != p.ClientID || secret != p.ClientSecret {
-		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid_client"})
+		writeOIDCJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid_client"})
 		return
 	}
 	p.mu.Lock()
@@ -163,7 +160,7 @@ func (p *Provider) token(w http.ResponseWriter, r *http.Request) {
 	p.mu.Unlock()
 	sum := sha256.Sum256([]byte(r.PostForm.Get("code_verifier")))
 	if !ok || g.redirect != r.PostForm.Get("redirect_uri") || base64.RawURLEncoding.EncodeToString(sum[:]) != g.challenge {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_grant"})
+		writeOIDCJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_grant"})
 		return
 	}
 	now := time.Now()
@@ -174,10 +171,10 @@ func (p *Provider) token(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"access_token": rand.Text(), "token_type": "Bearer", "expires_in": 3600, "id_token": token})
+	writeOIDCJSON(w, http.StatusOK, map[string]any{"access_token": rand.Text(), "token_type": "Bearer", "expires_in": 3600, "id_token": token})
 }
 
-func writeJSON(w http.ResponseWriter, status int, v any) {
+func writeOIDCJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(v)
