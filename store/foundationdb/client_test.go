@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"connectrpc.com/connect/v2"
+	"github.com/apple/foundationdb/bindings/go/src/fdb"
+	"github.com/apple/foundationdb/bindings/go/src/fdb/tuple"
 	"google.golang.org/protobuf/proto"
 
 	"github.com/mashiro/urdr"
@@ -39,6 +41,78 @@ func (c *interrupted) CommitDecision(ctx context.Context, req *v.CommitDecisionR
 		return nil, connect.NewError(connect.CodeUnavailable, "lost reply")
 	}
 	return out, err
+}
+
+func TestMaxGrantAge(t *testing.T) {
+	fdbtest.RequireClusters(t)
+	ctx := t.Context()
+	open := func(age time.Duration) urdr.Cell {
+		c, err := foundationdb.OpenWithOptions("/tmp/4500.cluster", "public-grant", "public-grant", 1,
+			foundationdb.WithMaxGrantAge(age))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	capped, unlimited := open(time.Nanosecond), open(0)
+	stream := urdr.NewStream[tasks.Task, *task.TaskEvent](urdr.New(capped), "task")
+	create := task.NewTaskServiceCreateTaskCommand(stream, tasks.Task.Create)
+	result, err := create.Execute(ctx, task.CreateTaskRequest_builder{TaskId: "one", Title: "first"}.Build())
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := capped.Pull(ctx, v.PullRequest_builder{Subscriber: "reader"}.Build())
+	if err != nil || p.GetGrantId() == "" || len(p.GetRecords()) != 1 || p.GetRecords()[0].GetPosition() != result.Token {
+		t.Fatalf("Pull = %v, %v", p, err)
+	}
+	if p.GetMaxAgeMillis() != 1 {
+		t.Fatalf("grant age = %d ms, want the minimum advertised 1 ms", p.GetMaxAgeMillis())
+	}
+	req := v.RenewGrantRequest_builder{Subscriber: "reader", GrantId: p.GetGrantId()}.Build()
+	if _, err := capped.RenewGrant(ctx, req); connect.CodeOf(err) != connect.CodeAborted {
+		t.Fatalf("renew past the cap = %v, want Aborted", err)
+	}
+	// The same grant is still current and its lease has not expired.
+	if renewed, err := unlimited.RenewGrant(ctx, req); err != nil || renewed.GetGrantId() != p.GetGrantId() {
+		t.Fatalf("renew without a cap = %v, %v", renewed, err)
+	}
+}
+
+func TestHaltedSubscriberProgress(t *testing.T) {
+	fdbtest.RequireClusters(t)
+	ctx := t.Context()
+	const file, domain = "/tmp/4500.cluster", "halted-progress"
+	c, err := foundationdb.Open(file, domain, domain, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Corrupt just one shard. Audit replaces the damaged lane with a halt.
+	db, err := fdb.OpenDatabase(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Transact(func(tx fdb.Transaction) (any, error) {
+		tx.Set(tuple.Tuple{[]byte(domain), 0, "lane", "broken"}, []byte("corrupt"))
+		return nil, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := foundationdb.Audit(ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Pull(ctx, v.PullRequest_builder{Subscriber: "broken"}.Build()); connect.CodeOf(err) != connect.CodeDataLoss {
+		t.Fatalf("Pull = %v, want DataLoss", err)
+	}
+	ps, err := c.SubscriberProgress(ctx, []string{"broken", "healthy"})
+	if err != nil || len(ps) != 2 {
+		t.Fatalf("SubscriberProgress = %+v, %v", ps, err)
+	}
+	if p := ps[0]; p.Name != "broken" || !p.Stopped || connect.CodeOf(p.Err) != connect.CodeDataLoss {
+		t.Fatalf("halted subscriber = %+v, want Stopped and DataLoss", p)
+	}
+	if p := ps[1]; p.Name != "healthy" || p.Stopped || p.Err != nil {
+		t.Fatalf("unaffected subscriber = %+v", p)
+	}
 }
 
 func TestTasks(t *testing.T) {
