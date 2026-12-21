@@ -1,10 +1,58 @@
-# AGENTS.md
+# Working on urdr
 
-How to work on this repository. [README.md](README.md) introduces urdr,
-[docs/SPEC.md](docs/SPEC.md) says what it does and why,
-[docs/API.md](docs/API.md) is the developer API and
-[docs/OPERATIONS.md](docs/OPERATIONS.md) covers failures, backup and
-restore. Keep the code and those documents in agreement.
+urdr is a Go framework for building CQRS applications for large-scale
+commerce. A shop should be able to start on one node and grow within one
+FoundationDB cluster without rewriting its business logic. Independent
+shops own their storage and workers.
+
+Application developers define commands, events and queries in `.proto`
+and write typed Go handlers. urdr handles concurrency, event storage,
+retries and durable delivery. Prefer the design that makes CQRS easier to
+use, even when it departs from strict event sourcing. When the right
+choice depends on the use case, leave it to the application.
+
+Read [README.md](README.md) first. [SPEC.md](docs/SPEC.md) defines the
+requirements and scope, [API.md](docs/API.md) describes the developer API,
+and [OPERATIONS.md](docs/OPERATIONS.md) covers failures and recovery.
+Keep the code and these documents in agreement.
+
+## Design decisions
+
+- **Design for FoundationDB.** Each App uses one `urdr.Cell` for its event
+  log, command outcomes and worker progress. A Cell can use one FoundationDB
+  domain in one cluster or one PostgreSQL database. Keep the same handlers
+  and correctness guarantees on both. Keep database-specific optimizations
+  in the adapters.
+- **Keep application processes stateless.** Workers share a sharded log
+  with a position per shard. When changing storage or delivery, explain
+  what happens when one stream gets hot, storage fails or capacity grows.
+  Identify shared bottlenecks. Aim for high throughput and low latency
+  while preserving atomic commits and recovery after a crash.
+- **Keep consistency rules simple.** Check stream versions and commit the
+  decision atomically. Use `NewCommand2` for a command on two streams and
+  `Unique` for cross-stream claims. Stay within the
+  [scope of the specification](docs/SPEC.md#not-in-scope) unless asked.
+- **Applications own their read models.** A handler may use the same
+  database, a different one or none. The application owns the driver,
+  connections and schema. A crash after an external write but before
+  acknowledgement can cause redelivery. Keep deduplication in the handler.
+
+## Who builds what
+
+- **The urdr project builds the CLI.** Plan for users to download a
+  prebuilt `urdr` binary. They should be able to run `urdr new` without
+  compiling the CLI or choosing a database driver. Keep `cmd/urdr` free of
+  both database adapters and buildable with `CGO_ENABLED=0`.
+- **Application developers build their application.** They select a
+  direct adapter by import. A PostgreSQL application builds without cgo
+  or the FoundationDB client. Only the direct FoundationDB adapter needs
+  cgo and the [native client](docs/FOUNDATIONDB.md). An HTTP client can
+  use either backend without linking its driver.
+- **Framework contributors build and test all adapters.** Repository-wide
+  builds, lint and tests require cgo and the FoundationDB client and
+  headers. Docker runs disposable test services. Run `mise install` for
+  the tools in `mise.toml` and `mise tasks` to list the scripts in
+  `mise-tasks/`.
 
 ## Ground rules
 
@@ -15,16 +63,6 @@ restore. Keep the code and those documents in agreement.
   contract or the generated code when the result is better, and update
   every caller in the same change. Add no compatibility shims or
   deprecations.
-- When a purer event-sourcing mechanism competes with one that is easier
-  to use, pick the easier one. Do not build anything SPEC.md lists as not
-  in scope unless asked.
-
-## Setup
-
-`mise install` installs the tools in `mise.toml`. Tests need Docker.
-Building, linting or testing the whole repository also needs cgo and the
-[FoundationDB client](docs/FOUNDATIONDB.md). The tasks are scripts in
-`mise-tasks/`; `mise tasks` lists them.
 
 ## Checking a change
 
@@ -77,10 +115,7 @@ Never edit generated files. Change the source and run the task:
 - Keep `pgx`, `go-redis`, `franz-go`, the OpenTelemetry SDK and the
   FoundationDB binding out of `urdr`, `store`, `publish` and `run`.
 - No package, command or example imports both PostgreSQL and FoundationDB,
-  except tests and `tools/fleet/fdbload`. `cmd/urdr` is meant to ship as a
-  prebuilt binary, so it imports neither and builds without cgo.
-- urdr must not need the connection, driver or schema of an application's
-  own database.
+  except tests and `tools/fleet/fdbload`.
 - Run `mise run tidy` after a dependency changes.
 
 ## API conventions
@@ -101,9 +136,6 @@ Never edit generated files. Change the source and run the task:
 - Use `mise run load` for local smoke tests and the
   [EC2 Fleet CLI](tools/fleet/README.md) for distributed measurements.
   Follow its guide for permissions, cost, telemetry and cleanup.
-- To compare versions, use the saved results of the previous version and
-  run only the new one, once. Take repeated samples as separate time
-  windows of that run.
 - Keep the original `otelop.duckdb` with the results and open it read-only.
 - Report throughput, latency and recovery only for tested configurations.
 

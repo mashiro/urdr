@@ -173,12 +173,12 @@ PostgreSQL databases on one server. The application commits SKU totals and
 delivery receipts together in the second database. It has its own [Proto service](testdata/proto/urdrtest/load/v1/load.proto)
 and reports telemetry as `urdr-load` when enabled.
 
-The load server sizes checkpoint and report writers automatically. To
-fix either limit, set its environment variable before launching the server.
-Omit it or use zero to follow `GOMAXPROCS`.
+Set `REPORT_WRITERS` to limit concurrent report writers. Omit it or set
+it to zero to use one writer per four logical processors, rounded up
+from `GOMAXPROCS`. The connection pool size caps the number of writers.
 
 ```sh
-CHECKPOINT_WRITERS=2 REPORT_WRITERS=4 mise run load -e MODE=await -e VUS=32
+REPORT_WRITERS=4 mise run load -e MODE=await -e VUS=32
 ```
 
 Each mode creates carts and adds items. The default mode reads both

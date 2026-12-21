@@ -278,6 +278,11 @@ CPU, storage and WAL. FoundationDB can redistribute ranges to new
 storage processes, but commit proxies, resolvers and logs remain shared.
 Moving between stores requires an offline export and import outside urdr.
 
+Opening a PostgreSQL Cell initializes the schema and grant tables. On an
+up-to-date database, opening the Cell requires no grant table changes.
+`App.Migrate` verifies the schema, shard count and source identity and
+starts new subscribers.
+
 PostgreSQL `Migrate` rejects former cluster members marked with
 `partition_cell` or `partition_endpoint`. Their history can include
 imported events that a standalone database cannot serve. Keep the original

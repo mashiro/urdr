@@ -157,3 +157,23 @@ func TestIfOTLP(t *testing.T) {
 		t.Fatalf("telemetry did not start: %v", err)
 	}
 }
+
+func TestListenerAddress(t *testing.T) {
+	cfg := Config{
+		DefaultURL: "test://db",
+		Open:       func(context.Context, string) (urdr.Cell, error) { return nil, nil },
+		App:        func(urdr.Cell, ...urdr.Option) (*urdr.App, Server) { return nil, Server{} },
+	}
+	for _, tc := range []struct{ fallback, addr, want string }{
+		{"", "", ":8080"},
+		{"127.0.0.1:8080", "", "127.0.0.1:8080"},
+		{"127.0.0.1:8080", ":9091", ":9091"},
+	} {
+		t.Setenv("ADDR", tc.addr)
+		cfg.DefaultAddr = tc.fallback
+		env, err := readEnv(cfg)
+		if err != nil || env.addr != tc.want {
+			t.Errorf("default %q, ADDR %q: got %q, %v, want %q", tc.fallback, tc.addr, env.addr, err, tc.want)
+		}
+	}
+}

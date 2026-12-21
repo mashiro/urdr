@@ -23,6 +23,8 @@ type Config struct {
 	// App registers streams and handlers. Apply the supplied options to
 	// urdr.New and leave the Cell open for Run to close.
 	App func(urdr.Cell, ...urdr.Option) (*urdr.App, Server)
+	// DefaultAddr is the application listener when ADDR is empty. It defaults to :8080.
+	DefaultAddr string
 	// DefaultURL applies when DATABASE_URL is empty. Empty requires a URL.
 	DefaultURL string
 	// CORS enables CORS_ORIGINS.

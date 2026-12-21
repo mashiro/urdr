@@ -11,10 +11,11 @@ import (
 
 func main() {
 	run.Main(run.Config{
-		Open:       postgres.Driver{MaxConns: 20}.Open,
-		DefaultURL: "postgres://postgres:urdr@127.0.0.1:55432/postgres?sslmode=disable",
-		App:        tasks.New,
-		CORS:       true,
-		Telemetry:  run.IfOTLP(otel.Startup("{{.Name}}")),
+		Open:        postgres.Driver{MaxConns: 20}.Open,
+		DefaultAddr: "127.0.0.1:8080",
+		DefaultURL:  "postgres://postgres:urdr@127.0.0.1:55432/postgres?sslmode=disable",
+		App:         tasks.New,
+		CORS:        true,
+		Telemetry:   run.IfOTLP(otel.Startup("{{.Name}}")),
 	})
 }
