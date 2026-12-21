@@ -198,7 +198,13 @@ func (d *driver) warmup(ctx context.Context, file string) (drive.Gate, error) {
 	start := time.Now()
 	for time.Since(start) < d.settle {
 		slots, _ := d.send(ctx, d.warm, int(float64(d.warm)*d.chunk.Seconds()), d.chunk)
-		out.Commands += len(slots)
+		for _, s := range slots {
+			if s.Skip {
+				out.Unsent++
+			} else {
+				out.Commands++
+			}
+		}
 		if err := d.keep(slots); err != nil {
 			out.Failed++
 		}

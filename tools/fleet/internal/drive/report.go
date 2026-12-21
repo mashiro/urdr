@@ -19,7 +19,8 @@ type Drained struct {
 type Gate struct {
 	Settled  bool
 	Seconds  float64
-	Commands int
+	Commands int // Commands actually sent, including failed calls.
+	Unsent   int // Skipped slots still reserve their cart IDs.
 	// Failed counts the warm-up steps in which a command failed.
 	Failed int `json:",omitempty"`
 	Last   string
