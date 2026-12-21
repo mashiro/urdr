@@ -24,7 +24,7 @@ func sqlBytes(data []byte) []byte {
 
 // CommitAtomic uses the same guarded batch for a single decision or a pair.
 func (c *cell) CommitAtomic(ctx context.Context, req *v.CommitAtomicRequest) (*v.CommitAtomicResponse, error) {
-	if err := cellatomic.Validate(req, c.accepts); err != nil {
+	if err := cellatomic.Validate(req); err != nil {
 		return nil, err
 	}
 	ds := req.GetDecisions()
@@ -116,7 +116,7 @@ func (c *cell) atomicResponse(out store.Outcome, refs []store.StreamRef, name st
 
 // LookupAtomic recovers both stream versions from the first stream's outcome.
 func (c *cell) LookupAtomic(ctx context.Context, r *v.LookupAtomicRequest) (*v.LookupAtomicResponse, error) {
-	refs, err := cellatomic.Lookup(r, c.accepts)
+	refs, err := cellatomic.Lookup(r)
 	if err != nil {
 		return nil, err
 	}

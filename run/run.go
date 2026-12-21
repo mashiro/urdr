@@ -19,8 +19,7 @@ import (
 
 // Config selects the database opener and the application to serve.
 type Config struct {
-	Open        OpenCell
-	StreamTypes []string
+	Open OpenCell
 	// App registers streams and handlers. Apply the supplied options to
 	// urdr.New and leave the Cell open for Run to close.
 	App func(urdr.Cell, ...urdr.Option) (*urdr.App, Server)
@@ -45,9 +44,8 @@ type Server struct {
 	AfterMigrate func(context.Context) error
 }
 
-// OpenCell validates the database URL and opens a Cell for the supplied
-// stream types. Run owns the Cell on success.
-type OpenCell func(context.Context, string, []string) (urdr.Cell, error)
+// OpenCell validates the database URL and opens a Cell. Run owns the Cell on success.
+type OpenCell func(context.Context, string) (urdr.Cell, error)
 
 // Main runs until interrupt or SIGTERM. It reports errors to stderr and exits 1.
 func Main(cfg Config) {
@@ -85,7 +83,7 @@ func Run(ctx context.Context, cfg Config) (err error) {
 			opts = append(opts, opt)
 		}
 	}
-	cell, err := cfg.Open(ctx, env.databaseURL, cfg.StreamTypes)
+	cell, err := cfg.Open(ctx, env.databaseURL)
 	if errors.Is(err, dburl.ErrInvalid) {
 		return fmt.Errorf("DATABASE_URL: %w", err)
 	}

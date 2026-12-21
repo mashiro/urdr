@@ -18,7 +18,7 @@ func TestFoundationDB(t *testing.T) {
 	id := urdr.NewID()
 	open := fdb.Driver{Options: []foundationdb.Option{foundationdb.WithOutcomeRetention(7 * 24 * time.Hour)}}.Open
 	exercise(t, open, fdbURL(file, id, id, 2))
-	cell, err := open(t.Context(), fdbURL(file, id, id, 3), []string{"task"})
+	cell, err := open(t.Context(), fdbURL(file, id, id, 3))
 	if err == nil || cell != nil {
 		t.Fatal("expected only a binding error")
 	}

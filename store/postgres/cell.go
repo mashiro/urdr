@@ -2,7 +2,6 @@ package postgres
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"slices"
 	"sync/atomic"
@@ -22,19 +21,18 @@ type cell struct {
 	logposition.Log
 	db        *database
 	source    string
-	types     []string
 	nextPurge atomic.Int64
 	nextSweep atomic.Int64
 }
 
-// OpenCell opens a dedicated pool and initializes one log serving streamTypes.
+// OpenCell opens a dedicated pool and initializes one log.
 // The caller closes the returned cell.
-func OpenCell(ctx context.Context, connString string, streamTypes []string, opts ...Option) (urdr.Cell, error) {
+func OpenCell(ctx context.Context, connString string, opts ...Option) (urdr.Cell, error) {
 	db, err := openDatabase(ctx, connString, opts...)
 	if err != nil {
 		return nil, err
 	}
-	c, err := bindCell(ctx, db, streamTypes)
+	c, err := bindCell(ctx, db)
 	if err != nil {
 		db.Close()
 		return nil, err
@@ -43,27 +41,16 @@ func OpenCell(ctx context.Context, connString string, streamTypes []string, opts
 }
 
 // NewCell initializes a cell on pool. On success the cell owns the pool.
-func NewCell(ctx context.Context, pool *pgxpool.Pool, streamTypes []string, opts ...Option) (urdr.Cell, error) {
-	return bindCell(ctx, newStore(pool, newOptions(opts)), streamTypes)
+func NewCell(ctx context.Context, pool *pgxpool.Pool, opts ...Option) (urdr.Cell, error) {
+	return bindCell(ctx, newStore(pool, newOptions(opts)))
 }
 
 func validName(s string) bool {
 	return cellatomic.ValidName(s)
 }
 
-func bindCell(ctx context.Context, db *database, streamTypes []string) (urdr.Cell, error) {
-	types := slices.Clone(streamTypes)
-	slices.Sort(types)
-	if len(types) == 0 {
-		return nil, errors.New("postgres: cell requires stream types")
-	}
-	for i, typ := range types {
-		if !validName(typ) || i > 0 && types[i-1] == typ {
-			return nil, errors.New("postgres: invalid or duplicate stream type")
-		}
-	}
-
-	c := &cell{db: db, types: types}
+func bindCell(ctx context.Context, db *database) (urdr.Cell, error) {
+	c := &cell{db: db}
 	if err := c.Migrate(ctx); err != nil {
 		return nil, err
 	}
@@ -72,24 +59,18 @@ func bindCell(ctx context.Context, db *database, streamTypes []string) (urdr.Cel
 	return c, nil
 }
 
-func (c *cell) Close() error          { c.db.Close(); return nil }
-func (c *cell) StreamTypes() []string { return slices.Clone(c.types) }
+func (c *cell) Close() error { c.db.Close(); return nil }
 
 func (c *cell) Check(ctx context.Context) error {
-	var source, types string
-	err := c.db.pool.QueryRow(ctx, `SELECT s.value,t.value FROM urdr_meta s, urdr_meta t WHERE s.key='source_id' AND t.key='cell_types'`).Scan(&source, &types)
+	var source string
+	err := c.db.pool.QueryRow(ctx, "SELECT value FROM urdr_meta WHERE key='source_id'").Scan(&source)
 	if err != nil {
 		return err
 	}
-	if source != c.source || types != c.typeConfig() {
+	if source != c.source {
 		return errors.New("postgres: cell binding changed")
 	}
 	return nil
-}
-
-func (c *cell) typeConfig() string {
-	data, _ := json.Marshal(c.types)
-	return string(data)
 }
 
 // Migrate serializes the first binding with schema changes. Legacy command
@@ -110,13 +91,13 @@ func (c *cell) Migrate(ctx context.Context) error {
  PRIMARY KEY(shard,key))`); err != nil {
 			return err
 		}
-		var current string
-		err := tx.QueryRow(ctx, "SELECT value FROM urdr_meta WHERE key='cell_types'").Scan(&current)
-		if err == nil {
-			if current != c.typeConfig() {
-				return errors.New("postgres: cell stream types do not match the database")
-			}
-			_, err = tx.Exec(ctx, `ALTER TABLE urdr_grants ADD COLUMN IF NOT EXISTS paused boolean NOT NULL DEFAULT false,
+		// Creating grants and importing legacy progress commit together.
+		var initialized bool
+		if err := tx.QueryRow(ctx, "SELECT to_regclass('urdr_grants') IS NOT NULL").Scan(&initialized); err != nil {
+			return err
+		}
+		if initialized {
+			_, err := tx.Exec(ctx, `ALTER TABLE urdr_grants ADD COLUMN IF NOT EXISTS paused boolean NOT NULL DEFAULT false,
  ADD COLUMN IF NOT EXISTS unstarted boolean NOT NULL DEFAULT false,
  ADD COLUMN IF NOT EXISTS epoch int8 NOT NULL DEFAULT 0,
  ADD COLUMN IF NOT EXISTS failed boolean NOT NULL DEFAULT false,
@@ -124,19 +105,12 @@ func (c *cell) Migrate(ctx context.Context) error {
  ADD COLUMN IF NOT EXISTS retried int8 NOT NULL DEFAULT 0`)
 			return err
 		}
-		if !errors.Is(err, pgx.ErrNoRows) {
-			return err
-		}
-		var legacy, unknown bool
-		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM urdr_commands WHERE key NOT LIKE 'g.%'),
- EXISTS(SELECT FROM urdr_streams WHERE NOT (stream_type=ANY($1::text[])))`, c.types).Scan(&legacy, &unknown); err != nil {
+		var legacy bool
+		if err := tx.QueryRow(ctx, "SELECT EXISTS(SELECT FROM urdr_commands WHERE key NOT LIKE 'g.%')").Scan(&legacy); err != nil {
 			return err
 		}
 		if legacy {
 			return errors.New("postgres: legacy command outcomes cannot be replayed by a Cell")
-		}
-		if unknown {
-			return errors.New("postgres: cell configuration omits stored stream types")
 		}
 		if _, err := tx.Exec(ctx, `CREATE TABLE urdr_grants (
  name text NOT NULL, shard int2 NOT NULL, checkpoint int8 NOT NULL DEFAULT 0,
@@ -148,11 +122,7 @@ func (c *cell) Migrate(ctx context.Context) error {
  ALTER TABLE urdr_commands ADD CONSTRAINT urdr_cell_command_key CHECK (key LIKE 'c.%' OR key LIKE 'g.%')`); err != nil {
 			return err
 		}
-		if err := bindLegacyProgress(ctx, tx); err != nil {
-			return err
-		}
-		_, err = tx.Exec(ctx, `INSERT INTO urdr_meta(key,value) VALUES('cell_types',$1)`, c.typeConfig())
-		return err
+		return bindLegacyProgress(ctx, tx)
 	})
 }
 
@@ -191,11 +161,6 @@ func bindLegacyProgress(ctx context.Context, tx pgx.Tx) error {
 		return err
 	}
 	return nil
-}
-
-func (c *cell) accepts(typ, id string) bool {
-	_, ok := slices.BinarySearch(c.types, typ)
-	return ok && validName(id)
 }
 
 func invalidCellRequest() error {

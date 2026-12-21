@@ -18,7 +18,7 @@ import (
 
 func TestLoadReads(t *testing.T) {
 	t.Parallel()
-	testLoadReads(t, urdr.New(postgrestest.Open(t, "cart")))
+	testLoadReads(t, urdr.New(postgrestest.Open(t)))
 }
 
 func testLoadReads(t *testing.T, target *urdr.App) {
@@ -75,7 +75,7 @@ func TestReportDeduplicatesAcrossBatchBoundaries(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	reports := postgrestest.Pool(t)
-	if _, _, err := newServer(ctx, postgrestest.Open(t, "cart"), reports, 1); err != nil {
+	if _, _, err := newServer(ctx, postgrestest.Open(t), reports, 1); err != nil {
 		t.Fatal(err)
 	}
 	s := &server{reports: reports}
@@ -102,7 +102,7 @@ func TestFailedReportBatchLeavesNoReceipts(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	reports := postgrestest.Pool(t)
-	if _, _, err := newServer(ctx, postgrestest.Open(t, "cart"), reports, 1); err != nil {
+	if _, _, err := newServer(ctx, postgrestest.Open(t), reports, 1); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := reports.Exec(ctx, "ALTER TABLE totals ADD CHECK (sku <> 'rejected')"); err != nil {

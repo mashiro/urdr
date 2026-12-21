@@ -31,6 +31,7 @@ func newAdminService(app *App, streams ...Readable) *adminsvc.Service {
 	exposed := map[string]exposure{}
 	for _, s := range streams {
 		x := s.readable()
+		app.requireStream(x.typ)
 		exposed[x.typ] = x
 	}
 	a := &adminApp{app: app, streams: exposed}
@@ -120,11 +121,6 @@ func (a *adminApp) reactor(name string) (*Reactor, error) {
 		}
 	}
 	return nil, connect.Errorf(connect.CodeNotFound, "no reactor is named %q", name)
-}
-
-// Decode converts a storage record for the typed event reader.
-func (a *adminApp) Decode(rec *urdrv1.ClusterRecord) (store.Record, error) {
-	return celltail.Decode(rec, a.app.types)
 }
 
 // OpenWatch uses operator reads, including while an audit blocks delivery.

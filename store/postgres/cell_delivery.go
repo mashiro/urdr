@@ -4,7 +4,6 @@ import (
 	"context"
 
 	"math"
-	"slices"
 	"time"
 
 	"connectrpc.com/connect/v2"
@@ -248,7 +247,7 @@ func (c *cell) SubscriberProgress(ctx context.Context, names []string) ([]urdr.P
 }
 
 func (c *cell) CaptureReplay(ctx context.Context, r *v.CaptureReplayRequest) (*v.CaptureReplayResponse, error) {
-	if typ := r.GetStreamType(); typ != "" && !slices.Contains(c.types, typ) {
+	if typ := r.GetStreamType(); typ != "" && !validName(typ) {
 		return nil, invalidCellRequest()
 	}
 	heads, err := c.db.ShardHeads(ctx)
@@ -287,7 +286,7 @@ func (c *cell) page(ctx context.Context, j int16, after, end uint64, typ string)
 
 func (c *cell) ReadReplay(ctx context.Context, r *v.ReadReplayRequest) (*v.ReadReplayResponse, error) {
 	typ := r.GetStreamType()
-	if r.GetSource() != c.source || typ != "" && !slices.Contains(c.types, typ) {
+	if r.GetSource() != c.source || typ != "" && !validName(typ) {
 		return nil, invalidCellRequest()
 	}
 	end, err := c.eventKey(r.GetEndPosition())

@@ -3,7 +3,6 @@ package urdr_test
 import (
 	"context"
 	"net/http/httptest"
-	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -21,7 +20,7 @@ import (
 func TestNewSharedOptions(t *testing.T) {
 	opts := make([]urdr.Option, 2)
 	opts[0] = urdr.WithMaxAttempts(2)
-	client := urdrtest.NewCluster("task")
+	client := urdrtest.NewCluster()
 	var wg sync.WaitGroup
 	for range 8 {
 		wg.Go(func() { urdr.New(client, opts[:1]...) })
@@ -33,7 +32,7 @@ func TestNewSharedOptions(t *testing.T) {
 }
 
 func TestConnectConfiguration(t *testing.T) {
-	c := urdrtest.NewCluster("task", "cart")
+	c := urdrtest.NewCluster()
 	srv := httptest.NewServer(cluster.Handler(c))
 	defer srv.Close()
 	ctx := t.Context()
@@ -51,7 +50,7 @@ func TestConnectConfiguration(t *testing.T) {
 	if err := remote.Migrate(ctx); err == nil {
 		t.Fatal("validated stopped server")
 	}
-	if !slices.Equal(remote.StreamTypes(), c.StreamTypes()) || remote.Shards() != c.Shards() {
+	if remote.Shards() != c.Shards() {
 		t.Fatal("wrong configuration")
 	}
 	src := c.PositionInfo().GetSource()
@@ -102,7 +101,7 @@ func (c *remoteSetupProbe) SubscriberProgress(_ context.Context, names []string)
 }
 
 func TestHTTPCellSetupAndProgress(t *testing.T) {
-	c := &remoteSetupProbe{Cell: urdrtest.NewCluster("task")}
+	c := &remoteSetupProbe{Cell: urdrtest.NewCluster()}
 	srv := httptest.NewServer(cluster.Handler(c))
 	defer srv.Close()
 	ctx := t.Context()
@@ -146,7 +145,7 @@ func TestHTTPCellSetupAndProgress(t *testing.T) {
 }
 
 func TestAppReportsHaltedSubscriber(t *testing.T) {
-	app := urdr.New(&remoteSetupProbe{Cell: urdrtest.NewCluster("task")})
+	app := urdr.New(&remoteSetupProbe{Cell: urdrtest.NewCluster()})
 	urdr.NewReactor(app, "halted")
 	got, err := app.Status(t.Context())
 	if err != nil || len(got.Reactors) != 1 || !got.Reactors[0].Stopped || got.Reactors[0].Err == nil {

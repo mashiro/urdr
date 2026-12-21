@@ -419,7 +419,7 @@ func (g *gateway) passedOne(ctx context.Context, r *v.PassedRequest) (*v.PassedR
 
 func (g *gateway) CaptureReplay(ctx context.Context, r *v.CaptureReplayRequest) (*v.CaptureReplayResponse, error) {
 	if typ := r.GetStreamType(); typ != "" {
-		if _, ok := slices.BinarySearch(g.types, typ); !ok {
+		if !valid(typ) {
 			return nil, invalid()
 		}
 	}
@@ -470,7 +470,7 @@ func (g *gateway) ReadReplay(ctx context.Context, r *v.ReadReplayRequest) (*v.Re
 func (g *gateway) readReplay(ctx context.Context, r *v.ReadReplayRequest, audit bool) (*v.ReadReplayResponse, error) {
 	typ := r.GetStreamType()
 	if typ != "" {
-		if _, ok := slices.BinarySearch(g.types, typ); !ok {
+		if !valid(typ) {
 			return nil, invalid()
 		}
 	}

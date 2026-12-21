@@ -14,7 +14,7 @@ import (
 // first, without loading the whole stream.
 func TestHistoryBeforePagesTheLatestEvents(t *testing.T) {
 	t.Parallel()
-	app := urdr.New(postgrestest.Open(t, "cart"))
+	app := urdr.New(postgrestest.Open(t))
 	carts := urdr.NewStream[cart.Cart, *cartv1.CartEvent](app, "cart")
 	add := cartv1.NewCartServiceAddItemCommand(carts, cart.Cart.AddItem)
 	if err := app.Migrate(t.Context()); err != nil {

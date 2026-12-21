@@ -33,11 +33,11 @@ func TestOperatorWinsBeforeGrantCommit(t *testing.T) {
 	fdbtest.RequireClusters(t)
 	ctx := t.Context()
 	name := rand.Text()
-	g, err := Open("/tmp/4500.cluster", name, name, 1, "cart")
+	g, err := Open("/tmp/4500.cluster", name, name, 1)
 	if err != nil {
 		t.Fatal(err)
 	}
-	other, err := Open("/tmp/4500.cluster", name, name, 1, "cart")
+	other, err := Open("/tmp/4500.cluster", name, name, 1)
 	if err != nil {
 		t.Fatal(err)
 	}

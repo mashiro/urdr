@@ -22,7 +22,7 @@ func TestStatusCountsACommandThatRunsOrIsScheduledWhileTheProgressIsRead(t *test
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			s := urdrtest.NewCluster("cart")
+			s := urdrtest.NewCluster()
 			ctx := t.Context()
 			sc := store.Scheduled{Key: "app/id", Command: "test", Due: time.Now().Add(-time.Second)}
 			if overdue[0] > 0 {

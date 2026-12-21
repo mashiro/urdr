@@ -4,7 +4,6 @@ import (
 	"context"
 	"io"
 	"net/http"
-	"slices"
 	"strings"
 
 	"connectrpc.com/connect/v2"
@@ -21,7 +20,6 @@ import (
 type Cell interface {
 	io.Closer
 	urdrv1connect.ClusterServiceClient
-	StreamTypes() []string
 	Check(context.Context) error
 	SubscriberProgress(context.Context, []string) ([]Progress, error)
 	CellSetup
@@ -75,7 +73,6 @@ type httpCell struct {
 	urdrv1connect.ClusterServiceClient
 	logposition.Log
 	info     urdrv1connect.CellInfoServiceClient
-	types    []string
 	endpoint string
 	client   *http.Client
 }
@@ -98,18 +95,13 @@ func Connect(ctx context.Context, endpoint string, client *http.Client) (Cell, e
 	if err != nil {
 		return nil, err
 	}
-	types := slices.Clone(desc.GetStreamTypes())
-	slices.Sort(types)
-	if len(types) == 0 || types[0] == "" || len(slices.Compact(types)) != len(types) {
-		return nil, connect.NewError(connect.CodeDataLoss, "invalid cell stream types")
-	}
 	return &httpCell{
 		CellAtomic:           urdrv1connect.NewCellAtomicServiceClient(rpc),
 		CellState:            urdrv1connect.NewCellStateServiceClient(rpc),
 		CellInspect:          urdrv1connect.NewCellInspectServiceClient(rpc),
 		CellSubscribers:      urdrv1connect.NewCellSubscribersServiceClient(rpc),
 		ClusterServiceClient: urdrv1connect.NewClusterServiceClient(rpc),
-		Log:                  log, info: info, types: types, endpoint: endpoint, client: client,
+		Log:                  log, info: info, endpoint: endpoint, client: client,
 	}, nil
 }
 
@@ -127,7 +119,6 @@ func describeCell(ctx context.Context, info urdrv1connect.CellInfoServiceClient)
 // Close leaves the caller-owned HTTP client open.
 func (*httpCell) Close() error { return nil }
 
-func (c *httpCell) StreamTypes() []string           { return slices.Clone(c.types) }
 func (c *httpCell) Check(ctx context.Context) error { return checkEndpoint(ctx, c.client, c.endpoint) }
 
 func (c *httpCell) Migrate(ctx context.Context) error {
@@ -135,9 +126,7 @@ func (c *httpCell) Migrate(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	types := desc.GetStreamTypes()
-	slices.Sort(types)
-	if !slices.Equal(c.types, types) || !proto.Equal(c.PositionInfo(), desc.GetPositions()) {
+	if !proto.Equal(c.PositionInfo(), desc.GetPositions()) {
 		return connect.NewError(connect.CodeFailedPrecondition, "cell configuration changed")
 	}
 	return c.Check(ctx)

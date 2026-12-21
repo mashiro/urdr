@@ -25,7 +25,7 @@ import (
 // application leaves it.
 func migrated(t *testing.T) urdr.Cell {
 	t.Helper()
-	c, err := postgres.NewCell(t.Context(), postgrestest.Pool(t), []string{"account"})
+	c, err := postgres.NewCell(t.Context(), postgrestest.Pool(t))
 	if err != nil {
 		t.Fatal(err)
 	}

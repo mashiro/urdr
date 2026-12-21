@@ -291,7 +291,7 @@ func (d *driver) run(ctx context.Context, file string, db *pgxpool.Pool) error {
 		tr.MaxIdleConns, tr.MaxIdleConnsPerHost = 0, d.lanes
 		d.clients = append(d.clients, rpc.NewLoadServiceClient(connect.NewClient(connecthttp.NewTransport(&http.Client{Transport: tr, Timeout: 10 * time.Second}, "http://"+addr))))
 	}
-	gateway, err := fdbcell.Open(file, domain, source, shards, "cart")
+	gateway, err := fdbcell.Open(file, domain, source, shards)
 	if err != nil {
 		return err
 	}

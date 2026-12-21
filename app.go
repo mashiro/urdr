@@ -26,7 +26,6 @@ import (
 // reactors, and relays. Register everything before calling Migrate or Run.
 type App struct {
 	cell         Cell
-	types        []string
 	engine       *engine.Engine
 	telemetry    telemetry
 	cache        *stateCache
@@ -52,6 +51,12 @@ type App struct {
 // AdminStreams(app.Streams()...).
 func (a *App) Streams() []Readable { return slices.Clone(a.readables) }
 
+func (a *App) requireStream(typ string) {
+	if _, ok := a.streams[typ]; !ok {
+		panic(fmt.Sprintf("urdr: stream type %q is not registered", typ))
+	}
+}
+
 // Option configures an App.
 type Option func(*App)
 
@@ -63,11 +68,7 @@ func WithMaxAttempts(n int) Option {
 
 // New binds handlers to cell. The caller owns the cell unless WithCloser is supplied.
 func New(cell Cell, opts ...Option) *App {
-	types := slices.Clone(cell.StreamTypes())
-	if len(types) == 0 || slices.Contains(types, "") {
-		panic("urdr: empty cell stream type")
-	}
-	a := &App{cell: cell, types: types,
+	a := &App{cell: cell,
 		engine:       engine.New(),
 		streams:      map[string]protoreflect.OneofDescriptor{},
 		commands:     map[string]boundCommand{},

@@ -301,9 +301,11 @@ them using replay and receipts. See [OPERATIONS.md](OPERATIONS.md).
 The application owns the typed decision and projection.
 [`cluster.Handler`](API.md#independent-storage-service) exposes one
 `urdr.Cell` to trusted Apps over HTTP. The server initializes storage.
-Both PostgreSQL and FoundationDB bind the stream types and shard count
-when opening a cell. A command ID identifies a decision on one logical
-stream, including its type and ID. For an ordered pair the first stream
+PostgreSQL and FoundationDB keep the source and shard count fixed.
+Only `urdr.NewStream` declares stream types. Adding a type leaves existing
+data in place and requires no change to the Cell or its configuration.
+A command ID identifies a decision on one logical stream, including its
+type and ID. For an ordered pair the first stream
 owns the command ID. The outcome includes the second stream and both
 versions. A command checks a stream even if it emits no events for it.
 PostgreSQL stores each subscriber's
@@ -312,7 +314,7 @@ lane, and a successful Ack advances it only for a current unexpired grant.
 An expired grant allows redelivery. An application can expose either Cell
 with `cluster.Handler` and connect to it with `urdr.Connect`. Closing a Cell
 releases the resources it owns.
-Clients fetch the stream types, source identity, position format and shard
+Clients fetch the source identity, position format and shard
 count at connection time. They can compare positions within a shard and
 identify the shard of an event without contacting the server.
 The App can reuse an immutable prefix of the stream. A current read always

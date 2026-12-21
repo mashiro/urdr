@@ -64,6 +64,6 @@ func TestPostgresRetention(t *testing.T) {
 		if retention > 0 {
 			options = append(options, postgres.WithOutcomeRetention(retention))
 		}
-		return pg.Driver{Options: options}.Open(t.Context(), url, []string{"cart"})
+		return pg.Driver{Options: options}.Open(t.Context(), url)
 	}, 50*time.Millisecond, 11*time.Second)
 }

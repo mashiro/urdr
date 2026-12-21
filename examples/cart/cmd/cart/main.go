@@ -12,9 +12,8 @@ import (
 
 func main() {
 	run.Main(run.Config{
-		Open:        postgres.Driver{Tracer: otelpgx.NewTracer()}.Open,
-		StreamTypes: []string{"cart"},
-		App:         cart.New,
-		Telemetry:   otel.Startup("urdr-example-cart"),
+		Open:      postgres.Driver{Tracer: otelpgx.NewTracer()}.Open,
+		App:       cart.New,
+		Telemetry: otel.Startup("urdr-example-cart"),
 	})
 }

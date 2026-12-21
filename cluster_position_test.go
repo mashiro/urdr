@@ -11,14 +11,14 @@ import (
 
 func TestOpaqueCause(t *testing.T) {
 	cause := store.ScopePosition("other", "v1\x07abcdefghijkl")
-	msg := v.ClusterRecord_builder{Position: store.ScopePosition("cart", "7:19"), CausedBy: cause}.Build()
-	rec, err := celltail.Decode(msg, nil)
+	msg := v.ClusterRecord_builder{StreamType: "cart", Position: store.ScopePosition("cart", "7:19"), CausedBy: cause}.Build()
+	rec, err := celltail.Decode(msg)
 	if err != nil || envelope(rec, msg).Metadata.CausedBy != cause {
 		t.Fatal(rec, err)
 	}
 	for _, bad := range []string{"7:19", "s1..eA", "invalid"} {
 		msg.SetCausedBy(bad)
-		if _, err := celltail.Decode(msg, nil); err == nil {
+		if _, err := celltail.Decode(msg); err == nil {
 			t.Fatal("accepted invalid cause", bad)
 		}
 	}

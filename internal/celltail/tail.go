@@ -10,6 +10,7 @@ import (
 	"connectrpc.com/connect/v2"
 
 	v "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/internal/cellatomic"
 	"github.com/mashiro/urdr/internal/engine"
 	"github.com/mashiro/urdr/internal/logposition"
 	"github.com/mashiro/urdr/store"
@@ -103,7 +104,7 @@ func (t *Tail) Open(ctx context.Context, cursor string, limit uint32) ([]store.R
 	}
 	var out []store.Record
 	for _, rec := range records {
-		r, err := Decode(rec, nil)
+		r, err := Decode(rec)
 		if err != nil {
 			return nil, err
 		}
@@ -137,7 +138,7 @@ func (t *Tail) Follow(ctx context.Context, send func(store.Record, string) error
 					return err
 				}
 				for _, rec := range page.GetRecords() {
-					r, err := Decode(rec, nil)
+					r, err := Decode(rec)
 					if err != nil {
 						return err
 					}
@@ -183,13 +184,13 @@ func Record(token string) (store.Record, error) {
 }
 
 // Decode validates the position and stream type and unpacks a log entry.
-func Decode(rec *v.ClusterRecord, allowedTypes []string) (store.Record, error) {
+func Decode(rec *v.ClusterRecord) (store.Record, error) {
 	record, err := Record(rec.GetPosition())
 	if err != nil {
 		return store.Record{}, err
 	}
-	if len(allowedTypes) > 0 && !slices.Contains(allowedTypes, rec.GetStreamType()) {
-		return store.Record{}, connect.NewError(connect.CodeDataLoss, "unknown stream type")
+	if !cellatomic.ValidName(rec.GetStreamType()) {
+		return store.Record{}, connect.NewError(connect.CodeDataLoss, "invalid stream type")
 	}
 	record.Stream = store.StreamRef{ID: rec.GetStreamId(), Type: rec.GetStreamType()}
 	record.Version = rec.GetVersion()

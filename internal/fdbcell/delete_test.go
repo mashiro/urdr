@@ -90,7 +90,7 @@ func TestDeleteResumesStepSweep(t *testing.T) {
 	fdbtest.RequireClusters(t)
 	ctx := t.Context()
 	open := func() *gateway {
-		g, err := Open("/tmp/4500.cluster", "delete-steps", "delete-steps", 1, "cart")
+		g, err := Open("/tmp/4500.cluster", "delete-steps", "delete-steps", 1)
 		if err != nil {
 			t.Fatal(err)
 		}

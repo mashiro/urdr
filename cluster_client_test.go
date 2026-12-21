@@ -16,7 +16,6 @@ type blockedPulls struct {
 	entered chan string
 }
 
-func (blockedPulls) StreamTypes() []string { return []string{"cart"} }
 func (blockedPulls) StartSubscriber(context.Context, *v1.StartSubscriberRequest) (*v1.StartSubscriberResponse, error) {
 	return &v1.StartSubscriberResponse{}, nil
 }
@@ -68,7 +67,6 @@ type batchPullClient struct {
 	acks []string
 }
 
-func (*batchPullClient) StreamTypes() []string { return []string{"cart"} }
 func (*batchPullClient) Pull(context.Context, *v1.PullRequest) (*v1.PullResponse, error) {
 	return v1.PullResponse_builder{
 		GrantId: "grant",
@@ -100,7 +98,7 @@ func TestRemoteBatchRetry(t *testing.T) {
 	batch, _ := client.Pull(t.Context(), nil)
 	var records []store.Record
 	for _, e := range batch.GetRecords() {
-		rec, err := celltail.Decode(e, app.types)
+		rec, err := celltail.Decode(e)
 		if err != nil {
 			t.Fatal(err)
 		}

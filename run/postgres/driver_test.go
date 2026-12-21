@@ -20,7 +20,7 @@ func TestPoolSize(t *testing.T) {
 
 func TestInvalidPoolSettings(t *testing.T) {
 	for _, raw := range []string{"postgres://localhost/db?pool_max_conns=bad", "postgres://localhost/db?pool_max_conns=%xx", "postgres://localhost/db#other"} {
-		if _, err := Open(t.Context(), raw, []string{"task"}); err == nil {
+		if _, err := Open(t.Context(), raw); err == nil {
 			t.Errorf("accepted %s", raw)
 		}
 	}
@@ -28,7 +28,7 @@ func TestInvalidPoolSettings(t *testing.T) {
 
 func TestWrongScheme(t *testing.T) {
 	for _, raw := range []string{"fdb://tasks?source=secret&shards=2", "mysql://secret@host/db", "postgres:localhost", "fdb:tasks", ""} {
-		cell, err := Open(t.Context(), raw, []string{"task"})
+		cell, err := Open(t.Context(), raw)
 		if cell != nil || err == nil || !strings.Contains(err.Error(), "postgres://") || strings.Contains(err.Error(), "secret") {
 			t.Errorf("unexpected result: %v, %v", cell, err)
 		}

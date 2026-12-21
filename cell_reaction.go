@@ -440,7 +440,7 @@ func (r *Reactor) retryCell(ctx context.Context, pos string) error {
 		if err != nil {
 			return err
 		}
-		rec, err := celltail.Decode(raw.GetRecord(), r.app.types)
+		rec, err := celltail.Decode(raw.GetRecord())
 		if err != nil {
 			return err
 		}

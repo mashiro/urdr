@@ -14,9 +14,9 @@ import (
 	"github.com/mashiro/urdr/store/postgres/postgrestest"
 )
 
-func openPostgres(t *testing.T, pool *pgxpool.Pool, types []string, opts ...postgres.Option) urdr.Cell {
+func openPostgres(t *testing.T, pool *pgxpool.Pool, opts ...postgres.Option) urdr.Cell {
 	t.Helper()
-	c, err := postgres.OpenCell(t.Context(), pool.Config().ConnString(), types, opts...)
+	c, err := postgres.OpenCell(t.Context(), pool.Config().ConnString(), opts...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -30,17 +30,17 @@ func openPostgres(t *testing.T, pool *pgxpool.Pool, types []string, opts ...post
 
 func TestPostgresCell(t *testing.T) {
 	testCell(t, func(t *testing.T) urdr.Cell {
-		return openPostgres(t, postgrestest.Pool(t), []string{"cart"}, postgres.WithShards(4))
+		return openPostgres(t, postgrestest.Pool(t), postgres.WithShards(4))
 	})
 }
 
 func legacyDatabase(t *testing.T) *pgxpool.Pool {
 	pool := postgrestest.Pool(t)
-	c := openPostgres(t, pool, []string{"cart"})
+	c := openPostgres(t, pool)
 	if err := c.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := pool.Exec(t.Context(), "DROP TABLE urdr_grants; DELETE FROM urdr_meta WHERE key='cell_types'; ALTER TABLE urdr_commands DROP CONSTRAINT urdr_cell_command_key"); err != nil {
+	if _, err := pool.Exec(t.Context(), "DROP TABLE urdr_grants; ALTER TABLE urdr_commands DROP CONSTRAINT urdr_cell_command_key"); err != nil {
 		t.Fatal(err)
 	}
 	return pool
@@ -49,23 +49,21 @@ func legacyDatabase(t *testing.T) *pgxpool.Pool {
 func TestPostgresCellBinding(t *testing.T) {
 	ctx := t.Context()
 	pool := legacyDatabase(t)
-	types := []string{"cart", "order"}
 	if _, err := pool.Exec(ctx, "insert into urdr_commands(key) values ('app/old')"); err != nil {
 		t.Fatal(err)
 	}
-	if c, err := postgres.OpenCell(ctx, pool.Config().ConnString(), types); err == nil || c != nil || !strings.Contains(err.Error(), "legacy command") {
+	if c, err := postgres.OpenCell(ctx, pool.Config().ConnString()); err == nil || c != nil || !strings.Contains(err.Error(), "legacy command") {
 		t.Fatal(c, err)
 	}
 
 	if _, err := pool.Exec(ctx, "delete from urdr_commands where key='app/old'"); err != nil {
 		t.Fatal(err)
 	}
-	c := openPostgres(t, pool, types)
-	types = []string{"order", "cart"}
-	other := openPostgres(t, pool, types)
-	types = []string{"cart"}
-	if wrong, err := postgres.OpenCell(ctx, pool.Config().ConnString(), types); err == nil || wrong != nil {
-		t.Fatal("rebound stream types")
+	c := openPostgres(t, pool)
+	other := openPostgres(t, pool)
+	var configured bool
+	if err := pool.QueryRow(ctx, "SELECT EXISTS(SELECT FROM urdr_meta WHERE key='cell_types')").Scan(&configured); err != nil || configured {
+		t.Fatal("stored stream types", err)
 	}
 	if c.Shards() != other.Shards() {
 		t.Fatal("shards changed")
@@ -86,8 +84,7 @@ func TestPostgresCellBinding(t *testing.T) {
 func TestPostgresCellGrantExpiry(t *testing.T) {
 	ctx := t.Context()
 	pool := postgrestest.Pool(t)
-	types := []string{"cart"}
-	c, other := openPostgres(t, pool, types), openPostgres(t, pool, types)
+	c, other := openPostgres(t, pool), openPostgres(t, pool)
 	out, err := c.CommitDecision(ctx, v.CommitDecisionRequest_builder{StreamType: "cart", StreamId: "id", Command: "add", CommandId: "k", Events: []*v.DecidedEvent{v.DecidedEvent_builder{EventCase: "added", Data: []byte("event")}.Build()}}.Build())
 	if err != nil {
 		t.Fatal(err)
@@ -124,7 +121,7 @@ func TestPostgresCellRejectsEmbeddedState(t *testing.T) {
 	if _, err := db.Exec(ctx, "CREATE TABLE urdr_steps(reactor text,shard int2,seq int8,step_name text); INSERT INTO urdr_steps(reactor,shard,seq,step_name) VALUES('r',0,1,'charged')"); err != nil {
 		t.Fatal(err)
 	}
-	if cell, err := postgres.OpenCell(ctx, db.Config().ConnString(), []string{"cart"}); err == nil || cell != nil || !strings.Contains(err.Error(), "legacy reactor state") {
+	if cell, err := postgres.OpenCell(ctx, db.Config().ConnString()); err == nil || cell != nil || !strings.Contains(err.Error(), "legacy reactor state") {
 		t.Fatal(cell, err)
 	}
 }
@@ -132,7 +129,7 @@ func TestPostgresCellRejectsEmbeddedState(t *testing.T) {
 func TestPostgresCellUsesOnlyGrantAndStateTables(t *testing.T) {
 	ctx := t.Context()
 	pool := postgrestest.Pool(t)
-	openPostgres(t, pool, []string{"cart"})
+	openPostgres(t, pool)
 	var obsolete []string
 	if err := pool.QueryRow(ctx, `SELECT ARRAY(SELECT name FROM unnest($1::text[]) name WHERE to_regclass(name) IS NOT NULL)`,
 		[]string{"urdr_workers", "urdr_leases", "urdr_followers", "urdr_paused", "urdr_failures", "urdr_skipped", "urdr_steps", "urdr_schedule", "urdr_timers", "urdr_requests", "urdr_registry"}).Scan(&obsolete); err != nil || len(obsolete) != 0 {
@@ -150,7 +147,24 @@ func TestPostgresCellResumesLegacyProgress(t *testing.T) {
  INSERT INTO urdr_followers(name,shard,seq) VALUES('billing',0,2)`); err != nil {
 		t.Fatal(err)
 	}
-	c := openPostgres(t, db, []string{"cart"})
+	// Fail while copying pauses, after creating grants and copying checkpoints.
+	if _, err := db.Exec(ctx, "INSERT INTO urdr_paused(name) VALUES(NULL)"); err != nil {
+		t.Fatal(err)
+	}
+	if c, err := postgres.OpenCell(ctx, db.Config().ConnString()); err == nil || c != nil || !strings.Contains(err.Error(), "urdr_grants") {
+		t.Fatal(c, err)
+	}
+	var missing bool
+	if err := db.QueryRow(ctx, "SELECT to_regclass('urdr_grants') IS NULL").Scan(&missing); err != nil || !missing {
+		t.Fatal("partial first migration", err)
+	}
+	if _, err := db.Exec(ctx, "DELETE FROM urdr_paused WHERE name IS NULL"); err != nil {
+		t.Fatal(err)
+	}
+	c := openPostgres(t, db)
+	if err := c.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
 	ps, err := c.SubscriberProgress(ctx, []string{"billing"})
 	if err != nil || len(ps) != 1 || !ps[0].Paused || ps[0].Behind != 1 {
 		t.Fatal(ps, err)
@@ -161,7 +175,7 @@ func TestPostgresCellResumesLegacyProgress(t *testing.T) {
 func TestPostgresGrantWrites(t *testing.T) {
 	ctx := t.Context()
 	db := postgrestest.Pool(t)
-	c := openPostgres(t, db, []string{"cart"})
+	c := openPostgres(t, db)
 	if _, err := db.Exec(ctx, `CREATE TABLE grant_writes (id text);
  CREATE FUNCTION track_grant() RETURNS trigger AS $$
  BEGIN INSERT INTO grant_writes VALUES (NEW.grant_id); RETURN NEW; END;
