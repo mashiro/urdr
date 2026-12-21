@@ -215,6 +215,58 @@ func TestRecovery(t *testing.T) {
 	}
 }
 
+func TestRecentEvents(t *testing.T) {
+	fdbtest.RequireClusters(t)
+	ctx := t.Context()
+	g, err := openCart("/tmp/4500.cluster", "recent", "recent")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.CommitDecision(ctx, decision("one", "add", 0, 1)); err != nil {
+		t.Fatal(err)
+	}
+	g.tail = new(recentEvents)
+	read := func(t *testing.T) *v.ClusterRecord {
+		t.Helper()
+		page, err := g.ReadHistory(ctx, v.ReadHistoryRequest_builder{StreamType: "cart", StreamId: "one"}.Build())
+		if err != nil || len(page.GetRecords()) != 1 {
+			t.Fatalf("ReadHistory = %v, %v", page, err)
+		}
+		return page.GetRecords()[0]
+	}
+	want := read(t)
+	g.tail.put(proto.CloneOf(want))
+	got := read(t)
+	if !proto.Equal(got, want) || g.tail.hits.Load() != 1 {
+		t.Fatalf("read = %v, hits = %d, want the cached record", got, g.tail.hits.Load())
+	}
+	got.GetEvent().SetData([]byte("changed by reader"))
+	if again := read(t); !proto.Equal(again, want) || g.tail.hits.Load() != 2 {
+		t.Fatalf("second read = %v, want an independent copy", again)
+	}
+
+	for _, tc := range []struct {
+		name   string
+		change func(*v.ClusterRecord)
+	}{
+		{"type", func(r *v.ClusterRecord) { r.SetStreamType("task") }},
+		{"id", func(r *v.ClusterRecord) { r.SetStreamId("two") }},
+		{"version", func(r *v.ClusterRecord) { r.SetVersion(2) }},
+		{"position", func(r *v.ClusterRecord) { r.SetPosition("stale") }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// Force a collision in the requested slot regardless of the hash.
+			other := proto.CloneOf(want)
+			tc.change(other)
+			g.tail.slot(streamRef(want)).Store(other)
+			before := g.tail.hits.Load()
+			if got := read(t); !proto.Equal(got, want) || g.tail.hits.Load() != before {
+				t.Fatalf("read = %v, want a cache miss and the original log record", got)
+			}
+		})
+	}
+}
+
 // TestIndependentBindings shows the limit of database-local ownership.
 func TestIndependentBindings(t *testing.T) {
 	fdbtest.RequireClusters(t)

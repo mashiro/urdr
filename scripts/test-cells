@@ -37,7 +37,8 @@ run_suite() {
         args=(./tests ./internal/fdbcell ./store/foundationdb . ./run/... ./cluster ./tools/fleet/fdbload)
         required+=(TestRecovery TestSourceScope TestTypedPacket TestTasks TestFoundationDBCell
             TestPostgres TestRunPostgres TestFoundationDBRetention TestFoundationDB TestRunFoundationDB
-            TestServerCell TestServerFoundationDB TestNative)
+            TestServerCell TestServerFoundationDB TestNative
+            TestMaxGrantAge TestHaltedSubscriberProgress TestRecentEvents TestDeleteResumesStepSweep)
     fi
     echo "Testing $1"
     # The crash load loop has its own task.
