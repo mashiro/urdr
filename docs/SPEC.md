@@ -199,13 +199,17 @@ it commits. Ordinary calls retain their lookup order.
   a grant or its completed prefix. The Cell reads the current generation, failure and
   skipped entries in the transaction that grants the work. After a failure,
   delivery resumes at the first unacknowledged event with backoff. Each retry
-  checks for pauses, generation changes and manual skips.
+  checks for pauses, generation changes and manual skips. A completed
+  prefix clears a resolved failure within it. HTTP workers require the
+  server to advertise support for prefix acknowledgements.
   A crash before Ack can repeat the entire grant. Named effect keys derive
   from the run ID, stream, version and effect name.
 - **Steps**. A named step records its result under the reactor, source-scoped
   event position and step name. Concurrent attempts can run an effect twice.
   The first recorded result wins. On success step cleanup follows Ack.
-  A skipped event retains its steps for operator retry.
+  A skipped event retains its steps for operator retry. The skip marker
+  protects against redelivery until both retry and acknowledgement succeed.
+  Subscriber startup recovers interrupted marker cleanup.
 - **Pausing**. A pause stops new grants on every shard. Work already granted
   may still finish and acknowledge. A pause or resume advances the failure
   generation, records the operator and updates the grant rows together.
@@ -217,7 +221,8 @@ it commits. Ordinary calls retain their lookup order.
   the context ends.
 - **New reactors** start at the beginning of each shard. With
   `WithNewEventsOnly`, migration or the first Run seeds the subscriber
-  at the captured ends instead.
+  at the captured ends instead. A pause before the first start survives
+  seeding and leaves the starting positions undecided until then.
 - **Process managers and timers**. Reactions send deduplicated commands
   and change named timers before Ack. An older event cannot reverse a
   newer timer change. Positions decide within a shard. Across shards,

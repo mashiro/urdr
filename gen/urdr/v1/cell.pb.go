@@ -193,11 +193,12 @@ func (b0 DescribeCellRequest_builder) Build() *DescribeCellRequest {
 }
 
 type DescribeCellResponse struct {
-	state                  protoimpl.MessageState `protogen:"opaque.v1"`
-	xxx_hidden_StreamTypes []string               `protobuf:"bytes,1,rep,name=stream_types,json=streamTypes,proto3"`
-	xxx_hidden_Positions   *PositionInfo          `protobuf:"bytes,2,opt,name=positions,proto3"`
-	unknownFields          protoimpl.UnknownFields
-	sizeCache              protoimpl.SizeCache
+	state                        protoimpl.MessageState `protogen:"opaque.v1"`
+	xxx_hidden_StreamTypes       []string               `protobuf:"bytes,1,rep,name=stream_types,json=streamTypes,proto3"`
+	xxx_hidden_Positions         *PositionInfo          `protobuf:"bytes,2,opt,name=positions,proto3"`
+	xxx_hidden_SupportsAckPrefix bool                   `protobuf:"varint,3,opt,name=supports_ack_prefix,json=supportsAckPrefix,proto3"`
+	unknownFields                protoimpl.UnknownFields
+	sizeCache                    protoimpl.SizeCache
 }
 
 func (x *DescribeCellResponse) Reset() {
@@ -239,12 +240,23 @@ func (x *DescribeCellResponse) GetPositions() *PositionInfo {
 	return nil
 }
 
+func (x *DescribeCellResponse) GetSupportsAckPrefix() bool {
+	if x != nil {
+		return x.xxx_hidden_SupportsAckPrefix
+	}
+	return false
+}
+
 func (x *DescribeCellResponse) SetStreamTypes(v []string) {
 	x.xxx_hidden_StreamTypes = v
 }
 
 func (x *DescribeCellResponse) SetPositions(v *PositionInfo) {
 	x.xxx_hidden_Positions = v
+}
+
+func (x *DescribeCellResponse) SetSupportsAckPrefix(v bool) {
+	x.xxx_hidden_SupportsAckPrefix = v
 }
 
 func (x *DescribeCellResponse) HasPositions() bool {
@@ -261,8 +273,9 @@ func (x *DescribeCellResponse) ClearPositions() {
 type DescribeCellResponse_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
-	StreamTypes []string
-	Positions   *PositionInfo
+	StreamTypes       []string
+	Positions         *PositionInfo
+	SupportsAckPrefix bool
 }
 
 func (b0 DescribeCellResponse_builder) Build() *DescribeCellResponse {
@@ -271,6 +284,7 @@ func (b0 DescribeCellResponse_builder) Build() *DescribeCellResponse {
 	_, _ = b, x
 	x.xxx_hidden_StreamTypes = b.StreamTypes
 	x.xxx_hidden_Positions = b.Positions
+	x.xxx_hidden_SupportsAckPrefix = b.SupportsAckPrefix
 	return m0
 }
 
@@ -495,10 +509,11 @@ const file_urdr_v1_cell_proto_rawDesc = "" +
 	"\x06source\x18\x01 \x01(\tR\x06source\x12\x16\n" +
 	"\x06shards\x18\x02 \x01(\rR\x06shards\x12/\n" +
 	"\x06format\x18\x03 \x01(\x0e2\x17.urdr.v1.PositionFormatR\x06format\"\x15\n" +
-	"\x13DescribeCellRequest\"n\n" +
+	"\x13DescribeCellRequest\"\x9e\x01\n" +
 	"\x14DescribeCellResponse\x12!\n" +
 	"\fstream_types\x18\x01 \x03(\tR\vstreamTypes\x123\n" +
-	"\tpositions\x18\x02 \x01(\v2\x15.urdr.v1.PositionInfoR\tpositions\"A\n" +
+	"\tpositions\x18\x02 \x01(\v2\x15.urdr.v1.PositionInfoR\tpositions\x12.\n" +
+	"\x13supports_ack_prefix\x18\x03 \x01(\bR\x11supportsAckPrefix\"A\n" +
 	"\x1dReadSubscriberProgressRequest\x12 \n" +
 	"\vsubscribers\x18\x01 \x03(\tR\vsubscribers\"z\n" +
 	"\x12SubscriberProgress\x12\x16\n" +

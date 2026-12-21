@@ -37,12 +37,13 @@ type lane struct {
 	Active                 *grant
 	// Epoch fences failure writes across pause/resume. Skips includes
 	// retried entries until their original grant is acknowledged.
-	Epoch   uint64 `json:",omitempty"`
-	Failed  bool   `json:",omitempty"`
-	Skips   int    `json:",omitempty"`
-	Retried int    `json:",omitempty"`
-	Paused  bool   `json:",omitempty"`
-	Halted  bool   `json:",omitempty"`
+	Epoch     uint64 `json:",omitempty"`
+	Failed    bool   `json:",omitempty"`
+	Skips     int    `json:",omitempty"`
+	Retried   int    `json:",omitempty"`
+	Unstarted bool   `json:",omitempty"`
+	Paused    bool   `json:",omitempty"`
+	Halted    bool   `json:",omitempty"`
 }
 
 // grantToken is the immutable identity of a delivery grant returned as grant_id.
@@ -243,6 +244,7 @@ func (g *gateway) reserve(tx fdb.Transaction, name string, j int, l lane, tail u
 		return nil, err
 	}
 	records = slices.DeleteFunc(records, func(rec *v.ClusterRecord) bool { return !rec.HasEvent() || gone.Type != "" && streamRef(rec) == gone })
+	l.Unstarted = false
 	if len(records) == 0 {
 		l.Position = stop
 		l.Checkpoint = end
@@ -554,25 +556,23 @@ func (g *gateway) readReplay(ctx context.Context, r *v.ReadReplayRequest, audit 
 }
 
 func (g *gateway) StartSubscriber(ctx context.Context, r *v.StartSubscriberRequest) (*v.StartSubscriberResponse, error) {
-	if err := g.configureSubscriber(ctx, r.GetSubscriber(), r.GetFromNow(), nil, ""); err != nil {
-		return nil, err
-	}
-	return &v.StartSubscriberResponse{}, nil
+	return g.configureSubscriber(ctx, r.GetSubscriber(), r.GetFromNow(), nil, "")
 }
 
 func (g *gateway) PauseSubscriber(ctx context.Context, r *v.PauseSubscriberRequest) (*v.PauseSubscriberResponse, error) {
 	paused := r.GetPaused()
-	if err := g.configureSubscriber(ctx, r.GetSubscriber(), false, &paused, r.GetActor()); err != nil {
+	if _, err := g.configureSubscriber(ctx, r.GetSubscriber(), false, &paused, r.GetActor()); err != nil {
 		return nil, err
 	}
 	return &v.PauseSubscriberResponse{}, nil
 }
 
-func (g *gateway) configureSubscriber(ctx context.Context, name string, now bool, paused *bool, actor string) error {
+func (g *gateway) configureSubscriber(ctx context.Context, name string, now bool, paused *bool, actor string) (*v.StartSubscriberResponse, error) {
 	if !valid(name) {
-		return invalid()
+		return nil, invalid()
 	}
-	_, err := run(ctx, g.db.Transact, func(tx fdb.Transaction) (*struct{}, error) {
+	return run(ctx, g.db.Transact, func(tx fdb.Transaction) (*v.StartSubscriberResponse, error) {
+		var out v.StartSubscriberResponse_builder
 		lanes := make([]fdb.FutureByteSlice, g.shards)
 		for j := range g.shards {
 			lanes[j] = tx.Get(g.key(j, "lane", name))
@@ -589,6 +589,19 @@ func (g *gateway) configureSubscriber(ctx context.Context, name string, now bool
 			}
 			if raw == nil {
 				l.Generation = 1
+				l.Unstarted = true
+			}
+			if paused != nil {
+				l.Paused = *paused
+				l.Epoch++
+			} else {
+				if l.Retried > 0 {
+					out.RetriedShards = append(out.RetriedShards, int32(j))
+				}
+				if !l.Unstarted {
+					continue
+				}
+				l.Unstarted = false
 				if now {
 					// Both the count and the position must belong to the same read
 					// version. Concurrent appends need not conflict with registration.
@@ -603,12 +616,6 @@ func (g *gateway) configureSubscriber(ctx context.Context, name string, now bool
 						}
 					}
 				}
-			} else if paused == nil {
-				continue
-			}
-			if paused != nil {
-				l.Paused = *paused
-				l.Epoch++
 			}
 			changed = true
 			tx.Set(g.key(j, "lane", name), encode(l))
@@ -621,9 +628,8 @@ func (g *gateway) configureSubscriber(ctx context.Context, name string, now bool
 				return nil, err
 			}
 		}
-		return &struct{}{}, nil
+		return out.Build(), nil
 	})
-	return err
 }
 
 func (g *gateway) lastPosition(tx fdb.ReadTransaction, j int) (string, error) {

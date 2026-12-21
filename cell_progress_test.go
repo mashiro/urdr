@@ -2,6 +2,8 @@ package urdr_test
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"strconv"
 	"sync/atomic"
 	"testing"
@@ -9,8 +11,12 @@ import (
 	"time"
 
 	"connectrpc.com/connect/v2"
+	"connectrpc.com/connect/v2/connecthttp"
 	"github.com/mashiro/urdr"
+	"github.com/mashiro/urdr/cluster"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
+	"github.com/mashiro/urdr/internal/cellstate"
 	load "github.com/mashiro/urdr/internal/gen/urdrtest/load/v1"
 	"github.com/mashiro/urdr/internal/loadcart"
 	"github.com/mashiro/urdr/urdrtest"
@@ -292,5 +298,199 @@ func cellDeletedPrefix(t *testing.T, c urdr.Cell) {
 	ack := v.AckRequest_builder{Subscriber: "bounds", GrantId: g.GetGrantId(), ThroughPosition: g.GetRecords()[0].GetPosition()}.Build()
 	if _, err := c.Ack(ctx, ack); connect.CodeOf(err) != connect.CodeAborted {
 		t.Fatalf("deleted prefix: %v, want Aborted", err)
+	}
+}
+
+func appendCartEvent(t *testing.T, c urdr.Cell, version uint64) string {
+	t.Helper()
+	out, err := c.CommitDecision(t.Context(), v.CommitDecisionRequest_builder{
+		StreamType: "cart", StreamId: "one", Command: "add", CommandId: strconv.FormatUint(version, 10),
+		ExpectedVersion: version - 1, Events: []*v.DecidedEvent{v.DecidedEvent_builder{EventCase: "added"}.Build()},
+	}.Build())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out.GetToken()
+}
+
+func cellPauseBeforeStart(t *testing.T, c urdr.Cell) {
+	ctx := t.Context()
+	app := urdr.New(c)
+	r := urdr.NewReactor(app, "paused", urdr.WithNewEventsOnly())
+	if err := r.Pause(ctx); err != nil {
+		t.Fatal(err)
+	}
+	first := appendCartEvent(t, c, 1)
+	if err := app.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	second := appendCartEvent(t, c, 2)
+	if err := app.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	pull := func() *v.PullResponse {
+		t.Helper()
+		d, err := c.PullDelivery(ctx, v.PullDeliveryRequest_builder{Subscriber: "paused"}.Build())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return d.GetGrant()
+	}
+	if pull().GetGrantId() != "" {
+		t.Fatal("start resumed paused subscriber")
+	}
+	if err := r.Resume(ctx); err != nil {
+		t.Fatal(err)
+	}
+	recs := pull().GetRecords()
+	if len(recs) != 1 || recs[0].GetPosition() != second {
+		t.Fatalf("expected only %s after start, got %v (history %s)", second, recs, first)
+	}
+}
+
+func cellRetryRecovery(t *testing.T, c urdr.Cell) {
+	ctx := t.Context()
+	const name = "recover"
+	first, second, third := appendCartEvent(t, c, 1), appendCartEvent(t, c, 2), appendCartEvent(t, c, 3)
+	j, err := c.ShardOf(first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restart := func() {
+		t.Helper()
+		a := urdr.New(c)
+		urdr.NewReactor(a, name)
+		if err := a.Migrate(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	restart()
+	d, err := c.PullDelivery(ctx, v.PullDeliveryRequest_builder{Subscriber: name}.Build())
+	if err != nil || len(d.GetGrant().GetRecords()) != 3 {
+		t.Fatal(d, err)
+	}
+	for _, pos := range []string{first, second, third} {
+		if err := cellstate.Apply(ctx, c, j, cellstate.Put(cellstate.SkipKey(name, pos), cellstate.Skipped{Position: pos}, 0)); err != nil {
+			t.Fatal(err)
+		}
+		if pos != second {
+			if err := cellstate.Retry(ctx, c, name, pos, func(context.Context) error { return nil }); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	// Stop immediately after committing the prefix, before ForgetRetry.
+	if _, err := c.Ack(ctx, v.AckRequest_builder{Subscriber: name, GrantId: d.GetGrant().GetGrantId(), ThroughPosition: second}.Build()); err != nil {
+		t.Fatal(err)
+	}
+	restart()
+	for _, pos := range []string{first, second, third} {
+		n, err := cellstate.Get(ctx, c, j, cellstate.SkipKey(name, pos), nil)
+		if err != nil || (n == 0) != (pos == first) {
+			t.Errorf("skip %s version %d, want removed=%v: %v", pos, n, pos == first, err)
+		}
+	}
+}
+
+type retryGrant struct{ urdr.Cell }
+
+func (g retryGrant) PullDelivery(ctx context.Context, req *v.PullDeliveryRequest) (*v.PullDeliveryResponse, error) {
+	d, err := g.Cell.PullDelivery(ctx, req)
+	if grant := d.GetGrant(); grant != nil {
+		// The first failure's backoff exceeds the budget for a second event.
+		grant.SetMaxAgeMillis(10)
+	}
+	return d, err
+}
+
+func cellResolvedPrefix(t *testing.T, c urdr.Cell) {
+	var attempts atomic.Int32
+	entered := make(chan struct{}, 1)
+	r, tokens := preloadGrant(t, retryGrant{c}, 2, func(ctx context.Context, d urdr.Delivery[*load.CartEvent]) error {
+		if d.Version == 1 {
+			if attempts.Add(1) == 1 {
+				return connect.NewError(connect.CodeAborted, "temporary")
+			}
+			return nil
+		}
+		select {
+		case entered <- struct{}{}:
+		case <-ctx.Done():
+		}
+		<-ctx.Done()
+		return ctx.Err()
+	})
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	select {
+	case <-entered:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	if err := r.Await(ctx, tokens[0]); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := cellstate.FailureAt(ctx, c, "prefix", tokens[0]); connect.CodeOf(err) != connect.CodeFailedPrecondition {
+		t.Fatal("acknowledged failure still active", err)
+	}
+}
+
+type oldCellServer struct {
+	urdrv1connect.UnimplementedCellInfoServiceHandler
+	urdr.Cell
+}
+
+func (s oldCellServer) DescribeCell(context.Context, *v.DescribeCellRequest) (*v.DescribeCellResponse, error) {
+	return v.DescribeCellResponse_builder{StreamTypes: s.StreamTypes(), Positions: s.PositionInfo()}.Build(), nil
+}
+
+// Ack emulates a server that knows only subscriber and grant_id.
+func (s oldCellServer) Ack(ctx context.Context, req *v.AckRequest) (*v.AckResponse, error) {
+	return s.Cell.Ack(ctx, v.AckRequest_builder{Subscriber: req.GetSubscriber(), GrantId: req.GetGrantId()}.Build())
+}
+
+func cellOldServer(t *testing.T, c urdr.Cell) {
+	ctx := t.Context()
+	if err := c.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	old := oldCellServer{Cell: c}
+	s := connect.NewServer()
+	urdrv1connect.RegisterCellInfoServiceHandler(s, old)
+	urdrv1connect.RegisterClusterServiceHandler(s, old)
+	legacy := http.NewServeMux()
+	connecthttp.Mount(legacy, s)
+	current := cluster.Handler(c)
+	var downgraded atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if downgraded.Load() {
+			legacy.ServeHTTP(w, req)
+			return
+		}
+		current.ServeHTTP(w, req)
+	}))
+	defer srv.Close()
+	client, err := urdr.Connect(ctx, srv.URL, srv.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, second := appendCartEvent(t, c, 1), appendCartEvent(t, c, 2)
+	g, err := client.Pull(ctx, v.PullRequest_builder{Subscriber: "old"}.Build())
+	if err != nil || len(g.GetRecords()) != 2 {
+		t.Fatal(g, err)
+	}
+	// The server can change between discovery and Ack.
+	downgraded.Store(true)
+	if _, err := client.Ack(ctx, v.AckRequest_builder{Subscriber: "old", GrantId: g.GetGrantId(), ThroughPosition: first}.Build()); err == nil {
+		t.Error("old server accepted prefix")
+	}
+	if p, err := c.Passed(ctx, v.PassedRequest_builder{Subscriber: "old", Token: second}.Build()); err != nil || p.GetPassed() {
+		t.Errorf("unfinished event passed: %v, %v", p, err)
+	}
+	if err := client.Migrate(ctx); connect.CodeOf(err) != connect.CodeFailedPrecondition {
+		t.Errorf("migrate after downgrade: %v", err)
+	}
+	if _, err := urdr.Connect(ctx, srv.URL, srv.Client()); connect.CodeOf(err) != connect.CodeFailedPrecondition {
+		t.Fatal("accepted server without prefix acknowledgements", err)
 	}
 }

@@ -119,6 +119,17 @@ is not recorded.
 
 ### Cell reactions and recovery
 
+Upgrade all HTTP Cell servers before deploying new workers. A client
+that cannot confirm prefix acknowledgement support refuses to connect
+with `FailedPrecondition`. If an older server receives a prefix Ack after
+a rolling change, it cannot advance the checkpoint. Expect redelivery
+after the grant expires.
+
+A pause before first startup survives migration. Existing checkpoints
+from earlier versions are preserved, including zero. A zero checkpoint
+alone cannot distinguish a pause before first startup from a subscriber
+that started at the beginning and has yet to acknowledge an event.
+
 If a handler fails or the worker approaches the renewal deadline, the
 worker can acknowledge a completed prefix. Await can then finish for those
 events while the next event is still pending. A crash before Ack leaves the whole grant eligible for redelivery after
@@ -132,7 +143,11 @@ remains. A retired reactor or an interrupted scan can leave records
 until the reactor runs again or the stream is deleted.
 The skip list holds events for operator retry. A pending retry is claimed
 for one minute and renewed while running. A later worker can reclaim it
-after expiry.
+after expiry. A crash after Ack can also leave a successful retry marker.
+During `Migrate` or `Run`, `StartSubscriber` reports the shards with such
+markers. The App scans skips only on those shards and removes a marker
+only if the retry succeeded and the checkpoint passed that event.
+A retired reactor can retain markers until it starts again.
 
 Timers and their due indexes share a shard chosen by the timer name.
 Every new name costs a persistent record. Canceling or firing removes
