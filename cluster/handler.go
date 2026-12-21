@@ -23,7 +23,7 @@ func Handler(c urdr.Cell) http.Handler {
 	urdrv1connect.RegisterCellStateServiceHandler(srv, c)
 	urdrv1connect.RegisterCellInspectServiceHandler(srv, c)
 	urdrv1connect.RegisterCellSubscribersServiceHandler(srv, c)
-	urdrv1connect.RegisterClusterServiceHandler(srv, c)
+	urdrv1connect.RegisterClusterServiceHandler(srv, storageService{c})
 	urdrv1connect.RegisterCellInfoServiceHandler(srv, infoService{c})
 	mux := http.NewServeMux()
 	connecthttp.Mount(mux, srv)
@@ -35,10 +35,23 @@ func Handler(c urdr.Cell) http.Handler {
 	return mux
 }
 
+type storageService struct{ urdr.Cell }
+
+// Ack restores the grant ID sent separately for prefix acknowledgements.
+func (s storageService) Ack(ctx context.Context, req *v.AckRequest) (*v.AckResponse, error) {
+	if id := req.GetPrefixGrantId(); id != "" {
+		if req.GetGrantId() != "" || req.GetThroughPosition() == "" {
+			return nil, connect.NewError(connect.CodeInvalidArgument, "invalid prefix acknowledgement")
+		}
+		req = v.AckRequest_builder{Subscriber: req.GetSubscriber(), GrantId: id, ThroughPosition: req.GetThroughPosition()}.Build()
+	}
+	return s.Cell.Ack(ctx, req)
+}
+
 type infoService struct{ cell urdr.Cell }
 
 func (s infoService) DescribeCell(context.Context, *v.DescribeCellRequest) (*v.DescribeCellResponse, error) {
-	return v.DescribeCellResponse_builder{StreamTypes: s.cell.StreamTypes(), Positions: s.cell.PositionInfo()}.Build(), nil
+	return v.DescribeCellResponse_builder{StreamTypes: s.cell.StreamTypes(), Positions: s.cell.PositionInfo(), SupportsAckPrefix: true}.Build(), nil
 }
 
 func (s infoService) ReadSubscriberProgress(ctx context.Context, req *v.ReadSubscriberProgressRequest) (*v.ReadSubscriberProgressResponse, error) {

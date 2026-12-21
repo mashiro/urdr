@@ -86,6 +86,12 @@ func testCell(t *testing.T, open func(*testing.T) urdr.Cell) {
 				return remote
 			}
 			t.Run("contract", func(t *testing.T) { celltest.Run(t, fresh) })
+			t.Run("pause-before-start", func(t *testing.T) { cellPauseBeforeStart(t, fresh(t)) })
+			t.Run("retry-recovery", func(t *testing.T) { cellRetryRecovery(t, fresh(t)) })
+			t.Run("resolved-prefix", func(t *testing.T) { cellResolvedPrefix(t, fresh(t)) })
+			if mode == "http" {
+				t.Run("old-server", func(t *testing.T) { cellOldServer(t, open(t)) })
+			}
 			t.Run("grant-control", func(t *testing.T) { grantControl(t, fresh(t)) })
 			t.Run("pause-generation", func(t *testing.T) { testPauseGeneration(t, fresh(t), "failure") })
 			t.Run("markers", func(t *testing.T) { cellTimerMarkers(t, fresh(t)) })

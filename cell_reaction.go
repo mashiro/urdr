@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"slices"
 	"time"
 
 	"connectrpc.com/connect/v2"
@@ -44,6 +45,30 @@ func (c *cause) recordCellStep(ctx context.Context, st store.Step) (store.Step, 
 			return first, err
 		}
 	}
+}
+
+// recoverRetries finishes cleanup interrupted after Ack or a successful
+// manual retry. An unacknowledged retry still suppresses redelivery.
+func (r *Reactor) recoverRetries(ctx context.Context, j int) error {
+	c := r.app.cell
+	return cellstate.Walk(ctx, c, j, cellstate.SkipKey(r.name, ""), func(e *v.StateEntry) error {
+		var sk cellstate.SkipRecord
+		if err := cellstate.Decode(e, &sk); err != nil {
+			return err
+		}
+		if !sk.Retried {
+			return nil
+		}
+		ack, err := c.Passed(ctx, v.PassedRequest_builder{Subscriber: r.name, Token: sk.Position}.Build())
+		if err != nil || !ack.GetPassed() {
+			return err
+		}
+		err = cellstate.Apply(ctx, c, j, cellstate.Delete(e.GetKey(), int64(e.GetVersion())))
+		if connect.CodeOf(err) == connect.CodeAborted {
+			return nil
+		}
+		return err
+	})
 }
 
 // recoverSteps finishes cleanup interrupted between a successful Ack and
@@ -163,6 +188,13 @@ func (r *Reactor) deliverCell(ctx context.Context, records []store.Record, deliv
 		if ctx.Err() != nil {
 			return cellProgress{}, ctx.Err()
 		}
+		if err == nil && b.resolvedFailure(active, n) {
+			clearErr := b.update(ctx, cellstate.Delete(cellstate.Failing(r.name), b.version))
+			b.conflict = connect.CodeOf(clearErr) == connect.CodeAborted
+			if clearErr != nil && !b.conflict {
+				return cellProgress{}, clearErr
+			}
+		}
 		// A pause may invalidate a failure write, but the existing grant
 		// still authorizes acknowledgement of its completed prefix.
 		if n < len(active) {
@@ -178,15 +210,6 @@ func (r *Reactor) deliverCell(ctx context.Context, records []store.Record, deliv
 			continue
 		}
 		if err == nil {
-			if b.failure.Position != "" {
-				err = b.update(ctx, cellstate.Delete(cellstate.Failing(r.name), b.version))
-				if connect.CodeOf(err) == connect.CodeAborted {
-					continue
-				}
-				if err != nil {
-					return cellProgress{}, err
-				}
-			}
 			r.setErr(w, nil)
 			return cellProgress{forget: b.forget}, nil
 		}
@@ -196,6 +219,17 @@ func (r *Reactor) deliverCell(ctx context.Context, records []store.Record, deliv
 		}
 	}
 	return cellProgress{}, ctx.Err()
+}
+
+// resolvedFailure leaves failures in the unfinished suffix alone when a
+// time limit splits the grant immediately after a successful retry.
+func (b *cellBatch) resolvedFailure(active []store.Record, completed int) bool {
+	if b.failure.Position == "" {
+		return false
+	}
+	return completed == len(active) || slices.ContainsFunc(active[:completed], func(rec store.Record) bool {
+		return rec.Position() == b.failure.Position
+	})
 }
 
 func (b *cellBatch) active(ctx context.Context, records []store.Record, delivery *v.PullDeliveryResponse) ([]store.Record, error) {

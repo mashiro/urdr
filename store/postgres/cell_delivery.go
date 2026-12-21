@@ -101,14 +101,14 @@ func (c *cell) pullDelivery(ctx context.Context, name string) (*v.PullDeliveryRe
 		}
 		j := lane.shard
 		if len(records) == 0 {
-			_, err := tx.Exec(ctx, `UPDATE urdr_grants SET checkpoint=$3,grant_id=NULL,end_seq=NULL,expires_at=NULL WHERE name=$1 AND shard=$2`, name, j, lane.stop)
+			_, err := tx.Exec(ctx, `UPDATE urdr_grants SET unstarted=false,checkpoint=$3,grant_id=NULL,end_seq=NULL,expires_at=NULL WHERE name=$1 AND shard=$2`, name, j, lane.stop)
 			return err
 		}
 		// Store the byte-limited end once, while holding the original lane lock.
 		var id string
 		var epoch uint64
 		var failed, skipped bool
-		err = tx.QueryRow(ctx, `UPDATE urdr_grants SET grant_id=gen_random_uuid()::text,
+		err = tx.QueryRow(ctx, `UPDATE urdr_grants SET unstarted=false,grant_id=gen_random_uuid()::text,
  issued_at=clock_timestamp(), expires_at=clock_timestamp()+interval '10 seconds',end_seq=$3
  WHERE name=$1 AND shard=$2 RETURNING grant_id,epoch,failed,skips>0`, name, j, lane.stop).Scan(&id, &epoch, &failed, &skipped)
 		if err != nil {
@@ -325,10 +325,27 @@ func (c *cell) StartSubscriber(ctx context.Context, r *v.StartSubscriberRequest)
 	if !validName(r.GetSubscriber()) {
 		return nil, invalidCellRequest()
 	}
-	if _, err := c.db.pool.Exec(ctx, seedLane, r.GetSubscriber(), r.GetFromNow()); err != nil {
+	// A pause can create lanes before the first start. Only that start
+	// may pick a checkpoint, even when two workers start concurrently.
+	const start = `WITH existing AS (
+ SELECT shard,unstarted,retried FROM urdr_grants WHERE name=$1
+), seeded AS (
+ INSERT INTO urdr_grants(name,shard,checkpoint)
+ SELECT $1,s.shard,CASE WHEN $2 THEN s.seq ELSE 0 END FROM urdr_shards s
+ LEFT JOIN existing e USING(shard) WHERE e.shard IS NULL OR e.unstarted
+ ORDER BY s.shard ON CONFLICT(name,shard) DO UPDATE
+ SET checkpoint=excluded.checkpoint,unstarted=false WHERE urdr_grants.unstarted
+)
+SELECT shard FROM existing WHERE retried>0`
+	rows, err := c.db.pool.Query(ctx, start, r.GetSubscriber(), r.GetFromNow())
+	if err != nil {
 		return nil, storageError(err)
 	}
-	return &v.StartSubscriberResponse{}, nil
+	shards, err := pgx.CollectRows(rows, pgx.RowTo[int32])
+	if err != nil {
+		return nil, storageError(err)
+	}
+	return v.StartSubscriberResponse_builder{RetriedShards: shards}.Build(), nil
 }
 
 func (c *cell) PauseSubscriber(ctx context.Context, r *v.PauseSubscriberRequest) (*v.PauseSubscriberResponse, error) {
@@ -336,8 +353,8 @@ func (c *cell) PauseSubscriber(ctx context.Context, r *v.PauseSubscriberRequest)
 		return nil, invalidCellRequest()
 	}
 	err := c.db.runTx(ctx, func(tx pgx.Tx) error {
-		result, err := tx.Exec(ctx, `INSERT INTO urdr_grants(name,shard,paused,epoch)
- SELECT $1,shard,$2,1 FROM urdr_shards WHERE $2 OR EXISTS(SELECT FROM urdr_grants WHERE name=$1) ORDER BY shard
+		result, err := tx.Exec(ctx, `INSERT INTO urdr_grants(name,shard,paused,epoch,unstarted)
+ SELECT $1,shard,$2,1,true FROM urdr_shards WHERE $2 OR EXISTS(SELECT FROM urdr_grants WHERE name=$1) ORDER BY shard
  ON CONFLICT(name,shard) DO UPDATE SET paused=excluded.paused,epoch=urdr_grants.epoch+1 WHERE urdr_grants.paused<>excluded.paused`, r.GetSubscriber(), r.GetPaused())
 		if err != nil {
 			return err

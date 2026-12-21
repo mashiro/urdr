@@ -21,6 +21,7 @@ func Run(t *testing.T, open func(*testing.T) urdr.Cell) {
 	t.Helper()
 	t.Run("basic", func(t *testing.T) { checkBasic(t, open(t)) })
 	t.Run("delete-race", func(t *testing.T) { cellDeleteRace(t, open(t)) })
+	t.Run("delete-subscribers", func(t *testing.T) { cellDeleteSubscribers(t, open(t)) })
 	t.Run("delete", func(t *testing.T) { cellDelete(t, open(t)) })
 	t.Run("many-claims", func(t *testing.T) { cellManyClaims(t, open(t)) })
 	t.Run("atomic-limits", func(t *testing.T) { cellClaimLimits(t, open(t)) })

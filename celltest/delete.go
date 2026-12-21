@@ -2,6 +2,7 @@ package celltest
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"connectrpc.com/connect/v2"
@@ -43,18 +44,21 @@ func cellDelete(t *testing.T, c urdr.Cell) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := cart.Delete(ctx, "gone"); connect.CodeOf(err) != connect.CodeFailedPrecondition {
+	if err := cart.Delete(ctx, "gone", urdr.WithIgnoredSubscribers("retired")); connect.CodeOf(err) != connect.CodeFailedPrecondition {
 		t.Fatalf("delete before ack: %v", err)
 	}
 	grant, err := c.Pull(ctx, v.PullRequest_builder{Subscriber: "required"}.Build())
 	if err != nil || len(grant.GetRecords()) != 1 {
 		t.Fatal(grant, err)
 	}
-	if err := cart.Delete(ctx, "gone"); connect.CodeOf(err) != connect.CodeFailedPrecondition {
+	if err := cart.Delete(ctx, "gone", urdr.WithIgnoredSubscribers("retired")); connect.CodeOf(err) != connect.CodeFailedPrecondition {
 		t.Fatal(err)
 	}
 	if _, err := c.Ack(ctx, v.AckRequest_builder{Subscriber: "required", GrantId: grant.GetGrantId()}.Build()); err != nil {
 		t.Fatal(err)
+	}
+	if err := cart.Delete(ctx, "gone"); connect.CodeOf(err) != connect.CodeFailedPrecondition || !strings.Contains(err.Error(), "retired") {
+		t.Fatalf("delete with another subscriber behind = %v, want FailedPrecondition naming retired", err)
 	}
 	j, err := c.ShardOf(first)
 	if err != nil {
@@ -64,10 +68,11 @@ func cellDelete(t *testing.T, c urdr.Cell) {
 	if err := cellstate.Apply(ctx, c, j, v.StateChange_builder{Key: step, Value: make([]byte, 72000)}.Build()); err != nil {
 		t.Fatal(err)
 	}
-	for range 2 {
-		if err := cart.Delete(ctx, "gone"); err != nil {
-			t.Fatal(err)
-		}
+	if err := cart.Delete(ctx, "gone", urdr.WithIgnoredSubscribers("retired")); err != nil {
+		t.Fatal(err)
+	}
+	if err := cart.Delete(ctx, "gone"); err != nil {
+		t.Fatal(err)
 	}
 	if res, err := c.GetState(ctx, v.GetStateRequest_builder{Shard: int32(j), Keys: []string{step}}.Build()); err != nil || res.GetEntries()[0].GetVersion() != 0 {
 		t.Fatal("orphaned step", err)
@@ -105,6 +110,9 @@ func cellDelete(t *testing.T, c urdr.Cell) {
 	}
 	if _, err := put("alive", "four", "tea"); err != nil {
 		t.Fatal(err)
+	}
+	if err := cart.Delete(ctx, "alive", urdr.WithIgnoredSubscribers("required")); connect.CodeOf(err) != connect.CodeFailedPrecondition || !strings.Contains(err.Error(), "retired") {
+		t.Fatalf("exclusion leaked to another stream: %v", err)
 	}
 	latest, err := c.ReadLatest(ctx, v.ReadLatestRequest_builder{Limit: 10}.Build())
 	if err != nil || len(latest.GetRecords()) != 1 || latest.GetRecords()[0].GetStreamId() != "alive" {
@@ -147,6 +155,77 @@ func cellDelete(t *testing.T, c urdr.Cell) {
 	}
 }
 
+func cellDeleteSubscribers(t *testing.T, c urdr.Cell) {
+	ctx := t.Context()
+	if err := c.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.CommitDecision(ctx, v.CommitDecisionRequest_builder{
+		StreamType: "cart", StreamId: "one", Command: "add", CommandId: "one",
+		Events: []*v.DecidedEvent{v.DecidedEvent_builder{EventCase: "added"}.Build()},
+	}.Build()); err != nil {
+		t.Fatal(err)
+	}
+	remove := func(ignored ...string) error {
+		_, err := c.DeleteStream(ctx, v.DeleteStreamRequest_builder{
+			StreamType: "cart", StreamId: "one", Reactors: []string{"unstarted"}, IgnoredSubscribers: ignored,
+		}.Build())
+		return err
+	}
+	if err := remove(""); connect.CodeOf(err) != connect.CodeInvalidArgument {
+		t.Fatalf("empty exclusion: %v", err)
+	}
+	if err := remove(); connect.CodeOf(err) != connect.CodeFailedPrecondition || !strings.Contains(err.Error(), "unstarted") {
+		t.Fatalf("unstarted reactor: %v", err)
+	}
+	// A pause before first start records no position. Only the caller's
+	// reactor counts until a subscriber starts, even after a resume.
+	for _, name := range []string{"unstarted", "other", "resumed", "billing", "from-now"} {
+		if _, err := c.PauseSubscriber(ctx, v.PauseSubscriberRequest_builder{Subscriber: name, Paused: true}.Build()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := c.PauseSubscriber(ctx, v.PauseSubscriberRequest_builder{Subscriber: "resumed"}.Build()); err != nil {
+		t.Fatal(err)
+	}
+	want := connect.NewError(connect.CodeFailedPrecondition,
+		`subscriber "unstarted" has unread events. Wait for it to catch up or allow it to miss them with WithIgnoredSubscribers (ignored_subscribers)`)
+	if err := remove(); connect.CodeOf(err) != want.Code() || err.Error() != want.Error() {
+		t.Fatalf("delete before first start = %v, want %v", err, want)
+	}
+	for _, name := range []string{"paused", "from-now"} {
+		if _, err := c.StartSubscriber(ctx, v.StartSubscriberRequest_builder{Subscriber: name, FromNow: name == "from-now"}.Build()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := c.PauseSubscriber(ctx, v.PauseSubscriberRequest_builder{Subscriber: "paused", Paused: true}.Build()); err != nil {
+		t.Fatal(err)
+	}
+	if err := remove("unstarted"); connect.CodeOf(err) != connect.CodeFailedPrecondition || !strings.Contains(err.Error(), "paused") {
+		t.Fatalf("paused subscriber: %v", err)
+	}
+	additional := []string{"warehouse", "billing", "archive", "mail", "index", "catalog"}
+	for _, name := range additional {
+		if _, err := c.StartSubscriber(ctx, v.StartSubscriberRequest_builder{Subscriber: name}.Build()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	checkUnread := func(names string, ignored ...string) {
+		t.Helper()
+		want := connect.NewError(connect.CodeFailedPrecondition, "subscribers "+names+
+			" have unread events. Wait for them to catch up or allow them to miss events with WithIgnoredSubscribers (ignored_subscribers)")
+		if err := remove(ignored...); connect.CodeOf(err) != want.Code() || err.Error() != want.Error() {
+			t.Fatalf("delete ignoring %q = %v, want %v", ignored, err, want)
+		}
+	}
+	checkUnread(`"billing", "catalog", "index", "mail", "paused" and 2 more`, "archive")
+	checkUnread(`"catalog", "index", "paused", "unstarted", "warehouse"`, "archive", "billing", "mail")
+	checkUnread(`"paused", "unstarted"`, additional...)
+	if err := remove(append(additional, "unstarted", "paused")...); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // cellDeleteRace leaves the new event unacknowledged. It must either beat
 // deletion and prevent it or lose to the permanent marker.
 func cellDeleteRace(t *testing.T, c urdr.Cell) {
@@ -166,7 +245,7 @@ func cellDeleteRace(t *testing.T, c urdr.Cell) {
 	}()
 	go func() {
 		<-ready
-		_, err := c.DeleteStream(ctx, v.DeleteStreamRequest_builder{StreamType: "cart", StreamId: "race", Reactors: []string{"live"}}.Build())
+		_, err := c.DeleteStream(ctx, v.DeleteStreamRequest_builder{StreamType: "cart", StreamId: "race"}.Build())
 		remove <- err
 	}()
 	close(ready)

@@ -119,6 +119,17 @@ is not recorded.
 
 ### Cell reactions and recovery
 
+Upgrade all HTTP Cell servers before deploying new workers. A client
+that cannot confirm prefix acknowledgement support refuses to connect
+with `FailedPrecondition`. If an older server receives a prefix Ack after
+a rolling change, it cannot advance the checkpoint. Expect redelivery
+after the grant expires.
+
+A pause before first startup survives migration. Existing checkpoints
+from earlier versions are preserved, including zero. A zero checkpoint
+alone cannot distinguish a pause before first startup from a subscriber
+that started at the beginning and has yet to acknowledge an event.
+
 If a handler fails or the worker approaches the renewal deadline, the
 worker can acknowledge a completed prefix. Await can then finish for those
 events while the next event is still pending. A crash before Ack leaves the whole grant eligible for redelivery after
@@ -132,7 +143,11 @@ remains. A retired reactor or an interrupted scan can leave records
 until the reactor runs again or the stream is deleted.
 The skip list holds events for operator retry. A pending retry is claimed
 for one minute and renewed while running. A later worker can reclaim it
-after expiry.
+after expiry. A crash after Ack can also leave a successful retry marker.
+During `Migrate` or `Run`, `StartSubscriber` reports the shards with such
+markers. The App scans skips only on those shards and removes a marker
+only if the retry succeeded and the checkpoint passed that event.
+A retired reactor can retain markers until it starts again.
 
 Timers and their due indexes share a shard chosen by the timer name.
 Every new name costs a persistent record. Canceling or firing removes
@@ -180,10 +195,37 @@ to inspect the entire log.
 
 ### Deleting a stream through a Cell
 
-Run `Stream.Delete` from an App with all required reactors registered.
-Names left in storage by older releases alone do not protect events.
-An uninitialized reactor counts as having passed no events. Use
-`Await` to wait for the last event before retrying a refused deletion.
+Run `App.Migrate` to start each App's reactors before allowing deletions.
+`Stream.Delete` checks all subscribers with progress on the stream's shard,
+including paused subscribers and names left by older releases. It also
+checks reactors registered in the calling App even if they have never
+started. Pausing or resuming another App's reactor before its first start
+leaves its starting position undecided, so it does not block deletion.
+An external reader with only a subscription cursor has no stored progress
+to check.
+During an upgrade, update all direct writers that delete streams and all
+Cell servers before relying on this check. An old implementation can
+still delete events after checking only the calling App's reactors.
+
+`FailedPrecondition` lists up to five unread subscribers in name order
+after exclusions and counts any others. Resume paused subscribers and
+let them catch up. For a reactor, use `Await` on the last event's token
+before retrying. Even a reactor that handles other event types must
+advance through that position. An outstanding delivery needs an
+acknowledgement.
+
+For a retired subscriber or an urgent erasure, decide which subscribers
+may permanently miss the unread events. Pass only those names, for example
+`carts.Delete(ctx, id, urdr.WithIgnoredSubscribers("old_index"))`.
+Each remaining subscriber still protects its unread events. The exception
+applies to that call alone. It neither advances progress nor removes the
+subscriber, so repeat the choice for each affected stream.
+
+The check compares one position per subscriber on the affected shard.
+PostgreSQL and memory may scan entries for other shards. A busy shard
+can cause deletion retries as workers advance. Normal appends and
+deliveries do no extra work for this check.
+
 Retrying a skipped event after deletion clears the skip without calling
 its handler. Command outcomes retain their normal expiration policy.
 

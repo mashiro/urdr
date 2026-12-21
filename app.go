@@ -107,8 +107,14 @@ func (a *App) seed(ctx context.Context, start func(context.Context, string, ...a
 	defer func() { end(err) }()
 
 	for _, r := range reactors {
-		if _, err := a.cell.StartSubscriber(ctx, v.StartSubscriberRequest_builder{Subscriber: r.name, FromNow: r.newEventsOnly}.Build()); err != nil {
+		started, err := a.cell.StartSubscriber(ctx, v.StartSubscriberRequest_builder{Subscriber: r.name, FromNow: r.newEventsOnly}.Build())
+		if err != nil {
 			return err
+		}
+		for _, j := range started.GetRetriedShards() {
+			if err := r.recoverRetries(ctx, int(j)); err != nil {
+				return err
+			}
 		}
 	}
 	return nil

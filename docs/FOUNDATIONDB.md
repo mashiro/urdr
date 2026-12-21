@@ -154,8 +154,12 @@ wakeups, even though an idle poll with a live watch needs no transaction.
 
 ## Deleting streams
 
-`DeleteStream` checks the calling App's reactor positions and replaces
-the head with a permanent deletion marker. The same transaction releases
+`DeleteStream` reads the subscriber range on the stream's shard with
+conflict tracking. It checks all stored positions and the calling App's
+reactors except names explicitly ignored for this deletion. A concurrent
+registration or checkpoint update can force a retry. Once the check
+passes, it replaces the head with a permanent deletion marker.
+The same transaction releases
 claims, clears snapshots and saves the current directory head in one
 temporary `deleting` key on that shard. The low 63 bits of the shard
 counter still count every event. An atomic bit operation sets the high

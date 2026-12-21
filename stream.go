@@ -306,16 +306,37 @@ func (s *Stream[S, E]) StateAt(ctx context.Context, id string, version uint64) (
 	return state, at, nil
 }
 
+// DeleteOption configures one call to Stream.Delete.
+type DeleteOption func(*deleteOptions)
+
+type deleteOptions struct {
+	ignored []string
+}
+
+// WithIgnoredSubscribers lets this deletion proceed without waiting for
+// the named subscribers. They may permanently miss unread events.
+func WithIgnoredSubscribers(names ...string) DeleteOption {
+	names = slices.Clone(names)
+	return func(o *deleteOptions) { o.ignored = append(o.ignored, names...) }
+}
+
 // Delete permanently deletes a stream's events, snapshots, unique claims, and
-// steps once every reactor has passed it.
-func (s *Stream[S, E]) Delete(ctx context.Context, id string) error {
+// steps once every started subscriber in the Cell and every reactor registered
+// in this App has passed its last event, subject to WithIgnoredSubscribers.
+func (s *Stream[S, E]) Delete(ctx context.Context, id string, opts ...DeleteOption) error {
+	var o deleteOptions
+	for _, opt := range opts {
+		opt(&o)
+	}
 	var followers []string
 	for _, r := range s.app.reactors {
 		followers = append(followers, r.name)
 	}
 	ctx, end := s.app.telemetry.start(ctx, "urdr.delete "+s.typ, streamAttr(s.ref(id).String()))
 
-	_, err := s.app.cell.DeleteStream(ctx, v.DeleteStreamRequest_builder{StreamType: s.typ, StreamId: id, Reactors: followers}.Build())
+	_, err := s.app.cell.DeleteStream(ctx, v.DeleteStreamRequest_builder{
+		StreamType: s.typ, StreamId: id, Reactors: followers, IgnoredSubscribers: o.ignored,
+	}.Build())
 	end(err)
 	s.app.cache.forget(s.ref(id))
 	return err

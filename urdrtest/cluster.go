@@ -87,9 +87,11 @@ type testGrant struct {
 }
 
 type testLane struct {
-	paused bool
-	ack    uint64
-	active *testGrant
+	retried   int
+	unstarted bool
+	paused    bool
+	ack       uint64
+	active    *testGrant
 }
 
 var _ urdr.Cell = (*Cluster)(nil)
@@ -386,6 +388,7 @@ func (c *Cluster) pullDelivery(ctx context.Context, sub string) (*v1.PullDeliver
 		if l.active != nil {
 			delete(c.grants, l.active.id)
 		}
+		l.unstarted = false
 		end := min(tail, l.ack+256)
 		gid := rand.Text()
 		l.active = &testGrant{
@@ -663,39 +666,37 @@ func (*Cluster) Close() error { return nil }
 
 // StartSubscriber initializes every shard once.
 func (c *Cluster) StartSubscriber(ctx context.Context, r *v1.StartSubscriberRequest) (*v1.StartSubscriberResponse, error) {
-	if err := c.configure(ctx, r.GetSubscriber(), r.GetFromNow(), nil, ""); err != nil {
-		return nil, err
-	}
-	return &v1.StartSubscriberResponse{}, nil
+	return c.configure(ctx, r.GetSubscriber(), r.GetFromNow(), nil, "")
 }
 
 // PauseSubscriber blocks new grants without revoking an active one.
 func (c *Cluster) PauseSubscriber(ctx context.Context, r *v1.PauseSubscriberRequest) (*v1.PauseSubscriberResponse, error) {
 	paused := r.GetPaused()
-	if err := c.configure(ctx, r.GetSubscriber(), false, &paused, r.GetActor()); err != nil {
+	if _, err := c.configure(ctx, r.GetSubscriber(), false, &paused, r.GetActor()); err != nil {
 		return nil, err
 	}
 	return &v1.PauseSubscriberResponse{}, nil
 }
 
-func (c *Cluster) configure(ctx context.Context, sub string, now bool, paused *bool, actor string) error {
+func (c *Cluster) configure(ctx context.Context, sub string, now bool, paused *bool, actor string) (*v1.StartSubscriberResponse, error) {
 	if err := ctx.Err(); err != nil {
-		return err
+		return nil, err
 	}
 	if sub == "" {
-		return connect.NewError(connect.CodeInvalidArgument, "subscriber required")
+		return nil, connect.NewError(connect.CodeInvalidArgument, "subscriber required")
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if paused != nil {
 		l := c.lanes[laneKey{sub, 0}]
 		if *paused == (l != nil && l.paused) {
-			return connect.NewError(connect.CodeFailedPrecondition, "subscriber already in requested state")
+			return nil, connect.NewError(connect.CodeFailedPrecondition, "subscriber already in requested state")
 		}
 		if _, err := c.applyState(cellstate.Control(sub, actor, *paused)); err != nil {
-			return err
+			return nil, err
 		}
 	}
+	var out v1.StartSubscriberResponse_builder
 	for j, log := range c.logs {
 		k := laneKey{sub, j}
 		l := c.lanes[k]
@@ -703,15 +704,22 @@ func (c *Cluster) configure(ctx context.Context, sub string, now bool, paused *b
 			continue
 		}
 		if l == nil {
-			l = &testLane{}
-			if now {
-				l.ack = uint64(len(log))
-			}
+			l = &testLane{unstarted: true}
 			c.lanes[k] = l
 		}
 		if paused != nil {
 			l.paused = *paused
+			continue
+		}
+		if l.unstarted {
+			l.unstarted = false
+			if now {
+				l.ack = uint64(len(log))
+			}
+		}
+		if l.retried > 0 {
+			out.RetriedShards = append(out.RetriedShards, int32(j))
 		}
 	}
-	return nil
+	return out.Build(), nil
 }

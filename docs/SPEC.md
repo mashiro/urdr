@@ -155,11 +155,15 @@ it commits. Ordinary calls retain their lookup order.
 - **Metadata**: every event records its command name, run id, causing
   event key (`caused_by`), correlation id, and actor.
 - **Deleting a stream**: a stream's events, snapshots, unique claims, and
-  steps can be deleted once every reactor registered in the deleting
-  App has passed its last event on that shard. Its ID is never reused.
-  The storage transaction checks those checkpoints and marks the stream
-  deleted together. A subscriber registered only in another App cannot
-  block deletion. Its outstanding grants may already contain copies.
+  steps can be deleted once every subscriber started in the Cell and
+  every reactor registered in the deleting App has passed its last event
+  on that shard. A caller may explicitly exempt names for one deletion,
+  accepting that those subscribers can lose unread events. The storage
+  transaction checks progress and marks the stream deleted together.
+  Concurrent registration and deletion can occur in either order. A
+  subscriber started first is protected. One started after deletion
+  cannot recover deleted events. Outstanding grants may contain copies.
+  A deleted stream's ID is never reused.
   A deleted position still counts toward progress and cumulative activity.
   Replay and new grants skip its contents. Under
   PostgreSQL `SERIALIZABLE`, `Delete` and `Append` on the same stream
@@ -199,13 +203,17 @@ it commits. Ordinary calls retain their lookup order.
   a grant or its completed prefix. The Cell reads the current generation, failure and
   skipped entries in the transaction that grants the work. After a failure,
   delivery resumes at the first unacknowledged event with backoff. Each retry
-  checks for pauses, generation changes and manual skips.
+  checks for pauses, generation changes and manual skips. A completed
+  prefix clears a resolved failure within it. HTTP workers require the
+  server to advertise support for prefix acknowledgements.
   A crash before Ack can repeat the entire grant. Named effect keys derive
   from the run ID, stream, version and effect name.
 - **Steps**. A named step records its result under the reactor, source-scoped
   event position and step name. Concurrent attempts can run an effect twice.
   The first recorded result wins. On success step cleanup follows Ack.
-  A skipped event retains its steps for operator retry.
+  A skipped event retains its steps for operator retry. The skip marker
+  protects against redelivery until both retry and acknowledgement succeed.
+  Subscriber startup recovers interrupted marker cleanup.
 - **Pausing**. A pause stops new grants on every shard. Work already granted
   may still finish and acknowledge. A pause or resume advances the failure
   generation, records the operator and updates the grant rows together.
@@ -217,7 +225,8 @@ it commits. Ordinary calls retain their lookup order.
   the context ends.
 - **New reactors** start at the beginning of each shard. With
   `WithNewEventsOnly`, migration or the first Run seeds the subscriber
-  at the captured ends instead.
+  at the captured ends instead. A pause before the first start survives
+  seeding and leaves the starting positions undecided until then.
 - **Process managers and timers**. Reactions send deduplicated commands
   and change named timers before Ack. An older event cannot reverse a
   newer timer change. Positions decide within a shard. Across shards,

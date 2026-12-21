@@ -90,7 +90,7 @@ func Connect(ctx context.Context, endpoint string, client *http.Client) (Cell, e
 	endpoint = strings.TrimRight(endpoint, "/")
 	rpc := connect.NewClient(connecthttp.NewTransport(client, endpoint), cellVerdicts)
 	info := urdrv1connect.NewCellInfoServiceClient(rpc)
-	desc, err := info.DescribeCell(ctx, &v.DescribeCellRequest{})
+	desc, err := describeCell(ctx, info)
 	if err != nil {
 		return nil, err
 	}
@@ -113,6 +113,17 @@ func Connect(ctx context.Context, endpoint string, client *http.Client) (Cell, e
 	}, nil
 }
 
+func describeCell(ctx context.Context, info urdrv1connect.CellInfoServiceClient) (*v.DescribeCellResponse, error) {
+	desc, err := info.DescribeCell(ctx, &v.DescribeCellRequest{})
+	if err != nil {
+		return nil, err
+	}
+	if !desc.GetSupportsAckPrefix() {
+		return nil, connect.NewError(connect.CodeFailedPrecondition, "upgrade the Cell server to support prefix acknowledgements")
+	}
+	return desc, nil
+}
+
 // Close leaves the caller-owned HTTP client open.
 func (*httpCell) Close() error { return nil }
 
@@ -120,7 +131,7 @@ func (c *httpCell) StreamTypes() []string           { return slices.Clone(c.type
 func (c *httpCell) Check(ctx context.Context) error { return checkEndpoint(ctx, c.client, c.endpoint) }
 
 func (c *httpCell) Migrate(ctx context.Context) error {
-	desc, err := c.info.DescribeCell(ctx, &v.DescribeCellRequest{})
+	desc, err := describeCell(ctx, c.info)
 	if err != nil {
 		return err
 	}
@@ -130,6 +141,15 @@ func (c *httpCell) Migrate(ctx context.Context) error {
 		return connect.NewError(connect.CodeFailedPrecondition, "cell configuration changed")
 	}
 	return c.Check(ctx)
+}
+
+// Ack keeps the full-grant ID off the wire for a prefix. A rolling
+// deployment can route this call to an older server after discovery.
+func (c *httpCell) Ack(ctx context.Context, req *v.AckRequest) (*v.AckResponse, error) {
+	if req.GetThroughPosition() != "" {
+		req = v.AckRequest_builder{Subscriber: req.GetSubscriber(), PrefixGrantId: req.GetGrantId(), ThroughPosition: req.GetThroughPosition()}.Build()
+	}
+	return c.ClusterServiceClient.Ack(ctx, req)
 }
 
 func (c *httpCell) SubscriberProgress(ctx context.Context, names []string) ([]Progress, error) {

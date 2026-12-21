@@ -465,11 +465,18 @@ read the actor with `urdr.ActorFrom(ctx)`.
     process that appended it reads nothing. The latest state is always
     read.
   - `carts.Delete(ctx, id)` deletes events, snapshots, unique claims and
-    recorded steps after every reactor registered in the calling App has
-    passed the stream's last event. Register every reactor that must see
-    those events. A lagging reactor or a new command on the deleted ID
-    returns `FailedPrecondition`. Deletion is idempotent. Even an ID with
-    no events stays reserved.
+    recorded steps. Every subscriber started in the Cell must have passed
+    the stream's last event, including subscribers of other Apps. The
+    calling App's reactors count even before they start. If one is behind,
+    deletion fails with `FailedPrecondition` listing up to five unread
+    subscribers in name order and the number of remaining subscribers.
+    Deletion is idempotent. Even an ID with no events stays reserved.
+    A new command on the deleted ID returns `FailedPrecondition`.
+  - `carts.Delete(ctx, id, urdr.WithIgnoredSubscribers("old_index", "old_mailer"))`
+    allows just those names to miss unread events permanently for this
+    deletion. It leaves their progress and all other streams protected as
+    before. The Cell HTTP API takes the same names in
+    `DeleteStreamRequest.ignored_subscribers`.
 
 ## 6. Reacting to events
 
@@ -778,8 +785,12 @@ and the application suite in `tests/` for each adapter.
 - Each subscriber can hold one current grant per shard. Ack advances
   through the whole grant by default. Set `through_position` to the last
   completed event to acknowledge only a prefix and release the suffix.
-  Upgrade HTTP Cell servers before workers. An older server would ignore
-  `through_position` and advance past unfinished events.
+  Upgrade HTTP Cell servers before workers. `urdr.Connect` and HTTP
+  `Migrate` require `DescribeCellResponse.supports_ack_prefix` and return
+  `FailedPrecondition` if it is missing or false. For a prefix, the HTTP
+  client sends the grant ID in `prefix_grant_id` and leaves `grant_id`
+  empty. A server that ignores the new fields cannot acknowledge the grant.
+  Callers of `Cell.Ack` use `grant_id` for both forms.
   If a worker disappears, another can pull the work after
   expiry. Renewals are bounded. A pause prevents new grants. Progress reads
   report the total, unacknowledged count, age of the oldest unread event
@@ -984,9 +995,11 @@ func TestCell(t *testing.T) {
 
 On a Cell, `Migrate` seeds each subscriber once. `Run` seeds any selected
 subscriber still missing. `WithNewEventsOnly` starts at the first seed's
-shard ends. `Pause` prevents new grants and allows workers to finish and
-acknowledge grants they hold. `Resume` restarts delivery at the durable
-checkpoints. Repeating either transition returns `FailedPrecondition`.
+shard ends. Pausing or resuming before that seed leaves the choice of
+starting position open. Seeding preserves the pause. `Pause` prevents
+new grants and allows workers to finish and acknowledge grants they hold.
+`Resume` restarts delivery at the durable checkpoints. Repeating either
+transition returns `FailedPrecondition`.
 
 `AdminServer` and `AdminHandler` expose application metadata, status,
 activity, reactor pause and resume, and the streams named by `AdminStreams`.
@@ -1013,7 +1026,9 @@ Different shards can finish in either order. After half the grant budget
 has elapsed, a worker acknowledges any completed prefix before starting
 another event. A handler failure also allows the worker to acknowledge
 the prefix, even during a pause. Delivery resumes at the first unfinished
-event. If the event at the prefix boundary was deleted during the grant,
+event. A successful retry clears the failure when its event is in the
+completed prefix, even if the rest of the grant has to wait.
+If the event at the prefix boundary was deleted during the grant,
 the Cell returns `Aborted` and leaves the checkpoint unchanged. A shorter server renewal
 budget is advertised in `PullResponse.max_age_millis`. A single handler
 (including an `ObserveBatch` callback) must finish within its grant.
@@ -1189,7 +1204,7 @@ lists. A Cell also runs `React`, `ReactTo`, `Command.Send`, `Step` and
 available on both databases. A keyed command with a generated stream ID
 derives the ID deterministically so a retry reaches the same stream.
 Two-stream commands and unique claims work across shards of one Cell. `Stream.Delete`
-checks the calling App's reactors on both databases.
+checks subscribers across Apps on both databases.
 
 A successful `Await` means the observer acknowledged the event. A crash
 after the observer's own write can deliver the event again, so
