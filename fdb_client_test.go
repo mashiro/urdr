@@ -10,6 +10,7 @@ import (
 	"connectrpc.com/connect/v2"
 
 	"github.com/mashiro/urdr"
+	"github.com/mashiro/urdr/celltest"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	load "github.com/mashiro/urdr/internal/gen/urdrtest/load/v1"
 	"github.com/mashiro/urdr/internal/loadcart"
@@ -97,7 +98,7 @@ func TestFoundationDBAtomicAudit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cellAtomicOrder(t, c)
+	celltest.CheckAtomicOrder(t, c)
 	if err := foundationdb.Audit(t.Context(), c); err != nil {
 		t.Fatal(err)
 	}

@@ -449,6 +449,10 @@ background delivery still requires `RemoteCommand.Send`.
 
 ## FoundationDB audit and recovery
 
+To exercise recovery locally, run `mise run test:cells foundationdb`.
+It creates two disposable clusters and a PostgreSQL instance in Docker.
+It leaves existing databases alone.
+
 The FoundationDB adapter stores cell data under the tuple prefix
 `(domain, ...)` and audit metadata under `("audit", domain, source)` and
 `("audit_cut", domain, source, shard)`.

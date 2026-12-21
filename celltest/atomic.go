@@ -1,4 +1,4 @@
-package urdr_test
+package celltest
 
 import (
 	"context"
@@ -62,21 +62,23 @@ func cellAtomic(t *testing.T, c urdr.Cell) {
 	if err := app.Migrate(ctx); err != nil {
 		t.Fatal(err)
 	}
+	// On a single shard both records arrive in the same grant.
+	records := 1
 	if store.Shard(store.StreamRef{Type: "cart", ID: "a"}, c.Shards()) == store.Shard(store.StreamRef{Type: "cart", ID: "b"}, c.Shards()) {
-		t.Fatal("test needs two shards")
+		records = 2
 	}
 	req := load.AddItemRequest_builder{CommandId: "move", CartId: "a", Sku: "b", Quantity: 3}.Build()
 	first, err := move.Execute(ctx, req)
 	if err != nil || first.Token == "" || first.Token != lost.token || !slices.Equal(first.Versions, []uint64{1, 1}) {
 		t.Fatal(first, err)
 	}
-	for i := 0; i < 2; i++ {
+	for i := 0; i < 2/records; i++ {
 		p, err := c.Passed(ctx, v.PassedRequest_builder{Subscriber: "shipping", Token: first.Token}.Build())
 		if err != nil || p.GetPassed() {
 			t.Fatalf("passed after %d acks: %v, %v", i, p, err)
 		}
 		grant, err := c.Pull(ctx, v.PullRequest_builder{Subscriber: "shipping"}.Build())
-		if err != nil || len(grant.GetRecords()) != 1 {
+		if err != nil || len(grant.GetRecords()) != records {
 			t.Fatal(grant, err)
 		}
 		if _, err = c.Ack(ctx, v.AckRequest_builder{Subscriber: "shipping", GrantId: grant.GetGrantId()}.Build()); err != nil {
@@ -184,9 +186,9 @@ func cellClaims(t *testing.T, c urdr.Cell) {
 	}
 }
 
-// cellAtomicOrder covers two blocks sharing a transaction versionstamp
+// CheckAtomicOrder covers two blocks sharing a transaction versionstamp
 // on one shard, and a checked stream that contributes no events.
-func cellAtomicOrder(t *testing.T, c urdr.Cell) {
+func CheckAtomicOrder(t *testing.T, c urdr.Cell) {
 	ctx := t.Context()
 	if err := c.Migrate(ctx); err != nil {
 		t.Fatal(err)
@@ -473,4 +475,44 @@ func (p *sweepProbe) SweepUnique(ctx context.Context, r *v.SweepUniqueRequest) (
 		}
 	}
 	return page, err
+}
+
+// checkPairLimits verifies that limits apply across the entire command.
+// Rejected pairs must leave both versions and the command ID available.
+func checkPairLimits(t *testing.T, c urdr.Cell) {
+	ctx := t.Context()
+	if err := c.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	id := strings.Repeat("a", 512)
+	commit := func(streamID, commandID string, n, size int) error {
+		event := v.DecidedEvent_builder{EventCase: "added", Data: make([]byte, size)}.Build()
+		events := make([]*v.DecidedEvent, n)
+		for i := range events {
+			events[i] = event
+		}
+		decision := func(stream string, batch []*v.DecidedEvent) *v.CommitDecisionRequest {
+			return v.CommitDecisionRequest_builder{StreamType: "cart", StreamId: stream, Command: "add", CommandId: commandID, Events: batch}.Build()
+		}
+		_, err := c.CommitAtomic(ctx, v.CommitAtomicRequest_builder{Decisions: []*v.CommitDecisionRequest{
+			decision("first", events[:n/2]), decision(streamID, events[n/2:]),
+		}}.Build())
+		return err
+	}
+	for _, tc := range []struct {
+		stream, command string
+		count, size     int
+	}{
+		{id + "x", id, 2, 1},
+		{id, id + "x", 2, 1},
+		{id, id, 257, 1},
+		{id, id, 18, 60000},
+	} {
+		if err := commit(tc.stream, tc.command, tc.count, tc.size); connect.CodeOf(err) != connect.CodeInvalidArgument {
+			t.Errorf("stream bytes %d, command bytes %d, %d events of %d bytes: %v", len(tc.stream), len(tc.command), tc.count, tc.size, err)
+		}
+	}
+	if err := commit(id, id, 256, 1); err != nil {
+		t.Fatal(err)
+	}
 }

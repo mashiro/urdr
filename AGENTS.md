@@ -100,6 +100,12 @@ they are scripts in `mise-tasks/`.
   services, set `URDR_TEST_POSTGRES_URL` or `URDR_TEST_REDIS_URL`. Direct
   `go test` invocations can use
   `scripts/with-test-db postgres redis -- go test ./...`.
+- `mise run test:cells` runs the shared suite on memory and FoundationDB
+  in Linux containers on amd64 or arm64. Pass `memory` or `foundationdb`
+  for one CI job. Both use disposable PostgreSQL for application data.
+  The FoundationDB job also runs the tagged packages, including the three
+  socket tests and the native Fleet test. It verifies both downloads
+  against `tools/fleet/fdb-release.sh` before starting fresh clusters.
 - `mise run test:redis` runs the `publish/redis` tests.
 - `mise run lint:fdb`: with cgo and the FoundationDB 8.0.1 headers
   installed, vets the code built with `-tags=fdb` (`backend`,
@@ -110,8 +116,8 @@ they are scripts in `mise-tasks/`.
   `/usr/local/include/foundationdb`, `libfdb_c.dylib` in `/usr/local/lib`):
   the Go binding adds those paths, so `-tags=fdb` builds, vets and tests
   run on the Mac without extra flags.
-- FoundationDB tests need cgo, the native client and a disposable 8.0.1
-  cluster. Point `URDR_TEST_FDB_CLUSTER_FILE` at its cluster file and run
+- Outside `mise run test:cells`, FoundationDB tests need cgo, the native client
+  and a disposable 8.0.1 cluster. Point `URDR_TEST_FDB_CLUSTER_FILE` at its cluster file and run
   `go test -tags=fdb ./backend/... ./examples/backend/...`; each run uses
   new domains. `store/foundationdb`,
   `internal/fdbcell` and the root package's tests use fresh databases at

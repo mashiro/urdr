@@ -1,4 +1,4 @@
-package urdr_test
+package celltest
 
 import (
 	"strconv"
@@ -8,9 +8,12 @@ import (
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 )
 
-// Even a page of legal events can exceed the RPC message limit.
-func cellWidePages(t *testing.T, c urdr.Cell) {
+// CheckWidePages checks pagination when legal events exceed the RPC message limit.
+func CheckWidePages(t *testing.T, c urdr.Cell) {
 	ctx := t.Context()
+	if err := c.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
 	const total = 96
 	ev := v.DecidedEvent_builder{EventCase: "added", Data: make([]byte, 60000)}.Build()
 	events := make([]*v.DecidedEvent, 16)

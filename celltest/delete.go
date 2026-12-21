@@ -1,4 +1,4 @@
-package urdr_test
+package celltest
 
 import (
 	"context"

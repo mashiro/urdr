@@ -51,8 +51,9 @@ generated types. The developer API is in [API.md](API.md).
 events decided (or the rejection), without a database, and a reactor's
 reaction as an event, and the commands it sends and the timers it sets
 or cancels, with the commands' outcomes as the test says. Test
-reactors and queries against a fresh PostgreSQL database per
-test, waiting until background work has caught up.
+reactors and queries against each Cell, waiting until background work
+has caught up. The integration suite uses a fresh PostgreSQL database
+for application data in all three configurations.
 
 ## 3. Commands
 

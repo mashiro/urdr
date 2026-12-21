@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+#MISE description="Run the memory and FoundationDB Cell suites in disposable Linux containers"
+#USAGE arg "[cell]" help="memory or foundationdb (default: both)"
+set -euo pipefail
+cd "${MISE_PROJECT_ROOT:-$(git rev-parse --show-toplevel)}"
+project=$(mktemp -d "${TMPDIR:-/tmp}/urdr-cells-XXXXXXXX")
+compose=(docker compose -f compose.yaml -f scripts/compose.cells.yaml -p "$(basename "$project" | tr '[:upper:]' '[:lower:]')")
+export URDR_POSTGRES_PORT=0
+GO_VERSION=$(go env GOVERSION)
+export GO_VERSION=${GO_VERSION#go}
+cleanup() {
+    "${compose[@]}" down --volumes
+    rmdir "$project"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+"${compose[@]}" up -d --wait postgres
+"${compose[@]}" run --rm -T cells "$@"
