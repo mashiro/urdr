@@ -1,6 +1,9 @@
 # CI combines coverage from check and both Cell suites in coverage.out.
 # On main, octocov stores the report as an artifact for pull requests
 # to compare against.
+# Rendering the HTML report can exhaust the default 30 seconds before
+# octocov posts the comment or saves the report on main.
+timeout: 2min
 coverage:
   paths:
     - coverage.out
