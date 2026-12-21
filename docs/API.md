@@ -777,7 +777,10 @@ on a fresh Cell and the application suite in `tests/` for each adapter.
   recorded time across shards, where clock skew matters.
 - Each subscriber can hold one current grant per shard. Ack advances
   through the whole grant by default. Set `through_position` to the last
-  completed event to acknowledge only a prefix and release the suffix. If a worker disappears, another can pull the work after
+  completed event to acknowledge only a prefix and release the suffix.
+  Upgrade HTTP Cell servers before workers. An older server would ignore
+  `through_position` and advance past unfinished events.
+  If a worker disappears, another can pull the work after
   expiry. Renewals are bounded. A pause prevents new grants. Progress reads
   report the total, unacknowledged count, age of the oldest unread event
   and pause state.
