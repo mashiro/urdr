@@ -12,34 +12,11 @@ import (
 
 	tasksv1 "github.com/mashiro/urdr/examples/starter/gen/tasks/v1"
 	"github.com/mashiro/urdr/examples/starter/gen/tasks/v1/tasksv1connect"
+	"github.com/mashiro/urdr/run"
 	"github.com/mashiro/urdr/store/postgres/postgrestest"
 )
 
-func TestChooseBackend(t *testing.T) {
-	for _, name := range []string{"postgres", "foundationdb"} {
-		if o, err := chooseBackend(name); err != nil || o == nil {
-			t.Errorf("chooseBackend(%q) = %v, %v", name, o, err)
-		}
-	}
-	if o, err := chooseBackend("mysql"); err == nil || o != nil {
-		t.Errorf("chooseBackend(mysql) = %v, %v; want an error", o, err)
-	}
-}
-
-func TestParseUsers(t *testing.T) {
-	users, err := parseUsers("alice:a, bob:b")
-	if err != nil || len(users) != 2 || users["alice"] != "a" || users["bob"] != "b" {
-		t.Errorf("parseUsers = %v, %v", users, err)
-	}
-	for _, bad := range []string{"", "alice", "alice:", ":a"} {
-		if _, err := parseUsers(bad); err == nil {
-			t.Errorf("parseUsers(%q) succeeded", bad)
-		}
-	}
-}
-
 func TestRunPostgres(t *testing.T) {
-	t.Setenv("URDR_BACKEND", "postgres")
 	t.Setenv("DATABASE_URL", postgrestest.Pool(t).Config().ConnString())
 	exerciseRun(t)
 }
@@ -57,12 +34,13 @@ func exerciseRun(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("ADDR", addr)
+	t.Setenv("ADMIN_ADDR", "127.0.0.1:0")
 	t.Setenv("USERS", "alice:alice-token")
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
 	serving, stop := context.WithCancel(ctx)
 	done := make(chan error, 1)
-	go func() { done <- run(serving) }()
+	go func() { done <- run.Run(serving, config()); close(done) }()
 	defer func() {
 		stop()
 		select {
@@ -105,8 +83,9 @@ func exerciseRun(t *testing.T) {
 	if got.GetTask().GetTitle() != "Pack" || got.GetTask().GetOwner() != "alice" || got.GetVersion() != created.GetVersion() {
 		t.Errorf("GetTask = %v, want alice's Pack at version %d", got, created.GetVersion())
 	}
-	if _, err := client.ListTasks(ctx, tasksv1.ListTasksRequest_builder{}.Build()); connect.CodeOf(err) != connect.CodeUnimplemented {
-		t.Errorf("ListTasks: %v, want unimplemented", err)
+	list, err := client.ListTasks(ctx, tasksv1.ListTasksRequest_builder{}.Build())
+	if err != nil || len(list.GetTasks()) != 1 || list.GetTasks()[0].GetTaskId() != created.GetTaskId() || list.GetTasks()[0].GetTitle() != "Pack" {
+		t.Fatalf("ListTasks = %v, %v", list, err)
 	}
 }
 

@@ -14,6 +14,8 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/mashiro/urdr"
+	"github.com/mashiro/urdr/admin"
+	"github.com/mashiro/urdr/run"
 
 	tasksv1 "github.com/mashiro/urdr/examples/starter/gen/tasks/v1"
 	"github.com/mashiro/urdr/examples/starter/gen/tasks/v1/tasksv1connect"
@@ -148,10 +150,8 @@ type Server struct {
 
 var _ tasksv1connect.TaskServiceHandler = (*Server)(nil)
 
-// New wires the application on the store, with the App's options, and
-// creates its tables. app.Serve (or app.Handler) serves the Server with
-// tasksv1connect.ServeTaskService.
-func New(ctx context.Context, s urdr.Cell, opts ...urdr.Option) (*urdr.App, *Server, error) {
+// New registers the application and describes its servers.
+func New(s urdr.Cell, opts ...urdr.Option) (*urdr.App, run.Server) {
 	app := urdr.New(s, opts...)
 	tasks := urdr.NewStream[Task, *tasksv1.TaskEvent](app, "task")
 	// A reactor runs side effects in the background, at least once per
@@ -164,9 +164,6 @@ func New(ctx context.Context, s urdr.Cell, opts ...urdr.Option) (*urdr.App, *Ser
 			return nil
 		})
 
-	if err := app.Migrate(ctx); err != nil {
-		return nil, nil, err
-	}
 	server := &Server{
 		TaskServiceCommands: tasksv1.BindTaskServiceCommands(
 			tasksv1.NewTaskServiceCreateTaskCommand(tasks, Task.Create),
@@ -178,7 +175,10 @@ func New(ctx context.Context, s urdr.Cell, opts ...urdr.Option) (*urdr.App, *Ser
 		),
 		Tasks: tasks,
 	}
-	return app, server, nil
+	return app, run.Server{
+		Services: []urdr.ServeOption{tasksv1connect.ServeTaskService(server)},
+		Admin:    []urdr.AdminOption{urdr.AdminStreams(tasks), urdr.ServeReflection(), admin.Console("/")},
+	}
 }
 
 // ListTasks lists the user's tasks by id, a page at a time.

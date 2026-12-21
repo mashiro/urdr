@@ -59,13 +59,13 @@ func (b bearer) RoundTrip(r *http.Request) (*http.Response, error) {
 // clients sending a token.
 func serve(t *testing.T) func(token string) tasksv1connect.TaskServiceClient {
 	t.Helper()
-	app, server, err := tasks.New(t.Context(), postgrestest.Open(t, "task"))
-	if err != nil {
+	app, server := tasks.New(postgrestest.Open(t, "task"))
+	if err := app.Migrate(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	urdrtest.Run(t, app)
 	users := map[string]string{"alice": "alice-token", "bob": "bob-token"}
-	srv := httptest.NewServer(app.Handler(tasksv1connect.ServeTaskService(server), urdr.Middleware(tasks.Authenticate(users))))
+	srv := httptest.NewServer(app.Handler(append(server.Services, urdr.Middleware(tasks.Authenticate(users)))...))
 	t.Cleanup(srv.Close)
 	return func(token string) tasksv1connect.TaskServiceClient {
 		c := &http.Client{Transport: bearer{token, srv.Client().Transport}}

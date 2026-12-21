@@ -11,7 +11,7 @@ PostgreSQL: commands with ids and expected versions, a query from stream
 state, a task list with keyset pagination,
 a reactor, a bearer-token check setting the actor, handler tests and HTTP
 tests on `postgrestest.Open(t)`, and a server configured from environment
-variables (`DATABASE_URL`, `USERS`, `CORS_ORIGINS`, `ADMIN_ADDR`). It
+variables through [run.Config](#10-the-application--testing). It
 writes the buf workspace (§3) with urdr's protos in `third_party/proto`,
 `mise.toml` pinning Go, buf and golangci-lint, `.golangci.yml` enabling
 the `exhaustive` linter (§11), a README, and an `AGENTS.md` (with
@@ -640,6 +640,57 @@ urdr.ReactTo(fulfilment, orders, (*orderv1.OrderEvent).GetPlaced,
 
 ## 10. The application & Testing
 
+The [starter server](../examples/starter/cmd/server/main.go) passes
+`run.Main` its driver, stream types and a function that registers the
+application. The function takes a Cell and App options and returns an App
+and a `run.Server`. See [tasks.New](../examples/starter/tasks/tasks.go)
+for the service and admin options and [cart.New](../examples/cart/cart.go)
+for a local index restored by `AfterMigrate`.
+
+```go
+func main() {
+    run.Main(run.Config{
+        Drivers:      []run.Driver{postgres.Driver{MaxConns: 20}},
+        StreamTypes:  []string{"task"},
+        App:          tasks.New,
+        Authenticate: tasks.Authenticate,
+        CORS:         true,
+        Telemetry:    run.IfOTLP(otel.Startup("starter")),
+    })
+}
+```
+
+This snippet requires a database URL. The scaffold also supplies a local
+`DefaultURL`. The [runner](../run/env.go) reads these settings.
+
+| Environment variable | Default and use |
+| --- | --- |
+| `DATABASE_URL` | `Config.DefaultURL`, required if empty. The starter uses `postgres://postgres:urdr@127.0.0.1:55432/postgres?sslmode=disable`. |
+| `ADDR` | `:8080` for application requests. |
+| `ADMIN_ADDR` | `127.0.0.1:9090` when `Server.Admin` is non-nil. Keep it private. |
+| `USERS` | Required with `Authenticate`. Use comma-separated `user:token` pairs with distinct users and tokens. |
+| `CORS_ORIGINS` | With `CORS: true`, empty disables CORS. Supply comma-separated browser origins or `*` alone. |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | Empty disables a telemetry function wrapped with `run.IfOTLP`. The SDK reads its usual `OTEL_*` settings. |
+
+`run.Run(ctx, cfg)` returns errors and installs no signal handlers. It
+reports independent configuration errors together, starts optional
+telemetry, opens storage and calls `cfg.App(cell, opts...)`. Use
+`urdr.New(cell, opts...)` and leave both objects open. The runner calls
+`app.Migrate`, `app.Check`, optional `Server.AfterMigrate` and `app.Serve`
+in order. It closes the App and then the Cell, even on startup failure,
+and gives telemetry ten seconds to flush independently of cancellation.
+Cleanup errors join the original error. `run.Main` cancels on interrupt
+or SIGTERM and prints errors to stderr before exiting with status 1.
+
+The runner has no database or telemetry SDK dependency. Import
+`github.com/mashiro/urdr/otel` for `otel.Startup`, which instruments
+migration and RPCs with one SDK. The cart example always starts it and
+passes a pgx tracer to the PostgreSQL driver.
+
+### Manual startup
+
+To manage storage and the App separately, use the lower-level APIs.
+
 ```go
 cell, err := postgres.OpenCell(ctx, os.Getenv("DATABASE_URL"), []string{"cart"},
     postgres.WithShards(64),
@@ -734,6 +785,8 @@ need them — never in `urdr`, `store` or `publish`.
 | `github.com/mashiro/urdr/store` | Values shared by adapters including `StreamRef`, `Record`, `UniqueOp` and position helpers |
 | `github.com/mashiro/urdr/store/postgres` | PostgreSQL Cell (`pgx/v5`) with `OpenCell`, `NewCell`, `Option`, `WithShards`, `WithOutcomeRetention` |
 | `github.com/mashiro/urdr/store/foundationdb` | FoundationDB cluster client (`-tags=fdb`, cgo): `Open`, `OpenWithOptions`; its `Option`s build in every build |
+| `github.com/mashiro/urdr/run` | Application startup, signal handling and cleanup with `Main` and `Run` |
+| `github.com/mashiro/urdr/run/postgres`, `github.com/mashiro/urdr/run/foundationdb` | URL drivers |
 | `github.com/mashiro/urdr/backend` | Opening an App on a database chosen at startup: `Opener`, `Postgres`, `FoundationDB` |
 | `github.com/mashiro/urdr/store/postgres/postgrestest` | Isolated per-test PostgreSQL database helper: `Open`, `Pool`, `URL` |
 | `github.com/mashiro/urdr/celltest` | Cell contract suite (`Run`) |
@@ -1091,56 +1144,55 @@ Requests and records carry both `stream_type` and `stream_id`. See the
 
 ### Choosing a database at startup
 
-Package [`backend`](../backend) opens an App on a database the application
-chooses when it starts. `backend.Postgres` and `backend.FoundationDB` are
-configurations, and both are a `backend.Opener`:
+The [backend example](../examples/backend/cmd/server/main.go) serves the
+starter's full TaskService and admin console with either database. Import
+the drivers from `github.com/mashiro/urdr/run/postgres` and
+`github.com/mashiro/urdr/run/foundationdb`. Each implements `run.Driver`.
+Pass only the drivers the application needs.
 
 ```go
-type Opener interface {
-    Open(ctx context.Context, opts ...urdr.Option) (*urdr.App, error)
-    OpenCell(ctx context.Context) (urdr.Cell, error)
+cfg := run.Config{
+    Drivers:      []run.Driver{postgres.Driver{}, foundationdb.Driver{}},
+    StreamTypes:  []string{"task"},
+    App:          tasks.New,
+    Authenticate: tasks.Authenticate,
+    CORS:         true,
 }
+return run.Run(ctx, cfg)
 ```
 
-The [server example](../examples/backend/cmd/server/main.go) chooses with
-a switch. The same handlers run on both databases.
+Select the database with one URL. Set `USERS` and run one of the
+servers from the repository root.
 
-```go
-func chooseBackend(name string) (backend.Opener, error) {
-    switch name {
-    case "postgres":
-        return backend.Postgres{
-            ConnString: os.Getenv("DATABASE_URL"),
-            StreamTypes: []string{"task"},
-            Options:    []postgres.Option{postgres.WithOutcomeRetention(retention)},
-        }, nil
-    case "foundationdb":
-        domain := cmp.Or(os.Getenv("FDB_DOMAIN"), "tasks")
-        return backend.FoundationDB{
-            ClusterFile: os.Getenv("FDB_CLUSTER_FILE"),
-            Domain:      domain, Source: domain, Shards: 2,
-            StreamTypes: []string{"task"},
-            Options:     []foundationdb.Option{foundationdb.WithOutcomeRetention(retention)},
-        }, nil
-    }
-    return nil, fmt.Errorf("URDR_BACKEND %q: want postgres or foundationdb", name)
-}
-
-func run(ctx context.Context) (err error) {
-    opener, err := chooseBackend(cmp.Or(os.Getenv("URDR_BACKEND"), "postgres"))
-    if err != nil {
-        return err
-    }
-    app, err := opener.Open(ctx)
-    if err != nil {
-        return err
-    }
-    defer func() { err = errors.Join(err, app.Close()) }()
-    // Register streams, commands and observers; then Migrate, Check and Serve.
-}
+```sh
+export USERS=alice:dev-token
+DATABASE_URL='postgres://postgres:urdr@127.0.0.1:55432/postgres?sslmode=disable' go run ./examples/backend/cmd/server
+DATABASE_URL='fdb://tasks?source=tasks&shards=2&cluster_file=/etc/foundationdb/fdb.cluster' go run -tags=fdb ./examples/backend/cmd/server
 ```
 
-Both types exist in every build, so the file needs no build tag.
+- `postgres://` and `postgresql://` use pgxpool. The URL's
+  `pool_max_conns` overrides `Driver.MaxConns`. Zero uses pgxpool's default.
+  The starter sets 20 so workers and requests can share the pool.
+- `fdb://domain?source=identity&shards=count` requires an explicit
+  source and shard count (1–256). Omit `cluster_file` for the native
+  client's default. URL-encode query values. Unknown, empty or repeated
+  settings fail validation. Reopen a domain with its original source,
+  shard count and stream types. Never reuse that source for another log.
+  A valid URL on a build without `-tags=fdb` returns an error wrapping
+  `errors.ErrUnsupported`. Tagged builds need the [native client](FOUNDATIONDB.md).
+- Use each driver's `Options` field for store options. The example sets
+  seven-day command outcome retention on both drivers. Changing URLs
+  selects storage and does not move any data.
+
+### Opening storage directly
+
+Package [`backend`](../backend) accepts typed settings without environment
+selection or a server lifecycle. Both `backend.Postgres` and
+`backend.FoundationDB` implement `backend.Opener`. Its `Open` method
+returns an App owning its storage. `OpenCell` is useful in a storage
+server such as `urdr server`.
+
+Both types exist in every build.
 `FoundationDB.Open` needs a binary built with `-tags=fdb`, cgo and the
 [native client](FOUNDATIONDB.md). In any other build it returns an error
 wrapping `errors.ErrUnsupported`, which `errors.Is` detects. A build

@@ -3,10 +3,12 @@
 package main
 
 import (
+	"net/url"
 	"os"
 	"testing"
 
 	"github.com/mashiro/urdr"
+	"github.com/mashiro/urdr/run/foundationdb"
 )
 
 func TestRunFoundationDB(t *testing.T) {
@@ -14,8 +16,28 @@ func TestRunFoundationDB(t *testing.T) {
 	if file == "" {
 		t.Skip("set URDR_TEST_FDB_CLUSTER_FILE to a disposable cluster file")
 	}
-	t.Setenv("URDR_BACKEND", "foundationdb")
-	t.Setenv("FDB_CLUSTER_FILE", file)
-	t.Setenv("FDB_DOMAIN", urdr.NewID())
+	domain, source := urdr.NewID(), urdr.NewID()
+	raw := "fdb://" + domain + "?source=" + source + "&shards=2&cluster_file=" + url.QueryEscape(file)
+	t.Setenv("DATABASE_URL", raw)
 	exerciseRun(t)
+
+	// The URL must preserve the binding, including a source distinct from the domain.
+	for _, binding := range []struct{ source, shards string }{{source, "3"}, {domain, "2"}} {
+		u, err := url.Parse(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		q := u.Query()
+		q.Set("source", binding.source)
+		q.Set("shards", binding.shards)
+		u.RawQuery = q.Encode()
+		open, err := (foundationdb.Driver{}).ParseURL(u)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cell, err := open(t.Context(), []string{"task"}); err == nil {
+			_ = cell.Close()
+			t.Fatalf("accepted incompatible binding %+v", binding)
+		}
+	}
 }
