@@ -420,7 +420,7 @@ export type Progress = Message<"urdr.v1.Progress"> & {
   name: string;
 
   /**
-   * Total events passed across all shards.
+   * How many events are stored across all shards, passed or not.
    *
    * @generated from field: uint64 total_events = 2;
    */

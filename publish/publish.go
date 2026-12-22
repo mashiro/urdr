@@ -37,8 +37,8 @@ type Publisher interface {
 
 // Message is one event to publish.
 type Message struct {
-	// ID identifies the event among the events of its application: its
-	// position in decimal. The same event has the same ID each time it is
+	// ID identifies the event: its opaque position, which has no order. The
+	// same event has the same ID each time it is
 	// published, so a consumer that has handled an ID passes it by.
 	ID string
 	// Key is the event's stream, as "<stream type>-<stream id>"

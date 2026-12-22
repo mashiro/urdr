@@ -14,25 +14,32 @@ import (
 
 // Status summarizes the lag, failures, pauses, and overdue schedules of an App.
 type Status struct {
+	// Reactors holds relays too.
 	Reactors []Progress
-	Overdue  int
+	// Overdue counts the scheduled commands that are due and have not run.
+	Overdue int
 }
 
-// Progress summarizes a reactor or relay
-// across all shards.
+// Progress summarizes a reactor or relay across all shards.
 type Progress struct {
-	Source      string // Database identity for cluster progress.
-	Name        string
+	Source string // Database identity for cluster progress.
+	Name   string
+	// TotalEvents is how many events are stored, and Behind how many of them
+	// the reactor has not passed. Lag is the age of the oldest of those.
 	TotalEvents uint64
 	Behind      uint64
 	Lag         time.Duration
-	Skipped     int
-	Err         error
-	Failing     string
-	Since       time.Time
-	UpdatedAt   time.Time
-	Stopped     bool
-	Paused      bool
+	// Skipped is how many events it gave up on.
+	Skipped int
+	// Err is the error it is retrying, on the event at the position Failing,
+	// since Since and last recorded at UpdatedAt. All are zero when it runs
+	// fine.
+	Err       error
+	Failing   string
+	Since     time.Time
+	UpdatedAt time.Time
+	Stopped   bool
+	Paused    bool
 	// HandlerVersion is the version that receives events (WithHandlerVersion).
 	HandlerVersion uint64
 }

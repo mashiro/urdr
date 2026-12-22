@@ -1513,7 +1513,7 @@ type Progress_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
 	Name string
-	// Total events passed across all shards.
+	// How many events are stored across all shards, passed or not.
 	TotalEvents uint64
 	// The events it has not passed yet, and how long ago the oldest of them
 	// was stored.

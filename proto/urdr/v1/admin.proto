@@ -183,7 +183,7 @@ message ActivityCount {
 // How far a reactor is.
 message Progress {
   string name = 1;
-  // Total events passed across all shards.
+  // How many events are stored across all shards, passed or not.
   uint64 total_events = 2;
   // The events it has not passed yet, and how long ago the oldest of them
   // was stored.

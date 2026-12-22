@@ -63,8 +63,10 @@ export type StreamOptions = Message<"urdr.v1.StreamOptions"> & {
   } | {
     /**
      * Only a stream that has no events: any other is AlreadyExists
-     * (urdr.WithNewStream). An empty id makes a new one (urdr.WithNewID). Not
-     * with an expected_version, which a new stream cannot have.
+     * (urdr.WithNewStream). An empty id makes a new one (urdr.WithNewID),
+     * which the response answers with; the request the handler gets still
+     * has the empty id. Not with an expected_version, which a new stream
+     * cannot have.
      *
      * @generated from field: bool new = 2;
      */
@@ -72,7 +74,7 @@ export type StreamOptions = Message<"urdr.v1.StreamOptions"> & {
     case: "new";
   } | {
     /**
-     * Any stream, and an empty id makes a new one (urdr.WithNewID).
+     * Any stream, and an empty id makes a new one, as with new.
      *
      * @generated from field: bool new_if_empty = 3;
      */
@@ -108,7 +110,10 @@ export const query: GenExtension<MethodOptions, boolean> = /*@__PURE__*/
 /**
  * Marks a message as a stream type's event union (one oneof holding every
  * event), for protoc-gen-urdr to write a method on each event wrapping it
- * in the union, and what stream_type adds.
+ * in the union, and what stream_type adds. The events need no field for
+ * the stream's id, their version or their time: urdr stores these with each
+ * event and hands them to the reader beside it (urdr.Envelope, and
+ * urdr.v1.Event for other services).
  *
  * @generated from extension: urdr.v1.EventsOptions events = 369840;
  */
