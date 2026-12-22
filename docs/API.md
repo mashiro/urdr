@@ -789,11 +789,9 @@ ADDR=127.0.0.1:8080
 
 - A variable set in the environment wins. One set to nothing counts as set
   and gets its default.
-- Each line is `KEY=value`. A `#` at the start of a line or after a space
-  begins a comment. Quote a value to keep spaces around it or such a `#`
-  in it.
-- Values are not expanded or unescaped: `$` and `\` stand for themselves.
-- A malformed line stops startup. The error names the line, not its text.
+- [godotenv](https://github.com/joho/godotenv) reads the file. Put a value
+  with a `$` in single quotes, or it may be expanded as a variable.
+- A malformed file stops startup. The error does not show its text.
 - `Run` sets the variables in the process's environment, so `Config`'s
   functions can read the application's own settings there. Code in `main`
   before `Run` does not see them.

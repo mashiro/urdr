@@ -7,9 +7,10 @@ import (
 	"io/fs"
 	"net"
 	"os"
-	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/joho/godotenv"
 )
 
 // environment is what Run reads from the environment variables.
@@ -78,9 +79,11 @@ func loadDotEnv() error {
 	if err != nil {
 		return err
 	}
-	vars, err := parseEnv(string(text))
-	if err != nil {
-		return fmt.Errorf(".env: %w", err)
+	vars, err := godotenv.UnmarshalBytes(text)
+	// godotenv gives a line without = an empty name, and quotes the text in
+	// its errors, which may be a secret.
+	if _, unnamed := vars[""]; err != nil || unnamed {
+		return errors.New(".env: malformed; expected lines of KEY=value")
 	}
 	for key, value := range vars {
 		if _, ok := os.LookupEnv(key); ok {
@@ -91,50 +94,4 @@ func loadDotEnv() error {
 		}
 	}
 	return nil
-}
-
-var envKey = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
-
-// parseEnv parses lines of KEY=value. A # begins a comment at the start of
-// a line or after a space. Quotes, single or double, keep spaces and #.
-// Nothing is expanded or unescaped, so a URL or password is written as it
-// is. Errors name the line but never its text, which may be a secret.
-func parseEnv(text string) (map[string]string, error) {
-	vars := map[string]string{}
-	n := 0
-	for line := range strings.Lines(strings.TrimPrefix(text, "\ufeff")) {
-		n++
-		line = strings.TrimSpace(line)
-		if line == "" || line[0] == '#' {
-			continue
-		}
-		key, value, ok := strings.Cut(strings.TrimPrefix(line, "export "), "=")
-		key = strings.TrimSpace(key)
-		if !ok || !envKey.MatchString(key) || strings.Contains(value, "\x00") {
-			return nil, fmt.Errorf("line %d: expected KEY=value", n)
-		}
-		value, ok = envValue(value)
-		if !ok {
-			return nil, fmt.Errorf("line %d: %s has an unclosed quote or text after it", n, key)
-		}
-		vars[key] = value
-	}
-	return vars, nil
-}
-
-// envValue removes a value's quotes and trailing comment.
-func envValue(s string) (string, bool) {
-	trimmed := strings.TrimSpace(s)
-	if trimmed != "" && (trimmed[0] == '"' || trimmed[0] == '\'') {
-		value, rest, ok := strings.Cut(trimmed[1:], trimmed[:1])
-		rest = strings.TrimSpace(rest)
-		return value, ok && (rest == "" || rest[0] == '#')
-	}
-	for i := 1; i < len(s); i++ {
-		if s[i] == '#' && (s[i-1] == ' ' || s[i-1] == '\t') {
-			s = s[:i]
-			break
-		}
-	}
-	return strings.TrimSpace(s), true
 }
