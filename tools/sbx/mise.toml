@@ -1,0 +1,14 @@
+# `mise bootstrap` here also installs the tools in the repository's mise.toml.
+[bootstrap.packages]
+"apt:g++" = "latest"
+"apt:gcc" = "latest"
+"apt:libc6-dev" = "latest"
+
+[tasks.bootstrap]
+description = "Installs the FoundationDB client and makes this checkout's tools the default"
+dir = "{{config_root}}/../.."
+run = [
+    "sudo scripts/install-fdb-client",
+    # Some tasks run npm in a temporary directory, where no mise.toml applies.
+    'mkdir -p ~/.config/mise && ln -sfn "$PWD/mise.toml" ~/.config/mise/config.toml',
+]
