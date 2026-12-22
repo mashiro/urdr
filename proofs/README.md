@@ -4,18 +4,18 @@
 and CI run it too. mise installs the pinned Java and TLC on the first run.
 
 Each model covers a protocol whose steps interleave between processes.
-The table names the Go code that takes each step and the tests that run
-the real code. The task fails when one of those functions no longer
-exists. Change the model in the same change as the protocol.
+The table names the Go code that takes each step, by package directory
+(`urdr` is the root), and the tests that run the real code. The task fails
+when one of those functions no longer exists there. Change the model in the same change as the protocol.
 
 | Model | Protocol | Go code | Tests |
 | --- | --- | --- | --- |
-| [Decisions](Decisions.tla) | Two clients decide on one stream, conflict, retry and recover a lost reply. | `executeRemote`, `CommitAtomic`, `LookupDecision` | `FuzzCommands`, `TestConcurrentReplay` |
-| [Grants](Grants.tla) | Workers lease, handle and acknowledge a shard across an expired lease, a partial acknowledgement, a pause and a new handler version. | `PullDelivery`, `Ack`, `PauseSubscriber`, `SetHandlerVersion`, `deliverCell` | `FuzzDelivery`, `FuzzPostgresCell`, `FuzzFoundationDBCell` |
-| [Checkpoint](Checkpoint.tla) | A client of the event service saves its cursor after it handled an event, and restarts. | `follow` | `TestASubscriberHandlesEachEventAndKeepsItsPlace`, `TestASubscriberNamingAShardTwiceReceivesItsEventsOnce` |
-| [Cells](Cells.tla) | Two FoundationDB databases bind their sources. Workers copy events to SQL before they acknowledge them. | `copyAndAdvance`, `Save` | `TestCells`, `TestRecovery`, `TestSourceScope` |
-| [Stamps](Stamps.tla) | FoundationDB transactions commit decisions in groups, and a reader resumes between events of one transaction. | `commitPacket`, `commitStampedGroup`, `stampedPage` | `TestPacket`, `TestBlockPositions`, `TestPacketWidth`, `TestRecovery` |
-| [Domain](Domain.tla) | Streams of two types share an ID and a command ID in one domain. | `Shard`, `streamKey` | `TestDomain`, `TestTypedPacket`, `TestDecisionIndexNeedsEveryDecision` |
+| [Decisions](Decisions.tla) | Two clients decide on one stream, conflict, retry and recover a lost reply. | `urdr.executeRemote`, `store/postgres.CommitAtomic`, `store/postgres.LookupDecision`, `store/foundationdb.CommitAtomic`, `store/foundationdb.LookupDecision` | `FuzzCommands`, `TestConcurrentReplay` |
+| [Grants](Grants.tla) | Workers lease, handle and acknowledge a shard across an expired lease, a partial acknowledgement, a pause and a new handler version. | `urdr.deliverCell`, `store/postgres.PullDelivery`, `store/postgres.Ack`, `store/postgres.PauseSubscriber`, `store/postgres.SetHandlerVersion`, `store/foundationdb.PullDelivery`, `store/foundationdb.Ack`, `store/foundationdb.PauseSubscriber`, `store/foundationdb.SetHandlerVersion` | `FuzzDelivery`, `FuzzPostgresCell`, `FuzzFoundationDBCell` |
+| [Checkpoint](Checkpoint.tla) | A client of the event service saves its cursor after it handled an event, and restarts. | `subscriber.follow` | `TestASubscriberHandlesEachEventAndKeepsItsPlace`, `TestASubscriberNamingAShardTwiceReceivesItsEventsOnce` |
+| [Cells](Cells.tla) | Two FoundationDB databases bind their sources. Workers copy events to SQL before they acknowledge them. | `store/foundationdb.copyAndAdvance`, `store/foundationdb/internal/history.Save` | `TestCells`, `TestRecovery`, `TestSourceScope` |
+| [Stamps](Stamps.tla) | FoundationDB transactions commit decisions in groups, and a reader resumes between events of one transaction. | `store/foundationdb.commitPacket`, `store/foundationdb.commitStampedGroup`, `store/foundationdb.stampedPage` | `TestPacket`, `TestBlockPositions`, `TestPacketWidth`, `TestRecovery` |
+| [Domain](Domain.tla) | Streams of two types share an ID and a command ID in one domain. | `store.Shard`, `store/foundationdb.streamKey` | `TestDomain`, `TestTypedPacket`, `TestDecisionIndexNeedsEveryDecision` |
 
 [cases](cases) lists every configuration with its expected result. `pass`
 means that no reachable state breaks an invariant. The others inject a

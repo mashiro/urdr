@@ -7,7 +7,9 @@ cd "${MISE_PROJECT_ROOT:-$(git rev-parse --show-toplevel)}/proofs"
 # check runs one line of the case list and compares TLC's verdict.
 check() {
     local name=$1 expected=$2 log=$out/$1.log status=0
-    java -XX:+UseSerialGC -Xmx256m -cp "$jar" tlc2.TLC -workers 1 \
+    # TLC unpacks its standard modules here and deletes them on exit.
+    mkdir "$out/$name.tmp"
+    java -Djava.io.tmpdir="$out/$name.tmp" -XX:+UseSerialGC -Xmx256m -cp "$jar" tlc2.TLC -workers 1 \
         -metadir "$out/$name" -config "$name.cfg" "${name%%-*}.tla" >"$log" 2>&1 || status=$?
     if [[ $expected == pass ]]; then
         [[ $status -eq 0 ]] && grep -q 'No error has been found' "$log"
@@ -28,12 +30,18 @@ diff <(cut -d ' ' -f 1 cases) <(printf '%s\n' *.cfg | sed 's/\.cfg$//' | LC_ALL=
 # The README names the Go code that each model describes. Fail when that
 # code is renamed or deleted, so that somebody looks at the model again.
 missing=0
-while IFS= read -r name; do
-    if ! git grep --untracked -qE "^func (\([^)]*\) )?$name[[(]" -- '../*.go'; then
-        echo "proofs/README.md names $name, which no Go file declares" >&2
+while IFS= read -r ref; do
+    dir=${ref%.*} name=${ref##*.}
+    case $ref in
+        Test* | Fuzz*) files=(':(top,glob)**/*_test.go') ;;
+        urdr.*) files=(':(top,glob)*.go' ':(top,exclude,glob)**/*_test.go') ;;
+        *) files=(":(top,glob)$dir/*.go" ':(top,exclude,glob)**/*_test.go') ;;
+    esac
+    if ! git grep --untracked -qE "^func (\([^)]*\) )?$name[[(]" -- "${files[@]}"; then
+        echo "proofs/README.md names $ref, which no Go file there declares" >&2
         missing=1
     fi
-done < <(sed -n '/^| Model/,/^$/p' README.md | grep -oE '`[A-Za-z0-9]+`' | tr -d '`' | sort -u)
+done < <(sed -n '/^| Model/,/^$/p' README.md | grep -oE '`[A-Za-z0-9./]+`' | tr -d '`' | sort -u)
 if [[ $missing -ne 0 ]]; then exit 1; fi
 
 out=$(mktemp -d "${TMPDIR:-/tmp}/urdr-proofs-XXXXXXXX")
