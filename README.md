@@ -139,6 +139,8 @@ reads `mise.lock` on Linux and macOS (x64 and arm64). CI uses `--locked`. After
 changing `mise.toml`, run `mise lock` and commit the updated lockfile.
 Use `mise lock --bump github:mashiro/otelop` to update otelop to the
 latest release. Docker Compose manages the databases in `compose.yaml`.
+[tools/sbx](tools/sbx/README.md) describes an optional Docker Sandbox, a
+Linux environment with these tools and its own Docker Engine.
 
 ```sh
 mise run check          # lint, generated code, console check, and default tests
