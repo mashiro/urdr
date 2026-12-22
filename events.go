@@ -397,7 +397,7 @@ func (s *EventService) deliver(ctx context.Context, stream urdrv1connect.EventSe
 		links = append(links, trace.Link{SpanContext: sc})
 	}
 	_, span := s.app.telemetry.tracer.Start(ctx, "urdr.deliver "+r.Stream.Type, trace.WithSpanKind(trace.SpanKindProducer),
-		trace.WithLinks(links...), trace.WithAttributes(streamAttr(r.Stream.String()), eventAttr(r), eventKeyAttr(r.Position())))
+		trace.WithLinks(links...), trace.WithAttributes(streamAttr(r.Stream.String()), eventAttr(r), positionAttr(r.Position())))
 	defer func() {
 		if err != nil {
 			fail(span, err)

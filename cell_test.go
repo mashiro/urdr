@@ -202,8 +202,8 @@ func cellOperators(t *testing.T, c urdr.Cell) {
 	if len(seen) != 1 || <-seen != second {
 		t.Fatal("new subscriber started at wrong position")
 	}
-	event, err := ops.GetEvent(ctx, v.GetEventRequest_builder{EventKey: first}.Build())
-	if err != nil || event.GetEvent().GetEvent().GetEventKey() != first {
+	event, err := ops.GetEvent(ctx, v.GetEventRequest_builder{Position: first}.Build())
+	if err != nil || event.GetEvent().GetEvent().GetPosition() != first {
 		t.Fatal(event, err)
 	}
 	activity, err := ops.GetActivity(ctx, &v.GetActivityRequest{})
@@ -216,7 +216,7 @@ func cellOperators(t *testing.T, c urdr.Cell) {
 	}
 	defer func() { _ = watch.Close() }()
 	latest, err := watch.Receive()
-	if err != nil || latest.GetEvent().GetEvent().GetEventKey() != second {
+	if err != nil || latest.GetEvent().GetEvent().GetPosition() != second {
 		t.Fatal(latest, err)
 	}
 	if checkpoint, err := watch.Receive(); err != nil || checkpoint.GetCursor() != latest.GetCursor() {
@@ -224,7 +224,7 @@ func cellOperators(t *testing.T, c urdr.Cell) {
 	}
 	third := add("three")
 	next, err := watch.Receive()
-	if err != nil || next.GetEvent().GetEvent().GetEventKey() != third {
+	if err != nil || next.GetEvent().GetEvent().GetPosition() != third {
 		t.Fatal(next, err)
 	}
 	server := httptest.NewServer(app.Handler(urdr.ServeEvents(stream)))
@@ -236,7 +236,7 @@ func cellOperators(t *testing.T, c urdr.Cell) {
 	}
 	defer func() { _ = sub.Close() }()
 	published, err := sub.Receive()
-	if err != nil || published.GetEvent().GetEventKey() != third {
+	if err != nil || published.GetEvent().GetPosition() != third {
 		t.Fatal(published, err)
 	}
 }

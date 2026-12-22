@@ -238,7 +238,7 @@
 						<Table.Row>
 							<Table.Head class="w-8 ps-4"><span class="sr-only">Show</span></Table.Head>
 							<Table.Head class="text-end">Version</Table.Head>
-							<Table.Head class="text-end"><Term term="eventKey">Event key</Term></Table.Head>
+							<Table.Head class="text-end"><Term term="position">Position</Term></Table.Head>
 							<Table.Head>Recorded</Table.Head>
 							<Table.Head>Event</Table.Head>
 							<Table.Head>Command</Table.Head>
@@ -246,26 +246,26 @@
 						</Table.Row>
 					</Table.Header>
 					<Table.Body>
-						{#each events as a (a.event?.eventKey)}
+						{#each events as a (a.event?.position)}
 							{@const e = a.event}
 							{#if e}
 								<Table.Row
-									data-state={open === e.eventKey ? 'selected' : undefined}
+									data-state={open === e.position ? 'selected' : undefined}
 									class="cursor-pointer"
-									onclick={() => (open = open === e.eventKey ? undefined : e.eventKey)}
+									onclick={() => (open = open === e.position ? undefined : e.position)}
 								>
 									<Table.Cell class="ps-4">
 										<Button
 											variant="ghost"
 											size="icon-sm"
-											aria-expanded={open === e.eventKey}
+											aria-expanded={open === e.position}
 											aria-label="Show the event"
 										>
-											<ChevronRightIcon class={open === e.eventKey ? 'rotate-90 transition-transform' : 'transition-transform'} />
+											<ChevronRightIcon class={open === e.position ? 'rotate-90 transition-transform' : 'transition-transform'} />
 										</Button>
 									</Table.Cell>
 									<Table.Cell class="text-end font-mono tabular-nums">{count(e.version)}</Table.Cell>
-									<Table.Cell class="text-end font-mono tabular-nums">{e.eventKey}</Table.Cell>
+									<Table.Cell class="text-end font-mono tabular-nums">{e.position}</Table.Cell>
 									<Table.Cell>{clock(e.recordedAt)}</Table.Cell>
 									<Table.Cell>
 										{#if eventCase(a.json)}<CaseBadge name={eventCase(a.json) ?? ''} streamType={e.streamType} />{:else}<Badge variant="outline">unknown</Badge>{/if}
@@ -273,7 +273,7 @@
 									<Table.Cell class="font-mono">{e.metadata?.command || '–'}</Table.Cell>
 									<Table.Cell class="pe-4">{e.metadata?.actor || '–'}</Table.Cell>
 								</Table.Row>
-								{#if open === e.eventKey}
+								{#if open === e.position}
 									<Table.Row data-state="selected" class="hover:bg-muted">
 										<Table.Cell colspan={7} class="px-4 pt-0 pb-4 whitespace-normal">
 											<div class="bg-background rounded-lg border p-4"><EventDetail event={a} stream={false} /></div>

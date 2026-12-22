@@ -69,7 +69,7 @@ func (c *cli) handlerVersion(ctx context.Context, cmd *ucli.Command) error {
 func (c *cli) skip(ctx context.Context, cmd *ucli.Command) error {
 	_, err := c.admin().SkipFailedEvent(ctx, urdrv1.SkipFailedEventRequest_builder{
 		Name:     cmd.StringArg("name"),
-		EventKey: cmd.String("event"),
+		Position: cmd.String("event"),
 	}.Build())
 	return err
 }
@@ -82,9 +82,9 @@ func (c *cli) skipped(ctx context.Context, cmd *ucli.Command) error {
 	if c.json {
 		return c.printJSON(res, protojson.MarshalOptions{})
 	}
-	w := c.table("EVENT_KEY", "RECORDED_AT", "ERROR")
+	w := c.table("POSITION", "RECORDED_AT", "ERROR")
 	for _, e := range res.GetEvents() {
-		row(w, e.GetEventKey(), e.GetRecordedAt().AsTime().Format(time.RFC3339Nano), e.GetError())
+		row(w, e.GetPosition(), e.GetRecordedAt().AsTime().Format(time.RFC3339Nano), e.GetError())
 	}
 	return w.Flush()
 }
@@ -116,7 +116,7 @@ func (c *cli) unschedule(ctx context.Context, cmd *ucli.Command) error {
 func (c *cli) retry(ctx context.Context, cmd *ucli.Command) error {
 	res, err := c.admin().RetrySkippedEvent(ctx, urdrv1.RetrySkippedEventRequest_builder{
 		Name:     cmd.StringArg("name"),
-		EventKey: cmd.StringArg("event-key"),
+		Position: cmd.StringArg("position"),
 	}.Build())
 	if err != nil {
 		return err
@@ -251,7 +251,7 @@ func (c *cli) read(ctx context.Context, cmd *ucli.Command) error {
 }
 
 func (c *cli) event(ctx context.Context, cmd *ucli.Command) error {
-	res, err := c.admin().GetEvent(ctx, urdrv1.GetEventRequest_builder{EventKey: cmd.StringArg("event-key")}.Build())
+	res, err := c.admin().GetEvent(ctx, urdrv1.GetEventRequest_builder{Position: cmd.StringArg("position")}.Build())
 	if err != nil {
 		return err
 	}
@@ -263,11 +263,11 @@ func (c *cli) event(ctx context.Context, cmd *ucli.Command) error {
 
 // eventTable prints the events as a table.
 func (c *cli) eventTable(events []*urdrv1.AdminEvent) error {
-	w := c.table("STREAM", "VERSION", "EVENT_KEY", "RECORDED_AT", "COMMAND", "ACTOR", "EVENT")
+	w := c.table("STREAM", "VERSION", "POSITION", "RECORDED_AT", "COMMAND", "ACTOR", "EVENT")
 	for _, ae := range events {
 		e := ae.GetEvent()
 		md := e.GetMetadata()
-		row(w, e.GetStreamType()+"-"+e.GetStreamId(), e.GetVersion(), e.GetEventKey(), e.GetRecordedAt().AsTime().Format(time.RFC3339Nano),
+		row(w, e.GetStreamType()+"-"+e.GetStreamId(), e.GetVersion(), e.GetPosition(), e.GetRecordedAt().AsTime().Format(time.RFC3339Nano),
 			md.GetCommand(), md.GetActor(), eventText(ae))
 	}
 	return w.Flush()
@@ -285,11 +285,11 @@ func (c *cli) requests(ctx context.Context, cmd *ucli.Command) error {
 	if c.json {
 		return c.printJSON(res, protojson.MarshalOptions{})
 	}
-	w := c.table("ID", "KIND", "NAME", "EVENT_KEY", "STATE", "ACTOR", "REQUESTED_AT", "FINISHED_AT", "ERROR")
+	w := c.table("ID", "KIND", "NAME", "POSITION", "STATE", "ACTOR", "REQUESTED_AT", "FINISHED_AT", "ERROR")
 	for _, r := range res.GetRequests() {
 		kind := strings.ToLower(strings.TrimPrefix(r.GetKind().String(), "REQUEST_KIND_"))
 		state := strings.ToLower(strings.TrimPrefix(r.GetState().String(), "REQUEST_STATE_"))
-		row(w, r.GetId(), kind, r.GetName(), r.GetEventKey(), state, r.GetActor(), timeText(r.GetRequestedAt()), timeText(r.GetFinishedAt()), r.GetError())
+		row(w, r.GetId(), kind, r.GetName(), r.GetPosition(), state, r.GetActor(), timeText(r.GetRequestedAt()), timeText(r.GetFinishedAt()), r.GetError())
 	}
 	return w.Flush()
 }

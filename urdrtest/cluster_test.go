@@ -289,7 +289,7 @@ func TestClusterCrossCellSagaAndRelay(t *testing.T) {
 	}
 	remoteMu.Unlock()
 
-	// Verify broker relay published all 3 source events with scoped positions as Message.ID and EventKey.
+	// Verify broker relay published all 3 source events with scoped positions as Message.ID and Event.position.
 	msgs := pub.snapshot()
 	if len(msgs) != 3 {
 		t.Fatalf("published %d messages, want 3", len(msgs))
@@ -301,7 +301,7 @@ func TestClusterCrossCellSagaAndRelay(t *testing.T) {
 	if err := proto.Unmarshal(msgs[0].Value, &ev); err != nil {
 		t.Fatalf("unmarshal published event = %v", err)
 	}
-	if ev.GetEventKey() != resOK.Token || ev.GetStreamId() != "ok-1" {
-		t.Fatalf("published Event = key=%q stream=%q, want %q ok-1", ev.GetEventKey(), ev.GetStreamId(), resOK.Token)
+	if ev.GetPosition() != resOK.Token || ev.GetStreamId() != "ok-1" {
+		t.Fatalf("published Event = key=%q stream=%q, want %q ok-1", ev.GetPosition(), ev.GetStreamId(), resOK.Token)
 	}
 }

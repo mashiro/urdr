@@ -346,7 +346,7 @@ func TestADeliveredEventLinksToTheCommandThatAppendedIt(t *testing.T) {
 	if delivery.SpanKind() != trace.SpanKindProducer {
 		t.Errorf("delivery span kind = %v, want producer", delivery.SpanKind())
 	}
-	if attr(delivery, "urdr.event_key").AsString() != res.Token {
+	if attr(delivery, "urdr.position").AsString() != res.Token {
 		t.Errorf("delivery attributes = %v", delivery.Attributes())
 	}
 	links := delivery.Links()

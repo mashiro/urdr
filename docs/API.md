@@ -680,7 +680,7 @@ urdr.ReactTo(fulfilment, orders, (*orderv1.OrderEvent).GetPlaced,
   - Subscribers pass an opaque `string cursor` (empty starts from the
     beginning) and optional `repeated uint32 shards` to fan out across
     consumer workers.
-  - Each `SubscribeResponse` carries either an `event` (with `event_key`)
+  - Each `SubscribeResponse` carries either an `event` (with `position`)
     or a checkpoint, plus an updated opaque `cursor`.
 - **Go client (`subscriber`)**:
   ```go
@@ -698,7 +698,7 @@ urdr.ReactTo(fulfilment, orders, (*orderv1.OrderEvent).GetPlaced,
   streams to Kafka (`publish/kafka`) or Redis Streams (`publish/redis`)
   using sharded workers (`WithWorkers`, `WithGiveUpAfter`,
   `WithStart`, `WithHandlerVersion`). Each `publish.Message` carries `Key`
-  (`"<type>-<id>"`), `ID` (source-scoped `event_key`), `Value`
+  (`"<type>-<id>"`), `ID` (the event's position), `Value`
   (serialized `urdr.v1.Event`, which names the stream too), and headers (`urdr-stream-type`,
   `urdr-event`, `traceparent`).
 
@@ -719,7 +719,7 @@ urdr.ReactTo(fulfilment, orders, (*orderv1.OrderEvent).GetPlaced,
 ## 9. Telemetry, Status, and Administration
 
 - **OpenTelemetry**: pass `urdr.WithExtensions(otel.New(otel.WithServiceName("cart")))`
-  to emit traces (with `urdr.event_key`, `urdr.token`, `urdr.stream`,
+  to emit traces (with `urdr.position`, `urdr.token`, `urdr.stream`,
   `urdr.version`), metrics, and OTLP logs. A process without an `App`, such
   as a gateway that only routes requests, sets up the same SDK with
   `stop, err := otel.Start(ctx, otel.WithServiceName("gateway"))`.
@@ -1519,7 +1519,7 @@ deduplicate by `Delivery.Position`.
 
 ### Position scope
 
-Command tokens, subscription cursors, and exported event keys contain a persistent
+Command tokens, subscription cursors, and event positions contain a persistent
 database source ID. `Await` and subscriptions reject another database's position
 with `InvalidArgument`. Positions are opaque to applications, including failure
 positions. Local store rows and SQL spans still use shard/sequence coordinates.

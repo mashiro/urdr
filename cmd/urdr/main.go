@@ -22,12 +22,12 @@
 //	resume <name>                   resumes a paused reactor
 //	skip <name>                     gives up on the event a reactor fails on (at --event, if given), and goes on after it
 //	skipped <name>                  lists the events a reactor gave up on
-//	retry <name> <event-key>        applies, or reacts to, a skipped event again
+//	retry <name> <position>         applies, or reacts to, a skipped event again
 //	requests [name]                 lists operator requests, newest first, before --before (an id), at most --limit
 //	scheduled [command]             lists the commands scheduled to run later (of the command message's full name, if given), the soonest first, at most --limit
 //	unschedule <key>                deletes a scheduled command, by the key scheduled lists, so that it never runs
 //	read <stream-type> <stream-id>  a page of a stream's events, after --after and before --before (versions), at most --limit; --newest first
-//	event <event-key>               an event
+//	event <position>                an event
 //	state <stream-type> <stream-id> a stream's state at --version (the latest by default), as the application's admin server folds it
 //	watch [stream-type...]          the events of the stream types (all when none) among the --latest (10) latest, or after --cursor, then each one appended, tab-separated, until interrupted or the server ends the watch (an error)
 //	proto <dir>                     writes urdr's protos (urdr/v1) and protovalidate's (buf/validate) into dir, for the application's buf workspace
@@ -130,13 +130,13 @@ func (c *cli) command() *ucli.Command {
 			{
 				Name: "skip", Usage: "gives up on the event a reactor fails on, and goes on after it", Arguments: args("name"), Action: c.skip,
 				Flags: []ucli.Flag{
-					&ucli.StringFlag{Name: "event", Usage: "skip only if it fails on this `event-key`, as status shows it (FAILING)"},
+					&ucli.StringFlag{Name: "event", Usage: "skip only if it fails on this `position`, as status shows it (FAILING)"},
 				},
 			},
 			{Name: "skipped", Usage: "lists the events a reactor gave up on", Arguments: args("name"), Action: c.skipped},
 			{
 				Name: "retry", Usage: "applies, or reacts to, a skipped event again", Action: c.retry,
-				Arguments: args("name", "event-key"),
+				Arguments: args("name", "position"),
 				Flags:     []ucli.Flag{noWait()},
 			},
 			{
@@ -175,7 +175,7 @@ func (c *cli) command() *ucli.Command {
 			},
 			{
 				Name: "event", Usage: "an event", Action: c.event,
-				Arguments: args("event-key"),
+				Arguments: args("position"),
 			},
 			{
 				Name: "state", Usage: "a stream's state, as the application folds its events", Arguments: args("stream-type", "stream-id"), Action: c.state,

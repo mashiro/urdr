@@ -57,20 +57,20 @@ func TestAnIdempotencyKeyIsTheEventsAndTheEffects(t *testing.T) {
 	defer mu.Unlock()
 	seen := map[string]bool{}
 	for _, e := range events {
-		k := keys[e.GetEventKey()]
+		k := keys[e.GetPosition()]
 		// A later failure can replay the same grant from its beginning.
 		if len(k) < 2 || len(slices.Compact(slices.Clone(k))) != 1 {
-			t.Errorf("event %s: keys %v, want the same on every try", e.GetEventKey(), k)
+			t.Errorf("event %s: keys %v, want the same on every try", e.GetPosition(), k)
 			continue
 		}
 		if got := subscriber.IdempotencyKey(e, "receipt"); got != k[0] {
-			t.Errorf("event %s: subscriber key %s, want the reaction's %s", e.GetEventKey(), got, k[0])
+			t.Errorf("event %s: subscriber key %s, want the reaction's %s", e.GetPosition(), got, k[0])
 		}
 		if subscriber.IdempotencyKey(e, "sms") == k[0] {
-			t.Errorf("event %s: another effect has the same key", e.GetEventKey())
+			t.Errorf("event %s: another effect has the same key", e.GetPosition())
 		}
 		if seen[k[0]] {
-			t.Errorf("event %s: key %s is another event's too", e.GetEventKey(), k[0])
+			t.Errorf("event %s: key %s is another event's too", e.GetPosition(), k[0])
 		}
 		seen[k[0]] = true
 	}

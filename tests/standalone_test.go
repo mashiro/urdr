@@ -77,7 +77,7 @@ func TestStandaloneOperatesTheApplicationFromItsDatabase(t *testing.T) {
 	}
 	failing := status.GetReactors()[0].GetFailing()
 
-	got, err := client.GetEvent(ctx, urdrv1.GetEventRequest_builder{EventKey: last.Token}.Build())
+	got, err := client.GetEvent(ctx, urdrv1.GetEventRequest_builder{Position: last.Token}.Build())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -89,7 +89,7 @@ func TestStandaloneOperatesTheApplicationFromItsDatabase(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(page.GetEvents()) != 1 || page.GetEvents()[0].GetEvent().GetEventKey() != last.Token {
+	if len(page.GetEvents()) != 1 || page.GetEvents()[0].GetEvent().GetPosition() != last.Token {
 		t.Errorf("page = %v, want the last event", page)
 	}
 	_, err = client.ReadStream(ctx, urdrv1.ReadStreamRequest_builder{StreamType: "secret", StreamId: "1"}.Build())
@@ -112,7 +112,7 @@ func TestStandaloneOperatesTheApplicationFromItsDatabase(t *testing.T) {
 		t.Fatal(err)
 	}
 	if rs := list.GetRequests(); len(rs) != 1 || rs[0].GetKind() != urdrv1.RequestKind_REQUEST_KIND_SKIP_FAILED || rs[0].GetActor() != "ops" ||
-		failing == "" || rs[0].GetEventKey() != failing || rs[0].GetState() != urdrv1.RequestState_REQUEST_STATE_SUCCEEDED {
+		failing == "" || rs[0].GetPosition() != failing || rs[0].GetState() != urdrv1.RequestState_REQUEST_STATE_SUCCEEDED {
 		t.Errorf("requests = %v, want the skip by ops", rs)
 	}
 	// The app learns of a skip in another process from the database.
@@ -124,7 +124,7 @@ func TestStandaloneOperatesTheApplicationFromItsDatabase(t *testing.T) {
 	wantCode(t, err, connect.CodeFailedPrecondition)
 
 	u.fixed.Store(true)
-	retried, err := client.RetrySkippedEvent(ctx, urdrv1.RetrySkippedEventRequest_builder{Name: "ledger", EventKey: failing}.Build())
+	retried, err := client.RetrySkippedEvent(ctx, urdrv1.RetrySkippedEventRequest_builder{Name: "ledger", Position: failing}.Build())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -337,13 +337,13 @@ func TestStandaloneRequiresARecordedStream(t *testing.T) {
 	f.migrate(t)
 	token := deposits(t, f, 1).Token
 	client := standaloneClient(t, f)
-	req := urdrv1.GetEventRequest_builder{EventKey: token}.Build()
+	req := urdrv1.GetEventRequest_builder{Position: token}.Build()
 	_, err := client.GetEvent(t.Context(), req)
 	wantCode(t, err, connect.CodeNotFound)
 	run(t, f.app)
 	awaitRecorded(t, client)
 	got, err := client.GetEvent(t.Context(), req)
-	if err != nil || got.GetEvent().GetEvent().GetEventKey() != token {
+	if err != nil || got.GetEvent().GetEvent().GetPosition() != token {
 		t.Fatal(got, err)
 	}
 }

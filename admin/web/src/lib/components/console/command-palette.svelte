@@ -10,7 +10,7 @@ key, opened with Ctrl+K (⌘K) or the header's search button. -->
 	import { Button } from '#lib/components/ui/button/index.js';
 	import * as Command from '#lib/components/ui/command/index.js';
 	import { Kbd } from '#lib/components/ui/kbd/index.js';
-	import { searchEventKey } from '#lib/event-key.js';
+	import { searchPosition } from '#lib/position.js';
 	import { links } from '#lib/links.js';
 	import { live } from '#lib/live.svelte.js';
 	import { groups } from '#lib/nav.js';
@@ -19,7 +19,7 @@ key, opened with Ctrl+K (⌘K) or the header's search button. -->
 	let search = $state('');
 	const mac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform);
 	const readable = $derived(live.readableTypes.length > 0);
-	const eventKey = $derived(searchEventKey(search));
+	const position = $derived(searchPosition(search));
 
 	function onkeydown(e: KeyboardEvent) {
 		if (e.key?.toLowerCase() === 'k' && (e.metaKey || e.ctrlKey)) {
@@ -53,10 +53,10 @@ key, opened with Ctrl+K (⌘K) or the header's search button. -->
 	<Command.Input placeholder="Search pages, reactors, stream types, or paste an event position…" bind:value={search} />
 	<Command.List>
 		<Command.Empty>Nothing matches.</Command.Empty>
-		{#if eventKey !== undefined && readable}
+		{#if position !== undefined && readable}
 			<Command.Group heading="Event">
-				<Command.Item value="event {search}" onSelect={() => go(links.event(eventKey))}>
-					<HashIcon />Event <span class="font-mono">{eventKey}</span>
+				<Command.Item value="event {search}" onSelect={() => go(links.event(position))}>
+					<HashIcon />Event <span class="font-mono">{position}</span>
 				</Command.Item>
 			</Command.Group>
 		{/if}

@@ -1,10 +1,10 @@
 // glossary explains the words the console uses, for the hover cards next to
 // them.
 export const glossary = {
-	eventKey:
-		'An opaque position identifies an event and its source database. Copy the entire position to look up the event.',
+	position:
+		'The opaque identity of an event, including its source database. Copy all of it to look up the event.',
 	totalEvents:
-		'The total number of stored events across all shards, or the total number of events a reactor has passed across all shards.',
+		'The total number of stored events across all shards, whether or not a reactor has passed them.',
 	behind:
 		'How many stored events a reactor has not passed yet. It catches up by itself unless it stopped, keeps failing or is paused.',
 	lag: 'How long ago the oldest event it has not passed was stored: how far behind the present it is.',

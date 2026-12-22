@@ -274,7 +274,7 @@ func TestSkipFailedEventSkipsTheEventAReactorPartitionFailsOn(t *testing.T) {
 		}
 		return failing != nil
 	})
-	if _, err := client.SkipFailedEvent(ctx, urdrv1.SkipFailedEventRequest_builder{Name: failing.GetName(), EventKey: stuck.Token}.Build()); err != nil {
+	if _, err := client.SkipFailedEvent(ctx, urdrv1.SkipFailedEventRequest_builder{Name: failing.GetName(), Position: stuck.Token}.Build()); err != nil {
 		t.Fatal(err)
 	}
 	// The stuck stream's later events are reacted to.

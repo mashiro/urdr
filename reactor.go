@@ -476,7 +476,7 @@ func (r *Reactor) react(ctx context.Context, rec store.Record, effects engine.Re
 	who := reactorAttrs(r)
 	ctx, links := continuing(ctx, rec.TraceContext)
 	ctx, span := t.tracer.Start(ctx, "urdr.react "+r.name, trace.WithSpanKind(trace.SpanKindConsumer), trace.WithLinks(links...),
-		trace.WithAttributes(append(who, streamAttr(rec.Stream.String()), eventAttr(rec), eventKeyAttr(rec.Position()))...))
+		trace.WithAttributes(append(who, streamAttr(rec.Stream.String()), eventAttr(rec), positionAttr(rec.Position()))...))
 	defer func() { t.endReaction(ctx, span, who, 1, err) }()
 	c = &cause{eventRecord: rec, reactor: r.name, key: rec.Key(), storedAt: storedAt(rec), origin: following(rec), app: r.app, effects: effects}
 	if recorded != nil {
@@ -486,7 +486,7 @@ func (r *Reactor) react(ctx context.Context, rec store.Record, effects engine.Re
 	for _, h := range r.handlers[rec.Stream.Type] {
 		err := h(ctx, rec, c)
 		if se := (skipError{}); errors.As(err, &se) {
-			slog.ErrorContext(ctx, "urdr: a reaction gave up on an event", "reactor", r.name, "event_key", rec.Key(), "err", se.err)
+			slog.ErrorContext(ctx, "urdr: a reaction gave up on an event", "reactor", r.name, "position", rec.Position(), "err", se.err)
 			if c.skipped == "" {
 				c.skipped = se.err.Error()
 			}

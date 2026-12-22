@@ -5,27 +5,27 @@
 	import Failure from '#lib/components/console/failure.svelte';
 	import * as Card from '#lib/components/ui/card/index.js';
 	import { Skeleton } from '#lib/components/ui/skeleton/index.js';
-	import { admin, notFound, parseEventKey } from '#lib/api.js';
+	import { admin, notFound, parsePosition } from '#lib/api.js';
 	import { auth } from '#lib/auth.svelte.js';
 	import { Query } from '#lib/query.svelte.js';
 	import type { AdminEvent } from '#gen/urdr/v1/admin_pb.js';
 
-	const eventKey = $derived(parseEventKey(page.params.key ?? ''));
+	const position = $derived(parsePosition(page.params.position ?? ''));
 	const event = new Query<AdminEvent | undefined>();
 	$effect(() => {
 		void auth.changes;
-		const k = eventKey;
-		if (k !== undefined) void event.run(async () => (await admin.getEvent({ eventKey: k })).event, k);
+		const k = position;
+		if (k !== undefined) void event.run(async () => (await admin.getEvent({ position: k })).event, k);
 	});
 </script>
 
-{#if eventKey === undefined}
+{#if position === undefined}
 	<Empty>Enter an event position.</Empty>
 {:else}
-	<h1 class="text-2xl font-semibold tracking-tight">Event <span class="font-mono">{eventKey}</span></h1>
+	<h1 class="text-2xl font-semibold tracking-tight">Event <span class="font-mono">{position}</span></h1>
 	{#if event.error}
 		{#if notFound(event.error)}
-			<Empty>No event that can be read here has key <span class="font-mono">{eventKey}</span>.</Empty>
+			<Empty>No event that can be read here has position <span class="font-mono">{position}</span>.</Empty>
 		{:else}
 			<Failure error={event.error} title="Reading the event failed" />
 		{/if}
