@@ -45,7 +45,7 @@ type Reactor struct {
 	batch      func(context.Context, []store.Record) (int, error)
 
 	mu   sync.Mutex
-	errs map[workerShard]*error
+	errs map[workerShard]*shardErr
 }
 
 // ReactorOption configures a reactor or relay.
@@ -141,7 +141,7 @@ func NewReactor(app *App, name string, opts ...ReactorOption) *Reactor {
 		name:     name,
 		handlers: map[string][]reactionHandler{},
 		workers:  1,
-		errs:     map[workerShard]*error{},
+		errs:     map[workerShard]*shardErr{},
 	}
 	r.reactionRunner = r.runEvent
 	for _, opt := range opts {
@@ -375,7 +375,7 @@ func (r *Reactor) Err() error {
 	defer r.mu.Unlock()
 	errs := make([]error, 0, len(r.errs))
 	for _, err := range r.errs {
-		errs = append(errs, *err)
+		errs = append(errs, err.err)
 	}
 	return errors.Join(errs...)
 }
@@ -409,29 +409,51 @@ func (r *Reactor) setErr(shard workerShard, err error) {
 	if err == nil {
 		delete(r.errs, shard)
 	} else {
-		r.errs[shard] = &err
+		r.errs[shard] = &shardErr{err: err}
 	}
 }
 
-// releasedErr is the error a worker left when it gave up a grant. Another
-// process may take the shard next, so the worker withdraws it on its next
-// pull. The pointer keeps an error that another worker set meanwhile.
-type releasedErr struct {
-	shard workerShard
-	err   *error
+// shardErr is what a shard's last attempt in this process failed with.
+type shardErr struct {
+	err error
+	// pending is the unhandled event of a grant that was given up. Another
+	// process may handle it, so this one asks the Cell now and then.
+	pending string
+	asked   time.Time
 }
 
-func (r *Reactor) releaseErr(shard workerShard) releasedErr {
+// releaseErr keeps the error of a grant given up before pending.
+func (r *Reactor) releaseErr(shard workerShard, pending string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return releasedErr{shard, r.errs[shard]}
+	if e := r.errs[shard]; e != nil {
+		e.pending = pending
+	}
 }
 
-func (r *Reactor) withdrawErr(e releasedErr) {
+// withdrawErrs forgets the errors of released events that any process has
+// handled since.
+func (r *Reactor) withdrawErrs(ctx context.Context) {
+	released := map[workerShard]*shardErr{}
 	r.mu.Lock()
-	defer r.mu.Unlock()
-	if e.err != nil && r.errs[e.shard] == e.err {
-		delete(r.errs, e.shard)
+	for shard, e := range r.errs {
+		if e.pending != "" && time.Since(e.asked) >= time.Second {
+			e.asked = time.Now()
+			released[shard] = e
+		}
+	}
+	r.mu.Unlock()
+	for shard, e := range released {
+		res, err := r.app.cell.Passed(ctx, v.PassedRequest_builder{Subscriber: r.name, Token: e.pending}.Build())
+		if err != nil || !res.GetPassed() {
+			continue
+		}
+		r.mu.Lock()
+		// A worker may have failed on the shard again meanwhile.
+		if r.errs[shard] == e {
+			delete(r.errs, shard)
+		}
+		r.mu.Unlock()
 	}
 }
 

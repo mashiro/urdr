@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strconv"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -11,6 +12,7 @@ import (
 	"github.com/mashiro/urdr"
 	load "github.com/mashiro/urdr/internal/gen/urdrtest/load/v1"
 	"github.com/mashiro/urdr/internal/testutil/loadcart"
+	"github.com/mashiro/urdr/store"
 	"github.com/mashiro/urdr/urdrtest"
 )
 
@@ -59,6 +61,64 @@ func TestErrIsNilOnceAnotherProcessTookOver(t *testing.T) {
 		}
 		if err := mailer.Err(); err != nil {
 			t.Errorf("Err = %v, want nil after the other process handled the event", err)
+		}
+	})
+}
+
+// A worker that gave up a failed shard may handle another shard first. The
+// failed event still waits for its retry.
+func TestErrStaysWhileTheWorkerHandlesAnotherShard(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := t.Context()
+		cell := urdrtest.NewClusterWithOptions(urdrtest.ClusterOptions{Shards: 2})
+		app := urdr.New(cell)
+		carts := urdr.NewStream[loadcart.State, *load.CartEvent](app, "cart")
+		add := load.NewLoadServiceAddItemCommand(carts, loadcart.State.Add)
+		// The memory Cell offers shard 0 first.
+		var ids [2]string
+		for i := 0; ids[0] == "" || ids[1] == ""; i++ {
+			id := strconv.Itoa(i)
+			ids[store.Shard(store.StreamRef{Type: "cart", ID: id}, 2)] = id
+		}
+		slow, failing := ids[0], ids[1]
+		failed, busy, finish := make(chan struct{}, 100), make(chan struct{}), make(chan struct{})
+		var repaired atomic.Bool
+		mailer := urdr.NewReactor(app, "mailer", urdr.WithWorkers(1))
+		urdr.React(mailer, carts, func(_ context.Context, e urdr.Reaction[*load.CartEvent]) error {
+			switch {
+			case e.ID == slow:
+				close(busy)
+				<-finish
+			case e.Version == 2 && !repaired.Load():
+				failed <- struct{}{}
+				return errors.New("down")
+			}
+			return nil
+		})
+		if err := app.Migrate(ctx); err != nil {
+			t.Fatal(err)
+		}
+		execute := func(id, commandID string) {
+			t.Helper()
+			if _, err := add.Execute(ctx, load.AddItemRequest_builder{CartId: id, CommandId: commandID, Sku: "x", Quantity: 1}.Build()); err != nil {
+				t.Fatal(err)
+			}
+		}
+		execute(failing, "1")
+		execute(failing, "2")
+		urdrtest.Run(t, app)
+		<-failed
+		execute(slow, "1")
+		<-busy
+		time.Sleep(5 * time.Second)
+		if mailer.Err() == nil {
+			t.Error("Err is nil while the failed event waits behind another shard")
+		}
+		repaired.Store(true)
+		close(finish)
+		time.Sleep(time.Minute)
+		if err := mailer.Err(); err != nil {
+			t.Errorf("Err = %v, want nil after the retry passed", err)
 		}
 	})
 }

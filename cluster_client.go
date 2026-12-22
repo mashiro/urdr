@@ -520,10 +520,9 @@ func (a *App) runRemote(ctx context.Context, c *runConfig) {
 		for range r.workers {
 			wg.Go(func() {
 				var lastWarn time.Time
-				var released releasedErr
 				fails := 0
 				for ctx.Err() == nil {
-					if err := r.pull(ctx, &released); err != nil {
+					if err := r.pull(ctx); err != nil {
 						if ctx.Err() != nil {
 							return
 						}
@@ -870,9 +869,7 @@ func (r *Reactor) startGrantRenewal(parent context.Context, grantMu *sync.Mutex,
 	}
 }
 
-// pull handles one grant. released carries the error the worker leaves behind
-// from one call to the next.
-func (r *Reactor) pull(ctx context.Context, released *releasedErr) error {
+func (r *Reactor) pull(ctx context.Context) error {
 	c := r.app.cell
 	delivery, err := c.PullDelivery(ctx, v1.PullDeliveryRequest_builder{Subscriber: r.name, HandlerVersion: r.version}.Build())
 	if err != nil {
@@ -887,13 +884,7 @@ func (r *Reactor) pull(ctx context.Context, released *releasedErr) error {
 		}
 		records = append(records, record)
 	}
-	var w workerShard
-	if len(records) > 0 {
-		w = workerShard{records[0].Source, records[0].Shard}
-	}
-	if w != released.shard {
-		r.withdrawErr(*released)
-	}
+	r.withdrawErrs(ctx)
 	if delivery.GetSuperseded() {
 		if !r.superseded.Swap(true) {
 			slog.WarnContext(ctx, "urdr: the reactor is at another handler version; this process receives none of its events", "reactor", r.name, "handler_version", r.version)
@@ -928,10 +919,16 @@ func (r *Reactor) pull(ctx context.Context, released *releasedErr) error {
 	stopRenew()
 	cancelBatch()
 	f := fatalErr.Load()
-	if f != nil && len(records) > 0 {
-		r.setErr(w, *f)
+	if len(records) > 0 {
+		w := workerShard{records[0].Source, records[0].Shard}
+		if f != nil {
+			r.setErr(w, *f)
+		}
+		done := slices.IndexFunc(records, func(rec store.Record) bool { return rec.Position() == progress.through })
+		if done+1 < len(records) {
+			r.releaseErr(w, records[done+1].Position())
+		}
 	}
-	*released = r.releaseErr(w)
 	if f != nil {
 		if runErr == nil || errors.Is(runErr, context.Canceled) {
 			return *f
