@@ -19,9 +19,13 @@ func TestRunSIGTERM(t *testing.T) {
 	if os.Getenv("URDR_RUN_SIGNAL_CHILD") != "1" {
 		ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 		defer cancel()
-		cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestRunSIGTERM$")
+		self, err := os.Executable()
+		if err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.CommandContext(ctx, self, "-test.run=^TestRunSIGTERM$")
 		cmd.Dir = t.TempDir() // without .env files
-		cmd.Env = append(os.Environ(), "URDR_RUN_SIGNAL_CHILD=1", "DATABASE_URL=test://db", "ADDR=127.0.0.1:0")
+		cmd.Env = append(os.Environ(), "URDR_RUN_SIGNAL_CHILD=1", "DATABASE_URL=test://db", "ADDR=127.0.0.1:0", "ADMIN_ADDR=", "CORS_ORIGINS=", "APP_ENV=")
 		if out, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("Run: %v\n%s", err, out)
 		}

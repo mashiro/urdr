@@ -1,6 +1,7 @@
 package urdr
 
 import (
+	"bytes"
 	"cmp"
 	"errors"
 	"fmt"
@@ -28,10 +29,10 @@ func readEnv(cfg Config) (environment, error) {
 		databaseURL: os.Getenv("DATABASE_URL"),
 	}
 	var errs []error
-	if _, _, err := net.SplitHostPort(env.addr); err != nil {
+	if err := checkAddr(env.addr); err != nil {
 		errs = append(errs, fmt.Errorf("ADDR: %w", err))
 	}
-	if _, _, err := net.SplitHostPort(env.adminAddr); err != nil {
+	if err := checkAddr(env.adminAddr); err != nil {
 		errs = append(errs, fmt.Errorf("ADMIN_ADDR: %w", err))
 	}
 	if cfg.App == nil {
@@ -41,7 +42,7 @@ func readEnv(cfg Config) (environment, error) {
 		errs = append(errs, errors.New("urdr: Config without Open"))
 	}
 	if env.databaseURL == "" {
-		errs = append(errs, errors.New("DATABASE_URL is required; set it in the environment or in .env in the working directory"))
+		errs = append(errs, errors.New("DATABASE_URL is required; set it in the environment or in .env in the working directory; one set to nothing there or in .env.local hides the one in .env"))
 	}
 	if origins := os.Getenv("CORS_ORIGINS"); origins != "" {
 		cors, err := corsOrigins(origins)
@@ -54,12 +55,26 @@ func readEnv(cfg Config) (environment, error) {
 	return env, errors.Join(errs...)
 }
 
+// checkAddr returns why addr is not one to listen on, as far as can be told
+// without listening.
+func checkAddr(addr string) error {
+	_, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return err
+	}
+	if port == "" { // Listen would pick any
+		return fmt.Errorf("address %s: missing port", addr)
+	}
+	_, err = net.LookupPort("tcp", port)
+	return err
+}
+
 func corsOrigins(s string) (opt ServeOption, err error) {
 	origins := strings.Split(s, ",")
 	for i, o := range origins {
 		origins[i] = strings.TrimSpace(o)
 	}
-	if len(origins) > 1 && slices.Contains(origins, "*") {
+	if mixesEvery(origins) {
 		return nil, errors.New("CORS_ORIGINS: use * alone")
 	}
 	defer func() {
@@ -82,39 +97,48 @@ func envFiles(env string) []string {
 }
 
 // loadDotEnv sets the variables of the .env files in the working directory
-// that the environment does not have. One set to nothing counts as set.
+// that the environment does not have. One set to nothing counts as set. It
+// sets none if a file is malformed.
 func loadDotEnv() error {
+	vars := map[string]string{}
 	for _, name := range envFiles(os.Getenv("APP_ENV")) {
-		if err := loadEnvFile(name); err != nil {
+		file, err := readEnvFile(name)
+		if err != nil {
 			return err
 		}
-	}
-	return nil
-}
-
-// loadEnvFile does what loadDotEnv does for one file. A missing one is fine.
-func loadEnvFile(name string) error {
-	text, err := os.ReadFile(name)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	vars, err := godotenv.UnmarshalBytes(text)
-	// godotenv quotes the text in its errors, which may be a secret.
-	if err != nil || slices.ContainsFunc(slices.Collect(maps.Keys(vars)), badName) {
-		return fmt.Errorf("%s: malformed; expected lines of KEY=value", name)
+		for key, value := range file {
+			if _, ok := vars[key]; !ok {
+				vars[key] = value
+			}
+		}
 	}
 	for key, value := range vars {
 		if _, ok := os.LookupEnv(key); ok {
 			continue
 		}
 		if err := os.Setenv(key, value); err != nil {
-			return fmt.Errorf("%s: %w", name, err)
+			return fmt.Errorf("%s in the .env files: %w", key, err)
 		}
 	}
 	return nil
+}
+
+// readEnvFile returns the variables of a .env file, none if it is missing.
+func readEnvFile(name string) (map[string]string, error) {
+	text, err := os.ReadFile(name)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	text = bytes.TrimPrefix(text, []byte("\ufeff")) // some editors write a byte order mark
+	vars, err := godotenv.UnmarshalBytes(text)
+	// godotenv quotes the text in its errors, which may be a secret.
+	if err != nil || slices.ContainsFunc(slices.Collect(maps.Keys(vars)), badName) {
+		return nil, fmt.Errorf("%s: malformed; expected lines of KEY=value", name)
+	}
+	return vars, nil
 }
 
 // badName reports whether godotenv took name from a malformed line: it is

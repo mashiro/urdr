@@ -62,6 +62,7 @@ type OpenCell func(ctx context.Context, url string) (Cell, error)
 // first winning. It also reads those of the environment APP_ENV names,
 // "development" by default: .env.development.local before both, and
 // .env.development between them. With APP_ENV=test it leaves out .env.local.
+// APP_ENV itself must be in the environment: set in a file, it chooses none.
 // A variable set to nothing counts as set, and gets its default.
 //
 //   - DATABASE_URL: the storage, passed to Config.Open. Required.
@@ -72,7 +73,7 @@ type OpenCell func(ctx context.Context, url string) (Cell, error)
 //     startup.
 //   - CORS_ORIGINS: the browser origins to allow (CORS), separated by
 //     commas, or "*" alone. None by default. They add to those of a CORS in
-//     Server.Services, with which "*" stops startup.
+//     Server.Services; "*" in one and other origins in the other stop startup.
 func Run(cfg Config) {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	err := RunContext(ctx, cfg)
@@ -127,15 +128,15 @@ func RunContext(ctx context.Context, cfg Config) (err error) {
 		return errors.New("urdr: Config.App returned a nil App")
 	}
 	defer func() { err = errors.Join(err, app.Close()) }()
+	// The program's own CORS mistakes, and a second AdminServer below, panic
+	// before migrating rather than in Serve.
+	newCORS(newServeConfig(server.Services).origins)
 	serve := append(slices.Clip(server.Services), env.options...)
 	if server.Admin != nil {
 		serve = append(serve, AdminServer(env.adminAddr, server.Admin...))
 	}
-	if len(env.options) > 0 {
-		// CORS_ORIGINS is not the program's mistake, so do not let Serve panic.
-		if origins := newServeConfig(serve).origins; len(origins) > 1 && slices.Contains(origins, "*") {
-			return errors.New(`CORS_ORIGINS: "*" cannot be combined with other origins; Server.Services has a CORS too`)
-		}
+	if mixesEvery(newServeConfig(serve).origins) {
+		return errors.New(`CORS_ORIGINS: "*" cannot be combined with other origins; Server.Services has a CORS too`)
 	}
 	if err := app.Migrate(ctx); err != nil {
 		return err

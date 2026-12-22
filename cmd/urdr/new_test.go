@@ -129,7 +129,7 @@ func TestNewWritesAnApplication(t *testing.T) {
 	if !strings.Contains(files[".env"], "\nADDR=127.0.0.1:8080\n") {
 		t.Error("starter must listen on loopback by default")
 	}
-	if ignore := files[".gitignore"]; strings.Contains(ignore, "/.env\n") || !strings.Contains(ignore, "/.env.local\n") || !strings.Contains(ignore, "/.env.*.local\n") {
+	if ignore := strings.Fields(files[".gitignore"]); slices.Contains(ignore, ".env") || slices.Contains(ignore, "/.env") || !slices.Contains(ignore, ".env.local") || !slices.Contains(ignore, ".env.*.local") {
 		t.Errorf("git must keep .env and ignore the .local files: %q", ignore)
 	}
 	if _, ok := files["tasks/auth.go"]; ok {

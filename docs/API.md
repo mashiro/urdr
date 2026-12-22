@@ -775,7 +775,7 @@ Settings that differ between environments come from environment variables.
 | `DATABASE_URL` | The storage, passed to `Config.Open`. Required. |
 | `ADDR` | The address to serve on. `127.0.0.1:8080` by default, which only this host reaches. Set `:8080` to serve others, as in a container. |
 | `ADMIN_ADDR` | The admin server's address when `Server.Admin` is non-nil. `127.0.0.1:9090` by default. Keep it private. A malformed one stops startup even without `Server.Admin`. |
-| `CORS_ORIGINS` | The browser origins to allow, separated by commas, or `*` alone. None by default. They add to those of a `urdr.CORS` in `Server.Services`, with which `*` stops startup. |
+| `CORS_ORIGINS` | The browser origins to allow, separated by commas, or `*` alone. None by default. They add to those of a `urdr.CORS` in `Server.Services`; `*` in one and other origins in the other stop startup. |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | Where `otel.Startup` sends traces, metrics and logs. To send one signal, set its own variable instead, such as `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` or `OTEL_TRACES_EXPORTER`. A signal without a destination is not sent. The SDK reads its usual `OTEL_*` settings. |
 
 `Run` takes the variables that are not set from files in the working
@@ -800,10 +800,12 @@ skipped.
 
 - A variable set in the environment wins over the files. One set to nothing
   counts as set and gets its default.
-- [godotenv](https://github.com/joho/godotenv) reads the files. Put a value
-  with a `$` in single quotes. Elsewhere `$NAME` stands for a variable set
-  earlier in the same file, and for nothing if there is none: it sees neither
-  the environment nor the other files.
+- [godotenv](https://github.com/joho/godotenv) reads the files, as lines
+  of `KEY=value` or `KEY: value`. Put a value with a `$` in single quotes.
+  Elsewhere `$NAME` stands for a variable set earlier in the same file, and
+  for nothing if there is none: it sees neither the environment nor the other
+  files. Write comments on lines of their own: one after a value, above all
+  an empty value, may become part of it.
 - A malformed file stops startup. The error names it but does not show its
   text.
 - `Run` sets the variables in the process's environment, so `Config`'s
@@ -1440,7 +1442,7 @@ Put the URL in `.env` to keep it for local runs.
 
 - PostgreSQL accepts `postgres://` and `postgresql://`. The URL's
   `pool_max_conns` overrides `Driver.MaxConns`. Zero uses pgxpool's default.
-  Set `Driver.Tracer` to instrument pgx.
+  Queries are not traced unless you set `Driver.Tracer`.
 - `fdb://domain?source=identity&shards=count` requires an explicit
   source and shard count (1–256). Omit `cluster_file` for the native
   client's default. URL-encode query values. Unknown, empty or repeated
@@ -1516,8 +1518,10 @@ caller's HTTP client open.
   incompatible reactor state. No data conversion runs on startup.
 - `store/foundationdb.OpenDomain(clusterFile, domain, source, shards, opts...)`
   binds a domain synchronously. It accepts `WithOutcomeRetention` and
-  `WithMaxGrantAge`. `foundationdb.Open(ctx, url)` takes the same from a URL
-  and checks the context before binding. Cancellation cannot interrupt the bind.
+  `WithMaxGrantAge`. `foundationdb.Open(ctx, url)` takes the cluster
+  file, domain, source and shards from a URL, and
+  `foundationdb.Driver{Options: ...}.Open` the options too. Both check the
+  context before binding. Cancellation cannot interrupt the bind.
   Closing cancels queue watches and leaves the process-wide database handle
   and domain binding intact.
 

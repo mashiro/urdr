@@ -19,7 +19,8 @@ type Driver struct {
 	// MaxConns limits the pool. pool_max_conns in the URL wins over it, and
 	// without either (0 or less) pgxpool's default applies.
 	MaxConns int32
-	// Tracer, if not nil, instruments the queries, e.g. otelpgx.NewTracer().
+	// Tracer instruments the queries, e.g. otelpgx.NewTracer(). Without one
+	// they are not traced, even with otel.Startup.
 	Tracer pgx.QueryTracer
 	// Options are the store's, e.g. WithShards.
 	Options []Option
@@ -46,7 +47,8 @@ func (d Driver) poolConfig(raw string) (*pgxpool.Config, error) {
 }
 
 // Open opens the Cell in the database a postgres:// or postgresql:// URL
-// names, as Driver.Open does with no other settings. It is an urdr.OpenCell.
+// names, as Driver.Open does with no other settings, so queries are not
+// traced (Driver.Tracer). It is an urdr.OpenCell.
 func Open(ctx context.Context, raw string) (urdr.Cell, error) {
 	return Driver{}.Open(ctx, raw)
 }

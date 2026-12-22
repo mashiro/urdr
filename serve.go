@@ -266,13 +266,18 @@ func CORS(origins ...string) ServeOption {
 	return serveOnly(func(c *serveConfig) { c.origins = append(c.origins, origins...) })
 }
 
+// mixesEvery reports whether origins has "*" and another origin.
+func mixesEvery(origins []string) bool {
+	return slices.Contains(origins, "*") && slices.ContainsFunc(origins, func(o string) bool { return o != "*" })
+}
+
 // newCORS returns the CORS handler for the origins, or nil for none.
 func newCORS(origins []string) *cors.Cors {
 	if len(origins) == 0 {
 		return nil
 	}
 	every := slices.Contains(origins, "*")
-	if every && len(origins) > 1 {
+	if mixesEvery(origins) {
 		panic("urdr: CORS given \"*\" among other origins; \"*\" alone allows every origin")
 	}
 	return cors.New(cors.Options{

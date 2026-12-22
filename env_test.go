@@ -18,7 +18,7 @@ func TestLoadDotEnvReadsAURLAsWritten(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := os.WriteFile(".env", []byte("# comment\nURDR_TEST_URL="+url+" # trailing\nURDR_TEST_QUOTED='pa$WORD'\n"), 0o600); err != nil {
+	if err := os.WriteFile(".env", []byte("\ufeff# comment\nURDR_TEST_URL="+url+" # trailing\nURDR_TEST_QUOTED='pa$WORD'\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := loadDotEnv(); err != nil {
@@ -137,6 +137,9 @@ func TestLoadDotEnvPrecedence(t *testing.T) {
 	if err := loadDotEnv(); err == nil || !strings.HasPrefix(err.Error(), ".env.local: malformed") {
 		t.Errorf("the error does not name the file: %v", err)
 	}
+	if got, ok := os.LookupEnv("URDR_TEST_FILE"); ok {
+		t.Errorf("a malformed file left URDR_TEST_FILE=%q from another", got)
+	}
 }
 
 func TestReadEnvListensOnADDR(t *testing.T) {
@@ -157,5 +160,18 @@ func TestCORSOrigins(t *testing.T) {
 	}
 	if _, err := corsOrigins("https://example.com, http://localhost:5173"); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestCheckAddr(t *testing.T) {
+	for _, bad := range []string{"", "9090", ":", "127.0.0.1:", ":99999", ":nope"} {
+		if checkAddr(bad) == nil {
+			t.Errorf("accepted %q", bad)
+		}
+	}
+	for _, good := range []string{":8080", "127.0.0.1:0", "[::1]:http"} {
+		if err := checkAddr(good); err != nil {
+			t.Errorf("%q: %v", good, err)
+		}
 	}
 }

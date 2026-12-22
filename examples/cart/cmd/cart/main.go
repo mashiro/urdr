@@ -1,5 +1,6 @@
 // Command cart serves CartService and the cart event stream on PostgreSQL.
-// Set DATABASE_URL, a postgres:// URL, to run it (urdr.Run).
+// Set DATABASE_URL, a postgres:// URL, to run it (urdr.Run), and
+// OTEL_EXPORTER_OTLP_ENDPOINT to send its telemetry to a collector.
 package main
 
 import (

@@ -3,6 +3,7 @@ package urdr_test
 import (
 	"context"
 	"errors"
+	"net"
 	"os"
 	"slices"
 	"strings"
@@ -12,22 +13,25 @@ import (
 	"github.com/mashiro/urdr/urdrtest"
 )
 
-// noEnvFiles moves the test to an empty directory, so that Run does not read
-// the developer's own .env files.
-func noEnvFiles(t *testing.T) {
+// cleanEnv keeps the developer's own settings from Run: it moves the test to
+// a directory without .env files and empties the optional variables. Call it
+// before setting any.
+func cleanEnv(t *testing.T) {
 	t.Helper()
 	t.Chdir(t.TempDir())
-	t.Setenv("APP_ENV", "")
+	for _, key := range []string{"APP_ENV", "ADDR", "ADMIN_ADDR", "CORS_ORIGINS"} {
+		t.Setenv(key, "")
+	}
 }
 
 func TestRunReportsConfigurationErrorsTogether(t *testing.T) {
-	noEnvFiles(t)
+	cleanEnv(t)
 	t.Setenv("ADDR", "broken")
-	t.Setenv("ADMIN_ADDR", "broken")
+	t.Setenv("ADMIN_ADDR", "127.0.0.1:99999")
 	t.Setenv("CORS_ORIGINS", "*,https://example.com")
 	t.Setenv("DATABASE_URL", "postgres://user:secret@localhost/db")
 	err := urdr.RunContext(t.Context(), urdr.Config{})
-	for _, want := range []string{"ADDR:", "ADMIN_ADDR:", "CORS_ORIGINS", "Open", "App"} {
+	for _, want := range []string{"ADDR: address broken", "ADMIN_ADDR:", "CORS_ORIGINS", "Open", "App"} {
 		if err == nil || !strings.Contains(err.Error(), want) || strings.Contains(err.Error(), "secret") {
 			t.Errorf("want %s without secrets, got %v", want, err)
 		}
@@ -63,7 +67,7 @@ type appCloser struct{ p *probe }
 func (c appCloser) Close() error { return c.p.step("app close") }
 
 func TestStartupFailures(t *testing.T) {
-	noEnvFiles(t)
+	cleanEnv(t)
 	t.Setenv("DATABASE_URL", "test://db")
 	for _, fail := range []string{"open", "migrate", "check", "restore", "serve"} {
 		t.Run(fail, func(t *testing.T) {
@@ -99,8 +103,13 @@ func TestStartupFailures(t *testing.T) {
 					}}
 				},
 			}
-			t.Setenv("ADDR", "127.0.0.1:99999")
-			err := urdr.RunContext(ctx, cfg)
+			taken, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = taken.Close() }()
+			t.Setenv("ADDR", taken.Addr().String())
+			err = urdr.RunContext(ctx, cfg)
 			steps := []string{"start", "open", "build", "migrate", "check", "restore", "serve"}
 			want := steps[:slices.Index(steps, fail)+1]
 			if fail == "serve" {
@@ -123,7 +132,7 @@ func TestStartupFailures(t *testing.T) {
 }
 
 func TestRunRefusesEveryOriginBesideTheAppsOwn(t *testing.T) {
-	noEnvFiles(t)
+	cleanEnv(t)
 	t.Setenv("DATABASE_URL", "test://db")
 	t.Setenv("CORS_ORIGINS", "*")
 	p := &probe{Cell: urdrtest.NewCluster()}
@@ -138,8 +147,62 @@ func TestRunRefusesEveryOriginBesideTheAppsOwn(t *testing.T) {
 	}
 }
 
+func TestRunAllowsEveryOriginTwice(t *testing.T) {
+	cleanEnv(t)
+	t.Setenv("DATABASE_URL", "test://db")
+	t.Setenv("CORS_ORIGINS", "*")
+	p := &probe{Cell: urdrtest.NewCluster(), fail: "migrate"}
+	err := urdr.RunContext(t.Context(), urdr.Config{
+		Open: func(context.Context, string) (urdr.Cell, error) { return p, nil },
+		App: func(cell urdr.Cell, opts ...urdr.Option) (*urdr.App, urdr.Server) {
+			return urdr.New(cell, opts...), urdr.Server{Services: []urdr.ServeOption{urdr.CORS("*")}}
+		},
+	})
+	if !errors.Is(err, errStartup) {
+		t.Fatalf("did not reach migration: %v", err)
+	}
+}
+
+func TestRunPanicsOnTheAppsOriginsBeforeMigrating(t *testing.T) {
+	cleanEnv(t)
+	t.Setenv("DATABASE_URL", "test://db")
+	t.Setenv("CORS_ORIGINS", "https://b.example")
+	p := &probe{Cell: urdrtest.NewCluster()}
+	defer func() {
+		if r := recover(); r == nil || slices.Contains(p.calls, "migrate") {
+			t.Fatal(p.calls, r)
+		}
+	}()
+	_ = urdr.RunContext(t.Context(), urdr.Config{
+		Open: func(context.Context, string) (urdr.Cell, error) { return p, nil },
+		App: func(cell urdr.Cell, opts ...urdr.Option) (*urdr.App, urdr.Server) {
+			return urdr.New(cell, opts...), urdr.Server{Services: []urdr.ServeOption{urdr.CORS("*", "https://a.example")}}
+		},
+	})
+}
+
+func TestRunPanicsOnASecondAdminServerBeforeMigrating(t *testing.T) {
+	cleanEnv(t)
+	t.Setenv("DATABASE_URL", "test://db")
+	p := &probe{Cell: urdrtest.NewCluster()}
+	defer func() {
+		if r := recover(); r == nil || slices.Contains(p.calls, "migrate") {
+			t.Fatal(p.calls, r)
+		}
+	}()
+	_ = urdr.RunContext(t.Context(), urdr.Config{
+		Open: func(context.Context, string) (urdr.Cell, error) { return p, nil },
+		App: func(cell urdr.Cell, opts ...urdr.Option) (*urdr.App, urdr.Server) {
+			return urdr.New(cell, opts...), urdr.Server{
+				Services: []urdr.ServeOption{urdr.AdminServer("127.0.0.1:0")},
+				Admin:    []urdr.AdminOption{urdr.ServeReflection()},
+			}
+		},
+	})
+}
+
 func TestRunRefusesANilApp(t *testing.T) {
-	noEnvFiles(t)
+	cleanEnv(t)
 	t.Setenv("DATABASE_URL", "test://db")
 	err := urdr.RunContext(t.Context(), urdr.Config{
 		Open: func(context.Context, string) (urdr.Cell, error) { return urdrtest.NewCluster(), nil },
@@ -151,7 +214,7 @@ func TestRunRefusesANilApp(t *testing.T) {
 }
 
 func TestRunPassesDatabaseURLToOpen(t *testing.T) {
-	noEnvFiles(t)
+	cleanEnv(t)
 	// The opener receives the configured URL whatever its scheme.
 	for _, want := range []string{"postgresql://localhost/db", "fdb://tasks?source=id&shards=2", "mysql://localhost/db"} {
 		t.Setenv("DATABASE_URL", want)
@@ -180,7 +243,7 @@ func unsetenv(t *testing.T, key string) {
 }
 
 func TestRunReadsDotEnvBeforeTelemetryAndOpen(t *testing.T) {
-	noEnvFiles(t)
+	cleanEnv(t)
 	if err := os.WriteFile(".env", []byte("DATABASE_URL=test://file\nADDR=127.0.0.1:0\nURDR_TEST_DOTENV=file\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}

@@ -24,7 +24,7 @@ func TestRunPostgres(t *testing.T) {
 }
 
 func TestRunAppPanicClosesPool(t *testing.T) {
-	noEnvFiles(t)
+	cleanEnv(t)
 	t.Setenv("DATABASE_URL", postgrestest.Pool(t).Config().ConnString())
 	var captured *urdr.App
 	defer func() {
@@ -47,7 +47,7 @@ func TestRunAppPanicClosesPool(t *testing.T) {
 // task over Connect, reads it back, and stops the server.
 func exerciseRun(t *testing.T, open urdr.OpenCell) {
 	t.Helper()
-	noEnvFiles(t)
+	cleanEnv(t)
 	cfg := urdr.Config{Open: open, App: tasks.New}
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
