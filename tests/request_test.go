@@ -66,7 +66,7 @@ func TestARetryWhoseHandlerFindsNothingFails(t *testing.T) {
 	if err := ledger.SkipFailed(ctx, ""); err != nil {
 		t.Fatal(err)
 	}
-	retried, err := client.RetrySkippedEvent(ctx, urdrv1.RetrySkippedEventRequest_builder{Name: "ledger", EventKey: res.Token}.Build())
+	retried, err := client.RetrySkippedEvent(ctx, urdrv1.RetrySkippedEventRequest_builder{Name: "ledger", Position: res.Token}.Build())
 	if err != nil {
 		t.Fatal(err)
 	}

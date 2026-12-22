@@ -369,7 +369,7 @@ func (b *cellBatch) failed(ctx context.Context, rec store.Record, cause error) e
 	now := time.Now().UTC()
 	pos := rec.Position()
 
-	ctx, end := b.r.app.telemetry.start(ctx, "urdr.report "+b.r.name, eventKeyAttr(rec.Position()))
+	ctx, end := b.r.app.telemetry.start(ctx, "urdr.report "+b.r.name, positionAttr(rec.Position()))
 	if b.failure.Position != pos {
 		b.failure = cellstate.Failure{Position: pos, Since: now, Generation: b.generation}
 	}

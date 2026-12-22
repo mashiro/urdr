@@ -57,7 +57,7 @@ export function count(n: bigint | number): string {
 	return integer.format(n);
 }
 
-export { parseEventKey } from './event-key.js';
+export { parsePosition } from './position.js';
 
 // date is a timestamp as a Date, or undefined.
 export function date(t: Timestamp | undefined): Date | undefined {

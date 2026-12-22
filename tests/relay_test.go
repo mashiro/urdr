@@ -74,7 +74,7 @@ func eventOf(t *testing.T, m publish.Message) *urdrv1.Event {
 	if err := proto.Unmarshal(m.Value, e); err != nil {
 		t.Fatal(err)
 	}
-	if want := e.GetEventKey(); m.ID != want {
+	if want := e.GetPosition(); m.ID != want {
 		t.Errorf("the message's ID is %q, want its event's key %s", m.ID, want)
 	}
 	if want := e.GetStreamType() + "-" + e.GetStreamId(); m.Key != want {
@@ -121,9 +121,9 @@ func TestARelayPublishesEachEventWithItsStreamAsTheKey(t *testing.T) {
 		event string
 	}{{opened.Token, "opened"}, {deposited.Token, "deposited"}} {
 		e := eventOf(t, got[i])
-		if e.GetEventKey() != want.key || e.GetVersion() != uint64(i+1) || e.GetStreamType() != "account" || e.GetStreamId() != "1" {
+		if e.GetPosition() != want.key || e.GetVersion() != uint64(i+1) || e.GetStreamType() != "account" || e.GetStreamId() != "1" {
 			t.Errorf("message %d is %s-%s version %d at %s, want account-1 version %d at %s",
-				i, e.GetStreamType(), e.GetStreamId(), e.GetVersion(), e.GetEventKey(), i+1, want.key)
+				i, e.GetStreamType(), e.GetStreamId(), e.GetVersion(), e.GetPosition(), i+1, want.key)
 		}
 		union := &testv1.AccountEvent{}
 		if err := e.GetEvent().UnmarshalTo(union); err != nil {
@@ -313,13 +313,13 @@ func TestAPartitionedRelayKeepsEachStreamsOrder(t *testing.T) {
 	// A partial publish can replay earlier messages from the same grant.
 	seen := map[string]*urdrv1.Event{}
 	for _, e := range b.published(t) {
-		if prior, ok := seen[e.GetEventKey()]; ok {
+		if prior, ok := seen[e.GetPosition()]; ok {
 			if !proto.Equal(prior, e) {
 				t.Fatalf("redelivery changed %v into %v", prior, e)
 			}
 			continue
 		}
-		seen[e.GetEventKey()] = e
+		seen[e.GetPosition()] = e
 		if e.GetVersion() != versions[e.GetStreamId()]+1 {
 			t.Fatalf("account %s's version %d was published after its version %d", e.GetStreamId(), e.GetVersion(), versions[e.GetStreamId()])
 		}

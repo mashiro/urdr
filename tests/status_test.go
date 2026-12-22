@@ -84,7 +84,7 @@ func TestAdminServiceOperatesTheApplication(t *testing.T) {
 		t.Fatalf("skipped = %v", skipped)
 	}
 	failing, err := client.RetrySkippedEvent(ctx, urdrv1.RetrySkippedEventRequest_builder{
-		Name: "ledger", EventKey: skipped.GetEvents()[0].GetEventKey()}.Build())
+		Name: "ledger", Position: skipped.GetEvents()[0].GetPosition()}.Build())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -93,7 +93,7 @@ func TestAdminServiceOperatesTheApplication(t *testing.T) {
 	}
 	u.fixed.Store(true)
 	retried, err := client.RetrySkippedEvent(ctx, urdrv1.RetrySkippedEventRequest_builder{
-		Name: "ledger", EventKey: skipped.GetEvents()[0].GetEventKey()}.Build())
+		Name: "ledger", Position: skipped.GetEvents()[0].GetPosition()}.Build())
 	if err != nil {
 		t.Fatal(err)
 	}

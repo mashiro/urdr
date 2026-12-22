@@ -55,7 +55,7 @@ func (s *Service) readCellEvent(ctx context.Context, req *v.GetEventRequest) (*v
 	if err != nil {
 		return nil, err
 	}
-	raw, err := s.cell.ReadEvent(ctx, v.ReadEventRequest_builder{Position: req.GetEventKey()}.Build())
+	raw, err := s.cell.ReadEvent(ctx, v.ReadEventRequest_builder{Position: req.GetPosition()}.Build())
 	if err != nil {
 		return nil, err
 	}

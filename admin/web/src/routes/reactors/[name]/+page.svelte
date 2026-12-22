@@ -54,13 +54,13 @@
 	const resume = $derived(actions.resume);
 	// The reactor and event the operator was shown when they chose to
 	// skip it, so that one it fails on since is not skipped unseen.
-	let skipping = $state<{ name: string; eventKey: string }>();
+	let skipping = $state<{ name: string; position: string }>();
 
 	async function onSkip() {
 		const target = skipping;
 		if (!target) return;
-		if ((await skip.run(() => admin.skipFailedEvent({ name: target.name, eventKey: target.eventKey }))) !== undefined) {
-			toast.success(`Skipped event ${target.eventKey}`, {
+		if ((await skip.run(() => admin.skipFailedEvent({ name: target.name, position: target.position }))) !== undefined) {
+			toast.success(`Skipped event ${target.position}`, {
 				description: `${target.name} goes on with the next event.`
 			});
 			await live.refresh();
@@ -172,7 +172,7 @@
 							action="Skip"
 							variant="destructive"
 							disabled={skip.busy || skip.denied}
-							onopen={() => (skipping = { name: p.name, eventKey: p.failing })}
+							onopen={() => (skipping = { name: p.name, position: p.failing })}
 							onconfirm={onSkip}
 						>
 							{#snippet trigger()}<SkipForwardIcon />Skip this event{/snippet}

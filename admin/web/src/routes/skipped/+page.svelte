@@ -44,7 +44,7 @@
 			return lists.flat().sort((a, b) => {
 				const ta = recorded(a);
 				const tb = recorded(b);
-				return ta < tb ? 1 : ta > tb ? -1 : b.eventKey.localeCompare(a.eventKey);
+				return ta < tb ? 1 : ta > tb ? -1 : b.position.localeCompare(a.position);
 			});
 		});
 	});
@@ -52,17 +52,17 @@
 	let open = $state<string>();
 	const event = new Query<AdminEvent | undefined>();
 	function toggle(r: Row) {
-		const id = `${r.follower}@${r.eventKey}`;
+		const id = `${r.follower}@${r.position}`;
 		open = open === id ? undefined : id;
-		if (open) void event.run(async () => (await admin.getEvent({ eventKey: r.eventKey })).event, r.eventKey);
+		if (open) void event.run(async () => (await admin.getEvent({ position: r.position })).event, r.position);
 	}
 
 	const retry = new Action();
-	let requested = $state<{ id: bigint; follower: string; eventKey: string }>();
+	let requested = $state<{ id: bigint; follower: string; position: string }>();
 	async function onRetry(r: Row) {
-		const res = await retry.run(() => admin.retrySkippedEvent({ name: r.follower, eventKey: r.eventKey }));
+		const res = await retry.run(() => admin.retrySkippedEvent({ name: r.follower, position: r.position }));
 		if (res) {
-			requested = { id: res.requestId, follower: r.follower, eventKey: r.eventKey };
+			requested = { id: res.requestId, follower: r.follower, position: r.position };
 			await live.refresh();
 		}
 	}
@@ -78,7 +78,7 @@
 {#if retry.error}<Failure error={retry.error} title="Requesting the retry failed" />{/if}
 {#if requested}
 	<p>
-		Retry of event <span class="font-mono">{requested.eventKey}</span> requested as request
+		Retry of event <span class="font-mono">{requested.position}</span> requested as request
 		<a class="link" href={links.requests(requested.follower)}>{count(requested.id)}</a>. A process running
 		<span class="font-mono">{requested.follower}</span> claims and runs it.
 	</p>
@@ -97,15 +97,15 @@
 				<Table.Row>
 					<Table.Head class="w-8 ps-4"><span class="sr-only">Show</span></Table.Head>
 					<Table.Head>Follower</Table.Head>
-					<Table.Head class="text-end"><Term term="eventKey">Event key</Term></Table.Head>
+					<Table.Head class="text-end"><Term term="position">Position</Term></Table.Head>
 					<Table.Head>Skipped</Table.Head>
 					<Table.Head>Error</Table.Head>
 					<Table.Head class="pe-4"><span class="sr-only">Actions</span></Table.Head>
 				</Table.Row>
 			</Table.Header>
 			<Table.Body>
-				{#each rows.value as r (`${r.follower}@${r.eventKey}`)}
-					{@const id = `${r.follower}@${r.eventKey}`}
+				{#each rows.value as r (`${r.follower}@${r.position}`)}
+					{@const id = `${r.follower}@${r.position}`}
 					<Table.Row data-state={open === id ? 'selected' : undefined}>
 						<Table.Cell class="ps-4">
 							<Button
@@ -124,7 +124,7 @@
 							>
 						</Table.Cell>
 						<Table.Cell class="text-end font-mono tabular-nums">
-							<a class="link" href={links.event(r.eventKey)}>{r.eventKey}</a>
+							<a class="link" href={links.event(r.position)}>{r.position}</a>
 						</Table.Cell>
 						<Table.Cell>{clock(r.recordedAt)}</Table.Cell>
 						<Table.Cell class="max-w-[32rem] truncate font-mono text-xs" title={r.error}>{r.error}</Table.Cell>

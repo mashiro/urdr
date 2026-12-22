@@ -1561,7 +1561,7 @@ func (b0 Progress_builder) Build() *Progress {
 type SkipFailedEventRequest struct {
 	state               protoimpl.MessageState `protogen:"opaque.v1"`
 	xxx_hidden_Name     string                 `protobuf:"bytes,1,opt,name=name,proto3"`
-	xxx_hidden_EventKey string                 `protobuf:"bytes,2,opt,name=event_key,json=eventKey,proto3"`
+	xxx_hidden_Position string                 `protobuf:"bytes,2,opt,name=position,proto3"`
 	unknownFields       protoimpl.UnknownFields
 	sizeCache           protoimpl.SizeCache
 }
@@ -1598,9 +1598,9 @@ func (x *SkipFailedEventRequest) GetName() string {
 	return ""
 }
 
-func (x *SkipFailedEventRequest) GetEventKey() string {
+func (x *SkipFailedEventRequest) GetPosition() string {
 	if x != nil {
-		return x.xxx_hidden_EventKey
+		return x.xxx_hidden_Position
 	}
 	return ""
 }
@@ -1609,8 +1609,8 @@ func (x *SkipFailedEventRequest) SetName(v string) {
 	x.xxx_hidden_Name = v
 }
 
-func (x *SkipFailedEventRequest) SetEventKey(v string) {
-	x.xxx_hidden_EventKey = v
+func (x *SkipFailedEventRequest) SetPosition(v string) {
+	x.xxx_hidden_Position = v
 }
 
 type SkipFailedEventRequest_builder struct {
@@ -1621,7 +1621,7 @@ type SkipFailedEventRequest_builder struct {
 	Name string
 	// The opaque event position it fails on, or empty for whichever
 	// failing shard comes first.
-	EventKey string
+	Position string
 }
 
 func (b0 SkipFailedEventRequest_builder) Build() *SkipFailedEventRequest {
@@ -1629,7 +1629,7 @@ func (b0 SkipFailedEventRequest_builder) Build() *SkipFailedEventRequest {
 	b, x := &b0, m0
 	_, _ = b, x
 	x.xxx_hidden_Name = b.Name
-	x.xxx_hidden_EventKey = b.EventKey
+	x.xxx_hidden_Position = b.Position
 	return m0
 }
 
@@ -2113,7 +2113,7 @@ func (b0 ListSkippedEventsResponse_builder) Build() *ListSkippedEventsResponse {
 // An event a reactor gave up on.
 type SkippedEvent struct {
 	state                 protoimpl.MessageState `protogen:"opaque.v1"`
-	xxx_hidden_EventKey   string                 `protobuf:"bytes,1,opt,name=event_key,json=eventKey,proto3"`
+	xxx_hidden_Position   string                 `protobuf:"bytes,1,opt,name=position,proto3"`
 	xxx_hidden_Error      string                 `protobuf:"bytes,2,opt,name=error,proto3"`
 	xxx_hidden_RecordedAt *timestamppb.Timestamp `protobuf:"bytes,3,opt,name=recorded_at,json=recordedAt,proto3"`
 	unknownFields         protoimpl.UnknownFields
@@ -2145,9 +2145,9 @@ func (x *SkippedEvent) ProtoReflect() protoreflect.Message {
 	return mi.MessageOf(x)
 }
 
-func (x *SkippedEvent) GetEventKey() string {
+func (x *SkippedEvent) GetPosition() string {
 	if x != nil {
-		return x.xxx_hidden_EventKey
+		return x.xxx_hidden_Position
 	}
 	return ""
 }
@@ -2166,8 +2166,8 @@ func (x *SkippedEvent) GetRecordedAt() *timestamppb.Timestamp {
 	return nil
 }
 
-func (x *SkippedEvent) SetEventKey(v string) {
-	x.xxx_hidden_EventKey = v
+func (x *SkippedEvent) SetPosition(v string) {
+	x.xxx_hidden_Position = v
 }
 
 func (x *SkippedEvent) SetError(v string) {
@@ -2192,7 +2192,7 @@ func (x *SkippedEvent) ClearRecordedAt() {
 type SkippedEvent_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
-	EventKey   string
+	Position   string
 	Error      string
 	RecordedAt *timestamppb.Timestamp
 }
@@ -2201,7 +2201,7 @@ func (b0 SkippedEvent_builder) Build() *SkippedEvent {
 	m0 := &SkippedEvent{}
 	b, x := &b0, m0
 	_, _ = b, x
-	x.xxx_hidden_EventKey = b.EventKey
+	x.xxx_hidden_Position = b.Position
 	x.xxx_hidden_Error = b.Error
 	x.xxx_hidden_RecordedAt = b.RecordedAt
 	return m0
@@ -2210,7 +2210,7 @@ func (b0 SkippedEvent_builder) Build() *SkippedEvent {
 type RetrySkippedEventRequest struct {
 	state               protoimpl.MessageState `protogen:"opaque.v1"`
 	xxx_hidden_Name     string                 `protobuf:"bytes,1,opt,name=name,proto3"`
-	xxx_hidden_EventKey string                 `protobuf:"bytes,2,opt,name=event_key,json=eventKey,proto3"`
+	xxx_hidden_Position string                 `protobuf:"bytes,2,opt,name=position,proto3"`
 	unknownFields       protoimpl.UnknownFields
 	sizeCache           protoimpl.SizeCache
 }
@@ -2247,9 +2247,9 @@ func (x *RetrySkippedEventRequest) GetName() string {
 	return ""
 }
 
-func (x *RetrySkippedEventRequest) GetEventKey() string {
+func (x *RetrySkippedEventRequest) GetPosition() string {
 	if x != nil {
-		return x.xxx_hidden_EventKey
+		return x.xxx_hidden_Position
 	}
 	return ""
 }
@@ -2258,15 +2258,15 @@ func (x *RetrySkippedEventRequest) SetName(v string) {
 	x.xxx_hidden_Name = v
 }
 
-func (x *RetrySkippedEventRequest) SetEventKey(v string) {
-	x.xxx_hidden_EventKey = v
+func (x *RetrySkippedEventRequest) SetPosition(v string) {
+	x.xxx_hidden_Position = v
 }
 
 type RetrySkippedEventRequest_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
 	Name     string
-	EventKey string
+	Position string
 }
 
 func (b0 RetrySkippedEventRequest_builder) Build() *RetrySkippedEventRequest {
@@ -2274,7 +2274,7 @@ func (b0 RetrySkippedEventRequest_builder) Build() *RetrySkippedEventRequest {
 	b, x := &b0, m0
 	_, _ = b, x
 	x.xxx_hidden_Name = b.Name
-	x.xxx_hidden_EventKey = b.EventKey
+	x.xxx_hidden_Position = b.Position
 	return m0
 }
 
@@ -2733,7 +2733,7 @@ type Request struct {
 	xxx_hidden_Id             uint64                 `protobuf:"varint,1,opt,name=id,proto3"`
 	xxx_hidden_Kind           RequestKind            `protobuf:"varint,2,opt,name=kind,proto3,enum=urdr.v1.RequestKind"`
 	xxx_hidden_Name           string                 `protobuf:"bytes,3,opt,name=name,proto3"`
-	xxx_hidden_EventKey       string                 `protobuf:"bytes,4,opt,name=event_key,json=eventKey,proto3"`
+	xxx_hidden_Position       string                 `protobuf:"bytes,4,opt,name=position,proto3"`
 	xxx_hidden_Actor          string                 `protobuf:"bytes,5,opt,name=actor,proto3"`
 	xxx_hidden_State          RequestState           `protobuf:"varint,6,opt,name=state,proto3,enum=urdr.v1.RequestState"`
 	xxx_hidden_Error          string                 `protobuf:"bytes,7,opt,name=error,proto3"`
@@ -2790,9 +2790,9 @@ func (x *Request) GetName() string {
 	return ""
 }
 
-func (x *Request) GetEventKey() string {
+func (x *Request) GetPosition() string {
 	if x != nil {
-		return x.xxx_hidden_EventKey
+		return x.xxx_hidden_Position
 	}
 	return ""
 }
@@ -2851,8 +2851,8 @@ func (x *Request) SetName(v string) {
 	x.xxx_hidden_Name = v
 }
 
-func (x *Request) SetEventKey(v string) {
-	x.xxx_hidden_EventKey = v
+func (x *Request) SetPosition(v string) {
+	x.xxx_hidden_Position = v
 }
 
 func (x *Request) SetActor(v string) {
@@ -2911,7 +2911,7 @@ type Request_builder struct {
 	Name string
 	// The opaque event position a retry applies again, a skip gave up
 	// on, or an older worker stopped on.
-	EventKey string
+	Position string
 	// Who requested it, as the admin server's interceptors named them
 	// (urdr.WithActor), or as admin.Standalone authenticated or named them
 	// (admin.WithAuth, admin.WithActor).
@@ -2933,7 +2933,7 @@ func (b0 Request_builder) Build() *Request {
 	x.xxx_hidden_Id = b.Id
 	x.xxx_hidden_Kind = b.Kind
 	x.xxx_hidden_Name = b.Name
-	x.xxx_hidden_EventKey = b.EventKey
+	x.xxx_hidden_Position = b.Position
 	x.xxx_hidden_Actor = b.Actor
 	x.xxx_hidden_State = b.State
 	x.xxx_hidden_Error = b.Error
@@ -3428,7 +3428,7 @@ func (b0 ReadStreamResponse_builder) Build() *ReadStreamResponse {
 
 type GetEventRequest struct {
 	state               protoimpl.MessageState `protogen:"opaque.v1"`
-	xxx_hidden_EventKey string                 `protobuf:"bytes,1,opt,name=event_key,json=eventKey,proto3"`
+	xxx_hidden_Position string                 `protobuf:"bytes,1,opt,name=position,proto3"`
 	unknownFields       protoimpl.UnknownFields
 	sizeCache           protoimpl.SizeCache
 }
@@ -3458,28 +3458,29 @@ func (x *GetEventRequest) ProtoReflect() protoreflect.Message {
 	return mi.MessageOf(x)
 }
 
-func (x *GetEventRequest) GetEventKey() string {
+func (x *GetEventRequest) GetPosition() string {
 	if x != nil {
-		return x.xxx_hidden_EventKey
+		return x.xxx_hidden_Position
 	}
 	return ""
 }
 
-func (x *GetEventRequest) SetEventKey(v string) {
-	x.xxx_hidden_EventKey = v
+func (x *GetEventRequest) SetPosition(v string) {
+	x.xxx_hidden_Position = v
 }
 
 type GetEventRequest_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
-	EventKey string
+	// As an Event's position.
+	Position string
 }
 
 func (b0 GetEventRequest_builder) Build() *GetEventRequest {
 	m0 := &GetEventRequest{}
 	b, x := &b0, m0
 	_, _ = b, x
-	x.xxx_hidden_EventKey = b.EventKey
+	x.xxx_hidden_Position = b.Position
 	return m0
 }
 
@@ -4611,10 +4612,10 @@ const file_urdr_v1_admin_proto_rawDesc = "" +
 	"updated_at\x18\n" +
 	" \x01(\v2\x1a.google.protobuf.TimestampR\tupdatedAt\x12\x16\n" +
 	"\x06paused\x18\v \x01(\bR\x06paused\x12'\n" +
-	"\x0fhandler_version\x18\f \x01(\x04R\x0ehandlerVersion\"I\n" +
+	"\x0fhandler_version\x18\f \x01(\x04R\x0ehandlerVersion\"H\n" +
 	"\x16SkipFailedEventRequest\x12\x12\n" +
-	"\x04name\x18\x01 \x01(\tR\x04name\x12\x1b\n" +
-	"\tevent_key\x18\x02 \x01(\tR\beventKey\"\x19\n" +
+	"\x04name\x18\x01 \x01(\tR\x04name\x12\x1a\n" +
+	"\bposition\x18\x02 \x01(\tR\bposition\"\x19\n" +
 	"\x17SkipFailedEventResponse\")\n" +
 	"\x13PauseReactorRequest\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\"\x16\n" +
@@ -4629,15 +4630,15 @@ const file_urdr_v1_admin_proto_rawDesc = "" +
 	"\x18ListSkippedEventsRequest\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\"J\n" +
 	"\x19ListSkippedEventsResponse\x12-\n" +
-	"\x06events\x18\x01 \x03(\v2\x15.urdr.v1.SkippedEventR\x06events\"~\n" +
-	"\fSkippedEvent\x12\x1b\n" +
-	"\tevent_key\x18\x01 \x01(\tR\beventKey\x12\x14\n" +
+	"\x06events\x18\x01 \x03(\v2\x15.urdr.v1.SkippedEventR\x06events\"}\n" +
+	"\fSkippedEvent\x12\x1a\n" +
+	"\bposition\x18\x01 \x01(\tR\bposition\x12\x14\n" +
 	"\x05error\x18\x02 \x01(\tR\x05error\x12;\n" +
 	"\vrecorded_at\x18\x03 \x01(\v2\x1a.google.protobuf.TimestampR\n" +
-	"recordedAt\"K\n" +
+	"recordedAt\"J\n" +
 	"\x18RetrySkippedEventRequest\x12\x12\n" +
-	"\x04name\x18\x01 \x01(\tR\x04name\x12\x1b\n" +
-	"\tevent_key\x18\x02 \x01(\tR\beventKey\":\n" +
+	"\x04name\x18\x01 \x01(\tR\x04name\x12\x1a\n" +
+	"\bposition\x18\x02 \x01(\tR\bposition\":\n" +
 	"\x19RetrySkippedEventResponse\x12\x1d\n" +
 	"\n" +
 	"request_id\x18\x01 \x01(\x04R\trequestId\"k\n" +
@@ -4654,12 +4655,12 @@ const file_urdr_v1_admin_proto_rawDesc = "" +
 	"\arequest\x18\x01 \x01(\v2\x10.urdr.v1.RequestR\arequest\"&\n" +
 	"\x14CancelRequestRequest\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\x04R\x02id\"\x17\n" +
-	"\x15CancelRequestResponse\"\xf2\x02\n" +
+	"\x15CancelRequestResponse\"\xf1\x02\n" +
 	"\aRequest\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\x04R\x02id\x12(\n" +
 	"\x04kind\x18\x02 \x01(\x0e2\x14.urdr.v1.RequestKindR\x04kind\x12\x12\n" +
-	"\x04name\x18\x03 \x01(\tR\x04name\x12\x1b\n" +
-	"\tevent_key\x18\x04 \x01(\tR\beventKey\x12\x14\n" +
+	"\x04name\x18\x03 \x01(\tR\x04name\x12\x1a\n" +
+	"\bposition\x18\x04 \x01(\tR\bposition\x12\x14\n" +
 	"\x05actor\x18\x05 \x01(\tR\x05actor\x12+\n" +
 	"\x05state\x18\x06 \x01(\x0e2\x15.urdr.v1.RequestStateR\x05state\x12\x14\n" +
 	"\x05error\x18\a \x01(\tR\x05error\x12=\n" +
@@ -4693,9 +4694,9 @@ const file_urdr_v1_admin_proto_rawDesc = "" +
 	"\x06before\x18\x05 \x01(\x04R\x06before\x12\x16\n" +
 	"\x06newest\x18\x06 \x01(\bR\x06newest\"A\n" +
 	"\x12ReadStreamResponse\x12+\n" +
-	"\x06events\x18\x01 \x03(\v2\x13.urdr.v1.AdminEventR\x06events\".\n" +
-	"\x0fGetEventRequest\x12\x1b\n" +
-	"\tevent_key\x18\x01 \x01(\tR\beventKey\"=\n" +
+	"\x06events\x18\x01 \x03(\v2\x13.urdr.v1.AdminEventR\x06events\"-\n" +
+	"\x0fGetEventRequest\x12\x1a\n" +
+	"\bposition\x18\x01 \x01(\tR\bposition\"=\n" +
 	"\x10GetEventResponse\x12)\n" +
 	"\x05event\x18\x01 \x01(\v2\x13.urdr.v1.AdminEventR\x05event\"o\n" +
 	"\x15GetStreamStateRequest\x12\x1f\n" +

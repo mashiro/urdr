@@ -332,7 +332,7 @@ func TestAReactionThatFailsAfterThePauseIsTriedAgainOnceResumed(t *testing.T) {
 	// The partition reports the failure, and is told that the reactor is
 	// paused: nothing is recorded.
 	tr.spanWhere(t, "urdr.report mailer", func(s sdktrace.ReadOnlySpan) bool {
-		return attr(s, "urdr.event_key").AsString() == first.Token && s.Status().Code != codes.Error
+		return attr(s, "urdr.position").AsString() == first.Token && s.Status().Code != codes.Error
 	})
 	second := deposits(t, tr.fixture, 2)
 	seen.settled(t, tr.app, first.Token, second.Token)
@@ -592,7 +592,7 @@ func TestAnOperatorPausesAndResumesAReactor(t *testing.T) {
 		kind  urdrv1.RequestKind
 		actor string
 	}{{urdrv1.RequestKind_REQUEST_KIND_RESUME, ""}, {urdrv1.RequestKind_REQUEST_KIND_PAUSE, "ops"}} {
-		if r := rs[i]; r.GetKind() != want.kind || r.GetActor() != want.actor || r.GetEventKey() != "" ||
+		if r := rs[i]; r.GetKind() != want.kind || r.GetActor() != want.actor || r.GetPosition() != "" ||
 			r.GetState() != urdrv1.RequestState_REQUEST_STATE_SUCCEEDED || r.GetFinishedAt() == nil {
 			t.Errorf("request %d = %v, want a %v by %q, succeeded", i, r, want.kind, want.actor)
 		}

@@ -170,7 +170,7 @@ func (s *Service) SkipFailedEvent(ctx context.Context, req *urdrv1.SkipFailedEve
 	if err := s.reactor(ctx, req.GetName()); err != nil {
 		return nil, err
 	}
-	_, err := cellstate.SkipFailed(ctx, s.cell, req.GetName(), req.GetEventKey(), s.app.Actor(ctx))
+	_, err := cellstate.SkipFailed(ctx, s.cell, req.GetName(), req.GetPosition(), s.app.Actor(ctx))
 	return &urdrv1.SkipFailedEventResponse{}, err
 }
 
@@ -211,7 +211,7 @@ func (s *Service) ListSkippedEvents(ctx context.Context, req *urdrv1.ListSkipped
 			return nil, err
 		}
 		for _, sk := range entries {
-			out.Events = append(out.Events, urdrv1.SkippedEvent_builder{EventKey: sk.Position, Error: sk.Error, RecordedAt: timestamppb.New(sk.RecordedAt)}.Build())
+			out.Events = append(out.Events, urdrv1.SkippedEvent_builder{Position: sk.Position, Error: sk.Error, RecordedAt: timestamppb.New(sk.RecordedAt)}.Build())
 		}
 		if next == "" {
 			return out.Build(), nil
@@ -225,7 +225,7 @@ func (s *Service) RetrySkippedEvent(ctx context.Context, req *urdrv1.RetrySkippe
 	if err := s.reactor(ctx, req.GetName()); err != nil {
 		return nil, err
 	}
-	id, err := cellstate.EnqueueRetry(ctx, s.cell, req.GetName(), req.GetEventKey(), s.app.Actor(ctx))
+	id, err := cellstate.EnqueueRetry(ctx, s.cell, req.GetName(), req.GetPosition(), s.app.Actor(ctx))
 	if err != nil {
 		return nil, err
 	}
@@ -368,7 +368,7 @@ var (
 
 func operationMessage(op cellstate.Operation) *urdrv1.Request {
 	m := requestMessage("", op.Request)
-	m.SetEventKey(op.Position)
+	m.SetPosition(op.Position)
 	return m
 }
 
@@ -377,7 +377,7 @@ func requestMessage(source string, r store.Request) *urdrv1.Request {
 		Id:             r.ID,
 		Kind:           requestKinds[r.Kind],
 		Name:           r.Name,
-		EventKey:       store.ScopePosition(source, r.Key.String()),
+		Position:       store.ScopePosition(source, r.Key.String()),
 		Actor:          r.Actor,
 		State:          requestStates[r.State],
 		Error:          r.Error,

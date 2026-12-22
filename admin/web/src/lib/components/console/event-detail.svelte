@@ -32,7 +32,7 @@
 				</p>
 			{/if}
 			{#if folds}
-				{#key e.eventKey}<StreamState streamType={e.streamType} streamId={e.streamId} version={e.version} />{/key}
+				{#key e.position}<StreamState streamType={e.streamType} streamId={e.streamId} version={e.version} />{/key}
 			{/if}
 		</div>
 		<dl class="grid flex-[1_1_280px] content-start grid-cols-[8rem_minmax(0,1fr)] gap-x-4 gap-y-2">
@@ -48,8 +48,8 @@
 			{/if}
 			<dt class="text-muted-foreground">Version</dt>
 			<dd class="font-mono">{count(e.version)}</dd>
-			<dt class="text-muted-foreground">Event key</dt>
-			<dd class="font-mono"><a class="link" href={links.event(e.eventKey)}>{e.eventKey}</a></dd>
+			<dt class="text-muted-foreground">Position</dt>
+			<dd class="font-mono"><a class="link" href={links.event(e.position)}>{e.position}</a></dd>
 			<dt class="text-muted-foreground">Recorded</dt>
 			<dd>{clock(e.recordedAt)}</dd>
 			{#if m?.command}

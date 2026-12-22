@@ -28,7 +28,6 @@ type Envelope[E proto.Message] struct {
 	Event      E
 	// Position is the event's opaque identity, the same across retries and
 	// replays. Use it to recognize a repeated event, never to order events.
-	// The admin service, the CLI and urdr.v1.Event call it the event key.
 	Position string
 }
 

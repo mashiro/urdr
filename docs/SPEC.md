@@ -155,7 +155,7 @@ it commits. Ordinary calls retain their lookup order.
   - Natural identity `(stream_type, stream_id, version)` is immutable
     across restores and used to derive idempotency keys.
   - An opaque, source-scoped consistency `Token` lets a query wait on only
-    the shard(s) a command wrote. Exported event keys include the source too.
+    the shard(s) a command wrote. Event positions include the source too.
   - Subscription `Cursor` is an opaque shard-watermark token encoding the
     last position seen per shard and its source identity.
 - **Concurrency**. The Cell can commit independent shard writes without
@@ -164,7 +164,7 @@ it commits. Ordinary calls retain their lookup order.
 - **Schema changes** beyond proto's rules use registered upcasters; stored
   events stay as written.
 - **Metadata**: every event records its command name, run id, causing
-  event key (`caused_by`), correlation id, and actor.
+  event's position (`caused_by`), correlation id, and actor.
 - **Deleting a stream**: a stream's events, snapshots, unique claims, and
   steps can be deleted once every subscriber started in the Cell and
   every reactor registered in the deleting App has passed its last event

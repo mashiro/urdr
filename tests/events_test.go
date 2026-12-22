@@ -84,8 +84,8 @@ func TestSubscriptionSendsStoredAndNewEvents(t *testing.T) {
 	}
 	got = append(got, receive(t, stream, 1)...)
 
-	if got[0].GetEventKey() != first.Token || got[1].GetEventKey() != second.Token {
-		t.Fatalf("event keys = %q, %q; want %q, %q", got[0].GetEventKey(), got[1].GetEventKey(), first.Token, second.Token)
+	if got[0].GetPosition() != first.Token || got[1].GetPosition() != second.Token {
+		t.Fatalf("positions = %q, %q; want %q, %q", got[0].GetPosition(), got[1].GetPosition(), first.Token, second.Token)
 	}
 	e := got[1]
 	if e.GetStreamType() != "account" || e.GetStreamId() != "1" || e.GetVersion() != 2 || time.Since(e.GetRecordedAt().AsTime()) > time.Minute {
@@ -132,8 +132,8 @@ func TestSubscriptionResumesAfterAPosition(t *testing.T) {
 	}
 	defer func() { _ = stream.Close() }()
 	got := receive(t, stream, 2)
-	if got[0].GetEventKey() != tokens[1] || got[1].GetEventKey() != tokens[2] {
-		t.Errorf("event keys = %q, %q; want %q, %q", got[0].GetEventKey(), got[1].GetEventKey(), tokens[1], tokens[2])
+	if got[0].GetPosition() != tokens[1] || got[1].GetPosition() != tokens[2] {
+		t.Errorf("positions = %q, %q; want %q, %q", got[0].GetPosition(), got[1].GetPosition(), tokens[1], tokens[2])
 	}
 }
 
@@ -206,7 +206,7 @@ func TestASubscriptionSendsOnlyTheEventsAskedFor(t *testing.T) {
 	defer func() { _ = stream.Close() }()
 	got := receiveResponses(t, stream, 3)
 	cp := cursorAt(t, f.cell, got[1].GetCursor(), last)
-	if got[0].GetEvent().GetVersion() != 1 || got[1].HasEvent() || cp != last || got[2].GetEvent().GetEventKey() != deposited.Token {
+	if got[0].GetEvent().GetVersion() != 1 || got[1].HasEvent() || cp != last || got[2].GetEvent().GetPosition() != deposited.Token {
 		t.Errorf("got %v; want the opening, a checkpoint at %s, and the deposit %s", got, last, deposited.Token)
 	}
 
@@ -341,7 +341,7 @@ func TestASubscriptionResumesAfterADeletedEvent(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = stream.Close() }()
-	if got := receive(t, stream, 1); got[0].GetEventKey() != kept.Token {
+	if got := receive(t, stream, 1); got[0].GetPosition() != kept.Token {
 		t.Errorf("got %v, want the event after the deleted one", got)
 	}
 }
@@ -423,7 +423,7 @@ func TestAnExposedStreamTypeSendsItsTranslation(t *testing.T) {
 			t.Fatalf("sent %d = %v: %v", i, msg, err)
 		}
 		if e.GetEvent().GetTypeUrl() != "type.googleapis.com/urdrtest.v1.PublicAccountEvent" || e.GetStreamType() != "account" || e.GetStreamId() != "1" ||
-			e.GetEventKey() != w.key || e.GetVersion() != w.version || !proto.Equal(event, w.event) {
+			e.GetPosition() != w.key || e.GetVersion() != w.version || !proto.Equal(event, w.event) {
 			t.Errorf("sent %d = %v, want %v at %s, version %d", i, e, w.event, w.key, w.version)
 		}
 	}
@@ -434,7 +434,7 @@ func TestAnExposedStreamTypeSendsItsTranslation(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = cases.Close() }()
-	if got := receive(t, cases, 1); got[0].GetEventKey() != deposited.Token {
+	if got := receive(t, cases, 1); got[0].GetPosition() != deposited.Token {
 		t.Errorf("got %v, want the deposit first", got)
 	}
 	refused, err := client.Subscribe(ctx, urdrv1.SubscribeRequest_builder{Events: []string{"account.deposited"}}.Build())
