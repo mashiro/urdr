@@ -17,8 +17,10 @@ import (
 	"github.com/mashiro/urdr/run/internal/dburl"
 )
 
-// Config selects the database opener and the application to serve.
+// Config selects the database opener and the application to serve. Its Default
+// fields give way to environment variables.
 type Config struct {
+	// Open opens DATABASE_URL, e.g. run/postgres's Open. Required, as App is.
 	Open OpenCell
 	// App registers streams and handlers. Apply the supplied options to
 	// urdr.New and leave the Cell open for Run to close.
@@ -27,7 +29,8 @@ type Config struct {
 	DefaultAddr string
 	// DefaultURL applies when DATABASE_URL is empty. Empty requires a URL.
 	DefaultURL string
-	// CORS enables CORS_ORIGINS.
+	// CORS lets in the browser origins listed in CORS_ORIGINS, separated by
+	// commas. Without it, or with none listed, no other origin is let in.
 	CORS bool
 	// Telemetry starts before opening storage. Run flushes it last.
 	Telemetry Telemetry
@@ -40,7 +43,8 @@ type Telemetry func(context.Context) (urdr.Option, func(context.Context) error, 
 // Server describes what to serve after migration and a successful check.
 type Server struct {
 	Services []urdr.ServeOption
-	// Admin enables the separate admin listener when non-nil.
+	// Admin enables the separate admin listener when non-nil, on ADMIN_ADDR
+	// (127.0.0.1:9090 by default).
 	Admin []urdr.AdminOption
 	// AfterMigrate can restore application state before serving requests.
 	AfterMigrate func(context.Context) error

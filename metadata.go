@@ -14,13 +14,19 @@ import (
 // Metadata is where an event came from: the command that appended it, what
 // caused that command, and who acted.
 type Metadata struct {
+	// Command is the full name of the command's message, e.g.
+	// "cart.v1.AddItemRequest".
 	Command string
-	RunID   string
+	// RunID is shared by the events that one run of the command appended.
+	RunID string
 	// CausedBy is the opaque position of the event whose reaction
 	// sent or scheduled the command, or empty when a request ran it.
-	CausedBy      string
+	CausedBy string
+	// CorrelationID is shared by everything that follows from one request:
+	// WithCorrelationID's, or the first command's RunID.
 	CorrelationID string
-	Actor         string
+	// Actor is WithActor's, or empty.
+	Actor string
 }
 
 func metadataOf(m store.Metadata) Metadata {

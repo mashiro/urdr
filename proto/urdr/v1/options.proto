@@ -25,7 +25,10 @@ extend google.protobuf.MethodOptions {
 extend google.protobuf.MessageOptions {
   // Marks a message as a stream type's event union (one oneof holding every
   // event), for protoc-gen-urdr to write a method on each event wrapping it
-  // in the union, and what stream_type adds.
+  // in the union, and what stream_type adds. The events need no field for
+  // the stream's id, their version or their time: urdr stores these with each
+  // event and hands them to the reader beside it (urdr.Envelope, and
+  // urdr.v1.Event for other services).
   EventsOptions events = 369840;
 }
 
@@ -75,10 +78,12 @@ message StreamOptions {
     // (urdr.WithExistingStream).
     bool existing = 1;
     // Only a stream that has no events: any other is AlreadyExists
-    // (urdr.WithNewStream). An empty id makes a new one (urdr.WithNewID). Not
-    // with an expected_version, which a new stream cannot have.
+    // (urdr.WithNewStream). An empty id makes a new one (urdr.WithNewID),
+    // which the response answers with; the request the handler gets still
+    // has the empty id. Not with an expected_version, which a new stream
+    // cannot have.
     bool new = 2;
-    // Any stream, and an empty id makes a new one (urdr.WithNewID).
+    // Any stream, and an empty id makes a new one, as with new.
     bool new_if_empty = 3;
   }
 }

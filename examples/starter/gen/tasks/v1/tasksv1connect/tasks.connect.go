@@ -85,12 +85,17 @@ var (
 
 // TaskServiceClient is a client for the tasks.v1.TaskService service.
 type TaskServiceClient interface {
+	// Creates a task, or fails with AlreadyExists when the id is taken.
 	CreateTask(context.Context, *v1.CreateTaskRequest) (*v1.CreateTaskResponse, error)
+	// Renames a task. One that is done fails with FailedPrecondition.
 	RenameTask(context.Context, *v1.RenameTaskRequest) (*v1.RenameTaskResponse, error)
+	// Marks a task done. Doing it again changes nothing.
 	CompleteTask(context.Context, *v1.CompleteTaskRequest) (*v1.CompleteTaskResponse, error)
 	// Reads a task from its events: current once a command on it returned.
 	GetTask(context.Context, *v1.GetTaskRequest) (*v1.GetTaskResponse, error)
-	// Lists tasks, a page at a time, in task ID order.
+	// Lists tasks, a page at a time, in task ID order. This RPC and the next
+	// read many tasks, so the application writes them itself, unmarked: a
+	// query reads one stream or waits for a reactor.
 	ListTasks(context.Context, *v1.ListTasksRequest) (*v1.ListTasksResponse, error)
 	// Reads tasks by ID, omitting missing tasks.
 	GetTasks(context.Context, *v1.GetTasksRequest) (*v1.GetTasksResponse, error)
@@ -104,12 +109,17 @@ func NewTaskServiceClient(client *connect.Client) TaskServiceClient {
 
 // TaskServiceHandler is an implementation of the tasks.v1.TaskService service.
 type TaskServiceHandler interface {
+	// Creates a task, or fails with AlreadyExists when the id is taken.
 	CreateTask(context.Context, *v1.CreateTaskRequest) (*v1.CreateTaskResponse, error)
+	// Renames a task. One that is done fails with FailedPrecondition.
 	RenameTask(context.Context, *v1.RenameTaskRequest) (*v1.RenameTaskResponse, error)
+	// Marks a task done. Doing it again changes nothing.
 	CompleteTask(context.Context, *v1.CompleteTaskRequest) (*v1.CompleteTaskResponse, error)
 	// Reads a task from its events: current once a command on it returned.
 	GetTask(context.Context, *v1.GetTaskRequest) (*v1.GetTaskResponse, error)
-	// Lists tasks, a page at a time, in task ID order.
+	// Lists tasks, a page at a time, in task ID order. This RPC and the next
+	// read many tasks, so the application writes them itself, unmarked: a
+	// query reads one stream or waits for a reactor.
 	ListTasks(context.Context, *v1.ListTasksRequest) (*v1.ListTasksResponse, error)
 	// Reads tasks by ID, omitting missing tasks.
 	GetTasks(context.Context, *v1.GetTasksRequest) (*v1.GetTasksResponse, error)

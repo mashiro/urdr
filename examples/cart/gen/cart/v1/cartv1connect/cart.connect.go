@@ -103,8 +103,12 @@ var (
 
 // CartServiceClient is a client for the cart.v1.CartService service.
 type CartServiceClient interface {
+	// Creates a cart, or fails with AlreadyExists when the id is taken.
 	CreateCart(context.Context, *v1.CreateCartRequest) (*v1.CreateCartResponse, error)
+	// Adds units of a SKU. The first item makes the cart, without CreateCart.
 	AddItem(context.Context, *v1.AddItemRequest) (*v1.AddItemResponse, error)
+	// Removes a SKU's line. One that is not in the cart, or a cart without
+	// events, fails with FailedPrecondition.
 	RemoveItem(context.Context, *v1.RemoveItemRequest) (*v1.RemoveItemResponse, error)
 	// Reads the cart's state: current once a command on it returned.
 	GetCart(context.Context, *v1.GetCartRequest) (*v1.GetCartResponse, error)
@@ -112,9 +116,11 @@ type CartServiceClient interface {
 	// this one itself, unmarked: a cart without events counts 0, where a query
 	// on a stream answers NotFound.
 	GetTotals(context.Context, *v1.GetTotalsRequest) (*v1.GetTotalsResponse, error)
-	// Counts units of a SKU across carts, optionally waiting for a command.
+	// Counts units of a SKU across carts, from an index that a reactor keeps
+	// and that may be behind. It can wait for a command.
 	GetSkuTotals(context.Context, *v1.GetSkuTotalsRequest) (*v1.GetSkuTotalsResponse, error)
-	// Lists the carts holding items, a page at a time, in cart ID order.
+	// Lists the carts holding items, a page at a time, in cart ID order. This
+	// RPC and the next read many carts, so they are unmarked too.
 	ListCarts(context.Context, *v1.ListCartsRequest) (*v1.ListCartsResponse, error)
 	// Reads summaries by ID in one batch. Missing or empty carts are omitted.
 	GetCarts(context.Context, *v1.GetCartsRequest) (*v1.GetCartsResponse, error)
@@ -128,8 +134,12 @@ func NewCartServiceClient(client *connect.Client) CartServiceClient {
 
 // CartServiceHandler is an implementation of the cart.v1.CartService service.
 type CartServiceHandler interface {
+	// Creates a cart, or fails with AlreadyExists when the id is taken.
 	CreateCart(context.Context, *v1.CreateCartRequest) (*v1.CreateCartResponse, error)
+	// Adds units of a SKU. The first item makes the cart, without CreateCart.
 	AddItem(context.Context, *v1.AddItemRequest) (*v1.AddItemResponse, error)
+	// Removes a SKU's line. One that is not in the cart, or a cart without
+	// events, fails with FailedPrecondition.
 	RemoveItem(context.Context, *v1.RemoveItemRequest) (*v1.RemoveItemResponse, error)
 	// Reads the cart's state: current once a command on it returned.
 	GetCart(context.Context, *v1.GetCartRequest) (*v1.GetCartResponse, error)
@@ -137,9 +147,11 @@ type CartServiceHandler interface {
 	// this one itself, unmarked: a cart without events counts 0, where a query
 	// on a stream answers NotFound.
 	GetTotals(context.Context, *v1.GetTotalsRequest) (*v1.GetTotalsResponse, error)
-	// Counts units of a SKU across carts, optionally waiting for a command.
+	// Counts units of a SKU across carts, from an index that a reactor keeps
+	// and that may be behind. It can wait for a command.
 	GetSkuTotals(context.Context, *v1.GetSkuTotalsRequest) (*v1.GetSkuTotalsResponse, error)
-	// Lists the carts holding items, a page at a time, in cart ID order.
+	// Lists the carts holding items, a page at a time, in cart ID order. This
+	// RPC and the next read many carts, so they are unmarked too.
 	ListCarts(context.Context, *v1.ListCartsRequest) (*v1.ListCartsResponse, error)
 	// Reads summaries by ID in one batch. Missing or empty carts are omitted.
 	GetCarts(context.Context, *v1.GetCartsRequest) (*v1.GetCartsResponse, error)

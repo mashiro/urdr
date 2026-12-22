@@ -180,9 +180,15 @@ func (x *CreateTaskResponse) SetToken(v string) {
 type CreateTaskResponse_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
-	TaskId  string
+	// The task's id, made up when the request named none.
+	TaskId string
+	// The task's version after the command, to send as the next one's
+	// expected_version.
 	Version uint64
-	Token   string
+	// Names the command's event, for a query that waits until a reactor has
+	// handled it (urdr.v1.after). No query here needs to: all read the events
+	// themselves.
+	Token string
 }
 
 func (b0 CreateTaskResponse_builder) Build() *CreateTaskResponse {
@@ -355,6 +361,7 @@ func (x *RenameTaskResponse) SetToken(v string) {
 type RenameTaskResponse_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
+	// As CreateTaskResponse's, like the token.
 	Version uint64
 	Token   string
 }
@@ -513,6 +520,7 @@ func (x *CompleteTaskResponse) SetToken(v string) {
 type CompleteTaskResponse_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
+	// As CreateTaskResponse's, like the token.
 	Version uint64
 	Token   string
 }
@@ -895,7 +903,11 @@ func (b0 ListTasksResponse_builder) Build() *ListTasksResponse {
 	return m0
 }
 
-// A task's events.
+// A task's events. They do not say which task, or when: urdr stores the
+// task's id, the version and the time with each event, and hands them to the
+// reader beside it (urdr.Envelope).
+//
+// Events stay stored as written, so never change stream_type or a number.
 type TaskEvent struct {
 	state            protoimpl.MessageState `protogen:"opaque.v1"`
 	xxx_hidden_Event isTaskEvent_Event      `protobuf_oneof:"event"`

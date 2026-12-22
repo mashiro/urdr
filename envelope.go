@@ -12,17 +12,24 @@ import (
 	"github.com/mashiro/urdr/store"
 )
 
-// Envelope is a stored event together with its stream, version, timestamp,
-// and metadata. Position is its opaque identity across retries and replays.
+// Envelope is a stored event with what urdr stores beside it. The event's own
+// message does not name its stream: ID does.
 type Envelope[E proto.Message] struct {
-	Origin     string // Source database identity when supplied.
-	Type       string
-	ID         string
-	Version    uint64
+	// Origin identifies the database that holds the event.
+	Origin string
+	// Type and ID are the stream's, e.g. "cart" and "42".
+	Type string
+	ID   string
+	// Version is the event's place in its stream, from 1.
+	Version uint64
+	// RecordedAt is the time by the clock of the process that appended it.
 	RecordedAt time.Time
 	Metadata   Metadata
 	Event      E
-	Position   string
+	// Position is the event's opaque identity, the same across retries and
+	// replays. Use it to recognize a repeated event, never to order events.
+	// The admin service, the CLI and urdr.v1.Event call it the event key.
+	Position string
 }
 
 // IdempotencyKey derives a deterministic UUID for one external side effect

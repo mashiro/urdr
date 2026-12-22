@@ -64,7 +64,9 @@ func WithWorkers(n int) ReactorOption {
 	return func(r *Reactor) { r.workers = n }
 }
 
-// WithGiveUpAfter makes the reactor give up on an event after failing for d.
+// WithGiveUpAfter makes the reactor give up on an event after failing for d
+// (Skipped lists it). Without it, the reactor retries the event until it
+// succeeds or is skipped, and the later events of its shard wait.
 func WithGiveUpAfter(d time.Duration) ReactorOption {
 	if d <= 0 {
 		panic(fmt.Sprintf("urdr: WithGiveUpAfter(%v): give up after a positive duration", d))
@@ -133,7 +135,10 @@ type reactionHandler func(ctx context.Context, r store.Record, c *cause) error
 
 func (*Reactor) follower() {}
 
-// NewReactor registers a reactor on app.
+// NewReactor registers a reactor on app. Its progress is stored under name, and
+// every process that uses the name shares it. A reactor under a new name starts
+// where WithStart says, by default at the first event, and repeats the side
+// effects of the old one.
 func NewReactor(app *App, name string, opts ...ReactorOption) *Reactor {
 	app.addReactor(name)
 	r := &Reactor{
@@ -153,7 +158,8 @@ func NewReactor(app *App, name string, opts ...ReactorOption) *Reactor {
 	return r
 }
 
-// Reaction is an event passed to a reactor handler.
+// Reaction is an event passed to a reactor handler. Pass it on as the Cause of
+// the commands, timers and steps of the handler.
 type Reaction[E proto.Message] struct {
 	Envelope[E]
 	c *cause
@@ -211,7 +217,10 @@ func (c *cause) changeTimer(command, id string, sc *store.Scheduled) {
 	c.timers[name] = store.TimerChange{Timer: name, Key: c.key, StoredAt: c.storedAt, Schedule: sc}
 }
 
-// React registers a handler for stream's events on reactor r.
+// React registers a handler for stream's events on reactor r. fn runs at least
+// once per event: again when it returns an error, or when the process stops
+// before the reactor's progress is stored. Make side effects safe to repeat with
+// Step or IdempotencyKey. Return Skip to give up on the event.
 func React[S State[S, E], E proto.Message](r *Reactor, stream *Stream[S, E], fn func(ctx context.Context, r Reaction[E]) error) {
 	react(r, stream, nil, fn)
 }
@@ -242,7 +251,8 @@ func react[S State[S, E], E proto.Message](r *Reactor, stream *Stream[S, E], cas
 	})
 }
 
-// ReactTo registers a handler for a single event case of stream on reactor r.
+// ReactTo is React for a single event case, the one that get returns, e.g.
+// (*cartv1.CartEvent).GetItemAdded.
 func ReactTo[S State[S, E], E, V proto.Message](r *Reactor, stream *Stream[S, E], get func(E) V,
 	fn func(ctx context.Context, r Reaction[E], event V) error) {
 
@@ -298,7 +308,8 @@ func returnsFor[E, V proto.Message](get func(E) V, e E) (returns, ok bool) {
 	return get(e).ProtoReflect().IsValid(), true
 }
 
-// Skip marks a reaction error as final so the reactor skips the event.
+// Skip marks a reaction error as final: the reactor gives up on the event, with
+// err as the reason, and goes on after it. Reactor.Retry handles it again.
 func Skip(err error) error {
 	return skipError{err}
 }
