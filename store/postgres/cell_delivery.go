@@ -31,7 +31,7 @@ SELECT coalesce((SELECT handler_version FROM urdr_grants WHERE name=$1 ORDER BY 
 // and multiple workers can lease distinct shards of the same subscription.
 const claimLane = `
 WITH candidate AS (
- SELECT g.shard, g.checkpoint, least(s.seq,g.checkpoint+256) AS stop FROM urdr_grants g JOIN urdr_shards s USING(shard)
+ SELECT g.shard, g.checkpoint, g.unstarted, least(s.seq,g.checkpoint+256) AS stop FROM urdr_grants g JOIN urdr_shards s USING(shard)
  WHERE g.name=$1 AND NOT g.paused AND g.checkpoint<s.seq
  AND (g.grant_id IS NULL OR g.expires_at<=clock_timestamp())
  ORDER BY g.issued_at NULLS FIRST,g.shard
@@ -39,7 +39,7 @@ WITH candidate AS (
 )
 SELECT e.shard, e.seq, e.stream_type, e.stream_id, e.version, e.event_case, e.data, e.recorded_at,
  e.command, e.run_id, e.caused_by, e.correlation_id, e.actor, e.trace_parent, coalesce(e.stored_at,e.recorded_at),
- c.shard, c.stop
+ c.shard, c.stop, c.unstarted
 FROM candidate c LEFT JOIN urdr_events e ON e.shard=c.shard AND e.seq>c.checkpoint AND e.seq<=c.stop
 ORDER BY e.seq`
 
@@ -47,24 +47,46 @@ ORDER BY e.seq`
 // Capture the locked lane even then, so we can advance past those holes.
 type grantRow struct {
 	pgx.Rows
-	shard int16
-	stop  uint64
+	shard     int16
+	stop      uint64
+	unstarted bool
 }
 
 func (r *grantRow) Scan(fields ...any) error {
 	if r.RawValues()[0] == nil {
 		clear(fields)
 	}
-	return r.Rows.Scan(append(fields, &r.shard, &r.stop)...)
+	return r.Rows.Scan(append(fields, &r.shard, &r.stop, &r.unstarted)...)
 }
 
+// startLanes starts every shard with the subscriber's first grant, so that
+// deletion protects the unread events of all of them. It runs without the
+// claimed lane's lock and locks in shard order, as StartSubscriber does.
+const startLanes = `WITH lanes AS (
+ SELECT shard FROM urdr_grants WHERE name=$1 AND unstarted ORDER BY shard FOR UPDATE
+)
+UPDATE urdr_grants g SET unstarted=false FROM lanes l WHERE g.name=$1 AND g.shard=l.shard`
+
 func (c *cell) PullDelivery(ctx context.Context, r *v.PullDeliveryRequest) (*v.PullDeliveryResponse, error) {
+	d, started, err := c.pullDelivery(ctx, r)
+	if err == nil && !started {
+		if _, err := c.db.pool.Exec(ctx, startLanes, r.GetSubscriber()); err != nil {
+			return nil, storageError(err)
+		}
+		d, _, err = c.pullDelivery(ctx, r)
+	}
+	return d, err
+}
+
+// pullDelivery claims nothing when the lane to claim has not started. It
+// commits then, to keep the lanes it seeded for startLanes.
+func (c *cell) pullDelivery(ctx context.Context, r *v.PullDeliveryRequest) (d *v.PullDeliveryResponse, started bool, err error) {
 	name := r.GetSubscriber()
 	if !validName(name) {
-		return nil, invalidCellRequest()
+		return nil, false, invalidCellRequest()
 	}
-	var d *v.PullDeliveryResponse
-	err := c.db.runTx(ctx, func(tx pgx.Tx) error {
+	err = c.db.runTx(ctx, func(tx pgx.Tx) error {
+		started = true
 		d = v.PullDeliveryResponse_builder{Grant: &v.PullResponse{}}.Build()
 		var version uint64
 		if err := tx.QueryRow(ctx, pullLane, name).Scan(&version); err != nil {
@@ -101,16 +123,20 @@ func (c *cell) PullDelivery(ctx context.Context, r *v.PullDeliveryRequest) (*v.P
 		if err := rows.Err(); err != nil || lane.stop == 0 {
 			return err
 		}
+		if lane.unstarted {
+			started = false
+			return nil
+		}
 		j := lane.shard
 		if len(records) == 0 {
-			_, err := tx.Exec(ctx, `UPDATE urdr_grants SET unstarted=false,checkpoint=$3,grant_id=NULL,end_seq=NULL,expires_at=NULL WHERE name=$1 AND shard=$2`, name, j, lane.stop)
+			_, err := tx.Exec(ctx, `UPDATE urdr_grants SET checkpoint=$3,grant_id=NULL,end_seq=NULL,expires_at=NULL WHERE name=$1 AND shard=$2`, name, j, lane.stop)
 			return err
 		}
 		// Store the byte-limited end once, while holding the original lane lock.
 		var id string
 		var epoch uint64
 		var failed, skipped bool
-		err = tx.QueryRow(ctx, `UPDATE urdr_grants SET unstarted=false,grant_id=gen_random_uuid()::text,
+		err = tx.QueryRow(ctx, `UPDATE urdr_grants SET grant_id=gen_random_uuid()::text,
  issued_at=clock_timestamp(), expires_at=clock_timestamp()+interval '10 seconds',end_seq=$3
  WHERE name=$1 AND shard=$2 RETURNING grant_id,epoch,failed,skips>0`, name, j, lane.stop).Scan(&id, &epoch, &failed, &skipped)
 		if err != nil {
@@ -138,9 +164,9 @@ func (c *cell) PullDelivery(ctx context.Context, r *v.PullDeliveryRequest) (*v.P
 		return nil
 	})
 	if err != nil {
-		return nil, storageError(err)
+		return nil, false, storageError(err)
 	}
-	return d, nil
+	return d, started, nil
 }
 
 func (c *cell) updateGrant(ctx context.Context, query, name, id string, args ...any) error {
