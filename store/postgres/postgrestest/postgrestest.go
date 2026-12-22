@@ -111,6 +111,8 @@ func Pool(t testing.TB, maxConns ...int32) *pgxpool.Pool {
 	t.Helper()
 	baseURL := URL(t)
 
+	// This can end the test, so take a place only afterwards.
+	adminPool := getAdminPool(t, baseURL)
 	hold(t)
 	released := false
 	release := func() {
@@ -121,7 +123,6 @@ func Pool(t testing.TB, maxConns ...int32) *pgxpool.Pool {
 	}
 
 	ctx := context.Background()
-	adminPool := getAdminPool(t, baseURL)
 
 	var suffix [6]byte
 	if _, err := rand.Read(suffix[:]); err != nil {

@@ -1,49 +1,37 @@
-# Local consistency checks
+# Protocol models
 
-| Contract | Model and implementation mapping |
-| --- | --- |
-| Snapshot replay, cached reads and upcasting | [Snapshot](consistency/README.md), [Read and Conversion](consistency/read/README.md) |
-| Expected versions, command identity and lost responses | [Decisions](commands/README.md) |
-| Ownership transfer, interruption and history | [Handoff](handoff/README.md) |
-| Delivery, grants, acknowledgement, shard order and restart | [Grants, Cursor and Checkpoint](subscriber/README.md) |
-| Two fixed cells, transaction stamps, SQL replay and native tests | [Cells and Stamps](foundationdb/README.md) |
+`mise run test:proofs` checks these TLA+ models with TLC. `mise run check`
+and CI run it too. mise installs the pinned Java and TLC on the first run.
 
-[Recorded model results](results.md) and [PostgreSQL regression tests](integration/README.md)
-describe the cache and shard fixes. These are bounded safety checks. Stuttering
-is allowed. Neither eventual progress nor native database isolation follows
-from a successful model run.
+Each model covers a protocol whose steps interleave between processes.
+The table names the Go code that takes each step, by package directory
+(`urdr` is the root), and the tests that run the real code. The task fails
+when one of those functions no longer exists there. Change the model in the same change as the protocol.
 
-## Run all models and portable Go comparisons
+| Model | Protocol | Go code | Tests |
+| --- | --- | --- | --- |
+| [Decisions](Decisions.tla) | Two clients decide on one stream, conflict, retry and recover a lost reply. | `urdr.executeRemote`, `store/postgres.CommitAtomic`, `store/postgres.LookupDecision`, `store/foundationdb.CommitAtomic`, `store/foundationdb.LookupDecision` | `FuzzCommands`, `TestConcurrentReplay` |
+| [Grants](Grants.tla) | Workers lease, handle and acknowledge a shard across an expired lease, a partial acknowledgement, a pause and a new handler version. | `urdr.deliverCell`, `store/postgres.PullDelivery`, `store/postgres.Ack`, `store/postgres.PauseSubscriber`, `store/postgres.SetHandlerVersion`, `store/foundationdb.PullDelivery`, `store/foundationdb.Ack`, `store/foundationdb.PauseSubscriber`, `store/foundationdb.SetHandlerVersion` | `FuzzDelivery`, `FuzzPostgresCell`, `FuzzFoundationDBCell` |
+| [Checkpoint](Checkpoint.tla) | A client of the event service saves its cursor after it handled an event, and restarts. | `subscriber.follow` | `TestASubscriberHandlesEachEventAndKeepsItsPlace`, `TestASubscriberNamingAShardTwiceReceivesItsEventsOnce` |
+| [Cells](Cells.tla) | Two FoundationDB databases bind their sources. Workers copy events to SQL before they acknowledge them. | `store/foundationdb.copyAndAdvance`, `store/foundationdb/internal/history.Save` | `TestCells`, `TestRecovery`, `TestSourceScope` |
+| [Stamps](Stamps.tla) | FoundationDB transactions commit decisions in groups, and a reader resumes between events of one transaction. | `store/foundationdb.commitPacket`, `store/foundationdb.commitStampedGroup`, `store/foundationdb.stampedPage` | `TestPacket`, `TestBlockPositions`, `TestPacketWidth`, `TestRecovery` |
+| [Domain](Domain.tla) | Streams of two types share an ID and a command ID in one domain. | `store.Shard`, `store/foundationdb.streamKey` | `TestDomain`, `TestTypedPacket`, `TestDecisionIndexNeedsEveryDecision` |
 
-Use a POSIX shell with tar, shasum, Java 21 and Go 1.27.5. Run from the
-repository root. Install Go using the repository's mise configuration or
-put the Go binary directory on PATH. Set JAVA to an absolute Java executable
-if java is unavailable. Download dependencies once before the offline run.
+[cases](cases) lists every configuration with its expected result. `pass`
+means that no reachable state breaks an invariant. The others inject a
+fault that must break the invariant they name, which shows that the model
+can detect it.
 
-    go mod download
-    export TLA_JAR="$(mktemp -d)/tla2tools.jar"
-    curl -fL https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar -o "$TLA_JAR"
-    printf '%s  %s\n' 936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88 "$TLA_JAR" | shasum -a 256 -c -
-    sh proofs/integration/verify.sh
+These are safety checks within small bounds, such as two clients or three
+events. They do not show progress, performance, or that the database
+isolates transactions. Command replay, snapshots and upcasting are
+sequential, so `FuzzCommands` checks them on the real code and no model
+repeats them.
 
-The runner checks the TLC 2.19 jar and [source manifest](inputs.sha256),
-copies inputs into a fresh temporary directory, disables Go downloads and
-runs the Go overlays, extracted helpers and TLC with one worker. Logs stay
-under the printed path. The [case list](integration/cases) requires every
-configuration to run and specifies the expected invariant for each negative
-control. The 34 configurations comprise 14 ordinary checks and 20 expected
-violations, including the two previous regressions. All Go tests must pass.
+## Search for more failures
 
-The manifest pins the reviewed source revision, including the FDB gateway.
-If local edits differ, reproduce the committed tree without touching the
-checkout. With TLA_JAR and the tool paths already exported, run the following
-from the root of this commit.
+`go test` runs the fuzz tests on fixed seeds. To try others:
 
-    out=$(mktemp -d)
-    git archive HEAD -- proofs $(cut -c 67- proofs/inputs.sha256) | tar xf - -C "$out"
-    (cd "$out" && sh proofs/integration/verify.sh)
-
-Inspect source changes before revising the manifest. The helper scripts
-extract specific Go line ranges. Confirm the extracted functions and their
-contracts still match the models when updating the pinned files. No cloud
-or database service is needed for this entry point.
+    go test -run '^$' -fuzz FuzzCommands -fuzztime 1m .
+    go test -run '^$' -fuzz FuzzDelivery -fuzztime 1m .
+    scripts/with-test-db postgres -- go test -run '^$' -fuzz FuzzPostgresCell -fuzztime 1m .

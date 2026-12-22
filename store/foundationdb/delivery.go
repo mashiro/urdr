@@ -199,6 +199,11 @@ func (g *gateway) pullDelivery(ctx context.Context, name string, version uint64,
 			if !l.available(tail, g.clockNow()) {
 				continue
 			}
+			if l.Unstarted || l.Generation == 0 {
+				if l, err = g.startLanes(tx, name, j); err != nil {
+					return nil, err
+				}
+			}
 			p, err := g.reserve(tx, name, j, l, tail, counter)
 			if err != nil {
 				return nil, err
@@ -249,7 +254,6 @@ func (g *gateway) reserve(tx fdb.Transaction, name string, j int, l lane, tail u
 		return nil, err
 	}
 	records = slices.DeleteFunc(records, func(rec *v.ClusterRecord) bool { return !rec.HasEvent() || gone.Type != "" && streamRef(rec) == gone })
-	l.Unstarted = false
 	if len(records) == 0 {
 		l.Position = stop
 		l.Checkpoint = end
@@ -664,7 +668,8 @@ func (g *gateway) SetHandlerVersion(ctx context.Context, r *v.SetHandlerVersionR
 		if err != nil {
 			return nil, err
 		}
-		if !lanes[0].stored || lanes[0].HandlerVersion == version {
+		started := slices.ContainsFunc(lanes, func(l subscriberLane) bool { return !l.Unstarted })
+		if !started || lanes[0].HandlerVersion == version {
 			return nil, cellstate.VersionUnchanged()
 		}
 		if err := g.moveVersion(tx, name, lanes, version, cellstate.VersionAudit(name, r.GetActor(), version)); err != nil {
@@ -716,7 +721,7 @@ func (g *gateway) copyPositions(tx fdb.Transaction, from string, lanes []subscri
 // subscriberLane is one shard's lane in a change to the whole subscriber.
 type subscriberLane struct {
 	lane
-	stored, changed bool
+	changed bool
 }
 
 // subscriberLanes conflict-reads every lane, with the missing ones unstarted.
@@ -736,9 +741,25 @@ func (g *gateway) subscriberLanes(tx fdb.Transaction, name string) ([]subscriber
 			l.Generation = 1
 			l.Unstarted = true
 		}
-		lanes[j] = subscriberLane{lane: l, stored: raw != nil}
+		lanes[j] = subscriberLane{lane: l}
 	}
 	return lanes, nil
+}
+
+// startLanes starts every shard with the subscriber's first grant, so that
+// deletion protects the unread events of all of them. It returns lane j.
+func (g *gateway) startLanes(tx fdb.Transaction, name string, j int) (lane, error) {
+	lanes, err := g.subscriberLanes(tx, name)
+	if err != nil {
+		return lane{}, err
+	}
+	for i := range lanes {
+		if lanes[i].Unstarted {
+			lanes[i].Unstarted, lanes[i].changed = false, true
+		}
+	}
+	g.writeLanes(tx, name, lanes)
+	return lanes[j].lane, nil
 }
 
 func (g *gateway) writeLanes(tx fdb.Transaction, name string, lanes []subscriberLane) {

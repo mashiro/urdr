@@ -56,6 +56,7 @@ func (g *gateway) indexDelivery(tx fdb.Transaction, j int, current, next map[str
 		}
 		if l.Generation == 0 {
 			l.Generation = 1
+			l.Unstarted = true
 		}
 		if delta.Failed != nil {
 			l.Failed = *delta.Failed

@@ -875,6 +875,16 @@ func (r *Reactor) pull(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	batch := delivery.GetGrant()
+	var records []store.Record
+	for _, rec := range batch.GetRecords() {
+		record, err := celltail.Decode(rec)
+		if err != nil {
+			return err
+		}
+		records = append(records, record)
+	}
+	r.withdrawErrs(ctx)
 	if delivery.GetSuperseded() {
 		if !r.superseded.Swap(true) {
 			slog.WarnContext(ctx, "urdr: the reactor is at another handler version; this process receives none of its events", "reactor", r.name, "handler_version", r.version)
@@ -886,18 +896,9 @@ func (r *Reactor) pull(ctx context.Context) error {
 	if r.superseded.Swap(false) {
 		slog.InfoContext(ctx, "urdr: the reactor is back at this handler version", "reactor", r.name, "handler_version", r.version)
 	}
-	batch := delivery.GetGrant()
 	if batch.GetGrantId() == "" {
 		remotePause(ctx)
 		return nil
-	}
-	var records []store.Record
-	for _, rec := range batch.GetRecords() {
-		record, err := celltail.Decode(rec)
-		if err != nil {
-			return err
-		}
-		records = append(records, record)
 	}
 	var grantMu sync.Mutex
 	grantID := batch.GetGrantId()
@@ -917,10 +918,18 @@ func (r *Reactor) pull(ctx context.Context) error {
 	}
 	stopRenew()
 	cancelBatch()
-	if f := fatalErr.Load(); f != nil {
-		if len(records) > 0 {
-			r.setErr(workerShard{records[0].Source, records[0].Shard}, *f)
+	f := fatalErr.Load()
+	if len(records) > 0 {
+		w := workerShard{records[0].Source, records[0].Shard}
+		if f != nil {
+			r.setErr(w, *f)
 		}
+		done := slices.IndexFunc(records, func(rec store.Record) bool { return rec.Position() == progress.through })
+		if done+1 < len(records) {
+			r.releaseErr(w, records[done+1].Position())
+		}
+	}
+	if f != nil {
 		if runErr == nil || errors.Is(runErr, context.Canceled) {
 			return *f
 		}

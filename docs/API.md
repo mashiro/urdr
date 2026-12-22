@@ -1193,7 +1193,9 @@ handler version. Pausing or resuming before that seed leaves the choice of
 starting position open. Seeding preserves the pause. `Pause` prevents
 new grants and allows workers to finish and acknowledge grants they hold.
 `Resume` restarts delivery at the durable checkpoints. Repeating either
-transition returns `FailedPrecondition`.
+transition returns `FailedPrecondition`. A client that calls
+`PullDelivery` without seeding starts every shard from its beginning with
+its first grant.
 
 `StartSubscriber` raises the subscriber's handler version and returns the
 current one. `SetHandlerVersion` can also lower it. Either change gives

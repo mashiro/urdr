@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -638,4 +639,37 @@ func (a actorTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	r = r.Clone(r.Context())
 	r.Header.Set("X-Actor", a.actor)
 	return a.next.RoundTrip(r)
+}
+
+func TestASubscriberNamingAShardTwiceReceivesItsEventsOnce(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.migrate(t)
+	client := eventClient(t, f)
+	cp := &memoryCheckpoint{}
+	// The second subscriber starts from the first one's checkpoint.
+	for round := range int64(2) {
+		last := deposits(t, f, 2*round+1, 2*round+2)
+		shard, err := f.cell.ShardOf(last.Token)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithCancel(awaitCtx(t))
+		var amounts []int64
+		done := make(chan error, 1)
+		go func() {
+			done <- subscriber.Run(ctx, client, cp, subscriber.Of(func(_ context.Context, _ *urdrv1.Event, event *testv1.AccountEvent) error {
+				amounts = append(amounts, event.GetDeposited().GetAmount())
+				return nil
+			}), subscriber.Shards(uint32(shard), uint32(shard)), subscriber.Shards(uint32(shard)))
+		}()
+		eventually(t, "the subscriber reaches the last deposit", func() bool { return cp.reached(t, f.cell, last.Token) })
+		cancel()
+		if err := <-done; !errors.Is(err, context.Canceled) {
+			t.Errorf("Run() = %v, want context.Canceled", err)
+		}
+		if want := []int64{2*round + 1, 2*round + 2}; !slices.Equal(amounts, want) {
+			t.Errorf("round %d received %v, want %v", round, amounts, want)
+		}
+	}
 }

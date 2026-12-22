@@ -350,7 +350,7 @@ func (c *Cluster) PullDelivery(ctx context.Context, req *v1.PullDeliveryRequest)
 		lk := laneKey{subscriber: sub, shard: j}
 		l := c.lanes[lk]
 		if l == nil {
-			l = &testLane{}
+			l = &testLane{unstarted: true}
 			c.lanes[lk] = l
 		}
 		if l.paused || l.ack >= tail {
@@ -362,7 +362,9 @@ func (c *Cluster) PullDelivery(ctx context.Context, req *v1.PullDeliveryRequest)
 		if l.active != nil {
 			delete(c.grants, l.active.id)
 		}
-		l.unstarted = false
+		if l.unstarted {
+			c.startLanes(sub)
+		}
 		end := min(tail, l.ack+256)
 		gid := rand.Text()
 		l.active = &testGrant{
@@ -720,7 +722,12 @@ func (c *Cluster) SetHandlerVersion(ctx context.Context, r *v1.SetHandlerVersion
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.lanes[laneKey{sub, 0}] == nil || c.handlerVersion(sub) == version {
+	started := false
+	for j := range c.logs {
+		l := c.lanes[laneKey{sub, j}]
+		started = started || l != nil && !l.unstarted
+	}
+	if !started || c.handlerVersion(sub) == version {
 		return nil, cellstate.VersionUnchanged()
 	}
 	if err := c.moveVersion(sub, version, cellstate.VersionAudit(sub, r.GetActor(), version)); err != nil {
@@ -737,6 +744,17 @@ func checkSubscriber(ctx context.Context, sub string, version uint64) error {
 		return connect.NewError(connect.CodeInvalidArgument, "subscriber required")
 	}
 	return cellstate.ValidateVersion(version)
+}
+
+// startLanes starts every shard with the subscriber's first grant.
+func (c *Cluster) startLanes(sub string) {
+	for j := range c.logs {
+		k := laneKey{sub, j}
+		if c.lanes[k] == nil {
+			c.lanes[k] = &testLane{}
+		}
+		c.lanes[k].unstarted = false
+	}
 }
 
 func (c *Cluster) handlerVersion(sub string) uint64 {

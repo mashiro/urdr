@@ -1,6 +1,7 @@
 package celltest
 
 import (
+	"strconv"
 	"testing"
 
 	"connectrpc.com/connect/v2"
@@ -8,6 +9,8 @@ import (
 
 	"github.com/mashiro/urdr"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/internal/cellstate"
+	"github.com/mashiro/urdr/store"
 )
 
 // checkStartFrom covers a subscriber that takes over where another one is.
@@ -100,5 +103,83 @@ func checkStartFrom(t *testing.T, c urdr.Cell) {
 	}
 	if g := pull("ahead"); g.GetGrantId() != "" {
 		t.Fatal("a subscriber started from one that is caught up pulled", g)
+	}
+}
+
+// checkStartFromNow covers what can touch a subscriber before its first
+// start. None of it may choose the position in place of that start.
+func checkStartFromNow(t *testing.T, c urdr.Cell) {
+	t.Helper()
+	ctx := t.Context()
+	if err := c.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	// Creating lanes must not hide that the subscriber has not started.
+	if g, err := pullGrant(ctx, c, "pulled"); err != nil || g.GetGrantId() != "" {
+		t.Fatal(g, err)
+	}
+	ev := v.DecidedEvent_builder{EventCase: "added", Data: []byte{1}}.Build()
+	out, err := c.CommitDecision(ctx, v.CommitDecisionRequest_builder{StreamType: "cart", StreamId: "a", Command: "add", CommandId: "k", Events: []*v.DecidedEvent{ev}}.Build())
+	if err != nil {
+		t.Fatal(err)
+	}
+	token := out.GetToken()
+	shard, err := c.ShardOf(token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cellstate.Apply(ctx, c, shard, cellstate.Put(cellstate.SkipKey("skipped", token), cellstate.SkipRecord{}, 0)); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"pulled", "skipped"} {
+		if _, err := c.StartSubscriber(ctx, v.StartSubscriberRequest_builder{Subscriber: name, FromNow: proto.Bool(true)}.Build()); err != nil {
+			t.Fatal(name, err)
+		}
+		p, err := c.Passed(ctx, v.PassedRequest_builder{Subscriber: name, Token: token}.Build())
+		if err != nil || !p.GetPassed() {
+			t.Errorf("%s, started from now, still has the earlier event unread: %v", name, err)
+		}
+	}
+}
+
+// checkStartByPull covers a subscriber whose first grant comes without
+// StartSubscriber. That grant starts every shard, not only its own.
+func checkStartByPull(t *testing.T, c urdr.Cell) {
+	t.Helper()
+	ctx := t.Context()
+	if err := c.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if c.Shards() < 3 {
+		t.Fatalf("the Cell has %d shards, want at least 3", c.Shards())
+	}
+	// Shard 0 stays empty, so the first grant is for another one.
+	ids := map[int]string{}
+	for i := 0; len(ids) < 2; i++ {
+		id := strconv.Itoa(i)
+		if j := int(store.Shard(store.StreamRef{Type: "cart", ID: id}, c.Shards())); (j == 1 || j == 2) && ids[j] == "" {
+			ids[j] = id
+		}
+	}
+	for _, id := range ids {
+		ev := v.DecidedEvent_builder{EventCase: "added", Data: []byte{1}}.Build()
+		if _, err := c.CommitDecision(ctx, v.CommitDecisionRequest_builder{StreamType: "cart", StreamId: id, Command: "add", CommandId: "k", Events: []*v.DecidedEvent{ev}}.Build()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	g, err := pullGrant(ctx, c, "direct")
+	if err != nil || len(g.GetRecords()) != 1 {
+		t.Fatal(g, err)
+	}
+	if _, err := c.SetHandlerVersion(ctx, v.SetHandlerVersionRequest_builder{Subscriber: "direct", HandlerVersion: 1}.Build()); err != nil {
+		t.Error(err)
+	}
+	if _, err := c.StartSubscriber(ctx, v.StartSubscriberRequest_builder{Subscriber: "direct", FromNow: proto.Bool(true)}.Build()); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range ids {
+		if _, err := c.DeleteStream(ctx, v.DeleteStreamRequest_builder{StreamType: "cart", StreamId: id}.Build()); connect.CodeOf(err) != connect.CodeFailedPrecondition {
+			t.Errorf("deleting unread stream %s = %v, want FailedPrecondition", id, err)
+		}
 	}
 }
