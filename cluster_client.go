@@ -498,7 +498,7 @@ func (a *App) runRemote(ctx context.Context, c *runConfig) {
 	var wg sync.WaitGroup
 
 	wg.Go(func() { a.runCellRequests(ctx, c) })
-	wg.Go(func() { a.record(ctx) })
+	wg.Go(func() { a.record(ctx, c) })
 
 	if len(a.uniques) > 0 {
 		wg.Go(func() { a.runUniqueSweep(ctx) })

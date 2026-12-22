@@ -518,7 +518,8 @@ urdr.ReactTo(fulfilment, orders, (*orderv1.OrderEvent).GetPlaced,
 - **Changing a reactor's handlers**: processes running the same reactor
   name share its position. While an old release still runs, it passes the
   events that only the new release handles, and the new release never sees
-  them. Choose by what the new handler needs:
+  them. `Run` logs a warning when it finds such a release. Choose by what
+  the new handler needs:
   - *Its own order, failures and starting point*: give it a new reactor
     name. An old release cannot move its position. `WithStart` chooses
     where it starts.
