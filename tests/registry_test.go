@@ -56,6 +56,7 @@ func TestRunRecordsWhatTheAppRegistered(t *testing.T) {
 	want := []key{
 		{store.KindCommand, "urdrtest.v1.DepositRequest"}, {store.KindCommand, "urdrtest.v1.OpenRequest"},
 		{store.KindCommand, "urdrtest.v1.WithdrawRequest"},
+		{store.KindHandlers, "bonus"}, {store.KindHandlers, "ledger"},
 		{store.KindReactor, "bonus"}, {store.KindReactor, "ledger"},
 		{store.KindStreamType, "account"},
 		{store.KindUnion, "urdrtest.v1.AccountEvent"},

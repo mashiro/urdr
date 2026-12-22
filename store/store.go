@@ -30,6 +30,9 @@ const (
 	KindUnion      Kind = "union"
 	KindReactor    Kind = "reactor"
 	KindCommand    Kind = "command"
+	// KindHandlers is what the handlers of a reactor take, recorded by the
+	// processes that run it.
+	KindHandlers Kind = "handlers"
 )
 
 // RegistryEntry describes one registered component for the admin console.

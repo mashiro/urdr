@@ -201,8 +201,10 @@ to inspect the entire log.
 
 Processes that run one reactor name must handle the same events. An older
 process passes an event it has no handler for, and `Await` and `Skipped`
-show nothing unusual. When a release changes the handlers under the same
-name, raise `urdr.WithHandlerVersion`:
+show nothing unusual. `Run` logs `another release of this reactor has
+different handlers` when it finds such a process at the same handler
+version. When a release changes the handlers under the same name, raise
+`urdr.WithHandlerVersion`:
 
 1. Let every process run a version of urdr that knows handler versions, in
    an earlier release. Upgrade HTTP Cell servers first. An older process
@@ -228,6 +230,13 @@ already have acknowledged some events, and those are not delivered again.
 A new version does not deliver events acknowledged earlier. A handler that
 needs them belongs in a reactor with a new name, or can be backfilled with
 `Stream.Replay`.
+
+The warning compares how many handlers each event has, by stream type and
+case. It cannot see a change inside a handler. Each process records its
+handlers when it starts and every ten minutes, and compares them with
+releases recorded in the last eleven minutes, so a release that stopped
+just before also causes a warning. It never blocks a process or an event,
+and events passed before it was logged stay passed.
 
 ### Moving a handler to its own reactor
 

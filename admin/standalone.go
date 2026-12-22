@@ -230,6 +230,8 @@ func (a *standalone) Application(ctx context.Context) (*urdrv1.Application, erro
 				return nil, badEntry(e, err)
 			}
 			b.Commands = append(b.Commands, &m)
+		case store.KindHandlers:
+			// Processes compare these among themselves.
 		}
 	}
 	b.Version = version
