@@ -34,16 +34,12 @@ func TestARequestSchedulesACommand(t *testing.T) {
 	if err := f.deposit.ScheduleAt(ctx, "bonus-1", scheduledAt.Add(delay), depositReq("1", 5)); err != nil {
 		t.Fatal(err)
 	}
-	// The same id scheduled again keeps the first schedule.
-	if err := f.deposit.ScheduleAt(ctx, "bonus-1", scheduledAt.Add(time.Hour), depositReq("1", 50)); err != nil {
-		t.Fatal(err)
-	}
 	eventually(t, "the deposit is made", func() bool { return f.balance(t, "1") > 0 })
 	if elapsed := time.Since(scheduledAt); elapsed < delay-50*time.Millisecond {
 		t.Errorf("the deposit came after %v, before it was due", elapsed)
 	}
 	if got := f.balance(t, "1"); got != 5 {
-		t.Errorf("balance = %d, want 5: the first schedule", got)
+		t.Errorf("balance = %d, want 5", got)
 	}
 	eventually(t, "the schedule is cleared", func() bool { return scheduled(t, f) == 0 })
 	// The command ran under the id: sending it with the same id replays it.
@@ -61,6 +57,45 @@ func TestARequestSchedulesACommand(t *testing.T) {
 	}
 	if len(history.Events) != 1 || history.Events[0].Metadata.Actor != "user:7" || history.Events[0].Metadata.CausedBy != "" {
 		t.Errorf("history = %+v, want one event by user:7 caused by no event", history.Events)
+	}
+}
+
+// An id holds one schedule: asking for the same one again is a retry, and
+// asking for another fails instead of being ignored.
+func TestSchedulingUnderATakenID(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	f := newFixture(t)
+	f.migrate(t)
+	due := time.Now().Add(time.Hour)
+	if err := f.deposit.ScheduleAt(ctx, "bonus-1", due, depositReq("1", 5)); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.deposit.ScheduleAt(ctx, "bonus-1", due, depositReq("1", 5)); err != nil {
+		t.Errorf("the same schedule again: %v, want no error", err)
+	}
+	for name, err := range map[string]error{
+		"another message": f.deposit.ScheduleAt(ctx, "bonus-1", due, depositReq("1", 50)),
+		"another time":    f.deposit.ScheduleAt(ctx, "bonus-1", due.Add(time.Minute), depositReq("1", 5)),
+		"another command": f.withdraw.ScheduleAt(ctx, "bonus-1", due, withdrawReq("1", 5)),
+	} {
+		if connect.CodeOf(err) != connect.CodeAlreadyExists {
+			t.Errorf("%s: %v, want already_exists", name, err)
+		}
+	}
+	items, err := cellstate.Schedules(ctx, f.cell, store.ScheduleFilter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 1 || !items[0].Due.Equal(due) {
+		t.Fatalf("scheduled = %+v, want the first schedule alone", items)
+	}
+	// Unschedule frees the id.
+	if err := f.deposit.Unschedule(ctx, "bonus-1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.deposit.ScheduleAt(ctx, "bonus-1", due.Add(time.Minute), depositReq("1", 50)); err != nil {
+		t.Errorf("after Unschedule: %v, want no error", err)
 	}
 }
 

@@ -636,8 +636,10 @@ urdr.ReactTo(fulfilment, orders, (*orderv1.OrderEvent).GetPlaced,
   is recorded before Ack. Requests outside a reactor use
   `cmd.ScheduleAt(ctx, id, due, req)` and `cmd.Unschedule(ctx, id)`.
   `Schedule` replaces what the timer was set to. `ScheduleAt` does not: while
-  a command is scheduled under the ID, another call changes nothing and
-  returns nil, so call `Unschedule` first to change it.
+  the ID holds a schedule, the same command at the same time succeeds without
+  a change, and anything else is `AlreadyExists`. Call `Unschedule` first to
+  change it. For retries, take the time from the request or from stored data,
+  not from the clock.
 - **Failure handling & operations**:
   - Return `urdr.Skip(err)` to durably skip an event and continue delivery.
   - `WithGiveUpAfter(d)` automatically skips after the failure persists for

@@ -401,6 +401,8 @@ var (
 	ErrNotFailing       = errors.New("urdr: it does not fail on the event")
 	ErrNotPending       = errors.New("urdr: the request is not pending")
 	ErrNotScheduled     = errors.New("urdr: no command is scheduled with the key")
+	// ErrScheduled is a schedule under a key that holds a different one.
+	ErrScheduled = errors.New("urdr: another command or time is scheduled with the key")
 )
 
 // DuplicateCommandError is ErrDuplicateCommand together with the outcome

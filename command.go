@@ -576,10 +576,14 @@ func accepted(name string, rejected *connect.Error, err error) error {
 }
 
 // ScheduleAt schedules cmd to run at the time at, from outside a reactor. id is
-// the command id it runs under. While a command is scheduled under id, another
-// ScheduleAt with it changes nothing and returns nil: Unschedule it first to
-// change it. Once it has run, a different command under id is rejected when it
-// is due. A reactor's Schedule, by contrast, replaces the timer.
+// the command id it runs under, and holds one schedule until the command has
+// run or Unschedule cancels it. Scheduling the same command for the same time
+// again does nothing, so a retry is safe if it passes the same time. Anything
+// else under id is AlreadyExists: Unschedule it first to change it. A reactor's
+// Schedule, by contrast, replaces the timer.
+//
+// Once a command has run under id, a different one can be scheduled, but is
+// rejected when it is due.
 func (c *Command[S, C]) ScheduleAt(ctx context.Context, id string, at time.Time, cmd C) error {
 	if id == "" {
 		return connect.NewError(connect.CodeInvalidArgument, "a scheduled command needs an id")
@@ -587,7 +591,8 @@ func (c *Command[S, C]) ScheduleAt(ctx context.Context, id string, at time.Time,
 	if err := c.authorized(ctx, cmd); err != nil {
 		return err
 	}
-	data, err := proto.Marshal(cmd)
+	// Deterministic, to recognize the same command scheduled again.
+	data, err := (proto.MarshalOptions{Deterministic: true}).Marshal(cmd)
 	if err != nil {
 		return engine.Failure(err)
 	}
@@ -595,7 +600,11 @@ func (c *Command[S, C]) ScheduleAt(ctx context.Context, id string, at time.Time,
 		Key: appKey(id), Command: c.name, Data: data, Due: at, TraceContext: traceparent(ctx), Origin: originFrom(ctx),
 	}
 
-	return cellstate.Schedule(ctx, c.app.cell, sc)
+	err = cellstate.Schedule(ctx, c.app.cell, sc)
+	if errors.Is(err, store.ErrScheduled) {
+		return connect.Errorf(connect.CodeAlreadyExists, "another command or time is scheduled under the id %q", id)
+	}
+	return err
 }
 
 // Unschedule cancels a command scheduled via ScheduleAt. It returns nil when
