@@ -28,10 +28,10 @@ go run ./cmd/server
   is Go's Opaque API: build with `X_builder{...}.Build()` (an event with
   `Created_builder{...}.TaskEvent()`) and read with getters. A command
   RPC has a `(urdr.v1.command)` option and is wired in `tasks.New`. Its
-  `must_exist` refuses a missing task with `NotFound`, and its
-  `must_not_exist` an existing one with `AlreadyExists`, so that handlers
-  do not check it. Request fields named `command_id` and
-  `expected_version` need no option.
+  request marks the task's id with `(urdr.v1.stream)`: `existing` refuses a
+  missing task with `NotFound`, and `new` an existing one with
+  `AlreadyExists`, so that handlers do not check it. Request fields named
+  `command_id` and `expected_version` need no option.
   protovalidate rules check an RPC's request before the handler, not a
   command a reactor sends or schedules: a rule it must keep is in the
   handler too.
@@ -73,7 +73,7 @@ go run ./cmd/server
   undecided. A handler does not run when an outcome is replayed.
 - **Tests.** `urdrtest.Decide(...).Then(events...)` or
   `.ThenRejected(code)` tests a handler without a database. It does not
-  apply the command's `must_exist` or `must_not_exist`.
+  apply the request's `existing` or `new`.
   The rest runs on a fresh PostgreSQL database (`postgrestest.Open(t)`)
   with `urdrtest.Run(t, app)`; before reading what a reactor or a
   observer did, call `urdrtest.Settle(t, app)` instead of sleeping.

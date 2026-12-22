@@ -68,15 +68,22 @@ The proto, from [examples/cart](examples/cart/proto/cart/v1/cart.proto):
 ```proto
 service CartService {
   rpc AddItem(AddItemRequest) returns (AddItemResponse) {
-    option (urdr.v1.command) = {stream_id: "cart_id"};
+    option (urdr.v1.command) = {};
   }
   rpc GetCart(GetCartRequest) returns (GetCartResponse) {
-    option (urdr.v1.query) = {stream_id: "cart_id"};
+    option (urdr.v1.query) = {};
   }
   rpc GetTotals(GetTotalsRequest) returns (GetTotalsResponse);
   rpc GetSkuTotals(GetSkuTotalsRequest) returns (GetSkuTotalsResponse) {
-    option (urdr.v1.query) = {after: "after"};
+    option (urdr.v1.query) = {};
   }
+}
+
+message AddItemRequest {
+  string cart_id = 1 [(urdr.v1.stream) = {}];
+  string sku = 2;
+  int32 quantity = 3;
+  string command_id = 4;
 }
 
 message CartEvent {

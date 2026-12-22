@@ -8,27 +8,23 @@ import "urdr/v1/options.proto";
 // A shopping cart, urdr's example application.
 service CartService {
   rpc CreateCart(CreateCartRequest) returns (CreateCartResponse) {
-    option (urdr.v1.command) = {
-      stream_id: "cart_id"
-      new_id: true
-      must_not_exist: true
-    };
+    option (urdr.v1.command) = {};
   }
   rpc AddItem(AddItemRequest) returns (AddItemResponse) {
-    option (urdr.v1.command) = {stream_id: "cart_id"};
+    option (urdr.v1.command) = {};
   }
   rpc RemoveItem(RemoveItemRequest) returns (RemoveItemResponse) {
-    option (urdr.v1.command) = {stream_id: "cart_id"};
+    option (urdr.v1.command) = {};
   }
   // Reads the cart's state: current once a command on it returned.
   rpc GetCart(GetCartRequest) returns (GetCartResponse) {
-    option (urdr.v1.query) = {stream_id: "cart_id"};
+    option (urdr.v1.query) = {};
   }
   // Reads one cart's item count from current state.
   rpc GetTotals(GetTotalsRequest) returns (GetTotalsResponse);
   // Counts units of a SKU across carts, optionally waiting for a command.
   rpc GetSkuTotals(GetSkuTotalsRequest) returns (GetSkuTotalsResponse) {
-    option (urdr.v1.query) = {after: "after"};
+    option (urdr.v1.query) = {};
   }
   // Lists the carts holding items, a page at a time, in cart ID order.
   rpc ListCarts(ListCartsRequest) returns (ListCartsResponse);
@@ -38,7 +34,7 @@ service CartService {
 
 // Creates a cart: with the given id, or a new one when it is empty.
 message CreateCartRequest {
-  string cart_id = 1;
+  string cart_id = 1 [(urdr.v1.stream).new = true];
   // Optional; a request sent again with the same id gets the first outcome,
   // the same cart.
   string command_id = 2;
@@ -53,7 +49,10 @@ message CreateCartResponse {
 
 // The fields' rules are checked by protovalidate before the command runs.
 message AddItemRequest {
-  string cart_id = 1 [(buf.validate.field).string.min_len = 1];
+  string cart_id = 1 [
+    (urdr.v1.stream) = {},
+    (buf.validate.field).string.min_len = 1
+  ];
   string sku = 2 [(buf.validate.field).string.min_len = 1];
   int32 quantity = 3 [(buf.validate.field).int32.gt = 0];
   // Optional; a request sent again with the same id gets the first outcome.
@@ -61,7 +60,10 @@ message AddItemRequest {
 }
 
 message RemoveItemRequest {
-  string cart_id = 1 [(buf.validate.field).string.min_len = 1];
+  string cart_id = 1 [
+    (urdr.v1.stream) = {},
+    (buf.validate.field).string.min_len = 1
+  ];
   string sku = 2 [(buf.validate.field).string.min_len = 1];
   string command_id = 3;
   // Optional; the cart's version the client saw (GetCart's version, or a
@@ -105,7 +107,10 @@ message ItemRemoved {
 }
 
 message GetCartRequest {
-  string cart_id = 1 [(buf.validate.field).string.min_len = 1];
+  string cart_id = 1 [
+    (urdr.v1.stream) = {},
+    (buf.validate.field).string.min_len = 1
+  ];
 }
 
 message GetCartResponse {

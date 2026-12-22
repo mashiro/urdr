@@ -137,6 +137,7 @@ func TestARequirementOfASecondStreamNeedsOne(t *testing.T) {
 	f := newFixture(t)
 	for _, opt := range []urdr.CommandOption[*testv1.LimitedDepositRequest]{
 		urdr.WithExistingSecondStream[*testv1.LimitedDepositRequest], urdr.WithNewSecondStream[*testv1.LimitedDepositRequest],
+		urdr.WithNewSecondID[*testv1.LimitedDepositRequest](urdr.NewID),
 	} {
 		v := panics(func() {
 			urdr.NewCommand(f.accounts, (*testv1.LimitedDepositRequest).GetAccountId,

@@ -25,8 +25,8 @@ func transferReq(from, to string, amount int64) *testv1.TransferRequest {
 	return testv1.TransferRequest_builder{FromId: from, ToId: to, Amount: amount}.Build()
 }
 
-// newTransfer binds Transfer as protoc-gen-urdr writes it from the
-// option's second_stream_id: with its command id, and a new id for an
+// newTransfer binds Transfer as protoc-gen-urdr writes it from the two
+// fields its request marks: with its command id, and a new id for a receiving
 // account the request names none for.
 func newTransfer(f *fixture) *urdr.Command[urdr.Both[Account, Account], *testv1.TransferRequest] {
 	return testv1.NewAccountServiceTransferCommand(f.accounts, f.accounts, transfer)
@@ -137,7 +137,7 @@ func TestACommandOnTwoStreamsSeesTheirIDs(t *testing.T) {
 		func(s urdr.Both[Account, Account], ctx context.Context, cmd *testv1.TransferRequest) ([]*testv1.AccountEvent, []*testv1.AccountEvent, error) {
 			seen = append(seen, s.AID, s.BID)
 			return transfer(s, ctx, cmd)
-		})
+		}, urdr.WithNewID[*testv1.TransferRequest](urdr.NewID)) // the proto makes only the second's
 	f.migrate(t)
 	for _, id := range []string{"a", "c"} {
 		if _, err := f.deposit.Execute(ctx, depositReq(id, 10)); err != nil {

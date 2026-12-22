@@ -1873,10 +1873,10 @@ var File_urdrtest_v1_account_proto protoreflect.FileDescriptor
 
 const file_urdrtest_v1_account_proto_rawDesc = "" +
 	"\n" +
-	"\x19urdrtest/v1/account.proto\x12\vurdrtest.v1\x1a\x15urdr/v1/options.proto\"a\n" +
-	"\vOpenRequest\x12\x1d\n" +
+	"\x19urdrtest/v1/account.proto\x12\vurdrtest.v1\x1a\x15urdr/v1/options.proto\"i\n" +
+	"\vOpenRequest\x12%\n" +
 	"\n" +
-	"account_id\x18\x01 \x01(\tR\taccountId\x12\x14\n" +
+	"account_id\x18\x01 \x01(\tB\x06\xca\xe1\x18\x02\x18\x01R\taccountId\x12\x14\n" +
 	"\x05email\x18\x02 \x01(\tR\x05email\x12\x1d\n" +
 	"\n" +
 	"command_id\x18\x03 \x01(\tR\tcommandId\"]\n" +
@@ -1884,29 +1884,29 @@ const file_urdrtest_v1_account_proto_rawDesc = "" +
 	"\aversion\x18\x01 \x01(\x04R\aversion\x12\x14\n" +
 	"\x05token\x18\x02 \x01(\tR\x05token\x12\x1d\n" +
 	"\n" +
-	"account_id\x18\x03 \x01(\tR\taccountId\"f\n" +
-	"\x0eDepositRequest\x12\x1d\n" +
+	"account_id\x18\x03 \x01(\tR\taccountId\"l\n" +
+	"\x0eDepositRequest\x12#\n" +
 	"\n" +
-	"account_id\x18\x01 \x01(\tR\taccountId\x12\x16\n" +
+	"account_id\x18\x01 \x01(\tB\x04\xca\xe1\x18\x00R\taccountId\x12\x16\n" +
 	"\x06amount\x18\x02 \x01(\x03R\x06amount\x12\x1d\n" +
 	"\n" +
 	"command_id\x18\x03 \x01(\tR\tcommandId\"A\n" +
 	"\x0fDepositResponse\x12\x18\n" +
 	"\aversion\x18\x01 \x01(\x04R\aversion\x12\x14\n" +
-	"\x05token\x18\x02 \x01(\tR\x05token\"\x92\x01\n" +
-	"\x0fWithdrawRequest\x12\x1d\n" +
+	"\x05token\x18\x02 \x01(\tR\x05token\"\x98\x01\n" +
+	"\x0fWithdrawRequest\x12#\n" +
 	"\n" +
-	"account_id\x18\x01 \x01(\tR\taccountId\x12\x16\n" +
+	"account_id\x18\x01 \x01(\tB\x04\xca\xe1\x18\x00R\taccountId\x12\x16\n" +
 	"\x06amount\x18\x02 \x01(\x03R\x06amount\x12\x1d\n" +
 	"\n" +
 	"command_id\x18\x03 \x01(\tR\tcommandId\x12)\n" +
 	"\x10expected_version\x18\x04 \x01(\x04R\x0fexpectedVersion\"B\n" +
 	"\x10WithdrawResponse\x12\x18\n" +
 	"\aversion\x18\x01 \x01(\x04R\aversion\x12\x14\n" +
-	"\x05token\x18\x02 \x01(\tR\x05token\"2\n" +
-	"\x11GetAccountRequest\x12\x1d\n" +
+	"\x05token\x18\x02 \x01(\tR\x05token\"8\n" +
+	"\x11GetAccountRequest\x12#\n" +
 	"\n" +
-	"account_id\x18\x01 \x01(\tR\taccountId\"^\n" +
+	"account_id\x18\x01 \x01(\tB\x04\xca\xe1\x18\x00R\taccountId\"^\n" +
 	"\x12GetAccountResponse\x12\x14\n" +
 	"\x05email\x18\x01 \x01(\tR\x05email\x12\x18\n" +
 	"\abalance\x18\x02 \x01(\x03R\abalance\x12\x18\n" +
@@ -1928,10 +1928,10 @@ const file_urdrtest_v1_account_proto_rawDesc = "" +
 	"command_id\x18\x02 \x01(\tR\tcommandId\"2\n" +
 	"\x11EmptyEventRequest\x12\x1d\n" +
 	"\n" +
-	"account_id\x18\x01 \x01(\tR\taccountId\"v\n" +
-	"\x0fTransferRequest\x12\x17\n" +
-	"\afrom_id\x18\x01 \x01(\tR\x06fromId\x12\x13\n" +
-	"\x05to_id\x18\x02 \x01(\tR\x04toId\x12\x16\n" +
+	"account_id\x18\x01 \x01(\tR\taccountId\"\x84\x01\n" +
+	"\x0fTransferRequest\x12\x1d\n" +
+	"\afrom_id\x18\x01 \x01(\tB\x04\xca\xe1\x18\x00R\x06fromId\x12\x1b\n" +
+	"\x05to_id\x18\x02 \x01(\tB\x06\xca\xe1\x18\x02\x18\x01R\x04toId\x12\x16\n" +
 	"\x06amount\x18\x03 \x01(\x03R\x06amount\x12\x1d\n" +
 	"\n" +
 	"command_id\x18\x04 \x01(\tR\tcommandId\"p\n" +
@@ -1966,25 +1966,16 @@ const file_urdrtest_v1_account_proto_rawDesc = "" +
 	"\tWithdrawn\x12\x16\n" +
 	"\x06amount\x18\x01 \x01(\x03R\x06amount\"\x1f\n" +
 	"\aMoneyIn\x12\x14\n" +
-	"\x05cents\x18\x01 \x01(\x03R\x05cents2\xb2\x04\n" +
-	"\x0eAccountService\x12O\n" +
-	"\x04Open\x12\x18.urdrtest.v1.OpenRequest\x1a\x19.urdrtest.v1.OpenResponse\"\x12\xb2\xe1\x18\x0e\n" +
+	"\x05cents\x18\x01 \x01(\x03R\x05cents2\xe7\x03\n" +
+	"\x0eAccountService\x12A\n" +
+	"\x04Open\x12\x18.urdrtest.v1.OpenRequest\x1a\x19.urdrtest.v1.OpenResponse\"\x04\xb2\xe1\x18\x00\x12J\n" +
+	"\aDeposit\x12\x1b.urdrtest.v1.DepositRequest\x1a\x1c.urdrtest.v1.DepositResponse\"\x04\xb2\xe1\x18\x00\x12M\n" +
+	"\bWithdraw\x12\x1c.urdrtest.v1.WithdrawRequest\x1a\x1d.urdrtest.v1.WithdrawResponse\"\x04\xb2\xe1\x18\x00\x12M\n" +
+	"\bTransfer\x12\x1c.urdrtest.v1.TransferRequest\x1a\x1d.urdrtest.v1.TransferResponse\"\x04\xb2\xe1\x18\x00\x12S\n" +
 	"\n" +
-	"account_id0\x01\x12V\n" +
-	"\aDeposit\x12\x1b.urdrtest.v1.DepositRequest\x1a\x1c.urdrtest.v1.DepositResponse\"\x10\xb2\xe1\x18\f\n" +
+	"GetAccount\x12\x1e.urdrtest.v1.GetAccountRequest\x1a\x1f.urdrtest.v1.GetAccountResponse\"\x04\xc2\xe1\x18\x00\x12S\n" +
 	"\n" +
-	"account_id\x12Y\n" +
-	"\bWithdraw\x12\x1c.urdrtest.v1.WithdrawRequest\x1a\x1d.urdrtest.v1.WithdrawResponse\"\x10\xb2\xe1\x18\f\n" +
-	"\n" +
-	"account_id\x12_\n" +
-	"\bTransfer\x12\x1c.urdrtest.v1.TransferRequest\x1a\x1d.urdrtest.v1.TransferResponse\"\x16\xb2\xe1\x18\x12\n" +
-	"\afrom_id0\x01B\x05to_id\x12_\n" +
-	"\n" +
-	"GetAccount\x12\x1e.urdrtest.v1.GetAccountRequest\x1a\x1f.urdrtest.v1.GetAccountResponse\"\x10\xc2\xe1\x18\f\n" +
-	"\n" +
-	"account_id\x12Z\n" +
-	"\n" +
-	"ListLedger\x12\x1e.urdrtest.v1.ListLedgerRequest\x1a\x1f.urdrtest.v1.ListLedgerResponse\"\v\xc2\xe1\x18\a\x12\x05afterB\xa9\x01\n" +
+	"ListLedger\x12\x1e.urdrtest.v1.ListLedgerRequest\x1a\x1f.urdrtest.v1.ListLedgerResponse\"\x04\xc2\xe1\x18\x00B\xa9\x01\n" +
 	"\x0fcom.urdrtest.v1B\fAccountProtoP\x01Z;github.com/mashiro/urdr/internal/gen/urdrtest/v1;urdrtestv1\xa2\x02\x03UXX\xaa\x02\vUrdrtest.V1\xca\x02\vUrdrtest\\V1\xe2\x02\x17Urdrtest\\V1\\GPBMetadata\xea\x02\fUrdrtest::V1b\x06proto3"
 
 var file_urdrtest_v1_account_proto_msgTypes = make([]protoimpl.MessageInfo, 22)

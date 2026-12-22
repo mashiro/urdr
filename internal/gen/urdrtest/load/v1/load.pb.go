@@ -1007,17 +1007,17 @@ var File_urdrtest_load_v1_load_proto protoreflect.FileDescriptor
 
 const file_urdrtest_load_v1_load_proto_rawDesc = "" +
 	"\n" +
-	"\x1burdrtest/load/v1/load.proto\x12\x10urdrtest.load.v1\x1a\x1bbuf/validate/validate.proto\x1a\x15urdr/v1/options.proto\"K\n" +
-	"\x11CreateCartRequest\x12\x17\n" +
-	"\acart_id\x18\x01 \x01(\tR\x06cartId\x12\x1d\n" +
+	"\x1burdrtest/load/v1/load.proto\x12\x10urdrtest.load.v1\x1a\x1bbuf/validate/validate.proto\x1a\x15urdr/v1/options.proto\"S\n" +
+	"\x11CreateCartRequest\x12\x1f\n" +
+	"\acart_id\x18\x01 \x01(\tB\x06\xca\xe1\x18\x02\x18\x01R\x06cartId\x12\x1d\n" +
 	"\n" +
 	"command_id\x18\x02 \x01(\tR\tcommandId\"]\n" +
 	"\x12CreateCartResponse\x12\x17\n" +
 	"\acart_id\x18\x01 \x01(\tR\x06cartId\x12\x18\n" +
 	"\aversion\x18\x02 \x01(\x04R\aversion\x12\x14\n" +
-	"\x05token\x18\x03 \x01(\tR\x05token\"\x91\x01\n" +
-	"\x0eAddItemRequest\x12 \n" +
-	"\acart_id\x18\x01 \x01(\tB\a\xbaH\x04r\x02\x10\x01R\x06cartId\x12\x19\n" +
+	"\x05token\x18\x03 \x01(\tR\x05token\"\x95\x01\n" +
+	"\x0eAddItemRequest\x12$\n" +
+	"\acart_id\x18\x01 \x01(\tB\v\xbaH\x04r\x02\x10\x01\xca\xe1\x18\x00R\x06cartId\x12\x19\n" +
 	"\x03sku\x18\x02 \x01(\tB\a\xbaH\x04r\x02\x10\x01R\x03sku\x12#\n" +
 	"\bquantity\x18\x03 \x01(\x05B\a\xbaH\x04\x1a\x02 \x00R\bquantity\x12\x1d\n" +
 	"\n" +
@@ -1035,9 +1035,9 @@ const file_urdrtest_load_v1_load_proto_rawDesc = "" +
 	"\aCreated\"9\n" +
 	"\tItemAdded\x12\x10\n" +
 	"\x03sku\x18\x01 \x01(\tR\x03sku\x12\x1a\n" +
-	"\bquantity\x18\x02 \x01(\x05R\bquantity\"2\n" +
-	"\x0eGetCartRequest\x12 \n" +
-	"\acart_id\x18\x01 \x01(\tB\a\xbaH\x04r\x02\x10\x01R\x06cartId\"\xa9\x01\n" +
+	"\bquantity\x18\x02 \x01(\x05R\bquantity\"6\n" +
+	"\x0eGetCartRequest\x12$\n" +
+	"\acart_id\x18\x01 \x01(\tB\v\xbaH\x04r\x02\x10\x01\xca\xe1\x18\x00R\x06cartId\"\xa9\x01\n" +
 	"\x0fGetCartResponse\x12B\n" +
 	"\x05lines\x18\x01 \x03(\v2,.urdrtest.load.v1.GetCartResponse.LinesEntryR\x05lines\x12\x18\n" +
 	"\aversion\x18\x02 \x01(\x04R\aversion\x1a8\n" +
@@ -1053,17 +1053,14 @@ const file_urdrtest_load_v1_load_proto_rawDesc = "" +
 	"\x03sku\x18\x01 \x01(\tB\a\xbaH\x04r\x02\x10\x01R\x03sku\x12\x14\n" +
 	"\x05after\x18\x02 \x01(\tR\x05after\",\n" +
 	"\x14GetSkuTotalsResponse\x12\x14\n" +
-	"\x05items\x18\x01 \x01(\x03R\x05items2\xf7\x03\n" +
-	"\vLoadService\x12h\n" +
+	"\x05items\x18\x01 \x01(\x03R\x05items2\xd3\x03\n" +
+	"\vLoadService\x12]\n" +
 	"\n" +
-	"CreateCart\x12#.urdrtest.load.v1.CreateCartRequest\x1a$.urdrtest.load.v1.CreateCartResponse\"\x0f\xb2\xe1\x18\v\n" +
-	"\acart_id0\x01\x12]\n" +
-	"\aAddItem\x12 .urdrtest.load.v1.AddItemRequest\x1a!.urdrtest.load.v1.AddItemResponse\"\r\xb2\xe1\x18\t\n" +
-	"\acart_id\x12]\n" +
-	"\aGetCart\x12 .urdrtest.load.v1.GetCartRequest\x1a!.urdrtest.load.v1.GetCartResponse\"\r\xc2\xe1\x18\t\n" +
-	"\acart_id\x12T\n" +
-	"\tGetTotals\x12\".urdrtest.load.v1.GetTotalsRequest\x1a#.urdrtest.load.v1.GetTotalsResponse\x12j\n" +
-	"\fGetSkuTotals\x12%.urdrtest.load.v1.GetSkuTotalsRequest\x1a&.urdrtest.load.v1.GetSkuTotalsResponse\"\v\xc2\xe1\x18\a\x12\x05afterB\xc1\x01\n" +
+	"CreateCart\x12#.urdrtest.load.v1.CreateCartRequest\x1a$.urdrtest.load.v1.CreateCartResponse\"\x04\xb2\xe1\x18\x00\x12T\n" +
+	"\aAddItem\x12 .urdrtest.load.v1.AddItemRequest\x1a!.urdrtest.load.v1.AddItemResponse\"\x04\xb2\xe1\x18\x00\x12T\n" +
+	"\aGetCart\x12 .urdrtest.load.v1.GetCartRequest\x1a!.urdrtest.load.v1.GetCartResponse\"\x04\xc2\xe1\x18\x00\x12T\n" +
+	"\tGetTotals\x12\".urdrtest.load.v1.GetTotalsRequest\x1a#.urdrtest.load.v1.GetTotalsResponse\x12c\n" +
+	"\fGetSkuTotals\x12%.urdrtest.load.v1.GetSkuTotalsRequest\x1a&.urdrtest.load.v1.GetSkuTotalsResponse\"\x04\xc2\xe1\x18\x00B\xc1\x01\n" +
 	"\x14com.urdrtest.load.v1B\tLoadProtoP\x01Z<github.com/mashiro/urdr/internal/gen/urdrtest/load/v1;loadv1\xa2\x02\x03ULX\xaa\x02\x10Urdrtest.Load.V1\xca\x02\x10Urdrtest\\Load\\V1\xe2\x02\x1cUrdrtest\\Load\\V1\\GPBMetadata\xea\x02\x12Urdrtest::Load::V1b\x06proto3"
 
 var file_urdrtest_load_v1_load_proto_msgTypes = make([]protoimpl.MessageInfo, 14)

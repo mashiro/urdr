@@ -10,27 +10,17 @@ option go_package = "{{.Module}}/gen/tasks/v1;tasksv1";
 // TaskService creates, edits and reads tasks.
 service TaskService {
   rpc CreateTask(CreateTaskRequest) returns (CreateTaskResponse) {
-    option (urdr.v1.command) = {
-      stream_id: "task_id"
-      new_id: true
-      must_not_exist: true
-    };
+    option (urdr.v1.command) = {};
   }
   rpc RenameTask(RenameTaskRequest) returns (RenameTaskResponse) {
-    option (urdr.v1.command) = {
-      stream_id: "task_id"
-      must_exist: true
-    };
+    option (urdr.v1.command) = {};
   }
   rpc CompleteTask(CompleteTaskRequest) returns (CompleteTaskResponse) {
-    option (urdr.v1.command) = {
-      stream_id: "task_id"
-      must_exist: true
-    };
+    option (urdr.v1.command) = {};
   }
   // Reads a task from its events: current once a command on it returned.
   rpc GetTask(GetTaskRequest) returns (GetTaskResponse) {
-    option (urdr.v1.query) = {stream_id: "task_id"};
+    option (urdr.v1.query) = {};
   }
   // Lists tasks, a page at a time, in task ID order.
   rpc ListTasks(ListTasksRequest) returns (ListTasksResponse);
@@ -41,6 +31,7 @@ service TaskService {
 message CreateTaskRequest {
   // Empty for a new id; a UUID otherwise.
   string task_id = 1 [
+    (urdr.v1.stream).new = true,
     (buf.validate.field).string.uuid = true,
     (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
   ];
@@ -63,7 +54,10 @@ message CreateTaskResponse {
 }
 
 message RenameTaskRequest {
-  string task_id = 1 [(buf.validate.field).string.min_len = 1];
+  string task_id = 1 [
+    (urdr.v1.stream).existing = true,
+    (buf.validate.field).string.min_len = 1
+  ];
   string title = 2 [(buf.validate.field).string = {
     min_len: 1
     max_len: 200
@@ -84,7 +78,10 @@ message RenameTaskResponse {
 }
 
 message CompleteTaskRequest {
-  string task_id = 1 [(buf.validate.field).string.min_len = 1];
+  string task_id = 1 [
+    (urdr.v1.stream).existing = true,
+    (buf.validate.field).string.min_len = 1
+  ];
   // As CreateTaskRequest's.
   string command_id = 2 [
     (buf.validate.field).string.uuid = true,
@@ -100,7 +97,10 @@ message CompleteTaskResponse {
 }
 
 message GetTaskRequest {
-  string task_id = 1 [(buf.validate.field).string.min_len = 1];
+  string task_id = 1 [
+    (urdr.v1.stream) = {},
+    (buf.validate.field).string.min_len = 1
+  ];
 }
 
 message GetTaskResponse {

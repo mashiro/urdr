@@ -38,7 +38,7 @@ func (t Task) Apply(e *tasksv1.TaskEvent) Task {
 }
 
 // Create creates the task. The handlers do not check whether the task
-// exists: each command's must_exist or must_not_exist in the proto does.
+// exists: existing or new on each request's task_id in the proto does.
 func (t Task) Create(_ context.Context, cmd *tasksv1.CreateTaskRequest) ([]*tasksv1.TaskEvent, error) {
 	return urdr.Events(tasksv1.Created_builder{Title: cmd.GetTitle()}.TaskEvent()), nil
 }

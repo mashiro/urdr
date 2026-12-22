@@ -92,6 +92,30 @@ func commandOption(f *descriptorpb.FileDescriptorProto, rpc string) *urdrv1.Comm
 	panic("no rpc " + rpc)
 }
 
+// mark marks a field (urdr.v1.stream) with the options, or unmarks it with nil.
+func mark(f *descriptorpb.FileDescriptorProto, msg, field string, o *urdrv1.StreamOptions) {
+	for _, d := range message(f, msg).GetField() {
+		if d.GetName() != field {
+			continue
+		}
+		d.Options = nil
+		if o != nil {
+			d.Options = &descriptorpb.FieldOptions{}
+			proto.SetExtension(d.Options, urdrv1.E_Stream, o)
+		}
+		return
+	}
+	panic("no field " + field)
+}
+
+func anyStream() *urdrv1.StreamOptions { return &urdrv1.StreamOptions{} }
+func existing() *urdrv1.StreamOptions {
+	return urdrv1.StreamOptions_builder{Existing: proto.Bool(true)}.Build()
+}
+func newStream() *urdrv1.StreamOptions {
+	return urdrv1.StreamOptions_builder{New: proto.Bool(true)}.Build()
+}
+
 func TestGeneratesTheTestProto(t *testing.T) {
 	out, err := run(t, func(*descriptorpb.FileDescriptorProto) {})
 	if err != nil {
@@ -104,14 +128,15 @@ func TestGeneratesTheTestProto(t *testing.T) {
 		"func RespondAccountServiceDeposit[S any](",
 		"func NewAccountServiceDepositCommandWith[S urdr.State[S, E], E proto.Message, I any](",
 		"urdrOpts ...urdr.CommandOption[*DepositRequest]",
-		// Open makes up an id (new_id) and answers with it (account_id).
+		// Open makes up an id (new_if_empty) and answers with it (account_id).
 		"urdr.WithNewID[*OpenRequest](urdr.NewID)",
 		"urdrResponse.SetAccountId(urdrResult.ID)",
 		"func (b Deposited_builder) AccountEvent() *AccountEvent {",
 		"func (x *Withdrawn) AccountEvent() *AccountEvent {",
 		// Withdraw names the version it expects (expected_version).
 		"urdr.WithExpectedVersion((*WithdrawRequest).GetExpectedVersion)",
-		// Transfer decides on two streams (second_stream_id).
+		// Transfer decides on two streams, and makes up only the second's id.
+		"(*TransferRequest).SetCommandId), urdr.WithNewSecondID[*TransferRequest](urdr.NewID)}, urdrOpts...)",
 		"func NewAccountServiceTransferCommand[A urdr.State[A, EA], EA proto.Message, B urdr.State[B, EB], EB proto.Message](" +
 			"urdrStreamA *urdr.Stream[A, EA], urdrStreamB *urdr.Stream[B, EB], urdrDecide urdr.Decide2[A, EA, B, EB, *TransferRequest]",
 		"return urdr.NewCommand2(urdrStreamA, (*TransferRequest).GetFromId, urdrStreamB, (*TransferRequest).GetToId, urdrDecide,",
@@ -379,14 +404,21 @@ func TestQueryOptionErrors(t *testing.T) {
 		want string
 	}{
 		"neither": {func(f *descriptorpb.FileDescriptorProto) {
-			queryOption(f, "GetAccount").SetStreamId("")
-		}, "names stream_id or after"},
+			mark(f, "GetAccountRequest", "account_id", nil)
+		}, "marks a field (urdr.v1.stream) or has a field named after"},
 		"both": {func(f *descriptorpb.FileDescriptorProto) {
-			queryOption(f, "ListLedger").SetStreamId("account_id")
-		}, "not both"},
+			mark(f, "ListLedgerRequest", "account_id", anyStream())
+			queryOption(f, "ListLedger").SetAfter("after")
+		}, "after is for a query without a stream"},
+		"two streams": {func(f *descriptorpb.FileDescriptorProto) {
+			mark(f, "ListLedgerRequest", "account_id", anyStream())
+			mark(f, "ListLedgerRequest", "after", anyStream())
+		}, "marks 2"},
+		"a rule": {func(f *descriptorpb.FileDescriptorProto) {
+			mark(f, "GetAccountRequest", "account_id", existing())
+		}, "takes no rule"},
 		"a stream id that is not a string": {func(f *descriptorpb.FileDescriptorProto) {
-			queryOption(f, "ListLedger").SetAfter("")
-			queryOption(f, "ListLedger").SetStreamId("page_size")
+			mark(f, "ListLedgerRequest", "page_size", anyStream())
 		}, "is not a string"},
 		"an after that is not a string": {func(f *descriptorpb.FileDescriptorProto) {
 			queryOption(f, "ListLedger").SetAfter("page_size")
@@ -400,7 +432,7 @@ func TestQueryOptionErrors(t *testing.T) {
 		"a command and a query": {func(f *descriptorpb.FileDescriptorProto) {
 			for _, m := range f.GetService()[0].GetMethod() {
 				if m.GetName() == "Deposit" {
-					proto.SetExtension(m.GetOptions(), urdrv1.E_Query, urdrv1.QueryOptions_builder{StreamId: "account_id"}.Build())
+					proto.SetExtension(m.GetOptions(), urdrv1.E_Query, &urdrv1.QueryOptions{})
 				}
 			}
 		}, "a command or a query, not both"},
@@ -463,30 +495,32 @@ func TestAnUnmarkedRPCNamedAfterAHandlerIsLeftAlone(t *testing.T) {
 	}
 }
 
-func TestTheSecondStreamIDIsAnotherStringField(t *testing.T) {
+func TestACommandMarksOneOrTwoStreams(t *testing.T) {
 	for name, tc := range map[string]struct {
-		field, want string
+		edit func(*descriptorpb.FileDescriptorProto)
+		want string
 	}{
-		"not a string": {"amount", "is not a string"},
-		"missing":      {"other_id", `no field "other_id"`},
-		"the first":    {"from_id", "names the stream_id field again"},
-		"same oneof":   {"to_id", "in the same oneof"},
+		"none": {func(f *descriptorpb.FileDescriptorProto) {
+			mark(f, "DepositRequest", "account_id", nil)
+		}, "urdrtest.v1.DepositRequest marks 0"},
+		"three": {func(f *descriptorpb.FileDescriptorProto) {
+			mark(f, "TransferRequest", "command_id", anyStream())
+		}, "urdrtest.v1.TransferRequest marks 3"},
+		"not a string": {func(f *descriptorpb.FileDescriptorProto) {
+			mark(f, "DepositRequest", "amount", anyStream())
+		}, "is not a string"},
+		"same oneof": {func(f *descriptorpb.FileDescriptorProto) {
+			request := message(f, "TransferRequest")
+			request.OneofDecl = []*descriptorpb.OneofDescriptorProto{{Name: proto.String("accounts")}}
+			for _, field := range request.GetField()[:2] {
+				field.OneofIndex = proto.Int32(0)
+			}
+		}, "in the same oneof"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			_, err := run(t, func(f *descriptorpb.FileDescriptorProto) {
-				commandOption(f, "Transfer").SetSecondStreamId(tc.field)
-				if name == "same oneof" {
-					request := message(f, "TransferRequest")
-					request.OneofDecl = []*descriptorpb.OneofDescriptorProto{{Name: proto.String("accounts")}}
-					for _, field := range request.Field {
-						if n := field.GetName(); n == "from_id" || n == "to_id" {
-							field.OneofIndex = proto.Int32(0)
-						}
-					}
-				}
-			})
-			if err == nil || !strings.Contains(err.Error(), "second_stream_id") || !strings.Contains(err.Error(), tc.want) {
-				t.Errorf("err = %v, want one about second_stream_id saying %q", err, tc.want)
+			_, err := run(t, tc.edit)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("err = %v, want one saying %q", err, tc.want)
 			}
 		})
 	}
@@ -598,7 +632,8 @@ func TestARequestFieldFoundByNameHasItsType(t *testing.T) {
 		}
 	}
 	out, err := run(t, func(f *descriptorpb.FileDescriptorProto) {
-		commandOption(f, "Deposit").SetStreamId("command_id")
+		mark(f, "DepositRequest", "account_id", nil)
+		mark(f, "DepositRequest", "command_id", anyStream())
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -608,33 +643,33 @@ func TestARequestFieldFoundByNameHasItsType(t *testing.T) {
 	}
 }
 
-func TestACommandsStreamsMustExistOrNot(t *testing.T) {
+func TestARuleSaysWhichStreamsACommandTakes(t *testing.T) {
 	out, err := run(t, func(f *descriptorpb.FileDescriptorProto) {
-		commandOption(f, "Transfer").SetMustExist(true)
-		commandOption(f, "Transfer").SetSecondMustNotExist(true)
+		mark(f, "OpenRequest", "account_id", newStream())
+		mark(f, "WithdrawRequest", "account_id", existing())
+		mark(f, "TransferRequest", "from_id", existing())
+		mark(f, "TransferRequest", "to_id", newStream())
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	code := out["internal/gen/urdrtest/v1/account.urdr.go"]
-	if !strings.Contains(code, "urdr.WithExistingStream[*TransferRequest], urdr.WithNewSecondStream[*TransferRequest]}, urdrOpts...)") {
-		t.Error("Transfer does not require its streams")
+	for _, want := range []string{
+		"urdr.WithNewID[*OpenRequest](urdr.NewID), urdr.WithNewStream[*OpenRequest]}, urdrOpts...)",
+		"urdr.WithExistingStream[*WithdrawRequest]}, urdrOpts...)",
+		"urdr.WithExistingStream[*TransferRequest], urdr.WithNewSecondID[*TransferRequest](urdr.NewID), urdr.WithNewSecondStream[*TransferRequest]}, urdrOpts...)",
+	} {
+		if !strings.Contains(code, want) {
+			t.Errorf("the generated code has no %q", want)
+		}
 	}
-	if strings.Contains(code, "urdr.WithExistingStream[*DepositRequest]") {
-		t.Error("Deposit requires a stream its option does not")
-	}
-	_, err = run(t, func(f *descriptorpb.FileDescriptorProto) {
-		commandOption(f, "Deposit").SetSecondMustExist(true)
-	})
-	if err == nil || !strings.Contains(err.Error(), "need a second_stream_id") {
-		t.Errorf("err = %v, want one about the missing second stream", err)
-	}
-	_, err = run(t, func(f *descriptorpb.FileDescriptorProto) {
-		commandOption(f, "Deposit").SetMustExist(true)
-		commandOption(f, "Deposit").SetMustNotExist(true)
-	})
-	if err == nil || !strings.Contains(err.Error(), "both to exist and not to") {
-		t.Errorf("err = %v, want one about the contradiction", err)
+	for _, not := range []string{
+		"urdr.WithExistingStream[*DepositRequest]", "urdr.WithNewStream[*DepositRequest]", "urdr.WithNewID[*DepositRequest]",
+		"urdr.WithNewID[*WithdrawRequest]", "urdr.WithNewID[*TransferRequest]",
+	} {
+		if strings.Contains(code, not) {
+			t.Errorf("the generated code has %q, which no rule asks for", not)
+		}
 	}
 }
 

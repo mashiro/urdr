@@ -15,7 +15,7 @@ func TestACommandNamingNoIDCreatesAStream(t *testing.T) {
 	ctx := context.Background()
 	f := newFixture(t)
 	f.migrate(t)
-	open := f.open // generated with new_id: true
+	open := f.open // generated with new_if_empty
 
 	first, err := open.Execute(ctx, openReq("", "a@example.com"))
 	if err != nil {
@@ -82,5 +82,26 @@ func TestARepeatedCreateGetsTheSameStream(t *testing.T) {
 	for range 2 {
 		_, err := rejected.Execute(ctx, testv1.NoopRequest_builder{CommandId: "k2"}.Build())
 		wantCode(t, err, connect.CodeFailedPrecondition)
+	}
+}
+
+// Only the stream whose field says so gets a new id.
+func TestEachOfTwoStreamsHasItsNewID(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := newFixture(t)
+	move := newTransfer(f) // new_if_empty on to_id alone
+	f.migrate(t)
+	_, err := move.Execute(ctx, transferReq("", "b", 0))
+	wantCode(t, err, connect.CodeInvalidArgument)
+	if n := countEvents(t, f.cell); n != 0 {
+		t.Errorf("events = %d, want none from a transfer from no account", n)
+	}
+	res, err := move.Execute(ctx, transferReq("a", "", 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.IDs[0] != "a" || res.IDs[1] == "" {
+		t.Errorf("ids = %v, want a and a new one", res.IDs)
 	}
 }
