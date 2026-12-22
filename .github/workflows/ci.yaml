@@ -67,7 +67,7 @@ jobs:
 
   proofs:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 10
     steps:
       - *checkout
       - *mise
