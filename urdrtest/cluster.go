@@ -720,7 +720,12 @@ func (c *Cluster) SetHandlerVersion(ctx context.Context, r *v1.SetHandlerVersion
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.lanes[laneKey{sub, 0}] == nil || c.handlerVersion(sub) == version {
+	started := false
+	for j := range c.logs {
+		l := c.lanes[laneKey{sub, j}]
+		started = started || l != nil && !l.unstarted
+	}
+	if !started || c.handlerVersion(sub) == version {
 		return nil, cellstate.VersionUnchanged()
 	}
 	if err := c.moveVersion(sub, version, cellstate.VersionAudit(sub, r.GetActor(), version)); err != nil {

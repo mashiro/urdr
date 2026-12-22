@@ -166,6 +166,10 @@ func checkHandlerVersion(t *testing.T, c urdr.Cell) {
 	// Only an operator returns the subscriber to an older version.
 	code("the current version", set(sub, 3), connect.CodeFailedPrecondition)
 	code("an unknown subscriber", set("nobody", 1), connect.CodeFailedPrecondition)
+	if err := cellstate.Apply(ctx, c, shard, cellstate.Put(cellstate.SkipKey("marked", last), cellstate.Skipped{Position: last}, 0)); err != nil {
+		t.Fatal(err)
+	}
+	code("a subscriber with only a skip", set("marked", 1), connect.CodeFailedPrecondition)
 	if err := set(sub, 1); err != nil {
 		t.Fatal(err)
 	}
@@ -179,6 +183,7 @@ func checkHandlerVersion(t *testing.T, c urdr.Cell) {
 
 	// A pause before the first start leaves the version open too.
 	pause("early", true)
+	code("a subscriber that has not started", set("early", 1), connect.CodeFailedPrecondition)
 	start("early", 2, 2)
 	if st := state("early"); !st.GetPaused() || st.GetHandlerVersion() != 2 {
 		t.Fatal(st)

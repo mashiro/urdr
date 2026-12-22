@@ -664,7 +664,8 @@ func (g *gateway) SetHandlerVersion(ctx context.Context, r *v.SetHandlerVersionR
 		if err != nil {
 			return nil, err
 		}
-		if !lanes[0].stored || lanes[0].HandlerVersion == version {
+		started := slices.ContainsFunc(lanes, func(l subscriberLane) bool { return !l.Unstarted })
+		if !started || lanes[0].HandlerVersion == version {
 			return nil, cellstate.VersionUnchanged()
 		}
 		if err := g.moveVersion(tx, name, lanes, version, cellstate.VersionAudit(name, r.GetActor(), version)); err != nil {
@@ -716,7 +717,7 @@ func (g *gateway) copyPositions(tx fdb.Transaction, from string, lanes []subscri
 // subscriberLane is one shard's lane in a change to the whole subscriber.
 type subscriberLane struct {
 	lane
-	stored, changed bool
+	changed bool
 }
 
 // subscriberLanes conflict-reads every lane, with the missing ones unstarted.
@@ -736,7 +737,7 @@ func (g *gateway) subscriberLanes(tx fdb.Transaction, name string) ([]subscriber
 			l.Generation = 1
 			l.Unstarted = true
 		}
-		lanes[j] = subscriberLane{lane: l, stored: raw != nil}
+		lanes[j] = subscriberLane{lane: l}
 	}
 	return lanes, nil
 }

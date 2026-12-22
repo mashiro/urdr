@@ -411,7 +411,8 @@ func (c *cell) moveVersion(ctx context.Context, name string, next func(current u
 	err := c.db.runTx(ctx, func(tx pgx.Tx) error {
 		var current uint64
 		var paused bool
-		err := tx.QueryRow(ctx, `SELECT handler_version,paused FROM urdr_grants WHERE name=$1 ORDER BY shard LIMIT 1 FOR UPDATE`, name).Scan(&current, &paused)
+		err := tx.QueryRow(ctx, `SELECT handler_version,paused FROM urdr_grants WHERE name=$1
+ AND EXISTS(SELECT FROM urdr_grants WHERE name=$1 AND NOT unstarted) ORDER BY shard LIMIT 1 FOR UPDATE`, name).Scan(&current, &paused)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return cellstate.VersionUnchanged()
 		}
