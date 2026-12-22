@@ -1,4 +1,4 @@
-package run_test
+package urdr_test
 
 import (
 	"net/url"
@@ -8,8 +8,7 @@ import (
 	"time"
 
 	"github.com/mashiro/urdr"
-	"github.com/mashiro/urdr/run/foundationdb"
-	fdb "github.com/mashiro/urdr/store/foundationdb"
+	"github.com/mashiro/urdr/store/foundationdb"
 )
 
 func fdbURL(file, domain, source string, shards int) string {
@@ -24,7 +23,7 @@ func TestRunFoundationDB(t *testing.T) {
 	domain, source := urdr.NewID(), urdr.NewID()
 	raw := fdbURL(file, domain, source, 2)
 	t.Setenv("DATABASE_URL", raw)
-	exerciseRun(t, foundationdb.Driver{Options: []fdb.Option{fdb.WithOutcomeRetention(7 * 24 * time.Hour)}}.Open)
+	exerciseRun(t, foundationdb.Driver{Options: []foundationdb.Option{foundationdb.WithOutcomeRetention(7 * 24 * time.Hour)}}.Open)
 
 	// The URL must preserve the binding, including a source distinct from the domain.
 	for _, binding := range []struct{ source, shards string }{{source, "3"}, {domain, "2"}} {

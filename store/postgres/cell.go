@@ -25,21 +25,6 @@ type cell struct {
 	nextSweep atomic.Int64
 }
 
-// OpenCell opens a dedicated pool and initializes one log.
-// The caller closes the returned cell.
-func OpenCell(ctx context.Context, connString string, opts ...Option) (urdr.Cell, error) {
-	db, err := openDatabase(ctx, connString, opts...)
-	if err != nil {
-		return nil, err
-	}
-	c, err := bindCell(ctx, db)
-	if err != nil {
-		db.Close()
-		return nil, err
-	}
-	return c, nil
-}
-
 // NewCell initializes a cell on pool. On success the cell owns the pool.
 func NewCell(ctx context.Context, pool *pgxpool.Pool, opts ...Option) (urdr.Cell, error) {
 	return bindCell(ctx, newStore(pool, newOptions(opts)))

@@ -34,8 +34,7 @@ func (a *App) initLifecycle() {
 
 // WithCloser hands c to the App, which closes it in Close after its Run and
 // Serve calls have returned. Closers close in the reverse order of the
-// options. Use it in an opener that returns an App owning its storage, as
-// package backend's do.
+// options. Use it when the App is to own its storage.
 func WithCloser(c io.Closer) Option {
 	if c == nil {
 		panic("urdr: WithCloser(nil)")

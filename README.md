@@ -14,7 +14,7 @@ subscriptions over Connect, and telemetry.
 
 Each App uses one `urdr.Cell`. Import the [opener](docs/API.md#choosing-a-database-by-import)
 for PostgreSQL or [FoundationDB](docs/FOUNDATIONDB.md) and pass it to
-`run.Config.Open`. Both stores implement the same command, delivery and
+`urdr.Config.Open`. Both stores implement the same command, delivery and
 administration APIs. Only FoundationDB needs cgo and the native client.
 You can also pass a Cell directly to `urdr.New` or connect over HTTP.
 
@@ -122,19 +122,19 @@ It commits receipts and increments together in a separate database.
 go run github.com/mashiro/urdr/cmd/urdr@latest new myapp
 ```
 
-The [starter](examples/starter/cmd/server/main.go) declares its PostgreSQL
-opener, task handlers, CORS and telemetry in `run.Config`. It has no
-authentication. [Add authentication](docs/API.md#adding-authentication)
-before exposing it publicly.
+The [starter](examples/starter/cmd/server/main.go) names its PostgreSQL
+opener, its application and its telemetry in `urdr.Config` and calls
+`urdr.Run`. Its database URL and listener are in `.env`, which `Run` reads
+when it starts. It has no authentication.
+[Add authentication](docs/API.md#adding-authentication) before exposing it
+publicly.
 
-Set `Open: postgres.Open` in `run.Config` for the default PostgreSQL pool,
-or pass a configured method such as `postgres.Driver{MaxConns: 20}.Open`.
 To [switch to FoundationDB](docs/API.md#choosing-a-database-by-import),
-import `github.com/mashiro/urdr/run/foundationdb`, set
+import `github.com/mashiro/urdr/store/foundationdb`, set
 `Open: foundationdb.Open` and supply a FoundationDB URL in `DATABASE_URL`.
-The runner migrates, checks and serves the App, then closes it and the
-Cell on interrupt or SIGTERM. Use `run.Run(ctx, cfg)` to manage cancellation
-and handle errors yourself.
+`urdr.Run` migrates, checks and serves the App, then closes it and the
+Cell on interrupt or SIGTERM. Use `urdr.RunContext(ctx, cfg)` to manage
+cancellation and handle errors yourself.
 
 ## Documentation
 

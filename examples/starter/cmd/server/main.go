@@ -1,21 +1,19 @@
-// Command server serves TaskService on PostgreSQL.
+// Command server serves TaskService on PostgreSQL. Its settings are environment
+// variables (urdr.Run); .env has the ones for running locally.
 package main
 
 import (
+	"github.com/mashiro/urdr"
 	"github.com/mashiro/urdr/otel"
-	"github.com/mashiro/urdr/run"
-	"github.com/mashiro/urdr/run/postgres"
+	"github.com/mashiro/urdr/store/postgres"
 
 	"github.com/mashiro/urdr/examples/starter/tasks"
 )
 
 func main() {
-	run.Main(run.Config{
-		Open:        postgres.Driver{MaxConns: 20}.Open,
-		DefaultAddr: "127.0.0.1:8080",
-		DefaultURL:  "postgres://postgres:urdr@127.0.0.1:55432/postgres?sslmode=disable",
-		App:         tasks.New,
-		CORS:        true,
-		Telemetry:   run.IfOTLP(otel.Startup("starter")),
+	urdr.Run(urdr.Config{
+		Open:      postgres.Open,
+		App:       tasks.New,
+		Telemetry: otel.Startup("starter"),
 	})
 }

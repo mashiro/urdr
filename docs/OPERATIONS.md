@@ -11,8 +11,8 @@ For FoundationDB-specific audit and recovery procedures, follow the
 Reopen with the same domain, source and shard count.
 An incompatible layout fails to open. There is no online repartitioning.
 
-With [run.Main](API.md#choosing-a-database-by-import), send SIGTERM or
-interrupt to stop serving. The runner closes the App and Cell before
+With [urdr.Run](API.md#10-the-application--testing), send SIGTERM or
+interrupt to stop serving. It closes the App and Cell before
 flushing optional telemetry with a ten-second timeout. Startup and cleanup
 errors go to stderr and produce exit status 1. A failed check or restore
 does not undo a migration or a domain binding.
@@ -212,7 +212,7 @@ version. When a release changes the handlers under the same name, raise
    that opens the database directly does not check the version.
 2. Deploy the release with the higher number as usual. `Migrate` raises the
    version of every reactor the App registers, whatever `Only` selects.
-   `run.Run` migrates before it serves, so events the new release writes
+   `urdr.Run` migrates before it serves, so events the new release writes
    reach the new handlers.
 3. If the API and the reactors run as
    [separate deployments](API.md#running-reactors-in-their-own-processes),

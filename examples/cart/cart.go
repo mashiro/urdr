@@ -13,7 +13,6 @@ import (
 	"github.com/mashiro/urdr/admin"
 	cartv1 "github.com/mashiro/urdr/examples/cart/gen/cart/v1"
 	"github.com/mashiro/urdr/examples/cart/gen/cart/v1/cartv1connect"
-	"github.com/mashiro/urdr/run"
 )
 
 // Cart is a cart's state.
@@ -120,7 +119,7 @@ type Server struct {
 var _ cartv1connect.CartServiceHandler = (*Server)(nil)
 
 // New registers the application and describes its servers.
-func New(s urdr.Cell, opts ...urdr.Option) (*urdr.App, run.Server) {
+func New(s urdr.Cell, opts ...urdr.Option) (*urdr.App, urdr.Server) {
 	app := urdr.New(s, opts...)
 	carts := cartv1.NewCartStream[Cart](app)
 	index := &skuIndex{versions: map[string]uint64{}, counts: map[string]int64{}}
@@ -139,7 +138,7 @@ func New(s urdr.Cell, opts ...urdr.Option) (*urdr.App, run.Server) {
 		),
 		carts: carts,
 	}
-	return app, run.Server{
+	return app, urdr.Server{
 		Services:     []urdr.ServeOption{cartv1connect.ServeCartService(server), urdr.ServeEvents(carts)},
 		Admin:        []urdr.AdminOption{urdr.AdminStreams(carts), urdr.ServeReflection(), admin.Console("/")},
 		AfterMigrate: func(ctx context.Context) error { return carts.ReplayBatch(ctx, index.apply) },

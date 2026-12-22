@@ -47,7 +47,7 @@ func TestMaxGrantAge(t *testing.T) {
 	fdbtest.RequireClusters(t)
 	ctx := t.Context()
 	open := func(age time.Duration) urdr.Cell {
-		c, err := foundationdb.OpenWithOptions("/tmp/4500.cluster", "public-grant", "public-grant", 1,
+		c, err := foundationdb.OpenDomain("/tmp/4500.cluster", "public-grant", "public-grant", 1,
 			foundationdb.WithMaxGrantAge(age))
 		if err != nil {
 			t.Fatal(err)
@@ -82,7 +82,7 @@ func TestHaltedSubscriberProgress(t *testing.T) {
 	fdbtest.RequireClusters(t)
 	ctx := t.Context()
 	const file, domain = "/tmp/4500.cluster", "halted-progress"
-	c, err := foundationdb.Open(file, domain, domain, 2)
+	c, err := foundationdb.OpenDomain(file, domain, domain, 2)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -120,7 +120,7 @@ func TestTasks(t *testing.T) {
 	ctx, cancel := context.WithTimeout(urdr.WithActor(t.Context(), "owner"), 10*time.Second)
 	defer cancel()
 	open := func() urdr.Cell {
-		client, err := foundationdb.Open("/tmp/4500.cluster", "tasks", "tasks-a", 2)
+		client, err := foundationdb.OpenDomain("/tmp/4500.cluster", "tasks", "tasks-a", 2)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -209,14 +209,14 @@ func TestDomain(t *testing.T) {
 		t.Run(strconv.Itoa(n), func(t *testing.T) {
 			domain := "typed" + strconv.Itoa(n)
 			open := func() *urdr.App {
-				c, e := foundationdb.Open(file, domain, domain, n)
+				c, e := foundationdb.OpenDomain(file, domain, domain, n)
 				if e != nil {
 					t.Fatal(e)
 				}
 				return urdr.New(c)
 			}
 			app := open()
-			if _, e := foundationdb.Open(file, domain, domain, 257-n); e == nil {
+			if _, e := foundationdb.OpenDomain(file, domain, domain, 257-n); e == nil {
 				t.Fatal("changed shards")
 			}
 
@@ -287,7 +287,7 @@ func TestRelayAndSaga(t *testing.T) {
 	ctx, cancel := context.WithTimeout(urdr.WithCorrelationID(urdr.WithActor(t.Context(), "owner"), "fdb-corr"), 15*time.Second)
 	defer cancel()
 
-	client, err := foundationdb.Open("/tmp/4501.cluster", "relay-saga", "relay-saga", 4)
+	client, err := foundationdb.OpenDomain("/tmp/4501.cluster", "relay-saga", "relay-saga", 4)
 	if err != nil {
 		t.Fatal(err)
 	}

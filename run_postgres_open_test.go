@@ -1,4 +1,4 @@
-package run_test
+package urdr_test
 
 import (
 	"context"
@@ -7,8 +7,7 @@ import (
 	"time"
 
 	"github.com/mashiro/urdr"
-	"github.com/mashiro/urdr/run"
-	"github.com/mashiro/urdr/run/postgres"
+	"github.com/mashiro/urdr/store/postgres"
 	"github.com/mashiro/urdr/store/postgres/postgrestest"
 )
 
@@ -49,10 +48,10 @@ func TestPostgresAppPanicClosesPool(t *testing.T) {
 			t.Fatal("pool still open after panic")
 		}
 	}()
-	_ = run.Run(t.Context(), run.Config{
+	_ = urdr.RunContext(t.Context(), urdr.Config{
 		Open: postgres.Open,
-		App: func(c urdr.Cell, _ ...urdr.Option) (*urdr.App, run.Server) {
-			return urdr.New(c, func(app *urdr.App) { captured = app }, urdr.WithMaxAttempts(0)), run.Server{}
+		App: func(c urdr.Cell, _ ...urdr.Option) (*urdr.App, urdr.Server) {
+			return urdr.New(c, func(app *urdr.App) { captured = app }, urdr.WithMaxAttempts(0)), urdr.Server{}
 		},
 	})
 }

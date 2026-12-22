@@ -1,4 +1,4 @@
-package run_test
+package urdr_test
 
 import (
 	"os"
@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/mashiro/urdr"
-	fdb "github.com/mashiro/urdr/run/foundationdb"
 	"github.com/mashiro/urdr/store/foundationdb"
 )
 
@@ -22,6 +21,6 @@ func TestFoundationDBRetention(t *testing.T) {
 			options = append(options, foundationdb.WithOutcomeRetention(retention))
 		}
 		id := urdr.NewID()
-		return fdb.Driver{Options: options}.Open(t.Context(), fdbURL(file, id, id, 2))
+		return foundationdb.Driver{Options: options}.Open(t.Context(), fdbURL(file, id, id, 2))
 	}, 10*time.Second, 11*time.Second)
 }

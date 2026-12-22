@@ -15,6 +15,9 @@ cmd/urdr/urdr
 *.test
 *.out
 
+# Local settings, copied from .env.example
+.env
+
 # Local agent settings; the skills in .claude/skills are shared
 .claude/*
 !.claude/skills/

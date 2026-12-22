@@ -12,6 +12,8 @@ the directory `go list -m -f '{{"{{"}}.Dir{{"}}"}}' github.com/mashiro/urdr` pri
 - `tasks/tasks.go`: the state (`Task` and its `Apply`), the handlers, the
   task list, and `New`, which wires them and the reactor.
 - `cmd/server/main.go`: the server, set up from environment variables.
+  Locally they come from `.env`, copied from `.env.example`. Add a new
+  setting to `.env.example` too, without secrets.
 - `gen/` is written by `buf generate`, and `third_party/proto` by
   `go tool urdr proto third_party/proto`. Edit neither.
 

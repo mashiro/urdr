@@ -72,7 +72,7 @@ func (c *cli) newCommand() *ucli.Command {
   go mod tidy
   go test ./...
   golangci-lint run   # exhaustive reports a switch missing an event
-  go run ./cmd/server
+  go run ./cmd/server # on the PostgreSQL in .env
 
 README.md says more.
 `, dir)
@@ -98,6 +98,14 @@ func newApplication(dir string, data starterData) error {
 			return err
 		}
 	}
+	// Git ignores .env, so a new checkout copies it from .env.example.
+	env, err := os.ReadFile(filepath.Join(dir, ".env.example"))
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(dir, ".env"), env, 0o600); err != nil {
+		return err
+	}
 	return writeProtos(filepath.Join(dir, "third_party", "proto"))
 }
 
@@ -121,7 +129,7 @@ func writeStarter(dir, root string, data starterData) error {
 			return err
 		}
 		rel := strings.TrimSuffix(strings.TrimPrefix(name, root+"/"), ".tmpl")
-		if rel == "gitignore" || rel == "golangci.yml" { // embed leaves out files named with a dot
+		if rel == "gitignore" || rel == "golangci.yml" || rel == "env.example" { // embed leaves out files named with a dot
 			rel = "." + rel
 		}
 		file := filepath.Join(dir, filepath.FromSlash(rel))

@@ -37,7 +37,7 @@ func FuzzFoundationDBCell(f *testing.F) {
 	fdbtest.RequireClusters(f)
 	fuzzCell(f, func(t *testing.T) urdr.Cell {
 		name := urdr.NewID()
-		c, err := foundationdb.Open("/tmp/4500.cluster", name, name, 1)
+		c, err := foundationdb.OpenDomain("/tmp/4500.cluster", name, name, 1)
 		if err != nil {
 			t.Fatal(err)
 		}

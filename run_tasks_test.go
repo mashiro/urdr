@@ -1,4 +1,4 @@
-package run_test
+package urdr_test
 
 import (
 	"context"
@@ -9,11 +9,10 @@ import (
 	"github.com/mashiro/urdr"
 	task "github.com/mashiro/urdr/examples/starter/gen/tasks/v1"
 	"github.com/mashiro/urdr/examples/starter/tasks"
-	"github.com/mashiro/urdr/run"
 	"github.com/mashiro/urdr/urdrtest"
 )
 
-func exercise(t *testing.T, open run.OpenCell, raw string) *urdr.App {
+func exercise(t *testing.T, open urdr.OpenCell, raw string) *urdr.App {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()

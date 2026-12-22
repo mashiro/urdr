@@ -25,9 +25,9 @@ cluster file because Open sets a five-second transaction timeout and a
 retry limit of 20 on that handle. Reuse the client across requests.
 
 For [application startup](API.md#choosing-a-database-by-import), use
-`run/foundationdb.Open` or pass a configured `Driver.Open` method.
+`foundationdb.Open` or pass a configured `Driver.Open` method.
 Set `Driver.Options` with `WithOutcomeRetention` and `WithMaxGrantAge`
-from `store/foundationdb`. The runner closes the Cell after the App,
+from the same package. `urdr.Run` closes the Cell after the App,
 canceling queue watches and leaving the shared handle and binding intact.
 The App supports reactions, steps,
 timers and the admin service. The standalone console reads the Cell
@@ -52,7 +52,7 @@ import (
 )
 
 func create(ctx context.Context, file, id, commandID string) error {
-    client, err := foundationdb.Open(file, "work", "work-east-1", 64)
+    client, err := foundationdb.OpenDomain(file, "work", "work-east-1", 64)
     if err != nil {
         return err
     }
@@ -91,7 +91,7 @@ The returned `urdr.Cell` implements all
 `urdr.stopped` metrics), including per-stream snapshots (up to 64 KiB; larger
 snapshots are skipped without failing the commit) when `SnapshotEvery` is
 configured and adaptive sharded background pruning of ephemeral unkeyed
-outcomes after one hour or the configured retention, whichever is shorter (use `foundationdb.OpenWithOptions` with
+outcomes after one hour or the configured retention, whichever is shorter (use `foundationdb.OpenDomain` with
 `foundationdb.WithOutcomeRetention` to expire explicit command outcomes as well
 — positive values below 10s are raised to 10s, and after expiry a retried or
 redelivered command with the same key executes again, so size retention above
@@ -159,7 +159,7 @@ wakeups, even though an idle poll with a live watch needs no transaction.
 ## Local diagnostics
 
 Obtain `inspector, ok := cell.(foundationdb.Inspector)`
-from a Cell opened by `foundationdb.Open` or `OpenWithOptions`. Check `ok` when
+from a Cell opened by `foundationdb.Open` or `OpenDomain`. Check `ok` when
 the Cell may come from another source. The HTTP client does not expose these
 diagnostics.
 
@@ -304,7 +304,7 @@ cover fixed ownership, typed routing, cursor isolation and stamp ordering.
 `mise run test:cells foundationdb` needs none of this. To run the tests
 with the host's Go, install the client and start disposable 8.0.1 clusters.
 
-- `go test ./run/... ./cluster` creates new domains. Set
+- `go test ./cluster` creates new domains. Set
   `URDR_TEST_FDB_CLUSTER_FILE` to any disposable cluster file.
 - The tests in `store/foundationdb` and the root package need two fresh
   databases at `/tmp/4500.cluster` and `/tmp/4501.cluster`, and

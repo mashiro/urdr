@@ -26,7 +26,7 @@ func TestOpenInvalidShardsReleasesConnection(t *testing.T) {
 					t.Fatal("expected invalid shard count panic")
 				}
 			}()
-			_, err := postgres.OpenCell(t.Context(), pool.Config().ConnString(), postgres.WithShards(0))
+			_, err := postgres.Driver{Options: []postgres.Option{postgres.WithShards(0)}}.Open(t.Context(), pool.Config().ConnString())
 			if err != nil {
 				t.Fatal(err)
 			}

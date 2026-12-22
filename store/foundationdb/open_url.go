@@ -1,4 +1,3 @@
-// Package foundationdb opens FoundationDB URLs for run.
 package foundationdb
 
 import (
@@ -10,14 +9,21 @@ import (
 
 	"github.com/mashiro/urdr"
 	"github.com/mashiro/urdr/internal/cellatomic"
-	"github.com/mashiro/urdr/run/internal/dburl"
-	"github.com/mashiro/urdr/store/foundationdb"
+	"github.com/mashiro/urdr/internal/dburl"
 )
 
-// Driver binds a domain to the source and shard count in its URL.
-type Driver struct{ Options []foundationdb.Option }
+// Driver opens an fdb:// URL, as Open does, with the settings that are not in
+// the URL. Its Open method is an urdr.OpenCell.
+type Driver struct {
+	// Options are the store's, e.g. WithOutcomeRetention.
+	Options []Option
+}
 
-// Open opens a FoundationDB Cell with the default driver settings.
+// Open opens the Cell an fdb:// URL names, as Driver.Open does with no other
+// settings. It is an urdr.OpenCell. The URL is
+// fdb://domain?source=identity&shards=count, with cluster_file for a cluster
+// file other than the default. Query values are URL-encoded. OpenDomain takes
+// the same as arguments.
 func Open(ctx context.Context, raw string) (urdr.Cell, error) {
 	return Driver{}.Open(ctx, raw)
 }
@@ -45,5 +51,5 @@ func (d Driver) Open(ctx context.Context, raw string) (urdr.Cell, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	return foundationdb.OpenWithOptions(file, domain, source, shards, d.Options...)
+	return OpenDomain(file, domain, source, shards, d.Options...)
 }

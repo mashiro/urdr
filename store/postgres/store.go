@@ -14,7 +14,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/exaring/otelpgx"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -65,26 +64,6 @@ type database struct {
 
 	// now is the clock events are recorded at instead of the process's, in a test.
 	now func() time.Time
-}
-
-func openDatabase(ctx context.Context, connString string, opts ...Option) (*database, error) {
-	o := newOptions(opts)
-	cfg, err := pgxpool.ParseConfig(connString)
-	if err != nil {
-		return nil, fmt.Errorf("postgres: parse config: %w", err)
-	}
-	if cfg.ConnConfig.Tracer == nil {
-		cfg.ConnConfig.Tracer = otelpgx.NewTracer(otelpgx.WithIncludeQueryParameters())
-	}
-	pool, err := pgxpool.NewWithConfig(ctx, cfg)
-	if err != nil {
-		return nil, fmt.Errorf("postgres: connect: %w", err)
-	}
-	if err := pool.Ping(ctx); err != nil {
-		pool.Close()
-		return nil, fmt.Errorf("postgres: ping: %w", err)
-	}
-	return newStore(pool, o), nil
 }
 
 // newOptions applies opts to the defaults and panics if they are invalid.

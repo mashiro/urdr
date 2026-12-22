@@ -109,7 +109,7 @@ func testCellStore(t *testing.T, shards int, retention time.Duration, opts ...po
 		c = urdrtest.NewClusterWithOptions(urdrtest.ClusterOptions{Shards: shards, OutcomeRetention: retention})
 	case "foundationdb":
 		id := "test-" + rand.Text()
-		c, err = foundationdb.OpenWithOptions(os.Getenv("URDR_TEST_FDB_CLUSTER_FILE"), id, id, shards, foundationdb.WithOutcomeRetention(retention))
+		c, err = foundationdb.OpenDomain(os.Getenv("URDR_TEST_FDB_CLUSTER_FILE"), id, id, shards, foundationdb.WithOutcomeRetention(retention))
 	case "postgres", "":
 		c, err = postgres.NewCell(t.Context(), pool, postgres.WithShards(shards), postgres.WithOutcomeRetention(retention))
 	default:

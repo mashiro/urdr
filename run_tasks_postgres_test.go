@@ -1,10 +1,10 @@
-package run_test
+package urdr_test
 
 import (
 	"testing"
 
 	"github.com/mashiro/urdr"
-	"github.com/mashiro/urdr/run/postgres"
+	"github.com/mashiro/urdr/store/postgres"
 	"github.com/mashiro/urdr/store/postgres/postgrestest"
 )
 

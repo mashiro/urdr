@@ -12,7 +12,6 @@ import (
 
 	"github.com/mashiro/urdr"
 	"github.com/mashiro/urdr/admin"
-	"github.com/mashiro/urdr/run"
 
 	tasksv1 "github.com/mashiro/urdr/examples/starter/gen/tasks/v1"
 	"github.com/mashiro/urdr/examples/starter/gen/tasks/v1/tasksv1connect"
@@ -84,7 +83,7 @@ type Server struct {
 var _ tasksv1connect.TaskServiceHandler = (*Server)(nil)
 
 // New registers the application and describes its servers.
-func New(s urdr.Cell, opts ...urdr.Option) (*urdr.App, run.Server) {
+func New(s urdr.Cell, opts ...urdr.Option) (*urdr.App, urdr.Server) {
 	app := urdr.New(s, opts...)
 	tasks := tasksv1.NewTaskStream[Task](app)
 	// A reactor runs side effects in the background, at least once per
@@ -108,7 +107,7 @@ func New(s urdr.Cell, opts ...urdr.Option) (*urdr.App, run.Server) {
 		),
 		Tasks: tasks,
 	}
-	return app, run.Server{
+	return app, urdr.Server{
 		Services: []urdr.ServeOption{tasksv1connect.ServeTaskService(server)},
 		Admin:    []urdr.AdminOption{urdr.AdminStreams(tasks), urdr.ServeReflection(), admin.Console("/")},
 	}
