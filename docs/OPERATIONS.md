@@ -213,8 +213,10 @@ version. When a release changes the handlers under the same name, raise
    version of every reactor the App registers, whatever `Only` selects.
    `run.Run` migrates before it serves, so events the new release writes
    reach the new handlers.
-3. If the API and the reactors run as separate deployments, register the
-   reactor with the same version in both, or deploy the reactors first.
+3. If the API and the reactors run as
+   [separate deployments](API.md#running-reactors-in-their-own-processes),
+   register the reactor with the same version in both, or deploy the
+   reactors first.
    When the API raises the version first, events wait for the new workers.
 
 During the rollout only new processes deliver. Older ones log a warning

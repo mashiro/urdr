@@ -247,6 +247,8 @@ type runConfig struct {
 }
 
 // Only runs only the specified followers (plus request serving and listening).
+// Without followers it runs none, for a process that leaves the background
+// work to others.
 func Only(followers ...Follower) RunOption {
 	return func(c *runConfig) {
 		c.only = map[Follower]bool{}
