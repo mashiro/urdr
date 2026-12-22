@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"time"
 
@@ -36,6 +37,10 @@ func (op Operation) change(version int64) *v.StateChange { return Put(requestKey
 // Instant records a successful operation in the transaction that performed it.
 func Instant(j int, kind store.RequestKind, name, pos, actor string) *v.StateChange {
 	op := operation(j, kind, name, pos, actor)
+	return op.succeeded()
+}
+
+func (op Operation) succeeded() *v.StateChange {
 	op.State = store.RequestSucceeded
 	op.FinishedAt = op.RequestedAt
 	return op.change(0)
@@ -44,39 +49,79 @@ func Instant(j int, kind store.RequestKind, name, pos, actor string) *v.StateCha
 // GenerationKey identifies the sole invalidation marker on shard zero.
 func GenerationKey(name string) string { return "generation/" + Component(name) }
 
-// Control changes the failure generation and writes the audit record together.
-func Control(name, actor string, paused bool) *v.ApplyStateRequest {
+// Marker is what the generation marker holds. Its entry version is the
+// generation, so rewriting it invalidates failures recorded before.
+type Marker struct {
+	Paused         bool
+	HandlerVersion uint64 `json:",omitempty"`
+}
+
+// Mark advances the failure generation, with any audit records.
+func Mark(name string, m Marker, audit ...*v.StateChange) *v.ApplyStateRequest {
+	return v.ApplyStateRequest_builder{Changes: append([]*v.StateChange{Put(GenerationKey(name), m, Any)}, audit...)}.Build()
+}
+
+// PauseAudit records who paused or resumed a subscriber.
+func PauseAudit(name, actor string, paused bool) *v.StateChange {
 	kind := store.RequestResume
 	if paused {
 		kind = store.RequestPause
 	}
-	return v.ApplyStateRequest_builder{Changes: []*v.StateChange{
-		Put(GenerationKey(name), paused, Any),
-		Instant(0, kind, name, "", actor),
-	}}.Build()
+	return Instant(0, kind, name, "", actor)
+}
+
+// VersionAudit records who moved a subscriber to a handler version.
+func VersionAudit(name, actor string, version uint64) *v.StateChange {
+	op := operation(0, store.RequestHandlerVersion, name, "", actor)
+	op.HandlerVersion = version
+	return op.succeeded()
 }
 
 // Snapshot includes a subscriber's control state in a read of its shard.
 func Snapshot(entries []*v.StateEntry, marker *v.StateEntry) (*v.GetStateResponse, error) {
-	out := v.GetStateResponse_builder{Entries: entries, Generation: marker.GetVersion()}
+	var m Marker
 	if marker.GetVersion() > 0 {
-		if err := Decode(marker, &out.Paused); err != nil {
+		if err := Decode(marker, &m); err != nil {
 			return nil, err
 		}
 	}
-	return out.Build(), nil
+	return v.GetStateResponse_builder{Entries: entries, Generation: marker.GetVersion(), Paused: m.Paused, HandlerVersion: m.HandlerVersion}.Build(), nil
 }
 
-// CheckGeneration prevents stale failure and skip decisions after a pause.
-func CheckGeneration(marker *v.StateEntry, want uint64) error {
+// CheckSubscriber refuses state written by a worker that lost its claim to
+// decide: after a pause for a failure, after a handover for anything else.
+func CheckSubscriber(marker *v.StateEntry, r *v.ApplyStateRequest) error {
 	res, err := Snapshot(nil, marker)
 	if err != nil {
 		return err
 	}
-	if res.GetGeneration() != want || res.GetPaused() {
+	if r.HasHandlerVersion() && res.GetHandlerVersion() != r.GetHandlerVersion() {
+		return Superseded()
+	}
+	if r.HasGeneration() && (res.GetGeneration() != r.GetGeneration() || res.GetPaused()) {
 		return connect.NewError(connect.CodeAborted, "subscriber generation changed or paused")
 	}
 	return nil
+}
+
+// ValidateVersion keeps versions within the range every Cell can store.
+func ValidateVersion(version uint64) error {
+	if version > math.MaxInt64 {
+		return connect.NewError(connect.CodeInvalidArgument, "invalid handler version")
+	}
+	return nil
+}
+
+// VersionUnchanged refuses to move a subscriber that has not started, or
+// one already at the version.
+func VersionUnchanged() error {
+	return connect.NewError(connect.CodeFailedPrecondition, "subscriber has not started or is already at this handler version")
+}
+
+// Superseded reports that a subscriber is at another handler version.
+// Retrying cannot help, unlike an Aborted condition.
+func Superseded() error {
+	return connect.NewError(connect.CodeFailedPrecondition, "subscriber is at another handler version")
 }
 
 // Requests lists matching requests newest first.

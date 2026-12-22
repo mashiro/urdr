@@ -48,7 +48,7 @@ func TestDeleteTombstoneAudit(t *testing.T) {
 	if got, err := g.ReadLatest(ctx, v.ReadLatestRequest_builder{Limit: 1}.Build()); err != nil || len(got.GetRecords()) != 0 {
 		t.Fatal(got, err)
 	}
-	if got, err := g.Pull(ctx, v.PullRequest_builder{Subscriber: "late"}.Build()); err != nil || len(got.GetRecords()) != 0 {
+	if got, err := pullGrant(ctx, g, "late"); err != nil || len(got.GetRecords()) != 0 {
 		t.Fatal(got, err)
 	}
 	if err := g.Audit(ctx); err != nil {

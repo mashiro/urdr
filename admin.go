@@ -99,6 +99,15 @@ func (a *adminApp) ResumeReactor(ctx context.Context, reactor string) error {
 	return r.Resume(ctx)
 }
 
+// SetHandlerVersion implements adminsvc.CellApp.
+func (a *adminApp) SetHandlerVersion(ctx context.Context, reactor string, version uint64) error {
+	r, err := a.reactor(reactor)
+	if err != nil {
+		return err
+	}
+	return r.setHandlerVersion(ctx, version)
+}
+
 // Actor implements adminsvc.CellApp: who the admin server's interceptors name
 // with WithActor.
 func (a *adminApp) Actor(ctx context.Context) string {

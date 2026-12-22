@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -25,7 +26,7 @@ func (c *cli) status(ctx context.Context, _ *ucli.Command) error {
 	if c.json {
 		return c.printJSON(res, protojson.MarshalOptions{})
 	}
-	w := c.table("KIND", "NAME", "EVENTS", "BEHIND", "LAG", "SKIPPED", "STATE", "FAILING", "ERROR")
+	w := c.table("KIND", "NAME", "EVENTS", "BEHIND", "LAG", "SKIPPED", "VERSION", "STATE", "FAILING", "ERROR")
 	for _, p := range res.GetReactors() {
 		state := "-"
 		switch {
@@ -37,7 +38,7 @@ func (c *cli) status(ctx context.Context, _ *ucli.Command) error {
 			state = "retrying"
 		}
 		row(w, "reactor", p.GetName(), p.GetTotalEvents(), p.GetBehind(),
-			p.GetLag().AsDuration().Round(time.Millisecond), p.GetSkipped(), state, p.GetFailing(), p.GetError())
+			p.GetLag().AsDuration().Round(time.Millisecond), p.GetSkipped(), p.GetHandlerVersion(), state, p.GetFailing(), p.GetError())
 	}
 	if err := w.Flush(); err != nil {
 		return err
@@ -53,6 +54,15 @@ func (c *cli) pause(ctx context.Context, cmd *ucli.Command) error {
 
 func (c *cli) resume(ctx context.Context, cmd *ucli.Command) error {
 	_, err := c.admin().ResumeReactor(ctx, urdrv1.ResumeReactorRequest_builder{Name: cmd.StringArg("name")}.Build())
+	return err
+}
+
+func (c *cli) handlerVersion(ctx context.Context, cmd *ucli.Command) error {
+	version, err := strconv.ParseUint(cmd.StringArg("version"), 10, 63)
+	if err != nil {
+		return fmt.Errorf("version %q: want a number from 0", cmd.StringArg("version"))
+	}
+	_, err = c.admin().SetReactorHandlerVersion(ctx, urdrv1.SetReactorHandlerVersionRequest_builder{Name: cmd.StringArg("reactor"), HandlerVersion: version}.Build())
 	return err
 }
 

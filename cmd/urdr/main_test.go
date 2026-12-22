@@ -98,6 +98,11 @@ func (f *fakeAdmin) PauseReactor(ctx context.Context, req *urdrv1.PauseReactorRe
 	return &urdrv1.PauseReactorResponse{}, nil
 }
 
+func (f *fakeAdmin) SetReactorHandlerVersion(ctx context.Context, req *urdrv1.SetReactorHandlerVersionRequest) (*urdrv1.SetReactorHandlerVersionResponse, error) {
+	f.record(ctx, fmt.Sprintf("SetReactorHandlerVersion %s %d", req.GetName(), req.GetHandlerVersion()))
+	return &urdrv1.SetReactorHandlerVersionResponse{}, nil
+}
+
 func (f *fakeAdmin) ResumeReactor(ctx context.Context, req *urdrv1.ResumeReactorRequest) (*urdrv1.ResumeReactorResponse, error) {
 	f.record(ctx, "ResumeReactor "+req.GetName())
 	switch req.GetName() {
@@ -270,9 +275,9 @@ func TestStatusPrintsATable(t *testing.T) {
 		t.Fatalf("exit code %d: %s", code, stderr)
 	}
 	want := []string{
-		"KIND NAME EVENTS BEHIND LAG SKIPPED STATE FAILING ERROR",
-		"reactor mailer 15 0 0s 0 - - -",
-		"reactor biller 14 1 1s 0 paused - -",
+		"KIND NAME EVENTS BEHIND LAG SKIPPED VERSION STATE FAILING ERROR",
+		"reactor mailer 15 0 0s 0 0 - - -",
+		"reactor biller 14 1 1s 0 0 paused - -",
 		"",
 		"scheduled commands overdue: 2",
 	}
@@ -311,6 +316,7 @@ func TestCommandsSendTheirRequestsWithTheHeaders(t *testing.T) {
 	for _, args := range [][]string{
 		{"pause", "mailer"},
 		{"resume", "mailer"},
+		{"handler-version", "mailer", "1"},
 		{"skip", "ledger"},
 		{"skip", "--event", "3:13", "ledger"},
 		{"retry", "mailer", "1:7"},
@@ -322,7 +328,7 @@ func TestCommandsSendTheirRequestsWithTheHeaders(t *testing.T) {
 	}
 	want := []string{
 		"PauseReactor mailer",
-		"ResumeReactor mailer", "SkipFailedEvent ledger ",
+		"ResumeReactor mailer", "SetReactorHandlerVersion mailer 1", "SkipFailedEvent ledger ",
 		"SkipFailedEvent ledger 3:13", "RetrySkippedEvent mailer 1:7", "GetRequest 2", "GetRequest 2",
 	}
 	if strings.Join(f.calls, "; ") != strings.Join(want, "; ") {

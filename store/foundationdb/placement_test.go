@@ -26,7 +26,7 @@ func TestPlacementIncludesLiveLaneAndLogTip(t *testing.T) {
 	if err := g.Audit(ctx); err != nil {
 		t.Fatal(err)
 	}
-	page, err := g.Pull(ctx, v.PullRequest_builder{Subscriber: "projection"}.Build())
+	page, err := pullGrant(ctx, g, "projection")
 	if err != nil {
 		t.Fatal(err)
 	}

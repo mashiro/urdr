@@ -47,7 +47,7 @@ func cellDelete(t *testing.T, c urdr.Cell) {
 	if err := cart.Delete(ctx, "gone", urdr.WithIgnoredSubscribers("retired")); connect.CodeOf(err) != connect.CodeFailedPrecondition {
 		t.Fatalf("delete before ack: %v", err)
 	}
-	grant, err := c.Pull(ctx, v.PullRequest_builder{Subscriber: "required"}.Build())
+	grant, err := pullGrant(ctx, c, "required")
 	if err != nil || len(grant.GetRecords()) != 1 {
 		t.Fatal(grant, err)
 	}
@@ -131,7 +131,7 @@ func cellDelete(t *testing.T, c urdr.Cell) {
 	}
 	seen := 0
 	for range 3 {
-		p, err := c.Pull(ctx, v.PullRequest_builder{Subscriber: "retired"}.Build())
+		p, err := pullGrant(ctx, c, "retired")
 		if err != nil {
 			t.Fatal(err)
 		}

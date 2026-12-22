@@ -91,6 +91,7 @@ type testLane struct {
 	paused    bool
 	ack       uint64
 	active    *testGrant
+	version   uint64
 }
 
 var _ urdr.Cell = (*Cluster)(nil)
@@ -326,18 +327,9 @@ func (c *Cluster) appendDecision(req *v1.CommitDecisionRequest) string {
 	return token
 }
 
-// Pull leases an unacknowledged contiguous batch on one shard for subscriber.
-func (c *Cluster) Pull(ctx context.Context, req *v1.PullRequest) (*v1.PullResponse, error) {
-	d, err := c.pullDelivery(ctx, req.GetSubscriber())
-	return d.GetGrant(), err
-}
-
 // PullDelivery reads skips and failures while holding the grant lock.
 func (c *Cluster) PullDelivery(ctx context.Context, req *v1.PullDeliveryRequest) (*v1.PullDeliveryResponse, error) {
-	return c.pullDelivery(ctx, req.GetSubscriber())
-}
-
-func (c *Cluster) pullDelivery(ctx context.Context, sub string) (*v1.PullDeliveryResponse, error) {
+	sub := req.GetSubscriber()
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -347,6 +339,9 @@ func (c *Cluster) pullDelivery(ctx context.Context, sub string) (*v1.PullDeliver
 	now := time.Now()
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.handlerVersion(sub) != req.GetHandlerVersion() {
+		return v1.PullDeliveryResponse_builder{Grant: &v1.PullResponse{}, Superseded: true}.Build(), nil
+	}
 	for j := range c.shards {
 		tail := uint64(len(c.logs[j]))
 		if tail == 0 {
@@ -635,6 +630,7 @@ func (c *Cluster) SubscriberProgress(ctx context.Context, subscribers []string) 
 			Name:        sub,
 			TotalEvents: total,
 			Behind:      behind, Lag: lag, Paused: paused, Skipped: skipped,
+			HandlerVersion: c.handlerVersion(sub),
 		}
 	}
 	return out, nil
@@ -643,56 +639,25 @@ func (c *Cluster) SubscriberProgress(ctx context.Context, subscribers []string) 
 // Close has no per-cell resources to release.
 func (*Cluster) Close() error { return nil }
 
-// StartSubscriber initializes every shard once.
+// StartSubscriber initializes every shard once and raises the handler version.
 func (c *Cluster) StartSubscriber(ctx context.Context, r *v1.StartSubscriberRequest) (*v1.StartSubscriberResponse, error) {
-	return c.configure(ctx, r.GetSubscriber(), r.GetFromNow(), nil, "")
-}
-
-// PauseSubscriber blocks new grants without revoking an active one.
-func (c *Cluster) PauseSubscriber(ctx context.Context, r *v1.PauseSubscriberRequest) (*v1.PauseSubscriberResponse, error) {
-	paused := r.GetPaused()
-	if _, err := c.configure(ctx, r.GetSubscriber(), false, &paused, r.GetActor()); err != nil {
+	sub := r.GetSubscriber()
+	if err := checkSubscriber(ctx, sub, r.GetHandlerVersion()); err != nil {
 		return nil, err
-	}
-	return &v1.PauseSubscriberResponse{}, nil
-}
-
-func (c *Cluster) configure(ctx context.Context, sub string, now bool, paused *bool, actor string) (*v1.StartSubscriberResponse, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	if sub == "" {
-		return nil, connect.NewError(connect.CodeInvalidArgument, "subscriber required")
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if paused != nil {
-		l := c.lanes[laneKey{sub, 0}]
-		if *paused == (l != nil && l.paused) {
-			return nil, connect.NewError(connect.CodeFailedPrecondition, "subscriber already in requested state")
-		}
-		if _, err := c.applyState(cellstate.Control(sub, actor, *paused)); err != nil {
-			return nil, err
-		}
-	}
 	var out v1.StartSubscriberResponse_builder
 	for j, log := range c.logs {
 		k := laneKey{sub, j}
 		l := c.lanes[k]
-		if paused != nil && *paused == (l != nil && l.paused) {
-			continue
-		}
 		if l == nil {
 			l = &testLane{unstarted: true}
 			c.lanes[k] = l
 		}
-		if paused != nil {
-			l.paused = *paused
-			continue
-		}
 		if l.unstarted {
 			l.unstarted = false
-			if now {
+			if r.GetFromNow() {
 				l.ack = uint64(len(log))
 			}
 		}
@@ -700,5 +665,94 @@ func (c *Cluster) configure(ctx context.Context, sub string, now bool, paused *b
 			out.RetriedShards = append(out.RetriedShards, int32(j))
 		}
 	}
+	if r.GetHandlerVersion() > c.handlerVersion(sub) {
+		if err := c.moveVersion(sub, r.GetHandlerVersion()); err != nil {
+			return nil, err
+		}
+	}
+	out.HandlerVersion = c.handlerVersion(sub)
 	return out.Build(), nil
+}
+
+// PauseSubscriber blocks new grants without revoking an active one.
+func (c *Cluster) PauseSubscriber(ctx context.Context, r *v1.PauseSubscriberRequest) (*v1.PauseSubscriberResponse, error) {
+	sub, paused := r.GetSubscriber(), r.GetPaused()
+	if err := checkSubscriber(ctx, sub, 0); err != nil {
+		return nil, err
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if l := c.lanes[laneKey{sub, 0}]; paused == (l != nil && l.paused) {
+		return nil, connect.NewError(connect.CodeFailedPrecondition, "subscriber already in requested state")
+	}
+	marker := cellstate.Marker{Paused: paused, HandlerVersion: c.handlerVersion(sub)}
+	if _, err := c.applyState(cellstate.Mark(sub, marker, cellstate.PauseAudit(sub, r.GetActor(), paused))); err != nil {
+		return nil, err
+	}
+	for j := range c.logs {
+		k := laneKey{sub, j}
+		if c.lanes[k] == nil {
+			c.lanes[k] = &testLane{unstarted: true}
+		}
+		c.lanes[k].paused = paused
+	}
+	return &v1.PauseSubscriberResponse{}, nil
+}
+
+// SetHandlerVersion moves a started subscriber to another handler version.
+func (c *Cluster) SetHandlerVersion(ctx context.Context, r *v1.SetHandlerVersionRequest) (*v1.SetHandlerVersionResponse, error) {
+	sub, version := r.GetSubscriber(), r.GetHandlerVersion()
+	if err := checkSubscriber(ctx, sub, version); err != nil {
+		return nil, err
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.lanes[laneKey{sub, 0}] == nil || c.handlerVersion(sub) == version {
+		return nil, cellstate.VersionUnchanged()
+	}
+	if err := c.moveVersion(sub, version, cellstate.VersionAudit(sub, r.GetActor(), version)); err != nil {
+		return nil, err
+	}
+	return &v1.SetHandlerVersionResponse{}, nil
+}
+
+func checkSubscriber(ctx context.Context, sub string, version uint64) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if sub == "" {
+		return connect.NewError(connect.CodeInvalidArgument, "subscriber required")
+	}
+	return cellstate.ValidateVersion(version)
+}
+
+func (c *Cluster) handlerVersion(sub string) uint64 {
+	if l := c.lanes[laneKey{sub, 0}]; l != nil {
+		return l.version
+	}
+	return 0
+}
+
+// moveVersion revokes active grants by changing their identity. The lease
+// stays, so the old handler has time to stop before the next delivery.
+func (c *Cluster) moveVersion(sub string, version uint64, audit ...*v1.StateChange) error {
+	marker := cellstate.Marker{Paused: c.lanes[laneKey{sub, 0}].paused, HandlerVersion: version}
+	if _, err := c.applyState(cellstate.Mark(sub, marker, audit...)); err != nil {
+		return err
+	}
+	for j := range c.logs {
+		k := laneKey{sub, j}
+		l := c.lanes[k]
+		if l == nil {
+			l = &testLane{unstarted: true}
+			c.lanes[k] = l
+		}
+		l.version = version
+		if l.active != nil {
+			delete(c.grants, l.active.id)
+			l.active.id = rand.Text()
+			c.grants[l.active.id] = k
+		}
+	}
+	return nil
 }

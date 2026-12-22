@@ -25,6 +25,9 @@ service AdminService {
   rpc PauseReactor(PauseReactorRequest) returns (PauseReactorResponse);
   // Makes a paused reactor go on from where it was.
   rpc ResumeReactor(ResumeReactorRequest) returns (ResumeReactorResponse);
+  // Hands a reactor to the processes registering this handler version. Use
+  // it after a rollback, once every process runs the older release.
+  rpc SetReactorHandlerVersion(SetReactorHandlerVersionRequest) returns (SetReactorHandlerVersionResponse);
   // The events a reactor gave up on.
   rpc ListSkippedEvents(ListSkippedEventsRequest) returns (ListSkippedEventsResponse);
   // Requests that a skipped event be applied, or reacted to, again, by a
@@ -202,6 +205,8 @@ message Progress {
   // Whether a reactor is paused (PauseReactor) and begins no reaction
   // until ResumeReactor: each of its partitions says so.
   bool paused = 11;
+  // The handler version that receives its events.
+  uint64 handler_version = 12;
 }
 
 message SkipFailedEventRequest {
@@ -228,6 +233,14 @@ message ResumeReactorRequest {
 }
 
 message ResumeReactorResponse {}
+
+message SetReactorHandlerVersionRequest {
+  // A reactor's name (not a partition's), or a relay's.
+  string name = 1;
+  uint64 handler_version = 2;
+}
+
+message SetReactorHandlerVersionResponse {}
 
 message ListSkippedEventsRequest {
   // A reactor's name.
@@ -308,6 +321,8 @@ message Request {
   google.protobuf.Timestamp requested_at = 8;
   // When it succeeded, failed or was canceled.
   google.protobuf.Timestamp finished_at = 9;
+  // The version SetReactorHandlerVersion selected.
+  uint64 handler_version = 10;
 }
 
 enum RequestKind {
@@ -325,6 +340,8 @@ enum RequestKind {
   REQUEST_KIND_UNSCHEDULE = 5;
   // PauseReactor, or urdr.Reactor.Pause.
   REQUEST_KIND_PAUSE = 6;
+  // SetReactorHandlerVersion, or urdr.Reactor.SetHandlerVersion.
+  REQUEST_KIND_HANDLER_VERSION = 7;
 }
 
 enum RequestState {

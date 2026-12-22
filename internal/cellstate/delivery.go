@@ -141,7 +141,7 @@ func SkipFailed(ctx context.Context, c Storage, name, pos, actor string) (string
 			return "", err
 		}
 		sk := Skipped{Position: f.Position, Error: f.Error, RecordedAt: time.Now().UTC()}
-		_, err = c.ApplyState(ctx, v.ApplyStateRequest_builder{Shard: int32(j), Subscriber: name, Generation: f.Generation, Changes: []*v.StateChange{Delete(Failing(name), version), Put(SkipKey(name, f.Position), sk, 0), Instant(j, store.RequestSkipFailed, name, f.Position, actor)}}.Build())
+		_, err = c.ApplyState(ctx, v.ApplyStateRequest_builder{Shard: int32(j), Subscriber: name, Generation: &f.Generation, Changes: []*v.StateChange{Delete(Failing(name), version), Put(SkipKey(name, f.Position), sk, 0), Instant(j, store.RequestSkipFailed, name, f.Position, actor)}}.Build())
 		if connect.CodeOf(err) != connect.CodeAborted {
 			return f.Position, err
 		}
@@ -183,7 +183,8 @@ type SkipRecord struct {
 }
 
 // Retry claims one skipped event across all workers and operator clients.
-func Retry(ctx context.Context, c Storage, name, pos string, handler func(context.Context) error) error {
+// Only a worker at the subscriber's handler version may claim it.
+func Retry(ctx context.Context, c Storage, name string, version uint64, pos string, handler func(context.Context) error) error {
 	j, err := c.ShardOf(pos)
 	if err != nil {
 		return err
@@ -193,7 +194,7 @@ func Retry(ctx context.Context, c Storage, name, pos string, handler func(contex
 	var n int64
 	renew := func() error {
 		sk.Lease = time.Now().UTC().Add(store.RequestClaim)
-		if err := Apply(ctx, c, j, Put(key, sk, n)); err != nil {
+		if err := ApplyAt(ctx, c, j, name, version, Put(key, sk, n)); err != nil {
 			return err
 		}
 		n++
@@ -227,7 +228,7 @@ func Retry(ctx context.Context, c Storage, name, pos string, handler func(contex
 	sk.Retried = err == nil
 	finish, cancel := context.WithTimeout(context.WithoutCancel(ctx), store.RecordTimeout)
 	defer cancel()
-	if e := Apply(finish, c, j, Put(key, sk, n)); e != nil {
+	if e := ApplyAt(finish, c, j, name, version, Put(key, sk, n)); e != nil {
 		return e
 	}
 	if err != nil {

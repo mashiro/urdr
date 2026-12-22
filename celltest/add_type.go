@@ -47,7 +47,7 @@ func checkAddType(t *testing.T, c urdr.Cell) {
 		}
 	}
 	for len(pending) > 0 {
-		g, err := c.Pull(ctx, v.PullRequest_builder{Subscriber: "both"}.Build())
+		g, err := pullGrant(ctx, c, "both")
 		if err != nil || len(g.GetRecords()) == 0 {
 			t.Fatal(g, err)
 		}

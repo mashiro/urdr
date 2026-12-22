@@ -108,9 +108,13 @@ func (a *App) seed(ctx context.Context, start func(context.Context, string, ...a
 	defer func() { end(err) }()
 
 	for _, r := range reactors {
-		started, err := a.cell.StartSubscriber(ctx, v.StartSubscriberRequest_builder{Subscriber: r.name, FromNow: r.newEventsOnly}.Build())
+		started, err := a.cell.StartSubscriber(ctx, v.StartSubscriberRequest_builder{Subscriber: r.name, FromNow: r.newEventsOnly, HandlerVersion: r.version}.Build())
 		if err != nil {
 			return err
+		}
+		// A server that does not know versions leaves the field empty.
+		if started.GetHandlerVersion() < r.version {
+			return connect.NewError(connect.CodeFailedPrecondition, "upgrade the Cell server to support handler versions")
 		}
 		for _, j := range started.GetRetriedShards() {
 			if err := r.recoverRetries(ctx, int(j)); err != nil {

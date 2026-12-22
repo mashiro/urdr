@@ -71,7 +71,13 @@ func (l *Relay) SkipFailed(ctx context.Context, position string) error {
 
 func (l *Relay) Pause(ctx context.Context) error  { return l.r.Pause(ctx) }
 func (l *Relay) Resume(ctx context.Context) error { return l.r.Resume(ctx) }
-func (l *Relay) Err() error                       { return l.r.Err() }
+
+// SetHandlerVersion is Reactor.SetHandlerVersion for the relay.
+func (l *Relay) SetHandlerVersion(ctx context.Context, n int) error {
+	return l.r.SetHandlerVersion(ctx, n)
+}
+
+func (l *Relay) Err() error { return l.r.Err() }
 
 func message(x publication, rec store.Record) (publish.Message, bool, error) {
 	data, c, ok, err := x.encode(rec)

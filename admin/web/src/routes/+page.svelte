@@ -46,6 +46,7 @@
 		[RequestKind.RESUME]: 'Resume',
 		[RequestKind.SKIP_FAILED]: 'Skip',
 		[RequestKind.PAUSE]: 'Pause',
+		[RequestKind.HANDLER_VERSION]: 'Handler version',
 		[RequestKind.UNSCHEDULE]: 'Unschedule'
 	};
 </script>

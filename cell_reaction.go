@@ -270,6 +270,9 @@ func (b *cellBatch) active(ctx context.Context, records []store.Record, delivery
 	if len(entries) != len(keys) {
 		return nil, connect.NewError(connect.CodeDataLoss, "incomplete grant state")
 	}
+	if res.GetHandlerVersion() != b.r.version {
+		return nil, cellstate.Superseded()
+	}
 	b.generation = res.GetGeneration()
 	b.paused = res.GetPaused()
 	if err := b.readFailure(entries[0]); err != nil {
@@ -358,7 +361,7 @@ func (b *cellBatch) run(ctx context.Context, records []store.Record) (int, error
 }
 
 func (b *cellBatch) update(ctx context.Context, changes ...*v.StateChange) error {
-	_, err := b.cell.ApplyState(ctx, v.ApplyStateRequest_builder{Shard: int32(b.shard), Subscriber: b.r.name, Generation: b.generation, Changes: changes}.Build())
+	_, err := b.cell.ApplyState(ctx, v.ApplyStateRequest_builder{Shard: int32(b.shard), Subscriber: b.r.name, Generation: &b.generation, Changes: changes}.Build())
 	return err
 }
 
@@ -397,10 +400,11 @@ func (b *cellBatch) skip(ctx context.Context, pos, message string, audit ...*v.S
 	if clear {
 		changes = append(changes, cellstate.Delete(cellstate.Failing(b.r.name), b.version))
 	}
-	// An explicit Skip completes work already granted, even if paused.
+	// An explicit Skip completes work already granted, even if paused, but
+	// not after a handover: the newer handlers may take the event.
 	var err error
 	if !clear && len(audit) == 0 {
-		err = cellstate.Apply(ctx, b.cell, b.shard, changes...)
+		err = cellstate.ApplyAt(ctx, b.cell, b.shard, b.r.name, b.r.version, changes...)
 	} else {
 		err = b.update(ctx, changes...)
 	}
@@ -431,7 +435,7 @@ func (r *Reactor) skipCell(ctx context.Context, pos string) error {
 
 func (r *Reactor) retryCell(ctx context.Context, pos string) error {
 	cell := r.app.cell
-	err := cellstate.Retry(ctx, cell, r.name, pos, func(ctx context.Context) error {
+	err := cellstate.Retry(ctx, cell, r.name, r.version, pos, func(ctx context.Context) error {
 		raw, err := cell.ReadEvent(ctx, v.ReadEventRequest_builder{Position: pos}.Build())
 		if connect.CodeOf(err) == connect.CodeNotFound {
 			// Deletion left no event to retry. Complete the skip instead.
@@ -504,7 +508,10 @@ func (a *App) runCellRequests(ctx context.Context, c *runConfig) {
 		return
 	}
 	cell := a.cell
-	accept := func(name string) bool { return workers[name] != nil }
+	accept := func(name string) bool {
+		r := workers[name]
+		return r != nil && !r.superseded.Load()
+	}
 	for ctx.Err() == nil {
 		for j := range cell.Shards() {
 			op, n, err := cellstate.Claim(ctx, cell, j, accept)

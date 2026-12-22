@@ -197,6 +197,38 @@ heads and activity. External event delivery still requires a successful
 audit. Restrict the storage service to trusted callers with permission
 to inspect the entire log.
 
+### Changing the handlers of a reactor
+
+Processes that run one reactor name must handle the same events. An older
+process passes an event it has no handler for, and `Await` and `Skipped`
+show nothing unusual. When a release changes the handlers under the same
+name, raise `urdr.WithHandlerVersion`:
+
+1. Let every process run a version of urdr that knows handler versions, in
+   an earlier release. Upgrade HTTP Cell servers first. An older process
+   that opens the database directly does not check the version.
+2. Deploy the release with the higher number as usual. `Migrate` raises the
+   version of every reactor the App registers, whatever `Only` selects.
+   `run.Run` migrates before it serves, so events the new release writes
+   reach the new handlers.
+3. If the API and the reactors run as separate deployments, register the
+   reactor with the same version in both, or deploy the reactors first.
+   When the API raises the version first, events wait for the new workers.
+
+During the rollout only new processes deliver. Older ones log a warning
+and stay idle, so plan for the lower capacity. If the new release fails to
+start after `Migrate`, the reactor's events wait and `Behind` grows.
+
+To roll back, replace every process of the new release, then run
+`urdr handler-version <reactor> <old version>`. Use 0 for a release without
+the option. A process of the new release that starts afterwards raises the
+version again. Events wait until the command runs. The new handlers may
+already have acknowledged some events, and those are not delivered again.
+
+A new version does not deliver events acknowledged earlier. A handler that
+needs them belongs in a reactor with a new name, or can be backfilled with
+`Stream.Replay`.
+
 ### Deleting a stream through a Cell
 
 Run `App.Migrate` to start each App's reactors before allowing deletions.

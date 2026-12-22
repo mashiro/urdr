@@ -224,6 +224,15 @@ it commits. Ordinary calls retain their lookup order.
   may still finish and acknowledge. A pause or resume advances the failure
   generation, records the operator and updates the grant rows together.
   Skips of failed events are refused while paused.
+- **Handler versions**. A subscriber has one handler version, zero until a
+  release raises it with `WithHandlerVersion`. Only workers at that version
+  receive grants. Raising it revokes outstanding grants in the same
+  transaction, so an older worker cannot acknowledge, skip or record a
+  failure afterwards. The lease of a revoked grant still delays its
+  redelivery. An old handler that ignores its context can overlap the new
+  one, as after any lost lease. Seeding never lowers the version. An
+  operator can, and the change is recorded. Handlers that change without a
+  new version share the position with no such protection.
 - **Awaiting a reactor**: `Reactor.Await(ctx, token)` returns once the
   reactor has passed every event of the token on this database, whether its
   reaction succeeded or the event was skipped. It is a wait, not a

@@ -393,7 +393,7 @@ func testPauseGeneration(t *testing.T, c urdr.Cell, message string) {
 			t.Fatal(err)
 		}
 		t.Logf("paused=%t shards=%d failureBytes=%d elapsed=%v", paused, c.Shards(), len(message)*c.Shards(), time.Since(start))
-		stale := v.ApplyStateRequest_builder{Shard: 1, Subscriber: sub, Generation: 0, Changes: []*v.StateChange{cellstate.Delete(key, 1)}}.Build()
+		stale := v.ApplyStateRequest_builder{Shard: 1, Subscriber: sub, Generation: new(uint64), Changes: []*v.StateChange{cellstate.Delete(key, 1)}}.Build()
 		if _, err := c.ApplyState(ctx, stale); connect.CodeOf(err) != connect.CodeAborted {
 			t.Fatal("stale change", err)
 		}

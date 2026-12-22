@@ -77,7 +77,7 @@ func cellAtomic(t *testing.T, c urdr.Cell) {
 		if err != nil || p.GetPassed() {
 			t.Fatalf("passed after %d acks: %v, %v", i, p, err)
 		}
-		grant, err := c.Pull(ctx, v.PullRequest_builder{Subscriber: "shipping"}.Build())
+		grant, err := pullGrant(ctx, c, "shipping")
 		if err != nil || len(grant.GetRecords()) != records {
 			t.Fatal(grant, err)
 		}

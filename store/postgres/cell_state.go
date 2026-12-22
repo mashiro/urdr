@@ -109,7 +109,7 @@ func applyStateTx(ctx context.Context, tx pgx.Tx, r *v.ApplyStateRequest) error 
 		if err != nil {
 			return err
 		}
-		if err := cellstate.CheckGeneration(marker[k], r.GetGeneration()); err != nil {
+		if err := cellstate.CheckSubscriber(marker[k], r); err != nil {
 			return err
 		}
 	}

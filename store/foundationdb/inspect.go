@@ -68,6 +68,7 @@ func (g *gateway) SubscriberProgress(ctx context.Context, names []string) ([]urd
 			var skipped int
 			var lag time.Duration
 			halted, paused := false, false
+			var version uint64
 			for j := range g.shards {
 				l, err := readLane(lanes[i][j].MustGet())
 				if err != nil || l.Halted || !g.validLane(l, counts[j]) {
@@ -75,6 +76,7 @@ func (g *gateway) SubscriberProgress(ctx context.Context, names []string) ([]urd
 					continue
 				}
 				paused = paused || l.Paused
+				version = l.HandlerVersion
 				skipped += l.Skips - l.Retried
 				acked += l.Checkpoint
 				if l.Checkpoint < counts[j] {
@@ -97,6 +99,7 @@ func (g *gateway) SubscriberProgress(ctx context.Context, names []string) ([]urd
 				TotalEvents: total,
 				Behind:      behind, Lag: lag,
 				Stopped: halted, Paused: paused, Skipped: skipped,
+				HandlerVersion: version,
 			}
 			if halted {
 				ps[i].Err = connect.NewError(connect.CodeDataLoss, "subscriber lane halted")

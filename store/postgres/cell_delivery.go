@@ -2,7 +2,7 @@ package postgres
 
 import (
 	"context"
-
+	"errors"
 	"math"
 	"time"
 
@@ -20,6 +20,11 @@ const seedLane = `INSERT INTO urdr_grants(name,shard,checkpoint)
  SELECT $1,shard,CASE WHEN $2 THEN seq ELSE 0 END FROM urdr_shards
  WHERE NOT EXISTS (SELECT FROM urdr_grants WHERE name=$1)
  ORDER BY shard ON CONFLICT DO NOTHING`
+
+// pullLane seeds a new subscriber and reads its handler version in one
+// round trip. A subscriber seeded here is at version zero.
+const pullLane = `WITH seeded AS (` + seedLane + `)
+SELECT coalesce((SELECT handler_version FROM urdr_grants WHERE name=$1 ORDER BY shard LIMIT 1),0)`
 
 // Lock only the candidate subscriber lane. Appends never wait for a handler
 // and multiple workers can lease distinct shards of the same subscription.
@@ -52,24 +57,21 @@ func (r *grantRow) Scan(fields ...any) error {
 	return r.Rows.Scan(append(fields, &r.shard, &r.stop)...)
 }
 
-func (c *cell) Pull(ctx context.Context, r *v.PullRequest) (*v.PullResponse, error) {
-	d, err := c.pullDelivery(ctx, r.GetSubscriber())
-	return d.GetGrant(), err
-}
-
 func (c *cell) PullDelivery(ctx context.Context, r *v.PullDeliveryRequest) (*v.PullDeliveryResponse, error) {
-	return c.pullDelivery(ctx, r.GetSubscriber())
-}
-
-func (c *cell) pullDelivery(ctx context.Context, name string) (*v.PullDeliveryResponse, error) {
+	name := r.GetSubscriber()
 	if !validName(name) {
 		return nil, invalidCellRequest()
 	}
 	var d *v.PullDeliveryResponse
 	err := c.db.runTx(ctx, func(tx pgx.Tx) error {
 		d = v.PullDeliveryResponse_builder{Grant: &v.PullResponse{}}.Build()
-		if _, err := tx.Exec(ctx, seedLane, name, false); err != nil {
+		var version uint64
+		if err := tx.QueryRow(ctx, pullLane, name, false).Scan(&version); err != nil {
 			return err
+		}
+		if version != r.GetHandlerVersion() {
+			d.SetSuperseded(true)
+			return nil
 		}
 		rows, err := tx.Query(ctx, claimLane, name)
 		if err != nil {
@@ -222,7 +224,7 @@ func (c *cell) passedOne(ctx context.Context, r *v.PassedRequest) (*v.PassedResp
 }
 
 func (c *cell) SubscriberProgress(ctx context.Context, names []string) ([]urdr.Progress, error) {
-	rows, err := c.db.pool.Query(ctx, `SELECT n.name,sum(s.seq)::bigint,sum(s.seq-coalesce(g.checkpoint,0))::bigint,coalesce(bool_or(g.paused),false),min(e.recorded_at),coalesce(sum(g.skips-g.retried),0)::bigint
+	rows, err := c.db.pool.Query(ctx, `SELECT n.name,sum(s.seq)::bigint,sum(s.seq-coalesce(g.checkpoint,0))::bigint,coalesce(bool_or(g.paused),false),min(e.recorded_at),coalesce(sum(g.skips-g.retried),0)::bigint,coalesce(max(g.handler_version),0)
  FROM unnest($1::text[]) WITH ORDINALITY n(name,i) CROSS JOIN urdr_shards s
  LEFT JOIN urdr_grants g ON g.name=n.name AND g.shard=s.shard
  LEFT JOIN urdr_events e ON e.shard=s.shard AND e.seq=coalesce(g.checkpoint,0)+1
@@ -235,7 +237,7 @@ func (c *cell) SubscriberProgress(ctx context.Context, names []string) ([]urdr.P
 	for rows.Next() {
 		p := urdr.Progress{Source: c.source}
 		var oldest *time.Time
-		if err := rows.Scan(&p.Name, &p.TotalEvents, &p.Behind, &p.Paused, &oldest, &p.Skipped); err != nil {
+		if err := rows.Scan(&p.Name, &p.TotalEvents, &p.Behind, &p.Paused, &oldest, &p.Skipped, &p.HandlerVersion); err != nil {
 			return nil, storageError(err)
 		}
 		if oldest != nil {
@@ -321,13 +323,17 @@ func (c *cell) ReadReplay(ctx context.Context, r *v.ReadReplayRequest) (*v.ReadR
 }
 
 func (c *cell) StartSubscriber(ctx context.Context, r *v.StartSubscriberRequest) (*v.StartSubscriberResponse, error) {
-	if !validName(r.GetSubscriber()) {
+	name, version := r.GetSubscriber(), r.GetHandlerVersion()
+	if !validName(name) {
 		return nil, invalidCellRequest()
+	}
+	if err := cellstate.ValidateVersion(version); err != nil {
+		return nil, err
 	}
 	// A pause can create lanes before the first start. Only that start
 	// may pick a checkpoint, even when two workers start concurrently.
 	const start = `WITH existing AS (
- SELECT shard,unstarted,retried FROM urdr_grants WHERE name=$1
+ SELECT shard,unstarted,retried,handler_version FROM urdr_grants WHERE name=$1
 ), seeded AS (
  INSERT INTO urdr_grants(name,shard,checkpoint)
  SELECT $1,s.shard,CASE WHEN $2 THEN s.seq ELSE 0 END FROM urdr_shards s
@@ -335,16 +341,72 @@ func (c *cell) StartSubscriber(ctx context.Context, r *v.StartSubscriberRequest)
  ORDER BY s.shard ON CONFLICT(name,shard) DO UPDATE
  SET checkpoint=excluded.checkpoint,unstarted=false WHERE urdr_grants.unstarted
 )
-SELECT shard FROM existing WHERE retried>0`
-	rows, err := c.db.pool.Query(ctx, start, r.GetSubscriber(), r.GetFromNow())
-	if err != nil {
+SELECT coalesce(max(handler_version),0),array_agg(shard::int4 ORDER BY shard) FILTER (WHERE retried>0) FROM existing`
+	var current uint64
+	var retried []int32
+	if err := c.db.pool.QueryRow(ctx, start, name, r.GetFromNow()).Scan(&current, &retried); err != nil {
 		return nil, storageError(err)
 	}
-	shards, err := pgx.CollectRows(rows, pgx.RowTo[int32])
-	if err != nil {
-		return nil, storageError(err)
+	if version > current {
+		var err error
+		current, err = c.moveVersion(ctx, name, func(current uint64) (uint64, error) { return max(current, version), nil })
+		if err != nil {
+			return nil, err
+		}
 	}
-	return v.StartSubscriberResponse_builder{RetriedShards: shards}.Build(), nil
+	return v.StartSubscriberResponse_builder{RetriedShards: retried, HandlerVersion: current}.Build(), nil
+}
+
+func (c *cell) SetHandlerVersion(ctx context.Context, r *v.SetHandlerVersionRequest) (*v.SetHandlerVersionResponse, error) {
+	name, version := r.GetSubscriber(), r.GetHandlerVersion()
+	if !validName(name) {
+		return nil, invalidCellRequest()
+	}
+	if err := cellstate.ValidateVersion(version); err != nil {
+		return nil, err
+	}
+	_, err := c.moveVersion(ctx, name, func(current uint64) (uint64, error) {
+		if current == version {
+			return 0, cellstate.VersionUnchanged()
+		}
+		return version, nil
+	}, cellstate.VersionAudit(name, r.GetActor(), version))
+	if err != nil {
+		return nil, err
+	}
+	return &v.SetHandlerVersionResponse{}, nil
+}
+
+// moveVersion revokes outstanding grants by changing their IDs. The leases
+// stay, so the old handlers have time to stop before the next delivery.
+func (c *cell) moveVersion(ctx context.Context, name string, next func(current uint64) (uint64, error), audit ...*v.StateChange) (uint64, error) {
+	var version uint64
+	err := c.db.runTx(ctx, func(tx pgx.Tx) error {
+		var current uint64
+		var paused bool
+		err := tx.QueryRow(ctx, `SELECT handler_version,paused FROM urdr_grants WHERE name=$1 ORDER BY shard LIMIT 1 FOR UPDATE`, name).Scan(&current, &paused)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return cellstate.VersionUnchanged()
+		}
+		if err != nil {
+			return err
+		}
+		if version, err = next(current); err != nil || version == current {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `UPDATE urdr_grants SET handler_version=$2,epoch=epoch+1,
+ grant_id=CASE WHEN grant_id IS NOT NULL THEN gen_random_uuid()::text END WHERE name=$1`, name, version); err != nil {
+			return err
+		}
+		return applyStateTx(ctx, tx, cellstate.Mark(name, cellstate.Marker{Paused: paused, HandlerVersion: version}, audit...))
+	})
+	if err != nil {
+		if connect.CodeOf(err) != connect.CodeUnknown {
+			return 0, err
+		}
+		return 0, storageError(err)
+	}
+	return version, nil
 }
 
 func (c *cell) PauseSubscriber(ctx context.Context, r *v.PauseSubscriberRequest) (*v.PauseSubscriberResponse, error) {
@@ -361,7 +423,12 @@ func (c *cell) PauseSubscriber(ctx context.Context, r *v.PauseSubscriberRequest)
 		if result.RowsAffected() == 0 {
 			return connect.NewError(connect.CodeFailedPrecondition, "subscriber already in requested state")
 		}
-		return applyStateTx(ctx, tx, cellstate.Control(r.GetSubscriber(), r.GetActor(), r.GetPaused()))
+		var version uint64
+		if err := tx.QueryRow(ctx, `SELECT max(handler_version) FROM urdr_grants WHERE name=$1`, r.GetSubscriber()).Scan(&version); err != nil {
+			return err
+		}
+		marker := cellstate.Marker{Paused: r.GetPaused(), HandlerVersion: version}
+		return applyStateTx(ctx, tx, cellstate.Mark(r.GetSubscriber(), marker, cellstate.PauseAudit(r.GetSubscriber(), r.GetActor(), r.GetPaused())))
 	})
 	if err != nil {
 		if connect.CodeOf(err) != connect.CodeUnknown {

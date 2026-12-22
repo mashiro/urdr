@@ -2,6 +2,7 @@
 package celltest
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"testing"
@@ -24,6 +25,7 @@ func Run(t *testing.T, open func(*testing.T) urdr.Cell) {
 	t.Run("delete-race", func(t *testing.T) { cellDeleteRace(t, open(t)) })
 	t.Run("delete-subscribers", func(t *testing.T) { cellDeleteSubscribers(t, open(t)) })
 	t.Run("delete", func(t *testing.T) { cellDelete(t, open(t)) })
+	t.Run("handler-version", func(t *testing.T) { checkHandlerVersion(t, open(t)) })
 	t.Run("many-claims", func(t *testing.T) { cellManyClaims(t, open(t)) })
 	t.Run("atomic-limits", func(t *testing.T) { cellClaimLimits(t, open(t)) })
 	t.Run("atomic-order", func(t *testing.T) { CheckAtomicOrder(t, open(t)) })
@@ -158,7 +160,7 @@ func checkDelivery(t *testing.T, c urdr.Cell, token string) {
 		}
 	}
 	check(false, 2)
-	grant, err := c.Pull(ctx, v.PullRequest_builder{Subscriber: sub}.Build())
+	grant, err := pullGrant(ctx, c, sub)
 	if err != nil || len(grant.GetRecords()) != 2 || grant.GetGrantId() == "" {
 		t.Fatal(grant, err)
 	}
@@ -190,7 +192,7 @@ func checkSubscribers(t *testing.T, c urdr.Cell, token string) {
 	const sub = "race"
 	start(sub, false)
 	start(sub, true)
-	pull := func() (*v.PullResponse, error) { return c.Pull(ctx, v.PullRequest_builder{Subscriber: sub}.Build()) }
+	pull := func() (*v.PullResponse, error) { return pullGrant(ctx, c, sub) }
 	pause := func(paused bool) {
 		t.Helper()
 		if _, err := c.PauseSubscriber(ctx, v.PauseSubscriberRequest_builder{Subscriber: sub, Paused: paused}.Build()); err != nil {
@@ -369,4 +371,12 @@ func checkLimits(t *testing.T, c urdr.Cell) {
 			t.Errorf("want actual %d and limit %d, got %v", actual, tc.limit, err)
 		}
 	}
+}
+
+// pullGrant pulls for a subscriber without a handler version.
+func pullGrant(ctx context.Context, c interface {
+	PullDelivery(context.Context, *v.PullDeliveryRequest) (*v.PullDeliveryResponse, error)
+}, name string) (*v.PullResponse, error) {
+	d, err := c.PullDelivery(ctx, v.PullDeliveryRequest_builder{Subscriber: name}.Build())
+	return d.GetGrant(), err
 }

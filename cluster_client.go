@@ -871,9 +871,20 @@ func (r *Reactor) startGrantRenewal(parent context.Context, grantMu *sync.Mutex,
 
 func (r *Reactor) pull(ctx context.Context) error {
 	c := r.app.cell
-	delivery, err := c.PullDelivery(ctx, v1.PullDeliveryRequest_builder{Subscriber: r.name}.Build())
+	delivery, err := c.PullDelivery(ctx, v1.PullDeliveryRequest_builder{Subscriber: r.name, HandlerVersion: r.version}.Build())
 	if err != nil {
 		return err
+	}
+	if delivery.GetSuperseded() {
+		if !r.superseded.Swap(true) {
+			slog.WarnContext(ctx, "urdr: the reactor is at another handler version; this process receives none of its events", "reactor", r.name, "handler_version", r.version)
+		}
+		// Keep asking: an operator can return to this version.
+		engine.Sleep(ctx, time.Second)
+		return nil
+	}
+	if r.superseded.Swap(false) {
+		slog.InfoContext(ctx, "urdr: the reactor is back at this handler version", "reactor", r.name, "handler_version", r.version)
 	}
 	batch := delivery.GetGrant()
 	if batch.GetGrantId() == "" {

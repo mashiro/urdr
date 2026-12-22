@@ -38,6 +38,9 @@ const (
 	AdminServicePauseReactorProcedure = "/urdr.v1.AdminService/PauseReactor"
 	// AdminServiceResumeReactorProcedure is the procedure name of the AdminService's ResumeReactor RPC.
 	AdminServiceResumeReactorProcedure = "/urdr.v1.AdminService/ResumeReactor"
+	// AdminServiceSetReactorHandlerVersionProcedure is the procedure name of the AdminService's
+	// SetReactorHandlerVersion RPC.
+	AdminServiceSetReactorHandlerVersionProcedure = "/urdr.v1.AdminService/SetReactorHandlerVersion"
 	// AdminServiceListSkippedEventsProcedure is the procedure name of the AdminService's
 	// ListSkippedEvents RPC.
 	AdminServiceListSkippedEventsProcedure = "/urdr.v1.AdminService/ListSkippedEvents"
@@ -110,6 +113,13 @@ var (
 			StreamType: connect.StreamTypeUnary,
 			Schema:     v1.File_urdr_v1_admin_proto.Services().ByName("AdminService").Methods().ByName("ResumeReactor"),
 			Procedure:  AdminServiceResumeReactorProcedure,
+		}
+	})
+	adminServiceSetReactorHandlerVersionSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_urdr_v1_admin_proto.Services().ByName("AdminService").Methods().ByName("SetReactorHandlerVersion"),
+			Procedure:  AdminServiceSetReactorHandlerVersionProcedure,
 		}
 	})
 	adminServiceListSkippedEventsSpec = sync.OnceValue(func() connect.Spec {
@@ -214,6 +224,9 @@ type AdminServiceClient interface {
 	PauseReactor(context.Context, *v1.PauseReactorRequest) (*v1.PauseReactorResponse, error)
 	// Makes a paused reactor go on from where it was.
 	ResumeReactor(context.Context, *v1.ResumeReactorRequest) (*v1.ResumeReactorResponse, error)
+	// Hands a reactor to the processes registering this handler version. Use
+	// it after a rollback, once every process runs the older release.
+	SetReactorHandlerVersion(context.Context, *v1.SetReactorHandlerVersionRequest) (*v1.SetReactorHandlerVersionResponse, error)
 	// The events a reactor gave up on.
 	ListSkippedEvents(context.Context, *v1.ListSkippedEventsRequest) (*v1.ListSkippedEventsResponse, error)
 	// Requests that a skipped event be applied, or reacted to, again, by a
@@ -289,6 +302,9 @@ type AdminServiceHandler interface {
 	PauseReactor(context.Context, *v1.PauseReactorRequest) (*v1.PauseReactorResponse, error)
 	// Makes a paused reactor go on from where it was.
 	ResumeReactor(context.Context, *v1.ResumeReactorRequest) (*v1.ResumeReactorResponse, error)
+	// Hands a reactor to the processes registering this handler version. Use
+	// it after a rollback, once every process runs the older release.
+	SetReactorHandlerVersion(context.Context, *v1.SetReactorHandlerVersionRequest) (*v1.SetReactorHandlerVersionResponse, error)
 	// The events a reactor gave up on.
 	ListSkippedEvents(context.Context, *v1.ListSkippedEventsRequest) (*v1.ListSkippedEventsResponse, error)
 	// Requests that a skipped event be applied, or reacted to, again, by a
@@ -332,6 +348,7 @@ func RegisterAdminServiceHandler(server *connect.Server, svc AdminServiceHandler
 		connect.Method{Spec: adminServiceSkipFailedEventSpec(), Handler: adapter.skipFailedEvent},
 		connect.Method{Spec: adminServicePauseReactorSpec(), Handler: adapter.pauseReactor},
 		connect.Method{Spec: adminServiceResumeReactorSpec(), Handler: adapter.resumeReactor},
+		connect.Method{Spec: adminServiceSetReactorHandlerVersionSpec(), Handler: adapter.setReactorHandlerVersion},
 		connect.Method{Spec: adminServiceListSkippedEventsSpec(), Handler: adapter.listSkippedEvents},
 		connect.Method{Spec: adminServiceRetrySkippedEventSpec(), Handler: adapter.retrySkippedEvent},
 		connect.Method{Spec: adminServiceListRequestsSpec(), Handler: adapter.listRequests},
@@ -387,6 +404,10 @@ func (UnimplementedAdminServiceHandler) PauseReactor(context.Context, *v1.PauseR
 
 func (UnimplementedAdminServiceHandler) ResumeReactor(context.Context, *v1.ResumeReactorRequest) (*v1.ResumeReactorResponse, error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.AdminService.ResumeReactor is not implemented")
+}
+
+func (UnimplementedAdminServiceHandler) SetReactorHandlerVersion(context.Context, *v1.SetReactorHandlerVersionRequest) (*v1.SetReactorHandlerVersionResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.AdminService.SetReactorHandlerVersion is not implemented")
 }
 
 func (UnimplementedAdminServiceHandler) ListSkippedEvents(context.Context, *v1.ListSkippedEventsRequest) (*v1.ListSkippedEventsResponse, error) {
@@ -484,6 +505,14 @@ func (c *adminServiceClient) PauseReactor(ctx context.Context, req *v1.PauseReac
 func (c *adminServiceClient) ResumeReactor(ctx context.Context, req *v1.ResumeReactorRequest) (*v1.ResumeReactorResponse, error) {
 	var res v1.ResumeReactorResponse
 	if err := c.client.CallUnary(ctx, adminServiceResumeReactorSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *adminServiceClient) SetReactorHandlerVersion(ctx context.Context, req *v1.SetReactorHandlerVersionRequest) (*v1.SetReactorHandlerVersionResponse, error) {
+	var res v1.SetReactorHandlerVersionResponse
+	if err := c.client.CallUnary(ctx, adminServiceSetReactorHandlerVersionSpec(), req, &res); err != nil {
 		return nil, err
 	}
 	return &res, nil
@@ -653,6 +682,18 @@ func (h adminServiceHandler) resumeReactor(ctx context.Context, _ connect.Spec, 
 		return err
 	}
 	res, err := h.svc.ResumeReactor(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h adminServiceHandler) setReactorHandlerVersion(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.SetReactorHandlerVersionRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.SetReactorHandlerVersion(ctx, &req)
 	if err != nil {
 		return err
 	}

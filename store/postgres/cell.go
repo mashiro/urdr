@@ -118,7 +118,8 @@ func (c *cell) initialize(ctx context.Context) error {
  ADD COLUMN IF NOT EXISTS epoch int8 NOT NULL DEFAULT 0,
  ADD COLUMN IF NOT EXISTS failed boolean NOT NULL DEFAULT false,
  ADD COLUMN IF NOT EXISTS skips int8 NOT NULL DEFAULT 0,
- ADD COLUMN IF NOT EXISTS retried int8 NOT NULL DEFAULT 0`)
+ ADD COLUMN IF NOT EXISTS retried int8 NOT NULL DEFAULT 0,
+ ADD COLUMN IF NOT EXISTS handler_version int8 NOT NULL DEFAULT 0`)
 			return err
 		}
 		var legacy bool
@@ -132,6 +133,7 @@ func (c *cell) initialize(ctx context.Context) error {
  name text NOT NULL, shard int2 NOT NULL, checkpoint int8 NOT NULL DEFAULT 0,
  paused boolean NOT NULL DEFAULT false, unstarted boolean NOT NULL DEFAULT false, epoch int8 NOT NULL DEFAULT 0,
  failed boolean NOT NULL DEFAULT false, skips int8 NOT NULL DEFAULT 0, retried int8 NOT NULL DEFAULT 0,
+ handler_version int8 NOT NULL DEFAULT 0,
  grant_id text, end_seq int8, issued_at timestamptz, expires_at timestamptz,
  PRIMARY KEY(name,shard), UNIQUE(grant_id)
  );
