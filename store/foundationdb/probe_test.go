@@ -38,7 +38,7 @@ func TestBusyLaneProbes(t *testing.T) {
 	pull := func(start int) *v.PullResponse {
 		t.Helper()
 		c.turn.Store(uint64((start + shards - 1) % shards))
-		p, err := g.Pull(ctx, v.PullRequest_builder{Subscriber: "reader"}.Build())
+		p, err := pullGrant(ctx, g, "reader")
 		if err != nil {
 			t.Fatal(err)
 		}

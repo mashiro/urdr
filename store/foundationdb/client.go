@@ -144,20 +144,13 @@ func (c *client) maybePurgeOutcomes() {
 	}()
 }
 
-// Pull renews the shared audit before delivery, without a background worker.
-func (c *client) Pull(ctx context.Context, r *v.PullRequest) (*v.PullResponse, error) {
-	if err := c.ensureAudit(ctx); err != nil {
-		return nil, err
-	}
-	return c.gateway.Pull(ctx, r)
-}
-
-// PullDelivery includes the subscriber state at the grant's commit.
+// PullDelivery renews the shared audit before delivery, without a background
+// worker. It includes the subscriber state at the grant's commit.
 func (c *client) PullDelivery(ctx context.Context, r *v.PullDeliveryRequest) (*v.PullDeliveryResponse, error) {
 	if err := c.ensureAudit(ctx); err != nil {
 		return nil, err
 	}
-	return c.pullDelivery(ctx, r.GetSubscriber(), -1)
+	return c.gateway.PullDelivery(ctx, r)
 }
 
 func (c *client) ensureAudit(ctx context.Context) error {

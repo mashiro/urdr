@@ -187,7 +187,7 @@ func (g *gateway) applyState(tx fdb.Transaction, r *v.ApplyStateRequest) (*v.App
 		if err != nil {
 			return nil, err
 		}
-		if err := cellstate.CheckGeneration(marker[0], r.GetGeneration()); err != nil {
+		if err := cellstate.CheckSubscriber(marker[0], r); err != nil {
 			return nil, err
 		}
 	}

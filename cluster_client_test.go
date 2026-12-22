@@ -67,14 +67,14 @@ type batchPullClient struct {
 	acks []string
 }
 
-func (*batchPullClient) Pull(context.Context, *v1.PullRequest) (*v1.PullResponse, error) {
-	return v1.PullResponse_builder{
+func (*batchPullClient) PullDelivery(context.Context, *v1.PullDeliveryRequest) (*v1.PullDeliveryResponse, error) {
+	return v1.PullDeliveryResponse_builder{Grant: v1.PullResponse_builder{
 		GrantId: "grant",
 		Records: []*v1.ClusterRecord{
 			v1.ClusterRecord_builder{StreamType: "cart", Position: store.ScopePosition("src", "2:1")}.Build(),
 			v1.ClusterRecord_builder{StreamType: "cart", Position: store.ScopePosition("src", "2:2")}.Build(),
 		},
-	}.Build(), nil
+	}.Build()}.Build(), nil
 }
 
 func (c *batchPullClient) Ack(_ context.Context, req *v1.AckRequest) (*v1.AckResponse, error) {
@@ -95,9 +95,9 @@ func TestRemoteBatchRetry(t *testing.T) {
 		}
 		return count, failure
 	}
-	batch, _ := client.Pull(t.Context(), nil)
+	batch, _ := client.PullDelivery(t.Context(), nil)
 	var records []store.Record
-	for _, e := range batch.GetRecords() {
+	for _, e := range batch.GetGrant().GetRecords() {
 		rec, err := celltail.Decode(e)
 		if err != nil {
 			t.Fatal(err)

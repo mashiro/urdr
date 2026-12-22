@@ -43,8 +43,6 @@ const (
 	// ClusterServiceCommitDecisionProcedure is the procedure name of the ClusterService's
 	// CommitDecision RPC.
 	ClusterServiceCommitDecisionProcedure = "/urdr.v1.ClusterService/CommitDecision"
-	// ClusterServicePullProcedure is the procedure name of the ClusterService's Pull RPC.
-	ClusterServicePullProcedure = "/urdr.v1.ClusterService/Pull"
 	// ClusterServiceRenewGrantProcedure is the procedure name of the ClusterService's RenewGrant RPC.
 	ClusterServiceRenewGrantProcedure = "/urdr.v1.ClusterService/RenewGrant"
 	// ClusterServiceAckProcedure is the procedure name of the ClusterService's Ack RPC.
@@ -65,6 +63,9 @@ const (
 	// CellSubscribersServicePauseSubscriberProcedure is the procedure name of the
 	// CellSubscribersService's PauseSubscriber RPC.
 	CellSubscribersServicePauseSubscriberProcedure = "/urdr.v1.CellSubscribersService/PauseSubscriber"
+	// CellSubscribersServiceSetHandlerVersionProcedure is the procedure name of the
+	// CellSubscribersService's SetHandlerVersion RPC.
+	CellSubscribersServiceSetHandlerVersionProcedure = "/urdr.v1.CellSubscribersService/SetHandlerVersion"
 	// CellInspectServiceReadEventProcedure is the procedure name of the CellInspectService's ReadEvent
 	// RPC.
 	CellInspectServiceReadEventProcedure = "/urdr.v1.CellInspectService/ReadEvent"
@@ -130,13 +131,6 @@ var (
 			Procedure:  ClusterServiceCommitDecisionProcedure,
 		}
 	})
-	clusterServicePullSpec = sync.OnceValue(func() connect.Spec {
-		return connect.Spec{
-			StreamType: connect.StreamTypeUnary,
-			Schema:     v1.File_urdr_v1_cluster_proto.Services().ByName("ClusterService").Methods().ByName("Pull"),
-			Procedure:  ClusterServicePullProcedure,
-		}
-	})
 	clusterServiceRenewGrantSpec = sync.OnceValue(func() connect.Spec {
 		return connect.Spec{
 			StreamType: connect.StreamTypeUnary,
@@ -180,7 +174,6 @@ type ClusterServiceClient interface {
 	ReadStreamPage(context.Context, *v1.ReadStreamPageRequest) (*v1.ReadStreamPageResponse, error)
 	LookupDecision(context.Context, *v1.LookupDecisionRequest) (*v1.LookupDecisionResponse, error)
 	CommitDecision(context.Context, *v1.CommitDecisionRequest) (*v1.CommitDecisionResponse, error)
-	Pull(context.Context, *v1.PullRequest) (*v1.PullResponse, error)
 	RenewGrant(context.Context, *v1.RenewGrantRequest) (*v1.RenewGrantResponse, error)
 	Ack(context.Context, *v1.AckRequest) (*v1.AckResponse, error)
 	Passed(context.Context, *v1.PassedRequest) (*v1.PassedResponse, error)
@@ -200,7 +193,6 @@ type ClusterServiceHandler interface {
 	ReadStreamPage(context.Context, *v1.ReadStreamPageRequest) (*v1.ReadStreamPageResponse, error)
 	LookupDecision(context.Context, *v1.LookupDecisionRequest) (*v1.LookupDecisionResponse, error)
 	CommitDecision(context.Context, *v1.CommitDecisionRequest) (*v1.CommitDecisionResponse, error)
-	Pull(context.Context, *v1.PullRequest) (*v1.PullResponse, error)
 	RenewGrant(context.Context, *v1.RenewGrantRequest) (*v1.RenewGrantResponse, error)
 	Ack(context.Context, *v1.AckRequest) (*v1.AckResponse, error)
 	Passed(context.Context, *v1.PassedRequest) (*v1.PassedResponse, error)
@@ -217,7 +209,6 @@ func RegisterClusterServiceHandler(server *connect.Server, svc ClusterServiceHan
 		connect.Method{Spec: clusterServiceReadStreamPageSpec(), Handler: adapter.readStreamPage},
 		connect.Method{Spec: clusterServiceLookupDecisionSpec(), Handler: adapter.lookupDecision},
 		connect.Method{Spec: clusterServiceCommitDecisionSpec(), Handler: adapter.commitDecision},
-		connect.Method{Spec: clusterServicePullSpec(), Handler: adapter.pull},
 		connect.Method{Spec: clusterServiceRenewGrantSpec(), Handler: adapter.renewGrant},
 		connect.Method{Spec: clusterServiceAckSpec(), Handler: adapter.ack},
 		connect.Method{Spec: clusterServicePassedSpec(), Handler: adapter.passed},
@@ -243,10 +234,6 @@ func (UnimplementedClusterServiceHandler) LookupDecision(context.Context, *v1.Lo
 
 func (UnimplementedClusterServiceHandler) CommitDecision(context.Context, *v1.CommitDecisionRequest) (*v1.CommitDecisionResponse, error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.ClusterService.CommitDecision is not implemented")
-}
-
-func (UnimplementedClusterServiceHandler) Pull(context.Context, *v1.PullRequest) (*v1.PullResponse, error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.ClusterService.Pull is not implemented")
 }
 
 func (UnimplementedClusterServiceHandler) RenewGrant(context.Context, *v1.RenewGrantRequest) (*v1.RenewGrantResponse, error) {
@@ -300,14 +287,6 @@ func (c *clusterServiceClient) LookupDecision(ctx context.Context, req *v1.Looku
 func (c *clusterServiceClient) CommitDecision(ctx context.Context, req *v1.CommitDecisionRequest) (*v1.CommitDecisionResponse, error) {
 	var res v1.CommitDecisionResponse
 	if err := c.client.CallUnary(ctx, clusterServiceCommitDecisionSpec(), req, &res); err != nil {
-		return nil, err
-	}
-	return &res, nil
-}
-
-func (c *clusterServiceClient) Pull(ctx context.Context, req *v1.PullRequest) (*v1.PullResponse, error) {
-	var res v1.PullResponse
-	if err := c.client.CallUnary(ctx, clusterServicePullSpec(), req, &res); err != nil {
 		return nil, err
 	}
 	return &res, nil
@@ -403,18 +382,6 @@ func (h clusterServiceHandler) commitDecision(ctx context.Context, _ connect.Spe
 	return stream.Send(res)
 }
 
-func (h clusterServiceHandler) pull(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
-	var req v1.PullRequest
-	if err := stream.Receive(&req); err != nil {
-		return err
-	}
-	res, err := h.svc.Pull(ctx, &req)
-	if err != nil {
-		return err
-	}
-	return stream.Send(res)
-}
-
 func (h clusterServiceHandler) renewGrant(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
 	var req v1.RenewGrantRequest
 	if err := stream.Receive(&req); err != nil {
@@ -497,6 +464,13 @@ var (
 			Procedure:  CellSubscribersServicePauseSubscriberProcedure,
 		}
 	})
+	cellSubscribersServiceSetHandlerVersionSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_urdr_v1_cluster_proto.Services().ByName("CellSubscribersService").Methods().ByName("SetHandlerVersion"),
+			Procedure:  CellSubscribersServiceSetHandlerVersionProcedure,
+		}
+	})
 )
 
 // CellSubscribersServiceClient is a client for the urdr.v1.CellSubscribersService service.
@@ -505,6 +479,9 @@ type CellSubscribersServiceClient interface {
 	PullDelivery(context.Context, *v1.PullDeliveryRequest) (*v1.PullDeliveryResponse, error)
 	StartSubscriber(context.Context, *v1.StartSubscriberRequest) (*v1.StartSubscriberResponse, error)
 	PauseSubscriber(context.Context, *v1.PauseSubscriberRequest) (*v1.PauseSubscriberResponse, error)
+	// SetHandlerVersion moves a subscriber to any handler version, including
+	// an older one after a rollback. StartSubscriber only raises it.
+	SetHandlerVersion(context.Context, *v1.SetHandlerVersionRequest) (*v1.SetHandlerVersionResponse, error)
 }
 
 // NewCellSubscribersServiceClient constructs a client for the urdr.v1.CellSubscribersService
@@ -519,6 +496,9 @@ type CellSubscribersServiceHandler interface {
 	PullDelivery(context.Context, *v1.PullDeliveryRequest) (*v1.PullDeliveryResponse, error)
 	StartSubscriber(context.Context, *v1.StartSubscriberRequest) (*v1.StartSubscriberResponse, error)
 	PauseSubscriber(context.Context, *v1.PauseSubscriberRequest) (*v1.PauseSubscriberResponse, error)
+	// SetHandlerVersion moves a subscriber to any handler version, including
+	// an older one after a rollback. StartSubscriber only raises it.
+	SetHandlerVersion(context.Context, *v1.SetHandlerVersionRequest) (*v1.SetHandlerVersionResponse, error)
 }
 
 // RegisterCellSubscribersServiceHandler registers svc as the urdr.v1.CellSubscribersService
@@ -529,6 +509,7 @@ func RegisterCellSubscribersServiceHandler(server *connect.Server, svc CellSubsc
 		connect.Method{Spec: cellSubscribersServicePullDeliverySpec(), Handler: adapter.pullDelivery},
 		connect.Method{Spec: cellSubscribersServiceStartSubscriberSpec(), Handler: adapter.startSubscriber},
 		connect.Method{Spec: cellSubscribersServicePauseSubscriberSpec(), Handler: adapter.pauseSubscriber},
+		connect.Method{Spec: cellSubscribersServiceSetHandlerVersionSpec(), Handler: adapter.setHandlerVersion},
 	)
 }
 
@@ -545,6 +526,10 @@ func (UnimplementedCellSubscribersServiceHandler) StartSubscriber(context.Contex
 
 func (UnimplementedCellSubscribersServiceHandler) PauseSubscriber(context.Context, *v1.PauseSubscriberRequest) (*v1.PauseSubscriberResponse, error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.CellSubscribersService.PauseSubscriber is not implemented")
+}
+
+func (UnimplementedCellSubscribersServiceHandler) SetHandlerVersion(context.Context, *v1.SetHandlerVersionRequest) (*v1.SetHandlerVersionResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.CellSubscribersService.SetHandlerVersion is not implemented")
 }
 
 type cellSubscribersServiceClient struct {
@@ -570,6 +555,14 @@ func (c *cellSubscribersServiceClient) StartSubscriber(ctx context.Context, req 
 func (c *cellSubscribersServiceClient) PauseSubscriber(ctx context.Context, req *v1.PauseSubscriberRequest) (*v1.PauseSubscriberResponse, error) {
 	var res v1.PauseSubscriberResponse
 	if err := c.client.CallUnary(ctx, cellSubscribersServicePauseSubscriberSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *cellSubscribersServiceClient) SetHandlerVersion(ctx context.Context, req *v1.SetHandlerVersionRequest) (*v1.SetHandlerVersionResponse, error) {
+	var res v1.SetHandlerVersionResponse
+	if err := c.client.CallUnary(ctx, cellSubscribersServiceSetHandlerVersionSpec(), req, &res); err != nil {
 		return nil, err
 	}
 	return &res, nil
@@ -607,6 +600,18 @@ func (h cellSubscribersServiceHandler) pauseSubscriber(ctx context.Context, _ co
 		return err
 	}
 	res, err := h.svc.PauseSubscriber(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h cellSubscribersServiceHandler) setHandlerVersion(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.SetHandlerVersionRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.SetHandlerVersion(ctx, &req)
 	if err != nil {
 		return err
 	}

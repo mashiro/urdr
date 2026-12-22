@@ -61,7 +61,7 @@ func TestMaxGrantAge(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p, err := capped.Pull(ctx, v.PullRequest_builder{Subscriber: "reader"}.Build())
+	p, err := pullGrant(ctx, capped, "reader")
 	if err != nil || p.GetGrantId() == "" || len(p.GetRecords()) != 1 || p.GetRecords()[0].GetPosition() != result.Token {
 		t.Fatalf("Pull = %v, %v", p, err)
 	}
@@ -100,7 +100,7 @@ func TestHaltedSubscriberProgress(t *testing.T) {
 	if err := foundationdb.Audit(ctx, c); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := c.Pull(ctx, v.PullRequest_builder{Subscriber: "broken"}.Build()); connect.CodeOf(err) != connect.CodeDataLoss {
+	if _, err := pullGrant(ctx, c, "broken"); connect.CodeOf(err) != connect.CodeDataLoss {
 		t.Fatalf("Pull = %v, want DataLoss", err)
 	}
 	ps, err := c.SubscriberProgress(ctx, []string{"broken", "healthy"})
@@ -381,4 +381,12 @@ func TestRelayAndSaga(t *testing.T) {
 	if !found {
 		t.Fatalf("relay did not publish okRes token %q (got %d messages)", okRes.Token, len(pub.msgs))
 	}
+}
+
+// pullGrant pulls for a subscriber without a handler version.
+func pullGrant(ctx context.Context, c interface {
+	PullDelivery(context.Context, *v.PullDeliveryRequest) (*v.PullDeliveryResponse, error)
+}, name string) (*v.PullResponse, error) {
+	d, err := c.PullDelivery(ctx, v.PullDeliveryRequest_builder{Subscriber: name}.Build())
+	return d.GetGrant(), err
 }

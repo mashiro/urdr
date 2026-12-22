@@ -149,7 +149,7 @@ func (c *httpCell) SubscriberProgress(ctx context.Context, names []string) ([]Pr
 	out := make([]Progress, len(resp.GetSubscribers()))
 	for i, s := range resp.GetSubscribers() {
 		p := s.GetProgress()
-		item := Progress{Source: s.GetSource(), Name: p.GetName(), TotalEvents: p.GetTotalEvents(), Behind: p.GetBehind(), Lag: p.GetLag().AsDuration(), Skipped: int(p.GetSkipped()), Stopped: p.GetStopped(), Failing: p.GetFailing(), Paused: p.GetPaused()}
+		item := Progress{Source: s.GetSource(), Name: p.GetName(), TotalEvents: p.GetTotalEvents(), Behind: p.GetBehind(), Lag: p.GetLag().AsDuration(), Skipped: int(p.GetSkipped()), Stopped: p.GetStopped(), Failing: p.GetFailing(), Paused: p.GetPaused(), HandlerVersion: p.GetHandlerVersion()}
 		if p.HasSince() {
 			item.Since = p.GetSince().AsTime()
 		}

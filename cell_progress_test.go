@@ -288,7 +288,7 @@ func cellDeletedPrefix(t *testing.T, c urdr.Cell) {
 	if _, err := c.StartSubscriber(ctx, v.StartSubscriberRequest_builder{Subscriber: "bounds"}.Build()); err != nil {
 		t.Fatal(err)
 	}
-	g, err := c.Pull(ctx, v.PullRequest_builder{Subscriber: "bounds"}.Build())
+	g, err := pullGrant(ctx, c, "bounds")
 	if err != nil || len(g.GetRecords()) != 2 {
 		t.Fatal(g, err)
 	}
@@ -374,7 +374,7 @@ func cellRetryRecovery(t *testing.T, c urdr.Cell) {
 			t.Fatal(err)
 		}
 		if pos != second {
-			if err := cellstate.Retry(ctx, c, name, pos, func(context.Context) error { return nil }); err != nil {
+			if err := cellstate.Retry(ctx, c, name, 0, pos, func(context.Context) error { return nil }); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -475,7 +475,7 @@ func cellOldServer(t *testing.T, c urdr.Cell) {
 		t.Fatal(err)
 	}
 	first, second := appendCartEvent(t, c, 1), appendCartEvent(t, c, 2)
-	g, err := client.Pull(ctx, v.PullRequest_builder{Subscriber: "old"}.Build())
+	g, err := pullGrant(ctx, client, "old")
 	if err != nil || len(g.GetRecords()) != 2 {
 		t.Fatal(g, err)
 	}
@@ -493,4 +493,12 @@ func cellOldServer(t *testing.T, c urdr.Cell) {
 	if _, err := urdr.Connect(ctx, srv.URL, srv.Client()); connect.CodeOf(err) != connect.CodeFailedPrecondition {
 		t.Fatal("accepted server without prefix acknowledgements", err)
 	}
+}
+
+// pullGrant pulls for a subscriber without a handler version.
+func pullGrant(ctx context.Context, c interface {
+	PullDelivery(context.Context, *v.PullDeliveryRequest) (*v.PullDeliveryResponse, error)
+}, name string) (*v.PullResponse, error) {
+	d, err := c.PullDelivery(ctx, v.PullDeliveryRequest_builder{Subscriber: name}.Build())
+	return d.GetGrant(), err
 }

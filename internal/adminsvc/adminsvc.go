@@ -43,6 +43,9 @@ type Reader interface {
 	// makes it go on, as urdr.Reactor's Pause and Resume do.
 	Pause(ctx context.Context, reactor string) error
 	ResumeReactor(ctx context.Context, reactor string) error
+	// SetHandlerVersion hands the reactor to the processes registering the
+	// version.
+	SetHandlerVersion(ctx context.Context, reactor string, version uint64) error
 	// Actor is who calls, for the requests they make.
 	Actor(ctx context.Context) string
 	// State is a stream's state at the version (the latest when 0) in JSON,
@@ -144,15 +147,16 @@ func progressMessages(ps []Progress) []*urdrv1.Progress {
 	for i, p := range ps {
 		f := p.Failure
 		b := urdrv1.Progress_builder{
-			Name:        p.Name,
-			TotalEvents: p.TotalEvents,
-			Behind:      p.Behind,
-			Lag:         durationpb.New(p.Lag),
-			Skipped:     uint32(p.Skipped),
-			Error:       f.Error,
-			Stopped:     f.Stopped,
-			Failing:     p.Failing,
-			Paused:      p.Paused,
+			Name:           p.Name,
+			TotalEvents:    p.TotalEvents,
+			Behind:         p.Behind,
+			Lag:            durationpb.New(p.Lag),
+			Skipped:        uint32(p.Skipped),
+			Error:          f.Error,
+			Stopped:        f.Stopped,
+			Failing:        p.Failing,
+			Paused:         p.Paused,
+			HandlerVersion: p.HandlerVersion,
 		}
 		if f.Name != "" {
 			b.Since, b.UpdatedAt = timestamppb.New(f.Since), timestamppb.New(f.UpdatedAt)
@@ -184,6 +188,14 @@ func (s *Service) ResumeReactor(ctx context.Context, req *urdrv1.ResumeReactorRe
 		return nil, err
 	}
 	return &urdrv1.ResumeReactorResponse{}, s.app.ResumeReactor(ctx, req.GetName())
+}
+
+// SetReactorHandlerVersion implements urdrv1connect.AdminServiceHandler.
+func (s *Service) SetReactorHandlerVersion(ctx context.Context, req *urdrv1.SetReactorHandlerVersionRequest) (*urdrv1.SetReactorHandlerVersionResponse, error) {
+	if err := s.reactor(ctx, req.GetName()); err != nil {
+		return nil, err
+	}
+	return &urdrv1.SetReactorHandlerVersionResponse{}, s.app.SetHandlerVersion(ctx, req.GetName(), req.GetHandlerVersion())
 }
 
 // ListSkippedEvents implements urdrv1connect.AdminServiceHandler.
@@ -336,12 +348,13 @@ func (s *Service) CancelScheduledCommand(ctx context.Context, req *urdrv1.Cancel
 
 var (
 	requestKinds = map[store.RequestKind]urdrv1.RequestKind{
-		store.RequestRebuild:    urdrv1.RequestKind_REQUEST_KIND_REBUILD,
-		store.RequestRetry:      urdrv1.RequestKind_REQUEST_KIND_RETRY,
-		store.RequestResume:     urdrv1.RequestKind_REQUEST_KIND_RESUME,
-		store.RequestSkipFailed: urdrv1.RequestKind_REQUEST_KIND_SKIP_FAILED,
-		store.RequestUnschedule: urdrv1.RequestKind_REQUEST_KIND_UNSCHEDULE,
-		store.RequestPause:      urdrv1.RequestKind_REQUEST_KIND_PAUSE,
+		store.RequestRebuild:        urdrv1.RequestKind_REQUEST_KIND_REBUILD,
+		store.RequestRetry:          urdrv1.RequestKind_REQUEST_KIND_RETRY,
+		store.RequestResume:         urdrv1.RequestKind_REQUEST_KIND_RESUME,
+		store.RequestSkipFailed:     urdrv1.RequestKind_REQUEST_KIND_SKIP_FAILED,
+		store.RequestUnschedule:     urdrv1.RequestKind_REQUEST_KIND_UNSCHEDULE,
+		store.RequestPause:          urdrv1.RequestKind_REQUEST_KIND_PAUSE,
+		store.RequestHandlerVersion: urdrv1.RequestKind_REQUEST_KIND_HANDLER_VERSION,
 	}
 	requestStates = map[store.RequestState]urdrv1.RequestState{
 		store.RequestPending:   urdrv1.RequestState_REQUEST_STATE_PENDING,
@@ -361,14 +374,15 @@ func operationMessage(op cellstate.Operation) *urdrv1.Request {
 
 func requestMessage(source string, r store.Request) *urdrv1.Request {
 	b := urdrv1.Request_builder{
-		Id:          r.ID,
-		Kind:        requestKinds[r.Kind],
-		Name:        r.Name,
-		EventKey:    store.ScopePosition(source, r.Key.String()),
-		Actor:       r.Actor,
-		State:       requestStates[r.State],
-		Error:       r.Error,
-		RequestedAt: timestamppb.New(r.RequestedAt),
+		Id:             r.ID,
+		Kind:           requestKinds[r.Kind],
+		Name:           r.Name,
+		EventKey:       store.ScopePosition(source, r.Key.String()),
+		Actor:          r.Actor,
+		State:          requestStates[r.State],
+		Error:          r.Error,
+		RequestedAt:    timestamppb.New(r.RequestedAt),
+		HandlerVersion: r.HandlerVersion,
 	}
 	if !r.FinishedAt.IsZero() {
 		b.FinishedAt = timestamppb.New(r.FinishedAt)
@@ -567,15 +581,16 @@ type Status struct {
 
 // Progress summarizes one reactor across all shards.
 type Progress struct {
-	Source      string
-	Name        string
-	TotalEvents uint64
-	Behind      uint64
-	Lag         time.Duration
-	Skipped     int
-	Failure     store.Failure
-	Failing     string
-	Paused      bool
+	Source         string
+	Name           string
+	TotalEvents    uint64
+	Behind         uint64
+	Lag            time.Duration
+	Skipped        int
+	Failure        store.Failure
+	Failing        string
+	Paused         bool
+	HandlerVersion uint64
 }
 
 func (s *Service) readEvent(ctx context.Context, reader Events, r store.Record) (*urdrv1.AdminEvent, error) {

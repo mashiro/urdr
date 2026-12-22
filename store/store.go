@@ -53,6 +53,8 @@ const (
 	RequestSkipFailed RequestKind = "skip_failed"
 	RequestPause      RequestKind = "pause"
 	RequestUnschedule RequestKind = "unschedule"
+	// RequestHandlerVersion moves a reactor to another handler version.
+	RequestHandlerVersion RequestKind = "handler_version"
 )
 
 // RequestState is the lifecycle state of a Request.
@@ -84,6 +86,8 @@ type Request struct {
 	Error       string
 	RequestedAt time.Time
 	FinishedAt  time.Time
+	// HandlerVersion is the version a RequestHandlerVersion selected.
+	HandlerVersion uint64 `json:",omitempty"`
 }
 
 // RequestFilter selects operator requests.

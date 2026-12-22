@@ -515,6 +515,24 @@ urdr.ReactTo(fulfilment, orders, (*orderv1.OrderEvent).GetPlaced,
   handler of every case. A reactor passes the events none of its handlers
   takes: its position moves past them, `Await` returns for them, and no
   handler runs. Registered upcasters run before event selection.
+- **Changing a reactor's handlers**: processes running the same reactor
+  name share its position. While an old release still runs, it passes the
+  events that only the new release handles, and the new release never sees
+  them. Choose by what the new handler needs:
+  - *Its own order, failures and starting point*: give it a new reactor
+    name. It reads from the first event, or from now with
+    `WithNewEventsOnly`. An old release cannot move its position.
+  - *The order and failures of the existing handlers*: keep the name and
+    raise `urdr.WithHandlerVersion(n)`. Once `Migrate` or `Run` of the new
+    release has started version `n`, lower versions receive no events and
+    cannot acknowledge the ones they hold. Those are delivered again to
+    the new handlers when the lease ends, about ten seconds later.
+    Events acknowledged before stay passed.
+  - A redelivered event can have run part of its old handlers.
+    `cmd.Send` keys depend on the order of the sends, so add new sends
+    after the existing ones.
+  - [Operations](OPERATIONS.md#changing-the-handlers-of-a-reactor) covers
+    deployment order and rollback.
 - **Idempotency & steps**: `r.IdempotencyKey(effect)` derives a
   deterministic UUID from `(run_id, stream_type, stream_id, version, effect)`.
   `urdr.Step` and `urdr.StepResult` record completed side effects in
@@ -587,7 +605,7 @@ urdr.ReactTo(fulfilment, orders, (*orderv1.OrderEvent).GetPlaced,
 - **Broker relay (`urdr.NewRelay`, `urdr.Publish`)**: publishes exposed
   streams to Kafka (`publish/kafka`) or Redis Streams (`publish/redis`)
   using sharded workers (`WithWorkers`, `WithGiveUpAfter`,
-  `WithNewEventsOnly`). Each `publish.Message` carries `Key`
+  `WithNewEventsOnly`, `WithHandlerVersion`). Each `publish.Message` carries `Key`
   (`"<type>-<id>"`), `ID` (source-scoped `event_key`), `Value`
   (serialized `urdr.v1.Event`), and headers (`urdr-stream-type`,
   `urdr-event`, `traceparent`).
@@ -618,7 +636,7 @@ urdr.ReactTo(fulfilment, orders, (*orderv1.OrderEvent).GetPlaced,
   `otel.Start` and pass the extension `otel.WithoutSDKSetup()`, as
   `examples/cart` and the starter do.
 - **Status & health**: `app.Status(ctx)` returns aggregated `TotalEvents`,
-  `Behind`, `Lag`, `Skipped`, `Paused`, and `Failure` (with `Key`) for
+  `Behind`, `Lag`, `Skipped`, `Paused`, `HandlerVersion`, and `Failure` (with `Key`) for
   every reactor and relay. `app.Check()` checks database connectivity.
 - **Admin server & web console**:
   ```go
@@ -633,7 +651,8 @@ urdr.ReactTo(fulfilment, orders, (*orderv1.OrderEvent).GetPlaced,
   Or serve from a migrated Cell via `admin.Serve(ctx, addr, cell, opts...)` / `admin.Standalone(cell, opts...)` with `admin.BasicAuth`, `admin.OIDCAuth`, or `admin.AuthFunc`.
 - **CLI (`cmd/urdr`)**: operates `AdminService` over Connect.
   Application administration commands include
-  `status`, `pause`, `resume`, `skip [--event <position>]`,
+  `status`, `pause`, `resume`, `handler-version <reactor> <version>`,
+  `skip [--event <position>]`,
   `skipped`, `retry <name> <position>`, `requests`, `scheduled`,
   `unschedule`, `streams`, `read`, `event <position>`, `state`,
   `watch [--cursor <tok>]`, `proto <dir>`, `new <dir>`.
@@ -1099,9 +1118,11 @@ A worker can receive an empty page while waiting for a deadline, a change
 or another worker's lease to expire. Omit the hint for an exact read.
 `ApplyState` checks and applies a list of changes on one shard in
 order, committing all or none. A condition of -1 accepts any version.
-Failure and skip updates also check the subscriber generation read with
-the batch. A pause or resume advances that generation and records the
-operator in the same transaction.
+A request can name a subscriber and require its generation, its handler
+version or both. Failure updates check the generation read with the batch.
+A pause, a resume or a new handler version advances that generation. An
+operator's change is recorded in the same transaction. A skip returned by a
+handler checks the version alone, so it is kept during a pause.
 `Shards()` returns the log width. `ShardOf(position)` validates an event
 position and returns its shard. `ComparePositions(a, b)` returns -1, 0 or 1
 and true for positions on the same shard, or false for invalid or unrelated
@@ -1128,6 +1149,12 @@ new grants and allows workers to finish and acknowledge grants they hold.
 `Resume` restarts delivery at the durable checkpoints. Repeating either
 transition returns `FailedPrecondition`.
 
+`StartSubscriber` raises the subscriber's handler version and returns the
+current one. `SetHandlerVersion` can also lower it. Either change gives
+outstanding grants a new ID, so their holders can neither renew nor
+acknowledge them, and leaves the leases in place. `PullDelivery` at any
+other version returns an empty grant with `superseded` set.
+
 `AdminServer` and `AdminHandler` expose application metadata, status,
 activity, reactor pause and resume, and the streams named by `AdminStreams`.
 `ListStreams` follows storage order. Pass `next_id` as `after_id` for the
@@ -1140,7 +1167,6 @@ An App runs one `PullDelivery` loop per active observer by default.
 This subscriber RPC returns the grant, its control generation, any recorded
 failure and the indexes of skipped records from one transaction. A retry
 within a grant refreshes that state before calling the handler again.
-The lower-level `Pull` RPC continues to return just the grant and records.
 Use `urdr.NewReactor(app, "reports", urdr.WithWorkers(2))` to run two
 loops for that subscriber in each App. The handler and its dependencies
 must support concurrent calls. Each loop finishes one batch and waits for

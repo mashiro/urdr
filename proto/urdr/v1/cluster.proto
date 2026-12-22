@@ -12,7 +12,6 @@ service ClusterService {
   rpc ReadStreamPage(ReadStreamPageRequest) returns (ReadStreamPageResponse);
   rpc LookupDecision(LookupDecisionRequest) returns (LookupDecisionResponse);
   rpc CommitDecision(CommitDecisionRequest) returns (CommitDecisionResponse);
-  rpc Pull(PullRequest) returns (PullResponse);
   rpc RenewGrant(RenewGrantRequest) returns (RenewGrantResponse);
   rpc Ack(AckRequest) returns (AckResponse);
   rpc Passed(PassedRequest) returns (PassedResponse);
@@ -125,9 +124,6 @@ message CommitDecisionResponse {
   bool replayed = 4;
 }
 
-message PullRequest {
-  string subscriber = 1;
-}
 message PullResponse {
   // A shorter renewal budget, in milliseconds. Zero uses the worker default.
   int64 max_age_millis = 3;
@@ -190,10 +186,15 @@ service CellSubscribersService {
   rpc PullDelivery(PullDeliveryRequest) returns (PullDeliveryResponse);
   rpc StartSubscriber(StartSubscriberRequest) returns (StartSubscriberResponse);
   rpc PauseSubscriber(PauseSubscriberRequest) returns (PauseSubscriberResponse);
+  // SetHandlerVersion moves a subscriber to any handler version, including
+  // an older one after a rollback. StartSubscriber only raises it.
+  rpc SetHandlerVersion(SetHandlerVersionRequest) returns (SetHandlerVersionResponse);
 }
 
 message PullDeliveryRequest {
   string subscriber = 1;
+  // Only the subscriber's current handler version receives grants.
+  uint64 handler_version = 2;
 }
 message PullDeliveryResponse {
   PullResponse grant = 1;
@@ -201,16 +202,24 @@ message PullDeliveryResponse {
   StateEntry failure = 3;
   // Zero-based indexes in grant.records, including retried skips until Ack.
   repeated uint32 skipped = 4;
+  // The subscriber is at another handler version. The grant is empty.
+  bool superseded = 5;
 }
 
 message StartSubscriberRequest {
   string subscriber = 1;
   // Only the first registration chooses the initial checkpoint.
   bool from_now = 2;
+  // A higher version than the current one revokes every outstanding grant.
+  // Their events are delivered again once the leases expire. A lower
+  // version changes nothing.
+  uint64 handler_version = 3;
 }
 message StartSubscriberResponse {
   // Only these shards may need cleanup after a successful manual retry.
   repeated int32 retried_shards = 1;
+  // The current version after this call.
+  uint64 handler_version = 2;
 }
 
 message PauseSubscriberRequest {
@@ -220,6 +229,13 @@ message PauseSubscriberRequest {
   string actor = 3;
 }
 message PauseSubscriberResponse {}
+
+message SetHandlerVersionRequest {
+  string subscriber = 1;
+  uint64 handler_version = 2;
+  string actor = 3;
+}
+message SetHandlerVersionResponse {}
 
 // CellInspectService is for operators. External event consumers use audited replay.
 service CellInspectService {
@@ -308,6 +324,7 @@ message GetStateResponse {
   repeated StateEntry entries = 1;
   uint64 generation = 2;
   bool paused = 3;
+  uint64 handler_version = 4;
 }
 
 message ScanStateRequest {
@@ -329,9 +346,12 @@ message ApplyStateRequest {
   int32 shard = 1;
   // Apply all changes in order, or abort the entire call.
   repeated StateChange changes = 2;
-  // When set, require an unpaused subscriber at this generation.
+  // The subscriber that the conditions below apply to.
   string subscriber = 3;
-  uint64 generation = 4;
+  // When set, require an unpaused subscriber at this generation.
+  optional uint64 generation = 4;
+  // When set, require this handler version, whether paused or not.
+  optional uint64 handler_version = 5;
 }
 message ApplyStateResponse {}
 

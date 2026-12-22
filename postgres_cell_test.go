@@ -89,18 +89,17 @@ func TestPostgresCellGrantExpiry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pull := v.PullRequest_builder{Subscriber: "sub"}.Build()
-	p, err := c.Pull(ctx, pull)
+	p, err := pullGrant(ctx, c, "sub")
 	if err != nil || len(p.GetRecords()) != 1 {
 		t.Fatal(p, err)
 	}
-	if q, err := other.Pull(ctx, pull); err != nil || q.GetGrantId() != "" {
+	if q, err := pullGrant(ctx, other, "sub"); err != nil || q.GetGrantId() != "" {
 		t.Fatal(q, err)
 	}
 	if _, err := pool.Exec(ctx, "update urdr_grants set expires_at=now() where grant_id=$1", p.GetGrantId()); err != nil {
 		t.Fatal(err)
 	}
-	q, err := other.Pull(ctx, pull)
+	q, err := pullGrant(ctx, other, "sub")
 	if err != nil || q.GetGrantId() == p.GetGrantId() || len(q.GetRecords()) != 1 || q.GetRecords()[0].GetPosition() != out.GetToken() {
 		t.Fatal(q, err)
 	}

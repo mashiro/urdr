@@ -33,6 +33,8 @@ type Progress struct {
 	UpdatedAt   time.Time
 	Stopped     bool
 	Paused      bool
+	// HandlerVersion is the version that receives events (WithHandlerVersion).
+	HandlerVersion uint64
 }
 
 // Status reads aggregate progress across all shards from storage.
@@ -59,7 +61,7 @@ func (a *App) cellProgress(ctx context.Context) ([]adminsvc.Progress, error) {
 	}
 	out := make([]adminsvc.Progress, len(ps))
 	for i, p := range ps {
-		out[i] = adminsvc.Progress{Source: p.Source, Name: p.Name, TotalEvents: p.TotalEvents, Behind: p.Behind, Lag: p.Lag, Paused: p.Paused, Skipped: p.Skipped}
+		out[i] = adminsvc.Progress{Source: p.Source, Name: p.Name, TotalEvents: p.TotalEvents, Behind: p.Behind, Lag: p.Lag, Paused: p.Paused, Skipped: p.Skipped, HandlerVersion: p.HandlerVersion}
 		if p.Stopped {
 			out[i].Halt(p.Err)
 		}
@@ -71,13 +73,14 @@ func progresses(ps []adminsvc.Progress) []Progress {
 	out := make([]Progress, len(ps))
 	for i, p := range ps {
 		out[i] = Progress{
-			Source:      p.Source,
-			Name:        p.Name,
-			TotalEvents: p.TotalEvents,
-			Behind:      p.Behind,
-			Lag:         p.Lag,
-			Skipped:     p.Skipped,
-			Paused:      p.Paused,
+			Source:         p.Source,
+			Name:           p.Name,
+			TotalEvents:    p.TotalEvents,
+			Behind:         p.Behind,
+			Lag:            p.Lag,
+			Skipped:        p.Skipped,
+			Paused:         p.Paused,
+			HandlerVersion: p.HandlerVersion,
 		}
 		if f := p.Failure; f.Name != "" {
 			out[i].Err = errors.New(f.Error)

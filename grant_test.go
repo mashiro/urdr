@@ -39,7 +39,7 @@ func grantControl(t *testing.T, c urdr.Cell) {
 			}
 		}
 		fail := func(generation uint64, version int64) error {
-			_, e := c.ApplyState(ctx, v.ApplyStateRequest_builder{Subscriber: sub, Shard: int32(j), Generation: generation, Changes: []*v.StateChange{
+			_, e := c.ApplyState(ctx, v.ApplyStateRequest_builder{Subscriber: sub, Shard: int32(j), Generation: &generation, Changes: []*v.StateChange{
 				cellstate.Put(cellstate.Failing(sub), cellstate.Failure{Generation: generation, Position: pos, Error: "broken"}, version),
 			}}.Build())
 			return e
@@ -136,7 +136,7 @@ func grantControl(t *testing.T, c urdr.Cell) {
 			}
 		}
 		checkCount(1)
-		if err := cellstate.Retry(ctx, c, sub, pos, func(context.Context) error { return nil }); err != nil {
+		if err := cellstate.Retry(ctx, c, sub, 0, pos, func(context.Context) error { return nil }); err != nil {
 			t.Fatal(err)
 		}
 		checkCount(0)

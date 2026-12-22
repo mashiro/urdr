@@ -1,6 +1,7 @@
 package foundationdb
 
 import (
+	"context"
 	"crypto/rand"
 	"testing"
 
@@ -75,7 +76,7 @@ func TestOperatorWinsBeforeGrantCommit(t *testing.T) {
 				return e
 			}
 			g.db = db
-			d, err := g.pullDelivery(ctx, sub, -1)
+			d, err := g.pullDelivery(ctx, sub, 0, -1)
 			if err != nil || db.attempts < 2 {
 				t.Fatal("grant did not retry", d, err, db.attempts)
 			}
@@ -96,4 +97,12 @@ func TestOperatorWinsBeforeGrantCommit(t *testing.T) {
 			}
 		})
 	}
+}
+
+// pullGrant pulls for a subscriber without a handler version.
+func pullGrant(ctx context.Context, c interface {
+	PullDelivery(context.Context, *v.PullDeliveryRequest) (*v.PullDeliveryResponse, error)
+}, name string) (*v.PullResponse, error) {
+	d, err := c.PullDelivery(ctx, v.PullDeliveryRequest_builder{Subscriber: name}.Build())
+	return d.GetGrant(), err
 }

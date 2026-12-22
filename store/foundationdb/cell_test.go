@@ -158,11 +158,11 @@ func TestRecovery(t *testing.T) {
 	if e = g.Audit(ctx); e != nil {
 		t.Fatal(e)
 	}
-	req := v.PullRequest_builder{Subscriber: "copy"}.Build()
+	const reader = "copy"
 	ack := func(p *v.PullResponse) *v.AckRequest {
 		return v.AckRequest_builder{Subscriber: "copy", GrantId: p.GetGrantId()}.Build()
 	}
-	p, e := g.Pull(ctx, req)
+	p, e := pullGrant(ctx, g, reader)
 	if e != nil || len(p.GetRecords()) != 256 {
 		t.Fatal(e, len(p.GetRecords()))
 	}
@@ -178,7 +178,7 @@ func TestRecovery(t *testing.T) {
 	passed(false)
 	clk.Add(lease + 2*skew)
 	g = reopen()
-	q, e := g.Pull(ctx, req)
+	q, e := pullGrant(ctx, g, reader)
 	if e != nil || len(q.GetRecords()) != 256 || q.GetGrantId() == p.GetGrantId() {
 		t.Fatal(e)
 	}
@@ -352,7 +352,7 @@ func TestSourceScope(t *testing.T) {
 		if e = g.Audit(ctx); e != nil {
 			t.Fatal(e)
 		}
-		p, e := g.Pull(ctx, v.PullRequest_builder{Subscriber: "copy"}.Build())
+		p, e := pullGrant(ctx, g, "copy")
 		if e != nil || len(p.GetRecords()) != 1 {
 			t.Fatal(p, e)
 		}
@@ -397,7 +397,7 @@ func TestAuditRenewal(t *testing.T) {
 		t.Fatal(passed, err)
 	}
 	clk.Add(auditLifetime + time.Second)
-	page, err := c.Pull(ctx, v.PullRequest_builder{Subscriber: "reader"}.Build())
+	page, err := pullGrant(ctx, c, "reader")
 	if err != nil || len(page.GetRecords()) != 1 {
 		t.Fatal(page, err)
 	}
@@ -437,8 +437,8 @@ func TestTypedPacket(t *testing.T) {
 	if err := peer.Audit(ctx); err != nil {
 		t.Fatal(err)
 	}
-	req := v.PullRequest_builder{Subscriber: "reader"}.Build()
-	page, e := peer.Pull(ctx, req)
+	const reader = "reader"
+	page, e := pullGrant(ctx, peer, reader)
 	if e != nil || len(page.GetRecords()) != 5 {
 		t.Fatal(page, e)
 	}
@@ -474,7 +474,7 @@ func TestTypedPacket(t *testing.T) {
 			t.Fatal(got, e)
 		}
 	}
-	if p, e := open().Pull(ctx, req); e != nil || p.GetGrantId() != "" {
+	if p, e := pullGrant(ctx, open(), reader); e != nil || p.GetGrantId() != "" {
 		t.Fatal(p, e)
 	}
 	// Replace only the task directory with the cart's head. The log is intact.
@@ -487,7 +487,7 @@ func TestTypedPacket(t *testing.T) {
 	if e = peer.Audit(ctx); connect.CodeOf(e) != connect.CodeDataLoss {
 		t.Fatal("foreign head accepted", e)
 	}
-	if _, e = open().Pull(ctx, req); connect.CodeOf(e) != connect.CodeDataLoss {
+	if _, e = pullGrant(ctx, open(), reader); connect.CodeOf(e) != connect.CodeDataLoss {
 		t.Fatal("audit halt lost", e)
 	}
 	if e = open().Check(ctx); connect.CodeOf(e) != connect.CodeDataLoss {
@@ -536,7 +536,8 @@ func TestShardBoundary(t *testing.T) {
 		t.Fatal(e)
 	}
 	for _, j := range []int{255, 0} {
-		p, e := g.pull(ctx, v.PullRequest_builder{Subscriber: "reader"}.Build(), j)
+		d, e := g.pullDelivery(ctx, "reader", 0, j)
+		p := d.GetGrant()
 		if e != nil || len(p.GetRecords()) != 1 || g.shard(streamRef(p.GetRecords()[0])) != j {
 			t.Fatal(j, p, e)
 		}
@@ -680,7 +681,7 @@ func TestAuditIncrementalMonotonicAndHalt(t *testing.T) {
 	if _, err := g.auditIncremental(ctx); err != nil {
 		t.Fatalf("audit with corrupt subscriber lane = %v, want isolated lane halt without cell halt", err)
 	}
-	if _, err := g.Pull(ctx, v.PullRequest_builder{Subscriber: "broken"}.Build()); connect.CodeOf(err) != connect.CodeDataLoss {
+	if _, err := pullGrant(ctx, g, "broken"); connect.CodeOf(err) != connect.CodeDataLoss {
 		t.Fatalf("Pull on halted subscriber lane = %v, want DataLoss", err)
 	}
 	if _, err := g.Passed(ctx, v.PassedRequest_builder{Subscriber: "broken", Token: lastTok}.Build()); connect.CodeOf(err) != connect.CodeDataLoss {
@@ -689,7 +690,7 @@ func TestAuditIncrementalMonotonicAndHalt(t *testing.T) {
 	if err := g.Check(ctx); err != nil {
 		t.Fatalf("Check after single-lane halt = %v, want healthy cell", err)
 	}
-	if p, err := g.Pull(ctx, v.PullRequest_builder{Subscriber: "healthy"}.Build()); err != nil || len(p.GetRecords()) == 0 {
+	if p, err := pullGrant(ctx, g, "healthy"); err != nil || len(p.GetRecords()) == 0 {
 		t.Fatalf("healthy subscriber Pull after broken-lane halt = %v, %v", p, err)
 	}
 	if _, err := g.CommitDecision(ctx, decision("s2", "after-lane-halt", 0, 1)); err != nil {
@@ -765,7 +766,7 @@ func TestHistoryReverseRenewAndReplay(t *testing.T) {
 
 	// Pull, renew grant before expiry (grant ID stays immutable and renewal is idempotent),
 	// advance past original expiry, and Ack with the same grant ID.
-	pulled, err := c.Pull(ctx, v.PullRequest_builder{Subscriber: "slow"}.Build())
+	pulled, err := pullGrant(ctx, c, "slow")
 	if err != nil || pulled.GetGrantId() == "" {
 		t.Fatalf("Pull = %v, %v", pulled, err)
 	}
@@ -1027,7 +1028,7 @@ func TestRenewGrantMaxAgeCap(t *testing.T) {
 	if _, err := c.CommitDecision(ctx, decision("s1", "k1", 0, 1)); err != nil {
 		t.Fatal(err)
 	}
-	pulled, err := c.Pull(ctx, v.PullRequest_builder{Subscriber: "capped"}.Build())
+	pulled, err := pullGrant(ctx, c, "capped")
 	if err != nil || pulled.GetGrantId() == "" {
 		t.Fatalf("Pull = %v, %v", pulled, err)
 	}

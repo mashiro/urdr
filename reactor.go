@@ -6,13 +6,16 @@ import (
 	"fmt"
 	"log/slog"
 	"sync"
+	"sync/atomic"
 	"time"
 
+	"connectrpc.com/connect/v2"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
 
+	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/cellstate"
 	"github.com/mashiro/urdr/internal/engine"
 	"github.com/mashiro/urdr/internal/idempotency"
@@ -35,8 +38,11 @@ type Reactor struct {
 	workers       int
 	giveUpAfter   time.Duration
 	newEventsOnly bool
-	relay         *Relay
-	batch         func(context.Context, []store.Record) (int, error)
+	version       uint64
+	// superseded is what the last pull learned about version.
+	superseded atomic.Bool
+	relay      *Relay
+	batch      func(context.Context, []store.Record) (int, error)
 
 	mu   sync.Mutex
 	errs map[workerShard]error
@@ -70,6 +76,23 @@ func WithGiveUpAfter(d time.Duration) ReactorOption {
 // instead of reacting to historical events.
 func WithNewEventsOnly() ReactorOption {
 	return func(r *Reactor) { r.newEventsOnly = true }
+}
+
+// WithHandlerVersion numbers what the reactor's handlers do, from 1. Raise it
+// when a release changes them under the same reactor name. Once Migrate or Run
+// of the new release has started version n, processes registering a lower
+// version receive no more events and cannot acknowledge those they hold, so
+// they cannot pass an event that only the new handlers take. Unacknowledged
+// events are delivered again to the new handlers.
+//
+// Events acknowledged before stay passed: use a new reactor name for a handler
+// that needs them. Rolling back needs Reactor.SetHandlerVersion or
+// "urdr handler-version". Without the option the version is 0.
+func WithHandlerVersion(n int) ReactorOption {
+	if n < 1 {
+		panic(fmt.Sprintf("urdr: WithHandlerVersion(%d) must be >= 1", n))
+	}
+	return func(r *Reactor) { r.version = uint64(n) }
 }
 
 const giveUpActor = "urdr"
@@ -290,6 +313,27 @@ func (r *Reactor) Resume(ctx context.Context) (err error) {
 	defer func() { end(err) }()
 
 	return r.pauseRemote(ctx, false)
+}
+
+// SetHandlerVersion hands the reactor to the processes registering version n,
+// in every process and shard. Migrate and Run only raise the version. After a
+// rollback, call it with the older release's version (0 without
+// WithHandlerVersion) once no process of the newer release is left: one that
+// starts later raises the version again. It fails with FailedPrecondition when
+// the reactor has never started or is already at n.
+func (r *Reactor) SetHandlerVersion(ctx context.Context, n int) error {
+	if n < 0 {
+		return connect.NewError(connect.CodeInvalidArgument, "handler version must not be negative")
+	}
+	return r.setHandlerVersion(ctx, uint64(n))
+}
+
+func (r *Reactor) setHandlerVersion(ctx context.Context, version uint64) (err error) {
+	ctx, end := r.app.telemetry.start(ctx, "urdr.handler_version "+r.name, attribute.String("urdr.reactor", r.name))
+	defer func() { end(err) }()
+
+	_, err = r.app.cell.SetHandlerVersion(ctx, v.SetHandlerVersionRequest_builder{Subscriber: r.name, HandlerVersion: version, Actor: ActorFrom(ctx)}.Build())
+	return err
 }
 
 // Err returns any error currently being retried by r in this process.

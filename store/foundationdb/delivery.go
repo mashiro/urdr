@@ -42,6 +42,8 @@ type lane struct {
 	Unstarted bool   `json:",omitempty"`
 	Paused    bool   `json:",omitempty"`
 	Halted    bool   `json:",omitempty"`
+	// HandlerVersion is the same on every lane of a subscriber.
+	HandlerVersion uint64 `json:",omitempty"`
 }
 
 // grantToken is the immutable identity of a delivery grant returned as grant_id.
@@ -92,15 +94,8 @@ func (l lane) available(tail uint64, now time.Time) bool {
 	return !l.Paused && l.Checkpoint < tail && (l.Active == nil || !now.Before(l.Active.Expires.Add(skew)))
 }
 
-func (g *gateway) Pull(ctx context.Context, r *v.PullRequest) (*v.PullResponse, error) {
-	return g.pull(ctx, r, -1)
-}
-
-// pull limits discovery to one shard for a dedicated copier. All
-// consumers still compete for the same durable grants.
-func (g *gateway) pull(ctx context.Context, r *v.PullRequest, assigned int) (*v.PullResponse, error) {
-	d, err := g.pullDelivery(ctx, r.GetSubscriber(), assigned)
-	return d.GetGrant(), err
+func (g *gateway) PullDelivery(ctx context.Context, r *v.PullDeliveryRequest) (*v.PullDeliveryResponse, error) {
+	return g.pullDelivery(ctx, r.GetSubscriber(), r.GetHandlerVersion(), -1)
 }
 
 // The last successful first probe only changes prefetching. Workers
@@ -131,7 +126,9 @@ func (g *gateway) probeLanes(tx fdb.Transaction, name string, start, count int) 
 	return probes
 }
 
-func (g *gateway) pullDelivery(ctx context.Context, name string, assigned int) (*v.PullDeliveryResponse, error) {
+// pullDelivery limits discovery to one shard when assigned is not negative.
+// All consumers still compete for the same durable grants.
+func (g *gateway) pullDelivery(ctx context.Context, name string, version uint64, assigned int) (*v.PullDeliveryResponse, error) {
 	if !valid(name) || assigned < -1 || assigned >= g.shards {
 		return nil, invalid()
 	}
@@ -175,6 +172,9 @@ func (g *gateway) pullDelivery(ctx context.Context, name string, assigned int) (
 			if err != nil {
 				return nil, gap()
 			}
+			if hint.HandlerVersion != version {
+				return supersededDelivery(), nil
+			}
 			if hint.Halted {
 				return nil, errLaneHalted
 			}
@@ -189,6 +189,9 @@ func (g *gateway) pullDelivery(ctx context.Context, name string, assigned int) (
 			l, err := readLane(tx.Get(key).MustGet())
 			if err != nil || l.Generation == math.MaxUint64 {
 				return nil, gap()
+			}
+			if l.HandlerVersion != version {
+				return supersededDelivery(), nil
 			}
 			if l.Halted {
 				return nil, errLaneHalted
@@ -215,6 +218,10 @@ func (g *gateway) pullDelivery(ctx context.Context, name string, assigned int) (
 		}
 	}
 	return out, err
+}
+
+func supersededDelivery() *v.PullDeliveryResponse {
+	return v.PullDeliveryResponse_builder{Grant: &v.PullResponse{}, Superseded: true}.Build()
 }
 
 // reserve runs after the lane has been conflict-read and validated.
@@ -554,80 +561,162 @@ func (g *gateway) readReplay(ctx context.Context, r *v.ReadReplayRequest, audit 
 }
 
 func (g *gateway) StartSubscriber(ctx context.Context, r *v.StartSubscriberRequest) (*v.StartSubscriberResponse, error) {
-	return g.configureSubscriber(ctx, r.GetSubscriber(), r.GetFromNow(), nil, "")
-}
-
-func (g *gateway) PauseSubscriber(ctx context.Context, r *v.PauseSubscriberRequest) (*v.PauseSubscriberResponse, error) {
-	paused := r.GetPaused()
-	if _, err := g.configureSubscriber(ctx, r.GetSubscriber(), false, &paused, r.GetActor()); err != nil {
-		return nil, err
-	}
-	return &v.PauseSubscriberResponse{}, nil
-}
-
-func (g *gateway) configureSubscriber(ctx context.Context, name string, now bool, paused *bool, actor string) (*v.StartSubscriberResponse, error) {
+	name, version := r.GetSubscriber(), r.GetHandlerVersion()
 	if !valid(name) {
 		return nil, invalid()
 	}
+	if err := cellstate.ValidateVersion(version); err != nil {
+		return nil, err
+	}
 	return run(ctx, g.db.Transact, func(tx fdb.Transaction) (*v.StartSubscriberResponse, error) {
-		var out v.StartSubscriberResponse_builder
-		lanes := make([]fdb.FutureByteSlice, g.shards)
-		for j := range g.shards {
-			lanes[j] = tx.Get(g.key(j, "lane", name))
+		lanes, err := g.subscriberLanes(tx, name)
+		if err != nil {
+			return nil, err
 		}
-		changed := false
-		for j, f := range lanes {
-			raw := f.MustGet()
-			l, e := readLane(raw)
-			if e != nil {
-				return nil, e
+		var out v.StartSubscriberResponse_builder
+		for j := range lanes {
+			l := &lanes[j]
+			if l.Retried > 0 {
+				out.RetriedShards = append(out.RetriedShards, int32(j))
 			}
-			if paused != nil && *paused == l.Paused {
+			if !l.Unstarted {
 				continue
 			}
-			if raw == nil {
-				l.Generation = 1
-				l.Unstarted = true
+			l.Unstarted = false
+			l.changed = true
+			if !r.GetFromNow() {
+				continue
 			}
-			if paused != nil {
-				l.Paused = *paused
-				l.Epoch++
-			} else {
-				if l.Retried > 0 {
-					out.RetriedShards = append(out.RetriedShards, int32(j))
-				}
-				if !l.Unstarted {
-					continue
-				}
-				l.Unstarted = false
-				if now {
-					// Both the count and the position must belong to the same read
-					// version. Concurrent appends need not conflict with registration.
-					l.Checkpoint, e = g.total(tx.Snapshot().Get(g.key(j, "counter")).MustGet())
-					if e != nil {
-						return nil, e
-					}
-					if l.Checkpoint != 0 {
-						l.Position, e = g.lastPosition(tx.Snapshot(), j)
-						if e != nil {
-							return nil, e
-						}
-					}
+			// Both the count and the position must belong to the same read
+			// version. Concurrent appends need not conflict with registration.
+			l.Checkpoint, err = g.total(tx.Snapshot().Get(g.key(j, "counter")).MustGet())
+			if err != nil {
+				return nil, err
+			}
+			if l.Checkpoint != 0 {
+				l.Position, err = g.lastPosition(tx.Snapshot(), j)
+				if err != nil {
+					return nil, err
 				}
 			}
-			changed = true
-			tx.Set(g.key(j, "lane", name), encode(l))
 		}
-		if paused != nil && !changed {
-			return nil, connect.NewError(connect.CodeFailedPrecondition, "subscriber already in requested state")
-		}
-		if paused != nil {
-			if _, err := g.applyState(tx, cellstate.Control(name, actor, *paused)); err != nil {
+		if version > lanes[0].HandlerVersion {
+			if err := g.moveVersion(tx, name, lanes, version); err != nil {
 				return nil, err
 			}
 		}
+		g.writeLanes(tx, name, lanes)
+		out.HandlerVersion = lanes[0].HandlerVersion
 		return out.Build(), nil
 	})
+}
+
+func (g *gateway) PauseSubscriber(ctx context.Context, r *v.PauseSubscriberRequest) (*v.PauseSubscriberResponse, error) {
+	name, paused := r.GetSubscriber(), r.GetPaused()
+	if !valid(name) {
+		return nil, invalid()
+	}
+	return run(ctx, g.db.Transact, func(tx fdb.Transaction) (*v.PauseSubscriberResponse, error) {
+		lanes, err := g.subscriberLanes(tx, name)
+		if err != nil {
+			return nil, err
+		}
+		changed := false
+		for j := range lanes {
+			if l := &lanes[j]; l.Paused != paused {
+				l.Paused = paused
+				l.Epoch++
+				l.changed = true
+				changed = true
+			}
+		}
+		if !changed {
+			return nil, connect.NewError(connect.CodeFailedPrecondition, "subscriber already in requested state")
+		}
+		marker := cellstate.Marker{Paused: paused, HandlerVersion: lanes[0].HandlerVersion}
+		if _, err := g.applyState(tx, cellstate.Mark(name, marker, cellstate.PauseAudit(name, r.GetActor(), paused))); err != nil {
+			return nil, err
+		}
+		g.writeLanes(tx, name, lanes)
+		return &v.PauseSubscriberResponse{}, nil
+	})
+}
+
+func (g *gateway) SetHandlerVersion(ctx context.Context, r *v.SetHandlerVersionRequest) (*v.SetHandlerVersionResponse, error) {
+	name, version := r.GetSubscriber(), r.GetHandlerVersion()
+	if !valid(name) {
+		return nil, invalid()
+	}
+	if err := cellstate.ValidateVersion(version); err != nil {
+		return nil, err
+	}
+	return run(ctx, g.db.Transact, func(tx fdb.Transaction) (*v.SetHandlerVersionResponse, error) {
+		lanes, err := g.subscriberLanes(tx, name)
+		if err != nil {
+			return nil, err
+		}
+		if !lanes[0].stored || lanes[0].HandlerVersion == version {
+			return nil, cellstate.VersionUnchanged()
+		}
+		if err := g.moveVersion(tx, name, lanes, version, cellstate.VersionAudit(name, r.GetActor(), version)); err != nil {
+			return nil, err
+		}
+		g.writeLanes(tx, name, lanes)
+		return &v.SetHandlerVersionResponse{}, nil
+	})
+}
+
+// subscriberLane is one shard's lane in a change to the whole subscriber.
+type subscriberLane struct {
+	lane
+	stored, changed bool
+}
+
+// subscriberLanes conflict-reads every lane, with the missing ones unstarted.
+func (g *gateway) subscriberLanes(tx fdb.Transaction, name string) ([]subscriberLane, error) {
+	reads := make([]fdb.FutureByteSlice, g.shards)
+	for j := range reads {
+		reads[j] = tx.Get(g.key(j, "lane", name))
+	}
+	lanes := make([]subscriberLane, g.shards)
+	for j, f := range reads {
+		raw := f.MustGet()
+		l, err := readLane(raw)
+		if err != nil {
+			return nil, err
+		}
+		if raw == nil {
+			l.Generation = 1
+			l.Unstarted = true
+		}
+		lanes[j] = subscriberLane{lane: l, stored: raw != nil}
+	}
+	return lanes, nil
+}
+
+func (g *gateway) writeLanes(tx fdb.Transaction, name string, lanes []subscriberLane) {
+	for j, l := range lanes {
+		if l.changed {
+			tx.Set(g.key(j, "lane", name), encode(l.lane))
+		}
+	}
+}
+
+// moveVersion revokes active grants by changing their identity. The leases
+// stay, so the old handlers have time to stop before the next delivery.
+func (g *gateway) moveVersion(tx fdb.Transaction, name string, lanes []subscriberLane, version uint64, audit ...*v.StateChange) error {
+	for j := range lanes {
+		l := &lanes[j]
+		l.HandlerVersion = version
+		l.Epoch++
+		if l.Active != nil {
+			l.Active.Nonce = rand.Text()
+		}
+		l.changed = true
+	}
+	marker := cellstate.Marker{Paused: lanes[0].Paused, HandlerVersion: version}
+	_, err := g.applyState(tx, cellstate.Mark(name, marker, audit...))
+	return err
 }
 
 func (g *gateway) lastPosition(tx fdb.ReadTransaction, j int) (string, error) {

@@ -61,7 +61,7 @@ func (s infoService) ReadSubscriberProgress(ctx context.Context, req *v.ReadSubs
 	}
 	out := make([]*v.SubscriberProgress, len(ps))
 	for i, p := range ps {
-		pr := v.Progress_builder{Name: p.Name, TotalEvents: p.TotalEvents, Behind: p.Behind, Lag: durationpb.New(p.Lag), Skipped: uint32(p.Skipped), Stopped: p.Stopped, Failing: p.Failing, Paused: p.Paused}.Build()
+		pr := v.Progress_builder{Name: p.Name, TotalEvents: p.TotalEvents, Behind: p.Behind, Lag: durationpb.New(p.Lag), Skipped: uint32(p.Skipped), Stopped: p.Stopped, Failing: p.Failing, Paused: p.Paused, HandlerVersion: p.HandlerVersion}.Build()
 		if !p.Since.IsZero() {
 			pr.SetSince(timestamppb.New(p.Since))
 		}

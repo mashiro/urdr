@@ -124,6 +124,10 @@ func (c *cli) command() *ucli.Command {
 			{Name: "pause", Usage: "pauses a reactor in every process, until it is resumed: its events wait", Arguments: args("reactor"), Action: c.pause},
 			{Name: "resume", Usage: "resumes a paused reactor", Arguments: args("name"), Action: c.resume},
 			{
+				Name: "handler-version", Usage: "hands a reactor to the processes registering this version of its handlers, as after a rollback", Action: c.handlerVersion,
+				Arguments: args("reactor", "version"),
+			},
+			{
 				Name: "skip", Usage: "gives up on the event a reactor fails on, and goes on after it", Arguments: args("name"), Action: c.skip,
 				Flags: []ucli.Flag{
 					&ucli.StringFlag{Name: "event", Usage: "skip only if it fails on this `event-key`, as status shows it (FAILING)"},
