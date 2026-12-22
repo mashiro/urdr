@@ -68,11 +68,31 @@ func corsOrigins(s string) (opt ServeOption, err error) {
 	return CORS(origins...), nil
 }
 
-// loadDotEnv sets the variables of .env in the working directory that the
-// environment does not have. One set to nothing counts as set. A missing
-// file is fine.
+// envFiles returns the .env files to read, the first to set a variable
+// winning: the order godotenv's documentation gives. Tests leave .env.local
+// out, so that they run the same for everyone.
+func envFiles(env string) []string {
+	env = cmp.Or(env, "development")
+	if env == "test" {
+		return []string{".env.test.local", ".env.test", ".env"}
+	}
+	return []string{".env." + env + ".local", ".env.local", ".env." + env, ".env"}
+}
+
+// loadDotEnv sets the variables of the .env files in the working directory
+// that the environment does not have. One set to nothing counts as set.
 func loadDotEnv() error {
-	text, err := os.ReadFile(".env")
+	for _, name := range envFiles(os.Getenv("APP_ENV")) {
+		if err := loadEnvFile(name); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// loadEnvFile does what loadDotEnv does for one file. A missing one is fine.
+func loadEnvFile(name string) error {
+	text, err := os.ReadFile(name)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
@@ -83,14 +103,14 @@ func loadDotEnv() error {
 	// godotenv gives a line without = an empty name, and quotes the text in
 	// its errors, which may be a secret.
 	if _, unnamed := vars[""]; err != nil || unnamed {
-		return errors.New(".env: malformed; expected lines of KEY=value")
+		return fmt.Errorf("%s: malformed; expected lines of KEY=value", name)
 	}
 	for key, value := range vars {
 		if _, ok := os.LookupEnv(key); ok {
 			continue
 		}
 		if err := os.Setenv(key, value); err != nil {
-			return fmt.Errorf(".env: %w", err)
+			return fmt.Errorf("%s: %w", name, err)
 		}
 	}
 	return nil

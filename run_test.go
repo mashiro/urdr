@@ -153,6 +153,7 @@ func unsetenv(t *testing.T, key string) {
 
 func TestRunReadsDotEnvBeforeTelemetryAndOpen(t *testing.T) {
 	t.Chdir(t.TempDir())
+	t.Setenv("APP_ENV", "")
 	if err := os.WriteFile(".env", []byte("DATABASE_URL=test://file\nADDR=127.0.0.1:0\nURDR_TEST_DOTENV=file\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}

@@ -2,12 +2,14 @@ package urdr
 
 import (
 	"os"
+	"slices"
 	"strings"
 	"testing"
 )
 
 func TestLoadDotEnvReadsAURLAsWritten(t *testing.T) {
 	t.Chdir(t.TempDir())
+	t.Setenv("APP_ENV", "")
 	const url = "postgres://u:p#x@host/db?sslmode=disable&pool_max_conns=20"
 	t.Setenv("URDR_TEST_URL", "")
 	t.Setenv("URDR_TEST_QUOTED", "")
@@ -32,6 +34,7 @@ func TestLoadDotEnvReadsAURLAsWritten(t *testing.T) {
 
 func TestLoadDotEnvDoesNotShowTheText(t *testing.T) {
 	t.Chdir(t.TempDir())
+	t.Setenv("APP_ENV", "")
 	for _, bad := range []string{"secret", `URDR_TEST_BAD="secret`, "URDR_TEST_BAD='x' secret"} {
 		if err := os.WriteFile(".env", []byte("\n"+bad+"\n"), 0o600); err != nil {
 			t.Fatal(err)
@@ -44,6 +47,7 @@ func TestLoadDotEnvDoesNotShowTheText(t *testing.T) {
 
 func TestLoadDotEnv(t *testing.T) {
 	t.Chdir(t.TempDir())
+	t.Setenv("APP_ENV", "")
 	if err := loadDotEnv(); err != nil {
 		t.Fatalf("without a file: %v", err)
 	}
@@ -78,6 +82,60 @@ func TestLoadDotEnv(t *testing.T) {
 	}
 	if err := loadDotEnv(); err == nil {
 		t.Error("an unreadable .env was ignored")
+	}
+}
+
+func TestLoadDotEnvPrecedence(t *testing.T) {
+	t.Chdir(t.TempDir())
+	t.Setenv("APP_ENV", "")
+	files := []string{".env", ".env.local", ".env.development", ".env.development.local", ".env.staging", ".env.staging.local", ".env.test", ".env.test.local"}
+	for _, name := range files {
+		// Each file sets FILE, and a variable of its own.
+		own := "URDR_TEST" + strings.ToUpper(strings.ReplaceAll(name, ".", "_"))
+		if err := os.WriteFile(name, []byte("URDR_TEST_FILE="+name+"\n"+own+"=1\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct {
+		env  string
+		want []string // the files read, first the one that wins
+	}{
+		{"", []string{".env.development.local", ".env.local", ".env.development", ".env"}},
+		{"staging", []string{".env.staging.local", ".env.local", ".env.staging", ".env"}},
+		{"test", []string{".env.test.local", ".env.test", ".env"}},
+		{"production", []string{".env.local", ".env"}}, // it has no files
+	} {
+		t.Run(tc.env, func(t *testing.T) {
+			t.Setenv("APP_ENV", tc.env)
+			keys := []string{"URDR_TEST_FILE"}
+			for _, name := range files {
+				keys = append(keys, "URDR_TEST"+strings.ToUpper(strings.ReplaceAll(name, ".", "_")))
+			}
+			for _, key := range keys {
+				t.Setenv(key, "")
+				if err := os.Unsetenv(key); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := loadDotEnv(); err != nil {
+				t.Fatal(err)
+			}
+			if got := os.Getenv("URDR_TEST_FILE"); got != tc.want[0] {
+				t.Errorf("%s wins, want %s", got, tc.want[0])
+			}
+			for i, name := range files {
+				if _, read := os.LookupEnv(keys[i+1]); read != slices.Contains(tc.want, name) {
+					t.Errorf("read %s = %v", name, read)
+				}
+			}
+		})
+	}
+	t.Setenv("APP_ENV", "")
+	if err := os.WriteFile(".env.local", []byte("secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := loadDotEnv(); err == nil || !strings.HasPrefix(err.Error(), ".env.local: malformed") {
+		t.Errorf("the error does not name the file: %v", err)
 	}
 }
 

@@ -125,7 +125,7 @@ go run github.com/mashiro/urdr/cmd/urdr@latest new myapp
 The [starter](examples/starter/cmd/server/main.go) names its PostgreSQL
 opener, its application and its telemetry in `urdr.Config` and calls
 `urdr.Run`. Its database URL and listener are in `.env`, which `Run` reads
-when it starts. It has no authentication.
+when it starts, after your own settings in `.env.local`. It has no authentication.
 [Add authentication](docs/API.md#adding-authentication) before exposing it
 publicly.
 

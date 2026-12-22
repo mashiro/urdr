@@ -778,20 +778,32 @@ Settings that differ between environments come from environment variables.
 | `CORS_ORIGINS` | The browser origins to allow, separated by commas, or `*` alone. None by default. |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | Where `otel.Startup` sends traces, metrics and logs. To send one signal, set its own variable instead, such as `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` or `OTEL_TRACES_EXPORTER`. A signal without a destination is not sent. The SDK reads its usual `OTEL_*` settings. |
 
-`Run` takes the variables that are not set from the file `.env` in the
-working directory, if there is one. `urdr new` writes one for local
-development, which Git ignores, and `.env.example` to copy it from:
+`Run` takes the variables that are not set from files in the working
+directory. `urdr new` writes `.env` for local development:
 
 ```sh
 DATABASE_URL=postgres://postgres:urdr@127.0.0.1:55432/postgres?sslmode=disable&pool_max_conns=20
 ADDR=127.0.0.1:8080
 ```
 
-- A variable set in the environment wins. One set to nothing counts as set
-  and gets its default.
-- [godotenv](https://github.com/joho/godotenv) reads the file. Put a value
+| File | Use | Git |
+| --- | --- | --- |
+| `.env.local` | Your own settings and secrets | Ignored |
+| `.env` | Settings the team shares, without secrets | Committed |
+
+The first to set a variable wins. `Run` also reads files for one
+environment, which `APP_ENV` names (`development` by default). The order is
+`.env.development.local`, `.env.local`, `.env.development`, `.env`. With
+`APP_ENV=test`, `.env.local` is left out so that tests run the same for
+everyone. Set `APP_ENV` in the environment, not in a file. Missing files are
+skipped.
+
+- A variable set in the environment wins over the files. One set to nothing
+  counts as set and gets its default.
+- [godotenv](https://github.com/joho/godotenv) reads the files. Put a value
   with a `$` in single quotes, or it may be expanded as a variable.
-- A malformed file stops startup. The error does not show its text.
+- A malformed file stops startup. The error names it but does not show its
+  text.
 - `Run` sets the variables in the process's environment, so `Config`'s
   functions can read the application's own settings there. Code in `main`
   before `Run` does not see them.

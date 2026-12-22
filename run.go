@@ -58,8 +58,11 @@ type OpenCell func(ctx context.Context, url string) (Cell, error)
 // App's reactors, relays and scheduled commands, and serves nothing.
 //
 // It reads these environment variables. Those that are not set it takes from
-// the file .env in the working directory, if there is one, with lines of
-// KEY=value. A variable set to nothing counts as set, and gets its default.
+// the files .env.local and .env in the working directory, if they exist, the
+// first winning. It also reads those of the environment APP_ENV names,
+// "development" by default: .env.development.local before both, and
+// .env.development between them. With APP_ENV=test it leaves out .env.local.
+// A variable set to nothing counts as set, and gets its default.
 //
 //   - DATABASE_URL: the storage, passed to Config.Open. Required.
 //   - ADDR: the address to serve on, ":8080" by default.
@@ -78,7 +81,7 @@ func Run(cfg Config) {
 }
 
 // RunContext is Run until ctx ends, returning the error. It installs no
-// signal handlers. It sets the variables of .env in the process's
+// signal handlers. It sets the variables of the .env files in the process's
 // environment, where Config's functions can read them, then starts
 // telemetry, opens the storage, builds the App, migrates, checks and serves.
 // It closes the App and then the Cell before flushing telemetry, joining
