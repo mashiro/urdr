@@ -714,6 +714,40 @@ The runner has no database or telemetry SDK dependency. Import
 migration and RPCs with one SDK. The cart example always starts it and
 passes a pgx tracer to the PostgreSQL driver.
 
+### Running reactors in their own processes
+
+By default every process serves requests and runs the reactors, relays and
+scheduled commands. To scale or deploy them separately, register the same
+application in both and choose what each one runs:
+
+```go
+// API serves requests and leaves the background work to Worker.
+func API(cell urdr.Cell, opts ...urdr.Option) (*urdr.App, run.Server) {
+    app, server := New(cell, opts...)
+    server.Services = append(server.Services, urdr.RunWith(urdr.Only()))
+    return app, server
+}
+
+// Worker runs all background work. It serves only GET /readyz.
+func Worker(cell urdr.Cell, opts ...urdr.Option) (*urdr.App, run.Server) {
+    app, _ := New(cell, opts...)
+    return app, run.Server{}
+}
+```
+
+Give each its own `main` that passes the function as `run.Config.App`, with
+the same `DATABASE_URL`. On one host they also need different `ADDR`s.
+
+- To give one slow reactor its own processes, name it with
+  `urdr.RunWith(urdr.Only(notifier))` there and `urdr.Except(notifier)`
+  elsewhere. Work that no process runs waits, including scheduled commands.
+- `Await` works in the API for a reactor that a worker runs. An index kept
+  in memory does not, so use a shared destination.
+- Separate processes do not protect events during a rolling deploy. Two
+  releases of the worker still share one position. See
+  [Changing the handlers of a reactor](OPERATIONS.md#changing-the-handlers-of-a-reactor)
+  for the deployment order.
+
 ### Adding authentication
 
 The starter accepts requests without credentials. Before exposing it
