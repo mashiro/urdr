@@ -268,7 +268,8 @@ func TestReactingAgainDoesNotSetATimerAgain(t *testing.T) {
 	f.migrate(t)
 	stop := runContext(ctx, t, f.app)
 	canceled := depositsToA(t, f, 5)
-	if _, err := f.withdraw.Execute(ctx, withdrawReq("a", 1)); err != nil {
+	withdrawn, err := f.withdraw.Execute(ctx, withdrawReq("a", 1))
+	if err != nil {
 		t.Fatal(err)
 	}
 	sent, err := f.deposit.Execute(ctx, depositReq("ran", 5))
@@ -278,6 +279,12 @@ func TestReactingAgainDoesNotSetATimerAgain(t *testing.T) {
 	eventually(t, "one timer is canceled and the other sends its command", func() bool {
 		return scheduled(t, f) == 0 && f.balance(t, "ran") == 6
 	})
+	// A timer can send its command before its reaction records the skip.
+	for _, tok := range []string{withdrawn.Token, sent.Token} {
+		if err := r.Await(ctx, tok); err != nil {
+			t.Fatal(err)
+		}
+	}
 	// Stopped, so that a timer set again would stay to be seen.
 	stop()
 
