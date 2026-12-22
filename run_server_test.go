@@ -23,6 +23,25 @@ func TestRunPostgres(t *testing.T) {
 	exerciseRun(t, postgres.Driver{Options: []postgres.Option{postgres.WithOutcomeRetention(7 * 24 * time.Hour)}}.Open)
 }
 
+func TestRunAppPanicClosesPool(t *testing.T) {
+	t.Setenv("DATABASE_URL", postgrestest.Pool(t).Config().ConnString())
+	var captured *urdr.App
+	defer func() {
+		if recover() == nil || captured == nil {
+			t.Fatal("expected app initialization panic")
+		}
+		if captured.Check(t.Context()) == nil {
+			t.Fatal("pool still open after panic")
+		}
+	}()
+	_ = urdr.RunContext(t.Context(), urdr.Config{
+		Open: postgres.Open,
+		App: func(c urdr.Cell, _ ...urdr.Option) (*urdr.App, urdr.Server) {
+			return urdr.New(c, func(app *urdr.App) { captured = app }, urdr.WithMaxAttempts(0)), urdr.Server{}
+		},
+	})
+}
+
 // exerciseRun runs the server as the environment configures it, creates a
 // task over Connect, reads it back, and stops the server.
 func exerciseRun(t *testing.T, open urdr.OpenCell) {

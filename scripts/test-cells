@@ -36,7 +36,7 @@ run_suite() {
         start_fdb
         args=(./tests ./store/foundationdb . ./cluster ./tools/fleet/fdbload)
         required+=(TestRecovery TestSourceScope TestTypedPacket TestTasks TestFoundationDBCell
-            TestPostgres TestRunPostgres TestFoundationDBRetention TestFoundationDB TestRunFoundationDB
+            TestRunPostgres TestRunFoundationDB TestOpenRunsTasks TestOpenKeepsOutcomeRetention
             TestServerCell TestServerFoundationDB TestNative
             TestMaxGrantAge TestHaltedSubscriberProgress TestRecentEvents TestDeleteResumesStepSweep
             FuzzFoundationDBCell)
