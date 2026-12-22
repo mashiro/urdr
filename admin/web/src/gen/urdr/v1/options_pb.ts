@@ -12,7 +12,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file urdr/v1/options.proto.
  */
 export const file_urdr_v1_options: GenFile = /*@__PURE__*/
-  fileDesc("ChV1cmRyL3YxL29wdGlvbnMucHJvdG8SB3VyZHIudjEiJAoNRXZlbnRzT3B0aW9ucxITCgtzdHJlYW1fdHlwZRgBIAEoCSJSCg1TdHJlYW1PcHRpb25zEhIKCGV4aXN0aW5nGAEgASgISAASDQoDbmV3GAIgASgISAASFgoMbmV3X2lmX2VtcHR5GAMgASgISABCBgoEcnVsZTo6Cgdjb21tYW5kEh4uZ29vZ2xlLnByb3RvYnVmLk1ldGhvZE9wdGlvbnMYlowDIAEoCFIHY29tbWFuZDo2CgVxdWVyeRIeLmdvb2dsZS5wcm90b2J1Zi5NZXRob2RPcHRpb25zGJiMAyABKAhSBXF1ZXJ5OlEKBmV2ZW50cxIfLmdvb2dsZS5wcm90b2J1Zi5NZXNzYWdlT3B0aW9ucxiXjAMgASgLMhYudXJkci52MS5FdmVudHNPcHRpb25zUgZldmVudHM6TwoGc3RyZWFtEh0uZ29vZ2xlLnByb3RvYnVmLkZpZWxkT3B0aW9ucxiZjAMgASgLMhYudXJkci52MS5TdHJlYW1PcHRpb25zUgZzdHJlYW06PgoKY29tbWFuZF9pZBIdLmdvb2dsZS5wcm90b2J1Zi5GaWVsZE9wdGlvbnMYmowDIAEoCFIJY29tbWFuZElkOkoKEGV4cGVjdGVkX3ZlcnNpb24SHS5nb29nbGUucHJvdG9idWYuRmllbGRPcHRpb25zGJuMAyABKAhSD2V4cGVjdGVkVmVyc2lvbjo1CgVhZnRlchIdLmdvb2dsZS5wcm90b2J1Zi5GaWVsZE9wdGlvbnMYnIwDIAEoCFIFYWZ0ZXI6OQoHdmVyc2lvbhIdLmdvb2dsZS5wcm90b2J1Zi5GaWVsZE9wdGlvbnMYnYwDIAEoCFIHdmVyc2lvbjo1CgV0b2tlbhIdLmdvb2dsZS5wcm90b2J1Zi5GaWVsZE9wdGlvbnMYnowDIAEoCFIFdG9rZW5CLFoqZ2l0aHViLmNvbS9tYXNoaXJvL3VyZHIvZ2VuL3VyZHIvdjE7dXJkcnYxYgZwcm90bzM", [file_google_protobuf_descriptor]);
+  fileDesc("ChV1cmRyL3YxL29wdGlvbnMucHJvdG8SB3VyZHIudjEiJAoNRXZlbnRzT3B0aW9ucxITCgtzdHJlYW1fdHlwZRgBIAEoCSJSCg1TdHJlYW1PcHRpb25zEhIKCGV4aXN0aW5nGAEgASgISAASDQoDbmV3GAIgASgISAASFgoMbmV3X2lmX2VtcHR5GAMgASgISABCBgoEcnVsZTo6Cgdjb21tYW5kEh4uZ29vZ2xlLnByb3RvYnVmLk1ldGhvZE9wdGlvbnMYsMkWIAEoCFIHY29tbWFuZDo2CgVxdWVyeRIeLmdvb2dsZS5wcm90b2J1Zi5NZXRob2RPcHRpb25zGLHJFiABKAhSBXF1ZXJ5OlEKBmV2ZW50cxIfLmdvb2dsZS5wcm90b2J1Zi5NZXNzYWdlT3B0aW9ucxiwyRYgASgLMhYudXJkci52MS5FdmVudHNPcHRpb25zUgZldmVudHM6TwoGc3RyZWFtEh0uZ29vZ2xlLnByb3RvYnVmLkZpZWxkT3B0aW9ucxiwyRYgASgLMhYudXJkci52MS5TdHJlYW1PcHRpb25zUgZzdHJlYW06PgoKY29tbWFuZF9pZBIdLmdvb2dsZS5wcm90b2J1Zi5GaWVsZE9wdGlvbnMYsckWIAEoCFIJY29tbWFuZElkOkoKEGV4cGVjdGVkX3ZlcnNpb24SHS5nb29nbGUucHJvdG9idWYuRmllbGRPcHRpb25zGLLJFiABKAhSD2V4cGVjdGVkVmVyc2lvbjo1CgVhZnRlchIdLmdvb2dsZS5wcm90b2J1Zi5GaWVsZE9wdGlvbnMYs8kWIAEoCFIFYWZ0ZXI6OQoHdmVyc2lvbhIdLmdvb2dsZS5wcm90b2J1Zi5GaWVsZE9wdGlvbnMYtMkWIAEoCFIHdmVyc2lvbjo1CgV0b2tlbhIdLmdvb2dsZS5wcm90b2J1Zi5GaWVsZE9wdGlvbnMYtckWIAEoCFIFdG9rZW5CLFoqZ2l0aHViLmNvbS9tYXNoaXJvL3VyZHIvZ2VuL3VyZHIvdjE7dXJkcnYxYgZwcm90bzM", [file_google_protobuf_descriptor]);
 
 /**
  * How protoc-gen-urdr writes an event union.
@@ -89,7 +89,7 @@ export const StreamOptionsSchema: GenMessage<StreamOptions> = /*@__PURE__*/
 /**
  * Marks an RPC as a command. Its request marks one stream, or two.
  *
- * @generated from extension: bool command = 50710;
+ * @generated from extension: bool command = 369840;
  */
 export const command: GenExtension<MethodOptions, boolean> = /*@__PURE__*/
   extDesc(file_urdr_v1_options, 0);
@@ -98,7 +98,7 @@ export const command: GenExtension<MethodOptions, boolean> = /*@__PURE__*/
  * Marks an RPC as a query. Its request marks the stream whose state
  * answers it, or the token to await before an application index does.
  *
- * @generated from extension: bool query = 50712;
+ * @generated from extension: bool query = 369841;
  */
 export const query: GenExtension<MethodOptions, boolean> = /*@__PURE__*/
   extDesc(file_urdr_v1_options, 1);
@@ -108,7 +108,7 @@ export const query: GenExtension<MethodOptions, boolean> = /*@__PURE__*/
  * event), for protoc-gen-urdr to write a method on each event wrapping it
  * in the union, and what stream_type adds.
  *
- * @generated from extension: urdr.v1.EventsOptions events = 50711;
+ * @generated from extension: urdr.v1.EventsOptions events = 369840;
  */
 export const events: GenExtension<MessageOptions, EventsOptions> = /*@__PURE__*/
   extDesc(file_urdr_v1_options, 2);
@@ -121,7 +121,7 @@ export const events: GenExtension<MessageOptions, EventsOptions> = /*@__PURE__*/
  * command's response the marked fields answer with the ids of the
  * request's, in the same order. Only a command's request takes a rule.
  *
- * @generated from extension: urdr.v1.StreamOptions stream = 50713;
+ * @generated from extension: urdr.v1.StreamOptions stream = 369840;
  */
 export const stream: GenExtension<FieldOptions, StreamOptions> = /*@__PURE__*/
   extDesc(file_urdr_v1_options, 3);
@@ -131,7 +131,7 @@ export const stream: GenExtension<FieldOptions, StreamOptions> = /*@__PURE__*/
  * id, which a repeated request gets its first outcome by
  * (urdr.WithCommandID).
  *
- * @generated from extension: bool command_id = 50714;
+ * @generated from extension: bool command_id = 369841;
  */
 export const command_id: GenExtension<FieldOptions, boolean> = /*@__PURE__*/
   extDesc(file_urdr_v1_options, 4);
@@ -140,7 +140,7 @@ export const command_id: GenExtension<FieldOptions, boolean> = /*@__PURE__*/
  * In a command's request, marks the uint64 field that holds the version
  * the client expects the stream at, 0 for none (urdr.WithExpectedVersion).
  *
- * @generated from extension: bool expected_version = 50715;
+ * @generated from extension: bool expected_version = 369842;
  */
 export const expected_version: GenExtension<FieldOptions, boolean> = /*@__PURE__*/
   extDesc(file_urdr_v1_options, 5);
@@ -149,7 +149,7 @@ export const expected_version: GenExtension<FieldOptions, boolean> = /*@__PURE__
  * In a query's request without a stream, marks the string field that holds
  * the consistency token to await (urdr.AwaitQuery).
  *
- * @generated from extension: bool after = 50716;
+ * @generated from extension: bool after = 369843;
  */
 export const after: GenExtension<FieldOptions, boolean> = /*@__PURE__*/
   extDesc(file_urdr_v1_options, 6);
@@ -158,7 +158,7 @@ export const after: GenExtension<FieldOptions, boolean> = /*@__PURE__*/
  * In the response of a command or of a query on a stream, marks the uint64
  * field for the stream's version.
  *
- * @generated from extension: bool version = 50717;
+ * @generated from extension: bool version = 369844;
  */
 export const version: GenExtension<FieldOptions, boolean> = /*@__PURE__*/
   extDesc(file_urdr_v1_options, 7);
@@ -167,7 +167,7 @@ export const version: GenExtension<FieldOptions, boolean> = /*@__PURE__*/
  * In a command's response, marks the string field for its consistency
  * token, which a query's after awaits.
  *
- * @generated from extension: bool token = 50718;
+ * @generated from extension: bool token = 369845;
  */
 export const token: GenExtension<FieldOptions, boolean> = /*@__PURE__*/
   extDesc(file_urdr_v1_options, 8);

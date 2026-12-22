@@ -8,20 +8,25 @@ option go_package = "github.com/mashiro/urdr/gen/urdr/v1;urdrv1";
 
 // The options protoc-gen-urdr reads. Every RPC, field and message that urdr
 // uses is marked with one; urdr goes by the mark, never by the name.
+//
+// The extension numbers count up from one picked at random above 100000, so
+// that they do not meet those of protobuf's extension registry, which start
+// at 1000, or 50000 to 99999, which organizations use for their own options.
+// They are not registered.
 
 extend google.protobuf.MethodOptions {
   // Marks an RPC as a command. Its request marks one stream, or two.
-  bool command = 50710;
+  bool command = 369840;
   // Marks an RPC as a query. Its request marks the stream whose state
   // answers it, or the token to await before an application index does.
-  bool query = 50712;
+  bool query = 369841;
 }
 
 extend google.protobuf.MessageOptions {
   // Marks a message as a stream type's event union (one oneof holding every
   // event), for protoc-gen-urdr to write a method on each event wrapping it
   // in the union, and what stream_type adds.
-  EventsOptions events = 50711;
+  EventsOptions events = 369840;
 }
 
 extend google.protobuf.FieldOptions {
@@ -31,23 +36,23 @@ extend google.protobuf.FieldOptions {
   // stream, which owns the command id, so their order must not change. In a
   // command's response the marked fields answer with the ids of the
   // request's, in the same order. Only a command's request takes a rule.
-  StreamOptions stream = 50713;
+  StreamOptions stream = 369840;
   // In a command's request, marks the string field that holds the command
   // id, which a repeated request gets its first outcome by
   // (urdr.WithCommandID).
-  bool command_id = 50714;
+  bool command_id = 369841;
   // In a command's request, marks the uint64 field that holds the version
   // the client expects the stream at, 0 for none (urdr.WithExpectedVersion).
-  bool expected_version = 50715;
+  bool expected_version = 369842;
   // In a query's request without a stream, marks the string field that holds
   // the consistency token to await (urdr.AwaitQuery).
-  bool after = 50716;
+  bool after = 369843;
   // In the response of a command or of a query on a stream, marks the uint64
   // field for the stream's version.
-  bool version = 50717;
+  bool version = 369844;
   // In a command's response, marks the string field for its consistency
   // token, which a query's after awaits.
-  bool token = 50718;
+  bool token = 369845;
 }
 
 // How protoc-gen-urdr writes an event union.
