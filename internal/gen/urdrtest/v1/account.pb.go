@@ -24,8 +24,8 @@ const (
 type OpenRequest struct {
 	state                protoimpl.MessageState `protogen:"opaque.v1"`
 	xxx_hidden_AccountId string                 `protobuf:"bytes,1,opt,name=account_id,json=accountId,proto3"`
-	xxx_hidden_Email     string                 `protobuf:"bytes,2,opt,name=email,proto3"`
-	xxx_hidden_CommandId string                 `protobuf:"bytes,3,opt,name=command_id,json=commandId,proto3"`
+	xxx_hidden_CommandId string                 `protobuf:"bytes,2,opt,name=command_id,json=commandId,proto3"`
+	xxx_hidden_Email     string                 `protobuf:"bytes,3,opt,name=email,proto3"`
 	unknownFields        protoimpl.UnknownFields
 	sizeCache            protoimpl.SizeCache
 }
@@ -62,16 +62,16 @@ func (x *OpenRequest) GetAccountId() string {
 	return ""
 }
 
-func (x *OpenRequest) GetEmail() string {
+func (x *OpenRequest) GetCommandId() string {
 	if x != nil {
-		return x.xxx_hidden_Email
+		return x.xxx_hidden_CommandId
 	}
 	return ""
 }
 
-func (x *OpenRequest) GetCommandId() string {
+func (x *OpenRequest) GetEmail() string {
 	if x != nil {
-		return x.xxx_hidden_CommandId
+		return x.xxx_hidden_Email
 	}
 	return ""
 }
@@ -80,12 +80,12 @@ func (x *OpenRequest) SetAccountId(v string) {
 	x.xxx_hidden_AccountId = v
 }
 
-func (x *OpenRequest) SetEmail(v string) {
-	x.xxx_hidden_Email = v
-}
-
 func (x *OpenRequest) SetCommandId(v string) {
 	x.xxx_hidden_CommandId = v
+}
+
+func (x *OpenRequest) SetEmail(v string) {
+	x.xxx_hidden_Email = v
 }
 
 type OpenRequest_builder struct {
@@ -93,9 +93,9 @@ type OpenRequest_builder struct {
 
 	// Empty to open an account with a new id.
 	AccountId string
-	Email     string
 	// Optional; a request sent again with the same id gets the first outcome.
 	CommandId string
+	Email     string
 }
 
 func (b0 OpenRequest_builder) Build() *OpenRequest {
@@ -103,16 +103,16 @@ func (b0 OpenRequest_builder) Build() *OpenRequest {
 	b, x := &b0, m0
 	_, _ = b, x
 	x.xxx_hidden_AccountId = b.AccountId
-	x.xxx_hidden_Email = b.Email
 	x.xxx_hidden_CommandId = b.CommandId
+	x.xxx_hidden_Email = b.Email
 	return m0
 }
 
 type OpenResponse struct {
 	state                protoimpl.MessageState `protogen:"opaque.v1"`
-	xxx_hidden_Version   uint64                 `protobuf:"varint,1,opt,name=version,proto3"`
-	xxx_hidden_Token     string                 `protobuf:"bytes,2,opt,name=token,proto3"`
-	xxx_hidden_AccountId string                 `protobuf:"bytes,3,opt,name=account_id,json=accountId,proto3"`
+	xxx_hidden_AccountId string                 `protobuf:"bytes,1,opt,name=account_id,json=accountId,proto3"`
+	xxx_hidden_Version   uint64                 `protobuf:"varint,2,opt,name=version,proto3"`
+	xxx_hidden_Token     string                 `protobuf:"bytes,3,opt,name=token,proto3"`
 	unknownFields        protoimpl.UnknownFields
 	sizeCache            protoimpl.SizeCache
 }
@@ -142,6 +142,13 @@ func (x *OpenResponse) ProtoReflect() protoreflect.Message {
 	return mi.MessageOf(x)
 }
 
+func (x *OpenResponse) GetAccountId() string {
+	if x != nil {
+		return x.xxx_hidden_AccountId
+	}
+	return ""
+}
+
 func (x *OpenResponse) GetVersion() uint64 {
 	if x != nil {
 		return x.xxx_hidden_Version
@@ -156,11 +163,8 @@ func (x *OpenResponse) GetToken() string {
 	return ""
 }
 
-func (x *OpenResponse) GetAccountId() string {
-	if x != nil {
-		return x.xxx_hidden_AccountId
-	}
-	return ""
+func (x *OpenResponse) SetAccountId(v string) {
+	x.xxx_hidden_AccountId = v
 }
 
 func (x *OpenResponse) SetVersion(v uint64) {
@@ -171,34 +175,30 @@ func (x *OpenResponse) SetToken(v string) {
 	x.xxx_hidden_Token = v
 }
 
-func (x *OpenResponse) SetAccountId(v string) {
-	x.xxx_hidden_AccountId = v
-}
-
 type OpenResponse_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
-	Version uint64
-	Token   string
 	// The account's id, made up when the request named none.
 	AccountId string
+	Version   uint64
+	Token     string
 }
 
 func (b0 OpenResponse_builder) Build() *OpenResponse {
 	m0 := &OpenResponse{}
 	b, x := &b0, m0
 	_, _ = b, x
+	x.xxx_hidden_AccountId = b.AccountId
 	x.xxx_hidden_Version = b.Version
 	x.xxx_hidden_Token = b.Token
-	x.xxx_hidden_AccountId = b.AccountId
 	return m0
 }
 
 type DepositRequest struct {
 	state                protoimpl.MessageState `protogen:"opaque.v1"`
 	xxx_hidden_AccountId string                 `protobuf:"bytes,1,opt,name=account_id,json=accountId,proto3"`
-	xxx_hidden_Amount    int64                  `protobuf:"varint,2,opt,name=amount,proto3"`
-	xxx_hidden_CommandId string                 `protobuf:"bytes,3,opt,name=command_id,json=commandId,proto3"`
+	xxx_hidden_CommandId string                 `protobuf:"bytes,2,opt,name=command_id,json=commandId,proto3"`
+	xxx_hidden_Amount    int64                  `protobuf:"varint,3,opt,name=amount,proto3"`
 	unknownFields        protoimpl.UnknownFields
 	sizeCache            protoimpl.SizeCache
 }
@@ -235,13 +235,6 @@ func (x *DepositRequest) GetAccountId() string {
 	return ""
 }
 
-func (x *DepositRequest) GetAmount() int64 {
-	if x != nil {
-		return x.xxx_hidden_Amount
-	}
-	return 0
-}
-
 func (x *DepositRequest) GetCommandId() string {
 	if x != nil {
 		return x.xxx_hidden_CommandId
@@ -249,24 +242,31 @@ func (x *DepositRequest) GetCommandId() string {
 	return ""
 }
 
-func (x *DepositRequest) SetAccountId(v string) {
-	x.xxx_hidden_AccountId = v
+func (x *DepositRequest) GetAmount() int64 {
+	if x != nil {
+		return x.xxx_hidden_Amount
+	}
+	return 0
 }
 
-func (x *DepositRequest) SetAmount(v int64) {
-	x.xxx_hidden_Amount = v
+func (x *DepositRequest) SetAccountId(v string) {
+	x.xxx_hidden_AccountId = v
 }
 
 func (x *DepositRequest) SetCommandId(v string) {
 	x.xxx_hidden_CommandId = v
 }
 
+func (x *DepositRequest) SetAmount(v int64) {
+	x.xxx_hidden_Amount = v
+}
+
 type DepositRequest_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
 	AccountId string
-	Amount    int64
 	CommandId string
+	Amount    int64
 }
 
 func (b0 DepositRequest_builder) Build() *DepositRequest {
@@ -274,8 +274,8 @@ func (b0 DepositRequest_builder) Build() *DepositRequest {
 	b, x := &b0, m0
 	_, _ = b, x
 	x.xxx_hidden_AccountId = b.AccountId
-	x.xxx_hidden_Amount = b.Amount
 	x.xxx_hidden_CommandId = b.CommandId
+	x.xxx_hidden_Amount = b.Amount
 	return m0
 }
 
@@ -353,9 +353,9 @@ func (b0 DepositResponse_builder) Build() *DepositResponse {
 type WithdrawRequest struct {
 	state                      protoimpl.MessageState `protogen:"opaque.v1"`
 	xxx_hidden_AccountId       string                 `protobuf:"bytes,1,opt,name=account_id,json=accountId,proto3"`
-	xxx_hidden_Amount          int64                  `protobuf:"varint,2,opt,name=amount,proto3"`
-	xxx_hidden_CommandId       string                 `protobuf:"bytes,3,opt,name=command_id,json=commandId,proto3"`
-	xxx_hidden_ExpectedVersion uint64                 `protobuf:"varint,4,opt,name=expected_version,json=expectedVersion,proto3"`
+	xxx_hidden_CommandId       string                 `protobuf:"bytes,2,opt,name=command_id,json=commandId,proto3"`
+	xxx_hidden_ExpectedVersion uint64                 `protobuf:"varint,3,opt,name=expected_version,json=expectedVersion,proto3"`
+	xxx_hidden_Amount          int64                  `protobuf:"varint,4,opt,name=amount,proto3"`
 	unknownFields              protoimpl.UnknownFields
 	sizeCache                  protoimpl.SizeCache
 }
@@ -392,13 +392,6 @@ func (x *WithdrawRequest) GetAccountId() string {
 	return ""
 }
 
-func (x *WithdrawRequest) GetAmount() int64 {
-	if x != nil {
-		return x.xxx_hidden_Amount
-	}
-	return 0
-}
-
 func (x *WithdrawRequest) GetCommandId() string {
 	if x != nil {
 		return x.xxx_hidden_CommandId
@@ -413,12 +406,15 @@ func (x *WithdrawRequest) GetExpectedVersion() uint64 {
 	return 0
 }
 
-func (x *WithdrawRequest) SetAccountId(v string) {
-	x.xxx_hidden_AccountId = v
+func (x *WithdrawRequest) GetAmount() int64 {
+	if x != nil {
+		return x.xxx_hidden_Amount
+	}
+	return 0
 }
 
-func (x *WithdrawRequest) SetAmount(v int64) {
-	x.xxx_hidden_Amount = v
+func (x *WithdrawRequest) SetAccountId(v string) {
+	x.xxx_hidden_AccountId = v
 }
 
 func (x *WithdrawRequest) SetCommandId(v string) {
@@ -429,14 +425,18 @@ func (x *WithdrawRequest) SetExpectedVersion(v uint64) {
 	x.xxx_hidden_ExpectedVersion = v
 }
 
+func (x *WithdrawRequest) SetAmount(v int64) {
+	x.xxx_hidden_Amount = v
+}
+
 type WithdrawRequest_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
 	AccountId string
-	Amount    int64
 	CommandId string
 	// The account's version the withdrawal was decided on, or 0.
 	ExpectedVersion uint64
+	Amount          int64
 }
 
 func (b0 WithdrawRequest_builder) Build() *WithdrawRequest {
@@ -444,9 +444,9 @@ func (b0 WithdrawRequest_builder) Build() *WithdrawRequest {
 	b, x := &b0, m0
 	_, _ = b, x
 	x.xxx_hidden_AccountId = b.AccountId
-	x.xxx_hidden_Amount = b.Amount
 	x.xxx_hidden_CommandId = b.CommandId
 	x.xxx_hidden_ExpectedVersion = b.ExpectedVersion
+	x.xxx_hidden_Amount = b.Amount
 	return m0
 }
 
@@ -581,9 +581,9 @@ func (b0 GetAccountRequest_builder) Build() *GetAccountRequest {
 
 type GetAccountResponse struct {
 	state              protoimpl.MessageState `protogen:"opaque.v1"`
-	xxx_hidden_Email   string                 `protobuf:"bytes,1,opt,name=email,proto3"`
-	xxx_hidden_Balance int64                  `protobuf:"varint,2,opt,name=balance,proto3"`
-	xxx_hidden_Version uint64                 `protobuf:"varint,3,opt,name=version,proto3"`
+	xxx_hidden_Version uint64                 `protobuf:"varint,1,opt,name=version,proto3"`
+	xxx_hidden_Email   string                 `protobuf:"bytes,2,opt,name=email,proto3"`
+	xxx_hidden_Balance int64                  `protobuf:"varint,3,opt,name=balance,proto3"`
 	unknownFields      protoimpl.UnknownFields
 	sizeCache          protoimpl.SizeCache
 }
@@ -613,6 +613,13 @@ func (x *GetAccountResponse) ProtoReflect() protoreflect.Message {
 	return mi.MessageOf(x)
 }
 
+func (x *GetAccountResponse) GetVersion() uint64 {
+	if x != nil {
+		return x.xxx_hidden_Version
+	}
+	return 0
+}
+
 func (x *GetAccountResponse) GetEmail() string {
 	if x != nil {
 		return x.xxx_hidden_Email
@@ -627,11 +634,8 @@ func (x *GetAccountResponse) GetBalance() int64 {
 	return 0
 }
 
-func (x *GetAccountResponse) GetVersion() uint64 {
-	if x != nil {
-		return x.xxx_hidden_Version
-	}
-	return 0
+func (x *GetAccountResponse) SetVersion(v uint64) {
+	x.xxx_hidden_Version = v
 }
 
 func (x *GetAccountResponse) SetEmail(v string) {
@@ -642,33 +646,29 @@ func (x *GetAccountResponse) SetBalance(v int64) {
 	x.xxx_hidden_Balance = v
 }
 
-func (x *GetAccountResponse) SetVersion(v uint64) {
-	x.xxx_hidden_Version = v
-}
-
 type GetAccountResponse_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
+	Version uint64
 	Email   string
 	Balance int64
-	Version uint64
 }
 
 func (b0 GetAccountResponse_builder) Build() *GetAccountResponse {
 	m0 := &GetAccountResponse{}
 	b, x := &b0, m0
 	_, _ = b, x
+	x.xxx_hidden_Version = b.Version
 	x.xxx_hidden_Email = b.Email
 	x.xxx_hidden_Balance = b.Balance
-	x.xxx_hidden_Version = b.Version
 	return m0
 }
 
 // Lists an account's movements from the ledger, a page at a time.
 type ListLedgerRequest struct {
 	state                protoimpl.MessageState `protogen:"opaque.v1"`
-	xxx_hidden_AccountId string                 `protobuf:"bytes,1,opt,name=account_id,json=accountId,proto3"`
-	xxx_hidden_After     string                 `protobuf:"bytes,2,opt,name=after,proto3"`
+	xxx_hidden_After     string                 `protobuf:"bytes,1,opt,name=after,proto3"`
+	xxx_hidden_AccountId string                 `protobuf:"bytes,2,opt,name=account_id,json=accountId,proto3"`
 	xxx_hidden_PageToken string                 `protobuf:"bytes,3,opt,name=page_token,json=pageToken,proto3"`
 	xxx_hidden_PageSize  int32                  `protobuf:"varint,4,opt,name=page_size,json=pageSize,proto3"`
 	unknownFields        protoimpl.UnknownFields
@@ -700,16 +700,16 @@ func (x *ListLedgerRequest) ProtoReflect() protoreflect.Message {
 	return mi.MessageOf(x)
 }
 
-func (x *ListLedgerRequest) GetAccountId() string {
+func (x *ListLedgerRequest) GetAfter() string {
 	if x != nil {
-		return x.xxx_hidden_AccountId
+		return x.xxx_hidden_After
 	}
 	return ""
 }
 
-func (x *ListLedgerRequest) GetAfter() string {
+func (x *ListLedgerRequest) GetAccountId() string {
 	if x != nil {
-		return x.xxx_hidden_After
+		return x.xxx_hidden_AccountId
 	}
 	return ""
 }
@@ -728,12 +728,12 @@ func (x *ListLedgerRequest) GetPageSize() int32 {
 	return 0
 }
 
-func (x *ListLedgerRequest) SetAccountId(v string) {
-	x.xxx_hidden_AccountId = v
-}
-
 func (x *ListLedgerRequest) SetAfter(v string) {
 	x.xxx_hidden_After = v
+}
+
+func (x *ListLedgerRequest) SetAccountId(v string) {
+	x.xxx_hidden_AccountId = v
 }
 
 func (x *ListLedgerRequest) SetPageToken(v string) {
@@ -747,8 +747,8 @@ func (x *ListLedgerRequest) SetPageSize(v int32) {
 type ListLedgerRequest_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
-	AccountId string
 	After     string
+	AccountId string
 	PageToken string
 	PageSize  int32
 }
@@ -757,8 +757,8 @@ func (b0 ListLedgerRequest_builder) Build() *ListLedgerRequest {
 	m0 := &ListLedgerRequest{}
 	b, x := &b0, m0
 	_, _ = b, x
-	x.xxx_hidden_AccountId = b.AccountId
 	x.xxx_hidden_After = b.After
+	x.xxx_hidden_AccountId = b.AccountId
 	x.xxx_hidden_PageToken = b.PageToken
 	x.xxx_hidden_PageSize = b.PageSize
 	return m0
@@ -970,8 +970,8 @@ type TransferRequest struct {
 	state                protoimpl.MessageState `protogen:"opaque.v1"`
 	xxx_hidden_FromId    string                 `protobuf:"bytes,1,opt,name=from_id,json=fromId,proto3"`
 	xxx_hidden_ToId      string                 `protobuf:"bytes,2,opt,name=to_id,json=toId,proto3"`
-	xxx_hidden_Amount    int64                  `protobuf:"varint,3,opt,name=amount,proto3"`
-	xxx_hidden_CommandId string                 `protobuf:"bytes,4,opt,name=command_id,json=commandId,proto3"`
+	xxx_hidden_CommandId string                 `protobuf:"bytes,3,opt,name=command_id,json=commandId,proto3"`
+	xxx_hidden_Amount    int64                  `protobuf:"varint,4,opt,name=amount,proto3"`
 	unknownFields        protoimpl.UnknownFields
 	sizeCache            protoimpl.SizeCache
 }
@@ -1015,18 +1015,18 @@ func (x *TransferRequest) GetToId() string {
 	return ""
 }
 
-func (x *TransferRequest) GetAmount() int64 {
-	if x != nil {
-		return x.xxx_hidden_Amount
-	}
-	return 0
-}
-
 func (x *TransferRequest) GetCommandId() string {
 	if x != nil {
 		return x.xxx_hidden_CommandId
 	}
 	return ""
+}
+
+func (x *TransferRequest) GetAmount() int64 {
+	if x != nil {
+		return x.xxx_hidden_Amount
+	}
+	return 0
 }
 
 func (x *TransferRequest) SetFromId(v string) {
@@ -1037,12 +1037,12 @@ func (x *TransferRequest) SetToId(v string) {
 	x.xxx_hidden_ToId = v
 }
 
-func (x *TransferRequest) SetAmount(v int64) {
-	x.xxx_hidden_Amount = v
-}
-
 func (x *TransferRequest) SetCommandId(v string) {
 	x.xxx_hidden_CommandId = v
+}
+
+func (x *TransferRequest) SetAmount(v int64) {
+	x.xxx_hidden_Amount = v
 }
 
 type TransferRequest_builder struct {
@@ -1050,8 +1050,8 @@ type TransferRequest_builder struct {
 
 	FromId    string
 	ToId      string
-	Amount    int64
 	CommandId string
+	Amount    int64
 }
 
 func (b0 TransferRequest_builder) Build() *TransferRequest {
@@ -1060,17 +1060,17 @@ func (b0 TransferRequest_builder) Build() *TransferRequest {
 	_, _ = b, x
 	x.xxx_hidden_FromId = b.FromId
 	x.xxx_hidden_ToId = b.ToId
-	x.xxx_hidden_Amount = b.Amount
 	x.xxx_hidden_CommandId = b.CommandId
+	x.xxx_hidden_Amount = b.Amount
 	return m0
 }
 
 type TransferResponse struct {
 	state              protoimpl.MessageState `protogen:"opaque.v1"`
-	xxx_hidden_Version uint64                 `protobuf:"varint,1,opt,name=version,proto3"`
-	xxx_hidden_Token   string                 `protobuf:"bytes,2,opt,name=token,proto3"`
-	xxx_hidden_FromId  string                 `protobuf:"bytes,3,opt,name=from_id,json=fromId,proto3"`
-	xxx_hidden_ToId    string                 `protobuf:"bytes,4,opt,name=to_id,json=toId,proto3"`
+	xxx_hidden_FromId  string                 `protobuf:"bytes,1,opt,name=from_id,json=fromId,proto3"`
+	xxx_hidden_ToId    string                 `protobuf:"bytes,2,opt,name=to_id,json=toId,proto3"`
+	xxx_hidden_Version uint64                 `protobuf:"varint,3,opt,name=version,proto3"`
+	xxx_hidden_Token   string                 `protobuf:"bytes,4,opt,name=token,proto3"`
 	unknownFields      protoimpl.UnknownFields
 	sizeCache          protoimpl.SizeCache
 }
@@ -1100,20 +1100,6 @@ func (x *TransferResponse) ProtoReflect() protoreflect.Message {
 	return mi.MessageOf(x)
 }
 
-func (x *TransferResponse) GetVersion() uint64 {
-	if x != nil {
-		return x.xxx_hidden_Version
-	}
-	return 0
-}
-
-func (x *TransferResponse) GetToken() string {
-	if x != nil {
-		return x.xxx_hidden_Token
-	}
-	return ""
-}
-
 func (x *TransferResponse) GetFromId() string {
 	if x != nil {
 		return x.xxx_hidden_FromId
@@ -1128,12 +1114,18 @@ func (x *TransferResponse) GetToId() string {
 	return ""
 }
 
-func (x *TransferResponse) SetVersion(v uint64) {
-	x.xxx_hidden_Version = v
+func (x *TransferResponse) GetVersion() uint64 {
+	if x != nil {
+		return x.xxx_hidden_Version
+	}
+	return 0
 }
 
-func (x *TransferResponse) SetToken(v string) {
-	x.xxx_hidden_Token = v
+func (x *TransferResponse) GetToken() string {
+	if x != nil {
+		return x.xxx_hidden_Token
+	}
+	return ""
 }
 
 func (x *TransferResponse) SetFromId(v string) {
@@ -1144,23 +1136,31 @@ func (x *TransferResponse) SetToId(v string) {
 	x.xxx_hidden_ToId = v
 }
 
+func (x *TransferResponse) SetVersion(v uint64) {
+	x.xxx_hidden_Version = v
+}
+
+func (x *TransferResponse) SetToken(v string) {
+	x.xxx_hidden_Token = v
+}
+
 type TransferResponse_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
-	Version uint64
-	Token   string
 	FromId  string
 	ToId    string
+	Version uint64
+	Token   string
 }
 
 func (b0 TransferResponse_builder) Build() *TransferResponse {
 	m0 := &TransferResponse{}
 	b, x := &b0, m0
 	_, _ = b, x
-	x.xxx_hidden_Version = b.Version
-	x.xxx_hidden_Token = b.Token
 	x.xxx_hidden_FromId = b.FromId
 	x.xxx_hidden_ToId = b.ToId
+	x.xxx_hidden_Version = b.Version
+	x.xxx_hidden_Token = b.Token
 	return m0
 }
 
@@ -1168,8 +1168,8 @@ func (b0 TransferResponse_builder) Build() *TransferResponse {
 type LimitedDepositRequest struct {
 	state                protoimpl.MessageState `protogen:"opaque.v1"`
 	xxx_hidden_AccountId string                 `protobuf:"bytes,1,opt,name=account_id,json=accountId,proto3"`
-	xxx_hidden_Amount    int64                  `protobuf:"varint,2,opt,name=amount,proto3"`
-	xxx_hidden_CommandId string                 `protobuf:"bytes,3,opt,name=command_id,json=commandId,proto3"`
+	xxx_hidden_CommandId string                 `protobuf:"bytes,2,opt,name=command_id,json=commandId,proto3"`
+	xxx_hidden_Amount    int64                  `protobuf:"varint,3,opt,name=amount,proto3"`
 	unknownFields        protoimpl.UnknownFields
 	sizeCache            protoimpl.SizeCache
 }
@@ -1206,13 +1206,6 @@ func (x *LimitedDepositRequest) GetAccountId() string {
 	return ""
 }
 
-func (x *LimitedDepositRequest) GetAmount() int64 {
-	if x != nil {
-		return x.xxx_hidden_Amount
-	}
-	return 0
-}
-
 func (x *LimitedDepositRequest) GetCommandId() string {
 	if x != nil {
 		return x.xxx_hidden_CommandId
@@ -1220,24 +1213,31 @@ func (x *LimitedDepositRequest) GetCommandId() string {
 	return ""
 }
 
-func (x *LimitedDepositRequest) SetAccountId(v string) {
-	x.xxx_hidden_AccountId = v
+func (x *LimitedDepositRequest) GetAmount() int64 {
+	if x != nil {
+		return x.xxx_hidden_Amount
+	}
+	return 0
 }
 
-func (x *LimitedDepositRequest) SetAmount(v int64) {
-	x.xxx_hidden_Amount = v
+func (x *LimitedDepositRequest) SetAccountId(v string) {
+	x.xxx_hidden_AccountId = v
 }
 
 func (x *LimitedDepositRequest) SetCommandId(v string) {
 	x.xxx_hidden_CommandId = v
 }
 
+func (x *LimitedDepositRequest) SetAmount(v int64) {
+	x.xxx_hidden_Amount = v
+}
+
 type LimitedDepositRequest_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
 	AccountId string
-	Amount    int64
 	CommandId string
+	Amount    int64
 }
 
 func (b0 LimitedDepositRequest_builder) Build() *LimitedDepositRequest {
@@ -1245,8 +1245,8 @@ func (b0 LimitedDepositRequest_builder) Build() *LimitedDepositRequest {
 	b, x := &b0, m0
 	_, _ = b, x
 	x.xxx_hidden_AccountId = b.AccountId
-	x.xxx_hidden_Amount = b.Amount
 	x.xxx_hidden_CommandId = b.CommandId
+	x.xxx_hidden_Amount = b.Amount
 	return m0
 }
 
@@ -1876,45 +1876,45 @@ const file_urdrtest_v1_account_proto_rawDesc = "" +
 	"\x19urdrtest/v1/account.proto\x12\vurdrtest.v1\x1a\x15urdr/v1/options.proto\"q\n" +
 	"\vOpenRequest\x12&\n" +
 	"\n" +
-	"account_id\x18\x01 \x01(\tB\a\x82˴\x01\x02\x18\x01R\taccountId\x12\x14\n" +
-	"\x05email\x18\x02 \x01(\tR\x05email\x12$\n" +
+	"account_id\x18\x01 \x01(\tB\a\x82˴\x01\x02\x18\x01R\taccountId\x12$\n" +
 	"\n" +
-	"command_id\x18\x03 \x01(\tB\x05\x88˴\x01\x01R\tcommandId\"r\n" +
-	"\fOpenResponse\x12\x1f\n" +
-	"\aversion\x18\x01 \x01(\x04B\x05\xa0˴\x01\x01R\aversion\x12\x1b\n" +
-	"\x05token\x18\x02 \x01(\tB\x05\xa8˴\x01\x01R\x05token\x12$\n" +
+	"command_id\x18\x02 \x01(\tB\x05\x88˴\x01\x01R\tcommandId\x12\x14\n" +
+	"\x05email\x18\x03 \x01(\tR\x05email\"r\n" +
+	"\fOpenResponse\x12$\n" +
 	"\n" +
-	"account_id\x18\x03 \x01(\tB\x05\x82˴\x01\x00R\taccountId\"t\n" +
+	"account_id\x18\x01 \x01(\tB\x05\x82˴\x01\x00R\taccountId\x12\x1f\n" +
+	"\aversion\x18\x02 \x01(\x04B\x05\xa0˴\x01\x01R\aversion\x12\x1b\n" +
+	"\x05token\x18\x03 \x01(\tB\x05\xa8˴\x01\x01R\x05token\"t\n" +
 	"\x0eDepositRequest\x12$\n" +
 	"\n" +
-	"account_id\x18\x01 \x01(\tB\x05\x82˴\x01\x00R\taccountId\x12\x16\n" +
-	"\x06amount\x18\x02 \x01(\x03R\x06amount\x12$\n" +
+	"account_id\x18\x01 \x01(\tB\x05\x82˴\x01\x00R\taccountId\x12$\n" +
 	"\n" +
-	"command_id\x18\x03 \x01(\tB\x05\x88˴\x01\x01R\tcommandId\"O\n" +
+	"command_id\x18\x02 \x01(\tB\x05\x88˴\x01\x01R\tcommandId\x12\x16\n" +
+	"\x06amount\x18\x03 \x01(\x03R\x06amount\"O\n" +
 	"\x0fDepositResponse\x12\x1f\n" +
 	"\aversion\x18\x01 \x01(\x04B\x05\xa0˴\x01\x01R\aversion\x12\x1b\n" +
 	"\x05token\x18\x02 \x01(\tB\x05\xa8˴\x01\x01R\x05token\"\xa7\x01\n" +
 	"\x0fWithdrawRequest\x12$\n" +
 	"\n" +
-	"account_id\x18\x01 \x01(\tB\x05\x82˴\x01\x00R\taccountId\x12\x16\n" +
-	"\x06amount\x18\x02 \x01(\x03R\x06amount\x12$\n" +
+	"account_id\x18\x01 \x01(\tB\x05\x82˴\x01\x00R\taccountId\x12$\n" +
 	"\n" +
-	"command_id\x18\x03 \x01(\tB\x05\x88˴\x01\x01R\tcommandId\x120\n" +
-	"\x10expected_version\x18\x04 \x01(\x04B\x05\x90˴\x01\x01R\x0fexpectedVersion\"P\n" +
+	"command_id\x18\x02 \x01(\tB\x05\x88˴\x01\x01R\tcommandId\x120\n" +
+	"\x10expected_version\x18\x03 \x01(\x04B\x05\x90˴\x01\x01R\x0fexpectedVersion\x12\x16\n" +
+	"\x06amount\x18\x04 \x01(\x03R\x06amount\"P\n" +
 	"\x10WithdrawResponse\x12\x1f\n" +
 	"\aversion\x18\x01 \x01(\x04B\x05\xa0˴\x01\x01R\aversion\x12\x1b\n" +
 	"\x05token\x18\x02 \x01(\tB\x05\xa8˴\x01\x01R\x05token\"9\n" +
 	"\x11GetAccountRequest\x12$\n" +
 	"\n" +
 	"account_id\x18\x01 \x01(\tB\x05\x82˴\x01\x00R\taccountId\"e\n" +
-	"\x12GetAccountResponse\x12\x14\n" +
-	"\x05email\x18\x01 \x01(\tR\x05email\x12\x18\n" +
-	"\abalance\x18\x02 \x01(\x03R\abalance\x12\x1f\n" +
-	"\aversion\x18\x03 \x01(\x04B\x05\xa0˴\x01\x01R\aversion\"\x8b\x01\n" +
-	"\x11ListLedgerRequest\x12\x1d\n" +
+	"\x12GetAccountResponse\x12\x1f\n" +
+	"\aversion\x18\x01 \x01(\x04B\x05\xa0˴\x01\x01R\aversion\x12\x14\n" +
+	"\x05email\x18\x02 \x01(\tR\x05email\x12\x18\n" +
+	"\abalance\x18\x03 \x01(\x03R\abalance\"\x8b\x01\n" +
+	"\x11ListLedgerRequest\x12\x1b\n" +
+	"\x05after\x18\x01 \x01(\tB\x05\x98˴\x01\x01R\x05after\x12\x1d\n" +
 	"\n" +
-	"account_id\x18\x01 \x01(\tR\taccountId\x12\x1b\n" +
-	"\x05after\x18\x02 \x01(\tB\x05\x98˴\x01\x01R\x05after\x12\x1d\n" +
+	"account_id\x18\x02 \x01(\tR\taccountId\x12\x1d\n" +
 	"\n" +
 	"page_token\x18\x03 \x01(\tR\tpageToken\x12\x1b\n" +
 	"\tpage_size\x18\x04 \x01(\x05R\bpageSize\"V\n" +
@@ -1931,21 +1931,21 @@ const file_urdrtest_v1_account_proto_rawDesc = "" +
 	"account_id\x18\x01 \x01(\tR\taccountId\"\x8d\x01\n" +
 	"\x0fTransferRequest\x12\x1e\n" +
 	"\afrom_id\x18\x01 \x01(\tB\x05\x82˴\x01\x00R\x06fromId\x12\x1c\n" +
-	"\x05to_id\x18\x02 \x01(\tB\a\x82˴\x01\x02\x18\x01R\x04toId\x12\x16\n" +
-	"\x06amount\x18\x03 \x01(\x03R\x06amount\x12$\n" +
+	"\x05to_id\x18\x02 \x01(\tB\a\x82˴\x01\x02\x18\x01R\x04toId\x12$\n" +
 	"\n" +
-	"command_id\x18\x04 \x01(\tB\x05\x88˴\x01\x01R\tcommandId\"\x8c\x01\n" +
-	"\x10TransferResponse\x12\x1f\n" +
-	"\aversion\x18\x01 \x01(\x04B\x05\xa0˴\x01\x01R\aversion\x12\x1b\n" +
-	"\x05token\x18\x02 \x01(\tB\x05\xa8˴\x01\x01R\x05token\x12\x1e\n" +
-	"\afrom_id\x18\x03 \x01(\tB\x05\x82˴\x01\x00R\x06fromId\x12\x1a\n" +
-	"\x05to_id\x18\x04 \x01(\tB\x05\x82˴\x01\x00R\x04toId\"m\n" +
+	"command_id\x18\x03 \x01(\tB\x05\x88˴\x01\x01R\tcommandId\x12\x16\n" +
+	"\x06amount\x18\x04 \x01(\x03R\x06amount\"\x8c\x01\n" +
+	"\x10TransferResponse\x12\x1e\n" +
+	"\afrom_id\x18\x01 \x01(\tB\x05\x82˴\x01\x00R\x06fromId\x12\x1a\n" +
+	"\x05to_id\x18\x02 \x01(\tB\x05\x82˴\x01\x00R\x04toId\x12\x1f\n" +
+	"\aversion\x18\x03 \x01(\x04B\x05\xa0˴\x01\x01R\aversion\x12\x1b\n" +
+	"\x05token\x18\x04 \x01(\tB\x05\xa8˴\x01\x01R\x05token\"m\n" +
 	"\x15LimitedDepositRequest\x12\x1d\n" +
 	"\n" +
-	"account_id\x18\x01 \x01(\tR\taccountId\x12\x16\n" +
-	"\x06amount\x18\x02 \x01(\x03R\x06amount\x12\x1d\n" +
+	"account_id\x18\x01 \x01(\tR\taccountId\x12\x1d\n" +
 	"\n" +
-	"command_id\x18\x03 \x01(\tR\tcommandId\"P\n" +
+	"command_id\x18\x02 \x01(\tR\tcommandId\x12\x16\n" +
+	"\x06amount\x18\x03 \x01(\x03R\x06amount\"P\n" +
 	"\x17ContendedDepositRequest\x12\x1d\n" +
 	"\n" +
 	"account_id\x18\x01 \x01(\tR\taccountId\x12\x16\n" +

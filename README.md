@@ -81,9 +81,8 @@ service CartService {
 
 message AddItemRequest {
   string cart_id = 1 [(urdr.v1.stream) = {}];
-  string sku = 2;
-  int32 quantity = 3;
-  string command_id = 4 [(urdr.v1.command_id) = true];
+  string command_id = 2 [(urdr.v1.command_id) = true];
+  // ...
 }
 
 message GetCartRequest {
@@ -91,8 +90,8 @@ message GetCartRequest {
 }
 
 message GetSkuTotalsRequest {
-  string sku = 1;
-  string after = 2 [(urdr.v1.after) = true];
+  string after = 1 [(urdr.v1.after) = true];
+  string sku = 2;
 }
 
 message CartEvent {

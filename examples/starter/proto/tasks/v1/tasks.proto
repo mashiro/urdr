@@ -35,17 +35,17 @@ message CreateTaskRequest {
     (buf.validate.field).string.uuid = true,
     (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
   ];
-  string title = 2 [(buf.validate.field).string = {
-    min_len: 1
-    max_len: 200
-  }];
   // Optional: a new UUID for each request, which a request sent again
   // keeps, to get the first outcome. Never reuse an id for another request.
-  string command_id = 3 [
+  string command_id = 2 [
     (urdr.v1.command_id) = true,
     (buf.validate.field).string.uuid = true,
     (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
   ];
+  string title = 3 [(buf.validate.field).string = {
+    min_len: 1
+    max_len: 200
+  }];
 }
 
 message CreateTaskResponse {
@@ -55,23 +55,20 @@ message CreateTaskResponse {
 }
 
 message RenameTaskRequest {
-  string task_id = 1 [
-    (urdr.v1.stream).existing = true,
-    (buf.validate.field).string.min_len = 1
-  ];
-  string title = 2 [(buf.validate.field).string = {
-    min_len: 1
-    max_len: 200
-  }];
+  string task_id = 1 [(urdr.v1.stream).existing = true];
   // As CreateTaskRequest's.
-  string command_id = 3 [
+  string command_id = 2 [
     (urdr.v1.command_id) = true,
     (buf.validate.field).string.uuid = true,
     (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
   ];
   // Optional; the task's version the client saw: the task is not renamed
   // when someone changed it since.
-  uint64 expected_version = 4 [(urdr.v1.expected_version) = true];
+  uint64 expected_version = 3 [(urdr.v1.expected_version) = true];
+  string title = 4 [(buf.validate.field).string = {
+    min_len: 1
+    max_len: 200
+  }];
 }
 
 message RenameTaskResponse {
@@ -80,10 +77,7 @@ message RenameTaskResponse {
 }
 
 message CompleteTaskRequest {
-  string task_id = 1 [
-    (urdr.v1.stream).existing = true,
-    (buf.validate.field).string.min_len = 1
-  ];
+  string task_id = 1 [(urdr.v1.stream).existing = true];
   // As CreateTaskRequest's.
   string command_id = 2 [
     (urdr.v1.command_id) = true,
@@ -100,16 +94,13 @@ message CompleteTaskResponse {
 }
 
 message GetTaskRequest {
-  string task_id = 1 [
-    (urdr.v1.stream) = {},
-    (buf.validate.field).string.min_len = 1
-  ];
+  string task_id = 1 [(urdr.v1.stream) = {}];
 }
 
 message GetTaskResponse {
-  Task task = 1;
   // The version to send back as a command's expected_version.
-  uint64 version = 2 [(urdr.v1.version) = true];
+  uint64 version = 1 [(urdr.v1.version) = true];
+  Task task = 2;
 }
 
 message Task {

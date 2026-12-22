@@ -34,13 +34,10 @@ message CreateCartResponse {
 }
 
 message AddItemRequest {
-  string cart_id = 1 [
-    (urdr.v1.stream) = {},
-    (buf.validate.field).string.min_len = 1
-  ];
-  string sku = 2 [(buf.validate.field).string.min_len = 1];
-  int32 quantity = 3 [(buf.validate.field).int32.gt = 0];
-  string command_id = 4 [(urdr.v1.command_id) = true];
+  string cart_id = 1 [(urdr.v1.stream) = {}];
+  string command_id = 2 [(urdr.v1.command_id) = true];
+  string sku = 3 [(buf.validate.field).string.min_len = 1];
+  int32 quantity = 4 [(buf.validate.field).int32.gt = 0];
 }
 
 message AddItemResponse {
@@ -64,15 +61,12 @@ message ItemAdded {
 }
 
 message GetCartRequest {
-  string cart_id = 1 [
-    (urdr.v1.stream) = {},
-    (buf.validate.field).string.min_len = 1
-  ];
+  string cart_id = 1 [(urdr.v1.stream) = {}];
 }
 
 message GetCartResponse {
-  map<string, int32> lines = 1;
-  uint64 version = 2 [(urdr.v1.version) = true];
+  uint64 version = 1 [(urdr.v1.version) = true];
+  map<string, int32> lines = 2;
 }
 
 message GetTotalsRequest {
@@ -84,8 +78,8 @@ message GetTotalsResponse {
 }
 
 message GetSkuTotalsRequest {
-  string sku = 1 [(buf.validate.field).string.min_len = 1];
-  string after = 2 [(urdr.v1.after) = true];
+  string after = 1 [(urdr.v1.after) = true];
+  string sku = 2 [(buf.validate.field).string.min_len = 1];
 }
 
 message GetSkuTotalsResponse {
