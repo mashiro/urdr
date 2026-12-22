@@ -51,13 +51,13 @@ import "urdr/v1/options.proto";
 
 service CartService {
   rpc CreateCart(CreateCartRequest) returns (CreateCartResponse) {
-    option (urdr.v1.command) = {stream_id: "cart_id", command_id: "command_id", new_id: true};
+    option (urdr.v1.command) = {stream_id: "cart_id", new_id: true, stream: STREAM_MUST_NOT_EXIST};
   }
   rpc AddItem(AddItemRequest) returns (AddItemResponse) {
-    option (urdr.v1.command) = {stream_id: "cart_id", command_id: "command_id"};
+    option (urdr.v1.command) = {stream_id: "cart_id"};
   }
   rpc RemoveItem(RemoveItemRequest) returns (RemoveItemResponse) {
-    option (urdr.v1.command) = {stream_id: "cart_id", command_id: "command_id", expected_version: "expected_version"};
+    option (urdr.v1.command) = {stream_id: "cart_id"};
   }
   rpc GetCart(GetCartRequest) returns (GetCartResponse) {
     option (urdr.v1.query) = {stream_id: "cart_id"};
@@ -75,7 +75,7 @@ message AddItemResponse    { uint64 version = 1; string token = 2; }
 message RemoveItemResponse { uint64 version = 1; string token = 2; }
 
 message CartEvent {
-  option (urdr.v1.events) = true;
+  option (urdr.v1.events) = {stream_type: "cart"};
   oneof event {
     ItemAdded   item_added   = 1;
     ItemRemoved item_removed = 2;
@@ -109,8 +109,7 @@ into the next state; command handlers decide events from the state.
 
 ```go
 type Cart struct {
-	Created bool
-	Lines   map[string]int32
+	Lines map[string]int32
 }
 
 func (c Cart) Apply(e *cartv1.CartEvent) Cart {
@@ -124,7 +123,6 @@ func (c Cart) Apply(e *cartv1.CartEvent) Cart {
 	case cartv1.CartEvent_ItemRemoved_case:
 		delete(c.Lines, e.GetItemRemoved().GetSku())
 	case cartv1.CartEvent_Created_case:
-		c.Created = true
 	}
 	return c
 }
@@ -145,7 +143,7 @@ func (c Cart) RemoveItem(_ context.Context, cmd *cartv1.RemoveItemRequest) ([]*c
 `ItemAdded_builder{...}.CartEvent()` builds the event and wraps it in the
 union; `protoc-gen-urdr` (§3) writes it on each event's builder and on the
 event pointer (`(*ItemAdded).CartEvent()`) for unions marked
-`option (urdr.v1.events) = true`. Wrapping a nil event panics.
+`(urdr.v1.events)`. Wrapping a nil event panics.
 
 Contracts in `urdr`:
 
@@ -204,6 +202,17 @@ the stored record (including metadata and checksum) against 64 KiB and
 the encoded decision against 1 MiB.
 
 ## 3. Wiring a command RPC
+
+Register each stream type once with its state. `protoc-gen-urdr` writes the
+function for a union marked with a `stream_type`:
+
+```go
+carts := cartv1.NewCartStream[Cart](app)
+```
+
+It calls `urdr.NewStream[Cart, *cartv1.CartEvent](app, "cart")`, which you
+can use yourself, for example to store one union under two stream types.
+The stream type is part of every stored event. Do not change it.
 
 A command binds a stream, a stream ID accessor, and a `Decide` handler.
 `urdr.Respond` turns it into a Connect RPC handler `urdr.Handler[C, R]`:
@@ -268,6 +277,14 @@ Pass the entire token to `Await`.
   `FailedPrecondition` (recorded).
 - `urdr.WithNewID[C](urdr.NewID)`: generates a UUIDv7 stream ID when the
   request's stream ID is empty. A command ID makes that choice deterministic.
+- `urdr.WithExistingStream` and `urdr.WithNewStream` (passed by name):
+  reject with `NotFound` when the stream has no events, or with
+  `AlreadyExists` when it has some, without running the handler. `Load`
+  has run by then. The rejection is recorded like the handler's own. A
+  command naming a stale `expected_version` is `Aborted` first.
+  `urdr.WithExistingSecondStream` and `urdr.WithNewSecondStream` do the same
+  for the second stream of `NewCommand2`. `urdrtest.Decide` runs only the
+  handler, so test the requirement through the command.
 - `urdr.WithAuthorization(func(context.Context, C) *connect.Error)`:
   checked on every attempt — including retries of recorded outcomes and
   before `expected_version` checks — so unauthorized callers never learn
@@ -338,7 +355,7 @@ Mark command and query RPCs with `(urdr.v1.command)` and `(urdr.v1.query)`:
 ```proto
 service CartService {
   rpc CreateCart(CreateCartRequest) returns (CreateCartResponse) {
-    option (urdr.v1.command) = {stream_id: "cart_id", command_id: "command_id", new_id: true};
+    option (urdr.v1.command) = {stream_id: "cart_id", new_id: true, stream: STREAM_MUST_NOT_EXIST};
   }
   rpc GetCart(GetCartRequest) returns (GetCartResponse) {
     option (urdr.v1.query) = {stream_id: "cart_id"};
@@ -349,6 +366,22 @@ service CartService {
   }
 }
 ```
+
+A command's option names the fields and requirements it needs:
+
+| Option | Default |
+| --- | --- |
+| `stream_id`, `second_stream_id` | None. `stream_id` is required |
+| `command_id` | The request's `command_id` field, if any |
+| `expected_version` | The request's `expected_version` field, if any |
+| `version`, `token` | The response's fields of these names, if any |
+| `id` | The response's field named as the request's `stream_id` field, if any |
+| `new_id` | `false` |
+| `stream`, `second_stream` | No requirement. `STREAM_MUST_EXIST` and `STREAM_MUST_NOT_EXIST` add `WithExistingStream` and `WithNewStream` |
+
+A request field found by its name must be a `string command_id` or a
+`uint64 expected_version`. Another type fails generation, so that a
+request never carries an ID that is not used.
 
 `protoc-gen-urdr` generates:
 
@@ -361,7 +394,10 @@ service CartService {
   `urdr.AwaitQuery` taking `urdr.Awaiter` for `after`)
 - `<Service>Queries` and `Bind<Service>Queries`
 - `Serve<Service>` in `<pkg>connect`
-- Event wrapper helpers on `(urdr.v1.events) = true` unions
+- Event wrapper helpers on `(urdr.v1.events)` unions. With a `stream_type`,
+  also `New<Stream>Stream`, the constant `<Stream>StreamType` and a constant
+  for each event's name, such as `CartEvent_ItemAdded_name`. `<Stream>` is
+  the union's name without its ending `Event`
 
 All response coordinate fields (`version`, `token`, `id`, second stream
 ID) must be distinct fields outside the same `oneof`.
@@ -606,7 +642,7 @@ urdr.ReactTo(fulfilment, orders, (*orderv1.OrderEvent).GetPlaced,
     subscriber.Of(func(ctx context.Context, e *urdrv1.Event, ev *cartv1.CartEvent) error {
         return nil
     }),
-    subscriber.Events("cart.item_added"),
+    subscriber.Events(cartv1.CartEvent_ItemAdded_name),
     subscriber.Shards(0, 1, 2, 3), // optional shard subset
   )
   ```
@@ -1285,7 +1321,7 @@ subscriber name to consume the log from the beginning.
 ### In-process Cells
 
 `urdr.New(cell, opts...)` accepts a caller-owned Cell. Declare each type
-once with `urdr.NewStream` on the App. A type name must be nonempty,
+once on the App, with `urdr.NewStream` or its generated function. A type name must be nonempty,
 valid UTF-8, at most 512 bytes and free of NUL bytes. Registering the
 same type twice on one App panics. To add a type, register it when
 building the App and reopen the same database.

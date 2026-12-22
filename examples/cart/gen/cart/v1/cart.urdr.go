@@ -10,17 +10,17 @@ import (
 )
 
 // NewCartServiceCreateCartCommand binds CreateCartRequest to the stream and the handler: the stream id is
-// its cart_id (a new one when it is empty) and its command id is its command_id. urdrOpts are the command's other options.
+// its cart_id (a new one when it is empty), its command id is its command_id and the stream must not exist. urdrOpts are the command's other options.
 // The same binding works with urdr.New. Supply a stable stream ID for retries.
 // Use ExecuteSpeculative only for pure decisions that can be discarded on replay.
 func NewCartServiceCreateCartCommand[S urdr.State[S, E], E proto.Message](urdrStream *urdr.Stream[S, E], urdrDecide urdr.Decide[S, E, *CreateCartRequest], urdrOpts ...urdr.CommandOption[*CreateCartRequest]) *urdr.Command[S, *CreateCartRequest] {
-	return urdr.NewCommand(urdrStream, (*CreateCartRequest).GetCartId, urdrDecide, append([]urdr.CommandOption[*CreateCartRequest]{urdr.WithCommandID((*CreateCartRequest).GetCommandId, (*CreateCartRequest).SetCommandId), urdr.WithNewID[*CreateCartRequest](urdr.NewID)}, urdrOpts...)...)
+	return urdr.NewCommand(urdrStream, (*CreateCartRequest).GetCartId, urdrDecide, append([]urdr.CommandOption[*CreateCartRequest]{urdr.WithCommandID((*CreateCartRequest).GetCommandId, (*CreateCartRequest).SetCommandId), urdr.WithNewID[*CreateCartRequest](urdr.NewID), urdr.WithNewStream[*CreateCartRequest]}, urdrOpts...)...)
 }
 
 // NewCartServiceCreateCartCommandWith is NewCartServiceCreateCartCommand for a handler with an input, which load loads
 // once per run of the command (urdr.NewCommandWith).
 func NewCartServiceCreateCartCommandWith[S urdr.State[S, E], E proto.Message, I any](urdrStream *urdr.Stream[S, E], urdrLoad urdr.Load[*CreateCartRequest, I], urdrDecide urdr.DecideWith[S, E, *CreateCartRequest, I], urdrOpts ...urdr.CommandOption[*CreateCartRequest]) *urdr.Command[S, *CreateCartRequest] {
-	return urdr.NewCommandWith(urdrStream, (*CreateCartRequest).GetCartId, urdrLoad, urdrDecide, append([]urdr.CommandOption[*CreateCartRequest]{urdr.WithCommandID((*CreateCartRequest).GetCommandId, (*CreateCartRequest).SetCommandId), urdr.WithNewID[*CreateCartRequest](urdr.NewID)}, urdrOpts...)...)
+	return urdr.NewCommandWith(urdrStream, (*CreateCartRequest).GetCartId, urdrLoad, urdrDecide, append([]urdr.CommandOption[*CreateCartRequest]{urdr.WithCommandID((*CreateCartRequest).GetCommandId, (*CreateCartRequest).SetCommandId), urdr.WithNewID[*CreateCartRequest](urdr.NewID), urdr.WithNewStream[*CreateCartRequest]}, urdrOpts...)...)
 }
 
 // RespondCartServiceCreateCart makes the command the CreateCart RPC, answering with the stream's version
@@ -212,4 +212,20 @@ func (x *Created) CartEvent() *CartEvent {
 // CartEvent builds the event and wraps it in a CartEvent.
 func (b Created_builder) CartEvent() *CartEvent {
 	return b.Build().CartEvent()
+}
+
+// CartStreamType is the stream type of the events in CartEvent.
+const CartStreamType = "cart"
+
+// The events of CartEvent by the names a subscriber asks for them with
+// (subscriber.Events).
+const (
+	CartEvent_ItemAdded_name   = "cart.item_added"
+	CartEvent_ItemRemoved_name = "cart.item_removed"
+	CartEvent_Created_name     = "cart.created"
+)
+
+// NewCartStream registers the stream type "cart" with the state S (urdr.NewStream).
+func NewCartStream[S urdr.State[S, *CartEvent]](urdrApp *urdr.App) *urdr.Stream[S, *CartEvent] {
+	return urdr.NewStream[S, *CartEvent](urdrApp, CartStreamType)
 }

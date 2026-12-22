@@ -16,15 +16,25 @@ extend google.protobuf.MethodOptions {
 extend google.protobuf.MessageOptions {
   // Marks a message as a stream type's event union (one oneof holding every
   // event), for protoc-gen-urdr to write a method on each event wrapping it
-  // in the union.
-  bool events = 50711;
+  // in the union, and what stream_type adds.
+  EventsOptions events = 50711;
+}
+
+// How protoc-gen-urdr writes an event union.
+message EventsOptions {
+  // The stream type's name in the event log, e.g. "cart". It is part of
+  // every stored event, so it never changes. protoc-gen-urdr writes a
+  // function registering the stream type (urdr.NewStream) and constants for
+  // its name and its events' names. Empty writes none.
+  string stream_type = 1;
 }
 
 // How protoc-gen-urdr binds a command RPC.
 message CommandOptions {
   // The request's field naming the stream id, e.g. "cart_id".
   string stream_id = 1;
-  // The request's field holding the command id, if it has one.
+  // The request's string field holding the command id ("command_id" when the
+  // request has one), which a repeated request gets its first outcome by.
   string command_id = 2;
   // The response's uint64 field for the stream's version after the command
   // ("version" when the response has one).
@@ -39,11 +49,26 @@ message CommandOptions {
   // Whether an empty stream id creates a stream with a new id (urdr.WithNewID).
   bool new_id = 6;
   // The request's uint64 field holding the version the client expects the
-  // stream at (urdr.WithExpectedVersion); 0 sets no expectation.
+  // stream at ("expected_version" when the request has one), for
+  // urdr.WithExpectedVersion; 0 sets no expectation.
   string expected_version = 7;
   // The request's string field naming a second stream, for a command
   // deciding on two streams in one transaction (urdr.NewCommand2).
   string second_stream_id = 8;
+  // Whether the stream must have events, or none, when the command decides.
+  Stream stream = 9;
+  // As stream, for the second stream.
+  Stream second_stream = 10;
+
+  // What a command requires of a stream before its handler runs.
+  enum Stream {
+    // Nothing: the handler runs either way.
+    STREAM_UNSPECIFIED = 0;
+    // The stream has events; NotFound otherwise.
+    STREAM_MUST_EXIST = 1;
+    // The stream has no events; AlreadyExists otherwise.
+    STREAM_MUST_NOT_EXIST = 2;
+  }
 }
 
 // How protoc-gen-urdr binds a query RPC: answering from a stream's state

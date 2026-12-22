@@ -39,6 +39,7 @@ type Command[S any, C proto.Message] struct {
 	authorize    func(context.Context, C) *connect.Error
 	newID        func() string
 	expected     func(C) uint64
+	requires     [2]requirement
 	streams      func(C) []store.StreamRef
 	fold         func(ctx context.Context, refs []store.StreamRef, upTo []uint64) (S, []uint64, bool, error)
 	kept         []keptStream
@@ -91,7 +92,35 @@ type CommandOptions[C proto.Message] struct {
 	authorize    func(context.Context, C) *connect.Error
 	newID        func() string
 	expected     func(C) uint64
+	requires     [2]requirement
 }
+
+// requirement is what a command requires of a stream before it decides.
+type requirement uint8
+
+const (
+	mustExist requirement = iota + 1
+	mustNotExist
+)
+
+// WithExistingStream rejects the command with NotFound, without running its
+// handler, when the stream has no events. The rejection is the command's
+// decision, recorded under its command id as the handler's would be. Pass it
+// by name. It replaces an earlier WithNewStream.
+func WithExistingStream[C proto.Message](o *CommandOptions[C]) { o.requires[0] = mustExist }
+
+// WithNewStream rejects the command with AlreadyExists, without running its
+// handler, when the stream has events. It is otherwise as WithExistingStream,
+// which it replaces.
+func WithNewStream[C proto.Message](o *CommandOptions[C]) { o.requires[0] = mustNotExist }
+
+// WithExistingSecondStream is WithExistingStream for the second stream of a
+// command on two (NewCommand2). On a command on one stream it panics.
+func WithExistingSecondStream[C proto.Message](o *CommandOptions[C]) { o.requires[1] = mustExist }
+
+// WithNewSecondStream is WithNewStream for the second stream of a command on
+// two (NewCommand2). On a command on one stream it panics.
+func WithNewSecondStream[C proto.Message](o *CommandOptions[C]) { o.requires[1] = mustNotExist }
 
 // WithCommandID configures command deduplication using field. set clears the
 // identity on a clone when hashing the immutable payload; generated bindings
@@ -225,11 +254,15 @@ func newCommand[S any, C proto.Message](
 	for _, opt := range opts {
 		opt(&o)
 	}
+	if o.requires[1] != 0 && len(types) < 2 {
+		panic(fmt.Sprintf("urdr: %s decides on one stream, and an option names a second", msg.Descriptor().FullName()))
+	}
 	c := &Command[S, C]{
 		app:          app,
 		name:         string(msg.Descriptor().FullName()),
 		newID:        o.newID,
 		expected:     o.expected,
+		requires:     o.requires,
 		authorize:    o.authorize,
 		streams:      streams,
 		fold:         fold,
@@ -397,6 +430,24 @@ func result[S any](refs []store.StreamRef, versions []uint64, token string, stat
 		Version:  versions[0],
 		Versions: versions, Token: token, State: state,
 	}
+}
+
+// required returns the rejection of a command whose streams, at the versions
+// read, are not as it requires, or nil.
+func (c *Command[S, C]) required(refs []store.StreamRef, versions []uint64) error {
+	for i, ref := range refs {
+		switch c.requires[i] {
+		case mustExist:
+			if versions[i] == 0 {
+				return connect.Errorf(connect.CodeNotFound, "%s not found", ref)
+			}
+		case mustNotExist:
+			if versions[i] != 0 {
+				return connect.Errorf(connect.CodeAlreadyExists, "%s already exists", ref)
+			}
+		}
+	}
+	return nil
 }
 
 func (c *Command[S, C]) authorized(ctx context.Context, cmd C) error {

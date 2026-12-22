@@ -1951,12 +1951,13 @@ const file_urdrtest_v1_account_proto_rawDesc = "" +
 	"account_id\x18\x01 \x01(\tR\taccountId\x12\x16\n" +
 	"\x06amount\x18\x02 \x01(\x03R\x06amount\"\x19\n" +
 	"\aReceipt\x12\x0e\n" +
-	"\x02id\x18\x01 \x01(\tR\x02id\"\xef\x01\n" +
+	"\x02id\x18\x01 \x01(\tR\x02id\"\xf8\x01\n" +
 	"\fAccountEvent\x12-\n" +
 	"\x06opened\x18\x01 \x01(\v2\x13.urdrtest.v1.OpenedH\x00R\x06opened\x126\n" +
 	"\tdeposited\x18\x02 \x01(\v2\x16.urdrtest.v1.DepositedH\x00R\tdeposited\x126\n" +
 	"\twithdrawn\x18\x03 \x01(\v2\x16.urdrtest.v1.WithdrawnH\x00R\twithdrawn\x121\n" +
-	"\bmoney_in\x18\x04 \x01(\v2\x14.urdrtest.v1.MoneyInH\x00R\amoneyIn:\x04\xb8\xe1\x18\x01B\a\n" +
+	"\bmoney_in\x18\x04 \x01(\v2\x14.urdrtest.v1.MoneyInH\x00R\amoneyIn:\r\xba\xe1\x18\t\n" +
+	"\aaccountB\a\n" +
 	"\x05event\"\x1e\n" +
 	"\x06Opened\x12\x14\n" +
 	"\x05email\x18\x01 \x01(\tR\x05email\"#\n" +
@@ -1965,23 +1966,19 @@ const file_urdrtest_v1_account_proto_rawDesc = "" +
 	"\tWithdrawn\x12\x16\n" +
 	"\x06amount\x18\x01 \x01(\x03R\x06amount\"\x1f\n" +
 	"\aMoneyIn\x12\x14\n" +
-	"\x05cents\x18\x01 \x01(\x03R\x05cents2\xf4\x04\n" +
-	"\x0eAccountService\x12[\n" +
-	"\x04Open\x12\x18.urdrtest.v1.OpenRequest\x1a\x19.urdrtest.v1.OpenResponse\"\x1e\xb2\xe1\x18\x1a\n" +
+	"\x05cents\x18\x01 \x01(\x03R\x05cents2\xb2\x04\n" +
+	"\x0eAccountService\x12O\n" +
+	"\x04Open\x12\x18.urdrtest.v1.OpenRequest\x1a\x19.urdrtest.v1.OpenResponse\"\x12\xb2\xe1\x18\x0e\n" +
 	"\n" +
-	"account_id\x12\n" +
-	"command_id0\x01\x12b\n" +
-	"\aDeposit\x12\x1b.urdrtest.v1.DepositRequest\x1a\x1c.urdrtest.v1.DepositResponse\"\x1c\xb2\xe1\x18\x18\n" +
+	"account_id0\x01\x12V\n" +
+	"\aDeposit\x12\x1b.urdrtest.v1.DepositRequest\x1a\x1c.urdrtest.v1.DepositResponse\"\x10\xb2\xe1\x18\f\n" +
 	"\n" +
-	"account_id\x12\n" +
-	"command_id\x12w\n" +
-	"\bWithdraw\x12\x1c.urdrtest.v1.WithdrawRequest\x1a\x1d.urdrtest.v1.WithdrawResponse\".\xb2\xe1\x18*\n" +
+	"account_id\x12Y\n" +
+	"\bWithdraw\x12\x1c.urdrtest.v1.WithdrawRequest\x1a\x1d.urdrtest.v1.WithdrawResponse\"\x10\xb2\xe1\x18\f\n" +
 	"\n" +
-	"account_id\x12\n" +
-	"command_id:\x10expected_version\x12k\n" +
-	"\bTransfer\x12\x1c.urdrtest.v1.TransferRequest\x1a\x1d.urdrtest.v1.TransferResponse\"\"\xb2\xe1\x18\x1e\n" +
-	"\afrom_id\x12\n" +
-	"command_id0\x01B\x05to_id\x12_\n" +
+	"account_id\x12_\n" +
+	"\bTransfer\x12\x1c.urdrtest.v1.TransferRequest\x1a\x1d.urdrtest.v1.TransferResponse\"\x16\xb2\xe1\x18\x12\n" +
+	"\afrom_id0\x01B\x05to_id\x12_\n" +
 	"\n" +
 	"GetAccount\x12\x1e.urdrtest.v1.GetAccountRequest\x1a\x1f.urdrtest.v1.GetAccountResponse\"\x10\xc2\xe1\x18\f\n" +
 	"\n" +

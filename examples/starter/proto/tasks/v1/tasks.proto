@@ -12,22 +12,20 @@ service TaskService {
   rpc CreateTask(CreateTaskRequest) returns (CreateTaskResponse) {
     option (urdr.v1.command) = {
       stream_id: "task_id"
-      command_id: "command_id"
       new_id: true
+      stream: STREAM_MUST_NOT_EXIST
     };
   }
   rpc RenameTask(RenameTaskRequest) returns (RenameTaskResponse) {
     option (urdr.v1.command) = {
       stream_id: "task_id"
-      command_id: "command_id"
-      expected_version: "expected_version"
+      stream: STREAM_MUST_EXIST
     };
   }
   rpc CompleteTask(CompleteTaskRequest) returns (CompleteTaskResponse) {
     option (urdr.v1.command) = {
       stream_id: "task_id"
-      command_id: "command_id"
-      expected_version: "expected_version"
+      stream: STREAM_MUST_EXIST
     };
   }
   // Reads a task from its events: current once a command on it returned.
@@ -129,7 +127,7 @@ message ListTasksResponse {
 
 // A task's events.
 message TaskEvent {
-  option (urdr.v1.events) = true;
+  option (urdr.v1.events) = {stream_type: "task"};
 
   oneof event {
     Created created = 1;

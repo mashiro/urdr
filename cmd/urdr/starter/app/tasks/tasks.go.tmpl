@@ -20,16 +20,14 @@ import (
 
 // Task is a task's state, folded from its events.
 type Task struct {
-	Created bool
-	Title   string
-	Done    bool
+	Title string
+	Done  bool
 }
 
 // Apply folds one event into the state.
 func (t Task) Apply(e *tasksv1.TaskEvent) Task {
 	switch e.WhichEvent() {
 	case tasksv1.TaskEvent_Created_case:
-		t.Created = true
 		t.Title = e.GetCreated().GetTitle()
 	case tasksv1.TaskEvent_Renamed_case:
 		t.Title = e.GetRenamed().GetTitle()
@@ -39,19 +37,14 @@ func (t Task) Apply(e *tasksv1.TaskEvent) Task {
 	return t
 }
 
-// Create creates the task unless it already exists.
+// Create creates the task. The handlers do not check whether the task
+// exists: each command's stream option in the proto does.
 func (t Task) Create(_ context.Context, cmd *tasksv1.CreateTaskRequest) ([]*tasksv1.TaskEvent, error) {
-	if t.Created {
-		return nil, connect.Errorf(connect.CodeAlreadyExists, "the task exists")
-	}
 	return urdr.Events(tasksv1.Created_builder{Title: cmd.GetTitle()}.TaskEvent()), nil
 }
 
 // Rename renames the task, unless it is done.
 func (t Task) Rename(_ context.Context, cmd *tasksv1.RenameTaskRequest) ([]*tasksv1.TaskEvent, error) {
-	if !t.Created {
-		return nil, connect.NewError(connect.CodeNotFound, "no such task")
-	}
 	if t.Done {
 		return nil, connect.Errorf(connect.CodeFailedPrecondition, "the task is done")
 	}
@@ -63,9 +56,6 @@ func (t Task) Rename(_ context.Context, cmd *tasksv1.RenameTaskRequest) ([]*task
 
 // Complete marks the task done; completing it again changes nothing.
 func (t Task) Complete(_ context.Context, _ *tasksv1.CompleteTaskRequest) ([]*tasksv1.TaskEvent, error) {
-	if !t.Created {
-		return nil, connect.NewError(connect.CodeNotFound, "no such task")
-	}
 	if t.Done {
 		return nil, nil
 	}
@@ -74,9 +64,6 @@ func (t Task) Complete(_ context.Context, _ *tasksv1.CompleteTaskRequest) ([]*ta
 
 // Get answers GetTask from the task's state.
 func (t Task) Get(_ context.Context, req *tasksv1.GetTaskRequest) (*tasksv1.GetTaskResponse, error) {
-	if !t.Created {
-		return nil, connect.NewError(connect.CodeNotFound, "no such task")
-	}
 	return tasksv1.GetTaskResponse_builder{Task: projectTask(req.GetTaskId(), t)}.Build(), nil
 }
 
@@ -99,7 +86,7 @@ var _ tasksv1connect.TaskServiceHandler = (*Server)(nil)
 // New registers the application and describes its servers.
 func New(s urdr.Cell, opts ...urdr.Option) (*urdr.App, run.Server) {
 	app := urdr.New(s, opts...)
-	tasks := urdr.NewStream[Task, *tasksv1.TaskEvent](app, "task")
+	tasks := tasksv1.NewTaskStream[Task](app)
 	// A reactor runs side effects in the background, at least once per
 	// event: here it only logs, where an application would send a mail or
 	// call another service, passing the key for it to drop repeats.
@@ -142,9 +129,7 @@ func (s *Server) ListTasks(ctx context.Context, req *tasksv1.ListTasksRequest) (
 		}
 		var rows []*tasksv1.Task
 		for _, id := range slices.Sorted(maps.Keys(states)) {
-			if states[id].Created {
-				rows = append(rows, projectTask(id, states[id]))
-			}
+			rows = append(rows, projectTask(id, states[id]))
 			if len(rows) == limit {
 				break
 			}
@@ -161,11 +146,11 @@ func (s *Server) ListTasks(ctx context.Context, req *tasksv1.ListTasksRequest) (
 func (s *Server) GetTasks(ctx context.Context, req *tasksv1.GetTasksRequest) (*tasksv1.GetTasksResponse, error) {
 	tasks := map[string]*tasksv1.Task{}
 	for _, id := range req.GetTaskIds() {
-		state, _, err := s.Tasks.StateAt(ctx, id, 0)
+		state, version, err := s.Tasks.State(ctx, id)
 		if err != nil {
 			return nil, err
 		}
-		if state.Created {
+		if version > 0 {
 			tasks[id] = projectTask(id, state)
 		}
 	}

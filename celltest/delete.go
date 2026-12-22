@@ -22,7 +22,7 @@ func cellDelete(t *testing.T, c urdr.Cell) {
 			t.Error(err)
 		}
 	}()
-	cart := urdr.NewStream[loadcart.State, *load.CartEvent](app, "cart")
+	cart := load.NewCartStream[loadcart.State](app)
 	cart.SnapshotEvery(1, "v1")
 	cart.SnapshotWith(loadcart.Encode, loadcart.Decode)
 	owner := urdr.NewUnique(app, "sku")

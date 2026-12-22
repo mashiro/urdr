@@ -10,15 +10,11 @@ service LoadService {
   rpc CreateCart(CreateCartRequest) returns (CreateCartResponse) {
     option (urdr.v1.command) = {
       stream_id: "cart_id"
-      command_id: "command_id"
       new_id: true
     };
   }
   rpc AddItem(AddItemRequest) returns (AddItemResponse) {
-    option (urdr.v1.command) = {
-      stream_id: "cart_id"
-      command_id: "command_id"
-    };
+    option (urdr.v1.command) = {stream_id: "cart_id"};
   }
   rpc GetCart(GetCartRequest) returns (GetCartResponse) {
     option (urdr.v1.query) = {stream_id: "cart_id"};
@@ -53,7 +49,7 @@ message AddItemResponse {
 }
 
 message CartEvent {
-  option (urdr.v1.events) = true;
+  option (urdr.v1.events) = {stream_type: "cart"};
   oneof event {
     Created created = 1;
     ItemAdded item_added = 2;

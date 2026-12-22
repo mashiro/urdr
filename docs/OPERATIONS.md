@@ -110,6 +110,7 @@ is not recorded.
 | What happened | The client gets | Recorded under the id |
 | --- | --- | --- |
 | Handler returned a decision code such as `InvalidArgument` | Its structured rejection | Yes |
+| The stream is not as the command requires (`WithExistingStream`, `WithNewStream`) | `NotFound` or `AlreadyExists` | Yes |
 | A loader failed before deciding | Its error | No |
 | `urdr.Unique` claim collision | `AlreadyExists` | No |
 | A stream of the command was deleted | `FailedPrecondition` | No |

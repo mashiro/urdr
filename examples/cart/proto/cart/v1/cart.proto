@@ -10,22 +10,15 @@ service CartService {
   rpc CreateCart(CreateCartRequest) returns (CreateCartResponse) {
     option (urdr.v1.command) = {
       stream_id: "cart_id"
-      command_id: "command_id"
       new_id: true
+      stream: STREAM_MUST_NOT_EXIST
     };
   }
   rpc AddItem(AddItemRequest) returns (AddItemResponse) {
-    option (urdr.v1.command) = {
-      stream_id: "cart_id"
-      command_id: "command_id"
-    };
+    option (urdr.v1.command) = {stream_id: "cart_id"};
   }
   rpc RemoveItem(RemoveItemRequest) returns (RemoveItemResponse) {
-    option (urdr.v1.command) = {
-      stream_id: "cart_id"
-      command_id: "command_id"
-      expected_version: "expected_version"
-    };
+    option (urdr.v1.command) = {stream_id: "cart_id"};
   }
   // Reads the cart's state: current once a command on it returned.
   rpc GetCart(GetCartRequest) returns (GetCartResponse) {
@@ -89,7 +82,7 @@ message RemoveItemResponse {
 }
 
 message CartEvent {
-  option (urdr.v1.events) = true;
+  option (urdr.v1.events) = {stream_type: "cart"};
 
   oneof event {
     ItemAdded item_added = 1;

@@ -559,3 +559,125 @@ func TestRepeatedResponseTokenIsIgnoredOnlyWhenImplicit(t *testing.T) {
 		}
 	}
 }
+
+// The request fields command_id and expected_version need no option.
+func TestRequestFieldsAreFoundByName(t *testing.T) {
+	out, err := run(t, func(f *descriptorpb.FileDescriptorProto) {
+		if o := commandOption(f, "Withdraw"); o.GetCommandId() != "" || o.GetExpectedVersion() != "" {
+			t.Fatal("the test proto names the fields")
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	code := out["internal/gen/urdrtest/v1/account.urdr.go"]
+	for _, want := range []string{
+		"urdr.WithCommandID((*WithdrawRequest).GetCommandId, (*WithdrawRequest).SetCommandId)",
+		"urdr.WithExpectedVersion((*WithdrawRequest).GetExpectedVersion)",
+		"func NewAccountServiceWithdrawRemote(",
+	} {
+		if !strings.Contains(code, want) {
+			t.Errorf("the generated code has no %q", want)
+		}
+	}
+}
+
+// A field that would silently not work is an error, unless it is the
+// stream's id.
+func TestARequestFieldFoundByNameHasItsType(t *testing.T) {
+	for _, field := range []string{"command_id", "expected_version"} {
+		_, err := run(t, func(f *descriptorpb.FileDescriptorProto) {
+			for _, d := range message(f, "WithdrawRequest").GetField() {
+				if d.GetName() == field {
+					d.Type = descriptorpb.FieldDescriptorProto_TYPE_BYTES.Enum()
+				}
+			}
+		})
+		if err == nil || !strings.Contains(err.Error(), "WithdrawRequest."+field+" is not a") {
+			t.Errorf("%s: err = %v, want one about its type", field, err)
+		}
+	}
+	out, err := run(t, func(f *descriptorpb.FileDescriptorProto) {
+		commandOption(f, "Deposit").SetStreamId("command_id")
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out["internal/gen/urdrtest/v1/account.urdr.go"], "(*DepositRequest).SetCommandId") {
+		t.Error("the stream's id is also the command's")
+	}
+}
+
+func TestACommandsStreamsMustExistOrNot(t *testing.T) {
+	out, err := run(t, func(f *descriptorpb.FileDescriptorProto) {
+		commandOption(f, "Transfer").SetStream(urdrv1.CommandOptions_STREAM_MUST_EXIST)
+		commandOption(f, "Transfer").SetSecondStream(urdrv1.CommandOptions_STREAM_MUST_NOT_EXIST)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	code := out["internal/gen/urdrtest/v1/account.urdr.go"]
+	if !strings.Contains(code, "urdr.WithExistingStream[*TransferRequest], urdr.WithNewSecondStream[*TransferRequest]}, urdrOpts...)") {
+		t.Error("Transfer does not require its streams")
+	}
+	if strings.Contains(code, "urdr.WithExistingStream[*DepositRequest]") {
+		t.Error("Deposit requires a stream its option does not")
+	}
+	_, err = run(t, func(f *descriptorpb.FileDescriptorProto) {
+		commandOption(f, "Deposit").SetSecondStream(urdrv1.CommandOptions_STREAM_MUST_EXIST)
+	})
+	if err == nil || !strings.Contains(err.Error(), "second_stream needs a second_stream_id") {
+		t.Errorf("err = %v, want one about the missing second stream", err)
+	}
+	_, err = run(t, func(f *descriptorpb.FileDescriptorProto) {
+		commandOption(f, "Deposit").SetStream(9)
+	})
+	if err == nil || !strings.Contains(err.Error(), "stream: unknown value") {
+		t.Errorf("err = %v, want one about the unknown value", err)
+	}
+}
+
+func eventsOption(f *descriptorpb.FileDescriptorProto, name string) *urdrv1.EventsOptions {
+	return proto.GetExtension(message(f, name).GetOptions(), urdrv1.E_Events).(*urdrv1.EventsOptions)
+}
+
+func TestTheStreamTypeIsRegisteredByName(t *testing.T) {
+	out, err := run(t, func(*descriptorpb.FileDescriptorProto) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	code := out["internal/gen/urdrtest/v1/account.urdr.go"]
+	for _, want := range []string{
+		`const AccountStreamType = "account"`,
+		`= "account.money_in"`,
+		"func NewAccountStream[S urdr.State[S, *AccountEvent]](urdrApp *urdr.App) *urdr.Stream[S, *AccountEvent] {",
+		"return urdr.NewStream[S, *AccountEvent](urdrApp, AccountStreamType)",
+	} {
+		if !strings.Contains(code, want) {
+			t.Errorf("the generated code has no %q", want)
+		}
+	}
+	// Without a stream type, only the wrapping methods are written.
+	out, err = run(t, func(f *descriptorpb.FileDescriptorProto) { eventsOption(f, "AccountEvent").SetStreamType("") })
+	if err != nil {
+		t.Fatal(err)
+	}
+	code = out["internal/gen/urdrtest/v1/account.urdr.go"]
+	if strings.Contains(code, "AccountStream") || !strings.Contains(code, "func (b Opened_builder) AccountEvent()") {
+		t.Error("a union without a stream type has one, or has no wrapping methods")
+	}
+	_, err = run(t, func(f *descriptorpb.FileDescriptorProto) {
+		eventsOption(f, "AccountEvent").SetStreamType("a\x00b")
+	})
+	if err == nil || !strings.Contains(err.Error(), "invalid stream_type") {
+		t.Errorf("err = %v, want one about the stream type", err)
+	}
+	_, err = run(t, func(f *descriptorpb.FileDescriptorProto) {
+		same := proto.Clone(message(f, "AccountEvent")).(*descriptorpb.DescriptorProto)
+		same.Name = proto.String("Account")
+		f.MessageType = append(f.MessageType, same)
+	})
+	if err == nil || !strings.Contains(err.Error(), "both stream types take the Go name Account") {
+		t.Errorf("err = %v, want one about the shared name", err)
+	}
+}

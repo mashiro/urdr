@@ -1,10 +1,15 @@
 // Command protoc-gen-urdr writes the line urdr asks for each command RPC,
 // and the methods that serve them. Mark a command RPC with its stream id
-// field (and its command id field, if any):
+// field:
 //
 //	rpc AddItem(AddItemRequest) returns (AddItemResponse) {
-//	  option (urdr.v1.command) = {stream_id: "cart_id", command_id: "command_id"};
+//	  option (urdr.v1.command) = {stream_id: "cart_id"};
 //	}
+//
+// A request's fields named command_id (string) and expected_version (uint64)
+// are the command's without the option naming them. Its stream and
+// second_stream say whether the stream must have events or none
+// (urdr.WithExistingStream, urdr.WithNewStream).
 //
 // Retrying a command uses the same ordered stream IDs and command ID.
 //
@@ -31,10 +36,13 @@
 // and <Service>Commands, a struct of handlers whose methods serve the
 // command RPCs, to embed in the service's implementation beside its
 // queries, with Bind<Service>Commands filling it from the commands when
-// each has a Respond<Service><RPC>. For a message marked (urdr.v1.events) = true, a
+// each has a Respond<Service><RPC>. For a message marked (urdr.v1.events), a
 // stream type's event union, it writes on each event and its builder a
 // method named after the union wrapping the event in it, e.g.
-// ItemAdded_builder{...}.CartEvent(); an event whose message is in another
+// ItemAdded_builder{...}.CartEvent(), and, when the mark names a
+// stream_type, New<Stream>Stream registering it, <Stream>StreamType and each
+// event's name as <Union>_<Event>_name, <Stream> being the union's name
+// without its ending "Event"; an event whose message is in another
 // Go package gets none, as Go adds methods only in a type's own package. It
 // writes code for the Opaque API: pass it default_api_level=API_OPAQUE too. For every service, with commands or not, it writes
 // Serve<Service>(implementation) in the service's Connect package
@@ -76,6 +84,7 @@ import (
 	"google.golang.org/protobuf/types/pluginpb"
 
 	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/internal/cellatomic"
 )
 
 const (
@@ -121,6 +130,23 @@ type command struct {
 	id, secondID *protogen.Field
 	// newID is whether a request naming no stream id creates a stream.
 	newID bool
+	// stream and secondStream name the urdr options for what the command
+	// requires of its streams, or are empty.
+	stream, secondStream string
+}
+
+// requirement returns the name of the urdr option for what the proto option
+// requires of a stream, which it calls suffix.
+func requirement(r urdrv1.CommandOptions_Stream, suffix string) (string, error) {
+	switch r {
+	case urdrv1.CommandOptions_STREAM_UNSPECIFIED:
+		return "", nil
+	case urdrv1.CommandOptions_STREAM_MUST_EXIST:
+		return "WithExisting" + suffix, nil
+	case urdrv1.CommandOptions_STREAM_MUST_NOT_EXIST:
+		return "WithNew" + suffix, nil
+	}
+	return "", fmt.Errorf("unknown value %v", r)
 }
 
 func commandsOf(s *protogen.Service) ([]command, error) {
@@ -150,15 +176,20 @@ func commandsOf(s *protogen.Service) ([]command, error) {
 				return nil, fmt.Errorf("%s: stream_id and second_stream_id are in the same oneof", m.Desc.FullName())
 			}
 		}
-		if o.GetCommandId() != "" {
-			if c.commandID, err = scalarField(m.Input, o.GetCommandId(), protoreflect.StringKind); err != nil {
-				return nil, fmt.Errorf("%s: command_id: %w", m.Desc.FullName(), err)
-			}
+		if c.commandID, err = requestField(c, o.GetCommandId(), "command_id", protoreflect.StringKind); err != nil {
+			return nil, fmt.Errorf("%s: command_id: %w", m.Desc.FullName(), err)
 		}
-		if o.GetExpectedVersion() != "" {
-			if c.expected, err = scalarField(m.Input, o.GetExpectedVersion(), protoreflect.Uint64Kind); err != nil {
-				return nil, fmt.Errorf("%s: expected_version: %w", m.Desc.FullName(), err)
-			}
+		if c.expected, err = requestField(c, o.GetExpectedVersion(), "expected_version", protoreflect.Uint64Kind); err != nil {
+			return nil, fmt.Errorf("%s: expected_version: %w", m.Desc.FullName(), err)
+		}
+		if c.stream, err = requirement(o.GetStream(), "Stream"); err != nil {
+			return nil, fmt.Errorf("%s: stream: %w", m.Desc.FullName(), err)
+		}
+		if c.secondStream, err = requirement(o.GetSecondStream(), "SecondStream"); err != nil {
+			return nil, fmt.Errorf("%s: second_stream: %w", m.Desc.FullName(), err)
+		}
+		if c.secondStream != "" && c.second == nil {
+			return nil, fmt.Errorf("%s: second_stream needs a second_stream_id", m.Desc.FullName())
 		}
 		if c.version, err = responseField(m.Output, o.GetVersion(), "version", protoreflect.Uint64Kind); err != nil {
 			return nil, fmt.Errorf("%s: version: %w", m.Desc.FullName(), err)
@@ -269,6 +300,22 @@ func scalarField(msg *protogen.Message, name string, kind protoreflect.Kind) (*p
 	return nil, fmt.Errorf("%s has no field %q", msg.Desc.FullName(), name)
 }
 
+// requestField returns the field of the command's request named by an option,
+// or the one named fallback when the option names none. A fallback of another
+// type is an error, not left out: the request would silently lose what the
+// field promises. One the command uses as a stream id is not a fallback.
+func requestField(c command, named, fallback string, kind protoreflect.Kind) (*protogen.Field, error) {
+	if named != "" {
+		return scalarField(c.method.Input, named, kind)
+	}
+	for _, f := range c.method.Input.Fields {
+		if string(f.Desc.Name()) == fallback && f != c.streamID && f != c.second {
+			return scalarField(c.method.Input, fallback, kind)
+		}
+	}
+	return nil, nil
+}
+
 // responseField requires an explicitly named field. A default name only
 // selects a field if it exists and has the expected scalar type.
 func responseField(msg *protogen.Message, named, fallback string, kind protoreflect.Kind) (*protogen.Field, error) {
@@ -365,8 +412,51 @@ func generate(gen *protogen.Plugin, file *protogen.File) error {
 	}
 	for _, u := range unions {
 		genUnion(g, file, u)
+		genStream(g, u)
 	}
 	return nil
+}
+
+// streamType returns the name of the stream type a union holds the events
+// of (stream_type), or empty.
+func streamType(u *protogen.Message) string {
+	return proto.GetExtension(u.Desc.Options(), urdrv1.E_Events).(*urdrv1.EventsOptions).GetStreamType()
+}
+
+// streamName is the Go name of a union's stream type: the union's without
+// its ending "Event", e.g. Cart for CartEvent.
+func streamName(u *protogen.Message) string {
+	if name := strings.TrimSuffix(u.GoIdent.GoName, "Event"); name != "" {
+		return name
+	}
+	return u.GoIdent.GoName
+}
+
+// genStream writes, for a union with a stream type, the function registering
+// it and the constants for its name and its events' names.
+func genStream(g *protogen.GeneratedFile, u *protogen.Message) {
+	typ := streamType(u)
+	if typ == "" {
+		return
+	}
+	name, union := streamName(u), g.QualifiedGoIdent(u.GoIdent)
+	g.P("// ", name, "StreamType is the stream type of the events in ", union, ".")
+	g.P("const ", name, "StreamType = ", strconv.Quote(typ))
+	g.P()
+	g.P("// The events of ", union, " by the names a subscriber asks for them with")
+	g.P("// (subscriber.Events).")
+	g.P("const (")
+	for _, f := range u.Fields {
+		g.P(f.GoIdent.GoName, "_name = ", strconv.Quote(typ+"."+string(f.Desc.Name())))
+	}
+	g.P(")")
+	g.P()
+	stream := g.QualifiedGoIdent(urdrPkg.Ident("Stream"))
+	g.P("// New", name, "Stream registers the stream type ", strconv.Quote(typ), " with the state S (urdr.NewStream).")
+	g.P("func New", name, "Stream[S ", urdrPkg.Ident("State"), "[S, *", union, "]](urdrApp *", urdrPkg.Ident("App"), ") *", stream, "[S, *", union, "] {")
+	g.P("return ", urdrPkg.Ident("NewStream"), "[S, *", union, "](urdrApp, ", name, "StreamType)")
+	g.P("}")
+	g.P()
 }
 
 // unionsOf returns the file's messages marked (urdr.v1.events), checking
@@ -374,6 +464,7 @@ func generate(gen *protogen.Plugin, file *protogen.File) error {
 // message of its own type.
 func unionsOf(file *protogen.File) ([]*protogen.Message, error) {
 	var unions []*protogen.Message
+	streams := map[string]*protogen.Message{}
 	var walk func([]*protogen.Message) error
 	walk = func(msgs []*protogen.Message) error {
 		for _, m := range msgs {
@@ -381,7 +472,7 @@ func unionsOf(file *protogen.File) ([]*protogen.Message, error) {
 				return err
 			}
 			opts, ok := m.Desc.Options().(*descriptorpb.MessageOptions)
-			if !ok || !proto.GetExtension(opts, urdrv1.E_Events).(bool) {
+			if !ok || !proto.HasExtension(opts, urdrv1.E_Events) {
 				continue
 			}
 			if len(m.Oneofs) != 1 || m.Oneofs[0].Desc.IsSynthetic() || len(m.Oneofs[0].Fields) != len(m.Fields) {
@@ -405,6 +496,15 @@ func unionsOf(file *protogen.File) ([]*protogen.Message, error) {
 						return fmt.Errorf("%s: wrapping method %s conflicts with %s", m.Desc.FullName(), name, conflict)
 					}
 				}
+			}
+			if typ := streamType(m); typ != "" {
+				if !cellatomic.ValidName(typ) {
+					return fmt.Errorf("%s: invalid stream_type %q", m.Desc.FullName(), typ)
+				}
+				if other := streams[streamName(m)]; other != nil {
+					return fmt.Errorf("%s and %s: both stream types take the Go name %s", other.Desc.FullName(), m.Desc.FullName(), streamName(m))
+				}
+				streams[streamName(m)] = m
 			}
 			unions = append(unions, m)
 		}
@@ -519,6 +619,14 @@ func genCommand(g *protogen.GeneratedFile, c command) {
 		}
 		parts = append(parts, "the version it expects the "+stream+" at is its "+string(c.expected.Desc.Name()))
 	}
+	for _, r := range []struct{ option, stream string }{{c.stream, "the stream"}, {c.secondStream, "the second stream"}} {
+		switch {
+		case strings.HasPrefix(r.option, "WithExisting"):
+			parts = append(parts, r.stream+" must exist")
+		case r.option != "":
+			parts = append(parts, r.stream+" must not exist")
+		}
+	}
 	idDoc := "// " + strings.Join(parts[:len(parts)-1], ", ")
 	if len(parts) > 1 {
 		idDoc += " and "
@@ -537,6 +645,11 @@ func genCommand(g *protogen.GeneratedFile, c command) {
 	}
 	if c.newID {
 		given = append(given, g.QualifiedGoIdent(urdrPkg.Ident("WithNewID"))+"[*"+req+"]("+g.QualifiedGoIdent(urdrPkg.Ident("NewID"))+")")
+	}
+	for _, name := range []string{c.stream, c.secondStream} {
+		if name != "" {
+			given = append(given, g.QualifiedGoIdent(urdrPkg.Ident(name))+"[*"+req+"]")
+		}
 	}
 	opts := "urdrOpts"
 	if len(given) > 0 {

@@ -1694,12 +1694,14 @@ const file_cart_v1_cart_proto_rawDesc = "" +
 	"\x05token\x18\x02 \x01(\tR\x05token\"D\n" +
 	"\x12RemoveItemResponse\x12\x18\n" +
 	"\aversion\x18\x01 \x01(\x04R\aversion\x12\x14\n" +
-	"\x05token\x18\x02 \x01(\tR\x05token\"\xb8\x01\n" +
+	"\x05token\x18\x02 \x01(\tR\x05token\"\xbe\x01\n" +
 	"\tCartEvent\x123\n" +
 	"\n" +
 	"item_added\x18\x01 \x01(\v2\x12.cart.v1.ItemAddedH\x00R\titemAdded\x129\n" +
 	"\fitem_removed\x18\x02 \x01(\v2\x14.cart.v1.ItemRemovedH\x00R\vitemRemoved\x12,\n" +
-	"\acreated\x18\x03 \x01(\v2\x10.cart.v1.CreatedH\x00R\acreated:\x04\xb8\xe1\x18\x01B\a\n" +
+	"\acreated\x18\x03 \x01(\v2\x10.cart.v1.CreatedH\x00R\acreated:\n" +
+	"\xba\xe1\x18\x06\n" +
+	"\x04cartB\a\n" +
 	"\x05event\"\t\n" +
 	"\aCreated\"9\n" +
 	"\tItemAdded\x12\x10\n" +
@@ -1745,19 +1747,16 @@ const file_cart_v1_cart_proto_rawDesc = "" +
 	"\n" +
 	"CartsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12*\n" +
-	"\x05value\x18\x02 \x01(\v2\x14.cart.v1.CartSummaryR\x05value:\x028\x012\xae\x05\n" +
-	"\vCartService\x12b\n" +
+	"\x05value\x18\x02 \x01(\v2\x14.cart.v1.CartSummaryR\x05value:\x028\x012\xfa\x04\n" +
+	"\vCartService\x12X\n" +
 	"\n" +
-	"CreateCart\x12\x1a.cart.v1.CreateCartRequest\x1a\x1b.cart.v1.CreateCartResponse\"\x1b\xb2\xe1\x18\x17\n" +
-	"\acart_id\x12\n" +
-	"command_id0\x01\x12W\n" +
-	"\aAddItem\x12\x17.cart.v1.AddItemRequest\x1a\x18.cart.v1.AddItemResponse\"\x19\xb2\xe1\x18\x15\n" +
-	"\acart_id\x12\n" +
-	"command_id\x12r\n" +
+	"CreateCart\x12\x1a.cart.v1.CreateCartRequest\x1a\x1b.cart.v1.CreateCartResponse\"\x11\xb2\xe1\x18\r\n" +
+	"\acart_id0\x01H\x02\x12K\n" +
+	"\aAddItem\x12\x17.cart.v1.AddItemRequest\x1a\x18.cart.v1.AddItemResponse\"\r\xb2\xe1\x18\t\n" +
+	"\acart_id\x12T\n" +
 	"\n" +
-	"RemoveItem\x12\x1a.cart.v1.RemoveItemRequest\x1a\x1b.cart.v1.RemoveItemResponse\"+\xb2\xe1\x18'\n" +
-	"\acart_id\x12\n" +
-	"command_id:\x10expected_version\x12K\n" +
+	"RemoveItem\x12\x1a.cart.v1.RemoveItemRequest\x1a\x1b.cart.v1.RemoveItemResponse\"\r\xb2\xe1\x18\t\n" +
+	"\acart_id\x12K\n" +
 	"\aGetCart\x12\x17.cart.v1.GetCartRequest\x1a\x18.cart.v1.GetCartResponse\"\r\xc2\xe1\x18\t\n" +
 	"\acart_id\x12B\n" +
 	"\tGetTotals\x12\x19.cart.v1.GetTotalsRequest\x1a\x1a.cart.v1.GetTotalsResponse\x12X\n" +

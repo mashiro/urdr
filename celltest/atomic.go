@@ -42,7 +42,7 @@ func cellAtomic(t *testing.T, c urdr.Cell) {
 			t.Error(err)
 		}
 	})
-	cart := urdr.NewStream[loadcart.State, *load.CartEvent](app, "cart")
+	cart := load.NewCartStream[loadcart.State](app)
 	cart.SnapshotEvery(1, "cart-v1")
 	cart.SnapshotWith(loadcart.Encode, loadcart.Decode)
 	calls, loads := 0, 0
@@ -123,7 +123,7 @@ func cellClaims(t *testing.T, c urdr.Cell) {
 			t.Error(err)
 		}
 	})
-	cart := urdr.NewStream[loadcart.State, *load.CartEvent](app, "cart")
+	cart := load.NewCartStream[loadcart.State](app)
 	owner := urdr.NewUnique(app, "sku")
 	urdr.ClaimUnique(owner, cart, func(e urdr.Envelope[*load.CartEvent], tx *urdr.UniqueTx) {
 		item := e.Event.GetItemAdded()
@@ -436,7 +436,7 @@ func cellManyClaims(t *testing.T, c urdr.Cell) {
 	change("two", "sku", nil, nil, true)
 	worker := &sweepProbe{Cell: c, idle: make(chan int, 1)}
 	app := urdr.New(worker)
-	urdr.NewStream[loadcart.State, *load.CartEvent](app, "cart")
+	load.NewCartStream[loadcart.State](app)
 	urdr.NewUnique(app, "sku")
 	t.Cleanup(func() {
 		if err := app.Close(); err != nil {

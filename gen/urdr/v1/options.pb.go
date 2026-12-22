@@ -21,6 +21,116 @@ const (
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
 
+// What a command requires of a stream before its handler runs.
+type CommandOptions_Stream int32
+
+const (
+	// Nothing: the handler runs either way.
+	CommandOptions_STREAM_UNSPECIFIED CommandOptions_Stream = 0
+	// The stream has events; NotFound otherwise.
+	CommandOptions_STREAM_MUST_EXIST CommandOptions_Stream = 1
+	// The stream has no events; AlreadyExists otherwise.
+	CommandOptions_STREAM_MUST_NOT_EXIST CommandOptions_Stream = 2
+)
+
+// Enum value maps for CommandOptions_Stream.
+var (
+	CommandOptions_Stream_name = map[int32]string{
+		0: "STREAM_UNSPECIFIED",
+		1: "STREAM_MUST_EXIST",
+		2: "STREAM_MUST_NOT_EXIST",
+	}
+	CommandOptions_Stream_value = map[string]int32{
+		"STREAM_UNSPECIFIED":    0,
+		"STREAM_MUST_EXIST":     1,
+		"STREAM_MUST_NOT_EXIST": 2,
+	}
+)
+
+func (x CommandOptions_Stream) Enum() *CommandOptions_Stream {
+	p := new(CommandOptions_Stream)
+	*p = x
+	return p
+}
+
+func (x CommandOptions_Stream) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (CommandOptions_Stream) Descriptor() protoreflect.EnumDescriptor {
+	return file_urdr_v1_options_proto_enumTypes[0].Descriptor()
+}
+
+func (CommandOptions_Stream) Type() protoreflect.EnumType {
+	return &file_urdr_v1_options_proto_enumTypes[0]
+}
+
+func (x CommandOptions_Stream) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// How protoc-gen-urdr writes an event union.
+type EventsOptions struct {
+	state                 protoimpl.MessageState `protogen:"opaque.v1"`
+	xxx_hidden_StreamType string                 `protobuf:"bytes,1,opt,name=stream_type,json=streamType,proto3"`
+	unknownFields         protoimpl.UnknownFields
+	sizeCache             protoimpl.SizeCache
+}
+
+func (x *EventsOptions) Reset() {
+	*x = EventsOptions{}
+	mi := &file_urdr_v1_options_proto_msgTypes[0]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *EventsOptions) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*EventsOptions) ProtoMessage() {}
+
+func (x *EventsOptions) ProtoReflect() protoreflect.Message {
+	mi := &file_urdr_v1_options_proto_msgTypes[0]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+func (x *EventsOptions) GetStreamType() string {
+	if x != nil {
+		return x.xxx_hidden_StreamType
+	}
+	return ""
+}
+
+func (x *EventsOptions) SetStreamType(v string) {
+	x.xxx_hidden_StreamType = v
+}
+
+type EventsOptions_builder struct {
+	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
+
+	// The stream type's name in the event log, e.g. "cart". It is part of
+	// every stored event, so it never changes. protoc-gen-urdr writes a
+	// function registering the stream type (urdr.NewStream) and constants for
+	// its name and its events' names. Empty writes none.
+	StreamType string
+}
+
+func (b0 EventsOptions_builder) Build() *EventsOptions {
+	m0 := &EventsOptions{}
+	b, x := &b0, m0
+	_, _ = b, x
+	x.xxx_hidden_StreamType = b.StreamType
+	return m0
+}
+
 // How protoc-gen-urdr binds a command RPC.
 type CommandOptions struct {
 	state                      protoimpl.MessageState `protogen:"opaque.v1"`
@@ -32,13 +142,15 @@ type CommandOptions struct {
 	xxx_hidden_NewId           bool                   `protobuf:"varint,6,opt,name=new_id,json=newId,proto3"`
 	xxx_hidden_ExpectedVersion string                 `protobuf:"bytes,7,opt,name=expected_version,json=expectedVersion,proto3"`
 	xxx_hidden_SecondStreamId  string                 `protobuf:"bytes,8,opt,name=second_stream_id,json=secondStreamId,proto3"`
+	xxx_hidden_Stream          CommandOptions_Stream  `protobuf:"varint,9,opt,name=stream,proto3,enum=urdr.v1.CommandOptions_Stream"`
+	xxx_hidden_SecondStream    CommandOptions_Stream  `protobuf:"varint,10,opt,name=second_stream,json=secondStream,proto3,enum=urdr.v1.CommandOptions_Stream"`
 	unknownFields              protoimpl.UnknownFields
 	sizeCache                  protoimpl.SizeCache
 }
 
 func (x *CommandOptions) Reset() {
 	*x = CommandOptions{}
-	mi := &file_urdr_v1_options_proto_msgTypes[0]
+	mi := &file_urdr_v1_options_proto_msgTypes[1]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -50,7 +162,7 @@ func (x *CommandOptions) String() string {
 func (*CommandOptions) ProtoMessage() {}
 
 func (x *CommandOptions) ProtoReflect() protoreflect.Message {
-	mi := &file_urdr_v1_options_proto_msgTypes[0]
+	mi := &file_urdr_v1_options_proto_msgTypes[1]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -117,6 +229,20 @@ func (x *CommandOptions) GetSecondStreamId() string {
 	return ""
 }
 
+func (x *CommandOptions) GetStream() CommandOptions_Stream {
+	if x != nil {
+		return x.xxx_hidden_Stream
+	}
+	return CommandOptions_STREAM_UNSPECIFIED
+}
+
+func (x *CommandOptions) GetSecondStream() CommandOptions_Stream {
+	if x != nil {
+		return x.xxx_hidden_SecondStream
+	}
+	return CommandOptions_STREAM_UNSPECIFIED
+}
+
 func (x *CommandOptions) SetStreamId(v string) {
 	x.xxx_hidden_StreamId = v
 }
@@ -149,12 +275,21 @@ func (x *CommandOptions) SetSecondStreamId(v string) {
 	x.xxx_hidden_SecondStreamId = v
 }
 
+func (x *CommandOptions) SetStream(v CommandOptions_Stream) {
+	x.xxx_hidden_Stream = v
+}
+
+func (x *CommandOptions) SetSecondStream(v CommandOptions_Stream) {
+	x.xxx_hidden_SecondStream = v
+}
+
 type CommandOptions_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
 	// The request's field naming the stream id, e.g. "cart_id".
 	StreamId string
-	// The request's field holding the command id, if it has one.
+	// The request's string field holding the command id ("command_id" when the
+	// request has one), which a repeated request gets its first outcome by.
 	CommandId string
 	// The response's uint64 field for the stream's version after the command
 	// ("version" when the response has one).
@@ -169,11 +304,16 @@ type CommandOptions_builder struct {
 	// Whether an empty stream id creates a stream with a new id (urdr.WithNewID).
 	NewId bool
 	// The request's uint64 field holding the version the client expects the
-	// stream at (urdr.WithExpectedVersion); 0 sets no expectation.
+	// stream at ("expected_version" when the request has one), for
+	// urdr.WithExpectedVersion; 0 sets no expectation.
 	ExpectedVersion string
 	// The request's string field naming a second stream, for a command
 	// deciding on two streams in one transaction (urdr.NewCommand2).
 	SecondStreamId string
+	// Whether the stream must have events, or none, when the command decides.
+	Stream CommandOptions_Stream
+	// As stream, for the second stream.
+	SecondStream CommandOptions_Stream
 }
 
 func (b0 CommandOptions_builder) Build() *CommandOptions {
@@ -188,6 +328,8 @@ func (b0 CommandOptions_builder) Build() *CommandOptions {
 	x.xxx_hidden_NewId = b.NewId
 	x.xxx_hidden_ExpectedVersion = b.ExpectedVersion
 	x.xxx_hidden_SecondStreamId = b.SecondStreamId
+	x.xxx_hidden_Stream = b.Stream
+	x.xxx_hidden_SecondStream = b.SecondStream
 	return m0
 }
 
@@ -205,7 +347,7 @@ type QueryOptions struct {
 
 func (x *QueryOptions) Reset() {
 	*x = QueryOptions{}
-	mi := &file_urdr_v1_options_proto_msgTypes[1]
+	mi := &file_urdr_v1_options_proto_msgTypes[2]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -217,7 +359,7 @@ func (x *QueryOptions) String() string {
 func (*QueryOptions) ProtoMessage() {}
 
 func (x *QueryOptions) ProtoReflect() protoreflect.Message {
-	mi := &file_urdr_v1_options_proto_msgTypes[1]
+	mi := &file_urdr_v1_options_proto_msgTypes[2]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -304,10 +446,10 @@ var file_urdr_v1_options_proto_extTypes = []protoimpl.ExtensionInfo{
 	},
 	{
 		ExtendedType:  (*descriptorpb.MessageOptions)(nil),
-		ExtensionType: (*bool)(nil),
+		ExtensionType: (*EventsOptions)(nil),
 		Field:         50711,
 		Name:          "urdr.v1.events",
-		Tag:           "varint,50711,opt,name=events",
+		Tag:           "bytes,50711,opt,name=events",
 		Filename:      "urdr/v1/options.proto",
 	},
 }
@@ -328,9 +470,9 @@ var (
 var (
 	// Marks a message as a stream type's event union (one oneof holding every
 	// event), for protoc-gen-urdr to write a method on each event wrapping it
-	// in the union.
+	// in the union, and what stream_type adds.
 	//
-	// optional bool events = 50711;
+	// optional urdr.v1.EventsOptions events = 50711;
 	E_Events = &file_urdr_v1_options_proto_extTypes[2]
 )
 
@@ -338,7 +480,10 @@ var File_urdr_v1_options_proto protoreflect.FileDescriptor
 
 const file_urdr_v1_options_proto_rawDesc = "" +
 	"\n" +
-	"\x15urdr/v1/options.proto\x12\aurdr.v1\x1a google/protobuf/descriptor.proto\"\xf8\x01\n" +
+	"\x15urdr/v1/options.proto\x12\aurdr.v1\x1a google/protobuf/descriptor.proto\"0\n" +
+	"\rEventsOptions\x12\x1f\n" +
+	"\vstream_type\x18\x01 \x01(\tR\n" +
+	"streamType\"\xc9\x03\n" +
 	"\x0eCommandOptions\x12\x1b\n" +
 	"\tstream_id\x18\x01 \x01(\tR\bstreamId\x12\x1d\n" +
 	"\n" +
@@ -348,34 +493,47 @@ const file_urdr_v1_options_proto_rawDesc = "" +
 	"\x02id\x18\x05 \x01(\tR\x02id\x12\x15\n" +
 	"\x06new_id\x18\x06 \x01(\bR\x05newId\x12)\n" +
 	"\x10expected_version\x18\a \x01(\tR\x0fexpectedVersion\x12(\n" +
-	"\x10second_stream_id\x18\b \x01(\tR\x0esecondStreamId\"[\n" +
+	"\x10second_stream_id\x18\b \x01(\tR\x0esecondStreamId\x126\n" +
+	"\x06stream\x18\t \x01(\x0e2\x1e.urdr.v1.CommandOptions.StreamR\x06stream\x12C\n" +
+	"\rsecond_stream\x18\n" +
+	" \x01(\x0e2\x1e.urdr.v1.CommandOptions.StreamR\fsecondStream\"R\n" +
+	"\x06Stream\x12\x16\n" +
+	"\x12STREAM_UNSPECIFIED\x10\x00\x12\x15\n" +
+	"\x11STREAM_MUST_EXIST\x10\x01\x12\x19\n" +
+	"\x15STREAM_MUST_NOT_EXIST\x10\x02\"[\n" +
 	"\fQueryOptions\x12\x1b\n" +
 	"\tstream_id\x18\x01 \x01(\tR\bstreamId\x12\x14\n" +
 	"\x05after\x18\x02 \x01(\tR\x05after\x12\x18\n" +
 	"\aversion\x18\x03 \x01(\tR\aversion:S\n" +
 	"\acommand\x12\x1e.google.protobuf.MethodOptions\x18\x96\x8c\x03 \x01(\v2\x17.urdr.v1.CommandOptionsR\acommand:M\n" +
-	"\x05query\x12\x1e.google.protobuf.MethodOptions\x18\x98\x8c\x03 \x01(\v2\x15.urdr.v1.QueryOptionsR\x05query:9\n" +
-	"\x06events\x12\x1f.google.protobuf.MessageOptions\x18\x97\x8c\x03 \x01(\bR\x06eventsB\x84\x01\n" +
+	"\x05query\x12\x1e.google.protobuf.MethodOptions\x18\x98\x8c\x03 \x01(\v2\x15.urdr.v1.QueryOptionsR\x05query:Q\n" +
+	"\x06events\x12\x1f.google.protobuf.MessageOptions\x18\x97\x8c\x03 \x01(\v2\x16.urdr.v1.EventsOptionsR\x06eventsB\x84\x01\n" +
 	"\vcom.urdr.v1B\fOptionsProtoP\x01Z*github.com/mashiro/urdr/gen/urdr/v1;urdrv1\xa2\x02\x03UXX\xaa\x02\aUrdr.V1\xca\x02\aUrdr\\V1\xe2\x02\x13Urdr\\V1\\GPBMetadata\xea\x02\bUrdr::V1b\x06proto3"
 
-var file_urdr_v1_options_proto_msgTypes = make([]protoimpl.MessageInfo, 2)
+var file_urdr_v1_options_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
+var file_urdr_v1_options_proto_msgTypes = make([]protoimpl.MessageInfo, 3)
 var file_urdr_v1_options_proto_goTypes = []any{
-	(*CommandOptions)(nil),              // 0: urdr.v1.CommandOptions
-	(*QueryOptions)(nil),                // 1: urdr.v1.QueryOptions
-	(*descriptorpb.MethodOptions)(nil),  // 2: google.protobuf.MethodOptions
-	(*descriptorpb.MessageOptions)(nil), // 3: google.protobuf.MessageOptions
+	(CommandOptions_Stream)(0),          // 0: urdr.v1.CommandOptions.Stream
+	(*EventsOptions)(nil),               // 1: urdr.v1.EventsOptions
+	(*CommandOptions)(nil),              // 2: urdr.v1.CommandOptions
+	(*QueryOptions)(nil),                // 3: urdr.v1.QueryOptions
+	(*descriptorpb.MethodOptions)(nil),  // 4: google.protobuf.MethodOptions
+	(*descriptorpb.MessageOptions)(nil), // 5: google.protobuf.MessageOptions
 }
 var file_urdr_v1_options_proto_depIdxs = []int32{
-	2, // 0: urdr.v1.command:extendee -> google.protobuf.MethodOptions
-	2, // 1: urdr.v1.query:extendee -> google.protobuf.MethodOptions
-	3, // 2: urdr.v1.events:extendee -> google.protobuf.MessageOptions
-	0, // 3: urdr.v1.command:type_name -> urdr.v1.CommandOptions
-	1, // 4: urdr.v1.query:type_name -> urdr.v1.QueryOptions
-	5, // [5:5] is the sub-list for method output_type
-	5, // [5:5] is the sub-list for method input_type
-	3, // [3:5] is the sub-list for extension type_name
-	0, // [0:3] is the sub-list for extension extendee
-	0, // [0:0] is the sub-list for field type_name
+	0, // 0: urdr.v1.CommandOptions.stream:type_name -> urdr.v1.CommandOptions.Stream
+	0, // 1: urdr.v1.CommandOptions.second_stream:type_name -> urdr.v1.CommandOptions.Stream
+	4, // 2: urdr.v1.command:extendee -> google.protobuf.MethodOptions
+	4, // 3: urdr.v1.query:extendee -> google.protobuf.MethodOptions
+	5, // 4: urdr.v1.events:extendee -> google.protobuf.MessageOptions
+	2, // 5: urdr.v1.command:type_name -> urdr.v1.CommandOptions
+	3, // 6: urdr.v1.query:type_name -> urdr.v1.QueryOptions
+	1, // 7: urdr.v1.events:type_name -> urdr.v1.EventsOptions
+	8, // [8:8] is the sub-list for method output_type
+	8, // [8:8] is the sub-list for method input_type
+	5, // [5:8] is the sub-list for extension type_name
+	2, // [2:5] is the sub-list for extension extendee
+	0, // [0:2] is the sub-list for field type_name
 }
 
 func init() { file_urdr_v1_options_proto_init() }
@@ -388,13 +546,14 @@ func file_urdr_v1_options_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_urdr_v1_options_proto_rawDesc), len(file_urdr_v1_options_proto_rawDesc)),
-			NumEnums:      0,
-			NumMessages:   2,
+			NumEnums:      1,
+			NumMessages:   3,
 			NumExtensions: 3,
 			NumServices:   0,
 		},
 		GoTypes:           file_urdr_v1_options_proto_goTypes,
 		DependencyIndexes: file_urdr_v1_options_proto_depIdxs,
+		EnumInfos:         file_urdr_v1_options_proto_enumTypes,
 		MessageInfos:      file_urdr_v1_options_proto_msgTypes,
 		ExtensionInfos:    file_urdr_v1_options_proto_extTypes,
 	}.Build()

@@ -139,8 +139,8 @@ func TestCreateCartMakesUpAnID(t *testing.T) {
 		t.Errorf("items = %d, want 0", totals.GetItems())
 	}
 	_, err = c.CreateCart(ctx, cartv1.CreateCartRequest_builder{CartId: created.GetCartId()}.Build())
-	if connect.CodeOf(err) != connect.CodeFailedPrecondition {
-		t.Errorf("creating the cart again: %v, want failed_precondition", err)
+	if connect.CodeOf(err) != connect.CodeAlreadyExists {
+		t.Errorf("creating the cart again: %v, want already_exists", err)
 	}
 }
 

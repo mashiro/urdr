@@ -9,22 +9,14 @@ service AccountService {
   rpc Open(OpenRequest) returns (OpenResponse) {
     option (urdr.v1.command) = {
       stream_id: "account_id"
-      command_id: "command_id"
       new_id: true
     };
   }
   rpc Deposit(DepositRequest) returns (DepositResponse) {
-    option (urdr.v1.command) = {
-      stream_id: "account_id"
-      command_id: "command_id"
-    };
+    option (urdr.v1.command) = {stream_id: "account_id"};
   }
   rpc Withdraw(WithdrawRequest) returns (WithdrawResponse) {
-    option (urdr.v1.command) = {
-      stream_id: "account_id"
-      command_id: "command_id"
-      expected_version: "expected_version"
-    };
+    option (urdr.v1.command) = {stream_id: "account_id"};
   }
   // Moves money between two accounts in one transaction; to an account
   // with a new id when to_id is empty.
@@ -32,7 +24,6 @@ service AccountService {
     option (urdr.v1.command) = {
       stream_id: "from_id"
       second_stream_id: "to_id"
-      command_id: "command_id"
       new_id: true
     };
   }
@@ -155,7 +146,7 @@ message Receipt {
 }
 
 message AccountEvent {
-  option (urdr.v1.events) = true;
+  option (urdr.v1.events) = {stream_type: "account"};
 
   oneof event {
     Opened opened = 1;

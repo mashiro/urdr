@@ -520,7 +520,7 @@ const file_urdrtest_v1_naming_proto_rawDesc = "" +
 	"\aversion\x18\x01 \x01(\x04R\aversion\x12\x14\n" +
 	"\x05token\x18\x02 \x01(\tR\x05token\"N\n" +
 	"\vNamingEvent\x120\n" +
-	"\x05reset\x18\x01 \x01(\v2\x18.urdrtest.v1.NamingResetH\x00R\x05reset:\x04\xb8\xe1\x18\x01B\a\n" +
+	"\x05reset\x18\x01 \x01(\v2\x18.urdrtest.v1.NamingResetH\x00R\x05reset:\x04\xba\xe1\x18\x00B\a\n" +
 	"\x05event\"\r\n" +
 	"\vNamingReset2\x8a\x01\n" +
 	"\vUserService\x12{\n" +

@@ -260,7 +260,7 @@ func (c *Command[S, C]) executeRemote(ctx context.Context, cmd C, refs []store.S
 				return c.staleResult(ctx, refs, key, hash, ephemeral, expected, attempt, observation)
 			}
 			err = connect.Errorf(connect.CodeFailedPrecondition, "%s is at version %d, not %d", refs[0], versions[0], expected)
-		} else {
+		} else if err = c.required(refs, versions); err == nil {
 			events, next, err = c.decide(ctx, state, cmd, input)
 		}
 		var snaps []store.SnapshotWrite

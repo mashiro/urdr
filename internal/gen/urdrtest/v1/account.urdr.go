@@ -265,3 +265,20 @@ func (x *MoneyIn) AccountEvent() *AccountEvent {
 func (b MoneyIn_builder) AccountEvent() *AccountEvent {
 	return b.Build().AccountEvent()
 }
+
+// AccountStreamType is the stream type of the events in AccountEvent.
+const AccountStreamType = "account"
+
+// The events of AccountEvent by the names a subscriber asks for them with
+// (subscriber.Events).
+const (
+	AccountEvent_Opened_name    = "account.opened"
+	AccountEvent_Deposited_name = "account.deposited"
+	AccountEvent_Withdrawn_name = "account.withdrawn"
+	AccountEvent_MoneyIn_name   = "account.money_in"
+)
+
+// NewAccountStream registers the stream type "account" with the state S (urdr.NewStream).
+func NewAccountStream[S urdr.State[S, *AccountEvent]](urdrApp *urdr.App) *urdr.Stream[S, *AccountEvent] {
+	return urdr.NewStream[S, *AccountEvent](urdrApp, AccountStreamType)
+}

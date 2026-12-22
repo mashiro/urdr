@@ -18,7 +18,7 @@ import (
 func TestGeneratedCommandChecksAuthorizationOnReplay(t *testing.T) {
 	t.Parallel()
 	app := urdr.New(postgrestest.Open(t))
-	carts := urdr.NewStream[cart.Cart, *cartv1.CartEvent](app, "cart")
+	carts := cartv1.NewCartStream[cart.Cart](app)
 	add := cartv1.NewCartServiceAddItemCommand(carts, cart.Cart.AddItem,
 		urdr.WithAuthorization(func(ctx context.Context, _ *cartv1.AddItemRequest) *connect.Error {
 			if urdr.ActorFrom(ctx) != "owner" {
@@ -41,7 +41,7 @@ func TestGeneratedCommandChecksAuthorizationOnReplay(t *testing.T) {
 func TestAuthorizationPrecedesExpectedVersion(t *testing.T) {
 	t.Parallel()
 	app := urdr.New(postgrestest.Open(t))
-	carts := urdr.NewStream[cart.Cart, *cartv1.CartEvent](app, "cart")
+	carts := cartv1.NewCartStream[cart.Cart](app)
 	remove := cartv1.NewCartServiceRemoveItemCommand(carts, cart.Cart.RemoveItem,
 		urdr.WithAuthorization(func(ctx context.Context, _ *cartv1.RemoveItemRequest) *connect.Error {
 			if urdr.ActorFrom(ctx) != "owner" {

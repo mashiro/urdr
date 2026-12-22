@@ -1430,11 +1430,13 @@ const file_tasks_v1_tasks_proto_rawDesc = "" +
 	"page_token\x18\x02 \x01(\tR\tpageToken\"a\n" +
 	"\x11ListTasksResponse\x12$\n" +
 	"\x05tasks\x18\x01 \x03(\v2\x0e.tasks.v1.TaskR\x05tasks\x12&\n" +
-	"\x0fnext_page_token\x18\x02 \x01(\tR\rnextPageToken\"\xad\x01\n" +
+	"\x0fnext_page_token\x18\x02 \x01(\tR\rnextPageToken\"\xb3\x01\n" +
 	"\tTaskEvent\x12-\n" +
 	"\acreated\x18\x01 \x01(\v2\x11.tasks.v1.CreatedH\x00R\acreated\x12-\n" +
 	"\arenamed\x18\x02 \x01(\v2\x11.tasks.v1.RenamedH\x00R\arenamed\x123\n" +
-	"\tcompleted\x18\x03 \x01(\v2\x13.tasks.v1.CompletedH\x00R\tcompleted:\x04\xb8\xe1\x18\x01B\a\n" +
+	"\tcompleted\x18\x03 \x01(\v2\x13.tasks.v1.CompletedH\x00R\tcompleted:\n" +
+	"\xba\xe1\x18\x06\n" +
+	"\x04taskB\a\n" +
 	"\x05event\"\x1f\n" +
 	"\aCreated\x12\x14\n" +
 	"\x05title\x18\x01 \x01(\tR\x05title\"\x1f\n" +
@@ -1448,19 +1450,16 @@ const file_tasks_v1_tasks_proto_rawDesc = "" +
 	"\n" +
 	"TasksEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12$\n" +
-	"\x05value\x18\x02 \x01(\v2\x0e.tasks.v1.TaskR\x05value:\x028\x012\xbd\x04\n" +
-	"\vTaskService\x12d\n" +
+	"\x05value\x18\x02 \x01(\v2\x0e.tasks.v1.TaskR\x05value:\x028\x012\xfb\x03\n" +
+	"\vTaskService\x12Z\n" +
 	"\n" +
-	"CreateTask\x12\x1b.tasks.v1.CreateTaskRequest\x1a\x1c.tasks.v1.CreateTaskResponse\"\x1b\xb2\xe1\x18\x17\n" +
-	"\atask_id\x12\n" +
-	"command_id0\x01\x12t\n" +
+	"CreateTask\x12\x1b.tasks.v1.CreateTaskRequest\x1a\x1c.tasks.v1.CreateTaskResponse\"\x11\xb2\xe1\x18\r\n" +
+	"\atask_id0\x01H\x02\x12X\n" +
 	"\n" +
-	"RenameTask\x12\x1b.tasks.v1.RenameTaskRequest\x1a\x1c.tasks.v1.RenameTaskResponse\"+\xb2\xe1\x18'\n" +
-	"\atask_id\x12\n" +
-	"command_id:\x10expected_version\x12z\n" +
-	"\fCompleteTask\x12\x1d.tasks.v1.CompleteTaskRequest\x1a\x1e.tasks.v1.CompleteTaskResponse\"+\xb2\xe1\x18'\n" +
-	"\atask_id\x12\n" +
-	"command_id:\x10expected_version\x12M\n" +
+	"RenameTask\x12\x1b.tasks.v1.RenameTaskRequest\x1a\x1c.tasks.v1.RenameTaskResponse\"\x0f\xb2\xe1\x18\v\n" +
+	"\atask_idH\x01\x12^\n" +
+	"\fCompleteTask\x12\x1d.tasks.v1.CompleteTaskRequest\x1a\x1e.tasks.v1.CompleteTaskResponse\"\x0f\xb2\xe1\x18\v\n" +
+	"\atask_idH\x01\x12M\n" +
 	"\aGetTask\x12\x18.tasks.v1.GetTaskRequest\x1a\x19.tasks.v1.GetTaskResponse\"\r\xc2\xe1\x18\t\n" +
 	"\atask_id\x12D\n" +
 	"\tListTasks\x12\x1a.tasks.v1.ListTasksRequest\x1a\x1b.tasks.v1.ListTasksResponse\x12A\n" +

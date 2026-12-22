@@ -1024,11 +1024,13 @@ const file_urdrtest_load_v1_load_proto_rawDesc = "" +
 	"command_id\x18\x04 \x01(\tR\tcommandId\"A\n" +
 	"\x0fAddItemResponse\x12\x18\n" +
 	"\aversion\x18\x01 \x01(\x04R\aversion\x12\x14\n" +
-	"\x05token\x18\x02 \x01(\tR\x05token\"\x8f\x01\n" +
+	"\x05token\x18\x02 \x01(\tR\x05token\"\x95\x01\n" +
 	"\tCartEvent\x125\n" +
 	"\acreated\x18\x01 \x01(\v2\x19.urdrtest.load.v1.CreatedH\x00R\acreated\x12<\n" +
 	"\n" +
-	"item_added\x18\x02 \x01(\v2\x1b.urdrtest.load.v1.ItemAddedH\x00R\titemAdded:\x04\xb8\xe1\x18\x01B\a\n" +
+	"item_added\x18\x02 \x01(\v2\x1b.urdrtest.load.v1.ItemAddedH\x00R\titemAdded:\n" +
+	"\xba\xe1\x18\x06\n" +
+	"\x04cartB\a\n" +
 	"\x05event\"\t\n" +
 	"\aCreated\"9\n" +
 	"\tItemAdded\x12\x10\n" +
@@ -1051,15 +1053,13 @@ const file_urdrtest_load_v1_load_proto_rawDesc = "" +
 	"\x03sku\x18\x01 \x01(\tB\a\xbaH\x04r\x02\x10\x01R\x03sku\x12\x14\n" +
 	"\x05after\x18\x02 \x01(\tR\x05after\",\n" +
 	"\x14GetSkuTotalsResponse\x12\x14\n" +
-	"\x05items\x18\x01 \x01(\x03R\x05items2\x8f\x04\n" +
-	"\vLoadService\x12t\n" +
+	"\x05items\x18\x01 \x01(\x03R\x05items2\xf7\x03\n" +
+	"\vLoadService\x12h\n" +
 	"\n" +
-	"CreateCart\x12#.urdrtest.load.v1.CreateCartRequest\x1a$.urdrtest.load.v1.CreateCartResponse\"\x1b\xb2\xe1\x18\x17\n" +
-	"\acart_id\x12\n" +
-	"command_id0\x01\x12i\n" +
-	"\aAddItem\x12 .urdrtest.load.v1.AddItemRequest\x1a!.urdrtest.load.v1.AddItemResponse\"\x19\xb2\xe1\x18\x15\n" +
-	"\acart_id\x12\n" +
-	"command_id\x12]\n" +
+	"CreateCart\x12#.urdrtest.load.v1.CreateCartRequest\x1a$.urdrtest.load.v1.CreateCartResponse\"\x0f\xb2\xe1\x18\v\n" +
+	"\acart_id0\x01\x12]\n" +
+	"\aAddItem\x12 .urdrtest.load.v1.AddItemRequest\x1a!.urdrtest.load.v1.AddItemResponse\"\r\xb2\xe1\x18\t\n" +
+	"\acart_id\x12]\n" +
 	"\aGetCart\x12 .urdrtest.load.v1.GetCartRequest\x1a!.urdrtest.load.v1.GetCartResponse\"\r\xc2\xe1\x18\t\n" +
 	"\acart_id\x12T\n" +
 	"\tGetTotals\x12\".urdrtest.load.v1.GetTotalsRequest\x1a#.urdrtest.load.v1.GetTotalsResponse\x12j\n" +

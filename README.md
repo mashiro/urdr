@@ -68,7 +68,7 @@ The proto, from [examples/cart](examples/cart/proto/cart/v1/cart.proto):
 ```proto
 service CartService {
   rpc AddItem(AddItemRequest) returns (AddItemResponse) {
-    option (urdr.v1.command) = {stream_id: "cart_id", command_id: "command_id"};
+    option (urdr.v1.command) = {stream_id: "cart_id"};
   }
   rpc GetCart(GetCartRequest) returns (GetCartResponse) {
     option (urdr.v1.query) = {stream_id: "cart_id"};
@@ -80,7 +80,7 @@ service CartService {
 }
 
 message CartEvent {
-  option (urdr.v1.events) = true;
+  option (urdr.v1.events) = {stream_type: "cart"};
   oneof event {
     ItemAdded item_added = 1;
     ItemRemoved item_removed = 2;
