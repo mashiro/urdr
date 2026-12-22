@@ -242,8 +242,9 @@ it commits. Ordinary calls retain their lookup order.
   choose the ends captured by migration or the first Run, or the positions
   another reactor has acknowledged. Copied positions come from one snapshot.
   Copying fails if a shard has events and the other reactor has not started.
-  A reactor cannot start at an arbitrary event or time. A pause before the first start survives
-  seeding and leaves the starting positions undecided until then.
+  A reactor cannot start at an arbitrary event or time. A pause before the
+  first start survives seeding and leaves the starting positions undecided
+  until then.
 - **Process managers and timers**. Reactions send deduplicated commands
   and change named timers before Ack. An older event cannot reverse a
   newer timer change. Positions decide within a shard. Across shards,

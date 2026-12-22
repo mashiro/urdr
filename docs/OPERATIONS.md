@@ -246,6 +246,10 @@ repeats events until it stops. `r.IdempotencyKey` is the same in both
 reactors. Steps, commands sent and `Delivery.EffectKey` are not, so make a
 handler that relies on them idempotent before moving it.
 
+Retry the skipped events of `notifier` that the handler needs before the
+move. They stay with `notifier`, and a retry afterwards runs only the
+handlers it has left.
+
 `Migrate` fails with `FailedPrecondition` if the named reactor has never
 started and the log has events. The order of events between the two
 reactors is no longer kept. Merging two reactors has no such step, because
