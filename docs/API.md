@@ -88,7 +88,7 @@ message Created     {}
 message ItemAdded   { string sku = 1; int32 quantity = 2; }
 message ItemRemoved { string sku = 1; int32 quantity = 2; }
 
-message GetCartRequest    { string cart_id = 1 [(urdr.v1.stream) = {}]; }
+message GetCartRequest    { string cart_id = 1 [(urdr.v1.stream).existing = true]; }
 message GetCartResponse   { uint64 version = 1 [(urdr.v1.version) = true]; map<string, int32> lines = 2; }
 message GetTotalsRequest  { string cart_id = 1; string after = 2; }
 message GetTotalsResponse { int32 items = 1; }
@@ -372,7 +372,7 @@ service CartService {
 }
 
 message CreateCartRequest   { string cart_id = 1 [(urdr.v1.stream).new = true]; string command_id = 2 [(urdr.v1.command_id) = true]; }
-message GetCartRequest      { string cart_id = 1 [(urdr.v1.stream) = {}]; }
+message GetCartRequest      { string cart_id = 1 [(urdr.v1.stream).existing = true]; }
 message GetSkuTotalsRequest { string after = 1 [(urdr.v1.after) = true]; string sku = 2; }
 ```
 
@@ -389,9 +389,9 @@ A command that marks two fields decides on two streams (`NewCommand2`),
 each with its own rule. The first field in the message is the first stream,
 which owns the command ID, so do not reorder the fields.
 
-A query answers from the stream its request marks. Its stream takes no
-rule, because a stream without events is always `NotFound`. A query that
-marks no stream marks the token to wait for instead.
+A query answers from the stream its request marks with `existing`, the only
+rule it takes: any other stream is `NotFound`. A query that marks no stream
+marks the token to wait for instead.
 
 Every other field that urdr uses is marked too, whatever its name:
 
@@ -414,9 +414,9 @@ fields in number order.
 
 A field that has the name of a mark but not the mark itself fails
 generation where the mark would have an effect, so that a field is never
-silently left unused. So does a marked field in an RPC that is marked
-neither as a command nor as a query. Set the mark to `false` for a field that means
-something else.
+silently left unused. So does a mark anywhere but in the request or response
+of a command or a query in the same proto package. Set the mark to `false`
+for a field that means something else.
 
 `protoc-gen-urdr` generates:
 

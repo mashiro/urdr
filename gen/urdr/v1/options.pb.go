@@ -83,8 +83,8 @@ func (b0 EventsOptions_builder) Build() *EventsOptions {
 	return m0
 }
 
-// Which streams a command takes by the id in a request's field. Without a
-// rule, {}, it takes any: one that has events or none.
+// Which streams an RPC takes by the id in its request's field. Without a
+// rule, {}, a command takes any: one that has events or none.
 type StreamOptions struct {
 	state           protoimpl.MessageState `protogen:"opaque.v1"`
 	xxx_hidden_Rule isStreamOptions_Rule   `protobuf_oneof:"rule"`
@@ -233,14 +233,16 @@ func (x *StreamOptions) WhichRule() case_StreamOptions_Rule {
 type StreamOptions_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
-	// An empty id is InvalidArgument, unless the rule makes a new one.
+	// An empty id is InvalidArgument, unless the rule makes a new one. A rule
+	// set to false is refused.
 
 	// Fields of oneof xxx_hidden_Rule:
 	// Only a stream that has events: any other is NotFound
 	// (urdr.WithExistingStream).
 	Existing *bool
 	// Only a stream that has no events: any other is AlreadyExists
-	// (urdr.WithNewStream). An empty id makes a new one (urdr.WithNewID).
+	// (urdr.WithNewStream). An empty id makes a new one (urdr.WithNewID). Not
+	// with an expected_version, which a new stream cannot have.
 	New *bool
 	// Any stream, and an empty id makes a new one (urdr.WithNewID).
 	NewIfEmpty *bool
@@ -285,7 +287,8 @@ type streamOptions_Existing struct {
 
 type streamOptions_New struct {
 	// Only a stream that has no events: any other is AlreadyExists
-	// (urdr.WithNewStream). An empty id makes a new one (urdr.WithNewID).
+	// (urdr.WithNewStream). An empty id makes a new one (urdr.WithNewID). Not
+	// with an expected_version, which a new stream cannot have.
 	New bool `protobuf:"varint,2,opt,name=new,proto3,oneof"`
 }
 
@@ -405,7 +408,8 @@ var (
 	// (urdr.NewCommand2) marks two: the first in the message is the first
 	// stream, which owns the command id, so their order must not change. In a
 	// command's response the marked fields answer with the ids of the
-	// request's, in the same order. Only a command's request takes a rule.
+	// request's, in the same order, and take no rule. A query's request marks
+	// one, existing, as a query answers NotFound for any other stream.
 	//
 	// optional urdr.v1.StreamOptions stream = 369840;
 	E_Stream = &file_urdr_v1_options_proto_extTypes[3]

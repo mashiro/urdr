@@ -35,7 +35,8 @@ extend google.protobuf.FieldOptions {
   // (urdr.NewCommand2) marks two: the first in the message is the first
   // stream, which owns the command id, so their order must not change. In a
   // command's response the marked fields answer with the ids of the
-  // request's, in the same order. Only a command's request takes a rule.
+  // request's, in the same order, and take no rule. A query's request marks
+  // one, existing, as a query answers NotFound for any other stream.
   StreamOptions stream = 369840;
   // In a command's request, marks the string field that holds the command
   // id, which a repeated request gets its first outcome by
@@ -64,16 +65,18 @@ message EventsOptions {
   string stream_type = 1;
 }
 
-// Which streams a command takes by the id in a request's field. Without a
-// rule, {}, it takes any: one that has events or none.
+// Which streams an RPC takes by the id in its request's field. Without a
+// rule, {}, a command takes any: one that has events or none.
 message StreamOptions {
-  // An empty id is InvalidArgument, unless the rule makes a new one.
+  // An empty id is InvalidArgument, unless the rule makes a new one. A rule
+  // set to false is refused.
   oneof rule {
     // Only a stream that has events: any other is NotFound
     // (urdr.WithExistingStream).
     bool existing = 1;
     // Only a stream that has no events: any other is AlreadyExists
-    // (urdr.WithNewStream). An empty id makes a new one (urdr.WithNewID).
+    // (urdr.WithNewStream). An empty id makes a new one (urdr.WithNewID). Not
+    // with an expected_version, which a new stream cannot have.
     bool new = 2;
     // Any stream, and an empty id makes a new one (urdr.WithNewID).
     bool new_if_empty = 3;

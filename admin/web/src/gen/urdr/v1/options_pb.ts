@@ -39,14 +39,15 @@ export const EventsOptionsSchema: GenMessage<EventsOptions> = /*@__PURE__*/
   messageDesc(file_urdr_v1_options, 0);
 
 /**
- * Which streams a command takes by the id in a request's field. Without a
- * rule, {}, it takes any: one that has events or none.
+ * Which streams an RPC takes by the id in its request's field. Without a
+ * rule, {}, a command takes any: one that has events or none.
  *
  * @generated from message urdr.v1.StreamOptions
  */
 export type StreamOptions = Message<"urdr.v1.StreamOptions"> & {
   /**
-   * An empty id is InvalidArgument, unless the rule makes a new one.
+   * An empty id is InvalidArgument, unless the rule makes a new one. A rule
+   * set to false is refused.
    *
    * @generated from oneof urdr.v1.StreamOptions.rule
    */
@@ -62,7 +63,8 @@ export type StreamOptions = Message<"urdr.v1.StreamOptions"> & {
   } | {
     /**
      * Only a stream that has no events: any other is AlreadyExists
-     * (urdr.WithNewStream). An empty id makes a new one (urdr.WithNewID).
+     * (urdr.WithNewStream). An empty id makes a new one (urdr.WithNewID). Not
+     * with an expected_version, which a new stream cannot have.
      *
      * @generated from field: bool new = 2;
      */
@@ -119,7 +121,8 @@ export const events: GenExtension<MessageOptions, EventsOptions> = /*@__PURE__*/
  * (urdr.NewCommand2) marks two: the first in the message is the first
  * stream, which owns the command id, so their order must not change. In a
  * command's response the marked fields answer with the ids of the
- * request's, in the same order. Only a command's request takes a rule.
+ * request's, in the same order, and take no rule. A query's request marks
+ * one, existing, as a query answers NotFound for any other stream.
  *
  * @generated from extension: urdr.v1.StreamOptions stream = 369840;
  */

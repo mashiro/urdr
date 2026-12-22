@@ -234,6 +234,48 @@ func TestMarksInAnUnmarkedRPCAreRefused(t *testing.T) {
 	}
 }
 
+func TestARuleThatSaysNothingIsRefused(t *testing.T) {
+	for name, rule := range map[string]*urdrv1.StreamOptions{
+		"existing":     urdrv1.StreamOptions_builder{Existing: proto.Bool(false)}.Build(),
+		"new":          urdrv1.StreamOptions_builder{New: proto.Bool(false)}.Build(),
+		"new_if_empty": urdrv1.StreamOptions_builder{NewIfEmpty: proto.Bool(false)}.Build(),
+	} {
+		_, err := run(t, func(f *descriptorpb.FileDescriptorProto) { mark(f, "DepositRequest", "account_id", rule) })
+		if err == nil || !strings.Contains(err.Error(), "DepositRequest.account_id: "+name+" = false says nothing") {
+			t.Errorf("%s: err = %v, want one about the rule", name, err)
+		}
+	}
+}
+
+func TestANewStreamHasNoExpectedVersion(t *testing.T) {
+	_, err := run(t, func(f *descriptorpb.FileDescriptorProto) { mark(f, "WithdrawRequest", "account_id", newStream()) })
+	if err == nil || !strings.Contains(err.Error(), "WithdrawRequest.expected_version is the version of a stream that account_id says is new") {
+		t.Errorf("err = %v, want one about the expected version", err)
+	}
+}
+
+func TestMarksOutsideAnRPCsMessagesAreRefused(t *testing.T) {
+	for name, edit := range map[string]func(*descriptorpb.FileDescriptorProto){
+		"a message of no RPC": func(f *descriptorpb.FileDescriptorProto) {
+			mark(f, "NoopRequest", "account_id", anyStream())
+		},
+		"a message in a message": func(f *descriptorpb.FileDescriptorProto) {
+			inner := proto.Clone(message(f, "DepositRequest")).(*descriptorpb.DescriptorProto)
+			inner.Name = proto.String("Inner")
+			message(f, "DepositRequest").NestedType = append(message(f, "DepositRequest").NestedType, inner)
+		},
+	} {
+		_, err := run(t, edit)
+		if err == nil || !strings.Contains(err.Error(), "is not the request or response of a command or a query") {
+			t.Errorf("%s: err = %v, want one about a mark without effect", name, err)
+		}
+	}
+	// A file without services may hold the messages of another's.
+	if _, err := run(t, func(f *descriptorpb.FileDescriptorProto) { f.Service = nil }); err != nil {
+		t.Error(err)
+	}
+}
+
 func TestResponseMarkErrors(t *testing.T) {
 	on := proto.Bool(true)
 	for name, tc := range map[string]struct {
@@ -447,9 +489,12 @@ func TestQueryOptionErrors(t *testing.T) {
 			mark(f, "ListLedgerRequest", "account_id", anyStream())
 			mark(f, "ListLedgerRequest", "after", anyStream())
 		}, "marks 2"},
-		"a rule": {func(f *descriptorpb.FileDescriptorProto) {
-			mark(f, "GetAccountRequest", "account_id", existing())
-		}, "takes no rule"},
+		"no rule": {func(f *descriptorpb.FileDescriptorProto) {
+			mark(f, "GetAccountRequest", "account_id", anyStream())
+		}, "GetAccountRequest.account_id must set (urdr.v1.stream).existing = true: a query"},
+		"another rule": {func(f *descriptorpb.FileDescriptorProto) {
+			mark(f, "GetAccountRequest", "account_id", newStream())
+		}, "GetAccountRequest.account_id must set (urdr.v1.stream).existing = true: a query"},
 		"a stream id that is not a string": {func(f *descriptorpb.FileDescriptorProto) {
 			mark(f, "ListLedgerRequest", "page_size", anyStream())
 		}, "is not a string"},
@@ -502,7 +547,10 @@ func TestAServiceWithOnlyQueries(t *testing.T) {
 		for _, m := range svc.GetMethod() {
 			if proto.HasExtension(m.GetOptions(), urdrv1.E_Query) {
 				queries = append(queries, m)
+				continue
 			}
+			unmark(f, strings.TrimPrefix(m.GetInputType(), ".urdrtest.v1."))
+			unmark(f, strings.TrimPrefix(m.GetOutputType(), ".urdrtest.v1."))
 		}
 		svc.Method = queries
 	})
@@ -745,5 +793,16 @@ func TestTheStreamTypeIsRegisteredByName(t *testing.T) {
 	})
 	if err == nil || !strings.Contains(err.Error(), "both stream types take the Go name Account") {
 		t.Errorf("err = %v, want one about the shared name", err)
+	}
+}
+
+func TestAStreamTypeHasOneUnion(t *testing.T) {
+	_, err := run(t, func(f *descriptorpb.FileDescriptorProto) {
+		other := proto.Clone(message(f, "AccountEvent")).(*descriptorpb.DescriptorProto)
+		other.Name = proto.String("LedgerEvent")
+		f.MessageType = append(f.MessageType, other)
+	})
+	if err == nil || !strings.Contains(err.Error(), `AccountEvent and urdrtest.v1.LedgerEvent: both have the stream_type "account"`) {
+		t.Errorf("err = %v, want one about the shared stream type", err)
 	}
 }

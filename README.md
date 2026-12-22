@@ -86,7 +86,7 @@ message AddItemRequest {
 }
 
 message GetCartRequest {
-  string cart_id = 1 [(urdr.v1.stream) = {}];
+  string cart_id = 1 [(urdr.v1.stream).existing = true];
 }
 
 message GetSkuTotalsRequest {

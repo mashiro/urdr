@@ -69,7 +69,7 @@ message WithdrawResponse {
 
 // Reads an account's state.
 message GetAccountRequest {
-  string account_id = 1 [(urdr.v1.stream) = {}];
+  string account_id = 1 [(urdr.v1.stream).existing = true];
 }
 
 message GetAccountResponse {
