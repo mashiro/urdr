@@ -40,8 +40,8 @@ You can also pass a Cell directly to `urdr.New` or connect over HTTP.
 - **Reactors** for side effects and process managers: shard-native
   parallel execution (zero wasted log scanning), at-least-once delivery,
   named `Step` checkpoints, deterministic idempotency keys, timers,
-  pausing/resuming, `WithNewEventsOnly`, and `WithHandlerVersion` to hand
-  a reactor from one release to the next.
+  pausing/resuming, `WithStart` to choose where a new reactor starts, and
+  `WithHandlerVersion` to hand a reactor from one release to the next.
 - **Any web framework**: commands and queries are plain Go functions;
   `httpjson` answers them over plain HTTP with JSON from Echo, Gin, chi or
   `net/http`.

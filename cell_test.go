@@ -172,7 +172,7 @@ func cellOperators(t *testing.T, c urdr.Cell) {
 		t.Fatal(err)
 	}
 	first := add("one")
-	reactor := urdr.NewReactor(app, "fresh", urdr.WithNewEventsOnly())
+	reactor := urdr.NewReactor(app, "fresh", urdr.WithStart(urdr.FromNow()))
 	seen := make(chan string, 3)
 	urdr.Observe(reactor, stream, func(_ context.Context, d urdr.Delivery[*load.CartEvent]) error { seen <- d.Position; return nil })
 	if err := app.Migrate(ctx); err != nil {

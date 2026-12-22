@@ -208,8 +208,14 @@ message PullDeliveryResponse {
 
 message StartSubscriberRequest {
   string subscriber = 1;
-  // Only the first registration chooses the initial checkpoint.
-  bool from_now = 2;
+  // Only the first registration chooses the initial checkpoint. Without a
+  // choice it is the beginning of each shard.
+  oneof start {
+    bool from_now = 2;
+    // Copy the acknowledged position of this subscriber on every shard.
+    // FailedPrecondition when a shard has events and it has not started.
+    string from_subscriber = 4;
+  }
   // A higher version than the current one revokes every outstanding grant.
   // Their events are delivered again once the leases expire. A lower
   // version changes nothing.

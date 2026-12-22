@@ -118,6 +118,11 @@ func VersionUnchanged() error {
 	return connect.NewError(connect.CodeFailedPrecondition, "subscriber has not started or is already at this handler version")
 }
 
+// SourceNotStarted refuses to copy a position that does not exist.
+func SourceNotStarted(name string) error {
+	return connect.Errorf(connect.CodeFailedPrecondition, "subscriber %q has not started, so there is no position to start from", name)
+}
+
 // Superseded reports that a subscriber is at another handler version.
 // Retrying cannot help, unlike an Aborted condition.
 func Superseded() error {

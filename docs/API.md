@@ -488,7 +488,7 @@ Set `urdr.WithWorkers(n)` to change the number of loops.
 fulfilment := urdr.NewReactor(app, "fulfilment",
 	urdr.WithWorkers(8),
 	urdr.WithGiveUpAfter(time.Hour),
-	urdr.WithNewEventsOnly(),
+	urdr.WithStart(urdr.FromNow()),
 )
 
 urdr.ReactTo(fulfilment, orders, (*orderv1.OrderEvent).GetPlaced,
@@ -520,8 +520,8 @@ urdr.ReactTo(fulfilment, orders, (*orderv1.OrderEvent).GetPlaced,
   events that only the new release handles, and the new release never sees
   them. Choose by what the new handler needs:
   - *Its own order, failures and starting point*: give it a new reactor
-    name. It reads from the first event, or from now with
-    `WithNewEventsOnly`. An old release cannot move its position.
+    name. An old release cannot move its position. `WithStart` chooses
+    where it starts.
   - *The order and failures of the existing handlers*: keep the name and
     raise `urdr.WithHandlerVersion(n)`. Once `Migrate` or `Run` of the new
     release has started version `n`, lower versions receive no events and
@@ -533,6 +533,15 @@ urdr.ReactTo(fulfilment, orders, (*orderv1.OrderEvent).GetPlaced,
     after the existing ones.
   - [Operations](OPERATIONS.md#changing-the-handlers-of-a-reactor) covers
     deployment order and rollback.
+- **Where a new reactor starts**: `urdr.WithStart(p)` applies the first time
+  a reactor name starts and changes nothing afterwards.
+  - `urdr.FromBeginning()`, the default: every event still stored.
+  - `urdr.FromNow()`: events stored after `Migrate` or `Run` first starts it.
+  - `urdr.FromReactor("notifier")`: after the events that reactor has
+    acknowledged on each shard, to
+    [move a handler to a reactor of its own](OPERATIONS.md#moving-a-handler-to-its-own-reactor).
+  - To start at a time, read from the beginning and return early for an
+    event whose `r.RecordedAt` is before it.
 - **Idempotency & steps**: `r.IdempotencyKey(effect)` derives a
   deterministic UUID from `(run_id, stream_type, stream_id, version, effect)`.
   `urdr.Step` and `urdr.StepResult` record completed side effects in
@@ -605,7 +614,7 @@ urdr.ReactTo(fulfilment, orders, (*orderv1.OrderEvent).GetPlaced,
 - **Broker relay (`urdr.NewRelay`, `urdr.Publish`)**: publishes exposed
   streams to Kafka (`publish/kafka`) or Redis Streams (`publish/redis`)
   using sharded workers (`WithWorkers`, `WithGiveUpAfter`,
-  `WithNewEventsOnly`, `WithHandlerVersion`). Each `publish.Message` carries `Key`
+  `WithStart`, `WithHandlerVersion`). Each `publish.Message` carries `Key`
   (`"<type>-<id>"`), `ID` (source-scoped `event_key`), `Value`
   (serialized `urdr.v1.Event`), and headers (`urdr-stream-type`,
   `urdr-event`, `traceparent`).
@@ -1142,8 +1151,10 @@ func TestCell(t *testing.T) {
 ```
 
 On a Cell, `Migrate` seeds each subscriber once. `Run` seeds any selected
-subscriber still missing. `WithNewEventsOnly` starts at the first seed's
-shard ends. Pausing or resuming before that seed leaves the choice of
+subscriber still missing. `FromNow` starts at the first seed's
+shard ends, and `FromReactor` at the positions another subscriber has
+acknowledged by then. `Migrate` copies positions before it raises any
+handler version. Pausing or resuming before that seed leaves the choice of
 starting position open. Seeding preserves the pause. `Pause` prevents
 new grants and allows workers to finish and acknowledge grants they hold.
 `Resume` restarts delivery at the durable checkpoints. Repeating either

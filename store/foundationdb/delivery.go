@@ -568,10 +568,19 @@ func (g *gateway) StartSubscriber(ctx context.Context, r *v.StartSubscriberReque
 	if err := cellstate.ValidateVersion(version); err != nil {
 		return nil, err
 	}
+	from := r.GetFromSubscriber()
+	if r.HasFromSubscriber() && (!valid(from) || from == name) {
+		return nil, invalid()
+	}
 	return run(ctx, g.db.Transact, func(tx fdb.Transaction) (*v.StartSubscriberResponse, error) {
 		lanes, err := g.subscriberLanes(tx, name)
 		if err != nil {
 			return nil, err
+		}
+		if from != "" {
+			if err := g.copyPositions(tx, from, lanes); err != nil {
+				return nil, err
+			}
 		}
 		var out v.StartSubscriberResponse_builder
 		for j := range lanes {
@@ -664,6 +673,44 @@ func (g *gateway) SetHandlerVersion(ctx context.Context, r *v.SetHandlerVersionR
 		g.writeLanes(tx, name, lanes)
 		return &v.SetHandlerVersionResponse{}, nil
 	})
+}
+
+// copyPositions gives the unstarted lanes the checkpoints of another
+// subscriber. Its workers can go on acknowledging: any of its positions at
+// one read version will do.
+func (g *gateway) copyPositions(tx fdb.Transaction, from string, lanes []subscriberLane) error {
+	type read struct{ counter, lane fdb.FutureByteSlice }
+	reads := make([]read, len(lanes))
+	for j, l := range lanes {
+		if l.Unstarted {
+			reads[j] = read{tx.Snapshot().Get(g.key(j, "counter")), tx.Snapshot().Get(g.key(j, "lane", from))}
+		}
+	}
+	for j, r := range reads {
+		if r.lane == nil {
+			continue
+		}
+		tail, err := g.total(r.counter.MustGet())
+		if err != nil {
+			return err
+		}
+		raw := r.lane.MustGet()
+		source, err := readLane(raw)
+		if err != nil {
+			return err
+		}
+		if source.Halted {
+			return errLaneHalted
+		}
+		if raw == nil || source.Unstarted {
+			if tail > 0 {
+				return cellstate.SourceNotStarted(from)
+			}
+			continue
+		}
+		lanes[j].Checkpoint, lanes[j].Position = source.Checkpoint, source.Position
+	}
+	return nil
 }
 
 // subscriberLane is one shard's lane in a change to the whole subscriber.

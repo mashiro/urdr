@@ -229,6 +229,31 @@ A new version does not deliver events acknowledged earlier. A handler that
 needs them belongs in a reactor with a new name, or can be backfilled with
 `Stream.Replay`.
 
+### Moving a handler to its own reactor
+
+A handler that needs its own retries or pace can leave a reactor without
+missing events:
+
+```go
+notifier := urdr.NewReactor(app, "notifier", urdr.WithHandlerVersion(2)) // was 1
+receipts := urdr.NewReactor(app, "receipts", urdr.WithStart(urdr.FromReactor("notifier")))
+```
+
+`Migrate` copies the position of `notifier`, then raises its version. The
+handler can repeat events that `notifier` was handling at that moment, or
+acknowledged between the two. Without a new version, the old release
+repeats events until it stops. `r.IdempotencyKey` is the same in both
+reactors. Steps, commands sent and `Delivery.EffectKey` are not, so make a
+handler that relies on them idempotent before moving it.
+
+`Migrate` fails with `FailedPrecondition` if the named reactor has never
+started and the log has events. The order of events between the two
+reactors is no longer kept. Merging two reactors has no such step, because
+their positions differ.
+
+Upgrade HTTP Cell servers before using `FromReactor`. An older server
+ignores it and starts at the beginning.
+
 ### Deleting a stream through a Cell
 
 Run `App.Migrate` to start each App's reactors before allowing deletions.

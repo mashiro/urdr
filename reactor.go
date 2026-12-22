@@ -34,11 +34,11 @@ type Reactor struct {
 	handlers map[string][]reactionHandler
 	// takes tells, for each handler of a stream type, the cases of the
 	// type's events it takes; nil for every case.
-	takes         map[string][]func() []string
-	workers       int
-	giveUpAfter   time.Duration
-	newEventsOnly bool
-	version       uint64
+	takes       map[string][]func() []string
+	workers     int
+	giveUpAfter time.Duration
+	start       StartPosition
+	version     uint64
 	// superseded is what the last pull learned about version.
 	superseded atomic.Bool
 	relay      *Relay
@@ -72,10 +72,42 @@ func WithGiveUpAfter(d time.Duration) ReactorOption {
 	return func(r *Reactor) { r.giveUpAfter = d }
 }
 
-// WithNewEventsOnly makes a new reactor start from the current shard heads
-// instead of reacting to historical events.
-func WithNewEventsOnly() ReactorOption {
-	return func(r *Reactor) { r.newEventsOnly = true }
+// StartPosition is where a reactor that has never run starts: FromBeginning,
+// FromNow or FromReactor.
+type StartPosition struct {
+	now     bool
+	reactor string
+}
+
+// FromBeginning starts at the first event of each shard, the default.
+func FromBeginning() StartPosition { return StartPosition{} }
+
+// FromNow starts after the events stored when Migrate or Run first starts
+// the reactor.
+func FromNow() StartPosition { return StartPosition{now: true} }
+
+// FromReactor starts after the events the named reactor or relay has
+// acknowledged on each shard. Use it to move a handler to a reactor of its
+// own. The new reactor misses nothing, and can repeat what the other one is
+// handling at that moment or handles until its old release stops.
+//
+// Reaction.IdempotencyKey is the same in both reactors, so an outside service
+// can drop the repeats. Steps, sent commands and Delivery.EffectKey belong to
+// one reactor and are done again.
+//
+// Migrate fails with FailedPrecondition when the named reactor has never
+// started and there are events: the new one would react to all of them.
+func FromReactor(name string) StartPosition {
+	if name == "" {
+		panic("urdr: FromReactor needs the name of a reactor")
+	}
+	return StartPosition{reactor: name}
+}
+
+// WithStart chooses where a new reactor starts. It changes nothing for a
+// reactor name that has started before.
+func WithStart(p StartPosition) ReactorOption {
+	return func(r *Reactor) { r.start = p }
 }
 
 // WithHandlerVersion numbers what the reactor's handlers do, from 1. Raise it
@@ -116,6 +148,7 @@ func NewReactor(app *App, name string, opts ...ReactorOption) *Reactor {
 		opt(r)
 	}
 
+	app.checkStart(r)
 	app.reactors = append(app.reactors, r)
 	return r
 }

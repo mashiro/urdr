@@ -316,7 +316,7 @@ func appendCartEvent(t *testing.T, c urdr.Cell, version uint64) string {
 func cellPauseBeforeStart(t *testing.T, c urdr.Cell) {
 	ctx := t.Context()
 	app := urdr.New(c)
-	r := urdr.NewReactor(app, "paused", urdr.WithNewEventsOnly())
+	r := urdr.NewReactor(app, "paused", urdr.WithStart(urdr.FromNow()))
 	if err := r.Pause(ctx); err != nil {
 		t.Fatal(err)
 	}
