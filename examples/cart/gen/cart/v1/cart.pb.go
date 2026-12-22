@@ -167,7 +167,9 @@ type CreateCartResponse_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
 	// The cart's id, made up when the request named none.
-	CartId  string
+	CartId string
+	// The cart's version after the command, and the token of its event, which
+	// GetSkuTotals can wait for.
 	Version uint64
 	Token   string
 }
@@ -265,6 +267,7 @@ func (x *AddItemRequest) SetQuantity(v int32) {
 type AddItemRequest_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
+	// Any cart, also one without events.
 	CartId string
 	// Optional; a request sent again with the same id gets the first outcome.
 	CommandId string
@@ -365,6 +368,7 @@ func (x *RemoveItemRequest) SetSku(v string) {
 type RemoveItemRequest_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
+	// Any cart: the handler refuses one without the item.
 	CartId string
 	// As AddItemRequest's.
 	CommandId string
@@ -385,8 +389,6 @@ func (b0 RemoveItemRequest_builder) Build() *RemoveItemRequest {
 	return m0
 }
 
-// A command's response: the cart's version after it, and the consistency
-// token of its event, which GetSkuTotals can wait for.
 type AddItemResponse struct {
 	state              protoimpl.MessageState `protogen:"opaque.v1"`
 	xxx_hidden_Version uint64                 `protobuf:"varint,1,opt,name=version,proto3"`
@@ -445,6 +447,7 @@ func (x *AddItemResponse) SetToken(v string) {
 type AddItemResponse_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
+	// As CreateCartResponse's, like the token.
 	Version uint64
 	Token   string
 }
@@ -516,6 +519,7 @@ func (x *RemoveItemResponse) SetToken(v string) {
 type RemoveItemResponse_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
+	// As CreateCartResponse's, like the token.
 	Version uint64
 	Token   string
 }
@@ -529,6 +533,11 @@ func (b0 RemoveItemResponse_builder) Build() *RemoveItemResponse {
 	return m0
 }
 
+// A cart's events. They do not say which cart, or when: urdr stores the
+// cart's id, the version and the time with each event, and hands them to the
+// reader beside it (urdr.Envelope, or urdr.v1.Event for other services).
+//
+// Events stay stored as written, so never change stream_type or a number.
 type CartEvent struct {
 	state            protoimpl.MessageState `protogen:"opaque.v1"`
 	xxx_hidden_Event isCartEvent_Event      `protobuf_oneof:"event"`
@@ -1118,8 +1127,9 @@ type GetTotalsRequest_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
 	CartId string
-	// Optional. Current state already includes committed writes.
-	// If supplied, the token must belong to this database.
+	// Optional, and unmarked because nothing waits for it: current state
+	// already includes committed writes. It is only checked to be a token of
+	// this database.
 	After string
 }
 
@@ -1247,7 +1257,8 @@ func (x *GetSkuTotalsRequest) SetSku(v string) {
 type GetSkuTotalsRequest_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
-	// Empty reads the current SKU index. A token waits for its events.
+	// A command's token, to wait until the index has its event. Empty reads
+	// the index as it is.
 	After string
 	Sku   string
 }

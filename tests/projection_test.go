@@ -12,7 +12,7 @@ import (
 )
 
 const ledgerTable = `CREATE TABLE ledger (
-	event_key text PRIMARY KEY,
+	position text PRIMARY KEY,
 	account_id text NOT NULL,
 	version bigint NOT NULL,
 	amount bigint NOT NULL,
@@ -34,7 +34,7 @@ func ledgerWriter(db *pgxpool.Pool) func(context.Context, urdr.Delivery[*testv1.
 		case testv1.AccountEvent_Opened_case:
 			return nil
 		}
-		_, err := db.Exec(ctx, `INSERT INTO ledger (event_key, account_id, version, amount, recorded_at) VALUES ($1, $2, $3, $4, $5) ON CONFLICT DO NOTHING`, e.Position, e.ID, e.Version, amount, e.RecordedAt)
+		_, err := db.Exec(ctx, `INSERT INTO ledger (position, account_id, version, amount, recorded_at) VALUES ($1, $2, $3, $4, $5) ON CONFLICT DO NOTHING`, e.Position, e.ID, e.Version, amount, e.RecordedAt)
 		return err
 	}
 }

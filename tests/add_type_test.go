@@ -94,10 +94,10 @@ func TestAddStreamType(t *testing.T) {
 			defer func() { _ = sub.Close() }()
 			want := map[string]string{first: "account", second.Token: "account", added.Token: "savings"}
 			for _, ev := range receive(t, sub, 3) {
-				if typ, ok := want[ev.GetEventKey()]; !ok || typ != ev.GetStreamType() {
+				if typ, ok := want[ev.GetPosition()]; !ok || typ != ev.GetStreamType() {
 					t.Fatal(ev)
 				}
-				delete(want, ev.GetEventKey())
+				delete(want, ev.GetPosition())
 			}
 		})
 	}

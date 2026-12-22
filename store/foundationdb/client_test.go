@@ -371,8 +371,8 @@ func TestRelayAndSaga(t *testing.T) {
 			if err := proto.Unmarshal(m.Value, &ev); err != nil {
 				t.Fatalf("unmarshal relay message = %v", err)
 			}
-			if ev.GetEventKey() != okRes.Token || ev.GetMetadata().GetCorrelationId() != "fdb-corr" {
-				t.Fatalf("published FDB event = key=%q corr=%q", ev.GetEventKey(), ev.GetMetadata().GetCorrelationId())
+			if ev.GetPosition() != okRes.Token || ev.GetMetadata().GetCorrelationId() != "fdb-corr" {
+				t.Fatalf("published FDB event = key=%q corr=%q", ev.GetPosition(), ev.GetMetadata().GetCorrelationId())
 			}
 			found = true
 			break

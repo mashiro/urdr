@@ -183,7 +183,7 @@ message ActivityCount {
 // How far a reactor is.
 message Progress {
   string name = 1;
-  // Total events passed across all shards.
+  // How many events are stored across all shards, passed or not.
   uint64 total_events = 2;
   // The events it has not passed yet, and how long ago the oldest of them
   // was stored.
@@ -215,7 +215,7 @@ message SkipFailedEventRequest {
   string name = 1;
   // The opaque event position it fails on, or empty for whichever
   // failing shard comes first.
-  string event_key = 2;
+  string position = 2;
 }
 
 message SkipFailedEventResponse {}
@@ -253,14 +253,14 @@ message ListSkippedEventsResponse {
 
 // An event a reactor gave up on.
 message SkippedEvent {
-  string event_key = 1;
+  string position = 1;
   string error = 2;
   google.protobuf.Timestamp recorded_at = 3;
 }
 
 message RetrySkippedEventRequest {
   string name = 1;
-  string event_key = 2;
+  string position = 2;
 }
 
 message RetrySkippedEventResponse {
@@ -310,7 +310,7 @@ message Request {
   string name = 3;
   // The opaque event position a retry applies again, a skip gave up
   // on, or an older worker stopped on.
-  string event_key = 4;
+  string position = 4;
   // Who requested it, as the admin server's interceptors named them
   // (urdr.WithActor), or as admin.Standalone authenticated or named them
   // (admin.WithAuth, admin.WithActor).
@@ -407,7 +407,8 @@ message ReadStreamResponse {
 }
 
 message GetEventRequest {
-  string event_key = 1;
+  // As an Event's position.
+  string position = 1;
 }
 
 message GetEventResponse {

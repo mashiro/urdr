@@ -1,6 +1,7 @@
 package cellstate
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"slices"
@@ -89,15 +90,31 @@ func ChangeTimer(ctx context.Context, c Storage, name, pos string, at time.Time,
 	}
 }
 
-// Schedule records the first schedule for an application command ID.
+// Schedule records a schedule for an application command ID. When the ID
+// already holds one, it returns nil if that is the same command at the same
+// time, and store.ErrScheduled if not. It reads only in that case.
 func Schedule(ctx context.Context, c Storage, sc store.Scheduled) error {
 	key := "timer//" + sc.Key
+	j := TimerShard(c, key)
 	sc.Next = sc.Due
-	err := WriteTimer(ctx, c, TimerShard(c, key), key, 0, Timer{}, Timer{Schedule: &sc})
-	if connect.CodeOf(err) == connect.CodeAborted {
-		return nil
+	var n int64
+	for {
+		err := WriteTimer(ctx, c, j, key, n, Timer{}, Timer{Schedule: &sc})
+		if connect.CodeOf(err) != connect.CodeAborted {
+			return err
+		}
+		var old Timer
+		if n, err = Get(ctx, c, j, key, &old); err != nil {
+			return err
+		}
+		if held := old.Schedule; held != nil {
+			if held.Command == sc.Command && held.Due.Equal(sc.Due) && bytes.Equal(held.Data, sc.Data) {
+				return nil
+			}
+			return store.ErrScheduled
+		}
+		// It ran or was canceled since the write: try again.
 	}
-	return err
 }
 
 // Cancel removes a schedule only while it still names the requested command.

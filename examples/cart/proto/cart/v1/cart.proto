@@ -7,12 +7,16 @@ import "urdr/v1/options.proto";
 
 // A shopping cart, urdr's example application.
 service CartService {
+  // Creates a cart, or fails with AlreadyExists when the id is taken.
   rpc CreateCart(CreateCartRequest) returns (CreateCartResponse) {
     option (urdr.v1.command) = true;
   }
+  // Adds units of a SKU. The first item makes the cart, without CreateCart.
   rpc AddItem(AddItemRequest) returns (AddItemResponse) {
     option (urdr.v1.command) = true;
   }
+  // Removes a SKU's line. One that is not in the cart, or a cart without
+  // events, fails with FailedPrecondition.
   rpc RemoveItem(RemoveItemRequest) returns (RemoveItemResponse) {
     option (urdr.v1.command) = true;
   }
@@ -24,11 +28,13 @@ service CartService {
   // this one itself, unmarked: a cart without events counts 0, where a query
   // on a stream answers NotFound.
   rpc GetTotals(GetTotalsRequest) returns (GetTotalsResponse);
-  // Counts units of a SKU across carts, optionally waiting for a command.
+  // Counts units of a SKU across carts, from an index that a reactor keeps
+  // and that may be behind. It can wait for a command.
   rpc GetSkuTotals(GetSkuTotalsRequest) returns (GetSkuTotalsResponse) {
     option (urdr.v1.query) = true;
   }
-  // Lists the carts holding items, a page at a time, in cart ID order.
+  // Lists the carts holding items, a page at a time, in cart ID order. This
+  // RPC and the next read many carts, so they are unmarked too.
   rpc ListCarts(ListCartsRequest) returns (ListCartsResponse);
   // Reads summaries by ID in one batch. Missing or empty carts are omitted.
   rpc GetCarts(GetCartsRequest) returns (GetCartsResponse);
@@ -45,12 +51,15 @@ message CreateCartRequest {
 message CreateCartResponse {
   // The cart's id, made up when the request named none.
   string cart_id = 1 [(urdr.v1.stream) = {}];
+  // The cart's version after the command, and the token of its event, which
+  // GetSkuTotals can wait for.
   uint64 version = 2 [(urdr.v1.version) = true];
   string token = 3 [(urdr.v1.token) = true];
 }
 
 // The fields' rules are checked by protovalidate before the command runs.
 message AddItemRequest {
+  // Any cart, also one without events.
   string cart_id = 1 [(urdr.v1.stream) = {}];
   // Optional; a request sent again with the same id gets the first outcome.
   string command_id = 2 [(urdr.v1.command_id) = true];
@@ -59,6 +68,7 @@ message AddItemRequest {
 }
 
 message RemoveItemRequest {
+  // Any cart: the handler refuses one without the item.
   string cart_id = 1 [(urdr.v1.stream) = {}];
   // As AddItemRequest's.
   string command_id = 2 [(urdr.v1.command_id) = true];
@@ -68,18 +78,23 @@ message RemoveItemRequest {
   string sku = 4 [(buf.validate.field).string.min_len = 1];
 }
 
-// A command's response: the cart's version after it, and the consistency
-// token of its event, which GetSkuTotals can wait for.
 message AddItemResponse {
+  // As CreateCartResponse's, like the token.
   uint64 version = 1 [(urdr.v1.version) = true];
   string token = 2 [(urdr.v1.token) = true];
 }
 
 message RemoveItemResponse {
+  // As CreateCartResponse's, like the token.
   uint64 version = 1 [(urdr.v1.version) = true];
   string token = 2 [(urdr.v1.token) = true];
 }
 
+// A cart's events. They do not say which cart, or when: urdr stores the
+// cart's id, the version and the time with each event, and hands them to the
+// reader beside it (urdr.Envelope, or urdr.v1.Event for other services).
+//
+// Events stay stored as written, so never change stream_type or a number.
 message CartEvent {
   option (urdr.v1.events).stream_type = "cart";
 
@@ -115,8 +130,9 @@ message GetCartResponse {
 
 message GetTotalsRequest {
   string cart_id = 1;
-  // Optional. Current state already includes committed writes.
-  // If supplied, the token must belong to this database.
+  // Optional, and unmarked because nothing waits for it: current state
+  // already includes committed writes. It is only checked to be a token of
+  // this database.
   string after = 2;
 }
 
@@ -125,7 +141,8 @@ message GetTotalsResponse {
 }
 
 message GetSkuTotalsRequest {
-  // Empty reads the current SKU index. A token waits for its events.
+  // A command's token, to wait until the index has its event. Empty reads
+  // the index as it is.
   string after = 1 [(urdr.v1.after) = true];
   string sku = 2 [(buf.validate.field).string.min_len = 1];
 }

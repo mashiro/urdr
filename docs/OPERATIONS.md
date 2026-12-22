@@ -337,7 +337,7 @@ Reactors and relays deliver events **at least once**. Use:
   stream_id, version, effect)`, never from `(shard, seq)`) to make
   external API calls idempotent across retries and backup restores.
 - **`urdr.Step`** to checkpoint each external side effect's result under
-  `(reactor, event_key, step_name)` so a partial failure does not repeat
+  `(reactor, position, step_name)` so a partial failure does not repeat
   earlier steps.
 
 When inspecting, skipping or retrying an event, copy the complete position

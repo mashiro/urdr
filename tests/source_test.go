@@ -73,6 +73,6 @@ func TestSubscriptionsAndAdminRejectOtherDatabasePositions(t *testing.T) {
 		_, err = other.Receive()
 	}
 	wantCode(t, err, connect.CodeInvalidArgument)
-	_, err = adminClient(t, b).GetEvent(ctx, urdrv1.GetEventRequest_builder{EventKey: first.Token}.Build())
+	_, err = adminClient(t, b).GetEvent(ctx, urdrv1.GetEventRequest_builder{Position: first.Token}.Build())
 	wantCode(t, err, connect.CodeInvalidArgument)
 }

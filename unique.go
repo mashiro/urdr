@@ -28,7 +28,8 @@ type UniqueTx struct {
 }
 
 // Claim reserves value for the event's stream. If another stream already owns
-// value in this namespace, the command fails with AlreadyExists.
+// value in this namespace, the command fails with AlreadyExists. An empty value
+// claims nothing.
 func (u *UniqueTx) Claim(value string) {
 	if value != "" {
 		u.claim = append(u.claim, value)
@@ -47,7 +48,8 @@ func (u *UniqueTx) ReleaseAll() {
 	u.releaseAll = true
 }
 
-// NewUnique registers a cross-stream uniqueness namespace on app.
+// NewUnique registers a cross-stream uniqueness namespace on app. Claims are
+// stored under the namespace, so never change it: a new one starts empty.
 func NewUnique(app *App, namespace string) *Unique {
 	app.register("registering unique namespace " + namespace)
 	if namespace == "" {
@@ -60,8 +62,10 @@ func NewUnique(app *App, namespace string) *Unique {
 	return &Unique{app: app, namespace: namespace}
 }
 
-// ClaimUnique binds uniqueness claims/releases to stream's events. The
-// callback describes changes to commit atomically with the events.
+// ClaimUnique has fn say, for each event a command appends to stream, which
+// values to claim or release in the same transaction. The event is not stored
+// yet: only Type, ID, Version and Event of its Envelope are set. Events stored
+// before are not claimed for.
 func ClaimUnique[S State[S, E], E proto.Message](
 	u *Unique,
 	stream *Stream[S, E],

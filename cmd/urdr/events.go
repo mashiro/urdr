@@ -113,7 +113,7 @@ func (c *cli) watch(_ context.Context, cmd *ucli.Command) error {
 		return err
 	}
 	if !c.json {
-		if err := line("EVENT_KEY", "STREAM", "VERSION", "RECORDED_AT", "ACTOR", "EVENT"); err != nil {
+		if err := line("POSITION", "STREAM", "VERSION", "RECORDED_AT", "ACTOR", "EVENT"); err != nil {
 			return err
 		}
 	}
@@ -146,7 +146,7 @@ func (c *cli) watch(_ context.Context, cmd *ucli.Command) error {
 			continue
 		}
 		e := ae.GetEvent()
-		if err := line(e.GetEventKey(), e.GetStreamType()+"-"+e.GetStreamId(), e.GetVersion(), e.GetRecordedAt().AsTime().Format(time.RFC3339Nano),
+		if err := line(e.GetPosition(), e.GetStreamType()+"-"+e.GetStreamId(), e.GetVersion(), e.GetRecordedAt().AsTime().Format(time.RFC3339Nano),
 			e.GetMetadata().GetActor(), eventText(ae)); err != nil {
 			return err
 		}

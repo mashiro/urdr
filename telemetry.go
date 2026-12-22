@@ -143,8 +143,8 @@ func ended(ctx context.Context, span trace.Span) (context.Context, func(error)) 
 	}
 }
 
-func eventKeyAttr(position string) attribute.KeyValue {
-	return attribute.String("urdr.event_key", position)
+func positionAttr(position string) attribute.KeyValue {
+	return attribute.String("urdr.position", position)
 }
 
 // traceparent formats the W3C traceparent header for the span in ctx using a

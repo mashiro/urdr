@@ -300,7 +300,7 @@ func (c *cause) keep(ctx context.Context) {
 	c.stepMu.Unlock()
 	for _, st := range late {
 		if _, err := c.record(ctx, st); err != nil {
-			slog.WarnContext(ctx, "urdr: recording a step of a reaction that did not finish failed; the step and those after it run again", "reactor", c.reactor, "event_key", c.key, "step", st.Name, "err", err)
+			slog.WarnContext(ctx, "urdr: recording a step of a reaction that did not finish failed; the step and those after it run again", "reactor", c.reactor, "position", c.eventRecord.Position(), "step", st.Name, "err", err)
 			return
 		}
 	}

@@ -45,7 +45,7 @@ go run ./cmd/server
   names every case, as `Apply` does: the `exhaustive` linter reports one
   that does not.
 - **A handler only decides** events from the state and the command.
-  It may run more than once, so it does no I/O. For example,
+  It may run more than once, so it does no I/O:
   what it needs from outside the task, a `urdr.Load` reads first and the
   handler takes as its last argument (`NewTaskService<RPC>CommandWith`).
 - **A rejection** is a `*connect.Error` whose code says what the handler
@@ -78,5 +78,5 @@ go run ./cmd/server
   `.ThenRejected(code)` tests a handler without a database. It does not
   apply the request's `existing` or `new`.
   The rest runs on a fresh PostgreSQL database (`postgrestest.Open(t)`)
-  with `urdrtest.Run(t, app)`; before reading what a reactor or a
+  with `urdrtest.Run(t, app)`; before reading what a reactor or an
   observer did, call `urdrtest.Settle(t, app)` instead of sleeping.

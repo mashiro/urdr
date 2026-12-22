@@ -46,7 +46,8 @@ type Stream[S State[S, E], E proto.Message] struct {
 	uniques []func(ref store.StreamRef, version uint64, ev store.NewEvent) (store.UniqueOp, bool, error)
 }
 
-// NewStream registers a stream type.
+// NewStream registers a stream type. typ is part of every stored event, so
+// never change it: under another name the stored streams are not found.
 func NewStream[S State[S, E], E proto.Message](app *App, typ string) *Stream[S, E] {
 	if !cellatomic.ValidName(typ) {
 		panic(fmt.Sprintf("urdr: invalid stream type %q", typ))
@@ -82,13 +83,18 @@ func unionOf(desc protoreflect.MessageDescriptor) protoreflect.OneofDescriptor {
 	return oneofs.Get(0)
 }
 
-// Upcast registers an upcaster rewriting stored events when read.
+// Upcast registers fn, which turns events of an older shape into today's each
+// time they are read. The stored events stay as they are.
 func (s *Stream[S, E]) Upcast(fn func(E) E) {
 	s.app.register("Upcast of " + s.typ)
 	s.upcast = fn
 }
 
-// SnapshotEvery stores snapshots every n versions under stateVersion.
+// SnapshotEvery stores the state every n versions, so that reading a long
+// stream does not begin at its first event. Without it, or with n 0, none is
+// stored. Change stateVersion whenever the state type, what Apply does, the
+// encoding or the upcaster changes: an older snapshot is used as it is
+// otherwise.
 func (s *Stream[S, E]) SnapshotEvery(n uint64, stateVersion string) {
 	s.app.register("SnapshotEvery of " + s.typ)
 	if n > 0 && (stateVersion == "" || len(stateVersion) > 512 || !utf8.ValidString(stateVersion)) {
@@ -98,7 +104,8 @@ func (s *Stream[S, E]) SnapshotEvery(n uint64, stateVersion string) {
 	s.snapshotVersion = stateVersion
 }
 
-// SnapshotWith sets custom snapshot serialization.
+// SnapshotWith sets how snapshots are encoded. The default is JSON, which
+// leaves out the state's unexported fields.
 func (s *Stream[S, E]) SnapshotWith(marshal func(S) ([]byte, error), unmarshal func([]byte) (S, error)) {
 	s.app.register("SnapshotWith of " + s.typ)
 	s.marshal = marshal
@@ -257,16 +264,21 @@ func (s *Stream[S, E]) snapshot(ref store.StreamRef, before, version uint64, sta
 // HistoryPage is a page of a stream's events.
 type HistoryPage[E proto.Message] struct {
 	Events []Envelope[E]
-	Next   uint64
-	More   bool
+	// Next is the version of the last event in Events, to pass as after to
+	// History, or as before to HistoryBefore, for the next page.
+	Next uint64
+	// More is whether there is a next page.
+	More bool
 }
 
-// History returns a page of a stream's events after version after.
+// History returns up to limit of a stream's events after version after, oldest
+// first; 0 starts at the first event. A limit of 0 returns all of them.
 func (s *Stream[S, E]) History(ctx context.Context, id string, after uint64, limit int) (HistoryPage[E], error) {
 	return s.history(ctx, id, after, store.Range{After: after, Limit: max(limit, 0)})
 }
 
-// HistoryBefore returns up to limit events in newest-first order before version.
+// HistoryBefore returns up to limit events before version before, newest first;
+// 0 starts at the latest event. The limit must be positive.
 func (s *Stream[S, E]) HistoryBefore(ctx context.Context, id string, before uint64, limit int) (HistoryPage[E], error) {
 	if limit <= 0 || before > math.MaxInt64 {
 		return HistoryPage[E]{}, connect.NewError(connect.CodeInvalidArgument, "history requires a positive limit and a version within the database range")
@@ -281,12 +293,14 @@ func (s *Stream[S, E]) history(ctx context.Context, id string, from uint64, r st
 	return s.remoteHistory(ctx, id, from, r)
 }
 
-// State returns a stream's current state and version.
+// State returns a stream's current state and version. A stream without events is
+// no error: it has the zero state and version 0.
 func (s *Stream[S, E]) State(ctx context.Context, id string) (S, uint64, error) {
 	return s.StateAt(ctx, id, 0)
 }
 
-// StateAt returns a stream's state at version (latest when 0).
+// StateAt returns a stream's state at version, or the latest when it is 0, as
+// State does. A version the stream has not reached is NotFound.
 func (s *Stream[S, E]) StateAt(ctx context.Context, id string, version uint64) (S, uint64, error) {
 	if state, ok := s.keptAt(id, version); ok {
 		return state, version, nil

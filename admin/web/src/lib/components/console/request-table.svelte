@@ -53,11 +53,11 @@
 					<Table.Cell class="ps-4 text-end font-mono tabular-nums">{count(r.id)}</Table.Cell>
 					<Table.Cell>
 						{#if r.kind === RequestKind.RETRY}
-							Retry {#if r.eventKey}<a class="link text-muted-foreground font-mono" href={links.event(r.eventKey)}>{r.eventKey}</a>{/if}
+							Retry {#if r.position}<a class="link text-muted-foreground font-mono" href={links.event(r.position)}>{r.position}</a>{/if}
 						{:else if r.kind === RequestKind.REBUILD}
 							Rebuild
 						{:else if r.kind === RequestKind.SKIP_FAILED}
-							Skip {#if r.eventKey}<a class="link text-muted-foreground font-mono" href={links.event(r.eventKey)}>{r.eventKey}</a>{/if}
+							Skip {#if r.position}<a class="link text-muted-foreground font-mono" href={links.event(r.position)}>{r.position}</a>{/if}
 						{:else if r.kind === RequestKind.PAUSE}
 							Pause
 						{:else if r.kind === RequestKind.RESUME}

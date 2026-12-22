@@ -21,7 +21,11 @@ import (
 	"github.com/mashiro/urdr/store"
 )
 
-// Decide decides events from the stream's state and command.
+// Decide decides events from the stream's state and command. It may run several
+// times for one command, also when its events are then discarded, so it does no
+// I/O (Load does) and leaves nothing behind. Returning no events accepts the
+// command and changes nothing. Returning a *connect.Error with a decision code,
+// such as FailedPrecondition, rejects it.
 type Decide[S State[S, E], E, C proto.Message] func(state S, ctx context.Context, cmd C) ([]E, error)
 
 // Load loads external read-only input once before deciding a command.
@@ -56,6 +60,9 @@ type keptStream interface {
 
 // Result is the outcome of executing a command.
 type Result[S any] struct {
+	// Type and ID are the stream's, and Version its version after the command.
+	// For a command on two streams (NewCommand2) they are the first's, and IDs
+	// and Versions hold both in the command's order.
 	Type     string
 	ID       string
 	IDs      []string
@@ -64,6 +71,8 @@ type Result[S any] struct {
 	// Token is the opaque consistency token for every shard written by
 	// this command. It is empty when no events were appended.
 	Token string
+	// State is the state after the command, a Both for a command on two
+	// streams.
 	State S
 }
 
@@ -132,7 +141,9 @@ func WithCommandID[C proto.Message](field func(C) string, set func(C, string)) C
 	return func(o *CommandOptions[C]) { o.commandID = field; o.setCommandID = set }
 }
 
-// WithAuthorization checks caller permissions before executing the command.
+// WithAuthorization checks who may run the command, before anything tells the
+// caller whether the stream or a recorded outcome exists. It is checked on every
+// call, a repeated command id included.
 func WithAuthorization[C proto.Message](check func(context.Context, C) *connect.Error) CommandOption[C] {
 	if check == nil {
 		panic("urdr: WithAuthorization requires a check")
@@ -140,8 +151,11 @@ func WithAuthorization[C proto.Message](check func(context.Context, C) *connect.
 	return func(o *CommandOptions[C]) { o.authorize = check }
 }
 
-// WithNewID generates a new stream id when the request leaves it empty. For
-// a command on two streams (NewCommand2) it is the first stream's.
+// WithNewID makes a stream id with newID when the request leaves it empty. A
+// request with a command id gets the same one each time, derived from that id
+// without newID. Result.ID holds the id. The request the handler gets still
+// has the empty one, as the events need no id (Envelope.ID). For a command on
+// two streams (NewCommand2) it is the first stream's, and Both has the ids.
 func WithNewID[C proto.Message](newID func() string) CommandOption[C] {
 	return func(o *CommandOptions[C]) { o.newID[0] = newID }
 }
@@ -152,7 +166,9 @@ func WithNewSecondID[C proto.Message](newID func() string) CommandOption[C] {
 	return func(o *CommandOptions[C]) { o.newID[1] = newID }
 }
 
-// WithExpectedVersion enforces client-supplied optimistic concurrency.
+// WithExpectedVersion rejects the command with Aborted when the version in
+// field is not the stream's, because someone changed the stream since the
+// client read it. 0 expects nothing.
 func WithExpectedVersion[C proto.Message](field func(C) uint64) CommandOption[C] {
 	if field == nil {
 		panic("urdr: WithExpectedVersion requires a field")
@@ -321,7 +337,9 @@ func Respond[S any, C, R proto.Message](c *Command[S, C], respond func(Result[S]
 	}
 }
 
-// Execute runs the command and returns its Result.
+// Execute runs the command and returns its Result. A *connect.Error with a
+// decision code is the handler's rejection. On Aborted or Unavailable the
+// caller may try again, with the same command id if it has one.
 func (c *Command[S, C]) Execute(ctx context.Context, cmd C) (Result[S], error) {
 	var key string
 	if c.commandID != nil {
@@ -467,8 +485,13 @@ func (c *Command[S, C]) authorized(ctx context.Context, cmd C) error {
 	return nil
 }
 
-// Send runs the command on behalf of a reaction under a deterministic
-// command id derived from the triggering event.
+// Send runs the command on behalf of a reaction, once however often the
+// reaction runs. rejected is the command's own refusal, for the reaction to act
+// on: ignoring it loses it. Return err for urdr to retry the reaction.
+//
+// The command id is derived from the event and from how many commands the
+// reaction issued before, so issue them in the same order each time, and add
+// new ones after the others.
 func (c *Command[S, C]) Send(ctx context.Context, cause Cause, cmd C) (res Result[S], rejected *connect.Error, err error) {
 	rc := reactionOf(cause)
 	if err := outsideSteps(ctx, "Send"); err != nil {
@@ -552,7 +575,15 @@ func accepted(name string, rejected *connect.Error, err error) error {
 	return nil
 }
 
-// ScheduleAt schedules cmd to run at at under app command id.
+// ScheduleAt schedules cmd to run at the time at, from outside a reactor. id is
+// the command id it runs under, and holds one schedule until the command has
+// run or Unschedule cancels it. Scheduling the same command for the same time
+// again does nothing, so a retry is safe if it passes the same time. Anything
+// else under id is AlreadyExists: Unschedule it first to change it. A reactor's
+// Schedule, by contrast, replaces the timer.
+//
+// Once a command has run under id, a different one can be scheduled, but is
+// rejected when it is due.
 func (c *Command[S, C]) ScheduleAt(ctx context.Context, id string, at time.Time, cmd C) error {
 	if id == "" {
 		return connect.NewError(connect.CodeInvalidArgument, "a scheduled command needs an id")
@@ -560,7 +591,8 @@ func (c *Command[S, C]) ScheduleAt(ctx context.Context, id string, at time.Time,
 	if err := c.authorized(ctx, cmd); err != nil {
 		return err
 	}
-	data, err := proto.Marshal(cmd)
+	// Deterministic, to recognize the same command scheduled again.
+	data, err := (proto.MarshalOptions{Deterministic: true}).Marshal(cmd)
 	if err != nil {
 		return engine.Failure(err)
 	}
@@ -568,10 +600,15 @@ func (c *Command[S, C]) ScheduleAt(ctx context.Context, id string, at time.Time,
 		Key: appKey(id), Command: c.name, Data: data, Due: at, TraceContext: traceparent(ctx), Origin: originFrom(ctx),
 	}
 
-	return cellstate.Schedule(ctx, c.app.cell, sc)
+	err = cellstate.Schedule(ctx, c.app.cell, sc)
+	if errors.Is(err, store.ErrScheduled) {
+		return connect.Errorf(connect.CodeAlreadyExists, "another command or time is scheduled under the id %q", id)
+	}
+	return err
 }
 
-// Unschedule cancels a command scheduled via ScheduleAt.
+// Unschedule cancels a command scheduled via ScheduleAt. It returns nil when
+// none is, also because it has run already.
 func (c *Command[S, C]) Unschedule(ctx context.Context, id string) error {
 	err := cellstate.Cancel(ctx, c.app.cell, store.Scheduled{Key: appKey(id)})
 	if errors.Is(err, store.ErrNotScheduled) {
@@ -580,7 +617,10 @@ func (c *Command[S, C]) Unschedule(ctx context.Context, id string) error {
 	return err
 }
 
-// Schedule sets a reactor timer named id to send cmd at at.
+// Schedule sets the reactor's timer named id to send cmd at the time at,
+// replacing what the timer was set to. A timer belongs to its reactor and to
+// this command, so another command's timer of the same id is another timer. It
+// is set once the reaction returns without an error.
 func (c *Command[S, C]) Schedule(ctx context.Context, cause Cause, id string, at time.Time, cmd C) error {
 	rc := reactionOf(cause)
 	if err := outsideSteps(ctx, "Schedule"); err != nil {
@@ -599,7 +639,8 @@ func (c *Command[S, C]) Schedule(ctx context.Context, cause Cause, id string, at
 	return nil
 }
 
-// Cancel cancels a reactor timer named id.
+// Cancel cancels the timer that Schedule set under id on the same reactor and
+// command. It does nothing when there is none.
 func (c *Command[S, C]) Cancel(ctx context.Context, cause Cause, id string) error {
 	rc := reactionOf(cause)
 	if err := outsideSteps(ctx, "Cancel"); err != nil {

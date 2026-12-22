@@ -8,13 +8,19 @@ import "urdr/v1/options.proto";
 option go_package = "github.com/mashiro/urdr/examples/starter/gen/tasks/v1;tasksv1";
 
 // TaskService creates, edits and reads tasks.
+//
+// A command on a task that does not exist fails with NotFound, and one whose
+// expected_version is not the task's version with Aborted.
 service TaskService {
+  // Creates a task, or fails with AlreadyExists when the id is taken.
   rpc CreateTask(CreateTaskRequest) returns (CreateTaskResponse) {
     option (urdr.v1.command) = true;
   }
+  // Renames a task. One that is done fails with FailedPrecondition.
   rpc RenameTask(RenameTaskRequest) returns (RenameTaskResponse) {
     option (urdr.v1.command) = true;
   }
+  // Marks a task done. Doing it again changes nothing.
   rpc CompleteTask(CompleteTaskRequest) returns (CompleteTaskResponse) {
     option (urdr.v1.command) = true;
   }
@@ -22,7 +28,9 @@ service TaskService {
   rpc GetTask(GetTaskRequest) returns (GetTaskResponse) {
     option (urdr.v1.query) = true;
   }
-  // Lists tasks, a page at a time, in task ID order.
+  // Lists tasks, a page at a time, in task ID order. This RPC and the next
+  // read many tasks, so the application writes them itself, unmarked: a
+  // query reads one stream or waits for a reactor.
   rpc ListTasks(ListTasksRequest) returns (ListTasksResponse);
   // Reads tasks by ID, omitting missing tasks.
   rpc GetTasks(GetTasksRequest) returns (GetTasksResponse);
@@ -49,8 +57,14 @@ message CreateTaskRequest {
 }
 
 message CreateTaskResponse {
+  // The task's id, made up when the request named none.
   string task_id = 1 [(urdr.v1.stream) = {}];
+  // The task's version after the command, to send as the next one's
+  // expected_version.
   uint64 version = 2 [(urdr.v1.version) = true];
+  // Names the command's event, for a query that waits until a reactor has
+  // handled it (urdr.v1.after). No query here needs to: all read the events
+  // themselves.
   string token = 3 [(urdr.v1.token) = true];
 }
 
@@ -72,6 +86,7 @@ message RenameTaskRequest {
 }
 
 message RenameTaskResponse {
+  // As CreateTaskResponse's, like the token.
   uint64 version = 1 [(urdr.v1.version) = true];
   string token = 2 [(urdr.v1.token) = true];
 }
@@ -89,6 +104,7 @@ message CompleteTaskRequest {
 }
 
 message CompleteTaskResponse {
+  // As CreateTaskResponse's, like the token.
   uint64 version = 1 [(urdr.v1.version) = true];
   string token = 2 [(urdr.v1.token) = true];
 }
@@ -119,7 +135,11 @@ message ListTasksResponse {
   string next_page_token = 2;
 }
 
-// A task's events.
+// A task's events. They do not say which task, or when: urdr stores the
+// task's id, the version and the time with each event, and hands them to the
+// reader beside it (urdr.Envelope).
+//
+// Events stay stored as written, so never change stream_type or a number.
 message TaskEvent {
   option (urdr.v1.events).stream_type = "task";
 

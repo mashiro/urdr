@@ -279,6 +279,8 @@ Pass the entire token to `Await`.
   `FailedPrecondition` (recorded).
 - `urdr.WithNewID[C](urdr.NewID)`: generates a UUIDv7 stream ID when the
   request's stream ID is empty. A command ID makes that choice deterministic.
+  The request the handler gets still has the empty ID. `Result.ID` has the new
+  one, which the response's marked field answers with.
   For `NewCommand2` it covers the first stream, and `urdr.WithNewSecondID`
   the second. Without them an empty ID is `InvalidArgument`.
 - `urdr.WithExistingStream` and `urdr.WithNewStream` (passed by name):
@@ -471,7 +473,8 @@ urdr.ClaimUnique(emails, accounts, func(e urdr.Envelope[*accountv1.AccountEvent]
   `connect.CodeAlreadyExists`.
 - Re-claiming a value already owned by the same stream is idempotent.
 - A Cell accepts a nonempty namespace and value of up to 512 UTF-8 bytes
-  each, excluding NUL. An invalid key yields `InvalidArgument`.
+  each, excluding NUL. An invalid key yields `InvalidArgument`. Claiming or
+  releasing an empty value does nothing.
 - A command can make up to 256 changes across both streams. Each value
   claimed or released counts once. Each `ReleaseAll` counts once and
   releases the stream's values in that namespace.
@@ -499,6 +502,11 @@ type Envelope[E proto.Message] struct {
 	Position   string         // opaque event identity, including its source
 }
 ```
+
+An event's own message needs no field for the stream's ID, the version or the
+time: read them here. Other services find them in `urdr.v1.Event` (§7). A
+`ClaimUnique` callback runs before the event is stored, so it gets only `Type`,
+`ID`, `Version` and `Event`.
 
 A test that makes an event can set `Position` directly.
 
@@ -626,7 +634,12 @@ urdr.ReactTo(fulfilment, orders, (*orderv1.OrderEvent).GetPlaced,
   gives up on the event. `cmd.Schedule(ctx, r, timerID, due, req)`
   and `cmd.Cancel(ctx, r, timerID)` manage per-reactor timers. Each change
   is recorded before Ack. Requests outside a reactor use
-  `cmd.ScheduleAt(ctx, key, due, req)` and `cmd.Unschedule(ctx, key)`.
+  `cmd.ScheduleAt(ctx, id, due, req)` and `cmd.Unschedule(ctx, id)`.
+  `Schedule` replaces what the timer was set to. `ScheduleAt` does not: while
+  the ID holds a schedule, the same command at the same time succeeds without
+  a change, and anything else is `AlreadyExists`. Call `Unschedule` first to
+  change it. For retries, take the time from the request or from stored data,
+  not from the clock.
 - **Failure handling & operations**:
   - Return `urdr.Skip(err)` to durably skip an event and continue delivery.
   - `WithGiveUpAfter(d)` automatically skips after the failure persists for
@@ -667,7 +680,7 @@ urdr.ReactTo(fulfilment, orders, (*orderv1.OrderEvent).GetPlaced,
   - Subscribers pass an opaque `string cursor` (empty starts from the
     beginning) and optional `repeated uint32 shards` to fan out across
     consumer workers.
-  - Each `SubscribeResponse` carries either an `event` (with `event_key`)
+  - Each `SubscribeResponse` carries either an `event` (with `position`)
     or a checkpoint, plus an updated opaque `cursor`.
 - **Go client (`subscriber`)**:
   ```go
@@ -685,8 +698,8 @@ urdr.ReactTo(fulfilment, orders, (*orderv1.OrderEvent).GetPlaced,
   streams to Kafka (`publish/kafka`) or Redis Streams (`publish/redis`)
   using sharded workers (`WithWorkers`, `WithGiveUpAfter`,
   `WithStart`, `WithHandlerVersion`). Each `publish.Message` carries `Key`
-  (`"<type>-<id>"`), `ID` (source-scoped `event_key`), `Value`
-  (serialized `urdr.v1.Event`), and headers (`urdr-stream-type`,
+  (`"<type>-<id>"`), `ID` (the event's position), `Value`
+  (serialized `urdr.v1.Event`, which names the stream too), and headers (`urdr-stream-type`,
   `urdr-event`, `traceparent`).
 
 ## 8. Changing events and snapshots
@@ -706,7 +719,7 @@ urdr.ReactTo(fulfilment, orders, (*orderv1.OrderEvent).GetPlaced,
 ## 9. Telemetry, Status, and Administration
 
 - **OpenTelemetry**: pass `urdr.WithExtensions(otel.New(otel.WithServiceName("cart")))`
-  to emit traces (with `urdr.event_key`, `urdr.token`, `urdr.stream`,
+  to emit traces (with `urdr.position`, `urdr.token`, `urdr.stream`,
   `urdr.version`), metrics, and OTLP logs. A process without an `App`, such
   as a gateway that only routes requests, sets up the same SDK with
   `stop, err := otel.Start(ctx, otel.WithServiceName("gateway"))`.
@@ -715,7 +728,7 @@ urdr.ReactTo(fulfilment, orders, (*orderv1.OrderEvent).GetPlaced,
   `otel.Start` and pass the extension `otel.WithoutSDKSetup()`, as
   `otel.Startup` does for `urdr.Config.Telemetry`.
 - **Status & health**: `app.Status(ctx)` returns aggregated `TotalEvents`,
-  `Behind`, `Lag`, `Skipped`, `Paused`, `HandlerVersion`, and `Failure` (with `Key`) for
+  `Behind`, `Lag`, `Skipped`, `Paused`, `HandlerVersion`, and `Err` (with `Failing`, the event's position) for
   every reactor and relay. `app.Check()` checks database connectivity.
 - **Admin server & web console**:
   ```go
@@ -943,7 +956,7 @@ app := urdr.New(cell,
 | Mistake | Caught by |
 | --- | --- |
 | Returning another stream type's event | compiler (`[]E`) |
-| Handling another stream type's event in `Apply`, `Project`, `On`, or `React` | compiler (`Which…()`, `Envelope[E]`, `Reaction[E]`) |
+| Handling another stream type's event in `Apply`, `Observe`, or `React` | compiler (`Which…()`, `Envelope[E]`, `Reaction[E]`) |
 | Binding a handler to a stream of another state type | compiler (`Decide[S, E, C]`, `Decide2`) |
 | Answering a two-stream RPC from a one-stream command | compiler (`*Command[Both[A, B], C]`) |
 | Using an admin option on `app.Serve` or a serve option on `AdminServer` | compiler (`ServeOption`, `AdminOption`) |
@@ -1520,7 +1533,7 @@ deduplicate by `Delivery.Position`.
 
 ### Position scope
 
-Command tokens, subscription cursors, and exported event keys contain a persistent
+Command tokens, subscription cursors, and event positions contain a persistent
 database source ID. `Await` and subscriptions reject another database's position
 with `InvalidArgument`. Positions are opaque to applications, including failure
 positions. Local store rows and SQL spans still use shard/sequence coordinates.
