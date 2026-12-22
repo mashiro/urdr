@@ -16,8 +16,9 @@ import (
 	"github.com/mashiro/urdr/store"
 )
 
-const seedLane = `INSERT INTO urdr_grants(name,shard,checkpoint)
- SELECT $1,shard,CASE WHEN $2 THEN seq ELSE 0 END FROM urdr_shards
+// seedLane leaves the first position to StartSubscriber or the first grant.
+const seedLane = `INSERT INTO urdr_grants(name,shard,unstarted)
+ SELECT $1,shard,true FROM urdr_shards
  WHERE NOT EXISTS (SELECT FROM urdr_grants WHERE name=$1)
  ORDER BY shard ON CONFLICT DO NOTHING`
 
@@ -66,7 +67,7 @@ func (c *cell) PullDelivery(ctx context.Context, r *v.PullDeliveryRequest) (*v.P
 	err := c.db.runTx(ctx, func(tx pgx.Tx) error {
 		d = v.PullDeliveryResponse_builder{Grant: &v.PullResponse{}}.Build()
 		var version uint64
-		if err := tx.QueryRow(ctx, pullLane, name, false).Scan(&version); err != nil {
+		if err := tx.QueryRow(ctx, pullLane, name).Scan(&version); err != nil {
 			return err
 		}
 		if version != r.GetHandlerVersion() {

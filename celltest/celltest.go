@@ -26,6 +26,7 @@ func Run(t *testing.T, open func(*testing.T) urdr.Cell) {
 	t.Run("delete-subscribers", func(t *testing.T) { cellDeleteSubscribers(t, open(t)) })
 	t.Run("delete", func(t *testing.T) { cellDelete(t, open(t)) })
 	t.Run("handler-version", func(t *testing.T) { checkHandlerVersion(t, open(t)) })
+	t.Run("start-from-now", func(t *testing.T) { checkStartFromNow(t, open(t)) })
 	t.Run("start-from", func(t *testing.T) { checkStartFrom(t, open(t)) })
 	t.Run("many-claims", func(t *testing.T) { cellManyClaims(t, open(t)) })
 	t.Run("atomic-limits", func(t *testing.T) { cellClaimLimits(t, open(t)) })
