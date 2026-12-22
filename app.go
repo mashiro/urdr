@@ -107,8 +107,17 @@ func (a *App) seed(ctx context.Context, start func(context.Context, string, ...a
 	ctx, end := start(ctx, "urdr.seed", attribute.StringSlice("urdr.reactors", names))
 	defer func() { end(err) }()
 
+	// Copy positions before raising any version. The other way round, the new
+	// release could move a reactor on before its position is copied.
+	for _, r := range copyOrder(reactors) {
+		if _, err := a.cell.StartSubscriber(ctx, r.startRequest().Build()); err != nil {
+			return err
+		}
+	}
 	for _, r := range reactors {
-		started, err := a.cell.StartSubscriber(ctx, v.StartSubscriberRequest_builder{Subscriber: r.name, FromNow: r.newEventsOnly, HandlerVersion: r.version}.Build())
+		req := r.startRequest()
+		req.HandlerVersion = r.version
+		started, err := a.cell.StartSubscriber(ctx, req.Build())
 		if err != nil {
 			return err
 		}
@@ -123,6 +132,57 @@ func (a *App) seed(ctx context.Context, start func(context.Context, string, ...a
 		}
 	}
 	return nil
+}
+
+func (r *Reactor) startRequest() v.StartSubscriberRequest_builder {
+	req := v.StartSubscriberRequest_builder{Subscriber: r.name}
+	switch {
+	case r.start.now:
+		req.FromNow = &r.start.now
+	case r.start.reactor != "":
+		req.FromSubscriber = &r.start.reactor
+	}
+	return req
+}
+
+// copyOrder returns the reactors that start from another one and those they
+// start from, each after its source. checkStart rules out cycles.
+func copyOrder(reactors []*Reactor) []*Reactor {
+	byName := map[string]*Reactor{}
+	for _, r := range reactors {
+		byName[r.name] = r
+	}
+	var order []*Reactor
+	added := map[*Reactor]bool{}
+	var add func(*Reactor)
+	add = func(r *Reactor) {
+		if r == nil || added[r] {
+			return
+		}
+		added[r] = true
+		add(byName[r.start.reactor])
+		order = append(order, r)
+	}
+	for _, r := range reactors {
+		if r.start.reactor != "" {
+			add(r)
+		}
+	}
+	return order
+}
+
+// checkStart panics if following the sources from r leads back to r.
+func (a *App) checkStart(r *Reactor) {
+	for from := r.start.reactor; from != ""; {
+		if from == r.name {
+			panic(fmt.Sprintf("urdr: reactor %q starts from itself", r.name))
+		}
+		i := slices.IndexFunc(a.reactors, func(o *Reactor) bool { return o.name == from })
+		if i < 0 {
+			return
+		}
+		from = a.reactors[i].start.reactor
+	}
 }
 
 // seeding seeds the reactors a Run runs, once and together, before the

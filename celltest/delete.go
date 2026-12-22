@@ -194,7 +194,8 @@ func cellDeleteSubscribers(t *testing.T, c urdr.Cell) {
 		t.Fatalf("delete before first start = %v, want %v", err, want)
 	}
 	for _, name := range []string{"paused", "from-now"} {
-		if _, err := c.StartSubscriber(ctx, v.StartSubscriberRequest_builder{Subscriber: name, FromNow: name == "from-now"}.Build()); err != nil {
+		now := name == "from-now"
+		if _, err := c.StartSubscriber(ctx, v.StartSubscriberRequest_builder{Subscriber: name, FromNow: &now}.Build()); err != nil {
 			t.Fatal(err)
 		}
 	}

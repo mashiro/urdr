@@ -330,13 +330,18 @@ func (c *cell) StartSubscriber(ctx context.Context, r *v.StartSubscriberRequest)
 	if err := cellstate.ValidateVersion(version); err != nil {
 		return nil, err
 	}
+	from := r.GetFromSubscriber()
+	if r.HasFromSubscriber() && (!validName(from) || from == name) {
+		return nil, invalidCellRequest()
+	}
 	// A pause can create lanes before the first start. Only that start
 	// may pick a checkpoint, even when two workers start concurrently.
 	const start = `WITH existing AS (
  SELECT shard,unstarted,retried,handler_version FROM urdr_grants WHERE name=$1
 ), seeded AS (
  INSERT INTO urdr_grants(name,shard,checkpoint)
- SELECT $1,s.shard,CASE WHEN $2 THEN s.seq ELSE 0 END FROM urdr_shards s
+ SELECT $1,s.shard,CASE WHEN $2 THEN s.seq ELSE coalesce(
+  (SELECT g.checkpoint FROM urdr_grants g WHERE g.name=$3 AND g.shard=s.shard),0) END FROM urdr_shards s
  LEFT JOIN existing e USING(shard) WHERE e.shard IS NULL OR e.unstarted
  ORDER BY s.shard ON CONFLICT(name,shard) DO UPDATE
  SET checkpoint=excluded.checkpoint,unstarted=false WHERE urdr_grants.unstarted
@@ -344,11 +349,32 @@ func (c *cell) StartSubscriber(ctx context.Context, r *v.StartSubscriberRequest)
 SELECT coalesce(max(handler_version),0),array_agg(shard::int4 ORDER BY shard) FILTER (WHERE retried>0) FROM existing`
 	var current uint64
 	var retried []int32
-	if err := c.db.pool.QueryRow(ctx, start, name, r.GetFromNow()).Scan(&current, &retried); err != nil {
+	var err error
+	if from == "" {
+		err = c.db.pool.QueryRow(ctx, start, name, r.GetFromNow(), from).Scan(&current, &retried)
+	} else {
+		// Check the source and copy its position from one snapshot.
+		err = c.db.runTx(ctx, func(tx pgx.Tx) error {
+			var missing bool
+			if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM urdr_shards s
+ LEFT JOIN urdr_grants g ON g.name=$1 AND g.shard=s.shard
+ LEFT JOIN urdr_grants f ON f.name=$2 AND f.shard=s.shard
+ WHERE s.seq>0 AND coalesce(g.unstarted,true) AND coalesce(f.unstarted,true))`, name, from).Scan(&missing); err != nil {
+				return err
+			}
+			if missing {
+				return cellstate.SourceNotStarted(from)
+			}
+			return tx.QueryRow(ctx, start, name, false, from).Scan(&current, &retried)
+		})
+		if connect.CodeOf(err) == connect.CodeFailedPrecondition {
+			return nil, err
+		}
+	}
+	if err != nil {
 		return nil, storageError(err)
 	}
 	if version > current {
-		var err error
 		current, err = c.moveVersion(ctx, name, func(current uint64) (uint64, error) { return max(current, version), nil })
 		if err != nil {
 			return nil, err

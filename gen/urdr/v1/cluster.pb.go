@@ -2583,10 +2583,10 @@ func (b0 PullDeliveryResponse_builder) Build() *PullDeliveryResponse {
 }
 
 type StartSubscriberRequest struct {
-	state                     protoimpl.MessageState `protogen:"opaque.v1"`
-	xxx_hidden_Subscriber     string                 `protobuf:"bytes,1,opt,name=subscriber,proto3"`
-	xxx_hidden_FromNow        bool                   `protobuf:"varint,2,opt,name=from_now,json=fromNow,proto3"`
-	xxx_hidden_HandlerVersion uint64                 `protobuf:"varint,3,opt,name=handler_version,json=handlerVersion,proto3"`
+	state                     protoimpl.MessageState         `protogen:"opaque.v1"`
+	xxx_hidden_Subscriber     string                         `protobuf:"bytes,1,opt,name=subscriber,proto3"`
+	xxx_hidden_Start          isStartSubscriberRequest_Start `protobuf_oneof:"start"`
+	xxx_hidden_HandlerVersion uint64                         `protobuf:"varint,3,opt,name=handler_version,json=handlerVersion,proto3"`
 	unknownFields             protoimpl.UnknownFields
 	sizeCache                 protoimpl.SizeCache
 }
@@ -2625,9 +2625,20 @@ func (x *StartSubscriberRequest) GetSubscriber() string {
 
 func (x *StartSubscriberRequest) GetFromNow() bool {
 	if x != nil {
-		return x.xxx_hidden_FromNow
+		if x, ok := x.xxx_hidden_Start.(*startSubscriberRequest_FromNow); ok {
+			return x.FromNow
+		}
 	}
 	return false
+}
+
+func (x *StartSubscriberRequest) GetFromSubscriber() string {
+	if x != nil {
+		if x, ok := x.xxx_hidden_Start.(*startSubscriberRequest_FromSubscriber); ok {
+			return x.FromSubscriber
+		}
+	}
+	return ""
 }
 
 func (x *StartSubscriberRequest) GetHandlerVersion() uint64 {
@@ -2642,19 +2653,87 @@ func (x *StartSubscriberRequest) SetSubscriber(v string) {
 }
 
 func (x *StartSubscriberRequest) SetFromNow(v bool) {
-	x.xxx_hidden_FromNow = v
+	x.xxx_hidden_Start = &startSubscriberRequest_FromNow{v}
+}
+
+func (x *StartSubscriberRequest) SetFromSubscriber(v string) {
+	x.xxx_hidden_Start = &startSubscriberRequest_FromSubscriber{v}
 }
 
 func (x *StartSubscriberRequest) SetHandlerVersion(v uint64) {
 	x.xxx_hidden_HandlerVersion = v
 }
 
+func (x *StartSubscriberRequest) HasStart() bool {
+	if x == nil {
+		return false
+	}
+	return x.xxx_hidden_Start != nil
+}
+
+func (x *StartSubscriberRequest) HasFromNow() bool {
+	if x == nil {
+		return false
+	}
+	_, ok := x.xxx_hidden_Start.(*startSubscriberRequest_FromNow)
+	return ok
+}
+
+func (x *StartSubscriberRequest) HasFromSubscriber() bool {
+	if x == nil {
+		return false
+	}
+	_, ok := x.xxx_hidden_Start.(*startSubscriberRequest_FromSubscriber)
+	return ok
+}
+
+func (x *StartSubscriberRequest) ClearStart() {
+	x.xxx_hidden_Start = nil
+}
+
+func (x *StartSubscriberRequest) ClearFromNow() {
+	if _, ok := x.xxx_hidden_Start.(*startSubscriberRequest_FromNow); ok {
+		x.xxx_hidden_Start = nil
+	}
+}
+
+func (x *StartSubscriberRequest) ClearFromSubscriber() {
+	if _, ok := x.xxx_hidden_Start.(*startSubscriberRequest_FromSubscriber); ok {
+		x.xxx_hidden_Start = nil
+	}
+}
+
+const StartSubscriberRequest_Start_not_set_case case_StartSubscriberRequest_Start = 0
+const StartSubscriberRequest_FromNow_case case_StartSubscriberRequest_Start = 2
+const StartSubscriberRequest_FromSubscriber_case case_StartSubscriberRequest_Start = 4
+
+func (x *StartSubscriberRequest) WhichStart() case_StartSubscriberRequest_Start {
+	if x == nil {
+		return StartSubscriberRequest_Start_not_set_case
+	}
+	switch x.xxx_hidden_Start.(type) {
+	case *startSubscriberRequest_FromNow:
+		return StartSubscriberRequest_FromNow_case
+	case *startSubscriberRequest_FromSubscriber:
+		return StartSubscriberRequest_FromSubscriber_case
+	default:
+		return StartSubscriberRequest_Start_not_set_case
+	}
+}
+
 type StartSubscriberRequest_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
 	Subscriber string
-	// Only the first registration chooses the initial checkpoint.
-	FromNow bool
+	// Only the first registration chooses the initial checkpoint. Without a
+	// choice it is the beginning of each shard.
+
+	// Fields of oneof xxx_hidden_Start:
+	FromNow *bool
+	// Copy the acknowledged position of this subscriber on every shard.
+	// FailedPrecondition when a shard has events and it has not started.
+	FromSubscriber *string
+	// -- end of xxx_hidden_Start
 	// A higher version than the current one revokes every outstanding grant.
 	// Their events are delivered again once the leases expire. A lower
 	// version changes nothing.
@@ -2666,10 +2745,43 @@ func (b0 StartSubscriberRequest_builder) Build() *StartSubscriberRequest {
 	b, x := &b0, m0
 	_, _ = b, x
 	x.xxx_hidden_Subscriber = b.Subscriber
-	x.xxx_hidden_FromNow = b.FromNow
+	if b.FromNow != nil {
+		x.xxx_hidden_Start = &startSubscriberRequest_FromNow{*b.FromNow}
+	}
+	if b.FromSubscriber != nil {
+		x.xxx_hidden_Start = &startSubscriberRequest_FromSubscriber{*b.FromSubscriber}
+	}
 	x.xxx_hidden_HandlerVersion = b.HandlerVersion
 	return m0
 }
+
+type case_StartSubscriberRequest_Start protoreflect.FieldNumber
+
+func (x case_StartSubscriberRequest_Start) String() string {
+	md := file_urdr_v1_cluster_proto_msgTypes[25].Descriptor()
+	if x == 0 {
+		return "not set"
+	}
+	return protoimpl.X.MessageFieldStringOf(md, protoreflect.FieldNumber(x))
+}
+
+type isStartSubscriberRequest_Start interface {
+	isStartSubscriberRequest_Start()
+}
+
+type startSubscriberRequest_FromNow struct {
+	FromNow bool `protobuf:"varint,2,opt,name=from_now,json=fromNow,proto3,oneof"`
+}
+
+type startSubscriberRequest_FromSubscriber struct {
+	// Copy the acknowledged position of this subscriber on every shard.
+	// FailedPrecondition when a shard has events and it has not started.
+	FromSubscriber string `protobuf:"bytes,4,opt,name=from_subscriber,json=fromSubscriber,proto3,oneof"`
+}
+
+func (*startSubscriberRequest_FromNow) isStartSubscriberRequest_Start() {}
+
+func (*startSubscriberRequest_FromSubscriber) isStartSubscriberRequest_Start() {}
 
 type StartSubscriberResponse struct {
 	state                     protoimpl.MessageState `protogen:"opaque.v1"`
@@ -5470,13 +5582,15 @@ const file_urdr_v1_cluster_proto_rawDesc = "" +
 	"\askipped\x18\x04 \x03(\rR\askipped\x12\x1e\n" +
 	"\n" +
 	"superseded\x18\x05 \x01(\bR\n" +
-	"superseded\"|\n" +
+	"superseded\"\xb2\x01\n" +
 	"\x16StartSubscriberRequest\x12\x1e\n" +
 	"\n" +
 	"subscriber\x18\x01 \x01(\tR\n" +
-	"subscriber\x12\x19\n" +
-	"\bfrom_now\x18\x02 \x01(\bR\afromNow\x12'\n" +
-	"\x0fhandler_version\x18\x03 \x01(\x04R\x0ehandlerVersion\"i\n" +
+	"subscriber\x12\x1b\n" +
+	"\bfrom_now\x18\x02 \x01(\bH\x00R\afromNow\x12)\n" +
+	"\x0ffrom_subscriber\x18\x04 \x01(\tH\x00R\x0efromSubscriber\x12'\n" +
+	"\x0fhandler_version\x18\x03 \x01(\x04R\x0ehandlerVersionB\a\n" +
+	"\x05start\"i\n" +
 	"\x17StartSubscriberResponse\x12%\n" +
 	"\x0eretried_shards\x18\x01 \x03(\x05R\rretriedShards\x12'\n" +
 	"\x0fhandler_version\x18\x02 \x01(\x04R\x0ehandlerVersion\"f\n" +
@@ -5802,6 +5916,10 @@ func file_urdr_v1_cluster_proto_init() {
 	}
 	file_urdr_v1_admin_proto_init()
 	file_urdr_v1_cluster_proto_msgTypes[7].OneofWrappers = []any{}
+	file_urdr_v1_cluster_proto_msgTypes[25].OneofWrappers = []any{
+		(*startSubscriberRequest_FromNow)(nil),
+		(*startSubscriberRequest_FromSubscriber)(nil),
+	}
 	file_urdr_v1_cluster_proto_msgTypes[44].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{

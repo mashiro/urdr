@@ -660,7 +660,7 @@ func TestPausingAndResumingAReactorIsTracedAndAMetric(t *testing.T) {
 	tr.spanWhere(t, "urdr.pause mailer", func(s sdktrace.ReadOnlySpan) bool { return s.Status().Code == codes.Error })
 }
 
-func TestANewReactorWithNewEventsOnlyStartsAfterTheEventsThereAre(t *testing.T) {
+func TestANewReactorFromNowStartsAfterTheEventsThereAre(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	f.migrate(t)
@@ -677,7 +677,7 @@ func TestANewReactorWithNewEventsOnlyStartsAfterTheEventsThereAre(t *testing.T) 
 		urdrtest.Settle(t, app)
 		return app
 	}
-	app := start("fresh", &fresh, urdr.WithNewEventsOnly())
+	app := start("fresh", &fresh, urdr.WithStart(urdr.FromNow()))
 	if p := reactor(t, app, "fresh"); p.Behind != 0 {
 		t.Errorf("progress = %+v, want the new reactor caught up", p)
 	}
@@ -694,7 +694,7 @@ func TestANewReactorWithNewEventsOnlyStartsAfterTheEventsThereAre(t *testing.T) 
 	}
 }
 
-func TestWithNewEventsOnlyDoesNothingForAReactorThatHasRun(t *testing.T) {
+func TestWithStartDoesNothingForAReactorThatHasRun(t *testing.T) {
 	t.Parallel()
 	f := newFixtureOn(t, partitioned)
 	f.migrate(t)
@@ -716,7 +716,7 @@ func TestWithNewEventsOnlyDoesNothingForAReactorThatHasRun(t *testing.T) {
 	third := deposits(t, f, 3)
 
 	// The next version adds the option, and workers.
-	app, _ = start(urdr.WithNewEventsOnly(), urdr.WithWorkers(2))
+	app, _ = start(urdr.WithStart(urdr.FromNow()), urdr.WithWorkers(2))
 	urdrtest.Settle(t, app)
 	if got, want := mails.to(), []string{first.Token, second.Token, third.Token}; !slices.Equal(got, want) {
 		t.Errorf("the reactor reacted to %v, want what was stored while it did not run too: %v", got, want)
@@ -727,11 +727,11 @@ func TestWithNewEventsOnlyDoesNothingForAReactorThatHasRun(t *testing.T) {
 // by Migrate: there is no event to record it after, and it is no longer
 // new, so that an event stored before Run first runs the reactor is
 // reacted to.
-func TestMigrateDecidesWhereANewReactorWithNewEventsOnlyStarts(t *testing.T) {
+func TestMigrateDecidesWhereANewReactorFromNowStarts(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	var fresh reacted
-	urdr.React(urdr.NewReactor(f.app, "fresh", urdr.WithNewEventsOnly()), f.accounts, fresh.react)
+	urdr.React(urdr.NewReactor(f.app, "fresh", urdr.WithStart(urdr.FromNow())), f.accounts, fresh.react)
 	f.migrate(t)
 	// Stored, and there to read, before Run starts: a reactor that Run
 	// placed would start after it.
@@ -745,7 +745,7 @@ func TestMigrateDecidesWhereANewReactorWithNewEventsOnlyStarts(t *testing.T) {
 	}
 }
 
-func TestANewReactorWithNewEventsOnlyReactsToWhatIsStoredAfterMigrate(t *testing.T) {
+func TestANewReactorFromNowReactsToWhatIsStoredAfterMigrate(t *testing.T) {
 	t.Parallel()
 	ctx := awaitCtx(t)
 	f := newFixture(t)
@@ -756,7 +756,7 @@ func TestANewReactorWithNewEventsOnlyReactsToWhatIsStoredAfterMigrate(t *testing
 
 	app := urdr.New(f.another())
 	var fresh reacted
-	urdr.React(urdr.NewReactor(app, "fresh", urdr.WithNewEventsOnly()), urdr.NewStream[Account, *testv1.AccountEvent](app, "account"), fresh.react)
+	urdr.React(urdr.NewReactor(app, "fresh", urdr.WithStart(urdr.FromNow())), urdr.NewStream[Account, *testv1.AccountEvent](app, "account"), fresh.react)
 	if err := app.Migrate(ctx); err != nil {
 		t.Fatal(err)
 	}

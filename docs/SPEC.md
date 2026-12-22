@@ -238,10 +238,13 @@ it commits. Ordinary calls retain their lookup order.
   reaction succeeded or the event was skipped. It is a wait, not a
   guarantee of success: a failing or paused reaction keeps it waiting until
   the context ends.
-- **New reactors** start at the beginning of each shard. With
-  `WithNewEventsOnly`, migration or the first Run seeds the subscriber
-  at the captured ends instead. A pause before the first start survives
-  seeding and leaves the starting positions undecided until then.
+- **New reactors** start at the beginning of each shard. `WithStart` can
+  choose the ends captured by migration or the first Run, or the positions
+  another reactor has acknowledged. Copied positions come from one snapshot.
+  Copying fails if a shard has events and the other reactor has not started.
+  A reactor cannot start at an arbitrary event or time. A pause before the
+  first start survives seeding and leaves the starting positions undecided
+  until then.
 - **Process managers and timers**. Reactions send deduplicated commands
   and change named timers before Ack. An older event cannot reverse a
   newer timer change. Positions decide within a shard. Across shards,

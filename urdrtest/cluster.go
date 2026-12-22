@@ -647,6 +647,17 @@ func (c *Cluster) StartSubscriber(ctx context.Context, r *v1.StartSubscriberRequ
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	from := r.GetFromSubscriber()
+	if r.HasFromSubscriber() && (from == "" || from == sub) {
+		return nil, connect.NewError(connect.CodeInvalidArgument, "invalid start")
+	}
+	// Check every shard first, so that a failure starts none.
+	for j, log := range c.logs {
+		l, source := c.lanes[laneKey{sub, j}], c.lanes[laneKey{from, j}]
+		if from != "" && len(log) > 0 && (l == nil || l.unstarted) && (source == nil || source.unstarted) {
+			return nil, cellstate.SourceNotStarted(from)
+		}
+	}
 	var out v1.StartSubscriberResponse_builder
 	for j, log := range c.logs {
 		k := laneKey{sub, j}
@@ -659,6 +670,8 @@ func (c *Cluster) StartSubscriber(ctx context.Context, r *v1.StartSubscriberRequ
 			l.unstarted = false
 			if r.GetFromNow() {
 				l.ack = uint64(len(log))
+			} else if source := c.lanes[laneKey{from, j}]; source != nil {
+				l.ack = source.ack
 			}
 		}
 		if l.retried > 0 {
