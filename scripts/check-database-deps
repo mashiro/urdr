@@ -12,7 +12,7 @@ packages=$(go list -f '{{if or .GoFiles .CgoFiles}}{{.ImportPath}} {{join .Deps 
     / github[.]com\/apple\/foundationdb\// {
         # The Fleet test stores events in FoundationDB and audits projections in PostgreSQL.
         if ($1 == "github.com/mashiro/urdr/tools/fleet/fdbload") next
-        if ($1 !~ /^github[.]com\/mashiro\/urdr\/(store\/foundationdb|run\/foundationdb)$/) {
+        if ($1 !~ /^github[.]com\/mashiro\/urdr\/store\/foundationdb$/) {
             print $1 " unexpectedly depends on FoundationDB" > "/dev/stderr"
             exit 1
         }

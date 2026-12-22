@@ -10,6 +10,8 @@ before making the service public.
   the task's events.
 - `tasks/`: the state, command decisions, the task queries and the completion reactor.
 - `cmd/server/`: the server, set up from environment variables.
+- `.env`: those variables for running locally, without secrets. Put your
+  own in `.env.local`, which Git ignores and which wins.
 
 This starter opens a PostgreSQL Cell for its commands, recorded reaction
 and admin server. To switch to FoundationDB, change the opener and
@@ -52,9 +54,9 @@ and protovalidate's rules). Commit it, and write it again with
 go run ./cmd/server
 ```
 
-It listens on `127.0.0.1:8080` by default. Set `ADDR` to change the
-listener. It connects to PostgreSQL at `DATABASE_URL`
-(`postgres://postgres:urdr@127.0.0.1:55432/postgres?sslmode=disable` by default).
+It reads its settings from `.env.local` and `.env` in the directory it is run
+from: the PostgreSQL in `DATABASE_URL` and the listener in `ADDR`. Variables
+set in the environment win over the files'.
 
 ```sh
 curl -H 'Content-Type: application/json' \

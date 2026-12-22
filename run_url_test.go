@@ -1,4 +1,4 @@
-package run_test
+package urdr_test
 
 import (
 	"context"
@@ -8,25 +8,25 @@ import (
 	"time"
 
 	"github.com/mashiro/urdr"
-	"github.com/mashiro/urdr/run"
-	"github.com/mashiro/urdr/run/foundationdb"
-	"github.com/mashiro/urdr/run/postgres"
+	"github.com/mashiro/urdr/store/foundationdb"
+	"github.com/mashiro/urdr/store/postgres"
 )
 
-func runOpen(t *testing.T, open run.OpenCell, raw string) error {
+func runOpen(t *testing.T, open urdr.OpenCell, raw string) error {
 	t.Helper()
+	cleanEnv(t)
 	t.Setenv("DATABASE_URL", raw)
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	return run.Run(ctx, run.Config{
+	return urdr.RunContext(ctx, urdr.Config{
 		Open: open,
-		App:  func(urdr.Cell, ...urdr.Option) (*urdr.App, run.Server) { panic("unexpected app") },
+		App:  func(urdr.Cell, ...urdr.Option) (*urdr.App, urdr.Server) { panic("unexpected app") },
 	})
 }
 
 func TestDatabaseURLErrors(t *testing.T) {
 	for _, tc := range []struct {
-		open run.OpenCell
+		open urdr.OpenCell
 		raw  string
 	}{
 		{postgres.Open, "fdb://secret"},

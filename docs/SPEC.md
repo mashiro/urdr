@@ -15,7 +15,7 @@ ordered by shard. Stream listings use the storage implementation's order.
 Storage-specific diagnostics such as FoundationDB key placement are optional
 and outside the shared Cell contract.
 
-The optional [run package](API.md#choosing-a-database-by-import) passes
+The optional [`urdr.Run`](API.md#10-the-application--testing) passes
 `DATABASE_URL` to the opener supplied by the application. It opens the
 Cell, builds the App, migrates and checks it before serving, and closes
 the App before the Cell. Applications can control these steps directly.

@@ -72,7 +72,7 @@ func (c *cli) newCommand() *ucli.Command {
   go mod tidy
   go test ./...
   golangci-lint run   # exhaustive reports a switch missing an event
-  go run ./cmd/server
+  go run ./cmd/server # on the PostgreSQL in .env
 
 README.md says more.
 `, dir)
@@ -121,7 +121,7 @@ func writeStarter(dir, root string, data starterData) error {
 			return err
 		}
 		rel := strings.TrimSuffix(strings.TrimPrefix(name, root+"/"), ".tmpl")
-		if rel == "gitignore" || rel == "golangci.yml" { // embed leaves out files named with a dot
+		if rel == "gitignore" || rel == "golangci.yml" || rel == "env" { // embed leaves out files named with a dot
 			rel = "." + rel
 		}
 		file := filepath.Join(dir, filepath.FromSlash(rel))

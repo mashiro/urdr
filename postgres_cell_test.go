@@ -16,7 +16,7 @@ import (
 
 func openPostgres(t *testing.T, pool *pgxpool.Pool, opts ...postgres.Option) urdr.Cell {
 	t.Helper()
-	c, err := postgres.OpenCell(t.Context(), pool.Config().ConnString(), opts...)
+	c, err := postgres.Driver{Options: opts}.Open(t.Context(), pool.Config().ConnString())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -52,7 +52,7 @@ func TestPostgresCellBinding(t *testing.T) {
 	if _, err := pool.Exec(ctx, "insert into urdr_commands(key) values ('app/old')"); err != nil {
 		t.Fatal(err)
 	}
-	if c, err := postgres.OpenCell(ctx, pool.Config().ConnString()); err == nil || c != nil || !strings.Contains(err.Error(), "legacy command") {
+	if c, err := postgres.Open(ctx, pool.Config().ConnString()); err == nil || c != nil || !strings.Contains(err.Error(), "legacy command") {
 		t.Fatal(c, err)
 	}
 
@@ -120,7 +120,7 @@ func TestPostgresCellRejectsEmbeddedState(t *testing.T) {
 	if _, err := db.Exec(ctx, "CREATE TABLE urdr_steps(reactor text,shard int2,seq int8,step_name text); INSERT INTO urdr_steps(reactor,shard,seq,step_name) VALUES('r',0,1,'charged')"); err != nil {
 		t.Fatal(err)
 	}
-	if cell, err := postgres.OpenCell(ctx, db.Config().ConnString()); err == nil || cell != nil || !strings.Contains(err.Error(), "legacy reactor state") {
+	if cell, err := postgres.Open(ctx, db.Config().ConnString()); err == nil || cell != nil || !strings.Contains(err.Error(), "legacy reactor state") {
 		t.Fatal(cell, err)
 	}
 }
@@ -150,7 +150,7 @@ func TestPostgresCellResumesLegacyProgress(t *testing.T) {
 	if _, err := db.Exec(ctx, "INSERT INTO urdr_paused(name) VALUES(NULL)"); err != nil {
 		t.Fatal(err)
 	}
-	if c, err := postgres.OpenCell(ctx, db.Config().ConnString()); err == nil || c != nil || !strings.Contains(err.Error(), "urdr_grants") {
+	if c, err := postgres.Open(ctx, db.Config().ConnString()); err == nil || c != nil || !strings.Contains(err.Error(), "urdr_grants") {
 		t.Fatal(c, err)
 	}
 	var missing bool

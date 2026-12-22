@@ -121,7 +121,7 @@ Never edit generated files. Change the source and run the task:
 - Keep one Go module. `admin/web/go.mod` only keeps `node_modules` out of
   it.
 - Keep `pgx`, `go-redis`, `franz-go`, the OpenTelemetry SDK and the
-  FoundationDB binding out of `urdr`, `store`, `publish` and `run`.
+  FoundationDB binding out of `urdr`, `store` and `publish`.
 - No package, command or example imports both PostgreSQL and FoundationDB,
   except tests and `tools/fleet/fdbload`.
 - Run `mise run tidy` after a dependency changes.

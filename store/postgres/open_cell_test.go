@@ -1,4 +1,4 @@
-package run_test
+package postgres_test
 
 import (
 	"context"
@@ -7,29 +7,19 @@ import (
 	"time"
 
 	"github.com/mashiro/urdr"
-	"github.com/mashiro/urdr/run"
-	"github.com/mashiro/urdr/run/postgres"
+	"github.com/mashiro/urdr/internal/testutil/opentest"
+	"github.com/mashiro/urdr/store/postgres"
 	"github.com/mashiro/urdr/store/postgres/postgrestest"
 )
 
-// closeOnCleanup closes app when the test ends.
-func closeOnCleanup(t *testing.T, app *urdr.App) {
-	t.Helper()
-	t.Cleanup(func() {
-		if err := app.Close(); err != nil {
-			t.Error(err)
-		}
-	})
-}
-
-func TestPostgresError(t *testing.T) {
+func TestOpenError(t *testing.T) {
 	cell, err := postgres.Open(t.Context(), "postgres://%")
 	if err == nil || cell != nil {
 		t.Fatal("expected only an open error")
 	}
 }
 
-func TestPostgresCanceled(t *testing.T) {
+func TestOpenCanceled(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	cell, err := postgres.Open(ctx, postgrestest.URL(t))
@@ -38,27 +28,33 @@ func TestPostgresCanceled(t *testing.T) {
 	}
 }
 
-func TestPostgresAppPanicClosesPool(t *testing.T) {
-	t.Setenv("DATABASE_URL", postgrestest.Pool(t).Config().ConnString())
-	var captured *urdr.App
-	defer func() {
-		if recover() == nil || captured == nil {
-			t.Fatal("expected app initialization panic")
+func TestOpenRunsTasks(t *testing.T) {
+	t.Parallel()
+	pool := postgrestest.Pool(t)
+	var app *urdr.App
+	t.Run("tasks", func(t *testing.T) { app = opentest.Tasks(t, postgres.Open, pool.Config().ConnString()) })
+	if app != nil && app.Check(t.Context()) == nil {
+		t.Fatal("pool still open after Close")
+	}
+	if err := pool.Ping(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestOpenKeepsOutcomeRetention(t *testing.T) {
+	t.Parallel()
+	url := postgrestest.Pool(t).Config().ConnString()
+	opentest.Retention(t, func(retention time.Duration) (urdr.Cell, error) {
+		var options []postgres.Option
+		if retention > 0 {
+			options = append(options, postgres.WithOutcomeRetention(retention))
 		}
-		if captured.Check(t.Context()) == nil {
-			t.Fatal("pool still open after panic")
-		}
-	}()
-	_ = run.Run(t.Context(), run.Config{
-		Open: postgres.Open,
-		App: func(c urdr.Cell, _ ...urdr.Option) (*urdr.App, run.Server) {
-			return urdr.New(c, func(app *urdr.App) { captured = app }, urdr.WithMaxAttempts(0)), run.Server{}
-		},
-	})
+		return postgres.Driver{Options: options}.Open(t.Context(), url)
+	}, 50*time.Millisecond, 11*time.Second)
 }
 
 // WithCloser transfers the pool to the App. Close closes it once.
-func TestPostgresCloseClosesPool(t *testing.T) {
+func TestCloseClosesPool(t *testing.T) {
 	t.Parallel()
 	db := postgrestest.Pool(t)
 	cell, err := postgres.Open(t.Context(), db.Config().ConnString())
@@ -82,7 +78,7 @@ func TestPostgresCloseClosesPool(t *testing.T) {
 
 // Close returns only once the connections in use have been returned to the
 // pool, as pgxpool.Pool.Close does.
-func TestPostgresCloseWaitsForConnections(t *testing.T) {
+func TestCloseWaitsForConnections(t *testing.T) {
 	t.Parallel()
 	db := postgrestest.Pool(t)
 	cell, err := postgres.Open(t.Context(), db.Config().ConnString())

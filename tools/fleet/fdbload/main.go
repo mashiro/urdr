@@ -41,7 +41,7 @@ const (
 )
 
 func open(cluster string) (urdr.Cell, error) {
-	return foundationdb.Open(cluster, domain, source, shards)
+	return foundationdb.OpenDomain(cluster, domain, source, shards)
 }
 
 // traced gives each storage call a span, which the client fills with

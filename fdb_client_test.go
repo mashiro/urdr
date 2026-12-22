@@ -40,7 +40,7 @@ func (c *clientProbe) CommitDecision(ctx context.Context, r *v.CommitDecisionReq
 func TestCellClient(t *testing.T) {
 	fdbtest.RequireClusters(t)
 	open := func() (*clientProbe, *urdr.Command[loadcart.State, *load.AddItemRequest]) {
-		g, e := foundationdb.Open("/tmp/4500.cluster", "client", "client", 2)
+		g, e := foundationdb.OpenDomain("/tmp/4500.cluster", "client", "client", 2)
 		if e != nil {
 			t.Fatal(e)
 		}
@@ -85,7 +85,7 @@ func TestFoundationDBCell(t *testing.T) {
 	fdbtest.RequireClusters(t)
 	testCell(t, func(t *testing.T) urdr.Cell {
 		name := urdr.NewID()
-		c, err := foundationdb.Open("/tmp/4500.cluster", name, name, 4)
+		c, err := foundationdb.OpenDomain("/tmp/4500.cluster", name, name, 4)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -96,7 +96,7 @@ func TestFoundationDBCell(t *testing.T) {
 func TestFoundationDBAtomicAudit(t *testing.T) {
 	fdbtest.RequireClusters(t)
 	name := urdr.NewID()
-	c, err := foundationdb.Open("/tmp/4500.cluster", name, name, 4)
+	c, err := foundationdb.OpenDomain("/tmp/4500.cluster", name, name, 4)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -109,7 +109,7 @@ func TestFoundationDBAtomicAudit(t *testing.T) {
 func TestFoundationDBCellPauseBounded(t *testing.T) {
 	fdbtest.RequireClusters(t)
 	name := urdr.NewID()
-	c, err := foundationdb.Open("/tmp/4500.cluster", name, name, 256)
+	c, err := foundationdb.OpenDomain("/tmp/4500.cluster", name, name, 256)
 	if err != nil {
 		t.Fatal(err)
 	}

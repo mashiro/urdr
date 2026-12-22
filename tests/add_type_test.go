@@ -31,9 +31,9 @@ func TestAddStreamType(t *testing.T) {
 				case "memory":
 					c = memory
 				case "foundationdb":
-					c, err = foundationdb.Open(os.Getenv("URDR_TEST_FDB_CLUSTER_FILE"), id, id, 4)
+					c, err = foundationdb.OpenDomain(os.Getenv("URDR_TEST_FDB_CLUSTER_FILE"), id, id, 4)
 				case "postgres", "":
-					c, err = postgres.OpenCell(ctx, db.Config().ConnString(), postgres.WithShards(4))
+					c, err = postgres.Driver{Options: []postgres.Option{postgres.WithShards(4)}}.Open(ctx, db.Config().ConnString())
 				default:
 					t.Fatal("unknown URDR_TEST_CELL")
 				}

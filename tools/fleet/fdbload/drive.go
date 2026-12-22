@@ -291,7 +291,7 @@ func (d *driver) run(ctx context.Context, file string, db *pgxpool.Pool) (runErr
 		tr.MaxIdleConns, tr.MaxIdleConnsPerHost = 0, d.lanes
 		d.clients = append(d.clients, rpc.NewLoadServiceClient(connect.NewClient(connecthttp.NewTransport(&http.Client{Transport: tr, Timeout: 10 * time.Second}, "http://"+addr))))
 	}
-	cell, err := foundationdb.Open(file, domain, source, shards)
+	cell, err := foundationdb.OpenDomain(file, domain, source, shards)
 	if err != nil {
 		return err
 	}

@@ -1,6 +1,6 @@
 //go:build unix
 
-package run
+package urdr_test
 
 import (
 	"context"
@@ -14,15 +14,20 @@ import (
 	"github.com/mashiro/urdr/urdrtest"
 )
 
-func TestMainSIGTERM(t *testing.T) {
-	// Isolate Main's process-wide signal registration and exit status.
+func TestRunSIGTERM(t *testing.T) {
+	// Isolate Run's process-wide signal registration and exit status.
 	if os.Getenv("URDR_RUN_SIGNAL_CHILD") != "1" {
 		ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 		defer cancel()
-		cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestMainSIGTERM$")
-		cmd.Env = append(os.Environ(), "URDR_RUN_SIGNAL_CHILD=1", "DATABASE_URL=test://db", "ADDR=127.0.0.1:0")
+		self, err := os.Executable()
+		if err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.CommandContext(ctx, self, "-test.run=^TestRunSIGTERM$")
+		cmd.Dir = t.TempDir() // without .env files
+		cmd.Env = append(os.Environ(), "URDR_RUN_SIGNAL_CHILD=1", "DATABASE_URL=test://db", "ADDR=127.0.0.1:0", "ADMIN_ADDR=", "CORS_ORIGINS=", "APP_ENV=")
 		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("Main: %v\n%s", err, out)
+			t.Fatalf("Run: %v\n%s", err, out)
 		}
 		return
 	}
@@ -35,14 +40,13 @@ func TestMainSIGTERM(t *testing.T) {
 			return func(context.Context) error { stopped = true; return nil }, syscall.Kill(os.Getpid(), syscall.SIGTERM)
 		})
 	}
-	Main(Config{
+	urdr.Run(urdr.Config{
 		Open: open,
-
-		App: func(cell urdr.Cell, _ ...urdr.Option) (*urdr.App, Server) {
-			return urdr.New(cell, urdr.WithExtensions(onStart)), Server{}
+		App: func(cell urdr.Cell, _ ...urdr.Option) (*urdr.App, urdr.Server) {
+			return urdr.New(cell, urdr.WithExtensions(onStart)), urdr.Server{}
 		},
 	})
 	if !stopped {
-		t.Fatal("Main returned without stopping the server extension")
+		t.Fatal("Run returned without stopping the server extension")
 	}
 }

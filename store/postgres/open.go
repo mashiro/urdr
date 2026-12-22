@@ -1,4 +1,3 @@
-// Package postgres opens PostgreSQL URLs for run.
 package postgres
 
 import (
@@ -11,16 +10,20 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/mashiro/urdr"
-	"github.com/mashiro/urdr/run/internal/dburl"
-	"github.com/mashiro/urdr/store/postgres"
+	"github.com/mashiro/urdr/internal/dburl"
 )
 
-// Driver configures a dedicated PostgreSQL pool.
+// Driver opens a PostgreSQL URL on a dedicated pool, as Open does, with the
+// settings that are not in the URL. Its Open method is an urdr.OpenCell.
 type Driver struct {
-	// MaxConns overrides pgxpool's default unless the URL sets pool_max_conns.
+	// MaxConns limits the pool. pool_max_conns in the URL wins over it, and
+	// without either (0 or less) pgxpool's default applies.
 	MaxConns int32
-	Tracer   pgx.QueryTracer
-	Options  []postgres.Option
+	// Tracer instruments the queries, e.g. otelpgx.NewTracer(). Without one
+	// they are not traced, even with otel.Startup.
+	Tracer pgx.QueryTracer
+	// Options are the store's, e.g. WithShards.
+	Options []Option
 }
 
 func (d Driver) poolConfig(raw string) (*pgxpool.Config, error) {
@@ -43,12 +46,16 @@ func (d Driver) poolConfig(raw string) (*pgxpool.Config, error) {
 	return cfg, nil
 }
 
-// Open opens a PostgreSQL Cell with the default driver settings.
+// Open opens the Cell in the database a postgres:// or postgresql:// URL
+// names, as Driver.Open does with no other settings, so queries are not
+// traced (Driver.Tracer). It is an urdr.OpenCell.
 func Open(ctx context.Context, raw string) (urdr.Cell, error) {
 	return Driver{}.Open(ctx, raw)
 }
 
-// Open validates the URL before creating a dedicated pool owned by the Cell.
+// Open validates the URL before connecting. The Cell owns the pool, and the
+// caller closes the Cell. Canceling ctx afterwards leaves the pool open. To
+// use a pool of your own, call NewCell. It panics on an invalid option.
 func (d Driver) Open(ctx context.Context, raw string) (cell urdr.Cell, err error) {
 	cfg, err := d.poolConfig(raw)
 	if err != nil {
@@ -63,5 +70,5 @@ func (d Driver) Open(ctx context.Context, raw string) (cell urdr.Cell, err error
 			pool.Close()
 		}
 	}()
-	return postgres.NewCell(ctx, pool, d.Options...)
+	return NewCell(ctx, pool, d.Options...)
 }

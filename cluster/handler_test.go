@@ -16,7 +16,7 @@ import (
 )
 
 func TestServerCell(t *testing.T) {
-	cell, err := postgres.OpenCell(t.Context(), postgrestest.Pool(t).Config().ConnString())
+	cell, err := postgres.Open(t.Context(), postgrestest.Pool(t).Config().ConnString())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -29,7 +29,7 @@ func TestServerFoundationDB(t *testing.T) {
 		t.Skip("requires URDR_TEST_FDB_CLUSTER_FILE")
 	}
 	id := rand.Text()
-	cell, err := foundationdb.Open(file, id, id, 4)
+	cell, err := foundationdb.OpenDomain(file, id, id, 4)
 	if err != nil {
 		t.Fatal(err)
 	}

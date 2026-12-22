@@ -10,8 +10,8 @@ github.com/mashiro/urdr/cmd/urdr@latest new <dir>`) writes a Go module
 PostgreSQL: commands with ids and expected versions, a query from stream
 state, a task list with keyset pagination,
 a reactor, handler tests and HTTP
-tests on `postgrestest.Open(t)`, and a server configured from environment
-variables through [run.Config](#10-the-application--testing). It
+tests on `postgrestest.Open(t)`, and a server that [`urdr.Run`](#10-the-application--testing)
+configures from environment variables and `.env`. It
 writes the buf workspace (§3) with urdr's protos in `third_party/proto`,
 `mise.toml` pinning Go, buf and golangci-lint, `.golangci.yml` enabling
 the `exhaustive` linter (§11), a README, and an `AGENTS.md` (with
@@ -726,7 +726,7 @@ urdr.ReactTo(fulfilment, orders, (*orderv1.OrderEvent).GetPlaced,
   The extension sets the SDK up when the `App` serves. To trace what runs
   before that, `app.Migrate` above all, set the SDK up first with
   `otel.Start` and pass the extension `otel.WithoutSDKSetup()`, as
-  `examples/cart` and the starter do.
+  `otel.Startup` does for `urdr.Config.Telemetry`.
 - **Status & health**: `app.Status(ctx)` returns aggregated `TotalEvents`,
   `Behind`, `Lag`, `Skipped`, `Paused`, `HandlerVersion`, and `Err` (with `Failing`, the event's position) for
   every reactor and relay. `app.Check()` checks database connectivity.
@@ -752,49 +752,78 @@ urdr.ReactTo(fulfilment, orders, (*orderv1.OrderEvent).GetPlaced,
 ## 10. The application & Testing
 
 The [starter server](../examples/starter/cmd/server/main.go) passes
-`run.Main` its database opener and a function that registers the
+`urdr.Run` its database opener and a function that registers the
 application. The function takes a Cell and App options and returns an App
-and a `run.Server`. See [tasks.New](../examples/starter/tasks/tasks.go)
+and a `urdr.Server`. See [tasks.New](../examples/starter/tasks/tasks.go)
 for the service and admin options and [cart.New](../examples/cart/cart.go)
 for a local index restored by `AfterMigrate`.
 
 ```go
 func main() {
-    run.Main(run.Config{
-        DefaultAddr:  "127.0.0.1:8080",
-        Open:         postgres.Driver{MaxConns: 20}.Open,
-        App:          tasks.New,
-        CORS:         true,
-        Telemetry:    run.IfOTLP(otel.Startup("starter")),
+    urdr.Run(urdr.Config{
+        Open:      postgres.Open,
+        App:       tasks.New,
+        Telemetry: otel.Startup("starter"),
     })
 }
 ```
 
-This snippet requires a database URL. The scaffold also supplies a local
-`DefaultURL`. The [runner](../run/env.go) reads these settings.
+Settings that differ between environments come from environment variables.
 
-| Environment variable | Default and use |
+| Environment variable | Use |
 | --- | --- |
-| `DATABASE_URL` | `Config.DefaultURL`, required if empty. The starter uses `postgres://postgres:urdr@127.0.0.1:55432/postgres?sslmode=disable`. |
-| `ADDR` | `Config.DefaultAddr`, or `:8080` if unset. The starter uses `127.0.0.1:8080`. |
-| `ADMIN_ADDR` | `127.0.0.1:9090` when `Server.Admin` is non-nil. Keep it private. |
-| `CORS_ORIGINS` | With `CORS: true`, empty disables CORS. Supply comma-separated browser origins or `*` alone. |
-| `OTEL_EXPORTER_OTLP_ENDPOINT` | Empty disables a telemetry function wrapped with `run.IfOTLP`. The SDK reads its usual `OTEL_*` settings. |
+| `DATABASE_URL` | The storage, passed to `Config.Open`. Required. |
+| `ADDR` | The address to serve on. `127.0.0.1:8080` by default, which only this host reaches. Set `:8080` to serve others, as in a container. |
+| `ADMIN_ADDR` | The admin server's address when `Server.Admin` is non-nil. `127.0.0.1:9090` by default. Keep it private. A malformed one stops startup even without `Server.Admin`. |
+| `CORS_ORIGINS` | The browser origins to allow, separated by commas, or `*` alone. None by default. They add to those of a `urdr.CORS` in `Server.Services`; `*` in one and other origins in the other stop startup. |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | Where `otel.Startup` sends traces, metrics and logs. To send one signal, set its own variable instead, such as `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` or `OTEL_TRACES_EXPORTER`. A signal without a destination is not sent. The SDK reads its usual `OTEL_*` settings. |
 
-`run.Run(ctx, cfg)` returns errors and installs no signal handlers. It
-reports independent configuration errors together, starts optional
+`Run` takes the variables that are not set from files in the working
+directory. `urdr new` writes `.env` for local development:
+
+```sh
+DATABASE_URL=postgres://postgres:urdr@127.0.0.1:55432/postgres?sslmode=disable&pool_max_conns=20
+ADDR=127.0.0.1:8080
+```
+
+| File | Use | Git |
+| --- | --- | --- |
+| `.env.local` | Your own settings and secrets | Ignored |
+| `.env` | Settings the team shares, without secrets | Committed |
+
+The first to set a variable wins. `Run` also reads files for one
+environment, which `APP_ENV` names (`development` by default). The order is
+`.env.development.local`, `.env.local`, `.env.development`, `.env`. With
+`APP_ENV=test`, `.env.local` is left out so that tests run the same for
+everyone. Set `APP_ENV` in the environment, not in a file. Missing files are
+skipped.
+
+- A variable set in the environment wins over the files. One set to nothing
+  counts as set and gets its default.
+- [godotenv](https://github.com/joho/godotenv) reads the files, as lines
+  of `KEY=value` or `KEY: value`. Put a value with a `$` in single quotes.
+  Elsewhere `$NAME` stands for a variable set earlier in the same file, and
+  for nothing if there is none: it sees neither the environment nor the other
+  files. Write comments on lines of their own: one after a value, above all
+  an empty value, may become part of it.
+- A malformed file stops startup. The error names it but does not show its
+  text.
+- `Run` sets the variables in the process's environment, so `Config`'s
+  functions can read the application's own settings there. Code in `main`
+  before `Run` does not see them.
+
+`urdr.RunContext(ctx, cfg)` returns errors and installs no signal handlers.
+It reports independent configuration errors together, starts optional
 telemetry, opens storage and calls `cfg.App(cell, opts...)`. Use
-`urdr.New(cell, opts...)` and leave both objects open. The runner calls
+`urdr.New(cell, opts...)` and leave both objects open. It then calls
 `app.Migrate`, `app.Check`, optional `Server.AfterMigrate` and `app.Serve`
 in order. It closes the App and then the Cell, even on startup failure,
 and gives telemetry ten seconds to flush independently of cancellation.
-Cleanup errors join the original error. `run.Main` cancels on interrupt
+Cleanup errors join the original error. `urdr.Run` cancels on interrupt
 or SIGTERM and prints errors to stderr before exiting with status 1.
 
-The runner has no database or telemetry SDK dependency. Import
-`github.com/mashiro/urdr/otel` for `otel.Startup`, which instruments
-migration and RPCs with one SDK. The cart example always starts it and
-passes a pgx tracer to the PostgreSQL driver.
+`otel.Startup` instruments migration and RPCs with one SDK. The cart
+example also passes a pgx tracer to its PostgreSQL driver.
 
 ### Running reactors in their own processes
 
@@ -804,20 +833,20 @@ application in both and choose what each one runs:
 
 ```go
 // API serves requests and leaves the background work to Worker.
-func API(cell urdr.Cell, opts ...urdr.Option) (*urdr.App, run.Server) {
+func API(cell urdr.Cell, opts ...urdr.Option) (*urdr.App, urdr.Server) {
     app, server := New(cell, opts...)
     server.Services = append(server.Services, urdr.RunWith(urdr.Only()))
     return app, server
 }
 
 // Worker runs all background work. It serves only GET /readyz.
-func Worker(cell urdr.Cell, opts ...urdr.Option) (*urdr.App, run.Server) {
+func Worker(cell urdr.Cell, opts ...urdr.Option) (*urdr.App, urdr.Server) {
     app, _ := New(cell, opts...)
-    return app, run.Server{}
+    return app, urdr.Server{}
 }
 ```
 
-Give each its own `main` that passes the function as `run.Config.App`, with
+Give each its own `main` that passes the function as `urdr.Config.App`, with
 the same `DATABASE_URL`. On one host they also need different `ADDR`s.
 
 - To give one slow reactor its own processes, name it with
@@ -850,7 +879,7 @@ func authenticate(next http.Handler) http.Handler {
 }
 ```
 
-Add the middleware to `run.Server.Services` in `tasks.New`.
+Add the middleware to `urdr.Server.Services` in `tasks.New`.
 
 ```go
 Services: []urdr.ServeOption{
@@ -868,10 +897,10 @@ The separate admin listener needs its own protection.
 To manage storage and the App separately, use the lower-level APIs.
 
 ```go
-cell, err := postgres.OpenCell(ctx, os.Getenv("DATABASE_URL"),
+cell, err := postgres.Driver{Options: []postgres.Option{
     postgres.WithShards(64),
-    postgres.WithOutcomeRetention(7*24*time.Hour),
-)
+    postgres.WithOutcomeRetention(7 * 24 * time.Hour),
+}}.Open(ctx, os.Getenv("DATABASE_URL"))
 if err != nil {
     return err
 }
@@ -885,8 +914,8 @@ app := urdr.New(cell,
 
 - `app.Migrate(ctx)`: creates urdr's tables, persists/verifies `shard_count`,
   and seeds new reactors. Applications migrate their own databases.
-- `app.Run(ctx, opts...)`: runs
-  reactors, relays, and scheduled commands (`urdr.Only(...)`,
+- `app.Run(ctx, opts...)`: unlike `urdr.Run`, serves nothing. It runs
+  reactors, relays and scheduled commands (`urdr.Only(...)`,
   `urdr.Except(...)`, `urdr.Schedules`).
 - `app.Serve(ctx, addr, opts...)`: starts extensions, runs `app.Run`
   (configured via `urdr.RunWith`), and serves Connect/gRPC/gRPC-Web over
@@ -898,7 +927,7 @@ app := urdr.New(cell,
   them to return, stops the status metrics and closes what
   `urdr.WithCloser(c)` handed to it, in reverse order. The caller closes
   a Cell passed to `urdr.New` after `app.Close()`, unless ownership was
-  transferred with `WithCloser`. The runner closes both for you.
+  transferred with `WithCloser`. `urdr.Run` closes both for you.
   The first call returns the closers' errors joined; later calls wait for
   it and return nil, as `sql.DB.Close` does. Afterwards `Run` returns at
   once and `Serve` returns `urdr.ErrClosed`; commands and reads still go
@@ -956,12 +985,10 @@ need them — never in `urdr`, `store` or `publish`.
 
 | Package | Contents |
 | --- | --- |
-| `github.com/mashiro/urdr` | Core CQRS + ES API: `App`, `Stream`, `Command`, `Observe`, `ObserveTo`, `ObserveBatch`, `Cell`, `CellSetup`, `CellSubscribers`, `CellInspect`, `CellState`, `CellAtomic`, `Connect`, `Unique`, `UniqueTx`, `Reactor`, `Relay`, `StateQuery`, `AwaitQuery`, `Awaiter`, `Paginate`, `ServeEvents`, `Expose`, `Authorized`, `AdminServer`, `WithCloser`, `ErrClosed` |
+| `github.com/mashiro/urdr` | Core CQRS + ES API: `App`, `Stream`, `Command`, `Observe`, `ObserveTo`, `ObserveBatch`, `Cell`, `CellSetup`, `CellSubscribers`, `CellInspect`, `CellState`, `CellAtomic`, `Connect`, `Run`, `RunContext`, `Config`, `Server`, `Unique`, `UniqueTx`, `Reactor`, `Relay`, `StateQuery`, `AwaitQuery`, `Awaiter`, `Paginate`, `ServeEvents`, `Expose`, `Authorized`, `AdminServer`, `WithCloser`, `ErrClosed` |
 | `github.com/mashiro/urdr/store` | Values shared by adapters including `StreamRef`, `Record`, `UniqueOp` and position helpers |
-| `github.com/mashiro/urdr/store/postgres` | PostgreSQL Cell (`pgx/v5`) with `OpenCell`, `NewCell`, `Option`, `WithShards`, `WithOutcomeRetention` |
-| `github.com/mashiro/urdr/store/foundationdb` | FoundationDB cluster client (cgo and native client) with `Open` and `OpenWithOptions` |
-| `github.com/mashiro/urdr/run` | Application startup, signal handling and cleanup with `Main` and `Run` |
-| `github.com/mashiro/urdr/run/postgres`, `github.com/mashiro/urdr/run/foundationdb` | URL openers `Open` and `Driver.Open` |
+| `github.com/mashiro/urdr/store/postgres` | PostgreSQL Cell (`pgx/v5`) with `Open`, `Driver`, `NewCell`, `Option`, `WithShards`, `WithOutcomeRetention` |
+| `github.com/mashiro/urdr/store/foundationdb` | FoundationDB cluster client (cgo and native client) with `Open`, `Driver`, `OpenDomain`, `Option` |
 | `github.com/mashiro/urdr/store/postgres/postgrestest` | Isolated per-test PostgreSQL database helper: `Open`, `Pool`, `URL` |
 | `github.com/mashiro/urdr/celltest` | Cell contract suite (`Run`) |
 | `github.com/mashiro/urdr/publish/redis/redistest` | Per-test Redis helper |
@@ -1167,7 +1194,7 @@ import (
     "time"
 
     "github.com/mashiro/urdr/cluster"
-    "github.com/mashiro/urdr/run/postgres"
+    "github.com/mashiro/urdr/store/postgres"
 )
 
 func main() {
@@ -1199,7 +1226,7 @@ func main() {
 }
 ```
 
-To serve a FoundationDB domain, import `run/foundationdb`, use
+To serve a FoundationDB domain, import `store/foundationdb`, use
 `foundationdb.Open` and supply its [URL](#choosing-a-database-by-import).
 Allow only trusted clients. On interrupt or SIGTERM the server waits for
 active requests to finish before closing the Cell.
@@ -1376,34 +1403,34 @@ subscriptions or relays. The standalone console uses the App registrations
 recorded in the Cell.
 Requests and records carry both `stream_type` and `stream_id`. See the
 [FoundationDB example](FOUNDATIONDB.md) for
-`foundationdb.Open(clusterFile, domain, source, shards)`.
+`foundationdb.OpenDomain(clusterFile, domain, source, shards)`.
 The returned Cell also implements [`foundationdb.Inspector`](FOUNDATIONDB.md#local-diagnostics)
 for local audits, subscriber counts and storage placement.
 
 ### Choosing a database by import
 
-Import `github.com/mashiro/urdr/run/postgres` or
-`github.com/mashiro/urdr/run/foundationdb` and set `run.Config.Open`
+Import `github.com/mashiro/urdr/store/postgres` or
+`github.com/mashiro/urdr/store/foundationdb` and set `urdr.Config.Open`
 to `postgres.Open` or `foundationdb.Open`.
-The runner passes the context and `DATABASE_URL` (or `DefaultURL`)
-to that function. Each opener checks the URL before connecting.
-The runner labels URL validation errors with `DATABASE_URL`. Connection
-errors come from the database client.
+`urdr.Run` passes the context and `DATABASE_URL` to that function. Each
+opener checks the URL before connecting. `Run` labels URL validation
+errors with `DATABASE_URL`. Connection errors come from the database client.
 
 The [starter](../examples/starter/cmd/server/main.go) sets a pool limit of
-20 with `postgres.Driver{MaxConns: 20}.Open`. To use FoundationDB, install
+20 with `pool_max_conns` in the URL in `.env`. Put it in the production
+URL too, or pgxpool's default applies. To set one in Go, pass
+`postgres.Driver{MaxConns: 20}.Open`. To use FoundationDB, install
 the [native client](FOUNDATIONDB.md) and change `cmd/server/main.go`.
 
 ```diff
--// Command server serves TaskService on PostgreSQL.
-+// Command server serves TaskService on FoundationDB.
+-// Command server serves TaskService on PostgreSQL. Its settings are environment
++// Command server serves TaskService on FoundationDB. Its settings are environment
 @@
--    "github.com/mashiro/urdr/run/postgres"
-+    "github.com/mashiro/urdr/run/foundationdb"
+-    "github.com/mashiro/urdr/store/postgres"
++    "github.com/mashiro/urdr/store/foundationdb"
 @@
--        Open:       postgres.Driver{MaxConns: 20}.Open,
--        DefaultURL: "postgres://postgres:urdr@127.0.0.1:55432/postgres?sslmode=disable",
-+        Open:       foundationdb.Open,
+-        Open:      postgres.Open,
++        Open:      foundationdb.Open,
 ```
 
 ```sh
@@ -1411,9 +1438,11 @@ go mod tidy
 DATABASE_URL='fdb://tasks?source=tasks-east&shards=2&cluster_file=/etc/foundationdb/fdb.cluster' go run ./cmd/server
 ```
 
+Put the URL in `.env` to keep it for local runs.
+
 - PostgreSQL accepts `postgres://` and `postgresql://`. The URL's
   `pool_max_conns` overrides `Driver.MaxConns`. Zero uses pgxpool's default.
-  Set `Driver.Tracer` to instrument pgx.
+  Queries are not traced unless you set `Driver.Tracer`.
 - `fdb://domain?source=identity&shards=count` requires an explicit
   source and shard count (1–256). Omit `cluster_file` for the native
   client's default. URL-encode query values. Unknown, empty or repeated
@@ -1431,14 +1460,13 @@ package start
 
 import (
     "example.com/app/tasks"
+    "github.com/mashiro/urdr"
     "github.com/mashiro/urdr/otel"
-    "github.com/mashiro/urdr/run"
 )
 
-func Main(open run.OpenCell) {
-    run.Main(run.Config{
-        Open: open, App: tasks.New,
-        CORS: true, Telemetry: run.IfOTLP(otel.Startup("app")),
+func Run(open urdr.OpenCell) {
+    urdr.Run(urdr.Config{
+        Open: open, App: tasks.New, Telemetry: otel.Startup("app"),
     })
 }
 ```
@@ -1449,10 +1477,10 @@ package main
 
 import (
     "example.com/app/internal/start"
-    "github.com/mashiro/urdr/run/postgres"
+    "github.com/mashiro/urdr/store/postgres"
 )
 
-func main() { start.Main(postgres.Open) }
+func main() { start.Run(postgres.Open) }
 ```
 
 ```go
@@ -1461,13 +1489,13 @@ package main
 
 import (
     "example.com/app/internal/start"
-    "github.com/mashiro/urdr/run/foundationdb"
+    "github.com/mashiro/urdr/store/foundationdb"
 )
 
-func main() { start.Main(foundationdb.Open) }
+func main() { start.Run(foundationdb.Open) }
 ```
 
-Set `DATABASE_URL` to your local PostgreSQL URL for `go run ./cmd/dev`.
+`go run ./cmd/dev` uses the local PostgreSQL URL in `.env`.
 It builds with `CGO_ENABLED=0`. Build `./cmd/server` with the native client
 and supply the production FoundationDB URL when running it.
 
@@ -1479,18 +1507,21 @@ workers before storage closes. Alternatively, pass `urdr.WithCloser(cell)`
 to `urdr.New` to transfer ownership to the App. An HTTP cell leaves the
 caller's HTTP client open.
 
-- `store/postgres.OpenCell(ctx, connString, opts...)` opens a
-  dedicated pool. Supply a pgx URL, keyword/value settings or an empty
-  string for pgx defaults and `PG*` variables. Canceling the context
+- `store/postgres.Open(ctx, url)` opens a dedicated pool. Set options, a
+  pool limit or a tracer with `postgres.Driver{...}.Open(ctx, url)`. The URL
+  begins with `postgres://` or `postgresql://`. What it leaves out comes
+  from `PG*` variables and pgx's defaults. Canceling the context
   after opening leaves the pool open. Closing waits for connections in use.
   `postgres.NewCell(ctx, pool, opts...)` takes ownership of an
   existing pool on success. Both bind the shard count and reject
   former cluster members, legacy outcomes and
   incompatible reactor state. No data conversion runs on startup.
-- `store/foundationdb.Open(clusterFile, domain, source, shards)`
-  binds a domain synchronously. Use `foundationdb.OpenWithOptions` for
-  `WithOutcomeRetention` and `WithMaxGrantAge`. The runner's opener checks
-  the context before binding. Cancellation cannot interrupt the bind.
+- `store/foundationdb.OpenDomain(clusterFile, domain, source, shards, opts...)`
+  binds a domain synchronously. It accepts `WithOutcomeRetention` and
+  `WithMaxGrantAge`. `foundationdb.Open(ctx, url)` takes the cluster
+  file, domain, source and shards from a URL, and
+  `foundationdb.Driver{Options: ...}.Open` the options too. Both check the
+  context before binding. Cancellation cannot interrupt the bind.
   Closing cancels queue watches and leaves the process-wide database handle
   and domain binding intact.
 
