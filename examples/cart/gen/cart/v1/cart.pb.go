@@ -1709,9 +1709,9 @@ const file_cart_v1_cart_proto_rawDesc = "" +
 	"\bquantity\x18\x02 \x01(\x05R\bquantity\";\n" +
 	"\vItemRemoved\x12\x10\n" +
 	"\x03sku\x18\x01 \x01(\tR\x03sku\x12\x1a\n" +
-	"\bquantity\x18\x02 \x01(\x05R\bquantity\"0\n" +
-	"\x0eGetCartRequest\x12\x1e\n" +
-	"\acart_id\x18\x01 \x01(\tB\x05\x82˴\x01\x00R\x06cartId\"\xa7\x01\n" +
+	"\bquantity\x18\x02 \x01(\x05R\bquantity\"2\n" +
+	"\x0eGetCartRequest\x12 \n" +
+	"\acart_id\x18\x01 \x01(\tB\a\x82˴\x01\x02\b\x01R\x06cartId\"\xa7\x01\n" +
 	"\x0fGetCartResponse\x12\x1f\n" +
 	"\aversion\x18\x01 \x01(\x04B\x05\xa0˴\x01\x01R\aversion\x129\n" +
 	"\x05lines\x18\x02 \x03(\v2#.cart.v1.GetCartResponse.LinesEntryR\x05lines\x1a8\n" +

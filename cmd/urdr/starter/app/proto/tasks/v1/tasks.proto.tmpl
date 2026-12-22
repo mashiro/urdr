@@ -94,7 +94,7 @@ message CompleteTaskResponse {
 }
 
 message GetTaskRequest {
-  string task_id = 1 [(urdr.v1.stream) = {}];
+  string task_id = 1 [(urdr.v1.stream).existing = true];
 }
 
 message GetTaskResponse {

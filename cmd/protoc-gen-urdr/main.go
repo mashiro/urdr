@@ -60,7 +60,7 @@
 //	  option (urdr.v1.query) = true;
 //	}
 //	message GetCartRequest {
-//	  string cart_id = 1 [(urdr.v1.stream) = {}];
+//	  string cart_id = 1 [(urdr.v1.stream).existing = true];
 //	}
 //	rpc GetSkuTotals(GetSkuTotalsRequest) returns (GetSkuTotalsResponse) {
 //	  option (urdr.v1.query) = true;
@@ -159,6 +159,10 @@ func streamsOf(msg *protogen.Message) ([]*protogen.Field, error) {
 		if _, err := scalarField(msg, string(f.Desc.Name()), protoreflect.StringKind); err != nil {
 			return nil, err
 		}
+		if rule := streamRule(f); rule.HasRule() && !rule.GetExisting() && !newID(rule) {
+			return nil, fmt.Errorf("%s: %s = false says nothing: leave the rule out", f.Desc.FullName(),
+				rule.ProtoReflect().WhichOneof(rule.ProtoReflect().Descriptor().Oneofs().ByName("rule")).Name())
+		}
 		fields = append(fields, f)
 	}
 	return fields, nil
@@ -199,6 +203,10 @@ func commandsOf(s *protogen.Service) ([]command, error) {
 		}
 		if c.expected, err = markedField(m.Input, urdrv1.E_ExpectedVersion, protoreflect.Uint64Kind); err != nil {
 			return nil, fmt.Errorf("%s: %w", m.Desc.FullName(), err)
+		}
+		if c.expected != nil && c.rule.GetNew() {
+			return nil, fmt.Errorf("%s: %s is the version of a stream that %s says is new, and a new one has none",
+				m.Desc.FullName(), c.expected.Desc.FullName(), c.streamID.Desc.Name())
 		}
 		if err := onlyFor(m.Input, "a query's request", urdrv1.E_After); err != nil {
 			return nil, fmt.Errorf("%s: %w", m.Desc.FullName(), err)
@@ -332,8 +340,9 @@ func queriesOf(s *protogen.Service) ([]query, error) {
 			return nil, fmt.Errorf("%s: a query answers from one stream, and %s marks %d", m.Desc.FullName(), m.Input.Desc.FullName(), len(streams))
 		case len(streams) == 1:
 			q.streamID = streams[0]
-			if streamRule(q.streamID).HasRule() {
-				return nil, fmt.Errorf("%s: a query's stream takes no rule: a stream without events is always NotFound", m.Desc.FullName())
+			if !streamRule(q.streamID).GetExisting() {
+				return nil, fmt.Errorf("%s: %s must set (urdr.v1.stream).existing = true: a query answers NotFound for any other stream",
+					m.Desc.FullName(), q.streamID.Desc.FullName())
 			}
 			if q.version, err = markedField(m.Output, urdrv1.E_Version, protoreflect.Uint64Kind); err != nil {
 				return nil, fmt.Errorf("%s: %w", m.Desc.FullName(), err)
@@ -436,14 +445,59 @@ func checkMarkedRPCs(s *protogen.Service) error {
 			if bound[msg] {
 				continue
 			}
-			for _, f := range msg.Fields {
-				if proto.HasExtension(f.Desc.Options(), urdrv1.E_Stream) || slices.ContainsFunc(fieldMarks, func(mark *protoimpl.ExtensionInfo) bool { return marked(f.Desc, mark) }) {
-					return fmt.Errorf("%s: %s is marked, and the RPC is marked neither (urdr.v1.command) nor (urdr.v1.query)", m.Desc.FullName(), f.Desc.FullName())
-				}
+			if f := anyMarked(msg); f != nil {
+				return fmt.Errorf("%s: %s is marked, and the RPC is marked neither (urdr.v1.command) nor (urdr.v1.query)", m.Desc.FullName(), f.Desc.FullName())
 			}
 		}
 	}
 	return nil
+}
+
+// anyMarked returns a field of the message with a mark, or nil.
+func anyMarked(msg *protogen.Message) *protogen.Field {
+	for _, f := range msg.Fields {
+		if proto.HasExtension(f.Desc.Options(), urdrv1.E_Stream) || slices.ContainsFunc(fieldMarks, func(mark *protoimpl.ExtensionInfo) bool { return marked(f.Desc, mark) }) {
+			return f
+		}
+	}
+	return nil
+}
+
+// checkMarkedMessages refuses marks in the file's messages that are not the
+// request or response of a command or a query of the package, where they
+// would have no effect. A package that shows no service may hold the
+// messages of one that was not given to this run, so its marks stay.
+func checkMarkedMessages(gen *protogen.Plugin, file *protogen.File) error {
+	bound, services := map[protoreflect.FullName]bool{}, false
+	for _, f := range gen.Files {
+		if f.Desc.Package() != file.Desc.Package() {
+			continue
+		}
+		for _, s := range f.Services {
+			services = true
+			for _, m := range s.Methods {
+				if marked(m.Desc, urdrv1.E_Command) || marked(m.Desc, urdrv1.E_Query) {
+					bound[m.Input.Desc.FullName()], bound[m.Output.Desc.FullName()] = true, true
+				}
+			}
+		}
+	}
+	if !services {
+		return nil
+	}
+	var walk func([]*protogen.Message) error
+	walk = func(msgs []*protogen.Message) error {
+		for _, m := range msgs {
+			if f := anyMarked(m); f != nil && !bound[m.Desc.FullName()] {
+				return fmt.Errorf("%s is marked, and %s is not the request or response of a command or a query of its package", f.Desc.FullName(), m.Desc.FullName())
+			}
+			if err := walk(m.Messages); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	return walk(file.Messages)
 }
 
 // checkHandlerNames checks the command and query bindings together.
@@ -501,6 +555,9 @@ func generate(gen *protogen.Plugin, file *protogen.File) error {
 			return err
 		}
 		services = append(services, service{s, commands, queries})
+	}
+	if err := checkMarkedMessages(gen, file); err != nil {
+		return err
 	}
 	unions, err := unionsOf(file)
 	if err != nil {
@@ -587,7 +644,7 @@ func genStream(g *protogen.GeneratedFile, u *protogen.Message) {
 // message of its own type.
 func unionsOf(file *protogen.File) ([]*protogen.Message, error) {
 	var unions []*protogen.Message
-	streams := map[string]*protogen.Message{}
+	streams, types := map[string]*protogen.Message{}, map[string]*protogen.Message{}
 	var walk func([]*protogen.Message) error
 	walk = func(msgs []*protogen.Message) error {
 		for _, m := range msgs {
@@ -628,6 +685,10 @@ func unionsOf(file *protogen.File) ([]*protogen.Message, error) {
 					return fmt.Errorf("%s and %s: both stream types take the Go name %s", other.Desc.FullName(), m.Desc.FullName(), streamName(m))
 				}
 				streams[streamName(m)] = m
+				if other := types[typ]; other != nil {
+					return fmt.Errorf("%s and %s: both have the stream_type %q, which an App registers once", other.Desc.FullName(), m.Desc.FullName(), typ)
+				}
+				types[typ] = m
 			}
 			unions = append(unions, m)
 		}
