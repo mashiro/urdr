@@ -610,8 +610,8 @@ func TestARequestFieldFoundByNameHasItsType(t *testing.T) {
 
 func TestACommandsStreamsMustExistOrNot(t *testing.T) {
 	out, err := run(t, func(f *descriptorpb.FileDescriptorProto) {
-		commandOption(f, "Transfer").SetStream(urdrv1.CommandOptions_STREAM_MUST_EXIST)
-		commandOption(f, "Transfer").SetSecondStream(urdrv1.CommandOptions_STREAM_MUST_NOT_EXIST)
+		commandOption(f, "Transfer").SetMustExist(true)
+		commandOption(f, "Transfer").SetSecondMustNotExist(true)
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -624,16 +624,17 @@ func TestACommandsStreamsMustExistOrNot(t *testing.T) {
 		t.Error("Deposit requires a stream its option does not")
 	}
 	_, err = run(t, func(f *descriptorpb.FileDescriptorProto) {
-		commandOption(f, "Deposit").SetSecondStream(urdrv1.CommandOptions_STREAM_MUST_EXIST)
+		commandOption(f, "Deposit").SetSecondMustExist(true)
 	})
-	if err == nil || !strings.Contains(err.Error(), "second_stream needs a second_stream_id") {
+	if err == nil || !strings.Contains(err.Error(), "need a second_stream_id") {
 		t.Errorf("err = %v, want one about the missing second stream", err)
 	}
 	_, err = run(t, func(f *descriptorpb.FileDescriptorProto) {
-		commandOption(f, "Deposit").SetStream(9)
+		commandOption(f, "Deposit").SetMustExist(true)
+		commandOption(f, "Deposit").SetMustNotExist(true)
 	})
-	if err == nil || !strings.Contains(err.Error(), "stream: unknown value") {
-		t.Errorf("err = %v, want one about the unknown value", err)
+	if err == nil || !strings.Contains(err.Error(), "both to exist and not to") {
+		t.Errorf("err = %v, want one about the contradiction", err)
 	}
 }
 

@@ -36,7 +36,7 @@ func (c Cart) Apply(e *cartv1.CartEvent) Cart {
 	return c
 }
 
-// Create creates the cart. The command's stream option in the proto refuses
+// Create creates the cart. The command's must_not_exist in the proto refuses
 // one that exists.
 func (c Cart) Create(_ context.Context, _ *cartv1.CreateCartRequest) ([]*cartv1.CartEvent, error) {
 	return urdr.Events(cartv1.Created_builder{}.CartEvent()), nil

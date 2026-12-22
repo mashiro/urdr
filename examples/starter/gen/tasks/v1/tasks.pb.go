@@ -1454,7 +1454,7 @@ const file_tasks_v1_tasks_proto_rawDesc = "" +
 	"\vTaskService\x12Z\n" +
 	"\n" +
 	"CreateTask\x12\x1b.tasks.v1.CreateTaskRequest\x1a\x1c.tasks.v1.CreateTaskResponse\"\x11\xb2\xe1\x18\r\n" +
-	"\atask_id0\x01H\x02\x12X\n" +
+	"\atask_id0\x01P\x01\x12X\n" +
 	"\n" +
 	"RenameTask\x12\x1b.tasks.v1.RenameTaskRequest\x1a\x1c.tasks.v1.RenameTaskResponse\"\x0f\xb2\xe1\x18\v\n" +
 	"\atask_idH\x01\x12^\n" +

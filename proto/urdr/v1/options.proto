@@ -55,20 +55,16 @@ message CommandOptions {
   // The request's string field naming a second stream, for a command
   // deciding on two streams in one transaction (urdr.NewCommand2).
   string second_stream_id = 8;
-  // Whether the stream must have events, or none, when the command decides.
-  Stream stream = 9;
-  // As stream, for the second stream.
-  Stream second_stream = 10;
-
-  // What a command requires of a stream before its handler runs.
-  enum Stream {
-    // Nothing: the handler runs either way.
-    STREAM_UNSPECIFIED = 0;
-    // The stream has events; NotFound otherwise.
-    STREAM_MUST_EXIST = 1;
-    // The stream has no events; AlreadyExists otherwise.
-    STREAM_MUST_NOT_EXIST = 2;
-  }
+  // Rejects the command with NotFound, before its handler runs, when the
+  // stream has no events (urdr.WithExistingStream).
+  bool must_exist = 9;
+  // Rejects the command with AlreadyExists, before its handler runs, when
+  // the stream has events (urdr.WithNewStream). Not with must_exist.
+  bool must_not_exist = 10;
+  // As must_exist, for the second stream.
+  bool second_must_exist = 11;
+  // As must_not_exist, for the second stream.
+  bool second_must_not_exist = 12;
 }
 
 // How protoc-gen-urdr binds a query RPC: answering from a stream's state

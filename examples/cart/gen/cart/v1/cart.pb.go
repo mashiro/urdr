@@ -1751,7 +1751,7 @@ const file_cart_v1_cart_proto_rawDesc = "" +
 	"\vCartService\x12X\n" +
 	"\n" +
 	"CreateCart\x12\x1a.cart.v1.CreateCartRequest\x1a\x1b.cart.v1.CreateCartResponse\"\x11\xb2\xe1\x18\r\n" +
-	"\acart_id0\x01H\x02\x12K\n" +
+	"\acart_id0\x01P\x01\x12K\n" +
 	"\aAddItem\x12\x17.cart.v1.AddItemRequest\x1a\x18.cart.v1.AddItemResponse\"\r\xb2\xe1\x18\t\n" +
 	"\acart_id\x12T\n" +
 	"\n" +

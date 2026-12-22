@@ -13,19 +13,19 @@ service TaskService {
     option (urdr.v1.command) = {
       stream_id: "task_id"
       new_id: true
-      stream: STREAM_MUST_NOT_EXIST
+      must_not_exist: true
     };
   }
   rpc RenameTask(RenameTaskRequest) returns (RenameTaskResponse) {
     option (urdr.v1.command) = {
       stream_id: "task_id"
-      stream: STREAM_MUST_EXIST
+      must_exist: true
     };
   }
   rpc CompleteTask(CompleteTaskRequest) returns (CompleteTaskResponse) {
     option (urdr.v1.command) = {
       stream_id: "task_id"
-      stream: STREAM_MUST_EXIST
+      must_exist: true
     };
   }
   // Reads a task from its events: current once a command on it returned.

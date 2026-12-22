@@ -7,8 +7,8 @@
 //	}
 //
 // A request's fields named command_id (string) and expected_version (uint64)
-// are the command's without the option naming them. Its stream and
-// second_stream say whether the stream must have events or none
+// are the command's without the option naming them. Its must_exist
+// and must_not_exist say whether the stream must have events or none
 // (urdr.WithExistingStream, urdr.WithNewStream).
 //
 // Retrying a command uses the same ordered stream IDs and command ID.
@@ -71,6 +71,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"path"
 	"strconv"
@@ -137,16 +138,16 @@ type command struct {
 
 // requirement returns the name of the urdr option for what the proto option
 // requires of a stream, which it calls suffix.
-func requirement(r urdrv1.CommandOptions_Stream, suffix string) (string, error) {
-	switch r {
-	case urdrv1.CommandOptions_STREAM_UNSPECIFIED:
-		return "", nil
-	case urdrv1.CommandOptions_STREAM_MUST_EXIST:
+func requirement(mustExist, mustNotExist bool, suffix string) (string, error) {
+	switch {
+	case mustExist && mustNotExist:
+		return "", errors.New("a stream cannot be required both to exist and not to")
+	case mustExist:
 		return "WithExisting" + suffix, nil
-	case urdrv1.CommandOptions_STREAM_MUST_NOT_EXIST:
+	case mustNotExist:
 		return "WithNew" + suffix, nil
 	}
-	return "", fmt.Errorf("unknown value %v", r)
+	return "", nil
 }
 
 func commandsOf(s *protogen.Service) ([]command, error) {
@@ -182,14 +183,14 @@ func commandsOf(s *protogen.Service) ([]command, error) {
 		if c.expected, err = requestField(c, o.GetExpectedVersion(), "expected_version", protoreflect.Uint64Kind); err != nil {
 			return nil, fmt.Errorf("%s: expected_version: %w", m.Desc.FullName(), err)
 		}
-		if c.stream, err = requirement(o.GetStream(), "Stream"); err != nil {
-			return nil, fmt.Errorf("%s: stream: %w", m.Desc.FullName(), err)
+		if c.stream, err = requirement(o.GetMustExist(), o.GetMustNotExist(), "Stream"); err != nil {
+			return nil, fmt.Errorf("%s: must_exist: %w", m.Desc.FullName(), err)
 		}
-		if c.secondStream, err = requirement(o.GetSecondStream(), "SecondStream"); err != nil {
-			return nil, fmt.Errorf("%s: second_stream: %w", m.Desc.FullName(), err)
+		if c.secondStream, err = requirement(o.GetSecondMustExist(), o.GetSecondMustNotExist(), "SecondStream"); err != nil {
+			return nil, fmt.Errorf("%s: second_must_exist: %w", m.Desc.FullName(), err)
 		}
 		if c.secondStream != "" && c.second == nil {
-			return nil, fmt.Errorf("%s: second_stream needs a second_stream_id", m.Desc.FullName())
+			return nil, fmt.Errorf("%s: second_must_exist and second_must_not_exist need a second_stream_id", m.Desc.FullName())
 		}
 		if c.version, err = responseField(m.Output, o.GetVersion(), "version", protoreflect.Uint64Kind); err != nil {
 			return nil, fmt.Errorf("%s: version: %w", m.Desc.FullName(), err)

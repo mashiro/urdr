@@ -2,8 +2,8 @@
 // @generated from file urdr/v1/options.proto (package urdr.v1, syntax proto3)
 /* eslint-disable */
 
-import type { GenEnum, GenExtension, GenFile, GenMessage } from "@bufbuild/protobuf/codegenv2";
-import { enumDesc, extDesc, fileDesc, messageDesc } from "@bufbuild/protobuf/codegenv2";
+import type { GenExtension, GenFile, GenMessage } from "@bufbuild/protobuf/codegenv2";
+import { extDesc, fileDesc, messageDesc } from "@bufbuild/protobuf/codegenv2";
 import type { MessageOptions, MethodOptions } from "@bufbuild/protobuf/wkt";
 import { file_google_protobuf_descriptor } from "@bufbuild/protobuf/wkt";
 import type { Message } from "@bufbuild/protobuf";
@@ -12,7 +12,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file urdr/v1/options.proto.
  */
 export const file_urdr_v1_options: GenFile = /*@__PURE__*/
-  fileDesc("ChV1cmRyL3YxL29wdGlvbnMucHJvdG8SB3VyZHIudjEiJAoNRXZlbnRzT3B0aW9ucxITCgtzdHJlYW1fdHlwZRgBIAEoCSLiAgoOQ29tbWFuZE9wdGlvbnMSEQoJc3RyZWFtX2lkGAEgASgJEhIKCmNvbW1hbmRfaWQYAiABKAkSDwoHdmVyc2lvbhgDIAEoCRINCgV0b2tlbhgEIAEoCRIKCgJpZBgFIAEoCRIOCgZuZXdfaWQYBiABKAgSGAoQZXhwZWN0ZWRfdmVyc2lvbhgHIAEoCRIYChBzZWNvbmRfc3RyZWFtX2lkGAggASgJEi4KBnN0cmVhbRgJIAEoDjIeLnVyZHIudjEuQ29tbWFuZE9wdGlvbnMuU3RyZWFtEjUKDXNlY29uZF9zdHJlYW0YCiABKA4yHi51cmRyLnYxLkNvbW1hbmRPcHRpb25zLlN0cmVhbSJSCgZTdHJlYW0SFgoSU1RSRUFNX1VOU1BFQ0lGSUVEEAASFQoRU1RSRUFNX01VU1RfRVhJU1QQARIZChVTVFJFQU1fTVVTVF9OT1RfRVhJU1QQAiJBCgxRdWVyeU9wdGlvbnMSEQoJc3RyZWFtX2lkGAEgASgJEg0KBWFmdGVyGAIgASgJEg8KB3ZlcnNpb24YAyABKAk6UwoHY29tbWFuZBIeLmdvb2dsZS5wcm90b2J1Zi5NZXRob2RPcHRpb25zGJaMAyABKAsyFy51cmRyLnYxLkNvbW1hbmRPcHRpb25zUgdjb21tYW5kOk0KBXF1ZXJ5Eh4uZ29vZ2xlLnByb3RvYnVmLk1ldGhvZE9wdGlvbnMYmIwDIAEoCzIVLnVyZHIudjEuUXVlcnlPcHRpb25zUgVxdWVyeTpRCgZldmVudHMSHy5nb29nbGUucHJvdG9idWYuTWVzc2FnZU9wdGlvbnMYl4wDIAEoCzIWLnVyZHIudjEuRXZlbnRzT3B0aW9uc1IGZXZlbnRzQixaKmdpdGh1Yi5jb20vbWFzaGlyby91cmRyL2dlbi91cmRyL3YxO3VyZHJ2MWIGcHJvdG8z", [file_google_protobuf_descriptor]);
+  fileDesc("ChV1cmRyL3YxL29wdGlvbnMucHJvdG8SB3VyZHIudjEiJAoNRXZlbnRzT3B0aW9ucxITCgtzdHJlYW1fdHlwZRgBIAEoCSKNAgoOQ29tbWFuZE9wdGlvbnMSEQoJc3RyZWFtX2lkGAEgASgJEhIKCmNvbW1hbmRfaWQYAiABKAkSDwoHdmVyc2lvbhgDIAEoCRINCgV0b2tlbhgEIAEoCRIKCgJpZBgFIAEoCRIOCgZuZXdfaWQYBiABKAgSGAoQZXhwZWN0ZWRfdmVyc2lvbhgHIAEoCRIYChBzZWNvbmRfc3RyZWFtX2lkGAggASgJEhIKCm11c3RfZXhpc3QYCSABKAgSFgoObXVzdF9ub3RfZXhpc3QYCiABKAgSGQoRc2Vjb25kX211c3RfZXhpc3QYCyABKAgSHQoVc2Vjb25kX211c3Rfbm90X2V4aXN0GAwgASgIIkEKDFF1ZXJ5T3B0aW9ucxIRCglzdHJlYW1faWQYASABKAkSDQoFYWZ0ZXIYAiABKAkSDwoHdmVyc2lvbhgDIAEoCTpTCgdjb21tYW5kEh4uZ29vZ2xlLnByb3RvYnVmLk1ldGhvZE9wdGlvbnMYlowDIAEoCzIXLnVyZHIudjEuQ29tbWFuZE9wdGlvbnNSB2NvbW1hbmQ6TQoFcXVlcnkSHi5nb29nbGUucHJvdG9idWYuTWV0aG9kT3B0aW9ucxiYjAMgASgLMhUudXJkci52MS5RdWVyeU9wdGlvbnNSBXF1ZXJ5OlEKBmV2ZW50cxIfLmdvb2dsZS5wcm90b2J1Zi5NZXNzYWdlT3B0aW9ucxiXjAMgASgLMhYudXJkci52MS5FdmVudHNPcHRpb25zUgZldmVudHNCLFoqZ2l0aHViLmNvbS9tYXNoaXJvL3VyZHIvZ2VuL3VyZHIvdjE7dXJkcnYxYgZwcm90bzM", [file_google_protobuf_descriptor]);
 
 /**
  * How protoc-gen-urdr writes an event union.
@@ -109,18 +109,34 @@ export type CommandOptions = Message<"urdr.v1.CommandOptions"> & {
   secondStreamId: string;
 
   /**
-   * Whether the stream must have events, or none, when the command decides.
+   * Rejects the command with NotFound, before its handler runs, when the
+   * stream has no events (urdr.WithExistingStream).
    *
-   * @generated from field: urdr.v1.CommandOptions.Stream stream = 9;
+   * @generated from field: bool must_exist = 9;
    */
-  stream: CommandOptions_Stream;
+  mustExist: boolean;
 
   /**
-   * As stream, for the second stream.
+   * Rejects the command with AlreadyExists, before its handler runs, when
+   * the stream has events (urdr.WithNewStream). Not with must_exist.
    *
-   * @generated from field: urdr.v1.CommandOptions.Stream second_stream = 10;
+   * @generated from field: bool must_not_exist = 10;
    */
-  secondStream: CommandOptions_Stream;
+  mustNotExist: boolean;
+
+  /**
+   * As must_exist, for the second stream.
+   *
+   * @generated from field: bool second_must_exist = 11;
+   */
+  secondMustExist: boolean;
+
+  /**
+   * As must_not_exist, for the second stream.
+   *
+   * @generated from field: bool second_must_not_exist = 12;
+   */
+  secondMustNotExist: boolean;
 };
 
 /**
@@ -129,40 +145,6 @@ export type CommandOptions = Message<"urdr.v1.CommandOptions"> & {
  */
 export const CommandOptionsSchema: GenMessage<CommandOptions> = /*@__PURE__*/
   messageDesc(file_urdr_v1_options, 1);
-
-/**
- * What a command requires of a stream before its handler runs.
- *
- * @generated from enum urdr.v1.CommandOptions.Stream
- */
-export enum CommandOptions_Stream {
-  /**
-   * Nothing: the handler runs either way.
-   *
-   * @generated from enum value: STREAM_UNSPECIFIED = 0;
-   */
-  UNSPECIFIED = 0,
-
-  /**
-   * The stream has events; NotFound otherwise.
-   *
-   * @generated from enum value: STREAM_MUST_EXIST = 1;
-   */
-  MUST_EXIST = 1,
-
-  /**
-   * The stream has no events; AlreadyExists otherwise.
-   *
-   * @generated from enum value: STREAM_MUST_NOT_EXIST = 2;
-   */
-  MUST_NOT_EXIST = 2,
-}
-
-/**
- * Describes the enum urdr.v1.CommandOptions.Stream.
- */
-export const CommandOptions_StreamSchema: GenEnum<CommandOptions_Stream> = /*@__PURE__*/
-  enumDesc(file_urdr_v1_options, 1, 0);
 
 /**
  * How protoc-gen-urdr binds a query RPC: answering from a stream's state

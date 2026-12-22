@@ -11,7 +11,7 @@ service CartService {
     option (urdr.v1.command) = {
       stream_id: "cart_id"
       new_id: true
-      stream: STREAM_MUST_NOT_EXIST
+      must_not_exist: true
     };
   }
   rpc AddItem(AddItemRequest) returns (AddItemResponse) {

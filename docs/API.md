@@ -51,7 +51,7 @@ import "urdr/v1/options.proto";
 
 service CartService {
   rpc CreateCart(CreateCartRequest) returns (CreateCartResponse) {
-    option (urdr.v1.command) = {stream_id: "cart_id", new_id: true, stream: STREAM_MUST_NOT_EXIST};
+    option (urdr.v1.command) = {stream_id: "cart_id", new_id: true, must_not_exist: true};
   }
   rpc AddItem(AddItemRequest) returns (AddItemResponse) {
     option (urdr.v1.command) = {stream_id: "cart_id"};
@@ -355,7 +355,7 @@ Mark command and query RPCs with `(urdr.v1.command)` and `(urdr.v1.query)`:
 ```proto
 service CartService {
   rpc CreateCart(CreateCartRequest) returns (CreateCartResponse) {
-    option (urdr.v1.command) = {stream_id: "cart_id", new_id: true, stream: STREAM_MUST_NOT_EXIST};
+    option (urdr.v1.command) = {stream_id: "cart_id", new_id: true, must_not_exist: true};
   }
   rpc GetCart(GetCartRequest) returns (GetCartResponse) {
     option (urdr.v1.query) = {stream_id: "cart_id"};
@@ -377,7 +377,8 @@ A command's option names the fields and requirements it needs:
 | `version`, `token` | The response's fields of these names, if any |
 | `id` | The response's field named as the request's `stream_id` field, if any |
 | `new_id` | `false` |
-| `stream`, `second_stream` | No requirement. `STREAM_MUST_EXIST` and `STREAM_MUST_NOT_EXIST` add `WithExistingStream` and `WithNewStream` |
+| `must_exist`, `must_not_exist` | `false`. They add `WithExistingStream` and `WithNewStream`. Setting both fails generation |
+| `second_must_exist`, `second_must_not_exist` | `false`. The same for the second stream |
 
 A request field found by its name must be a `string command_id` or a
 `uint64 expected_version`. Another type fails generation, so that a
