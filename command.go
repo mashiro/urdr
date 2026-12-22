@@ -37,8 +37,9 @@ type Command[S any, C proto.Message] struct {
 	commandID    func(C) string
 	setCommandID func(C, string)
 	authorize    func(context.Context, C) *connect.Error
-	newID        func() string
+	newID        [2]func() string
 	expected     func(C) uint64
+	requires     [2]requirement
 	streams      func(C) []store.StreamRef
 	fold         func(ctx context.Context, refs []store.StreamRef, upTo []uint64) (S, []uint64, bool, error)
 	kept         []keptStream
@@ -89,9 +90,37 @@ type CommandOptions[C proto.Message] struct {
 	commandID    func(C) string
 	setCommandID func(C, string)
 	authorize    func(context.Context, C) *connect.Error
-	newID        func() string
+	newID        [2]func() string
 	expected     func(C) uint64
+	requires     [2]requirement
 }
+
+// requirement is what a command requires of a stream before it decides.
+type requirement uint8
+
+const (
+	mustExist requirement = iota + 1
+	mustNotExist
+)
+
+// WithExistingStream rejects the command with NotFound, without running its
+// handler, when the stream has no events. The rejection is the command's
+// decision, recorded under its command id as the handler's would be. Pass it
+// by name. It replaces an earlier WithNewStream.
+func WithExistingStream[C proto.Message](o *CommandOptions[C]) { o.requires[0] = mustExist }
+
+// WithNewStream rejects the command with AlreadyExists, without running its
+// handler, when the stream has events. It is otherwise as WithExistingStream,
+// which it replaces.
+func WithNewStream[C proto.Message](o *CommandOptions[C]) { o.requires[0] = mustNotExist }
+
+// WithExistingSecondStream is WithExistingStream for the second stream of a
+// command on two (NewCommand2). On a command on one stream it panics.
+func WithExistingSecondStream[C proto.Message](o *CommandOptions[C]) { o.requires[1] = mustExist }
+
+// WithNewSecondStream is WithNewStream for the second stream of a command on
+// two (NewCommand2). On a command on one stream it panics.
+func WithNewSecondStream[C proto.Message](o *CommandOptions[C]) { o.requires[1] = mustNotExist }
 
 // WithCommandID configures command deduplication using field. set clears the
 // identity on a clone when hashing the immutable payload; generated bindings
@@ -111,9 +140,16 @@ func WithAuthorization[C proto.Message](check func(context.Context, C) *connect.
 	return func(o *CommandOptions[C]) { o.authorize = check }
 }
 
-// WithNewID generates a new stream id when the request leaves it empty.
+// WithNewID generates a new stream id when the request leaves it empty. For
+// a command on two streams (NewCommand2) it is the first stream's.
 func WithNewID[C proto.Message](newID func() string) CommandOption[C] {
-	return func(o *CommandOptions[C]) { o.newID = newID }
+	return func(o *CommandOptions[C]) { o.newID[0] = newID }
+}
+
+// WithNewSecondID is WithNewID for the second stream of a command on two
+// (NewCommand2). On a command on one stream it panics.
+func WithNewSecondID[C proto.Message](newID func() string) CommandOption[C] {
+	return func(o *CommandOptions[C]) { o.newID[1] = newID }
 }
 
 // WithExpectedVersion enforces client-supplied optimistic concurrency.
@@ -225,11 +261,15 @@ func newCommand[S any, C proto.Message](
 	for _, opt := range opts {
 		opt(&o)
 	}
+	if (o.requires[1] != 0 || o.newID[1] != nil) && len(types) < 2 {
+		panic(fmt.Sprintf("urdr: %s decides on one stream, and an option names a second", msg.Descriptor().FullName()))
+	}
 	c := &Command[S, C]{
 		app:          app,
 		name:         string(msg.Descriptor().FullName()),
 		newID:        o.newID,
 		expected:     o.expected,
+		requires:     o.requires,
 		authorize:    o.authorize,
 		streams:      streams,
 		fold:         fold,
@@ -319,7 +359,7 @@ func (c *Command[S, C]) execute(ctx context.Context, cmd C, key string, authoriz
 		if ref.ID != "" {
 			continue
 		}
-		if c.newID == nil {
+		if c.newID[i] == nil {
 			return Result[S]{}, connect.Errorf(connect.CodeInvalidArgument, "the command names no %s id", ref.Type)
 		}
 		if key != "" {
@@ -330,7 +370,7 @@ func (c *Command[S, C]) execute(ctx context.Context, cmd C, key string, authoriz
 			}
 			refs[i].ID = idempotency.Key(scope, ref.Type, c.name, uint64(i), "stream")
 		} else {
-			refs[i].ID = c.newID()
+			refs[i].ID = c.newID[i]()
 		}
 
 		c.kept[i].seed(refs[i].ID)
@@ -397,6 +437,24 @@ func result[S any](refs []store.StreamRef, versions []uint64, token string, stat
 		Version:  versions[0],
 		Versions: versions, Token: token, State: state,
 	}
+}
+
+// required returns the rejection of a command whose streams, at the versions
+// read, are not as it requires, or nil.
+func (c *Command[S, C]) required(refs []store.StreamRef, versions []uint64) error {
+	for i, ref := range refs {
+		switch c.requires[i] {
+		case mustExist:
+			if versions[i] == 0 {
+				return connect.Errorf(connect.CodeNotFound, "%s not found", ref)
+			}
+		case mustNotExist:
+			if versions[i] != 0 {
+				return connect.Errorf(connect.CodeAlreadyExists, "%s already exists", ref)
+			}
+		}
+	}
+	return nil
 }
 
 func (c *Command[S, C]) authorized(ctx context.Context, cmd C) error {

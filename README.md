@@ -68,19 +68,35 @@ The proto, from [examples/cart](examples/cart/proto/cart/v1/cart.proto):
 ```proto
 service CartService {
   rpc AddItem(AddItemRequest) returns (AddItemResponse) {
-    option (urdr.v1.command) = {stream_id: "cart_id", command_id: "command_id"};
+    option (urdr.v1.command) = true;
   }
   rpc GetCart(GetCartRequest) returns (GetCartResponse) {
-    option (urdr.v1.query) = {stream_id: "cart_id"};
+    option (urdr.v1.query) = true;
   }
   rpc GetTotals(GetTotalsRequest) returns (GetTotalsResponse);
   rpc GetSkuTotals(GetSkuTotalsRequest) returns (GetSkuTotalsResponse) {
-    option (urdr.v1.query) = {after: "after"};
+    option (urdr.v1.query) = true;
   }
 }
 
+message AddItemRequest {
+  string cart_id = 1 [(urdr.v1.stream) = {}];
+  string sku = 2;
+  int32 quantity = 3;
+  string command_id = 4 [(urdr.v1.command_id) = true];
+}
+
+message GetCartRequest {
+  string cart_id = 1 [(urdr.v1.stream) = {}];
+}
+
+message GetSkuTotalsRequest {
+  string sku = 1;
+  string after = 2 [(urdr.v1.after) = true];
+}
+
 message CartEvent {
-  option (urdr.v1.events) = true;
+  option (urdr.v1.events).stream_type = "cart";
   oneof event {
     ItemAdded item_added = 1;
     ItemRemoved item_removed = 2;

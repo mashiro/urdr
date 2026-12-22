@@ -57,8 +57,8 @@ func create(ctx context.Context, file, id, commandID string) error {
         return err
     }
     app := urdr.New(client)
-    carts := urdr.NewStream[cart.Cart, *cartv1.CartEvent](app, "cart")
-    stream := urdr.NewStream[tasks.Task, *task.TaskEvent](app, "task")
+    carts := cartv1.NewCartStream[cart.Cart](app)
+    stream := task.NewTaskStream[tasks.Task](app)
     command := task.NewTaskServiceCreateTaskCommand(stream, tasks.Task.Create)
     createCart := cartv1.NewCartServiceCreateCartCommand(carts, cart.Cart.Create)
     if _, err := createCart.Execute(ctx, cartv1.CreateCartRequest_builder{

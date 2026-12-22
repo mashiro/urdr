@@ -108,7 +108,9 @@ type CartServiceClient interface {
 	RemoveItem(context.Context, *v1.RemoveItemRequest) (*v1.RemoveItemResponse, error)
 	// Reads the cart's state: current once a command on it returned.
 	GetCart(context.Context, *v1.GetCartRequest) (*v1.GetCartResponse, error)
-	// Reads one cart's item count from current state.
+	// Reads one cart's item count from current state. The application writes
+	// this one itself, unmarked: a cart without events counts 0, where a query
+	// on a stream answers NotFound.
 	GetTotals(context.Context, *v1.GetTotalsRequest) (*v1.GetTotalsResponse, error)
 	// Counts units of a SKU across carts, optionally waiting for a command.
 	GetSkuTotals(context.Context, *v1.GetSkuTotalsRequest) (*v1.GetSkuTotalsResponse, error)
@@ -131,7 +133,9 @@ type CartServiceHandler interface {
 	RemoveItem(context.Context, *v1.RemoveItemRequest) (*v1.RemoveItemResponse, error)
 	// Reads the cart's state: current once a command on it returned.
 	GetCart(context.Context, *v1.GetCartRequest) (*v1.GetCartResponse, error)
-	// Reads one cart's item count from current state.
+	// Reads one cart's item count from current state. The application writes
+	// this one itself, unmarked: a cart without events counts 0, where a query
+	// on a stream answers NotFound.
 	GetTotals(context.Context, *v1.GetTotalsRequest) (*v1.GetTotalsResponse, error)
 	// Counts units of a SKU across carts, optionally waiting for a command.
 	GetSkuTotals(context.Context, *v1.GetSkuTotalsRequest) (*v1.GetSkuTotalsResponse, error)

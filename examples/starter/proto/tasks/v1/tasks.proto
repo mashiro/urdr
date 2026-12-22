@@ -10,29 +10,17 @@ option go_package = "github.com/mashiro/urdr/examples/starter/gen/tasks/v1;tasks
 // TaskService creates, edits and reads tasks.
 service TaskService {
   rpc CreateTask(CreateTaskRequest) returns (CreateTaskResponse) {
-    option (urdr.v1.command) = {
-      stream_id: "task_id"
-      command_id: "command_id"
-      new_id: true
-    };
+    option (urdr.v1.command) = true;
   }
   rpc RenameTask(RenameTaskRequest) returns (RenameTaskResponse) {
-    option (urdr.v1.command) = {
-      stream_id: "task_id"
-      command_id: "command_id"
-      expected_version: "expected_version"
-    };
+    option (urdr.v1.command) = true;
   }
   rpc CompleteTask(CompleteTaskRequest) returns (CompleteTaskResponse) {
-    option (urdr.v1.command) = {
-      stream_id: "task_id"
-      command_id: "command_id"
-      expected_version: "expected_version"
-    };
+    option (urdr.v1.command) = true;
   }
   // Reads a task from its events: current once a command on it returned.
   rpc GetTask(GetTaskRequest) returns (GetTaskResponse) {
-    option (urdr.v1.query) = {stream_id: "task_id"};
+    option (urdr.v1.query) = true;
   }
   // Lists tasks, a page at a time, in task ID order.
   rpc ListTasks(ListTasksRequest) returns (ListTasksResponse);
@@ -43,6 +31,7 @@ service TaskService {
 message CreateTaskRequest {
   // Empty for a new id; a UUID otherwise.
   string task_id = 1 [
+    (urdr.v1.stream).new = true,
     (buf.validate.field).string.uuid = true,
     (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
   ];
@@ -53,62 +42,74 @@ message CreateTaskRequest {
   // Optional: a new UUID for each request, which a request sent again
   // keeps, to get the first outcome. Never reuse an id for another request.
   string command_id = 3 [
+    (urdr.v1.command_id) = true,
     (buf.validate.field).string.uuid = true,
     (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
   ];
 }
 
 message CreateTaskResponse {
-  string task_id = 1;
-  uint64 version = 2;
-  string token = 3;
+  string task_id = 1 [(urdr.v1.stream) = {}];
+  uint64 version = 2 [(urdr.v1.version) = true];
+  string token = 3 [(urdr.v1.token) = true];
 }
 
 message RenameTaskRequest {
-  string task_id = 1 [(buf.validate.field).string.min_len = 1];
+  string task_id = 1 [
+    (urdr.v1.stream).existing = true,
+    (buf.validate.field).string.min_len = 1
+  ];
   string title = 2 [(buf.validate.field).string = {
     min_len: 1
     max_len: 200
   }];
   // As CreateTaskRequest's.
   string command_id = 3 [
+    (urdr.v1.command_id) = true,
     (buf.validate.field).string.uuid = true,
     (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
   ];
   // Optional; the task's version the client saw: the task is not renamed
   // when someone changed it since.
-  uint64 expected_version = 4;
+  uint64 expected_version = 4 [(urdr.v1.expected_version) = true];
 }
 
 message RenameTaskResponse {
-  uint64 version = 1;
-  string token = 2;
+  uint64 version = 1 [(urdr.v1.version) = true];
+  string token = 2 [(urdr.v1.token) = true];
 }
 
 message CompleteTaskRequest {
-  string task_id = 1 [(buf.validate.field).string.min_len = 1];
+  string task_id = 1 [
+    (urdr.v1.stream).existing = true,
+    (buf.validate.field).string.min_len = 1
+  ];
   // As CreateTaskRequest's.
   string command_id = 2 [
+    (urdr.v1.command_id) = true,
     (buf.validate.field).string.uuid = true,
     (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
   ];
   // As RenameTaskRequest's.
-  uint64 expected_version = 3;
+  uint64 expected_version = 3 [(urdr.v1.expected_version) = true];
 }
 
 message CompleteTaskResponse {
-  uint64 version = 1;
-  string token = 2;
+  uint64 version = 1 [(urdr.v1.version) = true];
+  string token = 2 [(urdr.v1.token) = true];
 }
 
 message GetTaskRequest {
-  string task_id = 1 [(buf.validate.field).string.min_len = 1];
+  string task_id = 1 [
+    (urdr.v1.stream) = {},
+    (buf.validate.field).string.min_len = 1
+  ];
 }
 
 message GetTaskResponse {
   Task task = 1;
   // The version to send back as a command's expected_version.
-  uint64 version = 2;
+  uint64 version = 2 [(urdr.v1.version) = true];
 }
 
 message Task {
@@ -129,7 +130,7 @@ message ListTasksResponse {
 
 // A task's events.
 message TaskEvent {
-  option (urdr.v1.events) = true;
+  option (urdr.v1.events).stream_type = "task";
 
   oneof event {
     Created created = 1;
@@ -151,6 +152,7 @@ message Completed {}
 message GetTasksRequest {
   repeated string task_ids = 1 [(buf.validate.field).repeated.max_items = 100];
 }
+
 message GetTasksResponse {
   map<string, Task> tasks = 1;
 }

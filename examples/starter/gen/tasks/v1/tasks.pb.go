@@ -1386,40 +1386,40 @@ var File_tasks_v1_tasks_proto protoreflect.FileDescriptor
 
 const file_tasks_v1_tasks_proto_rawDesc = "" +
 	"\n" +
-	"\x14tasks/v1/tasks.proto\x12\btasks.v1\x1a\x1bbuf/validate/validate.proto\x1a\x15urdr/v1/options.proto\"\x87\x01\n" +
-	"\x11CreateTaskRequest\x12$\n" +
-	"\atask_id\x18\x01 \x01(\tB\v\xbaH\b\xd8\x01\x01r\x03\xb0\x01\x01R\x06taskId\x12 \n" +
+	"\x14tasks/v1/tasks.proto\x12\btasks.v1\x1a\x1bbuf/validate/validate.proto\x1a\x15urdr/v1/options.proto\"\x93\x01\n" +
+	"\x11CreateTaskRequest\x12+\n" +
+	"\atask_id\x18\x01 \x01(\tB\x12\xbaH\b\xd8\x01\x01r\x03\xb0\x01\x01\x82˴\x01\x02\x10\x01R\x06taskId\x12 \n" +
 	"\x05title\x18\x02 \x01(\tB\n" +
-	"\xbaH\ar\x05\x10\x01\x18\xc8\x01R\x05title\x12*\n" +
+	"\xbaH\ar\x05\x10\x01\x18\xc8\x01R\x05title\x12/\n" +
 	"\n" +
-	"command_id\x18\x03 \x01(\tB\v\xbaH\b\xd8\x01\x01r\x03\xb0\x01\x01R\tcommandId\"]\n" +
-	"\x12CreateTaskResponse\x12\x17\n" +
-	"\atask_id\x18\x01 \x01(\tR\x06taskId\x12\x18\n" +
-	"\aversion\x18\x02 \x01(\x04R\aversion\x12\x14\n" +
-	"\x05token\x18\x03 \x01(\tR\x05token\"\xae\x01\n" +
-	"\x11RenameTaskRequest\x12 \n" +
-	"\atask_id\x18\x01 \x01(\tB\a\xbaH\x04r\x02\x10\x01R\x06taskId\x12 \n" +
+	"command_id\x18\x03 \x01(\tB\x10\xbaH\b\xd8\x01\x01r\x03\xb0\x01\x01\x88˴\x01\x01R\tcommandId\"r\n" +
+	"\x12CreateTaskResponse\x12\x1e\n" +
+	"\atask_id\x18\x01 \x01(\tB\x05\x82˴\x01\x00R\x06taskId\x12\x1f\n" +
+	"\aversion\x18\x02 \x01(\x04B\x05\xa0˴\x01\x01R\aversion\x12\x1b\n" +
+	"\x05token\x18\x03 \x01(\tB\x05\xa8˴\x01\x01R\x05token\"\xc1\x01\n" +
+	"\x11RenameTaskRequest\x12'\n" +
+	"\atask_id\x18\x01 \x01(\tB\x0e\xbaH\x04r\x02\x10\x01\x82˴\x01\x02\b\x01R\x06taskId\x12 \n" +
 	"\x05title\x18\x02 \x01(\tB\n" +
-	"\xbaH\ar\x05\x10\x01\x18\xc8\x01R\x05title\x12*\n" +
+	"\xbaH\ar\x05\x10\x01\x18\xc8\x01R\x05title\x12/\n" +
 	"\n" +
-	"command_id\x18\x03 \x01(\tB\v\xbaH\b\xd8\x01\x01r\x03\xb0\x01\x01R\tcommandId\x12)\n" +
-	"\x10expected_version\x18\x04 \x01(\x04R\x0fexpectedVersion\"D\n" +
-	"\x12RenameTaskResponse\x12\x18\n" +
-	"\aversion\x18\x01 \x01(\x04R\aversion\x12\x14\n" +
-	"\x05token\x18\x02 \x01(\tR\x05token\"\x8e\x01\n" +
-	"\x13CompleteTaskRequest\x12 \n" +
-	"\atask_id\x18\x01 \x01(\tB\a\xbaH\x04r\x02\x10\x01R\x06taskId\x12*\n" +
+	"command_id\x18\x03 \x01(\tB\x10\xbaH\b\xd8\x01\x01r\x03\xb0\x01\x01\x88˴\x01\x01R\tcommandId\x120\n" +
+	"\x10expected_version\x18\x04 \x01(\x04B\x05\x90˴\x01\x01R\x0fexpectedVersion\"R\n" +
+	"\x12RenameTaskResponse\x12\x1f\n" +
+	"\aversion\x18\x01 \x01(\x04B\x05\xa0˴\x01\x01R\aversion\x12\x1b\n" +
+	"\x05token\x18\x02 \x01(\tB\x05\xa8˴\x01\x01R\x05token\"\xa1\x01\n" +
+	"\x13CompleteTaskRequest\x12'\n" +
+	"\atask_id\x18\x01 \x01(\tB\x0e\xbaH\x04r\x02\x10\x01\x82˴\x01\x02\b\x01R\x06taskId\x12/\n" +
 	"\n" +
-	"command_id\x18\x02 \x01(\tB\v\xbaH\b\xd8\x01\x01r\x03\xb0\x01\x01R\tcommandId\x12)\n" +
-	"\x10expected_version\x18\x03 \x01(\x04R\x0fexpectedVersion\"F\n" +
-	"\x14CompleteTaskResponse\x12\x18\n" +
-	"\aversion\x18\x01 \x01(\x04R\aversion\x12\x14\n" +
-	"\x05token\x18\x02 \x01(\tR\x05token\"2\n" +
-	"\x0eGetTaskRequest\x12 \n" +
-	"\atask_id\x18\x01 \x01(\tB\a\xbaH\x04r\x02\x10\x01R\x06taskId\"O\n" +
+	"command_id\x18\x02 \x01(\tB\x10\xbaH\b\xd8\x01\x01r\x03\xb0\x01\x01\x88˴\x01\x01R\tcommandId\x120\n" +
+	"\x10expected_version\x18\x03 \x01(\x04B\x05\x90˴\x01\x01R\x0fexpectedVersion\"T\n" +
+	"\x14CompleteTaskResponse\x12\x1f\n" +
+	"\aversion\x18\x01 \x01(\x04B\x05\xa0˴\x01\x01R\aversion\x12\x1b\n" +
+	"\x05token\x18\x02 \x01(\tB\x05\xa8˴\x01\x01R\x05token\"7\n" +
+	"\x0eGetTaskRequest\x12%\n" +
+	"\atask_id\x18\x01 \x01(\tB\f\xbaH\x04r\x02\x10\x01\x82˴\x01\x00R\x06taskId\"V\n" +
 	"\x0fGetTaskResponse\x12\"\n" +
-	"\x04task\x18\x01 \x01(\v2\x0e.tasks.v1.TaskR\x04task\x12\x18\n" +
-	"\aversion\x18\x02 \x01(\x04R\aversion\"I\n" +
+	"\x04task\x18\x01 \x01(\v2\x0e.tasks.v1.TaskR\x04task\x12\x1f\n" +
+	"\aversion\x18\x02 \x01(\x04B\x05\xa0˴\x01\x01R\aversion\"I\n" +
 	"\x04Task\x12\x17\n" +
 	"\atask_id\x18\x01 \x01(\tR\x06taskId\x12\x14\n" +
 	"\x05title\x18\x02 \x01(\tR\x05title\x12\x12\n" +
@@ -1430,11 +1430,12 @@ const file_tasks_v1_tasks_proto_rawDesc = "" +
 	"page_token\x18\x02 \x01(\tR\tpageToken\"a\n" +
 	"\x11ListTasksResponse\x12$\n" +
 	"\x05tasks\x18\x01 \x03(\v2\x0e.tasks.v1.TaskR\x05tasks\x12&\n" +
-	"\x0fnext_page_token\x18\x02 \x01(\tR\rnextPageToken\"\xad\x01\n" +
+	"\x0fnext_page_token\x18\x02 \x01(\tR\rnextPageToken\"\xb4\x01\n" +
 	"\tTaskEvent\x12-\n" +
 	"\acreated\x18\x01 \x01(\v2\x11.tasks.v1.CreatedH\x00R\acreated\x12-\n" +
 	"\arenamed\x18\x02 \x01(\v2\x11.tasks.v1.RenamedH\x00R\arenamed\x123\n" +
-	"\tcompleted\x18\x03 \x01(\v2\x13.tasks.v1.CompletedH\x00R\tcompleted:\x04\xb8\xe1\x18\x01B\a\n" +
+	"\tcompleted\x18\x03 \x01(\v2\x13.tasks.v1.CompletedH\x00R\tcompleted:\v\x82˴\x01\x06\n" +
+	"\x04taskB\a\n" +
 	"\x05event\"\x1f\n" +
 	"\aCreated\x12\x14\n" +
 	"\x05title\x18\x01 \x01(\tR\x05title\"\x1f\n" +
@@ -1448,21 +1449,14 @@ const file_tasks_v1_tasks_proto_rawDesc = "" +
 	"\n" +
 	"TasksEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12$\n" +
-	"\x05value\x18\x02 \x01(\v2\x0e.tasks.v1.TaskR\x05value:\x028\x012\xbd\x04\n" +
-	"\vTaskService\x12d\n" +
+	"\x05value\x18\x02 \x01(\v2\x0e.tasks.v1.TaskR\x05value:\x028\x012\xd3\x03\n" +
+	"\vTaskService\x12N\n" +
 	"\n" +
-	"CreateTask\x12\x1b.tasks.v1.CreateTaskRequest\x1a\x1c.tasks.v1.CreateTaskResponse\"\x1b\xb2\xe1\x18\x17\n" +
-	"\atask_id\x12\n" +
-	"command_id0\x01\x12t\n" +
+	"CreateTask\x12\x1b.tasks.v1.CreateTaskRequest\x1a\x1c.tasks.v1.CreateTaskResponse\"\x05\x80˴\x01\x01\x12N\n" +
 	"\n" +
-	"RenameTask\x12\x1b.tasks.v1.RenameTaskRequest\x1a\x1c.tasks.v1.RenameTaskResponse\"+\xb2\xe1\x18'\n" +
-	"\atask_id\x12\n" +
-	"command_id:\x10expected_version\x12z\n" +
-	"\fCompleteTask\x12\x1d.tasks.v1.CompleteTaskRequest\x1a\x1e.tasks.v1.CompleteTaskResponse\"+\xb2\xe1\x18'\n" +
-	"\atask_id\x12\n" +
-	"command_id:\x10expected_version\x12M\n" +
-	"\aGetTask\x12\x18.tasks.v1.GetTaskRequest\x1a\x19.tasks.v1.GetTaskResponse\"\r\xc2\xe1\x18\t\n" +
-	"\atask_id\x12D\n" +
+	"RenameTask\x12\x1b.tasks.v1.RenameTaskRequest\x1a\x1c.tasks.v1.RenameTaskResponse\"\x05\x80˴\x01\x01\x12T\n" +
+	"\fCompleteTask\x12\x1d.tasks.v1.CompleteTaskRequest\x1a\x1e.tasks.v1.CompleteTaskResponse\"\x05\x80˴\x01\x01\x12E\n" +
+	"\aGetTask\x12\x18.tasks.v1.GetTaskRequest\x1a\x19.tasks.v1.GetTaskResponse\"\x05\x88˴\x01\x01\x12D\n" +
 	"\tListTasks\x12\x1a.tasks.v1.ListTasksRequest\x1a\x1b.tasks.v1.ListTasksResponse\x12A\n" +
 	"\bGetTasks\x12\x19.tasks.v1.GetTasksRequest\x1a\x1a.tasks.v1.GetTasksResponseB\x9a\x01\n" +
 	"\fcom.tasks.v1B\n" +

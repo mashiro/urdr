@@ -365,8 +365,9 @@ func (x *RemoveItemRequest) SetExpectedVersion(v uint64) {
 type RemoveItemRequest_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
-	CartId    string
-	Sku       string
+	CartId string
+	Sku    string
+	// As AddItemRequest's.
 	CommandId string
 	// Optional; the cart's version the client saw (GetCart's version, or a
 	// command's): the item is not removed when someone changed the cart since.
@@ -1668,38 +1669,39 @@ var File_cart_v1_cart_proto protoreflect.FileDescriptor
 
 const file_cart_v1_cart_proto_rawDesc = "" +
 	"\n" +
-	"\x12cart/v1/cart.proto\x12\acart.v1\x1a\x1bbuf/validate/validate.proto\x1a\x15urdr/v1/options.proto\"K\n" +
-	"\x11CreateCartRequest\x12\x17\n" +
-	"\acart_id\x18\x01 \x01(\tR\x06cartId\x12\x1d\n" +
+	"\x12cart/v1/cart.proto\x12\acart.v1\x1a\x1bbuf/validate/validate.proto\x1a\x15urdr/v1/options.proto\"[\n" +
+	"\x11CreateCartRequest\x12 \n" +
+	"\acart_id\x18\x01 \x01(\tB\a\x82˴\x01\x02\x10\x01R\x06cartId\x12$\n" +
 	"\n" +
-	"command_id\x18\x02 \x01(\tR\tcommandId\"]\n" +
-	"\x12CreateCartResponse\x12\x17\n" +
-	"\acart_id\x18\x01 \x01(\tR\x06cartId\x12\x18\n" +
-	"\aversion\x18\x02 \x01(\x04R\aversion\x12\x14\n" +
-	"\x05token\x18\x03 \x01(\tR\x05token\"\x91\x01\n" +
-	"\x0eAddItemRequest\x12 \n" +
-	"\acart_id\x18\x01 \x01(\tB\a\xbaH\x04r\x02\x10\x01R\x06cartId\x12\x19\n" +
+	"command_id\x18\x02 \x01(\tB\x05\x88˴\x01\x01R\tcommandId\"r\n" +
+	"\x12CreateCartResponse\x12\x1e\n" +
+	"\acart_id\x18\x01 \x01(\tB\x05\x82˴\x01\x00R\x06cartId\x12\x1f\n" +
+	"\aversion\x18\x02 \x01(\x04B\x05\xa0˴\x01\x01R\aversion\x12\x1b\n" +
+	"\x05token\x18\x03 \x01(\tB\x05\xa8˴\x01\x01R\x05token\"\x9d\x01\n" +
+	"\x0eAddItemRequest\x12%\n" +
+	"\acart_id\x18\x01 \x01(\tB\f\xbaH\x04r\x02\x10\x01\x82˴\x01\x00R\x06cartId\x12\x19\n" +
 	"\x03sku\x18\x02 \x01(\tB\a\xbaH\x04r\x02\x10\x01R\x03sku\x12#\n" +
-	"\bquantity\x18\x03 \x01(\x05B\a\xbaH\x04\x1a\x02 \x00R\bquantity\x12\x1d\n" +
+	"\bquantity\x18\x03 \x01(\x05B\a\xbaH\x04\x1a\x02 \x00R\bquantity\x12$\n" +
 	"\n" +
-	"command_id\x18\x04 \x01(\tR\tcommandId\"\x9a\x01\n" +
-	"\x11RemoveItemRequest\x12 \n" +
-	"\acart_id\x18\x01 \x01(\tB\a\xbaH\x04r\x02\x10\x01R\x06cartId\x12\x19\n" +
-	"\x03sku\x18\x02 \x01(\tB\a\xbaH\x04r\x02\x10\x01R\x03sku\x12\x1d\n" +
+	"command_id\x18\x04 \x01(\tB\x05\x88˴\x01\x01R\tcommandId\"\xad\x01\n" +
+	"\x11RemoveItemRequest\x12%\n" +
+	"\acart_id\x18\x01 \x01(\tB\f\xbaH\x04r\x02\x10\x01\x82˴\x01\x00R\x06cartId\x12\x19\n" +
+	"\x03sku\x18\x02 \x01(\tB\a\xbaH\x04r\x02\x10\x01R\x03sku\x12$\n" +
 	"\n" +
-	"command_id\x18\x03 \x01(\tR\tcommandId\x12)\n" +
-	"\x10expected_version\x18\x04 \x01(\x04R\x0fexpectedVersion\"A\n" +
-	"\x0fAddItemResponse\x12\x18\n" +
-	"\aversion\x18\x01 \x01(\x04R\aversion\x12\x14\n" +
-	"\x05token\x18\x02 \x01(\tR\x05token\"D\n" +
-	"\x12RemoveItemResponse\x12\x18\n" +
-	"\aversion\x18\x01 \x01(\x04R\aversion\x12\x14\n" +
-	"\x05token\x18\x02 \x01(\tR\x05token\"\xb8\x01\n" +
+	"command_id\x18\x03 \x01(\tB\x05\x88˴\x01\x01R\tcommandId\x120\n" +
+	"\x10expected_version\x18\x04 \x01(\x04B\x05\x90˴\x01\x01R\x0fexpectedVersion\"O\n" +
+	"\x0fAddItemResponse\x12\x1f\n" +
+	"\aversion\x18\x01 \x01(\x04B\x05\xa0˴\x01\x01R\aversion\x12\x1b\n" +
+	"\x05token\x18\x02 \x01(\tB\x05\xa8˴\x01\x01R\x05token\"R\n" +
+	"\x12RemoveItemResponse\x12\x1f\n" +
+	"\aversion\x18\x01 \x01(\x04B\x05\xa0˴\x01\x01R\aversion\x12\x1b\n" +
+	"\x05token\x18\x02 \x01(\tB\x05\xa8˴\x01\x01R\x05token\"\xbf\x01\n" +
 	"\tCartEvent\x123\n" +
 	"\n" +
 	"item_added\x18\x01 \x01(\v2\x12.cart.v1.ItemAddedH\x00R\titemAdded\x129\n" +
 	"\fitem_removed\x18\x02 \x01(\v2\x14.cart.v1.ItemRemovedH\x00R\vitemRemoved\x12,\n" +
-	"\acreated\x18\x03 \x01(\v2\x10.cart.v1.CreatedH\x00R\acreated:\x04\xb8\xe1\x18\x01B\a\n" +
+	"\acreated\x18\x03 \x01(\v2\x10.cart.v1.CreatedH\x00R\acreated:\v\x82˴\x01\x06\n" +
+	"\x04cartB\a\n" +
 	"\x05event\"\t\n" +
 	"\aCreated\"9\n" +
 	"\tItemAdded\x12\x10\n" +
@@ -1707,12 +1709,12 @@ const file_cart_v1_cart_proto_rawDesc = "" +
 	"\bquantity\x18\x02 \x01(\x05R\bquantity\";\n" +
 	"\vItemRemoved\x12\x10\n" +
 	"\x03sku\x18\x01 \x01(\tR\x03sku\x12\x1a\n" +
-	"\bquantity\x18\x02 \x01(\x05R\bquantity\"2\n" +
-	"\x0eGetCartRequest\x12 \n" +
-	"\acart_id\x18\x01 \x01(\tB\a\xbaH\x04r\x02\x10\x01R\x06cartId\"\xa0\x01\n" +
+	"\bquantity\x18\x02 \x01(\x05R\bquantity\"7\n" +
+	"\x0eGetCartRequest\x12%\n" +
+	"\acart_id\x18\x01 \x01(\tB\f\xbaH\x04r\x02\x10\x01\x82˴\x01\x00R\x06cartId\"\xa7\x01\n" +
 	"\x0fGetCartResponse\x129\n" +
-	"\x05lines\x18\x01 \x03(\v2#.cart.v1.GetCartResponse.LinesEntryR\x05lines\x12\x18\n" +
-	"\aversion\x18\x02 \x01(\x04R\aversion\x1a8\n" +
+	"\x05lines\x18\x01 \x03(\v2#.cart.v1.GetCartResponse.LinesEntryR\x05lines\x12\x1f\n" +
+	"\aversion\x18\x02 \x01(\x04B\x05\xa0˴\x01\x01R\aversion\x1a8\n" +
 	"\n" +
 	"LinesEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
@@ -1721,10 +1723,10 @@ const file_cart_v1_cart_proto_rawDesc = "" +
 	"\acart_id\x18\x01 \x01(\tR\x06cartId\x12\x14\n" +
 	"\x05after\x18\x02 \x01(\tR\x05after\")\n" +
 	"\x11GetTotalsResponse\x12\x14\n" +
-	"\x05items\x18\x01 \x01(\x05R\x05items\"F\n" +
+	"\x05items\x18\x01 \x01(\x05R\x05items\"M\n" +
 	"\x13GetSkuTotalsRequest\x12\x19\n" +
-	"\x03sku\x18\x01 \x01(\tB\a\xbaH\x04r\x02\x10\x01R\x03sku\x12\x14\n" +
-	"\x05after\x18\x02 \x01(\tR\x05after\",\n" +
+	"\x03sku\x18\x01 \x01(\tB\a\xbaH\x04r\x02\x10\x01R\x03sku\x12\x1b\n" +
+	"\x05after\x18\x02 \x01(\tB\x05\x98˴\x01\x01R\x05after\",\n" +
 	"\x14GetSkuTotalsResponse\x12\x14\n" +
 	"\x05items\x18\x01 \x01(\x03R\x05items\"W\n" +
 	"\x10ListCartsRequest\x12$\n" +
@@ -1745,23 +1747,16 @@ const file_cart_v1_cart_proto_rawDesc = "" +
 	"\n" +
 	"CartsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12*\n" +
-	"\x05value\x18\x02 \x01(\v2\x14.cart.v1.CartSummaryR\x05value:\x028\x012\xae\x05\n" +
-	"\vCartService\x12b\n" +
+	"\x05value\x18\x02 \x01(\v2\x14.cart.v1.CartSummaryR\x05value:\x028\x012\xd0\x04\n" +
+	"\vCartService\x12L\n" +
 	"\n" +
-	"CreateCart\x12\x1a.cart.v1.CreateCartRequest\x1a\x1b.cart.v1.CreateCartResponse\"\x1b\xb2\xe1\x18\x17\n" +
-	"\acart_id\x12\n" +
-	"command_id0\x01\x12W\n" +
-	"\aAddItem\x12\x17.cart.v1.AddItemRequest\x1a\x18.cart.v1.AddItemResponse\"\x19\xb2\xe1\x18\x15\n" +
-	"\acart_id\x12\n" +
-	"command_id\x12r\n" +
+	"CreateCart\x12\x1a.cart.v1.CreateCartRequest\x1a\x1b.cart.v1.CreateCartResponse\"\x05\x80˴\x01\x01\x12C\n" +
+	"\aAddItem\x12\x17.cart.v1.AddItemRequest\x1a\x18.cart.v1.AddItemResponse\"\x05\x80˴\x01\x01\x12L\n" +
 	"\n" +
-	"RemoveItem\x12\x1a.cart.v1.RemoveItemRequest\x1a\x1b.cart.v1.RemoveItemResponse\"+\xb2\xe1\x18'\n" +
-	"\acart_id\x12\n" +
-	"command_id:\x10expected_version\x12K\n" +
-	"\aGetCart\x12\x17.cart.v1.GetCartRequest\x1a\x18.cart.v1.GetCartResponse\"\r\xc2\xe1\x18\t\n" +
-	"\acart_id\x12B\n" +
-	"\tGetTotals\x12\x19.cart.v1.GetTotalsRequest\x1a\x1a.cart.v1.GetTotalsResponse\x12X\n" +
-	"\fGetSkuTotals\x12\x1c.cart.v1.GetSkuTotalsRequest\x1a\x1d.cart.v1.GetSkuTotalsResponse\"\v\xc2\xe1\x18\a\x12\x05after\x12B\n" +
+	"RemoveItem\x12\x1a.cart.v1.RemoveItemRequest\x1a\x1b.cart.v1.RemoveItemResponse\"\x05\x80˴\x01\x01\x12C\n" +
+	"\aGetCart\x12\x17.cart.v1.GetCartRequest\x1a\x18.cart.v1.GetCartResponse\"\x05\x88˴\x01\x01\x12B\n" +
+	"\tGetTotals\x12\x19.cart.v1.GetTotalsRequest\x1a\x1a.cart.v1.GetTotalsResponse\x12R\n" +
+	"\fGetSkuTotals\x12\x1c.cart.v1.GetSkuTotalsRequest\x1a\x1d.cart.v1.GetSkuTotalsResponse\"\x05\x88˴\x01\x01\x12B\n" +
 	"\tListCarts\x12\x19.cart.v1.ListCartsRequest\x1a\x1a.cart.v1.ListCartsResponse\x12?\n" +
 	"\bGetCarts\x12\x18.cart.v1.GetCartsRequest\x1a\x19.cart.v1.GetCartsResponseB\x8f\x01\n" +
 	"\vcom.cart.v1B\tCartProtoP\x01Z8github.com/mashiro/urdr/examples/cart/gen/cart/v1;cartv1\xa2\x02\x03CXX\xaa\x02\aCart.V1\xca\x02\aCart\\V1\xe2\x02\x13Cart\\V1\\GPBMetadata\xea\x02\bCart::V1b\x06proto3"

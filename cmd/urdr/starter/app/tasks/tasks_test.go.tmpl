@@ -31,8 +31,6 @@ func TestRename(t *testing.T) {
 	given := urdr.Events(created("Write the docs"))
 	urdrtest.Decide(t, tasks.Task.Rename, given, rename("Write the README")).
 		Then(tasksv1.Renamed_builder{Title: "Write the README"}.TaskEvent())
-	urdrtest.Decide(t, tasks.Task.Rename, nil, rename("Nothing")).
-		ThenRejected(connect.CodeNotFound)
 	// A task done is not renamed.
 	done := urdr.Events(created("Write the docs"), tasksv1.Completed_builder{}.TaskEvent())
 	urdrtest.Decide(t, tasks.Task.Rename, done, rename("Too late")).
@@ -70,6 +68,9 @@ func TestTasks(t *testing.T) {
 		t.Fatal(err)
 	}
 	id := task.GetTaskId()
+	if _, err := client.CreateTask(ctx, tasksv1.CreateTaskRequest_builder{TaskId: id, Title: "Again"}.Build()); connect.CodeOf(err) != connect.CodeAlreadyExists {
+		t.Errorf("creating the task again: %v, want already_exists", err)
+	}
 	got, err := client.GetTask(ctx, tasksv1.GetTaskRequest_builder{TaskId: id}.Build())
 	if err != nil {
 		t.Fatal(err)

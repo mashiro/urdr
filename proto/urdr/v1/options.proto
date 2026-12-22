@@ -6,57 +6,76 @@ import "google/protobuf/descriptor.proto";
 
 option go_package = "github.com/mashiro/urdr/gen/urdr/v1;urdrv1";
 
+// The options protoc-gen-urdr reads. Every RPC, field and message that urdr
+// uses is marked with one; urdr goes by the mark, never by the name.
+//
+// The extension numbers count up from one picked at random above 100000, so
+// that they do not meet those of protobuf's extension registry, which start
+// at 1000, or 50000 to 99999, which organizations use for their own options.
+// They are not registered.
+
 extend google.protobuf.MethodOptions {
-  // Marks an RPC as a command, for protoc-gen-urdr to bind.
-  CommandOptions command = 50710;
-  // Marks an RPC as a query, for protoc-gen-urdr to bind.
-  QueryOptions query = 50712;
+  // Marks an RPC as a command. Its request marks one stream, or two.
+  bool command = 369840;
+  // Marks an RPC as a query. Its request marks the stream whose state
+  // answers it, or the token to await before an application index does.
+  bool query = 369841;
 }
 
 extend google.protobuf.MessageOptions {
   // Marks a message as a stream type's event union (one oneof holding every
   // event), for protoc-gen-urdr to write a method on each event wrapping it
-  // in the union.
-  bool events = 50711;
+  // in the union, and what stream_type adds.
+  EventsOptions events = 369840;
 }
 
-// How protoc-gen-urdr binds a command RPC.
-message CommandOptions {
-  // The request's field naming the stream id, e.g. "cart_id".
-  string stream_id = 1;
-  // The request's field holding the command id, if it has one.
-  string command_id = 2;
-  // The response's uint64 field for the stream's version after the command
-  // ("version" when the response has one).
-  string version = 3;
-  // The response's string field for the command's consistency token
-  // ("token" when the response has one), which read-your-writes queries
-  // pass to await reactor delivery.
-  string token = 4;
-  // The response's string field for the stream's id when the command made
-  // the id (urdr.WithNewID): defaults to the request's stream_id field name.
-  string id = 5;
-  // Whether an empty stream id creates a stream with a new id (urdr.WithNewID).
-  bool new_id = 6;
-  // The request's uint64 field holding the version the client expects the
-  // stream at (urdr.WithExpectedVersion); 0 sets no expectation.
-  string expected_version = 7;
-  // The request's string field naming a second stream, for a command
-  // deciding on two streams in one transaction (urdr.NewCommand2).
-  string second_stream_id = 8;
+extend google.protobuf.FieldOptions {
+  // Marks the string field that holds a stream's id. In a command's request
+  // its rule says which streams the command takes. A command on two streams
+  // (urdr.NewCommand2) marks two: the first in the message is the first
+  // stream, which owns the command id, so their order must not change. In a
+  // command's response the marked fields answer with the ids of the
+  // request's, in the same order. Only a command's request takes a rule.
+  StreamOptions stream = 369840;
+  // In a command's request, marks the string field that holds the command
+  // id, which a repeated request gets its first outcome by
+  // (urdr.WithCommandID).
+  bool command_id = 369841;
+  // In a command's request, marks the uint64 field that holds the version
+  // the client expects the stream at, 0 for none (urdr.WithExpectedVersion).
+  bool expected_version = 369842;
+  // In a query's request without a stream, marks the string field that holds
+  // the consistency token to await (urdr.AwaitQuery).
+  bool after = 369843;
+  // In the response of a command or of a query on a stream, marks the uint64
+  // field for the stream's version.
+  bool version = 369844;
+  // In a command's response, marks the string field for its consistency
+  // token, which a query's after awaits.
+  bool token = 369845;
 }
 
-// How protoc-gen-urdr binds a query RPC: answering from a stream's state
-// (stream_id), or from an application index after awaiting a
-// command's consistency token (after).
-message QueryOptions {
-  // The request's string field naming the stream whose state answers it,
-  // e.g. "cart_id" (urdr.StateQuery).
-  string stream_id = 1;
-  // The request's string field holding the consistency token to await,
-  // e.g. "after" (urdr.AwaitQuery).
-  string after = 2;
-  // With stream_id, the response's uint64 field for the stream's version
-  // ("version" when the response has one).
-  string version = 3;
+// How protoc-gen-urdr writes an event union.
+message EventsOptions {
+  // The stream type's name in the event log, e.g. "cart". It is part of
+  // every stored event, so it never changes. protoc-gen-urdr writes a
+  // function registering the stream type (urdr.NewStream) and constants for
+  // its name and its events' names. Empty writes none.
+  string stream_type = 1;
+}
+
+// Which streams a command takes by the id in a request's field. Without a
+// rule, {}, it takes any: one that has events or none.
+message StreamOptions {
+  // An empty id is InvalidArgument, unless the rule makes a new one.
+  oneof rule {
+    // Only a stream that has events: any other is NotFound
+    // (urdr.WithExistingStream).
+    bool existing = 1;
+    // Only a stream that has no events: any other is AlreadyExists
+    // (urdr.WithNewStream). An empty id makes a new one (urdr.WithNewID).
+    bool new = 2;
+    // Any stream, and an empty id makes a new one (urdr.WithNewID).
+    bool new_if_empty = 3;
+  }
 }

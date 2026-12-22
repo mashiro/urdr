@@ -27,13 +27,18 @@ go run ./cmd/server
 - **Proto first.** Change `tasks.proto` and run `buf generate`. The code
   is Go's Opaque API: build with `X_builder{...}.Build()` (an event with
   `Created_builder{...}.TaskEvent()`) and read with getters. A command
-  RPC has a `(urdr.v1.command)` option and is wired in `tasks.New`.
+  RPC has a `(urdr.v1.command)` option and is wired in `tasks.New`. Its
+  request marks the task's id with `(urdr.v1.stream)`: `existing` refuses a
+  missing task with `NotFound`, and `new` an existing one with
+  `AlreadyExists`, so that handlers do not check it. Its command id and
+  expected version are marked `(urdr.v1.command_id)` and
+  `(urdr.v1.expected_version)`.
   protovalidate rules check an RPC's request before the handler, not a
   command a reactor sends or schedules: a rule it must keep is in the
   handler too.
 - **Stored events stay as written.** Add a field to an event or a case
-  to `TaskEvent`; never change a field's or a case's number, or what an
-  event means. For a new shape, add a case, keep the old one and register
+  to `TaskEvent`; never change a field's or a case's number, the
+  `stream_type`, or what an event means. For a new shape, add a case, keep the old one and register
   an upcaster (the stream's `Upcast`). A `switch` over `WhichEvent()`
   names every case, as `Apply` does: the `exhaustive` linter reports one
   that does not.
@@ -68,7 +73,8 @@ go run ./cmd/server
   returned (0 expects nothing); at another, the command is `Aborted`,
   undecided. A handler does not run when an outcome is replayed.
 - **Tests.** `urdrtest.Decide(...).Then(events...)` or
-  `.ThenRejected(code)` tests a handler without a database.
+  `.ThenRejected(code)` tests a handler without a database. It does not
+  apply the request's `existing` or `new`.
   The rest runs on a fresh PostgreSQL database (`postgrestest.Open(t)`)
   with `urdrtest.Run(t, app)`; before reading what a reactor or a
   observer did, call `urdrtest.Settle(t, app)` instead of sleeping.

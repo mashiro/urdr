@@ -8,52 +8,48 @@ import "urdr/v1/options.proto";
 // LoadService defines the operations measured by tests/load/cart.js.
 service LoadService {
   rpc CreateCart(CreateCartRequest) returns (CreateCartResponse) {
-    option (urdr.v1.command) = {
-      stream_id: "cart_id"
-      command_id: "command_id"
-      new_id: true
-    };
+    option (urdr.v1.command) = true;
   }
   rpc AddItem(AddItemRequest) returns (AddItemResponse) {
-    option (urdr.v1.command) = {
-      stream_id: "cart_id"
-      command_id: "command_id"
-    };
+    option (urdr.v1.command) = true;
   }
   rpc GetCart(GetCartRequest) returns (GetCartResponse) {
-    option (urdr.v1.query) = {stream_id: "cart_id"};
+    option (urdr.v1.query) = true;
   }
   rpc GetTotals(GetTotalsRequest) returns (GetTotalsResponse);
   rpc GetSkuTotals(GetSkuTotalsRequest) returns (GetSkuTotalsResponse) {
-    option (urdr.v1.query) = {after: "after"};
+    option (urdr.v1.query) = true;
   }
 }
 
 message CreateCartRequest {
-  string cart_id = 1;
-  string command_id = 2;
+  string cart_id = 1 [(urdr.v1.stream).new_if_empty = true];
+  string command_id = 2 [(urdr.v1.command_id) = true];
 }
 
 message CreateCartResponse {
-  string cart_id = 1;
-  uint64 version = 2;
-  string token = 3;
+  string cart_id = 1 [(urdr.v1.stream) = {}];
+  uint64 version = 2 [(urdr.v1.version) = true];
+  string token = 3 [(urdr.v1.token) = true];
 }
 
 message AddItemRequest {
-  string cart_id = 1 [(buf.validate.field).string.min_len = 1];
+  string cart_id = 1 [
+    (urdr.v1.stream) = {},
+    (buf.validate.field).string.min_len = 1
+  ];
   string sku = 2 [(buf.validate.field).string.min_len = 1];
   int32 quantity = 3 [(buf.validate.field).int32.gt = 0];
-  string command_id = 4;
+  string command_id = 4 [(urdr.v1.command_id) = true];
 }
 
 message AddItemResponse {
-  uint64 version = 1;
-  string token = 2;
+  uint64 version = 1 [(urdr.v1.version) = true];
+  string token = 2 [(urdr.v1.token) = true];
 }
 
 message CartEvent {
-  option (urdr.v1.events) = true;
+  option (urdr.v1.events).stream_type = "cart";
   oneof event {
     Created created = 1;
     ItemAdded item_added = 2;
@@ -68,12 +64,15 @@ message ItemAdded {
 }
 
 message GetCartRequest {
-  string cart_id = 1 [(buf.validate.field).string.min_len = 1];
+  string cart_id = 1 [
+    (urdr.v1.stream) = {},
+    (buf.validate.field).string.min_len = 1
+  ];
 }
 
 message GetCartResponse {
   map<string, int32> lines = 1;
-  uint64 version = 2;
+  uint64 version = 2 [(urdr.v1.version) = true];
 }
 
 message GetTotalsRequest {
@@ -86,7 +85,7 @@ message GetTotalsResponse {
 
 message GetSkuTotalsRequest {
   string sku = 1 [(buf.validate.field).string.min_len = 1];
-  string after = 2;
+  string after = 2 [(urdr.v1.after) = true];
 }
 
 message GetSkuTotalsResponse {

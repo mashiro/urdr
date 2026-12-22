@@ -10,9 +10,10 @@ import (
 )
 
 // ReactionEffects supplies command dispatch and step persistence when running
-// a single event outside the delivery loop. Send fills in missing stream IDs.
+// a single event outside the delivery loop. Send fills in missing stream IDs,
+// each with its stream's newID.
 type ReactionEffects interface {
-	Send(command string, message proto.Message, refs []store.StreamRef, newID func() string, authorize func() error) error
+	Send(command string, message proto.Message, refs []store.StreamRef, newID [2]func() string, authorize func() error) error
 	StartStep(name string)
 	RecordStep(context.Context, store.Step) (store.Step, error)
 }

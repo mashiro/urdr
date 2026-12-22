@@ -26,7 +26,7 @@ func newServer(ctx context.Context, s urdr.Cell, reports *pgxpool.Pool, reportWr
 }
 
 func bindServer(ctx context.Context, app *urdr.App, reports *pgxpool.Pool, reportWriters int) (*urdr.App, urdr.HandlerOption, error) {
-	carts := urdr.NewStream[loadcart.State, *loadv1.CartEvent](app, "cart")
+	carts := loadv1.NewCartStream[loadcart.State](app)
 	srv := &server{carts: carts, reports: reports}
 	if _, err := reports.Exec(ctx, `CREATE TABLE IF NOT EXISTS receipts (position text PRIMARY KEY);
  CREATE TABLE IF NOT EXISTS totals (sku text PRIMARY KEY,items bigint NOT NULL)`); err != nil {

@@ -90,7 +90,7 @@ func app(cluster string) (*urdr.App, http.Handler, error) {
 		return nil, nil, err
 	}
 	a := urdr.New(traced{client})
-	stream := urdr.NewStream[loadcart.State, *load.CartEvent](a, "cart")
+	stream := load.NewCartStream[loadcart.State](a)
 	commands := load.BindLoadServiceCommands(load.NewLoadServiceCreateCartCommand(stream, loadcart.State.Create), load.NewLoadServiceAddItemCommand(stream, loadcart.State.Add))
 	// The binding returns the handle the client opened for this file.
 	db, err := fdb.OpenDatabase(cluster)
@@ -169,7 +169,7 @@ func subscriber(cluster string, db *pgxpool.Pool) (*urdr.App, error) {
 		return nil, err
 	}
 	a := urdr.New(client)
-	stream := urdr.NewStream[loadcart.State, *load.CartEvent](a, "cart")
+	stream := load.NewCartStream[loadcart.State](a)
 	reactor := urdr.NewReactor(a, projection, urdr.WithWorkers(4))
 	urdr.ObserveBatch(reactor, stream, func(ctx context.Context, b deliveries) error {
 		err := project(ctx, db, b)

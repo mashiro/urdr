@@ -102,15 +102,15 @@ func NewAccountServiceWithdrawRemote(call func(context.Context, *WithdrawRequest
 
 // NewAccountServiceTransferCommand binds TransferRequest to two streams and the handler, deciding on
 // both in one transaction (urdr.NewCommand2): the first stream's id is
-// its from_id, the second's its to_id (new ones when they are empty) and its command id is its command_id. urdrOpts are the command's other options.
+// its from_id, the second's its to_id (a new one when it is empty) and its command id is its command_id. urdrOpts are the command's other options.
 func NewAccountServiceTransferCommand[A urdr.State[A, EA], EA proto.Message, B urdr.State[B, EB], EB proto.Message](urdrStreamA *urdr.Stream[A, EA], urdrStreamB *urdr.Stream[B, EB], urdrDecide urdr.Decide2[A, EA, B, EB, *TransferRequest], urdrOpts ...urdr.CommandOption[*TransferRequest]) *urdr.Command[urdr.Both[A, B], *TransferRequest] {
-	return urdr.NewCommand2(urdrStreamA, (*TransferRequest).GetFromId, urdrStreamB, (*TransferRequest).GetToId, urdrDecide, append([]urdr.CommandOption[*TransferRequest]{urdr.WithCommandID((*TransferRequest).GetCommandId, (*TransferRequest).SetCommandId), urdr.WithNewID[*TransferRequest](urdr.NewID)}, urdrOpts...)...)
+	return urdr.NewCommand2(urdrStreamA, (*TransferRequest).GetFromId, urdrStreamB, (*TransferRequest).GetToId, urdrDecide, append([]urdr.CommandOption[*TransferRequest]{urdr.WithCommandID((*TransferRequest).GetCommandId, (*TransferRequest).SetCommandId), urdr.WithNewSecondID[*TransferRequest](urdr.NewID)}, urdrOpts...)...)
 }
 
 // NewAccountServiceTransferCommandWith is NewAccountServiceTransferCommand for a handler with an input, which load loads
 // once per run of the command (urdr.NewCommand2With).
 func NewAccountServiceTransferCommandWith[A urdr.State[A, EA], EA proto.Message, B urdr.State[B, EB], EB proto.Message, I any](urdrStreamA *urdr.Stream[A, EA], urdrStreamB *urdr.Stream[B, EB], urdrLoad urdr.Load[*TransferRequest, I], urdrDecide urdr.Decide2With[A, EA, B, EB, *TransferRequest, I], urdrOpts ...urdr.CommandOption[*TransferRequest]) *urdr.Command[urdr.Both[A, B], *TransferRequest] {
-	return urdr.NewCommand2With(urdrStreamA, (*TransferRequest).GetFromId, urdrStreamB, (*TransferRequest).GetToId, urdrLoad, urdrDecide, append([]urdr.CommandOption[*TransferRequest]{urdr.WithCommandID((*TransferRequest).GetCommandId, (*TransferRequest).SetCommandId), urdr.WithNewID[*TransferRequest](urdr.NewID)}, urdrOpts...)...)
+	return urdr.NewCommand2With(urdrStreamA, (*TransferRequest).GetFromId, urdrStreamB, (*TransferRequest).GetToId, urdrLoad, urdrDecide, append([]urdr.CommandOption[*TransferRequest]{urdr.WithCommandID((*TransferRequest).GetCommandId, (*TransferRequest).SetCommandId), urdr.WithNewSecondID[*TransferRequest](urdr.NewID)}, urdrOpts...)...)
 }
 
 // RespondAccountServiceTransfer makes the command the Transfer RPC, answering with the first stream's version
@@ -264,4 +264,21 @@ func (x *MoneyIn) AccountEvent() *AccountEvent {
 // AccountEvent builds the event and wraps it in a AccountEvent.
 func (b MoneyIn_builder) AccountEvent() *AccountEvent {
 	return b.Build().AccountEvent()
+}
+
+// AccountStreamType is the stream type of the events in AccountEvent.
+const AccountStreamType = "account"
+
+// The events of AccountEvent by the names a subscriber asks for them with
+// (subscriber.Events).
+const (
+	AccountEvent_Opened_name    = "account.opened"
+	AccountEvent_Deposited_name = "account.deposited"
+	AccountEvent_Withdrawn_name = "account.withdrawn"
+	AccountEvent_MoneyIn_name   = "account.money_in"
+)
+
+// NewAccountStream registers the stream type "account" with the state S (urdr.NewStream).
+func NewAccountStream[S urdr.State[S, *AccountEvent]](urdrApp *urdr.App) *urdr.Stream[S, *AccountEvent] {
+	return urdr.NewStream[S, *AccountEvent](urdrApp, AccountStreamType)
 }

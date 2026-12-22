@@ -18,8 +18,7 @@ import (
 
 // Cart is a cart's state.
 type Cart struct {
-	Created bool
-	Lines   map[string]int32
+	Lines map[string]int32
 }
 
 func (c Cart) Apply(e *cartv1.CartEvent) Cart {
@@ -33,16 +32,13 @@ func (c Cart) Apply(e *cartv1.CartEvent) Cart {
 	case cartv1.CartEvent_ItemRemoved_case:
 		delete(c.Lines, e.GetItemRemoved().GetSku())
 	case cartv1.CartEvent_Created_case:
-		c.Created = true
 	}
 	return c
 }
 
-// Create creates the cart; creating one again is refused.
+// Create creates the cart. The proto marks the request's cart_id new, which
+// refuses a cart that exists.
 func (c Cart) Create(_ context.Context, _ *cartv1.CreateCartRequest) ([]*cartv1.CartEvent, error) {
-	if c.Created {
-		return nil, connect.Errorf(connect.CodeFailedPrecondition, "the cart exists")
-	}
 	return urdr.Events(cartv1.Created_builder{}.CartEvent()), nil
 }
 
@@ -126,7 +122,7 @@ var _ cartv1connect.CartServiceHandler = (*Server)(nil)
 // New registers the application and describes its servers.
 func New(s urdr.Cell, opts ...urdr.Option) (*urdr.App, run.Server) {
 	app := urdr.New(s, opts...)
-	carts := urdr.NewStream[Cart, *cartv1.CartEvent](app, "cart")
+	carts := cartv1.NewCartStream[Cart](app)
 	index := &skuIndex{versions: map[string]uint64{}, counts: map[string]int64{}}
 	totals := urdr.NewReactor(app, "sku_index")
 	urdr.ObserveBatch(totals, carts, index.apply)

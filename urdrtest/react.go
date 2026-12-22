@@ -94,10 +94,10 @@ type reactionEffects struct {
 	steps      []string
 }
 
-func (e *reactionEffects) Send(command string, message proto.Message, refs []store.StreamRef, newID func() string, authorize func() error) error {
+func (e *reactionEffects) Send(command string, message proto.Message, refs []store.StreamRef, newID [2]func() string, authorize func() error) error {
 	for i, ref := range refs {
-		if ref.ID == "" && newID != nil {
-			refs[i].ID = newID()
+		if ref.ID == "" && newID[i] != nil {
+			refs[i].ID = newID[i]()
 		}
 	}
 	data, err := proto.Marshal(message)

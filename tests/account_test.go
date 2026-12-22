@@ -169,7 +169,7 @@ func newFixtureFor(db *pgxpool.Pool, another func() urdr.Cell, opts ...urdr.Opti
 }
 
 func accountFixture(db *pgxpool.Pool, another func() urdr.Cell, app *urdr.App) *fixture {
-	accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
+	accounts := testv1.NewAccountStream[Account](app)
 	return &fixture{
 		another:  another,
 		db:       db,

@@ -128,7 +128,7 @@ func TestDecideRunsAsTheActor(t *testing.T) {
 func TestObserveCartWithoutADatabase(t *testing.T) {
 	t.Parallel()
 	app := urdr.New(urdrtest.NewCluster())
-	carts := urdr.NewStream[cart.Cart, *cartv1.CartEvent](app, "cart")
+	carts := cartv1.NewCartStream[cart.Cart](app)
 	index := urdr.NewReactor(app, "cart-index")
 	items := map[string]int32{}
 	urdr.Observe(index, carts, func(_ context.Context, d urdr.Delivery[*cartv1.CartEvent]) error {

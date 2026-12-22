@@ -118,6 +118,11 @@ it commits. Ordinary calls retain their lookup order.
   client's command fails with `Aborted` without being decided; a command a
   reaction sends or a scheduled one is rejected with `FailedPrecondition`
   and recorded as its outcome.
+- **Commands on a new or an existing stream**: a command may require its
+  stream to have events or to have none. Otherwise it is rejected with
+  `NotFound` or `AlreadyExists` without running its handler. The append
+  checks the version the decision saw, so of two concurrent creates of a
+  stream one is accepted.
 - **Repeated commands**: the client may give a command an id, recorded in
   the same transaction as the append; without an id it is not
   deduplicated. A command sent again with the same id appends nothing and
@@ -316,7 +321,8 @@ The application owns the typed decision and projection.
 [`cluster.Handler`](API.md#independent-storage-service) exposes one
 `urdr.Cell` to trusted Apps over HTTP. The server initializes storage.
 PostgreSQL and FoundationDB keep the source and shard count fixed.
-Only `urdr.NewStream` declares stream types. Adding a type leaves existing
+Only `urdr.NewStream`, or the generated function calling it, registers
+stream types. Adding a type leaves existing
 data in place and requires no change to the Cell or its configuration.
 A command ID identifies a decision on one logical stream, including its
 type and ID. For an ordered pair the first stream
