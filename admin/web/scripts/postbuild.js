@@ -5,8 +5,9 @@
 // serves index.html for each of the console's pages, and makes its relative
 // URLs reach the prefix from the page's path.
 import { readFileSync, writeFileSync } from 'node:fs';
+import { pathToFileURL } from 'node:url';
 
-const dist = new URL('../../dist/', import.meta.url);
+const dist = pathToFileURL(`${process.env.CONSOLE_DIST ?? '../dist'}/`);
 let html = readFileSync(new URL('index.html', dist), 'utf8');
 
 html = html.replaceAll('href="/_app/', 'href="./_app/');

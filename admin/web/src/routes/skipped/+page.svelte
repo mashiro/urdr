@@ -105,7 +105,7 @@
 			</Table.Header>
 			<Table.Body>
 				{#each rows.value as r (`${r.follower}@${r.position}`)}
-					{@const id = `${r.follower}@${r.position}`}
+					{const id = $derived(`${r.follower}@${r.position}`)}
 					<Table.Row data-state={open === id ? 'selected' : undefined}>
 						<Table.Cell class="ps-4">
 							<Button

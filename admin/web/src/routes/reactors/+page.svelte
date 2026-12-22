@@ -55,10 +55,10 @@
 			</Table.Header>
 			<Table.Body>
 				{#each reactors as r (r.name)}
-					{@const ps = parts.get(r.name) ?? []}
-					{@const behind = ps.reduce((n, p) => n + p.behind, 0n)}
-					{@const oldest = ps.filter((p) => p.behind > 0n).sort((a, b) => Number((b.lag?.seconds ?? 0n) - (a.lag?.seconds ?? 0n)))[0]}
-					{@const skipped = ps.reduce((n, p) => n + p.skipped, 0)}
+					{const ps = $derived(parts.get(r.name) ?? [])}
+					{const behind = $derived(ps.reduce((n, p) => n + p.behind, 0n))}
+					{const oldest = $derived(ps.filter((p) => p.behind > 0n).sort((a, b) => Number((b.lag?.seconds ?? 0n) - (a.lag?.seconds ?? 0n)))[0])}
+					{const skipped = $derived(ps.reduce((n, p) => n + p.skipped, 0))}
 					<Table.Row class={cn(ps[0]?.error && 'bg-warning/5')}>
 						<Table.Cell class="ps-4 font-mono"><a class="link" href={links.reactor(r.name)}>{r.name}</a></Table.Cell>
 						<Table.Cell>
