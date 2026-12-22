@@ -51,33 +51,33 @@ import "urdr/v1/options.proto";
 
 service CartService {
   rpc CreateCart(CreateCartRequest) returns (CreateCartResponse) {
-    option (urdr.v1.command) = {};
+    option (urdr.v1.command) = true;
   }
   rpc AddItem(AddItemRequest) returns (AddItemResponse) {
-    option (urdr.v1.command) = {};
+    option (urdr.v1.command) = true;
   }
   rpc RemoveItem(RemoveItemRequest) returns (RemoveItemResponse) {
-    option (urdr.v1.command) = {};
+    option (urdr.v1.command) = true;
   }
   rpc GetCart(GetCartRequest) returns (GetCartResponse) {
-    option (urdr.v1.query) = {};
+    option (urdr.v1.query) = true;
   }
   rpc GetTotals(GetTotalsRequest) returns (GetTotalsResponse);
   rpc GetSkuTotals(GetSkuTotalsRequest) returns (GetSkuTotalsResponse) {
-    option (urdr.v1.query) = {};
+    option (urdr.v1.query) = true;
   }
   rpc ListCarts(ListCartsRequest) returns (ListCartsResponse);
 }
 
-message CreateCartRequest  { string cart_id = 1 [(urdr.v1.stream).new = true]; string command_id = 2; }
-message AddItemRequest     { string cart_id = 1 [(urdr.v1.stream) = {}]; string sku = 2; int32 quantity = 3; string command_id = 4; }
-message RemoveItemRequest  { string cart_id = 1 [(urdr.v1.stream) = {}]; string sku = 2; string command_id = 3; uint64 expected_version = 4; }
-message CreateCartResponse { string cart_id = 1; uint64 version = 2; string token = 3; }
-message AddItemResponse    { uint64 version = 1; string token = 2; }
-message RemoveItemResponse { uint64 version = 1; string token = 2; }
+message CreateCartRequest  { string cart_id = 1 [(urdr.v1.stream).new = true]; string command_id = 2 [(urdr.v1.command_id) = true]; }
+message AddItemRequest     { string cart_id = 1 [(urdr.v1.stream) = {}]; string sku = 2; int32 quantity = 3; string command_id = 4 [(urdr.v1.command_id) = true]; }
+message RemoveItemRequest  { string cart_id = 1 [(urdr.v1.stream) = {}]; string sku = 2; string command_id = 3 [(urdr.v1.command_id) = true]; uint64 expected_version = 4 [(urdr.v1.expected_version) = true]; }
+message CreateCartResponse { string cart_id = 1 [(urdr.v1.stream) = {}]; uint64 version = 2 [(urdr.v1.version) = true]; string token = 3 [(urdr.v1.token) = true]; }
+message AddItemResponse    { uint64 version = 1 [(urdr.v1.version) = true]; string token = 2 [(urdr.v1.token) = true]; }
+message RemoveItemResponse { uint64 version = 1 [(urdr.v1.version) = true]; string token = 2 [(urdr.v1.token) = true]; }
 
 message CartEvent {
-  option (urdr.v1.events) = {stream_type: "cart"};
+  option (urdr.v1.events).stream_type = "cart";
   oneof event {
     ItemAdded   item_added   = 1;
     ItemRemoved item_removed = 2;
@@ -89,10 +89,10 @@ message ItemAdded   { string sku = 1; int32 quantity = 2; }
 message ItemRemoved { string sku = 1; int32 quantity = 2; }
 
 message GetCartRequest    { string cart_id = 1 [(urdr.v1.stream) = {}]; }
-message GetCartResponse   { map<string, int32> lines = 1; uint64 version = 2; }
+message GetCartResponse   { map<string, int32> lines = 1; uint64 version = 2 [(urdr.v1.version) = true]; }
 message GetTotalsRequest  { string cart_id = 1; string after = 2; }
 message GetTotalsResponse { int32 items = 1; }
-message GetSkuTotalsRequest { string sku = 1; string after = 2; }
+message GetSkuTotalsRequest { string sku = 1; string after = 2 [(urdr.v1.after) = true]; }
 message GetSkuTotalsResponse { int64 items = 1; }
 message CartSummary       { string cart_id = 1; int32 lines = 2; int32 items = 3; }
 ```
@@ -360,20 +360,20 @@ and the request field that holds the stream's ID with `(urdr.v1.stream)`:
 ```proto
 service CartService {
   rpc CreateCart(CreateCartRequest) returns (CreateCartResponse) {
-    option (urdr.v1.command) = {};
+    option (urdr.v1.command) = true;
   }
   rpc GetCart(GetCartRequest) returns (GetCartResponse) {
-    option (urdr.v1.query) = {};
+    option (urdr.v1.query) = true;
   }
   rpc GetTotals(GetTotalsRequest) returns (GetTotalsResponse);
   rpc GetSkuTotals(GetSkuTotalsRequest) returns (GetSkuTotalsResponse) {
-    option (urdr.v1.query) = {};
+    option (urdr.v1.query) = true;
   }
 }
 
-message CreateCartRequest   { string cart_id = 1 [(urdr.v1.stream).new = true]; string command_id = 2; }
+message CreateCartRequest   { string cart_id = 1 [(urdr.v1.stream).new = true]; string command_id = 2 [(urdr.v1.command_id) = true]; }
 message GetCartRequest      { string cart_id = 1 [(urdr.v1.stream) = {}]; }
-message GetSkuTotalsRequest { string sku = 1; string after = 2; }
+message GetSkuTotalsRequest { string sku = 1; string after = 2 [(urdr.v1.after) = true]; }
 ```
 
 The field's rule says which streams a command takes:
@@ -389,33 +389,37 @@ A command that marks two fields decides on two streams (`NewCommand2`),
 each with its own rule. The first field in the message is the first stream,
 which owns the command ID, so do not reorder the fields.
 
-A query that marks a field answers from that stream's state. It takes no
+A query answers from the stream its request marks. Its stream takes no
 rule, because a stream without events is always `NotFound`. A query that
-marks none waits for the token in its `after` field.
+marks no stream marks the token to wait for instead.
 
-The other fields are found by name. An option names one that is called
-something else, for example `{command_id: "request_key"}`:
+Every other field that urdr uses is marked too, whatever its name:
 
-| Option | Default |
-| --- | --- |
-| `command_id`, `expected_version` | The request's fields of these names, if any |
-| `version`, `token` | The response's fields of these names, if any |
-| `id` | The response's field named as the request's stream field, if any |
-| `after` (query) | The request's `after` field |
+| Mark | Field | Use |
+| --- | --- | --- |
+| `(urdr.v1.command_id) = true` | `string` in a command's request | Deduplicates retries (`WithCommandID`) |
+| `(urdr.v1.expected_version) = true` | `uint64` in a command's request | Refuses a stale client (`WithExpectedVersion`) |
+| `(urdr.v1.after) = true` | `string` in the request of a query without a stream | Waits for a command's token (`AwaitQuery`) |
+| `(urdr.v1.version) = true` | `uint64` in the response of a command or of a query on a stream | The stream's version (the first stream's, of two) |
+| `(urdr.v1.token) = true` | `string` in a command's response | The consistency token |
+| `(urdr.v1.stream) = {}` | `string` in a command's response | The stream's ID, such as a new one |
 
-A request field found by its name must be a `string command_id`, a
-`uint64 expected_version` or, in a query, a `string after`. Another type
-fails generation, so that a request never carries an ID that is not used.
+A command's response marks both `version` and `token`, or neither. It then
+may mark the IDs of its streams: all of them, in the request's order.
+
+A field that has the name of a mark but not the mark itself fails
+generation where the mark would have an effect, so that a field is never
+silently left unused. So does a marked field in an RPC that is marked
+neither as a command nor as a query. Set the mark to `false` for a field that means
+something else.
 
 `protoc-gen-urdr` generates:
 
 - `New<Service><RPC>Command` and `New<Service><RPC>CommandWith`
-- `Respond<Service><RPC>` when the response has `uint64 version` and
-  `string token` (or fields named by the option's `version` and `token`),
-  plus optional `string` ID fields (`id`, second stream ID)
+- `Respond<Service><RPC>` when the response marks its version and token
 - `<Service>Commands` and `Bind<Service>Commands`
 - `New<Service><RPC>Query` (`urdr.StateQuery` for a query that marks a
-  stream; `urdr.AwaitQuery` taking `urdr.Awaiter` for one with `after`)
+  stream; `urdr.AwaitQuery` taking `urdr.Awaiter` for one that marks `after`)
 - `<Service>Queries` and `Bind<Service>Queries`
 - `Serve<Service>` in `<pkg>connect`
 - Event wrapper helpers on `(urdr.v1.events)` unions. With a `stream_type`,
@@ -423,8 +427,8 @@ fails generation, so that a request never carries an ID that is not used.
   for each event's name, such as `CartEvent_ItemAdded_name`. `<Stream>` is
   the union's name without its ending `Event`
 
-All response coordinate fields (`version`, `token`, `id`, second stream
-ID) must be distinct fields outside the same `oneof`.
+The marked fields of a response must be distinct and outside the same
+`oneof`.
 
 **No BSR dependency**: keep `protoc-gen-go`, `protoc-gen-connect-go`,
 `protoc-gen-urdr`, and `urdr` as `tool` dependencies in `go.mod`, run

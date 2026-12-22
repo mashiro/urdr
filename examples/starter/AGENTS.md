@@ -30,8 +30,9 @@ go run ./cmd/server
   RPC has a `(urdr.v1.command)` option and is wired in `tasks.New`. Its
   request marks the task's id with `(urdr.v1.stream)`: `existing` refuses a
   missing task with `NotFound`, and `new` an existing one with
-  `AlreadyExists`, so that handlers do not check it. Request fields named
-  `command_id` and `expected_version` need no option.
+  `AlreadyExists`, so that handlers do not check it. Its command id and
+  expected version are marked `(urdr.v1.command_id)` and
+  `(urdr.v1.expected_version)`.
   protovalidate rules check an RPC's request before the handler, not a
   command a reactor sends or schedules: a rule it must keep is in the
   handler too.

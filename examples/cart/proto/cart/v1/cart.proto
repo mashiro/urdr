@@ -8,23 +8,25 @@ import "urdr/v1/options.proto";
 // A shopping cart, urdr's example application.
 service CartService {
   rpc CreateCart(CreateCartRequest) returns (CreateCartResponse) {
-    option (urdr.v1.command) = {};
+    option (urdr.v1.command) = true;
   }
   rpc AddItem(AddItemRequest) returns (AddItemResponse) {
-    option (urdr.v1.command) = {};
+    option (urdr.v1.command) = true;
   }
   rpc RemoveItem(RemoveItemRequest) returns (RemoveItemResponse) {
-    option (urdr.v1.command) = {};
+    option (urdr.v1.command) = true;
   }
   // Reads the cart's state: current once a command on it returned.
   rpc GetCart(GetCartRequest) returns (GetCartResponse) {
-    option (urdr.v1.query) = {};
+    option (urdr.v1.query) = true;
   }
-  // Reads one cart's item count from current state.
+  // Reads one cart's item count from current state. The application writes
+  // this one itself, unmarked: a cart without events counts 0, where a query
+  // on a stream answers NotFound.
   rpc GetTotals(GetTotalsRequest) returns (GetTotalsResponse);
   // Counts units of a SKU across carts, optionally waiting for a command.
   rpc GetSkuTotals(GetSkuTotalsRequest) returns (GetSkuTotalsResponse) {
-    option (urdr.v1.query) = {};
+    option (urdr.v1.query) = true;
   }
   // Lists the carts holding items, a page at a time, in cart ID order.
   rpc ListCarts(ListCartsRequest) returns (ListCartsResponse);
@@ -37,14 +39,14 @@ message CreateCartRequest {
   string cart_id = 1 [(urdr.v1.stream).new = true];
   // Optional; a request sent again with the same id gets the first outcome,
   // the same cart.
-  string command_id = 2;
+  string command_id = 2 [(urdr.v1.command_id) = true];
 }
 
 message CreateCartResponse {
   // The cart's id, made up when the request named none.
-  string cart_id = 1;
-  uint64 version = 2;
-  string token = 3;
+  string cart_id = 1 [(urdr.v1.stream) = {}];
+  uint64 version = 2 [(urdr.v1.version) = true];
+  string token = 3 [(urdr.v1.token) = true];
 }
 
 // The fields' rules are checked by protovalidate before the command runs.
@@ -56,7 +58,7 @@ message AddItemRequest {
   string sku = 2 [(buf.validate.field).string.min_len = 1];
   int32 quantity = 3 [(buf.validate.field).int32.gt = 0];
   // Optional; a request sent again with the same id gets the first outcome.
-  string command_id = 4;
+  string command_id = 4 [(urdr.v1.command_id) = true];
 }
 
 message RemoveItemRequest {
@@ -65,26 +67,27 @@ message RemoveItemRequest {
     (buf.validate.field).string.min_len = 1
   ];
   string sku = 2 [(buf.validate.field).string.min_len = 1];
-  string command_id = 3;
+  // As AddItemRequest's.
+  string command_id = 3 [(urdr.v1.command_id) = true];
   // Optional; the cart's version the client saw (GetCart's version, or a
   // command's): the item is not removed when someone changed the cart since.
-  uint64 expected_version = 4;
+  uint64 expected_version = 4 [(urdr.v1.expected_version) = true];
 }
 
 // A command's response: the cart's version after it, and the consistency
 // token of its event, which GetSkuTotals can wait for.
 message AddItemResponse {
-  uint64 version = 1;
-  string token = 2;
+  uint64 version = 1 [(urdr.v1.version) = true];
+  string token = 2 [(urdr.v1.token) = true];
 }
 
 message RemoveItemResponse {
-  uint64 version = 1;
-  string token = 2;
+  uint64 version = 1 [(urdr.v1.version) = true];
+  string token = 2 [(urdr.v1.token) = true];
 }
 
 message CartEvent {
-  option (urdr.v1.events) = {stream_type: "cart"};
+  option (urdr.v1.events).stream_type = "cart";
 
   oneof event {
     ItemAdded item_added = 1;
@@ -116,7 +119,7 @@ message GetCartRequest {
 message GetCartResponse {
   map<string, int32> lines = 1;
   // The cart's version the lines are at.
-  uint64 version = 2;
+  uint64 version = 2 [(urdr.v1.version) = true];
 }
 
 message GetTotalsRequest {
@@ -133,7 +136,7 @@ message GetTotalsResponse {
 message GetSkuTotalsRequest {
   string sku = 1 [(buf.validate.field).string.min_len = 1];
   // Empty reads the current SKU index. A token waits for its events.
-  string after = 2;
+  string after = 2 [(urdr.v1.after) = true];
 }
 
 message GetSkuTotalsResponse {
@@ -163,6 +166,7 @@ message CartSummary {
 message GetCartsRequest {
   repeated string cart_ids = 1 [(buf.validate.field).repeated.max_items = 100];
 }
+
 message GetCartsResponse {
   map<string, CartSummary> carts = 1;
 }

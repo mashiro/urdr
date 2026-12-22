@@ -505,29 +505,28 @@ var File_urdrtest_v1_naming_proto protoreflect.FileDescriptor
 
 const file_urdrtest_v1_naming_proto_rawDesc = "" +
 	"\n" +
-	"\x18urdrtest/v1/naming.proto\x12\vurdrtest.v1\x1a\x15urdr/v1/options.proto\"]\n" +
+	"\x18urdrtest/v1/naming.proto\x12\vurdrtest.v1\x1a\x15urdr/v1/options.proto\"c\n" +
 	"\x18UserServiceCreateRequest\x12\x1f\n" +
-	"\x05reset\x18\x01 \x01(\tB\x04\xca\xe1\x18\x00H\x00R\x05reset\x88\x01\x01\x12\x16\n" +
-	"\x06string\x18\x02 \x01(\tR\x06stringB\b\n" +
-	"\x06_reset\"X\n" +
-	"\x19UserServiceCreateResponse\x12\x19\n" +
-	"\x05reset\x18\x01 \x01(\x04H\x00R\x05reset\x88\x01\x01\x12\x16\n" +
-	"\x06string\x18\x02 \x01(\tR\x06stringB\b\n" +
+	"\x05reset\x18\x01 \x01(\tB\x04\xca\xe1\x18\x00H\x00R\x05reset\x88\x01\x01\x12\x1c\n" +
+	"\x06string\x18\x02 \x01(\tB\x04\xd0\xe1\x18\x01R\x06stringB\b\n" +
+	"\x06_reset\"d\n" +
+	"\x19UserServiceCreateResponse\x12\x1f\n" +
+	"\x05reset\x18\x01 \x01(\x04B\x04\xe8\xe1\x18\x01H\x00R\x05reset\x88\x01\x01\x12\x1c\n" +
+	"\x06string\x18\x02 \x01(\tB\x04\xf0\xe1\x18\x01R\x06stringB\b\n" +
 	"\x06_reset\"<\n" +
 	"\x19OrderServiceCreateRequest\x12\x1f\n" +
-	"\border_id\x18\x01 \x01(\tB\x04\xca\xe1\x18\x00R\aorderId\"L\n" +
-	"\x1aOrderServiceCreateResponse\x12\x18\n" +
-	"\aversion\x18\x01 \x01(\x04R\aversion\x12\x14\n" +
-	"\x05token\x18\x02 \x01(\tR\x05token\"N\n" +
+	"\border_id\x18\x01 \x01(\tB\x04\xca\xe1\x18\x00R\aorderId\"X\n" +
+	"\x1aOrderServiceCreateResponse\x12\x1e\n" +
+	"\aversion\x18\x01 \x01(\x04B\x04\xe8\xe1\x18\x01R\aversion\x12\x1a\n" +
+	"\x05token\x18\x02 \x01(\tB\x04\xf0\xe1\x18\x01R\x05token\"N\n" +
 	"\vNamingEvent\x120\n" +
 	"\x05reset\x18\x01 \x01(\v2\x18.urdrtest.v1.NamingResetH\x00R\x05reset:\x04\xba\xe1\x18\x00B\a\n" +
 	"\x05event\"\r\n" +
-	"\vNamingReset2\x83\x01\n" +
-	"\vUserService\x12t\n" +
-	"\x06Create\x12%.urdrtest.v1.UserServiceCreateRequest\x1a&.urdrtest.v1.UserServiceCreateResponse\"\x1b\xb2\xe1\x18\x17\n" +
-	"\x06string\x1a\x05reset\"\x06string2o\n" +
+	"\vNamingReset2l\n" +
+	"\vUserService\x12]\n" +
+	"\x06Create\x12%.urdrtest.v1.UserServiceCreateRequest\x1a&.urdrtest.v1.UserServiceCreateResponse\"\x04\xb0\xe1\x18\x012o\n" +
 	"\fOrderService\x12_\n" +
-	"\x06Create\x12&.urdrtest.v1.OrderServiceCreateRequest\x1a'.urdrtest.v1.OrderServiceCreateResponse\"\x04\xb2\xe1\x18\x00B\xa8\x01\n" +
+	"\x06Create\x12&.urdrtest.v1.OrderServiceCreateRequest\x1a'.urdrtest.v1.OrderServiceCreateResponse\"\x04\xb0\xe1\x18\x01B\xa8\x01\n" +
 	"\x0fcom.urdrtest.v1B\vNamingProtoP\x01Z;github.com/mashiro/urdr/internal/gen/urdrtest/v1;urdrtestv1\xa2\x02\x03UXX\xaa\x02\vUrdrtest.V1\xca\x02\vUrdrtest\\V1\xe2\x02\x17Urdrtest\\V1\\GPBMetadata\xea\x02\fUrdrtest::V1b\x06proto3"
 
 var file_urdrtest_v1_naming_proto_msgTypes = make([]protoimpl.MessageInfo, 6)
