@@ -65,6 +65,16 @@ jobs:
       - name: Test Fleet and load scripts offline
         run: mise run test:fleet
 
+  proofs:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - *checkout
+      - *mise
+
+      - name: Check the TLA+ models
+        run: mise run test:proofs
+
   lint:
     runs-on: ubuntu-latest
     timeout-minutes: 45

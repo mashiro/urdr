@@ -66,8 +66,9 @@ Keep the code and these documents in agreement.
 
 ## Checking a change
 
-- `mise run check` runs the linters, the generated-code and console checks
-  and `mise run test`. Run it before calling a change done. CI runs
+- `mise run check` runs the linters, the generated-code and console checks,
+  `mise run test` and `mise run test:proofs`. Run it before calling a
+  change done. CI runs
   `mise run lint` and `mise run test --packages-only` so that only the
   Cell matrix runs the shared suite.
 - When changing GitHub Actions workflows, run `arbitre` from the repository
@@ -81,13 +82,16 @@ Keep the code and these documents in agreement.
   `store/foundationdb`. `check` does not include it. CI also runs
   `mise run test:fleet` and `scripts/check-database-deps`.
 - To run FoundationDB tests without that container, see
-  [Run tests against a local cluster](proofs/foundationdb/README.md#run-tests-against-a-local-cluster).
+  [Run tests against a local cluster](docs/FOUNDATIONDB.md#run-tests-against-a-local-cluster).
 
 Where tests go:
 
 - Behavior every Cell or publisher shares goes in `celltest` or
   `publish/publishtest`. Application-level cases go in `tests/`, which
   runs unchanged on PostgreSQL, memory and FoundationDB.
+- When changing how commands commit, grants move or stamps are ordered,
+  change the matching [TLA+ model](proofs/README.md) too.
+- Do not add a check that neither `mise run check` nor CI runs.
 - Wait for background work with `urdrtest.Run` and `urdrtest.Settle`, not
   with sleeps.
 - Test delivery and replay with a handler that has no access to urdr's

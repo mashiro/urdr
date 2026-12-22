@@ -156,9 +156,10 @@ PostgreSQL and workload processes. It covers a new cluster, a window
 beyond what the lanes can send, a reused cluster with changed role
 counts, the warm-up, the audit and shutdown,
 and checks the evidence like a paid run. A stub receiver counts the
-exported spans and metrics. It needs the arm64 assets of the
-[native tests](../../proofs/foundationdb/README.md) and cached
-`golang:1.27.5` and `postgres:19.0` images. It says nothing about
+exported spans and metrics. `FDB_ARM` holds
+`foundationdb-clients_8.0.1-1_aarch64.deb` and `fdbserver.aarch64` from
+the [8.0.1 release](https://github.com/apple/foundationdb/releases/tag/8.0.1).
+It also needs cached `golang:1.27.5` and `postgres:19.0` images. It says nothing about
 performance, instance stores, SSM or Spot.
 
 ## Preparation
