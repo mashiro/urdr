@@ -73,13 +73,13 @@ beside each page. -->
 	</Sidebar.Header>
 	<Sidebar.Content>
 		{#each groups as g (g.label)}
-			{@const pages = g.pages.filter((p) => readable || !p.readable)}
+			{const pages = $derived(g.pages.filter((p) => readable || !p.readable))}
 			{#if pages.length}
 				<Sidebar.Group>
 					<Sidebar.GroupLabel>{g.label}</Sidebar.GroupLabel>
 					<Sidebar.Menu>
 						{#each pages as item (item.label)}
-							{@const badge = badges[item.route]}
+							{const badge = $derived(badges[item.route])}
 							<Sidebar.MenuItem>
 								<Sidebar.MenuButton isActive={active(item.route)} tooltipContent={item.label}>
 									{#snippet child({ props })}

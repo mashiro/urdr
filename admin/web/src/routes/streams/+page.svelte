@@ -247,7 +247,7 @@
 					</Table.Header>
 					<Table.Body>
 						{#each events as a (a.event?.position)}
-							{@const e = a.event}
+							{const e = $derived(a.event)}
 							{#if e}
 								<Table.Row
 									data-state={open === e.position ? 'selected' : undefined}
