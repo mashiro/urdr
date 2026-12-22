@@ -4,6 +4,7 @@ import (
 	"io/fs"
 	"os"
 	"os/exec"
+	pathpkg "path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -15,7 +16,8 @@ import (
 var examplesStarter = starterData{Module: "github.com/mashiro/urdr/examples/starter", Name: "starter"}
 
 // readTree returns the files under dir, by their slash path, leaving out
-// the files and directories skip names.
+// the files and directories whose path matches one of the patterns in skip
+// (path.Match).
 func readTree(t *testing.T, dir string, skip ...string) map[string]string {
 	t.Helper()
 	files := map[string]string{}
@@ -28,7 +30,13 @@ func readTree(t *testing.T, dir string, skip ...string) map[string]string {
 			return err
 		}
 		rel = filepath.ToSlash(rel)
-		if slices.Contains(skip, rel) {
+		if slices.ContainsFunc(skip, func(pattern string) bool {
+			ok, err := pathpkg.Match(pattern, rel)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return ok
+		}) {
 			if d.IsDir() {
 				return filepath.SkipDir
 			}
@@ -56,7 +64,7 @@ func readTree(t *testing.T, dir string, skip ...string) map[string]string {
 func TestExamplesStarterIsWhatUrdrNewWrites(t *testing.T) {
 	want := filepath.Join("..", "..", "examples", "starter")
 	if os.Getenv("URDR_UPDATE_STARTER") != "" {
-		for path := range readTree(t, want, "gen", ".env.local") {
+		for path := range readTree(t, want, "gen", ".env.local", ".env.*.local") {
 			if err := os.Remove(filepath.Join(want, filepath.FromSlash(path))); err != nil {
 				t.Fatal(err)
 			}
@@ -70,7 +78,7 @@ func TestExamplesStarterIsWhatUrdrNewWrites(t *testing.T) {
 	if err := writeStarter(dir, "starter/app", examplesStarter); err != nil {
 		t.Fatal(err)
 	}
-	got, have := readTree(t, dir), readTree(t, want, "gen", ".env.local")
+	got, have := readTree(t, dir), readTree(t, want, "gen", ".env.local", ".env.*.local")
 	for path, data := range got {
 		if have[path] != data {
 			t.Errorf("examples/starter/%s is not what urdr new writes; run mise run gen", path)

@@ -12,7 +12,16 @@ import (
 	"github.com/mashiro/urdr/urdrtest"
 )
 
+// noEnvFiles moves the test to an empty directory, so that Run does not read
+// the developer's own .env files.
+func noEnvFiles(t *testing.T) {
+	t.Helper()
+	t.Chdir(t.TempDir())
+	t.Setenv("APP_ENV", "")
+}
+
 func TestRunReportsConfigurationErrorsTogether(t *testing.T) {
+	noEnvFiles(t)
 	t.Setenv("ADDR", "broken")
 	t.Setenv("ADMIN_ADDR", "broken")
 	t.Setenv("CORS_ORIGINS", "*,https://example.com")
@@ -54,6 +63,7 @@ type appCloser struct{ p *probe }
 func (c appCloser) Close() error { return c.p.step("app close") }
 
 func TestStartupFailures(t *testing.T) {
+	noEnvFiles(t)
 	t.Setenv("DATABASE_URL", "test://db")
 	for _, fail := range []string{"open", "migrate", "check", "restore", "serve"} {
 		t.Run(fail, func(t *testing.T) {
@@ -112,7 +122,24 @@ func TestStartupFailures(t *testing.T) {
 	}
 }
 
+func TestRunRefusesEveryOriginBesideTheAppsOwn(t *testing.T) {
+	noEnvFiles(t)
+	t.Setenv("DATABASE_URL", "test://db")
+	t.Setenv("CORS_ORIGINS", "*")
+	p := &probe{Cell: urdrtest.NewCluster()}
+	err := urdr.RunContext(t.Context(), urdr.Config{
+		Open: func(context.Context, string) (urdr.Cell, error) { return p, nil },
+		App: func(cell urdr.Cell, opts ...urdr.Option) (*urdr.App, urdr.Server) {
+			return urdr.New(cell, opts...), urdr.Server{Services: []urdr.ServeOption{urdr.CORS("https://shop.example")}}
+		},
+	})
+	if err == nil || !strings.Contains(err.Error(), "CORS_ORIGINS") || slices.Contains(p.calls, "migrate") {
+		t.Fatal(p.calls, err)
+	}
+}
+
 func TestRunRefusesANilApp(t *testing.T) {
+	noEnvFiles(t)
 	t.Setenv("DATABASE_URL", "test://db")
 	err := urdr.RunContext(t.Context(), urdr.Config{
 		Open: func(context.Context, string) (urdr.Cell, error) { return urdrtest.NewCluster(), nil },
@@ -124,6 +151,7 @@ func TestRunRefusesANilApp(t *testing.T) {
 }
 
 func TestRunPassesDatabaseURLToOpen(t *testing.T) {
+	noEnvFiles(t)
 	// The opener receives the configured URL whatever its scheme.
 	for _, want := range []string{"postgresql://localhost/db", "fdb://tasks?source=id&shards=2", "mysql://localhost/db"} {
 		t.Setenv("DATABASE_URL", want)
@@ -152,8 +180,7 @@ func unsetenv(t *testing.T, key string) {
 }
 
 func TestRunReadsDotEnvBeforeTelemetryAndOpen(t *testing.T) {
-	t.Chdir(t.TempDir())
-	t.Setenv("APP_ENV", "")
+	noEnvFiles(t)
 	if err := os.WriteFile(".env", []byte("DATABASE_URL=test://file\nADDR=127.0.0.1:0\nURDR_TEST_DOTENV=file\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}

@@ -65,11 +65,14 @@ type OpenCell func(ctx context.Context, url string) (Cell, error)
 // A variable set to nothing counts as set, and gets its default.
 //
 //   - DATABASE_URL: the storage, passed to Config.Open. Required.
-//   - ADDR: the address to serve on, ":8080" by default.
+//   - ADDR: the address to serve on, "127.0.0.1:8080" by default, which only
+//     this host reaches. Set ":8080" to serve others, as in a container.
 //   - ADMIN_ADDR: the admin server's address, "127.0.0.1:9090" by default.
-//     Used only when Server.Admin is set.
+//     Used only when Server.Admin is set, but a malformed one always stops
+//     startup.
 //   - CORS_ORIGINS: the browser origins to allow (CORS), separated by
-//     commas, or "*" alone. None by default.
+//     commas, or "*" alone. None by default. They add to those of a CORS in
+//     Server.Services, with which "*" stops startup.
 func Run(cfg Config) {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	err := RunContext(ctx, cfg)
@@ -124,6 +127,16 @@ func RunContext(ctx context.Context, cfg Config) (err error) {
 		return errors.New("urdr: Config.App returned a nil App")
 	}
 	defer func() { err = errors.Join(err, app.Close()) }()
+	serve := append(slices.Clip(server.Services), env.options...)
+	if server.Admin != nil {
+		serve = append(serve, AdminServer(env.adminAddr, server.Admin...))
+	}
+	if len(env.options) > 0 {
+		// CORS_ORIGINS is not the program's mistake, so do not let Serve panic.
+		if origins := newServeConfig(serve).origins; len(origins) > 1 && slices.Contains(origins, "*") {
+			return errors.New(`CORS_ORIGINS: "*" cannot be combined with other origins; Server.Services has a CORS too`)
+		}
+	}
 	if err := app.Migrate(ctx); err != nil {
 		return err
 	}
@@ -134,10 +147,6 @@ func RunContext(ctx context.Context, cfg Config) (err error) {
 		if err := server.AfterMigrate(ctx); err != nil {
 			return err
 		}
-	}
-	serve := append(slices.Clip(server.Services), env.options...)
-	if server.Admin != nil {
-		serve = append(serve, AdminServer(env.adminAddr, server.Admin...))
 	}
 	slog.InfoContext(ctx, "serving", "addr", env.addr)
 	return app.Serve(ctx, env.addr, serve...)

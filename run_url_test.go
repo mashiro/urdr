@@ -14,6 +14,7 @@ import (
 
 func runOpen(t *testing.T, open urdr.OpenCell, raw string) error {
 	t.Helper()
+	noEnvFiles(t)
 	t.Setenv("DATABASE_URL", raw)
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()

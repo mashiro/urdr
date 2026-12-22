@@ -5,10 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"net"
 	"os"
 	"slices"
 	"strings"
+	"unicode"
 
 	"github.com/joho/godotenv"
 )
@@ -21,7 +23,7 @@ type environment struct {
 
 func readEnv(cfg Config) (environment, error) {
 	env := environment{
-		addr:        cmp.Or(os.Getenv("ADDR"), ":8080"),
+		addr:        cmp.Or(os.Getenv("ADDR"), "127.0.0.1:8080"),
 		adminAddr:   cmp.Or(os.Getenv("ADMIN_ADDR"), "127.0.0.1:9090"),
 		databaseURL: os.Getenv("DATABASE_URL"),
 	}
@@ -100,9 +102,8 @@ func loadEnvFile(name string) error {
 		return err
 	}
 	vars, err := godotenv.UnmarshalBytes(text)
-	// godotenv gives a line without = an empty name, and quotes the text in
-	// its errors, which may be a secret.
-	if _, unnamed := vars[""]; err != nil || unnamed {
+	// godotenv quotes the text in its errors, which may be a secret.
+	if err != nil || slices.ContainsFunc(slices.Collect(maps.Keys(vars)), badName) {
 		return fmt.Errorf("%s: malformed; expected lines of KEY=value", name)
 	}
 	for key, value := range vars {
@@ -114,4 +115,10 @@ func loadEnvFile(name string) error {
 		}
 	}
 	return nil
+}
+
+// badName reports whether godotenv took name from a malformed line: it is
+// empty for a line without =, and may have a space in it.
+func badName(name string) bool {
+	return name == "" || strings.ContainsFunc(name, unicode.IsSpace)
 }

@@ -773,9 +773,9 @@ Settings that differ between environments come from environment variables.
 | Environment variable | Use |
 | --- | --- |
 | `DATABASE_URL` | The storage, passed to `Config.Open`. Required. |
-| `ADDR` | The address to serve on. `:8080` by default. |
-| `ADMIN_ADDR` | The admin server's address when `Server.Admin` is non-nil. `127.0.0.1:9090` by default. Keep it private. |
-| `CORS_ORIGINS` | The browser origins to allow, separated by commas, or `*` alone. None by default. |
+| `ADDR` | The address to serve on. `127.0.0.1:8080` by default, which only this host reaches. Set `:8080` to serve others, as in a container. |
+| `ADMIN_ADDR` | The admin server's address when `Server.Admin` is non-nil. `127.0.0.1:9090` by default. Keep it private. A malformed one stops startup even without `Server.Admin`. |
+| `CORS_ORIGINS` | The browser origins to allow, separated by commas, or `*` alone. None by default. They add to those of a `urdr.CORS` in `Server.Services`, with which `*` stops startup. |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | Where `otel.Startup` sends traces, metrics and logs. To send one signal, set its own variable instead, such as `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` or `OTEL_TRACES_EXPORTER`. A signal without a destination is not sent. The SDK reads its usual `OTEL_*` settings. |
 
 `Run` takes the variables that are not set from files in the working
@@ -801,7 +801,9 @@ skipped.
 - A variable set in the environment wins over the files. One set to nothing
   counts as set and gets its default.
 - [godotenv](https://github.com/joho/godotenv) reads the files. Put a value
-  with a `$` in single quotes, or it may be expanded as a variable.
+  with a `$` in single quotes. Elsewhere `$NAME` stands for a variable set
+  earlier in the same file, and for nothing if there is none: it sees neither
+  the environment nor the other files.
 - A malformed file stops startup. The error names it but does not show its
   text.
 - `Run` sets the variables in the process's environment, so `Config`'s
@@ -1413,7 +1415,8 @@ opener checks the URL before connecting. `Run` labels URL validation
 errors with `DATABASE_URL`. Connection errors come from the database client.
 
 The [starter](../examples/starter/cmd/server/main.go) sets a pool limit of
-20 with `pool_max_conns` in its URL. To set one in Go, pass
+20 with `pool_max_conns` in the URL in `.env`. Put it in the production
+URL too, or pgxpool's default applies. To set one in Go, pass
 `postgres.Driver{MaxConns: 20}.Open`. To use FoundationDB, install
 the [native client](FOUNDATIONDB.md) and change `cmd/server/main.go`.
 

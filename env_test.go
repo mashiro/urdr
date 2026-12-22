@@ -35,7 +35,7 @@ func TestLoadDotEnvReadsAURLAsWritten(t *testing.T) {
 func TestLoadDotEnvDoesNotShowTheText(t *testing.T) {
 	t.Chdir(t.TempDir())
 	t.Setenv("APP_ENV", "")
-	for _, bad := range []string{"secret", `URDR_TEST_BAD="secret`, "URDR_TEST_BAD='x' secret"} {
+	for _, bad := range []string{"secret", `URDR_TEST_BAD="secret`, "URDR_TEST_BAD='x' secret", "URDR_TEST BAD=secret"} {
 		if err := os.WriteFile(".env", []byte("\n"+bad+"\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -140,7 +140,7 @@ func TestLoadDotEnvPrecedence(t *testing.T) {
 }
 
 func TestReadEnvListensOnADDR(t *testing.T) {
-	for addr, want := range map[string]string{"": ":8080", "127.0.0.1:9091": "127.0.0.1:9091"} {
+	for addr, want := range map[string]string{"": "127.0.0.1:8080", "127.0.0.1:9091": "127.0.0.1:9091"} {
 		t.Setenv("ADDR", addr)
 		env, _ := readEnv(Config{})
 		if env.addr != want {
