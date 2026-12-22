@@ -520,9 +520,10 @@ func (a *App) runRemote(ctx context.Context, c *runConfig) {
 		for range r.workers {
 			wg.Go(func() {
 				var lastWarn time.Time
+				var released releasedErr
 				fails := 0
 				for ctx.Err() == nil {
-					if err := r.pull(ctx); err != nil {
+					if err := r.pull(ctx, &released); err != nil {
 						if ctx.Err() != nil {
 							return
 						}
@@ -869,11 +870,29 @@ func (r *Reactor) startGrantRenewal(parent context.Context, grantMu *sync.Mutex,
 	}
 }
 
-func (r *Reactor) pull(ctx context.Context) error {
+// pull handles one grant. released carries the error the worker leaves behind
+// from one call to the next.
+func (r *Reactor) pull(ctx context.Context, released *releasedErr) error {
 	c := r.app.cell
 	delivery, err := c.PullDelivery(ctx, v1.PullDeliveryRequest_builder{Subscriber: r.name, HandlerVersion: r.version}.Build())
 	if err != nil {
 		return err
+	}
+	batch := delivery.GetGrant()
+	var records []store.Record
+	for _, rec := range batch.GetRecords() {
+		record, err := celltail.Decode(rec)
+		if err != nil {
+			return err
+		}
+		records = append(records, record)
+	}
+	var w workerShard
+	if len(records) > 0 {
+		w = workerShard{records[0].Source, records[0].Shard}
+	}
+	if w != released.shard {
+		r.withdrawErr(*released)
 	}
 	if delivery.GetSuperseded() {
 		if !r.superseded.Swap(true) {
@@ -886,18 +905,9 @@ func (r *Reactor) pull(ctx context.Context) error {
 	if r.superseded.Swap(false) {
 		slog.InfoContext(ctx, "urdr: the reactor is back at this handler version", "reactor", r.name, "handler_version", r.version)
 	}
-	batch := delivery.GetGrant()
 	if batch.GetGrantId() == "" {
 		remotePause(ctx)
 		return nil
-	}
-	var records []store.Record
-	for _, rec := range batch.GetRecords() {
-		record, err := celltail.Decode(rec)
-		if err != nil {
-			return err
-		}
-		records = append(records, record)
 	}
 	var grantMu sync.Mutex
 	grantID := batch.GetGrantId()
@@ -917,10 +927,12 @@ func (r *Reactor) pull(ctx context.Context) error {
 	}
 	stopRenew()
 	cancelBatch()
-	if f := fatalErr.Load(); f != nil {
-		if len(records) > 0 {
-			r.setErr(workerShard{records[0].Source, records[0].Shard}, *f)
-		}
+	f := fatalErr.Load()
+	if f != nil && len(records) > 0 {
+		r.setErr(w, *f)
+	}
+	*released = r.releaseErr(w)
+	if f != nil {
 		if runErr == nil || errors.Is(runErr, context.Canceled) {
 			return *f
 		}

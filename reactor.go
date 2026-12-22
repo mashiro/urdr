@@ -45,7 +45,7 @@ type Reactor struct {
 	batch      func(context.Context, []store.Record) (int, error)
 
 	mu   sync.Mutex
-	errs map[workerShard]error
+	errs map[workerShard]*error
 }
 
 // ReactorOption configures a reactor or relay.
@@ -141,7 +141,7 @@ func NewReactor(app *App, name string, opts ...ReactorOption) *Reactor {
 		name:     name,
 		handlers: map[string][]reactionHandler{},
 		workers:  1,
-		errs:     map[workerShard]error{},
+		errs:     map[workerShard]*error{},
 	}
 	r.reactionRunner = r.runEvent
 	for _, opt := range opts {
@@ -375,9 +375,7 @@ func (r *Reactor) Err() error {
 	defer r.mu.Unlock()
 	errs := make([]error, 0, len(r.errs))
 	for _, err := range r.errs {
-		if err != nil {
-			errs = append(errs, err)
-		}
+		errs = append(errs, *err)
 	}
 	return errors.Join(errs...)
 }
@@ -411,7 +409,29 @@ func (r *Reactor) setErr(shard workerShard, err error) {
 	if err == nil {
 		delete(r.errs, shard)
 	} else {
-		r.errs[shard] = err
+		r.errs[shard] = &err
+	}
+}
+
+// releasedErr is the error a worker left when it gave up a grant. Another
+// process may take the shard next, so the worker withdraws it on its next
+// pull. The pointer keeps an error that another worker set meanwhile.
+type releasedErr struct {
+	shard workerShard
+	err   *error
+}
+
+func (r *Reactor) releaseErr(shard workerShard) releasedErr {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return releasedErr{shard, r.errs[shard]}
+}
+
+func (r *Reactor) withdrawErr(e releasedErr) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if e.err != nil && r.errs[e.shard] == e.err {
+		delete(r.errs, e.shard)
 	}
 }
 
