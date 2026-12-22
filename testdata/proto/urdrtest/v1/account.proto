@@ -31,22 +31,22 @@ service AccountService {
 message OpenRequest {
   // Empty to open an account with a new id.
   string account_id = 1 [(urdr.v1.stream).new_if_empty = true];
-  string email = 2;
   // Optional; a request sent again with the same id gets the first outcome.
-  string command_id = 3 [(urdr.v1.command_id) = true];
+  string command_id = 2 [(urdr.v1.command_id) = true];
+  string email = 3;
 }
 
 message OpenResponse {
-  uint64 version = 1 [(urdr.v1.version) = true];
-  string token = 2 [(urdr.v1.token) = true];
   // The account's id, made up when the request named none.
-  string account_id = 3 [(urdr.v1.stream) = {}];
+  string account_id = 1 [(urdr.v1.stream) = {}];
+  uint64 version = 2 [(urdr.v1.version) = true];
+  string token = 3 [(urdr.v1.token) = true];
 }
 
 message DepositRequest {
   string account_id = 1 [(urdr.v1.stream) = {}];
-  int64 amount = 2;
-  string command_id = 3 [(urdr.v1.command_id) = true];
+  string command_id = 2 [(urdr.v1.command_id) = true];
+  int64 amount = 3;
 }
 
 message DepositResponse {
@@ -56,10 +56,10 @@ message DepositResponse {
 
 message WithdrawRequest {
   string account_id = 1 [(urdr.v1.stream) = {}];
-  int64 amount = 2;
-  string command_id = 3 [(urdr.v1.command_id) = true];
+  string command_id = 2 [(urdr.v1.command_id) = true];
   // The account's version the withdrawal was decided on, or 0.
-  uint64 expected_version = 4 [(urdr.v1.expected_version) = true];
+  uint64 expected_version = 3 [(urdr.v1.expected_version) = true];
+  int64 amount = 4;
 }
 
 message WithdrawResponse {
@@ -73,15 +73,15 @@ message GetAccountRequest {
 }
 
 message GetAccountResponse {
-  string email = 1;
-  int64 balance = 2;
-  uint64 version = 3 [(urdr.v1.version) = true];
+  uint64 version = 1 [(urdr.v1.version) = true];
+  string email = 2;
+  int64 balance = 3;
 }
 
 // Lists an account's movements from the ledger, a page at a time.
 message ListLedgerRequest {
-  string account_id = 1;
-  string after = 2 [(urdr.v1.after) = true];
+  string after = 1 [(urdr.v1.after) = true];
+  string account_id = 2;
   string page_token = 3;
   int32 page_size = 4;
 }
@@ -108,22 +108,22 @@ message EmptyEventRequest {
 message TransferRequest {
   string from_id = 1 [(urdr.v1.stream) = {}];
   string to_id = 2 [(urdr.v1.stream).new_if_empty = true];
-  int64 amount = 3;
-  string command_id = 4 [(urdr.v1.command_id) = true];
+  string command_id = 3 [(urdr.v1.command_id) = true];
+  int64 amount = 4;
 }
 
 message TransferResponse {
-  uint64 version = 1 [(urdr.v1.version) = true];
-  string token = 2 [(urdr.v1.token) = true];
-  string from_id = 3 [(urdr.v1.stream) = {}];
-  string to_id = 4 [(urdr.v1.stream) = {}];
+  string from_id = 1 [(urdr.v1.stream) = {}];
+  string to_id = 2 [(urdr.v1.stream) = {}];
+  uint64 version = 3 [(urdr.v1.version) = true];
+  string token = 4 [(urdr.v1.token) = true];
 }
 
 // Deposits up to a limit loaded from outside the stream.
 message LimitedDepositRequest {
   string account_id = 1;
-  int64 amount = 2;
-  string command_id = 3;
+  string command_id = 2;
+  int64 amount = 3;
 }
 
 // Deposits after another command on the same account.

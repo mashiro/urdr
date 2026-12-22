@@ -25,8 +25,8 @@ const (
 type CreateTaskRequest struct {
 	state                protoimpl.MessageState `protogen:"opaque.v1"`
 	xxx_hidden_TaskId    string                 `protobuf:"bytes,1,opt,name=task_id,json=taskId,proto3"`
-	xxx_hidden_Title     string                 `protobuf:"bytes,2,opt,name=title,proto3"`
-	xxx_hidden_CommandId string                 `protobuf:"bytes,3,opt,name=command_id,json=commandId,proto3"`
+	xxx_hidden_CommandId string                 `protobuf:"bytes,2,opt,name=command_id,json=commandId,proto3"`
+	xxx_hidden_Title     string                 `protobuf:"bytes,3,opt,name=title,proto3"`
 	unknownFields        protoimpl.UnknownFields
 	sizeCache            protoimpl.SizeCache
 }
@@ -63,16 +63,16 @@ func (x *CreateTaskRequest) GetTaskId() string {
 	return ""
 }
 
-func (x *CreateTaskRequest) GetTitle() string {
+func (x *CreateTaskRequest) GetCommandId() string {
 	if x != nil {
-		return x.xxx_hidden_Title
+		return x.xxx_hidden_CommandId
 	}
 	return ""
 }
 
-func (x *CreateTaskRequest) GetCommandId() string {
+func (x *CreateTaskRequest) GetTitle() string {
 	if x != nil {
-		return x.xxx_hidden_CommandId
+		return x.xxx_hidden_Title
 	}
 	return ""
 }
@@ -81,12 +81,12 @@ func (x *CreateTaskRequest) SetTaskId(v string) {
 	x.xxx_hidden_TaskId = v
 }
 
-func (x *CreateTaskRequest) SetTitle(v string) {
-	x.xxx_hidden_Title = v
-}
-
 func (x *CreateTaskRequest) SetCommandId(v string) {
 	x.xxx_hidden_CommandId = v
+}
+
+func (x *CreateTaskRequest) SetTitle(v string) {
+	x.xxx_hidden_Title = v
 }
 
 type CreateTaskRequest_builder struct {
@@ -94,10 +94,10 @@ type CreateTaskRequest_builder struct {
 
 	// Empty for a new id; a UUID otherwise.
 	TaskId string
-	Title  string
 	// Optional: a new UUID for each request, which a request sent again
 	// keeps, to get the first outcome. Never reuse an id for another request.
 	CommandId string
+	Title     string
 }
 
 func (b0 CreateTaskRequest_builder) Build() *CreateTaskRequest {
@@ -105,8 +105,8 @@ func (b0 CreateTaskRequest_builder) Build() *CreateTaskRequest {
 	b, x := &b0, m0
 	_, _ = b, x
 	x.xxx_hidden_TaskId = b.TaskId
-	x.xxx_hidden_Title = b.Title
 	x.xxx_hidden_CommandId = b.CommandId
+	x.xxx_hidden_Title = b.Title
 	return m0
 }
 
@@ -198,9 +198,9 @@ func (b0 CreateTaskResponse_builder) Build() *CreateTaskResponse {
 type RenameTaskRequest struct {
 	state                      protoimpl.MessageState `protogen:"opaque.v1"`
 	xxx_hidden_TaskId          string                 `protobuf:"bytes,1,opt,name=task_id,json=taskId,proto3"`
-	xxx_hidden_Title           string                 `protobuf:"bytes,2,opt,name=title,proto3"`
-	xxx_hidden_CommandId       string                 `protobuf:"bytes,3,opt,name=command_id,json=commandId,proto3"`
-	xxx_hidden_ExpectedVersion uint64                 `protobuf:"varint,4,opt,name=expected_version,json=expectedVersion,proto3"`
+	xxx_hidden_CommandId       string                 `protobuf:"bytes,2,opt,name=command_id,json=commandId,proto3"`
+	xxx_hidden_ExpectedVersion uint64                 `protobuf:"varint,3,opt,name=expected_version,json=expectedVersion,proto3"`
+	xxx_hidden_Title           string                 `protobuf:"bytes,4,opt,name=title,proto3"`
 	unknownFields              protoimpl.UnknownFields
 	sizeCache                  protoimpl.SizeCache
 }
@@ -237,13 +237,6 @@ func (x *RenameTaskRequest) GetTaskId() string {
 	return ""
 }
 
-func (x *RenameTaskRequest) GetTitle() string {
-	if x != nil {
-		return x.xxx_hidden_Title
-	}
-	return ""
-}
-
 func (x *RenameTaskRequest) GetCommandId() string {
 	if x != nil {
 		return x.xxx_hidden_CommandId
@@ -258,12 +251,15 @@ func (x *RenameTaskRequest) GetExpectedVersion() uint64 {
 	return 0
 }
 
-func (x *RenameTaskRequest) SetTaskId(v string) {
-	x.xxx_hidden_TaskId = v
+func (x *RenameTaskRequest) GetTitle() string {
+	if x != nil {
+		return x.xxx_hidden_Title
+	}
+	return ""
 }
 
-func (x *RenameTaskRequest) SetTitle(v string) {
-	x.xxx_hidden_Title = v
+func (x *RenameTaskRequest) SetTaskId(v string) {
+	x.xxx_hidden_TaskId = v
 }
 
 func (x *RenameTaskRequest) SetCommandId(v string) {
@@ -274,16 +270,20 @@ func (x *RenameTaskRequest) SetExpectedVersion(v uint64) {
 	x.xxx_hidden_ExpectedVersion = v
 }
 
+func (x *RenameTaskRequest) SetTitle(v string) {
+	x.xxx_hidden_Title = v
+}
+
 type RenameTaskRequest_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
 	TaskId string
-	Title  string
 	// As CreateTaskRequest's.
 	CommandId string
 	// Optional; the task's version the client saw: the task is not renamed
 	// when someone changed it since.
 	ExpectedVersion uint64
+	Title           string
 }
 
 func (b0 RenameTaskRequest_builder) Build() *RenameTaskRequest {
@@ -291,9 +291,9 @@ func (b0 RenameTaskRequest_builder) Build() *RenameTaskRequest {
 	b, x := &b0, m0
 	_, _ = b, x
 	x.xxx_hidden_TaskId = b.TaskId
-	x.xxx_hidden_Title = b.Title
 	x.xxx_hidden_CommandId = b.CommandId
 	x.xxx_hidden_ExpectedVersion = b.ExpectedVersion
+	x.xxx_hidden_Title = b.Title
 	return m0
 }
 
@@ -585,8 +585,8 @@ func (b0 GetTaskRequest_builder) Build() *GetTaskRequest {
 
 type GetTaskResponse struct {
 	state              protoimpl.MessageState `protogen:"opaque.v1"`
-	xxx_hidden_Task    *Task                  `protobuf:"bytes,1,opt,name=task,proto3"`
-	xxx_hidden_Version uint64                 `protobuf:"varint,2,opt,name=version,proto3"`
+	xxx_hidden_Version uint64                 `protobuf:"varint,1,opt,name=version,proto3"`
+	xxx_hidden_Task    *Task                  `protobuf:"bytes,2,opt,name=task,proto3"`
 	unknownFields      protoimpl.UnknownFields
 	sizeCache          protoimpl.SizeCache
 }
@@ -616,13 +616,6 @@ func (x *GetTaskResponse) ProtoReflect() protoreflect.Message {
 	return mi.MessageOf(x)
 }
 
-func (x *GetTaskResponse) GetTask() *Task {
-	if x != nil {
-		return x.xxx_hidden_Task
-	}
-	return nil
-}
-
 func (x *GetTaskResponse) GetVersion() uint64 {
 	if x != nil {
 		return x.xxx_hidden_Version
@@ -630,12 +623,19 @@ func (x *GetTaskResponse) GetVersion() uint64 {
 	return 0
 }
 
-func (x *GetTaskResponse) SetTask(v *Task) {
-	x.xxx_hidden_Task = v
+func (x *GetTaskResponse) GetTask() *Task {
+	if x != nil {
+		return x.xxx_hidden_Task
+	}
+	return nil
 }
 
 func (x *GetTaskResponse) SetVersion(v uint64) {
 	x.xxx_hidden_Version = v
+}
+
+func (x *GetTaskResponse) SetTask(v *Task) {
+	x.xxx_hidden_Task = v
 }
 
 func (x *GetTaskResponse) HasTask() bool {
@@ -652,17 +652,17 @@ func (x *GetTaskResponse) ClearTask() {
 type GetTaskResponse_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
-	Task *Task
 	// The version to send back as a command's expected_version.
 	Version uint64
+	Task    *Task
 }
 
 func (b0 GetTaskResponse_builder) Build() *GetTaskResponse {
 	m0 := &GetTaskResponse{}
 	b, x := &b0, m0
 	_, _ = b, x
-	x.xxx_hidden_Task = b.Task
 	x.xxx_hidden_Version = b.Version
+	x.xxx_hidden_Task = b.Task
 	return m0
 }
 
@@ -1388,38 +1388,38 @@ const file_tasks_v1_tasks_proto_rawDesc = "" +
 	"\n" +
 	"\x14tasks/v1/tasks.proto\x12\btasks.v1\x1a\x1bbuf/validate/validate.proto\x1a\x15urdr/v1/options.proto\"\x93\x01\n" +
 	"\x11CreateTaskRequest\x12+\n" +
-	"\atask_id\x18\x01 \x01(\tB\x12\xbaH\b\xd8\x01\x01r\x03\xb0\x01\x01\x82˴\x01\x02\x10\x01R\x06taskId\x12 \n" +
-	"\x05title\x18\x02 \x01(\tB\n" +
-	"\xbaH\ar\x05\x10\x01\x18\xc8\x01R\x05title\x12/\n" +
+	"\atask_id\x18\x01 \x01(\tB\x12\xbaH\b\xd8\x01\x01r\x03\xb0\x01\x01\x82˴\x01\x02\x10\x01R\x06taskId\x12/\n" +
 	"\n" +
-	"command_id\x18\x03 \x01(\tB\x10\xbaH\b\xd8\x01\x01r\x03\xb0\x01\x01\x88˴\x01\x01R\tcommandId\"r\n" +
+	"command_id\x18\x02 \x01(\tB\x10\xbaH\b\xd8\x01\x01r\x03\xb0\x01\x01\x88˴\x01\x01R\tcommandId\x12 \n" +
+	"\x05title\x18\x03 \x01(\tB\n" +
+	"\xbaH\ar\x05\x10\x01\x18\xc8\x01R\x05title\"r\n" +
 	"\x12CreateTaskResponse\x12\x1e\n" +
 	"\atask_id\x18\x01 \x01(\tB\x05\x82˴\x01\x00R\x06taskId\x12\x1f\n" +
 	"\aversion\x18\x02 \x01(\x04B\x05\xa0˴\x01\x01R\aversion\x12\x1b\n" +
-	"\x05token\x18\x03 \x01(\tB\x05\xa8˴\x01\x01R\x05token\"\xc1\x01\n" +
-	"\x11RenameTaskRequest\x12'\n" +
-	"\atask_id\x18\x01 \x01(\tB\x0e\xbaH\x04r\x02\x10\x01\x82˴\x01\x02\b\x01R\x06taskId\x12 \n" +
-	"\x05title\x18\x02 \x01(\tB\n" +
-	"\xbaH\ar\x05\x10\x01\x18\xc8\x01R\x05title\x12/\n" +
+	"\x05token\x18\x03 \x01(\tB\x05\xa8˴\x01\x01R\x05token\"\xba\x01\n" +
+	"\x11RenameTaskRequest\x12 \n" +
+	"\atask_id\x18\x01 \x01(\tB\a\x82˴\x01\x02\b\x01R\x06taskId\x12/\n" +
 	"\n" +
-	"command_id\x18\x03 \x01(\tB\x10\xbaH\b\xd8\x01\x01r\x03\xb0\x01\x01\x88˴\x01\x01R\tcommandId\x120\n" +
-	"\x10expected_version\x18\x04 \x01(\x04B\x05\x90˴\x01\x01R\x0fexpectedVersion\"R\n" +
+	"command_id\x18\x02 \x01(\tB\x10\xbaH\b\xd8\x01\x01r\x03\xb0\x01\x01\x88˴\x01\x01R\tcommandId\x120\n" +
+	"\x10expected_version\x18\x03 \x01(\x04B\x05\x90˴\x01\x01R\x0fexpectedVersion\x12 \n" +
+	"\x05title\x18\x04 \x01(\tB\n" +
+	"\xbaH\ar\x05\x10\x01\x18\xc8\x01R\x05title\"R\n" +
 	"\x12RenameTaskResponse\x12\x1f\n" +
 	"\aversion\x18\x01 \x01(\x04B\x05\xa0˴\x01\x01R\aversion\x12\x1b\n" +
-	"\x05token\x18\x02 \x01(\tB\x05\xa8˴\x01\x01R\x05token\"\xa1\x01\n" +
-	"\x13CompleteTaskRequest\x12'\n" +
-	"\atask_id\x18\x01 \x01(\tB\x0e\xbaH\x04r\x02\x10\x01\x82˴\x01\x02\b\x01R\x06taskId\x12/\n" +
+	"\x05token\x18\x02 \x01(\tB\x05\xa8˴\x01\x01R\x05token\"\x9a\x01\n" +
+	"\x13CompleteTaskRequest\x12 \n" +
+	"\atask_id\x18\x01 \x01(\tB\a\x82˴\x01\x02\b\x01R\x06taskId\x12/\n" +
 	"\n" +
 	"command_id\x18\x02 \x01(\tB\x10\xbaH\b\xd8\x01\x01r\x03\xb0\x01\x01\x88˴\x01\x01R\tcommandId\x120\n" +
 	"\x10expected_version\x18\x03 \x01(\x04B\x05\x90˴\x01\x01R\x0fexpectedVersion\"T\n" +
 	"\x14CompleteTaskResponse\x12\x1f\n" +
 	"\aversion\x18\x01 \x01(\x04B\x05\xa0˴\x01\x01R\aversion\x12\x1b\n" +
-	"\x05token\x18\x02 \x01(\tB\x05\xa8˴\x01\x01R\x05token\"7\n" +
-	"\x0eGetTaskRequest\x12%\n" +
-	"\atask_id\x18\x01 \x01(\tB\f\xbaH\x04r\x02\x10\x01\x82˴\x01\x00R\x06taskId\"V\n" +
-	"\x0fGetTaskResponse\x12\"\n" +
-	"\x04task\x18\x01 \x01(\v2\x0e.tasks.v1.TaskR\x04task\x12\x1f\n" +
-	"\aversion\x18\x02 \x01(\x04B\x05\xa0˴\x01\x01R\aversion\"I\n" +
+	"\x05token\x18\x02 \x01(\tB\x05\xa8˴\x01\x01R\x05token\"0\n" +
+	"\x0eGetTaskRequest\x12\x1e\n" +
+	"\atask_id\x18\x01 \x01(\tB\x05\x82˴\x01\x00R\x06taskId\"V\n" +
+	"\x0fGetTaskResponse\x12\x1f\n" +
+	"\aversion\x18\x01 \x01(\x04B\x05\xa0˴\x01\x01R\aversion\x12\"\n" +
+	"\x04task\x18\x02 \x01(\v2\x0e.tasks.v1.TaskR\x04task\"I\n" +
 	"\x04Task\x12\x17\n" +
 	"\atask_id\x18\x01 \x01(\tR\x06taskId\x12\x14\n" +
 	"\x05title\x18\x02 \x01(\tR\x05title\x12\x12\n" +

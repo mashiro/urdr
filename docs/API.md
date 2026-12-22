@@ -70,8 +70,8 @@ service CartService {
 }
 
 message CreateCartRequest  { string cart_id = 1 [(urdr.v1.stream).new = true]; string command_id = 2 [(urdr.v1.command_id) = true]; }
-message AddItemRequest     { string cart_id = 1 [(urdr.v1.stream) = {}]; string sku = 2; int32 quantity = 3; string command_id = 4 [(urdr.v1.command_id) = true]; }
-message RemoveItemRequest  { string cart_id = 1 [(urdr.v1.stream) = {}]; string sku = 2; string command_id = 3 [(urdr.v1.command_id) = true]; uint64 expected_version = 4 [(urdr.v1.expected_version) = true]; }
+message AddItemRequest     { string cart_id = 1 [(urdr.v1.stream) = {}]; string command_id = 2 [(urdr.v1.command_id) = true]; string sku = 3; int32 quantity = 4; }
+message RemoveItemRequest  { string cart_id = 1 [(urdr.v1.stream) = {}]; string command_id = 2 [(urdr.v1.command_id) = true]; uint64 expected_version = 3 [(urdr.v1.expected_version) = true]; string sku = 4; }
 message CreateCartResponse { string cart_id = 1 [(urdr.v1.stream) = {}]; uint64 version = 2 [(urdr.v1.version) = true]; string token = 3 [(urdr.v1.token) = true]; }
 message AddItemResponse    { uint64 version = 1 [(urdr.v1.version) = true]; string token = 2 [(urdr.v1.token) = true]; }
 message RemoveItemResponse { uint64 version = 1 [(urdr.v1.version) = true]; string token = 2 [(urdr.v1.token) = true]; }
@@ -89,10 +89,10 @@ message ItemAdded   { string sku = 1; int32 quantity = 2; }
 message ItemRemoved { string sku = 1; int32 quantity = 2; }
 
 message GetCartRequest    { string cart_id = 1 [(urdr.v1.stream) = {}]; }
-message GetCartResponse   { map<string, int32> lines = 1; uint64 version = 2 [(urdr.v1.version) = true]; }
+message GetCartResponse   { uint64 version = 1 [(urdr.v1.version) = true]; map<string, int32> lines = 2; }
 message GetTotalsRequest  { string cart_id = 1; string after = 2; }
 message GetTotalsResponse { int32 items = 1; }
-message GetSkuTotalsRequest { string sku = 1; string after = 2 [(urdr.v1.after) = true]; }
+message GetSkuTotalsRequest { string after = 1 [(urdr.v1.after) = true]; string sku = 2; }
 message GetSkuTotalsResponse { int64 items = 1; }
 message CartSummary       { string cart_id = 1; int32 lines = 2; int32 items = 3; }
 ```
@@ -373,7 +373,7 @@ service CartService {
 
 message CreateCartRequest   { string cart_id = 1 [(urdr.v1.stream).new = true]; string command_id = 2 [(urdr.v1.command_id) = true]; }
 message GetCartRequest      { string cart_id = 1 [(urdr.v1.stream) = {}]; }
-message GetSkuTotalsRequest { string sku = 1; string after = 2 [(urdr.v1.after) = true]; }
+message GetSkuTotalsRequest { string after = 1 [(urdr.v1.after) = true]; string sku = 2; }
 ```
 
 The field's rule says which streams a command takes:
@@ -406,6 +406,11 @@ Every other field that urdr uses is marked too, whatever its name:
 
 A command's response marks both `version` and `token`, or neither. It then
 may mark the IDs of its streams: all of them, in the request's order.
+
+Number the marked fields of a message first, as the examples do: the
+stream's ID, the command ID and the expected version, or the stream's ID,
+the version and the token. Fields added later then follow the message's own
+fields in number order.
 
 A field that has the name of a mark but not the mark itself fails
 generation where the mark would have an effect, so that a field is never
