@@ -287,6 +287,30 @@ func (d Decision2[A, EA, B, EB]) ThenRejected(code connect.Code) Decision2[A, EA
 	return d
 }
 
+// Given stores events in the stream with the id, after those it has, so that a
+// test of the whole application can start from them. The stream type is the
+// generated constant, such as cartv1.CartStreamType. Migrate the app first.
+//
+//	urdrtest.Given(t, app, cartv1.CartStreamType, "42", added("apple", 2))
+//
+// No command handler or authorization runs, but the events are otherwise like
+// those of a command: they claim unique values, and the app's reactors handle
+// them. Every 256 events are stored as one command and have its limits, such as
+// 1 MiB in all. Given fails the test if the events cannot be stored.
+func Given[E proto.Message](t testing.TB, app *urdr.App, streamType, id string, events ...E) {
+	t.Helper()
+	if len(events) == 0 {
+		return
+	}
+	given := make([]proto.Message, len(events))
+	for i, e := range events {
+		given[i] = e
+	}
+	if err := engine.Appender(app)(t.Context(), streamType, id, given); err != nil {
+		t.Fatalf("storing the events given for %s-%s: %v", streamType, id, err)
+	}
+}
+
 // Run runs the app's background work (all of it, or what opts say, as
 // App.Run) until the test ends.
 func Run(t testing.TB, app *urdr.App, opts ...urdr.RunOption) {

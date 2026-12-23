@@ -38,7 +38,7 @@ func TestRename(t *testing.T) {
 }
 
 // serve runs the application on a fresh PostgreSQL database.
-func serve(t *testing.T) tasksv1connect.TaskServiceClient {
+func serve(t *testing.T) (tasksv1connect.TaskServiceClient, *urdr.App) {
 	t.Helper()
 	app, server := tasks.New(postgrestest.Open(t))
 	if err := app.Migrate(t.Context()); err != nil {
@@ -47,7 +47,18 @@ func serve(t *testing.T) tasksv1connect.TaskServiceClient {
 	urdrtest.Run(t, app)
 	srv := httptest.NewServer(app.Handler(server.Services...))
 	t.Cleanup(srv.Close)
-	return tasksv1connect.NewTaskServiceClient(connect.NewClient(connecthttp.NewTransport(srv.Client(), srv.URL)))
+	return tasksv1connect.NewTaskServiceClient(connect.NewClient(connecthttp.NewTransport(srv.Client(), srv.URL))), app
+}
+
+// A test of the service can start from events, without the commands that lead
+// there.
+func TestRenameThroughTheService(t *testing.T) {
+	t.Parallel()
+	client, app := serve(t)
+	urdrtest.Given(t, app, tasksv1.TaskStreamType, "1", created("Write the docs"), tasksv1.Completed_builder{}.TaskEvent())
+	if _, err := client.RenameTask(t.Context(), rename("Too late")); connect.CodeOf(err) != connect.CodeFailedPrecondition {
+		t.Errorf("renaming a done task: %v, want failed_precondition", err)
+	}
 }
 
 // The service end to end: commands, the state read back, the list, and
@@ -55,7 +66,7 @@ func serve(t *testing.T) tasksv1connect.TaskServiceClient {
 func TestTasks(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	client := serve(t)
+	client, _ := serve(t)
 
 	if _, err := client.GetTask(ctx, tasksv1.GetTaskRequest_builder{TaskId: "missing"}.Build()); connect.CodeOf(err) != connect.CodeNotFound {
 		t.Errorf("reading a missing task: %v, want not_found", err)

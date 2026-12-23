@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"context"
 	"fmt"
 
 	"google.golang.org/protobuf/proto"
@@ -23,3 +24,13 @@ func EncodeEvent(oneof protoreflect.OneofDescriptor, e proto.Message) (store.New
 	}
 	return store.NewEvent{Case: string(field.Name()), Data: data, Decoded: e}, nil
 }
+
+// EventAppender appends events to a stream of a registered type without a
+// command of the application, for tests. Embedding it gives engine access
+// without exposing a public App method.
+type EventAppender func(ctx context.Context, streamType, id string, events []proto.Message) error
+
+func (fn EventAppender) appender() EventAppender { return fn }
+
+// Appender returns the event appender of an App.
+func Appender(app interface{ appender() EventAppender }) EventAppender { return app.appender() }

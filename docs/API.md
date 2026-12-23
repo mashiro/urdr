@@ -1010,6 +1010,16 @@ app := urdr.New(cell,
   Commands, snapshots, `History`, `HistoryBefore`,
   `Replay`, `Observe`, `ObserveTo`, `ObserveBatch`, `Await`, `App.Status`,
   `urdrtest.Run(t, app)`, and `urdrtest.Settle(t, app)` all run in-process.
+- **Starting a test from events**: `urdrtest.Given` stores events in a stream
+  of the App, without the commands that lead there. A test of the service then
+  covers what `urdrtest.Decide` leaves out, such as authorization and the
+  stream rule of a request. Call it after `app.Migrate`. Reactors handle the
+  events like any others.
+
+  ```go
+  urdrtest.Given(t, app, orderv1.OrderStreamType, "42", placed, paid)
+  _, err := client.ShipOrder(ctx, ship("42"))
+  ```
 - **PostgreSQL integration tests**:
   `postgrestest.Open(t)` or `postgrestest.Pool(t)` (package
   `store/postgres/postgrestest`) creates an isolated PostgreSQL

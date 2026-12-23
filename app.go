@@ -16,6 +16,7 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/trace"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
 
 	v "github.com/mashiro/urdr/gen/urdr/v1"
@@ -25,12 +26,14 @@ import (
 // App holds an application's streams, unique namespaces,
 // reactors, and relays. Register everything before calling Migrate or Run.
 type App struct {
+	eventAppender
 	cell         Cell
 	engine       *engine.Engine
 	telemetry    telemetry
 	cache        *stateCache
 	streams      map[string]protoreflect.OneofDescriptor
 	readables    []Readable
+	appenders    map[string]eventAppend
 	commands     map[string]boundCommand
 	reactorNames map[string]bool
 	uniques      map[string]bool
@@ -44,6 +47,19 @@ type App struct {
 	running        atomic.Bool
 	overdue        atomic.Int64 // ready entries observed by this scheduler
 	life           lifecycle
+}
+
+type (
+	eventAppender = engine.EventAppender
+	eventAppend   = func(ctx context.Context, id string, events []proto.Message) error
+)
+
+func (a *App) appendEvents(ctx context.Context, streamType, id string, events []proto.Message) error {
+	appendTo, ok := a.appenders[streamType]
+	if !ok {
+		return fmt.Errorf("the App has no stream type %q", streamType)
+	}
+	return appendTo(ctx, id, events)
 }
 
 // Streams returns the application's stream types in the order they were
@@ -71,11 +87,13 @@ func New(cell Cell, opts ...Option) *App {
 	a := &App{cell: cell,
 		engine:       engine.New(),
 		streams:      map[string]protoreflect.OneofDescriptor{},
+		appenders:    map[string]eventAppend{},
 		commands:     map[string]boundCommand{},
 		reactorNames: map[string]bool{},
 		uniques:      map[string]bool{},
 		cache:        newStateCache(defaultStateCache),
 	}
+	a.eventAppender = a.appendEvents
 	a.initLifecycle()
 	for _, opt := range opts {
 		opt(a)
