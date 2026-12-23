@@ -114,6 +114,22 @@ func (c *lossyCell) GetState(ctx context.Context, r *v.GetStateRequest) (*v.GetS
 	return lossy(ctx, c, r, c.Cell.GetState)
 }
 
+func (c *lossyCell) SkipEvent(ctx context.Context, r *v.SkipEventRequest) (*v.SkipEventResponse, error) {
+	return lossy(ctx, c, r, c.Cell.SkipEvent)
+}
+
+func (c *lossyCell) ListSkipped(ctx context.Context, r *v.ListSkippedRequest) (*v.ListSkippedResponse, error) {
+	return lossy(ctx, c, r, c.Cell.ListSkipped)
+}
+
+func (c *lossyCell) ReadSkipped(ctx context.Context, r *v.ReadSkippedRequest) (*v.ReadSkippedResponse, error) {
+	return lossy(ctx, c, r, c.Cell.ReadSkipped)
+}
+
+func (c *lossyCell) ForgetRetry(ctx context.Context, r *v.ForgetRetryRequest) (*v.ForgetRetryResponse, error) {
+	return lossy(ctx, c, r, c.Cell.ForgetRetry)
+}
+
 // cartProcess is one process of an application whose commands put their
 // command ID into every event.
 type cartProcess struct {

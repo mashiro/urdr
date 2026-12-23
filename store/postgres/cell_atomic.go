@@ -70,9 +70,11 @@ func (c *cell) CommitAtomic(ctx context.Context, req *v.CommitAtomicRequest) (*v
 				break
 			}
 		}
-		keys := make([]store.EventKey, len(records))
+		var keys []store.EventKey
 		for i, r := range records {
-			keys[i] = r.Key()
+			if i == len(records)-1 || records[i+1].Stream != r.Stream {
+				keys = append(keys, r.Key())
+			}
 		}
 		out.Token = store.FormatToken(keys...)
 	}
@@ -110,7 +112,7 @@ func (c *cell) atomicResponse(out store.Outcome, refs []store.StreamRef, name st
 		versions[i] = out.Streams[i].Version
 	}
 	first, second, _ := strings.Cut(out.Token, ",")
-	token := cellatomic.Join(store.ScopeOutcome(c.source, first), store.ScopeOutcome(c.source, second), false)
+	token := cellatomic.Join(store.ScopeOutcome(c.source, first), store.ScopeOutcome(c.source, second))
 	return v.CommitAtomicResponse_builder{Replayed: replayed, Versions: versions, Rejection: out.Rejection, Token: token}.Build(), nil
 }
 

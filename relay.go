@@ -65,6 +65,11 @@ func (l *Relay) Skipped(ctx context.Context, after string, limit int) ([]Skipped
 	return l.r.Skipped(ctx, after, limit)
 }
 
+// Parked is Reactor.Parked for the relay.
+func (l *Relay) Parked(ctx context.Context, after string, limit int) ([]Parked, string, error) {
+	return l.r.Parked(ctx, after, limit)
+}
+
 func (l *Relay) Retry(ctx context.Context, position string) error { return l.r.Retry(ctx, position) }
 func (l *Relay) SkipFailed(ctx context.Context, position string) error {
 	return l.r.SkipFailed(ctx, position)

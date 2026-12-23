@@ -871,7 +871,7 @@ func (r *Reactor) startGrantRenewal(parent context.Context, grantMu *sync.Mutex,
 
 func (r *Reactor) pull(ctx context.Context) error {
 	c := r.app.cell
-	delivery, err := c.PullDelivery(ctx, v1.PullDeliveryRequest_builder{Subscriber: r.name, HandlerVersion: r.version}.Build())
+	delivery, err := c.PullDelivery(ctx, v1.PullDeliveryRequest_builder{Subscriber: r.name, HandlerVersion: r.version, MaxParked: uint32(r.maxParked)}.Build())
 	if err != nil {
 		return err
 	}
@@ -896,7 +896,7 @@ func (r *Reactor) pull(ctx context.Context) error {
 	if r.superseded.Swap(false) {
 		slog.InfoContext(ctx, "urdr: the reactor is back at this handler version", "reactor", r.name, "handler_version", r.version)
 	}
-	if batch.GetGrantId() == "" {
+	if batch.GetGrantId() == "" || len(records) == 0 {
 		remotePause(ctx)
 		return nil
 	}
@@ -911,25 +911,11 @@ func (r *Reactor) pull(ctx context.Context) error {
 		}
 	})
 	defer stopRenew()
-	var runErr error
-	var progress cellProgress
-	if len(records) > 0 {
-		progress, runErr = r.deliverCell(batchCtx, records, delivery)
-	}
+	progress, runErr := r.deliverCell(batchCtx, records, delivery)
 	stopRenew()
 	cancelBatch()
-	f := fatalErr.Load()
-	if len(records) > 0 {
-		w := workerShard{records[0].Source, records[0].Shard}
-		if f != nil {
-			r.setErr(w, *f)
-		}
-		done := slices.IndexFunc(records, func(rec store.Record) bool { return rec.Position() == progress.through })
-		if done+1 < len(records) {
-			r.releaseErr(w, records[done+1].Position())
-		}
-	}
-	if f != nil {
+	if f := fatalErr.Load(); f != nil {
+		r.setErr(records[0], *f)
 		if runErr == nil || errors.Is(runErr, context.Canceled) {
 			return *f
 		}
@@ -940,25 +926,41 @@ func (r *Reactor) pull(ctx context.Context) error {
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
+	r.clearErrs(records, progress)
 	grantMu.Lock()
 	finalGrantID := grantID
 	grantMu.Unlock()
-	_, err = c.Ack(ctx, v1.AckRequest_builder{Subscriber: r.name, GrantId: finalGrantID, ThroughPosition: progress.through}.Build())
-	if err == nil {
-		for _, item := range progress.forget {
-			clean := cellstate.ForgetSteps
-			if item.skipped {
-				clean = cellstate.ForgetRetry
-			}
-			if e := clean(ctx, c, r.name, item.position); e != nil {
-				return e
-			}
+	_, err = c.Ack(ctx, r.ack(finalGrantID, progress))
+	// Whoever sees an error here finds the failure in the status too.
+	for _, f := range progress.errs {
+		r.setErr(f.rec, f.err)
+	}
+	if err != nil {
+		return err
+	}
+	for _, item := range progress.forget {
+		var err error
+		if item.skipped {
+			err = r.forgetRetry(ctx, item.position)
+		} else {
+			err = cellstate.ForgetSteps(ctx, c, r.name, item.position)
+		}
+		if err != nil {
+			return err
 		}
 	}
-	if err == nil && progress.retry {
-		engine.Sleep(ctx, 100*time.Millisecond)
+	return nil
+}
+
+func (r *Reactor) ack(grant string, p cellProgress) *v1.AckRequest {
+	ack := v1.AckRequest_builder{Subscriber: r.name, GrantId: grant, ThroughPosition: p.through, Park: p.park, Blocked: p.blocked}
+	if len(p.park) > 0 || p.blocked != nil {
+		ack.MaxBackoffMillis = r.maxBackoff.Milliseconds()
+		if r.maxRetries != UnlimitedRetries {
+			ack.MaxRetries = new(uint32(r.maxRetries))
+		}
 	}
-	return err
+	return ack.Build()
 }
 
 func (r *Reactor) runRemoteBatch(ctx context.Context, records []store.Record) (int, error) {

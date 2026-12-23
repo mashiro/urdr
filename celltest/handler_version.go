@@ -86,10 +86,7 @@ func checkHandlerVersion(t *testing.T, c urdr.Cell) {
 		return res
 	}
 	skip := func(version uint64, pos string) error {
-		_, err := c.ApplyState(ctx, v.ApplyStateRequest_builder{
-			Shard: int32(shard), Subscriber: sub, HandlerVersion: proto.Uint64(version),
-			Changes: []*v.StateChange{cellstate.Put(cellstate.SkipKey(sub, pos), cellstate.Skipped{Position: pos}, 0)},
-		}.Build())
+		_, err := c.SkipEvent(ctx, v.SkipEventRequest_builder{Subscriber: sub, Position: pos, HandlerVersion: version}.Build())
 		return err
 	}
 	pause := func(name string, paused bool) {
@@ -128,8 +125,8 @@ func checkHandlerVersion(t *testing.T, c urdr.Cell) {
 	code("acknowledging a revoked grant", ack(sub, held, ""), connect.CodeAborted)
 	code("acknowledging part of a revoked grant", ack(sub, held, held.GetRecords()[0].GetPosition()), connect.CodeAborted)
 	code("an old skip", skip(1, last), connect.CodeFailedPrecondition)
-	_, err = c.ApplyState(ctx, v.ApplyStateRequest_builder{Shard: int32(shard), Subscriber: sub, Generation: proto.Uint64(before), Changes: []*v.StateChange{cellstate.Put(cellstate.Failing(sub), cellstate.Failure{}, 0)}}.Build())
-	code("an old failure", err, connect.CodeAborted)
+	_, err = c.ApplyState(ctx, v.ApplyStateRequest_builder{Shard: int32(shard), Subscriber: sub, Generation: proto.Uint64(before), Changes: []*v.StateChange{cellstate.Put("step/old", "x", 0)}}.Build())
+	code("an old change", err, connect.CodeAborted)
 	for pos, want := range map[string]bool{head: true, last: false} {
 		if res, err := c.Passed(ctx, v.PassedRequest_builder{Subscriber: sub, Token: pos}.Build()); err != nil || res.GetPassed() != want {
 			t.Fatal(pos, res, err)
@@ -166,7 +163,7 @@ func checkHandlerVersion(t *testing.T, c urdr.Cell) {
 	// Only an operator returns the subscriber to an older version.
 	code("the current version", set(sub, 3), connect.CodeFailedPrecondition)
 	code("an unknown subscriber", set("nobody", 1), connect.CodeFailedPrecondition)
-	if err := cellstate.Apply(ctx, c, shard, cellstate.Put(cellstate.SkipKey("marked", last), cellstate.Skipped{Position: last}, 0)); err != nil {
+	if _, err := c.SkipEvent(ctx, v.SkipEventRequest_builder{Subscriber: "marked", Position: last}.Build()); err != nil {
 		t.Fatal(err)
 	}
 	code("a subscriber with only a skip", set("marked", 1), connect.CodeFailedPrecondition)

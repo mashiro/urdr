@@ -76,7 +76,7 @@ func TestOperatorWinsBeforeGrantCommit(t *testing.T) {
 				return e
 			}
 			g.db = db
-			d, err := g.pullDelivery(ctx, sub, 0, -1)
+			d, err := g.pullDelivery(ctx, sub, 0, 0, -1)
 			if err != nil || db.attempts < 2 {
 				t.Fatal("grant did not retry", d, err, db.attempts)
 			}
@@ -96,6 +96,49 @@ func TestOperatorWinsBeforeGrantCommit(t *testing.T) {
 				t.Fatal("stale failure", d)
 			}
 		})
+	}
+}
+
+// A stream deleted while its unread events are copied must not stay parked for
+// the new subscriber.
+func TestDeletionWinsBeforeParkedCopyCommit(t *testing.T) {
+	fdbtest.RequireClusters(t)
+	ctx := t.Context()
+	name := rand.Text()
+	var gs [2]*gateway
+	for i := range gs {
+		var err error
+		if gs[i], err = openGateway("/tmp/4500.cluster", name, name, 1); err != nil {
+			t.Fatal(err)
+		}
+	}
+	g, other := gs[0], gs[1]
+	out, err := g.CommitDecision(ctx, decision("one", "k", 0, 1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = g.Audit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	d, err := g.pullDelivery(ctx, "old", 0, 1, -1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	failed := v.ParkedEvent_builder{Position: out.GetToken(), Error: "broken"}.Build()
+	if _, err := g.Ack(ctx, v.AckRequest_builder{Subscriber: "old", GrantId: d.GetGrant().GetGrantId(), Park: []*v.ParkedEvent{failed}}.Build()); err != nil {
+		t.Fatal(err)
+	}
+	db := &beforeGrant{Transactor: g.db, action: func() error {
+		one := d.GetGrant().GetRecords()[0]
+		_, err := other.DeleteStream(ctx, v.DeleteStreamRequest_builder{StreamType: one.GetStreamType(), StreamId: one.GetStreamId(), IgnoredSubscribers: []string{"old"}}.Build())
+		return err
+	}}
+	g.db = db
+	if _, err := g.StartSubscriber(ctx, v.StartSubscriberRequest_builder{Subscriber: "new", FromSubscriber: new("old")}.Build()); err != nil || db.attempts < 2 {
+		t.Fatal("the copy did not retry", err, db.attempts)
+	}
+	if ps, err := other.SubscriberProgress(ctx, []string{"new"}); err != nil || ps[0].Parked != 0 {
+		t.Fatal(ps, err)
 	}
 }
 

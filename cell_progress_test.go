@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"sync/atomic"
 	"testing"
@@ -352,10 +353,6 @@ func cellRetryRecovery(t *testing.T, c urdr.Cell) {
 	ctx := t.Context()
 	const name = "recover"
 	first, second, third := appendCartEvent(t, c, 1), appendCartEvent(t, c, 2), appendCartEvent(t, c, 3)
-	j, err := c.ShardOf(first)
-	if err != nil {
-		t.Fatal(err)
-	}
 	restart := func() {
 		t.Helper()
 		a := urdr.New(c)
@@ -370,7 +367,7 @@ func cellRetryRecovery(t *testing.T, c urdr.Cell) {
 		t.Fatal(d, err)
 	}
 	for _, pos := range []string{first, second, third} {
-		if err := cellstate.Apply(ctx, c, j, cellstate.Put(cellstate.SkipKey(name, pos), cellstate.Skipped{Position: pos}, 0)); err != nil {
+		if _, err := c.SkipEvent(ctx, v.SkipEventRequest_builder{Subscriber: name, Position: pos}.Build()); err != nil {
 			t.Fatal(err)
 		}
 		if pos != second {
@@ -385,9 +382,9 @@ func cellRetryRecovery(t *testing.T, c urdr.Cell) {
 	}
 	restart()
 	for _, pos := range []string{first, second, third} {
-		n, err := cellstate.Get(ctx, c, j, cellstate.SkipKey(name, pos), nil)
-		if err != nil || (n == 0) != (pos == first) {
-			t.Errorf("skip %s version %d, want removed=%v: %v", pos, n, pos == first, err)
+		res, err := c.ReadSkipped(ctx, v.ReadSkippedRequest_builder{Subscriber: name, Position: pos}.Build())
+		if err != nil || res.HasEvent() != (pos != first) {
+			t.Errorf("skip %s: %v, want removed=%v: %v", pos, res, pos == first, err)
 		}
 	}
 }
@@ -430,8 +427,12 @@ func cellResolvedPrefix(t *testing.T, c urdr.Cell) {
 	if err := r.Await(ctx, tokens[0]); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, _, err := cellstate.FailureAt(ctx, c, "prefix", tokens[0]); connect.CodeOf(err) != connect.CodeFailedPrecondition {
-		t.Fatal("acknowledged failure still active", err)
+	if f, err := c.ReadFailure(ctx, v.ReadFailureRequest_builder{Subscriber: "prefix"}.Build()); err != nil || f.GetFailure().GetPosition() == tokens[0] {
+		t.Fatal("acknowledged failure still active", f, err)
+	}
+	parked, err := c.ListParked(ctx, v.ListParkedRequest_builder{Subscriber: "prefix"}.Build())
+	if err != nil || slices.ContainsFunc(parked.GetStreams(), func(f *v.DeliveryFailure) bool { return f.GetPosition() == tokens[0] }) {
+		t.Fatal("acknowledged failure still listed", parked, err)
 	}
 }
 
@@ -484,6 +485,13 @@ func cellOldServer(t *testing.T, c urdr.Cell) {
 	if _, err := client.Ack(ctx, v.AckRequest_builder{Subscriber: "old", GrantId: g.GetGrantId(), ThroughPosition: first}.Build()); err == nil {
 		t.Error("old server accepted prefix")
 	}
+	failed := v.ParkedEvent_builder{Position: first, Error: "broken"}.Build()
+	for _, ack := range []v.AckRequest_builder{{Park: []*v.ParkedEvent{failed}}, {Blocked: failed}} {
+		ack.Subscriber, ack.GrantId = "old", g.GetGrantId()
+		if _, err := client.Ack(ctx, ack.Build()); err == nil {
+			t.Error("old server accepted a failure as handled")
+		}
+	}
 	if p, err := c.Passed(ctx, v.PassedRequest_builder{Subscriber: "old", Token: second}.Build()); err != nil || p.GetPassed() {
 		t.Errorf("unfinished event passed: %v, %v", p, err)
 	}
@@ -491,7 +499,7 @@ func cellOldServer(t *testing.T, c urdr.Cell) {
 		t.Errorf("migrate after downgrade: %v", err)
 	}
 	if _, err := urdr.Connect(ctx, srv.URL, srv.Client()); connect.CodeOf(err) != connect.CodeFailedPrecondition {
-		t.Fatal("accepted server without prefix acknowledgements", err)
+		t.Fatal("accepted server without parked streams", err)
 	}
 }
 

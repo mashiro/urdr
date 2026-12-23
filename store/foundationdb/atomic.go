@@ -35,7 +35,7 @@ func (g *gateway) pairToken(refs []store.StreamRef, stamp []byte, counts [2]uint
 	if len(refs) == 1 {
 		return last[0]
 	}
-	return cellatomic.Join(last[0], last[1], g.shard(refs[0]) == g.shard(refs[1]))
+	return cellatomic.Join(last[0], last[1])
 }
 
 // atomicOutcome uses the ordinary outcome key and expiry tuple. An empty

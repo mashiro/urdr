@@ -148,6 +148,14 @@ already reads with conflict tracking. It reads the failure key only if
 the flag is set and checks skip keys only when the lane has skips.
 Progress reads the counts from those same lanes.
 
+Each parked stream has one entry under the subscriber's failure key, with the
+first unread version, the failure and the next retry. The lane holds their
+number and the earliest retry, so a shard without one reads no more than the
+lane. Every change to an entry also writes the lane, and the conflict read of
+the lane covers both. A retry reads the events of its stream through the
+stream index, not by scanning the shard. Progress reads the entries only of
+shards with parked streams.
+
 Each gateway watches one wake counter per idle queue and shard. Changes
 to a due or pending index advance its counter in the same transaction.
 A watch error, a changed counter or the earliest deadline triggers another

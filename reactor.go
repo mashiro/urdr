@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -37,6 +39,9 @@ type Reactor struct {
 	takes       map[string][]func() []string
 	workers     int
 	giveUpAfter time.Duration
+	maxParked   int
+	maxRetries  int
+	maxBackoff  time.Duration
 	start       StartPosition
 	version     uint64
 	// superseded is what the last pull learned about version.
@@ -45,7 +50,7 @@ type Reactor struct {
 	batch      func(context.Context, []store.Record) (int, error)
 
 	mu   sync.Mutex
-	errs map[workerShard]*shardErr
+	errs map[errKey]*reactionErr
 }
 
 // ReactorOption configures a reactor or relay.
@@ -66,12 +71,54 @@ func WithWorkers(n int) ReactorOption {
 
 // WithGiveUpAfter makes the reactor give up on an event after failing for d
 // (Skipped lists it). Without it, the reactor retries the event until it
-// succeeds or is skipped, and the later events of its shard wait.
+// succeeds or is skipped, and the later events of its stream wait.
 func WithGiveUpAfter(d time.Duration) ReactorOption {
 	if d <= 0 {
 		panic(fmt.Sprintf("urdr: WithGiveUpAfter(%v): give up after a positive duration", d))
 	}
 	return func(r *Reactor) { r.giveUpAfter = d }
+}
+
+// defaultMaxParked is for the few streams with an odd event. An outage or a bug
+// fails most streams, so a small bound soon stops the shard and keeps the
+// handler from being called for all of them.
+const defaultMaxParked = 16
+
+// UnlimitedRetries makes WithMaxRetries retry an event until it succeeds or is
+// skipped.
+const UnlimitedRetries = -1
+
+// WithMaxParked bounds the streams that wait on each shard for a failed event
+// of theirs (default 16). While a stream waits, the reactor goes on with the
+// other streams of the shard. At the bound, the shard waits at the next failing
+// event of another stream. With 0 every failure makes its shard wait.
+func WithMaxParked(n int) ReactorOption {
+	if n < 0 || n > math.MaxInt32 {
+		panic(fmt.Sprintf("urdr: WithMaxParked(%d) must be >= 0", n))
+	}
+	return func(r *Reactor) { r.maxParked = n }
+}
+
+// WithMaxRetries sets how often a failing event is retried before its stream
+// waits for an operator (default UnlimitedRetries). SkipFailed goes on after
+// the event. Resume after Pause, or a higher WithHandlerVersion, retries all
+// waiting streams. An event at which the shard itself waits is always retried.
+// It excludes WithGiveUpAfter, which ends the retries by skipping the event.
+func WithMaxRetries(n int) ReactorOption {
+	if n < UnlimitedRetries || n > math.MaxInt32 {
+		panic(fmt.Sprintf("urdr: WithMaxRetries(%d) must be >= 0 or UnlimitedRetries", n))
+	}
+	return func(r *Reactor) { r.maxRetries = n }
+}
+
+// WithMaxBackoff bounds the wait before a failing event is retried (default
+// 30 seconds). The first wait is 100 milliseconds and each further failure
+// doubles it. Up to a fifth more is added at random.
+func WithMaxBackoff(d time.Duration) ReactorOption {
+	if d < time.Millisecond {
+		panic(fmt.Sprintf("urdr: WithMaxBackoff(%v) must be at least a millisecond", d))
+	}
+	return func(r *Reactor) { r.maxBackoff = d }
 }
 
 // StartPosition is where a reactor that has never run starts: FromBeginning,
@@ -142,15 +189,21 @@ func (*Reactor) follower() {}
 func NewReactor(app *App, name string, opts ...ReactorOption) *Reactor {
 	app.addReactor(name)
 	r := &Reactor{
-		app:      app,
-		name:     name,
-		handlers: map[string][]reactionHandler{},
-		workers:  1,
-		errs:     map[workerShard]*shardErr{},
+		app:        app,
+		name:       name,
+		handlers:   map[string][]reactionHandler{},
+		workers:    1,
+		maxParked:  defaultMaxParked,
+		maxRetries: UnlimitedRetries,
+		maxBackoff: cellstate.DefaultMaxBackoff,
+		errs:       map[errKey]*reactionErr{},
 	}
 	r.reactionRunner = r.runEvent
 	for _, opt := range opts {
 		opt(r)
+	}
+	if r.giveUpAfter > 0 && r.maxRetries != UnlimitedRetries {
+		panic(fmt.Sprintf("urdr: reactor %q ends its retries with both WithGiveUpAfter and WithMaxRetries", name))
 	}
 
 	app.checkStart(r)
@@ -320,17 +373,61 @@ func (e skipError) Error() string { return e.err.Error() }
 func (e skipError) Unwrap() error { return e.err }
 
 // Skipped lists one page of skipped events. Pass the next position as
-// after to continue. The last page has an empty next position.
+// after to continue. The last page has an empty next position, and none has
+// more than 1000 events. A page can be shorter than limit, or empty.
 func (r *Reactor) Skipped(ctx context.Context, after string, limit int) ([]Skipped, string, error) {
-	page, next, err := cellstate.ListSkipped(ctx, r.app.cell, r.name, after, limit)
+	page, err := r.app.cell.ListSkipped(ctx, v.ListSkippedRequest_builder{Subscriber: r.name, After: after, Limit: pageLimit(limit)}.Build())
 	if err != nil {
 		return nil, "", err
 	}
-	out := make([]Skipped, len(page))
-	for i, sk := range page {
-		out[i] = Skipped(sk)
+	out := make([]Skipped, len(page.GetEvents()))
+	for i, sk := range page.GetEvents() {
+		out[i] = Skipped{Position: sk.GetPosition(), Error: sk.GetError(), RecordedAt: micros(sk.GetRecordedMicros())}
 	}
-	return out, next, nil
+	return out, page.GetNext(), nil
+}
+
+// pageLimit bounds the size of a page. Zero uses the default of the Cell.
+func pageLimit(limit int) uint32 { return uint32(min(max(0, limit), 1000)) }
+
+// Parked is a stream that waits for a reactor to handle a failed event of its,
+// while the reactor goes on with other streams (WithMaxParked).
+type Parked struct {
+	Type, ID string
+	// Version is that of the event, at Position. Later events follow in order.
+	Version  uint64
+	Position string
+	// Error is what the event last failed with, Failures times in a row
+	// since Since. They are zero while the stream catches up, as is Position.
+	Error    string
+	Failures int
+	Since    time.Time
+	// RetryAt is when it is tried again. It is zero when the stream waits for
+	// an operator (WithMaxRetries). Nothing is retried during a pause.
+	RetryAt time.Time
+}
+
+// Parked lists one page of parked streams. Pass the next cursor as after to
+// continue. The last page has an empty one, and none has more than 1000
+// streams. A page can be shorter than limit. SkipFailed goes on after the event.
+func (r *Reactor) Parked(ctx context.Context, after string, limit int) ([]Parked, string, error) {
+	page, err := r.app.cell.ListParked(ctx, v.ListParkedRequest_builder{Subscriber: r.name, After: after, Limit: pageLimit(limit)}.Build())
+	if err != nil {
+		return nil, "", err
+	}
+	out := make([]Parked, len(page.GetStreams()))
+	for i, f := range page.GetStreams() {
+		out[i] = Parked{Type: f.GetStreamType(), ID: f.GetStreamId(), Version: f.GetVersion(), Position: f.GetPosition(), Error: f.GetError(), Failures: int(f.GetFailures()), Since: micros(f.GetSinceMicros()), RetryAt: micros(f.GetRetryMicros())}
+	}
+	return out, page.GetNext(), nil
+}
+
+// micros reads a time that is zero when unset.
+func micros(n int64) time.Time {
+	if n == 0 {
+		return time.Time{}
+	}
+	return time.UnixMicro(n).UTC()
 }
 
 // Retry reacts again to a skipped event.
@@ -414,58 +511,91 @@ func (r *Reactor) kind() string {
 	return "reactor"
 }
 
-func (r *Reactor) setErr(shard workerShard, err error) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if err == nil {
-		delete(r.errs, shard)
-	} else {
-		r.errs[shard] = &shardErr{err: err}
-	}
+// errKey is where an error of this process shows: one per stream.
+type errKey struct {
+	workerShard
+	stream store.StreamRef
 }
 
-// shardErr is what a shard's last attempt in this process failed with.
-type shardErr struct {
+// reactionErr is what the last attempt on an event in this process failed with.
+type reactionErr struct {
 	err error
-	// pending is the unhandled event of a grant that was given up. Another
-	// process may handle it, so this one asks the Cell now and then.
-	pending string
-	asked   time.Time
+	// position is the event. Another process may handle it, so this one asks
+	// the Cell now and then.
+	position string
+	asked    time.Time
 }
 
-// releaseErr keeps the error of a grant given up before pending.
-func (r *Reactor) releaseErr(shard workerShard, pending string) {
+func errKeyOf(rec store.Record) errKey {
+	return errKey{workerShard{rec.Source, rec.Shard}, rec.Stream}
+}
+
+func (r *Reactor) setErr(rec store.Record, err error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if e := r.errs[shard]; e != nil {
-		e.pending = pending
+	r.errs[errKeyOf(rec)] = &reactionErr{err: err, position: rec.Position(), asked: time.Now()}
+}
+
+// clearErrs forgets the errors of the events that a grant is done with.
+func (r *Reactor) clearErrs(records []store.Record, p cellProgress) {
+	if p.through == "" && p.blocked != nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, rec := range records {
+		if len(r.errs) == 0 {
+			return
+		}
+		again := slices.ContainsFunc(p.errs, func(f eventErr) bool { return f.rec.Position() == rec.Position() })
+		if e := r.errs[errKeyOf(rec)]; e != nil && e.position == rec.Position() && !again {
+			delete(r.errs, errKeyOf(rec))
+		}
+		if rec.Position() == p.through {
+			return
+		}
 	}
 }
 
-// withdrawErrs forgets the errors of released events that any process has
-// handled since.
+// withdrawErrs forgets the errors of events that any process has handled
+// since, and all of them once the reactor is paused.
 func (r *Reactor) withdrawErrs(ctx context.Context) {
-	released := map[workerShard]*shardErr{}
+	due := map[errKey]*reactionErr{}
 	r.mu.Lock()
-	for shard, e := range r.errs {
-		if e.pending != "" && time.Since(e.asked) >= time.Second {
+	for k, e := range r.errs {
+		// Ask about a few of them with each pull.
+		if len(due) < 8 && time.Since(e.asked) >= time.Second {
 			e.asked = time.Now()
-			released[shard] = e
+			due[k] = e
 		}
 	}
 	r.mu.Unlock()
-	for shard, e := range released {
-		res, err := r.app.cell.Passed(ctx, v.PassedRequest_builder{Subscriber: r.name, Token: e.pending}.Build())
+	if len(due) == 0 {
+		return
+	}
+	if r.paused(ctx) {
+		r.mu.Lock()
+		clear(r.errs)
+		r.mu.Unlock()
+		return
+	}
+	for k, e := range due {
+		res, err := r.app.cell.Passed(ctx, v.PassedRequest_builder{Subscriber: r.name, Token: e.position}.Build())
 		if err != nil || !res.GetPassed() {
 			continue
 		}
 		r.mu.Lock()
-		// A worker may have failed on the shard again meanwhile.
-		if r.errs[shard] == e {
-			delete(r.errs, shard)
+		// A worker may have failed on the stream again meanwhile.
+		if r.errs[k] == e {
+			delete(r.errs, k)
 		}
 		r.mu.Unlock()
 	}
+}
+
+func (r *Reactor) paused(ctx context.Context) bool {
+	res, err := r.app.cell.GetState(ctx, v.GetStateRequest_builder{Subscriber: r.name, Keys: []string{cellstate.GenerationKey(r.name)}}.Build())
+	return err == nil && res.GetPaused()
 }
 
 func (r *Reactor) react(ctx context.Context, rec store.Record, effects engine.ReactionEffects, recorded map[string]store.Step) (c *cause, err error) {

@@ -93,8 +93,8 @@ func grantControl(t *testing.T, c urdr.Cell) {
 			if err := fail(0, 1); connect.CodeOf(err) != connect.CodeAborted {
 				t.Fatal("old failure accepted", err)
 			}
-			if _, _, _, err := cellstate.FailureAt(ctx, c, sub, pos); connect.CodeOf(err) != connect.CodeFailedPrecondition {
-				t.Fatal("old failure remained active", err)
+			if f, err := c.ReadFailure(ctx, v.ReadFailureRequest_builder{Subscriber: sub}.Build()); err != nil || f.HasFailure() || d.HasFailure() {
+				t.Fatal("old failure remained active", f, err)
 			}
 			continue
 		}
@@ -104,13 +104,13 @@ func grantControl(t *testing.T, c urdr.Cell) {
 		if i == 2 {
 			race()
 		}
-		if _, err := cellstate.SkipFailed(ctx, c, sub, pos, "operator"); err != nil {
+		if _, err := c.SkipFailure(ctx, v.SkipFailureRequest_builder{Subscriber: sub, Position: pos, Actor: "operator"}.Build()); err != nil {
 			t.Fatal(err)
 		}
 		afterSkip := i == 3
 		if i == 2 {
 			<-done
-			// PostgreSQL can skip the locked lane while SkipFailed updates
+			// PostgreSQL can skip the locked lane while SkipFailure updates
 			// it. Once the update commits, the next pull must see the skip.
 			afterSkip = pullErr == nil && d.GetGrant().GetGrantId() == ""
 		}
@@ -121,8 +121,7 @@ func grantControl(t *testing.T, c urdr.Cell) {
 			t.Fatal(d, pullErr)
 		}
 		if d.HasFailure() {
-			var f cellstate.Failure
-			if afterSkip || len(d.GetSkipped()) != 0 || cellstate.Decode(d.GetFailure(), &f) != nil || f.Position != pos || f.Generation != 2 {
+			if afterSkip || len(d.GetSkipped()) != 0 || d.GetFailure().GetPosition() != pos {
 				t.Fatal("inconsistent pre-skip grant", d)
 			}
 		} else if len(d.GetSkipped()) != 1 || d.GetSkipped()[0] != 0 {
@@ -143,7 +142,7 @@ func grantControl(t *testing.T, c urdr.Cell) {
 		if _, err := c.Ack(ctx, v.AckRequest_builder{Subscriber: sub, GrantId: d.GetGrant().GetGrantId()}.Build()); err != nil {
 			t.Fatal(err)
 		}
-		if err := cellstate.ForgetRetry(ctx, c, sub, pos); err != nil {
+		if _, err := c.ForgetRetry(ctx, v.ForgetRetryRequest_builder{Subscriber: sub, Position: pos}.Build()); err != nil {
 			t.Fatal(err)
 		}
 		checkCount(0)

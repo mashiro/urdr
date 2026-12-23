@@ -168,6 +168,7 @@ func TestStandaloneReadOnlyRefusesChanges(t *testing.T) {
 		"PauseReactor":             true,
 		"SetReactorHandlerVersion": true,
 		"ListSkippedEvents":        false,
+		"ListParkedStreams":        false,
 		"RetrySkippedEvent":        true,
 		"ListRequests":             false,
 		"GetRequest":               false,

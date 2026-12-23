@@ -225,8 +225,21 @@ func TestARelayPublishesAgainWhatItsPublisherDidNotTake(t *testing.T) {
 	eventually(t, "the relay reports the error it retries", func() bool { return relay.Err() != nil })
 	urdrtest.Settle(t, f.app)
 
-	if got := ids(b.messages()); !slices.Equal(got, want) {
-		t.Errorf("the broker took %v, want each event once, in order: %v", got, want)
+	// The stream that failed comes later, in its own order.
+	for i := range 2 {
+		var stream []string
+		for _, m := range b.messages() {
+			if m.Key == "account-"+strconv.Itoa(i) {
+				stream = append(stream, m.ID)
+			}
+		}
+		var mine []string
+		for j := i; j < len(want); j += 2 {
+			mine = append(mine, want[j])
+		}
+		if !slices.Equal(stream, mine) {
+			t.Errorf("the broker took %v of stream %d, want each event once, in order: %v", stream, i, mine)
+		}
 	}
 	b.mu.Lock()
 	calls := b.calls

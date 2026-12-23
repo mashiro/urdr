@@ -77,7 +77,7 @@ it commits. Ordinary calls retain their lookup order.
   with no new events, and commits the outcome with any events, snapshots
   and unique changes. PostgreSQL retries serialization conflicts
   (SQLSTATE `40001`). A successful command returns the new version and
-  a source-scoped consistency token for the written shards.
+  a source-scoped consistency token for the written streams.
 - **Events kept in memory**. A bounded, sharded cache holds immutable
   event bytes and optional snapshots with their state version. Ordinary
   commands refresh the cached prefix before deciding. On a lookup miss,
@@ -211,14 +211,21 @@ it commits. Ordinary calls retain their lookup order.
 ## 6. Reacting to events
 
 - **Reactors** run across shards. Each subscriber advances by acknowledging
-  a grant or its completed prefix. The Cell reads the current generation, failure and
-  skipped entries in the transaction that grants the work. After a failure,
-  delivery resumes at the first unacknowledged event with backoff. Each retry
-  checks for pauses, generation changes and manual skips. A completed
-  prefix clears a resolved failure within it. HTTP workers require the
-  server to advertise support for prefix acknowledgements.
-  A crash before Ack can repeat the entire grant. Named effect keys derive
+  a grant or its completed prefix. The Cell reads the current generation,
+  failure and skipped entries in the transaction that grants the work. HTTP
+  workers require the server to advertise support for parked streams. A
+  crash before Ack can repeat the entire grant. Named effect keys derive
   from the run ID, stream, version and effect name.
+- **Parked streams**. A failed event parks its stream on that shard. The Ack
+  that moves the checkpoint past the event also records the first unread
+  version of the stream, in one transaction. Grants of the shard leave the
+  stream out. A separate grant holds its unread events up to the checkpoint
+  and is due after a backoff. The two kinds of grant take turns and never
+  overlap on a shard, so each stream is handled in order. Once the stream has
+  no unread event, it rejoins the shard. At most `WithMaxParked` streams are
+  parked per shard. At the bound the checkpoint stops before the next failed
+  event of another stream. A pause and resume, or another handler version,
+  makes every parked stream due.
 - **Steps**. A named step records its result under the reactor, source-scoped
   event position and step name. Concurrent attempts can run an effect twice.
   The first recorded result wins. On success step cleanup follows Ack.
@@ -239,8 +246,9 @@ it commits. Ordinary calls retain their lookup order.
   operator can, and the change is recorded. Handlers that change without a
   new version share the position with no such protection.
 - **Awaiting a reactor**: `Reactor.Await(ctx, token)` returns once the
-  reactor has passed every event of the token on this database, whether its
-  reaction succeeded or the event was skipped. It is a wait, not a
+  reactor has handled every event of the token on this database, whether its
+  reaction succeeded or the event was skipped. An event of a parked stream
+  is not handled, even though the checkpoint has passed it. It is a wait, not a
   guarantee of success: a failing or paused reaction keeps it waiting until
   the context ends.
 - **New reactors** start at the beginning of each shard. `WithStart` can
@@ -274,10 +282,11 @@ tag; old snapshots are ignored when the state version changes.
   propagates from commands into reactions, timers, and
   subscriptions).
 - The in-app and standalone consoles use the Cell registry for stream
-  types, event unions, reactors and commands. The registry, operator
-  requests and failures use versioned state.
-- Progress reads use shard counters and subscriber checkpoints. The
-  oldest unread event determines lag. Operator requests for retry,
+  types, event unions, reactors and commands. The registry and
+  operator requests use versioned state. They read failures through
+  `ReadFailure` and `ListParked`.
+- Progress reads use shard counters, subscriber checkpoints and parked
+  streams. The oldest unread event determines lag. Operator requests for retry,
   resume, skip, pause and cancellation are durable.
 
 ## 9. Multi-node delivery
@@ -353,8 +362,9 @@ model and the acknowledgement.
 On a Cell, a subscriber starts once at the beginning or at the current ends
 of all shards. A pause applies to every shard. It prevents new grants and
 preserves the right to acknowledge an outstanding grant until it expires.
-Successful grants use one Ack. On failure or near the renewal deadline,
-a worker can acknowledge the completed prefix. This releases the rest
+Every grant uses one Ack, which also parks the streams that failed in it.
+Near the renewal deadline, or when no more streams can be parked, a worker
+acknowledges the completed prefix. This releases the rest
 for the next grant in shard order. A stale grant cannot advance progress. Durable skip markers suppress
 individual events. A step result or timer change commits before Ack under
 a deterministic key. An operator retry retains a skipped event's steps

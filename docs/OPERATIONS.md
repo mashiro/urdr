@@ -125,19 +125,19 @@ is not recorded.
 ### Cell reactions and recovery
 
 Upgrade all HTTP Cell servers before deploying new workers. A client
-that cannot confirm prefix acknowledgement support refuses to connect
-with `FailedPrecondition`. If an older server receives a prefix Ack after
-a rolling change, it cannot advance the checkpoint. Expect redelivery
-after the grant expires.
+that cannot confirm support for parked streams refuses to connect with
+`FailedPrecondition`. If an older server receives the Ack of a prefix or a
+failure after a rolling change, it cannot advance the checkpoint. Expect
+redelivery after the grant expires.
 
 A pause before first startup survives migration. Existing checkpoints
 from earlier versions are preserved, including zero. A zero checkpoint
 alone cannot distinguish a pause before first startup from a subscriber
 that started at the beginning and has yet to acknowledge an event.
 
-If a handler fails or the worker approaches the renewal deadline, the
-worker can acknowledge a completed prefix. Await can then finish for those
-events while the next event is still pending. A crash before Ack leaves the whole grant eligible for redelivery after
+A worker that approaches the renewal deadline acknowledges the completed
+prefix. Await can then finish for those events while the next event is still
+pending. A crash before Ack leaves the whole grant eligible for redelivery after
 expiry. Deduplicate external effects by position. A completed step can
 be reused on redelivery, but a crash between the effect and saving the
 step can repeat it. A crash after Ack can leave unused step records.
@@ -181,11 +181,40 @@ the current state again. A successful manual retry stops contributing to
 the skipped count immediately, even when the original grant still needs
 the skip marker to prevent redelivery.
 
+### An event that keeps failing
+
+A failed event parks its stream. Later events of that stream wait in order,
+and the reactor goes on with the others. `Parked` in the status counts the
+parked streams, and `Behind` and `Lag` include their unread events. The gauge
+`urdr.parked` reports the same count per reactor. `urdr parked <name>` and
+the page of the reactor in the console list each stream with the failed
+event, its error and the next retry.
+
+- If an outage or a bug is the cause, repair it. The retries then succeed and
+  the streams catch up. The longest wait is `WithMaxBackoff`. To retry at
+  once, pause and resume the reactor. Raising its handler version does too.
+  A stream that shows no next retry has used up `WithMaxRetries` and needs
+  one of these.
+- If the event can never succeed, skip it with
+  `urdr skip <name> --event <position>`. The stream goes on after it, and the
+  event stays in the skip list.
+- A parked stream has unread events, so deleting it needs
+  [`WithIgnoredSubscribers`](#deleting-a-stream-through-a-cell) with the name
+  of the reactor. The deletion also removes the failure.
+
+When as many streams of a shard are parked as `WithMaxParked` allows (16 by
+default), the shard waits at the next failing event of another stream. The
+other shards go on. An outage of something every event needs soon reaches
+that bound, and keeps the handler from being called for every stream. A lower
+bound stops earlier. A higher one lets more streams fail at a time. Every
+grant on the shard reads its parked streams, so a high bound with many
+parked streams makes delivery on that shard slower.
+
 ### A paused reactor
 
 A Cell stores the pause flag with each shard grant. A pause or resume
 also records the actor and advances one generation marker on shard zero.
-This invalidates existing failures without rewriting any failure payload.
+This makes every existing failure due without rewriting any failure payload.
 The give-up interval starts again at the first failure after resume. The pause and the
 decision to grant work serialize on the same row or key. Workers may
 finish an outstanding batch and acknowledge it. After a crash, an
@@ -298,7 +327,8 @@ Each remaining subscriber still protects its unread events. The exception
 applies to that call alone. It neither advances progress nor removes the
 subscriber, so repeat the choice for each affected stream.
 
-The check compares one position per subscriber on the affected shard.
+The check compares one position per subscriber on the affected shard. A
+subscriber on which the stream is parked also has unread events of it.
 PostgreSQL and memory may scan entries for other shards. A busy shard
 can cause deletion retries as workers advance. Normal appends and
 deliveries do no extra work for this check.
@@ -393,8 +423,8 @@ ahead of its data.
 | `urdr_streams` | Per-stream latest version and update time |
 | `urdr_events` | All events, indexed by `(shard, stream_type, stream_id, version)` and `(shard, seq)` |
 | `urdr_commands` | Command deduplication outcomes and immutable request hashes |
-| `urdr_grants` | Subscriber checkpoints, control generations, failure flags, skip counts and active grants |
-| `urdr_cell_state` | Versioned steps, timers and due indexes, failures, skips, requests and registry |
+| `urdr_grants` | Subscriber checkpoints, control generations, failure flags, counts of parked and skipped entries, retry times and active grants |
+| `urdr_cell_state` | Versioned steps, timers and due indexes, failures, parked streams, skips, requests and registry |
 | `urdr_unique` | Cross-stream claims and the generation of each claim |
 | `urdr_unique_generation` | Current generations, stream-wide invalidations and pending cleanup |
 | `urdr_deleted`, `urdr_snapshots` | Deleted stream tombstones and snapshots |
@@ -505,7 +535,8 @@ failed reaction whose request changed, not as a rejection). A source
 restart after destination commit retries the same identity. HTTP authorization and
 service credentials belong to the configured typed client.
 
-A stalled destination stalls its dependent reactor shard; unrelated cells have
+A stalled destination parks the streams that need it, and stalls a shard of the
+reactor once `WithMaxParked` of its streams are parked. Unrelated cells have
 independent workers. Per-destination queues and circuit breakers
 are not implemented. Do not assume complete failure isolation inside one reactor.
 External read-model updates must be idempotent and commit their consumed position

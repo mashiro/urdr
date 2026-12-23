@@ -89,6 +89,33 @@ func scan(ctx context.Context, c Storage, j int, prefix, after string, limit int
 	return res.GetEntries(), nil
 }
 
+// scanSize is how many entries one scan of many reads.
+const scanSize = 128
+
+// page bounds what one call lists: 100 entries by default, 1000 at most, and
+// about 1 MiB unless the first entry is larger, so that it fits in one message.
+type page struct{ left, size int }
+
+func newPage(limit uint32) *page {
+	if limit == 0 {
+		limit = 100
+	}
+	return &page{left: int(min(limit, 1000))}
+}
+
+// scan returns how many entries to read to fill the page and see one more.
+func (p *page) scan() int { return min(scanSize, p.left+1) }
+
+// add reports whether the page has room for the entry, and takes it.
+func (p *page) add(e *v.StateEntry) bool {
+	size := p.size + len(e.GetKey()) + len(e.GetValue())
+	if p.left == 0 || p.size > 0 && size > 1<<20 {
+		return false
+	}
+	p.left, p.size = p.left-1, size
+	return true
+}
+
 // Walk visits the entries of one prefix in bounded pages.
 func Walk(ctx context.Context, c Storage, j int, prefix string, visit func(*v.StateEntry) error) error {
 	return walk(ctx, c, j, prefix, "", visit)

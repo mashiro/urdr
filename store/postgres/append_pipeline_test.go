@@ -308,19 +308,21 @@ func TestKeyedAppendBoundsDatabaseCalls(t *testing.T) {
 			t.Fatalf("%s: %d records, want %d", step.name, len(records), step.events)
 		}
 		w := step.a.Writes[0]
-		keys := make([]store.EventKey, len(records))
 		for i, r := range records {
 			if r.Version != w.Expected+uint64(i)+1 || r.Case != w.Events[i].Case || r.RecordedAt.IsZero() ||
 				(i > 0 && r.Seq != records[i-1].Seq+1) {
 				t.Errorf("%s: record %d = %+v", step.name, i, r)
 			}
-			keys[i] = r.Key()
+		}
+		var want string
+		if n := len(records); n > 0 {
+			want = records[n-1].Key().String()
 		}
 		o, ok, err := s.Outcome(ctx, step.a.Outcome.Key, 0)
 		if err != nil || !ok {
 			t.Fatalf("%s: outcome = %v, %v", step.name, ok, err)
 		}
-		if want := store.FormatToken(keys...); o.Token != want || o.Command != "x.v1.Do" || o.Streams[0] != step.a.Outcome.Streams[0] {
+		if o.Token != want || o.Command != "x.v1.Do" || o.Streams[0] != step.a.Outcome.Streams[0] {
 			t.Errorf("%s: outcome = %+v, want token %q", step.name, o, want)
 		}
 		var stored int

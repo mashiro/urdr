@@ -17,7 +17,7 @@ import (
 
 // CellReader provides the storage reads used by the application admin server.
 type CellReader interface {
-	cellstate.Storage
+	cellstate.Cell
 	urdrv1connect.CellInspectServiceClient
 	ReadStreamPage(context.Context, *v.ReadStreamPageRequest) (*v.ReadStreamPageResponse, error)
 }
@@ -133,7 +133,7 @@ func (p *Progress) Halt(err error) {
 
 // ReadCellStatus checks due work on both sides of a checkpoint read so
 // settling cannot miss a timer that completed and appended new work.
-func ReadCellStatus(ctx context.Context, c cellstate.Storage, progress func() ([]Progress, error)) (Status, error) {
+func ReadCellStatus(ctx context.Context, c cellstate.Cell, progress func() ([]Progress, error)) (Status, error) {
 	before, err := countShards(c.Shards(), func(j int) (int, error) { return cellstate.Overdue(ctx, c, j, time.Now()) })
 	if err != nil {
 		return Status{}, err
@@ -147,15 +147,16 @@ func ReadCellStatus(ctx context.Context, c cellstate.Storage, progress func() ([
 		if p.Paused || p.Failure.Stopped {
 			continue
 		}
-		f, _, _, err := cellstate.FailureAt(ctx, c, p.Name, "")
-		if connect.CodeOf(err) == connect.CodeFailedPrecondition {
-			continue
-		}
+		res, err := c.ReadFailure(ctx, v.ReadFailureRequest_builder{Subscriber: p.Name, ShardsOnly: p.Parked == 0}.Build())
 		if err != nil {
 			return Status{}, err
 		}
-		p.Failing = f.Position
-		p.Failure = store.Failure{Name: p.Name, Error: f.Error, Since: f.Since, UpdatedAt: f.UpdatedAt}
+		if !res.HasFailure() {
+			continue
+		}
+		f := res.GetFailure()
+		p.Failing = f.GetPosition()
+		p.Failure = store.Failure{Name: p.Name, Error: f.GetError(), Since: time.UnixMicro(f.GetSinceMicros()).UTC(), UpdatedAt: time.UnixMicro(f.GetUpdatedMicros()).UTC()}
 	}
 	after, err := countShards(c.Shards(), func(j int) (int, error) { return cellstate.Overdue(ctx, c, j, time.Now()) })
 	if err != nil {

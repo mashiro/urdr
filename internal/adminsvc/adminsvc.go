@@ -152,6 +152,7 @@ func progressMessages(ps []Progress) []*urdrv1.Progress {
 			Behind:         p.Behind,
 			Lag:            durationpb.New(p.Lag),
 			Skipped:        uint32(p.Skipped),
+			Parked:         uint32(p.Parked),
 			Error:          f.Error,
 			Stopped:        f.Stopped,
 			Failing:        p.Failing,
@@ -170,7 +171,7 @@ func (s *Service) SkipFailedEvent(ctx context.Context, req *urdrv1.SkipFailedEve
 	if err := s.reactor(ctx, req.GetName()); err != nil {
 		return nil, err
 	}
-	_, err := cellstate.SkipFailed(ctx, s.cell, req.GetName(), req.GetPosition(), s.app.Actor(ctx))
+	_, err := s.cell.SkipFailure(ctx, urdrv1.SkipFailureRequest_builder{Subscriber: req.GetName(), Position: req.GetPosition(), Actor: s.app.Actor(ctx)}.Build())
 	return &urdrv1.SkipFailedEventResponse{}, err
 }
 
@@ -206,17 +207,44 @@ func (s *Service) ListSkippedEvents(ctx context.Context, req *urdrv1.ListSkipped
 	var out urdrv1.ListSkippedEventsResponse_builder
 	after := ""
 	for {
-		entries, next, err := cellstate.ListSkipped(ctx, s.cell, req.GetName(), after, 100)
+		page, err := s.cell.ListSkipped(ctx, urdrv1.ListSkippedRequest_builder{Subscriber: req.GetName(), After: after}.Build())
 		if err != nil {
 			return nil, err
 		}
-		for _, sk := range entries {
-			out.Events = append(out.Events, urdrv1.SkippedEvent_builder{Position: sk.Position, Error: sk.Error, RecordedAt: timestamppb.New(sk.RecordedAt)}.Build())
+		for _, sk := range page.GetEvents() {
+			out.Events = append(out.Events, urdrv1.SkippedEvent_builder{Position: sk.GetPosition(), Error: sk.GetError(), RecordedAt: timestamppb.New(time.UnixMicro(sk.GetRecordedMicros()))}.Build())
 		}
-		if next == "" {
+		if after = page.GetNext(); after == "" {
 			return out.Build(), nil
 		}
-		after = next
+	}
+}
+
+// ListParkedStreams implements urdrv1connect.AdminServiceHandler.
+func (s *Service) ListParkedStreams(ctx context.Context, req *urdrv1.ListParkedStreamsRequest) (*urdrv1.ListParkedStreamsResponse, error) {
+	if err := s.reactor(ctx, req.GetName()); err != nil {
+		return nil, err
+	}
+	var out urdrv1.ListParkedStreamsResponse_builder
+	after := ""
+	for {
+		page, err := s.cell.ListParked(ctx, urdrv1.ListParkedRequest_builder{Subscriber: req.GetName(), After: after}.Build())
+		if err != nil {
+			return nil, err
+		}
+		for _, f := range page.GetStreams() {
+			p := urdrv1.ParkedStream_builder{StreamType: f.GetStreamType(), StreamId: f.GetStreamId(), Version: f.GetVersion(), Position: f.GetPosition(), Error: f.GetError(), Failures: f.GetFailures()}
+			if n := f.GetSinceMicros(); n != 0 {
+				p.Since = timestamppb.New(time.UnixMicro(n))
+			}
+			if n := f.GetRetryMicros(); n != 0 {
+				p.RetryAt = timestamppb.New(time.UnixMicro(n))
+			}
+			out.Streams = append(out.Streams, p.Build())
+		}
+		if after = page.GetNext(); after == "" {
+			return out.Build(), nil
+		}
 	}
 }
 
@@ -587,6 +615,7 @@ type Progress struct {
 	Behind         uint64
 	Lag            time.Duration
 	Skipped        int
+	Parked         int
 	Failure        store.Failure
 	Failing        string
 	Paused         bool

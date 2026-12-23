@@ -21,6 +21,7 @@
 //	pause <reactor>                 pauses a reactor in every process, until it is resumed: its events wait
 //	resume <name>                   resumes a paused reactor
 //	skip <name>                     gives up on the event a reactor fails on (at --event, if given), and goes on after it
+//	parked <name>                   lists the streams that wait for a failed event of theirs
 //	skipped <name>                  lists the events a reactor gave up on
 //	retry <name> <position>         applies, or reacts to, a skipped event again
 //	requests [name]                 lists operator requests, newest first, before --before (an id), at most --limit
@@ -40,7 +41,7 @@
 //
 //	--addr url                  the admin server's address; $URDR_ADDR, or http://localhost:9090
 //	--header, -H 'Name: value'  a request header, e.g. credentials for the admin server's interceptor; repeatable; Host sets the host
-//	--json                      prints what status, skipped, requests, scheduled, read, event and state show as JSON, and watch's events as JSON lines
+//	--json                      prints what status, parked, skipped, requests, scheduled, read, event and state show as JSON, and watch's events as JSON lines
 //	--timeout d                 gives up on the command after d (1m by default; 0 never); watch runs until interrupted
 //
 // "urdr help" and "urdr <command> --help" show the usage.
@@ -115,7 +116,7 @@ func (c *cli) command() *ucli.Command {
 				Usage: "the admin server's `url` (or host:port)"},
 			&ucli.StringSliceFlag{Name: "header", Aliases: []string{"H"}, Validator: validHeaders,
 				Usage: "a request header, e.g. credentials, as `'Name: value'`; repeatable; Host sets the request's host"},
-			&ucli.BoolFlag{Name: "json", Destination: &c.json, Usage: "print what status, skipped, requests, scheduled, read, event and state show as JSON, and watch's events as JSON lines"},
+			&ucli.BoolFlag{Name: "json", Destination: &c.json, Usage: "print what status, parked, skipped, requests, scheduled, read, event and state show as JSON, and watch's events as JSON lines"},
 			&ucli.DurationFlag{Name: "timeout", Value: time.Minute, Destination: &c.timeout,
 				Usage: "give up on the command after this `duration`; 0 (or less) never; watch runs until interrupted"},
 		},
@@ -133,6 +134,7 @@ func (c *cli) command() *ucli.Command {
 					&ucli.StringFlag{Name: "event", Usage: "skip only if it fails on this `position`, as status shows it (FAILING)"},
 				},
 			},
+			{Name: "parked", Usage: "lists the streams that wait for a failed event of theirs", Arguments: args("name"), Action: c.parked},
 			{Name: "skipped", Usage: "lists the events a reactor gave up on", Arguments: args("name"), Action: c.skipped},
 			{
 				Name: "retry", Usage: "applies, or reacts to, a skipped event again", Action: c.retry,

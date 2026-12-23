@@ -79,14 +79,12 @@ func (c *Cluster) applyState(r *v.ApplyStateRequest) (*v.ApplyStateResponse, err
 		return nil, err
 	}
 	for name, delta := range changes {
-		if delta.Retried == 0 {
-			continue
-		}
 		k := laneKey{name, int(j)}
 		if c.lanes[k] == nil {
 			c.lanes[k] = &testLane{unstarted: true}
 		}
 		c.lanes[k].retried += delta.Retried
+		c.lanes[k].Lane = delta.Apply(c.lanes[k].Lane)
 	}
 	if c.state[j] == nil {
 		c.state[j] = map[string]*v.StateEntry{}

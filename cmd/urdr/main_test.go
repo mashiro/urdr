@@ -129,6 +129,15 @@ func (f *fakeAdmin) ListSkippedEvents(ctx context.Context, req *urdrv1.ListSkipp
 	}}.Build(), nil
 }
 
+func (f *fakeAdmin) ListParkedStreams(ctx context.Context, req *urdrv1.ListParkedStreamsRequest) (*urdrv1.ListParkedStreamsResponse, error) {
+	f.record(ctx, "ListParkedStreams "+req.GetName())
+	at := time.Date(2026, 10, 18, 1, 2, 3, 0, time.UTC)
+	return urdrv1.ListParkedStreamsResponse_builder{Streams: []*urdrv1.ParkedStream{
+		urdrv1.ParkedStream_builder{StreamType: "account", StreamId: "acc-1", Version: 7, Position: "1:7", Error: "bad amount", Failures: 3, Since: timestamppb.New(at), RetryAt: timestamppb.New(at.Add(time.Second))}.Build(),
+		urdrv1.ParkedStream_builder{StreamType: "account", StreamId: "acc-2", Version: 2}.Build(),
+	}}.Build(), nil
+}
+
 func (f *fakeAdmin) RetrySkippedEvent(ctx context.Context, req *urdrv1.RetrySkippedEventRequest) (*urdrv1.RetrySkippedEventResponse, error) {
 	f.record(ctx, "RetrySkippedEvent "+req.GetName()+" "+req.GetPosition())
 	return urdrv1.RetrySkippedEventResponse_builder{RequestId: 2}.Build(), nil
@@ -275,9 +284,9 @@ func TestStatusPrintsATable(t *testing.T) {
 		t.Fatalf("exit code %d: %s", code, stderr)
 	}
 	want := []string{
-		"KIND NAME EVENTS BEHIND LAG SKIPPED VERSION STATE FAILING ERROR",
-		"reactor mailer 15 0 0s 0 0 - - -",
-		"reactor biller 14 1 1s 0 0 paused - -",
+		"KIND NAME EVENTS BEHIND LAG PARKED SKIPPED VERSION STATE FAILING ERROR",
+		"reactor mailer 15 0 0s 0 0 0 - - -",
+		"reactor biller 14 1 1s 0 0 0 paused - -",
 		"",
 		"scheduled commands overdue: 2",
 	}
@@ -379,6 +388,21 @@ func TestSkippedListsTheEvents(t *testing.T) {
 		t.Fatalf("exit code %d: %s", code, stderr)
 	}
 	want := "POSITION RECORDED_AT ERROR\n1:7 2026-10-18T01:02:03Z bad amount"
+	if got := strings.Join(lines(stdout), "\n"); got != want {
+		t.Errorf("stdout =\n%s\nwant\n%s", got, want)
+	}
+}
+
+func TestParkedListsTheStreams(t *testing.T) {
+	t.Parallel()
+	addr := serve(t, &fakeAdmin{})
+	code, stdout, stderr := urdr(t, "--addr", addr, "parked", "ledger")
+	if code != 0 {
+		t.Fatalf("exit code %d: %s", code, stderr)
+	}
+	want := "TYPE ID VERSION POSITION FAILURES SINCE RETRY_AT ERROR\n" +
+		"account acc-1 7 1:7 3 2026-10-18T01:02:03Z 2026-10-18T01:02:04Z bad amount\n" +
+		"account acc-2 2 - 0 - - -"
 	if got := strings.Join(lines(stdout), "\n"); got != want {
 		t.Errorf("stdout =\n%s\nwant\n%s", got, want)
 	}

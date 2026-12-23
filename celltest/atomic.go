@@ -216,6 +216,7 @@ func CheckAtomicOrder(t *testing.T, c urdr.Cell) {
 		t.Fatal(out, err)
 	}
 	var prev string
+	var ends []string
 	for _, id := range []string{first.ID, second.ID} {
 		res, err := c.ReadHistory(ctx, v.ReadHistoryRequest_builder{StreamType: "cart", StreamId: id}.Build())
 		if err != nil || len(res.GetRecords()) != 2 {
@@ -229,9 +230,11 @@ func CheckAtomicOrder(t *testing.T, c urdr.Cell) {
 			}
 			prev = record.GetPosition()
 		}
+		ends = append(ends, prev)
 	}
-	if prev != out.GetToken() {
-		t.Fatal("same-shard token does not cover the last event")
+	// A subscriber can handle one stream and still fail on the other.
+	if want := strings.Join(ends, ","); out.GetToken() != want {
+		t.Fatalf("token = %q, want the last event of both streams, %q", out.GetToken(), want)
 	}
 	if _, err := commit("stale", 2, 1, 1, 0); connect.CodeOf(err) != connect.CodeAborted {
 		t.Fatal(err)

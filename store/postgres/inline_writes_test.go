@@ -54,9 +54,11 @@ func TestTheOutcomeOfAnAppendToTwoStreamsNamesItsLastSequences(t *testing.T) {
 			if err != nil || len(recs) != c.na+c.nb {
 				t.Fatalf("%d shards, append %d: %v, %v", shards, i, recs, err)
 			}
-			keys := make([]store.EventKey, len(recs))
+			var keys []store.EventKey
 			for j, r := range recs {
-				keys[j] = r.Key()
+				if j == c.na-1 || j == c.na+c.nb-1 {
+					keys = append(keys, r.Key())
+				}
 				want := a
 				if j >= c.na {
 					want = b

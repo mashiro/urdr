@@ -17,6 +17,7 @@ import (
 	"github.com/apple/foundationdb/bindings/go/src/fdb/tuple"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/cellatomic"
+	"github.com/mashiro/urdr/internal/cellstate"
 	"github.com/mashiro/urdr/store"
 	"google.golang.org/protobuf/proto"
 )
@@ -670,7 +671,21 @@ func (g *gateway) passedStamp(ctx context.Context, name, token, local string) (*
 		if e != nil {
 			return nil, gap()
 		}
-		return v.PassedResponse_builder{Passed: bytes.Compare(at.Bytes(), s.Bytes()) >= 0}.Build(), nil
+		passed := bytes.Compare(at.Bytes(), s.Bytes()) >= 0
+		if passed && l.Parked > 0 && rec.HasEvent() {
+			row, err := g.readState(tx, j, []string{cellstate.ParkedKey(name, streamRef(rec))})
+			if err != nil {
+				return nil, err
+			}
+			if row[0].GetVersion() != 0 {
+				parks, err := cellstate.ReadParks(row)
+				if err != nil {
+					return nil, err
+				}
+				passed = !parks.Unread(rec)
+			}
+		}
+		return v.PassedResponse_builder{Passed: passed}.Build(), nil
 	})
 }
 

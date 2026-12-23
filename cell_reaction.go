@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"slices"
+	"strings"
 	"time"
 
 	"connectrpc.com/connect/v2"
@@ -49,26 +50,28 @@ func (c *cause) recordCellStep(ctx context.Context, st store.Step) (store.Step, 
 
 // recoverRetries finishes cleanup interrupted after Ack or a successful
 // manual retry. An unacknowledged retry still suppresses redelivery.
-func (r *Reactor) recoverRetries(ctx context.Context, j int) error {
+func (r *Reactor) recoverRetries(ctx context.Context, shard int32) error {
 	c := r.app.cell
-	return cellstate.Walk(ctx, c, j, cellstate.SkipKey(r.name, ""), func(e *v.StateEntry) error {
-		var sk cellstate.SkipRecord
-		if err := cellstate.Decode(e, &sk); err != nil {
+	after := ""
+	for {
+		page, err := c.ListSkipped(ctx, v.ListSkippedRequest_builder{Subscriber: r.name, After: after, Retried: true, Shard: &shard}.Build())
+		if err != nil {
 			return err
 		}
-		if !sk.Retried {
+		for _, sk := range page.GetEvents() {
+			if err := r.forgetRetry(ctx, sk.GetPosition()); err != nil {
+				return err
+			}
+		}
+		if after = page.GetNext(); after == "" {
 			return nil
 		}
-		ack, err := c.Passed(ctx, v.PassedRequest_builder{Subscriber: r.name, Token: sk.Position}.Build())
-		if err != nil || !ack.GetPassed() {
-			return err
-		}
-		err = cellstate.Apply(ctx, c, j, cellstate.Delete(e.GetKey(), int64(e.GetVersion())))
-		if connect.CodeOf(err) == connect.CodeAborted {
-			return nil
-		}
-		return err
-	})
+	}
+}
+
+func (r *Reactor) forgetRetry(ctx context.Context, pos string) error {
+	_, err := r.app.cell.ForgetRetry(ctx, v.ForgetRetryRequest_builder{Subscriber: r.name, Position: pos}.Build())
+	return err
 }
 
 // recoverSteps finishes cleanup interrupted between a successful Ack and
@@ -83,8 +86,8 @@ func (r *Reactor) recoverSteps(ctx context.Context) error {
 			if err != nil || !ack.GetPassed() {
 				return err
 			}
-			n, err := cellstate.Get(ctx, cell, j, cellstate.SkipKey(r.name, pos), nil)
-			if err != nil || n != 0 {
+			skip, err := cell.ReadSkipped(ctx, v.ReadSkippedRequest_builder{Subscriber: r.name, Position: pos}.Build())
+			if err != nil || skip.HasEvent() {
 				return err
 			}
 			err = cellstate.Apply(ctx, cell, j, cellstate.Delete(e.GetKey(), int64(e.GetVersion())))
@@ -115,19 +118,24 @@ func (r *Reactor) applyCell(ctx context.Context, rec store.Record) (*cause, erro
 	return c, nil
 }
 
-// cellBatch tracks one grant and its durable failure and skip markers.
+// cellBatch runs the handlers on one grant and collects what its
+// acknowledgement reports.
 type cellBatch struct {
-	r          *Reactor
-	cell       Cell
-	shard      int
-	failure    cellstate.Failure
-	version    int64
+	r       *Reactor
+	shard   int
+	records []store.Record
+	// room is how many streams the grant may still park.
+	room int
+	// failure is what the grant retries, or nil.
+	failure    *v.DeliveryFailure
 	generation uint64
-	paused     bool
-	conflict   bool
 	cutoff     time.Time
 	halfway    time.Time
 	forget     []cellCleanup
+	parked     map[store.StreamRef]bool
+	park       []*v.ParkedEvent
+	blocked    *v.ParkedEvent
+	errs       []eventErr
 }
 
 type cellCleanup struct {
@@ -135,32 +143,27 @@ type cellCleanup struct {
 	skipped  bool
 }
 
+// cellProgress is the outcome of a grant. An empty through acknowledges all of
+// it, or nothing with blocked.
 type cellProgress struct {
 	through string
-	retry   bool
 	forget  []cellCleanup
+	park    []*v.ParkedEvent
+	blocked *v.ParkedEvent
+	errs    []eventErr
 }
 
-// prefix includes intervening skips and only cleans up acknowledged work.
-func (b *cellBatch) prefix(records []store.Record, pending store.Record) cellProgress {
-	var done cellProgress
-	for _, rec := range records {
-		if rec.Position() == pending.Position() {
-			break
-		}
-		done.through = rec.Position()
-		for _, step := range b.forget {
-			if step.position == done.through {
-				done.forget = append(done.forget, step)
-			}
-		}
-	}
-	return done
+// eventErr is an event whose handler failed.
+type eventErr struct {
+	rec store.Record
+	err error
 }
 
+// deliverCell handles each event of a grant once. A failure parks its stream
+// and the other streams go on. When no more streams may be parked, the grant
+// ends before the failed event and the shard waits.
 func (r *Reactor) deliverCell(ctx context.Context, records []store.Record, delivery *v.PullDeliveryResponse) (cellProgress, error) {
-	w := workerShard{records[0].Source, records[0].Shard}
-	b := cellBatch{r: r, cell: r.app.cell, shard: int(w.shard)}
+	b := cellBatch{r: r, shard: int(records[0].Shard), records: records, room: int(delivery.GetParkRoom()), parked: map[store.StreamRef]bool{}, failure: delivery.GetFailure(), generation: delivery.GetGeneration()}
 	budget := remoteGrantMaxDuration
 	if age := delivery.GetGrant().GetMaxAgeMillis(); age > 0 && age < budget.Milliseconds() {
 		budget = time.Duration(age) * time.Millisecond
@@ -168,141 +171,65 @@ func (r *Reactor) deliverCell(ctx context.Context, records []store.Record, deliv
 	start := time.Now()
 	b.halfway = start.Add(budget / 2)
 	b.cutoff = start.Add(budget - min(5*time.Second, budget/5))
-	for attempt := 1; ctx.Err() == nil; attempt++ {
-		b.forget = nil
-		b.conflict = false
-		active, err := b.active(ctx, records, delivery)
-		// Retries can cross a pause, a new generation or an operator skip.
-		delivery = nil
-		if err != nil {
-			return cellProgress{}, err
-		}
-		if b.paused {
-			r.setErr(w, nil)
-			if !remoteRetry(ctx, attempt) {
-				return cellProgress{}, ctx.Err()
-			}
-			continue
-		}
-		n, err := b.run(ctx, active)
-		if ctx.Err() != nil {
-			return cellProgress{}, ctx.Err()
-		}
-		if err == nil && b.resolvedFailure(active, n) {
-			clearErr := b.update(ctx, cellstate.Delete(cellstate.Failing(r.name), b.version))
-			b.conflict = connect.CodeOf(clearErr) == connect.CodeAborted
-			if clearErr != nil && !b.conflict {
-				return cellProgress{}, clearErr
-			}
-		}
-		// A pause may invalidate a failure write, but the existing grant
-		// still authorizes acknowledgement of its completed prefix.
-		if n < len(active) {
-			if prefix := b.prefix(records, active[n]); prefix.through != "" {
-				if !b.conflict {
-					prefix.retry = err != nil
-					r.setErr(w, err)
-				}
-				return prefix, nil
-			}
-		}
-		if b.conflict {
-			continue
-		}
-		if err == nil {
-			r.setErr(w, nil)
-			return cellProgress{forget: b.forget}, nil
-		}
-		r.setErr(w, err)
-		if !engine.Sleep(ctx, 100*time.Millisecond<<min(5, attempt-1)) {
-			return cellProgress{}, ctx.Err()
-		}
-	}
-	return cellProgress{}, ctx.Err()
-}
-
-// resolvedFailure leaves failures in the unfinished suffix alone when a
-// time limit splits the grant immediately after a successful retry.
-func (b *cellBatch) resolvedFailure(active []store.Record, completed int) bool {
-	if b.failure.Position == "" {
-		return false
-	}
-	return completed == len(active) || slices.ContainsFunc(active[:completed], func(rec store.Record) bool {
-		return rec.Position() == b.failure.Position
-	})
-}
-
-func (b *cellBatch) active(ctx context.Context, records []store.Record, delivery *v.PullDeliveryResponse) ([]store.Record, error) {
-	if delivery != nil {
-		b.generation = delivery.GetGeneration()
-		if err := b.readFailure(delivery.GetFailure()); err != nil {
-			return nil, err
-		}
-		skipped := delivery.GetSkipped()
-		if len(skipped) == 0 {
-			return records, nil
-		}
-		active := make([]store.Record, 0, len(records))
-		for i, rec := range records {
-			if len(skipped) > 0 && skipped[0] == uint32(i) {
-				b.forget = append(b.forget, cellCleanup{position: rec.Position(), skipped: true})
-				skipped = skipped[1:]
-			} else {
-				active = append(active, rec)
-			}
-		}
-		if len(skipped) != 0 {
-			return nil, connect.NewError(connect.CodeDataLoss, "invalid skip indexes")
-		}
-		return active, nil
-	}
-
-	keys := make([]string, 1, len(records)+1)
-	keys[0] = cellstate.Failing(b.r.name)
-	for _, rec := range records {
-		keys = append(keys, cellstate.SkipKey(b.r.name, rec.Position()))
-	}
-	res, err := b.cell.GetState(ctx, v.GetStateRequest_builder{Shard: int32(b.shard), Keys: keys, Subscriber: b.r.name}.Build())
+	active, err := b.active(delivery)
 	if err != nil {
-		return nil, err
+		return cellProgress{}, err
 	}
-	entries := res.GetEntries()
-	if len(entries) != len(keys) {
-		return nil, connect.NewError(connect.CodeDataLoss, "incomplete grant state")
+	n, err := b.run(ctx, active)
+	if ctx.Err() != nil {
+		return cellProgress{}, ctx.Err()
 	}
-	if res.GetHandlerVersion() != b.r.version {
-		return nil, cellstate.Superseded()
+	if err != nil {
+		return cellProgress{}, err
 	}
-	b.generation = res.GetGeneration()
-	b.paused = res.GetPaused()
-	if err := b.readFailure(entries[0]); err != nil {
-		return nil, err
+	done := cellProgress{forget: b.forget, park: b.park, blocked: b.blocked, errs: b.errs}
+	at := func(pos string) int {
+		return slices.IndexFunc(records, func(rec store.Record) bool { return rec.Position() == pos })
 	}
-	active := make([]store.Record, 0, len(records))
-	for i, rec := range records {
-		if entries[i+1].GetVersion() == 0 {
-			active = append(active, rec)
-		} else {
-			b.forget = append(b.forget, cellCleanup{position: rec.Position(), skipped: true})
+	// A parked stream comes back with the events after the failed one, and
+	// with their skips.
+	done.forget = slices.DeleteFunc(done.forget, func(c cellCleanup) bool {
+		return slices.ContainsFunc(b.park, func(p *v.ParkedEvent) bool {
+			i, failed := at(c.position), at(p.GetPosition())
+			return i > failed && records[i].Stream == records[failed].Stream
+		})
+	})
+	if n < len(active) {
+		// Include the skipped events before the next one.
+		for _, rec := range records {
+			if rec.Position() == active[n].Position() {
+				break
+			}
+			done.through = rec.Position()
 		}
+		done.forget = slices.DeleteFunc(done.forget, func(c cellCleanup) bool { return at(c.position) > at(done.through) })
+	}
+	return done, nil
+}
+
+// active leaves out the events that were skipped before.
+func (b *cellBatch) active(delivery *v.PullDeliveryResponse) ([]store.Record, error) {
+	skipped := delivery.GetSkipped()
+	if len(skipped) == 0 {
+		return b.records, nil
+	}
+	active := make([]store.Record, 0, len(b.records))
+	for i, rec := range b.records {
+		if len(skipped) > 0 && skipped[0] == uint32(i) {
+			b.forget = append(b.forget, cellCleanup{position: rec.Position(), skipped: true})
+			skipped = skipped[1:]
+		} else {
+			active = append(active, rec)
+		}
+	}
+	if len(skipped) != 0 {
+		return nil, connect.NewError(connect.CodeDataLoss, "invalid skip indexes")
 	}
 	return active, nil
 }
 
-func (b *cellBatch) readFailure(e *v.StateEntry) error {
-	b.version = int64(e.GetVersion())
-	b.failure = cellstate.Failure{}
-	if b.version != 0 {
-		if err := cellstate.Decode(e, &b.failure); err != nil {
-			return err
-		}
-		if b.failure.Generation != b.generation {
-			b.failure = cellstate.Failure{}
-		}
-	}
-	return nil
-}
-
+// run returns how many events the grant is done with. The others were not
+// tried, except the blocked one.
 func (b *cellBatch) run(ctx context.Context, records []store.Record) (int, error) {
 	if len(records) == 0 {
 		return 0, nil
@@ -310,47 +237,56 @@ func (b *cellBatch) run(ctx context.Context, records []store.Record) (int, error
 	start := 0
 	if b.r.relay != nil || b.r.batch != nil {
 		n, err := b.r.runRemoteBatch(ctx, records)
-		if err == nil || ctx.Err() != nil || n < 0 || n >= len(records) {
+		if err == nil || ctx.Err() != nil {
 			return len(records), err
 		}
-		if b.r.giveUpAfter == 0 && !errors.As(err, new(skipError)) {
-			return n, b.failed(ctx, records[n], err)
+		start = max(0, n)
+		// A relay and a batch of one have tried this event alone. The events of
+		// another failed batch follow one by one to find the one at fault.
+		alone := b.r.relay != nil || len(records) == 1
+		if !alone {
+			slog.WarnContext(ctx, "urdr: a batch failed; handling its events one at a time", "reactor", b.r.name, "events", len(records), "err", err)
 		}
-		start = n
+		if alone && start < len(records) {
+			if blocked, err := b.failed(ctx, records[start], err); blocked || err != nil {
+				return start, err
+			}
+			start++
+		}
 	}
 	// Give the first event the full lease. Once a prefix can be acknowledged,
 	// leave time to commit it even when the next handler blocks.
 	work := ctx
 	for i := start; i < len(records); i++ {
+		rec := records[i]
+		if b.parked[rec.Stream] || len(b.r.handlers[rec.Stream.Type]) == 0 {
+			continue
+		}
 		// A long call can ignore cancellation even after many quick calls.
 		// Leave at least half the budget for each additional event.
 		if i > 0 && !time.Now().Before(b.halfway) {
 			return i, nil
 		}
-		if i == max(start, 1) {
+		if i > 0 && work == ctx {
 			var cancel context.CancelFunc
 			work, cancel = context.WithDeadline(ctx, b.cutoff)
 			defer cancel()
 		}
 		if work.Err() != nil {
-			return i, ctx.Err()
-		}
-		rec := records[i]
-		if len(b.r.handlers[rec.Stream.Type]) == 0 {
-			continue
+			return i, nil
 		}
 		c, err := b.r.applyCell(work, rec)
 		if err != nil {
 			if work.Err() != nil {
-				return i, ctx.Err()
+				return i, nil
 			}
-			if err := b.failed(ctx, rec, err); err != nil {
+			if blocked, err := b.failed(ctx, rec, err); blocked || err != nil {
 				return i, err
 			}
 			continue
 		}
 		if c.skipped != "" {
-			if err := b.skip(ctx, rec.Position(), c.skipped); err != nil {
+			if _, err := b.skip(ctx, rec, c.skipped, ""); err != nil {
 				return i, err
 			}
 		} else if c.stepped() {
@@ -360,76 +296,60 @@ func (b *cellBatch) run(ctx context.Context, records []store.Record) (int, error
 	return len(records), nil
 }
 
-func (b *cellBatch) update(ctx context.Context, changes ...*v.StateChange) error {
-	_, err := b.cell.ApplyState(ctx, v.ApplyStateRequest_builder{Shard: int32(b.shard), Subscriber: b.r.name, Generation: &b.generation, Changes: changes}.Build())
-	return err
-}
-
-func (b *cellBatch) failed(ctx context.Context, rec store.Record, cause error) error {
-	now := time.Now().UTC()
+// failed parks the stream of a failed event, gives up on the event, or reports
+// that the shard has to wait for it.
+func (b *cellBatch) failed(ctx context.Context, rec store.Record, cause error) (blocked bool, err error) {
 	pos := rec.Position()
-
-	ctx, end := b.r.app.telemetry.start(ctx, "urdr.report "+b.r.name, positionAttr(rec.Position()))
-	if b.failure.Position != pos {
-		b.failure = cellstate.Failure{Position: pos, Since: now, Generation: b.generation}
+	if errors.As(cause, new(skipError)) {
+		_, err := b.skip(ctx, rec, cause.Error(), "")
+		return false, err
 	}
-	b.failure.Error = cause.Error()
-	b.failure.UpdatedAt = now
-	if d := b.r.giveUpAfter; d > 0 && now.Sub(b.failure.Since) >= d {
-		err := b.skip(ctx, pos, cause.Error(), cellstate.Instant(b.shard, store.RequestSkipFailed, b.r.name, pos, giveUpActor))
-		end(err)
-		return err
+	if d := b.r.giveUpAfter; d > 0 && b.failure.GetPosition() == pos && time.Since(time.UnixMicro(b.failure.GetSinceMicros())) >= d {
+		skipped, err := b.skip(ctx, rec, cause.Error(), giveUpActor)
+		if skipped || err != nil {
+			return false, err
+		}
 	}
-	err := b.update(ctx, cellstate.Put(cellstate.Failing(b.r.name), b.failure, b.version))
-	if connect.CodeOf(err) == connect.CodeAborted {
-		b.conflict = true
-		end(nil)
-	} else {
-		end(err)
+	b.errs = append(b.errs, eventErr{rec, cause})
+	event := v.ParkedEvent_builder{Position: pos, Error: errorText(cause.Error())}.Build()
+	if len(b.park) >= b.room {
+		b.blocked = event
+		return true, nil
 	}
-	if err != nil {
-		return err
-	}
-	return cause
+	b.parked[rec.Stream] = true
+	b.park = append(b.park, event)
+	return false, nil
 }
 
-func (b *cellBatch) skip(ctx context.Context, pos, message string, audit ...*v.StateChange) error {
-	sk := cellstate.Skipped{Position: pos, Error: message, RecordedAt: time.Now().UTC()}
-	changes := append(audit, cellstate.Put(cellstate.SkipKey(b.r.name, pos), sk, 0))
-	clear := b.version != 0 && b.failure.Position == pos
-	if clear {
-		changes = append(changes, cellstate.Delete(cellstate.Failing(b.r.name), b.version))
+// errorText bounds an error message to what every Cell can store.
+func errorText(text string) string {
+	const limit = 4096
+	if len(text) > limit {
+		text = text[:limit]
 	}
-	// An explicit Skip completes work already granted, even if paused, but
-	// not after a handover: the newer handlers may take the event.
-	var err error
-	if !clear && len(audit) == 0 {
-		err = cellstate.ApplyAt(ctx, b.cell, b.shard, b.r.name, b.r.version, changes...)
-	} else {
-		err = b.update(ctx, changes...)
+	return strings.ToValidUTF8(text, "")
+}
+
+// skip gives up on an event. With an actor it is urdr that gives up, and it
+// does not after a pause. It reports whether the event is skipped.
+func (b *cellBatch) skip(ctx context.Context, rec store.Record, message, actor string) (bool, error) {
+	pos := rec.Position()
+	req := v.SkipEventRequest_builder{Subscriber: b.r.name, Position: pos, Error: errorText(message), HandlerVersion: b.r.version, Actor: actor}
+	if actor != "" {
+		req.Generation = &b.generation
 	}
-	if err != nil {
-		b.conflict = connect.CodeOf(err) == connect.CodeAborted
-		return err
+	if _, err := b.r.app.cell.SkipEvent(ctx, req.Build()); err != nil {
+		if actor != "" && connect.CodeOf(err) == connect.CodeAborted {
+			return false, nil
+		}
+		return false, err
 	}
 	b.forget = append(b.forget, cellCleanup{position: pos, skipped: true})
-	if clear {
-		b.version = 0
-		b.failure = cellstate.Failure{}
-	}
-	return nil
+	return true, nil
 }
 
 func (r *Reactor) skipCell(ctx context.Context, pos string) error {
-	cell := r.app.cell
-	ps, err := cell.SubscriberProgress(ctx, []string{r.name})
-	if err != nil {
-		return err
-	}
-	if len(ps) != 1 || ps[0].Paused {
-		return connect.NewError(connect.CodeFailedPrecondition, "subscriber is paused")
-	}
-	_, err = cellstate.SkipFailed(ctx, cell, r.name, pos, ActorFrom(ctx))
+	_, err := r.app.cell.SkipFailure(ctx, v.SkipFailureRequest_builder{Subscriber: r.name, Position: pos, Actor: ActorFrom(ctx)}.Build())
 	return err
 }
 
@@ -460,11 +380,7 @@ func (r *Reactor) retryCell(ctx context.Context, pos string) error {
 	if err != nil {
 		return err
 	}
-	ack, err := cell.Passed(ctx, v.PassedRequest_builder{Subscriber: r.name, Token: pos}.Build())
-	if err != nil || !ack.GetPassed() {
-		return err
-	}
-	return cellstate.ForgetRetry(ctx, cell, r.name, pos)
+	return r.forgetRetry(ctx, pos)
 }
 
 func (a *App) runCellTimers(ctx context.Context) {

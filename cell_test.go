@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -54,11 +55,9 @@ func (c *grantReads) GetState(ctx context.Context, r *v.GetStateRequest) (*v.Get
 	return c.Cell.GetState(ctx, r)
 }
 
-func (c *grantReads) ScanState(ctx context.Context, r *v.ScanStateRequest) (*v.ScanStateResponse, error) {
-	if r.GetPrefix() == cellstate.SkipKey("items", "") {
-		c.skipScans.Add(1)
-	}
-	return c.Cell.ScanState(ctx, r)
+func (c *grantReads) ListSkipped(ctx context.Context, r *v.ListSkippedRequest) (*v.ListSkippedResponse, error) {
+	c.skipScans.Add(1)
+	return c.Cell.ListSkipped(ctx, r)
 }
 
 func TestMemoryCell(t *testing.T) {
@@ -266,7 +265,7 @@ func cellReactions(t *testing.T, c urdr.Cell) {
 			return rej
 		}
 		if !retry.Load() {
-			return urdr.Skip(errors.New("later"))
+			return urdr.Skip(errors.New("later\xff" + strings.Repeat("x", 5000)))
 		}
 		return nil
 	})
@@ -284,6 +283,10 @@ func cellReactions(t *testing.T, c urdr.Cell) {
 	skipped, next, err := r.Skipped(ctx, "", 1)
 	if err != nil || len(skipped) != 1 || next != "" || skipped[0].Position != out.Token {
 		t.Fatal(skipped, next, err)
+	}
+	// Every Cell can store and send the error.
+	if text := skipped[0].Error; !strings.HasPrefix(text, "laterx") || len(text) > 4096 {
+		t.Fatalf("error of %d bytes: %q", len(text), text)
 	}
 	retry.Store(true)
 	if err := r.Retry(ctx, out.Token); err != nil {
@@ -401,8 +404,8 @@ func testPauseGeneration(t *testing.T, c urdr.Cell, message string) {
 		if err != nil || state.GetGeneration() != uint64(i+1) || state.GetPaused() != paused || state.GetEntries()[0].GetVersion() != 1 {
 			t.Fatal("pause rewrote failure or missed generation", err)
 		}
-		if _, _, _, err := cellstate.FailureAt(ctx, c, sub, ""); connect.CodeOf(err) != connect.CodeFailedPrecondition {
-			t.Fatal("old failure still active", err)
+		if f, err := c.ReadFailure(ctx, v.ReadFailureRequest_builder{Subscriber: sub}.Build()); err != nil || f.HasFailure() {
+			t.Fatal("old failure still active", f, err)
 		}
 	}
 	ops, err := cellstate.Requests(ctx, c, store.RequestFilter{Name: sub})

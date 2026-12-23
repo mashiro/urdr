@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"context"
+	"time"
 
 	"connectrpc.com/connect/v2"
 	"github.com/jackc/pgx/v5"
@@ -101,6 +102,14 @@ func (c *cell) ApplyState(ctx context.Context, r *v.ApplyStateRequest) (*v.Apply
 	return &v.ApplyStateResponse{}, nil
 }
 
+// instant is null for the zero time.
+func instant(t time.Time) *time.Time {
+	if t.IsZero() {
+		return nil
+	}
+	return &t
+}
+
 func applyStateTx(ctx context.Context, tx pgx.Tx, r *v.ApplyStateRequest) error {
 	j, keys := r.GetShard(), cellstate.Keys(r)
 	if name := r.GetSubscriber(); name != "" {
@@ -130,8 +139,10 @@ func applyStateTx(ctx context.Context, tx pgx.Tx, r *v.ApplyStateRequest) error 
 	// concurrent grant must serialize with every manual skip and failure.
 	for name, delta := range changes {
 		batch.Queue(seedLane, name)
-		batch.Queue(`UPDATE urdr_grants SET failed=coalesce($3,failed),skips=skips+$4,retried=retried+$5
- WHERE name=$1 AND shard=$2`, name, j, delta.Failed, delta.Skips, delta.Retried)
+		batch.Queue(`UPDATE urdr_grants SET failed=coalesce($3,failed),skips=skips+$4,retried=retried+$5,
+ blocked_until=CASE WHEN $3 IS NULL THEN blocked_until ELSE $6 END,
+ parked=parked+$7,retry_at=CASE WHEN parked+$7>0 THEN least(retry_at,$8) END
+ WHERE name=$1 AND shard=$2`, name, j, delta.Failed, delta.Skips, delta.Retried, instant(delta.BlockedUntil), delta.Parked, instant(delta.RetryAt))
 	}
 	for _, k := range keys {
 		if e := next[k]; e == nil {

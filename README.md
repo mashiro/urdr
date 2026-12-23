@@ -49,8 +49,10 @@ You can also pass a Cell directly to `urdr.New` or connect over HTTP.
   (`EventService.Subscribe`) using an opaque shard-vector `cursor` (with
   optional `shards` filtering), or receive them via Kafka (`publish/kafka`)
   or Redis Streams (`publish/redis`).
-- **Operations**: retrying or skipping failed deliveries,
-  pausing/resuming reactors, per-shard lag metrics, an admin service with
+- **Failed deliveries**: an event that keeps failing holds back its own
+  stream, not the other streams of its shard, up to a limit. It is retried
+  until it succeeds or is skipped.
+- **Operations**: pausing/resuming reactors, per-shard lag metrics, an admin service with
   a web console (embedded or standalone against a Cell), the `urdr`
   CLI, gRPC reflection, snapshots, stream history and deletion, and
   OpenTelemetry via the `otel` extension.

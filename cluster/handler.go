@@ -11,6 +11,7 @@ import (
 	"github.com/mashiro/urdr"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/durationpb"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
@@ -40,10 +41,12 @@ type storageService struct{ urdr.Cell }
 // Ack restores the grant ID sent separately for prefix acknowledgements.
 func (s storageService) Ack(ctx context.Context, req *v.AckRequest) (*v.AckResponse, error) {
 	if id := req.GetPrefixGrantId(); id != "" {
-		if req.GetGrantId() != "" || req.GetThroughPosition() == "" {
-			return nil, connect.NewError(connect.CodeInvalidArgument, "invalid prefix acknowledgement")
+		if req.GetGrantId() != "" || req.GetThroughPosition() == "" && len(req.GetPark()) == 0 && !req.HasBlocked() {
+			return nil, connect.NewError(connect.CodeInvalidArgument, "invalid partial acknowledgement")
 		}
-		req = v.AckRequest_builder{Subscriber: req.GetSubscriber(), GrantId: id, ThroughPosition: req.GetThroughPosition()}.Build()
+		req = proto.CloneOf(req)
+		req.SetGrantId(id)
+		req.SetPrefixGrantId("")
 	}
 	return s.Cell.Ack(ctx, req)
 }
@@ -51,7 +54,7 @@ func (s storageService) Ack(ctx context.Context, req *v.AckRequest) (*v.AckRespo
 type infoService struct{ cell urdr.Cell }
 
 func (s infoService) DescribeCell(context.Context, *v.DescribeCellRequest) (*v.DescribeCellResponse, error) {
-	return v.DescribeCellResponse_builder{Positions: s.cell.PositionInfo(), SupportsAckPrefix: true}.Build(), nil
+	return v.DescribeCellResponse_builder{Positions: s.cell.PositionInfo(), SupportsAckPrefix: true, SupportsParkedStreams: true}.Build(), nil
 }
 
 func (s infoService) ReadSubscriberProgress(ctx context.Context, req *v.ReadSubscriberProgressRequest) (*v.ReadSubscriberProgressResponse, error) {
@@ -61,7 +64,7 @@ func (s infoService) ReadSubscriberProgress(ctx context.Context, req *v.ReadSubs
 	}
 	out := make([]*v.SubscriberProgress, len(ps))
 	for i, p := range ps {
-		pr := v.Progress_builder{Name: p.Name, TotalEvents: p.TotalEvents, Behind: p.Behind, Lag: durationpb.New(p.Lag), Skipped: uint32(p.Skipped), Stopped: p.Stopped, Failing: p.Failing, Paused: p.Paused, HandlerVersion: p.HandlerVersion}.Build()
+		pr := v.Progress_builder{Name: p.Name, TotalEvents: p.TotalEvents, Behind: p.Behind, Lag: durationpb.New(p.Lag), Skipped: uint32(p.Skipped), Parked: uint32(p.Parked), Stopped: p.Stopped, Failing: p.Failing, Paused: p.Paused, HandlerVersion: p.HandlerVersion}.Build()
 		if !p.Since.IsZero() {
 			pr.SetSince(timestamppb.New(p.Since))
 		}

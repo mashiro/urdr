@@ -16,6 +16,11 @@ Grants-late Fenced
 Grants-normal pass
 Grants-pause Fenced
 Grants-release Fenced
+Parking-held Ordered
+Parking-mark Covered
+Parking-normal pass
+Parking-overlap Covered
+Parking-wait Covered
 Stamps-blind Atomic
 Stamps-normal pass
 Stamps-reset Ordered

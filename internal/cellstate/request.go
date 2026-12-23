@@ -158,17 +158,16 @@ func Requests(ctx context.Context, c Storage, f store.RequestFilter) ([]Operatio
 func (op Operation) pending() string { return fmt.Sprintf("pending/%020d", op.ID) }
 
 // EnqueueRetry submits work for a running process with the named reactor.
-func EnqueueRetry(ctx context.Context, c Storage, name, pos, actor string) (uint64, error) {
+func EnqueueRetry(ctx context.Context, c Cell, name, pos, actor string) (uint64, error) {
 	j, err := c.ShardOf(pos)
 	if err != nil {
 		return 0, err
 	}
-	var sk SkipRecord
-	n, err := Get(ctx, c, j, SkipKey(name, pos), &sk)
+	res, err := c.ReadSkipped(ctx, v.ReadSkippedRequest_builder{Subscriber: name, Position: pos}.Build())
 	if err != nil {
 		return 0, err
 	}
-	if n == 0 || sk.Retried {
+	if !res.HasEvent() || res.GetEvent().GetRetried() {
 		return 0, connect.Errorf(connect.CodeNotFound, "%s did not skip event %s", name, pos)
 	}
 	op := operation(j, store.RequestRetry, name, pos, actor)
