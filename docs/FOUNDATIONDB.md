@@ -142,11 +142,11 @@ It does not scan the failure records. A stale worker cannot restore a
 previous generation's failure.
 
 The subscriber lane also holds the control generation, a failure flag
-and counts of skipped and retried entries. Failure and skip writes update
+and the count of skipped entries. Failure and skip writes update
 the lane in the same transaction. An ordinary grant uses the lane it
 already reads with conflict tracking. It reads the failure key only if
 the flag is set and checks skip keys only when the lane has skips.
-Progress reads the counts from those same lanes.
+Progress reads the count from those same lanes.
 
 Each parked stream has one entry under the subscriber's failure key, with the
 first unread version, the failure and the next retry. The lane holds their
@@ -156,8 +156,8 @@ the lane covers both. A retry reads the events of its stream through the
 stream index, not by scanning the shard. Progress reads the entries only of
 shards with parked streams.
 
-Each gateway watches one wake counter per idle queue and shard. Changes
-to a due or pending index advance its counter in the same transaction.
+Each gateway watches one wake counter per shard without due timers. Changes
+to the due index advance the counter in the same transaction.
 A watch error, a changed counter or the earliest deadline triggers another
 read. A shard's timer poller holds a three-second lease while work is ready.
 Standbys recheck the lease on expiry. Conditional claims still protect each

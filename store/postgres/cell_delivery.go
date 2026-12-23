@@ -316,7 +316,7 @@ func (c *cell) passedOne(ctx context.Context, r *v.PassedRequest) (*v.PassedResp
 }
 
 func (c *cell) SubscriberProgress(ctx context.Context, names []string) ([]urdr.Progress, error) {
-	rows, err := c.db.pool.Query(ctx, `SELECT n.name,sum(s.seq)::bigint,sum(s.seq-coalesce(g.checkpoint,0))::bigint,coalesce(bool_or(g.paused),false),min(e.recorded_at),coalesce(sum(g.skips-g.retried),0)::bigint,coalesce(max(g.handler_version),0),coalesce(sum(g.parked),0)::bigint
+	rows, err := c.db.pool.Query(ctx, `SELECT n.name,sum(s.seq)::bigint,sum(s.seq-coalesce(g.checkpoint,0))::bigint,coalesce(bool_or(g.paused),false),min(e.recorded_at),coalesce(sum(g.skips),0)::bigint,coalesce(max(g.handler_version),0),coalesce(sum(g.parked),0)::bigint
  FROM unnest($1::text[]) WITH ORDINALITY n(name,i) CROSS JOIN urdr_shards s
  LEFT JOIN urdr_grants g ON g.name=n.name AND g.shard=s.shard
  LEFT JOIN urdr_events e ON e.shard=s.shard AND e.seq=coalesce(g.checkpoint,0)+1
@@ -439,7 +439,7 @@ func (c *cell) StartSubscriber(ctx context.Context, r *v.StartSubscriberRequest)
 	// A pause can create lanes before the first start. Only that start
 	// may pick a checkpoint, even when two workers start concurrently.
 	const start = `WITH existing AS (
- SELECT shard,unstarted,retried,handler_version FROM urdr_grants WHERE name=$1
+ SELECT shard,unstarted,handler_version FROM urdr_grants WHERE name=$1
 ), seeded AS (
  INSERT INTO urdr_grants(name,shard,checkpoint)
  SELECT $1,s.shard,CASE WHEN $2 THEN s.seq ELSE coalesce(
@@ -448,12 +448,11 @@ func (c *cell) StartSubscriber(ctx context.Context, r *v.StartSubscriberRequest)
  ORDER BY s.shard ON CONFLICT(name,shard) DO UPDATE
  SET checkpoint=excluded.checkpoint,unstarted=false WHERE urdr_grants.unstarted
 )
-SELECT coalesce(max(handler_version),0),array_agg(shard::int4 ORDER BY shard) FILTER (WHERE retried>0) FROM existing`
+SELECT coalesce(max(handler_version),0) FROM existing`
 	var current uint64
-	var retried []int32
 	var err error
 	if from == "" {
-		err = c.db.pool.QueryRow(ctx, start, name, r.GetFromNow(), from).Scan(&current, &retried)
+		err = c.db.pool.QueryRow(ctx, start, name, r.GetFromNow(), from).Scan(&current)
 	} else {
 		// Check the source and copy its position from one snapshot.
 		err = c.db.runTx(ctx, func(tx pgx.Tx) error {
@@ -471,7 +470,7 @@ SELECT coalesce(max(handler_version),0),array_agg(shard::int4 ORDER BY shard) FI
 			if err != nil {
 				return err
 			}
-			if err := tx.QueryRow(ctx, start, name, false, from).Scan(&current, &retried); err != nil {
+			if err := tx.QueryRow(ctx, start, name, false, from).Scan(&current); err != nil {
 				return err
 			}
 			for _, j := range shards {
@@ -498,7 +497,7 @@ SELECT coalesce(max(handler_version),0),array_agg(shard::int4 ORDER BY shard) FI
 			return nil, err
 		}
 	}
-	return v.StartSubscriberResponse_builder{RetriedShards: retried, HandlerVersion: current}.Build(), nil
+	return v.StartSubscriberResponse_builder{HandlerVersion: current}.Build(), nil
 }
 
 func (c *cell) SetHandlerVersion(ctx context.Context, r *v.SetHandlerVersionRequest) (*v.SetHandlerVersionResponse, error) {

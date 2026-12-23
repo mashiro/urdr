@@ -353,7 +353,7 @@ func (r *randomCalls) start() randomOp {
 	msg := req.Build()
 	return randomOp{"start " + msg.String(), func(ctx context.Context, c *comparedCell) string {
 		out, err := c.StartSubscriber(ctx, msg)
-		return fmt.Sprint(resultCode(err), out.GetRetriedShards(), out.GetHandlerVersion())
+		return fmt.Sprint(resultCode(err), out.GetHandlerVersion())
 	}}
 }
 
@@ -392,7 +392,7 @@ func (r *randomCalls) deleteStream() randomOp {
 
 // changeState writes what a reactor and an operator keep for a delivery.
 func (r *randomCalls) changeState() randomOp {
-	subscriber, at, kind := pick(r.Rand, randomSubscribers...), r.IntN(1000), r.IntN(4)
+	subscriber, at, kind := pick(r.Rand, randomSubscribers...), r.IntN(1000), r.IntN(3)
 	expected, generation := int64(r.IntN(3)-1), r.Uint64N(3)
 	remove, fenced := r.oneIn(4), r.oneIn(2)
 	return randomOp{fmt.Sprint("state of ", subscriber, " at ", at, " kind ", kind, " expected ", expected, " remove ", remove, " fenced ", fenced, " by ", generation), func(ctx context.Context, c *comparedCell) string {
@@ -404,11 +404,11 @@ func (r *randomCalls) changeState() randomOp {
 		var key string
 		var value any
 		switch kind {
-		case 0, 1:
-			key, value = cellstate.SkipKey(subscriber, position), cellstate.SkipRecord{Skipped: cellstate.Skipped{Position: position, Error: "e"}, Retried: kind == 1}
-		case 2:
+		case 0:
+			key, value = cellstate.SkipKey(subscriber, position), cellstate.Skipped{Position: position, Error: "e"}
+		case 1:
 			key, value = cellstate.Failing(subscriber), cellstate.Failure{Position: position, Error: "f", Generation: generation}
-		case 3:
+		case 2:
 			key, value = cellstate.StepPrefix(subscriber, position)+"one", "x"
 		}
 		change := cellstate.Put(key, value, expected)

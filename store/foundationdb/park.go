@@ -273,35 +273,3 @@ func (c *client) ListSkipped(ctx context.Context, r *v.ListSkippedRequest) (*v.L
 	}
 	return cellstate.ListSkipped(ctx, c, r)
 }
-
-// ReadSkipped looks up one skipped event.
-func (c *client) ReadSkipped(ctx context.Context, r *v.ReadSkippedRequest) (*v.ReadSkippedResponse, error) {
-	if !valid(r.GetSubscriber()) {
-		return nil, invalid()
-	}
-	return cellstate.ReadSkipped(ctx, c, r)
-}
-
-// ClaimRetry claims a skipped event for a retry.
-func (c *client) ClaimRetry(ctx context.Context, r *v.ClaimRetryRequest) (*v.ClaimRetryResponse, error) {
-	if !valid(r.GetSubscriber()) {
-		return nil, invalid()
-	}
-	return cellstate.ClaimRetry(ctx, c, r)
-}
-
-// FinishRetry ends a claimed retry.
-func (c *client) FinishRetry(ctx context.Context, r *v.FinishRetryRequest) (*v.FinishRetryResponse, error) {
-	if !valid(r.GetSubscriber()) {
-		return nil, invalid()
-	}
-	return cellstate.FinishRetry(ctx, c, r)
-}
-
-// ForgetRetry removes an event whose retry succeeded.
-func (c *client) ForgetRetry(ctx context.Context, r *v.ForgetRetryRequest) (*v.ForgetRetryResponse, error) {
-	if !valid(r.GetSubscriber()) {
-		return nil, invalid()
-	}
-	return cellstate.ForgetRetry(ctx, c, r)
-}

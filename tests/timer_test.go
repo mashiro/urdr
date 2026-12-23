@@ -5,7 +5,6 @@ import (
 	"errors"
 	"net/http/httptest"
 	"slices"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -227,78 +226,6 @@ func anotherProcess(f *fixture) *fixture {
 			urdr.WithCommandID((*testv1.DepositRequest).GetCommandId, (*testv1.DepositRequest).SetCommandId)),
 		withdraw: urdr.NewCommand(accounts, (*testv1.WithdrawRequest).GetAccountId, Account.Withdraw,
 			urdr.WithCommandID((*testv1.WithdrawRequest).GetCommandId, (*testv1.WithdrawRequest).SetCommandId)),
-	}
-}
-
-// Reacting again to the event that set a timer, once the timer was
-// canceled or sent its command, sets it no more: here by retrying the
-// events, which the reaction skipped after setting the timers, and which
-// it now reacts to by canceling another timer first.
-func TestReactingAgainDoesNotSetATimerAgain(t *testing.T) {
-	t.Parallel()
-	ctx := awaitCtx(t)
-	f := newFixture(t)
-	var retrying atomic.Bool
-	var reactions atomic.Int32
-	r := urdr.NewReactor(f.app, "reminder")
-	urdr.React(r, f.accounts, func(ctx context.Context, re urdr.Reaction[*testv1.AccountEvent]) error {
-		if re.Event.GetDeposited().GetAmount() != 5 {
-			if re.Event.WhichEvent() == testv1.AccountEvent_Withdrawn_case {
-				return f.deposit.Cancel(ctx, re, "remind/"+re.ID)
-			}
-			return nil
-		}
-		if retrying.Load() {
-			// Changed since: another timer is changed first.
-			if err := f.deposit.Cancel(ctx, re, "other"); err != nil {
-				return err
-			}
-		}
-		id, at := "remind/"+re.ID, time.Now().Add(time.Hour)
-		if re.ID == "ran" {
-			id, at = "now", time.Now()
-		}
-		err := f.deposit.Schedule(ctx, re, id, at, depositReq(re.ID, 1))
-		reactions.Add(1)
-		if err != nil || retrying.Load() {
-			return err
-		}
-		return urdr.Skip(errors.New("later"))
-	})
-	f.migrate(t)
-	stop := runContext(ctx, t, f.app)
-	canceled := depositsToA(t, f, 5)
-	withdrawn, err := f.withdraw.Execute(ctx, withdrawReq("a", 1))
-	if err != nil {
-		t.Fatal(err)
-	}
-	sent, err := f.deposit.Execute(ctx, depositReq("ran", 5))
-	if err != nil {
-		t.Fatal(err)
-	}
-	eventually(t, "one timer is canceled and the other sends its command", func() bool {
-		return scheduled(t, f) == 0 && f.balance(t, "ran") == 6
-	})
-	// A timer can send its command before its reaction records the skip.
-	for _, tok := range []string{withdrawn.Token, sent.Token} {
-		if err := r.Await(ctx, tok); err != nil {
-			t.Fatal(err)
-		}
-	}
-	// Stopped, so that a timer set again would stay to be seen.
-	stop()
-
-	retrying.Store(true)
-	for _, tok := range []string{canceled.Token, sent.Token} {
-		if err := r.Retry(ctx, tok); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if n := reactions.Load(); n != 4 {
-		t.Errorf("reactions = %d, want each event's twice", n)
-	}
-	if got := scheduled(t, f); got != 0 {
-		t.Errorf("scheduled = %d, want neither timer set again", got)
 	}
 }
 

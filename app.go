@@ -143,11 +143,6 @@ func (a *App) seed(ctx context.Context, start func(context.Context, string, ...a
 		if started.GetHandlerVersion() < r.version {
 			return connect.NewError(connect.CodeFailedPrecondition, "upgrade the Cell server to support handler versions")
 		}
-		for _, j := range started.GetRetriedShards() {
-			if err := r.recoverRetries(ctx, j); err != nil {
-				return err
-			}
-		}
 	}
 	return nil
 }

@@ -1,7 +1,6 @@
 package urdr_test
 
 import (
-	"context"
 	"fmt"
 	"testing"
 
@@ -135,16 +134,9 @@ func grantControl(t *testing.T, c urdr.Cell) {
 			}
 		}
 		checkCount(1)
-		if err := cellstate.Retry(ctx, c, sub, 0, pos, func(context.Context) error { return nil }); err != nil {
-			t.Fatal(err)
-		}
-		checkCount(0)
 		if _, err := c.Ack(ctx, v.AckRequest_builder{Subscriber: sub, GrantId: d.GetGrant().GetGrantId()}.Build()); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := c.ForgetRetry(ctx, v.ForgetRetryRequest_builder{Subscriber: sub, Position: pos}.Build()); err != nil {
-			t.Fatal(err)
-		}
-		checkCount(0)
+		checkCount(1)
 	}
 }

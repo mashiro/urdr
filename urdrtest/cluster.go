@@ -88,7 +88,6 @@ type testGrant struct {
 }
 
 type testLane struct {
-	retried   int
 	unstarted bool
 	paused    bool
 	ack       uint64
@@ -658,15 +657,9 @@ func (c *Cluster) SubscriberProgress(ctx context.Context, subscribers []string) 
 		var lag time.Duration
 		paused := false
 		for j := range c.shards {
-			for k, e := range c.state[int32(j)] {
+			for k := range c.state[int32(j)] {
 				if strings.HasPrefix(k, prefix) {
-					var sk cellstate.SkipRecord
-					if err := cellstate.Decode(e, &sk); err != nil {
-						return nil, err
-					}
-					if !sk.Retried {
-						skipped++
-					}
+					skipped++
 				}
 			}
 			var checkpoint uint64
@@ -749,9 +742,6 @@ func (c *Cluster) StartSubscriber(ctx context.Context, r *v1.StartSubscriberRequ
 					return nil, err
 				}
 			}
-		}
-		if l.retried > 0 {
-			out.RetriedShards = append(out.RetriedShards, int32(j))
 		}
 	}
 	if r.GetHandlerVersion() > c.handlerVersion(sub) {

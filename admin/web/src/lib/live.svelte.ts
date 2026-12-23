@@ -1,6 +1,6 @@
 // live keeps what every page shows of the application up to date: its
 // status, polled while the tab is visible, and what it registered.
-import { type Application, type GetStatusResponse, type Progress, type Request } from '#gen/urdr/v1/admin_pb.js';
+import { type Application, type GetStatusResponse, type Progress } from '#gen/urdr/v1/admin_pb.js';
 import { admin } from './api.js';
 
 // every is how often the status is polled, and slowest how far the
@@ -15,8 +15,6 @@ class Live {
 	status = $state.raw<GetStatusResponse>();
 	app = $state.raw<Application>();
 	readableTypes = $derived(this.app?.streamTypes.filter((t) => t.readable) ?? []);
-	// The requests pending or running.
-	active = $state.raw<Request[]>([]);
 	// Why the last poll failed, and when the next one is.
 	error = $state.raw<unknown>();
 	retryAt = $state<number>();
@@ -68,17 +66,15 @@ class Live {
 		const readApp = this.#appWanted || Date.now() - this.#appRead >= appEvery;
 		this.#appWanted = false;
 		try {
-			const [status, app, requests] = await Promise.all([
+			const [status, app] = await Promise.all([
 				admin.getStatus({}),
-				readApp ? admin.getApplication({}) : undefined,
-				admin.listRequests({ open: true })
+				readApp ? admin.getApplication({}) : undefined
 			]);
 			this.status = status;
 			if (app) {
 				this.app = app.application;
 				this.#appRead = Date.now();
 			}
-			this.active = requests.requests;
 			this.error = undefined;
 			this.retryAt = undefined;
 			this.updated = Date.now();

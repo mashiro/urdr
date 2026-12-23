@@ -47,15 +47,8 @@ const (
 	// AdminServiceListParkedStreamsProcedure is the procedure name of the AdminService's
 	// ListParkedStreams RPC.
 	AdminServiceListParkedStreamsProcedure = "/urdr.v1.AdminService/ListParkedStreams"
-	// AdminServiceRetrySkippedEventProcedure is the procedure name of the AdminService's
-	// RetrySkippedEvent RPC.
-	AdminServiceRetrySkippedEventProcedure = "/urdr.v1.AdminService/RetrySkippedEvent"
 	// AdminServiceListRequestsProcedure is the procedure name of the AdminService's ListRequests RPC.
 	AdminServiceListRequestsProcedure = "/urdr.v1.AdminService/ListRequests"
-	// AdminServiceGetRequestProcedure is the procedure name of the AdminService's GetRequest RPC.
-	AdminServiceGetRequestProcedure = "/urdr.v1.AdminService/GetRequest"
-	// AdminServiceCancelRequestProcedure is the procedure name of the AdminService's CancelRequest RPC.
-	AdminServiceCancelRequestProcedure = "/urdr.v1.AdminService/CancelRequest"
 	// AdminServiceListStreamsProcedure is the procedure name of the AdminService's ListStreams RPC.
 	AdminServiceListStreamsProcedure = "/urdr.v1.AdminService/ListStreams"
 	// AdminServiceReadStreamProcedure is the procedure name of the AdminService's ReadStream RPC.
@@ -139,32 +132,11 @@ var (
 			Procedure:  AdminServiceListParkedStreamsProcedure,
 		}
 	})
-	adminServiceRetrySkippedEventSpec = sync.OnceValue(func() connect.Spec {
-		return connect.Spec{
-			StreamType: connect.StreamTypeUnary,
-			Schema:     v1.File_urdr_v1_admin_proto.Services().ByName("AdminService").Methods().ByName("RetrySkippedEvent"),
-			Procedure:  AdminServiceRetrySkippedEventProcedure,
-		}
-	})
 	adminServiceListRequestsSpec = sync.OnceValue(func() connect.Spec {
 		return connect.Spec{
 			StreamType: connect.StreamTypeUnary,
 			Schema:     v1.File_urdr_v1_admin_proto.Services().ByName("AdminService").Methods().ByName("ListRequests"),
 			Procedure:  AdminServiceListRequestsProcedure,
-		}
-	})
-	adminServiceGetRequestSpec = sync.OnceValue(func() connect.Spec {
-		return connect.Spec{
-			StreamType: connect.StreamTypeUnary,
-			Schema:     v1.File_urdr_v1_admin_proto.Services().ByName("AdminService").Methods().ByName("GetRequest"),
-			Procedure:  AdminServiceGetRequestProcedure,
-		}
-	})
-	adminServiceCancelRequestSpec = sync.OnceValue(func() connect.Spec {
-		return connect.Spec{
-			StreamType: connect.StreamTypeUnary,
-			Schema:     v1.File_urdr_v1_admin_proto.Services().ByName("AdminService").Methods().ByName("CancelRequest"),
-			Procedure:  AdminServiceCancelRequestProcedure,
 		}
 	})
 	adminServiceListStreamsSpec = sync.OnceValue(func() connect.Spec {
@@ -242,16 +214,8 @@ type AdminServiceClient interface {
 	// The streams that wait for a reactor to handle a failed event of theirs,
 	// while it goes on with the others.
 	ListParkedStreams(context.Context, *v1.ListParkedStreamsRequest) (*v1.ListParkedStreamsResponse, error)
-	// Requests that a skipped event be applied, or reacted to, again, by a
-	// process running the reactor.
-	RetrySkippedEvent(context.Context, *v1.RetrySkippedEventRequest) (*v1.RetrySkippedEventResponse, error)
-	// The requests RetrySkippedEvent made, and the
-	// resumes, skips, pauses and unschedules done, newest first.
+	// What operators did to the reactors and scheduled commands, newest first.
 	ListRequests(context.Context, *v1.ListRequestsRequest) (*v1.ListRequestsResponse, error)
-	// A request, by its id.
-	GetRequest(context.Context, *v1.GetRequestRequest) (*v1.GetRequestResponse, error)
-	// Cancels a request no process runs yet.
-	CancelRequest(context.Context, *v1.CancelRequestRequest) (*v1.CancelRequestResponse, error)
 	// The streams of a type that have events, in storage order.
 	ListStreams(context.Context, *v1.ListStreamsRequest) (*v1.ListStreamsResponse, error)
 	// A page of a stream's events.
@@ -323,16 +287,8 @@ type AdminServiceHandler interface {
 	// The streams that wait for a reactor to handle a failed event of theirs,
 	// while it goes on with the others.
 	ListParkedStreams(context.Context, *v1.ListParkedStreamsRequest) (*v1.ListParkedStreamsResponse, error)
-	// Requests that a skipped event be applied, or reacted to, again, by a
-	// process running the reactor.
-	RetrySkippedEvent(context.Context, *v1.RetrySkippedEventRequest) (*v1.RetrySkippedEventResponse, error)
-	// The requests RetrySkippedEvent made, and the
-	// resumes, skips, pauses and unschedules done, newest first.
+	// What operators did to the reactors and scheduled commands, newest first.
 	ListRequests(context.Context, *v1.ListRequestsRequest) (*v1.ListRequestsResponse, error)
-	// A request, by its id.
-	GetRequest(context.Context, *v1.GetRequestRequest) (*v1.GetRequestResponse, error)
-	// Cancels a request no process runs yet.
-	CancelRequest(context.Context, *v1.CancelRequestRequest) (*v1.CancelRequestResponse, error)
 	// The streams of a type that have events, in storage order.
 	ListStreams(context.Context, *v1.ListStreamsRequest) (*v1.ListStreamsResponse, error)
 	// A page of a stream's events.
@@ -367,10 +323,7 @@ func RegisterAdminServiceHandler(server *connect.Server, svc AdminServiceHandler
 		connect.Method{Spec: adminServiceSetReactorHandlerVersionSpec(), Handler: adapter.setReactorHandlerVersion},
 		connect.Method{Spec: adminServiceListSkippedEventsSpec(), Handler: adapter.listSkippedEvents},
 		connect.Method{Spec: adminServiceListParkedStreamsSpec(), Handler: adapter.listParkedStreams},
-		connect.Method{Spec: adminServiceRetrySkippedEventSpec(), Handler: adapter.retrySkippedEvent},
 		connect.Method{Spec: adminServiceListRequestsSpec(), Handler: adapter.listRequests},
-		connect.Method{Spec: adminServiceGetRequestSpec(), Handler: adapter.getRequest},
-		connect.Method{Spec: adminServiceCancelRequestSpec(), Handler: adapter.cancelRequest},
 		connect.Method{Spec: adminServiceListStreamsSpec(), Handler: adapter.listStreams},
 		connect.Method{Spec: adminServiceReadStreamSpec(), Handler: adapter.readStream},
 		connect.Method{Spec: adminServiceGetEventSpec(), Handler: adapter.getEvent},
@@ -435,20 +388,8 @@ func (UnimplementedAdminServiceHandler) ListParkedStreams(context.Context, *v1.L
 	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.AdminService.ListParkedStreams is not implemented")
 }
 
-func (UnimplementedAdminServiceHandler) RetrySkippedEvent(context.Context, *v1.RetrySkippedEventRequest) (*v1.RetrySkippedEventResponse, error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.AdminService.RetrySkippedEvent is not implemented")
-}
-
 func (UnimplementedAdminServiceHandler) ListRequests(context.Context, *v1.ListRequestsRequest) (*v1.ListRequestsResponse, error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.AdminService.ListRequests is not implemented")
-}
-
-func (UnimplementedAdminServiceHandler) GetRequest(context.Context, *v1.GetRequestRequest) (*v1.GetRequestResponse, error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.AdminService.GetRequest is not implemented")
-}
-
-func (UnimplementedAdminServiceHandler) CancelRequest(context.Context, *v1.CancelRequestRequest) (*v1.CancelRequestResponse, error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.AdminService.CancelRequest is not implemented")
 }
 
 func (UnimplementedAdminServiceHandler) ListStreams(context.Context, *v1.ListStreamsRequest) (*v1.ListStreamsResponse, error) {
@@ -555,33 +496,9 @@ func (c *adminServiceClient) ListParkedStreams(ctx context.Context, req *v1.List
 	return &res, nil
 }
 
-func (c *adminServiceClient) RetrySkippedEvent(ctx context.Context, req *v1.RetrySkippedEventRequest) (*v1.RetrySkippedEventResponse, error) {
-	var res v1.RetrySkippedEventResponse
-	if err := c.client.CallUnary(ctx, adminServiceRetrySkippedEventSpec(), req, &res); err != nil {
-		return nil, err
-	}
-	return &res, nil
-}
-
 func (c *adminServiceClient) ListRequests(ctx context.Context, req *v1.ListRequestsRequest) (*v1.ListRequestsResponse, error) {
 	var res v1.ListRequestsResponse
 	if err := c.client.CallUnary(ctx, adminServiceListRequestsSpec(), req, &res); err != nil {
-		return nil, err
-	}
-	return &res, nil
-}
-
-func (c *adminServiceClient) GetRequest(ctx context.Context, req *v1.GetRequestRequest) (*v1.GetRequestResponse, error) {
-	var res v1.GetRequestResponse
-	if err := c.client.CallUnary(ctx, adminServiceGetRequestSpec(), req, &res); err != nil {
-		return nil, err
-	}
-	return &res, nil
-}
-
-func (c *adminServiceClient) CancelRequest(ctx context.Context, req *v1.CancelRequestRequest) (*v1.CancelRequestResponse, error) {
-	var res v1.CancelRequestResponse
-	if err := c.client.CallUnary(ctx, adminServiceCancelRequestSpec(), req, &res); err != nil {
 		return nil, err
 	}
 	return &res, nil
@@ -753,48 +670,12 @@ func (h adminServiceHandler) listParkedStreams(ctx context.Context, _ connect.Sp
 	return stream.Send(res)
 }
 
-func (h adminServiceHandler) retrySkippedEvent(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
-	var req v1.RetrySkippedEventRequest
-	if err := stream.Receive(&req); err != nil {
-		return err
-	}
-	res, err := h.svc.RetrySkippedEvent(ctx, &req)
-	if err != nil {
-		return err
-	}
-	return stream.Send(res)
-}
-
 func (h adminServiceHandler) listRequests(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
 	var req v1.ListRequestsRequest
 	if err := stream.Receive(&req); err != nil {
 		return err
 	}
 	res, err := h.svc.ListRequests(ctx, &req)
-	if err != nil {
-		return err
-	}
-	return stream.Send(res)
-}
-
-func (h adminServiceHandler) getRequest(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
-	var req v1.GetRequestRequest
-	if err := stream.Receive(&req); err != nil {
-		return err
-	}
-	res, err := h.svc.GetRequest(ctx, &req)
-	if err != nil {
-		return err
-	}
-	return stream.Send(res)
-}
-
-func (h adminServiceHandler) cancelRequest(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
-	var req v1.CancelRequestRequest
-	if err := stream.Receive(&req); err != nil {
-		return err
-	}
-	res, err := h.svc.CancelRequest(ctx, &req)
 	if err != nil {
 		return err
 	}

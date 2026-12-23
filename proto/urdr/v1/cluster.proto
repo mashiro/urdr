@@ -223,22 +223,8 @@ service CellSubscribersService {
   // changes nothing, when the event is skipped already, unless the subscriber
   // is at another handler version.
   rpc SkipEvent(SkipEventRequest) returns (SkipEventResponse);
-  // ListSkipped pages through the skipped events of every shard. A page can
-  // be empty although more follow.
+  // ListSkipped pages through the skipped events of every shard.
   rpc ListSkipped(ListSkippedRequest) returns (ListSkippedResponse);
-  // ReadSkipped looks up one event.
-  rpc ReadSkipped(ReadSkippedRequest) returns (ReadSkippedResponse);
-  // ClaimRetry lets one caller at a time handle a skipped event again, and
-  // renews its claim. NotFound when the event is not skipped or a retry has
-  // succeeded. Aborted when a claim to renew is lost.
-  rpc ClaimRetry(ClaimRetryRequest) returns (ClaimRetryResponse);
-  // FinishRetry gives up the claim. Aborted when it was lost. Repeating the
-  // call succeeds.
-  rpc FinishRetry(FinishRetryRequest) returns (FinishRetryResponse);
-  // ForgetRetry removes an event whose retry succeeded, once the subscriber
-  // has passed it. Until then it keeps the event from being delivered again.
-  // It changes nothing for any other event.
-  rpc ForgetRetry(ForgetRetryRequest) returns (ForgetRetryResponse);
 }
 
 // DeliveryFailure is an event whose handler keeps failing. It stops its shard
@@ -301,8 +287,8 @@ message DeliverySkip {
   string position = 1;
   string error = 2;
   int64 recorded_micros = 3;
-  // A retry succeeded. The event stays until ForgetRetry.
-  bool retried = 4;
+  reserved 4;
+  reserved "retried";
 }
 
 message SkipEventRequest {
@@ -327,55 +313,14 @@ message ListSkippedRequest {
   string after = 2;
   // Zero uses 100. A page has at most 1000 and can end early at a byte limit.
   uint32 limit = 3;
-  // List the events whose retry succeeded instead of the others.
-  bool retried = 4;
-  // List this shard only.
-  optional int32 shard = 5;
+  reserved 4, 5;
+  reserved "retried", "shard";
 }
 message ListSkippedResponse {
   repeated DeliverySkip events = 1;
   // Empty on the last page.
   string next = 2;
 }
-
-message ReadSkippedRequest {
-  string subscriber = 1;
-  string position = 2;
-}
-message ReadSkippedResponse {
-  // Unset when the event is not skipped.
-  DeliverySkip event = 1;
-}
-
-message ClaimRetryRequest {
-  string subscriber = 1;
-  string position = 2;
-  // FailedPrecondition when the subscriber is at another version.
-  uint64 handler_version = 3;
-  // The claim to renew. Empty asks for a new one.
-  string claim = 4;
-}
-message ClaimRetryResponse {
-  // Opaque. Another caller can take over a minute after the last renewal.
-  // Empty while another caller has the claim.
-  string claim = 1;
-}
-
-message FinishRetryRequest {
-  string subscriber = 1;
-  string position = 2;
-  uint64 handler_version = 3;
-  string claim = 4;
-  // Otherwise the event stays skipped and can be claimed again.
-  bool succeeded = 5;
-}
-message FinishRetryResponse {}
-
-message ForgetRetryRequest {
-  string subscriber = 1;
-  string position = 2;
-}
-message ForgetRetryResponse {}
 
 message PullDeliveryRequest {
   string subscriber = 1;
@@ -392,7 +337,7 @@ message PullDeliveryResponse {
   // The failure this grant retries, on the shard or on a parked stream. Unset
   // when it was skipped or belongs to an earlier generation.
   DeliveryFailure failure = 7;
-  // Zero-based indexes in grant.records, including retried skips until Ack.
+  // Zero-based indexes in grant.records.
   repeated uint32 skipped = 4;
   // The subscriber is at another handler version. The grant is empty.
   bool superseded = 5;
@@ -416,8 +361,8 @@ message StartSubscriberRequest {
   uint64 handler_version = 3;
 }
 message StartSubscriberResponse {
-  // Only these shards may hold events for ForgetRetry.
-  repeated int32 retried_shards = 1;
+  reserved 1;
+  reserved "retried_shards";
   // The current version after this call.
   uint64 handler_version = 2;
 }

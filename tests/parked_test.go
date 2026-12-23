@@ -12,7 +12,6 @@ import (
 
 	"github.com/mashiro/urdr"
 	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
-	"github.com/mashiro/urdr/internal/cellstate"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
 	"github.com/mashiro/urdr/urdrtest"
 )
@@ -219,12 +218,6 @@ func TestMaxRetriesLeavesTheStreamToAnOperator(t *testing.T) {
 	if got := m.got("bad"); got != "[2]" {
 		t.Errorf("reactions = %v, want only the later event", got)
 	}
-	if err := mail.Retry(ctx, stuck); err != nil {
-		t.Fatal(err)
-	}
-	if got := m.got("bad"); got != "[2 1]" {
-		t.Errorf("reactions = %v after Retry", got)
-	}
 }
 
 func TestMaxBackoffBoundsTheWait(t *testing.T) {
@@ -285,9 +278,9 @@ func TestDeletingAParkedStream(t *testing.T) {
 	}
 }
 
-// An operator's retry handled the second event. It stays marked until the
-// parked stream has passed it.
-func TestAParkedStreamKeepsWhatWasRetriedByHand(t *testing.T) {
+// The second event is skipped while its stream waits for the first. It stays
+// skipped until the parked stream has passed it.
+func TestAParkedStreamKeepsTheSkipsOfLaterEvents(t *testing.T) {
 	t.Parallel()
 	f := newSingleShardFixture(t)
 	m := newMoodyReactor("bad")
@@ -299,11 +292,8 @@ func TestAParkedStreamKeepsWhatWasRetriedByHand(t *testing.T) {
 	if _, err := f.cell.SkipEvent(t.Context(), urdrv1.SkipEventRequest_builder{Subscriber: "mail", Position: pos}.Build()); err != nil {
 		t.Fatal(err)
 	}
-	if err := cellstate.Retry(t.Context(), f.cell, "mail", 0, pos, func(context.Context) error { return nil }); err != nil {
-		t.Fatal(err)
-	}
 	run(t, f.app)
-	eventually(t, "the event is retried", func() bool { return m.tried("bad") >= 3 })
+	eventually(t, "the first event is retried", func() bool { return m.tried("bad") >= 3 })
 	m.mend("bad")
 	urdrtest.Settle(t, f.app)
 	if got := m.got("bad"); got != "[1]" {

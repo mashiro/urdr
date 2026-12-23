@@ -248,18 +248,6 @@ func (s *Service) ListParkedStreams(ctx context.Context, req *urdrv1.ListParkedS
 	}
 }
 
-// RetrySkippedEvent implements urdrv1connect.AdminServiceHandler.
-func (s *Service) RetrySkippedEvent(ctx context.Context, req *urdrv1.RetrySkippedEventRequest) (*urdrv1.RetrySkippedEventResponse, error) {
-	if err := s.reactor(ctx, req.GetName()); err != nil {
-		return nil, err
-	}
-	id, err := cellstate.EnqueueRetry(ctx, s.cell, req.GetName(), req.GetPosition(), s.app.Actor(ctx))
-	if err != nil {
-		return nil, err
-	}
-	return urdrv1.RetrySkippedEventResponse_builder{RequestId: id}.Build(), nil
-}
-
 // reactor checks that the application has the reactor.
 func (s *Service) reactor(ctx context.Context, name string) error {
 	app, err := s.app.Application(ctx)
@@ -281,7 +269,7 @@ func (s *Service) ListRequests(ctx context.Context, req *urdrv1.ListRequestsRequ
 	if limit == 0 {
 		limit = defaultRequests
 	}
-	filter := store.RequestFilter{Name: req.GetName(), Before: req.GetBefore(), Limit: limit, Open: req.GetOpen()}
+	filter := store.RequestFilter{Name: req.GetName(), Before: req.GetBefore(), Limit: limit}
 
 	ops, err := cellstate.Requests(ctx, s.cell, filter)
 	if err != nil {
@@ -289,23 +277,9 @@ func (s *Service) ListRequests(ctx context.Context, req *urdrv1.ListRequestsRequ
 	}
 	var out urdrv1.ListRequestsResponse_builder
 	for _, op := range ops {
-		out.Requests = append(out.Requests, operationMessage(op))
+		out.Requests = append(out.Requests, requestMessage(op))
 	}
 	return out.Build(), nil
-}
-
-// GetRequest implements urdrv1connect.AdminServiceHandler.
-func (s *Service) GetRequest(ctx context.Context, req *urdrv1.GetRequestRequest) (*urdrv1.GetRequestResponse, error) {
-	op, _, err := cellstate.Request(ctx, s.cell, req.GetId())
-	if err != nil {
-		return nil, err
-	}
-	return urdrv1.GetRequestResponse_builder{Request: operationMessage(op)}.Build(), nil
-}
-
-// CancelRequest implements urdrv1connect.AdminServiceHandler.
-func (s *Service) CancelRequest(ctx context.Context, req *urdrv1.CancelRequestRequest) (*urdrv1.CancelRequestResponse, error) {
-	return &urdrv1.CancelRequestResponse{}, cellstate.CancelRequest(ctx, s.cell, req.GetId())
 }
 
 // defaultSchedules is how many scheduled commands ListScheduledCommands
@@ -374,48 +348,24 @@ func (s *Service) CancelScheduledCommand(ctx context.Context, req *urdrv1.Cancel
 	return &urdrv1.CancelScheduledCommandResponse{}, nil
 }
 
-var (
-	requestKinds = map[store.RequestKind]urdrv1.RequestKind{
-		store.RequestRebuild:        urdrv1.RequestKind_REQUEST_KIND_REBUILD,
-		store.RequestRetry:          urdrv1.RequestKind_REQUEST_KIND_RETRY,
-		store.RequestResume:         urdrv1.RequestKind_REQUEST_KIND_RESUME,
-		store.RequestSkipFailed:     urdrv1.RequestKind_REQUEST_KIND_SKIP_FAILED,
-		store.RequestUnschedule:     urdrv1.RequestKind_REQUEST_KIND_UNSCHEDULE,
-		store.RequestPause:          urdrv1.RequestKind_REQUEST_KIND_PAUSE,
-		store.RequestHandlerVersion: urdrv1.RequestKind_REQUEST_KIND_HANDLER_VERSION,
-	}
-	requestStates = map[store.RequestState]urdrv1.RequestState{
-		store.RequestPending:   urdrv1.RequestState_REQUEST_STATE_PENDING,
-		store.RequestRunning:   urdrv1.RequestState_REQUEST_STATE_RUNNING,
-		store.RequestSucceeded: urdrv1.RequestState_REQUEST_STATE_SUCCEEDED,
-		store.RequestFailed:    urdrv1.RequestState_REQUEST_STATE_FAILED,
-		store.RequestCanceled:  urdrv1.RequestState_REQUEST_STATE_CANCELED,
-		store.RequestExpired:   urdrv1.RequestState_REQUEST_STATE_EXPIRED,
-	}
-)
-
-func operationMessage(op cellstate.Operation) *urdrv1.Request {
-	m := requestMessage("", op.Request)
-	m.SetPosition(op.Position)
-	return m
+var requestKinds = map[store.RequestKind]urdrv1.RequestKind{
+	store.RequestResume:         urdrv1.RequestKind_REQUEST_KIND_RESUME,
+	store.RequestSkipFailed:     urdrv1.RequestKind_REQUEST_KIND_SKIP_FAILED,
+	store.RequestUnschedule:     urdrv1.RequestKind_REQUEST_KIND_UNSCHEDULE,
+	store.RequestPause:          urdrv1.RequestKind_REQUEST_KIND_PAUSE,
+	store.RequestHandlerVersion: urdrv1.RequestKind_REQUEST_KIND_HANDLER_VERSION,
 }
 
-func requestMessage(source string, r store.Request) *urdrv1.Request {
-	b := urdrv1.Request_builder{
+func requestMessage(r store.Request) *urdrv1.Request {
+	return urdrv1.Request_builder{
 		Id:             r.ID,
 		Kind:           requestKinds[r.Kind],
 		Name:           r.Name,
-		Position:       store.ScopePosition(source, r.Key.String()),
+		Position:       r.Position,
 		Actor:          r.Actor,
-		State:          requestStates[r.State],
-		Error:          r.Error,
 		RequestedAt:    timestamppb.New(r.RequestedAt),
 		HandlerVersion: r.HandlerVersion,
-	}
-	if !r.FinishedAt.IsZero() {
-		b.FinishedAt = timestamppb.New(r.FinishedAt)
-	}
-	return b.Build()
+	}.Build()
 }
 
 // defaultPage limits stream listings and history reads when the caller omits a limit.

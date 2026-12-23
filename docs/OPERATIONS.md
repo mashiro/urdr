@@ -143,16 +143,10 @@ be reused on redelivery, but a crash between the effect and saving the
 step can repeat it. A crash after Ack can leave unused step records.
 When a reactor with individual handlers starts, it scans its steps in
 the background, one shard at a time. It removes a step only after
-confirming that the checkpoint passed the event and no skip marker
-remains. A retired reactor or an interrupted scan can leave records
+confirming that the checkpoint passed the event. A retired reactor or an interrupted scan can leave records
 until the reactor runs again or the stream is deleted.
-The skip list holds events for operator retry. A pending retry is claimed
-for one minute and renewed while running. A later worker can reclaim it
-after expiry. A crash after Ack can also leave a successful retry marker.
-During `Migrate` or `Run`, `StartSubscriber` reports the shards with such
-markers. The App scans skips only on those shards and removes a marker
-only if the retry succeeded and the checkpoint passed that event.
-A retired reactor can retain markers until it starts again.
+A skip marker keeps the event from being delivered again. It stays after
+the checkpoint has passed the event, as the entry in the skip list.
 
 Timers and their due indexes share a shard chosen by the timer name.
 Every new name costs a persistent record. Canceling or firing removes
@@ -177,9 +171,7 @@ database with its original application. There is no automatic conversion.
 A grant and the worker state used for its first delivery share a commit.
 An operator change committed first is visible in that grant. A worker
 that already holds a grant can finish its current attempt. Retries read
-the current state again. A successful manual retry stops contributing to
-the skipped count immediately, even when the original grant still needs
-the skip marker to prevent redelivery.
+the current state again.
 
 ### An event that keeps failing
 
@@ -197,7 +189,11 @@ event, its error and the next retry.
   one of these.
 - If the event can never succeed, skip it with
   `urdr skip <name> --event <position>`. The stream goes on after it, and the
-  event stays in the skip list.
+  event stays in the skip list. The reactor never handles it again.
+- If a skipped event was needed after all, make up for it with something new.
+  Run a command that does what the reaction would have done. To repair a read
+  model, [replay the stream type](API.md#application-owned-read-models)
+  into it, or start a reactor with a new name from the beginning.
 - A parked stream has unread events, so deleting it needs
   [`WithIgnoredSubscribers`](#deleting-a-stream-through-a-cell) with the name
   of the reactor. The deletion also removes the failure.
@@ -287,9 +283,8 @@ repeats events until it stops. `r.IdempotencyKey` is the same in both
 reactors. Steps, commands sent and `Delivery.EffectKey` are not, so make a
 handler that relies on them idempotent before moving it.
 
-Retry the skipped events of `notifier` that the handler needs before the
-move. They stay with `notifier`, and a retry afterwards runs only the
-handlers it has left.
+Events that `notifier` skipped stay skipped. The new reactor starts after
+them.
 
 `Migrate` fails with `FailedPrecondition` if the named reactor has never
 started and the log has events. The order of events between the two
@@ -333,8 +328,8 @@ PostgreSQL and memory may scan entries for other shards. A busy shard
 can cause deletion retries as workers advance. Normal appends and
 deliveries do no extra work for this check.
 
-Retrying a skipped event after deletion clears the skip without calling
-its handler. Command outcomes retain their normal expiration policy.
+Skipped events of the stream stay in the skip list. Command outcomes
+retain their normal expiration policy.
 
 FoundationDB hides the stream and releases claims before cleaning up
 the log. If a timeout interrupts a deletion, repeat it with the same
@@ -370,7 +365,7 @@ Reactors and relays deliver events **at least once**. Use:
   `(reactor, position, step_name)` so a partial failure does not repeat
   earlier steps.
 
-When inspecting, skipping or retrying an event, copy the complete position
+When inspecting or skipping an event, copy the complete position
 from status or the skipped list. A position from another source is rejected.
 
 ## 4. Backing up and restoring

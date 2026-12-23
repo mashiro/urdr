@@ -9,7 +9,6 @@ import (
 	"sync"
 	"testing"
 
-	"connectrpc.com/connect/v2"
 	"google.golang.org/protobuf/proto"
 
 	"github.com/mashiro/urdr"
@@ -399,16 +398,6 @@ func TestARelaySkipsTheEventItsPublisherRefuses(t *testing.T) {
 	if err != nil || len(skipped) != 1 || skipped[0].Position != unlucky {
 		t.Fatalf("skipped = %+v (err %v), want the refused event", skipped, err)
 	}
-
-	// Retried once the broker takes it.
-	b.refusing(nil)
-	if err := relay.Retry(ctx, unlucky); err != nil {
-		t.Fatal(err)
-	}
-	if got := ids(b.messages()); got[len(got)-1] != unlucky {
-		t.Errorf("the broker took %v, want the retried event last", got)
-	}
-	wantCode(t, relay.Retry(ctx, unlucky), connect.CodeNotFound)
 }
 
 func TestRunWithoutARelayPublishesNothing(t *testing.T) {

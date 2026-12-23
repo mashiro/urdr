@@ -128,55 +128,6 @@ func (c *cli) unschedule(ctx context.Context, cmd *ucli.Command) error {
 	return err
 }
 
-func (c *cli) retry(ctx context.Context, cmd *ucli.Command) error {
-	res, err := c.admin().RetrySkippedEvent(ctx, urdrv1.RetrySkippedEventRequest_builder{
-		Name:     cmd.StringArg("name"),
-		Position: cmd.StringArg("position"),
-	}.Build())
-	if err != nil {
-		return err
-	}
-	return c.await(ctx, cmd, res.GetRequestId())
-}
-
-// pollEvery is how often await asks how a request is.
-const pollEvery = 200 * time.Millisecond
-
-// await waits until the request finished, and fails unless it succeeded;
-// with --no-wait, it prints the request's id instead.
-func (c *cli) await(ctx context.Context, cmd *ucli.Command, id uint64) error {
-	if cmd.Bool("no-wait") {
-		_, err := fmt.Fprintln(c.stdout, id)
-		return err
-	}
-	for {
-		res, err := c.admin().GetRequest(ctx, urdrv1.GetRequestRequest_builder{Id: id}.Build())
-		if err != nil && ctx.Err() != nil {
-			return fmt.Errorf("request %d has not finished, and goes on: %w", id, ctx.Err())
-		}
-		if err != nil {
-			return fmt.Errorf("request %d: %w", id, err)
-		}
-		r := res.GetRequest()
-		switch r.GetState() {
-		case urdrv1.RequestState_REQUEST_STATE_SUCCEEDED:
-			return nil
-		case urdrv1.RequestState_REQUEST_STATE_FAILED:
-			return fmt.Errorf("request %d failed: %s", id, r.GetError())
-		case urdrv1.RequestState_REQUEST_STATE_CANCELED:
-			return fmt.Errorf("request %d was canceled", id)
-		case urdrv1.RequestState_REQUEST_STATE_EXPIRED:
-			return fmt.Errorf("request %d expired: no process running %s ran it", id, r.GetName())
-		case urdrv1.RequestState_REQUEST_STATE_UNSPECIFIED, urdrv1.RequestState_REQUEST_STATE_PENDING, urdrv1.RequestState_REQUEST_STATE_RUNNING:
-		}
-		select {
-		case <-ctx.Done():
-			return fmt.Errorf("request %d has not finished, and goes on: %w", id, ctx.Err())
-		case <-time.After(pollEvery):
-		}
-	}
-}
-
 // defaultPage is how many events read reads, or streams streams lists,
 // without --limit or with --limit 0.
 const defaultPage = 100
@@ -300,11 +251,14 @@ func (c *cli) requests(ctx context.Context, cmd *ucli.Command) error {
 	if c.json {
 		return c.printJSON(res, protojson.MarshalOptions{})
 	}
-	w := c.table("ID", "KIND", "NAME", "POSITION", "STATE", "ACTOR", "REQUESTED_AT", "FINISHED_AT", "ERROR")
+	w := c.table("ID", "KIND", "NAME", "POSITION", "HANDLER_VERSION", "ACTOR", "REQUESTED_AT")
 	for _, r := range res.GetRequests() {
 		kind := strings.ToLower(strings.TrimPrefix(r.GetKind().String(), "REQUEST_KIND_"))
-		state := strings.ToLower(strings.TrimPrefix(r.GetState().String(), "REQUEST_STATE_"))
-		row(w, r.GetId(), kind, r.GetName(), r.GetPosition(), state, r.GetActor(), timeText(r.GetRequestedAt()), timeText(r.GetFinishedAt()), r.GetError())
+		version := ""
+		if r.GetKind() == urdrv1.RequestKind_REQUEST_KIND_HANDLER_VERSION {
+			version = fmt.Sprint(r.GetHandlerVersion())
+		}
+		row(w, r.GetId(), kind, r.GetName(), r.GetPosition(), version, r.GetActor(), timeText(r.GetRequestedAt()))
 	}
 	return w.Flush()
 }

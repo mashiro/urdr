@@ -1,11 +1,9 @@
 // Command urdr operates a running urdr application through its
 // AdminService (urdr.AdminServer): it shows how far the background
-// reactors are, pauses
-// and resumes reactors, skips the events reactors fail
-// on, lists and retries skipped events, lists the requests made, lists
-// and cancels scheduled commands, reads streams, events and a stream's
-// state, and watches the events
-// appended, which the service decodes. urdr proto writes the protos an
+// reactors are, pauses and resumes reactors, skips the events reactors fail
+// on, lists skipped events and what operators did, lists and cancels
+// scheduled commands, reads streams, events and a stream's state, and
+// watches the events appended, which the service decodes. urdr proto writes the protos an
 // application imports, so that its buf workspace needs no Buf Schema
 // Registry, and urdr new starts an application.
 // An application serves AdminService with
@@ -23,8 +21,7 @@
 //	skip <name>                     gives up on the event a reactor fails on (at --event, if given), and goes on after it
 //	parked <name>                   lists the streams that wait for a failed event of theirs
 //	skipped <name>                  lists the events a reactor gave up on
-//	retry <name> <position>         applies, or reacts to, a skipped event again
-//	requests [name]                 lists operator requests, newest first, before --before (an id), at most --limit
+//	requests [name]                 lists what operators did (pauses, resumes, skips...), newest first, before --before (an id), at most --limit
 //	scheduled [command]             lists the commands scheduled to run later (of the command message's full name, if given), the soonest first, at most --limit
 //	unschedule <key>                deletes a scheduled command, by the key scheduled lists, so that it never runs
 //	read <stream-type> <stream-id>  a page of a stream's events, after --after and before --before (versions), at most --limit; --newest first
@@ -33,9 +30,6 @@
 //	watch [stream-type...]          the events of the stream types (all when none) among the --latest (10) latest, or after --cursor, then each one appended, tab-separated, until interrupted or the server ends the watch (an error)
 //	proto <dir>                     writes urdr's protos (urdr/v1) and protovalidate's (buf/validate) into dir, for the application's buf workspace
 //	new <dir>                       starts an application in a new directory: a module (--module, the directory's name by default) with a service of tasks, its buf workspace and urdr's protos
-//
-// retry requests work from a reactor and waits for completion, or prints the
-// request's id.
 //
 // The global options are:
 //
@@ -137,12 +131,7 @@ func (c *cli) command() *ucli.Command {
 			{Name: "parked", Usage: "lists the streams that wait for a failed event of theirs", Arguments: args("name"), Action: c.parked},
 			{Name: "skipped", Usage: "lists the events a reactor gave up on", Arguments: args("name"), Action: c.skipped},
 			{
-				Name: "retry", Usage: "applies, or reacts to, a skipped event again", Action: c.retry,
-				Arguments: args("name", "position"),
-				Flags:     []ucli.Flag{noWait()},
-			},
-			{
-				Name: "requests", Usage: "lists operator requests, newest first", Action: c.requests,
+				Name: "requests", Usage: "lists what operators did (pauses, resumes, skips...), newest first", Action: c.requests,
 				Arguments: []ucli.Argument{&ucli.StringArg{Name: "name"}},
 				Flags: []ucli.Flag{
 					&ucli.Uint64Flag{Name: "before", Usage: "list the requests made before the one with this `id`"},
@@ -211,13 +200,6 @@ func (c *cli) command() *ucli.Command {
 			return nil
 		},
 	}
-}
-
-// noWait returns the flag that makes retry print the
-// request ID without waiting for the
-// reactor to finish it.
-func noWait() ucli.Flag {
-	return &ucli.BoolFlag{Name: "no-wait", Usage: "print the request's id rather than wait until it finished"}
 }
 
 // args returns the required string arguments of the names.

@@ -3,36 +3,27 @@ package urdr_test
 import (
 	"context"
 	"errors"
-	"sync/atomic"
 	"testing"
 
-	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/mashiro/urdr"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
 )
 
-// unlucky is a ledger observer that cannot apply a deposit of 13 until
-// fixed.
-type unlucky struct {
-	db    *pgxpool.Pool
-	fixed atomic.Bool
-}
-
-func (u *unlucky) project(ctx context.Context, e urdr.Delivery[*testv1.AccountEvent]) error {
-	if !u.fixed.Load() && e.Event.GetDeposited().GetAmount() == 13 {
+func (f *fixture) unluckyProject(ctx context.Context, e urdr.Delivery[*testv1.AccountEvent]) error {
+	if e.Event.GetDeposited().GetAmount() == 13 {
 		return errors.New("unlucky")
 	}
-	return ledgerWriter(u.db)(ctx, e)
+	return ledgerWriter(f.db)(ctx, e)
 }
 
-// unluckyLedger installs the failing observer without starting workers.
-func (f *fixture) unluckyLedger(t *testing.T) (*urdr.Reactor, *unlucky) {
+// unluckyLedger installs an observer that cannot apply a deposit of 13. It starts
+// no worker.
+func (f *fixture) unluckyLedger(t *testing.T) *urdr.Reactor {
 	t.Helper()
-	u := &unlucky{db: f.db}
 	ledger := urdr.NewReactor(f.app, "ledger")
-	urdr.Observe(ledger, f.accounts, u.project)
+	urdr.Observe(ledger, f.accounts, f.unluckyProject)
 	f.migrate(t, ledgerTable)
-	return ledger, u
+	return ledger
 }
 
 // deposits deposits the amounts into account 1, returning the last result.

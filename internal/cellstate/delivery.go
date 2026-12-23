@@ -10,8 +10,7 @@ import (
 	"github.com/mashiro/urdr/store"
 )
 
-// Delivery returns only the skipped indexes in this grant. Retried skips
-// still suppress redelivery until the original grant passes.
+// Delivery returns only the skipped indexes in this grant.
 func Delivery(grant *v.PullResponse, generation uint64, failure *v.StateEntry, skipped func(string) bool) (*v.PullDeliveryResponse, error) {
 	d := v.PullDeliveryResponse_builder{Grant: grant, Generation: generation}
 	if failure.GetVersion() != 0 {
@@ -179,7 +178,7 @@ func SkipFailure(ctx context.Context, c Storage, r *v.SkipFailureRequest) (*v.Sk
 		// The Cell recorded the failure, so by its clock that time has passed. The
 		// clock here can be ahead.
 		f.Skipped, f.Stopped, f.RetryAt = true, false, f.UpdatedAt
-		changes := []*v.StateChange{Put(entry.GetKey(), f, int64(entry.GetVersion())), Instant(j, store.RequestSkipFailed, name, f.Position, r.GetActor())}
+		changes := []*v.StateChange{Put(entry.GetKey(), f, int64(entry.GetVersion())), SkipAudit(j, name, f.Position, r.GetActor())}
 		if !listed {
 			changes = append(changes, Put(SkipKey(name, f.Position), sk, 0))
 		}
@@ -199,7 +198,7 @@ func SkipFailure(ctx context.Context, c Storage, r *v.SkipFailureRequest) (*v.Sk
 	}
 }
 
-// ForgetSteps removes effects only after acknowledgement or a successful retry.
+// ForgetSteps removes effects only after acknowledgement.
 func ForgetSteps(ctx context.Context, c Storage, name, pos string) error {
 	j, err := c.ShardOf(pos)
 	if err != nil {

@@ -70,12 +70,6 @@ func Apply(ctx context.Context, c Storage, j int, changes ...*v.StateChange) err
 	return err
 }
 
-// ApplyAt is Apply for a worker at one handler version of a subscriber.
-func ApplyAt(ctx context.Context, c Storage, j int, name string, version uint64, changes ...*v.StateChange) error {
-	_, err := c.ApplyState(ctx, v.ApplyStateRequest_builder{Shard: int32(j), Subscriber: name, HandlerVersion: &version, Changes: changes}.Build())
-	return err
-}
-
 // Scan reads a bounded, exclusive page.
 func Scan(ctx context.Context, c Storage, j int, prefix, after string, limit int) ([]*v.StateEntry, error) {
 	return scan(ctx, c, j, prefix, after, limit, "")
@@ -118,13 +112,9 @@ func (p *page) add(e *v.StateEntry) bool {
 
 // Walk visits the entries of one prefix in bounded pages.
 func Walk(ctx context.Context, c Storage, j int, prefix string, visit func(*v.StateEntry) error) error {
-	return walk(ctx, c, j, prefix, "", visit)
-}
-
-func walk(ctx context.Context, c Storage, j int, prefix, poller string, visit func(*v.StateEntry) error) error {
 	after := ""
 	for {
-		entries, err := scan(ctx, c, j, prefix, after, 128, poller)
+		entries, err := Scan(ctx, c, j, prefix, after, 128)
 		if err != nil {
 			return err
 		}

@@ -14,7 +14,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file urdr/v1/admin.proto.
  */
 export const file_urdr_v1_admin: GenFile = /*@__PURE__*/
-  fileDesc("ChN1cmRyL3YxL2FkbWluLnByb3RvEgd1cmRyLnYxIhcKFUdldEFwcGxpY2F0aW9uUmVxdWVzdCJDChZHZXRBcHBsaWNhdGlvblJlc3BvbnNlEikKC2FwcGxpY2F0aW9uGAEgASgLMhQudXJkci52MS5BcHBsaWNhdGlvbiLNAQoLQXBwbGljYXRpb24SKQoMc3RyZWFtX3R5cGVzGAEgAygLMhMudXJkci52MS5TdHJlYW1UeXBlEiMKBnVuaW9ucxgCIAMoCzITLnVyZHIudjEuRXZlbnRVbmlvbhIiCghyZWFjdG9ycxgEIAMoCzIQLnVyZHIudjEuUmVhY3RvchIPCgd2ZXJzaW9uGAUgASgJEiYKCGNvbW1hbmRzGAYgAygLMhQudXJkci52MS5Db21tYW5kVHlwZUoECAMQBFILcHJvamVjdGlvbnMifAoKU3RyZWFtVHlwZRIMCgRuYW1lGAEgASgJEg0KBXVuaW9uGAIgASgJEg0KBWNhc2VzGAMgAygJEjAKDGxhc3Rfc2Vlbl9hdBgEIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXASEAoIcmVhZGFibGUYBSABKAgiTQoKRXZlbnRVbmlvbhIMCgRuYW1lGAEgASgJEjEKBWZpbGVzGAIgASgLMiIuZ29vZ2xlLnByb3RvYnVmLkZpbGVEZXNjcmlwdG9yU2V0ImQKC0NvbW1hbmRUeXBlEgwKBG5hbWUYASABKAkSFAoMc3RyZWFtX3R5cGVzGAIgAygJEjEKBWZpbGVzGAMgASgLMiIuZ29vZ2xlLnByb3RvYnVmLkZpbGVEZXNjcmlwdG9yU2V0InAKB1JlYWN0b3ISDAoEbmFtZRgBIAEoCRIPCgd3b3JrZXJzGAIgASgNEjAKDGxhc3Rfc2Vlbl9hdBgDIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXASFAoMc3RyZWFtX3R5cGVzGAQgAygJIhIKEEdldFN0YXR1c1JlcXVlc3QiXAoRR2V0U3RhdHVzUmVzcG9uc2USIwoIcmVhY3RvcnMYAiADKAsyES51cmRyLnYxLlByb2dyZXNzEg8KB292ZXJkdWUYAyABKA1KBAgBEAJSC3Byb2plY3Rpb25zImoKEkdldEFjdGl2aXR5UmVxdWVzdBIpCgZ3aW5kb3cYASABKAsyGS5nb29nbGUucHJvdG9idWYuRHVyYXRpb24SKQoGYnVja2V0GAIgASgLMhkuZ29vZ2xlLnByb3RvYnVmLkR1cmF0aW9uIssBChNHZXRBY3Rpdml0eVJlc3BvbnNlEhQKDHRvdGFsX2V2ZW50cxgBIAEoBBIpCgVzdGFydBgCIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXASKQoGYnVja2V0GAMgASgLMhkuZ29vZ2xlLnByb3RvYnVmLkR1cmF0aW9uEg8KB2J1Y2tldHMYBiABKA0SJgoGY291bnRzGAQgAygLMhYudXJkci52MS5BY3Rpdml0eUNvdW50Eg8KB3BhcnRpYWwYBSABKAgiUgoNQWN0aXZpdHlDb3VudBIOCgZidWNrZXQYASABKA0SEwoLc3RyZWFtX3R5cGUYAiABKAkSDQoFZXZlbnQYAyABKAkSDQoFY291bnQYBCABKA0ivAIKCFByb2dyZXNzEgwKBG5hbWUYASABKAkSFAoMdG90YWxfZXZlbnRzGAIgASgEEg4KBmJlaGluZBgDIAEoBBImCgNsYWcYBCABKAsyGS5nb29nbGUucHJvdG9idWYuRHVyYXRpb24SDwoHc2tpcHBlZBgFIAEoDRINCgVlcnJvchgGIAEoCRIPCgdzdG9wcGVkGAcgASgIEg8KB2ZhaWxpbmcYCCABKAkSKQoFc2luY2UYCSABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wEi4KCnVwZGF0ZWRfYXQYCiABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wEg4KBnBhdXNlZBgLIAEoCBIXCg9oYW5kbGVyX3ZlcnNpb24YDCABKAQSDgoGcGFya2VkGA0gASgNIjgKFlNraXBGYWlsZWRFdmVudFJlcXVlc3QSDAoEbmFtZRgBIAEoCRIQCghwb3NpdGlvbhgCIAEoCSIZChdTa2lwRmFpbGVkRXZlbnRSZXNwb25zZSIjChNQYXVzZVJlYWN0b3JSZXF1ZXN0EgwKBG5hbWUYASABKAkiFgoUUGF1c2VSZWFjdG9yUmVzcG9uc2UiJAoUUmVzdW1lUmVhY3RvclJlcXVlc3QSDAoEbmFtZRgBIAEoCSIXChVSZXN1bWVSZWFjdG9yUmVzcG9uc2UiSAofU2V0UmVhY3RvckhhbmRsZXJWZXJzaW9uUmVxdWVzdBIMCgRuYW1lGAEgASgJEhcKD2hhbmRsZXJfdmVyc2lvbhgCIAEoBCIiCiBTZXRSZWFjdG9ySGFuZGxlclZlcnNpb25SZXNwb25zZSIoChhMaXN0U2tpcHBlZEV2ZW50c1JlcXVlc3QSDAoEbmFtZRgBIAEoCSJCChlMaXN0U2tpcHBlZEV2ZW50c1Jlc3BvbnNlEiUKBmV2ZW50cxgBIAMoCzIVLnVyZHIudjEuU2tpcHBlZEV2ZW50ImAKDFNraXBwZWRFdmVudBIQCghwb3NpdGlvbhgBIAEoCRINCgVlcnJvchgCIAEoCRIvCgtyZWNvcmRlZF9hdBgDIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXAiKAoYTGlzdFBhcmtlZFN0cmVhbXNSZXF1ZXN0EgwKBG5hbWUYASABKAkiQwoZTGlzdFBhcmtlZFN0cmVhbXNSZXNwb25zZRImCgdzdHJlYW1zGAEgAygLMhUudXJkci52MS5QYXJrZWRTdHJlYW0i0wEKDFBhcmtlZFN0cmVhbRITCgtzdHJlYW1fdHlwZRgBIAEoCRIRCglzdHJlYW1faWQYAiABKAkSDwoHdmVyc2lvbhgDIAEoBBIQCghwb3NpdGlvbhgEIAEoCRINCgVlcnJvchgFIAEoCRIQCghmYWlsdXJlcxgGIAEoDRIpCgVzaW5jZRgHIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXASLAoIcmV0cnlfYXQYCCABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wIjoKGFJldHJ5U2tpcHBlZEV2ZW50UmVxdWVzdBIMCgRuYW1lGAEgASgJEhAKCHBvc2l0aW9uGAIgASgJIi8KGVJldHJ5U2tpcHBlZEV2ZW50UmVzcG9uc2USEgoKcmVxdWVzdF9pZBgBIAEoBCJQChNMaXN0UmVxdWVzdHNSZXF1ZXN0EgwKBG5hbWUYASABKAkSDgoGYmVmb3JlGAIgASgEEg0KBWxpbWl0GAMgASgNEgwKBG9wZW4YBCABKAgiOgoUTGlzdFJlcXVlc3RzUmVzcG9uc2USIgoIcmVxdWVzdHMYASADKAsyEC51cmRyLnYxLlJlcXVlc3QiHwoRR2V0UmVxdWVzdFJlcXVlc3QSCgoCaWQYASABKAQiNwoSR2V0UmVxdWVzdFJlc3BvbnNlEiEKB3JlcXVlc3QYASABKAsyEC51cmRyLnYxLlJlcXVlc3QiIgoUQ2FuY2VsUmVxdWVzdFJlcXVlc3QSCgoCaWQYASABKAQiFwoVQ2FuY2VsUmVxdWVzdFJlc3BvbnNlIpkCCgdSZXF1ZXN0EgoKAmlkGAEgASgEEiIKBGtpbmQYAiABKA4yFC51cmRyLnYxLlJlcXVlc3RLaW5kEgwKBG5hbWUYAyABKAkSEAoIcG9zaXRpb24YBCABKAkSDQoFYWN0b3IYBSABKAkSJAoFc3RhdGUYBiABKA4yFS51cmRyLnYxLlJlcXVlc3RTdGF0ZRINCgVlcnJvchgHIAEoCRIwCgxyZXF1ZXN0ZWRfYXQYCCABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wEi8KC2ZpbmlzaGVkX2F0GAkgASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcBIXCg9oYW5kbGVyX3ZlcnNpb24YCiABKAQiXQoSTGlzdFN0cmVhbXNSZXF1ZXN0EhMKC3N0cmVhbV90eXBlGAEgASgJEhEKCWlkX3ByZWZpeBgCIAEoCRIQCghhZnRlcl9pZBgDIAEoCRINCgVsaW1pdBgEIAEoDSJPChNMaXN0U3RyZWFtc1Jlc3BvbnNlEicKB3N0cmVhbXMYASADKAsyFi51cmRyLnYxLlN0cmVhbVN1bW1hcnkSDwoHbmV4dF9pZBgCIAEoCSJ4Cg1TdHJlYW1TdW1tYXJ5EhMKC3N0cmVhbV90eXBlGAEgASgJEhEKCXN0cmVhbV9pZBgCIAEoCRIPCgd2ZXJzaW9uGAMgASgEEi4KCnVwZGF0ZWRfYXQYBCABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wInkKEVJlYWRTdHJlYW1SZXF1ZXN0EhMKC3N0cmVhbV90eXBlGAEgASgJEhEKCXN0cmVhbV9pZBgCIAEoCRINCgVhZnRlchgDIAEoBBINCgVsaW1pdBgEIAEoDRIOCgZiZWZvcmUYBSABKAQSDgoGbmV3ZXN0GAYgASgIIjkKElJlYWRTdHJlYW1SZXNwb25zZRIjCgZldmVudHMYASADKAsyEy51cmRyLnYxLkFkbWluRXZlbnQiIwoPR2V0RXZlbnRSZXF1ZXN0EhAKCHBvc2l0aW9uGAEgASgJIjYKEEdldEV2ZW50UmVzcG9uc2USIgoFZXZlbnQYASABKAsyEy51cmRyLnYxLkFkbWluRXZlbnQiUAoVR2V0U3RyZWFtU3RhdGVSZXF1ZXN0EhMKC3N0cmVhbV90eXBlGAEgASgJEhEKCXN0cmVhbV9pZBgCIAEoCRIPCgd2ZXJzaW9uGAMgASgEIk4KFkdldFN0cmVhbVN0YXRlUmVzcG9uc2USDAoEanNvbhgBIAEoCRIPCgd2ZXJzaW9uGAIgASgEEhUKDXByZXZpb3VzX2pzb24YAyABKAkiSgoSV2F0Y2hFdmVudHNSZXF1ZXN0EhQKDHN0cmVhbV90eXBlcxgBIAMoCRIOCgZjdXJzb3IYAiABKAkSDgoGbGF0ZXN0GAMgASgNIkkKE1dhdGNoRXZlbnRzUmVzcG9uc2USIgoFZXZlbnQYASABKAsyEy51cmRyLnYxLkFkbWluRXZlbnQSDgoGY3Vyc29yGAIgASgJIkkKCkFkbWluRXZlbnQSHQoFZXZlbnQYASABKAsyDi51cmRyLnYxLkV2ZW50EgwKBGpzb24YAiABKAkSDgoGdXBjYXN0GAMgASgIIpUBChxMaXN0U2NoZWR1bGVkQ29tbWFuZHNSZXF1ZXN0Eg8KB2NvbW1hbmQYASABKAkSDQoFbGltaXQYAiABKA0SMQoNYWZ0ZXJfbmV4dF9hdBgDIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXASEQoJYWZ0ZXJfa2V5GAQgASgJEg8KB3JlYWN0b3IYBSABKAkiTAodTGlzdFNjaGVkdWxlZENvbW1hbmRzUmVzcG9uc2USKwoIY29tbWFuZHMYASADKAsyGS51cmRyLnYxLlNjaGVkdWxlZENvbW1hbmQioQIKEFNjaGVkdWxlZENvbW1hbmQSCwoDa2V5GAEgASgJEg8KB2NvbW1hbmQYAiABKAkSDAoEanNvbhgDIAEoCRIMCgRzaXplGAQgASgNEioKBmR1ZV9hdBgFIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXASKwoHbmV4dF9hdBgGIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXASEAoIYXR0ZW1wdHMYByABKA0SEQoJY2F1c2VkX2J5GAggASgJEhYKDmNvcnJlbGF0aW9uX2lkGAkgASgJEg0KBWFjdG9yGAogASgJEg8KB3JlYWN0b3IYDCABKAkSEAoIdGltZXJfaWQYDSABKAlKBAgLEAxSBXRpbWVyIiwKHUNhbmNlbFNjaGVkdWxlZENvbW1hbmRSZXF1ZXN0EgsKA2tleRgBIAEoCSIgCh5DYW5jZWxTY2hlZHVsZWRDb21tYW5kUmVzcG9uc2Uq6wEKC1JlcXVlc3RLaW5kEhwKGFJFUVVFU1RfS0lORF9VTlNQRUNJRklFRBAAEhgKFFJFUVVFU1RfS0lORF9SRUJVSUxEEAESFgoSUkVRVUVTVF9LSU5EX1JFVFJZEAISFwoTUkVRVUVTVF9LSU5EX1JFU1VNRRADEhwKGFJFUVVFU1RfS0lORF9TS0lQX0ZBSUxFRBAEEhsKF1JFUVVFU1RfS0lORF9VTlNDSEVEVUxFEAUSFgoSUkVRVUVTVF9LSU5EX1BBVVNFEAYSIAocUkVRVUVTVF9LSU5EX0hBTkRMRVJfVkVSU0lPThAHKtEBCgxSZXF1ZXN0U3RhdGUSHQoZUkVRVUVTVF9TVEFURV9VTlNQRUNJRklFRBAAEhkKFVJFUVVFU1RfU1RBVEVfUEVORElORxABEhkKFVJFUVVFU1RfU1RBVEVfUlVOTklORxACEhsKF1JFUVVFU1RfU1RBVEVfU1VDQ0VFREVEEAMSGAoUUkVRVUVTVF9TVEFURV9GQUlMRUQQBBIaChZSRVFVRVNUX1NUQVRFX0NBTkNFTEVEEAUSGQoVUkVRVUVTVF9TVEFURV9FWFBJUkVEEAYyjw0KDEFkbWluU2VydmljZRJRCg5HZXRBcHBsaWNhdGlvbhIeLnVyZHIudjEuR2V0QXBwbGljYXRpb25SZXF1ZXN0Gh8udXJkci52MS5HZXRBcHBsaWNhdGlvblJlc3BvbnNlEkIKCUdldFN0YXR1cxIZLnVyZHIudjEuR2V0U3RhdHVzUmVxdWVzdBoaLnVyZHIudjEuR2V0U3RhdHVzUmVzcG9uc2USSAoLR2V0QWN0aXZpdHkSGy51cmRyLnYxLkdldEFjdGl2aXR5UmVxdWVzdBocLnVyZHIudjEuR2V0QWN0aXZpdHlSZXNwb25zZRJUCg9Ta2lwRmFpbGVkRXZlbnQSHy51cmRyLnYxLlNraXBGYWlsZWRFdmVudFJlcXVlc3QaIC51cmRyLnYxLlNraXBGYWlsZWRFdmVudFJlc3BvbnNlEksKDFBhdXNlUmVhY3RvchIcLnVyZHIudjEuUGF1c2VSZWFjdG9yUmVxdWVzdBodLnVyZHIudjEuUGF1c2VSZWFjdG9yUmVzcG9uc2USTgoNUmVzdW1lUmVhY3RvchIdLnVyZHIudjEuUmVzdW1lUmVhY3RvclJlcXVlc3QaHi51cmRyLnYxLlJlc3VtZVJlYWN0b3JSZXNwb25zZRJvChhTZXRSZWFjdG9ySGFuZGxlclZlcnNpb24SKC51cmRyLnYxLlNldFJlYWN0b3JIYW5kbGVyVmVyc2lvblJlcXVlc3QaKS51cmRyLnYxLlNldFJlYWN0b3JIYW5kbGVyVmVyc2lvblJlc3BvbnNlEloKEUxpc3RTa2lwcGVkRXZlbnRzEiEudXJkci52MS5MaXN0U2tpcHBlZEV2ZW50c1JlcXVlc3QaIi51cmRyLnYxLkxpc3RTa2lwcGVkRXZlbnRzUmVzcG9uc2USWgoRTGlzdFBhcmtlZFN0cmVhbXMSIS51cmRyLnYxLkxpc3RQYXJrZWRTdHJlYW1zUmVxdWVzdBoiLnVyZHIudjEuTGlzdFBhcmtlZFN0cmVhbXNSZXNwb25zZRJaChFSZXRyeVNraXBwZWRFdmVudBIhLnVyZHIudjEuUmV0cnlTa2lwcGVkRXZlbnRSZXF1ZXN0GiIudXJkci52MS5SZXRyeVNraXBwZWRFdmVudFJlc3BvbnNlEksKDExpc3RSZXF1ZXN0cxIcLnVyZHIudjEuTGlzdFJlcXVlc3RzUmVxdWVzdBodLnVyZHIudjEuTGlzdFJlcXVlc3RzUmVzcG9uc2USRQoKR2V0UmVxdWVzdBIaLnVyZHIudjEuR2V0UmVxdWVzdFJlcXVlc3QaGy51cmRyLnYxLkdldFJlcXVlc3RSZXNwb25zZRJOCg1DYW5jZWxSZXF1ZXN0Eh0udXJkci52MS5DYW5jZWxSZXF1ZXN0UmVxdWVzdBoeLnVyZHIudjEuQ2FuY2VsUmVxdWVzdFJlc3BvbnNlEkgKC0xpc3RTdHJlYW1zEhsudXJkci52MS5MaXN0U3RyZWFtc1JlcXVlc3QaHC51cmRyLnYxLkxpc3RTdHJlYW1zUmVzcG9uc2USRQoKUmVhZFN0cmVhbRIaLnVyZHIudjEuUmVhZFN0cmVhbVJlcXVlc3QaGy51cmRyLnYxLlJlYWRTdHJlYW1SZXNwb25zZRI/CghHZXRFdmVudBIYLnVyZHIudjEuR2V0RXZlbnRSZXF1ZXN0GhkudXJkci52MS5HZXRFdmVudFJlc3BvbnNlElEKDkdldFN0cmVhbVN0YXRlEh4udXJkci52MS5HZXRTdHJlYW1TdGF0ZVJlcXVlc3QaHy51cmRyLnYxLkdldFN0cmVhbVN0YXRlUmVzcG9uc2USSgoLV2F0Y2hFdmVudHMSGy51cmRyLnYxLldhdGNoRXZlbnRzUmVxdWVzdBocLnVyZHIudjEuV2F0Y2hFdmVudHNSZXNwb25zZTABEmYKFUxpc3RTY2hlZHVsZWRDb21tYW5kcxIlLnVyZHIudjEuTGlzdFNjaGVkdWxlZENvbW1hbmRzUmVxdWVzdBomLnVyZHIudjEuTGlzdFNjaGVkdWxlZENvbW1hbmRzUmVzcG9uc2USaQoWQ2FuY2VsU2NoZWR1bGVkQ29tbWFuZBImLnVyZHIudjEuQ2FuY2VsU2NoZWR1bGVkQ29tbWFuZFJlcXVlc3QaJy51cmRyLnYxLkNhbmNlbFNjaGVkdWxlZENvbW1hbmRSZXNwb25zZUIsWipnaXRodWIuY29tL21hc2hpcm8vdXJkci9nZW4vdXJkci92MTt1cmRydjFiBnByb3RvMw", [file_google_protobuf_descriptor, file_google_protobuf_duration, file_google_protobuf_timestamp, file_urdr_v1_urdr]);
+  fileDesc("ChN1cmRyL3YxL2FkbWluLnByb3RvEgd1cmRyLnYxIhcKFUdldEFwcGxpY2F0aW9uUmVxdWVzdCJDChZHZXRBcHBsaWNhdGlvblJlc3BvbnNlEikKC2FwcGxpY2F0aW9uGAEgASgLMhQudXJkci52MS5BcHBsaWNhdGlvbiLNAQoLQXBwbGljYXRpb24SKQoMc3RyZWFtX3R5cGVzGAEgAygLMhMudXJkci52MS5TdHJlYW1UeXBlEiMKBnVuaW9ucxgCIAMoCzITLnVyZHIudjEuRXZlbnRVbmlvbhIiCghyZWFjdG9ycxgEIAMoCzIQLnVyZHIudjEuUmVhY3RvchIPCgd2ZXJzaW9uGAUgASgJEiYKCGNvbW1hbmRzGAYgAygLMhQudXJkci52MS5Db21tYW5kVHlwZUoECAMQBFILcHJvamVjdGlvbnMifAoKU3RyZWFtVHlwZRIMCgRuYW1lGAEgASgJEg0KBXVuaW9uGAIgASgJEg0KBWNhc2VzGAMgAygJEjAKDGxhc3Rfc2Vlbl9hdBgEIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXASEAoIcmVhZGFibGUYBSABKAgiTQoKRXZlbnRVbmlvbhIMCgRuYW1lGAEgASgJEjEKBWZpbGVzGAIgASgLMiIuZ29vZ2xlLnByb3RvYnVmLkZpbGVEZXNjcmlwdG9yU2V0ImQKC0NvbW1hbmRUeXBlEgwKBG5hbWUYASABKAkSFAoMc3RyZWFtX3R5cGVzGAIgAygJEjEKBWZpbGVzGAMgASgLMiIuZ29vZ2xlLnByb3RvYnVmLkZpbGVEZXNjcmlwdG9yU2V0InAKB1JlYWN0b3ISDAoEbmFtZRgBIAEoCRIPCgd3b3JrZXJzGAIgASgNEjAKDGxhc3Rfc2Vlbl9hdBgDIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXASFAoMc3RyZWFtX3R5cGVzGAQgAygJIhIKEEdldFN0YXR1c1JlcXVlc3QiXAoRR2V0U3RhdHVzUmVzcG9uc2USIwoIcmVhY3RvcnMYAiADKAsyES51cmRyLnYxLlByb2dyZXNzEg8KB292ZXJkdWUYAyABKA1KBAgBEAJSC3Byb2plY3Rpb25zImoKEkdldEFjdGl2aXR5UmVxdWVzdBIpCgZ3aW5kb3cYASABKAsyGS5nb29nbGUucHJvdG9idWYuRHVyYXRpb24SKQoGYnVja2V0GAIgASgLMhkuZ29vZ2xlLnByb3RvYnVmLkR1cmF0aW9uIssBChNHZXRBY3Rpdml0eVJlc3BvbnNlEhQKDHRvdGFsX2V2ZW50cxgBIAEoBBIpCgVzdGFydBgCIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXASKQoGYnVja2V0GAMgASgLMhkuZ29vZ2xlLnByb3RvYnVmLkR1cmF0aW9uEg8KB2J1Y2tldHMYBiABKA0SJgoGY291bnRzGAQgAygLMhYudXJkci52MS5BY3Rpdml0eUNvdW50Eg8KB3BhcnRpYWwYBSABKAgiUgoNQWN0aXZpdHlDb3VudBIOCgZidWNrZXQYASABKA0SEwoLc3RyZWFtX3R5cGUYAiABKAkSDQoFZXZlbnQYAyABKAkSDQoFY291bnQYBCABKA0ivAIKCFByb2dyZXNzEgwKBG5hbWUYASABKAkSFAoMdG90YWxfZXZlbnRzGAIgASgEEg4KBmJlaGluZBgDIAEoBBImCgNsYWcYBCABKAsyGS5nb29nbGUucHJvdG9idWYuRHVyYXRpb24SDwoHc2tpcHBlZBgFIAEoDRINCgVlcnJvchgGIAEoCRIPCgdzdG9wcGVkGAcgASgIEg8KB2ZhaWxpbmcYCCABKAkSKQoFc2luY2UYCSABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wEi4KCnVwZGF0ZWRfYXQYCiABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wEg4KBnBhdXNlZBgLIAEoCBIXCg9oYW5kbGVyX3ZlcnNpb24YDCABKAQSDgoGcGFya2VkGA0gASgNIjgKFlNraXBGYWlsZWRFdmVudFJlcXVlc3QSDAoEbmFtZRgBIAEoCRIQCghwb3NpdGlvbhgCIAEoCSIZChdTa2lwRmFpbGVkRXZlbnRSZXNwb25zZSIjChNQYXVzZVJlYWN0b3JSZXF1ZXN0EgwKBG5hbWUYASABKAkiFgoUUGF1c2VSZWFjdG9yUmVzcG9uc2UiJAoUUmVzdW1lUmVhY3RvclJlcXVlc3QSDAoEbmFtZRgBIAEoCSIXChVSZXN1bWVSZWFjdG9yUmVzcG9uc2UiSAofU2V0UmVhY3RvckhhbmRsZXJWZXJzaW9uUmVxdWVzdBIMCgRuYW1lGAEgASgJEhcKD2hhbmRsZXJfdmVyc2lvbhgCIAEoBCIiCiBTZXRSZWFjdG9ySGFuZGxlclZlcnNpb25SZXNwb25zZSIoChhMaXN0U2tpcHBlZEV2ZW50c1JlcXVlc3QSDAoEbmFtZRgBIAEoCSJCChlMaXN0U2tpcHBlZEV2ZW50c1Jlc3BvbnNlEiUKBmV2ZW50cxgBIAMoCzIVLnVyZHIudjEuU2tpcHBlZEV2ZW50ImAKDFNraXBwZWRFdmVudBIQCghwb3NpdGlvbhgBIAEoCRINCgVlcnJvchgCIAEoCRIvCgtyZWNvcmRlZF9hdBgDIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXAiKAoYTGlzdFBhcmtlZFN0cmVhbXNSZXF1ZXN0EgwKBG5hbWUYASABKAkiQwoZTGlzdFBhcmtlZFN0cmVhbXNSZXNwb25zZRImCgdzdHJlYW1zGAEgAygLMhUudXJkci52MS5QYXJrZWRTdHJlYW0i0wEKDFBhcmtlZFN0cmVhbRITCgtzdHJlYW1fdHlwZRgBIAEoCRIRCglzdHJlYW1faWQYAiABKAkSDwoHdmVyc2lvbhgDIAEoBBIQCghwb3NpdGlvbhgEIAEoCRINCgVlcnJvchgFIAEoCRIQCghmYWlsdXJlcxgGIAEoDRIpCgVzaW5jZRgHIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXASLAoIcmV0cnlfYXQYCCABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wIk4KE0xpc3RSZXF1ZXN0c1JlcXVlc3QSDAoEbmFtZRgBIAEoCRIOCgZiZWZvcmUYAiABKAQSDQoFbGltaXQYAyABKA1KBAgEEAVSBG9wZW4iOgoUTGlzdFJlcXVlc3RzUmVzcG9uc2USIgoIcmVxdWVzdHMYASADKAsyEC51cmRyLnYxLlJlcXVlc3Qi4AEKB1JlcXVlc3QSCgoCaWQYASABKAQSIgoEa2luZBgCIAEoDjIULnVyZHIudjEuUmVxdWVzdEtpbmQSDAoEbmFtZRgDIAEoCRIQCghwb3NpdGlvbhgEIAEoCRINCgVhY3RvchgFIAEoCRIwCgxyZXF1ZXN0ZWRfYXQYCCABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wEhcKD2hhbmRsZXJfdmVyc2lvbhgKIAEoBEoECAYQB0oECAcQCEoECAkQClIFc3RhdGVSBWVycm9yUgtmaW5pc2hlZF9hdCJdChJMaXN0U3RyZWFtc1JlcXVlc3QSEwoLc3RyZWFtX3R5cGUYASABKAkSEQoJaWRfcHJlZml4GAIgASgJEhAKCGFmdGVyX2lkGAMgASgJEg0KBWxpbWl0GAQgASgNIk8KE0xpc3RTdHJlYW1zUmVzcG9uc2USJwoHc3RyZWFtcxgBIAMoCzIWLnVyZHIudjEuU3RyZWFtU3VtbWFyeRIPCgduZXh0X2lkGAIgASgJIngKDVN0cmVhbVN1bW1hcnkSEwoLc3RyZWFtX3R5cGUYASABKAkSEQoJc3RyZWFtX2lkGAIgASgJEg8KB3ZlcnNpb24YAyABKAQSLgoKdXBkYXRlZF9hdBgEIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXAieQoRUmVhZFN0cmVhbVJlcXVlc3QSEwoLc3RyZWFtX3R5cGUYASABKAkSEQoJc3RyZWFtX2lkGAIgASgJEg0KBWFmdGVyGAMgASgEEg0KBWxpbWl0GAQgASgNEg4KBmJlZm9yZRgFIAEoBBIOCgZuZXdlc3QYBiABKAgiOQoSUmVhZFN0cmVhbVJlc3BvbnNlEiMKBmV2ZW50cxgBIAMoCzITLnVyZHIudjEuQWRtaW5FdmVudCIjCg9HZXRFdmVudFJlcXVlc3QSEAoIcG9zaXRpb24YASABKAkiNgoQR2V0RXZlbnRSZXNwb25zZRIiCgVldmVudBgBIAEoCzITLnVyZHIudjEuQWRtaW5FdmVudCJQChVHZXRTdHJlYW1TdGF0ZVJlcXVlc3QSEwoLc3RyZWFtX3R5cGUYASABKAkSEQoJc3RyZWFtX2lkGAIgASgJEg8KB3ZlcnNpb24YAyABKAQiTgoWR2V0U3RyZWFtU3RhdGVSZXNwb25zZRIMCgRqc29uGAEgASgJEg8KB3ZlcnNpb24YAiABKAQSFQoNcHJldmlvdXNfanNvbhgDIAEoCSJKChJXYXRjaEV2ZW50c1JlcXVlc3QSFAoMc3RyZWFtX3R5cGVzGAEgAygJEg4KBmN1cnNvchgCIAEoCRIOCgZsYXRlc3QYAyABKA0iSQoTV2F0Y2hFdmVudHNSZXNwb25zZRIiCgVldmVudBgBIAEoCzITLnVyZHIudjEuQWRtaW5FdmVudBIOCgZjdXJzb3IYAiABKAkiSQoKQWRtaW5FdmVudBIdCgVldmVudBgBIAEoCzIOLnVyZHIudjEuRXZlbnQSDAoEanNvbhgCIAEoCRIOCgZ1cGNhc3QYAyABKAgilQEKHExpc3RTY2hlZHVsZWRDb21tYW5kc1JlcXVlc3QSDwoHY29tbWFuZBgBIAEoCRINCgVsaW1pdBgCIAEoDRIxCg1hZnRlcl9uZXh0X2F0GAMgASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcBIRCglhZnRlcl9rZXkYBCABKAkSDwoHcmVhY3RvchgFIAEoCSJMCh1MaXN0U2NoZWR1bGVkQ29tbWFuZHNSZXNwb25zZRIrCghjb21tYW5kcxgBIAMoCzIZLnVyZHIudjEuU2NoZWR1bGVkQ29tbWFuZCKhAgoQU2NoZWR1bGVkQ29tbWFuZBILCgNrZXkYASABKAkSDwoHY29tbWFuZBgCIAEoCRIMCgRqc29uGAMgASgJEgwKBHNpemUYBCABKA0SKgoGZHVlX2F0GAUgASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcBIrCgduZXh0X2F0GAYgASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcBIQCghhdHRlbXB0cxgHIAEoDRIRCgljYXVzZWRfYnkYCCABKAkSFgoOY29ycmVsYXRpb25faWQYCSABKAkSDQoFYWN0b3IYCiABKAkSDwoHcmVhY3RvchgMIAEoCRIQCgh0aW1lcl9pZBgNIAEoCUoECAsQDFIFdGltZXIiLAodQ2FuY2VsU2NoZWR1bGVkQ29tbWFuZFJlcXVlc3QSCwoDa2V5GAEgASgJIiAKHkNhbmNlbFNjaGVkdWxlZENvbW1hbmRSZXNwb25zZSrvAQoLUmVxdWVzdEtpbmQSHAoYUkVRVUVTVF9LSU5EX1VOU1BFQ0lGSUVEEAASFwoTUkVRVUVTVF9LSU5EX1JFU1VNRRADEhwKGFJFUVVFU1RfS0lORF9TS0lQX0ZBSUxFRBAEEhsKF1JFUVVFU1RfS0lORF9VTlNDSEVEVUxFEAUSFgoSUkVRVUVTVF9LSU5EX1BBVVNFEAYSIAocUkVRVUVTVF9LSU5EX0hBTkRMRVJfVkVSU0lPThAHIgQIARABIgQIAhACKhRSRVFVRVNUX0tJTkRfUkVCVUlMRCoSUkVRVUVTVF9LSU5EX1JFVFJZMpwLCgxBZG1pblNlcnZpY2USUQoOR2V0QXBwbGljYXRpb24SHi51cmRyLnYxLkdldEFwcGxpY2F0aW9uUmVxdWVzdBofLnVyZHIudjEuR2V0QXBwbGljYXRpb25SZXNwb25zZRJCCglHZXRTdGF0dXMSGS51cmRyLnYxLkdldFN0YXR1c1JlcXVlc3QaGi51cmRyLnYxLkdldFN0YXR1c1Jlc3BvbnNlEkgKC0dldEFjdGl2aXR5EhsudXJkci52MS5HZXRBY3Rpdml0eVJlcXVlc3QaHC51cmRyLnYxLkdldEFjdGl2aXR5UmVzcG9uc2USVAoPU2tpcEZhaWxlZEV2ZW50Eh8udXJkci52MS5Ta2lwRmFpbGVkRXZlbnRSZXF1ZXN0GiAudXJkci52MS5Ta2lwRmFpbGVkRXZlbnRSZXNwb25zZRJLCgxQYXVzZVJlYWN0b3ISHC51cmRyLnYxLlBhdXNlUmVhY3RvclJlcXVlc3QaHS51cmRyLnYxLlBhdXNlUmVhY3RvclJlc3BvbnNlEk4KDVJlc3VtZVJlYWN0b3ISHS51cmRyLnYxLlJlc3VtZVJlYWN0b3JSZXF1ZXN0Gh4udXJkci52MS5SZXN1bWVSZWFjdG9yUmVzcG9uc2USbwoYU2V0UmVhY3RvckhhbmRsZXJWZXJzaW9uEigudXJkci52MS5TZXRSZWFjdG9ySGFuZGxlclZlcnNpb25SZXF1ZXN0GikudXJkci52MS5TZXRSZWFjdG9ySGFuZGxlclZlcnNpb25SZXNwb25zZRJaChFMaXN0U2tpcHBlZEV2ZW50cxIhLnVyZHIudjEuTGlzdFNraXBwZWRFdmVudHNSZXF1ZXN0GiIudXJkci52MS5MaXN0U2tpcHBlZEV2ZW50c1Jlc3BvbnNlEloKEUxpc3RQYXJrZWRTdHJlYW1zEiEudXJkci52MS5MaXN0UGFya2VkU3RyZWFtc1JlcXVlc3QaIi51cmRyLnYxLkxpc3RQYXJrZWRTdHJlYW1zUmVzcG9uc2USSwoMTGlzdFJlcXVlc3RzEhwudXJkci52MS5MaXN0UmVxdWVzdHNSZXF1ZXN0Gh0udXJkci52MS5MaXN0UmVxdWVzdHNSZXNwb25zZRJICgtMaXN0U3RyZWFtcxIbLnVyZHIudjEuTGlzdFN0cmVhbXNSZXF1ZXN0GhwudXJkci52MS5MaXN0U3RyZWFtc1Jlc3BvbnNlEkUKClJlYWRTdHJlYW0SGi51cmRyLnYxLlJlYWRTdHJlYW1SZXF1ZXN0GhsudXJkci52MS5SZWFkU3RyZWFtUmVzcG9uc2USPwoIR2V0RXZlbnQSGC51cmRyLnYxLkdldEV2ZW50UmVxdWVzdBoZLnVyZHIudjEuR2V0RXZlbnRSZXNwb25zZRJRCg5HZXRTdHJlYW1TdGF0ZRIeLnVyZHIudjEuR2V0U3RyZWFtU3RhdGVSZXF1ZXN0Gh8udXJkci52MS5HZXRTdHJlYW1TdGF0ZVJlc3BvbnNlEkoKC1dhdGNoRXZlbnRzEhsudXJkci52MS5XYXRjaEV2ZW50c1JlcXVlc3QaHC51cmRyLnYxLldhdGNoRXZlbnRzUmVzcG9uc2UwARJmChVMaXN0U2NoZWR1bGVkQ29tbWFuZHMSJS51cmRyLnYxLkxpc3RTY2hlZHVsZWRDb21tYW5kc1JlcXVlc3QaJi51cmRyLnYxLkxpc3RTY2hlZHVsZWRDb21tYW5kc1Jlc3BvbnNlEmkKFkNhbmNlbFNjaGVkdWxlZENvbW1hbmQSJi51cmRyLnYxLkNhbmNlbFNjaGVkdWxlZENvbW1hbmRSZXF1ZXN0GicudXJkci52MS5DYW5jZWxTY2hlZHVsZWRDb21tYW5kUmVzcG9uc2VCLFoqZ2l0aHViLmNvbS9tYXNoaXJvL3VyZHIvZ2VuL3VyZHIvdjE7dXJkcnYxYgZwcm90bzM", [file_google_protobuf_descriptor, file_google_protobuf_duration, file_google_protobuf_timestamp, file_urdr_v1_urdr]);
 
 /**
  * @generated from message urdr.v1.GetApplicationRequest
@@ -817,47 +817,6 @@ export const ParkedStreamSchema: GenMessage<ParkedStream> = /*@__PURE__*/
   messageDesc(file_urdr_v1_admin, 26);
 
 /**
- * @generated from message urdr.v1.RetrySkippedEventRequest
- */
-export type RetrySkippedEventRequest = Message<"urdr.v1.RetrySkippedEventRequest"> & {
-  /**
-   * @generated from field: string name = 1;
-   */
-  name: string;
-
-  /**
-   * @generated from field: string position = 2;
-   */
-  position: string;
-};
-
-/**
- * Describes the message urdr.v1.RetrySkippedEventRequest.
- * Use `create(RetrySkippedEventRequestSchema)` to create a new message.
- */
-export const RetrySkippedEventRequestSchema: GenMessage<RetrySkippedEventRequest> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_admin, 27);
-
-/**
- * @generated from message urdr.v1.RetrySkippedEventResponse
- */
-export type RetrySkippedEventResponse = Message<"urdr.v1.RetrySkippedEventResponse"> & {
-  /**
-   * The request's id, for GetRequest.
-   *
-   * @generated from field: uint64 request_id = 1;
-   */
-  requestId: bigint;
-};
-
-/**
- * Describes the message urdr.v1.RetrySkippedEventResponse.
- * Use `create(RetrySkippedEventResponseSchema)` to create a new message.
- */
-export const RetrySkippedEventResponseSchema: GenMessage<RetrySkippedEventResponse> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_admin, 28);
-
-/**
  * @generated from message urdr.v1.ListRequestsRequest
  */
 export type ListRequestsRequest = Message<"urdr.v1.ListRequestsRequest"> & {
@@ -882,13 +841,6 @@ export type ListRequestsRequest = Message<"urdr.v1.ListRequestsRequest"> & {
    * @generated from field: uint32 limit = 3;
    */
   limit: number;
-
-  /**
-   * Whether to list only the requests pending or running.
-   *
-   * @generated from field: bool open = 4;
-   */
-  open: boolean;
 };
 
 /**
@@ -896,7 +848,7 @@ export type ListRequestsRequest = Message<"urdr.v1.ListRequestsRequest"> & {
  * Use `create(ListRequestsRequestSchema)` to create a new message.
  */
 export const ListRequestsRequestSchema: GenMessage<ListRequestsRequest> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_admin, 29);
+  messageDesc(file_urdr_v1_admin, 27);
 
 /**
  * @generated from message urdr.v1.ListRequestsResponse
@@ -913,77 +865,11 @@ export type ListRequestsResponse = Message<"urdr.v1.ListRequestsResponse"> & {
  * Use `create(ListRequestsResponseSchema)` to create a new message.
  */
 export const ListRequestsResponseSchema: GenMessage<ListRequestsResponse> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_admin, 30);
+  messageDesc(file_urdr_v1_admin, 28);
 
 /**
- * @generated from message urdr.v1.GetRequestRequest
- */
-export type GetRequestRequest = Message<"urdr.v1.GetRequestRequest"> & {
-  /**
-   * @generated from field: uint64 id = 1;
-   */
-  id: bigint;
-};
-
-/**
- * Describes the message urdr.v1.GetRequestRequest.
- * Use `create(GetRequestRequestSchema)` to create a new message.
- */
-export const GetRequestRequestSchema: GenMessage<GetRequestRequest> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_admin, 31);
-
-/**
- * @generated from message urdr.v1.GetRequestResponse
- */
-export type GetRequestResponse = Message<"urdr.v1.GetRequestResponse"> & {
-  /**
-   * @generated from field: urdr.v1.Request request = 1;
-   */
-  request?: Request | undefined;
-};
-
-/**
- * Describes the message urdr.v1.GetRequestResponse.
- * Use `create(GetRequestResponseSchema)` to create a new message.
- */
-export const GetRequestResponseSchema: GenMessage<GetRequestResponse> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_admin, 32);
-
-/**
- * @generated from message urdr.v1.CancelRequestRequest
- */
-export type CancelRequestRequest = Message<"urdr.v1.CancelRequestRequest"> & {
-  /**
-   * @generated from field: uint64 id = 1;
-   */
-  id: bigint;
-};
-
-/**
- * Describes the message urdr.v1.CancelRequestRequest.
- * Use `create(CancelRequestRequestSchema)` to create a new message.
- */
-export const CancelRequestRequestSchema: GenMessage<CancelRequestRequest> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_admin, 33);
-
-/**
- * @generated from message urdr.v1.CancelRequestResponse
- */
-export type CancelRequestResponse = Message<"urdr.v1.CancelRequestResponse"> & {
-};
-
-/**
- * Describes the message urdr.v1.CancelRequestResponse.
- * Use `create(CancelRequestResponseSchema)` to create a new message.
- */
-export const CancelRequestResponseSchema: GenMessage<CancelRequestResponse> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_admin, 34);
-
-/**
- * Work requested of the processes running the application: the process
- * running the reactor claims and runs it. A resume, a skip,
- * a pause or an unschedule is done at once, and recorded as a request that
- * succeeded.
+ * A pause, a resume, a skip, an unschedule or a move to another handler
+ * version, as recorded when it was done.
  *
  * @generated from message urdr.v1.Request
  */
@@ -999,16 +885,15 @@ export type Request = Message<"urdr.v1.Request"> & {
   kind: RequestKind;
 
   /**
-   * The reactor's name, or the key of the scheduled
-   * command an unschedule deleted.
+   * The reactor's name, or the key of the scheduled command an unschedule
+   * deleted.
    *
    * @generated from field: string name = 3;
    */
   name: string;
 
   /**
-   * The opaque event position a retry applies again, a skip gave up
-   * on, or an older worker stopped on.
+   * The opaque position of the event a skip gave up on.
    *
    * @generated from field: string position = 4;
    */
@@ -1024,28 +909,9 @@ export type Request = Message<"urdr.v1.Request"> & {
   actor: string;
 
   /**
-   * @generated from field: urdr.v1.RequestState state = 6;
-   */
-  state: RequestState;
-
-  /**
-   * Why it failed.
-   *
-   * @generated from field: string error = 7;
-   */
-  error: string;
-
-  /**
    * @generated from field: google.protobuf.Timestamp requested_at = 8;
    */
   requestedAt?: Timestamp | undefined;
-
-  /**
-   * When it succeeded, failed or was canceled.
-   *
-   * @generated from field: google.protobuf.Timestamp finished_at = 9;
-   */
-  finishedAt?: Timestamp | undefined;
 
   /**
    * The version SetReactorHandlerVersion selected.
@@ -1060,7 +926,7 @@ export type Request = Message<"urdr.v1.Request"> & {
  * Use `create(RequestSchema)` to create a new message.
  */
 export const RequestSchema: GenMessage<Request> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_admin, 35);
+  messageDesc(file_urdr_v1_admin, 29);
 
 /**
  * @generated from message urdr.v1.ListStreamsRequest
@@ -1101,7 +967,7 @@ export type ListStreamsRequest = Message<"urdr.v1.ListStreamsRequest"> & {
  * Use `create(ListStreamsRequestSchema)` to create a new message.
  */
 export const ListStreamsRequestSchema: GenMessage<ListStreamsRequest> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_admin, 36);
+  messageDesc(file_urdr_v1_admin, 30);
 
 /**
  * @generated from message urdr.v1.ListStreamsResponse
@@ -1125,7 +991,7 @@ export type ListStreamsResponse = Message<"urdr.v1.ListStreamsResponse"> & {
  * Use `create(ListStreamsResponseSchema)` to create a new message.
  */
 export const ListStreamsResponseSchema: GenMessage<ListStreamsResponse> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_admin, 37);
+  messageDesc(file_urdr_v1_admin, 31);
 
 /**
  * A stream that has events.
@@ -1163,7 +1029,7 @@ export type StreamSummary = Message<"urdr.v1.StreamSummary"> & {
  * Use `create(StreamSummarySchema)` to create a new message.
  */
 export const StreamSummarySchema: GenMessage<StreamSummary> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_admin, 38);
+  messageDesc(file_urdr_v1_admin, 32);
 
 /**
  * @generated from message urdr.v1.ReadStreamRequest
@@ -1216,7 +1082,7 @@ export type ReadStreamRequest = Message<"urdr.v1.ReadStreamRequest"> & {
  * Use `create(ReadStreamRequestSchema)` to create a new message.
  */
 export const ReadStreamRequestSchema: GenMessage<ReadStreamRequest> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_admin, 39);
+  messageDesc(file_urdr_v1_admin, 33);
 
 /**
  * @generated from message urdr.v1.ReadStreamResponse
@@ -1233,7 +1099,7 @@ export type ReadStreamResponse = Message<"urdr.v1.ReadStreamResponse"> & {
  * Use `create(ReadStreamResponseSchema)` to create a new message.
  */
 export const ReadStreamResponseSchema: GenMessage<ReadStreamResponse> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_admin, 40);
+  messageDesc(file_urdr_v1_admin, 34);
 
 /**
  * @generated from message urdr.v1.GetEventRequest
@@ -1252,7 +1118,7 @@ export type GetEventRequest = Message<"urdr.v1.GetEventRequest"> & {
  * Use `create(GetEventRequestSchema)` to create a new message.
  */
 export const GetEventRequestSchema: GenMessage<GetEventRequest> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_admin, 41);
+  messageDesc(file_urdr_v1_admin, 35);
 
 /**
  * @generated from message urdr.v1.GetEventResponse
@@ -1269,7 +1135,7 @@ export type GetEventResponse = Message<"urdr.v1.GetEventResponse"> & {
  * Use `create(GetEventResponseSchema)` to create a new message.
  */
 export const GetEventResponseSchema: GenMessage<GetEventResponse> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_admin, 42);
+  messageDesc(file_urdr_v1_admin, 36);
 
 /**
  * @generated from message urdr.v1.GetStreamStateRequest
@@ -1298,7 +1164,7 @@ export type GetStreamStateRequest = Message<"urdr.v1.GetStreamStateRequest"> & {
  * Use `create(GetStreamStateRequestSchema)` to create a new message.
  */
 export const GetStreamStateRequestSchema: GenMessage<GetStreamStateRequest> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_admin, 43);
+  messageDesc(file_urdr_v1_admin, 37);
 
 /**
  * @generated from message urdr.v1.GetStreamStateResponse
@@ -1334,7 +1200,7 @@ export type GetStreamStateResponse = Message<"urdr.v1.GetStreamStateResponse"> &
  * Use `create(GetStreamStateResponseSchema)` to create a new message.
  */
 export const GetStreamStateResponseSchema: GenMessage<GetStreamStateResponse> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_admin, 44);
+  messageDesc(file_urdr_v1_admin, 38);
 
 /**
  * @generated from message urdr.v1.WatchEventsRequest
@@ -1369,7 +1235,7 @@ export type WatchEventsRequest = Message<"urdr.v1.WatchEventsRequest"> & {
  * Use `create(WatchEventsRequestSchema)` to create a new message.
  */
 export const WatchEventsRequestSchema: GenMessage<WatchEventsRequest> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_admin, 45);
+  messageDesc(file_urdr_v1_admin, 39);
 
 /**
  * @generated from message urdr.v1.WatchEventsResponse
@@ -1395,7 +1261,7 @@ export type WatchEventsResponse = Message<"urdr.v1.WatchEventsResponse"> & {
  * Use `create(WatchEventsResponseSchema)` to create a new message.
  */
 export const WatchEventsResponseSchema: GenMessage<WatchEventsResponse> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_admin, 46);
+  messageDesc(file_urdr_v1_admin, 40);
 
 /**
  * An event as AdminService returns it.
@@ -1432,7 +1298,7 @@ export type AdminEvent = Message<"urdr.v1.AdminEvent"> & {
  * Use `create(AdminEventSchema)` to create a new message.
  */
 export const AdminEventSchema: GenMessage<AdminEvent> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_admin, 47);
+  messageDesc(file_urdr_v1_admin, 41);
 
 /**
  * @generated from message urdr.v1.ListScheduledCommandsRequest
@@ -1478,7 +1344,7 @@ export type ListScheduledCommandsRequest = Message<"urdr.v1.ListScheduledCommand
  * Use `create(ListScheduledCommandsRequestSchema)` to create a new message.
  */
 export const ListScheduledCommandsRequestSchema: GenMessage<ListScheduledCommandsRequest> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_admin, 48);
+  messageDesc(file_urdr_v1_admin, 42);
 
 /**
  * @generated from message urdr.v1.ListScheduledCommandsResponse
@@ -1495,7 +1361,7 @@ export type ListScheduledCommandsResponse = Message<"urdr.v1.ListScheduledComman
  * Use `create(ListScheduledCommandsResponseSchema)` to create a new message.
  */
 export const ListScheduledCommandsResponseSchema: GenMessage<ListScheduledCommandsResponse> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_admin, 49);
+  messageDesc(file_urdr_v1_admin, 43);
 
 /**
  * A command scheduled to run later.
@@ -1591,7 +1457,7 @@ export type ScheduledCommand = Message<"urdr.v1.ScheduledCommand"> & {
  * Use `create(ScheduledCommandSchema)` to create a new message.
  */
 export const ScheduledCommandSchema: GenMessage<ScheduledCommand> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_admin, 50);
+  messageDesc(file_urdr_v1_admin, 44);
 
 /**
  * @generated from message urdr.v1.CancelScheduledCommandRequest
@@ -1608,7 +1474,7 @@ export type CancelScheduledCommandRequest = Message<"urdr.v1.CancelScheduledComm
  * Use `create(CancelScheduledCommandRequestSchema)` to create a new message.
  */
 export const CancelScheduledCommandRequestSchema: GenMessage<CancelScheduledCommandRequest> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_admin, 51);
+  messageDesc(file_urdr_v1_admin, 45);
 
 /**
  * @generated from message urdr.v1.CancelScheduledCommandResponse
@@ -1621,7 +1487,7 @@ export type CancelScheduledCommandResponse = Message<"urdr.v1.CancelScheduledCom
  * Use `create(CancelScheduledCommandResponseSchema)` to create a new message.
  */
 export const CancelScheduledCommandResponseSchema: GenMessage<CancelScheduledCommandResponse> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_admin, 52);
+  messageDesc(file_urdr_v1_admin, 46);
 
 /**
  * @generated from enum urdr.v1.RequestKind
@@ -1633,22 +1499,7 @@ export enum RequestKind {
   UNSPECIFIED = 0,
 
   /**
-   * A historical rebuild request.
-   *
-   * @generated from enum value: REQUEST_KIND_REBUILD = 1;
-   */
-  REBUILD = 1,
-
-  /**
-   * RetrySkippedEvent.
-   *
-   * @generated from enum value: REQUEST_KIND_RETRY = 2;
-   */
-  RETRY = 2,
-
-  /**
-   * ResumeReactor, or
-   * urdr.Reactor.Resume, of a paused reactor.
+   * ResumeReactor, or urdr.Reactor.Resume, of a paused reactor.
    *
    * @generated from enum value: REQUEST_KIND_RESUME = 3;
    */
@@ -1688,60 +1539,6 @@ export enum RequestKind {
  */
 export const RequestKindSchema: GenEnum<RequestKind> = /*@__PURE__*/
   enumDesc(file_urdr_v1_admin, 0);
-
-/**
- * @generated from enum urdr.v1.RequestState
- */
-export enum RequestState {
-  /**
-   * @generated from enum value: REQUEST_STATE_UNSPECIFIED = 0;
-   */
-  UNSPECIFIED = 0,
-
-  /**
-   * No process runs it yet.
-   *
-   * @generated from enum value: REQUEST_STATE_PENDING = 1;
-   */
-  PENDING = 1,
-
-  /**
-   * A process runs it.
-   *
-   * @generated from enum value: REQUEST_STATE_RUNNING = 2;
-   */
-  RUNNING = 2,
-
-  /**
-   * @generated from enum value: REQUEST_STATE_SUCCEEDED = 3;
-   */
-  SUCCEEDED = 3,
-
-  /**
-   * @generated from enum value: REQUEST_STATE_FAILED = 4;
-   */
-  FAILED = 4,
-
-  /**
-   * @generated from enum value: REQUEST_STATE_CANCELED = 5;
-   */
-  CANCELED = 5,
-
-  /**
-   * No process ran it within a day of the request (none runs the
-   * reactor), or the processes running it stopped three
-   * times before it finished.
-   *
-   * @generated from enum value: REQUEST_STATE_EXPIRED = 6;
-   */
-  EXPIRED = 6,
-}
-
-/**
- * Describes the enum urdr.v1.RequestState.
- */
-export const RequestStateSchema: GenEnum<RequestState> = /*@__PURE__*/
-  enumDesc(file_urdr_v1_admin, 1);
 
 /**
  * Operates the application's workers and streams. Serve it only to operators.
@@ -1844,19 +1641,7 @@ export const AdminService: GenService<{
     output: typeof ListParkedStreamsResponseSchema;
   },
   /**
-   * Requests that a skipped event be applied, or reacted to, again, by a
-   * process running the reactor.
-   *
-   * @generated from rpc urdr.v1.AdminService.RetrySkippedEvent
-   */
-  retrySkippedEvent: {
-    methodKind: "unary";
-    input: typeof RetrySkippedEventRequestSchema;
-    output: typeof RetrySkippedEventResponseSchema;
-  },
-  /**
-   * The requests RetrySkippedEvent made, and the
-   * resumes, skips, pauses and unschedules done, newest first.
+   * What operators did to the reactors and scheduled commands, newest first.
    *
    * @generated from rpc urdr.v1.AdminService.ListRequests
    */
@@ -1864,26 +1649,6 @@ export const AdminService: GenService<{
     methodKind: "unary";
     input: typeof ListRequestsRequestSchema;
     output: typeof ListRequestsResponseSchema;
-  },
-  /**
-   * A request, by its id.
-   *
-   * @generated from rpc urdr.v1.AdminService.GetRequest
-   */
-  getRequest: {
-    methodKind: "unary";
-    input: typeof GetRequestRequestSchema;
-    output: typeof GetRequestResponseSchema;
-  },
-  /**
-   * Cancels a request no process runs yet.
-   *
-   * @generated from rpc urdr.v1.AdminService.CancelRequest
-   */
-  cancelRequest: {
-    methodKind: "unary";
-    input: typeof CancelRequestRequestSchema;
-    output: typeof CancelRequestResponseSchema;
   },
   /**
    * The streams of a type that have events, in storage order.

@@ -4,10 +4,8 @@ import (
 	"context"
 	"time"
 
-	"connectrpc.com/connect/v2"
 	"google.golang.org/protobuf/proto"
 
-	"github.com/mashiro/urdr/internal/engine"
 	"github.com/mashiro/urdr/internal/idempotency"
 	"github.com/mashiro/urdr/store"
 )
@@ -63,15 +61,4 @@ type Skipped struct {
 	Position   string
 	Error      string
 	RecordedAt time.Time
-}
-
-func retryFailed(err error) error {
-	if _, ok := engine.ContextCode(err); ok {
-		return engine.Failure(err)
-	}
-	code := connect.CodeFailedPrecondition
-	if connect.CodeOf(err) == connect.CodeUnavailable {
-		code = connect.CodeUnavailable
-	}
-	return connect.NewError(code, err.Error()).WithCause(err)
 }

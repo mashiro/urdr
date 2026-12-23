@@ -225,65 +225,6 @@ func TestAProcessStartedAfterAStepGoesOnAfterIt(t *testing.T) {
 	waitForStepCleanup(t, f.cell, "billing")
 }
 
-func TestARetryOfASkippedEventGoesOnAfterItsSteps(t *testing.T) {
-	t.Parallel()
-	ctx := awaitCtx(t)
-	f := newFixture(t)
-	var pay payments
-	var got receipts
-	var down atomic.Bool
-	down.Store(true)
-	billing := urdr.NewReactor(f.app, "billing")
-	urdr.ReactTo(billing, f.accounts, (*testv1.AccountEvent).GetOpened,
-		func(ctx context.Context, r urdr.Reaction[*testv1.AccountEvent], _ *testv1.Opened) error {
-			receipt, err := urdr.StepResult(ctx, r, "charge", pay.charge)
-			if err != nil {
-				return err
-			}
-			got.add(receipt)
-			if down.Load() {
-				return urdr.Skip(errors.New("the ledger is down"))
-			}
-			return nil
-		})
-	f.migrate(t)
-	stop := runContext(ctx, t, f.app)
-	res, err := f.open.Execute(ctx, openReq("1", "a@example.com"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	urdrtest.Settle(t, f.app)
-	// Restart after acknowledgement. Cleanup must preserve the step
-	// until a retry succeeds.
-	stop()
-	urdrtest.Run(t, f.app)
-	urdrtest.Settle(t, f.app)
-	if left := stepsRecorded(t, f.cell, "billing"); !slices.Equal(left, []string{"charge"}) {
-		t.Fatalf("the steps recorded = %q, want the skipped event's charge", left)
-	}
-	// Skipped again: they stay.
-	wantCode(t, billing.Retry(ctx, res.Token), connect.CodeFailedPrecondition)
-	if left := stepsRecorded(t, f.cell, "billing"); !slices.Equal(left, []string{"charge"}) {
-		t.Fatalf("the steps recorded = %q after a retry that skipped again, want the charge", left)
-	}
-	down.Store(false)
-	if err := billing.Retry(ctx, res.Token); err != nil {
-		t.Fatal(err)
-	}
-	if n := pay.charges.Load(); n != 1 {
-		t.Errorf("the account was charged %d times, want once", n)
-	}
-	if want := []string{"receipt-1", "receipt-1", "receipt-1"}; !slices.Equal(got.got(), want) {
-		t.Errorf("the receipts = %q, want %q", got.got(), want)
-	}
-	if left := stepsRecorded(t, f.cell, "billing"); len(left) != 0 {
-		t.Errorf("the steps %q are still recorded once the retry succeeded", left)
-	}
-	if skipped, _, err := billing.Skipped(ctx, "", 100); err != nil || len(skipped) != 0 {
-		t.Errorf("skipped = %+v, %v; want none", skipped, err)
-	}
-}
-
 func TestAStepRecordedWithAnotherResultFailsTheReaction(t *testing.T) {
 	t.Parallel()
 	ctx := awaitCtx(t)
@@ -297,7 +238,7 @@ func TestAStepRecordedWithAnotherResultFailsTheReaction(t *testing.T) {
 				if _, err := urdr.StepResult(ctx, r, "charge", pay.charge); err != nil {
 					return err
 				}
-				return urdr.Skip(errors.New("the ledger is down"))
+				return errors.New("the ledger is down")
 			}
 			// The next version of the application reads another result.
 			_, err := urdr.StepResult(ctx, r, "charge", func(context.Context) (*testv1.OpenResponse, error) {
@@ -308,15 +249,13 @@ func TestAStepRecordedWithAnotherResultFailsTheReaction(t *testing.T) {
 		})
 	f.migrate(t)
 	urdrtest.Run(t, f.app)
-	res, err := f.open.Execute(ctx, openReq("1", "a@example.com"))
-	if err != nil {
+	if _, err := f.open.Execute(ctx, openReq("1", "a@example.com")); err != nil {
 		t.Fatal(err)
 	}
-	urdrtest.Settle(t, f.app)
-	err = billing.Retry(ctx, res.Token)
-	if err == nil || !strings.Contains(err.Error(), `step "charge" is recorded with a urdrtest.v1.Receipt, not a urdrtest.v1.OpenResponse`) {
-		t.Errorf("Retry = %v, want the step's error", err)
-	}
+	eventually(t, "the reaction fails on the step", func() bool {
+		err := billing.Err()
+		return err != nil && strings.Contains(err.Error(), `step "charge" is recorded with a urdrtest.v1.Receipt, not a urdrtest.v1.OpenResponse`)
+	})
 	if left := stepsRecorded(t, f.cell, "billing"); !slices.Equal(left, []string{"charge"}) {
 		t.Errorf("the steps recorded = %q, want the charge kept", left)
 	}
@@ -689,19 +628,16 @@ func TestAStepInsideItselfFails(t *testing.T) {
 	}
 }
 
-// The steps of an event the reactor gave up on, whether an operator
-// skipped it or the reactor gave up on its own, stay recorded, and a
-// Retry goes on after them.
-func TestAnEventGivenUpOnKeepsItsStepsForItsRetry(t *testing.T) {
+// The steps of a skipped event are removed once the reactor has passed it, like
+// those of a handled one, whoever gave up on it.
+func TestASkippedEventLosesItsSteps(t *testing.T) {
 	t.Parallel()
-	for _, how := range []string{"SkipFailed", "WithGiveUpAfter"} {
+	for _, how := range []string{"Skip", "SkipFailed", "WithGiveUpAfter"} {
 		t.Run(how, func(t *testing.T) {
 			t.Parallel()
 			ctx := awaitCtx(t)
 			f := newFixture(t)
 			var pay payments
-			var down atomic.Bool
-			down.Store(true)
 			var opts []urdr.ReactorOption
 			if how == "WithGiveUpAfter" {
 				opts = append(opts, urdr.WithGiveUpAfter(time.Millisecond))
@@ -712,10 +648,10 @@ func TestAnEventGivenUpOnKeepsItsStepsForItsRetry(t *testing.T) {
 					if _, err := urdr.StepResult(ctx, r, "charge", pay.charge); err != nil {
 						return err
 					}
-					if down.Load() {
-						return errors.New("the ledger is down")
+					if how == "Skip" {
+						return urdr.Skip(errors.New("the ledger refuses it"))
 					}
-					return nil
+					return errors.New("the ledger is down")
 				})
 			f.migrate(t)
 			urdrtest.Run(t, f.app)
@@ -737,19 +673,9 @@ func TestAnEventGivenUpOnKeepsItsStepsForItsRetry(t *testing.T) {
 				}
 				return len(skipped) == 1
 			})
-			urdrtest.Settle(t, f.app)
-			if left := stepsRecorded(t, f.cell, "billing"); !slices.Equal(left, []string{"charge"}) {
-				t.Fatalf("the steps recorded = %q, want the skipped event's charge", left)
-			}
-			down.Store(false)
-			if err := billing.Retry(ctx, res.Token); err != nil {
-				t.Fatal(err)
-			}
+			waitForStepCleanup(t, f.cell, "billing")
 			if n := pay.charges.Load(); n != 1 {
 				t.Errorf("the account was charged %d times, want once", n)
-			}
-			if left := stepsRecorded(t, f.cell, "billing"); len(left) != 0 {
-				t.Errorf("the steps %q are still recorded once the retry succeeded", left)
 			}
 		})
 	}

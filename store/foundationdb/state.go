@@ -94,11 +94,11 @@ func (g *gateway) ScanState(ctx context.Context, r *v.ScanStateRequest) (*v.Scan
 	if r.GetLimit() == 0 {
 		return &v.ScanStateResponse{}, nil
 	}
-	if id := r.GetPoller(); id != "" && r.GetAfter() == "" && (r.GetPrefix() == "due/" || r.GetPrefix() == "pending/") {
+	if id := r.GetPoller(); id != "" && r.GetAfter() == "" && r.GetPrefix() == dueQueue {
 		if len(id) > 128 {
 			return nil, invalid()
 		}
-		return g.pollQueue(ctx, r)
+		return g.pollTimers(ctx, r)
 	}
 	rng, err := g.stateRange(r)
 	if err != nil {
@@ -215,6 +215,6 @@ func (g *gateway) applyState(tx fdb.Transaction, r *v.ApplyStateRequest) (*v.App
 	if err := g.indexDelivery(tx, j, current, next); err != nil {
 		return nil, err
 	}
-	g.wakeQueues(tx, j, keys)
+	g.wakeTimers(tx, j, keys)
 	return &v.ApplyStateResponse{}, nil
 }

@@ -50,8 +50,6 @@ type RegistryEntry struct {
 type RequestKind string
 
 const (
-	RequestRebuild    RequestKind = "rebuild"
-	RequestRetry      RequestKind = "retry"
 	RequestResume     RequestKind = "resume"
 	RequestSkipFailed RequestKind = "skip_failed"
 	RequestPause      RequestKind = "pause"
@@ -60,46 +58,23 @@ const (
 	RequestHandlerVersion RequestKind = "handler_version"
 )
 
-// RequestState is the lifecycle state of a Request.
-type RequestState int
-
-const (
-	RequestPending RequestState = iota
-	RequestRunning
-	RequestSucceeded
-	RequestFailed
-	RequestCanceled
-	RequestExpired
-)
-
-const (
-	RequestClaim  = time.Minute
-	RequestExpiry = 24 * time.Hour
-	RequestClaims = 3
-)
-
-// Request is an operator request recorded in the database.
+// Request is what an operator did, as recorded when it was done.
 type Request struct {
 	ID          uint64
 	Kind        RequestKind
 	Name        string
-	Key         EventKey
+	Position    string
 	Actor       string
-	State       RequestState
-	Error       string
 	RequestedAt time.Time
-	FinishedAt  time.Time
 	// HandlerVersion is the version a RequestHandlerVersion selected.
 	HandlerVersion uint64 `json:",omitempty"`
 }
 
 // RequestFilter selects operator requests.
 type RequestFilter struct {
-	ID     uint64
 	Name   string
 	Before uint64
 	Limit  int
-	Open   bool
 }
 
 // MaxStepName is the maximum length of a reaction step name.
@@ -395,11 +370,9 @@ var (
 	ErrUnknownPosition  = errors.New("urdr: no event has the key")
 	ErrDeleted          = errors.New("urdr: the stream was deleted")
 	ErrBehind           = errors.New("urdr: a reactor has not passed the stream's events")
-	ErrNotSkipped       = errors.New("urdr: the event was not skipped")
 	ErrPaused           = errors.New("urdr: the reactor is already paused")
 	ErrNotPaused        = errors.New("urdr: the reactor is not paused")
 	ErrNotFailing       = errors.New("urdr: it does not fail on the event")
-	ErrNotPending       = errors.New("urdr: the request is not pending")
 	ErrNotScheduled     = errors.New("urdr: no command is scheduled with the key")
 	// ErrScheduled is a schedule under a key that holds a different one.
 	ErrScheduled = errors.New("urdr: another command or time is scheduled with the key")

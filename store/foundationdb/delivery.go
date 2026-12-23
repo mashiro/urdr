@@ -33,11 +33,9 @@ type lane struct {
 	Position               string `json:",omitempty"`
 	Checkpoint, Generation uint64
 	Active                 *grant
-	// Epoch fences failure writes across pause/resume. Skips includes
-	// retried entries until their original grant is acknowledged.
+	// Epoch fences failure writes across pause/resume.
 	Epoch     uint64 `json:",omitempty"`
 	Skips     int    `json:",omitempty"`
-	Retried   int    `json:",omitempty"`
 	Unstarted bool   `json:",omitempty"`
 	Paused    bool   `json:",omitempty"`
 	Halted    bool   `json:",omitempty"`
@@ -667,9 +665,6 @@ func (g *gateway) StartSubscriber(ctx context.Context, r *v.StartSubscriberReque
 		var out v.StartSubscriberResponse_builder
 		for j := range lanes {
 			l := &lanes[j]
-			if l.Retried > 0 {
-				out.RetriedShards = append(out.RetriedShards, int32(j))
-			}
 			if !l.Unstarted {
 				continue
 			}

@@ -3,6 +3,7 @@ package foundationdb
 import (
 	"context"
 	"encoding/binary"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -22,6 +23,9 @@ type queuePoll struct {
 	until time.Time
 	owner string
 }
+
+// dueQueue is the state prefix of the timers in order of their next attempt.
+const dueQueue = "due/"
 
 type queueKey struct {
 	shard  int
@@ -58,12 +62,12 @@ type pollResult struct {
 	owner string
 }
 
-func (g *gateway) pollQueue(ctx context.Context, r *v.ScanStateRequest) (*v.ScanStateResponse, error) {
+func (g *gateway) pollTimers(ctx context.Context, r *v.ScanStateRequest) (*v.ScanStateResponse, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	j, prefix := int(r.GetShard()), r.GetPrefix()
-	key := queueKey{j, prefix}
+	j := int(r.GetShard())
+	key := queueKey{j, dueQueue}
 	slot, ok := g.polls.Load(key)
 	if !ok {
 		slot, _ = g.polls.LoadOrStore(key, &queuePoll{})
@@ -82,17 +86,14 @@ func (g *gateway) pollQueue(ctx context.Context, r *v.ScanStateRequest) (*v.Scan
 	}
 	result, err := run(ctx, g.db.Transact, func(tx fdb.Transaction) (*pollResult, error) {
 		now := g.clockNow()
-		var k fdb.Key
 		var until time.Time
-		if prefix == "due/" {
-			// A standby checks the lease before touching the due index.
-			k = g.key(j, "timer-poller")
-			data := tx.Get(k).MustGet()
-			if len(data) >= 8 {
-				until = time.UnixMicro(int64(binary.BigEndian.Uint64(data)))
-				if owner := string(data[8:]); owner != r.GetPoller() && now.Before(until) {
-					return &pollResult{page: &v.ScanStateResponse{}, owner: owner, until: until}, nil
-				}
+		// A standby checks the lease before touching the due index.
+		k := g.key(j, "timer-poller")
+		data := tx.Get(k).MustGet()
+		if len(data) >= 8 {
+			until = time.UnixMicro(int64(binary.BigEndian.Uint64(data)))
+			if owner := string(data[8:]); owner != r.GetPoller() && now.Before(until) {
+				return &pollResult{page: &v.ScanStateResponse{}, owner: owner, until: until}, nil
 			}
 		}
 		rng, err := g.stateRange(r)
@@ -105,17 +106,14 @@ func (g *gateway) pollQueue(ctx context.Context, r *v.ScanStateRequest) (*v.Scan
 		}
 		rows := page.GetEntries()
 		var next time.Time
-		if len(rows) > 0 && prefix == "due/" {
+		if len(rows) > 0 {
 			next = cellstate.NextAttempt(rows[0].GetKey())
 		}
 		if len(rows) == 0 || now.Before(next) {
 			// Watch the same read version as the snapshot. The writer
 			// changes the wake key atomically with the index.
-			watch := tx.Watch(g.key(j, "wake", prefix))
+			watch := tx.Watch(g.key(j, "wake", dueQueue))
 			return &pollResult{page: &v.ScanStateResponse{}, watch: watch, until: next}, nil
-		}
-		if prefix != "due/" {
-			return &pollResult{page: page}, nil
 		}
 		if until.Sub(now) < pollLease/2 {
 			until = now.Add(pollLease)
@@ -130,15 +128,10 @@ func (g *gateway) pollQueue(ctx context.Context, r *v.ScanStateRequest) (*v.Scan
 	return result.page, nil
 }
 
-// wakeQueues advances at most one counter per affected queue and shard.
+// wakeTimers advances the counter of a shard whose timers changed.
 // Replacing a timer can bring its next attempt forward.
-func (g *gateway) wakeQueues(tx fdb.Transaction, j int, keys []string) {
-	for _, prefix := range []string{"due/", "pending/"} {
-		for _, k := range keys {
-			if strings.HasPrefix(k, prefix) {
-				tx.Add(g.key(j, "wake", prefix), []byte{1, 0, 0, 0, 0, 0, 0, 0})
-				break
-			}
-		}
+func (g *gateway) wakeTimers(tx fdb.Transaction, j int, keys []string) {
+	if slices.ContainsFunc(keys, func(k string) bool { return strings.HasPrefix(k, dueQueue) }) {
+		tx.Add(g.key(j, "wake", dueQueue), []byte{1, 0, 0, 0, 0, 0, 0, 0})
 	}
 }

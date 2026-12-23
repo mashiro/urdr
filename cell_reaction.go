@@ -12,7 +12,6 @@ import (
 
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/cellstate"
-	"github.com/mashiro/urdr/internal/celltail"
 	"github.com/mashiro/urdr/internal/engine"
 	"github.com/mashiro/urdr/store"
 )
@@ -48,35 +47,8 @@ func (c *cause) recordCellStep(ctx context.Context, st store.Step) (store.Step, 
 	}
 }
 
-// recoverRetries finishes cleanup interrupted after Ack or a successful
-// manual retry. An unacknowledged retry still suppresses redelivery.
-func (r *Reactor) recoverRetries(ctx context.Context, shard int32) error {
-	c := r.app.cell
-	after := ""
-	for {
-		page, err := c.ListSkipped(ctx, v.ListSkippedRequest_builder{Subscriber: r.name, After: after, Retried: true, Shard: &shard}.Build())
-		if err != nil {
-			return err
-		}
-		for _, sk := range page.GetEvents() {
-			if err := r.forgetRetry(ctx, sk.GetPosition()); err != nil {
-				return err
-			}
-		}
-		if after = page.GetNext(); after == "" {
-			return nil
-		}
-	}
-}
-
-func (r *Reactor) forgetRetry(ctx context.Context, pos string) error {
-	_, err := r.app.cell.ForgetRetry(ctx, v.ForgetRetryRequest_builder{Subscriber: r.name, Position: pos}.Build())
-	return err
-}
-
 // recoverSteps finishes cleanup interrupted between a successful Ack and
-// ForgetSteps. Check progress before reading the skip marker. A skipped
-// event can still need its steps for an operator retry after Ack.
+// ForgetSteps.
 func (r *Reactor) recoverSteps(ctx context.Context) error {
 	cell := r.app.cell
 	for j := range cell.Shards() {
@@ -84,10 +56,6 @@ func (r *Reactor) recoverSteps(ctx context.Context) error {
 			pos := cellstate.StepPosition(e.GetKey())
 			ack, err := cell.Passed(ctx, v.PassedRequest_builder{Subscriber: r.name, Token: pos}.Build())
 			if err != nil || !ack.GetPassed() {
-				return err
-			}
-			skip, err := cell.ReadSkipped(ctx, v.ReadSkippedRequest_builder{Subscriber: r.name, Position: pos}.Build())
-			if err != nil || skip.HasEvent() {
 				return err
 			}
 			err = cellstate.Apply(ctx, cell, j, cellstate.Delete(e.GetKey(), int64(e.GetVersion())))
@@ -131,23 +99,18 @@ type cellBatch struct {
 	generation uint64
 	cutoff     time.Time
 	halfway    time.Time
-	forget     []cellCleanup
+	forget     []string // the positions of handled events with steps
 	parked     map[store.StreamRef]bool
 	park       []*v.ParkedEvent
 	blocked    *v.ParkedEvent
 	errs       []eventErr
 }
 
-type cellCleanup struct {
-	position string
-	skipped  bool
-}
-
 // cellProgress is the outcome of a grant. An empty through acknowledges all of
 // it, or nothing with blocked.
 type cellProgress struct {
 	through string
-	forget  []cellCleanup
+	forget  []string
 	park    []*v.ParkedEvent
 	blocked *v.ParkedEvent
 	errs    []eventErr
@@ -188,9 +151,9 @@ func (r *Reactor) deliverCell(ctx context.Context, records []store.Record, deliv
 	}
 	// A parked stream comes back with the events after the failed one, and
 	// with their skips.
-	done.forget = slices.DeleteFunc(done.forget, func(c cellCleanup) bool {
+	done.forget = slices.DeleteFunc(done.forget, func(pos string) bool {
 		return slices.ContainsFunc(b.park, func(p *v.ParkedEvent) bool {
-			i, failed := at(c.position), at(p.GetPosition())
+			i, failed := at(pos), at(p.GetPosition())
 			return i > failed && records[i].Stream == records[failed].Stream
 		})
 	})
@@ -202,7 +165,7 @@ func (r *Reactor) deliverCell(ctx context.Context, records []store.Record, deliv
 			}
 			done.through = rec.Position()
 		}
-		done.forget = slices.DeleteFunc(done.forget, func(c cellCleanup) bool { return at(c.position) > at(done.through) })
+		done.forget = slices.DeleteFunc(done.forget, func(pos string) bool { return at(pos) > at(done.through) })
 	}
 	return done, nil
 }
@@ -216,7 +179,7 @@ func (b *cellBatch) active(delivery *v.PullDeliveryResponse) ([]store.Record, er
 	active := make([]store.Record, 0, len(b.records))
 	for i, rec := range b.records {
 		if len(skipped) > 0 && skipped[0] == uint32(i) {
-			b.forget = append(b.forget, cellCleanup{position: rec.Position(), skipped: true})
+			b.forget = append(b.forget, rec.Position())
 			skipped = skipped[1:]
 		} else {
 			active = append(active, rec)
@@ -290,7 +253,7 @@ func (b *cellBatch) run(ctx context.Context, records []store.Record) (int, error
 				return i, err
 			}
 		} else if c.stepped() {
-			b.forget = append(b.forget, cellCleanup{position: rec.Position()})
+			b.forget = append(b.forget, rec.Position())
 		}
 	}
 	return len(records), nil
@@ -344,43 +307,13 @@ func (b *cellBatch) skip(ctx context.Context, rec store.Record, message, actor s
 		}
 		return false, err
 	}
-	b.forget = append(b.forget, cellCleanup{position: pos, skipped: true})
+	b.forget = append(b.forget, pos)
 	return true, nil
 }
 
 func (r *Reactor) skipCell(ctx context.Context, pos string) error {
 	_, err := r.app.cell.SkipFailure(ctx, v.SkipFailureRequest_builder{Subscriber: r.name, Position: pos, Actor: ActorFrom(ctx)}.Build())
 	return err
-}
-
-func (r *Reactor) retryCell(ctx context.Context, pos string) error {
-	cell := r.app.cell
-	err := cellstate.Retry(ctx, cell, r.name, r.version, pos, func(ctx context.Context) error {
-		raw, err := cell.ReadEvent(ctx, v.ReadEventRequest_builder{Position: pos}.Build())
-		if connect.CodeOf(err) == connect.CodeNotFound {
-			// Deletion left no event to retry. Complete the skip instead.
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		rec, err := celltail.Decode(raw.GetRecord())
-		if err != nil {
-			return err
-		}
-		c, err := r.applyCell(ctx, rec)
-		if err != nil {
-			return retryFailed(err)
-		}
-		if c.skipped != "" {
-			return connect.NewError(connect.CodeFailedPrecondition, c.skipped)
-		}
-		return nil
-	})
-	if err != nil {
-		return err
-	}
-	return r.forgetRetry(ctx, pos)
 }
 
 func (a *App) runCellTimers(ctx context.Context) {
@@ -404,38 +337,6 @@ func (a *App) runCellTimers(ctx context.Context) {
 				if !errors.Is(err, context.Canceled) && ctx.Err() == nil {
 					slog.WarnContext(ctx, "urdr: processing cell timers", "err", err)
 				}
-				break
-			}
-		}
-		if !engine.Sleep(ctx, 250*time.Millisecond) {
-			return
-		}
-	}
-}
-
-func (a *App) runCellRequests(ctx context.Context, c *runConfig) {
-	workers := make(map[string]*Reactor)
-	for _, r := range a.reactors {
-		if c.runs(r.asFollower()) {
-			workers[r.name] = r
-		}
-	}
-	if len(workers) == 0 {
-		return
-	}
-	cell := a.cell
-	accept := func(name string) bool {
-		r := workers[name]
-		return r != nil && !r.superseded.Load()
-	}
-	for ctx.Err() == nil {
-		for j := range cell.Shards() {
-			op, n, err := cellstate.Claim(ctx, cell, j, accept)
-			if err == nil && n != 0 {
-				err = op.Execute(ctx, cell, n, func(run context.Context) error { return retried(workers[op.Name].retryCell(run, op.Position)) })
-			}
-			if err != nil && connect.CodeOf(err) != connect.CodeAborted && ctx.Err() == nil {
-				slog.WarnContext(ctx, "urdr: processing operator requests", "err", err)
 				break
 			}
 		}

@@ -9,10 +9,10 @@ import (
 )
 
 // DeliveryChange describes the effect of a state transaction on one
-// subscriber's lane. Retried events remain suppressed until acknowledged.
+// subscriber's lane.
 type DeliveryChange struct {
-	Failed         *bool
-	Skips, Retried int
+	Failed *bool
+	Skips  int
 	// BlockedUntil comes with Failed and is zero when nothing waits.
 	BlockedUntil time.Time
 	// Parked changes the number of parked streams. No written one is due
@@ -102,29 +102,14 @@ func DeliveryChanges(current, next map[string]*v.StateEntry) (map[string]Deliver
 				}
 			}
 		} else {
-			if err := delta.countSkip(current[key], -1); err != nil {
-				return nil, err
+			if current[key].GetVersion() != 0 {
+				delta.Skips--
 			}
-			if err := delta.countSkip(e, 1); err != nil {
-				return nil, err
+			if e != nil {
+				delta.Skips++
 			}
 		}
 		changes[name] = delta
 	}
 	return changes, nil
-}
-
-func (d *DeliveryChange) countSkip(e *v.StateEntry, delta int) error {
-	if e.GetVersion() == 0 {
-		return nil
-	}
-	var sk SkipRecord
-	if err := Decode(e, &sk); err != nil {
-		return err
-	}
-	d.Skips += delta
-	if sk.Retried {
-		d.Retried += delta
-	}
-	return nil
 }

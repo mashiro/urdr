@@ -19,8 +19,7 @@ beside each page. -->
 		return {
 			'/reactors': reactors.some((p) => p.error) ? { n: reactors.filter((p) => p.error).length, tone: 'warn' } : undefined,
 			'/skipped': skipped ? { n: skipped, tone: 'plain' } : undefined,
-			'/scheduled': s?.overdue ? { n: s.overdue, tone: 'warn' } : undefined,
-			'/requests': live.active.length ? { n: live.active.length, tone: 'plain' } : undefined
+			'/scheduled': s?.overdue ? { n: s.overdue, tone: 'warn' } : undefined
 		};
 	});
 	const readable = $derived(live.readableTypes.length > 0);

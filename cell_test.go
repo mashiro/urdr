@@ -86,7 +86,6 @@ func testCell(t *testing.T, open func(*testing.T) urdr.Cell) {
 			}
 			t.Run("contract", func(t *testing.T) { celltest.Run(t, fresh) })
 			t.Run("pause-before-start", func(t *testing.T) { cellPauseBeforeStart(t, fresh(t)) })
-			t.Run("retry-recovery", func(t *testing.T) { cellRetryRecovery(t, fresh(t)) })
 			t.Run("resolved-prefix", func(t *testing.T) { cellResolvedPrefix(t, fresh(t)) })
 			if mode == "http" {
 				t.Run("old-server", func(t *testing.T) { cellOldServer(t, open(t)) })
@@ -248,12 +247,11 @@ func cellReactions(t *testing.T, c urdr.Cell) {
 	command := load.NewLoadServiceAddItemCommand(stream, loadcart.State.Add)
 	r := urdr.NewReactor(app, "react/once")
 	var calls, steps atomic.Int32
-	var retry atomic.Bool
 	urdr.React(r, stream, func(ctx context.Context, re urdr.Reaction[*load.CartEvent]) error {
 		if re.ID != "src" {
 			return nil
 		}
-		calls.Add(1)
+		call := calls.Add(1)
 		if err := urdr.Step(ctx, re, "pay", func(context.Context) error { steps.Add(1); return nil }); err != nil {
 			return err
 		}
@@ -264,10 +262,10 @@ func cellReactions(t *testing.T, c urdr.Cell) {
 		if rej != nil {
 			return rej
 		}
-		if !retry.Load() {
-			return urdr.Skip(errors.New("later\xff" + strings.Repeat("x", 5000)))
+		if call == 1 {
+			return errors.New("later")
 		}
-		return nil
+		return urdr.Skip(errors.New("never\xff" + strings.Repeat("x", 5000)))
 	})
 	if err := app.Migrate(ctx); err != nil {
 		t.Fatal(err)
@@ -285,12 +283,8 @@ func cellReactions(t *testing.T, c urdr.Cell) {
 		t.Fatal(skipped, next, err)
 	}
 	// Every Cell can store and send the error.
-	if text := skipped[0].Error; !strings.HasPrefix(text, "laterx") || len(text) > 4096 {
+	if text := skipped[0].Error; !strings.HasPrefix(text, "neverx") || len(text) > 4096 {
 		t.Fatalf("error of %d bytes: %q", len(text), text)
-	}
-	retry.Store(true)
-	if err := r.Retry(ctx, out.Token); err != nil {
-		t.Fatal(err)
 	}
 	if steps.Load() != 1 || calls.Load() != 2 {
 		t.Fatal(steps.Load(), calls.Load())
@@ -298,9 +292,6 @@ func cellReactions(t *testing.T, c urdr.Cell) {
 	state, n, err := stream.StateAt(ctx, "dst", 0)
 	if err != nil || n != 1 || state.Lines["tea"] != 3 {
 		t.Fatal(n, state, err)
-	}
-	if list, _, err := r.Skipped(ctx, "", 1); err != nil || len(list) != 0 {
-		t.Fatal(list, err)
 	}
 }
 

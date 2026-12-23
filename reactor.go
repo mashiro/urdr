@@ -408,7 +408,8 @@ func returnsFor[E, V proto.Message](get func(E) V, e E) (returns, ok bool) {
 }
 
 // Skip marks a reaction error as final: the reactor gives up on the event, with
-// err as the reason, and goes on after it. Reactor.Retry handles it again.
+// err as the reason, and goes on after it. No reactor of that name handles the
+// event again.
 func Skip(err error) error {
 	return skipError{err}
 }
@@ -420,7 +421,7 @@ func (e skipError) Unwrap() error { return e.err }
 
 // Skipped lists one page of skipped events. Pass the next position as
 // after to continue. The last page has an empty next position, and none has
-// more than 1000 events. A page can be shorter than limit, or empty.
+// more than 1000 events. A page can be shorter than limit.
 func (r *Reactor) Skipped(ctx context.Context, after string, limit int) ([]Skipped, string, error) {
 	page, err := r.app.cell.ListSkipped(ctx, v.ListSkippedRequest_builder{Subscriber: r.name, After: after, Limit: pageLimit(limit)}.Build())
 	if err != nil {
@@ -474,11 +475,6 @@ func micros(n int64) time.Time {
 		return time.Time{}
 	}
 	return time.UnixMicro(n).UTC()
-}
-
-// Retry reacts again to a skipped event.
-func (r *Reactor) Retry(ctx context.Context, position string) error {
-	return r.retryCell(ctx, position)
 }
 
 // SkipFailed skips the event at position, or the first failing shard if empty.
@@ -672,10 +668,6 @@ func (r *Reactor) react(ctx context.Context, rec store.Record, effects engine.Re
 			c.keep(ctx)
 			return nil, engine.ApplyError{Key: rec.Key(), Err: fmt.Errorf("%s %s at %s (%s version %d): %w", r.kind(), r.name, rec.Key(), rec.Stream, rec.Version, err)}
 		}
-	}
-	if c.skipped != "" {
-		// The steps of an event the reaction gave up on stay.
-		c.keep(ctx)
 	}
 	return c, nil
 }

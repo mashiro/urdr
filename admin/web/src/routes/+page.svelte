@@ -3,7 +3,6 @@
 	import CalendarClockIcon from '@lucide/svelte/icons/calendar-clock';
 	import DatabaseIcon from '@lucide/svelte/icons/database';
 	import LayersIcon from '@lucide/svelte/icons/layers';
-	import LoaderCircleIcon from '@lucide/svelte/icons/loader-circle';
 	import SkipForwardIcon from '@lucide/svelte/icons/skip-forward';
 	import ZapIcon from '@lucide/svelte/icons/zap';
 	import { untrack } from 'svelte';
@@ -13,21 +12,18 @@
 	import Failure from '#lib/components/console/failure.svelte';
 	import PageHeader from '#lib/components/console/page-header.svelte';
 	import ProgressTable from '#lib/components/console/progress-table.svelte';
-	import RequestState from '#lib/components/console/request-state.svelte';
 	import Stat from '#lib/components/console/stat.svelte';
 	import Term from '#lib/components/console/term.svelte';
 	import TopEvents from '#lib/components/console/top-events.svelte';
 	import WindowPicker from '#lib/components/console/window-picker.svelte';
-	import { Badge } from '#lib/components/ui/badge/index.js';
 	import * as Card from '#lib/components/ui/card/index.js';
 	import { Skeleton } from '#lib/components/ui/skeleton/index.js';
 	import { activity, windows } from '#lib/activity.svelte.js';
-	import { ago, count } from '#lib/api.js';
+	import { count } from '#lib/api.js';
 	import { links } from '#lib/links.js';
 	import { byHealth, live, reactorOf, readable } from '#lib/live.svelte.js';
 	import { streamColor } from '#lib/look.js';
 	import { cn } from '#lib/utils.js';
-	import { RequestKind } from '#gen/urdr/v1/admin_pb.js';
 
 	$effect(() => untrack(() => activity.start()));
 
@@ -39,16 +35,6 @@
 	const skipping = $derived(all.filter((p) => p.skipped > 0));
 	const skipped = $derived(skipping.reduce((n, p) => n + p.skipped, 0));
 	const types = $derived((live.app?.streamTypes ?? []).map((t) => t.name));
-	const kinds: Record<RequestKind, string> = {
-		[RequestKind.UNSPECIFIED]: 'Request',
-		[RequestKind.REBUILD]: 'Rebuild',
-		[RequestKind.RETRY]: 'Retry',
-		[RequestKind.RESUME]: 'Resume',
-		[RequestKind.SKIP_FAILED]: 'Skip',
-		[RequestKind.PAUSE]: 'Pause',
-		[RequestKind.HANDLER_VERSION]: 'Handler version',
-		[RequestKind.UNSCHEDULE]: 'Unschedule'
-	};
 </script>
 
 <PageHeader title="Overview" lead="How the application is doing: what needs you, what it stores, and how far its background work is." />
@@ -81,7 +67,6 @@
 		<Stat
 			label="Skipped events"
 			icon={SkipForwardIcon}
-			tone={skipped ? 'warn' : 'default'}
 			note={skipping.length ? `in ${[...new Set(skipping.map(reactorOf))].join(', ')}` : 'none given up on'}
 		>
 			{#snippet help()}<Term term="skipped">Skipped events</Term>{/snippet}
@@ -139,28 +124,6 @@
 			</Card.Content>
 		</Card.Root>
 	</div>
-
-	{#if live.active.length}
-		<Card.Root>
-			<Card.Header>
-				<Card.Title class="flex items-center gap-2"><LoaderCircleIcon class="text-info size-4 animate-spin" />Requests under way</Card.Title>
-				<Card.Description><Term term="request">Work asked of the processes</Term> that has not finished.</Card.Description>
-				<Card.Action><a class="link text-sm" href={links.requests()}>Every request</a></Card.Action>
-			</Card.Header>
-			<Card.Content>
-				<ul class="flex flex-col gap-2">
-					{#each live.active as r (r.id)}
-						<li class="flex flex-wrap items-center gap-2 text-sm">
-							<RequestState state={r.state} />
-							<Badge variant="secondary">{kinds[r.kind]}</Badge>
-							<span class="font-mono">{r.name}</span>
-							<span class="text-muted-foreground">by {r.actor || 'someone'} · {ago(r.requestedAt, live.now)}</span>
-						</li>
-					{/each}
-				</ul>
-			</Card.Content>
-		</Card.Root>
-	{/if}
 
 	<h2 class="font-semibold">Reactors</h2>
 	{#if reactors.length}

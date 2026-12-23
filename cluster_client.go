@@ -543,7 +543,6 @@ func (a *App) runRemote(ctx context.Context, c *runConfig) {
 
 	var wg sync.WaitGroup
 
-	wg.Go(func() { a.runCellRequests(ctx, c) })
 	wg.Go(func() { a.record(ctx, c) })
 
 	if len(a.uniques) > 0 {
@@ -984,14 +983,8 @@ func (r *Reactor) pull(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	for _, item := range progress.forget {
-		var err error
-		if item.skipped {
-			err = r.forgetRetry(ctx, item.position)
-		} else {
-			err = cellstate.ForgetSteps(ctx, c, r.name, item.position)
-		}
-		if err != nil {
+	for _, pos := range progress.forget {
+		if err := cellstate.ForgetSteps(ctx, c, r.name, pos); err != nil {
 			return err
 		}
 	}

@@ -38,7 +38,7 @@ func (g *gateway) delivery(tx fdb.Transaction, j int, name string, l lane, p *v.
 }
 
 // indexDelivery updates the summary in the same transaction as the state
-// change. Retried skips disappear from metrics before their final removal.
+// change.
 func (g *gateway) indexDelivery(tx fdb.Transaction, j int, current, next map[string]*v.StateEntry) error {
 	changes, err := cellstate.DeliveryChanges(current, next)
 	if err != nil {
@@ -59,8 +59,7 @@ func (g *gateway) indexDelivery(tx fdb.Transaction, j int, current, next map[str
 		}
 		l.Lane = delta.Apply(l.Lane)
 		l.Skips += delta.Skips
-		l.Retried += delta.Retried
-		if l.Retried < 0 || l.Skips < l.Retried || l.Parked < 0 {
+		if l.Skips < 0 || l.Parked < 0 {
 			return gap()
 		}
 		tx.Set(key, encode(l))

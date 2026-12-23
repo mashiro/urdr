@@ -70,7 +70,6 @@ func (l *Relay) Parked(ctx context.Context, after string, limit int) ([]Parked, 
 	return l.r.Parked(ctx, after, limit)
 }
 
-func (l *Relay) Retry(ctx context.Context, position string) error { return l.r.Retry(ctx, position) }
 func (l *Relay) SkipFailed(ctx context.Context, position string) error {
 	return l.r.SkipFailed(ctx, position)
 }

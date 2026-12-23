@@ -582,9 +582,8 @@ func TestAnOperatorPausesAndResumesAReactor(t *testing.T) {
 		kind  urdrv1.RequestKind
 		actor string
 	}{{urdrv1.RequestKind_REQUEST_KIND_RESUME, ""}, {urdrv1.RequestKind_REQUEST_KIND_PAUSE, "ops"}} {
-		if r := rs[i]; r.GetKind() != want.kind || r.GetActor() != want.actor || r.GetPosition() != "" ||
-			r.GetState() != urdrv1.RequestState_REQUEST_STATE_SUCCEEDED || r.GetFinishedAt() == nil {
-			t.Errorf("request %d = %v, want a %v by %q, succeeded", i, r, want.kind, want.actor)
+		if r := rs[i]; r.GetKind() != want.kind || r.GetActor() != want.actor || r.GetPosition() != "" || r.GetRequestedAt() == nil {
+			t.Errorf("request %d = %v, want a %v by %q", i, r, want.kind, want.actor)
 		}
 	}
 }

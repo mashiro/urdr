@@ -33,16 +33,8 @@ service AdminService {
   // The streams that wait for a reactor to handle a failed event of theirs,
   // while it goes on with the others.
   rpc ListParkedStreams(ListParkedStreamsRequest) returns (ListParkedStreamsResponse);
-  // Requests that a skipped event be applied, or reacted to, again, by a
-  // process running the reactor.
-  rpc RetrySkippedEvent(RetrySkippedEventRequest) returns (RetrySkippedEventResponse);
-  // The requests RetrySkippedEvent made, and the
-  // resumes, skips, pauses and unschedules done, newest first.
+  // What operators did to the reactors and scheduled commands, newest first.
   rpc ListRequests(ListRequestsRequest) returns (ListRequestsResponse);
-  // A request, by its id.
-  rpc GetRequest(GetRequestRequest) returns (GetRequestResponse);
-  // Cancels a request no process runs yet.
-  rpc CancelRequest(CancelRequestRequest) returns (CancelRequestResponse);
   // The streams of a type that have events, in storage order.
   rpc ListStreams(ListStreamsRequest) returns (ListStreamsResponse);
   // A page of a stream's events.
@@ -290,16 +282,6 @@ message ParkedStream {
   google.protobuf.Timestamp retry_at = 8;
 }
 
-message RetrySkippedEventRequest {
-  string name = 1;
-  string position = 2;
-}
-
-message RetrySkippedEventResponse {
-  // The request's id, for GetRequest.
-  uint64 request_id = 1;
-}
-
 message ListRequestsRequest {
   // The reactor's name; empty for every request.
   string name = 1;
@@ -308,63 +290,40 @@ message ListRequestsRequest {
   uint64 before = 2;
   // How many requests to list at most; 0 for 100.
   uint32 limit = 3;
-  // Whether to list only the requests pending or running.
-  bool open = 4;
+  reserved 4;
+  reserved "open";
 }
 
 message ListRequestsResponse {
   repeated Request requests = 1;
 }
 
-message GetRequestRequest {
-  uint64 id = 1;
-}
-
-message GetRequestResponse {
-  Request request = 1;
-}
-
-message CancelRequestRequest {
-  uint64 id = 1;
-}
-
-message CancelRequestResponse {}
-
-// Work requested of the processes running the application: the process
-// running the reactor claims and runs it. A resume, a skip,
-// a pause or an unschedule is done at once, and recorded as a request that
-// succeeded.
+// A pause, a resume, a skip, an unschedule or a move to another handler
+// version, as recorded when it was done.
 message Request {
   uint64 id = 1;
   RequestKind kind = 2;
-  // The reactor's name, or the key of the scheduled
-  // command an unschedule deleted.
+  // The reactor's name, or the key of the scheduled command an unschedule
+  // deleted.
   string name = 3;
-  // The opaque event position a retry applies again, a skip gave up
-  // on, or an older worker stopped on.
+  // The opaque position of the event a skip gave up on.
   string position = 4;
   // Who requested it, as the admin server's interceptors named them
   // (urdr.WithActor), or as admin.Standalone authenticated or named them
   // (admin.WithAuth, admin.WithActor).
   string actor = 5;
-  RequestState state = 6;
-  // Why it failed.
-  string error = 7;
+  reserved 6, 7, 9;
+  reserved "state", "error", "finished_at";
   google.protobuf.Timestamp requested_at = 8;
-  // When it succeeded, failed or was canceled.
-  google.protobuf.Timestamp finished_at = 9;
   // The version SetReactorHandlerVersion selected.
   uint64 handler_version = 10;
 }
 
 enum RequestKind {
   REQUEST_KIND_UNSPECIFIED = 0;
-  // A historical rebuild request.
-  REQUEST_KIND_REBUILD = 1;
-  // RetrySkippedEvent.
-  REQUEST_KIND_RETRY = 2;
-  // ResumeReactor, or
-  // urdr.Reactor.Resume, of a paused reactor.
+  reserved 1, 2;
+  reserved "REQUEST_KIND_REBUILD", "REQUEST_KIND_RETRY";
+  // ResumeReactor, or urdr.Reactor.Resume, of a paused reactor.
   REQUEST_KIND_RESUME = 3;
   // SkipFailedEvent, or urdr.Reactor.SkipFailed.
   REQUEST_KIND_SKIP_FAILED = 4;
@@ -374,21 +333,6 @@ enum RequestKind {
   REQUEST_KIND_PAUSE = 6;
   // SetReactorHandlerVersion, or urdr.Reactor.SetHandlerVersion.
   REQUEST_KIND_HANDLER_VERSION = 7;
-}
-
-enum RequestState {
-  REQUEST_STATE_UNSPECIFIED = 0;
-  // No process runs it yet.
-  REQUEST_STATE_PENDING = 1;
-  // A process runs it.
-  REQUEST_STATE_RUNNING = 2;
-  REQUEST_STATE_SUCCEEDED = 3;
-  REQUEST_STATE_FAILED = 4;
-  REQUEST_STATE_CANCELED = 5;
-  // No process ran it within a day of the request (none runs the
-  // reactor), or the processes running it stopped three
-  // times before it finished.
-  REQUEST_STATE_EXPIRED = 6;
 }
 
 message ListStreamsRequest {

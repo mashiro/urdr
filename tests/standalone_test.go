@@ -51,7 +51,7 @@ func TestStandaloneOperatesTheApplicationFromItsDatabase(t *testing.T) {
 	t.Parallel()
 	ctx := awaitCtx(t)
 	f := newFixture(t)
-	ledger, u := f.unluckyLedger(t)
+	ledger := f.unluckyLedger(t)
 	run(t, f.app)
 	client := standaloneClient(t, f, admin.WithActor("ops"))
 
@@ -112,7 +112,7 @@ func TestStandaloneOperatesTheApplicationFromItsDatabase(t *testing.T) {
 		t.Fatal(err)
 	}
 	if rs := list.GetRequests(); len(rs) != 1 || rs[0].GetKind() != urdrv1.RequestKind_REQUEST_KIND_SKIP_FAILED || rs[0].GetActor() != "ops" ||
-		failing == "" || rs[0].GetPosition() != failing || rs[0].GetState() != urdrv1.RequestState_REQUEST_STATE_SUCCEEDED {
+		failing == "" || rs[0].GetPosition() != failing {
 		t.Errorf("requests = %v, want the skip by ops", rs)
 	}
 	// The app learns of a skip in another process from the database.
@@ -123,25 +123,6 @@ func TestStandaloneOperatesTheApplicationFromItsDatabase(t *testing.T) {
 	_, err = client.ResumeReactor(ctx, urdrv1.ResumeReactorRequest_builder{Name: "ledger"}.Build())
 	wantCode(t, err, connect.CodeFailedPrecondition)
 
-	u.fixed.Store(true)
-	retried, err := client.RetrySkippedEvent(ctx, urdrv1.RetrySkippedEventRequest_builder{Name: "ledger", Position: failing}.Build())
-	if err != nil {
-		t.Fatal(err)
-	}
-	wantSucceeded(t, client, retried.GetRequestId())
-	if err := ledger.Await(ctx, last.Token); err != nil {
-		t.Fatal(err)
-	}
-	if got := ledgerRows(t, f.db); got != 3 {
-		t.Errorf("ledger rows = %d, want 3", got)
-	}
-	r, err := client.GetRequest(ctx, urdrv1.GetRequestRequest_builder{Id: retried.GetRequestId()}.Build())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if r.GetRequest().GetActor() != "ops" {
-		t.Errorf("request = %v, want it requested by ops", r)
-	}
 }
 
 func TestStandaloneReadOnlyRefusesChanges(t *testing.T) {
@@ -169,10 +150,7 @@ func TestStandaloneReadOnlyRefusesChanges(t *testing.T) {
 		"SetReactorHandlerVersion": true,
 		"ListSkippedEvents":        false,
 		"ListParkedStreams":        false,
-		"RetrySkippedEvent":        true,
 		"ListRequests":             false,
-		"GetRequest":               false,
-		"CancelRequest":            true,
 		"ListStreams":              false,
 		"ReadStream":               false,
 		"GetEvent":                 false,

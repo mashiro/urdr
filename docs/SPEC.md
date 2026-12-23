@@ -241,9 +241,7 @@ it commits. Ordinary calls retain their lookup order.
 - **Steps**. A named step records its result under the reactor, source-scoped
   event position and step name. Concurrent attempts can run an effect twice.
   The first recorded result wins. On success step cleanup follows Ack.
-  A skipped event retains its steps for operator retry. The skip marker
-  protects against redelivery until both retry and acknowledgement succeed.
-  Subscriber startup recovers interrupted marker cleanup.
+  So it does for a skipped event.
 - **Pausing**. A pause stops new grants on every shard. Work already granted
   may still finish and acknowledge. A pause or resume advances the failure
   generation, records the operator and updates the grant rows together.
@@ -298,8 +296,9 @@ tag; old snapshots are ignored when the state version changes.
   operator requests use versioned state. They read failures through
   `ReadFailure` and `ListParked`.
 - Progress reads use shard counters, subscriber checkpoints and parked
-  streams. The oldest unread event determines lag. Operator requests for retry,
-  resume, skip, pause and cancellation are durable.
+  streams. The oldest unread event determines lag. What an operator
+  does (pause, resume, skip, handler version, cancellation) is recorded in
+  the same transaction.
 
 ## 9. Multi-node delivery
 
@@ -379,8 +378,7 @@ Near the renewal deadline, or when no more streams can be parked, a worker
 acknowledges the completed prefix. This releases the rest
 for the next grant in shard order. A stale grant cannot advance progress. Durable skip markers suppress
 individual events. A step result or timer change commits before Ack under
-a deterministic key. An operator retry retains a skipped event's steps
-until it succeeds. The standalone console discovers stream, command and
+a deterministic key. The standalone console discovers stream, command and
 reactor descriptions through the Cell registry on shard zero.
 The operator can inspect a log even when a FoundationDB audit has stopped
 delivery. A watch reads a bounded initial selection and continues after

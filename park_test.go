@@ -100,11 +100,11 @@ func TestSkipEventAfterConflict(t *testing.T) {
 	req := v.SkipEventRequest_builder{Subscriber: "mail", Position: appendCartEvent(t, c, 1), Actor: "urdr"}
 	skipped := func() bool {
 		t.Helper()
-		res, err := c.ReadSkipped(ctx, v.ReadSkippedRequest_builder{Subscriber: "mail", Position: req.Position}.Build())
+		page, err := c.ListSkipped(ctx, v.ListSkippedRequest_builder{Subscriber: "mail"}.Build())
 		if err != nil {
 			t.Fatal(err)
 		}
-		return res.HasEvent()
+		return len(page.GetEvents()) != 0
 	}
 	req.Generation = new(uint64)
 	if _, err := cellstate.SkipEvent(ctx, &refusedOnce{Cluster: c}, req.Build()); connect.CodeOf(err) != connect.CodeAborted || skipped() {
@@ -146,75 +146,5 @@ func TestListSkippedBoundsPages(t *testing.T) {
 		if !slices.Equal(pages, want) {
 			t.Errorf("%s: pages of %v, want %v", name, pages, want)
 		}
-	}
-}
-
-// A retry that took effect must not look lost when the database reports a
-// conflict for it.
-func TestRetryAfterUnknownCommit(t *testing.T) {
-	ctx := t.Context()
-	c := urdrtest.NewClusterWithOptions(urdrtest.ClusterOptions{Shards: 1})
-	pos := appendCartEvent(t, c, 1)
-	if _, err := c.SkipEvent(ctx, v.SkipEventRequest_builder{Subscriber: "mail", Position: pos}.Build()); err != nil {
-		t.Fatal(err)
-	}
-	u := unknownCommit{c, func() {}}
-	first, err := cellstate.ClaimRetry(ctx, u, v.ClaimRetryRequest_builder{Subscriber: "mail", Position: pos}.Build())
-	if err != nil || first.GetClaim() == "" {
-		t.Fatal("claim", first, err)
-	}
-	if other, err := c.ClaimRetry(ctx, v.ClaimRetryRequest_builder{Subscriber: "mail", Position: pos}.Build()); err != nil || other.GetClaim() != "" {
-		t.Fatal("claimed twice", other, err)
-	}
-	renew := v.ClaimRetryRequest_builder{Subscriber: "mail", Position: pos, Claim: first.GetClaim()}.Build()
-	renewed, err := cellstate.ClaimRetry(ctx, &refusedOnce{Cluster: c}, renew)
-	if err != nil || renewed.GetClaim() == "" {
-		t.Fatal("renew", renewed, err)
-	}
-	if _, err := cellstate.FinishRetry(ctx, u, v.FinishRetryRequest_builder{Subscriber: "mail", Position: pos, Claim: renewed.GetClaim(), Succeeded: true}.Build()); err != nil {
-		t.Fatal("finish", err)
-	}
-	res, err := c.ReadSkipped(ctx, v.ReadSkippedRequest_builder{Subscriber: "mail", Position: pos}.Build())
-	if err != nil || !res.GetEvent().GetRetried() {
-		t.Fatal(res, err)
-	}
-	// Another worker can remove the record before the caller looks again.
-	if err := cellstate.Apply(ctx, c, 0, cellstate.Delete(cellstate.SkipKey("mail", pos), cellstate.Any)); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := c.FinishRetry(ctx, v.FinishRetryRequest_builder{Subscriber: "mail", Position: pos, Claim: renewed.GetClaim(), Succeeded: true}.Build()); err != nil {
-		t.Fatal("finish after the cleanup", err)
-	}
-}
-
-// Startup looks for the few retried events among all the others. No call may
-// read them all.
-func TestListSkippedBoundsReads(t *testing.T) {
-	ctx := t.Context()
-	c := urdrtest.NewClusterWithOptions(urdrtest.ClusterOptions{Shards: 1})
-	var last string
-	for i := range uint64(2500) {
-		pos := appendCartEvent(t, c, i+1)
-		last = max(last, pos)
-		if _, err := c.SkipEvent(ctx, v.SkipEventRequest_builder{Subscriber: "mail", Position: pos}.Build()); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := cellstate.Retry(ctx, c, "mail", 0, last, func(context.Context) error { return nil }); err != nil {
-		t.Fatal(err)
-	}
-	var pages []int
-	for after := ""; ; {
-		page, err := c.ListSkipped(ctx, v.ListSkippedRequest_builder{Subscriber: "mail", After: after, Retried: true}.Build())
-		if err != nil {
-			t.Fatal(err)
-		}
-		pages = append(pages, len(page.GetEvents()))
-		if after = page.GetNext(); after == "" {
-			break
-		}
-	}
-	if !slices.Equal(pages, []int{0, 0, 1}) {
-		t.Fatal("pages of", pages)
 	}
 }

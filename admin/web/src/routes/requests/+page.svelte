@@ -67,9 +67,7 @@
 
 <PageHeader
 	title="Requests"
-	lead={name
-		? `retries, resumes and skips of ${name}, newest first.`
-		: 'retries, which a process running the reactor runs, and the resumes, skips and unschedulings done at once, newest first.'}
+	lead={`Pauses, resumes, skips, handler versions and unschedulings${name ? ` of ${name}` : ''}, newest first.`}
 >
 	{#if name}<Button variant="outline" size="sm" href={links.requests()}>Show every request</Button>{/if}
 </PageHeader>
@@ -80,7 +78,7 @@
 {:else if loaded && !requests.length}
 	<Empty>Nothing was requested{name ? ` of ${name}` : ''}.</Empty>
 {:else if requests.length}
-	<RequestTable {requests} oncancel={() => load('newest')} />
+	<RequestTable {requests} />
 	{#if more}
 		<div class="flex justify-end">
 			<Button variant="outline" size="sm" disabled={loading} onclick={() => load('older')}>Older requests</Button>

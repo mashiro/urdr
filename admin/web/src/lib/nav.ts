@@ -49,6 +49,6 @@ export const groups: { label: string; pages: Page[] }[] = [
 	},
 	{
 		label: 'Operations',
-		pages: [{ label: 'Requests', icon: InboxIcon, href: () => links.requests(), route: '/requests', about: 'retries, resumes and skips' }]
+		pages: [{ label: 'Requests', icon: InboxIcon, href: () => links.requests(), route: '/requests', about: 'What operators did' }]
 	}
 ];

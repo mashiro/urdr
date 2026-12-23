@@ -288,8 +288,8 @@ func (c *cause) run(ctx context.Context, name, typ string, late bool, fn func(co
 	return data, st, nil
 }
 
-// keep records the late steps of a reaction that does not finish: one that
-// failed, or gave up on its event. A step that cannot be written is run
+// keep records the late steps of a reaction that failed. A step that cannot
+// be written is run
 // again when the reaction is, which is what a late step allows, and so
 // are those done after it, which are not written: a remote command's
 // response is not recorded without its request.

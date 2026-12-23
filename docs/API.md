@@ -654,7 +654,7 @@ urdr.ReactTo(fulfilment, orders, (*orderv1.OrderEvent).GetPlaced,
   deterministic UUID from `(run_id, stream_type, stream_id, version, effect)`.
   `urdr.Step` and `urdr.StepResult` record completed side effects in
   Cell state keyed by reactor, event position and step name. A retry reuses a
-  saved result. Cleanup follows Ack. Skips retain steps until retried.
+  saved result. Cleanup follows Ack.
 - **Commands & timers**: `cmd.Send(ctx, r, req)` returns
   `(result, rejected, err)` with a deterministic idempotency key derived
   from `(reactor, event position, ordinal)`. `cmd.SendAccepted(ctx, r, req)` returns
@@ -687,6 +687,9 @@ urdr.ReactTo(fulfilment, orders, (*orderv1.OrderEvent).GetPlaced,
     streams with the failed event, its error and the next retry. A page has
     at most 1000 and can be shorter than `limit`. Go on until `next` is empty.
   - Return `urdr.Skip(err)` to durably skip an event and continue delivery.
+    A skip is final: the reactor never handles the event again. See
+    [Operations](OPERATIONS.md#an-event-that-keeps-failing) for what to do
+    when the event was needed after all.
   - `WithGiveUpAfter(d)` automatically skips after the failure persists for
     `d`. The skip and its operator record commit together.
   - `reactor.Pause(ctx)` / `reactor.Resume(ctx)` stop and resume new grants
@@ -698,9 +701,8 @@ urdr.ReactTo(fulfilment, orders, (*orderv1.OrderEvent).GetPlaced,
     failed event at once, including those `WithMaxRetries` gave up retrying.
   - `page, next, err := reactor.Skipped(ctx, after, limit)` lists skipped
     events. Start with an empty `after` and pass `next` until it is empty. A
-    page has at most 1000 and can be shorter than `limit`, or empty. An error
-    text is cut at 4096 bytes.
-    Use `reactor.Retry(ctx, position)` with `Skipped.Position` to retry one.
+    page has at most 1000 and can be shorter than `limit`. An error
+    text is cut at 4096 bytes. Skipped events stay listed.
     A relay has the same methods.
 - **Answering after a reaction**: `reactor.Await(ctx, token)` waits until
   the reactor has handled the events named in a command's token (its
@@ -795,7 +797,7 @@ urdr.ReactTo(fulfilment, orders, (*orderv1.OrderEvent).GetPlaced,
   Application administration commands include
   `status`, `pause`, `resume`, `handler-version <reactor> <version>`,
   `skip [--event <position>]`,
-  `parked <name>`, `skipped`, `retry <name> <position>`, `requests`, `scheduled`,
+  `parked <name>`, `skipped`, `requests`, `scheduled`,
   `unschedule`, `streams`, `read`, `event <position>`, `state`,
   `watch [--cursor <tok>]`, `proto <dir>`, `new <dir>`.
 
@@ -1102,9 +1104,8 @@ and the application suite in `tests/` for each adapter.
   the first one for the status, `ListParked` pages through the parked
   streams, and `SkipFailure` gives up on an event.
 - `SkipEvent` skips an event for a worker, which must hold its grant.
-  `ListSkipped` and `ReadSkipped` return the skipped events. `ClaimRetry` and
-  `FinishRetry` let one worker at a time handle one again, and `ForgetRetry`
-  removes it once the retry succeeded and the subscriber has passed the event.
+  `PullDelivery` marks the skipped events of a grant, which the worker leaves
+  out, and `ListSkipped` pages through all of them.
 - A timer and its due index change together. The last change survives
   cancellation and firing. Compare event positions within a shard and use
   recorded time across shards, where clock skew matters.
@@ -1220,8 +1221,8 @@ UPDATE carts SET status = $1, version = $2 WHERE id = $3 AND version < $2
 ```
 
 Do the same when inserting the row. This drops an event that arrives after a
-newer one of its stream, which happens when a skipped event is retried or a
-replay runs beside the reactor. That is right when each write replaces the
+newer one of its stream, which happens when a replay runs beside the
+reactor. That is right when each write replaces the
 whole row. When a write depends on earlier ones, such as adding to a count,
 use receipts or rebuild into a separate destination.
 
@@ -1500,7 +1501,6 @@ budget is advertised in `PullResponse.max_age_millis`. A single handler
 Handler errors, including `Aborted`, use retry backoff. Losing the grant
 before Ack can repeat every event in it. Explicit `urdr.Skip` and `WithGiveUpAfter`
 record a durable skip, allowing the rest of the grant to proceed.
-Use `Retry` to run a skipped reaction again.
 
 Use the complete `Delivery.Position` for receipt keys. The
 [FoundationDB client](FOUNDATIONDB.md)
@@ -1694,7 +1694,7 @@ Both databases support single-stream commands
 `Await`, `Check`, `Status`, `Run` and `Serve` with the application's
 services, as [Independent storage service](#independent-storage-service)
 lists. A Cell also runs `React`, `ReactTo`, `Command.Send`, `Step` and
-`StepResult`. Timers, `WithGiveUpAfter`, skipping and retrying are
+`StepResult`. Timers, `WithGiveUpAfter` and skipping are
 available on both databases. A keyed command with a generated stream ID
 derives the ID deterministically so a retry reaches the same stream.
 Two-stream commands and unique claims work across shards of one Cell. `Stream.Delete`

@@ -117,8 +117,7 @@
 					{#snippet trigger()}<PauseIcon />Pause{/snippet}
 					{#snippet title()}Pause {name}?{/snippet}
 					<span class="font-mono">{name}</span> begins no reaction, in any process, until you resume it: a reaction in
-					progress finishes, and the events wait for it. The commands its timers already scheduled still run, and a retry
-					of a skipped event still reacts. A failure it is retrying is forgotten, and the event tried again once it is
+					progress finishes, and the events wait for it. The commands its timers already scheduled still run. A failure it is retrying is forgotten, and the event tried again once it is
 					resumed.
 				</Confirm>
 			</div>
@@ -143,8 +142,7 @@
 			<Alert.Description>
 				<p>
 					It begins no reaction, in any process, until it is resumed; {count(waiting)}
-					{waiting === 1n ? 'event waits' : 'events wait'} for it. The commands its timers already scheduled still run,
-					and a retry of a skipped event still reacts.
+					{waiting === 1n ? 'event waits' : 'events wait'} for it. The commands its timers already scheduled still run.
 				</p>
 				<div class="flex flex-wrap items-center gap-2">
 					<Confirm action="Resume" disabled={resume.busy || resume.denied} onconfirm={onResume}>
@@ -187,8 +185,7 @@
 							{#snippet trigger()}<SkipForwardIcon />Skip this event{/snippet}
 							{#snippet title()}Skip event <span class="font-mono">{p.failing}</span>?{/snippet}
 							<span class="font-mono">{p.name}</span> records it as skipped and goes on with the next event, without
-							storing what the failed reaction scheduled; the commands it sent stay sent. You can retry it later from
-							Skipped events. If it fails on another event since, nothing is skipped.
+							storing what the failed reaction scheduled; the commands it sent stay sent. It never handles the event again. If it fails on another event since, nothing is skipped.
 						</Confirm>
 					</div>
 				{/if}
@@ -257,7 +254,7 @@
 												{#snippet trigger()}<SkipForwardIcon />Skip{/snippet}
 												{#snippet title()}Skip event <span class="font-mono">{s.position}</span>?{/snippet}
 												<span class="font-mono">{name}</span> records it as skipped and goes on with the later events of
-												this stream. You can retry it later from Skipped events.
+												this stream. It never handles the event again.
 											</Confirm>
 										</Table.Cell>
 									{:else}

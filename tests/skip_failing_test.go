@@ -110,7 +110,6 @@ func TestAReactorSkipsTheEventItKeepsFailingOn(t *testing.T) {
 	}
 	for _, bad := range []string{stuckKey, store.ScopePosition("foreign", stuckKey), store.ScopePosition(source, stuck.Token)} {
 		wantCode(t, mail.SkipFailed(ctx, bad), connect.CodeInvalidArgument)
-		wantCode(t, mail.Retry(ctx, bad), connect.CodeInvalidArgument)
 	}
 	if err := mail.SkipFailed(ctx, stuck.Token); err != nil {
 		t.Fatal(err)
@@ -126,14 +125,6 @@ func TestAReactorSkipsTheEventItKeepsFailingOn(t *testing.T) {
 		t.Errorf("requests = %+v, %v; want the skip", rs, err)
 	}
 	wantCode(t, mail.SkipFailed(ctx, ""), connect.CodeFailedPrecondition)
-
-	s.stuck.Store(false)
-	if err := mail.Retry(ctx, stuck.Token); err != nil {
-		t.Fatal(err)
-	}
-	if !s.reacted("stuck") {
-		t.Error("the retry did not react to the skipped event")
-	}
 }
 
 func TestAReactorGivesUpOnAnEventAfterAWhile(t *testing.T) {
@@ -173,14 +164,6 @@ func TestAReactorGivesUpOnAnEventAfterAWhile(t *testing.T) {
 	// Err clears once the run with the next event is recorded, which can be
 	// after the reaction to it.
 	eventually(t, "Err is nil once it went on", func() bool { return mail.Err() == nil })
-
-	s.stuck.Store(false)
-	if err := mail.Retry(ctx, stuck.Token); err != nil {
-		t.Fatal(err)
-	}
-	if !s.reacted("stuck") {
-		t.Error("the retry did not react to the event given up on")
-	}
 	if v := panics(func() { urdr.WithGiveUpAfter(0) }); v == nil {
 		t.Error("WithGiveUpAfter(0) did not panic")
 	}

@@ -81,18 +81,6 @@ const (
 	// CellSubscribersServiceListSkippedProcedure is the procedure name of the CellSubscribersService's
 	// ListSkipped RPC.
 	CellSubscribersServiceListSkippedProcedure = "/urdr.v1.CellSubscribersService/ListSkipped"
-	// CellSubscribersServiceReadSkippedProcedure is the procedure name of the CellSubscribersService's
-	// ReadSkipped RPC.
-	CellSubscribersServiceReadSkippedProcedure = "/urdr.v1.CellSubscribersService/ReadSkipped"
-	// CellSubscribersServiceClaimRetryProcedure is the procedure name of the CellSubscribersService's
-	// ClaimRetry RPC.
-	CellSubscribersServiceClaimRetryProcedure = "/urdr.v1.CellSubscribersService/ClaimRetry"
-	// CellSubscribersServiceFinishRetryProcedure is the procedure name of the CellSubscribersService's
-	// FinishRetry RPC.
-	CellSubscribersServiceFinishRetryProcedure = "/urdr.v1.CellSubscribersService/FinishRetry"
-	// CellSubscribersServiceForgetRetryProcedure is the procedure name of the CellSubscribersService's
-	// ForgetRetry RPC.
-	CellSubscribersServiceForgetRetryProcedure = "/urdr.v1.CellSubscribersService/ForgetRetry"
 	// CellInspectServiceReadEventProcedure is the procedure name of the CellInspectService's ReadEvent
 	// RPC.
 	CellInspectServiceReadEventProcedure = "/urdr.v1.CellInspectService/ReadEvent"
@@ -533,34 +521,6 @@ var (
 			Procedure:  CellSubscribersServiceListSkippedProcedure,
 		}
 	})
-	cellSubscribersServiceReadSkippedSpec = sync.OnceValue(func() connect.Spec {
-		return connect.Spec{
-			StreamType: connect.StreamTypeUnary,
-			Schema:     v1.File_urdr_v1_cluster_proto.Services().ByName("CellSubscribersService").Methods().ByName("ReadSkipped"),
-			Procedure:  CellSubscribersServiceReadSkippedProcedure,
-		}
-	})
-	cellSubscribersServiceClaimRetrySpec = sync.OnceValue(func() connect.Spec {
-		return connect.Spec{
-			StreamType: connect.StreamTypeUnary,
-			Schema:     v1.File_urdr_v1_cluster_proto.Services().ByName("CellSubscribersService").Methods().ByName("ClaimRetry"),
-			Procedure:  CellSubscribersServiceClaimRetryProcedure,
-		}
-	})
-	cellSubscribersServiceFinishRetrySpec = sync.OnceValue(func() connect.Spec {
-		return connect.Spec{
-			StreamType: connect.StreamTypeUnary,
-			Schema:     v1.File_urdr_v1_cluster_proto.Services().ByName("CellSubscribersService").Methods().ByName("FinishRetry"),
-			Procedure:  CellSubscribersServiceFinishRetryProcedure,
-		}
-	})
-	cellSubscribersServiceForgetRetrySpec = sync.OnceValue(func() connect.Spec {
-		return connect.Spec{
-			StreamType: connect.StreamTypeUnary,
-			Schema:     v1.File_urdr_v1_cluster_proto.Services().ByName("CellSubscribersService").Methods().ByName("ForgetRetry"),
-			Procedure:  CellSubscribersServiceForgetRetryProcedure,
-		}
-	})
 )
 
 // CellSubscribersServiceClient is a client for the urdr.v1.CellSubscribersService service.
@@ -587,22 +547,8 @@ type CellSubscribersServiceClient interface {
 	// changes nothing, when the event is skipped already, unless the subscriber
 	// is at another handler version.
 	SkipEvent(context.Context, *v1.SkipEventRequest) (*v1.SkipEventResponse, error)
-	// ListSkipped pages through the skipped events of every shard. A page can
-	// be empty although more follow.
+	// ListSkipped pages through the skipped events of every shard.
 	ListSkipped(context.Context, *v1.ListSkippedRequest) (*v1.ListSkippedResponse, error)
-	// ReadSkipped looks up one event.
-	ReadSkipped(context.Context, *v1.ReadSkippedRequest) (*v1.ReadSkippedResponse, error)
-	// ClaimRetry lets one caller at a time handle a skipped event again, and
-	// renews its claim. NotFound when the event is not skipped or a retry has
-	// succeeded. Aborted when a claim to renew is lost.
-	ClaimRetry(context.Context, *v1.ClaimRetryRequest) (*v1.ClaimRetryResponse, error)
-	// FinishRetry gives up the claim. Aborted when it was lost. Repeating the
-	// call succeeds.
-	FinishRetry(context.Context, *v1.FinishRetryRequest) (*v1.FinishRetryResponse, error)
-	// ForgetRetry removes an event whose retry succeeded, once the subscriber
-	// has passed it. Until then it keeps the event from being delivered again.
-	// It changes nothing for any other event.
-	ForgetRetry(context.Context, *v1.ForgetRetryRequest) (*v1.ForgetRetryResponse, error)
 }
 
 // NewCellSubscribersServiceClient constructs a client for the urdr.v1.CellSubscribersService
@@ -635,22 +581,8 @@ type CellSubscribersServiceHandler interface {
 	// changes nothing, when the event is skipped already, unless the subscriber
 	// is at another handler version.
 	SkipEvent(context.Context, *v1.SkipEventRequest) (*v1.SkipEventResponse, error)
-	// ListSkipped pages through the skipped events of every shard. A page can
-	// be empty although more follow.
+	// ListSkipped pages through the skipped events of every shard.
 	ListSkipped(context.Context, *v1.ListSkippedRequest) (*v1.ListSkippedResponse, error)
-	// ReadSkipped looks up one event.
-	ReadSkipped(context.Context, *v1.ReadSkippedRequest) (*v1.ReadSkippedResponse, error)
-	// ClaimRetry lets one caller at a time handle a skipped event again, and
-	// renews its claim. NotFound when the event is not skipped or a retry has
-	// succeeded. Aborted when a claim to renew is lost.
-	ClaimRetry(context.Context, *v1.ClaimRetryRequest) (*v1.ClaimRetryResponse, error)
-	// FinishRetry gives up the claim. Aborted when it was lost. Repeating the
-	// call succeeds.
-	FinishRetry(context.Context, *v1.FinishRetryRequest) (*v1.FinishRetryResponse, error)
-	// ForgetRetry removes an event whose retry succeeded, once the subscriber
-	// has passed it. Until then it keeps the event from being delivered again.
-	// It changes nothing for any other event.
-	ForgetRetry(context.Context, *v1.ForgetRetryRequest) (*v1.ForgetRetryResponse, error)
 }
 
 // RegisterCellSubscribersServiceHandler registers svc as the urdr.v1.CellSubscribersService
@@ -667,10 +599,6 @@ func RegisterCellSubscribersServiceHandler(server *connect.Server, svc CellSubsc
 		connect.Method{Spec: cellSubscribersServiceSkipFailureSpec(), Handler: adapter.skipFailure},
 		connect.Method{Spec: cellSubscribersServiceSkipEventSpec(), Handler: adapter.skipEvent},
 		connect.Method{Spec: cellSubscribersServiceListSkippedSpec(), Handler: adapter.listSkipped},
-		connect.Method{Spec: cellSubscribersServiceReadSkippedSpec(), Handler: adapter.readSkipped},
-		connect.Method{Spec: cellSubscribersServiceClaimRetrySpec(), Handler: adapter.claimRetry},
-		connect.Method{Spec: cellSubscribersServiceFinishRetrySpec(), Handler: adapter.finishRetry},
-		connect.Method{Spec: cellSubscribersServiceForgetRetrySpec(), Handler: adapter.forgetRetry},
 	)
 }
 
@@ -711,22 +639,6 @@ func (UnimplementedCellSubscribersServiceHandler) SkipEvent(context.Context, *v1
 
 func (UnimplementedCellSubscribersServiceHandler) ListSkipped(context.Context, *v1.ListSkippedRequest) (*v1.ListSkippedResponse, error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.CellSubscribersService.ListSkipped is not implemented")
-}
-
-func (UnimplementedCellSubscribersServiceHandler) ReadSkipped(context.Context, *v1.ReadSkippedRequest) (*v1.ReadSkippedResponse, error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.CellSubscribersService.ReadSkipped is not implemented")
-}
-
-func (UnimplementedCellSubscribersServiceHandler) ClaimRetry(context.Context, *v1.ClaimRetryRequest) (*v1.ClaimRetryResponse, error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.CellSubscribersService.ClaimRetry is not implemented")
-}
-
-func (UnimplementedCellSubscribersServiceHandler) FinishRetry(context.Context, *v1.FinishRetryRequest) (*v1.FinishRetryResponse, error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.CellSubscribersService.FinishRetry is not implemented")
-}
-
-func (UnimplementedCellSubscribersServiceHandler) ForgetRetry(context.Context, *v1.ForgetRetryRequest) (*v1.ForgetRetryResponse, error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.CellSubscribersService.ForgetRetry is not implemented")
 }
 
 type cellSubscribersServiceClient struct {
@@ -800,38 +712,6 @@ func (c *cellSubscribersServiceClient) SkipEvent(ctx context.Context, req *v1.Sk
 func (c *cellSubscribersServiceClient) ListSkipped(ctx context.Context, req *v1.ListSkippedRequest) (*v1.ListSkippedResponse, error) {
 	var res v1.ListSkippedResponse
 	if err := c.client.CallUnary(ctx, cellSubscribersServiceListSkippedSpec(), req, &res); err != nil {
-		return nil, err
-	}
-	return &res, nil
-}
-
-func (c *cellSubscribersServiceClient) ReadSkipped(ctx context.Context, req *v1.ReadSkippedRequest) (*v1.ReadSkippedResponse, error) {
-	var res v1.ReadSkippedResponse
-	if err := c.client.CallUnary(ctx, cellSubscribersServiceReadSkippedSpec(), req, &res); err != nil {
-		return nil, err
-	}
-	return &res, nil
-}
-
-func (c *cellSubscribersServiceClient) ClaimRetry(ctx context.Context, req *v1.ClaimRetryRequest) (*v1.ClaimRetryResponse, error) {
-	var res v1.ClaimRetryResponse
-	if err := c.client.CallUnary(ctx, cellSubscribersServiceClaimRetrySpec(), req, &res); err != nil {
-		return nil, err
-	}
-	return &res, nil
-}
-
-func (c *cellSubscribersServiceClient) FinishRetry(ctx context.Context, req *v1.FinishRetryRequest) (*v1.FinishRetryResponse, error) {
-	var res v1.FinishRetryResponse
-	if err := c.client.CallUnary(ctx, cellSubscribersServiceFinishRetrySpec(), req, &res); err != nil {
-		return nil, err
-	}
-	return &res, nil
-}
-
-func (c *cellSubscribersServiceClient) ForgetRetry(ctx context.Context, req *v1.ForgetRetryRequest) (*v1.ForgetRetryResponse, error) {
-	var res v1.ForgetRetryResponse
-	if err := c.client.CallUnary(ctx, cellSubscribersServiceForgetRetrySpec(), req, &res); err != nil {
 		return nil, err
 	}
 	return &res, nil
@@ -941,54 +821,6 @@ func (h cellSubscribersServiceHandler) listSkipped(ctx context.Context, _ connec
 		return err
 	}
 	res, err := h.svc.ListSkipped(ctx, &req)
-	if err != nil {
-		return err
-	}
-	return stream.Send(res)
-}
-
-func (h cellSubscribersServiceHandler) readSkipped(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
-	var req v1.ReadSkippedRequest
-	if err := stream.Receive(&req); err != nil {
-		return err
-	}
-	res, err := h.svc.ReadSkipped(ctx, &req)
-	if err != nil {
-		return err
-	}
-	return stream.Send(res)
-}
-
-func (h cellSubscribersServiceHandler) claimRetry(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
-	var req v1.ClaimRetryRequest
-	if err := stream.Receive(&req); err != nil {
-		return err
-	}
-	res, err := h.svc.ClaimRetry(ctx, &req)
-	if err != nil {
-		return err
-	}
-	return stream.Send(res)
-}
-
-func (h cellSubscribersServiceHandler) finishRetry(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
-	var req v1.FinishRetryRequest
-	if err := stream.Receive(&req); err != nil {
-		return err
-	}
-	res, err := h.svc.FinishRetry(ctx, &req)
-	if err != nil {
-		return err
-	}
-	return stream.Send(res)
-}
-
-func (h cellSubscribersServiceHandler) forgetRetry(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
-	var req v1.ForgetRetryRequest
-	if err := stream.Receive(&req); err != nil {
-		return err
-	}
-	res, err := h.svc.ForgetRetry(ctx, &req)
 	if err != nil {
 		return err
 	}

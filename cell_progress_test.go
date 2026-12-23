@@ -17,7 +17,6 @@ import (
 	"github.com/mashiro/urdr/cluster"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
-	"github.com/mashiro/urdr/internal/cellstate"
 	load "github.com/mashiro/urdr/internal/gen/urdrtest/load/v1"
 	"github.com/mashiro/urdr/internal/testutil/loadcart"
 	"github.com/mashiro/urdr/urdrtest"
@@ -346,46 +345,6 @@ func cellPauseBeforeStart(t *testing.T, c urdr.Cell) {
 	recs := pull().GetRecords()
 	if len(recs) != 1 || recs[0].GetPosition() != second {
 		t.Fatalf("expected only %s after start, got %v (history %s)", second, recs, first)
-	}
-}
-
-func cellRetryRecovery(t *testing.T, c urdr.Cell) {
-	ctx := t.Context()
-	const name = "recover"
-	first, second, third := appendCartEvent(t, c, 1), appendCartEvent(t, c, 2), appendCartEvent(t, c, 3)
-	restart := func() {
-		t.Helper()
-		a := urdr.New(c)
-		urdr.NewReactor(a, name)
-		if err := a.Migrate(ctx); err != nil {
-			t.Fatal(err)
-		}
-	}
-	restart()
-	d, err := c.PullDelivery(ctx, v.PullDeliveryRequest_builder{Subscriber: name}.Build())
-	if err != nil || len(d.GetGrant().GetRecords()) != 3 {
-		t.Fatal(d, err)
-	}
-	for _, pos := range []string{first, second, third} {
-		if _, err := c.SkipEvent(ctx, v.SkipEventRequest_builder{Subscriber: name, Position: pos}.Build()); err != nil {
-			t.Fatal(err)
-		}
-		if pos != second {
-			if err := cellstate.Retry(ctx, c, name, 0, pos, func(context.Context) error { return nil }); err != nil {
-				t.Fatal(err)
-			}
-		}
-	}
-	// Stop immediately after committing the prefix, before ForgetRetry.
-	if _, err := c.Ack(ctx, v.AckRequest_builder{Subscriber: name, GrantId: d.GetGrant().GetGrantId(), ThroughPosition: second}.Build()); err != nil {
-		t.Fatal(err)
-	}
-	restart()
-	for _, pos := range []string{first, second, third} {
-		res, err := c.ReadSkipped(ctx, v.ReadSkippedRequest_builder{Subscriber: name, Position: pos}.Build())
-		if err != nil || res.HasEvent() != (pos != first) {
-			t.Errorf("skip %s: %v, want removed=%v: %v", pos, res, pos == first, err)
-		}
 	}
 }
 
