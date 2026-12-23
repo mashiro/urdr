@@ -79,6 +79,13 @@ func (c *stateCache) shard(ref store.StreamRef) *stateCacheShard {
 	return &c.shards[h.Sum32()%stateCacheShards]
 }
 
+// pinnedRef is the key of what reads of a given version keep of a stream. It is
+// apart from what commands keep, which would otherwise start from an old
+// version instead of the stream's snapshot.
+func pinnedRef(ref store.StreamRef) store.StreamRef {
+	return store.StreamRef{Type: ref.Type + "\x00pinned", ID: ref.ID}
+}
+
 func eventSize(data []byte) int64 { return int64(len(data)) + 40 }
 
 func newCachedStream(ref store.StreamRef, state cachedState) *cachedStream {
@@ -200,14 +207,20 @@ func (c *stateCache) snapshotted(ref store.StreamRef, version uint64, snapshot [
 	sh.set(entry)
 }
 
-func (c *stateCache) forget(ref store.StreamRef) {
+// forgetStream drops all that is kept of the stream.
+func (c *stateCache) forgetStream(ref store.StreamRef) {
+	c.forget(ref)
+	c.forget(pinnedRef(ref))
+}
+
+func (c *stateCache) forget(key store.StreamRef) {
 	if c == nil {
 		return
 	}
-	sh := c.shard(ref)
+	sh := c.shard(key)
 	sh.mu.Lock()
 	defer sh.mu.Unlock()
-	if el, ok := sh.streams[ref]; ok {
+	if el, ok := sh.streams[key]; ok {
 		sh.remove(el)
 	}
 }

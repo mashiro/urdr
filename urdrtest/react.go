@@ -52,7 +52,8 @@ type Reacted struct {
 // RecordedResult give a step as recorded already, as it is when the
 // reaction runs again for the event, so that its function does not run. A
 // handler that reaches the App's store another way (Execute, a stream's
-// History or StateAt, ScheduleAt) needs an App with a store.
+// History or StateAt, ScheduleAt) needs an App with a store. For the state,
+// register it with urdr.ReactWithState and pass WithHistory.
 //
 // The event's Type is the stream's; its ID, Version, Position and
 // Metadata are as given, as the handlers see them: Position derives the
@@ -70,8 +71,21 @@ func React[S urdr.State[S, E], E proto.Message](t testing.TB, r *urdr.Reactor, s
 	if err != nil {
 		t.Fatalf("encoding the event: %v", err)
 	}
+	history := make([][]byte, len(o.history))
+	for i, m := range o.history {
+		earlier, ok := m.(E)
+		if !ok {
+			t.Fatalf("the history of a %s stream has a %s", (*new(E)).ProtoReflect().Descriptor().FullName(), m.ProtoReflect().Descriptor().FullName())
+		}
+		if err := check([]E{earlier}); err != nil {
+			t.Fatalf("the history's event %d: %v", i+1, err)
+		}
+		if history[i], err = proto.Marshal(earlier); err != nil {
+			t.Fatalf("encoding the history: %v", err)
+		}
+	}
 	m := e.Metadata
-	effects := &reactionEffects{rejections: o.rejections}
+	effects := &reactionEffects{rejections: o.rejections, history: history}
 	res, err := engine.Runner(r)(t.Context(), stream, store.Record{
 		Source: "urdrtest", Stream: store.StreamRef{ID: e.ID}, Version: e.Version, RemotePosition: e.Position, RecordedAt: e.RecordedAt, Data: data,
 		Metadata: store.Metadata{Command: m.Command, RunID: m.RunID, CausedBy: m.CausedBy, CorrelationID: m.CorrelationID, Actor: m.Actor},
@@ -90,9 +104,12 @@ type sentCommand struct {
 type reactionEffects struct {
 	rejections map[string]connect.Code
 	sent       []sentCommand
+	history    [][]byte
 	mu         sync.Mutex
 	steps      []string
 }
+
+func (e *reactionEffects) History() [][]byte { return e.history }
 
 func (e *reactionEffects) Send(command string, message proto.Message, refs []store.StreamRef, newID [2]func() string, authorize func() error) error {
 	for i, ref := range refs {
@@ -141,6 +158,20 @@ type reactSettings struct {
 	rejections map[string]connect.Code
 	// steps are the steps recorded for the event, by name.
 	steps map[string]store.Step
+	// history are the stream's events before the one reacted to.
+	history []proto.Message
+}
+
+// WithHistory gives the events of the stream before the one reacted to, oldest
+// first. A handler of urdr.ReactWithState or ReactToWithState gets the state
+// they build with that event. Without it, that event is the stream's first.
+// They change neither the event's Version nor what StateAt reads.
+func WithHistory[E proto.Message](events ...E) ReactOption {
+	return func(o *reactSettings) {
+		for _, e := range events {
+			o.history = append(o.history, e)
+		}
+	}
 }
 
 // Recorded gives the step with the name as recorded for the event, as it

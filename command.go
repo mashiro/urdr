@@ -433,7 +433,7 @@ func (c *Command[S, C]) execute(ctx context.Context, cmd C, key string, authoriz
 	if err != nil {
 		if connect.CodeOf(err) == connect.CodeFailedPrecondition {
 			for _, ref := range refs {
-				c.app.cache.forget(ref)
+				c.app.cache.forgetStream(ref)
 			}
 		}
 		if _, ok := engine.ContextCode(err); ok {

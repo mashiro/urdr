@@ -317,6 +317,52 @@ func ReactTo[S State[S, E], E, V proto.Message](r *Reactor, stream *Stream[S, E]
 	})
 }
 
+// ReactWithState is React for a handler that also takes the stream's state after
+// the event, without the events that came later. Upcasters and snapshots apply
+// as for a command, and so does WithStateCache: only the events it does not hold
+// are read. A state that cannot be read is retried, like an error of fn.
+func ReactWithState[S State[S, E], E proto.Message](r *Reactor, stream *Stream[S, E], fn func(ctx context.Context, r Reaction[E], state S) error) {
+	React(r, stream, func(ctx context.Context, re Reaction[E]) error {
+		state, err := stream.stateAfter(ctx, re)
+		if err != nil {
+			return err
+		}
+		return fn(ctx, re, state)
+	})
+}
+
+// ReactToWithState is ReactWithState for a single event case, as ReactTo is
+// React for one. The state is read only for events of that case.
+func ReactToWithState[S State[S, E], E, V proto.Message](r *Reactor, stream *Stream[S, E], get func(E) V,
+	fn func(ctx context.Context, r Reaction[E], state S, event V) error) {
+
+	ReactTo(r, stream, get, func(ctx context.Context, re Reaction[E], event V) error {
+		state, err := stream.stateAfter(ctx, re)
+		if err != nil {
+			return err
+		}
+		return fn(ctx, re, state, event)
+	})
+}
+
+// stateAfter returns the state after the event reacted to. In a test without a
+// store it is built from the events the test gives.
+func (s *Stream[S, E]) stateAfter(ctx context.Context, re Reaction[E]) (S, error) {
+	if re.c.effects == nil {
+		state, _, err := s.StateAt(ctx, re.ID, re.Version)
+		return state, err
+	}
+	var state S
+	for _, data := range slices.Concat(re.c.effects.History(), [][]byte{re.c.eventRecord.Data}) {
+		e, err := s.decode(store.Record{Stream: s.ref(re.ID), Data: data})
+		if err != nil {
+			return state, err
+		}
+		state = state.Apply(e)
+	}
+	return state, nil
+}
+
 // casesTaken returns the cases of a union whose events get returns a message
 // for: those it does for an event that holds the case's empty message, and
 // those whose message is of the type it returns. It returns nil, for

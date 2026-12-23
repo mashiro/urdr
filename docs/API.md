@@ -592,6 +592,18 @@ urdr.ReactTo(fulfilment, orders, (*orderv1.OrderEvent).GetPlaced,
   handler of every case. A reactor passes the events none of its handlers
   takes: its position moves past them, `Await` returns for them, and no
   handler runs. Registered upcasters run before event selection.
+- **The stream's state in a reaction**: `urdr.ReactWithState` and
+  `urdr.ReactToWithState` also pass the stream's state after the event. Later
+  events are left out, so a retry gets the same state.
+
+  ```go
+  urdr.ReactToWithState(checkout, orders, (*orderv1.OrderEvent).GetCancelled,
+  	func(ctx context.Context, r urdr.Reaction[*orderv1.OrderEvent], o Order, _ *orderv1.Cancelled) error {
+  		return releaseCoupon.SendAccepted(ctx, r, couponv1.ReleaseRequest_builder{
+  			Code: o.CouponCode, OrderId: r.ID,
+  		}.Build())
+  	})
+  ```
 - **Changing a reactor's handlers**: processes running the same reactor
   name share its position. While an old release still runs, it passes the
   events that only the new release handles, and the new release never sees
@@ -969,7 +981,9 @@ app := urdr.New(cell,
 - **Pure reactor tests (no database)**:
   `urdrtest.React` with `urdrtest.Rejecting`, `urdrtest.Recorded`,
   `urdrtest.RecordedResult`, `urdrtest.Sent`, `urdrtest.ThenSent`,
-  `urdrtest.Scheduled`, `urdrtest.Canceled`.
+  `urdrtest.Scheduled`, `urdrtest.Canceled`. For a handler that takes the
+  state, `urdrtest.WithHistory(events...)` gives the earlier events of the
+  stream.
 - **App tests without an event database or cgo**. Pass
   `urdrtest.NewCluster()` to `urdr.New`. To configure retention
   and log width use `urdrtest.NewClusterWithOptions(urdrtest.ClusterOptions{
@@ -1407,8 +1421,9 @@ together with only the tail events after it.
 `WithStateCache` bounds the local event cache (64 MiB by default, zero
 disables it). Current reads ask the owner for the tail after a cached
 prefix. Each fold starts with fresh state and decodes the original bytes
-before upcasting. Explicit versions and command retries read the pinned
-history from storage. Keep the endpoint bound to the same immutable
+before upcasting. Reads of an explicit version, such as those of
+`ReactWithState`, also start from cached events when there are some, and read
+only the rest. Keep the endpoint bound to the same immutable
 domain throughout the App lifetime.
 
 For a keyed command without an input loader or an explicit version,

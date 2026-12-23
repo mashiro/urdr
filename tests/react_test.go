@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"runtime"
+	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -231,4 +233,116 @@ func failures(t *testing.T, fn func(tb testing.TB)) []string {
 	}()
 	<-done
 	return r.failures
+}
+
+// overdraft warns with the balance a withdrawal left, which the event does not
+// say.
+func overdraft(app *urdr.App) (*urdr.Reactor, *urdr.Stream[Account, *testv1.AccountEvent], func() []string) {
+	accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
+	r := urdr.NewReactor(app, "overdraft")
+	var mu sync.Mutex
+	var seen []string
+	urdr.ReactToWithState(r, accounts, (*testv1.AccountEvent).GetWithdrawn,
+		func(_ context.Context, re urdr.Reaction[*testv1.AccountEvent], a Account, w *testv1.Withdrawn) error {
+			mu.Lock()
+			defer mu.Unlock()
+			seen = append(seen, fmt.Sprintf("%s@%d: -%d leaves %d", re.ID, re.Version, w.GetAmount(), a.Balance))
+			return nil
+		})
+	return r, accounts, func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(seen)
+	}
+}
+
+func depositEvent(amount int64) *testv1.AccountEvent {
+	return testv1.AccountEvent_builder{Deposited: testv1.Deposited_builder{Amount: amount}.Build()}.Build()
+}
+
+func withdrawn(amount int64) *testv1.AccountEvent {
+	return testv1.AccountEvent_builder{Withdrawn: testv1.Withdrawn_builder{Amount: amount}.Build()}.Build()
+}
+
+// The state is the one after the event, whatever happened before the reactor
+// got to it, and the same when the handler is tried again.
+func TestReactWithStateGetsTheStateAfterTheEvent(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	f := newFixture(t)
+	r := urdr.NewReactor(f.app, "balances")
+	var mu sync.Mutex
+	var seen []string
+	urdr.ReactWithState(r, f.accounts, func(_ context.Context, re urdr.Reaction[*testv1.AccountEvent], a Account) error {
+		mu.Lock()
+		defer mu.Unlock()
+		seen = append(seen, fmt.Sprintf("%d: %d", re.Version, a.Balance))
+		if len(seen) == 2 {
+			return errors.New("try again")
+		}
+		return nil
+	})
+	f.migrate(t)
+	if _, err := f.open.Execute(ctx, openReq("1", "a@example.com")); err != nil {
+		t.Fatal(err)
+	}
+	for _, amount := range []int64{100, 50} {
+		if _, err := f.deposit.Execute(ctx, depositReq("1", amount)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run(t, f.app)
+	urdrtest.Settle(t, f.app)
+	mu.Lock()
+	defer mu.Unlock()
+	if want := []string{"1: 0", "2: 100", "2: 100", "3: 150"}; !slices.Equal(seen, want) {
+		t.Errorf("saw %q, want %q", seen, want)
+	}
+}
+
+func TestReactWithHistoryBuildsTheState(t *testing.T) {
+	t.Parallel()
+	r, accounts, seen := overdraft(urdr.New(urdrtest.NewCluster()))
+	e := accountEvent("1", withdrawn(30))
+	e.Version = 3
+	if got := urdrtest.React(t, r, accounts, e, urdrtest.WithHistory(opened, depositEvent(100))); got.Err != nil {
+		t.Fatal(got.Err)
+	}
+	// Without a history the event is the stream's first.
+	if got := urdrtest.React(t, r, accounts, accountEvent("2", withdrawn(30))); got.Err != nil {
+		t.Fatal(got.Err)
+	}
+	want := []string{"1@3: -30 leaves 70", "2@1: -30 leaves -30"}
+	if got := seen(); !slices.Equal(got, want) {
+		t.Errorf("saw %q, want %q", got, want)
+	}
+}
+
+func TestReactWithHistoryUpcasts(t *testing.T) {
+	t.Parallel()
+	app := urdr.New(urdrtest.NewCluster())
+	r, accounts, seen := overdraft(app)
+	accounts.Upcast(func(e *testv1.AccountEvent) *testv1.AccountEvent {
+		if d := e.GetDeposited(); d != nil {
+			d.SetAmount(d.GetAmount() * 10)
+		}
+		return e
+	})
+	if got := urdrtest.React(t, r, accounts, accountEvent("1", withdrawn(30)), urdrtest.WithHistory(depositEvent(100))); got.Err != nil {
+		t.Fatal(got.Err)
+	}
+	if got, want := seen(), []string{"1@1: -30 leaves 970"}; !slices.Equal(got, want) {
+		t.Errorf("saw %q, want %q", got, want)
+	}
+}
+
+func TestReactRefusesAHistoryOfAnotherStreamType(t *testing.T) {
+	t.Parallel()
+	r, accounts, _ := overdraft(urdr.New(urdrtest.NewCluster()))
+	got := failures(t, func(tb testing.TB) {
+		urdrtest.React(tb, r, accounts, accountEvent("1", withdrawn(30)), urdrtest.WithHistory(&testv1.DepositRequest{}))
+	})
+	if len(got) == 0 {
+		t.Error("the history was accepted")
+	}
 }
