@@ -346,3 +346,21 @@ func TestReactRefusesAHistoryOfAnotherStreamType(t *testing.T) {
 		t.Error("the history was accepted")
 	}
 }
+
+// The mistake shows in the reaction, not only once the command is due.
+func TestScheduleRefusesACommandWithoutAStream(t *testing.T) {
+	t.Parallel()
+	app := urdr.New(urdrtest.NewCluster())
+	accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
+	deposit := urdr.NewCommand(accounts, (*testv1.DepositRequest).GetAccountId, Account.Deposit)
+	open := urdr.NewCommand(accounts, (*testv1.OpenRequest).GetAccountId, Account.OpenAccount,
+		urdr.WithNewID[*testv1.OpenRequest](urdr.NewID))
+	r := urdr.NewReactor(app, "timers")
+	urdr.React(r, accounts, func(ctx context.Context, re urdr.Reaction[*testv1.AccountEvent]) error {
+		if err := open.Schedule(ctx, re, "open", feeDue, openReq("", "a@example.com")); err != nil {
+			t.Errorf("schedule of a command that makes the id: %v", err)
+		}
+		return deposit.Schedule(ctx, re, "deposit", feeDue, depositReq("", 1))
+	})
+	wantCode(t, urdrtest.React(t, r, accounts, accountEvent("1", opened)).Err, connect.CodeInvalidArgument)
+}
