@@ -192,10 +192,11 @@ func checkPark(t *testing.T, c urdr.Cell) {
 	if err := p.ack(d, v.AckRequest_builder{ThroughPosition: p.tokens[a][1], Park: []*v.ParkedEvent{p.fails(b, 1)}}); connect.CodeOf(err) != connect.CodeInvalidArgument {
 		t.Fatal("parked an event beyond the acknowledged part:", err)
 	}
-	// Stream a waits from its second event. The checkpoint passes all four.
-	p.acked(d, v.AckRequest_builder{Park: []*v.ParkedEvent{p.fails(a, 2)}, MaxBackoffMillis: 200})
-	if p.pull(1) != nil {
-		t.Fatal("retried before the backoff")
+	// Stream a waits from its second event, without a retry until the resume
+	// below. The checkpoint passes all four.
+	p.acked(d, v.AckRequest_builder{Park: []*v.ParkedEvent{p.fails(a, 2)}, MaxRetries: new(uint32(0))})
+	if d := p.pull(1); d != nil {
+		t.Fatal("granted a held event:", p.events(d))
 	}
 	if !p.passed(a, 1) || p.passed(a, 2) || p.passed(a, 3) || !p.passed(b, 1) {
 		t.Fatal("a wait for a held event passed, or one for another event did not")
@@ -222,6 +223,8 @@ func checkPark(t *testing.T, c urdr.Cell) {
 	p.progress(1, 3)
 
 	// The retry fails twice on the same event, then twice on the next one.
+	p.pause(true)
+	p.pause(false)
 	d = p.granted(1, "a2 a3 a4")
 	if d.GetParkRoom() != 1 {
 		t.Fatal("room for its own stream", d.GetParkRoom())
@@ -229,8 +232,12 @@ func checkPark(t *testing.T, c urdr.Cell) {
 	if err := p.ack(d, v.AckRequest_builder{Blocked: p.fails(a, 2)}); connect.CodeOf(err) != connect.CodeInvalidArgument {
 		t.Fatal("a retry blocked the shard:", err)
 	}
-	p.acked(d, v.AckRequest_builder{Park: []*v.ParkedEvent{p.fails(a, 2)}})
+	failed := time.Now()
+	p.acked(d, v.AckRequest_builder{Park: []*v.ParkedEvent{p.fails(a, 2)}, MaxBackoffMillis: 200})
 	d = p.granted(1, "a2 a3 a4")
+	if waited := time.Since(failed); waited < 100*time.Millisecond {
+		t.Fatal("retried before the backoff, after", waited)
+	}
 	p.acked(d, v.AckRequest_builder{Park: []*v.ParkedEvent{p.fails(a, 3)}, MaxRetries: new(uint32(1))})
 	if !p.passed(a, 2) || p.passed(a, 3) {
 		t.Fatal("the retry did not move on")

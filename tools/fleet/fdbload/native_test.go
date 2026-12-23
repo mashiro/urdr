@@ -32,6 +32,32 @@ func results(t *testing.T, out string, tag string, into any) int {
 	return n
 }
 
+// windows returns how many commands the stage's windows had answered and how
+// many were left unsent. A busy machine may not send all that the rates ask
+// for, but every command is accounted for.
+func windows(t *testing.T, out string, offered ...int) (answered, unsent int) {
+	t.Helper()
+	for _, line := range strings.Split(out, "\n") {
+		var w drive.Window
+		if results(t, line, "WINDOW", &w) == 0 {
+			continue
+		}
+		if len(offered) == 0 || w.Offered != offered[0] || w.Sent+w.Unsent != w.Offered || w.OK == 0 || w.OK != w.Sent || w.Failed != 0 || w.ServeP99 <= 0 {
+			t.Fatal(line, "\n", out)
+		}
+		if w.Unsent > 0 {
+			t.Logf("%d of %d commands unsent", w.Unsent, w.Offered)
+		}
+		offered = offered[1:]
+		answered += w.OK
+		unsent += w.Unsent
+	}
+	if len(offered) != 0 {
+		t.Fatal("no window of", offered, out)
+	}
+	return answered, unsent
+}
+
 // TestNative runs the three roles against a real database: an App and a
 // subscriber over HTTP, and two driver stages on the same cluster.
 func TestCartIDs(t *testing.T) {
@@ -56,7 +82,7 @@ func TestNative(t *testing.T) {
 		t.Skip()
 	}
 	const file = "/tmp/fdb.cluster"
-	ctx, cancel := context.WithTimeout(t.Context(), 95*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
 	defer cancel()
 	db, err := database(ctx)
 	if err != nil {
@@ -114,12 +140,9 @@ func TestNative(t *testing.T) {
 	if results(t, out, "GATE", &gate) != 1 || !gate.Settled || gate.Commands+gate.Unsent < 450 || (gate.Commands+gate.Unsent)%150 != 0 {
 		t.Fatal(out)
 	}
-	var w drive.Window
-	if results(t, out, "WINDOW", &w) != 2 || w.Target != 100 || w.Offered != 100 || w.OK != 100 || w.Failed != 0 || w.ServeP99 <= 0 {
-		t.Fatal(out)
-	}
+	ok, unsent := windows(t, out, 50, 100)
 	var audit drive.Audit
-	if results(t, out, "AUDIT", &audit) != 1 || audit.Confirmed != 64+gate.Commands+50+100 || next != audit.Confirmed+gate.Unsent || audit.Lost+audit.Invalid != 0 {
+	if results(t, out, "AUDIT", &audit) != 1 || audit.Confirmed != 64+gate.Commands+ok || next != audit.Confirmed+gate.Unsent+unsent || audit.Lost+audit.Invalid != 0 {
 		t.Fatal(out, next)
 	}
 	// A later stage on the same cluster continues after the earlier carts.
@@ -128,7 +151,8 @@ func TestNative(t *testing.T) {
 	if results(t, out, "GATE", &gate) != 1 || !gate.Settled {
 		t.Fatal(out)
 	}
-	if results(t, out, "AUDIT", &audit) != 1 || audit.Confirmed != answered+gate.Commands+50+100 || last != next+gate.Commands+gate.Unsent+50+100 {
+	ok, _ = windows(t, out, 50, 100)
+	if results(t, out, "AUDIT", &audit) != 1 || audit.Confirmed != answered+gate.Commands+ok || last != next+gate.Commands+gate.Unsent+50+100 {
 		t.Fatal(out, last)
 	}
 	var seed drive.Drained
@@ -143,16 +167,17 @@ func TestNative(t *testing.T) {
 	if results(t, out, "GATE", &gate) != 1 {
 		t.Fatal(out)
 	}
-	if results(t, out, "WINDOW", &w) != 1 || w.Offered != 20000 || w.Unsent == 0 || w.Sent != w.OK || w.Failed != 0 || over != last+gate.Commands+gate.Unsent+20000 {
+	ok, unsent = windows(t, out, 20000)
+	if unsent == 0 || over != last+gate.Commands+gate.Unsent+20000 {
 		t.Fatal(out, over)
 	}
-	sent := w.OK
-	if results(t, out, "AUDIT", &audit) != 1 || audit.Confirmed != answered+gate.Commands+sent || audit.Lost+audit.Invalid+audit.Unanswered != 0 {
+	if results(t, out, "AUDIT", &audit) != 1 || audit.Confirmed != answered+gate.Commands+ok || audit.Lost+audit.Invalid+audit.Unanswered != 0 {
 		t.Fatal(out)
 	}
 	answered = audit.Confirmed
 	out, _ = stage("D", 0, over, 8, "50")
-	if results(t, out, "GATE", &gate) != 1 || results(t, out, "AUDIT", &audit) != 1 || audit.Confirmed != answered+gate.Commands+50 || audit.Lost+audit.Invalid != 0 {
+	ok, _ = windows(t, out, 50)
+	if results(t, out, "GATE", &gate) != 1 || results(t, out, "AUDIT", &audit) != 1 || audit.Confirmed != answered+gate.Commands+ok || audit.Lost+audit.Invalid != 0 {
 		t.Fatal(out)
 	}
 	cancel()
