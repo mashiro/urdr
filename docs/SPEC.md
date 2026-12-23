@@ -195,6 +195,9 @@ it commits. Ordinary calls retain their lookup order.
   ordered batches for one stream type within a shard. A successful handler
   acknowledges the entire batch. A failed attempt may repeat writes.
   Receipts and effects belong in the same destination transaction.
+  `ApplyOnce` filters out events with a receipt. The application supplies
+  the transaction and stores the receipts, in any database. `receipts/postgres`
+  does both for a read model written through `pgx`.
 - **First-class cross-stream uniqueness (`Unique`)**: declarative claims
   and releases bound to stream events (`Claim`, `Release`, `ReleaseAll`),
   committed with the command's events and outcome. A Cell limits each

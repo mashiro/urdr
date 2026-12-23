@@ -1048,13 +1048,14 @@ need them — never in `urdr`, `store` or `publish`.
 
 | Package | Contents |
 | --- | --- |
-| `github.com/mashiro/urdr` | Core CQRS + ES API: `App`, `Stream`, `Command`, `Observe`, `ObserveTo`, `ObserveBatch`, `Cell`, `CellSetup`, `CellSubscribers`, `CellInspect`, `CellState`, `CellAtomic`, `Connect`, `Run`, `RunContext`, `Config`, `Server`, `Unique`, `UniqueTx`, `Reactor`, `Relay`, `StateQuery`, `AwaitQuery`, `Awaiter`, `Paginate`, `ServeEvents`, `Expose`, `Authorized`, `AdminServer`, `WithCloser`, `ErrClosed` |
+| `github.com/mashiro/urdr` | Core CQRS + ES API: `App`, `Stream`, `Command`, `Observe`, `ObserveTo`, `ObserveBatch`, `ApplyOnce`, `Receipts`, `Cell`, `CellSetup`, `CellSubscribers`, `CellInspect`, `CellState`, `CellAtomic`, `Connect`, `Run`, `RunContext`, `Config`, `Server`, `Unique`, `UniqueTx`, `Reactor`, `Relay`, `StateQuery`, `AwaitQuery`, `Awaiter`, `Paginate`, `ServeEvents`, `Expose`, `Authorized`, `AdminServer`, `WithCloser`, `ErrClosed` |
 | `github.com/mashiro/urdr/store` | Values shared by adapters including `StreamRef`, `Record`, `UniqueOp` and position helpers |
 | `github.com/mashiro/urdr/store/postgres` | PostgreSQL Cell (`pgx/v5`) with `Open`, `Driver`, `NewCell`, `Option`, `WithShards`, `WithOutcomeRetention` |
 | `github.com/mashiro/urdr/store/foundationdb` | FoundationDB cluster client (cgo and native client) with `Open`, `Driver`, `OpenDomain`, `Option` |
 | `github.com/mashiro/urdr/store/postgres/postgrestest` | Isolated per-test PostgreSQL database helper: `Open`, `Pool`, `URL` |
 | `github.com/mashiro/urdr/celltest` | Cell contract suite (`Run`) |
 | `github.com/mashiro/urdr/publish/redis/redistest` | Per-test Redis helper |
+| `github.com/mashiro/urdr/receipts/postgres` | Receipts of `ApplyOnce` for a read model written through `pgx/v5` |
 | `github.com/mashiro/urdr/publish` | Broker publisher contract: `Publisher`, `Message`, `Header` |
 | `github.com/mashiro/urdr/publish/kafka` | Kafka `Publisher` (`franz-go`) |
 | `github.com/mashiro/urdr/publish/redis` | Redis Streams `Publisher` (`go-redis/v9`) |
@@ -1139,17 +1140,19 @@ needs access to the destination.
 ```go
 indexer := urdr.NewReactor(app, "cart-search")
 index := func(ctx context.Context, d urdr.Delivery[*cartv1.CartEvent]) error {
-    return search.ApplyOnce(ctx, d.Position, d.ID, d.Event)
+    return search.Apply(ctx, d.Position, d.ID, d.Event)
 }
 urdr.Observe(indexer, carts, index)
 ```
 
-Here `search.ApplyOnce` is application code. It must durably apply the
+Here `search.Apply` is application code. It must durably apply the
 change once per position in this index, for example by committing a
 receipt and the change together. A current-state index can instead reject
-older or equal stream versions. `Position` is an opaque source-scoped event
-identity, stable across retries and replay. Never sort it. Handlers for
-different shards can run concurrently.
+older or equal stream versions. See
+[Choosing how to handle repeats](#choosing-how-to-handle-repeats).
+`Position` is an opaque source-scoped event identity, stable across retries
+and replay. Never sort it. Handlers for different shards can run
+concurrently.
 
 The reactor handles worker placement, retries and checkpoints. Return an
 error to retry. `indexer.Await(ctx, result.Token)` and generated queries
@@ -1172,7 +1175,7 @@ For batches, use a dedicated reactor with one handler:
 ```go
 indexer := urdr.NewReactor(app, "cart-index")
 apply := func(ctx context.Context, batch []urdr.Delivery[*cartv1.CartEvent]) error {
-    return index.ApplyOnce(ctx, batch)
+    return index.Apply(ctx, batch)
 }
 urdr.ObserveBatch(indexer, carts, apply)
 ```
@@ -1197,6 +1200,77 @@ IDs through the shard heads captured at the start, in order within each
 shard, using the stream's upcaster. It stops at the first error. It does
 not change the reactor's checkpoints or run other handlers. See the
 [recovery procedure](OPERATIONS.md#rebuilding-an-application-owned-read-model).
+
+### Choosing how to handle repeats
+
+A delivery can repeat after a crash or a failed batch. Choose by what one
+row of the read model holds, whatever database it is in:
+
+| A row or document holds | Apply an event by | Extra data |
+| --- | --- | --- |
+| Data of one stream | Writing only when `d.Version` is newer than the stored version | A version per row |
+| Data of many streams, such as a total per SKU | `urdr.ApplyOnce` | A receipt per event |
+| Data in a service without transactions | A conditional write on `d.Version`, or an idempotency key made from the model's name and `d.Position` | Whatever the service keeps |
+
+**One stream per row.** Store `d.Version` with the data and make the check
+part of the write, so that an older worker cannot overwrite newer data:
+
+```sql
+UPDATE carts SET status = $1, version = $2 WHERE id = $3 AND version < $2
+```
+
+Do the same when inserting the row. This drops an event that arrives after a
+newer one of its stream, which happens when a skipped event is retried or a
+replay runs beside the reactor. That is right when each write replaces the
+whole row. When a write depends on earlier ones, such as adding to a count,
+use receipts or rebuild into a separate destination.
+
+**Many streams per row.** Versions of different streams cannot be compared,
+so record each event. `urdr.ApplyOnce` leaves out events that already have a
+receipt and passes on the rest in order. It gets the transaction and the
+receipts from an `urdr.Receipts`. For a model written through `pgx`, that is
+the `receipts/postgres` package, whatever Cell the App uses:
+
+```go
+import pgreceipts "github.com/mashiro/urdr/receipts/postgres"
+
+// CREATE TABLE sku_receipts (position text COLLATE "C" PRIMARY KEY)
+receipts := pgreceipts.New(pool, "sku_receipts")
+apply := urdr.ApplyOnce(receipts,
+    func(ctx context.Context, tx pgx.Tx, batch []urdr.Delivery[*cartv1.CartEvent]) error {
+        return addToSkus(ctx, tx, batch) // write through tx only
+    })
+urdr.ObserveBatch(totals, carts, apply)
+```
+
+For another database, implement `urdr.Receipts` once. The
+[source](../receipts/postgres/postgres.go) of `receipts/postgres` can serve as a
+sample. It needs two operations: a transaction, and an insert that reports
+which positions were new. Two concurrent transactions must not both commit one
+position as new. A unique key usually ensures this. Positions can differ in
+case alone, so the column must compare them byte for byte. Some databases
+ignore case by default, and would lose events.
+
+The receipts must be in the same database as the model, and each model needs
+its own. Keep them as long as the model: positions are unordered, so there is
+no point below which they can be deleted. A replay into the same model adds
+only the events it lacks. To build it again from nothing, start with empty
+receipts too.
+
+Handlers for different shards run at once and can update the same rows. Add up
+the batch first and update the rows in a fixed order, such as by SKU, to
+avoid deadlocks. `receipts/postgres` runs the transaction again after one.
+
+**No shared transaction.** Do not save a receipt separately from the write. A
+crash between the two loses or repeats the change. If the service offers
+neither a conditional write nor an idempotency key, keep the model in a
+database with transactions and copy finished rows to the service. `EffectKey`
+is not a key for this: it depends on the reactor, so a replay or a renamed
+reactor makes another one for the same event.
+
+To change the shape of a model, build it under a new reactor name with new
+tables and new receipts, then
+[switch reads](OPERATIONS.md#rebuilding-an-application-owned-read-model).
 
 ## Independent databases and durable remote commands
 

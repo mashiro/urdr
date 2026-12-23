@@ -38,9 +38,10 @@ func (d Delivery[E]) deliveryMeta() (position, reactor string, stream store.Stre
 // EffectKey returns a deterministic UUIDv5 idempotency key for one named side
 // effect triggered by this delivery in its observer reactor. Redelivering the
 // same event produces the same key; different effects or reactors produce
-// distinct keys. Use it as an Idempotency-Key for external APIs or receipt
-// tables. It panics if d.Position or effect is empty, or effect exceeds 200
-// characters.
+// distinct keys. Use it as an Idempotency-Key for external APIs. A replay has no
+// reactor and makes another key than the live delivery, so tell the repeats of
+// a read model by d.Position. It panics if d.Position or effect is empty, or
+// effect exceeds 200 characters.
 func (d Delivery[E]) EffectKey(effect string) string {
 	if d.Position == "" || effect == "" || utf8.RuneCountInString(effect) > 200 {
 		panic("urdr: Delivery.EffectKey requires a delivery position and an effect name of 1-200 characters")

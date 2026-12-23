@@ -33,6 +33,9 @@ You can also pass a Cell directly to `urdr.New` or connect over HTTP.
 - **Application-owned read models**: use `Observe` or `ObserveBatch` on
   a reactor. The application chooses its database, schema and indexes.
   Deduplicate by `Delivery.Position` and acknowledge after committing.
+  `ApplyOnce` does this with receipts in the application's database, and
+  `receipts/postgres` implements them for PostgreSQL. See
+  [how to choose](docs/API.md#choosing-how-to-handle-repeats).
   `ReplayBatch` rebuilds from history without moving live progress.
 - **Queries** read stream state or application data. A query can wait
   for the reactor to acknowledge a command token.
@@ -229,6 +232,7 @@ carts. Compare those two modes to measure the cost of waiting. Compare
 - `store/` — storage values and the PostgreSQL and FoundationDB adapters.
 - `celltest/` — shared tests of the `urdr.Cell` contract.
 - `publish/` — broker relay contract (`publish/kafka`, `publish/redis`).
+- `receipts/` — receipts of `ApplyOnce` for read models (`receipts/postgres`).
 - `admin/` — embedded and standalone admin server + Svelte web console.
 - `subscriber/` — Go client bookkeeping for `EventService.Subscribe`.
 - `otel/` — OpenTelemetry SDK extension.
