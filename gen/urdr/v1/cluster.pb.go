@@ -3698,7 +3698,7 @@ type PullDeliveryResponse struct {
 	state                 protoimpl.MessageState `protogen:"opaque.v1"`
 	xxx_hidden_Grant      *PullResponse          `protobuf:"bytes,1,opt,name=grant,proto3"`
 	xxx_hidden_Generation uint64                 `protobuf:"varint,2,opt,name=generation,proto3"`
-	xxx_hidden_Failure    *DeliveryFailure       `protobuf:"bytes,7,opt,name=failure,proto3"`
+	xxx_hidden_Failure    *DeliveryFailure       `protobuf:"bytes,3,opt,name=failure,proto3"`
 	xxx_hidden_Skipped    []uint32               `protobuf:"varint,4,rep,packed,name=skipped,proto3"`
 	xxx_hidden_Superseded bool                   `protobuf:"varint,5,opt,name=superseded,proto3"`
 	xxx_hidden_ParkRoom   uint32                 `protobuf:"varint,6,opt,name=park_room,json=parkRoom,proto3"`
@@ -4051,7 +4051,7 @@ func (*startSubscriberRequest_FromSubscriber) isStartSubscriberRequest_Start() {
 
 type StartSubscriberResponse struct {
 	state                     protoimpl.MessageState `protogen:"opaque.v1"`
-	xxx_hidden_HandlerVersion uint64                 `protobuf:"varint,2,opt,name=handler_version,json=handlerVersion,proto3"`
+	xxx_hidden_HandlerVersion uint64                 `protobuf:"varint,1,opt,name=handler_version,json=handlerVersion,proto3"`
 	unknownFields             protoimpl.UnknownFields
 	sizeCache                 protoimpl.SizeCache
 }
@@ -6863,11 +6863,11 @@ const file_urdr_v1_cluster_proto_rawDesc = "" +
 	"\bposition\x18\x02 \x01(\tR\bposition\x12\x14\n" +
 	"\x05actor\x18\x03 \x01(\tR\x05actor\"1\n" +
 	"\x13SkipFailureResponse\x12\x1a\n" +
-	"\bposition\x18\x01 \x01(\tR\bposition\"x\n" +
+	"\bposition\x18\x01 \x01(\tR\bposition\"i\n" +
 	"\fDeliverySkip\x12\x1a\n" +
 	"\bposition\x18\x01 \x01(\tR\bposition\x12\x14\n" +
 	"\x05error\x18\x02 \x01(\tR\x05error\x12'\n" +
-	"\x0frecorded_micros\x18\x03 \x01(\x03R\x0erecordedMicrosJ\x04\b\x04\x10\x05R\aretried\"\xd7\x01\n" +
+	"\x0frecorded_micros\x18\x03 \x01(\x03R\x0erecordedMicros\"\xd7\x01\n" +
 	"\x10SkipEventRequest\x12\x1e\n" +
 	"\n" +
 	"subscriber\x18\x01 \x01(\tR\n" +
@@ -6880,13 +6880,13 @@ const file_urdr_v1_cluster_proto_rawDesc = "" +
 	"generation\x88\x01\x01\x12\x14\n" +
 	"\x05actor\x18\x06 \x01(\tR\x05actorB\r\n" +
 	"\v_generation\"\x13\n" +
-	"\x11SkipEventResponse\"|\n" +
+	"\x11SkipEventResponse\"`\n" +
 	"\x12ListSkippedRequest\x12\x1e\n" +
 	"\n" +
 	"subscriber\x18\x01 \x01(\tR\n" +
 	"subscriber\x12\x14\n" +
 	"\x05after\x18\x02 \x01(\tR\x05after\x12\x14\n" +
-	"\x05limit\x18\x03 \x01(\rR\x05limitJ\x04\b\x04\x10\x05J\x04\b\x05\x10\x06R\aretriedR\x05shard\"X\n" +
+	"\x05limit\x18\x03 \x01(\rR\x05limit\"X\n" +
 	"\x13ListSkippedResponse\x12-\n" +
 	"\x06events\x18\x01 \x03(\v2\x15.urdr.v1.DeliverySkipR\x06events\x12\x12\n" +
 	"\x04next\x18\x02 \x01(\tR\x04next\"}\n" +
@@ -6896,18 +6896,18 @@ const file_urdr_v1_cluster_proto_rawDesc = "" +
 	"subscriber\x12'\n" +
 	"\x0fhandler_version\x18\x02 \x01(\x04R\x0ehandlerVersion\x12\x1d\n" +
 	"\n" +
-	"max_parked\x18\x03 \x01(\rR\tmaxParked\"\xf4\x01\n" +
+	"max_parked\x18\x03 \x01(\rR\tmaxParked\"\xee\x01\n" +
 	"\x14PullDeliveryResponse\x12+\n" +
 	"\x05grant\x18\x01 \x01(\v2\x15.urdr.v1.PullResponseR\x05grant\x12\x1e\n" +
 	"\n" +
 	"generation\x18\x02 \x01(\x04R\n" +
 	"generation\x122\n" +
-	"\afailure\x18\a \x01(\v2\x18.urdr.v1.DeliveryFailureR\afailure\x12\x18\n" +
+	"\afailure\x18\x03 \x01(\v2\x18.urdr.v1.DeliveryFailureR\afailure\x12\x18\n" +
 	"\askipped\x18\x04 \x03(\rR\askipped\x12\x1e\n" +
 	"\n" +
 	"superseded\x18\x05 \x01(\bR\n" +
 	"superseded\x12\x1b\n" +
-	"\tpark_room\x18\x06 \x01(\rR\bparkRoomJ\x04\b\x03\x10\x04\"\xb2\x01\n" +
+	"\tpark_room\x18\x06 \x01(\rR\bparkRoom\"\xb2\x01\n" +
 	"\x16StartSubscriberRequest\x12\x1e\n" +
 	"\n" +
 	"subscriber\x18\x01 \x01(\tR\n" +
@@ -6915,9 +6915,9 @@ const file_urdr_v1_cluster_proto_rawDesc = "" +
 	"\bfrom_now\x18\x02 \x01(\bH\x00R\afromNow\x12)\n" +
 	"\x0ffrom_subscriber\x18\x04 \x01(\tH\x00R\x0efromSubscriber\x12'\n" +
 	"\x0fhandler_version\x18\x03 \x01(\x04R\x0ehandlerVersionB\a\n" +
-	"\x05start\"X\n" +
+	"\x05start\"B\n" +
 	"\x17StartSubscriberResponse\x12'\n" +
-	"\x0fhandler_version\x18\x02 \x01(\x04R\x0ehandlerVersionJ\x04\b\x01\x10\x02R\x0eretried_shards\"f\n" +
+	"\x0fhandler_version\x18\x01 \x01(\x04R\x0ehandlerVersion\"f\n" +
 	"\x16PauseSubscriberRequest\x12\x1e\n" +
 	"\n" +
 	"subscriber\x18\x01 \x01(\tR\n" +

@@ -194,9 +194,9 @@ func (b0 DescribeCellRequest_builder) Build() *DescribeCellRequest {
 
 type DescribeCellResponse struct {
 	state                            protoimpl.MessageState `protogen:"opaque.v1"`
-	xxx_hidden_Positions             *PositionInfo          `protobuf:"bytes,2,opt,name=positions,proto3"`
-	xxx_hidden_SupportsAckPrefix     bool                   `protobuf:"varint,3,opt,name=supports_ack_prefix,json=supportsAckPrefix,proto3"`
-	xxx_hidden_SupportsParkedStreams bool                   `protobuf:"varint,4,opt,name=supports_parked_streams,json=supportsParkedStreams,proto3"`
+	xxx_hidden_Positions             *PositionInfo          `protobuf:"bytes,1,opt,name=positions,proto3"`
+	xxx_hidden_SupportsAckPrefix     bool                   `protobuf:"varint,2,opt,name=supports_ack_prefix,json=supportsAckPrefix,proto3"`
+	xxx_hidden_SupportsParkedStreams bool                   `protobuf:"varint,3,opt,name=supports_parked_streams,json=supportsParkedStreams,proto3"`
 	unknownFields                    protoimpl.UnknownFields
 	sizeCache                        protoimpl.SizeCache
 }
@@ -511,11 +511,11 @@ const file_urdr_v1_cell_proto_rawDesc = "" +
 	"\x06source\x18\x01 \x01(\tR\x06source\x12\x16\n" +
 	"\x06shards\x18\x02 \x01(\rR\x06shards\x12/\n" +
 	"\x06format\x18\x03 \x01(\x0e2\x17.urdr.v1.PositionFormatR\x06format\"\x15\n" +
-	"\x13DescribeCellRequest\"\xc7\x01\n" +
+	"\x13DescribeCellRequest\"\xb3\x01\n" +
 	"\x14DescribeCellResponse\x123\n" +
-	"\tpositions\x18\x02 \x01(\v2\x15.urdr.v1.PositionInfoR\tpositions\x12.\n" +
-	"\x13supports_ack_prefix\x18\x03 \x01(\bR\x11supportsAckPrefix\x126\n" +
-	"\x17supports_parked_streams\x18\x04 \x01(\bR\x15supportsParkedStreamsJ\x04\b\x01\x10\x02R\fstream_types\"A\n" +
+	"\tpositions\x18\x01 \x01(\v2\x15.urdr.v1.PositionInfoR\tpositions\x12.\n" +
+	"\x13supports_ack_prefix\x18\x02 \x01(\bR\x11supportsAckPrefix\x126\n" +
+	"\x17supports_parked_streams\x18\x03 \x01(\bR\x15supportsParkedStreams\"A\n" +
 	"\x1dReadSubscriberProgressRequest\x12 \n" +
 	"\vsubscribers\x18\x01 \x03(\tR\vsubscribers\"z\n" +
 	"\x12SubscriberProgress\x12\x16\n" +

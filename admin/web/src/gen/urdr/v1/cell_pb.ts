@@ -12,7 +12,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file urdr/v1/cell.proto.
  */
 export const file_urdr_v1_cell: GenFile = /*@__PURE__*/
-  fileDesc("ChJ1cmRyL3YxL2NlbGwucHJvdG8SB3VyZHIudjEiVwoMUG9zaXRpb25JbmZvEg4KBnNvdXJjZRgBIAEoCRIOCgZzaGFyZHMYAiABKA0SJwoGZm9ybWF0GAMgASgOMhcudXJkci52MS5Qb3NpdGlvbkZvcm1hdCIVChNEZXNjcmliZUNlbGxSZXF1ZXN0IpIBChREZXNjcmliZUNlbGxSZXNwb25zZRIoCglwb3NpdGlvbnMYAiABKAsyFS51cmRyLnYxLlBvc2l0aW9uSW5mbxIbChNzdXBwb3J0c19hY2tfcHJlZml4GAMgASgIEh8KF3N1cHBvcnRzX3BhcmtlZF9zdHJlYW1zGAQgASgISgQIARACUgxzdHJlYW1fdHlwZXMiNAodUmVhZFN1YnNjcmliZXJQcm9ncmVzc1JlcXVlc3QSEwoLc3Vic2NyaWJlcnMYASADKAkiXQoSU3Vic2NyaWJlclByb2dyZXNzEg4KBnNvdXJjZRgBIAEoCRIjCghwcm9ncmVzcxgCIAEoCzIRLnVyZHIudjEuUHJvZ3Jlc3MSEgoKZXJyb3JfY29kZRgDIAEoDSJSCh5SZWFkU3Vic2NyaWJlclByb2dyZXNzUmVzcG9uc2USMAoLc3Vic2NyaWJlcnMYASADKAsyGy51cmRyLnYxLlN1YnNjcmliZXJQcm9ncmVzcypxCg5Qb3NpdGlvbkZvcm1hdBIfChtQT1NJVElPTl9GT1JNQVRfVU5TUEVDSUZJRUQQABIcChhQT1NJVElPTl9GT1JNQVRfU0VRVUVOQ0UQARIgChxQT1NJVElPTl9GT1JNQVRfVkVSU0lPTlNUQU1QEAIyyQEKD0NlbGxJbmZvU2VydmljZRJLCgxEZXNjcmliZUNlbGwSHC51cmRyLnYxLkRlc2NyaWJlQ2VsbFJlcXVlc3QaHS51cmRyLnYxLkRlc2NyaWJlQ2VsbFJlc3BvbnNlEmkKFlJlYWRTdWJzY3JpYmVyUHJvZ3Jlc3MSJi51cmRyLnYxLlJlYWRTdWJzY3JpYmVyUHJvZ3Jlc3NSZXF1ZXN0GicudXJkci52MS5SZWFkU3Vic2NyaWJlclByb2dyZXNzUmVzcG9uc2VCLFoqZ2l0aHViLmNvbS9tYXNoaXJvL3VyZHIvZ2VuL3VyZHIvdjE7dXJkcnYxYgZwcm90bzM", [file_urdr_v1_admin]);
+  fileDesc("ChJ1cmRyL3YxL2NlbGwucHJvdG8SB3VyZHIudjEiVwoMUG9zaXRpb25JbmZvEg4KBnNvdXJjZRgBIAEoCRIOCgZzaGFyZHMYAiABKA0SJwoGZm9ybWF0GAMgASgOMhcudXJkci52MS5Qb3NpdGlvbkZvcm1hdCIVChNEZXNjcmliZUNlbGxSZXF1ZXN0In4KFERlc2NyaWJlQ2VsbFJlc3BvbnNlEigKCXBvc2l0aW9ucxgBIAEoCzIVLnVyZHIudjEuUG9zaXRpb25JbmZvEhsKE3N1cHBvcnRzX2Fja19wcmVmaXgYAiABKAgSHwoXc3VwcG9ydHNfcGFya2VkX3N0cmVhbXMYAyABKAgiNAodUmVhZFN1YnNjcmliZXJQcm9ncmVzc1JlcXVlc3QSEwoLc3Vic2NyaWJlcnMYASADKAkiXQoSU3Vic2NyaWJlclByb2dyZXNzEg4KBnNvdXJjZRgBIAEoCRIjCghwcm9ncmVzcxgCIAEoCzIRLnVyZHIudjEuUHJvZ3Jlc3MSEgoKZXJyb3JfY29kZRgDIAEoDSJSCh5SZWFkU3Vic2NyaWJlclByb2dyZXNzUmVzcG9uc2USMAoLc3Vic2NyaWJlcnMYASADKAsyGy51cmRyLnYxLlN1YnNjcmliZXJQcm9ncmVzcypxCg5Qb3NpdGlvbkZvcm1hdBIfChtQT1NJVElPTl9GT1JNQVRfVU5TUEVDSUZJRUQQABIcChhQT1NJVElPTl9GT1JNQVRfU0VRVUVOQ0UQARIgChxQT1NJVElPTl9GT1JNQVRfVkVSU0lPTlNUQU1QEAIyyQEKD0NlbGxJbmZvU2VydmljZRJLCgxEZXNjcmliZUNlbGwSHC51cmRyLnYxLkRlc2NyaWJlQ2VsbFJlcXVlc3QaHS51cmRyLnYxLkRlc2NyaWJlQ2VsbFJlc3BvbnNlEmkKFlJlYWRTdWJzY3JpYmVyUHJvZ3Jlc3MSJi51cmRyLnYxLlJlYWRTdWJzY3JpYmVyUHJvZ3Jlc3NSZXF1ZXN0GicudXJkci52MS5SZWFkU3Vic2NyaWJlclByb2dyZXNzUmVzcG9uc2VCLFoqZ2l0aHViLmNvbS9tYXNoaXJvL3VyZHIvZ2VuL3VyZHIvdjE7dXJkcnYxYgZwcm90bzM", [file_urdr_v1_admin]);
 
 /**
  * @generated from message urdr.v1.PositionInfo
@@ -59,12 +59,12 @@ export const DescribeCellRequestSchema: GenMessage<DescribeCellRequest> = /*@__P
  */
 export type DescribeCellResponse = Message<"urdr.v1.DescribeCellResponse"> & {
   /**
-   * @generated from field: urdr.v1.PositionInfo positions = 2;
+   * @generated from field: urdr.v1.PositionInfo positions = 1;
    */
   positions?: PositionInfo | undefined;
 
   /**
-   * @generated from field: bool supports_ack_prefix = 3;
+   * @generated from field: bool supports_ack_prefix = 2;
    */
   supportsAckPrefix: boolean;
 
@@ -72,7 +72,7 @@ export type DescribeCellResponse = Message<"urdr.v1.DescribeCellResponse"> & {
    * The server understands park and blocked of AckRequest, and has the calls
    * for failures and skipped events.
    *
-   * @generated from field: bool supports_parked_streams = 4;
+   * @generated from field: bool supports_parked_streams = 3;
    */
   supportsParkedStreams: boolean;
 };

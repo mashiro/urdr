@@ -28,13 +28,11 @@ message PositionInfo {
 message DescribeCellRequest {}
 
 message DescribeCellResponse {
-  reserved 1;
-  reserved "stream_types";
-  PositionInfo positions = 2;
-  bool supports_ack_prefix = 3;
+  PositionInfo positions = 1;
+  bool supports_ack_prefix = 2;
   // The server understands park and blocked of AckRequest, and has the calls
   // for failures and skipped events.
-  bool supports_parked_streams = 4;
+  bool supports_parked_streams = 3;
 }
 
 message ReadSubscriberProgressRequest {

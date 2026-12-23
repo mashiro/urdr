@@ -28,34 +28,34 @@ type RequestKind int32
 const (
 	RequestKind_REQUEST_KIND_UNSPECIFIED RequestKind = 0
 	// ResumeReactor, or urdr.Reactor.Resume, of a paused reactor.
-	RequestKind_REQUEST_KIND_RESUME RequestKind = 3
+	RequestKind_REQUEST_KIND_RESUME RequestKind = 1
 	// SkipFailedEvent, or urdr.Reactor.SkipFailed.
-	RequestKind_REQUEST_KIND_SKIP_FAILED RequestKind = 4
+	RequestKind_REQUEST_KIND_SKIP_FAILED RequestKind = 2
 	// CancelScheduledCommand; its name is the command's key.
-	RequestKind_REQUEST_KIND_UNSCHEDULE RequestKind = 5
+	RequestKind_REQUEST_KIND_UNSCHEDULE RequestKind = 3
 	// PauseReactor, or urdr.Reactor.Pause.
-	RequestKind_REQUEST_KIND_PAUSE RequestKind = 6
+	RequestKind_REQUEST_KIND_PAUSE RequestKind = 4
 	// SetReactorHandlerVersion, or urdr.Reactor.SetHandlerVersion.
-	RequestKind_REQUEST_KIND_HANDLER_VERSION RequestKind = 7
+	RequestKind_REQUEST_KIND_HANDLER_VERSION RequestKind = 5
 )
 
 // Enum value maps for RequestKind.
 var (
 	RequestKind_name = map[int32]string{
 		0: "REQUEST_KIND_UNSPECIFIED",
-		3: "REQUEST_KIND_RESUME",
-		4: "REQUEST_KIND_SKIP_FAILED",
-		5: "REQUEST_KIND_UNSCHEDULE",
-		6: "REQUEST_KIND_PAUSE",
-		7: "REQUEST_KIND_HANDLER_VERSION",
+		1: "REQUEST_KIND_RESUME",
+		2: "REQUEST_KIND_SKIP_FAILED",
+		3: "REQUEST_KIND_UNSCHEDULE",
+		4: "REQUEST_KIND_PAUSE",
+		5: "REQUEST_KIND_HANDLER_VERSION",
 	}
 	RequestKind_value = map[string]int32{
 		"REQUEST_KIND_UNSPECIFIED":     0,
-		"REQUEST_KIND_RESUME":          3,
-		"REQUEST_KIND_SKIP_FAILED":     4,
-		"REQUEST_KIND_UNSCHEDULE":      5,
-		"REQUEST_KIND_PAUSE":           6,
-		"REQUEST_KIND_HANDLER_VERSION": 7,
+		"REQUEST_KIND_RESUME":          1,
+		"REQUEST_KIND_SKIP_FAILED":     2,
+		"REQUEST_KIND_UNSCHEDULE":      3,
+		"REQUEST_KIND_PAUSE":           4,
+		"REQUEST_KIND_HANDLER_VERSION": 5,
 	}
 )
 
@@ -200,9 +200,9 @@ type Application struct {
 	state                  protoimpl.MessageState `protogen:"opaque.v1"`
 	xxx_hidden_StreamTypes *[]*StreamType         `protobuf:"bytes,1,rep,name=stream_types,json=streamTypes,proto3"`
 	xxx_hidden_Unions      *[]*EventUnion         `protobuf:"bytes,2,rep,name=unions,proto3"`
-	xxx_hidden_Reactors    *[]*Reactor            `protobuf:"bytes,4,rep,name=reactors,proto3"`
-	xxx_hidden_Version     string                 `protobuf:"bytes,5,opt,name=version,proto3"`
-	xxx_hidden_Commands    *[]*CommandType        `protobuf:"bytes,6,rep,name=commands,proto3"`
+	xxx_hidden_Reactors    *[]*Reactor            `protobuf:"bytes,3,rep,name=reactors,proto3"`
+	xxx_hidden_Version     string                 `protobuf:"bytes,4,opt,name=version,proto3"`
+	xxx_hidden_Commands    *[]*CommandType        `protobuf:"bytes,5,rep,name=commands,proto3"`
 	unknownFields          protoimpl.UnknownFields
 	sizeCache              protoimpl.SizeCache
 }
@@ -801,8 +801,8 @@ func (b0 GetStatusRequest_builder) Build() *GetStatusRequest {
 
 type GetStatusResponse struct {
 	state               protoimpl.MessageState `protogen:"opaque.v1"`
-	xxx_hidden_Reactors *[]*Progress           `protobuf:"bytes,2,rep,name=reactors,proto3"`
-	xxx_hidden_Overdue  uint32                 `protobuf:"varint,3,opt,name=overdue,proto3"`
+	xxx_hidden_Reactors *[]*Progress           `protobuf:"bytes,1,rep,name=reactors,proto3"`
+	xxx_hidden_Overdue  uint32                 `protobuf:"varint,2,opt,name=overdue,proto3"`
 	unknownFields       protoimpl.UnknownFields
 	sizeCache           protoimpl.SizeCache
 }
@@ -2610,8 +2610,8 @@ type Request struct {
 	xxx_hidden_Name           string                 `protobuf:"bytes,3,opt,name=name,proto3"`
 	xxx_hidden_Position       string                 `protobuf:"bytes,4,opt,name=position,proto3"`
 	xxx_hidden_Actor          string                 `protobuf:"bytes,5,opt,name=actor,proto3"`
-	xxx_hidden_RequestedAt    *timestamppb.Timestamp `protobuf:"bytes,8,opt,name=requested_at,json=requestedAt,proto3"`
-	xxx_hidden_HandlerVersion uint64                 `protobuf:"varint,10,opt,name=handler_version,json=handlerVersion,proto3"`
+	xxx_hidden_RequestedAt    *timestamppb.Timestamp `protobuf:"bytes,6,opt,name=requested_at,json=requestedAt,proto3"`
+	xxx_hidden_HandlerVersion uint64                 `protobuf:"varint,7,opt,name=handler_version,json=handlerVersion,proto3"`
 	unknownFields             protoimpl.UnknownFields
 	sizeCache                 protoimpl.SizeCache
 }
@@ -4027,8 +4027,8 @@ type ScheduledCommand struct {
 	xxx_hidden_CausedBy      string                 `protobuf:"bytes,8,opt,name=caused_by,json=causedBy,proto3"`
 	xxx_hidden_CorrelationId string                 `protobuf:"bytes,9,opt,name=correlation_id,json=correlationId,proto3"`
 	xxx_hidden_Actor         string                 `protobuf:"bytes,10,opt,name=actor,proto3"`
-	xxx_hidden_Reactor       string                 `protobuf:"bytes,12,opt,name=reactor,proto3"`
-	xxx_hidden_TimerId       string                 `protobuf:"bytes,13,opt,name=timer_id,json=timerId,proto3"`
+	xxx_hidden_Reactor       string                 `protobuf:"bytes,11,opt,name=reactor,proto3"`
+	xxx_hidden_TimerId       string                 `protobuf:"bytes,12,opt,name=timer_id,json=timerId,proto3"`
 	unknownFields            protoimpl.UnknownFields
 	sizeCache                protoimpl.SizeCache
 }
@@ -4369,13 +4369,13 @@ const file_urdr_v1_admin_proto_rawDesc = "" +
 	"\x13urdr/v1/admin.proto\x12\aurdr.v1\x1a google/protobuf/descriptor.proto\x1a\x1egoogle/protobuf/duration.proto\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x12urdr/v1/urdr.proto\"\x17\n" +
 	"\x15GetApplicationRequest\"P\n" +
 	"\x16GetApplicationResponse\x126\n" +
-	"\vapplication\x18\x01 \x01(\v2\x14.urdr.v1.ApplicationR\vapplication\"\xff\x01\n" +
+	"\vapplication\x18\x01 \x01(\v2\x14.urdr.v1.ApplicationR\vapplication\"\xec\x01\n" +
 	"\vApplication\x126\n" +
 	"\fstream_types\x18\x01 \x03(\v2\x13.urdr.v1.StreamTypeR\vstreamTypes\x12+\n" +
 	"\x06unions\x18\x02 \x03(\v2\x13.urdr.v1.EventUnionR\x06unions\x12,\n" +
-	"\breactors\x18\x04 \x03(\v2\x10.urdr.v1.ReactorR\breactors\x12\x18\n" +
-	"\aversion\x18\x05 \x01(\tR\aversion\x120\n" +
-	"\bcommands\x18\x06 \x03(\v2\x14.urdr.v1.CommandTypeR\bcommandsJ\x04\b\x03\x10\x04R\vprojections\"\xa6\x01\n" +
+	"\breactors\x18\x03 \x03(\v2\x10.urdr.v1.ReactorR\breactors\x12\x18\n" +
+	"\aversion\x18\x04 \x01(\tR\aversion\x120\n" +
+	"\bcommands\x18\x05 \x03(\v2\x14.urdr.v1.CommandTypeR\bcommands\"\xa6\x01\n" +
 	"\n" +
 	"StreamType\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x14\n" +
@@ -4398,10 +4398,10 @@ const file_urdr_v1_admin_proto_rawDesc = "" +
 	"\flast_seen_at\x18\x03 \x01(\v2\x1a.google.protobuf.TimestampR\n" +
 	"lastSeenAt\x12!\n" +
 	"\fstream_types\x18\x04 \x03(\tR\vstreamTypes\"\x12\n" +
-	"\x10GetStatusRequest\"o\n" +
+	"\x10GetStatusRequest\"\\\n" +
 	"\x11GetStatusResponse\x12-\n" +
-	"\breactors\x18\x02 \x03(\v2\x11.urdr.v1.ProgressR\breactors\x12\x18\n" +
-	"\aoverdue\x18\x03 \x01(\rR\aoverdueJ\x04\b\x01\x10\x02R\vprojections\"z\n" +
+	"\breactors\x18\x01 \x03(\v2\x11.urdr.v1.ProgressR\breactors\x12\x18\n" +
+	"\aoverdue\x18\x02 \x01(\rR\aoverdue\"z\n" +
 	"\x12GetActivityRequest\x121\n" +
 	"\x06window\x18\x01 \x01(\v2\x19.google.protobuf.DurationR\x06window\x121\n" +
 	"\x06bucket\x18\x02 \x01(\v2\x19.google.protobuf.DurationR\x06bucket\"\x81\x02\n" +
@@ -4470,23 +4470,21 @@ const file_urdr_v1_admin_proto_rawDesc = "" +
 	"\x05error\x18\x05 \x01(\tR\x05error\x12\x1a\n" +
 	"\bfailures\x18\x06 \x01(\rR\bfailures\x120\n" +
 	"\x05since\x18\a \x01(\v2\x1a.google.protobuf.TimestampR\x05since\x125\n" +
-	"\bretry_at\x18\b \x01(\v2\x1a.google.protobuf.TimestampR\aretryAt\"c\n" +
+	"\bretry_at\x18\b \x01(\v2\x1a.google.protobuf.TimestampR\aretryAt\"W\n" +
 	"\x13ListRequestsRequest\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x16\n" +
 	"\x06before\x18\x02 \x01(\x04R\x06before\x12\x14\n" +
-	"\x05limit\x18\x03 \x01(\rR\x05limitJ\x04\b\x04\x10\x05R\x04open\"D\n" +
+	"\x05limit\x18\x03 \x01(\rR\x05limit\"D\n" +
 	"\x14ListRequestsResponse\x12,\n" +
-	"\brequests\x18\x01 \x03(\v2\x10.urdr.v1.RequestR\brequests\"\x9e\x02\n" +
+	"\brequests\x18\x01 \x03(\v2\x10.urdr.v1.RequestR\brequests\"\xf1\x01\n" +
 	"\aRequest\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\x04R\x02id\x12(\n" +
 	"\x04kind\x18\x02 \x01(\x0e2\x14.urdr.v1.RequestKindR\x04kind\x12\x12\n" +
 	"\x04name\x18\x03 \x01(\tR\x04name\x12\x1a\n" +
 	"\bposition\x18\x04 \x01(\tR\bposition\x12\x14\n" +
 	"\x05actor\x18\x05 \x01(\tR\x05actor\x12=\n" +
-	"\frequested_at\x18\b \x01(\v2\x1a.google.protobuf.TimestampR\vrequestedAt\x12'\n" +
-	"\x0fhandler_version\x18\n" +
-	" \x01(\x04R\x0ehandlerVersionJ\x04\b\x06\x10\aJ\x04\b\a\x10\bJ\x04\b\t\x10\n" +
-	"R\x05stateR\x05errorR\vfinished_at\"\x83\x01\n" +
+	"\frequested_at\x18\x06 \x01(\v2\x1a.google.protobuf.TimestampR\vrequestedAt\x12'\n" +
+	"\x0fhandler_version\x18\a \x01(\x04R\x0ehandlerVersion\"\x83\x01\n" +
 	"\x12ListStreamsRequest\x12\x1f\n" +
 	"\vstream_type\x18\x01 \x01(\tR\n" +
 	"streamType\x12\x1b\n" +
@@ -4545,7 +4543,7 @@ const file_urdr_v1_admin_proto_rawDesc = "" +
 	"\tafter_key\x18\x04 \x01(\tR\bafterKey\x12\x18\n" +
 	"\areactor\x18\x05 \x01(\tR\areactor\"V\n" +
 	"\x1dListScheduledCommandsResponse\x125\n" +
-	"\bcommands\x18\x01 \x03(\v2\x19.urdr.v1.ScheduledCommandR\bcommands\"\x86\x03\n" +
+	"\bcommands\x18\x01 \x03(\v2\x19.urdr.v1.ScheduledCommandR\bcommands\"\xf9\x02\n" +
 	"\x10ScheduledCommand\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x18\n" +
 	"\acommand\x18\x02 \x01(\tR\acommand\x12\x12\n" +
@@ -4558,18 +4556,18 @@ const file_urdr_v1_admin_proto_rawDesc = "" +
 	"\x0ecorrelation_id\x18\t \x01(\tR\rcorrelationId\x12\x14\n" +
 	"\x05actor\x18\n" +
 	" \x01(\tR\x05actor\x12\x18\n" +
-	"\areactor\x18\f \x01(\tR\areactor\x12\x19\n" +
-	"\btimer_id\x18\r \x01(\tR\atimerIdJ\x04\b\v\x10\fR\x05timer\"1\n" +
+	"\areactor\x18\v \x01(\tR\areactor\x12\x19\n" +
+	"\btimer_id\x18\f \x01(\tR\atimerId\"1\n" +
 	"\x1dCancelScheduledCommandRequest\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\" \n" +
-	"\x1eCancelScheduledCommandResponse*\xef\x01\n" +
+	"\x1eCancelScheduledCommandResponse*\xb9\x01\n" +
 	"\vRequestKind\x12\x1c\n" +
 	"\x18REQUEST_KIND_UNSPECIFIED\x10\x00\x12\x17\n" +
-	"\x13REQUEST_KIND_RESUME\x10\x03\x12\x1c\n" +
-	"\x18REQUEST_KIND_SKIP_FAILED\x10\x04\x12\x1b\n" +
-	"\x17REQUEST_KIND_UNSCHEDULE\x10\x05\x12\x16\n" +
-	"\x12REQUEST_KIND_PAUSE\x10\x06\x12 \n" +
-	"\x1cREQUEST_KIND_HANDLER_VERSION\x10\a\"\x04\b\x01\x10\x01\"\x04\b\x02\x10\x02*\x14REQUEST_KIND_REBUILD*\x12REQUEST_KIND_RETRY2\x9c\v\n" +
+	"\x13REQUEST_KIND_RESUME\x10\x01\x12\x1c\n" +
+	"\x18REQUEST_KIND_SKIP_FAILED\x10\x02\x12\x1b\n" +
+	"\x17REQUEST_KIND_UNSCHEDULE\x10\x03\x12\x16\n" +
+	"\x12REQUEST_KIND_PAUSE\x10\x04\x12 \n" +
+	"\x1cREQUEST_KIND_HANDLER_VERSION\x10\x052\x9c\v\n" +
 	"\fAdminService\x12Q\n" +
 	"\x0eGetApplication\x12\x1e.urdr.v1.GetApplicationRequest\x1a\x1f.urdr.v1.GetApplicationResponse\x12B\n" +
 	"\tGetStatus\x12\x19.urdr.v1.GetStatusRequest\x1a\x1a.urdr.v1.GetStatusResponse\x12H\n" +

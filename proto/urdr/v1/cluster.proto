@@ -287,8 +287,6 @@ message DeliverySkip {
   string position = 1;
   string error = 2;
   int64 recorded_micros = 3;
-  reserved 4;
-  reserved "retried";
 }
 
 message SkipEventRequest {
@@ -313,8 +311,6 @@ message ListSkippedRequest {
   string after = 2;
   // Zero uses 100. A page has at most 1000 and can end early at a byte limit.
   uint32 limit = 3;
-  reserved 4, 5;
-  reserved "retried", "shard";
 }
 message ListSkippedResponse {
   repeated DeliverySkip events = 1;
@@ -330,13 +326,11 @@ message PullDeliveryRequest {
   uint32 max_parked = 3;
 }
 message PullDeliveryResponse {
-  // Formerly a StateEntry.
-  reserved 3;
   PullResponse grant = 1;
   uint64 generation = 2;
   // The failure this grant retries, on the shard or on a parked stream. Unset
   // when it was skipped or belongs to an earlier generation.
-  DeliveryFailure failure = 7;
+  DeliveryFailure failure = 3;
   // Zero-based indexes in grant.records.
   repeated uint32 skipped = 4;
   // The subscriber is at another handler version. The grant is empty.
@@ -361,10 +355,8 @@ message StartSubscriberRequest {
   uint64 handler_version = 3;
 }
 message StartSubscriberResponse {
-  reserved 1;
-  reserved "retried_shards";
   // The current version after this call.
-  uint64 handler_version = 2;
+  uint64 handler_version = 1;
 }
 
 message PauseSubscriberRequest {

@@ -69,13 +69,11 @@ message GetApplicationResponse {
 message Application {
   repeated StreamType stream_types = 1;
   repeated EventUnion unions = 2;
-  reserved 3;
-  reserved "projections";
-  repeated Reactor reactors = 4;
+  repeated Reactor reactors = 3;
   // urdr's version in the application: for one read from its database,
   // in the process that last recorded what it registered.
-  string version = 5;
-  repeated CommandType commands = 6;
+  string version = 4;
+  repeated CommandType commands = 5;
 }
 
 // A stream type.
@@ -132,12 +130,9 @@ message Reactor {
 message GetStatusRequest {}
 
 message GetStatusResponse {
-  // Former projection progress.
-  reserved 1;
-  reserved "projections";
-  repeated Progress reactors = 2;
+  repeated Progress reactors = 1;
   // Scheduled commands that are due and not yet run.
-  uint32 overdue = 3;
+  uint32 overdue = 2;
 }
 
 message GetActivityRequest {
@@ -290,8 +285,6 @@ message ListRequestsRequest {
   uint64 before = 2;
   // How many requests to list at most; 0 for 100.
   uint32 limit = 3;
-  reserved 4;
-  reserved "open";
 }
 
 message ListRequestsResponse {
@@ -313,27 +306,23 @@ message Request {
   // (admin.WithAuth, admin.WithActor); "urdr" for a skip after
   // urdr.WithGiveUpAfter.
   string actor = 5;
-  reserved 6, 7, 9;
-  reserved "state", "error", "finished_at";
-  google.protobuf.Timestamp requested_at = 8;
+  google.protobuf.Timestamp requested_at = 6;
   // The version SetReactorHandlerVersion selected.
-  uint64 handler_version = 10;
+  uint64 handler_version = 7;
 }
 
 enum RequestKind {
   REQUEST_KIND_UNSPECIFIED = 0;
-  reserved 1, 2;
-  reserved "REQUEST_KIND_REBUILD", "REQUEST_KIND_RETRY";
   // ResumeReactor, or urdr.Reactor.Resume, of a paused reactor.
-  REQUEST_KIND_RESUME = 3;
+  REQUEST_KIND_RESUME = 1;
   // SkipFailedEvent, or urdr.Reactor.SkipFailed.
-  REQUEST_KIND_SKIP_FAILED = 4;
+  REQUEST_KIND_SKIP_FAILED = 2;
   // CancelScheduledCommand; its name is the command's key.
-  REQUEST_KIND_UNSCHEDULE = 5;
+  REQUEST_KIND_UNSCHEDULE = 3;
   // PauseReactor, or urdr.Reactor.Pause.
-  REQUEST_KIND_PAUSE = 6;
+  REQUEST_KIND_PAUSE = 4;
   // SetReactorHandlerVersion, or urdr.Reactor.SetHandlerVersion.
-  REQUEST_KIND_HANDLER_VERSION = 7;
+  REQUEST_KIND_HANDLER_VERSION = 5;
 }
 
 message ListStreamsRequest {
@@ -483,12 +472,10 @@ message ScheduledCommand {
   string caused_by = 8;
   string correlation_id = 9;
   string actor = 10;
-  reserved 11;
-  reserved "timer";
   // The reactor whose timer it is scheduled under, and the id Schedule gave
   // the timer; both empty for a command ScheduleAt scheduled.
-  string reactor = 12;
-  string timer_id = 13;
+  string reactor = 11;
+  string timer_id = 12;
 }
 
 message CancelScheduledCommandRequest {
