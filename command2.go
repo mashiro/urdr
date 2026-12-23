@@ -45,9 +45,12 @@ func NewCommand2With[A State[A, EA], EA proto.Message, B State[B, EB], EB proto.
 	if b.app != a.app {
 		panic("urdr: both streams must belong to the same App")
 	}
-	return newCommand(a.app, opts, []string{a.typ, b.typ}, []keptStream{a, b},
-		func(m C) []store.StreamRef { return []store.StreamRef{a.ref(aID(m)), b.ref(bID(m))} },
-		func(ctx context.Context, refs []store.StreamRef, upTo []uint64) (Both[A, B], []uint64, bool, error) {
+	c := &Command[Both[A, B], C]{
+		app:     a.app,
+		kept:    []keptStream{a, b},
+		load:    loader(load),
+		streams: func(m C) []store.StreamRef { return []store.StreamRef{a.ref(aID(m)), b.ref(bID(m))} },
+		fold: func(ctx context.Context, refs []store.StreamRef, upTo []uint64) (Both[A, B], []uint64, bool, error) {
 			both := Both[A, B]{AID: refs[0].ID, BID: refs[1].ID}
 			var va, vb uint64
 			var ca, cb bool
@@ -60,8 +63,7 @@ func NewCommand2With[A State[A, EA], EA proto.Message, B State[B, EB], EB proto.
 			}
 			return both, []uint64{va, vb}, ca || cb, nil
 		},
-		loader(load),
-		func(ctx context.Context, state Both[A, B], cmd C, in any) ([][]store.NewEvent, Both[A, B], error) {
+		decide: func(ctx context.Context, state Both[A, B], cmd C, in any) ([][]store.NewEvent, Both[A, B], error) {
 			// Without a load function there is no input: its zero value.
 			input, _ := in.(I)
 			ea, eb, err := decide(state, ctx, cmd, input)
@@ -78,7 +80,7 @@ func NewCommand2With[A State[A, EA], EA proto.Message, B State[B, EB], EB proto.
 			}
 			return [][]store.NewEvent{outA, outB}, Both[A, B]{A: sa, B: sb, AID: state.AID, BID: state.BID}, nil
 		},
-		func(streams []store.StreamRef, versions []uint64, events [][]store.NewEvent) ([]store.UniqueOp, error) {
+		buildUniques: func(streams []store.StreamRef, versions []uint64, events [][]store.NewEvent) ([]store.UniqueOp, error) {
 			ua, err := a.uniqueOps(streams[0], versions[0], events[0])
 			if err != nil {
 				return nil, err
@@ -89,8 +91,9 @@ func NewCommand2With[A State[A, EA], EA proto.Message, B State[B, EB], EB proto.
 			}
 			return append(ua, ub...), nil
 		},
-		func(refs []store.StreamRef, before, after []uint64, state Both[A, B]) []store.SnapshotWrite {
+		snapshot: func(refs []store.StreamRef, before, after []uint64, state Both[A, B]) []store.SnapshotWrite {
 			return append(a.snapshot(refs[0], before[0], after[0], state.A), b.snapshot(refs[1], before[1], after[1], state.B)...)
 		},
-	)
+	}
+	return c.bind(opts, a.typ, b.typ)
 }

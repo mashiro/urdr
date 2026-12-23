@@ -13,6 +13,7 @@ import (
 	"connectrpc.com/connect/v2"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
+	"google.golang.org/protobuf/types/known/emptypb"
 
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/cellatomic"
@@ -64,7 +65,41 @@ func NewStream[S State[S, E], E proto.Message](app *App, typ string) *Stream[S, 
 	app.streams[typ] = oneof
 	s := &Stream[S, E]{app: app, typ: typ, oneof: oneof}
 	app.readables = append(app.readables, s)
+	app.appenders[typ] = s.append
 	return s
+}
+
+// append stores events after the stream's last one, as commands deciding them
+// would. A command holds a limited number of events, so many take several.
+func (s *Stream[S, E]) append(ctx context.Context, id string, events []proto.Message) error {
+	typed := make([]E, len(events))
+	for i, m := range events {
+		e, ok := m.(E)
+		if !ok {
+			return fmt.Errorf("the stream type %s holds %s, not %s", s.typ, s.oneof.Parent().FullName(), m.ProtoReflect().Descriptor().FullName())
+		}
+		// Execute would report it as an internal error.
+		if _, err := s.encode(e); err != nil {
+			return err
+		}
+		typed[i] = e
+	}
+	for part := range slices.Chunk(typed, 256) {
+		c := onStream(s, func(*emptypb.Empty) string { return id },
+			func(S, context.Context, *emptypb.Empty, struct{}) ([]E, error) {
+				decided := make([]E, len(part))
+				for i, e := range part {
+					// An upcaster may change the event it gets.
+					decided[i] = proto.Clone(e).(E)
+				}
+				return decided, nil
+			})
+		c.name = "urdr.Given"
+		if _, err := c.Execute(ctx, &emptypb.Empty{}); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func descriptorOf[M proto.Message]() protoreflect.MessageDescriptor {

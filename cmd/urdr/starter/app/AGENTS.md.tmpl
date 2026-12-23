@@ -83,5 +83,6 @@ go run ./cmd/server
   `.ThenRejected(code)` tests a handler without a database. It does not
   apply the request's `existing` or `new`.
   The rest runs on a fresh PostgreSQL database (`postgrestest.Open(t)`)
-  with `urdrtest.Run(t, app)`; before reading what a reactor or an
+  with `urdrtest.Run(t, app)`. `urdrtest.Given` stores the events a test
+  starts from; before reading what a reactor or an
   observer did, call `urdrtest.Settle(t, app)` instead of sleeping.

@@ -216,14 +216,22 @@ func NewCommand[S State[S, E], E, C proto.Message](stream *Stream[S, E], id func
 
 // NewCommandWith binds command message C with an external Load function.
 func NewCommandWith[S State[S, E], E, C proto.Message, I any](stream *Stream[S, E], id func(C) string, load Load[C, I], decide DecideWith[S, E, C, I], opts ...CommandOption[C]) *Command[S, C] {
-	return newCommand(stream.app, opts, []string{stream.typ}, []keptStream{stream},
-		func(m C) []store.StreamRef { return []store.StreamRef{stream.ref(id(m))} },
-		func(ctx context.Context, refs []store.StreamRef, upTo []uint64) (S, []uint64, bool, error) {
+	c := onStream(stream, id, decide)
+	c.load = loader(load)
+	return c.bind(opts, stream.typ)
+}
+
+// onStream returns a command on one stream, not bound to the App yet.
+func onStream[S State[S, E], E, C proto.Message, I any](stream *Stream[S, E], id func(C) string, decide DecideWith[S, E, C, I]) *Command[S, C] {
+	return &Command[S, C]{
+		app:     stream.app,
+		kept:    []keptStream{stream},
+		streams: func(m C) []store.StreamRef { return []store.StreamRef{stream.ref(id(m))} },
+		fold: func(ctx context.Context, refs []store.StreamRef, upTo []uint64) (S, []uint64, bool, error) {
 			state, version, cached, err := stream.foldAt(ctx, refs[0].ID, at(upTo, 0))
 			return state, []uint64{version}, cached, err
 		},
-		loader(load),
-		func(ctx context.Context, state S, cmd C, in any) ([][]store.NewEvent, S, error) {
+		decide: func(ctx context.Context, state S, cmd C, in any) ([][]store.NewEvent, S, error) {
 			// Without a load function there is no input: its zero value.
 			input, _ := in.(I)
 			events, err := decide(state, ctx, cmd, input)
@@ -233,13 +241,13 @@ func NewCommandWith[S State[S, E], E, C proto.Message, I any](stream *Stream[S, 
 			out, state, err := apply(stream, state, events)
 			return [][]store.NewEvent{out}, state, err
 		},
-		func(streams []store.StreamRef, versions []uint64, events [][]store.NewEvent) ([]store.UniqueOp, error) {
+		buildUniques: func(streams []store.StreamRef, versions []uint64, events [][]store.NewEvent) ([]store.UniqueOp, error) {
 			return stream.uniqueOps(streams[0], versions[0], events[0])
 		},
-		func(refs []store.StreamRef, before, after []uint64, state S) []store.SnapshotWrite {
+		snapshot: func(refs []store.StreamRef, before, after []uint64, state S) []store.SnapshotWrite {
 			return stream.snapshot(refs[0], before[0], after[0], state)
 		},
-	)
+	}
 }
 
 func loader[C proto.Message, I any](load Load[C, I]) func(ctx context.Context, cmd C) (any, error) {
@@ -283,48 +291,25 @@ func apply[S State[S, E], E proto.Message](stream *Stream[S, E], state S, events
 	return out, state, nil
 }
 
-func newCommand[S any, C proto.Message](
-	app *App,
-	opts []CommandOption[C],
-	types []string,
-	kept []keptStream,
-	streams func(C) []store.StreamRef,
-	fold func(ctx context.Context, refs []store.StreamRef, upTo []uint64) (S, []uint64, bool, error),
-	load func(ctx context.Context, cmd C) (any, error),
-	decide func(ctx context.Context, state S, cmd C, in any) ([][]store.NewEvent, S, error),
-	buildUniques func(streams []store.StreamRef, versions []uint64, events [][]store.NewEvent) ([]store.UniqueOp, error),
-	snapshot func(refs []store.StreamRef, before, after []uint64, state S) []store.SnapshotWrite,
-) *Command[S, C] {
-
+// bind registers the command on its App for the streams of types.
+func (c *Command[S, C]) bind(opts []CommandOption[C], types ...string) *Command[S, C] {
 	var zero C
 	msg := zero.ProtoReflect().Type()
-	app.register("binding " + string(msg.Descriptor().FullName()))
+	c.name = string(msg.Descriptor().FullName())
+	c.app.register("binding " + c.name)
 	var o CommandOptions[C]
 	for _, opt := range opts {
 		opt(&o)
 	}
 	if (o.requires[1] != 0 || o.newID[1] != nil) && len(types) < 2 {
-		panic(fmt.Sprintf("urdr: %s decides on one stream, and an option names a second", msg.Descriptor().FullName()))
+		panic(fmt.Sprintf("urdr: %s decides on one stream, and an option names a second", c.name))
 	}
-	c := &Command[S, C]{
-		app:          app,
-		name:         string(msg.Descriptor().FullName()),
-		newID:        o.newID,
-		expected:     o.expected,
-		requires:     o.requires,
-		authorize:    o.authorize,
-		streams:      streams,
-		fold:         fold,
-		kept:         kept,
-		load:         load,
-		decide:       decide,
-		buildUniques: buildUniques,
-		snapshot:     snapshot,
-	}
-	if o.commandID != nil {
-		c.commandID = o.commandID
-		c.setCommandID = o.setCommandID
-	}
+	c.newID = o.newID
+	c.expected = o.expected
+	c.requires = o.requires
+	c.authorize = o.authorize
+	c.commandID = o.commandID
+	c.setCommandID = o.setCommandID
 	ok := c.app.engine.Register(c.name, func(ctx context.Context, s store.Scheduled) (context.Context, error) {
 		ctx, links := continuing(ctx, s.TraceContext)
 		ctx, span := c.app.telemetry.tracer.Start(ctx, "urdr.scheduled "+c.name, trace.WithLinks(links...),
