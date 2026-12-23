@@ -93,9 +93,9 @@ func observe[S State[S, E], E proto.Message](r *Reactor, stream *Stream[S, E], c
 }
 
 // ObserveBatch registers a dedicated reactor for ordered, single-shard
-// batches. A failed batch can be delivered again with different boundaries.
-// Deduplicate every position at the destination. A skip or give-up policy
-// requires isolating the failing record by retrying individually.
+// batches. After a failure, apply gets the events of the batch one at a time,
+// which finds the failed one. A batch can also be delivered again with
+// different boundaries. Deduplicate every position at the destination.
 func ObserveBatch[S State[S, E], E proto.Message](r *Reactor, stream *Stream[S, E], apply func(context.Context, []Delivery[E]) error) {
 	if len(r.handlers) != 0 || apply == nil {
 		panic("urdr: a batch observer needs a handler and its own reactor")

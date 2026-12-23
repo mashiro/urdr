@@ -30,10 +30,19 @@ func (c *Cluster) DeleteStream(ctx context.Context, r *v.DeleteStreamRequest) (*
 		unread := cellatomic.NewUnread(r)
 		for key, lane := range c.lanes {
 			if key.shard == j && !lane.unstarted {
-				unread[key.subscriber] = lane.ack < last.Seq
+				unread[key.subscriber] = lane.ack < last.Seq || c.state[int32(j)][cellstate.ParkedKey(key.subscriber, ref)] != nil
 			}
 		}
 		if err := unread.Check(r.GetIgnoredSubscribers()); err != nil {
+			return nil, err
+		}
+		var unpark []*v.StateChange
+		for key := range c.lanes {
+			if key.shard == j {
+				unpark = append(unpark, cellstate.Delete(cellstate.ParkedKey(key.subscriber, ref), cellstate.Any))
+			}
+		}
+		if _, err := c.applyState(v.ApplyStateRequest_builder{Shard: int32(j), Changes: unpark}.Build()); err != nil {
 			return nil, err
 		}
 		gone := map[string]bool{}

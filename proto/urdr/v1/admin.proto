@@ -30,6 +30,9 @@ service AdminService {
   rpc SetReactorHandlerVersion(SetReactorHandlerVersionRequest) returns (SetReactorHandlerVersionResponse);
   // The events a reactor gave up on.
   rpc ListSkippedEvents(ListSkippedEventsRequest) returns (ListSkippedEventsResponse);
+  // The streams that wait for a reactor to handle a failed event of theirs,
+  // while it goes on with the others.
+  rpc ListParkedStreams(ListParkedStreamsRequest) returns (ListParkedStreamsResponse);
   // Requests that a skipped event be applied, or reacted to, again, by a
   // process running the reactor.
   rpc RetrySkippedEvent(RetrySkippedEventRequest) returns (RetrySkippedEventResponse);
@@ -207,6 +210,9 @@ message Progress {
   bool paused = 11;
   // The handler version that receives its events.
   uint64 handler_version = 12;
+  // The streams that wait for a failed event of theirs (ListParkedStreams).
+  // Their events count in behind and lag.
+  uint32 parked = 13;
 }
 
 message SkipFailedEventRequest {
@@ -256,6 +262,31 @@ message SkippedEvent {
   string position = 1;
   string error = 2;
   google.protobuf.Timestamp recorded_at = 3;
+}
+
+message ListParkedStreamsRequest {
+  // A reactor's name.
+  string name = 1;
+}
+
+message ListParkedStreamsResponse {
+  repeated ParkedStream streams = 1;
+}
+
+// A stream that waits for a reactor to handle its event at version. The later
+// events of the stream follow in order.
+message ParkedStream {
+  string stream_type = 1;
+  string stream_id = 2;
+  uint64 version = 3;
+  // The failed event and its error, both empty while the stream catches up.
+  string position = 4;
+  string error = 5;
+  // How often the event failed in a row, and since when.
+  uint32 failures = 6;
+  google.protobuf.Timestamp since = 7;
+  // When it is retried next; unset when it waits for an operator.
+  google.protobuf.Timestamp retry_at = 8;
 }
 
 message RetrySkippedEventRequest {

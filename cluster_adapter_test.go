@@ -44,6 +44,8 @@ type stubPullCluster struct {
 	records []*v1.ClusterRecord
 	pulls   atomic.Int32
 	acks    atomic.Int32
+	// blocked counts the acknowledgements that leave the shard at a failure.
+	blocked atomic.Int32
 }
 
 func (*stubPullCluster) Check(context.Context) error { return nil }
@@ -53,13 +55,18 @@ func (s *stubPullCluster) PullDelivery(ctx context.Context, _ *v1.PullDeliveryRe
 		return nil, ctx.Err()
 	}
 	s.pulls.Add(1)
-	if s.acks.Load() > 0 {
+	// A Cell backs off from the failure.
+	if s.acks.Load() > 0 || s.pulls.Load()%2 == 0 {
 		return &v1.PullDeliveryResponse{}, nil
 	}
 	return v1.PullDeliveryResponse_builder{Grant: v1.PullResponse_builder{GrantId: "g1", Records: s.records}.Build()}.Build(), nil
 }
 
-func (s *stubPullCluster) Ack(context.Context, *v1.AckRequest) (*v1.AckResponse, error) {
+func (s *stubPullCluster) Ack(_ context.Context, r *v1.AckRequest) (*v1.AckResponse, error) {
+	if r.HasBlocked() && r.GetThroughPosition() == "" && len(r.GetPark()) == 0 {
+		s.blocked.Add(1)
+		return v1.AckResponse_builder{}.Build(), nil
+	}
 	s.acks.Add(1)
 	return v1.AckResponse_builder{}.Build(), nil
 }
@@ -127,6 +134,9 @@ func TestRemoteObserveBatchFailureDoesNotAckOrBusyLoop(t *testing.T) {
 				}
 				if got := stub.pulls.Load(); got > 10 {
 					t.Errorf("Pull called %d times in 100ms, indicates busy loop", got)
+				}
+				if stub.blocked.Load() == 0 {
+					t.Error("the failure was not reported")
 				}
 				if r.Err() == nil {
 					t.Error("reactor Err() is nil after ObserveBatch failure, want error")

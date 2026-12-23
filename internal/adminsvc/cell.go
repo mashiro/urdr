@@ -147,7 +147,7 @@ func ReadCellStatus(ctx context.Context, c cellstate.Storage, progress func() ([
 		if p.Paused || p.Failure.Stopped {
 			continue
 		}
-		f, _, _, err := cellstate.FailureAt(ctx, c, p.Name, "")
+		f, _, _, _, err := cellstate.FailureAt(ctx, c, p.Name, "", p.Parked > 0)
 		if connect.CodeOf(err) == connect.CodeFailedPrecondition {
 			continue
 		}

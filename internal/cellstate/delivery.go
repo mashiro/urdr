@@ -14,6 +14,12 @@ import (
 // still suppress redelivery until the original grant passes.
 func Delivery(grant *v.PullResponse, generation uint64, failure *v.StateEntry, skipped func(string) bool) *v.PullDeliveryResponse {
 	d := v.PullDeliveryResponse_builder{Grant: grant, Generation: generation, Failure: failure}
+	if failure != nil {
+		var f Failure
+		if Decode(failure, &f) == nil && f.Skipped {
+			d.Failure = nil
+		}
+	}
 	if skipped != nil {
 		for i, rec := range grant.GetRecords() {
 			if skipped(rec.GetPosition()) {
@@ -24,11 +30,24 @@ func Delivery(grant *v.PullResponse, generation uint64, failure *v.StateEntry, s
 	return d.Build()
 }
 
-// Failure is a subscriber's current failure on one shard.
+// Failure is an event that a subscriber keeps failing on. One of them can stop
+// a shard. A parked stream has its own, with Stream and Next.
 type Failure struct {
 	Generation       uint64
 	Position, Error  string
 	Since, UpdatedAt time.Time
+	// Failures counts them in a row on this event.
+	Failures int       `json:",omitempty"`
+	RetryAt  time.Time `json:",omitzero"`
+	// Stopped ends the retries until a new generation.
+	Stopped bool `json:",omitempty"`
+	// Skipped marks a failure that an operator skipped. The next grant
+	// passes the event and removes the mark.
+	Skipped bool `json:",omitempty"`
+	// Stream has unread events from version Next. Without an Error it is
+	// catching up.
+	Stream store.StreamRef `json:",omitzero"`
+	Next   uint64          `json:",omitempty"`
 }
 
 // Skipped records an event that needs an explicit retry.
@@ -37,7 +56,7 @@ type Skipped struct {
 	RecordedAt      time.Time
 }
 
-// Failing is the single active failure key of this subscriber on a shard.
+// Failing is the key of the failure that stops this subscriber on a shard.
 func Failing(name string) string { return "failing/" + Component(name) }
 
 // SkipKey identifies one durable skip by its scoped position.
@@ -95,56 +114,90 @@ func ListSkipped(ctx context.Context, c Storage, name, after string, limit int) 
 	return out, "", nil
 }
 
-// FailureAt reads the named failure, or the first failing shard when
-// the operator did not supply a position.
-func FailureAt(ctx context.Context, c Storage, name, pos string) (Failure, int, int64, error) {
+// FailureAt reads the named failure, or the first one when the operator did
+// not supply a position. It returns the key that holds it. Without parked it
+// reads only the failures that stop a shard.
+func FailureAt(ctx context.Context, c Storage, name, pos string, parked bool) (f Failure, j int, key string, version int64, err error) {
 	first, end := 0, c.Shards()
 	if pos != "" {
-		j, err := c.ShardOf(pos)
-		if err != nil {
-			return Failure{}, 0, 0, err
+		if first, err = c.ShardOf(pos); err != nil {
+			return Failure{}, 0, "", 0, err
 		}
-		first, end = j, j+1
+		end = first + 1
 	}
 	for j := first; j < end; j++ {
-		var f Failure
 		res, err := c.GetState(ctx, v.GetStateRequest_builder{Shard: int32(j), Subscriber: name, Keys: []string{Failing(name)}}.Build())
 		if err != nil {
-			return Failure{}, 0, 0, err
+			return Failure{}, 0, "", 0, err
 		}
 		if res.GetPaused() {
 			break
 		}
 		if len(res.GetEntries()) != 1 {
-			return Failure{}, 0, 0, connect.NewError(connect.CodeDataLoss, "incomplete failure read")
+			return Failure{}, 0, "", 0, connect.NewError(connect.CodeDataLoss, "incomplete failure read")
 		}
-		e := res.GetEntries()[0]
-		n := int64(e.GetVersion())
-		if n == 0 {
-			continue
+		var found *v.StateEntry
+		look := func(e *v.StateEntry) error {
+			var next Failure
+			if e.GetVersion() == 0 || found != nil {
+				return nil
+			}
+			if err := Decode(e, &next); err != nil {
+				return err
+			}
+			if next.active(res.GetGeneration()) && (pos == "" || next.Position == pos) {
+				f, found = next, e
+			}
+			return nil
 		}
-		if err := Decode(e, &f); err != nil {
-			return Failure{}, 0, 0, err
+		if err := look(res.GetEntries()[0]); err != nil {
+			return Failure{}, 0, "", 0, err
 		}
-		if f.Generation == res.GetGeneration() && (pos == "" || f.Position == pos) {
-			return f, j, n, nil
+		if found == nil && parked {
+			if err := Walk(ctx, c, j, ParkedRoot(name), look); err != nil {
+				return Failure{}, 0, "", 0, err
+			}
+		}
+		if found != nil {
+			return f, j, found.GetKey(), int64(found.GetVersion()), nil
 		}
 	}
-	return Failure{}, 0, 0, connect.Errorf(connect.CodeFailedPrecondition, "%s is not failing at that position", name)
+	return Failure{}, 0, "", 0, connect.Errorf(connect.CodeFailedPrecondition, "%s is not failing at that position", name)
 }
 
-// SkipFailed moves the current failure to the skip list in one transaction.
+// active reports a failure of the current generation that nobody skipped.
+func (f Failure) active(generation uint64) bool {
+	return f.Position != "" && f.Generation == generation && !f.Skipped
+}
+
+// SkipFailed puts the current failure on the skip list in one transaction. The
+// next grant goes on after the event.
 func SkipFailed(ctx context.Context, c Storage, name, pos, actor string) (string, error) {
+	// A worker can give up on the event and stop before its acknowledgement.
+	listed := false
 	for {
-		f, j, version, err := FailureAt(ctx, c, name, pos)
+		f, j, key, version, err := FailureAt(ctx, c, name, pos, true)
 		if err != nil {
 			return "", err
 		}
-		sk := Skipped{Position: f.Position, Error: f.Error, RecordedAt: time.Now().UTC()}
-		_, err = c.ApplyState(ctx, v.ApplyStateRequest_builder{Shard: int32(j), Subscriber: name, Generation: &f.Generation, Changes: []*v.StateChange{Delete(Failing(name), version), Put(SkipKey(name, f.Position), sk, 0), Instant(j, store.RequestSkipFailed, name, f.Position, actor)}}.Build())
+		now := time.Now().UTC()
+		sk := Skipped{Position: f.Position, Error: f.Error, RecordedAt: now}
+		// The Cell recorded the failure, so by its clock that time has passed. The
+		// clock here can be ahead.
+		f.Skipped, f.Stopped, f.RetryAt = true, false, f.UpdatedAt
+		changes := []*v.StateChange{Put(key, f, version), Instant(j, store.RequestSkipFailed, name, f.Position, actor)}
+		if !listed {
+			changes = append(changes, Put(SkipKey(name, f.Position), sk, 0))
+		}
+		_, err = c.ApplyState(ctx, v.ApplyStateRequest_builder{Shard: int32(j), Subscriber: name, Generation: &f.Generation, Changes: changes}.Build())
 		if connect.CodeOf(err) != connect.CodeAborted {
 			return f.Position, err
 		}
+		n, err := Get(ctx, c, j, SkipKey(name, f.Position), nil)
+		if err != nil {
+			return "", err
+		}
+		listed = n != 0
 		pos = f.Position
 	}
 }

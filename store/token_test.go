@@ -1,6 +1,7 @@
 package store_test
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/mashiro/urdr/internal/logcursor"
@@ -29,11 +30,11 @@ func TestEventKeyAndToken(t *testing.T) {
 		store.EventKey{Shard: 17, Seq: 9},
 		store.EventKey{},
 	)
-	if tok != "17:9,42:10" {
-		t.Fatalf("FormatToken = %q, want 17:9,42:10", tok)
+	if tok != "17:5,17:9,42:10" {
+		t.Fatalf("FormatToken = %q, want 17:5,17:9,42:10", tok)
 	}
 	keys, err := store.ParseToken(tok)
-	if err != nil || len(keys) != 2 || keys[0] != (store.EventKey{Shard: 17, Seq: 9}) || keys[1] != (store.EventKey{Shard: 42, Seq: 10}) {
+	if err != nil || !slices.Equal(keys, []store.EventKey{{Shard: 17, Seq: 5}, {Shard: 17, Seq: 9}, {Shard: 42, Seq: 10}}) {
 		t.Fatalf("ParseToken = %v, %v", keys, err)
 	}
 }

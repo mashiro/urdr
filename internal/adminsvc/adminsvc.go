@@ -152,6 +152,7 @@ func progressMessages(ps []Progress) []*urdrv1.Progress {
 			Behind:         p.Behind,
 			Lag:            durationpb.New(p.Lag),
 			Skipped:        uint32(p.Skipped),
+			Parked:         uint32(p.Parked),
 			Error:          f.Error,
 			Stopped:        f.Stopped,
 			Failing:        p.Failing,
@@ -212,6 +213,35 @@ func (s *Service) ListSkippedEvents(ctx context.Context, req *urdrv1.ListSkipped
 		}
 		for _, sk := range entries {
 			out.Events = append(out.Events, urdrv1.SkippedEvent_builder{Position: sk.Position, Error: sk.Error, RecordedAt: timestamppb.New(sk.RecordedAt)}.Build())
+		}
+		if next == "" {
+			return out.Build(), nil
+		}
+		after = next
+	}
+}
+
+// ListParkedStreams implements urdrv1connect.AdminServiceHandler.
+func (s *Service) ListParkedStreams(ctx context.Context, req *urdrv1.ListParkedStreamsRequest) (*urdrv1.ListParkedStreamsResponse, error) {
+	if err := s.reactor(ctx, req.GetName()); err != nil {
+		return nil, err
+	}
+	var out urdrv1.ListParkedStreamsResponse_builder
+	after := ""
+	for {
+		streams, next, err := cellstate.ListParked(ctx, s.cell, req.GetName(), after, 100)
+		if err != nil {
+			return nil, err
+		}
+		for _, f := range streams {
+			p := urdrv1.ParkedStream_builder{StreamType: f.Stream.Type, StreamId: f.Stream.ID, Version: f.Next, Position: f.Position, Error: f.Error, Failures: uint32(f.Failures)}
+			if f.Position != "" {
+				p.Since = timestamppb.New(f.Since)
+			}
+			if !f.Stopped {
+				p.RetryAt = timestamppb.New(f.RetryAt)
+			}
+			out.Streams = append(out.Streams, p.Build())
 		}
 		if next == "" {
 			return out.Build(), nil
@@ -587,6 +617,7 @@ type Progress struct {
 	Behind         uint64
 	Lag            time.Duration
 	Skipped        int
+	Parked         int
 	Failure        store.Failure
 	Failing        string
 	Paused         bool

@@ -423,21 +423,21 @@ const appendEventsSQL = `WITH s AS (
 )`
 
 // appendToken is the command's token up to the statement of s: the last
-// sequence the statement assigned, after those of the shards before it that
+// sequence the statement assigned, after that of the statement before it, which
 // appendTokenSQL kept. A command's statements assign their sequences in the
 // order of their shards, as store.FormatToken writes them.
 const appendToken = `COALESCE(NULLIF(current_setting('urdr.token', true), '') || ',', '') || s.shard::text || ':' || s.seq::text`
 
 // appendSeqSQL and appendTokenSQL end appendEventsSQL with the last sequence
 // it assigned; the second also keeps the token, in a setting local to the
-// transaction, for the statement of the command's other shard.
+// transaction, for the statement of the command's other stream.
 const (
 	appendSeqSQL   = ` SELECT seq, now() FROM s`
 	appendTokenSQL = ` SELECT seq, now(), set_config('urdr.token', ` + appendToken + `, true) FROM s`
 )
 
 // appendOutcomeSQL completes appendEventsSQL with the command's outcome, whose
-// token names the last sequence of each shard the command wrote to.
+// token names the last event of each stream the command wrote to.
 const appendOutcomeSQL = `, cmd AS (
  INSERT INTO urdr_commands (key, stream_type, stream_id, second_type, second_id,
   version, second_ver, command, token, rejection, recorded_at, request_hash)
@@ -527,11 +527,8 @@ func (s *database) AppendBatch(ctx context.Context, a store.Append) ([]store.Rec
 					args = append(args, outcomeArgs(*a.Outcome)...)
 				case last:
 					query += appendSeqSQL
-				case shards[writes[n+1]] != shards[i]:
-					// The last statement of its shard: its sequence is in the token.
-					query += appendTokenSQL
 				default:
-					query += appendSeqSQL
+					query += appendTokenSQL
 				}
 				batch.Queue(query, args...)
 			}
@@ -567,7 +564,7 @@ func (s *database) AppendBatch(ctx context.Context, a store.Append) ([]store.Rec
 				var endSeq int64
 				var storedAt time.Time
 				dest := []any{&endSeq, &storedAt}
-				if n < len(writes)-1 && shards[writes[n+1]] != shards[i] {
+				if n < len(writes)-1 {
 					dest = append(dest, new(string))
 				}
 				if err := br.QueryRow().Scan(dest...); err != nil {

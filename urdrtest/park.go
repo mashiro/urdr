@@ -1,0 +1,142 @@
+package urdrtest
+
+import (
+	"crypto/rand"
+	"strings"
+	"time"
+
+	"connectrpc.com/connect/v2"
+	"google.golang.org/protobuf/proto"
+
+	v "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/internal/cellatomic"
+	"github.com/mashiro/urdr/internal/cellstate"
+	"github.com/mashiro/urdr/store"
+)
+
+func (c *Cluster) parks(sub string, j int) (cellstate.Parks, error) {
+	l := c.lanes[laneKey{sub, j}]
+	if l == nil || l.Parked == 0 {
+		return cellstate.Parks{}, nil
+	}
+	var entries []*v.StateEntry
+	for k, e := range c.state[int32(j)] {
+		if strings.HasPrefix(k, cellstate.ParkedRoot(sub)) {
+			entries = append(entries, e)
+		}
+	}
+	return cellstate.ReadParks(entries)
+}
+
+func (c *Cluster) delivery(k laneKey, grant *v.PullResponse, epoch uint64, failure *v.StateEntry) *v.PullDeliveryResponse {
+	return cellstate.Delivery(grant, epoch, failure, func(pos string) bool {
+		return c.state[int32(k.shard)][cellstate.SkipKey(k.subscriber, pos)] != nil
+	})
+}
+
+// pullParked grants the events of a parked stream that is due, or nothing when
+// it is the turn of the shard or no stream is due after all.
+func (c *Cluster) pullParked(k laneKey, l *testLane, parks cellstate.Parks, epoch uint64, now time.Time, shard bool) (*v.PullDeliveryResponse, error) {
+	ref, ok := parks.Due(epoch, now)
+	if !ok {
+		l.RetryAt = parks.NextRetry(epoch, now)
+		return nil, nil
+	}
+	if shard {
+		return nil, nil
+	}
+	catchUp := &cellstate.CatchUp{Stream: ref, From: parks.Next(ref)}
+	var recs []*v.ClusterRecord
+	var budget cellatomic.PageBudget
+	for _, rec := range c.streams[ref][catchUp.From-1:] {
+		if sequence(rec) > l.ack {
+			break
+		}
+		if len(recs) == 256 || !budget.Add(rec) {
+			catchUp.More = true
+			break
+		}
+		recs = append(recs, proto.CloneOf(rec))
+		catchUp.Through = rec.GetVersion()
+	}
+	if len(recs) == 0 {
+		return nil, connect.NewError(connect.CodeDataLoss, "parked stream has no unread events")
+	}
+	l.shardTurn = true
+	l.active = &testGrant{id: rand.Text(), catchUp: catchUp, issued: now, expires: now.Add(clusterTestLease)}
+	c.grants[l.active.id] = k
+	d := c.delivery(k, v.PullResponse_builder{GrantId: l.active.id, Records: recs}.Build(), epoch, proto.CloneOf(parks.Entry(ref)))
+	d.SetParkRoom(1) // Its own.
+	return d, nil
+}
+
+func (c *Cluster) ackParked(k laneKey, l *testLane, req *v.AckRequest, now time.Time) (*v.AckResponse, error) {
+	read := c.reader(k.shard, 0, l.ack)
+	if err := c.settle(k, cellstate.Settlement{Request: req, Now: now, CatchUp: l.active.catchUp, Read: read, Pending: read}); err != nil {
+		return nil, err
+	}
+	delete(c.grants, l.active.id)
+	l.active = nil
+	return &v.AckResponse{}, nil
+}
+
+func (c *Cluster) settle(k laneKey, s cellstate.Settlement) error {
+	s.Name, s.Now = k.subscriber, s.Now.UTC()
+	s.Generation = c.state[0][cellstate.GenerationKey(s.Name)].GetVersion()
+	s.Current = c.state[int32(k.shard)][s.Key()]
+	changes, err := s.Changes()
+	if err != nil {
+		return err
+	}
+	_, err = c.applyState(v.ApplyStateRequest_builder{Shard: int32(k.shard), Changes: changes}.Build())
+	return err
+}
+
+// reader reads the events of a shard in (after, end], without deleted ones.
+func (c *Cluster) reader(j int, after, end uint64) func(string) (*v.ClusterRecord, error) {
+	return func(position string) (*v.ClusterRecord, error) {
+		shard, err := c.ShardOf(position)
+		if err != nil {
+			return nil, err
+		}
+		key, err := store.ParseEventKey(position)
+		if err != nil || shard != j || key.Seq <= after || key.Seq > end {
+			return nil, connect.NewError(connect.CodeInvalidArgument, "position outside grant")
+		}
+		if rec := c.logs[j][key.Seq-1]; rec.HasEvent() {
+			return rec, nil
+		}
+		return nil, nil
+	}
+}
+
+// held counts the unread events of parked streams and dates the oldest.
+func (c *Cluster) held(sub string, j int) (n uint64, oldest time.Time, err error) {
+	parks, err := c.parks(sub, j)
+	if err != nil {
+		return 0, time.Time{}, err
+	}
+	oldest = time.Now()
+	ack := c.lanes[laneKey{sub, j}].ack
+	err = parks.Each(func(ref store.StreamRef, next uint64) error {
+		for i, rec := range c.streams[ref][next-1:] {
+			if sequence(rec) > ack {
+				break
+			}
+			if at := time.UnixMicro(rec.GetRecordedMicros()); i == 0 && at.Before(oldest) {
+				oldest = at
+			}
+			n++
+		}
+		return nil
+	})
+	return n, oldest, err
+}
+
+func sequence(rec *v.ClusterRecord) uint64 {
+	key, err := store.ParseEventKey(rec.GetPosition())
+	if err != nil {
+		panic(err)
+	}
+	return key.Seq
+}

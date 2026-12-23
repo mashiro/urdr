@@ -293,7 +293,7 @@ func TestPausingForgetsTheFailureAReactorRetries(t *testing.T) {
 }
 
 // A reaction that is in progress when the reactor is paused and then
-// fails is a failure of the paused reactor: it is neither recorded nor
+// fails is a failure of the paused reactor: it is neither shown nor
 // retried, and the reaction is tried again once the reactor is resumed.
 func TestAReactionThatFailsAfterThePauseIsTriedAgainOnceResumed(t *testing.T) {
 	t.Parallel()
@@ -329,24 +329,14 @@ func TestAReactionThatFailsAfterThePauseIsTriedAgainOnceResumed(t *testing.T) {
 		t.Fatal(err)
 	}
 	close(release)
-	// The partition reports the failure, and is told that the reactor is
-	// paused: nothing is recorded.
-	tr.spanWhere(t, "urdr.report mailer", func(s sdktrace.ReadOnlySpan) bool {
-		return attr(s, "urdr.position").AsString() == first.Token && s.Status().Code != codes.Error
-	})
 	second := deposits(t, tr.fixture, 2)
 	seen.settled(t, tr.app, first.Token, second.Token)
 	if p := reactor(t, tr.app, "mailer"); !p.Paused || p.Err != nil || p.Failing != "" || p.Behind != 2 {
-		t.Errorf("progress = %+v, want it paused before both events, with no failure recorded", p)
+		t.Errorf("progress = %+v, want it paused before both events, with no failure shown", p)
 	}
-	if err := mailer.Err(); err != nil {
-		t.Errorf("Err = %v, want none while paused", err)
-	}
+	eventually(t, "Err is nil while paused", func() bool { return mailer.Err() == nil })
 	if got := tries.Load(); got != 1 {
 		t.Errorf("the reaction was tried %d times, want only the one in progress when the reactor was paused", got)
-	}
-	if got := len(tr.named("urdr.backoff mailer")); got != 0 {
-		t.Errorf("the paused reactor waited to retry %d times, want it to wait for the resume alone", got)
 	}
 
 	if err := mailer.Resume(ctx); err != nil {

@@ -93,7 +93,7 @@ func grantControl(t *testing.T, c urdr.Cell) {
 			if err := fail(0, 1); connect.CodeOf(err) != connect.CodeAborted {
 				t.Fatal("old failure accepted", err)
 			}
-			if _, _, _, err := cellstate.FailureAt(ctx, c, sub, pos); connect.CodeOf(err) != connect.CodeFailedPrecondition {
+			if _, _, _, _, err := cellstate.FailureAt(ctx, c, sub, pos, true); connect.CodeOf(err) != connect.CodeFailedPrecondition {
 				t.Fatal("old failure remained active", err)
 			}
 			continue

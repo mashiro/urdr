@@ -430,7 +430,7 @@ func cellResolvedPrefix(t *testing.T, c urdr.Cell) {
 	if err := r.Await(ctx, tokens[0]); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, _, err := cellstate.FailureAt(ctx, c, "prefix", tokens[0]); connect.CodeOf(err) != connect.CodeFailedPrecondition {
+	if _, _, _, _, err := cellstate.FailureAt(ctx, c, "prefix", tokens[0], true); connect.CodeOf(err) != connect.CodeFailedPrecondition {
 		t.Fatal("acknowledged failure still active", err)
 	}
 }
@@ -484,6 +484,13 @@ func cellOldServer(t *testing.T, c urdr.Cell) {
 	if _, err := client.Ack(ctx, v.AckRequest_builder{Subscriber: "old", GrantId: g.GetGrantId(), ThroughPosition: first}.Build()); err == nil {
 		t.Error("old server accepted prefix")
 	}
+	failed := v.ParkedEvent_builder{Position: first, Error: "broken"}.Build()
+	for _, ack := range []v.AckRequest_builder{{Park: []*v.ParkedEvent{failed}}, {Blocked: failed}} {
+		ack.Subscriber, ack.GrantId = "old", g.GetGrantId()
+		if _, err := client.Ack(ctx, ack.Build()); err == nil {
+			t.Error("old server accepted a failure as handled")
+		}
+	}
 	if p, err := c.Passed(ctx, v.PassedRequest_builder{Subscriber: "old", Token: second}.Build()); err != nil || p.GetPassed() {
 		t.Errorf("unfinished event passed: %v, %v", p, err)
 	}
@@ -491,7 +498,7 @@ func cellOldServer(t *testing.T, c urdr.Cell) {
 		t.Errorf("migrate after downgrade: %v", err)
 	}
 	if _, err := urdr.Connect(ctx, srv.URL, srv.Client()); connect.CodeOf(err) != connect.CodeFailedPrecondition {
-		t.Fatal("accepted server without prefix acknowledgements", err)
+		t.Fatal("accepted server without parked streams", err)
 	}
 }
 

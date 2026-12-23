@@ -26,6 +26,19 @@ func Run(t *testing.T, open func(*testing.T) urdr.Cell) {
 	t.Run("delete-subscribers", func(t *testing.T) { cellDeleteSubscribers(t, open(t)) })
 	t.Run("delete", func(t *testing.T) { cellDelete(t, open(t)) })
 	t.Run("handler-version", func(t *testing.T) { checkHandlerVersion(t, open(t)) })
+	t.Run("park", func(t *testing.T) { checkPark(t, open(t)) })
+	t.Run("park-deleted", func(t *testing.T) { checkParkDeleted(t, open(t)) })
+	t.Run("park-skipped", func(t *testing.T) { checkParkSkipped(t, open(t)) })
+	t.Run("park-turns", func(t *testing.T) { checkParkTurns(t, open(t)) })
+	t.Run("park-behind", func(t *testing.T) { checkBlockedStays(t, open(t)) })
+	t.Run("park-pair", func(t *testing.T) { checkParkedPair(t, open(t)) })
+	t.Run("park-many", func(t *testing.T) { checkParkMany(t, open(t)) })
+	t.Run("park-random", func(t *testing.T) {
+		c := open(t)
+		for seed := range uint64(12) {
+			CheckRandomParking(t, c, seed, false)
+		}
+	})
 	t.Run("start-by-pull", func(t *testing.T) { checkStartByPull(t, open(t)) })
 	t.Run("start-from-now", func(t *testing.T) { checkStartFromNow(t, open(t)) })
 	t.Run("start-from", func(t *testing.T) { checkStartFrom(t, open(t)) })

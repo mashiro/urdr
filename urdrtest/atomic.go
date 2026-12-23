@@ -97,7 +97,7 @@ func (c *Cluster) CommitAtomic(ctx context.Context, r *v.CommitAtomicRequest) (*
 	}
 	token := c.appendDecision(f)
 	if len(ds) == 2 {
-		token = cellatomic.Join(token, c.appendDecision(ds[1]), store.Shard(key.stream, c.shards) == store.Shard(second, c.shards))
+		token = cellatomic.Join(token, c.appendDecision(ds[1]))
 	}
 	out := v.CommitAtomicResponse_builder{Versions: versions, Token: token, Rejection: slices.Clone(f.GetRejection())}.Build()
 	d := c.retention

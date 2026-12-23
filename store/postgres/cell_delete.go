@@ -28,24 +28,45 @@ func (c *cell) DeleteStream(ctx context.Context, r *v.DeleteStreamRequest) (*v.D
 
 func checkSubscribers(ctx context.Context, tx pgx.Tx, r *v.DeleteStreamRequest, shard int16, last int64) error {
 	unread := cellatomic.NewUnread(r)
-	rows, err := tx.Query(ctx, `SELECT name, checkpoint < $2 FROM urdr_grants
- WHERE shard = $1 AND NOT unstarted AND (checkpoint < $2 OR name = ANY($3::text[]))`, shard, last, r.GetReactors())
+	rows, err := tx.Query(ctx, `SELECT name, checkpoint < $2, parked>0 FROM urdr_grants
+ WHERE shard = $1 AND NOT unstarted AND (checkpoint < $2 OR parked>0 OR name = ANY($3::text[]))`, shard, last, r.GetReactors())
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
+	var keys []string
+	names := map[string]string{}
 	for rows.Next() {
 		var name string
-		var behind bool
-		if err := rows.Scan(&name, &behind); err != nil {
+		var behind, parked bool
+		if err := rows.Scan(&name, &behind, &parked); err != nil {
 			return err
 		}
 		unread[name] = behind
+		if parked {
+			key := cellstate.ParkedKey(name, cellatomic.Ref(r))
+			keys, names[key] = append(keys, key), name
+		}
 	}
 	if err := rows.Err(); err != nil {
 		return err
 	}
-	return unread.Check(r.GetIgnoredSubscribers())
+	if len(keys) == 0 {
+		return unread.Check(r.GetIgnoredSubscribers())
+	}
+	held, err := readState(ctx, tx, int32(shard), keys)
+	if err != nil {
+		return err
+	}
+	var unpark []*v.StateChange
+	for key := range held {
+		unread[names[key]] = true
+		unpark = append(unpark, cellstate.Delete(key, cellstate.Any))
+	}
+	if err := unread.Check(r.GetIgnoredSubscribers()); err != nil || len(unpark) == 0 {
+		return err
+	}
+	return applyStateTx(ctx, tx, v.ApplyStateRequest_builder{Shard: int32(shard), Changes: unpark}.Build())
 }
 
 // deleteSteps considers uncollected effects even for retired reactors.

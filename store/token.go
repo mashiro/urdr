@@ -1,9 +1,9 @@
 package store
 
 import (
+	"cmp"
 	"fmt"
 	"hash/fnv"
-	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -72,39 +72,19 @@ func ParseEventKey(s string) (EventKey, error) {
 	return EventKey{Shard: int16(sh), Seq: seq}, nil
 }
 
-// FormatToken encodes one or more event keys into a canonical compact
-// consistency token (e.g. "17:40291" or "17:40291,42:8810"). Duplicate
-// shards keep the highest sequence number. Zero keys are ignored.
+// FormatToken encodes the last event of each stream a command wrote into a
+// canonical compact consistency token (e.g. "17:40291" or "17:40291,42:8810"),
+// in the order of the shards and their sequences. Zero keys are ignored.
 func FormatToken(keys ...EventKey) string {
-	if len(keys) == 0 {
-		return ""
+	keys = slices.DeleteFunc(slices.Clone(keys), EventKey.IsZero)
+	slices.SortFunc(keys, func(a, b EventKey) int {
+		return cmp.Or(cmp.Compare(a.Shard, b.Shard), cmp.Compare(a.Seq, b.Seq))
+	})
+	parts := make([]string, len(keys))
+	for i, k := range keys {
+		parts[i] = k.String()
 	}
-	if len(keys) == 1 {
-		return keys[0].String()
-	}
-	byShard := make(map[int16]uint64, len(keys))
-	for _, k := range keys {
-		if k.Seq == 0 {
-			continue
-		}
-		if k.Seq > byShard[k.Shard] {
-			byShard[k.Shard] = k.Seq
-		}
-	}
-	if len(byShard) == 0 {
-		return ""
-	}
-	shards := slices.Sorted(maps.Keys(byShard))
-	var b strings.Builder
-	for i, sh := range shards {
-		if i > 0 {
-			b.WriteByte(',')
-		}
-		b.WriteString(strconv.Itoa(int(sh)))
-		b.WriteByte(':')
-		b.WriteString(strconv.FormatUint(byShard[sh], 10))
-	}
-	return b.String()
+	return strings.Join(parts, ",")
 }
 
 // ParseToken parses a consistency token into its shard event keys.

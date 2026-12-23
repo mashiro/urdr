@@ -150,7 +150,7 @@ func (a *adminApp) CellStatus(ctx context.Context) (*urdrv1.GetStatusResponse, e
 	}
 	out := urdrv1.GetStatusResponse_builder{Overdue: uint32(st.Overdue)}
 	for _, p := range st.Reactors {
-		item := urdrv1.Progress_builder{Name: p.Name, TotalEvents: p.TotalEvents, Behind: p.Behind, Lag: durationpb.New(p.Lag), Skipped: uint32(p.Skipped), Stopped: p.Stopped, Failing: p.Failing, Paused: p.Paused}
+		item := urdrv1.Progress_builder{Name: p.Name, TotalEvents: p.TotalEvents, Behind: p.Behind, Lag: durationpb.New(p.Lag), Skipped: uint32(p.Skipped), Parked: uint32(p.Parked), Stopped: p.Stopped, Failing: p.Failing, Paused: p.Paused, HandlerVersion: p.HandlerVersion}
 		if p.Err != nil {
 			item.Error = p.Err.Error()
 		}

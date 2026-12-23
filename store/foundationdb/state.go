@@ -132,21 +132,25 @@ func (g *gateway) scanPage(tx fdb.ReadTransaction, r *v.ScanStateRequest, rng fd
 	rows := tx.GetRange(rng, fdb.RangeOptions{Limit: int(r.GetLimit())}).GetSliceOrPanic()
 	out := v.ScanStateResponse_builder{}
 	for _, row := range rows {
-		parts, err := tuple.Unpack(row.Key)
-		if err != nil || len(parts) != 4 {
-			return nil, gap()
-		}
-		k, ok := parts[3].(string)
-		if !ok {
-			return nil, gap()
-		}
-		e, err := g.stateEntry(tx, j, k, row.Value)
+		e, err := g.stateRow(tx, j, row)
 		if err != nil {
 			return nil, err
 		}
 		out.Entries = append(out.Entries, e)
 	}
 	return out.Build(), nil
+}
+
+func (g *gateway) stateRow(tx fdb.ReadTransaction, j int, row fdb.KeyValue) (*v.StateEntry, error) {
+	parts, err := tuple.Unpack(row.Key)
+	if err != nil || len(parts) != 4 {
+		return nil, gap()
+	}
+	k, ok := parts[3].(string)
+	if !ok {
+		return nil, gap()
+	}
+	return g.stateEntry(tx, j, k, row.Value)
 }
 
 func (g *gateway) writeState(tx fdb.Transaction, j int, k string, old, e *v.StateEntry) error {

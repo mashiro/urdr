@@ -155,7 +155,10 @@ func TestAReactorGivesUpOnAnEventAfterAWhile(t *testing.T) {
 	if _, err := f.deposit.Execute(ctx, depositReq("next", 1)); err != nil {
 		t.Fatal(err)
 	}
-	eventually(t, "the next event is reacted to", func() bool { return s.reacted("next") })
+	eventually(t, "the other stream is reacted to", func() bool { return s.reacted("next") })
+	if err := mail.Await(ctx, stuck.Token); err != nil {
+		t.Fatal(err)
+	}
 	if since := time.Since(start); since < 300*time.Millisecond {
 		t.Errorf("gave up after %v, want 300ms", since)
 	}

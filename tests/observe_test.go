@@ -166,13 +166,10 @@ func TestObserveBatchRetriesAndReplays(t *testing.T) {
 	if err := f.accounts.ReplayBatch(ctx, apply); err != nil {
 		t.Fatal(err)
 	}
-	if len(attempts) != 3 {
-		t.Fatalf("deliveries: %v", attempts)
-	}
-	for _, got := range attempts {
-		if !slices.Equal(got, want) {
-			t.Fatalf("batch = %v, want %v", got, want)
-		}
+	// After a failed batch the events follow one by one.
+	deliveries := [][]string{want, want[:1], want[1:2], want[2:], want}
+	if !slices.EqualFunc(attempts, deliveries, slices.Equal) {
+		t.Fatalf("deliveries = %v, want %v", attempts, deliveries)
 	}
 }
 

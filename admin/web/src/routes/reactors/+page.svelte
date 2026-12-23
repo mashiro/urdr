@@ -49,6 +49,7 @@
 					<Table.Head>State</Table.Head>
 					<Table.Head class="text-end"><Term term="behind">Behind</Term></Table.Head>
 					<Table.Head class="text-end"><Term term="lag">Oldest unseen</Term></Table.Head>
+					<Table.Head class="text-end"><Term term="parked">Parked</Term></Table.Head>
 					<Table.Head class={standalone ? 'text-end' : 'pe-4 text-end'}><Term term="skipped">Skipped</Term></Table.Head>
 					{#if standalone}<Table.Head class="pe-4">Last seen</Table.Head>{/if}
 				</Table.Row>
@@ -58,6 +59,7 @@
 					{const ps = $derived(parts.get(r.name) ?? [])}
 					{const behind = $derived(ps.reduce((n, p) => n + p.behind, 0n))}
 					{const oldest = $derived(ps.filter((p) => p.behind > 0n).sort((a, b) => Number((b.lag?.seconds ?? 0n) - (a.lag?.seconds ?? 0n)))[0])}
+					{const parked = $derived(ps.reduce((n, p) => n + p.parked, 0))}
 					{const skipped = $derived(ps.reduce((n, p) => n + p.skipped, 0))}
 					<Table.Row class={cn(ps[0]?.error && 'bg-warning/5')}>
 						<Table.Cell class="ps-4 font-mono"><a class="link" href={links.reactor(r.name)}>{r.name}</a></Table.Cell>
@@ -94,6 +96,7 @@
 						</Table.Cell>
 						<Table.Cell class={cn('text-end font-mono tabular-nums', behind > 0n && 'font-semibold')}>{ps.length ? count(behind) : '–'}</Table.Cell>
 						<Table.Cell class="text-end tabular-nums">{oldest ? lag(oldest.lag) : '–'}</Table.Cell>
+						<Table.Cell class={cn('text-end font-mono tabular-nums', parked > 0 && 'font-semibold')}>{ps.length ? count(parked) : '–'}</Table.Cell>
 						<Table.Cell class={standalone ? 'text-end font-mono tabular-nums' : 'pe-4 text-end font-mono tabular-nums'}>
 							{#if !ps.length}–{:else if skipped}<a class="link" href={links.skipped(r.name)}>{count(skipped)}</a>{:else}0{/if}
 						</Table.Cell>

@@ -141,11 +141,30 @@ message AckRequest {
   // Last completed position, inclusive. Empty acknowledges the entire grant.
   // The next grant starts after the acknowledged prefix.
   string through_position = 3;
-  // urdr.Connect sends the grant ID here instead of grant_id for a prefix.
-  // A server that ignores through_position then has no grant to acknowledge.
+  // urdr.Connect sends the grant ID here instead of grant_id unless the whole
+  // grant was handled. A server that ignores through_position, park or blocked
+  // then has no grant to acknowledge.
   string prefix_grant_id = 4;
   string subscriber = 1;
   string grant_id = 2;
+  // Park the streams of these events, which must be in the acknowledged part.
+  // Such an event and the later ones of its stream are delivered again, in
+  // order, while the other streams of the shard go on.
+  repeated ParkedEvent park = 5;
+  // The event that stops the shard because no more streams may be parked. An
+  // empty through_position then acknowledges nothing. The shard waits before
+  // it is granted again.
+  ParkedEvent blocked = 6;
+  // Failed retries of one event before its parked stream waits for an
+  // operator. Without a value the retries never stop.
+  optional uint32 max_retries = 7;
+  // The longest wait between two retries. Zero uses 25.6 seconds.
+  int64 max_backoff_millis = 8;
+}
+// ParkedEvent is an event whose handler failed.
+message ParkedEvent {
+  string position = 1;
+  string error = 2;
 }
 message AckResponse {}
 message PassedRequest {
@@ -195,15 +214,20 @@ message PullDeliveryRequest {
   string subscriber = 1;
   // Only the subscriber's current handler version receives grants.
   uint64 handler_version = 2;
+  // How many streams the subscriber may park on each shard.
+  uint32 max_parked = 3;
 }
 message PullDeliveryResponse {
   PullResponse grant = 1;
   uint64 generation = 2;
+  // The failure this grant retries, on the shard or on a parked stream.
   StateEntry failure = 3;
   // Zero-based indexes in grant.records, including retried skips until Ack.
   repeated uint32 skipped = 4;
   // The subscriber is at another handler version. The grant is empty.
   bool superseded = 5;
+  // How many streams this grant may park.
+  uint32 park_room = 6;
 }
 
 message StartSubscriberRequest {

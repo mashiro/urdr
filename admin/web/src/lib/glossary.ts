@@ -10,6 +10,8 @@ export const glossary = {
 	lag: 'How long ago the oldest event it has not passed was stored: how far behind the present it is.',
 	skipped:
 		'Events it gave up on, by an operator skipping them or by urdr.Skip in a reactor. They stay listed, and can be retried.',
+	parked:
+		'Streams with a failed event. Their later events wait in order while the reactor goes on with the other streams.',
 	reactor:
 		'A reactor reacts to events after they are stored, to send commands or reach other systems. It retries an event until its handler succeeds.',
 	workers:

@@ -143,6 +143,7 @@ func (g *gateway) beginDelete(ctx context.Context, r *v.DeleteStreamRequest) (*d
 // on this shard conflicts with the permanent deletion mark.
 func (g *gateway) checkSubscribers(tx fdb.Transaction, r *v.DeleteStreamRequest, j int, last tuple.Versionstamp) error {
 	unread := cellatomic.NewUnread(r)
+	var unpark []*v.StateChange
 	prefix := g.key(j, "lane")
 	rows := tx.GetRange(tupleChildren(prefix), fdb.RangeOptions{}).Iterator()
 	for rows.Advance() {
@@ -171,8 +172,19 @@ func (g *gateway) checkSubscribers(tx fdb.Transaction, r *v.DeleteStreamRequest,
 			return gap()
 		}
 		unread[name] = bytes.Compare(at.Bytes(), last.Bytes()) < 0
+		if l.Parked > 0 {
+			key := cellstate.ParkedKey(name, cellatomic.Ref(r))
+			if tx.Get(g.key(j, "state", key)).MustGet() != nil {
+				unread[name] = true
+				unpark = append(unpark, cellstate.Delete(key, cellstate.Any))
+			}
+		}
 	}
-	return unread.Check(r.GetIgnoredSubscribers())
+	if err := unread.Check(r.GetIgnoredSubscribers()); err != nil || len(unpark) == 0 {
+		return err
+	}
+	_, err := g.applyState(tx, v.ApplyStateRequest_builder{Shard: int32(j), Changes: unpark}.Build())
+	return err
 }
 
 // A tombstone has no body. Its digest binds it to this exact log slot.

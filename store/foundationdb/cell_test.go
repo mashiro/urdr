@@ -536,7 +536,7 @@ func TestShardBoundary(t *testing.T) {
 		t.Fatal(e)
 	}
 	for _, j := range []int{255, 0} {
-		d, e := g.pullDelivery(ctx, "reader", 0, j)
+		d, e := g.pullDelivery(ctx, "reader", 0, 0, j)
 		p := d.GetGrant()
 		if e != nil || len(p.GetRecords()) != 1 || g.shard(streamRef(p.GetRecords()[0])) != j {
 			t.Fatal(j, p, e)

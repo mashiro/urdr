@@ -401,7 +401,7 @@ func testPauseGeneration(t *testing.T, c urdr.Cell, message string) {
 		if err != nil || state.GetGeneration() != uint64(i+1) || state.GetPaused() != paused || state.GetEntries()[0].GetVersion() != 1 {
 			t.Fatal("pause rewrote failure or missed generation", err)
 		}
-		if _, _, _, err := cellstate.FailureAt(ctx, c, sub, ""); connect.CodeOf(err) != connect.CodeFailedPrecondition {
+		if _, _, _, _, err := cellstate.FailureAt(ctx, c, sub, "", true); connect.CodeOf(err) != connect.CodeFailedPrecondition {
 			t.Fatal("old failure still active", err)
 		}
 	}

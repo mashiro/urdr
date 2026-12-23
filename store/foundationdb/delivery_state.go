@@ -7,13 +7,12 @@ import (
 )
 
 // delivery uses the same conflict-read lane that issued the grant. An
-// operator who changes a skip, failure or epoch must write this lane too.
-func (g *gateway) delivery(tx fdb.Transaction, j int, name string, l lane, p *v.PullResponse) (*v.PullDeliveryResponse, error) {
-	if !l.Failed && l.Skips == 0 {
-		return cellstate.Delivery(p, l.Epoch, nil, nil), nil
-	}
+// operator who changes a skip, failure or epoch must write this lane too. A
+// grant that retries a parked stream passes its entry.
+func (g *gateway) delivery(tx fdb.Transaction, j int, name string, l lane, p *v.PullResponse, parked *v.StateEntry) (*v.PullDeliveryResponse, error) {
+	failure := parked
 	var keys []string
-	if l.Failed {
+	if parked == nil && l.Failed {
 		keys = append(keys, cellstate.Failing(name))
 	}
 	if l.Skips > 0 {
@@ -21,21 +20,21 @@ func (g *gateway) delivery(tx fdb.Transaction, j int, name string, l lane, p *v.
 			keys = append(keys, cellstate.SkipKey(name, rec.GetPosition()))
 		}
 	}
+	if len(keys) == 0 {
+		return cellstate.Delivery(p, l.Epoch, failure, nil), nil
+	}
 	entries, err := g.readState(tx, j, keys)
 	if err != nil {
 		return nil, err
 	}
-	out := v.PullDeliveryResponse_builder{Grant: p, Generation: l.Epoch}
-	if l.Failed {
-		out.Failure = entries[0]
-		entries = entries[1:]
+	if parked == nil && l.Failed {
+		failure, entries = entries[0], entries[1:]
 	}
-	for i, e := range entries {
-		if e.GetVersion() != 0 {
-			out.Skipped = append(out.Skipped, uint32(i))
-		}
+	skipped := map[string]bool{}
+	for _, e := range entries {
+		skipped[e.GetKey()] = e.GetVersion() != 0
 	}
-	return out.Build(), nil
+	return cellstate.Delivery(p, l.Epoch, failure, func(pos string) bool { return skipped[cellstate.SkipKey(name, pos)] }), nil
 }
 
 // indexDelivery updates the summary in the same transaction as the state
@@ -58,12 +57,10 @@ func (g *gateway) indexDelivery(tx fdb.Transaction, j int, current, next map[str
 			l.Generation = 1
 			l.Unstarted = true
 		}
-		if delta.Failed != nil {
-			l.Failed = *delta.Failed
-		}
+		l.Lane = delta.Apply(l.Lane)
 		l.Skips += delta.Skips
 		l.Retried += delta.Retried
-		if l.Retried < 0 || l.Skips < l.Retried {
+		if l.Retried < 0 || l.Skips < l.Retried || l.Parked < 0 {
 			return gap()
 		}
 		tx.Set(key, encode(l))

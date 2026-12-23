@@ -134,13 +134,14 @@ func Single(out *v.CommitDecisionResponse) *v.CommitAtomicResponse {
 	return v.CommitAtomicResponse_builder{Versions: []uint64{out.GetVersion()}, Replayed: out.GetReplayed(), Token: out.GetToken(), Rejection: out.GetRejection()}.Build()
 }
 
-// Join returns the last position written on each affected shard.
+// Join returns the last position written to each stream. Both are needed even
+// on one shard, where a subscriber can park one stream and go on with the other.
 // A comma cannot occur inside a base64url scoped position.
-func Join(first, second string, same bool) string {
+func Join(first, second string) string {
 	if second == "" {
 		return first
 	}
-	if same || first == "" {
+	if first == "" {
 		return second
 	}
 	return first + "," + second

@@ -70,7 +70,10 @@ type comparedCell struct {
 	grants    []heldGrant
 }
 
-type heldGrant struct{ subscriber, id string }
+type heldGrant struct {
+	subscriber, id string
+	records        []string // Their positions.
+}
 
 func (c *comparedCell) records(records []*v.ClusterRecord) string {
 	var b strings.Builder
@@ -265,18 +268,22 @@ func (r *randomCalls) page() randomOp {
 }
 
 func (r *randomCalls) pull() randomOp {
-	subscriber, version := pick(r.Rand, randomSubscribers...), uint64(0)
+	subscriber, version, room := pick(r.Rand, randomSubscribers...), uint64(0), r.Uint32N(3)
 	if r.oneIn(6) {
 		version = r.Uint64N(3)
 	}
-	return randomOp{fmt.Sprint("pull ", subscriber, " version ", version), func(ctx context.Context, c *comparedCell) string {
-		d, err := c.PullDelivery(ctx, v.PullDeliveryRequest_builder{Subscriber: subscriber, HandlerVersion: version}.Build())
+	return randomOp{fmt.Sprint("pull ", subscriber, " version ", version, " room ", room), func(ctx context.Context, c *comparedCell) string {
+		d, err := c.PullDelivery(ctx, v.PullDeliveryRequest_builder{Subscriber: subscriber, HandlerVersion: version, MaxParked: room}.Build())
 		granted := d.GetGrant().GetGrantId() != ""
 		out := fmt.Sprint(resultCode(err), granted, d.GetSuperseded(), c.records(d.GetGrant().GetRecords()))
 		if granted {
-			c.grants = append(c.grants, heldGrant{subscriber, d.GetGrant().GetGrantId()})
+			held := heldGrant{subscriber: subscriber, id: d.GetGrant().GetGrantId()}
+			for _, rec := range d.GetGrant().GetRecords() {
+				held.records = append(held.records, rec.GetPosition())
+			}
+			c.grants = append(c.grants, held)
 			// The rest means nothing without a grant.
-			out += fmt.Sprint(d.GetGeneration(), d.GetSkipped(), d.GetFailure().GetVersion())
+			out += fmt.Sprint(d.GetGeneration(), d.GetSkipped(), d.GetFailure().GetVersion(), d.GetParkRoom())
 		}
 		return out
 	}}
@@ -287,7 +294,8 @@ func (r *randomCalls) acknowledge() randomOp {
 	if r.oneIn(4) {
 		back = r.IntN(4)
 	}
-	return randomOp{fmt.Sprintf("ack grant -%d, prefix %v at %d, renew %v", back, prefix, at, renew), func(ctx context.Context, c *comparedCell) string {
+	fails, retries := r.oneIn(2), r.Uint32N(3)
+	return randomOp{fmt.Sprintf("ack grant -%d, prefix %v at %d, renew %v, fails %v with retries %d", back, prefix, at, renew, fails, retries), func(ctx context.Context, c *comparedCell) string {
 		if len(c.grants) <= back {
 			return "no grant"
 		}
@@ -296,7 +304,27 @@ func (r *randomCalls) acknowledge() randomOp {
 			_, err := c.RenewGrant(ctx, v.RenewGrantRequest_builder{Subscriber: g.subscriber, GrantId: g.id}.Build())
 			return "renew " + resultCode(err)
 		}
-		ack := v.AckRequest_builder{Subscriber: g.subscriber, GrantId: g.id}
+		ack := v.AckRequest_builder{Subscriber: g.subscriber, GrantId: g.id, MaxBackoffMillis: 1}
+		if fails {
+			// Retries are due before the next call. One failure at a time
+			// leaves no choice of the stream to retry first.
+			defer time.Sleep(3 * time.Millisecond)
+			i := at % len(g.records)
+			event := v.ParkedEvent_builder{Position: g.records[i], Error: "e"}.Build()
+			if retries > 0 {
+				ack.MaxRetries = proto.Uint32(retries - 1)
+			}
+			if prefix {
+				ack.Park = []*v.ParkedEvent{event}
+			} else {
+				ack.Blocked = event
+				if i > 0 {
+					ack.ThroughPosition = g.records[i-1]
+				}
+			}
+			_, err := c.Ack(ctx, ack.Build())
+			return "fail " + c.names[g.records[i]] + " " + resultCode(err)
+		}
 		if !prefix || len(c.order) == 0 {
 			_, err := c.Ack(ctx, ack.Build())
 			return "ack " + resultCode(err)
@@ -402,7 +430,7 @@ func (c *comparedCell) contents(ctx context.Context) string {
 	progress, err := c.SubscriberProgress(ctx, randomSubscribers)
 	fmt.Fprintln(&b, resultCode(err))
 	for _, p := range progress {
-		fmt.Fprintln(&b, p.Name, "total", p.TotalEvents, "behind", p.Behind, "skipped", p.Skipped, "paused", p.Paused, "lags", p.Lag > 0)
+		fmt.Fprintln(&b, p.Name, "total", p.TotalEvents, "behind", p.Behind, "skipped", p.Skipped, "parked", p.Parked, "paused", p.Paused, "lags", p.Lag > 0)
 	}
 	for _, name := range c.order {
 		e, err := c.ReadEvent(ctx, v.ReadEventRequest_builder{Position: c.positions[name]}.Build())

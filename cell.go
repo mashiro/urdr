@@ -110,8 +110,8 @@ func describeCell(ctx context.Context, info urdrv1connect.CellInfoServiceClient)
 	if err != nil {
 		return nil, err
 	}
-	if !desc.GetSupportsAckPrefix() {
-		return nil, connect.NewError(connect.CodeFailedPrecondition, "upgrade the Cell server to support prefix acknowledgements")
+	if !desc.GetSupportsParkedStreams() {
+		return nil, connect.NewError(connect.CodeFailedPrecondition, "upgrade the Cell server to support parked streams")
 	}
 	return desc, nil
 }
@@ -132,11 +132,13 @@ func (c *httpCell) Migrate(ctx context.Context) error {
 	return c.Check(ctx)
 }
 
-// Ack keeps the full-grant ID off the wire for a prefix. A rolling
-// deployment can route this call to an older server after discovery.
+// Ack keeps the full-grant ID off the wire unless the whole grant was handled.
+// A rolling deployment can route this call to an older server after discovery.
 func (c *httpCell) Ack(ctx context.Context, req *v.AckRequest) (*v.AckResponse, error) {
-	if req.GetThroughPosition() != "" {
-		req = v.AckRequest_builder{Subscriber: req.GetSubscriber(), PrefixGrantId: req.GetGrantId(), ThroughPosition: req.GetThroughPosition()}.Build()
+	if req.GetThroughPosition() != "" || len(req.GetPark()) > 0 || req.HasBlocked() {
+		req = proto.CloneOf(req)
+		req.SetPrefixGrantId(req.GetGrantId())
+		req.SetGrantId("")
 	}
 	return c.ClusterServiceClient.Ack(ctx, req)
 }
@@ -149,7 +151,7 @@ func (c *httpCell) SubscriberProgress(ctx context.Context, names []string) ([]Pr
 	out := make([]Progress, len(resp.GetSubscribers()))
 	for i, s := range resp.GetSubscribers() {
 		p := s.GetProgress()
-		item := Progress{Source: s.GetSource(), Name: p.GetName(), TotalEvents: p.GetTotalEvents(), Behind: p.GetBehind(), Lag: p.GetLag().AsDuration(), Skipped: int(p.GetSkipped()), Stopped: p.GetStopped(), Failing: p.GetFailing(), Paused: p.GetPaused(), HandlerVersion: p.GetHandlerVersion()}
+		item := Progress{Source: s.GetSource(), Name: p.GetName(), TotalEvents: p.GetTotalEvents(), Behind: p.GetBehind(), Lag: p.GetLag().AsDuration(), Skipped: int(p.GetSkipped()), Parked: int(p.GetParked()), Stopped: p.GetStopped(), Failing: p.GetFailing(), Paused: p.GetPaused(), HandlerVersion: p.GetHandlerVersion()}
 		if p.HasSince() {
 			item.Since = p.GetSince().AsTime()
 		}

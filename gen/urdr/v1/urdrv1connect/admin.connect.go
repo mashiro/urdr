@@ -44,6 +44,9 @@ const (
 	// AdminServiceListSkippedEventsProcedure is the procedure name of the AdminService's
 	// ListSkippedEvents RPC.
 	AdminServiceListSkippedEventsProcedure = "/urdr.v1.AdminService/ListSkippedEvents"
+	// AdminServiceListParkedStreamsProcedure is the procedure name of the AdminService's
+	// ListParkedStreams RPC.
+	AdminServiceListParkedStreamsProcedure = "/urdr.v1.AdminService/ListParkedStreams"
 	// AdminServiceRetrySkippedEventProcedure is the procedure name of the AdminService's
 	// RetrySkippedEvent RPC.
 	AdminServiceRetrySkippedEventProcedure = "/urdr.v1.AdminService/RetrySkippedEvent"
@@ -127,6 +130,13 @@ var (
 			StreamType: connect.StreamTypeUnary,
 			Schema:     v1.File_urdr_v1_admin_proto.Services().ByName("AdminService").Methods().ByName("ListSkippedEvents"),
 			Procedure:  AdminServiceListSkippedEventsProcedure,
+		}
+	})
+	adminServiceListParkedStreamsSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_urdr_v1_admin_proto.Services().ByName("AdminService").Methods().ByName("ListParkedStreams"),
+			Procedure:  AdminServiceListParkedStreamsProcedure,
 		}
 	})
 	adminServiceRetrySkippedEventSpec = sync.OnceValue(func() connect.Spec {
@@ -229,6 +239,9 @@ type AdminServiceClient interface {
 	SetReactorHandlerVersion(context.Context, *v1.SetReactorHandlerVersionRequest) (*v1.SetReactorHandlerVersionResponse, error)
 	// The events a reactor gave up on.
 	ListSkippedEvents(context.Context, *v1.ListSkippedEventsRequest) (*v1.ListSkippedEventsResponse, error)
+	// The streams that wait for a reactor to handle a failed event of theirs,
+	// while it goes on with the others.
+	ListParkedStreams(context.Context, *v1.ListParkedStreamsRequest) (*v1.ListParkedStreamsResponse, error)
 	// Requests that a skipped event be applied, or reacted to, again, by a
 	// process running the reactor.
 	RetrySkippedEvent(context.Context, *v1.RetrySkippedEventRequest) (*v1.RetrySkippedEventResponse, error)
@@ -307,6 +320,9 @@ type AdminServiceHandler interface {
 	SetReactorHandlerVersion(context.Context, *v1.SetReactorHandlerVersionRequest) (*v1.SetReactorHandlerVersionResponse, error)
 	// The events a reactor gave up on.
 	ListSkippedEvents(context.Context, *v1.ListSkippedEventsRequest) (*v1.ListSkippedEventsResponse, error)
+	// The streams that wait for a reactor to handle a failed event of theirs,
+	// while it goes on with the others.
+	ListParkedStreams(context.Context, *v1.ListParkedStreamsRequest) (*v1.ListParkedStreamsResponse, error)
 	// Requests that a skipped event be applied, or reacted to, again, by a
 	// process running the reactor.
 	RetrySkippedEvent(context.Context, *v1.RetrySkippedEventRequest) (*v1.RetrySkippedEventResponse, error)
@@ -350,6 +366,7 @@ func RegisterAdminServiceHandler(server *connect.Server, svc AdminServiceHandler
 		connect.Method{Spec: adminServiceResumeReactorSpec(), Handler: adapter.resumeReactor},
 		connect.Method{Spec: adminServiceSetReactorHandlerVersionSpec(), Handler: adapter.setReactorHandlerVersion},
 		connect.Method{Spec: adminServiceListSkippedEventsSpec(), Handler: adapter.listSkippedEvents},
+		connect.Method{Spec: adminServiceListParkedStreamsSpec(), Handler: adapter.listParkedStreams},
 		connect.Method{Spec: adminServiceRetrySkippedEventSpec(), Handler: adapter.retrySkippedEvent},
 		connect.Method{Spec: adminServiceListRequestsSpec(), Handler: adapter.listRequests},
 		connect.Method{Spec: adminServiceGetRequestSpec(), Handler: adapter.getRequest},
@@ -412,6 +429,10 @@ func (UnimplementedAdminServiceHandler) SetReactorHandlerVersion(context.Context
 
 func (UnimplementedAdminServiceHandler) ListSkippedEvents(context.Context, *v1.ListSkippedEventsRequest) (*v1.ListSkippedEventsResponse, error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.AdminService.ListSkippedEvents is not implemented")
+}
+
+func (UnimplementedAdminServiceHandler) ListParkedStreams(context.Context, *v1.ListParkedStreamsRequest) (*v1.ListParkedStreamsResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.AdminService.ListParkedStreams is not implemented")
 }
 
 func (UnimplementedAdminServiceHandler) RetrySkippedEvent(context.Context, *v1.RetrySkippedEventRequest) (*v1.RetrySkippedEventResponse, error) {
@@ -521,6 +542,14 @@ func (c *adminServiceClient) SetReactorHandlerVersion(ctx context.Context, req *
 func (c *adminServiceClient) ListSkippedEvents(ctx context.Context, req *v1.ListSkippedEventsRequest) (*v1.ListSkippedEventsResponse, error) {
 	var res v1.ListSkippedEventsResponse
 	if err := c.client.CallUnary(ctx, adminServiceListSkippedEventsSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *adminServiceClient) ListParkedStreams(ctx context.Context, req *v1.ListParkedStreamsRequest) (*v1.ListParkedStreamsResponse, error) {
+	var res v1.ListParkedStreamsResponse
+	if err := c.client.CallUnary(ctx, adminServiceListParkedStreamsSpec(), req, &res); err != nil {
 		return nil, err
 	}
 	return &res, nil
@@ -706,6 +735,18 @@ func (h adminServiceHandler) listSkippedEvents(ctx context.Context, _ connect.Sp
 		return err
 	}
 	res, err := h.svc.ListSkippedEvents(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h adminServiceHandler) listParkedStreams(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.ListParkedStreamsRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.ListParkedStreams(ctx, &req)
 	if err != nil {
 		return err
 	}
