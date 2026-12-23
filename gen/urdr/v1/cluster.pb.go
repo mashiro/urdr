@@ -1862,7 +1862,7 @@ type AckRequest_builder struct {
 	// Failed retries of one event before its parked stream waits for an
 	// operator. Without a value the retries never stop.
 	MaxRetries *uint32
-	// The longest wait between two retries. Zero uses 25.6 seconds.
+	// The longest wait between two retries. Zero uses 30 seconds.
 	MaxBackoffMillis int64
 }
 

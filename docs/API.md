@@ -647,7 +647,7 @@ urdr.ReactTo(fulfilment, orders, (*orderv1.OrderEvent).GetPlaced,
     the bound, the shard waits at the next failing event of another stream.
     With 0, every failure makes its shard wait.
   - The event is retried after 100 milliseconds, then after twice the last
-    wait up to 25.6 seconds, plus up to 20% at random. `WithMaxBackoff(d)`
+    wait up to 30 seconds, plus up to 20% at random. `WithMaxBackoff(d)`
     changes the longest wait.
   - Retries go on until the event succeeds or is skipped.
     `WithMaxRetries(n)` leaves a parked stream to an operator after `n`

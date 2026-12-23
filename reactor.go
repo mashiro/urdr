@@ -112,7 +112,7 @@ func WithMaxRetries(n int) ReactorOption {
 }
 
 // WithMaxBackoff bounds the wait before a failing event is retried (default
-// 25.6 seconds). The first wait is 100 milliseconds and each further failure
+// 30 seconds). The first wait is 100 milliseconds and each further failure
 // doubles it. Up to a fifth more is added at random.
 func WithMaxBackoff(d time.Duration) ReactorOption {
 	if d < time.Millisecond {

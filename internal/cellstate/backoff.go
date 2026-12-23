@@ -8,7 +8,7 @@ import (
 const (
 	firstBackoff = 100 * time.Millisecond
 	// DefaultMaxBackoff applies when a request names no bound.
-	DefaultMaxBackoff = 25600 * time.Millisecond
+	DefaultMaxBackoff = 30 * time.Second
 )
 
 // Backoff is the wait before the next retry after this many failures in a row.

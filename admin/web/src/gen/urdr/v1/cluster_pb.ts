@@ -600,7 +600,7 @@ export type AckRequest = Message<"urdr.v1.AckRequest"> & {
   maxRetries?: number | undefined;
 
   /**
-   * The longest wait between two retries. Zero uses 25.6 seconds.
+   * The longest wait between two retries. Zero uses 30 seconds.
    *
    * @generated from field: int64 max_backoff_millis = 8;
    */

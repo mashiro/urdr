@@ -158,7 +158,7 @@ message AckRequest {
   // Failed retries of one event before its parked stream waits for an
   // operator. Without a value the retries never stop.
   optional uint32 max_retries = 7;
-  // The longest wait between two retries. Zero uses 25.6 seconds.
+  // The longest wait between two retries. Zero uses 30 seconds.
   int64 max_backoff_millis = 8;
 }
 // ParkedEvent is an event whose handler failed.
