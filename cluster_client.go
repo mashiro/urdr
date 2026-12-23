@@ -40,21 +40,60 @@ type historyPrefix struct {
 	after uint64
 }
 
+// keptBefore returns the longest prefix that is kept of the stream up to the
+// version through.
+func (s *Stream[S, E]) keptBefore(ref store.StreamRef, through uint64) (longest cachedState, ok bool) {
+	cache := s.app.cache
+	for _, key := range []store.StreamRef{ref, pinnedRef(ref)} {
+		kept, found := cache.get(key)
+		if !found {
+			continue
+		}
+		if kept.base > through {
+			if key != ref {
+				// It would keep this older read from being kept.
+				cache.forget(key)
+			}
+			continue
+		}
+		kept.events = kept.events[:min(uint64(len(kept.events)), through-kept.base)]
+		if !ok || kept.version() > longest.version() {
+			longest, ok = kept, true
+		}
+	}
+	if s.snapshotEvery > 0 && longest.version()+max(s.snapshotEvery, 256) < through {
+		// More than a page is missing, and a stored snapshot may be closer.
+		return cachedState{}, false
+	}
+	return longest, ok
+}
+
 func (s *Stream[S, E]) remoteFold(ctx context.Context, id string, through uint64) (state S, version uint64, cached bool, err error) {
 	// Reuse only immutable events. Always ask the current owner for the
 	// head, even when this process was the last writer.
 	ref := s.ref(id)
 	cache := s.app.cache
-	keep := through == 0 && cache != nil
+	keep := cache != nil
+	key := ref
 	var kept cachedState
 	var size int64
 	if keep {
-		kept, cached = cache.get(ref)
+		if through == 0 {
+			kept, cached = cache.get(ref)
+		} else {
+			key = pinnedRef(ref)
+			kept, cached = s.keptBefore(ref, through)
+		}
 		state, version, err = s.foldKept(id, kept)
+		if err != nil && through != 0 {
+			// The stored events may do where the kept snapshot does not decode.
+			var empty S
+			kept, cached, state, version, err = cachedState{}, false, empty, 0, nil
+		}
 		if err != nil {
 			return state, version, cached, err
 		}
-		if ctx.Value(proposalRef{}) == ref {
+		if through == 0 && ctx.Value(proposalRef{}) == ref {
 			return state, version, cached, nil
 		}
 		// Readers may still hold this slice when concurrent folds append.
@@ -116,7 +155,7 @@ func (s *Stream[S, E]) remoteFold(ctx context.Context, id string, through uint64
 			if keep {
 				snapData := slices.Clone(snap.GetData())
 				size = int64(len(snapData))
-				if cache.fits(ref, size) {
+				if cache.fits(key, size) {
 					kept = cachedState{base: version, snapshot: snapData}
 				} else {
 					keep = false
@@ -135,7 +174,7 @@ func (s *Stream[S, E]) remoteFold(ctx context.Context, id string, through uint64
 			if keep {
 				data := record.GetEvent().GetData()
 				size += eventSize(data)
-				if cache.fits(ref, size) {
+				if cache.fits(key, size) {
 					// Upcasters may mutate their input. Retain the wire bytes only.
 					kept.events = append(kept.events, cachedEvent{data: data})
 				} else {
@@ -148,7 +187,14 @@ func (s *Stream[S, E]) remoteFold(ctx context.Context, id string, through uint64
 		}
 		if version == through {
 			if keep && version > start {
-				cache.put(ref, kept)
+				if key != ref && s.snapshotEvery > 0 && uint64(len(kept.events)) >= s.snapshotEvery {
+					// No commit replaces these events by a snapshot, so that
+					// they would grow with the stream.
+					if data, err := s.encodeState(state); err == nil {
+						kept = cachedState{base: version, snapshot: data}
+					}
+				}
+				cache.put(key, kept)
 			}
 			return state, version, cached, nil
 		}

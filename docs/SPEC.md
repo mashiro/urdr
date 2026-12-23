@@ -226,6 +226,10 @@ it commits. Ordinary calls retain their lookup order.
   parked per shard. At the bound the checkpoint stops before the next failed
   event of another stream. A pause and resume, or another handler version,
   makes every parked stream due.
+- **State in a reaction**. A handler can take the stream's state as of the
+  event. It is folded from the events up to that version, so later events are
+  never in it and a redelivery gets the same state while the handlers' code
+  is the same. The state comes from the stream, not from a read model.
 - **Steps**. A named step records its result under the reactor, source-scoped
   event position and step name. Concurrent attempts can run an effect twice.
   The first recorded result wins. On success step cleanup follows Ack.

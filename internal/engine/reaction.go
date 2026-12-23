@@ -16,6 +16,9 @@ type ReactionEffects interface {
 	Send(command string, message proto.Message, refs []store.StreamRef, newID [2]func() string, authorize func() error) error
 	StartStep(name string)
 	RecordStep(context.Context, store.Step) (store.Step, error)
+	// History returns the encoded events of the stream before the one reacted
+	// to, for a handler that takes the state.
+	History() [][]byte
 }
 
 // ErrNoHandler reports a stream without a registered reaction.

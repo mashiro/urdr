@@ -353,7 +353,7 @@ func (s *Stream[S, E]) Delete(ctx context.Context, id string, opts ...DeleteOpti
 		StreamType: s.typ, StreamId: id, Reactors: followers, IgnoredSubscribers: o.ignored,
 	}.Build())
 	end(err)
-	s.app.cache.forget(s.ref(id))
+	s.app.cache.forgetStream(s.ref(id))
 	return err
 }
 

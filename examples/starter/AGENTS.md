@@ -60,7 +60,9 @@ go run ./cmd/server
   `urdr.StepResult`, for what it returns) so that a retried reaction
   does not do it again once it is done. A reaction sends a command (kept in a
   variable in `tasks.New`) with its `Send` or `Schedule`, which give it an
-  id from the event; `Send` returns a rejection as a value to handle.
+  id from the event; `Send` returns a rejection as a value to handle. A
+  reaction that needs the task's state takes it as an argument with
+  `urdr.ReactToWithState`.
 - **Queries.** The example folds history for a list. For larger lists, maintain an index
   with `urdr.ObserveBatch` and query that index.
 - **Application-owned read models.** Use `urdr.Observe` on a reactor to
