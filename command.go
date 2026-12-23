@@ -661,7 +661,8 @@ func (c *Command[S, C]) Unschedule(ctx context.Context, id string) error {
 // Schedule sets the reactor's timer named id to send cmd at the time at,
 // replacing what the timer was set to. A timer belongs to its reactor and to
 // this command, so another command's timer of the same id is another timer. It
-// is set once the reaction returns without an error.
+// is set once the reaction returns without an error. A command that names no
+// stream id and has no WithNewID is InvalidArgument at once.
 func (c *Command[S, C]) Schedule(ctx context.Context, cause Cause, id string, at time.Time, cmd C) error {
 	rc := reactionOf(cause)
 	if err := outsideSteps(ctx, "Schedule"); err != nil {
@@ -674,8 +675,12 @@ func (c *Command[S, C]) Schedule(ctx context.Context, cause Cause, id string, at
 	if err != nil {
 		return err
 	}
+	key := rc.nextKey()
+	if _, err := c.named(cmd, key); err != nil {
+		return err
+	}
 	rc.changeTimer(c.name, id, &store.Scheduled{
-		Key: rc.nextKey(), Command: c.name, Data: data, Due: at, TraceContext: traceparent(ctx), Origin: rc.origin,
+		Key: key, Command: c.name, Data: data, Due: at, TraceContext: traceparent(ctx), Origin: rc.origin,
 	})
 	return nil
 }
