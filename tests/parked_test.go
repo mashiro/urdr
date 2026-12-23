@@ -296,8 +296,10 @@ func TestAParkedStreamKeepsWhatWasRetriedByHand(t *testing.T) {
 	f.migrate(t)
 	depositTo(t, f, "bad", 1)
 	pos := depositTo(t, f, "bad", 2)
-	record := cellstate.SkipRecord{Skipped: cellstate.Skipped{Position: pos, RecordedAt: time.Now()}, Retried: true}
-	if err := cellstate.Apply(t.Context(), f.cell, 0, cellstate.Put(cellstate.SkipKey("mail", pos), record, 0)); err != nil {
+	if _, err := f.cell.SkipEvent(t.Context(), urdrv1.SkipEventRequest_builder{Subscriber: "mail", Position: pos}.Build()); err != nil {
+		t.Fatal(err)
+	}
+	if err := cellstate.Retry(t.Context(), f.cell, "mail", 0, pos, func(context.Context) error { return nil }); err != nil {
 		t.Fatal(err)
 	}
 	run(t, f.app)

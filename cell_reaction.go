@@ -50,26 +50,28 @@ func (c *cause) recordCellStep(ctx context.Context, st store.Step) (store.Step, 
 
 // recoverRetries finishes cleanup interrupted after Ack or a successful
 // manual retry. An unacknowledged retry still suppresses redelivery.
-func (r *Reactor) recoverRetries(ctx context.Context, j int) error {
+func (r *Reactor) recoverRetries(ctx context.Context, shard int32) error {
 	c := r.app.cell
-	return cellstate.Walk(ctx, c, j, cellstate.SkipKey(r.name, ""), func(e *v.StateEntry) error {
-		var sk cellstate.SkipRecord
-		if err := cellstate.Decode(e, &sk); err != nil {
+	after := ""
+	for {
+		page, err := c.ListSkipped(ctx, v.ListSkippedRequest_builder{Subscriber: r.name, After: after, Retried: true, Shard: &shard}.Build())
+		if err != nil {
 			return err
 		}
-		if !sk.Retried {
+		for _, sk := range page.GetEvents() {
+			if err := r.forgetRetry(ctx, sk.GetPosition()); err != nil {
+				return err
+			}
+		}
+		if after = page.GetNext(); after == "" {
 			return nil
 		}
-		ack, err := c.Passed(ctx, v.PassedRequest_builder{Subscriber: r.name, Token: sk.Position}.Build())
-		if err != nil || !ack.GetPassed() {
-			return err
-		}
-		err = cellstate.Apply(ctx, c, j, cellstate.Delete(e.GetKey(), int64(e.GetVersion())))
-		if connect.CodeOf(err) == connect.CodeAborted {
-			return nil
-		}
-		return err
-	})
+	}
+}
+
+func (r *Reactor) forgetRetry(ctx context.Context, pos string) error {
+	_, err := r.app.cell.ForgetRetry(ctx, v.ForgetRetryRequest_builder{Subscriber: r.name, Position: pos}.Build())
+	return err
 }
 
 // recoverSteps finishes cleanup interrupted between a successful Ack and
@@ -84,8 +86,8 @@ func (r *Reactor) recoverSteps(ctx context.Context) error {
 			if err != nil || !ack.GetPassed() {
 				return err
 			}
-			n, err := cellstate.Get(ctx, cell, j, cellstate.SkipKey(r.name, pos), nil)
-			if err != nil || n != 0 {
+			skip, err := cell.ReadSkipped(ctx, v.ReadSkippedRequest_builder{Subscriber: r.name, Position: pos}.Build())
+			if err != nil || skip.HasEvent() {
 				return err
 			}
 			err = cellstate.Apply(ctx, cell, j, cellstate.Delete(e.GetKey(), int64(e.GetVersion())))
@@ -284,7 +286,7 @@ func (b *cellBatch) run(ctx context.Context, records []store.Record) (int, error
 			continue
 		}
 		if c.skipped != "" {
-			if _, err := b.skip(ctx, rec, c.skipped); err != nil {
+			if _, err := b.skip(ctx, rec, c.skipped, ""); err != nil {
 				return i, err
 			}
 		} else if c.stepped() {
@@ -299,17 +301,17 @@ func (b *cellBatch) run(ctx context.Context, records []store.Record) (int, error
 func (b *cellBatch) failed(ctx context.Context, rec store.Record, cause error) (blocked bool, err error) {
 	pos := rec.Position()
 	if errors.As(cause, new(skipError)) {
-		_, err := b.skip(ctx, rec, cause.Error())
+		_, err := b.skip(ctx, rec, cause.Error(), "")
 		return false, err
 	}
 	if d := b.r.giveUpAfter; d > 0 && b.failure.GetPosition() == pos && time.Since(time.UnixMicro(b.failure.GetSinceMicros())) >= d {
-		skipped, err := b.skip(ctx, rec, cause.Error(), cellstate.Instant(b.shard, store.RequestSkipFailed, b.r.name, pos, giveUpActor))
+		skipped, err := b.skip(ctx, rec, cause.Error(), giveUpActor)
 		if skipped || err != nil {
 			return false, err
 		}
 	}
 	b.errs = append(b.errs, eventErr{rec, cause})
-	event := v.ParkedEvent_builder{Position: pos, Error: errorText(cause)}.Build()
+	event := v.ParkedEvent_builder{Position: pos, Error: errorText(cause.Error())}.Build()
 	if len(b.park) >= b.room {
 		b.blocked = event
 		return true, nil
@@ -320,36 +322,26 @@ func (b *cellBatch) failed(ctx context.Context, rec store.Record, cause error) (
 }
 
 // errorText bounds an error message to what every Cell can store.
-func errorText(err error) string {
+func errorText(text string) string {
 	const limit = 4096
-	text := err.Error()
 	if len(text) > limit {
 		text = text[:limit]
 	}
 	return strings.ToValidUTF8(text, "")
 }
 
-// skip gives up on an event. With an audit record it is urdr that gives up, and
-// it does not while the reactor is paused.
-func (b *cellBatch) skip(ctx context.Context, rec store.Record, message string, audit ...*v.StateChange) (bool, error) {
+// skip gives up on an event. With an actor it is urdr that gives up, and it
+// does not after a pause. It reports whether the event is skipped.
+func (b *cellBatch) skip(ctx context.Context, rec store.Record, message, actor string) (bool, error) {
 	pos := rec.Position()
-	key := cellstate.SkipKey(b.r.name, pos)
-	sk := cellstate.Skipped{Position: pos, Error: message, RecordedAt: time.Now().UTC()}
-	cell := b.r.app.cell
-	req := v.ApplyStateRequest_builder{Shard: int32(b.shard), Subscriber: b.r.name, Changes: append(audit, cellstate.Put(key, sk, 0))}
-	if len(audit) > 0 {
+	req := v.SkipEventRequest_builder{Subscriber: b.r.name, Position: pos, Error: errorText(message), HandlerVersion: b.r.version, Actor: actor}
+	if actor != "" {
 		req.Generation = &b.generation
-	} else {
-		req.HandlerVersion = &b.r.version
 	}
-	_, err := cell.ApplyState(ctx, req.Build())
-	if connect.CodeOf(err) == connect.CodeAborted {
-		// An operator skipped it meanwhile, or a pause began.
-		n, err := cellstate.Get(ctx, cell, b.shard, key, nil)
-		if err != nil || n == 0 {
-			return false, err
+	if _, err := b.r.app.cell.SkipEvent(ctx, req.Build()); err != nil {
+		if actor != "" && connect.CodeOf(err) == connect.CodeAborted {
+			return false, nil
 		}
-	} else if err != nil {
 		return false, err
 	}
 	b.forget = append(b.forget, cellCleanup{position: pos, skipped: true})
@@ -388,11 +380,7 @@ func (r *Reactor) retryCell(ctx context.Context, pos string) error {
 	if err != nil {
 		return err
 	}
-	ack, err := cell.Passed(ctx, v.PassedRequest_builder{Subscriber: r.name, Token: pos}.Build())
-	if err != nil || !ack.GetPassed() {
-		return err
-	}
-	return cellstate.ForgetRetry(ctx, cell, r.name, pos)
+	return r.forgetRetry(ctx, pos)
 }
 
 func (a *App) runCellTimers(ctx context.Context) {

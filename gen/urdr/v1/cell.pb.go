@@ -275,8 +275,8 @@ type DescribeCellResponse_builder struct {
 
 	Positions         *PositionInfo
 	SupportsAckPrefix bool
-	// The server understands park and blocked of AckRequest, and reads and
-	// skips failures.
+	// The server understands park and blocked of AckRequest, and has the calls
+	// for failures and skipped events.
 	SupportsParkedStreams bool
 }
 

@@ -299,10 +299,7 @@ func Room(maxParked uint32, parked int) uint32 {
 // ListParked implements the call of a Cell that keeps its failures here. Its
 // pages are in shard and key order.
 func ListParked(ctx context.Context, c Storage, r *v.ListParkedRequest) (*v.ListParkedResponse, error) {
-	limit := int(min(r.GetLimit(), 1000))
-	if limit == 0 {
-		limit = 100
-	}
+	page := newPage(r.GetLimit())
 	root := ParkedRoot(r.GetSubscriber())
 	first, key := 0, ""
 	if after := r.GetAfter(); after != "" {
@@ -325,13 +322,13 @@ func ListParked(ctx context.Context, c Storage, r *v.ListParkedRequest) (*v.List
 	last := ""
 	for j := first; j < c.Shards(); j++ {
 		for {
-			count := min(128, limit-len(out)+1)
+			count := page.scan()
 			entries, err := Scan(ctx, c, j, root, key, count)
 			if err != nil {
 				return nil, err
 			}
 			for _, e := range entries {
-				if len(out) == limit {
+				if !page.add(e) {
 					return v.ListParkedResponse_builder{Streams: out, Next: last}.Build(), nil
 				}
 				var f Failure

@@ -142,7 +142,7 @@ func grantControl(t *testing.T, c urdr.Cell) {
 		if _, err := c.Ack(ctx, v.AckRequest_builder{Subscriber: sub, GrantId: d.GetGrant().GetGrantId()}.Build()); err != nil {
 			t.Fatal(err)
 		}
-		if err := cellstate.ForgetRetry(ctx, c, sub, pos); err != nil {
+		if _, err := c.ForgetRetry(ctx, v.ForgetRetryRequest_builder{Subscriber: sub, Position: pos}.Build()); err != nil {
 			t.Fatal(err)
 		}
 		checkCount(0)

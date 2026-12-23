@@ -17,15 +17,9 @@ import (
 
 // CellReader provides the storage reads used by the application admin server.
 type CellReader interface {
-	StatusReader
+	cellstate.Cell
 	urdrv1connect.CellInspectServiceClient
 	ReadStreamPage(context.Context, *v.ReadStreamPageRequest) (*v.ReadStreamPageResponse, error)
-}
-
-// StatusReader provides what ReadCellStatus needs.
-type StatusReader interface {
-	cellstate.Storage
-	urdrv1connect.CellSubscribersServiceClient
 }
 
 // Follow sends events after a watch's initial cursor.
@@ -139,7 +133,7 @@ func (p *Progress) Halt(err error) {
 
 // ReadCellStatus checks due work on both sides of a checkpoint read so
 // settling cannot miss a timer that completed and appended new work.
-func ReadCellStatus(ctx context.Context, c StatusReader, progress func() ([]Progress, error)) (Status, error) {
+func ReadCellStatus(ctx context.Context, c cellstate.Cell, progress func() ([]Progress, error)) (Status, error) {
 	before, err := countShards(c.Shards(), func(j int) (int, error) { return cellstate.Overdue(ctx, c, j, time.Now()) })
 	if err != nil {
 		return Status{}, err

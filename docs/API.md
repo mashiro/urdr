@@ -654,8 +654,8 @@ urdr.ReactTo(fulfilment, orders, (*orderv1.OrderEvent).GetPlaced,
     failed retries. An event at which the shard itself waits is always
     retried. `WithMaxRetries` cannot be combined with `WithGiveUpAfter`.
   - `page, next, err := reactor.Parked(ctx, after, limit)` lists the parked
-    streams with the failed event, its error and the next retry, at most
-    1000 per page.
+    streams with the failed event, its error and the next retry. A page has
+    at most 1000 and can be shorter than `limit`. Go on until `next` is empty.
   - Return `urdr.Skip(err)` to durably skip an event and continue delivery.
   - `WithGiveUpAfter(d)` automatically skips after the failure persists for
     `d`. The skip and its operator record commit together.
@@ -667,7 +667,9 @@ urdr.ReactTo(fulfilment, orders, (*orderv1.OrderEvent).GetPlaced,
   - Pausing and resuming, or raising `WithHandlerVersion`, retries every
     failed event at once, including those `WithMaxRetries` gave up retrying.
   - `page, next, err := reactor.Skipped(ctx, after, limit)` lists skipped
-    events. Start with an empty `after` and pass `next` until it is empty.
+    events. Start with an empty `after` and pass `next` until it is empty. A
+    page has at most 1000 and can be shorter than `limit`, or empty. An error
+    text is cut at 4096 bytes.
     Use `reactor.Retry(ctx, position)` with `Skipped.Position` to retry one.
     A relay has the same methods.
 - **Answering after a reaction**: `reactor.Await(ctx, token)` waits until
@@ -1050,11 +1052,15 @@ and the application suite in `tests/` for each adapter.
   replayed result pins the fold to the original versions.
 - State entries have versions. One conditional write applies a list of
   changes on one shard together. A missing entry has version zero. Step
-  results, timers, skips and operator requests use these entries.
-- Each Cell chooses how to keep failures. `Ack` records them, and
+  results, timers and operator requests use these entries.
+- Each Cell chooses how to keep failures and skipped events. `Ack` records failures, and
   `PullDelivery` returns the one that a grant retries. `ReadFailure` returns
   the first one for the status, `ListParked` pages through the parked
   streams, and `SkipFailure` gives up on an event.
+- `SkipEvent` skips an event for a worker, which must hold its grant.
+  `ListSkipped` and `ReadSkipped` return the skipped events. `ClaimRetry` and
+  `FinishRetry` let one worker at a time handle one again, and `ForgetRetry`
+  removes it once the retry succeeded and the subscriber has passed the event.
 - A timer and its due index change together. The last change survives
   cancellation and firing. Compare event positions within a shard and use
   recorded time across shards, where clock skew matters.
@@ -1296,10 +1302,11 @@ or another worker's lease to expire. Omit the hint for an exact read.
 `ApplyState` checks and applies a list of changes on one shard in
 order, committing all or none. A condition of -1 accepts any version.
 A request can name a subscriber and require its generation, its handler
-version or both. Giving up on an event checks the generation of its grant.
-A pause, a resume or a new handler version advances that generation. An
-operator's change is recorded in the same transaction. A skip returned by a
-handler checks the version alone, so it is kept during a pause.
+version or both. A pause, a resume or a new handler version advances the
+generation. An operator's change is recorded in the same transaction.
+To give up on a failing event, a worker passes `SkipEvent` the generation of
+its grant. A skip returned by a handler goes without it and is checked by the
+handler version alone, so it is kept during a pause.
 `SkipFailure` adds the event to the skipped ones, records the operator's
 request and makes the shard or the parked stream due, in one transaction.
 It also succeeds, without another record, when the event is skipped by someone

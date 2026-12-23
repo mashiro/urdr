@@ -42,7 +42,8 @@ type CellSetup interface {
 	PositionInfo() *v.PositionInfo
 }
 
-// CellSubscribers registers subscribers and controls new grants.
+// CellSubscribers registers subscribers, controls new grants and keeps the
+// failed and skipped events.
 type CellSubscribers interface {
 	urdrv1connect.CellSubscribersServiceClient
 }
@@ -57,7 +58,7 @@ type CellAtomic interface {
 	urdrv1connect.CellAtomicServiceClient
 }
 
-// CellState stores versioned steps, skips, timers and operator state.
+// CellState stores versioned steps, timers and operator state.
 type CellState interface {
 	urdrv1connect.CellStateServiceClient
 }

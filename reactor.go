@@ -373,18 +373,22 @@ func (e skipError) Error() string { return e.err.Error() }
 func (e skipError) Unwrap() error { return e.err }
 
 // Skipped lists one page of skipped events. Pass the next position as
-// after to continue. The last page has an empty next position.
+// after to continue. The last page has an empty next position, and none has
+// more than 1000 events. A page can be shorter than limit, or empty.
 func (r *Reactor) Skipped(ctx context.Context, after string, limit int) ([]Skipped, string, error) {
-	page, next, err := cellstate.ListSkipped(ctx, r.app.cell, r.name, after, limit)
+	page, err := r.app.cell.ListSkipped(ctx, v.ListSkippedRequest_builder{Subscriber: r.name, After: after, Limit: pageLimit(limit)}.Build())
 	if err != nil {
 		return nil, "", err
 	}
-	out := make([]Skipped, len(page))
-	for i, sk := range page {
-		out[i] = Skipped(sk)
+	out := make([]Skipped, len(page.GetEvents()))
+	for i, sk := range page.GetEvents() {
+		out[i] = Skipped{Position: sk.GetPosition(), Error: sk.GetError(), RecordedAt: micros(sk.GetRecordedMicros())}
 	}
-	return out, next, nil
+	return out, page.GetNext(), nil
 }
+
+// pageLimit bounds the size of a page. Zero uses the default of the Cell.
+func pageLimit(limit int) uint32 { return uint32(min(max(0, limit), 1000)) }
 
 // Parked is a stream that waits for a reactor to handle a failed event of its,
 // while the reactor goes on with other streams (WithMaxParked).
@@ -405,9 +409,9 @@ type Parked struct {
 
 // Parked lists one page of parked streams. Pass the next cursor as after to
 // continue. The last page has an empty one, and none has more than 1000
-// streams. SkipFailed goes on after the event.
+// streams. A page can be shorter than limit. SkipFailed goes on after the event.
 func (r *Reactor) Parked(ctx context.Context, after string, limit int) ([]Parked, string, error) {
-	page, err := r.app.cell.ListParked(ctx, v.ListParkedRequest_builder{Subscriber: r.name, After: after, Limit: uint32(min(max(0, limit), 1000))}.Build())
+	page, err := r.app.cell.ListParked(ctx, v.ListParkedRequest_builder{Subscriber: r.name, After: after, Limit: pageLimit(limit)}.Build())
 	if err != nil {
 		return nil, "", err
 	}

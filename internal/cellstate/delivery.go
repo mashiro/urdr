@@ -73,69 +73,14 @@ func (f Failure) message(generation uint64) *v.DeliveryFailure {
 	return m.Build()
 }
 
-// Skipped records an event that needs an explicit retry.
-type Skipped struct {
-	Position, Error string
-	RecordedAt      time.Time
-}
-
 // Failing is the key of the failure that stops this subscriber on a shard.
 func Failing(name string) string { return "failing/" + Component(name) }
-
-// SkipKey identifies one durable skip by its scoped position.
-func SkipKey(name, pos string) string { return "skipped/" + Component(name) + "/" + pos }
 
 // StepRoot groups the steps a reactor may need to recover on restart.
 func StepRoot(name string) string { return "step/" + Component(name) + "/" }
 
 // StepPrefix groups completed effects of one event.
 func StepPrefix(name, pos string) string { return StepRoot(name) + pos + "/" }
-
-// ListSkipped pages in shard and key order, resuming after an opaque position.
-func ListSkipped(ctx context.Context, c Storage, name, after string, limit int) ([]Skipped, string, error) {
-	if limit <= 0 {
-		limit = 100
-	}
-	j := 0
-	prefix := SkipKey(name, "")
-	if after != "" {
-		var err error
-		j, err = c.ShardOf(after)
-		if err != nil {
-			return nil, "", err
-		}
-		after = prefix + after
-	}
-	var out []Skipped
-	for ; j < c.Shards(); j++ {
-		for {
-			count := min(128, limit-len(out)+1)
-			entries, err := Scan(ctx, c, j, prefix, after, count)
-			if err != nil {
-				return nil, "", err
-			}
-			for _, e := range entries {
-				after = e.GetKey()
-				var sk SkipRecord
-				if err := Decode(e, &sk); err != nil {
-					return nil, "", err
-				}
-				if sk.Retried {
-					continue
-				}
-				if len(out) == limit {
-					return out, out[len(out)-1].Position, nil
-				}
-				out = append(out, sk.Skipped)
-			}
-			if len(entries) < count {
-				break
-			}
-		}
-		after = ""
-	}
-	return out, "", nil
-}
 
 // failureAt reads the failure at pos, or the first one of the current
 // generation when pos is empty. A named one can be older: it is listed until
@@ -277,88 +222,6 @@ func ForgetSteps(ctx context.Context, c Storage, name, pos string) error {
 			return nil
 		}
 	}
-}
-
-// SkipRecord keeps the skip visible to redelivery until both the original
-// grant and the manual retry have completed, in either order.
-type SkipRecord struct {
-	Skipped
-	Lease   time.Time
-	Retried bool
-}
-
-// Retry claims one skipped event across all workers and operator clients.
-// Only a worker at the subscriber's handler version may claim it.
-func Retry(ctx context.Context, c Storage, name string, version uint64, pos string, handler func(context.Context) error) error {
-	j, err := c.ShardOf(pos)
-	if err != nil {
-		return err
-	}
-	key := SkipKey(name, pos)
-	var sk SkipRecord
-	var n int64
-	renew := func() error {
-		sk.Lease = time.Now().UTC().Add(store.RequestClaim)
-		if err := ApplyAt(ctx, c, j, name, version, Put(key, sk, n)); err != nil {
-			return err
-		}
-		n++
-		return nil
-	}
-	for {
-		n, err = Get(ctx, c, j, key, &sk)
-		if err != nil {
-			return err
-		}
-		if n == 0 || sk.Retried {
-			return connect.NewError(connect.CodeNotFound, "event was not skipped").WithCause(store.ErrNotSkipped)
-		}
-		if time.Now().Before(sk.Lease) {
-			select {
-			case <-ctx.Done():
-				return ctx.Err()
-			case <-time.After(30 * time.Millisecond):
-			}
-			continue
-		}
-		if err = renew(); connect.CodeOf(err) != connect.CodeAborted {
-			break
-		}
-	}
-	if err != nil {
-		return err
-	}
-	err = withClaim(ctx, handler, renew)
-	sk.Lease = time.Time{}
-	sk.Retried = err == nil
-	finish, cancel := context.WithTimeout(context.WithoutCancel(ctx), store.RecordTimeout)
-	defer cancel()
-	if e := ApplyAt(finish, c, j, name, version, Put(key, sk, n)); e != nil {
-		return e
-	}
-	if err != nil {
-		return err
-	}
-	return ForgetSteps(ctx, c, name, pos)
-}
-
-// ForgetRetry removes a successful retry only after acknowledgement.
-func ForgetRetry(ctx context.Context, c Storage, name, pos string) error {
-	j, err := c.ShardOf(pos)
-	if err != nil {
-		return err
-	}
-	key := SkipKey(name, pos)
-	var sk SkipRecord
-	n, err := Get(ctx, c, j, key, &sk)
-	if err != nil || n == 0 || !sk.Retried {
-		return err
-	}
-	err = Apply(ctx, c, j, Delete(key, n))
-	if connect.CodeOf(err) == connect.CodeAborted {
-		return nil
-	}
-	return err
 }
 
 // StepPosition extracts the scoped event position from a recorded step.

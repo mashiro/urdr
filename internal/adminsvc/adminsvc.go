@@ -207,17 +207,16 @@ func (s *Service) ListSkippedEvents(ctx context.Context, req *urdrv1.ListSkipped
 	var out urdrv1.ListSkippedEventsResponse_builder
 	after := ""
 	for {
-		entries, next, err := cellstate.ListSkipped(ctx, s.cell, req.GetName(), after, 100)
+		page, err := s.cell.ListSkipped(ctx, urdrv1.ListSkippedRequest_builder{Subscriber: req.GetName(), After: after}.Build())
 		if err != nil {
 			return nil, err
 		}
-		for _, sk := range entries {
-			out.Events = append(out.Events, urdrv1.SkippedEvent_builder{Position: sk.Position, Error: sk.Error, RecordedAt: timestamppb.New(sk.RecordedAt)}.Build())
+		for _, sk := range page.GetEvents() {
+			out.Events = append(out.Events, urdrv1.SkippedEvent_builder{Position: sk.GetPosition(), Error: sk.GetError(), RecordedAt: timestamppb.New(time.UnixMicro(sk.GetRecordedMicros()))}.Build())
 		}
-		if next == "" {
+		if after = page.GetNext(); after == "" {
 			return out.Build(), nil
 		}
-		after = next
 	}
 }
 

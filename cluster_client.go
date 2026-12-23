@@ -939,11 +939,13 @@ func (r *Reactor) pull(ctx context.Context) error {
 		return err
 	}
 	for _, item := range progress.forget {
-		clean := cellstate.ForgetSteps
+		var err error
 		if item.skipped {
-			clean = cellstate.ForgetRetry
+			err = r.forgetRetry(ctx, item.position)
+		} else {
+			err = cellstate.ForgetSteps(ctx, c, r.name, item.position)
 		}
-		if err := clean(ctx, c, r.name, item.position); err != nil {
+		if err != nil {
 			return err
 		}
 	}

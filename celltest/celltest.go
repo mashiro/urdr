@@ -40,6 +40,7 @@ func Run(t *testing.T, open func(*testing.T) urdr.Cell) {
 			CheckRandomParking(t, c, seed, false)
 		}
 	})
+	t.Run("skipped", func(t *testing.T) { checkSkipped(t, open(t)) })
 	t.Run("start-by-pull", func(t *testing.T) { checkStartByPull(t, open(t)) })
 	t.Run("start-from-now", func(t *testing.T) { checkStartFromNow(t, open(t)) })
 	t.Run("start-from", func(t *testing.T) { checkStartFrom(t, open(t)) })

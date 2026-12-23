@@ -353,10 +353,6 @@ func cellRetryRecovery(t *testing.T, c urdr.Cell) {
 	ctx := t.Context()
 	const name = "recover"
 	first, second, third := appendCartEvent(t, c, 1), appendCartEvent(t, c, 2), appendCartEvent(t, c, 3)
-	j, err := c.ShardOf(first)
-	if err != nil {
-		t.Fatal(err)
-	}
 	restart := func() {
 		t.Helper()
 		a := urdr.New(c)
@@ -371,7 +367,7 @@ func cellRetryRecovery(t *testing.T, c urdr.Cell) {
 		t.Fatal(d, err)
 	}
 	for _, pos := range []string{first, second, third} {
-		if err := cellstate.Apply(ctx, c, j, cellstate.Put(cellstate.SkipKey(name, pos), cellstate.Skipped{Position: pos}, 0)); err != nil {
+		if _, err := c.SkipEvent(ctx, v.SkipEventRequest_builder{Subscriber: name, Position: pos}.Build()); err != nil {
 			t.Fatal(err)
 		}
 		if pos != second {
@@ -386,9 +382,9 @@ func cellRetryRecovery(t *testing.T, c urdr.Cell) {
 	}
 	restart()
 	for _, pos := range []string{first, second, third} {
-		n, err := cellstate.Get(ctx, c, j, cellstate.SkipKey(name, pos), nil)
-		if err != nil || (n == 0) != (pos == first) {
-			t.Errorf("skip %s version %d, want removed=%v: %v", pos, n, pos == first, err)
+		res, err := c.ReadSkipped(ctx, v.ReadSkippedRequest_builder{Subscriber: name, Position: pos}.Build())
+		if err != nil || res.HasEvent() != (pos != first) {
+			t.Errorf("skip %s: %v, want removed=%v: %v", pos, res, pos == first, err)
 		}
 	}
 }

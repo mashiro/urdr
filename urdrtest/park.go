@@ -168,3 +168,51 @@ func (c *Cluster) SkipFailure(ctx context.Context, r *v.SkipFailureRequest) (*v.
 	}
 	return cellstate.SkipFailure(ctx, c, r)
 }
+
+// SkipEvent gives up on an event of a grant.
+func (c *Cluster) SkipEvent(ctx context.Context, r *v.SkipEventRequest) (*v.SkipEventResponse, error) {
+	if err := checkSubscriber(ctx, r.GetSubscriber(), r.GetHandlerVersion()); err != nil {
+		return nil, err
+	}
+	return cellstate.SkipEvent(ctx, c, r)
+}
+
+// ListSkipped returns one page of skipped events.
+func (c *Cluster) ListSkipped(ctx context.Context, r *v.ListSkippedRequest) (*v.ListSkippedResponse, error) {
+	if err := checkSubscriber(ctx, r.GetSubscriber(), 0); err != nil {
+		return nil, err
+	}
+	return cellstate.ListSkipped(ctx, c, r)
+}
+
+// ReadSkipped looks up one skipped event.
+func (c *Cluster) ReadSkipped(ctx context.Context, r *v.ReadSkippedRequest) (*v.ReadSkippedResponse, error) {
+	if err := checkSubscriber(ctx, r.GetSubscriber(), 0); err != nil {
+		return nil, err
+	}
+	return cellstate.ReadSkipped(ctx, c, r)
+}
+
+// ClaimRetry claims a skipped event for a retry.
+func (c *Cluster) ClaimRetry(ctx context.Context, r *v.ClaimRetryRequest) (*v.ClaimRetryResponse, error) {
+	if err := checkSubscriber(ctx, r.GetSubscriber(), r.GetHandlerVersion()); err != nil {
+		return nil, err
+	}
+	return cellstate.ClaimRetry(ctx, c, r)
+}
+
+// FinishRetry ends a claimed retry.
+func (c *Cluster) FinishRetry(ctx context.Context, r *v.FinishRetryRequest) (*v.FinishRetryResponse, error) {
+	if err := checkSubscriber(ctx, r.GetSubscriber(), r.GetHandlerVersion()); err != nil {
+		return nil, err
+	}
+	return cellstate.FinishRetry(ctx, c, r)
+}
+
+// ForgetRetry removes an event whose retry succeeded.
+func (c *Cluster) ForgetRetry(ctx context.Context, r *v.ForgetRetryRequest) (*v.ForgetRetryResponse, error) {
+	if err := checkSubscriber(ctx, r.GetSubscriber(), 0); err != nil {
+		return nil, err
+	}
+	return cellstate.ForgetRetry(ctx, c, r)
+}

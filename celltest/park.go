@@ -14,7 +14,6 @@ import (
 
 	"github.com/mashiro/urdr"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
-	"github.com/mashiro/urdr/internal/cellstate"
 	"github.com/mashiro/urdr/store"
 )
 
@@ -650,11 +649,10 @@ func checkParkSkipped(t *testing.T, c urdr.Cell) {
 	p.add(b, 2)
 	once.Park = []*v.ParkedEvent{p.fails(b, 1)}
 	p.acked(p.granted(1, "b1 b2"), once)
-	record := cellstate.Skipped{Position: p.tokens[b][0], Error: "broken", RecordedAt: time.Now().UTC()}
-	if err := cellstate.Apply(t.Context(), p, 0, cellstate.Put(cellstate.SkipKey(p.sub, record.Position), record, 0)); err != nil {
+	if _, err := p.SkipEvent(t.Context(), v.SkipEventRequest_builder{Subscriber: p.sub, Position: p.tokens[b][0], Error: "broken"}.Build()); err != nil {
 		t.Fatal(err)
 	}
-	skip(record.Position)
+	skip(p.tokens[b][0])
 	p.acked(p.granted(1, "b1 b2"), v.AckRequest_builder{})
 	p.progress(0, 0)
 }
