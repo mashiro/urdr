@@ -29,8 +29,6 @@ type Progress struct {
 	TotalEvents uint64
 	Behind      uint64
 	Lag         time.Duration
-	// Skipped is how many events it gave up on.
-	Skipped int
 	// Parked is how many streams wait for a failed event of theirs to be
 	// retried (WithMaxParked). Their events count in Behind and Lag.
 	Parked int
@@ -71,7 +69,7 @@ func (a *App) cellProgress(ctx context.Context) ([]adminsvc.Progress, error) {
 	}
 	out := make([]adminsvc.Progress, len(ps))
 	for i, p := range ps {
-		out[i] = adminsvc.Progress{Source: p.Source, Name: p.Name, TotalEvents: p.TotalEvents, Behind: p.Behind, Lag: p.Lag, Paused: p.Paused, Skipped: p.Skipped, Parked: p.Parked, HandlerVersion: p.HandlerVersion}
+		out[i] = adminsvc.Progress{Source: p.Source, Name: p.Name, TotalEvents: p.TotalEvents, Behind: p.Behind, Lag: p.Lag, Paused: p.Paused, Parked: p.Parked, HandlerVersion: p.HandlerVersion}
 		if p.Stopped {
 			out[i].Halt(p.Err)
 		}
@@ -88,7 +86,6 @@ func progresses(ps []adminsvc.Progress) []Progress {
 			TotalEvents:    p.TotalEvents,
 			Behind:         p.Behind,
 			Lag:            p.Lag,
-			Skipped:        p.Skipped,
 			Parked:         p.Parked,
 			Paused:         p.Paused,
 			HandlerVersion: p.HandlerVersion,
@@ -132,8 +129,6 @@ func (a *App) observeStatus(meter metric.Meter) {
 		metric.WithDescription("How long ago the oldest unread event was stored."))
 	stopped, _ := meter.Int64ObservableGauge("urdr.stopped",
 		metric.WithDescription("1 when a reactor is failing in this process."))
-	skipped, _ := meter.Int64ObservableGauge("urdr.skipped",
-		metric.WithDescription("Events a reactor gave up on."))
 	parked, _ := meter.Int64ObservableGauge("urdr.parked",
 		metric.WithDescription("Streams that wait for a failed event of theirs."))
 	paused, _ := meter.Int64ObservableGauge("urdr.paused",
@@ -171,7 +166,6 @@ func (a *App) observeStatus(meter metric.Meter) {
 					s = 1
 				}
 				o.ObserveInt64(stopped, s, attrs)
-				o.ObserveInt64(skipped, int64(p.Skipped), attrs)
 				o.ObserveInt64(parked, int64(p.Parked), attrs)
 				if kind == "reactor" {
 					var is int64
@@ -184,5 +178,5 @@ func (a *App) observeStatus(meter metric.Meter) {
 		}
 		report("reactor", progresses(ps))
 		return nil
-	}, behind, lag, stopped, skipped, parked, paused, overdue)
+	}, behind, lag, stopped, parked, paused, overdue)
 }

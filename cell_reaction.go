@@ -106,6 +106,8 @@ type cellBatch struct {
 	park    []*v.ParkedEvent
 	blocked *v.ParkedEvent
 	errs    []eventErr
+	// skips counts the events that a handler or WithGiveUpAfter skipped.
+	skips int
 }
 
 // cellProgress is the outcome of a grant. An empty through acknowledges all of
@@ -116,6 +118,8 @@ type cellProgress struct {
 	park    []*v.ParkedEvent
 	blocked *v.ParkedEvent
 	errs    []eventErr
+	// skips counts the skipped events among the acknowledged ones.
+	skips int
 }
 
 // eventErr is an event whose handler failed.
@@ -147,18 +151,10 @@ func (r *Reactor) deliverCell(ctx context.Context, records []store.Record, deliv
 	if err != nil {
 		return cellProgress{}, err
 	}
-	done := cellProgress{forget: b.forget, park: b.park, blocked: b.blocked, errs: b.errs}
+	done := cellProgress{forget: b.forget, park: b.park, blocked: b.blocked, errs: b.errs, skips: b.skips}
 	at := func(pos string) int {
 		return slices.IndexFunc(records, func(rec store.Record) bool { return rec.Position() == pos })
 	}
-	// A parked stream comes back with the events after the failed one, and
-	// with their skips.
-	done.forget = slices.DeleteFunc(done.forget, func(pos string) bool {
-		return slices.ContainsFunc(b.park, func(p *v.ParkedEvent) bool {
-			i, failed := at(pos), at(p.GetPosition())
-			return i > failed && records[i].Stream == records[failed].Stream
-		})
-	})
 	if n < len(active) {
 		// Include the skipped events before the next one.
 		for _, rec := range records {
@@ -169,10 +165,15 @@ func (r *Reactor) deliverCell(ctx context.Context, records []store.Record, deliv
 		}
 		done.forget = slices.DeleteFunc(done.forget, func(pos string) bool { return at(pos) > at(done.through) })
 	}
+	for _, i := range delivery.GetSkipped() {
+		if n == len(active) || int(i) <= at(done.through) {
+			done.skips++
+		}
+	}
 	return done, nil
 }
 
-// active leaves out the events that were skipped before.
+// active leaves out the events that SkipFailure gave up on.
 func (b *cellBatch) active(delivery *v.PullDeliveryResponse) ([]store.Record, error) {
 	skipped := delivery.GetSkipped()
 	if len(skipped) == 0 {
@@ -251,11 +252,9 @@ func (b *cellBatch) run(ctx context.Context, records []store.Record) (int, error
 			continue
 		}
 		if c.skipped != "" {
-			if _, err := b.skip(ctx, rec, c.skipped, ""); err != nil {
-				c.keep(ctx)
-				return i, err
-			}
-		} else if c.stepped() {
+			b.skips++
+		}
+		if c.stepped() {
 			b.forget = append(b.forget, rec.Position())
 		}
 	}
@@ -267,13 +266,20 @@ func (b *cellBatch) run(ctx context.Context, records []store.Record) (int, error
 func (b *cellBatch) failed(ctx context.Context, rec store.Record, cause error) (blocked bool, err error) {
 	pos := rec.Position()
 	if errors.As(cause, new(skipError)) {
-		_, err := b.skip(ctx, rec, cause.Error(), "")
-		return false, err
+		slog.ErrorContext(ctx, "urdr: a reaction gave up on an event", "reactor", b.r.name, "position", pos, "err", cause)
+		b.skips++
+		return false, nil
 	}
 	if d := b.r.giveUpAfter; d > 0 && b.failure.GetPosition() == pos && time.Since(time.UnixMicro(b.failure.GetSinceMicros())) >= d {
-		skipped, err := b.skip(ctx, rec, cause.Error(), giveUpActor)
-		if skipped || err != nil {
+		gone, err := b.giveUp(ctx, rec)
+		if err != nil {
 			return false, err
+		}
+		if gone {
+			slog.ErrorContext(ctx, "urdr: gave up on an event that keeps failing", "reactor", b.r.name, "position", pos, "after", d, "err", cause)
+			b.forget = append(b.forget, pos)
+			b.skips++
+			return false, nil
 		}
 	}
 	b.errs = append(b.errs, eventErr{rec, cause})
@@ -296,22 +302,14 @@ func errorText(text string) string {
 	return strings.ToValidUTF8(text, "")
 }
 
-// skip gives up on an event. With an actor it is urdr that gives up, and it
-// does not after a pause. It reports whether the event is skipped.
-func (b *cellBatch) skip(ctx context.Context, rec store.Record, message, actor string) (bool, error) {
-	pos := rec.Position()
-	req := v.SkipEventRequest_builder{Subscriber: b.r.name, Position: pos, Error: errorText(message), HandlerVersion: b.r.version, Actor: actor}
-	if actor != "" {
-		req.Generation = &b.generation
+// giveUp skips the event a grant retries, for WithGiveUpAfter. It reports false
+// when a pause or an operator came first. The event then fails like any other.
+func (b *cellBatch) giveUp(ctx context.Context, rec store.Record) (bool, error) {
+	_, err := b.r.app.cell.SkipFailure(ctx, v.SkipFailureRequest_builder{Subscriber: b.r.name, Position: rec.Position(), Actor: giveUpActor, Generation: &b.generation}.Build())
+	if code := connect.CodeOf(err); code == connect.CodeAborted || code == connect.CodeFailedPrecondition {
+		return false, nil
 	}
-	if _, err := b.r.app.cell.SkipEvent(ctx, req.Build()); err != nil {
-		if actor != "" && connect.CodeOf(err) == connect.CodeAborted {
-			return false, nil
-		}
-		return false, err
-	}
-	b.forget = append(b.forget, pos)
-	return true, nil
+	return err == nil, err
 }
 
 func (r *Reactor) skipCell(ctx context.Context, pos string) error {

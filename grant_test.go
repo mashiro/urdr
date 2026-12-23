@@ -11,7 +11,7 @@ import (
 )
 
 // grantControl exercises both serialization orders. A grant won before a
-// pause can be acknowledged. A retry must use the new generation and skips.
+// pause can be acknowledged. A retry must use the new generation and skip.
 func grantControl(t *testing.T, c urdr.Cell) {
 	ctx := t.Context()
 	out, err := c.CommitDecision(ctx, v.CommitDecisionRequest_builder{StreamType: "cart", StreamId: "one", Command: "add", CommandId: "k", Events: []*v.DecidedEvent{v.DecidedEvent_builder{EventCase: "added", Data: []byte{1}}.Build()}}.Build())
@@ -126,17 +126,8 @@ func grantControl(t *testing.T, c urdr.Cell) {
 		} else if len(d.GetSkipped()) != 1 || d.GetSkipped()[0] != 0 {
 			t.Fatal("missing manual skip", d)
 		}
-		checkCount := func(want int) {
-			t.Helper()
-			ps, err := c.SubscriberProgress(ctx, []string{sub})
-			if err != nil || len(ps) != 1 || ps[0].Skipped != want {
-				t.Fatalf("progress %v, %v, want %d", ps, err, want)
-			}
-		}
-		checkCount(1)
 		if _, err := c.Ack(ctx, v.AckRequest_builder{Subscriber: sub, GrantId: d.GetGrant().GetGrantId()}.Build()); err != nil {
 			t.Fatal(err)
 		}
-		checkCount(1)
 	}
 }

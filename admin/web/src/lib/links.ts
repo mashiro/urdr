@@ -13,7 +13,6 @@ export const links = {
 	map: () => resolve('/map'),
 	reactors: () => resolve('/reactors'),
 	reactor: (name: string) => resolve('/reactors/[name]', { name: encodeURIComponent(name) }),
-	skipped: (name?: string) => resolve('/skipped') + query({ name }),
 	streams: (type?: string, id?: string, oldest?: boolean) =>
 		resolve('/streams') + query({ type, id, order: oldest ? 'oldest' : undefined }),
 	// streamList is the list of a type's streams whose ids begin with prefix.

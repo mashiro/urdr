@@ -7,34 +7,18 @@ import (
 )
 
 // delivery uses the same conflict-read lane that issued the grant. An
-// operator who changes a skip, failure or epoch must write this lane too. A
-// grant that retries a parked stream passes its entry.
+// operator who changes a failure or epoch must write this lane too. A grant
+// that retries a parked stream passes its entry.
 func (g *gateway) delivery(tx fdb.Transaction, j int, name string, l lane, p *v.PullResponse, parked *v.StateEntry) (*v.PullDeliveryResponse, error) {
 	failure := parked
-	var keys []string
 	if parked == nil && l.Failed {
-		keys = append(keys, cellstate.Failing(name))
-	}
-	if l.Skips > 0 {
-		for _, rec := range p.GetRecords() {
-			keys = append(keys, cellstate.SkipKey(name, rec.GetPosition()))
+		entries, err := g.readState(tx, j, []string{cellstate.Failing(name)})
+		if err != nil {
+			return nil, err
 		}
+		failure = entries[0]
 	}
-	if len(keys) == 0 {
-		return cellstate.Delivery(p, l.Epoch, failure, nil)
-	}
-	entries, err := g.readState(tx, j, keys)
-	if err != nil {
-		return nil, err
-	}
-	if parked == nil && l.Failed {
-		failure, entries = entries[0], entries[1:]
-	}
-	skipped := map[string]bool{}
-	for _, e := range entries {
-		skipped[e.GetKey()] = e.GetVersion() != 0
-	}
-	return cellstate.Delivery(p, l.Epoch, failure, func(pos string) bool { return skipped[cellstate.SkipKey(name, pos)] })
+	return cellstate.Delivery(p, l.Epoch, failure)
 }
 
 // indexDelivery updates the summary in the same transaction as the state
@@ -58,8 +42,7 @@ func (g *gateway) indexDelivery(tx fdb.Transaction, j int, current, next map[str
 			l.Unstarted = true
 		}
 		l.Lane = delta.Apply(l.Lane)
-		l.Skips += delta.Skips
-		if l.Skips < 0 || l.Parked < 0 {
+		if l.Parked < 0 {
 			return gap()
 		}
 		tx.Set(key, encode(l))

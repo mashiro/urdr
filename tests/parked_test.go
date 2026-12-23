@@ -277,26 +277,3 @@ func TestDeletingAParkedStream(t *testing.T) {
 		t.Error("the deleted stream stays parked")
 	}
 }
-
-// The second event is skipped while its stream waits for the first. It stays
-// skipped until the parked stream has passed it.
-func TestAParkedStreamKeepsTheSkipsOfLaterEvents(t *testing.T) {
-	t.Parallel()
-	f := newSingleShardFixture(t)
-	m := newMoodyReactor("bad")
-	mail := urdr.NewReactor(f.app, "mail", urdr.WithMaxBackoff(5*time.Millisecond))
-	urdr.React(mail, f.accounts, m.react)
-	f.migrate(t)
-	depositTo(t, f, "bad", 1)
-	pos := depositTo(t, f, "bad", 2)
-	if _, err := f.cell.SkipEvent(t.Context(), urdrv1.SkipEventRequest_builder{Subscriber: "mail", Position: pos}.Build()); err != nil {
-		t.Fatal(err)
-	}
-	run(t, f.app)
-	eventually(t, "the first event is retried", func() bool { return m.tried("bad") >= 3 })
-	m.mend("bad")
-	urdrtest.Settle(t, f.app)
-	if got := m.got("bad"); got != "[1]" {
-		t.Errorf("reactions = %s, want the first event only", got)
-	}
-}

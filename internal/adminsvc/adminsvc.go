@@ -151,7 +151,6 @@ func progressMessages(ps []Progress) []*urdrv1.Progress {
 			TotalEvents:    p.TotalEvents,
 			Behind:         p.Behind,
 			Lag:            durationpb.New(p.Lag),
-			Skipped:        uint32(p.Skipped),
 			Parked:         uint32(p.Parked),
 			Error:          f.Error,
 			Stopped:        f.Stopped,
@@ -197,27 +196,6 @@ func (s *Service) SetReactorHandlerVersion(ctx context.Context, req *urdrv1.SetR
 		return nil, err
 	}
 	return &urdrv1.SetReactorHandlerVersionResponse{}, s.app.SetHandlerVersion(ctx, req.GetName(), req.GetHandlerVersion())
-}
-
-// ListSkippedEvents implements urdrv1connect.AdminServiceHandler.
-func (s *Service) ListSkippedEvents(ctx context.Context, req *urdrv1.ListSkippedEventsRequest) (*urdrv1.ListSkippedEventsResponse, error) {
-	if err := s.reactor(ctx, req.GetName()); err != nil {
-		return nil, err
-	}
-	var out urdrv1.ListSkippedEventsResponse_builder
-	after := ""
-	for {
-		page, err := s.cell.ListSkipped(ctx, urdrv1.ListSkippedRequest_builder{Subscriber: req.GetName(), After: after}.Build())
-		if err != nil {
-			return nil, err
-		}
-		for _, sk := range page.GetEvents() {
-			out.Events = append(out.Events, urdrv1.SkippedEvent_builder{Position: sk.GetPosition(), Error: sk.GetError(), RecordedAt: timestamppb.New(time.UnixMicro(sk.GetRecordedMicros()))}.Build())
-		}
-		if after = page.GetNext(); after == "" {
-			return out.Build(), nil
-		}
-	}
 }
 
 // ListParkedStreams implements urdrv1connect.AdminServiceHandler.
@@ -362,6 +340,7 @@ func requestMessage(r cellstate.Request) *urdrv1.Request {
 		Kind:           requestKinds[r.Kind],
 		Name:           r.Name,
 		Position:       r.Position,
+		Error:          r.Error,
 		Actor:          r.Actor,
 		RequestedAt:    timestamppb.New(r.RequestedAt),
 		HandlerVersion: r.HandlerVersion,
@@ -564,7 +543,6 @@ type Progress struct {
 	TotalEvents    uint64
 	Behind         uint64
 	Lag            time.Duration
-	Skipped        int
 	Parked         int
 	Failure        store.Failure
 	Failing        string

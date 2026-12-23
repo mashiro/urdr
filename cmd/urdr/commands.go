@@ -26,7 +26,7 @@ func (c *cli) status(ctx context.Context, _ *ucli.Command) error {
 	if c.json {
 		return c.printJSON(res, protojson.MarshalOptions{})
 	}
-	w := c.table("KIND", "NAME", "EVENTS", "BEHIND", "LAG", "PARKED", "SKIPPED", "VERSION", "STATE", "FAILING", "ERROR")
+	w := c.table("KIND", "NAME", "EVENTS", "BEHIND", "LAG", "PARKED", "VERSION", "STATE", "FAILING", "ERROR")
 	for _, p := range res.GetReactors() {
 		state := "-"
 		switch {
@@ -38,7 +38,7 @@ func (c *cli) status(ctx context.Context, _ *ucli.Command) error {
 			state = "retrying"
 		}
 		row(w, "reactor", p.GetName(), p.GetTotalEvents(), p.GetBehind(),
-			p.GetLag().AsDuration().Round(time.Millisecond), p.GetParked(), p.GetSkipped(), p.GetHandlerVersion(), state, p.GetFailing(), p.GetError())
+			p.GetLag().AsDuration().Round(time.Millisecond), p.GetParked(), p.GetHandlerVersion(), state, p.GetFailing(), p.GetError())
 	}
 	if err := w.Flush(); err != nil {
 		return err
@@ -72,21 +72,6 @@ func (c *cli) skip(ctx context.Context, cmd *ucli.Command) error {
 		Position: cmd.String("event"),
 	}.Build())
 	return err
-}
-
-func (c *cli) skipped(ctx context.Context, cmd *ucli.Command) error {
-	res, err := c.admin().ListSkippedEvents(ctx, urdrv1.ListSkippedEventsRequest_builder{Name: cmd.StringArg("name")}.Build())
-	if err != nil {
-		return err
-	}
-	if c.json {
-		return c.printJSON(res, protojson.MarshalOptions{})
-	}
-	w := c.table("POSITION", "RECORDED_AT", "ERROR")
-	for _, e := range res.GetEvents() {
-		row(w, e.GetPosition(), e.GetRecordedAt().AsTime().Format(time.RFC3339Nano), e.GetError())
-	}
-	return w.Flush()
 }
 
 func (c *cli) parked(ctx context.Context, cmd *ucli.Command) error {
@@ -251,14 +236,14 @@ func (c *cli) requests(ctx context.Context, cmd *ucli.Command) error {
 	if c.json {
 		return c.printJSON(res, protojson.MarshalOptions{})
 	}
-	w := c.table("ID", "KIND", "NAME", "POSITION", "HANDLER_VERSION", "ACTOR", "REQUESTED_AT")
+	w := c.table("ID", "KIND", "NAME", "POSITION", "HANDLER_VERSION", "ACTOR", "REQUESTED_AT", "ERROR")
 	for _, r := range res.GetRequests() {
 		kind := strings.ToLower(strings.TrimPrefix(r.GetKind().String(), "REQUEST_KIND_"))
 		version := ""
 		if r.GetKind() == urdrv1.RequestKind_REQUEST_KIND_HANDLER_VERSION {
 			version = fmt.Sprint(r.GetHandlerVersion())
 		}
-		row(w, r.GetId(), kind, r.GetName(), r.GetPosition(), version, r.GetActor(), timeText(r.GetRequestedAt()))
+		row(w, r.GetId(), kind, r.GetName(), r.GetPosition(), version, r.GetActor(), timeText(r.GetRequestedAt()), r.GetError())
 	}
 	return w.Flush()
 }

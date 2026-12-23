@@ -70,8 +70,9 @@ func WithWorkers(n int) ReactorOption {
 }
 
 // WithGiveUpAfter makes the reactor give up on an event after failing for d
-// (Skipped lists it). Without it, the reactor retries the event until it
-// succeeds or is skipped, and the later events of its stream wait.
+// and records that with the last error, as SkipFailed does. Without it, the
+// reactor retries the event until it succeeds or is skipped, and the later
+// events of its stream wait.
 func WithGiveUpAfter(d time.Duration) ReactorOption {
 	if d <= 0 {
 		panic(fmt.Sprintf("urdr: WithGiveUpAfter(%v): give up after a positive duration", d))
@@ -407,9 +408,12 @@ func returnsFor[E, V proto.Message](get func(E) V, e E) (returns, ok bool) {
 	return get(e).ProtoReflect().IsValid(), true
 }
 
-// Skip marks a reaction error as final: the reactor gives up on the event, with
-// err as the reason, and goes on after it. No reactor of that name handles the
-// event again.
+// Skip marks a reaction error as final: the reactor logs err and goes on after
+// the event as if it had succeeded, without a record of it in the database. A
+// handler that has to find the event later stores that itself. As after a
+// success, the event is handled again if the process stops, or loses its grant,
+// before the reactor's progress is stored, or if another handler of the event
+// fails.
 func Skip(err error) error {
 	return skipError{err}
 }
@@ -418,21 +422,6 @@ type skipError struct{ err error }
 
 func (e skipError) Error() string { return e.err.Error() }
 func (e skipError) Unwrap() error { return e.err }
-
-// Skipped lists one page of skipped events. Pass the next position as
-// after to continue. The last page has an empty next position, and none has
-// more than 1000 events. A page can be shorter than limit.
-func (r *Reactor) Skipped(ctx context.Context, after string, limit int) ([]Skipped, string, error) {
-	page, err := r.app.cell.ListSkipped(ctx, v.ListSkippedRequest_builder{Subscriber: r.name, After: after, Limit: pageLimit(limit)}.Build())
-	if err != nil {
-		return nil, "", err
-	}
-	out := make([]Skipped, len(page.GetEvents()))
-	for i, sk := range page.GetEvents() {
-		out[i] = Skipped{Position: sk.GetPosition(), Error: sk.GetError(), RecordedAt: micros(sk.GetRecordedMicros())}
-	}
-	return out, page.GetNext(), nil
-}
 
 // pageLimit bounds the size of a page. Zero uses the default of the Cell.
 func pageLimit(limit int) uint32 { return uint32(min(max(0, limit), 1000)) }

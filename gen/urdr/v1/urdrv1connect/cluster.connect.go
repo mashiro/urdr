@@ -75,12 +75,6 @@ const (
 	// CellSubscribersServiceSkipFailureProcedure is the procedure name of the CellSubscribersService's
 	// SkipFailure RPC.
 	CellSubscribersServiceSkipFailureProcedure = "/urdr.v1.CellSubscribersService/SkipFailure"
-	// CellSubscribersServiceSkipEventProcedure is the procedure name of the CellSubscribersService's
-	// SkipEvent RPC.
-	CellSubscribersServiceSkipEventProcedure = "/urdr.v1.CellSubscribersService/SkipEvent"
-	// CellSubscribersServiceListSkippedProcedure is the procedure name of the CellSubscribersService's
-	// ListSkipped RPC.
-	CellSubscribersServiceListSkippedProcedure = "/urdr.v1.CellSubscribersService/ListSkipped"
 	// CellInspectServiceReadEventProcedure is the procedure name of the CellInspectService's ReadEvent
 	// RPC.
 	CellInspectServiceReadEventProcedure = "/urdr.v1.CellInspectService/ReadEvent"
@@ -507,20 +501,6 @@ var (
 			Procedure:  CellSubscribersServiceSkipFailureProcedure,
 		}
 	})
-	cellSubscribersServiceSkipEventSpec = sync.OnceValue(func() connect.Spec {
-		return connect.Spec{
-			StreamType: connect.StreamTypeUnary,
-			Schema:     v1.File_urdr_v1_cluster_proto.Services().ByName("CellSubscribersService").Methods().ByName("SkipEvent"),
-			Procedure:  CellSubscribersServiceSkipEventProcedure,
-		}
-	})
-	cellSubscribersServiceListSkippedSpec = sync.OnceValue(func() connect.Spec {
-		return connect.Spec{
-			StreamType: connect.StreamTypeUnary,
-			Schema:     v1.File_urdr_v1_cluster_proto.Services().ByName("CellSubscribersService").Methods().ByName("ListSkipped"),
-			Procedure:  CellSubscribersServiceListSkippedProcedure,
-		}
-	})
 )
 
 // CellSubscribersServiceClient is a client for the urdr.v1.CellSubscribersService service.
@@ -536,19 +516,14 @@ type CellSubscribersServiceClient interface {
 	ReadFailure(context.Context, *v1.ReadFailureRequest) (*v1.ReadFailureResponse, error)
 	// ListParked pages through the parked streams of every shard.
 	ListParked(context.Context, *v1.ListParkedRequest) (*v1.ListParkedResponse, error)
-	// SkipFailure gives up on a failed event. In one transaction it adds the
-	// event to the skipped ones, records the request and makes the shard or the
-	// parked stream due. It also succeeds, without another record, when the
-	// event is skipped by someone else at the same time. FailedPrecondition when
-	// the subscriber is paused or does not fail on the event.
+	// SkipFailure gives up on a failed event, for an operator or for a worker
+	// that has retried it long enough. In one transaction it marks the event,
+	// records the request and makes the shard or the parked stream due. The next
+	// grant that holds the event lists it as skipped. The call also succeeds,
+	// without another record, when someone else skips the event at the same
+	// time. FailedPrecondition when the subscriber is paused or does not fail on
+	// the event.
 	SkipFailure(context.Context, *v1.SkipFailureRequest) (*v1.SkipFailureResponse, error)
-	// SkipEvent gives up on an event for the worker that handles it. The worker
-	// must hold the grant, which the call does not check. It also succeeds, and
-	// changes nothing, when the event is skipped already, unless the subscriber
-	// is at another handler version.
-	SkipEvent(context.Context, *v1.SkipEventRequest) (*v1.SkipEventResponse, error)
-	// ListSkipped pages through the skipped events of every shard.
-	ListSkipped(context.Context, *v1.ListSkippedRequest) (*v1.ListSkippedResponse, error)
 }
 
 // NewCellSubscribersServiceClient constructs a client for the urdr.v1.CellSubscribersService
@@ -570,19 +545,14 @@ type CellSubscribersServiceHandler interface {
 	ReadFailure(context.Context, *v1.ReadFailureRequest) (*v1.ReadFailureResponse, error)
 	// ListParked pages through the parked streams of every shard.
 	ListParked(context.Context, *v1.ListParkedRequest) (*v1.ListParkedResponse, error)
-	// SkipFailure gives up on a failed event. In one transaction it adds the
-	// event to the skipped ones, records the request and makes the shard or the
-	// parked stream due. It also succeeds, without another record, when the
-	// event is skipped by someone else at the same time. FailedPrecondition when
-	// the subscriber is paused or does not fail on the event.
+	// SkipFailure gives up on a failed event, for an operator or for a worker
+	// that has retried it long enough. In one transaction it marks the event,
+	// records the request and makes the shard or the parked stream due. The next
+	// grant that holds the event lists it as skipped. The call also succeeds,
+	// without another record, when someone else skips the event at the same
+	// time. FailedPrecondition when the subscriber is paused or does not fail on
+	// the event.
 	SkipFailure(context.Context, *v1.SkipFailureRequest) (*v1.SkipFailureResponse, error)
-	// SkipEvent gives up on an event for the worker that handles it. The worker
-	// must hold the grant, which the call does not check. It also succeeds, and
-	// changes nothing, when the event is skipped already, unless the subscriber
-	// is at another handler version.
-	SkipEvent(context.Context, *v1.SkipEventRequest) (*v1.SkipEventResponse, error)
-	// ListSkipped pages through the skipped events of every shard.
-	ListSkipped(context.Context, *v1.ListSkippedRequest) (*v1.ListSkippedResponse, error)
 }
 
 // RegisterCellSubscribersServiceHandler registers svc as the urdr.v1.CellSubscribersService
@@ -597,8 +567,6 @@ func RegisterCellSubscribersServiceHandler(server *connect.Server, svc CellSubsc
 		connect.Method{Spec: cellSubscribersServiceReadFailureSpec(), Handler: adapter.readFailure},
 		connect.Method{Spec: cellSubscribersServiceListParkedSpec(), Handler: adapter.listParked},
 		connect.Method{Spec: cellSubscribersServiceSkipFailureSpec(), Handler: adapter.skipFailure},
-		connect.Method{Spec: cellSubscribersServiceSkipEventSpec(), Handler: adapter.skipEvent},
-		connect.Method{Spec: cellSubscribersServiceListSkippedSpec(), Handler: adapter.listSkipped},
 	)
 }
 
@@ -631,14 +599,6 @@ func (UnimplementedCellSubscribersServiceHandler) ListParked(context.Context, *v
 
 func (UnimplementedCellSubscribersServiceHandler) SkipFailure(context.Context, *v1.SkipFailureRequest) (*v1.SkipFailureResponse, error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.CellSubscribersService.SkipFailure is not implemented")
-}
-
-func (UnimplementedCellSubscribersServiceHandler) SkipEvent(context.Context, *v1.SkipEventRequest) (*v1.SkipEventResponse, error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.CellSubscribersService.SkipEvent is not implemented")
-}
-
-func (UnimplementedCellSubscribersServiceHandler) ListSkipped(context.Context, *v1.ListSkippedRequest) (*v1.ListSkippedResponse, error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.CellSubscribersService.ListSkipped is not implemented")
 }
 
 type cellSubscribersServiceClient struct {
@@ -696,22 +656,6 @@ func (c *cellSubscribersServiceClient) ListParked(ctx context.Context, req *v1.L
 func (c *cellSubscribersServiceClient) SkipFailure(ctx context.Context, req *v1.SkipFailureRequest) (*v1.SkipFailureResponse, error) {
 	var res v1.SkipFailureResponse
 	if err := c.client.CallUnary(ctx, cellSubscribersServiceSkipFailureSpec(), req, &res); err != nil {
-		return nil, err
-	}
-	return &res, nil
-}
-
-func (c *cellSubscribersServiceClient) SkipEvent(ctx context.Context, req *v1.SkipEventRequest) (*v1.SkipEventResponse, error) {
-	var res v1.SkipEventResponse
-	if err := c.client.CallUnary(ctx, cellSubscribersServiceSkipEventSpec(), req, &res); err != nil {
-		return nil, err
-	}
-	return &res, nil
-}
-
-func (c *cellSubscribersServiceClient) ListSkipped(ctx context.Context, req *v1.ListSkippedRequest) (*v1.ListSkippedResponse, error) {
-	var res v1.ListSkippedResponse
-	if err := c.client.CallUnary(ctx, cellSubscribersServiceListSkippedSpec(), req, &res); err != nil {
 		return nil, err
 	}
 	return &res, nil
@@ -797,30 +741,6 @@ func (h cellSubscribersServiceHandler) skipFailure(ctx context.Context, _ connec
 		return err
 	}
 	res, err := h.svc.SkipFailure(ctx, &req)
-	if err != nil {
-		return err
-	}
-	return stream.Send(res)
-}
-
-func (h cellSubscribersServiceHandler) skipEvent(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
-	var req v1.SkipEventRequest
-	if err := stream.Receive(&req); err != nil {
-		return err
-	}
-	res, err := h.svc.SkipEvent(ctx, &req)
-	if err != nil {
-		return err
-	}
-	return stream.Send(res)
-}
-
-func (h cellSubscribersServiceHandler) listSkipped(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
-	var req v1.ListSkippedRequest
-	if err := stream.Receive(&req); err != nil {
-		return err
-	}
-	res, err := h.svc.ListSkipped(ctx, &req)
 	if err != nil {
 		return err
 	}

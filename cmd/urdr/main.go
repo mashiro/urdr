@@ -1,10 +1,9 @@
 // Command urdr operates a running urdr application through its
 // AdminService (urdr.AdminServer): it shows how far the background
 // reactors are, pauses and resumes reactors, skips the events reactors fail
-// on, lists skipped events and what operators did, lists and cancels
-// scheduled commands, reads streams, events and a stream's state, and
-// watches the events appended, which the service decodes. urdr proto writes the protos an
-// application imports, so that its buf workspace needs no Buf Schema
+// on, lists what operators did, lists and cancels scheduled commands, reads
+// streams, events and a stream's state, and watches the events appended, which
+// the service decodes. urdr proto writes the protos an application imports, so that its buf workspace needs no Buf Schema
 // Registry, and urdr new starts an application.
 // An application serves AdminService with
 // admin.Serve, for the commands to reach with --addr.
@@ -20,7 +19,6 @@
 //	resume <name>                   resumes a paused reactor
 //	skip <name>                     gives up on the event a reactor fails on (at --event, if given), and goes on after it
 //	parked <name>                   lists the streams that wait for a failed event of theirs
-//	skipped <name>                  lists the events a reactor gave up on
 //	requests [name]                 lists what operators did (pauses, resumes, skips...), newest first, before --before (an id), at most --limit
 //	scheduled [command]             lists the commands scheduled to run later (of the command message's full name, if given), the soonest first, at most --limit
 //	unschedule <key>                deletes a scheduled command, by the key scheduled lists, so that it never runs
@@ -35,7 +33,7 @@
 //
 //	--addr url                  the admin server's address; $URDR_ADDR, or http://localhost:9090
 //	--header, -H 'Name: value'  a request header, e.g. credentials for the admin server's interceptor; repeatable; Host sets the host
-//	--json                      prints what status, parked, skipped, requests, scheduled, read, event and state show as JSON, and watch's events as JSON lines
+//	--json                      prints what status, parked, requests, scheduled, read, event and state show as JSON, and watch's events as JSON lines
 //	--timeout d                 gives up on the command after d (1m by default; 0 never); watch runs until interrupted
 //
 // "urdr help" and "urdr <command> --help" show the usage.
@@ -110,7 +108,7 @@ func (c *cli) command() *ucli.Command {
 				Usage: "the admin server's `url` (or host:port)"},
 			&ucli.StringSliceFlag{Name: "header", Aliases: []string{"H"}, Validator: validHeaders,
 				Usage: "a request header, e.g. credentials, as `'Name: value'`; repeatable; Host sets the request's host"},
-			&ucli.BoolFlag{Name: "json", Destination: &c.json, Usage: "print what status, parked, skipped, requests, scheduled, read, event and state show as JSON, and watch's events as JSON lines"},
+			&ucli.BoolFlag{Name: "json", Destination: &c.json, Usage: "print what status, parked, requests, scheduled, read, event and state show as JSON, and watch's events as JSON lines"},
 			&ucli.DurationFlag{Name: "timeout", Value: time.Minute, Destination: &c.timeout,
 				Usage: "give up on the command after this `duration`; 0 (or less) never; watch runs until interrupted"},
 		},
@@ -129,7 +127,6 @@ func (c *cli) command() *ucli.Command {
 				},
 			},
 			{Name: "parked", Usage: "lists the streams that wait for a failed event of theirs", Arguments: args("name"), Action: c.parked},
-			{Name: "skipped", Usage: "lists the events a reactor gave up on", Arguments: args("name"), Action: c.skipped},
 			{
 				Name: "requests", Usage: "lists what operators did (pauses, resumes, skips...), newest first", Action: c.requests,
 				Arguments: []ucli.Argument{&ucli.StringArg{Name: "name"}},

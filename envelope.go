@@ -55,10 +55,3 @@ func awaitFollower(ctx context.Context, app *App, name, token string) error {
 
 	return await(ctx, app.cell, name, token)
 }
-
-// Skipped is an event a reactor gave up on.
-type Skipped struct {
-	Position   string
-	Error      string
-	RecordedAt time.Time
-}

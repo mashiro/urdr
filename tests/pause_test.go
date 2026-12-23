@@ -372,13 +372,9 @@ func resumeGiveUp(t *testing.T, f *fixture) {
 	urdr.React(clock, f.accounts, down)
 	f.migrate(t)
 	urdrtest.Run(t, f.app)
-	skipped := func(r *urdr.Reactor) int {
+	skipped := func(name string) int {
 		t.Helper()
-		sk, _, err := r.Skipped(ctx, "", 100)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return len(sk)
+		return len(skips(t, f.cell, name))
 	}
 
 	stuck, err := f.deposit.Execute(ctx, depositReq("stuck", 1))
@@ -390,8 +386,8 @@ func resumeGiveUp(t *testing.T, f *fixture) {
 	if err := mail.Pause(ctx); err != nil {
 		t.Fatal(err)
 	}
-	eventually(t, "the reactor that is not paused gives up on the event", func() bool { return skipped(clock) == 1 })
-	if n := skipped(mail); n != 0 {
+	eventually(t, "the reactor that is not paused gives up on the event", func() bool { return skipped("clock") == 1 })
+	if n := skipped("mail"); n != 0 {
 		t.Fatalf("the paused reactor gave up on %d events, want none while it is paused", n)
 	}
 
@@ -399,7 +395,7 @@ func resumeGiveUp(t *testing.T, f *fixture) {
 	if err := mail.Resume(ctx); err != nil {
 		t.Fatal(err)
 	}
-	eventually(t, "the resumed reactor gives up on the event", func() bool { return skipped(mail) == 1 })
+	eventually(t, "the resumed reactor gives up on the event", func() bool { return skipped("mail") == 1 })
 	if d := time.Since(resumed); d < after {
 		t.Errorf("gave up %v after it was resumed, want it to count %v from the first failure after the resume", d, after)
 	}

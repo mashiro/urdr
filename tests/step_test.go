@@ -666,13 +666,9 @@ func TestASkippedEventLosesItsSteps(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			eventually(t, "the reactor gives up on the event", func() bool {
-				skipped, _, err := billing.Skipped(ctx, "", 100)
-				if err != nil {
-					t.Fatal(err)
-				}
-				return len(skipped) == 1
-			})
+			if err := billing.Await(ctx, res.Token); err != nil {
+				t.Fatal(err)
+			}
 			waitForStepCleanup(t, f.cell, "billing")
 			if n := pay.charges.Load(); n != 1 {
 				t.Errorf("the account was charged %d times, want once", n)

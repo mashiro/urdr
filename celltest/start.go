@@ -9,6 +9,7 @@ import (
 
 	"github.com/mashiro/urdr"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/internal/cellstate"
 	"github.com/mashiro/urdr/store"
 )
 
@@ -123,10 +124,15 @@ func checkStartFromNow(t *testing.T, c urdr.Cell) {
 		t.Fatal(err)
 	}
 	token := out.GetToken()
-	if _, err := c.SkipEvent(ctx, v.SkipEventRequest_builder{Subscriber: "skipped", Position: token}.Build()); err != nil {
+	// So must what a failure of its shard leaves in the state.
+	j, err := c.ShardOf(token)
+	if err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"pulled", "skipped"} {
+	if err := cellstate.Apply(ctx, c, j, cellstate.Put(cellstate.Failing("failed"), cellstate.Failure{Position: token}, 0)); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"pulled", "failed"} {
 		if _, err := c.StartSubscriber(ctx, v.StartSubscriberRequest_builder{Subscriber: name, FromNow: proto.Bool(true)}.Build()); err != nil {
 			t.Fatal(name, err)
 		}

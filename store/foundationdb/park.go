@@ -180,6 +180,37 @@ func (g *gateway) settle(tx fdb.Transaction, ticket grantToken, l lane, r *v.Ack
 	return err
 }
 
+// passFailure updates the failure of a shard whose lane moved to l.Position
+// without a grant. The caller writes the lane.
+func (g *gateway) passFailure(tx fdb.Transaction, name string, j int, l *lane) error {
+	end, err := g.stamp(j, l.Position)
+	if err != nil {
+		return gap()
+	}
+	entries, err := g.readState(tx, j, []string{cellstate.Failing(name)})
+	if err != nil {
+		return err
+	}
+	changes, err := cellstate.Passed(name, g.clockNow().UTC(), entries[0], func(pos string) (*v.ClusterRecord, error) {
+		if s, err := g.stamp(j, pos); err != nil || bytes.Compare(s.Bytes(), end.Bytes()) > 0 {
+			return nil, invalid()
+		}
+		return nil, nil
+	})
+	if err != nil || len(changes) == 0 {
+		return err
+	}
+	if _, err := g.applyState(tx, v.ApplyStateRequest_builder{Shard: int32(j), Changes: changes}.Build()); err != nil {
+		return err
+	}
+	written, err := readLane(tx.Get(g.key(j, "lane", name)).MustGet())
+	if err != nil {
+		return err
+	}
+	l.Failed, l.BlockedUntil = written.Failed, written.BlockedUntil
+	return nil
+}
+
 // held counts the unread events of parked streams and dates the oldest. The
 // versions of a stream count its events, so a long backlog costs a few reads.
 func (g *gateway) held(tx fdb.ReadTransaction, j int, name string, l lane) (n uint64, oldest time.Time, err error) {
@@ -256,20 +287,4 @@ func (c *client) SkipFailure(ctx context.Context, r *v.SkipFailureRequest) (*v.S
 		return nil, invalid()
 	}
 	return cellstate.SkipFailure(ctx, c, r)
-}
-
-// SkipEvent gives up on an event of a grant.
-func (c *client) SkipEvent(ctx context.Context, r *v.SkipEventRequest) (*v.SkipEventResponse, error) {
-	if !valid(r.GetSubscriber()) {
-		return nil, invalid()
-	}
-	return cellstate.SkipEvent(ctx, c, r)
-}
-
-// ListSkipped returns one page of skipped events.
-func (c *client) ListSkipped(ctx context.Context, r *v.ListSkippedRequest) (*v.ListSkippedResponse, error) {
-	if !valid(r.GetSubscriber()) {
-		return nil, invalid()
-	}
-	return cellstate.ListSkipped(ctx, c, r)
 }

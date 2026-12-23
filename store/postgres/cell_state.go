@@ -139,10 +139,10 @@ func applyStateTx(ctx context.Context, tx pgx.Tx, r *v.ApplyStateRequest) error 
 	// concurrent grant must serialize with every manual skip and failure.
 	for name, delta := range changes {
 		batch.Queue(seedLane, name)
-		batch.Queue(`UPDATE urdr_grants SET failed=coalesce($3,failed),skips=skips+$4,
- blocked_until=CASE WHEN $3 IS NULL THEN blocked_until ELSE $5 END,
- parked=parked+$6,retry_at=CASE WHEN parked+$6>0 THEN least(retry_at,$7) END
- WHERE name=$1 AND shard=$2`, name, j, delta.Failed, delta.Skips, instant(delta.BlockedUntil), delta.Parked, instant(delta.RetryAt))
+		batch.Queue(`UPDATE urdr_grants SET failed=coalesce($3,failed),
+ blocked_until=CASE WHEN $3 IS NULL THEN blocked_until ELSE $4 END,
+ parked=parked+$5,retry_at=CASE WHEN parked+$5>0 THEN least(retry_at,$6) END
+ WHERE name=$1 AND shard=$2`, name, j, delta.Failed, instant(delta.BlockedUntil), delta.Parked, instant(delta.RetryAt))
 	}
 	for _, k := range keys {
 		if e := next[k]; e == nil {

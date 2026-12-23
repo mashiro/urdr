@@ -35,7 +35,7 @@ func (c countedGrants) GetState(ctx context.Context, r *v.GetStateRequest) (*v.G
 
 func TestGrantTransactionCount(t *testing.T) {
 	fdbtest.RequireClusters(t)
-	for _, state := range []string{"healthy", "failure", "skip", "both"} {
+	for _, state := range []string{"healthy", "failure", "skip"} {
 		t.Run(state, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 			defer cancel()
@@ -73,13 +73,9 @@ func TestGrantTransactionCount(t *testing.T) {
 				return out.Token
 			}
 			skipped, active := write("a"), write("b")
-			if state == "skip" || state == "both" {
-				if err := c.applyPollTest(ctx, cellstate.Put(cellstate.SkipKey("items", skipped), cellstate.Skipped{Position: skipped}, 0)); err != nil {
-					t.Fatal(err)
-				}
-			}
-			if state == "failure" || state == "both" {
-				if err := c.applyPollTest(ctx, cellstate.Put(cellstate.Failing("items"), cellstate.Failure{Position: active}, 0)); err != nil {
+			f := map[string]cellstate.Failure{"failure": {Position: active}, "skip": {Skipped: []string{skipped}}}
+			if state != "healthy" {
+				if err := c.applyPollTest(ctx, cellstate.Put(cellstate.Failing("items"), f[state], 0)); err != nil {
 					t.Fatal(err)
 				}
 			}

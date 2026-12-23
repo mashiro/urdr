@@ -97,7 +97,7 @@ func (c *remoteSetupProbe) PositionInfo() *v.PositionInfo {
 }
 
 func (c *remoteSetupProbe) SubscriberProgress(_ context.Context, names []string) ([]urdr.Progress, error) {
-	return []urdr.Progress{{Source: "source", Name: names[0], TotalEvents: 5, Behind: 2, Lag: time.Second, Skipped: 1, Err: connect.NewError(connect.CodeDataLoss, "halted"), Stopped: true, Failing: "position", Since: time.Unix(8, 9).UTC(), UpdatedAt: time.Unix(10, 11).UTC(), Paused: true}}, nil
+	return []urdr.Progress{{Source: "source", Name: names[0], TotalEvents: 5, Behind: 2, Lag: time.Second, Err: connect.NewError(connect.CodeDataLoss, "halted"), Stopped: true, Failing: "position", Since: time.Unix(8, 9).UTC(), UpdatedAt: time.Unix(10, 11).UTC(), Paused: true}}, nil
 }
 
 func TestHTTPCellSetupAndProgress(t *testing.T) {

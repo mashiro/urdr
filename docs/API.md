@@ -661,7 +661,7 @@ urdr.ReactTo(fulfilment, orders, (*orderv1.OrderEvent).GetPlaced,
   only an error, for a reaction that expects no rejection: a rejection is
   recorded under that key and a retry would get it again, so it comes back
   as a `urdr.Skip` error carrying the `*connect.Error` and the reactor
-  gives up on the event. `cmd.Schedule(ctx, r, timerID, due, req)`
+  goes on after the event. `cmd.Schedule(ctx, r, timerID, due, req)`
   and `cmd.Cancel(ctx, r, timerID)` manage per-reactor timers. Each change
   is recorded before Ack. Requests outside a reactor use
   `cmd.ScheduleAt(ctx, id, due, req)` and `cmd.Unschedule(ctx, id)`.
@@ -686,24 +686,27 @@ urdr.ReactTo(fulfilment, orders, (*orderv1.OrderEvent).GetPlaced,
   - `page, next, err := reactor.Parked(ctx, after, limit)` lists the parked
     streams with the failed event, its error and the next retry. A page has
     at most 1000 and can be shorter than `limit`. Go on until `next` is empty.
-  - Return `urdr.Skip(err)` to durably skip an event and continue delivery.
-    A skip is final: the reactor never handles the event again. See
-    [Operations](OPERATIONS.md#an-event-that-keeps-failing) for what to do
-    when the event was needed after all.
-  - `WithGiveUpAfter(d)` automatically skips after the failure persists for
-    `d`. The skip and its operator record commit together.
+  - Return `urdr.Skip(err)` when the event can never succeed. The reactor
+    logs `err` and goes on as after a success, so a crash before Ack, or
+    another failing handler of the event, repeats the reaction. The database keeps no record of it. Store one in the
+    handler if someone has to find the event later.
+  - `WithGiveUpAfter(d)` skips an event that has failed for `d`. The skip
+    and its entry in `urdr requests` commit together, with the last error. It
+    does not skip during a pause, and a resume starts the time again.
   - `reactor.Pause(ctx)` / `reactor.Resume(ctx)` stop and resume new grants
     across all processes. An outstanding grant may still finish and Ack.
   - `reactor.SkipFailed(ctx, position)` skips the failed event at `position`,
     from `Progress.Failing` or `Parked.Position` (`""` skips the first one
-    that failed since the last resume). Its stream goes on after it.
+    that failed since the last resume). Its stream goes on after it, and the
+    reactor never handles the event again. `urdr requests` lists the skip
+    with who did it and the last error. See
+    [Operations](OPERATIONS.md#an-event-that-keeps-failing) for what to do
+    when the event was needed after all.
   - Pausing and resuming, or raising `WithHandlerVersion`, retries every
     failed event at once, including those `WithMaxRetries` gave up retrying.
-  - `page, next, err := reactor.Skipped(ctx, after, limit)` lists skipped
-    events. Start with an empty `after` and pass `next` until it is empty. A
-    page has at most 1000 and can be shorter than `limit`. An error
-    text is cut at 4096 bytes. Skipped events stay listed.
-    A relay has the same methods.
+  - An error text is cut at 4096 bytes.
+  - The counter `urdr.events.skipped` counts all of these skips per reactor.
+  - A relay has the same methods.
 - **Answering after a reaction**: `reactor.Await(ctx, token)` waits until
   the reactor has handled the events named in a command's token (its
   reaction returned, or the event was skipped or given up on), so a handler
@@ -780,7 +783,7 @@ urdr.ReactTo(fulfilment, orders, (*orderv1.OrderEvent).GetPlaced,
   `otel.Start` and pass the extension `otel.WithoutSDKSetup()`, as
   `otel.Startup` does for `urdr.Config.Telemetry`.
 - **Status & health**: `app.Status(ctx)` returns aggregated `TotalEvents`,
-  `Behind`, `Lag`, `Parked`, `Skipped`, `Paused`, `HandlerVersion`, and `Err` (with `Failing`, the event's position) for
+  `Behind`, `Lag`, `Parked`, `Paused`, `HandlerVersion`, and `Err` (with `Failing`, the event's position) for
   every reactor and relay. `app.Check()` checks database connectivity.
 - **Admin server & web console**:
   ```go
@@ -797,7 +800,7 @@ urdr.ReactTo(fulfilment, orders, (*orderv1.OrderEvent).GetPlaced,
   Application administration commands include
   `status`, `pause`, `resume`, `handler-version <reactor> <version>`,
   `skip [--event <position>]`,
-  `parked <name>`, `skipped`, `requests`, `scheduled`,
+  `parked <name>`, `requests`, `scheduled`,
   `unschedule`, `streams`, `read`, `event <position>`, `state`,
   `watch [--cursor <tok>]`, `proto <dir>`, `new <dir>`.
 
@@ -1099,13 +1102,13 @@ and the application suite in `tests/` for each adapter.
 - State entries have versions. One conditional write applies a list of
   changes on one shard together. A missing entry has version zero. Step
   results, timers and the record of what operators did use these entries.
-- Each Cell chooses how to keep failures and skipped events. `Ack` records failures, and
+- Each Cell chooses how to keep failures. `Ack` records them, and
   `PullDelivery` returns the one that a grant retries. `ReadFailure` returns
-  the first one for the status, `ListParked` pages through the parked
-  streams, and `SkipFailure` gives up on an event.
-- `SkipEvent` skips an event for a worker, which must hold its grant.
-  `PullDelivery` marks the skipped events of a grant, which the worker leaves
-  out, and `ListSkipped` pages through all of them.
+  the first one for the status, and `ListParked` pages through the parked
+  streams.
+- `SkipFailure` gives up on a failed event. A skip has to hold until the
+  subscriber has passed the event, whatever else fails before. `PullDelivery`
+  marks the skipped events of a grant, which the worker leaves out.
 - A timer and its due index change together. The last change survives
   cancellation and firing. Compare event positions within a shard and use
   recorded time across shards, where clock skew matters.
@@ -1295,9 +1298,9 @@ a reaction that needs no response and expects no rejection: it returns only an
 error, and a rejection is a `urdr.Skip` error that carries the `*connect.Error`.
 
 The effect name is stable across retries and deployments. The request and
-the successful response are recorded when the reaction fails or its skip cannot
-be stored, so that the retries send the request it sent and do not call the
-destination again once it answered; a reaction that finishes writes nothing for
+the successful response are recorded when the reaction fails, so that the
+retries send the request it sent and do not call the destination again once
+it answered; a reaction that finishes writes nothing for
 them, and one that runs again before its progress was recorded (a process that
 stopped) sends its request again, which the destination answers from its record
 (explicit outcomes remain indefinitely by default, subject to the
@@ -1419,16 +1422,15 @@ A worker can receive an empty page while waiting for a deadline, a change
 or another worker's lease to expire. Omit the hint for an exact read.
 `ApplyState` checks and applies a list of changes on one shard in
 order, committing all or none. A condition of -1 accepts any version.
-A request can name a subscriber and require its generation, its handler
-version or both. A pause, a resume or a new handler version advances the
-generation. An operator's change is recorded in the same transaction.
-To give up on a failing event, a worker passes `SkipEvent` the generation of
-its grant. A skip returned by a handler goes without it and is checked by the
-handler version alone, so it is kept during a pause.
-`SkipFailure` adds the event to the skipped ones, records the operator's
-request and makes the shard or the parked stream due, in one transaction.
-It also succeeds, without another record, when the event is skipped by someone
-else at the same time.
+A request can name a subscriber and require its generation. A pause, a
+resume or a new handler version advances the generation. An operator's change is recorded in the same transaction.
+`SkipFailure` marks the failed event as skipped, records the operator's
+request and makes the shard or the parked stream due, in one transaction. The
+mark is part of the failure and goes with it, once the subscriber has passed
+the event or its stream is deleted. For `WithGiveUpAfter`, a worker passes the
+generation of its grant, so that a pause in between refuses the skip.
+The call also succeeds, without another record, when someone else skips the
+event at the same time.
 `Shards()` returns the log width. `ShardOf(position)` validates an event
 position and returns its shard. `ComparePositions(a, b)` returns -1, 0 or 1
 and true for positions on the same shard, or false for invalid or unrelated
@@ -1499,8 +1501,8 @@ the Cell returns `Aborted` and leaves the checkpoint unchanged. A shorter server
 budget is advertised in `PullResponse.max_age_millis`. A single handler
 (including an `ObserveBatch` callback) must finish within its grant.
 Handler errors, including `Aborted`, use retry backoff. Losing the grant
-before Ack can repeat every event in it. Explicit `urdr.Skip` and `WithGiveUpAfter`
-record a durable skip, allowing the rest of the grant to proceed.
+before Ack can repeat every event in it, also one whose handler returned
+`urdr.Skip`. `WithGiveUpAfter` commits its skip before Ack.
 
 Use the complete `Delivery.Position` for receipt keys. The
 [FoundationDB client](FOUNDATIONDB.md)

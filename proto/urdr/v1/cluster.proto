@@ -212,19 +212,14 @@ service CellSubscribersService {
   rpc ReadFailure(ReadFailureRequest) returns (ReadFailureResponse);
   // ListParked pages through the parked streams of every shard.
   rpc ListParked(ListParkedRequest) returns (ListParkedResponse);
-  // SkipFailure gives up on a failed event. In one transaction it adds the
-  // event to the skipped ones, records the request and makes the shard or the
-  // parked stream due. It also succeeds, without another record, when the
-  // event is skipped by someone else at the same time. FailedPrecondition when
-  // the subscriber is paused or does not fail on the event.
+  // SkipFailure gives up on a failed event, for an operator or for a worker
+  // that has retried it long enough. In one transaction it marks the event,
+  // records the request and makes the shard or the parked stream due. The next
+  // grant that holds the event lists it as skipped. The call also succeeds,
+  // without another record, when someone else skips the event at the same
+  // time. FailedPrecondition when the subscriber is paused or does not fail on
+  // the event.
   rpc SkipFailure(SkipFailureRequest) returns (SkipFailureResponse);
-  // SkipEvent gives up on an event for the worker that handles it. The worker
-  // must hold the grant, which the call does not check. It also succeeds, and
-  // changes nothing, when the event is skipped already, unless the subscriber
-  // is at another handler version.
-  rpc SkipEvent(SkipEventRequest) returns (SkipEventResponse);
-  // ListSkipped pages through the skipped events of every shard.
-  rpc ListSkipped(ListSkippedRequest) returns (ListSkippedResponse);
 }
 
 // DeliveryFailure is an event whose handler keeps failing. It stops its shard
@@ -276,46 +271,13 @@ message SkipFailureRequest {
   // Empty skips what ReadFailure returns.
   string position = 2;
   string actor = 3;
+  // The generation of the worker's grant. When set, the call returns Aborted
+  // after a pause and resume or a new handler version.
+  optional uint64 generation = 4;
 }
 message SkipFailureResponse {
   // The position of the skipped event.
   string position = 1;
-}
-
-// DeliverySkip is an event the subscriber gave up on.
-message DeliverySkip {
-  string position = 1;
-  string error = 2;
-  int64 recorded_micros = 3;
-}
-
-message SkipEventRequest {
-  string subscriber = 1;
-  string position = 2;
-  string error = 3;
-  // FailedPrecondition when the subscriber is at another version.
-  uint64 handler_version = 4;
-  // The generation of the grant, checked in place of handler_version. The
-  // call returns Aborted after a pause, a resume or a new handler version.
-  // Without a generation, a skip is kept during a pause.
-  optional uint64 generation = 5;
-  // Records a request by this actor in the same transaction. Empty records
-  // none.
-  string actor = 6;
-}
-message SkipEventResponse {}
-
-message ListSkippedRequest {
-  string subscriber = 1;
-  // The next position of the preceding page.
-  string after = 2;
-  // Zero uses 100. A page has at most 1000 and can end early at a byte limit.
-  uint32 limit = 3;
-}
-message ListSkippedResponse {
-  repeated DeliverySkip events = 1;
-  // Empty on the last page.
-  string next = 2;
 }
 
 message PullDeliveryRequest {
@@ -331,7 +293,8 @@ message PullDeliveryResponse {
   // The failure this grant retries, on the shard or on a parked stream. Unset
   // when it was skipped or belongs to an earlier generation.
   DeliveryFailure failure = 3;
-  // Zero-based indexes in grant.records.
+  // Zero-based indexes in grant.records of the events that SkipFailure gave up
+  // on. The worker leaves them out and acknowledges them with the others.
   repeated uint32 skipped = 4;
   // The subscriber is at another handler version. The grant is empty.
   bool superseded = 5;
@@ -483,12 +446,10 @@ message ApplyStateRequest {
   int32 shard = 1;
   // Apply all changes in order, or abort the entire call.
   repeated StateChange changes = 2;
-  // The subscriber that the conditions below apply to.
+  // The subscriber that the generation belongs to.
   string subscriber = 3;
   // When set, require an unpaused subscriber at this generation.
   optional uint64 generation = 4;
-  // When set, require this handler version, whether paused or not.
-  optional uint64 handler_version = 5;
 }
 message ApplyStateResponse {}
 

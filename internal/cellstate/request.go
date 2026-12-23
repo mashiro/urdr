@@ -26,10 +26,12 @@ const (
 
 // Request is what an operator did, as recorded when it was done.
 type Request struct {
-	ID          uint64
-	Kind        RequestKind
-	Name        string
-	Position    string
+	ID       uint64
+	Kind     RequestKind
+	Name     string
+	Position string
+	// Error is what a skipped event failed with.
+	Error       string `json:",omitempty"`
 	Actor       string
 	RequestedAt time.Time
 	// HandlerVersion is the version a RequestHandlerVersion selected.
@@ -43,14 +45,22 @@ type RequestFilter struct {
 	Limit  int
 }
 
-// audit records what an operator did in the transaction that did it. The low
-// ten bits of the ID identify one of up to 1024 shards. Conditional creation
-// rejects a clock collision without overwriting another operator's entry.
-func audit(j int, r Request) *v.StateChange {
+// stamped dates a request for shard j. The low ten bits of the ID identify one
+// of up to 1024 shards.
+func (r Request) stamped(j int) Request {
 	r.RequestedAt = time.Now().UTC()
 	r.ID = uint64(r.RequestedAt.UnixNano())&^1023 | uint64(j)
-	return Put(fmt.Sprintf("request/%020d/%020d", r.ID>>10, r.ID), r, 0)
+	return r
 }
+
+func (r Request) key() string { return fmt.Sprintf("request/%020d/%020d", r.ID>>10, r.ID) }
+
+// record stores a stamped request. Conditional creation rejects a clock
+// collision without overwriting another operator's entry.
+func (r Request) record() *v.StateChange { return Put(r.key(), r, 0) }
+
+// audit records what an operator did in the transaction that did it.
+func audit(j int, r Request) *v.StateChange { return r.stamped(j).record() }
 
 // GenerationKey identifies the sole invalidation marker on shard zero.
 func GenerationKey(name string) string { return "generation/" + Component(name) }
@@ -76,9 +86,9 @@ func PauseAudit(name, actor string, paused bool) *v.StateChange {
 	return audit(0, Request{Kind: kind, Name: name, Actor: actor})
 }
 
-// skipAudit records who gave up on an event of a shard.
-func skipAudit(j int, name, pos, actor string) *v.StateChange {
-	return audit(j, Request{Kind: RequestSkipFailed, Name: name, Position: pos, Actor: actor})
+// skipRequest tells who gave up on a failed event of a shard, and why it failed.
+func skipRequest(j int, name string, f Failure, actor string) Request {
+	return Request{Kind: RequestSkipFailed, Name: name, Position: f.Position, Error: f.Error, Actor: actor}.stamped(j)
 }
 
 // unscheduleAudit records who deleted a scheduled command.
@@ -102,15 +112,12 @@ func Snapshot(entries []*v.StateEntry, marker *v.StateEntry) (*v.GetStateRespons
 	return v.GetStateResponse_builder{Entries: entries, Generation: marker.GetVersion(), Paused: m.Paused, HandlerVersion: m.HandlerVersion}.Build(), nil
 }
 
-// CheckSubscriber refuses state written by a worker that lost its claim to
-// decide: after a pause for a failure, after a handover for anything else.
+// CheckSubscriber refuses a decision about a failure that a pause, a resume or
+// a new handler version has overtaken.
 func CheckSubscriber(marker *v.StateEntry, r *v.ApplyStateRequest) error {
 	res, err := Snapshot(nil, marker)
 	if err != nil {
 		return err
-	}
-	if r.HasHandlerVersion() && res.GetHandlerVersion() != r.GetHandlerVersion() {
-		return Superseded()
 	}
 	if r.HasGeneration() && (res.GetGeneration() != r.GetGeneration() || res.GetPaused()) {
 		return connect.NewError(connect.CodeAborted, "subscriber generation changed or paused")
@@ -135,12 +142,6 @@ func VersionUnchanged() error {
 // SourceNotStarted refuses to copy a position that does not exist.
 func SourceNotStarted(name string) error {
 	return connect.Errorf(connect.CodeFailedPrecondition, "subscriber %q has not started, so there is no position to start from", name)
-}
-
-// Superseded reports that a subscriber is at another handler version.
-// Retrying cannot help, unlike an Aborted condition.
-func Superseded() error {
-	return connect.NewError(connect.CodeFailedPrecondition, "subscriber is at another handler version")
 }
 
 // Requests lists matching requests newest first.

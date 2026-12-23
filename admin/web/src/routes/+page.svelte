@@ -3,7 +3,6 @@
 	import CalendarClockIcon from '@lucide/svelte/icons/calendar-clock';
 	import DatabaseIcon from '@lucide/svelte/icons/database';
 	import LayersIcon from '@lucide/svelte/icons/layers';
-	import SkipForwardIcon from '@lucide/svelte/icons/skip-forward';
 	import ZapIcon from '@lucide/svelte/icons/zap';
 	import { untrack } from 'svelte';
 	import ActivityChart from '#lib/components/console/activity-chart.svelte';
@@ -32,8 +31,6 @@
 	const all = $derived(reactors);
 	const running = $derived(all.filter((p) => !p.stopped && !p.error && !p.paused).length);
 	const stopped = $derived(all.some((p) => p.stopped));
-	const skipping = $derived(all.filter((p) => p.skipped > 0));
-	const skipped = $derived(skipping.reduce((n, p) => n + p.skipped, 0));
 	const types = $derived((live.app?.streamTypes ?? []).map((t) => t.name));
 </script>
 
@@ -41,13 +38,13 @@
 
 {#if !status}
 	<Skeleton class="h-20 rounded-xl" />
-	<div class="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
-		{#each [0, 1, 2, 3] as i (i)}<Skeleton class="h-28 rounded-xl" />{/each}
+	<div class="grid grid-cols-1 gap-4 sm:grid-cols-3">
+		{#each [0, 1, 2] as i (i)}<Skeleton class="h-28 rounded-xl" />{/each}
 	</div>
 {:else}
 	<Attention {status} />
 
-	<section aria-label="Summary" class="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+	<section aria-label="Summary" class="grid grid-cols-1 gap-4 sm:grid-cols-3">
 		<Stat
 			label="Events stored"
 			icon={DatabaseIcon}
@@ -63,14 +60,6 @@
 			note={all.length ? `of ${all.length} reactors` : 'none runs'}
 		>
 			{count(running)}<span class="text-muted-foreground text-lg font-normal"> / {count(all.length)}</span>
-		</Stat>
-		<Stat
-			label="Skipped events"
-			icon={SkipForwardIcon}
-			note={skipping.length ? `in ${[...new Set(skipping.map(reactorOf))].join(', ')}` : 'none given up on'}
-		>
-			{#snippet help()}<Term term="skipped">Skipped events</Term>{/snippet}
-			{#if skipped}<a class="link" href={links.skipped()}>{count(skipped)}</a>{:else}0{/if}
 		</Stat>
 		<Stat
 			label="Overdue scheduled commands"

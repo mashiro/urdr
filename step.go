@@ -36,12 +36,12 @@ import (
 // failed, also when its fn succeeded and the step's write failed. A step
 // called with its own name inside its fn is FailedPrecondition, since it
 // would wait for itself. The reactor cleans up steps separately after Ack
-// for an event whose successful reaction called a step. A crash between
-// Ack and cleanup can leave step records behind. A reaction that calls none (a version of
+// for an event whose successful reaction called a step, and for one that
+// SkipFailed or WithGiveUpAfter gave up on. A crash between Ack and cleanup
+// can leave step records behind. A reaction that calls none (a version of
 // the application whose handler no longer calls them) leaves those
 // recorded before, until the stream is deleted or the rows are deleted
-// by hand. Those of an event the reaction gave up on (Skip, SkipFailed,
-// WithGiveUpAfter) stay until a Retry of it succeeds.
+// by hand.
 //
 // A step is still done at least once: a process that stops after fn's
 // effect and before the step is recorded does it again, as does one whose
@@ -287,9 +287,8 @@ func (c *cause) run(ctx context.Context, name, typ string, late bool, fn func(co
 	return data, st, nil
 }
 
-// keep records the late steps of a reaction that will run again: one that
-// failed, or whose skip was not stored. A step that cannot be written is run
-// again too, which is what a late step allows, and so are those done after
+// keep records the late steps of a reaction that failed and will run again. A
+// step that cannot be written is run again too, which is what a late step allows, and so are those done after
 // it, which are not written: a remote command's response is not recorded
 // without its request.
 func (c *cause) keep(ctx context.Context) {

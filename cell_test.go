@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"net/http/httptest"
-	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -30,7 +29,6 @@ type grantReads struct {
 	atomicCalls atomic.Int64
 	lookups     atomic.Int64
 	afterPull   atomic.Int64
-	skipScans   atomic.Int64
 }
 
 func (c *grantReads) SweepUnique(ctx context.Context, r *v.SweepUniqueRequest) (*v.SweepUniqueResponse, error) {
@@ -53,11 +51,6 @@ func (c *grantReads) GetState(ctx context.Context, r *v.GetStateRequest) (*v.Get
 		c.afterPull.Add(1)
 	}
 	return c.Cell.GetState(ctx, r)
-}
-
-func (c *grantReads) ListSkipped(ctx context.Context, r *v.ListSkippedRequest) (*v.ListSkippedResponse, error) {
-	c.skipScans.Add(1)
-	return c.Cell.ListSkipped(ctx, r)
 }
 
 func TestMemoryCell(t *testing.T) {
@@ -133,8 +126,8 @@ func testCell(t *testing.T, open func(*testing.T) urdr.Cell) {
 				if reads.sweeps.Load() != 0 || reads.atomicCalls.Load() != 0 || reads.lookups.Load() != 0 {
 					t.Errorf("without Unique: sweeps %d, atomic commits %d, lookups %d, want zero", reads.sweeps.Load(), reads.atomicCalls.Load(), reads.lookups.Load())
 				}
-				if reads.afterPull.Load() != 0 || reads.skipScans.Load() != 0 {
-					t.Errorf("separate grant reads %d, skip scans %d, want zero", reads.afterPull.Load(), reads.skipScans.Load())
+				if reads.afterPull.Load() != 0 {
+					t.Errorf("separate grant reads %d, want zero", reads.afterPull.Load())
 				}
 				if len(seen) != 1 || <-seen != out.Token {
 					t.Fatal("wrong delivery")
@@ -265,7 +258,7 @@ func cellReactions(t *testing.T, c urdr.Cell) {
 		if call == 1 {
 			return errors.New("later")
 		}
-		return urdr.Skip(errors.New("never\xff" + strings.Repeat("x", 5000)))
+		return urdr.Skip(errors.New("never"))
 	})
 	if err := app.Migrate(ctx); err != nil {
 		t.Fatal(err)
@@ -277,14 +270,6 @@ func cellReactions(t *testing.T, c urdr.Cell) {
 	}
 	if err := r.Await(ctx, out.Token); err != nil {
 		t.Fatal(err)
-	}
-	skipped, next, err := r.Skipped(ctx, "", 1)
-	if err != nil || len(skipped) != 1 || next != "" || skipped[0].Position != out.Token {
-		t.Fatal(skipped, next, err)
-	}
-	// Every Cell can store and send the error.
-	if text := skipped[0].Error; !strings.HasPrefix(text, "neverx") || len(text) > 4096 {
-		t.Fatalf("error of %d bytes: %q", len(text), text)
 	}
 	if steps.Load() != 1 || calls.Load() != 2 {
 		t.Fatal(steps.Load(), calls.Load())

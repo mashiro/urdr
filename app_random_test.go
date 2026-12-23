@@ -114,12 +114,8 @@ func (c *lossyCell) GetState(ctx context.Context, r *v.GetStateRequest) (*v.GetS
 	return lossy(ctx, c, r, c.Cell.GetState)
 }
 
-func (c *lossyCell) SkipEvent(ctx context.Context, r *v.SkipEventRequest) (*v.SkipEventResponse, error) {
-	return lossy(ctx, c, r, c.Cell.SkipEvent)
-}
-
-func (c *lossyCell) ListSkipped(ctx context.Context, r *v.ListSkippedRequest) (*v.ListSkippedResponse, error) {
-	return lossy(ctx, c, r, c.Cell.ListSkipped)
+func (c *lossyCell) SkipFailure(ctx context.Context, r *v.SkipFailureRequest) (*v.SkipFailureResponse, error) {
+	return lossy(ctx, c, r, c.Cell.SkipFailure)
 }
 
 // cartProcess is one process of an application whose commands put their

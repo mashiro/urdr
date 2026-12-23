@@ -34,8 +34,6 @@
 				return [{ label: 'Reactors' }];
 			case '/reactors/[name]':
 				return [{ label: 'Reactors', href: links.reactors() }, { label: p.name ?? '', mono: true }];
-			case '/skipped':
-				return [{ label: 'Skipped events' }];
 			case '/streams': {
 				const q = page.url.searchParams;
 				const type = q.get('type');

@@ -28,8 +28,6 @@ service AdminService {
   // Hands a reactor to the processes registering this handler version. Use
   // it after a rollback, once every process runs the older release.
   rpc SetReactorHandlerVersion(SetReactorHandlerVersionRequest) returns (SetReactorHandlerVersionResponse);
-  // The events a reactor gave up on.
-  rpc ListSkippedEvents(ListSkippedEventsRequest) returns (ListSkippedEventsResponse);
   // The streams that wait for a reactor to handle a failed event of theirs,
   // while it goes on with the others.
   rpc ListParkedStreams(ListParkedStreamsRequest) returns (ListParkedStreamsResponse);
@@ -179,27 +177,25 @@ message Progress {
   // was stored.
   uint64 behind = 3;
   google.protobuf.Duration lag = 4;
-  // The events it gave up on.
-  uint32 skipped = 5;
   // Why it stopped, or the error it is retrying, as the process running it
   // recorded it; empty when it runs fine.
-  string error = 6;
+  string error = 5;
   // Historical workers could stop on a failed event.
-  bool stopped = 7;
+  bool stopped = 6;
   // The opaque event position it fails on (empty when unknown), when it
   // began failing there, and when that was last recorded; unset when it
   // runs fine.
-  string failing = 8;
-  google.protobuf.Timestamp since = 9;
-  google.protobuf.Timestamp updated_at = 10;
+  string failing = 7;
+  google.protobuf.Timestamp since = 8;
+  google.protobuf.Timestamp updated_at = 9;
   // Whether a reactor is paused (PauseReactor) and begins no reaction
   // until ResumeReactor: each of its partitions says so.
-  bool paused = 11;
+  bool paused = 10;
   // The handler version that receives its events.
-  uint64 handler_version = 12;
+  uint64 handler_version = 11;
   // The streams that wait for a failed event of theirs (ListParkedStreams).
   // Their events count in behind and lag.
-  uint32 parked = 13;
+  uint32 parked = 12;
 }
 
 message SkipFailedEventRequest {
@@ -234,22 +230,6 @@ message SetReactorHandlerVersionRequest {
 }
 
 message SetReactorHandlerVersionResponse {}
-
-message ListSkippedEventsRequest {
-  // A reactor's name.
-  string name = 1;
-}
-
-message ListSkippedEventsResponse {
-  repeated SkippedEvent events = 1;
-}
-
-// An event a reactor gave up on.
-message SkippedEvent {
-  string position = 1;
-  string error = 2;
-  google.protobuf.Timestamp recorded_at = 3;
-}
 
 message ListParkedStreamsRequest {
   // A reactor's name.
@@ -301,14 +281,16 @@ message Request {
   string name = 3;
   // The opaque position of the event a skip gave up on.
   string position = 4;
+  // What that event last failed with.
+  string error = 5;
   // Who requested it, as the admin server's interceptors named them
   // (urdr.WithActor), or as admin.Standalone authenticated or named them
   // (admin.WithAuth, admin.WithActor); "urdr" for a skip after
   // urdr.WithGiveUpAfter.
-  string actor = 5;
-  google.protobuf.Timestamp requested_at = 6;
+  string actor = 6;
+  google.protobuf.Timestamp requested_at = 7;
   // The version SetReactorHandlerVersion selected.
-  uint64 handler_version = 7;
+  uint64 handler_version = 8;
 }
 
 enum RequestKind {

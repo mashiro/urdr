@@ -145,8 +145,6 @@ When a reactor with individual handlers starts, it scans its steps in
 the background, one shard at a time. It removes a step only after
 confirming that the checkpoint passed the event. A retired reactor or an interrupted scan can leave records
 until the reactor runs again or the stream is deleted.
-A skip marker keeps the event from being delivered again. It stays after
-the checkpoint has passed the event, as the entry in the skip list.
 
 Timers and their due indexes share a shard chosen by the timer name.
 Every new name costs a persistent record. Canceling or firing removes
@@ -189,7 +187,13 @@ event, its error and the next retry.
   one of these.
 - If the event can never succeed, skip it with
   `urdr skip <name> --event <position>`. The stream goes on after it, and the
-  event stays in the skip list. The reactor never handles it again.
+  reactor never handles the event again. `urdr requests <name>` lists the
+  skip with who did it and the last error, as it does for
+  `WithGiveUpAfter`.
+- An event that a handler gives up on with `urdr.Skip` does not fail, so
+  it is not listed. The log has its position and error. The counter
+  `urdr.events.skipped` includes it. Alert on that counter if no event may be
+  left out.
 - If a skipped event was needed after all, make up for it with something new.
   Run a command that does what the reaction would have done. To repair a read
   model, [replay the stream type](API.md#application-owned-read-models)
@@ -226,8 +230,8 @@ to inspect the entire log.
 ### Changing the handlers of a reactor
 
 Processes that run one reactor name must handle the same events. An older
-process passes an event it has no handler for, and `Await` and `Skipped`
-show nothing unusual. `Run` logs `another release of this reactor has
+process passes an event it has no handler for, and `Await`
+shows nothing unusual. `Run` logs `another release of this reactor has
 different handlers` when it finds such a process at the same handler
 version. When a release changes the handlers under the same name, raise
 `urdr.WithHandlerVersion`:
@@ -283,8 +287,9 @@ repeats events until it stops. `r.IdempotencyKey` is the same in both
 reactors. Steps, commands sent and `Delivery.EffectKey` are not, so make a
 handler that relies on them idempotent before moving it.
 
-Events that `notifier` skipped stay skipped. The new reactor starts after
-them.
+An event that `notifier` has passed is not handled again, and neither is one
+that an operator or `WithGiveUpAfter` skipped, even if `notifier` has not
+passed it yet.
 
 `Migrate` fails with `FailedPrecondition` if the named reactor has never
 started and the log has events. The order of events between the two
@@ -328,7 +333,7 @@ PostgreSQL and memory may scan entries for other shards. A busy shard
 can cause deletion retries as workers advance. Normal appends and
 deliveries do no extra work for this check.
 
-Skipped events of the stream stay in the skip list. Command outcomes
+The entries of skipped events stay in `urdr requests`. Command outcomes
 retain their normal expiration policy.
 
 FoundationDB hides the stream and releases claims before cleaning up
@@ -366,7 +371,7 @@ Reactors and relays deliver events **at least once**. Use:
   earlier steps.
 
 When inspecting or skipping an event, copy the complete position
-from status or the skipped list. A position from another source is rejected.
+from `urdr status`, `urdr parked` or `urdr requests`. A position from another source is rejected.
 
 ## 4. Backing up and restoring
 
@@ -418,8 +423,8 @@ ahead of its data.
 | `urdr_streams` | Per-stream latest version and update time |
 | `urdr_events` | All events, indexed by `(shard, stream_type, stream_id, version)` and `(shard, seq)` |
 | `urdr_commands` | Command deduplication outcomes and immutable request hashes |
-| `urdr_grants` | Subscriber checkpoints, control generations, failure flags, counts of parked and skipped entries, retry times and active grants |
-| `urdr_cell_state` | Versioned steps, timers and due indexes, failures, parked streams, skips, requests and registry |
+| `urdr_grants` | Subscriber checkpoints, control generations, failure flags, counts of parked streams, retry times and active grants |
+| `urdr_cell_state` | Versioned steps, timers and due indexes, failures, parked streams, requests and registry |
 | `urdr_unique` | Cross-stream claims and the generation of each claim |
 | `urdr_unique_generation` | Current generations, stream-wide invalidations and pending cleanup |
 | `urdr_deleted`, `urdr_snapshots` | Deleted stream tombstones and snapshots |
@@ -552,7 +557,7 @@ a name can skip history needed by the new destination.
    them. Update clients and the console together. The projection rebuild
    and resume RPCs are gone.
 3. Build a separate destination from history with the new reactor. Check
-   lag, skipped events and totals before switching readers. Keep the old
+   lag, `urdr.events.skipped` and totals before switching readers. Keep the old
    data for rollback. Migration does not drop legacy tables or copy rows.
 
 ### Serving a cell

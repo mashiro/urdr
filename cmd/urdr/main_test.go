@@ -97,18 +97,11 @@ func (f *fakeAdmin) SkipFailedEvent(ctx context.Context, req *urdrv1.SkipFailedE
 	return &urdrv1.SkipFailedEventResponse{}, nil
 }
 
-func (f *fakeAdmin) ListSkippedEvents(ctx context.Context, req *urdrv1.ListSkippedEventsRequest) (*urdrv1.ListSkippedEventsResponse, error) {
-	f.record(ctx, "ListSkippedEvents "+req.GetName())
+func (f *fakeAdmin) ListParkedStreams(ctx context.Context, req *urdrv1.ListParkedStreamsRequest) (*urdrv1.ListParkedStreamsResponse, error) {
+	f.record(ctx, "ListParkedStreams "+req.GetName())
 	if req.GetName() != "ledger" {
 		return nil, connect.Errorf(connect.CodeNotFound, "no reactor is named %q", req.GetName())
 	}
-	return urdrv1.ListSkippedEventsResponse_builder{Events: []*urdrv1.SkippedEvent{
-		urdrv1.SkippedEvent_builder{Position: "1:7", Error: "bad amount", RecordedAt: timestamppb.New(time.Date(2026, 10, 18, 1, 2, 3, 0, time.UTC))}.Build(),
-	}}.Build(), nil
-}
-
-func (f *fakeAdmin) ListParkedStreams(ctx context.Context, req *urdrv1.ListParkedStreamsRequest) (*urdrv1.ListParkedStreamsResponse, error) {
-	f.record(ctx, "ListParkedStreams "+req.GetName())
 	at := time.Date(2026, 10, 18, 1, 2, 3, 0, time.UTC)
 	return urdrv1.ListParkedStreamsResponse_builder{Streams: []*urdrv1.ParkedStream{
 		urdrv1.ParkedStream_builder{StreamType: "account", StreamId: "acc-1", Version: 7, Position: "1:7", Error: "bad amount", Failures: 3, Since: timestamppb.New(at), RetryAt: timestamppb.New(at.Add(time.Second))}.Build(),
@@ -159,7 +152,7 @@ func (f *fakeAdmin) ListRequests(ctx context.Context, req *urdrv1.ListRequestsRe
 	f.record(ctx, "ListRequests "+req.GetName())
 	at := timestamppb.New(time.Date(2026, 10, 18, 1, 2, 3, 0, time.UTC))
 	return urdrv1.ListRequestsResponse_builder{Requests: []*urdrv1.Request{
-		urdrv1.Request_builder{Id: 2, Kind: urdrv1.RequestKind_REQUEST_KIND_SKIP_FAILED, Name: "mailer", Position: "1:7",
+		urdrv1.Request_builder{Id: 2, Kind: urdrv1.RequestKind_REQUEST_KIND_SKIP_FAILED, Name: "mailer", Position: "1:7", Error: "bad amount",
 			Actor: "ops", RequestedAt: at}.Build(),
 		urdrv1.Request_builder{Id: 1, Kind: urdrv1.RequestKind_REQUEST_KIND_HANDLER_VERSION, Name: "ledger",
 			RequestedAt: at}.Build(),
@@ -257,9 +250,9 @@ func TestStatusPrintsATable(t *testing.T) {
 		t.Fatalf("exit code %d: %s", code, stderr)
 	}
 	want := []string{
-		"KIND NAME EVENTS BEHIND LAG PARKED SKIPPED VERSION STATE FAILING ERROR",
-		"reactor mailer 15 0 0s 0 0 0 - - -",
-		"reactor biller 14 1 1s 0 0 0 paused - -",
+		"KIND NAME EVENTS BEHIND LAG PARKED VERSION STATE FAILING ERROR",
+		"reactor mailer 15 0 0s 0 0 - - -",
+		"reactor biller 14 1 1s 0 0 paused - -",
 		"",
 		"scheduled commands overdue: 2",
 	}
@@ -352,19 +345,6 @@ func TestAServersDeadlineIsNotTheTimeouts(t *testing.T) {
 	}
 }
 
-func TestSkippedListsTheEvents(t *testing.T) {
-	t.Parallel()
-	addr := serve(t, &fakeAdmin{})
-	code, stdout, stderr := urdr(t, "--addr", addr, "skipped", "ledger")
-	if code != 0 {
-		t.Fatalf("exit code %d: %s", code, stderr)
-	}
-	want := "POSITION RECORDED_AT ERROR\n1:7 2026-10-18T01:02:03Z bad amount"
-	if got := strings.Join(lines(stdout), "\n"); got != want {
-		t.Errorf("stdout =\n%s\nwant\n%s", got, want)
-	}
-}
-
 func TestParkedListsTheStreams(t *testing.T) {
 	t.Parallel()
 	addr := serve(t, &fakeAdmin{})
@@ -383,7 +363,7 @@ func TestParkedListsTheStreams(t *testing.T) {
 func TestAFailedCallExitsWithItsError(t *testing.T) {
 	t.Parallel()
 	addr := serve(t, &fakeAdmin{})
-	code, stdout, stderr := urdr(t, "--addr", addr, "skipped", "nothing")
+	code, stdout, stderr := urdr(t, "--addr", addr, "parked", "nothing")
 	if code != 1 || stdout != "" || !strings.Contains(stderr, `not_found: no reactor is named "nothing"`) {
 		t.Errorf("exit code %d, stdout %q, stderr %q", code, stdout, stderr)
 	}
@@ -559,9 +539,9 @@ func TestRequestsListsTheRequests(t *testing.T) {
 		t.Fatalf("exit code %d: %s", code, stderr)
 	}
 	want := []string{
-		"ID KIND NAME POSITION HANDLER_VERSION ACTOR REQUESTED_AT",
-		"2 skip_failed mailer 1:7 - ops 2026-10-18T01:02:03Z",
-		"1 handler_version ledger - 0 - 2026-10-18T01:02:03Z",
+		"ID KIND NAME POSITION HANDLER_VERSION ACTOR REQUESTED_AT ERROR",
+		"2 skip_failed mailer 1:7 - ops 2026-10-18T01:02:03Z bad amount",
+		"1 handler_version ledger - 0 - 2026-10-18T01:02:03Z -",
 	}
 	if got := lines(stdout); strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Errorf("stdout =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))

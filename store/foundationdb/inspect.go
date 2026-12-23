@@ -65,7 +65,7 @@ func (g *gateway) SubscriberProgress(ctx context.Context, names []string) ([]urd
 		ps := make([]urdr.Progress, len(names))
 		for i, name := range names {
 			var acked uint64
-			var skipped, parked int
+			var parked int
 			var lag time.Duration
 			halted, paused := false, false
 			var version uint64
@@ -77,7 +77,6 @@ func (g *gateway) SubscriberProgress(ctx context.Context, names []string) ([]urd
 				}
 				paused = paused || l.Paused
 				version = l.HandlerVersion
-				skipped += l.Skips
 				acked += l.Checkpoint
 				if l.Parked > 0 {
 					parked += l.Parked
@@ -107,7 +106,7 @@ func (g *gateway) SubscriberProgress(ctx context.Context, names []string) ([]urd
 				Name:        name,
 				TotalEvents: total,
 				Behind:      behind, Lag: lag,
-				Stopped: halted, Paused: paused, Skipped: skipped, Parked: parked,
+				Stopped: halted, Paused: paused, Parked: parked,
 				HandlerVersion: version,
 			}
 			if halted {

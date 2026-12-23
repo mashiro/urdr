@@ -253,15 +253,6 @@ func TestSendAcceptedSkipsTheEventOnARejection(t *testing.T) {
 			return remote.SendAccepted(ctx, re, "reserve", withdrawReq(re.ID, d.GetAmount()))
 		})
 	runSourceDeposit(t, source)
-	for name, r := range map[string]*urdr.Reactor{"overdraw": overdraw, "reserve": reserve} {
-		skipped, _, err := r.Skipped(t.Context(), "", 100)
-		if err != nil || len(skipped) != 1 {
-			t.Fatalf("%s skipped = %v, %v; want the deposit", name, skipped, err)
-		}
-		if !strings.Contains(skipped[0].Error, "rejected") {
-			t.Errorf("%s skipped for %q, want the rejection named", name, skipped[0].Error)
-		}
-	}
 	if local.Load() != 1 || away.Load() != 1 {
 		t.Errorf("reactions ran %d and %d times, want once each", local.Load(), away.Load())
 	}
@@ -340,51 +331,6 @@ func TestRemoteCommandRecordsItsStepsOnlyForAReactionThatDoesNotFinish(t *testin
 			got, calls.Load()-1, fails.Load())
 	}
 	waitForStepCleanup(t, source.cell, "transfer")
-}
-
-// skipRefusedOnce fails the first skip, as during a short outage.
-type skipRefusedOnce struct {
-	urdr.Cell
-	refused atomic.Bool
-}
-
-func (c *skipRefusedOnce) SkipEvent(ctx context.Context, r *v.SkipEventRequest) (*v.SkipEventResponse, error) {
-	if !c.refused.Swap(true) {
-		return nil, connect.NewError(connect.CodeUnavailable, "down for a moment")
-	}
-	return c.Cell.SkipEvent(ctx, r)
-}
-
-// An event is delivered again when its skip could not be stored. The reaction
-// then gets the response it had, without another call.
-func TestRemoteCommandKeepsItsResponseWhenASkipIsNotStored(t *testing.T) {
-	t.Parallel()
-	f := newFixture(t)
-	cell := &skipRefusedOnce{Cell: f.cell}
-	f = newFixtureFor(f.db, func() urdr.Cell { return cell })
-	var calls, reactions atomic.Int32
-	remote := testv1.NewAccountServiceDepositRemote(func(context.Context, *testv1.DepositRequest) (*testv1.DepositResponse, error) {
-		return testv1.DepositResponse_builder{Version: uint64(calls.Add(1))}.Build(), nil
-	})
-	transfer := urdr.NewReactor(f.app, "transfer")
-	urdr.ReactTo(transfer, f.accounts, (*testv1.AccountEvent).GetDeposited,
-		func(ctx context.Context, re urdr.Reaction[*testv1.AccountEvent], d *testv1.Deposited) error {
-			reactions.Add(1)
-			if _, _, err := remote.Send(ctx, re, "credit", depositReq(re.ID, d.GetAmount())); err != nil {
-				return err
-			}
-			return urdr.Skip(errors.New("not this one"))
-		})
-	f.migrate(t)
-	urdrtest.Run(t, f.app)
-	if _, err := f.deposit.Execute(t.Context(), depositReq("1", 10)); err != nil {
-		t.Fatal(err)
-	}
-	urdrtest.Settle(t, f.app)
-	if reactions.Load() != 2 || calls.Load() != 1 {
-		t.Errorf("%d reactions called the destination %d times, want two and once", reactions.Load(), calls.Load())
-	}
-	waitForStepCleanup(t, f.cell, "transfer")
 }
 
 // A reaction that runs again with nothing recorded (a process that stopped

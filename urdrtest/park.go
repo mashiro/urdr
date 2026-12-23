@@ -29,12 +29,6 @@ func (c *Cluster) parks(sub string, j int) (cellstate.Parks, error) {
 	return cellstate.ReadParks(entries)
 }
 
-func (c *Cluster) delivery(k laneKey, grant *v.PullResponse, epoch uint64, failure *v.StateEntry) (*v.PullDeliveryResponse, error) {
-	return cellstate.Delivery(grant, epoch, failure, func(pos string) bool {
-		return c.state[int32(k.shard)][cellstate.SkipKey(k.subscriber, pos)] != nil
-	})
-}
-
 // pullParked grants the events of a parked stream that is due, or nothing when
 // it is the turn of the shard or no stream is due after all.
 func (c *Cluster) pullParked(k laneKey, l *testLane, parks cellstate.Parks, epoch uint64, now time.Time, shard bool) (*v.PullDeliveryResponse, error) {
@@ -66,7 +60,7 @@ func (c *Cluster) pullParked(k laneKey, l *testLane, parks cellstate.Parks, epoc
 	l.shardTurn = true
 	l.active = &testGrant{id: rand.Text(), catchUp: catchUp, issued: now, expires: now.Add(clusterTestLease)}
 	c.grants[l.active.id] = k
-	d, err := c.delivery(k, v.PullResponse_builder{GrantId: l.active.id, Records: recs}.Build(), epoch, parks.Entry(ref))
+	d, err := cellstate.Delivery(v.PullResponse_builder{GrantId: l.active.id, Records: recs}.Build(), epoch, parks.Entry(ref))
 	if err != nil {
 		return nil, err
 	}
@@ -167,20 +161,4 @@ func (c *Cluster) SkipFailure(ctx context.Context, r *v.SkipFailureRequest) (*v.
 		return nil, err
 	}
 	return cellstate.SkipFailure(ctx, c, r)
-}
-
-// SkipEvent gives up on an event of a grant.
-func (c *Cluster) SkipEvent(ctx context.Context, r *v.SkipEventRequest) (*v.SkipEventResponse, error) {
-	if err := checkSubscriber(ctx, r.GetSubscriber(), r.GetHandlerVersion()); err != nil {
-		return nil, err
-	}
-	return cellstate.SkipEvent(ctx, c, r)
-}
-
-// ListSkipped returns one page of skipped events.
-func (c *Cluster) ListSkipped(ctx context.Context, r *v.ListSkippedRequest) (*v.ListSkippedResponse, error) {
-	if err := checkSubscriber(ctx, r.GetSubscriber(), 0); err != nil {
-		return nil, err
-	}
-	return cellstate.ListSkipped(ctx, c, r)
 }

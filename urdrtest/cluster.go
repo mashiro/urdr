@@ -7,7 +7,6 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"slices"
-	"strings"
 	"sync"
 	"time"
 
@@ -406,8 +405,13 @@ func (c *Cluster) PullDelivery(ctx context.Context, req *v1.PullDeliveryRequest)
 				break
 			}
 			l.active = nil
+			from := l.ack
 			l.ack = end
-			if _, err := c.applyState(cellstate.Passed(sub, int32(j))); err != nil {
+			changes, err := cellstate.Passed(sub, now.UTC(), c.state[int32(j)][cellstate.Failing(sub)], c.reader(j, from, end))
+			if err != nil {
+				return nil, err
+			}
+			if _, err := c.applyState(v1.ApplyStateRequest_builder{Shard: int32(j), Changes: changes}.Build()); err != nil {
 				return nil, err
 			}
 			// Go on past a page that holds events of parked streams only.
@@ -428,7 +432,7 @@ func (c *Cluster) PullDelivery(ctx context.Context, req *v1.PullDeliveryRequest)
 		}
 		c.grants[gid] = lk
 		grant := v1.PullResponse_builder{GrantId: gid, Records: recs}.Build()
-		d, err := c.delivery(lk, grant, epoch, c.state[int32(j)][cellstate.Failing(sub)])
+		d, err := cellstate.Delivery(grant, epoch, c.state[int32(j)][cellstate.Failing(sub)])
 		if err != nil {
 			return nil, err
 		}
@@ -652,16 +656,10 @@ func (c *Cluster) SubscriberProgress(ctx context.Context, subscribers []string) 
 	out := make([]urdr.Progress, len(subscribers))
 	for i, sub := range subscribers {
 		var acked uint64
-		var skipped, parked int
-		prefix := cellstate.SkipKey(sub, "")
+		var parked int
 		var lag time.Duration
 		paused := false
 		for j := range c.shards {
-			for k := range c.state[int32(j)] {
-				if strings.HasPrefix(k, prefix) {
-					skipped++
-				}
-			}
 			var checkpoint uint64
 			if l := c.lanes[laneKey{subscriber: sub, shard: j}]; l != nil {
 				paused = paused || l.paused
@@ -691,7 +689,7 @@ func (c *Cluster) SubscriberProgress(ctx context.Context, subscribers []string) 
 			Source:      c.source,
 			Name:        sub,
 			TotalEvents: total,
-			Behind:      behind, Lag: lag, Paused: paused, Skipped: skipped, Parked: parked,
+			Behind:      behind, Lag: lag, Paused: paused, Parked: parked,
 			HandlerVersion: c.handlerVersion(sub),
 		}
 	}
@@ -738,7 +736,11 @@ func (c *Cluster) StartSubscriber(ctx context.Context, r *v1.StartSubscriberRequ
 				if err != nil {
 					return nil, err
 				}
-				if _, err := c.applyState(v1.ApplyStateRequest_builder{Shard: int32(j), Changes: parks.Copy(sub, time.Now().UTC())}.Build()); err != nil {
+				changes, err := parks.Copy(sub, c.state[int32(j)][cellstate.Failing(from)], time.Now().UTC())
+				if err != nil {
+					return nil, err
+				}
+				if _, err := c.applyState(v1.ApplyStateRequest_builder{Shard: int32(j), Changes: changes}.Build()); err != nil {
 					return nil, err
 				}
 			}

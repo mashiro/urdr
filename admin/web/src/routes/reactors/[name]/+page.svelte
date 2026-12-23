@@ -26,7 +26,6 @@
 	const name = $derived(page.params.name ?? '');
 	const reactor = $derived(live.app?.reactors.find((r) => r.name === name));
 	const ps = $derived(partitions(live.status?.reactors, name).sort(byHealth));
-	const skipped = $derived(ps.reduce((n, p) => n + p.skipped, 0));
 	// A reactor is paused as a whole.
 	const paused = $derived(ps.some((p) => p.paused));
 	const version = $derived(ps[0]?.handlerVersion ?? 0n);
@@ -108,9 +107,6 @@
 		<Badge variant="secondary">{reactor.workers} {reactor.workers === 1 ? 'worker' : 'workers'}</Badge>
 		{#if version}<Badge variant="outline">handler version {version}</Badge>{/if}
 		{#if paused}<Badge variant="outline"><PauseIcon />Paused</Badge>{/if}
-		{#if skipped}
-			<a href={links.skipped(name)}><Badge variant="outline">{count(skipped)} skipped</Badge></a>
-		{/if}
 		{#if !paused && live.status}
 			<div class="ms-auto">
 				<Confirm action="Pause" disabled={pause.busy || pause.denied} onconfirm={onPause}>

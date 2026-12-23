@@ -457,6 +457,17 @@ func CheckRandomParking(t *testing.T, c urdr.Cell, seed uint64, crashes bool) {
 		t.Helper()
 		t.Fatalf("seed %d: %s\n%s", seed, fmt.Sprintf(format, args...), strings.Join(trace, "\n"))
 	}
+	skipped := map[string]bool{}
+	// Workers can differ in how many streams they may park, as in a rollout.
+	pull := func() *v.PullDeliveryResponse {
+		d := p.pull(uint32(rng.IntN(int(room) + 1)))
+		for i, rec := range d.GetGrant().GetRecords() {
+			if skipped[rec.GetPosition()] && !slices.Contains(d.GetSkipped(), uint32(i)) {
+				fail("the skip of %s version %d is lost", rec.GetStreamId(), rec.GetVersion())
+			}
+		}
+		return d
+	}
 	work := func(d *v.PullDeliveryResponse, failing int, crash bool) {
 		var req v.AckRequest_builder
 		if seed%3 == 0 {
@@ -528,7 +539,7 @@ func CheckRandomParking(t *testing.T, c urdr.Cell, seed uint64, crashes bool) {
 			p.add(id, events)
 			note("append %d to %s", events, id)
 		case n < 8:
-			if d := p.pull(room); d != nil {
+			if d := pull(); d != nil {
 				if rng.IntN(5) == 0 {
 					late = append(late, d)
 				} else {
@@ -548,6 +559,7 @@ func CheckRandomParking(t *testing.T, c urdr.Cell, seed uint64, crashes bool) {
 			if _, err := p.skip(ctx, f.GetPosition()); err != nil {
 				fail("skip: %v", err)
 			}
+			skipped[f.GetPosition()] = true
 			done[f.GetStreamId()] = max(done[f.GetStreamId()], f.GetVersion())
 			note("skip %s version %d", f.GetStreamId(), f.GetVersion())
 		case n == 10:
@@ -574,7 +586,7 @@ func CheckRandomParking(t *testing.T, c urdr.Cell, seed uint64, crashes bool) {
 	}
 	for idle := 0; idle < 5; idle++ {
 		time.Sleep(step)
-		for d := p.pull(room); d != nil; d = p.pull(room) {
+		for d := pull(); d != nil; d = pull() {
 			work(d, 0, false)
 			idle = 0
 		}
@@ -622,11 +634,10 @@ func checkParkedPair(t *testing.T, c urdr.Cell) {
 	passed(true)
 }
 
-// checkParkSkipped skips events at moments when a grant or a stopped worker
-// still holds them.
+// checkParkSkipped skips an event while a grant still holds it.
 func checkParkSkipped(t *testing.T, c urdr.Cell) {
-	p := newParker(t, c, "park-skipped", 2)
-	a, b := p.streams[0], p.streams[1]
+	p := newParker(t, c, "park-skipped", 1)
+	a := p.streams[0]
 	once := v.AckRequest_builder{MaxRetries: new(uint32(0))}
 	skip := func(pos string) {
 		t.Helper()
@@ -650,17 +661,6 @@ func checkParkSkipped(t *testing.T, c urdr.Cell) {
 		t.Fatal("skipped", d.GetSkipped())
 	}
 	p.acked(d, v.AckRequest_builder{})
-	p.progress(0, 0)
-
-	// A worker gave up on the event and stopped before its acknowledgement.
-	p.add(b, 2)
-	once.Park = []*v.ParkedEvent{p.fails(b, 1)}
-	p.acked(p.granted(1, "b1 b2"), once)
-	if _, err := p.SkipEvent(t.Context(), v.SkipEventRequest_builder{Subscriber: p.sub, Position: p.tokens[b][0], Error: "broken"}.Build()); err != nil {
-		t.Fatal(err)
-	}
-	skip(p.tokens[b][0])
-	p.acked(p.granted(1, "b1 b2"), v.AckRequest_builder{})
 	p.progress(0, 0)
 }
 

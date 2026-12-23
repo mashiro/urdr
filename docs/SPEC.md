@@ -155,7 +155,7 @@ it commits. Ordinary calls retain their lookup order.
   events by versionstamp and ordinal. The log width is fixed at setup.
 - **Event addressing**:
   - An opaque, source-scoped position identifies each event in history,
-    delivery, failures, skipped events, `caused_by` and admin inspection.
+    delivery, failures, `caused_by` and admin inspection.
     A consumer must preserve the whole position.
   - Natural identity `(stream_type, stream_id, version)` is immutable
     across restores and used to derive idempotency keys.
@@ -220,7 +220,7 @@ it commits. Ordinary calls retain their lookup order.
 
 - **Reactors** run across shards. Each subscriber advances by acknowledging
   a grant or its completed prefix. The Cell reads the current generation,
-  failure and skipped entries in the transaction that grants the work. HTTP
+  failure and skips in the transaction that grants the work. HTTP
   workers require the server to advertise support for parked streams. A
   crash before Ack can repeat the entire grant. Named effect keys derive
   from the run ID, stream, version and effect name.
@@ -246,11 +246,17 @@ it commits. Ordinary calls retain their lookup order.
   may still finish and acknowledge. A pause or resume advances the failure
   generation, records the operator and updates the grant rows together.
   Skips of failed events are refused while paused.
+- **Skipping**. An operator, or `WithGiveUpAfter`, skips a failed event. The
+  mark, the operator record and the retry commit together. The mark holds in
+  every generation and handler version until the subscriber has passed the
+  event, and then goes. A handler that returns `urdr.Skip` finishes the event
+  as a success does: nothing is stored for it, and a crash before Ack
+  repeats the reaction.
 - **Handler versions**. A subscriber has one handler version, zero until a
   release raises it with `WithHandlerVersion`. Only workers at that version
   receive grants. Raising it revokes outstanding grants in the same
-  transaction, so an older worker cannot acknowledge, skip or record a
-  failure afterwards. The lease of a revoked grant still delays its
+  transaction, so an older worker cannot acknowledge, give up on an event or
+  record a failure afterwards. The lease of a revoked grant still delays its
   redelivery. An old handler that ignores its context can overlap the new
   one, as after any lost lease. Seeding never lowers the version. An
   operator can, and the change is recorded. Handlers that change without a
@@ -376,9 +382,9 @@ preserves the right to acknowledge an outstanding grant until it expires.
 Every grant uses one Ack, which also parks the streams that failed in it.
 Near the renewal deadline, or when no more streams can be parked, a worker
 acknowledges the completed prefix. This releases the rest
-for the next grant in shard order. A stale grant cannot advance progress. Durable skip markers suppress
-individual events. A step result or timer change commits before Ack under
-a deterministic key. The standalone console discovers stream, command and
+for the next grant in shard order. A stale grant cannot advance progress. A
+skipped event is marked in the grant, and the worker leaves it out. A step
+result or timer change commits before Ack under a deterministic key. The standalone console discovers stream, command and
 reactor descriptions through the Cell registry on shard zero.
 The operator can inspect a log even when a FoundationDB audit has stopped
 delivery. A watch reads a bounded initial selection and continues after

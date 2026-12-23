@@ -65,7 +65,7 @@ func TestOperatorWinsBeforeGrantCommit(t *testing.T) {
 			db.action = func() error {
 				if sub == "skip" {
 					_, e := other.ApplyState(ctx, v.ApplyStateRequest_builder{Subscriber: sub, Changes: []*v.StateChange{
-						cellstate.Delete(cellstate.Failing(sub), 1), cellstate.Put(cellstate.SkipKey(sub, pos), cellstate.Skipped{Position: pos}, 0),
+						cellstate.Put(cellstate.Failing(sub), cellstate.Failure{Position: pos, Skipped: []string{pos}}, 1),
 					}}.Build())
 					return e
 				}

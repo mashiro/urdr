@@ -76,12 +76,12 @@ func TestAdminServiceOperatesTheApplication(t *testing.T) {
 	if err := ledger.Await(ctx, last.Token); err != nil {
 		t.Fatal(err)
 	}
-	skipped, err := client.ListSkippedEvents(ctx, urdrv1.ListSkippedEventsRequest_builder{Name: "ledger"}.Build())
+	requests, err := client.ListRequests(ctx, urdrv1.ListRequestsRequest_builder{Name: "ledger"}.Build())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(skipped.GetEvents()) != 1 {
-		t.Fatalf("skipped = %v", skipped)
+	if rs := requests.GetRequests(); len(rs) != 1 || rs[0].GetKind() != urdrv1.RequestKind_REQUEST_KIND_SKIP_FAILED || rs[0].GetError() == "" {
+		t.Fatalf("requests = %v, want the skip with its error", rs)
 	}
 	if got := ledgerRows(t, f.db); got != 2 {
 		t.Errorf("ledger rows = %d, want 2", got)

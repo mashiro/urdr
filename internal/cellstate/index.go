@@ -12,7 +12,6 @@ import (
 // subscriber's lane.
 type DeliveryChange struct {
 	Failed *bool
-	Skips  int
 	// BlockedUntil comes with Failed and is zero when nothing waits.
 	BlockedUntil time.Time
 	// Parked changes the number of parked streams. No written one is due
@@ -65,48 +64,36 @@ func DeliveryChanges(current, next map[string]*v.StateEntry) (map[string]Deliver
 	var changes map[string]DeliveryChange
 	for key, e := range next {
 		kind, rest, _ := strings.Cut(key, "/")
-		if kind != "failing" && kind != "skipped" {
+		if kind != "failing" {
 			continue
 		}
-		encoded, pos, _ := strings.Cut(rest, "/")
+		encoded, _, _ := strings.Cut(rest, "/")
 		name, err := url.PathUnescape(encoded)
 		if err != nil || name == "" || Component(name) != encoded {
-			continue
-		}
-		if kind == "skipped" && pos == "" {
 			continue
 		}
 		if changes == nil {
 			changes = make(map[string]DeliveryChange)
 		}
 		delta := changes[name]
-		if kind == "failing" {
-			var f Failure
-			if e != nil {
-				if err := Decode(e, &f); err != nil {
-					return nil, err
-				}
+		var f Failure
+		if e != nil {
+			if err := Decode(e, &f); err != nil {
+				return nil, err
 			}
-			if key == Failing(name) {
-				failed := e != nil
-				delta.Failed, delta.BlockedUntil = &failed, f.RetryAt
-			} else {
-				if e != nil {
-					delta.Parked++
-					if !f.Stopped {
-						delta.RetryAt = Earlier(delta.RetryAt, f.RetryAt)
-					}
-				}
-				if current[key].GetVersion() != 0 {
-					delta.Parked--
-				}
-			}
+		}
+		if key == Failing(name) {
+			failed := e != nil
+			delta.Failed, delta.BlockedUntil = &failed, f.RetryAt
 		} else {
-			if current[key].GetVersion() != 0 {
-				delta.Skips--
-			}
 			if e != nil {
-				delta.Skips++
+				delta.Parked++
+				if !f.Stopped {
+					delta.RetryAt = Earlier(delta.RetryAt, f.RetryAt)
+				}
+			}
+			if current[key].GetVersion() != 0 {
+				delta.Parked--
 			}
 		}
 		changes[name] = delta

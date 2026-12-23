@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"connectrpc.com/connect/v2"
+	"go.opentelemetry.io/otel/metric"
 
 	v1 "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/cellstate"
@@ -982,6 +983,9 @@ func (r *Reactor) pull(ctx context.Context) error {
 	}
 	if err != nil {
 		return err
+	}
+	if progress.skips > 0 {
+		r.app.telemetry.skipped.Add(ctx, int64(progress.skips), metric.WithAttributes(reactorAttrs(r)...))
 	}
 	for _, pos := range progress.forget {
 		if err := cellstate.ForgetSteps(ctx, c, r.name, pos); err != nil {

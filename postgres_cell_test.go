@@ -217,11 +217,11 @@ func TestReopenPostgresCellUpgradesGrants(t *testing.T) {
 	ctx := t.Context()
 	pool := postgrestest.Pool(t)
 	openPostgres(t, pool)
-	if _, err := pool.Exec(ctx, "ALTER TABLE urdr_grants DROP COLUMN skips"); err != nil {
+	if _, err := pool.Exec(ctx, "ALTER TABLE urdr_grants DROP COLUMN catch_up"); err != nil {
 		t.Fatal(err)
 	}
 	openPostgres(t, pool)
-	if _, err := pool.Exec(ctx, "SELECT skips FROM urdr_grants"); err != nil {
+	if _, err := pool.Exec(ctx, "SELECT catch_up FROM urdr_grants"); err != nil {
 		t.Fatal(err)
 	}
 }

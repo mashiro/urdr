@@ -35,7 +35,6 @@ type lane struct {
 	Active                 *grant
 	// Epoch fences failure writes across pause/resume.
 	Epoch     uint64 `json:",omitempty"`
-	Skips     int    `json:",omitempty"`
 	Unstarted bool   `json:",omitempty"`
 	Paused    bool   `json:",omitempty"`
 	Halted    bool   `json:",omitempty"`
@@ -308,10 +307,9 @@ func (g *gateway) reserveAfter(tx fdb.Transaction, name string, j int, l lane, t
 		l.Checkpoint = end
 		l.Active = nil
 		if l.Failed {
-			if _, err := g.applyState(tx, cellstate.Passed(name, int32(j))); err != nil {
+			if err := g.passFailure(tx, name, j, &l); err != nil {
 				return nil, err
 			}
-			l.Failed, l.BlockedUntil = false, time.Time{}
 		}
 		if l.Parked > 0 && l.Checkpoint < tail && page < 8 {
 			return g.reserveAfter(tx, name, j, l, tail, counter, parks, page+1)
@@ -796,13 +794,19 @@ func (g *gateway) copyPositions(tx fdb.Transaction, from, name string, lanes []s
 			continue
 		}
 		lanes[j].Checkpoint, lanes[j].Position = source.Checkpoint, source.Position
-		if source.Parked > 0 {
+		if source.Parked > 0 || source.Failed {
 			// This read conflicts with the deletion of a parked stream.
 			parks, err := g.parks(tx, j, g.parkRows(tx, j, from))
 			if err != nil {
 				return err
 			}
-			copied[j] = parks.Copy(name, g.clockNow().UTC())
+			entries, err := g.readState(tx, j, []string{cellstate.Failing(from)})
+			if err != nil {
+				return err
+			}
+			if copied[j], err = parks.Copy(name, entries[0], g.clockNow().UTC()); err != nil {
+				return err
+			}
 		}
 	}
 	return nil

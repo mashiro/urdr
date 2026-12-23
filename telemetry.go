@@ -28,6 +28,7 @@ type telemetry struct {
 	duration metric.Float64Histogram
 	applied  metric.Int64Counter
 	failed   metric.Int64Counter
+	skipped  metric.Int64Counter
 }
 
 func newTelemetry(tp trace.TracerProvider, mp metric.MeterProvider) telemetry {
@@ -44,6 +45,7 @@ func newTelemetry(tp trace.TracerProvider, mp metric.MeterProvider) telemetry {
 		metric.WithExplicitBucketBoundaries(durationBuckets...))
 	t.applied, _ = meter.Int64Counter("urdr.events.applied", metric.WithDescription("Events applied by reactors."))
 	t.failed, _ = meter.Int64Counter("urdr.reactions.failed", metric.WithDescription("Reactions that failed and will be retried."))
+	t.skipped, _ = meter.Int64Counter("urdr.events.skipped", metric.WithDescription("Events reactors went on after without success, because the handler returned Skip, an operator skipped the event or WithGiveUpAfter ran out."))
 	return t
 }
 

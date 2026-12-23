@@ -174,35 +174,34 @@ func (c *cell) tryPull(ctx context.Context, r *v.PullDeliveryRequest) (d *v.Pull
 			if _, err := tx.Exec(ctx, `UPDATE urdr_grants SET checkpoint=$3,grant_id=NULL,end_seq=NULL,expires_at=NULL,shard_turn=false,catch_up=NULL WHERE name=$1 AND shard=$2`, name, j, lane.stop); err != nil || !lane.failed {
 				return err
 			}
-			return applyStateTx(ctx, tx, cellstate.Passed(name, int32(j)))
+			entries, err := readState(ctx, tx, int32(j), []string{cellstate.Failing(name)})
+			if err != nil {
+				return err
+			}
+			changes, err := cellstate.Passed(name, lane.now, entries[cellstate.Failing(name)], c.eventReader(ctx, tx, j, lane.checkpoint, lane.stop))
+			if err != nil || len(changes) == 0 {
+				return err
+			}
+			return applyStateTx(ctx, tx, v.ApplyStateRequest_builder{Shard: int32(j), Changes: changes}.Build())
 		}
 		// Store the byte-limited end once, while holding the original lane lock.
 		var id string
 		var epoch uint64
-		var failed, skipped bool
+		var failed bool
 		err = tx.QueryRow(ctx, `UPDATE urdr_grants SET grant_id=gen_random_uuid()::text,
  issued_at=clock_timestamp(), expires_at=clock_timestamp()+interval '10 seconds',end_seq=$3,shard_turn=false,catch_up=NULL
- WHERE name=$1 AND shard=$2 RETURNING grant_id,epoch,failed,skips>0`, name, j, lane.stop).Scan(&id, &epoch, &failed, &skipped)
+ WHERE name=$1 AND shard=$2 RETURNING grant_id,epoch,failed`, name, j, lane.stop).Scan(&id, &epoch, &failed)
 		if err != nil {
 			return err
 		}
-		var keys []string
-		if failed {
-			keys = append(keys, cellstate.Failing(name))
-		}
-		if skipped {
-			for _, e := range records {
-				keys = append(keys, cellstate.SkipKey(name, e.GetPosition()))
-			}
-		}
 		grant := v.PullResponse_builder{GrantId: id, Records: records}.Build()
 		var entries map[string]*v.StateEntry
-		if len(keys) > 0 {
-			if entries, err = readState(ctx, tx, int32(j), keys); err != nil {
+		if failed {
+			if entries, err = readState(ctx, tx, int32(j), []string{cellstate.Failing(name)}); err != nil {
 				return err
 			}
 		}
-		d, err = cellstate.Delivery(grant, epoch, entries[cellstate.Failing(name)], func(pos string) bool { return entries[cellstate.SkipKey(name, pos)] != nil })
+		d, err = cellstate.Delivery(grant, epoch, entries[cellstate.Failing(name)])
 		if err != nil {
 			return err
 		}
@@ -316,7 +315,7 @@ func (c *cell) passedOne(ctx context.Context, r *v.PassedRequest) (*v.PassedResp
 }
 
 func (c *cell) SubscriberProgress(ctx context.Context, names []string) ([]urdr.Progress, error) {
-	rows, err := c.db.pool.Query(ctx, `SELECT n.name,sum(s.seq)::bigint,sum(s.seq-coalesce(g.checkpoint,0))::bigint,coalesce(bool_or(g.paused),false),min(e.recorded_at),coalesce(sum(g.skips),0)::bigint,coalesce(max(g.handler_version),0),coalesce(sum(g.parked),0)::bigint
+	rows, err := c.db.pool.Query(ctx, `SELECT n.name,sum(s.seq)::bigint,sum(s.seq-coalesce(g.checkpoint,0))::bigint,coalesce(bool_or(g.paused),false),min(e.recorded_at),coalesce(max(g.handler_version),0),coalesce(sum(g.parked),0)::bigint
  FROM unnest($1::text[]) WITH ORDINALITY n(name,i) CROSS JOIN urdr_shards s
  LEFT JOIN urdr_grants g ON g.name=n.name AND g.shard=s.shard
  LEFT JOIN urdr_events e ON e.shard=s.shard AND e.seq=coalesce(g.checkpoint,0)+1
@@ -329,7 +328,7 @@ func (c *cell) SubscriberProgress(ctx context.Context, names []string) ([]urdr.P
 	for rows.Next() {
 		p := urdr.Progress{Source: c.source}
 		var oldest *time.Time
-		if err := rows.Scan(&p.Name, &p.TotalEvents, &p.Behind, &p.Paused, &oldest, &p.Skipped, &p.HandlerVersion, &p.Parked); err != nil {
+		if err := rows.Scan(&p.Name, &p.TotalEvents, &p.Behind, &p.Paused, &oldest, &p.HandlerVersion, &p.Parked); err != nil {
 			return nil, storageError(err)
 		}
 		if oldest != nil {
@@ -466,11 +465,15 @@ SELECT coalesce(max(handler_version),0) FROM existing`
 			if missing {
 				return cellstate.SourceNotStarted(from)
 			}
-			shards, err := unstartedParked(ctx, tx, name, from)
+			shards, err := unstartedFailed(ctx, tx, name, from)
 			if err != nil {
 				return err
 			}
 			if err := tx.QueryRow(ctx, start, name, false, from).Scan(&current); err != nil {
+				return err
+			}
+			var now time.Time
+			if err := tx.QueryRow(ctx, `SELECT clock_timestamp()`).Scan(&now); err != nil {
 				return err
 			}
 			for _, j := range shards {
@@ -478,7 +481,15 @@ SELECT coalesce(max(handler_version),0) FROM existing`
 				if err != nil {
 					return err
 				}
-				if err := applyStateTx(ctx, tx, v.ApplyStateRequest_builder{Shard: int32(j), Changes: parks.Copy(name, time.Now().UTC())}.Build()); err != nil {
+				entries, err := readState(ctx, tx, int32(j), []string{cellstate.Failing(from)})
+				if err != nil {
+					return err
+				}
+				changes, err := parks.Copy(name, entries[cellstate.Failing(from)], now.UTC())
+				if err != nil {
+					return err
+				}
+				if err := applyStateTx(ctx, tx, v.ApplyStateRequest_builder{Shard: int32(j), Changes: changes}.Build()); err != nil {
 					return err
 				}
 			}

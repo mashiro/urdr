@@ -8,8 +8,6 @@ export const glossary = {
 	behind:
 		'How many stored events a reactor has not passed yet. It catches up by itself unless it stopped, keeps failing or is paused.',
 	lag: 'How long ago the oldest event it has not passed was stored: how far behind the present it is.',
-	skipped:
-		'Events it gave up on, by an operator skipping them or by urdr.Skip in a reactor. It does not handle them again. They stay listed.',
 	parked:
 		'Streams with a failed event. Their later events wait in order while the reactor goes on with the other streams.',
 	reactor:

@@ -9,14 +9,15 @@
 </script>
 
 <div class="overflow-x-auto rounded-lg border">
-	<Table.Root class="min-w-[640px]">
+	<Table.Root class="min-w-[760px]">
 		<Table.Header class="bg-muted">
 			<Table.Row>
 				<Table.Head class="ps-4 text-end">Id</Table.Head>
 				<Table.Head>Kind</Table.Head>
 				<Table.Head>Name</Table.Head>
 				<Table.Head>Requested</Table.Head>
-				<Table.Head class="pe-4">By</Table.Head>
+				<Table.Head>By</Table.Head>
+				<Table.Head class="pe-4">Error</Table.Head>
 			</Table.Row>
 		</Table.Header>
 		<Table.Body>
@@ -40,7 +41,8 @@
 					</Table.Cell>
 					<Table.Cell class="font-mono">{r.name}</Table.Cell>
 					<Table.Cell>{clock(r.requestedAt)}</Table.Cell>
-					<Table.Cell class="pe-4">{r.actor || '–'}</Table.Cell>
+					<Table.Cell>{r.actor || '–'}</Table.Cell>
+					<Table.Cell class="max-w-[32rem] truncate pe-4 font-mono text-xs" title={r.error}>{r.error || '–'}</Table.Cell>
 				</Table.Row>
 			{/each}
 		</Table.Body>

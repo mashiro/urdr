@@ -636,6 +636,45 @@ func TestAPartitionedReactorIsNamedWithItsPartition(t *testing.T) {
 	}
 }
 
+// The database keeps no record of what a handler skips, so the counter has to
+// include it, beside what WithGiveUpAfter skips.
+func TestSkippedEventsAreCounted(t *testing.T) {
+	t.Parallel()
+	ctx := awaitCtx(t)
+	tr := newTraced(t)
+	for name, err := range map[string]error{"decides": urdr.Skip(errors.New("not mine")), "expires": errors.New("down")} {
+		urdr.React(urdr.NewReactor(tr.app, name, urdr.WithGiveUpAfter(time.Millisecond)), tr.accounts, func(context.Context, urdr.Reaction[*testv1.AccountEvent]) error {
+			return err
+		})
+	}
+	tr.migrate(t)
+	if _, err := tr.open.Execute(ctx, openReq("1", "a@example.com")); err != nil {
+		t.Fatal(err)
+	}
+	run(t, tr.app)
+	urdrtest.Settle(t, tr.app)
+	var rm metricdata.ResourceMetrics
+	if err := tr.metrics.Collect(ctx, &rm); err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]int64{}
+	for _, sm := range rm.ScopeMetrics {
+		for _, m := range sm.Metrics {
+			if m.Name != "urdr.events.skipped" {
+				continue
+			}
+			for _, dp := range m.Data.(metricdata.Sum[int64]).DataPoints {
+				name, _ := dp.Attributes.Value("urdr.reactor")
+				got[name.AsString()] = dp.Value
+			}
+		}
+	}
+	// A crash or a lost grant can count an event again.
+	if len(got) != 2 || got["decides"] < 1 || got["expires"] < 1 {
+		t.Errorf("counted %v, want the event for each reactor", got)
+	}
+}
+
 type observeScans struct {
 	urdr.Cell
 	due atomic.Int64

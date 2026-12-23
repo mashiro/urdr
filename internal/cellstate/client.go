@@ -18,6 +18,12 @@ type Storage interface {
 	ComparePositions(string, string) (int, bool)
 }
 
+// Cell adds the calls about deliveries to the state of a Cell.
+type Cell interface {
+	Storage
+	urdrv1connect.CellSubscribersServiceClient
+}
+
 // Any permits an unconditional write.
 const Any int64 = -1
 

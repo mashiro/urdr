@@ -135,18 +135,16 @@ A committed page leaves the next page at the front of the range. A watch
 on the wake counter suppresses idle database transactions.
 
 Cell state uses the shard prefix of layout 19. Timer entries and their
-due indexes share the shard selected by the timer name. Steps, skips and
+due indexes share the shard selected by the timer name. Steps and
 failures live on the event shard. A pause or resume updates the subscriber
 lanes and writes one generation marker and one audit entry on shard zero.
 It does not scan the failure records. A stale worker cannot restore a
 previous generation's failure.
 
-The subscriber lane also holds the control generation, a failure flag
-and the count of skipped entries. Failure and skip writes update
-the lane in the same transaction. An ordinary grant uses the lane it
-already reads with conflict tracking. It reads the failure key only if
-the flag is set and checks skip keys only when the lane has skips.
-Progress reads the count from those same lanes.
+The subscriber lane also holds the control generation and a failure flag.
+Failure and skip writes update the lane in the same transaction. An
+ordinary grant uses the lane it already reads with conflict tracking. It
+reads the failure key, which also holds the skips, only if the flag is set.
 
 Each parked stream has one entry under the subscriber's failure key, with the
 first unread version, the failure and the next retry. The lane holds their

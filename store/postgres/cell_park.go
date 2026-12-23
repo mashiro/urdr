@@ -83,16 +83,8 @@ func (c *cell) pullParked(ctx context.Context, tx pgx.Tx, name string, lane gran
  WHERE name=$1 AND shard=$2 RETURNING grant_id`, name, lane.shard, raw).Scan(&id); err != nil {
 		return nil, err
 	}
-	keys := make([]string, len(records))
-	for i, e := range records {
-		keys[i] = cellstate.SkipKey(name, e.GetPosition())
-	}
-	skips, err := readState(ctx, tx, int32(lane.shard), keys)
-	if err != nil {
-		return nil, err
-	}
 	grant := v.PullResponse_builder{GrantId: id, Records: records}.Build()
-	d, err := cellstate.Delivery(grant, lane.epoch, parks.Entry(ref), func(pos string) bool { return skips[cellstate.SkipKey(name, pos)] != nil })
+	d, err := cellstate.Delivery(grant, lane.epoch, parks.Entry(ref))
 	if err != nil {
 		return nil, err
 	}
@@ -256,11 +248,11 @@ func (c *cell) addHeld(ctx context.Context, p *urdr.Progress) error {
 	return nil
 }
 
-// unstartedParked lists the shards on which name starts after a subscriber with
+// unstartedFailed lists the shards on which name starts after a subscriber with
 // parked streams.
-func unstartedParked(ctx context.Context, tx pgx.Tx, name, from string) ([]int16, error) {
+func unstartedFailed(ctx context.Context, tx pgx.Tx, name, from string) ([]int16, error) {
 	rows, err := tx.Query(ctx, `SELECT f.shard FROM urdr_grants f LEFT JOIN urdr_grants g ON g.name=$1 AND g.shard=f.shard
- WHERE f.name=$2 AND f.parked>0 AND coalesce(g.unstarted,true) ORDER BY f.shard`, name, from)
+ WHERE f.name=$2 AND (f.parked>0 OR f.failed) AND coalesce(g.unstarted,true) ORDER BY f.shard`, name, from)
 	if err != nil {
 		return nil, err
 	}
@@ -289,20 +281,4 @@ func (c *cell) SkipFailure(ctx context.Context, r *v.SkipFailureRequest) (*v.Ski
 		return nil, invalidCellRequest()
 	}
 	return cellstate.SkipFailure(ctx, c, r)
-}
-
-// SkipEvent gives up on an event of a grant.
-func (c *cell) SkipEvent(ctx context.Context, r *v.SkipEventRequest) (*v.SkipEventResponse, error) {
-	if !validName(r.GetSubscriber()) {
-		return nil, invalidCellRequest()
-	}
-	return cellstate.SkipEvent(ctx, c, r)
-}
-
-// ListSkipped returns one page of skipped events.
-func (c *cell) ListSkipped(ctx context.Context, r *v.ListSkippedRequest) (*v.ListSkippedResponse, error) {
-	if !validName(r.GetSubscriber()) {
-		return nil, invalidCellRequest()
-	}
-	return cellstate.ListSkipped(ctx, c, r)
 }

@@ -124,13 +124,9 @@ func TestReactorSkipsAnEventItGivesUpOn(t *testing.T) {
 	if got := seen.Load(); got != 3 {
 		t.Errorf("seen = %d, want 1 + 2", got)
 	}
-	skipped, _, err := skipper.Skipped(ctx, "", 10)
-	if err != nil || len(skipped) != 1 {
-		t.Fatal(skipped, err)
-	}
-	reason := skipped[0].Error
-	if reason != "unlucky" {
-		t.Errorf("skipped because %q, want unlucky", reason)
+	// The handler decided, so the history of what operators did has no part in it.
+	if rs := skips(t, f.cell, "skipper"); len(rs) != 0 {
+		t.Errorf("recorded %+v, want nothing", rs)
 	}
 }
 

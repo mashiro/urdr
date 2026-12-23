@@ -111,13 +111,24 @@ func (p Parks) NextRetry(generation uint64, now time.Time) time.Time {
 	return at
 }
 
-// Copy gives another subscriber the unread events of these streams.
-func (p Parks) Copy(name string, now time.Time) []*v.StateChange {
+// Copy gives another subscriber the unread events of these streams and the skips
+// of the shard, whose own failure entry can be nil. The time is by the clock
+// that decides when a stream is due.
+func (p Parks) Copy(name string, shard *v.StateEntry, now time.Time) ([]*v.StateChange, error) {
 	var changes []*v.StateChange
 	for ref, f := range p.streams {
-		changes = append(changes, Put(ParkedKey(name, ref), Failure{Stream: ref, Next: f.Next, RetryAt: now}, Any))
+		changes = append(changes, Put(ParkedKey(name, ref), Failure{Stream: ref, Next: f.Next, RetryAt: now, Skipped: f.Skipped}, Any))
 	}
-	return changes
+	if shard.GetVersion() != 0 {
+		var f Failure
+		if err := Decode(shard, &f); err != nil {
+			return nil, err
+		}
+		if len(f.Skipped) > 0 {
+			changes = append(changes, Put(Failing(name), Failure{Skipped: f.Skipped}, Any))
+		}
+	}
+	return changes, nil
 }
 
 // Earlier returns the earlier of two times, where zero means never.
@@ -164,10 +175,12 @@ func (s Settlement) Key() string {
 	return Failing(s.Name)
 }
 
-// Passed clears the failure of a shard whose checkpoint moves without a grant,
-// because its next events are deleted or belong to parked streams.
-func Passed(name string, j int32) *v.ApplyStateRequest {
-	return v.ApplyStateRequest_builder{Shard: j, Changes: []*v.StateChange{Delete(Failing(name), Any)}}.Build()
+// Passed updates the failure of a shard whose checkpoint moves without a grant,
+// because its next events are deleted or belong to parked streams. The entry of
+// the failure is current. Read returns an event that the checkpoint passes and
+// fails for any other, as for a Settlement.
+func Passed(name string, now time.Time, current *v.StateEntry, read func(string) (*v.ClusterRecord, error)) ([]*v.StateChange, error) {
+	return Settlement{Name: name, Now: now, Current: current, Moved: true, Read: read, Request: &v.AckRequest{}}.Changes()
 }
 
 // Changes returns the state to write in the transaction that ends the grant.
@@ -195,11 +208,23 @@ func (s Settlement) Changes() ([]*v.StateChange, error) {
 			return nil, err
 		}
 		if f.Stream != (store.StreamRef{}) {
-			if old.Skipped && old.Position == f.Position {
-				// The operator skipped it during this grant.
-				f.Skipped, f.Stopped, f.RetryAt = true, false, s.Now
+			if old.skips(f.Position) { // The operator skipped it during this grant.
+				f.Skipped, f.Stopped, f.RetryAt = []string{f.Position}, false, s.Now
 			}
 			changes = append(changes, Put(ParkedKey(s.Name, f.Stream), f, Any))
+		}
+	}
+	if blocked == nil && (!s.Moved || s.Current.GetVersion() == 0) {
+		return changes, nil
+	}
+	var ahead []string
+	for _, pos := range old.Skipped {
+		passed, err := s.passes(pos)
+		if err != nil {
+			return nil, err
+		}
+		if !passed {
+			ahead = append(ahead, pos)
 		}
 	}
 	if blocked != nil {
@@ -207,24 +232,40 @@ func (s Settlement) Changes() ([]*v.StateChange, error) {
 		if err != nil {
 			return nil, err
 		}
-		if old.Skipped && old.Position == f.Position {
-			return changes, nil // The operator skipped it during this grant.
-		}
-		if f.Position != "" {
-			f.Stopped = false
+		// The operator can have skipped the event during this grant.
+		if f.Position != "" && !old.skips(f.Position) {
+			f.Skipped, f.Stopped = ahead, false
 			return append(changes, Put(Failing(s.Name), f, Any)), nil
 		}
 	}
-	if s.Moved && s.Current.GetVersion() != 0 {
-		// The failed event can still be ahead, not tried by this grant.
-		if _, err := s.Read(old.Position); connect.CodeOf(err) == connect.CodeInvalidArgument {
-			return changes, nil
-		} else if err != nil {
-			return nil, err
-		}
+	// The failed event can still be ahead, not tried by this grant.
+	next := old
+	if passed, err := s.passes(old.Position); err != nil {
+		return nil, err
+	} else if passed || old.Position == "" {
+		next = Failure{RetryAt: s.Now}
+	}
+	next.Skipped = ahead
+	switch {
+	case s.Current.GetVersion() == 0 || next.Position == old.Position && len(ahead) == len(old.Skipped):
+	case next.Position == "" && len(ahead) == 0:
 		changes = append(changes, Delete(Failing(s.Name), Any))
+	default:
+		changes = append(changes, Put(Failing(s.Name), next, Any))
 	}
 	return changes, nil
+}
+
+// passes reports whether the checkpoint moves past the event at pos.
+func (s Settlement) passes(pos string) (bool, error) {
+	if !s.Moved || pos == "" {
+		return false, nil
+	}
+	_, err := s.Read(pos)
+	if connect.CodeOf(err) == connect.CodeInvalidArgument {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 func (s Settlement) settleCatchUp(old Failure, parked []*v.ParkedEvent) ([]*v.StateChange, error) {
@@ -240,7 +281,7 @@ func (s Settlement) settleCatchUp(old Failure, parked []*v.ParkedEvent) ([]*v.St
 		if f.Stream != s.CatchUp.Stream || f.Next < s.CatchUp.From || f.Next > s.CatchUp.Through {
 			return nil, connect.NewError(connect.CodeInvalidArgument, "position outside grant")
 		}
-		if old.Skipped && old.Position == f.Position {
+		if old.skips(f.Position) {
 			return nil, nil // The operator skipped it during this grant.
 		}
 		return []*v.StateChange{Put(key, f, Any)}, nil

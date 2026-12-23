@@ -405,7 +405,7 @@ func (r *randomCalls) changeState() randomOp {
 		var value any
 		switch kind {
 		case 0:
-			key, value = cellstate.SkipKey(subscriber, position), cellstate.Skipped{Position: position, Error: "e"}
+			key, value = cellstate.Failing(subscriber), cellstate.Failure{Skipped: []string{position}}
 		case 1:
 			key, value = cellstate.Failing(subscriber), cellstate.Failure{Position: position, Error: "f", Generation: generation}
 		case 2:
@@ -430,7 +430,7 @@ func (c *comparedCell) contents(ctx context.Context) string {
 	progress, err := c.SubscriberProgress(ctx, randomSubscribers)
 	fmt.Fprintln(&b, resultCode(err))
 	for _, p := range progress {
-		fmt.Fprintln(&b, p.Name, "total", p.TotalEvents, "behind", p.Behind, "skipped", p.Skipped, "parked", p.Parked, "paused", p.Paused, "lags", p.Lag > 0)
+		fmt.Fprintln(&b, p.Name, "total", p.TotalEvents, "behind", p.Behind, "parked", p.Parked, "paused", p.Paused, "lags", p.Lag > 0)
 	}
 	for _, name := range c.order {
 		e, err := c.ReadEvent(ctx, v.ReadEventRequest_builder{Position: c.positions[name]}.Build())
@@ -469,7 +469,7 @@ func (c *comparedCell) contents(ctx context.Context) string {
 	}
 	latest, err := c.ReadLatest(ctx, v.ReadLatestRequest_builder{Limit: 5}.Build())
 	fmt.Fprintln(&b, "\nlatest", resultCode(err), len(latest.GetRecords()))
-	for _, prefix := range []string{"skipped/", "failing/", "step/"} {
+	for _, prefix := range []string{"failing/", "step/"} {
 		state, err := c.ScanState(ctx, v.ScanStateRequest_builder{Prefix: prefix, Limit: 1000}.Build())
 		fmt.Fprintln(&b, prefix, resultCode(err), len(state.GetEntries()))
 	}

@@ -195,13 +195,6 @@ type ActivityCount struct {
 	Count      int
 }
 
-// Skipped is an event a follower gave up on.
-type Skipped struct {
-	Key        EventKey
-	Error      string
-	RecordedAt time.Time
-}
-
 // Snapshot is an encoded stream state at Version.
 type Snapshot struct {
 	Version uint64

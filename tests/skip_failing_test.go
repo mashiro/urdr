@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -83,6 +85,40 @@ func (s *stuckReactor) reacted(id string) bool {
 	return false
 }
 
+// skips lists the events that operators or WithGiveUpAfter gave up on.
+func skips(t *testing.T, c urdr.Cell, name string) []cellstate.Request {
+	t.Helper()
+	rs, err := cellstate.Requests(t.Context(), c, cellstate.RequestFilter{Name: name})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return slices.DeleteFunc(rs, func(r cellstate.Request) bool { return r.Kind != cellstate.RequestSkipFailed })
+}
+
+// Every Cell can store and send the error, whatever the handler returns.
+func TestTheErrorOfASkippedEventIsBounded(t *testing.T) {
+	t.Parallel()
+	ctx := awaitCtx(t)
+	f := newFixture(t)
+	mail := urdr.NewReactor(f.app, "mail", urdr.WithGiveUpAfter(time.Millisecond))
+	urdr.React(mail, f.accounts, func(context.Context, urdr.Reaction[*testv1.AccountEvent]) error {
+		return errors.New("never\xff" + strings.Repeat("x", 5000))
+	})
+	f.migrate(t)
+	run(t, f.app)
+	res, err := f.deposit.Execute(ctx, depositReq("1", 1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := mail.Await(ctx, res.Token); err != nil {
+		t.Fatal(err)
+	}
+	rs := skips(t, f.cell, "mail")
+	if len(rs) == 0 || !strings.Contains(rs[0].Error, "neverx") || len(rs[0].Error) > 4096 {
+		t.Fatalf("recorded %+v", rs)
+	}
+}
+
 func TestAReactorSkipsTheEventItKeepsFailingOn(t *testing.T) {
 	t.Parallel()
 	ctx := awaitCtx(t)
@@ -116,12 +152,8 @@ func TestAReactorSkipsTheEventItKeepsFailingOn(t *testing.T) {
 	}
 	// It goes on at once, without waiting out its backoff.
 	eventually(t, "the next event is reacted to", func() bool { return s.reacted("next") })
-	skipped, _, err := mail.Skipped(ctx, "", 100)
-	if err != nil || len(skipped) != 1 || skipped[0].Position != stuck.Token || skipped[0].Error == "" {
-		t.Fatalf("skipped = %+v, %v; want the stuck event with its error", skipped, err)
-	}
 	rs, err := cellstate.Requests(ctx, f.cell, cellstate.RequestFilter{})
-	if err != nil || len(rs) != 1 || rs[0].Kind != cellstate.RequestSkipFailed || rs[0].Name != "mail" || rs[0].Position != stuck.Token {
+	if err != nil || len(rs) != 1 || rs[0].Kind != cellstate.RequestSkipFailed || rs[0].Name != "mail" || rs[0].Position != stuck.Token || rs[0].Error == "" {
 		t.Errorf("requests = %+v, %v; want the skip", rs, err)
 	}
 	wantCode(t, mail.SkipFailed(ctx, ""), connect.CodeFailedPrecondition)
@@ -153,12 +185,8 @@ func TestAReactorGivesUpOnAnEventAfterAWhile(t *testing.T) {
 	if since := time.Since(start); since < 300*time.Millisecond {
 		t.Errorf("gave up after %v, want 300ms", since)
 	}
-	skipped, _, err := mail.Skipped(ctx, "", 100)
-	if err != nil || len(skipped) != 1 || skipped[0].Position != stuck.Token || skipped[0].Error == "" {
-		t.Fatalf("skipped = %+v, %v; want the stuck event with its error", skipped, err)
-	}
 	rs, err := cellstate.Requests(ctx, f.cell, cellstate.RequestFilter{})
-	if err != nil || len(rs) != 1 || rs[0].Kind != cellstate.RequestSkipFailed || rs[0].Actor != "urdr" || rs[0].Position != stuck.Token {
+	if err != nil || len(rs) != 1 || rs[0].Kind != cellstate.RequestSkipFailed || rs[0].Actor != "urdr" || rs[0].Position != stuck.Token || rs[0].Error == "" {
 		t.Errorf("requests = %+v, %v; want the skip by urdr", rs, err)
 	}
 	// Err clears once the run with the next event is recorded, which can be
@@ -269,9 +297,8 @@ func TestSkipFailedEventSkipsTheEventAReactorPartitionFailsOn(t *testing.T) {
 	}
 	s.stuck.Store(false)
 	eventually(t, "the stream's next event is reacted to", func() bool { return s.reacted("stuck") })
-	skipped, _, err := mail.Skipped(ctx, "", 100)
-	if err != nil || len(skipped) != 1 || skipped[0].Position != stuck.Token {
-		t.Errorf("skipped = %+v, %v; want the stuck event under the reactor's name", skipped, err)
+	if rs := skips(t, f.cell, "mail"); len(rs) != 1 || rs[0].Position != stuck.Token {
+		t.Errorf("skipped = %+v; want the stuck event under the reactor's name", rs)
 	}
 	_, err = client.SkipFailedEvent(ctx, urdrv1.SkipFailedEventRequest_builder{Name: failing.GetName()}.Build())
 	wantCode(t, err, connect.CodeFailedPrecondition)
