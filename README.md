@@ -33,6 +33,8 @@ You can also pass a Cell directly to `urdr.New` or connect over HTTP.
 - **Application-owned read models**: use `Observe` or `ObserveBatch` on
   a reactor. The application chooses its database, schema and indexes.
   Deduplicate by `Delivery.Position` and acknowledge after committing.
+  `ApplyOnce` does this with receipts in the application's database. See
+  [how to choose](docs/API.md#choosing-how-to-handle-repeats).
   `ReplayBatch` rebuilds from history without moving live progress.
 - **Queries** read stream state or application data. A query can wait
   for the reactor to acknowledge a command token.

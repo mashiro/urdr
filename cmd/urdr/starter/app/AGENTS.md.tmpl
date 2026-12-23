@@ -72,7 +72,9 @@ go run ./cmd/server
   deliver typed events to your own handler. Keep storage inside the
   handler. Deduplicate by `Delivery.Position` and return success after
   the write commits. The same handler can rebuild with `Stream.Replay`
-  without changing the live reactor's progress.
+  without changing the live reactor's progress. When a row combines many
+  streams, `urdr.ApplyOnce` deduplicates for a handler of batches, for
+  `urdr.ObserveBatch` and `Stream.ReplayBatch`.
 - **Command ids and expected versions.** A command's optional
   `command_id` is a UUID the client makes: a request sent again with it
   gets the recorded outcome, if any. On an existing task, the optional
