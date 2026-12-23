@@ -92,6 +92,11 @@ it commits. Ordinary calls retain their lookup order.
   (another service, another database, an index, another stream's state) is
   loaded once per run of the command, before the handler, and passed to it;
   a re-decision reuses it. Loading only reads.
+- **The time and stream id of a decision**: `Now` is one time for the whole
+  run of a command, in its authorization, loader and handler, also when it
+  is decided again after a conflict. A later attempt under the same command
+  id is another run. `StreamID` is the id of the first stream, also one the
+  command makes.
 - **The time of an event**. The writer records its time. Stream version
   and shard position determine order. Clocks can differ across writers,
   so events on different shards have no guaranteed time order.

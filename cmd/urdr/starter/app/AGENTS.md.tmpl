@@ -48,6 +48,9 @@ go run ./cmd/server
   It may run more than once, so it does no I/O:
   what it needs from outside the task, a `urdr.Load` reads first and the
   handler takes as its last argument (`NewTaskService<RPC>CommandWith`).
+  It reads the time with `urdr.Now(ctx)`, which a test sets with
+  `urdrtest.WithNow`, and the task's id, also a new one, with
+  `urdr.StreamID(ctx)`.
 - **A rejection** is a `*connect.Error` whose code says what the handler
   decided (`FailedPrecondition`, `NotFound`, `AlreadyExists`,
   `InvalidArgument`): the command's decision, which a request with the
