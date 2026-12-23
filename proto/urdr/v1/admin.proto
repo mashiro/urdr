@@ -17,8 +17,8 @@ service AdminService {
   rpc GetStatus(GetStatusRequest) returns (GetStatusResponse);
   // How many events were stored lately, by stream type, case and time.
   rpc GetActivity(GetActivityRequest) returns (GetActivityResponse);
-  // Gives up on the event a reactor partition
-  // fails on, stopped on it or retrying it, and goes on after it.
+  // Gives up on the event a reactor fails on, and goes on after it. The
+  // reactor never handles the event again.
   rpc SkipFailedEvent(SkipFailedEventRequest) returns (SkipFailedEventResponse);
   // Makes a reactor begin no more reactions, in every process running it,
   // until ResumeReactor; the events wait for it.
@@ -310,7 +310,8 @@ message Request {
   string position = 4;
   // Who requested it, as the admin server's interceptors named them
   // (urdr.WithActor), or as admin.Standalone authenticated or named them
-  // (admin.WithAuth, admin.WithActor).
+  // (admin.WithAuth, admin.WithActor); "urdr" for a skip after
+  // urdr.WithGiveUpAfter.
   string actor = 5;
   reserved 6, 7, 9;
   reserved "state", "error", "finished_at";

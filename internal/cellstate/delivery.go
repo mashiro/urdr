@@ -178,7 +178,7 @@ func SkipFailure(ctx context.Context, c Storage, r *v.SkipFailureRequest) (*v.Sk
 		// The Cell recorded the failure, so by its clock that time has passed. The
 		// clock here can be ahead.
 		f.Skipped, f.Stopped, f.RetryAt = true, false, f.UpdatedAt
-		changes := []*v.StateChange{Put(entry.GetKey(), f, int64(entry.GetVersion())), SkipAudit(j, name, f.Position, r.GetActor())}
+		changes := []*v.StateChange{Put(entry.GetKey(), f, int64(entry.GetVersion())), skipAudit(j, name, f.Position, r.GetActor())}
 		if !listed {
 			changes = append(changes, Put(SkipKey(name, f.Position), sk, 0))
 		}

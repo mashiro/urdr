@@ -287,9 +287,9 @@ func (c *runConfig) runs(f Follower) bool {
 	return (c.only == nil || c.only[f]) && !c.except[f]
 }
 
-// Run executes all selected reactors,
-// relays, scheduled commands, registry heartbeats, and operator requests
-// until ctx ends or Close is called. After Close it returns at once.
+// Run executes all selected reactors, relays and scheduled commands, and
+// records what the application registers, until ctx ends or Close is called.
+// After Close it returns at once.
 func (a *App) Run(ctx context.Context, opts ...RunOption) {
 	a.running.Store(true)
 	ctx, done, ok := a.enter(ctx)

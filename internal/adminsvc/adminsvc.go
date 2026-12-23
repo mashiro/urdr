@@ -269,7 +269,7 @@ func (s *Service) ListRequests(ctx context.Context, req *urdrv1.ListRequestsRequ
 	if limit == 0 {
 		limit = defaultRequests
 	}
-	filter := store.RequestFilter{Name: req.GetName(), Before: req.GetBefore(), Limit: limit}
+	filter := cellstate.RequestFilter{Name: req.GetName(), Before: req.GetBefore(), Limit: limit}
 
 	ops, err := cellstate.Requests(ctx, s.cell, filter)
 	if err != nil {
@@ -348,15 +348,15 @@ func (s *Service) CancelScheduledCommand(ctx context.Context, req *urdrv1.Cancel
 	return &urdrv1.CancelScheduledCommandResponse{}, nil
 }
 
-var requestKinds = map[store.RequestKind]urdrv1.RequestKind{
-	store.RequestResume:         urdrv1.RequestKind_REQUEST_KIND_RESUME,
-	store.RequestSkipFailed:     urdrv1.RequestKind_REQUEST_KIND_SKIP_FAILED,
-	store.RequestUnschedule:     urdrv1.RequestKind_REQUEST_KIND_UNSCHEDULE,
-	store.RequestPause:          urdrv1.RequestKind_REQUEST_KIND_PAUSE,
-	store.RequestHandlerVersion: urdrv1.RequestKind_REQUEST_KIND_HANDLER_VERSION,
+var requestKinds = map[cellstate.RequestKind]urdrv1.RequestKind{
+	cellstate.RequestResume:         urdrv1.RequestKind_REQUEST_KIND_RESUME,
+	cellstate.RequestSkipFailed:     urdrv1.RequestKind_REQUEST_KIND_SKIP_FAILED,
+	cellstate.RequestUnschedule:     urdrv1.RequestKind_REQUEST_KIND_UNSCHEDULE,
+	cellstate.RequestPause:          urdrv1.RequestKind_REQUEST_KIND_PAUSE,
+	cellstate.RequestHandlerVersion: urdrv1.RequestKind_REQUEST_KIND_HANDLER_VERSION,
 }
 
-func requestMessage(r store.Request) *urdrv1.Request {
+func requestMessage(r cellstate.Request) *urdrv1.Request {
 	return urdrv1.Request_builder{
 		Id:             r.ID,
 		Kind:           requestKinds[r.Kind],

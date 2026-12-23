@@ -99,11 +99,13 @@ type cellBatch struct {
 	generation uint64
 	cutoff     time.Time
 	halfway    time.Time
-	forget     []string // the positions of handled events with steps
-	parked     map[store.StreamRef]bool
-	park       []*v.ParkedEvent
-	blocked    *v.ParkedEvent
-	errs       []eventErr
+	// forget holds the positions of the events whose steps go after the
+	// acknowledgement: handled ones with steps, and skipped ones.
+	forget  []string
+	parked  map[store.StreamRef]bool
+	park    []*v.ParkedEvent
+	blocked *v.ParkedEvent
+	errs    []eventErr
 }
 
 // cellProgress is the outcome of a grant. An empty through acknowledges all of
@@ -250,6 +252,7 @@ func (b *cellBatch) run(ctx context.Context, records []store.Record) (int, error
 		}
 		if c.skipped != "" {
 			if _, err := b.skip(ctx, rec, c.skipped, ""); err != nil {
+				c.keep(ctx)
 				return i, err
 			}
 		} else if c.stepped() {

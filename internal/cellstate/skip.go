@@ -55,7 +55,7 @@ func SkipEvent(ctx context.Context, c Storage, r *v.SkipEventRequest) (*v.SkipEv
 		sk := Skipped{Position: pos, Error: r.GetError(), RecordedAt: time.Now().UTC()}
 		req.Changes = []*v.StateChange{Put(SkipKey(name, pos), sk, 0)}
 		if r.GetActor() != "" {
-			req.Changes = append(req.Changes, SkipAudit(j, name, pos, r.GetActor()))
+			req.Changes = append(req.Changes, skipAudit(j, name, pos, r.GetActor()))
 		}
 		_, err := c.ApplyState(ctx, req.Build())
 		if err == nil {

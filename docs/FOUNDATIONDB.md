@@ -31,7 +31,7 @@ from the same package. `urdr.Run` closes the Cell after the App,
 canceling queue watches and leaving the shared handle and binding intact.
 The App supports reactions, steps,
 timers and the admin service. The standalone console reads the Cell
-registry and its durable operator requests.
+registry and the record of what operators did.
 
 A single App can issue independent cart and task commands with the same
 stream ID and command ID. Supply stable IDs on retries. Each command

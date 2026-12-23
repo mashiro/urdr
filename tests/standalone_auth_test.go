@@ -93,8 +93,6 @@ func TestStandaloneAuthenticatesTheOperatorsAndTheViewers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Waited for: run after the observer stops below, the rebuild would
-	// start it again.
 	if r := pauseRecord(t, bob); r.GetActor() != "alice" {
 		t.Errorf("request = %v, want it requested by alice", r)
 	}

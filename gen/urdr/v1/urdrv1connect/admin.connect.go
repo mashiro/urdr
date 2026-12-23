@@ -198,8 +198,8 @@ type AdminServiceClient interface {
 	GetStatus(context.Context, *v1.GetStatusRequest) (*v1.GetStatusResponse, error)
 	// How many events were stored lately, by stream type, case and time.
 	GetActivity(context.Context, *v1.GetActivityRequest) (*v1.GetActivityResponse, error)
-	// Gives up on the event a reactor partition
-	// fails on, stopped on it or retrying it, and goes on after it.
+	// Gives up on the event a reactor fails on, and goes on after it. The
+	// reactor never handles the event again.
 	SkipFailedEvent(context.Context, *v1.SkipFailedEventRequest) (*v1.SkipFailedEventResponse, error)
 	// Makes a reactor begin no more reactions, in every process running it,
 	// until ResumeReactor; the events wait for it.
@@ -271,8 +271,8 @@ type AdminServiceHandler interface {
 	GetStatus(context.Context, *v1.GetStatusRequest) (*v1.GetStatusResponse, error)
 	// How many events were stored lately, by stream type, case and time.
 	GetActivity(context.Context, *v1.GetActivityRequest) (*v1.GetActivityResponse, error)
-	// Gives up on the event a reactor partition
-	// fails on, stopped on it or retrying it, and goes on after it.
+	// Gives up on the event a reactor fails on, and goes on after it. The
+	// reactor never handles the event again.
 	SkipFailedEvent(context.Context, *v1.SkipFailedEventRequest) (*v1.SkipFailedEventResponse, error)
 	// Makes a reactor begin no more reactions, in every process running it,
 	// until ResumeReactor; the events wait for it.

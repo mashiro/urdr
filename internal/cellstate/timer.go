@@ -153,7 +153,7 @@ func cancel(ctx context.Context, c Storage, sc store.Scheduled, actor *string) e
 		next.Schedule = nil
 		var audit []*v.StateChange
 		if actor != nil {
-			audit = append(audit, UnscheduleAudit(j, sc.Key, *actor))
+			audit = append(audit, unscheduleAudit(j, sc.Key, *actor))
 		}
 		err = WriteTimer(ctx, c, j, key, n, old, next, audit...)
 		if connect.CodeOf(err) != connect.CodeAborted {

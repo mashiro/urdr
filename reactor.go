@@ -477,7 +477,8 @@ func micros(n int64) time.Time {
 	return time.UnixMicro(n).UTC()
 }
 
-// SkipFailed skips the event at position, or the first failing shard if empty.
+// SkipFailed gives up on the failed event at position, or on that of the first
+// failing shard if empty. The reactor never handles the event again.
 func (r *Reactor) SkipFailed(ctx context.Context, position string) (err error) {
 	return r.skipCell(ctx, position)
 }

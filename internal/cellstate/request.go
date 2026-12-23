@@ -10,13 +10,43 @@ import (
 
 	"connectrpc.com/connect/v2"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
-	"github.com/mashiro/urdr/store"
 )
+
+// RequestKind is the operator action a Request represents.
+type RequestKind string
+
+const (
+	RequestResume     RequestKind = "resume"
+	RequestSkipFailed RequestKind = "skip_failed"
+	RequestPause      RequestKind = "pause"
+	RequestUnschedule RequestKind = "unschedule"
+	// RequestHandlerVersion moves a reactor to another handler version.
+	RequestHandlerVersion RequestKind = "handler_version"
+)
+
+// Request is what an operator did, as recorded when it was done.
+type Request struct {
+	ID          uint64
+	Kind        RequestKind
+	Name        string
+	Position    string
+	Actor       string
+	RequestedAt time.Time
+	// HandlerVersion is the version a RequestHandlerVersion selected.
+	HandlerVersion uint64 `json:",omitempty"`
+}
+
+// RequestFilter selects operator requests.
+type RequestFilter struct {
+	Name   string
+	Before uint64
+	Limit  int
+}
 
 // audit records what an operator did in the transaction that did it. The low
 // ten bits of the ID identify one of up to 1024 shards. Conditional creation
 // rejects a clock collision without overwriting another operator's entry.
-func audit(j int, r store.Request) *v.StateChange {
+func audit(j int, r Request) *v.StateChange {
 	r.RequestedAt = time.Now().UTC()
 	r.ID = uint64(r.RequestedAt.UnixNano())&^1023 | uint64(j)
 	return Put(fmt.Sprintf("request/%020d/%020d", r.ID>>10, r.ID), r, 0)
@@ -39,26 +69,26 @@ func Mark(name string, m Marker, audits ...*v.StateChange) *v.ApplyStateRequest 
 
 // PauseAudit records who paused or resumed a subscriber.
 func PauseAudit(name, actor string, paused bool) *v.StateChange {
-	kind := store.RequestResume
+	kind := RequestResume
 	if paused {
-		kind = store.RequestPause
+		kind = RequestPause
 	}
-	return audit(0, store.Request{Kind: kind, Name: name, Actor: actor})
+	return audit(0, Request{Kind: kind, Name: name, Actor: actor})
 }
 
-// SkipAudit records who gave up on an event of a shard.
-func SkipAudit(j int, name, pos, actor string) *v.StateChange {
-	return audit(j, store.Request{Kind: store.RequestSkipFailed, Name: name, Position: pos, Actor: actor})
+// skipAudit records who gave up on an event of a shard.
+func skipAudit(j int, name, pos, actor string) *v.StateChange {
+	return audit(j, Request{Kind: RequestSkipFailed, Name: name, Position: pos, Actor: actor})
 }
 
-// UnscheduleAudit records who deleted a scheduled command.
-func UnscheduleAudit(j int, key, actor string) *v.StateChange {
-	return audit(j, store.Request{Kind: store.RequestUnschedule, Name: key, Actor: actor})
+// unscheduleAudit records who deleted a scheduled command.
+func unscheduleAudit(j int, key, actor string) *v.StateChange {
+	return audit(j, Request{Kind: RequestUnschedule, Name: key, Actor: actor})
 }
 
 // VersionAudit records who moved a subscriber to a handler version.
 func VersionAudit(name, actor string, version uint64) *v.StateChange {
-	return audit(0, store.Request{Kind: store.RequestHandlerVersion, Name: name, Actor: actor, HandlerVersion: version})
+	return audit(0, Request{Kind: RequestHandlerVersion, Name: name, Actor: actor, HandlerVersion: version})
 }
 
 // Snapshot includes a subscriber's control state in a read of its shard.
@@ -114,11 +144,11 @@ func Superseded() error {
 }
 
 // Requests lists matching requests newest first.
-func Requests(ctx context.Context, c Storage, f store.RequestFilter) ([]store.Request, error) {
-	var out []store.Request
+func Requests(ctx context.Context, c Storage, f RequestFilter) ([]Request, error) {
+	var out []Request
 	for j := range c.Shards() {
 		err := Walk(ctx, c, j, "request/", func(e *v.StateEntry) error {
-			var r store.Request
+			var r Request
 			if err := Decode(e, &r); err != nil {
 				return err
 			}
@@ -132,7 +162,7 @@ func Requests(ctx context.Context, c Storage, f store.RequestFilter) ([]store.Re
 			return nil, err
 		}
 	}
-	slices.SortFunc(out, func(a, b store.Request) int { return cmp.Compare(b.ID, a.ID) })
+	slices.SortFunc(out, func(a, b Request) int { return cmp.Compare(b.ID, a.ID) })
 	if f.Limit > 0 && len(out) > f.Limit {
 		out = out[:f.Limit]
 	}

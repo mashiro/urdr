@@ -216,9 +216,8 @@ func resultName(typ string) string {
 // runs the step (run). A call of a name another call has claimed waits
 // until that one is done, or ctx ends, and then looks again: it finds the
 // step recorded, or, when the other one failed, claims the name itself.
-// The event's steps are those its round read; the first call of a
-// reaction that was given none (a retry of a skipped event) reads them
-// from the database, once for the reaction.
+// The first call of a reaction that was given no steps
+// reads the recorded ones from the database, once for the reaction.
 func (c *cause) claim(ctx context.Context, name string) (store.Step, bool, error) {
 	for {
 		c.stepMu.Lock()
@@ -288,11 +287,11 @@ func (c *cause) run(ctx context.Context, name, typ string, late bool, fn func(co
 	return data, st, nil
 }
 
-// keep records the late steps of a reaction that failed. A step that cannot
-// be written is run
-// again when the reaction is, which is what a late step allows, and so
-// are those done after it, which are not written: a remote command's
-// response is not recorded without its request.
+// keep records the late steps of a reaction that will run again: one that
+// failed, or whose skip was not stored. A step that cannot be written is run
+// again too, which is what a late step allows, and so are those done after
+// it, which are not written: a remote command's response is not recorded
+// without its request.
 func (c *cause) keep(ctx context.Context) {
 	c.stepMu.Lock()
 	late := c.late

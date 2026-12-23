@@ -120,8 +120,8 @@ func TestAReactorSkipsTheEventItKeepsFailingOn(t *testing.T) {
 	if err != nil || len(skipped) != 1 || skipped[0].Position != stuck.Token || skipped[0].Error == "" {
 		t.Fatalf("skipped = %+v, %v; want the stuck event with its error", skipped, err)
 	}
-	rs, err := cellstate.Requests(ctx, f.cell, store.RequestFilter{})
-	if err != nil || len(rs) != 1 || rs[0].Kind != store.RequestSkipFailed || rs[0].Name != "mail" || rs[0].Position != stuck.Token {
+	rs, err := cellstate.Requests(ctx, f.cell, cellstate.RequestFilter{})
+	if err != nil || len(rs) != 1 || rs[0].Kind != cellstate.RequestSkipFailed || rs[0].Name != "mail" || rs[0].Position != stuck.Token {
 		t.Errorf("requests = %+v, %v; want the skip", rs, err)
 	}
 	wantCode(t, mail.SkipFailed(ctx, ""), connect.CodeFailedPrecondition)
@@ -157,8 +157,8 @@ func TestAReactorGivesUpOnAnEventAfterAWhile(t *testing.T) {
 	if err != nil || len(skipped) != 1 || skipped[0].Position != stuck.Token || skipped[0].Error == "" {
 		t.Fatalf("skipped = %+v, %v; want the stuck event with its error", skipped, err)
 	}
-	rs, err := cellstate.Requests(ctx, f.cell, store.RequestFilter{})
-	if err != nil || len(rs) != 1 || rs[0].Kind != store.RequestSkipFailed || rs[0].Actor != "urdr" || rs[0].Position != stuck.Token {
+	rs, err := cellstate.Requests(ctx, f.cell, cellstate.RequestFilter{})
+	if err != nil || len(rs) != 1 || rs[0].Kind != cellstate.RequestSkipFailed || rs[0].Actor != "urdr" || rs[0].Position != stuck.Token {
 		t.Errorf("requests = %+v, %v; want the skip by urdr", rs, err)
 	}
 	// Err clears once the run with the next event is recorded, which can be

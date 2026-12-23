@@ -1098,7 +1098,7 @@ and the application suite in `tests/` for each adapter.
   replayed result pins the fold to the original versions.
 - State entries have versions. One conditional write applies a list of
   changes on one shard together. A missing entry has version zero. Step
-  results, timers and operator requests use these entries.
+  results, timers and the record of what operators did use these entries.
 - Each Cell chooses how to keep failures and skipped events. `Ack` records failures, and
   `PullDelivery` returns the one that a grant retries. `ReadFailure` returns
   the first one for the status, `ListParked` pages through the parked
@@ -1295,8 +1295,8 @@ a reaction that needs no response and expects no rejection: it returns only an
 error, and a rejection is a `urdr.Skip` error that carries the `*connect.Error`.
 
 The effect name is stable across retries and deployments. The request and
-the successful response are recorded when the reaction fails or gives up on its
-event, so that the retries send the request it sent and do not call the
+the successful response are recorded when the reaction fails or its skip cannot
+be stored, so that the retries send the request it sent and do not call the
 destination again once it answered; a reaction that finishes writes nothing for
 them, and one that runs again before its progress was recorded (a process that
 stopped) sends its request again, which the destination answers from its record
@@ -1414,7 +1414,7 @@ watch or wait before checking again. Apps run this worker only when
 they have registered a `Unique` namespace.
 `GetState` reads keys in request order, with version zero for absence.
 `ScanState` reads a prefix on one shard in byte order, starting after a
-key. Only workers set `poller` on the first page of a due or pending queue.
+key. Only workers set `poller` on the first page of the due index.
 A worker can receive an empty page while waiting for a deadline, a change
 or another worker's lease to expire. Omit the hint for an exact read.
 `ApplyState` checks and applies a list of changes on one shard in

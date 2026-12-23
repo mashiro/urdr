@@ -2741,7 +2741,8 @@ type Request_builder struct {
 	Position string
 	// Who requested it, as the admin server's interceptors named them
 	// (urdr.WithActor), or as admin.Standalone authenticated or named them
-	// (admin.WithAuth, admin.WithActor).
+	// (admin.WithAuth, admin.WithActor); "urdr" for a skip after
+	// urdr.WithGiveUpAfter.
 	Actor       string
 	RequestedAt *timestamppb.Timestamp
 	// The version SetReactorHandlerVersion selected.

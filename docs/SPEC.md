@@ -240,8 +240,8 @@ it commits. Ordinary calls retain their lookup order.
   is the same. The state comes from the stream, not from a read model.
 - **Steps**. A named step records its result under the reactor, source-scoped
   event position and step name. Concurrent attempts can run an effect twice.
-  The first recorded result wins. On success step cleanup follows Ack.
-  So it does for a skipped event.
+  The first recorded result wins. Step cleanup
+  follows Ack, for a handled event and for a skipped one.
 - **Pausing**. A pause stops new grants on every shard. Work already granted
   may still finish and acknowledge. A pause or resume advances the failure
   generation, records the operator and updates the grant rows together.
@@ -293,7 +293,7 @@ tag; old snapshots are ignored when the state version changes.
   subscriptions).
 - The in-app and standalone consoles use the Cell registry for stream
   types, event unions, reactors and commands. The registry and
-  operator requests use versioned state. They read failures through
+  the record of what operators did use versioned state. They read failures through
   `ReadFailure` and `ListParked`.
 - Progress reads use shard counters, subscriber checkpoints and parked
   streams. The oldest unread event determines lag. What an operator

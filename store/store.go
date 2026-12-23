@@ -46,37 +46,6 @@ type RegistryEntry struct {
 	LastSeenAt  time.Time
 }
 
-// RequestKind is the operator action a Request represents.
-type RequestKind string
-
-const (
-	RequestResume     RequestKind = "resume"
-	RequestSkipFailed RequestKind = "skip_failed"
-	RequestPause      RequestKind = "pause"
-	RequestUnschedule RequestKind = "unschedule"
-	// RequestHandlerVersion moves a reactor to another handler version.
-	RequestHandlerVersion RequestKind = "handler_version"
-)
-
-// Request is what an operator did, as recorded when it was done.
-type Request struct {
-	ID          uint64
-	Kind        RequestKind
-	Name        string
-	Position    string
-	Actor       string
-	RequestedAt time.Time
-	// HandlerVersion is the version a RequestHandlerVersion selected.
-	HandlerVersion uint64 `json:",omitempty"`
-}
-
-// RequestFilter selects operator requests.
-type RequestFilter struct {
-	Name   string
-	Before uint64
-	Limit  int
-}
-
 // MaxStepName is the maximum length of a reaction step name.
 const MaxStepName = 500
 
@@ -369,10 +338,6 @@ var (
 	ErrDuplicateCommand = errors.New("urdr: the command's key is already recorded")
 	ErrUnknownPosition  = errors.New("urdr: no event has the key")
 	ErrDeleted          = errors.New("urdr: the stream was deleted")
-	ErrBehind           = errors.New("urdr: a reactor has not passed the stream's events")
-	ErrPaused           = errors.New("urdr: the reactor is already paused")
-	ErrNotPaused        = errors.New("urdr: the reactor is not paused")
-	ErrNotFailing       = errors.New("urdr: it does not fail on the event")
 	ErrNotScheduled     = errors.New("urdr: no command is scheduled with the key")
 	// ErrScheduled is a schedule under a key that holds a different one.
 	ErrScheduled = errors.New("urdr: another command or time is scheduled with the key")

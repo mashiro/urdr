@@ -902,7 +902,8 @@ export type Request = Message<"urdr.v1.Request"> & {
   /**
    * Who requested it, as the admin server's interceptors named them
    * (urdr.WithActor), or as admin.Standalone authenticated or named them
-   * (admin.WithAuth, admin.WithActor).
+   * (admin.WithAuth, admin.WithActor); "urdr" for a skip after
+   * urdr.WithGiveUpAfter.
    *
    * @generated from field: string actor = 5;
    */
@@ -1577,8 +1578,8 @@ export const AdminService: GenService<{
     output: typeof GetActivityResponseSchema;
   },
   /**
-   * Gives up on the event a reactor partition
-   * fails on, stopped on it or retrying it, and goes on after it.
+   * Gives up on the event a reactor fails on, and goes on after it. The
+   * reactor never handles the event again.
    *
    * @generated from rpc urdr.v1.AdminService.SkipFailedEvent
    */
