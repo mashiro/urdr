@@ -177,6 +177,24 @@ Errors from a handler:
 - Returning `(nil, nil)` is a valid no-op that succeeds without appending
   an event.
 
+**The time and the stream's ID**: a handler reads the time with
+`urdr.Now(ctx)`, not `time.Now()`, so that a test can set it. It stays the same
+when the handler runs again after a conflict. `urdr.StreamID(ctx)` is the ID of
+the stream, also one made for an empty ID. The authorization check and `Load`
+get the same values.
+
+```go
+func (o Order) Pay(ctx context.Context, cmd *orderv1.PayRequest) ([]*orderv1.OrderEvent, error) {
+	if urdr.Now(ctx).After(o.PaymentDue) {
+		return nil, connect.Errorf(connect.CodeFailedPrecondition, "the payment is overdue")
+	}
+	// ...
+}
+
+urdrtest.Decide(t, Order.Pay, given, pay, urdrtest.WithNow(tomorrow)).
+	ThenRejected(connect.CodeFailedPrecondition)
+```
+
 **Loading external input (`Load` / `DecideWith`)**: when a decision needs
 data from outside the stream (an index, another stream's `StateAt`, a
 remote service), load it once in a `Load` function before deciding:
@@ -279,8 +297,8 @@ Pass the entire token to `Await`.
   `FailedPrecondition` (recorded).
 - `urdr.WithNewID[C](urdr.NewID)`: generates a UUIDv7 stream ID when the
   request's stream ID is empty. A command ID makes that choice deterministic.
-  The request the handler gets still has the empty ID. `Result.ID` has the new
-  one, which the response's marked field answers with.
+  The request the handler gets still has the empty ID. `urdr.StreamID(ctx)`
+  returns the new one. `Result.ID` has it too, for the response's marked field.
   For `NewCommand2` it covers the first stream, and `urdr.WithNewSecondID`
   the second. Without them an empty ID is `InvalidArgument`.
 - `urdr.WithExistingStream` and `urdr.WithNewStream` (passed by name):
@@ -965,7 +983,8 @@ app := urdr.New(cell,
 - **Pure handler tests (no database)**:
   `urdrtest.Decide`, `urdrtest.DecideWith`, `urdrtest.Decide2`,
   `urdrtest.Decide2With` with `.Then(events...)` / `.ThenRejected(code)` and
-  options `urdrtest.WithActor`, `urdrtest.WithIDs`, `urdrtest.Upcast`.
+  options `urdrtest.WithActor`, `urdrtest.WithNow`, `urdrtest.WithID`,
+  `urdrtest.WithIDs`, `urdrtest.Upcast`.
 - **Pure reactor tests (no database)**:
   `urdrtest.React` with `urdrtest.Rejecting`, `urdrtest.Recorded`,
   `urdrtest.RecordedResult`, `urdrtest.Sent`, `urdrtest.ThenSent`,

@@ -34,6 +34,31 @@ type Load[C proto.Message, I any] func(ctx context.Context, cmd C) (I, error)
 // DecideWith is Decide receiving external input I loaded by Load.
 type DecideWith[S State[S, E], E, C proto.Message, I any] func(state S, ctx context.Context, cmd C, in I) ([]E, error)
 
+// Now returns the time a command is decided at: the same in its authorization,
+// Load and handler, however often the handler runs for it. A test sets it with
+// urdrtest.WithNow. It is not the events' Envelope.RecordedAt, which is taken
+// when they are stored. Outside a command it is time.Now.
+func Now(ctx context.Context) time.Time {
+	if d, ok := engine.DecisionFrom(ctx); ok {
+		return d.Now
+	}
+	return time.Now()
+}
+
+// StreamID returns the id of the stream a command decides on, also one that
+// WithNewID made, in its authorization, Load and handler. For a command on two
+// streams it is the first's, and Both has the two. Outside a command it is
+// empty.
+func StreamID(ctx context.Context) string {
+	d, _ := engine.DecisionFrom(ctx)
+	return d.StreamID
+}
+
+// deciding returns ctx for one run of a command on refs.
+func deciding(ctx context.Context, refs []store.StreamRef) context.Context {
+	return engine.WithDecision(ctx, engine.Decision{Now: time.Now(), StreamID: refs[0].ID})
+}
+
 // Command runs command message C against streams with combined state S.
 type Command[S any, C proto.Message] struct {
 	app          *App
@@ -154,8 +179,9 @@ func WithAuthorization[C proto.Message](check func(context.Context, C) *connect.
 // WithNewID makes a stream id with newID when the request leaves it empty. A
 // request with a command id gets the same one each time, derived from that id
 // without newID. Result.ID holds the id. The request the handler gets still
-// has the empty one, as the events need no id (Envelope.ID). For a command on
-// two streams (NewCommand2) it is the first stream's, and Both has the ids.
+// has the empty one, as the events need no id (Envelope.ID): StreamID returns
+// the one made. For a command on two streams (NewCommand2) it is the first
+// stream's, and Both has the ids.
 func WithNewID[C proto.Message](newID func() string) CommandOption[C] {
 	return func(o *CommandOptions[C]) { o.newID[0] = newID }
 }
@@ -370,15 +396,16 @@ func (c *Command[S, C]) requestHash(cmd C, key string) ([]byte, error) {
 	return hash[:], nil
 }
 
-func (c *Command[S, C]) execute(ctx context.Context, cmd C, key string, authorizeOnce bool) (_ Result[S], err error) {
+// named returns the streams of cmd, with ids made for those it names none for.
+// The id of a stream made under a key is the same each time.
+func (c *Command[S, C]) named(cmd C, key string) ([]store.StreamRef, error) {
 	refs := c.streams(cmd)
-
 	for i, ref := range refs {
 		if ref.ID != "" {
 			continue
 		}
 		if c.newID[i] == nil {
-			return Result[S]{}, connect.Errorf(connect.CodeInvalidArgument, "the command names no %s id", ref.Type)
+			return nil, connect.Errorf(connect.CodeInvalidArgument, "the command names no %s id", ref.Type)
 		}
 		if key != "" {
 			scope := key
@@ -393,6 +420,15 @@ func (c *Command[S, C]) execute(ctx context.Context, cmd C, key string, authoriz
 
 		c.kept[i].seed(refs[i].ID)
 	}
+	return refs, nil
+}
+
+func (c *Command[S, C]) execute(ctx context.Context, cmd C, key string, authorizeOnce bool) (_ Result[S], err error) {
+	refs, err := c.named(cmd, key)
+	if err != nil {
+		return Result[S]{}, err
+	}
+	ctx = deciding(ctx, refs)
 	ctx, observation := c.app.telemetry.startCommand(ctx, c.name, refs[0])
 	defer func() { observation.end(ctx, err) }()
 	denial := c.authorized(ctx, cmd)
@@ -503,7 +539,7 @@ func (c *Command[S, C]) Send(ctx context.Context, cause Cause, cmd C) (res Resul
 		res, err = c.execute(ctx, cmd, key, true)
 	} else {
 		refs := c.streams(cmd)
-		err = rc.effects.Send(c.name, cmd, refs, c.newID, func() error { return c.authorized(ctx, cmd) })
+		err = rc.effects.Send(c.name, cmd, refs, c.newID, func() error { return c.authorized(deciding(ctx, refs), cmd) })
 		if err == nil {
 			res.Type, res.ID = refs[0].Type, refs[0].ID
 			for _, ref := range refs {
@@ -583,12 +619,17 @@ func accepted(name string, rejected *connect.Error, err error) error {
 // Schedule, by contrast, replaces the timer.
 //
 // Once a command has run under id, a different one can be scheduled, but is
-// rejected when it is due.
+// rejected when it is due. A command that names no stream id and has no
+// WithNewID is InvalidArgument at once.
 func (c *Command[S, C]) ScheduleAt(ctx context.Context, id string, at time.Time, cmd C) error {
 	if id == "" {
 		return connect.NewError(connect.CodeInvalidArgument, "a scheduled command needs an id")
 	}
-	if err := c.authorized(ctx, cmd); err != nil {
+	refs, err := c.named(cmd, appKey(id))
+	if err != nil {
+		return err
+	}
+	if err := c.authorized(deciding(ctx, refs), cmd); err != nil {
 		return err
 	}
 	// Deterministic, to recognize the same command scheduled again.
