@@ -1055,6 +1055,7 @@ need them — never in `urdr`, `store` or `publish`.
 | `github.com/mashiro/urdr/store/postgres/postgrestest` | Isolated per-test PostgreSQL database helper: `Open`, `Pool`, `URL` |
 | `github.com/mashiro/urdr/celltest` | Cell contract suite (`Run`) |
 | `github.com/mashiro/urdr/publish/redis/redistest` | Per-test Redis helper |
+| `github.com/mashiro/urdr/receipts/postgres` | Receipts of `ApplyOnce` for a read model written through `pgx/v5` |
 | `github.com/mashiro/urdr/publish` | Broker publisher contract: `Publisher`, `Message`, `Header` |
 | `github.com/mashiro/urdr/publish/kafka` | Kafka `Publisher` (`franz-go`) |
 | `github.com/mashiro/urdr/publish/redis` | Redis Streams `Publisher` (`go-redis/v9`) |
@@ -1226,46 +1227,39 @@ use receipts or rebuild into a separate destination.
 
 **Many streams per row.** Versions of different streams cannot be compared,
 so record each event. `urdr.ApplyOnce` leaves out events that already have a
-receipt and passes on the rest in order. The application supplies the
-transaction and the receipts by implementing `urdr.Receipts` once for its
-database. This one uses SQL through `pgx`:
+receipt and passes on the rest in order. It gets the transaction and the
+receipts from an `urdr.Receipts`. For a model written through `pgx`, that is
+the `receipts/postgres` package, whatever Cell the App uses:
 
 ```go
-// CREATE TABLE sku_receipts (position text PRIMARY KEY)
-type skuReceipts struct{ pool *pgxpool.Pool }
+import pgreceipts "github.com/mashiro/urdr/receipts/postgres"
 
-func (r skuReceipts) Transact(ctx context.Context, fn func(pgx.Tx) error) error {
-    return pgx.BeginTxFunc(ctx, r.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, fn)
-}
-
-func (r skuReceipts) Take(ctx context.Context, tx pgx.Tx, positions []string) ([]string, error) {
-    rows, err := tx.Query(ctx, `INSERT INTO sku_receipts (position)
-        SELECT unnest($1::text[]) ON CONFLICT DO NOTHING RETURNING position`, positions)
-    if err != nil {
-        return nil, err
-    }
-    return pgx.CollectRows(rows, pgx.RowTo[string])
-}
-
-apply := urdr.ApplyOnce(skuReceipts{pool},
+// CREATE TABLE sku_receipts (position text COLLATE "C" PRIMARY KEY)
+receipts := pgreceipts.New(pool, "sku_receipts")
+apply := urdr.ApplyOnce(receipts,
     func(ctx context.Context, tx pgx.Tx, batch []urdr.Delivery[*cartv1.CartEvent]) error {
         return addToSkus(ctx, tx, batch) // write through tx only
     })
 urdr.ObserveBatch(totals, carts, apply)
 ```
 
-Another database needs the same two operations: a transaction, and an insert
-that reports which positions were new. Two concurrent transactions must not
-both commit one position as new. A unique key usually ensures this. Positions
-can differ in case alone, so the column must compare them byte for byte. Some
-databases ignore case by default, and would lose events. The
-receipts must be in the same database as the model, and each model needs its
-own. Keep them as long as the model: positions are unordered, so there is no
-point below which they can be deleted.
+For another database, implement `urdr.Receipts` once. The
+[source](../receipts/postgres/postgres.go) of `receipts/postgres` can serve as a
+sample. It needs two operations: a transaction, and an insert that reports
+which positions were new. Two concurrent transactions must not both commit one
+position as new. A unique key usually ensures this. Positions can differ in
+case alone, so the column must compare them byte for byte. Some databases
+ignore case by default, and would lose events.
+
+The receipts must be in the same database as the model, and each model needs
+its own. Keep them as long as the model: positions are unordered, so there is
+no point below which they can be deleted. A replay into the same model adds
+only the events it lacks. To build it again from nothing, start with empty
+receipts too.
 
 Handlers for different shards run at once and can update the same rows. Add up
-the batch first and update the rows in a fixed order, such as by SKU, or
-retry a deadlock in `Transact`.
+the batch first and update the rows in a fixed order, such as by SKU, to
+avoid deadlocks. `receipts/postgres` runs the transaction again after one.
 
 **No shared transaction.** Do not save a receipt separately from the write. A
 crash between the two loses or repeats the change. If the service offers

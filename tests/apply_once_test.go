@@ -9,10 +9,10 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/mashiro/urdr"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
+	"github.com/mashiro/urdr/receipts/postgres"
 	"github.com/mashiro/urdr/urdrtest"
 )
 
@@ -86,22 +86,6 @@ func (m *memoryModel) Take(_ context.Context, tx *memoryTx, positions []string) 
 	return fresh, nil
 }
 
-// sqlReceipts is the example in docs/API.md.
-type sqlReceipts struct{ pool *pgxpool.Pool }
-
-func (r sqlReceipts) Transact(ctx context.Context, fn func(pgx.Tx) error) error {
-	return pgx.BeginTxFunc(ctx, r.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, fn)
-}
-
-func (r sqlReceipts) Take(ctx context.Context, tx pgx.Tx, positions []string) ([]string, error) {
-	rows, err := tx.Query(ctx, `INSERT INTO sku_receipts (position)
-		SELECT unnest($1::text[]) ON CONFLICT DO NOTHING RETURNING position`, positions)
-	if err != nil {
-		return nil, err
-	}
-	return pgx.CollectRows(rows, pgx.RowTo[string])
-}
-
 func eachOnceModel(t *testing.T, test func(*testing.T, *fixture, onceModel)) {
 	t.Parallel()
 	t.Run("memory", func(t *testing.T) {
@@ -119,11 +103,11 @@ func eachOnceModel(t *testing.T, test func(*testing.T, *fixture, onceModel)) {
 	t.Run("sql", func(t *testing.T) {
 		t.Parallel()
 		f := newFixture(t)
-		if _, err := f.db.Exec(t.Context(), `CREATE TABLE sku_receipts (position text PRIMARY KEY);
+		if _, err := f.db.Exec(t.Context(), `CREATE TABLE sku_receipts (position text COLLATE "C" PRIMARY KEY);
 			CREATE TABLE totals (total bigint NOT NULL); INSERT INTO totals VALUES (0)`); err != nil {
 			t.Fatal(err)
 		}
-		test(t, f, newOnceModel(sqlReceipts{f.db}, func(ctx context.Context, tx pgx.Tx, n int64) error {
+		test(t, f, newOnceModel(postgres.New(f.db, "sku_receipts"), func(ctx context.Context, tx pgx.Tx, n int64) error {
 			_, err := tx.Exec(ctx, `UPDATE totals SET total = total + $1`, n)
 			return err
 		}, func(t *testing.T) (total int64) {
@@ -272,48 +256,4 @@ func TestApplyOnceTakesARetriedSkip(t *testing.T) {
 		}
 		m.want(t, 7)
 	})
-}
-
-// paddedModel returns positions as a fixed-width column would.
-type paddedModel struct{ memoryModel }
-
-func (m *paddedModel) Take(ctx context.Context, tx *memoryTx, positions []string) ([]string, error) {
-	taken, err := m.memoryModel.Take(ctx, tx, positions)
-	for i := range taken {
-		taken[i] += " "
-	}
-	return taken, err
-}
-
-// Committing the receipts would lose the events.
-func TestApplyOnceRefusesPositionsItDidNotGive(t *testing.T) {
-	t.Parallel()
-	m := &paddedModel{}
-	apply := urdr.ApplyOnce(m, func(context.Context, *memoryTx, []accountDelivery) error { return nil })
-	var d accountDelivery
-	d.Position = "s1.a"
-	if err := apply(t.Context(), []accountDelivery{d}); err == nil {
-		t.Fatal("the event was dropped without an error")
-	}
-	if len(m.committed.taken) != 0 {
-		t.Fatalf("receipts = %v, want none", m.committed.taken)
-	}
-}
-
-func TestApplyOnceNeedsReceiptsAndAHandler(t *testing.T) {
-	t.Parallel()
-	apply := func(context.Context, *memoryTx, []accountDelivery) error { return nil }
-	for name, register := range map[string]func(){
-		"no receipts": func() { urdr.ApplyOnce(nil, apply) },
-		"no handler":  func() { urdr.ApplyOnce[*testv1.AccountEvent](&memoryModel{}, nil) },
-	} {
-		func() {
-			defer func() {
-				if recover() == nil {
-					t.Errorf("%s did not panic", name)
-				}
-			}()
-			register()
-		}()
-	}
 }

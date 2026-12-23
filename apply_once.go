@@ -9,7 +9,11 @@ import (
 
 // Receipts remembers which events a read model has taken. The application
 // implements it for the database that holds the model. Tx is the transaction
-// type of that database's driver. Use separate receipts for each read model.
+// type of that database's driver. receipts/postgres implements it for pgx.
+//
+// Each read model needs receipts of its own, kept as long as the model. A model
+// that shares them misses the events the other has taken, and an event whose
+// receipt was deleted counts again.
 type Receipts[Tx any] interface {
 	// Transact runs fn in one transaction. It commits when fn returns nil and
 	// otherwise rolls back and returns an error that wraps fn's. It may run fn
@@ -28,7 +32,11 @@ type Receipts[Tx any] interface {
 // apply when no events are left.
 //
 // Apply can run again after an error, and after it returned nil when the
-// transaction conflicts, so it must write through tx only.
+// transaction conflicts, so it must write through tx only. Different shards can
+// call it concurrently.
+//
+// A replay into the same model adds only the events it lacks. To build the
+// model again from nothing, start with empty receipts too.
 func ApplyOnce[E proto.Message, Tx any](
 	receipts Receipts[Tx],
 	apply func(ctx context.Context, tx Tx, batch []Delivery[E]) error,
@@ -44,6 +52,9 @@ func ApplyOnce[E proto.Message, Tx any](
 		positions := make([]string, 0, len(batch))
 		seen := make(map[string]bool, len(batch))
 		for _, d := range batch {
+			if d.Position == "" {
+				return errors.New("urdr: ApplyOnce got an event without a position")
+			}
 			if !seen[d.Position] {
 				seen[d.Position] = true
 				events = append(events, d)
