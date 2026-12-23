@@ -124,15 +124,16 @@ type cellBatch struct {
 	records []store.Record
 	// room is how many streams the grant may still park.
 	room int
-	// failure is what the grant retries, if anything.
-	failure cellstate.Failure
-	cutoff  time.Time
-	halfway time.Time
-	forget  []cellCleanup
-	parked  map[store.StreamRef]bool
-	park    []*v.ParkedEvent
-	blocked *v.ParkedEvent
-	errs    []eventErr
+	// failure is what the grant retries, or nil.
+	failure    *v.DeliveryFailure
+	generation uint64
+	cutoff     time.Time
+	halfway    time.Time
+	forget     []cellCleanup
+	parked     map[store.StreamRef]bool
+	park       []*v.ParkedEvent
+	blocked    *v.ParkedEvent
+	errs       []eventErr
 }
 
 type cellCleanup struct {
@@ -160,7 +161,7 @@ type eventErr struct {
 // and the other streams go on. When no more streams may be parked, the grant
 // ends before the failed event and the shard waits.
 func (r *Reactor) deliverCell(ctx context.Context, records []store.Record, delivery *v.PullDeliveryResponse) (cellProgress, error) {
-	b := cellBatch{r: r, shard: int(records[0].Shard), records: records, room: int(delivery.GetParkRoom()), parked: map[store.StreamRef]bool{}}
+	b := cellBatch{r: r, shard: int(records[0].Shard), records: records, room: int(delivery.GetParkRoom()), parked: map[store.StreamRef]bool{}, failure: delivery.GetFailure(), generation: delivery.GetGeneration()}
 	budget := remoteGrantMaxDuration
 	if age := delivery.GetGrant().GetMaxAgeMillis(); age > 0 && age < budget.Milliseconds() {
 		budget = time.Duration(age) * time.Millisecond
@@ -206,14 +207,6 @@ func (r *Reactor) deliverCell(ctx context.Context, records []store.Record, deliv
 
 // active leaves out the events that were skipped before.
 func (b *cellBatch) active(delivery *v.PullDeliveryResponse) ([]store.Record, error) {
-	if e := delivery.GetFailure(); e.GetVersion() != 0 {
-		if err := cellstate.Decode(e, &b.failure); err != nil {
-			return nil, err
-		}
-		if b.failure.Generation != delivery.GetGeneration() {
-			b.failure = cellstate.Failure{}
-		}
-	}
 	skipped := delivery.GetSkipped()
 	if len(skipped) == 0 {
 		return b.records, nil
@@ -309,7 +302,7 @@ func (b *cellBatch) failed(ctx context.Context, rec store.Record, cause error) (
 		_, err := b.skip(ctx, rec, cause.Error())
 		return false, err
 	}
-	if d := b.r.giveUpAfter; d > 0 && b.failure.Position == pos && time.Since(b.failure.Since) >= d {
+	if d := b.r.giveUpAfter; d > 0 && b.failure.GetPosition() == pos && time.Since(time.UnixMicro(b.failure.GetSinceMicros())) >= d {
 		skipped, err := b.skip(ctx, rec, cause.Error(), cellstate.Instant(b.shard, store.RequestSkipFailed, b.r.name, pos, giveUpActor))
 		if skipped || err != nil {
 			return false, err
@@ -345,7 +338,7 @@ func (b *cellBatch) skip(ctx context.Context, rec store.Record, message string, 
 	cell := b.r.app.cell
 	req := v.ApplyStateRequest_builder{Shard: int32(b.shard), Subscriber: b.r.name, Changes: append(audit, cellstate.Put(key, sk, 0))}
 	if len(audit) > 0 {
-		req.Generation = &b.failure.Generation
+		req.Generation = &b.generation
 	} else {
 		req.HandlerVersion = &b.r.version
 	}
@@ -364,15 +357,7 @@ func (b *cellBatch) skip(ctx context.Context, rec store.Record, message string, 
 }
 
 func (r *Reactor) skipCell(ctx context.Context, pos string) error {
-	cell := r.app.cell
-	ps, err := cell.SubscriberProgress(ctx, []string{r.name})
-	if err != nil {
-		return err
-	}
-	if len(ps) != 1 || ps[0].Paused {
-		return connect.NewError(connect.CodeFailedPrecondition, "subscriber is paused")
-	}
-	_, err = cellstate.SkipFailed(ctx, cell, r.name, pos, ActorFrom(ctx))
+	_, err := r.app.cell.SkipFailure(ctx, v.SkipFailureRequest_builder{Subscriber: r.name, Position: pos, Actor: ActorFrom(ctx)}.Build())
 	return err
 }
 

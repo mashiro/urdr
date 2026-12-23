@@ -2,6 +2,7 @@ package foundationdb
 
 import (
 	"bytes"
+	"context"
 	"slices"
 	"time"
 
@@ -231,4 +232,28 @@ func (g *gateway) lastHeld(tx fdb.ReadTransaction, j int, l lane, ref store.Stre
 		}
 	}
 	return low, nil
+}
+
+// ReadFailure returns an event the subscriber fails on.
+func (c *client) ReadFailure(ctx context.Context, r *v.ReadFailureRequest) (*v.ReadFailureResponse, error) {
+	if !valid(r.GetSubscriber()) {
+		return nil, invalid()
+	}
+	return cellstate.ReadFailure(ctx, c, r)
+}
+
+// ListParked returns one page of parked streams.
+func (c *client) ListParked(ctx context.Context, r *v.ListParkedRequest) (*v.ListParkedResponse, error) {
+	if !valid(r.GetSubscriber()) {
+		return nil, invalid()
+	}
+	return cellstate.ListParked(ctx, c, r)
+}
+
+// SkipFailure gives up on a failed event.
+func (c *client) SkipFailure(ctx context.Context, r *v.SkipFailureRequest) (*v.SkipFailureResponse, error) {
+	if !valid(r.GetSubscriber()) {
+		return nil, invalid()
+	}
+	return cellstate.SkipFailure(ctx, c, r)
 }

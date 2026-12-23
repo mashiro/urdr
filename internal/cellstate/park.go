@@ -296,41 +296,47 @@ func Room(maxParked uint32, parked int) uint32 {
 	return uint32(max(0, int64(maxParked)-int64(parked)))
 }
 
-// ListParked pages through the parked streams in shard and key order, resuming
-// after an opaque cursor. The last page has an empty one.
-func ListParked(ctx context.Context, c Storage, name, after string, limit int) ([]Failure, string, error) {
-	if limit <= 0 {
+// ListParked implements the call of a Cell that keeps its failures here. Its
+// pages are in shard and key order.
+func ListParked(ctx context.Context, c Storage, r *v.ListParkedRequest) (*v.ListParkedResponse, error) {
+	limit := int(r.GetLimit())
+	if limit == 0 {
 		limit = 100
 	}
-	root := ParkedRoot(name)
+	root := ParkedRoot(r.GetSubscriber())
 	first, key := 0, ""
-	if after != "" {
+	if after := r.GetAfter(); after != "" {
 		shard, stream, ok := strings.Cut(after, "/")
 		n, err := strconv.Atoi(shard)
 		if !ok || err != nil || n < 0 || n >= c.Shards() {
-			return nil, "", connect.NewError(connect.CodeInvalidArgument, "invalid parked stream cursor")
+			return nil, connect.NewError(connect.CodeInvalidArgument, "invalid parked stream cursor")
 		}
 		first, key = n, root+stream
 	}
-	var out []Failure
-	next := ""
+	// The marker's version is the generation.
+	generation, err := Get(ctx, c, 0, GenerationKey(r.GetSubscriber()), nil)
+	if err != nil {
+		return nil, err
+	}
+	var out []*v.DeliveryFailure
+	last := ""
 	for j := first; j < c.Shards(); j++ {
 		for {
 			count := min(128, limit-len(out)+1)
 			entries, err := Scan(ctx, c, j, root, key, count)
 			if err != nil {
-				return nil, "", err
+				return nil, err
 			}
 			for _, e := range entries {
 				if len(out) == limit {
-					return out, next, nil
+					return v.ListParkedResponse_builder{Streams: out, Next: last}.Build(), nil
 				}
 				var f Failure
 				if err := Decode(e, &f); err != nil {
-					return nil, "", err
+					return nil, err
 				}
 				key = e.GetKey()
-				out, next = append(out, f), strconv.Itoa(j)+"/"+key[len(root):]
+				out, last = append(out, f.message(uint64(generation))), strconv.Itoa(j)+"/"+key[len(root):]
 			}
 			if len(entries) < count {
 				break
@@ -338,5 +344,5 @@ func ListParked(ctx context.Context, c Storage, name, after string, limit int) (
 		}
 		key = ""
 	}
-	return out, "", nil
+	return v.ListParkedResponse_builder{Streams: out}.Build(), nil
 }

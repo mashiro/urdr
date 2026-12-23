@@ -208,6 +208,69 @@ service CellSubscribersService {
   // SetHandlerVersion moves a subscriber to any handler version, including
   // an older one after a rollback. StartSubscriber only raises it.
   rpc SetHandlerVersion(SetHandlerVersionRequest) returns (SetHandlerVersionResponse);
+  // ReadFailure returns an event the subscriber fails on, for the status.
+  rpc ReadFailure(ReadFailureRequest) returns (ReadFailureResponse);
+  // ListParked pages through the parked streams of every shard.
+  rpc ListParked(ListParkedRequest) returns (ListParkedResponse);
+  // SkipFailure gives up on a failed event. In one transaction it adds the
+  // event to the skipped ones, records the request and makes the shard or the
+  // parked stream due. FailedPrecondition when the subscriber is paused or
+  // does not fail on the event.
+  rpc SkipFailure(SkipFailureRequest) returns (SkipFailureResponse);
+}
+
+// DeliveryFailure is an event whose handler keeps failing. It stops its shard
+// or, once parked, only its stream.
+message DeliveryFailure {
+  string stream_type = 1;
+  string stream_id = 2;
+  // The version of the event. The later events of the stream wait too.
+  uint64 version = 3;
+  // Empty while a parked stream catches up or after a skip, as are the next
+  // four fields.
+  string position = 4;
+  string error = 5;
+  // How often the event failed in a row, since when and when last.
+  uint32 failures = 6;
+  int64 since_micros = 7;
+  int64 updated_micros = 8;
+  // When it is tried again. Zero when it waits for an operator. A resume or
+  // another handler version makes it due at once.
+  int64 retry_micros = 9;
+}
+
+message ReadFailureRequest {
+  string subscriber = 1;
+  // Leave out parked streams, for a subscriber whose progress counts none.
+  bool shards_only = 2;
+}
+message ReadFailureResponse {
+  // The first one in shard order. Unset when there is none, or during a pause.
+  DeliveryFailure failure = 1;
+}
+
+message ListParkedRequest {
+  string subscriber = 1;
+  // The next cursor of the preceding page.
+  string after = 2;
+  // Zero uses 100.
+  uint32 limit = 3;
+}
+message ListParkedResponse {
+  repeated DeliveryFailure streams = 1;
+  // Opaque. Empty on the last page.
+  string next = 2;
+}
+
+message SkipFailureRequest {
+  string subscriber = 1;
+  // Empty skips what ReadFailure returns.
+  string position = 2;
+  string actor = 3;
+}
+message SkipFailureResponse {
+  // The position of the skipped event.
+  string position = 1;
 }
 
 message PullDeliveryRequest {
@@ -218,10 +281,13 @@ message PullDeliveryRequest {
   uint32 max_parked = 3;
 }
 message PullDeliveryResponse {
+  // Formerly a StateEntry.
+  reserved 3;
   PullResponse grant = 1;
   uint64 generation = 2;
-  // The failure this grant retries, on the shard or on a parked stream.
-  StateEntry failure = 3;
+  // The failure this grant retries, on the shard or on a parked stream. Unset
+  // when it was skipped or belongs to an earlier generation.
+  DeliveryFailure failure = 7;
   // Zero-based indexes in grant.records, including retried skips until Ack.
   repeated uint32 skipped = 4;
   // The subscriber is at another handler version. The grant is empty.

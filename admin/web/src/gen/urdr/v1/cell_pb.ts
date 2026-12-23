@@ -69,7 +69,8 @@ export type DescribeCellResponse = Message<"urdr.v1.DescribeCellResponse"> & {
   supportsAckPrefix: boolean;
 
   /**
-   * The server understands park and blocked of AckRequest.
+   * The server understands park and blocked of AckRequest, and reads and
+   * skips failures.
    *
    * @generated from field: bool supports_parked_streams = 4;
    */

@@ -282,8 +282,9 @@ tag; old snapshots are ignored when the state version changes.
   propagates from commands into reactions, timers, and
   subscriptions).
 - The in-app and standalone consoles use the Cell registry for stream
-  types, event unions, reactors and commands. The registry, operator
-  requests and failures use versioned state.
+  types, event unions, reactors and commands. The registry and
+  operator requests use versioned state. They read failures through
+  `ReadFailure` and `ListParked`.
 - Progress reads use shard counters, subscriber checkpoints and parked
   streams. The oldest unread event determines lag. Operator requests for retry,
   resume, skip, pause and cancellation are durable.

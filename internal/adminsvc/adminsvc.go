@@ -171,7 +171,7 @@ func (s *Service) SkipFailedEvent(ctx context.Context, req *urdrv1.SkipFailedEve
 	if err := s.reactor(ctx, req.GetName()); err != nil {
 		return nil, err
 	}
-	_, err := cellstate.SkipFailed(ctx, s.cell, req.GetName(), req.GetPosition(), s.app.Actor(ctx))
+	_, err := s.cell.SkipFailure(ctx, urdrv1.SkipFailureRequest_builder{Subscriber: req.GetName(), Position: req.GetPosition(), Actor: s.app.Actor(ctx)}.Build())
 	return &urdrv1.SkipFailedEventResponse{}, err
 }
 
@@ -229,24 +229,23 @@ func (s *Service) ListParkedStreams(ctx context.Context, req *urdrv1.ListParkedS
 	var out urdrv1.ListParkedStreamsResponse_builder
 	after := ""
 	for {
-		streams, next, err := cellstate.ListParked(ctx, s.cell, req.GetName(), after, 100)
+		page, err := s.cell.ListParked(ctx, urdrv1.ListParkedRequest_builder{Subscriber: req.GetName(), After: after}.Build())
 		if err != nil {
 			return nil, err
 		}
-		for _, f := range streams {
-			p := urdrv1.ParkedStream_builder{StreamType: f.Stream.Type, StreamId: f.Stream.ID, Version: f.Next, Position: f.Position, Error: f.Error, Failures: uint32(f.Failures)}
-			if f.Position != "" {
-				p.Since = timestamppb.New(f.Since)
+		for _, f := range page.GetStreams() {
+			p := urdrv1.ParkedStream_builder{StreamType: f.GetStreamType(), StreamId: f.GetStreamId(), Version: f.GetVersion(), Position: f.GetPosition(), Error: f.GetError(), Failures: f.GetFailures()}
+			if n := f.GetSinceMicros(); n != 0 {
+				p.Since = timestamppb.New(time.UnixMicro(n))
 			}
-			if !f.Stopped {
-				p.RetryAt = timestamppb.New(f.RetryAt)
+			if n := f.GetRetryMicros(); n != 0 {
+				p.RetryAt = timestamppb.New(time.UnixMicro(n))
 			}
 			out.Streams = append(out.Streams, p.Build())
 		}
-		if next == "" {
+		if after = page.GetNext(); after == "" {
 			return out.Build(), nil
 		}
-		after = next
 	}
 }
 

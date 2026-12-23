@@ -196,16 +196,16 @@ func (c *cell) tryPull(ctx context.Context, r *v.PullDeliveryRequest) (d *v.Pull
 			}
 		}
 		grant := v.PullResponse_builder{GrantId: id, Records: records}.Build()
-		if len(keys) == 0 {
-			d = cellstate.Delivery(grant, epoch, nil, nil)
-			d.SetParkRoom(cellstate.Room(r.GetMaxParked(), lane.parked))
-			return nil
+		var entries map[string]*v.StateEntry
+		if len(keys) > 0 {
+			if entries, err = readState(ctx, tx, int32(j), keys); err != nil {
+				return err
+			}
 		}
-		entries, err := readState(ctx, tx, int32(j), keys)
+		d, err = cellstate.Delivery(grant, epoch, entries[cellstate.Failing(name)], func(pos string) bool { return entries[cellstate.SkipKey(name, pos)] != nil })
 		if err != nil {
 			return err
 		}
-		d = cellstate.Delivery(grant, epoch, entries[cellstate.Failing(name)], func(pos string) bool { return entries[cellstate.SkipKey(name, pos)] != nil })
 		d.SetParkRoom(cellstate.Room(r.GetMaxParked(), lane.parked))
 		return nil
 	})

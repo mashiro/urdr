@@ -92,7 +92,10 @@ func (c *cell) pullParked(ctx context.Context, tx pgx.Tx, name string, lane gran
 		return nil, err
 	}
 	grant := v.PullResponse_builder{GrantId: id, Records: records}.Build()
-	d := cellstate.Delivery(grant, lane.epoch, parks.Entry(ref), func(pos string) bool { return skips[cellstate.SkipKey(name, pos)] != nil })
+	d, err := cellstate.Delivery(grant, lane.epoch, parks.Entry(ref), func(pos string) bool { return skips[cellstate.SkipKey(name, pos)] != nil })
+	if err != nil {
+		return nil, err
+	}
 	d.SetParkRoom(1) // Its own.
 	return d, nil
 }
@@ -262,4 +265,28 @@ func unstartedParked(ctx context.Context, tx pgx.Tx, name, from string) ([]int16
 		return nil, err
 	}
 	return pgx.CollectRows(rows, pgx.RowTo[int16])
+}
+
+// ReadFailure returns an event the subscriber fails on.
+func (c *cell) ReadFailure(ctx context.Context, r *v.ReadFailureRequest) (*v.ReadFailureResponse, error) {
+	if !validName(r.GetSubscriber()) {
+		return nil, invalidCellRequest()
+	}
+	return cellstate.ReadFailure(ctx, c, r)
+}
+
+// ListParked returns one page of parked streams.
+func (c *cell) ListParked(ctx context.Context, r *v.ListParkedRequest) (*v.ListParkedResponse, error) {
+	if !validName(r.GetSubscriber()) {
+		return nil, invalidCellRequest()
+	}
+	return cellstate.ListParked(ctx, c, r)
+}
+
+// SkipFailure gives up on a failed event.
+func (c *cell) SkipFailure(ctx context.Context, r *v.SkipFailureRequest) (*v.SkipFailureResponse, error) {
+	if !validName(r.GetSubscriber()) {
+		return nil, invalidCellRequest()
+	}
+	return cellstate.SkipFailure(ctx, c, r)
 }

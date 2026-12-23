@@ -429,8 +429,10 @@ func (c *Cluster) PullDelivery(ctx context.Context, req *v1.PullDeliveryRequest)
 		}
 		c.grants[gid] = lk
 		grant := v1.PullResponse_builder{GrantId: gid, Records: recs}.Build()
-		failure := proto.CloneOf(c.state[int32(j)][cellstate.Failing(sub)])
-		d := c.delivery(lk, grant, epoch, failure)
+		d, err := c.delivery(lk, grant, epoch, c.state[int32(j)][cellstate.Failing(sub)])
+		if err != nil {
+			return nil, err
+		}
 		d.SetParkRoom(cellstate.Room(req.GetMaxParked(), l.Parked))
 		return d, nil
 	}

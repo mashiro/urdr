@@ -430,8 +430,8 @@ func cellResolvedPrefix(t *testing.T, c urdr.Cell) {
 	if err := r.Await(ctx, tokens[0]); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, _, _, err := cellstate.FailureAt(ctx, c, "prefix", tokens[0], true); connect.CodeOf(err) != connect.CodeFailedPrecondition {
-		t.Fatal("acknowledged failure still active", err)
+	if f, err := c.ReadFailure(ctx, v.ReadFailureRequest_builder{Subscriber: "prefix"}.Build()); err != nil || f.GetFailure().GetPosition() == tokens[0] {
+		t.Fatal("acknowledged failure still active", f, err)
 	}
 }
 

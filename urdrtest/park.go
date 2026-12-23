@@ -1,6 +1,7 @@
 package urdrtest
 
 import (
+	"context"
 	"crypto/rand"
 	"strings"
 	"time"
@@ -28,7 +29,7 @@ func (c *Cluster) parks(sub string, j int) (cellstate.Parks, error) {
 	return cellstate.ReadParks(entries)
 }
 
-func (c *Cluster) delivery(k laneKey, grant *v.PullResponse, epoch uint64, failure *v.StateEntry) *v.PullDeliveryResponse {
+func (c *Cluster) delivery(k laneKey, grant *v.PullResponse, epoch uint64, failure *v.StateEntry) (*v.PullDeliveryResponse, error) {
 	return cellstate.Delivery(grant, epoch, failure, func(pos string) bool {
 		return c.state[int32(k.shard)][cellstate.SkipKey(k.subscriber, pos)] != nil
 	})
@@ -65,7 +66,10 @@ func (c *Cluster) pullParked(k laneKey, l *testLane, parks cellstate.Parks, epoc
 	l.shardTurn = true
 	l.active = &testGrant{id: rand.Text(), catchUp: catchUp, issued: now, expires: now.Add(clusterTestLease)}
 	c.grants[l.active.id] = k
-	d := c.delivery(k, v.PullResponse_builder{GrantId: l.active.id, Records: recs}.Build(), epoch, proto.CloneOf(parks.Entry(ref)))
+	d, err := c.delivery(k, v.PullResponse_builder{GrantId: l.active.id, Records: recs}.Build(), epoch, parks.Entry(ref))
+	if err != nil {
+		return nil, err
+	}
 	d.SetParkRoom(1) // Its own.
 	return d, nil
 }
@@ -139,4 +143,28 @@ func sequence(rec *v.ClusterRecord) uint64 {
 		panic(err)
 	}
 	return key.Seq
+}
+
+// ReadFailure returns an event the subscriber fails on.
+func (c *Cluster) ReadFailure(ctx context.Context, r *v.ReadFailureRequest) (*v.ReadFailureResponse, error) {
+	if err := checkSubscriber(ctx, r.GetSubscriber(), 0); err != nil {
+		return nil, err
+	}
+	return cellstate.ReadFailure(ctx, c, r)
+}
+
+// ListParked returns one page of parked streams.
+func (c *Cluster) ListParked(ctx context.Context, r *v.ListParkedRequest) (*v.ListParkedResponse, error) {
+	if err := checkSubscriber(ctx, r.GetSubscriber(), 0); err != nil {
+		return nil, err
+	}
+	return cellstate.ListParked(ctx, c, r)
+}
+
+// SkipFailure gives up on a failed event.
+func (c *Cluster) SkipFailure(ctx context.Context, r *v.SkipFailureRequest) (*v.SkipFailureResponse, error) {
+	if err := checkSubscriber(ctx, r.GetSubscriber(), 0); err != nil {
+		return nil, err
+	}
+	return cellstate.SkipFailure(ctx, c, r)
 }

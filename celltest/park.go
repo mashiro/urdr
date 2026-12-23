@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"connectrpc.com/connect/v2"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/mashiro/urdr"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
@@ -135,21 +136,36 @@ func (p *parker) progress(parked int, behind uint64) {
 	}
 }
 
-func (p *parker) listed(name string) []cellstate.Failure {
+func (p *parker) listed(name string) []*v.DeliveryFailure {
 	p.t.Helper()
-	var out []cellstate.Failure
+	var out []*v.DeliveryFailure
 	after := ""
 	for {
-		page, next, err := cellstate.ListParked(p.t.Context(), p, name, after, 1)
+		page, err := p.ListParked(p.t.Context(), v.ListParkedRequest_builder{Subscriber: name, After: after, Limit: 1}.Build())
 		if err != nil {
 			p.t.Fatal(err)
 		}
-		out = append(out, page...)
-		if next == "" {
+		out = append(out, page.GetStreams()...)
+		if after = page.GetNext(); after == "" {
 			return out
 		}
-		after = next
 	}
+}
+
+// failure returns what the status shows, or nil.
+func (p *parker) failure(ctx context.Context, shardsOnly bool) *v.DeliveryFailure {
+	p.t.Helper()
+	res, err := p.ReadFailure(ctx, v.ReadFailureRequest_builder{Subscriber: p.sub, ShardsOnly: shardsOnly}.Build())
+	if err != nil {
+		p.t.Fatal(err)
+	}
+	return res.GetFailure()
+}
+
+// skip gives up on the event at pos and returns its position.
+func (p *parker) skip(ctx context.Context, pos string) (string, error) {
+	res, err := p.SkipFailure(ctx, v.SkipFailureRequest_builder{Subscriber: p.sub, Position: pos, Actor: "operator"}.Build())
+	return res.GetPosition(), err
 }
 
 func (p *parker) pause(paused bool) {
@@ -197,9 +213,11 @@ func checkPark(t *testing.T, c urdr.Cell) {
 	p.acked(d, v.AckRequest_builder{Blocked: p.fails(b, 2)})
 	p.progress(1, 4)
 	d = p.granted(1, "b2")
-	var f cellstate.Failure
-	if err := cellstate.Decode(d.GetFailure(), &f); err != nil || f.Position != p.tokens[b][1] || f.Failures != 1 || f.Error != "broken" {
-		t.Fatal(f, err)
+	if f := d.GetFailure(); f.GetPosition() != p.tokens[b][1] || f.GetStreamType() != "cart" || f.GetStreamId() != b || f.GetVersion() != 2 || f.GetFailures() != 1 || f.GetError() != "broken" {
+		t.Fatal(f)
+	}
+	if f := p.failure(t.Context(), true); !proto.Equal(f, d.GetFailure()) {
+		t.Fatal("the status shows another failure:", f)
 	}
 	p.acked(d, v.AckRequest_builder{})
 	p.progress(1, 3)
@@ -219,17 +237,21 @@ func checkPark(t *testing.T, c urdr.Cell) {
 		t.Fatal("the retry did not move on")
 	}
 	d = p.granted(1, "a3 a4")
-	if err := cellstate.Decode(d.GetFailure(), &f); err != nil || f.Position != p.tokens[a][2] || f.Failures != 1 {
-		t.Fatal(f, err)
+	f := d.GetFailure()
+	if f.GetPosition() != p.tokens[a][2] || f.GetFailures() != 1 || f.GetRetryMicros() < f.GetUpdatedMicros() {
+		t.Fatal(f)
 	}
-	since := f.Since
+	if got := p.failure(t.Context(), true); got != nil {
+		t.Fatal("a parked stream stops the shard:", got)
+	}
+	since := f.GetSinceMicros()
 	p.acked(d, v.AckRequest_builder{Park: []*v.ParkedEvent{p.fails(a, 3)}, MaxRetries: new(uint32(1))})
 	time.Sleep(20 * time.Millisecond)
 	if d := p.pull(1); d != nil {
 		t.Fatal("retried without retries left", p.events(d))
 	}
-	if got := p.listed(p.sub); len(got) != 1 || got[0].Stream.ID != a || got[0].Next != 3 || got[0].Failures != 2 || !got[0].Stopped || !got[0].Since.Equal(since) {
-		t.Fatalf("listed %+v", got)
+	if got := p.listed(p.sub); len(got) != 1 || got[0].GetStreamId() != a || got[0].GetVersion() != 3 || got[0].GetFailures() != 2 || got[0].GetRetryMicros() != 0 || got[0].GetSinceMicros() != since || !proto.Equal(got[0], p.failure(t.Context(), false)) {
+		t.Fatalf("listed %v", got)
 	}
 
 	// Another subscriber can take over its unread events.
@@ -247,11 +269,20 @@ func checkPark(t *testing.T, c urdr.Cell) {
 	// during the pause does not count.
 	p.pause(true)
 	p.pause(false)
+	if got := p.listed(p.sub); len(got) != 1 || got[0].GetRetryMicros() == 0 || got[0].GetError() != "broken" {
+		t.Fatalf("listed after a resume %v", got)
+	}
 	d = p.granted(1, "a3 a4")
 	p.pause(true)
 	p.acked(d, v.AckRequest_builder{Park: []*v.ParkedEvent{p.fails(a, 3)}, MaxRetries: new(uint32(0))})
 	if d := p.pull(1); d != nil {
 		t.Fatal("grant while paused")
+	}
+	if f := p.failure(t.Context(), false); f != nil {
+		t.Fatal("a failure is active while paused:", f)
+	}
+	if _, err := p.skip(t.Context(), ""); connect.CodeOf(err) != connect.CodeFailedPrecondition {
+		t.Fatal("skipped while paused:", err)
 	}
 	p.pause(false)
 	d = p.granted(1, "a3 a4")
@@ -266,11 +297,14 @@ func checkPark(t *testing.T, c urdr.Cell) {
 	p.acked(d, v.AckRequest_builder{Park: []*v.ParkedEvent{p.fails(a, 3)}, MaxRetries: new(uint32(0))})
 
 	// Skipping the failed event goes on after it, also when a retry is out.
-	if pos, err := cellstate.SkipFailed(t.Context(), p, p.sub, "", "operator"); err != nil || pos != p.tokens[a][2] {
+	if pos, err := p.skip(t.Context(), ""); err != nil || pos != p.tokens[a][2] {
 		t.Fatal(pos, err)
 	}
-	if _, _, _, _, err := cellstate.FailureAt(t.Context(), p, p.sub, "", true); connect.CodeOf(err) != connect.CodeFailedPrecondition {
-		t.Fatal("a skipped failure is still reported:", err)
+	if f := p.failure(t.Context(), false); f != nil {
+		t.Fatal("a skipped failure is still reported:", f)
+	}
+	if _, err := p.skip(t.Context(), ""); connect.CodeOf(err) != connect.CodeFailedPrecondition {
+		t.Fatal("skipped twice:", err)
 	}
 	d = p.granted(1, "a3 a4")
 	if !slices.Equal(d.GetSkipped(), []uint32{0}) || d.HasFailure() {
@@ -278,7 +312,7 @@ func checkPark(t *testing.T, c urdr.Cell) {
 	}
 	p.acked(d, v.AckRequest_builder{Park: []*v.ParkedEvent{p.fails(a, 4)}})
 	d = p.granted(1, "a4")
-	if _, err := cellstate.SkipFailed(t.Context(), p, p.sub, p.tokens[a][3], "operator"); err != nil {
+	if _, err := p.skip(t.Context(), p.tokens[a][3]); err != nil {
 		t.Fatal(err)
 	}
 	p.acked(d, v.AckRequest_builder{Park: []*v.ParkedEvent{p.fails(a, 4)}, MaxRetries: new(uint32(0))})
@@ -496,17 +530,17 @@ func CheckRandomParking(t *testing.T, c urdr.Cell, seed uint64, crashes bool) {
 			work(late[0], 30, false)
 			late = late[1:]
 		case n == 9:
-			f, _, _, _, err := cellstate.FailureAt(ctx, p, p.sub, "", true)
-			if err != nil {
+			f := p.failure(ctx, false)
+			if f == nil {
 				break
 			}
 			// The handler may have succeeded in a grant that is still out.
 			p.tick()
-			if _, err := cellstate.SkipFailed(ctx, p, p.sub, f.Position, "operator"); err != nil {
+			if _, err := p.skip(ctx, f.GetPosition()); err != nil {
 				fail("skip: %v", err)
 			}
-			done[f.Stream.ID] = max(done[f.Stream.ID], f.Next)
-			note("skip %s version %d", f.Stream.ID, f.Next)
+			done[f.GetStreamId()] = max(done[f.GetStreamId()], f.GetVersion())
+			note("skip %s version %d", f.GetStreamId(), f.GetVersion())
 		case n == 10:
 			paused = !paused
 			p.pause(paused)
@@ -546,8 +580,8 @@ func CheckRandomParking(t *testing.T, c urdr.Cell, seed uint64, crashes bool) {
 	if got := p.listed(p.sub); len(got) != 0 {
 		fail("%d streams stay parked", len(got))
 	}
-	if left, err := cellstate.Get(context.WithoutCancel(ctx), p, 0, cellstate.Failing(p.sub), nil); err != nil || left != 0 {
-		fail("a failure stays: %v", err)
+	if left := p.failure(context.WithoutCancel(ctx), false); left != nil {
+		fail("a failure stays: %v", left)
 	}
 }
 
@@ -590,7 +624,7 @@ func checkParkSkipped(t *testing.T, c urdr.Cell) {
 		p.tick()
 		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 		defer cancel()
-		if _, err := cellstate.SkipFailed(ctx, p, p.sub, pos, "operator"); err != nil {
+		if _, err := p.skip(ctx, pos); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -649,22 +683,22 @@ func checkBlockedStays(t *testing.T, c urdr.Cell) {
 	p.add(a, 1)
 	p.add(b, 1)
 	p.acked(p.granted(1, "b1"), v.AckRequest_builder{Blocked: p.fails(b, 1)})
+	failed := p.listed(p.sub)[0].GetUpdatedMicros()
 	// Stream a catches up before the shard's next turn.
-	if _, err := cellstate.SkipFailed(t.Context(), p, p.sub, p.tokens[a][0], "operator"); err != nil {
+	if _, err := p.skip(t.Context(), p.tokens[a][0]); err != nil {
 		t.Fatal(err)
 	}
-	if got := p.listed(p.sub); len(got) != 1 || got[0].RetryAt.After(got[0].UpdatedAt) {
+	if got := p.listed(p.sub); len(got) != 1 || got[0].GetPosition() != "" || got[0].GetRetryMicros() > failed {
 		t.Fatalf("a skipped event waits for the operator's clock: %+v", got)
 	}
 	p.acked(p.granted(1, "a1"), v.AckRequest_builder{})
 	p.acked(p.granted(1, "a2 b1"), v.AckRequest_builder{ThroughPosition: p.tokens[a][1]})
 	d := p.granted(1, "b1")
-	var f cellstate.Failure
-	if err := cellstate.Decode(d.GetFailure(), &f); err != nil || f.Position != p.tokens[b][0] || f.Failures != 1 {
-		t.Fatalf("failure = %+v, %v", f, err)
+	if f := d.GetFailure(); f.GetPosition() != p.tokens[b][0] || f.GetFailures() != 1 {
+		t.Fatalf("failure = %v", f)
 	}
 	p.acked(d, v.AckRequest_builder{})
-	if left, err := cellstate.Get(t.Context(), p, 0, cellstate.Failing(p.sub), nil); err != nil || left != 0 {
-		t.Fatal("the failure outlives its event", err)
+	if left := p.failure(t.Context(), false); left != nil {
+		t.Fatal("the failure outlives its event", left)
 	}
 }

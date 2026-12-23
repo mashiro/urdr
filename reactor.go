@@ -406,18 +406,23 @@ type Parked struct {
 // Parked lists one page of parked streams. Pass the next cursor as after to
 // continue. The last page has an empty one. SkipFailed goes on after the event.
 func (r *Reactor) Parked(ctx context.Context, after string, limit int) ([]Parked, string, error) {
-	page, next, err := cellstate.ListParked(ctx, r.app.cell, r.name, after, limit)
+	page, err := r.app.cell.ListParked(ctx, v.ListParkedRequest_builder{Subscriber: r.name, After: after, Limit: uint32(max(0, limit))}.Build())
 	if err != nil {
 		return nil, "", err
 	}
-	out := make([]Parked, len(page))
-	for i, f := range page {
-		out[i] = Parked{Type: f.Stream.Type, ID: f.Stream.ID, Version: f.Next, Position: f.Position, Error: f.Error, Failures: f.Failures, Since: f.Since, RetryAt: f.RetryAt}
-		if f.Stopped {
-			out[i].RetryAt = time.Time{}
-		}
+	out := make([]Parked, len(page.GetStreams()))
+	for i, f := range page.GetStreams() {
+		out[i] = Parked{Type: f.GetStreamType(), ID: f.GetStreamId(), Version: f.GetVersion(), Position: f.GetPosition(), Error: f.GetError(), Failures: int(f.GetFailures()), Since: micros(f.GetSinceMicros()), RetryAt: micros(f.GetRetryMicros())}
 	}
-	return out, next, nil
+	return out, page.GetNext(), nil
+}
+
+// micros reads a time that is zero when unset.
+func micros(n int64) time.Time {
+	if n == 0 {
+		return time.Time{}
+	}
+	return time.UnixMicro(n).UTC()
 }
 
 // Retry reacts again to a skipped event.

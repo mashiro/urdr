@@ -21,7 +21,7 @@ func (g *gateway) delivery(tx fdb.Transaction, j int, name string, l lane, p *v.
 		}
 	}
 	if len(keys) == 0 {
-		return cellstate.Delivery(p, l.Epoch, failure, nil), nil
+		return cellstate.Delivery(p, l.Epoch, failure, nil)
 	}
 	entries, err := g.readState(tx, j, keys)
 	if err != nil {
@@ -34,7 +34,7 @@ func (g *gateway) delivery(tx fdb.Transaction, j int, name string, l lane, p *v.
 	for _, e := range entries {
 		skipped[e.GetKey()] = e.GetVersion() != 0
 	}
-	return cellstate.Delivery(p, l.Epoch, failure, func(pos string) bool { return skipped[cellstate.SkipKey(name, pos)] }), nil
+	return cellstate.Delivery(p, l.Epoch, failure, func(pos string) bool { return skipped[cellstate.SkipKey(name, pos)] })
 }
 
 // indexDelivery updates the summary in the same transaction as the state

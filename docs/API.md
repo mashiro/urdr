@@ -1049,7 +1049,11 @@ and the application suite in `tests/` for each adapter.
   replayed result pins the fold to the original versions.
 - State entries have versions. One conditional write applies a list of
   changes on one shard together. A missing entry has version zero. Step
-  results, timers, skips, failures and operator requests use these entries.
+  results, timers, skips and operator requests use these entries.
+- Each Cell chooses how to keep failures. `Ack` records them, and
+  `PullDelivery` returns the one that a grant retries. `ReadFailure` returns
+  the first one for the status, `ListParked` pages through the parked
+  streams, and `SkipFailure` gives up on an event.
 - A timer and its due index change together. The last change survives
   cancellation and firing. Compare event positions within a shard and use
   recorded time across shards, where clock skew matters.
@@ -1291,10 +1295,12 @@ or another worker's lease to expire. Omit the hint for an exact read.
 `ApplyState` checks and applies a list of changes on one shard in
 order, committing all or none. A condition of -1 accepts any version.
 A request can name a subscriber and require its generation, its handler
-version or both. Failure updates check the generation read with the batch.
+version or both. Giving up on an event checks the generation of its grant.
 A pause, a resume or a new handler version advances that generation. An
 operator's change is recorded in the same transaction. A skip returned by a
 handler checks the version alone, so it is kept during a pause.
+`SkipFailure` adds the event to the skipped ones, records the operator's
+request and makes the shard or the parked stream due, in one transaction.
 `Shards()` returns the log width. `ShardOf(position)` validates an event
 position and returns its shard. `ComparePositions(a, b)` returns -1, 0 or 1
 and true for positions on the same shard, or false for invalid or unrelated

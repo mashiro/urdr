@@ -283,7 +283,7 @@ func (r *randomCalls) pull() randomOp {
 			}
 			c.grants = append(c.grants, held)
 			// The rest means nothing without a grant.
-			out += fmt.Sprint(d.GetGeneration(), d.GetSkipped(), d.GetFailure().GetVersion(), d.GetParkRoom())
+			out += fmt.Sprint(d.GetGeneration(), d.GetSkipped(), d.HasFailure(), d.GetFailure().GetError(), d.GetParkRoom())
 		}
 		return out
 	}}

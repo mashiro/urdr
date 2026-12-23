@@ -66,6 +66,15 @@ const (
 	// CellSubscribersServiceSetHandlerVersionProcedure is the procedure name of the
 	// CellSubscribersService's SetHandlerVersion RPC.
 	CellSubscribersServiceSetHandlerVersionProcedure = "/urdr.v1.CellSubscribersService/SetHandlerVersion"
+	// CellSubscribersServiceReadFailureProcedure is the procedure name of the CellSubscribersService's
+	// ReadFailure RPC.
+	CellSubscribersServiceReadFailureProcedure = "/urdr.v1.CellSubscribersService/ReadFailure"
+	// CellSubscribersServiceListParkedProcedure is the procedure name of the CellSubscribersService's
+	// ListParked RPC.
+	CellSubscribersServiceListParkedProcedure = "/urdr.v1.CellSubscribersService/ListParked"
+	// CellSubscribersServiceSkipFailureProcedure is the procedure name of the CellSubscribersService's
+	// SkipFailure RPC.
+	CellSubscribersServiceSkipFailureProcedure = "/urdr.v1.CellSubscribersService/SkipFailure"
 	// CellInspectServiceReadEventProcedure is the procedure name of the CellInspectService's ReadEvent
 	// RPC.
 	CellInspectServiceReadEventProcedure = "/urdr.v1.CellInspectService/ReadEvent"
@@ -471,6 +480,27 @@ var (
 			Procedure:  CellSubscribersServiceSetHandlerVersionProcedure,
 		}
 	})
+	cellSubscribersServiceReadFailureSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_urdr_v1_cluster_proto.Services().ByName("CellSubscribersService").Methods().ByName("ReadFailure"),
+			Procedure:  CellSubscribersServiceReadFailureProcedure,
+		}
+	})
+	cellSubscribersServiceListParkedSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_urdr_v1_cluster_proto.Services().ByName("CellSubscribersService").Methods().ByName("ListParked"),
+			Procedure:  CellSubscribersServiceListParkedProcedure,
+		}
+	})
+	cellSubscribersServiceSkipFailureSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_urdr_v1_cluster_proto.Services().ByName("CellSubscribersService").Methods().ByName("SkipFailure"),
+			Procedure:  CellSubscribersServiceSkipFailureProcedure,
+		}
+	})
 )
 
 // CellSubscribersServiceClient is a client for the urdr.v1.CellSubscribersService service.
@@ -482,6 +512,15 @@ type CellSubscribersServiceClient interface {
 	// SetHandlerVersion moves a subscriber to any handler version, including
 	// an older one after a rollback. StartSubscriber only raises it.
 	SetHandlerVersion(context.Context, *v1.SetHandlerVersionRequest) (*v1.SetHandlerVersionResponse, error)
+	// ReadFailure returns an event the subscriber fails on, for the status.
+	ReadFailure(context.Context, *v1.ReadFailureRequest) (*v1.ReadFailureResponse, error)
+	// ListParked pages through the parked streams of every shard.
+	ListParked(context.Context, *v1.ListParkedRequest) (*v1.ListParkedResponse, error)
+	// SkipFailure gives up on a failed event. In one transaction it adds the
+	// event to the skipped ones, records the request and makes the shard or the
+	// parked stream due. FailedPrecondition when the subscriber is paused or
+	// does not fail on the event.
+	SkipFailure(context.Context, *v1.SkipFailureRequest) (*v1.SkipFailureResponse, error)
 }
 
 // NewCellSubscribersServiceClient constructs a client for the urdr.v1.CellSubscribersService
@@ -499,6 +538,15 @@ type CellSubscribersServiceHandler interface {
 	// SetHandlerVersion moves a subscriber to any handler version, including
 	// an older one after a rollback. StartSubscriber only raises it.
 	SetHandlerVersion(context.Context, *v1.SetHandlerVersionRequest) (*v1.SetHandlerVersionResponse, error)
+	// ReadFailure returns an event the subscriber fails on, for the status.
+	ReadFailure(context.Context, *v1.ReadFailureRequest) (*v1.ReadFailureResponse, error)
+	// ListParked pages through the parked streams of every shard.
+	ListParked(context.Context, *v1.ListParkedRequest) (*v1.ListParkedResponse, error)
+	// SkipFailure gives up on a failed event. In one transaction it adds the
+	// event to the skipped ones, records the request and makes the shard or the
+	// parked stream due. FailedPrecondition when the subscriber is paused or
+	// does not fail on the event.
+	SkipFailure(context.Context, *v1.SkipFailureRequest) (*v1.SkipFailureResponse, error)
 }
 
 // RegisterCellSubscribersServiceHandler registers svc as the urdr.v1.CellSubscribersService
@@ -510,6 +558,9 @@ func RegisterCellSubscribersServiceHandler(server *connect.Server, svc CellSubsc
 		connect.Method{Spec: cellSubscribersServiceStartSubscriberSpec(), Handler: adapter.startSubscriber},
 		connect.Method{Spec: cellSubscribersServicePauseSubscriberSpec(), Handler: adapter.pauseSubscriber},
 		connect.Method{Spec: cellSubscribersServiceSetHandlerVersionSpec(), Handler: adapter.setHandlerVersion},
+		connect.Method{Spec: cellSubscribersServiceReadFailureSpec(), Handler: adapter.readFailure},
+		connect.Method{Spec: cellSubscribersServiceListParkedSpec(), Handler: adapter.listParked},
+		connect.Method{Spec: cellSubscribersServiceSkipFailureSpec(), Handler: adapter.skipFailure},
 	)
 }
 
@@ -530,6 +581,18 @@ func (UnimplementedCellSubscribersServiceHandler) PauseSubscriber(context.Contex
 
 func (UnimplementedCellSubscribersServiceHandler) SetHandlerVersion(context.Context, *v1.SetHandlerVersionRequest) (*v1.SetHandlerVersionResponse, error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.CellSubscribersService.SetHandlerVersion is not implemented")
+}
+
+func (UnimplementedCellSubscribersServiceHandler) ReadFailure(context.Context, *v1.ReadFailureRequest) (*v1.ReadFailureResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.CellSubscribersService.ReadFailure is not implemented")
+}
+
+func (UnimplementedCellSubscribersServiceHandler) ListParked(context.Context, *v1.ListParkedRequest) (*v1.ListParkedResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.CellSubscribersService.ListParked is not implemented")
+}
+
+func (UnimplementedCellSubscribersServiceHandler) SkipFailure(context.Context, *v1.SkipFailureRequest) (*v1.SkipFailureResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.CellSubscribersService.SkipFailure is not implemented")
 }
 
 type cellSubscribersServiceClient struct {
@@ -563,6 +626,30 @@ func (c *cellSubscribersServiceClient) PauseSubscriber(ctx context.Context, req 
 func (c *cellSubscribersServiceClient) SetHandlerVersion(ctx context.Context, req *v1.SetHandlerVersionRequest) (*v1.SetHandlerVersionResponse, error) {
 	var res v1.SetHandlerVersionResponse
 	if err := c.client.CallUnary(ctx, cellSubscribersServiceSetHandlerVersionSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *cellSubscribersServiceClient) ReadFailure(ctx context.Context, req *v1.ReadFailureRequest) (*v1.ReadFailureResponse, error) {
+	var res v1.ReadFailureResponse
+	if err := c.client.CallUnary(ctx, cellSubscribersServiceReadFailureSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *cellSubscribersServiceClient) ListParked(ctx context.Context, req *v1.ListParkedRequest) (*v1.ListParkedResponse, error) {
+	var res v1.ListParkedResponse
+	if err := c.client.CallUnary(ctx, cellSubscribersServiceListParkedSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *cellSubscribersServiceClient) SkipFailure(ctx context.Context, req *v1.SkipFailureRequest) (*v1.SkipFailureResponse, error) {
+	var res v1.SkipFailureResponse
+	if err := c.client.CallUnary(ctx, cellSubscribersServiceSkipFailureSpec(), req, &res); err != nil {
 		return nil, err
 	}
 	return &res, nil
@@ -612,6 +699,42 @@ func (h cellSubscribersServiceHandler) setHandlerVersion(ctx context.Context, _ 
 		return err
 	}
 	res, err := h.svc.SetHandlerVersion(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h cellSubscribersServiceHandler) readFailure(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.ReadFailureRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.ReadFailure(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h cellSubscribersServiceHandler) listParked(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.ListParkedRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.ListParked(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h cellSubscribersServiceHandler) skipFailure(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.SkipFailureRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.SkipFailure(ctx, &req)
 	if err != nil {
 		return err
 	}
