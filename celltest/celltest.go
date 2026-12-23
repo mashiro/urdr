@@ -29,6 +29,7 @@ func Run(t *testing.T, open func(*testing.T) urdr.Cell) {
 	t.Run("park", func(t *testing.T) { checkPark(t, open(t)) })
 	t.Run("park-deleted", func(t *testing.T) { checkParkDeleted(t, open(t)) })
 	t.Run("park-skipped", func(t *testing.T) { checkParkSkipped(t, open(t)) })
+	t.Run("park-resumed", func(t *testing.T) { checkParkSkippedAfterResume(t, open(t)) })
 	t.Run("park-turns", func(t *testing.T) { checkParkTurns(t, open(t)) })
 	t.Run("park-behind", func(t *testing.T) { checkBlockedStays(t, open(t)) })
 	t.Run("park-pair", func(t *testing.T) { checkParkedPair(t, open(t)) })

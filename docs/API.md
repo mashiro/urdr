@@ -654,7 +654,8 @@ urdr.ReactTo(fulfilment, orders, (*orderv1.OrderEvent).GetPlaced,
     failed retries. An event at which the shard itself waits is always
     retried. `WithMaxRetries` cannot be combined with `WithGiveUpAfter`.
   - `page, next, err := reactor.Parked(ctx, after, limit)` lists the parked
-    streams with the failed event, its error and the next retry.
+    streams with the failed event, its error and the next retry, at most
+    1000 per page.
   - Return `urdr.Skip(err)` to durably skip an event and continue delivery.
   - `WithGiveUpAfter(d)` automatically skips after the failure persists for
     `d`. The skip and its operator record commit together.

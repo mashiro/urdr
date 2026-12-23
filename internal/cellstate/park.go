@@ -299,7 +299,7 @@ func Room(maxParked uint32, parked int) uint32 {
 // ListParked implements the call of a Cell that keeps its failures here. Its
 // pages are in shard and key order.
 func ListParked(ctx context.Context, c Storage, r *v.ListParkedRequest) (*v.ListParkedResponse, error) {
-	limit := int(r.GetLimit())
+	limit := int(min(r.GetLimit(), 1000))
 	if limit == 0 {
 		limit = 100
 	}
@@ -313,10 +313,13 @@ func ListParked(ctx context.Context, c Storage, r *v.ListParkedRequest) (*v.List
 		}
 		first, key = n, root+stream
 	}
-	// The marker's version is the generation.
-	generation, err := Get(ctx, c, 0, GenerationKey(r.GetSubscriber()), nil)
+	var marker Marker
+	generation, err := Get(ctx, c, 0, GenerationKey(r.GetSubscriber()), &marker)
 	if err != nil {
 		return nil, err
+	}
+	if marker.Paused {
+		generation = 0 // Nothing is retried before a resume.
 	}
 	var out []*v.DeliveryFailure
 	last := ""

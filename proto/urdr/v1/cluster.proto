@@ -214,8 +214,9 @@ service CellSubscribersService {
   rpc ListParked(ListParkedRequest) returns (ListParkedResponse);
   // SkipFailure gives up on a failed event. In one transaction it adds the
   // event to the skipped ones, records the request and makes the shard or the
-  // parked stream due. FailedPrecondition when the subscriber is paused or
-  // does not fail on the event.
+  // parked stream due. It also succeeds, without another record, when the
+  // event is skipped by someone else at the same time. FailedPrecondition when
+  // the subscriber is paused or does not fail on the event.
   rpc SkipFailure(SkipFailureRequest) returns (SkipFailureResponse);
 }
 
@@ -235,7 +236,7 @@ message DeliveryFailure {
   int64 since_micros = 7;
   int64 updated_micros = 8;
   // When it is tried again. Zero when it waits for an operator. A resume or
-  // another handler version makes it due at once.
+  // another handler version makes it due at once, but a pause does not.
   int64 retry_micros = 9;
 }
 
@@ -253,7 +254,7 @@ message ListParkedRequest {
   string subscriber = 1;
   // The next cursor of the preceding page.
   string after = 2;
-  // Zero uses 100.
+  // Zero uses 100. A page has at most 1000.
   uint32 limit = 3;
 }
 message ListParkedResponse {

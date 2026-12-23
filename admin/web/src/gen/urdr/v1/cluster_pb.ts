@@ -876,7 +876,7 @@ export type DeliveryFailure = Message<"urdr.v1.DeliveryFailure"> & {
 
   /**
    * When it is tried again. Zero when it waits for an operator. A resume or
-   * another handler version makes it due at once.
+   * another handler version makes it due at once, but a pause does not.
    *
    * @generated from field: int64 retry_micros = 9;
    */
@@ -950,7 +950,7 @@ export type ListParkedRequest = Message<"urdr.v1.ListParkedRequest"> & {
   after: string;
 
   /**
-   * Zero uses 100.
+   * Zero uses 100. A page has at most 1000.
    *
    * @generated from field: uint32 limit = 3;
    */
@@ -2145,8 +2145,9 @@ export const CellSubscribersService: GenService<{
   /**
    * SkipFailure gives up on a failed event. In one transaction it adds the
    * event to the skipped ones, records the request and makes the shard or the
-   * parked stream due. FailedPrecondition when the subscriber is paused or
-   * does not fail on the event.
+   * parked stream due. It also succeeds, without another record, when the
+   * event is skipped by someone else at the same time. FailedPrecondition when
+   * the subscriber is paused or does not fail on the event.
    *
    * @generated from rpc urdr.v1.CellSubscribersService.SkipFailure
    */

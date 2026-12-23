@@ -268,6 +268,9 @@ func checkPark(t *testing.T, c urdr.Cell) {
 	// Resuming a paused subscriber retries the stopped streams. A failure
 	// during the pause does not count.
 	p.pause(true)
+	if got := p.listed(p.sub); len(got) != 1 || got[0].GetRetryMicros() != 0 || got[0].GetError() != "broken" {
+		t.Fatalf("listed during a pause %v", got)
+	}
 	p.pause(false)
 	if got := p.listed(p.sub); len(got) != 1 || got[0].GetRetryMicros() == 0 || got[0].GetError() != "broken" {
 		t.Fatalf("listed after a resume %v", got)
@@ -653,6 +656,26 @@ func checkParkSkipped(t *testing.T, c urdr.Cell) {
 	}
 	skip(record.Position)
 	p.acked(p.granted(1, "b1 b2"), v.AckRequest_builder{})
+	p.progress(0, 0)
+}
+
+// checkParkSkippedAfterResume skips a listed event that was not tried again.
+func checkParkSkippedAfterResume(t *testing.T, c urdr.Cell) {
+	p := newParker(t, c, "park-resumed", 1)
+	a := p.streams[0]
+	p.add(a, 2)
+	p.acked(p.granted(1, "a1 a2"), v.AckRequest_builder{Park: []*v.ParkedEvent{p.fails(a, 1)}, MaxRetries: new(uint32(0))})
+	p.pause(true)
+	p.pause(false)
+	pos := p.listed(p.sub)[0].GetPosition()
+	if _, err := p.skip(t.Context(), pos); err != nil || pos != p.tokens[a][0] {
+		t.Fatal(pos, err)
+	}
+	d := p.granted(1, "a1 a2")
+	if !slices.Equal(d.GetSkipped(), []uint32{0}) {
+		t.Fatal("skipped", d.GetSkipped())
+	}
+	p.acked(d, v.AckRequest_builder{})
 	p.progress(0, 0)
 }
 

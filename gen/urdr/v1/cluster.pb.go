@@ -2699,7 +2699,7 @@ type DeliveryFailure_builder struct {
 	SinceMicros   int64
 	UpdatedMicros int64
 	// When it is tried again. Zero when it waits for an operator. A resume or
-	// another handler version makes it due at once.
+	// another handler version makes it due at once, but a pause does not.
 	RetryMicros int64
 }
 
@@ -2933,7 +2933,7 @@ type ListParkedRequest_builder struct {
 	Subscriber string
 	// The next cursor of the preceding page.
 	After string
-	// Zero uses 100.
+	// Zero uses 100. A page has at most 1000.
 	Limit uint32
 }
 

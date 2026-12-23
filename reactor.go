@@ -404,7 +404,8 @@ type Parked struct {
 }
 
 // Parked lists one page of parked streams. Pass the next cursor as after to
-// continue. The last page has an empty one. SkipFailed goes on after the event.
+// continue. The last page has an empty one, and none has more than 1000
+// streams. SkipFailed goes on after the event.
 func (r *Reactor) Parked(ctx context.Context, after string, limit int) ([]Parked, string, error) {
 	page, err := r.app.cell.ListParked(ctx, v.ListParkedRequest_builder{Subscriber: r.name, After: after, Limit: uint32(max(0, limit))}.Build())
 	if err != nil {

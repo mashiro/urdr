@@ -53,7 +53,8 @@ type Failure struct {
 	Next   uint64          `json:",omitempty"`
 }
 
-// message is what callers of a Cell see of a failure in this generation.
+// message is what callers of a Cell see of a failure. An unpaused subscriber
+// has retried the failures of generations before this one at once.
 func (f Failure) message(generation uint64) *v.DeliveryFailure {
 	m := v.DeliveryFailure_builder{StreamType: f.Stream.Type, StreamId: f.Stream.ID, Version: f.Next}
 	if f.Position != "" && !f.Skipped {
@@ -61,8 +62,8 @@ func (f Failure) message(generation uint64) *v.DeliveryFailure {
 		m.SinceMicros, m.UpdatedMicros = f.Since.UnixMicro(), f.UpdatedAt.UnixMicro()
 	}
 	retry := f.RetryAt
-	if f.Generation != generation && !f.UpdatedAt.IsZero() {
-		retry = f.UpdatedAt // A new generation retries at once.
+	if f.Generation < generation && !f.UpdatedAt.IsZero() {
+		retry = f.UpdatedAt
 	} else if f.Stopped {
 		retry = time.Time{}
 	}
@@ -136,9 +137,11 @@ func ListSkipped(ctx context.Context, c Storage, name, after string, limit int) 
 	return out, "", nil
 }
 
-// failureAt reads the named failure, or the first one when the operator did
-// not supply a position. It returns the entry that holds it, or nil when there
-// is none. Without parked it reads only the failures that stop a shard.
+// failureAt reads the failure at pos, or the first one of the current
+// generation when pos is empty. A named one can be older: it is listed until
+// its next attempt. It gets the current generation. The entry that holds it is
+// nil when there is none. Without parked it reads only the failures that stop a
+// shard.
 func failureAt(ctx context.Context, c Storage, name, pos string, parked bool) (f Failure, j int, found *v.StateEntry, paused bool, err error) {
 	first, end := 0, c.Shards()
 	if pos != "" {
@@ -166,7 +169,8 @@ func failureAt(ctx context.Context, c Storage, name, pos string, parked bool) (f
 			if err := Decode(e, &next); err != nil {
 				return err
 			}
-			if next.active(res.GetGeneration()) && (pos == "" || next.Position == pos) {
+			if pos == "" && next.active(res.GetGeneration()) || pos != "" && next.Position == pos && !next.Skipped {
+				next.Generation = res.GetGeneration()
 				f, found = next, e
 			}
 			return nil
@@ -216,11 +220,11 @@ func SkipFailure(ctx context.Context, c Storage, r *v.SkipFailureRequest) (*v.Sk
 		if err != nil {
 			return nil, err
 		}
-		if paused {
-			return nil, connect.NewError(connect.CodeFailedPrecondition, "subscriber is paused")
-		}
 		if entry == nil && listed {
 			return v.SkipFailureResponse_builder{Position: pos}.Build(), nil
+		}
+		if paused {
+			return nil, connect.NewError(connect.CodeFailedPrecondition, "subscriber is paused")
 		}
 		if entry == nil {
 			return nil, connect.Errorf(connect.CodeFailedPrecondition, "%s is not failing at that position", name)

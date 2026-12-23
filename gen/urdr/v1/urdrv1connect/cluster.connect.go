@@ -518,8 +518,9 @@ type CellSubscribersServiceClient interface {
 	ListParked(context.Context, *v1.ListParkedRequest) (*v1.ListParkedResponse, error)
 	// SkipFailure gives up on a failed event. In one transaction it adds the
 	// event to the skipped ones, records the request and makes the shard or the
-	// parked stream due. FailedPrecondition when the subscriber is paused or
-	// does not fail on the event.
+	// parked stream due. It also succeeds, without another record, when the
+	// event is skipped by someone else at the same time. FailedPrecondition when
+	// the subscriber is paused or does not fail on the event.
 	SkipFailure(context.Context, *v1.SkipFailureRequest) (*v1.SkipFailureResponse, error)
 }
 
@@ -544,8 +545,9 @@ type CellSubscribersServiceHandler interface {
 	ListParked(context.Context, *v1.ListParkedRequest) (*v1.ListParkedResponse, error)
 	// SkipFailure gives up on a failed event. In one transaction it adds the
 	// event to the skipped ones, records the request and makes the shard or the
-	// parked stream due. FailedPrecondition when the subscriber is paused or
-	// does not fail on the event.
+	// parked stream due. It also succeeds, without another record, when the
+	// event is skipped by someone else at the same time. FailedPrecondition when
+	// the subscriber is paused or does not fail on the event.
 	SkipFailure(context.Context, *v1.SkipFailureRequest) (*v1.SkipFailureResponse, error)
 }
 

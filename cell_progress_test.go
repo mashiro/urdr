@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"sync/atomic"
 	"testing"
@@ -432,6 +433,10 @@ func cellResolvedPrefix(t *testing.T, c urdr.Cell) {
 	}
 	if f, err := c.ReadFailure(ctx, v.ReadFailureRequest_builder{Subscriber: "prefix"}.Build()); err != nil || f.GetFailure().GetPosition() == tokens[0] {
 		t.Fatal("acknowledged failure still active", f, err)
+	}
+	parked, err := c.ListParked(ctx, v.ListParkedRequest_builder{Subscriber: "prefix"}.Build())
+	if err != nil || slices.ContainsFunc(parked.GetStreams(), func(f *v.DeliveryFailure) bool { return f.GetPosition() == tokens[0] }) {
+		t.Fatal("acknowledged failure still listed", parked, err)
 	}
 }
 
