@@ -2503,7 +2503,8 @@ type ParkedStream_builder struct {
 	// How often the event failed in a row, and since when.
 	Failures uint32
 	Since    *timestamppb.Timestamp
-	// When it is retried next; unset when it waits for an operator.
+	// When it is retried next, unless the reactor is paused; unset when it waits
+	// for an operator.
 	RetryAt *timestamppb.Timestamp
 }
 

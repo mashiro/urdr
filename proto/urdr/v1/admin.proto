@@ -285,7 +285,8 @@ message ParkedStream {
   // How often the event failed in a row, and since when.
   uint32 failures = 6;
   google.protobuf.Timestamp since = 7;
-  // When it is retried next; unset when it waits for an operator.
+  // When it is retried next, unless the reactor is paused; unset when it waits
+  // for an operator.
   google.protobuf.Timestamp retry_at = 8;
 }
 

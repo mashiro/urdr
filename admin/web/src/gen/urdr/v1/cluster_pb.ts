@@ -876,7 +876,8 @@ export type DeliveryFailure = Message<"urdr.v1.DeliveryFailure"> & {
 
   /**
    * When it is tried again. Zero when it waits for an operator. A resume or
-   * another handler version makes it due at once, but a pause does not.
+   * another handler version makes it due at once. Nothing is retried
+   * during a pause, whatever this says.
    *
    * @generated from field: int64 retry_micros = 9;
    */

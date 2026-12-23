@@ -663,7 +663,7 @@ urdr.ReactTo(fulfilment, orders, (*orderv1.OrderEvent).GetPlaced,
     across all processes. An outstanding grant may still finish and Ack.
   - `reactor.SkipFailed(ctx, position)` skips the failed event at `position`,
     from `Progress.Failing` or `Parked.Position` (`""` skips the first one
-    found). Its stream goes on after it.
+    that failed since the last resume). Its stream goes on after it.
   - Pausing and resuming, or raising `WithHandlerVersion`, retries every
     failed event at once, including those `WithMaxRetries` gave up retrying.
   - `page, next, err := reactor.Skipped(ctx, after, limit)` lists skipped
@@ -1302,6 +1302,8 @@ operator's change is recorded in the same transaction. A skip returned by a
 handler checks the version alone, so it is kept during a pause.
 `SkipFailure` adds the event to the skipped ones, records the operator's
 request and makes the shard or the parked stream due, in one transaction.
+It also succeeds, without another record, when the event is skipped by someone
+else at the same time.
 `Shards()` returns the log width. `ShardOf(position)` validates an event
 position and returns its shard. `ComparePositions(a, b)` returns -1, 0 or 1
 and true for positions on the same shard, or false for invalid or unrelated

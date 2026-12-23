@@ -2699,7 +2699,8 @@ type DeliveryFailure_builder struct {
 	SinceMicros   int64
 	UpdatedMicros int64
 	// When it is tried again. Zero when it waits for an operator. A resume or
-	// another handler version makes it due at once, but a pause does not.
+	// another handler version makes it due at once. Nothing is retried
+	// during a pause, whatever this says.
 	RetryMicros int64
 }
 

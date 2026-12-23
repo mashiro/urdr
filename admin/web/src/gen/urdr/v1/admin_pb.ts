@@ -801,7 +801,8 @@ export type ParkedStream = Message<"urdr.v1.ParkedStream"> & {
   since?: Timestamp | undefined;
 
   /**
-   * When it is retried next; unset when it waits for an operator.
+   * When it is retried next, unless the reactor is paused; unset when it waits
+   * for an operator.
    *
    * @generated from field: google.protobuf.Timestamp retry_at = 8;
    */
