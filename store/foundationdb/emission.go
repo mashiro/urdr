@@ -169,8 +169,12 @@ func (t *emissionTx) Stop() error { return nil }
 
 func (t *emissionTx) SetVersion(version uint64) error {
 	return t.g.eachControl(t.tx, func(c control, err error) (control, error) {
-		if err == nil && c.halted {
+		switch {
+		case err != nil:
+		case c.halted:
 			err = errAuditHalted
+		case c.version != version-1:
+			err = gap()
 		}
 		c.version = version
 		return c, err

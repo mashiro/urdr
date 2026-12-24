@@ -326,3 +326,25 @@ func TestLargeContract(t *testing.T) {
 		t.Fatal(len(read.GetContract().GetTypes()), err)
 	}
 }
+
+// TestLostContract loses the record of the active contract. Its versions must
+// not start again, because processes know them with other rules.
+func TestLostContract(t *testing.T) {
+	c := openEmissionCell(t)
+	extend := func(typ string) error {
+		_, err := c.ExtendEmission(t.Context(), v.ExtendEmissionRequest_builder{SourceEpoch: c.tokens.Epoch(), Declared: v.EmissionContract_builder{Types: []*v.EmissionType{
+			v.EmissionType_builder{StreamType: typ, EventUnion: "shop.v1.Event", Cases: []*v.EmissionCase{v.EmissionCase_builder{Number: 1, Name: "added"}.Build()}}.Build(),
+		}}.Build()}.Build())
+		return err
+	}
+	c.must(extend("cart"))
+	c.must(extend("order"))
+	_, err := c.db.Transact(func(tx fdb.Transaction) (any, error) {
+		tx.ClearRange(tupleChildren(c.key(0, "emission-record", "state")))
+		return nil, nil
+	})
+	c.must(err)
+	if err := extend("ticket"); connect.CodeOf(err) != connect.CodeDataLoss {
+		t.Fatal("the contract started again:", err)
+	}
+}

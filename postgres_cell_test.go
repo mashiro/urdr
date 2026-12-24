@@ -250,6 +250,9 @@ func TestPostgresCellEpoch(t *testing.T) {
 	if _, err := old.CommitDecision(ctx, late); err == nil {
 		t.Fatal("a process with the old epoch wrote")
 	}
+	if _, err := old.PullDelivery(ctx, v.PullDeliveryRequest_builder{Subscriber: "sub"}.Build()); err == nil {
+		t.Fatal("a process with the old epoch got work")
+	}
 	again, err := c.CommitDecision(ctx, request.Build())
 	if err != nil || !again.GetReplayed() || again.GetToken() != first.GetToken() {
 		t.Fatal(again, err)
@@ -265,5 +268,35 @@ func TestPostgresCellEpoch(t *testing.T) {
 	next, err := c.CommitDecision(ctx, request.Build())
 	if err != nil || passed(next.GetToken()) != nil {
 		t.Fatal(next, err)
+	}
+}
+
+// A lost record of the active contract must not start the versions again: the
+// control rows would name a definition that writers have seen with other rules.
+func TestPostgresCellLosesTheContract(t *testing.T) {
+	ctx := t.Context()
+	pool := legacyDatabase(t)
+	c := openPostgres(t, pool)
+	extend := func(typ string) error {
+		state, err := c.ReadEmission(ctx, &v.ReadEmissionRequest{})
+		if err != nil {
+			return err
+		}
+		_, err = c.ExtendEmission(ctx, v.ExtendEmissionRequest_builder{SourceEpoch: state.GetSourceEpoch(), Declared: v.EmissionContract_builder{Types: []*v.EmissionType{
+			v.EmissionType_builder{StreamType: typ, EventUnion: "test.Event", Cases: []*v.EmissionCase{v.EmissionCase_builder{Number: 1, Name: "added"}.Build()}}.Build(),
+		}}.Build()}.Build())
+		return err
+	}
+	if err := extend("cart"); err != nil {
+		t.Fatal(err)
+	}
+	if err := extend("order"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, "DELETE FROM urdr_emission_records WHERE key='state'"); err != nil {
+		t.Fatal(err)
+	}
+	if err := extend("ticket"); connect.CodeOf(err) != connect.CodeDataLoss {
+		t.Fatal("the contract started again:", err)
 	}
 }

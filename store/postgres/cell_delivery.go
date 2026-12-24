@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"context"
+	"errors"
 	"math"
 	"slices"
 	"time"
@@ -28,7 +29,7 @@ const seedLane = `INSERT INTO urdr_grants(name,shard,unstarted)
 const pullLane = `WITH seeded AS (` + seedLane + `)
 SELECT coalesce((SELECT handler_version FROM urdr_grants WHERE name=$1 ORDER BY shard LIMIT 1),0),
  coalesce((SELECT contract_id FROM urdr_grants WHERE name=$1 AND shard=0),''),
- (SELECT version FROM urdr_emission WHERE shard=0)`
+ e.version,e.epoch FROM urdr_emission e WHERE e.shard=0`
 
 // Lock only the candidate subscriber lane. Appends never wait for a handler
 // and multiple workers can lease distinct shards of the same subscription.
@@ -117,10 +118,14 @@ func (c *cell) tryPull(ctx context.Context, r *v.PullDeliveryRequest) (d *v.Pull
 		var version uint64
 		var contract string
 		var permitted int64
-		if err := tx.QueryRow(ctx, pullLane, name).Scan(&version, &contract, &permitted); err != nil {
+		var sourceEpoch string
+		if err := tx.QueryRow(ctx, pullLane, name).Scan(&version, &contract, &permitted, &sourceEpoch); err != nil {
 			return err
 		}
-		if err := emission.CheckVersion(c.tokens.Epoch(), uint64(permitted), r.GetEmission()); err != nil {
+		if sourceEpoch != c.tokens.Epoch() {
+			return errors.New("the database has another epoch than when it was opened")
+		}
+		if err := emission.CheckVersion(sourceEpoch, uint64(permitted), r.GetEmission()); err != nil {
 			return err
 		}
 		if version != r.GetHandlerVersion() || contract != r.GetContractId() {

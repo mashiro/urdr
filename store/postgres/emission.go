@@ -129,7 +129,10 @@ func (t *emissionTx) SetVersion(version uint64) error {
 	if err := t.Stop(); err != nil {
 		return err
 	}
-	_, err := t.tx.Exec(t.ctx, `UPDATE urdr_emission SET version=$1`, int64(version))
+	tag, err := t.tx.Exec(t.ctx, `UPDATE urdr_emission SET version=$1 WHERE version=$1::int8-1`, int64(version))
+	if err == nil && tag.RowsAffected() != int64(t.c.Shards()) {
+		return connect.NewError(connect.CodeDataLoss, "a shard has another version of the emission contract")
+	}
 	return err
 }
 

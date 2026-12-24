@@ -29,7 +29,8 @@ type Tx interface {
 	// others from reading one until the transaction ends. Storage that detects
 	// the conflict at the commit needs to do nothing.
 	Stop() error
-	// SetVersion writes the version to the control record of every shard.
+	// SetVersion writes the version to the control record of every shard. It is
+	// DataLoss when a record does not have the version before it.
 	SetVersion(version uint64) error
 	Written(streamType string) (bool, error)
 	// Ends returns the position of the last event of every shard at once.
