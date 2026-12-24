@@ -21,14 +21,26 @@ The [Quint models](../../proofs/README.md) check separate assumptions.
   Check all written streams, subscription boundaries and inherited parked
   work in [Passed](../../internal/cellstate/passed.go).
   [Cell tests](../../celltest/token.go) include tampering and deletion.
-- [ ] §§3.2, 8.1. Preserve each event's original epoch, expire queries,
-  invalidate old authority and distinguish two restores of the same backup.
+- [x] §3.2. Keep position keys opaque to the [shared code](../../internal/logposition/log.go).
+  The [adapter contract tests](../../celltest/celltest.go) check that the
+  Cell validates keys, including those on shards outside a subscription.
+  [Tail tests](../../internal/celltail/tail_test.go) cover a missing or
+  shortened log. [API checks](../../internal/checkapi/main.go) keep storage
+  types out of application signatures, including the
+  [owner of a unique claim](../../tests/unique_test.go).
+- [ ] §§3.2, 8.1. [Cell recovery](../../recovery/recovery.go) preserves the
+  IDs of retained events and invalidates old connections, grants, tokens and
+  cursors. [Restore tests](../../celltest/restore.go) cover two restores of
+  one backup with distinct epochs. [Application tests](../../tests/restore_test.go)
+  compare delivery, replay and subscription IDs. A record outside the backup
+  is still needed to prevent reuse of an epoch across restores.
 - [ ] §§3.2, 4.2. [Tracked Views](../../tracked.go) now claim positions
   in the same transaction as the projection. [Applied](../../applied.go)
   reads evidence for each target. [Cell scenarios](../../tests/tracked_test.go)
   and [database tests](../../receipts/postgres/views_test.go) exercise
-  rollback, redelivery and snapshot reads. Still verify changes to the
-  conversion version, query expiry and restores with the integrated Cell.
+  rollback, redelivery and snapshot reads. [Restore and expiry tests](../../tests/tracked_restore_test.go)
+  cover a query that is waiting when its evidence becomes invalid. Still
+  verify changes to the conversion version with the integrated Cell.
   Reading an omission does not yet let an operator record one.
 - [ ] §§3.2–3.3. Check emission rights and conversion rules for single,
   grouped, rejected and two-target decisions. Rebuild changed claims.
