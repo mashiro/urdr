@@ -631,11 +631,11 @@ If you restore to a point in time before recent commits:
 
    Every command that is under way fails with `Aborted`, and so does the first
    one of an App that has not noticed the restore. It stores nothing in the
-   restored database. If an attempt before the restore lost its
-   answer, the command may have succeeded there and be missing in the backup.
-   The App does not repeat it, because only its caller can tell whether it is
-   still right. When a caller repeats it with the same command ID, it gets the
-   saved outcome if the backup has one, and is otherwise carried out.
+   restored database. If an attempt before the restore lost its answer, the
+   command may have succeeded there and be missing in the backup. The App does
+   not repeat it, because only its caller can tell whether it is still right.
+   When the caller repeats it with the same command ID, it gets the saved
+   outcome if the backup has one. Otherwise the command is carried out.
 
    What a handler or a schedule of the former epoch does in the Cell also fails
    with `Aborted`: commands, timers, steps, `ScheduleAt` and `Unschedule`. The
@@ -643,12 +643,17 @@ If you restore to a point in time before recent commits:
    for `Send`, `SendAccepted`, `SendDelivery`, `Schedule` and `Step` also
    through the event that is passed to them. This also holds for another App
    of the process that is connected to the same Cell.
-   It **cannot** know it when a handler calls `Execute` or `ScheduleAt` with a
-   context that does not come from its own, when it hands its input to another
-   process or to a goroutine with another context, or when a caller read the
-   input earlier. If the App has noticed the restore by then, such work is
-   carried out in the restored database. Pass the context on, and stop all
-   processes before the restore.
+
+   The App **cannot** know it in these cases:
+   - A handler calls `Execute` or `ScheduleAt` with a context that does not
+     come from its own.
+   - A handler hands its input to another process, or to a goroutine with
+     another context.
+   - A caller read the input before the restore, also through `Replay`.
+
+   Once the App has noticed the restore, it carries out such work in the
+   restored database. Pass the context on, and stop all processes before the
+   restore.
 3. **Subscribers** must deliberately reset to an appropriate checkpoint in the
    new source namespace and tolerate replay. Old-source positions are rejected.
 4. **External effects remain done.** Preserve recorded event `run_id`s and remote
