@@ -217,14 +217,35 @@ func checkKeys(t *testing.T, c urdr.Cell) {
 			}
 			return err
 		}
+		// The position of a shard comes back in the cursor whether or not its
+		// events are read, so a capture checks all of them.
+		resume := []string{last, bad.String()}
+		_, capture := c.CaptureReplay(ctx, v.CaptureReplayRequest_builder{ResumePositions: resume}.Build())
+		_, latest := c.ReadLatest(ctx, v.ReadLatestRequest_builder{ResumePositions: resume}.Build())
 		_, read := c.ReadEvent(ctx, v.ReadEventRequest_builder{Position: bad.String()}.Build())
 		_, passed := c.PassedEvent(ctx, v.PassedEventRequest_builder{Subscriber: "keys", Position: bad.String()}.Build())
-		for call, err := range map[string]error{"ReadEvent": read, "PassedEvent": passed, "ReadReplay after": replay(bad.String(), last), "ReadReplay end": replay("", bad.String())} {
+		for call, err := range map[string]error{"CaptureReplay": capture, "ReadLatest": latest, "ReadEvent": read, "PassedEvent": passed, "ReadReplay after": replay(bad.String(), last), "ReadReplay end": replay("", bad.String())} {
 			if key == "" && call == "ReadReplay after" {
 				continue // An empty position is the beginning.
 			}
 			if connect.CodeOf(err) != connect.CodeInvalidArgument {
 				t.Errorf("%s of the key %q: %v, want InvalidArgument", call, key, err)
+			}
+		}
+	}
+	for _, resume := range [][]string{{last}, {store.Position{Source: "another storage", Shard: at.Shard, Key: at.Key}.String()}, {"text"}, {""}} {
+		_, capture := c.CaptureReplay(ctx, v.CaptureReplayRequest_builder{ResumePositions: resume}.Build())
+		_, latest := c.ReadLatest(ctx, v.ReadLatestRequest_builder{ResumePositions: resume}.Build())
+		want := connect.CodeInvalidArgument
+		if resume[0] == last {
+			want = 0
+		}
+		for call, err := range map[string]error{"CaptureReplay": capture, "ReadLatest": latest} {
+			if err == nil && want == 0 {
+				continue
+			}
+			if connect.CodeOf(err) != want {
+				t.Errorf("%s from %q: %v", call, resume, err)
 			}
 		}
 	}

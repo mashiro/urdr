@@ -30,6 +30,9 @@ func (c *cell) ReadEvent(ctx context.Context, r *v.ReadEventRequest) (*v.ReadEve
 }
 
 func (c *cell) ReadLatest(ctx context.Context, r *v.ReadLatestRequest) (*v.ReadLatestResponse, error) {
+	if err := c.checkResume(r.GetResumePositions()); err != nil {
+		return nil, err
+	}
 	if r.HasPage() {
 		return cellinspect.Page(c.ReadReplay(ctx, r.GetPage()))
 	}

@@ -3,6 +3,7 @@ package celltail
 
 import (
 	"context"
+	"maps"
 	"slices"
 	"time"
 
@@ -47,9 +48,10 @@ func (t *Tail) Cursor() string {
 }
 
 // capture reads the ends of the shards, and up to limit latest events for an
-// operator.
-func (t *Tail) capture(ctx context.Context, limit uint32) ([]*v.ClusterRecord, error) {
-	records, err := t.readEnds(ctx, limit)
+// operator. The Cell refuses it if it could not have issued one of the resume
+// positions.
+func (t *Tail) capture(ctx context.Context, limit uint32, resume []string) ([]*v.ClusterRecord, error) {
+	records, err := t.readEnds(ctx, limit, resume)
 	if err != nil {
 		return nil, err
 	}
@@ -64,16 +66,16 @@ func (t *Tail) capture(ctx context.Context, limit uint32) ([]*v.ClusterRecord, e
 	return records, nil
 }
 
-func (t *Tail) readEnds(ctx context.Context, limit uint32) ([]*v.ClusterRecord, error) {
+func (t *Tail) readEnds(ctx context.Context, limit uint32, resume []string) ([]*v.ClusterRecord, error) {
 	if t.operator {
-		out, err := t.cell.ReadLatest(ctx, v.ReadLatestRequest_builder{Limit: limit}.Build())
+		out, err := t.cell.ReadLatest(ctx, v.ReadLatestRequest_builder{Limit: limit, ResumePositions: resume}.Build())
 		if err != nil {
 			return nil, err
 		}
 		t.cuts = out.GetCuts()
 		return out.GetRecords(), nil
 	}
-	out, err := t.cell.CaptureReplay(ctx, &v.CaptureReplayRequest{})
+	out, err := t.cell.CaptureReplay(ctx, v.CaptureReplayRequest_builder{ResumePositions: resume}.Build())
 	if err != nil {
 		return nil, err
 	}
@@ -101,7 +103,14 @@ func (t *Tail) Open(ctx context.Context, cursor string, limit uint32) ([]store.R
 		}
 		limit = 0
 	}
-	records, err := t.capture(ctx, limit)
+	// The cursor is not signed. Only the storage can tell whether it issued a
+	// key, and without a request for that shard nobody would ask it. So it sees
+	// every position before the first event is sent.
+	resume := make([]string, 0, len(t.positions))
+	for _, j := range slices.Sorted(maps.Keys(t.positions)) {
+		resume = append(resume, t.positions[j])
+	}
+	records, err := t.capture(ctx, limit, resume)
 	if err != nil {
 		return nil, err
 	}
@@ -193,7 +202,7 @@ func (t *Tail) Follow(ctx context.Context, send func(store.Record, string) error
 		if !engine.Sleep(ctx, 30*time.Millisecond) {
 			return ctx.Err()
 		}
-		if _, err := t.capture(ctx, 0); err != nil {
+		if _, err := t.capture(ctx, 0, nil); err != nil {
 			return err
 		}
 	}

@@ -20,8 +20,12 @@ import (
 type sparseLog struct {
 	logposition.Log
 	keys map[int][]string
-	page func(*v.ReadReplayRequest, *v.ReadReplayResponse_builder)
-	cuts func([]*v.ReplayCut)
+	// issued tells the keys of the store from others. A client cannot.
+	issued func(key string) bool
+	// resumed holds the positions of each capture.
+	resumed [][]string
+	page    func(*v.ReadReplayRequest, *v.ReadReplayResponse_builder)
+	cuts    func([]*v.ReplayCut)
 }
 
 const farShard = store.MaxShards - 1
@@ -37,7 +41,13 @@ func at(shard int, key string) string {
 	return store.Position{Source: "shop", Shard: shard, Key: key}.String()
 }
 
-func (l *sparseLog) CaptureReplay(context.Context, *v.CaptureReplayRequest) (*v.CaptureReplayResponse, error) {
+func (l *sparseLog) CaptureReplay(_ context.Context, r *v.CaptureReplayRequest) (*v.CaptureReplayResponse, error) {
+	l.resumed = append(l.resumed, r.GetResumePositions())
+	for _, pos := range r.GetResumePositions() {
+		if p, err := store.ParsePosition(pos); err != nil || l.issued != nil && !l.issued(p.Key) {
+			return nil, connect.NewError(connect.CodeInvalidArgument, "not a position of this store")
+		}
+	}
 	var cuts []*v.ReplayCut
 	for _, j := range []int{3, farShard} {
 		keys := l.keys[j]
@@ -54,7 +64,7 @@ func (l *sparseLog) ReadLatest(ctx context.Context, r *v.ReadLatestRequest) (*v.
 		page, err := l.ReadReplay(ctx, r.GetPage())
 		return v.ReadLatestResponse_builder{Page: page}.Build(), err
 	}
-	out, err := l.CaptureReplay(ctx, nil)
+	out, err := l.CaptureReplay(ctx, v.CaptureReplayRequest_builder{ResumePositions: r.GetResumePositions()}.Build())
 	return v.ReadLatestResponse_builder{Cuts: out.GetCuts()}.Build(), err
 }
 
@@ -144,6 +154,50 @@ func TestTailRefusesACursorOutsideTheLog(t *testing.T) {
 	} {
 		if _, _, err := follow(t, l, cursor, 1); connect.CodeOf(err) != connect.CodeInvalidArgument {
 			t.Errorf("cursor %s: %v, want InvalidArgument", name, err)
+		}
+	}
+}
+
+// The cursor also holds the shards that a subscription leaves out, and sends
+// them back with every event. The store must see all of them before anything
+// is sent, and in one call.
+func TestTailLetsTheStoreCheckTheWholeCursor(t *testing.T) {
+	for _, operator := range []bool{false, true} {
+		for name, tc := range map[string]struct {
+			key    string
+			shards []uint32
+			want   connect.Code
+		}{
+			"on a shard that is read later":   {"\x00\x00", nil, connect.CodeInvalidArgument},
+			"on a shard that is left out":     {"\x00\x00", []uint32{3}, connect.CodeInvalidArgument},
+			"issued, on a shard left out":     {"\x00", []uint32{3}, 0},
+			"issued, on a shard that is read": {"\x00", nil, 0},
+		} {
+			l := newSparseLog()
+			l.issued = func(key string) bool { return key != "\x00\x00" }
+			resume := []string{at(3, "a"), at(farShard, tc.key)}
+			tail := celltail.New(l, operator, tc.shards)
+			_, err := tail.Open(t.Context(), l.Cursor(map[int]string{3: resume[0], farShard: resume[1]}), 0)
+			if len(l.resumed) != 1 || !slices.Equal(l.resumed[0], resume) {
+				t.Errorf("%s: the store saw %q, want %q once", name, l.resumed, resume)
+			}
+			if tc.want != 0 {
+				if connect.CodeOf(err) != tc.want {
+					t.Errorf("%s: %v, want %v", name, err, tc.want)
+				}
+				continue
+			}
+			if err != nil {
+				t.Errorf("%s: %v", name, err)
+			}
+			var cursor string
+			err = tail.Follow(t.Context(), func(_ store.Record, c string) error {
+				cursor = c
+				return errEnough
+			})
+			if got, _ := l.DecodeCursor(cursor); !errors.Is(err, errEnough) || got[farShard] != resume[1] {
+				t.Errorf("%s: the cursor after an event has %q, %v; want %q", name, got[farShard], err, resume[1])
+			}
 		}
 	}
 }

@@ -215,6 +215,10 @@ message PassedEventResponse {
 }
 message CaptureReplayRequest {
   string stream_type = 1;
+  // Where a reader goes on from: at most one position for each shard. The Cell
+  // refuses the whole request with INVALID_ARGUMENT if it could not have issued
+  // one of them. Only its storage can tell. It need not look for the events.
+  repeated string resume_positions = 2;
 }
 message ReplayCut {
   string source = 1;
@@ -447,6 +451,8 @@ message ReadLatestRequest {
   uint32 limit = 2;
   // When set, read a forward page on one shard through a captured cut.
   ReadReplayRequest page = 3;
+  // As in CaptureReplayRequest.
+  repeated string resume_positions = 4;
 }
 
 message ReadLatestResponse {

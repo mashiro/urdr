@@ -64,6 +64,16 @@ func (g *gateway) place(position string) (int, tuple.Versionstamp, error) {
 	return at.Shard, s, nil
 }
 
+// checkResume refuses positions that this log cannot have issued.
+func (g *gateway) checkResume(positions []string) error {
+	for _, p := range positions {
+		if _, _, err := g.place(p); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // stamp returns the stamp of a position on shard j.
 func (g *gateway) stamp(j int, position string) (tuple.Versionstamp, error) {
 	shard, s, err := g.place(position)

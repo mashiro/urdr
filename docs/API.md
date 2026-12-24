@@ -1109,7 +1109,8 @@ and the application suite in `tests/` for each adapter.
 - An adapter converts its keys and checks their size and range itself. It
   refuses a position with a key that it could not have issued with
   `InvalidArgument`, wherever a request uses one. It must accept
-  a `caused_by` of any other storage.
+  a `caused_by` of any other storage. `CaptureReplay` and `ReadLatest` check
+  every position in `resume_positions` before they read the log.
 - A decision checks each stream's expected version and deletion marker,
   commits events, unique changes and snapshots together, and saves the
   resulting versions and token or the structured rejection. A repeated ID
@@ -1801,7 +1802,11 @@ database source ID. `Await` and subscriptions reject what another database
 issued with `InvalidArgument`. Positions are opaque to applications, including
 failure positions. Positions and cursors have a checksum, so a value that was
 cut or changed by accident is refused too. The checksum is no signature, and a
-position gives no right to read an event. Separate read-model
+position gives no right to read an event. A subscription therefore lets the
+Cell check every position in its cursor before it sends an event, including
+those of shards that it leaves out. This takes no extra call. It refuses a key
+that the storage could not have issued, but does not look for each event, which
+may have been deleted since. Separate read-model
 databases need their own durable consumed-source checkpoints; local `Await` is not
 a cross-DB barrier.
 
