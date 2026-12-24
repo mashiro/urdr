@@ -308,6 +308,9 @@ message SkipFailureRequest {
   // The generation of the worker's grant. When set, the call returns Aborted
   // after a pause and resume or a new handler version.
   optional uint64 generation = 4;
+  // The epoch of the worker's grant. When set, the call fails with
+  // FailedPrecondition after a restore.
+  string source_epoch = 30;
 }
 message SkipFailureResponse {
   // The position of the skipped event.
@@ -517,6 +520,9 @@ message ApplyStateRequest {
   string subscriber = 3;
   // When set, require an unpaused subscriber at this generation.
   optional uint64 generation = 4;
+  // The epoch that the changes come from. When set, the call fails with
+  // FailedPrecondition after a restore.
+  string source_epoch = 30;
 }
 message ApplyStateResponse {}
 

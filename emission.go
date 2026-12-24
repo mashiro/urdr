@@ -201,10 +201,68 @@ const maxContractChanges = 8
 type (
 	// readUnder holds the *emissionView whose epoch the reads belong to.
 	readUnder struct{}
-	// workOf holds the epoch of the event or timer that commands of an App come
-	// from. A handler can also send commands to the Cell of another App.
-	workOf struct{ app *App }
+	// workFrom holds the epoch of a Cell that the work of ctx comes from. A
+	// handler can also send commands to another Cell, which has its own.
+	workFrom struct{ source string }
 )
+
+// work is where an event or a timer comes from. What is done because of it must
+// not get into the Cell after a restore, which may not have the event. Without
+// an epoch it is unknown, and nothing is refused.
+type work struct{ source, epoch string }
+
+// in adds the work to ctx, for every App of the Cell.
+func (w work) in(ctx context.Context) context.Context {
+	if w.epoch == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, workFrom{w.source}, w.epoch)
+}
+
+// workIn returns what ctx knows about work of this App's Cell.
+func (a *App) workIn(ctx context.Context) work {
+	epoch, _ := ctx.Value(workFrom{a.source}).(string)
+	return work{a.source, epoch}
+}
+
+// epochState writes state that comes from one epoch. The Cell refuses it after a
+// restore, and App.stateError tells the caller.
+type epochState struct {
+	Cell
+	epoch string
+}
+
+func (c epochState) ApplyState(ctx context.Context, r *v.ApplyStateRequest) (*v.ApplyStateResponse, error) {
+	r.SetSourceEpoch(c.epoch)
+	return c.Cell.ApplyState(ctx, r)
+}
+
+// stateIn returns the Cell for state that ctx writes: under the epoch of its
+// work, or else under the one that this App knows.
+func (a *App) stateIn(ctx context.Context) (epochState, error) {
+	if from := a.workIn(ctx); from.epoch != "" {
+		return epochState{a.cell, from.epoch}, nil
+	}
+	view, err := a.emissionNow(ctx)
+	if err != nil {
+		return epochState{}, err
+	}
+	return epochState{a.cell, view.epoch}, nil
+}
+
+// stateError returns the error of a write to c. After a restore it first learns
+// the new epoch, so that the caller can go on with it.
+func (a *App) stateError(ctx context.Context, c epochState, err error) error {
+	if !emission.IsRestored(err) {
+		return err
+	}
+	if view := a.emitted.latest.Load(); view != nil && view.epoch == c.epoch {
+		if _, err := a.readEmission(ctx, view); err != nil {
+			return err
+		}
+	}
+	return emission.Restored()
+}
 
 // keptIn returns the cache for the reads of ctx.
 func (a *App) keptIn(ctx context.Context) *stateCache {

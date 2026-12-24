@@ -1,7 +1,9 @@
 package urdr_test
 
 import (
+	"bytes"
 	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -15,14 +17,38 @@ import (
 	"github.com/mashiro/urdr"
 	"github.com/mashiro/urdr/cluster"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/internal/cellstate"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
+	"github.com/mashiro/urdr/store"
 )
 
 // restoredCell is a connection whose server can come back on another database.
-// read runs with each history that the server returns.
+// read runs with each history that the server returns. lost runs after the
+// next commit, whose answer does not arrive.
 type restoredCell struct {
 	urdr.Cell
 	read func(stream string)
+	lost func()
+}
+
+func (c *restoredCell) answer(err error) error {
+	if err != nil || c.lost == nil {
+		return err
+	}
+	lost := c.lost
+	c.lost = nil
+	lost()
+	return connect.NewError(connect.CodeUnavailable, "the answer got lost")
+}
+
+func (c *restoredCell) CommitDecision(ctx context.Context, r *v.CommitDecisionRequest) (*v.CommitDecisionResponse, error) {
+	out, err := c.Cell.CommitDecision(ctx, r)
+	return out, c.answer(err)
+}
+
+func (c *restoredCell) CommitAtomic(ctx context.Context, r *v.CommitAtomicRequest) (*v.CommitAtomicResponse, error) {
+	out, err := c.Cell.CommitAtomic(ctx, r)
+	return out, c.answer(err)
 }
 
 func (c *restoredCell) ReadHistory(ctx context.Context, r *v.ReadHistoryRequest) (*v.ReadHistoryResponse, error) {
@@ -70,13 +96,13 @@ func onRestore(t *testing.T, test func(t *testing.T, r *restore)) {
 	}
 }
 
-// notice restores the backup, which a command on another stream finds out.
+// notice restores the backup, which a command on another stream finds out. It
+// ends too.
 func (r *restore) notice(t *testing.T) {
 	t.Helper()
 	r.conn.Cell = r.after
-	if _, err := r.deposit.Execute(t.Context(), depositReq("other", 1)); err != nil {
-		t.Fatal(err)
-	}
+	_, err := r.deposit.Execute(t.Context(), depositReq("other", 1))
+	wantCode(t, err, connect.CodeAborted)
 }
 
 // wantBalance checks what the Cell stores, and then what the App goes on with.
@@ -119,93 +145,133 @@ func double(m *meanwhile) func(Account, context.Context, *testv1.GetAccountReque
 	}
 }
 
-// A command that began before a restore must not store what it decided from the
-// former events, although another command has already read the new contract.
-func TestRestoreDuringADecision(t *testing.T) {
-	doubled := func(t *testing.T, r *restore, res urdr.Result[Account], err error) {
-		t.Helper()
-		if err != nil || res.State.Balance != 60 {
-			t.Errorf("the command says %d, %v, want 60", res.State.Balance, err)
+// restoreCommands are commands whose decision depends on the balance of "a".
+// Each returns the balance that it tells.
+var restoreCommands = map[string]func(*restore, *meanwhile) func(context.Context) (int64, error){
+	"one stream": func(r *restore, m *meanwhile) func(context.Context) (int64, error) {
+		c := urdr.NewCommand(r.accounts, (*testv1.GetAccountRequest).GetAccountId, double(m))
+		return func(ctx context.Context) (int64, error) { return told(c.Execute(ctx, getReq("a"))) }
+	},
+	"with an ID": func(r *restore, m *meanwhile) func(context.Context) (int64, error) {
+		c := urdr.NewCommand(r.accounts, (*testv1.GetAccountRequest).GetAccountId, double(m), identified)
+		return func(ctx context.Context) (int64, error) { return told(c.Execute(ctx, getReq("a"))) }
+	},
+	"speculative": func(r *restore, m *meanwhile) func(context.Context) (int64, error) {
+		c := urdr.NewCommand(r.accounts, (*testv1.GetAccountRequest).GetAccountId, double(m), identified)
+		return func(ctx context.Context) (int64, error) { return told(c.ExecuteSpeculative(ctx, getReq("a"))) }
+	},
+	"loaded input": func(r *restore, m *meanwhile) func(context.Context) (int64, error) {
+		c := urdr.NewCommandWith(r.accounts, (*testv1.GetAccountRequest).GetAccountId,
+			func(ctx context.Context, _ *testv1.GetAccountRequest) (int64, error) {
+				a, _, err := r.accounts.State(ctx, "a")
+				return a.Balance, err
+			},
+			func(_ Account, _ context.Context, _ *testv1.GetAccountRequest, balance int64) ([]*testv1.AccountEvent, error) {
+				m.once()
+				return urdr.Events(testv1.Deposited_builder{Amount: balance}.AccountEvent()), nil
+			})
+		return func(ctx context.Context) (int64, error) { return told(c.Execute(ctx, getReq("a"))) }
+	},
+	"two streams": func(r *restore, m *meanwhile) func(context.Context) (int64, error) {
+		c := urdr.NewCommand2(r.accounts, (*testv1.TransferRequest).GetFromId, r.accounts, (*testv1.TransferRequest).GetToId,
+			func(s urdr.Both[Account, Account], _ context.Context, _ *testv1.TransferRequest) ([]*testv1.AccountEvent, []*testv1.AccountEvent, error) {
+				m.once()
+				return urdr.Events(testv1.Deposited_builder{Amount: s.A.Balance}.AccountEvent()), urdr.Events(testv1.Deposited_builder{Amount: s.A.Balance}.AccountEvent()), nil
+			})
+		return func(ctx context.Context) (int64, error) {
+			res, err := c.Execute(ctx, transferReq("a", "b", 0))
+			return res.State.A.Balance, err
+		}
+	},
+	// The former events lead to a rejection.
+	"rejection": func(r *restore, m *meanwhile) func(context.Context) (int64, error) {
+		c := urdr.NewCommand(r.accounts, (*testv1.GetAccountRequest).GetAccountId,
+			func(a Account, _ context.Context, _ *testv1.GetAccountRequest) ([]*testv1.AccountEvent, error) {
+				m.once()
+				if a.Balance < 30 {
+					return nil, connect.NewError(connect.CodeFailedPrecondition, "the balance is too low")
+				}
+				return urdr.Events(testv1.Deposited_builder{Amount: 30}.AccountEvent()), nil
+			}, identified)
+		return func(ctx context.Context) (int64, error) { return told(c.Execute(ctx, getReq("a"))) }
+	},
+	// The former events lead to no event.
+	"nothing": func(r *restore, m *meanwhile) func(context.Context) (int64, error) {
+		c := urdr.NewCommand(r.accounts, (*testv1.GetAccountRequest).GetAccountId,
+			func(a Account, _ context.Context, _ *testv1.GetAccountRequest) ([]*testv1.AccountEvent, error) {
+				m.once()
+				if a.Balance < 30 {
+					return nil, nil
+				}
+				return urdr.Events(testv1.Deposited_builder{Amount: 30}.AccountEvent()), nil
+			}, identified)
+		return func(ctx context.Context) (int64, error) { return told(c.Execute(ctx, getReq("a"))) }
+	},
+	"expected version": func(r *restore, m *meanwhile) func(context.Context) (int64, error) {
+		c := urdr.NewCommand(r.accounts, (*testv1.GetAccountRequest).GetAccountId, double(m),
+			urdr.WithExpectedVersion(func(*testv1.GetAccountRequest) uint64 { return 2 }))
+		return func(ctx context.Context) (int64, error) { return told(c.Execute(ctx, getReq("a"))) }
+	},
+}
+
+func told(res urdr.Result[Account], err error) (int64, error) { return res.State.Balance, err }
+
+// A command that began before a restore ends with an error and stores nothing in
+// the restored Cell, also when nobody has noticed the restore or when its first
+// commit may have succeeded. Its caller can repeat it.
+func TestRestoreDuringACommand(t *testing.T) {
+	for how, prepare := range map[string]func(t *testing.T, r *restore, m *meanwhile){
+		"noticed by another command": func(t *testing.T, r *restore, m *meanwhile) { m.run = func() { r.notice(t) } },
+		"not noticed":                func(_ *testing.T, r *restore, m *meanwhile) { m.run = func() { r.conn.Cell = r.after } },
+		"after its answer got lost":  func(_ *testing.T, r *restore, _ *meanwhile) { r.conn.lost = func() { r.conn.Cell = r.after } },
+	} {
+		for name, bind := range restoreCommands {
+			t.Run(how+"/"+name, func(t *testing.T) {
+				onRestore(t, func(t *testing.T, r *restore) {
+					m := new(meanwhile)
+					call := bind(r, m)
+					if _, _, err := r.accounts.State(t.Context(), "a"); err != nil {
+						t.Fatal(err)
+					}
+					prepare(t, r, m)
+					got, err := call(t.Context())
+					if connect.CodeOf(err) != connect.CodeAborted || !strings.Contains(err.Error(), "restored") {
+						t.Errorf("the command says %d, %v, want Aborted", got, err)
+					}
+					if m.runs.Load() == 0 {
+						t.Error("nothing was decided")
+					}
+					if stored := accountBalance(t, r.after, "a"); stored != 30 {
+						t.Errorf("a has the balance %d after the restore, want 30", stored)
+					}
+					if got, err := call(t.Context()); err != nil || got != 60 {
+						t.Errorf("the repeated command says %d, %v, want 60", got, err)
+					}
+					r.wantBalance(t, "a", 60)
+				})
+			})
+		}
+	}
+}
+
+// The backup can have the outcome of a command whose answer got lost. The
+// repeated command gets it, with the state of the backup.
+func TestRestoreThatHasTheLostOutcome(t *testing.T) {
+	onRestore(t, func(t *testing.T, r *restore) {
+		bind := restoreCommands["with an ID"]
+		saved := &restore{fixture: newFixtureFor(nil, func() urdr.Cell { return r.after })}
+		if got, err := bind(saved, new(meanwhile))(t.Context()); err != nil || got != 60 {
+			t.Fatal(got, err)
+		}
+		r.conn.lost = func() { r.conn.Cell = r.after }
+		call := bind(r, new(meanwhile))
+		_, err := call(t.Context())
+		wantCode(t, err, connect.CodeAborted)
+		if got, err := call(t.Context()); err != nil || got != 60 {
+			t.Errorf("the repeated command says %d, %v, want 60", got, err)
 		}
 		r.wantBalance(t, "a", 60)
-	}
-	for name, test := range map[string]func(*testing.T, *restore, *meanwhile){
-		"one stream": func(t *testing.T, r *restore, m *meanwhile) {
-			c := urdr.NewCommand(r.accounts, (*testv1.GetAccountRequest).GetAccountId, double(m))
-			res, err := c.Execute(t.Context(), getReq("a"))
-			doubled(t, r, res, err)
-		},
-		"speculative": func(t *testing.T, r *restore, m *meanwhile) {
-			c := urdr.NewCommand(r.accounts, (*testv1.GetAccountRequest).GetAccountId, double(m), identified)
-			if _, _, err := r.accounts.State(t.Context(), "a"); err != nil {
-				t.Fatal(err)
-			}
-			res, err := c.ExecuteSpeculative(t.Context(), getReq("a"))
-			doubled(t, r, res, err)
-		},
-		"loaded input": func(t *testing.T, r *restore, m *meanwhile) {
-			c := urdr.NewCommandWith(r.accounts, (*testv1.GetAccountRequest).GetAccountId,
-				func(ctx context.Context, _ *testv1.GetAccountRequest) (int64, error) {
-					a, _, err := r.accounts.State(ctx, "a")
-					return a.Balance, err
-				},
-				func(_ Account, _ context.Context, _ *testv1.GetAccountRequest, balance int64) ([]*testv1.AccountEvent, error) {
-					m.once()
-					return urdr.Events(testv1.Deposited_builder{Amount: balance}.AccountEvent()), nil
-				})
-			res, err := c.Execute(t.Context(), getReq("a"))
-			doubled(t, r, res, err)
-		},
-		"two streams": func(t *testing.T, r *restore, m *meanwhile) {
-			c := urdr.NewCommand2(r.accounts, (*testv1.TransferRequest).GetFromId, r.accounts, (*testv1.TransferRequest).GetToId,
-				func(s urdr.Both[Account, Account], _ context.Context, _ *testv1.TransferRequest) ([]*testv1.AccountEvent, []*testv1.AccountEvent, error) {
-					m.once()
-					return urdr.Events(testv1.Withdrawn_builder{Amount: s.A.Balance}.AccountEvent()), urdr.Events(testv1.Deposited_builder{Amount: s.A.Balance}.AccountEvent()), nil
-				})
-			res, err := c.Execute(t.Context(), transferReq("a", "b", 0))
-			if err != nil || res.State.A.Balance != 0 || res.State.B.Balance != 30 {
-				t.Errorf("the command says %v, %v, want 0 and 30", res.State, err)
-			}
-			r.wantBalance(t, "a", 0)
-			r.wantBalance(t, "b", 30)
-		},
-		"rejection": func(t *testing.T, r *restore, m *meanwhile) {
-			c := urdr.NewCommand(r.accounts, (*testv1.GetAccountRequest).GetAccountId,
-				func(a Account, _ context.Context, _ *testv1.GetAccountRequest) ([]*testv1.AccountEvent, error) {
-					m.once()
-					if a.Balance < 30 {
-						return nil, connect.NewError(connect.CodeFailedPrecondition, "the balance is too low")
-					}
-					return urdr.Events(testv1.Deposited_builder{Amount: 30}.AccountEvent()), nil
-				}, identified)
-			for range 2 {
-				res, err := c.Execute(t.Context(), getReq("a"))
-				if err != nil || res.State.Balance != 60 {
-					t.Errorf("the command says %d, %v, want 60", res.State.Balance, err)
-				}
-			}
-			r.wantBalance(t, "a", 60)
-		},
-		// The caller took the version from the former events.
-		"expected version": func(t *testing.T, r *restore, m *meanwhile) {
-			c := urdr.NewCommand(r.accounts, (*testv1.GetAccountRequest).GetAccountId, double(m),
-				urdr.WithExpectedVersion(func(*testv1.GetAccountRequest) uint64 { return 2 }))
-			_, err := c.Execute(t.Context(), getReq("a"))
-			wantCode(t, err, connect.CodeAborted)
-			r.wantBalance(t, "a", 30)
-		},
-	} {
-		t.Run(name, func(t *testing.T) {
-			onRestore(t, func(t *testing.T, r *restore) {
-				m := new(meanwhile)
-				m.run = func() { r.notice(t) }
-				test(t, r, m)
-				if m.runs.Load() < 1 {
-					t.Error("nothing was decided")
-				}
-			})
-		})
-	}
+	})
 }
 
 // What a command or a query has read before a restore must not come back into
@@ -231,13 +297,15 @@ func TestRestoreWhileReading(t *testing.T) {
 						once.once()
 					}
 				}
-				if err := read(t.Context(), r); err != nil {
+				if err := read(t.Context(), r); name == "command" {
+					wantCode(t, err, connect.CodeAborted)
+				} else if err != nil {
 					t.Fatal(err)
 				}
 				if once.runs.Load() == 0 {
 					t.Fatal("nothing was read")
 				}
-				r.wantBalance(t, "a", map[string]int64{"command": 60, "query": 30}[name])
+				r.wantBalance(t, "a", 30)
 			})
 		})
 	}
@@ -272,6 +340,8 @@ func TestRestoreBeforeAReplay(t *testing.T) {
 					t.Fatal(err)
 				}
 				r.conn.Cell = r.after
+				_, err = run(t.Context())
+				wantCode(t, err, connect.CodeAborted)
 				if got, err := run(t.Context()); err != nil || got != want {
 					t.Errorf("the retried command says %d, %v, want %d", got, err, want)
 				}
@@ -285,6 +355,8 @@ func TestRestoreBeforeAReplay(t *testing.T) {
 func TestRestoreDropsTheWorkOfTheFormerEpoch(t *testing.T) {
 	type work struct {
 		*fixture
+		// second is another App on the same connection.
+		second *fixture
 		// restore brings the backup back, which another command finds out.
 		restore func()
 		ended   chan error
@@ -293,11 +365,21 @@ func TestRestoreDropsTheWorkOfTheFormerEpoch(t *testing.T) {
 	handle := func(w *work, send func() error) error {
 		w.restore()
 		err := send()
+		if err == nil {
+			return nil
+		}
 		select {
 		case w.ended <- err:
 		default:
 		}
 		return err
+	}
+	react := func(send func(context.Context, *work, urdr.Reaction[*testv1.AccountEvent]) error) func(*testing.T, *work) {
+		return func(_ *testing.T, w *work) {
+			urdr.React(urdr.NewReactor(w.app, "book"), w.accounts, func(ctx context.Context, r urdr.Reaction[*testv1.AccountEvent]) error {
+				return handle(w, func() error { return send(ctx, w, r) })
+			})
+		}
 	}
 	for name, prepare := range map[string]func(*testing.T, *work){
 		"action": func(t *testing.T, w *work) {
@@ -309,11 +391,54 @@ func TestRestoreDropsTheWorkOfTheFormerEpoch(t *testing.T) {
 					})
 				})
 		},
-		"reactor": func(t *testing.T, w *work) {
-			urdr.React(urdr.NewReactor(w.app, "book"), w.accounts, func(ctx context.Context, r urdr.Reaction[*testv1.AccountEvent]) error {
-				return handle(w, func() error { return w.deposit.SendAccepted(ctx, r, depositReq("booked", 1)) })
+		"reactor": react(func(ctx context.Context, w *work, r urdr.Reaction[*testv1.AccountEvent]) error {
+			return w.deposit.SendAccepted(ctx, r, depositReq("booked", 1))
+		}),
+		// The Cause knows the epoch without the context of the handler.
+		"reactor without its context": react(func(_ context.Context, w *work, r urdr.Reaction[*testv1.AccountEvent]) error {
+			return w.deposit.SendAccepted(context.Background(), r, depositReq("booked", 1))
+		}),
+		"reactor of another App": react(func(_ context.Context, w *work, r urdr.Reaction[*testv1.AccountEvent]) error {
+			return w.second.deposit.SendAccepted(context.Background(), r, depositReq("booked", 1))
+		}),
+		"delivery without its context": func(t *testing.T, w *work) {
+			urdr.Observe(urdr.NewReactor(w.app, "book"), w.accounts, func(_ context.Context, d urdr.Delivery[*testv1.AccountEvent]) error {
+				return handle(w, func() error {
+					_, _, err := w.deposit.SendDelivery(context.Background(), d, "book", depositReq("booked", 1))
+					return err
+				})
 			})
 		},
+		"batch without its context": func(t *testing.T, w *work) {
+			urdr.ObserveBatch(urdr.NewReactor(w.app, "book"), w.accounts, func(_ context.Context, ds []urdr.Delivery[*testv1.AccountEvent]) error {
+				return handle(w, func() error {
+					_, _, err := w.deposit.SendDelivery(context.Background(), ds[0], "book", depositReq("booked", 1))
+					return err
+				})
+			})
+		},
+		// The context knows the epoch without the Cause.
+		"command of another App": react(func(ctx context.Context, w *work, _ urdr.Reaction[*testv1.AccountEvent]) error {
+			_, err := w.second.deposit.Execute(ctx, withID(depositReq("booked", 1), "book"))
+			return err
+		}),
+		"schedule from outside": react(func(ctx context.Context, w *work, _ urdr.Reaction[*testv1.AccountEvent]) error {
+			return w.deposit.ScheduleAt(ctx, "book", time.Now(), depositReq("booked", 1))
+		}),
+		"schedule by another App": react(func(ctx context.Context, w *work, _ urdr.Reaction[*testv1.AccountEvent]) error {
+			return w.second.deposit.ScheduleAt(ctx, "book", time.Now(), depositReq("booked", 1))
+		}),
+		// The backup has another command under the ID.
+		"cancel from outside": react(func(ctx context.Context, w *work, _ urdr.Reaction[*testv1.AccountEvent]) error {
+			return w.deposit.Unschedule(ctx, "kept")
+		}),
+		"step": react(func(ctx context.Context, _ *work, r urdr.Reaction[*testv1.AccountEvent]) error {
+			return urdr.Step(ctx, r, "pay", func(context.Context) error { return nil })
+		}),
+		// It is written after the handler.
+		"timer": react(func(ctx context.Context, w *work, r urdr.Reaction[*testv1.AccountEvent]) error {
+			return w.deposit.Schedule(ctx, r, "book", time.Now(), depositReq("booked", 1))
+		}),
 		"schedule": func(t *testing.T, w *work) {
 			c := urdr.NewCommand(w.accounts, (*testv1.GetAccountRequest).GetAccountId, func(Account, context.Context, *testv1.GetAccountRequest) ([]*testv1.AccountEvent, error) {
 				w.restore()
@@ -327,15 +452,25 @@ func TestRestoreDropsTheWorkOfTheFormerEpoch(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			before, after := cluster.Handler(migrated(t)), migrated(t)
+			kept := newFixtureFor(nil, func() urdr.Cell { return after })
+			if err := kept.deposit.ScheduleAt(t.Context(), "kept", time.Now().Add(time.Hour), depositReq("kept", 1)); err != nil {
+				t.Fatal(err)
+			}
 			restored := cluster.Handler(after)
 			var current atomic.Pointer[http.Handler]
 			current.Store(&before)
 			w := &work{ended: make(chan error, 1)}
 			srv := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
 				h := current.Load()
+				body, err := io.ReadAll(r.Body)
+				if err != nil {
+					return // The caller has gone.
+				}
+				r.Body = io.NopCloser(bytes.NewReader(body))
 				(*h).ServeHTTP(rw, r)
-				// The scheduler writes down how a command went.
-				if name == "schedule" && h == &restored && strings.HasSuffix(r.URL.Path, "/ApplyState") {
+				// The scheduler writes down how a command went, and a reactor its
+				// timers. Nobody gets the error of either.
+				if (name == "schedule" || name == "timer") && h == &restored && strings.HasSuffix(r.URL.Path, "/ApplyState") && bytes.Contains(body, []byte("timer/")) {
 					select {
 					case w.ended <- connect.NewError(connect.CodeAborted, "it is not carried out"):
 					default:
@@ -348,10 +483,12 @@ func TestRestoreDropsTheWorkOfTheFormerEpoch(t *testing.T) {
 				t.Fatal(err)
 			}
 			w.fixture = newFixtureFor(nil, func() urdr.Cell { return cell })
+			w.second = newFixtureFor(nil, func() urdr.Cell { return cell })
 			w.restore = sync.OnceFunc(func() {
 				current.Store(&restored)
-				if _, err := w.deposit.Execute(context.WithoutCancel(t.Context()), depositReq("other", 1)); err != nil {
-					t.Error(err)
+				_, err := w.deposit.Execute(context.WithoutCancel(t.Context()), depositReq("other", 1))
+				if connect.CodeOf(err) != connect.CodeAborted {
+					t.Errorf("the first command after the restore: %v, want Aborted", err)
 				}
 			})
 			if name != "schedule" {
@@ -369,6 +506,19 @@ func TestRestoreDropsTheWorkOfTheFormerEpoch(t *testing.T) {
 				wantCode(t, err, connect.CodeAborted)
 			case <-awaitCtx(t).Done():
 				t.Fatal("the work did not end")
+			}
+			schedules, err := cellstate.Schedules(t.Context(), after, store.ScheduleFilter{})
+			if err != nil || len(schedules) != 1 {
+				t.Errorf("the restored Cell has the schedules %v, %v, want its own", schedules, err)
+			}
+			var steps int
+			for j := range after.Shards() {
+				if err := cellstate.Walk(t.Context(), after, j, cellstate.StepRoot("book"), func(*v.StateEntry) error { steps++; return nil }); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if steps != 0 {
+				t.Errorf("the restored Cell has %d steps of an event that it may not have", steps)
 			}
 			if got := accountBalance(t, after, "booked"); got != 0 {
 				t.Errorf("the restored Cell has the booking %d of an event that it may not have", got)

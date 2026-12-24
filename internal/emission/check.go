@@ -29,12 +29,21 @@ func Changed() error {
 // Restored tells a caller that the Cell has gone back to a backup since it
 // read what its request comes from.
 func Restored() error {
-	return cellatomic.WithReason(connect.NewError(connect.CodeAborted, "the Cell was restored: read it again"), restoredReason)
+	return cellatomic.WithReason(connect.NewError(connect.CodeAborted, restored), restoredReason)
 }
 
+const restored = "the Cell was restored: read again what the call depends on before you repeat it"
+
 // IsRestored reports whether the request comes from the former epoch.
-func IsRestored(err error) bool {
-	return connect.CodeOf(err) == connect.CodeAborted && cellatomic.HasReason(err, restoredReason)
+func IsRestored(err error) bool { return cellatomic.HasReason(err, restoredReason) }
+
+// CheckState refuses state that comes from another epoch than the one of the
+// Cell. A client writes state again after Aborted, so the code is another one.
+func CheckState(epoch string, r interface{ GetSourceEpoch() string }) error {
+	if from := r.GetSourceEpoch(); from != "" && from != epoch {
+		return cellatomic.WithReason(connect.NewError(connect.CodeFailedPrecondition, restored), restoredReason)
+	}
+	return nil
 }
 
 // IsChanged reports whether the client has to read the contract again.

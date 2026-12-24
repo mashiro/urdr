@@ -33,6 +33,8 @@ func (blockedPulls) ApplyState(context.Context, *v1.ApplyStateRequest) (*v1.Appl
 	return &v1.ApplyStateResponse{}, nil
 }
 
+func (blockedPulls) PositionInfo() *v1.PositionInfo { return nil }
+
 func (b blockedPulls) PullDelivery(ctx context.Context, req *v1.PullDeliveryRequest) (*v1.PullDeliveryResponse, error) {
 	b.entered <- req.GetSubscriber()
 	<-ctx.Done()
@@ -70,6 +72,8 @@ type batchPullClient struct {
 	Cell
 	acks []string
 }
+
+func (*batchPullClient) PositionInfo() *v1.PositionInfo { return nil }
 
 func (*batchPullClient) PullDelivery(context.Context, *v1.PullDeliveryRequest) (*v1.PullDeliveryResponse, error) {
 	return v1.PullDeliveryResponse_builder{Grant: v1.PullResponse_builder{

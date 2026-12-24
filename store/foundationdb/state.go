@@ -9,6 +9,7 @@ import (
 	"github.com/apple/foundationdb/bindings/go/src/fdb/tuple"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/cellstate"
+	"github.com/mashiro/urdr/internal/emission"
 )
 
 // A string tuple component holds a header and the first bytes of the
@@ -181,6 +182,9 @@ func (g *gateway) writeState(tx fdb.Transaction, j int, k string, old, e *v.Stat
 func (g *gateway) ApplyState(ctx context.Context, r *v.ApplyStateRequest) (*v.ApplyStateResponse, error) {
 	keys := cellstate.Keys(r)
 	if err := cellstate.Validate(g.shards, r.GetShard(), keys...); err != nil {
+		return nil, err
+	}
+	if err := emission.CheckState(g.tokens.Epoch(), r); err != nil {
 		return nil, err
 	}
 	return run(ctx, g.db.Transact, func(tx fdb.Transaction) (*v.ApplyStateResponse, error) {

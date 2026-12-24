@@ -215,9 +215,10 @@ func (c *Command[S, C]) executeRemote(ctx context.Context, cmd C, refs []store.S
 	var input any
 	prepared := false
 	propose := len(refs) == 1 && len(hash) > 0 && c.load == nil && c.expected == nil && c.app.cacheLimit > 0 && ctx.Value(proposalCommand{}) == c
-	// epoch is where the command has begun. After a restore, a command starts over
-	// from what the Cell has now, unless its caller took it from former events.
-	epoch, fromWork := ctx.Value(workOf{c.app}).(string)
+	// epoch is where the command has begun. A restore ends it: the caller may
+	// have sent it because of a former event, and an attempt whose answer got lost
+	// may have stored it there. The caller has to decide whether to repeat it.
+	epoch := c.app.workIn(ctx).epoch
 	var last error
 	for attempt := 0; attempt < c.app.engine.MaxAttempts; attempt++ {
 		observation.attempts = attempt + 1
@@ -238,10 +239,7 @@ func (c *Command[S, C]) executeRemote(ctx context.Context, cmd C, refs []store.S
 			epoch = view.epoch
 		}
 		if view.epoch != epoch {
-			if expected != 0 || fromWork {
-				return zero, emission.Restored()
-			}
-			epoch, prepared = view.epoch, false
+			return zero, emission.Restored()
 		}
 		reading := context.WithValue(ctx, readUnder{}, view)
 		foldCtx := reading
@@ -262,12 +260,7 @@ func (c *Command[S, C]) executeRemote(ctx context.Context, cmd C, refs []store.S
 				}
 				if found.HasOutcome() {
 					var empty S
-					res, err := c.atomicResult(reading, refs, found.GetOutcome(), empty, attempt, observation)
-					if emission.IsRestored(err) {
-						last = err
-						continue
-					}
-					return res, err
+					return c.atomicResult(reading, refs, found.GetOutcome(), empty, attempt, observation)
 				}
 			}
 		} else if attempt > 0 || len(hash) > 0 {
@@ -287,12 +280,7 @@ func (c *Command[S, C]) executeRemote(ctx context.Context, cmd C, refs []store.S
 			}
 			if lookup.HasOutcome() {
 				var empty S
-				res, err := c.remoteResult(reading, refs, lookup.GetOutcome(), empty, attempt, nil, observation)
-				if emission.IsRestored(err) {
-					last = err
-					continue
-				}
-				return res, err
+				return c.remoteResult(reading, refs, lookup.GetOutcome(), empty, attempt, nil, observation)
 			}
 			if req.HasHistoryAfterVersion() && lookup.HasHistory() {
 				foldCtx = context.WithValue(reading, historyPrefix{refs[0], req.GetHistoryAfterVersion()}, lookup.GetHistory())
@@ -377,12 +365,7 @@ func (c *Command[S, C]) executeRemote(ctx context.Context, cmd C, refs []store.S
 					return zero, err
 				}
 				observation.stale = stale
-				res, err := c.atomicResult(reading, refs, out, next, attempt, observation)
-				if emission.IsRestored(err) {
-					last = err
-					continue
-				}
-				return res, err
+				return c.atomicResult(reading, refs, out, next, attempt, observation)
 			}
 		}
 		if len(events) > 0 {
@@ -400,12 +383,7 @@ func (c *Command[S, C]) executeRemote(ctx context.Context, cmd C, refs []store.S
 		}
 		observation.stale = stale
 		view.cache.recordRemoteCommit(refs[0], versions[0], req, out, snaps)
-		res, err := c.remoteResult(reading, refs, out, next, attempt, nil, observation)
-		if emission.IsRestored(err) {
-			last = err
-			continue
-		}
-		return res, err
+		return c.remoteResult(reading, refs, out, next, attempt, nil, observation)
 	}
 	return zero, last
 }
@@ -1030,7 +1008,7 @@ func (r *Reactor) pull(ctx context.Context) error {
 	}
 	var grantMu sync.Mutex
 	grantID := batch.GetGrantId()
-	batchCtx, cancelBatch := context.WithCancel(context.WithValue(ctx, workOf{r.app}, view.epoch))
+	batchCtx, cancelBatch := context.WithCancel(work{r.app.source, view.epoch}.in(ctx))
 	defer cancelBatch()
 	var fatalErr atomic.Pointer[error]
 	stopRenew := r.startGrantRenewal(ctx, &grantMu, &grantID, cancelBatch, func(err error) {
@@ -1070,7 +1048,7 @@ func (r *Reactor) pull(ctx context.Context) error {
 		r.app.telemetry.skipped.Add(ctx, int64(progress.skips), metric.WithAttributes(reactorAttrs(r)...))
 	}
 	for _, pos := range progress.forget {
-		if err := cellstate.ForgetSteps(ctx, c, r.name, pos); err != nil {
+		if err := cellstate.ForgetSteps(ctx, epochState{c, view.epoch}, r.name, pos); err != nil {
 			return err
 		}
 	}

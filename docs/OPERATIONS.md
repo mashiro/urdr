@@ -623,12 +623,32 @@ If you restore to a point in time before recent commits:
 2. **Restart all application processes** and Cell servers to clear cached
    source IDs and state. An App that reaches the database through an HTTP
    Cell server notices the new epoch with its next write or pull and drops
-   the state it kept. Until then its reads can return that state.
-   A command that is under way decides again from the restored events. It
-   fails with `Aborted` instead if it depends on a former event: when it names
-   an expected version, or when a handler or a schedule of the former epoch
-   sent it. A caller that read a version before the restore has to read it
-   again before it sends another command with it.
+   the state it kept. Until then do not trust its reads. They can return the
+   state before the restore, and also a state that no epoch ever had: the
+   events that it kept from before, followed by the later ones of the restored
+   log. A caller has to read again whatever it read before the restore,
+   also a version, before it sends another command because of it.
+
+   Every command that is under way fails with `Aborted`, and so does the first
+   one of an App that has not noticed the restore. It stores nothing in the
+   restored database. If an attempt before the restore lost its
+   answer, the command may have succeeded there and be missing in the backup.
+   The App does not repeat it, because only its caller can tell whether it is
+   still right. When a caller repeats it with the same command ID, it gets the
+   saved outcome if the backup has one, and is otherwise carried out.
+
+   What a handler or a schedule of the former epoch does in the Cell also fails
+   with `Aborted`: commands, timers, steps, `ScheduleAt` and `Unschedule`. The
+   App knows where such work comes from through the context of the handler, and
+   for `Send`, `SendAccepted`, `SendDelivery`, `Schedule` and `Step` also
+   through the event that is passed to them. This also holds for another App
+   of the process that is connected to the same Cell.
+   It **cannot** know it when a handler calls `Execute` or `ScheduleAt` with a
+   context that does not come from its own, when it hands its input to another
+   process or to a goroutine with another context, or when a caller read the
+   input earlier. If the App has noticed the restore by then, such work is
+   carried out in the restored database. Pass the context on, and stop all
+   processes before the restore.
 3. **Subscribers** must deliberately reset to an appropriate checkpoint in the
    new source namespace and tolerate replay. Old-source positions are rejected.
 4. **External effects remain done.** Preserve recorded event `run_id`s and remote

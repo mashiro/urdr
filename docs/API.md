@@ -171,6 +171,10 @@ Errors from a handler:
 - `Internal`, `Unknown`, `Aborted`, `Unavailable`, `Canceled`, and
   `DeadlineExceeded` are operational errors, not decisions, and are not
   recorded under `command_id`.
+- A command that was under way when the Cell was restored from a backup, or
+  that a handler sent for an event from before, fails with `Aborted`. Read
+  again what it depends on before you repeat it. See
+  [Restoring an earlier state](OPERATIONS.md#restoring-an-earlier-state).
 - Any other error reaches the client as `Internal` (keeping the original
   as cause for logs and traces) and is not recorded.
 - Returning `(nil, nil)` is a valid no-op that succeeds without appending

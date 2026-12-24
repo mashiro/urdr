@@ -7,6 +7,7 @@ import (
 
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/cellstate"
+	"github.com/mashiro/urdr/internal/emission"
 )
 
 // GetState reads a snapshot of all requested entries.
@@ -56,6 +57,9 @@ func (c *Cluster) ApplyState(ctx context.Context, r *v.ApplyStateRequest) (*v.Ap
 	}
 	j := r.GetShard()
 	if err := cellstate.Validate(c.shards, j, cellstate.Keys(r)...); err != nil {
+		return nil, err
+	}
+	if err := emission.CheckState(c.tokens.Epoch(), r); err != nil {
 		return nil, err
 	}
 	c.mu.Lock()

@@ -261,6 +261,7 @@ type cause struct {
 	storedAt    time.Time
 	issued      int
 	origin      store.Origin
+	work        work
 	timers      map[string]store.TimerChange
 	skipped     string
 	app         *App
@@ -678,7 +679,7 @@ func (r *Reactor) react(ctx context.Context, rec store.Record, effects engine.Re
 	ctx, span := t.tracer.Start(ctx, "urdr.react "+r.name, trace.WithSpanKind(trace.SpanKindConsumer), trace.WithLinks(links...),
 		trace.WithAttributes(append(who, streamAttr(rec.Stream.String()), eventAttr(rec), positionAttr(rec.Position()))...))
 	defer func() { t.endReaction(ctx, span, who, 1, err) }()
-	c = &cause{eventRecord: rec, reactor: r.name, key: rec.Key(), storedAt: storedAt(rec), origin: following(rec), app: r.app, effects: effects}
+	c = &cause{eventRecord: rec, reactor: r.name, key: rec.Key(), storedAt: storedAt(rec), origin: following(rec), work: r.app.workIn(ctx), app: r.app, effects: effects}
 	if recorded != nil {
 		c.steps, c.running, c.written = recorded, map[string]chan struct{}{}, len(recorded) > 0
 	}

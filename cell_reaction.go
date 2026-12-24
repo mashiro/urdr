@@ -32,13 +32,13 @@ func (c *cause) readSteps(ctx context.Context) ([]store.Step, error) {
 }
 
 func (c *cause) recordCellStep(ctx context.Context, st store.Step) (store.Step, error) {
-	cell := c.app.cell
+	cell := epochState{c.app.cell, c.work.epoch}
 	j := int(c.eventRecord.Shard)
 	key := cellstate.StepPrefix(c.reactor, c.eventRecord.Position()) + cellstate.Component(st.Name)
 	for {
 		err := cellstate.Apply(ctx, cell, j, cellstate.Put(key, st, 0))
 		if connect.CodeOf(err) != connect.CodeAborted {
-			return st, err
+			return st, c.app.stateError(ctx, cell, err)
 		}
 		var first store.Step
 		n, err := cellstate.Get(ctx, cell, j, key, &first)
@@ -51,7 +51,10 @@ func (c *cause) recordCellStep(ctx context.Context, st store.Step) (store.Step, 
 // recoverSteps finishes cleanup interrupted between a successful Ack and
 // ForgetSteps. A shard whose lane is damaged keeps its steps for the operator.
 func (r *Reactor) recoverSteps(ctx context.Context) error {
-	cell := r.app.cell
+	cell, err := r.app.stateIn(ctx)
+	if err != nil {
+		return err
+	}
 	var damaged error
 	for j := range cell.Shards() {
 		err := cellstate.Walk(ctx, cell, j, cellstate.StepRoot(r.name), func(e *v.StateEntry) error {
@@ -81,8 +84,10 @@ func (r *Reactor) applyCell(ctx context.Context, rec store.Record) (*cause, erro
 	if err != nil {
 		return nil, err
 	}
+	state := epochState{r.app.cell, c.work.epoch}
 	for _, change := range c.timers {
-		if err := cellstate.ChangeTimer(ctx, r.app.cell, change.Timer, rec.Position(), change.StoredAt, change.Schedule); err != nil {
+		if err := cellstate.ChangeTimer(ctx, state, change.Timer, rec.Position(), change.StoredAt, change.Schedule); err != nil {
+			err = r.app.stateError(ctx, state, err)
 			c.keep(ctx)
 			return nil, err
 		}
@@ -309,7 +314,7 @@ func errorText(text string) string {
 // giveUp skips the event a grant retries, for WithGiveUpAfter. It reports false
 // when a pause or an operator came first. The event then fails like any other.
 func (b *cellBatch) giveUp(ctx context.Context, rec store.Record) (bool, error) {
-	_, err := b.r.app.cell.SkipFailure(ctx, v.SkipFailureRequest_builder{Subscriber: b.r.name, Position: rec.Position(), Actor: giveUpActor, Generation: &b.generation}.Build())
+	_, err := b.r.app.cell.SkipFailure(ctx, v.SkipFailureRequest_builder{Subscriber: b.r.name, Position: rec.Position(), Actor: giveUpActor, Generation: &b.generation, SourceEpoch: b.r.app.workIn(ctx).epoch}.Build())
 	if code := connect.CodeOf(err); code == connect.CodeAborted || code == connect.CodeFailedPrecondition {
 		return false, nil
 	}
@@ -339,15 +344,16 @@ func (a *App) runCellTimers(ctx context.Context) {
 				}
 				break
 			}
-			err = cellstate.FireDue(ctx, cell, j, poller, func(n int) {
+			state := epochState{cell, view.epoch}
+			err = cellstate.FireDue(ctx, state, j, poller, func(n int) {
 				if prior := observed[j]; prior != n {
 					observed[j] = n
 					a.overdue.Add(int64(n - prior))
 				}
 			}, func(sc store.Scheduled) bool {
-				return a.engine.RunScheduled(context.WithValue(ctx, workOf{a}, view.epoch), sc)
+				return a.engine.RunScheduled(work{a.source, view.epoch}.in(ctx), sc)
 			})
-			if err != nil {
+			if err = a.stateError(ctx, state, err); err != nil {
 				if !errors.Is(err, context.Canceled) && ctx.Err() == nil {
 					slog.WarnContext(ctx, "urdr: processing cell timers", "err", err)
 				}

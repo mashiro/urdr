@@ -22,10 +22,12 @@ Emission-partial separated
 Emission-rebuild complete
 Emission-rules separated
 Emission-snapshot separated
+Epochs-again once
 Epochs-cache decided
-Epochs-normal 181168 decided bound answered
+Epochs-normal 617344 decided bound answered once noted
 Epochs-permit decided
 Epochs-replay answered
+Epochs-state noted
 Epochs-work bound
 Grants-contract fenced
 Grants-early covered

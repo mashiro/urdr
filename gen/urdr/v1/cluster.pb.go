@@ -3256,6 +3256,7 @@ type SkipFailureRequest struct {
 	xxx_hidden_Position    string                 `protobuf:"bytes,2,opt,name=position,proto3"`
 	xxx_hidden_Actor       string                 `protobuf:"bytes,3,opt,name=actor,proto3"`
 	xxx_hidden_Generation  uint64                 `protobuf:"varint,4,opt,name=generation,proto3,oneof"`
+	xxx_hidden_SourceEpoch string                 `protobuf:"bytes,30,opt,name=source_epoch,json=sourceEpoch,proto3"`
 	XXX_raceDetectHookData protoimpl.RaceDetectHookData
 	XXX_presence           [1]uint32
 	unknownFields          protoimpl.UnknownFields
@@ -3315,6 +3316,13 @@ func (x *SkipFailureRequest) GetGeneration() uint64 {
 	return 0
 }
 
+func (x *SkipFailureRequest) GetSourceEpoch() string {
+	if x != nil {
+		return x.xxx_hidden_SourceEpoch
+	}
+	return ""
+}
+
 func (x *SkipFailureRequest) SetSubscriber(v string) {
 	x.xxx_hidden_Subscriber = v
 }
@@ -3329,7 +3337,11 @@ func (x *SkipFailureRequest) SetActor(v string) {
 
 func (x *SkipFailureRequest) SetGeneration(v uint64) {
 	x.xxx_hidden_Generation = v
-	protoimpl.X.SetPresent(&(x.XXX_presence[0]), 3, 4)
+	protoimpl.X.SetPresent(&(x.XXX_presence[0]), 3, 5)
+}
+
+func (x *SkipFailureRequest) SetSourceEpoch(v string) {
+	x.xxx_hidden_SourceEpoch = v
 }
 
 func (x *SkipFailureRequest) HasGeneration() bool {
@@ -3354,6 +3366,9 @@ type SkipFailureRequest_builder struct {
 	// The generation of the worker's grant. When set, the call returns Aborted
 	// after a pause and resume or a new handler version.
 	Generation *uint64
+	// The epoch of the worker's grant. When set, the call fails with
+	// FailedPrecondition after a restore.
+	SourceEpoch string
 }
 
 func (b0 SkipFailureRequest_builder) Build() *SkipFailureRequest {
@@ -3364,9 +3379,10 @@ func (b0 SkipFailureRequest_builder) Build() *SkipFailureRequest {
 	x.xxx_hidden_Position = b.Position
 	x.xxx_hidden_Actor = b.Actor
 	if b.Generation != nil {
-		protoimpl.X.SetPresentNonAtomic(&(x.XXX_presence[0]), 3, 4)
+		protoimpl.X.SetPresentNonAtomic(&(x.XXX_presence[0]), 3, 5)
 		x.xxx_hidden_Generation = *b.Generation
 	}
+	x.xxx_hidden_SourceEpoch = b.SourceEpoch
 	return m0
 }
 
@@ -5626,6 +5642,7 @@ type ApplyStateRequest struct {
 	xxx_hidden_Changes     *[]*StateChange        `protobuf:"bytes,2,rep,name=changes,proto3"`
 	xxx_hidden_Subscriber  string                 `protobuf:"bytes,3,opt,name=subscriber,proto3"`
 	xxx_hidden_Generation  uint64                 `protobuf:"varint,4,opt,name=generation,proto3,oneof"`
+	xxx_hidden_SourceEpoch string                 `protobuf:"bytes,30,opt,name=source_epoch,json=sourceEpoch,proto3"`
 	XXX_raceDetectHookData protoimpl.RaceDetectHookData
 	XXX_presence           [1]uint32
 	unknownFields          protoimpl.UnknownFields
@@ -5687,6 +5704,13 @@ func (x *ApplyStateRequest) GetGeneration() uint64 {
 	return 0
 }
 
+func (x *ApplyStateRequest) GetSourceEpoch() string {
+	if x != nil {
+		return x.xxx_hidden_SourceEpoch
+	}
+	return ""
+}
+
 func (x *ApplyStateRequest) SetShard(v int32) {
 	x.xxx_hidden_Shard = v
 }
@@ -5701,7 +5725,11 @@ func (x *ApplyStateRequest) SetSubscriber(v string) {
 
 func (x *ApplyStateRequest) SetGeneration(v uint64) {
 	x.xxx_hidden_Generation = v
-	protoimpl.X.SetPresent(&(x.XXX_presence[0]), 3, 4)
+	protoimpl.X.SetPresent(&(x.XXX_presence[0]), 3, 5)
+}
+
+func (x *ApplyStateRequest) SetSourceEpoch(v string) {
+	x.xxx_hidden_SourceEpoch = v
 }
 
 func (x *ApplyStateRequest) HasGeneration() bool {
@@ -5726,6 +5754,9 @@ type ApplyStateRequest_builder struct {
 	Subscriber string
 	// When set, require an unpaused subscriber at this generation.
 	Generation *uint64
+	// The epoch that the changes come from. When set, the call fails with
+	// FailedPrecondition after a restore.
+	SourceEpoch string
 }
 
 func (b0 ApplyStateRequest_builder) Build() *ApplyStateRequest {
@@ -5736,9 +5767,10 @@ func (b0 ApplyStateRequest_builder) Build() *ApplyStateRequest {
 	x.xxx_hidden_Changes = &b.Changes
 	x.xxx_hidden_Subscriber = b.Subscriber
 	if b.Generation != nil {
-		protoimpl.X.SetPresentNonAtomic(&(x.XXX_presence[0]), 3, 4)
+		protoimpl.X.SetPresentNonAtomic(&(x.XXX_presence[0]), 3, 5)
 		x.xxx_hidden_Generation = *b.Generation
 	}
+	x.xxx_hidden_SourceEpoch = b.SourceEpoch
 	return m0
 }
 
@@ -7002,7 +7034,7 @@ const file_urdr_v1_cluster_proto_rawDesc = "" +
 	"\x05limit\x18\x03 \x01(\rR\x05limit\"\\\n" +
 	"\x12ListParkedResponse\x122\n" +
 	"\astreams\x18\x01 \x03(\v2\x18.urdr.v1.DeliveryFailureR\astreams\x12\x12\n" +
-	"\x04next\x18\x02 \x01(\tR\x04next\"\x9a\x01\n" +
+	"\x04next\x18\x02 \x01(\tR\x04next\"\xbd\x01\n" +
 	"\x12SkipFailureRequest\x12\x1e\n" +
 	"\n" +
 	"subscriber\x18\x01 \x01(\tR\n" +
@@ -7011,7 +7043,8 @@ const file_urdr_v1_cluster_proto_rawDesc = "" +
 	"\x05actor\x18\x03 \x01(\tR\x05actor\x12#\n" +
 	"\n" +
 	"generation\x18\x04 \x01(\x04H\x00R\n" +
-	"generation\x88\x01\x01B\r\n" +
+	"generation\x88\x01\x01\x12!\n" +
+	"\fsource_epoch\x18\x1e \x01(\tR\vsourceEpochB\r\n" +
 	"\v_generation\"1\n" +
 	"\x13SkipFailureResponse\x12\x1a\n" +
 	"\bposition\x18\x01 \x01(\tR\bposition\"\xd3\x01\n" +
@@ -7142,7 +7175,7 @@ const file_urdr_v1_cluster_proto_rawDesc = "" +
 	"\x05limit\x18\x04 \x01(\rR\x05limit\x12\x16\n" +
 	"\x06poller\x18\x05 \x01(\tR\x06poller\"B\n" +
 	"\x11ScanStateResponse\x12-\n" +
-	"\aentries\x18\x01 \x03(\v2\x13.urdr.v1.StateEntryR\aentries\"\xad\x01\n" +
+	"\aentries\x18\x01 \x03(\v2\x13.urdr.v1.StateEntryR\aentries\"\xd0\x01\n" +
 	"\x11ApplyStateRequest\x12\x14\n" +
 	"\x05shard\x18\x01 \x01(\x05R\x05shard\x12.\n" +
 	"\achanges\x18\x02 \x03(\v2\x14.urdr.v1.StateChangeR\achanges\x12\x1e\n" +
@@ -7151,7 +7184,8 @@ const file_urdr_v1_cluster_proto_rawDesc = "" +
 	"subscriber\x12#\n" +
 	"\n" +
 	"generation\x18\x04 \x01(\x04H\x00R\n" +
-	"generation\x88\x01\x01B\r\n" +
+	"generation\x88\x01\x01\x12!\n" +
+	"\fsource_epoch\x18\x1e \x01(\tR\vsourceEpochB\r\n" +
 	"\v_generation\"\x14\n" +
 	"\x12ApplyStateResponse\"\x84\x01\n" +
 	"\x13CommitAtomicRequest\x12<\n" +

@@ -766,7 +766,7 @@ func TestSnapshotEveryPanicsOnInvalidStateVersion(t *testing.T) {
 					t.Fatalf("SnapshotEvery(10, %q) did not panic", bad)
 				}
 			}()
-			app := urdr.New(unavailableCluster{})
+			app := urdr.New(unavailableCluster{Cell: urdrtest.NewCluster()})
 			s := urdr.NewStream[tasks.Task, *task.TaskEvent](app, "task")
 			s.SnapshotEvery(10, bad)
 		}()
@@ -822,6 +822,7 @@ func (f *flakyReplayCluster) ReadReplay(_ context.Context, req *v1.ReadReplayReq
 
 func TestRemoteReplayRetriesTransientUnavailable(t *testing.T) {
 	stub := &flakyReplayCluster{
+		Cell: urdrtest.NewCluster(),
 		records: []*v1.ClusterRecord{
 			mustTaskRecord(t, "0:1", 1, "first"),
 			mustTaskRecord(t, "0:2", 2, "second"),

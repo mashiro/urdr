@@ -522,7 +522,7 @@ func (c *Command[S, C]) Send(ctx context.Context, cause Cause, cmd C) (res Resul
 	if err := outsideSteps(ctx, "Send"); err != nil {
 		return Result[S]{}, nil, err
 	}
-	ctx = withOrigin(ctx, rc.origin)
+	ctx = withOrigin(rc.work.in(ctx), rc.origin)
 	key := rc.nextKey()
 	if rc.effects == nil {
 		res, err = c.execute(ctx, cmd, key, true)
@@ -554,6 +554,7 @@ func (c *Command[S, C]) SendDelivery(ctx context.Context, d EventDelivery, effec
 		return Result[S]{}, nil, connect.NewError(connect.CodeInvalidArgument, "delivery send needs a delivery, command, and effect name of 1-200 characters")
 	}
 	pos, reactor, stream, version, origin := d.deliveryMeta()
+	ctx = d.deliveryWork().in(ctx)
 	if pos == "" {
 		return Result[S]{}, nil, connect.NewError(connect.CodeFailedPrecondition, "delivery send needs the triggering event's durable position")
 	}
@@ -630,7 +631,11 @@ func (c *Command[S, C]) ScheduleAt(ctx context.Context, id string, at time.Time,
 		Key: appKey(id), Command: c.name, Data: data, Due: at, TraceContext: traceparent(ctx), Origin: originFrom(ctx),
 	}
 
-	err = cellstate.Schedule(ctx, c.app.cell, sc)
+	state, err := c.app.stateIn(ctx)
+	if err != nil {
+		return err
+	}
+	err = c.app.stateError(ctx, state, cellstate.Schedule(ctx, state, sc))
 	if errors.Is(err, store.ErrScheduled) {
 		return connect.Errorf(connect.CodeAlreadyExists, "another command or time is scheduled under the id %q", id)
 	}
@@ -640,7 +645,11 @@ func (c *Command[S, C]) ScheduleAt(ctx context.Context, id string, at time.Time,
 // Unschedule cancels a command scheduled via ScheduleAt. It returns nil when
 // none is, also because it has run already.
 func (c *Command[S, C]) Unschedule(ctx context.Context, id string) error {
-	err := cellstate.Cancel(ctx, c.app.cell, store.Scheduled{Key: appKey(id)})
+	state, err := c.app.stateIn(ctx)
+	if err != nil {
+		return err
+	}
+	err = c.app.stateError(ctx, state, cellstate.Cancel(ctx, state, store.Scheduled{Key: appKey(id)}))
 	if errors.Is(err, store.ErrNotScheduled) {
 		return nil
 	}

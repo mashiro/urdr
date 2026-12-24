@@ -29,6 +29,7 @@ import (
 type App struct {
 	eventAppender
 	cell         Cell
+	source       string
 	engine       *engine.Engine
 	telemetry    telemetry
 	cacheLimit   int64
@@ -92,7 +93,7 @@ func WithMaxAttempts(n int) Option {
 
 // New binds handlers to cell. The caller owns the cell unless WithCloser is supplied.
 func New(cell Cell, opts ...Option) *App {
-	a := &App{cell: cell,
+	a := &App{cell: cell, source: cell.PositionInfo().GetSource(),
 		engine:       engine.New(),
 		streams:      map[string]protoreflect.OneofDescriptor{},
 		appenders:    map[string]eventAppend{},

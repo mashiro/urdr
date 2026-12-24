@@ -228,10 +228,13 @@ more if its own rules still hold.
 
 An App reads the state for a decision and sends the decision under one epoch.
 If the Cell was restored in between, the App never stores a decision that
-comes from the former events, even at the same stream version. It decides
-again from the restored events. A command with an expected version, and one
-that a handler or a schedule sent for a former event, fail with `Aborted`
-instead. A replayed outcome comes with the state of its own epoch.
+comes from the former events, even at the same stream version. The command
+fails with `Aborted`, and the App does not decide it again: an attempt whose
+answer got lost may have succeeded before the restore. A command that a handler
+or a schedule sends for a former event fails in the same way, and so does the
+state that it writes: timers and steps. The epoch of that event travels in the
+context of the handler and in the `Reaction` or `Delivery`. A replayed outcome
+comes with the state of its own epoch.
 
 A stream type that no App has declared is not in the contract. The Cell stores
 its events as before.
