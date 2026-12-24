@@ -16,6 +16,7 @@ import (
 	"github.com/mashiro/urdr"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/cellstate"
+	"github.com/mashiro/urdr/internal/commandtoken"
 	"github.com/mashiro/urdr/internal/testutil/fdbtest"
 	"github.com/mashiro/urdr/store/foundationdb"
 	"github.com/mashiro/urdr/store/postgres"
@@ -67,6 +68,7 @@ type comparedCell struct {
 	names     map[string]string // by position
 	positions map[string]string // by name
 	order     []string          // names, in the same order on both Cells
+	tokens    []string          // in the order they were first returned
 	grants    []heldGrant
 }
 
@@ -90,11 +92,21 @@ func (c *comparedCell) records(records []*v.ClusterRecord) string {
 }
 
 func (c *comparedCell) token(token string) string {
-	var out []string
-	for position := range strings.SplitSeq(token, ",") {
-		out = append(out, c.names[position])
+	if token == "" {
+		return "no token"
 	}
-	return strings.Join(out, ",")
+	if !slices.Contains(c.tokens, token) {
+		c.tokens = append(c.tokens, token)
+	}
+	parsed, err := commandtoken.Parse(token)
+	if err != nil {
+		return err.Error()
+	}
+	var out []string
+	for _, r := range parsed.Ranges {
+		out = append(out, fmt.Sprintf("%s@%d-%d at %s", r.Stream.ID, r.First, r.Last, c.names[r.Position]))
+	}
+	return fmt.Sprint(out)
 }
 
 func resultCode(err error) string {
@@ -436,8 +448,16 @@ func (c *comparedCell) contents(ctx context.Context) string {
 		e, err := c.ReadEvent(ctx, v.ReadEventRequest_builder{Position: c.positions[name]}.Build())
 		fmt.Fprint(&b, name, " ", resultCode(err), e.GetRecord().GetVersion(), " passed")
 		for _, subscriber := range randomSubscribers {
-			p, err := c.Passed(ctx, v.PassedRequest_builder{Subscriber: subscriber, Token: c.positions[name]}.Build())
+			p, err := c.PassedEvent(ctx, v.PassedEventRequest_builder{Subscriber: subscriber, Position: c.positions[name]}.Build())
 			fmt.Fprint(&b, " ", resultCode(err), p.GetPassed())
+		}
+		fmt.Fprintln(&b)
+	}
+	for _, token := range c.tokens {
+		fmt.Fprint(&b, c.token(token), " passed")
+		for _, subscriber := range randomSubscribers {
+			p, err := c.Passed(ctx, v.PassedRequest_builder{Subscriber: subscriber, Token: token}.Build())
+			fmt.Fprint(&b, " ", resultCode(err), p.GetStatus())
 		}
 		fmt.Fprintln(&b)
 	}
@@ -469,7 +489,7 @@ func (c *comparedCell) contents(ctx context.Context) string {
 	}
 	latest, err := c.ReadLatest(ctx, v.ReadLatestRequest_builder{Limit: 5}.Build())
 	fmt.Fprintln(&b, "\nlatest", resultCode(err), len(latest.GetRecords()))
-	for _, prefix := range []string{"failing/", "step/"} {
+	for _, prefix := range []string{"failing/", "inherited/", "step/"} {
 		state, err := c.ScanState(ctx, v.ScanStateRequest_builder{Prefix: prefix, Limit: 1000}.Build())
 		fmt.Fprintln(&b, prefix, resultCode(err), len(state.GetEntries()))
 	}

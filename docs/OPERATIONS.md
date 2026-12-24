@@ -98,8 +98,8 @@ not implement database failover or weaken PostgreSQL durability settings.
 ### Cart example during worker downtime
 
 `GetTotals` reads current cart state. `GetSkuTotals` may lag. With an
-`after` token it waits for the observer to catch up or the request to end.
-The example restores its private index from history before serving.
+`after` token it waits until the observer handled the command or the request
+ends. The example restores its private index from history before serving.
 
 ## 2. Outages and decisions
 
@@ -231,9 +231,9 @@ to inspect the entire log.
 
 Upgrade every HTTP Cell server and process with direct database access
 before registering Views or Actions. Older workers may ignore contract
-checks. Use a fresh FoundationDB domain and source for layout 20. On
-PostgreSQL, opening the Cell adds the contract column and processing ID
-table. Existing reactor names cannot be reused for fixed groups.
+checks. Use a fresh FoundationDB domain and source for layout 21. On
+PostgreSQL, start with a new database. Existing reactor names cannot be
+reused for fixed groups.
 
 Run `App.Migrate` to check the deployment. Each group registers atomically.
 If one fails, earlier registrations remain. A different contract or a
@@ -338,10 +338,10 @@ still delete events after checking only the calling App's reactors.
 
 `FailedPrecondition` lists up to five unread subscribers in name order
 after exclusions and counts any others. Resume paused subscribers and
-let them catch up. For a reactor, use `Await` on the last event's token
-before retrying. Even a reactor that handles other event types must
-advance through that position. An outstanding delivery needs an
-acknowledgement.
+let them catch up. For a reactor, use `Await` with the token of the last
+command on the stream before retrying. Even a reactor that handles other
+event types must advance through its events. An outstanding delivery needs
+an acknowledgement.
 
 For a retired subscriber or an urgent erasure, decide which subscribers
 may permanently miss the unread events. Pass only those names, for example
@@ -441,7 +441,7 @@ ahead of its data.
 
 | Table | What it keeps |
 | --- | --- |
-| `urdr_meta` | Database configuration including source ID, shard count and schema version |
+| `urdr_meta` | Database configuration including source ID, epoch, the key that signs command tokens, shard count and schema version |
 | `urdr_shards` | Per-shard latest `seq` (`0..N-1`) |
 | `urdr_streams` | Per-stream latest version and update time |
 | `urdr_events` | All events, indexed by `(shard, stream_type, stream_id, version)` and `(shard, seq)` |

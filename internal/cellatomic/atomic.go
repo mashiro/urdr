@@ -3,7 +3,6 @@ package cellatomic
 
 import (
 	"bytes"
-	"context"
 	"math"
 	"slices"
 	"strconv"
@@ -132,40 +131,6 @@ func Single(out *v.CommitDecisionResponse) *v.CommitAtomicResponse {
 		return nil
 	}
 	return v.CommitAtomicResponse_builder{Versions: []uint64{out.GetVersion()}, Replayed: out.GetReplayed(), Token: out.GetToken(), Rejection: out.GetRejection()}.Build()
-}
-
-// Join returns the last position written to each stream. Both are needed even
-// on one shard, where a subscriber can park one stream and go on with the other.
-// A comma cannot occur inside a base64url scoped position.
-func Join(first, second string) string {
-	if second == "" {
-		return first
-	}
-	if first == "" {
-		return second
-	}
-	return first + "," + second
-}
-
-// Passed validates both positions even if the first one has not been acknowledged.
-// Checkpoints never move backwards, so separate checks can only delay a wait.
-func Passed(ctx context.Context, r *v.PassedRequest, check func(context.Context, *v.PassedRequest) (*v.PassedResponse, error)) (*v.PassedResponse, error) {
-	a, b, pair := strings.Cut(r.GetToken(), ",")
-	if !pair {
-		return check(ctx, r)
-	}
-	if a == "" || b == "" || strings.Contains(b, ",") {
-		return nil, invalid()
-	}
-	passed := true
-	for _, pos := range []string{a, b} {
-		p, err := check(ctx, v.PassedRequest_builder{Subscriber: r.GetSubscriber(), Token: pos}.Build())
-		if err != nil {
-			return nil, err
-		}
-		passed = passed && p.GetPassed()
-	}
-	return v.PassedResponse_builder{Passed: passed}.Build(), nil
 }
 
 // CheckDelete validates the stream and subscriber names.

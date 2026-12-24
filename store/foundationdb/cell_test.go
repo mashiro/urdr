@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/testutil/fdbtest"
+	"github.com/mashiro/urdr/internal/testutil/tokens"
 	"github.com/mashiro/urdr/store"
 	"github.com/mashiro/urdr/store/foundationdb/internal/history"
 	"google.golang.org/protobuf/proto"
@@ -101,8 +102,8 @@ func TestPacket(t *testing.T) {
 	if errs[0] != nil || errs[1] != nil {
 		t.Fatal(errs)
 	}
-	sa, ea := g.stamp(g.shard(store.StreamRef{Type: "cart", ID: "a"}), out[0].GetToken())
-	sb, eb := g.stamp(g.shard(store.StreamRef{Type: "cart", ID: "b"}), out[1].GetToken())
+	sa, ea := g.stamp(g.shard(store.StreamRef{Type: "cart", ID: "a"}), tokens.End(t, out[0].GetToken()))
+	sb, eb := g.stamp(g.shard(store.StreamRef{Type: "cart", ID: "b"}), tokens.End(t, out[1].GetToken()))
 	if ea != nil || eb != nil || sa.TransactionVersion != sb.TransactionVersion || sa.UserVersion != 1 || sb.UserVersion != 4 {
 		t.Fatal(sa, sb, ea, eb)
 	}
@@ -169,13 +170,14 @@ func TestRecovery(t *testing.T) {
 	if e = r.Save(ctx, p.GetRecords()); e != nil {
 		t.Fatal(e)
 	}
-	passed := func(want bool) {
+	passed := func(want v.PassedResponse_Status) {
+		t.Helper()
 		got, e := g.Passed(ctx, v.PassedRequest_builder{Subscriber: "copy", Token: first.GetToken()}.Build())
-		if e != nil || got.GetPassed() != want {
+		if e != nil || got.GetStatus() != want {
 			t.Fatal(got, e)
 		}
 	}
-	passed(false)
+	passed(v.PassedResponse_STATUS_WAITING)
 	clk.Add(lease + 2*skew)
 	g = reopen()
 	q, e := pullGrant(ctx, g, reader)
@@ -196,12 +198,12 @@ func TestRecovery(t *testing.T) {
 	if _, e = g.copyAndAdvance(ctx, "copy", bad); e == nil {
 		t.Fatal("copy conflict accepted")
 	}
-	passed(false)
+	passed(v.PassedResponse_STATUS_WAITING)
 	next, e := g.copyAndAdvance(ctx, "copy", q)
 	if e != nil || len(next.GetRecords()) != 1 || next.GetRecords()[0].GetVersion() != 257 {
 		t.Fatal(next, e)
 	}
-	passed(true)
+	passed(v.PassedResponse_STATUS_PASSED)
 	if _, e = g.copyAndAdvance(ctx, "copy", next); e != nil {
 		t.Fatal(e)
 	}
@@ -210,7 +212,7 @@ func TestRecovery(t *testing.T) {
 	}
 
 	page, e := g.ReadHistory(ctx, v.ReadHistoryRequest_builder{StreamType: "cart", StreamId: "cart", AfterVersion: 255}.Build())
-	if e != nil || len(page.GetRecords()) != 2 || page.GetRecords()[0].GetPosition() != first.GetToken() {
+	if e != nil || len(page.GetRecords()) != 2 || page.GetRecords()[0].GetPosition() != tokens.End(t, first.GetToken()) {
 		t.Fatal(page, e)
 	}
 }
@@ -316,7 +318,7 @@ func TestConcurrentReplay(t *testing.T) {
 		}
 	}
 	page, e := c.ReadHistory(t.Context(), v.ReadHistoryRequest_builder{StreamType: "cart", StreamId: "shared"}.Build())
-	if e != nil || len(page.GetRecords()) != 18 || page.GetRecords()[0].GetPosition() != token {
+	if e != nil || len(page.GetRecords()) != 18 || page.GetRecords()[0].GetPosition() != tokens.End(t, token) {
 		t.Fatal(e, page)
 	}
 	for i, r := range page.GetRecords() {
@@ -393,7 +395,7 @@ func TestAuditRenewal(t *testing.T) {
 		t.Fatal(err)
 	}
 	req := v.PassedRequest_builder{Subscriber: "reader", Token: out.GetToken()}.Build()
-	if passed, err := c.Passed(ctx, req); err != nil || passed.GetPassed() {
+	if passed, err := c.Passed(ctx, req); err != nil || passed.GetStatus() != v.PassedResponse_STATUS_WAITING {
 		t.Fatal(passed, err)
 	}
 	clk.Add(auditLifetime + time.Second)
@@ -405,7 +407,7 @@ func TestAuditRenewal(t *testing.T) {
 		t.Fatal(err)
 	}
 	clk.Add(auditLifetime + time.Second)
-	if passed, err := c.Passed(ctx, req); err != nil || !passed.GetPassed() {
+	if passed, err := c.Passed(ctx, req); err != nil || passed.GetStatus() != v.PassedResponse_STATUS_PASSED {
 		t.Fatal(passed, err)
 	}
 }
@@ -428,8 +430,8 @@ func TestTypedPacket(t *testing.T) {
 	if errs[0] != nil || errs[1] != nil {
 		t.Fatal(errs)
 	}
-	sa, ea := g.stamp(0, out[0].GetToken())
-	sb, eb := g.stamp(0, out[1].GetToken())
+	sa, ea := g.stamp(0, tokens.End(t, out[0].GetToken()))
+	sb, eb := g.stamp(0, tokens.End(t, out[1].GetToken()))
 	if ea != nil || eb != nil || sa.TransactionVersion != sb.TransactionVersion || sa.UserVersion != 1 || sb.UserVersion != 4 {
 		t.Fatal(sa, sb, ea, eb)
 	}
@@ -470,7 +472,7 @@ func TestTypedPacket(t *testing.T) {
 			}
 		}
 		got, e := g.Passed(ctx, v.PassedRequest_builder{Subscriber: "reader", Token: out[i].GetToken()}.Build())
-		if e != nil || !got.GetPassed() {
+		if e != nil || got.GetStatus() != v.PassedResponse_STATUS_PASSED {
 			t.Fatal(got, e)
 		}
 	}
@@ -528,7 +530,7 @@ func TestShardBoundary(t *testing.T) {
 		if e != nil {
 			t.Fatal(e)
 		}
-		if _, e = g.stamp(j, out.GetToken()); e != nil {
+		if _, e = g.stamp(j, tokens.End(t, out.GetToken())); e != nil {
 			t.Fatal(j, e)
 		}
 	}
@@ -699,7 +701,7 @@ func TestAuditIncrementalMonotonicAndHalt(t *testing.T) {
 
 	// Corrupting the shard log itself triggers cell-wide audit halt and blocks Check and CommitDecision.
 	if _, err := g.db.Transact(func(tx fdb.Transaction) (any, error) {
-		s, e := g.stamp(j, lastTok)
+		s, e := g.stamp(j, tokens.End(t, lastTok))
 		if e != nil {
 			return nil, e
 		}
@@ -1077,7 +1079,7 @@ func TestOperatorReadsDuringAuditHalt(t *testing.T) {
 	if err != nil || len(page.GetPage().GetRecords()) != 1 {
 		t.Fatal(page, err)
 	}
-	if _, err = g.ReadEvent(ctx, v.ReadEventRequest_builder{Position: out.GetToken()}.Build()); err != nil {
+	if _, err = g.ReadEvent(ctx, v.ReadEventRequest_builder{Position: tokens.End(t, out.GetToken())}.Build()); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = g.ListStreams(ctx, v.Inspection_ListStreamsRequest_builder{StreamType: "cart"}.Build()); err != nil {

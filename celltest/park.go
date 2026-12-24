@@ -14,6 +14,7 @@ import (
 
 	"github.com/mashiro/urdr"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/internal/testutil/tokens"
 	"github.com/mashiro/urdr/store"
 )
 
@@ -24,7 +25,8 @@ type parker struct {
 	sub     string
 	streams []string
 	heads   map[string]uint64
-	tokens  map[string][]string
+	// By stream and then version, the token and the position of each event.
+	tokens, at map[string][]string
 }
 
 func newParker(t *testing.T, c urdr.Cell, sub string, streams int) *parker {
@@ -32,7 +34,7 @@ func newParker(t *testing.T, c urdr.Cell, sub string, streams int) *parker {
 	if err := c.Migrate(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	p := &parker{Cell: c, t: t, sub: sub, heads: map[string]uint64{}, tokens: map[string][]string{}}
+	p := &parker{Cell: c, t: t, sub: sub, heads: map[string]uint64{}, tokens: map[string][]string{}, at: map[string][]string{}}
 	for i := 0; len(p.streams) < streams; i++ {
 		id := fmt.Sprint(sub, "/", i)
 		if store.Shard(store.StreamRef{Type: "cart", ID: id}, c.Shards()) == 0 {
@@ -58,6 +60,7 @@ func (p *parker) add(id string, events int) {
 			p.t.Fatal(err)
 		}
 		p.tokens[id] = append(p.tokens[id], out.GetToken())
+		p.at[id] = append(p.at[id], tokens.End(p.t, out.GetToken()))
 	}
 }
 
@@ -114,7 +117,7 @@ func (p *parker) acked(d *v.PullDeliveryResponse, r v.AckRequest_builder) {
 }
 
 func (p *parker) fails(id string, version int) *v.ParkedEvent {
-	return v.ParkedEvent_builder{Position: p.tokens[id][version-1], Error: "broken"}.Build()
+	return v.ParkedEvent_builder{Position: p.at[id][version-1], Error: "broken"}.Build()
 }
 
 func (p *parker) passed(id string, version int) bool {
@@ -123,7 +126,11 @@ func (p *parker) passed(id string, version int) bool {
 	if err != nil {
 		p.t.Fatal(err)
 	}
-	return res.GetPassed()
+	event, err := p.PassedEvent(p.t.Context(), v.PassedEventRequest_builder{Subscriber: p.sub, Position: p.at[id][version-1]}.Build())
+	if err != nil {
+		p.t.Fatal(err)
+	}
+	return res.GetStatus() == passed && event.GetPassed()
 }
 
 // progress expects the parked streams, and the events behind of the shard.
@@ -189,7 +196,7 @@ func checkPark(t *testing.T, c urdr.Cell) {
 	if d.GetParkRoom() != 1 {
 		t.Fatal("room", d.GetParkRoom())
 	}
-	if err := p.ack(d, v.AckRequest_builder{ThroughPosition: p.tokens[a][1], Park: []*v.ParkedEvent{p.fails(b, 1)}}); connect.CodeOf(err) != connect.CodeInvalidArgument {
+	if err := p.ack(d, v.AckRequest_builder{ThroughPosition: p.at[a][1], Park: []*v.ParkedEvent{p.fails(b, 1)}}); connect.CodeOf(err) != connect.CodeInvalidArgument {
 		t.Fatal("parked an event beyond the acknowledged part:", err)
 	}
 	// Stream a waits from its second event, without a retry until the resume
@@ -213,7 +220,7 @@ func checkPark(t *testing.T, c urdr.Cell) {
 	p.acked(d, v.AckRequest_builder{Blocked: p.fails(b, 2)})
 	p.progress(1, 4)
 	d = p.granted(1, "b2")
-	if f := d.GetFailure(); f.GetPosition() != p.tokens[b][1] || f.GetStreamType() != "cart" || f.GetStreamId() != b || f.GetVersion() != 2 || f.GetFailures() != 1 || f.GetError() != "broken" {
+	if f := d.GetFailure(); f.GetPosition() != p.at[b][1] || f.GetStreamType() != "cart" || f.GetStreamId() != b || f.GetVersion() != 2 || f.GetFailures() != 1 || f.GetError() != "broken" {
 		t.Fatal(f)
 	}
 	if f := p.failure(t.Context(), true); !proto.Equal(f, d.GetFailure()) {
@@ -244,7 +251,7 @@ func checkPark(t *testing.T, c urdr.Cell) {
 	}
 	d = p.granted(1, "a3 a4")
 	f := d.GetFailure()
-	if f.GetPosition() != p.tokens[a][2] || f.GetFailures() != 1 || f.GetRetryMicros() < f.GetUpdatedMicros() {
+	if f.GetPosition() != p.at[a][2] || f.GetFailures() != 1 || f.GetRetryMicros() < f.GetUpdatedMicros() {
 		t.Fatal(f)
 	}
 	if got := p.failure(t.Context(), true); got != nil {
@@ -267,7 +274,7 @@ func checkPark(t *testing.T, c urdr.Cell) {
 	other := *p
 	other.sub = "copy"
 	d = other.granted(1, "a3 a4")
-	other.acked(d, v.AckRequest_builder{ThroughPosition: p.tokens[a][2]})
+	other.acked(d, v.AckRequest_builder{ThroughPosition: p.at[a][2]})
 	other.acked(other.granted(1, "a4"), v.AckRequest_builder{})
 	other.progress(0, 0)
 
@@ -306,7 +313,7 @@ func checkPark(t *testing.T, c urdr.Cell) {
 	p.acked(d, v.AckRequest_builder{Park: []*v.ParkedEvent{p.fails(a, 3)}, MaxRetries: new(uint32(0))})
 
 	// Skipping the failed event goes on after it, also when a retry is out.
-	if pos, err := p.skip(t.Context(), ""); err != nil || pos != p.tokens[a][2] {
+	if pos, err := p.skip(t.Context(), ""); err != nil || pos != p.at[a][2] {
 		t.Fatal(pos, err)
 	}
 	if f := p.failure(t.Context(), false); f != nil {
@@ -321,7 +328,7 @@ func checkPark(t *testing.T, c urdr.Cell) {
 	}
 	p.acked(d, v.AckRequest_builder{Park: []*v.ParkedEvent{p.fails(a, 4)}})
 	d = p.granted(1, "a4")
-	if _, err := p.skip(t.Context(), p.tokens[a][3]); err != nil {
+	if _, err := p.skip(t.Context(), p.at[a][3]); err != nil {
 		t.Fatal(err)
 	}
 	p.acked(d, v.AckRequest_builder{Park: []*v.ParkedEvent{p.fails(a, 4)}, MaxRetries: new(uint32(0))})
@@ -362,7 +369,7 @@ func checkParkDeleted(t *testing.T, c urdr.Cell) {
 		p.add(id, 1)
 	}
 	// Stream b has no retries, so that a is the one due.
-	p.acked(p.granted(2, "b1 a1 c1"), v.AckRequest_builder{ThroughPosition: p.tokens[b][0], Park: []*v.ParkedEvent{p.fails(b, 1)}, MaxRetries: new(uint32(0))})
+	p.acked(p.granted(2, "b1 a1 c1"), v.AckRequest_builder{ThroughPosition: p.at[b][0], Park: []*v.ParkedEvent{p.fails(b, 1)}, MaxRetries: new(uint32(0))})
 	p.acked(p.granted(2, "a1 c1"), v.AckRequest_builder{Park: []*v.ParkedEvent{p.fails(a, 1)}})
 	if err := remove(a); connect.CodeOf(err) != connect.CodeFailedPrecondition {
 		t.Fatal("deleted a held event:", err)
@@ -619,19 +626,12 @@ func checkParkedPair(t *testing.T, c urdr.Cell) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	passed := func(want bool) {
-		t.Helper()
-		res, err := p.Passed(t.Context(), v.PassedRequest_builder{Subscriber: p.sub, Token: out.GetToken()}.Build())
-		if err != nil || res.GetPassed() != want {
-			t.Fatalf("passed = %v, %v; want %v", res.GetPassed(), err, want)
-		}
-	}
 	d := p.granted(16, "a1 b1")
 	failed := v.ParkedEvent_builder{Position: d.GetGrant().GetRecords()[0].GetPosition(), Error: "broken"}.Build()
 	p.acked(d, v.AckRequest_builder{Park: []*v.ParkedEvent{failed}})
-	passed(false)
+	wantPassed(t, p, p.sub, out.GetToken(), waiting)
 	p.acked(p.granted(16, "a1"), v.AckRequest_builder{})
-	passed(true)
+	wantPassed(t, p, p.sub, out.GetToken(), passed)
 }
 
 // checkParkSkipped skips an event while a grant still holds it.
@@ -653,7 +653,7 @@ func checkParkSkipped(t *testing.T, c urdr.Cell) {
 	p.add(a, 2)
 	p.acked(p.granted(0, "a1 a2"), v.AckRequest_builder{Blocked: p.fails(a, 1)})
 	d := p.granted(1, "a1 a2")
-	skip(p.tokens[a][0])
+	skip(p.at[a][0])
 	once.Park = []*v.ParkedEvent{p.fails(a, 1)}
 	p.acked(d, once)
 	d = p.granted(1, "a1 a2")
@@ -673,7 +673,7 @@ func checkParkSkippedAfterResume(t *testing.T, c urdr.Cell) {
 	p.pause(true)
 	p.pause(false)
 	pos := p.listed(p.sub)[0].GetPosition()
-	if _, err := p.skip(t.Context(), pos); err != nil || pos != p.tokens[a][0] {
+	if _, err := p.skip(t.Context(), pos); err != nil || pos != p.at[a][0] {
 		t.Fatal(pos, err)
 	}
 	d := p.granted(1, "a1 a2")
@@ -713,16 +713,16 @@ func checkBlockedStays(t *testing.T, c urdr.Cell) {
 	p.acked(p.granted(1, "b1"), v.AckRequest_builder{Blocked: p.fails(b, 1)})
 	failed := p.listed(p.sub)[0].GetUpdatedMicros()
 	// Stream a catches up before the shard's next turn.
-	if _, err := p.skip(t.Context(), p.tokens[a][0]); err != nil {
+	if _, err := p.skip(t.Context(), p.at[a][0]); err != nil {
 		t.Fatal(err)
 	}
 	if got := p.listed(p.sub); len(got) != 1 || got[0].GetPosition() != "" || got[0].GetRetryMicros() > failed {
 		t.Fatalf("a skipped event waits for the operator's clock: %+v", got)
 	}
 	p.acked(p.granted(1, "a1"), v.AckRequest_builder{})
-	p.acked(p.granted(1, "a2 b1"), v.AckRequest_builder{ThroughPosition: p.tokens[a][1]})
+	p.acked(p.granted(1, "a2 b1"), v.AckRequest_builder{ThroughPosition: p.at[a][1]})
 	d := p.granted(1, "b1")
-	if f := d.GetFailure(); f.GetPosition() != p.tokens[b][0] || f.GetFailures() != 1 {
+	if f := d.GetFailure(); f.GetPosition() != p.at[b][0] || f.GetFailures() != 1 {
 		t.Fatalf("failure = %v", f)
 	}
 	p.acked(d, v.AckRequest_builder{})

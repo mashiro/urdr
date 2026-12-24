@@ -8,6 +8,7 @@ import (
 	"github.com/mashiro/urdr"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/cellstate"
+	"github.com/mashiro/urdr/internal/testutil/tokens"
 )
 
 // grantControl exercises both serialization orders. A grant won before a
@@ -18,7 +19,7 @@ func grantControl(t *testing.T, c urdr.Cell) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pos := out.GetToken()
+	pos := tokens.End(t, out.GetToken())
 	j, err := c.ShardOf(pos)
 	if err != nil {
 		t.Fatal(err)

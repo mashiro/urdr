@@ -23,11 +23,11 @@ func TestCommandTokensAreBoundToTheirDatabase(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sourceA, _, err := store.PositionSource(first.Token)
+	sourceA, _, err := store.PositionSource(endOf(t, first.Token))
 	if err != nil {
 		t.Fatal(err)
 	}
-	sourceB, _, err := store.PositionSource(second.Token)
+	sourceB, _, err := store.PositionSource(endOf(t, second.Token))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -73,6 +73,6 @@ func TestSubscriptionsAndAdminRejectOtherDatabasePositions(t *testing.T) {
 		_, err = other.Receive()
 	}
 	wantCode(t, err, connect.CodeInvalidArgument)
-	_, err = adminClient(t, b).GetEvent(ctx, urdrv1.GetEventRequest_builder{Position: first.Token}.Build())
+	_, err = adminClient(t, b).GetEvent(ctx, urdrv1.GetEventRequest_builder{Position: endOf(t, first.Token)}.Build())
 	wantCode(t, err, connect.CodeInvalidArgument)
 }

@@ -13,6 +13,7 @@ import (
 	"connectrpc.com/connect/v2"
 	"github.com/mashiro/urdr"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/internal/testutil/tokens"
 	"github.com/mashiro/urdr/store"
 )
 
@@ -53,6 +54,12 @@ func Run(t *testing.T, open func(*testing.T) urdr.Cell) {
 	t.Run("atomic-claims", func(t *testing.T) { cellClaims(t, open(t)) })
 	t.Run("atomic", func(t *testing.T) { cellAtomic(t, open(t)) })
 	t.Run("pair-limits", func(t *testing.T) { checkPairLimits(t, open(t)) })
+	t.Run("token-ranges", func(t *testing.T) { checkTokenRanges(t, open(t)) })
+	t.Run("token-forged", func(t *testing.T) { checkTokenForged(t, open(t), open(t)) })
+	t.Run("token-start", func(t *testing.T) { checkTokenStart(t, open(t)) })
+	t.Run("token-parked", func(t *testing.T) { checkTokenParked(t, open(t)) })
+	t.Run("token-inherited", func(t *testing.T) { checkTokenInherited(t, open(t)) })
+	t.Run("token-deleted", func(t *testing.T) { checkTokenDeleted(t, open(t)) })
 	t.Run("wide", func(t *testing.T) { CheckWidePages(t, open(t)) })
 }
 
@@ -100,15 +107,15 @@ func checkBasic(t *testing.T, c urdr.Cell) {
 		t.Fatal("version beyond head", err)
 	}
 	p, q := h.GetRecords()[0].GetPosition(), h.GetRecords()[1].GetPosition()
-	if q != out.GetToken() {
-		t.Fatal("token is not the last position")
+	if end := tokens.End(t, out.GetToken()); q != end {
+		t.Fatalf("the token ends at %q, want the last event at %q", end, q)
 	}
 	checkPositions(t, c, p, q)
 	page, err := c.ReadStreamPage(ctx, v.ReadStreamPageRequest_builder{StreamType: "cart", StreamId: "a", Limit: 1}.Build())
 	if err != nil || !page.GetMore() || len(page.GetRecords()) != 1 || page.GetRecords()[0].GetPosition() != p {
 		t.Fatal(page, err)
 	}
-	checkDelivery(t, c, q)
+	checkDelivery(t, c, out.GetToken())
 	cuts, err := c.CaptureReplay(ctx, v.CaptureReplayRequest_builder{StreamType: "cart"}.Build())
 	if err != nil {
 		t.Fatal(err)
@@ -131,7 +138,7 @@ func checkBasic(t *testing.T, c urdr.Cell) {
 	}
 	checkInspection(t, c, p, q)
 	checkState(t, c)
-	checkSubscribers(t, c, q)
+	checkSubscribers(t, c, out.GetToken())
 }
 
 func checkPositions(t *testing.T, c urdr.Cell, p, q string) {
@@ -169,18 +176,15 @@ func checkDelivery(t *testing.T, c urdr.Cell, token string) {
 	t.Helper()
 	ctx := t.Context()
 	const sub = "audit"
-	check := func(passed bool, behind uint64) {
+	check := func(want v.PassedResponse_Status, behind uint64) {
 		t.Helper()
-		got, err := c.Passed(ctx, v.PassedRequest_builder{Subscriber: sub, Token: token}.Build())
-		if err != nil || got.GetPassed() != passed {
-			t.Fatal(got, err)
-		}
+		wantPassed(t, c, sub, token, want)
 		ps, err := c.SubscriberProgress(ctx, []string{sub})
 		if err != nil || len(ps) != 1 || ps[0].Name != sub || ps[0].Source == "" || ps[0].TotalEvents != 2 || ps[0].Behind != behind {
 			t.Fatal(ps, err)
 		}
 	}
-	check(false, 2)
+	check(waiting, 2)
 	grant, err := pullGrant(ctx, c, sub)
 	if err != nil || len(grant.GetRecords()) != 2 || grant.GetGrantId() == "" {
 		t.Fatal(grant, err)
@@ -192,7 +196,7 @@ func checkDelivery(t *testing.T, c urdr.Cell, token string) {
 	if _, err = c.Ack(ctx, v.AckRequest_builder{Subscriber: sub, GrantId: renewed.GetGrantId()}.Build()); err != nil {
 		t.Fatal(err)
 	}
-	check(true, 0)
+	check(passed, 0)
 }
 
 func checkSubscribers(t *testing.T, c urdr.Cell, token string) {
@@ -206,10 +210,7 @@ func checkSubscribers(t *testing.T, c urdr.Cell, token string) {
 	}
 	start("new", true)
 	start("new", false)
-	passed, err := c.Passed(ctx, v.PassedRequest_builder{Subscriber: "new", Token: token}.Build())
-	if err != nil || !passed.GetPassed() {
-		t.Fatal(passed, err)
-	}
+	wantPassed(t, c, "new", token, outOfRange)
 	const sub = "race"
 	start(sub, false)
 	start(sub, true)

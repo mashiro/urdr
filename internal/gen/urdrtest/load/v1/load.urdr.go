@@ -24,7 +24,7 @@ func NewLoadServiceCreateCartCommandWith[S urdr.State[S, E], E proto.Message, I 
 }
 
 // RespondLoadServiceCreateCart makes the command the CreateCart RPC, answering with the stream's version
-// and id, and the consistency token.
+// and id, and the command token.
 func RespondLoadServiceCreateCart[S any](urdrCommand *urdr.Command[S, *CreateCartRequest]) urdr.Handler[*CreateCartRequest, *CreateCartResponse] {
 	return urdr.Respond(urdrCommand, func(urdrResult urdr.Result[S]) *CreateCartResponse {
 		urdrResponse := new(CreateCartResponse)
@@ -55,7 +55,7 @@ func NewLoadServiceAddItemCommandWith[S urdr.State[S, E], E proto.Message, I any
 }
 
 // RespondLoadServiceAddItem makes the command the AddItem RPC, answering with the stream's version
-// and the consistency token.
+// and the command token.
 func RespondLoadServiceAddItem[S any](urdrCommand *urdr.Command[S, *AddItemRequest]) urdr.Handler[*AddItemRequest, *AddItemResponse] {
 	return urdr.Respond(urdrCommand, func(urdrResult urdr.Result[S]) *AddItemResponse {
 		urdrResponse := new(AddItemResponse)
@@ -104,7 +104,7 @@ func NewLoadServiceGetCartQuery[S urdr.State[S, E], E proto.Message](urdrStream 
 }
 
 // NewLoadServiceGetSkuTotalsQuery answers GetSkuTotals after the group or reactor
-// has reached the consistency token in its after (urdr.AwaitQuery).
+// has reached the command token in its after (urdr.AwaitQuery).
 func NewLoadServiceGetSkuTotalsQuery(urdrAwaiter urdr.Awaiter, urdrQuery urdr.Handler[*GetSkuTotalsRequest, *GetSkuTotalsResponse]) urdr.Handler[*GetSkuTotalsRequest, *GetSkuTotalsResponse] {
 	return urdr.AwaitQuery(urdrAwaiter, (*GetSkuTotalsRequest).GetAfter, urdrQuery)
 }

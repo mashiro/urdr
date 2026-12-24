@@ -526,11 +526,13 @@ func (r *Reactor) Err() error {
 	return errors.Join(errs...)
 }
 
-// Await waits until the reactor has handled every event named in token: its
-// reaction returned, or the event was skipped or given up on. While a
-// reaction keeps failing or the reactor is paused, Await waits until ctx
-// ends. A handler that answers after a step of a process awaits the reactor
-// with the token of its command; what the reaction did is then there to read.
+// Await waits until the reactor has handled every event of the command that
+// returned token: its reaction returned, or the event was skipped or given up
+// on. While a reaction keeps failing or the reactor is paused, Await waits
+// until ctx ends. A command from before the reactor started is OutOfRange,
+// because the reactor never gets its events. A handler that answers after a
+// step of a process awaits the reactor with the token of its command; what the
+// reaction did is then there to read.
 func (r *Reactor) Await(ctx context.Context, token string) error {
 	return awaitFollower(ctx, r.app, r.name, token)
 }
@@ -621,7 +623,7 @@ func (r *Reactor) withdrawErrs(ctx context.Context) {
 		return
 	}
 	for k, e := range due {
-		res, err := r.app.cell.Passed(ctx, v.PassedRequest_builder{Subscriber: r.name, Token: e.position}.Build())
+		res, err := r.app.cell.PassedEvent(ctx, v.PassedEventRequest_builder{Subscriber: r.name, Position: e.position}.Build())
 		if err != nil || !res.GetPassed() {
 			continue
 		}

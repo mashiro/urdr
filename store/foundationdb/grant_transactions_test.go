@@ -12,6 +12,7 @@ import (
 	load "github.com/mashiro/urdr/internal/gen/urdrtest/load/v1"
 	"github.com/mashiro/urdr/internal/testutil/fdbtest"
 	"github.com/mashiro/urdr/internal/testutil/loadcart"
+	"github.com/mashiro/urdr/internal/testutil/tokens"
 	"github.com/mashiro/urdr/urdrtest"
 )
 
@@ -70,7 +71,7 @@ func TestGrantTransactionCount(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				return out.Token
+				return tokens.End(t, out.Token)
 			}
 			skipped, active := write("a"), write("b")
 			f := map[string]cellstate.Failure{"failure": {Position: active}, "skip": {Skipped: []string{skipped}}}

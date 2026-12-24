@@ -56,8 +56,8 @@ func testInterruptedDelivery(t *testing.T, batch bool) {
 	stop := run(t, f.app)
 	select {
 	case position := <-written:
-		if position != result.Token {
-			t.Fatalf("first delivery = %q, want %q", position, result.Token)
+		if position != endOf(t, result.Token) {
+			t.Fatalf("first delivery = %q, want %q", position, endOf(t, result.Token))
 		}
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
@@ -85,8 +85,8 @@ func testInterruptedDelivery(t *testing.T, batch bool) {
 	}
 	select {
 	case got := <-delivered:
-		if got != result.Token {
-			t.Fatalf("got %q, want %q", got, result.Token)
+		if got != endOf(t, result.Token) {
+			t.Fatalf("got %q, want %q", got, endOf(t, result.Token))
 		}
 	default:
 		t.Fatal("missing redelivery")
@@ -101,12 +101,16 @@ func TestReplayStopsAtInitialHeadsAndLeavesLiveProgressAlone(t *testing.T) {
 	urdr.Observe(reader, f.accounts, func(context.Context, urdr.Delivery[*testv1.AccountEvent]) error { return nil })
 	f.migrate(t)
 	var want, got []string
+	first := ""
 	deposit := func() {
 		r, err := f.deposit.Execute(ctx, depositReq("1", 10))
 		if err != nil {
 			t.Fatal(err)
 		}
-		want = append(want, r.Token)
+		want = append(want, endOf(t, r.Token))
+		if first == "" {
+			first = r.Token
+		}
 	}
 	for range 101 {
 		deposit()
@@ -121,7 +125,7 @@ func TestReplayStopsAtInitialHeadsAndLeavesLiveProgressAlone(t *testing.T) {
 	if err != nil || !slices.Equal(got, want[:101]) {
 		t.Fatalf("replay returned %d events, error %v", len(got), err)
 	}
-	if passed(t, f.cell, "statement", want[0]) {
+	if passed(t, f.cell, "statement", first) {
 		t.Fatal("replay advanced the live reactor")
 	}
 	failed := errors.New("write failed")
@@ -151,15 +155,17 @@ func TestObserveBatchRetriesAndReplays(t *testing.T) {
 	urdr.ObserveBatch(reader, f.accounts, apply)
 	f.migrate(t)
 	var want []string
+	var last string
 	for range 3 {
 		result, err := f.deposit.Execute(ctx, depositReq("one", 1))
 		if err != nil {
 			t.Fatal(err)
 		}
-		want = append(want, result.Token)
+		want = append(want, endOf(t, result.Token))
+		last = result.Token
 	}
 	stop := run(t, f.app)
-	if err := reader.Await(ctx, want[2]); err != nil {
+	if err := reader.Await(ctx, last); err != nil {
 		t.Fatal(err)
 	}
 	stop()

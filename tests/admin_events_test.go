@@ -57,17 +57,17 @@ func TestAdminServiceReadsTheEventsAsJSON(t *testing.T) {
 	client := adminClient(t, f)
 	last := deposits(t, f, 1, 2, 3, 4)
 
-	got, err := client.GetEvent(ctx, urdrv1.GetEventRequest_builder{Position: last.Token}.Build())
+	got, err := client.GetEvent(ctx, urdrv1.GetEventRequest_builder{Position: endOf(t, last.Token)}.Build())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if e := got.GetEvent().GetEvent(); e.GetPosition() != last.Token || e.GetStreamId() != "1" || e.GetVersion() != 4 {
+	if e := got.GetEvent().GetEvent(); e.GetPosition() != endOf(t, last.Token) || e.GetStreamId() != "1" || e.GetVersion() != 4 {
 		t.Errorf("event = %v", got)
 	}
 	wantJSON(t, got.GetEvent(), `{"deposited": {"amount": "4"}}`, true)
 	_, err = client.GetEvent(ctx, urdrv1.GetEventRequest_builder{Position: "unscoped"}.Build())
 	wantCode(t, err, connect.CodeInvalidArgument)
-	_, err = client.GetEvent(ctx, urdrv1.GetEventRequest_builder{Position: nextPosition(t, last.Token)}.Build())
+	_, err = client.GetEvent(ctx, urdrv1.GetEventRequest_builder{Position: nextPosition(t, endOf(t, last.Token))}.Build())
 	wantCode(t, err, connect.CodeNotFound)
 
 	for _, tt := range []struct {
@@ -114,7 +114,7 @@ func TestAdminServiceGivesNoJSONForFieldsTheUnionDoesNotHave(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		got, err := client.GetEvent(ctx, urdrv1.GetEventRequest_builder{Position: last.GetToken()}.Build())
+		got, err := client.GetEvent(ctx, urdrv1.GetEventRequest_builder{Position: endOf(t, last.GetToken())}.Build())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -134,7 +134,7 @@ func TestAdminServiceReadsNoEventOfADeletedStream(t *testing.T) {
 	if err := f.accounts.Delete(ctx, "1"); err != nil {
 		t.Fatal(err)
 	}
-	_, err := client.GetEvent(ctx, urdrv1.GetEventRequest_builder{Position: last.Token}.Build())
+	_, err := client.GetEvent(ctx, urdrv1.GetEventRequest_builder{Position: endOf(t, last.Token)}.Build())
 	wantCode(t, err, connect.CodeNotFound)
 }
 

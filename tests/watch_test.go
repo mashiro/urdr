@@ -16,13 +16,13 @@ import (
 	"github.com/mashiro/urdr/internal/logcursor"
 )
 
-// deposited deposits each amount into account 1 and returns the positions
-// (consistency tokens) of the events.
+// deposited deposits each amount into account 1 and returns the positions of
+// the events.
 func deposited(t *testing.T, f *fixture, amounts ...int64) []string {
 	t.Helper()
 	var keys []string
 	for _, amount := range amounts {
-		keys = append(keys, deposits(t, f, amount).Token)
+		keys = append(keys, endOf(t, deposits(t, f, amount).Token))
 	}
 	return keys
 }

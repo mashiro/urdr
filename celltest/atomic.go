@@ -14,6 +14,7 @@ import (
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	load "github.com/mashiro/urdr/internal/gen/urdrtest/load/v1"
 	"github.com/mashiro/urdr/internal/testutil/loadcart"
+	"github.com/mashiro/urdr/internal/testutil/tokens"
 	"github.com/mashiro/urdr/store"
 	"github.com/mashiro/urdr/urdrtest"
 )
@@ -72,11 +73,8 @@ func cellAtomic(t *testing.T, c urdr.Cell) {
 	if err != nil || first.Token == "" || first.Token != lost.token || !slices.Equal(first.Versions, []uint64{1, 1}) {
 		t.Fatal(first, err)
 	}
-	for i := 0; i < 2/records; i++ {
-		p, err := c.Passed(ctx, v.PassedRequest_builder{Subscriber: "shipping", Token: first.Token}.Build())
-		if err != nil || p.GetPassed() {
-			t.Fatalf("passed after %d acks: %v, %v", i, p, err)
-		}
+	for range 2 / records {
+		wantPassed(t, c, "shipping", first.Token, waiting)
 		grant, err := pullGrant(ctx, c, "shipping")
 		if err != nil || len(grant.GetRecords()) != records {
 			t.Fatal(grant, err)
@@ -233,8 +231,8 @@ func CheckAtomicOrder(t *testing.T, c urdr.Cell) {
 		ends = append(ends, prev)
 	}
 	// A subscriber can handle one stream and still fail on the other.
-	if want := strings.Join(ends, ","); out.GetToken() != want {
-		t.Fatalf("token = %q, want the last event of both streams, %q", out.GetToken(), want)
+	if got := tokens.Ends(t, out.GetToken()); !slices.Equal(got, ends) {
+		t.Fatalf("the token ends at %q, want the last event of both streams, %q", got, ends)
 	}
 	if _, err := commit("stale", 2, 1, 1, 0); connect.CodeOf(err) != connect.CodeAborted {
 		t.Fatal(err)
@@ -251,7 +249,7 @@ func CheckAtomicOrder(t *testing.T, c urdr.Cell) {
 		t.Fatal(replay, err)
 	}
 	zero, err := commit("no-events", 3, 3, 0, 0)
-	if err != nil || zero.GetToken() != "" {
+	if err != nil || len(tokens.Ends(t, zero.GetToken())) != 0 {
 		t.Fatal(zero, err)
 	}
 	if _, err = c.CommitDecision(ctx, d(first.ID, 3, 1, "no-events")); connect.CodeOf(err) != connect.CodeInvalidArgument {

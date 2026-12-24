@@ -10,6 +10,7 @@ import (
 	"github.com/mashiro/urdr"
 	"github.com/mashiro/urdr/celltest"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/internal/testutil/tokens"
 	"github.com/mashiro/urdr/store/postgres"
 	"github.com/mashiro/urdr/store/postgres/postgrestest"
 )
@@ -100,7 +101,7 @@ func TestPostgresCellGrantExpiry(t *testing.T) {
 		t.Fatal(err)
 	}
 	q, err := pullGrant(ctx, other, "sub")
-	if err != nil || q.GetGrantId() == p.GetGrantId() || len(q.GetRecords()) != 1 || q.GetRecords()[0].GetPosition() != out.GetToken() {
+	if err != nil || q.GetGrantId() == p.GetGrantId() || len(q.GetRecords()) != 1 || q.GetRecords()[0].GetPosition() != tokens.End(t, out.GetToken()) {
 		t.Fatal(q, err)
 	}
 	if _, err := c.Ack(ctx, v.AckRequest_builder{Subscriber: "sub", GrantId: p.GetGrantId()}.Build()); connect.CodeOf(err) != connect.CodeAborted {
@@ -109,7 +110,7 @@ func TestPostgresCellGrantExpiry(t *testing.T) {
 	if _, err := other.Ack(ctx, v.AckRequest_builder{Subscriber: "sub", GrantId: q.GetGrantId()}.Build()); err != nil {
 		t.Fatal(err)
 	}
-	if passed, err := c.Passed(ctx, v.PassedRequest_builder{Subscriber: "sub", Token: out.GetToken()}.Build()); err != nil || !passed.GetPassed() {
+	if passed, err := c.Passed(ctx, v.PassedRequest_builder{Subscriber: "sub", Token: out.GetToken()}.Build()); err != nil || passed.GetStatus() != v.PassedResponse_STATUS_PASSED {
 		t.Fatal(passed, err)
 	}
 }
@@ -223,5 +224,41 @@ func TestReopenPostgresCellUpgradesGrants(t *testing.T) {
 	openPostgres(t, pool)
 	if _, err := pool.Exec(ctx, "SELECT catch_up FROM urdr_grants"); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A new epoch stands for a restored database. A process that was open before
+// must stop, and a wait for an older command has no answer there.
+func TestPostgresCellEpoch(t *testing.T) {
+	ctx := t.Context()
+	pool := legacyDatabase(t)
+	c := openPostgres(t, pool)
+	request := v.CommitDecisionRequest_builder{StreamType: "cart", StreamId: "a", CommandId: "k", Command: "add", Events: []*v.DecidedEvent{v.DecidedEvent_builder{EventCase: "added", Data: []byte("event")}.Build()}}
+	first, err := c.CommitDecision(ctx, request.Build())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, "UPDATE urdr_meta SET value='restored' WHERE key='epoch'"); err != nil {
+		t.Fatal(err)
+	}
+	if c.Check(ctx) == nil || c.Migrate(ctx) == nil {
+		t.Fatal("a process kept the old epoch")
+	}
+	c = openPostgres(t, pool)
+	again, err := c.CommitDecision(ctx, request.Build())
+	if err != nil || !again.GetReplayed() || again.GetToken() != first.GetToken() {
+		t.Fatal(again, err)
+	}
+	passed := func(token string) error {
+		_, err := c.Passed(ctx, v.PassedRequest_builder{Subscriber: "sub", Token: token}.Build())
+		return err
+	}
+	if err := passed(first.GetToken()); connect.CodeOf(err) != connect.CodeInvalidArgument {
+		t.Fatal("a token of the old epoch:", err)
+	}
+	request.CommandId, request.ExpectedVersion = "next", 1
+	next, err := c.CommitDecision(ctx, request.Build())
+	if err != nil || passed(next.GetToken()) != nil {
+		t.Fatal(next, err)
 	}
 }

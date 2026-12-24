@@ -83,8 +83,8 @@ func TestATimerIsReplacedAndCanceledByItsID(t *testing.T) {
 	if len(got) != 1 || amount(t, got[remindA]) != 7 || got[remindA].Key == set.Key {
 		t.Fatalf("timers = %+v, want %s replaced by one depositing 7 under another command id", got, remindA)
 	}
-	if got[remindA].Origin.CausedBy != second.Token {
-		t.Errorf("caused by %s, want the second deposit %s", got[remindA].Origin.CausedBy, second.Token)
+	if got[remindA].Origin.CausedBy != endOf(t, second.Token) {
+		t.Errorf("caused by %s, want the second deposit %s", got[remindA].Origin.CausedBy, endOf(t, second.Token))
 	}
 	res, err := f.withdraw.Execute(ctx, withdrawReq("a", 1))
 	if err != nil {

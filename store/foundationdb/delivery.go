@@ -11,14 +11,11 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/mashiro/urdr/internal/cellatomic"
-
 	"connectrpc.com/connect/v2"
 	"github.com/apple/foundationdb/bindings/go/src/fdb"
 	"github.com/apple/foundationdb/bindings/go/src/fdb/tuple"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/cellstate"
-	"github.com/mashiro/urdr/store"
 )
 
 const (
@@ -32,7 +29,10 @@ var errLaneHalted = connect.NewError(connect.CodeDataLoss, "subscriber lane halt
 type lane struct {
 	Position               string `json:",omitempty"`
 	Checkpoint, Generation uint64
-	Active                 *grant
+	// Start is the position after which the subscriber gets events. It is
+	// empty for one that gets all of them.
+	Start  string `json:",omitempty"`
+	Active *grant
 	// Epoch fences failure writes across pause/resume.
 	Epoch     uint64 `json:",omitempty"`
 	Unstarted bool   `json:",omitempty"`
@@ -490,19 +490,6 @@ func (g *gateway) ack(ctx context.Context, r *v.AckRequest, advance bool) (*v.Pu
 	})
 }
 
-func (g *gateway) Passed(ctx context.Context, r *v.PassedRequest) (*v.PassedResponse, error) {
-	return cellatomic.Passed(ctx, r, g.passedOne)
-}
-
-func (g *gateway) passedOne(ctx context.Context, r *v.PassedRequest) (*v.PassedResponse, error) {
-	name := r.GetSubscriber()
-	local, err := store.LocalPosition(g.source, r.GetToken())
-	if err != nil || !valid(name) || local == "" || len(local) > g.shards*32 {
-		return nil, invalid()
-	}
-	return g.passedStamp(ctx, name, r.GetToken(), local)
-}
-
 func (g *gateway) CaptureReplay(ctx context.Context, r *v.CaptureReplayRequest) (*v.CaptureReplayResponse, error) {
 	if typ := r.GetStreamType(); typ != "" {
 		if !valid(typ) {
@@ -542,7 +529,7 @@ func (g *gateway) CaptureReplay(ctx context.Context, r *v.CaptureReplayRequest) 
 			cuts = append(cuts, v.ReplayCut_builder{
 				Source:      g.source,
 				Shard:       int32(j),
-				EndPosition: g.token(j, s.Bytes()),
+				EndPosition: g.position(j, s.Bytes()),
 			}.Build())
 		}
 		return v.CaptureReplayResponse_builder{Cuts: cuts}.Build(), nil
@@ -623,7 +610,7 @@ func (g *gateway) readReplay(ctx context.Context, r *v.ReadReplayRequest, audit 
 			if err != nil {
 				return nil, err
 			}
-			pos := g.token(j, s.Bytes())
+			pos := g.position(j, s.Bytes())
 			rec.SetPosition(pos)
 			lastStamp, lastPos = s, pos
 			scanned++
@@ -699,6 +686,7 @@ func (g *gateway) StartSubscriber(ctx context.Context, r *v.StartSubscriberReque
 				if err != nil {
 					return nil, err
 				}
+				l.Start = l.Position
 			}
 		}
 		if version > lanes[0].HandlerVersion {
@@ -813,7 +801,7 @@ func (g *gateway) copyPositions(tx fdb.Transaction, from, name string, lanes []s
 			}
 			continue
 		}
-		lanes[j].Checkpoint, lanes[j].Position = source.Checkpoint, source.Position
+		lanes[j].Checkpoint, lanes[j].Position, lanes[j].Start = source.Checkpoint, source.Position, source.Position
 		if source.Parked > 0 || source.Failed {
 			// This read conflicts with the deletion of a parked stream.
 			parks, err := g.parks(tx, j, g.parkRows(tx, j, from))
@@ -916,7 +904,7 @@ func (g *gateway) lastPosition(tx fdb.ReadTransaction, j int) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return g.token(j, s.Bytes()), nil
+	return g.position(j, s.Bytes()), nil
 }
 
 // bindProcessors reads every owner at one read version. A racing registration

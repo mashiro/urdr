@@ -168,13 +168,13 @@ func (t *Tail) Follow(ctx context.Context, send func(store.Record, string) error
 }
 
 // Record retains the entire scoped identity for nonnumeric remote positions.
-func Record(token string) (store.Record, error) {
-	source, pos, err := store.PositionSource(token)
+func Record(position string) (store.Record, error) {
+	source, pos, err := store.PositionSource(position)
 	if err != nil || pos == "" {
 		return store.Record{}, connect.NewError(connect.CodeDataLoss, "invalid remote position")
 	}
-	if len(pos) == 15 && strings.HasPrefix(pos, "v1") && token == store.ScopePosition(source, pos) {
-		return store.Record{Source: source, RemotePosition: token, Shard: int16(pos[2])}, nil
+	if len(pos) == 15 && strings.HasPrefix(pos, "v1") && position == store.ScopePosition(source, pos) {
+		return store.Record{Source: source, RemotePosition: position, Shard: int16(pos[2])}, nil
 	}
 	key, err := store.ParseEventKey(pos)
 	if err != nil {

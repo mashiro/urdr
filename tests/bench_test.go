@@ -12,6 +12,7 @@ import (
 
 	"github.com/mashiro/urdr"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
+	"github.com/mashiro/urdr/internal/testutil/tokens"
 	"github.com/mashiro/urdr/store/postgres"
 	"github.com/mashiro/urdr/store/postgres/postgrestest"
 	"github.com/mashiro/urdr/urdrtest"
@@ -299,7 +300,7 @@ func catchUp(b *testing.B, newDB newDB) (*urdr.App, *urdr.Stream[Account, *testv
 		if err != nil {
 			b.Fatal(err)
 		}
-		ks, err := db.ShardOf(res.Token)
+		ks, err := db.ShardOf(tokens.End(b, res.Token))
 		if err != nil {
 			b.Fatal(err)
 		}

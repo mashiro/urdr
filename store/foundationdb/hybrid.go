@@ -143,12 +143,12 @@ func (g *gateway) blockPage(tx fdb.ReadTransaction, ref store.StreamRef, after, 
 	records := make([]*v.ClusterRecord, len(stamps))
 	for i, s := range stamps {
 		version := after + uint64(i) + 1
-		if r := copies[version]; r != nil && r.HasEvent() && r.GetVersion() == version && streamRef(r) == ref && r.GetPosition() == g.token(j, s.Bytes()) {
+		if r := copies[version]; r != nil && r.HasEvent() && r.GetVersion() == version && streamRef(r) == ref && r.GetPosition() == g.position(j, s.Bytes()) {
 			records[i] = r
 			continue
 		}
 		if g.tail != nil {
-			if r := g.tail.get(ref, version, g.token(j, s.Bytes())); r != nil {
+			if r := g.tail.get(ref, version, g.position(j, s.Bytes())); r != nil {
 				records[i] = r
 				continue
 			}
@@ -163,7 +163,7 @@ func (g *gateway) blockPage(tx fdb.ReadTransaction, ref store.StreamRef, after, 
 		if proto.Unmarshal(checkedBody(f.MustGet()), rec) != nil || !rec.HasEvent() || rec.GetPosition() != "" || streamRef(rec) != ref || rec.GetVersion() != after+uint64(i)+1 {
 			return nil, gap()
 		}
-		rec.SetPosition(g.token(j, stamps[i].Bytes()))
+		rec.SetPosition(g.position(j, stamps[i].Bytes()))
 		records[i] = rec
 	}
 	return v.ReadHistoryResponse_builder{ThroughVersion: through, Records: records}.Build(), nil

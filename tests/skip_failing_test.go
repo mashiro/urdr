@@ -137,23 +137,23 @@ func TestAReactorSkipsTheEventItKeepsFailingOn(t *testing.T) {
 	if _, err := f.deposit.Execute(ctx, depositReq("next", 1)); err != nil {
 		t.Fatal(err)
 	}
-	stuckKey := localToken(stuck.Token)
+	stuckKey := localToken(endOf(t, stuck.Token))
 	eventually(t, "the reaction fails", func() bool { return mail.Err() != nil })
-	wantCode(t, mail.SkipFailed(ctx, nextPosition(t, stuck.Token)), connect.CodeFailedPrecondition)
-	source, _, err := store.PositionSource(stuck.Token)
+	wantCode(t, mail.SkipFailed(ctx, nextPosition(t, endOf(t, stuck.Token))), connect.CodeFailedPrecondition)
+	source, _, err := store.PositionSource(endOf(t, stuck.Token))
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, bad := range []string{stuckKey, store.ScopePosition("foreign", stuckKey), store.ScopePosition(source, stuck.Token)} {
+	for _, bad := range []string{stuckKey, store.ScopePosition("foreign", stuckKey), store.ScopePosition(source, endOf(t, stuck.Token))} {
 		wantCode(t, mail.SkipFailed(ctx, bad), connect.CodeInvalidArgument)
 	}
-	if err := mail.SkipFailed(ctx, stuck.Token); err != nil {
+	if err := mail.SkipFailed(ctx, endOf(t, stuck.Token)); err != nil {
 		t.Fatal(err)
 	}
 	// It goes on at once, without waiting out its backoff.
 	eventually(t, "the next event is reacted to", func() bool { return s.reacted("next") })
 	rs, err := cellstate.Requests(ctx, f.cell, cellstate.RequestFilter{})
-	if err != nil || len(rs) != 1 || rs[0].Kind != cellstate.RequestSkipFailed || rs[0].Name != "mail" || rs[0].Position != stuck.Token || rs[0].Error == "" {
+	if err != nil || len(rs) != 1 || rs[0].Kind != cellstate.RequestSkipFailed || rs[0].Name != "mail" || rs[0].Position != endOf(t, stuck.Token) || rs[0].Error == "" {
 		t.Errorf("requests = %+v, %v; want the skip", rs, err)
 	}
 	wantCode(t, mail.SkipFailed(ctx, ""), connect.CodeFailedPrecondition)
@@ -186,7 +186,7 @@ func TestAReactorGivesUpOnAnEventAfterAWhile(t *testing.T) {
 		t.Errorf("gave up after %v, want 300ms", since)
 	}
 	rs, err := cellstate.Requests(ctx, f.cell, cellstate.RequestFilter{})
-	if err != nil || len(rs) != 1 || rs[0].Kind != cellstate.RequestSkipFailed || rs[0].Actor != "urdr" || rs[0].Position != stuck.Token || rs[0].Error == "" {
+	if err != nil || len(rs) != 1 || rs[0].Kind != cellstate.RequestSkipFailed || rs[0].Actor != "urdr" || rs[0].Position != endOf(t, stuck.Token) || rs[0].Error == "" {
 		t.Errorf("requests = %+v, %v; want the skip by urdr", rs, err)
 	}
 	// Err clears once the run with the next event is recorded, which can be
@@ -282,13 +282,13 @@ func TestSkipFailedEventSkipsTheEventAReactorPartitionFailsOn(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, p := range status.GetReactors() {
-			if p.GetFailing() == stuck.Token {
+			if p.GetFailing() == endOf(t, stuck.Token) {
 				failing = p
 			}
 		}
 		return failing != nil
 	})
-	if _, err := client.SkipFailedEvent(ctx, urdrv1.SkipFailedEventRequest_builder{Name: failing.GetName(), Position: stuck.Token}.Build()); err != nil {
+	if _, err := client.SkipFailedEvent(ctx, urdrv1.SkipFailedEventRequest_builder{Name: failing.GetName(), Position: endOf(t, stuck.Token)}.Build()); err != nil {
 		t.Fatal(err)
 	}
 	// The stuck stream's later events are reacted to.
@@ -297,7 +297,7 @@ func TestSkipFailedEventSkipsTheEventAReactorPartitionFailsOn(t *testing.T) {
 	}
 	s.stuck.Store(false)
 	eventually(t, "the stream's next event is reacted to", func() bool { return s.reacted("stuck") })
-	if rs := skips(t, f.cell, "mail"); len(rs) != 1 || rs[0].Position != stuck.Token {
+	if rs := skips(t, f.cell, "mail"); len(rs) != 1 || rs[0].Position != endOf(t, stuck.Token) {
 		t.Errorf("skipped = %+v; want the stuck event under the reactor's name", rs)
 	}
 	_, err = client.SkipFailedEvent(ctx, urdrv1.SkipFailedEventRequest_builder{Name: failing.GetName()}.Build())

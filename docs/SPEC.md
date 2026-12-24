@@ -77,7 +77,7 @@ it commits. Ordinary calls retain their lookup order.
   with no new events, and commits the outcome with any events, snapshots
   and unique changes. PostgreSQL retries serialization conflicts
   (SQLSTATE `40001`). A successful command returns the new version and
-  a source-scoped consistency token for the written streams.
+  a source-scoped token for all events it wrote.
 - **Events kept in memory**. A bounded, sharded cache holds immutable
   event bytes and optional snapshots with their state version. Ordinary
   commands refresh the cached prefix before deciding. On a lookup miss,
@@ -108,10 +108,9 @@ it commits. Ordinary calls retain their lookup order.
   or to neither, for a decision that needs both to agree (a transfer
   between two accounts). When the two streams belong to different shards,
   PostgreSQL updates them in ascending order to prevent deadlocks.
-  The returned consistency `token` names both final positions
-  within the same source namespace. This is the only consistency across streams
-  besides unique claims (§5); urdr does not take the tag-based (DCB)
-  approach.
+  The returned `token` covers the events on both streams. This is the only
+  consistency across streams besides unique claims (§5); urdr does not take the
+  tag-based (DCB) approach.
 - **Concurrent commands on one stream**: optimistic concurrency. The append
   checks the stream's version; a command that lost the race is decided
   again on the new state. After a limited number of lost races in a row it
@@ -159,8 +158,12 @@ it commits. Ordinary calls retain their lookup order.
     A consumer must preserve the whole position.
   - Natural identity `(stream_type, stream_id, version)` is immutable
     across restores and used to derive idempotency keys.
-  - An opaque, source-scoped consistency `Token` lets a query wait on only
-    the shard(s) a command wrote. Event positions include the source too.
+  - An opaque command `Token` lets a query wait on only the shard(s) a
+    command wrote. It names the source, its epoch at the commit, and for
+    each written stream the first and last version and the last position.
+    A replay of the command ID returns the same token. The Cell signs it
+    and refuses a changed, partial or foreign one. Event positions include
+    the source too, but are not tokens.
   - Subscription `Cursor` is an opaque shard-watermark token encoding the
     last position seen per shard and its source identity.
 - **Concurrency**. The Cell can commit independent shard writes without
@@ -284,7 +287,10 @@ it commits. Ordinary calls retain their lookup order.
   reaction succeeded or the event was skipped. An event of a parked stream
   is not handled, even though the checkpoint has passed it. It is a wait, not a
   guarantee of success: a failing or paused reaction keeps it waiting until
-  the context ends.
+  the context ends. A reactor that started after any event of the command
+  returns `OutOfRange`, except for events of parked streams it took over. A
+  command without events needs no wait. A deleted stream returns
+  `FailedPrecondition`.
 - **New reactors** start at the beginning of each shard. `WithStart` can
   choose the ends captured by migration or the first Run, or the positions
   another reactor has acknowledged. Copied positions come from one snapshot.

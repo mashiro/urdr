@@ -12,6 +12,7 @@ import (
 	"github.com/mashiro/urdr/internal/cellstate"
 	load "github.com/mashiro/urdr/internal/gen/urdrtest/load/v1"
 	"github.com/mashiro/urdr/internal/testutil/loadcart"
+	"github.com/mashiro/urdr/internal/testutil/tokens"
 )
 
 func cellDelete(t *testing.T, c urdr.Cell) {
@@ -38,7 +39,10 @@ func cellDelete(t *testing.T, c urdr.Cell) {
 	}
 	put := func(id, key, sku string) (string, error) {
 		result, err := add.Execute(ctx, load.AddItemRequest_builder{CartId: id, CommandId: key, Sku: sku, Quantity: 1}.Build())
-		return result.Token, err
+		if err != nil {
+			return "", err
+		}
+		return tokens.End(t, result.Token), nil
 	}
 	first, err := put("gone", "one", "tea")
 	if err != nil {
@@ -150,7 +154,7 @@ func cellDelete(t *testing.T, c urdr.Cell) {
 	if seen != 1 {
 		t.Fatal(seen)
 	}
-	if p, err := c.Passed(ctx, v.PassedRequest_builder{Subscriber: "retired", Token: first}.Build()); err != nil || !p.GetPassed() {
+	if p, err := c.PassedEvent(ctx, v.PassedEventRequest_builder{Subscriber: "retired", Position: first}.Build()); err != nil || !p.GetPassed() {
 		t.Fatal(p, err)
 	}
 }

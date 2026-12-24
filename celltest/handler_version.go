@@ -10,6 +10,7 @@ import (
 	"github.com/mashiro/urdr"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/cellstate"
+	"github.com/mashiro/urdr/internal/testutil/tokens"
 )
 
 // checkHandlerVersion covers the handover between two releases of the same
@@ -26,7 +27,7 @@ func checkHandlerVersion(t *testing.T, c urdr.Cell) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	last := out.GetToken()
+	last := tokens.End(t, out.GetToken())
 	shard, err := c.ShardOf(last)
 	if err != nil {
 		t.Fatal(err)
@@ -123,7 +124,7 @@ func checkHandlerVersion(t *testing.T, c urdr.Cell) {
 	_, err = c.ApplyState(ctx, v.ApplyStateRequest_builder{Shard: int32(shard), Subscriber: sub, Generation: proto.Uint64(before), Changes: []*v.StateChange{cellstate.Put("step/old", "x", 0)}}.Build())
 	code("an old change", err, connect.CodeAborted)
 	for pos, want := range map[string]bool{head: true, last: false} {
-		if res, err := c.Passed(ctx, v.PassedRequest_builder{Subscriber: sub, Token: pos}.Build()); err != nil || res.GetPassed() != want {
+		if res, err := c.PassedEvent(ctx, v.PassedEventRequest_builder{Subscriber: sub, Position: pos}.Build()); err != nil || res.GetPassed() != want {
 			t.Fatal(pos, res, err)
 		}
 	}

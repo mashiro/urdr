@@ -102,18 +102,18 @@ func TestAReactorGoesOnWithOtherStreamsWhileOneFails(t *testing.T) {
 		t.Error("a wait for the failed event passed")
 	}
 	p := parkedStreams(t, mail)[0]
-	if p.Type != "account" || p.ID != "bad" || p.Version != 1 || p.Position != stuck || p.Error == "" || p.Failures == 0 || p.Since.IsZero() || p.RetryAt.IsZero() {
+	if p.Type != "account" || p.ID != "bad" || p.Version != 1 || p.Position != endOf(t, stuck) || p.Error == "" || p.Failures == 0 || p.Since.IsZero() || p.RetryAt.IsZero() {
 		t.Errorf("parked = %+v", p)
 	}
 	if mail.Err() == nil {
 		t.Error("Err is nil while the stream fails")
 	}
 	st := reactor(t, f.app, "mail")
-	if st.Parked != 1 || st.Behind != 2 || st.Lag <= 0 || st.Failing != stuck || st.Err == nil {
+	if st.Parked != 1 || st.Behind != 2 || st.Lag <= 0 || st.Failing != endOf(t, stuck) || st.Err == nil {
 		t.Errorf("progress = %+v", st)
 	}
 	list, err := adminClient(t, f).ListParkedStreams(ctx, urdrv1.ListParkedStreamsRequest_builder{Name: "mail"}.Build())
-	if err != nil || len(list.GetStreams()) != 1 || list.GetStreams()[0].GetStreamId() != "bad" || list.GetStreams()[0].GetPosition() != stuck {
+	if err != nil || len(list.GetStreams()) != 1 || list.GetStreams()[0].GetStreamId() != "bad" || list.GetStreams()[0].GetPosition() != endOf(t, stuck) {
 		t.Errorf("admin lists %v, %v", list, err)
 	}
 
@@ -211,7 +211,7 @@ func TestMaxRetriesLeavesTheStreamToAnOperator(t *testing.T) {
 
 	// SkipFailed goes on after the event.
 	m.mend("bad")
-	if err := mail.SkipFailed(ctx, stuck); err != nil {
+	if err := mail.SkipFailed(ctx, endOf(t, stuck)); err != nil {
 		t.Fatal(err)
 	}
 	urdrtest.Settle(t, f.app)

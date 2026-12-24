@@ -1,14 +1,13 @@
 package store_test
 
 import (
-	"slices"
 	"testing"
 
 	"github.com/mashiro/urdr/internal/logcursor"
 	"github.com/mashiro/urdr/store"
 )
 
-func TestEventKeyAndToken(t *testing.T) {
+func TestEventKey(t *testing.T) {
 	k := store.EventKey{Shard: 17, Seq: 40291}
 	if got := k.String(); got != "17:40291" {
 		t.Fatalf("String() = %q, want 17:40291", got)
@@ -22,20 +21,6 @@ func TestEventKeyAndToken(t *testing.T) {
 	}
 	if _, err := store.ParseEventKey("17:0"); err == nil {
 		t.Fatal("expected error for seq 0")
-	}
-
-	tok := store.FormatToken(
-		store.EventKey{Shard: 42, Seq: 10},
-		store.EventKey{Shard: 17, Seq: 5},
-		store.EventKey{Shard: 17, Seq: 9},
-		store.EventKey{},
-	)
-	if tok != "17:5,17:9,42:10" {
-		t.Fatalf("FormatToken = %q, want 17:5,17:9,42:10", tok)
-	}
-	keys, err := store.ParseToken(tok)
-	if err != nil || !slices.Equal(keys, []store.EventKey{{Shard: 17, Seq: 5}, {Shard: 17, Seq: 9}, {Shard: 42, Seq: 10}}) {
-		t.Fatalf("ParseToken = %v, %v", keys, err)
 	}
 }
 

@@ -100,7 +100,7 @@ func TestCart(t *testing.T) {
 	if v := removed.GetVersion(); v != 3 {
 		t.Errorf("version = %d, want 3", v)
 	}
-	totals, err = c.GetTotals(ctx, cartv1.GetTotalsRequest_builder{CartId: "42", After: removed.GetToken()}.Build())
+	totals, err = c.GetTotals(ctx, cartv1.GetTotalsRequest_builder{CartId: "42"}.Build())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -151,7 +151,7 @@ func TestCartRejections(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	_, err := c.GetTotals(ctx, cartv1.GetTotalsRequest_builder{CartId: "42", After: "invalid"}.Build())
+	_, err := c.GetSkuTotals(ctx, cartv1.GetSkuTotalsRequest_builder{Sku: "apple", After: "invalid"}.Build())
 	if connect.CodeOf(err) != connect.CodeInvalidArgument {
 		t.Errorf("invalid token: %v, want invalid_argument", err)
 	}
@@ -270,15 +270,15 @@ func TestSkuTotalsWhileNotificationsArePaused(t *testing.T) {
 	if err != nil || got.GetItems() != 3 {
 		t.Fatalf("total while paused = %v, %v", got, err)
 	}
-	checkNotice := func(want bool) {
+	checkNotice := func(want v.PassedResponse_Status) {
 		t.Helper()
 		state, err := cell.Passed(ctx, v.PassedRequest_builder{Subscriber: "notifications", Token: token}.Build())
-		if err != nil || state.GetPassed() != want {
-			t.Fatalf("notice progress = %v, %v, want %t", state, err, want)
+		if err != nil || state.GetStatus() != want {
+			t.Fatalf("notice progress = %v, %v, want %v", state, err, want)
 		}
 	}
-	checkNotice(false)
+	checkNotice(v.PassedResponse_STATUS_WAITING)
 	pause(false)
 	urdrtest.Settle(t, app)
-	checkNotice(true)
+	checkNotice(v.PassedResponse_STATUS_PASSED)
 }

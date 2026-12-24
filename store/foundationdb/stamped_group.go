@@ -24,11 +24,8 @@ func (g *gateway) commitStampedGroup(jobs []*job, holder *timing) groupResults {
 	var t timing
 	var confirmed []uint64
 	var future fdb.FutureKey
-	type position struct {
-		shard int16
-		last  uint16
-	}
-	positions := make([]position, len(jobs))
+	shards := make([]int, len(jobs))
+	lasts := make([]uint16, len(jobs)) // Ordinals of the last events.
 	stage := func(tx fdb.Transaction) (*groupResults, error) {
 		allDone := true
 		for _, x := range jobs {
@@ -60,7 +57,7 @@ func (g *gateway) commitStampedGroup(jobs []*job, holder *timing) groupResults {
 		for i, x := range jobs {
 			ref := streamRef(x.r)
 			j := g.shard(ref)
-			positions[i].shard = int16(j)
+			shards[i] = j
 			h, k := g.streamKeyAt(j, "head", ref), g.streamKeyAt(j, "outcome", ref, x.r.GetCommandId())
 			reads[i] = read{head: h, key: k, h: tx.Get(h)}
 		}
@@ -95,10 +92,10 @@ func (g *gateway) commitStampedGroup(jobs []*job, holder *timing) groupResults {
 		answers := make(groupResults, len(jobs))
 		for i, x := range jobs {
 			r := x.r
-			j := int(positions[i].shard)
+			j := shards[i]
 			a := reads[i]
 			if raw := a.prior; raw != nil {
-				out, err := g.outcome(j, raw, r.GetCommand(), r.GetPayload())
+				out, err := g.outcome(streamRef(r), raw, r.GetCommand(), r.GetPayload())
 				if err != nil || out != nil {
 					answers[i].out, answers[i].err = out, err
 					continue
@@ -111,7 +108,7 @@ func (g *gateway) commitStampedGroup(jobs []*job, holder *timing) groupResults {
 			answers[i].out = out
 			if n := len(r.GetEvents()); n > 0 {
 				next += uint16(n)
-				positions[i].last = next - 1
+				lasts[i] = next - 1
 			}
 		}
 		if next > 0 {
@@ -156,8 +153,8 @@ func (g *gateway) commitStampedGroup(jobs []*job, holder *timing) groupResults {
 				g.hint.observe(int64(binary.BigEndian.Uint64(stamp)), g.clockNow())
 			}
 			for i, res := range *results {
-				if res.err == nil && !res.out.GetReplayed() && len(jobs[i].r.GetEvents()) != 0 {
-					res.out.SetToken(g.token(int(positions[i].shard), binary.BigEndian.AppendUint16(stamp, positions[i].last)))
+				if n := len(jobs[i].r.GetEvents()); res.err == nil && !res.out.GetReplayed() && n != 0 {
+					res.out.SetToken(g.tokens.Issue(g.tokens.Epoch(), g.written(streamRef(jobs[i].r), res.out.GetVersion(), uint16(n), stamp, lasts[i])))
 				}
 			}
 			return *results

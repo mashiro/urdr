@@ -19,6 +19,7 @@ import (
 	load "github.com/mashiro/urdr/internal/gen/urdrtest/load/v1"
 	"github.com/mashiro/urdr/internal/testutil/fdbtest"
 	"github.com/mashiro/urdr/internal/testutil/loadcart"
+	"github.com/mashiro/urdr/internal/testutil/tokens"
 	"github.com/mashiro/urdr/publish"
 	"github.com/mashiro/urdr/store/foundationdb"
 	"github.com/mashiro/urdr/urdrtest"
@@ -62,7 +63,7 @@ func TestMaxGrantAge(t *testing.T) {
 		t.Fatal(err)
 	}
 	p, err := pullGrant(ctx, capped, "reader")
-	if err != nil || p.GetGrantId() == "" || len(p.GetRecords()) != 1 || p.GetRecords()[0].GetPosition() != result.Token {
+	if err != nil || p.GetGrantId() == "" || len(p.GetRecords()) != 1 || p.GetRecords()[0].GetPosition() != tokens.End(t, result.Token) {
 		t.Fatalf("Pull = %v, %v", p, err)
 	}
 	if p.GetMaxAgeMillis() != 1 {
@@ -194,7 +195,7 @@ func TestTasks(t *testing.T) {
 	if err := foundationdb.Audit(ctx, probe.Cell); err != nil {
 		t.Fatalf("foundationdb.Audit = %v", err)
 	}
-	if len(positions) != 3 || <-positions != first.Token || <-positions == "" || <-positions != result.Token {
+	if len(positions) != 3 || <-positions != tokens.End(t, first.Token) || <-positions == "" || <-positions != tokens.End(t, result.Token) {
 		t.Fatal("delivery positions")
 	}
 	if len(renamed) != 2 || <-renamed != "second" || <-renamed != "third" {
@@ -263,7 +264,7 @@ func TestDomain(t *testing.T) {
 					t.Fatal(e)
 				}
 			}
-			if len(tasksSeen) != 1 || len(cartsSeen) != 1 || <-tasksSeen != x.Token || <-cartsSeen != y.Token {
+			if len(tasksSeen) != 1 || len(cartsSeen) != 1 || <-tasksSeen != tokens.End(t, x.Token) || <-cartsSeen != tokens.End(t, y.Token) {
 				t.Fatal("wrong deliveries")
 			}
 		})
@@ -366,12 +367,12 @@ func TestRelayAndSaga(t *testing.T) {
 	defer pub.mu.Unlock()
 	found := false
 	for _, m := range pub.msgs {
-		if m.ID == okRes.Token {
+		if m.ID == tokens.End(t, okRes.Token) {
 			var ev v.Event
 			if err := proto.Unmarshal(m.Value, &ev); err != nil {
 				t.Fatalf("unmarshal relay message = %v", err)
 			}
-			if ev.GetPosition() != okRes.Token || ev.GetMetadata().GetCorrelationId() != "fdb-corr" {
+			if ev.GetPosition() != tokens.End(t, okRes.Token) || ev.GetMetadata().GetCorrelationId() != "fdb-corr" {
 				t.Fatalf("published FDB event = key=%q corr=%q", ev.GetPosition(), ev.GetMetadata().GetCorrelationId())
 			}
 			found = true

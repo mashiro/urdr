@@ -24,7 +24,7 @@ func NewTaskServiceCreateTaskCommandWith[S urdr.State[S, E], E proto.Message, I 
 }
 
 // RespondTaskServiceCreateTask makes the command the CreateTask RPC, answering with the stream's version
-// and id, and the consistency token.
+// and id, and the command token.
 func RespondTaskServiceCreateTask[S any](urdrCommand *urdr.Command[S, *CreateTaskRequest]) urdr.Handler[*CreateTaskRequest, *CreateTaskResponse] {
 	return urdr.Respond(urdrCommand, func(urdrResult urdr.Result[S]) *CreateTaskResponse {
 		urdrResponse := new(CreateTaskResponse)
@@ -55,7 +55,7 @@ func NewTaskServiceRenameTaskCommandWith[S urdr.State[S, E], E proto.Message, I 
 }
 
 // RespondTaskServiceRenameTask makes the command the RenameTask RPC, answering with the stream's version
-// and the consistency token.
+// and the command token.
 func RespondTaskServiceRenameTask[S any](urdrCommand *urdr.Command[S, *RenameTaskRequest]) urdr.Handler[*RenameTaskRequest, *RenameTaskResponse] {
 	return urdr.Respond(urdrCommand, func(urdrResult urdr.Result[S]) *RenameTaskResponse {
 		urdrResponse := new(RenameTaskResponse)
@@ -85,7 +85,7 @@ func NewTaskServiceCompleteTaskCommandWith[S urdr.State[S, E], E proto.Message, 
 }
 
 // RespondTaskServiceCompleteTask makes the command the CompleteTask RPC, answering with the stream's version
-// and the consistency token.
+// and the command token.
 func RespondTaskServiceCompleteTask[S any](urdrCommand *urdr.Command[S, *CompleteTaskRequest]) urdr.Handler[*CompleteTaskRequest, *CompleteTaskResponse] {
 	return urdr.Respond(urdrCommand, func(urdrResult urdr.Result[S]) *CompleteTaskResponse {
 		urdrResponse := new(CompleteTaskResponse)

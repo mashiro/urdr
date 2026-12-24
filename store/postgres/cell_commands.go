@@ -160,11 +160,11 @@ func decisionKey(ref store.StreamRef, id string, ephemeral bool) string {
 	return prefix + base64.RawURLEncoding.EncodeToString(hash[:])
 }
 
-func recorded(ref store.StreamRef, source string, out store.Outcome, command string, hash []byte) (*v1.CommitDecisionResponse, error) {
+func (c *cell) recorded(ref store.StreamRef, out store.Outcome, command string, hash []byte) (*v1.CommitDecisionResponse, error) {
 	if out.Command != command || !bytes.Equal(out.RequestHash, hash) || len(out.Streams) != 1 || out.Streams[0].Stream != ref {
 		return nil, cellatomic.ReusedID()
 	}
-	return v1.CommitDecisionResponse_builder{Replayed: true, Version: out.Streams[0].Version, Token: store.ScopeOutcome(source, out.Token), Rejection: out.Rejection}.Build(), nil
+	return v1.CommitDecisionResponse_builder{Replayed: true, Version: out.Streams[0].Version, Token: c.token(out), Rejection: out.Rejection}.Build(), nil
 }
 
 // LookupDecision recovers an acknowledged or ambiguous commit before the
@@ -194,7 +194,7 @@ func (c *cell) LookupDecision(ctx context.Context, r *v1.LookupDecisionRequest) 
 		return resp, nil
 	}
 	hash := sha256.Sum256(r.GetPayload())
-	result, err := recorded(ref, c.source, out, r.GetCommand(), hash[:])
+	result, err := c.recorded(ref, out, r.GetCommand(), hash[:])
 	if err != nil {
 		return nil, err
 	}

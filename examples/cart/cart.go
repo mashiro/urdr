@@ -113,7 +113,6 @@ type Server struct {
 	// The command and query RPCs, from protoc-gen-urdr.
 	cartv1.CartServiceCommands
 	cartv1.CartServiceQueries
-	cell  urdr.Cell
 	carts *urdr.Stream[Cart, *cartv1.CartEvent]
 }
 
@@ -135,7 +134,6 @@ func New(s urdr.Cell, opts ...urdr.Option) (*urdr.App, urdr.Server) {
 			return nil
 		})
 	server := &Server{
-		cell: s,
 		CartServiceCommands: cartv1.BindCartServiceCommands(
 			cartv1.NewCartServiceCreateCartCommand(carts, Cart.Create),
 			cartv1.NewCartServiceAddItemCommand(carts, Cart.AddItem),
@@ -154,14 +152,9 @@ func New(s urdr.Cell, opts ...urdr.Option) (*urdr.App, urdr.Server) {
 	}
 }
 
-// GetTotals reads current state even when workers are down.
+// GetTotals reads current state, which includes every committed write, even
+// when workers are down.
 func (s *Server) GetTotals(ctx context.Context, req *cartv1.GetTotalsRequest) (*cartv1.GetTotalsResponse, error) {
-	if token := req.GetAfter(); token != "" {
-		_, err := s.cell.ShardOf(token)
-		if err != nil {
-			return nil, connect.NewError(connect.CodeInvalidArgument, err.Error())
-		}
-	}
 	state, _, err := s.carts.StateAt(ctx, req.GetCartId(), 0)
 	if err != nil {
 		return nil, err

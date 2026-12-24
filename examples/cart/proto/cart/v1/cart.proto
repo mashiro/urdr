@@ -130,10 +130,6 @@ message GetCartResponse {
 
 message GetTotalsRequest {
   string cart_id = 1;
-  // Optional, and unmarked because nothing waits for it: current state
-  // already includes committed writes. It is only checked to be a token of
-  // this database.
-  string after = 2;
 }
 
 message GetTotalsResponse {

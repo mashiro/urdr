@@ -77,7 +77,7 @@ func TestStandaloneOperatesTheApplicationFromItsDatabase(t *testing.T) {
 	}
 	failing := status.GetReactors()[0].GetFailing()
 
-	got, err := client.GetEvent(ctx, urdrv1.GetEventRequest_builder{Position: last.Token}.Build())
+	got, err := client.GetEvent(ctx, urdrv1.GetEventRequest_builder{Position: endOf(t, last.Token)}.Build())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -89,7 +89,7 @@ func TestStandaloneOperatesTheApplicationFromItsDatabase(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(page.GetEvents()) != 1 || page.GetEvents()[0].GetEvent().GetPosition() != last.Token {
+	if len(page.GetEvents()) != 1 || page.GetEvents()[0].GetEvent().GetPosition() != endOf(t, last.Token) {
 		t.Errorf("page = %v, want the last event", page)
 	}
 	_, err = client.ReadStream(ctx, urdrv1.ReadStreamRequest_builder{StreamType: "secret", StreamId: "1"}.Build())
@@ -313,7 +313,7 @@ func TestStandaloneRequiresARecordedStream(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	f.migrate(t)
-	token := deposits(t, f, 1).Token
+	token := endOf(t, deposits(t, f, 1).Token)
 	client := standaloneClient(t, f)
 	req := urdrv1.GetEventRequest_builder{Position: token}.Build()
 	_, err := client.GetEvent(t.Context(), req)

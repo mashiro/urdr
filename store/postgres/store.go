@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/mashiro/urdr/internal/commandtoken"
 	"github.com/mashiro/urdr/store"
 )
 
@@ -53,7 +54,9 @@ func WithOutcomeRetention(d time.Duration) Option {
 }
 
 type database struct {
-	source    atomic.Pointer[string]
+	source atomic.Pointer[string]
+	// tokens knows the epoch and the key that Migrate read with source.
+	tokens    atomic.Pointer[commandtoken.Issuer]
 	pool      *pgxpool.Pool
 	shards    int
 	retention time.Duration

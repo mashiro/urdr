@@ -19,6 +19,7 @@ import (
 	"connectrpc.com/connect/v2/connecthttp"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/mashiro/urdr"
+	"github.com/mashiro/urdr/internal/commandtoken"
 	load "github.com/mashiro/urdr/internal/gen/urdrtest/load/v1"
 	rpc "github.com/mashiro/urdr/internal/gen/urdrtest/load/v1/loadv1connect"
 	"github.com/mashiro/urdr/store"
@@ -74,15 +75,17 @@ func (d *driver) flags(f *flag.FlagSet) {
 
 func (d *driver) emit(tag string, value any) { drive.Emit(d.out, tag, d.stage, value) }
 
+// add returns the position of the cart's event, which names its receipt too.
 func (d *driver) add(ctx context.Context, i int, id string) (string, error) {
 	r, err := d.clients[i].AddItem(ctx, load.AddItemRequest_builder{CartId: id, CommandId: "once", Sku: "sku", Quantity: 2}.Build())
 	if err != nil {
 		return "", err
 	}
-	if r.GetVersion() != 1 || r.GetToken() == "" {
-		return "", fmt.Errorf("unexpected result version %d", r.GetVersion())
+	token, err := commandtoken.Parse(r.GetToken())
+	if err != nil || r.GetVersion() != 1 || len(token.Ranges) != 1 {
+		return "", fmt.Errorf("unexpected result version %d, token %q", r.GetVersion(), r.GetToken())
 	}
-	return r.GetToken(), nil
+	return token.Ranges[0].Position, nil
 }
 
 func (d *driver) cartID(i int) string {
@@ -120,9 +123,9 @@ func (d *driver) send(ctx context.Context, rate, count int, window time.Duration
 				if d.timeIDs {
 					s.ID = d.cartID(0)
 				}
-				token, err := d.add(ctx, drive.Destination(i, len(d.clients)), s.ID)
+				position, err := d.add(ctx, drive.Destination(i, len(d.clients)), s.ID)
 				s.Done = time.Since(start)
-				s.Token = token
+				s.Position = position
 				if err != nil {
 					s.Err = err.Error()
 				}
@@ -139,8 +142,8 @@ func (d *driver) send(ctx context.Context, rate, count int, window time.Duration
 func (d *driver) keep(slots []drive.Slot) error {
 	var failed error
 	for _, s := range slots {
-		if s.Token != "" {
-			d.sent[s.ID] = s.Token
+		if s.Position != "" {
+			d.sent[s.ID] = s.Position
 		} else if s.Err != "" {
 			d.open[s.ID] = true
 			if failed == nil {
@@ -234,16 +237,16 @@ func (d *driver) audit(ctx context.Context, db *pgxpool.Pool) (drive.Audit, erro
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var id, token string
+		var id, position string
 		var units int
-		if err = rows.Scan(&id, &token, &units); err != nil {
+		if err = rows.Scan(&id, &position, &units); err != nil {
 			return out, err
 		}
 		out.Receipts++
 		switch want, ok := d.sent[id]; {
 		case !ok && d.open[id] && units == 2:
 			out.Unanswered++
-		case !ok || units != 2 || want != token:
+		case !ok || units != 2 || want != position:
 			out.Invalid++
 		default:
 			out.Confirmed++
@@ -261,11 +264,11 @@ func (d *driver) known(ctx context.Context, db *pgxpool.Pool) error {
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var id, token string
-		if err = rows.Scan(&id, &token); err != nil {
+		var id, position string
+		if err = rows.Scan(&id, &position); err != nil {
 			return err
 		}
-		d.sent[id] = token
+		d.sent[id] = position
 	}
 	return rows.Err()
 }
@@ -387,8 +390,8 @@ func (d *driver) run(ctx context.Context, file string, db *pgxpool.Pool) (runErr
 			samples = samples[:0]
 			for i := len(slots) - 1; i >= 0 && len(samples) < 512; i-- {
 				s := slots[i]
-				if s.Token != "" {
-					samples = append(samples, foundationdb.PlacementSample{Ref: store.StreamRef{Type: "cart", ID: s.ID}, CommandID: "app/once", Position: s.Token})
+				if s.Position != "" {
+					samples = append(samples, foundationdb.PlacementSample{Ref: store.StreamRef{Type: "cart", ID: s.ID}, CommandID: "app/once", Position: s.Position})
 				}
 			}
 		}
@@ -411,8 +414,8 @@ func (d *driver) run(ctx context.Context, file string, db *pgxpool.Pool) (runErr
 	}
 	audit, err := d.audit(ctx, db)
 	// A repeated command returns its first outcome.
-	for id, token := range d.sent {
-		if again, e := d.add(ctx, 0, id); e == nil && again != token {
+	for id, position := range d.sent {
+		if again, e := d.add(ctx, 0, id); e == nil && again != position {
 			return fmt.Errorf("replay of %s returned another outcome", id)
 		}
 		break

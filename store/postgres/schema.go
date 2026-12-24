@@ -10,10 +10,12 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/mashiro/urdr/internal/commandtoken"
 )
 
 const statementsApart = "\n;\n"
-const schemaVersion = "16"
+const schemaVersion = "17"
 
 var schemaDDL = []string{
 	`CREATE TABLE IF NOT EXISTS urdr_meta (
@@ -75,8 +77,14 @@ var schemaDDL = []string{
 		second_id   TEXT        NOT NULL DEFAULT '',
 		version     INT8        NOT NULL DEFAULT 0,
 		second_ver  INT8        NOT NULL DEFAULT 0,
+		-- How many events the command appended to each stream, and the
+		-- sequence of the last one.
+		events        INT2      NOT NULL DEFAULT 0,
+		second_events INT2      NOT NULL DEFAULT 0,
+		last_seq      INT8      NOT NULL DEFAULT 0,
+		second_seq    INT8      NOT NULL DEFAULT 0,
 		command     TEXT        NOT NULL DEFAULT '',
-		token       TEXT        NOT NULL DEFAULT '',
+		epoch       TEXT        NOT NULL DEFAULT '',
 		rejection   BYTEA,
 		recorded_at TIMESTAMPTZ NOT NULL DEFAULT now(),
 		PRIMARY KEY (key)
@@ -149,7 +157,7 @@ func (s *database) Migrate(ctx context.Context) error {
 // another number of shards is an error, whatever its version.
 func (s *database) migrated(ctx context.Context) (bool, error) {
 	// The rows carry an error of the query.
-	rows, _ := s.pool.Query(ctx, `SELECT key, value FROM urdr_meta WHERE key IN ('schema_version', 'shard_count', 'source_id', 'partition_endpoint', 'partition_cell')`, once)
+	rows, _ := s.pool.Query(ctx, `SELECT key, value FROM urdr_meta WHERE key IN ('schema_version', 'shard_count', 'source_id', 'epoch', 'token_key', 'partition_endpoint', 'partition_cell')`, once)
 	vals, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) ([2]string, error) {
 		var kv [2]string
 		return kv, row.Scan(&kv[0], &kv[1])
@@ -178,6 +186,10 @@ func (s *database) migrated(ctx context.Context) (bool, error) {
 	if n != s.shards {
 		return false, fmt.Errorf("postgres: database has %d shards, store configured with %d", n, s.shards)
 	}
+	if meta["source_id"] != "" && (meta["epoch"] == "" || meta["token_key"] == "") {
+		// Its outcomes do not tell which events each command wrote.
+		return false, errors.New("postgres: the database is from an earlier version of urdr that does not record the events of a command: create a new database")
+	}
 	if meta["schema_version"] != schemaVersion {
 		return false, nil
 	}
@@ -190,7 +202,12 @@ func (s *database) migrated(ctx context.Context) (bool, error) {
 	if source := s.source.Load(); source != nil && *source != id {
 		return false, errors.New("postgres: cell source changed")
 	}
+	tokens := commandtoken.NewIssuer(id, meta["epoch"], []byte(meta["token_key"]))
+	if bound := s.tokens.Load(); bound != nil && bound.Epoch() != tokens.Epoch() {
+		return false, errors.New("postgres: the database has another epoch than when it was opened")
+	}
 	s.source.Store(&id)
+	s.tokens.Store(&tokens)
 	return true, nil
 }
 
@@ -206,8 +223,8 @@ func (s *database) execDDL(ctx context.Context, statements ...string) error {
 
 // startStatements are what a database starts with: its number of shards,
 // which the first migration decides, the schema's version, the database's
-// identity and a row for each shard. A database of another number of
-// shards keeps its version and its rows.
+// identity with its first epoch and a row for each shard. A database of
+// another number of shards keeps its version and its rows.
 func (s *database) startStatements() []string {
 	shards := strconv.Itoa(s.shards)
 	mine := `EXISTS (SELECT 1 FROM urdr_meta WHERE key = 'shard_count' AND value = '` + shards + `')`
@@ -216,6 +233,9 @@ func (s *database) startStatements() []string {
 		`INSERT INTO urdr_meta (key, value) SELECT 'schema_version', '` + schemaVersion + `' WHERE ` + mine + `
 			ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`,
 		`INSERT INTO urdr_meta (key, value) VALUES ('source_id', gen_random_uuid()::TEXT) ON CONFLICT (key) DO NOTHING`,
+		`INSERT INTO urdr_meta (key, value) VALUES ('epoch', gen_random_uuid()::TEXT) ON CONFLICT (key) DO NOTHING`,
+		// The key signs command tokens. No client may learn it.
+		`INSERT INTO urdr_meta (key, value) VALUES ('token_key', gen_random_uuid()::TEXT || gen_random_uuid()::TEXT) ON CONFLICT (key) DO NOTHING`,
 		`INSERT INTO urdr_shards (shard, seq) SELECT n, 0 FROM generate_series(0, ` + strconv.Itoa(s.shards-1) + `) AS n WHERE ` + mine + `
 			ON CONFLICT (shard) DO NOTHING`,
 	}

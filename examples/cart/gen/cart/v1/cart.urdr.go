@@ -24,7 +24,7 @@ func NewCartServiceCreateCartCommandWith[S urdr.State[S, E], E proto.Message, I 
 }
 
 // RespondCartServiceCreateCart makes the command the CreateCart RPC, answering with the stream's version
-// and id, and the consistency token.
+// and id, and the command token.
 func RespondCartServiceCreateCart[S any](urdrCommand *urdr.Command[S, *CreateCartRequest]) urdr.Handler[*CreateCartRequest, *CreateCartResponse] {
 	return urdr.Respond(urdrCommand, func(urdrResult urdr.Result[S]) *CreateCartResponse {
 		urdrResponse := new(CreateCartResponse)
@@ -55,7 +55,7 @@ func NewCartServiceAddItemCommandWith[S urdr.State[S, E], E proto.Message, I any
 }
 
 // RespondCartServiceAddItem makes the command the AddItem RPC, answering with the stream's version
-// and the consistency token.
+// and the command token.
 func RespondCartServiceAddItem[S any](urdrCommand *urdr.Command[S, *AddItemRequest]) urdr.Handler[*AddItemRequest, *AddItemResponse] {
 	return urdr.Respond(urdrCommand, func(urdrResult urdr.Result[S]) *AddItemResponse {
 		urdrResponse := new(AddItemResponse)
@@ -85,7 +85,7 @@ func NewCartServiceRemoveItemCommandWith[S urdr.State[S, E], E proto.Message, I 
 }
 
 // RespondCartServiceRemoveItem makes the command the RemoveItem RPC, answering with the stream's version
-// and the consistency token.
+// and the command token.
 func RespondCartServiceRemoveItem[S any](urdrCommand *urdr.Command[S, *RemoveItemRequest]) urdr.Handler[*RemoveItemRequest, *RemoveItemResponse] {
 	return urdr.Respond(urdrCommand, func(urdrResult urdr.Result[S]) *RemoveItemResponse {
 		urdrResponse := new(RemoveItemResponse)
@@ -141,7 +141,7 @@ func NewCartServiceGetCartQuery[S urdr.State[S, E], E proto.Message](urdrStream 
 }
 
 // NewCartServiceGetSkuTotalsQuery answers GetSkuTotals after the group or reactor
-// has reached the consistency token in its after (urdr.AwaitQuery).
+// has reached the command token in its after (urdr.AwaitQuery).
 func NewCartServiceGetSkuTotalsQuery(urdrAwaiter urdr.Awaiter, urdrQuery urdr.Handler[*GetSkuTotalsRequest, *GetSkuTotalsResponse]) urdr.Handler[*GetSkuTotalsRequest, *GetSkuTotalsResponse] {
 	return urdr.AwaitQuery(urdrAwaiter, (*GetSkuTotalsRequest).GetAfter, urdrQuery)
 }

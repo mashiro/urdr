@@ -32,7 +32,7 @@
 //     the request marks two streams, they take two streams and a handler
 //     deciding on both (urdr.NewCommand2, urdr.NewCommand2With);
 //   - Respond<Service><RPC>, when the response marks the fields for the
-//     stream's version (urdr.v1.version) and the consistency token
+//     stream's version (urdr.v1.version) and the command token
 //     (urdr.v1.token): the RPC, answering with them, and with the stream's
 //     id when the response marks a field (urdr.v1.stream). For a command on
 //     two streams the version is the first stream's, and the response marks
@@ -930,13 +930,13 @@ func genRespond(g *protogen.GeneratedFile, c command) {
 	g.P("// Respond", c.service.GoName, m.GoName, " makes the command the ", m.GoName, " RPC, answering with the ", stream, " version")
 	switch {
 	case c.id != nil && c.secondID != nil:
-		g.P("// and id, the second stream's id, and the consistency token.")
+		g.P("// and id, the second stream's id, and the command token.")
 	case c.id != nil:
-		g.P("// and id, and the consistency token.")
+		g.P("// and id, and the command token.")
 	case c.secondID != nil:
-		g.P("// and the second stream's id, and the consistency token.")
+		g.P("// and the second stream's id, and the command token.")
 	default:
-		g.P("// and the consistency token.")
+		g.P("// and the command token.")
 	}
 	types, state := "S any", "S"
 	if c.second != nil {
@@ -1030,7 +1030,7 @@ func genQuery(g *protogen.GeneratedFile, q query) {
 	if q.after != nil {
 		getter, _ := q.after.MethodName("Get")
 		g.P("// ", name, " answers ", m.GoName, " after the group or reactor")
-		g.P("// has reached the consistency token in its ", q.after.Desc.Name(), " (urdr.AwaitQuery).")
+		g.P("// has reached the command token in its ", q.after.Desc.Name(), " (urdr.AwaitQuery).")
 		g.P("func ", name, "(urdrAwaiter ", urdrPkg.Ident("Awaiter"), ", urdrQuery ", handler, ") ", handler, " {")
 		g.P("return ", urdrPkg.Ident("AwaitQuery"), "(urdrAwaiter, (*", req, ").", getter, ", urdrQuery)")
 		g.P("}")

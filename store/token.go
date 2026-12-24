@@ -1,10 +1,8 @@
 package store
 
 import (
-	"cmp"
 	"fmt"
 	"hash/fnv"
-	"slices"
 	"strconv"
 	"strings"
 )
@@ -70,48 +68,4 @@ func ParseEventKey(s string) (EventKey, error) {
 		return EventKey{}, fmt.Errorf("urdr: invalid event key seq %q", s)
 	}
 	return EventKey{Shard: int16(sh), Seq: seq}, nil
-}
-
-// FormatToken encodes the last event of each stream a command wrote into a
-// canonical compact consistency token (e.g. "17:40291" or "17:40291,42:8810"),
-// in the order of the shards and their sequences. Zero keys are ignored.
-func FormatToken(keys ...EventKey) string {
-	keys = slices.DeleteFunc(slices.Clone(keys), EventKey.IsZero)
-	slices.SortFunc(keys, func(a, b EventKey) int {
-		return cmp.Or(cmp.Compare(a.Shard, b.Shard), cmp.Compare(a.Seq, b.Seq))
-	})
-	parts := make([]string, len(keys))
-	for i, k := range keys {
-		parts[i] = k.String()
-	}
-	return strings.Join(parts, ",")
-}
-
-// ParseToken parses a consistency token into its shard event keys.
-// Scoped tokens are accepted for diagnostics; this does not validate their source.
-// Use LocalPosition before using keys against a database. An empty string returns nil, nil.
-func ParseToken(s string) ([]EventKey, error) {
-	if strings.HasPrefix(s, "s1.") {
-		_, local, err := PositionSource(s)
-		if err != nil {
-			return nil, err
-		}
-		s = local
-	}
-	if s == "" {
-		return nil, nil
-	}
-	parts := strings.Split(s, ",")
-	keys := make([]EventKey, 0, len(parts))
-	for _, p := range parts {
-		k, err := ParseEventKey(p)
-		if err != nil {
-			return nil, fmt.Errorf("urdr: invalid token %q: %w", s, err)
-		}
-		if k.IsZero() {
-			return nil, fmt.Errorf("urdr: invalid token %q: empty entry", s)
-		}
-		keys = append(keys, k)
-	}
-	return keys, nil
 }

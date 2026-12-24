@@ -76,8 +76,8 @@ func StateQuery[S State[S, E], E, Q, R proto.Message](stream *Stream[S, E], id f
 }
 
 // AwaitQuery makes a query RPC that waits for a reactor:
-// it waits until the awaiter has applied the command consistency token named
-// by after (empty waits for nothing), then answers with query.
+// it waits until the awaiter has handled the command whose token after
+// returns (empty waits for nothing), then answers with query.
 func AwaitQuery[Q, R proto.Message](p Awaiter, after func(Q) string, query Handler[Q, R]) Handler[Q, R] {
 	return func(ctx context.Context, q Q) (R, error) {
 		if err := p.Await(ctx, after(q)); err != nil {
@@ -328,7 +328,7 @@ func validUTF8(v reflect.Value) bool {
 	return true
 }
 
-// Awaiter waits for a reactor to reach a command token.
+// Awaiter waits for a reactor to handle everything that a command wrote.
 type Awaiter interface {
 	Await(context.Context, string) error
 }

@@ -3,6 +3,7 @@ package postgres_test
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"testing"
 
 	"github.com/mashiro/urdr/store"
@@ -49,27 +50,31 @@ func TestTheOutcomeOfAnAppendToTwoStreamsNamesItsLastSequences(t *testing.T) {
 			recs, err := s.AppendBatch(ctx, store.Append{
 				Writes: []store.Write{{Stream: a, Expected: va, Events: events(c.na)}, {Stream: b, Expected: vb, Events: events(c.nb)}},
 				Outcome: &store.Outcome{Key: key, Command: "x.v1.Do", Streams: []store.StreamVersion{
-					{Stream: a, Version: va + uint64(c.na)}, {Stream: b, Version: vb + uint64(c.nb)}}},
+					{Stream: a, Version: va + uint64(c.na), Events: uint64(c.na)}, {Stream: b, Version: vb + uint64(c.nb), Events: uint64(c.nb)}}},
 			})
 			if err != nil || len(recs) != c.na+c.nb {
 				t.Fatalf("%d shards, append %d: %v, %v", shards, i, recs, err)
 			}
-			var keys []store.EventKey
+			var last [2]uint64
 			for j, r := range recs {
-				if j == c.na-1 || j == c.na+c.nb-1 {
-					keys = append(keys, r.Key())
-				}
 				want := a
 				if j >= c.na {
 					want = b
+					last[1] = r.Seq
+				} else {
+					last[0] = r.Seq
 				}
 				if r.Stream != want {
 					t.Errorf("%d shards, append %d: record %d is of %v, want %v", shards, i, j, r.Stream, want)
 				}
 			}
 			o, ok, err := s.Outcome(ctx, key, 0)
-			if err != nil || !ok || o.Token != store.FormatToken(keys...) {
-				t.Errorf("%d shards, append %d: the outcome = %+v, %v, %v; want the token %q", shards, i, o, ok, err, store.FormatToken(keys...))
+			want := []store.StreamVersion{
+				{Stream: a, Version: va + uint64(c.na), Events: uint64(c.na), Seq: last[0]},
+				{Stream: b, Version: vb + uint64(c.nb), Events: uint64(c.nb), Seq: last[1]},
+			}
+			if err != nil || !ok || !slices.Equal(o.Streams, want) {
+				t.Errorf("%d shards, append %d: the outcome = %+v, %v, %v; want the streams %+v", shards, i, o, ok, err, want)
 			}
 		}
 		// A stale second stream refuses the first stream's events too.
@@ -111,8 +116,8 @@ func TestAnAppendWithATakenCommandIDLeavesItsOutcome(t *testing.T) {
 	event := []store.NewEvent{{Case: "added", Data: []byte("x")}}
 	keyed := func(expected uint64, events []store.NewEvent) store.Append {
 		return store.Append{Writes: []store.Write{{Stream: a, Expected: expected, Events: events}},
-			Outcome: &store.Outcome{Key: "k", Command: "x.v1.Do",
-				Streams: []store.StreamVersion{{Stream: a, Version: expected + uint64(len(events))}}}}
+			Outcome: &store.Outcome{Key: "k", Epoch: "e", Command: "x.v1.Do",
+				Streams: []store.StreamVersion{{Stream: a, Version: expected + uint64(len(events)), Events: uint64(len(events))}}}}
 	}
 	if _, err := s.AppendBatch(ctx, keyed(0, event)); err != nil {
 		t.Fatal(err)
@@ -130,7 +135,7 @@ func TestAnAppendWithATakenCommandIDLeavesItsOutcome(t *testing.T) {
 		}
 		// The refusal carries the outcome recorded under the id.
 		var taken *store.DuplicateCommandError
-		if !errors.As(err, &taken) || taken.Outcome.Token != first.Token || taken.Outcome.Command != "x.v1.Do" ||
+		if !errors.As(err, &taken) || taken.Outcome.Epoch != "e" || taken.Outcome.Command != "x.v1.Do" ||
 			len(taken.Outcome.Streams) != 1 || taken.Outcome.Streams[0] != first.Streams[0] {
 			t.Errorf("the refusal = %#v, want it to carry the outcome %+v", err, first)
 		}
@@ -138,7 +143,7 @@ func TestAnAppendWithATakenCommandIDLeavesItsOutcome(t *testing.T) {
 			t.Errorf("an append of %d events with a taken command id used %d database calls, want 1", len(events), n)
 		}
 	}
-	if o, ok, err := s.Outcome(ctx, "k", 0); err != nil || !ok || o.Token != first.Token || o.Streams[0].Version != 1 {
+	if o, ok, err := s.Outcome(ctx, "k", 0); err != nil || !ok || o.Epoch != "e" || o.Streams[0] != first.Streams[0] {
 		t.Errorf("the outcome after the refused appends = %+v, %v, %v; want the first %+v", o, ok, err, first)
 	}
 	if got, err := store.Collect(s.Load(ctx, a, store.Range{})); err != nil || len(got) != 1 {

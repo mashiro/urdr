@@ -109,8 +109,8 @@ const eventByKeySQL = `
 // causePosition binds older local event keys to the source read by Migrate.
 // Newer rows already preserve the triggering event's source.
 func (s *database) causePosition(cause string) string {
-	if source := s.source.Load(); source != nil && cause != "" {
-		return store.ScopeOutcome(*source, cause)
+	if source := s.source.Load(); source != nil && !strings.HasPrefix(cause, "s1.") {
+		return store.ScopePosition(*source, cause)
 	}
 	return cause
 }
@@ -422,27 +422,29 @@ const appendEventsSQL = `WITH s AS (
  FROM s CROSS JOIN UNNEST($6::INT8[], $7::TEXT[], $8::BYTEA[]) AS ev(ord, event_case, data)
 )`
 
-// appendToken is the command's token up to the statement of s: the last
-// sequence the statement assigned, after that of the statement before it, which
-// appendTokenSQL kept. A command's statements assign their sequences in the
-// order of their shards, as store.FormatToken writes them.
-const appendToken = `COALESCE(NULLIF(current_setting('urdr.token', true), '') || ',', '') || s.shard::text || ':' || s.seq::text`
-
-// appendSeqSQL and appendTokenSQL end appendEventsSQL with the last sequence
-// it assigned; the second also keeps the token, in a setting local to the
+// appendSeqSQL and appendKeepSeqSQL end appendEventsSQL with the last sequence
+// it assigned; the second also keeps it, in a setting local to the
 // transaction, for the statement of the command's other stream.
 const (
-	appendSeqSQL   = ` SELECT seq, now() FROM s`
-	appendTokenSQL = ` SELECT seq, now(), set_config('urdr.token', ` + appendToken + `, true) FROM s`
+	appendSeqSQL     = ` SELECT seq, now() FROM s`
+	appendKeepSeqSQL = ` SELECT seq, now(), set_config('urdr.seq', seq::text, true) FROM s`
 )
 
-// appendOutcomeSQL completes appendEventsSQL with the command's outcome, whose
-// token names the last event of each stream the command wrote to.
+// otherSeq is the sequence that appendKeepSeqSQL kept, or 0 for a command
+// with events on one stream only.
+const otherSeq = `COALESCE(NULLIF(current_setting('urdr.seq', true), ''), '0')::int8`
+
+// replaceOutcome completes the row that outcomeClaimSQL reserved.
+const replaceOutcome = ` ON CONFLICT (key) DO UPDATE SET stream_type = EXCLUDED.stream_type, stream_id = EXCLUDED.stream_id, second_type = EXCLUDED.second_type, second_id = EXCLUDED.second_id, version = EXCLUDED.version, second_ver = EXCLUDED.second_ver, events = EXCLUDED.events, second_events = EXCLUDED.second_events, last_seq = EXCLUDED.last_seq, second_seq = EXCLUDED.second_seq, command = EXCLUDED.command, epoch = EXCLUDED.epoch, rejection = EXCLUDED.rejection, recorded_at = EXCLUDED.recorded_at, request_hash = EXCLUDED.request_hash`
+
+// appendOutcomeSQL completes appendEventsSQL with the command's outcome and
+// the last sequence of each stream. $29 is whether s is of the second stream.
 const appendOutcomeSQL = `, cmd AS (
  INSERT INTO urdr_commands (key, stream_type, stream_id, second_type, second_id,
-  version, second_ver, command, token, rejection, recorded_at, request_hash)
- SELECT $16, $17, $18, $19, $20, $21, $22, $23, ` + appendToken + `, $24, now(), $25 FROM s
- ON CONFLICT (key) DO UPDATE SET stream_type = EXCLUDED.stream_type, stream_id = EXCLUDED.stream_id, second_type = EXCLUDED.second_type, second_id = EXCLUDED.second_id, version = EXCLUDED.version, second_ver = EXCLUDED.second_ver, command = EXCLUDED.command, token = EXCLUDED.token, rejection = EXCLUDED.rejection, recorded_at = EXCLUDED.recorded_at, request_hash = EXCLUDED.request_hash
+  version, second_ver, events, second_events, command, epoch, rejection, request_hash, last_seq, second_seq, recorded_at)
+ SELECT $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28,
+  CASE WHEN $29::bool THEN ` + otherSeq + ` ELSE s.seq END, CASE WHEN $29 THEN s.seq ELSE ` + otherSeq + ` END, now() FROM s
+` + replaceOutcome + `
 )`
 
 // AppendBatch appends to one stream or two. The key claim, the streams'
@@ -524,11 +526,11 @@ func (s *database) AppendBatch(ctx context.Context, a store.Append) ([]store.Rec
 				switch last := n == len(writes)-1; {
 				case last && keyed:
 					query += appendOutcomeSQL + appendSeqSQL
-					args = append(args, outcomeArgs(*a.Outcome)...)
+					args = append(append(args, outcomeArgs(*a.Outcome)...), i == 1)
 				case last:
 					query += appendSeqSQL
 				default:
-					query += appendTokenSQL
+					query += appendKeepSeqSQL
 				}
 				batch.Queue(query, args...)
 			}
@@ -717,20 +719,19 @@ func (s *database) Outcome(ctx context.Context, key string, retention time.Durat
 }
 
 const outcomeColumns = `key, stream_type, stream_id, second_type, second_id,
- version, second_ver, command, token, rejection, recorded_at, request_hash`
+ version, second_ver, events, second_events, last_seq, second_seq, command, epoch, rejection, recorded_at, request_hash`
 
 // scanOutcome reads a row of outcomeColumns.
 func scanOutcome(row pgx.Row) (o store.Outcome, recordedAt time.Time, err error) {
-	var st1, id1, st2, id2 string
-	var v1, v2 int64
-	if err := row.Scan(&o.Key, &st1, &id1, &st2, &id2, &v1, &v2, &o.Command, &o.Token, &o.Rejection, &recordedAt, &o.RequestHash); err != nil {
+	var a, b store.StreamVersion
+	if err := row.Scan(&o.Key, &a.Stream.Type, &a.Stream.ID, &b.Stream.Type, &b.Stream.ID,
+		&a.Version, &b.Version, &a.Events, &b.Events, &a.Seq, &b.Seq, &o.Command, &o.Epoch, &o.Rejection, &recordedAt, &o.RequestHash); err != nil {
 		return store.Outcome{}, time.Time{}, err
 	}
-	if st1 != "" {
-		o.Streams = append(o.Streams, store.StreamVersion{Stream: store.StreamRef{Type: st1, ID: id1}, Version: uint64(v1)})
-	}
-	if st2 != "" {
-		o.Streams = append(o.Streams, store.StreamVersion{Stream: store.StreamRef{Type: st2, ID: id2}, Version: uint64(v2)})
+	for _, s := range []store.StreamVersion{a, b} {
+		if s.Stream.Type != "" {
+			o.Streams = append(o.Streams, s)
+		}
 	}
 	return o, recordedAt, nil
 }
@@ -767,18 +768,14 @@ func outcomeCutoff(retention time.Duration) *time.Time {
 	return &at
 }
 
-// outcomeArgs returns o's columns without its token and time: key, the two
-// streams and their versions, command, rejection and request hash.
+// outcomeArgs returns o's columns without its sequences and time: key, the two
+// streams, their versions and numbers of events, command, epoch, rejection and
+// request hash.
 func outcomeArgs(o store.Outcome) []any {
-	var st1, id1, st2, id2 string
-	var v1, v2 int64
-	if len(o.Streams) > 0 {
-		st1, id1, v1 = o.Streams[0].Stream.Type, o.Streams[0].Stream.ID, int64(o.Streams[0].Version)
-	}
-	if len(o.Streams) > 1 {
-		st2, id2, v2 = o.Streams[1].Stream.Type, o.Streams[1].Stream.ID, int64(o.Streams[1].Version)
-	}
-	return []any{o.Key, st1, id1, st2, id2, v1, v2, o.Command, o.Rejection, bytesOrEmpty(o.RequestHash)}
+	var s [2]store.StreamVersion
+	copy(s[:], o.Streams)
+	return []any{o.Key, s[0].Stream.Type, s[0].Stream.ID, s[1].Stream.Type, s[1].Stream.ID, int64(s[0].Version), int64(s[1].Version),
+		int16(s[0].Events), int16(s[1].Events), o.Command, o.Epoch, o.Rejection, bytesOrEmpty(o.RequestHash)}
 }
 
 // queueOutcome queues the record of the outcome o of a command without
@@ -787,9 +784,9 @@ func outcomeArgs(o store.Outcome) []any {
 func queueOutcome(batch *pgx.Batch, o store.Outcome) {
 	batch.Queue(`
 		INSERT INTO urdr_commands (key, stream_type, stream_id, second_type, second_id,
-			 version, second_ver, command, rejection, request_hash, token, recorded_at)
-		SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, now() WHERE `+appendGate+` ON CONFLICT (key) DO UPDATE SET stream_type = EXCLUDED.stream_type, stream_id = EXCLUDED.stream_id, second_type = EXCLUDED.second_type, second_id = EXCLUDED.second_id, version = EXCLUDED.version, second_ver = EXCLUDED.second_ver, command = EXCLUDED.command, token = EXCLUDED.token, rejection = EXCLUDED.rejection, recorded_at = EXCLUDED.recorded_at, request_hash = EXCLUDED.request_hash `,
-		append(outcomeArgs(o), o.Token)...,
+			 version, second_ver, events, second_events, command, epoch, rejection, request_hash, recorded_at)
+		SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, now() WHERE `+appendGate+replaceOutcome,
+		outcomeArgs(o)...,
 	)
 }
 

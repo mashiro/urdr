@@ -85,7 +85,7 @@ shared database handle alive.
 
 The returned `urdr.Cell` implements all
 `ClusterService` operations directly (`ReadHistory`, `ReadStreamPage`,
-`LookupDecision`, `CommitDecision`, `Pull`, `RenewGrant`, `Ack`, `Passed`,
+`LookupDecision`, `CommitDecision`, `Pull`, `RenewGrant`, `Ack`, `Passed`, `PassedEvent`,
 `CaptureReplay`, and `ReadReplay`) as well as `SubscriberProgress` (enabling
 `App.Status`, `urdrtest.Settle`, and OpenTelemetry `urdr.lag.events` /
 `urdr.stopped` metrics), including per-stream snapshots (up to 64 KiB; larger
@@ -105,9 +105,11 @@ delivery progress.
 Two-stream decisions use one transaction outside the packet of independent
 commands. The gateway reads both heads, checks both versions and assigns
 one sequence of ordinals to the two event blocks. It stores both resulting
-versions and both block lengths under the first stream. After an ambiguous
-commit, `LookupAtomic` reconstructs the same token from those lengths and
-the committed versionstamp. A wait covers both shards.
+versions, both block lengths and the domain's epoch under the first stream.
+After an ambiguous commit, `LookupAtomic` reconstructs the same token from
+those and the committed versionstamp. Every other outcome has the same fields,
+so a command recovered from a packet names only its own events. A wait reads
+both shards at one read version.
 
 A claim uses a forward key under the shard of the namespace and value,
 plus a reverse key under the stream's shard. Lookup reads the forward
@@ -134,7 +136,7 @@ reverse entry in the same transaction. Conflicting claims force a retry.
 A committed page leaves the next page at the front of the range. A watch
 on the wake counter suppresses idle database transactions.
 
-Cell state uses the shard prefix of layout 20. Timer entries and their
+Cell state uses the shard prefix of layout 21. Timer entries and their
 due indexes share the shard selected by the timer name. Steps and
 failures live on the event shard. A pause or resume updates the subscriber
 lanes and writes one generation marker and one audit entry on shard zero.
@@ -209,14 +211,15 @@ passing them to handlers. Repeat an interrupted deletion to finish it.
 
 ## Write and delivery limits
 
-Open atomically binds layout 20, a durable source ID and 1–256 shards
-to the domain. Changing the source or shard count fails on reopen.
-Adding a stream type with `urdr.NewStream` leaves the binding unchanged.
-Use a fresh domain and source for a new layout. There is no migration
-from layout 19 or earlier and no live resharding. Names and IDs must be nonempty UTF-8
-of at most 512 bytes without NUL. If a previous build stored stream IDs
-containing NUL, rebuild the data in a fresh domain with valid IDs before
-upgrading. Such records fail delivery validation and can halt the domain
+Open atomically binds layout 21, a durable source ID and 1–256 shards to the
+domain. It also stores the domain's epoch and the key that signs [command
+tokens](API.md#command-tokens). Changing the source or shard count fails on
+reopen. Adding a stream type with `urdr.NewStream` leaves the binding
+unchanged. Use a fresh domain and source for a new layout. There is no
+migration from layout 20 or earlier and no live resharding. Names and IDs must
+be nonempty UTF-8 of at most 512 bytes without NUL. If a previous build stored
+stream IDs containing NUL, rebuild the data in a fresh domain with valid IDs
+before upgrading. Such records fail delivery validation and can halt the domain
 during audit. The packed configuration must fit in 64 KiB.
 
 Within a domain, the shard number precedes the key kind for log rows,
@@ -254,8 +257,8 @@ synchronized and handlers bounded. When work fails or time runs short,
 the worker can acknowledge a completed prefix. The Cell checks that
 position against the granted log entries and counts intervening tombstones.
 A full acknowledgement needs no extra log read. A lost acknowledgement or expired grant
-can cause redelivery. Await confirms progress through the token on its
-shard. It cannot make external effects atomic with the acknowledgement.
+can cause redelivery. Await confirms that the subscriber handled every event
+of the token. It cannot make external effects atomic with the acknowledgement.
 
 Delivery RPCs renew the shared audit incrementally in parallel across shards
 from each shard's recorded `audit_cut` watermark, with proactive background

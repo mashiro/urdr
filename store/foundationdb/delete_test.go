@@ -9,6 +9,7 @@ import (
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/cellstate"
 	"github.com/mashiro/urdr/internal/testutil/fdbtest"
+	"github.com/mashiro/urdr/internal/testutil/tokens"
 	"github.com/mashiro/urdr/store"
 )
 
@@ -32,7 +33,7 @@ func TestDeleteTombstoneAudit(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		pos = out.GetToken()
+		pos = tokens.End(t, out.GetToken())
 	}
 	if err := g.Audit(ctx); err != nil {
 		t.Fatal(err)
@@ -102,7 +103,7 @@ func TestDeleteResumesStepSweep(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return out.GetToken()
+		return tokens.End(t, out.GetToken())
 	}
 	gone, live := commit("gone"), commit("live")
 	// Leave one live step at the page boundary and one more step to erase.

@@ -346,7 +346,7 @@ func TestADeliveredEventLinksToTheCommandThatAppendedIt(t *testing.T) {
 	if delivery.SpanKind() != trace.SpanKindProducer {
 		t.Errorf("delivery span kind = %v, want producer", delivery.SpanKind())
 	}
-	if attr(delivery, "urdr.position").AsString() != res.Token {
+	if attr(delivery, "urdr.position").AsString() != endOf(t, res.Token) {
 		t.Errorf("delivery attributes = %v", delivery.Attributes())
 	}
 	links := delivery.Links()
@@ -534,9 +534,9 @@ func TestEventsWithNoHandlerAreNotTraced(t *testing.T) {
 	// SERIALIZABLE may repeat a callback after rolling its transaction back.
 	// Every attempt must still belong only to the handled event.
 	if len(reacted) == 0 || len(projected) == 0 ||
-		slices.ContainsFunc(reacted, func(key string) bool { return key != res.Token }) ||
-		slices.ContainsFunc(projected, func(key string) bool { return key != res.Token }) {
-		t.Errorf("reacted to %v and projected %v, want only %s", reacted, projected, res.Token)
+		slices.ContainsFunc(reacted, func(key string) bool { return key != endOf(t, res.Token) }) ||
+		slices.ContainsFunc(projected, func(key string) bool { return key != endOf(t, res.Token) }) {
+		t.Errorf("reacted to %v and projected %v, want only %s", reacted, projected, endOf(t, res.Token))
 	}
 	mu.Unlock()
 	var spans []string

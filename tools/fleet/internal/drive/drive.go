@@ -42,9 +42,9 @@ func Destination(i, apps int) int { return i % apps }
 // Slot is one scheduled command. The times are offsets from the
 // window's start: when it was due, sent and answered.
 type Slot struct {
-	Due, Sent, Done time.Duration
-	ID, Token, Err  string
-	Skip            bool // the window ended before a lane was free
+	Due, Sent, Done   time.Duration
+	ID, Position, Err string
+	Skip              bool // the window ended before a lane was free
 }
 
 // Window summarizes the commands scheduled in one window. Latencies are
@@ -79,7 +79,7 @@ func Summarize(slots []Slot, target int, window time.Duration) Window {
 		}
 		w.Sent++
 		wait = append(wait, s.Sent-s.Due)
-		if s.Err != "" || s.Token == "" {
+		if s.Err != "" || s.Position == "" {
 			w.Failed++
 			continue
 		}

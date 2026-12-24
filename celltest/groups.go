@@ -11,6 +11,7 @@ import (
 	task "github.com/mashiro/urdr/examples/starter/gen/tasks/v1"
 	"github.com/mashiro/urdr/examples/starter/tasks"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/internal/testutil/tokens"
 	"github.com/mashiro/urdr/urdrtest"
 )
 
@@ -119,10 +120,10 @@ func checkGroups(t *testing.T, c urdr.Cell) {
 	must(err)
 	d, err := c.PullDelivery(ctx, v.PullDeliveryRequest_builder{Subscriber: "blocked", ContractId: started.GetContractId()}.Build())
 	must(err)
-	blocked := v.ParkedEvent_builder{Position: out.Token, Error: "unavailable"}.Build()
+	blocked := v.ParkedEvent_builder{Position: tokens.End(t, out.Token), Error: "unavailable"}.Build()
 	_, err = c.Ack(ctx, v.AckRequest_builder{Subscriber: "blocked", GrantId: d.GetGrant().GetGrantId(), Blocked: blocked, MaxBackoffMillis: 1}.Build())
 	must(err)
-	_, err = c.SkipFailure(ctx, v.SkipFailureRequest_builder{Subscriber: "blocked", Position: out.Token, Actor: "operator"}.Build())
+	_, err = c.SkipFailure(ctx, v.SkipFailureRequest_builder{Subscriber: "blocked", Position: tokens.End(t, out.Token), Actor: "operator"}.Build())
 	refused(err)
 	urdrtest.Run(t, app, urdr.Only(view, action))
 	must(view.Await(ctx, out.Token))

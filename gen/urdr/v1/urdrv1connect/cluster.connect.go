@@ -49,6 +49,8 @@ const (
 	ClusterServiceAckProcedure = "/urdr.v1.ClusterService/Ack"
 	// ClusterServicePassedProcedure is the procedure name of the ClusterService's Passed RPC.
 	ClusterServicePassedProcedure = "/urdr.v1.ClusterService/Passed"
+	// ClusterServicePassedEventProcedure is the procedure name of the ClusterService's PassedEvent RPC.
+	ClusterServicePassedEventProcedure = "/urdr.v1.ClusterService/PassedEvent"
 	// ClusterServiceCaptureReplayProcedure is the procedure name of the ClusterService's CaptureReplay
 	// RPC.
 	ClusterServiceCaptureReplayProcedure = "/urdr.v1.ClusterService/CaptureReplay"
@@ -161,6 +163,13 @@ var (
 			Procedure:  ClusterServicePassedProcedure,
 		}
 	})
+	clusterServicePassedEventSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_urdr_v1_cluster_proto.Services().ByName("ClusterService").Methods().ByName("PassedEvent"),
+			Procedure:  ClusterServicePassedEventProcedure,
+		}
+	})
 	clusterServiceCaptureReplaySpec = sync.OnceValue(func() connect.Spec {
 		return connect.Spec{
 			StreamType: connect.StreamTypeUnary,
@@ -185,7 +194,13 @@ type ClusterServiceClient interface {
 	CommitDecision(context.Context, *v1.CommitDecisionRequest) (*v1.CommitDecisionResponse, error)
 	RenewGrant(context.Context, *v1.RenewGrantRequest) (*v1.RenewGrantResponse, error)
 	Ack(context.Context, *v1.AckRequest) (*v1.AckResponse, error)
+	// Passed tells how far a subscriber is with everything one command wrote.
+	// It refuses a token that this database did not issue, that names a deleted
+	// stream or that is from before the database was restored.
 	Passed(context.Context, *v1.PassedRequest) (*v1.PassedResponse, error)
+	// PassedEvent tells whether a subscriber is done with one event, or whether
+	// the event was deleted before its checkpoint.
+	PassedEvent(context.Context, *v1.PassedEventRequest) (*v1.PassedEventResponse, error)
 	CaptureReplay(context.Context, *v1.CaptureReplayRequest) (*v1.CaptureReplayResponse, error)
 	ReadReplay(context.Context, *v1.ReadReplayRequest) (*v1.ReadReplayResponse, error)
 }
@@ -204,7 +219,13 @@ type ClusterServiceHandler interface {
 	CommitDecision(context.Context, *v1.CommitDecisionRequest) (*v1.CommitDecisionResponse, error)
 	RenewGrant(context.Context, *v1.RenewGrantRequest) (*v1.RenewGrantResponse, error)
 	Ack(context.Context, *v1.AckRequest) (*v1.AckResponse, error)
+	// Passed tells how far a subscriber is with everything one command wrote.
+	// It refuses a token that this database did not issue, that names a deleted
+	// stream or that is from before the database was restored.
 	Passed(context.Context, *v1.PassedRequest) (*v1.PassedResponse, error)
+	// PassedEvent tells whether a subscriber is done with one event, or whether
+	// the event was deleted before its checkpoint.
+	PassedEvent(context.Context, *v1.PassedEventRequest) (*v1.PassedEventResponse, error)
 	CaptureReplay(context.Context, *v1.CaptureReplayRequest) (*v1.CaptureReplayResponse, error)
 	ReadReplay(context.Context, *v1.ReadReplayRequest) (*v1.ReadReplayResponse, error)
 }
@@ -221,6 +242,7 @@ func RegisterClusterServiceHandler(server *connect.Server, svc ClusterServiceHan
 		connect.Method{Spec: clusterServiceRenewGrantSpec(), Handler: adapter.renewGrant},
 		connect.Method{Spec: clusterServiceAckSpec(), Handler: adapter.ack},
 		connect.Method{Spec: clusterServicePassedSpec(), Handler: adapter.passed},
+		connect.Method{Spec: clusterServicePassedEventSpec(), Handler: adapter.passedEvent},
 		connect.Method{Spec: clusterServiceCaptureReplaySpec(), Handler: adapter.captureReplay},
 		connect.Method{Spec: clusterServiceReadReplaySpec(), Handler: adapter.readReplay},
 	)
@@ -255,6 +277,10 @@ func (UnimplementedClusterServiceHandler) Ack(context.Context, *v1.AckRequest) (
 
 func (UnimplementedClusterServiceHandler) Passed(context.Context, *v1.PassedRequest) (*v1.PassedResponse, error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.ClusterService.Passed is not implemented")
+}
+
+func (UnimplementedClusterServiceHandler) PassedEvent(context.Context, *v1.PassedEventRequest) (*v1.PassedEventResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.ClusterService.PassedEvent is not implemented")
 }
 
 func (UnimplementedClusterServiceHandler) CaptureReplay(context.Context, *v1.CaptureReplayRequest) (*v1.CaptureReplayResponse, error) {
@@ -320,6 +346,14 @@ func (c *clusterServiceClient) Ack(ctx context.Context, req *v1.AckRequest) (*v1
 func (c *clusterServiceClient) Passed(ctx context.Context, req *v1.PassedRequest) (*v1.PassedResponse, error) {
 	var res v1.PassedResponse
 	if err := c.client.CallUnary(ctx, clusterServicePassedSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *clusterServiceClient) PassedEvent(ctx context.Context, req *v1.PassedEventRequest) (*v1.PassedEventResponse, error) {
+	var res v1.PassedEventResponse
+	if err := c.client.CallUnary(ctx, clusterServicePassedEventSpec(), req, &res); err != nil {
 		return nil, err
 	}
 	return &res, nil
@@ -421,6 +455,18 @@ func (h clusterServiceHandler) passed(ctx context.Context, _ connect.Spec, strea
 		return err
 	}
 	res, err := h.svc.Passed(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h clusterServiceHandler) passedEvent(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.PassedEventRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.PassedEvent(ctx, &req)
 	if err != nil {
 		return err
 	}

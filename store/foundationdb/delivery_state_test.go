@@ -9,6 +9,7 @@ import (
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/cellstate"
 	"github.com/mashiro/urdr/internal/testutil/fdbtest"
+	"github.com/mashiro/urdr/internal/testutil/tokens"
 )
 
 // beforeGrant commits an operator action after the grant has been staged
@@ -49,7 +50,7 @@ func TestOperatorWinsBeforeGrantCommit(t *testing.T) {
 	if err = g.Audit(ctx); err != nil {
 		t.Fatal(err)
 	}
-	pos := out.GetToken()
+	pos := tokens.End(t, out.GetToken())
 	raw := g.db
 	for _, sub := range []string{"pause", "resume", "skip"} {
 		t.Run(sub, func(t *testing.T) {
@@ -124,7 +125,7 @@ func TestDeletionWinsBeforeParkedCopyCommit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	failed := v.ParkedEvent_builder{Position: out.GetToken(), Error: "broken"}.Build()
+	failed := v.ParkedEvent_builder{Position: tokens.End(t, out.GetToken()), Error: "broken"}.Build()
 	if _, err := g.Ack(ctx, v.AckRequest_builder{Subscriber: "old", GrantId: d.GetGrant().GetGrantId(), Park: []*v.ParkedEvent{failed}}.Build()); err != nil {
 		t.Fatal(err)
 	}

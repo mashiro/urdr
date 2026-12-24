@@ -23,13 +23,13 @@ func TestBlockPositions(t *testing.T) {
 		stamp := binary.BigEndian.AppendUint64(nil, uint64(100+i/2))
 		stamp = binary.BigEndian.AppendUint16(stamp, uint16(i%2))
 		for ordinal := 3; ordinal < 3+events; ordinal++ {
-			token := g.token(3, binary.BigEndian.AppendUint16(slices.Clone(stamp), uint16(ordinal)))
-			s, err := g.stamp(3, token)
+			position := g.position(3, binary.BigEndian.AppendUint16(slices.Clone(stamp), uint16(ordinal)))
+			s, err := g.stamp(3, position)
 			if err != nil || !bytes.Equal(s.TransactionVersion[:], stamp) || s.UserVersion != uint16(ordinal) {
-				t.Fatalf("token of ordinal %d = %v, %v", ordinal, s, err)
+				t.Fatalf("position of ordinal %d = %v, %v", ordinal, s, err)
 			}
-			if _, err := g.stamp(2, token); err == nil {
-				t.Fatal("a token of shard 3 is accepted on shard 2")
+			if _, err := g.stamp(2, position); err == nil {
+				t.Fatal("a position of shard 3 is accepted on shard 2")
 			}
 			stamps = append(stamps, s)
 		}

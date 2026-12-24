@@ -33,7 +33,8 @@ type group struct {
 
 func (*group) follower() {}
 
-// Await waits for the group to pass the command, including filtered events.
+// Await waits until the group has handled every event of the command that
+// returned token, as Reactor.Await does. Filtered events count as handled.
 func (g group) Await(ctx context.Context, token string) error { return g.r.Await(ctx, token) }
 
 // Pause stops new grants. Outstanding work may still finish.

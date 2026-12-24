@@ -506,11 +506,20 @@ func remoteRetry(ctx context.Context, attempt int) bool {
 func await(ctx context.Context, c Cell, name, token string) error {
 	for {
 		res, err := c.Passed(ctx, v1.PassedRequest_builder{Subscriber: name, Token: token}.Build())
-		if err != nil && connect.CodeOf(err) != connect.CodeUnavailable {
-			return err
-		}
-		if res.GetPassed() {
-			return nil
+		if err != nil {
+			if connect.CodeOf(err) != connect.CodeUnavailable {
+				return err
+			}
+		} else {
+			switch res.GetStatus() {
+			case v1.PassedResponse_STATUS_PASSED, v1.PassedResponse_STATUS_NO_WRITES:
+				return nil
+			case v1.PassedResponse_STATUS_OUT_OF_RANGE:
+				return connect.Errorf(connect.CodeOutOfRange, "%q started after events of this command and never gets them", name)
+			case v1.PassedResponse_STATUS_WAITING:
+			case v1.PassedResponse_STATUS_UNSPECIFIED:
+				return connect.NewError(connect.CodeInternal, "the Cell does not say whether the events passed")
+			}
 		}
 		if !remotePause(ctx) {
 			return ctx.Err()

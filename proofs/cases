@@ -27,3 +27,9 @@ Stamps-normal pass
 Stamps-reset Ordered
 Stamps-single pass
 Stamps-stampOnly Resume
+Tokens-forget InRange
+Tokens-last InRange
+Tokens-normal pass
+Tokens-parked Covered
+Tokens-side Covered
+Tokens-start Covered

@@ -39,7 +39,7 @@ func TestAReactorSplitFromAnotherMissesNothing(t *testing.T) {
 	}
 	var want []string
 	for i := range int64(10) {
-		want = append(want, deposits(t, f, i+3).Token)
+		want = append(want, endOf(t, deposits(t, f, i+3).Token))
 	}
 	run(t, next)
 	urdrtest.Settle(t, next)
@@ -115,4 +115,37 @@ type startOrder struct {
 func (c *startOrder) StartSubscriber(ctx context.Context, r *urdrv1.StartSubscriberRequest) (*urdrv1.StartSubscriberResponse, error) {
 	c.starts = append(c.starts, fmt.Sprintf("%s@%d", r.GetSubscriber(), r.GetHandlerVersion()))
 	return c.Cell.StartSubscriber(ctx, r)
+}
+
+// A wait says at once when the reactor never gets a command's events, and
+// when there are none to wait for.
+func TestAwaitAnswersWithoutTheReactorsEvents(t *testing.T) {
+	t.Parallel()
+	ctx := awaitCtx(t)
+	f := newFixture(t)
+	f.migrate(t)
+	before := deposits(t, f, 1)
+	app := urdr.New(f.another())
+	tail := urdr.NewReactor(app, "tail", urdr.WithStart(urdr.FromNow()))
+	if err := app.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	wantCode(t, tail.Await(ctx, before.Token), connect.CodeOutOfRange)
+	query := urdr.AwaitQuery(tail, (*testv1.ListLedgerRequest).GetAfter,
+		func(context.Context, *testv1.ListLedgerRequest) (*testv1.ListLedgerResponse, error) {
+			return testv1.ListLedgerResponse_builder{}.Build(), nil
+		})
+	_, err := query(ctx, listLedgerReq("1", before.Token, "", 0))
+	wantCode(t, err, connect.CodeOutOfRange)
+
+	noop := urdr.NewCommand(f.accounts, (*testv1.NoopRequest).GetAccountId,
+		func(Account, context.Context, *testv1.NoopRequest) ([]*testv1.AccountEvent, error) { return nil, nil })
+	res, err := noop.Execute(ctx, testv1.NoopRequest_builder{AccountId: "1"}.Build())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tail.Await(ctx, res.Token); err != nil {
+		t.Fatal(err)
+	}
+	wantCode(t, tail.Await(ctx, endOf(t, before.Token)), connect.CodeInvalidArgument)
 }

@@ -660,7 +660,7 @@ func TestASkippedEventLosesItsSteps(t *testing.T) {
 				t.Fatal(err)
 			}
 			if how == "SkipFailed" {
-				key := res.Token
+				key := endOf(t, res.Token)
 				eventually(t, "the reactor fails on the event", func() bool { return reactor(t, f.app, "billing").Failing == key })
 				if err := billing.SkipFailed(ctx, key); err != nil {
 					t.Fatal(err)

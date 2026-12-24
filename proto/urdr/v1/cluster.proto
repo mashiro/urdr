@@ -14,7 +14,13 @@ service ClusterService {
   rpc CommitDecision(CommitDecisionRequest) returns (CommitDecisionResponse);
   rpc RenewGrant(RenewGrantRequest) returns (RenewGrantResponse);
   rpc Ack(AckRequest) returns (AckResponse);
+  // Passed tells how far a subscriber is with everything one command wrote.
+  // It refuses a token that this database did not issue, that names a deleted
+  // stream or that is from before the database was restored.
   rpc Passed(PassedRequest) returns (PassedResponse);
+  // PassedEvent tells whether a subscriber is done with one event, or whether
+  // the event was deleted before its checkpoint.
+  rpc PassedEvent(PassedEventRequest) returns (PassedEventResponse);
   rpc CaptureReplay(CaptureReplayRequest) returns (CaptureReplayResponse);
   rpc ReadReplay(ReadReplayRequest) returns (ReadReplayResponse);
 }
@@ -119,6 +125,8 @@ message CommitDecisionRequest {
 
 message CommitDecisionResponse {
   uint64 version = 1;
+  // Names the events that the command wrote, for Passed. A command that wrote
+  // none has one too. A replay answers with the token of the first commit.
   string token = 2;
   bytes rejection = 3;
   bool replayed = 4;
@@ -169,9 +177,29 @@ message ParkedEvent {
 message AckResponse {}
 message PassedRequest {
   string subscriber = 1;
+  // The whole token of a command, not the position of an event.
   string token = 2;
 }
 message PassedResponse {
+  enum Status {
+    STATUS_UNSPECIFIED = 0;
+    // The subscriber still has to handle or skip some of the events.
+    STATUS_WAITING = 1;
+    // The subscriber is done with every event. This does not say that a
+    // handler wrote anything for them.
+    STATUS_PASSED = 2;
+    // The command wrote no events.
+    STATUS_NO_WRITES = 3;
+    // The subscriber started after some of the events and never gets them.
+    STATUS_OUT_OF_RANGE = 4;
+  }
+  Status status = 1;
+}
+message PassedEventRequest {
+  string subscriber = 1;
+  string position = 2;
+}
+message PassedEventResponse {
   bool passed = 1;
 }
 message CaptureReplayRequest {
@@ -499,6 +527,7 @@ message UniqueChange {
 }
 message CommitAtomicResponse {
   repeated uint64 versions = 1;
+  // Names the events written to both streams, as in CommitDecisionResponse.
   string token = 2;
   bytes rejection = 3;
   bool replayed = 4;

@@ -77,7 +77,7 @@ func (g *gateway) heldPage(tx fdb.ReadTransaction, j int, l lane, ref store.Stre
 		if proto.Unmarshal(checkedBody(data), rec) != nil || streamRef(rec) != ref || rec.GetVersion() != from+uint64(i) {
 			return nil, false, gap()
 		}
-		rec.SetPosition(g.token(j, stamps[i].Bytes()))
+		rec.SetPosition(g.position(j, stamps[i].Bytes()))
 		records = append(records, rec)
 	}
 	if len(records) == 0 {

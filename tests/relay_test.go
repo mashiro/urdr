@@ -118,7 +118,7 @@ func TestARelayPublishesEachEventWithItsStreamAsTheKey(t *testing.T) {
 	for i, want := range []struct {
 		key   string
 		event string
-	}{{opened.Token, "opened"}, {deposited.Token, "deposited"}} {
+	}{{endOf(t, opened.Token), "opened"}, {endOf(t, deposited.Token), "deposited"}} {
 		e := eventOf(t, got[i])
 		if e.GetPosition() != want.key || e.GetVersion() != uint64(i+1) || e.GetStreamType() != "account" || e.GetStreamId() != "1" {
 			t.Errorf("message %d is %s-%s version %d at %s, want account-1 version %d at %s",
@@ -210,7 +210,7 @@ func TestARelayPublishesAgainWhatItsPublisherDidNotTake(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		want = append(want, res.Token)
+		want = append(want, endOf(t, res.Token))
 	}
 	// The broker is down for the first two calls.
 	failures := 0
@@ -284,7 +284,7 @@ func TestARelayResumesWhereItStoppedInANewProcess(t *testing.T) {
 	urdr.Publish(urdr.NewRelay(app, "broker", b), accounts)
 	urdrtest.Run(t, app)
 	urdrtest.Settle(t, app)
-	want := []string{first.Token, second.Token}
+	want := []string{endOf(t, first.Token), endOf(t, second.Token)}
 	if got := ids(b.messages()); !slices.Equal(got, want) {
 		t.Errorf("the broker took %v, want each deposit once: %v", got, want)
 	}
@@ -361,7 +361,7 @@ func TestARelaySkipsTheEventItsPublisherRefuses(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		tokens = append(tokens, res.Token)
+		tokens = append(tokens, endOf(t, res.Token))
 	}
 	refused := 4
 	unlucky := tokens[refused]

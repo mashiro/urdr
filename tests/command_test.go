@@ -15,6 +15,7 @@ import (
 
 	"github.com/mashiro/urdr"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
+	"github.com/mashiro/urdr/internal/testutil/tokens"
 	"github.com/mashiro/urdr/urdrtest"
 )
 
@@ -34,7 +35,7 @@ func TestExecuteAppendsEventsAndReportsWhereTheyLanded(t *testing.T) {
 	if got := res.Version; got != 1 {
 		t.Errorf("version = %d, want 1", got)
 	}
-	first := res.Token
+	first := endOf(t, res.Token)
 	if first == "" {
 		t.Error("token = \"\", want the event's token")
 	}
@@ -46,8 +47,8 @@ func TestExecuteAppendsEventsAndReportsWhereTheyLanded(t *testing.T) {
 	if got := res.Version; got != 2 {
 		t.Errorf("version = %d, want 2", got)
 	}
-	if n, ok := f.cell.ComparePositions(first, res.Token); !ok || n >= 0 {
-		t.Errorf("position %s should follow %s", res.Token, first)
+	if n, ok := f.cell.ComparePositions(first, endOf(t, res.Token)); !ok || n >= 0 {
+		t.Errorf("position %s should follow %s", endOf(t, res.Token), first)
 	}
 }
 
@@ -156,8 +157,8 @@ func TestNoEventsIsASuccess(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.Version != 0 || res.Token != "" {
-		t.Errorf("result = %+v, want version 0 and no token", res)
+	if res.Version != 0 || len(tokens.Ends(t, res.Token)) != 0 {
+		t.Errorf("result = %+v, want version 0 and a token without events", res)
 	}
 }
 
@@ -451,8 +452,8 @@ func TestARepeatedCommandThatAppendedNothingReplaysTheStateAtItsVersion(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
-	if again.Version != 1 || again.Token != "" || again.State.Balance != 5 || again.Version != first.Version {
-		t.Errorf("repeat = %+v, want version 1, no token and the balance of 5", again)
+	if again.Version != 1 || len(tokens.Ends(t, again.Token)) != 0 || again.Token != first.Token || again.State.Balance != 5 || again.Version != first.Version {
+		t.Errorf("repeat = %+v, want version 1, the first token, without events, and the balance of 5", again)
 	}
 }
 

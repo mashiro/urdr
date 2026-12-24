@@ -24,7 +24,7 @@ func NewAccountServiceOpenCommandWith[S urdr.State[S, E], E proto.Message, I any
 }
 
 // RespondAccountServiceOpen makes the command the Open RPC, answering with the stream's version
-// and id, and the consistency token.
+// and id, and the command token.
 func RespondAccountServiceOpen[S any](urdrCommand *urdr.Command[S, *OpenRequest]) urdr.Handler[*OpenRequest, *OpenResponse] {
 	return urdr.Respond(urdrCommand, func(urdrResult urdr.Result[S]) *OpenResponse {
 		urdrResponse := new(OpenResponse)
@@ -55,7 +55,7 @@ func NewAccountServiceDepositCommandWith[S urdr.State[S, E], E proto.Message, I 
 }
 
 // RespondAccountServiceDeposit makes the command the Deposit RPC, answering with the stream's version
-// and the consistency token.
+// and the command token.
 func RespondAccountServiceDeposit[S any](urdrCommand *urdr.Command[S, *DepositRequest]) urdr.Handler[*DepositRequest, *DepositResponse] {
 	return urdr.Respond(urdrCommand, func(urdrResult urdr.Result[S]) *DepositResponse {
 		urdrResponse := new(DepositResponse)
@@ -85,7 +85,7 @@ func NewAccountServiceWithdrawCommandWith[S urdr.State[S, E], E proto.Message, I
 }
 
 // RespondAccountServiceWithdraw makes the command the Withdraw RPC, answering with the stream's version
-// and the consistency token.
+// and the command token.
 func RespondAccountServiceWithdraw[S any](urdrCommand *urdr.Command[S, *WithdrawRequest]) urdr.Handler[*WithdrawRequest, *WithdrawResponse] {
 	return urdr.Respond(urdrCommand, func(urdrResult urdr.Result[S]) *WithdrawResponse {
 		urdrResponse := new(WithdrawResponse)
@@ -114,7 +114,7 @@ func NewAccountServiceTransferCommandWith[A urdr.State[A, EA], EA proto.Message,
 }
 
 // RespondAccountServiceTransfer makes the command the Transfer RPC, answering with the first stream's version
-// and id, the second stream's id, and the consistency token.
+// and id, the second stream's id, and the command token.
 func RespondAccountServiceTransfer[A, B any](urdrCommand *urdr.Command[urdr.Both[A, B], *TransferRequest]) urdr.Handler[*TransferRequest, *TransferResponse] {
 	return urdr.Respond(urdrCommand, func(urdrResult urdr.Result[urdr.Both[A, B]]) *TransferResponse {
 		urdrResponse := new(TransferResponse)
@@ -179,7 +179,7 @@ func NewAccountServiceGetAccountQuery[S urdr.State[S, E], E proto.Message](urdrS
 }
 
 // NewAccountServiceListLedgerQuery answers ListLedger after the group or reactor
-// has reached the consistency token in its after (urdr.AwaitQuery).
+// has reached the command token in its after (urdr.AwaitQuery).
 func NewAccountServiceListLedgerQuery(urdrAwaiter urdr.Awaiter, urdrQuery urdr.Handler[*ListLedgerRequest, *ListLedgerResponse]) urdr.Handler[*ListLedgerRequest, *ListLedgerResponse] {
 	return urdr.AwaitQuery(urdrAwaiter, (*ListLedgerRequest).GetAfter, urdrQuery)
 }

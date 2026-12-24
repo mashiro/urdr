@@ -1071,7 +1071,6 @@ func (b0 GetCartResponse_builder) Build() *GetCartResponse {
 type GetTotalsRequest struct {
 	state             protoimpl.MessageState `protogen:"opaque.v1"`
 	xxx_hidden_CartId string                 `protobuf:"bytes,1,opt,name=cart_id,json=cartId,proto3"`
-	xxx_hidden_After  string                 `protobuf:"bytes,2,opt,name=after,proto3"`
 	unknownFields     protoimpl.UnknownFields
 	sizeCache         protoimpl.SizeCache
 }
@@ -1108,29 +1107,14 @@ func (x *GetTotalsRequest) GetCartId() string {
 	return ""
 }
 
-func (x *GetTotalsRequest) GetAfter() string {
-	if x != nil {
-		return x.xxx_hidden_After
-	}
-	return ""
-}
-
 func (x *GetTotalsRequest) SetCartId(v string) {
 	x.xxx_hidden_CartId = v
-}
-
-func (x *GetTotalsRequest) SetAfter(v string) {
-	x.xxx_hidden_After = v
 }
 
 type GetTotalsRequest_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
 	CartId string
-	// Optional, and unmarked because nothing waits for it: current state
-	// already includes committed writes. It is only checked to be a token of
-	// this database.
-	After string
 }
 
 func (b0 GetTotalsRequest_builder) Build() *GetTotalsRequest {
@@ -1138,7 +1122,6 @@ func (b0 GetTotalsRequest_builder) Build() *GetTotalsRequest {
 	b, x := &b0, m0
 	_, _ = b, x
 	x.xxx_hidden_CartId = b.CartId
-	x.xxx_hidden_After = b.After
 	return m0
 }
 
@@ -1729,10 +1712,9 @@ const file_cart_v1_cart_proto_rawDesc = "" +
 	"\n" +
 	"LinesEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\x05R\x05value:\x028\x01\"A\n" +
+	"\x05value\x18\x02 \x01(\x05R\x05value:\x028\x01\"+\n" +
 	"\x10GetTotalsRequest\x12\x17\n" +
-	"\acart_id\x18\x01 \x01(\tR\x06cartId\x12\x14\n" +
-	"\x05after\x18\x02 \x01(\tR\x05after\")\n" +
+	"\acart_id\x18\x01 \x01(\tR\x06cartId\")\n" +
 	"\x11GetTotalsResponse\x12\x14\n" +
 	"\x05items\x18\x01 \x01(\x05R\x05items\"M\n" +
 	"\x13GetSkuTotalsRequest\x12\x1b\n" +

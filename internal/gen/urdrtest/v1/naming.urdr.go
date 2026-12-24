@@ -24,7 +24,7 @@ func NewUserServiceCreateCommandWith[S urdr.State[S, E], E proto.Message, I any]
 }
 
 // RespondUserServiceCreate makes the command the Create RPC, answering with the stream's version
-// and the consistency token.
+// and the command token.
 func RespondUserServiceCreate[S any](urdrCommand *urdr.Command[S, *UserServiceCreateRequest]) urdr.Handler[*UserServiceCreateRequest, *UserServiceCreateResponse] {
 	return urdr.Respond(urdrCommand, func(urdrResult urdr.Result[S]) *UserServiceCreateResponse {
 		urdrResponse := new(UserServiceCreateResponse)
@@ -74,7 +74,7 @@ func NewOrderServiceCreateCommandWith[S urdr.State[S, E], E proto.Message, I any
 }
 
 // RespondOrderServiceCreate makes the command the Create RPC, answering with the stream's version
-// and the consistency token.
+// and the command token.
 func RespondOrderServiceCreate[S any](urdrCommand *urdr.Command[S, *OrderServiceCreateRequest]) urdr.Handler[*OrderServiceCreateRequest, *OrderServiceCreateResponse] {
 	return urdr.Respond(urdrCommand, func(urdrResult urdr.Result[S]) *OrderServiceCreateResponse {
 		urdrResponse := new(OrderServiceCreateResponse)

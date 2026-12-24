@@ -19,6 +19,7 @@ import (
 	"github.com/mashiro/urdr/internal/cellstate"
 	load "github.com/mashiro/urdr/internal/gen/urdrtest/load/v1"
 	"github.com/mashiro/urdr/internal/testutil/loadcart"
+	"github.com/mashiro/urdr/internal/testutil/tokens"
 	"github.com/mashiro/urdr/store"
 	"github.com/mashiro/urdr/urdrtest"
 )
@@ -129,7 +130,7 @@ func testCell(t *testing.T, open func(*testing.T) urdr.Cell) {
 				if reads.afterPull.Load() != 0 {
 					t.Errorf("separate grant reads %d, want zero", reads.afterPull.Load())
 				}
-				if len(seen) != 1 || <-seen != out.Token {
+				if len(seen) != 1 || <-seen != tokens.End(t, out.Token) {
 					t.Fatal("wrong delivery")
 				}
 				var replayed []string
@@ -137,7 +138,7 @@ func testCell(t *testing.T, open func(*testing.T) urdr.Cell) {
 					replayed = append(replayed, d.Position)
 					return nil
 				})
-				if err != nil || len(replayed) != 1 || replayed[0] != out.Token {
+				if err != nil || len(replayed) != 1 || replayed[0] != tokens.End(t, out.Token) {
 					t.Fatal(replayed, err)
 				}
 			})
@@ -162,7 +163,7 @@ func cellOperators(t *testing.T, c urdr.Cell) {
 	if err := app.Migrate(ctx); err != nil {
 		t.Fatal(err)
 	}
-	first := add("one")
+	first := tokens.End(t, add("one"))
 	reactor := urdr.NewReactor(app, "fresh", urdr.WithStart(urdr.FromNow()))
 	seen := make(chan string, 3)
 	urdr.Observe(reactor, stream, func(_ context.Context, d urdr.Delivery[*load.CartEvent]) error { seen <- d.Position; return nil })
@@ -190,7 +191,7 @@ func cellOperators(t *testing.T, c urdr.Cell) {
 	if err := reactor.Await(ctx, second); err != nil {
 		t.Fatal(err)
 	}
-	if len(seen) != 1 || <-seen != second {
+	if len(seen) != 1 || <-seen != tokens.End(t, second) {
 		t.Fatal("new subscriber started at wrong position")
 	}
 	event, err := ops.GetEvent(ctx, v.GetEventRequest_builder{Position: first}.Build())
@@ -207,13 +208,13 @@ func cellOperators(t *testing.T, c urdr.Cell) {
 	}
 	defer func() { _ = watch.Close() }()
 	latest, err := watch.Receive()
-	if err != nil || latest.GetEvent().GetEvent().GetPosition() != second {
+	if err != nil || latest.GetEvent().GetEvent().GetPosition() != tokens.End(t, second) {
 		t.Fatal(latest, err)
 	}
 	if checkpoint, err := watch.Receive(); err != nil || checkpoint.GetCursor() != latest.GetCursor() {
 		t.Fatal(checkpoint, err)
 	}
-	third := add("three")
+	third := tokens.End(t, add("three"))
 	next, err := watch.Receive()
 	if err != nil || next.GetEvent().GetEvent().GetPosition() != third {
 		t.Fatal(next, err)
@@ -291,7 +292,7 @@ func cellTimerMarkers(t *testing.T, c urdr.Cell) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return res.GetToken()
+		return tokens.End(t, res.GetToken())
 	}
 	p, q := appendEvent("one", 0), appendEvent("two", 1)
 	at := time.UnixMicro(1800000000000000)

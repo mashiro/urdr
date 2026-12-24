@@ -54,7 +54,7 @@ func (r *Reactor) recoverSteps(ctx context.Context) error {
 	for j := range cell.Shards() {
 		err := cellstate.Walk(ctx, cell, j, cellstate.StepRoot(r.name), func(e *v.StateEntry) error {
 			pos := cellstate.StepPosition(e.GetKey())
-			ack, err := cell.Passed(ctx, v.PassedRequest_builder{Subscriber: r.name, Token: pos}.Build())
+			ack, err := cell.PassedEvent(ctx, v.PassedEventRequest_builder{Subscriber: r.name, Position: pos}.Build())
 			if err != nil || !ack.GetPassed() {
 				return err
 			}

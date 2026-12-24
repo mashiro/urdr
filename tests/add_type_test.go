@@ -65,7 +65,7 @@ func TestAddStreamType(t *testing.T) {
 			if !t.Run("initial", func(t *testing.T) {
 				f := open(t)
 				f.migrate(t)
-				first = deposits(t, f, 10).Token
+				first = endOf(t, deposits(t, f, 10).Token)
 			}) {
 				return
 			}
@@ -92,7 +92,7 @@ func TestAddStreamType(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer func() { _ = sub.Close() }()
-			want := map[string]string{first: "account", second.Token: "account", added.Token: "savings"}
+			want := map[string]string{first: "account", endOf(t, second.Token): "account", endOf(t, added.Token): "savings"}
 			for _, ev := range receive(t, sub, 3) {
 				if typ, ok := want[ev.GetPosition()]; !ok || typ != ev.GetStreamType() {
 					t.Fatal(ev)

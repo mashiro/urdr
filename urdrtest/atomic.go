@@ -11,6 +11,7 @@ import (
 
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/cellatomic"
+	"github.com/mashiro/urdr/internal/commandtoken"
 	"github.com/mashiro/urdr/store"
 )
 
@@ -95,11 +96,11 @@ func (c *Cluster) CommitAtomic(ctx context.Context, r *v.CommitAtomicRequest) (*
 			return nil, err
 		}
 	}
-	token := c.appendDecision(f)
-	if len(ds) == 2 {
-		token = cellatomic.Join(token, c.appendDecision(ds[1]))
+	written := make([]commandtoken.Range, len(ds))
+	for i, d := range ds {
+		written[i] = c.appendDecision(d)
 	}
-	out := v.CommitAtomicResponse_builder{Versions: versions, Token: token, Rejection: slices.Clone(f.GetRejection())}.Build()
+	out := v.CommitAtomicResponse_builder{Versions: versions, Token: c.tokens.Issue(c.tokens.Epoch(), written...), Rejection: slices.Clone(f.GetRejection())}.Build()
 	d := c.retention
 	if key.ephemeral && (d <= 0 || d > time.Hour) {
 		d = time.Hour

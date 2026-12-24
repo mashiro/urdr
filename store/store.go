@@ -305,10 +305,13 @@ type Write struct {
 	Events   []NewEvent
 }
 
-// StreamVersion pairs a stream with its version.
+// StreamVersion is where a command left one stream.
 type StreamVersion struct {
 	Stream  StreamRef
 	Version uint64
+	// Events is how many events the command appended to the stream. Seq is the
+	// sequence of the last one in its shard, or zero without events.
+	Events, Seq uint64
 }
 
 // Outcome is what a command with a command id decided.
@@ -318,8 +321,9 @@ type Outcome struct {
 	Key         string
 	Streams     []StreamVersion
 	Command     string
-	Token       string
-	Rejection   []byte
+	// Epoch is the epoch of the database at the commit.
+	Epoch     string
+	Rejection []byte
 }
 
 var (

@@ -164,7 +164,7 @@ func (g *gateway) captureLatest(ctx context.Context, withCuts bool) (*reverseSca
 			if err != nil {
 				return nil, err
 			}
-			scan.cuts = append(scan.cuts, v.ReplayCut_builder{Source: g.source, Shard: int32(l.shard), EndPosition: g.token(l.shard, stamp.Bytes())}.Build())
+			scan.cuts = append(scan.cuts, v.ReplayCut_builder{Source: g.source, Shard: int32(l.shard), EndPosition: g.position(l.shard, stamp.Bytes())}.Build())
 		}
 		return scan, nil
 	})
@@ -213,7 +213,7 @@ func (s *reverseScan) walk(ctx context.Context, g *gateway, visit func(*v.Cluste
 		if err != nil {
 			return err
 		}
-		rec.SetPosition(g.token(l.shard, stamp.Bytes()))
+		rec.SetPosition(g.position(l.shard, stamp.Bytes()))
 		if rec.HasEvent() && streamRef(rec) != l.gone && !visit(rec) {
 			return nil
 		}

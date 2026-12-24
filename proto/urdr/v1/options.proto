@@ -49,13 +49,13 @@ extend google.protobuf.FieldOptions {
   // the client expects the stream at, 0 for none (urdr.WithExpectedVersion).
   bool expected_version = 369842;
   // In a query's request without a stream, marks the string field that holds
-  // the consistency token to await (urdr.AwaitQuery).
+  // the command token to await (urdr.AwaitQuery).
   bool after = 369843;
   // In the response of a command or of a query on a stream, marks the uint64
   // field for the stream's version.
   bool version = 369844;
-  // In a command's response, marks the string field for its consistency
-  // token, which a query's after awaits.
+  // In a command's response, marks the string field for the command token,
+  // which a query's after awaits.
   bool token = 369845;
 }
 

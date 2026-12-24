@@ -113,11 +113,14 @@ func (p Parks) NextRetry(generation uint64, now time.Time) time.Time {
 
 // Copy gives another subscriber the unread events of these streams and the skips
 // of the shard, whose own failure entry can be nil. The time is by the clock
-// that decides when a stream is due.
+// that decides when a stream is due. It also records where each stream begins
+// for that subscriber.
 func (p Parks) Copy(name string, shard *v.StateEntry, now time.Time) ([]*v.StateChange, error) {
 	var changes []*v.StateChange
 	for ref, f := range p.streams {
-		changes = append(changes, Put(ParkedKey(name, ref), Failure{Stream: ref, Next: f.Next, RetryAt: now, Skipped: f.Skipped}, Any))
+		changes = append(changes,
+			Put(ParkedKey(name, ref), Failure{Stream: ref, Next: f.Next, RetryAt: now, Skipped: f.Skipped}, Any),
+			Put(InheritedKey(name, ref), Inherited{First: f.Next}, Any))
 	}
 	if shard.GetVersion() != 0 {
 		var f Failure

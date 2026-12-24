@@ -377,8 +377,8 @@ func TestACommandCommittedBeforeACrashIsReplayed(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantTok := history.Events[0].Position
-	if res.Version != 1 || res.Token != wantTok || res.State.Balance != 5 {
-		t.Errorf("result = version %d, token %q, balance %d; want 1, %q, 5", res.Version, res.Token, res.State.Balance, wantTok)
+	if res.Version != 1 || endOf(t, res.Token) != wantTok || res.State.Balance != 5 {
+		t.Errorf("result = version %d, token %q, balance %d; want 1, %q, 5", res.Version, endOf(t, res.Token), res.State.Balance, wantTok)
 	}
 	if c.events(t, "a") != 1 || c.balance(t, "a") != 5 {
 		t.Errorf("events, balance = %d, %d after the resend; want 1, 5", c.events(t, "a"), c.balance(t, "a"))

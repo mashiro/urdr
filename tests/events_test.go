@@ -84,8 +84,8 @@ func TestSubscriptionSendsStoredAndNewEvents(t *testing.T) {
 	}
 	got = append(got, receive(t, stream, 1)...)
 
-	if got[0].GetPosition() != first.Token || got[1].GetPosition() != second.Token {
-		t.Fatalf("positions = %q, %q; want %q, %q", got[0].GetPosition(), got[1].GetPosition(), first.Token, second.Token)
+	if got[0].GetPosition() != endOf(t, first.Token) || got[1].GetPosition() != endOf(t, second.Token) {
+		t.Fatalf("positions = %q, %q; want %q, %q", got[0].GetPosition(), got[1].GetPosition(), endOf(t, first.Token), endOf(t, second.Token))
 	}
 	e := got[1]
 	if e.GetStreamType() != "account" || e.GetStreamId() != "1" || e.GetVersion() != 2 || time.Since(e.GetRecordedAt().AsTime()) > time.Minute {
@@ -113,7 +113,7 @@ func TestSubscriptionResumesAfterAPosition(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		tokens = append(tokens, res.Token)
+		tokens = append(tokens, endOf(t, res.Token))
 	}
 	firstStream, err := client.Subscribe(ctx, &urdrv1.SubscribeRequest{})
 	if err != nil {
@@ -153,7 +153,7 @@ func TestSubscriptionAfterAnUnknownPositionIsRefused(t *testing.T) {
 	wantCode(t, err, connect.CodeInvalidArgument)
 }
 
-// zeroWithdrawals returns the token of the last withdrawal.
+// zeroWithdrawals returns the position of the last withdrawal.
 func zeroWithdrawals(ctx context.Context, t *testing.T, f *fixture, n int) string {
 	t.Helper()
 	var last string
@@ -162,7 +162,7 @@ func zeroWithdrawals(ctx context.Context, t *testing.T, f *fixture, n int) strin
 		if err != nil {
 			t.Fatal(err)
 		}
-		last = res.Token
+		last = endOf(t, res.Token)
 	}
 	return last
 }
@@ -206,8 +206,8 @@ func TestASubscriptionSendsOnlyTheEventsAskedFor(t *testing.T) {
 	defer func() { _ = stream.Close() }()
 	got := receiveResponses(t, stream, 3)
 	cp := cursorAt(t, f.cell, got[1].GetCursor(), last)
-	if got[0].GetEvent().GetVersion() != 1 || got[1].HasEvent() || cp != last || got[2].GetEvent().GetPosition() != deposited.Token {
-		t.Errorf("got %v; want the opening, a checkpoint at %s, and the deposit %s", got, last, deposited.Token)
+	if got[0].GetEvent().GetVersion() != 1 || got[1].HasEvent() || cp != last || got[2].GetEvent().GetPosition() != endOf(t, deposited.Token) {
+		t.Errorf("got %v; want the opening, a checkpoint at %s, and the deposit %s", got, last, endOf(t, deposited.Token))
 	}
 
 	for _, req := range []*urdrv1.SubscribeRequest{
@@ -301,7 +301,7 @@ func TestASubscriberHandlesEachEventAndKeepsItsPlace(t *testing.T) {
 			return nil
 		}), subscriber.Events("account.deposited"))
 	}()
-	eventually(t, "the subscriber reaches the last deposit", func() bool { return cp.reached(t, f.cell, last.Token) })
+	eventually(t, "the subscriber reaches the last deposit", func() bool { return cp.reached(t, f.cell, endOf(t, last.Token)) })
 	cancel()
 	if err := <-done; !errors.Is(err, context.Canceled) {
 		t.Errorf("Run() = %v, want context.Canceled", err)
@@ -321,7 +321,7 @@ func TestASubscriptionResumesAfterADeletedEvent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	goneKey, err := f.cell.ShardOf(gone.Token)
+	goneKey, err := f.cell.ShardOf(endOf(t, gone.Token))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -336,12 +336,12 @@ func TestASubscriptionResumesAfterADeletedEvent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	stream, err := client.Subscribe(ctx, urdrv1.SubscribeRequest_builder{Cursor: l.Cursor(map[int]string{goneKey: gone.Token})}.Build())
+	stream, err := client.Subscribe(ctx, urdrv1.SubscribeRequest_builder{Cursor: l.Cursor(map[int]string{goneKey: endOf(t, gone.Token)})}.Build())
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = stream.Close() }()
-	if got := receive(t, stream, 1); got[0].GetPosition() != kept.Token {
+	if got := receive(t, stream, 1); got[0].GetPosition() != endOf(t, kept.Token) {
 		t.Errorf("got %v, want the event after the deleted one", got)
 	}
 }
@@ -404,10 +404,10 @@ func TestAnExposedStreamTypeSendsItsTranslation(t *testing.T) {
 		version uint64
 		event   *testv1.PublicAccountEvent // nil for a checkpoint
 	}{
-		{opened.Token, 1, opening},
-		{deposited.Token, 2, change(500)},
+		{endOf(t, opened.Token), 1, opening},
+		{endOf(t, deposited.Token), 2, change(500)},
 		{last, 0, nil},
-		{withdrawn.Token, withdrawn.Version, change(-200)},
+		{endOf(t, withdrawn.Token), withdrawn.Version, change(-200)},
 	}
 	for i, msg := range got {
 		w := want[i]
@@ -434,7 +434,7 @@ func TestAnExposedStreamTypeSendsItsTranslation(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = cases.Close() }()
-	if got := receive(t, cases, 1); got[0].GetPosition() != deposited.Token {
+	if got := receive(t, cases, 1); got[0].GetPosition() != endOf(t, deposited.Token) {
 		t.Errorf("got %v, want the deposit first", got)
 	}
 	refused, err := client.Subscribe(ctx, urdrv1.SubscribeRequest_builder{Events: []string{"account.deposited"}}.Build())
@@ -496,7 +496,7 @@ func TestATranslationLeavesOutTheCommandAndTheActor(t *testing.T) {
 			t.Errorf("metadata translated = %v, want no command or actor", m)
 		}
 		if m.GetCorrelationId() != "request-1" || m.GetRunId() == "" {
-			t.Errorf("metadata = %v, want the correlation id and the run (event at %s)", m, deposited.Token)
+			t.Errorf("metadata = %v, want the correlation id and the run (event at %s)", m, endOf(t, deposited.Token))
 		}
 	}
 }
@@ -650,7 +650,7 @@ func TestASubscriberNamingAShardTwiceReceivesItsEventsOnce(t *testing.T) {
 	// The second subscriber starts from the first one's checkpoint.
 	for round := range int64(2) {
 		last := deposits(t, f, 2*round+1, 2*round+2)
-		shard, err := f.cell.ShardOf(last.Token)
+		shard, err := f.cell.ShardOf(endOf(t, last.Token))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -663,7 +663,7 @@ func TestASubscriberNamingAShardTwiceReceivesItsEventsOnce(t *testing.T) {
 				return nil
 			}), subscriber.Shards(uint32(shard), uint32(shard)), subscriber.Shards(uint32(shard)))
 		}()
-		eventually(t, "the subscriber reaches the last deposit", func() bool { return cp.reached(t, f.cell, last.Token) })
+		eventually(t, "the subscriber reaches the last deposit", func() bool { return cp.reached(t, f.cell, endOf(t, last.Token)) })
 		cancel()
 		if err := <-done; !errors.Is(err, context.Canceled) {
 			t.Errorf("Run() = %v, want context.Canceled", err)

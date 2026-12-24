@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
-	"encoding/binary"
 
 	"connectrpc.com/connect/v2"
 	"github.com/apple/foundationdb/bindings/go/src/fdb"
@@ -13,6 +12,7 @@ import (
 
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/cellatomic"
+	"github.com/mashiro/urdr/internal/commandtoken"
 	"github.com/mashiro/urdr/store"
 )
 
@@ -23,55 +23,27 @@ func pairDigest(second store.StreamRef, name string, payload []byte) []byte {
 	return sum[:]
 }
 
-func (g *gateway) pairToken(refs []store.StreamRef, stamp []byte, counts [2]uint16) string {
-	var last [2]string
-	var end uint16
-	for i, n := range counts {
-		if n > 0 {
-			end += n
-			last[i] = g.token(g.shard(refs[i]), binary.BigEndian.AppendUint16(stamp[:10:10], end-1))
-		}
-	}
-	if len(refs) == 1 {
-		return last[0]
-	}
-	return cellatomic.Join(last[0], last[1])
-}
-
-// atomicOutcome uses the ordinary outcome key and expiry tuple. An empty
+// atomicOutcome uses the ordinary outcome key and format. An empty
 // command name marks a pair and cannot collide with a single decision.
 func (g *gateway) atomicOutcome(refs []store.StreamRef, raw []byte, name string, payload []byte) (*v.CommitAtomicResponse, error) {
 	if len(refs) == 1 {
-		out, err := g.outcome(g.shard(refs[0]), raw, name, payload)
+		out, err := g.outcome(refs[0], raw, name, payload)
 		return cellatomic.Single(out), err
 	}
-	if raw == nil || outcomeExpired(raw, g.clockNow()) {
-		return nil, nil
+	o, err := g.decodeOutcome(raw)
+	if err != nil || o == nil {
+		return nil, err
 	}
-	if len(raw) < 12 {
-		return nil, gap()
-	}
-	fields, err := tuple.Unpack(raw[12:])
-	if err != nil || len(fields) != 4 && len(fields) != 3 {
-		return nil, gap()
-	}
-	digest, ok := fields[1].([]byte)
-	data, valid := fields[2].([]byte)
-	if !ok || !valid {
-		return nil, gap()
-	}
-	if fields[0] != "" || !bytes.Equal(digest, pairDigest(refs[1], name, payload)) {
+	if o.command != "" || !bytes.Equal(o.digest, pairDigest(refs[1], name, payload)) {
 		return nil, cellatomic.ReusedID()
 	}
 	out := new(v.CommitAtomicResponse)
-	if len(data) < 4 || proto.Unmarshal(data[4:], out) != nil || len(out.GetVersions()) != 2 {
+	if proto.Unmarshal(o.response, out) != nil || len(out.GetVersions()) != 2 || out.GetToken() != "" {
 		return nil, gap()
 	}
-	counts := [2]uint16{binary.BigEndian.Uint16(data), binary.BigEndian.Uint16(data[2:])}
-	if int(counts[0])+int(counts[1]) > 256 {
+	if out.SetToken(o.token(g, refs, out.GetVersions())); out.GetToken() == "" {
 		return nil, gap()
 	}
-	out.SetToken(g.pairToken(refs, raw, counts))
 	out.SetReplayed(true)
 	return out, nil
 }
@@ -174,23 +146,17 @@ func (g *gateway) CommitAtomic(ctx context.Context, r *v.CommitAtomicRequest) (*
 			base += counts[i]
 		}
 		result := v.CommitAtomicResponse_builder{Versions: versions, Rejection: f.GetRejection()}.Build()
-		data, err := proto.Marshal(result)
+		expiry := g.outcomeExpiry(f.GetEphemeralOutcome())
+		raw, err := g.encodeOutcome("", pairDigest(refs[1], f.GetCommand(), f.GetPayload()), counts, result, expiry)
 		if err != nil {
 			return nil, err
 		}
-		prefix := binary.BigEndian.AppendUint16(nil, counts[0])
-		prefix = binary.BigEndian.AppendUint16(prefix, counts[1])
-		fields := tuple.Tuple{"", pairDigest(refs[1], f.GetCommand(), f.GetPayload()), append(prefix, data...)}
-		if expiry := g.outcomeExpiry(f.GetEphemeralOutcome()); expiry > 0 {
-			fields = append(fields, expiry)
+		if expiry > 0 {
 			tx.Set(g.outcomeExpiryKey(g.shard(refs[0]), expiry, refs[0], f.GetCommandId()), nil)
-		}
-		raw := fields.Pack()
-		if len(raw)+12 > maxValue {
-			return nil, invalid()
 		}
 		if base == 0 {
 			tx.Set(key, append(make([]byte, 12), raw...))
+			result.SetToken(g.tokens.Issue(g.tokens.Epoch()))
 		} else {
 			stampedValue(tx, key, base-1, raw)
 		}
@@ -203,6 +169,12 @@ func (g *gateway) CommitAtomic(ctx context.Context, r *v.CommitAtomicRequest) (*
 	if err != nil || len(stamp) != 10 {
 		return nil, connect.NewError(connect.CodeUnavailable, "unresolved commit stamp")
 	}
-	out.SetToken(g.pairToken(refs, stamp, counts))
+	written := make([]commandtoken.Range, len(refs))
+	var end uint16
+	for i, ref := range refs {
+		end += counts[i]
+		written[i] = g.written(ref, out.GetVersions()[i], counts[i], stamp, end-1)
+	}
+	out.SetToken(g.tokens.Issue(g.tokens.Epoch(), written...))
 	return out, nil
 }

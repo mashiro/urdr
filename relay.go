@@ -58,7 +58,8 @@ func Publish(l *Relay, streams ...Exposed) {
 	}
 }
 
-// Await waits until the relay has published every event named in token.
+// Await waits until the relay has published every event of the command that
+// returned token, as Reactor.Await does.
 func (l *Relay) Await(ctx context.Context, token string) error { return l.r.Await(ctx, token) }
 
 // Parked is Reactor.Parked for the relay.

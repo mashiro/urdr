@@ -93,8 +93,9 @@ type Result[S any] struct {
 	IDs      []string
 	Version  uint64
 	Versions []uint64
-	// Token is the opaque consistency token for every shard written by
-	// this command. It is empty when no events were appended.
+	// Token is the opaque token for every event that this command wrote, to
+	// pass to Await. A command without events has one too, which needs no
+	// wait. It is not a position.
 	Token string
 	// State is the state after the command, a Both for a command on two
 	// streams.

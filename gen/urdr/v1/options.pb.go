@@ -432,7 +432,7 @@ var (
 	// optional bool expected_version = 369842;
 	E_ExpectedVersion = &file_urdr_v1_options_proto_extTypes[5]
 	// In a query's request without a stream, marks the string field that holds
-	// the consistency token to await (urdr.AwaitQuery).
+	// the command token to await (urdr.AwaitQuery).
 	//
 	// optional bool after = 369843;
 	E_After = &file_urdr_v1_options_proto_extTypes[6]
@@ -441,8 +441,8 @@ var (
 	//
 	// optional bool version = 369844;
 	E_Version = &file_urdr_v1_options_proto_extTypes[7]
-	// In a command's response, marks the string field for its consistency
-	// token, which a query's after awaits.
+	// In a command's response, marks the string field for the command token,
+	// which a query's after awaits.
 	//
 	// optional bool token = 369845;
 	E_Token = &file_urdr_v1_options_proto_extTypes[8]

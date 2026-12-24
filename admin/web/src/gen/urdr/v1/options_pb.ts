@@ -155,7 +155,7 @@ export const expected_version: GenExtension<FieldOptions, boolean> = /*@__PURE__
 
 /**
  * In a query's request without a stream, marks the string field that holds
- * the consistency token to await (urdr.AwaitQuery).
+ * the command token to await (urdr.AwaitQuery).
  *
  * @generated from extension: bool after = 369843;
  */
@@ -172,8 +172,8 @@ export const version: GenExtension<FieldOptions, boolean> = /*@__PURE__*/
   extDesc(file_urdr_v1_options, 7);
 
 /**
- * In a command's response, marks the string field for its consistency
- * token, which a query's after awaits.
+ * In a command's response, marks the string field for the command token,
+ * which a query's after awaits.
  *
  * @generated from extension: bool token = 369845;
  */

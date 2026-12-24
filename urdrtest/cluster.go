@@ -17,6 +17,7 @@ import (
 	v1 "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/cellatomic"
 	"github.com/mashiro/urdr/internal/cellstate"
+	"github.com/mashiro/urdr/internal/commandtoken"
 	"github.com/mashiro/urdr/internal/logposition"
 	"github.com/mashiro/urdr/store"
 )
@@ -37,6 +38,7 @@ type Cluster struct {
 	positions
 	mu         sync.Mutex
 	source     string
+	tokens     commandtoken.Issuer
 	shards     int
 	logs       [][]*v1.ClusterRecord
 	streams    map[store.StreamRef][]*v1.ClusterRecord
@@ -91,9 +93,11 @@ type testLane struct {
 	contract  string
 	unstarted bool
 	paused    bool
-	ack       uint64
-	active    *testGrant
-	version   uint64
+	// start is the sequence after which the subscriber gets events.
+	start   uint64
+	ack     uint64
+	active  *testGrant
+	version uint64
 	cellstate.Lane
 	// shardTurn alternates the shard with its parked streams.
 	shardTurn bool
@@ -133,6 +137,7 @@ func NewClusterWithOptions(opts ClusterOptions) *Cluster {
 	source := "test-" + rand.Text()[:8]
 	return &Cluster{retention: d,
 		positions: logposition.Sequence(source, shards), source: source,
+		tokens:  commandtoken.NewIssuer(source, rand.Text(), []byte(rand.Text())),
 		shards:  shards,
 		logs:    make([][]*v1.ClusterRecord, shards),
 		streams: map[store.StreamRef][]*v1.ClusterRecord{},
@@ -297,13 +302,13 @@ func oneDecision(out *v1.CommitAtomicResponse) *v1.CommitDecisionResponse {
 	return v1.CommitDecisionResponse_builder{Version: out.GetVersions()[0], Replayed: out.GetReplayed(), Token: out.GetToken(), Rejection: slices.Clone(out.GetRejection())}.Build()
 }
 
-func (c *Cluster) appendDecision(req *v1.CommitDecisionRequest) string {
+func (c *Cluster) appendDecision(req *v1.CommitDecisionRequest) commandtoken.Range {
 	ref := cellatomic.Ref(req)
 	current := req.GetExpectedVersion()
 	n := len(req.GetEvents())
 	shard := int(store.Shard(ref, c.shards))
 	nowMicros := time.Now().UnixMicro()
-	var token string
+	var last string
 	for i, ev := range req.GetEvents() {
 		seq := uint64(len(c.logs[shard]) + 1)
 		pos := store.ScopePosition(c.source, fmt.Sprintf("%d:%d", shard, seq))
@@ -323,13 +328,13 @@ func (c *Cluster) appendDecision(req *v1.CommitDecisionRequest) string {
 		}.Build()
 		c.logs[shard] = append(c.logs[shard], rec)
 		c.streams[ref] = append(c.streams[ref], rec)
-		token = pos
+		last = pos
 	}
 	if n > 0 && req.HasSnapshot() {
 		snap := req.GetSnapshot()
 		c.snaps[snapKey{stream: ref, stateVersion: snap.GetStateVersion()}] = proto.CloneOf(snap)
 	}
-	return token
+	return commandtoken.Appended(ref, current+uint64(n), uint64(n), last)
 }
 
 // PullDelivery reads skips and failures while holding the grant lock.
@@ -513,24 +518,50 @@ func (c *Cluster) Ack(ctx context.Context, req *v1.AckRequest) (*v1.AckResponse,
 	return v1.AckResponse_builder{}.Build(), nil
 }
 
-// Passed reports whether subscriber has acknowledged the event position in token.
+// Passed reports how far a subscriber is with the events of one command.
 func (c *Cluster) Passed(ctx context.Context, req *v1.PassedRequest) (*v1.PassedResponse, error) {
-	return cellatomic.Passed(ctx, req, c.passedOne)
-}
-
-func (c *Cluster) passedOne(ctx context.Context, req *v1.PassedRequest) (*v1.PassedResponse, error) {
-	if err := ctx.Err(); err != nil {
+	if err := checkSubscriber(ctx, req.GetSubscriber(), 0); err != nil {
 		return nil, err
 	}
-	if req.GetSubscriber() == "" || req.GetToken() == "" {
-		return nil, connect.NewError(connect.CodeInvalidArgument, "invalid wait")
-	}
-	local, err := store.LocalPosition(c.source, req.GetToken())
+	ranges, err := c.tokens.Verify(req.GetToken())
 	if err != nil {
-		return nil, connect.NewError(connect.CodeInvalidArgument, "unknown position source")
+		return nil, err
 	}
-	key, err := store.ParseEventKey(local)
-	if err != nil || key.IsZero() || int(key.Shard) >= c.shards {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	reached := make([]cellstate.Reached, len(ranges))
+	for i, r := range ranges {
+		if c.deleted[r.Stream] {
+			return nil, cellatomic.Deleted()
+		}
+		history := c.streams[r.Stream]
+		if r.Last > uint64(len(history)) || history[r.Last-1].GetPosition() != r.Position {
+			return nil, connect.NewError(connect.CodeDataLoss, "events of a command are missing")
+		}
+		j := int(store.Shard(r.Stream, c.shards))
+		if l := c.lanes[laneKey{req.GetSubscriber(), j}]; l != nil {
+			reached[i] = cellstate.Reached{
+				Started:      !l.unstarted,
+				BeforeStart:  sequence(history[r.First-1]) <= l.start,
+				Acknowledged: sequence(history[r.Last-1]) <= l.ack,
+				Parked:       c.state[int32(j)][cellstate.ParkedKey(req.GetSubscriber(), r.Stream)],
+				Inherited:    c.state[int32(j)][cellstate.InheritedKey(req.GetSubscriber(), r.Stream)],
+			}
+		}
+	}
+	return cellstate.PassedStatus(ranges, reached)
+}
+
+// PassedEvent reports whether a subscriber is done with the event at a position.
+func (c *Cluster) PassedEvent(ctx context.Context, req *v1.PassedEventRequest) (*v1.PassedEventResponse, error) {
+	if err := checkSubscriber(ctx, req.GetSubscriber(), 0); err != nil {
+		return nil, err
+	}
+	if _, err := c.ShardOf(req.GetPosition()); err != nil {
+		return nil, err
+	}
+	key, err := store.ParseEventKey(req.GetPosition())
+	if err != nil {
 		return nil, connect.NewError(connect.CodeInvalidArgument, "invalid position")
 	}
 	c.mu.Lock()
@@ -547,7 +578,7 @@ func (c *Cluster) passedOne(ctx context.Context, req *v1.PassedRequest) (*v1.Pas
 		}
 		passed = !parks.Unread(c.logs[key.Shard][key.Seq-1])
 	}
-	return v1.PassedResponse_builder{Passed: passed}.Build(), nil
+	return v1.PassedEventResponse_builder{Passed: passed}.Build(), nil
 }
 
 // CaptureReplay captures current shard heads for stateless replay.
@@ -772,6 +803,7 @@ func (c *Cluster) StartSubscriber(ctx context.Context, r *v1.StartSubscriberRequ
 					return nil, err
 				}
 			}
+			l.start = l.ack
 		}
 	}
 	if r.GetHandlerVersion() > c.handlerVersion(sub) {

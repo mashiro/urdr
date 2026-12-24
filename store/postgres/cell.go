@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/mashiro/urdr"
+	"github.com/mashiro/urdr/internal/commandtoken"
 	"github.com/mashiro/urdr/internal/logposition"
 )
 
@@ -21,6 +22,7 @@ type cell struct {
 	logposition.Log
 	db        *database
 	source    string
+	tokens    commandtoken.Issuer
 	nextPurge atomic.Int64
 	nextSweep atomic.Int64
 }
@@ -39,7 +41,7 @@ func bindCell(ctx context.Context, db *database) (urdr.Cell, error) {
 	if err := c.initialize(ctx); err != nil {
 		return nil, err
 	}
-	c.source = *db.source.Load()
+	c.source, c.tokens = *db.source.Load(), *db.tokens.Load()
 	c.Log = logposition.Sequence(c.source, db.shards)
 	return c, nil
 }
@@ -47,12 +49,12 @@ func bindCell(ctx context.Context, db *database) (urdr.Cell, error) {
 func (c *cell) Close() error { c.db.Close(); return nil }
 
 func (c *cell) Check(ctx context.Context) error {
-	var source string
-	err := c.db.pool.QueryRow(ctx, "SELECT value FROM urdr_meta WHERE key='source_id'").Scan(&source)
+	var source, epoch string
+	err := c.db.pool.QueryRow(ctx, "SELECT s.value,e.value FROM urdr_meta s, urdr_meta e WHERE s.key='source_id' AND e.key='epoch'").Scan(&source, &epoch)
 	if err != nil {
 		return err
 	}
-	if source != c.source {
+	if source != c.source || epoch != c.tokens.Epoch() {
 		return errors.New("postgres: cell binding changed")
 	}
 	return nil
@@ -124,7 +126,7 @@ func (c *cell) initialize(ctx context.Context) error {
 			return errors.New("postgres: legacy command outcomes cannot be replayed by a Cell")
 		}
 		if _, err := tx.Exec(ctx, `CREATE TABLE urdr_grants (
- name text NOT NULL, shard int2 NOT NULL, checkpoint int8 NOT NULL DEFAULT 0,
+ name text NOT NULL, shard int2 NOT NULL, checkpoint int8 NOT NULL DEFAULT 0, start_seq int8 NOT NULL DEFAULT 0,
  paused boolean NOT NULL DEFAULT false, unstarted boolean NOT NULL DEFAULT false, epoch int8 NOT NULL DEFAULT 0,
  failed boolean NOT NULL DEFAULT false,
  contract_id text NOT NULL DEFAULT '',

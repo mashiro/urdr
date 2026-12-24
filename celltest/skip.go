@@ -43,7 +43,7 @@ func checkGiveUp(t *testing.T, c urdr.Cell) {
 	p.add(a, 2)
 	giveUp := func(d *v.PullDeliveryResponse) connect.Code {
 		p.tick()
-		_, err := p.SkipFailure(t.Context(), v.SkipFailureRequest_builder{Subscriber: p.sub, Position: p.tokens[a][0], Actor: "urdr", Generation: new(d.GetGeneration())}.Build())
+		_, err := p.SkipFailure(t.Context(), v.SkipFailureRequest_builder{Subscriber: p.sub, Position: p.at[a][0], Actor: "urdr", Generation: new(d.GetGeneration())}.Build())
 		if err == nil {
 			return 0
 		}
@@ -75,7 +75,7 @@ func checkGiveUp(t *testing.T, c urdr.Cell) {
 	if err := cellstate.Decode(history[len(history)-1], &r); err != nil {
 		t.Fatal(err)
 	}
-	if r.Kind != cellstate.RequestSkipFailed || r.Name != p.sub || r.Position != p.tokens[a][0] || r.Actor != "urdr" || r.Error != "broken" {
+	if r.Kind != cellstate.RequestSkipFailed || r.Name != p.sub || r.Position != p.at[a][0] || r.Actor != "urdr" || r.Error != "broken" {
 		t.Fatalf("recorded %+v", r)
 	}
 	// The worker stops here. Its successor does not handle the event.
@@ -108,8 +108,8 @@ func checkSkipsAhead(t *testing.T, c urdr.Cell) {
 	p.add(a, 1)
 	p.add(b, 2)
 	p.acked(p.granted(1, "b1 b2"), v.AckRequest_builder{Blocked: p.fails(b, 1)})
-	skip(p.tokens[b][0])
-	skip(p.tokens[a][0])
+	skip(p.at[b][0])
+	skip(p.at[a][0])
 
 	// A reactor that takes over keeps both skips.
 	if _, err := c.StartSubscriber(t.Context(), v.StartSubscriberRequest_builder{Subscriber: "heir", FromSubscriber: new(p.sub)}.Build()); err != nil {
@@ -138,23 +138,23 @@ func checkSkipsAhead(t *testing.T, c urdr.Cell) {
 	p.skipped(d, 1)
 	p.acked(d, v.AckRequest_builder{Blocked: p.fails(a, 2)})
 	d = p.granted(0, "a2 b1 b2")
-	if f := d.GetFailure(); f.GetPosition() != p.tokens[a][1] || !slices.Equal(d.GetSkipped(), []uint32{1}) {
+	if f := d.GetFailure(); f.GetPosition() != p.at[a][1] || !slices.Equal(d.GetSkipped(), []uint32{1}) {
 		t.Fatal("the failure of another stream lost the skip:", d)
 	}
 	// This one is skipped while a worker holds and then fails it.
-	skip(p.tokens[a][1])
+	skip(p.at[a][1])
 	p.acked(d, v.AckRequest_builder{Blocked: p.fails(a, 2)})
 	d = p.granted(0, "a2 b1 b2")
 	p.skipped(d, 0, 1)
-	p.acked(d, v.AckRequest_builder{ThroughPosition: p.tokens[a][1]})
+	p.acked(d, v.AckRequest_builder{ThroughPosition: p.at[a][1]})
 	if f := p.failure(t.Context(), false); f != nil {
 		t.Fatal("a skip is reported as a failure:", f)
 	}
 	d = p.granted(0, "b1 b2")
 	p.skipped(d, 0)
-	p.acked(d, v.AckRequest_builder{ThroughPosition: p.tokens[b][0], Blocked: p.fails(b, 2)})
+	p.acked(d, v.AckRequest_builder{ThroughPosition: p.at[b][0], Blocked: p.fails(b, 2)})
 	d = p.granted(0, "b2")
-	if len(d.GetSkipped()) != 0 || d.GetFailure().GetPosition() != p.tokens[b][1] {
+	if len(d.GetSkipped()) != 0 || d.GetFailure().GetPosition() != p.at[b][1] {
 		t.Fatal(d)
 	}
 	p.acked(d, v.AckRequest_builder{})
@@ -175,7 +175,7 @@ func checkSkipsDeleted(t *testing.T, c urdr.Cell) {
 	p.acked(p.granted(1, "b1"), v.AckRequest_builder{Blocked: p.fails(b, 1)})
 	for _, id := range p.streams {
 		p.tick()
-		if _, err := p.skip(t.Context(), p.tokens[id][0]); err != nil {
+		if _, err := p.skip(t.Context(), p.at[id][0]); err != nil {
 			t.Fatal(err)
 		}
 	}

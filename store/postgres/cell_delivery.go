@@ -283,15 +283,74 @@ func (c *cell) eventKey(position string) (store.EventKey, error) {
 	return key, nil
 }
 
+// Passed reads both streams of a token in one statement and so at one time.
 func (c *cell) Passed(ctx context.Context, r *v.PassedRequest) (*v.PassedResponse, error) {
-	return cellatomic.Passed(ctx, r, c.passedOne)
+	name := r.GetSubscriber()
+	if !validName(name) {
+		return nil, invalidCellRequest()
+	}
+	ranges, err := c.tokens.Verify(r.GetToken())
+	if err != nil {
+		return nil, err
+	}
+	reached := make([]cellstate.Reached, len(ranges))
+	if len(ranges) == 0 {
+		return cellstate.PassedStatus(ranges, reached)
+	}
+	var shards []int16
+	var types, ids, parked, inherited []string
+	var versions []int64
+	for _, e := range ranges {
+		shards = append(shards, store.Shard(e.Stream, c.db.shards))
+		types, ids, versions = append(types, e.Stream.Type), append(ids, e.Stream.ID), append(versions, int64(e.Last))
+		parked, inherited = append(parked, cellstate.ParkedKey(name, e.Stream)), append(inherited, cellstate.InheritedKey(name, e.Stream))
+	}
+	rows, err := c.db.pool.Query(ctx, `SELECT EXISTS(SELECT FROM urdr_deleted d WHERE d.shard=r.shard AND d.stream_type=r.type AND d.stream_id=r.id),
+ coalesce(e.seq,0),g.name IS NOT NULL AND NOT g.unstarted,coalesce(g.start_seq,0),coalesce(g.checkpoint,0),
+ coalesce(p.version,0),p.value,coalesce(i.version,0),i.value
+ FROM unnest($2::int2[],$3::text[],$4::text[],$5::int8[],$6::text[],$7::text[]) WITH ORDINALITY r(shard,type,id,version,parked,inherited,n)
+ LEFT JOIN urdr_events e ON e.shard=r.shard AND e.stream_type=r.type AND e.stream_id=r.id AND e.version=r.version
+ LEFT JOIN urdr_grants g ON g.name=$1 AND g.shard=r.shard
+ LEFT JOIN urdr_cell_state p ON p.shard=r.shard AND p.key=r.parked
+ LEFT JOIN urdr_cell_state i ON i.shard=r.shard AND i.key=r.inherited
+ ORDER BY r.n`, name, shards, types, ids, versions, parked, inherited)
+	if err != nil {
+		return nil, storageError(err)
+	}
+	defer rows.Close()
+	n := 0
+	for ; rows.Next(); n++ {
+		e := ranges[n]
+		var deleted, started bool
+		var seq, start, checkpoint uint64
+		var park, inherit v.StateEntry_builder
+		if err := rows.Scan(&deleted, &seq, &started, &start, &checkpoint, &park.Version, &park.Value, &inherit.Version, &inherit.Value); err != nil {
+			return nil, storageError(err)
+		}
+		if deleted {
+			return nil, cellatomic.Deleted()
+		}
+		if seq == 0 || e.Position != store.ScopePosition(c.source, store.EventKey{Shard: shards[n], Seq: seq}.String()) {
+			return nil, connect.NewError(connect.CodeDataLoss, "events of a command are missing")
+		}
+		// One statement gives the events of a range consecutive sequences.
+		first := seq - (e.Last - e.First)
+		reached[n] = cellstate.Reached{Started: started, BeforeStart: first <= start, Acknowledged: seq <= checkpoint, Parked: park.Build(), Inherited: inherit.Build()}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, storageError(err)
+	}
+	if n != len(ranges) {
+		return nil, connect.NewError(connect.CodeDataLoss, "events of a command are missing")
+	}
+	return cellstate.PassedStatus(ranges, reached)
 }
 
-func (c *cell) passedOne(ctx context.Context, r *v.PassedRequest) (*v.PassedResponse, error) {
+func (c *cell) PassedEvent(ctx context.Context, r *v.PassedEventRequest) (*v.PassedEventResponse, error) {
 	if !validName(r.GetSubscriber()) {
 		return nil, invalidCellRequest()
 	}
-	key, err := c.eventKey(r.GetToken())
+	key, err := c.eventKey(r.GetPosition())
 	if err != nil {
 		return nil, err
 	}
@@ -313,7 +372,7 @@ func (c *cell) passedOne(ctx context.Context, r *v.PassedRequest) (*v.PassedResp
 		}
 		passed = !held
 	}
-	return v.PassedResponse_builder{Passed: passed}.Build(), nil
+	return v.PassedEventResponse_builder{Passed: passed}.Build(), nil
 }
 
 func (c *cell) SubscriberProgress(ctx context.Context, names []string) ([]urdr.Progress, error) {
@@ -446,12 +505,13 @@ func (c *cell) StartSubscriber(ctx context.Context, r *v.StartSubscriberRequest)
 	const start = `WITH existing AS (
  SELECT shard,unstarted,handler_version FROM urdr_grants WHERE name=$1
 ), seeded AS (
- INSERT INTO urdr_grants(name,shard,contract_id,checkpoint)
- SELECT $1,s.shard,$4,CASE WHEN $2 THEN s.seq ELSE coalesce(
-  (SELECT g.checkpoint FROM urdr_grants g WHERE g.name=$3 AND g.shard=s.shard),0) END FROM urdr_shards s
- LEFT JOIN existing e USING(shard) WHERE e.shard IS NULL OR e.unstarted
+ INSERT INTO urdr_grants(name,shard,contract_id,checkpoint,start_seq)
+ SELECT $1,s.shard,$4,f.seq,f.seq FROM urdr_shards s
+ LEFT JOIN urdr_grants g ON g.name=$3 AND g.shard=s.shard
+ CROSS JOIN LATERAL (SELECT CASE WHEN $2 THEN s.seq ELSE coalesce(g.checkpoint,0) END AS seq) f
+ LEFT JOIN existing e ON e.shard=s.shard WHERE e.shard IS NULL OR e.unstarted
  ORDER BY s.shard ON CONFLICT(name,shard) DO UPDATE
- SET checkpoint=excluded.checkpoint,contract_id=excluded.contract_id,unstarted=false WHERE urdr_grants.unstarted
+ SET checkpoint=excluded.checkpoint,start_seq=excluded.start_seq,contract_id=excluded.contract_id,unstarted=false WHERE urdr_grants.unstarted
 )
 SELECT coalesce(max(handler_version),0) FROM existing`
 	var current uint64
