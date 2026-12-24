@@ -1,6 +1,7 @@
 <!--
 	A button that asks before it does something that cannot be undone: the
-	operator confirms, after typing a name when typed is given.
+	operator confirms, after typing a name when typed is given, or any text when
+	reason asks for one. onconfirm gets the text.
 -->
 <script lang="ts">
 	import type { Snippet } from 'svelte';
@@ -13,6 +14,7 @@
 		title,
 		action,
 		typed,
+		reason,
 		variant = 'default',
 		triggerVariant = 'outline',
 		triggerSize = 'default',
@@ -25,25 +27,27 @@
 		title: Snippet;
 		action: string;
 		typed?: string;
+		reason?: string;
 		variant?: ButtonVariant;
 		triggerVariant?: ButtonVariant;
 		triggerSize?: ButtonSize;
 		disabled?: boolean;
 		onopen?: () => void;
-		onconfirm: () => void;
+		onconfirm: (text: string) => void;
 		trigger: Snippet;
 		children: Snippet;
 	} = $props();
 
 	let open = $state(false);
 	let value = $state('');
-	const ready = $derived(typed === undefined || value === typed);
+	const ready = $derived(reason !== undefined ? value.trim() !== '' : typed === undefined || value === typed);
 
 	function confirm(e: SubmitEvent) {
 		e.preventDefault();
 		if (!ready) return;
+		const text = value;
 		open = false;
-		onconfirm();
+		onconfirm(text);
 	}
 </script>
 
@@ -61,7 +65,12 @@
 				<AlertDialog.Title>{@render title()}</AlertDialog.Title>
 				<AlertDialog.Description>{@render children()}</AlertDialog.Description>
 			</AlertDialog.Header>
-			{#if typed !== undefined}
+			{#if reason !== undefined}
+				<div class="flex flex-col gap-2">
+					<Label for="confirm-reason">{reason}</Label>
+					<Input id="confirm-reason" autocomplete="off" bind:value />
+				</div>
+			{:else if typed !== undefined}
 				<div class="flex flex-col gap-2">
 					<Label for="confirm-typed">Type <span class="font-mono">{typed}</span> to confirm</Label>
 					<Input id="confirm-typed" class="font-mono" autocomplete="off" spellcheck={false} bind:value />

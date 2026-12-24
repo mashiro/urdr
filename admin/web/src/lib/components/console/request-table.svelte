@@ -33,6 +33,13 @@
 							Resume
 						{:else if r.kind === RequestKind.UNSCHEDULE}
 							Unschedule
+						{:else if r.kind === RequestKind.GIVE_UP_FIRING}
+							Give up on a firing
+						{:else if r.kind === RequestKind.REBOOK}
+							Rebook
+							{#if r.evidence}<span class="text-muted-foreground block max-w-[20rem] truncate text-xs" title={r.evidence}
+									>{r.evidence}</span
+								>{/if}
 						{:else if r.kind === RequestKind.HANDLER_VERSION}
 							Handler version {count(r.handlerVersion)}
 						{:else}

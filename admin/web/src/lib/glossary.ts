@@ -24,7 +24,7 @@ export const glossary = {
 	command:
 		'A command decides on a stream’s state and appends the events it decides, or is refused. Commands are the only way events are written.',
 	scheduled:
-		'Commands to run later: a reactor’s timers, or commands an application scheduled. One past its time and not yet run is overdue.'
+		'Commands to run later: timers that event handlers set, or commands an application scheduled. One past its time and not yet run is overdue.'
 } as const;
 
 export type Term = keyof typeof glossary;
