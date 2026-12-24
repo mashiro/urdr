@@ -1024,8 +1024,25 @@ urdr.ReactTo(fulfilment, orders, (*orderv1.OrderEvent).GetPlaced,
   a change, and anything else is `AlreadyExists`. Call `Unschedule` first to
   change it. For retries, take the time from the request or from stored data,
   not from the clock.
+- **Destination limits**. Create one `d := urdr.NewDestination(8, 200)` per
+  service in a process. Pass `urdr.WithDestination(d)` to each reactor or
+  relay using that service, including those in other Apps. This example
+  admits up to eight concurrent calls and 200 starts in any one second.
+  Both arguments must be positive. A batch counts once. Each individual
+  attempt to isolate a rejected input counts again. A handler that performs
+  several operations still counts as one call. Client retries are internal
+  to that call. A relay defaults to its own limit of one concurrent call
+  per worker and 10,000 starts per second. Other reactors opt in.
+  - Report a service outage with `Unavailable`, `ResourceExhausted` or
+    `DeadlineExceeded`. Network errors and timeouts while the worker
+    context is live also count. The Kafka and Redis publishers classify
+    broker failures for you. Use a different error for invalid input.
+  - During an outage the worker acknowledges only completed work or
+    returns its grant unchanged. It leaves a failed batch intact. The
+    pause applies to everyone sharing `d`. The next attempt uses real
+    work, so reconcile an unknown outcome before sending again.
 - **Failure handling & operations**:
-  - A failed event parks its stream. The later events of that stream wait, in
+  - An individual input failure parks its stream. The later events of that stream wait, in
     order, and the reactor goes on with the other streams.
     `WithMaxParked(n)` bounds the parked streams per shard (default 16). At
     the bound, the shard waits at the next failing event of another stream.
@@ -1530,7 +1547,7 @@ need them — never in `urdr`, `store` or `publish`.
 
 | Package | Contents |
 | --- | --- |
-| `github.com/mashiro/urdr` | Core CQRS + ES API: `App`, `Stream`, `Command`, `Observe`, `ObserveTo`, `ObserveBatch`, `ApplyOnce`, `Receipts`, `NewTrackedView`, `ProjectBatch`, `AppliedQuery`, `ViewStore`, `ViewOmissionStore`, `Cell`, `CellSetup`, `CellSubscribers`, `CellInspect`, `CellState`, `CellAtomic`, `Connect`, `Run`, `RunContext`, `Config`, `Server`, `Unique`, `UniqueTx`, `StreamRef`, `Reactor`, `Relay`, `StateQuery`, `AwaitQuery`, `Awaiter`, `Paginate`, `ServeEvents`, `Expose`, `Authorized`, `AdminServer`, `WithCloser`, `ErrClosed`, `TokenExpired`, `BeforeRestore` |
+| `github.com/mashiro/urdr` | Core CQRS + ES API: `App`, `Stream`, `Command`, `Observe`, `ObserveTo`, `ObserveBatch`, `ApplyOnce`, `Receipts`, `NewTrackedView`, `ProjectBatch`, `AppliedQuery`, `ViewStore`, `ViewOmissionStore`, `Cell`, `CellSetup`, `CellSubscribers`, `CellInspect`, `CellState`, `CellAtomic`, `Connect`, `Run`, `RunContext`, `Config`, `Server`, `Unique`, `UniqueTx`, `StreamRef`, `Reactor`, `Relay`, `Destination`, `StateQuery`, `AwaitQuery`, `Awaiter`, `Paginate`, `ServeEvents`, `Expose`, `Authorized`, `AdminServer`, `WithCloser`, `ErrClosed`, `TokenExpired`, `BeforeRestore` |
 | `github.com/mashiro/urdr/store` | Values shared by adapters including `StreamRef`, `Record`, `UniqueOp` and `Position` |
 | `github.com/mashiro/urdr/store/postgres` | PostgreSQL Cell (`pgx/v5`) with `Open`, `Driver`, `NewCell`, `Option`, `WithShards`, `WithOutcomeRetention`, `WithTokenLifetime`, `OpenRecovery` |
 | `github.com/mashiro/urdr/store/foundationdb` | FoundationDB cluster client (cgo and native client) with `Open`, `Driver`, `OpenDomain`, `Option`, `OpenRecovery` |

@@ -38,6 +38,10 @@ type Reactor struct {
 	// type's events it takes; nil for every case.
 	takes       map[string][]func() []string
 	workers     int
+	destination *Destination
+	// Keep splitting a rejected batch across rate windows, even if the
+	// worker could not try the first event before returning the grant.
+	split       sync.Map // shard -> true
 	giveUpAfter time.Duration
 	maxParked   int
 	maxRetries  int
@@ -634,7 +638,7 @@ func (r *Reactor) setErr(rec store.Record, err error) {
 
 // clearErrs forgets the errors of the events that a grant is done with.
 func (r *Reactor) clearErrs(records []store.Record, p cellProgress) {
-	if p.through == "" && p.blocked != nil {
+	if p.through == "" && (p.blocked != nil || p.outage != nil) {
 		return
 	}
 	r.mu.Lock()

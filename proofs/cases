@@ -88,9 +88,11 @@ Generations-fresh agree
 Generations-leftover outdated
 Generations-normal 12766 agree outdated
 Grants-contract fenced
+Grants-discard covered
 Grants-early covered
 Grants-late fenced
 Grants-normal 30754 fenced covered
+Grants-other fenced
 Grants-pause fenced
 Grants-release fenced
 Halts-clear owned

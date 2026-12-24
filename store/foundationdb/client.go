@@ -266,6 +266,20 @@ func (c *client) RenewGrant(ctx context.Context, r *v.RenewGrantRequest) (*v.Ren
 	return c.gateway.RenewGrant(ctx, r)
 }
 
+func (c *client) ReleaseGrant(ctx context.Context, r *v.ReleaseGrantRequest) (*v.ReleaseGrantResponse, error) {
+	if err := c.ensureAudit(ctx); err != nil {
+		return nil, err
+	}
+	return c.gateway.ReleaseGrant(ctx, r)
+}
+
+func (c *client) RecordEffect(ctx context.Context, r *v.RecordEffectRequest) (*v.RecordEffectResponse, error) {
+	if err := c.ensureAudit(ctx); err != nil {
+		return nil, err
+	}
+	return c.gateway.RecordEffect(ctx, r)
+}
+
 func (c *client) CaptureReplay(ctx context.Context, r *v.CaptureReplayRequest) (*v.CaptureReplayResponse, error) {
 	if err := c.ensureAudit(ctx); err != nil {
 		return nil, err

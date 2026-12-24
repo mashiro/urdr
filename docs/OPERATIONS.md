@@ -1367,10 +1367,21 @@ not have one today.
 
 ### A stalled destination
 
-A stalled destination parks the streams that need it, and stalls a shard of the
-reactor once `WithMaxParked` of its streams are parked. Unrelated cells have
-independent workers. Per-destination queues and circuit breakers
-are not implemented. Do not assume complete failure isolation inside one reactor.
+Share one `urdr.Destination` per service in each process.
+A connection failure or overload pauses pulls for 250 ms. Each consecutive
+failed probe doubles the wait up to 10 seconds. Calls already running can
+finish. The next probe admits one call. After a successful round, the
+concurrency limit doubles up to the configured maximum. The attempt rate
+still applies. An outage consumes no event retry allowance. An outstanding
+grant is returned or its completed prefix acknowledged before waiting.
+
+A process restart resets these counters. For a fleet budget, divide the
+rate among processes or enforce it at the service. Account for client
+retries and calls that continue after cancellation. Never repeat a payment
+with an unknown result to test recovery. Query its status first.
+
+Separate unrelated destinations into different reactors. Without a
+destination limit, a failed handler can park enough streams to stall its shard.
 External read-model updates must be idempotent and commit their consumed position
 with their data where supported. They cannot use the event DB's transaction for
 atomic cross-DB updates. Monitor replication lag before serving freshness-sensitive

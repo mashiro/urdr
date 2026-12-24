@@ -47,6 +47,9 @@ const (
 	ClusterServiceCommitDecisionProcedure = "/urdr.v1.ClusterService/CommitDecision"
 	// ClusterServiceRenewGrantProcedure is the procedure name of the ClusterService's RenewGrant RPC.
 	ClusterServiceRenewGrantProcedure = "/urdr.v1.ClusterService/RenewGrant"
+	// ClusterServiceReleaseGrantProcedure is the procedure name of the ClusterService's ReleaseGrant
+	// RPC.
+	ClusterServiceReleaseGrantProcedure = "/urdr.v1.ClusterService/ReleaseGrant"
 	// ClusterServiceAckProcedure is the procedure name of the ClusterService's Ack RPC.
 	ClusterServiceAckProcedure = "/urdr.v1.ClusterService/Ack"
 	// ClusterServicePassedProcedure is the procedure name of the ClusterService's Passed RPC.
@@ -161,6 +164,13 @@ var (
 			Procedure:  ClusterServiceRenewGrantProcedure,
 		}
 	})
+	clusterServiceReleaseGrantSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_urdr_v1_cluster_proto.Services().ByName("ClusterService").Methods().ByName("ReleaseGrant"),
+			Procedure:  ClusterServiceReleaseGrantProcedure,
+		}
+	})
 	clusterServiceAckSpec = sync.OnceValue(func() connect.Spec {
 		return connect.Spec{
 			StreamType: connect.StreamTypeUnary,
@@ -208,6 +218,8 @@ type ClusterServiceClient interface {
 	LookupDecision(context.Context, *v1.LookupDecisionRequest) (*v1.LookupDecisionResponse, error)
 	CommitDecision(context.Context, *v1.CommitDecisionRequest) (*v1.CommitDecisionResponse, error)
 	RenewGrant(context.Context, *v1.RenewGrantRequest) (*v1.RenewGrantResponse, error)
+	// Return a grant without advancing or counting a failed event.
+	ReleaseGrant(context.Context, *v1.ReleaseGrantRequest) (*v1.ReleaseGrantResponse, error)
 	Ack(context.Context, *v1.AckRequest) (*v1.AckResponse, error)
 	// Passed tells how far a subscriber is with everything one command wrote.
 	// It refuses a token that this database did not issue, that names a deleted
@@ -236,6 +248,8 @@ type ClusterServiceHandler interface {
 	LookupDecision(context.Context, *v1.LookupDecisionRequest) (*v1.LookupDecisionResponse, error)
 	CommitDecision(context.Context, *v1.CommitDecisionRequest) (*v1.CommitDecisionResponse, error)
 	RenewGrant(context.Context, *v1.RenewGrantRequest) (*v1.RenewGrantResponse, error)
+	// Return a grant without advancing or counting a failed event.
+	ReleaseGrant(context.Context, *v1.ReleaseGrantRequest) (*v1.ReleaseGrantResponse, error)
 	Ack(context.Context, *v1.AckRequest) (*v1.AckResponse, error)
 	// Passed tells how far a subscriber is with everything one command wrote.
 	// It refuses a token that this database did not issue, that names a deleted
@@ -259,6 +273,7 @@ func RegisterClusterServiceHandler(server *connect.Server, svc ClusterServiceHan
 		connect.Method{Spec: clusterServiceLookupDecisionSpec(), Handler: adapter.lookupDecision},
 		connect.Method{Spec: clusterServiceCommitDecisionSpec(), Handler: adapter.commitDecision},
 		connect.Method{Spec: clusterServiceRenewGrantSpec(), Handler: adapter.renewGrant},
+		connect.Method{Spec: clusterServiceReleaseGrantSpec(), Handler: adapter.releaseGrant},
 		connect.Method{Spec: clusterServiceAckSpec(), Handler: adapter.ack},
 		connect.Method{Spec: clusterServicePassedSpec(), Handler: adapter.passed},
 		connect.Method{Spec: clusterServicePassedEventSpec(), Handler: adapter.passedEvent},
@@ -292,6 +307,10 @@ func (UnimplementedClusterServiceHandler) CommitDecision(context.Context, *v1.Co
 
 func (UnimplementedClusterServiceHandler) RenewGrant(context.Context, *v1.RenewGrantRequest) (*v1.RenewGrantResponse, error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.ClusterService.RenewGrant is not implemented")
+}
+
+func (UnimplementedClusterServiceHandler) ReleaseGrant(context.Context, *v1.ReleaseGrantRequest) (*v1.ReleaseGrantResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.ClusterService.ReleaseGrant is not implemented")
 }
 
 func (UnimplementedClusterServiceHandler) Ack(context.Context, *v1.AckRequest) (*v1.AckResponse, error) {
@@ -361,6 +380,14 @@ func (c *clusterServiceClient) CommitDecision(ctx context.Context, req *v1.Commi
 func (c *clusterServiceClient) RenewGrant(ctx context.Context, req *v1.RenewGrantRequest) (*v1.RenewGrantResponse, error) {
 	var res v1.RenewGrantResponse
 	if err := c.client.CallUnary(ctx, clusterServiceRenewGrantSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *clusterServiceClient) ReleaseGrant(ctx context.Context, req *v1.ReleaseGrantRequest) (*v1.ReleaseGrantResponse, error) {
+	var res v1.ReleaseGrantResponse
+	if err := c.client.CallUnary(ctx, clusterServiceReleaseGrantSpec(), req, &res); err != nil {
 		return nil, err
 	}
 	return &res, nil
@@ -474,6 +501,18 @@ func (h clusterServiceHandler) renewGrant(ctx context.Context, _ connect.Spec, s
 		return err
 	}
 	res, err := h.svc.RenewGrant(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h clusterServiceHandler) releaseGrant(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.ReleaseGrantRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.ReleaseGrant(ctx, &req)
 	if err != nil {
 		return err
 	}

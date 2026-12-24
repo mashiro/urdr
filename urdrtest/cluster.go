@@ -577,6 +577,25 @@ func (c *Cluster) RenewGrant(ctx context.Context, req *v1.RenewGrantRequest) (*v
 	return v1.RenewGrantResponse_builder{GrantId: req.GetGrantId()}.Build(), nil
 }
 
+// ReleaseGrant returns work for redelivery without advancing the lane.
+func (c *Cluster) ReleaseGrant(ctx context.Context, r *v1.ReleaseGrantRequest) (*v1.ReleaseGrantResponse, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if err := c.lock(); err != nil {
+		return nil, err
+	}
+	defer c.mu.Unlock()
+	key, ok := c.grants[r.GetGrantId()]
+	l := c.lanes[key]
+	if !ok || key.subscriber != r.GetSubscriber() || l == nil || l.active == nil || l.active.id != r.GetGrantId() || !time.Now().Before(l.active.expires) {
+		return nil, connect.NewError(connect.CodeAborted, "stale or expired grant")
+	}
+	delete(c.grants, l.active.id)
+	l.active = nil
+	return &v1.ReleaseGrantResponse{}, nil
+}
+
 // Ack advances the subscriber's shard checkpoint for an active grant.
 func (c *Cluster) Ack(ctx context.Context, req *v1.AckRequest) (*v1.AckResponse, error) {
 	if err := ctx.Err(); err != nil {

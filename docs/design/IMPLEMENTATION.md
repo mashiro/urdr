@@ -59,11 +59,14 @@ The [Quint models](../../proofs/README.md) check separate assumptions.
 - [x] §5.1. Register [fixed groups](../../group.go) and reject mismatched
   workers. Cover concurrent ownership, lost contracts and late starts in
   [Cell tests](../../celltest/groups.go).
-- [ ] §4.1. [Relays](../../cell_reaction.go) with parking disabled wait for
+- [x] §4.1. [Relays](../../cell_reaction.go) with parking disabled wait for
   [each acceptance](../../tests/relay_test.go) before the next send on the
   shard. [Parking tests](../../tests/parked_test.go) exercise isolation and
-  the full lane. Still bound attempts per destination and verify recovery
-  during a total outage.
+  the full lane. [Destination limits](../../destination.go) bound calls
+  in each process. [Tests](../../destination_test.go) check the sliding
+  window and gradual recovery. [Relay tests](../../tests/relay_test.go)
+  cover an outage and a rejected batch across rate windows. The
+  [Cell contract](../../celltest/park.go) covers grant release.
 - [ ] §§4.3, 5.1. The [application store](../../receipts/postgres/views.go)
   can record an omission. [Concurrent transactions](../../receipts/postgres/views_test.go)
   show that a late update cannot undo it. Operator skips still need Cell

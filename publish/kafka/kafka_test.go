@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"connectrpc.com/connect/v2"
 	"github.com/twmb/franz-go/pkg/kfake"
 	"github.com/twmb/franz-go/pkg/kgo"
 
@@ -160,6 +161,8 @@ func TestPublishFailsUntilTheBrokerTakesTheMessages(t *testing.T) {
 	// No such topic yet.
 	if err := p.Publish(t.Context(), batch); err == nil {
 		t.Fatal("publishing to a topic that does not exist succeeded")
+	} else if connect.CodeOf(err) != connect.CodeUnavailable {
+		t.Errorf("expected a destination failure, got %v", err)
 	}
 	if err := c.CreateTopic("events", 4, nil); err != nil {
 		t.Fatal(err)

@@ -9,6 +9,7 @@ import (
 	"sync"
 	"testing"
 
+	"connectrpc.com/connect/v2"
 	"google.golang.org/protobuf/proto"
 
 	"github.com/mashiro/urdr"
@@ -486,5 +487,89 @@ func TestRegisteringARelayWrongPanics(t *testing.T) {
 			}()
 			register()
 		}()
+	}
+}
+
+func TestAnUnavailableBrokerDoesNotSplitOrExhaustTheBatch(t *testing.T) {
+	t.Parallel()
+	ctx := awaitCtx(t)
+	f := newSingleShardFixture(t)
+	b := &broker{}
+	relay := urdr.NewRelay(f.app, "outage", b, urdr.WithMaxRetries(0))
+	urdr.Publish(relay, f.accounts)
+	f.migrate(t)
+	var last string
+	for i := range 4 {
+		d, err := f.deposit.Execute(ctx, depositReq(strconv.Itoa(i), 1))
+		if err != nil {
+			t.Fatal(err)
+		}
+		last = d.Token
+	}
+	b.refusing(func(ms []publish.Message) error {
+		if len(ms) != 4 {
+			t.Errorf("outage split a batch of four into %d", len(ms))
+			return nil
+		}
+		switch len(b.calls) {
+		case 1:
+			return connect.NewError(connect.CodeUnavailable, "connection down")
+		case 2:
+			return connect.NewError(connect.CodeResourceExhausted, "destination overloaded")
+		}
+		return nil
+	})
+	urdrtest.Run(t, f.app)
+	if err := relay.Await(ctx, last); err != nil {
+		t.Fatal(err, relay.Err())
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if len(b.calls) != 3 || len(b.taken) != 4 {
+		t.Fatalf("%d attempts, %d accepted", len(b.calls), len(b.taken))
+	}
+	for _, attempt := range b.calls {
+		if !slices.Equal(ids(attempt), ids(b.taken)) {
+			t.Errorf("changed order or identity")
+		}
+	}
+}
+
+func TestRelaySplitsARejectedBatchAcrossRateWindows(t *testing.T) {
+	t.Parallel()
+	ctx := awaitCtx(t)
+	f := newSingleShardFixture(t)
+	b := &broker{}
+	relay := urdr.NewRelay(f.app, "split", b, urdr.WithDestination(urdr.NewDestination(1, 1)))
+	urdr.Publish(relay, f.accounts)
+	f.migrate(t)
+	var last string
+	for i := range 2 {
+		d, err := f.deposit.Execute(ctx, depositReq("account", int64(i+1)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		last = d.Token
+	}
+	b.refusing(func(ms []publish.Message) error {
+		if len(b.calls) == 1 {
+			if len(ms) != 2 {
+				t.Errorf("got %d messages in the first batch", len(ms))
+			}
+			return errors.New("rejected batch")
+		}
+		if len(ms) != 1 {
+			t.Errorf("retried a rejected batch with %d messages", len(ms))
+		}
+		return nil
+	})
+	urdrtest.Run(t, f.app)
+	if err := relay.Await(ctx, last); err != nil {
+		t.Fatal(err, relay.Err())
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if len(b.calls) != 3 || !slices.Equal(ids(b.taken), ids(b.calls[0])) {
+		t.Fatalf("got %d calls and %d messages", len(b.calls), len(b.taken))
 	}
 }

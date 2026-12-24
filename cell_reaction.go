@@ -119,6 +119,7 @@ type cellBatch struct {
 // cellProgress is the outcome of a grant. An empty through acknowledges all of
 // it, or nothing with blocked.
 type cellProgress struct {
+	outage  error
 	through string
 	forget  []string
 	park    []*v.ParkedEvent
@@ -151,13 +152,21 @@ func (r *Reactor) deliverCell(ctx context.Context, records []store.Record, deliv
 		return cellProgress{}, err
 	}
 	n, err := b.run(ctx, active)
+	var deferred error
+	if unavailable(err) && n < len(active) {
+		deferred = err
+		if !errors.Is(err, errAtCapacity) {
+			b.errs = append(b.errs, eventErr{active[n], err})
+		}
+		err = nil
+	}
 	if ctx.Err() != nil {
 		return cellProgress{}, ctx.Err()
 	}
 	if err != nil {
 		return cellProgress{}, err
 	}
-	done := cellProgress{forget: b.forget, park: b.park, blocked: b.blocked, errs: b.errs, skips: b.skips}
+	done := cellProgress{outage: deferred, forget: b.forget, park: b.park, blocked: b.blocked, errs: b.errs, skips: b.skips}
 	at := func(pos string) int {
 		return slices.IndexFunc(records, func(rec store.Record) bool { return rec.Position == pos })
 	}
@@ -210,16 +219,25 @@ func (b *cellBatch) run(ctx context.Context, records []store.Record) (int, error
 	// A shard-ordered relay must hear back about each message before
 	// offering the next one. Use its individual handler below even when
 	// the Cell grants several streams together.
-	if b.r.batch != nil || (b.r.relay != nil && b.r.maxParked > 0) {
+	_, split := b.r.split.Load(b.shard)
+	if !split && (b.r.batch != nil || (b.r.relay != nil && b.r.maxParked > 0)) {
 		n, err := b.r.runRemoteBatch(ctx, records)
 		if err == nil || ctx.Err() != nil {
 			return len(records), err
 		}
 		start = max(0, n)
-		// A relay and a batch of one have tried this event alone. The events of
-		// another failed batch follow one by one to find the one at fault.
-		alone := b.r.relay != nil || len(records) == 1
+		if unavailable(err) {
+			return start, err
+		}
+		// A relay may have sent just one message even for a grant
+		// with many events. Only split a rejected multi-message batch.
+		_, rejected := err.(rejectedBatch)
+		alone := (b.r.relay != nil && !rejected) || len(records) == 1
 		if !alone {
+			if b.r.destination != nil {
+				b.r.split.Store(b.shard, true)
+				split = true
+			}
 			slog.WarnContext(ctx, "urdr: a batch failed; handling its events one at a time", "reactor", b.r.name, "events", len(records), "err", err)
 		}
 		if alone && start < len(records) {
@@ -250,7 +268,21 @@ func (b *cellBatch) run(ctx context.Context, records []store.Record) (int, error
 		if work.Err() != nil {
 			return i, nil
 		}
-		c, err := b.r.applyCell(work, rec)
+		var c *cause
+		apply := func() error {
+			var err error
+			c, err = b.r.applyCell(work, rec)
+			return err
+		}
+		var err error
+		if b.r.relay == nil {
+			err = b.r.destination.attempt(work, apply)
+		} else {
+			err = apply()
+		}
+		if unavailable(err) {
+			return i, err
+		}
 		if err != nil {
 			if work.Err() != nil {
 				return i, nil
@@ -266,6 +298,9 @@ func (b *cellBatch) run(ctx context.Context, records []store.Record) (int, error
 		if c.stepped() {
 			b.forget = append(b.forget, rec.Position)
 		}
+	}
+	if split {
+		b.r.split.Delete(b.shard)
 	}
 	return len(records), nil
 }

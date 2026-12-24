@@ -527,6 +527,15 @@ release wait in the same way before activation.
   on that shard until the failure is resolved or skipped. This orders
   attempts within a grant. It cannot recall a send after a grant expires.
 
+- **Destination failures**. A relay or a reactor with `WithDestination`
+  shares its attempt budget with all users of the same `Destination` in
+  that process. Connection failures and overload pause pulls and reduce
+  concurrency. A worker returns untouched work or commits the finished
+  prefix. The Cell rejects a release after expiry or replacement. A
+  release alone cannot advance progress or exhaust a stream's retries.
+  Individual input failures still use the parking rules. A restart clears
+  the budget. Delivery and deduplication must tolerate a repeated attempt.
+
 ## 7. Snapshots
 
 Opt-in per stream type, stored co-located by `shard` with a `state_version`

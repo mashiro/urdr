@@ -20,6 +20,8 @@ service ClusterService {
   rpc LookupDecision(LookupDecisionRequest) returns (LookupDecisionResponse);
   rpc CommitDecision(CommitDecisionRequest) returns (CommitDecisionResponse);
   rpc RenewGrant(RenewGrantRequest) returns (RenewGrantResponse);
+  // Return a grant without advancing or counting a failed event.
+  rpc ReleaseGrant(ReleaseGrantRequest) returns (ReleaseGrantResponse);
   rpc Ack(AckRequest) returns (AckResponse);
   // Passed tells how far a subscriber is with everything one command wrote.
   // It refuses a token that this database did not issue, that names a deleted
@@ -210,6 +212,11 @@ message RenewGrantRequest {
 message RenewGrantResponse {
   string grant_id = 1;
 }
+message ReleaseGrantRequest {
+  string subscriber = 1;
+  string grant_id = 2;
+}
+message ReleaseGrantResponse {}
 message AckRequest {
   // Last completed position, inclusive. Empty acknowledges the entire grant.
   // The next grant starts after the acknowledged prefix.

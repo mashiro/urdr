@@ -85,6 +85,17 @@ module Grants {
     }
   }
 
+  // An outage before any work returns the grant unchanged. A previous
+  // holder cannot give back the grant of a worker already retrying it.
+  action giveBack(i) = all {
+    s.leased,
+    not(s.revoked),
+    i <= s.last,
+    i == s.last or fault == "other",
+    s' = { ...s, leased: false, valid: s.valid and i == s.last,
+      ack: if (fault == "discard") s.tickets.get(i).end else s.ack }
+  }
+
   action pause = s' = { ...s, paused: not(s.paused) }
 
   // A newer release takes the subscriber over. It revokes the grant and lets
@@ -104,6 +115,7 @@ module Grants {
       release,
       handle(i),
       acknowledge(i),
+      giveBack(i),
       s' = s
     }
   }
