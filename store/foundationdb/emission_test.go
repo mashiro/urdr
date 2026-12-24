@@ -348,3 +348,31 @@ func TestLostContract(t *testing.T) {
 		t.Fatal("the contract started again:", err)
 	}
 }
+
+// A change of the contract must not lose against writers forever. It conflicts
+// with the first event of a stream type, which changes its answer, and with no
+// later one.
+func TestWrittenConflictsWithTheFirstEvent(t *testing.T) {
+	c := openEmissionCell(t)
+	c.must(c.Migrate(t.Context()))
+	for _, had := range []bool{false, true} {
+		var answers []bool
+		c.mid.attempts = 0
+		c.mid.run = func() {
+			version := uint64(0)
+			if had {
+				version = 1
+			}
+			_, err := c.other.CommitDecision(t.Context(), decision("s", fmt.Sprint(version), version, 1))
+			c.must(err)
+		}
+		c.must(emissionStore{c.gateway}.Update(t.Context(), func(tx emission.Tx) error {
+			has, err := tx.Written("cart")
+			answers = append(answers, has)
+			return errors.Join(err, tx.Put("test", []byte("x")))
+		}))
+		if want := map[bool]int{false: 2, true: 1}[had]; c.mid.attempts != want || !answers[len(answers)-1] {
+			t.Errorf("with events before: %v, %d attempts answer %v, want %d", had, c.mid.attempts, answers, want)
+		}
+	}
+}

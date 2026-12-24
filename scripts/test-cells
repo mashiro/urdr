@@ -46,7 +46,7 @@ run_suite() {
             TestClearedLaneKeepsStepsOfItsNewRange TestRunningReactorWaitsAfterItsLanesAreCleared
             TestRunningViewGoesOnBesideAClearedLane
             TestPullGoesOnAfterADamagedLane TestRecentEvents TestDeleteResumesStepSweep
-            TestHaltConflictsWithEveryChange TestHintedPacketSeesTheCell TestAuditRenewalConflictsWithNothing TestLargeContract TestLostContract
+            TestHaltConflictsWithEveryChange TestHintedPacketSeesTheCell TestAuditRenewalConflictsWithNothing TestLargeContract TestLostContract TestWrittenConflictsWithTheFirstEvent
             FuzzFoundationDBCell)
     fi
     echo "Testing $1"

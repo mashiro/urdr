@@ -213,17 +213,23 @@ func (g *gateway) adoptEpoch(tx fdb.Transaction, epoch string) {
 	}
 }
 
-// Written conflicts with the first event of the stream type.
+// Written conflicts with the first event of the stream type. Later ones do not
+// change the answer, and must not hold back the transaction.
 func (t *emissionTx) Written(typ string) (bool, error) {
 	ranges := make([]fdb.RangeResult, t.g.shards)
 	for j := range ranges {
-		ranges[j] = t.tx.GetRange(tupleChildren(t.g.key(j, "head", typ)), fdb.RangeOptions{})
+		ranges[j] = t.tx.Snapshot().GetRange(tupleChildren(t.g.key(j, "head", typ)), fdb.RangeOptions{})
 	}
 	for _, r := range ranges {
 		for iter := r.Iterator(); iter.Advance(); {
 			if n, err := t.g.headNumber(iter.MustGet().Value); err != nil || n > 0 {
 				return n > 0, err
 			}
+		}
+	}
+	for j := range ranges {
+		if err := t.tx.AddReadConflictRange(tupleChildren(t.g.key(j, "head", typ))); err != nil {
+			return false, err
 		}
 	}
 	return false, nil
