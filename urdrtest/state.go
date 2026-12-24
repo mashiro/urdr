@@ -43,15 +43,18 @@ func (c *Cluster) ScanState(ctx context.Context, r *v.ScanStateRequest) (*v.Scan
 		return nil, err
 	}
 	defer c.mu.Unlock()
+	return v.ScanStateResponse_builder{Entries: c.scanState(j, r.GetPrefix(), r.GetAfter(), int(r.GetLimit()))}.Build(), nil
+}
+
+func (c *Cluster) scanState(j int32, prefix, after string, limit int) []*v.StateEntry {
 	var keys []string
 	for k := range c.state[j] {
-		if strings.HasPrefix(k, r.GetPrefix()) && k > r.GetAfter() {
+		if strings.HasPrefix(k, prefix) && k > after {
 			keys = append(keys, k)
 		}
 	}
 	slices.Sort(keys)
-	keys = keys[:min(len(keys), int(r.GetLimit()))]
-	return v.ScanStateResponse_builder{Entries: cellstate.Entries(keys, c.state[j])}.Build(), nil
+	return cellstate.Entries(keys[:min(len(keys), limit)], c.state[j])
 }
 
 // ApplyState checks all versions before publishing any changes.
@@ -59,8 +62,7 @@ func (c *Cluster) ApplyState(ctx context.Context, r *v.ApplyStateRequest) (*v.Ap
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	j := r.GetShard()
-	if err := cellstate.Validate(c.shards, j, cellstate.Keys(r)...); err != nil {
+	if err := cellstate.CheckApply(c.shards, r); err != nil {
 		return nil, err
 	}
 	if err := emission.CheckState(c.Epoch(), r); err != nil {

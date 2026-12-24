@@ -24,8 +24,21 @@ func Validate(shards int, j int32, keys ...string) error {
 	return nil
 }
 
+// CheckApply validates a request that comes without a grant.
+func CheckApply(shards int, r *v.ApplyStateRequest) error {
+	if err := Validate(shards, r.GetShard(), Keys(r)...); err != nil {
+		return err
+	}
+	for _, change := range r.GetChanges() {
+		if strings.HasPrefix(change.GetKey(), actionSteps) && !change.GetDelete() {
+			return connect.NewError(connect.CodeFailedPrecondition, "a step of an Action requires a delivery grant")
+		}
+	}
+	return nil
+}
+
 // Keys collects the distinct keys in request order.
-func Keys(r *v.ApplyStateRequest) []string {
+func Keys(r interface{ GetChanges() []*v.StateChange }) []string {
 	var keys []string
 	seen := make(map[string]bool)
 	for _, change := range r.GetChanges() {

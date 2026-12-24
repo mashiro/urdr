@@ -170,6 +170,8 @@ type Owner struct {
 	Started    bool
 	// Damaged tells that the lane may have lost its contract.
 	Damaged bool
+	// Frozen tells that the group changes hands.
+	Frozen bool
 	// Start tells that this is the record of the first start and not a lane.
 	Start bool
 }

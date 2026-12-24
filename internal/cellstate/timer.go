@@ -28,6 +28,8 @@ type Timer struct {
 // TimerPrefix starts the key of every timer.
 const TimerPrefix = "timer/"
 
+const duePrefix = "due/"
+
 // TimerShard keeps the timer and its ordered due index on one shard.
 func TimerShard(c Storage, key string) int {
 	return store.Shard(store.StreamRef{Type: "timer", ID: key}, c.Shards())
@@ -35,7 +37,7 @@ func TimerShard(c Storage, key string) int {
 
 // DueQueue is the prefix of the timers of an epoch in order of their next
 // attempt.
-func DueQueue(epoch string) string { return "due/" + epoch + "/" }
+func DueQueue(epoch string) string { return duePrefix + epoch + "/" }
 
 func dueKey(epoch, key string, next time.Time) string {
 	return fmt.Sprintf("%s%020d/%s", DueQueue(epoch), max(int64(0), next.UnixMicro()), key)

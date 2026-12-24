@@ -35,8 +35,11 @@ func Run(t *testing.T, open func(*testing.T) urdr.Cell) {
 	t.Run("delete", func(t *testing.T) { cellDelete(t, open(t)) })
 	t.Run("delete-followed", func(t *testing.T) { checkFollowDeleted(t, open(t)) })
 	t.Run("emission", func(t *testing.T) { runEmission(t, open) })
+	t.Run("handover", func(t *testing.T) { runHandover(t, open) })
 	t.Run("groups", func(t *testing.T) { checkGroups(t, open(t)) })
 	t.Run("effects", func(t *testing.T) { checkEffects(t, open(t)) })
+	t.Run("delivered", func(t *testing.T) { checkDelivered(t, open) })
+	t.Run("delivered-skipped", func(t *testing.T) { checkDeliveredSkipped(t, open(t)) })
 	t.Run("group-late-source", func(t *testing.T) {
 		t.Run("empty", func(t *testing.T) { checkGroupLateSource(t, open(t), false) })
 		t.Run("written", func(t *testing.T) { checkGroupLateSource(t, open(t), true) })

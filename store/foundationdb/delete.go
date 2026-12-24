@@ -164,6 +164,8 @@ func (g *gateway) laneRange(j int) fdb.KeyRange { return tupleChildren(g.key(j, 
 //   - A lane never moves back, and it parks only events after its checkpoint.
 //     Once it has read the stream it stays so. An operator can clear a lane and
 //     start it again, which is then the same as doing so after the deletion.
+//   - A handover gives a frozen lane the parked streams of another one, so it
+//     conflicts with their entries.
 //   - Only a lane that is new or has not started can become unread. These
 //     conflict, as does a new event, which changes the head.
 //   - An ignored subscriber may be anywhere. An acknowledgement that parks the
@@ -208,15 +210,18 @@ func (g *gateway) checkSubscribers(tx fdb.Transaction, r *v.DeleteStreamRequest,
 			return gap()
 		}
 		unread[name] = bytes.Compare(at.Bytes(), last.Bytes()) < 0
-		if l.Parked > 0 && !unread[name] {
-			parked[name] = tx.Snapshot().Get(g.key(j, "state", cellstate.ParkedKey(name, cellatomic.Ref(r))))
+		if entry := g.key(j, "state", cellstate.ParkedKey(name, cellatomic.Ref(r))); l.Frozen {
+			// A handover can park streams that the lane has passed.
+			parked[name] = tx.Get(entry)
+		} else if l.Parked > 0 && !unread[name] {
+			parked[name] = tx.Snapshot().Get(entry)
 		}
 	}
 	if err := tx.AddReadConflictRange(others); err != nil {
 		return err
 	}
 	for name, row := range parked {
-		unread[name] = row.MustGet() != nil
+		unread[name] = unread[name] || row.MustGet() != nil
 	}
 	behind := maps.Clone(unread)
 	if err := unread.Check(r.GetIgnoredSubscribers()); err != nil {

@@ -17,6 +17,7 @@ type plan struct {
 	// rules, and claiming the stream types that have claims there.
 	rebuild, claiming []string
 	draining          []string
+	groups            []*v.GroupMove
 }
 
 // written tells whether the Cell has an event of a stream type.
@@ -45,16 +46,16 @@ func extension(active, declared *v.EmissionContract, has written) (*v.EmissionCo
 			continue
 		}
 		// A new case waits for the processing that this App requires for it.
-		var pending []string
+		var waiting []string
 		for _, r := range declared.GetRequired() {
-			if r.GetStreamType() == t.GetStreamType() && held(active, r) == nil {
-				pending = append(pending, r.GetCases()...)
+			if r.GetStreamType() == t.GetStreamType() {
+				waiting = append(waiting, pending(active, r)...)
 			}
 		}
 		n := find(next, t.GetStreamType())
 		for _, c := range t.GetCases() {
 			known := slices.ContainsFunc(a.GetCases(), func(k *v.EmissionCase) bool { return k.GetNumber() == c.GetNumber() })
-			waits := old && slices.ContainsFunc(reaches(t, c), func(name string) bool { return slices.Contains(pending, name) })
+			waits := old && slices.ContainsFunc(reaches(t, c), func(name string) bool { return slices.Contains(waiting, name) })
 			if !known && !waits {
 				n.SetCases(append(n.GetCases(), proto.CloneOf(c)))
 			}
@@ -65,7 +66,7 @@ func extension(active, declared *v.EmissionContract, has written) (*v.EmissionCo
 		}
 	}
 	for _, r := range declared.GetRequired() {
-		if held(active, r) != nil {
+		if len(held(active, r)) > 0 {
 			continue
 		}
 		old, err := has(r.GetStreamType())
@@ -96,8 +97,8 @@ func replaceType(c *v.EmissionContract, t *v.EmissionType) {
 }
 
 // change is the operation with the given number. It takes over all of declared
-// and says which events to close until then.
-func change(active, declared *v.EmissionContract, ended []*v.EndedProcessing, has written, number uint64) (*plan, error) {
+// and the groups that change hands, and says which events to close until then.
+func change(active, declared *v.EmissionContract, ended []*v.EndedProcessing, moves handover, has written, number uint64) (*plan, error) {
 	p := &plan{contract: proto.CloneOf(active)}
 	shut := func(c *v.ClosedEvents) {
 		i := slices.IndexFunc(p.closed, func(o *v.ClosedEvents) bool { return o.GetStreamType() == c.GetStreamType() })
@@ -169,9 +170,16 @@ func change(active, declared *v.EmissionContract, ended []*v.EndedProcessing, ha
 		}
 		replaceType(p.contract, n)
 	}
+	ended, err := moves.required(p, active, declared, ended, number, shut)
+	if err != nil {
+		return nil, err
+	}
 	for _, r := range declared.GetRequired() {
-		if h := held(active, r); h != nil {
-			if h.GetContractId() != r.GetContractId() || !slices.Equal(h.GetCases(), r.GetCases()) {
+		if moves.changes(r.GetSubscriber()) {
+			continue
+		}
+		if h := held(active, r); len(h) > 0 {
+			if !owns(h, r) {
 				return nil, conflict("%s is required under another contract, which only a handover can change", work(r))
 			}
 			continue
@@ -189,12 +197,14 @@ func change(active, declared *v.EmissionContract, ended []*v.EndedProcessing, ha
 	}
 	for _, e := range ended {
 		want := v.RequiredProcessing_builder{Subscriber: e.GetSubscriber(), ProcessingId: e.GetProcessingId(), StreamType: e.GetStreamType()}.Build()
-		h := held(p.contract, want)
-		if h == nil || h.GetSinceOperation() == number || held(declared, want) != nil {
+		held := held(p.contract, want)
+		if len(held) == 0 || held[0].GetSinceOperation() == number || requires(declared, want) {
 			return nil, conflict("%s has no obligation for the stream type %q to end, or this App still requires it", work(want), e.GetStreamType())
 		}
-		h.SetUntilOperation(number)
-		shut(closing(find(p.contract, h.GetStreamType()), h.GetCases()))
+		for _, h := range held {
+			h.SetUntilOperation(number)
+			shut(closing(find(p.contract, h.GetStreamType()), h.GetCases()))
+		}
 		p.drain(active, func(r *v.RequiredProcessing) bool { return sameWork(r, want) })
 	}
 	p.regenerate(active, rebuild, number, whole)
@@ -232,10 +242,31 @@ func readable(t, mine *v.EmissionType) error {
 	return nil
 }
 
+// owns tells whether the obligations have the cases and the contract of r.
+func owns(held []*v.RequiredProcessing, r *v.RequiredProcessing) bool {
+	var cases []string
+	for _, h := range held {
+		if h.GetContractId() != r.GetContractId() {
+			return false
+		}
+		cases = append(cases, h.GetCases()...)
+	}
+	return len(cases) == len(r.GetCases()) && len(without(cases, r.GetCases())) == 0
+}
+
+func requires(c *v.EmissionContract, r *v.RequiredProcessing) bool { return len(held(c, r)) > 0 }
+
+// wait makes the change wait for everything that a group has to handle.
+func (p *plan) wait(name string) {
+	if !slices.Contains(p.draining, name) {
+		p.draining = append(p.draining, name)
+	}
+}
+
 func (p *plan) drain(active *v.EmissionContract, of func(*v.RequiredProcessing) bool) {
 	for _, r := range active.GetRequired() {
-		if r.GetUntilOperation() == 0 && of(r) && !slices.Contains(p.draining, r.GetSubscriber()) {
-			p.draining = append(p.draining, r.GetSubscriber())
+		if r.GetUntilOperation() == 0 && r.GetContractId() != "" && of(r) {
+			p.wait(r.GetSubscriber())
 		}
 	}
 }

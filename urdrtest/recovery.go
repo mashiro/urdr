@@ -46,26 +46,14 @@ func (d *database) copy() *database {
 		streams: make(map[store.StreamRef][]*v.ClusterRecord, len(d.streams)),
 		deleted: maps.Clone(d.deleted), snaps: maps.Clone(d.snaps), outs: maps.Clone(d.outs),
 		claims: make(map[cellatomic.Key]*claimGroup, len(d.claims)), groups: map[store.StreamRef]map[string]*claimGroup{},
-		lanes: make(map[laneKey]*testLane, len(d.lanes)), grants: maps.Clone(d.grants),
-		processors: maps.Clone(d.processors), state: make(map[int32]map[string]*v.StateEntry, len(d.state)),
-		emission: d.emission, emissionRecords: maps.Clone(d.emissionRecords),
+		deliveries: d.deliveries.copy(),
+		emission:   d.emission, emissionRecords: maps.Clone(d.emissionRecords),
 	}
 	for j, log := range d.logs {
 		out.logs[j] = slices.Clone(log)
 	}
 	for ref, records := range d.streams {
 		out.streams[ref] = slices.Clone(records)
-	}
-	for j, entries := range d.state {
-		out.state[j] = maps.Clone(entries)
-	}
-	for k, l := range d.lanes {
-		lane := *l
-		if l.active != nil {
-			grant := *l.active
-			lane.active = &grant
-		}
-		out.lanes[k] = &lane
 	}
 	// The pointer of a group is its identity.
 	groups := map[*claimGroup]*claimGroup{}

@@ -45,11 +45,8 @@ func CheckEffect(r *v.RecordEffectRequest) error {
 
 // EffectOwner checks the event and handler of the current grant in its transaction.
 func EffectOwner(r *v.RecordEffectRequest, contractID string, stored *v.StateEntry, rec *v.ClusterRecord, catch *CatchUp) error {
-	if rec == nil {
-		return connect.NewError(connect.CodeFailedPrecondition, "the triggering event was deleted")
-	}
-	if catch != nil && (catch.Stream != recordStream(rec) || rec.GetVersion() < catch.From || rec.GetVersion() > catch.Through) {
-		return connect.NewError(connect.CodeInvalidArgument, "position outside the parked grant")
+	if err := delivers(rec, catch); err != nil {
+		return err
 	}
 	g, err := readContract(r.GetSubscriber(), stored)
 	if err != nil {
@@ -61,10 +58,8 @@ func EffectOwner(r *v.RecordEffectRequest, contractID string, stored *v.StateEnt
 	if ContractID(g) != contractID {
 		return ContractDamaged(r.GetSubscriber())
 	}
-	for _, h := range g.GetHandlers() {
-		if h.GetProcessingId() == r.GetSend().GetProcessingId() && h.GetStreamType() == rec.GetStreamType() {
-			return nil
-		}
+	if Processes(g, r.GetSend().GetProcessingId(), rec.GetStreamType()) {
+		return nil
 	}
 	return connect.NewError(connect.CodeFailedPrecondition, "the Action does not own this processing ID for the stream")
 }
@@ -91,7 +86,7 @@ func ReadEffect(e *v.StateEntry) (*v.EffectRecord, error) {
 
 // RecordEffect runs after the grant and ownership checks. A caller that lost
 // the reply to a successful start learns of the attempt but never wins it twice.
-func RecordEffect(current *v.StateEntry, r *v.RecordEffectRequest) (*v.RecordEffectResponse, *v.StateEntry, error) {
+func RecordEffect(current *v.StateEntry, r *v.RecordEffectRequest) (*v.RecordEffectResponse, []EntryWrite, error) {
 	record, err := ReadEffect(current)
 	if err != nil {
 		return nil, nil, err
@@ -137,5 +132,27 @@ func RecordEffect(current *v.StateEntry, r *v.RecordEffectRequest) (*v.RecordEff
 	if err != nil {
 		return nil, nil, err
 	}
-	return out, v.StateEntry_builder{Key: EffectKey(r.GetSend()), Version: current.GetVersion() + 1, Value: data}.Build(), nil
+	key := EffectKey(r.GetSend())
+	writes := []EntryWrite{{key, current, v.StateEntry_builder{Key: key, Version: current.GetVersion() + 1, Value: data}.Build()}}
+	return out, append(writes, openEffect(r, current.GetVersion() == 0)...), nil
+}
+
+// EntryWrite replaces a state entry, or removes it when Next is nil.
+type EntryWrite struct {
+	Key       string
+	Old, Next *v.StateEntry
+}
+
+// openEffect keeps the list of effects without a known outcome, from the first
+// attempt to the decision.
+func openEffect(r *v.RecordEffectRequest, first bool) []EntryWrite {
+	key := OpenEffects(r.GetSubscriber()) + EffectKey(r.GetSend())[len(EffectPrefix):]
+	switch {
+	case r.HasDecision():
+		return []EntryWrite{{Key: key}}
+	case first:
+		value := Put(key, r.GetSend().GetPosition(), 0).GetValue()
+		return []EntryWrite{{Key: key, Next: v.StateEntry_builder{Key: key, Version: 1, Value: value}.Build()}}
+	}
+	return nil
 }

@@ -7,6 +7,7 @@ import "google/protobuf/timestamp.proto";
 import "urdr/v1/admin.proto";
 import "urdr/v1/decision.proto";
 import "urdr/v1/emission.proto";
+import "urdr/v1/group.proto";
 
 option go_package = "github.com/mashiro/urdr/gen/urdr/v1;urdrv1";
 
@@ -423,34 +424,6 @@ message PullDeliveryResponse {
   uint32 park_room = 6;
 }
 
-// GroupContract pins the handlers before a View or Action can pull.
-// The order of handlers is significant. Worker count is local to each App.
-// The Cell stores it at the first registration to report what differs later.
-// A new field also needs a place in cellstate.ContractID.
-message GroupContract {
-  bool view = 1;
-  uint64 revision = 2;
-  repeated GroupHandler handlers = 3;
-  // A shard-ordered group never parks a stream to deliver later events.
-  bool shard_order = 4;
-  bool batch = 5;
-  // Set for a tracked View. It identifies the one place in the application's
-  // database that holds the data and the evidence of this generation, so that
-  // the progress cannot continue over another place.
-  string generation = 50;
-}
-
-message GroupHandler {
-  string stream_type = 1;
-  string event_union = 2;
-  repeated string cases = 3;
-  // Required for Actions. Views have no effect identity.
-  string processing_id = 4;
-  // The rules that convert stored events before the cases are compared. Empty
-  // without any. The Cell compares it and does not interpret it.
-  string conversion = 50;
-}
-
 message StartSubscriberRequest {
   string subscriber = 1;
   // Only the first registration chooses the initial checkpoint. Without a
@@ -554,6 +527,11 @@ service CellStateService {
   rpc GetState(GetStateRequest) returns (GetStateResponse);
   rpc ScanState(ScanStateRequest) returns (ScanStateResponse);
   rpc ApplyState(ApplyStateRequest) returns (ApplyStateResponse);
+  // ApplyDelivery changes state because of a delivered event. One transaction
+  // checks the grant of the event and applies the changes, also those on
+  // another shard. FailedPrecondition once the grant is not valid any more, and
+  // Aborted when an entry has another version, as for ApplyState.
+  rpc ApplyDelivery(ApplyDeliveryRequest) returns (ApplyDeliveryResponse);
   // Order a tracked send and its outcome against revocation of the grant.
   rpc RecordEffect(RecordEffectRequest) returns (RecordEffectResponse);
 }
@@ -650,6 +628,28 @@ message ApplyStateRequest {
   string source_epoch = 30;
 }
 message ApplyStateResponse {}
+
+// DeliveredWork names an event that a grant delivers, and who handles it.
+message DeliveredWork {
+  // The epoch of the grant. The call fails with FailedPrecondition after a
+  // restore.
+  string source_epoch = 1;
+  string subscriber = 2;
+  string grant_id = 3;
+  string position = 4;
+  // The handler of an Action that owns the change. Empty for a View and a
+  // Reactor.
+  string processing_id = 5;
+}
+
+message ApplyDeliveryRequest {
+  DeliveredWork work = 1;
+  // The shard of the changes. The grant can be on another one.
+  int32 shard = 2;
+  // The steps of the event, and timers. Apply all in order, or none.
+  repeated StateChange changes = 3;
+}
+message ApplyDeliveryResponse {}
 
 // CellAtomicService records one command on one or two streams. The first
 // stream owns the outcome, including the versions of both streams.

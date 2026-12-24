@@ -98,6 +98,9 @@ const (
 	// CellStateServiceApplyStateProcedure is the procedure name of the CellStateService's ApplyState
 	// RPC.
 	CellStateServiceApplyStateProcedure = "/urdr.v1.CellStateService/ApplyState"
+	// CellStateServiceApplyDeliveryProcedure is the procedure name of the CellStateService's
+	// ApplyDelivery RPC.
+	CellStateServiceApplyDeliveryProcedure = "/urdr.v1.CellStateService/ApplyDelivery"
 	// CellStateServiceRecordEffectProcedure is the procedure name of the CellStateService's
 	// RecordEffect RPC.
 	CellStateServiceRecordEffectProcedure = "/urdr.v1.CellStateService/RecordEffect"
@@ -1028,6 +1031,13 @@ var (
 			Procedure:  CellStateServiceApplyStateProcedure,
 		}
 	})
+	cellStateServiceApplyDeliverySpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_urdr_v1_cluster_proto.Services().ByName("CellStateService").Methods().ByName("ApplyDelivery"),
+			Procedure:  CellStateServiceApplyDeliveryProcedure,
+		}
+	})
 	cellStateServiceRecordEffectSpec = sync.OnceValue(func() connect.Spec {
 		return connect.Spec{
 			StreamType: connect.StreamTypeUnary,
@@ -1042,6 +1052,11 @@ type CellStateServiceClient interface {
 	GetState(context.Context, *v1.GetStateRequest) (*v1.GetStateResponse, error)
 	ScanState(context.Context, *v1.ScanStateRequest) (*v1.ScanStateResponse, error)
 	ApplyState(context.Context, *v1.ApplyStateRequest) (*v1.ApplyStateResponse, error)
+	// ApplyDelivery changes state because of a delivered event. One transaction
+	// checks the grant of the event and applies the changes, also those on
+	// another shard. FailedPrecondition once the grant is not valid any more, and
+	// Aborted when an entry has another version, as for ApplyState.
+	ApplyDelivery(context.Context, *v1.ApplyDeliveryRequest) (*v1.ApplyDeliveryResponse, error)
 	// Order a tracked send and its outcome against revocation of the grant.
 	RecordEffect(context.Context, *v1.RecordEffectRequest) (*v1.RecordEffectResponse, error)
 }
@@ -1057,6 +1072,11 @@ type CellStateServiceHandler interface {
 	GetState(context.Context, *v1.GetStateRequest) (*v1.GetStateResponse, error)
 	ScanState(context.Context, *v1.ScanStateRequest) (*v1.ScanStateResponse, error)
 	ApplyState(context.Context, *v1.ApplyStateRequest) (*v1.ApplyStateResponse, error)
+	// ApplyDelivery changes state because of a delivered event. One transaction
+	// checks the grant of the event and applies the changes, also those on
+	// another shard. FailedPrecondition once the grant is not valid any more, and
+	// Aborted when an entry has another version, as for ApplyState.
+	ApplyDelivery(context.Context, *v1.ApplyDeliveryRequest) (*v1.ApplyDeliveryResponse, error)
 	// Order a tracked send and its outcome against revocation of the grant.
 	RecordEffect(context.Context, *v1.RecordEffectRequest) (*v1.RecordEffectResponse, error)
 }
@@ -1069,6 +1089,7 @@ func RegisterCellStateServiceHandler(server *connect.Server, svc CellStateServic
 		connect.Method{Spec: cellStateServiceGetStateSpec(), Handler: adapter.getState},
 		connect.Method{Spec: cellStateServiceScanStateSpec(), Handler: adapter.scanState},
 		connect.Method{Spec: cellStateServiceApplyStateSpec(), Handler: adapter.applyState},
+		connect.Method{Spec: cellStateServiceApplyDeliverySpec(), Handler: adapter.applyDelivery},
 		connect.Method{Spec: cellStateServiceRecordEffectSpec(), Handler: adapter.recordEffect},
 	)
 }
@@ -1086,6 +1107,10 @@ func (UnimplementedCellStateServiceHandler) ScanState(context.Context, *v1.ScanS
 
 func (UnimplementedCellStateServiceHandler) ApplyState(context.Context, *v1.ApplyStateRequest) (*v1.ApplyStateResponse, error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.CellStateService.ApplyState is not implemented")
+}
+
+func (UnimplementedCellStateServiceHandler) ApplyDelivery(context.Context, *v1.ApplyDeliveryRequest) (*v1.ApplyDeliveryResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.CellStateService.ApplyDelivery is not implemented")
 }
 
 func (UnimplementedCellStateServiceHandler) RecordEffect(context.Context, *v1.RecordEffectRequest) (*v1.RecordEffectResponse, error) {
@@ -1115,6 +1140,14 @@ func (c *cellStateServiceClient) ScanState(ctx context.Context, req *v1.ScanStat
 func (c *cellStateServiceClient) ApplyState(ctx context.Context, req *v1.ApplyStateRequest) (*v1.ApplyStateResponse, error) {
 	var res v1.ApplyStateResponse
 	if err := c.client.CallUnary(ctx, cellStateServiceApplyStateSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *cellStateServiceClient) ApplyDelivery(ctx context.Context, req *v1.ApplyDeliveryRequest) (*v1.ApplyDeliveryResponse, error) {
+	var res v1.ApplyDeliveryResponse
+	if err := c.client.CallUnary(ctx, cellStateServiceApplyDeliverySpec(), req, &res); err != nil {
 		return nil, err
 	}
 	return &res, nil
@@ -1160,6 +1193,18 @@ func (h cellStateServiceHandler) applyState(ctx context.Context, _ connect.Spec,
 		return err
 	}
 	res, err := h.svc.ApplyState(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h cellStateServiceHandler) applyDelivery(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.ApplyDeliveryRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.ApplyDelivery(ctx, &req)
 	if err != nil {
 		return err
 	}

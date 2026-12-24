@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"maps"
 	"slices"
 	"sync"
 	"time"
@@ -51,33 +52,55 @@ type Cluster struct {
 
 // database is what several Clusters share, each as its own process would.
 type database struct {
-	mu         sync.Mutex
-	source     string
-	keys       orderKeys
-	key        []byte
-	history    logposition.History
-	isolated   bool
-	approval   []byte
-	lifetime   time.Duration
-	shards     int
-	logs       [][]*v1.ClusterRecord
-	streams    map[store.StreamRef][]*v1.ClusterRecord
-	deleted    map[store.StreamRef]bool
-	snaps      map[snapKey]*v1.StreamSnapshot
-	retention  time.Duration
-	now        func() time.Time
-	outs       map[outcomeKey]savedOutcome
-	claims     map[cellatomic.Key]*claimGroup
-	groups     map[store.StreamRef]map[string]*claimGroup
-	stale      []map[string]*claimGroup
-	lanes      map[laneKey]*testLane
-	grants     map[string]laneKey
-	processors map[string]string
-	state      map[int32]map[string]*v1.StateEntry
+	mu        sync.Mutex
+	source    string
+	keys      orderKeys
+	key       []byte
+	history   logposition.History
+	isolated  bool
+	approval  []byte
+	lifetime  time.Duration
+	shards    int
+	logs      [][]*v1.ClusterRecord
+	streams   map[store.StreamRef][]*v1.ClusterRecord
+	deleted   map[store.StreamRef]bool
+	snaps     map[snapKey]*v1.StreamSnapshot
+	retention time.Duration
+	now       func() time.Time
+	outs      map[outcomeKey]savedOutcome
+	claims    map[cellatomic.Key]*claimGroup
+	groups    map[store.StreamRef]map[string]*claimGroup
+	stale     []map[string]*claimGroup
+	deliveries
 	// emission is what the control record of every shard says, and the records
 	// of the emission contract.
 	emission        uint64
 	emissionRecords map[string][]byte
+}
+
+// deliveries is what subscribers and their workers change.
+type deliveries struct {
+	lanes      map[laneKey]*testLane
+	grants     map[string]laneKey
+	processors map[string]string
+	state      map[int32]map[string]*v1.StateEntry
+}
+
+func (d deliveries) copy() deliveries {
+	out := deliveries{lanes: make(map[laneKey]*testLane, len(d.lanes)), grants: maps.Clone(d.grants),
+		processors: maps.Clone(d.processors), state: make(map[int32]map[string]*v1.StateEntry, len(d.state))}
+	for j, entries := range d.state {
+		out.state[j] = maps.Clone(entries)
+	}
+	for k, l := range d.lanes {
+		lane := *l
+		if l.active != nil {
+			grant := *l.active
+			lane.active = &grant
+		}
+		out.lanes[k] = &lane
+	}
+	return out
 }
 
 type snapKey struct {
@@ -118,6 +141,9 @@ type testLane struct {
 	contract  string
 	unstarted bool
 	paused    bool
+	// frozen stops new grants and renewals while the group changes hands. It is
+	// the same on every lane.
+	frozen bool
 	// start is the sequence after which the subscriber gets events.
 	start   uint64
 	ack     uint64
@@ -182,9 +208,8 @@ func NewClusterWithOptions(opts ClusterOptions) *Cluster {
 		outs:    map[outcomeKey]savedOutcome{},
 		claims:  make(map[cellatomic.Key]*claimGroup),
 		groups:  make(map[store.StreamRef]map[string]*claimGroup),
-		lanes:   map[laneKey]*testLane{},
-		grants:  map[string]laneKey{},
-		state:   map[int32]map[string]*v1.StateEntry{},
+		deliveries: deliveries{lanes: map[laneKey]*testLane{}, grants: map[string]laneKey{}, processors: map[string]string{},
+			state: map[int32]map[string]*v1.StateEntry{}},
 
 		emission: emission.FirstVersion, emissionRecords: map[string][]byte{},
 	}
@@ -466,7 +491,7 @@ func (c *Cluster) PullDelivery(ctx context.Context, req *v1.PullDeliveryRequest)
 			l = c.newLane(sub)
 			c.lanes[lk] = l
 		}
-		if l.paused {
+		if l.paused || l.frozen {
 			continue
 		}
 		fresh, retry := l.Ready(l.ack < tail, now)
@@ -570,7 +595,7 @@ func (c *Cluster) RenewGrant(ctx context.Context, req *v1.RenewGrantRequest) (*v
 		return nil, connect.NewError(connect.CodeAborted, "stale grant")
 	}
 	l := c.lanes[lk]
-	if l == nil || l.active == nil || l.active.id != req.GetGrantId() || !now.Before(l.active.expires) || !now.Before(l.active.issued.Add(clusterTestMaxGrantAge)) {
+	if l == nil || l.frozen || l.active == nil || l.active.id != req.GetGrantId() || !now.Before(l.active.expires) || !now.Before(l.active.issued.Add(clusterTestMaxGrantAge)) {
 		return nil, connect.NewError(connect.CodeAborted, "expired grant")
 	}
 	l.active.expires = now.Add(clusterTestLease)
@@ -855,7 +880,7 @@ func (c *Cluster) owners(name string) []cellstate.Owner {
 	var out []cellstate.Owner
 	for j := range c.logs {
 		if l := c.lanes[laneKey{name, j}]; l != nil {
-			out = append(out, cellstate.Owner{ContractID: l.contract, Started: !l.unstarted})
+			out = append(out, cellstate.Owner{ContractID: l.contract, Started: !l.unstarted, Frozen: l.frozen})
 		}
 	}
 	return out
@@ -904,9 +929,6 @@ func (c *Cluster) StartSubscriber(ctx context.Context, r *v1.StartSubscriberRequ
 	}
 	if _, err := c.applyState(v1.ApplyStateRequest_builder{Changes: registration}.Build()); err != nil {
 		return nil, err
-	}
-	if c.processors == nil {
-		c.processors = map[string]string{}
 	}
 	for _, id := range contract.Processors {
 		c.processors[id] = sub
