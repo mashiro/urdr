@@ -236,8 +236,13 @@ message ReadReplayRequest {
   string end_position = 5;
   uint32 limit = 6;
 }
+// ReadReplayResponse has events in the order of the shard, after the position
+// that the request goes on from and not beyond its end. A client fails if they
+// are out of place, or if next_position is not a step ahead.
 message ReadReplayResponse {
   repeated ClusterRecord records = 1;
+  // Where the next page goes on from. It can be past the last record, and is
+  // the end position of the request when done.
   string next_position = 2;
   bool done = 3;
 }

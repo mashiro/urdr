@@ -158,6 +158,32 @@ func TestTailRefusesACursorOutsideTheLog(t *testing.T) {
 	}
 }
 
+// Without a cursor, a watch starts at the ends of the shards. One that is out
+// of place must not get into the cursor.
+func TestTailRefusesEndsOutOfPlace(t *testing.T) {
+	for name, change := range map[string]func([]*v.ReplayCut){
+		"on another shard": func(cuts []*v.ReplayCut) { cuts[0].SetEndPosition(at(4, "zz")) },
+		"of another source": func(cuts []*v.ReplayCut) {
+			cuts[0].SetEndPosition(store.Position{Source: "store", Shard: 3, Key: "zz"}.String())
+		},
+		"cut":            func(cuts []*v.ReplayCut) { cuts[0].SetEndPosition(at(3, "zz")[:12]) },
+		"beyond the log": func(cuts []*v.ReplayCut) { cuts[0].SetShard(farShard + 1) },
+		"twice":          func(cuts []*v.ReplayCut) { cuts[1] = cuts[0] },
+	} {
+		for _, operator := range []bool{false, true} {
+			l := newSparseLog()
+			l.cuts = change
+			tail := celltail.New(l, operator, nil)
+			if _, err := tail.Open(t.Context(), "", 0); connect.CodeOf(err) != connect.CodeDataLoss {
+				t.Errorf("an end %s: %v, want DataLoss", name, err)
+			}
+			if got := tail.Cursor(); got != "" {
+				t.Errorf("an end %s: the cursor is %q", name, got)
+			}
+		}
+	}
+}
+
 // The cursor also holds the shards that a subscription leaves out, and sends
 // them back with every event. The store must see all of them before anything
 // is sent, and in one call.
@@ -231,6 +257,7 @@ func TestTailNoticesPositionsOutOfPlace(t *testing.T) {
 		"end of another source": cut(store.Position{Source: "store", Shard: 3, Key: "zz"}.String()),
 		"next before the page":  page(func(out *v.ReadReplayResponse_builder) { out.NextPosition = at(3, "a") }),
 		"next after the end":    page(func(out *v.ReadReplayResponse_builder) { out.NextPosition = at(3, "zzz") }),
+		"done before the end":   page(func(out *v.ReadReplayResponse_builder) { out.Done = true }),
 		"no next":               page(func(out *v.ReadReplayResponse_builder) { out.Records, out.NextPosition = nil, "" }),
 	} {
 		for _, operator := range []bool{false, true} {

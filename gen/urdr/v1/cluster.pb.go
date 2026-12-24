@@ -2777,6 +2777,9 @@ func (b0 ReadReplayRequest_builder) Build() *ReadReplayRequest {
 	return m0
 }
 
+// ReadReplayResponse has events in the order of the shard, after the position
+// that the request goes on from and not beyond its end. A client fails if they
+// are out of place, or if next_position is not a step ahead.
 type ReadReplayResponse struct {
 	state                   protoimpl.MessageState `protogen:"opaque.v1"`
 	xxx_hidden_Records      *[]*ClusterRecord      `protobuf:"bytes,1,rep,name=records,proto3"`
@@ -2849,7 +2852,9 @@ func (x *ReadReplayResponse) SetDone(v bool) {
 type ReadReplayResponse_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
-	Records      []*ClusterRecord
+	Records []*ClusterRecord
+	// Where the next page goes on from. It can be past the last record, and is
+	// the end position of the request when done.
 	NextPosition string
 	Done         bool
 }

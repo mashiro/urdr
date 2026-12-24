@@ -732,7 +732,7 @@ func (g *gateway) readReplay(ctx context.Context, r *v.ReadReplayRequest, audit 
 			}
 		}
 		done := scanned == 0 || (!capped && scanned < limit) || bytes.Compare(lastStamp.Bytes(), endStamp.Bytes()) >= 0
-		if done && lastPos == "" {
+		if done {
 			lastPos = r.GetEndPosition()
 		}
 		return v.ReadReplayResponse_builder{Records: records, NextPosition: lastPos, Done: done}.Build(), nil

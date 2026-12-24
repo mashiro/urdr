@@ -138,7 +138,7 @@ func checkBasic(t *testing.T, c urdr.Cell) {
 			continue
 		}
 		r, err := c.ReadReplay(ctx, v.ReadReplayRequest_builder{StreamType: "cart", Source: cut.GetSource(), Shard: cut.GetShard(), EndPosition: cut.GetEndPosition(), Limit: 10}.Build())
-		if err != nil || !r.GetDone() {
+		if err != nil || !r.GetDone() || r.GetNextPosition() != cut.GetEndPosition() {
 			t.Fatal(r, err)
 		}
 		for _, rec := range r.GetRecords() {

@@ -20,7 +20,6 @@ import (
 type Reader interface {
 	PositionInfo() *v.PositionInfo
 	Shards() int
-	ComparePositions(string, string) (int, bool)
 	ReadLatest(context.Context, *v.ReadLatestRequest) (*v.ReadLatestResponse, error)
 	CaptureReplay(context.Context, *v.CaptureReplayRequest) (*v.CaptureReplayResponse, error)
 	ReadReplay(context.Context, *v.ReadReplayRequest) (*v.ReadReplayResponse, error)
@@ -40,7 +39,8 @@ type Tail struct {
 	source    string
 	positions map[int]string
 	shards    []uint32
-	cuts      []*v.ReplayCut
+	// ends has the last position of each shard with events.
+	ends map[int]string
 }
 
 func (t *Tail) Cursor() string {
@@ -51,36 +51,24 @@ func (t *Tail) Cursor() string {
 // operator. The Cell refuses it if it could not have issued one of the resume
 // positions.
 func (t *Tail) capture(ctx context.Context, limit uint32, resume []string) ([]*v.ClusterRecord, error) {
-	records, err := t.readEnds(ctx, limit, resume)
-	if err != nil {
-		return nil, err
-	}
-	for _, cut := range t.cuts {
-		if cut.GetEndPosition() == "" {
-			continue
-		}
-		if j, err := t.log.ShardOf(cut.GetEndPosition()); err != nil || j != int(cut.GetShard()) {
-			return nil, connect.NewError(connect.CodeDataLoss, "a shard ends at a position outside it")
-		}
-	}
-	return records, nil
-}
-
-func (t *Tail) readEnds(ctx context.Context, limit uint32, resume []string) ([]*v.ClusterRecord, error) {
+	var records []*v.ClusterRecord
+	var cuts []*v.ReplayCut
 	if t.operator {
 		out, err := t.cell.ReadLatest(ctx, v.ReadLatestRequest_builder{Limit: limit, ResumePositions: resume}.Build())
 		if err != nil {
 			return nil, err
 		}
-		t.cuts = out.GetCuts()
-		return out.GetRecords(), nil
+		records, cuts = out.GetRecords(), out.GetCuts()
+	} else {
+		out, err := t.cell.CaptureReplay(ctx, v.CaptureReplayRequest_builder{ResumePositions: resume}.Build())
+		if err != nil {
+			return nil, err
+		}
+		cuts = out.GetCuts()
 	}
-	out, err := t.cell.CaptureReplay(ctx, v.CaptureReplayRequest_builder{ResumePositions: resume}.Build())
-	if err != nil {
-		return nil, err
-	}
-	t.cuts = out.GetCuts()
-	return nil, nil
+	var err error
+	t.ends, err = Ends(t.log, cuts)
+	return records, err
 }
 
 func (t *Tail) Open(ctx context.Context, cursor string, limit uint32) ([]store.Record, error) {
@@ -114,19 +102,13 @@ func (t *Tail) Open(ctx context.Context, cursor string, limit uint32) ([]store.R
 	if err != nil {
 		return nil, err
 	}
-	heads := make(map[int]string, len(t.cuts))
-	for _, cut := range t.cuts {
-		if cut.GetEndPosition() != "" {
-			heads[int(cut.GetShard())] = cut.GetEndPosition()
-		}
-	}
 	for j, pos := range t.positions {
-		if cmp, ok := t.cell.ComparePositions(pos, heads[j]); !ok || cmp > 0 {
+		if cmp, ok := t.log.ComparePositions(pos, t.ends[j]); !ok || cmp > 0 {
 			return nil, connect.NewError(connect.CodeInvalidArgument, "cursor outside log")
 		}
 	}
 	if t.operator && cursor == "" {
-		t.positions = heads
+		t.positions = maps.Clone(t.ends)
 	}
 	var out []store.Record
 	for _, rec := range records {
@@ -150,29 +132,20 @@ func (t *Tail) page(ctx context.Context, req *v.ReadReplayRequest) (*v.ReadRepla
 	return out.GetPage(), nil
 }
 
-// within reports whether next comes after the position after and not after end,
-// all on the shard of end.
-func (t *Tail) within(after, next, end string) bool {
-	if cmp, ok := t.log.ComparePositions(next, end); !ok || cmp > 0 {
-		return false
-	}
-	if after == "" {
-		return true
-	}
-	cmp, ok := t.log.ComparePositions(after, next)
-	return ok && cmp < 0
-}
-
 func (t *Tail) Follow(ctx context.Context, send func(store.Record, string) error) error {
 	for ctx.Err() == nil {
-		for _, cut := range t.cuts {
-			j := int(cut.GetShard())
+		for _, j := range slices.Sorted(maps.Keys(t.ends)) {
+			end := t.ends[j]
 			if len(t.shards) > 0 && !slices.Contains(t.shards, uint32(j)) {
 				continue
 			}
-			for t.positions[j] != cut.GetEndPosition() {
+			for t.positions[j] != end {
 				after := t.positions[j]
-				page, err := t.page(ctx, v.ReadReplayRequest_builder{Source: t.source, Shard: int32(j), AfterPosition: after, EndPosition: cut.GetEndPosition(), Limit: 256}.Build())
+				page, err := t.page(ctx, v.ReadReplayRequest_builder{Source: t.source, Shard: int32(j), AfterPosition: after, EndPosition: end, Limit: 256}.Build())
+				if err != nil {
+					return err
+				}
+				next, err := Next(t.log, after, end, page)
 				if err != nil {
 					return err
 				}
@@ -181,20 +154,10 @@ func (t *Tail) Follow(ctx context.Context, send func(store.Record, string) error
 					if err != nil {
 						return err
 					}
-					if !t.within(t.positions[j], r.Position, cut.GetEndPosition()) {
-						return connect.NewError(connect.CodeDataLoss, "an event is out of place in the log")
-					}
 					t.positions[j] = r.Position
 					if err := send(r, t.Cursor()); err != nil {
 						return err
 					}
-				}
-				next := page.GetNextPosition()
-				if page.GetDone() {
-					next = cut.GetEndPosition()
-				}
-				if next == after || next != t.positions[j] && !t.within(t.positions[j], next, cut.GetEndPosition()) {
-					return connect.NewError(connect.CodeDataLoss, "tail made no progress")
 				}
 				t.positions[j] = next
 			}

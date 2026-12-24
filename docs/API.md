@@ -1117,7 +1117,11 @@ and the application suite in `tests/` for each adapter.
   recovers that outcome. The first stream owns the ID for a pair.
 - History, inspection, replay and delivery pages can end early at a
   byte limit. Follow the continuation position or version even when
-  fewer events arrive than requested.
+  fewer events arrive than requested. The last replay page continues at the
+  requested end. `Stream.Replay`, subscriptions and watches stop with
+  `DataLoss` before they use a page that repeats or reorders events, passes
+  the end, names another shard or does not advance. They cannot see that a
+  page leaves out an event, because keys have gaps.
 - A lookup miss may include a history page after the cached prefix.
   A snapshot is usable only with the requested state version. Reading a
   replayed result pins the fold to the original versions.
