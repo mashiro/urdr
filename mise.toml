@@ -9,7 +9,7 @@ shellcheck = "0.12.0"
 "github:mashiro/otelop" = "latest"
 
 [env]
-GOFLAGS = "{{ env.GOFLAGS | default(value='-trimpath') }}"
+GOFLAGS = "-trimpath"
 
 [settings]
 # Allow newly published releases when refreshing otelop in mise.lock.
