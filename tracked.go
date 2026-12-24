@@ -85,6 +85,11 @@ type ViewOmissionStore[Tx any] interface {
 	// uncertain commit, retry with the same generation and position.
 	// Require what Claim requires, and that g is public, until tx ends.
 	Omit(ctx context.Context, tx Tx, g ViewGeneration, position string) (ViewResult, error)
+
+	// RestoreOmission has the same conditions as Claim. A generation being
+	// rebuilt can restore a confirmed prohibition before publication.
+	// Return the existing result on a conflict, without overwriting it.
+	RestoreOmission(ctx context.Context, tx Tx, g ViewGeneration, position string) (ViewResult, error)
 }
 
 // ViewGeneration is a generation of a tracked View as a ViewStore keeps it.
@@ -402,13 +407,16 @@ func (t *TrackedView[Tx]) own() ViewGeneration {
 // generation gives it another ID, which the Cell then refuses. Only when the Cell
 // has accepted the contract, accepted lets workers and queries use the
 // generation. Both can run again after an error or a crash.
-func (t *TrackedView[Tx]) bind(ctx context.Context) (contract *v.GroupContract, accepted func(context.Context) error, err error) {
+func (t *TrackedView[Tx]) bind(ctx context.Context, req *v.StartSubscriberRequest_builder) (contract *v.GroupContract, accepted func(context.Context) error, err error) {
 	contract = t.contract()
 	if len(contract.GetHandlers()) == 0 {
 		return contract, nil, nil // The Cell refuses it. Store nothing.
 	}
 	stored, err := t.register(ctx)
 	if err != nil {
+		return nil, nil, err
+	}
+	if req.RestoredOmissions, err = t.restoreOmissions(ctx, stored); err != nil {
 		return nil, nil, err
 	}
 	contract.SetGeneration(stored.ID)

@@ -19,17 +19,18 @@ import (
 // runViews checks how a Cell moves the serving generation of a tracked View.
 func runViews(t *testing.T, open func(*testing.T) urdr.Cell) {
 	for name, check := range map[string]func(*testing.T, *viewCell){
-		"dependency":   checkViewDependency,
-		"switch":       checkViewSwitch,
-		"cut":          checkViewCut,
-		"abort":        checkViewAbort,
-		"late":         checkViewLateStage,
-		"rebuild":      checkViewRebuild,
-		"rebuild-work": checkViewRebuildOtherWork,
-		"upcaster":     checkViewUpcaster,
-		"retire":       checkViewRetire,
-		"omission":     checkViewOmission,
-		"waiting":      checkViewWaiting,
+		"dependency":       checkViewDependency,
+		"switch":           checkViewSwitch,
+		"cut":              checkViewCut,
+		"abort":            checkViewAbort,
+		"late":             checkViewLateStage,
+		"rebuild":          checkViewRebuild,
+		"rebuild-work":     checkViewRebuildOtherWork,
+		"upcaster":         checkViewUpcaster,
+		"retire":           checkViewRetire,
+		"omission":         checkViewOmission,
+		"restore-omission": checkRestoredOmission,
+		"waiting":          checkViewWaiting,
 	} {
 		t.Run(name, func(t *testing.T) {
 			c := open(t)
@@ -540,6 +541,32 @@ func checkViewRetire(t *testing.T, e *viewCell) {
 	e.wantWork("list@v2", 1)
 	e.want("a retired generation", e.start("list@v1", generation("one", "placed", "paid"), false), cellstate.Incompatible)
 	e.want("another View", retire("cart@v1"), code(connect.CodeInvalidArgument))
+}
+
+func checkRestoredOmission(t *testing.T, e *viewCell) {
+	one, two := generation("one", "paid"), generation("two", "paid")
+	one.SetAllowOmission(true)
+	two.SetAllowOmission(true)
+	e.must(e.start("list@v1", one, false))
+	e.must(e.start("mail", waiter("mail", true, "paid"), false))
+	e.place(paid)
+	grant := e.pull("list@v1").GetGrant()
+	pos := grant.GetRecords()[0].GetPosition()
+	restore := func(name string, g *v.GroupContract) error {
+		_, err := e.StartSubscriber(t.Context(), v.StartSubscriberRequest_builder{
+			Subscriber: name, Contract: g, RestoredOmissions: []string{pos},
+		}.Build())
+		return err
+	}
+	if err := restore("list@v1", one); !refused(err) {
+		t.Errorf("restore while mail needs the event: %v", err)
+	}
+	e.must(restore("list@v2", two))
+	_, err := e.beginSwitch("s1", "list@v1", "list@v2", false)
+	e.want("publish while mail needs the event", err, refused)
+	e.work("mail")
+	e.must(restore("list@v1", one))
+	e.mustSwitch("s2", "list@v1", "list@v2", false)
 }
 
 func checkViewOmission(t *testing.T, e *viewCell) {

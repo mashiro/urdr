@@ -979,7 +979,7 @@ func (c *Cluster) StartSubscriber(ctx context.Context, r *v1.StartSubscriberRequ
 			l.start = l.ack
 		}
 	}
-	if err := c.updateEmission(func(tx emission.Tx) error { return emission.Accept(tx, sub, r.GetContract()) }); err != nil {
+	if err := c.updateEmission(func(tx emission.Tx) error { return emission.Accept(tx, sub, r.GetContract(), r.GetRestoredOmissions()) }); err != nil {
 		return nil, err
 	}
 	undo = nil

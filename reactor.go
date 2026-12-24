@@ -63,7 +63,7 @@ type Reactor struct {
 	// bind returns the contract to register, once the application's database
 	// has the generation it names, and what to do when the Cell has accepted it.
 	// It is nil when contract is complete.
-	bind func(context.Context) (contract *v.GroupContract, accepted func(context.Context) error, err error)
+	bind func(context.Context, *v.StartSubscriberRequest_builder) (contract *v.GroupContract, accepted func(context.Context) error, err error)
 	// required makes the handlers of a group part of the emission contract.
 	required bool
 

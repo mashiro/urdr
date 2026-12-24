@@ -1973,5 +1973,15 @@ an omission was requested after a backup.
 After a restore, keep the affected workers stopped. Use `VisitSkips` to
 inventory the evidence, including preparing records. A preparing record
 does not prove that the application transaction failed. Reconcile it with
-the original generation's evidence before releasing work. The ledger does
-not automatically repair a restored database or authorize a new generation.
+the original generation's evidence before releasing work. Check that the
+ledger covers the entire interval since the backup. A missing file cannot
+be distinguished from a decision that was never made.
+
+Register with the same ledger. In the same generation, registration restores
+missing omissions and stops if evidence for an applied update is missing.
+After a Cell restore, use a fresh generation. Registration restores confirmed
+exclusions for events still present and refuses unresolved decisions from
+the old epoch. It never advances the checkpoint or copies an applied receipt.
+Replaying history rebuilds the updates. Retry interrupted registration with
+the same settings. Keep workers stopped if the ledger is incomplete or if
+a dependent still needs an excluded event.

@@ -361,8 +361,9 @@ release wait in the same way before activation.
 - **Tracked Views** (optional): one generation of a View commits its updates
   together with one record per event, under the View's name, the generation's
   random ID and the event's position. A record is `applied` or `omitted` and
-  never changes, and an event with one is never applied again. A store that
-  supports omissions accepts them only for the public generation. An update
+  never changes, and an event with one is never applied again. The store
+  accepts operator requests only for the public generation. Recovery can
+  restore confirmed omissions into a private generation before publication. An update
   and an omission compete for the same record. The first commit wins. The
   Cell accepts an operator skip only for an opted-in tracked View. It
   first blocks generation changes and new dependencies and checks that
@@ -370,7 +371,10 @@ release wait in the same way before activation.
   an omission the operator records intent outside both databases. Only
   after that ledger confirms the committed result may the Cell release
   the failure and record the operation. Ordinary updates need no ledger
-  access. The stream's
+  access. Registration restores confirmed omissions for surviving events
+  before delivery can start. A new generation must replay applied events
+  to produce its own evidence. A dependent Action must have passed any
+  exclusion before that generation can take over. The stream's
   current event, converted once from the stored bytes, decides whether the View
   applies it. The contract of a generation is immutable and covers the stream
   types, cases, conversion versions, revision and order. The application's database

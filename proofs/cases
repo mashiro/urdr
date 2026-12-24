@@ -198,6 +198,16 @@ Resend-silence honest
 Resend-unsettled final
 Resend-vague honest
 Resend-wait final
+RecoverOmissions-conflict consistent
+RecoverOmissions-copy truthful
+RecoverOmissions-drop kept
+RecoverOmissions-early kept
+RecoverOmissions-erase absent
+RecoverOmissions-missing complete
+RecoverOmissions-normal 218 known kept truthful consistent complete absent guarded reachable
+RecoverOmissions-unknown known
+RecoverOmissions-unmarked guarded
+RecoverOmissions-waiting reachable
 Reservations-again once
 Reservations-beside alone
 Reservations-depend needed

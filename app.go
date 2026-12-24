@@ -223,7 +223,7 @@ func (r *Reactor) seed(ctx context.Context) error {
 	var accepted func(context.Context) error
 	if r.bind != nil {
 		var err error
-		if req.Contract, accepted, err = r.bind(ctx); err != nil {
+		if req.Contract, accepted, err = r.bind(ctx, &req); err != nil {
 			return err
 		}
 	}

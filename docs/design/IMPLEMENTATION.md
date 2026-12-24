@@ -74,7 +74,9 @@ The [Quint models](../../proofs/README.md) check separate assumptions.
   failure, revoke the grant and record the winner [outside the backup](../../recovery/skips.go)
   before releasing work. [Tests](../../tests/view_skip_test.go) cover lost
   replies, interrupted cancellation, pending dependencies and restarts. The [reservation](../../internal/emission/view.go) excludes
-  generation changes and checks dependent Actions. Verify copied starts and restore. [Optional handlers](../../tests/group_test.go)
+  generation changes and checks dependent Actions. [Registration](../../view_recovery.go)
+  restores exclusions [after rollback](../../tests/view_recovery_test.go).
+  Verify copied starts. [Optional handlers](../../tests/group_test.go)
   can decline their own work even when another handler is required.
   [Operator skips and automatic give-up](../../internal/cellstate/request.go)
   check every matching handler and [exclude pending sends](../../celltest/effect.go).

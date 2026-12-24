@@ -902,7 +902,7 @@ func (g *gateway) StartSubscriber(ctx context.Context, r *v.StartSubscriberReque
 				return nil, err
 			}
 		}
-		if err := emission.Accept(&emissionTx{g: g, tx: tx}, name, r.GetContract()); err != nil {
+		if err := emission.Accept(&emissionTx{g: g, tx: tx}, name, r.GetContract(), r.GetRestoredOmissions()); err != nil {
 			return nil, err
 		}
 		out.HandlerVersion = lanes[0].HandlerVersion

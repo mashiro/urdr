@@ -511,6 +511,9 @@ message StartSubscriberRequest {
   // position belongs to other handlers. A subscriber that has not started has
   // neither, so the App can try again. Unset when the App does not know it.
   optional string from_contract_id = 6;
+  // Latest confirmed omission on each affected shard when a tracked View
+  // restores its evidence from the ledger. No lane advances.
+  repeated string restored_omissions = 7;
 }
 message StartSubscriberResponse {
   // The current version after this call.

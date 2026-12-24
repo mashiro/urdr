@@ -76,9 +76,12 @@ func viewBusy(state *v.ViewState) error {
 // Accept checks a registration against the state of the tracked Views and keeps
 // what it changes there. The Cell calls it in the transaction that registers the
 // contract, after the lanes have a position.
-func Accept(tx Tx, name string, g *v.GroupContract) error {
+func Accept(tx Tx, name string, g *v.GroupContract, restored []string) error {
+	if len(restored) > 0 && (g.GetGeneration() == "" || !g.GetAllowOmission()) {
+		return invalid("only a tracked View with omissions can restore exclusions")
+	}
 	if g.GetGeneration() != "" {
-		return acceptGeneration(tx, name)
+		return acceptGeneration(tx, name, restored)
 	}
 	for _, view := range waitsOf(g) {
 		state, err := readView(tx.Get, view)
@@ -121,19 +124,49 @@ func Accept(tx Tx, name string, g *v.GroupContract) error {
 	return nil
 }
 
-func acceptGeneration(tx Tx, name string) error {
+func acceptGeneration(tx Tx, name string, restored []string) error {
 	view, _, _ := cellstate.TrackedView(name)
 	state, err := readView(tx.Get, view)
 	if err != nil {
 		return err
 	}
-	if state == nil {
-		return saveView(tx, v.ViewState_builder{View: view, Serving: name}.Build())
-	}
 	if slices.Contains(state.GetRetired(), name) {
 		return cellstate.Refused("%q is retired: use a new generation", name)
 	}
-	return nil
+	if state != nil && len(restored) == 0 {
+		return nil
+	}
+	changed := state == nil
+	if changed {
+		state = v.ViewState_builder{View: view, Serving: name}.Build()
+	}
+	prev := -1
+	for _, pos := range restored {
+		j, err := tx.ShardOf(pos)
+		if err != nil {
+			return err
+		}
+		if j <= prev {
+			return invalid("restored omissions must be in increasing shard order")
+		}
+		prev = j
+		if !omitted(tx, state, name, j, pos) {
+			continue
+		}
+		changed = true
+	}
+	if !changed {
+		return nil
+	}
+	if err := switching(state); err != nil {
+		return err
+	}
+	if name == state.GetServing() {
+		if err := checkOmissions(tx, state, name); err != nil {
+			return err
+		}
+	}
+	return saveView(tx, state)
 }
 
 // waitsOf returns the Views that a contract waits for, without repetition.
@@ -370,6 +403,9 @@ func (s *Service) closeView(tx Tx, r *v.BeginViewSwitchRequest, op *v.ViewSwitch
 	_, epoch := s.store.Identity()
 	proto.Merge(op, v.ViewSwitch_builder{Id: r.GetOperationId(), Number: number, Stage: v.ViewSwitch_STAGE_CLOSING, View: r.GetView(), From: r.GetFrom(), To: r.GetTo(),
 		FromGeneration: from.GetGeneration(), ToGeneration: to.GetGeneration(), Rebuild: r.GetRebuild(), Epoch: epoch}.Build())
+	if err := checkOmissions(tx, view, r.GetTo()); err != nil {
+		return err
+	}
 	closed := new(plan)
 	for _, name := range view.GetDependents() {
 		g, err := tx.Group(name)
@@ -760,14 +796,8 @@ func (s *Service) ReserveOmission(ctx context.Context, r *v.ReserveOmissionReque
 		}
 		through := make([]string, shard+1)
 		through[shard] = want.GetPosition()
-		for _, name := range view.GetDependents() {
-			done, err := tx.Handled(name, through)
-			if err != nil {
-				return err
-			}
-			if !done {
-				return conflict("%q depends on the View %q and is not done with the event, or has a parked stream on its shard", name, want.GetView())
-			}
+		if err := dependentsHandled(tx, view, through); err != nil {
+			return err
 		}
 		view.SetOmissions(append(view.GetOmissions(), want.GetOperationId()))
 		if err := saveView(tx, view); err != nil {
@@ -824,8 +854,40 @@ func omissionsOf(view *v.ViewState, name string) *v.ViewOmissions {
 	return nil
 }
 
-// omitted moves the last omitted event of a generation on a shard.
-func omitted(tx Tx, view *v.ViewState, name string, shard int, position string) {
+// checkOmissions prevents publication from stranding an existing dependent.
+func checkOmissions(tx Tx, view *v.ViewState, name string) error {
+	var through []string
+	for _, cut := range omissionsOf(view, name).GetLast() {
+		j, err := tx.ShardOf(cut.GetPosition())
+		if err != nil || j != int(cut.GetShard()) {
+			return connect.NewError(connect.CodeDataLoss, "invalid position of a View omission")
+		}
+		if j >= len(through) {
+			through = append(through, make([]string, j+1-len(through))...)
+		}
+		through[j] = cut.GetPosition()
+	}
+	if len(through) == 0 {
+		return nil
+	}
+	return dependentsHandled(tx, view, through)
+}
+
+func dependentsHandled(tx Tx, view *v.ViewState, through []string) error {
+	for _, name := range view.GetDependents() {
+		done, err := tx.Handled(name, through)
+		if err != nil {
+			return err
+		}
+		if !done {
+			return conflict("%q depends on the View %q and is not done with the event, or has a parked stream on its shard", name, view.GetView())
+		}
+	}
+	return nil
+}
+
+// omitted reports whether the last omitted position on a shard advanced.
+func omitted(tx Tx, view *v.ViewState, name string, shard int, position string) bool {
 	of := omissionsOf(view, name)
 	if of == nil {
 		of = v.ViewOmissions_builder{Subscriber: name}.Build()
@@ -833,13 +895,15 @@ func omitted(tx Tx, view *v.ViewState, name string, shard int, position string) 
 	}
 	for _, o := range of.GetLast() {
 		if int(o.GetShard()) == shard {
-			if notAfter(tx, o.GetPosition(), position) {
-				o.SetPosition(position)
+			if notAfter(tx, position, o.GetPosition()) {
+				return false
 			}
-			return
+			o.SetPosition(position)
+			return true
 		}
 	}
 	of.SetLast(append(of.GetLast(), v.EmissionCut_builder{Shard: int32(shard), Position: position}.Build()))
+	return true
 }
 
 // omission runs fn with the state of the View and the stored omission, or nil.

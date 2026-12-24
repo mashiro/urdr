@@ -2914,7 +2914,8 @@ against changes until the transaction ends. A snapshot must
 include every commit that finished before it began, so do not point it at a
 replica that lags behind.
 
-The optional `urdr.ViewOmissionStore` extends `ViewStore` with `Omit`.
+The optional `urdr.ViewOmissionStore` extends `ViewStore` with `Omit`
+and `RestoreOmission`.
 In the public generation, `Omit` and `Claim` compete for the same record.
 The first transaction to commit decides the result. Retrying `Omit` returns
 that result, even if an update won. Use the View to coordinate this with
@@ -2924,6 +2925,11 @@ Call `view.AllowOmissions(ledger)` before registration, only for a View whose
 events the business allows an operator to discard. Every process must agree
 on the option and use the same `recovery.SkipLedger`. For example, pass
 `recovery.SkipDirectory("/srv/urdr/skips")` on a shared, durable filesystem.
+Registration checks that ledger before starting workers. For a new
+generation after a Cell restore this option chooses exclusion of confirmed
+omissions. `RestoreOmission` can restore the prohibition while the tables
+are still private. It must preserve existing evidence and share the lock
+and epoch checks of `Claim`.
 See [operator skips](OPERATIONS.md#operator-skips-for-tracked-views).
 
 In a trusted operator tool, authenticate the caller and persist a fresh
