@@ -54,9 +54,9 @@ atomic store operations. The Go tests exercise the adapters.
 
 ## Design checks
 
-The third edition of the design also explores features that have yet to
-ship, including tracked Views, contract changes and restore with a new
-epoch. See [the specification](../docs/SPEC.md) for the current framework
+These models also explore planned features, including tracked Views,
+contract changes and restore with a new epoch.
+See [the specification](../docs/SPEC.md) for the current framework
 contract. Each model states its own assumptions. A proof about a model
 does not prove that the Go code, database or external service implements it.
 
@@ -70,18 +70,21 @@ or `induction`, number of fixed tests and number of faults. Review changes to
 these counts alongside the model. The task checks the inventory, typechecks
 each original module and runs its fixed tests with `quint test`.
 
-- [Decision](induction/Decision.qnt) covers a race to commit one command.
-  [Command](design/Command.qnt), [Retry](design/Retry.qnt) and
-  [Unique](design/Unique.qnt) exercise concrete histories.
-- [Prefix](induction/Prefix.qnt) tracks contiguous progress for one stream.
-  [design/Tokens](design/Tokens.qnt) checks which events a published
-  View covers, including filters and changes to event types.
-- [Fence](induction/Fence.qnt), [Exposure](induction/Exposure.qnt),
-  [Deadline](induction/Deadline.qnt) and [TimerOrder](induction/TimerOrder.qnt)
-  cover stale workers, prior deliveries, late requests and timer ordering.
-- [OneSlot](design/OneSlot.qnt) also checks eventual acknowledgement
-  given recovery and fair scheduling. Each `initStuck…` must produce a
-  cycle violating that property. Other models make no progress claim.
+| Question | Models and limits |
+| --- | --- |
+| Can a command commit twice? | [Decision](induction/Decision.qnt) assumes retained outcomes and atomic installation of both stream heads. [Command](design/Command.qnt), [Retry](design/Retry.qnt) and [Unique](design/Unique.qnt) cover concrete histories, including a lost reply and competing claims on one value. |
+| What has a subscriber processed? | [Prefix](induction/Prefix.qnt) tracks one stream. [Delivery](design/Delivery.qnt) exercises three events with zero or one parking slot. [Tokens](design/Tokens.qnt) checks View coverage after filtering and conversion. [Checkout](design/Checkout.qnt) separates acknowledgement, application and external acceptance. |
+| Who can still write? | [Fence](induction/Fence.qnt) assumes fresh terms. [Gate](design/Gate.qnt), [Handoff](design/Handoff.qnt) and [Rollback](design/Rollback.qnt) model a change of contract, a transfer of work and an incompatible rollback. Handler compatibility is an input. |
+| Can a late write undo a skip? | [Reservation](design/Reservation.qnt) races two grants. [ViewSkip](design/ViewSkip.qnt) and [ActionSkip](design/ActionSkip.qnt) assume a surviving record of suppression across restore. |
+| Can a delayed request take effect? | [Exposure](induction/Exposure.qnt) tracks earlier deliveries. [Deadline](induction/Deadline.qnt) requires the receiver to enforce the cutoff. [Remote](design/Remote.qnt) fixes the destination across retries. [Effects](design/Effects.qnt) assumes the receiver retains its decision. |
+| Can an old timer fire? | [TimerOrder](induction/TimerOrder.qnt) orders declarations for one name. [Timers](design/Timers.qnt) models two owners and assumes old attempts are fenced after restore. |
+| Can a View change while an Action depends on it? | [Dependency](design/Dependency.qnt) races two administrators. [Cutover](design/Cutover.qnt) covers two generations on one shard. A consistent cut across many shards needs separate testing. |
+| Is it safe to reopen? | [Erase](design/Erase.qnt) drains one participating database. [Rebuild](design/Rebuild.qnt) assumes independent evidence for a new View. [AuditRecovery](design/AuditRecovery.qnt) checks two pages and two lanes. Backup completeness and application data validation are outside the models. |
+
+Only [OneSlot](design/OneSlot.qnt) checks eventual acknowledgement. It
+assumes both databases recover and stay available, the dependency is
+valid, and the View and Action each keep getting turns. Each `initStuck…`
+must produce a cycle that violates this property.
 
 Quint 0.35 cannot translate multiple initializers sharing an action to
 TLC (QNT409). For each finite design check, [check.mjs](check.mjs) keeps
