@@ -73,7 +73,9 @@ func WithRemoteRetention(least time.Duration) RemoteOption {
 // contract of the first attempt, so a restore or a change of the target rules
 // in between cannot run the command a second time. The destination refuses
 // every send after such a change. Resolve the unfinished events first, and
-// configure the new contract then.
+// configure the new contract then. A destination that is set to forget outcomes
+// refuses them too, with ReasonRetentionTooShort. It then needs a new contract
+// and WithRemoteRetention.
 func WithRemoteContract(contract *v.CommandContract) RemoteOption {
 	if contract.GetSource() == "" || contract.GetEpoch() == "" || contract.GetTargetRules() == "" {
 		panic("urdr: the remote contract is not complete")
@@ -249,13 +251,16 @@ func (c *RemoteCommand[C, R]) taken(effect string, err error) error {
 //
 // While the outcome is unknown, this process keeps the request and sends the
 // same one again. It forgets it once the reactor is done with the event, here
-// or in another process, or after a skip. It keeps at most a thousand such
-// requests for a RemoteCommand. With that many, a send for another event is
-// Unavailable and sends nothing, rather than losing track of a request that may
-// have been decided. A process that takes the event over, or restarts, prepares
-// the request for the destination as it is then, with the consequence that Send
-// describes. Use a reaction and Send to have the request recorded when the
-// reaction fails.
+// or in another process, or after a skip. It also forgets one that no server
+// decides any more (ReasonResendExpired). That error goes on for the event,
+// because the destination may have run the command and forgotten it, but a
+// request prepared again for the event is never decided. At most a thousand
+// requests are kept for a RemoteCommand. With that many, a send for another
+// event is Unavailable and sends nothing, rather than losing track of a request
+// that may have been decided. A process that takes the event over, or restarts,
+// prepares the request for the destination as it is then, with the consequence
+// that Send describes. Use a reaction and Send to have the request recorded when
+// the reaction fails.
 func (c *RemoteCommand[C, R]) SendDelivery(ctx context.Context, d EventDelivery, effect string, req C) (result R, rejected *connect.Error, err error) {
 	if d == nil || effect == "" || utf8.RuneCountInString(effect) > 200 || !req.ProtoReflect().IsValid() {
 		return result, nil, connect.NewError(connect.CodeInvalidArgument, "remote send needs a delivery, request, and effect name of 1-200 characters")
@@ -285,7 +290,7 @@ func (c *RemoteCommand[C, R]) SendDelivery(ctx context.Context, d EventDelivery,
 		// Something was decided under the id, so the request stays held.
 		return result, nil, c.taken(effect, callErr)
 	}
-	if callErr == nil || decision.Final(callErr) {
+	if callErr == nil || decision.Final(callErr) || over(saved, callErr) {
 		c.unresolved.drop(key)
 	}
 	response, rejected, callErr = settled(response, callErr)
@@ -293,6 +298,18 @@ func (c *RemoteCommand[C, R]) SendDelivery(ctx context.Context, d EventDelivery,
 		return result, nil, failed(callErr)
 	}
 	return response, rejected, nil
+}
+
+// over reports whether the destination refused the prepared request because its
+// time has passed for every server. A request that prepare makes of the same
+// event has the same time, so no destination decides it later either, whatever
+// its epoch, target rules and retention are then. The clock here has to agree,
+// because a destination can pass on such an error of another request.
+//
+// This does not say that no earlier attempt was decided.
+func over(request proto.Message, err error) bool {
+	before := decision.Resend(request).GetDecideBefore()
+	return before != nil && cellatomic.HasReason(err, cellatomic.ResendExpiredReason) && !time.Now().Before(before.AsTime().Add(cellatomic.ClockSkew))
 }
 
 // SendAccepted is Send for a reaction that expects the destination to accept

@@ -1758,7 +1758,8 @@ destination that forgot nothing when the contract was made and does now
 
 `SendDelivery` keeps the record only in its process, at
 most 1000 of them for each `RemoteCommand`. It forgets one when the outcome is
-known or its reactor is done with the event. When there is no room, a send for
+known, when no server decides the request any more (`ReasonResendExpired`) or
+when its reactor is done with the event. When there is no room, a send for
 another event is `Unavailable` and sends nothing.
 
 A destination that forgets command IDs is refused with `FailedPrecondition`
@@ -1768,7 +1769,9 @@ it. A later send gets an outcome that is still there. Otherwise it fails with
 `ReasonResendUndecided` for a minute and with `ReasonResendExpired` after that,
 and needs an operator. This is also so for an event that was never sent, such
 as one that a new reactor finds in the history or that waited during a long
-stop. urdr cannot prove that nobody sent it, so it does not send it. See
+stop. urdr cannot prove that nobody sent it, so it does not send it. Such an
+event takes no room among the 1000 records, but it stops its stream and, with
+enough others, its shard. See
 [Operations](OPERATIONS.md#events-older-than-the-remote-retention). Choose a
 `least` that covers the longest outage, at most the destination's retention. Do
 not raise it while events wait. Do not wrap `RemoteCommand.Send` in `Step`; it manages its own steps.

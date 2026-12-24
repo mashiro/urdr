@@ -776,7 +776,10 @@ outcomes of 1000 earlier sends are unknown, it sends nothing new to that
 destination until the outage ends or the events are handled or skipped. With
 each new event it checks up to 64 of them for whether their event is done, also
 in another process, and goes on as soon as there is room. It never drops a send
-whose event is not done to make room. A source
+that a destination may still decide to make room. A send that ended with
+`RESEND_EXPIRED` takes no room: any later attempt for the same event has the same
+time, which is over for every server. Other refusals, such as `OUTCOME_UNKNOWN`,
+`RESEND_UNDECIDED` and `COMMAND_ID_REUSED`, keep their record. A source
 restart after destination commit retries the same identity. HTTP authorization and
 service credentials belong to the configured typed client.
 
@@ -788,6 +791,20 @@ beginning of the log and finds old events. The source has no durable record of
 what it sent, so it cannot tell an event that was never sent from one whose
 outcome the destination has forgotten. It stops with `RESEND_EXPIRED` instead of
 sending the command a second time.
+
+How much stops with it:
+
+- The stream of the event is parked. Its later events wait, also those that
+  could be sent.
+- Other streams go on, on every shard, until `WithMaxParked` streams of one shard
+  are parked (16 by default). Then that shard of the reactor waits at the next
+  failing event of another stream, with all newer events behind it. The other
+  shards go on.
+- Other reactors and other destinations are not affected, unless the
+  same reactor sends to them.
+
+So a reactor that starts on a long history with many streams stops nearly
+completely. Raising `WithMaxParked` only moves that point. Do this instead:
 
 1. Start a new reactor from the current end of the log
    (`urdr.FromNow`) when old events need no effect.
