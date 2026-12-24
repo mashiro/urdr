@@ -27,6 +27,13 @@ Parking-mark covered
 Parking-normal 1058 covered ordered
 Parking-overlap covered
 Parking-wait covered
+Restore-check stable
+Restore-early stable
+Restore-fence covered
+Restore-normal 18651 unique stable covered truthful
+Restore-order stable
+Restore-reuse unique
+Restore-token truthful
 Stamps-blind atomic
 Stamps-normal 810 atomic ordered resume
 Stamps-reset ordered

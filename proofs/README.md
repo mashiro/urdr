@@ -34,6 +34,7 @@ Change the model in the same change as the protocol.
 | [Checkpoint](protocol/Checkpoint.qnt) | A client of the event service saves its cursor after it handled an event, and restarts. | `subscriber.follow` | `TestASubscriberHandlesEachEventAndKeepsItsPlace`, `TestASubscriberNamingAShardTwiceReceivesItsEventsOnce` |
 | [Cells](protocol/Cells.qnt) | Two FoundationDB databases bind their sources. Workers copy events to SQL before they acknowledge them. | `store/foundationdb.copyAndAdvance`, `store/foundationdb/internal/history.Save` | `TestCells`, `TestRecovery`, `TestSourceScope` |
 | [Stamps](protocol/Stamps.qnt) | FoundationDB transactions commit decisions in groups, and a reader resumes between events of one transaction. | `store/foundationdb.commitPacket`, `store/foundationdb.commitStampedGroup`, `store/foundationdb.stampedPage` | `TestPacket`, `TestBlockPositions`, `TestPacketWidth`, `TestRecovery` |
+| [Restore](protocol/Restore.qnt) | One backup is restored twice, or the epoch changes in place, while processes from before still write, acknowledge and wait. | `internal/restore.Begin`, `internal/logposition.EpochAt`, `internal/commandtoken.Verify`, `store/postgres.Isolate`, `store/postgres.fenceSQL`, `store/postgres.checkEnds`, `store/foundationdb.startEpoch`, `store/foundationdb.endEpoch`, `store/foundationdb.guard`, `store/foundationdb.auditIn`, `store/foundationdb.checkEnds` | `TestRestore`, `TestInterruptedIsolate`, `TestOldHintAfterRestore`, `TestAuditAfterRestore`, `TestEventIDsSurviveARestore` |
 | [Domain](protocol/Domain.qnt) | Streams of two types share an ID and a command ID in one domain. | `store.Shard`, `store/foundationdb.streamKey` | `TestDomain`, `TestTypedPacket`, `TestDecisionIndexNeedsEveryDecision` |
 
 [cases](cases) lists the protocol configurations. Each `normal` row gives
@@ -54,6 +55,10 @@ For example, [protocol/Tokens](protocol/Tokens.qnt) checks the command's
 whole range when a subscriber inherits parked work. The `leftover` and
 `uncounted` cases leave stale data behind when an operator clears a
 lane. Both let a wait succeed before the copy handles the whole command.
+[protocol/Restore](protocol/Restore.qnt) checks event IDs, tokens and late
+transactions after a restore. It assumes, as the
+[procedure](../docs/OPERATIONS.md#restoring-an-earlier-state) requires, that
+nothing writes between the restore and `Isolate`.
 [protocol/Halts](protocol/Halts.qnt) checks ownership during audit, lane
 repair and loss of a registration. The models use small bounds and assume
 atomic store operations. The Go tests exercise the adapters.
