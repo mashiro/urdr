@@ -525,7 +525,8 @@ first. It works for PostgreSQL and FoundationDB. The source stays the same.
 
 An event keeps its ID through every restore, because the ID holds the epoch in
 which the event was committed. Only new events get the new epoch. Two restores
-of the same backup therefore never give two events one ID.
+of the same backup therefore never give two events one ID, as long as each
+restore gets an epoch that was never used before.
 
 Follow the steps for every restore of an event database, also for a failover
 that lost the last commits.
@@ -539,8 +540,11 @@ that lost the last commits.
    [FoundationDB](#restoring-a-foundationdb-domain). Do not combine tables or
    ranges from different times.
 3. **Isolate** the restored database. Choose an epoch with `recovery.NewEpoch`
-   and write it down outside the database. Repeat a failed call with the same
-   value. `Isolate` records where the old epoch ends on each shard, revokes all
+   and write it down outside the database. Repeat a failed or interrupted call
+   with the same value, but **never use an epoch for another restore**. A backup
+   from before the first use does not know it, so urdr accepts it again, and two
+   events can then get one ID. Nothing in the database can detect this.
+   `Isolate` records where the old epoch ends on each shard, revokes all
    grants and pauses all subscribers. From then on every process that opened
    the database before fails with `FailedPrecondition`, and no App can open it.
 4. **Inspect** it. The report has the number of events, the subscribers, the
@@ -548,24 +552,31 @@ that lost the last commits.
    progress. `Resume` refuses a database with problems. Repair it, or restore
    another backup and start again with a new epoch.
 5. **Answer the questions** of the report from records outside the database.
-   urdr cannot answer them and does not keep such records.
+   urdr cannot answer them and does not keep such records. It stores the answers
+   that `Resume` gets, but it does not check that they are true.
 
    | Question | What to find out |
    | --- | --- |
-   | `deletions` | Which streams were deleted after the backup? They are back. List them, and delete them again as soon as the database is open. |
+   | `deletions` | Which streams were deleted after the backup? They are back. See below. |
    | `decisions` | Which skips, pauses, handler versions and other decisions of operators were made after the backup? |
    | `sends` | What was sent to other systems after the backup, also for events that are gone? Ask the receivers. A missing step in the database does not prove that nothing was sent. |
    | `schedules` | Which scheduled commands were added, ran or were canceled after the backup? |
    | `read-models` | Were the read models and other databases restored to the same time? Rebuild the others. A read model that saw removed events must not be reused. |
 
+   A stream that was deleted after the backup can be read as soon as the
+   database is open. urdr has **no way yet to delete it while the database is
+   isolated**, so do not open the database to delete it afterwards. Leave it
+   isolated and restore a backup from after the deletion, or wait until the
+   deletions can be repeated in isolation.
 6. **Resume** with the operator's name, the digest of the report and an answer
    to each question. The database keeps the approval. `Resume` inspects again
    and refuses when the storage changed since the report. If you cannot answer
    a question, leave the database isolated.
 7. **Start the Apps** with new database credentials. Commands work again. Every
-   subscriber stays paused. Resume them one by one, each after you compared its
-   receipts and external effects with the log. First the ones that only write
-   read models, then the ones that send.
+   subscriber stays paused, also one whose name the backup does not have.
+   Resume them one by one, each after you compared its receipts and external
+   effects with the log. First the ones that only write read models, then the
+   ones that send.
 
 ```go
 storage, err := postgres.OpenRecovery(ctx, url) // Or foundationdb.OpenRecovery.
@@ -594,6 +605,19 @@ What the new epoch does to things from before it:
 | Command outcomes | Kept. A command sent again gets its first result and its old token. |
 | Scheduled commands and timers | Held. They never run, and the console shows them as held. Cancel them, and schedule what is still due under another ID. The ID of a held one is refused until it is canceled. |
 | Subscribers | Paused, at the checkpoint of the backup. |
+| Names that the backup does not have | Paused when they are first registered. |
+
+A subscriber that the backup does not know can still have sent something, and
+urdr cannot tell it from one that is really new. In a database that was ever
+restored, every subscriber therefore waits for its own resume:
+
+| Case | After the restore |
+| --- | --- |
+| A new name, a renamed subscriber, or a copy with `FromReactor` | Paused, also when the source of the copy runs. Resume it by its own name, before or after its first start. |
+| A resumed subscriber whose process restarts or whose lanes were cleared | Goes on. The resume is kept apart from the lanes. |
+| Another restore | Paused again, with every name that has a checkpoint or was ever paused or resumed. |
+
+A database that was never restored starts new subscribers at once, as before.
 
 `urdr.BeforeRestore(err)` recognizes these refusals. A subscriber in another
 application must decide where to start again. It keeps events that the restore
@@ -604,13 +628,27 @@ A command whose outcome was lost runs again when a client repeats it. Before you
 start the Apps, find the commands sent after the backup in records that the
 restore did not change.
 
-A process with an old connection or remote client cannot write after `Isolate`,
-even if step 1 missed it. Its `Check` and `/readyz` fail. Restart it.
+A process with an old connection or remote client can neither write nor read
+after `Isolate`, even if step 1 missed it. Each call checks the epoch in the
+transaction or statement that does the work, so a query fails also when it finds
+no new event for a state in memory. The one exception is a poll for due timers on
+FoundationDB, which can answer "none" from memory for a few seconds. `Check` and
+`/readyz` fail. Restart the process.
+
+A client of `cluster.Handler` names its epoch in the header `Urdr-Cell-Epoch`.
+The server refuses a request without it with `FailedPrecondition`, because it
+cannot tell when that client connected. Only `DescribeCell`, which tells the
+epoch, and probes of `/readyz` work without it. A proxy must pass it on.
 
 ### Checking a restored database
 
 `Inspect` compares the events, shard counters, stream heads, outcomes, deletion
-marks and checkpoints with each other. It cannot find what the backup itself
+marks and checkpoints with each other. An outcome whose events are gone is damage
+unless the stream has a deletion mark. It also reports data on shards that the
+database does not have and, on FoundationDB, a start record or contract that does
+not fit the lanes of its subscriber. On FoundationDB an outcome of two streams
+names the second one only by a digest, so only the first is checked. `Inspect`
+cannot find what the backup itself
 does not have. After `Resume`, check reactor lag in the console or with
 `urdr status`, and resend a command ID known to be in the backup. It must return
 its recorded result without a new event.
@@ -875,7 +913,7 @@ any backup, or use a new subscriber name.
 
 ### Recovering a damaged subscriber start record
 
-If registration or a pause returns `DataLoss` naming the start record,
+If registration, a pause or `Inspect` reports `DataLoss` naming the start record,
 check `(domain bytes, 0, "started", subscriber)`. A lane audit and
 `App.Status` can both look healthy while this record is unreadable. Workers
 with intact lanes may still deliver events.
@@ -931,9 +969,15 @@ such a domain with `FailedPrecondition`, and `Inspect` reports it as a
 where that is acceptable. The cluster recovers right after it, so the next
 `Inspect` can return `Unavailable`. Call it again.
 
+`Isolate` takes several transactions. If it stops between them, `Inspect` and
+`Open` refuse the domain. `Inspect` then names the epoch to repeat `Isolate` with.
+A call that was only slow does nothing once another one has finished.
+
 `Isolate` ends the audit of the old epoch, a halt included, together with its
 `audit_cut` marks. `Inspect` reads the whole log again, also below them. A
-halted or damaged lane is a `progress` problem.
+halted or damaged lane is a `progress` problem. So is a damaged
+[start record](#recovering-a-damaged-subscriber-start-record); the subscriber is
+paused all the same.
 [Repair it](#recovering-from-an-isolated-subscriber-lane-halt) by hand, but
 start its processes only after `Resume`. The first delivery in the new epoch
 waits for one more audit.

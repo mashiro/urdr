@@ -366,12 +366,17 @@ them using replay and receipts.
 
 Restoring an event database is a separate operation with the
 [`recovery`](../recovery/recovery.go) package. It fences every process from
-before the restore, starts a new epoch, revokes grants, tokens and cursors, and
-holds the scheduled commands. Kept events keep their positions. The database
+before the restore, reads included, starts a new epoch, revokes grants, tokens
+and cursors, and holds the scheduled commands. Kept events keep their positions. The database
 opens only after an inspection without problems and an operator's answers about
-what the backup cannot show. All subscribers then stay paused until an operator
-resumes them. urdr does not keep a record outside the database, and it does not
-detect that a database was restored before the operator says so. See
+what the backup cannot show. No subscriber gets an event or sends anything until
+an operator resumes it by name. This holds for every later registration too,
+whether the name is in the backup, new, renamed or a copy.
+
+urdr does not keep a record outside the database. It therefore does not detect
+that a database was restored before the operator says so, that an epoch was used
+for another restore, or that an answer is wrong. It cannot delete streams in an
+isolated database yet, so one that lacks deletions must stay isolated. See
 [OPERATIONS.md](OPERATIONS.md#restoring-an-earlier-state).
 
 ## Not in scope
@@ -408,8 +413,9 @@ An expired grant allows redelivery. An application can expose either Cell
 with `cluster.Handler` and connect to it with `urdr.Connect`. Closing a Cell
 releases the resources it owns.
 Clients fetch the source identity, epochs, position format and shard
-count at connection time. They name the epoch in every call, and a server that
-opened the database after a restore refuses the older clients. They can compare positions within a shard and
+count at connection time. They name the epoch in every call. A server that
+opened the database after a restore refuses the older clients, and every server
+refuses a call without an epoch. They can compare positions within a shard and
 identify the shard of an event without contacting the server.
 The App can reuse an immutable prefix of the stream. A current read always
 contacts the owner to discover the head and fetch missing events.

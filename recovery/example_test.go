@@ -34,7 +34,7 @@ func Example() {
 	approval := recovery.Approval{
 		Epoch: epoch, Digest: report.Digest(), Operator: "alice",
 		Evidence: map[recovery.Question]string{
-			recovery.Deletions:  "ticket 12: deleted the two accounts again",
+			recovery.Deletions:  "ticket 12: no account was deleted after the backup",
 			recovery.Decisions:  "ticket 12: no skip or pause after the backup",
 			recovery.Sends:      "ticket 13: compared the payment provider's log",
 			recovery.Schedules:  "ticket 13: scheduled three reminders under new IDs",

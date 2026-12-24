@@ -228,7 +228,10 @@ passing them to handlers. Repeat an interrupted deletion to finish it.
 
 Open atomically binds layout 24, a durable source ID and 1–256 shards to the
 domain. It also stores the domain's epochs and the key that signs [command
-tokens](API.md#command-tokens). Every write reads the current epoch and
+tokens](API.md#command-tokens). Every query and every write reads the current
+epoch, beside its other reads and at the same read version. That is one key of the
+domain, `("audit", domain, source)`, so its storage servers see every
+transaction of all shards. A write also
 conflicts with a [restore](OPERATIONS.md#restoring-a-foundationdb-domain) that
 starts another one, also when it reuses an earlier read version. Changing the source or shard count fails on
 reopen. Adding a stream type with `urdr.NewStream` leaves the binding

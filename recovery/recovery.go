@@ -10,7 +10,8 @@
 //     Restore the backup.
 //  2. Isolate ends the epoch of the backup and names a new one. It fences every
 //     Cell that was opened before, revokes the grants and pauses the
-//     subscribers. No Cell opens until Resume.
+//     subscribers. No Cell opens until Resume, and a subscriber that the backup
+//     does not have starts paused too.
 //  3. Inspect checks the storage. It also lists the questions that the storage
 //     cannot answer, such as which events were sent to other systems.
 //  4. Resume opens the storage, with an answer to each of those questions. The
@@ -51,7 +52,9 @@ type Storage interface {
 
 // NewEpoch returns a name for the history after a restore. Write it down
 // outside the restored storage before Isolate, to repeat the call with the same
-// value. Give the application's own databases the same epoch.
+// value. Never use it for another restore: a backup does not know the epochs that
+// came after it, so Isolate cannot refuse one. Give the application's own
+// databases the same epoch.
 func NewEpoch() string { return store.NewEpoch() }
 
 // Report is what Inspect found.
@@ -61,7 +64,8 @@ type Report struct {
 	Epoch, Previous string
 	// Events counts the positions that the log kept, deleted events included.
 	Events uint64
-	// Subscribers are all paused.
+	// Subscribers are all paused. They are the names that have progress in the
+	// storage or were ever paused or resumed there.
 	Subscribers []string
 	// Schedules counts the scheduled commands of earlier epochs. They never
 	// run. Cancel them, or schedule them again under other IDs.
@@ -79,7 +83,8 @@ type Problem struct{ Check, Detail string }
 type Question string
 
 const (
-	// Deletions: every stream deleted after the backup is deleted again.
+	// Deletions: no stream was deleted after the backup. One that was can be read
+	// again as soon as the storage is open, and nothing here can delete it before.
 	Deletions Question = "deletions"
 	// Decisions: the skips, pauses and other operator decisions made after the
 	// backup are made again, or are no longer needed.
@@ -115,7 +120,8 @@ type Approval struct {
 	// Operator says who decided.
 	Operator string
 	// Evidence answers each question of the report, for example with the
-	// address of the reconciliation record. The storage keeps the answers.
+	// address of the reconciliation record. The storage keeps the answers, and
+	// nothing checks them.
 	Evidence map[Question]string
 }
 

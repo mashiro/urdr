@@ -1749,7 +1749,8 @@ caller's HTTP client open.
 After a restore from a backup, `postgres.OpenRecovery` and
 `foundationdb.OpenRecovery` open the database for the
 [`recovery`](OPERATIONS.md#restoring-an-earlier-state) package. The Cell stays
-closed until `Resume`.
+closed until `Resume`. From then on every subscriber starts paused until
+`Resume` is called on it, also one with a new name.
 
 Both stores accept `WithOutcomeRetention` to set command outcome retention, and
 `WithTokenLifetime` for the query period of command tokens.
