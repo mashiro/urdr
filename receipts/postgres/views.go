@@ -3,6 +3,7 @@ package postgres
 import (
 	"context"
 	_ "embed"
+	"errors"
 	"fmt"
 
 	"connectrpc.com/connect/v2"
@@ -63,23 +64,50 @@ func (s *Views) Snapshot(ctx context.Context, fn func(pgx.Tx) error) error {
 	return err
 }
 
+// Advance sets the source's epoch if the database has none or one of past, and
+// returns the one it has then. A new epoch waits for the updates that run.
+func (s *Views) Advance(ctx context.Context, tx pgx.Tx, source, epoch string, past []string) (stored string, err error) {
+	if _, err := tx.Exec(ctx, `INSERT INTO urdr_view_sources (source, epoch) VALUES ($1, $2) ON CONFLICT (source) DO NOTHING`, source, epoch); err != nil {
+		return "", err
+	}
+	if _, err := tx.Exec(ctx, `UPDATE urdr_view_sources SET epoch = $2 WHERE source = $1 AND epoch = ANY($3)`, source, epoch, past); err != nil {
+		return "", err
+	}
+	err = tx.QueryRow(ctx, `SELECT epoch FROM urdr_view_sources WHERE source = $1`, source).Scan(&stored)
+	return stored, err
+}
+
+// SetEpoch closes the Views of a source to every process that opened the Cell
+// in another epoch. Call it with the epoch of the restore, in each database of
+// the application, before a process writes there again. It waits for the updates
+// that run. Only the operator can choose between two copies of a Cell, so it
+// asks nobody whether the epoch comes after the stored one.
+func (s *Views) SetEpoch(ctx context.Context, source, epoch string) error {
+	if source == "" || epoch == "" {
+		return errors.New("postgres: SetEpoch needs a source and an epoch")
+	}
+	_, err := s.pool.Exec(ctx, `INSERT INTO urdr_view_sources (source, epoch) VALUES ($1, $2)
+		ON CONFLICT (source) DO UPDATE SET epoch = excluded.epoch`, source, epoch)
+	return err
+}
+
 // Register stores g, or returns the generation that has its name.
 func (s *Views) Register(ctx context.Context, tx pgx.Tx, g urdr.ViewGeneration) (urdr.ViewGeneration, error) {
-	if _, err := tx.Exec(ctx, `INSERT INTO urdr_view_generations (view, generation, id, source, contract)
-		VALUES ($1, $2, $3, $4, $5) ON CONFLICT (view, generation) DO NOTHING`,
-		g.View, g.Name, g.ID, g.Source, g.Contract); err != nil {
+	if _, err := tx.Exec(ctx, `INSERT INTO urdr_view_generations (view, generation, id, source, epoch, contract)
+		VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (view, generation) DO NOTHING`,
+		g.View, g.Name, g.ID, g.Source, g.Epoch, g.Contract); err != nil {
 		return urdr.ViewGeneration{}, err
 	}
 	stored := urdr.ViewGeneration{View: g.View, Name: g.Name}
-	err := tx.QueryRow(ctx, `SELECT id, source, contract FROM urdr_view_generations WHERE view = $1 AND generation = $2`,
-		g.View, g.Name).Scan(&stored.ID, &stored.Source, &stored.Contract)
+	err := tx.QueryRow(ctx, `SELECT id, source, epoch, contract FROM urdr_view_generations WHERE view = $1 AND generation = $2`,
+		g.View, g.Name).Scan(&stored.ID, &stored.Source, &stored.Epoch, &stored.Contract)
 	return stored, err
 }
 
 // Publish makes g public unless the View has a public generation. The row of the
 // View orders those who publish its first one.
 func (s *Views) Publish(ctx context.Context, tx pgx.Tx, g urdr.ViewGeneration) error {
-	if found, err := tx.Exec(ctx, holdGeneration, g.View, g.Name, g.ID, g.Source, g.Contract); err != nil {
+	if found, err := tx.Exec(ctx, holdGeneration, g.View, g.Name, g.ID, g.Source, g.Epoch, g.Contract); err != nil {
 		return err
 	} else if found.RowsAffected() == 0 {
 		return errNotHeld(g)
@@ -88,21 +116,22 @@ func (s *Views) Publish(ctx context.Context, tx pgx.Tx, g urdr.ViewGeneration) e
 	return err
 }
 
-// holdGeneration finds a generation only as it was registered, and keeps it
-// from changing until the transaction ends.
-const holdGeneration = `SELECT FROM urdr_view_generations
-	WHERE view = $1 AND generation = $2 AND id = $3 AND source = $4 AND contract = $5 FOR SHARE`
+// holdGeneration finds a generation only as it was registered and in the epoch
+// of its source. It keeps both from changing until the transaction ends.
+const holdGeneration = `SELECT FROM urdr_view_generations g JOIN urdr_view_sources s USING (source, epoch)
+	WHERE g.view = $1 AND g.generation = $2 AND g.id = $3 AND source = $4 AND epoch = $5 AND g.contract = $6 FOR SHARE`
 
 func errNotHeld(g urdr.ViewGeneration) error {
-	return fmt.Errorf("postgres: this database does not hold generation %q of View %q as this process registered it: restart the process", g.Name, g.View)
+	return fmt.Errorf("postgres: this database does not hold generation %q of View %q in the epoch and as this process registered it: restart the process", g.Name, g.View)
 }
 
 // Claim records the positions and returns the new ones. It waits for another
 // transaction that has claimed one of them and has not ended. A shared lock on
-// the generation's row keeps it from changing until tx ends.
+// the rows of the generation and its source keeps them from changing until tx
+// ends.
 func (s *Views) Claim(ctx context.Context, tx pgx.Tx, g urdr.ViewGeneration, positions []string) ([]string, error) {
 	var b pgx.Batch
-	b.Queue(holdGeneration, g.View, g.Name, g.ID, g.Source, g.Contract)
+	b.Queue(holdGeneration, g.View, g.Name, g.ID, g.Source, g.Epoch, g.Contract)
 	b.Queue(`INSERT INTO urdr_view_results (view, generation_id, position, result)
 		SELECT $1, $2, unnest($3::text[]), $4 ON CONFLICT DO NOTHING RETURNING position`,
 		g.View, g.ID, positions, resultNames[urdr.ViewApplied])
@@ -125,28 +154,29 @@ func (s *Views) Claim(ctx context.Context, tx pgx.Tx, g urdr.ViewGeneration, pos
 	return fresh, err
 }
 
-// Evidence reads the View's public generation, the generation of that name and
-// the results of the positions.
-func (s *Views) Evidence(ctx context.Context, tx pgx.Tx, view, name string, positions []string) (urdr.ViewEvidence, error) {
+// Evidence reads the epoch of own's source, the View's public generation, the
+// generation of own's name and the results of the positions.
+func (s *Views) Evidence(ctx context.Context, tx pgx.Tx, own urdr.ViewGeneration, positions []string) (urdr.ViewEvidence, error) {
 	e := urdr.ViewEvidence{Results: map[string]urdr.ViewResult{}}
-	var id, source, contract *string
+	var id, source, epoch, contract *string
 	err := tx.QueryRow(ctx, `SELECT coalesce((SELECT p.generation FROM urdr_views v
 			JOIN urdr_view_generations p ON p.view = v.view AND p.id = v.public_id WHERE v.view = $1), ''),
-			g.id, g.source, g.contract
+			coalesce((SELECT s.epoch FROM urdr_view_sources s WHERE s.source = $3), ''),
+			g.id, g.source, g.epoch, g.contract
 		FROM (VALUES (1)) one LEFT JOIN urdr_view_generations g ON g.view = $1 AND g.generation = $2`,
-		view, name).Scan(&e.Public, &id, &source, &contract)
+		own.View, own.Name, own.Source).Scan(&e.Public, &e.Epoch, &id, &source, &epoch, &contract)
 	if err != nil {
 		return urdr.ViewEvidence{}, err
 	}
 	if id == nil {
 		return e, nil
 	}
-	e.Generation = urdr.ViewGeneration{View: view, Name: name, ID: *id, Source: *source, Contract: *contract}
+	e.Generation = urdr.ViewGeneration{View: own.View, Name: own.Name, ID: *id, Source: *source, Epoch: *epoch, Contract: *contract}
 	if len(positions) == 0 {
 		return e, nil
 	}
 	rows, err := tx.Query(ctx, `SELECT position, result FROM urdr_view_results
-		WHERE view = $1 AND generation_id = $2 AND position = ANY($3)`, view, *id, positions)
+		WHERE view = $1 AND generation_id = $2 AND position = ANY($3)`, own.View, *id, positions)
 	if err != nil {
 		return urdr.ViewEvidence{}, err
 	}

@@ -215,6 +215,10 @@ message PassedEventResponse {
 }
 message CaptureReplayRequest {
   string stream_type = 1;
+  // Where a reader goes on from: at most one position for each shard. The Cell
+  // refuses the whole request with INVALID_ARGUMENT if it could not have issued
+  // one of them. Only its storage can tell. It need not look for the events.
+  repeated string resume_positions = 2;
 }
 message ReplayCut {
   string source = 1;
@@ -232,8 +236,13 @@ message ReadReplayRequest {
   string end_position = 5;
   uint32 limit = 6;
 }
+// ReadReplayResponse has events in the order of the shard, after the position
+// that the request goes on from and not beyond its end. A client fails if they
+// are out of place, or if next_position is not a step ahead.
 message ReadReplayResponse {
   repeated ClusterRecord records = 1;
+  // Where the next page goes on from. It can be past the last record, and is
+  // the end position of the request when done.
   string next_position = 2;
   bool done = 3;
 }
@@ -447,6 +456,8 @@ message ReadLatestRequest {
   uint32 limit = 2;
   // When set, read a forward page on one shard through a captured cut.
   ReadReplayRequest page = 3;
+  // As in CaptureReplayRequest.
+  repeated string resume_positions = 4;
 }
 
 message ReadLatestResponse {

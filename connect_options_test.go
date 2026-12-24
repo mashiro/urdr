@@ -153,3 +153,30 @@ func TestAppReportsHaltedSubscriber(t *testing.T) {
 		t.Fatalf("lost subscriber halt: %+v, %v", got, err)
 	}
 }
+
+type wideCell struct {
+	urdr.Cell
+	shards uint32
+}
+
+func (c wideCell) PositionInfo() *v.PositionInfo {
+	return v.PositionInfo_builder{Source: "wide", Epoch: "first", Shards: c.shards}.Build()
+}
+
+// The timers of an application have a counter for each shard, and its lists
+// visit each, so a server cannot name just any number.
+func TestConnectRefusesMoreShardsThanALogCanHave(t *testing.T) {
+	t.Parallel()
+	for shards, want := range map[uint32]connect.Code{store.MaxShards: 0, store.MaxShards + 1: connect.CodeDataLoss, 1 << 27: connect.CodeDataLoss} {
+		srv := httptest.NewServer(cluster.Handler(wideCell{urdrtest.NewCluster(), shards}))
+		defer srv.Close()
+		remote, err := urdr.Connect(t.Context(), srv.URL, nil)
+		if want == 0 {
+			if err != nil || remote.Shards() != int(shards) {
+				t.Errorf("a Cell with %d shards: %v", shards, err)
+			}
+		} else if connect.CodeOf(err) != want {
+			t.Errorf("a Cell with %d shards: %v, want %v", shards, err, want)
+		}
+	}
+}

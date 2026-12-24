@@ -1104,17 +1104,32 @@ subscriber grants and inspection. The operational methods use the generated
   by byte in the order of its events. There is no global event order. An
   adapter chooses its keys and its number of shards. Keys can have gaps and
   different lengths, and no code outside the adapter depends on them.
+- Every log has at most `store.MaxShards` (1024) shards, because workers and
+  operator lists visit each shard and a cursor can hold a position for each. A
+  source has at most `store.MaxSource` (512) bytes, an epoch at most
+  `store.MaxEpoch` (13) and a key at most `store.MaxKey` (255). The longest position then has about 1,000 characters
+  and the longest cursor about 360,000. A position becomes part of other keys,
+  whose length a database limits. A receipt is one position. The state key of a
+  step holds one between the names of the reactor and the step, where a `/` or
+  `%` takes three bytes and another character up to four. The names can
+  therefore need more room than the position. A client refuses a Cell or a
+  position beyond these limits. An adapter can have lower ones.
 - An adapter converts its keys and checks their size and range itself. It
   refuses a position with a key that it could not have issued with
   `InvalidArgument`, wherever a request uses one. It must accept
-  a `caused_by` of any other storage.
+  a `caused_by` of any other storage. `CaptureReplay` and `ReadLatest` check
+  every position in `resume_positions` before they read the log.
 - A decision checks each stream's expected version and deletion marker,
   commits events, unique changes and snapshots together, and saves the
   resulting versions and token or the structured rejection. A repeated ID
   recovers that outcome. The first stream owns the ID for a pair.
 - History, inspection, replay and delivery pages can end early at a
   byte limit. Follow the continuation position or version even when
-  fewer events arrive than requested.
+  fewer events arrive than requested. The last replay page continues at the
+  requested end. `Stream.Replay`, subscriptions and watches stop with
+  `DataLoss` before they use a page that repeats or reorders events, passes
+  the end, names another shard or does not advance. They cannot see that a
+  page leaves out an event, because keys have gaps.
 - A lookup miss may include a history page after the cached prefix.
   A snapshot is usable only with the requested state version. Reading a
   replayed result pins the fold to the original versions.
@@ -1758,8 +1773,8 @@ caller's HTTP client open.
   after opening leaves the pool open. Closing waits for connections in use.
   `postgres.NewCell(ctx, pool, opts...)` takes ownership of an
   existing pool on success. Both bind the shard count and reject
-  former cluster members, legacy outcomes and
-  incompatible reactor state. No data conversion runs on startup.
+  a former cluster member and a database of another schema version. No data
+  conversion runs on startup.
 - `store/foundationdb.OpenDomain(clusterFile, domain, source, shards, opts...)`
   binds a domain synchronously. It accepts `WithOutcomeRetention`,
   `WithTokenLifetime` and `WithMaxGrantAge`. `foundationdb.Open(ctx, url)` takes the cluster
@@ -1810,7 +1825,12 @@ only events committed afterwards have it. Treat positions as opaque, including
 failure positions. Compare them with `Cell.ComparePositions`, which orders two
 events of one shard. Never order epochs. Positions and cursors have a checksum,
 so a value that was cut or changed by accident is refused. The checksum is no
-signature, and a position gives no right to read an event.
+signature, and a position gives no right to read an event. A subscription
+therefore lets the Cell check every position in its cursor before it sends an
+event, including those of shards that it leaves out. This takes no extra call.
+It refuses a key that the storage could not have issued and an event that a
+restore removed, but does not look for each event, which may have been deleted
+since.
 
 Command tokens and subscription cursors also hold the source and an epoch.
 `Await` and subscriptions reject what another database issued with
@@ -1880,6 +1900,16 @@ database is lost, replaced or belongs to another Cell, the View refuses to start
 instead of going on in empty tables. See
 [operating tracked Views](OPERATIONS.md#operating-tracked-views).
 
+**A restore of the Cell ends every generation.** The tables can hold events that
+the Cell no longer has, and evidence cannot tell. A generation therefore belongs
+to the epoch in which it was registered. After the Cell was
+[restored](OPERATIONS.md#restoring-an-earlier-state), queries, `Applied`,
+`Migrate` and the worker of an old generation fail with an error that
+`urdr.BeforeRestore` recognizes, in old processes and in new ones. Register the
+View under a new name with new tables.
+[Restoring the Cell under tracked Views](OPERATIONS.md#restoring-the-cell-under-tracked-views)
+has the steps.
+
 **Asking for the evidence.** Mark the token in the query's request with
 `applied`, and pass the generated constructor the View and a function that reads
 it:
@@ -1900,7 +1930,9 @@ listOrders := shopv1.NewOrderServiceListOrdersQuery(list,
 
 The query looks which generation is public and asks the Cell about that one alone.
 It waits until the evidence is there. It then checks the evidence and the
-public generation and calls the function, all in one snapshot. It holds no
+public generation and calls the function, all in one snapshot. Before it answers
+it asks the Cell once more, because the token can expire and the Cell can be
+restored while the function reads. `Applied` does the same. The query holds no
 transaction while it waits. The function's result includes the command's
 updates, and later ones too: a row that the command inserted can be gone after a
 cancellation. When the state of a row matters, check it in the same function.
@@ -1923,11 +1955,16 @@ error for every status that waiting cannot change, and
 
 A token that is not valid is `InvalidArgument`. An application's database that
 cannot be read is `Unavailable`, because no answer is not a loss. That includes a
-connection that breaks while the function reads, also inside `Paginate`. A
+connection that breaks while the function reads, also inside `Paginate`. A token
+past its query period and one from before a restore keep
+[their own reasons](#command-tokens), also when the wait has begun. That the
+token expired says nothing about the evidence, which stays. A
 Connect error that the function itself returns keeps its code. Every one of
 the command's events counts, on both streams, and not just the last. An empty
 token asks for no evidence. The query then reads the public generation at once,
-which must still be registered in the application's database.
+which must still be registered in the application's database. It still asks the
+Cell once whether it was restored, and returns `Unavailable` while the Cell is
+away. With a token it waits for the Cell until `ctx` ends.
 Send none when a command's result says that it changed nothing the list shows.
 
 `list.Await` only waits until the View has passed the events. It is no
@@ -1957,8 +1994,9 @@ marks an update as omitted.
 [source](../receipts/postgres/views.go) of `receipts/postgres` can serve as a
 sample. The interface says what each method guarantees. `Register` stores a
 generation without making it public, and `Publish` follows once the Cell has
-accepted it. A claim must lock the
-generation's record against changes until the transaction ends. A snapshot must
+accepted it. `Advance` keeps the epoch in which the database accepts updates from
+a Cell. `Publish` and `Claim` must fail for a generation of another epoch, and
+lock both records against changes until the transaction ends. A snapshot must
 include every commit that finished before it began, so do not point it at a
 replica that lags behind.
 
@@ -1992,7 +2030,8 @@ until its deadline when the outcome is gone.
 The domain of these reasons is `urdr`. The errors reach a caller of a generated
 query with an `after` token, so a browser can read them too. A cursor from
 before a restore has the reason `CURSOR_RESTORED`, and a process that must open
-the Cell again gets `FailedPrecondition` with `DATABASE_RESTORED`.
+the Cell again gets `FailedPrecondition` with `DATABASE_RESTORED`. A tracked View
+from before a restore gives `FailedPrecondition` with `VIEW_RESTORED`.
 `urdr.BeforeRestore` recognizes them all.
 
 A token is not a position. `Delivery.Position` identifies one event, for

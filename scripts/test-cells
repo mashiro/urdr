@@ -57,6 +57,7 @@ run_suite() {
             TestIsolateWithADamagedName TestIsolateWithALostMarker TestGenerations
             TestReplayNeedsBothStreams TestReadersCheckTheStoredEpoch TestEventLimit
             TestLostCopies TestExpiredGrantsOnFoundationDB
+            TestTrackedViewBranches
             FuzzFoundationDBCell)
     fi
     echo "Testing $1"

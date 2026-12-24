@@ -297,9 +297,10 @@ cannot prove the update for A1.
 
 - The immutable ID of an event is `(source, epoch at recording, shard,
   ordering key)`. Callers receive it as one opaque `Delivery.Position`.
-  Shared code and HTTP clients compare the keys byte by byte. The length of a
-  key, its bytes and the largest number of shards belong to the adapter, which
-  refuses keys it could not have issued. Compare positions only within
+  Shared code and HTTP clients compare the keys byte by byte. One limit for the
+  length of a key and one for the number of shards hold for every store.
+  Within them, both belong to the adapter, which alone knows the bytes of a key
+  and refuses keys it could not have issued. Compare positions only within
   the same shard of the same history. Do not treat the difference between
   positions as a number of events. A restore must be able to start new writes
   at positions greater than the retained end of each shard. A store that cannot

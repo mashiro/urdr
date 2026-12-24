@@ -47,7 +47,6 @@ func TestEventKeyRefusesPositionsItNeverIssued(t *testing.T) {
 		"another source":           store.Position{Source: "other", Epoch: "one", Shard: 3, Key: one}.String(),
 		"another epoch":            store.Position{Source: "s", Epoch: "two", Shard: 3, Key: one}.String(),
 		"a shard it does not have": store.Position{Source: "s", Epoch: "one", Shard: 4, Key: one}.String(),
-		"a shard past the tables'": store.Position{Source: "s", Epoch: "one", Shard: 1<<16 + 3, Key: one}.String(),
 		"a short key":              store.Position{Source: "s", Epoch: "one", Shard: 3, Key: one[1:]}.String(),
 		"a long key":               store.Position{Source: "s", Epoch: "one", Shard: 3, Key: one + "\x00"}.String(),
 		"no key":                   store.Position{Source: "s", Epoch: "one", Shard: 3}.String(),

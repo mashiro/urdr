@@ -161,10 +161,13 @@ func Parse(token string) (Token, error) {
 		}
 		r := Range{Stream: store.StreamRef{Type: d.text(), ID: d.text()}, First: d.number(), Last: d.number()}
 		shard := d.number()
-		if r.First == 0 || r.Last < r.First || r.Last > math.MaxInt64 || shard > math.MaxInt32 {
+		if r.First == 0 || r.Last < r.First || r.Last > math.MaxInt64 || shard >= store.MaxShards {
 			return Token{}, bad
 		}
 		r.Position = store.Position{Source: t.Source, Epoch: t.Epoch, Shard: int(shard), Key: d.text()}.String()
+		if _, err := store.ParsePosition(r.Position); err != nil {
+			return Token{}, bad
+		}
 		t.Ranges = append(t.Ranges, r)
 	}
 	if d.failed {

@@ -9,6 +9,7 @@ import (
 	"connectrpc.com/connect/v2"
 	"github.com/mashiro/urdr/internal/cellatomic"
 	"github.com/mashiro/urdr/internal/scoped"
+	"github.com/mashiro/urdr/store"
 )
 
 const cursorFormat = "w2"
@@ -46,27 +47,28 @@ func (l Log) DecodeCursor(cursor string) (map[int]string, error) {
 		return nil, invalid
 	}
 	size, n := binary.Uvarint(body)
-	if n <= 0 || size == 0 || size > uint64(len(body)-n) {
+	if n <= 0 || size == 0 || size > uint64(min(len(body)-n, store.MaxEpoch)) {
 		return nil, invalid
 	}
 	epoch, body := string(body[n:n+int(size)]), body[n+int(size):]
 	if epoch != l.Epoch() {
 		return nil, cellatomic.CursorRestored()
 	}
-	for len(body) > 0 {
+	for last := -1; len(body) > 0; {
 		shard, n := binary.Uvarint(body)
-		if n <= 0 || shard >= uint64(l.shards) {
+		if n <= 0 || shard >= uint64(l.shards) || int(shard) <= last {
 			return nil, invalid
 		}
+		last = int(shard)
 		body = body[n:]
 		size, n := binary.Uvarint(body)
-		if n <= 0 || size == 0 || size > uint64(len(body)-n) {
+		if n <= 0 || size == 0 || size > uint64(min(len(body)-n, store.MaxKey)) {
 			return nil, invalid
 		}
 		out[int(shard)] = l.At(int(shard), string(body[n:n+int(size)]))
 		body = body[n+int(size):]
 	}
-	// There is one cursor for the same positions, without repeated shards.
+	// There is one text for the same positions.
 	if l.Cursor(out) != cursor {
 		return nil, invalid
 	}

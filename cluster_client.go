@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"maps"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -16,6 +17,7 @@ import (
 	"github.com/mashiro/urdr/internal/cellstate"
 	"github.com/mashiro/urdr/internal/celltail"
 	"github.com/mashiro/urdr/internal/engine"
+	"github.com/mashiro/urdr/internal/logposition"
 	"github.com/mashiro/urdr/store"
 )
 
@@ -723,8 +725,17 @@ func (s *Stream[S, E]) remoteReplayBatch(ctx context.Context, apply func(context
 			return err
 		}
 	}
-	for _, cut := range captured.GetCuts() {
-		after := ""
+	info := s.app.cell.PositionInfo()
+	log, err := logposition.Parse(info)
+	if err != nil {
+		return err
+	}
+	ends, err := celltail.Ends(log, captured.GetCuts())
+	if err != nil {
+		return err
+	}
+	for _, j := range slices.Sorted(maps.Keys(ends)) {
+		after, end := "", ends[j]
 		for {
 			if err := ctx.Err(); err != nil {
 				return err
@@ -733,10 +744,10 @@ func (s *Stream[S, E]) remoteReplayBatch(ctx context.Context, apply func(context
 			for attempt := 1; ; attempt++ {
 				res, err = s.app.cell.ReadReplay(ctx, v1.ReadReplayRequest_builder{
 					StreamType:    s.typ,
-					Source:        cut.GetSource(),
-					Shard:         cut.GetShard(),
+					Source:        info.GetSource(),
+					Shard:         int32(j),
 					AfterPosition: after,
-					EndPosition:   cut.GetEndPosition(),
+					EndPosition:   end,
 					Limit:         engine.BatchSize,
 				}.Build())
 				if err == nil {
@@ -746,8 +757,11 @@ func (s *Stream[S, E]) remoteReplayBatch(ctx context.Context, apply func(context
 					return err
 				}
 			}
-			recs := res.GetRecords()
-			if len(recs) > 0 {
+			next, err := celltail.Next(log, after, end, res)
+			if err != nil {
+				return err
+			}
+			if recs := res.GetRecords(); len(recs) > 0 {
 				batch := make([]Delivery[E], 0, len(recs))
 				for _, rec := range recs {
 					if rec.GetStreamType() != s.typ {
@@ -771,10 +785,6 @@ func (s *Stream[S, E]) remoteReplayBatch(ctx context.Context, apply func(context
 			}
 			if res.GetDone() {
 				break
-			}
-			next := res.GetNextPosition()
-			if next == "" || next == after {
-				return connect.NewError(connect.CodeDataLoss, "replay made no progress")
 			}
 			after = next
 		}

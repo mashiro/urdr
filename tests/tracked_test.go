@@ -120,11 +120,17 @@ type applyFunc = func(context.Context, pgx.Tx, []accountEnvelope) error
 
 // process starts nothing. A nil apply is the ledger's own.
 func process(b *books, cell urdr.Cell, generation string, apply applyFunc, opts ...urdr.ReactorOption) *trackedProcess {
+	return processOn(b, b, cell, "ledger", generation, apply, opts...)
+}
+
+// processOn is process with another View name and with its own access to the
+// evidence in b.
+func processOn(b *books, db urdr.ViewStore[pgx.Tx], cell urdr.Cell, name, generation string, apply applyFunc, opts ...urdr.ReactorOption) *trackedProcess {
 	f := newFixtureFor(nil, func() urdr.Cell { return cell })
 	if apply == nil {
 		apply = applyTo(generation)
 	}
-	view := urdr.NewTrackedView(f.app, "ledger", generation, b, opts...)
+	view := urdr.NewTrackedView(f.app, name, generation, db, opts...)
 	urdr.ProjectBatch(view, f.accounts, apply, movements()...)
 	return &trackedProcess{
 		fixture: f, books: b, view: view,
@@ -920,8 +926,8 @@ func TestTheQueryNeedsARegisteredGeneration(t *testing.T) {
 
 type namedOnly struct{ *books }
 
-func (n *namedOnly) Evidence(ctx context.Context, tx pgx.Tx, view, name string, positions []string) (urdr.ViewEvidence, error) {
-	e, err := n.books.Evidence(ctx, tx, view, name, positions)
+func (n *namedOnly) Evidence(ctx context.Context, tx pgx.Tx, own urdr.ViewGeneration, positions []string) (urdr.ViewEvidence, error) {
+	e, err := n.books.Evidence(ctx, tx, own, positions)
 	e.Public = "v1"
 	return e, err
 }

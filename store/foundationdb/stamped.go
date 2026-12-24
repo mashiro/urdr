@@ -62,10 +62,21 @@ func (g *gateway) place(position string) (int, tuple.Versionstamp, error) {
 }
 
 // committedStamp reports whether key can be the one of an event. All ones stand
-// for a transaction that has not committed.
+// for a transaction that has not committed. No transaction commits at version
+// zero.
 func committedStamp(key string) bool {
-	unset := tuple.IncompleteVersionstamp(0).TransactionVersion
-	return len(key) == stampBytes && key[:len(unset)] != string(unset[:])
+	unset, zero := tuple.IncompleteVersionstamp(0).TransactionVersion, [10]byte{}
+	return len(key) == stampBytes && key[:len(unset)] != string(unset[:]) && key[:len(zero)] != string(zero[:])
+}
+
+// checkResume refuses positions that this log cannot have issued.
+func (g *gateway) checkResume(positions []string) error {
+	for _, p := range positions {
+		if _, _, err := g.place(p); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // stamp returns the stamp of a position on shard j.

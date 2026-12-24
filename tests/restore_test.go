@@ -13,6 +13,7 @@ import (
 	"github.com/mashiro/urdr"
 	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
+	"github.com/mashiro/urdr/internal/logposition"
 	"github.com/mashiro/urdr/internal/testutil/remotetest"
 	"github.com/mashiro/urdr/store"
 	"github.com/mashiro/urdr/subscriber"
@@ -124,7 +125,7 @@ func TestEventIDsSurviveARestore(t *testing.T) {
 		t.Run(over, func(t *testing.T) {
 			t.Parallel()
 			ctx := awaitCtx(t)
-			_, c, restart := openTestCell(t, 4, 0)
+			_, c, restart := openTestCell(t, 4, 0, 0)
 			connected := func(c urdr.Cell) urdr.Cell {
 				if over == "direct" {
 					return c
@@ -257,6 +258,27 @@ func TestEventIDsSurviveARestore(t *testing.T) {
 			}
 			if got := after.replayed(t); !slices.Equal(got, all) {
 				t.Errorf("replayed %q, want %q", got, all)
+			}
+			// A subscription connects again at an event from before the restore.
+			first, cursor, _ := after.followed(t, "", 2)
+			rest, _, _ := after.followed(t, cursor, 2)
+			if got := append(first, rest...); !slices.Equal(got, all) {
+				t.Errorf("two connections got %q, want %q", got, all)
+			}
+			log, err := logposition.Parse(after.cell.PositionInfo())
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Nobody issued these, but their epochs fit the keys.
+			for _, at := range all {
+				p, err := store.ParsePosition(at)
+				if err != nil {
+					t.Fatal(err)
+				}
+				cursor := log.Cursor(map[int]string{p.Shard: log.At(p.Shard, p.Key+"\x00")})
+				if got, _, err := after.followed(t, cursor, 1); connect.CodeOf(err) != connect.CodeInvalidArgument || urdr.BeforeRestore(err) || len(got) != 0 {
+					t.Errorf("an impossible key: %q, %v, want InvalidArgument", got, err)
+				}
 			}
 			wantWatched(t, watch(t, client, urdrv1.WatchEventsRequest_builder{Latest: 4}.Build()), all...)
 		})

@@ -16,15 +16,19 @@ import (
 )
 
 // sparseLog is a log of a store that does not exist. Its keys have gaps and
-// different lengths, and it has more shards than fit in an int16.
+// different lengths, and it has the most shards.
 type sparseLog struct {
 	logposition.Log
 	keys map[int][]string
-	page func(*v.ReadReplayRequest, *v.ReadReplayResponse_builder)
-	cuts func([]*v.ReplayCut)
+	// issued tells the keys of the store from others. A client cannot.
+	issued func(key string) bool
+	// resumed holds the positions of each capture.
+	resumed [][]string
+	page    func(*v.ReadReplayRequest, *v.ReadReplayResponse_builder)
+	cuts    func([]*v.ReplayCut)
 }
 
-const farShard = 40_000
+const farShard = store.MaxShards - 1
 
 func newSparseLog() *sparseLog {
 	return &sparseLog{Log: logposition.New("shop", farShard+1, logposition.Started("first")), keys: map[int][]string{
@@ -37,7 +41,13 @@ func at(shard int, key string) string {
 	return store.Position{Source: "shop", Epoch: "first", Shard: shard, Key: key}.String()
 }
 
-func (l *sparseLog) CaptureReplay(context.Context, *v.CaptureReplayRequest) (*v.CaptureReplayResponse, error) {
+func (l *sparseLog) CaptureReplay(_ context.Context, r *v.CaptureReplayRequest) (*v.CaptureReplayResponse, error) {
+	l.resumed = append(l.resumed, r.GetResumePositions())
+	for _, pos := range r.GetResumePositions() {
+		if p, err := store.ParsePosition(pos); err != nil || l.issued != nil && !l.issued(p.Key) {
+			return nil, connect.NewError(connect.CodeInvalidArgument, "not a position of this store")
+		}
+	}
 	var cuts []*v.ReplayCut
 	for _, j := range []int{3, farShard} {
 		keys := l.keys[j]
@@ -54,7 +64,7 @@ func (l *sparseLog) ReadLatest(ctx context.Context, r *v.ReadLatestRequest) (*v.
 		page, err := l.ReadReplay(ctx, r.GetPage())
 		return v.ReadLatestResponse_builder{Page: page}.Build(), err
 	}
-	out, err := l.CaptureReplay(ctx, nil)
+	out, err := l.CaptureReplay(ctx, v.CaptureReplayRequest_builder{ResumePositions: r.GetResumePositions()}.Build())
 	return v.ReadLatestResponse_builder{Cuts: out.GetCuts()}.Build(), err
 }
 
@@ -149,6 +159,79 @@ func TestTailRefusesACursorOutsideTheLog(t *testing.T) {
 	}
 }
 
+// Without a cursor, a watch starts at the ends of the shards. One that is out
+// of place must not get into the cursor.
+func TestTailRefusesEndsOutOfPlace(t *testing.T) {
+	for name, change := range map[string]func([]*v.ReplayCut){
+		"on another shard": func(cuts []*v.ReplayCut) { cuts[0].SetEndPosition(at(4, "zz")) },
+		"of another source": func(cuts []*v.ReplayCut) {
+			cuts[0].SetEndPosition(store.Position{Source: "store", Epoch: "first", Shard: 3, Key: "zz"}.String())
+		},
+		"of another epoch": func(cuts []*v.ReplayCut) {
+			cuts[0].SetEndPosition(store.Position{Source: "shop", Epoch: "lost", Shard: 3, Key: "zz"}.String())
+		},
+		"cut":            func(cuts []*v.ReplayCut) { cuts[0].SetEndPosition(at(3, "zz")[:12]) },
+		"beyond the log": func(cuts []*v.ReplayCut) { cuts[0].SetShard(farShard + 1) },
+		"twice":          func(cuts []*v.ReplayCut) { cuts[1] = cuts[0] },
+	} {
+		for _, operator := range []bool{false, true} {
+			l := newSparseLog()
+			l.cuts = change
+			tail := celltail.New(l, operator, nil)
+			if _, err := tail.Open(t.Context(), "", 0); connect.CodeOf(err) != connect.CodeDataLoss {
+				t.Errorf("an end %s: %v, want DataLoss", name, err)
+			}
+			if got := tail.Cursor(); got != "" {
+				t.Errorf("an end %s: the cursor is %q", name, got)
+			}
+		}
+	}
+}
+
+// The cursor also holds the shards that a subscription leaves out, and sends
+// them back with every event. The store must see all of them before anything
+// is sent, and in one call.
+func TestTailLetsTheStoreCheckTheWholeCursor(t *testing.T) {
+	for _, operator := range []bool{false, true} {
+		for name, tc := range map[string]struct {
+			key    string
+			shards []uint32
+			want   connect.Code
+		}{
+			"on a shard that is read later":   {"\x00\x00", nil, connect.CodeInvalidArgument},
+			"on a shard that is left out":     {"\x00\x00", []uint32{3}, connect.CodeInvalidArgument},
+			"issued, on a shard left out":     {"\x00", []uint32{3}, 0},
+			"issued, on a shard that is read": {"\x00", nil, 0},
+		} {
+			l := newSparseLog()
+			l.issued = func(key string) bool { return key != "\x00\x00" }
+			resume := []string{at(3, "a"), at(farShard, tc.key)}
+			tail := celltail.New(l, operator, tc.shards)
+			_, err := tail.Open(t.Context(), l.Cursor(map[int]string{3: resume[0], farShard: resume[1]}), 0)
+			if len(l.resumed) != 1 || !slices.Equal(l.resumed[0], resume) {
+				t.Errorf("%s: the store saw %q, want %q once", name, l.resumed, resume)
+			}
+			if tc.want != 0 {
+				if connect.CodeOf(err) != tc.want {
+					t.Errorf("%s: %v, want %v", name, err, tc.want)
+				}
+				continue
+			}
+			if err != nil {
+				t.Errorf("%s: %v", name, err)
+			}
+			var cursor string
+			err = tail.Follow(t.Context(), func(_ store.Record, c string) error {
+				cursor = c
+				return errEnough
+			})
+			if got, _ := l.DecodeCursor(cursor); !errors.Is(err, errEnough) || got[farShard] != resume[1] {
+				t.Errorf("%s: the cursor after an event has %q, %v; want %q", name, got[farShard], err, resume[1])
+			}
+		}
+	}
+}
+
 // A Cell that answers with positions which do not go on from the cursor would
 // otherwise repeat or skip events without a sign.
 func TestTailNoticesPositionsOutOfPlace(t *testing.T) {
@@ -179,6 +262,7 @@ func TestTailNoticesPositionsOutOfPlace(t *testing.T) {
 		"end of another source": cut(store.Position{Source: "store", Epoch: "first", Shard: 3, Key: "zz"}.String()),
 		"next before the page":  page(func(out *v.ReadReplayResponse_builder) { out.NextPosition = at(3, "a") }),
 		"next after the end":    page(func(out *v.ReadReplayResponse_builder) { out.NextPosition = at(3, "zzz") }),
+		"done before the end":   page(func(out *v.ReadReplayResponse_builder) { out.Done = true }),
 		"no next":               page(func(out *v.ReadReplayResponse_builder) { out.Records, out.NextPosition = nil, "" }),
 	} {
 		for _, operator := range []bool{false, true} {

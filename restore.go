@@ -15,6 +15,8 @@ func TokenExpired(err error) bool { return cellatomic.IsTokenExpired(err) }
 //   - A cursor of a subscription. The events after the restore point are gone,
 //     so decide where to start again.
 //   - This process. Every call fails until it opens the Cell again.
+//   - A generation of a tracked View. Its tables can hold events that are gone.
+//     Build the View again under a new name.
 func BeforeRestore(err error) bool {
-	return cellatomic.IsTokenRestored(err) || cellatomic.IsCursorRestored(err) || cellatomic.IsRestored(err)
+	return cellatomic.IsTokenRestored(err) || cellatomic.IsCursorRestored(err) || cellatomic.IsRestored(err) || cellatomic.IsViewRestored(err)
 }

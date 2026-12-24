@@ -38,10 +38,11 @@ type Cell interface {
 //
 // A position is an encoded store.Position. A storage gives the events of a
 // shard keys that increase byte by byte in the order of the log. The keys need
-// not have one length or follow each other without gaps.
+// not have one length or follow each other without gaps. store.MaxKey limits
+// their length.
 type CellSetup interface {
 	Migrate(context.Context) error
-	// Shards returns the number of shards, from 1 to math.MaxInt32.
+	// Shards returns the number of shards, from 1 to store.MaxShards.
 	Shards() int
 	// Epoch names the history of the log since its last restore from a backup.
 	// The position of a new event has it. It has no order.
