@@ -57,8 +57,9 @@ func (g *gateway) place(position string) (int, tuple.Versionstamp, error) {
 		return 0, tuple.Versionstamp{}, invalid()
 	}
 	s := decodeStamp([]byte(at.Key))
-	// All ones stand for a transaction that has not committed.
-	if s.TransactionVersion == tuple.IncompleteVersionstamp(0).TransactionVersion {
+	// All ones stand for a transaction that has not committed. No transaction
+	// commits at version zero.
+	if s.TransactionVersion == tuple.IncompleteVersionstamp(0).TransactionVersion || s.TransactionVersion == [10]byte{} {
 		return 0, tuple.Versionstamp{}, invalid()
 	}
 	return at.Shard, s, nil

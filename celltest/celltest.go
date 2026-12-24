@@ -202,7 +202,7 @@ func checkKeys(t *testing.T, c urdr.Cell) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, key := range []string{at.Key[:len(at.Key)-1], at.Key + "\x00", "key", strings.Repeat("\xff", store.MaxKey)} {
+	for _, key := range []string{at.Key[:len(at.Key)-1], at.Key + "\x00", strings.Repeat("\x00", len(at.Key)), "key", strings.Repeat("\xff", store.MaxKey)} {
 		bad := at
 		bad.Key = key
 		if j, err := c.ShardOf(bad.String()); key != "" && (err != nil || j != at.Shard) {
