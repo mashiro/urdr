@@ -241,8 +241,9 @@ processing ID owned by another group returns `FailedPrecondition`.
 The first start wins even if two different deployments race.
 
 The error names the first differences between the registered contract and
-that of the process: the group kind, revision, order, batch mode, and by
-handler the stream type, event union, cases and processing ID. It contains
+that of the process: the group kind, revision, order, batch mode, place in the
+application's database, and by handler the stream type, event union, cases,
+conversion and processing ID. It contains
 names from the application's code and no event data. Restore the matching
 registration or use a new name.
 
@@ -269,10 +270,59 @@ destination committed before a timeout, reconcile the original key.
 Starting over with a new processing ID creates new effects. Keep the
 destination's deduplication records for as long as retries are possible.
 
+#### Operating tracked Views
+
+A tracked View (`name@generation` in the Cell) depends on two databases.
+
+- **The application's database is away.** The View retries, and its failures
+  show like those of any handler. The other groups of the process go on. `Run`
+  starts them without the View and starts the View once its database answers.
+  `Migrate` fails, because it registers the generation there. Queries that need
+  evidence return `Unavailable`, also with an empty token.
+- **The View is paused, stopped or behind.** Queries with a new token wait until
+  their deadline. Set one in the client. They hold no connection meanwhile.
+- **A process has another contract.** `Migrate` fails, `Run` leaves the View out,
+  and queries of that process return `FailedPrecondition`. Restore the
+  registration or use a new generation. A process that only answers queries is
+  checked too, so deploy the new generation there first or together.
+- **The application's database was lost, emptied or replaced.** Tokens that the
+  View had passed return `DataLoss`. Workers that already run fail instead of
+  writing. A restarted process stores a new ID, which the Cell refuses because
+  its progress belongs to the old one. Do not copy the old ID into the empty
+  tables. Register a new generation, which reads the log from the beginning.
+- **The application's database was restored to an earlier time.** The
+  generation is the same, and the events between the backup and the crash are
+  missing. The Cell does not deliver them again. Tokens of these events return
+  `DataLoss`, but nothing reports the gap by itself. Stop the workers and the
+  queries before the restore, and rebuild in a new generation afterwards.
+  Restoring only some of the tables breaks the evidence.
+- **The Cell was replaced or its source rotated.** The View refuses the old
+  tables, since their evidence is about events of another history. Use a new
+  generation.
+
+An operator cannot skip an event of a tracked View. Fix the handler in a way
+that keeps the contract, or build a new generation without the problem.
+
+urdr cannot make another generation public yet. The first one stays public, and
+a new generation is for building and checking its tables. Until urdr has the
+operation, give the list a new View name when its reads must move, and switch the
+query in a release as for any [rebuilt model](#rebuilding-an-application-owned-read-model).
+Do not change the `urdr_view…` tables by hand while workers or queries run.
+
+The evidence grows by one row per event and generation. To retire a View, stop
+every process that registers it, drop its tables and delete its rows from the
+three `urdr_view…` tables in one transaction. Never reuse the name of a
+generation that was removed. Its progress stays in the Cell under
+`name@generation` and holds back [deletions](#deleting-a-stream-through-a-cell)
+like that of any retired subscriber. Deleting a stream leaves its
+rows and evidence in the application's database. If the rows have to go, append
+an event that removes them and wait for the View before you delete the stream.
+
 #### Adding an event case
 
 A View registered with `Observe` or `ObserveBatch` takes every case of its
-event union. A release with one more case therefore needs a new View name:
+event union, and so does a tracked View without `WithCase`. A release with one
+more case therefore needs a new View name:
 
 1. In the release that adds the case, register the View under a new name
    with a new destination, for example `totals-2`. Keep the default start,
@@ -528,6 +578,7 @@ If you restore to a point in time before recent commits:
 2. **Restart all application processes** to clear cached source IDs and state.
 3. **Subscribers** must deliberately reset to an appropriate checkpoint in the
    new source namespace and tolerate replay. Old-source positions are rejected.
+   Tracked Views need a new generation.
 4. **External effects remain done.** Preserve recorded event `run_id`s and remote
    effect identities. Reconcile effects from commits lost in the restore before
    resuming business processing; rotating source identity does not undo a charge.

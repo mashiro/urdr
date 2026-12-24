@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -762,17 +763,25 @@ func TestAPausedOrStoppedViewWaits(t *testing.T) {
 		t.Fatal(err)
 	}
 	token := p.put(t, "1", 5)
+	// More queries wait than the pool has connections. Reads still get one.
 	waits := func() {
 		t.Helper()
-		ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 		defer cancel()
-		_, err := p.list(ctx, "1", token)
-		wantCode(t, err, connect.CodeDeadlineExceeded)
-		p.wantStatus(t, token, urdr.AppliedWaiting)
-		p.wantList(t, "1", "", 7)
-		if held := b.pool.Stat().AcquiredConns(); held != 0 {
-			t.Errorf("a waiting query holds %d connections", held)
+		var waiting sync.WaitGroup
+		for range 2 * b.pool.Config().MaxConns {
+			waiting.Go(func() {
+				if _, err := p.list(ctx, "1", token); connect.CodeOf(err) != connect.CodeDeadlineExceeded {
+					t.Error("a query did not wait:", err)
+				}
+			})
 		}
+		for ctx.Err() == nil {
+			p.wantStatus(t, token, urdr.AppliedWaiting)
+			p.wantList(t, "1", "", 7)
+			time.Sleep(20 * time.Millisecond)
+		}
+		waiting.Wait()
 	}
 	waits()
 	stop()

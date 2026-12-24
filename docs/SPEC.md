@@ -205,6 +205,16 @@ it commits. Ordinary calls retain their lookup order.
   `ApplyOnce` filters out events with a receipt. The application supplies
   the transaction and stores the receipts, in any database. `receipts/postgres`
   does both for a read model written through `pgx`.
+- **Tracked Views** (optional): one generation of a View commits its updates
+  together with one record per event, under the View's name, the generation's
+  random ID and the event's position. A record is `applied` or `omitted` and
+  never changes, and an event with one is never applied again. The stream's
+  current event, converted once from the stored bytes, decides whether the View
+  applies it. The contract of a generation is immutable and covers the stream
+  types, cases, conversions, revision and order. The application's database
+  stores it with the Cell's source, and the Cell binds the View's progress to
+  the generation's ID. Either side refuses the other when they do not match. An
+  ordinary View stores none of this.
 - **First-class cross-stream uniqueness (`Unique`)**: declarative claims
   and releases bound to stream events (`Claim`, `Release`, `ReleaseAll`),
   committed with the command's events and outcome. A Cell limits each
@@ -221,7 +231,13 @@ it commits. Ordinary calls retain their lookup order.
 - **Reading a stream**: history (with version cursor and newest-first
   support) and state at any version are read directly from the stream.
 - **Queries** read stream state or call application handlers. Generated
-  queries with `after` can wait on the reactor that feeds the index.
+  queries with `after` can wait on the reactor that feeds the index. Queries
+  with `applied` need evidence from a tracked View for every event of the
+  command that the View applies, on both streams. They check it, check that the
+  generation is public and read, in one snapshot of the application's database.
+  They distinguish an event that waits from one that is out of range, omitted,
+  deleted or without evidence, a command without targets or events, and a
+  database that cannot be read. None of these counts as applied.
 
 ## 6. Reacting to events
 
@@ -233,7 +249,8 @@ it commits. Ordinary calls retain their lookup order.
   A handler returning `Skip` fails the event.
 - **Registration**. The first start of each fixed group atomically binds its
   subscriber name, kind, code revision, batch mode, ordering policy, ordered
-  stream types, event unions, cases and processing IDs. Each Action
+  stream types, event unions, cases and processing IDs, and for a tracked View
+  the ID of its generation and how each stream converts stored events. Each Action
   processing ID belongs to one group in the Cell. Registration checks
   ownership, stores the contract and creates all lanes in the same
   transaction. The stored contract never changes. A mismatch fails
@@ -372,7 +389,8 @@ them using replay and receipts. See [OPERATIONS.md](OPERATIONS.md).
 - Archiving tiers and crypto-shredding.
 - Moving a log between databases (export and import it offline, outside
   urdr).
-- Adapters for an application's own database.
+- Adapters for an application's own database, except for the receipts and the
+  evidence of `receipts/postgres`.
 
 ## Connected storage
 

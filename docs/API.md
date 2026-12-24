@@ -252,7 +252,7 @@ addItemRPC := urdr.Respond(addItem, func(r urdr.Result[Cart]) *cartv1.AddItemRes
 | `Type`, `ID` | The stream type and ID (first stream for `NewCommand2`) |
 | `IDs` | All stream IDs in command order |
 | `Version`, `Versions` | Stream version(s) after the command |
-| `Token` | Opaque token for everything the command wrote; pass to `Await` or `AwaitQuery` |
+| `Token` | Opaque token for everything the command wrote; pass to `Await`, `AwaitQuery`, `Applied` or `AppliedQuery` |
 | `State` | Post-command state `S` (`urdr.Both[A, B]` for `NewCommand2`) |
 
 **Two-stream atomic commands (`NewCommand2` / `NewCommand2With`)**:
@@ -410,7 +410,8 @@ which owns the command ID, so do not reorder the fields.
 
 A query answers from the stream its request marks with `existing`, the only
 rule it takes: any other stream is `NotFound`. A query that marks no stream
-marks the token to wait for instead.
+marks the token to wait for instead, with `after` or `applied`. The two are
+different promises, so a request marks one of them.
 
 Every other field that urdr uses is marked too, whatever its name:
 
@@ -419,6 +420,7 @@ Every other field that urdr uses is marked too, whatever its name:
 | `(urdr.v1.command_id) = true` | `string` in a command's request | Deduplicates retries (`WithCommandID`) |
 | `(urdr.v1.expected_version) = true` | `uint64` in a command's request | Refuses a stale client (`WithExpectedVersion`) |
 | `(urdr.v1.after) = true` | `string` in the request of a query without a stream | Waits for a command's token (`AwaitQuery`) |
+| `(urdr.v1.applied) = true` | `string` in the request of a query without a stream | Waits for the evidence that a tracked View applied a command (`AppliedQuery`) |
 | `(urdr.v1.version) = true` | `uint64` in the response of a command or of a query on a stream | The stream's version (the first stream's, of two) |
 | `(urdr.v1.token) = true` | `string` in a command's response | The [command token](#command-tokens) |
 | `(urdr.v1.stream) = {}` | `string` in a command's response | The stream's ID, such as a new one |
@@ -443,7 +445,8 @@ for a field that means something else.
 - `Respond<Service><RPC>` when the response marks its version and token
 - `<Service>Commands` and `Bind<Service>Commands`
 - `New<Service><RPC>Query` (`urdr.StateQuery` for a query that marks a
-  stream; `urdr.AwaitQuery` taking `urdr.Awaiter` for one that marks `after`)
+  stream; `urdr.AwaitQuery` taking `urdr.Awaiter` for one that marks `after`;
+  `urdr.AppliedQuery` taking a tracked View for one that marks `applied`)
 - `<Service>Queries` and `Bind<Service>Queries`
 - `Serve<Service>` in `<pkg>connect`
 - Event wrapper helpers on `(urdr.v1.events)` unions. With a `stream_type`,
@@ -545,6 +548,9 @@ read the actor with `urdr.ActorFrom(ctx)`.
 - **Application queries**: pass a reactor to
   `urdr.AwaitQuery(reactor, (*Req).GetAfter, handler)`. The handler
   reads the destination after the reactor reaches the supplied token.
+- **Queries that need evidence**: `urdr.AppliedQuery` answers from a
+  [tracked View](#tracked-views) once it has applied the command, and reads in
+  the snapshot that proves it.
 - **Keyset pagination (`Paginate`)**: for custom SQL lists,
   `urdr.Paginate(ctx, token, size, fetch, keyFn, urdr.WithPageSize(def, max))`
   returns `urdr.Page[T]` with `Items` and `Next`.
@@ -1042,6 +1048,8 @@ app := urdr.New(cell,
 | Answering a two-stream RPC from a one-stream command | compiler (`*Command[Both[A, B], C]`) |
 | Using an admin option on `app.Serve` or a serve option on `AdminServer` | compiler (`ServeOption`, `AdminOption`) |
 | Sending or scheduling a command without a `Cause` | compiler (`Cause`) |
+| Serving a query that needs evidence with one that only waits for passage | compiler (`AppliedHandler`) |
+| Writing a tracked View through another kind of database transaction | compiler (`TrackedView[Tx]`) |
 | Missing an event case in a `switch` | `exhaustive` linter |
 
 ## 12. Packages
@@ -1052,14 +1060,14 @@ need them — never in `urdr`, `store` or `publish`.
 
 | Package | Contents |
 | --- | --- |
-| `github.com/mashiro/urdr` | Core CQRS + ES API: `App`, `Stream`, `Command`, `Observe`, `ObserveTo`, `ObserveBatch`, `ApplyOnce`, `Receipts`, `Cell`, `CellSetup`, `CellSubscribers`, `CellInspect`, `CellState`, `CellAtomic`, `Connect`, `Run`, `RunContext`, `Config`, `Server`, `Unique`, `UniqueTx`, `Reactor`, `Relay`, `StateQuery`, `AwaitQuery`, `Awaiter`, `Paginate`, `ServeEvents`, `Expose`, `Authorized`, `AdminServer`, `WithCloser`, `ErrClosed` |
+| `github.com/mashiro/urdr` | Core CQRS + ES API: `App`, `Stream`, `Command`, `Observe`, `ObserveTo`, `ObserveBatch`, `ApplyOnce`, `Receipts`, `NewTrackedView`, `ProjectBatch`, `AppliedQuery`, `ViewStore`, `Cell`, `CellSetup`, `CellSubscribers`, `CellInspect`, `CellState`, `CellAtomic`, `Connect`, `Run`, `RunContext`, `Config`, `Server`, `Unique`, `UniqueTx`, `Reactor`, `Relay`, `StateQuery`, `AwaitQuery`, `Awaiter`, `Paginate`, `ServeEvents`, `Expose`, `Authorized`, `AdminServer`, `WithCloser`, `ErrClosed` |
 | `github.com/mashiro/urdr/store` | Values shared by adapters including `StreamRef`, `Record`, `UniqueOp` and position helpers |
 | `github.com/mashiro/urdr/store/postgres` | PostgreSQL Cell (`pgx/v5`) with `Open`, `Driver`, `NewCell`, `Option`, `WithShards`, `WithOutcomeRetention` |
 | `github.com/mashiro/urdr/store/foundationdb` | FoundationDB cluster client (cgo and native client) with `Open`, `Driver`, `OpenDomain`, `Option` |
 | `github.com/mashiro/urdr/store/postgres/postgrestest` | Isolated per-test PostgreSQL database helper: `Open`, `Pool`, `URL` |
 | `github.com/mashiro/urdr/celltest` | Cell contract suite (`Run`) |
 | `github.com/mashiro/urdr/publish/redis/redistest` | Per-test Redis helper |
-| `github.com/mashiro/urdr/receipts/postgres` | Receipts of `ApplyOnce` for a read model written through `pgx/v5` |
+| `github.com/mashiro/urdr/receipts/postgres` | Receipts of `ApplyOnce` and evidence of tracked Views (`Views`) for a read model written through `pgx/v5` |
 | `github.com/mashiro/urdr/publish` | Broker publisher contract: `Publisher`, `Message`, `Header` |
 | `github.com/mashiro/urdr/publish/kafka` | Kafka `Publisher` (`franz-go`) |
 | `github.com/mashiro/urdr/publish/redis` | Redis Streams `Publisher` (`go-redis/v9`) |
@@ -1075,6 +1083,7 @@ need them — never in `urdr`, `store` or `publish`.
 | `github.com/mashiro/urdr/proto` | Embedded `.proto` files (`urdr/v1` and `buf/validate`) |
 | `github.com/mashiro/urdr/gen/urdr/v1` | Generated Go protobuf and Connect bindings |
 | `github.com/mashiro/urdr/examples/cart` | Shopping-cart example application |
+| `github.com/mashiro/urdr/examples/orders` | Order list in a second database, with a tracked View and a receipt mail |
 | `github.com/mashiro/urdr/examples/starter` | Generated `urdr new` starter application |
 | `github.com/mashiro/urdr/tests` | Integration suite across Cells, PostgreSQL crash tests and benchmarks |
 
@@ -1223,7 +1232,8 @@ retry. `indexer.Await(ctx, result.Token)` and generated queries with an `after`
 field wait for progress. Events that the View filters out count as handled. A
 command from before the View started returns `OutOfRange`. This wait cannot
 verify the contents of the destination. If the handler enqueues work, the wait
-covers enqueueing only.
+covers enqueueing only. A [tracked View](#tracked-views) can prove what it
+applied.
 
 To handle a single event case without writing a `switch`, use `ObserveTo`:
 
@@ -1776,6 +1786,134 @@ coordinates. `store.LocalPosition` validates source identity. Separate read-mode
 databases need their own durable consumed-source checkpoints; local `Await` is not
 a cross-DB barrier.
 
+### Tracked Views
+
+A tracked View records which events it applied, in the same transaction as its
+updates. A query can then prove that a list includes a command before it reads
+the list. An ordinary View stores nothing extra. Use a tracked one when passing
+an event is not proof enough, for example when a customer must see an order that
+was just placed.
+
+```go
+import pgreceipts "github.com/mashiro/urdr/receipts/postgres"
+
+type OrderDB struct {
+    *pgreceipts.Views // the evidence
+    pool *pgxpool.Pool
+}
+
+list := urdr.NewTrackedView(app, "order-list", "v1", db)
+urdr.ProjectBatch(list, orders, updateList)
+
+func updateList(ctx context.Context, tx pgx.Tx, batch []urdr.Envelope[*shopv1.OrderEvent]) error {
+    // write through tx only
+}
+```
+
+The database is the application's own and can be another one than the Cell's.
+Create the tables of `pgreceipts.ViewSchema` in it with your migrations, before
+`Migrate`. The handler gets events that have no evidence yet, in the order of
+their shard. Its updates and the evidence commit together, or neither does. A
+repeated delivery therefore changes nothing, with any batch boundaries. The
+handler can run again after a failure, so it must write through `tx` only. It
+gets an `Envelope` and nothing to send commands with.
+
+Without an option the View applies every case of the union.
+`urdr.WithCase((*shopv1.OrderEvent).GetPlaced)` limits it, and can be repeated.
+The case counts after the stream's upcaster ran. An event whose case this
+release does not know fails instead of being passed over. A View can project
+several stream types, each with one `ProjectBatch`. Events of one grant share a
+transaction and reach the handlers in shard order.
+
+**A generation never changes.** The third argument names it. It fixes the
+stream types, the event cases, whether each stream has an upcaster,
+`WithHandlerVersion` and `WithMaxParked(0)`. A process that registers anything
+else is refused, also one that only answers queries. To change the handler, add
+a generation with tables of its own, which starts empty and reads the log from
+the beginning. urdr cannot see a change inside a Go function, an upcaster
+included, so use a new generation for that too. In the Cell, in metrics and in
+the console the group is named `order-list@v1`.
+
+The first start stores the generation in the application's database under a
+random ID, and binds the View's progress in the Cell to that ID. If the
+database is lost, replaced or belongs to another Cell, the View refuses to start
+instead of going on in empty tables. See
+[operating tracked Views](OPERATIONS.md#operating-tracked-views).
+
+**Asking for the evidence.** Mark the token in the query's request with
+`applied`, and pass the generated constructor the View and a function that reads
+it:
+
+```proto
+message ListOrdersRequest {
+  string email = 1;
+  string after = 2 [(urdr.v1.applied) = true];
+}
+```
+
+```go
+listOrders := shopv1.NewOrderServiceListOrdersQuery(list,
+    func(ctx context.Context, tx pgx.Tx, q *shopv1.ListOrdersRequest) (*shopv1.ListOrdersResponse, error) {
+        // read through tx
+    })
+```
+
+The query waits until the evidence is there. It then checks the evidence and the
+public generation and calls the function, all in one snapshot. It holds no
+transaction while it waits. The function's result includes the command's
+updates, and later ones too: a row that the command inserted can be gone after a
+cancellation. When the state of a row matters, check it in the same function.
+
+`list.Applied(ctx, token)` looks once and returns a status. The query returns an
+error for every status that waiting cannot change, and
+`urdr.AppliedStatusOf(err)` reads the status from it, also in a Connect client.
+
+| Status | Meaning | The query |
+| --- | --- | --- |
+| `AppliedAll` | every event that the View applies has evidence | answers |
+| `AppliedWaiting` | an event is not applied yet | waits until `ctx` ends |
+| `AppliedNoTargets` | the View applies none of the events | `FailedPrecondition` |
+| `AppliedNoWrites` | the command wrote no events | `FailedPrecondition` |
+| `AppliedOutOfRange` | the View started after one of the events | `OutOfRange` |
+| `AppliedOmitted` | the update of an event was ruled out for good | `FailedPrecondition` |
+| `AppliedLost` | the View passed an event, and its evidence is gone | `DataLoss` |
+| `AppliedDeleted` | one of the streams was deleted | `FailedPrecondition` |
+| `AppliedNotPublic` | the generation is not the public one | `FailedPrecondition` |
+
+A token that is not valid is `InvalidArgument`. An application's database that
+cannot be read is `Unavailable`, because no answer is not a loss. Every one of
+the command's events counts, on both streams, and not just the last. An empty
+token asks for no evidence. The query then reads the public generation at once.
+Send none when a command's result says that it changed nothing the list shows.
+
+`list.Await` only waits until the View has passed the events. It is no
+evidence, and `AppliedQuery` never falls back to it.
+
+**Generations and the public one.** The first generation of a View is public
+from the start, and `AppliedQuery` reads only the public one. A later generation
+builds its tables beside it, and `Applied` tells how far it is. A release that
+knows two generations can answer from whichever is public:
+
+```go
+urdr.AppliedQuery(v2, (*shopv1.ListOrdersRequest).GetAfter, readV2,
+    urdr.WithGeneration(v1, readV1))
+```
+
+The query notices a change of the public generation, also while it waits. urdr
+has no operation yet that makes another generation public, removes an old one or
+marks an update as omitted.
+
+**Another database.** Implement `urdr.ViewStore` for its transaction type. The
+[source](../receipts/postgres/views.go) of `receipts/postgres` can serve as a
+sample. The interface says what each method guarantees. A claim must lock the
+generation's record against changes until the transaction ends. A snapshot must
+include every commit that finished before it began, so do not point it at a
+replica that lags behind.
+
+The evidence takes one record per event and generation. Keep it as long as the
+generation's tables. The [orders example](../examples/orders/orders.go) shows a
+complete application with two databases.
+
 ### Command tokens
 
 `Result.Token` names everything that one command wrote. For each stream with
@@ -1810,8 +1948,12 @@ A subscriber that starts with `FromReactor` also gets the unread events of the
 streams that were parked for the other one. Those stay in its range after it
 catches up. An empty string is no token, and `Await` returns nil for it at once.
 
-`Cell.Passed` answers the same question without waiting and gives the reason as
-a status. `Cell.PassedEvent` takes a position and says whether the checkpoint is
+`Applied` and `AppliedQuery` of a [tracked View](#tracked-views) take the same
+tokens and check what the View has applied.
+
+`Cell.Passed` answers the question of `Await` without waiting and gives the
+reason as a status. It also names the versions that the command wrote on each
+stream, which is how a tracked View finds the events without reading the token. `Cell.PassedEvent` takes a position and says whether the checkpoint is
 at or after that event and its stream is not parked before it. It does not
 look at where the subscriber started. urdr uses it for its own progress.
 

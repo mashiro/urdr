@@ -37,6 +37,9 @@ You can also pass a Cell directly to `urdr.New` or connect over HTTP.
   `receipts/postgres` implements them for PostgreSQL. See
   [how to choose](docs/API.md#choosing-how-to-handle-repeats).
   `ReplayBatch` rebuilds from history without moving live progress.
+- **[Tracked Views](docs/API.md#tracked-views)** commit each update together with
+  evidence of it in the application's database. A query can wait for that
+  evidence and read in the snapshot that proves it.
 - **Queries** read stream state or application data. A query can wait
   for the View or reactor to acknowledge a command token.
 - **[Actions](docs/API.md#views-and-actions)** deliver events to named handlers
@@ -123,7 +126,9 @@ urdr.ObserveBatch(totals, carts, index.apply)
 The example restores its index on startup. A separate Action logs a
 notification for each addition. A retry can repeat the log with the same key.
 For a shared durable index, see the [load application](tests/load/server.go).
-It commits receipts and increments together in a separate database.
+It commits receipts and increments together in a separate database. The
+[orders example](examples/orders/orders.go) keeps an order list in a second
+database and proves that it is up to date before reading it.
 
 ## Starting an application
 
@@ -240,7 +245,7 @@ carts. Compare those two modes to measure the cost of waiting. Compare
 - `store/` — storage values and the PostgreSQL and FoundationDB adapters.
 - `celltest/` — shared tests of the `urdr.Cell` contract.
 - `publish/` — broker relay contract (`publish/kafka`, `publish/redis`).
-- `receipts/` — receipts of `ApplyOnce` for read models (`receipts/postgres`).
+- `receipts/` — receipts of `ApplyOnce` and evidence of tracked Views (`receipts/postgres`).
 - `admin/` — embedded and standalone admin server + Svelte web console.
 - `subscriber/` — Go client bookkeeping for `EventService.Subscribe`.
 - `otel/` — OpenTelemetry SDK extension.
@@ -248,4 +253,4 @@ carts. Compare those two modes to measure the cost of waiting. Compare
 - `urdrtest/` — test helpers for handlers, reactions, and end-to-end runs.
 - `cmd/urdr/`, `cmd/protoc-gen-urdr/` — CLI and protobuf code generator.
 - `tests/load/` — standalone k6 server and workloads.
-- `examples/cart/`, `examples/starter/` — example applications.
+- `examples/cart/`, `examples/orders/`, `examples/starter/` — example applications.
