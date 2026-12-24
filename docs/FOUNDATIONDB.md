@@ -201,6 +201,14 @@ by hand adds no conflict. Only clear one that is
 [halted](OPERATIONS.md#recovering-from-an-isolated-subscriber-lane-halt): the
 halt has added it.
 
+A switch of a tracked View stops and limits the grants of some subscribers. It
+cannot do that in their lanes, which it would have to read while deliveries
+write them. The limit is a key per lane, `"lane-limit"`, that counts the events
+of the shard which the lane may get. The switch writes it without a read. Every
+transaction that issues a grant to a View or an Action reads it with conflict
+tracking, so none misses it. Renewals and plain acknowledgements do not read it.
+The key exists only during a switch and after a generation has retired.
+
 Claims that an operation rebuilt are stored under their own namespace name,
 which contains the number of the operation. Activation changes the
 number in the contract, so that all readers and writers move at once.

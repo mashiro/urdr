@@ -234,10 +234,13 @@ message AckRequest {
   // The longest wait between two retries. Zero uses 30 seconds.
   int64 max_backoff_millis = 8;
 }
-// ParkedEvent is an event whose handler failed.
+// ParkedEvent is an event whose handler failed or has to wait.
 message ParkedEvent {
   string position = 1;
   string error = 2;
+  // The handler did not run, because a View has not applied the event yet.
+  // The error says for what it waits. It does not count as a failed attempt.
+  bool waiting = 70;
 }
 message AckResponse {}
 message PassedRequest {
@@ -354,6 +357,9 @@ message DeliveryFailure {
   // another handler version makes it due at once. Nothing is retried
   // during a pause, whatever this says.
   int64 retry_micros = 9;
+  // The event waits for a View, as ParkedEvent.waiting tells. ReadFailure
+  // leaves such an event out.
+  bool waiting = 70;
 }
 
 message ReadFailureRequest {
@@ -449,6 +455,18 @@ message GroupHandler {
   // The rules that convert stored events before the cases are compared. Empty
   // without any. The Cell compares it and does not interpret it.
   string conversion = 50;
+  // The tracked Views that must have applied an event before an Action gets
+  // it, sorted by name.
+  repeated ViewWait waits = 70;
+}
+
+// ViewWait makes an Action wait until a tracked View has applied the event.
+message ViewWait {
+  // The name of the View without a generation. The Action waits for the same
+  // event only, so the View must apply all of the handler's cases.
+  string view = 1;
+  // The generation that applied the event must also be public.
+  bool public = 2;
 }
 
 message StartSubscriberRequest {

@@ -84,15 +84,16 @@ const pullLane = `SELECT count(*)>0,coalesce(max(handler_version),0),
  coalesce(max(contract_id) FILTER (WHERE shard=0),''),(SELECT version FROM urdr_emission WHERE shard=0) FROM urdr_grants WHERE name=$1`
 
 // Lock only the candidate subscriber lane. Appends never wait for a handler
-// and multiple workers can lease distinct shards of the same subscription.
+// and multiple workers can lease distinct shards of the same subscription. A
+// lane with a limit reaches no further, and gets nothing if it is beyond it.
 const claimLane = `
 WITH candidate AS (
- SELECT g.shard, g.checkpoint, g.unstarted, least(s.seq,g.checkpoint+256) AS stop, s.seq AS head, g.epoch, g.failed, g.parked,
+ SELECT g.shard, g.checkpoint, g.unstarted, least(r.seq,g.checkpoint+256) AS stop, r.seq AS head, g.epoch, g.failed, g.parked,
  coalesce(g.parked>0 AND g.retry_at<=clock_timestamp(),false) AS retry,
- g.checkpoint<s.seq AND coalesce(g.blocked_until<=clock_timestamp(),true) AS fresh, g.shard_turn
- FROM urdr_grants g JOIN urdr_shards s USING(shard)
- WHERE g.name=$1 AND NOT g.paused
- AND (g.checkpoint<s.seq AND coalesce(g.blocked_until<=clock_timestamp(),true) OR g.parked>0 AND g.retry_at<=clock_timestamp())
+ g.checkpoint<r.seq AND coalesce(g.blocked_until<=clock_timestamp(),true) AS fresh, g.shard_turn
+ FROM urdr_grants g JOIN urdr_shards s USING(shard) CROSS JOIN LATERAL (SELECT least(s.seq,g.limit_seq) AS seq) r
+ WHERE g.name=$1 AND NOT g.paused AND coalesce(g.checkpoint<=g.limit_seq,true)
+ AND (g.checkpoint<r.seq AND coalesce(g.blocked_until<=clock_timestamp(),true) OR g.parked>0 AND g.retry_at<=clock_timestamp())
  AND (g.grant_id IS NULL OR g.expires_at<=clock_timestamp())
  ORDER BY g.issued_at NULLS FIRST,g.shard
  LIMIT 1 FOR UPDATE OF g SKIP LOCKED
@@ -697,6 +698,9 @@ SELECT max(handler_version) FROM urdr_grants WHERE name=$1`
 				return cellstate.AlreadyOwned(id, name, owner)
 			}
 		}
+		if err := emission.Accept(&emissionTx{emissionStore: c.emission, ctx: ctx, tx: tx}, name, r.GetContract()); err != nil {
+			return err
+		}
 		if len(shards) == 0 {
 			return nil
 		}
@@ -723,7 +727,7 @@ SELECT max(handler_version) FROM urdr_grants WHERE name=$1`
 		}
 		return nil
 	})
-	if code := connect.CodeOf(err); code == connect.CodeFailedPrecondition || code == connect.CodeDataLoss {
+	if code := connect.CodeOf(err); code == connect.CodeFailedPrecondition || code == connect.CodeDataLoss || emission.IsClosed(err) {
 		return nil, err
 	}
 	if err != nil {

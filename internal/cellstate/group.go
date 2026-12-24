@@ -47,6 +47,8 @@ func Registration(r *v.StartSubscriberRequest) (Contract, error) {
 		return invalid("%d handlers exceed the limit of %d", n, maxHandlers)
 	case g.GetGeneration() != "" && (!g.GetView() || !cellatomic.ValidName(g.GetGeneration())):
 		return invalid("only a View has a generation, with a valid name")
+	case g.GetGeneration() != "" && !tracked(name):
+		return invalid("the subscriber of a tracked View is named view@generation")
 	case g.GetBatch() && (!g.GetView() || n != 1 && g.GetGeneration() == ""):
 		return invalid("a batch observer needs a View of its own")
 	}
@@ -60,6 +62,9 @@ func Registration(r *v.StartSubscriberRequest) (Contract, error) {
 		}
 		if c := h.GetConversion(); c != "" && !cellatomic.ValidName(c) {
 			return invalid("handler %d names an invalid conversion", i+1)
+		}
+		if err := checkWaits(g, h); err != "" {
+			return invalid("handler %d %s", i+1, err)
 		}
 		id := h.GetProcessingId()
 		if g.GetView() {
@@ -84,10 +89,42 @@ func Registration(r *v.StartSubscriberRequest) (Contract, error) {
 	return c, nil
 }
 
+func tracked(subscriber string) bool {
+	_, _, ok := TrackedView(subscriber)
+	return ok
+}
+
+// checkWaits returns what is wrong with the Views that a handler waits for.
+func checkWaits(g *v.GroupContract, h *v.GroupHandler) string {
+	last := ""
+	for _, w := range h.GetWaits() {
+		switch {
+		case g.GetView():
+			return "waits for a View, which only an Action can"
+		case !cellatomic.ValidName(w.GetView()) || strings.ContainsAny(w.GetView(), "#@"):
+			return "waits for a View with an invalid name"
+		case w.GetView() <= last:
+			return "repeats a View it waits for, or does not sort them"
+		}
+		last = w.GetView()
+	}
+	return ""
+}
+
+// TrackedView splits the subscriber of a generation of a tracked View into the
+// name of the View and that of the generation. A contract with a generation has
+// a subscriber of this form.
+func TrackedView(subscriber string) (view, generation string, ok bool) {
+	view, generation, ok = strings.Cut(subscriber, "@")
+	return view, generation, ok && view != "" && generation != "" && !strings.Contains(generation, "@")
+}
+
 // newer reports a contract with fields that this release does not know.
 func newer(g *v.GroupContract) bool {
 	return len(g.ProtoReflect().GetUnknown()) > 0 || slices.ContainsFunc(g.GetHandlers(), func(h *v.GroupHandler) bool {
-		return len(h.ProtoReflect().GetUnknown()) > 0
+		return len(h.ProtoReflect().GetUnknown()) > 0 || slices.ContainsFunc(h.GetWaits(), func(w *v.ViewWait) bool {
+			return len(w.ProtoReflect().GetUnknown()) > 0
+		})
 	})
 }
 
@@ -135,6 +172,16 @@ func ContractID(g *v.GroupContract) string {
 		if h.GetConversion() != "" {
 			num(i + 1)
 			text(h.GetConversion())
+		}
+	}
+	for i, h := range g.GetHandlers() {
+		if len(h.GetWaits()) > 0 {
+			num(maxHandlers + i + 1)
+			num(len(h.GetWaits()))
+			for _, w := range h.GetWaits() {
+				text(w.GetView())
+				flag(w.GetPublic())
+			}
 		}
 	}
 	sum := sha256.Sum256(b)
@@ -340,6 +387,7 @@ func differences(old, now *v.GroupContract) []string {
 		diff(what+"event union", a.GetEventUnion(), b.GetEventUnion())
 		diff(what+"processing ID", a.GetProcessingId(), b.GetProcessingId())
 		diff(what+"conversion", a.GetConversion(), b.GetConversion())
+		diff(what+"Views to wait for", waits(a), waits(b))
 		// A union can have many cases. Name only those that differ.
 		if gone, added := without(a.GetCases(), b.GetCases()), without(b.GetCases(), a.GetCases()); len(gone)+len(added) > 0 {
 			out = append(out, fmt.Sprintf("%scases removed %s, added %s", what, brief(fmt.Sprint(gone)), brief(fmt.Sprint(added))))
@@ -350,6 +398,18 @@ func differences(old, now *v.GroupContract) []string {
 	const most = 4
 	if len(out) > most {
 		out = append(out[:most], fmt.Sprintf("and %d more", len(out)-most))
+	}
+	return out
+}
+
+func waits(h *v.GroupHandler) []string {
+	var out []string
+	for _, w := range h.GetWaits() {
+		if w.GetPublic() {
+			out = append(out, w.GetView()+" in public")
+		} else {
+			out = append(out, w.GetView())
+		}
 	}
 	return out
 }

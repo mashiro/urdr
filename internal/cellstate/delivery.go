@@ -39,8 +39,11 @@ type Failure struct {
 	Position, Error  string
 	Since, UpdatedAt time.Time
 	// Failures counts them in a row on this event.
-	Failures int       `json:",omitempty"`
-	RetryAt  time.Time `json:",omitzero"`
+	Failures int `json:",omitempty"`
+	// Waits counts the checks of an event that waits for a View. Its handler
+	// has not run since, so Failures is zero then.
+	Waits   int       `json:",omitempty"`
+	RetryAt time.Time `json:",omitzero"`
 	// Stopped ends the retries until a new generation.
 	Stopped bool `json:",omitempty"`
 	// Skipped holds the positions of skipped events that the subscriber has
@@ -58,7 +61,7 @@ type Failure struct {
 func (f Failure) message(generation uint64) *v.DeliveryFailure {
 	m := v.DeliveryFailure_builder{StreamType: f.Stream.Type, StreamId: f.Stream.ID, Version: f.Next}
 	if f.Position != "" && !f.skips(f.Position) {
-		m.Position, m.Error, m.Failures = f.Position, f.Error, uint32(f.Failures)
+		m.Position, m.Error, m.Failures, m.Waiting = f.Position, f.Error, uint32(f.Failures), f.Waits > 0
 		m.SinceMicros, m.UpdatedMicros = f.Since.UnixMicro(), f.UpdatedAt.UnixMicro()
 	}
 	retry := f.RetryAt
@@ -114,7 +117,7 @@ func failureAt(ctx context.Context, c Storage, name, pos string, parked bool) (f
 			if err := Decode(e, &next); err != nil {
 				return err
 			}
-			if pos == "" && next.active(res.GetGeneration()) || pos != "" && next.Position == pos && !next.skips(pos) {
+			if pos == "" && next.active(res.GetGeneration()) && next.Waits == 0 || pos != "" && next.Position == pos && !next.skips(pos) {
 				next.Generation = res.GetGeneration()
 				f, found = next, e
 			}
