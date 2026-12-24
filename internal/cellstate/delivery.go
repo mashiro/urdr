@@ -180,7 +180,7 @@ func SkipFailure(ctx context.Context, c Storage, r *v.SkipFailureRequest) (*v.Sk
 		// clock here can be ahead.
 		f.Skipped, f.Stopped, f.RetryAt = append(f.Skipped, f.Position), false, f.UpdatedAt
 		changes := []*v.StateChange{Put(entry.GetKey(), f, int64(entry.GetVersion())), request.record()}
-		_, err = c.ApplyState(ctx, v.ApplyStateRequest_builder{Shard: int32(j), Subscriber: name, Generation: &f.Generation, Changes: changes}.Build())
+		_, err = c.ApplyState(ctx, v.ApplyStateRequest_builder{Shard: int32(j), Subscriber: name, Generation: &f.Generation, Changes: changes, SourceEpoch: r.GetSourceEpoch()}.Build())
 		done := v.SkipFailureResponse_builder{Position: f.Position}.Build()
 		if err == nil {
 			return done, nil

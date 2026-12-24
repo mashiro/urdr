@@ -134,13 +134,14 @@ func (t *TrackedView[Tx]) Applied(ctx context.Context, token string) (AppliedSta
 	q := question{token: token}
 	progress, err := t.progress(ctx, &q)
 	if err != nil {
-		return AppliedUnknown, err
+		return AppliedUnknown, undecided(err)
 	}
 	a, err := t.check(ctx, q, progress, nil)
 	if err != nil {
 		return AppliedUnknown, err
 	}
-	return t.settled(ctx, token, a.status)
+	status, err := t.settled(ctx, token, a.status)
+	return status, undecided(err)
 }
 
 // settled asks the Cell again before an answer that ends the question. The
@@ -408,7 +409,7 @@ func AppliedQuery[Tx any, Q, R proto.Message](
 		var zero R
 		r, err := o.answer(ctx, after(q), q)
 		if err != nil {
-			return zero, queryFailure(err)
+			return zero, queryFailure(undecided(err))
 		}
 		return r, nil
 	}

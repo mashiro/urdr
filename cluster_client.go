@@ -16,6 +16,7 @@ import (
 	v1 "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/cellstate"
 	"github.com/mashiro/urdr/internal/celltail"
+	"github.com/mashiro/urdr/internal/emission"
 	"github.com/mashiro/urdr/internal/engine"
 	"github.com/mashiro/urdr/internal/logposition"
 	"github.com/mashiro/urdr/store"
@@ -71,6 +72,7 @@ func (s *Stream[S, E]) keptBefore(ref store.StreamRef, through uint64) (longest 
 }
 
 func (s *Stream[S, E]) remoteFold(ctx context.Context, id string, through uint64) (state S, version uint64, cached bool, err error) {
+	defer func() { err = undecided(err) }()
 	// Reuse only immutable events. Always ask the current owner for the
 	// head, even when this process was the last writer.
 	ref := s.ref(id)
@@ -105,7 +107,7 @@ func (s *Stream[S, E]) remoteFold(ctx context.Context, id string, through uint64
 		}
 	}
 	start := version
-	useSnapshot := version == 0 && s.snapshotEvery > 0 && s.snapshotVersion != ""
+	useSnapshot := version == 0 && s.snapshotEvery > 0
 	skipPrefetch := false
 	for {
 		var page *v1.ReadHistoryResponse
@@ -115,7 +117,7 @@ func (s *Stream[S, E]) remoteFold(ctx context.Context, id string, through uint64
 		if page == nil {
 			req := v1.ReadHistoryRequest_builder{StreamType: s.typ, StreamId: id, AfterVersion: version, ThroughVersion: through}.Build()
 			if version == 0 && useSnapshot {
-				req.SetSnapshotStateVersion(s.snapshotVersion)
+				req.SetSnapshotStateVersion(s.snapshotStateVersion())
 			}
 			page, err = s.app.cell.ReadHistory(ctx, req)
 			// A deletion in another App invalidates an immutable prefix.
@@ -139,7 +141,7 @@ func (s *Stream[S, E]) remoteFold(ctx context.Context, id string, through uint64
 		through = page.GetThroughVersion()
 		if page.HasSnapshot() {
 			snap := page.GetSnapshot()
-			if !useSnapshot || snap.GetStateVersion() != s.snapshotVersion || snap.GetVersion() <= version || snap.GetVersion() > through {
+			if !useSnapshot || snap.GetStateVersion() != s.snapshotStateVersion() || snap.GetVersion() <= version || snap.GetVersion() > through {
 				useSnapshot = false
 				skipPrefetch = true
 				continue
@@ -206,8 +208,14 @@ func (s *Stream[S, E]) remoteFold(ctx context.Context, id string, through uint64
 	}
 }
 
-func (c *Command[S, C]) executeRemote(ctx context.Context, cmd C, refs []store.StreamRef, key string, hash []byte, expected uint64, meta store.Metadata, traceParent string, staleDecides bool, denial error, observation *commandTrace) (Result[S], error) {
+func (c *Command[S, C]) executeRemote(ctx context.Context, cmd C, refs []store.StreamRef, key string, hash []byte, expected uint64, meta store.Metadata, traceParent string, staleDecides bool, denial error, observation *commandTrace) (out Result[S], err error) {
+	// After a restore, an attempt whose answer got lost may have stored the
+	// command before it. The caller has to decide whether to repeat it.
+	defer func() { err = undecided(err) }()
 	var zero Result[S]
+	if err := c.app.refuseFormer(ctx); err != nil {
+		return zero, err
+	}
 
 	ephemeral := key == ""
 	if ephemeral {
@@ -335,10 +343,12 @@ func (c *Command[S, C]) executeRemote(ctx context.Context, cmd C, refs []store.S
 				return zero, err
 			}
 			if atomic != nil {
-				out, err := c.app.cell.CommitAtomic(ctx, atomic)
+				out, err := underContract(ctx, c.app, atomic.GetDecisions(), func() (*v1.CommitAtomicResponse, error) {
+					return c.app.cell.CommitAtomic(ctx, atomic)
+				})
 				if err != nil {
 					last = err
-					if connect.CodeOf(err) == connect.CodeAborted || connect.CodeOf(err) == connect.CodeUnavailable {
+					if commitAgain(err) {
 						continue
 					}
 					return zero, err
@@ -350,10 +360,12 @@ func (c *Command[S, C]) executeRemote(ctx context.Context, cmd C, refs []store.S
 		if len(events) > 0 {
 			snaps = c.setRemoteEvents(req, refs, versions, events[0], next)
 		}
-		out, err := c.app.cell.CommitDecision(ctx, req)
+		out, err := underContract(ctx, c.app, []*v1.CommitDecisionRequest{req}, func() (*v1.CommitDecisionResponse, error) {
+			return c.app.cell.CommitDecision(ctx, req)
+		})
 		if err != nil {
 			last = err
-			if connect.CodeOf(err) == connect.CodeAborted || connect.CodeOf(err) == connect.CodeUnavailable {
+			if commitAgain(err) {
 				continue
 			}
 			return zero, err
@@ -363,6 +375,12 @@ func (c *Command[S, C]) executeRemote(ctx context.Context, cmd C, refs []store.S
 		return c.remoteResult(ctx, refs, out, next, attempt, nil, observation)
 	}
 	return zero, last
+}
+
+// commitAgain tells whether another attempt can commit the command.
+func commitAgain(err error) bool {
+	code := connect.CodeOf(err)
+	return code == connect.CodeAborted || code == connect.CodeUnavailable && !emission.IsRefused(err)
 }
 
 // staleResult handles an expected-version mismatch after a duplicate may
@@ -412,7 +430,7 @@ func (c *Command[S, C]) remoteLookupRequest(ref store.StreamRef, key string, has
 func (c *Command[S, C]) setRemoteEvents(req *v1.CommitDecisionRequest, refs []store.StreamRef, versions []uint64, events []store.NewEvent, next S) []store.SnapshotWrite {
 	var batch []*v1.DecidedEvent
 	for _, e := range events {
-		batch = append(batch, v1.DecidedEvent_builder{EventCase: e.Case, Data: e.Data}.Build())
+		batch = append(batch, v1.DecidedEvent_builder{EventCase: e.Case, EventNumber: e.Number, Data: e.Data}.Build())
 	}
 	req.SetEvents(batch)
 	if len(batch) == 0 {
@@ -504,7 +522,8 @@ func remoteRetry(ctx context.Context, attempt int) bool {
 	}
 }
 
-func await(ctx context.Context, c Cell, name, token string) error {
+func await(ctx context.Context, c Cell, name, token string) (err error) {
+	defer func() { err = undecided(err) }()
 	for {
 		res, err := c.Passed(ctx, v1.PassedRequest_builder{Subscriber: name, Token: token}.Build())
 		if err != nil {
@@ -950,7 +969,23 @@ func (r *Reactor) startGrantRenewal(parent context.Context, grantMu *sync.Mutex,
 func (r *Reactor) pull(ctx context.Context) error {
 	c := r.app.cell
 	id, _ := r.contractID.Load().(string)
-	delivery, err := c.PullDelivery(ctx, v1.PullDeliveryRequest_builder{Subscriber: r.name, ContractId: id, HandlerVersion: r.version, MaxParked: uint32(r.maxParked)}.Build())
+	view, permit, err := r.permitWork(ctx)
+	if emission.IsRefused(err) {
+		if r.setRefused(err) {
+			slog.WarnContext(ctx, "urdr: this process receives no events of a reactor until the emission contract follows its release", "reactor", r.name, "err", err)
+		}
+		engine.Sleep(ctx, emissionRetry)
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	r.setRefused(nil)
+	delivery, err := c.PullDelivery(ctx, v1.PullDeliveryRequest_builder{Subscriber: r.name, ContractId: id, HandlerVersion: r.version, MaxParked: uint32(r.maxParked), Emission: permit}.Build())
+	if emission.IsChanged(err) {
+		_, err = r.app.readEmission(ctx, view)
+		return err
+	}
 	if err != nil {
 		return err
 	}
@@ -987,7 +1022,7 @@ func (r *Reactor) pull(ctx context.Context) error {
 	}
 	var grantMu sync.Mutex
 	grantID := batch.GetGrantId()
-	batchCtx, cancelBatch := context.WithCancel(ctx)
+	batchCtx, cancelBatch := context.WithCancel(r.app.ownWork().in(ctx))
 	defer cancelBatch()
 	var fatalErr atomic.Pointer[error]
 	stopRenew := r.startGrantRenewal(ctx, &grantMu, &grantID, cancelBatch, func(err error) {
@@ -1027,7 +1062,7 @@ func (r *Reactor) pull(ctx context.Context) error {
 		r.app.telemetry.skipped.Add(ctx, int64(progress.skips), metric.WithAttributes(reactorAttrs(r)...))
 	}
 	for _, pos := range progress.forget {
-		if err := cellstate.ForgetSteps(ctx, c, r.name, pos); err != nil {
+		if err := cellstate.ForgetSteps(ctx, epochState{c, c.Epoch()}, r.name, pos); err != nil {
 			return err
 		}
 	}
@@ -1064,5 +1099,5 @@ func (r *Reactor) runRemoteBatch(ctx context.Context, records []store.Record) (i
 
 func (r *Reactor) pauseRemote(ctx context.Context, paused bool) error {
 	_, err := r.app.cell.PauseSubscriber(ctx, v1.PauseSubscriberRequest_builder{Subscriber: r.name, Paused: paused, Actor: ActorFrom(ctx)}.Build())
-	return err
+	return undecided(err)
 }

@@ -78,8 +78,12 @@ func (g *gateway) DeleteStream(ctx context.Context, r *v.DeleteStreamRequest) (*
 			return &v.DeleteStreamResponse{}, nil
 		}
 		for {
-			done, err := mutate(ctx, g, func(tx fdb.Transaction) (*bool, error) {
+			done, err := run(ctx, g.db.Transact, func(tx fdb.Transaction) (*bool, error) {
+				running := g.checkRunning(tx, j)
 				next, err := g.pendingDelete(tx, j)
+				if e := running(); e != nil {
+					return nil, e
+				}
 				if err != nil {
 					return nil, err
 				}
@@ -105,13 +109,17 @@ func (g *gateway) DeleteStream(ctx context.Context, r *v.DeleteStreamRequest) (*
 func (g *gateway) beginDelete(ctx context.Context, r *v.DeleteStreamRequest) (*deletion, error) {
 	ref := cellatomic.Ref(r)
 	j := g.shard(ref)
-	return mutate(ctx, g, func(tx fdb.Transaction) (*deletion, error) {
+	return run(ctx, g.db.Transact, func(tx fdb.Transaction) (*deletion, error) {
+		running := g.checkRunning(tx, j)
 		// A command on the stream that commits after these reads forces a retry,
 		// so start them together.
 		head := g.streamKey("head", ref)
 		stored := tx.Get(head)
 		lanes := tx.Snapshot().GetRange(g.laneRange(j), fdb.RangeOptions{Mode: fdb.StreamingModeWantAll})
 		claims := tx.GetRange(tupleChildren(g.streamKey("owner", ref)), fdb.RangeOptions{Limit: 1})
+		if err := running(); err != nil {
+			return nil, err
+		}
 		if d, err := g.pendingDelete(tx, j); err != nil || d != nil {
 			return d, err
 		}
@@ -162,7 +170,7 @@ func (g *gateway) laneRange(j int) fdb.KeyRange { return tupleChildren(g.key(j, 
 //     stream reads its head, and one that retries it reads its entry, so each
 //     of them conflicts with the deletion.
 //
-// A restore conflicts with the whole transaction, see mutate.
+// A restore writes the control record that checkRunning reads.
 func (g *gateway) checkSubscribers(tx fdb.Transaction, r *v.DeleteStreamRequest, j int, last tuple.Versionstamp, lanes fdb.RangeResult) error {
 	unread := cellatomic.NewUnread(r)
 	parked := map[string]fdb.FutureByteSlice{}

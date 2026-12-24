@@ -92,16 +92,17 @@ func HasReason(err error, reason string) bool {
 	return false
 }
 
-const restoredReason = "DATABASE_RESTORED"
+// RestoredReason marks the error of Restored.
+const RestoredReason = "DATABASE_RESTORED"
 
 // Restored is the error of a Cell that was opened before its database was
 // restored. The process must open the Cell again.
 func Restored() *connect.Error {
-	return WithReason(connect.NewError(connect.CodeFailedPrecondition, "the database was restored: open the Cell again"), restoredReason)
+	return WithReason(connect.NewError(connect.CodeFailedPrecondition, "the database was restored: open the Cell again"), RestoredReason)
 }
 
 // IsRestored reports whether err is Restored, also from an RPC.
-func IsRestored(err error) bool { return HasReason(err, restoredReason) }
+func IsRestored(err error) bool { return HasReason(err, RestoredReason) }
 
 // OtherEpoch is the error for a position whose epoch does not have its place in
 // the log that the process knows.

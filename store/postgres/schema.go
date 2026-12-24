@@ -13,12 +13,13 @@ import (
 
 	"github.com/mashiro/urdr/internal/cellatomic"
 	"github.com/mashiro/urdr/internal/commandtoken"
+	"github.com/mashiro/urdr/internal/emission"
 	"github.com/mashiro/urdr/internal/logposition"
 	"github.com/mashiro/urdr/store"
 )
 
 const statementsApart = "\n;\n"
-const schemaVersion = "19"
+const schemaVersion = "20"
 
 var schemaDDL = []string{
 	`CREATE TABLE IF NOT EXISTS urdr_meta (
@@ -28,6 +29,15 @@ var schemaDDL = []string{
 	`CREATE TABLE IF NOT EXISTS urdr_shards (
 		shard INT2 PRIMARY KEY,
 		seq   INT8 NOT NULL DEFAULT 0
+	)`,
+	// The control row that every write to the shard locks and compares.
+	`CREATE TABLE IF NOT EXISTS urdr_emission (
+		shard   INT2 PRIMARY KEY,
+		version INT8 NOT NULL
+	)`,
+	`CREATE TABLE IF NOT EXISTS urdr_emission_records (
+		key   TEXT COLLATE "C" PRIMARY KEY,
+		value BYTEA NOT NULL
 	)`,
 	`CREATE TABLE IF NOT EXISTS urdr_streams (
 		stream_type TEXT        NOT NULL,
@@ -256,7 +266,7 @@ func (s *database) execDDL(ctx context.Context, statements ...string) error {
 
 // startStatements are what a database starts with: its number of shards,
 // which the first migration decides, the schema's version, the database's
-// identity with its first epoch and a row for each shard. A database of
+// identity with its first epoch, and the rows of each shard. A database of
 // another number of shards keeps its version and its rows.
 func (s *database) startStatements() []string {
 	shards := strconv.Itoa(s.shards)
@@ -272,5 +282,7 @@ func (s *database) startStatements() []string {
 		`INSERT INTO urdr_meta (key, value) VALUES ('token_key', gen_random_uuid()::TEXT || gen_random_uuid()::TEXT) ON CONFLICT (key) DO NOTHING`,
 		`INSERT INTO urdr_shards (shard, seq) SELECT n, 0 FROM generate_series(0, ` + strconv.Itoa(s.shards-1) + `) AS n WHERE ` + mine + `
 			ON CONFLICT (shard) DO NOTHING`,
+		`INSERT INTO urdr_emission (shard, version) SELECT shard, ` + strconv.Itoa(emission.FirstVersion) + `
+			FROM urdr_shards WHERE ` + mine + ` ON CONFLICT (shard) DO NOTHING`,
 	}
 }

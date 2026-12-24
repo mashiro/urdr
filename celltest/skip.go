@@ -41,9 +41,14 @@ func checkGiveUp(t *testing.T, c urdr.Cell) {
 	p := newParker(t, c, "gives-up", 1)
 	a := p.streams[0]
 	p.add(a, 2)
+	contract, err := p.ReadEmission(t.Context(), &v.ReadEmissionRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	epoch := contract.GetSourceEpoch()
 	giveUp := func(d *v.PullDeliveryResponse) connect.Code {
 		p.tick()
-		_, err := p.SkipFailure(t.Context(), v.SkipFailureRequest_builder{Subscriber: p.sub, Position: p.at[a][0], Actor: "urdr", Generation: new(d.GetGeneration())}.Build())
+		_, err := p.SkipFailure(t.Context(), v.SkipFailureRequest_builder{Subscriber: p.sub, Position: p.at[a][0], Actor: "urdr", Generation: new(d.GetGeneration()), SourceEpoch: epoch}.Build())
 		if err == nil {
 			return 0
 		}
@@ -67,6 +72,12 @@ func checkGiveUp(t *testing.T, c urdr.Cell) {
 	if !d.HasFailure() {
 		t.Fatal("the grant retries nothing")
 	}
+	was := epoch
+	epoch = "other"
+	if got := giveUp(d); got != connect.CodeFailedPrecondition {
+		t.Fatal("gave up on an event of another epoch:", got)
+	}
+	epoch = was
 	if got := giveUp(d); got != 0 {
 		t.Fatal("giving up:", got)
 	}

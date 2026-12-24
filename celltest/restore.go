@@ -53,6 +53,7 @@ func RunRestore(t *testing.T, open func(*testing.T) Storage) {
 	t.Run("deletions", func(t *testing.T) { checkRestoredDeletions(t, open(t)) })
 	t.Run("steps", func(t *testing.T) { checkRestoredSteps(t, open(t)) })
 	t.Run("interrupted deletions", func(t *testing.T) { checkInterruptedDeletions(t, open(t)) })
+	t.Run("emission", func(t *testing.T) { checkRestoredEmission(t, open(t)) })
 	t.Run("concurrent", func(t *testing.T) { checkIsolateConcurrent(t, open(t)) })
 }
 
@@ -672,6 +673,7 @@ type staleCalls struct {
 func checkStale(t *testing.T, c *writer, old staleCalls) {
 	t.Helper()
 	ctx := t.Context()
+	stage := v.EmissionStage_builder{SourceEpoch: c.Epoch(), OperationId: "stale", Number: 1}.Build()
 	wantRestored(t, "Check", c.Check(ctx))
 	wantRestored(t, "Migrate", c.Migrate(ctx))
 	for name, call := range map[string]func() error{
@@ -713,6 +715,26 @@ func checkStale(t *testing.T, c *writer, old staleCalls) {
 			_, err := c.Ack(ctx, v.AckRequest_builder{Subscriber: "list", GrantId: old.grant}.Build())
 			return err
 		},
+		"ExtendEmission": func() error {
+			_, err := c.ExtendEmission(ctx, v.ExtendEmissionRequest_builder{SourceEpoch: c.Epoch(), Declared: declare(orders())}.Build())
+			return err
+		},
+		"BeginEmissionChange": func() error {
+			_, err := c.BeginEmissionChange(ctx, v.BeginEmissionChangeRequest_builder{SourceEpoch: c.Epoch(), OperationId: "stale", Declared: declare(orders())}.Build())
+			return err
+		},
+		"RebuildClaims": func() error {
+			_, err := c.RebuildClaims(ctx, v.RebuildClaimsRequest_builder{Stage: stage, Done: true}.Build())
+			return err
+		},
+		"ActivateEmission": func() error {
+			_, err := c.ActivateEmission(ctx, v.ActivateEmissionRequest_builder{Stage: stage}.Build())
+			return err
+		},
+		"AbortEmission": func() error {
+			_, err := c.AbortEmission(ctx, v.AbortEmissionRequest_builder{Stage: stage}.Build())
+			return err
+		},
 	} {
 		wantRestored(t, name, call())
 	}
@@ -734,6 +756,7 @@ func checkQueries(t *testing.T, c *writer, old staleCalls, check func(t *testing
 		t.Fatal(err)
 	}
 	for name, call := range map[string]func() error{
+		"ReadEmission":                       func() error { _, err := c.ReadEmission(ctx, &v.ReadEmissionRequest{}); return err },
 		"SubscriberProgress":                 func() error { _, err := c.SubscriberProgress(ctx, []string{"list"}); return err },
 		"SubscriberProgress of nobody":       func() error { _, err := c.SubscriberProgress(ctx, nil); return err },
 		"SubscriberProgress of unknown ones": func() error { _, err := c.SubscriberProgress(ctx, []string{"unknown"}); return err },

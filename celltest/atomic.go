@@ -8,12 +8,15 @@ import (
 	"testing"
 	"time"
 
+	"google.golang.org/protobuf/proto"
+
 	"connectrpc.com/connect/v2"
 
 	"github.com/mashiro/urdr"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	load "github.com/mashiro/urdr/internal/gen/urdrtest/load/v1"
 	"github.com/mashiro/urdr/internal/testutil/loadcart"
+	"github.com/mashiro/urdr/internal/testutil/permit"
 	"github.com/mashiro/urdr/internal/testutil/tokens"
 	"github.com/mashiro/urdr/store"
 	"github.com/mashiro/urdr/urdrtest"
@@ -160,10 +163,16 @@ func cellClaims(t *testing.T, c urdr.Cell) {
 	if winner == "a" {
 		loser = "b"
 	}
+	data, err := proto.Marshal(load.ItemAdded_builder{Sku: "tea"}.CartEvent())
+	if err != nil {
+		t.Fatal(err)
+	}
+	itemAdded := v.DecidedEvent_builder{EventCase: "item_added", Data: data}.Build()
 	pair := v.CommitAtomicRequest_builder{Decisions: []*v.CommitDecisionRequest{
-		v.CommitDecisionRequest_builder{StreamType: "cart", StreamId: "unaffected", Command: "pair", CommandId: "one", Events: []*v.DecidedEvent{v.DecidedEvent_builder{EventCase: "added"}.Build()}}.Build(),
-		v.CommitDecisionRequest_builder{StreamType: "cart", StreamId: loser, Command: "pair", CommandId: "one", Events: []*v.DecidedEvent{v.DecidedEvent_builder{EventCase: "added"}.Build()}}.Build(),
+		v.CommitDecisionRequest_builder{StreamType: "cart", StreamId: "unaffected", Command: "pair", CommandId: "one", Events: []*v.DecidedEvent{itemAdded}}.Build(),
+		v.CommitDecisionRequest_builder{StreamType: "cart", StreamId: loser, Command: "pair", CommandId: "one", Events: []*v.DecidedEvent{itemAdded}}.Build(),
 	}, Uniques: []*v.UniqueChange{v.UniqueChange_builder{Namespace: "sku", StreamIndex: 1, Claim: []string{"tea"}}.Build()}}.Build()
+	permit.Follow(t, c, pair.GetDecisions()...)
 	if _, err := c.CommitAtomic(ctx, pair); connect.CodeOf(err) != connect.CodeAlreadyExists {
 		t.Fatal(err)
 	}

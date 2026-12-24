@@ -7,6 +7,8 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/mashiro/urdr"
+	v "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/internal/emission"
 	"github.com/mashiro/urdr/store"
 )
 
@@ -46,4 +48,19 @@ func DuplicateOutcome(ctx context.Context, opened urdr.Cell, duplicate error, st
 // claims, and lets the next one do so.
 func NextSweep(opened urdr.Cell) time.Time {
 	return time.Unix(0, opened.(*cell).nextSweep.Swap(0))
+}
+
+// DropTestClaims drops a page of claims like the end of a contract change.
+func DropTestClaims(ctx context.Context, c urdr.Cell, namespace string) error {
+	_, err := c.(*cell).emission.DropClaims(ctx, namespace)
+	return err
+}
+
+// OwnerGroup asks for the owner of required processing like a contract change.
+func OwnerGroup(ctx context.Context, c urdr.Cell, name string) (g *v.GroupContract, err error) {
+	err = c.(*cell).emission.Update(ctx, func(tx emission.Tx) error {
+		g, err = tx.Group(name)
+		return err
+	})
+	return g, err
 }

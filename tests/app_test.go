@@ -32,7 +32,7 @@ func TestRegisteringAfterRunPanics(t *testing.T) {
 	for what, fn := range map[string]func(){
 		"a reactor": func() { urdr.NewReactor(f.app, "late") },
 		"a handler": func() { urdr.Observe(ledger, f.accounts, ledgerWriter(f.db)) },
-		"an upcast": func() { f.accounts.Upcast(func(e *testv1.AccountEvent) *testv1.AccountEvent { return e }) },
+		"an upcast": func() { f.accounts.Upcast("v1", func(e *testv1.AccountEvent) *testv1.AccountEvent { return e }) },
 		"a stream":  func() { urdr.NewStream[Account, *testv1.AccountEvent](f.app, "late") },
 		"a command": func() {
 			urdr.NewCommand(f.accounts, (*testv1.NoopRequest).GetAccountId,

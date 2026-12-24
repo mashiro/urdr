@@ -97,7 +97,7 @@ func TestLookupPageAfterConcurrentCacheFill(t *testing.T) {
 
 func TestExplicitProposal(t *testing.T) {
 	t.Parallel()
-	s := &lookupHistory{started: make(chan struct{}), resume: make(chan struct{})}
+	s := &lookupHistory{Cell: urdrtest.NewCluster(), started: make(chan struct{}), resume: make(chan struct{})}
 	close(s.resume)
 	app := urdr.New(s)
 	accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")

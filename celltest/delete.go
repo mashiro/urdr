@@ -11,12 +11,14 @@ import (
 	"time"
 
 	"connectrpc.com/connect/v2"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/mashiro/urdr"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/cellstate"
 	load "github.com/mashiro/urdr/internal/gen/urdrtest/load/v1"
 	"github.com/mashiro/urdr/internal/testutil/loadcart"
+	"github.com/mashiro/urdr/internal/testutil/permit"
 	"github.com/mashiro/urdr/internal/testutil/tokens"
 )
 
@@ -98,13 +100,20 @@ func cellDelete(t *testing.T, c urdr.Cell) {
 	if _, version, err := cart.State(ctx, "gone"); err != nil || version != 0 {
 		t.Fatal(version, err)
 	}
-	if _, err := c.CommitDecision(ctx, v.CommitDecisionRequest_builder{StreamType: "cart", StreamId: "gone", Command: "decline", CommandId: "denied", Rejection: []byte("denied")}.Build()); connect.CodeOf(err) != connect.CodeFailedPrecondition {
+	denied := v.CommitDecisionRequest_builder{StreamType: "cart", StreamId: "gone", Command: "decline", CommandId: "denied", Rejection: []byte("denied")}.Build()
+	permit.Follow(t, c, denied)
+	if _, err := c.CommitDecision(ctx, denied); connect.CodeOf(err) != connect.CodeFailedPrecondition {
 		t.Fatalf("rejection on deleted ID: %v", err)
 	}
+	data, err := proto.Marshal(load.ItemAdded_builder{Sku: "tea"}.CartEvent())
+	if err != nil {
+		t.Fatal(err)
+	}
 	pair := v.CommitAtomicRequest_builder{Decisions: []*v.CommitDecisionRequest{
-		v.CommitDecisionRequest_builder{StreamType: "cart", StreamId: "other", Command: "pair", CommandId: "pair1", Events: []*v.DecidedEvent{v.DecidedEvent_builder{EventCase: "item"}.Build()}}.Build(),
+		v.CommitDecisionRequest_builder{StreamType: "cart", StreamId: "other", Command: "pair", CommandId: "pair1", Events: []*v.DecidedEvent{v.DecidedEvent_builder{EventCase: "item_added", Data: data}.Build()}}.Build(),
 		v.CommitDecisionRequest_builder{StreamType: "cart", StreamId: "gone", Command: "pair", CommandId: "pair1"}.Build(),
 	}}.Build()
+	permit.Follow(t, c, pair.GetDecisions()...)
 	if _, err := c.CommitAtomic(ctx, pair); connect.CodeOf(err) != connect.CodeFailedPrecondition {
 		t.Fatal("deleted second stream", err)
 	}

@@ -35,6 +35,24 @@ Domain-cursor covered
 Domain-id original
 Domain-normal 29 original covered
 Domain-resize original
+Emission-ack still
+Emission-cut separated
+Emission-drain complete
+Emission-halt still
+Emission-hint answers
+Emission-normal 211056 separated complete still answers named
+Emission-number named
+Emission-partial separated
+Emission-rebuild complete
+Emission-rules separated
+Emission-snapshot separated
+Epochs-again once
+Epochs-cache decided
+Epochs-normal 309904 decided bound answered once noted
+Epochs-permit decided
+Epochs-read answered
+Epochs-state noted
+Epochs-work bound
 Generations-apart agree
 Generations-clock outdated
 Generations-count outdated
@@ -50,8 +68,23 @@ Grants-release fenced
 Halts-clear owned
 Halts-lane owned
 Halts-lost owned
-Halts-normal 450 owned kept
+Halts-normal 1500 owned kept reported
+Halts-order reported
 Halts-stale kept
+Halts-waits reported
+Lanes-clear relied
+Lanes-control relied
+Lanes-count goesOn
+Lanes-entries relied
+Lanes-grown relied
+Lanes-halt relied
+Lanes-normal 2510 relied goesOn
+Lanes-park relied
+Lanes-snapshot relied
+Lanes-tracked goesOn
+Pages-gone released
+Pages-normal 966 complete released
+Pages-skip complete
 Parking-held ordered
 Parking-mark covered
 Parking-normal 1058 covered ordered

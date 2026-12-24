@@ -47,6 +47,7 @@ func (g *gateway) SweepUnique(ctx context.Context, r *v.SweepUniqueRequest) (*v.
 	var watch fdb.FutureNil
 	out, err := mutate(ctx, g, func(tx fdb.Transaction) (*v.SweepUniqueResponse, error) {
 		watch = nil
+		running := g.checkRunning(tx, 0)
 		prefix := g.key(0, sweepQueue)
 		rng, err := fdb.PrefixRange(prefix)
 		if err != nil {
@@ -58,6 +59,9 @@ func (g *gateway) SweepUnique(ctx context.Context, r *v.SweepUniqueRequest) (*v.
 				watch = tx.Watch(g.key(0, "wake", sweepQueue))
 			}
 			return &v.SweepUniqueResponse{}, nil
+		}
+		if err := running(); err != nil {
+			return nil, err
 		}
 		job := rows[0].Key
 		fields, err := tuple.Unpack(job[len(prefix):])
