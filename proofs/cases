@@ -6,9 +6,11 @@ Applied-early truthful
 Applied-first truthful
 Applied-last truthful
 Applied-leak truthful
-Applied-normal 74026 once together whole accepted truthful
+Applied-normal 65596 once together whole accepted truthful published
 Applied-order truthful
+Applied-overwrite together
 Applied-place whole
+Applied-premature published
 Applied-public truthful
 Applied-refused accepted
 Applied-separate together

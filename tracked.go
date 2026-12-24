@@ -70,6 +70,19 @@ type ViewStore[Tx any] interface {
 	Evidence(ctx context.Context, tx Tx, own ViewGeneration, positions []string) (ViewEvidence, error)
 }
 
+// ViewOmissionStore can permanently rule out an update in the application's
+// database. This optional capability alone does not authorize a skip or advance
+// a subscriber. The caller must first reserve the event in the Cell.
+type ViewOmissionStore[Tx any] interface {
+	ViewStore[Tx]
+
+	// Omit records ViewOmitted unless Claim or Omit already recorded a result.
+	// Return the winning result. It is final only if tx commits. After an
+	// uncertain commit, retry with the same generation and position.
+	// Hold the same records as Claim and require g to stay public until tx ends.
+	Omit(ctx context.Context, tx Tx, g ViewGeneration, position string) (ViewResult, error)
+}
+
 // ViewGeneration is a generation of a tracked View as a ViewStore keeps it.
 type ViewGeneration struct {
 	// View and Name are the View's name and the generation's.

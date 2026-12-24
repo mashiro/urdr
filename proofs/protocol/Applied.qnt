@@ -7,7 +7,8 @@
 // was first. A query that finds it public asks the Cell whether the View passed
 // the events, and later reads the evidence, the public generation and the rows
 // in one snapshot. Applied asks the same without looking at what is public.
-// Somebody can rule out an update for good by recording it as omitted first.
+// In the public generation an omission can win the same key before an update.
+// A retry that finds a result leaves it unchanged.
 module Applied {
   pure val fault = "normal"
 
@@ -116,7 +117,8 @@ module Applied {
 
   action omit(e: int): bool = all {
     place == bound,
-    result.get(e) == "none",
+    public == "this" or fault == "premature",
+    result.get(e) == "none" or fault == "overwrite",
     database(place, result.set(e, "omitted"), rows),
     ack' = ack, public' = public, work' = work, quiet,
   }
@@ -239,5 +241,7 @@ module Applied {
   val accepted = public == "this" implies place == bound
   // The answer was true in its snapshot, and lost stays true.
   val truthful = honest
-  val safety = once and together and whole and accepted and truthful
+  // A later switch can hide a generation that already has omissions.
+  val published = public == "none" implies targets.forall(e => result.get(e) != "omitted")
+  val safety = once and together and whole and accepted and truthful and published
 }
