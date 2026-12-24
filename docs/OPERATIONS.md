@@ -370,7 +370,7 @@ still open:
 | `OPERATOR_SKIPS` | `urdr.operator.skips` | Events that an operator skipped and an acknowledgement has passed |
 | `audit` | `urdr.audit`, `urdr.audit.age` (s) | The FoundationDB log audit, see below |
 | `frozen` | `urdr.frozen` | A handover has stopped the reactor. It gets no events until the operation ends |
-| Operations | `urdr.operations`, `urdr.operations.duration` (s) | Changes of the emission contract, handovers, switches of a View and omissions that began and have not ended |
+| Operations | `urdr.operations`, `urdr.operations.duration` (s) | Changes of the emission contract, handovers, switches of a View, omissions and erasures that began and have not ended |
 | Ledgers | `urdr.ledger` | The ledgers outside of the backups that the Cell requires, and whether this process reaches them, see below |
 
 The metrics have the name of the reactor, the source, and the state, kind or
@@ -400,6 +400,10 @@ How to read them:
   stage, then complete or abort it with the same ID. A `reserved` omission can
   have taken effect in the application's database already. Run it again with its
   ID. It finds out.
+- An erasure is `preparing`, `aborting` or `decided`, as in
+  [`urdr erasures`](#erasing-a-stream-from-tracked-views), which also tells the
+  Views that it erases from. A restore can bring back one that is `preparing`
+  without a ledger. It can only be aborted then.
 - A handover is `freezing` while the workers finish what they have, `frozen`
   while parked streams, waits and skips are copied to the reactors that split
   off, and `moved` when all of it is copied. One that stays at `cut` waits for
@@ -443,20 +447,26 @@ The times are from the clocks of the processes that made the requests. A
 request of a process whose clock is behind can appear on a page that was read
 before.
 
-A change of the emission contract, a handover and a switch of a View have an
-entry for each stage that they reached, up to `activated` or `aborted`. A
-handover that went back to `cut` has it twice.
+A change of the emission contract, a handover, a switch of a View and an erasure
+have an entry for each stage that they reached, up to `activated`, `erased` or
+`aborted`. A handover that went back to `cut` has it twice.
 
 | Operation | Listed under | Entries for a stage |
 | --- | --- | --- |
 | Change of the emission contract | No name | One |
 | Handover | Each reactor that it stops or starts | One for each reactor |
 | Switch of a View | The View | One |
+| Erasure | The stream, as in `account-42` | One |
 
 The entry has the actor of the context that ran the stage. Set it with
-`urdr.WithActor` for `BeginEmissionChange`, `BeginSwitch`, `BeginRebuild` and the calls that
-complete or abort them. The extension of the contract that `App.Migrate` makes by
+`urdr.WithActor` for `BeginEmissionChange`, `BeginSwitch`, `BeginRebuild`,
+`BeginErasure` and the calls that complete or abort them. The extension of the contract that `App.Migrate` makes by
 itself and the retirement of a View have no entry.
+
+A restore takes the history back too. `recovery.Storage.Reconcile` then adds that
+it erased a stream, or that it opened one after an abort, once and without an
+actor. It adds neither a decision, which others made before, nor an abort of
+which the backup knew no beginning. The ledger has these.
 
 ### A paused reactor
 
@@ -1231,7 +1241,7 @@ databases and backups together. Do not clear those markers.
 
 ### PostgreSQL schema version
 
-This version needs schema 28 and refuses a database of any other schema
+This version needs schema 36 and refuses a database of any other schema
 version without changing it. The positions that earlier versions stored, in
 `caused_by`, steps and failures, are written another way, and there is no
 conversion. Start with a new database. Keep the old database with the version
