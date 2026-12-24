@@ -2100,7 +2100,10 @@ Register with the same ledger. In the same generation, registration restores
 missing omissions and stops if evidence for an applied update is missing.
 After a Cell restore, use a fresh generation. Registration restores confirmed
 exclusions for events still present and refuses unresolved decisions from
-the old epoch. It never advances the checkpoint or copies an applied receipt.
+the old epoch. A final ledger decision also releases its restored reservation
+so rebuilding can begin. A current operator retains its reservation until it
+finishes. A reservation without evidence needs independent reconciliation.
+Registration never advances the checkpoint or copies an applied receipt.
 Replaying history rebuilds the updates. Retry interrupted registration with
 the same settings. Keep workers stopped if the ledger is incomplete or if
 a dependent still needs an excluded event.
