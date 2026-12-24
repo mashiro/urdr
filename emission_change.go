@@ -122,7 +122,7 @@ func (c *EmissionChange) Complete(ctx context.Context) (err error) {
 			return wait.explain(ctx, fmt.Errorf("%w: %w", ctx.Err(), err))
 		}
 		if err := c.reload(ctx); err != nil && connect.CodeOf(err) != connect.CodeUnavailable {
-			return err
+			return wait.explain(ctx, err)
 		}
 	}
 }

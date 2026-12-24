@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -284,11 +285,32 @@ func TestRebuildFindsAnUnknownStoredCase(t *testing.T) {
 // A required handler that stores events of the stream type whose upcaster
 // changes cannot finish while they are closed. The change says so. Aborting it
 // lets the handler go on, and then another operation succeeds.
+// endingRead ends the context of its caller while it reads the contract.
+type endingRead struct {
+	urdr.Cell
+	end atomic.Pointer[context.CancelFunc]
+}
+
+func (c *endingRead) ReadEmission(ctx context.Context, r *v.ReadEmissionRequest) (*v.ReadEmissionResponse, error) {
+	if end := c.end.Swap(nil); end != nil {
+		(*end)()
+		return nil, ctx.Err()
+	}
+	return c.Cell.ReadEmission(ctx, r)
+}
+
 func TestAbortingAChangeThatWaitsForItself(t *testing.T) {
 	onEveryTransport(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
 		ctx := awaitCtx(t)
+		reads := new(endingRead)
 		release := func(upcast bool) *deployment {
-			r := open(nil)
+			r := open(func(c urdr.Cell) urdr.Cell {
+				if !upcast {
+					return c
+				}
+				reads.Cell = c
+				return reads
+			})
 			receipts := urdr.NewAction(r.app, "receipts", urdr.WithRequiredProcessing())
 			urdr.On(receipts, r.accounts, (*testv1.AccountEvent).GetMoneyIn, "send-receipt", func(ctx context.Context, a urdr.ActionContext, _ *testv1.MoneyIn) error {
 				_, err := r.deposit.Execute(ctx, withID(depositReq(a.ID, 1), "book"))
@@ -318,16 +340,22 @@ func TestAbortingAChangeThatWaitsForItself(t *testing.T) {
 			short, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
 			err := change.Complete(short)
 			cancel()
-			if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), `"receipts"`) || !strings.Contains(err.Error(), "account") {
-				t.Fatal("the error does not say what the change waits for:", err)
+			if !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatal("the change did not wait:", err)
 			}
-			// It also has the error of the handler as soon as there is one.
-			if strings.Contains(err.Error(), "account-a version 1: ") && strings.Contains(err.Error(), "is closed while the emission contract changes") {
+			// It has the name of the group as soon as the Cell has refused the
+			// activation, and then the error of its handler.
+			if strings.Contains(err.Error(), `"receipts" fails at account-a version 1: `) && strings.Contains(err.Error(), "is closed while the emission contract changes") {
 				break
 			}
 			if ctx.Err() != nil {
 				t.Fatal("the error does not say why the handler fails:", err)
 			}
+		}
+		ending, cancel := context.WithCancel(ctx)
+		reads.end.Store(&cancel)
+		if err := change.Complete(ending); !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), `"receipts"`) {
+			t.Fatal("the error does not say what the change waited for:", err)
 		}
 		if got := old.notes(); len(got) != 0 {
 			t.Fatal("the handler was done during the change:", got)
