@@ -85,7 +85,7 @@ func TestDurableActionSkip(t *testing.T) {
 				t.Fatal(err, saved)
 			}
 			restored := backup()
-			resumeTestBackup(t, restored.Recovery(recovery.EpochDirectory(t.TempDir())))
+			resumeTestBackup(t, restored.Recovery(recovery.EpochDirectory(t.TempDir())), nil)
 			after, err := restored.Reopen()
 			if err != nil {
 				t.Fatal(err)
@@ -131,7 +131,7 @@ func TestAnUnconfirmedSkipStopsOnlyItsOwnerAfterRestore(t *testing.T) {
 	if err := ledger.PrepareActionSkip(ctx, s); err != nil {
 		t.Fatal(err)
 	}
-	after := restart()
+	after := restart(nil)
 	for _, id := range []string{"sms", "mail"} {
 		next := newFixtureFor(nil, func() urdr.Cell { return after })
 		a := urdr.NewAction(next.app, id)

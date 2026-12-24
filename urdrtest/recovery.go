@@ -192,7 +192,42 @@ func (d memoryRecovery) inspect() (*recovery.Report, error) {
 		}
 		r.Schedules += n
 	}
+	if r.TimerLedger, err = cellstate.ReadTimerLedger(d.timerMarks()); err != nil {
+		problem, err := restore.Damage("schedules", err)
+		if err != nil {
+			return nil, err
+		}
+		r.Problems = append(r.Problems, problem)
+	}
 	return r, nil
+}
+
+func (d memoryRecovery) timerMarks() []*v.StateEntry {
+	marks := make([]*v.StateEntry, d.shards)
+	for j := range marks {
+		marks[j] = d.state[int32(j)][cellstate.TimerLedgerKey]
+	}
+	return marks
+}
+
+func (d memoryRecovery) Timers(ctx context.Context, visit func(recovery.CellTimer) error) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if !d.isolated {
+		return restore.NotIsolated()
+	}
+	for _, entries := range d.state {
+		scan := cellstate.TimerScan{Source: d.source, Visit: visit}
+		for _, key := range slices.Sorted(maps.Keys(entries)) {
+			if !strings.HasPrefix(key, cellstate.TimerPrefix) {
+				continue
+			}
+			if err := scan.Entry(entries[key]); err != nil {
+				return err
+			}
+		}
+	}
+	return ctx.Err()
 }
 
 func (d memoryRecovery) Resume(ctx context.Context, a recovery.Approval) error {
@@ -214,6 +249,20 @@ func (d memoryRecovery) Resume(ctx context.Context, a recovery.Approval) error {
 	}
 	if err := restore.Activate(ctx, d.epochs, a.Epoch); err != nil {
 		return err
+	}
+	if a.DropTimerLedger {
+		for j, mark := range d.timerMarks() {
+			change, err := cellstate.DropTimerLedger(mark)
+			if err != nil {
+				return err
+			}
+			if change == nil {
+				continue
+			}
+			if _, err := d.bind().applyState(v.ApplyStateRequest_builder{Shard: int32(j), Changes: []*v.StateChange{change}}.Build()); err != nil {
+				return err
+			}
+		}
 	}
 	d.approval, d.isolated = approval, false
 	return nil

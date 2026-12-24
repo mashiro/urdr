@@ -600,6 +600,11 @@ release wait in the same way before activation.
   the reservation. A cancellation names one reservation and never affects
   another one of the same name. Every call is authorized. The ID is never used
   again, and calls about a reservation from before a restore only look it up.
+- **Ledger of scheduled commands**: optional, outside every backup of the Cell.
+  The Cell commits no reservation or cancellation, and runs no command, that the
+  ledger does not know. Only a command that the ledger shows to be neither fired
+  nor canceled can be rebooked after a restore, under a new ID. An ID from an
+  earlier epoch never runs again.
 - **Subscriptions**: other services follow events over `EventService.Subscribe`
   using an opaque shard-vector `cursor`, optionally filtering by stream
   types, event cases, or specific `shards` for parallel downstream
@@ -665,9 +670,11 @@ Restoring an event database is a separate operation with the
 [`recovery`](../recovery/recovery.go) package. It fences every process from
 before the restore, reads included, starts a new epoch, revokes grants, tokens
 and cursors, and holds the scheduled commands and committed firings until an operator
-cancels, rebooks or gives up on each. Kept events keep their positions. The database
+cancels, rebooks or gives up on each. Rebooking needs the ledger. Kept events keep their positions. The database
 opens only after an inspection without problems and an operator's answers about
-what the backup cannot show. No subscriber gets an event or sends anything until
+what the backup cannot show. If it has a ledger of its scheduled commands, it opens
+only after a comparison without contradictions, or after the operator gives the
+ledger up for good. No subscriber gets an event or sends anything until
 an operator resumes it by name. This holds for every later registration too,
 whether the name is in the backup, new, renamed or a copy.
 

@@ -153,7 +153,9 @@ The key omits the stream IDs and the value omits the response and token.
 
 Cell state uses the shard prefix of layout 35. A timer, its due index,
 its committed firings and the records of its reservations share the shard
-selected by the timer name. Steps and
+selected by the timer name. Every shard also names the
+[ledger](OPERATIONS.md#the-ledger-of-scheduled-commands) that a change of its
+timers needs. Steps and
 failures live on the event shard. A pause or resume updates the subscriber
 lanes and writes one generation marker and one audit entry on shard zero.
 It does not scan the failure records. A stale worker cannot restore a

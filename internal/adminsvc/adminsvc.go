@@ -22,6 +22,7 @@ import (
 	"github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
 	"github.com/mashiro/urdr/internal/cellstate"
 	"github.com/mashiro/urdr/internal/engine"
+	"github.com/mashiro/urdr/recovery"
 	"github.com/mashiro/urdr/store"
 )
 
@@ -344,7 +345,7 @@ func (s *Service) CancelScheduledCommand(ctx context.Context, req *urdrv1.Cancel
 // an earlier epoch in between.
 func (s *Service) RebookScheduledCommand(ctx context.Context, req *urdrv1.RebookScheduledCommandRequest) (*urdrv1.RebookScheduledCommandResponse, error) {
 	if strings.TrimSpace(req.GetEvidence()) == "" {
-		return nil, connect.NewError(connect.CodeInvalidArgument, "rebooking needs evidence that the command did not run since the backup, and that nothing canceled or replaced it")
+		return nil, connect.NewError(connect.CodeInvalidArgument, "rebooking needs a reason for the record, such as a ticket")
 	}
 	key, err := s.decide(ctx, req.GetKey(), func(sc store.Scheduled) (*urdrv1.TimerDecision, error) {
 		kind := urdrv1.TimerDecision_KIND_REBOOK
@@ -368,11 +369,64 @@ func (s *Service) RebookScheduledCommand(ctx context.Context, req *urdrv1.Rebook
 		if !errors.Is(lookup, store.ErrNotScheduled) {
 			return nil, lookup
 		}
+		// The restore can have removed a reservation that the ledger still has.
+		if recorded, ok := s.cell.(recordedTimers); ok {
+			key, lookup = recorded.RebookLost(ctx, req.GetKey(), s.app.Actor(ctx), req.GetEvidence())
+			if !errors.Is(lookup, store.ErrNotScheduled) {
+				err = lookup
+			}
+		}
 	}
 	if err != nil {
 		return nil, err
 	}
 	return urdrv1.RebookScheduledCommandResponse_builder{Key: key}.Build(), nil
+}
+
+// recordedTimers is a Cell with a ledger of its timers.
+type recordedTimers interface {
+	RebookLost(ctx context.Context, key, actor, evidence string) (string, error)
+	ReviewTimers(context.Context) ([]recovery.TimerFinding, error)
+}
+
+var verdicts = map[recovery.TimerVerdict]urdrv1.ScheduledCommandVerdict{
+	recovery.VerdictUnfired:     urdrv1.ScheduledCommandVerdict_SCHEDULED_COMMAND_VERDICT_UNFIRED,
+	recovery.VerdictCanceled:    urdrv1.ScheduledCommandVerdict_SCHEDULED_COMMAND_VERDICT_CANCELED,
+	recovery.VerdictFired:       urdrv1.ScheduledCommandVerdict_SCHEDULED_COMMAND_VERDICT_FIRED,
+	recovery.VerdictDecided:     urdrv1.ScheduledCommandVerdict_SCHEDULED_COMMAND_VERDICT_DECIDED,
+	recovery.VerdictUnconfirmed: urdrv1.ScheduledCommandVerdict_SCHEDULED_COMMAND_VERDICT_UNCONFIRMED,
+	recovery.VerdictMissing:     urdrv1.ScheduledCommandVerdict_SCHEDULED_COMMAND_VERDICT_MISSING,
+	recovery.VerdictConflict:    urdrv1.ScheduledCommandVerdict_SCHEDULED_COMMAND_VERDICT_CONFLICT,
+}
+
+// ReviewScheduledCommands implements urdrv1connect.AdminServiceHandler. Each
+// page reads the whole ledger.
+func (s *Service) ReviewScheduledCommands(ctx context.Context, req *urdrv1.ReviewScheduledCommandsRequest) (*urdrv1.ReviewScheduledCommandsResponse, error) {
+	recorded, ok := s.cell.(recordedTimers)
+	if !ok {
+		return nil, connect.NewError(connect.CodeFailedPrecondition, "the admin server has no ledger of the timers: open the Cell with urdr.RecordTimers")
+	}
+	findings, err := recorded.ReviewTimers(ctx)
+	if err != nil {
+		return nil, err
+	}
+	findings = slices.DeleteFunc(findings, func(f recovery.TimerFinding) bool { return f.Operation <= req.GetAfterKey() })
+	findings = findings[:min(len(findings), int(cmp.Or(req.GetLimit(), defaultSchedules)))]
+	out := make([]*urdrv1.ScheduledCommandEvidence, len(findings))
+	for i, f := range findings {
+		e := urdrv1.ScheduledCommandEvidence_builder{
+			Key: f.Operation, Verdict: verdicts[f.Verdict], Detail: f.Detail, Held: f.Held, Command: f.Command, TimerId: f.Name, Epoch: f.Epoch,
+		}
+		switch store.TimerKind(f.Kind) {
+		case store.TimerOfReactor:
+			e.Reactor = f.Owner
+		case store.TimerOfAction:
+			e.ProcessingId = f.Owner
+		case store.TimerDirect:
+		}
+		out[i] = e.Build()
+	}
+	return urdrv1.ReviewScheduledCommandsResponse_builder{Commands: out}.Build(), nil
 }
 
 // decide applies a decision to the scheduled command with the key.

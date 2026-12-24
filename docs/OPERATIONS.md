@@ -1129,6 +1129,10 @@ that lost the last commits.
    isolated**, so do not open the database to delete it afterwards. Leave it
    isolated and restore a backup from after the deletion, or wait until the
    deletions can be repeated in isolation.
+   If the report names a ledger in `TimerLedger`, compare the scheduled commands
+   with it: put the result of `recovery.ReviewTimers` into `Approval.Timers`.
+   `Resume` refuses to go on without this, and also when the ledger and the
+   database [contradict each other](#the-ledger-of-scheduled-commands).
 6. **Resume** with the operator's name, the digest of the report and an answer
    to each question. The database keeps the approval. `Resume` inspects again
    and refuses when the storage changed since the report. If you cannot answer
@@ -1154,6 +1158,12 @@ if err := storage.Isolate(ctx, epoch); err != nil {
 	return err
 }
 report, err := storage.Inspect(ctx)
+if err != nil {
+	return err
+}
+// Only if the application uses urdr.RecordTimers.
+ledger := recovery.TimerDirectory("/srv/urdr/timers")
+review, findings, err := recovery.ReviewTimers(ctx, storage, ledger)
 ```
 
 Provision a private directory on independent durable storage before first
@@ -1189,21 +1199,34 @@ What the new epoch does to things from before it:
 
 The backup cannot show whether a scheduled command ran, was canceled or was
 replaced after it was taken. `urdr scheduled` and the console list each one as
-`held`. Find out what happened to it from the receivers, the logs and the
-callers that saved their reservations. Then choose:
+`held`. With a [ledger](#the-ledger-of-scheduled-commands), `urdr evidence` lists
+each command from before the restore and what the ledger shows about it. This
+includes reservations that the restore removed:
 
-| What you know | What to do |
-| --- | --- |
-| It did not run, and nothing canceled or replaced it | `urdr rebook <key> --evidence <text>` |
-| It ran, was canceled or was replaced | `urdr unschedule <key>`, with `--give-up` for one that was firing |
-| You cannot tell | Leave it held. It never runs. |
+| Verdict | Meaning | What to do |
+| --- | --- | --- |
+| `unfired` | No attempt ran it, and nobody asked to cancel or replace it. | `urdr rebook <key> --evidence <text>`, or cancel it |
+| `canceled` | It was canceled, replaced or given up, or that was requested. | `urdr unschedule <key>` |
+| `decided` | It ran, or can never run. | `urdr rebook` closes a firing whose decision the backup has. Otherwise `urdr unschedule`, with `--give-up` for one that was firing. |
+| `fired` | An attempt may have run it, and nothing tells how that ended. | Ask the receivers. Then close it as above, and schedule a new command if the work is still needed. |
+| `unconfirmed` | The restored Cell does not have it, and nothing tells whether it ever did. | Ask the caller. The event of a timer sets it again when its subscriber handles it. |
+| `missing` | It was scheduled without this ledger. | Ask the receivers, as for `fired`. |
+| `conflict` | The ledger and the Cell contradict each other. | [Stop](#the-ledger-of-scheduled-commands). |
 
 `rebook` starts a new operation in the current epoch and closes the old one. It
 keeps the command, its streams and its time, so a command that is overdue runs
-at once. The Cell stores the text and your name with the request and cannot
-check that the text is true. If it still has the decision of a firing, the
-command ran, and `rebook` only closes the firing and prints no key. Repeating
-`rebook` returns the same new key.
+at once. It accepts only an `unfired` command, and checks that itself. It
+follows the command through every earlier restore: a command that was rebooked
+once and then ran stays closed, also when the same backup is restored again. The
+old key never runs in the new epoch. The Cell stores the text and your name with
+the request. If it still has the decision of a firing, the command ran, and
+`rebook` only closes the firing and prints no key. Repeating `rebook` returns
+the same new key.
+
+A timer that the restore removed cannot be rebooked: its event schedules it when
+its subscriber handles it again. Without a ledger nothing can be rebooked.
+Cancel the held commands. A command that is held never runs, so you can also
+leave it.
 
 A caller keeps its `Reservation`. `Reserved` returns `ReservationRebooked` with
 the epoch in which the reservation goes on. Set `Reservation.Epoch` to that one
@@ -1214,6 +1237,38 @@ An event from before the restore can be handled again when its subscriber
 resumes. A timer that it sets is held too, because an earlier delivery may have
 set it, and the command may have run. A change that the restored Cell already
 has stays as it is.
+
+#### The ledger of scheduled commands
+
+An application that opens its Cell with
+[`urdr.RecordTimers`](API.md#timers-and-reservations) writes every reservation,
+cancellation, firing and rebooking to a ledger too. For `recovery.TimerDirectory`,
+create a private directory at an absolute path that every process of the
+application and every operator can reach. Its filesystem must support atomic
+hard links and durable file and directory sync. A call returns only after the
+sync, so the latency of the filesystem adds to every change of a timer.
+
+- **Never restore it, and never delete from it.** Keep it outside every backup
+  set that the Cell belongs to. A ledger that went back to an earlier state has
+  forgotten firings, and a forgotten firing lets a command run twice.
+- It keeps the requests of direct reservations. Protect it like the event
+  database.
+- If it is unavailable, no timer changes or fires until it is back. Everything
+  else goes on.
+- A crash between the ledger and the Cell leaves evidence of something that may
+  not have happened. This only stops a rebooking. Repeating the call finishes it.
+
+`ReviewTimers` finds a ledger that lost something by comparing it with what the
+backup still knows. It cannot find a loss of facts from after the backup. When
+it reports conflicts, `Resume` refuses. Look for the right ledger or repair it
+from a newer copy. If it cannot be saved, set `Approval.DropTimerLedger` instead
+of `Approval.Timers`. The Cell then opens without a ledger and never accepts that
+one again. Nothing from before the restore can be rebooked any more. Start a new
+ledger in a new directory.
+
+A storage from before the restore can stay open by mistake. Its workers cannot
+run a command that was rebooked, because only one of the two gets into the
+ledger, and its cancellations of such a command are refused.
 
 #### Subscribers after a restore
 

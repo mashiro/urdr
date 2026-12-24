@@ -287,7 +287,65 @@ func (r recoveryStorage) Resume(ctx context.Context, a recovery.Approval) error 
 		if _, err := tx.Exec(ctx, setMeta, approvalKey(b.Epoch()), string(approval)); err != nil {
 			return err
 		}
+		if a.DropTimerLedger {
+			marks, err := r.timerMarks(ctx, tx)
+			if err != nil {
+				return err
+			}
+			for j, mark := range marks {
+				change, err := cellstate.DropTimerLedger(mark)
+				if err != nil {
+					return err
+				}
+				if change == nil {
+					continue
+				}
+				if err := r.db.applyState(ctx, tx, v.ApplyStateRequest_builder{Shard: int32(j), Changes: []*v.StateChange{change}}.Build()); err != nil {
+					return err
+				}
+			}
+		}
 		_, err = tx.Exec(ctx, `DELETE FROM urdr_meta WHERE key='isolated'`)
+		return err
+	})
+}
+
+// timerMarks returns the entry of TimerLedgerKey of each shard.
+func (r recoveryStorage) timerMarks(ctx context.Context, tx pgx.Tx) ([]*v.StateEntry, error) {
+	rows, err := tx.Query(ctx, `SELECT shard,version,value FROM urdr_cell_state WHERE key=$1 AND shard>=0 AND shard<$2`, cellstate.TimerLedgerKey, r.db.shards)
+	if err != nil {
+		return nil, err
+	}
+	marks := make([]*v.StateEntry, r.db.shards)
+	var shard int16
+	e := v.StateEntry_builder{Key: cellstate.TimerLedgerKey}
+	_, err = pgx.ForEachRow(rows, []any{&shard, &e.Version, &e.Value}, func() error { marks[shard] = e.Build(); return nil })
+	return marks, err
+}
+
+// Timers reads everything in one snapshot, in the order of the keys.
+func (r recoveryStorage) Timers(ctx context.Context, visit func(recovery.CellTimer) error) error {
+	return pgx.BeginTxFunc(ctx, r.db.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		b, meta, err := r.identity(ctx, tx)
+		if err != nil {
+			return err
+		}
+		if meta["isolated"] == "" {
+			return restore.NotIsolated()
+		}
+		rows, err := tx.Query(ctx, `SELECT shard,key,value FROM urdr_cell_state WHERE starts_with(key,$1) ORDER BY shard,key COLLATE "C"`, cellstate.TimerPrefix)
+		if err != nil {
+			return err
+		}
+		var shard, last int16 = 0, -1
+		var scan cellstate.TimerScan
+		var e v.StateEntry_builder
+		_, err = pgx.ForEachRow(rows, []any{&shard, &e.Key, &e.Value}, func() error {
+			if shard != last {
+				last, scan = shard, cellstate.TimerScan{Source: b.source, Visit: visit}
+			}
+			return scan.Entry(e.Build())
+		})
 		return err
 	})
 }
@@ -381,5 +439,19 @@ func (r recoveryStorage) inspect(ctx context.Context, tx pgx.Tx, b *binding, iso
 		report.Schedules += n
 		return err
 	})
-	return report, err
+	if err != nil {
+		return nil, err
+	}
+	marks, err := r.timerMarks(ctx, tx)
+	if err != nil {
+		return nil, err
+	}
+	if report.TimerLedger, err = cellstate.ReadTimerLedger(marks); err != nil {
+		problem, err := restore.Damage("schedules", err)
+		if err != nil {
+			return nil, err
+		}
+		report.Problems = append(report.Problems, problem)
+	}
+	return report, nil
 }

@@ -21,6 +21,9 @@ func refuse(format string, args ...any) error {
 	return connect.Errorf(connect.CodeFailedPrecondition, "recovery: "+format, args...)
 }
 
+// NotIsolated refuses a step that needs Isolate first.
+func NotIsolated() error { return refuse("the storage is not isolated") }
+
 // Begin checks the epoch of an Isolate call. It reports begun when an earlier
 // call already started the epoch.
 func Begin(h logposition.History, isolated bool, epoch string, fresh bool) (begun bool, err error) {
@@ -64,7 +67,7 @@ func Pause(subs ...Subscriber) *v.ApplyStateRequest {
 // NewReport starts the report of an isolated storage.
 func NewReport(source string, h logposition.History, isolated bool) (*recovery.Report, error) {
 	if !isolated || len(h) < 2 {
-		return nil, refuse("the storage is not isolated")
+		return nil, NotIsolated()
 	}
 	return &recovery.Report{Source: source, Epoch: h.Current(), Previous: h[len(h)-2].ID, Questions: recovery.Questions()}, nil
 }
@@ -94,7 +97,7 @@ func Resumed(h logposition.History, isolated bool, stored []byte, a recovery.App
 			return true, nil
 		}
 	}
-	return false, refuse("the storage is not isolated")
+	return false, NotIsolated()
 }
 
 // Approve checks the approval against a new report and encodes it for storage.

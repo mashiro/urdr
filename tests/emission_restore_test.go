@@ -16,6 +16,7 @@ import (
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/cellstate"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
+	"github.com/mashiro/urdr/recovery"
 	"github.com/mashiro/urdr/store"
 )
 
@@ -90,9 +91,10 @@ func onRestore(t *testing.T, test func(t *testing.T, r *restore)) {
 			var server atomic.Pointer[http.Handler]
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { (*server.Load()).ServeHTTP(w, r) }))
 			t.Cleanup(srv.Close)
+			ledger := recovery.TimerDirectory(t.TempDir())
 			connected := func(c urdr.Cell) urdr.Cell {
 				if over == "direct" {
-					return c
+					return urdr.RecordTimers(c, ledger)
 				}
 				h := cluster.Handler(c)
 				server.Store(&h)
@@ -100,15 +102,15 @@ func onRestore(t *testing.T, test func(t *testing.T, r *restore)) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				return remote
+				return urdr.RecordTimers(remote, ledger)
 			}
-			if err := c.Migrate(t.Context()); err != nil {
+			if err := urdr.RecordTimers(c, ledger).Migrate(t.Context()); err != nil {
 				t.Fatal(err)
 			}
 			r := &restore{conn: &restoredWorkCell{Cell: connected(c)}}
 			r.fixture = newFixtureFor(nil, func() urdr.Cell { return r.conn })
 			r.reopen = sync.OnceValue(func() *fixture {
-				after := connected(restart())
+				after := connected(restart(ledger))
 				return newFixtureFor(nil, func() urdr.Cell { return after })
 			})
 			test(t, r)

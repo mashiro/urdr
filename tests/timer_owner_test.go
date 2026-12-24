@@ -303,7 +303,8 @@ func TestAnOperatorRebooksWhatARestoreHeld(t *testing.T) {
 }
 
 // A firing that was committed before the backup can have run. Its decision, if
-// the backup has it, closes the firing. Otherwise the operator knows better.
+// the backup has it, closes the firing. Otherwise the operator can only give up
+// on it.
 func TestAnOperatorClosesAFiringFromBeforeARestore(t *testing.T) {
 	onRestore(t, func(t *testing.T, r *restore) {
 		ctx := t.Context()
@@ -342,13 +343,20 @@ func TestAnOperatorClosesAFiringFromBeforeARestore(t *testing.T) {
 			_, err := ops.CancelScheduledCommand(ctx, urdrv1.CancelScheduledCommandRequest_builder{Key: sc.Key}.Build())
 			wantCode(t, err, connect.CodeFailedPrecondition)
 			res, err := ops.RebookScheduledCommand(ctx, urdrv1.RebookScheduledCommandRequest_builder{Key: sc.Key, Evidence: "ticket 2"}.Build())
-			if err != nil || (res.GetKey() == "") != (sc.Timer.ID == "ran") {
-				t.Errorf("rebooking %s = %v, %v; want only the lost one carried over", sc.Timer.ID, res, err)
+			if sc.Timer.ID == "ran" {
+				if err != nil || res.GetKey() != "" {
+					t.Errorf("rebooking what ran = %v, %v; want it closed", res, err)
+				}
+				continue
+			}
+			wantCode(t, err, connect.CodeFailedPrecondition)
+			if _, err := ops.CancelScheduledCommand(ctx, urdrv1.CancelScheduledCommandRequest_builder{Key: sc.Key, GiveUp: true}.Build()); err != nil {
+				t.Error(err)
 			}
 		}
 		urdrtest.Settle(t, after.app)
-		if ran, lost := after.balance(t, "ran"), after.balance(t, "lost"); ran != 1 || lost != 1 || len(schedules(t, after.cell)) != 0 {
-			t.Errorf("balances %d and %d with %d left, want each command run once", ran, lost, len(schedules(t, after.cell)))
+		if ran, lost := after.balance(t, "ran"), after.balance(t, "lost"); ran != 1 || lost != 0 || len(schedules(t, after.cell)) != 0 {
+			t.Errorf("balances %d and %d with %d left, want only the decided command to have run", ran, lost, len(schedules(t, after.cell)))
 		}
 	})
 }

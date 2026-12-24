@@ -43,6 +43,8 @@ type Timer struct {
 	Generation uint64 `json:",omitempty"`
 	// Schedule is nil for a timer that waits for nothing.
 	Schedule *store.Scheduled `json:",omitempty"`
+	// Ledger is the one that has the operation of the schedule.
+	Ledger string `json:",omitempty"`
 }
 
 // Booking is what became of one operation. It stays, so that the ID of a
@@ -65,6 +67,8 @@ type Booking struct {
 	// Successor replaced the operation in Epoch, after a restore.
 	Successor string `json:",omitempty"`
 	Epoch     string `json:",omitempty"`
+	// Ledger is the one that has the operation.
+	Ledger string `json:",omitempty"`
 }
 
 const (
@@ -213,7 +217,8 @@ func CheckTimer(r *v.ChangeTimerRequest) error {
 	case v.ChangeTimerRequest_Decide_case:
 		d := r.GetDecide()
 		if d.GetKind() == v.TimerDecision_KIND_UNSPECIFIED || !IsOperation(d.GetOperationId()) ||
-			d.GetKind() == v.TimerDecision_KIND_REBOOK && strings.TrimSpace(d.GetEvidence()) == "" || len(d.GetEvidence()) > maxEvidence {
+			d.GetKind() == v.TimerDecision_KIND_REBOOK && strings.TrimSpace(d.GetEvidence()) == "" || len(d.GetEvidence()) > maxEvidence ||
+			d.HasLost() && (!reservation(d.GetLost()) || !schedule(d.GetLost().GetSchedule())) {
 			return invalid("decision")
 		}
 	default:
@@ -239,6 +244,8 @@ type TimerTx struct {
 	// Cause is set for a reaction.
 	Cause *TimerCause
 	Read  func(keys ...string) ([]*v.StateEntry, error)
+	// notes collects what a change needs in the ledger. It is nil for a read.
+	notes *timerNotes
 }
 
 // record is one decoded entry of a transaction, with the condition to write it.
@@ -270,12 +277,15 @@ type timerState struct {
 }
 
 func (tx TimerTx) load(n *v.TimerName, operation string) (s timerState, err error) {
-	entries, err := tx.Read(TimerKey(n), timerFirings+operation, timerBookings+operation)
+	entries, err := tx.Read(TimerKey(n), timerFirings+operation, timerBookings+operation, TimerLedgerKey)
 	if err != nil {
 		return s, err
 	}
-	if len(entries) != 3 {
+	if len(entries) != 4 {
 		return s, connect.NewError(connect.CodeDataLoss, "incomplete timer read")
+	}
+	if err := tx.notes.check(entries[3]); err != nil {
+		return s, err
 	}
 	if err := s.name.decode(entries[0]); err != nil {
 		return s, err
@@ -399,6 +409,18 @@ func heldOperation() error {
 // Change returns the answer and what to write. Without an error and without
 // changes, an earlier call did the same.
 func (tx TimerTx) Change(r *v.ChangeTimerRequest) (*v.ChangeTimerResponse, []*v.StateChange, error) {
+	tx.notes = &timerNotes{ledger: r.GetEvidence().GetLedger()}
+	out, changes, err := tx.change(r)
+	if err != nil {
+		return nil, nil, err
+	}
+	if missing := tx.notes.missing(r.GetEvidence().GetRecorded()); len(missing) > 0 {
+		return v.ChangeTimerResponse_builder{Missing: missing}.Build(), nil, nil
+	}
+	return out, changes, nil
+}
+
+func (tx TimerTx) change(r *v.ChangeTimerRequest) (*v.ChangeTimerResponse, []*v.StateChange, error) {
 	n := r.GetTimer()
 	switch r.WhichChange() {
 	case v.ChangeTimerRequest_Reaction_case:
@@ -451,12 +473,13 @@ func (tx TimerTx) react(n *v.TimerName, s *v.ScheduledRequest) (*v.ChangeTimerRe
 	}
 	var changes []change
 	if old.Schedule != nil {
+		tx.canceled(old, old.Position)
 		changes = append(changes, state.take())
 	}
 	out := &v.ChangeTimerResponse{}
 	next := Timer{Epoch: pos.Epoch, Stream: tx.Cause.Stream, Version: tx.Cause.Version, Position: tx.Cause.Position, Digest: content}
 	if s != nil {
-		next.Schedule = stored(n, operation, s)
+		next.Schedule, next.Ledger = stored(n, operation, s), tx.notes.reserve(operation, pos.Epoch, tx.Cause.Position)
 		next.Due = next.Schedule.Due
 		out.SetDue(timestamppb.New(next.Due))
 		changes = append(changes, putDue(state.name.key, next))
@@ -497,9 +520,11 @@ func (tx TimerTx) reserve(n *v.TimerName, r *v.TimerReservation) (*v.ChangeTimer
 	if err := state.next(n); err != nil {
 		return nil, nil, err
 	}
-	state.name.value.Epoch, state.name.value.Schedule = tx.Epoch, schedule
+	ledger := tx.notes.reserve(operation, tx.Epoch, r.GetReservationId())
+	state.name.value.Epoch, state.name.value.Schedule, state.name.value.Ledger = tx.Epoch, schedule, ledger
 	state.booking.value = Booking{
-		State: v.TimerBooking_STATE_SCHEDULED, Reservation: r.GetReservationId(), Request: requestDigest(n, r.GetSchedule()), Targets: targetDigest(r.GetSchedule()), Due: schedule.Due,
+		Ledger: ledger,
+		State:  v.TimerBooking_STATE_SCHEDULED, Reservation: r.GetReservationId(), Request: requestDigest(n, r.GetSchedule()), Targets: targetDigest(r.GetSchedule()), Due: schedule.Due,
 		Scheduled: state.name.value.Generation, Generation: state.name.value.Generation,
 	}
 	return answer(), []change{state.name.put(), putDue(state.name.key, state.name.value), state.booking.put()}, nil
@@ -528,6 +553,8 @@ func (tx TimerTx) cancel(n *v.TimerName, r *v.TimerReservation) (*v.ChangeTimerR
 		if !state.waits(operation) {
 			return nil, nil, connect.NewError(connect.CodeDataLoss, "the reservation is not on its timer")
 		}
+		tx.canceled(state.name.value, r.GetReservationId())
+		state.booking.value.Ledger = tx.notes.ledger
 		changes = append(changes, state.take())
 		if err := state.next(n); err != nil {
 			return nil, nil, err
@@ -601,15 +628,16 @@ func (tx TimerTx) claim(n *v.TimerName, f *v.TimerFiring) (*v.ChangeTimerRespons
 			return nil, nil, err
 		}
 		schedule := *state.name.value.Schedule
+		state.firing.value = Timer{Epoch: tx.Epoch, Position: state.name.value.Position, Schedule: &schedule, Ledger: tx.known(state.name.value, state.origin())}
 		changes = append(changes, state.take())
 		if err := state.next(n); err != nil {
 			return nil, nil, err
 		}
 		schedule.Next = lease
-		state.firing.value = Timer{Epoch: tx.Epoch, Schedule: &schedule}
 		changes = append(changes, state.name.put())
 		if n.GetKind() == v.TimerName_KIND_DIRECT {
 			state.booking.value.State, state.booking.value.Generation = v.TimerBooking_STATE_FIRING, state.name.value.Generation
+			state.booking.value.Ledger = state.firing.value.Ledger
 			changes = append(changes, state.booking.put())
 		}
 	} else {
@@ -623,6 +651,7 @@ func (tx TimerTx) claim(n *v.TimerName, f *v.TimerFiring) (*v.ChangeTimerRespons
 			return nil, nil, err
 		}
 		changes = append(changes, Delete(dueKey(tx.Epoch, state.firing.key, state.firing.value.Schedule.Next), Any))
+		state.firing.value.Ledger = tx.known(state.firing.value, state.origin())
 		state.firing.value.Schedule.Next = lease
 	}
 	changes = append(changes, state.firing.put(), putDue(state.firing.key, state.firing.value))
@@ -677,6 +706,16 @@ func (tx TimerTx) decide(n *v.TimerName, d *v.TimerDecision) (*v.ChangeTimerResp
 	if b := state.booking.value; d.GetKind() == v.TimerDecision_KIND_REBOOK && b.State == v.TimerBooking_STATE_REBOOKED {
 		return v.ChangeTimerResponse_builder{OperationId: b.Successor}.Build(), nil, nil
 	}
+	if d.GetKind() == v.TimerDecision_KIND_REBOOK && !tx.notes.on() {
+		return nil, nil, refused("only a ledger can show that the command neither ran nor was canceled since the backup: open the Cell with urdr.RecordTimers, or cancel the command and schedule it as a new one")
+	}
+	if !waits && !firing && d.GetKind() == v.TimerDecision_KIND_REBOOK && d.HasLost() {
+		changes, successor, err := tx.revive(n, &state, operation, d.GetLost())
+		if err != nil {
+			return nil, nil, err
+		}
+		return v.ChangeTimerResponse_builder{OperationId: successor}.Build(), append(changes, log(RequestRebook)), nil
+	}
 	if !waits && !firing {
 		return nil, nil, connect.Errorf(connect.CodeNotFound, "no command is scheduled with the key %q", operation)
 	}
@@ -687,6 +726,7 @@ func (tx TimerTx) decide(n *v.TimerName, d *v.TimerDecision) (*v.ChangeTimerResp
 		if firing {
 			return nil, nil, refused("the firing is committed, so an attempt can have run the command: give up on it to stop the attempts")
 		}
+		tx.canceled(state.name.value, state.origin())
 		changes := []change{state.take()}
 		if err := state.next(n); err != nil {
 			return nil, nil, err
@@ -694,6 +734,7 @@ func (tx TimerTx) decide(n *v.TimerName, d *v.TimerDecision) (*v.ChangeTimerResp
 		changes = append(changes, state.name.put(), log(RequestUnschedule))
 		if state.booking.found() {
 			state.booking.value.State, state.booking.value.Generation = v.TimerBooking_STATE_CANCELED, state.name.value.Generation
+			state.booking.value.Ledger = tx.notes.ledger
 			changes = append(changes, state.booking.put())
 		}
 		return out, changes, nil
@@ -701,6 +742,8 @@ func (tx TimerTx) decide(n *v.TimerName, d *v.TimerDecision) (*v.ChangeTimerResp
 		if !firing {
 			return nil, nil, refused("the firing is not committed: cancel the command instead")
 		}
+		tx.canceled(state.firing.value, state.origin())
+		state.booking.value.Ledger = tx.notes.ledger
 		return out, append(state.finish(v.TimerBooking_STATE_GIVEN_UP), log(RequestGiveUpFiring)), nil
 	case v.TimerDecision_KIND_LINK:
 		if !firing || !held {
@@ -726,20 +769,22 @@ func (tx TimerTx) decide(n *v.TimerName, d *v.TimerDecision) (*v.ChangeTimerResp
 // with another ID. A committed firing stays one.
 func (tx TimerTx) rebook(n *v.TimerName, state *timerState, operation string) ([]change, string, error) {
 	successor := operationPrefix + idempotency.Key(operation, tx.Epoch, "", 0, "rebook")
-	old := state.booking
+	old, origin := state.booking, state.origin()
 	if old.found() {
 		// The caller keeps the ID and finds the reservation in the new epoch.
 		successor = ReservationOperation(tx.Source, tx.Epoch, n, old.value.Reservation)
-		entries, err := tx.Read(timerBookings + successor)
-		if err != nil {
+		if err := tx.unused(successor); err != nil {
 			return nil, "", err
 		}
-		if len(entries) != 1 || entries[0].GetVersion() != 0 {
-			return nil, "", refused("the reservation ID is already used since the restore: cancel or give up on the held command")
-		}
 	}
+	held := state.firing.value
+	if !state.firing.found() {
+		held = state.name.value
+	}
+	tx.notes.replace(operation, held.Epoch, origin, successor, tx.Epoch)
 	var changes []change
 	booked := old.value
+	booked.Ledger = tx.notes.ledger
 	if old.found() {
 		booked.State = v.TimerBooking_STATE_SCHEDULED
 	}
@@ -748,7 +793,7 @@ func (tx TimerTx) rebook(n *v.TimerName, state *timerState, operation string) ([
 		changes = append(changes, state.firing.gone(), Delete(dueKey(t.Epoch, state.firing.key, t.Schedule.Next), Any))
 		schedule := *t.Schedule
 		schedule.Key, schedule.Next, schedule.Attempts = successor, tx.Now.Truncate(time.Microsecond), 0
-		next := record[Timer]{key: timerFirings + successor, value: Timer{Epoch: tx.Epoch, Schedule: &schedule}}
+		next := record[Timer]{key: timerFirings + successor, value: Timer{Epoch: tx.Epoch, Position: t.Position, Schedule: &schedule, Ledger: tx.notes.ledger}}
 		changes = append(changes, next.put(), putDue(next.key, next.value))
 		if old.found() {
 			booked.State = v.TimerBooking_STATE_FIRING
@@ -760,7 +805,7 @@ func (tx TimerTx) rebook(n *v.TimerName, state *timerState, operation string) ([
 			return nil, "", err
 		}
 		schedule.Key, schedule.Next, schedule.Attempts = successor, schedule.Due, 0
-		state.name.value.Epoch, state.name.value.Schedule = tx.Epoch, &schedule
+		state.name.value.Epoch, state.name.value.Schedule, state.name.value.Ledger = tx.Epoch, &schedule, tx.notes.ledger
 		booked.Scheduled, booked.Generation = state.name.value.Generation, state.name.value.Generation
 		changes = append(changes, state.name.put(), putDue(state.name.key, state.name.value))
 	}
@@ -768,8 +813,52 @@ func (tx TimerTx) rebook(n *v.TimerName, state *timerState, operation string) ([
 		next := record[Booking]{key: timerBookings + successor, value: booked}
 		changes = append(changes, next.put())
 	}
-	old.value.State, old.value.Successor, old.value.Epoch = v.TimerBooking_STATE_REBOOKED, successor, tx.Epoch
+	old.value.State, old.value.Successor, old.value.Epoch, old.value.Ledger = v.TimerBooking_STATE_REBOOKED, successor, tx.Epoch, tx.notes.ledger
 	return append(changes, old.put()), successor, nil
+}
+
+// unused refuses an operation that has a booking.
+func (tx TimerTx) unused(operation string) error {
+	entries, err := tx.Read(timerBookings + operation)
+	if err != nil {
+		return err
+	}
+	if len(entries) != 1 || entries[0].GetVersion() != 0 {
+		return refused("the reservation ID is already used since the restore: cancel or give up on the held command")
+	}
+	return nil
+}
+
+// revive starts a reservation that a restore removed as one of this epoch, with
+// what the ledger has about it.
+func (tx TimerTx) revive(n *v.TimerName, state *timerState, operation string, lost *v.TimerReservation) ([]change, string, error) {
+	if n.GetKind() != v.TimerName_KIND_DIRECT || operation != ReservationOperation(tx.Source, lost.GetEpoch(), n, lost.GetReservationId()) {
+		return nil, "", connect.NewError(connect.CodeInvalidArgument, "the lost reservation has another key")
+	}
+	if state.booking.found() || lost.GetEpoch() == tx.Epoch {
+		return nil, "", refused("the Cell has the reservation: only one that a restore removed can be brought back")
+	}
+	if state.name.value.Schedule != nil {
+		return nil, "", connect.Errorf(connect.CodeAlreadyExists, "another reservation holds the name %q", n.GetId())
+	}
+	successor := ReservationOperation(tx.Source, tx.Epoch, n, lost.GetReservationId())
+	if err := tx.unused(successor); err != nil {
+		return nil, "", err
+	}
+	if err := state.next(n); err != nil {
+		return nil, "", err
+	}
+	tx.notes.replace(operation, lost.GetEpoch(), lost.GetReservationId(), successor, tx.Epoch)
+	schedule := stored(n, successor, lost.GetSchedule())
+	state.name.value.Epoch, state.name.value.Schedule, state.name.value.Ledger = tx.Epoch, schedule, tx.notes.ledger
+	booked := Booking{
+		State: v.TimerBooking_STATE_SCHEDULED, Reservation: lost.GetReservationId(), Request: requestDigest(n, lost.GetSchedule()), Targets: targetDigest(lost.GetSchedule()), Due: schedule.Due,
+		Scheduled: state.name.value.Generation, Generation: state.name.value.Generation, Ledger: tx.notes.ledger,
+	}
+	next := record[Booking]{key: timerBookings + successor, value: booked}
+	booked.State, booked.Successor, booked.Epoch = v.TimerBooking_STATE_REBOOKED, successor, tx.Epoch
+	state.booking.value = booked
+	return []change{state.name.put(), putDue(state.name.key, state.name.value), next.put(), state.booking.put()}, successor, nil
 }
 
 // Schedules lists what waits for its time or for its next attempt, by next

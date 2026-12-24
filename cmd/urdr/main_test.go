@@ -193,6 +193,14 @@ func (f *fakeAdmin) RebookScheduledCommand(ctx context.Context, req *urdrv1.Rebo
 	return urdrv1.RebookScheduledCommandResponse_builder{Key: "timer/new"}.Build(), nil
 }
 
+func (f *fakeAdmin) ReviewScheduledCommands(ctx context.Context, req *urdrv1.ReviewScheduledCommandsRequest) (*urdrv1.ReviewScheduledCommandsResponse, error) {
+	f.record(ctx, fmt.Sprintf("ReviewScheduledCommands %q %d", req.GetAfterKey(), req.GetLimit()))
+	return urdrv1.ReviewScheduledCommandsResponse_builder{Commands: []*urdrv1.ScheduledCommandEvidence{
+		urdrv1.ScheduledCommandEvidence_builder{Key: "timer/old", Verdict: urdrv1.ScheduledCommandVerdict_SCHEDULED_COMMAND_VERDICT_UNFIRED, Held: true, Command: "urdrtest.v1.DepositRequest", TimerId: "old", Detail: "no attempt"}.Build(),
+		urdrv1.ScheduledCommandEvidence_builder{Key: "timer/ran", Verdict: urdrv1.ScheduledCommandVerdict_SCHEDULED_COMMAND_VERDICT_FIRED, Reactor: "mailer", Command: "urdrtest.v1.DepositRequest", TimerId: "remind", Detail: "may have run"}.Build(),
+	}}.Build(), nil
+}
+
 func (f *fakeAdmin) WatchEvents(ctx context.Context, req *urdrv1.WatchEventsRequest, stream urdrv1connect.AdminServiceWatchEventsServerStream) error {
 	f.record(ctx, fmt.Sprintf("WatchEvents %v %q %d", req.GetStreamTypes(), req.GetCursor(), req.GetLatest()))
 	page, err := f.ReadStream(ctx, urdrv1.ReadStreamRequest_builder{StreamType: "account", StreamId: "42"}.Build())
@@ -630,6 +638,26 @@ func TestScheduledListsAndUnscheduleCancels(t *testing.T) {
 	slices.Sort(f.calls)
 	if !slices.Equal(f.calls, wantCalls) {
 		t.Errorf("calls = %q, want %q", f.calls, wantCalls)
+	}
+}
+
+func TestEvidenceShowsWhatCanBeRebooked(t *testing.T) {
+	t.Parallel()
+	f := &fakeAdmin{}
+	code, stdout, stderr := urdr(t, "--addr", serve(t, f), "evidence", "--after", "timer/a", "--limit", "5")
+	if code != 0 {
+		t.Fatalf("exit code %d: %s", code, stderr)
+	}
+	want := []string{
+		"KEY VERDICT HELD OWNER TIMER_ID COMMAND DETAIL",
+		"timer/old unfired true - old urdrtest.v1.DepositRequest no attempt",
+		"timer/ran fired false mailer remind urdrtest.v1.DepositRequest may have run",
+	}
+	if got := lines(stdout); !slices.Equal(got, want) {
+		t.Errorf("stdout = %q, want %q", got, want)
+	}
+	if want := []string{`ReviewScheduledCommands "timer/a" 5`}; !slices.Equal(f.calls, want) {
+		t.Errorf("calls = %q, want %q", f.calls, want)
 	}
 }
 

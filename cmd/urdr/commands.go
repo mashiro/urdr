@@ -146,6 +146,22 @@ func (c *cli) rebook(ctx context.Context, cmd *ucli.Command) error {
 	return err
 }
 
+func (c *cli) evidence(ctx context.Context, cmd *ucli.Command) error {
+	res, err := c.admin().ReviewScheduledCommands(ctx, urdrv1.ReviewScheduledCommandsRequest_builder{Limit: cmd.Uint32("limit"), AfterKey: cmd.String("after")}.Build())
+	if err != nil {
+		return err
+	}
+	if c.json {
+		return c.printJSON(res, protojson.MarshalOptions{})
+	}
+	w := c.table("KEY", "VERDICT", "HELD", "OWNER", "TIMER_ID", "COMMAND", "DETAIL")
+	for _, e := range res.GetCommands() {
+		verdict := strings.ToLower(strings.TrimPrefix(e.GetVerdict().String(), "SCHEDULED_COMMAND_VERDICT_"))
+		row(w, e.GetKey(), verdict, e.GetHeld(), cmp.Or(e.GetReactor(), e.GetProcessingId()), e.GetTimerId(), e.GetCommand(), e.GetDetail())
+	}
+	return w.Flush()
+}
+
 // defaultPage is how many events read reads, or streams streams lists,
 // without --limit or with --limit 0.
 const defaultPage = 100

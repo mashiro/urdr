@@ -50,6 +50,7 @@ func RunRestore(t *testing.T, open func(*testing.T) Storage) {
 	t.Run("copies", func(t *testing.T) { checkRestoredCopies(t, open(t)) })
 	t.Run("damaged marker", func(t *testing.T) { checkDamagedMarker(t, open(t)) })
 	t.Run("schedules", func(t *testing.T) { checkRestoredSchedules(t, open(t)) })
+	t.Run("evidence", func(t *testing.T) { checkRestoredEvidence(t, open(t)) })
 	t.Run("polls", func(t *testing.T) { checkStalePolls(t, open(t)) })
 	t.Run("deletions", func(t *testing.T) { checkRestoredDeletions(t, open(t)) })
 	t.Run("steps", func(t *testing.T) { checkRestoredSteps(t, open(t)) })
@@ -97,7 +98,10 @@ func approve(r *recovery.Report) recovery.Approval {
 }
 
 // restart isolates and resumes the storage in a new epoch.
-func (r restored) restart() (*recovery.Report, string) {
+func (r restored) restart() (*recovery.Report, string) { r.t.Helper(); return r.restartWith(nil) }
+
+// restartWith compares the timers with the ledger too.
+func (r restored) restartWith(l recovery.TimerLedger) (*recovery.Report, string) {
 	r.t.Helper()
 	s, epoch := r.recovery(), recovery.NewEpoch()
 	if err := s.Isolate(r.t.Context(), epoch); err != nil {
@@ -107,7 +111,13 @@ func (r restored) restart() (*recovery.Report, string) {
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	if err := s.Resume(r.t.Context(), approve(report)); err != nil {
+	approval := approve(report)
+	if l != nil {
+		if approval.Timers, _, err = recovery.ReviewTimers(r.t.Context(), s, l); err != nil {
+			r.t.Fatal(err)
+		}
+	}
+	if err := s.Resume(r.t.Context(), approval); err != nil {
 		r.t.Fatal(err)
 	}
 	return report, epoch
@@ -1191,7 +1201,11 @@ func checkRestoreChain(t *testing.T, s Storage) {
 func checkRestoredSchedules(t *testing.T, s Storage) {
 	ctx := t.Context()
 	r := restored{s, t}
-	w := timerCaller{r.open()}
+	ledger := recovery.TimerDirectory(t.TempDir())
+	w := timerCaller{urdr.RecordTimers(r.open().Cell, ledger)}
+	if err := w.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
 	src, former := source(t, w), w.Epoch()
 	due := time.Now().Add(-time.Minute)
 	schedule := func(c timerCaller, name string) error {
@@ -1211,11 +1225,11 @@ func checkRestoredSchedules(t *testing.T, s Storage) {
 			t.Fatal(err)
 		}
 	}
-	report, _ := r.restart()
+	report, _ := r.restartWith(ledger)
 	if report.Schedules != 4 {
 		t.Fatalf("report %+v", report)
 	}
-	w = timerCaller{r.open()}
+	w = timerCaller{urdr.RecordTimers(r.open().Cell, ledger)}
 	fired := func() []string {
 		t.Helper()
 		keys := w.fire(t, true)
@@ -1270,19 +1284,18 @@ func checkRestoredSchedules(t *testing.T, s Storage) {
 	}
 	decide("canceled", v.TimerDecision_KIND_CANCEL)
 	decide("closed", v.TimerDecision_KIND_LINK)
-	early, firing := decide("early", v.TimerDecision_KIND_REBOOK), decide("firing", v.TimerDecision_KIND_REBOOK)
-	for name, state := range map[string]v.TimerBooking_State{"canceled": v.TimerBooking_STATE_CANCELED, "closed": v.TimerBooking_STATE_FIRED, "early": v.TimerBooking_STATE_REBOOKED, "firing": v.TimerBooking_STATE_REBOOKED} {
+	_, err = w.rebook(ctx, cellstate.ReservationOperation(src, former, directTimer("firing"), "A"))
+	wantCode(t, "rebooking a firing that a worker ran", err, connect.CodeFailedPrecondition)
+	decide("firing", v.TimerDecision_KIND_GIVE_UP)
+	early := decide("early", v.TimerDecision_KIND_REBOOK)
+	for name, state := range map[string]v.TimerBooking_State{"canceled": v.TimerBooking_STATE_CANCELED, "closed": v.TimerBooking_STATE_FIRED, "early": v.TimerBooking_STATE_REBOOKED, "firing": v.TimerBooking_STATE_GIVEN_UP} {
 		b := lookup(name, former)
 		if b.GetState() != state || (state == v.TimerBooking_STATE_REBOOKED) != (b.GetRebookedEpoch() == w.Epoch()) {
 			t.Fatalf("%s: %v", name, b)
 		}
 	}
-	got := fired()
-	slices.Sort(got)
-	want := []string{early, firing}
-	slices.Sort(want)
-	if !slices.Equal(got, want) {
-		t.Fatalf("ran %q, want the two that were rebooked: %q", got, want)
+	if got := fired(); !slices.Equal(got, []string{early}) {
+		t.Fatalf("ran %q, want the one that was rebooked: %q", got, early)
 	}
 	if b := lookup("early", w.Epoch()); b.GetState() != v.TimerBooking_STATE_FIRED {
 		t.Fatal(b)
@@ -1295,7 +1308,7 @@ func checkRestoredSchedules(t *testing.T, s Storage) {
 	for _, r := range requests {
 		kinds[r.Kind]++
 	}
-	if kinds[cellstate.RequestUnschedule] != 1 || kinds[cellstate.RequestRebook] != 3 {
+	if kinds[cellstate.RequestUnschedule] != 1 || kinds[cellstate.RequestGiveUpFiring] != 1 || kinds[cellstate.RequestRebook] != 2 {
 		t.Fatal(kinds)
 	}
 }

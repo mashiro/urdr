@@ -69,6 +69,9 @@ const (
 	// AdminServiceRebookScheduledCommandProcedure is the procedure name of the AdminService's
 	// RebookScheduledCommand RPC.
 	AdminServiceRebookScheduledCommandProcedure = "/urdr.v1.AdminService/RebookScheduledCommand"
+	// AdminServiceReviewScheduledCommandsProcedure is the procedure name of the AdminService's
+	// ReviewScheduledCommands RPC.
+	AdminServiceReviewScheduledCommandsProcedure = "/urdr.v1.AdminService/ReviewScheduledCommands"
 )
 
 var (
@@ -198,6 +201,13 @@ var (
 			Procedure:  AdminServiceRebookScheduledCommandProcedure,
 		}
 	})
+	adminServiceReviewScheduledCommandsSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_urdr_v1_admin_proto.Services().ByName("AdminService").Methods().ByName("ReviewScheduledCommands"),
+			Procedure:  AdminServiceReviewScheduledCommandsProcedure,
+		}
+	})
 )
 
 // AdminServiceClient is a client for the urdr.v1.AdminService service.
@@ -247,8 +257,14 @@ type AdminServiceClient interface {
 	// once its firing is committed, unless the request gives up on it.
 	CancelScheduledCommand(context.Context, *v1.CancelScheduledCommandRequest) (*v1.CancelScheduledCommandResponse, error)
 	// Replaces a command that a restore holds by one that runs, under another
-	// key. It closes the held one instead when the Cell has its decision.
+	// key. It closes the held one instead when the Cell has its decision. A
+	// reservation that the restore removed can be replaced too. The ledger of the
+	// timers has to show that the command never fired and that nothing canceled
+	// or replaced it. Repeating the call returns the same new key.
 	RebookScheduledCommand(context.Context, *v1.RebookScheduledCommandRequest) (*v1.RebookScheduledCommandResponse, error)
+	// Compares the commands scheduled before the last restore with the ledger of
+	// the timers, by key. FailedPrecondition without a ledger.
+	ReviewScheduledCommands(context.Context, *v1.ReviewScheduledCommandsRequest) (*v1.ReviewScheduledCommandsResponse, error)
 }
 
 // NewAdminServiceClient constructs a client for the urdr.v1.AdminService service. Multiple service
@@ -324,8 +340,14 @@ type AdminServiceHandler interface {
 	// once its firing is committed, unless the request gives up on it.
 	CancelScheduledCommand(context.Context, *v1.CancelScheduledCommandRequest) (*v1.CancelScheduledCommandResponse, error)
 	// Replaces a command that a restore holds by one that runs, under another
-	// key. It closes the held one instead when the Cell has its decision.
+	// key. It closes the held one instead when the Cell has its decision. A
+	// reservation that the restore removed can be replaced too. The ledger of the
+	// timers has to show that the command never fired and that nothing canceled
+	// or replaced it. Repeating the call returns the same new key.
 	RebookScheduledCommand(context.Context, *v1.RebookScheduledCommandRequest) (*v1.RebookScheduledCommandResponse, error)
+	// Compares the commands scheduled before the last restore with the ledger of
+	// the timers, by key. FailedPrecondition without a ledger.
+	ReviewScheduledCommands(context.Context, *v1.ReviewScheduledCommandsRequest) (*v1.ReviewScheduledCommandsResponse, error)
 }
 
 // RegisterAdminServiceHandler registers svc as the urdr.v1.AdminService implementation on server.
@@ -350,6 +372,7 @@ func RegisterAdminServiceHandler(server *connect.Server, svc AdminServiceHandler
 		connect.Method{Spec: adminServiceListScheduledCommandsSpec(), Handler: adapter.listScheduledCommands},
 		connect.Method{Spec: adminServiceCancelScheduledCommandSpec(), Handler: adapter.cancelScheduledCommand},
 		connect.Method{Spec: adminServiceRebookScheduledCommandSpec(), Handler: adapter.rebookScheduledCommand},
+		connect.Method{Spec: adminServiceReviewScheduledCommandsSpec(), Handler: adapter.reviewScheduledCommands},
 	)
 }
 
@@ -441,6 +464,10 @@ func (UnimplementedAdminServiceHandler) CancelScheduledCommand(context.Context, 
 
 func (UnimplementedAdminServiceHandler) RebookScheduledCommand(context.Context, *v1.RebookScheduledCommandRequest) (*v1.RebookScheduledCommandResponse, error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.AdminService.RebookScheduledCommand is not implemented")
+}
+
+func (UnimplementedAdminServiceHandler) ReviewScheduledCommands(context.Context, *v1.ReviewScheduledCommandsRequest) (*v1.ReviewScheduledCommandsResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.AdminService.ReviewScheduledCommands is not implemented")
 }
 
 type adminServiceClient struct {
@@ -586,6 +613,14 @@ func (c *adminServiceClient) CancelScheduledCommand(ctx context.Context, req *v1
 func (c *adminServiceClient) RebookScheduledCommand(ctx context.Context, req *v1.RebookScheduledCommandRequest) (*v1.RebookScheduledCommandResponse, error) {
 	var res v1.RebookScheduledCommandResponse
 	if err := c.client.CallUnary(ctx, adminServiceRebookScheduledCommandSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *adminServiceClient) ReviewScheduledCommands(ctx context.Context, req *v1.ReviewScheduledCommandsRequest) (*v1.ReviewScheduledCommandsResponse, error) {
+	var res v1.ReviewScheduledCommandsResponse
+	if err := c.client.CallUnary(ctx, adminServiceReviewScheduledCommandsSpec(), req, &res); err != nil {
 		return nil, err
 	}
 	return &res, nil
@@ -799,6 +834,18 @@ func (h adminServiceHandler) rebookScheduledCommand(ctx context.Context, _ conne
 		return err
 	}
 	res, err := h.svc.RebookScheduledCommand(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h adminServiceHandler) reviewScheduledCommands(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.ReviewScheduledCommandsRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.ReviewScheduledCommands(ctx, &req)
 	if err != nil {
 		return err
 	}

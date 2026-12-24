@@ -99,8 +99,9 @@ func testCellStore(t *testing.T, shards int, retention time.Duration, opts ...po
 
 // openTestCell returns the Cell with a function that starts another epoch, as an
 // operator does after a restore, and opens it again. c is then from before. A
-// lifetime of 0 is the default one of tokens.
-func openTestCell(t *testing.T, shards int, retention, lifetime time.Duration, opts ...poolOption) (pool *pgxpool.Pool, c urdr.Cell, restart func() urdr.Cell) {
+// lifetime of 0 is the default one of tokens. restart takes the ledger of the
+// timers, if the Cell has one.
+func openTestCell(t *testing.T, shards int, retention, lifetime time.Duration, opts ...poolOption) (pool *pgxpool.Pool, c urdr.Cell, restart func(recovery.TimerLedger) urdr.Cell) {
 	t.Helper()
 	pool = postgrestest.Pool(t)
 	if len(opts) > 0 {
@@ -153,13 +154,13 @@ func openTestCell(t *testing.T, shards int, retention, lifetime time.Duration, o
 			t.Error(err)
 		}
 	})
-	return pool, c, func() urdr.Cell {
+	return pool, c, func(ledger recovery.TimerLedger) urdr.Cell {
 		t.Helper()
 		s, err := storage()
 		if err != nil {
 			t.Fatal(err)
 		}
-		resumeTestBackup(t, s)
+		resumeTestBackup(t, s, ledger)
 		c, err := reopen()
 		if err != nil {
 			t.Fatal(err)
@@ -168,7 +169,7 @@ func openTestCell(t *testing.T, shards int, retention, lifetime time.Duration, o
 	}
 }
 
-func resumeTestBackup(t *testing.T, s recovery.Storage) {
+func resumeTestBackup(t *testing.T, s recovery.Storage, ledger recovery.TimerLedger) {
 	t.Helper()
 	if err := s.Isolate(t.Context(), recovery.NewEpoch()); err != nil {
 		t.Fatal(err)
@@ -180,6 +181,11 @@ func resumeTestBackup(t *testing.T, s recovery.Storage) {
 	a := recovery.Approval{Epoch: report.Epoch, Digest: report.Digest(), Operator: "test", Evidence: map[recovery.Question]string{}}
 	for _, q := range report.Questions {
 		a.Evidence[q] = "nothing was lost"
+	}
+	if ledger != nil {
+		if a.Timers, _, err = recovery.ReviewTimers(t.Context(), s, ledger); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if err := s.Resume(t.Context(), a); err != nil {
 		t.Fatal(err)
