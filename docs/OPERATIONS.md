@@ -715,7 +715,9 @@ subscriber and shard return `DataLoss`. The subscriber goes on with its
 other shards. A worker that looks at every shard gets their events first, and
 `DataLoss` only when it finds none. A busy subscriber can therefore run
 without an error in the log. `Migrate` and `Run` succeed. `App.Status` shows
-the subscriber as stopped and `urdr.stopped` is 1, so alert on those.
+the subscriber as stopped and `urdr.stopped` is 1 in every process that
+registers it and runs, so alert on those. Both return to normal once the
+lane is repaired. `urdr.lag` leaves the halted shard out.
 
 The audit also checks where the lane started, because a wrong start could
 end a wait for an event that never arrived. The halted lane counts as unread,

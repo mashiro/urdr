@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"errors"
+	"maps"
 	"net/http/httptest"
 	"strconv"
 	"sync"
@@ -14,6 +15,7 @@ import (
 	"connectrpc.com/connect/v2"
 	"github.com/apple/foundationdb/bindings/go/src/fdb"
 	"github.com/apple/foundationdb/bindings/go/src/fdb/tuple"
+	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"google.golang.org/protobuf/proto"
 
 	"github.com/mashiro/urdr"
@@ -23,6 +25,7 @@ import (
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	load "github.com/mashiro/urdr/internal/gen/urdrtest/load/v1"
 	"github.com/mashiro/urdr/internal/testutil/fdbtest"
+	"github.com/mashiro/urdr/internal/testutil/gauges"
 	"github.com/mashiro/urdr/internal/testutil/loadcart"
 	"github.com/mashiro/urdr/internal/testutil/tokens"
 	"github.com/mashiro/urdr/publish"
@@ -147,8 +150,12 @@ func TestAppRunsBesideAHaltedLane(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			reader := sdkmetric.NewManualReader()
 			open := func() (app *urdr.App, list, other *urdr.View, create *urdr.Command[tasks.Task, *task.CreateTaskRequest]) {
-				app = urdr.New(cell)
+				reader = sdkmetric.NewManualReader()
+				app = urdr.New(cell, urdr.WithExtensions(func(x *urdr.Extender) {
+					x.MeterProvider(sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader)))
+				}))
 				s := urdr.NewStream[tasks.Task, *task.TaskEvent](app, "task")
 				list, other = urdr.NewView(app, "list"), urdr.NewView(app, "other")
 				for _, view := range []*urdr.View{list, other} {
@@ -172,8 +179,9 @@ func TestAppRunsBesideAHaltedLane(t *testing.T) {
 				}
 				written[j] = out.Token
 			}
+			lane := tuple.Tuple{[]byte(domain), 0, "lane", "list"}
 			if _, err := db.Transact(func(tx fdb.Transaction) (any, error) {
-				tx.Set(tuple.Tuple{[]byte(domain), 0, "lane", "list"}, []byte("corrupt"))
+				tx.Set(lane, []byte("corrupt"))
 				return nil, nil
 			}); err != nil {
 				t.Fatal(err)
@@ -185,7 +193,8 @@ func TestAppRunsBesideAHaltedLane(t *testing.T) {
 			if err := app.Migrate(ctx); err != nil {
 				t.Fatal("a halted lane keeps the App from starting:", err)
 			}
-			urdrtest.Run(t, app)
+			stop := run(ctx, app)
+			defer stop()
 			for _, token := range written {
 				if err := other.Await(ctx, token); err != nil {
 					t.Error("the other View:", err)
@@ -197,12 +206,47 @@ func TestAppRunsBesideAHaltedLane(t *testing.T) {
 			if err := list.Await(ctx, written[0]); connect.CodeOf(err) != connect.CodeDataLoss {
 				t.Errorf("the halted shard = %v, want DataLoss", err)
 			}
-			st, err := app.Status(ctx)
-			if err != nil || !st.Reactors[0].Stopped || st.Reactors[1].Stopped {
-				t.Errorf("status = %+v, %v", st, err)
+			// The metric tells the same as the status, also where nothing fails in
+			// this process.
+			stopped := func(when string, want map[string]int64) {
+				t.Helper()
+				st, err := app.Status(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, p := range st.Reactors {
+					if p.Stopped != (want[p.Name] == 1) {
+						t.Errorf("%s: status = %+v", when, p)
+					}
+				}
+				if got := gauges.ByReactor(t, reader, "urdr.stopped"); !maps.Equal(got, want) {
+					t.Errorf("%s: urdr.stopped = %v, want %v", when, got, want)
+				}
 			}
+			stopped("halted", map[string]int64{"list": 1, "other": 0})
+			stop()
+
+			if _, err := db.Transact(func(tx fdb.Transaction) (any, error) { tx.Clear(lane); return nil, nil }); err != nil {
+				t.Fatal(err)
+			}
+			app, list, _, _ = open()
+			defer run(ctx, app)()
+			for _, token := range written {
+				if err := list.Await(ctx, token); err != nil {
+					t.Error("after the recovery:", err)
+				}
+			}
+			stopped("recovered", map[string]int64{"list": 0, "other": 0})
 		})
 	}
+}
+
+// run runs an App until stop returns.
+func run(ctx context.Context, app *urdr.App, opts ...urdr.RunOption) (stop func()) {
+	ctx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() { defer close(done); app.Run(ctx, opts...) }()
+	return sync.OnceFunc(func() { cancel(); <-done })
 }
 
 // A View parks a stream and then loses its lane. After the documented recovery,
@@ -281,15 +325,12 @@ func TestClearedLaneRetriesFailures(t *testing.T) {
 					t.Fatal(err)
 				}
 				failures.Store(1 << 40)
-				run, stop := context.WithCancel(ctx)
-				done := make(chan struct{})
-				go func() { defer close(done); first.Run(run) }()
+				stop := run(ctx, first)
 				select {
 				case <-retried: // The second failure follows an Ack that parked the stream.
 				case <-ctx.Done():
 				}
 				stop()
-				<-done
 				lane([]byte("corrupt"))
 				if err := foundationdb.Audit(ctx, c); err != nil {
 					t.Fatal(err)

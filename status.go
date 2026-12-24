@@ -39,8 +39,10 @@ type Progress struct {
 	Failing   string
 	Since     time.Time
 	UpdatedAt time.Time
-	Stopped   bool
-	Paused    bool
+	// Stopped tells that a shard gets no more events until an operator acts, for
+	// example because its position is damaged.
+	Stopped bool
+	Paused  bool
 	// HandlerVersion is the version that receives events (WithHandlerVersion).
 	HandlerVersion uint64
 }
@@ -132,7 +134,7 @@ func (a *App) observeStatus(meter metric.Meter) {
 	lag, _ := meter.Float64ObservableGauge("urdr.lag", metric.WithUnit("s"),
 		metric.WithDescription("How long ago the oldest unread event was stored."))
 	stopped, _ := meter.Int64ObservableGauge("urdr.stopped",
-		metric.WithDescription("1 when a reactor is failing or refused in this process."))
+		metric.WithDescription("1 when the Cell stopped a reactor on a shard, or when it is failing or refused in this process."))
 	parked, _ := meter.Int64ObservableGauge("urdr.parked",
 		metric.WithDescription("Streams that wait for a failed event of theirs."))
 	paused, _ := meter.Int64ObservableGauge("urdr.paused",
@@ -166,7 +168,7 @@ func (a *App) observeStatus(meter metric.Meter) {
 				o.ObserveInt64(behind, int64(p.Behind), attrs)
 				o.ObserveFloat64(lag, p.Lag.Seconds(), attrs)
 				var s int64
-				if here[localFollower{p.Source, p.Name}] || here[localFollower{"", p.Name}] {
+				if p.Stopped || here[localFollower{p.Source, p.Name}] || here[localFollower{"", p.Name}] {
 					s = 1
 				}
 				o.ObserveInt64(stopped, s, attrs)

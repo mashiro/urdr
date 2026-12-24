@@ -12,7 +12,6 @@ import (
 
 	"connectrpc.com/connect/v2"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
-	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 
 	"github.com/mashiro/urdr"
 	"github.com/mashiro/urdr/cluster"
@@ -20,6 +19,7 @@ import (
 	"github.com/mashiro/urdr/examples/starter/tasks"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/cellstate"
+	"github.com/mashiro/urdr/internal/testutil/gauges"
 	"github.com/mashiro/urdr/urdrtest"
 )
 
@@ -395,21 +395,7 @@ func TestRefusedGroupIsReportedStopped(t *testing.T) {
 	if err := healthy.Await(ctx, token); err != nil {
 		t.Fatal(err)
 	}
-	var rm metricdata.ResourceMetrics
-	if err := reader.Collect(ctx, &rm); err != nil {
-		t.Fatal(err)
-	}
-	got := map[string]int64{}
-	for _, sm := range rm.ScopeMetrics {
-		for _, m := range sm.Metrics {
-			if g, ok := m.Data.(metricdata.Gauge[int64]); ok && m.Name == "urdr.stopped" {
-				for _, dp := range g.DataPoints {
-					name, _ := dp.Attributes.Value("urdr.reactor")
-					got[name.AsString()] = dp.Value
-				}
-			}
-		}
-	}
+	got := gauges.ByReactor(t, reader, "urdr.stopped")
 	if want := map[string]int64{"list": 1, "healthy": 0}; !maps.Equal(got, want) {
 		t.Errorf("urdr.stopped = %v, want %v", got, want)
 	}
