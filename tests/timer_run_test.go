@@ -2,13 +2,13 @@ package urdr_test
 
 import (
 	"context"
+	"slices"
 	"testing"
 	"time"
 
 	"google.golang.org/protobuf/proto"
 
 	"github.com/mashiro/urdr"
-	"github.com/mashiro/urdr/internal/cellstate"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
 	"github.com/mashiro/urdr/store"
 	"github.com/mashiro/urdr/urdrtest"
@@ -49,35 +49,31 @@ func (h *held) wait(t *testing.T, account string) {
 	}
 }
 
+// finish ends the run that waits. After an error it also lets the next attempt
+// succeed.
+func (h *held) finish(t *testing.T, account string, err error) {
+	t.Helper()
+	h.release <- err
+	if err != nil {
+		h.wait(t, account)
+		h.release <- nil
+	}
+}
+
 // fireNext makes the scheduler finish what it fires now: it runs the
 // scheduled commands one at a time, so once a command scheduled after it
 // ran, the run is over, clearing or putting off its command included.
 func fireNext(t *testing.T, f *fixture, account string) {
 	t.Helper()
-	if err := f.deposit.ScheduleAt(t.Context(), "after-"+account, time.Now(), depositReq(account, 1)); err != nil {
+	if _, err := scheduleNew(t.Context(), f.deposit, "after-"+account, time.Now(), depositReq(account, 1)); err != nil {
 		t.Fatal(err)
 	}
 	eventually(t, "the command scheduled next runs", func() bool { return f.balance(t, account) == 1 })
 }
 
-// scheduledKey returns the command scheduled under the key, if any.
-func scheduledKey(t *testing.T, s urdr.Cell, key string) (store.Scheduled, bool) {
-	t.Helper()
-	all, err := cellstate.Schedules(t.Context(), s, store.ScheduleFilter{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, sc := range all {
-		if sc.Key == key {
-			return sc, true
-		}
-	}
-	return store.Scheduled{}, false
-}
-
-// A request cancels a scheduled command while it runs and schedules it
-// again under the same id, later: the first run, failing or succeeding,
-// neither puts off nor clears the new schedule.
+// A request schedules another command under the name of one that runs. The
+// first one, failing or succeeding, neither puts off nor clears the second, and
+// a cancellation that came too late says so and does not end the attempts.
 func TestARunLeavesTheScheduleThatReplacedItAlone(t *testing.T) {
 	t.Parallel()
 	for _, outcome := range []struct {
@@ -92,34 +88,40 @@ func TestARunLeavesTheScheduleThatReplacedItAlone(t *testing.T) {
 			f.migrate(t)
 			urdrtest.Run(t, f.app)
 
-			if err := h.cmd.ScheduleAt(ctx, "bonus", time.Now(), limitedReq("1", 5)); err != nil {
+			first, err := scheduleNew(ctx, h.cmd, "bonus", time.Now(), limitedReq("1", 5))
+			if err != nil {
 				t.Fatal(err)
 			}
 			h.wait(t, "1")
-			if err := h.cmd.Unschedule(ctx, "bonus"); err != nil {
+			status, err := h.cmd.Unschedule(ctx, first, limitedReq("1", 5))
+			wantStatus(t, "a cancellation while it runs", status, err, urdr.ReservationFiring, 2, 2)
+			second, err := h.cmd.NewReservation(ctx, "bonus")
+			if err != nil {
 				t.Fatal(err)
 			}
 			later := time.Now().Add(time.Hour).Truncate(time.Microsecond)
-			if err := h.cmd.ScheduleAt(ctx, "bonus", later, limitedReq("1", 5)); err != nil {
-				t.Fatal(err)
-			}
-			h.release <- outcome.err
+			status, err = h.cmd.ScheduleAt(ctx, second, status.Current, later, limitedReq("1", 7))
+			wantStatus(t, "the next schedule", status, err, urdr.ReservationScheduled, 3, 3)
+			h.finish(t, "1", outcome.err)
 			fireNext(t, f, "2")
 
-			sc, ok := scheduledKey(t, f.another(), "app/bonus")
-			if !ok {
-				t.Fatal("the new schedule is gone")
+			status, err = h.cmd.Reserved(ctx, first, limitedReq("1", 5))
+			wantStatus(t, "the first one", status, err, urdr.ReservationFired, 2, 3)
+			if got := f.balance(t, "1"); got != 5 {
+				t.Errorf("balance = %d, want 5 from the first one", got)
 			}
-			if !sc.Next.Equal(later) || sc.Attempts != 0 {
-				t.Errorf("the new schedule is due %v after %d attempts, want %v and none", sc.Next, sc.Attempts, later)
+			// fireNext does not wait until its own command is settled.
+			left := slices.DeleteFunc(schedules(t, f.another()), func(sc store.Scheduled) bool { return sc.Timer.ID != "bonus" })
+			if len(left) != 1 || left[0].Firing || !left[0].Next.Equal(later) || left[0].Attempts != 0 {
+				t.Errorf("schedules = %+v, want the second one due %v, never put off", left, later)
 			}
 		})
 	}
 }
 
-// A reactor's timer replaced or canceled while its command runs: the old
-// run, failing or succeeding, leaves the new command alone, and a canceled
-// timer's command that fails is not tried again.
+// A reactor's timer replaced or canceled while its command runs: the firing is
+// committed, so the command is tried until it runs, and it leaves the new
+// command alone.
 func TestATimersRunLeavesWhatReplacedOrCanceledItAlone(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -173,15 +175,11 @@ func TestATimersRunLeavesWhatReplacedOrCanceledItAlone(t *testing.T) {
 				}
 				return ok && amountLimited(t, sc) == 7
 			})
-			h.release <- c.err
+			h.finish(t, "1", c.err)
 			fireNext(t, f, "2")
 
-			wantBalance := int64(0)
-			if c.err == nil {
-				wantBalance = 5
-			}
-			if got := f.balance(t, "1"); got != wantBalance {
-				t.Errorf("balance = %d, want %d from the old run", got, wantBalance)
+			if got := f.balance(t, "1"); got != 5 {
+				t.Errorf("balance = %d, want 5 from the committed firing", got)
 			}
 			got, ok := timers(t, f.another())[bonusTimer]
 			switch {

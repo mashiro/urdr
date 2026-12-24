@@ -1,17 +1,17 @@
 // One processing ID, event and effect. Two callers can race for each
 // attempt. A lost reply leaves the same state as a delivered reply.
-// The destination is assumed targetID deduplicate the fixed request.
+// The destination is assumed to deduplicate the fixed request.
 module EffectAttempts {
   pure val fault = "normal"
 
   type State = {
     grant: int, restored: bool, attempt: int, target: int, wins: int,
-    verdict: int, first: int, stale: bool, late: bool, changed: bool, thawed: bool
+    verdict: int, first: int, stale: bool, late: bool, changed: bool, thawed: bool, passed: bool
   }
   var s: State
   action init = s' = {
     grant: 1, restored: false, attempt: 0, target: 0, wins: 0,
-    verdict: 0, first: 0, stale: false, late: false, changed: false, thawed: false
+    verdict: 0, first: 0, stale: false, late: false, changed: false, thawed: false, passed: false
   }
 
   action revoke = all { s.grant == 1, s' = { ...s, grant: 2 } }
@@ -31,7 +31,7 @@ module EffectAttempts {
     nondet targetID = Set(1, 2).oneOf()
     nondet owner = Set(1, 2).oneOf()
     all {
-      s.verdict == 0,
+      not(s.passed), s.verdict == 0,
       owner == s.grant or fault == "owner",
       not(s.restored) or fault == "backup",
       s.attempt == after or (fault == "again" and s.attempt == after + 1 and s.wins < 3),
@@ -58,12 +58,17 @@ module EffectAttempts {
     }
   }
 
-  action step = any { claim, confirm, revoke, restore, s' = s }
+  action release = all {
+    s.attempt == 0 or s.verdict != 0 or fault == "pass",
+    s' = { ...s, passed: true }
+  }
+  action step = any { claim, confirm, revoke, restore, release, s' = s }
+  val decided = s.passed implies (s.attempt == 0 or s.verdict != 0)
   val unique = s.wins == s.attempt
   val fixed = not(s.changed)
   val current = not(s.stale)
   val latest = not(s.late)
   val sealed = s.verdict == 0 or s.verdict == s.first
   val held = not(s.thawed)
-  val safety = unique and fixed and current and latest and sealed and held
+  val safety = unique and fixed and current and latest and sealed and held and decided
 }

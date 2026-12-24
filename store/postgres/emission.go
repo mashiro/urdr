@@ -254,10 +254,7 @@ func (t *emissionTx) Fence(name string) (ended bool, err error) {
 }
 
 func (t *emissionTx) Unresolved(name string) (open bool, err error) {
-	root := cellstate.OpenEffects(name)
-	// The root ends in a slash, and '0' is the next character.
-	err = t.tx.QueryRow(t.ctx, `SELECT EXISTS(SELECT FROM urdr_shards s CROSS JOIN LATERAL (
- SELECT FROM urdr_cell_state c WHERE c.shard=s.shard AND c.key>$1 AND c.key<$2 LIMIT 1) e)`, root, root[:len(root)-1]+"0").Scan(&open)
+	err = t.tx.QueryRow(t.ctx, `SELECT EXISTS(SELECT FROM urdr_grants WHERE name=$1 AND pending_effects<>'{}')`, name).Scan(&open)
 	return open, err
 }
 

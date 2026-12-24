@@ -127,20 +127,6 @@ func instant(t time.Time) *time.Time {
 
 func (s *database) applyState(ctx context.Context, tx pgx.Tx, r *v.ApplyStateRequest) error {
 	j, keys := r.GetShard(), cellstate.Keys(r)
-	if name := r.GetSubscriber(); name != "" {
-		keys := cellstate.SubscriberKeys(name)
-		control, err := readState(ctx, tx, 0, keys)
-		if err != nil {
-			return err
-		}
-		owners := func() ([]cellstate.Owner, error) {
-			owners, _, err := readOwners(ctx, tx, name)
-			return owners, err
-		}
-		if err := cellstate.CheckSubscriber(control[keys[0]], control[keys[1]], r, s.restored(), owners); err != nil {
-			return err
-		}
-	}
 	curr, err := readState(ctx, tx, j, keys)
 	if err != nil {
 		return err
@@ -153,6 +139,20 @@ func (s *database) applyState(ctx context.Context, tx pgx.Tx, r *v.ApplyStateReq
 	if err != nil {
 		return err
 	}
+	if name := r.GetSubscriber(); name != "" {
+		keys := cellstate.SubscriberKeys(name)
+		control, err := readState(ctx, tx, 0, keys)
+		if err != nil {
+			return err
+		}
+		owners := func() ([]cellstate.Owner, error) {
+			owners, _, err := readOwners(ctx, tx, name)
+			return owners, err
+		}
+		if err := cellstate.CheckSubscriber(control[keys[0]], control[keys[1]], r, s.restored(), owners, curr, changes); err != nil {
+			return err
+		}
+	}
 	batch := new(pgx.Batch)
 	// Touch the lane even for a replacement with unchanged counts. A
 	// concurrent grant must serialize with every manual skip and failure.
@@ -162,6 +162,18 @@ func (s *database) applyState(ctx context.Context, tx pgx.Tx, r *v.ApplyStateReq
 		delta := changes[name]
 		if !delta.Known {
 			batch.Queue(seedLane, name, cellstate.GenerationKey(name), s.restored())
+		}
+		if delta.ActionSkip != "" {
+			var pending cellstate.PendingEffects
+			if err := tx.QueryRow(ctx, "SELECT pending_effects FROM urdr_grants WHERE name=$1 AND shard=$2 FOR UPDATE", name, j).Scan(&pending); err != nil {
+				return err
+			}
+			if err := pending.CanSkip(delta.ActionSkip); err != nil {
+				return err
+			}
+		}
+		if delta.Revoke {
+			batch.Queue("UPDATE urdr_grants SET grant_id=NULL,end_seq=NULL,issued_at=NULL,expires_at=NULL,catch_up=NULL WHERE name=$1 AND shard=$2", name, j)
 		}
 		batch.Queue(`UPDATE urdr_grants SET failed=coalesce($3,failed),
  blocked_until=CASE WHEN $3 IS NULL THEN blocked_until ELSE $4 END,

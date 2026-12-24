@@ -28,6 +28,7 @@ package redis
 import (
 	"context"
 
+	"connectrpc.com/connect/v2"
 	"github.com/redis/go-redis/v9"
 
 	"github.com/mashiro/urdr/publish"
@@ -96,5 +97,8 @@ func (p *publisher) Publish(ctx context.Context, messages []publish.Message) err
 		}
 		return nil
 	})
+	if err != nil && ctx.Err() == nil {
+		return connect.NewError(connect.CodeUnavailable, err.Error()).WithCause(err)
+	}
 	return err
 }

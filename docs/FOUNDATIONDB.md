@@ -146,8 +146,14 @@ reverse entry in the same transaction. Conflicting claims force a retry.
 A committed page leaves the next page at the front of the range. A watch
 on the wake counter suppresses idle database transactions.
 
-Cell state uses the shard prefix of layout 29. Timer entries and their
-due indexes share the shard selected by the timer name. Steps and
+A prepared decision sets a permanent `proof` key in the first target's
+shard. Collection of outcomes leaves this key alone. It holds the committed
+versions, rejection bit and a checksum bound to the request fingerprint.
+The key omits the stream IDs and the value omits the response and token.
+
+Cell state uses the shard prefix of layout 33. A timer, its due index,
+its committed firings and the records of its reservations share the shard
+selected by the timer name. Steps and
 failures live on the event shard. A pause or resume updates the subscriber
 lanes and writes one generation marker and one audit entry on shard zero.
 It does not scan the failure records. A stale worker cannot restore a
@@ -337,7 +343,7 @@ restore. In an isolated domain `Inspect` reports it as damage of the `log`.
 
 ## Write and delivery limits
 
-Open atomically binds layout 29, a durable source ID and 1–256 shards to the
+Open atomically binds layout 33, a durable source ID and 1–256 shards to the
 domain. It also stores the domain's epochs and the key that signs [command
 tokens](API.md#command-tokens). Every query reads the current epoch, beside its
 other reads and at the same read version. That is one key of the domain,
@@ -349,7 +355,7 @@ with a [restore](OPERATIONS.md#restoring-a-foundationdb-domain) that starts
 another epoch, also when it reuses an earlier read version. Changing the source or shard count fails on
 reopen. Adding a stream type with `urdr.NewStream` leaves the binding
 unchanged. Use a fresh domain and source for a new layout. There is no
-migration from layout 28 or earlier and no live resharding. Names and IDs must
+migration from another layout and no live resharding. Names and IDs must
 be nonempty UTF-8 of at most 512 bytes without NUL. If a previous build stored
 stream IDs containing NUL, rebuild the data in a fresh domain with valid IDs
 before upgrading. Such records fail delivery validation and can halt the domain

@@ -2,7 +2,6 @@ package urdr
 
 import (
 	"context"
-	"crypto/sha256"
 	"errors"
 	"fmt"
 	"slices"
@@ -16,7 +15,6 @@ import (
 
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/cellatomic"
-	"github.com/mashiro/urdr/internal/cellstate"
 	"github.com/mashiro/urdr/internal/decision"
 	"github.com/mashiro/urdr/internal/engine"
 	"github.com/mashiro/urdr/internal/idempotency"
@@ -338,12 +336,12 @@ func (c *Command[S, C]) bind(opts []CommandOption[C], types ...string) *Command[
 			fail(span, err)
 			return ctx, engine.Failure(err)
 		}
-		err := c.sameTargets(s, m)
+		refs, err := c.sameTargets(s, m)
 		if err != nil {
 			fail(span, err)
 			return ctx, err
 		}
-		_, err = c.execute(withOrigin(ctx, s.Origin), m, s.Key, true)
+		_, err = c.run(withOrigin(ctx, s.Origin), m, attempt{refs: refs, key: s.Key, firing: s.Firing}, true)
 		if err != nil && !decision.Final(err) {
 			fail(span, err)
 		}
@@ -435,11 +433,17 @@ func (c *Command[S, C]) named(cmd C, key string) ([]store.StreamRef, error) {
 	return refs, nil
 }
 
-func (c *Command[S, C]) execute(ctx context.Context, cmd C, key string, authorizeOnce bool) (_ Result[S], err error) {
+func (c *Command[S, C]) execute(ctx context.Context, cmd C, key string, authorizeOnce bool) (Result[S], error) {
 	refs, err := c.named(cmd, key)
 	if err != nil {
 		return Result[S]{}, err
 	}
+	return c.run(ctx, cmd, attempt{refs: refs, key: key}, authorizeOnce)
+}
+
+// run executes a command whose streams and key are known.
+func (c *Command[S, C]) run(ctx context.Context, cmd C, run attempt, authorizeOnce bool) (_ Result[S], err error) {
+	refs, key := run.refs, run.key
 	ctx = deciding(ctx, refs)
 	ctx, observation := c.app.telemetry.startCommand(ctx, c.name, refs[0])
 	defer func() {
@@ -472,8 +476,8 @@ func (c *Command[S, C]) execute(ctx context.Context, cmd C, key string, authoriz
 		return Result[S]{}, err
 	}
 
-	run, err := c.begin(ctx, cmd, refs, key, requestHash)
-	if err != nil {
+	run.hash = requestHash
+	if run, err = c.begin(ctx, cmd, run); err != nil {
 		return Result[S]{}, err
 	}
 	var out Result[S]
@@ -631,137 +635,5 @@ func accepted(name string, rejected *connect.Error, err error) error {
 	if rejected != nil {
 		return Skip(fmt.Errorf("urdr: %s was rejected: %w", name, rejected))
 	}
-	return nil
-}
-
-// ScheduleAt schedules cmd to run at the time at, from outside a reactor. id is
-// the command id it runs under, and holds one schedule until the command has
-// run or Unschedule cancels it. Scheduling the same command for the same time
-// again does nothing, so a retry is safe if it passes the same time. Anything
-// else under id is AlreadyExists: Unschedule it first to change it. A reactor's
-// Schedule, by contrast, replaces the timer.
-//
-// Once a command has run under id, a different one can be scheduled, but does
-// nothing when it is due. The schedule ends when the command was accepted or
-// its rejection recorded, or when it can never run because its stream was
-// deleted or its id taken. After any other error, such as the conflict of a
-// Unique claim, it is tried again later. So is a command that would now run on
-// other streams than when it was scheduled, because its target rules
-// (WithTargetRules) changed or, without a name for them, the streams that they
-// choose: it stays until a process with its rules runs it, or Unschedule
-// removes it. A command that names no stream id and has no WithNewID is
-// InvalidArgument at once.
-func (c *Command[S, C]) ScheduleAt(ctx context.Context, id string, at time.Time, cmd C) error {
-	if id == "" {
-		return connect.NewError(connect.CodeInvalidArgument, "a scheduled command needs an id")
-	}
-	if err := unprepared(cmd); err != nil {
-		return err
-	}
-	refs, err := c.named(cmd, appKey(id))
-	if err != nil {
-		return err
-	}
-	if err := c.authorized(deciding(ctx, refs), cmd); err != nil {
-		return err
-	}
-	// Deterministic, to recognize the same command scheduled again.
-	data, err := (proto.MarshalOptions{Deterministic: true}).Marshal(cmd)
-	if err != nil {
-		return engine.Failure(err)
-	}
-	sc := store.Scheduled{
-		Key: appKey(id), Command: c.name, Data: data, TargetRules: c.targets(refs), Due: at, TraceContext: traceparent(ctx), Origin: originFrom(ctx),
-	}
-
-	err = undecided(cellstate.Schedule(ctx, c.app.stateIn(ctx), sc))
-	if errors.Is(err, store.ErrScheduled) {
-		return connect.Errorf(connect.CodeAlreadyExists, "another command or time is scheduled under the id %q", id)
-	}
-	return err
-}
-
-// targets describes how a scheduled command chose its streams. Without a name
-// for its rules, it is the streams that they chose.
-func (c *Command[S, C]) targets(refs []store.StreamRef) string {
-	if !c.unnamedRules {
-		return c.rules
-	}
-	var chosen []byte
-	for _, ref := range refs {
-		chosen = fmt.Appendf(chosen, "%q/%q\n", ref.Type, ref.ID)
-	}
-	digest := sha256.Sum256(chosen)
-	return fmt.Sprintf("%s streams %x", c.rules, digest[:16])
-}
-
-// sameTargets refuses a scheduled command that would now run on other streams.
-func (c *Command[S, C]) sameTargets(s store.Scheduled, cmd C) error {
-	now := c.rules
-	if c.unnamedRules {
-		refs, err := c.named(cmd, s.Key)
-		if err != nil {
-			return err
-		}
-		now = c.targets(refs)
-	}
-	if s.TargetRules != now {
-		return refusal(connect.CodeFailedPrecondition, ReasonTargetRulesChanged, "the command was scheduled for the target rules %q and this process has %q", s.TargetRules, now)
-	}
-	return nil
-}
-
-// Unschedule cancels a command scheduled via ScheduleAt. It returns nil when
-// none is, also because it has run already.
-func (c *Command[S, C]) Unschedule(ctx context.Context, id string) error {
-	err := undecided(cellstate.Cancel(ctx, c.app.stateIn(ctx), store.Scheduled{Key: appKey(id)}))
-	if errors.Is(err, store.ErrNotScheduled) {
-		return nil
-	}
-	return err
-}
-
-// Schedule sets the reactor's timer named id to send cmd at the time at,
-// replacing what the timer was set to. A timer belongs to its reactor and to
-// this command, so another command's timer of the same id is another timer. It
-// is set once the reaction returns without an error. A command that names no
-// stream id and has no WithNewID is InvalidArgument at once.
-func (c *Command[S, C]) Schedule(ctx context.Context, cause Cause, id string, at time.Time, cmd C) error {
-	rc := reactionOf(cause)
-	if err := outsideSteps(ctx, "Schedule"); err != nil {
-		return err
-	}
-	if id == "" {
-		return connect.NewError(connect.CodeInvalidArgument, "a timer needs an id")
-	}
-	if err := unprepared(cmd); err != nil {
-		return err
-	}
-	data, err := proto.Marshal(cmd)
-	if err != nil {
-		return err
-	}
-	key := rc.nextKey()
-	refs, err := c.named(cmd, key)
-	if err != nil {
-		return err
-	}
-	rc.changeTimer(c.name, id, &store.Scheduled{
-		Key: key, Command: c.name, Data: data, TargetRules: c.targets(refs), Due: at, TraceContext: traceparent(ctx), Origin: rc.origin,
-	})
-	return nil
-}
-
-// Cancel cancels the timer that Schedule set under id on the same reactor and
-// command. It does nothing when there is none.
-func (c *Command[S, C]) Cancel(ctx context.Context, cause Cause, id string) error {
-	rc := reactionOf(cause)
-	if err := outsideSteps(ctx, "Cancel"); err != nil {
-		return err
-	}
-	if id == "" {
-		return connect.NewError(connect.CodeInvalidArgument, "a timer needs an id")
-	}
-	rc.changeTimer(c.name, id, nil)
 	return nil
 }

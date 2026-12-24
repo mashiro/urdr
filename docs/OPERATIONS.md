@@ -60,14 +60,15 @@ neither stream advances and the command ID remains available.
 | A reaction before Ack | Sent commands, saved steps and any timer changes already committed | The grant can be redelivered after expiry. Saved outcomes and step results can be reused |
 | A step after its external effect but before saving its result | No step result | Run again with a stable effect key and a destination receipt |
 | After Ack and before cleanup | A committed checkpoint and possibly obsolete steps | The worker proceeds from the checkpoint and checks for leftover steps on restart |
-| A timer command after commit and before clearing the claim | A saved outcome and a claimed timer | After a minute the timer can run again under its original command ID |
+| A timer's command after commit and before its firing ends | A saved outcome and a committed firing | After a minute another process tries it under the same command ID and finds the outcome |
 | Storage setup or registration | The last committed configuration and subscriber positions | Repeat migration and registration before serving |
 | After Pull or renewal, before the response reaches a worker | A grant that may have no worker | Another worker can take it after expiry |
 | After an append and before any Pull | The log and updated shard count | Subscribers find the events on their next Pull |
 | A subscriber, after handling an event and before saving its `cursor` | The subscriber's own store decides | It resubscribes from its saved `cursor` and handles the event again |
 
-A timer already running when its timer is moved or cancelled may finish.
-Its completion checks the claimed version, protecting a replacement timer.
+A timer that is moved or canceled after its firing was committed still runs
+its command. The firing is a record of its own, so its end leaves the timer
+that replaced it alone.
 
 `tests/crash_test.go` keeps the Cell in the parent and kills a child App
 connected over HTTP with SIGKILL during commands, reactions and timers.
@@ -264,6 +265,14 @@ pending. A crash before Ack leaves the whole grant eligible for redelivery after
 expiry. Deduplicate external effects by position. A completed step can
 be reused on redelivery, but a crash between the effect and saving the
 step can repeat it. A crash after Ack can leave unused step records.
+An Action reads a step through the Cell before computing it and makes a
+second call to record a new result. After Ack it checks passage and the
+owner's contract before removing the result. At startup an App with active
+Actions also scans Action steps once per shard to retry cleanup after a
+lost Ack. Results for parked events remain. If a restore lost a result for
+an inherited event, stop and reconcile the choice against independent
+evidence. A missing record does not prove the callback never ran.
+
 When a reactor with individual handlers starts, it scans its steps in
 the background, one shard at a time. It removes a step only after
 confirming that the checkpoint passed the event. A retired reactor or an
@@ -272,11 +281,10 @@ is deleted. See [Steps after a deletion](#steps-after-a-deletion) for workers
 that are still running then.
 
 Timers and their due indexes share a shard chosen by the timer name.
-Every new name costs a persistent record. Canceling or firing removes
-the payload and due index and keeps the last position and timestamp so
-an older delivery cannot recreate the timer. The log orders changes on
-one shard. Across shards the recorded time decides, subject to clock skew.
-The scheduler checks each shard. FoundationDB workers watch idle queues
+Every new name and every reservation costs a persistent record. Canceling or
+firing removes the command and the due index, and keeps the stream, the version
+and a digest of the last change so that an older delivery cannot recreate the
+timer. The scheduler checks each shard. FoundationDB workers watch idle queues
 and use a three-second lease to limit concurrent scans of a busy shard.
 A failed Cell prevents progress on all shards. Adding storage does not
 split one busy timer across machines.
@@ -289,12 +297,14 @@ past their original due time.
 
 A scheduled command that is not decided stays scheduled and is tried again
 with a growing delay, whatever the code of its error is. `urdr scheduled`
-shows it. When its error can never go away, such as a value that another
-stream keeps for good, remove it with `urdr unschedule`. A schedule also
-keeps the target rules of the command. After a deployment that changes them,
-only a process with the old rules runs it. Keep one until these schedules are
-done, or remove them and schedule the commands again. First check whether the
-command was already decided.
+shows it as `firing`. When its error can never go away, such as a value that
+another stream keeps for good, end the attempts with `urdr unschedule
+--give-up`. An earlier attempt may have run the command, so check that first.
+`urdr unschedule` without the flag cancels only a command whose firing is not
+committed. A schedule also keeps the target rules of the command. After a
+deployment that changes them, only a process with the old rules runs it. Keep
+one until these schedules are done, or remove them and schedule the commands
+again. First check whether the command was already decided.
 
 A PostgreSQL Cell refuses a database containing legacy steps, timers,
 scheduled commands, failures, skips or operator requests. Keep such a
@@ -365,7 +375,7 @@ to inspect the entire log.
 
 Upgrade every HTTP Cell server and process with direct database access
 before registering Views or Actions. Older workers may ignore contract
-checks. Use a fresh FoundationDB domain and source for layout 29. On
+checks. Use a fresh FoundationDB domain and source for layout 33. On
 PostgreSQL, start with a new database. Existing reactor names cannot be
 reused for fixed groups.
 
@@ -400,8 +410,15 @@ select.
 If the error says that the Cell server does not support Views and Actions or
 does not know the contract, upgrade the server.
 
-Changing a handler version through the admin service and skipping a
-failure are disabled for fixed groups. Repair the cause and resume the
+The admin service cannot change a fixed group's handler version. An
+optional Action handler can decline its own work on one delivery. Skipping
+the event for the whole Action through the admin service or a configured
+give-up deadline requires every matching handler to be optional. Resolve
+outstanding sends first. The skip and history commit together in the Cell.
+Before resuming after a restore, reconcile independent records of skips
+and external writes. A backup can predate both the skip and its history.
+For a tracked View see [operator skips](#operator-skips-for-tracked-views).
+For a required handler, repair the cause and resume the
 group. A pause does not cancel external writes already in flight. If a
 destination committed before a timeout, reconcile the original key.
 Starting over with a new processing ID creates new effects. Keep the
@@ -507,8 +524,9 @@ databases that a restore affects. Keep that list yourself, and record it under
 the question `read-models`. These steps cover tracked Views alone. An ordinary
 View, `ApplyOnce` and `ObserveBatch` have no such check in their database.
 
-An operator cannot skip an event of a tracked View. Fix the handler in a way
-that keeps the contract, or build a new generation without the problem.
+By default, fix the handler without changing the contract or build a new
+generation. Only a generation registered with `AllowOmissions` can use the
+[operator procedure](#operator-skips-for-tracked-views).
 
 urdr cannot make another generation public yet. The first one that the Cell
 accepted stays public, and a new generation is for building and checking its
@@ -643,11 +661,17 @@ the handler takes the group over again, or an operation ends the work with
 cannot go back into the group that it came from. To go back to the former code
 then, release it with both groups.
 
+Skips of failed events are refused with `FailedPrecondition` while the groups
+stand still. Skip before the operation or after it. Handlers that share timers
+with `WithTimersOf` cannot be split into two Actions. `BeginEmissionChange` says
+which ones and closes nothing.
+
 | `Complete` waits and says | What to do |
 | --- | --- |
 | A worker still has a grant | It is in a handler. Wait, or stop that process. Its lease ends 10 seconds later at most |
 | A View or an Action has sent a request without a known outcome | The old release has to find out, so leave it running and repair the [destination](#tracked-action-sends) |
 | A View or an Action has not handled the events before the change | Work of theirs ends, or its events are converted in another way. Repair or resume the old group |
+| An operator omits an event of a View | Repeat [the skip](#operator-skips-for-tracked-views) in the old release with the same ID until it has a result |
 | A View or an Action has a parked stream, and its new registration keeps the order of the shard | Repair the failure in the old release |
 
 If `Complete` or `AbortEmissionChange` returns `DataLoss` and names a View or an
@@ -899,6 +923,19 @@ the sweep. A large backlog of uncollected steps or a long history can
 extend cleanup. Deletion cannot retract events already delivered to an
 application or erase copies in its read models, caches or backups.
 
+### Reconciling a prepared command after deletion
+
+Keep the exact prepared request, including its original deadline. An
+authorized `Lookup` can confirm the decision after either stream is erased,
+even after collection of the ordinary outcome. A missing proof cannot
+establish rejection. Stop and reconcile independently if the Cell has lost
+evidence in a restore. Repeating a command under a new ID can repeat the work.
+
+Account for one permanent record per prepared decision, including rejections.
+The Cell writes it in the outcome transaction. The key is a 32-byte digest
+and the value is 41 or 49 bytes before database overhead. Shortening outcome
+retention does not remove these records.
+
 ### Steps after a deletion
 
 A deletion erases the steps recorded for the stream. A worker of an ignored
@@ -967,7 +1004,7 @@ databases and backups together. Do not clear those markers.
 
 ### PostgreSQL schema version
 
-This version needs schema 19 and refuses a database of any other schema
+This version needs schema 25 and refuses a database of any other schema
 version without changing it. The positions that earlier versions stored, in
 `caused_by`, steps and failures, are written another way, and there is no
 conversion. Start with a new database. Keep the old database with the version
@@ -987,6 +1024,7 @@ ahead of its data.
 | `urdr_streams` | Per-stream latest version and update time |
 | `urdr_events` | All events, indexed by `(shard, stream_type, stream_id, version)` and `(shard, seq)` |
 | `urdr_commands` | Command deduplication outcomes, immutable request hashes and when each outcome may be forgotten |
+| `urdr_decision_proofs` | Permanent fingerprints and decisions for reconciling a prepared command after erasure |
 | `urdr_grants` | Subscriber checkpoints, control generations, failure flags, counts of parked streams, retry times and active grants |
 | `urdr_cell_state` | Versioned steps, timers and due indexes, failures, parked streams, requests and registry |
 | `urdr_unique` | Cross-stream claims and the generation of each claim |
@@ -1114,10 +1152,42 @@ What the new epoch does to things from before it:
 | Grants | Revoked. |
 | Command outcomes | Kept. A command sent again gets its first result and its old token. |
 | The emission contract | Kept. A change that was running at the time of the backup is running again, and its events stay closed. Complete it with the same ID, or abort it. |
-| Scheduled commands and timers | Held. They never run, and the console shows them as held. Cancel them, and schedule what is still due under another ID. The ID of a held one is refused until it is canceled. |
+| Scheduled commands and timers | Held, also the ones that were firing. They do not run until an operator [decides about each](#scheduled-commands-after-a-restore). |
 | Subscribers | Paused, at the checkpoint of the backup. |
 | Generations of [tracked Views](#restoring-the-cell-under-tracked-views) | Closed with `FailedPrecondition`. Rebuild them under a new View name. |
 | Names that the backup does not have | Paused when they are first registered. |
+
+#### Scheduled commands after a restore
+
+The backup cannot show whether a scheduled command ran, was canceled or was
+replaced after it was taken. `urdr scheduled` and the console list each one as
+`held`. Find out what happened to it from the receivers, the logs and the
+callers that saved their reservations. Then choose:
+
+| What you know | What to do |
+| --- | --- |
+| It did not run, and nothing canceled or replaced it | `urdr rebook <key> --evidence <text>` |
+| It ran, was canceled or was replaced | `urdr unschedule <key>`, with `--give-up` for one that was firing |
+| You cannot tell | Leave it held. It never runs. |
+
+`rebook` starts a new operation in the current epoch and closes the old one. It
+keeps the command, its streams and its time, so a command that is overdue runs
+at once. The Cell stores the text and your name with the request and cannot
+check that the text is true. If it still has the decision of a firing, the
+command ran, and `rebook` only closes the firing and prints no key. Repeating
+`rebook` returns the same new key.
+
+A caller keeps its `Reservation`. `Reserved` returns `ReservationRebooked` with
+the epoch in which the reservation goes on. Set `Reservation.Epoch` to that one
+to look up or cancel the rebooked command. A reservation without a record in
+the restored database fails with `ReasonOutcomeUnknown`, and is never scheduled.
+
+An event from before the restore can be handled again when its subscriber
+resumes. A timer that it sets is held too, because an earlier delivery may have
+set it, and the command may have run. A change that the restored Cell already
+has stays as it is.
+
+#### Subscribers after a restore
 
 A subscriber that the backup does not know can still have sent something, and
 urdr cannot tell it from one that is really new. In a database that was ever
@@ -1290,7 +1360,7 @@ A busy shard is limited by its handler and commit rate. More loops cannot
 divide that shard between simultaneous grants.
 
 State writes compare versions in `urdr_cell_state`. A timer change and
-its due index commit together on the shard selected by timer ID. A step
+its due index commit together on the shard selected by the timer name. A step
 saves the first result for its position and name. These writes happen
 before acknowledgement. The scheduler and registry also use this pool.
 
@@ -1365,7 +1435,31 @@ sending again. If the destination can no longer establish the outcome,
 pause the Action and reconcile against independent records. A deadline
 or missing result alone does not justify compensation. Do not skip, erase
 or change the destination while an attempt is unresolved. A handler that
-omits a previous call on redelivery cannot reconcile it.
+omits a previous call on redelivery cannot reconcile it. Its Ack cannot
+pass the affected event, even on a retry of a parked stream. Recover the
+original handler and reconcile the send. Ignoring this subscriber during
+deletion cannot override an outstanding send.
+
+Run `urdr pending-sends --limit 50` on the operator endpoint. Continue
+with `--cursor` and the value printed after the page. Each row identifies
+the subscriber, processing ID, effect, event, destination and latest
+attempt. Use its key to reconcile with the destination. The timestamp
+comes from the source server's clock. Start a new scan after a restore.
+A send can finish or a new one can start between pages. To inventory an
+unchanging set, stop workers first. A missing row proves neither delivery
+nor rejection.
+
+The index stores one summary for each open tracked send and removes it
+with the decision. A page reads at most one bounded range per shard visited.
+It does not scan past decisions or fetch request bodies.
+
+The Cell keeps a count of open sends per event in the subscriber's lane.
+The first reservation and the final decision update this index in the same
+transaction as the effect. The encoded index is limited to 48 KiB per lane.
+When it fills, starting another send can return ResourceExhausted. Resolving
+an existing attempt still frees space. Large IDs reduce the number of
+positions that fit. A busy lane serializes these updates with grants and
+acknowledgements. A lane with no pending sends needs no effect lookup on Ack.
 
 After a source restore, the owner can still read a retained decision or
 confirm an existing attempt by querying the destination. A missing entry
@@ -1413,10 +1507,21 @@ not have one today.
 
 ### A stalled destination
 
-A stalled destination parks the streams that need it, and stalls a shard of the
-reactor once `WithMaxParked` of its streams are parked. Unrelated cells have
-independent workers. Per-destination queues and circuit breakers
-are not implemented. Do not assume complete failure isolation inside one reactor.
+Share one `urdr.Destination` per service in each process.
+A connection failure or overload pauses pulls for 250 ms. Each consecutive
+failed probe doubles the wait up to 10 seconds. Calls already running can
+finish. The next probe admits one call. After a successful round, the
+concurrency limit doubles up to the configured maximum. The attempt rate
+still applies. An outage consumes no event retry allowance. An outstanding
+grant is returned or its completed prefix acknowledged before waiting.
+
+A process restart resets these counters. For a fleet budget, divide the
+rate among processes or enforce it at the service. Account for client
+retries and calls that continue after cancellation. Never repeat a payment
+with an unknown result to test recovery. Query its status first.
+
+Separate unrelated destinations into different reactors. Without a
+destination limit, a failed handler can park enough streams to stall its shard.
 External read-model updates must be idempotent and commit their consumed position
 with their data where supported. They cannot use the event DB's transaction for
 atomic cross-DB updates. Monitor replication lag before serving freshness-sensitive
@@ -1749,3 +1854,36 @@ paused all the same.
 [Repair it](#recovering-from-an-isolated-subscriber-lane-halt) by hand, but
 start its processes only after `Resume`. The first delivery in the new epoch
 waits for one more audit.
+
+## Operator skips for tracked Views
+
+Use this only if missing the update is acceptable. Keep the operator tool
+private. Restrict access to both databases and the external ledger. For
+`recovery.SkipDirectory`, create a private directory at an absolute path
+shared by all operators. Its filesystem must support atomic hard links and
+durable file and directory sync. Keep the ledger outside both backup sets
+and retain all records. Losing a record can erase the only evidence that
+an omission was requested after a backup.
+
+1. Check the public generation and the failed position. Record a globally
+   unique operation ID, the actor and the position before starting. Never
+   reuse the ID for another request.
+2. Call `SkipFailed` on that View. The Cell pins the failure and revokes the
+   grant. The ledger must acknowledge preparation before the application
+   store attempts to prohibit the update. A worker already in its transaction
+   may still win. The application store decides which result committed.
+3. If a connection fails or a process stops, leave the failure in place.
+   Restore access and repeat with the same ID, actor and position. A failure
+   can stay pinned indefinitely. Do not clear it by hand. If the subscriber
+   is paused, resume it before retrying. If the ledger confirms that another
+   request owns the ID, the Cell releases this reservation without changing
+   the retry policy. Use a fresh ID only for the conflicting new request.
+4. Inspect the operation history. A recovered update counts as applied.
+   An operator skip counts as omitted. The worker can advance in either case.
+   A confirmed omission cannot be cancelled.
+
+After a restore, keep the affected workers stopped. Use `VisitSkips` to
+inventory the evidence, including preparing records. A preparing record
+does not prove that the application transaction failed. Reconcile it with
+the original generation's evidence before releasing work. The ledger does
+not automatically repair a restored database or authorize a new generation.

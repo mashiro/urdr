@@ -146,6 +146,12 @@ it commits. Ordinary calls retain their lookup order.
   outlives the stream. Explicit IDs are retained forever
   by default. A positive duration has a ten-second minimum. The lifetime
   of an internal result is one hour or the configured duration if shorter.
+- **Decisions after deletion**. The same transaction as a prepared decision
+  records a permanent fingerprint, committed versions and rejection bit.
+  The fingerprint binds the epoch, ordered targets, operation, ID, input and
+  deadline within the Cell. After either target is deleted the authorized
+  lookup can still reconcile the exact request. It returns no token or
+  rejection body. A restore can lose this evidence with the decision.
 - **Sending a request again**: a request can be prepared before its first
   send. It then holds the application's source, the epoch of its database, the
   operation, the rules that choose the streams, the command id, a digest of
@@ -344,7 +350,8 @@ registration, and move processing IDs of an Action to new Actions. The Cell
 refuses it at the beginning when the new owners could not go on with the work:
 if the kind, the event union or the place of a View's data changes, if a
 conversion changes that the operation does not change in the contract too, if a
-split would separate work whose order counts across streams, if a new name or
+split would separate work whose order counts across streams or handlers that
+share timers, if a new name or
 processing ID is in use, and if the change drops work without naming it. Two
 stages come between the rebuild and the activation:
 
@@ -352,19 +359,25 @@ stages come between the rebuild and the activation:
    finish what it has. Once no grant is valid, the Cell takes the grants away in
    the transaction that also checks again what the former owner has to finish
    itself: the events up to the cut whose work the new registration drops or
-   converts in another way, every effect without a known outcome, and for a new
-   shard order every parked stream. If something is left, the former owner goes
+   converts in another way, every effect without a known outcome, every
+   omission of a View's update without a result, and for a new shard order every parked stream. If something is left, the former owner goes
    on until it is done.
 2. *Move* gives each group that splits off the position, the parked streams and
    the skips of the first one, in pages. A repeated page changes nothing. The
    copies count as records of the new group from the start, so the deletion of
-   a stream finds them. Nobody works on either group.
+   a stream finds them. Nobody works on either group. Steps, timers and effect
+   records need no copy, because their keys have the processing ID and not the
+   group.
 
 *Activate* then changes the registrations, the owners of the processing IDs and
 the contract in one transaction. At every moment the Cell gives grants to at
 most one owner of a processing ID. After the fence, no acknowledgement, step,
 timer or effect record of a former grant gets into the Cell. A request that a
 worker has already sent to another system is outside this rule.
+
+No skip can begin while a group is frozen. A handler that was required and is
+optional in the new registration counts as dropped work, because it no longer
+promises to handle the events.
 
 Required work that the new registration drops without naming it keeps its
 obligation without an owner. Its events are closed until an operation gives
@@ -391,7 +404,12 @@ release wait in the same way before activation.
   never changes, and an event with one is never applied again. A store that
   supports omissions accepts them only for the public generation. An update
   and an omission compete for the same record. The first commit wins. The
-  Cell does not yet support operator skips for tracked Views. The stream's
+  Cell accepts an operator skip only for an opted-in tracked View. It
+  reserves the failure and revokes the outstanding grant. Before requesting
+  an omission the operator records intent outside both databases. Only
+  after that ledger confirms the committed result may the Cell release
+  the failure and record the operation. Ordinary updates need no ledger
+  access. The stream's
   current event, converted once from the stored bytes, decides whether the View
   applies it. The contract of a generation is immutable and covers the stream
   types, cases, conversion versions, revision and order. The application's database
@@ -441,13 +459,23 @@ release wait in the same way before activation.
 
 - **Views and Actions** share the grant and checkpoint protocol below. A
   View updates an application-owned read model. An Action runs named
-  handlers in registration order for each event. All handlers are required.
+  handlers in registration order for each event. Handlers are required by
+  default. Only an Action handler declared with `WithOptionalProcessing`
+  can return `Skip` as success. It declines its own work, runs again on
+  redelivery and leaves every other handler responsible for its own work.
   Any failure retries the event, including earlier successful handlers.
-  Fixed groups reject automatic give-up, operator skips and copied starts.
-  A handler returning `Skip` fails the event.
+  An Action can skip a failed event by operator request or a registered
+  give-up deadline only if every matching handler is optional and no send
+  at that position awaits a decision. One transaction records the skip
+  and revokes the grant. A later grant cannot reserve another send at
+  that position. The skip itself has no external recovery ledger yet.
+  Fixed groups reject copied starts. Views reject automatic give-up.
+  Only a tracked View that explicitly allows omissions accepts an operator
+  skip through its own API.
+  Returning `Skip` from a required handler fails the event.
 - **Registration**. The first start of each fixed group atomically binds its
   subscriber name, kind, code revision, batch mode, ordering policy, ordered
-  stream types, event unions, cases and processing IDs, and for a tracked View
+  stream types, event unions, cases, processing IDs and optionality, and for a tracked View
   the ID of its generation and how each stream converts stored events. Each Action
   processing ID belongs to one group in the Cell. Registration checks
   ownership, stores the contract and creates all lanes in the same
@@ -459,7 +487,7 @@ release wait in the same way before activation.
   group or reactor out and runs the others. A group with another contract
   stands by until an operation gives it to that process. These checks assume trusted
   workers and a Cell server that supports fixed groups.
-- **Required processing**. `WithRequiredProcessing` makes the handlers of a
+- **Required processing**. `WithRequiredProcessing` makes the required handlers of a
   View or an Action part of the emission contract. A case that a handler
   requires can be stored only while the contract names an owner for it. For
   a stream type that has events, the obligation starts after the cut of an
@@ -479,7 +507,10 @@ release wait in the same way before activation.
   A second transaction records the decision under the current grant and
   attempt. A redelivery with a pending attempt queries the destination
   before retrying that exact request. A lost answer does not establish
-  rejection. A confirmed decision survives a worker restart. A source
+  rejection. A confirmed decision survives a worker restart. The Cell
+  refuses an Ack that would pass a pending send. The worker can still
+  park the stream, and other streams can advance. Even an ignored
+  subscriber's undecided send blocks deletion of its source stream. A source
   restore blocks new attempts for events from an earlier epoch. There is
   no atomic commit across the two Cells.
 
@@ -503,7 +534,12 @@ release wait in the same way before activation.
   event. It is folded from the events up to that version, so later events are
   never in it and a redelivery gets the same state while the handlers' code
   is the same. The state comes from the stream, not from a read model.
-- **Steps**. A named step records its result under the reactor, source-scoped
+- **Action steps**. The key combines the event position, processing ID,
+  step name and optional item. A live grant authorizes the first write.
+  Retries reuse that result and must ask for the same protobuf type.
+  A worker cannot compute a missing result for an event from a past epoch.
+  The owner can collect the result once it has passed the event.
+- **Reactor steps**. A named step records its result under the reactor, source-scoped
   event position and step name. Concurrent attempts can run an effect twice.
   The first recorded result wins. A worker can record a step or change a timer
   because of an event only while its grant is valid and holds the event. The
@@ -547,12 +583,25 @@ release wait in the same way before activation.
   until then.
 - **Process managers and timers**. Reactions send deduplicated commands
   and change named timers before Ack. A command that was not decided, such as
-  one with a conflict over a unique value, is tried again. A timer ends with a
-  recorded decision or a command that can never run. It runs only under the
-  target rules it was scheduled with. An older event cannot reverse a
-  newer timer change. Positions decide within a shard. Across shards,
-  recorded time decides and clock skew can affect the result. A cancelled
-  or completed timer retains its last change without its payload.
+  one with a conflict over a unique value, is tried again.
+  The name of a timer is its owner, the command and an ID. The owner is a
+  Reactor or the processing ID of an Action's handler, which other handlers of
+  the Action can share. Only the events of one stream change a timer, in the
+  order of their versions. A cancellation counts also when it is stored before
+  the event that schedules. The same event with other content is refused.
+  When a timer is due, the Cell commits its firing in the transaction that
+  checks the timer. A cancellation before that stops the command. A later one
+  neither stops the firing nor harms the timer that replaced it. A firing is
+  tried under one command ID until it has a recorded decision or can never run,
+  and its outcome does not expire. It runs only on the streams and under the
+  target rules it was scheduled with. The last change of a timer stays after
+  a cancellation and a firing, without the command.
+- **Reservations**: outside a handler, a caller schedules a command under a
+  reservation ID that it saves first. The Cell changes the name only from the
+  generation that the caller expects. Repeating a call returns what became of
+  the reservation. A cancellation names one reservation and never affects
+  another one of the same name. Every call is authorized. The ID is never used
+  again, and calls about a reservation from before a restore only look it up.
 - **Subscriptions**: other services follow events over `EventService.Subscribe`
   using an opaque shard-vector `cursor`, optionally filtering by stream
   types, event cases, or specific `shards` for parallel downstream
@@ -563,6 +612,15 @@ release wait in the same way before activation.
   at a time in shard order. A failed send blocks the remaining messages
   on that shard until the failure is resolved or skipped. This orders
   attempts within a grant. It cannot recall a send after a grant expires.
+
+- **Destination failures**. A relay or a reactor with `WithDestination`
+  shares its attempt budget with all users of the same `Destination` in
+  that process. Connection failures and overload pause pulls and reduce
+  concurrency. A worker returns untouched work or commits the finished
+  prefix. The Cell rejects a release after expiry or replacement. A
+  release alone cannot advance progress or exhaust a stream's retries.
+  Individual input failures still use the parking rules. A restart clears
+  the budget. Delivery and deduplication must tolerate a repeated attempt.
 
 ## 7. Snapshots
 
@@ -608,7 +666,8 @@ them using replay and receipts.
 Restoring an event database is a separate operation with the
 [`recovery`](../recovery/recovery.go) package. It fences every process from
 before the restore, reads included, starts a new epoch, revokes grants, tokens
-and cursors, and holds the scheduled commands. Kept events keep their positions. The database
+and cursors, and holds the scheduled commands and committed firings until an operator
+cancels, rebooks or gives up on each. Kept events keep their positions. The database
 opens only after an inspection without problems and an operator's answers about
 what the backup cannot show. No subscriber gets an event or sends anything until
 an operator resumes it by name. This holds for every later registration too,

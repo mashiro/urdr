@@ -16,3 +16,8 @@ func TestNothingIsDecidedAfterItExpired(t *testing.T) {
 		return celltest.Deadline{Cell: c}
 	})
 }
+
+func TestErasedProof(t *testing.T) {
+	c := urdrtest.NewCluster()
+	celltest.CheckErasedProof(t, c, c.ForgetOutcomes)
+}

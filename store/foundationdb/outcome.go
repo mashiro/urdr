@@ -271,3 +271,22 @@ func outcomeExpired(raw []byte, now time.Time) bool {
 	o, err := parseOutcome(raw)
 	return err == nil && o.expired(now)
 }
+
+// saveProof belongs to the transaction that writes the outcome. The proof
+// has neither a purge index nor a key that contains a stream ID.
+func (g *gateway) saveProof(tx fdb.Transaction, r *v.CommitDecisionRequest, refs []store.StreamRef, versions []uint64) {
+	if !r.GetPrepared() {
+		return
+	}
+	k := cellatomic.ProofKey(r, g.log.Epoch(), refs)
+	tx.Set(g.key(g.shard(refs[0]), "proof", k[:]), cellatomic.Proof(k, versions, len(r.GetRejection()) > 0))
+}
+
+func (g *gateway) confirmErased(tx fdb.ReadTransaction, r *v.LookupDecisionRequest, refs []store.StreamRef) error {
+	k := cellatomic.ProofKey(r, r.GetEpoch(), refs)
+	data := tx.Get(g.key(g.shard(refs[0]), "proof", k[:])).MustGet()
+	if data == nil {
+		return nil
+	}
+	return cellatomic.ConfirmErased(r, refs, data)
+}

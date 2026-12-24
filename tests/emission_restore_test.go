@@ -56,6 +56,11 @@ func (c *restoredWorkCell) wrote(err error) error {
 	return err
 }
 
+func (c *restoredWorkCell) ChangeTimer(ctx context.Context, r *v.ChangeTimerRequest) (*v.ChangeTimerResponse, error) {
+	out, err := c.Cell.ChangeTimer(ctx, r)
+	return out, c.wrote(err)
+}
+
 func (c *restoredWorkCell) ApplyState(ctx context.Context, r *v.ApplyStateRequest) (*v.ApplyStateResponse, error) {
 	out, err := c.Cell.ApplyState(ctx, r)
 	return out, c.wrote(err)
@@ -302,6 +307,7 @@ func TestRestoreDropsTheWorkOfTheFormerEpoch(t *testing.T) {
 	type work struct {
 		*restore
 		ended chan error
+		kept  urdr.Reservation
 	}
 	type reaction = urdr.Reaction[*testv1.AccountEvent]
 	// The first error of a command after the restore ends the test.
@@ -336,7 +342,7 @@ func TestRestoreDropsTheWorkOfTheFormerEpoch(t *testing.T) {
 				decide(ctx, w)
 				return urdr.Events(testv1.Deposited_builder{Amount: 1}.AccountEvent()), nil
 			})
-			if err := c.ScheduleAt(t.Context(), "book", time.Now(), getReq("booked")); err != nil {
+			if _, err := scheduleNew(t.Context(), c, "book", time.Now(), getReq("booked")); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -360,10 +366,14 @@ func TestRestoreDropsTheWorkOfTheFormerEpoch(t *testing.T) {
 			return w.deposit.SendAccepted(ctx, r, depositReq("booked", 1))
 		})},
 		"schedule from outside": {prepare: react(func(ctx context.Context, w *work, _ *fixture, _ reaction) error {
-			return w.deposit.ScheduleAt(ctx, "book", time.Now(), depositReq("booked", 1))
+			book := w.kept
+			book.Name, book.ID = "book", "book"
+			_, err := w.deposit.ScheduleAt(ctx, book, 0, time.Now(), depositReq("booked", 1))
+			return err
 		})},
 		"cancel from outside": {prepare: react(func(ctx context.Context, w *work, _ *fixture, _ reaction) error {
-			return w.deposit.Unschedule(ctx, "kept")
+			_, err := w.deposit.Unschedule(ctx, w.kept, depositReq("kept", 1))
+			return err
 		})},
 		"step": {prepare: react(func(ctx context.Context, _ *work, _ *fixture, r reaction) error {
 			return urdr.Step(ctx, r, "pay", func(context.Context) error { return nil })
@@ -416,16 +426,19 @@ func TestRestoreDropsTheWorkOfTheFormerEpoch(t *testing.T) {
 			return err
 		})},
 		"schedule by a later App": {prepare: react(func(ctx context.Context, _ *work, after *fixture, _ reaction) error {
-			return after.deposit.ScheduleAt(ctx, "book", time.Now(), depositReq("booked", 1))
+			_, err := scheduleNew(ctx, after.deposit, "book", time.Now(), depositReq("booked", 1))
+			return err
 		})},
-		"cancel by a later App": {prepare: react(func(ctx context.Context, _ *work, after *fixture, _ reaction) error {
-			return after.deposit.Unschedule(ctx, "kept")
+		"cancel by a later App": {prepare: react(func(ctx context.Context, w *work, after *fixture, _ reaction) error {
+			_, err := after.deposit.Unschedule(ctx, w.kept, depositReq("kept", 1))
+			return err
 		})},
 	} {
 		t.Run(name, func(t *testing.T) {
 			onRestore(t, func(t *testing.T, r *restore) {
 				w := &work{restore: r, ended: make(chan error, 1)}
-				if err := w.deposit.ScheduleAt(t.Context(), "kept", time.Now().Add(time.Hour), depositReq("kept", 1)); err != nil {
+				var err error
+				if w.kept, err = scheduleNew(t.Context(), w.deposit, "kept", time.Now().Add(time.Hour), depositReq("kept", 1)); err != nil {
 					t.Fatal(err)
 				}
 				if tc.schedules == 0 {

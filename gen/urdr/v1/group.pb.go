@@ -25,15 +25,17 @@ const (
 // The Cell stores it at the first registration to report what differs later.
 // A new field also needs a place in cellstate.ContractID.
 type GroupContract struct {
-	state                 protoimpl.MessageState `protogen:"opaque.v1"`
-	xxx_hidden_View       bool                   `protobuf:"varint,1,opt,name=view,proto3"`
-	xxx_hidden_Revision   uint64                 `protobuf:"varint,2,opt,name=revision,proto3"`
-	xxx_hidden_Handlers   *[]*GroupHandler       `protobuf:"bytes,3,rep,name=handlers,proto3"`
-	xxx_hidden_ShardOrder bool                   `protobuf:"varint,4,opt,name=shard_order,json=shardOrder,proto3"`
-	xxx_hidden_Batch      bool                   `protobuf:"varint,5,opt,name=batch,proto3"`
-	xxx_hidden_Generation string                 `protobuf:"bytes,50,opt,name=generation,proto3"`
-	unknownFields         protoimpl.UnknownFields
-	sizeCache             protoimpl.SizeCache
+	state                       protoimpl.MessageState `protogen:"opaque.v1"`
+	xxx_hidden_View             bool                   `protobuf:"varint,1,opt,name=view,proto3"`
+	xxx_hidden_Revision         uint64                 `protobuf:"varint,2,opt,name=revision,proto3"`
+	xxx_hidden_Handlers         *[]*GroupHandler       `protobuf:"bytes,3,rep,name=handlers,proto3"`
+	xxx_hidden_ShardOrder       bool                   `protobuf:"varint,4,opt,name=shard_order,json=shardOrder,proto3"`
+	xxx_hidden_Batch            bool                   `protobuf:"varint,5,opt,name=batch,proto3"`
+	xxx_hidden_Generation       string                 `protobuf:"bytes,50,opt,name=generation,proto3"`
+	xxx_hidden_AllowOmission    bool                   `protobuf:"varint,61,opt,name=allow_omission,json=allowOmission,proto3"`
+	xxx_hidden_GiveUpAfterNanos int64                  `protobuf:"varint,63,opt,name=give_up_after_nanos,json=giveUpAfterNanos,proto3"`
+	unknownFields               protoimpl.UnknownFields
+	sizeCache                   protoimpl.SizeCache
 }
 
 func (x *GroupContract) Reset() {
@@ -105,6 +107,20 @@ func (x *GroupContract) GetGeneration() string {
 	return ""
 }
 
+func (x *GroupContract) GetAllowOmission() bool {
+	if x != nil {
+		return x.xxx_hidden_AllowOmission
+	}
+	return false
+}
+
+func (x *GroupContract) GetGiveUpAfterNanos() int64 {
+	if x != nil {
+		return x.xxx_hidden_GiveUpAfterNanos
+	}
+	return 0
+}
+
 func (x *GroupContract) SetView(v bool) {
 	x.xxx_hidden_View = v
 }
@@ -129,6 +145,14 @@ func (x *GroupContract) SetGeneration(v string) {
 	x.xxx_hidden_Generation = v
 }
 
+func (x *GroupContract) SetAllowOmission(v bool) {
+	x.xxx_hidden_AllowOmission = v
+}
+
+func (x *GroupContract) SetGiveUpAfterNanos(v int64) {
+	x.xxx_hidden_GiveUpAfterNanos = v
+}
+
 type GroupContract_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
@@ -142,6 +166,10 @@ type GroupContract_builder struct {
 	// database that holds the data and the evidence of this generation, so that
 	// the progress cannot continue over another place.
 	Generation string
+	// Only a tracked View with durable evidence can allow operator omissions.
+	AllowOmission bool
+	// How long an Action retries before skipping an event with only optional handlers.
+	GiveUpAfterNanos int64
 }
 
 func (b0 GroupContract_builder) Build() *GroupContract {
@@ -154,18 +182,22 @@ func (b0 GroupContract_builder) Build() *GroupContract {
 	x.xxx_hidden_ShardOrder = b.ShardOrder
 	x.xxx_hidden_Batch = b.Batch
 	x.xxx_hidden_Generation = b.Generation
+	x.xxx_hidden_AllowOmission = b.AllowOmission
+	x.xxx_hidden_GiveUpAfterNanos = b.GiveUpAfterNanos
 	return m0
 }
 
 type GroupHandler struct {
-	state                   protoimpl.MessageState `protogen:"opaque.v1"`
-	xxx_hidden_StreamType   string                 `protobuf:"bytes,1,opt,name=stream_type,json=streamType,proto3"`
-	xxx_hidden_EventUnion   string                 `protobuf:"bytes,2,opt,name=event_union,json=eventUnion,proto3"`
-	xxx_hidden_Cases        []string               `protobuf:"bytes,3,rep,name=cases,proto3"`
-	xxx_hidden_ProcessingId string                 `protobuf:"bytes,4,opt,name=processing_id,json=processingId,proto3"`
-	xxx_hidden_Conversion   string                 `protobuf:"bytes,50,opt,name=conversion,proto3"`
-	unknownFields           protoimpl.UnknownFields
-	sizeCache               protoimpl.SizeCache
+	state                         protoimpl.MessageState `protogen:"opaque.v1"`
+	xxx_hidden_StreamType         string                 `protobuf:"bytes,1,opt,name=stream_type,json=streamType,proto3"`
+	xxx_hidden_EventUnion         string                 `protobuf:"bytes,2,opt,name=event_union,json=eventUnion,proto3"`
+	xxx_hidden_Cases              []string               `protobuf:"bytes,3,rep,name=cases,proto3"`
+	xxx_hidden_ProcessingId       string                 `protobuf:"bytes,4,opt,name=processing_id,json=processingId,proto3"`
+	xxx_hidden_Conversion         string                 `protobuf:"bytes,50,opt,name=conversion,proto3"`
+	xxx_hidden_TimerOwner         string                 `protobuf:"bytes,51,opt,name=timer_owner,json=timerOwner,proto3"`
+	xxx_hidden_OptionalProcessing bool                   `protobuf:"varint,62,opt,name=optional_processing,json=optionalProcessing,proto3"`
+	unknownFields                 protoimpl.UnknownFields
+	sizeCache                     protoimpl.SizeCache
 }
 
 func (x *GroupHandler) Reset() {
@@ -228,6 +260,20 @@ func (x *GroupHandler) GetConversion() string {
 	return ""
 }
 
+func (x *GroupHandler) GetTimerOwner() string {
+	if x != nil {
+		return x.xxx_hidden_TimerOwner
+	}
+	return ""
+}
+
+func (x *GroupHandler) GetOptionalProcessing() bool {
+	if x != nil {
+		return x.xxx_hidden_OptionalProcessing
+	}
+	return false
+}
+
 func (x *GroupHandler) SetStreamType(v string) {
 	x.xxx_hidden_StreamType = v
 }
@@ -248,6 +294,14 @@ func (x *GroupHandler) SetConversion(v string) {
 	x.xxx_hidden_Conversion = v
 }
 
+func (x *GroupHandler) SetTimerOwner(v string) {
+	x.xxx_hidden_TimerOwner = v
+}
+
+func (x *GroupHandler) SetOptionalProcessing(v bool) {
+	x.xxx_hidden_OptionalProcessing = v
+}
+
 type GroupHandler_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
@@ -259,6 +313,12 @@ type GroupHandler_builder struct {
 	// The rules that convert stored events before the cases are compared. Empty
 	// without any. The Cell compares it and does not interpret it.
 	Conversion string
+	// The handler of this group that owns the timers this one changes, by its
+	// processing ID. Empty for timers of its own. Handlers that share timers
+	// cannot move to different groups.
+	TimerOwner string
+	// The handler may decline its own work without skipping the event.
+	OptionalProcessing bool
 }
 
 func (b0 GroupHandler_builder) Build() *GroupHandler {
@@ -270,6 +330,8 @@ func (b0 GroupHandler_builder) Build() *GroupHandler {
 	x.xxx_hidden_Cases = b.Cases
 	x.xxx_hidden_ProcessingId = b.ProcessingId
 	x.xxx_hidden_Conversion = b.Conversion
+	x.xxx_hidden_TimerOwner = b.TimerOwner
+	x.xxx_hidden_OptionalProcessing = b.OptionalProcessing
 	return m0
 }
 
@@ -277,7 +339,7 @@ var File_urdr_v1_group_proto protoreflect.FileDescriptor
 
 const file_urdr_v1_group_proto_rawDesc = "" +
 	"\n" +
-	"\x13urdr/v1/group.proto\x12\aurdr.v1\"\xc9\x01\n" +
+	"\x13urdr/v1/group.proto\x12\aurdr.v1\"\x9f\x02\n" +
 	"\rGroupContract\x12\x12\n" +
 	"\x04view\x18\x01 \x01(\bR\x04view\x12\x1a\n" +
 	"\brevision\x18\x02 \x01(\x04R\brevision\x121\n" +
@@ -287,7 +349,9 @@ const file_urdr_v1_group_proto_rawDesc = "" +
 	"\x05batch\x18\x05 \x01(\bR\x05batch\x12\x1e\n" +
 	"\n" +
 	"generation\x182 \x01(\tR\n" +
-	"generation\"\xab\x01\n" +
+	"generation\x12%\n" +
+	"\x0eallow_omission\x18= \x01(\bR\rallowOmission\x12-\n" +
+	"\x13give_up_after_nanos\x18? \x01(\x03R\x10giveUpAfterNanos\"\xfd\x01\n" +
 	"\fGroupHandler\x12\x1f\n" +
 	"\vstream_type\x18\x01 \x01(\tR\n" +
 	"streamType\x12\x1f\n" +
@@ -297,7 +361,10 @@ const file_urdr_v1_group_proto_rawDesc = "" +
 	"\rprocessing_id\x18\x04 \x01(\tR\fprocessingId\x12\x1e\n" +
 	"\n" +
 	"conversion\x182 \x01(\tR\n" +
-	"conversionB\x82\x01\n" +
+	"conversion\x12\x1f\n" +
+	"\vtimer_owner\x183 \x01(\tR\n" +
+	"timerOwner\x12/\n" +
+	"\x13optional_processing\x18> \x01(\bR\x12optionalProcessingB\x82\x01\n" +
 	"\vcom.urdr.v1B\n" +
 	"GroupProtoP\x01Z*github.com/mashiro/urdr/gen/urdr/v1;urdrv1\xa2\x02\x03UXX\xaa\x02\aUrdr.V1\xca\x02\aUrdr\\V1\xe2\x02\x13Urdr\\V1\\GPBMetadata\xea\x02\bUrdr::V1b\x06proto3"
 

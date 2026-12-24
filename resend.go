@@ -135,6 +135,8 @@ type attempt struct {
 	// time in it.
 	prepared     bool
 	decideBefore *timestamppb.Timestamp
+	// firing is set for the command of a committed firing.
+	firing bool
 	// uncertain is set when a commit of this run may have gone through.
 	uncertain bool
 }
@@ -192,8 +194,7 @@ func outcomeUnknown() error {
 }
 
 // begin fixes the run of a command, and compares the request with its Resend.
-func (c *Command[S, C]) begin(ctx context.Context, cmd C, refs []store.StreamRef, key string, hash []byte) (attempt, error) {
-	run := attempt{refs: refs, key: key, hash: hash}
+func (c *Command[S, C]) begin(ctx context.Context, cmd C, run attempt) (attempt, error) {
 	var err error
 	if run.id, err = c.app.identity(ctx); err != nil {
 		return run, err
@@ -205,13 +206,13 @@ func (c *Command[S, C]) begin(ctx context.Context, cmd C, refs []store.StreamRef
 	if r == nil {
 		return run, nil
 	}
-	if c.commandID == nil || c.commandID(cmd) == "" || key != appKey(c.commandID(cmd)) {
+	if c.commandID == nil || c.commandID(cmd) == "" || run.key != appKey(c.commandID(cmd)) {
 		return run, connect.NewError(connect.CodeInvalidArgument, "a resend belongs to a request with a command id")
 	}
 	if err := complete(r); err != nil {
 		return run, err
 	}
-	if r.GetOperation() != c.name || r.GetCommandId() != c.commandID(cmd) || len(r.GetInputDigest()) > 0 && string(r.GetInputDigest()) != string(hash) {
+	if r.GetOperation() != c.name || r.GetCommandId() != c.commandID(cmd) || len(r.GetInputDigest()) > 0 && string(r.GetInputDigest()) != string(run.hash) {
 		return run, requestChanged(c.name)
 	}
 	if r.GetSource() != run.id.GetSource() {
@@ -480,7 +481,7 @@ func (c *Command[S, C]) Lookup(ctx context.Context, cmd C) (found *v.Decision, e
 		if err != nil {
 			return err
 		}
-		run, err := c.begin(ctx, cmd, refs, key, hash)
+		run, err := c.begin(ctx, cmd, attempt{refs: refs, key: key, hash: hash})
 		if err != nil {
 			return err
 		}

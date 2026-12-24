@@ -19,7 +19,7 @@ import (
 )
 
 const statementsApart = "\n;\n"
-const schemaVersion = "22"
+const schemaVersion = "25"
 
 var schemaDDL = []string{
 	`CREATE TABLE IF NOT EXISTS urdr_meta (
@@ -106,6 +106,10 @@ var schemaDDL = []string{
 		recorded_at TIMESTAMPTZ NOT NULL DEFAULT now(),
 		PRIMARY KEY (key)
 	)`,
+	`CREATE TABLE IF NOT EXISTS urdr_decision_proofs (
+  key BYTEA PRIMARY KEY,
+  proof BYTEA NOT NULL
+ )`,
 	`CREATE TABLE IF NOT EXISTS urdr_unique (
 		namespace   TEXT NOT NULL,
 		value       TEXT NOT NULL,

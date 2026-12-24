@@ -15,123 +15,116 @@ func (g *gateway) RecordEffect(ctx context.Context, r *v.RecordEffectRequest) (*
 	if err := cellstate.CheckEffect(r); err != nil {
 		return nil, err
 	}
-	ticket, err := g.ticket(r.GetGrantId())
-	if err != nil {
-		return nil, err
-	}
-	j, name := ticket.Shard, r.GetSubscriber()
 	return mutate(ctx, g, func(tx fdb.Transaction) (*v.RecordEffectResponse, error) {
 		if err := emission.CheckState(g.log.Epoch(), r); err != nil {
 			return nil, err
 		}
-		l, event, err := g.delivered(tx, name, ticket, r.GetGrantId(), r.GetSend().GetPosition())
+		j, l, granted, err := g.granted(tx, r.GetSubscriber(), r.GetGrantId(), cellstate.ActionPosition(r))
 		if err != nil {
 			return nil, err
 		}
-		if l == nil || l.Paused {
-			return nil, connect.NewError(connect.CodeAborted, "stale or expired grant")
-		}
-		contract, err := g.readState(tx, 0, []string{cellstate.ContractKey(name)})
-		if err != nil {
+		if err := granted.CheckEffect(r); err != nil {
 			return nil, err
 		}
-		if err := cellstate.EffectOwner(r, l.ContractID, contract[0], event, ticket.CatchUp); err != nil {
-			return nil, err
-		}
-		key := cellstate.EffectKey(r.GetSend())
+		key := cellstate.ActionKey(r)
 		entries, err := g.readState(tx, j, []string{key})
 		if err != nil {
 			return nil, err
 		}
-		out, writes, err := cellstate.RecordEffect(entries[0], r)
+		out, next, err := cellstate.RecordEffect(entries[0], r)
+		if err != nil || next == nil {
+			return out, err
+		}
+		if r.HasStep() {
+			return out, g.writeState(tx, j, key, entries[0], next)
+		}
+		l.Effects, err = l.Effects.After(granted.Event, out)
 		if err != nil {
 			return nil, err
 		}
-		for _, w := range writes {
-			if err := g.writeState(tx, j, w.Key, w.Old, w.Next); err != nil {
+		// A deletion reads a snapshot of the lanes. Only a new obligation
+		// on its particular stream can turn an allowed deletion into a refusal.
+		if out.GetStarted() && out.GetRecord().GetAttempt() == 1 {
+			if err := tx.AddWriteConflictKey(g.streamKey("pending", streamRef(granted.Event))); err != nil {
 				return nil, err
 			}
 		}
-		return out, nil
+		tx.Set(g.key(j, "lane", granted.Subscriber), encodeLane(l))
+		marker, entry := cellstate.Outstanding(granted.Subscriber, out.GetRecord())
+		if err := g.writeState(tx, j, marker, nil, entry); err != nil {
+			return nil, err
+		}
+		return out, g.writeState(tx, j, key, entries[0], next)
 	})
 }
 
-func (g *gateway) ticket(id string) (grantToken, error) {
-	var t grantToken
-	if len(id) > 8192 || json.Unmarshal([]byte(id), &t) != nil || t.Shard < 0 || t.Shard >= g.shards {
-		return t, invalid()
-	}
-	return t, nil
-}
-
-// delivered reads the lane of a grant and its event at a position. A change of
-// the lane before the commit conflicts. The lane is nil when the grant is not
-// valid any more, and the event when it is deleted.
-func (g *gateway) delivered(tx fdb.Transaction, name string, t grantToken, id, position string) (*lane, *v.ClusterRecord, error) {
-	current := tx.Get(g.key(t.Shard, "lane", name))
-	if err := g.checkRunning(tx, t.Shard)(); err != nil {
-		return nil, nil, err
-	}
-	if err := g.audited(tx); err != nil {
-		return nil, nil, err
-	}
-	l, err := readLane(current.MustGet())
-	if err != nil {
-		return nil, nil, err
-	}
-	if l.Halted {
-		return nil, nil, errLaneHalted
-	}
-	if l.Active == nil || t.Source != g.source || t.Subscriber != name || t.Generation != l.Generation || t.After != l.Checkpoint || id != string(encode(l.Active.grantToken)) || !g.clockNow().Add(skew).Before(l.Active.Expires) {
-		return nil, nil, nil
-	}
-	if !g.validLane(l, t.End) || t.Start != l.Position {
-		return nil, nil, gap()
-	}
-	after, end := t.Start, t.Stop
-	if t.CatchUp != nil {
-		after, end = "", l.Position
-	}
-	event, err := g.grantReader(tx, t.Shard, nil, after, end)(position)
-	return &l, event, err
-}
-
-// ApplyDelivery changes state under the grant that delivered an event.
+// ApplyDelivery changes the steps of an event that a Reactor handles.
 func (g *gateway) ApplyDelivery(ctx context.Context, r *v.ApplyDeliveryRequest) (*v.ApplyDeliveryResponse, error) {
-	if err := cellstate.CheckWork(g.log, r); err != nil {
-		return nil, err
-	}
-	w := r.GetWork()
-	ticket, err := g.ticket(w.GetGrantId())
+	steps, err := cellstate.DeliveredSteps(g.log, r)
 	if err != nil {
 		return nil, err
 	}
-	name := w.GetSubscriber()
 	return mutate(ctx, g, func(tx fdb.Transaction) (*v.ApplyDeliveryResponse, error) {
-		if err := emission.CheckState(g.log.Epoch(), w); err != nil {
+		if err := emission.CheckState(g.log.Epoch(), r); err != nil {
 			return nil, err
 		}
-		l, event, err := g.delivered(tx, name, ticket, w.GetGrantId(), w.GetPosition())
+		_, _, granted, err := g.granted(tx, r.GetSubscriber(), r.GetGrantId(), r.GetPosition())
 		if err != nil {
+			return nil, cellstate.StaleSteps(err)
+		}
+		if err := granted.CheckSteps(r.GetPosition()); err != nil {
 			return nil, err
 		}
-		if l == nil {
-			return nil, cellstate.StaleWork()
-		}
-		contract, err := g.readState(tx, 0, []string{cellstate.ContractKey(name)})
-		if err != nil {
-			return nil, err
-		}
-		failure, err := g.readState(tx, ticket.Shard, []string{cellstate.WorkFailure(name, ticket.CatchUp)})
-		if err != nil {
-			return nil, err
-		}
-		if err := cellstate.WorkOwner(w, l.ContractID, contract[0], failure[0], event, ticket.CatchUp); err != nil {
-			return nil, err
-		}
-		if _, err := g.applyState(tx, cellstate.Changes(r)); err != nil {
+		if _, err := g.applyState(tx, steps); err != nil {
 			return nil, err
 		}
 		return &v.ApplyDeliveryResponse{}, nil
 	})
+}
+
+// granted reads what allows the holder of a grant to act on one of its events.
+// It conflicts with everything that ends the grant.
+func (g *gateway) granted(tx fdb.Transaction, name, id, pos string) (j int, l lane, out cellstate.Granted, err error) {
+	var ticket grantToken
+	if json.Unmarshal([]byte(id), &ticket) != nil || ticket.Shard < 0 || ticket.Shard >= g.shards {
+		return 0, l, out, invalid()
+	}
+	j = ticket.Shard
+	current := tx.Get(g.key(j, "lane", name))
+	if err := g.checkRunning(tx, j)(); err != nil {
+		return 0, l, out, err
+	}
+	if err := g.audited(tx); err != nil {
+		return 0, l, out, err
+	}
+	if l, err = readLane(current.MustGet()); err != nil {
+		return 0, l, out, err
+	}
+	if l.Halted {
+		return 0, l, out, errLaneHalted
+	}
+	if l.Active == nil || ticket.Source != g.source || ticket.Subscriber != name || ticket.Generation != l.Generation || ticket.After != l.Checkpoint || id != string(encode(l.Active.grantToken)) || !g.clockNow().Add(skew).Before(l.Active.Expires) {
+		return 0, l, out, connect.NewError(connect.CodeAborted, "stale or expired grant")
+	}
+	if !g.validLane(l, ticket.End) || ticket.Start != l.Position {
+		return 0, l, out, gap()
+	}
+	after, end := ticket.Start, ticket.Stop
+	if ticket.CatchUp != nil {
+		after, end = "", l.Position
+	}
+	out = cellstate.Granted{Subscriber: name, ContractID: l.ContractID, Paused: l.Paused, Effects: l.Effects, CatchUp: ticket.CatchUp}
+	if out.Event, err = g.grantReader(tx, j, nil, after, end)(pos); err != nil {
+		return 0, l, out, err
+	}
+	contract, err := g.readState(tx, 0, []string{cellstate.ContractKey(name)})
+	if err != nil {
+		return 0, l, out, err
+	}
+	failure, err := g.readState(tx, j, []string{cellstate.Settlement{Name: name, CatchUp: ticket.CatchUp}.Key()})
+	if err != nil {
+		return 0, l, out, err
+	}
+	out.Contract, out.Failure = contract[0], failure[0]
+	return j, l, out, nil
 }

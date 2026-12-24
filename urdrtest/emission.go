@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"maps"
-	"strings"
 	"time"
 
 	v "github.com/mashiro/urdr/gen/urdr/v1"
@@ -204,7 +203,7 @@ func (tx *emissionTx) Fence(name string) (bool, error) {
 
 func (tx *emissionTx) Unresolved(name string) (bool, error) {
 	for j := range tx.c.shards {
-		if len(tx.c.scanState(int32(j), cellstate.OpenEffects(name), "", 1)) > 0 {
+		if len(tx.c.lanes[laneKey{name, j}].Effects) > 0 {
 			return true, nil
 		}
 	}
@@ -225,12 +224,7 @@ func (tx *emissionTx) Fork(from, to, contractID string) error {
 func (tx *emissionTx) Drop(name string) error {
 	tx.change()
 	for _, entries := range tx.c.state {
-		for _, prefix := range cellstate.GroupPrefixes(name) {
-			// The first of them is a key of its own.
-			maps.DeleteFunc(entries, func(key string, _ *v.StateEntry) bool {
-				return key == prefix || strings.HasSuffix(prefix, "/") && strings.HasPrefix(key, prefix)
-			})
-		}
+		maps.DeleteFunc(entries, func(key string, _ *v.StateEntry) bool { return cellstate.GroupKey(key, name, name) != "" })
 	}
 	for _, key := range cellstate.SubscriberKeys(name) {
 		delete(tx.c.state[0], key)

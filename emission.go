@@ -69,6 +69,9 @@ func (a *App) declared() (*v.EmissionContract, error) {
 			continue
 		}
 		for _, h := range r.contract.GetHandlers() {
+			if h.GetOptionalProcessing() {
+				continue
+			}
 			c.SetRequired(append(c.GetRequired(), v.RequiredProcessing_builder{
 				Subscriber: r.name, ContractId: cellstate.ContractID(r.contract), ProcessingId: h.GetProcessingId(),
 				StreamType: h.GetStreamType(), Cases: h.GetCases(),
@@ -239,6 +242,11 @@ func (c epochState) ApplyState(ctx context.Context, r *v.ApplyStateRequest) (*v.
 	return c.Cell.ApplyState(ctx, r)
 }
 
+func (c epochState) ChangeTimer(ctx context.Context, r *v.ChangeTimerRequest) (*v.ChangeTimerResponse, error) {
+	r.SetSourceEpoch(c.epoch)
+	return c.Cell.ChangeTimer(ctx, r)
+}
+
 // stateIn returns the Cell for state that ctx writes: under the epoch of its
 // work, or else under the one of this App.
 func (a *App) stateIn(ctx context.Context) epochState {
@@ -348,7 +356,7 @@ func WithCaseChange[E, From, To proto.Message](from func(E) From, to func(E) To)
 	}
 }
 
-// WithRequiredProcessing makes the handlers of a View or an Action part of the
+// WithRequiredProcessing makes the required handlers of a View or an Action part of the
 // emission contract: the Cell stores an event of their cases only while they
 // are registered, so that no release can leave the work out. The obligation
 // stays when a later release has no such handler, until BeginEmissionChange

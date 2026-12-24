@@ -15,11 +15,13 @@ import (
 	"github.com/mashiro/urdr/store"
 )
 
-// CellReader provides the storage reads used by the application admin server.
+// CellReader provides the storage calls used by the application admin server.
 type CellReader interface {
 	cellstate.Cell
 	urdrv1connect.CellInspectServiceClient
 	ReadStreamPage(context.Context, *v.ReadStreamPageRequest) (*v.ReadStreamPageResponse, error)
+	LookupDecision(context.Context, *v.LookupDecisionRequest) (*v.LookupDecisionResponse, error)
+	LookupAtomic(context.Context, *v.LookupAtomicRequest) (*v.LookupAtomicResponse, error)
 }
 
 // Follow sends events after a watch's initial cursor.

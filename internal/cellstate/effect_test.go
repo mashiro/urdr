@@ -25,12 +25,8 @@ func TestEffectAttempt(t *testing.T) {
 		if want != 0 || out.GetStarted() != won || out.GetRecord().GetAttempt() != attempt {
 			t.Fatalf("got %v, want %v %v %d", out, want, won, attempt)
 		}
-		// The list has the effect from its first attempt to its decision.
-		if open := len(next) == 2 && next[1].Next != nil; attempt == 1 && won != open || r.HasDecision() && next != nil && (len(next) != 2 || next[1].Next != nil) {
-			t.Fatalf("wrote %v to the list of open effects", next)
-		}
 		if next != nil {
-			current = next[0].Next
+			current = next
 		}
 	}
 	step(0, true, 1)
@@ -57,11 +53,10 @@ func TestEffectAttempt(t *testing.T) {
 
 func TestEffectVersionIsEvidence(t *testing.T) {
 	r := v.RecordEffectRequest_builder{SourceEpoch: "one", Send: v.EffectSend_builder{Position: store.Position{Source: "shop", Epoch: "one", Key: "1"}.String(), ProcessingId: "send", Name: "charge"}.Build()}.Build()
-	_, writes, err := RecordEffect(nil, r)
+	_, e, err := RecordEffect(nil, r)
 	if err != nil {
 		t.Fatal(err)
 	}
-	e := writes[0].Next
 	for _, version := range []uint64{0, 2, 3} {
 		e.SetVersion(version)
 		if _, err := ReadEffect(e); connect.CodeOf(err) != connect.CodeDataLoss {
@@ -81,11 +76,11 @@ func TestNoNewAttemptFromABackup(t *testing.T) {
 	if _, _, err := RecordEffect(nil, r); connect.CodeOf(err) != connect.CodeFailedPrecondition {
 		t.Errorf("lost attempt: %v", err)
 	}
-	if got, _, err := RecordEffect(saved[0].Next, r); err != nil || got.GetStarted() {
+	if got, _, err := RecordEffect(saved, r); err != nil || got.GetStarted() {
 		t.Errorf("existing attempt: %v %v", got, err)
 	}
 	r.SetAfter(1)
-	if _, _, err := RecordEffect(saved[0].Next, r); connect.CodeOf(err) != connect.CodeFailedPrecondition {
+	if _, _, err := RecordEffect(saved, r); connect.CodeOf(err) != connect.CodeFailedPrecondition {
 		t.Errorf("restarted attempt: %v", err)
 	}
 }

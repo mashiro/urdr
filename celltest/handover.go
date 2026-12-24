@@ -40,6 +40,11 @@ func runHandover(t *testing.T, open func(*testing.T) urdr.Cell) {
 		"ownerless":   checkOwnerlessWork,
 		"view":        checkReplaceView,
 		"conversion":  checkHandoverConversion,
+		"timers":      checkSharedTimers,
+		"optional":    checkHandoverOptional,
+		"omission":    checkHandoverOmission,
+		"release":     checkHandoverRelease,
+		"retries":     checkSplitRetries,
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -202,6 +207,31 @@ func (e *handoverCell) wantHandled(name string, g *v.GroupContract, want map[str
 	}
 }
 
+// stepRequest records a step whose result names the group, and finds the first
+// result otherwise.
+func stepRequest(name, grant, position, epoch, id, step string) *v.RecordEffectRequest {
+	return v.RecordEffectRequest_builder{Subscriber: name, GrantId: grant, SourceEpoch: epoch, Step: v.ActionStep_builder{
+		Position: position, ProcessingId: id, Name: step, ResultType: "test.Name", Value: []byte(name),
+	}.Build()}.Build()
+}
+
+func (e *handoverCell) step(name, grant, position, id, step string) error {
+	_, err := e.RecordEffect(e.t.Context(), stepRequest(name, grant, position, e.epoch, id, step))
+	return err
+}
+
+// timer sets a timer of an owner, or cancels it without a delay.
+func (e *handoverCell) timer(name, grant, position, id, owner, timer string, after time.Duration) error {
+	r := v.TimerReaction_builder{Subscriber: name, GrantId: grant, Position: position, ProcessingId: id}
+	if after > 0 {
+		r.Schedule = scheduledRequest(name, time.Now().Add(after))
+	}
+	_, err := e.ChangeTimer(e.t.Context(), v.ChangeTimerRequest_builder{SourceEpoch: e.epoch, Reaction: r.Build(),
+		Timer: cellstate.NameMessage(store.TimerName{Kind: store.TimerOfAction, Owner: owner, Command: "add", ID: timer}),
+	}.Build())
+	return err
+}
+
 // checkReplace gives a group another contract while a worker of the former
 // release is busy and others store events.
 func checkReplace(t *testing.T, e *handoverCell) {
@@ -266,16 +296,17 @@ func checkLateWorker(t *testing.T, e *handoverCell) {
 	busy := e.pull("orders", one)
 	id, rec := busy.GetGrant().GetGrantId(), busy.GetGrant().GetRecords()[0]
 	effect := effectRequest("orders", id, rec.GetPosition(), e.epoch)
-	work := v.DeliveredWork_builder{SourceEpoch: e.epoch, Subscriber: "orders", GrantId: id, Position: rec.GetPosition(), ProcessingId: "send"}.Build()
 	timer := func(name string) error {
-		_, err := e.ApplyDelivery(t.Context(), v.ApplyDeliveryRequest_builder{Work: work, Shard: int32(e.Shards() - 1), Changes: []*v.StateChange{cellstate.Put("timer/"+name, "x", 0)}}.Build())
-		return err
+		return e.timer("orders", id, rec.GetPosition(), "send", "send", name, time.Hour)
 	}
+	step := func(name string) error { return e.step("orders", id, rec.GetPosition(), "send", name) }
 	op := e.mustMove("two", declare(orders()), replace("orders", two))
 	if _, err := e.freeze(op); err != nil {
 		t.Fatal(err)
 	}
-	e.must(timer("frozen")) // It has not lost its grant yet.
+	// It has not lost its grant yet.
+	e.must(timer("frozen"))
+	e.must(step("frozen"))
 	late := func(when string) {
 		t.Helper()
 		e.want("an acknowledgement "+when, e.ack("orders", busy), code(connect.CodeAborted))
@@ -283,7 +314,10 @@ func checkLateWorker(t *testing.T, e *handoverCell) {
 		e.want("a renewal "+when, err, code(connect.CodeAborted))
 		_, err = e.RecordEffect(t.Context(), effect)
 		e.want("an effect "+when, err, code(connect.CodeAborted))
-		e.want("a timer "+when, timer(when), code(connect.CodeFailedPrecondition))
+		e.want("a timer "+when, timer(when), code(connect.CodeAborted))
+		e.want("a step "+when, step(when), code(connect.CodeAborted))
+		_, err = e.ReleaseGrant(t.Context(), v.ReleaseGrantRequest_builder{Subscriber: "orders", GrantId: id}.Build())
+		e.want("a release "+when, err, code(connect.CodeAborted))
 	}
 	for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(50 * time.Millisecond) {
 		out, err := e.freeze(op)
@@ -307,6 +341,11 @@ func checkLateWorker(t *testing.T, e *handoverCell) {
 	effect.SetGrantId(d.GetGrant().GetGrantId())
 	if out, err := e.RecordEffect(t.Context(), effect); err != nil || !out.GetStarted() {
 		t.Fatal(out, err)
+	}
+	effect.SetAfter(1)
+	effect.SetDecision(decided(effect.GetSend()))
+	if _, err := e.RecordEffect(t.Context(), effect); err != nil {
+		t.Fatal(err)
 	}
 	e.must(e.ack("orders", d))
 }
@@ -350,10 +389,8 @@ func checkHandoverAbort(t *testing.T, e *handoverCell) {
 			t.Fatal(state, err)
 		}
 		for j := range e.Shards() {
-			for _, prefix := range cellstate.GroupPrefixes("mails") {
-				if out, err := cellstate.Scan(t.Context(), e, j, prefix, "", 1); err != nil || len(out) > 0 {
-					t.Fatal(out, err)
-				}
+			if out, err := cellstate.Scan(t.Context(), e, j, cellstate.Failing("mails"), "", 1); err != nil || len(out) > 0 {
+				t.Fatal(out, err)
 			}
 		}
 		e.must(e.start("orders", one))
@@ -378,16 +415,8 @@ func checkSplit(t *testing.T, e *handoverCell) {
 	e.place("bad", 0, paid, paid)
 	d := e.pull("orders", one)
 	first := d.GetGrant().GetRecords()[0]
-	work := func(name, grant, id string) *v.DeliveredWork {
-		return v.DeliveredWork_builder{SourceEpoch: e.epoch, Subscriber: name, GrantId: grant, Position: first.GetPosition(), ProcessingId: id}.Build()
-	}
-	shard, err := e.ShardOf(first.GetPosition())
-	e.must(err)
-	step := func(w *v.DeliveredWork, name string) error {
-		_, err := e.ApplyDelivery(ctx, v.ApplyDeliveryRequest_builder{Work: w, Shard: int32(shard), Changes: []*v.StateChange{cellstate.Put(cellstate.WorkSteps(w)+name, name, 0)}}.Build())
-		return err
-	}
-	e.must(step(work("orders", d.GetGrant().GetGrantId(), "mail"), "sent"))
+	e.must(e.step("orders", d.GetGrant().GetGrantId(), first.GetPosition(), "mail", "sent"))
+	e.must(e.timer("orders", d.GetGrant().GetGrantId(), first.GetPosition(), "mail", "mail", "remind", time.Hour))
 	e.must(e.ack("orders", d, v.ParkedEvent_builder{Position: first.GetPosition(), Error: "no"}.Build()))
 	e.place("next", 0, paid)
 
@@ -420,10 +449,22 @@ func checkSplit(t *testing.T, e *handoverCell) {
 				if name == "mails" {
 					mine, other = other, mine
 				}
-				e.want("work that the group gave away", step(work(name, grant, other), name), code(connect.CodeFailedPrecondition))
-				e.must(step(work(name, grant, mine), name))
+				e.want("a step that the group gave away", e.step(name, grant, first.GetPosition(), other, name), code(connect.CodeFailedPrecondition))
+				e.want("a timer that the group gave away", e.timer(name, grant, first.GetPosition(), other, other, "remind", time.Hour), code(connect.CodeFailedPrecondition))
+				e.must(e.step(name, grant, first.GetPosition(), mine, name))
 				if name == "mails" {
-					e.want("a step that the former owner completed", step(work(name, grant, mine), "sent"), code(connect.CodeAborted))
+					// The new owner finds what the former one has recorded.
+					out, err := e.RecordEffect(ctx, stepRequest(name, grant, first.GetPosition(), e.epoch, mine, "sent"))
+					if err != nil || string(out.GetStepValue()) != "orders" {
+						t.Fatal("the new owner does not find the step:", out, err)
+					}
+				}
+			}
+			for _, rec := range d.GetGrant().GetRecords() {
+				// The timer belongs to the processing ID and to the stream that set
+				// it, and only the new owner changes it.
+				if name == "mails" && rec.GetStreamId() == "bad" && rec.GetVersion() == 2 {
+					e.must(e.timer(name, d.GetGrant().GetGrantId(), rec.GetPosition(), "mail", "mail", "remind", 0))
 				}
 			}
 			e.must(e.ack(name, d))
@@ -435,6 +476,9 @@ func checkSplit(t *testing.T, e *handoverCell) {
 		}
 	}
 	e.want("the group that has both again", e.start("orders", one), code(connect.CodeFailedPrecondition))
+	if left, err := cellstate.Schedules(ctx, e, store.ScheduleFilter{Owner: store.TimerOwner{Kind: store.TimerOfAction, Name: "mail"}}); err != nil || len(left) > 0 {
+		t.Fatal("the new owner did not cancel the timer:", left, err)
+	}
 }
 
 // checkSplitPages stops between the pages of a split.
@@ -977,14 +1021,9 @@ func checkRestoredHandover(t *testing.T, s Storage) {
 		wantRestored(t, "activating "+when, old.activate(op))
 		wantRestored(t, "aborting "+when, old.abort(op))
 		wantRestored(t, "acknowledging "+when, old.ack("orders", busy))
-		_, err = old.ApplyDelivery(t.Context(), v.ApplyDeliveryRequest_builder{
-			Work: v.DeliveredWork_builder{
-				SourceEpoch: old.epoch, Subscriber: "orders", GrantId: busy.GetGrant().GetGrantId(),
-				Position: busy.GetGrant().GetRecords()[0].GetPosition(), ProcessingId: "ship",
-			}.Build(),
-			Changes: []*v.StateChange{cellstate.Put("timer/late", "x", 0)},
-		}.Build())
-		wantRestored(t, "a timer "+when, err)
+		pos := busy.GetGrant().GetRecords()[0].GetPosition()
+		wantRestored(t, "a timer "+when, old.timer("orders", busy.GetGrant().GetGrantId(), pos, "ship", "ship", "late", time.Hour))
+		wantRestored(t, "a step "+when, old.step("orders", busy.GetGrant().GetGrantId(), pos, "ship", "late"))
 	}
 	old.must(storage.Isolate(t.Context(), epoch))
 	stale("while the Cell is isolated")

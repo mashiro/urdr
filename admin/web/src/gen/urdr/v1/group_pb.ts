@@ -10,7 +10,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file urdr/v1/group.proto.
  */
 export const file_urdr_v1_group: GenFile = /*@__PURE__*/
-  fileDesc("ChN1cmRyL3YxL2dyb3VwLnByb3RvEgd1cmRyLnYxIpABCg1Hcm91cENvbnRyYWN0EgwKBHZpZXcYASABKAgSEAoIcmV2aXNpb24YAiABKAQSJwoIaGFuZGxlcnMYAyADKAsyFS51cmRyLnYxLkdyb3VwSGFuZGxlchITCgtzaGFyZF9vcmRlchgEIAEoCBINCgViYXRjaBgFIAEoCBISCgpnZW5lcmF0aW9uGDIgASgJInIKDEdyb3VwSGFuZGxlchITCgtzdHJlYW1fdHlwZRgBIAEoCRITCgtldmVudF91bmlvbhgCIAEoCRINCgVjYXNlcxgDIAMoCRIVCg1wcm9jZXNzaW5nX2lkGAQgASgJEhIKCmNvbnZlcnNpb24YMiABKAlCLFoqZ2l0aHViLmNvbS9tYXNoaXJvL3VyZHIvZ2VuL3VyZHIvdjE7dXJkcnYxYgZwcm90bzM");
+  fileDesc("ChN1cmRyL3YxL2dyb3VwLnByb3RvEgd1cmRyLnYxIsUBCg1Hcm91cENvbnRyYWN0EgwKBHZpZXcYASABKAgSEAoIcmV2aXNpb24YAiABKAQSJwoIaGFuZGxlcnMYAyADKAsyFS51cmRyLnYxLkdyb3VwSGFuZGxlchITCgtzaGFyZF9vcmRlchgEIAEoCBINCgViYXRjaBgFIAEoCBISCgpnZW5lcmF0aW9uGDIgASgJEhYKDmFsbG93X29taXNzaW9uGD0gASgIEhsKE2dpdmVfdXBfYWZ0ZXJfbmFub3MYPyABKAMipAEKDEdyb3VwSGFuZGxlchITCgtzdHJlYW1fdHlwZRgBIAEoCRITCgtldmVudF91bmlvbhgCIAEoCRINCgVjYXNlcxgDIAMoCRIVCg1wcm9jZXNzaW5nX2lkGAQgASgJEhIKCmNvbnZlcnNpb24YMiABKAkSEwoLdGltZXJfb3duZXIYMyABKAkSGwoTb3B0aW9uYWxfcHJvY2Vzc2luZxg+IAEoCEIsWipnaXRodWIuY29tL21hc2hpcm8vdXJkci9nZW4vdXJkci92MTt1cmRydjFiBnByb3RvMw");
 
 /**
  * GroupContract pins the handlers before a View or Action can pull.
@@ -56,6 +56,20 @@ export type GroupContract = Message<"urdr.v1.GroupContract"> & {
    * @generated from field: string generation = 50;
    */
   generation: string;
+
+  /**
+   * Only a tracked View with durable evidence can allow operator omissions.
+   *
+   * @generated from field: bool allow_omission = 61;
+   */
+  allowOmission: boolean;
+
+  /**
+   * How long an Action retries before skipping an event with only optional handlers.
+   *
+   * @generated from field: int64 give_up_after_nanos = 63;
+   */
+  giveUpAfterNanos: bigint;
 };
 
 /**
@@ -98,6 +112,22 @@ export type GroupHandler = Message<"urdr.v1.GroupHandler"> & {
    * @generated from field: string conversion = 50;
    */
   conversion: string;
+
+  /**
+   * The handler of this group that owns the timers this one changes, by its
+   * processing ID. Empty for timers of its own. Handlers that share timers
+   * cannot move to different groups.
+   *
+   * @generated from field: string timer_owner = 51;
+   */
+  timerOwner: string;
+
+  /**
+   * The handler may decline its own work without skipping the event.
+   *
+   * @generated from field: bool optional_processing = 62;
+   */
+  optionalProcessing: boolean;
 };
 
 /**

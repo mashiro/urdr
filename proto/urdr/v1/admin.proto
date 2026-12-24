@@ -31,6 +31,8 @@ service AdminService {
   // The streams that wait for a reactor to handle a failed event of theirs,
   // while it goes on with the others.
   rpc ListParkedStreams(ListParkedStreamsRequest) returns (ListParkedStreamsResponse);
+  // Tracked sends that still need a decision, ordered by shard and key.
+  rpc ListPendingSends(ListPendingSendsRequest) returns (ListPendingSendsResponse);
   // What operators did to the reactors and scheduled commands, newest first.
   rpc ListRequests(ListRequestsRequest) returns (ListRequestsResponse);
   // The streams of a type that have events, in storage order.
@@ -50,8 +52,12 @@ service AdminService {
   rpc WatchEvents(WatchEventsRequest) returns (stream WatchEventsResponse);
   // The commands scheduled to run later, the soonest first.
   rpc ListScheduledCommands(ListScheduledCommandsRequest) returns (ListScheduledCommandsResponse);
-  // Deletes a scheduled command that has not run, so that it never runs.
+  // Cancels a scheduled command, so that it never runs. FailedPrecondition
+  // once its firing is committed, unless the request gives up on it.
   rpc CancelScheduledCommand(CancelScheduledCommandRequest) returns (CancelScheduledCommandResponse);
+  // Replaces a command that a restore holds by one that runs, under another
+  // key. It closes the held one instead when the Cell has its decision.
+  rpc RebookScheduledCommand(RebookScheduledCommandRequest) returns (RebookScheduledCommandResponse);
 }
 
 message GetApplicationRequest {}
@@ -276,8 +282,7 @@ message ListRequestsResponse {
 message Request {
   uint64 id = 1;
   RequestKind kind = 2;
-  // The reactor's name, or the key of the scheduled command an unschedule
-  // deleted.
+  // The reactor's name, or the key of the scheduled command it was about.
   string name = 3;
   // The opaque position of the event a skip gave up on.
   string position = 4;
@@ -291,6 +296,10 @@ message Request {
   google.protobuf.Timestamp requested_at = 7;
   // The version SetReactorHandlerVersion selected.
   uint64 handler_version = 8;
+  // Why the operator said that RebookScheduledCommand is safe.
+  string evidence = 9;
+  // Stable ID for an operator omission, including a recovered update.
+  string omission_operation = 61;
 }
 
 enum RequestKind {
@@ -301,10 +310,16 @@ enum RequestKind {
   REQUEST_KIND_SKIP_FAILED = 2;
   // CancelScheduledCommand; its name is the command's key.
   REQUEST_KIND_UNSCHEDULE = 3;
+  // CancelScheduledCommand of a committed firing with give_up.
+  REQUEST_KIND_GIVE_UP_FIRING = 7;
+  // RebookScheduledCommand; its name is the key of the held command.
+  REQUEST_KIND_REBOOK = 8;
   // PauseReactor, or urdr.Reactor.Pause.
   REQUEST_KIND_PAUSE = 4;
   // SetReactorHandlerVersion, or urdr.Reactor.SetHandlerVersion.
   REQUEST_KIND_HANDLER_VERSION = 5;
+  // Recovery of a View update that committed before an operator omission.
+  REQUEST_KIND_VIEW_APPLIED = 6;
 }
 
 message ListStreamsRequest {
@@ -424,6 +439,9 @@ message ListScheduledCommandsRequest {
   string after_key = 4;
   // Only the commands the reactor's timers scheduled; any without it.
   string reactor = 5;
+  // Only the commands of the timers that this processing ID of an Action
+  // owns; any without it.
+  string processing_id = 6;
 }
 
 message ListScheduledCommandsResponse {
@@ -432,8 +450,7 @@ message ListScheduledCommandsResponse {
 
 // A command scheduled to run later.
 message ScheduledCommand {
-  // Its command id, "app/" and the id ScheduleAt was given, or
-  // "reaction/" and what names the reaction's event.
+  // The operation that it runs under, which is never reused.
   string key = 1;
   // The command message's full name.
   string command = 2;
@@ -454,17 +471,61 @@ message ScheduledCommand {
   string caused_by = 8;
   string correlation_id = 9;
   string actor = 10;
-  // The reactor whose timer it is scheduled under, and the id Schedule gave
-  // the timer; both empty for a command ScheduleAt scheduled.
+  // The reactor whose timer it is scheduled under, empty for the timer of an
+  // Action and for a reservation.
   string reactor = 11;
+  // The id Schedule gave the timer, or the name of a reservation.
   string timer_id = 12;
-  // Whether it is from before the database was restored. It then never runs,
-  // because it could have run already.
+  // The processing ID that owns the timer of an Action.
+  string processing_id = 13;
+  // Whether its firing is committed. A cancellation or a new schedule of the
+  // timer does not stop it any more.
+  bool firing = 14;
+  // Whether it is from before the database was restored. It never runs,
+  // because it could have run already. Cancel or rebook it.
   bool held = 40;
 }
 
 message CancelScheduledCommandRequest {
   string key = 1;
+  // Stop to try a command whose firing is committed. An attempt may have run
+  // it already.
+  bool give_up = 2;
 }
 
 message CancelScheduledCommandResponse {}
+
+message RebookScheduledCommandRequest {
+  string key = 1;
+  // How it is known that the command did not run after the backup and that
+  // nothing canceled or replaced it. The Cell records it and cannot check it.
+  string evidence = 2;
+}
+
+message RebookScheduledCommandResponse {
+  // The key of the new command. Empty when the Cell has the decision of the
+  // held one, which is closed then.
+  string key = 1;
+}
+
+message ListPendingSendsRequest {
+  uint32 limit = 1;
+  string cursor = 2;
+}
+
+message ListPendingSendsResponse {
+  repeated PendingSend sends = 1;
+  string next_cursor = 2;
+}
+
+// PendingSend omits the command payload, item ID and credentials.
+message PendingSend {
+  string key = 1;
+  string subscriber = 2;
+  string processing_id = 3;
+  string name = 4;
+  string position = 5;
+  string destination = 6;
+  uint64 attempt = 7;
+  google.protobuf.Timestamp attempted_at = 8;
+}

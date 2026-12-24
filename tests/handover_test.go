@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -13,6 +14,7 @@ import (
 
 	"github.com/mashiro/urdr"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/internal/cellstate"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
 	"github.com/mashiro/urdr/urdrtest"
 )
@@ -352,5 +354,74 @@ func TestLateReactorChangesNothing(t *testing.T) {
 		if steps != 1 {
 			t.Fatal("the step of the late worker counts:", steps)
 		}
+	})
+}
+
+// keepingCell loses the cleanup of steps, as a process that ends after an
+// acknowledgement does.
+type keepingCell struct {
+	urdr.Cell
+	keep atomic.Bool
+}
+
+func (c *keepingCell) ApplyState(ctx context.Context, r *v.ApplyStateRequest) (*v.ApplyStateResponse, error) {
+	if c.keep.Load() && slices.ContainsFunc(r.GetChanges(), func(change *v.StateChange) bool {
+		return change.GetDelete() && strings.HasPrefix(change.GetKey(), cellstate.ActionStepPrefix)
+	}) {
+		return nil, connect.NewError(connect.CodeUnavailable, "the process has ended")
+	}
+	return c.Cell.ApplyState(ctx, r)
+}
+
+// The steps of an Action belong to its processing ID. Whichever release gets the
+// group removes those that the former owner has left, without a restart.
+func TestReplaceCollectsSteps(t *testing.T) {
+	onEveryTransport(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
+		release := func(version int) (*deployment, *keepingCell, *urdr.Action) {
+			c := new(keepingCell)
+			c.keep.Store(true)
+			r := open(func(inner urdr.Cell) urdr.Cell { c.Cell = inner; return c })
+			g := urdr.NewAction(r.app, "accounts", urdr.WithHandlerVersion(version))
+			urdr.On(g, r.accounts, (*testv1.AccountEvent).GetDeposited, "deposits", func(ctx context.Context, a urdr.ActionContext, _ *testv1.Deposited) error {
+				return urdr.ActionStep(ctx, a, "mail", func(context.Context) error { r.note(a.ID); return nil })
+			})
+			return r, c, g
+		}
+		old, oldCell, former := release(1)
+		next, nextCell, latter := release(2)
+		steps := func() (n int) {
+			t.Helper()
+			for j := range old.cell.Shards() {
+				if err := cellstate.Walk(t.Context(), old.cell, j, cellstate.ActionStepPrefix, func(*v.StateEntry) error { n++; return nil }); err != nil {
+					t.Fatal(err)
+				}
+			}
+			return n
+		}
+		gone := func() bool { return steps() == 0 }
+		old.migrate(t)
+		run(t, old.app)
+		run(t, next.app)
+		eventually(t, "the new release stands by", func() bool { return latter.Err() != nil })
+		deposit(t, old.fixture, "a", 1)
+		urdrtest.Settle(t, old.app)
+		old.wantNotes(t, "a")
+		if n := steps(); n != 1 {
+			t.Fatal("the former owner left", n, "steps")
+		}
+		nextCell.keep.Store(false)
+		changeEmission(t, next.app, "two", urdr.WithReplace(latter))
+		eventually(t, "the new owner removes the step", gone)
+
+		nextCell.keep.Store(true)
+		deposit(t, next.fixture, "b", 1)
+		urdrtest.Settle(t, next.app)
+		next.wantNotes(t, "b")
+		if n := steps(); n != 1 {
+			t.Fatal("the new owner left", n, "steps")
+		}
+		oldCell.keep.Store(false)
+		changeEmission(t, old.app, "back", urdr.WithReplace(former))
+		eventually(t, "the former owner removes the step", gone)
 	})
 }

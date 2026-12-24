@@ -19,8 +19,9 @@ The [Quint models](../../proofs/README.md) check separate assumptions.
   unrecorded conflict. [Resend tests](../../tests/resend_test.go) cover
   decisions on two streams and [Connect tests](../../tests/command_service_test.go)
   cover authorization and a change of destination. [Erasure](../../celltest/token.go)
-  permits reconciliation while the matching outcome remains. Durable proof
-  beyond its retention and recovery of interrupted sends still need §6.
+  and the [decision proof](../../internal/cellatomic/proof.go) permit
+  reconciliation after collection of ordinary outcomes. Recovery of
+  interrupted sends still needs §6.
 - [x] §3.2. Sign the [command ranges](../../internal/commandtoken/token.go).
   Check all written streams, subscription boundaries and inherited parked
   work in [Passed](../../internal/cellstate/passed.go).
@@ -61,38 +62,58 @@ The [Quint models](../../proofs/README.md) check separate assumptions.
 - [x] §5.1. Register [fixed groups](../../group.go) and reject mismatched
   workers. Cover concurrent ownership, lost contracts and late starts in
   [Cell tests](../../celltest/groups.go).
-- [ ] §4.1. [Relays](../../cell_reaction.go) with parking disabled wait for
+- [x] §4.1. [Relays](../../cell_reaction.go) with parking disabled wait for
   [each acceptance](../../tests/relay_test.go) before the next send on the
   shard. [Parking tests](../../tests/parked_test.go) exercise isolation and
-  the full lane. Still bound attempts per destination and verify recovery
-  during a total outage.
+  the full lane. [Destination limits](../../destination.go) bound calls
+  in each process. [Tests](../../destination_test.go) check the sliding
+  window and gradual recovery. [Relay tests](../../tests/relay_test.go)
+  cover an outage and a rejected batch across rate windows. The
+  [Cell contract](../../celltest/park.go) covers grant release.
 - [ ] §§4.3, 5.1. The [application store](../../receipts/postgres/views.go)
   can record an omission. [Concurrent transactions](../../receipts/postgres/views_test.go)
-  show that a late update cannot undo it. Operator skips still need Cell
-  reservations, checks on dependent work, a record outside the backup and
-  reconciliation of subscriber progress. Verify copied starts and mixed obligations.
+  show that a late update cannot undo it. [Operator skips](../../omission.go) reserve the
+  failure, revoke the grant and record the winner [outside the backup](../../recovery/skips.go)
+  before releasing work. [Tests](../../tests/view_skip_test.go) cover lost
+  replies and restarts. Integrate checks on dependent Actions and generation
+  changes, then verify copied starts and restore. [Optional handlers](../../tests/group_test.go)
+  can decline their own work even when another handler is required.
+  [Operator skips and automatic give-up](../../internal/cellstate/request.go)
+  check every matching handler and [exclude pending sends](../../celltest/effect.go).
+  Restoring Action skips from outside the backup remains open.
 - [ ] §§5.2–5.4. [Replace and split](../../internal/emission/handover.go)
   groups on all three Cells, as stages of an [emission
   change](../../emission_change.go). [Cell tests](../../celltest/handover.go)
   stop at every stage and cover late workers and calls, parked streams across
-  pages, unresolved effects, rollback with closed events and a restore in
-  between. [Steps and timers](../../celltest/work.go) of a delivered event
-  check its grant, also on another shard. [Application
+  pages, rollback with closed events and a restore in between. Steps, timers
+  and effects stay with their processing ID.
+  [Further tests](../../celltest/handover_rules.go) refuse a split of a shared
+  timer, make the former owner finish pending skips and sends, and turn
+  optional work into required work and back. [Application
   tests](../../tests/handover_test.go) run both releases side by side. The
   [model](../../proofs/protocol/Handover.qnt) has a counterexample for each
-  check. Still move dependency waits, which need §7.2, refuse a split of a
-  shared timer, which needs its owner from §6.3, and carry steps of Actions
-  over, which have no API yet. A split cannot be joined again. A View gets
-  another [generation](../../tracked.go) only through §7.3.
+  check. Still move dependency waits, which need §7.2. A split cannot be
+  joined again. A View gets another [generation](../../tracked.go) only
+  through §7.3.
 - [ ] §§6.1–6.2. [Tracked Action sends](../../effect.go) record a prepared
   command and [fence attempts](../../internal/cellstate/effect.go) with the
-  delivery grant. [Cell tests](../../celltest/effect.go) race senders and
+  delivery grant. The [pending index](../../internal/cellstate/pending.go)
+  protects the source event from Ack and deletion until resolution.
+  [Cell tests](../../celltest/effect.go) race senders and
   [application tests](../../tests/effect_test.go) lose both kinds of reply.
+  [Action steps](../../action_step.go) preserve a typed choice under the
+  processing ID. [Recovery tests](../../step_recovery_test.go) cover lost Ack.
   Still cover the unacknowledged range for sends without a prior write,
-  administrative reconciliation, destination erasure and recovery of lost
+  administrative reconciliation and recovery of lost
   evidence from outside the backup.
-- [ ] §6.3. Enforce one timer owner. Race direct reservations, firing,
-  cancellation and replacement. Reconcile their identities after restore.
+- [ ] §6.3. [One transaction](../../internal/cellstate/timer.go) orders the
+  changes of a timer by the versions of one stream and commits its firing.
+  Actions own timers by [processing ID](../../group.go), and
+  [reservations](../../timer.go) keep their identity after a restore.
+  [Cell tests](../../celltest/timer.go) race firing, cancellation and
+  replacement, and changes with a skip of their event, and [application tests](../../tests/timer_owner_test.go) lose
+  replies and rebook after a restore. Still keep the evidence for a rebooking
+  outside the backup (§8.1).
 
 ## 3. Publication, erasure and recovery
 
@@ -103,7 +124,8 @@ The [Quint models](../../proofs/README.md) check separate assumptions.
 - [ ] §8.1. Reconcile surviving evidence before reopening. Restore both
   stores after a skip, pending deletion, lost branch, cancellation or
   give-up. Check old grants, reservations and unfinished administration.
-- [ ] §§8.2, 9.1. Expose outstanding work, stops and recovery procedures.
+- [ ] §§8.2, 9.1. [List pending sends](../../internal/cellstate/outstanding.go)
+  by shard and key. Expose other outstanding work, stops and recovery procedures.
   Bound history reads and account for retained evidence and contention.
 
 ## 4. Measurement and acceptance

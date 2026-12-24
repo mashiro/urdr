@@ -19,6 +19,10 @@ message GroupContract {
   // database that holds the data and the evidence of this generation, so that
   // the progress cannot continue over another place.
   string generation = 50;
+  // Only a tracked View with durable evidence can allow operator omissions.
+  bool allow_omission = 61;
+  // How long an Action retries before skipping an event with only optional handlers.
+  int64 give_up_after_nanos = 63;
 }
 
 message GroupHandler {
@@ -30,4 +34,10 @@ message GroupHandler {
   // The rules that convert stored events before the cases are compared. Empty
   // without any. The Cell compares it and does not interpret it.
   string conversion = 50;
+  // The handler of this group that owns the timers this one changes, by its
+  // processing ID. Empty for timers of its own. Handlers that share timers
+  // cannot move to different groups.
+  string timer_owner = 51;
+  // The handler may decline its own work without skipping the event.
+  bool optional_processing = 62;
 }

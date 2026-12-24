@@ -45,6 +45,7 @@ func (d *database) copy() *database {
 		logs:    make([][]*v.ClusterRecord, len(d.logs)),
 		streams: make(map[store.StreamRef][]*v.ClusterRecord, len(d.streams)),
 		deleted: maps.Clone(d.deleted), snaps: maps.Clone(d.snaps), outs: maps.Clone(d.outs),
+		proofs: maps.Clone(d.proofs),
 		claims: make(map[cellatomic.Key]*claimGroup, len(d.claims)), groups: map[store.StreamRef]map[string]*claimGroup{},
 		deliveries: d.deliveries.copy(),
 		emission:   d.emission, emissionRecords: maps.Clone(d.emissionRecords),

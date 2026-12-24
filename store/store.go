@@ -3,7 +3,6 @@ package store
 
 import (
 	"errors"
-	"strings"
 	"time"
 	"unicode/utf8"
 )
@@ -55,66 +54,70 @@ type Step struct {
 	Data    []byte
 }
 
+// TimerKind is what owns a timer. Each kind is a namespace of its own.
+type TimerKind string
+
+const (
+	// TimerOfReactor is a timer of the reactor with the owner's name.
+	TimerOfReactor TimerKind = "reactor"
+	// TimerOfAction is a timer of the processing ID with the owner's name.
+	TimerOfAction TimerKind = "action"
+	// TimerDirect is a reservation. It has no owner.
+	TimerDirect TimerKind = "direct"
+)
+
+// TimerName identifies a timer in a Cell. It does not depend on a group, a
+// process or a release.
+type TimerName struct {
+	Kind  TimerKind
+	Owner string `json:",omitempty"`
+	// Command is the full name of the command message.
+	Command string
+	ID      string
+}
+
+// Of returns the owner of the timer.
+func (n TimerName) Of() TimerOwner { return TimerOwner{Kind: n.Kind, Name: n.Owner} }
+
+// TimerOwner is what may change a group of timers.
+type TimerOwner struct {
+	Kind TimerKind
+	Name string
+}
+
 // Scheduled is a command scheduled to run when due.
 type Scheduled struct {
-	Key     string
-	Timer   string
-	Command string
-	Data    []byte
+	// Key is the operation ID under which the command runs.
+	Key   string
+	Timer TimerName
+	Data  []byte
 	// TargetRules says how the command chose its streams when it was
 	// scheduled, or which it chose. Only a command that chooses them in the
-	// same way runs it.
+	// same way runs it. Targets are the streams, and InputDigest is what the
+	// decision is recorded under.
 	TargetRules  string
+	Targets      []StreamRef
+	InputDigest  []byte `json:",omitempty"`
 	Due          time.Time
-	TraceContext string
+	TraceContext string `json:",omitempty"`
 	Origin       Origin
 	Next         time.Time
-	Attempts     int
-	Claim        time.Time
-	// Held reports a schedule from before the database was restored. It never
-	// runs. Cancel it, or schedule the command again under another ID.
+	Attempts     int `json:",omitempty"`
+	// Firing reports that the right to run the command is committed. Nothing
+	// that happens to the timer withdraws it.
+	Firing bool `json:"-"`
+	// Held reports a schedule from before the database was restored. It does
+	// not run until an operator cancels or rebooks it.
 	Held bool `json:"-"`
-}
-
-// TimerName builds a reactor timer name.
-func TimerName(reactor, command, id string) string {
-	return TimerPrefix(reactor) + command + "/" + id
-}
-
-// TimerPrefix builds the prefix for all timers belonging to reactor.
-func TimerPrefix(reactor string) string {
-	return timerEscaper.Replace(reactor) + "/"
-}
-
-// ParseTimer parses a name produced by TimerName.
-func ParseTimer(name string) (reactor, command, id string, ok bool) {
-	escaped, rest, ok1 := strings.Cut(name, "/")
-	command, id, ok2 := strings.Cut(rest, "/")
-	if !ok1 || !ok2 {
-		return "", "", "", false
-	}
-	reactor = strings.NewReplacer("%2F", "/", "%25", "%").Replace(escaped)
-	return reactor, command, id, true
-}
-
-var timerEscaper = strings.NewReplacer("%", "%25", "/", "%2F")
-
-// TimerChange schedules or cancels a reactor timer ordered by the event
-// that triggered it. Changes on one shard follow event positions.
-// Across shards, Cells use the appending process's recorded time, so
-// clock skew can change which update wins.
-type TimerChange struct {
-	Timer    string
-	StoredAt time.Time
-	Schedule *Scheduled
 }
 
 // ScheduleFilter selects scheduled commands.
 type ScheduleFilter struct {
 	Command string
-	Reactor string
-	After   Scheduled
-	Limit   int
+	// Owner selects the timers of one owner when it is set.
+	Owner TimerOwner
+	After Scheduled
+	Limit int
 }
 
 // StreamFilter selects streams of Type in UTF-8 byte order.
@@ -215,8 +218,7 @@ type Record struct {
 	// RecordedAt is the time of the event, by the clock of the process that
 	// appended it.
 	RecordedAt time.Time
-	// StoredAt is optional storage time. Cell events carry RecordedAt,
-	// which supplies the cross-shard timer ordering time.
+	// StoredAt is optional storage time.
 	StoredAt     time.Time
 	Data         []byte
 	Case         string
@@ -247,6 +249,4 @@ type SnapshotWrite struct {
 var (
 	ErrUnknownPosition = errors.New("urdr: no event has the key")
 	ErrNotScheduled    = errors.New("urdr: no command is scheduled with the key")
-	// ErrScheduled is a schedule under a key that holds a different one.
-	ErrScheduled = errors.New("urdr: another command or time is scheduled with the key")
 )

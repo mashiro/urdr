@@ -20,6 +20,9 @@ func Delivery(grant *v.PullResponse, generation uint64, failure *v.StateEntry) (
 		if err := Decode(failure, &f); err != nil {
 			return nil, err
 		}
+		if f.Reserved() {
+			return nil, connect.NewError(connect.CodeFailedPrecondition, "a View omission is awaiting confirmation")
+		}
 		if f.active(generation) {
 			d.Failure = f.message(generation)
 		}
@@ -35,6 +38,8 @@ func Delivery(grant *v.PullResponse, generation uint64, failure *v.StateEntry) (
 // Failure is an event that a subscriber keeps failing on. One of them can stop
 // a shard. A parked stream has its own, with Stream and Next.
 type Failure struct {
+	Case             string `json:",omitempty"`
+	Reservation      string `json:",omitempty"`
 	Generation       uint64
 	Position, Error  string
 	Since, UpdatedAt time.Time
@@ -148,6 +153,10 @@ func ReadFailure(ctx context.Context, c Storage, r *v.ReadFailureRequest) (*v.Re
 	return out.Build(), nil
 }
 
+// Reserved reports a pending operator decision on this failure. A new
+// worker generation must not restart this event until the decision commits.
+func (f Failure) Reserved() bool { return f.Reservation != "" }
+
 // active reports a failure of the current generation that nobody skipped.
 func (f Failure) active(generation uint64) bool {
 	return f.Position != "" && f.Generation == generation && !f.skips(f.Position)
@@ -155,6 +164,10 @@ func (f Failure) active(generation uint64) bool {
 
 // skips reports whether the event at pos was skipped.
 func (f Failure) skips(pos string) bool { return slices.Contains(f.Skipped, pos) }
+
+func (f *Failure) markSkipped() {
+	f.Skipped, f.Stopped, f.RetryAt = append(f.Skipped, f.Position), false, f.UpdatedAt
+}
 
 // SkipFailure implements the call of a Cell that keeps its failures here. The
 // next grant goes on after the event. The Cell has refused a position that it
@@ -178,7 +191,7 @@ func SkipFailure(ctx context.Context, c Storage, r *v.SkipFailureRequest) (*v.Sk
 		request := skipRequest(j, name, f, r.GetActor())
 		// The Cell recorded the failure, so by its clock that time has passed. The
 		// clock here can be ahead.
-		f.Skipped, f.Stopped, f.RetryAt = append(f.Skipped, f.Position), false, f.UpdatedAt
+		f.markSkipped()
 		changes := []*v.StateChange{Put(entry.GetKey(), f, int64(entry.GetVersion())), request.record()}
 		_, err = c.ApplyState(ctx, v.ApplyStateRequest_builder{Shard: int32(j), Subscriber: name, Generation: &f.Generation, Changes: changes, SourceEpoch: r.GetSourceEpoch()}.Build())
 		done := v.SkipFailureResponse_builder{Position: f.Position}.Build()

@@ -339,6 +339,7 @@ func (c *Command[S, C]) executeRemote(ctx context.Context, cmd C, run attempt, e
 			Epoch:            run.id.GetEpoch(),
 			Prepared:         run.prepared,
 			DecideBefore:     run.decideBefore,
+			Firing:           run.firing,
 		}.Build()
 		var next S
 		var events [][]store.NewEvent
@@ -643,6 +644,8 @@ func (a *App) runRemote(ctx context.Context, c *runConfig) {
 	}
 
 	wg.Go(func() { a.record(ctx, c) })
+	running := slices.DeleteFunc(slices.Clone(reactors), func(r *Reactor) bool { return !c.has(r) })
+	wg.Go(func() { a.recoverActionSteps(ctx, running...) })
 
 	if len(a.uniques) > 0 {
 		wg.Go(func() { a.runUniqueSweep(ctx) })
@@ -656,6 +659,7 @@ func (a *App) runRemote(ctx context.Context, c *runConfig) {
 				wg.Go(func() {
 					if r.standBy(ctx) {
 						r.startWorkers(ctx, &wg)
+						a.recoverActionSteps(ctx, r)
 					}
 				})
 			}
@@ -1032,6 +1036,12 @@ func (r *Reactor) startGrantRenewal(parent context.Context, grantMu *sync.Mutex,
 }
 
 func (r *Reactor) pull(ctx context.Context) error {
+	if r.destination != nil {
+		if wait := r.destination.wait(time.Now()); wait > 0 {
+			engine.Sleep(ctx, wait)
+			return nil
+		}
+	}
 	c := r.app.cell
 	id, _ := r.contractID.Load().(string)
 	view, permit, err := r.permitWork(ctx)
@@ -1085,6 +1095,7 @@ func (r *Reactor) pull(ctx context.Context) error {
 	}
 	if r.superseded.Swap(false) {
 		slog.InfoContext(ctx, "urdr: the reactor is back at this release and handler version", "reactor", r.name, "handler_version", r.version)
+		r.app.recoverActionSteps(ctx, r)
 	}
 	if batch.GetGrantId() == "" || len(records) == 0 {
 		remotePause(ctx)
@@ -1101,14 +1112,19 @@ func (r *Reactor) pull(ctx context.Context) error {
 		}
 	})
 	defer stopRenew()
-	batchCtx = context.WithValue(batchCtx, actionGrantKey{}, &actionGrant{cell: r.app.cell, subscriber: r.name, epoch: r.app.cell.Epoch(), id: func() string {
+	grant := &deliveryGrant{cell: r.app.cell, subscriber: r.name, epoch: r.app.cell.Epoch(), id: func() string {
 		grantMu.Lock()
 		defer grantMu.Unlock()
 		return grantID
-	}})
+	}}
+	batchCtx = context.WithValue(batchCtx, deliveryGrantKey{}, grant)
 	progress, runErr := r.deliverCell(batchCtx, records, delivery)
 	stopRenew()
 	cancelBatch()
+	if progress.revoked {
+		r.app.telemetry.skipped.Add(ctx, 1, metric.WithAttributes(reactorAttrs(r)...))
+		return nil
+	}
 	if f := fatalErr.Load(); f != nil {
 		r.setErr(records[0], *f)
 		if runErr == nil || errors.Is(runErr, context.Canceled) {
@@ -1125,7 +1141,11 @@ func (r *Reactor) pull(ctx context.Context) error {
 	grantMu.Lock()
 	finalGrantID := grantID
 	grantMu.Unlock()
-	_, err = c.Ack(ctx, r.ack(finalGrantID, progress))
+	if progress.outage != nil && progress.through == "" {
+		_, err = c.ReleaseGrant(ctx, v1.ReleaseGrantRequest_builder{Subscriber: r.name, GrantId: finalGrantID}.Build())
+	} else {
+		_, err = c.Ack(ctx, r.ack(finalGrantID, progress))
+	}
 	// Whoever sees an error here finds the failure in the status too.
 	for _, f := range progress.errs {
 		r.setErr(f.rec, f.err)
@@ -1135,6 +1155,11 @@ func (r *Reactor) pull(ctx context.Context) error {
 	}
 	if progress.skips > 0 {
 		r.app.telemetry.skipped.Add(ctx, int64(progress.skips), metric.WithAttributes(reactorAttrs(r)...))
+	}
+	if r.contract != nil && !r.contract.GetView() {
+		if err := grant.collect(ctx, r); err != nil {
+			return err
+		}
 	}
 	for _, pos := range progress.forget {
 		if err := cellstate.ForgetSteps(ctx, epochState{c, c.Epoch()}, r.name, pos); err != nil {
@@ -1176,7 +1201,11 @@ func (r *Reactor) runRemoteBatch(ctx context.Context, records []store.Record) (i
 		n, err = r.relay.batch()(ctx, records)
 		incomplete = "urdr: remote relay did not publish all records"
 	} else {
-		n, err = r.batch(ctx, records)
+		err = r.destination.attempt(ctx, func() error {
+			var problem error
+			n, problem = r.batch(ctx, records)
+			return problem
+		})
 		incomplete = "urdr: remote batch observer did not consume all records"
 	}
 	if err == nil && n != len(records) {

@@ -51,6 +51,8 @@ func TestContractIDCoversEveryField(t *testing.T) {
 				m.Set(f, protoreflect.ValueOfBool(!old.Bool()))
 			case f.Kind() == protoreflect.StringKind:
 				m.Set(f, protoreflect.ValueOfString(old.String()+"x"))
+			case f.Kind() == protoreflect.Int64Kind:
+				m.Set(f, protoreflect.ValueOfInt64(old.Int()+1))
 			case f.Kind() == protoreflect.Uint64Kind:
 				m.Set(f, protoreflect.ValueOfUint64(old.Uint()+1))
 			default:
@@ -206,7 +208,7 @@ func TestFrozenSubscriberTakesNoDecision(t *testing.T) {
 	check := func(frozen bool) error {
 		return CheckSubscriber(marker, nil, r, false, func() ([]Owner, error) {
 			return []Owner{{Started: true}, {Started: true, Frozen: frozen}}, nil
-		})
+		}, nil, nil)
 	}
 	if err := check(false); err != nil {
 		t.Fatal(err)
@@ -275,6 +277,18 @@ func TestCopyEntry(t *testing.T) {
 		}
 		if f.Generation = 0; !reflect.DeepEqual(copied, f) {
 			t.Errorf("%s = %+v, want %+v", from, copied, f)
+		}
+	}
+}
+
+func TestOmissionRequiresSubscriberGeneration(t *testing.T) {
+	n := uint64(1)
+	for _, r := range []*v.ApplyStateRequest{
+		v.ApplyStateRequest_builder{OmissionContract: "contract", Subscriber: "view"}.Build(),
+		v.ApplyStateRequest_builder{OmissionContract: "contract", Generation: &n}.Build(),
+	} {
+		if _, err := Update(nil, r); connect.CodeOf(err) != connect.CodeInvalidArgument {
+			t.Fatal(err)
 		}
 	}
 }

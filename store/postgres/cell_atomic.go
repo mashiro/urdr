@@ -110,6 +110,15 @@ func (c *cell) CommitAtomic(ctx context.Context, req *v.CommitAtomicRequest) (*v
 			a.Snapshots = append(a.Snapshots, store.SnapshotWrite{Stream: ref, StateVersion: s.GetStateVersion(), Snapshot: store.Snapshot{Version: s.GetVersion(), Data: sqlBytes(s.GetData())}})
 		}
 	}
+	if f.GetPrepared() {
+		k := cellatomic.ProofKey(f, out.Epoch, refs)
+		versions := make([]uint64, len(out.Streams))
+		for i, s := range out.Streams {
+			versions[i] = s.Version
+		}
+		a.proofKey = k[:]
+		a.proof = cellatomic.Proof(k, versions, len(f.GetRejection()) > 0)
+	}
 	c.purgeOutcomes(ctx)
 	// Eventless decisions, including rejections, must check the deletion
 	// marker and their versions in the same transaction as the outcome.
@@ -177,10 +186,34 @@ func (c *cell) lookup(ctx context.Context, r *v.LookupDecisionRequest, refs []st
 	if err != nil {
 		return nil, storageError(err)
 	}
+	var prior error
 	if found {
-		if out, err := recall(o); out != nil || err != nil {
+		out, err := recall(o)
+		if out != nil || err != nil && !cellatomic.IsDeleted(err) && !cellatomic.IDReused(err) {
 			return out, err
 		}
+		prior = err
+	}
+	if cellatomic.WantsProof(r) {
+		if err := c.checkDeleted(ctx, refs...); err != nil {
+			if !cellatomic.IsDeleted(err) {
+				return nil, err
+			}
+			key := cellatomic.ProofKey(r, r.GetEpoch(), refs)
+			var proof []byte
+			if err := c.db.pool.QueryRow(ctx, "SELECT (SELECT proof FROM urdr_decision_proofs WHERE key=$1) WHERE "+c.db.inEpoch(), key[:]).Scan(&proof); err != nil {
+				return nil, storageError(err)
+			}
+			if proof != nil {
+				return nil, cellatomic.ConfirmErased(r, refs, proof)
+			}
+			if prior == nil {
+				return nil, cellatomic.Deleted()
+			}
+		}
+	}
+	if prior != nil {
+		return nil, prior
 	}
 	if err := cellatomic.CheckEpoch(r, c.tokens.Epoch()); err != nil {
 		return nil, err

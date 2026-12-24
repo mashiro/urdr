@@ -48,7 +48,8 @@ EffectAttempts-again unique
 EffectAttempts-backup held
 EffectAttempts-late latest
 EffectAttempts-move fixed
-EffectAttempts-normal 45 unique fixed current latest sealed held
+EffectAttempts-normal 78 unique fixed current latest sealed held decided
+EffectAttempts-pass decided
 EffectAttempts-owner current
 EffectAttempts-replace sealed
 EffectAttempts-stale current
@@ -88,9 +89,11 @@ Generations-fresh agree
 Generations-leftover outdated
 Generations-normal 12766 agree outdated
 Grants-contract fenced
+Grants-discard covered
 Grants-early covered
 Grants-late fenced
 Grants-normal 30754 fenced covered
+Grants-other fenced
 Grants-pause fenced
 Grants-release fenced
 Halts-clear owned
@@ -100,12 +103,14 @@ Halts-normal 1500 owned kept reported
 Halts-order reported
 Halts-stale kept
 Halts-waits reported
+Handover-decide kept
 Handover-drop returned
 Handover-early kept
 Handover-effect finished
 Handover-grant stopped
-Handover-normal 4050 stopped alone finished kept returned named
+Handover-normal 6635 stopped alone finished kept returned named
 Handover-number named
+Handover-omission finished
 Handover-page kept
 Handover-pull alone
 Handover-recheck finished
@@ -188,6 +193,14 @@ Stamps-normal 810 atomic ordered resume
 Stamps-reset ordered
 Stamps-single 540
 Stamps-stampOnly resume
+Timers-blind ended
+Timers-claim canceled
+Timers-clear holds
+Timers-forget once
+Timers-late canceled
+Timers-normal 18163 once canceled ended holds apart
+Timers-reuse canceled
+Timers-stale apart
 Tokens-forget inRange
 Tokens-last inRange
 Tokens-leftover covered
@@ -205,3 +218,28 @@ Views-publish withheld
 Views-recheck truthful
 Views-reuse truthful
 Views-running settled
+Omissions-normal 11 revoked intent winner confirmed
+Omissions-live revoked
+Omissions-early intent
+Omissions-late winner
+Omissions-erase winner
+Omissions-release confirmed
+OptionalSkip-again closed
+OptionalSkip-grant revoked
+OptionalSkip-history recorded
+OptionalSkip-mixed optional
+OptionalSkip-normal 12 optional resolved revoked recorded closed
+OptionalSkip-pending resolved
+ActionSteps-early kept
+ActionSteps-normal 10 fenced stable kept
+ActionSteps-overwrite stable
+ActionSteps-rename kept
+ActionSteps-stale fenced
+DecisionProof-again closed
+DecisionProof-body minimal
+DecisionProof-normal 20 retained scoped minimal closed
+DecisionProof-public scoped
+DecisionProof-purge retained
+DecisionProof-second minimal
+DecisionProof-split retained
+DecisionProof-target scoped

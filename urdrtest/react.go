@@ -37,7 +37,7 @@ type Reacted struct {
 	// function again, and is listed again.
 	Steps  []string
 	sent   []sentCommand
-	timers map[string]store.TimerChange
+	timers []engine.TimerChange
 }
 
 // React runs the group or reactor handlers of the stream's events on the event,
@@ -249,7 +249,7 @@ func Scheduled[C proto.Message](r Reacted, id string) (cmd C, at time.Time, ok b
 	if !ok || tm == nil {
 		return cmd, at, false
 	}
-	return decode[C](r.t, tm.Data), tm.Due, true
+	return decode[C](r.t, tm.GetRequest()), tm.GetDue().AsTime(), true
 }
 
 // Canceled reports whether the reaction canceled its timer id of the
@@ -259,10 +259,9 @@ func Canceled[C proto.Message](r Reacted, id string) bool {
 	return ok && tm == nil
 }
 
-func (r Reacted) timer(command, id string) (*store.Scheduled, bool) {
-	for name, change := range r.timers {
-		_, cmd, key, ok := store.ParseTimer(name)
-		if ok && cmd == command && key == id {
+func (r Reacted) timer(command, id string) (*v.ScheduledRequest, bool) {
+	for _, change := range r.timers {
+		if change.Timer.Command == command && change.Timer.ID == id {
 			return change.Schedule, true
 		}
 	}

@@ -37,9 +37,14 @@ func Run(t *testing.T, open func(*testing.T) urdr.Cell) {
 	t.Run("emission", func(t *testing.T) { runEmission(t, open) })
 	t.Run("handover", func(t *testing.T) { runHandover(t, open) })
 	t.Run("groups", func(t *testing.T) { checkGroups(t, open(t)) })
+	t.Run("action-step", func(t *testing.T) { checkActionStep(t, open(t)) })
+	t.Run("effects-required", func(t *testing.T) { checkActionSkip(t, open(t), true) })
 	t.Run("effects", func(t *testing.T) { checkEffects(t, open(t)) })
-	t.Run("delivered", func(t *testing.T) { checkDelivered(t, open) })
-	t.Run("delivered-skipped", func(t *testing.T) { checkDeliveredSkipped(t, open(t)) })
+	t.Run("delivered", func(t *testing.T) { checkDelivered(t, open(t)) })
+	t.Run("timers", func(t *testing.T) { checkTimers(t, open(t)) })
+	t.Run("timer-races", func(t *testing.T) { checkTimerRaces(t, open(t)) })
+	t.Run("timer-skips", func(t *testing.T) { checkTimerSkips(t, open(t)) })
+	t.Run("release", func(t *testing.T) { checkRelease(t, open(t)) })
 	t.Run("group-late-source", func(t *testing.T) {
 		t.Run("empty", func(t *testing.T) { checkGroupLateSource(t, open(t), false) })
 		t.Run("written", func(t *testing.T) { checkGroupLateSource(t, open(t), true) })
@@ -472,14 +477,14 @@ func checkState(t *testing.T, c urdr.Cell) {
 	}
 	large := make([]byte, 150000)
 	large[149999] = 9
-	if err := apply(put("step/b", large, 0), put("step/a", nil, -1), put("timer/a", nil, 0)); err != nil {
+	if err := apply(put("step/b", large, 0), put("step/a", nil, -1), put("step/z", nil, 0)); err != nil {
 		t.Fatal(err)
 	}
 	large[0] = 5
 	if err := apply(put("step/c", nil, 0), put("step/b", nil, 0)); connect.CodeOf(err) != connect.CodeAborted {
 		t.Fatal(err)
 	}
-	got := get(0, "step/c", "step/b", "timer/a")
+	got := get(0, "step/c", "step/b", "step/z")
 	if got[0].GetVersion() != 0 || got[1].GetVersion() != 1 || len(got[1].GetValue()) != 150000 || got[1].GetValue()[0] != 0 || got[1].GetValue()[149999] != 9 || got[2].GetVersion() != 1 {
 		t.Fatal("atomic state change or large value mismatch")
 	}

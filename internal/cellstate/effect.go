@@ -29,8 +29,13 @@ func EffectKey(s *v.EffectSend) string {
 func CheckEffect(r *v.RecordEffectRequest) error {
 	s := r.GetSend()
 	fixed := s.GetResend()
-	if !cellatomic.ValidName(r.GetSubscriber()) || r.GetGrantId() == "" || len(r.GetGrantId()) > 8192 || r.GetSourceEpoch() == "" ||
-		!cellatomic.ValidName(s.GetProcessingId()) || !cellatomic.ValidName(s.GetName()) || s.GetPosition() == "" ||
+	if !cellatomic.ValidName(r.GetSubscriber()) || r.GetGrantId() == "" || len(r.GetGrantId()) > 8192 || r.GetSourceEpoch() == "" {
+		return connect.NewError(connect.CodeInvalidArgument, "missing delivery authority")
+	}
+	if r.HasStep() {
+		return checkStep(r)
+	}
+	if !cellatomic.ValidName(s.GetProcessingId()) || !cellatomic.ValidName(s.GetName()) || s.GetPosition() == "" ||
 		!cellatomic.ValidName(s.GetDestination()) || s.GetProcedure() == "" || len(s.GetRequest()) == 0 ||
 		fixed.GetSource() == "" || fixed.GetEpoch() == "" || fixed.GetOperation() == "" || fixed.GetTargetRules() == "" ||
 		len(fixed.GetInputDigest()) != 32 || fixed.GetCommandId() != EffectKey(s)[len(EffectPrefix):] ||
@@ -41,27 +46,6 @@ func CheckEffect(r *v.RecordEffectRequest) error {
 		return connect.NewError(connect.CodeResourceExhausted, "a tracked send exceeds 1 MiB")
 	}
 	return nil
-}
-
-// EffectOwner checks the event and handler of the current grant in its transaction.
-func EffectOwner(r *v.RecordEffectRequest, contractID string, stored *v.StateEntry, rec *v.ClusterRecord, catch *CatchUp) error {
-	if err := delivers(rec, catch); err != nil {
-		return err
-	}
-	g, err := readContract(r.GetSubscriber(), stored)
-	if err != nil {
-		return err
-	}
-	if contractID == "" || g.GetView() {
-		return connect.NewError(connect.CodeFailedPrecondition, "a tracked send requires an Action")
-	}
-	if ContractID(g) != contractID {
-		return ContractDamaged(r.GetSubscriber())
-	}
-	if Processes(g, r.GetSend().GetProcessingId(), rec.GetStreamType()) {
-		return nil
-	}
-	return connect.NewError(connect.CodeFailedPrecondition, "the Action does not own this processing ID for the stream")
 }
 
 // ReadEffect decodes one immutable request and its current attempt.
@@ -86,7 +70,10 @@ func ReadEffect(e *v.StateEntry) (*v.EffectRecord, error) {
 
 // RecordEffect runs after the grant and ownership checks. A caller that lost
 // the reply to a successful start learns of the attempt but never wins it twice.
-func RecordEffect(current *v.StateEntry, r *v.RecordEffectRequest) (*v.RecordEffectResponse, []EntryWrite, error) {
+func RecordEffect(current *v.StateEntry, r *v.RecordEffectRequest) (*v.RecordEffectResponse, *v.StateEntry, error) {
+	if r.HasStep() {
+		return recordStep(current, r)
+	}
 	record, err := ReadEffect(current)
 	if err != nil {
 		return nil, nil, err
@@ -132,27 +119,5 @@ func RecordEffect(current *v.StateEntry, r *v.RecordEffectRequest) (*v.RecordEff
 	if err != nil {
 		return nil, nil, err
 	}
-	key := EffectKey(r.GetSend())
-	writes := []EntryWrite{{key, current, v.StateEntry_builder{Key: key, Version: current.GetVersion() + 1, Value: data}.Build()}}
-	return out, append(writes, openEffect(r, current.GetVersion() == 0)...), nil
-}
-
-// EntryWrite replaces a state entry, or removes it when Next is nil.
-type EntryWrite struct {
-	Key       string
-	Old, Next *v.StateEntry
-}
-
-// openEffect keeps the list of effects without a known outcome, from the first
-// attempt to the decision.
-func openEffect(r *v.RecordEffectRequest, first bool) []EntryWrite {
-	key := OpenEffects(r.GetSubscriber()) + EffectKey(r.GetSend())[len(EffectPrefix):]
-	switch {
-	case r.HasDecision():
-		return []EntryWrite{{Key: key}}
-	case first:
-		value := Put(key, r.GetSend().GetPosition(), 0).GetValue()
-		return []EntryWrite{{Key: key, Next: v.StateEntry_builder{Key: key, Version: 1, Value: value}.Build()}}
-	}
-	return nil
+	return out, v.StateEntry_builder{Key: EffectKey(r.GetSend()), Version: current.GetVersion() + 1, Value: data}.Build(), nil
 }

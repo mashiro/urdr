@@ -1,8 +1,9 @@
 // An operation gives a group to a new release that splits a handler off. The
 // group has two events that every owner can handle, each on a shard of its own,
 // and a third one that only the former owner can. A worker of the former
-// release goes on after its grant has ended. Calls of an operation that has
-// ended still arrive.
+// release goes on after its grant has ended. An operator omits a parked event in
+// two steps, which only the former contract allows. Calls of an operation that
+// has ended still arrive.
 module Handover {
   // The checker replaces this line to inject a fault.
   pure val fault = "normal"
@@ -24,6 +25,8 @@ module Handover {
   var work: int -> str
   // An event whose effect has no known outcome, or 0.
   var open: int
+  // A parked event whose omission has no result yet, or 0.
+  var omission: int
   // The parked events of the group that splits off, and how many shards are done.
   var copied: Set[int]
   var cursor: int
@@ -39,7 +42,7 @@ module Handover {
     stage' = "open", number' = 0,
     owner' = 1, frozen' = false, lease' = none, over' = false, issued' = 0,
     work' = 1.to(last).mapBy(_ => "unread"),
-    open' = 0,
+    open' = 0, omission' = 0,
     copied' = Set(), cursor' = 0,
     held' = none,
     fenced' = 0, parkedAtFence' = Set(), late' = false, own' = true,
@@ -48,7 +51,7 @@ module Handover {
   action keepOperation = all { stage' = stage, number' = number, copied' = copied, cursor' = cursor, own' = own }
   action keepLanes = all { owner' = owner, frozen' = frozen }
   action keepGrant = all { lease' = lease, over' = over, issued' = issued, held' = held }
-  action keepWork = all { work' = work, open' = open, late' = late }
+  action keepWork = all { work' = work, open' = open, omission' = omission, late' = late }
   action keepFence = all { fenced' = fenced, parkedAtFence' = parkedAtFence }
 
   action pull(e: int): bool = all {
@@ -56,7 +59,7 @@ module Handover {
     not(frozen) or fault == "pull",
     lease == none or over,
     issued < 3,
-    work.get(e) != "done",
+    work.get(e) != "done", omission != e,
     issued' = issued + 1,
     lease' = { id: issued + 1, event: e },
     held' = { id: issued + 1, event: e },
@@ -78,24 +81,47 @@ module Handover {
 
   action send = all {
     authorized, open == 0,
-    open' = held.event, work' = work, late' = lateNow,
+    open' = held.event, work' = work, omission' = omission, late' = lateNow,
     keepOperation, keepLanes, keepGrant, keepFence,
   }
   action resolve = all {
     authorized, open == held.event,
-    open' = 0, work' = work, late' = lateNow,
+    open' = 0, work' = work, omission' = omission, late' = lateNow,
     keepOperation, keepLanes, keepGrant, keepFence,
   }
   action acknowledge(result: str): bool = all {
     authorized,
     result == "done" implies open != held.event,
-    work' = work.set(held.event, result), open' = open, late' = lateNow,
+    work' = work.set(held.event, result), open' = open, omission' = omission, late' = lateNow,
     lease' = none, held' = none, over' = false, issued' = issued,
     keepOperation, keepLanes, keepFence,
   }
 
+  // The worker gives the grant back without a result.
+  action release = all {
+    authorized,
+    lease' = none, held' = none, over' = false, issued' = issued,
+    work' = work, open' = open, omission' = omission, late' = lateNow,
+    keepOperation, keepLanes, keepFence,
+  }
+
+  // An operator begins to omit an event and records the result later. Both
+  // compare the contract and whether the group is frozen.
+  val decides = owner == 1 and (not(frozen) or fault == "decide")
+  action omit(e: int): bool = all {
+    decides, omission == 0, open != e, work.get(e) == "parked", lease.event != e or over,
+    omission' = e, work' = work, open' = open, late' = late,
+    keepOperation, keepLanes, keepGrant, keepFence,
+  }
+  action confirm = all {
+    decides, omission != 0,
+    work' = work.set(omission, "done"), omission' = 0, open' = open, late' = late,
+    keepOperation, keepLanes, keepGrant, keepFence,
+  }
+
   // What only the former owner can finish.
   val settled = and {
+    omission == 0 or fault == "omission",
     work.get(last) == "done" or fault == "required",
     open == 0 or fault == "effect",
   }
@@ -154,7 +180,8 @@ module Handover {
 
   action step = any {
     { nondet e = 1.to(last).oneOf() pull(e) },
-    expire, send, resolve, begin,
+    expire, send, resolve, release, confirm, begin,
+    { nondet e = 1.to(last).oneOf() omit(e) },
     { nondet result = Set("done", "parked").oneOf() acknowledge(result) },
     { nondet n = Set(1, 2).oneOf() any { freeze(n), fence(n), activate(n), abort(n) } },
     { nondet n = Set(1, 2).oneOf() nondet seen = Set(0, 1).oneOf() move(n, seen) },
@@ -166,7 +193,7 @@ module Handover {
   // The new owner starts only when no worker counts on its grant any more.
   val alone = owner == 2 implies held == none or over
   // The new owner gets nothing that it cannot finish.
-  val finished = owner == 2 implies work.get(last) == "done" and open == 0
+  val finished = owner == 2 implies work.get(last) == "done" and open == 0 and omission == 0
   // It has the parked events, whatever got lost between the pages.
   val kept = stage == "activated" implies copied == parkedAtFence
   // The former owner goes on after an abort, and nothing is left of the other one.

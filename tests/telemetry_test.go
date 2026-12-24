@@ -474,7 +474,7 @@ func TestAStaleRejectionNotRecordedIsTracedAsAFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	fs.failNext(faultReject, 1)
-	if err := withdraw.ScheduleAt(t.Context(), "w", time.Now(), expecting(withdrawReq("1", 1), 3)); err != nil {
+	if _, err := scheduleNew(t.Context(), withdraw, "w", time.Now(), expecting(withdrawReq("1", 1), 3)); err != nil {
 		t.Fatal(err)
 	}
 	urdrtest.Run(t, app)
@@ -709,7 +709,7 @@ func TestMetricsDoNotScanSchedules(t *testing.T) {
 	if err := app.Migrate(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if err := cmd.ScheduleAt(t.Context(), "due", time.Now().Add(-time.Second), depositReq("a", 1)); err != nil {
+	if _, err := scheduleNew(t.Context(), cmd, "due", time.Now().Add(-time.Second), depositReq("a", 1)); err != nil {
 		t.Fatal(err)
 	}
 	urdrtest.Run(t, app)

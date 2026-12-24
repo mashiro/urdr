@@ -68,6 +68,7 @@ type database struct {
 	retention time.Duration
 	now       func() time.Time
 	outs      map[outcomeKey]savedOutcome
+	proofs    map[[32]byte][]byte
 	claims    map[cellatomic.Key]*claimGroup
 	groups    map[store.StreamRef]map[string]*claimGroup
 	stale     []map[string]*claimGroup
@@ -206,6 +207,7 @@ func NewClusterWithOptions(opts ClusterOptions) *Cluster {
 		deleted: map[store.StreamRef]bool{},
 		snaps:   map[snapKey]*v1.StreamSnapshot{},
 		outs:    map[outcomeKey]savedOutcome{},
+		proofs:  map[[32]byte][]byte{},
 		claims:  make(map[cellatomic.Key]*claimGroup),
 		groups:  make(map[store.StreamRef]map[string]*claimGroup),
 		deliveries: deliveries{lanes: map[laneKey]*testLane{}, grants: map[string]laneKey{}, processors: map[string]string{},
@@ -600,6 +602,25 @@ func (c *Cluster) RenewGrant(ctx context.Context, req *v1.RenewGrantRequest) (*v
 	}
 	l.active.expires = now.Add(clusterTestLease)
 	return v1.RenewGrantResponse_builder{GrantId: req.GetGrantId()}.Build(), nil
+}
+
+// ReleaseGrant returns work for redelivery without advancing the lane.
+func (c *Cluster) ReleaseGrant(ctx context.Context, r *v1.ReleaseGrantRequest) (*v1.ReleaseGrantResponse, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if err := c.lock(); err != nil {
+		return nil, err
+	}
+	defer c.mu.Unlock()
+	key, ok := c.grants[r.GetGrantId()]
+	l := c.lanes[key]
+	if !ok || key.subscriber != r.GetSubscriber() || l == nil || l.active == nil || l.active.id != r.GetGrantId() || !time.Now().Before(l.active.expires) {
+		return nil, connect.NewError(connect.CodeAborted, "stale or expired grant")
+	}
+	delete(c.grants, l.active.id)
+	l.active = nil
+	return &v1.ReleaseGrantResponse{}, nil
 }
 
 // Ack advances the subscriber's shard checkpoint for an active grant.

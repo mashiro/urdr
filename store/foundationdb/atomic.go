@@ -60,6 +60,25 @@ func (g *gateway) LookupAtomic(ctx context.Context, r *v.LookupAtomicRequest) (*
 	resp, err := read(ctx, g, func(tx fdb.ReadTransaction) (*v.LookupAtomicResponse, error) {
 		raw := tx.Get(g.streamKey("outcome", refs[0], f.GetCommandId())).MustGet()
 		out, err := g.atomicOutcome(refs, raw, f.GetCommand(), f.GetPayload(), f.GetPrepared())
+		if out != nil || cellatomic.WantsProof(f) && (err == nil || cellatomic.IDReused(err)) {
+			for _, ref := range refs {
+				if string(tx.Get(g.streamKey("head", ref)).MustGet()) != deletedHead {
+					continue
+				}
+				if cellatomic.WantsProof(f) {
+					if proof := g.confirmErased(tx, f, refs); proof != nil {
+						return nil, proof
+					}
+				}
+				if out != nil {
+					return nil, cellatomic.Erased(f, out.GetEpoch(), out.GetVersions(), len(out.GetRejection()) > 0)
+				}
+				if err == nil {
+					return nil, cellatomic.Deleted()
+				}
+				break
+			}
+		}
 		if err == nil && out == nil {
 			if err = cellatomic.CheckEpoch(f, g.log.Epoch()); err == nil {
 				err = cellatomic.CheckLookupWindow(f, g.clockNow())
@@ -67,13 +86,6 @@ func (g *gateway) LookupAtomic(ctx context.Context, r *v.LookupAtomicRequest) (*
 		}
 		if err != nil {
 			return nil, err
-		}
-		if out != nil {
-			for _, ref := range refs {
-				if string(tx.Get(g.streamKey("head", ref)).MustGet()) == deletedHead {
-					return nil, cellatomic.Erased(f, out.GetEpoch(), out.GetVersions(), len(out.GetRejection()) > 0)
-				}
-			}
 		}
 		resp := v.LookupAtomicResponse_builder{Outcome: out}.Build()
 		if out == nil {
@@ -196,6 +208,7 @@ func (g *gateway) CommitAtomic(ctx context.Context, r *v.CommitAtomicRequest) (*
 			return nil, err
 		}
 		result.SetEpoch(g.log.Epoch())
+		g.saveProof(tx, f, refs, versions)
 		if expiry > 0 {
 			tx.Set(g.outcomeExpiryKey(g.shard(refs[0]), expiry, refs[0], f.GetCommandId()), nil)
 		}

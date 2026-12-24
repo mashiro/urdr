@@ -1,6 +1,7 @@
 package emission
 
 import (
+	"cmp"
 	"context"
 	"slices"
 	"strconv"
@@ -156,6 +157,9 @@ func (m *move) check() error {
 	case m.from.GetView() || m.from.GetShardOrder() || now.GetShardOrder():
 		return conflict("only an Action without shard order can split: %q keeps the order of its events across streams", m.name())
 	}
+	if err := m.together(); err != nil {
+		return err
+	}
 	for _, g := range m.change.GetSplit() {
 		if g.GetContract().GetView() || g.GetContract().GetShardOrder() {
 			return conflict("%q splits off %q, which is not an Action without shard order", m.name(), g.GetSubscriber())
@@ -164,6 +168,26 @@ func (m *move) check() error {
 			if !cellstate.Processes(m.from, h.GetProcessingId(), h.GetStreamType()) {
 				return conflict("%q takes the processing ID %q over from %q, which does not have it for the stream type %q", g.GetSubscriber(), h.GetProcessingId(), m.name(), h.GetStreamType())
 			}
+		}
+	}
+	return nil
+}
+
+// together refuses to separate handlers that change the same timers. A timer has
+// the name of its owner, so the others could not change it any more.
+func (m *move) together() error {
+	first := map[string]*group{}
+	for _, h := range m.from.GetHandlers() {
+		owner := cmp.Or(h.GetTimerOwner(), h.GetProcessingId())
+		g, _ := m.sameID(h.GetProcessingId())
+		if g == nil {
+			continue
+		}
+		if first[owner] == nil {
+			first[owner] = g
+		}
+		if first[owner] != g {
+			return conflict("the handlers of %q that change the timers of %q cannot go to both %q and %q", m.name(), owner, first[owner].name, g.name)
 		}
 	}
 	return nil
@@ -219,9 +243,9 @@ func (e endings) has(w *v.RequiredProcessing) bool {
 }
 
 // required moves the obligations of the changed groups to their new owners and
-// returns the ended ones of other groups. An obligation whose handler is gone
-// ends only by name. Otherwise it stays without an owner, and its events stay
-// closed.
+// returns the ended ones of other groups. An obligation whose handler is gone,
+// or may decline the events now, ends only by name. Otherwise it stays without
+// an owner, and its events stay closed.
 func (h handover) required(p *plan, active, declared *v.EmissionContract, ended []*v.EndedProcessing, number uint64, shut func(*v.ClosedEvents)) ([]*v.EndedProcessing, error) {
 	var rest []*v.EndedProcessing
 	named := endings{}
@@ -247,7 +271,7 @@ func (h handover) required(p *plan, active, declared *v.EmissionContract, ended 
 			}
 			t := find(p.contract, r.GetStreamType())
 			owner, now := m.next(r.GetProcessingId(), r.GetStreamType())
-			gone := without(r.GetCases(), now.GetCases())
+			gone := without(r.GetCases(), obliged(now))
 			if kept := without(r.GetCases(), gone); len(kept) > 0 {
 				n := proto.CloneOf(r)
 				n.SetSubscriber(owner.name)
@@ -301,6 +325,14 @@ func (h handover) required(p *plan, active, declared *v.EmissionContract, ended 
 		}
 	}
 	return rest, nil
+}
+
+// obliged returns the cases that a handler may not decline.
+func obliged(h *v.GroupHandler) []string {
+	if h.GetOptionalProcessing() {
+		return nil
+	}
+	return h.GetCases()
 }
 
 // optional refuses to drop cases that nobody requires without being told to.
@@ -452,6 +484,13 @@ func settled(tx Tx, state *v.EmissionState, op *v.EmissionOperation) error {
 		} else if open {
 			return waiting("%q has sent a request without a known outcome: only the release that sent it can finish the event", name)
 		}
+		if from.GetAllowOmission() {
+			if pending, err := omitting(tx, name, len(op.GetCut())); err != nil {
+				return err
+			} else if pending {
+				return waiting("an operator omits an event of %q, which only the contract that it began under can finish", name)
+			}
+		}
 		if from.GetShardOrder() || !g.GetChange().GetContract().GetShardOrder() {
 			continue
 		}
@@ -466,6 +505,28 @@ func settled(tx Tx, state *v.EmissionState, op *v.EmissionOperation) error {
 		}
 	}
 	return nil
+}
+
+// omitting tells whether a View has an omission without a result.
+func omitting(tx Tx, name string, shards int) (bool, error) {
+	for j := range shards {
+		for after := ""; ; {
+			entries, err := tx.State(j, cellstate.Failing(name), after, movePage)
+			if err != nil {
+				return false, err
+			}
+			for _, e := range entries {
+				if reserved, err := cellstate.ReservedEntry(e, name); err != nil || reserved {
+					return reserved, err
+				}
+				after = e.GetKey()
+			}
+			if len(entries) < movePage {
+				break
+			}
+		}
+	}
+	return false, nil
 }
 
 // fork starts the groups that split off, where the frozen ones are.
@@ -528,13 +589,13 @@ func (s *Service) MoveGroups(ctx context.Context, r *v.MoveGroupsRequest) (*v.Mo
 		size := 0
 		for left, scans := movePage, 0; n < len(places) && left > 0 && size < moveBytes && scans < moveScans; scans++ {
 			at := places[n]
-			entries, err := tx.State(at.shard, at.prefix, after, left)
+			entries, err := tx.State(at.shard, cellstate.Failing(at.from), after, left)
 			if err != nil {
 				return err
 			}
 			whole := len(entries) < left
 			for i, e := range entries {
-				if err := at.move(tx, e); err != nil {
+				if err := at.copy(tx, e); err != nil {
 					return err
 				}
 				after = e.GetKey()
@@ -570,11 +631,10 @@ func parseCursor(cursor string, places int) (n int, after string, err error) {
 	return n, after, nil
 }
 
-// place is where a frozen group keeps something that a split copies.
+// place is where a frozen group keeps what a split copies to another group.
 type place struct {
-	shard  int
-	prefix string
-	move   func(Tx, *v.StateEntry) error
+	shard    int
+	from, to string
 }
 
 // places lists them in an order that depends only on the operation.
@@ -583,19 +643,19 @@ func (h handover) places(shards int) []place {
 	for _, m := range h {
 		for j := range shards {
 			for _, g := range m.groups[1:] {
-				for _, prefix := range cellstate.GroupPrefixes(m.name()) {
-					out = append(out, place{j, prefix, func(tx Tx, e *v.StateEntry) error {
-						change, err := cellstate.CopyEntry(e, m.name(), g.name)
-						if err != nil || change == nil {
-							return err
-						}
-						return tx.Change(j, change)
-					}})
-				}
+				out = append(out, place{j, m.name(), g.name})
 			}
 		}
 	}
 	return out
+}
+
+func (p place) copy(tx Tx, e *v.StateEntry) error {
+	change, err := cellstate.CopyEntry(e, p.from, p.to)
+	if err != nil || change == nil {
+		return err
+	}
+	return tx.Change(p.shard, change)
 }
 
 // install gives the groups to their new owners.

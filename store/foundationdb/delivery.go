@@ -464,12 +464,25 @@ func (g *gateway) issue(tx fdb.Transaction, name string, j int, l *lane, t grant
 }
 
 func (g *gateway) RenewGrant(ctx context.Context, r *v.RenewGrantRequest) (*v.RenewGrantResponse, error) {
-	name := r.GetSubscriber()
-	var ticket grantToken
-	if !valid(name) || len(r.GetGrantId()) > 8192 || json.Unmarshal([]byte(r.GetGrantId()), &ticket) != nil || ticket.Shard < 0 || ticket.Shard >= g.shards {
-		return nil, invalid()
+	if err := g.changeGrant(ctx, r.GetSubscriber(), r.GetGrantId(), false); err != nil {
+		return nil, err
 	}
-	return run(ctx, g.db.Transact, func(tx fdb.Transaction) (*v.RenewGrantResponse, error) {
+	return v.RenewGrantResponse_builder{GrantId: r.GetGrantId()}.Build(), nil
+}
+
+func (g *gateway) ReleaseGrant(ctx context.Context, r *v.ReleaseGrantRequest) (*v.ReleaseGrantResponse, error) {
+	if err := g.changeGrant(ctx, r.GetSubscriber(), r.GetGrantId(), true); err != nil {
+		return nil, err
+	}
+	return &v.ReleaseGrantResponse{}, nil
+}
+
+func (g *gateway) changeGrant(ctx context.Context, name, id string, release bool) error {
+	var ticket grantToken
+	if !valid(name) || len(id) > 8192 || json.Unmarshal([]byte(id), &ticket) != nil || ticket.Shard < 0 || ticket.Shard >= g.shards {
+		return invalid()
+	}
+	_, err := run(ctx, g.db.Transact, func(tx fdb.Transaction) (*struct{}, error) {
 		key := g.key(ticket.Shard, "lane", name)
 		current := tx.Get(key)
 		running := g.checkRunning(tx, ticket.Shard)
@@ -483,7 +496,7 @@ func (g *gateway) RenewGrant(ctx context.Context, r *v.RenewGrantRequest) (*v.Re
 		if l.Halted {
 			return nil, errLaneHalted
 		}
-		if l.Frozen || l.Active == nil || ticket.Source != g.source || ticket.Subscriber != name || ticket.Generation != l.Generation || ticket.After != l.Checkpoint || r.GetGrantId() != string(encode(l.Active.grantToken)) {
+		if l.Active == nil || ticket.Source != g.source || ticket.Subscriber != name || ticket.Generation != l.Generation || ticket.After != l.Checkpoint || id != string(encode(l.Active.grantToken)) {
 			return nil, connect.NewError(connect.CodeAborted, "stale grant")
 		}
 		if !g.validLane(l, ticket.End) || ticket.Start != l.Position {
@@ -493,13 +506,21 @@ func (g *gateway) RenewGrant(ctx context.Context, r *v.RenewGrantRequest) (*v.Re
 		if !now.Add(skew).Before(l.Active.Expires) {
 			return nil, connect.NewError(connect.CodeAborted, "expired grant")
 		}
-		if g.maxGrantAge > 0 && !l.Active.Issued.IsZero() && !now.Before(l.Active.Issued.Add(g.maxGrantAge)) {
-			return nil, connect.NewError(connect.CodeAborted, "grant max age reached")
+		if release {
+			l.Active = nil
+		} else {
+			if l.Frozen {
+				return nil, connect.NewError(connect.CodeAborted, "the group changes hands")
+			}
+			if g.maxGrantAge > 0 && !l.Active.Issued.IsZero() && !now.Before(l.Active.Issued.Add(g.maxGrantAge)) {
+				return nil, connect.NewError(connect.CodeAborted, "grant max age reached")
+			}
+			l.Active.Expires = now.UTC().Add(lease)
 		}
-		l.Active.Expires = now.UTC().Add(lease)
 		tx.Set(key, encodeLane(l))
-		return v.RenewGrantResponse_builder{GrantId: r.GetGrantId()}.Build(), nil
+		return &struct{}{}, nil
 	})
+	return err
 }
 
 func (g *gateway) Ack(ctx context.Context, r *v.AckRequest) (*v.AckResponse, error) {
@@ -579,7 +600,7 @@ func (g *gateway) ack(ctx context.Context, r *v.AckRequest, advance bool) (*v.Pu
 			l.Checkpoint, l.Position = ticket.After, ticket.Start
 		}
 		l.Active = nil
-		if l.Failed || r.HasBlocked() || len(r.GetPark()) > 0 {
+		if l.Failed || r.HasBlocked() || len(r.GetPark()) > 0 || len(l.Effects) > 0 {
 			tx.Set(key, encodeLane(l))
 			if err := g.settle(tx, ticket, l, r); err != nil {
 				return nil, err

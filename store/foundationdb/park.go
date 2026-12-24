@@ -144,7 +144,7 @@ func (g *gateway) settle(tx fdb.Transaction, ticket grantToken, l lane, r *v.Ack
 		}
 	}
 	s := cellstate.Settlement{
-		Name: ticket.Subscriber, Generation: l.Epoch, Now: g.clockNow().UTC(), Request: r,
+		Effects: l.Effects, Name: ticket.Subscriber, Generation: l.Epoch, Now: g.clockNow().UTC(), Request: r,
 		CatchUp: ticket.CatchUp, Moved: l.Checkpoint > ticket.After,
 		Read: g.grantReader(tx, j, bodies, ticket.Start, l.Position), Pending: g.grantReader(tx, j, bodies, l.Position, ticket.Stop),
 	}

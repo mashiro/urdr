@@ -25,14 +25,22 @@
 				<Table.Row>
 					<Table.Cell class="ps-4 text-end font-mono tabular-nums">{count(r.id)}</Table.Cell>
 					<Table.Cell>
-						{#if r.kind === RequestKind.SKIP_FAILED}
-							Skip {#if r.position}<a class="link text-muted-foreground font-mono" href={links.event(r.position)}>{r.position}</a>{/if}
+						{#if r.kind === RequestKind.SKIP_FAILED || r.kind === RequestKind.VIEW_APPLIED}
+							{r.kind === RequestKind.VIEW_APPLIED ? 'Recovered update' : 'Skip'} {#if r.position}<a class="link text-muted-foreground font-mono" href={links.event(r.position)}>{r.position}</a>{/if}
+						{#if r.omissionOperation}<div class="font-mono text-xs">{r.omissionOperation}</div>{/if}
 						{:else if r.kind === RequestKind.PAUSE}
 							Pause
 						{:else if r.kind === RequestKind.RESUME}
 							Resume
 						{:else if r.kind === RequestKind.UNSCHEDULE}
 							Unschedule
+						{:else if r.kind === RequestKind.GIVE_UP_FIRING}
+							Give up on a firing
+						{:else if r.kind === RequestKind.REBOOK}
+							Rebook
+							{#if r.evidence}<span class="text-muted-foreground block max-w-[20rem] truncate text-xs" title={r.evidence}
+									>{r.evidence}</span
+								>{/if}
 						{:else if r.kind === RequestKind.HANDLER_VERSION}
 							Handler version {count(r.handlerVersion)}
 						{:else}

@@ -18,20 +18,32 @@ import (
 	"github.com/mashiro/urdr/store"
 )
 
-// timers returns the commands scheduled under reactors' timers, by timer.
+// timers returns the timers of handlers that wait for their time, by
+// owner/command/id.
 func timers(t *testing.T, s urdr.Cell) map[string]store.Scheduled {
+	t.Helper()
+	out := map[string]store.Scheduled{}
+	for _, sc := range schedules(t, s) {
+		if sc.Timer.Kind != store.TimerDirect && !sc.Firing {
+			out[sc.Timer.Owner+"/"+sc.Timer.Command+"/"+sc.Timer.ID] = sc
+		}
+	}
+	return out
+}
+
+// firings returns the commands whose firing is committed.
+func firings(t *testing.T, s urdr.Cell) []store.Scheduled {
+	t.Helper()
+	return slices.DeleteFunc(schedules(t, s), func(sc store.Scheduled) bool { return !sc.Firing })
+}
+
+func schedules(t *testing.T, s urdr.Cell) []store.Scheduled {
 	t.Helper()
 	all, err := cellstate.Schedules(context.Background(), s, store.ScheduleFilter{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	out := map[string]store.Scheduled{}
-	for _, sc := range all {
-		if sc.Timer != "" {
-			out[sc.Timer] = sc
-		}
-	}
-	return out
+	return all
 }
 
 // amount decodes the deposit a timer sends.
@@ -294,7 +306,7 @@ func TestAdminServiceListsAReactorsTimers(t *testing.T) {
 	srv := httptest.NewServer(f.app.AdminHandler(urdr.AdminStreams(f.accounts)))
 	t.Cleanup(srv.Close)
 	client := adminClientAt(srv.URL)
-	if err := f.deposit.ScheduleAt(ctx, "bonus-1", time.Now().Add(time.Hour), depositReq("a", 1)); err != nil {
+	if _, err := scheduleNew(ctx, f.deposit, "bonus-1", time.Now().Add(time.Hour), depositReq("a", 1)); err != nil {
 		t.Fatal(err)
 	}
 	depositsToA(t, f, 5)
@@ -317,7 +329,7 @@ func TestAdminServiceListsAReactorsTimers(t *testing.T) {
 		reactor string
 		want    []string
 	}{
-		{"", []string{" ", "reminder remind/a", "reminder/x% remind/a"}},
+		{"", []string{" bonus-1", "reminder remind/a", "reminder/x% remind/a"}},
 		{"reminder", []string{"reminder remind/a"}},
 		{"reminder/x%", []string{"reminder/x% remind/a"}},
 		{"remind", nil},

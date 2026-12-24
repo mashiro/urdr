@@ -214,3 +214,37 @@ func TestReplayBatchRespectsHeadAcrossDeletedEvents(t *testing.T) {
 		t.Fatalf("replayed %d events: %v", count, err)
 	}
 }
+
+func TestObserverSplitsARejectedBatchAcrossRateWindows(t *testing.T) {
+	t.Parallel()
+	ctx := awaitCtx(t)
+	f := newSingleShardFixture(t)
+	r := urdr.NewReactor(f.app, "split", urdr.WithDestination(urdr.NewDestination(1, 1)))
+	first := true
+	urdr.ObserveBatch(r, f.accounts, func(_ context.Context, ds []urdr.Delivery[*testv1.AccountEvent]) error {
+		if first {
+			first = false
+			if len(ds) != 2 {
+				t.Errorf("got %d events in the first batch", len(ds))
+			}
+			return errors.New("rejected batch")
+		}
+		if len(ds) != 1 {
+			t.Errorf("retried a rejected batch with %d events", len(ds))
+		}
+		return nil
+	})
+	f.migrate(t)
+	var last string
+	for i := range 2 {
+		d, err := f.deposit.Execute(ctx, depositReq("account", int64(i+1)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		last = d.Token
+	}
+	urdrtest.Run(t, f.app)
+	if err := r.Await(ctx, last); err != nil {
+		t.Fatal(err, r.Err())
+	}
+}

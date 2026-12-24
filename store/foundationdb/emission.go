@@ -414,16 +414,8 @@ func (t *emissionTx) Fence(name string) (bool, error) {
 }
 
 func (t *emissionTx) Unresolved(name string) (bool, error) {
-	reads := make([]fdb.RangeResult, t.g.shards)
-	for j := range reads {
-		reads[j] = t.tx.GetRange(statePrefix(t.g.key(j, "state", cellstate.OpenEffects(name))), fdb.RangeOptions{Limit: 1})
-	}
-	for _, r := range reads {
-		if len(r.GetSliceOrPanic()) > 0 {
-			return true, nil
-		}
-	}
-	return false, nil
+	s, err := t.groupLanes(name)
+	return slices.ContainsFunc(s.lanes, func(l subscriberLane) bool { return len(l.Effects) > 0 }), err
 }
 
 func (t *emissionTx) Fork(from, to, contractID string) error {

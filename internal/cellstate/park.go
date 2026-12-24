@@ -78,6 +78,9 @@ func (p Parks) Each(visit func(ref store.StreamRef, next uint64) error) error {
 // due returns when the stream may be retried, or false for never. A pause or
 // another handler version starts a generation, which retries every stream.
 func (f Failure) due(generation uint64) (time.Time, bool) {
+	if f.Reserved() {
+		return time.Time{}, false
+	}
 	if f.Generation != generation {
 		return time.Time{}, true
 	}
@@ -157,6 +160,7 @@ type CatchUp struct {
 // Settlement is what a Cell knows when it accepts an acknowledgement. The
 // caller holds the lane, so no other grant or skip can interleave.
 type Settlement struct {
+	Effects    PendingEffects
 	Name       string
 	Generation uint64
 	Now        time.Time
@@ -191,11 +195,17 @@ func Passed(name string, now time.Time, current *v.StateEntry, read func(string)
 
 // Changes returns the state to write in the transaction that ends the grant.
 func (s Settlement) Changes() ([]*v.StateChange, error) {
+	if err := s.checkEffects(); err != nil {
+		return nil, err
+	}
 	var old Failure
 	if s.Current.GetVersion() != 0 {
 		if err := Decode(s.Current, &old); err != nil {
 			return nil, err
 		}
+	}
+	if old.Reserved() {
+		return nil, connect.NewError(connect.CodeAborted, "the operator reserved this failure")
 	}
 	parked, blocked := s.Request.GetPark(), s.Request.GetBlocked()
 	if s.CatchUp != nil {
@@ -323,7 +333,7 @@ func (s Settlement) failure(read func(string) (*v.ClusterRecord, error), old Fai
 	f := Failure{
 		Generation: s.Generation, Position: p.GetPosition(), Error: p.GetError(),
 		Since: s.Now, UpdatedAt: s.Now, Failures: 1,
-		Stream: recordStream(rec), Next: rec.GetVersion(),
+		Stream: recordStream(rec), Next: rec.GetVersion(), Case: rec.GetEvent().GetEventCase(),
 	}
 	if old.Position == f.Position && old.Generation == f.Generation {
 		f.Since, f.Failures = old.Since, old.Failures+1

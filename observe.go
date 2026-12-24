@@ -129,7 +129,7 @@ func ObserveTo[S State[S, E], E, V proto.Message](
 }
 
 func observe[S State[S, E], E proto.Message](r *Reactor, stream *Stream[S, E], cases []string, apply func(context.Context, Delivery[E]) error) {
-	r.addGroupHandler(stream.typ, cases, "")
+	r.addGroupHandler(stream.typ, cases, "", "")
 	react(r, stream, cases, func(ctx context.Context, event Reaction[E]) error {
 		return apply(ctx, Delivery[E]{Envelope: event.Envelope, by: r, work: r.app.workIn(ctx)})
 	})

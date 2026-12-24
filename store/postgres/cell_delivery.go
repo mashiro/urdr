@@ -319,8 +319,16 @@ func (c *cell) RenewGrant(ctx context.Context, r *v.RenewGrantRequest) (*v.Renew
 	return v.RenewGrantResponse_builder{GrantId: r.GetGrantId()}.Build(), nil
 }
 
+func (c *cell) ReleaseGrant(ctx context.Context, r *v.ReleaseGrantRequest) (*v.ReleaseGrantResponse, error) {
+	err := c.updateGrant(ctx, `UPDATE urdr_grants SET grant_id=NULL,end_seq=NULL,issued_at=NULL,expires_at=NULL,catch_up=NULL`+currentGrant, r.GetSubscriber(), r.GetGrantId())
+	if err != nil {
+		return nil, err
+	}
+	return &v.ReleaseGrantResponse{}, nil
+}
+
 // These end a grant in one statement when there is no failure to record.
-const ackGrant = `UPDATE urdr_grants SET checkpoint=end_seq,grant_id=NULL,end_seq=NULL,expires_at=NULL` + currentGrant + ` AND NOT failed AND catch_up IS NULL`
+const ackGrant = `UPDATE urdr_grants SET checkpoint=end_seq,grant_id=NULL,end_seq=NULL,expires_at=NULL` + currentGrant + ` AND NOT failed AND catch_up IS NULL AND pending_effects='{}'`
 
 func (c *cell) Ack(ctx context.Context, r *v.AckRequest) (*v.AckResponse, error) {
 	if r.HasBlocked() || len(r.GetPark()) > 0 {
@@ -333,7 +341,7 @@ func (c *cell) Ack(ctx context.Context, r *v.AckRequest) (*v.AckResponse, error)
 			return nil, c.refuse(ctx, e)
 		}
 		const prefix = `UPDATE urdr_grants SET checkpoint=$4,grant_id=NULL,end_seq=NULL,expires_at=NULL` + currentGrant +
-			` AND shard=$3 AND checkpoint<$4 AND $4<=end_seq AND NOT failed AND catch_up IS NULL AND EXISTS (SELECT FROM urdr_events WHERE shard=$3 AND seq=$4)`
+			` AND shard=$3 AND checkpoint<$4 AND $4<=end_seq AND NOT failed AND catch_up IS NULL AND pending_effects='{}' AND EXISTS (SELECT FROM urdr_events WHERE shard=$3 AND seq=$4)`
 		err = c.updateGrant(ctx, prefix, r.GetSubscriber(), r.GetGrantId(), k.shard, k.seq)
 	} else {
 		err = c.updateGrant(ctx, ackGrant, r.GetSubscriber(), r.GetGrantId())

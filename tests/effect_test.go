@@ -65,6 +65,15 @@ func TestActionFindsTheDecisionAfterRestart(t *testing.T) {
 	if connect.CodeOf(err) != connect.CodeUnavailable || calls.calls.Load() != 1 {
 		t.Fatalf("send: %v, calls %d", err, calls.calls.Load())
 	}
+	admin := operatorClient(t, src.app, urdr.AdminStreams(src.accounts))
+	open, err := admin.ListPendingSends(ctx, v.ListPendingSendsRequest_builder{Limit: 1}.Build())
+	if err != nil || len(open.GetSends()) != 1 {
+		t.Fatalf("after lost reply: %v %v", open, err)
+	}
+	send := open.GetSends()[0]
+	if send.GetSubscriber() != "payments" || send.GetProcessingId() != "pay" || send.GetPosition() == "" || send.GetName() != "credit" || send.GetDestination() != "bank" || send.GetAttempt() != 1 || send.GetKey() == "" {
+		t.Fatalf("missing send details: %v", send)
+	}
 	again := newFixtureFor(src.db, src.another)
 	second := urdr.NewAction(again.app, "payments")
 	urdr.On(second, again.accounts, (*testv1.AccountEvent).GetDeposited, "pay", func(ctx context.Context, a urdr.ActionContext, e *testv1.Deposited) error {
@@ -87,6 +96,10 @@ func TestActionFindsTheDecisionAfterRestart(t *testing.T) {
 	urdrtest.Run(t, again.app)
 	if err := second.Await(ctx, cmd.Token); err != nil {
 		t.Fatal(err, second.Err())
+	}
+	open, err = admin.ListPendingSends(ctx, &v.ListPendingSendsRequest{})
+	if err != nil || len(open.GetSends()) != 0 {
+		t.Fatalf("after reconciliation: %v %v", open, err)
 	}
 	if calls.calls.Load() != 1 || calls.lookups.Load() != 1 {
 		t.Fatalf("calls %d, lookups %d", calls.calls.Load(), calls.lookups.Load())

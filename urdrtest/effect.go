@@ -25,78 +25,86 @@ func (c *Cluster) RecordEffect(ctx context.Context, r *v.RecordEffectRequest) (*
 	if err := emission.CheckState(c.Epoch(), r); err != nil {
 		return nil, err
 	}
-	k, l, event, err := c.delivered(r.GetSubscriber(), r.GetGrantId(), r.GetSend().GetPosition())
+	shard, granted, err := c.granted(r.GetSubscriber(), r.GetGrantId(), cellstate.ActionPosition(r))
 	if err != nil {
 		return nil, err
 	}
-	if l == nil || l.paused {
-		return nil, connect.NewError(connect.CodeAborted, "stale or expired grant")
-	}
-	contract := c.state[0][cellstate.ContractKey(k.subscriber)]
-	if err := cellstate.EffectOwner(r, l.contract, contract, event, l.active.catchUp); err != nil {
+	if err := granted.CheckEffect(r); err != nil {
 		return nil, err
 	}
-	key := cellstate.EffectKey(r.GetSend())
-	state := c.state[int32(k.shard)]
-	out, writes, err := cellstate.RecordEffect(state[key], r)
-	if len(writes) > 0 && state == nil {
-		state = map[string]*v.StateEntry{}
-		c.state[int32(k.shard)] = state
+	key := cellstate.ActionKey(r)
+	out, next, err := cellstate.RecordEffect(c.state[shard][key], r)
+	if err != nil || next == nil {
+		return out, err
 	}
-	for _, w := range writes {
-		if state[w.Key] = w.Next; w.Next == nil {
-			delete(state, w.Key)
+	if !r.HasStep() {
+		pending, err := granted.Effects.After(granted.Event, out)
+		if err != nil {
+			return nil, err
 		}
+		c.lanes[c.grants[r.GetGrantId()]].Effects = pending
 	}
-	return out, err
+	if c.state[shard] == nil {
+		c.state[shard] = map[string]*v.StateEntry{}
+	}
+	c.state[shard][key] = next
+	if r.HasStep() {
+		return out, nil
+	}
+	marker, entry := cellstate.Outstanding(r.GetSubscriber(), out.GetRecord())
+	if entry == nil {
+		delete(c.state[shard], marker)
+	} else {
+		c.state[shard][marker] = entry
+	}
+	return out, nil
 }
 
-// delivered returns the lane of a grant and its event at a position. The lane
-// is nil when the grant is not valid any more, and the event when it is deleted.
-func (c *Cluster) delivered(name, grant, position string) (laneKey, *testLane, *v.ClusterRecord, error) {
-	k, ok := c.grants[grant]
-	l := c.lanes[k]
-	if !ok || k.subscriber != name || l == nil || l.active == nil || l.active.id != grant || !time.Now().Before(l.active.expires) {
-		return laneKey{}, nil, nil, nil
-	}
-	after, end := l.ack, l.active.end
-	if l.active.catchUp != nil {
-		after, end = 0, l.ack
-	}
-	event, err := c.reader(k.shard, after, end)(position)
-	return k, l, event, err
-}
-
-// ApplyDelivery changes state under the grant that delivered an event.
+// ApplyDelivery changes the steps of an event that a Reactor handles.
 func (c *Cluster) ApplyDelivery(ctx context.Context, r *v.ApplyDeliveryRequest) (*v.ApplyDeliveryResponse, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if err := cellstate.CheckWork(c, r); err != nil {
+	steps, err := cellstate.DeliveredSteps(c, r)
+	if err != nil {
 		return nil, err
 	}
-	w := r.GetWork()
-	if err := emission.CheckState(c.Epoch(), w); err != nil {
+	if err := emission.CheckState(c.Epoch(), r); err != nil {
 		return nil, err
 	}
 	if err := c.lock(); err != nil {
 		return nil, err
 	}
 	defer c.mu.Unlock()
-	k, l, event, err := c.delivered(w.GetSubscriber(), w.GetGrantId(), w.GetPosition())
+	_, granted, err := c.granted(r.GetSubscriber(), r.GetGrantId(), r.GetPosition())
 	if err != nil {
+		return nil, cellstate.StaleSteps(err)
+	}
+	if err := granted.CheckSteps(r.GetPosition()); err != nil {
 		return nil, err
 	}
-	if l == nil {
-		return nil, cellstate.StaleWork()
-	}
-	catch := l.active.catchUp
-	failure := c.state[int32(k.shard)][cellstate.WorkFailure(k.subscriber, catch)]
-	if err := cellstate.WorkOwner(w, l.contract, c.state[0][cellstate.ContractKey(k.subscriber)], failure, event, catch); err != nil {
-		return nil, err
-	}
-	if _, err := c.applyState(cellstate.Changes(r)); err != nil {
+	if _, err := c.applyState(steps); err != nil {
 		return nil, err
 	}
 	return &v.ApplyDeliveryResponse{}, nil
+}
+
+// granted reads what allows the holder of a grant to act on one of its events.
+func (c *Cluster) granted(name, id, pos string) (j int32, out cellstate.Granted, err error) {
+	k, ok := c.grants[id]
+	l := c.lanes[k]
+	if !ok || k.subscriber != name || l == nil || l.active == nil || l.active.id != id || !time.Now().Before(l.active.expires) {
+		return 0, out, connect.NewError(connect.CodeAborted, "stale or expired grant")
+	}
+	after, end := l.ack, l.active.end
+	if l.active.catchUp != nil {
+		after, end = 0, l.ack
+	}
+	j = int32(k.shard)
+	out = cellstate.Granted{
+		Subscriber: name, ContractID: l.contract, Contract: c.state[0][cellstate.ContractKey(name)], Paused: l.paused, Effects: l.Effects,
+		Failure: c.state[j][cellstate.Settlement{Name: name, CatchUp: l.active.catchUp}.Key()], CatchUp: l.active.catchUp,
+	}
+	out.Event, err = c.reader(k.shard, after, end)(pos)
+	return j, out, err
 }

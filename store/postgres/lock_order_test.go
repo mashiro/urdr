@@ -211,10 +211,9 @@ func TestWritersLockInOneOrder(t *testing.T) {
 		"a handler records a step under its grant": {[]string{grants, state}, func(b *busyShard, n int) func() error {
 			d := pull(b)
 			pos := d.GetGrant().GetRecords()[0].GetPosition()
-			work := v.DeliveredWork_builder{SourceEpoch: b.Epoch(), Subscriber: "mail", GrantId: d.GetGrant().GetGrantId(), Position: pos}.Build()
 			return func() error {
-				_, err := b.ApplyDelivery(b.t.Context(), v.ApplyDeliveryRequest_builder{Work: work, Changes: []*v.StateChange{
-					cellstate.Put(cellstate.WorkSteps(work)+fmt.Sprint(n), n, cellstate.Any),
+				_, err := b.ApplyDelivery(b.t.Context(), v.ApplyDeliveryRequest_builder{SourceEpoch: b.Epoch(), Subscriber: "mail", GrantId: d.GetGrant().GetGrantId(), Position: pos, Changes: []*v.StateChange{
+					cellstate.Put(cellstate.StepPrefix("mail", pos)+fmt.Sprint(n), n, cellstate.Any),
 				}}.Build())
 				return errors.Join(err, ack(b, d, false, false))
 			}

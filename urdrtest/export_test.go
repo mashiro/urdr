@@ -33,3 +33,6 @@ func (c *Cluster) UseSparseKeys() {
 
 // SetClock replaces the clock before the Cluster is used.
 func (c *Cluster) SetClock(now func() time.Time) { c.now = now }
+
+// ForgetOutcomes simulates the collection of ordinary command results.
+func (c *Cluster) ForgetOutcomes(_, _ string) { clear(c.outs) }

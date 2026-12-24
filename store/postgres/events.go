@@ -35,8 +35,9 @@ type streamAppend struct {
 
 // appendRequest is what a command appends atomically.
 type appendRequest struct {
-	Writes  []streamAppend
-	Uniques []store.UniqueOp
+	proofKey, proof []byte
+	Writes          []streamAppend
+	Uniques         []store.UniqueOp
 	// Snapshots are stored with the events, each unless a newer version is
 	// already stored for its StateVersion, or not at all.
 	Snapshots    []store.SnapshotWrite
@@ -602,6 +603,9 @@ func (s *database) AppendBatch(ctx context.Context, a appendRequest) ([]event, e
 			}
 			if keyed && len(writes) == 0 {
 				queueOutcome(batch, *a.Outcome)
+			}
+			if a.proof != nil {
+				batch.Queue("INSERT INTO urdr_decision_proofs (key, proof) SELECT $1,$2 WHERE "+appendGate, a.proofKey, a.proof)
 			}
 			queueUniques(batch, a.Uniques)
 			for _, w := range a.Snapshots {

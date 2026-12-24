@@ -24,7 +24,7 @@ func (e *Engine) Register(name string, run func(ctx context.Context, s store.Sch
 // An unbound command or an error that is not final (decision.Final) leaves
 // the timer pending.
 func (e *Engine) RunScheduled(ctx context.Context, sc store.Scheduled) bool {
-	run, ok := e.commands[sc.Command]
+	run, ok := e.commands[sc.Timer.Command]
 	if !ok {
 		return false
 	}
@@ -33,13 +33,13 @@ func (e *Engine) RunScheduled(ctx context.Context, sc store.Scheduled) bool {
 	case err == nil:
 		return true
 	case decision.Rejected(err):
-		slog.WarnContext(commandCtx, "urdr: a scheduled command was rejected", "command", sc.Command, "err", err)
+		slog.WarnContext(commandCtx, "urdr: a scheduled command was rejected", "command", sc.Timer.Command, "err", err)
 		return true
 	case decision.Final(err):
-		slog.WarnContext(commandCtx, "urdr: a scheduled command can never run", "command", sc.Command, "err", err)
+		slog.WarnContext(commandCtx, "urdr: a scheduled command can never run", "command", sc.Timer.Command, "err", err)
 		return true
 	default:
-		slog.WarnContext(commandCtx, "urdr: a scheduled command failed and is tried again", "command", sc.Command, "attempts", sc.Attempts+1, "err", err)
+		slog.WarnContext(commandCtx, "urdr: a scheduled command failed and is tried again", "command", sc.Timer.Command, "attempts", sc.Attempts+1, "err", err)
 		return false
 	}
 }

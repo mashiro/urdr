@@ -357,3 +357,16 @@ func mustOpen(t *testing.T, pool *pgxpool.Pool) urdr.Cell {
 	}
 	return c
 }
+
+func TestErasedProof(t *testing.T) {
+	pool := postgrestest.Pool(t)
+	c, err := postgres.NewCell(t.Context(), pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	celltest.CheckErasedProof(t, c, func(_, _ string) {
+		if _, err := pool.Exec(t.Context(), "DELETE FROM urdr_commands"); err != nil {
+			t.Fatal(err)
+		}
+	})
+}

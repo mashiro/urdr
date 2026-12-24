@@ -47,6 +47,9 @@ const (
 	ClusterServiceCommitDecisionProcedure = "/urdr.v1.ClusterService/CommitDecision"
 	// ClusterServiceRenewGrantProcedure is the procedure name of the ClusterService's RenewGrant RPC.
 	ClusterServiceRenewGrantProcedure = "/urdr.v1.ClusterService/RenewGrant"
+	// ClusterServiceReleaseGrantProcedure is the procedure name of the ClusterService's ReleaseGrant
+	// RPC.
+	ClusterServiceReleaseGrantProcedure = "/urdr.v1.ClusterService/ReleaseGrant"
 	// ClusterServiceAckProcedure is the procedure name of the ClusterService's Ack RPC.
 	ClusterServiceAckProcedure = "/urdr.v1.ClusterService/Ack"
 	// ClusterServicePassedProcedure is the procedure name of the ClusterService's Passed RPC.
@@ -104,6 +107,9 @@ const (
 	// CellStateServiceRecordEffectProcedure is the procedure name of the CellStateService's
 	// RecordEffect RPC.
 	CellStateServiceRecordEffectProcedure = "/urdr.v1.CellStateService/RecordEffect"
+	// CellStateServiceChangeTimerProcedure is the procedure name of the CellStateService's ChangeTimer
+	// RPC.
+	CellStateServiceChangeTimerProcedure = "/urdr.v1.CellStateService/ChangeTimer"
 	// CellAtomicServiceDeleteStreamProcedure is the procedure name of the CellAtomicService's
 	// DeleteStream RPC.
 	CellAtomicServiceDeleteStreamProcedure = "/urdr.v1.CellAtomicService/DeleteStream"
@@ -164,6 +170,13 @@ var (
 			Procedure:  ClusterServiceRenewGrantProcedure,
 		}
 	})
+	clusterServiceReleaseGrantSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_urdr_v1_cluster_proto.Services().ByName("ClusterService").Methods().ByName("ReleaseGrant"),
+			Procedure:  ClusterServiceReleaseGrantProcedure,
+		}
+	})
 	clusterServiceAckSpec = sync.OnceValue(func() connect.Spec {
 		return connect.Spec{
 			StreamType: connect.StreamTypeUnary,
@@ -211,6 +224,8 @@ type ClusterServiceClient interface {
 	LookupDecision(context.Context, *v1.LookupDecisionRequest) (*v1.LookupDecisionResponse, error)
 	CommitDecision(context.Context, *v1.CommitDecisionRequest) (*v1.CommitDecisionResponse, error)
 	RenewGrant(context.Context, *v1.RenewGrantRequest) (*v1.RenewGrantResponse, error)
+	// Return a grant without advancing or counting a failed event.
+	ReleaseGrant(context.Context, *v1.ReleaseGrantRequest) (*v1.ReleaseGrantResponse, error)
 	Ack(context.Context, *v1.AckRequest) (*v1.AckResponse, error)
 	// Passed tells how far a subscriber is with everything one command wrote.
 	// It refuses a token that this database did not issue, that names a deleted
@@ -239,6 +254,8 @@ type ClusterServiceHandler interface {
 	LookupDecision(context.Context, *v1.LookupDecisionRequest) (*v1.LookupDecisionResponse, error)
 	CommitDecision(context.Context, *v1.CommitDecisionRequest) (*v1.CommitDecisionResponse, error)
 	RenewGrant(context.Context, *v1.RenewGrantRequest) (*v1.RenewGrantResponse, error)
+	// Return a grant without advancing or counting a failed event.
+	ReleaseGrant(context.Context, *v1.ReleaseGrantRequest) (*v1.ReleaseGrantResponse, error)
 	Ack(context.Context, *v1.AckRequest) (*v1.AckResponse, error)
 	// Passed tells how far a subscriber is with everything one command wrote.
 	// It refuses a token that this database did not issue, that names a deleted
@@ -262,6 +279,7 @@ func RegisterClusterServiceHandler(server *connect.Server, svc ClusterServiceHan
 		connect.Method{Spec: clusterServiceLookupDecisionSpec(), Handler: adapter.lookupDecision},
 		connect.Method{Spec: clusterServiceCommitDecisionSpec(), Handler: adapter.commitDecision},
 		connect.Method{Spec: clusterServiceRenewGrantSpec(), Handler: adapter.renewGrant},
+		connect.Method{Spec: clusterServiceReleaseGrantSpec(), Handler: adapter.releaseGrant},
 		connect.Method{Spec: clusterServiceAckSpec(), Handler: adapter.ack},
 		connect.Method{Spec: clusterServicePassedSpec(), Handler: adapter.passed},
 		connect.Method{Spec: clusterServicePassedEventSpec(), Handler: adapter.passedEvent},
@@ -295,6 +313,10 @@ func (UnimplementedClusterServiceHandler) CommitDecision(context.Context, *v1.Co
 
 func (UnimplementedClusterServiceHandler) RenewGrant(context.Context, *v1.RenewGrantRequest) (*v1.RenewGrantResponse, error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.ClusterService.RenewGrant is not implemented")
+}
+
+func (UnimplementedClusterServiceHandler) ReleaseGrant(context.Context, *v1.ReleaseGrantRequest) (*v1.ReleaseGrantResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.ClusterService.ReleaseGrant is not implemented")
 }
 
 func (UnimplementedClusterServiceHandler) Ack(context.Context, *v1.AckRequest) (*v1.AckResponse, error) {
@@ -364,6 +386,14 @@ func (c *clusterServiceClient) CommitDecision(ctx context.Context, req *v1.Commi
 func (c *clusterServiceClient) RenewGrant(ctx context.Context, req *v1.RenewGrantRequest) (*v1.RenewGrantResponse, error) {
 	var res v1.RenewGrantResponse
 	if err := c.client.CallUnary(ctx, clusterServiceRenewGrantSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *clusterServiceClient) ReleaseGrant(ctx context.Context, req *v1.ReleaseGrantRequest) (*v1.ReleaseGrantResponse, error) {
+	var res v1.ReleaseGrantResponse
+	if err := c.client.CallUnary(ctx, clusterServiceReleaseGrantSpec(), req, &res); err != nil {
 		return nil, err
 	}
 	return &res, nil
@@ -477,6 +507,18 @@ func (h clusterServiceHandler) renewGrant(ctx context.Context, _ connect.Spec, s
 		return err
 	}
 	res, err := h.svc.RenewGrant(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h clusterServiceHandler) releaseGrant(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.ReleaseGrantRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.ReleaseGrant(ctx, &req)
 	if err != nil {
 		return err
 	}
@@ -1045,6 +1087,13 @@ var (
 			Procedure:  CellStateServiceRecordEffectProcedure,
 		}
 	})
+	cellStateServiceChangeTimerSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_urdr_v1_cluster_proto.Services().ByName("CellStateService").Methods().ByName("ChangeTimer"),
+			Procedure:  CellStateServiceChangeTimerProcedure,
+		}
+	})
 )
 
 // CellStateServiceClient is a client for the urdr.v1.CellStateService service.
@@ -1052,13 +1101,16 @@ type CellStateServiceClient interface {
 	GetState(context.Context, *v1.GetStateRequest) (*v1.GetStateResponse, error)
 	ScanState(context.Context, *v1.ScanStateRequest) (*v1.ScanStateResponse, error)
 	ApplyState(context.Context, *v1.ApplyStateRequest) (*v1.ApplyStateResponse, error)
-	// ApplyDelivery changes state because of a delivered event. One transaction
-	// checks the grant of the event and applies the changes, also those on
-	// another shard. FailedPrecondition once the grant is not valid any more, and
-	// Aborted when an entry has another version, as for ApplyState.
+	// ApplyDelivery changes the steps of an event that a Reactor handles, in the
+	// transaction that checks its grant. FailedPrecondition once the grant is not
+	// valid any more, and Aborted when an entry has another version, as for
+	// ApplyState. RecordEffect records the steps of an Action.
 	ApplyDelivery(context.Context, *v1.ApplyDeliveryRequest) (*v1.ApplyDeliveryResponse, error)
 	// Order a tracked send and its outcome against revocation of the grant.
 	RecordEffect(context.Context, *v1.RecordEffectRequest) (*v1.RecordEffectResponse, error)
+	// Change one timer, its due index and the record of the change together.
+	// ApplyState refuses these entries.
+	ChangeTimer(context.Context, *v1.ChangeTimerRequest) (*v1.ChangeTimerResponse, error)
 }
 
 // NewCellStateServiceClient constructs a client for the urdr.v1.CellStateService service. Multiple
@@ -1072,13 +1124,16 @@ type CellStateServiceHandler interface {
 	GetState(context.Context, *v1.GetStateRequest) (*v1.GetStateResponse, error)
 	ScanState(context.Context, *v1.ScanStateRequest) (*v1.ScanStateResponse, error)
 	ApplyState(context.Context, *v1.ApplyStateRequest) (*v1.ApplyStateResponse, error)
-	// ApplyDelivery changes state because of a delivered event. One transaction
-	// checks the grant of the event and applies the changes, also those on
-	// another shard. FailedPrecondition once the grant is not valid any more, and
-	// Aborted when an entry has another version, as for ApplyState.
+	// ApplyDelivery changes the steps of an event that a Reactor handles, in the
+	// transaction that checks its grant. FailedPrecondition once the grant is not
+	// valid any more, and Aborted when an entry has another version, as for
+	// ApplyState. RecordEffect records the steps of an Action.
 	ApplyDelivery(context.Context, *v1.ApplyDeliveryRequest) (*v1.ApplyDeliveryResponse, error)
 	// Order a tracked send and its outcome against revocation of the grant.
 	RecordEffect(context.Context, *v1.RecordEffectRequest) (*v1.RecordEffectResponse, error)
+	// Change one timer, its due index and the record of the change together.
+	// ApplyState refuses these entries.
+	ChangeTimer(context.Context, *v1.ChangeTimerRequest) (*v1.ChangeTimerResponse, error)
 }
 
 // RegisterCellStateServiceHandler registers svc as the urdr.v1.CellStateService implementation on
@@ -1091,6 +1146,7 @@ func RegisterCellStateServiceHandler(server *connect.Server, svc CellStateServic
 		connect.Method{Spec: cellStateServiceApplyStateSpec(), Handler: adapter.applyState},
 		connect.Method{Spec: cellStateServiceApplyDeliverySpec(), Handler: adapter.applyDelivery},
 		connect.Method{Spec: cellStateServiceRecordEffectSpec(), Handler: adapter.recordEffect},
+		connect.Method{Spec: cellStateServiceChangeTimerSpec(), Handler: adapter.changeTimer},
 	)
 }
 
@@ -1115,6 +1171,10 @@ func (UnimplementedCellStateServiceHandler) ApplyDelivery(context.Context, *v1.A
 
 func (UnimplementedCellStateServiceHandler) RecordEffect(context.Context, *v1.RecordEffectRequest) (*v1.RecordEffectResponse, error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.CellStateService.RecordEffect is not implemented")
+}
+
+func (UnimplementedCellStateServiceHandler) ChangeTimer(context.Context, *v1.ChangeTimerRequest) (*v1.ChangeTimerResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.CellStateService.ChangeTimer is not implemented")
 }
 
 type cellStateServiceClient struct {
@@ -1156,6 +1216,14 @@ func (c *cellStateServiceClient) ApplyDelivery(ctx context.Context, req *v1.Appl
 func (c *cellStateServiceClient) RecordEffect(ctx context.Context, req *v1.RecordEffectRequest) (*v1.RecordEffectResponse, error) {
 	var res v1.RecordEffectResponse
 	if err := c.client.CallUnary(ctx, cellStateServiceRecordEffectSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *cellStateServiceClient) ChangeTimer(ctx context.Context, req *v1.ChangeTimerRequest) (*v1.ChangeTimerResponse, error) {
+	var res v1.ChangeTimerResponse
+	if err := c.client.CallUnary(ctx, cellStateServiceChangeTimerSpec(), req, &res); err != nil {
 		return nil, err
 	}
 	return &res, nil
@@ -1217,6 +1285,18 @@ func (h cellStateServiceHandler) recordEffect(ctx context.Context, _ connect.Spe
 		return err
 	}
 	res, err := h.svc.RecordEffect(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h cellStateServiceHandler) changeTimer(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.ChangeTimerRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.ChangeTimer(ctx, &req)
 	if err != nil {
 		return err
 	}

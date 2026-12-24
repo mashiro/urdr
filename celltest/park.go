@@ -762,3 +762,33 @@ func checkBlockedStays(t *testing.T, c urdr.Cell) {
 		t.Fatal("the failure outlives its event", left)
 	}
 }
+
+// checkRelease returns both kinds of grant without treating an outage as
+// bad input. The old holder cannot acknowledge or release the next grant.
+func checkRelease(t *testing.T, c urdr.Cell) {
+	p := newParker(t, c, "release", 1)
+	a := p.streams[0]
+	p.add(a, 2)
+	release := func(d *v.PullDeliveryResponse) error {
+		_, err := c.ReleaseGrant(t.Context(), v.ReleaseGrantRequest_builder{Subscriber: p.sub, GrantId: d.GetGrant().GetGrantId()}.Build())
+		return err
+	}
+	for _, parked := range []bool{false, true} {
+		d := p.granted(1, "a1 a2")
+		if err := release(d); err != nil {
+			t.Fatal(err)
+		}
+		next := p.granted(1, "a1 a2")
+		if !proto.Equal(d.GetFailure(), next.GetFailure()) {
+			t.Fatal("release changed the failure")
+		}
+		if connect.CodeOf(release(d)) != connect.CodeAborted || connect.CodeOf(p.ack(d, v.AckRequest_builder{})) != connect.CodeAborted {
+			t.Fatal("accepted a released grant")
+		}
+		if !parked {
+			p.acked(next, v.AckRequest_builder{Park: []*v.ParkedEvent{p.fails(a, 1)}})
+		} else {
+			p.acked(next, v.AckRequest_builder{})
+		}
+	}
+}

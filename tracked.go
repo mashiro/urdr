@@ -16,6 +16,7 @@ import (
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/cellatomic"
 	"github.com/mashiro/urdr/internal/cellstate"
+	"github.com/mashiro/urdr/recovery"
 	"github.com/mashiro/urdr/store"
 )
 
@@ -131,6 +132,7 @@ type ViewEvidence struct {
 type TrackedView[Tx any] struct {
 	group
 	db          ViewStore[Tx]
+	skips       recovery.SkipLedger
 	name        string
 	generation  string
 	projections map[string]projection[Tx]
@@ -258,7 +260,7 @@ func ProjectBatch[Tx any, S State[S, E], E proto.Message](
 		cases = append(cases, c)
 	}
 	slices.Sort(cases)
-	r.addGroupHandler(stream.typ, cases, "")
+	r.addGroupHandler(stream.typ, cases, "", "")
 
 	// take decodes the record once and decides by the converted case.
 	take := func(rec store.Record) (e E, taken bool, err error) {

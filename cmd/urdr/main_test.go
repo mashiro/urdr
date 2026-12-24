@@ -153,19 +153,20 @@ func (f *fakeAdmin) ListRequests(ctx context.Context, req *urdrv1.ListRequestsRe
 	at := timestamppb.New(time.Date(2026, 10, 18, 1, 2, 3, 0, time.UTC))
 	return urdrv1.ListRequestsResponse_builder{Requests: []*urdrv1.Request{
 		urdrv1.Request_builder{Id: 2, Kind: urdrv1.RequestKind_REQUEST_KIND_SKIP_FAILED, Name: "mailer", Position: "1:7", Error: "bad amount",
-			Actor: "ops", RequestedAt: at}.Build(),
+			Actor: "ops", OmissionOperation: "omit-1", RequestedAt: at}.Build(),
 		urdrv1.Request_builder{Id: 1, Kind: urdrv1.RequestKind_REQUEST_KIND_HANDLER_VERSION, Name: "ledger",
 			RequestedAt: at}.Build(),
 	}}.Build(), nil
 }
 
 func (f *fakeAdmin) ListScheduledCommands(ctx context.Context, req *urdrv1.ListScheduledCommandsRequest) (*urdrv1.ListScheduledCommandsResponse, error) {
-	f.record(ctx, "ListScheduledCommands "+req.GetCommand()+" "+req.GetReactor()+" "+strconv.FormatUint(uint64(req.GetLimit()), 10))
+	f.record(ctx, "ListScheduledCommands "+req.GetCommand()+" "+req.GetReactor()+" "+req.GetProcessingId()+" "+strconv.FormatUint(uint64(req.GetLimit()), 10))
 	at := timestamppb.New(time.Date(2026, 10, 18, 1, 2, 3, 0, time.UTC))
 	return urdrv1.ListScheduledCommandsResponse_builder{Commands: []*urdrv1.ScheduledCommand{
-		urdrv1.ScheduledCommand_builder{Key: "app/bonus-1", Command: "urdrtest.v1.DepositRequest", DueAt: at, NextAt: at, Actor: "ops"}.Build(),
-		urdrv1.ScheduledCommand_builder{Key: "reaction/mailer/7/1", Reactor: "mailer", TimerId: "remind/42", Command: "urdrtest.v1.DepositRequest", DueAt: at, NextAt: at}.Build(),
-		urdrv1.ScheduledCommand_builder{Key: "app/old", Command: "urdrtest.v1.DepositRequest", DueAt: at, NextAt: at, Held: true, Actor: "ops"}.Build(),
+		urdrv1.ScheduledCommand_builder{Key: "timer/bonus", TimerId: "bonus-1", Command: "urdrtest.v1.DepositRequest", DueAt: at, NextAt: at, Actor: "ops"}.Build(),
+		urdrv1.ScheduledCommand_builder{Key: "timer/remind", Reactor: "mailer", TimerId: "remind/42", Command: "urdrtest.v1.DepositRequest", DueAt: at, NextAt: at}.Build(),
+		urdrv1.ScheduledCommand_builder{Key: "timer/unpaid", ProcessingId: "unpaid", TimerId: "42", Command: "urdrtest.v1.DepositRequest", DueAt: at, NextAt: at, Firing: true, Attempts: 2}.Build(),
+		urdrv1.ScheduledCommand_builder{Key: "timer/old", TimerId: "old", Command: "urdrtest.v1.DepositRequest", DueAt: at, NextAt: at, Held: true, Actor: "ops"}.Build(),
 	}}.Build(), nil
 }
 
@@ -179,8 +180,16 @@ func (f *fakeAdmin) ListStreams(ctx context.Context, req *urdrv1.ListStreamsRequ
 }
 
 func (f *fakeAdmin) CancelScheduledCommand(ctx context.Context, req *urdrv1.CancelScheduledCommandRequest) (*urdrv1.CancelScheduledCommandResponse, error) {
-	f.record(ctx, "CancelScheduledCommand "+req.GetKey())
+	f.record(ctx, "CancelScheduledCommand "+req.GetKey()+" "+strconv.FormatBool(req.GetGiveUp()))
 	return &urdrv1.CancelScheduledCommandResponse{}, nil
+}
+
+func (f *fakeAdmin) RebookScheduledCommand(ctx context.Context, req *urdrv1.RebookScheduledCommandRequest) (*urdrv1.RebookScheduledCommandResponse, error) {
+	f.record(ctx, "RebookScheduledCommand "+req.GetKey()+" "+req.GetEvidence())
+	if req.GetKey() == "timer/decided" {
+		return &urdrv1.RebookScheduledCommandResponse{}, nil
+	}
+	return urdrv1.RebookScheduledCommandResponse_builder{Key: "timer/new"}.Build(), nil
 }
 
 func (f *fakeAdmin) WatchEvents(ctx context.Context, req *urdrv1.WatchEventsRequest, stream urdrv1connect.AdminServiceWatchEventsServerStream) error {
@@ -540,9 +549,9 @@ func TestRequestsListsTheRequests(t *testing.T) {
 		t.Fatalf("exit code %d: %s", code, stderr)
 	}
 	want := []string{
-		"ID KIND NAME POSITION HANDLER_VERSION ACTOR REQUESTED_AT ERROR",
-		"2 skip_failed mailer 1:7 - ops 2026-10-18T01:02:03Z bad amount",
-		"1 handler_version ledger - 0 - 2026-10-18T01:02:03Z -",
+		"ID KIND NAME POSITION HANDLER_VERSION OPERATION ACTOR REQUESTED_AT ERROR",
+		"2 skip_failed mailer 1:7 - omit-1 ops 2026-10-18T01:02:03Z bad amount",
+		"1 handler_version ledger - 0 - - 2026-10-18T01:02:03Z -",
 	}
 	if got := lines(stdout); strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Errorf("stdout =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
@@ -586,19 +595,39 @@ func TestScheduledListsAndUnscheduleCancels(t *testing.T) {
 		t.Fatalf("exit code %d: %s", code, stderr)
 	}
 	want := []string{
-		"KEY REACTOR TIMER_ID COMMAND DUE_AT NEXT_AT ATTEMPTS ACTOR",
-		"app/bonus-1 - - urdrtest.v1.DepositRequest 2026-10-18T01:02:03Z 2026-10-18T01:02:03Z 0 ops",
-		"reaction/mailer/7/1 mailer remind/42 urdrtest.v1.DepositRequest 2026-10-18T01:02:03Z 2026-10-18T01:02:03Z 0 -",
-		"app/old - - urdrtest.v1.DepositRequest 2026-10-18T01:02:03Z held 0 ops",
+		"KEY OWNER TIMER_ID COMMAND DUE_AT NEXT_AT STATE ATTEMPTS ACTOR",
+		"timer/bonus - bonus-1 urdrtest.v1.DepositRequest 2026-10-18T01:02:03Z 2026-10-18T01:02:03Z waiting 0 ops",
+		"timer/remind mailer remind/42 urdrtest.v1.DepositRequest 2026-10-18T01:02:03Z 2026-10-18T01:02:03Z waiting 0 -",
+		"timer/unpaid unpaid 42 urdrtest.v1.DepositRequest 2026-10-18T01:02:03Z 2026-10-18T01:02:03Z firing 2 -",
+		"timer/old - old urdrtest.v1.DepositRequest 2026-10-18T01:02:03Z 2026-10-18T01:02:03Z waiting,held 0 ops",
 	}
 	if got := lines(stdout); strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Errorf("stdout =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
-	if code, _, stderr := urdr(t, "--addr", addr, "unschedule", "app/bonus-1"); code != 0 {
-		t.Fatalf("unschedule: exit code %d: %s", code, stderr)
+	for args, out := range map[string]string{
+		"scheduled --processing-id unpaid":         "KEY",
+		"unschedule timer/bonus":                   "",
+		"unschedule timer/unpaid --give-up":        "",
+		"rebook timer/old --evidence ticket-7":     "timer/new",
+		"rebook timer/decided --evidence ticket-8": "closed",
+	} {
+		code, stdout, stderr := urdr(t, append([]string{"--addr", addr}, strings.Fields(args)...)...)
+		if code != 0 || !strings.HasPrefix(stdout, out) {
+			t.Errorf("%s: exit code %d, %q, %s", args, code, stdout, stderr)
+		}
 	}
-	if want := []string{"ListScheduledCommands urdrtest.v1.DepositRequest mailer 5", "CancelScheduledCommand app/bonus-1"}; !slices.Equal(f.calls, want) {
-		t.Errorf("calls = %q, want %q", f.calls, want)
+	if code, _, _ := urdr(t, "--addr", addr, "rebook", "timer/old"); code == 0 {
+		t.Error("rebooked without evidence")
+	}
+	wantCalls := []string{
+		"ListScheduledCommands urdrtest.v1.DepositRequest mailer  5", "ListScheduledCommands   unpaid 100",
+		"CancelScheduledCommand timer/bonus false", "CancelScheduledCommand timer/unpaid true",
+		"RebookScheduledCommand timer/old ticket-7", "RebookScheduledCommand timer/decided ticket-8",
+	}
+	slices.Sort(wantCalls)
+	slices.Sort(f.calls)
+	if !slices.Equal(f.calls, wantCalls) {
+		t.Errorf("calls = %q, want %q", f.calls, wantCalls)
 	}
 }
 
@@ -652,5 +681,20 @@ func TestStatePrintsTheStateAtAVersion(t *testing.T) {
 	}
 	if want := []string{"GetStreamState account 42 2", "GetStreamState account 42 0"}; !slices.Equal(f.calls, want) {
 		t.Errorf("calls = %q, want %q", f.calls, want)
+	}
+}
+
+func (f *fakeAdmin) ListPendingSends(ctx context.Context, r *urdrv1.ListPendingSendsRequest) (*urdrv1.ListPendingSendsResponse, error) {
+	return urdrv1.ListPendingSendsResponse_builder{Sends: []*urdrv1.PendingSend{
+		urdrv1.PendingSend_builder{Key: "fixed", Subscriber: "payment", ProcessingId: "transfer", Name: "fee", Position: "pos", Destination: "bank", Attempt: 2}.Build(),
+	}}.Build(), nil
+}
+
+func TestPendingSendsList(t *testing.T) {
+	t.Parallel()
+	addr := serve(t, &fakeAdmin{})
+	code, out, stderr := urdr(t, "--addr", addr, "pending-sends")
+	if code != 0 || !strings.Contains(strings.Join(strings.Fields(out), " "), "fixed payment transfer fee pos bank 2") {
+		t.Fatalf("exit %d: %s %s", code, out, stderr)
 	}
 }
