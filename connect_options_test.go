@@ -2,6 +2,7 @@ package urdr_test
 
 import (
 	"context"
+	"net/http"
 	"net/http/httptest"
 	"sync"
 	"sync/atomic"
@@ -70,10 +71,9 @@ func TestConnectConfiguration(t *testing.T) {
 
 type remoteSetupProbe struct {
 	urdr.Cell
-	migrations   atomic.Int32
-	descriptions atomic.Int32
-	changed      atomic.Bool
-	down         atomic.Bool
+	migrations atomic.Int32
+	changed    atomic.Bool
+	down       atomic.Bool
 }
 
 func (c *remoteSetupProbe) Migrate(context.Context) error {
@@ -89,7 +89,6 @@ func (c *remoteSetupProbe) Check(context.Context) error {
 }
 
 func (c *remoteSetupProbe) PositionInfo() *v.PositionInfo {
-	c.descriptions.Add(1)
 	p := c.Cell.PositionInfo()
 	if c.changed.Load() {
 		p.SetSource("replacement")
@@ -103,7 +102,12 @@ func (c *remoteSetupProbe) SubscriberProgress(_ context.Context, names []string)
 
 func TestHTTPCellSetupAndProgress(t *testing.T) {
 	c := &remoteSetupProbe{Cell: urdrtest.NewCluster()}
-	srv := httptest.NewServer(cluster.Handler(c))
+	handler := cluster.Handler(c)
+	var requests atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		handler.ServeHTTP(w, r)
+	}))
 	defer srv.Close()
 	ctx := t.Context()
 	remote, err := urdr.Connect(ctx, srv.URL, nil)
@@ -111,8 +115,8 @@ func TestHTTPCellSetupAndProgress(t *testing.T) {
 		t.Fatal(err)
 	}
 	app := urdr.New(remote)
-	if c.descriptions.Load() != 1 {
-		t.Fatal("expected one initial configuration request")
+	if got := requests.Load(); got != 1 {
+		t.Fatalf("expected one initial configuration request, got %d", got)
 	}
 	if err := app.Migrate(ctx); err != nil {
 		t.Fatal(err)
