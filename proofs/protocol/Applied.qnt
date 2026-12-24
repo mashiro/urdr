@@ -179,7 +179,7 @@ module Applied {
     val evidence = if (fault == "order") seen else result
     val wanted = if (fault == "first") Set(1) else if (fault == "last") Set(3) else targets
     val missing = wanted.exists(e => evidence.get(e) == "none")
-    val hidden = query and (
+    val hidden = (query or fault == "direct") and (
       (public == "other" and fault != "public") or (public == "none" and fault != "unpublished"))
     val told =
       if (asked == "failed" or asked == "foreign") "failed"
@@ -193,6 +193,8 @@ module Applied {
       answer' = told,
       honest' = and {
         told == "failed" implies asked == "failed",
+        // Applied answers for any generation.
+        told == "private" implies (query and public != "this"),
         told == "applied" implies ((not(query) or public == "this") and targets.forall(e => rows.get(e) == 1)),
         told == "lost" implies place != bound,
         told == "omitted" implies targets.exists(e => result.get(e) == "omitted"),
