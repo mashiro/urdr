@@ -7,6 +7,8 @@ import (
 	"github.com/apple/foundationdb/bindings/go/src/fdb"
 	"github.com/apple/foundationdb/bindings/go/src/fdb/tuple"
 
+	"github.com/mashiro/urdr"
+	"github.com/mashiro/urdr/celltest"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/commandtoken"
 	"github.com/mashiro/urdr/internal/testutil/fdbtest"
@@ -58,6 +60,38 @@ func TestPacketTokens(t *testing.T) {
 
 // A new epoch stands for a restored domain. A process that was open before
 // must stop, and a wait for an older command has no answer there.
+// restore gives the domain another epoch, as a restore of a backup does.
+func (g *gateway) restore(t *testing.T) {
+	t.Helper()
+	if _, err := g.db.Transact(func(tx fdb.Transaction) (any, error) {
+		fields, err := tuple.Unpack(tx.Get(identityKey(g.domain)).MustGet())
+		if err != nil {
+			return nil, err
+		}
+		fields[0] = "restored"
+		tx.Set(identityKey(g.domain), fields.Pack())
+		return nil, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestEmissionOfFormerEpoch(t *testing.T) {
+	fdbtest.RequireClusters(t)
+	open := func() *gateway {
+		g, err := openGateway("/tmp/4500.cluster", "epoch-emission", "epoch-emission", 2)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return g
+	}
+	g := open()
+	celltest.CheckFormerEpoch(t, g.client(), func() urdr.Cell {
+		g.restore(t)
+		return open().client()
+	})
+}
+
 func TestEpoch(t *testing.T) {
 	fdbtest.RequireClusters(t)
 	ctx := t.Context()
@@ -74,17 +108,7 @@ func TestEpoch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := g.db.Transact(func(tx fdb.Transaction) (any, error) {
-		fields, err := tuple.Unpack(tx.Get(identityKey(g.domain)).MustGet())
-		if err != nil {
-			return nil, err
-		}
-		fields[0] = "restored"
-		tx.Set(identityKey(g.domain), fields.Pack())
-		return nil, nil
-	}); err != nil {
-		t.Fatal(err)
-	}
+	g.restore(t)
 	if g.Check(ctx) == nil || g.Migrate(ctx) == nil {
 		t.Fatal("a process kept the old epoch")
 	}

@@ -271,6 +271,16 @@ func TestPostgresCellEpoch(t *testing.T) {
 	}
 }
 
+func TestPostgresCellFormerEpoch(t *testing.T) {
+	pool := legacyDatabase(t)
+	celltest.CheckFormerEpoch(t, openPostgres(t, pool), func() urdr.Cell {
+		if _, err := pool.Exec(t.Context(), "UPDATE urdr_meta SET value='restored' WHERE key='epoch'"); err != nil {
+			t.Fatal(err)
+		}
+		return openPostgres(t, pool)
+	})
+}
+
 // A lost record of the active contract must not start the versions again: the
 // control rows would name a definition that writers have seen with other rules.
 func TestPostgresCellLosesTheContract(t *testing.T) {

@@ -58,10 +58,15 @@ func (g *gateway) running(raw []byte) (control, error) {
 	if c.halted {
 		return c, errAuditHalted
 	}
+	return c, g.inEpoch(c)
+}
+
+// inEpoch refuses a process that opened the domain before a restore.
+func (g *gateway) inEpoch(c control) error {
 	if c.epoch != g.tokens.Epoch() {
-		return c, connect.NewError(connect.CodeUnavailable, "the domain has another epoch than when it was opened")
+		return connect.NewError(connect.CodeUnavailable, "the domain has another epoch than when it was opened")
 	}
-	return c, nil
+	return nil
 }
 
 // checkRunning is running for a transaction that has other reads to wait for.
@@ -103,8 +108,16 @@ type emissionStore struct{ g *gateway }
 
 func (e emissionStore) Identity() (source, epoch string) { return e.g.source, e.g.tokens.Epoch() }
 
+// Read also serves a halted domain, unlike a write.
 func (e emissionStore) Read(ctx context.Context, fn func(emission.Get) error) error {
 	_, err := run(ctx, e.g.db.ReadTransact, func(tx fdb.ReadTransaction) (*struct{}, error) {
+		c, err := readControl(tx.Get(e.g.controlKey(0)).MustGet())
+		if err != nil {
+			return nil, err
+		}
+		if err := e.g.inEpoch(c); err != nil {
+			return nil, err
+		}
 		return new(struct{}), fn(e.g.emissionRecord(tx))
 	})
 	return err

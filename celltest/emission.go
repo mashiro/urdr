@@ -702,3 +702,52 @@ func checkEmissionClaimDeleted(t *testing.T, e *emissionCell) {
 	}
 	e.must(e.claim(skus("lower"), "c", 0, "tea", "milk"))
 }
+
+// CheckFormerEpoch makes every call about the emission contract in a process
+// that opened the Cell before a restore. The restore function gives the Cell a
+// new epoch and opens it once more. An answer to the former process would
+// describe a contract that its commands must not rely on.
+func CheckFormerEpoch(t *testing.T, former urdr.Cell, restore func() urdr.Cell) {
+	t.Helper()
+	old := &emissionCell{Cell: former, t: t}
+	old.read()
+	old.extend(declare(skus("")))
+	old.must(old.claim(skus(""), "a", 0, "Tea"))
+	ended := old.mustBegin("ended", declare(skus("upper")))
+	old.must(old.abort(ended))
+	op := old.mustBegin("lower", declare(skus("lower")))
+	state := old.state
+
+	e := &emissionCell{Cell: restore(), t: t}
+	rebuild := func(e *emissionCell) error {
+		_, err := e.rebuild(op, "", "", true, map[string][]string{"a": {"tea"}})
+		return err
+	}
+	extend := func(declared *v.EmissionContract) error {
+		_, err := old.ExtendEmission(t.Context(), v.ExtendEmissionRequest_builder{SourceEpoch: old.epoch, Declared: declared}.Build())
+		return err
+	}
+	for what, call := range map[string]func() error{
+		"reading the contract":          func() error { _, err := old.ReadEmission(t.Context(), &v.ReadEmissionRequest{}); return err },
+		"declaring the same again":      func() error { return extend(declare(skus(""))) },
+		"declaring another stream type": func() error { return extend(declare(offers(""))) },
+		"beginning the open change":     func() error { _, err := old.begin("lower", declare(skus("lower"))); return err },
+		"beginning the ended change":    func() error { _, err := old.begin("ended", declare(skus("upper"))); return err },
+		"beginning another change":      func() error { _, err := old.begin("next", declare(skus("next"))); return err },
+		"rebuilding claims":             func() error { return rebuild(old) },
+		"activating":                    func() error { return old.activate(op) },
+		"aborting":                      func() error { return old.abort(op) },
+		"aborting once more":            func() error { return old.abort(ended) },
+	} {
+		old.want(what+" in the former process", call(), code(connect.CodeUnavailable))
+	}
+
+	e.read()
+	if e.epoch == old.epoch || !proto.Equal(e.state, state) {
+		t.Fatalf("the contract is %v in the epoch %s, want %v in a new one", e.state, e.epoch, state)
+	}
+	e.must(rebuild(e))
+	e.must(e.activate(op))
+	e.read()
+	e.wantOwner("tea", "a")
+}

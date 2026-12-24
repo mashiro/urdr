@@ -46,7 +46,8 @@ run_suite() {
             TestClearedLaneKeepsStepsOfItsNewRange TestRunningReactorWaitsAfterItsLanesAreCleared
             TestRunningViewGoesOnBesideAClearedLane
             TestPullGoesOnAfterADamagedLane TestRecentEvents TestDeleteResumesStepSweep
-            TestHaltConflictsWithEveryChange TestHintedPacketSeesTheCell TestAuditRenewalConflictsWithNothing TestLargeContract TestLostContract TestWrittenConflictsWithTheFirstEvent TestHaltedLaneOfRequiredProcessing
+            TestHaltConflictsWithEveryChange TestHintedPacketSeesTheCell TestAuditRenewalConflictsWithNothing TestLargeContract TestLostContract
+            TestWrittenConflictsWithTheFirstEvent TestHaltedLaneOfRequiredProcessing TestEmissionOfFormerEpoch
             FuzzFoundationDBCell)
     fi
     echo "Testing $1"

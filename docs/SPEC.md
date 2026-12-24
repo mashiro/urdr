@@ -273,7 +273,9 @@ stored cases that can turn into a required one. When the upcaster does not
 say which cases it changes, that is the whole stream type. Repeating a step
 returns the state of the operation. A step of another epoch, operation or
 number changes nothing, and the ID of an ended operation never starts
-another one. The Cell runs one operation at a time.
+another one. A process that opened the storage under a former epoch cannot
+read the contract or take any step, whatever epoch it names. The Cell runs one
+operation at a time.
 
 A new version of an upcaster changes which state, claims and work follow from
 the stored events. Processes of the former release cannot store events of the

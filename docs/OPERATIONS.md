@@ -605,9 +605,9 @@ If you restore to a point in time before recent commits:
    UPDATE urdr_meta SET value = gen_random_uuid()::text WHERE key = 'epoch';
    ```
    The next process that opens the database moves the control records of the
-   emission contract to the new epoch. The Cell then refuses decisions from
-   a process that still runs with the former one, and command tokens issued
-   before.
+   emission contract to the new epoch. The Cell then refuses decisions and
+   every step of a contract change from a process that opened the database
+   under the former one, and command tokens issued before.
 2. **Restart all application processes** and Cell servers to clear cached
    source IDs and state. An App that reaches the database through an HTTP
    Cell server notices the new epoch with its next write or pull and drops

@@ -63,22 +63,49 @@ func (e *emissionStore) get(ctx context.Context, tx pgx.Tx, lock string) emissio
 	}
 }
 
+// Read checks the epoch in the snapshot of the records.
 func (e *emissionStore) Read(ctx context.Context, fn func(emission.Get) error) error {
-	return emissionError(retryTx(ctx, func() error {
-		return pgx.BeginTxFunc(ctx, e.c.db.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
-			return fn(e.get(ctx, tx, ""))
-		})
-	}))
+	return e.inTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		if err := e.checkEpoch(ctx, tx); err != nil {
+			return err
+		}
+		return fn(e.get(ctx, tx, ""))
+	})
 }
 
 // Update relies on row locks and not on the isolation level: what it reads
 // after waiting for the writers has to include what they wrote.
 func (e *emissionStore) Update(ctx context.Context, fn func(emission.Tx) error) error {
-	return emissionError(retryTx(ctx, func() error {
-		return pgx.BeginTxFunc(ctx, e.c.db.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
-			return fn(&emissionTx{emissionStore: e, ctx: ctx, tx: tx})
-		})
-	}))
+	return e.update(ctx, func(tx pgx.Tx) error { return fn(&emissionTx{emissionStore: e, ctx: ctx, tx: tx}) })
+}
+
+// update checks the epoch twice. The first check keeps fn from answering out of
+// another epoch. If the last one passes, all that fn has read is from before a
+// process adopted a new epoch, and so is this transaction.
+func (e *emissionStore) update(ctx context.Context, fn func(pgx.Tx) error) error {
+	return e.inTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
+		if err := e.checkEpoch(ctx, tx); err != nil {
+			return err
+		}
+		if err := fn(tx); err != nil {
+			return err
+		}
+		return e.checkEpoch(ctx, tx)
+	})
+}
+
+func (e *emissionStore) inTx(ctx context.Context, opts pgx.TxOptions, fn func(pgx.Tx) error) error {
+	return emissionError(retryTx(ctx, func() error { return pgx.BeginTxFunc(ctx, e.c.db.pool, opts, fn) }))
+}
+
+// checkEpoch refuses a process that opened the database before a restore.
+func (e *emissionStore) checkEpoch(ctx context.Context, tx pgx.Tx) error {
+	var former bool
+	err := tx.QueryRow(ctx, "SELECT EXISTS(SELECT FROM urdr_emission WHERE epoch<>$1)", e.c.tokens.Epoch()).Scan(&former)
+	if err == nil && former {
+		return connect.NewError(connect.CodeUnavailable, "the database has another epoch than when it was opened")
+	}
+	return err
 }
 
 // emissionError keeps the answers of the service.
@@ -89,14 +116,15 @@ func emissionError(err error) error {
 	return storageError(err)
 }
 
-func (e *emissionStore) DropClaims(ctx context.Context, namespace string) (bool, error) {
+func (e *emissionStore) DropClaims(ctx context.Context, namespace string) (more bool, err error) {
 	const page = 1024
-	tag, err := e.c.db.pool.Exec(ctx, `DELETE FROM urdr_unique WHERE ctid IN (
+	err = e.update(ctx, func(tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, `DELETE FROM urdr_unique WHERE ctid IN (
  SELECT ctid FROM urdr_unique WHERE namespace=$1 LIMIT $2 FOR UPDATE)`, namespace, page)
-	if err != nil {
-		return false, storageError(err)
-	}
-	return tag.RowsAffected() == page, nil
+		more = tag.RowsAffected() == page
+		return err
+	})
+	return more && err == nil, err
 }
 
 type emissionTx struct {
