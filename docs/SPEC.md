@@ -265,8 +265,11 @@ Every other change is an operation with an ID that the caller chooses:
    claims.
 3. *Activate* requires that the owners of required processing have handled
    the events up to the cut, if the upcaster of their stream type changes or
-   their obligation ends. It then makes the new contract the active one on
-   all shards in one transaction.
+   their obligation ends. An owner that has a parked stream on a shard with
+   events up to the cut is not done, also when the stream is parked for an event
+   after it. An owner with a halted lane has to be repaired first, on whatever
+   shard, because the Cell no longer knows its position there. *Activate* then
+   makes the new contract the active one on all shards in one transaction.
 4. *Abort* opens the events again under the former contract. It is possible
    until activation. It is also the way out when an owner has to store a
    closed event before it is done, which the Cell cannot foresee. The change

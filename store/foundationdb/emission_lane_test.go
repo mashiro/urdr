@@ -2,6 +2,7 @@ package foundationdb
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 
 	"connectrpc.com/connect/v2"
@@ -389,4 +390,21 @@ func TestChangeLooksForParkedStreams(t *testing.T) {
 		}
 		c.must(c.activate())
 	})
+}
+
+// A halted lane has lost its position, so the change cannot tell what the shard
+// has left, also when the shard has no event at all.
+func TestChangeNamesAHaltedLaneWithoutEvents(t *testing.T) {
+	c := openMailCell(t)
+	c.closed(true)
+	empty := c.key((c.shard(store.StreamRef{Type: "cart", ID: "a"})+1)%c.shards, "lane", "mail")
+	c.raw(func(tx fdb.Transaction) { tx.Set(empty, []byte("corrupt")) })
+	c.must(c.other.Audit(t.Context()))
+	err := c.activate()
+	if connect.CodeOf(err) != connect.CodeDataLoss || !strings.Contains(err.Error(), `"mail"`) || !strings.Contains(err.Error(), "without events") {
+		t.Error(err)
+	}
+	c.raw(func(tx fdb.Transaction) { tx.Clear(empty) })
+	c.must(c.start(mailGroup(1)))
+	c.must(c.activate())
 }

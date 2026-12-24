@@ -39,6 +39,8 @@ type Tx interface {
 	// shard, or nil.
 	Group(name string) (*v.GroupContract, error)
 	// Handled tells whether a subscriber is done with everything through ends.
+	// It is not while a shard with an end has a parked stream, whatever the
+	// position of the event.
 	Handled(name string, ends []string) (bool, error)
 	// Claim records the claims of one stream in the namespaces as they are. It
 	// leaves out a stream that is deleted.
@@ -650,6 +652,9 @@ func ready(tx Tx, op *v.EmissionOperation, active, next *v.EmissionContract) err
 	}
 	for _, name := range op.GetDraining() {
 		g, err := tx.Group(name)
+		if connect.CodeOf(err) == connect.CodeDataLoss {
+			return connect.Errorf(connect.CodeDataLoss, "the position of %q is damaged on a shard: repair it, also on a shard without events, or abort the change: %v", name, err)
+		}
 		if err != nil {
 			return err
 		}

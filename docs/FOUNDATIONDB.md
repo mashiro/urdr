@@ -173,12 +173,16 @@ read with conflict tracking as before, so another contract, an audit halt of
 the Cell, a restored epoch and another process that ends the operation also
 make it run again.
 
-A parked stream holds the change back. The lane counts at least the streams
-that are parked, so a lane that counts none needs no other read. For a lane
-that counts some, the change reads one of their entries, and goes on if there
-is none. It does not wait for the count, because only the next event may
-correct it. Only parking a stream adds an entry, and that writes
-`"lane-back"`.
+A parked stream holds the change back if its shard has events from before the
+change. An entry says nothing about the cut, so this includes a stream that was
+parked for a later event. The change reads the lanes of all shards, also those
+without events, and returns `DataLoss` if one is halted.
+
+The lane counts at least the streams that are parked, so a lane that counts
+none needs no other read. For a lane that counts some, the change reads one of
+their entries, and goes on if there is none. It does not wait for the count,
+because only the next event may correct it. Only parking a stream adds an
+entry, and that writes `"lane-back"`.
 
 The key costs no read and no round trip, and stores nothing. Grants, renewals
 and acknowledgements do not touch it. Commands do not either. Clearing a lane

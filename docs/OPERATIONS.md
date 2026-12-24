@@ -316,8 +316,11 @@ plan it for a time when commands of these types may fail for a while.
    an obligation ends, `Complete` waits until each View and Action with
    required processing there has handled the events before the change. A
    paused one, a failing event or a parked stream holds it back, so repair
-   that or abort. `Complete` logs a warning with the failure it finds, at
-   once and every 30 seconds.
+   that or abort. This includes a stream that was parked for an event after
+   the change began, if its shard has events from before: the Cell only sees
+   that the stream is parked. `urdr parked <name>` lists them. The change goes
+   on when a retry has handled their events. `Complete` logs a warning with the
+   failure it finds, at once and every 30 seconds.
 4. When `Complete` returns, move the traffic to the new release and stop the
    old one. Commands of the old release fail with `Unavailable` and its
    reactors take no more events of a changed upcaster.
@@ -350,8 +353,9 @@ Lookups in the namespace fail for that time. Other stream types go on.
 | --- | --- |
 | The process stops, or its context ends | The events stay closed. Run the same code with the same ID. It goes on where it stopped |
 | The change must not go on | `App.AbortEmissionChange` with the ID, from either release. The old contract is active again |
-| `Complete` does not end, or ends with `DeadlineExceeded` or `Canceled` and names a View or an Action | That one has not handled the events before the change. The error has its failure, if there is one. If the failure is that events are closed, abort as described above. Otherwise repair it |
+| `Complete` does not end, or ends with `DeadlineExceeded` or `Canceled` and names a View or an Action | That one has not handled the events before the change, or it has a parked stream, which can also be for a later event. The error has its failure, if there is one. If the failure is that events are closed, abort as described above. Otherwise repair it |
 | `Complete` ends with `DeadlineExceeded` or `Canceled` and says that the Cell did not answer the last call | The context ended, or the server ended the call for a deadline of its own. The error adds the last answer and its age. What it names may be over by now. Run the same code with the same ID |
+| `BeginEmissionChange` or `Complete` returns `DataLoss` naming a View or an Action | One of its lanes is halted. [Repair it](#recovering-from-an-isolated-subscriber-lane-halt), also when that shard has no events, or abort the change |
 | `Complete` returns `AlreadyExists` | Two streams claim one value under the new rule. The operation is aborted. Change the data or the rule and use a new ID |
 | `Complete` returns `FailedPrecondition` naming a stored event | This release does not know the event and cannot tell what it claims. The operation is aborted. Use a release that knows the case, and a new ID |
 | Commands or `Migrate` return `DataLoss` naming an emission record, or another version of the contract | A record of the contract is lost or damaged. Nothing wrong is stored meanwhile. Stop the writers and restore all records and control records of one backup together with the log |
@@ -885,8 +889,13 @@ If the contract does not have the
 cannot get it while the lane is damaged. `Migrate` succeeds and logs what is
 missing, and all other commands go on. Events of a stream type that is new
 with this processing fail with `Unavailable`. `BeginEmissionChange` and
-`Complete` return `DataLoss` naming the subscriber. An operation that has
-already begun keeps its events closed, so abort it or repair the lane.
+`Complete` return `DataLoss` naming the subscriber. `Complete` also returns it
+for a subscriber whose processing the change waits for. An operation that has
+already begun keeps its events closed, so abort it or repair the lane. Repair
+is needed also when the halted shard has no events: the lane has lost where it
+started, and an event can arrive there at any time. Clear the lane and start
+the subscriber as described below. Without events there is nothing to deliver
+again.
 
 Every lane has a checksum and says where it started, also when that is the
 first event. A lane with a missing or changed field returns `DataLoss`

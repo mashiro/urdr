@@ -77,8 +77,9 @@ func (a *App) BeginEmissionChange(ctx context.Context, operationID string, opts 
 
 // Complete rebuilds the unique claims that the change affects from the stored
 // events, waits until the required processing under the former contract has
-// handled everything before the change, and then activates the new contract. It
-// returns nil at once when the operation was activated before.
+// handled everything before the change, and then activates the new contract. A
+// stream that it parked for a later event can make it wait too. It returns nil
+// at once when the operation was activated before.
 //
 // Keep the workers of the former release running until it returns. A handler
 // among them that stores events which the change has closed cannot finish, and

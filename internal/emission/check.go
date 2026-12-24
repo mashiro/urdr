@@ -71,13 +71,15 @@ func IsRefused(err error) bool {
 	return connect.CodeOf(err) == connect.CodeUnavailable && cellatomic.HasReason(err, refusedReason)
 }
 
+// draining includes the later events, because a Cell does not tell for which
+// event a stream is parked.
 func draining(name string, op *v.EmissionOperation) error {
 	var types []string
 	for _, c := range op.GetClosed() {
 		types = append(types, c.GetStreamType())
 	}
 	return cellatomic.WithReason(connect.Errorf(connect.CodeFailedPrecondition,
-		"%q has not handled every event before the change %q, which keeps events of %s closed: a handler that stores such events can go on only after the change is aborted",
+		"%q has not handled every event before the change %q, or it has a parked stream on a shard with such an event, even if a later event parked it. The change keeps events of %s closed: a handler that stores those can go on only after the change is aborted",
 		name, op.GetId(), strings.Join(types, ", ")), drainingReason)
 }
 

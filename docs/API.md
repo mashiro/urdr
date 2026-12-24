@@ -844,7 +844,9 @@ return change.Complete(ctx)
   All other events stay open.
 - `Complete` rebuilds the claims that change and activates the contract. If
   the upcaster changes or an obligation ends, it first waits until the
-  required processing has handled the events stored before. Keep the workers
+  required processing has handled the events stored before. A stream that this
+  processing has parked holds it back too, also when it is parked for a [later
+  event](OPERATIONS.md#changing-the-emission-contract). Keep the workers
   of the former release running until it returns. A handler that has to store
   an event that the change closes [cannot
   finish](OPERATIONS.md#changing-the-emission-contract). Abort the change then.

@@ -4,8 +4,10 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"connectrpc.com/connect/v2"
 	"google.golang.org/protobuf/encoding/protowire"
@@ -26,6 +28,7 @@ func runEmission(t *testing.T, open func(*testing.T) urdr.Cell) {
 		"replay":        checkEmissionReplay,
 		"extend":        checkEmissionExtend,
 		"required":      checkEmissionRequired,
+		"parked":        checkEmissionParked,
 		"slow-writer":   checkEmissionSlowWriter,
 		"stages":        checkEmissionStages,
 		"conversion":    checkEmissionConversion,
@@ -386,6 +389,45 @@ func checkEmissionRequired(t *testing.T, e *emissionCell) {
 	}
 	_, err = e.begin("again", declare(orders()), end)
 	e.want("ending what has ended", err, code(connect.CodeFailedPrecondition))
+}
+
+// checkEmissionParked has an owner handle everything before a change and park a
+// later event. That holds the change back too, and the error has to say so.
+func checkEmissionParked(t *testing.T, e *emissionCell) {
+	e.extend(declare(orders()))
+	e.must(e.commit(e.order(orders(), "a", 0, placed, paid)))
+	owner := e.shipping("shipping", "paid")
+	e.must(e.activate(e.mustBegin("require", declare(orders(), owner))))
+	e.read()
+	e.drain(owner)
+	op := e.mustBegin("end", declare(orders()), v.EndedProcessing_builder{Subscriber: "shipping", ProcessingId: "shipping", StreamType: "order"}.Build())
+
+	e.must(e.commit(e.order(orders(), "a", 2, placed)))
+	// ack takes the grant with the event, waiting for a retry to be due.
+	ack := func(park bool) {
+		t.Helper()
+		for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
+			out, err := e.PullDelivery(t.Context(), v.PullDeliveryRequest_builder{Subscriber: "shipping", ContractId: owner.GetContractId(), MaxParked: 1}.Build())
+			e.must(err)
+			if out.GetGrant().GetGrantId() == "" {
+				continue
+			}
+			r := v.AckRequest_builder{Subscriber: "shipping", GrantId: out.GetGrant().GetGrantId(), MaxBackoffMillis: 1}
+			if park {
+				r.Park = []*v.ParkedEvent{v.ParkedEvent_builder{Position: out.GetGrant().GetRecords()[0].GetPosition(), Error: "no"}.Build()}
+			}
+			_, err = e.Ack(t.Context(), r.Build())
+			e.must(err)
+			return
+		}
+		t.Fatal("no grant for the later event")
+	}
+	ack(true)
+	e.want("a stream that is parked after the cut", e.activate(op), func(err error) bool {
+		return emission.IsDraining(err) && strings.Contains(err.Error(), `"shipping"`) && strings.Contains(err.Error(), "parked stream") && strings.Contains(err.Error(), "later event")
+	})
+	ack(false)
+	e.must(e.activate(op))
 }
 
 // checkEmissionSlowWriter closes a case while others write it. Whatever was
