@@ -232,6 +232,7 @@ func TestMaxBackoffBoundsTheWait(t *testing.T) {
 	stop := run(t, f.app)
 	depositTo(t, f, "bad", 1)
 	eventually(t, "it fails often", func() bool { return len(parkedStreams(t, quick)) == 1 && parkedStreams(t, quick)[0].Failures >= 20 })
+	eventually(t, "it fails with the default too", func() bool { return len(parkedStreams(t, slow)) == 1 })
 	stop()
 	q, s := parkedStreams(t, quick)[0], parkedStreams(t, slow)
 	if len(s) != 1 || s[0].Failures >= q.Failures {
