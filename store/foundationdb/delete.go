@@ -78,7 +78,7 @@ func (g *gateway) DeleteStream(ctx context.Context, r *v.DeleteStreamRequest) (*
 			return &v.DeleteStreamResponse{}, nil
 		}
 		for {
-			done, err := run(ctx, g.db.Transact, func(tx fdb.Transaction) (*bool, error) {
+			done, err := mutate(ctx, g, func(tx fdb.Transaction) (*bool, error) {
 				next, err := g.pendingDelete(tx, j)
 				if err != nil {
 					return nil, err
@@ -105,7 +105,7 @@ func (g *gateway) DeleteStream(ctx context.Context, r *v.DeleteStreamRequest) (*
 func (g *gateway) beginDelete(ctx context.Context, r *v.DeleteStreamRequest) (*deletion, error) {
 	ref := cellatomic.Ref(r)
 	j := g.shard(ref)
-	return run(ctx, g.db.Transact, func(tx fdb.Transaction) (*deletion, error) {
+	return mutate(ctx, g, func(tx fdb.Transaction) (*deletion, error) {
 		if d, err := g.pendingDelete(tx, j); err != nil || d != nil {
 			return d, err
 		}

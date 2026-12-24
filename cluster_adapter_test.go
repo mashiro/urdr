@@ -73,7 +73,7 @@ func (s *stubPullCluster) Ack(_ context.Context, r *v1.AckRequest) (*v1.AckRespo
 
 // stubPosition is the nth event on shard 0 of a stubbed log.
 func stubPosition(n int) string {
-	return store.Position{Source: "src1", Key: fmt.Sprintf("%06d", n)}.String()
+	return store.Position{Source: "src1", Epoch: "e", Key: fmt.Sprintf("%06d", n)}.String()
 }
 
 func stubPlace(position string) (n uint64) {

@@ -145,7 +145,7 @@ positions to reconcile application receipts through an independently captured
 acknowledged cut. The application owns SQL access. An audit over multiple
 reads assumes immutability and cannot promise instant detection.
 
-On a shard log or directory mismatch, write `"halt"` to the cell's audit key
+On a shard log or directory mismatch, write a halt to the cell's audit key
 so `Check()` (`/readyz`), `CommitDecision`, `Pull`, `RenewGrant`, `Ack`,
 `Passed`, `CaptureReplay`, and `ReadReplay` all fail with `DataLoss`, and
 retain evidence. A corrupt subscriber `lane` marks only that subscriber lane

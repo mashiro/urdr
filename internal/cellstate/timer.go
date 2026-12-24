@@ -17,24 +17,41 @@ import (
 // Timer retains the last cause after cancellation and completion. Otherwise
 // a retry of an older reaction could resurrect a timer.
 type Timer struct {
+	// Epoch is the one in which the schedule was made. After a restore, a
+	// schedule of an earlier epoch never runs: it could have run already.
+	Epoch    string           `json:"e,omitempty"`
 	Position string           `json:"p,omitempty"`
 	Micros   int64            `json:"t,omitempty"`
 	Schedule *store.Scheduled `json:"s,omitempty"`
 }
+
+// TimerPrefix starts the key of every timer.
+const TimerPrefix = "timer/"
 
 // TimerShard keeps the timer and its ordered due index on one shard.
 func TimerShard(c Storage, key string) int {
 	return store.Shard(store.StreamRef{Type: "timer", ID: key}, c.Shards())
 }
 
-func dueKey(key string, next time.Time) string {
-	return fmt.Sprintf("due/%020d/%s", max(int64(0), next.UnixMicro()), key)
+// DueQueue is the prefix of the timers of an epoch in order of their next
+// attempt.
+func DueQueue(epoch string) string { return "due/" + epoch + "/" }
+
+func dueKey(epoch, key string, next time.Time) string {
+	return fmt.Sprintf("%s%020d/%s", DueQueue(epoch), max(int64(0), next.UnixMicro()), key)
+}
+
+// parseDue splits a due index entry of an epoch.
+func parseDue(epoch, due string) (stamp, key string, ok bool) {
+	rest, ours := strings.CutPrefix(due, DueQueue(epoch))
+	stamp, key, ok = strings.Cut(rest, "/")
+	return stamp, key, ours && ok
 }
 
 // NextAttempt returns the first time a due index entry can be claimed.
 // A malformed deadline forces a read instead of suppressing work.
-func NextAttempt(key string) time.Time {
-	stamp, _, ok := strings.Cut(strings.TrimPrefix(key, "due/"), "/")
+func NextAttempt(epoch, due string) time.Time {
+	stamp, _, ok := parseDue(epoch, due)
 	micros, err := strconv.ParseInt(stamp, 10, 64)
 	if !ok || err != nil {
 		return time.Time{}
@@ -50,10 +67,10 @@ func WriteTimer(ctx context.Context, c Storage, j int, key string, n int64, old,
 		changes = append(changes, Put(key, next, n))
 	}
 	if old.Schedule != nil {
-		changes = append(changes, Delete(dueKey(key, old.Schedule.Next), Any))
+		changes = append(changes, Delete(dueKey(old.Epoch, key, old.Schedule.Next), Any))
 	}
 	if next.Schedule != nil {
-		changes = append(changes, Put(dueKey(key, next.Schedule.Next), next.Schedule.Due.UnixMicro(), Any))
+		changes = append(changes, Put(dueKey(next.Epoch, key, next.Schedule.Next), next.Schedule.Due.UnixMicro(), Any))
 	}
 	return Apply(ctx, c, j, changes...)
 }
@@ -67,7 +84,7 @@ func ChangeTimer(ctx context.Context, c Storage, name, pos string, at time.Time,
 		sc.Next = sc.Due
 		sc.Timer = name
 	}
-	next := Timer{Position: pos, Micros: at.UnixMicro(), Schedule: sc}
+	next := Timer{Epoch: c.Epoch(), Position: pos, Micros: at.UnixMicro(), Schedule: sc}
 	for {
 		var old Timer
 		n, err := Get(ctx, c, j, key, &old)
@@ -92,14 +109,15 @@ func ChangeTimer(ctx context.Context, c Storage, name, pos string, at time.Time,
 
 // Schedule records a schedule for an application command ID. When the ID
 // already holds one, it returns nil if that is the same command at the same
-// time, and store.ErrScheduled if not. It reads only in that case.
+// time, and store.ErrScheduled if not. An ID with a schedule from before a
+// restore is refused, because that one never runs. It reads only in that case.
 func Schedule(ctx context.Context, c Storage, sc store.Scheduled) error {
 	key := "timer//" + sc.Key
 	j := TimerShard(c, key)
 	sc.Next = sc.Due
 	var n int64
 	for {
-		err := WriteTimer(ctx, c, j, key, n, Timer{}, Timer{Schedule: &sc})
+		err := WriteTimer(ctx, c, j, key, n, Timer{}, Timer{Epoch: c.Epoch(), Schedule: &sc})
 		if connect.CodeOf(err) != connect.CodeAborted {
 			return err
 		}
@@ -108,6 +126,9 @@ func Schedule(ctx context.Context, c Storage, sc store.Scheduled) error {
 			return err
 		}
 		if held := old.Schedule; held != nil {
+			if old.Epoch != c.Epoch() {
+				return connect.NewError(connect.CodeFailedPrecondition, "the ID has a schedule from before the database was restored: cancel it first")
+			}
 			if held.Command == sc.Command && held.Due.Equal(sc.Due) && bytes.Equal(held.Data, sc.Data) {
 				return nil
 			}
@@ -162,11 +183,29 @@ func cancel(ctx context.Context, c Storage, sc store.Scheduled, actor *string) e
 	}
 }
 
+// CountSchedules counts the schedules among state entries.
+func CountSchedules(entries []*v.StateEntry) (int, error) {
+	n := 0
+	for _, e := range entries {
+		var timer Timer
+		if !strings.HasPrefix(e.GetKey(), TimerPrefix) {
+			continue
+		}
+		if err := Decode(e, &timer); err != nil {
+			return 0, err
+		}
+		if timer.Schedule != nil {
+			n++
+		}
+	}
+	return n, nil
+}
+
 // Schedules lists live entries by next attempt and key, excluding markers.
 func Schedules(ctx context.Context, c Storage, f store.ScheduleFilter) ([]store.Scheduled, error) {
 	var out []store.Scheduled
 	for j := range c.Shards() {
-		err := Walk(ctx, c, j, "timer/", func(e *v.StateEntry) error {
+		err := Walk(ctx, c, j, TimerPrefix, func(e *v.StateEntry) error {
 			var timer Timer
 			if err := Decode(e, &timer); err != nil {
 				return err
@@ -178,6 +217,7 @@ func Schedules(ctx context.Context, c Storage, f store.ScheduleFilter) ([]store.
 			if f.After.Key != "" && (sc.Next.Before(f.After.Next) || sc.Next.Equal(f.After.Next) && sc.Key <= f.After.Key) {
 				return nil
 			}
+			sc.Held = timer.Epoch != c.Epoch()
 			out = append(out, *sc)
 			return nil
 		})
@@ -200,7 +240,7 @@ func Schedules(ctx context.Context, c Storage, f store.ScheduleFilter) ([]store.
 // FireDue leases each ready timer before dispatch and conditionally clears
 // or backs it off. A concurrent replacement always wins over completion.
 func FireDue(ctx context.Context, c Storage, j int, poller string, observe func(int), fire func(store.Scheduled) bool) error {
-	entries, err := scan(ctx, c, j, "due/", "", 100, poller)
+	entries, err := scan(ctx, c, j, DueQueue(c.Epoch()), "", 100, poller)
 	if err != nil {
 		return err
 	}
@@ -208,14 +248,14 @@ func FireDue(ctx context.Context, c Storage, j int, poller string, observe func(
 		observe(0)
 		return nil
 	}
-	end := dueKey("~", time.Now())
+	end := dueKey(c.Epoch(), "~", time.Now())
 	ready := 0
 	for ready < len(entries) && entries[ready].GetKey() <= end {
 		ready++
 	}
 	observe(ready)
 	for _, e := range entries[:ready] {
-		_, key, ok := strings.Cut(strings.TrimPrefix(e.GetKey(), "due/"), "/")
+		_, key, ok := parseDue(c.Epoch(), e.GetKey())
 		if !ok {
 			return connect.NewError(connect.CodeDataLoss, "invalid due index")
 		}
@@ -224,7 +264,7 @@ func FireDue(ctx context.Context, c Storage, j int, poller string, observe func(
 		if err != nil {
 			return err
 		}
-		if old.Schedule == nil || dueKey(key, old.Schedule.Next) != e.GetKey() {
+		if old.Schedule == nil || dueKey(old.Epoch, key, old.Schedule.Next) != e.GetKey() {
 			continue
 		}
 		sc := *old.Schedule
@@ -261,10 +301,11 @@ func FireDue(ctx context.Context, c Storage, j int, poller string, observe func(
 }
 
 // Overdue counts commands past the original due time, including commands
-// currently leased or waiting for their next retry.
+// currently leased or waiting for their next retry. It leaves out those from
+// before a restore, which never run.
 func Overdue(ctx context.Context, c Storage, j int, now time.Time) (int, error) {
 	count := 0
-	err := Walk(ctx, c, j, "due/", func(e *v.StateEntry) error {
+	err := Walk(ctx, c, j, DueQueue(c.Epoch()), func(e *v.StateEntry) error {
 		var micros int64
 		if err := Decode(e, &micros); err != nil {
 			return err

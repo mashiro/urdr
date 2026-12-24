@@ -65,7 +65,9 @@ func (c *Cluster) SweepUnique(ctx context.Context, _ *v.SweepUniqueRequest) (*v.
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	c.mu.Lock()
+	if err := c.lock(); err != nil {
+		return nil, err
+	}
 	defer c.mu.Unlock()
 	if len(c.stale) == 0 {
 		return &v.SweepUniqueResponse{}, nil

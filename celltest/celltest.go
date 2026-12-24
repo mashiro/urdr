@@ -167,13 +167,14 @@ func checkPositions(t *testing.T, c urdr.Cell, p, q string) {
 		}
 	}
 	at, err := store.ParsePosition(p)
-	if err != nil {
-		t.Fatal(err)
+	if err != nil || at.Epoch != c.Epoch() {
+		t.Fatal(at, err)
 	}
-	foreign, beyond := at, at
+	foreign, lost, beyond := at, at, at
 	foreign.Source += "x"
+	lost.Epoch = store.NewEpoch()
 	beyond.Shard = c.Shards()
-	for _, bad := range []string{"", "bad", foreign.String(), beyond.String(), p[:len(p)-1], p + "A"} {
+	for _, bad := range []string{"", "bad", foreign.String(), lost.String(), beyond.String(), p[:len(p)-1], p + "A"} {
 		if _, err := c.ShardOf(bad); connect.CodeOf(err) != connect.CodeInvalidArgument {
 			t.Fatal(bad, err)
 		}
@@ -225,7 +226,7 @@ func checkKeys(t *testing.T, c urdr.Cell) {
 		}
 	}
 	// An event can be caused by one of any other storage.
-	cause := store.Position{Source: "another storage", Shard: 1 << 20, Key: strings.Repeat("\xff\x00", 200)}.String()
+	cause := store.Position{Source: "another storage", Epoch: "elsewhere", Shard: 1 << 20, Key: strings.Repeat("\xff\x00", 200)}.String()
 	out, err := c.CommitDecision(ctx, v.CommitDecisionRequest_builder{StreamType: "caused", StreamId: "a", Command: "add", CommandId: "k", CausedBy: cause, Events: added}.Build())
 	if err != nil {
 		t.Fatal(err)

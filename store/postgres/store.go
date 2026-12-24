@@ -11,13 +11,16 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"time"
 
+	"connectrpc.com/connect/v2"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/mashiro/urdr/internal/cellatomic"
 	"github.com/mashiro/urdr/internal/commandtoken"
 	"github.com/mashiro/urdr/store"
 )
@@ -32,6 +35,7 @@ type Option func(*options)
 type options struct {
 	shards           int
 	outcomeRetention time.Duration
+	tokenLifetime    time.Duration
 }
 
 // WithShards sets the number of logical shards in the event log (default 64).
@@ -53,13 +57,26 @@ func WithOutcomeRetention(d time.Duration) Option {
 	}
 }
 
+// WithTokenLifetime sets how long after its commit the token of a command
+// answers whether a subscriber passed it (default 24 hours). Later the token is
+// refused, also when the subscriber passed. This does not change how long the
+// outcome is kept (WithOutcomeRetention), and a command sent again returns its
+// first token without extending it. It panics unless d is positive.
+func WithTokenLifetime(d time.Duration) Option {
+	if d <= 0 {
+		panic("postgres: the token lifetime must be positive")
+	}
+	return func(o *options) { o.tokenLifetime = d }
+}
+
 type database struct {
-	source atomic.Pointer[string]
-	// tokens knows the epoch and the key that Migrate read with source.
-	tokens    atomic.Pointer[commandtoken.Issuer]
-	pool      *pgxpool.Pool
-	shards    int
-	retention time.Duration
+	// bound is the identity that Migrate read. Every transaction that writes
+	// checks that the database still has its epoch.
+	bound         atomic.Pointer[binding]
+	pool          *pgxpool.Pool
+	shards        int
+	retention     time.Duration
+	tokenLifetime time.Duration
 
 	// shardTurns holds a value for each shard an append of this process is
 	// being sent to (inTurn).
@@ -72,7 +89,8 @@ type database struct {
 // newOptions applies opts to the defaults and panics if they are invalid.
 func newOptions(opts []Option) options {
 	o := options{
-		shards: store.DefaultShards,
+		shards:        store.DefaultShards,
+		tokenLifetime: commandtoken.DefaultLifetime,
 	}
 	for _, opt := range opts {
 		opt(&o)
@@ -85,10 +103,11 @@ func newOptions(opts []Option) options {
 
 func newStore(pool *pgxpool.Pool, o options) *database {
 	s := &database{
-		pool:       pool,
-		shards:     o.shards,
-		retention:  o.outcomeRetention,
-		shardTurns: make([]chan struct{}, o.shards),
+		pool:          pool,
+		shards:        o.shards,
+		retention:     o.outcomeRetention,
+		tokenLifetime: o.tokenLifetime,
+		shardTurns:    make([]chan struct{}, o.shards),
 	}
 	for i := range s.shardTurns {
 		s.shardTurns[i] = make(chan struct{}, 1)
@@ -133,6 +152,94 @@ const (
 	batchIndexScansSQL = "SELECT set_config('enable_seqscan', 'off', true)"
 )
 
+// fenceSQL fails a transaction of a process that opened the database before a
+// restore. The restore writes the same row, so under SERIALIZABLE it also
+// conflicts with a transaction that read the row before. The failing cast
+// names the row, or PostgreSQL would evaluate it while planning.
+func (s *database) fenceSQL() string {
+	b := s.bound.Load()
+	if b == nil {
+		return `0`
+	}
+	return `CASE WHEN ` + currentEpoch + `<>'` + b.Epoch() + `' THEN ('` + restoredText + `' || ` + currentEpoch + `)::int END`
+}
+
+// restored tells whether a subscriber without a marker is paused, as in
+// cellstate.Marker. A database open for recovery is not bound.
+func (s *database) restored() bool {
+	b := s.bound.Load()
+	return b == nil || b.Restored()
+}
+
+// inEpoch is a condition that fails a read of a process that opened the
+// database before a restore. It names no table of the query, so PostgreSQL
+// evaluates it once before the first row, also when there is none, and in the
+// snapshot of the rows. LIMIT 0 is the exception: nothing is evaluated then.
+func (s *database) inEpoch() string {
+	if s.bound.Load() == nil {
+		return `true`
+	}
+	return `(` + s.fenceSQL() + `) IS NULL`
+}
+
+// current runs a query that ends in its WHERE clause in the current epoch.
+type current struct{ *database }
+
+func (c current) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+	return c.pool.Query(ctx, sql+" AND "+c.inEpoch(), args...)
+}
+
+// readTx gives several reads the same snapshot, in the current epoch. It takes
+// more round trips than one statement with inEpoch.
+func (s *database) readTx(ctx context.Context, fn func(tx pgx.Tx) error) error {
+	return fenced(pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{BeginQuery: "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY; SELECT " + s.fenceSQL()}, fn))
+}
+
+const currentEpoch = `(SELECT value FROM urdr_meta WHERE key='epoch')`
+
+const restoredText = "urdr: the database was restored to epoch "
+
+// fenced translates the failure of fenceSQL.
+func fenced(err error) error {
+	if err != nil && strings.Contains(err.Error(), restoredText) {
+		return cellatomic.Restored()
+	}
+	return err
+}
+
+// checkEnds confirms that new events get positions after every event and after
+// the end of every earlier epoch.
+func (s *database) checkEnds(ctx context.Context) error {
+	rows, err := s.pool.Query(ctx, `SELECT s.shard,s.seq,EXISTS(SELECT FROM urdr_events e WHERE e.shard=s.shard AND e.seq>s.seq) FROM urdr_shards s`)
+	if err != nil {
+		return err
+	}
+	b := s.bound.Load()
+	var shard int16
+	var seq uint64
+	var beyond bool
+	_, err = pgx.ForEachRow(rows, []any{&shard, &seq, &beyond}, func() error {
+		if shard < 0 || int(shard) >= s.shards {
+			return connect.Errorf(connect.CodeDataLoss, "postgres: the database has a shard %d beyond its %d shards", shard, s.shards)
+		}
+		if beyond || b.EndsAfter(int(shard), logKey(seq)) {
+			return connect.Errorf(connect.CodeDataLoss, "postgres: shard %d counts fewer events than it had: restore the whole database", shard)
+		}
+		return nil
+	})
+	return err
+}
+
+// known refuses an event that was committed after a restore this process does
+// not know. Its position would otherwise get an epoch of this process.
+func (s *database) known(epoch string) error {
+	b := s.bound.Load()
+	if b == nil || epoch == b.Epoch() || b.History().Has(epoch) {
+		return nil
+	}
+	return cellatomic.Restored()
+}
+
 // runTx executes fn inside a PostgreSQL SERIALIZABLE transaction,
 // automatically retrying SQLSTATE 40001 serialization conflicts with jittered
 // exponential backoff.
@@ -145,9 +252,9 @@ func (s *database) runObservedTx(ctx context.Context, fn func(tx pgx.Tx) error, 
 	started, attempt := time.Now(), 0
 	return retryTx(ctx, func() error {
 		attempt++
-		tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{BeginQuery: beginSQL + "; " + indexScansSQL})
+		tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{BeginQuery: beginSQL + "; " + indexScansSQL + "; SELECT " + s.fenceSQL()})
 		if err != nil {
-			return err
+			return fenced(err)
 		}
 		defer func() { _ = tx.Rollback(context.Background()) }()
 		err = fn(tx)
@@ -179,9 +286,9 @@ func (s *database) batchTx(ctx context.Context, queue func(*pgx.Batch), read fun
 	defer rollbackUnlessIdle(ctx, conn)
 	var batch pgx.Batch
 	batch.Queue(batchIsolationSQL)
-	batch.Queue(batchIndexScansSQL)
+	batch.Queue(batchIndexScansSQL + ", " + s.fenceSQL())
 	// Closing the batch confirms the implicit commit.
-	return sendTxBatch(ctx, conn, &batch, queue, read)
+	return fenced(sendTxBatch(ctx, conn, &batch, queue, read))
 }
 
 // sendTxBatch consumes the transaction setup statements before handing

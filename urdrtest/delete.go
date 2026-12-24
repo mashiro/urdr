@@ -19,7 +19,9 @@ func (c *Cluster) DeleteStream(ctx context.Context, r *v.DeleteStreamRequest) (*
 	}
 	ref := cellatomic.Ref(r)
 	j := store.Shard(ref, c.shards)
-	c.mu.Lock()
+	if err := c.lock(); err != nil {
+		return nil, err
+	}
 	defer c.mu.Unlock()
 	records := c.streams[ref]
 	if len(records) > 0 {

@@ -17,7 +17,11 @@ import (
 )
 
 func storageError(err error) error {
-	switch {
+	switch err = fenced(err); {
+	case err == nil:
+		return nil
+	case cellatomic.IsRestored(err):
+		return err
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 		return err
 	case errors.Is(err, store.ErrVersionConflict):
@@ -34,7 +38,7 @@ func (c *cell) clusterRecord(rec event) *v1.ClusterRecord {
 		StreamType: rec.Stream.Type,
 		StreamId:   rec.Stream.ID,
 		Version:    rec.Version,
-		Position:   c.position(int16(rec.Shard), rec.Seq),
+		Position:   c.position(int16(rec.Shard), rec.Epoch, rec.Seq),
 		Event:      v1.DecidedEvent_builder{EventCase: rec.Case, Data: rec.Data}.Build(),
 	}
 	if !rec.RecordedAt.IsZero() {
@@ -109,9 +113,6 @@ func (c *cell) ReadStreamPage(ctx context.Context, r *v1.ReadStreamPageRequest) 
 		}
 		rng = store.Range{Before: before, Limit: limit + 1, Newest: true}
 	} else {
-		if before > 0 && after >= before {
-			return v1.ReadStreamPageResponse_builder{}.Build(), nil
-		}
 		rng = store.Range{After: after, Before: before, Limit: limit + 1}
 	}
 	var raw []event
@@ -192,6 +193,9 @@ func (c *cell) LookupDecision(ctx context.Context, r *v1.LookupDecisionRequest) 
 			resp.SetHistory(h)
 		}
 		return resp, nil
+	}
+	if err := c.db.known(out.Epoch); err != nil {
+		return nil, err
 	}
 	hash := sha256.Sum256(r.GetPayload())
 	result, err := c.recorded(ref, out, r.GetCommand(), hash[:])

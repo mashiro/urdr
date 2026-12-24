@@ -7,19 +7,19 @@ import (
 	"slices"
 
 	"connectrpc.com/connect/v2"
+	"github.com/mashiro/urdr/internal/cellatomic"
 	"github.com/mashiro/urdr/internal/scoped"
-	"github.com/mashiro/urdr/store"
 )
 
-const cursorFormat = "w1"
+const cursorFormat = "w2"
 
-// Cursor encodes the last delivered position on every visited shard. It panics
-// for a position that is not on that shard of the log.
+// Cursor encodes the last delivered position on every visited shard, with the
+// current epoch. It panics for a position that is not on that shard of the log.
 func (l Log) Cursor(positions map[int]string) string {
 	if len(positions) == 0 {
 		return ""
 	}
-	var body []byte
+	body := append(binary.AppendUvarint(nil, uint64(len(l.Epoch()))), l.Epoch()...)
 	for _, j := range slices.Sorted(maps.Keys(positions)) {
 		p, ok := l.place(positions[j])
 		if !ok || p.Shard != j {
@@ -32,7 +32,9 @@ func (l Log) Cursor(positions map[int]string) string {
 	return scoped.Encode(cursorFormat, l.source, body)
 }
 
-// DecodeCursor rejects a damaged cursor and one of a different log.
+// DecodeCursor rejects a damaged cursor and one of a different log or of an
+// earlier epoch. The events that a reader saw before a restore can be gone, so
+// it must decide where to start again.
 func (l Log) DecodeCursor(cursor string) (map[int]string, error) {
 	out := map[int]string{}
 	if cursor == "" {
@@ -42,6 +44,14 @@ func (l Log) DecodeCursor(cursor string) (map[int]string, error) {
 	source, body, ok := scoped.Decode(cursorFormat, cursor)
 	if !ok || source != l.source {
 		return nil, invalid
+	}
+	size, n := binary.Uvarint(body)
+	if n <= 0 || size == 0 || size > uint64(len(body)-n) {
+		return nil, invalid
+	}
+	epoch, body := string(body[n:n+int(size)]), body[n+int(size):]
+	if epoch != l.Epoch() {
+		return nil, cellatomic.CursorRestored()
 	}
 	for len(body) > 0 {
 		shard, n := binary.Uvarint(body)
@@ -53,7 +63,7 @@ func (l Log) DecodeCursor(cursor string) (map[int]string, error) {
 		if n <= 0 || size == 0 || size > uint64(len(body)-n) {
 			return nil, invalid
 		}
-		out[int(shard)] = store.Position{Source: source, Shard: int(shard), Key: string(body[n : n+int(size)])}.String()
+		out[int(shard)] = l.At(int(shard), string(body[n:n+int(size)]))
 		body = body[n+int(size):]
 	}
 	// There is one cursor for the same positions, without repeated shards.

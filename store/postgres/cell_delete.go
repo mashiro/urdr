@@ -26,7 +26,7 @@ func (c *cell) DeleteStream(ctx context.Context, r *v.DeleteStreamRequest) (*v.D
 	return &v.DeleteStreamResponse{}, nil
 }
 
-func checkSubscribers(ctx context.Context, tx pgx.Tx, r *v.DeleteStreamRequest, shard int16, last int64) error {
+func (c *cell) checkSubscribers(ctx context.Context, tx pgx.Tx, r *v.DeleteStreamRequest, shard int16, last int64) error {
 	unread := cellatomic.NewUnread(r)
 	rows, err := tx.Query(ctx, `SELECT name, checkpoint < $2, parked>0 FROM urdr_grants
  WHERE shard = $1 AND NOT unstarted AND (checkpoint < $2 OR parked>0 OR name = ANY($3::text[]))`, shard, last, r.GetReactors())
@@ -66,7 +66,7 @@ func checkSubscribers(ctx context.Context, tx pgx.Tx, r *v.DeleteStreamRequest, 
 	if err := unread.Check(r.GetIgnoredSubscribers()); err != nil || len(unpark) == 0 {
 		return err
 	}
-	return applyStateTx(ctx, tx, v.ApplyStateRequest_builder{Shard: int32(shard), Changes: unpark}.Build())
+	return c.db.applyState(ctx, tx, v.ApplyStateRequest_builder{Shard: int32(shard), Changes: unpark}.Build())
 }
 
 // deleteSteps considers uncollected effects even for retired reactors.

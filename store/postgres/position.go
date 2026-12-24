@@ -2,8 +2,11 @@ package postgres
 
 import (
 	"encoding/binary"
+	"encoding/json"
+	"fmt"
 	"math"
 
+	"github.com/mashiro/urdr/internal/logposition"
 	"github.com/mashiro/urdr/store"
 )
 
@@ -13,31 +16,96 @@ type eventKey struct {
 	seq   uint64
 }
 
-// event is a stored event with its sequence in its shard.
+// event is a stored event with its sequence in its shard and the epoch of its
+// commit.
 type event struct {
 	store.Record
-	Seq uint64
+	Seq   uint64
+	Epoch string
 }
 
-// position is the public position of an event. The sequence is written so that
-// the bytes of two positions on a shard have the order of the events.
-func (c *cell) position(shard int16, seq uint64) string {
-	key := binary.BigEndian.AppendUint64(nil, seq)
-	return store.Position{Source: c.source, Shard: int(shard), Key: string(key)}.String()
+// logKey is the key of a sequence in a position. Keys on a shard have the order
+// of the events. A shard without events ends at sequence 0, which has no key.
+func logKey(seq uint64) string {
+	if seq == 0 {
+		return ""
+	}
+	return string(binary.BigEndian.AppendUint64(nil, seq))
 }
 
-// eventKey returns where a position of this log is. It refuses a key that
-// this storage cannot have issued.
+// sequence reads a logKey. It refuses a key that this storage cannot have
+// issued.
+func sequence(key string) (uint64, error) {
+	if key == "" {
+		return 0, nil
+	}
+	if len(key) == 8 {
+		if seq := binary.BigEndian.Uint64([]byte(key)); seq > 0 && seq <= math.MaxInt64 {
+			return seq, nil
+		}
+	}
+	return 0, invalidCellRequest()
+}
+
+// position is the public position of an event that was committed in an epoch.
+func (c *cell) position(shard int16, epoch string, seq uint64) string {
+	return store.Position{Source: c.source, Epoch: epoch, Shard: int(shard), Key: logKey(seq)}.String()
+}
+
+// at is the public position of a sequence whose row was not read. The history
+// tells the epoch.
+func (c *cell) at(shard int16, seq uint64) string { return c.At(int(shard), logKey(seq)) }
+
+// eventKey returns where a position of this log is.
 func (c *cell) eventKey(position string) (eventKey, error) {
-	at, err := store.ParsePosition(position)
-	if err != nil || at.Source != c.source || at.Shard >= c.db.shards || len(at.Key) != 8 {
-		return eventKey{}, invalidCellRequest()
+	at, err := c.Place(position)
+	if err != nil {
+		return eventKey{}, err
 	}
-	seq := binary.BigEndian.Uint64([]byte(at.Key))
-	if seq == 0 || seq > math.MaxInt64 {
-		return eventKey{}, invalidCellRequest()
+	seq, err := sequence(at.Key)
+	return eventKey{shard: int16(at.Shard), seq: seq}, err
+}
+
+// pastEpoch is how the database stores an epoch that a restore ended: the last
+// sequence that each shard kept.
+type pastEpoch struct {
+	ID   string   `json:"id"`
+	Ends []uint64 `json:"ends"`
+}
+
+func writeEpochs(past logposition.History) (string, error) {
+	stored := make([]pastEpoch, len(past))
+	for i, e := range past {
+		stored[i] = pastEpoch{ID: e.ID, Ends: make([]uint64, len(e.Ends))}
+		for j, end := range e.Ends {
+			seq, err := sequence(end)
+			if err != nil {
+				return "", err
+			}
+			stored[i].Ends[j] = seq
+		}
 	}
-	return eventKey{shard: int16(at.Shard), seq: seq}, nil
+	b, err := json.Marshal(stored)
+	return string(b), err
+}
+
+func readEpochs(value string) (logposition.History, error) {
+	var stored []pastEpoch
+	if err := json.Unmarshal([]byte(value), &stored); err != nil {
+		return nil, fmt.Errorf("postgres: invalid epoch history: %w", err)
+	}
+	var past logposition.History
+	for _, e := range stored {
+		ends := make([]string, len(e.Ends))
+		for j, seq := range e.Ends {
+			if seq > math.MaxInt64 {
+				return nil, fmt.Errorf("postgres: invalid epoch history: sequence %d", seq)
+			}
+			ends[j] = logKey(seq)
+		}
+		past = append(past, logposition.Epoch{ID: e.ID, Ends: ends})
+	}
+	return past, nil
 }
 
 // shard returns the shard of a stream as the tables store it.

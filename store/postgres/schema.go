@@ -11,11 +11,14 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/mashiro/urdr/internal/cellatomic"
 	"github.com/mashiro/urdr/internal/commandtoken"
+	"github.com/mashiro/urdr/internal/logposition"
+	"github.com/mashiro/urdr/store"
 )
 
 const statementsApart = "\n;\n"
-const schemaVersion = "18"
+const schemaVersion = "19"
 
 var schemaDDL = []string{
 	`CREATE TABLE IF NOT EXISTS urdr_meta (
@@ -50,6 +53,8 @@ var schemaDDL = []string{
 		correlation_id TEXT        NOT NULL DEFAULT '',
 		actor          TEXT        NOT NULL DEFAULT '',
 		trace_parent   TEXT        NOT NULL DEFAULT '',
+		-- The epoch of the commit. A restore starts another one for later events.
+		epoch          TEXT        NOT NULL,
 		PRIMARY KEY (shard, stream_type, stream_id, version)
 	)`,
 	`CREATE TABLE IF NOT EXISTS urdr_snapshots (
@@ -86,6 +91,8 @@ var schemaDDL = []string{
 		command     TEXT        NOT NULL DEFAULT '',
 		epoch       TEXT        NOT NULL DEFAULT '',
 		rejection   BYTEA,
+		-- The end of the query period of the command's token.
+		token_expires TIMESTAMPTZ NOT NULL DEFAULT now(),
 		recorded_at TIMESTAMPTZ NOT NULL DEFAULT now(),
 		PRIMARY KEY (key)
 	)`,
@@ -154,18 +161,9 @@ func (s *database) Migrate(ctx context.Context) error {
 // learns the database's identity when it has. A database migrated with
 // another number of shards is an error, whatever its version.
 func (s *database) migrated(ctx context.Context) (bool, error) {
-	// The rows carry an error of the query.
-	rows, _ := s.pool.Query(ctx, `SELECT key, value FROM urdr_meta WHERE key IN ('schema_version', 'shard_count', 'source_id', 'epoch', 'token_key', 'partition_endpoint', 'partition_cell')`, once)
-	vals, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) ([2]string, error) {
-		var kv [2]string
-		return kv, row.Scan(&kv[0], &kv[1])
-	})
+	meta, err := readMeta(ctx, s.pool)
 	if err != nil {
 		return false, err
-	}
-	meta := map[string]string{}
-	for _, kv := range vals {
-		meta[kv[0]] = kv[1]
 	}
 	// A former member can hold imported history outside its local log.
 	for _, key := range []string{"partition_cell", "partition_endpoint"} {
@@ -185,22 +183,65 @@ func (s *database) migrated(ctx context.Context) (bool, error) {
 		return false, fmt.Errorf("postgres: database has %d shards, store configured with %d", n, s.shards)
 	}
 	if version := meta["schema_version"]; version != schemaVersion {
-		// The stored positions and state are written another way.
+		// The stored positions, epochs and state are written another way.
 		return false, fmt.Errorf("postgres: the database has schema version %q and this version of urdr needs %q: create a new database", version, schemaVersion)
 	}
 	// The database's identity came with the read: the process's first
 	// command does not read it.
-	id := meta["source_id"]
-	if source := s.source.Load(); source != nil && *source != id {
-		return false, errors.New("postgres: cell source changed")
+	found, err := newBinding(meta, s.shards)
+	if err != nil {
+		return false, err
 	}
-	tokens := commandtoken.NewIssuer(id, meta["epoch"], []byte(meta["token_key"]))
-	if bound := s.tokens.Load(); bound != nil && bound.Epoch() != tokens.Epoch() {
-		return false, errors.New("postgres: the database has another epoch than when it was opened")
+	if bound := s.bound.Load(); bound != nil {
+		if bound.source != found.source {
+			return false, errors.New("postgres: cell source changed")
+		}
+		if bound.Epoch() != found.Epoch() {
+			return false, cellatomic.Restored()
+		}
 	}
-	s.source.Store(&id)
-	s.tokens.Store(&tokens)
+	if meta["isolated"] != "" {
+		return false, cellatomic.Isolated()
+	}
+	s.bound.Store(found)
 	return true, nil
+}
+
+// binding is the identity of a database in one epoch.
+type binding struct {
+	logposition.Log
+	source string
+	tokens commandtoken.Issuer
+}
+
+func newBinding(meta map[string]string, shards int) (*binding, error) {
+	history, err := readEpochs(meta["epochs"])
+	if err != nil {
+		return nil, err
+	}
+	history = append(history, logposition.Epoch{ID: meta["epoch"]})
+	b := &binding{
+		Log:    logposition.New(meta["source_id"], shards, history),
+		source: meta["source_id"],
+		tokens: commandtoken.NewIssuer(meta["source_id"], meta["epoch"], []byte(meta["token_key"])),
+	}
+	return b, b.Validate()
+}
+
+type querier interface {
+	Query(context.Context, string, ...any) (pgx.Rows, error)
+}
+
+func readMeta(ctx context.Context, db querier) (map[string]string, error) {
+	// The rows carry an error of the query.
+	rows, _ := db.Query(ctx, `SELECT key, value FROM urdr_meta WHERE key IN ('schema_version', 'shard_count', 'source_id', 'epoch', 'epochs', 'isolated', 'token_key', 'partition_endpoint', 'partition_cell')`, once)
+	meta := map[string]string{}
+	var key, value string
+	_, err := pgx.ForEachRow(rows, []any{&key, &value}, func() error {
+		meta[key] = value
+		return nil
+	})
+	return meta, err
 }
 
 // schemaTx serializes catalog changes across concurrent application startups.
@@ -224,7 +265,9 @@ func (s *database) startStatements() []string {
 		`INSERT INTO urdr_meta (key, value) VALUES ('shard_count', '` + shards + `') ON CONFLICT (key) DO NOTHING`,
 		`INSERT INTO urdr_meta (key, value) VALUES ('schema_version', '` + schemaVersion + `') ON CONFLICT (key) DO NOTHING`,
 		`INSERT INTO urdr_meta (key, value) VALUES ('source_id', gen_random_uuid()::TEXT) ON CONFLICT (key) DO NOTHING`,
-		`INSERT INTO urdr_meta (key, value) VALUES ('epoch', gen_random_uuid()::TEXT) ON CONFLICT (key) DO NOTHING`,
+		`INSERT INTO urdr_meta (key, value) VALUES ('epoch', '` + store.NewEpoch() + `') ON CONFLICT (key) DO NOTHING`,
+		// The earlier epochs and where a restore ended each of them.
+		`INSERT INTO urdr_meta (key, value) VALUES ('epochs', '[]') ON CONFLICT (key) DO NOTHING`,
 		// The key signs command tokens. No client may learn it.
 		`INSERT INTO urdr_meta (key, value) VALUES ('token_key', gen_random_uuid()::TEXT || gen_random_uuid()::TEXT) ON CONFLICT (key) DO NOTHING`,
 		`INSERT INTO urdr_shards (shard, seq) SELECT n, 0 FROM generate_series(0, ` + strconv.Itoa(s.shards-1) + `) AS n WHERE ` + mine + `

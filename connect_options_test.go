@@ -53,16 +53,17 @@ func TestConnectConfiguration(t *testing.T) {
 	if remote.Shards() != c.Shards() {
 		t.Fatal("wrong configuration")
 	}
-	src := c.PositionInfo().GetSource()
-	p := store.Position{Source: src, Shard: 1, Key: "9"}.String()
-	q := store.Position{Source: src, Shard: 1, Key: "90"}.String()
+	at := func(shard int, key string) string {
+		return store.Position{Source: c.PositionInfo().GetSource(), Epoch: c.Epoch(), Shard: shard, Key: key}.String()
+	}
+	p, q := at(1, "9"), at(1, "90")
 	if j, err := remote.ShardOf(p); err != nil || j != 1 {
 		t.Fatal(j, err)
 	}
 	if cmp, ok := remote.ComparePositions(p, q); !ok || cmp != -1 {
 		t.Fatal(cmp, ok)
 	}
-	if _, ok := remote.ComparePositions(p, store.Position{Source: src, Shard: 2, Key: "90"}.String()); ok {
+	if _, ok := remote.ComparePositions(p, at(2, "90")); ok {
 		t.Fatal("compared different shards")
 	}
 }

@@ -1,0 +1,157 @@
+// Package recovery isolates the storage of a Cell after a restore from a
+// backup, reports what it holds and opens it again.
+//
+// A restored database looks like the original at an earlier time. If an
+// application simply opens it, a new event can take the ID of one that the
+// restore removed, and an old token, cursor or grant can apply to an event it
+// never named. The steps here prevent that:
+//
+//  1. Stop every process of the application and revoke its database access.
+//     Restore the backup.
+//  2. Isolate ends the epoch of the backup and names a new one. It fences every
+//     Cell that was opened before, revokes the grants and pauses the
+//     subscribers. No Cell opens until Resume, and a subscriber that the backup
+//     does not have starts paused too.
+//  3. Inspect checks the storage. It also lists the questions that the storage
+//     cannot answer, such as which events were sent to other systems.
+//  4. Resume opens the storage, with an answer to each of those questions. The
+//     subscribers stay paused, and an operator resumes them one by one.
+//
+// Nothing here resumes by itself.
+package recovery
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"io"
+	"slices"
+	"strings"
+
+	"connectrpc.com/connect/v2"
+
+	"github.com/mashiro/urdr/store"
+)
+
+// Storage gives an operator access to the storage of one Cell. It works while
+// no Cell can open the storage. Its calls are safe to repeat after a lost
+// answer.
+type Storage interface {
+	io.Closer
+	// Isolate ends the current epoch at the last event of each shard and starts
+	// the given one, which comes from NewEpoch. It keeps the source and the IDs
+	// of the events. A call with the same epoch completes an earlier one.
+	Isolate(ctx context.Context, epoch string) error
+	// Inspect reads the whole storage. It refuses one that is not isolated.
+	Inspect(ctx context.Context) (*Report, error)
+	// Resume lets Cells open the storage again. It inspects the storage once
+	// more and refuses an approval of another report.
+	Resume(ctx context.Context, a Approval) error
+}
+
+// NewEpoch returns a name for the history after a restore. Write it down
+// outside the restored storage before Isolate, to repeat the call with the same
+// value. Never use it for another restore: a backup does not know the epochs that
+// came after it, so Isolate cannot refuse one. Give the application's own
+// databases the same epoch.
+func NewEpoch() string { return store.NewEpoch() }
+
+// Report is what Inspect found.
+type Report struct {
+	Source string
+	// Epoch is the one that Isolate started. Previous ended with the restore.
+	Epoch, Previous string
+	// Events counts the positions that the log kept, deleted events included.
+	Events uint64
+	// Subscribers are all paused. They are the names that have progress in the
+	// storage or were ever paused or resumed there.
+	Subscribers []string
+	// Schedules counts the scheduled commands of earlier epochs. They never
+	// run. Cancel them, or schedule them again under other IDs.
+	Schedules int
+	// Problems stop Resume. Repair the storage or restore another backup.
+	Problems []Problem
+	// Questions need an answer from outside the storage.
+	Questions []Question
+}
+
+// Problem is a contradiction in the storage.
+type Problem struct{ Check, Detail string }
+
+// Question names a fact that the restored storage cannot prove.
+type Question string
+
+const (
+	// Deletions: no stream was deleted after the backup. One that was can be read
+	// again as soon as the storage is open, and nothing here can delete it before.
+	Deletions Question = "deletions"
+	// Decisions: the skips, pauses and other operator decisions made after the
+	// backup are made again, or are no longer needed.
+	Decisions Question = "decisions"
+	// Sends: what was sent to other systems after the backup is known, also
+	// for the events that the restore removed.
+	Sends Question = "sends"
+	// Schedules: it is known which schedules made or run after the backup
+	// still matter.
+	Schedules Question = "schedules"
+	// ReadModels: every read model and other database of the application was
+	// restored to the same time, or is rebuilt.
+	ReadModels Question = "read-models"
+)
+
+// Questions returns the questions that every restore leaves open.
+func Questions() []Question { return []Question{Deletions, Decisions, Sends, Schedules, ReadModels} }
+
+// Digest identifies the contents of the report.
+func (r *Report) Digest() string {
+	raw, err := json.Marshal(r)
+	if err != nil {
+		panic(err)
+	}
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
+}
+
+// Approval is an operator's decision to open the storage.
+type Approval struct {
+	// Epoch and Digest are those of the report that the operator read.
+	Epoch, Digest string
+	// Operator says who decided.
+	Operator string
+	// Evidence answers each question of the report, for example with the
+	// address of the reconciliation record. The storage keeps the answers, and
+	// nothing checks them.
+	Evidence map[Question]string
+}
+
+// Check reports why the approval does not open the storage of the report.
+func (a Approval) Check(r *Report) error {
+	refuse := func(format string, args ...any) error {
+		return connect.Errorf(connect.CodeFailedPrecondition, "recovery: "+format, args...)
+	}
+	if a.Epoch != r.Epoch {
+		return refuse("the approval is for another epoch")
+	}
+	if len(r.Problems) > 0 {
+		p := r.Problems[0]
+		return refuse("the storage has %d problems, first %s: %s", len(r.Problems), p.Check, p.Detail)
+	}
+	if a.Digest != r.Digest() {
+		return refuse("the storage does not match the approved report: inspect it again")
+	}
+	if strings.TrimSpace(a.Operator) == "" {
+		return refuse("the approval does not name its operator")
+	}
+	for _, q := range r.Questions {
+		if strings.TrimSpace(a.Evidence[q]) == "" {
+			return refuse("the approval has no evidence about %s", q)
+		}
+	}
+	for q := range a.Evidence {
+		if !slices.Contains(r.Questions, q) {
+			return refuse("the report does not ask about %q", q)
+		}
+	}
+	return nil
+}

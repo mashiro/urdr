@@ -11,6 +11,7 @@ import (
 	"github.com/mashiro/urdr"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
+	"github.com/mashiro/urdr/internal/cellepoch"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/durationpb"
 	"google.golang.org/protobuf/types/known/timestamppb"
@@ -19,7 +20,7 @@ import (
 // Handler serves the storage RPCs and readiness probe used by urdr.Connect.
 // Call c.Migrate before making the handler available to clients.
 func Handler(c urdr.Cell) http.Handler {
-	srv := connect.NewServer()
+	srv := connect.NewServer(cellepoch.Check(c))
 	urdrv1connect.RegisterCellAtomicServiceHandler(srv, c)
 	urdrv1connect.RegisterCellStateServiceHandler(srv, c)
 	urdrv1connect.RegisterCellInspectServiceHandler(srv, c)
@@ -28,11 +29,7 @@ func Handler(c urdr.Cell) http.Handler {
 	urdrv1connect.RegisterCellInfoServiceHandler(srv, infoService{c})
 	mux := http.NewServeMux()
 	connecthttp.Mount(mux, srv)
-	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
-		if err := c.Check(r.Context()); err != nil {
-			w.WriteHeader(http.StatusServiceUnavailable)
-		}
-	})
+	mux.HandleFunc("GET /readyz", cellepoch.Ready(c))
 	return mux
 }
 

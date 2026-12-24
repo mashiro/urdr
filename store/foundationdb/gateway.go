@@ -19,6 +19,7 @@ import (
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/cellatomic"
 	"github.com/mashiro/urdr/internal/commandtoken"
+	"github.com/mashiro/urdr/internal/logposition"
 	"github.com/mashiro/urdr/store"
 )
 
@@ -42,7 +43,9 @@ type gateway struct {
 	db                 fdb.Transactor
 	clusterFile        string
 	domain, source     string
+	log                logposition.Log
 	tokens             commandtoken.Issuer
+	tokenLifetime      time.Duration
 	shards             int
 	outcomeRetention   time.Duration
 	ephemeralRetention time.Duration
@@ -50,6 +53,8 @@ type gateway struct {
 	clock              atomic.Pointer[func() time.Time]
 	turns              sync.Map
 	polls              sync.Map // queueKey -> *queuePoll
+	// inspecting reports a damaged log or lane instead of halting it.
+	inspecting bool
 }
 
 func (g *gateway) clockNow() time.Time {
@@ -75,6 +80,30 @@ func openGateway(path, domain, source string, shards int) (*gateway, error) {
 // openGatewayWithOptions binds a source and shard count to a domain with
 // optional gateway settings.
 func openGatewayWithOptions(path, domain, source string, shards int, opts ...Option) (*gateway, error) {
+	g, err := newGateway(path, domain, source, shards, opts...)
+	if err != nil {
+		return nil, err
+	}
+	id, history, err := g.bind(context.Background())
+	if err != nil {
+		return nil, err
+	}
+	g.adopt(id, history)
+	behind, err := g.checkEnds(context.Background())
+	if err == nil && behind != "" {
+		err = connect.NewError(connect.CodeFailedPrecondition, behind)
+	}
+	return g, err
+}
+
+// adopt makes g a process of one epoch.
+func (g *gateway) adopt(id identity, history logposition.History) {
+	g.log = logposition.New(g.source, g.shards, history)
+	g.tokens = commandtoken.NewIssuer(g.source, id.epoch, id.key)
+}
+
+// newGateway connects without reading or creating the domain.
+func newGateway(path, domain, source string, shards int, opts ...Option) (*gateway, error) {
 	// compactPosition writes the shard as one byte.
 	if shards < 1 || shards > 256 || !valid(domain) || !valid(source) {
 		return nil, errors.New("invalid layout")
@@ -104,6 +133,7 @@ func openGatewayWithOptions(path, domain, source string, shards int, opts ...Opt
 		shards:             shards,
 		ephemeralRetention: ephemeralOutcomeRetention,
 		maxGrantAge:        defaultMaxGrantAge,
+		tokenLifetime:      commandtoken.DefaultLifetime,
 	}
 	var cfg config
 	for _, opt := range opts {
@@ -115,71 +145,65 @@ func openGatewayWithOptions(path, domain, source string, shards int, opts ...Opt
 	if cfg.maxGrantAge != nil && *cfg.maxGrantAge >= 0 {
 		g.maxGrantAge = *cfg.maxGrantAge
 	}
-	if g.tokens, err = g.bind(context.Background()); err != nil {
-		return nil, err
+	if cfg.tokenLifetime > 0 {
+		g.tokenLifetime = cfg.tokenLifetime
 	}
 	return g, nil
 }
 
 // Migrate verifies the binding that opening the gateway created.
 func (g *gateway) Migrate(ctx context.Context) error {
-	tokens, err := g.bind(ctx)
-	if err != nil {
-		return err
+	b, err := run(ctx, g.db.ReadTransact, func(tx fdb.ReadTransaction) (*bound, error) { return g.identity(tx) })
+	// Only a restore isolates an open domain, always in another epoch.
+	if err == nil && b.id.epoch != g.log.Epoch() {
+		return cellatomic.Restored()
 	}
-	if tokens.Epoch() != g.tokens.Epoch() {
-		return errors.New("the domain has another epoch than when it was opened")
-	}
-	return nil
+	return err
 }
 
-// bind creates the immutable binding or verifies the existing one.
-func (g *gateway) bind(ctx context.Context) (commandtoken.Issuer, error) {
+// bind creates the binding or verifies the existing one. The layout and the
+// source never change, and only a restore changes the epoch.
+func (g *gateway) bind(ctx context.Context) (identity, logposition.History, error) {
 	if err := ctx.Err(); err != nil {
-		return commandtoken.Issuer{}, err
+		return identity{}, nil, err
 	}
 	domain, source, shards := g.domain, g.source, g.shards
 	layout, owner, config := binding(domain, source, shards)
 	if len(config) > maxValue {
-		return commandtoken.Issuer{}, errors.New("invalid layout")
+		return identity{}, nil, errors.New("invalid layout")
 	}
-	raw, err := g.db.Transact(func(tx fdb.Transaction) (any, error) {
+	out, err := g.db.Transact(func(tx fdb.Transaction) (any, error) {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
 		a, b, c := tx.Get(layout), tx.Get(owner), tx.Get(identityKey(domain))
-		old, bound, identity := a.MustGet(), b.MustGet(), c.MustGet()
-		if old == nil && bound == nil {
-			identity = tuple.Tuple{rand.Text(), []byte(rand.Text())}.Pack()
+		old, name, raw := a.MustGet(), b.MustGet(), c.MustGet()
+		if old == nil && name == nil {
+			id := identity{epoch: store.NewEpoch(), key: []byte(rand.Text()), state: domainOpen}
 			tx.Set(layout, config)
 			tx.Set(owner, []byte(domain))
-			tx.Set(identityKey(domain), identity)
-		} else if !bytes.Equal(old, config) || string(bound) != domain {
+			tx.Set(identityKey(domain), id.pack())
+			tx.Set(g.auditKey(), auditState{epoch: id.epoch}.pack())
+			return &bound{id, logposition.Started(id.epoch)}, nil
+		}
+		if !bytes.Equal(old, config) || string(name) != domain {
 			return nil, errors.New("layout mismatch")
 		}
-		return identity, nil
+		id, err := decodeIdentity(raw)
+		if err != nil {
+			return nil, err
+		}
+		if id.state != domainOpen {
+			return nil, cellatomic.Isolated()
+		}
+		history, err := readHistory(tx, domain, id.epoch)
+		return &bound{id, history}, err
 	})
 	if err != nil {
-		return commandtoken.Issuer{}, err
+		return identity{}, nil, err
 	}
-	return decodeIdentity(source, raw.([]byte))
-}
-
-// identityKey holds the domain's epoch and the key that signs its command
-// tokens. No client may learn the key.
-func identityKey(domain string) fdb.Key { return tuple.Tuple{"dense", "identity", domain}.Pack() }
-
-func decodeIdentity(source string, raw []byte) (commandtoken.Issuer, error) {
-	fields, err := tuple.Unpack(raw)
-	if err != nil || len(fields) != 2 {
-		return commandtoken.Issuer{}, gap()
-	}
-	epoch, ok := fields[0].(string)
-	key, keyed := fields[1].([]byte)
-	if !ok || !keyed || epoch == "" || len(key) < 16 {
-		return commandtoken.Issuer{}, gap()
-	}
-	return commandtoken.NewIssuer(source, epoch, key), nil
+	b := out.(*bound)
+	return b.id, b.history, logposition.New(source, shards, b.history).Validate()
 }
 
 func (g *gateway) key(j int, kind string, parts ...tuple.TupleElement) fdb.Key {
@@ -247,7 +271,7 @@ func (g *gateway) readWindow(ctx context.Context, r *v.ReadHistoryRequest, limit
 		copies = func() map[uint64]*v.ClusterRecord { <-ready; return rows }
 	}
 
-	return run(ctx, g.db.ReadTransact, func(tx fdb.ReadTransaction) (*v.ReadHistoryResponse, error) {
+	return read(ctx, g, func(tx fdb.ReadTransaction) (*v.ReadHistoryResponse, error) {
 		headF := tx.Get(g.streamKey("head", ref))
 		sv := r.GetSnapshotStateVersion()
 		var snapF fdb.FutureByteSlice
@@ -310,7 +334,7 @@ func (g *gateway) ReadStreamPage(ctx context.Context, r *v.ReadStreamPageRequest
 	if reqLimit := int(r.GetLimit()); reqLimit > 0 && reqLimit < limit {
 		limit = reqLimit
 	}
-	return run(ctx, g.db.ReadTransact, func(tx fdb.ReadTransaction) (*v.ReadStreamPageResponse, error) {
+	return read(ctx, g, func(tx fdb.ReadTransaction) (*v.ReadStreamPageResponse, error) {
 		raw := tx.Get(g.streamKey("head", ref)).MustGet()
 		n, err := g.headNumber(raw)
 		if err != nil {
@@ -370,7 +394,7 @@ func (g *gateway) LookupDecision(ctx context.Context, r *v.LookupDecisionRequest
 
 	var t timing
 	defer func() { t.keep(ctx, timing.lookup) }()
-	return run(ctx, g.db.ReadTransact, func(tx fdb.ReadTransaction) (*v.LookupDecisionResponse, error) {
+	return read(ctx, g, func(tx fdb.ReadTransaction) (*v.LookupDecisionResponse, error) {
 		t.begin()
 		ref := streamRef(r)
 		j := g.shard(ref)
@@ -484,7 +508,7 @@ func (g *gateway) compactPosition(rec *v.ClusterRecord) ([]byte, error) {
 }
 
 func binding(domain, source string, shards int) (fdb.Key, fdb.Key, []byte) {
-	config := tuple.Tuple{24, source, shards}
+	config := tuple.Tuple{27, source, shards}
 	return tuple.Tuple{"dense", "layout", domain}.Pack(), tuple.Tuple{"dense", "source", source}.Pack(), config.Pack()
 }
 
@@ -498,13 +522,14 @@ func (g *gateway) Check(ctx context.Context) error {
 		if !bytes.Equal(layout.MustGet(), config) || string(owner.MustGet()) != g.domain {
 			return nil, gap()
 		}
-		if tokens, err := decodeIdentity(g.source, identity.MustGet()); err != nil || tokens.Epoch() != g.tokens.Epoch() {
-			return nil, gap()
+		if _, err := decodeIdentity(identity.MustGet()); err != nil {
+			return nil, err
 		}
-		if string(audit.MustGet()) == "halt" {
-			return nil, errAuditHalted
+		a, err := g.auditIn(audit.MustGet())
+		if err == nil && a.until == auditHalted {
+			err = errAuditHalted
 		}
-		return &struct{}{}, nil
+		return &struct{}{}, err
 	})
 	return err
 }

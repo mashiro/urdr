@@ -6,20 +6,22 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/mashiro/urdr/internal/scoped"
 	"github.com/mashiro/urdr/store"
 )
 
 func TestPositionKeepsAnyOrderKey(t *testing.T) {
 	seen := map[string]bool{}
 	for _, want := range []store.Position{
-		{Source: "orders/eu", Shard: 0, Key: "\x00"},
-		{Source: "orders/eu", Shard: 0, Key: "\x00\x00"},
-		{Source: "orders/eu", Shard: 1, Key: "\x00"},
-		{Source: "orders", Shard: 0, Key: "\x00"},
-		{Source: "日本", Shard: 255, Key: strings.Repeat("\xff", 12)},
-		{Source: "a", Shard: 256, Key: "7:19"},
-		{Source: "a", Shard: 70_000, Key: strings.Repeat("k", 4096)},
-		{Source: "a", Shard: math.MaxInt32, Key: "/%.\n"},
+		{Source: "orders/eu", Epoch: "first", Shard: 0, Key: "\x00"},
+		{Source: "orders/eu", Epoch: "second", Shard: 0, Key: "\x00"},
+		{Source: "orders/eu", Epoch: "first", Shard: 0, Key: "\x00\x00"},
+		{Source: "orders/eu", Epoch: "first", Shard: 1, Key: "\x00"},
+		{Source: "orders", Epoch: "first", Shard: 0, Key: "\x00"},
+		{Source: "日本", Epoch: "first", Shard: 255, Key: strings.Repeat("\xff", 12)},
+		{Source: "a", Epoch: "first", Shard: 256, Key: "7:19"},
+		{Source: "a", Epoch: "first", Shard: 70_000, Key: strings.Repeat("k", 4096)},
+		{Source: "a", Epoch: "first", Shard: math.MaxInt32, Key: "/%.\n"},
 	} {
 		value := want.String()
 		if seen[value] {
@@ -36,7 +38,7 @@ func TestPositionKeepsAnyOrderKey(t *testing.T) {
 }
 
 func TestPositionOfNoEventIsEmpty(t *testing.T) {
-	if got := (store.Position{Source: "a", Shard: 3}).String(); got != "" {
+	if got := (store.Position{Source: "a", Epoch: "first", Shard: 3}).String(); got != "" {
 		t.Errorf("a position without a key = %q", got)
 	}
 	if got, err := store.ParsePosition(""); err != nil || got != (store.Position{}) {
@@ -47,8 +49,8 @@ func TestPositionOfNoEventIsEmpty(t *testing.T) {
 // A store with keys of one length would notice a missing byte itself. The
 // others need the position to tell.
 func TestPositionRefusesDamage(t *testing.T) {
-	value := store.Position{Source: "shop", Shard: 300, Key: "abcdefghijkl"}.String()
-	other := store.Position{Source: "store", Shard: 300, Key: "abcdefghijkl"}.String()
+	value := store.Position{Source: "shop", Epoch: "first", Shard: 300, Key: "abcdefghijkl"}.String()
+	other := store.Position{Source: "store", Epoch: "first", Shard: 300, Key: "abcdefghijkl"}.String()
 	refuse := func(name, bad string) {
 		t.Helper()
 		if got, err := store.ParsePosition(bad); err == nil {
@@ -69,9 +71,26 @@ func TestPositionRefusesDamage(t *testing.T) {
 	refuse("longer", value+"\n")
 	refuse("part added", value+".AA")
 	refuse("another source", other[:strings.LastIndexByte(other, '.')]+value[strings.LastIndexByte(value, '.'):])
-	refuse("no source", store.Position{Shard: 1, Key: "a"}.String())
-	refuse("no shard", store.Position{Source: "shop", Shard: -1, Key: "a"}.String())
-	refuse("shard too large", store.Position{Source: "shop", Shard: math.MaxInt32 + 1, Key: "a"}.String())
-	refuse("former format", "s1."+base64.RawURLEncoding.EncodeToString([]byte("shop"))+"."+base64.RawURLEncoding.EncodeToString([]byte("3:42")))
+	refuse("no source", store.Position{Epoch: "first", Shard: 1, Key: "a"}.String())
+	refuse("no epoch", store.Position{Source: "shop", Shard: 1, Key: "a"}.String())
+	refuse("no shard", store.Position{Source: "shop", Epoch: "first", Shard: -1, Key: "a"}.String())
+	refuse("shard too large", store.Position{Source: "shop", Epoch: "first", Shard: math.MaxInt32 + 1, Key: "a"}.String())
+	encoded := base64.RawURLEncoding.EncodeToString
+	refuse("former format", "s1."+encoded([]byte("shop"))+"."+encoded([]byte("3:42")))
+	refuse("former format", scoped.Encode("p1", "shop", []byte("\x03a")))
+	refuse("epoch without an end", scoped.Encode("p2", "shop", []byte("\x09first\x03a")))
+	refuse("epoch with a longer number", scoped.Encode("p2", "shop", []byte("\x85\x00first\x03a")))
 	refuse("text", "3:42")
+}
+
+func TestEpochNames(t *testing.T) {
+	a, b := store.NewEpoch(), store.NewEpoch()
+	if a == b || !store.ValidEpoch(a) || !store.ValidEpoch(b) {
+		t.Fatal(a, b)
+	}
+	for _, bad := range []string{"", "2", "2026-12-24", a[1:], a + "A", "ABCDEFGHIJKL1"} {
+		if store.ValidEpoch(bad) {
+			t.Errorf("accepted the epoch %q", bad)
+		}
+	}
 }

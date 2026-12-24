@@ -42,6 +42,9 @@ type outcome struct {
 	// Epoch is the epoch of the database at the commit.
 	Epoch     string
 	Rejection []byte
+	// TokenExpires is the end of the query period of the command's token. A
+	// replay does not move it.
+	TokenExpires time.Time
 }
 
 // streamVersion is where a command left one stream.
@@ -65,9 +68,7 @@ func (*duplicateCommandError) Is(target error) bool { return target == store.Err
 // Load streams a stream's events in version order (or newest first).
 func (s *database) Load(ctx context.Context, stream store.StreamRef, r store.Range) iter.Seq2[event, error] {
 	return func(yield func(event, error) bool) {
-		if r.After > math.MaxInt64 {
-			return
-		}
+		after := int64(min(r.After, math.MaxInt64))
 		shard := s.shard(stream)
 		before := int64(0)
 		if r.Before > 0 && r.Before <= math.MaxInt64 {
@@ -78,23 +79,23 @@ func (s *database) Load(ctx context.Context, stream store.StreamRef, r store.Ran
 			order = "DESC"
 		}
 		limitSQL := ""
-		args := []any{shard, stream.Type, stream.ID, int64(r.After), before}
+		args := []any{shard, stream.Type, stream.ID, after, before}
 		if r.Limit > 0 {
 			limitSQL = " LIMIT $6"
 			args = append(args, r.Limit)
 		}
 		var q string
 		if r.DataOnly {
-			q = `SELECT version, seq, data, event_case FROM urdr_events
+			q = `SELECT version, seq, data, event_case, epoch FROM urdr_events
 				WHERE shard = $1 AND stream_type = $2 AND stream_id = $3
-				  AND version > $4 AND ($5::INT8 = 0 OR version < $5)
+				  AND version > $4 AND ($5::INT8 = 0 OR version < $5) AND ` + s.inEpoch() + `
 				ORDER BY version ` + order + limitSQL
 		} else {
-			q = `SELECT version, seq, data, event_case, recorded_at,
+			q = `SELECT version, seq, data, event_case, epoch, recorded_at,
 				        command, run_id, caused_by, correlation_id, actor, trace_parent, COALESCE(stored_at, recorded_at)
 				FROM urdr_events
 				WHERE shard = $1 AND stream_type = $2 AND stream_id = $3
-				  AND version > $4 AND ($5::INT8 = 0 OR version < $5)
+				  AND version > $4 AND ($5::INT8 = 0 OR version < $5) AND ` + s.inEpoch() + `
 				ORDER BY version ` + order + limitSQL
 		}
 		rows, err := s.pool.Query(ctx, q, args...)
@@ -107,21 +108,23 @@ func (s *database) Load(ctx context.Context, stream store.StreamRef, r store.Ran
 			rec := event{Record: store.Record{Stream: stream, Shard: int(shard)}}
 			var ver, seq int64
 			if r.DataOnly {
-				if err := rows.Scan(&ver, &seq, &rec.Data, &rec.Case); err != nil {
+				if err := rows.Scan(&ver, &seq, &rec.Data, &rec.Case, &rec.Epoch); err != nil {
 					yield(event{}, err)
 					return
 				}
 			} else {
-				var causedBy string
 				if err := rows.Scan(
-					&ver, &seq, &rec.Data, &rec.Case, &rec.RecordedAt,
-					&rec.Metadata.Command, &rec.Metadata.RunID, &causedBy,
+					&ver, &seq, &rec.Data, &rec.Case, &rec.Epoch, &rec.RecordedAt,
+					&rec.Metadata.Command, &rec.Metadata.RunID, &rec.Metadata.CausedBy,
 					&rec.Metadata.CorrelationID, &rec.Metadata.Actor, &rec.TraceContext, &rec.StoredAt,
 				); err != nil {
 					yield(event{}, err)
 					return
 				}
-				rec.Metadata.CausedBy = causedBy
+			}
+			if err := s.known(rec.Epoch); err != nil {
+				yield(event{}, err)
+				return
 			}
 			rec.Version = uint64(ver)
 			rec.Seq = uint64(seq)
@@ -137,12 +140,12 @@ func (s *database) Load(ctx context.Context, stream store.StreamRef, r store.Ran
 
 // Event returns the stored event at key.
 func (s *database) Event(ctx context.Context, key eventKey) (event, error) {
-	return s.scanRecord(s.pool.QueryRow(ctx, eventByKeySQL, key.shard, int64(key.seq)))
+	return s.scanRecord(s.pool.QueryRow(ctx, eventByKeySQL+" AND "+s.inEpoch(), key.shard, int64(key.seq)))
 }
 
 const eventByKeySQL = `
 		SELECT shard, seq, stream_type, stream_id, version, event_case, data, recorded_at,
-		       command, run_id, caused_by, correlation_id, actor, trace_parent, COALESCE(stored_at, recorded_at)
+		       command, run_id, caused_by, correlation_id, actor, trace_parent, COALESCE(stored_at, recorded_at), epoch
 		FROM urdr_events
 		WHERE shard = $1 AND seq = $2`
 
@@ -150,12 +153,11 @@ const eventByKeySQL = `
 func (s *database) scanRecord(row pgx.Row) (event, error) {
 	var rec event
 	var ver, seq int64
-	var causedBy string
 	err := row.Scan(
 		&rec.Shard, &seq, &rec.Stream.Type, &rec.Stream.ID, &ver,
 		&rec.Case, &rec.Data, &rec.RecordedAt,
-		&rec.Metadata.Command, &rec.Metadata.RunID, &causedBy,
-		&rec.Metadata.CorrelationID, &rec.Metadata.Actor, &rec.TraceContext, &rec.StoredAt,
+		&rec.Metadata.Command, &rec.Metadata.RunID, &rec.Metadata.CausedBy,
+		&rec.Metadata.CorrelationID, &rec.Metadata.Actor, &rec.TraceContext, &rec.StoredAt, &rec.Epoch,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return event{}, store.ErrUnknownPosition
@@ -165,14 +167,17 @@ func (s *database) scanRecord(row pgx.Row) (event, error) {
 	}
 	rec.Version = uint64(ver)
 	rec.Seq = uint64(seq)
-	rec.Metadata.CausedBy = causedBy
-	return rec, nil
+	if seq == 0 {
+		// A grant has one empty row when it has no events.
+		return rec, nil
+	}
+	return rec, s.known(rec.Epoch)
 }
 
 // Streams lists streams of f.Type in UTF-8 byte order (1 row per stream).
 func (s *database) Streams(ctx context.Context, f store.StreamFilter) ([]store.StreamInfo, error) {
 	from, inclusive, to := f.Bounds()
-	q := `SELECT stream_id, version, updated_at FROM urdr_streams WHERE stream_type = $1`
+	q := `SELECT stream_id, version, updated_at FROM urdr_streams WHERE stream_type = $1 AND ` + s.inEpoch()
 	args := []any{f.Type}
 	argN := 2
 	if from != "" {
@@ -228,7 +233,7 @@ func (s *database) LoadSnapshot(ctx context.Context, stream store.StreamRef, sta
 	err := s.pool.QueryRow(ctx, `
 			SELECT version, data FROM urdr_snapshots
 			WHERE shard = $1 AND stream_type = $2 AND stream_id = $3 AND state_version = $4
-			  AND ($5::INT8 = 0 OR version <= $5)`,
+			  AND ($5::INT8 = 0 OR version <= $5) AND `+s.inEpoch(),
 		shard, stream.Type, stream.ID, stateVersion, upToArg,
 	).Scan(&ver, &data)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -254,12 +259,12 @@ func (s *database) ReadHistoryPage(ctx context.Context, stream store.StreamRef, 
 				WHERE shard = $1 AND stream_type = $2 AND stream_id = $3
 			), 0)) AS v
 		)
-		SELECT 0::INT2 AS kind, head.v AS version, 0::INT8 AS seq, NULL::bytea AS data, ''::text AS event_case
-		FROM head
+		SELECT 0::INT2 AS kind, head.v AS version, 0::INT8 AS seq, NULL::bytea AS data, ''::text AS event_case, ''::text AS epoch
+		FROM head WHERE ` + s.inEpoch() + `
 		UNION ALL
-		SELECT 1::INT2 AS kind, h.version, h.seq, h.data, h.event_case
+		SELECT 1::INT2 AS kind, h.version, h.seq, h.data, h.event_case, h.epoch
 		FROM (
-			SELECT version, seq, data, event_case
+			SELECT version, seq, data, event_case, epoch
 			FROM urdr_events
 			WHERE shard = $1 AND stream_type = $2 AND stream_id = $3
 			  AND version > $4 AND version <= (SELECT v FROM head)
@@ -276,17 +281,20 @@ func (s *database) ReadHistoryPage(ctx context.Context, stream store.StreamRef, 
 	var records []event
 	for rows.Next() {
 		var kind int16
-		var evCase string
+		var evCase, epoch string
 		var ver, seq int64
 		var data []byte
-		if err := rows.Scan(&kind, &ver, &seq, &data, &evCase); err != nil {
+		if err := rows.Scan(&kind, &ver, &seq, &data, &evCase, &epoch); err != nil {
 			return 0, nil, err
 		}
 		if kind == 0 {
 			resolved = uint64(ver)
 			continue
 		}
-		records = append(records, event{Seq: uint64(seq), Record: store.Record{
+		if err := s.known(epoch); err != nil {
+			return 0, nil, err
+		}
+		records = append(records, event{Seq: uint64(seq), Epoch: epoch, Record: store.Record{
 			Stream:  stream,
 			Shard:   int(shard),
 			Version: uint64(ver),
@@ -446,9 +454,9 @@ const appendEventsSQL = `WITH s AS (
 ), ins AS (
  INSERT INTO urdr_events
   (shard, seq, stream_type, stream_id, version, event_case, data, recorded_at,
-   command, run_id, caused_by, correlation_id, actor, trace_parent)
+   command, run_id, caused_by, correlation_id, actor, trace_parent, epoch)
  SELECT s.shard, s.seq - $5 + ev.ord, $2, $3, $4 + ev.ord, ev.event_case, ev.data, $15::timestamptz,
-        $9, $10, $11, $12, $13, $14
+        $9, $10, $11, $12, $13, $14, ` + currentEpoch + `
  FROM s CROSS JOIN UNNEST($6::INT8[], $7::TEXT[], $8::BYTEA[]) AS ev(ord, event_case, data)
 )`
 
@@ -465,15 +473,15 @@ const (
 const otherSeq = `COALESCE(NULLIF(current_setting('urdr.seq', true), ''), '0')::int8`
 
 // replaceOutcome completes the row that outcomeClaimSQL reserved.
-const replaceOutcome = ` ON CONFLICT (key) DO UPDATE SET stream_type = EXCLUDED.stream_type, stream_id = EXCLUDED.stream_id, second_type = EXCLUDED.second_type, second_id = EXCLUDED.second_id, version = EXCLUDED.version, second_ver = EXCLUDED.second_ver, events = EXCLUDED.events, second_events = EXCLUDED.second_events, last_seq = EXCLUDED.last_seq, second_seq = EXCLUDED.second_seq, command = EXCLUDED.command, epoch = EXCLUDED.epoch, rejection = EXCLUDED.rejection, recorded_at = EXCLUDED.recorded_at, request_hash = EXCLUDED.request_hash`
+const replaceOutcome = ` ON CONFLICT (key) DO UPDATE SET stream_type = EXCLUDED.stream_type, stream_id = EXCLUDED.stream_id, second_type = EXCLUDED.second_type, second_id = EXCLUDED.second_id, version = EXCLUDED.version, second_ver = EXCLUDED.second_ver, events = EXCLUDED.events, second_events = EXCLUDED.second_events, last_seq = EXCLUDED.last_seq, second_seq = EXCLUDED.second_seq, command = EXCLUDED.command, epoch = EXCLUDED.epoch, rejection = EXCLUDED.rejection, token_expires = EXCLUDED.token_expires, recorded_at = EXCLUDED.recorded_at, request_hash = EXCLUDED.request_hash`
 
 // appendOutcomeSQL completes appendEventsSQL with the command's outcome and
-// the last sequence of each stream. $29 is whether s is of the second stream.
+// the last sequence of each stream. $30 is whether s is of the second stream.
 const appendOutcomeSQL = `, cmd AS (
  INSERT INTO urdr_commands (key, stream_type, stream_id, second_type, second_id,
-  version, second_ver, events, second_events, command, epoch, rejection, request_hash, last_seq, second_seq, recorded_at)
- SELECT $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28,
-  CASE WHEN $29::bool THEN ` + otherSeq + ` ELSE s.seq END, CASE WHEN $29 THEN s.seq ELSE ` + otherSeq + ` END, now() FROM s
+  version, second_ver, events, second_events, command, epoch, rejection, request_hash, token_expires, last_seq, second_seq, recorded_at)
+ SELECT $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29,
+  CASE WHEN $30::bool THEN ` + otherSeq + ` ELSE s.seq END, CASE WHEN $30 THEN s.seq ELSE ` + otherSeq + ` END, now() FROM s
 ` + replaceOutcome + `
 )`
 
@@ -698,7 +706,7 @@ func (s *database) deleteStream(ctx context.Context, r *v.DeleteStreamRequest, c
 			return err
 		}
 		if maxSeq > 0 {
-			if err := checkSubscribers(ctx, tx, r, shard, maxSeq); err != nil {
+			if err := c.checkSubscribers(ctx, tx, r, shard, maxSeq); err != nil {
 				return err
 			}
 			if err := c.deleteSteps(ctx, tx, stream, shard); err != nil {
@@ -735,7 +743,7 @@ func (s *database) deleteStream(ctx context.Context, r *v.DeleteStreamRequest, c
 
 // Outcome returns the recorded outcome for key within retention.
 func (s *database) Outcome(ctx context.Context, key string, retention time.Duration) (outcome, bool, error) {
-	o, recordedAt, err := scanOutcome(s.pool.QueryRow(ctx, `SELECT `+outcomeColumns+` FROM urdr_commands WHERE key = $1`, key))
+	o, recordedAt, err := scanOutcome(s.pool.QueryRow(ctx, `SELECT `+outcomeColumns+` FROM urdr_commands WHERE key = $1 AND `+s.inEpoch(), key))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return outcome{}, false, nil
 	}
@@ -749,13 +757,13 @@ func (s *database) Outcome(ctx context.Context, key string, retention time.Durat
 }
 
 const outcomeColumns = `key, stream_type, stream_id, second_type, second_id,
- version, second_ver, events, second_events, last_seq, second_seq, command, epoch, rejection, recorded_at, request_hash`
+ version, second_ver, events, second_events, last_seq, second_seq, command, epoch, rejection, recorded_at, request_hash, token_expires`
 
 // scanOutcome reads a row of outcomeColumns.
 func scanOutcome(row pgx.Row) (o outcome, recordedAt time.Time, err error) {
 	var a, b streamVersion
 	if err := row.Scan(&o.Key, &a.Stream.Type, &a.Stream.ID, &b.Stream.Type, &b.Stream.ID,
-		&a.Version, &b.Version, &a.Events, &b.Events, &a.Seq, &b.Seq, &o.Command, &o.Epoch, &o.Rejection, &recordedAt, &o.RequestHash); err != nil {
+		&a.Version, &b.Version, &a.Events, &b.Events, &a.Seq, &b.Seq, &o.Command, &o.Epoch, &o.Rejection, &recordedAt, &o.RequestHash, &o.TokenExpires); err != nil {
 		return outcome{}, time.Time{}, err
 	}
 	for _, s := range []streamVersion{a, b} {
@@ -770,7 +778,7 @@ func scanOutcome(row pgx.Row) (o outcome, recordedAt time.Time, err error) {
 func (s *database) LookupUnique(ctx context.Context, namespace, value string) (store.StreamRef, bool, error) {
 	var ref store.StreamRef
 	err := s.pool.QueryRow(ctx,
-		`SELECT stream_type, stream_id FROM urdr_unique u WHERE namespace = $1 AND value = $2 AND NOT `+staleClaim,
+		`SELECT stream_type, stream_id FROM urdr_unique u WHERE namespace = $1 AND value = $2 AND NOT `+staleClaim+` AND `+s.inEpoch(),
 		namespace, value,
 	).Scan(&ref.Type, &ref.ID)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -799,13 +807,13 @@ func outcomeCutoff(retention time.Duration) *time.Time {
 }
 
 // outcomeArgs returns o's columns without its sequences and time: key, the two
-// streams, their versions and numbers of events, command, epoch, rejection and
-// request hash.
+// streams, their versions and numbers of events, command, epoch, rejection,
+// request hash and the end of the token's query period.
 func outcomeArgs(o outcome) []any {
 	var s [2]streamVersion
 	copy(s[:], o.Streams)
 	return []any{o.Key, s[0].Stream.Type, s[0].Stream.ID, s[1].Stream.Type, s[1].Stream.ID, int64(s[0].Version), int64(s[1].Version),
-		int16(s[0].Events), int16(s[1].Events), o.Command, o.Epoch, o.Rejection, bytesOrEmpty(o.RequestHash)}
+		int16(s[0].Events), int16(s[1].Events), o.Command, o.Epoch, o.Rejection, bytesOrEmpty(o.RequestHash), o.TokenExpires}
 }
 
 // queueOutcome queues the record of the outcome o of a command without
@@ -814,8 +822,8 @@ func outcomeArgs(o outcome) []any {
 func queueOutcome(batch *pgx.Batch, o outcome) {
 	batch.Queue(`
 		INSERT INTO urdr_commands (key, stream_type, stream_id, second_type, second_id,
-			 version, second_ver, events, second_events, command, epoch, rejection, request_hash, recorded_at)
-		SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, now() WHERE `+appendGate+replaceOutcome,
+			 version, second_ver, events, second_events, command, epoch, rejection, request_hash, token_expires, recorded_at)
+		SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, now() WHERE `+appendGate+replaceOutcome,
 		outcomeArgs(o)...,
 	)
 }

@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"connectrpc.com/connect/v2"
 
@@ -221,22 +222,24 @@ func checkTokenForged(t *testing.T, c, other urdr.Cell) {
 	}
 	signature := token[strings.LastIndexByte(token, '.'):]
 	forger := commandtoken.NewIssuer(parsed.Source, parsed.Epoch, []byte("not the key of the Cell"))
-	forge := func(epoch string, ranges ...commandtoken.Range) string { return forger.Issue(epoch, ranges...) }
+	forge := func(expires time.Time, ranges ...commandtoken.Range) string {
+		return forger.Issue(parsed.Epoch, expires, ranges...)
+	}
 	part := parsed.Ranges[0]
 	part.First++
 	for name, bad := range map[string]string{
 		"empty":           "",
 		"position":        parsed.Ranges[0].Position,
-		"without a side":  forge(parsed.Epoch, parsed.Ranges[0]),
-		"without a write": forge(parsed.Epoch),
-		"shorter":         forge(parsed.Epoch, part, parsed.Ranges[1]),
-		"another epoch":   forge("another", parsed.Ranges...),
-		"another key":     forge(parsed.Epoch, parsed.Ranges...),
+		"without a side":  forge(parsed.Expires, parsed.Ranges[0]),
+		"without a write": forge(parsed.Expires),
+		"shorter":         forge(parsed.Expires, part, parsed.Ranges[1]),
+		"longer":          forge(parsed.Expires.Add(time.Hour), parsed.Ranges...),
+		"another key":     forge(parsed.Expires, parsed.Ranges...),
 		"another Cell":    newWriter(t, other).commit(writes{a, 2}, writes{b, 1}),
 	} {
 		t.Run(name, func(t *testing.T) {
 			refuseToken(t, c, bad, connect.CodeInvalidArgument)
-			if i := strings.LastIndexByte(bad, '.'); strings.HasPrefix(bad, "c1.") && bad[:i]+signature != token {
+			if i := strings.LastIndexByte(bad, '.'); strings.HasPrefix(bad, "c3.") && bad[:i]+signature != token {
 				refuseToken(t, c, bad[:i]+signature, connect.CodeInvalidArgument)
 			}
 		})

@@ -20,7 +20,6 @@ import (
 	"github.com/mashiro/urdr/internal/cellstate"
 	"github.com/mashiro/urdr/internal/commandtoken"
 	"github.com/mashiro/urdr/store"
-	"google.golang.org/protobuf/proto"
 )
 
 const (
@@ -46,22 +45,27 @@ func (g *gateway) total(raw []byte) (uint64, error) {
 const stampBytes = 12
 
 func (g *gateway) position(j int, stamp []byte) string {
-	return store.Position{Source: g.source, Shard: j, Key: string(stamp)}.String()
+	return g.log.At(j, string(stamp))
 }
 
 // place returns where a position of this log is. It refuses a key that
 // FoundationDB cannot have issued.
 func (g *gateway) place(position string) (int, tuple.Versionstamp, error) {
-	at, err := store.ParsePosition(position)
-	if err != nil || at.Source != g.source || at.Shard >= g.shards || len(at.Key) != stampBytes {
+	at, err := g.log.Place(position)
+	if err != nil {
+		return 0, tuple.Versionstamp{}, err
+	}
+	if !committedStamp(at.Key) {
 		return 0, tuple.Versionstamp{}, invalid()
 	}
-	s := decodeStamp([]byte(at.Key))
-	// All ones stand for a transaction that has not committed.
-	if s.TransactionVersion == tuple.IncompleteVersionstamp(0).TransactionVersion {
-		return 0, tuple.Versionstamp{}, invalid()
-	}
-	return at.Shard, s, nil
+	return at.Shard, decodeStamp([]byte(at.Key)), nil
+}
+
+// committedStamp reports whether key can be the one of an event. All ones stand
+// for a transaction that has not committed.
+func committedStamp(key string) bool {
+	unset := tuple.IncompleteVersionstamp(0).TransactionVersion
+	return len(key) == stampBytes && key[:len(unset)] != string(unset[:])
 }
 
 // stamp returns the stamp of a position on shard j.
@@ -93,8 +97,7 @@ func (g *gateway) stageRecord(tx fdb.Transaction, j int, ordinal uint16, data []
 	if err != nil {
 		return err
 	}
-	hash := sha256.Sum256(data)
-	tx.SetVersionstampedKey(fdb.Key(key), append(hash[:], data...))
+	tx.SetVersionstampedKey(fdb.Key(key), data)
 	return nil
 }
 
@@ -122,17 +125,18 @@ func (g *gateway) commitStamped(ctx context.Context, r *v.CommitDecisionRequest)
 	n := uint64(len(r.GetEvents()))
 	var confirmed uint64
 	var future fdb.FutureKey
+	var expires time.Time
 	var t timing
 	out, err := run(ctx, g.db.Transact, func(tx fdb.Transaction) (*v.CommitDecisionResponse, error) {
 		t.begin()
 		future = nil
 		confirmed = 0
 		head, key := g.streamKeyAt(j, "head", ref), g.streamKeyAt(j, "outcome", ref, r.GetCommandId())
-		audit := tx.Snapshot().Get(g.auditKey())
+		check := g.writable(tx)
 		h := tx.Get(head)
 		t.issued = time.Now()
-		if string(audit.MustGet()) == "halt" {
-			return nil, errAuditHalted
+		if err := check(); err != nil {
+			return nil, err
 		}
 		// A normal conflict read serializes concurrent first decisions. Keep
 		// both reads in flight for proposals on existing versions.
@@ -146,7 +150,8 @@ func (g *gateway) commitStamped(ctx context.Context, r *v.CommitDecisionRequest)
 		}
 		headData := h.MustGet()
 		t.read = time.Now()
-		out, err := g.stageStamped(tx, j, r, head, key, headData, 0)
+		expires = g.tokenExpiry()
+		out, err := g.stageStamped(tx, j, r, head, key, headData, 0, expires)
 		t.staged = time.Now()
 		if err == nil && g.index != nil {
 			_, count, e := g.splitHead(headData)
@@ -173,7 +178,7 @@ func (g *gateway) commitStamped(ctx context.Context, r *v.CommitDecisionRequest)
 	if err != nil || len(stamp) != 10 {
 		return nil, connect.NewError(connect.CodeUnavailable, "unresolved commit stamp")
 	}
-	out.SetToken(g.tokens.Issue(g.tokens.Epoch(), g.written(ref, out.GetVersion(), uint16(n), stamp, uint16(n-1))))
+	out.SetToken(g.tokens.Issue(g.log.Epoch(), expires, g.written(ref, out.GetVersion(), uint16(n), stamp, uint16(n-1))))
 	return out, nil
 }
 
@@ -262,11 +267,11 @@ func (g *gateway) decodeLogRow(j int, prefix fdb.Key, row fdb.KeyValue, rec *v.C
 	if isTombstone(row.Key, row.Value) {
 		return decodeStamp(suffix[1:]), nil
 	}
-	row.Value = checkedBody(row.Value)
-	if proto.Unmarshal(row.Value, rec) != nil || !rec.HasEvent() || !validStream(streamRef(rec)) || g.shard(streamRef(rec)) != j || rec.GetVersion() == 0 || rec.GetPosition() != "" {
+	epoch, ok := decodeEvent(row.Value, rec)
+	if !ok || !validStream(streamRef(rec)) || g.shard(streamRef(rec)) != j || rec.GetVersion() == 0 {
 		return tuple.Versionstamp{}, gap()
 	}
-	return decodeStamp(suffix[1:]), nil
+	return decodeStamp(suffix[1:]), g.checkEpoch(j, suffix[1:], epoch)
 }
 
 func (g *gateway) auditKey() fdb.Key { return tuple.Tuple{"audit", g.domain, g.source}.Pack() }
@@ -297,17 +302,15 @@ func encodeAuditCut(n uint64, s tuple.Versionstamp) []byte {
 }
 
 func (g *gateway) audited(tx fdb.ReadTransaction) error {
-	raw := tx.Snapshot().Get(g.auditKey()).MustGet()
-	if string(raw) == "halt" {
+	a, err := g.auditIn(tx.Snapshot().Get(g.auditKey()).MustGet())
+	switch {
+	case err != nil:
+		return err
+	case a.until == auditHalted:
 		return errAuditHalted
-	}
-	if raw == nil {
+	case a.until == auditPending:
 		return connect.NewError(connect.CodeUnavailable, "log audit pending")
-	}
-	if len(raw) != 8 {
-		return gap()
-	}
-	if binary.BigEndian.Uint64(raw) <= uint64(g.clockNow().UnixNano()) {
+	case a.until <= g.clockNow().UnixNano():
 		return connect.NewError(connect.CodeUnavailable, "log audit expired")
 	}
 	return nil
@@ -499,9 +502,12 @@ func (g *gateway) auditShard(ctx context.Context, j int, incremental bool) error
 }
 
 func (g *gateway) saveAuditCut(ctx context.Context, j int, count uint64, s tuple.Versionstamp) error {
+	if g.inspecting {
+		return nil
+	}
 	_, err := run(ctx, g.db.Transact, func(tx fdb.Transaction) (*struct{}, error) {
-		if string(tx.Get(g.auditKey()).MustGet()) == "halt" {
-			return nil, errAuditHalted
+		if err := g.writable(tx)(); err != nil {
+			return nil, err
 		}
 		curCount, _, err := decodeAuditCut(tx.Get(g.auditShardKey(j)).MustGet())
 		if err != nil {
@@ -559,10 +565,10 @@ func (g *gateway) auditLanes(ctx context.Context, j int) error {
 		if err != nil {
 			return g.auditError(err)
 		}
-		if len(page.corrupt) > 0 {
+		if len(page.corrupt) > 0 && !g.inspecting {
 			// Isolate corrupt subscriber lanes without halting cell-wide writes.
 			// The page may be old by now, so judge what is stored again.
-			if _, err := run(ctx, g.db.Transact, func(tx fdb.Transaction) (*struct{}, error) {
+			if _, err := mutate(ctx, g, func(tx fdb.Transaction) (*struct{}, error) {
 				tail := tx.Snapshot().Get(g.key(j, "counter"))
 				rows := make([]fdb.FutureByteSlice, len(page.corrupt))
 				for i, key := range page.corrupt {
@@ -636,23 +642,22 @@ func (g *gateway) laneStart(j int, l lane) (tuple.Versionstamp, error) {
 
 func (g *gateway) publishAudit(ctx context.Context) (time.Time, error) {
 	expiry := g.clockNow().Add(auditLifetime)
-	want := uint64(expiry.UnixNano())
+	want := expiry.UnixNano()
 	var published time.Time
 	_, err := run(ctx, g.db.Transact, func(tx fdb.Transaction) (*struct{}, error) {
-		cur := tx.Get(g.auditKey()).MustGet()
-		if string(cur) == "halt" {
+		// This read conflicts with a restore, a halt and another renewal.
+		cur, err := g.auditIn(tx.Get(g.auditKey()).MustGet())
+		if err != nil {
+			return nil, err
+		}
+		if cur.until == auditHalted {
 			return nil, errAuditHalted
 		}
-		if cur != nil && len(cur) != 8 {
-			return nil, gap()
+		if cur.until >= want {
+			published = time.Unix(0, cur.until)
+			return &struct{}{}, nil
 		}
-		if len(cur) == 8 {
-			if existing := binary.BigEndian.Uint64(cur); existing >= want {
-				published = time.Unix(0, int64(existing))
-				return &struct{}{}, nil
-			}
-		}
-		tx.Set(g.auditKey(), binary.BigEndian.AppendUint64(nil, want))
+		tx.Set(g.auditKey(), auditState{cur.epoch, want}.pack())
 		published = expiry
 		return &struct{}{}, nil
 	})
@@ -660,11 +665,19 @@ func (g *gateway) publishAudit(ctx context.Context) (time.Time, error) {
 }
 
 func (g *gateway) auditError(err error) error {
-	if connect.CodeOf(err) == connect.CodeDataLoss {
-		_, e := g.db.Transact(func(tx fdb.Transaction) (any, error) { tx.Set(g.auditKey(), []byte("halt")); return nil, nil })
-		if e != nil {
-			return e
+	if connect.CodeOf(err) != connect.CodeDataLoss || g.inspecting {
+		return err
+	}
+	// A process from before a restore can misread the log. It must not halt it.
+	if _, e := g.db.Transact(func(tx fdb.Transaction) (any, error) {
+		cur, err := g.auditIn(tx.Get(g.auditKey()).MustGet())
+		if err != nil {
+			return nil, err
 		}
+		tx.Set(g.auditKey(), auditState{cur.epoch, auditHalted}.pack())
+		return nil, nil
+	}); e != nil {
+		return e
 	}
 	return err
 }
@@ -716,15 +729,15 @@ func (g *gateway) Passed(ctx context.Context, r *v.PassedRequest) (*v.PassedResp
 	if !valid(name) {
 		return nil, invalid()
 	}
-	ranges, err := g.tokens.Verify(r.GetToken())
+	ranges, err := g.tokens.Verify(r.GetToken(), g.clockNow())
 	if err != nil {
 		return nil, err
 	}
 	reached := make([]cellstate.Reached, len(ranges))
-	if len(ranges) == 0 {
-		return cellstate.PassedStatus(ranges, reached)
-	}
-	return run(ctx, g.db.ReadTransact, func(tx fdb.ReadTransaction) (*v.PassedResponse, error) {
+	return read(ctx, g, func(tx fdb.ReadTransaction) (*v.PassedResponse, error) {
+		if len(ranges) == 0 {
+			return cellstate.PassedStatus(ranges, reached)
+		}
 		if err := g.audited(tx); err != nil {
 			return nil, err
 		}
@@ -791,7 +804,7 @@ func (g *gateway) PassedEvent(ctx context.Context, r *v.PassedEventRequest) (*v.
 	if err != nil || !valid(name) {
 		return nil, invalid()
 	}
-	return run(ctx, g.db.ReadTransact, func(tx fdb.ReadTransaction) (*v.PassedEventResponse, error) {
+	return read(ctx, g, func(tx fdb.ReadTransaction) (*v.PassedEventResponse, error) {
 		if err := g.audited(tx); err != nil {
 			return nil, err
 		}
@@ -822,7 +835,7 @@ func (g *gateway) PassedEvent(ctx context.Context, r *v.PassedEventRequest) (*v.
 
 // stageStamped reserves consecutive ordinals starting at base. The caller must
 // abort the entire transaction if any mutation fails.
-func (g *gateway) stageStamped(tx fdb.Transaction, j int, r *v.CommitDecisionRequest, head, key fdb.Key, headData []byte, base uint16) (*v.CommitDecisionResponse, error) {
+func (g *gateway) stageStamped(tx fdb.Transaction, j int, r *v.CommitDecisionRequest, head, key fdb.Key, headData []byte, base uint16, expires time.Time) (*v.CommitDecisionResponse, error) {
 	ref := streamRef(r)
 	n := uint64(len(r.GetEvents()))
 	if string(headData) == deletedHead {
@@ -844,7 +857,7 @@ func (g *gateway) stageStamped(tx fdb.Transaction, j int, r *v.CommitDecisionReq
 		out = v.CommitDecisionResponse_builder{Version: current + n, Rejection: r.GetRejection()}.Build()
 		hash := sha256.Sum256(r.GetPayload())
 		expiresAt := g.outcomeExpiry(r.GetEphemeralOutcome())
-		raw, err = g.encodeOutcome(r.GetCommand(), hash[:], [2]uint16{uint16(n)}, out, expiresAt)
+		raw, err = g.encodeOutcome(r.GetCommand(), hash[:], [2]uint16{uint16(n)}, out, expiresAt, expires)
 		if err != nil {
 			return nil, err
 		}
@@ -867,7 +880,7 @@ func (g *gateway) stageStamped(tx fdb.Transaction, j int, r *v.CommitDecisionReq
 		}
 		if key != nil {
 			tx.Set(key, append(make([]byte, 12), raw...))
-			out.SetToken(g.tokens.Issue(g.tokens.Epoch()))
+			out.SetToken(g.tokens.Issue(g.log.Epoch(), expires))
 		}
 		return out, nil
 	}
@@ -890,12 +903,12 @@ func (g *gateway) stageStamped(tx fdb.Transaction, j int, r *v.CommitDecisionReq
 			TraceParent:    r.GetTraceParent(),
 			Event:          event,
 		}.Build()
-		data, err := proto.Marshal(rec)
-		if size := len(data) + 32; size > maxValue {
-			return nil, connect.Errorf(connect.CodeInvalidArgument, "stored event size %d bytes exceeds limit %d", size, maxValue)
-		}
+		data, err := encodeEvent(g.log.Epoch(), rec)
 		if err != nil {
-			return nil, invalid()
+			return nil, err
+		}
+		if size := len(data); size > maxValue {
+			return nil, connect.Errorf(connect.CodeInvalidArgument, "stored event size %d bytes exceeds limit %d", size, maxValue)
 		}
 		if err := g.stageRecord(tx, j, base+uint16(i), data); err != nil {
 			return nil, err
@@ -937,6 +950,9 @@ func decodeSnapshot(raw []byte) (uint64, []byte, bool) {
 	}
 	return ver, raw[8:], true
 }
+
+// tokenExpiry is the end of the query period of a command that commits now.
+func (g *gateway) tokenExpiry() time.Time { return commandtoken.Expiry(g.clockNow(), g.tokenLifetime) }
 
 func (g *gateway) outcomeExpiry(ephemeral bool) int64 {
 	var d time.Duration
@@ -980,7 +996,7 @@ func (g *gateway) PurgeExpiredOutcomes(ctx context.Context, limit int) (int, err
 				}
 			}
 			now := g.clockNow()
-			res, err := run(ctx, g.db.Transact, func(tx fdb.Transaction) (*int, error) {
+			res, err := mutate(ctx, g, func(tx fdb.Transaction) (*int, error) {
 				rng, err := fdb.PrefixRange(g.key(j, "outcome_exp"))
 				if err != nil {
 					return nil, err

@@ -6,7 +6,6 @@ import (
 	"connectrpc.com/connect/v2"
 
 	v "github.com/mashiro/urdr/gen/urdr/v1"
-	"github.com/mashiro/urdr/store"
 )
 
 // orderKeys gives the nth event of a shard its key, counted from 1. Tests
@@ -28,20 +27,20 @@ var numberKeys = orderKeys{
 }
 
 func (c *Cluster) position(shard int, n uint64) string {
-	return store.Position{Source: c.source, Shard: shard, Key: c.keys.encode(n)}.String()
+	return c.log.At(shard, c.keys.encode(n))
 }
 
 // place refuses a position that this Cell could not have issued.
 func (c *Cluster) place(position string) (shard int, n uint64, err error) {
-	if shard, err = c.ShardOf(position); err != nil {
+	at, err := c.log.Place(position)
+	if err != nil {
 		return 0, 0, err
 	}
-	at, err := store.ParsePosition(position)
 	n, ok := c.keys.decode(at.Key)
-	if err != nil || !ok {
+	if !ok {
 		return 0, 0, connect.NewError(connect.CodeInvalidArgument, "invalid position")
 	}
-	return shard, n, nil
+	return at.Shard, n, nil
 }
 
 // sequence reads the place of a stored event.

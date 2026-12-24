@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"time"
 
 	"connectrpc.com/connect/v2"
 	"github.com/apple/foundationdb/bindings/go/src/fdb"
@@ -38,12 +39,14 @@ func (g *gateway) atomicOutcome(refs []store.StreamRef, raw []byte, name string,
 		return nil, cellatomic.ReusedID()
 	}
 	out := new(v.CommitAtomicResponse)
-	if proto.Unmarshal(o.response, out) != nil || len(out.GetVersions()) != 2 || out.GetToken() != "" {
+	if proto.Unmarshal(o.response, out) != nil || len(out.GetVersions()) != 2 || out.GetToken() != "" || o.second != refs[1] {
 		return nil, gap()
 	}
-	if out.SetToken(o.token(g, refs, out.GetVersions())); out.GetToken() == "" {
-		return nil, gap()
+	token, err := o.token(g, refs, out.GetVersions())
+	if err != nil {
+		return nil, err
 	}
+	out.SetToken(token)
 	out.SetReplayed(true)
 	return out, nil
 }
@@ -54,7 +57,7 @@ func (g *gateway) LookupAtomic(ctx context.Context, r *v.LookupAtomicRequest) (*
 		return nil, err
 	}
 	f := r.GetFirst()
-	return run(ctx, g.db.ReadTransact, func(tx fdb.ReadTransaction) (*v.LookupAtomicResponse, error) {
+	return read(ctx, g, func(tx fdb.ReadTransaction) (*v.LookupAtomicResponse, error) {
 		raw := tx.Get(g.streamKey("outcome", refs[0], f.GetCommandId())).MustGet()
 		out, err := g.atomicOutcome(refs, raw, f.GetCommand(), f.GetPayload())
 		if err != nil {
@@ -90,16 +93,18 @@ func (g *gateway) CommitAtomic(ctx context.Context, r *v.CommitAtomicRequest) (*
 	f := ds[0]
 	key := g.streamKey("outcome", refs[0], f.GetCommandId())
 	var future fdb.FutureKey
+	var expires time.Time
 	out, err := run(ctx, g.db.Transact, func(tx fdb.Transaction) (*v.CommitAtomicResponse, error) {
 		future = nil
-		audit := tx.Snapshot().Get(g.auditKey())
+		expires = g.tokenExpiry()
+		check := g.writable(tx)
 		old := tx.Get(key)
 		var heads [2]fdb.FutureByteSlice
 		for i, ref := range refs {
 			heads[i] = tx.Get(g.streamKey("head", ref))
 		}
-		if string(audit.MustGet()) == "halt" {
-			return nil, errAuditHalted
+		if err := check(); err != nil {
+			return nil, err
 		}
 		if prior, err := g.atomicOutcome(refs, old.MustGet(), f.GetCommand(), f.GetPayload()); err != nil || prior != nil {
 			return prior, err
@@ -129,7 +134,7 @@ func (g *gateway) CommitAtomic(ctx context.Context, r *v.CommitAtomicRequest) (*
 		}
 		head := g.streamKey("head", refs[0])
 		if len(ds) == 1 {
-			one, err := g.stageStamped(tx, g.shard(refs[0]), f, head, key, heads[0].MustGet(), 0)
+			one, err := g.stageStamped(tx, g.shard(refs[0]), f, head, key, heads[0].MustGet(), 0, expires)
 			return cellatomic.Single(one), err
 		}
 		var base uint16
@@ -140,14 +145,14 @@ func (g *gateway) CommitAtomic(ctx context.Context, r *v.CommitAtomicRequest) (*
 			if i > 0 {
 				head = g.streamKey("head", refs[i])
 			}
-			if _, err := g.stageStamped(tx, g.shard(refs[i]), d, head, nil, heads[i].MustGet(), base); err != nil {
+			if _, err := g.stageStamped(tx, g.shard(refs[i]), d, head, nil, heads[i].MustGet(), base, expires); err != nil {
 				return nil, err
 			}
 			base += counts[i]
 		}
 		result := v.CommitAtomicResponse_builder{Versions: versions, Rejection: f.GetRejection()}.Build()
 		expiry := g.outcomeExpiry(f.GetEphemeralOutcome())
-		raw, err := g.encodeOutcome("", pairDigest(refs[1], f.GetCommand(), f.GetPayload()), counts, result, expiry)
+		raw, err := g.encodeOutcome("", pairDigest(refs[1], f.GetCommand(), f.GetPayload()), counts, result, expiry, expires, refs[1])
 		if err != nil {
 			return nil, err
 		}
@@ -156,7 +161,7 @@ func (g *gateway) CommitAtomic(ctx context.Context, r *v.CommitAtomicRequest) (*
 		}
 		if base == 0 {
 			tx.Set(key, append(make([]byte, 12), raw...))
-			result.SetToken(g.tokens.Issue(g.tokens.Epoch()))
+			result.SetToken(g.tokens.Issue(g.log.Epoch(), expires))
 		} else {
 			stampedValue(tx, key, base-1, raw)
 		}
@@ -175,6 +180,6 @@ func (g *gateway) CommitAtomic(ctx context.Context, r *v.CommitAtomicRequest) (*
 		end += counts[i]
 		written[i] = g.written(ref, out.GetVersions()[i], counts[i], stamp, end-1)
 	}
-	out.SetToken(g.tokens.Issue(g.tokens.Epoch(), written...))
+	out.SetToken(g.tokens.Issue(g.log.Epoch(), expires, written...))
 	return out, nil
 }

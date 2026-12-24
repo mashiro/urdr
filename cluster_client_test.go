@@ -71,8 +71,8 @@ func (*batchPullClient) PullDelivery(context.Context, *v1.PullDeliveryRequest) (
 	return v1.PullDeliveryResponse_builder{Grant: v1.PullResponse_builder{
 		GrantId: "grant",
 		Records: []*v1.ClusterRecord{
-			v1.ClusterRecord_builder{StreamType: "cart", Position: store.Position{Source: "src", Shard: 2, Key: "a"}.String()}.Build(),
-			v1.ClusterRecord_builder{StreamType: "cart", Position: store.Position{Source: "src", Shard: 2, Key: "ab"}.String()}.Build(),
+			v1.ClusterRecord_builder{StreamType: "cart", Position: store.Position{Source: "src", Epoch: "e", Shard: 2, Key: "a"}.String()}.Build(),
+			v1.ClusterRecord_builder{StreamType: "cart", Position: store.Position{Source: "src", Epoch: "e", Shard: 2, Key: "ab"}.String()}.Build(),
 		},
 	}.Build()}.Build(), nil
 }

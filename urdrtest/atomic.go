@@ -51,7 +51,9 @@ func (c *Cluster) LookupAtomic(ctx context.Context, r *v.LookupAtomicRequest) (*
 		second = refs[1]
 	}
 	f := r.GetFirst()
-	c.mu.Lock()
+	if err := c.lock(); err != nil {
+		return nil, err
+	}
 	defer c.mu.Unlock()
 	out, err := c.atomicOutcome(outcomeKey{refs[0], f.GetCommandId(), f.GetEphemeralOutcome()}, f.GetCommand(), sha256.Sum256(f.GetPayload()), second)
 	if err != nil {
@@ -76,7 +78,9 @@ func (c *Cluster) CommitAtomic(ctx context.Context, r *v.CommitAtomicRequest) (*
 	if len(ds) == 2 {
 		second = cellatomic.Ref(ds[1])
 	}
-	c.mu.Lock()
+	if err := c.lock(); err != nil {
+		return nil, err
+	}
 	defer c.mu.Unlock()
 	if out, err := c.atomicOutcome(key, f.GetCommand(), hash, second); err != nil || out != nil {
 		return out, err
@@ -100,7 +104,7 @@ func (c *Cluster) CommitAtomic(ctx context.Context, r *v.CommitAtomicRequest) (*
 	for i, d := range ds {
 		written[i] = c.appendDecision(d)
 	}
-	out := v.CommitAtomicResponse_builder{Versions: versions, Token: c.tokens.Issue(c.tokens.Epoch(), written...), Rejection: slices.Clone(f.GetRejection())}.Build()
+	out := v.CommitAtomicResponse_builder{Versions: versions, Token: c.tokens.Issue(c.Epoch(), commandtoken.Expiry(time.Now(), c.lifetime), written...), Rejection: slices.Clone(f.GetRejection())}.Build()
 	d := c.retention
 	if key.ephemeral && (d <= 0 || d > time.Hour) {
 		d = time.Hour
@@ -118,7 +122,9 @@ func (c *Cluster) LookupUnique(ctx context.Context, r *v.LookupUniqueRequest) (*
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	c.mu.Lock()
+	if err := c.lock(); err != nil {
+		return nil, err
+	}
 	defer c.mu.Unlock()
 	if err := cellatomic.CheckLookup(r); err != nil {
 		return nil, err

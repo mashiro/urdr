@@ -27,6 +27,12 @@ Domain-cursor covered
 Domain-id original
 Domain-normal 29 original covered
 Domain-resize original
+Generations-apart agree
+Generations-clock outdated
+Generations-count outdated
+Generations-fresh agree
+Generations-leftover outdated
+Generations-normal 12766 agree outdated
 Grants-contract fenced
 Grants-early covered
 Grants-late fenced
@@ -43,6 +49,25 @@ Parking-mark covered
 Parking-normal 1058 covered ordered
 Parking-overlap covered
 Parking-wait covered
+Holds-clear going
+Holds-copy held
+Holds-default held
+Holds-inplace held
+Holds-late going
+Holds-normal 11850 held going
+Holds-strict going
+Holds-unlisted held
+Queries-apart current
+Queries-normal 7351 current
+Queries-query current
+Queries-tail current
+Restore-check stable
+Restore-early stable
+Restore-fence covered
+Restore-normal 120310 unique stable covered truthful
+Restore-order stable
+Restore-reuse unique
+Restore-token truthful
 Stamps-blind atomic
 Stamps-normal 810 atomic ordered resume
 Stamps-reset ordered

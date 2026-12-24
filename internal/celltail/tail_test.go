@@ -27,14 +27,14 @@ type sparseLog struct {
 const farShard = 40_000
 
 func newSparseLog() *sparseLog {
-	return &sparseLog{Log: logposition.New("shop", farShard+1), keys: map[int][]string{
+	return &sparseLog{Log: logposition.New("shop", farShard+1, logposition.Started("first")), keys: map[int][]string{
 		3:        {"a", "a\x00", "aaaaaaaaaaaaaaaaaaaaaaaa", "b", "zz"},
 		farShard: {"\x00", "\xff\xff"},
 	}}
 }
 
 func at(shard int, key string) string {
-	return store.Position{Source: "shop", Shard: shard, Key: key}.String()
+	return store.Position{Source: "shop", Epoch: "first", Shard: shard, Key: key}.String()
 }
 
 func (l *sparseLog) CaptureReplay(context.Context, *v.CaptureReplayRequest) (*v.CaptureReplayResponse, error) {
@@ -138,8 +138,9 @@ func TestTailRefusesACursorOutsideTheLog(t *testing.T) {
 	for name, cursor := range map[string]string{
 		"after the last event": l.Cursor(map[int]string{3: at(3, "zzz")}),
 		"on an empty shard":    l.Cursor(map[int]string{7: at(7, "a")}),
-		"of another source":    logposition.New("store", 9).Cursor(map[int]string{3: store.Position{Source: "store", Shard: 3, Key: "a"}.String()}),
+		"of another source":    logposition.New("store", 9, logposition.Started("first")).Cursor(map[int]string{3: store.Position{Source: "store", Epoch: "first", Shard: 3, Key: "a"}.String()}),
 		"cut":                  cursors[0][:len(cursors[0])-2],
+		"of an earlier epoch":  logposition.New("shop", farShard+1, logposition.Started("lost")).Cursor(map[int]string{3: store.Position{Source: "shop", Epoch: "lost", Shard: 3, Key: "a"}.String()}),
 		"a position":           at(3, "a"),
 	} {
 		if _, _, err := follow(t, l, cursor, 1); connect.CodeOf(err) != connect.CodeInvalidArgument {
@@ -171,10 +172,11 @@ func TestTailNoticesPositionsOutOfPlace(t *testing.T) {
 		"earlier event":         record(at(3, "\x00")),
 		"event after the end":   record(at(3, "zzz")),
 		"event of a shard":      record(at(4, "b")),
-		"event of a source":     record(store.Position{Source: "store", Shard: 3, Key: "b"}.String()),
+		"event of an epoch":     record(store.Position{Source: "shop", Epoch: "lost", Shard: 3, Key: "b"}.String()),
+		"event of a source":     record(store.Position{Source: "store", Epoch: "first", Shard: 3, Key: "b"}.String()),
 		"cut event":             record(at(3, "b")[:12]),
 		"end of another shard":  cut(at(4, "zz")),
-		"end of another source": cut(store.Position{Source: "store", Shard: 3, Key: "zz"}.String()),
+		"end of another source": cut(store.Position{Source: "store", Epoch: "first", Shard: 3, Key: "zz"}.String()),
 		"next before the page":  page(func(out *v.ReadReplayResponse_builder) { out.NextPosition = at(3, "a") }),
 		"next after the end":    page(func(out *v.ReadReplayResponse_builder) { out.NextPosition = at(3, "zzz") }),
 		"no next":               page(func(out *v.ReadReplayResponse_builder) { out.Records, out.NextPosition = nil, "" }),

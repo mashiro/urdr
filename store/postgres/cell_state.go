@@ -6,6 +6,7 @@ import (
 
 	"connectrpc.com/connect/v2"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/cellstate"
 	"github.com/mashiro/urdr/store"
@@ -51,22 +52,25 @@ func (c *cell) GetState(ctx context.Context, r *v.GetStateRequest) (*v.GetStateR
 			return e
 		})
 	} else {
-		curr, err = readState(ctx, c.db.pool, r.GetShard(), r.GetKeys())
+		curr, err = readState(ctx, current{c.db}, r.GetShard(), r.GetKeys())
 	}
 	if err != nil {
 		return nil, storageError(err)
 	}
-	return cellstate.Snapshot(cellstate.Entries(r.GetKeys(), curr), marker)
+	return cellstate.Snapshot(cellstate.Entries(r.GetKeys(), curr), marker, c.Restored())
 }
 
 func (c *cell) ScanState(ctx context.Context, r *v.ScanStateRequest) (*v.ScanStateResponse, error) {
 	if err := cellstate.Validate(c.Shards(), r.GetShard()); err != nil {
 		return nil, err
 	}
+	if r.GetLimit() == 0 {
+		return &v.ScanStateResponse{}, c.inEpoch(ctx)
+	}
 	f := store.StreamFilter{Prefix: r.GetPrefix(), After: r.GetAfter()}
 	from, _, to := f.Bounds()
 	rows, err := c.db.pool.Query(ctx, `SELECT key,version,value FROM urdr_cell_state
- WHERE shard=$1 AND key>=$2 AND key>$3 AND ($4::text='' OR key<$4) ORDER BY key LIMIT $5`, r.GetShard(), from, r.GetAfter(), to, r.GetLimit())
+ WHERE shard=$1 AND key>=$2 AND key>$3 AND ($4::text='' OR key<$4) AND `+c.db.inEpoch()+` ORDER BY key LIMIT $5`, r.GetShard(), from, r.GetAfter(), to, r.GetLimit())
 	if err != nil {
 		return nil, storageError(err)
 	}
@@ -91,7 +95,7 @@ func (c *cell) ApplyState(ctx context.Context, r *v.ApplyStateRequest) (*v.Apply
 		return nil, err
 	}
 	err := c.db.runTx(ctx, func(tx pgx.Tx) error {
-		return applyStateTx(ctx, tx, r)
+		return c.db.applyState(ctx, tx, r)
 	})
 	if err != nil {
 		if connect.CodeOf(err) != connect.CodeUnknown {
@@ -110,7 +114,7 @@ func instant(t time.Time) *time.Time {
 	return &t
 }
 
-func applyStateTx(ctx context.Context, tx pgx.Tx, r *v.ApplyStateRequest) error {
+func (s *database) applyState(ctx context.Context, tx pgx.Tx, r *v.ApplyStateRequest) error {
 	j, keys := r.GetShard(), cellstate.Keys(r)
 	if name := r.GetSubscriber(); name != "" {
 		keys := cellstate.SubscriberKeys(name)
@@ -119,7 +123,7 @@ func applyStateTx(ctx context.Context, tx pgx.Tx, r *v.ApplyStateRequest) error 
 			return err
 		}
 		owners := func() ([]cellstate.Owner, error) { return readOwners(ctx, tx, name) }
-		if err := cellstate.CheckSubscriber(control[keys[0]], control[keys[1]], r, owners); err != nil {
+		if err := cellstate.CheckSubscriber(control[keys[0]], control[keys[1]], r, s.restored(), owners); err != nil {
 			return err
 		}
 	}
@@ -139,11 +143,21 @@ func applyStateTx(ctx context.Context, tx pgx.Tx, r *v.ApplyStateRequest) error 
 	// Touch the lane even for a replacement with unchanged counts. A
 	// concurrent grant must serialize with every manual skip and failure.
 	for name, delta := range changes {
-		batch.Queue(seedLane, name)
+		if !delta.Known {
+			batch.Queue(seedLane, name, cellstate.GenerationKey(name), s.restored())
+		}
 		batch.Queue(`UPDATE urdr_grants SET failed=coalesce($3,failed),
  blocked_until=CASE WHEN $3 IS NULL THEN blocked_until ELSE $4 END,
  parked=parked+$5,retry_at=CASE WHEN parked+$5>0 THEN least(retry_at,$6) END
- WHERE name=$1 AND shard=$2`, name, j, delta.Failed, instant(delta.BlockedUntil), delta.Parked, instant(delta.RetryAt))
+ WHERE name=$1 AND shard=$2`, name, j, delta.Failed, instant(delta.BlockedUntil), delta.Parked, instant(delta.RetryAt)).
+			Exec(func(tag pgconn.CommandTag) error {
+				// Only a lane that was lost leaves failures without one. The next
+				// start clears them.
+				if tag.RowsAffected() == 0 {
+					return connect.Errorf(connect.CodeFailedPrecondition, "subscriber %q has no position on shard %d: start it again", name, j)
+				}
+				return nil
+			})
 	}
 	for _, k := range keys {
 		if e := next[k]; e == nil {
