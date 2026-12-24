@@ -60,14 +60,15 @@ neither stream advances and the command ID remains available.
 | A reaction before Ack | Sent commands, saved steps and any timer changes already committed | The grant can be redelivered after expiry. Saved outcomes and step results can be reused |
 | A step after its external effect but before saving its result | No step result | Run again with a stable effect key and a destination receipt |
 | After Ack and before cleanup | A committed checkpoint and possibly obsolete steps | The worker proceeds from the checkpoint and checks for leftover steps on restart |
-| A timer command after commit and before clearing the claim | A saved outcome and a claimed timer | After a minute the timer can run again under its original command ID |
+| A timer's command after commit and before its firing ends | A saved outcome and a committed firing | After a minute another process tries it under the same command ID and finds the outcome |
 | Storage setup or registration | The last committed configuration and subscriber positions | Repeat migration and registration before serving |
 | After Pull or renewal, before the response reaches a worker | A grant that may have no worker | Another worker can take it after expiry |
 | After an append and before any Pull | The log and updated shard count | Subscribers find the events on their next Pull |
 | A subscriber, after handling an event and before saving its `cursor` | The subscriber's own store decides | It resubscribes from its saved `cursor` and handles the event again |
 
-A timer already running when its timer is moved or cancelled may finish.
-Its completion checks the claimed version, protecting a replacement timer.
+A timer that is moved or canceled after its firing was committed still runs
+its command. The firing is a record of its own, so its end leaves the timer
+that replaced it alone.
 
 `tests/crash_test.go` keeps the Cell in the parent and kills a child App
 connected over HTTP with SIGKILL during commands, reactions and timers.
@@ -280,11 +281,10 @@ is deleted. See [Steps after a deletion](#steps-after-a-deletion) for workers
 that are still running then.
 
 Timers and their due indexes share a shard chosen by the timer name.
-Every new name costs a persistent record. Canceling or firing removes
-the payload and due index and keeps the last position and timestamp so
-an older delivery cannot recreate the timer. The log orders changes on
-one shard. Across shards the recorded time decides, subject to clock skew.
-The scheduler checks each shard. FoundationDB workers watch idle queues
+Every new name and every reservation costs a persistent record. Canceling or
+firing removes the command and the due index, and keeps the stream, the version
+and a digest of the last change so that an older delivery cannot recreate the
+timer. The scheduler checks each shard. FoundationDB workers watch idle queues
 and use a three-second lease to limit concurrent scans of a busy shard.
 A failed Cell prevents progress on all shards. Adding storage does not
 split one busy timer across machines.
@@ -297,12 +297,14 @@ past their original due time.
 
 A scheduled command that is not decided stays scheduled and is tried again
 with a growing delay, whatever the code of its error is. `urdr scheduled`
-shows it. When its error can never go away, such as a value that another
-stream keeps for good, remove it with `urdr unschedule`. A schedule also
-keeps the target rules of the command. After a deployment that changes them,
-only a process with the old rules runs it. Keep one until these schedules are
-done, or remove them and schedule the commands again. First check whether the
-command was already decided.
+shows it as `firing`. When its error can never go away, such as a value that
+another stream keeps for good, end the attempts with `urdr unschedule
+--give-up`. An earlier attempt may have run the command, so check that first.
+`urdr unschedule` without the flag cancels only a command whose firing is not
+committed. A schedule also keeps the target rules of the command. After a
+deployment that changes them, only a process with the old rules runs it. Keep
+one until these schedules are done, or remove them and schedule the commands
+again. First check whether the command was already decided.
 
 A PostgreSQL Cell refuses a database containing legacy steps, timers,
 scheduled commands, failures, skips or operator requests. Keep such a
@@ -1099,10 +1101,42 @@ What the new epoch does to things from before it:
 | Grants | Revoked. |
 | Command outcomes | Kept. A command sent again gets its first result and its old token. |
 | The emission contract | Kept. A change that was running at the time of the backup is running again, and its events stay closed. Complete it with the same ID, or abort it. |
-| Scheduled commands and timers | Held. They never run, and the console shows them as held. Cancel them, and schedule what is still due under another ID. The ID of a held one is refused until it is canceled. |
+| Scheduled commands and timers | Held, also the ones that were firing. They do not run until an operator [decides about each](#scheduled-commands-after-a-restore). |
 | Subscribers | Paused, at the checkpoint of the backup. |
 | Generations of [tracked Views](#restoring-the-cell-under-tracked-views) | Closed with `FailedPrecondition`. Rebuild them under a new View name. |
 | Names that the backup does not have | Paused when they are first registered. |
+
+#### Scheduled commands after a restore
+
+The backup cannot show whether a scheduled command ran, was canceled or was
+replaced after it was taken. `urdr scheduled` and the console list each one as
+`held`. Find out what happened to it from the receivers, the logs and the
+callers that saved their reservations. Then choose:
+
+| What you know | What to do |
+| --- | --- |
+| It did not run, and nothing canceled or replaced it | `urdr rebook <key> --evidence <text>` |
+| It ran, was canceled or was replaced | `urdr unschedule <key>`, with `--give-up` for one that was firing |
+| You cannot tell | Leave it held. It never runs. |
+
+`rebook` starts a new operation in the current epoch and closes the old one. It
+keeps the command, its streams and its time, so a command that is overdue runs
+at once. The Cell stores the text and your name with the request and cannot
+check that the text is true. If it still has the decision of a firing, the
+command ran, and `rebook` only closes the firing and prints no key. Repeating
+`rebook` returns the same new key.
+
+A caller keeps its `Reservation`. `Reserved` returns `ReservationRebooked` with
+the epoch in which the reservation goes on. Set `Reservation.Epoch` to that one
+to look up or cancel the rebooked command. A reservation without a record in
+the restored database fails with `ReasonOutcomeUnknown`, and is never scheduled.
+
+An event from before the restore can be handled again when its subscriber
+resumes. A timer that it sets is held too, because an earlier delivery may have
+set it, and the command may have run. A change that the restored Cell already
+has stays as it is.
+
+#### Subscribers after a restore
 
 A subscriber that the backup does not know can still have sent something, and
 urdr cannot tell it from one that is really new. In a database that was ever
@@ -1275,7 +1309,7 @@ A busy shard is limited by its handler and commit rate. More loops cannot
 divide that shard between simultaneous grants.
 
 State writes compare versions in `urdr_cell_state`. A timer change and
-its due index commit together on the shard selected by timer ID. A step
+its due index commit together on the shard selected by the timer name. A step
 saves the first result for its position and name. These writes happen
 before acknowledgement. The scheduler and registry also use this pool.
 

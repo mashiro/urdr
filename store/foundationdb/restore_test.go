@@ -17,6 +17,7 @@ import (
 	"github.com/apple/foundationdb/bindings/go/src/fdb"
 	"github.com/apple/foundationdb/bindings/go/src/fdb/tuple"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/mashiro/urdr"
 	"github.com/mashiro/urdr/celltest"
@@ -652,7 +653,13 @@ func TestStalePollOfALeasedShard(t *testing.T) {
 	start := time.Now()
 	now := start
 	g.setClock(func() time.Time { return now })
-	if err := cellstate.Schedule(ctx, s.cell(t), store.Scheduled{Key: "k", Command: "add", Due: start.Add(-time.Minute)}); err != nil {
+	c := s.cell(t)
+	timer := cellstate.NameMessage(store.TimerName{Kind: store.TimerDirect, Command: "add", ID: "k"})
+	if _, err := c.ChangeTimer(ctx, v.ChangeTimerRequest_builder{Timer: timer, Reserve: v.TimerReservation_builder{
+		Epoch: c.Epoch(), ReservationId: "k", Schedule: v.ScheduledRequest_builder{
+			TargetRules: "add", Targets: []*v.StreamName{v.StreamName_builder{Type: "cart", Id: "a"}.Build()}, Due: timestamppb.New(start.Add(-time.Minute)),
+		}.Build(),
+	}.Build()}.Build()); err != nil {
 		t.Fatal(err)
 	}
 	poll := func(g *gateway, id string) (int, error) {
@@ -904,8 +911,10 @@ func TestInspectFindsDamage(t *testing.T) {
 		"log count": func(tx fdb.Transaction) { tx.Clear(g.key(j, "counter")) },
 		"streams":   func(tx fdb.Transaction) { tx.Set(g.streamKey("head", ref), []byte("bad")) },
 		"outcomes":  func(tx fdb.Transaction) { tx.Set(g.streamKey("outcome", ref, "one"), []byte("bad")) },
-		"schedules": func(tx fdb.Transaction) { tx.Set(g.key(j, "state", cellstate.TimerPrefix+"one"), []byte("bad")) },
-		"progress":  func(tx fdb.Transaction) { tx.Set(g.key(j, "lane", "list"), []byte("bad")) },
+		"schedules": func(tx fdb.Transaction) {
+			tx.Set(g.key(j, "state", cellstate.TimerKey(cellstate.NameMessage(store.TimerName{Kind: store.TimerDirect, Command: "add", ID: "one"}))), []byte("bad"))
+		},
+		"progress": func(tx fdb.Transaction) { tx.Set(g.key(j, "lane", "list"), []byte("bad")) },
 		"outcomes of another stream": func(tx fdb.Transaction) {
 			from, to := g.streamKey("outcome", ref, "one"), g.streamKey("outcome", ref, "copy")
 			raw := tx.Get(from).MustGet()

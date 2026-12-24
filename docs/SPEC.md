@@ -539,12 +539,25 @@ release wait in the same way before activation.
   until then.
 - **Process managers and timers**. Reactions send deduplicated commands
   and change named timers before Ack. A command that was not decided, such as
-  one with a conflict over a unique value, is tried again. A timer ends with a
-  recorded decision or a command that can never run. It runs only under the
-  target rules it was scheduled with. An older event cannot reverse a
-  newer timer change. Positions decide within a shard. Across shards,
-  recorded time decides and clock skew can affect the result. A cancelled
-  or completed timer retains its last change without its payload.
+  one with a conflict over a unique value, is tried again.
+  The name of a timer is its owner, the command and an ID. The owner is a
+  Reactor or the processing ID of an Action's handler, which other handlers of
+  the Action can share. Only the events of one stream change a timer, in the
+  order of their versions. A cancellation counts also when it is stored before
+  the event that schedules. The same event with other content is refused.
+  When a timer is due, the Cell commits its firing in the transaction that
+  checks the timer. A cancellation before that stops the command. A later one
+  neither stops the firing nor harms the timer that replaced it. A firing is
+  tried under one command ID until it has a recorded decision or can never run,
+  and its outcome does not expire. It runs only on the streams and under the
+  target rules it was scheduled with. The last change of a timer stays after
+  a cancellation and a firing, without the command.
+- **Reservations**: outside a handler, a caller schedules a command under a
+  reservation ID that it saves first. The Cell changes the name only from the
+  generation that the caller expects. Repeating a call returns what became of
+  the reservation. A cancellation names one reservation and never affects
+  another one of the same name. Every call is authorized. The ID is never used
+  again, and calls about a reservation from before a restore only look it up.
 - **Subscriptions**: other services follow events over `EventService.Subscribe`
   using an opaque shard-vector `cursor`, optionally filtering by stream
   types, event cases, or specific `shards` for parallel downstream
@@ -609,7 +622,8 @@ them using replay and receipts.
 Restoring an event database is a separate operation with the
 [`recovery`](../recovery/recovery.go) package. It fences every process from
 before the restore, reads included, starts a new epoch, revokes grants, tokens
-and cursors, and holds the scheduled commands. Kept events keep their positions. The database
+and cursors, and holds the scheduled commands and committed firings until an operator
+cancels, rebooks or gives up on each. Kept events keep their positions. The database
 opens only after an inspection without problems and an operator's answers about
 what the backup cannot show. No subscriber gets an event or sends anything until
 an operator resumes it by name. This holds for every later registration too,

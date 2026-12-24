@@ -93,8 +93,7 @@ func (c *cell) ScanState(ctx context.Context, r *v.ScanStateRequest) (*v.ScanSta
 }
 
 func (c *cell) ApplyState(ctx context.Context, r *v.ApplyStateRequest) (*v.ApplyStateResponse, error) {
-	j, keys := r.GetShard(), cellstate.Keys(r)
-	if err := cellstate.Validate(c.Shards(), j, keys...); err != nil {
+	if err := cellstate.CheckApply(c.Shards(), r); err != nil {
 		return nil, err
 	}
 	if err := emission.CheckState(c.Epoch(), r); err != nil {

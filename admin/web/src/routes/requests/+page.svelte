@@ -67,7 +67,7 @@
 
 <PageHeader
 	title="Requests"
-	lead={`Pauses, resumes, skips, handler versions and unschedulings${name ? ` of ${name}` : ''}, newest first.`}
+	lead={`Pauses, resumes, skips, handler versions, and decisions about scheduled commands${name ? ` of ${name}` : ''}, newest first.`}
 >
 	{#if name}<Button variant="outline" size="sm" href={links.requests()}>Show every request</Button>{/if}
 </PageHeader>

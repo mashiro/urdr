@@ -229,6 +229,7 @@ type Deadline struct {
 // asks about it.
 func RunDeadline(t *testing.T, open func(t *testing.T, clock func() time.Time) Deadline) {
 	t.Helper()
+	t.Run("firing", func(t *testing.T) { checkFiringKept(t, open) })
 	for _, shape := range Shapes {
 		for _, asks := range []string{"lookup", "commit"} {
 			t.Run(shape.Name+"-"+asks, func(t *testing.T) {
@@ -247,6 +248,47 @@ func RunDeadline(t *testing.T, open func(t *testing.T, clock func() time.Time) D
 				}
 			})
 		}
+	}
+}
+
+// checkFiringKept lets the outcomes of two commands expire. That of a committed
+// firing stays, because a worker can try it again at any time.
+func checkFiringKept(t *testing.T, open func(t *testing.T, clock func() time.Time) Deadline) {
+	clock := &stoppingClock{}
+	d := open(t, clock.now)
+	if err := d.Cell.Migrate(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	commit := func(stream string, firing bool) bool {
+		t.Helper()
+		out, err := d.Cell.CommitDecision(t.Context(), v.CommitDecisionRequest_builder{
+			StreamType: "cart", StreamId: stream, Command: "add", CommandId: "timer/one", Rejection: []byte("no"), EphemeralOutcome: true, Firing: firing,
+		}.Build())
+		if err != nil {
+			t.Fatal(stream, err)
+		}
+		return out.GetReplayed()
+	}
+	for _, later := range []time.Duration{0, 0, 100 * 24 * time.Hour} {
+		clock.ahead(later)
+		if d.Ahead != nil {
+			d.Ahead(later)
+		}
+		commit("other", false)
+		commit("fired", true)
+	}
+	if !commit("fired", true) {
+		t.Error("the Cell forgot the outcome of a firing")
+	}
+	clock.ahead(200 * 24 * time.Hour)
+	if d.Ahead != nil {
+		d.Ahead(200 * 24 * time.Hour)
+	}
+	if commit("other", false) {
+		t.Error("the outcome of another command did not expire, so this test shows nothing")
+	}
+	if !commit("fired", true) {
+		t.Error("the Cell forgot the outcome of a firing")
 	}
 }
 

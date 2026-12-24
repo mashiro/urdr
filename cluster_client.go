@@ -339,6 +339,7 @@ func (c *Command[S, C]) executeRemote(ctx context.Context, cmd C, run attempt, e
 			Epoch:            run.id.GetEpoch(),
 			Prepared:         run.prepared,
 			DecideBefore:     run.decideBefore,
+			Firing:           run.firing,
 		}.Build()
 		var next S
 		var events [][]store.NewEvent
@@ -1107,15 +1108,12 @@ func (r *Reactor) pull(ctx context.Context) error {
 		}
 	})
 	defer stopRenew()
-	var grant *actionGrant
-	if r.contract != nil && !r.contract.GetView() {
-		grant = &actionGrant{cell: r.app.cell, subscriber: r.name, epoch: r.app.cell.Epoch(), id: func() string {
-			grantMu.Lock()
-			defer grantMu.Unlock()
-			return grantID
-		}}
-		batchCtx = context.WithValue(batchCtx, actionGrantKey{}, grant)
-	}
+	grant := &deliveryGrant{cell: r.app.cell, subscriber: r.name, epoch: r.app.cell.Epoch(), id: func() string {
+		grantMu.Lock()
+		defer grantMu.Unlock()
+		return grantID
+	}}
+	batchCtx = context.WithValue(batchCtx, deliveryGrantKey{}, grant)
 	progress, runErr := r.deliverCell(batchCtx, records, delivery)
 	stopRenew()
 	cancelBatch()
@@ -1154,7 +1152,7 @@ func (r *Reactor) pull(ctx context.Context) error {
 	if progress.skips > 0 {
 		r.app.telemetry.skipped.Add(ctx, int64(progress.skips), metric.WithAttributes(reactorAttrs(r)...))
 	}
-	if grant != nil {
+	if r.contract != nil && !r.contract.GetView() {
 		if err := grant.collect(ctx, r); err != nil {
 			return err
 		}

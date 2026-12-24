@@ -14,7 +14,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file urdr/v1/admin.proto.
  */
 export const file_urdr_v1_admin: GenFile = /*@__PURE__*/
-  fileDesc("ChN1cmRyL3YxL2FkbWluLnByb3RvEgd1cmRyLnYxIhcKFUdldEFwcGxpY2F0aW9uUmVxdWVzdCJDChZHZXRBcHBsaWNhdGlvblJlc3BvbnNlEikKC2FwcGxpY2F0aW9uGAEgASgLMhQudXJkci52MS5BcHBsaWNhdGlvbiK6AQoLQXBwbGljYXRpb24SKQoMc3RyZWFtX3R5cGVzGAEgAygLMhMudXJkci52MS5TdHJlYW1UeXBlEiMKBnVuaW9ucxgCIAMoCzITLnVyZHIudjEuRXZlbnRVbmlvbhIiCghyZWFjdG9ycxgDIAMoCzIQLnVyZHIudjEuUmVhY3RvchIPCgd2ZXJzaW9uGAQgASgJEiYKCGNvbW1hbmRzGAUgAygLMhQudXJkci52MS5Db21tYW5kVHlwZSJ8CgpTdHJlYW1UeXBlEgwKBG5hbWUYASABKAkSDQoFdW5pb24YAiABKAkSDQoFY2FzZXMYAyADKAkSMAoMbGFzdF9zZWVuX2F0GAQgASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcBIQCghyZWFkYWJsZRgFIAEoCCJNCgpFdmVudFVuaW9uEgwKBG5hbWUYASABKAkSMQoFZmlsZXMYAiABKAsyIi5nb29nbGUucHJvdG9idWYuRmlsZURlc2NyaXB0b3JTZXQiZAoLQ29tbWFuZFR5cGUSDAoEbmFtZRgBIAEoCRIUCgxzdHJlYW1fdHlwZXMYAiADKAkSMQoFZmlsZXMYAyABKAsyIi5nb29nbGUucHJvdG9idWYuRmlsZURlc2NyaXB0b3JTZXQicAoHUmVhY3RvchIMCgRuYW1lGAEgASgJEg8KB3dvcmtlcnMYAiABKA0SMAoMbGFzdF9zZWVuX2F0GAMgASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcBIUCgxzdHJlYW1fdHlwZXMYBCADKAkiEgoQR2V0U3RhdHVzUmVxdWVzdCJJChFHZXRTdGF0dXNSZXNwb25zZRIjCghyZWFjdG9ycxgBIAMoCzIRLnVyZHIudjEuUHJvZ3Jlc3MSDwoHb3ZlcmR1ZRgCIAEoDSJqChJHZXRBY3Rpdml0eVJlcXVlc3QSKQoGd2luZG93GAEgASgLMhkuZ29vZ2xlLnByb3RvYnVmLkR1cmF0aW9uEikKBmJ1Y2tldBgCIAEoCzIZLmdvb2dsZS5wcm90b2J1Zi5EdXJhdGlvbiLLAQoTR2V0QWN0aXZpdHlSZXNwb25zZRIUCgx0b3RhbF9ldmVudHMYASABKAQSKQoFc3RhcnQYAiABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wEikKBmJ1Y2tldBgDIAEoCzIZLmdvb2dsZS5wcm90b2J1Zi5EdXJhdGlvbhIPCgdidWNrZXRzGAYgASgNEiYKBmNvdW50cxgEIAMoCzIWLnVyZHIudjEuQWN0aXZpdHlDb3VudBIPCgdwYXJ0aWFsGAUgASgIIlIKDUFjdGl2aXR5Q291bnQSDgoGYnVja2V0GAEgASgNEhMKC3N0cmVhbV90eXBlGAIgASgJEg0KBWV2ZW50GAMgASgJEg0KBWNvdW50GAQgASgNIqsCCghQcm9ncmVzcxIMCgRuYW1lGAEgASgJEhQKDHRvdGFsX2V2ZW50cxgCIAEoBBIOCgZiZWhpbmQYAyABKAQSJgoDbGFnGAQgASgLMhkuZ29vZ2xlLnByb3RvYnVmLkR1cmF0aW9uEg0KBWVycm9yGAUgASgJEg8KB3N0b3BwZWQYBiABKAgSDwoHZmFpbGluZxgHIAEoCRIpCgVzaW5jZRgIIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXASLgoKdXBkYXRlZF9hdBgJIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXASDgoGcGF1c2VkGAogASgIEhcKD2hhbmRsZXJfdmVyc2lvbhgLIAEoBBIOCgZwYXJrZWQYDCABKA0iOAoWU2tpcEZhaWxlZEV2ZW50UmVxdWVzdBIMCgRuYW1lGAEgASgJEhAKCHBvc2l0aW9uGAIgASgJIhkKF1NraXBGYWlsZWRFdmVudFJlc3BvbnNlIiMKE1BhdXNlUmVhY3RvclJlcXVlc3QSDAoEbmFtZRgBIAEoCSIWChRQYXVzZVJlYWN0b3JSZXNwb25zZSIkChRSZXN1bWVSZWFjdG9yUmVxdWVzdBIMCgRuYW1lGAEgASgJIhcKFVJlc3VtZVJlYWN0b3JSZXNwb25zZSJICh9TZXRSZWFjdG9ySGFuZGxlclZlcnNpb25SZXF1ZXN0EgwKBG5hbWUYASABKAkSFwoPaGFuZGxlcl92ZXJzaW9uGAIgASgEIiIKIFNldFJlYWN0b3JIYW5kbGVyVmVyc2lvblJlc3BvbnNlIigKGExpc3RQYXJrZWRTdHJlYW1zUmVxdWVzdBIMCgRuYW1lGAEgASgJIkMKGUxpc3RQYXJrZWRTdHJlYW1zUmVzcG9uc2USJgoHc3RyZWFtcxgBIAMoCzIVLnVyZHIudjEuUGFya2VkU3RyZWFtItMBCgxQYXJrZWRTdHJlYW0SEwoLc3RyZWFtX3R5cGUYASABKAkSEQoJc3RyZWFtX2lkGAIgASgJEg8KB3ZlcnNpb24YAyABKAQSEAoIcG9zaXRpb24YBCABKAkSDQoFZXJyb3IYBSABKAkSEAoIZmFpbHVyZXMYBiABKA0SKQoFc2luY2UYByABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wEiwKCHJldHJ5X2F0GAggASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcCJCChNMaXN0UmVxdWVzdHNSZXF1ZXN0EgwKBG5hbWUYASABKAkSDgoGYmVmb3JlGAIgASgEEg0KBWxpbWl0GAMgASgNIjoKFExpc3RSZXF1ZXN0c1Jlc3BvbnNlEiIKCHJlcXVlc3RzGAEgAygLMhAudXJkci52MS5SZXF1ZXN0It4BCgdSZXF1ZXN0EgoKAmlkGAEgASgEEiIKBGtpbmQYAiABKA4yFC51cmRyLnYxLlJlcXVlc3RLaW5kEgwKBG5hbWUYAyABKAkSEAoIcG9zaXRpb24YBCABKAkSDQoFZXJyb3IYBSABKAkSDQoFYWN0b3IYBiABKAkSMAoMcmVxdWVzdGVkX2F0GAcgASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcBIXCg9oYW5kbGVyX3ZlcnNpb24YCCABKAQSGgoSb21pc3Npb25fb3BlcmF0aW9uGD0gASgJIl0KEkxpc3RTdHJlYW1zUmVxdWVzdBITCgtzdHJlYW1fdHlwZRgBIAEoCRIRCglpZF9wcmVmaXgYAiABKAkSEAoIYWZ0ZXJfaWQYAyABKAkSDQoFbGltaXQYBCABKA0iTwoTTGlzdFN0cmVhbXNSZXNwb25zZRInCgdzdHJlYW1zGAEgAygLMhYudXJkci52MS5TdHJlYW1TdW1tYXJ5Eg8KB25leHRfaWQYAiABKAkieAoNU3RyZWFtU3VtbWFyeRITCgtzdHJlYW1fdHlwZRgBIAEoCRIRCglzdHJlYW1faWQYAiABKAkSDwoHdmVyc2lvbhgDIAEoBBIuCgp1cGRhdGVkX2F0GAQgASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcCJ5ChFSZWFkU3RyZWFtUmVxdWVzdBITCgtzdHJlYW1fdHlwZRgBIAEoCRIRCglzdHJlYW1faWQYAiABKAkSDQoFYWZ0ZXIYAyABKAQSDQoFbGltaXQYBCABKA0SDgoGYmVmb3JlGAUgASgEEg4KBm5ld2VzdBgGIAEoCCI5ChJSZWFkU3RyZWFtUmVzcG9uc2USIwoGZXZlbnRzGAEgAygLMhMudXJkci52MS5BZG1pbkV2ZW50IiMKD0dldEV2ZW50UmVxdWVzdBIQCghwb3NpdGlvbhgBIAEoCSI2ChBHZXRFdmVudFJlc3BvbnNlEiIKBWV2ZW50GAEgASgLMhMudXJkci52MS5BZG1pbkV2ZW50IlAKFUdldFN0cmVhbVN0YXRlUmVxdWVzdBITCgtzdHJlYW1fdHlwZRgBIAEoCRIRCglzdHJlYW1faWQYAiABKAkSDwoHdmVyc2lvbhgDIAEoBCJOChZHZXRTdHJlYW1TdGF0ZVJlc3BvbnNlEgwKBGpzb24YASABKAkSDwoHdmVyc2lvbhgCIAEoBBIVCg1wcmV2aW91c19qc29uGAMgASgJIkoKEldhdGNoRXZlbnRzUmVxdWVzdBIUCgxzdHJlYW1fdHlwZXMYASADKAkSDgoGY3Vyc29yGAIgASgJEg4KBmxhdGVzdBgDIAEoDSJJChNXYXRjaEV2ZW50c1Jlc3BvbnNlEiIKBWV2ZW50GAEgASgLMhMudXJkci52MS5BZG1pbkV2ZW50Eg4KBmN1cnNvchgCIAEoCSJJCgpBZG1pbkV2ZW50Eh0KBWV2ZW50GAEgASgLMg4udXJkci52MS5FdmVudBIMCgRqc29uGAIgASgJEg4KBnVwY2FzdBgDIAEoCCKVAQocTGlzdFNjaGVkdWxlZENvbW1hbmRzUmVxdWVzdBIPCgdjb21tYW5kGAEgASgJEg0KBWxpbWl0GAIgASgNEjEKDWFmdGVyX25leHRfYXQYAyABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wEhEKCWFmdGVyX2tleRgEIAEoCRIPCgdyZWFjdG9yGAUgASgJIkwKHUxpc3RTY2hlZHVsZWRDb21tYW5kc1Jlc3BvbnNlEisKCGNvbW1hbmRzGAEgAygLMhkudXJkci52MS5TY2hlZHVsZWRDb21tYW5kIqICChBTY2hlZHVsZWRDb21tYW5kEgsKA2tleRgBIAEoCRIPCgdjb21tYW5kGAIgASgJEgwKBGpzb24YAyABKAkSDAoEc2l6ZRgEIAEoDRIqCgZkdWVfYXQYBSABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wEisKB25leHRfYXQYBiABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wEhAKCGF0dGVtcHRzGAcgASgNEhEKCWNhdXNlZF9ieRgIIAEoCRIWCg5jb3JyZWxhdGlvbl9pZBgJIAEoCRINCgVhY3RvchgKIAEoCRIPCgdyZWFjdG9yGAsgASgJEhAKCHRpbWVyX2lkGAwgASgJEgwKBGhlbGQYKCABKAgiLAodQ2FuY2VsU2NoZWR1bGVkQ29tbWFuZFJlcXVlc3QSCwoDa2V5GAEgASgJIiAKHkNhbmNlbFNjaGVkdWxlZENvbW1hbmRSZXNwb25zZSI4ChdMaXN0UGVuZGluZ1NlbmRzUmVxdWVzdBINCgVsaW1pdBgBIAEoDRIOCgZjdXJzb3IYAiABKAkiVAoYTGlzdFBlbmRpbmdTZW5kc1Jlc3BvbnNlEiMKBXNlbmRzGAEgAygLMhQudXJkci52MS5QZW5kaW5nU2VuZBITCgtuZXh0X2N1cnNvchgCIAEoCSK9AQoLUGVuZGluZ1NlbmQSCwoDa2V5GAEgASgJEhIKCnN1YnNjcmliZXIYAiABKAkSFQoNcHJvY2Vzc2luZ19pZBgDIAEoCRIMCgRuYW1lGAQgASgJEhAKCHBvc2l0aW9uGAUgASgJEhMKC2Rlc3RpbmF0aW9uGAYgASgJEg8KB2F0dGVtcHQYByABKAQSMAoMYXR0ZW1wdGVkX2F0GAggASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcCrYAQoLUmVxdWVzdEtpbmQSHAoYUkVRVUVTVF9LSU5EX1VOU1BFQ0lGSUVEEAASFwoTUkVRVUVTVF9LSU5EX1JFU1VNRRABEhwKGFJFUVVFU1RfS0lORF9TS0lQX0ZBSUxFRBACEhsKF1JFUVVFU1RfS0lORF9VTlNDSEVEVUxFEAMSFgoSUkVRVUVTVF9LSU5EX1BBVVNFEAQSIAocUkVRVUVTVF9LSU5EX0hBTkRMRVJfVkVSU0lPThAFEh0KGVJFUVVFU1RfS0lORF9WSUVXX0FQUExJRUQQBjKZCwoMQWRtaW5TZXJ2aWNlElEKDkdldEFwcGxpY2F0aW9uEh4udXJkci52MS5HZXRBcHBsaWNhdGlvblJlcXVlc3QaHy51cmRyLnYxLkdldEFwcGxpY2F0aW9uUmVzcG9uc2USQgoJR2V0U3RhdHVzEhkudXJkci52MS5HZXRTdGF0dXNSZXF1ZXN0GhoudXJkci52MS5HZXRTdGF0dXNSZXNwb25zZRJICgtHZXRBY3Rpdml0eRIbLnVyZHIudjEuR2V0QWN0aXZpdHlSZXF1ZXN0GhwudXJkci52MS5HZXRBY3Rpdml0eVJlc3BvbnNlElQKD1NraXBGYWlsZWRFdmVudBIfLnVyZHIudjEuU2tpcEZhaWxlZEV2ZW50UmVxdWVzdBogLnVyZHIudjEuU2tpcEZhaWxlZEV2ZW50UmVzcG9uc2USSwoMUGF1c2VSZWFjdG9yEhwudXJkci52MS5QYXVzZVJlYWN0b3JSZXF1ZXN0Gh0udXJkci52MS5QYXVzZVJlYWN0b3JSZXNwb25zZRJOCg1SZXN1bWVSZWFjdG9yEh0udXJkci52MS5SZXN1bWVSZWFjdG9yUmVxdWVzdBoeLnVyZHIudjEuUmVzdW1lUmVhY3RvclJlc3BvbnNlEm8KGFNldFJlYWN0b3JIYW5kbGVyVmVyc2lvbhIoLnVyZHIudjEuU2V0UmVhY3RvckhhbmRsZXJWZXJzaW9uUmVxdWVzdBopLnVyZHIudjEuU2V0UmVhY3RvckhhbmRsZXJWZXJzaW9uUmVzcG9uc2USWgoRTGlzdFBhcmtlZFN0cmVhbXMSIS51cmRyLnYxLkxpc3RQYXJrZWRTdHJlYW1zUmVxdWVzdBoiLnVyZHIudjEuTGlzdFBhcmtlZFN0cmVhbXNSZXNwb25zZRJXChBMaXN0UGVuZGluZ1NlbmRzEiAudXJkci52MS5MaXN0UGVuZGluZ1NlbmRzUmVxdWVzdBohLnVyZHIudjEuTGlzdFBlbmRpbmdTZW5kc1Jlc3BvbnNlEksKDExpc3RSZXF1ZXN0cxIcLnVyZHIudjEuTGlzdFJlcXVlc3RzUmVxdWVzdBodLnVyZHIudjEuTGlzdFJlcXVlc3RzUmVzcG9uc2USSAoLTGlzdFN0cmVhbXMSGy51cmRyLnYxLkxpc3RTdHJlYW1zUmVxdWVzdBocLnVyZHIudjEuTGlzdFN0cmVhbXNSZXNwb25zZRJFCgpSZWFkU3RyZWFtEhoudXJkci52MS5SZWFkU3RyZWFtUmVxdWVzdBobLnVyZHIudjEuUmVhZFN0cmVhbVJlc3BvbnNlEj8KCEdldEV2ZW50EhgudXJkci52MS5HZXRFdmVudFJlcXVlc3QaGS51cmRyLnYxLkdldEV2ZW50UmVzcG9uc2USUQoOR2V0U3RyZWFtU3RhdGUSHi51cmRyLnYxLkdldFN0cmVhbVN0YXRlUmVxdWVzdBofLnVyZHIudjEuR2V0U3RyZWFtU3RhdGVSZXNwb25zZRJKCgtXYXRjaEV2ZW50cxIbLnVyZHIudjEuV2F0Y2hFdmVudHNSZXF1ZXN0GhwudXJkci52MS5XYXRjaEV2ZW50c1Jlc3BvbnNlMAESZgoVTGlzdFNjaGVkdWxlZENvbW1hbmRzEiUudXJkci52MS5MaXN0U2NoZWR1bGVkQ29tbWFuZHNSZXF1ZXN0GiYudXJkci52MS5MaXN0U2NoZWR1bGVkQ29tbWFuZHNSZXNwb25zZRJpChZDYW5jZWxTY2hlZHVsZWRDb21tYW5kEiYudXJkci52MS5DYW5jZWxTY2hlZHVsZWRDb21tYW5kUmVxdWVzdBonLnVyZHIudjEuQ2FuY2VsU2NoZWR1bGVkQ29tbWFuZFJlc3BvbnNlQixaKmdpdGh1Yi5jb20vbWFzaGlyby91cmRyL2dlbi91cmRyL3YxO3VyZHJ2MWIGcHJvdG8z", [file_google_protobuf_descriptor, file_google_protobuf_duration, file_google_protobuf_timestamp, file_urdr_v1_urdr]);
+  fileDesc("ChN1cmRyL3YxL2FkbWluLnByb3RvEgd1cmRyLnYxIhcKFUdldEFwcGxpY2F0aW9uUmVxdWVzdCJDChZHZXRBcHBsaWNhdGlvblJlc3BvbnNlEikKC2FwcGxpY2F0aW9uGAEgASgLMhQudXJkci52MS5BcHBsaWNhdGlvbiK6AQoLQXBwbGljYXRpb24SKQoMc3RyZWFtX3R5cGVzGAEgAygLMhMudXJkci52MS5TdHJlYW1UeXBlEiMKBnVuaW9ucxgCIAMoCzITLnVyZHIudjEuRXZlbnRVbmlvbhIiCghyZWFjdG9ycxgDIAMoCzIQLnVyZHIudjEuUmVhY3RvchIPCgd2ZXJzaW9uGAQgASgJEiYKCGNvbW1hbmRzGAUgAygLMhQudXJkci52MS5Db21tYW5kVHlwZSJ8CgpTdHJlYW1UeXBlEgwKBG5hbWUYASABKAkSDQoFdW5pb24YAiABKAkSDQoFY2FzZXMYAyADKAkSMAoMbGFzdF9zZWVuX2F0GAQgASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcBIQCghyZWFkYWJsZRgFIAEoCCJNCgpFdmVudFVuaW9uEgwKBG5hbWUYASABKAkSMQoFZmlsZXMYAiABKAsyIi5nb29nbGUucHJvdG9idWYuRmlsZURlc2NyaXB0b3JTZXQiZAoLQ29tbWFuZFR5cGUSDAoEbmFtZRgBIAEoCRIUCgxzdHJlYW1fdHlwZXMYAiADKAkSMQoFZmlsZXMYAyABKAsyIi5nb29nbGUucHJvdG9idWYuRmlsZURlc2NyaXB0b3JTZXQicAoHUmVhY3RvchIMCgRuYW1lGAEgASgJEg8KB3dvcmtlcnMYAiABKA0SMAoMbGFzdF9zZWVuX2F0GAMgASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcBIUCgxzdHJlYW1fdHlwZXMYBCADKAkiEgoQR2V0U3RhdHVzUmVxdWVzdCJJChFHZXRTdGF0dXNSZXNwb25zZRIjCghyZWFjdG9ycxgBIAMoCzIRLnVyZHIudjEuUHJvZ3Jlc3MSDwoHb3ZlcmR1ZRgCIAEoDSJqChJHZXRBY3Rpdml0eVJlcXVlc3QSKQoGd2luZG93GAEgASgLMhkuZ29vZ2xlLnByb3RvYnVmLkR1cmF0aW9uEikKBmJ1Y2tldBgCIAEoCzIZLmdvb2dsZS5wcm90b2J1Zi5EdXJhdGlvbiLLAQoTR2V0QWN0aXZpdHlSZXNwb25zZRIUCgx0b3RhbF9ldmVudHMYASABKAQSKQoFc3RhcnQYAiABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wEikKBmJ1Y2tldBgDIAEoCzIZLmdvb2dsZS5wcm90b2J1Zi5EdXJhdGlvbhIPCgdidWNrZXRzGAYgASgNEiYKBmNvdW50cxgEIAMoCzIWLnVyZHIudjEuQWN0aXZpdHlDb3VudBIPCgdwYXJ0aWFsGAUgASgIIlIKDUFjdGl2aXR5Q291bnQSDgoGYnVja2V0GAEgASgNEhMKC3N0cmVhbV90eXBlGAIgASgJEg0KBWV2ZW50GAMgASgJEg0KBWNvdW50GAQgASgNIqsCCghQcm9ncmVzcxIMCgRuYW1lGAEgASgJEhQKDHRvdGFsX2V2ZW50cxgCIAEoBBIOCgZiZWhpbmQYAyABKAQSJgoDbGFnGAQgASgLMhkuZ29vZ2xlLnByb3RvYnVmLkR1cmF0aW9uEg0KBWVycm9yGAUgASgJEg8KB3N0b3BwZWQYBiABKAgSDwoHZmFpbGluZxgHIAEoCRIpCgVzaW5jZRgIIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXASLgoKdXBkYXRlZF9hdBgJIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXASDgoGcGF1c2VkGAogASgIEhcKD2hhbmRsZXJfdmVyc2lvbhgLIAEoBBIOCgZwYXJrZWQYDCABKA0iOAoWU2tpcEZhaWxlZEV2ZW50UmVxdWVzdBIMCgRuYW1lGAEgASgJEhAKCHBvc2l0aW9uGAIgASgJIhkKF1NraXBGYWlsZWRFdmVudFJlc3BvbnNlIiMKE1BhdXNlUmVhY3RvclJlcXVlc3QSDAoEbmFtZRgBIAEoCSIWChRQYXVzZVJlYWN0b3JSZXNwb25zZSIkChRSZXN1bWVSZWFjdG9yUmVxdWVzdBIMCgRuYW1lGAEgASgJIhcKFVJlc3VtZVJlYWN0b3JSZXNwb25zZSJICh9TZXRSZWFjdG9ySGFuZGxlclZlcnNpb25SZXF1ZXN0EgwKBG5hbWUYASABKAkSFwoPaGFuZGxlcl92ZXJzaW9uGAIgASgEIiIKIFNldFJlYWN0b3JIYW5kbGVyVmVyc2lvblJlc3BvbnNlIigKGExpc3RQYXJrZWRTdHJlYW1zUmVxdWVzdBIMCgRuYW1lGAEgASgJIkMKGUxpc3RQYXJrZWRTdHJlYW1zUmVzcG9uc2USJgoHc3RyZWFtcxgBIAMoCzIVLnVyZHIudjEuUGFya2VkU3RyZWFtItMBCgxQYXJrZWRTdHJlYW0SEwoLc3RyZWFtX3R5cGUYASABKAkSEQoJc3RyZWFtX2lkGAIgASgJEg8KB3ZlcnNpb24YAyABKAQSEAoIcG9zaXRpb24YBCABKAkSDQoFZXJyb3IYBSABKAkSEAoIZmFpbHVyZXMYBiABKA0SKQoFc2luY2UYByABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wEiwKCHJldHJ5X2F0GAggASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcCJCChNMaXN0UmVxdWVzdHNSZXF1ZXN0EgwKBG5hbWUYASABKAkSDgoGYmVmb3JlGAIgASgEEg0KBWxpbWl0GAMgASgNIjoKFExpc3RSZXF1ZXN0c1Jlc3BvbnNlEiIKCHJlcXVlc3RzGAEgAygLMhAudXJkci52MS5SZXF1ZXN0IvABCgdSZXF1ZXN0EgoKAmlkGAEgASgEEiIKBGtpbmQYAiABKA4yFC51cmRyLnYxLlJlcXVlc3RLaW5kEgwKBG5hbWUYAyABKAkSEAoIcG9zaXRpb24YBCABKAkSDQoFZXJyb3IYBSABKAkSDQoFYWN0b3IYBiABKAkSMAoMcmVxdWVzdGVkX2F0GAcgASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcBIXCg9oYW5kbGVyX3ZlcnNpb24YCCABKAQSEAoIZXZpZGVuY2UYCSABKAkSGgoSb21pc3Npb25fb3BlcmF0aW9uGD0gASgJIl0KEkxpc3RTdHJlYW1zUmVxdWVzdBITCgtzdHJlYW1fdHlwZRgBIAEoCRIRCglpZF9wcmVmaXgYAiABKAkSEAoIYWZ0ZXJfaWQYAyABKAkSDQoFbGltaXQYBCABKA0iTwoTTGlzdFN0cmVhbXNSZXNwb25zZRInCgdzdHJlYW1zGAEgAygLMhYudXJkci52MS5TdHJlYW1TdW1tYXJ5Eg8KB25leHRfaWQYAiABKAkieAoNU3RyZWFtU3VtbWFyeRITCgtzdHJlYW1fdHlwZRgBIAEoCRIRCglzdHJlYW1faWQYAiABKAkSDwoHdmVyc2lvbhgDIAEoBBIuCgp1cGRhdGVkX2F0GAQgASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcCJ5ChFSZWFkU3RyZWFtUmVxdWVzdBITCgtzdHJlYW1fdHlwZRgBIAEoCRIRCglzdHJlYW1faWQYAiABKAkSDQoFYWZ0ZXIYAyABKAQSDQoFbGltaXQYBCABKA0SDgoGYmVmb3JlGAUgASgEEg4KBm5ld2VzdBgGIAEoCCI5ChJSZWFkU3RyZWFtUmVzcG9uc2USIwoGZXZlbnRzGAEgAygLMhMudXJkci52MS5BZG1pbkV2ZW50IiMKD0dldEV2ZW50UmVxdWVzdBIQCghwb3NpdGlvbhgBIAEoCSI2ChBHZXRFdmVudFJlc3BvbnNlEiIKBWV2ZW50GAEgASgLMhMudXJkci52MS5BZG1pbkV2ZW50IlAKFUdldFN0cmVhbVN0YXRlUmVxdWVzdBITCgtzdHJlYW1fdHlwZRgBIAEoCRIRCglzdHJlYW1faWQYAiABKAkSDwoHdmVyc2lvbhgDIAEoBCJOChZHZXRTdHJlYW1TdGF0ZVJlc3BvbnNlEgwKBGpzb24YASABKAkSDwoHdmVyc2lvbhgCIAEoBBIVCg1wcmV2aW91c19qc29uGAMgASgJIkoKEldhdGNoRXZlbnRzUmVxdWVzdBIUCgxzdHJlYW1fdHlwZXMYASADKAkSDgoGY3Vyc29yGAIgASgJEg4KBmxhdGVzdBgDIAEoDSJJChNXYXRjaEV2ZW50c1Jlc3BvbnNlEiIKBWV2ZW50GAEgASgLMhMudXJkci52MS5BZG1pbkV2ZW50Eg4KBmN1cnNvchgCIAEoCSJJCgpBZG1pbkV2ZW50Eh0KBWV2ZW50GAEgASgLMg4udXJkci52MS5FdmVudBIMCgRqc29uGAIgASgJEg4KBnVwY2FzdBgDIAEoCCKsAQocTGlzdFNjaGVkdWxlZENvbW1hbmRzUmVxdWVzdBIPCgdjb21tYW5kGAEgASgJEg0KBWxpbWl0GAIgASgNEjEKDWFmdGVyX25leHRfYXQYAyABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wEhEKCWFmdGVyX2tleRgEIAEoCRIPCgdyZWFjdG9yGAUgASgJEhUKDXByb2Nlc3NpbmdfaWQYBiABKAkiTAodTGlzdFNjaGVkdWxlZENvbW1hbmRzUmVzcG9uc2USKwoIY29tbWFuZHMYASADKAsyGS51cmRyLnYxLlNjaGVkdWxlZENvbW1hbmQiyQIKEFNjaGVkdWxlZENvbW1hbmQSCwoDa2V5GAEgASgJEg8KB2NvbW1hbmQYAiABKAkSDAoEanNvbhgDIAEoCRIMCgRzaXplGAQgASgNEioKBmR1ZV9hdBgFIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXASKwoHbmV4dF9hdBgGIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXASEAoIYXR0ZW1wdHMYByABKA0SEQoJY2F1c2VkX2J5GAggASgJEhYKDmNvcnJlbGF0aW9uX2lkGAkgASgJEg0KBWFjdG9yGAogASgJEg8KB3JlYWN0b3IYCyABKAkSEAoIdGltZXJfaWQYDCABKAkSFQoNcHJvY2Vzc2luZ19pZBgNIAEoCRIOCgZmaXJpbmcYDiABKAgSDAoEaGVsZBgoIAEoCCI9Ch1DYW5jZWxTY2hlZHVsZWRDb21tYW5kUmVxdWVzdBILCgNrZXkYASABKAkSDwoHZ2l2ZV91cBgCIAEoCCIgCh5DYW5jZWxTY2hlZHVsZWRDb21tYW5kUmVzcG9uc2UiPgodUmVib29rU2NoZWR1bGVkQ29tbWFuZFJlcXVlc3QSCwoDa2V5GAEgASgJEhAKCGV2aWRlbmNlGAIgASgJIi0KHlJlYm9va1NjaGVkdWxlZENvbW1hbmRSZXNwb25zZRILCgNrZXkYASABKAkiOAoXTGlzdFBlbmRpbmdTZW5kc1JlcXVlc3QSDQoFbGltaXQYASABKA0SDgoGY3Vyc29yGAIgASgJIlQKGExpc3RQZW5kaW5nU2VuZHNSZXNwb25zZRIjCgVzZW5kcxgBIAMoCzIULnVyZHIudjEuUGVuZGluZ1NlbmQSEwoLbmV4dF9jdXJzb3IYAiABKAkivQEKC1BlbmRpbmdTZW5kEgsKA2tleRgBIAEoCRISCgpzdWJzY3JpYmVyGAIgASgJEhUKDXByb2Nlc3NpbmdfaWQYAyABKAkSDAoEbmFtZRgEIAEoCRIQCghwb3NpdGlvbhgFIAEoCRITCgtkZXN0aW5hdGlvbhgGIAEoCRIPCgdhdHRlbXB0GAcgASgEEjAKDGF0dGVtcHRlZF9hdBgIIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXAqkgIKC1JlcXVlc3RLaW5kEhwKGFJFUVVFU1RfS0lORF9VTlNQRUNJRklFRBAAEhcKE1JFUVVFU1RfS0lORF9SRVNVTUUQARIcChhSRVFVRVNUX0tJTkRfU0tJUF9GQUlMRUQQAhIbChdSRVFVRVNUX0tJTkRfVU5TQ0hFRFVMRRADEh8KG1JFUVVFU1RfS0lORF9HSVZFX1VQX0ZJUklORxAHEhcKE1JFUVVFU1RfS0lORF9SRUJPT0sQCBIWChJSRVFVRVNUX0tJTkRfUEFVU0UQBBIgChxSRVFVRVNUX0tJTkRfSEFORExFUl9WRVJTSU9OEAUSHQoZUkVRVUVTVF9LSU5EX1ZJRVdfQVBQTElFRBAGMoQMCgxBZG1pblNlcnZpY2USUQoOR2V0QXBwbGljYXRpb24SHi51cmRyLnYxLkdldEFwcGxpY2F0aW9uUmVxdWVzdBofLnVyZHIudjEuR2V0QXBwbGljYXRpb25SZXNwb25zZRJCCglHZXRTdGF0dXMSGS51cmRyLnYxLkdldFN0YXR1c1JlcXVlc3QaGi51cmRyLnYxLkdldFN0YXR1c1Jlc3BvbnNlEkgKC0dldEFjdGl2aXR5EhsudXJkci52MS5HZXRBY3Rpdml0eVJlcXVlc3QaHC51cmRyLnYxLkdldEFjdGl2aXR5UmVzcG9uc2USVAoPU2tpcEZhaWxlZEV2ZW50Eh8udXJkci52MS5Ta2lwRmFpbGVkRXZlbnRSZXF1ZXN0GiAudXJkci52MS5Ta2lwRmFpbGVkRXZlbnRSZXNwb25zZRJLCgxQYXVzZVJlYWN0b3ISHC51cmRyLnYxLlBhdXNlUmVhY3RvclJlcXVlc3QaHS51cmRyLnYxLlBhdXNlUmVhY3RvclJlc3BvbnNlEk4KDVJlc3VtZVJlYWN0b3ISHS51cmRyLnYxLlJlc3VtZVJlYWN0b3JSZXF1ZXN0Gh4udXJkci52MS5SZXN1bWVSZWFjdG9yUmVzcG9uc2USbwoYU2V0UmVhY3RvckhhbmRsZXJWZXJzaW9uEigudXJkci52MS5TZXRSZWFjdG9ySGFuZGxlclZlcnNpb25SZXF1ZXN0GikudXJkci52MS5TZXRSZWFjdG9ySGFuZGxlclZlcnNpb25SZXNwb25zZRJaChFMaXN0UGFya2VkU3RyZWFtcxIhLnVyZHIudjEuTGlzdFBhcmtlZFN0cmVhbXNSZXF1ZXN0GiIudXJkci52MS5MaXN0UGFya2VkU3RyZWFtc1Jlc3BvbnNlElcKEExpc3RQZW5kaW5nU2VuZHMSIC51cmRyLnYxLkxpc3RQZW5kaW5nU2VuZHNSZXF1ZXN0GiEudXJkci52MS5MaXN0UGVuZGluZ1NlbmRzUmVzcG9uc2USSwoMTGlzdFJlcXVlc3RzEhwudXJkci52MS5MaXN0UmVxdWVzdHNSZXF1ZXN0Gh0udXJkci52MS5MaXN0UmVxdWVzdHNSZXNwb25zZRJICgtMaXN0U3RyZWFtcxIbLnVyZHIudjEuTGlzdFN0cmVhbXNSZXF1ZXN0GhwudXJkci52MS5MaXN0U3RyZWFtc1Jlc3BvbnNlEkUKClJlYWRTdHJlYW0SGi51cmRyLnYxLlJlYWRTdHJlYW1SZXF1ZXN0GhsudXJkci52MS5SZWFkU3RyZWFtUmVzcG9uc2USPwoIR2V0RXZlbnQSGC51cmRyLnYxLkdldEV2ZW50UmVxdWVzdBoZLnVyZHIudjEuR2V0RXZlbnRSZXNwb25zZRJRCg5HZXRTdHJlYW1TdGF0ZRIeLnVyZHIudjEuR2V0U3RyZWFtU3RhdGVSZXF1ZXN0Gh8udXJkci52MS5HZXRTdHJlYW1TdGF0ZVJlc3BvbnNlEkoKC1dhdGNoRXZlbnRzEhsudXJkci52MS5XYXRjaEV2ZW50c1JlcXVlc3QaHC51cmRyLnYxLldhdGNoRXZlbnRzUmVzcG9uc2UwARJmChVMaXN0U2NoZWR1bGVkQ29tbWFuZHMSJS51cmRyLnYxLkxpc3RTY2hlZHVsZWRDb21tYW5kc1JlcXVlc3QaJi51cmRyLnYxLkxpc3RTY2hlZHVsZWRDb21tYW5kc1Jlc3BvbnNlEmkKFkNhbmNlbFNjaGVkdWxlZENvbW1hbmQSJi51cmRyLnYxLkNhbmNlbFNjaGVkdWxlZENvbW1hbmRSZXF1ZXN0GicudXJkci52MS5DYW5jZWxTY2hlZHVsZWRDb21tYW5kUmVzcG9uc2USaQoWUmVib29rU2NoZWR1bGVkQ29tbWFuZBImLnVyZHIudjEuUmVib29rU2NoZWR1bGVkQ29tbWFuZFJlcXVlc3QaJy51cmRyLnYxLlJlYm9va1NjaGVkdWxlZENvbW1hbmRSZXNwb25zZUIsWipnaXRodWIuY29tL21hc2hpcm8vdXJkci9nZW4vdXJkci92MTt1cmRydjFiBnByb3RvMw", [file_google_protobuf_descriptor, file_google_protobuf_duration, file_google_protobuf_timestamp, file_urdr_v1_urdr]);
 
 /**
  * @generated from message urdr.v1.GetApplicationRequest
@@ -813,8 +813,7 @@ export type Request = Message<"urdr.v1.Request"> & {
   kind: RequestKind;
 
   /**
-   * The reactor's name, or the key of the scheduled command an unschedule
-   * deleted.
+   * The reactor's name, or the key of the scheduled command it was about.
    *
    * @generated from field: string name = 3;
    */
@@ -855,6 +854,13 @@ export type Request = Message<"urdr.v1.Request"> & {
    * @generated from field: uint64 handler_version = 8;
    */
   handlerVersion: bigint;
+
+  /**
+   * Why the operator said that RebookScheduledCommand is safe.
+   *
+   * @generated from field: string evidence = 9;
+   */
+  evidence: string;
 
   /**
    * Stable ID for an operator omission, including a recovered update.
@@ -1280,6 +1286,14 @@ export type ListScheduledCommandsRequest = Message<"urdr.v1.ListScheduledCommand
    * @generated from field: string reactor = 5;
    */
   reactor: string;
+
+  /**
+   * Only the commands of the timers that this processing ID of an Action
+   * owns; any without it.
+   *
+   * @generated from field: string processing_id = 6;
+   */
+  processingId: string;
 };
 
 /**
@@ -1313,8 +1327,7 @@ export const ListScheduledCommandsResponseSchema: GenMessage<ListScheduledComman
  */
 export type ScheduledCommand = Message<"urdr.v1.ScheduledCommand"> & {
   /**
-   * Its command id, "app/" and the id ScheduleAt was given, or
-   * "reaction/" and what names the reaction's event.
+   * The operation that it runs under, which is never reused.
    *
    * @generated from field: string key = 1;
    */
@@ -1382,21 +1395,38 @@ export type ScheduledCommand = Message<"urdr.v1.ScheduledCommand"> & {
   actor: string;
 
   /**
-   * The reactor whose timer it is scheduled under, and the id Schedule gave
-   * the timer; both empty for a command ScheduleAt scheduled.
+   * The reactor whose timer it is scheduled under, empty for the timer of an
+   * Action and for a reservation.
    *
    * @generated from field: string reactor = 11;
    */
   reactor: string;
 
   /**
+   * The id Schedule gave the timer, or the name of a reservation.
+   *
    * @generated from field: string timer_id = 12;
    */
   timerId: string;
 
   /**
-   * Whether it is from before the database was restored. It then never runs,
-   * because it could have run already.
+   * The processing ID that owns the timer of an Action.
+   *
+   * @generated from field: string processing_id = 13;
+   */
+  processingId: string;
+
+  /**
+   * Whether its firing is committed. A cancellation or a new schedule of the
+   * timer does not stop it any more.
+   *
+   * @generated from field: bool firing = 14;
+   */
+  firing: boolean;
+
+  /**
+   * Whether it is from before the database was restored. It never runs,
+   * because it could have run already. Cancel or rebook it.
    *
    * @generated from field: bool held = 40;
    */
@@ -1418,6 +1448,14 @@ export type CancelScheduledCommandRequest = Message<"urdr.v1.CancelScheduledComm
    * @generated from field: string key = 1;
    */
   key: string;
+
+  /**
+   * Stop to try a command whose firing is committed. An attempt may have run
+   * it already.
+   *
+   * @generated from field: bool give_up = 2;
+   */
+  giveUp: boolean;
 };
 
 /**
@@ -1441,6 +1479,51 @@ export const CancelScheduledCommandResponseSchema: GenMessage<CancelScheduledCom
   messageDesc(file_urdr_v1_admin, 43);
 
 /**
+ * @generated from message urdr.v1.RebookScheduledCommandRequest
+ */
+export type RebookScheduledCommandRequest = Message<"urdr.v1.RebookScheduledCommandRequest"> & {
+  /**
+   * @generated from field: string key = 1;
+   */
+  key: string;
+
+  /**
+   * How it is known that the command did not run after the backup and that
+   * nothing canceled or replaced it. The Cell records it and cannot check it.
+   *
+   * @generated from field: string evidence = 2;
+   */
+  evidence: string;
+};
+
+/**
+ * Describes the message urdr.v1.RebookScheduledCommandRequest.
+ * Use `create(RebookScheduledCommandRequestSchema)` to create a new message.
+ */
+export const RebookScheduledCommandRequestSchema: GenMessage<RebookScheduledCommandRequest> = /*@__PURE__*/
+  messageDesc(file_urdr_v1_admin, 44);
+
+/**
+ * @generated from message urdr.v1.RebookScheduledCommandResponse
+ */
+export type RebookScheduledCommandResponse = Message<"urdr.v1.RebookScheduledCommandResponse"> & {
+  /**
+   * The key of the new command. Empty when the Cell has the decision of the
+   * held one, which is closed then.
+   *
+   * @generated from field: string key = 1;
+   */
+  key: string;
+};
+
+/**
+ * Describes the message urdr.v1.RebookScheduledCommandResponse.
+ * Use `create(RebookScheduledCommandResponseSchema)` to create a new message.
+ */
+export const RebookScheduledCommandResponseSchema: GenMessage<RebookScheduledCommandResponse> = /*@__PURE__*/
+  messageDesc(file_urdr_v1_admin, 45);
+
+/**
  * @generated from message urdr.v1.ListPendingSendsRequest
  */
 export type ListPendingSendsRequest = Message<"urdr.v1.ListPendingSendsRequest"> & {
@@ -1460,7 +1543,7 @@ export type ListPendingSendsRequest = Message<"urdr.v1.ListPendingSendsRequest">
  * Use `create(ListPendingSendsRequestSchema)` to create a new message.
  */
 export const ListPendingSendsRequestSchema: GenMessage<ListPendingSendsRequest> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_admin, 44);
+  messageDesc(file_urdr_v1_admin, 46);
 
 /**
  * @generated from message urdr.v1.ListPendingSendsResponse
@@ -1482,7 +1565,7 @@ export type ListPendingSendsResponse = Message<"urdr.v1.ListPendingSendsResponse
  * Use `create(ListPendingSendsResponseSchema)` to create a new message.
  */
 export const ListPendingSendsResponseSchema: GenMessage<ListPendingSendsResponse> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_admin, 45);
+  messageDesc(file_urdr_v1_admin, 47);
 
 /**
  * PendingSend omits the command payload, item ID and credentials.
@@ -1536,7 +1619,7 @@ export type PendingSend = Message<"urdr.v1.PendingSend"> & {
  * Use `create(PendingSendSchema)` to create a new message.
  */
 export const PendingSendSchema: GenMessage<PendingSend> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_admin, 46);
+  messageDesc(file_urdr_v1_admin, 48);
 
 /**
  * @generated from enum urdr.v1.RequestKind
@@ -1567,6 +1650,20 @@ export enum RequestKind {
    * @generated from enum value: REQUEST_KIND_UNSCHEDULE = 3;
    */
   UNSCHEDULE = 3,
+
+  /**
+   * CancelScheduledCommand of a committed firing with give_up.
+   *
+   * @generated from enum value: REQUEST_KIND_GIVE_UP_FIRING = 7;
+   */
+  GIVE_UP_FIRING = 7,
+
+  /**
+   * RebookScheduledCommand; its name is the key of the held command.
+   *
+   * @generated from enum value: REQUEST_KIND_REBOOK = 8;
+   */
+  REBOOK = 8,
 
   /**
    * PauseReactor, or urdr.Reactor.Pause.
@@ -1772,7 +1869,8 @@ export const AdminService: GenService<{
     output: typeof ListScheduledCommandsResponseSchema;
   },
   /**
-   * Deletes a scheduled command that has not run, so that it never runs.
+   * Cancels a scheduled command, so that it never runs. FailedPrecondition
+   * once its firing is committed, unless the request gives up on it.
    *
    * @generated from rpc urdr.v1.AdminService.CancelScheduledCommand
    */
@@ -1780,6 +1878,17 @@ export const AdminService: GenService<{
     methodKind: "unary";
     input: typeof CancelScheduledCommandRequestSchema;
     output: typeof CancelScheduledCommandResponseSchema;
+  },
+  /**
+   * Replaces a command that a restore holds by one that runs, under another
+   * key. It closes the held one instead when the Cell has its decision.
+   *
+   * @generated from rpc urdr.v1.AdminService.RebookScheduledCommand
+   */
+  rebookScheduledCommand: {
+    methodKind: "unary";
+    input: typeof RebookScheduledCommandRequestSchema;
+    output: typeof RebookScheduledCommandResponseSchema;
   },
 }> = /*@__PURE__*/
   serviceDesc(file_urdr_v1_admin, 0);

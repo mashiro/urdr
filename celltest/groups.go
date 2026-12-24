@@ -457,8 +457,9 @@ func checkGroupLostContract(t *testing.T, c urdr.Cell) {
 		if when == "missing" {
 			protected = connect.CodeDataLoss
 		}
+		// Whether an event can be skipped depends on the contract.
 		_, err := c.SkipFailure(ctx, skip)
-		want(when+": a skip", err, protected)
+		want(when+": a skip", err, connect.CodeDataLoss)
 		_, err = c.SetHandlerVersion(ctx, version)
 		want(when+": a handler version", err, protected)
 		if d := pull("list", ""); !d.GetSuperseded() {

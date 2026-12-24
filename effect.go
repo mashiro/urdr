@@ -13,8 +13,11 @@ import (
 	"github.com/mashiro/urdr/internal/decision"
 )
 
-type actionGrantKey struct{}
-type actionGrant struct {
+type deliveryGrantKey struct{}
+
+// deliveryGrant is the current grant of the delivery that a handler runs in.
+// The Cell checks it with what the handler records.
+type deliveryGrant struct {
 	cell              Cell
 	subscriber, epoch string
 	id                func() string
@@ -24,7 +27,7 @@ type actionGrant struct {
 // Each invocation must resolve its own sends before it acknowledges the
 // event. Even an accidental nil return cannot discard a lost reply.
 type actionSends struct {
-	grant   *actionGrant
+	grant   *deliveryGrant
 	mu      sync.Mutex
 	closed  bool
 	pending map[string]error
@@ -88,7 +91,7 @@ func (c *RemoteCommand[C, R]) SendActionItem(ctx context.Context, a ActionContex
 	return c.sendEffect(ctx, a, name, &item, req)
 }
 
-func (g *actionGrant) record(ctx context.Context, send *v.EffectSend, after uint64, d *v.Decision) (*v.RecordEffectResponse, error) {
+func (g *deliveryGrant) record(ctx context.Context, send *v.EffectSend, after uint64, d *v.Decision) (*v.RecordEffectResponse, error) {
 	result, err := g.cell.RecordEffect(ctx, v.RecordEffectRequest_builder{Subscriber: g.subscriber, GrantId: g.id(), SourceEpoch: g.epoch, Send: send, After: after, Decision: d}.Build())
 	if err != nil {
 		return nil, undecided(err)
@@ -102,7 +105,7 @@ func (g *actionGrant) record(ctx context.Context, send *v.EffectSend, after uint
 	return result, nil
 }
 
-func (g *actionGrant) read(ctx context.Context, s *v.EffectSend) (*v.EffectRecord, error) {
+func (g *deliveryGrant) read(ctx context.Context, s *v.EffectSend) (*v.EffectRecord, error) {
 	j, err := g.cell.ShardOf(s.GetPosition())
 	if err != nil {
 		return nil, err
@@ -119,7 +122,7 @@ func (g *actionGrant) read(ctx context.Context, s *v.EffectSend) (*v.EffectRecor
 }
 
 func (c *RemoteCommand[C, R]) sendEffect(ctx context.Context, a ActionContext, name string, item *string, req C) (result *v.Decision, err error) {
-	if a.sends == nil || ctx.Value(actionGrantKey{}) != a.sends.grant {
+	if a.sends == nil || ctx.Value(deliveryGrantKey{}) != a.sends.grant {
 		return nil, connect.NewError(connect.CodeFailedPrecondition, "a tracked send needs its Action's delivery context")
 	}
 	if err := outsideSteps(ctx, "SendAction"); err != nil {

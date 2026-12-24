@@ -66,6 +66,9 @@ const (
 	// AdminServiceCancelScheduledCommandProcedure is the procedure name of the AdminService's
 	// CancelScheduledCommand RPC.
 	AdminServiceCancelScheduledCommandProcedure = "/urdr.v1.AdminService/CancelScheduledCommand"
+	// AdminServiceRebookScheduledCommandProcedure is the procedure name of the AdminService's
+	// RebookScheduledCommand RPC.
+	AdminServiceRebookScheduledCommandProcedure = "/urdr.v1.AdminService/RebookScheduledCommand"
 )
 
 var (
@@ -188,6 +191,13 @@ var (
 			Procedure:  AdminServiceCancelScheduledCommandProcedure,
 		}
 	})
+	adminServiceRebookScheduledCommandSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_urdr_v1_admin_proto.Services().ByName("AdminService").Methods().ByName("RebookScheduledCommand"),
+			Procedure:  AdminServiceRebookScheduledCommandProcedure,
+		}
+	})
 )
 
 // AdminServiceClient is a client for the urdr.v1.AdminService service.
@@ -233,8 +243,12 @@ type AdminServiceClient interface {
 	WatchEvents(context.Context, *v1.WatchEventsRequest) (AdminServiceWatchEventsClientStream, error)
 	// The commands scheduled to run later, the soonest first.
 	ListScheduledCommands(context.Context, *v1.ListScheduledCommandsRequest) (*v1.ListScheduledCommandsResponse, error)
-	// Deletes a scheduled command that has not run, so that it never runs.
+	// Cancels a scheduled command, so that it never runs. FailedPrecondition
+	// once its firing is committed, unless the request gives up on it.
 	CancelScheduledCommand(context.Context, *v1.CancelScheduledCommandRequest) (*v1.CancelScheduledCommandResponse, error)
+	// Replaces a command that a restore holds by one that runs, under another
+	// key. It closes the held one instead when the Cell has its decision.
+	RebookScheduledCommand(context.Context, *v1.RebookScheduledCommandRequest) (*v1.RebookScheduledCommandResponse, error)
 }
 
 // NewAdminServiceClient constructs a client for the urdr.v1.AdminService service. Multiple service
@@ -306,8 +320,12 @@ type AdminServiceHandler interface {
 	WatchEvents(context.Context, *v1.WatchEventsRequest, AdminServiceWatchEventsServerStream) error
 	// The commands scheduled to run later, the soonest first.
 	ListScheduledCommands(context.Context, *v1.ListScheduledCommandsRequest) (*v1.ListScheduledCommandsResponse, error)
-	// Deletes a scheduled command that has not run, so that it never runs.
+	// Cancels a scheduled command, so that it never runs. FailedPrecondition
+	// once its firing is committed, unless the request gives up on it.
 	CancelScheduledCommand(context.Context, *v1.CancelScheduledCommandRequest) (*v1.CancelScheduledCommandResponse, error)
+	// Replaces a command that a restore holds by one that runs, under another
+	// key. It closes the held one instead when the Cell has its decision.
+	RebookScheduledCommand(context.Context, *v1.RebookScheduledCommandRequest) (*v1.RebookScheduledCommandResponse, error)
 }
 
 // RegisterAdminServiceHandler registers svc as the urdr.v1.AdminService implementation on server.
@@ -331,6 +349,7 @@ func RegisterAdminServiceHandler(server *connect.Server, svc AdminServiceHandler
 		connect.Method{Spec: adminServiceWatchEventsSpec(), Handler: adapter.watchEvents},
 		connect.Method{Spec: adminServiceListScheduledCommandsSpec(), Handler: adapter.listScheduledCommands},
 		connect.Method{Spec: adminServiceCancelScheduledCommandSpec(), Handler: adapter.cancelScheduledCommand},
+		connect.Method{Spec: adminServiceRebookScheduledCommandSpec(), Handler: adapter.rebookScheduledCommand},
 	)
 }
 
@@ -418,6 +437,10 @@ func (UnimplementedAdminServiceHandler) ListScheduledCommands(context.Context, *
 
 func (UnimplementedAdminServiceHandler) CancelScheduledCommand(context.Context, *v1.CancelScheduledCommandRequest) (*v1.CancelScheduledCommandResponse, error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.AdminService.CancelScheduledCommand is not implemented")
+}
+
+func (UnimplementedAdminServiceHandler) RebookScheduledCommand(context.Context, *v1.RebookScheduledCommandRequest) (*v1.RebookScheduledCommandResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.AdminService.RebookScheduledCommand is not implemented")
 }
 
 type adminServiceClient struct {
@@ -555,6 +578,14 @@ func (c *adminServiceClient) ListScheduledCommands(ctx context.Context, req *v1.
 func (c *adminServiceClient) CancelScheduledCommand(ctx context.Context, req *v1.CancelScheduledCommandRequest) (*v1.CancelScheduledCommandResponse, error) {
 	var res v1.CancelScheduledCommandResponse
 	if err := c.client.CallUnary(ctx, adminServiceCancelScheduledCommandSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *adminServiceClient) RebookScheduledCommand(ctx context.Context, req *v1.RebookScheduledCommandRequest) (*v1.RebookScheduledCommandResponse, error) {
+	var res v1.RebookScheduledCommandResponse
+	if err := c.client.CallUnary(ctx, adminServiceRebookScheduledCommandSpec(), req, &res); err != nil {
 		return nil, err
 	}
 	return &res, nil
@@ -756,6 +787,18 @@ func (h adminServiceHandler) cancelScheduledCommand(ctx context.Context, _ conne
 		return err
 	}
 	res, err := h.svc.CancelScheduledCommand(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h adminServiceHandler) rebookScheduledCommand(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.RebookScheduledCommandRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.RebookScheduledCommand(ctx, &req)
 	if err != nil {
 		return err
 	}

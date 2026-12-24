@@ -24,6 +24,21 @@ func Validate(shards int, j int32, keys ...string) error {
 	return nil
 }
 
+// CheckApply validates the changes of an ApplyState call. Effects and timers
+// have calls of their own, which check who may change them and keep their
+// entries consistent.
+func CheckApply(shards int, r *v.ApplyStateRequest) error {
+	keys := Keys(r)
+	for _, k := range keys {
+		for _, owned := range []string{EffectPrefix, OutstandingPrefix, TimerPrefix, duePrefix} {
+			if strings.HasPrefix(k, owned) {
+				return connect.Errorf(connect.CodeFailedPrecondition, "%s entries have a call of their own", owned)
+			}
+		}
+	}
+	return Validate(shards, r.GetShard(), keys...)
+}
+
 // Keys collects the distinct keys in request order.
 func Keys(r *v.ApplyStateRequest) []string {
 	var keys []string
@@ -58,9 +73,6 @@ func Update(current map[string]*v.StateEntry, r *v.ApplyStateRequest) (map[strin
 		k := change.GetKey()
 		if strings.HasPrefix(k, ActionStepPrefix) && !change.GetDelete() {
 			return nil, connect.NewError(connect.CodeFailedPrecondition, "Action steps require a delivery grant")
-		}
-		if strings.HasPrefix(k, EffectPrefix) || strings.HasPrefix(k, OutstandingPrefix) {
-			return nil, connect.NewError(connect.CodeFailedPrecondition, "effect records require a delivery grant")
 		}
 		old, ok := next[k]
 		if !ok {

@@ -41,7 +41,7 @@ func TestAScheduledCommandOutlastsAConflict(t *testing.T) {
 		t.Fatal(err)
 	}
 	urdrtest.Run(t, f.app)
-	if err := claim.ScheduleAt(ctx, "later", time.Now(), testv1.NoopRequest_builder{AccountId: "waiting"}.Build()); err != nil {
+	if _, err := scheduleNew(ctx, claim, "later", time.Now(), testv1.NoopRequest_builder{AccountId: "waiting"}.Build()); err != nil {
 		t.Fatal(err)
 	}
 	// The second run proves that the first conflict did not end the timer.
@@ -70,7 +70,7 @@ func TestAScheduledCommandKeepsItsTargets(t *testing.T) {
 	if _, err := f.deposit.Execute(ctx, depositReq("a", 10)); err != nil {
 		t.Fatal(err)
 	}
-	if err := toB.ScheduleAt(ctx, "later", time.Now(), transferReq("a", "b", 3)); err != nil {
+	if _, err := scheduleNew(ctx, toB, "later", time.Now(), transferReq("a", "b", 3)); err != nil {
 		t.Fatal(err)
 	}
 	next := newFixtureFor(f.db, f.another)
@@ -104,7 +104,8 @@ func TestAPreparedRequestIsForExecute(t *testing.T) {
 			return err
 		}
 		_, _, sendErr := f.withdraw.Send(ctx, r, saved)
-		sent <- [3]error{sendErr, f.withdraw.Schedule(ctx, r, "timer", r.RecordedAt, saved), f.withdraw.ScheduleAt(ctx, "timer", time.Now(), saved)}
+		_, scheduleErr := scheduleNew(ctx, f.withdraw, "timer", time.Now(), saved)
+		sent <- [3]error{sendErr, f.withdraw.Schedule(ctx, r, "timer", r.RecordedAt, saved), scheduleErr}
 		return nil
 	})
 	f.migrate(t)

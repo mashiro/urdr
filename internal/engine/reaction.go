@@ -6,6 +6,7 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
+	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/store"
 )
 
@@ -26,8 +27,17 @@ var ErrNoHandler = errors.New("no handler")
 
 // ReactionOutcome contains the changes produced by a successful reaction.
 type ReactionOutcome struct {
-	Timers  map[string]store.TimerChange
+	Timers  []TimerChange
 	Skipped string
+}
+
+// TimerChange is the last change of one timer that a reaction declared.
+type TimerChange struct {
+	Timer store.TimerName
+	// ProcessingID is the handler that declared it, empty in a reactor.
+	ProcessingID string
+	// Schedule is nil for a cancellation.
+	Schedule *v.ScheduledRequest
 }
 
 // ReactionRunner binds a reactor's handlers to its stream type contract.

@@ -58,7 +58,7 @@ func ActionStepResult[T proto.Message](ctx context.Context, a ActionContext, nam
 }
 
 func actionStep(ctx context.Context, a ActionContext, name, typ string, compute func(context.Context) ([]byte, error), opts []StepOption) (data []byte, err error) {
-	if a.sends == nil || ctx.Value(actionGrantKey{}) != a.sends.grant {
+	if a.sends == nil || ctx.Value(deliveryGrantKey{}) != a.sends.grant {
 		return nil, connect.NewError(connect.CodeFailedPrecondition, "a step needs its Action's delivery context")
 	}
 	if err := outsideSteps(ctx, "ActionStep"); err != nil {
@@ -105,7 +105,7 @@ func actionStep(ctx context.Context, a ActionContext, name, typ string, compute 
 
 // collect keeps steps of parked events and of the unacknowledged suffix.
 // A late execution cannot recreate the result without its original grant.
-func (g *actionGrant) collect(ctx context.Context, r *Reactor) error {
+func (g *deliveryGrant) collect(ctx context.Context, r *Reactor) error {
 	var problem error
 	g.steps.Range(func(key, value any) bool {
 		problem = r.collectActionStep(ctx, g.epoch, value.(string), key.(string))

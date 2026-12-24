@@ -20,7 +20,6 @@ import (
 	load "github.com/mashiro/urdr/internal/gen/urdrtest/load/v1"
 	"github.com/mashiro/urdr/internal/testutil/loadcart"
 	"github.com/mashiro/urdr/internal/testutil/tokens"
-	"github.com/mashiro/urdr/store"
 	"github.com/mashiro/urdr/urdrtest"
 )
 
@@ -112,7 +111,6 @@ func testCell(t *testing.T, open func(*testing.T) urdr.Cell) {
 			}
 			t.Run("grant-control", func(t *testing.T) { grantControl(t, fresh(t)) })
 			t.Run("pause-generation", func(t *testing.T) { testPauseGeneration(t, fresh(t), "failure") })
-			t.Run("markers", func(t *testing.T) { cellTimerMarkers(t, fresh(t)) })
 			t.Run("short", func(t *testing.T) { cellShortGrant(t, fresh(t)) })
 			t.Run("bounds", func(t *testing.T) { cellPrefixBounds(t, fresh(t)) })
 			t.Run("pause-failure", func(t *testing.T) { cellPauseDuringFailure(t, fresh(t)) })
@@ -304,81 +302,6 @@ func cellReactions(t *testing.T, c urdr.Cell) {
 	state, n, err := stream.StateAt(ctx, "dst", 0)
 	if err != nil || n != 1 || state.Lines["tea"] != 3 {
 		t.Fatal(n, state, err)
-	}
-}
-
-func cellTimerMarkers(t *testing.T, c urdr.Cell) {
-	ctx := t.Context()
-	appendEvent := func(id string, version uint64) string {
-		t.Helper()
-		res, err := c.CommitDecision(ctx, v.CommitDecisionRequest_builder{
-			StreamType: "cart", StreamId: "a", Command: "add", CommandId: id, ExpectedVersion: version,
-			Events: []*v.DecidedEvent{v.DecidedEvent_builder{EventCase: "added", Data: []byte("event")}.Build()},
-		}.Build())
-		if err != nil {
-			t.Fatal(err)
-		}
-		return tokens.End(t, res.GetToken())
-	}
-	p, q := appendEvent("one", 0), appendEvent("two", 1)
-	at := time.UnixMicro(1800000000000000)
-	due := time.Unix(1, 0)
-	change := func(name, pos string, sc *store.Scheduled) {
-		t.Helper()
-		if err := cellstate.ChangeTimer(ctx, c, name, pos, at, sc); err != nil {
-			t.Fatal(err)
-		}
-	}
-	canceled := store.TimerName("reminder", "x.v1.Notify", "remind/a")
-	fired := store.TimerName("reminder", "x.v1.Notify", "remind/b")
-	schedule := func(name string) {
-		t.Helper()
-		change(name, p, &store.Scheduled{Key: name, Due: due, Data: []byte("payload")})
-	}
-	schedule(canceled)
-	change(canceled, q, nil)
-	schedule(canceled)
-	schedule(fired)
-	var calls int
-	fire := func(sc store.Scheduled) bool {
-		if sc.Key != fired || string(sc.Data) != "payload" {
-			t.Fatal(sc)
-		}
-		calls++
-		return true
-	}
-	for j := range c.Shards() {
-		if err := cellstate.FireDue(ctx, c, j, "timer-test", func(int) {}, fire); err != nil {
-			t.Fatal(err)
-		}
-	}
-	schedule(fired)
-	if calls != 1 {
-		t.Fatal(calls)
-	}
-	want := map[string]string{"timer/" + canceled: q, "timer/" + fired: p}
-	for j := range c.Shards() {
-		if entries, err := cellstate.Scan(ctx, c, j, "due/", "", 1); err != nil || len(entries) != 0 {
-			t.Fatal(entries, err)
-		}
-		err := cellstate.Walk(ctx, c, j, "timer/", func(e *v.StateEntry) error {
-			var m cellstate.Timer
-			if err := cellstate.Decode(e, &m); err != nil {
-				return err
-			}
-			if m.Position == "" || m.Position != want[e.GetKey()] || m.Micros != at.UnixMicro() || m.Schedule != nil {
-				t.Fatal(e)
-			}
-			t.Logf("marker shard=%d key=%d position=%d value=%d version=%d", j, len(e.GetKey()), len(m.Position), len(e.GetValue()), e.GetVersion())
-			delete(want, e.GetKey())
-			return nil
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-	}
-	if len(want) != 0 {
-		t.Fatal(want)
 	}
 }
 

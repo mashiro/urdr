@@ -265,7 +265,7 @@ func TestAnOutageInBackgroundCommandsIsRetried(t *testing.T) {
 	f.migrate(t)
 	urdrtest.Run(t, f.app)
 
-	if err := deposit.ScheduleAt(ctx, "later", time.Now(), limitedReq("scheduled", 4)); err != nil {
+	if _, err := scheduleNew(ctx, deposit, "later", time.Now(), limitedReq("scheduled", 4)); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := f.deposit.Execute(ctx, depositReq("source", 1)); err != nil {

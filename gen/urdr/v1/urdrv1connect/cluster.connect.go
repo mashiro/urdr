@@ -104,6 +104,9 @@ const (
 	// CellStateServiceRecordEffectProcedure is the procedure name of the CellStateService's
 	// RecordEffect RPC.
 	CellStateServiceRecordEffectProcedure = "/urdr.v1.CellStateService/RecordEffect"
+	// CellStateServiceChangeTimerProcedure is the procedure name of the CellStateService's ChangeTimer
+	// RPC.
+	CellStateServiceChangeTimerProcedure = "/urdr.v1.CellStateService/ChangeTimer"
 	// CellAtomicServiceDeleteStreamProcedure is the procedure name of the CellAtomicService's
 	// DeleteStream RPC.
 	CellAtomicServiceDeleteStreamProcedure = "/urdr.v1.CellAtomicService/DeleteStream"
@@ -1074,6 +1077,13 @@ var (
 			Procedure:  CellStateServiceRecordEffectProcedure,
 		}
 	})
+	cellStateServiceChangeTimerSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_urdr_v1_cluster_proto.Services().ByName("CellStateService").Methods().ByName("ChangeTimer"),
+			Procedure:  CellStateServiceChangeTimerProcedure,
+		}
+	})
 )
 
 // CellStateServiceClient is a client for the urdr.v1.CellStateService service.
@@ -1083,6 +1093,9 @@ type CellStateServiceClient interface {
 	ApplyState(context.Context, *v1.ApplyStateRequest) (*v1.ApplyStateResponse, error)
 	// Order a tracked send and its outcome against revocation of the grant.
 	RecordEffect(context.Context, *v1.RecordEffectRequest) (*v1.RecordEffectResponse, error)
+	// Change one timer, its due index and the record of the change together.
+	// ApplyState refuses these entries.
+	ChangeTimer(context.Context, *v1.ChangeTimerRequest) (*v1.ChangeTimerResponse, error)
 }
 
 // NewCellStateServiceClient constructs a client for the urdr.v1.CellStateService service. Multiple
@@ -1098,6 +1111,9 @@ type CellStateServiceHandler interface {
 	ApplyState(context.Context, *v1.ApplyStateRequest) (*v1.ApplyStateResponse, error)
 	// Order a tracked send and its outcome against revocation of the grant.
 	RecordEffect(context.Context, *v1.RecordEffectRequest) (*v1.RecordEffectResponse, error)
+	// Change one timer, its due index and the record of the change together.
+	// ApplyState refuses these entries.
+	ChangeTimer(context.Context, *v1.ChangeTimerRequest) (*v1.ChangeTimerResponse, error)
 }
 
 // RegisterCellStateServiceHandler registers svc as the urdr.v1.CellStateService implementation on
@@ -1109,6 +1125,7 @@ func RegisterCellStateServiceHandler(server *connect.Server, svc CellStateServic
 		connect.Method{Spec: cellStateServiceScanStateSpec(), Handler: adapter.scanState},
 		connect.Method{Spec: cellStateServiceApplyStateSpec(), Handler: adapter.applyState},
 		connect.Method{Spec: cellStateServiceRecordEffectSpec(), Handler: adapter.recordEffect},
+		connect.Method{Spec: cellStateServiceChangeTimerSpec(), Handler: adapter.changeTimer},
 	)
 }
 
@@ -1129,6 +1146,10 @@ func (UnimplementedCellStateServiceHandler) ApplyState(context.Context, *v1.Appl
 
 func (UnimplementedCellStateServiceHandler) RecordEffect(context.Context, *v1.RecordEffectRequest) (*v1.RecordEffectResponse, error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.CellStateService.RecordEffect is not implemented")
+}
+
+func (UnimplementedCellStateServiceHandler) ChangeTimer(context.Context, *v1.ChangeTimerRequest) (*v1.ChangeTimerResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.CellStateService.ChangeTimer is not implemented")
 }
 
 type cellStateServiceClient struct {
@@ -1162,6 +1183,14 @@ func (c *cellStateServiceClient) ApplyState(ctx context.Context, req *v1.ApplySt
 func (c *cellStateServiceClient) RecordEffect(ctx context.Context, req *v1.RecordEffectRequest) (*v1.RecordEffectResponse, error) {
 	var res v1.RecordEffectResponse
 	if err := c.client.CallUnary(ctx, cellStateServiceRecordEffectSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *cellStateServiceClient) ChangeTimer(ctx context.Context, req *v1.ChangeTimerRequest) (*v1.ChangeTimerResponse, error) {
+	var res v1.ChangeTimerResponse
+	if err := c.client.CallUnary(ctx, cellStateServiceChangeTimerSpec(), req, &res); err != nil {
 		return nil, err
 	}
 	return &res, nil
@@ -1211,6 +1240,18 @@ func (h cellStateServiceHandler) recordEffect(ctx context.Context, _ connect.Spe
 		return err
 	}
 	res, err := h.svc.RecordEffect(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h cellStateServiceHandler) changeTimer(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.ChangeTimerRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.ChangeTimer(ctx, &req)
 	if err != nil {
 		return err
 	}

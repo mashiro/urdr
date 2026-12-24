@@ -184,6 +184,9 @@ message CommitDecisionRequest {
   // has command_id empty then. A server that would ignore prepared and
   // decide_before finds no command ID and refuses the request.
   string prepared_command_id = 20;
+  // Set for the command of a committed firing. It can run again for as long as
+  // the firing is there, so the Cell never forgets the outcome.
+  bool firing = 21;
   // Aborted when the contract has another version or the source another epoch.
   EmissionPermit emission = 30;
 }
@@ -460,6 +463,10 @@ message GroupHandler {
   // The rules that convert stored events before the cases are compared. Empty
   // without any. The Cell compares it and does not interpret it.
   string conversion = 50;
+  // The handler of this group that owns the timers this one changes, by its
+  // processing ID. Empty for timers of its own. Handlers that share timers
+  // cannot move to different groups.
+  string timer_owner = 51;
   // The handler may decline its own work without skipping the event.
   bool optional_processing = 62;
 }
@@ -569,6 +576,161 @@ service CellStateService {
   rpc ApplyState(ApplyStateRequest) returns (ApplyStateResponse);
   // Order a tracked send and its outcome against revocation of the grant.
   rpc RecordEffect(RecordEffectRequest) returns (RecordEffectResponse);
+  // Change one timer, its due index and the record of the change together.
+  // ApplyState refuses these entries.
+  rpc ChangeTimer(ChangeTimerRequest) returns (ChangeTimerResponse);
+}
+
+// TimerName identifies a timer in a Cell. It does not depend on a group, a
+// process or a release.
+message TimerName {
+  // What owns the timer. Each kind is a namespace of its own.
+  enum Kind {
+    KIND_UNSPECIFIED = 0;
+    // The reactor that owner names.
+    KIND_REACTOR = 1;
+    // The processing ID that owner names.
+    KIND_ACTION = 2;
+    // A direct reservation. It has no owner.
+    KIND_DIRECT = 3;
+  }
+  Kind kind = 1;
+  string owner = 2;
+  // The full name of the command message.
+  string command = 3;
+  string id = 4;
+}
+
+// ScheduledRequest fixes what a timer sends and when.
+message ScheduledRequest {
+  bytes request = 1;
+  // How the command chose its streams, and the streams that it chose.
+  string target_rules = 2;
+  repeated StreamName targets = 3;
+  // The digest under which the decision of the command is recorded.
+  bytes input_digest = 4;
+  google.protobuf.Timestamp due = 5;
+  string trace_parent = 6;
+  string caused_by = 7;
+  string correlation_id = 8;
+  string actor = 9;
+}
+
+message StreamName {
+  string type = 1;
+  string id = 2;
+}
+
+message ChangeTimerRequest {
+  // The epoch that the change comes from. When set, the call fails with
+  // FailedPrecondition after a restore.
+  string source_epoch = 1;
+  TimerName timer = 2;
+  oneof change {
+    TimerReaction reaction = 3;
+    TimerReservation reserve = 4;
+    TimerReservation cancel = 5;
+    TimerFiring claim = 6;
+    TimerFiring settle = 7;
+    TimerDecision decide = 8;
+  }
+}
+
+// TimerReaction is the last change that a delivered event declares. The Cell
+// checks the grant and the contract in the transaction of the change. Only
+// one stream may change the timer, and its versions order the changes.
+message TimerReaction {
+  string subscriber = 1;
+  string grant_id = 2;
+  string position = 3;
+  // The handler that declares the change. Empty for a reactor.
+  string processing_id = 4;
+  // Absent for a cancellation.
+  ScheduledRequest schedule = 5;
+}
+
+// TimerReservation schedules or cancels one direct reservation.
+message TimerReservation {
+  // The epoch in which the caller made the reservation.
+  string epoch = 1;
+  string reservation_id = 2;
+  // The generation that the caller expects of the name. Ignored for a
+  // cancellation.
+  uint64 generation = 3;
+  // A cancellation needs no due time.
+  ScheduledRequest schedule = 4;
+}
+
+// TimerFiring commits the right to fire, or changes the request that waits
+// since then.
+message TimerFiring {
+  string operation_id = 1;
+  // The version of the waiting request. Zero commits the right to fire a
+  // timer that still waits for its time.
+  uint64 version = 2;
+  // For settle: try again then. Absent once the command was decided.
+  google.protobuf.Timestamp retry_at = 3;
+}
+
+// TimerDecision is what an operator decides about one operation.
+message TimerDecision {
+  enum Kind {
+    KIND_UNSPECIFIED = 0;
+    // Cancel a timer whose firing was not committed.
+    KIND_CANCEL = 1;
+    // Stop to try a committed firing. An earlier attempt may have run it.
+    KIND_GIVE_UP = 2;
+    // Replace an operation from before a restore by one of this epoch.
+    KIND_REBOOK = 3;
+    // Close a firing from before a restore whose decision the Cell has.
+    KIND_LINK = 4;
+  }
+  Kind kind = 1;
+  string operation_id = 2;
+  string actor = 3;
+  // Why it is safe to rebook.
+  string evidence = 4;
+}
+
+message ChangeTimerResponse {
+  // The version of the waiting request after a claim or a retry.
+  uint64 firing_version = 1;
+  // The outcome of a direct reservation, also for a repeated call.
+  TimerBooking booking = 2;
+  // The due time that the first declaration of an event recorded.
+  google.protobuf.Timestamp due = 3;
+  // The operation that replaces the one a decision names.
+  string operation_id = 4;
+}
+
+// TimerBooking is the recorded fate of one direct reservation.
+message TimerBooking {
+  enum State {
+    STATE_UNSPECIFIED = 0;
+    // Nothing was recorded under the reservation.
+    STATE_UNUSED = 1;
+    STATE_SCHEDULED = 2;
+    STATE_CANCELED = 3;
+    // The right to fire is committed. The command may still have to run.
+    STATE_FIRING = 4;
+    // The command was decided, or it can never run.
+    STATE_FIRED = 5;
+    // An operator gave up on the firing. An attempt may have run the command.
+    STATE_GIVEN_UP = 6;
+    // After a restore, an operator replaced it by a reservation with the
+    // same ID in a later epoch.
+    STATE_REBOOKED = 7;
+  }
+  State state = 1;
+  // The generation of the name that the reservation produced last.
+  uint64 generation = 2;
+  // The generation of the name now.
+  uint64 current_generation = 3;
+  google.protobuf.Timestamp due = 4;
+  // Whether it is from before a restore and waits for an operator.
+  bool held = 5;
+  // The epoch of the reservation that replaced it.
+  string rebooked_epoch = 6;
 }
 
 // EffectSend fixes a prepared command before the first communication.

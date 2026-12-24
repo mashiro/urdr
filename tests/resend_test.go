@@ -819,7 +819,7 @@ func TestARequestWithAResendNeedsNamedRules(t *testing.T) {
 
 	// Nothing else needs the name.
 	silent := urdr.NewCommand(next.accounts, (*testv1.NoopRequest).GetAccountId, Account.noop)
-	if err := silent.ScheduleAt(t.Context(), "later", time.Now().Add(time.Hour), testv1.NoopRequest_builder{AccountId: "a"}.Build()); err != nil {
+	if _, err := scheduleNew(t.Context(), silent, "later", time.Now().Add(time.Hour), testv1.NoopRequest_builder{AccountId: "a"}.Build()); err != nil {
 		t.Errorf("scheduling without rules: %v", err)
 	}
 	if _, err := silent.Execute(t.Context(), testv1.NoopRequest_builder{AccountId: "a"}.Build()); err != nil {

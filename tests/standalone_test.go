@@ -158,6 +158,7 @@ func TestStandaloneReadOnlyRefusesChanges(t *testing.T) {
 		"WatchEvents":              false,
 		"ListScheduledCommands":    false,
 		"CancelScheduledCommand":   true,
+		"RebookScheduledCommand":   true,
 	}
 	srv := httptest.NewServer(admin.Standalone(f.cell, admin.WithReadOnly()))
 	t.Cleanup(srv.Close)

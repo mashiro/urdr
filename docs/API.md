@@ -308,9 +308,9 @@ The token covers every event on both streams. See
   the stream, and change it whenever that function could choose another one
   for a request that was already sent. Binding a command by hand panics
   without this option when the command has an ID and its request a
-  `urdr.v1.Resend`. `Schedule` and `ScheduleAt` do not need it. Without it,
-  they store a digest of the streams that the command has then, and the command
-  fails when it would run on other ones.
+  `urdr.v1.Resend`. `Schedule` and `ScheduleAt` do not need it, because
+  they store the streams that the command has then. The command waits for a
+  process that chooses the same streams.
 - `urdr.WithExpectedVersion(func(C) uint64)`: rejects with `Aborted` (not
   recorded) when the stream's current version differs from a non-zero
   expected version. For `Send`/scheduled commands, returns
@@ -640,7 +640,8 @@ a server with the old rules until its requests are settled, or make the change
 a new RPC. An App takes one command for each request message. To look the
 decision up in a process of the new version, bind a command with the old
 accessors and the old `WithTargetRules` name in a second App on the same Cell.
-Scheduled commands keep their streams in the same way.
+Scheduled commands keep their streams in the same way: one waits until a
+process with the same rules runs it.
 
 Renaming a field changes nothing, because the rules name field numbers. The
 stream types and the use of `WithNewID` are part of the rules. With an empty
@@ -1016,14 +1017,9 @@ urdr.ReactTo(fulfilment, orders, (*orderv1.OrderEvent).GetPlaced,
   conflict over a `Unique` value, a failed `Load` or an overload is `err`
   whatever its code is, and the reaction runs again. So does a scheduled
   command. `cmd.Schedule(ctx, r, timerID, due, req)`
-  and `cmd.Cancel(ctx, r, timerID)` manage per-reactor timers. Each change
-  is recorded before Ack. Requests outside a reactor use
-  `cmd.ScheduleAt(ctx, id, due, req)` and `cmd.Unschedule(ctx, id)`.
-  `Schedule` replaces what the timer was set to. `ScheduleAt` does not: while
-  the ID holds a schedule, the same command at the same time succeeds without
-  a change, and anything else is `AlreadyExists`. Call `Unschedule` first to
-  change it. For retries, take the time from the request or from stored data,
-  not from the clock.
+  and `cmd.Cancel(ctx, r, timerID)` set and cancel
+  [timers](#timers-and-reservations). Each change is recorded before Ack.
+  Requests outside a handler use `cmd.ScheduleAt` and `cmd.Unschedule`.
 - **Destination limits**. Create one `d := urdr.NewDestination(8, 200)` per
   service in a process. Pass `urdr.WithDestination(d)` to each reactor or
   relay using that service, including those in other Apps. This example
@@ -1281,7 +1277,7 @@ handover between their positions, which urdr does not have yet.
   `status`, `pause`, `resume`, `handler-version <reactor> <version>`,
   `skip [--event <position>]`,
   `parked <name>`, `requests`, `scheduled`,
-  `unschedule`, `streams`, `read`, `event <position>`, `state`,
+  `unschedule [--give-up] <key>`, `rebook <key> --evidence <text>`, `streams`, `read`, `event <position>`, `state`,
   `watch [--cursor <tok>]`, `proto <dir>`, `new <dir>`.
 
 ## 10. The application & Testing
@@ -1534,7 +1530,8 @@ app := urdr.New(cell,
 | Binding a handler to a stream of another state type | compiler (`Decide[S, E, C]`, `Decide2`) |
 | Answering a two-stream RPC from a one-stream command | compiler (`*Command[Both[A, B], C]`) |
 | Using an admin option on `app.Serve` or a serve option on `AdminServer` | compiler (`ServeOption`, `AdminOption`) |
-| Sending or scheduling a command without a `Cause` | compiler (`Cause`) |
+| Sending a command without a `Cause` | compiler (`Cause`) |
+| Setting a timer from anything but a `Reaction` or an `ActionContext` | compiler (`TimerCause`) |
 | Serving a query that needs evidence with one that only waits for passage | compiler (`AppliedHandler`) |
 | Writing a tracked View through another kind of database transaction | compiler (`TrackedView[Tx]`) |
 | Missing an event case in a `switch` | `exhaustive` linter |
@@ -1652,9 +1649,11 @@ subscriber grants and inspection. The operational methods use the generated
 - `SkipFailure` gives up on a failed event. A skip has to hold until the
   subscriber has passed the event, whatever else fails before. `PullDelivery`
   marks the skipped events of a grant, which the worker leaves out.
-- A timer and its due index change together. The last change survives
-  cancellation and firing. Compare event positions within a shard and use
-  recorded time across shards, where clock skew matters.
+- `ChangeTimer` changes a timer, its due index, its committed firing and the
+  record of a reservation in one transaction. Only the events of one stream
+  change a timer, in the order of their versions, and only under the grant
+  that delivered them. The last change survives cancellation and firing.
+  `ApplyState` refuses the entries of timers.
 - Each subscriber can hold one current grant per shard. Ack advances
   through the whole grant by default. Set `through_position` to the last
   completed event to acknowledge only a prefix and release the suffix.
@@ -1700,7 +1699,8 @@ kind use `a.ItemEffect("notice", itemID)` with a stable item ID. The item
 can be any string from the event, also an empty one. Equal items share a
 key. The effect name is a constant of up to 512 bytes, and an invalid one
 panics. Do not use a loop index that may change on retry. `a.Position()`
-identifies the event. `a.ID`, `a.Type` and `a.Version` identify the stream and its version.
+identifies the event. `a.ID`, `a.Type` and `a.Version` identify the stream and
+its version, and `a.RecordedAt` is when the event was recorded.
 
 The processing ID (`"item-added-notice"`) is unique across Actions in
 one Cell. Register up to 256 handlers per group. Use generated case
@@ -1820,6 +1820,89 @@ the empty message. The first successful write fixes the result, even if
 two attempts compute different answers. The stored step, including its
 identifiers, must fit in 64 KiB. Concurrent execution or a crash before
 that write can repeat the callback. Deduplicate external writes separately.
+
+
+## Timers and reservations
+
+A timer sends a command of the same Cell at a later time. The name of a timer
+is its owner, the command and an ID that you choose. Set and cancel it from the
+handlers of events:
+
+```go
+orderTimers := urdr.NewAction(app, "order-timers")
+urdr.On(orderTimers, orders, (*orderv1.OrderEvent).GetPlaced, "expire-unpaid",
+	func(ctx context.Context, a urdr.ActionContext, _ *orderv1.Placed) error {
+		return cancelUnpaid.Schedule(ctx, a, "unpaid/"+a.ID, a.RecordedAt.Add(30*time.Minute),
+			orderv1.CancelUnpaidRequest_builder{OrderId: a.ID}.Build())
+	})
+urdr.On(orderTimers, orders, (*orderv1.OrderEvent).GetPaid, "keep-paid",
+	func(ctx context.Context, a urdr.ActionContext, _ *orderv1.Paid) error {
+		return cancelUnpaid.Cancel(ctx, a, "unpaid/"+a.ID)
+	}, urdr.WithTimersOf("expire-unpaid"))
+```
+
+- **Owner.** In an Action the owner is the processing ID, so the name does not
+  depend on the group. `urdr.WithTimersOf` lets another handler of the same
+  Action use the timers of an earlier one. The Cell stores this in the contract
+  of the group. In a Reactor the owner is the name of the Reactor.
+- **One stream.** The first event that schedules or cancels a timer decides
+  which stream owns it. An event of another stream fails with
+  `FailedPrecondition`. When several streams should share a due time, send a
+  command to one of them and let its events set the timer. The scheduled
+  command can run on any stream of the Cell.
+- **Order.** Changes apply in the order of the stream's versions, also when a
+  cancellation is stored before an earlier event schedules the timer. The last
+  change that an event makes to a timer counts. A redelivered event changes
+  nothing. The time of its first delivery stays, and another command fails with
+  `FailedPrecondition`. Derive the command from the event.
+- **Firing.** When the command is due, the Cell commits that it fires and
+  detaches it from the name. A cancellation that commits before this stops the
+  command. A later one does not, and neither does a new schedule of the timer.
+  The command is tried until it is accepted, its rejection is recorded or its
+  stream was deleted. Every attempt has the same command ID, so it takes effect
+  once. The Cell keeps the outcome of a fired command without a time limit.
+- **Skips.** A skip of a failed event keeps the timers that its handlers
+  already set, and those of earlier events. Afterwards a worker that still
+  handles the event can neither schedule nor cancel. If the event was meant to
+  cancel a timer, cancel that timer yourself.
+
+Outside of these handlers, make a reservation. Save it before the first call,
+because it identifies the schedule in every later one:
+
+```go
+r, err := remind.NewReservation(ctx, "reminder/"+orderID)
+// Save r, for example with the request that asks for the reminder.
+status, err := remind.ScheduleAt(ctx, r, 0, due, req)
+status, err = remind.Reserved(ctx, r, req)   // what became of it
+status, err = remind.Unschedule(ctx, r, req) // cancels r and nothing else
+```
+
+One reservation holds a name at a time. Its generation grows with every
+schedule, cancellation and firing. `ScheduleAt` takes the generation that the
+caller expects: 0 for a new name, and otherwise `status.Current`. A call that
+got no answer can be repeated with the same arguments. It then returns what
+became of the reservation, such as `ReservationFired`, and never schedules it
+again. Take the time from the request or from stored data, not from the clock.
+
+| `ScheduleAt` returns | Meaning |
+| --- | --- |
+| `Aborted` | The name has another generation. Look at it again before you decide. |
+| `AlreadyExists` | Another reservation holds the name. Cancel that one first. |
+| `FailedPrecondition` | The reservation was made with another command, time or stream, or was canceled before it was scheduled. |
+| `FailedPrecondition` with `ReasonOutcomeUnknown` | The reservation is from before a restore, and the Cell has no record of it. It does not schedule it. |
+
+`Unschedule` succeeds also when it comes too late, so read `status.State`. After
+`ReservationFiring` or `ReservationFired` the command was not stopped. An
+`Unschedule` that arrives before the `ScheduleAt` cancels the reservation for
+good. All calls pass `WithAuthorization`, which gets the scheduled command. A
+reservation gives nobody a permission. After a restore the same calls still
+find the reservation and change nothing. `Unschedule` of a held one fails with
+`FailedPrecondition`. See
+[scheduled commands after a restore](OPERATIONS.md#scheduled-commands-after-a-restore).
+
+The Cell keeps a small record of every timer name and every reservation ID for
+good. Without it a late event or a late call could bring a canceled command
+back.
 
 ## Application-owned read models
 

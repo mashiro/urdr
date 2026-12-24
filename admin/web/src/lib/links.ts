@@ -19,6 +19,8 @@ export const links = {
 	streamList: (type: string, prefix?: string) => resolve('/streams') + query({ type, prefix }),
 	event: (position: string) => resolve('/events/[position]', { position: encodeURIComponent(position) }),
 	requests: (name?: string) => resolve('/requests') + query({ name }),
-	scheduled: (command?: string, reactor?: string) => resolve('/scheduled') + query({ command, reactor }),
+	// scheduled lists the timers of a reactor, of a processing ID, or all.
+	scheduled: (command?: string, reactor?: string, processing?: string) =>
+		resolve('/scheduled') + query({ command, reactor, processing }),
 	live: (type?: string) => resolve('/live') + query({ type })
 };

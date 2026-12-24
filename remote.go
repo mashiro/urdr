@@ -15,6 +15,7 @@ import (
 	"github.com/mashiro/urdr/internal/cellatomic"
 	"github.com/mashiro/urdr/internal/decision"
 	"github.com/mashiro/urdr/internal/idempotency"
+	"github.com/mashiro/urdr/store"
 )
 
 // RemoteCommand sends a typed command from a reactor to another urdr
@@ -321,4 +322,12 @@ func over(request proto.Message, err error) bool {
 func (c *RemoteCommand[C, R]) SendAccepted(ctx context.Context, cause Cause, effect string, req C) error {
 	_, rejected, err := c.Send(ctx, cause, effect, req)
 	return accepted(c.name+" effect "+effect, rejected, err)
+}
+
+// storedAt is when the event got into the log, as far as the record tells.
+func storedAt(rec store.Record) time.Time {
+	if rec.StoredAt.IsZero() {
+		return rec.RecordedAt
+	}
+	return rec.StoredAt
 }

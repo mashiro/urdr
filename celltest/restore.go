@@ -1185,32 +1185,41 @@ func checkRestoreChain(t *testing.T, s Storage) {
 	}
 }
 
-// checkRestoredSchedules keeps the schedules of the backup without running
-// them, because each could have run before the restore.
+// checkRestoredSchedules keeps the schedules and firings of the backup without
+// running them, because each could have run before the restore. An operator
+// decides about each of them.
 func checkRestoredSchedules(t *testing.T, s Storage) {
 	ctx := t.Context()
 	r := restored{s, t}
-	w := r.open()
+	w := timerCaller{r.open()}
+	src, former := source(t, w), w.Epoch()
 	due := time.Now().Add(-time.Minute)
-	schedule := func(c urdr.Cell, key string) error {
-		return cellstate.Schedule(ctx, c, store.Scheduled{Key: key, Command: "add", Due: due})
+	schedule := func(c timerCaller, name string) error {
+		_, err := c.schedule(ctx, name, "A", 0, due)
+		return err
 	}
-	for _, key := range []string{"early", "canceled"} {
-		if err := schedule(w, key); err != nil {
+	for _, name := range []string{"firing", "closed"} {
+		if err := schedule(w, name); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if report, _ := r.restart(); report.Schedules != 2 {
+	if got := w.fire(t, false); len(got) != 2 {
+		t.Fatal(got)
+	}
+	for _, name := range []string{"early", "canceled"} {
+		if err := schedule(w, name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	report, _ := r.restart()
+	if report.Schedules != 4 {
 		t.Fatalf("report %+v", report)
 	}
-	w = r.open()
+	w = timerCaller{r.open()}
 	fired := func() []string {
 		t.Helper()
-		var keys []string
+		keys := w.fire(t, true)
 		for j := range w.Shards() {
-			if err := cellstate.FireDue(ctx, w, j, "", func(int) {}, func(sc store.Scheduled) bool { keys = append(keys, sc.Key); return true }); err != nil {
-				t.Fatal(err)
-			}
 			if n, err := cellstate.Overdue(ctx, w, j, time.Now()); err != nil || n != 0 {
 				t.Fatal("overdue", n, err)
 			}
@@ -1220,24 +1229,74 @@ func checkRestoredSchedules(t *testing.T, s Storage) {
 	if got := fired(); len(got) != 0 {
 		t.Fatalf("ran %q from before the restore", got)
 	}
-	wantCode(t, "scheduling the same ID", schedule(w, "early"), connect.CodeFailedPrecondition)
 	held, err := cellstate.Schedules(ctx, w, store.ScheduleFilter{})
-	if err != nil || len(held) != 2 || !held[0].Held || !held[1].Held {
+	if err != nil || len(held) != 4 {
 		t.Fatal(held, err)
 	}
-	if err := cellstate.Cancel(ctx, w, store.Scheduled{Key: "canceled"}); err != nil {
-		t.Fatal(err)
-	}
-	for _, key := range []string{"canceled", "new"} {
-		if err := schedule(w, key); err != nil {
-			t.Fatal(key, err)
+	for _, sc := range held {
+		if !sc.Held || sc.Firing != (sc.Timer.ID == "firing" || sc.Timer.ID == "closed") {
+			t.Fatalf("%+v", sc)
 		}
 	}
-	if held, err = cellstate.Schedules(ctx, w, store.ScheduleFilter{}); err != nil || len(held) != 3 {
-		t.Fatal(held, err)
+	wantCode(t, "a new reservation of a held name", schedule(w, "early"), connect.CodeAborted)
+	_, err = w.cancel(ctx, "early", former, "A")
+	if connect.CodeOf(err) != connect.CodeFailedPrecondition || urdr.ReasonOf(err) == urdr.ReasonOutcomeUnknown {
+		t.Fatal("a cancellation of a reservation that is held:", err)
 	}
-	if got := fired(); len(got) != 2 {
-		t.Fatalf("ran %q, want both schedules made after the restore", got)
+	_, err = w.cancel(ctx, "unknown", former, "A")
+	if connect.CodeOf(err) != connect.CodeFailedPrecondition || urdr.ReasonOf(err) != urdr.ReasonOutcomeUnknown {
+		t.Fatal(err)
+	}
+	lookup := func(name, epoch string) *v.TimerBooking {
+		t.Helper()
+		b, err := cellstate.LookupReservation(ctx, w, src, directTimer(name), v.TimerReservation_builder{Epoch: epoch, ReservationId: "A", Schedule: scheduledRequest("a", due)}.Build())
+		if err != nil {
+			t.Fatal(name, err)
+		}
+		return b
+	}
+	if b := lookup("early", former); b.GetState() != v.TimerBooking_STATE_SCHEDULED || !b.GetHeld() {
+		t.Fatal(b)
+	}
+	decide := func(name string, kind v.TimerDecision_Kind) string {
+		t.Helper()
+		key, err := cellstate.Decide(ctx, w, cellstate.ReservationOperation(src, former, directTimer(name), "A"), func(store.Scheduled) (*v.TimerDecision, error) {
+			return v.TimerDecision_builder{Kind: kind, Actor: "ops", Evidence: "ticket"}.Build(), nil
+		})
+		if err != nil {
+			t.Fatal(name, err)
+		}
+		return key
+	}
+	decide("canceled", v.TimerDecision_KIND_CANCEL)
+	decide("closed", v.TimerDecision_KIND_LINK)
+	early, firing := decide("early", v.TimerDecision_KIND_REBOOK), decide("firing", v.TimerDecision_KIND_REBOOK)
+	for name, state := range map[string]v.TimerBooking_State{"canceled": v.TimerBooking_STATE_CANCELED, "closed": v.TimerBooking_STATE_FIRED, "early": v.TimerBooking_STATE_REBOOKED, "firing": v.TimerBooking_STATE_REBOOKED} {
+		b := lookup(name, former)
+		if b.GetState() != state || (state == v.TimerBooking_STATE_REBOOKED) != (b.GetRebookedEpoch() == w.Epoch()) {
+			t.Fatalf("%s: %v", name, b)
+		}
+	}
+	got := fired()
+	slices.Sort(got)
+	want := []string{early, firing}
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Fatalf("ran %q, want the two that were rebooked: %q", got, want)
+	}
+	if b := lookup("early", w.Epoch()); b.GetState() != v.TimerBooking_STATE_FIRED {
+		t.Fatal(b)
+	}
+	requests, err := cellstate.Requests(ctx, w, cellstate.RequestFilter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	kinds := map[cellstate.RequestKind]int{}
+	for _, r := range requests {
+		kinds[r.Kind]++
+	}
+	if kinds[cellstate.RequestUnschedule] != 1 || kinds[cellstate.RequestRebook] != 3 {
+		t.Fatal(kinds)
 	}
 }
 
@@ -1273,7 +1332,7 @@ func checkStalePolls(t *testing.T, s Storage) {
 			t.Fatal(err)
 		}
 	}
-	if err := cellstate.Schedule(ctx, w, store.Scheduled{Key: "due", Command: "add", Due: time.Now().Add(-time.Minute)}); err != nil {
+	if _, err := (timerCaller{w}).schedule(ctx, "due", "A", 0, time.Now().Add(-time.Minute)); err != nil {
 		t.Fatal(err)
 	}
 

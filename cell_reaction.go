@@ -81,13 +81,9 @@ func (r *Reactor) applyCell(ctx context.Context, rec store.Record) (*cause, erro
 	if err != nil {
 		return nil, err
 	}
-	state := epochState{r.app.cell, c.work.epoch}
-	for _, change := range c.timers {
-		if err := cellstate.ChangeTimer(ctx, state, change.Timer, rec.Position, change.StoredAt, change.Schedule); err != nil {
-			err = undecided(err)
-			c.keep(ctx)
-			return nil, err
-		}
+	if err := c.storeTimers(ctx); err != nil {
+		c.keep(ctx)
+		return nil, undecided(err)
 	}
 	return c, nil
 }

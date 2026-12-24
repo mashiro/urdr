@@ -177,8 +177,7 @@ func (g *gateway) writeState(tx fdb.Transaction, j int, k string, old, e *v.Stat
 }
 
 func (g *gateway) ApplyState(ctx context.Context, r *v.ApplyStateRequest) (*v.ApplyStateResponse, error) {
-	keys := cellstate.Keys(r)
-	if err := cellstate.Validate(g.shards, r.GetShard(), keys...); err != nil {
+	if err := cellstate.CheckApply(g.shards, r); err != nil {
 		return nil, err
 	}
 	if err := emission.CheckState(g.log.Epoch(), r); err != nil {

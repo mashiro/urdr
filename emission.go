@@ -242,6 +242,11 @@ func (c epochState) ApplyState(ctx context.Context, r *v.ApplyStateRequest) (*v.
 	return c.Cell.ApplyState(ctx, r)
 }
 
+func (c epochState) ChangeTimer(ctx context.Context, r *v.ChangeTimerRequest) (*v.ChangeTimerResponse, error) {
+	r.SetSourceEpoch(c.epoch)
+	return c.Cell.ChangeTimer(ctx, r)
+}
+
 // stateIn returns the Cell for state that ctx writes: under the epoch of its
 // work, or else under the one of this App.
 func (a *App) stateIn(ctx context.Context) epochState {

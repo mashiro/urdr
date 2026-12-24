@@ -151,8 +151,9 @@ shard. Collection of outcomes leaves this key alone. It holds the committed
 versions, rejection bit and a checksum bound to the request fingerprint.
 The key omits the stream IDs and the value omits the response and token.
 
-Cell state uses the shard prefix of layout 32. Timer entries and their
-due indexes share the shard selected by the timer name. Steps and
+Cell state uses the shard prefix of layout 32. A timer, its due index,
+its committed firings and the records of its reservations share the shard
+selected by the timer name. Steps and
 failures live on the event shard. A pause or resume updates the subscriber
 lanes and writes one generation marker and one audit entry on shard zero.
 It does not scan the failure records. A stale worker cannot restore a

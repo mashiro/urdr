@@ -98,7 +98,9 @@ func TestIdleWorkerPolls(t *testing.T) {
 }
 
 func (g *gateway) applyPollTest(ctx context.Context, change *v.StateChange) error {
-	_, err := g.ApplyState(ctx, v.ApplyStateRequest_builder{Changes: []*v.StateChange{change}}.Build())
+	_, err := run(ctx, g.db.Transact, func(tx fdb.Transaction) (*v.ApplyStateResponse, error) {
+		return g.applyState(tx, v.ApplyStateRequest_builder{Changes: []*v.StateChange{change}}.Build())
+	})
 	return err
 }
 

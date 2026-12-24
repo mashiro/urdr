@@ -66,14 +66,16 @@ func Undecided(r *v.LookupDecisionRequest) string {
 
 // OutcomeExpiry returns when a Cell with the retention may forget the outcome
 // of a decision that it commits now, or the zero time for never. It refuses a
-// prepared request that could be sent again after that.
+// prepared request that could be sent again after that. A committed firing is
+// tried until a worker records that it is done, however long the workers were
+// down, so its outcome stays.
 //
 // The caller must judge by the same clock, and not later, whether the outcome
 // of an earlier attempt has expired. An attempt that is allowed here then
 // finds it.
 func OutcomeExpiry(r *v.CommitDecisionRequest, now time.Time, retention time.Duration) (time.Time, error) {
 	var end time.Time
-	if retention > 0 {
+	if retention > 0 && !r.GetFiring() {
 		end = now.Add(retention)
 	}
 	if !r.GetPrepared() {
