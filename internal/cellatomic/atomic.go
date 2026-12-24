@@ -195,7 +195,14 @@ func (u Unread) Check(ignored []string) error {
 }
 
 // Deleted prevents a deleted ID from acquiring a new history.
-func Deleted() error { return connect.NewError(connect.CodeFailedPrecondition, "stream deleted") }
+func Deleted() error {
+	return WithReason(connect.NewError(connect.CodeFailedPrecondition, "stream deleted"), deletedReason)
+}
+
+const deletedReason = "STREAM_DELETED"
+
+// IsDeleted reports whether err is that of Deleted, also from another process.
+func IsDeleted(err error) bool { return HasReason(err, deletedReason) }
 
 // CheckEvents applies the event budget across all streams of one command.
 func CheckEvents(ds ...*v.CommitDecisionRequest) error {

@@ -1,6 +1,6 @@
-// Package postgres keeps the receipts of urdr.ApplyOnce in the PostgreSQL
-// database of a read model that is written through pgx. The database urdr
-// stores its events in does not matter.
+// Package postgres keeps the receipts of urdr.ApplyOnce, and the evidence of
+// tracked Views (Views), in the PostgreSQL database of a read model that is
+// written through pgx. The database urdr stores its events in does not matter.
 //
 //	import pgreceipts "github.com/mashiro/urdr/receipts/postgres"
 //
@@ -59,9 +59,13 @@ func New(pool *pgxpool.Pool, table string) urdr.Receipts[pgx.Tx] {
 // Transact runs fn in a transaction, and again when PostgreSQL ends it because
 // of a deadlock or a conflict with another one.
 func (r *receipts) Transact(ctx context.Context, fn func(pgx.Tx) error) error {
+	return transact(ctx, r.pool, fn)
+}
+
+func transact(ctx context.Context, pool *pgxpool.Pool, fn func(pgx.Tx) error) error {
 	for attempt := 1; ; attempt++ {
-		// Take needs to see the receipts of transactions it waited for.
-		err := pgx.BeginTxFunc(ctx, r.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, fn)
+		// Those who record a position need to see the transactions they waited for.
+		err := pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, fn)
 		if err == nil || attempt == maxAttempts || !conflict(err) {
 			return err
 		}

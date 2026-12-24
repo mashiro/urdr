@@ -1,0 +1,144 @@
+package postgres
+
+import (
+	"context"
+	_ "embed"
+	"errors"
+	"fmt"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/mashiro/urdr"
+)
+
+// ViewSchema creates the tables of Views in the current schema, unless they
+// exist. Run it with the application's own migrations:
+//
+//	pool.Exec(ctx, pgreceipts.ViewSchema)
+//
+// All Views of a database share them. The evidence says what a generation's own
+// tables hold, so never drop, truncate or restore one without the other.
+//
+//go:embed views.sql
+var ViewSchema string
+
+// Views keeps the evidence of tracked Views in the PostgreSQL database that
+// holds their tables. It implements urdr.ViewStore. Embed it in the type that
+// holds the application's queries, or use it as it is:
+//
+//	views := pgreceipts.NewViews(pool)
+//	list := urdr.NewTrackedView(app, "order-list", "v1", views)
+type Views struct{ pool *pgxpool.Pool }
+
+var _ urdr.ViewStore[pgx.Tx] = (*Views)(nil)
+
+// NewViews returns the evidence in the tables of ViewSchema, which the pool's
+// search path must find.
+func NewViews(pool *pgxpool.Pool) *Views {
+	if pool == nil {
+		panic("postgres: nil pool")
+	}
+	return &Views{pool}
+}
+
+// Transact runs fn in a transaction, and again when PostgreSQL ends it because
+// of a deadlock or a conflict with another one.
+func (s *Views) Transact(ctx context.Context, fn func(pgx.Tx) error) error {
+	return transact(ctx, s.pool, fn)
+}
+
+// Snapshot runs fn in a read-only transaction whose statements all see the same
+// commits.
+func (s *Views) Snapshot(ctx context.Context, fn func(pgx.Tx) error) error {
+	return pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, fn)
+}
+
+// Register stores g, or returns the generation that has its name.
+func (s *Views) Register(ctx context.Context, tx pgx.Tx, g urdr.ViewGeneration) (urdr.ViewGeneration, error) {
+	// The row of the View orders those who register its first generation.
+	if _, err := tx.Exec(ctx, `INSERT INTO urdr_views (view, public_generation) VALUES ($1, $2)
+		ON CONFLICT (view) DO NOTHING`, g.View, g.Name); err != nil {
+		return urdr.ViewGeneration{}, err
+	}
+	if _, err := tx.Exec(ctx, `INSERT INTO urdr_view_generations (view, generation, id, source, contract)
+		VALUES ($1, $2, $3, $4, $5) ON CONFLICT (view, generation) DO NOTHING`,
+		g.View, g.Name, g.ID, g.Source, g.Contract); err != nil {
+		return urdr.ViewGeneration{}, err
+	}
+	stored := urdr.ViewGeneration{View: g.View, Name: g.Name}
+	err := tx.QueryRow(ctx, `SELECT id, source, contract FROM urdr_view_generations WHERE view = $1 AND generation = $2`,
+		g.View, g.Name).Scan(&stored.ID, &stored.Source, &stored.Contract)
+	return stored, err
+}
+
+// Claim records the positions and returns the new ones. It waits for another
+// transaction that has claimed one of them and has not ended. A shared lock on
+// the generation's row keeps it from changing until tx ends.
+func (s *Views) Claim(ctx context.Context, tx pgx.Tx, g urdr.ViewGeneration, positions []string) ([]string, error) {
+	var b pgx.Batch
+	b.Queue(`SELECT FROM urdr_view_generations
+		WHERE view = $1 AND generation = $2 AND id = $3 AND source = $4 AND contract = $5 FOR SHARE`,
+		g.View, g.Name, g.ID, g.Source, g.Contract)
+	b.Queue(`INSERT INTO urdr_view_results (view, generation_id, position, result)
+		SELECT $1, $2, unnest($3::text[]), $4 ON CONFLICT DO NOTHING RETURNING position`,
+		g.View, g.ID, positions, resultNames[urdr.ViewApplied])
+	results := tx.SendBatch(ctx, &b)
+	fresh, err := func() ([]string, error) {
+		if found, err := results.Exec(); err != nil {
+			return nil, err
+		} else if found.RowsAffected() == 0 {
+			return nil, fmt.Errorf("postgres: this database does not hold generation %q of View %q as this process registered it: restart the process", g.Name, g.View)
+		}
+		rows, err := results.Query()
+		if err != nil {
+			return nil, err
+		}
+		return pgx.CollectRows(rows, pgx.RowTo[string])
+	}()
+	if closed := results.Close(); err == nil {
+		err = closed
+	}
+	return fresh, err
+}
+
+// Evidence reads the View's public generation, the generation of that name and
+// the results of the positions.
+func (s *Views) Evidence(ctx context.Context, tx pgx.Tx, view, name string, positions []string) (urdr.ViewEvidence, error) {
+	e := urdr.ViewEvidence{Results: map[string]urdr.ViewResult{}}
+	var id, source, contract *string
+	err := tx.QueryRow(ctx, `SELECT v.public_generation, g.id, g.source, g.contract FROM urdr_views v
+		LEFT JOIN urdr_view_generations g ON g.view = v.view AND g.generation = $2 WHERE v.view = $1`,
+		view, name).Scan(&e.Public, &id, &source, &contract)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return e, nil
+	}
+	if err != nil {
+		return urdr.ViewEvidence{}, err
+	}
+	if id == nil {
+		return e, nil
+	}
+	e.Generation = urdr.ViewGeneration{View: view, Name: name, ID: *id, Source: *source, Contract: *contract}
+	if len(positions) == 0 {
+		return e, nil
+	}
+	rows, err := tx.Query(ctx, `SELECT position, result FROM urdr_view_results
+		WHERE view = $1 AND generation_id = $2 AND position = ANY($3)`, view, *id, positions)
+	if err != nil {
+		return urdr.ViewEvidence{}, err
+	}
+	var position, stored string
+	_, err = pgx.ForEachRow(rows, []any{&position, &stored}, func() error {
+		for result, name := range resultNames {
+			if name == stored {
+				e.Results[position] = result
+				return nil
+			}
+		}
+		return fmt.Errorf("postgres: unknown result %q", stored)
+	})
+	return e, err
+}
+
+var resultNames = map[urdr.ViewResult]string{urdr.ViewApplied: "applied", urdr.ViewOmitted: "omitted"}

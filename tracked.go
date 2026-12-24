@@ -1,0 +1,394 @@
+package urdr
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"sync/atomic"
+
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/reflect/protoreflect"
+
+	v "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/internal/cellatomic"
+	"github.com/mashiro/urdr/internal/cellstate"
+	"github.com/mashiro/urdr/internal/engine"
+	"github.com/mashiro/urdr/store"
+)
+
+// ViewStore keeps the evidence of tracked Views in the application's database,
+// beside their tables. Tx is the transaction type of that database's driver.
+// receipts/postgres implements it for pgx. The database can be another one than
+// the Cell's.
+//
+// The evidence of an event is one record under the View's name, the ID of its
+// generation and the event's position. It says ViewApplied or ViewOmitted and
+// never changes. Keep it as long as the generation.
+type ViewStore[Tx any] interface {
+	// Transact runs fn in one transaction. It commits when fn returns nil and
+	// otherwise rolls back and returns an error that wraps fn's. It may run fn
+	// again after a conflict.
+	Transact(ctx context.Context, fn func(tx Tx) error) error
+
+	// Snapshot runs fn once in a transaction that only reads. Everything fn
+	// reads is from one point in time, after every commit that finished before
+	// Snapshot was called.
+	Snapshot(ctx context.Context, fn func(tx Tx) error) error
+
+	// Register stores g unless the View already has a generation of that name,
+	// and returns the stored one. The first generation of a View is public from
+	// the start. Of two that register together, both get the one that was stored.
+	Register(ctx context.Context, tx Tx, g ViewGeneration) (ViewGeneration, error)
+
+	// Claim records the positions as ViewApplied for g in tx, and returns those
+	// that had no evidence, exactly as given. Compare them byte for byte: they
+	// can differ in case alone. When two transactions claim one position, only
+	// one may commit it as new. Claim fails unless g is stored as it is given,
+	// and nothing else may change that generation until tx ends.
+	Claim(ctx context.Context, tx Tx, g ViewGeneration, positions []string) ([]string, error)
+
+	// Evidence reads, in tx, what is known about a generation of a View and the
+	// positions.
+	Evidence(ctx context.Context, tx Tx, view, name string, positions []string) (ViewEvidence, error)
+}
+
+// ViewGeneration is a generation of a tracked View as a ViewStore keeps it.
+type ViewGeneration struct {
+	// View and Name are the View's name and the generation's.
+	View, Name string
+	// ID tells this generation from any other that ever had the same name, for
+	// example before the tables were lost. The Cell binds the View's progress to
+	// it.
+	ID string
+	// Source identifies the Cell whose events the generation applies.
+	Source string
+	// Contract identifies what the generation applies and how: its handlers,
+	// their event cases and conversions, its revision and its order.
+	Contract string
+}
+
+// ViewResult is the final result of one event in one generation.
+type ViewResult int
+
+const (
+	// ViewApplied says that the update of the event has committed.
+	ViewApplied ViewResult = iota + 1
+	// ViewOmitted says that the update will never commit.
+	ViewOmitted
+)
+
+// ViewEvidence is what a ViewStore knows about a generation.
+type ViewEvidence struct {
+	// Public is the name of the View's public generation, or empty.
+	Public string
+	// Generation is the stored generation, or zero.
+	Generation ViewGeneration
+	// Results holds the result of each position that has one.
+	Results map[string]ViewResult
+}
+
+// TrackedView is a View that records which events it applied in the same
+// transaction as its updates, in the application's database. Applied and
+// AppliedQuery read that evidence.
+type TrackedView[Tx any] struct {
+	group
+	db          ViewStore[Tx]
+	name        string
+	generation  string
+	projections map[string]projection[Tx]
+	bound       atomic.Pointer[ViewGeneration]
+}
+
+// projection is the part of a tracked View that applies one stream type.
+type projection[Tx any] struct {
+	// conversion names how the stream converts stored events, or is empty.
+	conversion func() string
+	// takes decodes a stored event and reports whether the View applies it.
+	takes func(store.Record) (bool, error)
+	// prepare decodes the events, each once, and keeps those the View applies.
+	prepare func([]store.Record) (pending[Tx], error)
+}
+
+// pending is a run of events of one stream type that waits for its transaction.
+type pending[Tx any] struct {
+	positions []string
+	// apply passes the handler the events at the positions that are fresh.
+	apply func(ctx context.Context, tx Tx, fresh map[string]bool) error
+}
+
+// NewTrackedView registers a generation of a View whose tables are in db. Add
+// its handlers with ProjectBatch.
+//
+// A generation has its own progress in the Cell and its own evidence, and what
+// it applies never changes. To change a handler, an event case or an upcaster,
+// add a new generation with empty tables of its own. The first generation of a
+// View is the public one, which AppliedQuery reads. The name of the group in the
+// Cell, in metrics and in the console is "name@generation".
+func NewTrackedView[Tx any](app *App, name, generation string, db ViewStore[Tx], opts ...ReactorOption) *TrackedView[Tx] {
+	if db == nil {
+		panic("urdr: a tracked View needs the application's database")
+	}
+	for _, part := range []string{name, generation} {
+		if !cellatomic.ValidName(part) || strings.ContainsAny(part, "#@") {
+			panic(fmt.Sprintf("urdr: invalid name %q of a tracked View or its generation", part))
+		}
+	}
+	t := &TrackedView[Tx]{db: db, name: name, generation: generation, projections: map[string]projection[Tx]{}}
+	t.group = addGroup(app, name+"@"+generation, true, opts)
+	t.r.owner = t
+	t.r.contract.SetBatch(true)
+	t.r.batch = t.project
+	t.r.bind = t.bind
+	return t
+}
+
+// ProjectOption configures ProjectBatch.
+type ProjectOption[E proto.Message] func(*projectOptions)
+
+type projectOptions struct {
+	cases []func(protoreflect.OneofDescriptor) string
+}
+
+// WithCase limits a projection to an event case, named by its getter, for
+// example (*cartv1.CartEvent).GetItemAdded. Repeat it for several cases.
+func WithCase[E, V proto.Message](get func(E) V) ProjectOption[E] {
+	if get == nil {
+		panic("urdr: WithCase needs a getter")
+	}
+	return func(o *projectOptions) {
+		o.cases = append(o.cases, func(oneof protoreflect.OneofDescriptor) string { return selectedCase(oneof, get) })
+	}
+}
+
+// ProjectBatch applies the events of a stream type to a tracked View. Without
+// WithCase it takes every case. A View can have one projection per stream type.
+//
+// Apply gets events that the View has not applied yet, in the order of their
+// shard, and writes its updates through tx only. The updates commit together
+// with the evidence of these events, or neither does. Apply can run again after
+// an error, a conflict or a crash. Different shards can call it concurrently.
+//
+// The events of one transaction that belong to several stream types reach their
+// handlers in turn. After a failure the events come one at a time, which finds
+// the failed one. Its stream then waits.
+func ProjectBatch[Tx any, S State[S, E], E proto.Message](
+	view *TrackedView[Tx],
+	stream *Stream[S, E],
+	apply func(ctx context.Context, tx Tx, batch []Envelope[E]) error,
+	opts ...ProjectOption[E],
+) {
+	r := view.r
+	if apply == nil {
+		panic("urdr: ProjectBatch needs a handler")
+	}
+	if stream.app != r.app {
+		panic("urdr: the View and the stream belong to different applications")
+	}
+	var o projectOptions
+	for _, opt := range opts {
+		opt(&o)
+	}
+	var cases []string
+	for _, selected := range o.cases {
+		c := selected(stream.oneof)
+		if slices.Contains(cases, c) {
+			panic("urdr: ProjectBatch selects the case " + c + " twice")
+		}
+		cases = append(cases, c)
+	}
+	slices.Sort(cases)
+	r.addGroupHandler(stream.typ, cases, "")
+
+	// take decodes the record once. A case that this release does not know could
+	// be one that the View needs, so it is an error.
+	take := func(rec store.Record) (e E, taken bool, err error) {
+		if e, err = stream.decode(rec); err != nil {
+			return e, false, err
+		}
+		c := caseOf(e, stream.oneof)
+		if c == "" {
+			return e, false, fmt.Errorf("urdr: %s version %d holds no event that this release knows", rec.Stream, rec.Version)
+		}
+		return e, cases == nil || slices.Contains(cases, c), nil
+	}
+	p := projection[Tx]{
+		conversion: stream.conversion,
+		takes: func(rec store.Record) (bool, error) {
+			_, taken, err := take(rec)
+			return taken, err
+		},
+		prepare: func(records []store.Record) (pending[Tx], error) {
+			var positions []string
+			var events []Envelope[E]
+			for _, rec := range records {
+				e, taken, err := take(rec)
+				if err != nil {
+					return pending[Tx]{}, err
+				}
+				if taken {
+					positions = append(positions, rec.Position())
+					events = append(events, envelope(rec, e))
+				}
+			}
+			return pending[Tx]{positions, func(ctx context.Context, tx Tx, fresh map[string]bool) error {
+				var batch []Envelope[E]
+				for _, e := range events {
+					if fresh[e.Position] {
+						batch = append(batch, e)
+					}
+				}
+				if len(batch) == 0 {
+					return nil
+				}
+				return apply(ctx, tx, batch)
+			}}, nil
+		},
+	}
+	view.projections[stream.typ] = p
+	r.addHandler(stream.typ, func() []string {
+		if p.conversion() != "" {
+			return nil // A conversion can give a stored event another case.
+		}
+		return cases
+	}, func(ctx context.Context, rec store.Record, _ *cause) error {
+		return view.commit(ctx, []store.Record{rec})
+	})
+}
+
+// contract returns the fixed contract without the generation's ID, which only
+// the application's database knows.
+func (t *TrackedView[Tx]) contract() *v.GroupContract {
+	g := proto.CloneOf(t.r.contract)
+	for _, h := range g.GetHandlers() {
+		h.SetConversion(t.projections[h.GetStreamType()].conversion())
+	}
+	return g
+}
+
+// own describes the generation as this process registers it, without an ID.
+func (t *TrackedView[Tx]) own() ViewGeneration {
+	return ViewGeneration{
+		View: t.name, Name: t.generation,
+		Source:   t.r.app.cell.PositionInfo().GetSource(),
+		Contract: cellstate.ContractID(t.contract()),
+	}
+}
+
+// bind registers the generation in the application's database and returns the
+// contract that binds the progress in the Cell to it. A database that lost the
+// generation gives it another ID, which the Cell then refuses.
+func (t *TrackedView[Tx]) bind(ctx context.Context) (*v.GroupContract, error) {
+	contract := t.contract()
+	if len(contract.GetHandlers()) == 0 {
+		return contract, nil // The Cell refuses it. Store nothing.
+	}
+	want := t.own()
+	want.ID = NewID()
+	var stored ViewGeneration
+	if err := t.db.Transact(ctx, func(tx Tx) (err error) {
+		stored, err = t.db.Register(ctx, tx, want)
+		return err
+	}); err != nil {
+		return nil, fmt.Errorf("urdr: registering %s in the application's database: %w", t.r.name, err)
+	}
+	if err := t.owns(stored); err != nil {
+		return nil, err
+	}
+	t.bound.Store(&stored)
+	contract.SetGeneration(stored.ID)
+	return contract, nil
+}
+
+// owns refuses a stored generation that is not the one this process registers.
+func (t *TrackedView[Tx]) owns(stored ViewGeneration) error {
+	want := t.own()
+	want.ID = stored.ID
+	switch {
+	case stored.ID == "":
+		return errors.New("urdr: the application's database returned a generation without an ID")
+	case stored.Source != want.Source:
+		return cellstate.Refused("the application's database holds %s of another Cell: use the database of this one or a new generation", t.r.name)
+	case stored != want:
+		return cellstate.Refused("the application's database holds %s with other handlers, event cases, conversions, revision or order: use a new generation", t.r.name)
+	}
+	return nil
+}
+
+// project applies the events of one grant in one transaction. On a failure it
+// returns the index of the first event it wanted to apply.
+func (t *TrackedView[Tx]) project(ctx context.Context, records []store.Record) (int, error) {
+	first := slices.IndexFunc(records, func(rec store.Record) bool { return t.projections[rec.Stream.Type].takes != nil })
+	if first < 0 {
+		return len(records), nil
+	}
+	tel := t.r.app.telemetry
+	who := reactorAttrs(t.r)
+	ctx, span := tel.tracer.Start(ctx, "urdr.observe "+t.r.name)
+	err := t.r.handlerError(t.commit(ctx, records))
+	tel.endReaction(ctx, span, who, int64(len(records)), err)
+	if err != nil {
+		return first, engine.ApplyError{Key: records[first].Key(), Err: err}
+	}
+	return len(records), nil
+}
+
+// commit applies what the View takes of the records, together with the
+// evidence. Without any it does not use the database.
+func (t *TrackedView[Tx]) commit(ctx context.Context, records []store.Record) error {
+	var runs []pending[Tx]
+	var positions []string
+	for len(records) > 0 {
+		typ := records[0].Stream.Type
+		n := slices.IndexFunc(records, func(rec store.Record) bool { return rec.Stream.Type != typ })
+		if n < 0 {
+			n = len(records)
+		}
+		if p, ok := t.projections[typ]; ok {
+			run, err := p.prepare(records[:n])
+			if err != nil {
+				return err
+			}
+			runs = append(runs, run)
+			positions = append(positions, run.positions...)
+		}
+		records = records[n:]
+	}
+	if len(positions) == 0 {
+		return nil
+	}
+	g := t.bound.Load()
+	if g == nil {
+		// Only urdrtest.React runs a handler that no Migrate or Run started.
+		if _, err := t.bind(ctx); err != nil {
+			return err
+		}
+		g = t.bound.Load()
+	}
+	return t.db.Transact(ctx, func(tx Tx) error {
+		claimed, err := t.db.Claim(ctx, tx, *g, positions)
+		if err != nil {
+			return err
+		}
+		fresh := make(map[string]bool, len(claimed))
+		for _, pos := range claimed {
+			fresh[pos] = true
+		}
+		given := 0
+		for _, pos := range positions {
+			if fresh[pos] {
+				given++
+			}
+		}
+		if given != len(fresh) {
+			return errors.New("urdr: Claim returned positions it was not given")
+		}
+		for _, run := range runs {
+			if err := run.apply(ctx, tx, fresh); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}

@@ -9,6 +9,7 @@ import (
 	"slices"
 
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/reflect/protoreflect"
 
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/cellatomic"
@@ -49,10 +50,16 @@ func (g group) Resume(ctx context.Context) error { return g.r.Resume(ctx) }
 func (g group) Err() error { return g.r.Err() }
 
 func newGroup(app *App, name string, view bool, opts []ReactorOption) group {
+	checkFollowerName(name)
+	return addGroup(app, name, view, opts)
+}
+
+// addGroup is newGroup for a name that urdr builds itself.
+func addGroup(app *App, name string, view bool, opts []ReactorOption) group {
 	if !cellatomic.ValidName(name) {
 		panic("urdr: invalid group name")
 	}
-	r := NewReactor(app, name, opts...)
+	r := addReactor(app, name, opts...)
 	if r.giveUpAfter != 0 || r.start.reactor != "" {
 		panic("urdr: a fixed group cannot give up or copy progress")
 	}
@@ -133,7 +140,7 @@ func On[S State[S, E], E, V proto.Message](action *Action, stream *Stream[S, E],
 	if r.app.processors[processingID] {
 		panic("urdr: duplicate processing ID " + processingID)
 	}
-	cases := selectedCase(stream, get)
+	cases := []string{selectedCase(stream.oneof, get)}
 	r.addGroupHandler(stream.typ, cases, processingID)
 	r.app.processors[processingID] = true
 	react(r, stream, cases, func(ctx context.Context, re Reaction[E]) error {
@@ -146,9 +153,10 @@ func On[S State[S, E], E, V proto.Message](action *Action, stream *Stream[S, E],
 	})
 }
 
-func selectedCase[S State[S, E], E, V proto.Message](s *Stream[S, E], get func(E) V) []string {
+// selectedCase returns the one case of a union that get returns.
+func selectedCase[E, V proto.Message](oneof protoreflect.OneofDescriptor, get func(E) V) string {
 	var cases []string
-	fields := s.oneof.Fields()
+	fields := oneof.Fields()
 	for i := range fields.Len() {
 		f := fields.Get(i)
 		var zero E
@@ -165,7 +173,7 @@ func selectedCase[S State[S, E], E, V proto.Message](s *Stream[S, E], get func(E
 	if len(cases) != 1 {
 		panic("urdr: expected a getter for one event case")
 	}
-	return cases
+	return cases[0]
 }
 
 func (r *Reactor) addGroupHandler(typ string, cases []string, processingID string) {
@@ -173,7 +181,7 @@ func (r *Reactor) addGroupHandler(typ string, cases []string, processingID strin
 		return
 	}
 	r.app.register("adding a handler to " + r.name)
-	if r.batch != nil {
+	if r.batch != nil && r.bind == nil {
 		panic("urdr: a batch observer needs its own group")
 	}
 	if r.contract.GetView() && len(r.handlers[typ]) > 0 {

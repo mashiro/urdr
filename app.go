@@ -193,6 +193,12 @@ func (a *App) seed(ctx context.Context, start func(context.Context, string, ...a
 func (r *Reactor) seed(ctx context.Context) error {
 	req := r.startRequest()
 	req.HandlerVersion = r.version
+	if r.bind != nil {
+		var err error
+		if req.Contract, err = r.bind(ctx); err != nil {
+			return err
+		}
+	}
 	request := req.Build()
 	contract, err := cellstate.Registration(request)
 	if err != nil {
@@ -256,6 +262,9 @@ func copyOrder(reactors []*Reactor) []*Reactor {
 
 // checkStart panics if following the sources from r leads back to r.
 func (a *App) checkStart(r *Reactor) {
+	if strings.Contains(r.start.reactor, "@") {
+		panic(fmt.Sprintf("urdr: reactor %q cannot start from a tracked View, whose progress belongs to its tables", r.name))
+	}
 	for from := r.start.reactor; from != ""; {
 		if from == r.name {
 			panic(fmt.Sprintf("urdr: reactor %q starts from itself", r.name))
@@ -275,11 +284,10 @@ func (a *App) reactor(name string) *Reactor {
 	return nil
 }
 
-// seedForRun seeds what Run selects, until all of it is ready or ctx ends. It
-// leaves out each reactor that the Cell refuses for good. A deployment that
-// needs every one of them calls Migrate before starting workers.
-func (a *App) seedForRun(ctx context.Context, c *runConfig) bool {
-	reactors := slices.DeleteFunc(slices.Clone(a.reactors), func(r *Reactor) bool { return !c.runs(r.asFollower()) })
+// seedForRun seeds the reactors until all of them are ready or ctx ends. It
+// leaves out each one that is refused for good. A deployment that needs every
+// one of them calls Migrate before starting workers.
+func (a *App) seedForRun(ctx context.Context, reactors []*Reactor) bool {
 	refused := map[string]bool{}
 	placed := map[*Reactor]bool{}
 	for ctx.Err() == nil {
@@ -296,7 +304,6 @@ func (a *App) seedForRun(ctx context.Context, c *runConfig) bool {
 				slog.ErrorContext(ctx, "urdr: not running a reactor that the Cell refuses; restart after repairing it", "reactor", r.name, "err", err)
 				r.setRefused(err)
 				refused[r.name] = true
-				Except(r.asFollower())(c)
 				reactors = slices.DeleteFunc(reactors, func(o *Reactor) bool { return o == r })
 				continue
 			}
@@ -377,6 +384,13 @@ func (c *runConfig) runs(f Follower) bool {
 	return (c.only == nil || c.only[f]) && !c.except[f]
 }
 
+// has tells whether Run runs r: it is selected, and not refused.
+func (c *runConfig) has(r *Reactor) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return c.runs(r.asFollower()) && r.refused == nil
+}
+
 // Run executes all selected groups, reactors, relays and scheduled commands, and
 // records what the application registers, until ctx ends or Close is called.
 // After Close it returns at once.
@@ -401,11 +415,15 @@ func (a *App) register(what string) {
 	}
 }
 
-func (a *App) addReactor(name string) {
-	a.register("registering " + name)
-	if strings.Contains(name, "#") || strings.Contains(name, "@") {
+// checkFollowerName panics for a name that urdr could build itself.
+func checkFollowerName(name string) {
+	if strings.ContainsAny(name, "#@") {
 		panic(fmt.Sprintf("urdr: the name %q contains a reserved character (# or @)", name))
 	}
+}
+
+func (a *App) addReactor(name string) {
+	a.register("registering " + name)
 	if a.reactorNames[name] {
 		panic(fmt.Sprintf("urdr: reactor %q is already registered", name))
 	}

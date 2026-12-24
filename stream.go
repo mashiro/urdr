@@ -167,6 +167,14 @@ func (s *Stream[S, E]) ref(id string) store.StreamRef {
 	return store.StreamRef{Type: s.typ, ID: id}
 }
 
+// conversion names how the stream converts stored events: empty for not at all.
+func (s *Stream[S, E]) conversion() string {
+	if s.upcast == nil {
+		return ""
+	}
+	return "upcast"
+}
+
 func (s *Stream[S, E]) current(e E) E {
 	if s.upcast == nil {
 		return e

@@ -165,7 +165,7 @@ func (a *App) registryEntries(c *runConfig) []store.RegistryEntry {
 		add(store.KindCommand, c.GetName(), c)
 	}
 	for _, r := range a.reactors {
-		if c.runs(r.asFollower()) {
+		if c.has(r) {
 			data, err := json.Marshal(r.recorded())
 			addData(store.KindHandlers, r.name, data, err)
 		}

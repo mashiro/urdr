@@ -51,6 +51,9 @@ type Reactor struct {
 	contract   *v.GroupContract
 	contractID atomic.Value
 	batch      func(context.Context, []store.Record) (int, error)
+	// bind returns the contract to register, once the application's database
+	// has the generation it names; nil when contract is complete.
+	bind func(context.Context) (*v.GroupContract, error)
 
 	mu   sync.Mutex
 	errs map[errKey]*reactionErr
@@ -197,6 +200,11 @@ func (*Reactor) follower() {}
 // where WithStart says, by default at the first event, and repeats the side
 // effects of the old one.
 func NewReactor(app *App, name string, opts ...ReactorOption) *Reactor {
+	checkFollowerName(name)
+	return addReactor(app, name, opts...)
+}
+
+func addReactor(app *App, name string, opts ...ReactorOption) *Reactor {
 	app.addReactor(name)
 	r := &Reactor{
 		app:        app,
@@ -295,23 +303,27 @@ func react[S State[S, E], E proto.Message](r *Reactor, stream *Stream[S, E], cas
 		panic("urdr: a batch observer needs its own reactor")
 	}
 	r.app.register("adding a handler to " + r.name)
-	if r.takes == nil {
-		r.takes = map[string][]func() []string{}
-	}
-	r.takes[stream.typ] = append(r.takes[stream.typ], func() []string {
+	r.addHandler(stream.typ, func() []string {
 		// An upcaster may give a stored event another case.
 		if stream.upcast != nil {
 			return nil
 		}
 		return cases
-	})
-	r.handlers[stream.typ] = append(r.handlers[stream.typ], func(ctx context.Context, rec store.Record, c *cause) error {
+	}, func(ctx context.Context, rec store.Record, c *cause) error {
 		e, err := stream.decode(rec)
 		if err != nil {
 			return err
 		}
 		return fn(ctx, Reaction[E]{Envelope: envelope(rec, e), c: c})
 	})
+}
+
+func (r *Reactor) addHandler(typ string, takes func() []string, fn reactionHandler) {
+	if r.takes == nil {
+		r.takes = map[string][]func() []string{}
+	}
+	r.takes[typ] = append(r.takes[typ], takes)
+	r.handlers[typ] = append(r.handlers[typ], fn)
 }
 
 // ReactTo is React for a single event case, the one that get returns, e.g.

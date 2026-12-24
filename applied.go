@@ -1,0 +1,419 @@
+package urdr
+
+import (
+	"context"
+	"fmt"
+	"slices"
+
+	"connectrpc.com/connect/v2"
+	"google.golang.org/protobuf/proto"
+
+	v1 "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/internal/cellatomic"
+	"github.com/mashiro/urdr/internal/celltail"
+	"github.com/mashiro/urdr/internal/engine"
+	"github.com/mashiro/urdr/store"
+)
+
+// AppliedStatus says whether a generation of a tracked View has applied the
+// events of a command. Every status but AppliedWaiting is final for the command,
+// except that the application's database can also lose or regain data.
+type AppliedStatus int
+
+const (
+	// AppliedUnknown is the zero status. Applied returns it with an error.
+	AppliedUnknown AppliedStatus = iota
+	// AppliedWaiting says that some event is neither applied nor lost yet.
+	AppliedWaiting
+	// AppliedAll says that the update of every event that the View applies has
+	// committed. Later updates can have changed or removed the same rows.
+	AppliedAll
+	// AppliedNoTargets says that the command wrote events, and the View applies
+	// none of them.
+	AppliedNoTargets
+	// AppliedNoWrites says that the command wrote no events.
+	AppliedNoWrites
+	// AppliedOutOfRange says that the generation started after an event of the
+	// command and never gets it.
+	AppliedOutOfRange
+	// AppliedOmitted says that the update of an event was ruled out for good.
+	AppliedOmitted
+	// AppliedLost says that the View has passed an event without evidence in the
+	// application's database, or that the Cell no longer has an event it needs
+	// for the answer. Rebuild the View in a new generation.
+	AppliedLost
+	// AppliedDeleted says that a stream the command wrote to was deleted.
+	AppliedDeleted
+	// AppliedNotPublic says that this process can read none of the View's public
+	// generations. Only AppliedQuery reports it.
+	AppliedNotPublic
+)
+
+// appliedStatuses gives each status its name, which an error of AppliedQuery
+// carries as its reason, and the code of that error.
+var appliedStatuses = map[AppliedStatus]struct {
+	name string
+	code connect.Code
+	text string
+}{
+	AppliedWaiting:    {"VIEW_WAITING", connect.CodeUnavailable, "has not applied every event of this command yet"},
+	AppliedAll:        {"VIEW_APPLIED", 0, "has applied every event of this command"},
+	AppliedNoTargets:  {"VIEW_NO_TARGETS", connect.CodeFailedPrecondition, "applies no event of this command"},
+	AppliedNoWrites:   {"VIEW_NO_WRITES", connect.CodeFailedPrecondition, "has nothing to apply, because this command wrote no events"},
+	AppliedOutOfRange: {"VIEW_OUT_OF_RANGE", connect.CodeOutOfRange, "started after events of this command and never gets them"},
+	AppliedOmitted:    {"VIEW_OMITTED", connect.CodeFailedPrecondition, "never applies an event of this command, which was omitted"},
+	AppliedLost:       {"VIEW_EVIDENCE_LOST", connect.CodeDataLoss, "has lost the evidence for an event of this command"},
+	AppliedDeleted:    {"VIEW_STREAM_DELETED", connect.CodeFailedPrecondition, "cannot tell about a stream that was deleted"},
+	AppliedNotPublic:  {"VIEW_NOT_PUBLIC", connect.CodeFailedPrecondition, "is not the public generation"},
+}
+
+func (s AppliedStatus) String() string {
+	if d, ok := appliedStatuses[s]; ok {
+		return d.name
+	}
+	return "VIEW_UNKNOWN"
+}
+
+// AppliedStatusOf returns why an AppliedQuery did not answer. It also works on
+// the error that a Connect client gets, and returns AppliedUnknown for any other
+// error.
+func AppliedStatusOf(err error) AppliedStatus {
+	for s, d := range appliedStatuses {
+		if cellatomic.HasReason(err, d.name) {
+			return s
+		}
+	}
+	return AppliedUnknown
+}
+
+func (t *TrackedView[Tx]) statusError(s AppliedStatus) error {
+	d := appliedStatuses[s]
+	return cellatomic.WithReason(connect.Errorf(d.code, "%s %s", t.r.name, d.text), d.name)
+}
+
+// errEvidence reports that the application's database could not be read, which
+// says nothing about the events.
+func (t *TrackedView[Tx]) errEvidence(err error) error {
+	if _, ok := engine.ContextCode(err); ok {
+		return engine.Failure(err)
+	}
+	return connect.Errorf(connect.CodeUnavailable, "cannot read the evidence of %s", t.r.name).WithCause(err)
+}
+
+// question is a token as one generation sees it. It keeps the events that the
+// generation has to apply, which never change.
+type question struct {
+	token     string
+	positions []string
+	resolved  bool
+}
+
+// answer is what a snapshot of the application's database adds to a question.
+type answer struct {
+	status AppliedStatus
+	// public is the name of the public generation, or empty.
+	public string
+}
+
+// Applied looks once whether this generation has applied every event of the
+// command that returned token. It never waits, and it does not matter whether
+// the generation is public. An error says that the question has no answer: the
+// token is invalid, or the Cell or the application's database cannot be read.
+//
+// Await waits until the View has passed the events, which is no evidence that
+// it applied them.
+func (t *TrackedView[Tx]) Applied(ctx context.Context, token string) (AppliedStatus, error) {
+	if token == "" {
+		return AppliedUnknown, connect.NewError(connect.CodeInvalidArgument, "Applied needs the token of a command")
+	}
+	q := question{token: token}
+	progress, err := t.progress(ctx, &q)
+	if err != nil {
+		return AppliedUnknown, err
+	}
+	a, err := t.check(ctx, q, progress, nil)
+	return a.status, err
+}
+
+// check compares the evidence with what progress returned earlier. Evidence
+// commits before the View acknowledges an event. So when the Cell said that the
+// events passed, a later snapshot without evidence means that it is lost.
+//
+// With read, only the public generation counts. Check calls read in the same
+// snapshot when that generation has applied every event.
+func (t *TrackedView[Tx]) check(ctx context.Context, q question, progress AppliedStatus, read func(Tx) error) (answer, error) {
+	var out answer
+	var refused, failed error
+	err := t.db.Snapshot(ctx, func(tx Tx) error {
+		out = answer{status: progress}
+		undecided := progress == AppliedAll || progress == AppliedWaiting
+		var positions []string
+		if undecided {
+			positions = q.positions
+		}
+		e, err := t.db.Evidence(ctx, tx, t.name, t.generation, positions)
+		if err != nil {
+			return err
+		}
+		out.public = e.Public
+		if read != nil && out.public != "" && out.public != t.generation {
+			return nil
+		}
+		// Without a generation nothing was ever applied, or the tables were lost.
+		if e.Generation != (ViewGeneration{}) {
+			if refused = t.owns(e.Generation); refused != nil {
+				return refused
+			}
+		}
+		if undecided {
+			out.status = judge(positions, e.Results, progress == AppliedAll)
+		}
+		if read != nil && out.status == AppliedAll && out.public != "" {
+			failed = read(tx)
+		}
+		return failed
+	})
+	switch {
+	case failed != nil:
+		return answer{}, queryFailure(failed)
+	case refused != nil:
+		return answer{}, refused
+	case err != nil:
+		return answer{}, t.errEvidence(err)
+	}
+	return out, nil
+}
+
+// judge combines the results of the positions. A lost or omitted event decides
+// before one that can still be applied.
+func judge(positions []string, results map[string]ViewResult, passed bool) AppliedStatus {
+	status := AppliedAll
+	for _, pos := range positions {
+		switch results[pos] {
+		case ViewApplied:
+		case ViewOmitted:
+			if status != AppliedLost {
+				status = AppliedOmitted
+			}
+		default:
+			if passed {
+				status = AppliedLost
+			} else if status == AppliedAll {
+				status = AppliedWaiting
+			}
+		}
+	}
+	return status
+}
+
+// progress asks the Cell about the token and, once, for the events behind it.
+// It returns AppliedAll when the View has passed all of them, so that only the
+// evidence is left to check, and AppliedWaiting before that.
+func (t *TrackedView[Tx]) progress(ctx context.Context, q *question) (AppliedStatus, error) {
+	res, err := t.passed(ctx, q.token)
+	if cellatomic.IsDeleted(err) {
+		return AppliedDeleted, nil
+	}
+	if err != nil {
+		return AppliedUnknown, err
+	}
+	status := AppliedWaiting
+	switch res.GetStatus() {
+	case v1.PassedResponse_STATUS_NO_WRITES:
+		return AppliedNoWrites, nil
+	case v1.PassedResponse_STATUS_OUT_OF_RANGE:
+		return AppliedOutOfRange, nil
+	case v1.PassedResponse_STATUS_PASSED:
+		status = AppliedAll
+	case v1.PassedResponse_STATUS_WAITING:
+	case v1.PassedResponse_STATUS_UNSPECIFIED:
+		return AppliedUnknown, connect.NewError(connect.CodeInternal, "the Cell does not say whether the events passed")
+	}
+	if !q.resolved {
+		complete, err := t.resolve(ctx, q, res.GetWritten())
+		if err != nil {
+			return AppliedUnknown, err
+		}
+		if !complete {
+			// The events were there when the command committed. Only deleting
+			// the stream may remove them.
+			if _, err := t.passed(ctx, q.token); cellatomic.IsDeleted(err) {
+				return AppliedDeleted, nil
+			} else if err != nil {
+				return AppliedUnknown, err
+			}
+			return AppliedLost, nil
+		}
+	}
+	if len(q.positions) == 0 {
+		return AppliedNoTargets, nil
+	}
+	return status, nil
+}
+
+func (t *TrackedView[Tx]) passed(ctx context.Context, token string) (*v1.PassedResponse, error) {
+	return t.r.app.cell.Passed(ctx, v1.PassedRequest_builder{Subscriber: t.r.name, Token: token}.Build())
+}
+
+// resolve finds the events that the View applies among those written. It
+// reports false when the Cell does not have all of them.
+func (t *TrackedView[Tx]) resolve(ctx context.Context, q *question, written []*v1.WrittenRange) (bool, error) {
+	if len(written) == 0 {
+		return false, connect.NewError(connect.CodeFailedPrecondition, "upgrade the Cell server: it does not say which events a command wrote")
+	}
+	var positions []string
+	for _, w := range written {
+		p, ok := t.projections[w.GetStreamType()]
+		if !ok {
+			continue
+		}
+		for next := w.GetFirstVersion(); next <= w.GetLastVersion(); {
+			page, err := t.r.app.cell.ReadStreamPage(ctx, v1.ReadStreamPageRequest_builder{
+				StreamType: w.GetStreamType(), StreamId: w.GetStreamId(),
+				AfterVersion: next - 1, BeforeVersion: w.GetLastVersion() + 1,
+			}.Build())
+			if err != nil {
+				return false, err
+			}
+			if len(page.GetRecords()) == 0 {
+				return false, nil
+			}
+			for _, r := range page.GetRecords() {
+				rec, err := celltail.Decode(r)
+				if err != nil {
+					return false, err
+				}
+				if rec.Stream != (store.StreamRef{Type: w.GetStreamType(), ID: w.GetStreamId()}) || rec.Version != next {
+					return false, nil
+				}
+				taken, err := p.takes(rec)
+				if err != nil {
+					return false, engine.Failure(err)
+				}
+				if taken {
+					positions = append(positions, rec.Position())
+				}
+				next++
+			}
+		}
+	}
+	q.positions, q.resolved = positions, true
+	return true, nil
+}
+
+// AppliedHandler answers a query from a tracked View after checking that the
+// View has applied a command. It is another type than Handler, so that a query
+// declared to need this check cannot be served without it.
+type AppliedHandler[Q, R proto.Message] func(ctx context.Context, q Q) (R, error)
+
+// AppliedOption configures AppliedQuery.
+type AppliedOption[Tx any, Q, R proto.Message] func(*appliedQuery[Tx, Q, R])
+
+type appliedQuery[Tx any, Q, R proto.Message] struct {
+	generations []readGeneration[Tx, Q, R]
+}
+
+type readGeneration[Tx any, Q, R proto.Message] struct {
+	view *TrackedView[Tx]
+	read func(context.Context, Tx, Q) (R, error)
+}
+
+func (o *appliedQuery[Tx, Q, R]) add(view *TrackedView[Tx], read func(context.Context, Tx, Q) (R, error)) {
+	if view == nil || read == nil {
+		panic("urdr: AppliedQuery needs a View and a function that reads it")
+	}
+	if len(o.generations) > 0 && o.generations[0].view.name != view.name {
+		panic(fmt.Sprintf("urdr: AppliedQuery reads generations of one View, not of %q and %q", o.generations[0].view.name, view.name))
+	}
+	if slices.ContainsFunc(o.generations, func(g readGeneration[Tx, Q, R]) bool { return g.view.generation == view.generation }) {
+		panic("urdr: AppliedQuery reads " + view.r.name + " twice")
+	}
+	o.generations = append(o.generations, readGeneration[Tx, Q, R]{view, read})
+}
+
+// WithGeneration lets the query also answer from another generation of the View
+// while that one is public. Both generations must be in the same database.
+func WithGeneration[Tx any, Q, R proto.Message](view *TrackedView[Tx], read func(ctx context.Context, tx Tx, q Q) (R, error)) AppliedOption[Tx, Q, R] {
+	return func(o *appliedQuery[Tx, Q, R]) { o.add(view, read) }
+}
+
+// AppliedQuery makes a query RPC that answers from the public generation of a
+// tracked View, once that generation has applied the command whose token after
+// returns. An empty token waits for nothing.
+//
+// Read gets the transaction in which the evidence and the public generation
+// were checked, so what it reads includes the update. It must not write. No
+// transaction stays open while the query waits.
+//
+// The query fails with a reason, which AppliedStatusOf returns, when waiting
+// cannot help: the View applies none of the events, never gets one of them, has
+// omitted one, or lost its evidence. It never falls back to an answer without
+// the evidence. An application's database that cannot be read is Unavailable.
+func AppliedQuery[Tx any, Q, R proto.Message](
+	view *TrackedView[Tx],
+	after func(Q) string,
+	read func(ctx context.Context, tx Tx, q Q) (R, error),
+	opts ...AppliedOption[Tx, Q, R],
+) AppliedHandler[Q, R] {
+	if after == nil {
+		panic("urdr: AppliedQuery needs the token's getter")
+	}
+	var o appliedQuery[Tx, Q, R]
+	o.add(view, read)
+	for _, opt := range opts {
+		opt(&o)
+	}
+	return func(ctx context.Context, q Q) (R, error) {
+		var zero R
+		r, err := o.answer(ctx, after(q), q)
+		if err != nil {
+			return zero, queryFailure(err)
+		}
+		return r, nil
+	}
+}
+
+func (o *appliedQuery[Tx, Q, R]) answer(ctx context.Context, token string, q Q) (R, error) {
+	var out R
+	questions := make([]question, len(o.generations))
+	at := 0
+	for {
+		g, asked := o.generations[at], &questions[at]
+		asked.token = token
+		progress := AppliedAll
+		var err error
+		if token != "" {
+			progress, err = g.view.progress(ctx, asked)
+		}
+		// Wait for a Cell that is away, as Await does.
+		if connect.CodeOf(err) != connect.CodeUnavailable {
+			if err != nil {
+				return out, err
+			}
+			a, err := g.view.check(ctx, *asked, progress, func(tx Tx) (err error) {
+				out, err = g.read(ctx, tx, q)
+				return err
+			})
+			switch {
+			case err != nil:
+				return out, err
+			case a.public != "" && a.public != g.view.generation:
+				// What this generation has applied does not matter.
+				at = slices.IndexFunc(o.generations, func(g readGeneration[Tx, Q, R]) bool { return g.view.generation == a.public })
+				if at < 0 {
+					return out, g.view.statusError(AppliedNotPublic)
+				}
+				continue
+			case a.status == AppliedAll && a.public == "":
+				return out, g.view.statusError(AppliedNotPublic)
+			case a.status == AppliedAll:
+				return out, nil
+			case a.status != AppliedWaiting:
+				return out, g.view.statusError(a.status)
+			}
+		}
+		if !remotePause(ctx) {
+			return out, ctx.Err()
+		}
+	}
+}

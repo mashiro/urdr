@@ -541,11 +541,28 @@ func (a *App) runUniqueSweep(ctx context.Context) {
 }
 
 func (a *App) runRemote(ctx context.Context, c *runConfig) {
-	if !a.seedForRun(ctx, c) {
+	var wg sync.WaitGroup
+	defer wg.Wait()
+
+	var reactors []*Reactor
+	for _, r := range a.reactors {
+		switch {
+		case !c.runs(r.asFollower()):
+		case r.bind != nil:
+			// It also needs the application's database. The others do not wait
+			// for that one.
+			wg.Go(func() {
+				if a.seedForRun(ctx, []*Reactor{r}) && c.has(r) {
+					r.startWorkers(ctx, &wg)
+				}
+			})
+		default:
+			reactors = append(reactors, r)
+		}
+	}
+	if !a.seedForRun(ctx, slices.Clone(reactors)) {
 		return
 	}
-
-	var wg sync.WaitGroup
 
 	wg.Go(func() { a.record(ctx, c) })
 
@@ -555,8 +572,8 @@ func (a *App) runRemote(ctx context.Context, c *runConfig) {
 	if c.runs(Schedules) && len(a.commands) > 0 {
 		wg.Go(func() { a.runCellTimers(ctx) })
 	}
-	for _, r := range a.reactors {
-		if !c.runs(r.asFollower()) {
+	for _, r := range reactors {
+		if !c.has(r) {
 			continue
 		}
 		if r.contract == nil && len(r.handlers) != 0 && r.batch == nil && r.relay == nil {
@@ -566,33 +583,36 @@ func (a *App) runRemote(ctx context.Context, c *runConfig) {
 				}
 			})
 		}
-		for range r.workers {
-			wg.Go(func() {
-				var lastWarn time.Time
-				fails := 0
-				for ctx.Err() == nil {
-					if err := r.pull(ctx); err != nil {
-						if ctx.Err() != nil {
-							return
-						}
-						fails++
-						if now := time.Now(); lastWarn.IsZero() || now.Sub(lastWarn) >= 10*time.Second {
-							slog.WarnContext(ctx, "urdr: remote observer failed; retrying", "reactor", r.name, "err", err)
-							lastWarn = now
-						}
-						if !remoteRetry(ctx, fails) {
-							return
-						}
-						continue
-					}
-					// Keep lastWarn: some shards can go on while another keeps failing.
-					fails = 0
-				}
-			})
-		}
+		r.startWorkers(ctx, &wg)
 	}
 	<-ctx.Done()
-	wg.Wait()
+}
+
+func (r *Reactor) startWorkers(ctx context.Context, wg *sync.WaitGroup) {
+	for range r.workers {
+		wg.Go(func() {
+			var lastWarn time.Time
+			fails := 0
+			for ctx.Err() == nil {
+				if err := r.pull(ctx); err != nil {
+					if ctx.Err() != nil {
+						return
+					}
+					fails++
+					if now := time.Now(); lastWarn.IsZero() || now.Sub(lastWarn) >= 10*time.Second {
+						slog.WarnContext(ctx, "urdr: remote observer failed; retrying", "reactor", r.name, "err", err)
+						lastWarn = now
+					}
+					if !remoteRetry(ctx, fails) {
+						return
+					}
+					continue
+				}
+				// Keep lastWarn: some shards can go on while another keeps failing.
+				fails = 0
+			}
+		})
+	}
 }
 
 func (s *Stream[S, E]) remoteHistory(ctx context.Context, id string, from uint64, r store.Range) (HistoryPage[E], error) {
