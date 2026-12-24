@@ -12,16 +12,25 @@ start_fdb() {
         *) echo "Unsupported architecture" >&2; exit 1 ;;
     esac
     local url="https://github.com/apple/foundationdb/releases/download/$fdb_version"
-    curl -fsSL --retry 3 --max-time 120 "$url/fdbserver.$server" -o /tmp/fdbserver
-    echo "$server_sha  /tmp/fdbserver" | sha256sum -c -
+    . ./scripts/fdb-download.sh
+    fdb_download "$url/fdbserver.$server" "$server_sha" /tmp/fdbserver
     chmod +x /tmp/fdbserver
 
-    for port in 4500 4501; do
+    local ports=(4500 4501)
+    # Only the native storage and cross-cluster cases need a second log.
+    if [[ $# == 1 && ( $1 == ./tests || $1 == ./tools/fleet/fdbload ) ]]; then
+        ports=(4500)
+    fi
+    for port in "${ports[@]}"; do
         echo "cell:c$port@127.0.0.1:$port" >"/tmp/$port.cluster"
         /tmp/fdbserver -C "/tmp/$port.cluster" -p "127.0.0.1:$port" -d "/tmp/data$port" \
             -L /tmp -m 1GiB -M 128MB --cache-memory 64MiB &
         fdbcli -C "/tmp/$port.cluster" --timeout 30 --exec "configure new single ssd"
     done
+    export URDR_TEST_FDB_CLUSTER_FILE=/tmp/4500.cluster
+    cp "$URDR_TEST_FDB_CLUSTER_FILE" /tmp/fdb.cluster
+    export ROLE=native
+    if (( ${#ports[@]} == 1 )); then return 0; fi
     # The restore tests copy a domain from the first cluster to the second one,
     # which must assign higher versions.
     fdbcli -C /tmp/4501.cluster --timeout 30 --exec "writemode on; advanceversion 1000000000000"
@@ -36,9 +45,6 @@ start_fdb() {
         fi
         sleep 1
     done
-    export URDR_TEST_FDB_CLUSTER_FILE=/tmp/4500.cluster
-    cp "$URDR_TEST_FDB_CLUSTER_FILE" /tmp/fdb.cluster
-    export ROLE=native
 }
 
 if [[ ${2:-} == --run ]]; then
@@ -48,7 +54,7 @@ if [[ ${2:-} == --run ]]; then
     if [[ $# == 0 ]]; then set -- ./tests; fi
     if [[ $URDR_TEST_CELL == foundationdb ]]; then
         scripts/install-fdb-client
-        start_fdb
+        start_fdb "$@"
     fi
     # A missing subtest can still produce a PASS line for its parent.
     # Check the package result and reject skipped cases as in the matrix.

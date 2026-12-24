@@ -55,7 +55,7 @@ trap 'exit 143' TERM
 mounts=(-v "$project:/coverage")
 if [[ -n ${URDR_CELL_CACHE:-} ]]; then
     if [[ $URDR_CELL_CACHE == /* ]]; then mkdir -p "$URDR_CELL_CACHE"; fi
-    mounts+=(-v "$URDR_CELL_CACHE:/cache" -e GOMODCACHE=/cache/mod -e GOCACHE=/cache/build)
+    mounts+=(-v "$URDR_CELL_CACHE:/cache" -e URDR_FDB_CACHE=/cache/fdb -e GOMODCACHE=/cache/mod -e GOCACHE=/cache/build)
 fi
 "${compose[@]}" run --rm -T "${mounts[@]}" cells "$@"
 if [[ $# -gt 1 ]]; then exit 0; fi

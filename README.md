@@ -220,7 +220,10 @@ matches. Memory and PostgreSQL use the host toolchain and Go cache.
 Application tests use a disposable PostgreSQL instance unless you set
 `URDR_TEST_POSTGRES_URL`. The memory contract in `.` needs no container.
 Filtered FoundationDB runs use the Linux container and share the Docker
-volume `urdr-v3-go-build-linux` across worktrees by default.
+volume `urdr-v3-go-build-linux` across worktrees by default. The volume caches the pinned client and
+server downloads alongside Go builds. Every use checks the release hash.
+A filtered run of just the application suite or the Fleet driver starts
+one fresh cluster. The full matrix still starts both.
 
 CI runs dependency checks, offline Fleet tests, lint and package tests in
 four parallel jobs. They restore the same Go and npm cache. Only the lint
