@@ -594,7 +594,7 @@ func (g *gateway) ack(ctx context.Context, r *v.AckRequest, advance bool) (*v.Pu
 			l.Checkpoint, l.Position = ticket.After, ticket.Start
 		}
 		l.Active = nil
-		if l.Failed || r.HasBlocked() || len(r.GetPark()) > 0 {
+		if l.Failed || r.HasBlocked() || len(r.GetPark()) > 0 || len(l.Effects) > 0 {
 			tx.Set(key, encodeLane(l))
 			if err := g.settle(tx, ticket, l, r); err != nil {
 				return nil, err

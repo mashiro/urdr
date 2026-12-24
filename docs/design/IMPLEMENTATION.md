@@ -79,7 +79,9 @@ The [Quint models](../../proofs/README.md) check separate assumptions.
   rollback with old writers and changes in dependencies.
 - [ ] §§6.1–6.2. [Tracked Action sends](../../effect.go) record a prepared
   command and [fence attempts](../../internal/cellstate/effect.go) with the
-  delivery grant. [Cell tests](../../celltest/effect.go) race senders and
+  delivery grant. The [pending index](../../internal/cellstate/pending.go)
+  protects the source event from Ack and deletion until resolution.
+  [Cell tests](../../celltest/effect.go) race senders and
   [application tests](../../tests/effect_test.go) lose both kinds of reply.
   Still cover the unacknowledged range for sends without a prior write,
   administrative reconciliation, destination erasure and recovery of lost

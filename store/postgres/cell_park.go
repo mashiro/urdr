@@ -104,8 +104,8 @@ func (c *cell) settleGrant(ctx context.Context, r *v.AckRequest) (*v.AckResponse
 		var j int16
 		var checkpoint, end uint64
 		var raw []byte
-		err := tx.QueryRow(ctx, `SELECT shard,checkpoint,end_seq,epoch,catch_up,clock_timestamp() FROM urdr_grants`+currentGrant+` FOR UPDATE`, name, r.GetGrantId()).
-			Scan(&j, &checkpoint, &end, &s.Generation, &raw, &s.Now)
+		err := tx.QueryRow(ctx, `SELECT shard,checkpoint,end_seq,epoch,catch_up,clock_timestamp(),pending_effects FROM urdr_grants`+currentGrant+` FOR UPDATE`, name, r.GetGrantId()).
+			Scan(&j, &checkpoint, &end, &s.Generation, &raw, &s.Now, &s.Effects)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return connect.NewError(connect.CodeAborted, "stale or expired grant")
 		}

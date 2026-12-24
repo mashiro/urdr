@@ -3,6 +3,7 @@ package celltest
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"connectrpc.com/connect/v2"
 	"google.golang.org/protobuf/proto"
@@ -68,6 +69,12 @@ func checkEffects(t *testing.T, c urdr.Cell) {
 	if wins != 1 {
 		t.Fatalf("%d initial sends", wins)
 	}
+	for _, pos := range []string{"", r.GetSend().GetPosition()} {
+		_, err := c.Ack(ctx, v.AckRequest_builder{Subscriber: name, GrantId: id, ThroughPosition: pos}.Build())
+		if connect.CodeOf(err) != connect.CodeFailedPrecondition {
+			t.Fatalf("ack through an undecided effect: %v", err)
+		}
+	}
 	wrong = proto.CloneOf(r)
 	wrong.GetSend().SetDestination("elsewhere")
 	refuse(wrong, connect.CodeFailedPrecondition)
@@ -80,6 +87,33 @@ func checkEffects(t *testing.T, c urdr.Cell) {
 		if connect.CodeOf(err) != connect.CodeFailedPrecondition {
 			t.Fatalf("overwrite (delete %v): %v", del, err)
 		}
+	}
+	// A caller may still park the event. A fresh grant to catch it up
+	// cannot clear the park or pass it without resolving the send.
+	_, err = c.Ack(ctx, v.AckRequest_builder{Subscriber: name, GrantId: id,
+		Park: []*v.ParkedEvent{p.fails(p.streams[0], 1)}, MaxBackoffMillis: 1}.Build())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = c.DeleteStream(ctx, v.DeleteStreamRequest_builder{StreamType: "cart", StreamId: p.streams[0], IgnoredSubscribers: []string{name, p.sub}}.Build())
+	if connect.CodeOf(err) != connect.CodeFailedPrecondition {
+		t.Fatalf("delete with undecided send: %v", err)
+	}
+	id = ""
+	for deadline := time.Now().Add(10 * time.Second); id == "" && time.Now().Before(deadline); {
+		retry, err := c.PullDelivery(ctx, v.PullDeliveryRequest_builder{Subscriber: name, ContractId: sub.GetContractId(), MaxParked: 16}.Build())
+		if err != nil {
+			t.Fatal(err)
+		}
+		id = retry.GetGrant().GetGrantId()
+	}
+	if id == "" {
+		t.Fatal("no catch-up grant")
+	}
+	r.SetGrantId(id)
+	_, err = c.Ack(ctx, v.AckRequest_builder{Subscriber: name, GrantId: id}.Build())
+	if connect.CodeOf(err) != connect.CodeFailedPrecondition {
+		t.Fatalf("catch-up with undecided send: %v", err)
 	}
 	r.SetAfter(1)
 	out, err := c.RecordEffect(ctx, r)

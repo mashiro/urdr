@@ -25,7 +25,8 @@ type DeliveryChange struct {
 
 // Lane is the part of a subscriber's lane that these changes keep.
 type Lane struct {
-	Failed bool `json:",omitempty"`
+	Effects PendingEffects `json:",omitempty"`
+	Failed  bool           `json:",omitempty"`
 	// BlockedUntil delays the shard, but not its parked streams.
 	BlockedUntil time.Time `json:",omitzero"`
 	// Parked is never less than the number of parked streams. The deletion of

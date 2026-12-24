@@ -25,7 +25,8 @@ func (c *cell) RecordEffect(ctx context.Context, r *v.RecordEffectRequest) (*v.R
 		var after, end uint64
 		var raw []byte
 		var id string
-		err := tx.QueryRow(ctx, `SELECT shard,checkpoint,end_seq,catch_up,contract_id FROM urdr_grants`+currentGrant+` AND NOT paused FOR SHARE`, r.GetSubscriber(), r.GetGrantId()).Scan(&j, &after, &end, &raw, &id)
+		var effects cellstate.PendingEffects
+		err := tx.QueryRow(ctx, `SELECT shard,checkpoint,end_seq,catch_up,contract_id,pending_effects FROM urdr_grants`+currentGrant+` AND NOT paused FOR UPDATE`, r.GetSubscriber(), r.GetGrantId()).Scan(&j, &after, &end, &raw, &id, &effects)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return connect.NewError(connect.CodeAborted, "stale or expired grant")
 		}
@@ -61,8 +62,14 @@ func (c *cell) RecordEffect(ctx context.Context, r *v.RecordEffectRequest) (*v.R
 		if err != nil || next == nil {
 			return err
 		}
-		_, err = tx.Exec(ctx, `INSERT INTO urdr_cell_state(shard,key,version,value) VALUES($1,$2,$3,$4)
- ON CONFLICT(shard,key) DO UPDATE SET version=excluded.version,value=excluded.value`, j, key, next.GetVersion(), next.GetValue())
+		pending, err := effects.After(event, out)
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `WITH lane AS (
+ UPDATE urdr_grants SET pending_effects=$5 WHERE name=$6 AND shard=$1)
+ INSERT INTO urdr_cell_state(shard,key,version,value) VALUES($1,$2,$3,$4)
+ ON CONFLICT(shard,key) DO UPDATE SET version=excluded.version,value=excluded.value`, j, key, next.GetVersion(), next.GetValue(), pending, r.GetSubscriber())
 		return err
 	})
 	if err != nil {

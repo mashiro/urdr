@@ -45,6 +45,11 @@ func (c *Cluster) RecordEffect(ctx context.Context, r *v.RecordEffectRequest) (*
 	key := cellstate.EffectKey(r.GetSend())
 	out, next, err := cellstate.RecordEffect(c.state[int32(k.shard)][key], r)
 	if next != nil {
+		pending, err := l.Effects.After(event, out)
+		if err != nil {
+			return nil, err
+		}
+		l.Effects = pending
 		if c.state[int32(k.shard)] == nil {
 			c.state[int32(k.shard)] = map[string]*v.StateEntry{}
 		}

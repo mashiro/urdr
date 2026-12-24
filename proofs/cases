@@ -48,7 +48,8 @@ EffectAttempts-again unique
 EffectAttempts-backup held
 EffectAttempts-late latest
 EffectAttempts-move fixed
-EffectAttempts-normal 45 unique fixed current latest sealed held
+EffectAttempts-normal 78 unique fixed current latest sealed held decided
+EffectAttempts-pass decided
 EffectAttempts-owner current
 EffectAttempts-replace sealed
 EffectAttempts-stale current

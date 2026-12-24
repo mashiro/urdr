@@ -365,7 +365,7 @@ to inspect the entire log.
 
 Upgrade every HTTP Cell server and process with direct database access
 before registering Views or Actions. Older workers may ignore contract
-checks. Use a fresh FoundationDB domain and source for layout 29. On
+checks. Use a fresh FoundationDB domain and source for layout 30. On
 PostgreSQL, start with a new database. Existing reactor names cannot be
 reused for fixed groups.
 
@@ -1320,7 +1320,18 @@ sending again. If the destination can no longer establish the outcome,
 pause the Action and reconcile against independent records. A deadline
 or missing result alone does not justify compensation. Do not skip, erase
 or change the destination while an attempt is unresolved. A handler that
-omits a previous call on redelivery cannot reconcile it.
+omits a previous call on redelivery cannot reconcile it. Its Ack cannot
+pass the affected event, even on a retry of a parked stream. Recover the
+original handler and reconcile the send. Ignoring this subscriber during
+deletion cannot override an outstanding send.
+
+The Cell keeps a count of open sends per event in the subscriber's lane.
+The first reservation and the final decision update this index in the same
+transaction as the effect. The encoded index is limited to 48 KiB per lane.
+When it fills, starting another send can return ResourceExhausted. Resolving
+an existing attempt still frees space. Large IDs reduce the number of
+positions that fit. A busy lane serializes these updates with grants and
+acknowledgements. A lane with no pending sends needs no effect lookup on Ack.
 
 After a source restore, the owner can still read a retained decision or
 confirm an existing attempt by querying the destination. A missing entry

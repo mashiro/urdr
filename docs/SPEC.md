@@ -451,7 +451,10 @@ release wait in the same way before activation.
   A second transaction records the decision under the current grant and
   attempt. A redelivery with a pending attempt queries the destination
   before retrying that exact request. A lost answer does not establish
-  rejection. A confirmed decision survives a worker restart. A source
+  rejection. A confirmed decision survives a worker restart. The Cell
+  refuses an Ack that would pass a pending send. The worker can still
+  park the stream, and other streams can advance. Even an ignored
+  subscriber's undecided send blocks deletion of its source stream. A source
   restore blocks new attempts for events from an earlier epoch. There is
   no atomic commit across the two Cells.
 

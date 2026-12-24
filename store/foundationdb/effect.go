@@ -68,6 +68,18 @@ func (g *gateway) RecordEffect(ctx context.Context, r *v.RecordEffectRequest) (*
 		if err != nil || next == nil {
 			return out, err
 		}
+		l.Effects, err = l.Effects.After(event, out)
+		if err != nil {
+			return nil, err
+		}
+		// A deletion reads a snapshot of the lanes. Only a new obligation
+		// on its particular stream can turn an allowed deletion into a refusal.
+		if out.GetStarted() && out.GetRecord().GetAttempt() == 1 {
+			if err := tx.AddWriteConflictKey(g.streamKey("pending", streamRef(event))); err != nil {
+				return nil, err
+			}
+		}
+		tx.Set(g.key(j, "lane", name), encodeLane(l))
 		return out, g.writeState(tx, j, key, entries[0], next)
 	})
 }
