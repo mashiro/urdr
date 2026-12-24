@@ -46,11 +46,12 @@ type RequestFilter struct {
 	Limit  int
 }
 
-// stamped dates a request for shard j. The low ten bits of the ID identify one
-// of up to 1024 shards.
+// stamped dates a request for shard j. The low ten bits of the ID keep apart
+// the requests of one microsecond on different shards, unless 1024 or a
+// multiple of it lies between the shards.
 func (r Request) stamped(j int) Request {
 	r.RequestedAt = time.Now().UTC()
-	r.ID = uint64(r.RequestedAt.UnixNano())&^1023 | uint64(j)
+	r.ID = uint64(r.RequestedAt.UnixNano())&^1023 | uint64(j)&1023
 	return r
 }
 
