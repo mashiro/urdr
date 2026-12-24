@@ -1022,20 +1022,7 @@ func (g *gateway) recordStart(tx fdb.Transaction, name string, s subscriber, con
 // and the epoch are the same on every lane. A lane that is damaged or missing
 // takes them from the marker, so any lane can speak for the subscriber.
 func (g *gateway) subscriber(tx fdb.ReadTransaction, name string) (subscriber, error) {
-	s, err := g.controlled(tx, name)
-	if err == nil {
-		s.start, err = g.startOwner(tx, name)
-	}
-	return s, err
-}
-
-// controlled is subscriber without the start record, which a restore can find
-// damaged when it pauses the subscriber.
-func (g *gateway) controlled(tx fdb.ReadTransaction, name string) (subscriber, error) {
-	reads := make([]fdb.FutureByteSlice, g.shards)
-	for j := range reads {
-		reads[j] = tx.Get(g.key(j, "lane", name))
-	}
+	reads := g.readLanes(tx, name)
 	control, err := g.readState(tx, 0, cellstate.SubscriberKeys(name))
 	if err != nil {
 		return subscriber{}, err
@@ -1044,7 +1031,21 @@ func (g *gateway) controlled(tx fdb.ReadTransaction, name string) (subscriber, e
 	if err != nil {
 		return subscriber{}, err
 	}
-	s := subscriber{lanes: make([]subscriberLane, g.shards), contract: control[1]}
+	s := subscriber{lanes: subscriberLanes(reads, marker), contract: control[1]}
+	s.start, err = g.startOwner(tx, name)
+	return s, err
+}
+
+func (g *gateway) readLanes(tx fdb.ReadTransaction, name string) []fdb.FutureByteSlice {
+	reads := make([]fdb.FutureByteSlice, g.shards)
+	for j := range reads {
+		reads[j] = tx.Get(g.key(j, "lane", name))
+	}
+	return reads
+}
+
+func subscriberLanes(reads []fdb.FutureByteSlice, marker *v.GetStateResponse) []subscriberLane {
+	lanes := make([]subscriberLane, len(reads))
 	for j, f := range reads {
 		raw := f.MustGet()
 		l, err := readLane(raw)
@@ -1058,9 +1059,9 @@ func (g *gateway) controlled(tx fdb.ReadTransaction, name string) (subscriber, e
 		if l.Unstarted || l.Halted {
 			l.Paused, l.HandlerVersion, l.Epoch = marker.GetPaused(), marker.GetHandlerVersion(), marker.GetGeneration()
 		}
-		s.lanes[j] = subscriberLane{lane: l, missing: raw == nil}
+		lanes[j] = subscriberLane{lane: l, missing: raw == nil}
 	}
-	return s, nil
+	return lanes
 }
 
 // startLanes starts every shard with the subscriber's first grant, so that

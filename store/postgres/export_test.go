@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"context"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -23,4 +24,10 @@ func (s *database) TestSource() string      { return s.bound.Load().source }
 // duplicate.
 func DuplicateOutcome(ctx context.Context, opened urdr.Cell, duplicate error, stream store.StreamRef, id string) (store.Outcome, error) {
 	return opened.(*cell).duplicateOutcome(ctx, duplicate, decisionKey(stream, id, false), 0)
+}
+
+// NextSweep returns when a poll of the Cell asks the database again for released
+// claims, and lets the next one do so.
+func NextSweep(opened urdr.Cell) time.Time {
+	return time.Unix(0, opened.(*cell).nextSweep.Swap(0))
 }

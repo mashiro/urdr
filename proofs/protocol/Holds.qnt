@@ -1,5 +1,5 @@
-// Subscribers register in a Cell that is restored up to two times. After a
-// restore each one must wait until an operator resumes it, whatever its name is:
+// Subscribers register in a Cell that is restored up to two times and gets new
+// epochs in place. After either each one must wait until an operator resumes it, whatever its name is:
 // it can have sent something that the restored Cell does not know. Two names are
 // enough for one of the backup and one that is new, renamed or a copy.
 //
@@ -17,7 +17,7 @@ module Holds {
     now: Storage,
     phase: str,
     // The rest lies outside the storage. The operator has said "run" or "stop"
-    // about a name since the last restore, or "none".
+    // about a name since the last Isolate, or "none".
     backup: Storage,
     restores: int,
     said: str -> str
@@ -93,12 +93,18 @@ module Holds {
       marker: if (known) s.now.marker.set(n, "paused") else s.now.marker }
   }
 
-  action isolate = all {
-    s.phase == "restored",
-    s' = { ...s, phase: "isolated", now: {
-      lane: names.mapBy(n => hold(n).lane.get(n)),
-      marker: names.mapBy(n => hold(n).marker.get(n)),
-      restored: true } }
+  // It also works in place, when an operator does not trust an open database or
+  // the answers about an isolated one. Then nothing that was said before counts.
+  // The fault takes the pauses of a Cell that was restored before for granted.
+  action isolate = {
+    val held = s.phase == "restored" or fault != "inplace" or not(s.now.restored)
+    all {
+      s.phase.in(Set("restored", "open", "isolated")),
+      s' = { ...s, phase: "isolated", said: nothing, now: {
+        lane: if (held) names.mapBy(n => hold(n).lane.get(n)) else s.now.lane,
+        marker: if (held) names.mapBy(n => hold(n).marker.get(n)) else s.now.marker,
+        restored: true } }
+    }
   }
 
   // The fault lets a slow call go on after the operator opened the Cell.

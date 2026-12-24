@@ -30,16 +30,20 @@ Parking-wait covered
 Holds-clear going
 Holds-copy held
 Holds-default held
+Holds-inplace held
 Holds-late going
-Holds-normal 7280 held going
+Holds-normal 11850 held going
 Holds-strict going
 Holds-unlisted held
+Queries-apart current
+Queries-normal 7351 current
+Queries-query current
+Queries-tail current
 Restore-check stable
 Restore-early stable
 Restore-fence covered
-Restore-normal 218175 unique stable covered truthful current
+Restore-normal 120310 unique stable covered truthful
 Restore-order stable
-Restore-query current
 Restore-reuse unique
 Restore-token truthful
 Stamps-blind atomic

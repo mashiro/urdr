@@ -19,13 +19,16 @@ import (
 // comes first in the value, as zeros when it wrote none, and a tuple of the
 // other fields follows.
 type savedOutcome struct {
-	stamp   []byte
+	stamp []byte
+	// command is empty for a pair, whose digest covers the name.
 	command string
 	digest  []byte
 	epoch   string
 	// counts is how many events the command appended to each stream, in the
 	// order of the command. Their ordinals are consecutive.
 	counts [2]uint16
+	// second is the other stream of a pair. The key has the first one.
+	second store.StreamRef
 	// response has no token.
 	response []byte
 	// expires is in Unix seconds, or zero.
@@ -34,13 +37,18 @@ type savedOutcome struct {
 	tokenExpires time.Time
 }
 
-// encodeOutcome returns the tuple to store after the stamp.
-func (g *gateway) encodeOutcome(command string, digest []byte, counts [2]uint16, response proto.Message, expires int64, tokenExpires time.Time) ([]byte, error) {
+// encodeOutcome returns the tuple to store after the stamp. A pair names its
+// second stream.
+func (g *gateway) encodeOutcome(command string, digest []byte, counts [2]uint16, response proto.Message, expires int64, tokenExpires time.Time, second ...store.StreamRef) ([]byte, error) {
 	data, err := proto.Marshal(response)
 	if err != nil {
 		return nil, err
 	}
-	raw := tuple.Tuple{command, digest, g.log.Epoch(), int64(counts[0]), int64(counts[1]), data, expires, tokenExpires.UnixMicro()}.Pack()
+	fields := tuple.Tuple{command, digest, g.log.Epoch(), int64(counts[0]), int64(counts[1]), data, expires, tokenExpires.UnixMicro()}
+	for _, ref := range second {
+		fields = append(fields, ref.Type, ref.ID)
+	}
+	raw := fields.Pack()
 	if len(raw)+12 > maxValue {
 		return nil, invalid()
 	}
@@ -52,7 +60,7 @@ func parseOutcome(raw []byte) (*savedOutcome, error) {
 		return nil, gap()
 	}
 	f, err := tuple.Unpack(raw[12:])
-	if err != nil || len(f) != 8 {
+	if err != nil || len(f) != 8 && len(f) != 10 {
 		return nil, gap()
 	}
 	o := &savedOutcome{stamp: raw[:12]}
@@ -70,6 +78,13 @@ func parseOutcome(raw []byte) (*savedOutcome, error) {
 	if ok != [8]bool{true, true, true, true, true, true, true, true} || o.epoch == "" || first < 0 || second < 0 || first+second > 256 {
 		return nil, gap()
 	}
+	if len(f) == 10 {
+		o.second.Type, _ = f[8].(string)
+		o.second.ID, _ = f[9].(string)
+	}
+	if pair := o.command == ""; pair != validStream(o.second) || pair != (len(f) == 10) || !pair && second > 0 {
+		return nil, gap()
+	}
 	o.counts = [2]uint16{uint16(first), uint16(second)}
 	if wrote := !bytes.Equal(o.stamp, make([]byte, 12)); wrote != (first+second > 0) {
 		return nil, gap()
@@ -77,21 +92,42 @@ func parseOutcome(raw []byte) (*savedOutcome, error) {
 	return o, nil
 }
 
-// version is the one of the stream that the outcome is stored with. An empty
-// command marks a pair.
-func (o *savedOutcome) version() (uint64, error) {
+// outcomePart is what an outcome says about one stream.
+type outcomePart struct {
+	ref     store.StreamRef
+	version uint64
+	// wrote tells whether the command appended events, the last one at stamp.
+	wrote bool
+	stamp tuple.Versionstamp
+}
+
+// parts returns the part of ref, which has the outcome in its key, and of the
+// second stream of a pair.
+func (o *savedOutcome) parts(ref store.StreamRef) ([]outcomePart, error) {
+	versions := make([]uint64, 1, 2)
+	refs := []store.StreamRef{ref}
 	if o.command == "" {
 		out := new(v.CommitAtomicResponse)
 		if proto.Unmarshal(o.response, out) != nil || len(out.GetVersions()) != 2 {
-			return 0, gap()
+			return nil, gap()
 		}
-		return out.GetVersions()[0], nil
+		versions, refs = out.GetVersions(), append(refs, o.second)
+	} else {
+		out := new(v.CommitDecisionResponse)
+		if proto.Unmarshal(o.response, out) != nil {
+			return nil, gap()
+		}
+		versions[0] = out.GetVersion()
 	}
-	out := new(v.CommitDecisionResponse)
-	if proto.Unmarshal(o.response, out) != nil {
-		return 0, gap()
+	parts := make([]outcomePart, len(refs))
+	after := o.counts[1] // The events of the second stream come last.
+	for i, ref := range refs {
+		parts[i] = outcomePart{ref: ref, version: versions[i], wrote: o.counts[i] > 0, stamp: decodeStamp(o.stamp)}
+		if i == 0 && parts[i].wrote {
+			parts[i].stamp.UserVersion -= after
+		}
 	}
-	return out.GetVersion(), nil
+	return parts, nil
 }
 
 func (o *savedOutcome) expired(now time.Time) bool { return o.expires > 0 && now.Unix() >= o.expires }

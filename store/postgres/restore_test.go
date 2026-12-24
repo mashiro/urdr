@@ -167,6 +167,61 @@ func TestClearedLanesAfterRestore(t *testing.T) {
 	pulls(t, c, "list", 0)
 }
 
+// Isolate pauses a subscriber whose marker nobody can read.
+func TestIsolateWithADamagedMarker(t *testing.T) {
+	ctx := t.Context()
+	s := pgStorage{t, postgrestest.Pool(t)}
+	open := func() urdr.Cell {
+		c, err := s.Open(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	pause := func(c urdr.Cell, paused bool) error {
+		_, err := c.PauseSubscriber(ctx, v.PauseSubscriberRequest_builder{Subscriber: "list", Paused: paused}.Build())
+		return err
+	}
+	c := open()
+	if _, err := c.CommitDecision(ctx, v.CommitDecisionRequest_builder{StreamType: "cart", StreamId: "a", Command: "add", CommandId: "k",
+		Events: []*v.DecidedEvent{v.DecidedEvent_builder{EventCase: "added"}.Build()}}.Build()); err != nil {
+		t.Fatal(err)
+	}
+	for _, raw := range []string{"bad", `"text"`, "\xff", ""} {
+		for _, cleared := range []bool{false, true} {
+			if err := errors.Join(pause(c, true), pause(c, false)); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.pool.Exec(ctx, `UPDATE urdr_cell_state SET value=$1 WHERE key='generation/list'`, []byte(raw)); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.pool.Exec(ctx, `DELETE FROM urdr_grants WHERE $1`, cleared); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := c.GetState(ctx, v.GetStateRequest_builder{Subscriber: "list"}.Build()); connect.CodeOf(err) != connect.CodeDataLoss {
+				t.Fatalf("the marker %q outside a restore: %v", raw, err)
+			}
+			r, report := s.isolate(t)
+			if !slices.Equal(report.Subscribers, []string{"list"}) || len(report.Problems) != 0 {
+				t.Fatalf("report %+v", report)
+			}
+			if err := r.Resume(ctx, approval(report)); err != nil {
+				t.Fatal(err)
+			}
+			c = open()
+			if d, err := c.PullDelivery(ctx, v.PullDeliveryRequest_builder{Subscriber: "list"}.Build()); err != nil || d.GetGrant().GetGrantId() != "" {
+				t.Fatal("a grant before the resume:", d, err)
+			}
+			if err := pause(c, false); err != nil {
+				t.Fatal(err)
+			}
+			if d, err := c.PullDelivery(ctx, v.PullDeliveryRequest_builder{Subscriber: "list"}.Build()); err != nil || len(d.GetGrant().GetRecords()) != 1 {
+				t.Fatal("no grant after the resume:", d, err)
+			}
+		}
+	}
+}
+
 // A process from before a restore cleans up with its own settings and its own
 // idea of what is over. It must not remove an outcome.
 func TestAStaleProcessKeepsOutcomes(t *testing.T) {
@@ -245,6 +300,39 @@ func TestDuplicateOutcomeAfterRestore(t *testing.T) {
 	}
 	if _, err := postgres.DuplicateOutcome(ctx, current, unread, stream, "missing"); connect.CodeOf(err) != connect.CodeUnavailable || cellatomic.IsRestored(err) {
 		t.Errorf("a missing outcome = %v, want Unavailable", err)
+	}
+}
+
+// TestStaleSweep polls for released claims in an old process. An empty answer
+// needs no query for 30 seconds, and the restore cannot tell the process.
+func TestStaleSweep(t *testing.T) {
+	ctx := t.Context()
+	s := pgStorage{t, postgrestest.Pool(t)}
+	stale, err := s.Open(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	poll := func() error {
+		out, err := stale.SweepUnique(ctx, v.SweepUniqueRequest_builder{Poll: true}.Build())
+		if out.GetProgress() {
+			t.Fatal("swept something")
+		}
+		return err
+	}
+	if err := poll(); err != nil {
+		t.Fatal(err)
+	}
+	s.isolate(t)
+	if err := poll(); err != nil {
+		t.Fatal("a poll that needs no query:", err)
+	}
+	if left := time.Until(postgres.NextSweep(stale)); left <= 0 || left > 30*time.Second {
+		t.Fatalf("the process asks again after %v, want at most 30s", left)
+	}
+	for range 2 { // A refused poll does not wait.
+		if err := poll(); !cellatomic.IsRestored(err) {
+			t.Fatal("a poll that queries:", err)
+		}
 	}
 }
 

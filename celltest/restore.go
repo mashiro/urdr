@@ -43,7 +43,9 @@ func RunRestore(t *testing.T, open func(*testing.T) Storage) {
 	t.Run("chain", func(t *testing.T) { checkRestoreChain(t, open(t)) })
 	t.Run("names", func(t *testing.T) { checkRestoredNames(t, open(t)) })
 	t.Run("copies", func(t *testing.T) { checkRestoredCopies(t, open(t)) })
+	t.Run("damaged marker", func(t *testing.T) { checkDamagedMarker(t, open(t)) })
 	t.Run("schedules", func(t *testing.T) { checkRestoredSchedules(t, open(t)) })
+	t.Run("polls", func(t *testing.T) { checkStalePolls(t, open(t)) })
 	t.Run("deletions", func(t *testing.T) { checkRestoredDeletions(t, open(t)) })
 	t.Run("concurrent", func(t *testing.T) { checkIsolateConcurrent(t, open(t)) })
 }
@@ -801,6 +803,42 @@ func checkRestoredNames(t *testing.T, s Storage) {
 
 // checkRestoredCopies starts subscribers from others after a restore. The
 // decision to resume one name says nothing about another.
+// checkDamagedMarker restores a storage where nobody can read whether a
+// subscriber runs. Isolate must finish, and only a resume lets it go on.
+func checkDamagedMarker(t *testing.T, s Storage) {
+	ctx := t.Context()
+	r := restored{s, t}
+	w := r.open()
+	w.commit(writes{"a", 2})
+	for _, name := range []string{"list", "mail"} {
+		w.start(name, v.StartSubscriberRequest_builder{})
+		if _, err := w.PauseSubscriber(ctx, v.PauseSubscriberRequest_builder{Subscriber: name, Paused: true}.Build()); err != nil {
+			t.Fatal(err)
+		}
+		w.resume(name)
+	}
+	if err := cellstate.Apply(ctx, w, 0, cellstate.Put(cellstate.GenerationKey("list"), "damaged", cellstate.Any)); err != nil {
+		t.Fatal(err)
+	}
+	state := func(name string) error {
+		_, err := w.GetState(ctx, v.GetStateRequest_builder{Subscriber: name}.Build())
+		return err
+	}
+	// Outside a restore nothing hides the damage.
+	wantCode(t, "a damaged marker", state("list"), connect.CodeDataLoss)
+	r.restart()
+	w = r.open()
+	w.heads, w.next = map[string]uint64{"a": 2}, 100
+	for _, name := range []string{"list", "mail"} {
+		w.start(name, v.StartSubscriberRequest_builder{})
+		w.held(name)
+		w.resume(name)
+		if got := w.drain(name); len(got) != 2 {
+			t.Fatalf("subscriber %q got %q after its resume, want 2 events", name, got)
+		}
+	}
+}
+
 func checkRestoredCopies(t *testing.T, s Storage) {
 	r := restored{s, t}
 	w := r.open()
@@ -926,6 +964,73 @@ func checkRestoredSchedules(t *testing.T, s Storage) {
 	}
 	if got := fired(); len(got) != 2 {
 		t.Fatalf("ran %q, want both schedules made after the restore", got)
+	}
+}
+
+// afterScan runs then between the scan of due timers and their claim.
+type afterScan struct {
+	urdr.Cell
+	then func()
+}
+
+func (s afterScan) ScanState(ctx context.Context, r *v.ScanStateRequest) (*v.ScanStateResponse, error) {
+	out, err := s.Cell.ScanState(ctx, r)
+	if len(out.GetEntries()) > 0 {
+		s.then()
+	}
+	return out, err
+}
+
+// checkStalePolls restores under a process that polls for work. A poll can find
+// nothing without asking the storage, so for a while it may say so instead of
+// failing. It must not do any work.
+func checkStalePolls(t *testing.T, s Storage) {
+	ctx := t.Context()
+	r := restored{s, t}
+	stale, w := r.open(), r.open()
+	poll := v.SweepUniqueRequest_builder{Poll: true}.Build()
+	if out, err := stale.SweepUnique(ctx, poll); err != nil || out.GetProgress() {
+		t.Fatal(out, err)
+	}
+	for _, op := range []*v.UniqueChange{v.UniqueChange_builder{Namespace: "name", Claim: []string{"x"}}.Build(), v.UniqueChange_builder{Namespace: "name", ReleaseAll: true}.Build()} {
+		req := w.request(writes{"a", 1})
+		req.SetUniques([]*v.UniqueChange{op})
+		if _, err := w.CommitAtomic(ctx, req); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := cellstate.Schedule(ctx, w, store.Scheduled{Key: "due", Command: "add", Due: time.Now().Add(-time.Minute)}); err != nil {
+		t.Fatal(err)
+	}
+
+	isolated, fired := false, 0
+	var refused error
+	fire := func(c cellstate.Storage, j int) error {
+		return cellstate.FireDue(ctx, c, j, "old", func(int) {}, func(store.Scheduled) bool { fired++; return true })
+	}
+	for j := range stale.Shards() {
+		refused = errors.Join(refused, fire(afterScan{stale.Cell, func() { isolated = true; r.restart() }}, j))
+	}
+	if !isolated || fired != 0 {
+		t.Fatalf("isolated %v and fired %d timers", isolated, fired)
+	}
+	wantRestored(t, "the claim of a timer found before the restore", refused)
+	for range 3 {
+		for j := range stale.Shards() {
+			if err := fire(stale, j); err != nil {
+				wantRestored(t, "a poll for timers", err)
+			}
+		}
+		out, err := stale.SweepUnique(ctx, poll)
+		if err != nil {
+			wantRestored(t, "a poll for released claims", err)
+		}
+		if out.GetProgress() || fired != 0 {
+			t.Fatalf("an old process swept (%v) or fired %d timers", out.GetProgress(), fired)
+		}
+	}
+	if out, err := r.open().SweepUnique(ctx, poll); err != nil || !out.GetProgress() {
+		t.Fatal("the released claim is gone before the new process swept it:", out, err)
 	}
 }
 

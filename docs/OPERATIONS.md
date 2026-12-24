@@ -231,7 +231,7 @@ to inspect the entire log.
 
 Upgrade every HTTP Cell server and process with direct database access
 before registering Views or Actions. Older workers may ignore contract
-checks. Use a fresh FoundationDB domain and source for layout 24. On
+checks. Use a fresh FoundationDB domain and source for layout 25. On
 PostgreSQL, start with a new database. Existing reactor names cannot be
 reused for fixed groups.
 
@@ -412,7 +412,10 @@ can cause deletion retries as workers advance. Normal appends and
 deliveries do no extra work for this check.
 
 The entries of skipped events stay in `urdr requests`. Command outcomes
-retain their normal expiration policy.
+retain their normal expiration policy. The deletion mark keeps the type and ID
+of the stream for good, so that nobody can use the ID again. An outcome names its
+stream too, and one of a command on two streams names both, even when only one of
+them was deleted.
 
 FoundationDB hides the stream and releases claims before cleaning up
 the log. If a timeout interrupts a deletion, repeat it with the same
@@ -631,25 +634,51 @@ restore did not change.
 A process with an old connection or remote client can neither write nor read
 after `Isolate`, even if step 1 missed it. Each call checks the epoch in the
 transaction or statement that does the work, so a query fails also when it finds
-no new event for a state in memory. The one exception is a poll for due timers on
-FoundationDB, which can answer "none" from memory for a few seconds. `Check` and
-`/readyz` fail. Restart the process.
+no new event for a state in memory. `Check` and `/readyz` fail. Restart the
+process.
+
+The exception is a background poll that finds nothing to do without asking the
+database. In an old process it can go on to answer "none" for a while:
+
+| Poll | How long |
+| --- | --- |
+| Due timers and released claims on FoundationDB, while the process waits for a watch | Until FoundationDB reports the change that `Isolate` makes. That normally takes milliseconds, but nothing limits it, for example while the process has no connection. |
+| Due timers on FoundationDB, while another worker has the lease of the shard | Until the lease that the process knows of ends, at most 3 seconds. |
+| Released claims on PostgreSQL | At most 30 seconds after the last poll that asked the database. |
+
+Such an answer does no work. The process must claim a timer or sweep a claim in a
+transaction, and that is refused.
 
 A client of `cluster.Handler` names its epoch in the header `Urdr-Cell-Epoch`.
 The server refuses a request without it with `FailedPrecondition`, because it
 cannot tell when that client connected. Only `DescribeCell`, which tells the
-epoch, and probes of `/readyz` work without it. A proxy must pass it on.
+epoch, and probes of `/readyz` work without it or with an empty one. A proxy must
+pass it on unchanged. The server refuses every request with several values, in
+one line or more and also when they are equal, because it cannot tell which one
+is from the client. `/readyz` answers those with status 400.
 
 ### Checking a restored database
 
 `Inspect` compares the events, shard counters, stream heads, outcomes, deletion
 marks and checkpoints with each other. An outcome whose events are gone is damage
-unless the stream has a deletion mark. It also reports data on shards that the
-database does not have and, on FoundationDB, a start record or contract that does
-not fit the lanes of its subscriber. On FoundationDB an outcome of two streams
-names the second one only by a digest, so only the first is checked. `Inspect`
-cannot find what the backup itself
-does not have. After `Resume`, check reactor lag in the console or with
+unless the stream has a deletion mark. An outcome of two streams is checked
+against both. It also reports data on shards that the database does not have and,
+on FoundationDB, a start record or contract that does not fit the lanes of its
+subscriber and a key that names no subscriber. `Inspect` cannot find what the
+backup itself does not have.
+
+`Isolate` also finishes when it cannot read what a subscriber was told last. It
+replaces a damaged marker with one that says paused, so nothing runs because of
+the damage, and `Inspect` does not report it. On FoundationDB it does the same
+for a lost marker when the lanes of the subscriber show that there was one. The
+handler version comes from the lanes. If those were cleared as well, the next
+process that registers the subscriber sets its own version, so start the right
+release first. Outside a restore, a damaged marker still fails the calls that
+read it. `Isolate` does not repair a damaged contract. On FoundationDB `Inspect`
+reports it and `Resume` refuses the database. On PostgreSQL the subscriber
+refuses to start.
+
+After `Resume`, check reactor lag in the console or with
 `urdr status`, and resend a command ID known to be in the backup. It must return
 its recorded result without a new event.
 

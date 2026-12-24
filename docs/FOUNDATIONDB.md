@@ -106,7 +106,8 @@ Two-stream decisions use one transaction outside the packet of independent
 commands. The gateway reads both heads, checks both versions and assigns
 one sequence of ordinals to the two event blocks. It stores both resulting
 versions, both block lengths, the domain's epoch and the end of the token's
-query period under the first stream.
+query period under the first stream, with the type and ID of the second one. A
+[restore](OPERATIONS.md#checking-a-restored-database) checks both streams by them.
 After an ambiguous commit, `LookupAtomic` reconstructs the same token from
 those and the committed versionstamp. Every other outcome has the same fields,
 so a command recovered from a packet names only its own events. A wait reads
@@ -137,7 +138,7 @@ reverse entry in the same transaction. Conflicting claims force a retry.
 A committed page leaves the next page at the front of the range. A watch
 on the wake counter suppresses idle database transactions.
 
-Cell state uses the shard prefix of layout 24. Timer entries and their
+Cell state uses the shard prefix of layout 25. Timer entries and their
 due indexes share the shard selected by the timer name. Steps and
 failures live on the event shard. A pause or resume updates the subscriber
 lanes and writes one generation marker and one audit entry on shard zero.
@@ -226,7 +227,7 @@ passing them to handlers. Repeat an interrupted deletion to finish it.
 
 ## Write and delivery limits
 
-Open atomically binds layout 24, a durable source ID and 1–256 shards to the
+Open atomically binds layout 25, a durable source ID and 1–256 shards to the
 domain. It also stores the domain's epochs and the key that signs [command
 tokens](API.md#command-tokens). Every query and every write reads the current
 epoch, beside its other reads and at the same read version. That is one key of the
@@ -236,7 +237,7 @@ conflicts with a [restore](OPERATIONS.md#restoring-a-foundationdb-domain) that
 starts another one, also when it reuses an earlier read version. Changing the source or shard count fails on
 reopen. Adding a stream type with `urdr.NewStream` leaves the binding
 unchanged. Use a fresh domain and source for a new layout. There is no
-migration from layout 23 or earlier and no live resharding. Names and IDs must
+migration from layout 24 or earlier and no live resharding. Names and IDs must
 be nonempty UTF-8 of at most 512 bytes without NUL. If a previous build stored
 stream IDs containing NUL, rebuild the data in a fresh domain with valid IDs
 before upgrading. Such records fail delivery validation and can halt the domain
@@ -261,7 +262,8 @@ the same handlers on all workers sharing a reactor name.
 
 A decision can contain up to 256 events and fit in a 1 MiB request
 (excluding snapshots larger than 64 KiB, which are skipped on FoundationDB).
-Each encoded record and outcome including stamp must fit in 64 KiB. The
+Each encoded record and outcome including stamp must fit in 64 KiB. An outcome
+of two streams includes the name of the second one, up to 1 KiB. The
 client can group up to eight different streams in one transaction. An
 admitted write may complete after cancellation. Retry the same command ID
 with the same payload to resolve uncertain results.

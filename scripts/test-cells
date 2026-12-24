@@ -52,7 +52,9 @@ run_suite() {
             TestRestore TestRestoreToAnOlderCluster TestInterruptedIsolate TestOldHintAfterRestore
             TestAuditAfterRestore TestEpochsOfAPacket TestInspectFindsDamage TestOpenRefusesAMixedRestore
             TestTokenExpiry TestClearedLanesAfterRestore TestIsolateWithADamagedStartRecord
-            TestSlowIsolate TestRestoreWakesTimerPolls TestAStaleProcessKeepsOutcomes
+            TestSlowIsolate TestRestoreWakesPolls TestStalePollOfALeasedShard TestAStaleProcessKeepsOutcomes
+            TestInspectChecksBothStreams TestOutcomeLimitOfAPair TestIsolateWithDamagedControl
+            TestIsolateWithADamagedName TestIsolateWithALostMarker
             FuzzFoundationDBCell)
     fi
     echo "Testing $1"

@@ -1,9 +1,11 @@
 package foundationdb
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/binary"
 	"fmt"
 	"slices"
 	"strings"
@@ -23,6 +25,7 @@ import (
 	"github.com/mashiro/urdr/internal/testutil/fdbtest"
 	"github.com/mashiro/urdr/internal/testutil/remotetest"
 	"github.com/mashiro/urdr/recovery"
+	"github.com/mashiro/urdr/store"
 )
 
 // The version of the ahead cluster is far beyond the other one, so that a
@@ -66,6 +69,15 @@ func (s fdbStorage) gateway(t *testing.T) *gateway {
 		t.Fatal(err)
 	}
 	return g
+}
+
+func (s fdbStorage) cell(t *testing.T) urdr.Cell {
+	t.Helper()
+	c, err := s.Open(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c
 }
 
 func (s fdbStorage) edit(t *testing.T, fn func(fdb.Transaction)) {
@@ -339,6 +351,160 @@ func TestIsolateWithADamagedStartRecord(t *testing.T) {
 	s.pulls(t, "list", 0)
 }
 
+// Isolate must not stay between two states when it cannot read what a subscriber
+// was told. It pauses the subscriber, and outside a restore the damage counts.
+func TestIsolateWithDamagedControl(t *testing.T) {
+	marker, contract := cellstate.GenerationKey("list"), cellstate.ContractKey("list")
+	header := func(n uint32, value string) []byte {
+		return append(binary.BigEndian.AppendUint32(binary.BigEndian.AppendUint64(nil, 7), n), value...)
+	}
+	for name, c := range map[string]struct {
+		key string
+		raw []byte
+		// problem is what Inspect still reports.
+		problem string
+	}{
+		"a marker":                 {key: marker, raw: []byte("bad")},
+		"the value of a marker":    {key: marker, raw: header(3, "bad")},
+		"a marker without its end": {key: marker, raw: header(maxValue, strings.Repeat("x", stateInline))},
+		"a contract":               {key: contract, raw: []byte("bad"), problem: `subscriber "list"`},
+	} {
+		for _, cleared := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/cleared lanes %v", name, cleared), func(t *testing.T) {
+				t.Parallel()
+				s := newFDBStorage(t, 2)
+				ctx := t.Context()
+				g := s.gateway(t)
+				if _, err := g.CommitDecision(ctx, decision("a", "one", 0, 1)); err != nil {
+					t.Fatal(err)
+				}
+				startList(t, g)
+				if _, err := g.PauseSubscriber(ctx, v.PauseSubscriberRequest_builder{Subscriber: "list", Paused: true}.Build()); err != nil {
+					t.Fatal(err)
+				}
+				resumeList(t, g)
+				version := func(n uint64) {
+					t.Helper()
+					if _, err := g.SetHandlerVersion(ctx, v.SetHandlerVersionRequest_builder{Subscriber: "list", HandlerVersion: n}.Build()); err != nil {
+						t.Fatal(err)
+					}
+				}
+				version(3)
+				key, rest := g.key(0, "state", c.key), g.key(0, "state", []byte(c.key), 0)
+				s.edit(t, func(tx fdb.Transaction) {
+					tx.Set(key, c.raw)
+					if len(c.raw) > stateInline {
+						tx.Set(rest, []byte("too short"))
+					}
+					for j := range g.shards {
+						if cleared {
+							tx.Clear(g.key(j, "lane", "list"))
+						}
+					}
+				})
+				if _, err := g.PauseSubscriber(ctx, v.PauseSubscriberRequest_builder{Subscriber: "list", Paused: true}.Build()); connect.CodeOf(err) != connect.CodeDataLoss {
+					t.Fatal("a pause outside a restore:", err)
+				}
+				r, report := s.isolate(t)
+				if !slices.Equal(report.Subscribers, []string{"list"}) {
+					t.Fatalf("subscribers %q", report.Subscribers)
+				}
+				if c.problem != "" {
+					if len(report.Problems) != 1 || !strings.Contains(report.Problems[0].Detail, c.problem) {
+						t.Fatalf("problems %+v", report.Problems)
+					}
+					if err := r.Resume(ctx, approval(report)); connect.CodeOf(err) != connect.CodeFailedPrecondition {
+						t.Fatal("resumed:", err)
+					}
+					return
+				}
+				if len(report.Problems) != 0 {
+					t.Fatalf("problems %+v", report.Problems)
+				}
+				if err := r.Resume(ctx, approval(report)); err != nil {
+					t.Fatal(err)
+				}
+				g = s.gateway(t)
+				startList(t, g)
+				s.pulls(t, "list", 0)
+				state, err := g.GetState(ctx, v.GetStateRequest_builder{Subscriber: "list"}.Build())
+				if err != nil || !state.GetPaused() || !cleared && state.GetHandlerVersion() != 3 {
+					t.Fatal(state, err)
+				}
+				if valueOf(t, s, rest) != nil {
+					t.Fatal("a part of the damaged marker is left")
+				}
+				for j := range g.shards {
+					l, err := readLane(valueOf(t, s, g.key(j, "lane", "list")))
+					// A failure from before the damage must not look current.
+					if err != nil || l.Epoch != state.GetGeneration() || l.Epoch <= 7 {
+						t.Fatalf("generation %d on shard %d, %d in the marker, %v", l.Epoch, j, state.GetGeneration(), err)
+					}
+				}
+				if !cleared {
+					version(0)
+				}
+				resumeList(t, g)
+				s.pulls(t, "list", 1)
+			})
+		}
+	}
+}
+
+// A lost marker counts from one again, but the lanes still know how far it was.
+func TestIsolateWithALostMarker(t *testing.T) {
+	s := newFDBStorage(t, 2)
+	ctx := t.Context()
+	g := s.gateway(t)
+	startList(t, g)
+	if _, err := g.PauseSubscriber(ctx, v.PauseSubscriberRequest_builder{Subscriber: "list", Paused: true}.Build()); err != nil {
+		t.Fatal(err)
+	}
+	resumeList(t, g)
+	before, err := readLane(valueOf(t, s, g.key(0, "lane", "list")))
+	if err != nil || before.Epoch < 2 {
+		t.Fatal(before.Epoch, err)
+	}
+	s.edit(t, func(tx fdb.Transaction) { tx.Clear(g.key(0, "state", cellstate.GenerationKey("list"))) })
+	r, report := s.isolate(t)
+	if err := r.Resume(ctx, approval(report)); err != nil {
+		t.Fatal(err)
+	}
+	g = s.gateway(t)
+	state, err := g.GetState(ctx, v.GetStateRequest_builder{Subscriber: "list"}.Build())
+	if err != nil || !state.GetPaused() {
+		t.Fatal(state, err)
+	}
+	for j := range g.shards {
+		l, err := readLane(valueOf(t, s, g.key(j, "lane", "list")))
+		if err != nil || l.Epoch != state.GetGeneration() || l.Epoch <= before.Epoch {
+			t.Fatalf("generation %d on shard %d, %d in the marker, %d before, %v", l.Epoch, j, state.GetGeneration(), before.Epoch, err)
+		}
+	}
+}
+
+// A key that names no subscriber cannot run, but Inspect must report it.
+func TestIsolateWithADamagedName(t *testing.T) {
+	s := newFDBStorage(t, 1)
+	ctx := t.Context()
+	g := s.gateway(t)
+	startList(t, g)
+	bad := []fdb.Key{g.key(0, "lane", int64(1)), g.key(0, "lane", ""), g.key(0, "started", ""), g.key(0, "state", cellstate.GenerationPrefix)}
+	for _, key := range bad {
+		s.edit(t, func(tx fdb.Transaction) { tx.Set(key, []byte("bad")) })
+		r, report := s.isolate(t)
+		if !slices.Equal(report.Subscribers, []string{"list"}) || !slices.ContainsFunc(report.Problems, func(p recovery.Problem) bool {
+			return p.Check == "progress" && strings.Contains(p.Detail, fmt.Sprintf("%x", []byte(key)))
+		}) {
+			t.Fatalf("report with the key %x: %+v", []byte(key), report)
+		}
+		if err := r.Resume(ctx, approval(report)); connect.CodeOf(err) != connect.CodeFailedPrecondition {
+			t.Fatal("resumed:", err)
+		}
+		s.edit(t, func(tx fdb.Transaction) { tx.Clear(key) })
+	}
+}
+
 // A slow Isolate goes on after another call finished, and after an operator
 // opened the domain and resumed a subscriber.
 func TestSlowIsolate(t *testing.T) {
@@ -426,30 +592,73 @@ func TestAStaleProcessKeepsOutcomes(t *testing.T) {
 	}
 }
 
-// A poll for timers sleeps on a watch and then answers without a read. A
-// restore wakes it.
-func TestRestoreWakesTimerPolls(t *testing.T) {
-	s := newFDBStorage(t, 1)
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
-	defer cancel()
-	g := s.gateway(t)
-	poll := func() error {
-		_, err := g.ScanState(ctx, v.ScanStateRequest_builder{Prefix: g.dueQueue(), Poller: "worker", Limit: 1}.Build())
-		return err
+// An idle process answers its polls from memory until a watch fires. A restore
+// has to change what each of them watches.
+func TestRestoreWakesPolls(t *testing.T) {
+	for queue, poll := range map[string]func(context.Context, *gateway) error{
+		dueWake: func(ctx context.Context, g *gateway) error {
+			_, err := g.ScanState(ctx, v.ScanStateRequest_builder{Prefix: g.dueQueue(), Poller: "worker", Limit: 1}.Build())
+			return err
+		},
+		sweepQueue: func(ctx context.Context, g *gateway) error {
+			_, err := g.SweepUnique(ctx, v.SweepUniqueRequest_builder{Poll: true}.Build())
+			return err
+		},
+	} {
+		t.Run(queue, func(t *testing.T) {
+			s := newFDBStorage(t, 1)
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			g := s.gateway(t)
+			if err := poll(ctx, g); err != nil {
+				t.Fatal(err)
+			}
+			slot, ok := g.polls.Load(queueKey{0, queue})
+			if !ok || slot.(*queuePoll).watch == nil {
+				t.Fatal("the poll does not sleep")
+			}
+			s.isolate(t)
+			for watch := slot.(*queuePoll).watch; !watch.IsReady(); time.Sleep(time.Millisecond) {
+				if ctx.Err() != nil {
+					t.Fatal("the restore did not wake the poll")
+				}
+			}
+			if err := poll(ctx, g); !cellatomic.IsRestored(err) {
+				t.Fatal("a poll of the old process:", err)
+			}
+		})
 	}
-	if err := poll(); err != nil {
+}
+
+// A process that knows of the lease of another one has no watch. It asks again
+// when the lease ends.
+func TestStalePollOfALeasedShard(t *testing.T) {
+	s := newFDBStorage(t, 1)
+	ctx := t.Context()
+	g, other := s.gateway(t), s.gateway(t)
+	start := time.Now()
+	now := start
+	g.setClock(func() time.Time { return now })
+	if err := cellstate.Schedule(ctx, s.cell(t), store.Scheduled{Key: "k", Command: "add", Due: start.Add(-time.Minute)}); err != nil {
 		t.Fatal(err)
 	}
-	slot, ok := g.polls.Load(queueKey{0, dueWake})
-	if !ok || slot.(*queuePoll).watch == nil {
-		t.Fatal("the poll does not sleep")
+	poll := func(g *gateway, id string) (int, error) {
+		out, err := g.ScanState(ctx, v.ScanStateRequest_builder{Prefix: g.dueQueue(), Poller: id, Limit: 1}.Build())
+		return len(out.GetEntries()), err
+	}
+	if n, err := poll(other, "owner"); n != 1 || err != nil {
+		t.Fatal(n, err)
+	}
+	if n, err := poll(g, "standby"); n != 0 || err != nil {
+		t.Fatal(n, err)
 	}
 	s.isolate(t)
-	if err := slot.(*queuePoll).watch.Get(); err != nil {
-		t.Fatal(err)
+	if n, err := poll(g, "standby"); n != 0 || err != nil {
+		t.Fatal("a poll during the lease:", n, err)
 	}
-	if err := poll(); !cellatomic.IsRestored(err) {
-		t.Fatal("a poll of the old process:", err)
+	now = time.Now().Add(pollLease)
+	if _, err := poll(g, "standby"); !cellatomic.IsRestored(err) {
+		t.Fatal("a poll after the lease:", err)
 	}
 }
 
@@ -703,6 +912,199 @@ func TestInspectFindsDamage(t *testing.T) {
 			}
 		})
 	}
+}
+
+// onShard returns the ID of a cart that is on the shard of cart a, or not.
+func onShard(g *gateway, prefix string, same bool) string {
+	for i := 0; ; i++ {
+		id := fmt.Sprint(prefix, i)
+		if (g.shard(store.StreamRef{Type: "cart", ID: id}) == g.shard(store.StreamRef{Type: "cart", ID: "a"})) == same {
+			return id
+		}
+	}
+}
+
+// TestInspectChecksBothStreams loses the second stream of a command or damages
+// what its outcome says about that stream.
+func TestInspectChecksBothStreams(t *testing.T) {
+	type pair struct {
+		g   *gateway
+		ref store.StreamRef // The second stream.
+		out fdb.Key
+		// epoch is the one after the restore.
+		epoch string
+		// bystander is a cart on the shard of the second stream.
+		bystander string
+	}
+	lose := func(p pair, tx fdb.Transaction) {
+		j := p.g.shard(p.ref)
+		for _, row := range tx.GetRange(tupleRange(p.g.key(j, "log")), fdb.RangeOptions{}).GetSliceOrPanic() {
+			rec := new(v.ClusterRecord)
+			if _, err := p.g.decodeLogRow(j, p.g.key(j, "log"), row, rec); err != nil {
+				panic(err)
+			}
+			if streamRef(rec) == p.ref {
+				tx.Clear(row.Key)
+				tx.Add(p.g.key(j, "counter"), bytes.Repeat([]byte{255}, 8))
+			}
+		}
+		tx.Clear(p.g.streamKey("head", p.ref))
+		// An outcome of the stream itself would show the loss too.
+		for _, kind := range []string{"directory", "outcome"} {
+			tx.ClearRange(tupleChildren(p.g.streamKey(kind, p.ref)))
+		}
+	}
+	rewrite := func(change func(tuple.Tuple) tuple.Tuple) func(pair, fdb.Transaction) {
+		return func(p pair, tx fdb.Transaction) {
+			raw := tx.Get(p.out).MustGet()
+			fields, err := tuple.Unpack(raw[12:])
+			if err != nil {
+				panic(err)
+			}
+			tx.Set(p.out, append(raw[:12:12], change(fields).Pack()...))
+		}
+	}
+	second := func(typ, id string) func(pair, fdb.Transaction) {
+		return rewrite(func(f tuple.Tuple) tuple.Tuple { f[8], f[9] = typ, id; return f })
+	}
+	remove := func(finish bool) func(pair, fdb.Transaction) {
+		return func(p pair, _ fdb.Transaction) {
+			r := v.DeleteStreamRequest_builder{StreamType: p.ref.Type, StreamId: p.ref.ID}.Build()
+			var err error
+			if finish {
+				_, err = p.g.DeleteStream(t.Context(), r)
+			} else {
+				_, err = p.g.beginDelete(t.Context(), r)
+			}
+			if err != nil {
+				panic(err)
+			}
+		}
+	}
+	type events [2]int
+	both, one, other, none := events{2, 2}, events{2, 0}, events{0, 2}, events{0, 0}
+	for _, c := range []struct {
+		name string
+		// before runs while the domain is open, damage after it was isolated.
+		before, damage func(pair, fdb.Transaction)
+		events         []events
+		want           string
+	}{
+		{name: "intact", events: []events{both, one, other, none}},
+		{name: "deleted", before: remove(true), events: []events{both, one, other, none}},
+		{name: "being deleted", before: remove(false), events: []events{both, one, other, none}},
+		{name: "lost", damage: lose, events: []events{both, other}, want: "not in the log"},
+		{name: "lost without an event of the command", damage: lose, events: []events{one, none}, want: "at version 0"},
+		{name: "another stream", damage: func(p pair, tx fdb.Transaction) {
+			second("cart", p.bystander)(p, tx)
+		}, events: []events{both, other}, want: "another event"},
+		{name: "a stream that never was", damage: second("cart", "nobody"), events: []events{one, none}, want: "at version 0"},
+		{name: "no stream", damage: second("cart", ""), events: []events{both, none}, want: "inconsistent"},
+		{name: "no reference", damage: rewrite(func(f tuple.Tuple) tuple.Tuple { return f[:8] }), events: []events{both, none}, want: "inconsistent"},
+		{name: "another epoch", damage: func(p pair, tx fdb.Transaction) {
+			rewrite(func(f tuple.Tuple) tuple.Tuple { f[2] = p.epoch; return f })(p, tx)
+		}, events: []events{both, one, other}, want: "an event of another"},
+		{name: "another version", damage: rewrite(func(f tuple.Tuple) tuple.Tuple {
+			out := new(v.CommitAtomicResponse)
+			if err := proto.Unmarshal(f[5].([]byte), out); err != nil {
+				panic(err)
+			}
+			out.SetVersions([]uint64{out.GetVersions()[0], out.GetVersions()[1] - 1})
+			f[5], _ = proto.Marshal(out)
+			return f
+		}), events: []events{both, other}, want: "another event"},
+	} {
+		for _, n := range c.events {
+			for _, same := range []bool{true, false} {
+				t.Run(fmt.Sprintf("%s/%d and %d events/same shard %v", c.name, n[0], n[1], same), func(t *testing.T) {
+					t.Parallel()
+					s := newFDBStorage(t, 2)
+					ctx := t.Context()
+					p := pair{g: s.gateway(t)}
+					p.bystander = onShard(p.g, "c", same)
+					first, other := decision("a", "one", 1, n[0]), decision(onShard(p.g, "b", same), "one", 1, n[1])
+					p.ref, p.out = streamRef(other), p.g.streamKey("outcome", streamRef(first), "one")
+					for _, id := range []string{"a", p.ref.ID, p.bystander} {
+						if _, err := p.g.CommitDecision(ctx, decision(id, "before", 0, 1)); err != nil {
+							t.Fatal(err)
+						}
+					}
+					if _, err := p.g.CommitAtomic(ctx, v.CommitAtomicRequest_builder{Decisions: []*v.CommitDecisionRequest{first, other}}.Build()); err != nil {
+						t.Fatal(err)
+					}
+					if c.before != nil {
+						c.before(p, fdb.Transaction{})
+					}
+					r, report := s.isolate(t)
+					p.epoch = report.Epoch
+					if c.damage != nil {
+						s.edit(t, func(tx fdb.Transaction) { c.damage(p, tx) })
+					}
+					report, err := r.Inspect(ctx)
+					if err != nil {
+						t.Fatal(err)
+					}
+					var details []string
+					for _, problem := range report.Problems {
+						if problem.Check == "outcomes" {
+							details = append(details, problem.Detail)
+						}
+					}
+					if c.want == "" && len(report.Problems) != 0 || c.want != "" && (len(details) != 1 || !strings.Contains(details[0], c.want)) {
+						t.Fatalf("problems %+v, want an outcome with %q", report.Problems, c.want)
+					}
+				})
+			}
+		}
+	}
+}
+
+// TestOutcomeLimitOfAPair fills an outcome of two streams with the longest names
+// up to its limit.
+func TestOutcomeLimitOfAPair(t *testing.T) {
+	s := newFDBStorage(t, 2)
+	ctx := t.Context()
+	g := s.gateway(t)
+	commit := func(id string, size int) (*v.CommitAtomicRequest, *v.CommitAtomicResponse, error) {
+		ds := []*v.CommitDecisionRequest{decision("a", id, 0, 0), decision(strings.Repeat("b", 512), id, 0, 0)}
+		for _, d := range ds {
+			d.SetRejection(make([]byte, size))
+		}
+		ds[1].SetStreamType(strings.Repeat("t", 512))
+		r := v.CommitAtomicRequest_builder{Decisions: ds}.Build()
+		out, err := g.CommitAtomic(ctx, r)
+		return r, out, err
+	}
+	low, high := 0, maxValue
+	for high-low > 1 {
+		size := (low + high) / 2
+		r, out, err := commit(fmt.Sprint(size), size)
+		if err != nil {
+			if connect.CodeOf(err) != connect.CodeInvalidArgument {
+				t.Fatal(err)
+			}
+			if raw := valueOf(t, s, g.streamKey("outcome", streamRef(r.GetDecisions()[0]), fmt.Sprint(size))); raw != nil {
+				t.Fatalf("a refused command has an outcome of %d bytes", len(raw))
+			}
+			high = size
+			continue
+		}
+		again, err := g.CommitAtomic(ctx, r)
+		if err != nil || !again.GetReplayed() || again.GetToken() != out.GetToken() || len(again.GetRejection()) != size {
+			t.Fatal("sent again:", err)
+		}
+		low = size
+	}
+	if n := len(valueOf(t, s, g.streamKey("outcome", store.StreamRef{Type: "cart", ID: "a"}, fmt.Sprint(low)))); n > maxValue || n < maxValue-8 {
+		t.Fatalf("the largest outcome has %d bytes", n)
+	}
+}
+
+// valueOf reads one key.
+func valueOf(t *testing.T, s fdbStorage, key fdb.Key) (raw []byte) {
+	t.Helper()
+	s.edit(t, func(tx fdb.Transaction) { raw = tx.Get(key).MustGet() })
+	return raw
 }
 
 // TestOpenRefusesAMixedRestore opens a domain that has the end of an earlier

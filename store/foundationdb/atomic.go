@@ -39,7 +39,7 @@ func (g *gateway) atomicOutcome(refs []store.StreamRef, raw []byte, name string,
 		return nil, cellatomic.ReusedID()
 	}
 	out := new(v.CommitAtomicResponse)
-	if proto.Unmarshal(o.response, out) != nil || len(out.GetVersions()) != 2 || out.GetToken() != "" {
+	if proto.Unmarshal(o.response, out) != nil || len(out.GetVersions()) != 2 || out.GetToken() != "" || o.second != refs[1] {
 		return nil, gap()
 	}
 	token, err := o.token(g, refs, out.GetVersions())
@@ -152,7 +152,7 @@ func (g *gateway) CommitAtomic(ctx context.Context, r *v.CommitAtomicRequest) (*
 		}
 		result := v.CommitAtomicResponse_builder{Versions: versions, Rejection: f.GetRejection()}.Build()
 		expiry := g.outcomeExpiry(f.GetEphemeralOutcome())
-		raw, err := g.encodeOutcome("", pairDigest(refs[1], f.GetCommand(), f.GetPayload()), counts, result, expiry, expires)
+		raw, err := g.encodeOutcome("", pairDigest(refs[1], f.GetCommand(), f.GetPayload()), counts, result, expiry, expires, refs[1])
 		if err != nil {
 			return nil, err
 		}
