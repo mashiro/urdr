@@ -101,6 +101,10 @@ func TestVerifyRefusesWhatItDidNotIssue(t *testing.T) {
 			t.Errorf("%s: %v, %v", name, got, err)
 		}
 	}
+	// Parse must reject a partial final key even without checking the signature.
+	if _, err := commandtoken.Parse(encode(raw[:len(raw)-1])); connect.CodeOf(err) != connect.CodeInvalidArgument {
+		t.Fatalf("Parse with a truncated final key returned %v", err)
+	}
 	// The part without the second stream is well formed. Only the signature
 	// shows that something is missing.
 	if got, err := commandtoken.Parse(bad["one side missing"]); err != nil || len(got.Ranges) != 1 {
