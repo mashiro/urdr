@@ -66,11 +66,13 @@ Keep the code and these documents in agreement.
 
 ## Checking a change
 
-- `mise run check` runs the linters, the generated-code and console checks,
-  `mise run test` and `mise run test:proofs`. Run it before calling a
-  change done. CI runs
-  `mise run lint` and `mise run test --packages-only` so that only the
-  Cell matrix runs the shared suite.
+- During implementation, review and intermediate merges, run only the
+  tests and model cases relevant to the change. Give each worker the
+  same scope. Reproduce failures with the smallest relevant test.
+- Reserve full checks for the final integrated revision. The integrator
+  runs `mise run check` once there. It includes lint, generated-code and
+  console checks, the default Go tests and the Quint models. If a check
+  fails, focus on that failure and rerun the affected check after the fix.
 - When changing GitHub Actions workflows, run `arbitre` from the repository
   root to lint the workflows and their lockfile.
 - `mise run test [packages]` starts disposable PostgreSQL and Redis
@@ -78,8 +80,8 @@ Keep the code and these documents in agreement.
   `scripts/with-test-db postgres redis -- go test <flags> <packages>`.
 - `mise run test:cells [postgres|memory|foundationdb]` runs `tests/` in containers
   on one Cell or all three, including native tests for FoundationDB.
-  Run it after changing a Cell, delivery or anything under
-  `store/foundationdb`. `check` does not include it. CI also runs
+  For changes to a Cell, delivery or `store/foundationdb`, the integrator
+  runs the matrix on the final revision. `check` does not include it. CI also runs
   `mise run test:fleet` and `scripts/check-database-deps`.
 - To run FoundationDB tests without that container, see
   [Run tests against a local cluster](docs/FOUNDATIONDB.md#run-tests-against-a-local-cluster).
