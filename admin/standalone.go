@@ -132,8 +132,9 @@ func Standalone(s urdr.Cell, opts ...Option) http.Handler {
 
 // standalone is the application an AdminService reads from its database.
 type standalone struct {
-	cell  urdr.Cell
-	actor string
+	cell    urdr.Cell
+	actor   string
+	ledgers adminsvc.LedgerProbe
 }
 
 var _ adminsvc.CellApp = (*standalone)(nil)
@@ -162,7 +163,7 @@ func (a *standalone) CellStatus(ctx context.Context) (*urdrv1.GetStatusResponse,
 	for _, r := range app.GetReactors() {
 		names = append(names, r.GetName())
 	}
-	st, err := adminsvc.ReadCellStatus(ctx, a.cell, func() ([]adminsvc.Progress, error) {
+	st, err := adminsvc.ReadCellStatus(ctx, a.cell, &a.ledgers, func() ([]adminsvc.Progress, error) {
 		ps, err := a.cell.SubscriberProgress(ctx, names)
 		if err != nil {
 			return nil, err

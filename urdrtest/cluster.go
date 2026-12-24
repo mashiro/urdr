@@ -874,6 +874,7 @@ func (c *Cluster) SubscriberProgress(ctx context.Context, subscribers []string) 
 				parked += l.Parked
 				acked -= c.held(sub, j, parks, standing.Event)
 				standing.Lane(l.Lane, l.Parked)
+				standing.Frozen = standing.Frozen || l.frozen
 				standing.Parks(parks)
 				if err := standing.Failure(c.state[int32(j)][cellstate.Failing(sub)]); err != nil {
 					return nil, err

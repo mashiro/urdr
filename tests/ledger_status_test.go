@@ -1,0 +1,106 @@
+package urdr_test
+
+import (
+	"context"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"reflect"
+	"testing"
+
+	"connectrpc.com/connect/v2"
+	"connectrpc.com/connect/v2/connecthttp"
+
+	"github.com/mashiro/urdr"
+	"github.com/mashiro/urdr/admin"
+	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
+	"github.com/mashiro/urdr/internal/cellstate"
+	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
+	"github.com/mashiro/urdr/recovery"
+	"github.com/mashiro/urdr/urdrtest"
+)
+
+func TestStatusTellsWhetherTheLedgersAreThere(t *testing.T) {
+	ctx := t.Context()
+	root := t.TempDir()
+	timers, work := filepath.Join(root, "timers"), filepath.Join(root, "work")
+	for _, dir := range []string{timers, work} {
+		if err := os.Mkdir(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	bare := urdrtest.NewCluster()
+	f := newFixtureFor(nil, func() urdr.Cell { return urdr.RecordTimers(bare, recovery.TimerDirectory(timers)) })
+	for _, name := range []string{"mail", "payments"} {
+		a := urdr.NewAction(f.app, name)
+		if err := a.RecordWork(ctx, recovery.WorkDirectory(work)); err != nil {
+			t.Fatal(err)
+		}
+		if name == "mail" {
+			a.RecordSkips(recovery.SkipDirectory(t.TempDir()))
+		}
+		urdr.On(a, f.accounts, (*testv1.AccountEvent).GetDeposited, name, func(context.Context, urdr.ActionContext, *testv1.Deposited) error { return nil })
+	}
+	see := func(when string, timers, work urdr.LedgerState) (ids [2]string) {
+		t.Helper()
+		st, err := f.app.Status(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(st.Ledgers) != 3 || st.Ledgers[0].ID == "" || st.Ledgers[1].ID == "" {
+			t.Fatalf("%s: %+v", when, st.Ledgers)
+		}
+		ids = [2]string{st.Ledgers[0].ID, st.Ledgers[1].ID}
+		want := []urdr.Ledger{
+			{Kind: urdr.LedgerTimers, State: timers, ID: ids[0]},
+			{Kind: urdr.LedgerWork, State: work, ID: ids[1], Reactors: []string{"mail", "payments"}},
+			{Kind: urdr.LedgerSkips, State: urdr.LedgerRequired, Reactors: []string{"mail"}},
+		}
+		if !reflect.DeepEqual(st.Ledgers, want) {
+			t.Fatalf("%s: %+v, want %+v", when, st.Ledgers, want)
+		}
+		return ids
+	}
+	f.migrate(t)
+	ids := see("after Migrate", urdr.LedgerReady, urdr.LedgerReady)
+
+	// An interrupted Migrate leaves the last shard without the mark.
+	last := bare.Shards() - 1
+	var mark cellstate.TimerLedgerMark
+	if _, err := cellstate.Get(ctx, bare, last, cellstate.TimerLedgerKey, &mark); err != nil {
+		t.Fatal(err)
+	}
+	if err := cellstate.Apply(ctx, bare, last, cellstate.Put(cellstate.TimerLedgerKey, cellstate.TimerLedgerMark{}, cellstate.Any)); err != nil {
+		t.Fatal(err)
+	}
+	see("with one shard missing", urdr.LedgerPartial, urdr.LedgerReady)
+	f.migrate(t)
+
+	for _, dir := range []string{timers, work} {
+		if err := os.Rename(dir, dir+"-away"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	see("with the directories away", urdr.LedgerUnavailable, urdr.LedgerUnavailable)
+	if err := os.Mkdir(timers, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(work+"-away", work); err != nil {
+		t.Fatal(err)
+	}
+	if again := see("with an empty directory", urdr.LedgerOther, urdr.LedgerReady); again != ids {
+		t.Fatalf("the Cell requires %q, before %q", again, ids)
+	}
+
+	// A console over the storage does not use the ledgers.
+	srv := httptest.NewServer(admin.Standalone(bare))
+	defer srv.Close()
+	res, err := urdrv1connect.NewAdminServiceClient(connect.NewClient(connecthttp.NewTransport(srv.Client(), srv.URL))).GetStatus(ctx, &urdrv1.GetStatusRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := res.GetLedgers(); len(got) != 1 || got[0].GetKind() != urdrv1.LedgerStatus_KIND_TIMERS || got[0].GetState() != urdrv1.LedgerStatus_STATE_REQUIRED || got[0].GetId() != ids[0] {
+		t.Fatal("the standalone console has", got)
+	}
+}

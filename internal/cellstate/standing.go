@@ -20,6 +20,7 @@ type Standing struct {
 	UnknownSends  uint64
 	UnknownSince  time.Time
 	OperatorSkips uint64
+	Frozen        bool
 }
 
 // Event takes an unresolved event into account. Only the oldest one stays.
@@ -85,6 +86,7 @@ func (s Standing) Describe(p *v.Progress) {
 	p.SetWaiting(uint32(s.Waiting))
 	p.SetUnknownSends(s.UnknownSends)
 	p.SetOperatorSkips(s.OperatorSkips)
+	p.SetFrozen(s.Frozen)
 	for _, f := range []struct {
 		at  time.Time
 		set func(*timestamppb.Timestamp)
@@ -108,6 +110,6 @@ func StandingOf(p *v.Progress) Standing {
 		FullShards: int(p.GetFullShards()), FullSince: at(p.GetFullSince()),
 		Waiting: int(p.GetWaiting()), WaitingSince: at(p.GetWaitingSince()),
 		UnknownSends: p.GetUnknownSends(), UnknownSince: at(p.GetUnknownSince()),
-		OperatorSkips: p.GetOperatorSkips(),
+		OperatorSkips: p.GetOperatorSkips(), Frozen: p.GetFrozen(),
 	}
 }

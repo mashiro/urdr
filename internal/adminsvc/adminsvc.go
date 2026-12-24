@@ -685,6 +685,7 @@ type Status struct {
 	// Audit and Operations are those of the Cell.
 	Audit      *urdrv1.AuditStatus
 	Operations []*urdrv1.RunningOperation
+	Ledgers    []*urdrv1.LedgerStatus
 }
 
 // Progress summarizes one reactor across all shards.

@@ -3,7 +3,7 @@ package urdr_test
 import (
 	"context"
 	"net/http/httptest"
-	"slices"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -18,6 +18,7 @@ import (
 	"github.com/mashiro/urdr"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
+	"github.com/mashiro/urdr/internal/cellstate"
 	"github.com/mashiro/urdr/urdrtest"
 )
 
@@ -31,7 +32,7 @@ func (c troubledCell) SubscriberProgress(ctx context.Context, names []string) ([
 	ps, err := c.Cell.SubscriberProgress(ctx, names)
 	for i := range ps {
 		ps[i].Outstanding = urdr.Outstanding{Oldest: "secret-position", OldestAt: c.since, FullShards: 2, FullSince: c.since,
-			Waiting: 3, WaitingSince: c.since, UnknownSends: 4, UnknownSince: c.since, OperatorSkips: 5}
+			Waiting: 3, WaitingSince: c.since, UnknownSends: 4, UnknownSince: c.since, OperatorSkips: 5, Frozen: true}
 	}
 	return ps, err
 }
@@ -56,7 +57,13 @@ func TestStatusTellsWhatIsUnresolved(t *testing.T) {
 	since := time.Now().Add(-time.Minute).Truncate(time.Microsecond).UTC()
 	reader := sdkmetric.NewManualReader()
 	mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
-	app := urdr.New(troubledCell{urdrtest.NewCluster(), since}, urdr.WithExtensions(func(x *urdr.Extender) { x.MeterProvider(mp) }))
+	cell := urdrtest.NewCluster()
+	for j := range cell.Shards() {
+		if err := cellstate.Apply(t.Context(), cell, j, cellstate.Put(cellstate.TimerLedgerKey, cellstate.TimerLedgerMark{Ledger: "secret-ledger"}, 0)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	app := urdr.New(troubledCell{cell, since}, urdr.WithExtensions(func(x *urdr.Extender) { x.MeterProvider(mp) }))
 	urdr.NewReactor(app, "mail")
 	if err := app.Migrate(t.Context()); err != nil {
 		t.Fatal(err)
@@ -74,7 +81,7 @@ func TestStatusTellsWhatIsUnresolved(t *testing.T) {
 		{Kind: urdr.OperationViewSwitch, ID: "secret-switch", Stage: urdr.StagePrepared, Number: 7, View: "list", BegunAt: since},
 		{Kind: urdr.OperationViewOmission, ID: "secret-2", Stage: urdr.StageReserved, View: "list", BegunAt: since},
 	}
-	if !slices.Equal(st.Operations, operations) {
+	if !reflect.DeepEqual(st.Operations, operations) {
 		t.Errorf("operations = %+v, want %+v", st.Operations, operations)
 	}
 	admin := httptest.NewServer(app.AdminHandler())
@@ -104,6 +111,8 @@ func TestStatusTellsWhatIsUnresolved(t *testing.T) {
 		"urdr.waiting{urdr.reactor=mail}":                                                  3,
 		"urdr.sends.unknown{urdr.reactor=mail}":                                            4,
 		"urdr.operator.skips{urdr.reactor=mail}":                                           5,
+		"urdr.frozen{urdr.reactor=mail}":                                                   1,
+		"urdr.ledger{urdr.ledger.kind=timers,urdr.ledger.state=required}":                  1,
 		"urdr.audit{urdr.audit.state=fresh}":                                               0,
 		"urdr.audit{urdr.audit.state=stale}":                                               1,
 		"urdr.audit{urdr.audit.state=damaged}":                                             0,

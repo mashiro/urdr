@@ -40,7 +40,7 @@ func TestStatusCountsACommandThatRunsOrIsScheduledWhileTheProgressIsRead(t *test
 					t.Fatal(err)
 				}
 			}
-			st, err := adminsvc.ReadCellStatus(ctx, s, func() ([]adminsvc.Progress, error) {
+			st, err := adminsvc.ReadCellStatus(ctx, s, new(adminsvc.LedgerProbe), func() ([]adminsvc.Progress, error) {
 				if overdue[1] > 0 {
 					return nil, schedule()
 				}

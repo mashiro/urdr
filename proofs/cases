@@ -176,6 +176,9 @@ Lanes-normal 2510 relied goesOn
 Lanes-park relied
 Lanes-snapshot relied
 Lanes-tracked goesOn
+LedgerStatus-first whole
+LedgerStatus-identity same
+LedgerStatus-normal 21 whole same
 Omissions-early intent
 Omissions-erase winner
 Omissions-late winner
@@ -270,7 +273,7 @@ Restore-normal 120310 unique stable covered truthful fair
 Restore-order stable
 Restore-reuse unique
 Restore-token truthful
-RunningOperations-normal 150 reserved dated
+RunningOperations-normal 270 reserved dated
 RunningOperations-release reserved
 RunningOperations-repeat reserved
 RunningOperations-stage dated

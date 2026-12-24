@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	v "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/internal/emission"
 )
 
 // OperationsCell reads the audit and the running operations of a Cell.
@@ -24,22 +25,11 @@ func Operations(ctx context.Context, c OperationsCell) ([]*v.RunningOperation, e
 	var out []*v.RunningOperation
 	if res.HasChange() {
 		op := res.GetChange()
-		stage := v.RunningOperation_STAGE_CLOSING
-		if op.GetStage() == v.EmissionOperation_STAGE_CLOSED {
-			stage = v.RunningOperation_STAGE_CUT
-		}
-		out = append(out, v.RunningOperation_builder{Kind: v.RunningOperation_KIND_EMISSION_CHANGE, Id: op.GetId(), Stage: stage, Number: op.GetNumber(), BegunAt: op.GetBegunAt()}.Build())
+		out = append(out, v.RunningOperation_builder{Kind: emission.ChangeKind(op), Id: op.GetId(), Stage: emission.ChangeStage(op), Number: op.GetNumber(), BegunAt: op.GetBegunAt(), Groups: emission.ChangedGroups(op)}.Build())
 	}
 	if res.HasViewSwitch() {
 		op := res.GetViewSwitch()
-		stage := v.RunningOperation_STAGE_CLOSING
-		switch op.GetStage() {
-		case v.ViewSwitch_STAGE_CUT:
-			stage = v.RunningOperation_STAGE_CUT
-		case v.ViewSwitch_STAGE_PREPARED:
-			stage = v.RunningOperation_STAGE_PREPARED
-		}
-		out = append(out, v.RunningOperation_builder{Kind: v.RunningOperation_KIND_VIEW_SWITCH, Id: op.GetId(), Stage: stage, Number: op.GetNumber(), View: op.GetView(), BegunAt: op.GetBegunAt()}.Build())
+		out = append(out, v.RunningOperation_builder{Kind: v.RunningOperation_KIND_VIEW_SWITCH, Id: op.GetId(), Stage: emission.SwitchStage(op), Number: op.GetNumber(), View: op.GetView(), BegunAt: op.GetBegunAt()}.Build())
 	}
 	for _, o := range res.GetOmissions() {
 		out = append(out, v.RunningOperation_builder{Kind: v.RunningOperation_KIND_VIEW_OMISSION, Id: o.GetOperationId(), Stage: v.RunningOperation_STAGE_RESERVED, View: o.GetView(), BegunAt: o.GetBegunAt()}.Build())

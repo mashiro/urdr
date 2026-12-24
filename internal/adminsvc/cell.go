@@ -121,7 +121,7 @@ func (s *Service) openWatch(ctx context.Context, req *v.WatchEventsRequest) ([]s
 
 // Message encodes a durable status snapshot for the admin service.
 func (s Status) Message() *v.GetStatusResponse {
-	return v.GetStatusResponse_builder{Reactors: progressMessages(s.Reactors), Overdue: uint32(s.Overdue), Audit: s.Audit, Operations: s.Operations}.Build()
+	return v.GetStatusResponse_builder{Reactors: progressMessages(s.Reactors), Overdue: uint32(s.Overdue), Audit: s.Audit, Operations: s.Operations, Ledgers: s.Ledgers}.Build()
 }
 
 // Halt marks a subscriber stopped by storage. A retrying handler failure
@@ -141,7 +141,7 @@ type StatusCell interface {
 
 // ReadCellStatus checks due work on both sides of a checkpoint read so
 // settling cannot miss a timer that completed and appended new work.
-func ReadCellStatus(ctx context.Context, c StatusCell, progress func() ([]Progress, error)) (Status, error) {
+func ReadCellStatus(ctx context.Context, c StatusCell, ledgers *LedgerProbe, progress func() ([]Progress, error)) (Status, error) {
 	before, err := countShards(c.Shards(), func(j int) (int, error) { return cellstate.Overdue(ctx, c, j, time.Now()) })
 	if err != nil {
 		return Status{}, err
@@ -178,7 +178,15 @@ func ReadCellStatus(ctx context.Context, c StatusCell, progress func() ([]Progre
 	if err != nil {
 		return Status{}, err
 	}
-	return Status{Reactors: ps, Overdue: max(before, after), Audit: audit.GetAudit(), Operations: operations}, nil
+	names := make([]string, len(ps))
+	for i, p := range ps {
+		names[i] = p.Name
+	}
+	required, err := ledgers.Read(ctx, c, names)
+	if err != nil {
+		return Status{}, err
+	}
+	return Status{Reactors: ps, Overdue: max(before, after), Audit: audit.GetAudit(), Operations: operations, Ledgers: required}, nil
 }
 
 func countShards(shards int, count func(int) (int, error)) (int, error) {

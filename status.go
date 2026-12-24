@@ -25,6 +25,48 @@ type Status struct {
 	// the oldest first. One whose process stopped stays here until someone
 	// completes or aborts it.
 	Operations []Operation
+	// Ledgers are the ones outside of every backup that the Cell requires.
+	Ledgers []Ledger
+}
+
+// LedgerKind tells what a ledger has evidence of.
+type LedgerKind string
+
+const (
+	LedgerTimers LedgerKind = "timers" // RecordTimers
+	LedgerWork   LedgerKind = "work"   // Action.RecordWork
+	LedgerSkips  LedgerKind = "skips"  // Action.RecordSkips
+)
+
+// LedgerState tells whether this process can use a ledger.
+type LedgerState string
+
+const (
+	// LedgerRequired means that this process does not use the ledger or cannot
+	// ask who it is. It always is the state of LedgerSkips.
+	LedgerRequired LedgerState = "required"
+	// LedgerReady means that the ledger answers and is the required one. It does
+	// not tell that every record is there.
+	LedgerReady LedgerState = "ready"
+	// LedgerUnavailable means that the ledger does not answer. Work that needs it
+	// fails.
+	LedgerUnavailable LedgerState = "unavailable"
+	// LedgerOther means that this process has another ledger than the Cell
+	// requires, for example an empty directory in its place. Never go on with it.
+	LedgerOther LedgerState = "other"
+	// LedgerPartial means that not every shard requires the ledger yet. Run
+	// Migrate to the end.
+	LedgerPartial LedgerState = "partial"
+)
+
+// Ledger is a ledger that the Cell requires.
+type Ledger struct {
+	Kind  LedgerKind
+	State LedgerState
+	// ID is the identity that the Cell requires. LedgerSkips has none.
+	ID string
+	// Reactors are the Actions that use it. LedgerTimers has none.
+	Reactors []string
 }
 
 // AuditState tells whether the log audit of a Cell lets it deliver events.
@@ -62,6 +104,8 @@ const (
 	OperationEmissionChange OperationKind = "emission_change"
 	OperationViewSwitch     OperationKind = "view_switch"
 	OperationViewOmission   OperationKind = "view_omission"
+	// OperationGroupHandover is an emission change with WithReplace or WithSplit.
+	OperationGroupHandover OperationKind = "group_handover"
 )
 
 // OperationStage is how far an operation has got.
@@ -77,6 +121,15 @@ const (
 	// StageReserved is the stage of an omission whose effect may have been
 	// committed.
 	StageReserved OperationStage = "reserved"
+	// StageFreezing gives the groups of a handover no new events. A worker can
+	// finish what it has.
+	StageFreezing OperationStage = "freezing"
+	// StageFrozen has stopped the workers of the groups, and copies what the
+	// groups that split off need.
+	StageFrozen OperationStage = "frozen"
+	// StageMoved has copied everything. The groups stand still until the
+	// operation ends.
+	StageMoved OperationStage = "moved"
 )
 
 // Operation is an operation on the deployment that has several stages.
@@ -89,6 +142,9 @@ type Operation struct {
 	// View is the one of a switch or an omission.
 	View    string
 	BegunAt time.Time
+	// Groups are the ones of a handover: each one that changes, and then those
+	// that split off it.
+	Groups []string
 }
 
 // Progress summarizes a reactor or relay across all shards.
@@ -143,6 +199,9 @@ type Outstanding struct {
 	// acknowledgement has passed. A skip that has not taken effect, one after
 	// WithGiveUpAfter and an update that turned out to be applied do not count.
 	OperatorSkips uint64
+	// Frozen tells that a handover keeps the reactor from new events until the
+	// operation ends (Status.Operations).
+	Frozen bool
 }
 
 // Status reads aggregate progress across all shards from storage, and what the
@@ -156,14 +215,33 @@ func (a *App) Status(ctx context.Context) (Status, error) {
 	for _, op := range st.Operations {
 		out.Operations = append(out.Operations, Operation{
 			Kind: operationKind(op), ID: op.GetId(), Stage: operationStage(op),
-			Number: op.GetNumber(), View: op.GetView(), BegunAt: op.GetBegunAt().AsTime(),
+			Number: op.GetNumber(), View: op.GetView(), BegunAt: op.GetBegunAt().AsTime(), Groups: op.GetGroups(),
 		})
+	}
+	for _, l := range st.Ledgers {
+		out.Ledgers = append(out.Ledgers, Ledger{Kind: ledgerKind(l), State: ledgerState(l), ID: l.GetId(), Reactors: l.GetReactors()})
 	}
 	return out, nil
 }
 
+// workLedger returns how to ask the ledger that this process uses for a reactor.
+func (a *App) workLedger(name string) adminsvc.LedgerIdentity {
+	if r := a.reactor(name); r != nil && r.workLedger != nil {
+		return r.workLedger.Identity
+	}
+	return nil
+}
+
+func ledgerKind(l *v.LedgerStatus) LedgerKind {
+	return LedgerKind(adminsvc.EnumName(l.GetKind(), "KIND_"))
+}
+
+func ledgerState(l *v.LedgerStatus) LedgerState {
+	return LedgerState(adminsvc.EnumName(l.GetState(), "STATE_"))
+}
+
 func (a *App) readStatus(ctx context.Context) (adminsvc.Status, error) {
-	st, err := adminsvc.ReadCellStatus(ctx, a.cell, func() ([]adminsvc.Progress, error) {
+	st, err := adminsvc.ReadCellStatus(ctx, a.cell, &a.ledgers, func() ([]adminsvc.Progress, error) {
 		return a.cellProgress(ctx)
 	})
 	if err != nil {
@@ -191,14 +269,17 @@ func operationStage(op *v.RunningOperation) OperationStage {
 	return OperationStage(adminsvc.EnumName(op.GetStage(), "STAGE_"))
 }
 
-func (a *App) cellProgress(ctx context.Context) ([]adminsvc.Progress, error) {
+func (a *App) sortedReactors() []string {
 	reactors := make([]string, len(a.reactors))
 	for i, r := range a.reactors {
 		reactors[i] = r.name
 	}
-
 	slices.Sort(reactors)
-	ps, err := a.cell.SubscriberProgress(ctx, reactors)
+	return reactors
+}
+
+func (a *App) cellProgress(ctx context.Context) ([]adminsvc.Progress, error) {
+	ps, err := a.cell.SubscriberProgress(ctx, a.sortedReactors())
 	if err != nil {
 		return nil, err
 	}
@@ -292,6 +373,8 @@ func (a *App) observeStatus(meter metric.Meter) {
 	auditAge := seconds("urdr.audit.age", "How long ago the log audit last succeeded.")
 	operations := count("urdr.operations", "Operations on the deployment that have not ended.")
 	operationsFor := seconds("urdr.operations.duration", "How long ago the oldest of these operations began.")
+	frozen := count("urdr.frozen", "1 when a handover keeps a reactor from new events.")
+	ledgers := count("urdr.ledger", "Ledgers outside of the backup that the Cell requires, by what this process finds.")
 	skips, _ := meter.Int64ObservableCounter("urdr.operator.skips",
 		metric.WithDescription("Events that an operator skipped and an acknowledgement has passed."))
 	all = append(all, skips)
@@ -332,6 +415,24 @@ func (a *App) observeStatus(meter metric.Meter) {
 		}
 		return nil
 	}
+	observeLedgers := func(ctx context.Context, o metric.Observer) error {
+		required, err := a.ledgers.Read(ctx, a.cell, a.sortedReactors())
+		if err != nil {
+			return err
+		}
+		type group struct {
+			kind  LedgerKind
+			state LedgerState
+		}
+		counts := map[group]int64{}
+		for _, l := range required {
+			counts[group{ledgerKind(l), ledgerState(l)}]++
+		}
+		for g, n := range counts {
+			o.ObserveInt64(ledgers, n, metric.WithAttributes(attribute.String("urdr.ledger.kind", string(g.kind)), attribute.String("urdr.ledger.state", string(g.state))))
+		}
+		return nil
+	}
 	observeReactors := func(ctx context.Context, o metric.Observer) error {
 		if len(a.reactors) == 0 {
 			return nil
@@ -359,6 +460,7 @@ func (a *App) observeStatus(meter metric.Meter) {
 			o.ObserveFloat64(unknownFor, sinceSeconds(p.UnknownSince), attrs)
 			o.ObserveInt64(skips, int64(p.OperatorSkips), attrs)
 			o.ObserveInt64(paused, flag(p.Paused), attrs)
+			o.ObserveInt64(frozen, flag(p.Frozen), attrs)
 		}
 		return nil
 	}
@@ -371,7 +473,7 @@ func (a *App) observeStatus(meter metric.Meter) {
 		defer cancel()
 		ctx, end := a.telemetry.startRoot(ctx, "urdr.observe")
 		// Trouble of the Cell must not hide the reactors, or the reverse.
-		err := errors.Join(observeReactors(ctx, o), observeCell(ctx, o))
+		err := errors.Join(observeReactors(ctx, o), observeCell(ctx, o), observeLedgers(ctx, o))
 		end(err)
 		return err
 	}, all...)

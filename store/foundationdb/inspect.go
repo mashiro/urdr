@@ -77,6 +77,7 @@ func (g *gateway) SubscriberProgress(ctx context.Context, names []string) ([]urd
 					continue
 				}
 				paused = paused || l.Paused
+				standing.Frozen = standing.Frozen || l.Frozen
 				unplaced = unplaced || !l.placed()
 				acked += l.Checkpoint
 				streams := 0

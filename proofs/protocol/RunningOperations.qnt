@@ -16,10 +16,15 @@ module RunningOperations {
     omission: ids.mapBy(_ => "none"), listed: [] }
   action step = any {
     all { s.now < last, s' = { ...s, now: s.now + 1 } },
-    // Stage 1 closes, 2 has the cut. The end clears the running operation.
+    // Stage 1 closes, 2 has the cut. A handover goes on to 3, where its groups
+    // freeze, and 4, where they are frozen. It returns to 2 when their last
+    // worker left something. The end clears the running operation.
     all { s.stage == 0, s' = { ...s, stage: 1, begun: s.now, began: s.now } },
     all { s.stage == 1,
       s' = { ...s, stage: 2, begun: if (fault == "stage") s.now else s.begun } },
+    { nondet stop = Set(2, 3, 4).oneOf()
+      all { s.stage >= 2, s.stage != stop, s.stage + stop != 6,
+        s' = { ...s, stage: stop, begun: if (fault == "stage") s.now else s.begun } } },
     all { s.stage > 0, s' = { ...s, stage: 0, begun: 0, began: 0 } },
     { nondet id = ids.oneOf()
       any {

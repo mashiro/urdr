@@ -51,6 +51,7 @@ func runHandover(t *testing.T, open func(*testing.T) urdr.Cell) {
 		"waits-end":   checkHandoverWaitsEnd,
 		"waits-add":   checkHandoverWaitsAdd,
 		"waits-view":  checkHandoverWaitsView,
+		"status":      checkHandoverStatus,
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

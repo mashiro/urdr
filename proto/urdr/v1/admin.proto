@@ -147,6 +147,43 @@ message GetStatusResponse {
   // The operations that began and have not ended, the oldest first. One whose
   // process stopped stays here until someone completes or aborts it.
   repeated RunningOperation operations = 91;
+  // The ledgers outside of every backup that the Cell requires.
+  repeated LedgerStatus ledgers = 92;
+}
+
+// LedgerStatus is a ledger with the evidence that a restore needs. The Cell
+// knows that it has to be there. Only a process that uses it can tell more.
+message LedgerStatus {
+  enum Kind {
+    KIND_UNSPECIFIED = 0;
+    // Scheduled commands (urdr.RecordTimers).
+    KIND_TIMERS = 1;
+    // Step results and tracked sends (urdr.Action.RecordWork).
+    KIND_WORK = 2;
+    // Skips of an Action (urdr.Action.RecordSkips).
+    KIND_SKIPS = 3;
+  }
+  enum State {
+    STATE_UNSPECIFIED = 0;
+    // This process does not use the ledger or cannot ask who it is.
+    STATE_REQUIRED = 1;
+    // The ledger answers this process and is the one that the Cell requires.
+    STATE_READY = 2;
+    // The ledger does not answer this process. Work that needs it fails.
+    STATE_UNAVAILABLE = 3;
+    // This process has another ledger than the Cell requires, for example an
+    // empty directory in its place. Never go on with it.
+    STATE_OTHER = 4;
+    // Not every shard requires the ledger yet, so a change of a scheduled
+    // command can fail. Run App.Migrate to the end.
+    STATE_PARTIAL = 5;
+  }
+  Kind kind = 1;
+  State state = 2;
+  // The identity that the Cell requires. Empty for skips.
+  string id = 3;
+  // The Actions that use it, for work and skips.
+  repeated string reactors = 4;
 }
 
 // AuditStatus tells whether the log audit of a Cell lets it deliver events. It
@@ -182,6 +219,9 @@ message RunningOperation {
     KIND_VIEW_SWITCH = 2;
     // An operator rules out one update of a tracked View.
     KIND_VIEW_OMISSION = 3;
+    // A change of the emission contract that also gives groups to other
+    // contracts or owners.
+    KIND_GROUP_HANDOVER = 4;
   }
   enum Stage {
     STAGE_UNSPECIFIED = 0;
@@ -193,6 +233,13 @@ message RunningOperation {
     STAGE_PREPARED = 3;
     // The omission is reserved. Its effect may have been committed.
     STAGE_RESERVED = 4;
+    // The groups get no new grants. A worker can finish the one that it has.
+    STAGE_FREEZING = 5;
+    // No grant of the groups is valid any more. What they parked and skipped is
+    // copied to the groups that split off.
+    STAGE_FROZEN = 6;
+    // Everything is copied. The groups stand still until the operation ends.
+    STAGE_MOVED = 7;
   }
   Kind kind = 1;
   string id = 2;
@@ -202,6 +249,9 @@ message RunningOperation {
   // The View of a switch or an omission.
   string view = 5;
   google.protobuf.Timestamp begun_at = 6;
+  // The groups of a handover: each one that changes, and then those that split
+  // off it.
+  repeated string groups = 7;
 }
 
 message GetActivityRequest {
@@ -290,6 +340,8 @@ message Progress {
   // skip that has not taken effect, one after urdr.WithGiveUpAfter and an
   // update that turned out to be applied do not count.
   uint64 operator_skips = 98;
+  // A handover keeps the reactor from new events, until the operation ends.
+  bool frozen = 99;
 }
 
 message SkipFailedEventRequest {

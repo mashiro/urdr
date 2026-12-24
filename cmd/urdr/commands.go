@@ -33,6 +33,8 @@ func (c *cli) status(ctx context.Context, _ *ucli.Command) error {
 		switch {
 		case p.GetStopped():
 			state = "stopped"
+		case p.GetFrozen():
+			state = "frozen"
 		case p.GetPaused():
 			state = "paused"
 		case p.GetError() != "":
@@ -48,6 +50,9 @@ func (c *cli) status(ctx context.Context, _ *ucli.Command) error {
 		return err
 	}
 	if err := c.operations(res.GetOperations()); err != nil {
+		return err
+	}
+	if err := c.ledgers(res.GetLedgers()); err != nil {
 		return err
 	}
 	if _, err := fmt.Fprintln(c.stdout); err != nil {
@@ -92,13 +97,27 @@ func (c *cli) operations(running []*urdrv1.RunningOperation) error {
 	if _, err := fmt.Fprintln(c.stdout); err != nil {
 		return err
 	}
-	w := c.table("OPERATION", "ID", "STAGE", "NUMBER", "VIEW", "BEGUN_AT")
+	w := c.table("OPERATION", "ID", "STAGE", "NUMBER", "VIEW", "GROUPS", "BEGUN_AT")
 	for _, op := range running {
 		var number any = ""
 		if op.GetNumber() > 0 {
 			number = op.GetNumber()
 		}
-		row(w, enumName(op.GetKind(), "KIND_"), op.GetId(), enumName(op.GetStage(), "STAGE_"), number, op.GetView(), timeText(op.GetBegunAt()))
+		row(w, enumName(op.GetKind(), "KIND_"), op.GetId(), enumName(op.GetStage(), "STAGE_"), number, op.GetView(), strings.Join(op.GetGroups(), ","), timeText(op.GetBegunAt()))
+	}
+	return w.Flush()
+}
+
+func (c *cli) ledgers(required []*urdrv1.LedgerStatus) error {
+	if len(required) == 0 {
+		return nil
+	}
+	if _, err := fmt.Fprintln(c.stdout); err != nil {
+		return err
+	}
+	w := c.table("LEDGER", "STATE", "ID", "REACTORS")
+	for _, l := range required {
+		row(w, enumName(l.GetKind(), "KIND_"), enumName(l.GetState(), "STATE_"), l.GetId(), strings.Join(l.GetReactors(), ","))
 	}
 	return w.Flush()
 }

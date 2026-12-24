@@ -489,6 +489,7 @@ func (c *cell) SubscriberProgress(ctx context.Context, names []string) ([]urdr.P
 	for _, l := range lanes {
 		p, s := &out[l.subscriber], &standings[l.subscriber]
 		s.Lane(l.Lane, l.Parked)
+		s.Frozen = s.Frozen || l.frozen
 		if err := s.Failure(l.failure); err != nil {
 			return nil, err
 		}
@@ -515,7 +516,7 @@ type laneStanding struct {
 	subscriber               int
 	shard                    int16
 	head, checkpoint, behind uint64
-	paused                   bool
+	paused, frozen           bool
 	version                  uint64
 	// oldest and first are the time and the sequence number of the first event
 	// after the checkpoint. Deletion can have left none.
@@ -531,7 +532,7 @@ func (c *cell) laneStandings(ctx context.Context, db stateReader, names []string
 	for i, name := range names {
 		markers[i], failing[i] = cellstate.GenerationKey(name), cellstate.Failing(name)
 	}
-	rows, err := db.Query(ctx, `SELECT n.i,s.shard,s.seq,coalesce(g.checkpoint,0),coalesce(g.paused,`+pausedField+`,$4),coalesce(g.handler_version,0),
+	rows, err := db.Query(ctx, `SELECT n.i,s.shard,s.seq,coalesce(g.checkpoint,0),coalesce(g.paused,`+pausedField+`,$4),coalesce(g.frozen,false),coalesce(g.handler_version,0),
  coalesce(g.parked,0),coalesce(g.park_limit,0),g.full_since,coalesce(g.operator_skips,0),coalesce(g.pending_effects,'{}'),e.recorded_at,e.seq,coalesce(f.failure_version,0),f.failure
  FROM unnest($1::text[],$2::text[],$3::text[]) WITH ORDINALITY n(name,marker,failing,i) CROSS JOIN urdr_shards s
  LEFT JOIN urdr_grants g ON g.name=n.name AND g.shard=s.shard
@@ -548,7 +549,7 @@ func (c *cell) laneStandings(ctx context.Context, db stateReader, names []string
 		var l laneStanding
 		var full *time.Time
 		var failure v.StateEntry_builder
-		if err := rows.Scan(&l.subscriber, &l.shard, &l.head, &l.checkpoint, &l.paused, &l.version,
+		if err := rows.Scan(&l.subscriber, &l.shard, &l.head, &l.checkpoint, &l.paused, &l.frozen, &l.version,
 			&l.Parked, &l.ParkLimit, &full, &l.OperatorSkips, &l.Effects, &l.oldest, &l.first, &failure.Version, &failure.Value); err != nil {
 			return nil, err
 		}

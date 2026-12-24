@@ -1,6 +1,7 @@
 package cellstate
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
@@ -252,6 +253,31 @@ func readContract(name string, stored *v.StateEntry) (*v.GroupContract, error) {
 		return nil, incompatible("a newer urdr version registered the contract of subscriber %q", name)
 	}
 	return g, nil
+}
+
+// Contracts returns the registered contracts of subscribers. One that has none,
+// or whose contract this version cannot read, has nil.
+func Contracts(ctx context.Context, c Storage, names []string) ([]*v.GroupContract, error) {
+	out := make([]*v.GroupContract, len(names))
+	if len(names) == 0 {
+		return out, nil
+	}
+	keys := make([]string, len(names))
+	for i, name := range names {
+		keys[i] = ContractKey(name)
+	}
+	res, err := c.GetState(ctx, v.GetStateRequest_builder{Keys: keys}.Build())
+	if err != nil {
+		return nil, err
+	}
+	if len(res.GetEntries()) != len(names) {
+		return nil, connect.NewError(connect.CodeDataLoss, "missing state result")
+	}
+	for i, e := range res.GetEntries() {
+		// Registration and delivery report a contract that is damaged or newer.
+		out[i], _ = readContract(names[i], e)
+	}
+	return out, nil
 }
 
 // HandedOver tells whether the entry of ContractKey holds another contract than
