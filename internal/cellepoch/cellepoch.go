@@ -11,6 +11,7 @@ import (
 
 	"github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
 	"github.com/mashiro/urdr/internal/cellatomic"
+	"github.com/mashiro/urdr/store"
 )
 
 const header = "Urdr-Cell-Epoch"
@@ -32,6 +33,18 @@ func Send(epoch string) connect.ClientInterceptor {
 // SetHeader names the epoch in a request for Ready.
 func SetHeader(h http.Header, epoch string) { h.Set(header, epoch) }
 
+// named returns the epoch of a request, or none. A client sends one value, so
+// several are from a proxy, and none of them tells when the client connected.
+func named(values []string) (string, error) {
+	switch {
+	case len(values) == 0, len(values) == 1 && values[0] == "":
+		return "", nil
+	case len(values) > 1, !store.ValidEpoch(values[0]):
+		return "", connect.Errorf(connect.CodeFailedPrecondition, "the request needs exactly one epoch in its %s header: let proxies pass the header on unchanged", header)
+	}
+	return values[0], nil
+}
+
 // StatusRestored is the answer of Ready where Check returns cellatomic.Restored.
 const StatusRestored = http.StatusConflict
 
@@ -41,7 +54,11 @@ func Ready(cell interface {
 	Check(context.Context) error
 }) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if known := r.Header.Get(header); known != "" && known != cell.Epoch() {
+		switch known, err := named(r.Header.Values(header)); {
+		case err != nil:
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		case known != "" && known != cell.Epoch():
 			w.WriteHeader(StatusRestored)
 			return
 		}
@@ -54,17 +71,20 @@ func Ready(cell interface {
 	}
 }
 
-// Check refuses a request that names another epoch than the server's Cell, or
-// none. A client without the header could have connected before a restore. Only
+// Check refuses a request that names another epoch than the server's Cell,
+// several or none. A client without the header could have connected before a restore. Only
 // DescribeCell answers it, because a client learns the epoch there.
 func Check(cell interface{ Epoch() string }) connect.ServerInterceptor {
 	return func(next connect.ServerFunc) connect.ServerFunc {
 		return func(ctx context.Context, spec connect.Spec, stream connect.ServerStream) error {
-			known := ""
+			var values []string
 			if info, ok := connect.CallInfoForServerContext(ctx); ok {
-				known = info.RequestHeader().Get(header)
+				values = info.RequestHeader().Values(header)
 			}
+			known, err := named(values)
 			switch {
+			case err != nil:
+				return err
 			case known == cell.Epoch(), known == "" && spec.Procedure == urdrv1connect.CellInfoServiceDescribeCellProcedure:
 				return next(ctx, spec, stream)
 			case known == "":
