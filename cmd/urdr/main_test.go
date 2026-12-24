@@ -165,6 +165,7 @@ func (f *fakeAdmin) ListScheduledCommands(ctx context.Context, req *urdrv1.ListS
 	return urdrv1.ListScheduledCommandsResponse_builder{Commands: []*urdrv1.ScheduledCommand{
 		urdrv1.ScheduledCommand_builder{Key: "app/bonus-1", Command: "urdrtest.v1.DepositRequest", DueAt: at, NextAt: at, Actor: "ops"}.Build(),
 		urdrv1.ScheduledCommand_builder{Key: "reaction/mailer/7/1", Reactor: "mailer", TimerId: "remind/42", Command: "urdrtest.v1.DepositRequest", DueAt: at, NextAt: at}.Build(),
+		urdrv1.ScheduledCommand_builder{Key: "app/old", Command: "urdrtest.v1.DepositRequest", DueAt: at, NextAt: at, Held: true, Actor: "ops"}.Build(),
 	}}.Build(), nil
 }
 
@@ -588,6 +589,7 @@ func TestScheduledListsAndUnscheduleCancels(t *testing.T) {
 		"KEY REACTOR TIMER_ID COMMAND DUE_AT NEXT_AT ATTEMPTS ACTOR",
 		"app/bonus-1 - - urdrtest.v1.DepositRequest 2026-10-18T01:02:03Z 2026-10-18T01:02:03Z 0 ops",
 		"reaction/mailer/7/1 mailer remind/42 urdrtest.v1.DepositRequest 2026-10-18T01:02:03Z 2026-10-18T01:02:03Z 0 -",
+		"app/old - - urdrtest.v1.DepositRequest 2026-10-18T01:02:03Z held 0 ops",
 	}
 	if got := lines(stdout); strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Errorf("stdout =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))

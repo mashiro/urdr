@@ -6,6 +6,7 @@ import (
 	"log"
 	"log/slog"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -681,7 +682,7 @@ type observeScans struct {
 }
 
 func (c *observeScans) ScanState(ctx context.Context, r *urdrv1.ScanStateRequest) (*urdrv1.ScanStateResponse, error) {
-	if r.GetPrefix() == "due/" && r.GetPoller() == "" {
+	if strings.HasPrefix(r.GetPrefix(), "due/") && r.GetPoller() == "" {
 		c.due.Add(1)
 	}
 	return c.Cell.ScanState(ctx, r)

@@ -3815,6 +3815,7 @@ type ScheduledCommand struct {
 	xxx_hidden_Actor         string                 `protobuf:"bytes,10,opt,name=actor,proto3"`
 	xxx_hidden_Reactor       string                 `protobuf:"bytes,11,opt,name=reactor,proto3"`
 	xxx_hidden_TimerId       string                 `protobuf:"bytes,12,opt,name=timer_id,json=timerId,proto3"`
+	xxx_hidden_Held          bool                   `protobuf:"varint,40,opt,name=held,proto3"`
 	unknownFields            protoimpl.UnknownFields
 	sizeCache                protoimpl.SizeCache
 }
@@ -3928,6 +3929,13 @@ func (x *ScheduledCommand) GetTimerId() string {
 	return ""
 }
 
+func (x *ScheduledCommand) GetHeld() bool {
+	if x != nil {
+		return x.xxx_hidden_Held
+	}
+	return false
+}
+
 func (x *ScheduledCommand) SetKey(v string) {
 	x.xxx_hidden_Key = v
 }
@@ -3974,6 +3982,10 @@ func (x *ScheduledCommand) SetReactor(v string) {
 
 func (x *ScheduledCommand) SetTimerId(v string) {
 	x.xxx_hidden_TimerId = v
+}
+
+func (x *ScheduledCommand) SetHeld(v bool) {
+	x.xxx_hidden_Held = v
 }
 
 func (x *ScheduledCommand) HasDueAt() bool {
@@ -4027,6 +4039,9 @@ type ScheduledCommand_builder struct {
 	// the timer; both empty for a command ScheduleAt scheduled.
 	Reactor string
 	TimerId string
+	// Whether it is from before the database was restored. It then never runs,
+	// because it could have run already.
+	Held bool
 }
 
 func (b0 ScheduledCommand_builder) Build() *ScheduledCommand {
@@ -4045,6 +4060,7 @@ func (b0 ScheduledCommand_builder) Build() *ScheduledCommand {
 	x.xxx_hidden_Actor = b.Actor
 	x.xxx_hidden_Reactor = b.Reactor
 	x.xxx_hidden_TimerId = b.TimerId
+	x.xxx_hidden_Held = b.Held
 	return m0
 }
 
@@ -4320,7 +4336,7 @@ const file_urdr_v1_admin_proto_rawDesc = "" +
 	"\tafter_key\x18\x04 \x01(\tR\bafterKey\x12\x18\n" +
 	"\areactor\x18\x05 \x01(\tR\areactor\"V\n" +
 	"\x1dListScheduledCommandsResponse\x125\n" +
-	"\bcommands\x18\x01 \x03(\v2\x19.urdr.v1.ScheduledCommandR\bcommands\"\xf9\x02\n" +
+	"\bcommands\x18\x01 \x03(\v2\x19.urdr.v1.ScheduledCommandR\bcommands\"\x8d\x03\n" +
 	"\x10ScheduledCommand\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x18\n" +
 	"\acommand\x18\x02 \x01(\tR\acommand\x12\x12\n" +
@@ -4334,7 +4350,8 @@ const file_urdr_v1_admin_proto_rawDesc = "" +
 	"\x05actor\x18\n" +
 	" \x01(\tR\x05actor\x12\x18\n" +
 	"\areactor\x18\v \x01(\tR\areactor\x12\x19\n" +
-	"\btimer_id\x18\f \x01(\tR\atimerId\"1\n" +
+	"\btimer_id\x18\f \x01(\tR\atimerId\x12\x12\n" +
+	"\x04held\x18( \x01(\bR\x04held\"1\n" +
 	"\x1dCancelScheduledCommandRequest\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\" \n" +
 	"\x1eCancelScheduledCommandResponse*\xb9\x01\n" +

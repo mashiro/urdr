@@ -24,8 +24,12 @@ type queuePoll struct {
 	owner string
 }
 
-// dueQueue is the state prefix of the timers in order of their next attempt.
-const dueQueue = "due/"
+// dueQueue is the state prefix of the timers of this epoch in order of their
+// next attempt.
+func (g *gateway) dueQueue() string { return cellstate.DueQueue(g.log.Epoch()) }
+
+// The due indexes of all epochs share one wake key.
+const dueWake = "due/"
 
 type queueKey struct {
 	shard  int
@@ -67,7 +71,7 @@ func (g *gateway) pollTimers(ctx context.Context, r *v.ScanStateRequest) (*v.Sca
 		return nil, err
 	}
 	j := int(r.GetShard())
-	key := queueKey{j, dueQueue}
+	key := queueKey{j, dueWake}
 	slot, ok := g.polls.Load(key)
 	if !ok {
 		slot, _ = g.polls.LoadOrStore(key, &queuePoll{})
@@ -84,7 +88,7 @@ func (g *gateway) pollTimers(ctx context.Context, r *v.ScanStateRequest) (*v.Sca
 	} else if q.owner != "" && q.owner != r.GetPoller() && now.Before(q.until) {
 		return &v.ScanStateResponse{}, nil
 	}
-	result, err := run(ctx, g.db.Transact, func(tx fdb.Transaction) (*pollResult, error) {
+	result, err := mutate(ctx, g, func(tx fdb.Transaction) (*pollResult, error) {
 		now := g.clockNow()
 		var until time.Time
 		// A standby checks the lease before touching the due index.
@@ -107,12 +111,12 @@ func (g *gateway) pollTimers(ctx context.Context, r *v.ScanStateRequest) (*v.Sca
 		rows := page.GetEntries()
 		var next time.Time
 		if len(rows) > 0 {
-			next = cellstate.NextAttempt(rows[0].GetKey())
+			next = cellstate.NextAttempt(g.log.Epoch(), rows[0].GetKey())
 		}
 		if len(rows) == 0 || now.Before(next) {
 			// Watch the same read version as the snapshot. The writer
 			// changes the wake key atomically with the index.
-			watch := tx.Watch(g.key(j, "wake", dueQueue))
+			watch := tx.Watch(g.key(j, "wake", dueWake))
 			return &pollResult{page: &v.ScanStateResponse{}, watch: watch, until: next}, nil
 		}
 		if until.Sub(now) < pollLease/2 {
@@ -131,7 +135,7 @@ func (g *gateway) pollTimers(ctx context.Context, r *v.ScanStateRequest) (*v.Sca
 // wakeTimers advances the counter of a shard whose timers changed.
 // Replacing a timer can bring its next attempt forward.
 func (g *gateway) wakeTimers(tx fdb.Transaction, j int, keys []string) {
-	if slices.ContainsFunc(keys, func(k string) bool { return strings.HasPrefix(k, dueQueue) }) {
-		tx.Add(g.key(j, "wake", dueQueue), []byte{1, 0, 0, 0, 0, 0, 0, 0})
+	if slices.ContainsFunc(keys, func(k string) bool { return strings.HasPrefix(k, dueWake) }) {
+		tx.Add(g.key(j, "wake", dueWake), []byte{1, 0, 0, 0, 0, 0, 0, 0})
 	}
 }

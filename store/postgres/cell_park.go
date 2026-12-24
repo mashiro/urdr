@@ -45,7 +45,7 @@ func readParks(ctx context.Context, db stateReader, j int16, name string) (cells
 func (c *cell) pullParked(ctx context.Context, tx pgx.Tx, name string, lane grantRow, parks cellstate.Parks, ref store.StreamRef) (*v.PullDeliveryResponse, error) {
 	from := parks.Next(ref)
 	rows, err := tx.Query(ctx, `SELECT shard, seq, stream_type, stream_id, version, event_case, data, recorded_at,
- command, run_id, caused_by, correlation_id, actor, trace_parent, coalesce(stored_at,recorded_at)
+ command, run_id, caused_by, correlation_id, actor, trace_parent, coalesce(stored_at,recorded_at), epoch
  FROM urdr_events WHERE shard=$1 AND stream_type=$2 AND stream_id=$3 AND version>=$4 AND seq<=$5 ORDER BY version LIMIT 257`, lane.shard, ref.Type, ref.ID, from, lane.checkpoint)
 	if err != nil {
 		return nil, err
@@ -153,7 +153,7 @@ func (c *cell) settleGrant(ctx context.Context, r *v.AckRequest) (*v.AckResponse
 		if _, err := tx.Exec(ctx, `UPDATE urdr_grants SET checkpoint=$3,grant_id=NULL,end_seq=NULL,expires_at=NULL,catch_up=NULL WHERE name=$1 AND shard=$2`, name, j, through); err != nil || len(changes) == 0 {
 			return err
 		}
-		return applyStateTx(ctx, tx, v.ApplyStateRequest_builder{Shard: int32(j), Changes: changes}.Build())
+		return c.db.applyState(ctx, tx, v.ApplyStateRequest_builder{Shard: int32(j), Changes: changes}.Build())
 	})
 	if err != nil {
 		if connect.CodeOf(err) != connect.CodeUnknown {
@@ -187,9 +187,9 @@ func (c *cell) eventReader(ctx context.Context, tx pgx.Tx, j int16, after, end u
 }
 
 // holds reports whether an acknowledged event waits in a parked stream.
-func (c *cell) holds(ctx context.Context, name string, key eventKey) (bool, error) {
+func holds(ctx context.Context, tx pgx.Tx, name string, key eventKey) (bool, error) {
 	var rec v.ClusterRecord_builder
-	err := c.db.pool.QueryRow(ctx, `SELECT stream_type,stream_id,version FROM urdr_events WHERE shard=$1 AND seq=$2`, key.shard, key.seq).Scan(&rec.StreamType, &rec.StreamId, &rec.Version)
+	err := tx.QueryRow(ctx, `SELECT stream_type,stream_id,version FROM urdr_events WHERE shard=$1 AND seq=$2`, key.shard, key.seq).Scan(&rec.StreamType, &rec.StreamId, &rec.Version)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
@@ -197,7 +197,7 @@ func (c *cell) holds(ctx context.Context, name string, key eventKey) (bool, erro
 		return false, err
 	}
 	k := cellstate.ParkedKey(name, store.StreamRef{Type: rec.StreamType, ID: rec.StreamId})
-	entries, err := readState(ctx, c.db.pool, int32(key.shard), []string{k})
+	entries, err := readState(ctx, tx, int32(key.shard), []string{k})
 	if err != nil || entries[k] == nil {
 		return false, err
 	}

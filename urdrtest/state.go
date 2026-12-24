@@ -18,13 +18,15 @@ func (c *Cluster) GetState(ctx context.Context, r *v.GetStateRequest) (*v.GetSta
 	if err := cellstate.Validate(c.shards, j, r.GetKeys()...); err != nil {
 		return nil, err
 	}
-	c.mu.Lock()
+	if err := c.lock(); err != nil {
+		return nil, err
+	}
 	defer c.mu.Unlock()
 	var marker *v.StateEntry
 	if r.GetSubscriber() != "" {
 		marker = c.state[0][cellstate.GenerationKey(r.GetSubscriber())]
 	}
-	return cellstate.Snapshot(cellstate.Entries(r.GetKeys(), c.state[j]), marker)
+	return cellstate.Snapshot(cellstate.Entries(r.GetKeys(), c.state[j]), marker, c.log.Restored())
 }
 
 // ScanState returns a page of matching keys in byte order.
@@ -36,7 +38,9 @@ func (c *Cluster) ScanState(ctx context.Context, r *v.ScanStateRequest) (*v.Scan
 	if err := cellstate.Validate(c.shards, j); err != nil {
 		return nil, err
 	}
-	c.mu.Lock()
+	if err := c.lock(); err != nil {
+		return nil, err
+	}
 	defer c.mu.Unlock()
 	var keys []string
 	for k := range c.state[j] {
@@ -58,7 +62,9 @@ func (c *Cluster) ApplyState(ctx context.Context, r *v.ApplyStateRequest) (*v.Ap
 	if err := cellstate.Validate(c.shards, j, cellstate.Keys(r)...); err != nil {
 		return nil, err
 	}
-	c.mu.Lock()
+	if err := c.lock(); err != nil {
+		return nil, err
+	}
 	defer c.mu.Unlock()
 	return c.applyState(r)
 }
@@ -67,7 +73,7 @@ func (c *Cluster) applyState(r *v.ApplyStateRequest) (*v.ApplyStateResponse, err
 	j := r.GetShard()
 	if name := r.GetSubscriber(); name != "" {
 		owners := func() ([]cellstate.Owner, error) { return c.owners(name), nil }
-		if err := cellstate.CheckSubscriber(c.state[0][cellstate.GenerationKey(name)], c.state[0][cellstate.ContractKey(name)], r, owners); err != nil {
+		if err := cellstate.CheckSubscriber(c.state[0][cellstate.GenerationKey(name)], c.state[0][cellstate.ContractKey(name)], r, c.log.Restored(), owners); err != nil {
 			return nil, err
 		}
 	}
@@ -82,7 +88,7 @@ func (c *Cluster) applyState(r *v.ApplyStateRequest) (*v.ApplyStateResponse, err
 	for name, delta := range changes {
 		k := laneKey{name, int(j)}
 		if c.lanes[k] == nil {
-			c.lanes[k] = &testLane{unstarted: true}
+			c.lanes[k] = c.newLane(name)
 		}
 		c.lanes[k].Lane = delta.Apply(c.lanes[k].Lane)
 	}

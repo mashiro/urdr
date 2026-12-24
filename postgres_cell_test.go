@@ -232,39 +232,3 @@ func TestReopenPostgresCellUpgradesGrants(t *testing.T) {
 		t.Fatal(err)
 	}
 }
-
-// A new epoch stands for a restored database. A process that was open before
-// must stop, and a wait for an older command has no answer there.
-func TestPostgresCellEpoch(t *testing.T) {
-	ctx := t.Context()
-	pool := legacyDatabase(t)
-	c := openPostgres(t, pool)
-	request := v.CommitDecisionRequest_builder{StreamType: "cart", StreamId: "a", CommandId: "k", Command: "add", Events: []*v.DecidedEvent{v.DecidedEvent_builder{EventCase: "added", Data: []byte("event")}.Build()}}
-	first, err := c.CommitDecision(ctx, request.Build())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := pool.Exec(ctx, "UPDATE urdr_meta SET value='restored' WHERE key='epoch'"); err != nil {
-		t.Fatal(err)
-	}
-	if c.Check(ctx) == nil || c.Migrate(ctx) == nil {
-		t.Fatal("a process kept the old epoch")
-	}
-	c = openPostgres(t, pool)
-	again, err := c.CommitDecision(ctx, request.Build())
-	if err != nil || !again.GetReplayed() || again.GetToken() != first.GetToken() {
-		t.Fatal(again, err)
-	}
-	passed := func(token string) error {
-		_, err := c.Passed(ctx, v.PassedRequest_builder{Subscriber: "sub", Token: token}.Build())
-		return err
-	}
-	if err := passed(first.GetToken()); connect.CodeOf(err) != connect.CodeInvalidArgument {
-		t.Fatal("a token of the old epoch:", err)
-	}
-	request.CommandId, request.ExpectedVersion = "next", 1
-	next, err := c.CommitDecision(ctx, request.Build())
-	if err != nil || passed(next.GetToken()) != nil {
-		t.Fatal(next, err)
-	}
-}

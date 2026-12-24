@@ -28,7 +28,14 @@ const (
 	clusterTestMaxGrantAge = 5 * time.Minute
 )
 
-type positions = logposition.Log
+// positions is what a Cell tells applications about its positions.
+type positions interface {
+	Shards() int
+	Epoch() string
+	ShardOf(position string) (int, error)
+	ComparePositions(a, b string) (int, bool)
+	PositionInfo() *v1.PositionInfo
+}
 
 // Cluster is an in-memory urdr.Cell for fast
 // tests of urdr.New applications without external databases or cgo.
@@ -36,10 +43,21 @@ type positions = logposition.Log
 // usual.
 type Cluster struct {
 	positions
+	log    logposition.Log
+	tokens commandtoken.Issuer
+	*database
+}
+
+// database is what several Clusters share, each as its own process would.
+type database struct {
 	mu         sync.Mutex
 	source     string
 	keys       orderKeys
-	tokens     commandtoken.Issuer
+	key        []byte
+	history    logposition.History
+	isolated   bool
+	approval   []byte
+	lifetime   time.Duration
 	shards     int
 	logs       [][]*v1.ClusterRecord
 	streams    map[store.StreamRef][]*v1.ClusterRecord
@@ -107,7 +125,7 @@ type testLane struct {
 var _ urdr.Cell = (*Cluster)(nil)
 
 // Migrate needs no setup for an in-memory log.
-func (*Cluster) Migrate(ctx context.Context) error { return ctx.Err() }
+func (c *Cluster) Migrate(ctx context.Context) error { return c.Check(ctx) }
 
 // NewCluster creates an in-memory cluster client.
 func NewCluster() *Cluster {
@@ -121,6 +139,9 @@ type ClusterOptions struct {
 	// OutcomeRetention retains explicit command IDs forever if nonpositive.
 	// Positive durations have a minimum of ten seconds.
 	OutcomeRetention time.Duration
+	// TokenLifetime is how long urdr.Passed answers about a command after its
+	// commit. It defaults to 24 hours and does not depend on OutcomeRetention.
+	TokenLifetime time.Duration
 }
 
 // NewClusterWithOptions creates a cluster with the given options.
@@ -135,10 +156,18 @@ func NewClusterWithOptions(opts ClusterOptions) *Cluster {
 	if d > 0 {
 		d = max(d, 10*time.Second)
 	}
-	source := "test-" + rand.Text()[:8]
-	return &Cluster{retention: d,
-		positions: logposition.New(source, shards), source: source, keys: numberKeys,
-		tokens:  commandtoken.NewIssuer(source, rand.Text(), []byte(rand.Text())),
+	lifetime := opts.TokenLifetime
+	if lifetime == 0 {
+		lifetime = commandtoken.DefaultLifetime
+	}
+	if lifetime < 0 {
+		panic("urdrtest: the token lifetime must be positive")
+	}
+	db := &database{retention: d, lifetime: lifetime,
+		source:  "test-" + rand.Text()[:8],
+		keys:    numberKeys,
+		key:     []byte(rand.Text()),
+		history: logposition.Started(store.NewEpoch()),
 		shards:  shards,
 		logs:    make([][]*v1.ClusterRecord, shards),
 		streams: map[store.StreamRef][]*v1.ClusterRecord{},
@@ -151,10 +180,41 @@ func NewClusterWithOptions(opts ClusterOptions) *Cluster {
 		grants:  map[string]laneKey{},
 		state:   map[int32]map[string]*v1.StateEntry{},
 	}
+	return db.bind()
 }
 
-// Check reports whether the context is still active.
-func (c *Cluster) Check(ctx context.Context) error { return ctx.Err() }
+// bind returns a Cluster that is valid until the next restore.
+func (d *database) bind() *Cluster {
+	log := logposition.New(d.source, d.shards, d.history)
+	return &Cluster{
+		positions: log,
+		log:       log,
+		tokens:    commandtoken.NewIssuer(d.source, d.history.Current(), d.key),
+		database:  d,
+	}
+}
+
+// lock gives access to the database unless it was restored since c was bound.
+func (c *Cluster) lock() error {
+	c.mu.Lock()
+	if c.isolated || c.history.Current() != c.Epoch() {
+		c.mu.Unlock()
+		return cellatomic.Restored()
+	}
+	return nil
+}
+
+// Check fails after the contents were restored.
+func (c *Cluster) Check(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := c.lock(); err != nil {
+		return err
+	}
+	c.mu.Unlock()
+	return nil
+}
 
 func (c *Cluster) readHistoryLocked(ref store.StreamRef, after, through uint64, sv string) (*v1.ReadHistoryResponse, error) {
 	recs := c.streams[ref]
@@ -196,7 +256,9 @@ func (c *Cluster) ReadHistory(ctx context.Context, req *v1.ReadHistoryRequest) (
 	if !cellatomic.ValidStream(req.GetStreamType(), req.GetStreamId()) {
 		return nil, connect.NewError(connect.CodeInvalidArgument, "invalid stream")
 	}
-	c.mu.Lock()
+	if err := c.lock(); err != nil {
+		return nil, err
+	}
 	defer c.mu.Unlock()
 	ref := store.StreamRef{Type: req.GetStreamType(), ID: req.GetStreamId()}
 	return c.readHistoryLocked(ref, req.GetAfterVersion(), req.GetThroughVersion(), req.GetSnapshotStateVersion())
@@ -217,7 +279,9 @@ func (c *Cluster) ReadStreamPage(ctx context.Context, req *v1.ReadStreamPageRequ
 	if l := int(req.GetLimit()); l > 0 && l < limit {
 		limit = l
 	}
-	c.mu.Lock()
+	if err := c.lock(); err != nil {
+		return nil, err
+	}
 	defer c.mu.Unlock()
 	recs := c.streams[store.StreamRef{Type: req.GetStreamType(), ID: req.GetStreamId()}]
 	end := uint64(len(recs))
@@ -267,7 +331,9 @@ func (c *Cluster) LookupDecision(ctx context.Context, req *v1.LookupDecisionRequ
 	ref := store.StreamRef{Type: req.GetStreamType(), ID: req.GetStreamId()}
 	hash := sha256.Sum256(req.GetPayload())
 
-	c.mu.Lock()
+	if err := c.lock(); err != nil {
+		return nil, err
+	}
 	defer c.mu.Unlock()
 	if prior, ok := c.lookup(outcomeKey{ref, req.GetCommandId(), req.GetEphemeralOutcome()}); ok {
 		if prior.second.Type != "" || prior.command != req.GetCommand() || !bytes.Equal(prior.hash[:], hash[:]) {
@@ -347,7 +413,9 @@ func (c *Cluster) PullDelivery(ctx context.Context, req *v1.PullDeliveryRequest)
 		return nil, connect.NewError(connect.CodeInvalidArgument, "subscriber required")
 	}
 	now := time.Now()
-	c.mu.Lock()
+	if err := c.lock(); err != nil {
+		return nil, err
+	}
 	defer c.mu.Unlock()
 	if c.contractID(sub) != req.GetContractId() || c.handlerVersion(sub) != req.GetHandlerVersion() {
 		return v1.PullDeliveryResponse_builder{Grant: &v1.PullResponse{}, Superseded: true}.Build(), nil
@@ -360,7 +428,7 @@ func (c *Cluster) PullDelivery(ctx context.Context, req *v1.PullDeliveryRequest)
 		lk := laneKey{subscriber: sub, shard: j}
 		l := c.lanes[lk]
 		if l == nil {
-			l = &testLane{unstarted: true}
+			l = c.newLane(sub)
 			c.lanes[lk] = l
 		}
 		if l.paused {
@@ -458,7 +526,9 @@ func (c *Cluster) RenewGrant(ctx context.Context, req *v1.RenewGrantRequest) (*v
 		return nil, connect.NewError(connect.CodeInvalidArgument, "invalid renewal")
 	}
 	now := time.Now()
-	c.mu.Lock()
+	if err := c.lock(); err != nil {
+		return nil, err
+	}
 	defer c.mu.Unlock()
 	lk, ok := c.grants[req.GetGrantId()]
 	if !ok || lk.subscriber != req.GetSubscriber() {
@@ -478,7 +548,9 @@ func (c *Cluster) Ack(ctx context.Context, req *v1.AckRequest) (*v1.AckResponse,
 		return nil, err
 	}
 	now := time.Now()
-	c.mu.Lock()
+	if err := c.lock(); err != nil {
+		return nil, err
+	}
 	defer c.mu.Unlock()
 	lk, ok := c.grants[req.GetGrantId()]
 	if !ok || lk.subscriber != req.GetSubscriber() {
@@ -523,11 +595,13 @@ func (c *Cluster) Passed(ctx context.Context, req *v1.PassedRequest) (*v1.Passed
 	if err := checkSubscriber(ctx, req.GetSubscriber(), 0); err != nil {
 		return nil, err
 	}
-	ranges, err := c.tokens.Verify(req.GetToken())
+	ranges, err := c.tokens.Verify(req.GetToken(), time.Now())
 	if err != nil {
 		return nil, err
 	}
-	c.mu.Lock()
+	if err := c.lock(); err != nil {
+		return nil, err
+	}
 	defer c.mu.Unlock()
 	reached := make([]cellstate.Reached, len(ranges))
 	for i, r := range ranges {
@@ -561,7 +635,9 @@ func (c *Cluster) PassedEvent(ctx context.Context, req *v1.PassedEventRequest) (
 	if err != nil {
 		return nil, err
 	}
-	c.mu.Lock()
+	if err := c.lock(); err != nil {
+		return nil, err
+	}
 	defer c.mu.Unlock()
 	if n > uint64(len(c.logs[j])) {
 		return nil, connect.NewError(connect.CodeInvalidArgument, "unknown position")
@@ -588,7 +664,9 @@ func (c *Cluster) CaptureReplay(ctx context.Context, req *v1.CaptureReplayReques
 			return nil, connect.NewError(connect.CodeInvalidArgument, "invalid stream type")
 		}
 	}
-	c.mu.Lock()
+	if err := c.lock(); err != nil {
+		return nil, err
+	}
 	defer c.mu.Unlock()
 	var cuts []*v1.ReplayCut
 	for j := range c.shards {
@@ -628,15 +706,17 @@ func (c *Cluster) ReadReplay(ctx context.Context, req *v1.ReadReplayRequest) (*v
 			return nil, connect.NewError(connect.CodeInvalidArgument, "invalid after position")
 		}
 	}
-	if afterSeq >= endSeq {
-		return v1.ReadReplayResponse_builder{NextPosition: req.GetEndPosition(), Done: true}.Build(), nil
-	}
 	limit := 256
 	if l := int(req.GetLimit()); l > 0 && l < limit {
 		limit = l
 	}
-	c.mu.Lock()
+	if err := c.lock(); err != nil {
+		return nil, err
+	}
 	defer c.mu.Unlock()
+	if afterSeq >= endSeq {
+		return v1.ReadReplayResponse_builder{NextPosition: req.GetEndPosition(), Done: true}.Build(), nil
+	}
 	if endSeq > uint64(len(c.logs[j])) {
 		return nil, connect.NewError(connect.CodeDataLoss, "missing replay log entries")
 	}
@@ -667,7 +747,9 @@ func (c *Cluster) SubscriberProgress(ctx context.Context, subscribers []string) 
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	c.mu.Lock()
+	if err := c.lock(); err != nil {
+		return nil, err
+	}
 	defer c.mu.Unlock()
 	var total uint64
 	for j := range c.shards {
@@ -678,11 +760,10 @@ func (c *Cluster) SubscriberProgress(ctx context.Context, subscribers []string) 
 		var acked uint64
 		var parked int
 		var lag time.Duration
-		paused := false
+		paused := c.paused(sub)
 		for j := range c.shards {
 			var checkpoint uint64
 			if l := c.lanes[laneKey{subscriber: sub, shard: j}]; l != nil {
-				paused = paused || l.paused
 				acked += l.ack
 				checkpoint = l.ack
 				if l.Parked > 0 {
@@ -744,7 +825,9 @@ func (c *Cluster) StartSubscriber(ctx context.Context, r *v1.StartSubscriberRequ
 	if err := checkSubscriber(ctx, sub, r.GetHandlerVersion()); err != nil {
 		return nil, err
 	}
-	c.mu.Lock()
+	if err := c.lock(); err != nil {
+		return nil, err
+	}
 	defer c.mu.Unlock()
 	from := r.GetFromSubscriber()
 	if r.HasFromSubscriber() && (from == "" || from == sub) {
@@ -789,7 +872,7 @@ func (c *Cluster) StartSubscriber(ctx context.Context, r *v1.StartSubscriberRequ
 		k := laneKey{sub, j}
 		l := c.lanes[k]
 		if l == nil {
-			l = &testLane{unstarted: true}
+			l = c.newLane(sub)
 			c.lanes[k] = l
 		}
 		if l.unstarted {
@@ -829,9 +912,11 @@ func (c *Cluster) PauseSubscriber(ctx context.Context, r *v1.PauseSubscriberRequ
 	if err := checkSubscriber(ctx, sub, 0); err != nil {
 		return nil, err
 	}
-	c.mu.Lock()
+	if err := c.lock(); err != nil {
+		return nil, err
+	}
 	defer c.mu.Unlock()
-	if l := c.lanes[laneKey{sub, 0}]; paused == (l != nil && l.paused) {
+	if paused == c.paused(sub) {
 		return nil, connect.NewError(connect.CodeFailedPrecondition, "subscriber already in requested state")
 	}
 	marker := cellstate.Marker{Paused: paused, HandlerVersion: c.handlerVersion(sub)}
@@ -841,7 +926,7 @@ func (c *Cluster) PauseSubscriber(ctx context.Context, r *v1.PauseSubscriberRequ
 	for j := range c.logs {
 		k := laneKey{sub, j}
 		if c.lanes[k] == nil {
-			c.lanes[k] = &testLane{unstarted: true}
+			c.lanes[k] = c.newLane(sub)
 		}
 		c.lanes[k].paused = paused
 		c.lanes[k].Lane = c.lanes[k].Restart(time.Now())
@@ -855,7 +940,9 @@ func (c *Cluster) SetHandlerVersion(ctx context.Context, r *v1.SetHandlerVersion
 	if err := checkSubscriber(ctx, sub, version); err != nil {
 		return nil, err
 	}
-	c.mu.Lock()
+	if err := c.lock(); err != nil {
+		return nil, err
+	}
 	defer c.mu.Unlock()
 	if err := cellstate.CheckUnfixed(sub, c.state[0][cellstate.ContractKey(sub)], c.owners(sub)); err != nil {
 		return nil, err
@@ -884,10 +971,21 @@ func (c *Cluster) startLanes(sub string) {
 	for j := range c.logs {
 		k := laneKey{sub, j}
 		if c.lanes[k] == nil {
-			c.lanes[k] = &testLane{}
+			c.lanes[k] = c.newLane(sub)
 		}
 		c.lanes[k].unstarted = false
 	}
+}
+
+// newLane is a lane of a subscriber that has none on its shard.
+func (c *Cluster) newLane(sub string) *testLane {
+	return &testLane{unstarted: true, paused: c.paused(sub)}
+}
+
+// paused reads the marker, which says the same as every lane.
+func (c *Cluster) paused(sub string) bool {
+	control, err := cellstate.Snapshot(nil, c.state[0][cellstate.GenerationKey(sub)], c.log.Restored())
+	return err != nil || control.GetPaused()
 }
 
 func (c *Cluster) handlerVersion(sub string) uint64 {
@@ -900,7 +998,7 @@ func (c *Cluster) handlerVersion(sub string) uint64 {
 // moveVersion revokes active grants by changing their identity. The lease
 // stays, so the old handler has time to stop before the next delivery.
 func (c *Cluster) moveVersion(sub string, version uint64, audit ...*v1.StateChange) error {
-	marker := cellstate.Marker{Paused: c.lanes[laneKey{sub, 0}].paused, HandlerVersion: version}
+	marker := cellstate.Marker{Paused: c.paused(sub), HandlerVersion: version}
 	if _, err := c.applyState(cellstate.Mark(sub, marker, audit...)); err != nil {
 		return err
 	}
@@ -908,7 +1006,7 @@ func (c *Cluster) moveVersion(sub string, version uint64, audit ...*v1.StateChan
 		k := laneKey{sub, j}
 		l := c.lanes[k]
 		if l == nil {
-			l = &testLane{unstarted: true}
+			l = c.newLane(sub)
 			c.lanes[k] = l
 		}
 		l.version = version

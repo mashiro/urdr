@@ -103,7 +103,11 @@ func (c *cli) scheduled(ctx context.Context, cmd *ucli.Command) error {
 	}
 	w := c.table("KEY", "REACTOR", "TIMER_ID", "COMMAND", "DUE_AT", "NEXT_AT", "ATTEMPTS", "ACTOR")
 	for _, sc := range res.GetCommands() {
-		row(w, sc.GetKey(), sc.GetReactor(), sc.GetTimerId(), sc.GetCommand(), timeText(sc.GetDueAt()), timeText(sc.GetNextAt()), sc.GetAttempts(), sc.GetActor())
+		next := timeText(sc.GetNextAt())
+		if sc.GetHeld() {
+			next = "held"
+		}
+		row(w, sc.GetKey(), sc.GetReactor(), sc.GetTimerId(), sc.GetCommand(), timeText(sc.GetDueAt()), next, sc.GetAttempts(), sc.GetActor())
 	}
 	return w.Flush()
 }

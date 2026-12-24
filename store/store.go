@@ -68,6 +68,9 @@ type Scheduled struct {
 	Next         time.Time
 	Attempts     int
 	Claim        time.Time
+	// Held reports a schedule from before the database was restored. It never
+	// runs. Cancel it, or schedule the command again under another ID.
+	Held bool `json:"-"`
 }
 
 // TimerName builds a reactor timer name.

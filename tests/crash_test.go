@@ -580,8 +580,8 @@ func expireTimerClaim(t *testing.T, c urdr.Cell, name string, started time.Time)
 	if claimedAt.Before(started) || claimedAt.After(time.Now()) {
 		t.Fatalf("unexpected timer claim deadline %v", old.Schedule.Claim)
 	}
-	entries, err := cellstate.Scan(ctx, c, shard, "due/", "", 2)
-	if err != nil || len(entries) != 1 || cellstate.NextAttempt(entries[0].GetKey()).UnixMicro() != old.Schedule.Next.UnixMicro() {
+	entries, err := cellstate.Scan(ctx, c, shard, cellstate.DueQueue(c.Epoch()), "", 2)
+	if err != nil || len(entries) != 1 || cellstate.NextAttempt(c.Epoch(), entries[0].GetKey()).UnixMicro() != old.Schedule.Next.UnixMicro() {
 		t.Fatalf("missing or inconsistent claim index: %v, %v", entries, err)
 	}
 	sc := *old.Schedule

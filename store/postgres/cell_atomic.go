@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
+	"time"
 
 	"connectrpc.com/connect/v2"
 
@@ -31,7 +32,8 @@ func (c *cell) CommitAtomic(ctx context.Context, req *v.CommitAtomicRequest) (*v
 	f := ds[0]
 	hash := sha256.Sum256(f.GetPayload())
 	key := decisionKey(cellatomic.Ref(f), f.GetCommandId(), f.GetEphemeralOutcome())
-	out := outcome{Key: key, Epoch: c.tokens.Epoch(), Command: f.GetCommand(), RequestHash: hash[:], Rejection: f.GetRejection()}
+	out := outcome{Key: key, Epoch: c.tokens.Epoch(), Command: f.GetCommand(), RequestHash: hash[:], Rejection: f.GetRejection(),
+		TokenExpires: commandtoken.Expiry(c.db.recordedNow(), c.db.tokenLifetime)}
 	a := appendRequest{
 		Outcome:      &out,
 		Retention:    c.retention(f.GetEphemeralOutcome()),
@@ -80,15 +82,8 @@ func (c *cell) CommitAtomic(ctx context.Context, req *v.CommitAtomicRequest) (*v
 	}
 	replayed := errors.Is(err, store.ErrDuplicateCommand)
 	if replayed {
-		var taken *duplicateCommandError
-		if errors.As(err, &taken) {
-			out = taken.Outcome
-		} else {
-			var found bool
-			out, found, err = c.db.Outcome(ctx, key, a.Retention)
-			if err != nil || !found {
-				return nil, connect.NewError(connect.CodeUnavailable, "command outcome unavailable")
-			}
+		if out, err = c.duplicateOutcome(ctx, err, key, a.Retention); err != nil {
+			return nil, err
 		}
 	} else if connect.CodeOf(err) == connect.CodeResourceExhausted {
 		return nil, err
@@ -100,7 +95,28 @@ func (c *cell) CommitAtomic(ctx context.Context, req *v.CommitAtomicRequest) (*v
 	return c.atomicResponse(out, refs, f.GetCommand(), hash[:], replayed)
 }
 
+// duplicateOutcome returns the recorded outcome of a command from the error of
+// its append. An append that could not read the outcome needs another query,
+// and a restore can come before it.
+func (c *cell) duplicateOutcome(ctx context.Context, duplicate error, key string, retention time.Duration) (outcome, error) {
+	var taken *duplicateCommandError
+	if errors.As(duplicate, &taken) {
+		return taken.Outcome, nil
+	}
+	out, found, err := c.db.Outcome(ctx, key, retention)
+	if err != nil {
+		return outcome{}, storageError(err)
+	}
+	if !found {
+		return outcome{}, connect.NewError(connect.CodeUnavailable, "command outcome unavailable")
+	}
+	return out, nil
+}
+
 func (c *cell) atomicResponse(out outcome, refs []store.StreamRef, name string, hash []byte, replayed bool) (*v.CommitAtomicResponse, error) {
+	if err := c.db.known(out.Epoch); err != nil {
+		return nil, err
+	}
 	if name != out.Command || !bytes.Equal(hash, out.RequestHash) || len(out.Streams) != len(refs) {
 		return nil, cellatomic.ReusedID()
 	}
@@ -115,13 +131,14 @@ func (c *cell) atomicResponse(out outcome, refs []store.StreamRef, name string, 
 }
 
 // token names the events of a recorded outcome. It carries the epoch of the
-// commit, so that a replay after a restore does not look like a new command.
+// commit and the end of its query period, so that a replay gives the same token
+// and neither a restore nor the replay makes it valid again.
 func (c *cell) token(out outcome) string {
 	written := make([]commandtoken.Range, len(out.Streams))
 	for i, s := range out.Streams {
-		written[i] = commandtoken.Appended(s.Stream, s.Version, s.Events, c.position(c.db.shard(s.Stream), s.Seq))
+		written[i] = commandtoken.Appended(s.Stream, s.Version, s.Events, c.position(c.db.shard(s.Stream), out.Epoch, s.Seq))
 	}
-	return c.tokens.Issue(out.Epoch, written...)
+	return c.tokens.Issue(out.Epoch, out.TokenExpires, written...)
 }
 
 // LookupAtomic recovers both stream versions from the first stream's outcome.

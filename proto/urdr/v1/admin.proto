@@ -458,6 +458,9 @@ message ScheduledCommand {
   // the timer; both empty for a command ScheduleAt scheduled.
   string reactor = 11;
   string timer_id = 12;
+  // Whether it is from before the database was restored. It then never runs,
+  // because it could have run already.
+  bool held = 40;
 }
 
 message CancelScheduledCommandRequest {

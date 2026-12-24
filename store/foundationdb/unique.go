@@ -89,7 +89,7 @@ func (g *gateway) LookupUnique(ctx context.Context, r *v.LookupUniqueRequest) (*
 	if err := cellatomic.CheckLookup(r); err != nil {
 		return nil, err
 	}
-	return run(ctx, g.db.ReadTransact, func(tx fdb.ReadTransaction) (*v.LookupUniqueResponse, error) {
+	return read(ctx, g, func(tx fdb.ReadTransaction) (*v.LookupUniqueResponse, error) {
 		raw := tx.Get(g.uniqueKey(r.GetNamespace(), r.GetValue())).MustGet()
 		if raw == nil {
 			return &v.LookupUniqueResponse{}, nil

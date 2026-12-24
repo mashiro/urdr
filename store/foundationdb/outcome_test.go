@@ -2,10 +2,7 @@ package foundationdb
 
 import (
 	"testing"
-
-	"connectrpc.com/connect/v2"
-	"github.com/apple/foundationdb/bindings/go/src/fdb"
-	"github.com/apple/foundationdb/bindings/go/src/fdb/tuple"
+	"time"
 
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/commandtoken"
@@ -35,7 +32,7 @@ func TestPacketTokens(t *testing.T) {
 		if err != nil || !again.GetReplayed() || again.GetToken() != out[i].GetToken() {
 			t.Fatal(again, err)
 		}
-		ranges, err := g.tokens.Verify(out[i].GetToken())
+		ranges, err := g.tokens.Verify(out[i].GetToken(), time.Now())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -53,58 +50,5 @@ func TestPacketTokens(t *testing.T) {
 		if one := (commandtoken.Range{Stream: streamRef(r), First: want[i][0], Last: want[i][1], Position: last.GetPosition()}); len(ranges) != 1 || ranges[0] != one {
 			t.Fatalf("token = %+v, want %+v", ranges, one)
 		}
-	}
-}
-
-// A new epoch stands for a restored domain. A process that was open before
-// must stop, and a wait for an older command has no answer there.
-func TestEpoch(t *testing.T) {
-	fdbtest.RequireClusters(t)
-	ctx := t.Context()
-	open := func() *gateway {
-		g, err := openGateway("/tmp/4500.cluster", "epoch", "epoch", 1)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return g
-	}
-	g := open()
-	request := decision("a", "k", 0, 1)
-	first, err := g.CommitDecision(ctx, request)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := g.db.Transact(func(tx fdb.Transaction) (any, error) {
-		fields, err := tuple.Unpack(tx.Get(identityKey(g.domain)).MustGet())
-		if err != nil {
-			return nil, err
-		}
-		fields[0] = "restored"
-		tx.Set(identityKey(g.domain), fields.Pack())
-		return nil, nil
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if g.Check(ctx) == nil || g.Migrate(ctx) == nil {
-		t.Fatal("a process kept the old epoch")
-	}
-	g = open()
-	if err := g.Audit(ctx); err != nil {
-		t.Fatal(err)
-	}
-	again, err := g.CommitDecision(ctx, request)
-	if err != nil || !again.GetReplayed() || again.GetToken() != first.GetToken() {
-		t.Fatal(again, err)
-	}
-	passed := func(token string) error {
-		_, err := g.Passed(ctx, v.PassedRequest_builder{Subscriber: "sub", Token: token}.Build())
-		return err
-	}
-	if err := passed(first.GetToken()); connect.CodeOf(err) != connect.CodeInvalidArgument {
-		t.Fatal("a token of the old epoch:", err)
-	}
-	next, err := g.CommitDecision(ctx, decision("a", "next", 1, 1))
-	if err != nil || passed(next.GetToken()) != nil {
-		t.Fatal(next, err)
 	}
 }

@@ -1001,6 +1001,8 @@ app := urdr.New(cell,
   - `postgres.WithOutcomeRetention(d)` retains explicit command IDs forever
     by default. Positive durations below ten seconds round up to ten seconds.
     Internal results expire after one hour or the shorter configured duration.
+  - `postgres.WithTokenLifetime(d)` (default 24 hours) sets the query period of
+    [command tokens](#command-tokens).
 
 ### Testing
 
@@ -1062,12 +1064,13 @@ need them — never in `urdr`, `store` or `publish`.
 
 | Package | Contents |
 | --- | --- |
-| `github.com/mashiro/urdr` | Core CQRS + ES API: `App`, `Stream`, `Command`, `Observe`, `ObserveTo`, `ObserveBatch`, `ApplyOnce`, `Receipts`, `NewTrackedView`, `ProjectBatch`, `AppliedQuery`, `ViewStore`, `Cell`, `CellSetup`, `CellSubscribers`, `CellInspect`, `CellState`, `CellAtomic`, `Connect`, `Run`, `RunContext`, `Config`, `Server`, `Unique`, `UniqueTx`, `StreamRef`, `Reactor`, `Relay`, `StateQuery`, `AwaitQuery`, `Awaiter`, `Paginate`, `ServeEvents`, `Expose`, `Authorized`, `AdminServer`, `WithCloser`, `ErrClosed` |
+| `github.com/mashiro/urdr` | Core CQRS + ES API: `App`, `Stream`, `Command`, `Observe`, `ObserveTo`, `ObserveBatch`, `ApplyOnce`, `Receipts`, `NewTrackedView`, `ProjectBatch`, `AppliedQuery`, `ViewStore`, `Cell`, `CellSetup`, `CellSubscribers`, `CellInspect`, `CellState`, `CellAtomic`, `Connect`, `Run`, `RunContext`, `Config`, `Server`, `Unique`, `UniqueTx`, `StreamRef`, `Reactor`, `Relay`, `StateQuery`, `AwaitQuery`, `Awaiter`, `Paginate`, `ServeEvents`, `Expose`, `Authorized`, `AdminServer`, `WithCloser`, `ErrClosed`, `TokenExpired`, `BeforeRestore` |
 | `github.com/mashiro/urdr/store` | Values shared by adapters including `StreamRef`, `Record`, `UniqueOp` and `Position` |
-| `github.com/mashiro/urdr/store/postgres` | PostgreSQL Cell (`pgx/v5`) with `Open`, `Driver`, `NewCell`, `Option`, `WithShards`, `WithOutcomeRetention` |
-| `github.com/mashiro/urdr/store/foundationdb` | FoundationDB cluster client (cgo and native client) with `Open`, `Driver`, `OpenDomain`, `Option` |
+| `github.com/mashiro/urdr/store/postgres` | PostgreSQL Cell (`pgx/v5`) with `Open`, `Driver`, `NewCell`, `Option`, `WithShards`, `WithOutcomeRetention`, `WithTokenLifetime`, `OpenRecovery` |
+| `github.com/mashiro/urdr/store/foundationdb` | FoundationDB cluster client (cgo and native client) with `Open`, `Driver`, `OpenDomain`, `Option`, `OpenRecovery` |
+| `github.com/mashiro/urdr/recovery` | Isolating, inspecting and resuming the storage of a Cell after a restore: `Storage`, `Report`, `Approval`, `NewEpoch` |
 | `github.com/mashiro/urdr/store/postgres/postgrestest` | Isolated per-test PostgreSQL database helper: `Open`, `Pool`, `URL` |
-| `github.com/mashiro/urdr/celltest` | Cell contract suite (`Run`) |
+| `github.com/mashiro/urdr/celltest` | Cell contract suite: `Run`, and `RunRestore` for a storage that is restored |
 | `github.com/mashiro/urdr/publish/redis/redistest` | Per-test Redis helper |
 | `github.com/mashiro/urdr/receipts/postgres` | Receipts of `ApplyOnce` and evidence of tracked Views (`Views`) for a read model written through `pgx/v5` |
 | `github.com/mashiro/urdr/publish` | Broker publisher contract: `Publisher`, `Message`, `Header` |
@@ -1093,8 +1096,8 @@ need them — never in `urdr`, `store` or `publish`.
 
 A Cell combines a sharded event log, command outcomes, conditional state,
 subscriber grants and inspection. The operational methods use the generated
-[storage messages](../proto/urdr/v1/cluster.proto). Run `celltest.Run(t, open)`
-and the application suite in `tests/` for each adapter.
+[storage messages](../proto/urdr/v1/cluster.proto). Run `celltest.Run(t, open)`,
+`celltest.RunRestore` and the application suite in `tests/` for each adapter.
 
 - A stream belongs to one shard. A position is an encoded `store.Position`
   with the source, the shard and a key. The keys of one shard increase byte
@@ -1758,15 +1761,22 @@ caller's HTTP client open.
   former cluster members, legacy outcomes and
   incompatible reactor state. No data conversion runs on startup.
 - `store/foundationdb.OpenDomain(clusterFile, domain, source, shards, opts...)`
-  binds a domain synchronously. It accepts `WithOutcomeRetention` and
-  `WithMaxGrantAge`. `foundationdb.Open(ctx, url)` takes the cluster
+  binds a domain synchronously. It accepts `WithOutcomeRetention`,
+  `WithTokenLifetime` and `WithMaxGrantAge`. `foundationdb.Open(ctx, url)` takes the cluster
   file, domain, source and shards from a URL, and
   `foundationdb.Driver{Options: ...}.Open` the options too. Both check the
   context before binding. Cancellation cannot interrupt the bind.
   Closing cancels queue watches and leaves the process-wide database handle
   and domain binding intact.
 
-Both stores accept `WithOutcomeRetention` to set command outcome retention.
+After a restore from a backup, `postgres.OpenRecovery` and
+`foundationdb.OpenRecovery` open the database for the
+[`recovery`](OPERATIONS.md#restoring-an-earlier-state) package. The Cell stays
+closed until `Resume`. From then on every subscriber starts paused until
+`Resume` is called on it, also one with a new name.
+
+Both stores accept `WithOutcomeRetention` to set command outcome retention, and
+`WithTokenLifetime` for the query period of command tokens.
 App options carry no storage policy.
 Both databases and the in-memory Cell raise positive values below 10s to
 10s and retain generated outcomes for at most an hour.
@@ -1791,14 +1801,23 @@ deduplicate by `Delivery.Position`.
 
 ### Position scope
 
-Command tokens, subscription cursors, and event positions contain a persistent
-database source ID. `Await` and subscriptions reject what another database
-issued with `InvalidArgument`. Positions are opaque to applications, including
-failure positions. Positions and cursors have a checksum, so a value that was
-cut or changed by accident is refused too. The checksum is no signature, and a
-position gives no right to read an event. Separate read-model
-databases need their own durable consumed-source checkpoints; local `Await` is not
-a cross-DB barrier.
+`Delivery.Position` is the permanent ID of an event. It names the database's
+source, the epoch in which the event was committed, the shard and the place in
+the shard. Every way to see the event gives the same position: delivery, replay,
+subscriptions, relays, the admin API and `caused_by`. It is the same through a
+direct Cell and over HTTP. A restore of the database starts another epoch, and
+only events committed afterwards have it. Treat positions as opaque, including
+failure positions. Compare them with `Cell.ComparePositions`, which orders two
+events of one shard. Never order epochs. Positions and cursors have a checksum,
+so a value that was cut or changed by accident is refused. The checksum is no
+signature, and a position gives no right to read an event.
+
+Command tokens and subscription cursors also hold the source and an epoch.
+`Await` and subscriptions reject what another database issued with
+`InvalidArgument`, and also what they issued before a
+[restore](OPERATIONS.md#restoring-an-earlier-state). Separate read-model
+databases need their own durable consumed-source checkpoints; local `Await` is
+not a cross-DB barrier.
 
 ### Tracked Views
 
@@ -1951,10 +1970,30 @@ complete application with two databases.
 
 `Result.Token` names everything that one command wrote. For each stream with
 new events, at most two, it has the first and the last version and the position
-of the last event. It also has the source and its epoch at the commit. The epoch
-identifies one history of the database. A command without events gets a token
+of the last event. It also has the source, its epoch at the commit and the end of
+the token's query period. A command without events gets a token
 too. Repeating a command ID returns the same token for as long as the Cell keeps
 the outcome.
+
+A token has a query period, by default 24 hours from the commit. Set it with
+`WithTokenLifetime` of the `postgres` or `foundationdb` package. Afterwards the
+Cell refuses the token, also when the subscriber handled the events, and a wait
+that has begun ends. Repeating the command returns the same token and does not
+extend the period. The period is independent of how long the Cell keeps the
+outcome (`WithOutcomeRetention`): a token can expire first, and it stays valid
+until its deadline when the outcome is gone.
+
+| Token | Error | Reason in `google.rpc.ErrorInfo` | What to do |
+| --- | --- | --- | --- |
+| After its query period | `FailedPrecondition`, `urdr.TokenExpired(err)` | `COMMAND_TOKEN_EXPIRED` | The command stays committed. Drop the token and read without waiting. |
+| From before a restore | `InvalidArgument`, `urdr.BeforeRestore(err)` | `COMMAND_TOKEN_RESTORED` | Send the same command ID again to learn whether the database still has the command. |
+| Changed, incomplete or of another database | `InvalidArgument` | none | Fix the caller. |
+
+The domain of these reasons is `urdr`. The errors reach a caller of a generated
+query with an `after` token, so a browser can read them too. A cursor from
+before a restore has the reason `CURSOR_RESTORED`, and a process that must open
+the Cell again gets `FailedPrecondition` with `DATABASE_RESTORED`.
+`urdr.BeforeRestore` recognizes them all.
 
 A token is not a position. `Delivery.Position` identifies one event, for
 receipts, `SkipFailed` and `caused_by`. `Await` takes only tokens, and nothing
@@ -1976,6 +2015,7 @@ at one read version:
 | started after one of the events and never gets it | `OutOfRange` |
 | any, and the command wrote no events | returns nil |
 | any, and one of the streams was deleted | `FailedPrecondition` |
+| any, and the query period of the token is over | `FailedPrecondition` |
 
 A subscriber that starts with `FromReactor` also gets the unread events of the
 streams that were parked for the other one. Those stay in its range after it

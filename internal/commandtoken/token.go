@@ -11,14 +11,16 @@ import (
 	"encoding/binary"
 	"math"
 	"strings"
+	"time"
 
 	"connectrpc.com/connect/v2"
 
+	"github.com/mashiro/urdr/internal/cellatomic"
 	"github.com/mashiro/urdr/store"
 )
 
 const (
-	format = "c1."
+	format = "c3."
 	// maxRanges is how many streams a command writes at most.
 	maxRanges = 2
 )
@@ -30,7 +32,7 @@ type Range struct {
 	Stream store.StreamRef
 	// First and Last are stream versions, both included.
 	First, Last uint64
-	// Position is the source-scoped position of the last event.
+	// Position is the ID of the last event.
 	Position string
 }
 
@@ -44,6 +46,9 @@ type Token struct {
 	Source string
 	// Epoch identifies the history of the source at the commit. It has no order.
 	Epoch string
+	// Expires is the end of the query period, in microseconds. The outcome of
+	// the command can stay recorded for a longer or a shorter time.
+	Expires time.Time
 	// Ranges is empty for a command that wrote no events.
 	Ranges []Range
 }
@@ -66,18 +71,32 @@ func NewIssuer(source, epoch string, key []byte) Issuer {
 // Epoch returns the current epoch, which a Cell records with each command.
 func (i Issuer) Epoch() string { return i.epoch }
 
-// Issue returns the token of a command that committed in the epoch. It leaves
-// out a range without events. The same arguments give the same token.
-func (i Issuer) Issue(epoch string, ranges ...Range) string {
+// DefaultLifetime is the query period of a token unless a Cell sets another.
+const DefaultLifetime = 24 * time.Hour
+
+// Expiry returns the end of the query period of a command that commits at now.
+// A Cell records it with the outcome, so that a replay does not extend it.
+func Expiry(now time.Time, lifetime time.Duration) time.Time {
+	return now.Add(lifetime).UTC().Truncate(time.Microsecond)
+}
+
+// Issue returns the token of a command that committed in the epoch, for queries
+// before expires. It leaves out a range without events. The same arguments give
+// the same token.
+func (i Issuer) Issue(epoch string, expires time.Time, ranges ...Range) string {
+	if expires.UnixMicro() <= 0 {
+		panic("urdr: a token needs the end of its query period")
+	}
 	body := appendText(nil, i.source)
 	body = appendText(body, epoch)
+	body = binary.AppendUvarint(body, uint64(expires.UnixMicro()))
 	for _, r := range ranges {
 		if r.First > r.Last {
 			continue
 		}
 		last, err := store.ParsePosition(r.Position)
-		if err != nil || last.Source != i.source {
-			panic("urdr: a token names an event of this database")
+		if err != nil || last.Source != i.source || last.Epoch != epoch || last.Key == "" {
+			panic("urdr: a token names an event of its own commit")
 		}
 		body = appendText(body, r.Stream.Type)
 		body = appendText(body, r.Stream.ID)
@@ -96,8 +115,9 @@ func (i Issuer) sign(text string) string {
 }
 
 // Verify returns the ranges of a token that this database issued in its
-// current epoch, and InvalidArgument for any other.
-func (i Issuer) Verify(token string) ([]Range, error) {
+// current epoch, and InvalidArgument for any other. After its query period a
+// genuine token is FailedPrecondition, whatever became of its events.
+func (i Issuer) Verify(token string, now time.Time) ([]Range, error) {
 	t, err := Parse(token)
 	if err != nil {
 		return nil, err
@@ -109,7 +129,10 @@ func (i Issuer) Verify(token string) ([]Range, error) {
 		return nil, invalid("the command token was changed after the database issued it")
 	}
 	if t.Epoch != i.epoch {
-		return nil, invalid("the command token is from before the database was restored")
+		return nil, cellatomic.TokenRestored()
+	}
+	if !now.Before(t.Expires) {
+		return nil, cellatomic.TokenExpired()
 	}
 	return t.Ranges, nil
 }
@@ -125,6 +148,11 @@ func Parse(token string) (Token, error) {
 	}
 	d := decoder{body: body}
 	t := Token{Source: d.text(), Epoch: d.text()}
+	expires := d.number()
+	if expires == 0 || expires > math.MaxInt64 {
+		return Token{}, bad
+	}
+	t.Expires = time.UnixMicro(int64(expires)).UTC()
 	for len(d.body) > 0 && !d.failed {
 		// Each position includes the source. Bound the number of copies
 		// before decoding another range from an unverified token.
@@ -136,7 +164,7 @@ func Parse(token string) (Token, error) {
 		if r.First == 0 || r.Last < r.First || r.Last > math.MaxInt64 || shard > math.MaxInt32 {
 			return Token{}, bad
 		}
-		r.Position = store.Position{Source: t.Source, Shard: int(shard), Key: d.text()}.String()
+		r.Position = store.Position{Source: t.Source, Epoch: t.Epoch, Shard: int(shard), Key: d.text()}.String()
 		t.Ranges = append(t.Ranges, r)
 	}
 	if d.failed {

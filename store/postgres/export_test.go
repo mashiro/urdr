@@ -1,7 +1,13 @@
 package postgres
 
 import (
+	"context"
+	"time"
+
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/mashiro/urdr"
+	"github.com/mashiro/urdr/store"
 )
 
 // TestDatabase exposes SQL primitives only to the adapter tests.
@@ -20,4 +26,16 @@ func NewTestDatabase(pool *pgxpool.Pool, opts ...Option) *TestDatabase {
 }
 
 func (s *database) TestPool() *pgxpool.Pool { return s.pool }
-func (s *database) TestSource() string      { return *s.source.Load() }
+func (s *database) TestSource() string      { return s.bound.Load().source }
+
+// DuplicateOutcome reads the outcome of a command after its append failed with
+// duplicate.
+func DuplicateOutcome(ctx context.Context, opened urdr.Cell, duplicate error, stream store.StreamRef, id string) (Outcome, error) {
+	return opened.(*cell).duplicateOutcome(ctx, duplicate, decisionKey(stream, id, false), 0)
+}
+
+// NextSweep returns when a poll of the Cell asks the database again for released
+// claims, and lets the next one do so.
+func NextSweep(opened urdr.Cell) time.Time {
+	return time.Unix(0, opened.(*cell).nextSweep.Swap(0))
+}

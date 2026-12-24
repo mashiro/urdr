@@ -6,8 +6,10 @@ import (
 	"testing"
 
 	"connectrpc.com/connect/v2"
+	"google.golang.org/protobuf/proto"
 
 	v "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/internal/cellatomic"
 	"github.com/mashiro/urdr/internal/logposition"
 	"github.com/mashiro/urdr/internal/scoped"
 	"github.com/mashiro/urdr/store"
@@ -29,7 +31,7 @@ var logs = map[string]struct {
 // both returns the log as the storage process and as an HTTP client has it.
 func both(t *testing.T, source string, shards int) map[string]logposition.Log {
 	t.Helper()
-	direct := logposition.New(source, shards)
+	direct := logposition.New(source, shards, logposition.Started("first"))
 	remote, err := logposition.Parse(direct.PositionInfo())
 	if err != nil {
 		t.Fatal(err)
@@ -43,7 +45,7 @@ func TestPositionsFollowTheOrderKey(t *testing.T) {
 			t.Run(name+"/"+side, func(t *testing.T) {
 				last := tc.shards - 1
 				at := func(shard, i int) string {
-					return store.Position{Source: "shop", Shard: shard, Key: tc.keys[i]}.String()
+					return store.Position{Source: "shop", Epoch: "first", Shard: shard, Key: tc.keys[i]}.String()
 				}
 				if log.Shards() != tc.shards {
 					t.Fatalf("Shards() = %d, want %d", log.Shards(), tc.shards)
@@ -73,8 +75,8 @@ func TestPositionsFollowTheOrderKey(t *testing.T) {
 				for name, bad := range map[string]string{
 					"empty":          "",
 					"text":           "bad",
-					"another source": store.Position{Source: "store", Shard: last, Key: tc.keys[0]}.String(),
-					"beyond the log": store.Position{Source: "shop", Shard: tc.shards, Key: tc.keys[0]}.String(),
+					"another source": store.Position{Source: "store", Epoch: "first", Shard: last, Key: tc.keys[0]}.String(),
+					"beyond the log": store.Position{Source: "shop", Epoch: "first", Shard: tc.shards, Key: tc.keys[0]}.String(),
 					"cut":            good[:len(good)-1],
 					"longer":         good + "A",
 					"a cursor":       log.Cursor(map[int]string{last: good}),
@@ -100,7 +102,7 @@ func TestCursorKeepsEveryVisitedShard(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			positions := map[int]string{}
 			for i, shard := range []int{0, tc.shards / 2, tc.shards - 1} {
-				positions[shard] = store.Position{Source: "shop", Shard: shard, Key: tc.keys[i%len(tc.keys)]}.String()
+				positions[shard] = store.Position{Source: "shop", Epoch: "first", Shard: shard, Key: tc.keys[i%len(tc.keys)]}.String()
 			}
 			cursor := sides["direct"].Cursor(positions)
 			if again := sides["remote"].Cursor(positions); again != cursor {
@@ -129,8 +131,8 @@ func TestCursorKeepsEveryVisitedShard(t *testing.T) {
 				}
 			}
 			for name, other := range map[string]logposition.Log{
-				"another source": logposition.New("store", tc.shards),
-				"a smaller log":  logposition.New("shop", tc.shards-1),
+				"another source": logposition.New("store", tc.shards, logposition.Started("first")),
+				"a smaller log":  logposition.New("shop", tc.shards-1, logposition.Started("first")),
 			} {
 				if _, err := other.DecodeCursor(cursor); connect.CodeOf(err) != connect.CodeInvalidArgument {
 					t.Errorf("%s accepted the cursor: %v", name, err)
@@ -143,10 +145,10 @@ func TestCursorKeepsEveryVisitedShard(t *testing.T) {
 // A cursor has one text. Another text for the same positions, or two positions
 // on a shard, does not come from Cursor even with a valid checksum.
 func TestDecodeCursorRefusesAnotherText(t *testing.T) {
-	log := logposition.New("shop", 4)
-	if got := scoped.Encode("w1", "shop", []byte("\x01\x01a\x02\x01b")); got != log.Cursor(map[int]string{
-		1: store.Position{Source: "shop", Shard: 1, Key: "a"}.String(),
-		2: store.Position{Source: "shop", Shard: 2, Key: "b"}.String(),
+	log := logposition.New("shop", 4, logposition.Started("first"))
+	if got := scoped.Encode("w2", "shop", []byte("\x05first\x01\x01a\x02\x01b")); got != log.Cursor(map[int]string{
+		1: store.Position{Source: "shop", Epoch: "first", Shard: 1, Key: "a"}.String(),
+		2: store.Position{Source: "shop", Epoch: "first", Shard: 2, Key: "b"}.String(),
 	}) {
 		t.Fatalf("a cursor is not %q", got)
 	}
@@ -159,14 +161,14 @@ func TestDecodeCursorRefusesAnotherText(t *testing.T) {
 		"a shard without a key":  "\x01",
 		"a shard not in the log": "\x04\x01a",
 	} {
-		if got, err := log.DecodeCursor(scoped.Encode("w1", "shop", []byte(body))); connect.CodeOf(err) != connect.CodeInvalidArgument {
+		if got, err := log.DecodeCursor(scoped.Encode("w2", "shop", []byte("\x05first"+body))); connect.CodeOf(err) != connect.CodeInvalidArgument {
 			t.Errorf("%s: %v, %v, want InvalidArgument", name, got, err)
 		}
 	}
 }
 
 func TestEmptyCursorStartsAtTheBeginning(t *testing.T) {
-	log := logposition.New("shop", 4)
+	log := logposition.New("shop", 4, logposition.Started("first"))
 	if got := log.Cursor(nil); got != "" {
 		t.Errorf("cursor of no positions = %q", got)
 	}
@@ -178,12 +180,129 @@ func TestEmptyCursorStartsAtTheBeginning(t *testing.T) {
 func TestParseRefusesAnImpossibleLog(t *testing.T) {
 	for name, info := range map[string]*v.PositionInfo{
 		"nothing":         nil,
-		"no source":       v.PositionInfo_builder{Shards: 4}.Build(),
-		"no shards":       v.PositionInfo_builder{Source: "shop"}.Build(),
-		"too many shards": v.PositionInfo_builder{Source: "shop", Shards: math.MaxInt32 + 1}.Build(),
+		"no source":       v.PositionInfo_builder{Shards: 4, Epoch: "first"}.Build(),
+		"no epoch":        v.PositionInfo_builder{Source: "shop", Shards: 4}.Build(),
+		"no shards":       v.PositionInfo_builder{Source: "shop", Epoch: "first"}.Build(),
+		"too many shards": v.PositionInfo_builder{Source: "shop", Epoch: "first", Shards: math.MaxInt32 + 1}.Build(),
+		"a short past":    v.PositionInfo_builder{Source: "shop", Epoch: "second", Shards: 4, PastEpochs: []*v.PastEpoch{v.PastEpoch_builder{Epoch: "first", Ends: [][]byte{{1}}}.Build()}}.Build(),
 	} {
 		if _, err := logposition.Parse(info); connect.CodeOf(err) != connect.CodeDataLoss {
 			t.Errorf("Parse accepted %s: %v", name, err)
+		}
+	}
+}
+
+// A client compares positions without a call, whatever the number of shards.
+func TestLogWithTheMostShards(t *testing.T) {
+	last := math.MaxInt32 - 1
+	for side, log := range both(t, "shop", math.MaxInt32) {
+		a, b := log.At(last, "a"), log.At(last, "b")
+		if cmp, ok := log.ComparePositions(a, b); !ok || cmp != -1 {
+			t.Errorf("%s: ComparePositions = %d, %v", side, cmp, ok)
+		}
+		if j, err := log.ShardOf(b); err != nil || j != last {
+			t.Errorf("%s: ShardOf = %d, %v", side, j, err)
+		}
+		if got, err := log.DecodeCursor(log.Cursor(map[int]string{last: a})); err != nil || got[last] != a {
+			t.Errorf("%s: DecodeCursor = %v, %v", side, got, err)
+		}
+	}
+}
+
+// Two restores of one backup keep the events up to the third key. Each copy then
+// gets its own next event, at the same place.
+func TestTwoRestoresOfOneBackup(t *testing.T) {
+	keys := []string{"\x00", "a", "a\x00\xff", "b", "c"}
+	kept, next := keys[2], keys[3]
+	id := func(epoch string, shard int, key string) string {
+		return store.Position{Source: "shop", Epoch: epoch, Shard: shard, Key: key}.String()
+	}
+	first := logposition.Started("first")
+	ends := []string{kept, ""}
+	before := both(t, "shop", 2)
+	for side := range before {
+		t.Run(side, func(t *testing.T) {
+			open := func(h logposition.History) logposition.Log {
+				t.Helper()
+				l := logposition.New("shop", 2, h)
+				if err := l.Validate(); err != nil {
+					t.Fatal(err)
+				}
+				if side == "remote" {
+					l, _ = logposition.Parse(l.PositionInfo())
+				}
+				return l
+			}
+			before, left, right := open(first), open(first.Restored("left", ends)), open(first.Restored("right", ends))
+			for _, l := range []logposition.Log{before, left, right} {
+				for _, key := range keys[:3] {
+					if got := l.At(0, key); got != id("first", 0, key) {
+						t.Errorf("the kept event %q became %q", key, got)
+					}
+				}
+				if cmp, ok := l.ComparePositions(l.At(0, kept), l.At(0, next)); !ok || cmp >= 0 {
+					t.Error("order in one history:", cmp, ok)
+				}
+			}
+			if ids := map[string]bool{before.At(0, next): true, left.At(0, next): true, right.At(0, next): true}; len(ids) != 3 {
+				t.Error("different events share an ID:", ids)
+			}
+			for _, lost := range []string{before.At(0, next), left.At(0, next)} {
+				if _, err := right.ShardOf(lost); connect.CodeOf(err) != connect.CodeInvalidArgument {
+					t.Errorf("took the position of an event that the restore removed: %v", err)
+				}
+				if _, ok := right.ComparePositions(right.At(0, kept), lost); ok {
+					t.Error("compared positions of two histories")
+				}
+			}
+			// A shard without events keeps none of the first epoch.
+			if got := right.At(1, "\x00"); got != id("right", 1, "\x00") {
+				t.Errorf("first event of an empty shard = %q", got)
+			}
+			if _, err := right.ShardOf(id("right", 0, kept)); err == nil {
+				t.Error("took the new epoch for a kept event")
+			}
+			if !right.EndsAfter(0, "a") || right.EndsAfter(0, kept) || !right.EndsAfter(0, "") || right.EndsAfter(1, "") || before.EndsAfter(0, "") {
+				t.Error("EndsAfter does not follow the end of the past epoch")
+			}
+
+			seen := map[int]string{0: before.At(0, "a")}
+			cursor := before.Cursor(seen)
+			if _, err := right.DecodeCursor(cursor); connect.CodeOf(err) != connect.CodeInvalidArgument || !cellatomic.IsCursorRestored(err) {
+				t.Error("a cursor from before the restore:", err)
+			}
+			seen[1] = right.At(1, "\x00")
+			if got, err := right.DecodeCursor(right.Cursor(seen)); err != nil || got[0] != seen[0] || got[1] != seen[1] {
+				t.Error("a new cursor:", got, err)
+			}
+		})
+	}
+}
+
+func TestDescriptionCarriesTheHistory(t *testing.T) {
+	history := logposition.Started("first").Restored("second", []string{"b\xff", ""}).Restored("third", []string{"b\xff", "\x80"})
+	l := logposition.New("shop", 2, history)
+	got, err := logposition.Parse(l.PositionInfo())
+	if err != nil || !proto.Equal(got.PositionInfo(), l.PositionInfo()) || got.Epoch() != "third" || !got.Restored() {
+		t.Fatal(got, err)
+	}
+	for _, at := range []store.Position{{Shard: 0, Key: "b\xff", Epoch: "first"}, {Shard: 1, Key: "\x80", Epoch: "second"}, {Shard: 0, Key: "c", Epoch: "third"}, {Shard: 1, Key: "\x80\x00", Epoch: "third"}} {
+		if epoch := got.EpochAt(at.Shard, at.Key); epoch != at.Epoch {
+			t.Errorf("EpochAt(%d, %q) = %s, want %s", at.Shard, at.Key, epoch, at.Epoch)
+		}
+	}
+	for name, bad := range map[string]logposition.History{
+		"no epoch":         {},
+		"an empty epoch":   history.Restored("", []string{"c", "\x80"}),
+		"repeated epoch":   history.Restored("first", []string{"c", "\x80"}),
+		"moved back":       history.Restored("fourth", []string{"b", "\x80"}),
+		"lost a shard":     history.Restored("fourth", []string{"", "\x80"}),
+		"number of shards": history.Restored("fourth", []string{"c"}),
+		"no end":           append(history[:2:2], logposition.Epoch{ID: "fourth"}, logposition.Epoch{ID: "fifth"}),
+		"an ended last":    history[:2],
+	} {
+		if err := logposition.New("shop", 2, bad).Validate(); err == nil {
+			t.Errorf("accepted a history with %s", name)
 		}
 	}
 }

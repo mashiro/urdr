@@ -143,9 +143,9 @@ func TestAReactorSkipsTheEventItKeepsFailingOn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	foreign := at
-	foreign.Source = "foreign"
-	for _, bad := range []string{at.Key, foreign.String(), stuck.Token} {
+	foreign, earlier := at, at
+	foreign.Source, earlier.Epoch = "foreign", "earlier"
+	for _, bad := range []string{at.Key, foreign.String(), earlier.String(), stuck.Token} {
 		wantCode(t, mail.SkipFailed(ctx, bad), connect.CodeInvalidArgument)
 	}
 	if err := mail.SkipFailed(ctx, endOf(t, stuck.Token)); err != nil {

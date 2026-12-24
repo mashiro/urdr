@@ -1,0 +1,198 @@
+package urdrtest
+
+import (
+	"context"
+	"maps"
+	"slices"
+	"strings"
+	"time"
+
+	v "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/internal/cellatomic"
+	"github.com/mashiro/urdr/internal/cellstate"
+	"github.com/mashiro/urdr/internal/restore"
+	"github.com/mashiro/urdr/recovery"
+	"github.com/mashiro/urdr/store"
+)
+
+// Reopen returns another Cluster on the same contents, as another process would
+// open it. It fails between Isolate and Resume of Recovery. After a restore
+// only a Cluster that was opened later works.
+func (c *Cluster) Reopen() (*Cluster, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.isolated {
+		return nil, cellatomic.Isolated()
+	}
+	return c.bind(), nil
+}
+
+// Backup copies the contents. Each call of restore opens another Cluster with
+// that copy, which does not know that it is one: use Recovery before you write
+// to it.
+func (c *Cluster) Backup() (restore func() *Cluster) {
+	backup := c.copy()
+	return func() *Cluster { return backup.copy().bind() }
+}
+
+func (d *database) copy() *database {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	out := &database{
+		source: d.source, keys: d.keys, key: d.key, history: d.history, isolated: d.isolated, approval: d.approval,
+		lifetime: d.lifetime, shards: d.shards, retention: d.retention,
+		logs:    make([][]*v.ClusterRecord, len(d.logs)),
+		streams: make(map[store.StreamRef][]*v.ClusterRecord, len(d.streams)),
+		deleted: maps.Clone(d.deleted), snaps: maps.Clone(d.snaps), outs: maps.Clone(d.outs),
+		claims: make(map[cellatomic.Key]*claimGroup, len(d.claims)), groups: map[store.StreamRef]map[string]*claimGroup{},
+		lanes: make(map[laneKey]*testLane, len(d.lanes)), grants: maps.Clone(d.grants),
+		processors: maps.Clone(d.processors), state: make(map[int32]map[string]*v.StateEntry, len(d.state)),
+	}
+	for j, log := range d.logs {
+		out.logs[j] = slices.Clone(log)
+	}
+	for ref, records := range d.streams {
+		out.streams[ref] = slices.Clone(records)
+	}
+	for j, entries := range d.state {
+		out.state[j] = maps.Clone(entries)
+	}
+	for k, l := range d.lanes {
+		lane := *l
+		if l.active != nil {
+			grant := *l.active
+			lane.active = &grant
+		}
+		out.lanes[k] = &lane
+	}
+	// The pointer of a group is its identity.
+	groups := map[*claimGroup]*claimGroup{}
+	group := func(g *claimGroup) *claimGroup {
+		if groups[g] == nil {
+			groups[g] = &claimGroup{ref: g.ref, values: maps.Clone(g.values)}
+		}
+		return groups[g]
+	}
+	for k, g := range d.claims {
+		out.claims[k] = group(g)
+	}
+	named := func(from map[string]*claimGroup) map[string]*claimGroup {
+		to := make(map[string]*claimGroup, len(from))
+		for ns, g := range from {
+			to[ns] = group(g)
+		}
+		return to
+	}
+	for ref, g := range d.groups {
+		out.groups[ref] = named(g)
+	}
+	for _, g := range d.stale {
+		out.stale = append(out.stale, named(g))
+	}
+	return out
+}
+
+// Recovery isolates, inspects and resumes the contents after a restore.
+func (c *Cluster) Recovery() recovery.Storage { return memoryRecovery{c.database} }
+
+type memoryRecovery struct{ *database }
+
+func (memoryRecovery) Close() error { return nil }
+
+func (d memoryRecovery) Isolate(ctx context.Context, epoch string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if begun, err := restore.Begin(d.history, d.isolated, epoch); begun || err != nil {
+		return err
+	}
+	ends := make([]string, d.shards)
+	for j, log := range d.logs {
+		if len(log) > 0 {
+			ends[j] = d.keys.encode(uint64(len(log)))
+		}
+	}
+	d.history, d.isolated, d.approval = d.history.Restored(epoch, ends), true, nil
+	clear(d.grants)
+	c := d.bind()
+	var subs []restore.Subscriber
+	for _, name := range d.subscribers() {
+		subs = append(subs, restore.Subscriber{Name: name, HandlerVersion: c.handlerVersion(name)})
+		for j := range d.logs {
+			k := laneKey{name, j}
+			if d.lanes[k] == nil {
+				d.lanes[k] = c.newLane(name)
+			}
+			l := d.lanes[k]
+			l.paused, l.active = true, nil
+			l.Lane = l.Restart(time.Now())
+		}
+	}
+	_, err := c.applyState(restore.Pause(subs...))
+	return err
+}
+
+// subscribers returns every name with a lane or a marker.
+func (d memoryRecovery) subscribers() []string {
+	names := map[string]bool{}
+	for k := range d.lanes {
+		names[k.subscriber] = true
+	}
+	for key := range d.state[0] {
+		if strings.HasPrefix(key, cellstate.GenerationPrefix) {
+			names[cellstate.ControlName(key)] = true
+		}
+	}
+	return slices.Sorted(maps.Keys(names))
+}
+
+func (d memoryRecovery) Inspect(ctx context.Context) (*recovery.Report, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.inspect()
+}
+
+func (d memoryRecovery) inspect() (*recovery.Report, error) {
+	r, err := restore.NewReport(d.source, d.history, d.isolated)
+	if err != nil {
+		return nil, err
+	}
+	for _, log := range d.logs {
+		r.Events += uint64(len(log))
+	}
+	r.Subscribers = d.subscribers()
+	for _, entries := range d.state {
+		n, err := cellstate.CountSchedules(slices.Collect(maps.Values(entries)))
+		if err != nil {
+			return nil, err
+		}
+		r.Schedules += n
+	}
+	return r, nil
+}
+
+func (d memoryRecovery) Resume(ctx context.Context, a recovery.Approval) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if done, err := restore.Resumed(d.history, d.isolated, d.approval, a); done || err != nil {
+		return err
+	}
+	r, err := d.inspect()
+	if err != nil {
+		return err
+	}
+	approval, err := restore.Approve(r, a)
+	if err != nil {
+		return err
+	}
+	d.approval, d.isolated = approval, false
+	return nil
+}

@@ -9,7 +9,7 @@ import (
 
 // ShardHeads returns the current sequence number of every shard.
 func (s *database) ShardHeads(ctx context.Context) ([]uint64, error) {
-	rows, err := s.pool.Query(ctx, `SELECT shard, seq FROM urdr_shards ORDER BY shard`)
+	rows, err := s.pool.Query(ctx, `SELECT shard, seq FROM urdr_shards WHERE `+s.inEpoch()+` ORDER BY shard`)
 	if err != nil {
 		return nil, err
 	}
@@ -28,20 +28,18 @@ func (s *database) ShardHeads(ctx context.Context) ([]uint64, error) {
 	return heads, rows.Err()
 }
 
-const readShardAfterSQL = `
+const shardAfterSQL = `
 		SELECT shard, seq, stream_type, stream_id, version, event_case, data, recorded_at,
-		       command, run_id, caused_by, correlation_id, actor, trace_parent, COALESCE(stored_at, recorded_at)
+		       command, run_id, caused_by, correlation_id, actor, trace_parent, COALESCE(stored_at, recorded_at), epoch
 		FROM urdr_events
-		WHERE shard = $1 AND seq > $2
-		ORDER BY seq ASC
-		LIMIT $3`
+		WHERE shard = $1 AND seq > $2`
 
 // ReadShardAfter reads up to limit events on shard with seq > afterSeq.
 func (s *database) ReadShardAfter(ctx context.Context, shard int16, afterSeq uint64, limit int) ([]event, error) {
 	if limit <= 0 {
 		return nil, nil
 	}
-	rows, err := s.pool.Query(ctx, readShardAfterSQL, shard, int64(afterSeq), limit)
+	rows, err := s.pool.Query(ctx, shardAfterSQL+` AND `+s.inEpoch()+` ORDER BY seq LIMIT $3`, shard, int64(afterSeq), limit)
 	if err != nil {
 		return nil, err
 	}
@@ -73,8 +71,8 @@ func (s *database) readLatest(ctx context.Context, limit int, typ string) ([]eve
 	}
 	rows, err := s.pool.Query(ctx, `
 		SELECT shard, seq, stream_type, stream_id, version, event_case, data, recorded_at,
-		       command, run_id, caused_by, correlation_id, actor, trace_parent, COALESCE(stored_at, recorded_at)
-		FROM urdr_events WHERE ($2::text='' OR stream_type=$2)
+		       command, run_id, caused_by, correlation_id, actor, trace_parent, COALESCE(stored_at, recorded_at), epoch
+		FROM urdr_events WHERE ($2::text='' OR stream_type=$2) AND `+s.inEpoch()+`
 		ORDER BY recorded_at DESC, shard DESC, seq DESC
 		LIMIT $1`, limit, typ,
 	)

@@ -8,7 +8,6 @@ import (
 
 	"github.com/apple/foundationdb/bindings/go/src/fdb"
 	"github.com/apple/foundationdb/bindings/go/src/fdb/tuple"
-	"google.golang.org/protobuf/proto"
 
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/cellstate"
@@ -68,8 +67,12 @@ func (g *gateway) heldPage(tx fdb.ReadTransaction, j int, l lane, ref store.Stre
 			return records, true, nil
 		}
 		rec := new(v.ClusterRecord)
-		if proto.Unmarshal(checkedBody(data), rec) != nil || streamRef(rec) != ref || rec.GetVersion() != from+uint64(i) {
+		epoch, ok := decodeEvent(data, rec)
+		if !ok || streamRef(rec) != ref || rec.GetVersion() != from+uint64(i) {
 			return nil, false, gap()
+		}
+		if err := g.checkEpoch(j, stamps[i].Bytes(), epoch); err != nil {
+			return nil, false, err
 		}
 		rec.SetPosition(g.position(j, stamps[i].Bytes()))
 		records = append(records, rec)
