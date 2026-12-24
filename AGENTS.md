@@ -15,6 +15,20 @@
   summary in the handoff so it survives worktree removal. No separate
   reports, transcripts or approval between steps are required.
 
+## Coordinating workers
+
+The integrator owns turnaround time. Compare elapsed time with similar
+tasks at handoffs and when work runs long. Use existing logs and progress
+to distinguish implementation, builds, tests, retries and waiting. Account
+for overlap. Avoid adding reporting work for the worker.
+
+Address the cause during the task. For example, unblock a dependency,
+reduce competing builds or move repeated setup into an existing task.
+Share the change with affected workers and check the next comparable run.
+Keep the verification order and final checks intact.
+
+## Project
+
 urdr is a Go framework for building CQRS applications for large-scale
 commerce. A shop should be able to start on one node and grow within one
 FoundationDB cluster without rewriting its business logic. Independent
@@ -104,8 +118,11 @@ Keep the code and these documents in agreement.
   independent work while a check runs.
 - When changing GitHub Actions workflows, run `arbitre` from the repository
   root to lint the workflows and their lockfile.
-- Start only the services the test uses, for example
-  `scripts/with-test-db postgres -- go test -run '^TestName$' ./tests`.
+- Use `mise run test:cells memory --run '^TestName$'` for application
+  tests. Substitute `postgres` or `foundationdb` as needed. For a Cell
+  contract, use e.g. `mise run test:cells memory --run '^TestMemoryCell$/^direct$/^short$' .`.
+  Always include `--run` during development. The task handles services,
+  shared caches and cleanup.
 - To run FoundationDB tests without that container, see
   [Run tests against a local cluster](docs/FOUNDATIONDB.md#run-tests-against-a-local-cluster).
 
