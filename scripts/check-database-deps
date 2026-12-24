@@ -6,8 +6,8 @@ packages=$(go list -f '{{if or .GoFiles .CgoFiles}}{{.ImportPath}} {{join .Deps 
     # selecting the packages that must also build without cgo.
     # PostgreSQL builds without cgo, so a successful build alone cannot
     # show that the CLI and shared packages are independent of the driver.
-    $1 ~ /^github[.]com\/mashiro\/urdr(\/(store|publish|cluster|admin|cmd\/urdr|recovery))?$/ &&
-        / github[.]com\/(jackc\/pgx|mashiro\/urdr\/(store|receipts))\// {
+    / github[.]com\/(jackc\/pgx|mashiro\/urdr\/(store|receipts))\// &&
+        $1 !~ /^github[.]com\/mashiro\/urdr\/(store\/|receipts\/|examples\/|tests(\/|$)|tools\/fleet\/fdbload(\/|$))/ {
         print $1 " unexpectedly depends on a database adapter or driver" > "/dev/stderr"
         exit 1
     }
