@@ -169,6 +169,15 @@ func (p *trackedProcess) wantStatus(t *testing.T, token string, want urdr.Applie
 	}
 }
 
+// waitForAck waits for the Cell's checkpoint before a test removes evidence.
+// A successful query alone only proves that the projection committed.
+func (p *trackedProcess) waitForAck(t *testing.T, token string) {
+	t.Helper()
+	if err := p.view.Await(awaitCtx(t), token); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func (p *trackedProcess) list(ctx context.Context, account, token string) ([]int64, error) {
 	out, err := p.query(ctx, testv1.ListLedgerRequest_builder{AccountId: account, After: token}.Build())
 	return out.GetAmounts(), err
@@ -271,6 +280,7 @@ func TestAppliedTellsWhatBecameOfACommand(t *testing.T) {
 		// The evidence of the other events stays, and proves nothing about this one.
 		more := p.put(t, "1", 1)
 		p.wantList(t, "1", more, 3)
+		p.waitForAck(t, first)
 		b.exec(t, `DELETE FROM urdr_view_results WHERE position = $1`, endOf(t, first))
 		p.wantRefused(t, first, urdr.AppliedLost, connect.CodeDataLoss)
 		p.wantStatus(t, more, urdr.AppliedAll)
@@ -314,6 +324,7 @@ func TestAppliedNeedsEveryEventOfTheRange(t *testing.T) {
 		}
 		urdrtest.Run(t, p.app)
 		p.wantList(t, "1", out.Token, 4321)
+		p.waitForAck(t, out.Token)
 		history, err := p.accounts.History(t.Context(), "1", 1, 0)
 		if err != nil {
 			t.Fatal(err)
@@ -373,6 +384,7 @@ func TestAppliedNeedsBothStreams(t *testing.T) {
 			broken.Store(false)
 			p.wantList(t, "1", moved.Token, 6)
 			p.wantStatus(t, moved.Token, urdr.AppliedAll)
+			p.waitForAck(t, moved.Token)
 			b.exec(t, `CREATE TABLE kept AS TABLE urdr_view_results`)
 			for _, account := range []string{"1", "2"} {
 				history, err := p.accounts.History(t.Context(), account, 0, 0)
@@ -692,15 +704,34 @@ func wantFailure(t *testing.T, view interface{ Err() error }) {
 	}
 }
 
+// heldViewAck lets a test remove the evidence before the Cell records progress.
+type heldViewAck struct {
+	urdr.Cell
+	release <-chan struct{}
+}
+
+func (c heldViewAck) Ack(ctx context.Context, r *urdrv1.AckRequest) (*urdrv1.AckResponse, error) {
+	select {
+	case <-c.release:
+		return c.Cell.Ack(ctx, r)
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
 func TestALostApplicationDatabaseIsNoticed(t *testing.T) {
 	t.Parallel()
 	_, open := testStore(t)
 	b := newBooks(t)
-	p := process(b, open(), "v1", nil).migrated(t)
+	release := make(chan struct{})
+	p := process(b, heldViewAck{open(), release}, "v1", nil).migrated(t)
 	stop := run(t, p.app)
 	token := p.put(t, "1", 7)
 	p.wantList(t, "1", token, 7)
 	b.exec(t, `TRUNCATE urdr_views, urdr_view_generations, urdr_view_results, ledger_v1`)
+	p.wantStatus(t, token, urdr.AppliedWaiting)
+	close(release)
+	p.waitForAck(t, token)
 	p.wantStatus(t, token, urdr.AppliedLost)
 	// A running worker does not start the tables again in the middle.
 	later := p.put(t, "1", 5)
