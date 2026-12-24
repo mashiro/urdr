@@ -176,6 +176,13 @@ func (s *database) runObservedTx(ctx context.Context, lock string, fn func(tx pg
 	})
 }
 
+// readTx gives several reads the same snapshot. It locks out no writer and is
+// never refused for a conflict, so it needs no retry. It takes more round trips
+// than one statement.
+func (s *database) readTx(ctx context.Context, fn func(tx pgx.Tx) error) error {
+	return pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, fn)
+}
+
 // once sends a statement without preparing it, as the first argument of a
 // query: a statement a connection has not sent before is prepared in a
 // round trip of its own, which one a process sends once as it starts would

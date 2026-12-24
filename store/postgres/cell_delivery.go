@@ -374,14 +374,42 @@ func (c *cell) PassedEvent(ctx context.Context, r *v.PassedEventRequest) (*v.Pas
 	return v.PassedEventResponse_builder{Passed: passed}.Build(), nil
 }
 
+// SubscriberProgress needs one statement unless a stream is parked. The events
+// of parked streams take more, and those read the lanes again in one snapshot:
+// events that a lane passed in between would count twice or not at all.
 func (c *cell) SubscriberProgress(ctx context.Context, names []string) ([]urdr.Progress, error) {
-	rows, err := c.db.pool.Query(ctx, `SELECT n.name,sum(s.seq)::bigint,sum(s.seq-coalesce(g.checkpoint,0))::bigint,coalesce(bool_or(g.paused),false),min(e.recorded_at),coalesce(max(g.handler_version),0),coalesce(sum(g.parked),0)::bigint
+	out, err := c.laneProgress(ctx, c.db.pool, names)
+	if err == nil && slices.ContainsFunc(out, func(p urdr.Progress) bool { return p.Parked > 0 }) {
+		err = c.db.readTx(ctx, func(tx pgx.Tx) (err error) {
+			if out, err = c.laneProgress(ctx, tx, names); err != nil {
+				return err
+			}
+			for i := range out {
+				if out[i].Parked > 0 {
+					if err := addHeld(ctx, tx, &out[i]); err != nil {
+						return err
+					}
+				}
+			}
+			return nil
+		})
+	}
+	if err != nil {
+		return nil, storageError(err)
+	}
+	return out, nil
+}
+
+// laneProgress counts the events that the lanes have not passed. addHeld adds
+// those of parked streams.
+func (c *cell) laneProgress(ctx context.Context, db stateReader, names []string) ([]urdr.Progress, error) {
+	rows, err := db.Query(ctx, `SELECT n.name,sum(s.seq)::bigint,sum(s.seq-coalesce(g.checkpoint,0))::bigint,coalesce(bool_or(g.paused),false),min(e.recorded_at),coalesce(max(g.handler_version),0),coalesce(sum(g.parked),0)::bigint
  FROM unnest($1::text[]) WITH ORDINALITY n(name,i) CROSS JOIN urdr_shards s
  LEFT JOIN urdr_grants g ON g.name=n.name AND g.shard=s.shard
  LEFT JOIN urdr_events e ON e.shard=s.shard AND e.seq=coalesce(g.checkpoint,0)+1
  GROUP BY n.i,n.name ORDER BY n.i`, names)
 	if err != nil {
-		return nil, storageError(err)
+		return nil, err
 	}
 	defer rows.Close()
 	var out []urdr.Progress
@@ -389,24 +417,14 @@ func (c *cell) SubscriberProgress(ctx context.Context, names []string) ([]urdr.P
 		p := urdr.Progress{Source: c.source}
 		var oldest *time.Time
 		if err := rows.Scan(&p.Name, &p.TotalEvents, &p.Behind, &p.Paused, &oldest, &p.HandlerVersion, &p.Parked); err != nil {
-			return nil, storageError(err)
+			return nil, err
 		}
 		if oldest != nil {
 			p.Lag = max(0, time.Since(*oldest))
 		}
 		out = append(out, p)
 	}
-	if err := rows.Err(); err != nil {
-		return nil, storageError(err)
-	}
-	for i := range out {
-		if out[i].Parked > 0 {
-			if err := c.addHeld(ctx, &out[i]); err != nil {
-				return nil, storageError(err)
-			}
-		}
-	}
-	return out, nil
+	return out, rows.Err()
 }
 
 func (c *cell) CaptureReplay(ctx context.Context, r *v.CaptureReplayRequest) (*v.CaptureReplayResponse, error) {
