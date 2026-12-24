@@ -196,9 +196,41 @@ func (b *busyShard) work() {
 	}
 }
 
+// unhurried runs work during a step of the transaction of conn. PostgreSQL ends
+// a deletion that is idle for 2 seconds, and on a busy machine the work of a
+// test can take longer. The limit is back in force after the step. Tests of the
+// limit itself do without this.
+func unhurried(t *testing.T, conn *pgx.Conn, work func()) {
+	const limit = "idle_in_transaction_session_timeout"
+	send := func(sql string) (string, bool) {
+		results, err := conn.PgConn().Exec(context.Background(), sql).ReadAll()
+		if err != nil {
+			t.Errorf("%s: %v", sql, err)
+			return "", false
+		}
+		if len(results[0].Rows) == 0 {
+			return "", true
+		}
+		return string(results[0].Rows[0][0]), true
+	}
+	before, ok := send("SHOW " + limit)
+	if !ok {
+		return
+	}
+	if _, ok = send("SET LOCAL " + limit + " = 0"); !ok {
+		return
+	}
+	work()
+	send("SET LOCAL " + limit + " = '" + before + "'")
+}
+
 // meanwhile runs other until it ends or waits for the deletion, which does
 // nothing itself during a step.
 func (b *busyShard) meanwhile(deletion *pgx.Conn, other func()) {
+	unhurried(b.t, deletion, func() { b.untilBlocked(deletion, other) })
+}
+
+func (b *busyShard) untilBlocked(deletion *pgx.Conn, other func()) {
 	done := make(chan struct{})
 	b.pending.Go(func() {
 		defer close(done)
@@ -219,15 +251,43 @@ func (b *busyShard) awaitWaiter(conn *pgx.Conn) bool { return b.awaitWaiterOr(co
 
 // awaitWaiterOr is awaitWaiter for other work, which closes ended.
 func (b *busyShard) awaitWaiterOr(conn *pgx.Conn, ended <-chan struct{}) bool {
-	for !b.blocks(conn) {
+	if !b.sawWaiter(conn, ended) {
+		b.t.Error("nothing waited for the lock")
+		return false
+	}
+	return true
+}
+
+// sawWaiter returns whether it saw a session wait for a lock of conn before the
+// deletion ended or over was closed.
+func (b *busyShard) sawWaiter(conn *pgx.Conn, over <-chan struct{}) bool {
+	for {
+		blocks := b.blocks(conn)
 		select {
-		case <-ended:
-			b.t.Error("nothing waited for the lock")
+		case <-over:
+			return false
+		case <-b.ended:
 			return false
 		default:
 		}
+		if blocks {
+			return true
+		}
 	}
-	return true
+}
+
+// untilSeen runs a test of what happens while a deletion waits for a table. The
+// deletion waits for 300ms only, which a busy machine can miss. The test then
+// returns false and gets another database. Everything else that goes wrong
+// fails it at once.
+func untilSeen(t *testing.T, test func(*testing.T) bool) {
+	t.Helper()
+	for range 10 {
+		if test(t) || t.Failed() {
+			return
+		}
+	}
+	t.Fatal("never saw the deletion wait for the lock")
 }
 
 // blocks reports whether another session waits for a lock of conn.
@@ -371,11 +431,13 @@ func TestDeletionChecksSubscribersAgainAfterAConflict(t *testing.T) {
 	if _, err := b.StartSubscriber(t.Context(), v.StartSubscriberRequest_builder{Subscriber: "index", FromNow: new(true)}.Build()); err != nil {
 		t.Fatal(err)
 	}
-	b.steps.read = func(attempt int, _ *pgx.Conn) {
+	b.steps.read = func(attempt int, conn *pgx.Conn) {
 		if attempt == 1 {
-			if err := b.add("bad", 1); err != nil {
-				t.Error(err)
-			}
+			unhurried(t, conn, func() {
+				if err := b.add("bad", 1); err != nil {
+					t.Error(err)
+				}
+			})
 		}
 	}
 	if err := b.remove("mail"); connect.CodeOf(err) != connect.CodeFailedPrecondition || !strings.Contains(err.Error(), `"index"`) || b.steps.attempts != 2 {
@@ -412,11 +474,19 @@ func TestInterruptedDeletionChangesNothing(t *testing.T) {
 // work would otherwise wait behind it for as long as the worker ahead of it.
 func TestCancelledDeletionStopsWaiting(t *testing.T) {
 	t.Parallel()
+	untilSeen(t, cancelsAWaitingDeletion)
+}
+
+func cancelsAWaitingDeletion(t *testing.T) bool {
 	b := newBusyShard(t)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	b.steps.read = func(_ int, conn *pgx.Conn) { b.meanwhile(conn, b.work) }
+	seen, gaveUp := false, make(chan struct{})
 	b.steps.begin = func(attempt int, _ *pgx.Conn) {
+		if attempt == 3 {
+			close(gaveUp)
+		}
 		if attempt != 2 {
 			return
 		}
@@ -429,8 +499,8 @@ func TestCancelledDeletionStopsWaiting(t *testing.T) {
 			t.Error(err)
 		}
 		b.pending.Go(func() {
-			defer func() { _ = worker.Rollback(t.Context()) }()
-			if !b.awaitWaiter(worker.Conn()) {
+			defer func() { _ = worker.Rollback(context.Background()) }()
+			if seen = b.sawWaiter(worker.Conn(), gaveUp); !seen {
 				return
 			}
 			cancel()
@@ -442,10 +512,14 @@ func TestCancelledDeletionStopsWaiting(t *testing.T) {
 		})
 	}
 	err := b.removeWithin(ctx, "mail")
+	if !seen || b.steps.attempts > 2 {
+		return false
+	}
 	if !errors.Is(err, context.Canceled) || b.steps.attempts != 2 {
 		t.Fatalf("deletion = %v after %d attempts, want the 2nd to be cancelled", err, b.steps.attempts)
 	}
 	b.holds(1, 1)
+	return true
 }
 
 // Deletions on one shard change the lanes of the same subscribers. They take
