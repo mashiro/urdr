@@ -104,7 +104,7 @@ func TestAdminServiceGivesNoJSONForFieldsTheUnionDoesNotHave(t *testing.T) {
 	f := newFixture(t)
 	f.migrate(t)
 	client := adminClient(t, f)
-	// As if a newer process appended events of a new case 99 (= 1), and of
+	// As if a newer process appended an empty event of a new case 99, and one of
 	// the deposited case with a new field 99 (= 1).
 	contract, err := f.cell.ReadEmission(ctx, &urdrv1.ReadEmissionRequest{})
 	if err != nil {
@@ -115,7 +115,7 @@ func TestAdminServiceGivesNoJSONForFieldsTheUnionDoesNotHave(t *testing.T) {
 	if _, err := f.cell.ExtendEmission(ctx, urdrv1.ExtendEmissionRequest_builder{SourceEpoch: contract.GetSourceEpoch(), Declared: contract.GetContract()}.Build()); err != nil {
 		t.Fatal(err)
 	}
-	for i, tt := range []struct{ name, data string }{{"newer", "980601"}, {"deposited", "1203980601"}} {
+	for i, tt := range []struct{ name, data string }{{"newer", "9a0600"}, {"deposited", "1203980601"}} {
 		data := tt.data
 		raw, err := hex.DecodeString(data)
 		if err != nil {
