@@ -74,10 +74,30 @@ PostgreSQL and verifies the resulting history.
 
 ### The client's side
 
-A client that sends a command with an id (`WithCommandID`) and receives no
-response or a transient error retries with the same id until it receives a
-decision. Command ids are shared across clients (use UUIDs). Commands
-without an id are not deduplicated.
+A client that sends a command with an id and receives no response or a
+transient error sends the same [prepared
+request](API.md#sending-a-command-again) again until it receives a decision, or
+looks the decision up. It saves the request before the first send if it must
+survive its own restart. Command ids are shared across clients (use UUIDs).
+Commands without an id are not deduplicated.
+
+`urdr.DecisionOf` tells whether an error is the recorded rejection. For any
+other error, `urdr.ReasonOf` says what to do:
+
+| Reason | Cause | Action |
+| --- | --- | --- |
+| `TARGET_OVERLOADED` | More than `WithMaxQueued` commands wait for one stream in one process | Back off and send it again. If it lasts, the stream is hot: find what sends to it, or spread the work over more streams. More processes do not help |
+| `TARGET_RULES_CHANGED` | A deployment changed how requests choose their streams | Route the request to a server with the old rules. Keep one until these requests are settled |
+| `OUTCOME_UNKNOWN` | The request is from before a restore, which kept no outcome of it | Compare the business data with the caller's. Issue a new request only if the effect is missing |
+| `OUTCOME_OF_OTHER_EPOCH` | The outcome was committed in another epoch than the request names | The same |
+| `SOURCE_MISMATCH` | The request is for another application, or the database was opened as another source | Check the endpoint and the restore |
+| `COMMAND_ID_REUSED` | The id belongs to another request on the stream | Fix the caller |
+| `STREAM_DELETED` | A stream of the command was deleted | `Lookup` returns an earlier decision |
+
+During a rolling deployment that changes the target rules, both versions
+refuse the prepared requests of the other. A client prepares its next request
+for the server that answered last. Deploy such a change as a new RPC if the
+clients cannot wait.
 
 PostgreSQL reserves a command ID with a primary-key upsert inside the same
 transaction as its events and final outcome. Other transactions cannot see an
@@ -105,13 +125,17 @@ ends. The example restores its private index from history before serving.
 
 urdr distinguishes a domain decision from a failure to decide. A decision
 is recorded under the command's id and returned on every retry; a failure
-is not recorded.
+is not recorded. The code does not tell them apart. A recorded rejection
+carries a `urdr.v1.Decision`.
 
 | What happened | The client gets | Recorded under the id |
 | --- | --- | --- |
 | Handler returned a decision code such as `InvalidArgument` | Its structured rejection | Yes |
 | The stream is not as the command requires (`WithExistingStream`, `WithNewStream`) | `NotFound` or `AlreadyExists` | Yes |
-| A loader failed before deciding | Its error | No |
+| A loader failed before deciding, with any code | Its error | No |
+| Too many commands wait for the stream (`WithMaxQueued`) | `ResourceExhausted`, `TARGET_OVERLOADED` | No |
+| The server would choose other streams for the prepared request | `FailedPrecondition`, `TARGET_RULES_CHANGED` | No |
+| The prepared request is from before a restore and has no outcome | `FailedPrecondition`, `OUTCOME_UNKNOWN` | No |
 | `urdr.Unique` claim collision | `AlreadyExists` | No |
 | A stream of the command was deleted | `FailedPrecondition` | No |
 | Handler returned a non-Connect error, or `Unavailable`, `Internal`, `Unknown`, `Aborted`, `Canceled`, `DeadlineExceeded` | `Internal` or that code | No |
@@ -525,7 +549,17 @@ If you restore to a point in time before recent commits:
    ```
    This invalidates previously issued tokens/cursors without creating gaps in the
    contiguous log. Do not advance shard sequences artificially.
-2. **Restart all application processes** to clear cached source IDs and state.
+   Start a new epoch of the database in the same way, with the key `epoch`.
+   It tells commands from before the restore apart:
+   ```sql
+   UPDATE urdr_meta SET value = gen_random_uuid()::text WHERE key = 'epoch';
+   ```
+   Requests that were [prepared](API.md#sending-a-command-again) before are then
+   not decided again. With a new source they fail with `SOURCE_MISMATCH`. With
+   the same source and a new epoch they get the outcome that the backup kept, or
+   `OUTCOME_UNKNOWN`.
+2. **Restart all application processes** to clear cached source IDs, epochs and
+   state. A process that kept running has the old epoch and must not write.
 3. **Subscribers** must deliberately reset to an appropriate checkpoint in the
    new source namespace and tolerate replay. Old-source positions are rejected.
 4. **External effects remain done.** Preserve recorded event `run_id`s and remote
@@ -603,13 +637,19 @@ There is no separate remote-delivery queue dashboard yet.
 
 Remote delivery is at least once. Keep destination command outcomes for the entire
 supported outage/replay period (the destination store's `WithOutcomeRetention` must reflect this).
+A destination that forgets them refuses remote commands until the source states
+with `WithRemoteRetention` how long is enough.
 The request and response steps are written when the reaction fails or gives up on
 its event; a reaction that finishes writes neither. A reaction that runs again with
 nothing recorded (its process stopped) sends its request again under the same
 command id, so destination deduplication remains necessary during replay, and an
 urdr destination fails a request that differs from the one it took under the id
 (`the command id was used for another command`, which the source reports as a
-failed reaction whose request changed, not as a rejection). A source
+failed reaction whose request changed, not as a rejection). A recorded request
+also names the destination's epoch and target rules. After a restore of the
+destination or a change of its rules, the reaction keeps failing with
+`OUTCOME_UNKNOWN` or `TARGET_RULES_CHANGED`. Compare both sides, repair the
+effect, and then skip the event. A source
 restart after destination commit retries the same identity. HTTP authorization and
 service credentials belong to the configured typed client.
 
@@ -694,7 +734,9 @@ For a shared index, apply receipts and changes in one transaction.
 `Forward` makes a remote error's code, message and details public by explicit
 application choice. It preserves local causes for diagnostics but forwards no
 HTTP metadata and performs no automatic retry. A failed forwarded command can
-have an unknown outcome; retry only with its original command ID. Durable
+have an unknown outcome; send the same prepared request again. A forwarded
+rejection keeps its `Decision` only if it is of the request that was
+forwarded. Durable
 background delivery still requires `RemoteCommand.Send`.
 
 ## FoundationDB audit and recovery

@@ -23,8 +23,10 @@ You can also pass a Cell directly to `urdr.New` or connect over HTTP.
 - **Commands over Connect** (connect-go v2): a command loads its stream's
   state, decides events, then checks the versions and appends the events
   in one transaction. PostgreSQL retries serialization conflicts. A
-  command id makes retries return the first outcome. A command can also
-  decide on two streams atomically (`NewCommand2`).
+  command id makes retries return the first outcome. The generated client
+  can [send a request again](docs/API.md#sending-a-command-again) after a
+  lost response, a deployment or a restore without deciding it twice. A
+  command can also decide on two streams atomically (`NewCommand2`).
 - **Sharded event log on PostgreSQL**: every stream hashes to a logical
   shard (default 64) with its own strictly contiguous, gap-free sequence
   `(shard, seq)`. Writes, reactors and
@@ -90,6 +92,7 @@ service CartService {
 message AddItemRequest {
   string cart_id = 1 [(urdr.v1.stream) = {}];
   string command_id = 2 [(urdr.v1.command_id) = true];
+  urdr.v1.Resend resend = 5; // filled in by the generated client
   // ...
 }
 
