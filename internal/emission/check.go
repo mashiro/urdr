@@ -3,6 +3,7 @@ package emission
 import (
 	"cmp"
 	"slices"
+	"strings"
 
 	"connectrpc.com/connect/v2"
 	"google.golang.org/protobuf/proto"
@@ -61,8 +62,14 @@ func IsRefused(err error) bool {
 	return connect.CodeOf(err) == connect.CodeUnavailable && cellatomic.HasReason(err, refusedReason)
 }
 
-func draining(name string) error {
-	return cellatomic.WithReason(connect.Errorf(connect.CodeFailedPrecondition, "%q has not handled every event before the change", name), drainingReason)
+func draining(name string, op *v.EmissionOperation) error {
+	var types []string
+	for _, c := range op.GetClosed() {
+		types = append(types, c.GetStreamType())
+	}
+	return cellatomic.WithReason(connect.Errorf(connect.CodeFailedPrecondition,
+		"%q has not handled every event before the change %q, which keeps events of %s closed: a handler that stores such events can go on only after the change is aborted",
+		name, op.GetId(), strings.Join(types, ", ")), drainingReason)
 }
 
 // IsDraining reports whether an operation waits for a View or an Action.

@@ -256,7 +256,9 @@ Every other change is an operation with an ID that the caller chooses:
    their obligation ends. It then makes the new contract the active one on
    all shards in one transaction.
 4. *Abort* opens the events again under the former contract. It is possible
-   until activation.
+   until activation. It is also the way out when an owner has to store a
+   closed event before it is done, which the Cell cannot foresee. The change
+   reports the failure of the owner while it waits.
 
 The release that begins an operation has to know every stream type with claims
 in a namespace that it rebuilds, and every case that the contract has for that

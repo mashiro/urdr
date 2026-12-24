@@ -838,7 +838,9 @@ return change.Complete(ctx)
 - `Complete` rebuilds the claims that change and activates the contract. If
   the upcaster changes or an obligation ends, it first waits until the
   required processing has handled the events stored before. Keep the workers
-  of the former release running until it returns.
+  of the former release running until it returns. A handler that has to store
+  an event that the change closes [cannot
+  finish](OPERATIONS.md#changing-the-emission-contract). Abort the change then.
 - The ID names the change for good. A job that restarts calls both functions
   again with the same ID.
 - `app.AbortEmissionChange(ctx, id)` goes back to the former contract until

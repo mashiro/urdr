@@ -316,10 +316,30 @@ plan it for a time when commands of these types may fail for a while.
    an obligation ends, `Complete` waits until each View and Action with
    required processing there has handled the events before the change. A
    paused one, a failing event or a parked stream holds it back, so repair
-   that or abort.
+   that or abort. `Complete` logs a warning with the failure it finds, at
+   once and every 30 seconds.
 4. When `Complete` returns, move the traffic to the new release and stop the
    old one. Commands of the old release fail with `Unavailable` and its
    reactors take no more events of a changed upcaster.
+
+**Required processing that stores closed events.** An Action can send a
+command that stores an event of the stream type that the change closes. While
+it has an event to handle from before the change, the two wait for each
+other: the command fails with `Unavailable`, and the change waits for the
+Action. `Complete` never ends then. Its warning names the Action and the
+closed events, with the error of the Action. To get out:
+
+1. Abort the operation. Nothing is lost: the events open again under the old
+   contract, and the Action repeats its command with the same ID.
+2. Let the workers of the old release catch up. Hold back the traffic that
+   causes this work, so that the Action has nothing left when the next
+   operation begins. `App.Status` shows how far behind it is.
+3. Begin another operation with a new ID.
+
+If the traffic cannot be held back, first release an Action with the same
+handlers that does not store events of this stream type while it handles
+them, for example one that schedules the command for later. Then change the
+upcaster in the release after it.
 
 The time that events are closed grows with the backlog of the required
 processing. If claim rules changed, it also grows with the number of stored
@@ -330,6 +350,7 @@ Lookups in the namespace fail for that time. Other stream types go on.
 | --- | --- |
 | The process stops, or its context ends | The events stay closed. Run the same code with the same ID. It goes on where it stopped |
 | The change must not go on | `App.AbortEmissionChange` with the ID, from either release. The old contract is active again |
+| `Complete` does not end, or ends with its context and an error that names a View or an Action | That one has not handled the events before the change. The error has its failure, if there is one. If the failure is that events are closed, abort as described above. Otherwise repair it |
 | `Complete` returns `AlreadyExists` | Two streams claim one value under the new rule. The operation is aborted. Change the data or the rule and use a new ID |
 | `Complete` returns `FailedPrecondition` naming a stored event | This release does not know the event and cannot tell what it claims. The operation is aborted. Use a release that knows the case, and a new ID |
 | Commands or `Migrate` return `DataLoss` naming an emission record, or another version of the contract | A record of the contract is lost or damaged. Nothing wrong is stored meanwhile. Stop the writers and restore all records and control records of one backup together with the log |

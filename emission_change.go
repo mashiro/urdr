@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"slices"
+	"time"
 
 	"connectrpc.com/connect/v2"
 	"go.opentelemetry.io/otel/attribute"
@@ -78,8 +80,11 @@ func (a *App) BeginEmissionChange(ctx context.Context, operationID string, opts 
 // handled everything before the change, and then activates the new contract. It
 // returns nil at once when the operation was activated before.
 //
-// Keep the workers of the former release running until it returns. When ctx ends
-// first, the events stay closed: call Complete again, or AbortEmissionChange.
+// Keep the workers of the former release running until it returns. A handler
+// among them that stores events which the change has closed cannot finish, and
+// neither can the change: abort it. Complete logs what it waits for. When ctx
+// ends first, the error says so too, and the events stay closed: call Complete
+// again, or AbortEmissionChange.
 // Complete aborts the operation when the stored events do not allow it: it
 // returns AlreadyExists when two streams claim one value under the new rules,
 // and FailedPrecondition when this release cannot read an event that may have
@@ -87,6 +92,7 @@ func (a *App) BeginEmissionChange(ctx context.Context, operationID string, opts 
 func (c *EmissionChange) Complete(ctx context.Context) (err error) {
 	ctx, end := c.app.telemetry.start(ctx, "urdr.emission_complete", attribute.String("urdr.operation", c.op.GetId()))
 	defer func() { end(err) }()
+	var wait drainWait
 	for attempt := 1; ; attempt++ {
 		switch c.op.GetStage() {
 		case v.EmissionOperation_STAGE_ACTIVATED:
@@ -107,15 +113,64 @@ func (c *EmissionChange) Complete(ctx context.Context) (err error) {
 			}
 			return err
 		case emission.IsChanged(err) || code != connect.CodeAborted && code != connect.CodeUnavailable && !emission.IsDraining(err):
-			return err
+			return wait.explain(ctx, err)
+		}
+		if emission.IsDraining(err) {
+			wait.observe(ctx, c, err)
 		}
 		if !remoteRetry(ctx, attempt) {
-			return fmt.Errorf("%w: %w", ctx.Err(), err)
+			return wait.explain(ctx, fmt.Errorf("%w: %w", ctx.Err(), err))
 		}
 		if err := c.reload(ctx); err != nil && connect.CodeOf(err) != connect.CodeUnavailable {
 			return err
 		}
 	}
+}
+
+// drainWait is what a change knows about the required processing that it waits
+// for. The processing can wait for the change in turn.
+type drainWait struct {
+	last            error
+	failure         string
+	checked, logged time.Time
+}
+
+// observe looks for the failure that holds back the processing, and logs it
+// when it is new and from time to time.
+func (w *drainWait) observe(ctx context.Context, c *EmissionChange, err error) {
+	w.last = err
+	now := time.Now()
+	if now.Sub(w.checked) < time.Second {
+		return
+	}
+	w.checked = now
+	failure := ""
+	for _, name := range c.op.GetDraining() {
+		out, err := c.app.cell.ReadFailure(ctx, v.ReadFailureRequest_builder{Subscriber: name}.Build())
+		if err != nil {
+			return
+		}
+		if f := out.GetFailure(); f.GetError() != "" {
+			failure = fmt.Sprintf("%q fails at %s-%s version %d: %s", name, f.GetStreamType(), f.GetStreamId(), f.GetVersion(), f.GetError())
+			break
+		}
+	}
+	if failure != w.failure || now.Sub(w.logged) >= 30*time.Second {
+		w.logged = now
+		slog.WarnContext(ctx, "urdr: a change of the emission contract waits for required processing", "operation", c.op.GetId(), "err", err, "failure", failure)
+	}
+	w.failure = failure
+}
+
+// explain adds what the change waited for to the error of a context that ended.
+func (w *drainWait) explain(ctx context.Context, err error) error {
+	if ctx.Err() == nil || w.last == nil {
+		return err
+	}
+	if w.failure != "" {
+		return fmt.Errorf("%w: %w: %s", ctx.Err(), w.last, w.failure)
+	}
+	return fmt.Errorf("%w: %w", ctx.Err(), w.last)
 }
 
 // advance does the next step of the operation.

@@ -657,7 +657,7 @@ func ready(tx Tx, op *v.EmissionOperation, active, next *v.EmissionContract) err
 			return err
 		}
 		if !done {
-			return draining(name)
+			return draining(name, op)
 		}
 	}
 	return checkOwners(tx, active, next)

@@ -2,9 +2,12 @@ package urdr_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"connectrpc.com/connect/v2"
 	"google.golang.org/protobuf/encoding/protowire"
@@ -14,6 +17,7 @@ import (
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/emission"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
+	"github.com/mashiro/urdr/urdrtest"
 )
 
 // pagingCell calls between after each page of claims that is not the last.
@@ -274,5 +278,71 @@ func TestRebuildFindsAnUnknownStoredCase(t *testing.T) {
 		// Without those events, a new operation succeeds.
 		changeEmission(t, next.app, "again")
 		next.wantOpen(t, "a")
+	})
+}
+
+// A required handler that stores events of the stream type whose upcaster
+// changes cannot finish while they are closed. The change says so. Aborting it
+// lets the handler go on, and then another operation succeeds.
+func TestAbortingAChangeThatWaitsForItself(t *testing.T) {
+	onEveryTransport(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
+		ctx := awaitCtx(t)
+		release := func(upcast bool) *deployment {
+			r := open(nil)
+			receipts := urdr.NewAction(r.app, "receipts", urdr.WithRequiredProcessing())
+			urdr.On(receipts, r.accounts, (*testv1.AccountEvent).GetMoneyIn, "send-receipt", func(ctx context.Context, a urdr.ActionContext, _ *testv1.MoneyIn) error {
+				_, err := r.deposit.Execute(ctx, withID(depositReq(a.ID, 1), "book"))
+				if err == nil {
+					r.note(a.ID)
+				}
+				return err
+			})
+			if upcast {
+				r.accounts.Upcast("v1", centsInPlace)
+			}
+			return r
+		}
+		old := release(false)
+		money := old.moneyIn()
+		old.migrate(t)
+		if err := money(ctx, "a"); err != nil {
+			t.Fatal(err)
+		}
+		next := release(true)
+		change, err := next.app.BeginEmissionChange(ctx, "v1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		run(t, old.app)
+		for {
+			short, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
+			err := change.Complete(short)
+			cancel()
+			if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), `"receipts"`) || !strings.Contains(err.Error(), "account") {
+				t.Fatal("the error does not say what the change waits for:", err)
+			}
+			// It also has the error of the handler as soon as there is one.
+			if strings.Contains(err.Error(), "account-a version 1: ") && strings.Contains(err.Error(), "is closed while the emission contract changes") {
+				break
+			}
+			if ctx.Err() != nil {
+				t.Fatal("the error does not say why the handler fails:", err)
+			}
+		}
+		if got := old.notes(); len(got) != 0 {
+			t.Fatal("the handler was done during the change:", got)
+		}
+
+		if err := next.app.AbortEmissionChange(ctx, "v1"); err != nil {
+			t.Fatal(err)
+		}
+		urdrtest.Settle(t, old.app)
+		if got := old.notes(); !slices.Equal(got, []string{"a"}) {
+			t.Fatal("the handler did not go on after the abort:", got)
+		}
+		changeEmission(t, next.app, "v1-again")
+		if res := deposit(t, next.fixture, "a", 1); res.State.Balance != 101+100 {
+			t.Fatal("balance", res.State.Balance)
+		}
 	})
 }
