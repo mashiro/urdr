@@ -224,7 +224,13 @@ The [Quint models](../../proofs/README.md) check separate assumptions.
   reads, delivery strategies, hot targets, unique claims,
   outage recovery and capacity changes independently. Record limits,
   unresolved work and the decision for each experiment.
-- [ ] [Verification §5](EVIDENCE.md#5-order-of-verification-during-implementation).
-  Run the integrated checks, including direct and HTTP behavior on all
-  three Cells. Review the integrated changes and repeat the failing
-  scenarios after fixes. Keep experimental behavior off by default.
+- [x] [Verification §5](EVIDENCE.md#5-order-of-verification-during-implementation).
+  The [Cell contracts](../../celltest/) exercise direct and HTTP calls on all
+  three Cells. The [restore tests](../../tests/tracked_restore_test.go) stop an
+  old update before it claims an event. The [erasure tests](../../celltest/erasures.go)
+  distinguish targets that share a name when joined with a hyphen.
+  The [Quint checks](../../proofs/README.md), [Cell matrix](../../scripts/test-cells),
+  [offline Fleet tests](../../mise-tasks/test/fleet) and
+  [dependency checks](../../scripts/check-database-deps) cover the integrated
+  implementation. The decision to introduce parallelism within a grant
+  depends on the comparisons in §4.2.
