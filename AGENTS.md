@@ -1,27 +1,19 @@
 # Working on urdr
 
-## Starting, resuming and handing off work
+## Starting and resuming work
 
-- At the start of a task, after a context summary, and whenever the
-  assignment changes, reread this file from the checkout and the relevant
-  design section. For protocol work, read [the verification order](docs/design/EVIDENCE.md#5-order-of-verification-during-implementation)
-  before writing code. Apply the same instructions to delegated work.
-- Keep a short per-task record under `$(git rev-parse --git-path urdr-progress)`.
-  Record the scope, current revision, evidence for each completed step,
-  and the next unfinished step. Update it at each transition and before
-  handing off. Include the evidence and remaining work in the handoff
-  so they survive removal of the worktree.
-- On resumption, compare that record with the current diff and commit
-  history. Continue from the first unverified step. Reuse relevant
-  results for unchanged behavior. If a step was done out of order,
-  record the gap and verify it before continuing.
-- For a protocol, record the normal Quint result and each fault with the
-  invariant it violated before starting Go work. Then record the failing
-  Go assertion and the same test passing after the fix. A build failure
-  does not demonstrate the counterexample.
-- Use existing test tasks and fixtures with focused filters. Reuse the
-  same commands across worktrees. Avoid one-off test runners for cases
-  the repository already supports. Leave full suites to final integration.
+- At task start, after a context summary or on reassignment, reread this
+  file and check the relevant design section. When delegating, give each
+  worker a distinct scope and point to this revision of the instructions
+  if their checkout is older.
+- Resume from the current diff and the last verified step. Reuse results
+  for unchanged behavior across worktrees. Record gaps honestly and check
+  only what is missing or affected.
+- Keep one short task note under `$(git rev-parse --git-path urdr-progress)`.
+  Existing command output counts as evidence. Before pausing or handing
+  off, summarize the revision, results and next step once. Include that
+  summary in the handoff so it survives worktree removal. No separate
+  reports, transcripts or approval between steps are required.
 
 urdr is a Go framework for building CQRS applications for large-scale
 commerce. A shop should be able to start on one node and grow within one
@@ -89,39 +81,49 @@ Keep the code and these documents in agreement.
 
 ## Checking a change
 
-- During implementation, review and intermediate merges, run only the
-  tests and model cases relevant to the change. Give each worker the
-  same scope. Reproduce failures with the smallest relevant test.
-- Reserve full checks for the final integrated revision. The integrator
-  runs `mise run check` once there. It includes lint, generated-code and
-  console checks, the default Go tests and the Quint models. If a check
-  fails, focus on that failure and rerun the affected check after the fix.
+### Implementation, review and intermediate merges
+
+- For protocol changes, follow [the verification order](docs/design/EVIDENCE.md#5-order-of-verification-during-implementation).
+  **Quint comes first.** Define transitions and invariants, then run
+  `mise run test:proofs protocol/ModelName` for the affected model.
+  Verify the normal case and the intended invariant violation for each
+  fault before writing Go tests or implementation. Keep the output.
+  Quint is the only model source.
+- For behavior changes, demonstrate a failing Go assertion, fix it, run
+  the same case and refactor. A build failure does not count. Keep the
+  model, faults and Go changes together. For documentation alone, check
+  the diff and any changed references.
+- Use existing fixtures and commands with the smallest useful filter,
+  such as `go test -run '^TestName$' ./package`. Start with memory for
+  shared logic. Exercise a specific database or HTTP when the change
+  depends on it. Extend shared tests so final integration covers the
+  matrix. Avoid custom runners, repeated load tests and broad mutation
+  sweeps unless the task requires them.
+- Reviewers and integrators focus on new risks and interactions. Do not
+  repeat a worker's checks simply because a commit was merged. Continue
+  independent work while a check runs.
 - When changing GitHub Actions workflows, run `arbitre` from the repository
   root to lint the workflows and their lockfile.
-- `mise run test [packages]` starts disposable PostgreSQL and Redis
-  containers. To pass other `go test` flags, use
-  `scripts/with-test-db postgres redis -- go test <flags> <packages>`.
-- `mise run test:cells [postgres|memory|foundationdb]` runs `tests/` in containers
-  on one Cell or all three, including native tests for FoundationDB.
-  For changes to a Cell, delivery or `store/foundationdb`, the integrator
-  runs the matrix on the final revision. `check` does not include it. CI also runs
-  `mise run test:fleet` and `scripts/check-database-deps`.
+- Start only the services the test uses, for example
+  `scripts/with-test-db postgres -- go test -run '^TestName$' ./tests`.
 - To run FoundationDB tests without that container, see
   [Run tests against a local cluster](docs/FOUNDATIONDB.md#run-tests-against-a-local-cluster).
 
-Where tests go:
+### Final integration only
+
+The integrator runs `mise run check` once on the final revision. It
+includes lint, generated-code and console checks, the default Go tests
+and all Quint models. For Cell, delivery or `store/foundationdb` changes,
+also run `mise run test:cells` for all three Cells. CI also runs
+`mise run test:fleet` and `scripts/check-database-deps`. After a failure,
+rerun the affected check and finish any checks that did not run.
+
+### Where tests go
 
 - Behavior every Cell or publisher shares goes in `celltest` or
   `publish/publishtest`. Application-level cases go in `tests/`, which
   runs unchanged on PostgreSQL, memory and FoundationDB.
-- Start protocol changes with [Quint](proofs/README.md), following
-  [the verification order](docs/design/EVIDENCE.md#5-order-of-verification-during-implementation).
-  Before writing Go tests or implementation, define the transitions and
-  invariants, check the normal model and remove each safeguard in turn.
-  Confirm that each fault produces the intended counterexample. Then
-  reproduce it with a failing Go test, implement the fix and refactor.
-  Keep the model, fault cases and Go changes together. Quint is the only
-  model source.
+- Map [Quint models](proofs/README.md) to the code and tests they cover.
 - Do not add a check that neither `mise run check` nor CI runs.
 - Wait for background work with `urdrtest.Run` and `urdrtest.Settle`, not
   with sleeps.
