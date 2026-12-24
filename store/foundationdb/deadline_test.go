@@ -132,3 +132,44 @@ func TestADeclaredConflictEndsAnEarlierTransaction(t *testing.T) {
 		t.Fatalf("the earlier transaction = %v, want a conflict", err)
 	}
 }
+
+// An old request and the next command have different outcome keys. Asking
+// about the old one after the new command read its head must not restart it.
+func TestAnExpiredLookupLeavesAnotherCommandAlone(t *testing.T) {
+	fdbtest.RequireClusters(t)
+	ctx := t.Context()
+	const domain = "independent-expiry"
+	g, err := openGateway("/tmp/4500.cluster", domain, domain, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := fdb.OpenDatabase("/tmp/4500.cluster")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx, err := db.CreateTransaction()
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := decision("cart-a", "new", 0, 1)
+	r.SetPrepared(true)
+	r.SetDecideBefore(timestamppb.New(time.Now().Add(time.Minute)))
+	ref := streamRef(r)
+	j := g.shard(ref)
+	head := g.streamKey("head", ref)
+	raw, err := tx.Get(head).Get()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.stageStamped(tx, j, r, head, g.streamKey("outcome", ref, r.GetCommandId()), raw, 0); err != nil {
+		t.Fatal(err)
+	}
+	old := v.LookupDecisionRequest_builder{StreamType: ref.Type, StreamId: ref.ID, Command: "add", CommandId: "old",
+		Prepared: true, DecideBefore: timestamppb.New(time.Now().Add(-time.Hour))}.Build()
+	if _, err := g.LookupDecision(ctx, old); cellatomic.ReasonOf(err) != cellatomic.ResendExpiredReason {
+		t.Fatalf("old command: %v", err)
+	}
+	if err := tx.Commit().Get(); err != nil {
+		t.Fatalf("new command: %v", err)
+	}
+}

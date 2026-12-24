@@ -102,19 +102,20 @@ func (g *gateway) decodeOutcome(raw []byte, command string, digest []byte, prepa
 // settled returns the outcome of a prepared request whose time is over, or nil
 // when no attempt commits one from now on.
 //
-// Its transaction counts as a write of the stream's head, which every attempt
-// reads. An attempt that read it earlier conflicts, and one that reads it later
-// reads the clock after that, when the time is over by every clock within
+// Only an attempt for this outcome must restart. Every attempt checks the
+// outcome key for conflicts before it decides. An attempt with a later
+// read version checks the clock after the deadline on every server within
 // cellatomic.ClockSkew.
 func (g *gateway) settled(ctx context.Context, refs []store.StreamRef, r *v.LookupDecisionRequest) (*v.CommitAtomicResponse, error) {
 	type result struct{ out *v.CommitAtomicResponse }
 	res, err := run(ctx, g.db.Transact, func(tx fdb.Transaction) (*result, error) {
-		raw := tx.Get(g.streamKey("outcome", refs[0], r.GetCommandId())).MustGet()
+		key := g.streamKey("outcome", refs[0], r.GetCommandId())
+		raw := tx.Get(key).MustGet()
 		out, err := g.atomicOutcome(refs, raw, r.GetCommand(), r.GetPayload(), true)
 		if err != nil || out != nil {
 			return &result{out}, err
 		}
-		return &result{}, tx.AddWriteConflictKey(g.streamKey("head", refs[0]))
+		return &result{}, tx.AddWriteConflictKey(key)
 	})
 	if err != nil {
 		return nil, err

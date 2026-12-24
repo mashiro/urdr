@@ -833,6 +833,13 @@ func (g *gateway) stageStamped(tx fdb.Transaction, j int, r *v.CommitDecisionReq
 	if key != nil {
 		out = v.CommitDecisionResponse_builder{Version: current + n, Rejection: r.GetRejection()}.Build()
 		hash := sha256.Sum256(r.GetPayload())
+		// An empty head or a packet's index can save the read of a missing
+		// outcome. Still conflict with settled, which writes only this key.
+		if r.GetPrepared() && r.HasDecideBefore() {
+			if err := tx.AddReadConflictKey(key); err != nil {
+				return nil, err
+			}
+		}
 		expiresAt, err := g.outcomeExpiry(r)
 		if err != nil {
 			return nil, err

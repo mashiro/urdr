@@ -457,6 +457,10 @@ const appendOutcomeSQL = `, cmd AS (
 // sequences assigned in the order of the shards, so that commands on the
 // same streams or shards wait for each other in one order.
 func (s *database) AppendBatch(ctx context.Context, a store.Append) ([]store.Record, error) {
+	return s.appendBatch(ctx, a, false)
+}
+
+func (s *database) appendBatch(ctx context.Context, a store.Append, prepared bool) ([]store.Record, error) {
 	keyed := a.Outcome != nil && a.Outcome.Key != ""
 	shards := make([]int16, len(a.Writes))
 	checks := make([]int, len(a.Writes))
@@ -498,7 +502,12 @@ func (s *database) AppendBatch(ctx context.Context, a store.Append) ([]store.Rec
 	queue := func(guard appendGuard) func(*pgx.Batch) {
 		return func(batch *pgx.Batch) {
 			if keyed {
-				batch.Queue(appendClaimSQL, a.Outcome.Key, timeOrNull(a.Outcome.DecideBefore))
+				o := a.Outcome
+				var second store.StreamRef
+				if len(o.Streams) == 2 {
+					second = o.Streams[1].Stream
+				}
+				batch.Queue(appendClaimSQL, o.Key, timeOrNull(o.DecideBefore), prepared, o.Command, bytesOrEmpty(o.RequestHash), second.Type, second.ID)
 			}
 			for n, i := range checks {
 				w := a.Writes[i]
@@ -756,6 +765,9 @@ func (s *database) LookupUnique(ctx context.Context, namespace, value string) (s
 // It reserves nothing once $2, the time before which the command must be
 // decided, has passed. An outcome that is kept until $2 is never replaced,
 // because the command may have waited for the row past that time.
+// A prepared request also keeps its own result while it is present. The
+// key identifies the first stream and the command ID. Compare the rest of
+// the request while holding the row, even for speculative execution.
 //
 // It reads the clock again when the row is in the index, and fails after $2.
 // Whoever finds no such row from then on, and none that is being written, knows
@@ -765,6 +777,8 @@ const outcomeClaimSQL = `INSERT INTO urdr_commands (key) SELECT $1
  ON CONFLICT (key) DO UPDATE SET recorded_at = EXCLUDED.recorded_at
  WHERE urdr_commands.expires_at <= clock_timestamp()
   AND ($2::timestamptz IS NULL OR urdr_commands.expires_at < $2)
+  AND (NOT $3::bool OR (urdr_commands.command, urdr_commands.request_hash, urdr_commands.second_type, urdr_commands.second_id)
+    IS DISTINCT FROM ($4::text, $5::bytea, $6::text, $7::text))
  RETURNING CASE WHEN $2::timestamptz IS NULL OR $2 > clock_timestamp() THEN 'true' ELSE ('` + claimedLate + `' || key)::bool::text END AS claimed`
 
 // claimedLate begins what a claim fails with that came too late.

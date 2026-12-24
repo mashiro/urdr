@@ -75,7 +75,7 @@ func (c *cell) CommitAtomic(ctx context.Context, req *v.CommitAtomicRequest) (*v
 	c.purgeOutcomes(ctx)
 	// Eventless decisions, including rejections, must check the deletion
 	// marker and their versions in the same transaction as the outcome.
-	records, err := c.db.AppendBatch(ctx, a)
+	records, err := c.db.appendBatch(ctx, a, f.GetPrepared())
 	if err == nil && len(records) > 0 {
 		for _, u := range a.Uniques {
 			if u.ReleaseAll {

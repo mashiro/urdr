@@ -125,6 +125,11 @@ own RPC. A new server refuses them with `InvalidArgument` and decides nothing.
 Deploy such clients again, and settle what they had sent by comparing the
 business data. Their requests cannot be looked up by an old server.
 
+Before relying on a final expiry answer, upgrade every process that can
+decide a request, including Cell servers and direct writers. Drain older
+writers first. A writer that checks only the stream head can miss a
+concurrent expiry check on the outcome key.
+
 Keep these requirements in mind for every server that serves the service:
 
 - The clocks of all processes that use one Cell, of the Cell's servers and of a

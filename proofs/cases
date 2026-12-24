@@ -29,6 +29,10 @@ Halts-lane owned
 Halts-lost owned
 Halts-normal 450 owned kept
 Halts-stale kept
+OutcomeKeys-head independent
+OutcomeKeys-missing final
+OutcomeKeys-normal 17 final independent retained
+OutcomeKeys-replace retained
 Parking-held ordered
 Parking-mark covered
 Parking-normal 1058 covered ordered
