@@ -111,6 +111,8 @@ The [Quint models](../../proofs/README.md) check separate assumptions.
   of a paused Action, also [after a restore](../../celltest/reconcile.go).
   [External evidence](../../recovery/restore_work.go) can restore the choice
   and result together or [confirm a lost reply](../../tests/work_evidence_test.go).
+  [Recovery across a split](../../proofs/protocol/MovedWork.qnt) checks
+  the contract of each owner against the same processing ID.
   Still cover sends without a prior write and destination erasure.
 - [ ] §6.3. [One transaction](../../internal/cellstate/timer.go) orders the
   changes of a timer by the versions of one stream and commits its firing.

@@ -302,7 +302,7 @@ func (d memoryRecovery) RestorePage(ctx context.Context, page recovery.WorkPage)
 		return restore.NotIsolated()
 	}
 	c := d.bind()
-	change, err := cellstate.RepairWork(page, d.source, c.Epoch(), d.getWork, func(pos string) (int, string, error) {
+	change, err := cellstate.RepairWork(page, d.source, c.Epoch(), d.getWork, (&emissionTx{c: c}).Owner, func(pos string) (int, string, error) {
 		j, n, err := c.place(pos)
 		if err != nil {
 			return 0, "", err

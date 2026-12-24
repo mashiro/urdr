@@ -99,6 +99,11 @@ func TestEvidenceBeforeUsingActionWork(t *testing.T) {
 // A backup taken before the choice has neither Step nor effect. The
 // destination and the evidence survive the loss of both records.
 func TestRestoreActionWork(t *testing.T) {
+	for _, moved := range []bool{false, true} {
+		t.Run(map[bool]string{true: "split", false: "same"}[moved], func(t *testing.T) { restoreActionWork(t, moved) })
+	}
+}
+func restoreActionWork(t *testing.T, moved bool) {
 	ctx := awaitCtx(t)
 	cell := urdrtest.NewCluster()
 	dst := newFixture(t)
@@ -108,9 +113,13 @@ func TestRestoreActionWork(t *testing.T) {
 	ledger := recovery.WorkDirectory(t.TempDir())
 	answers := make(chan error, 2)
 	var choices atomic.Int32
-	owner := func(c urdr.Cell) (*fixture, *urdr.Action) {
+	owner := func(c urdr.Cell, split bool) (*fixture, *urdr.Action) {
 		src := newFixtureFor(nil, func() urdr.Cell { return c })
-		a := urdr.NewAction(src.app, "payments")
+		name := "payments"
+		if split {
+			name = "credits"
+		}
+		a := urdr.NewAction(src.app, name)
 		if err := a.RecordWork(ctx, ledger); err != nil {
 			t.Fatal(err)
 		}
@@ -127,14 +136,30 @@ func TestRestoreActionWork(t *testing.T) {
 			answers <- err
 			return err
 		})
+		if moved {
+			old := a
+			if split {
+				old = urdr.NewAction(src.app, "payments")
+				if err := old.RecordWork(ctx, ledger); err != nil {
+					t.Fatal(err)
+				}
+			}
+			urdr.On(old, src.accounts, (*testv1.AccountEvent).GetMoneyIn, "notes", func(context.Context, urdr.ActionContext, *testv1.MoneyIn) error { return nil })
+			if split {
+				changeEmission(t, src.app, "split", urdr.WithSplit(old, a))
+			}
+		}
 		src.migrate(t)
 		return src, a
 	}
-	before, _ := owner(cell)
+	before, _ := owner(cell, false)
 	if _, err := before.deposit.Execute(ctx, depositReq("source", 7)); err != nil {
 		t.Fatal(err)
 	}
 	backup := cell.Backup()
+	if moved {
+		before, _ = owner(cell, true)
+	}
 	stop := run(t, before.app)
 	if err := answer(ctx, answers); err != nil {
 		stop()
@@ -178,7 +203,7 @@ func TestRestoreActionWork(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	after, a := owner(current)
+	after, a := owner(current, false)
 	if err := a.Resume(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -191,6 +216,17 @@ func TestRestoreActionWork(t *testing.T) {
 	if choices.Load() != 1 || calls.calls.Load() != 2 || calls.lookups.Load() != 0 || accountBalance(t, dst.cell, "target") != 7 {
 		t.Errorf("choices %d sends %d lookups %d", choices.Load(), calls.calls.Load()-1, calls.lookups.Load())
 	}
+}
+
+type movedAttempt struct{ recovery.WorkLedger }
+
+func (m movedAttempt) VisitWork(ctx context.Context, visit func(recovery.ActionWork) error) error {
+	return m.WorkLedger.VisitWork(ctx, func(w recovery.ActionWork) error {
+		if !w.Effect.HasDecision() {
+			w.Subscriber = "former"
+		}
+		return visit(w)
+	})
 }
 
 // The destination decided the command but its reply never reached the
@@ -261,6 +297,9 @@ func TestConfirmActionWork(t *testing.T) {
 		}
 		if _, err := remote.ConfirmWork(ctx, ledger, attempt.Source, attempt.Key); err != nil {
 			t.Fatal(err)
+		}
+		if _, err := recovery.FindWork(ctx, movedAttempt{ledger}, attempt.Source, attempt.Key); connect.CodeOf(err) != connect.CodeDataLoss {
+			t.Fatalf("unresolved attempt crossed a move: %v", err)
 		}
 		if err := restore(); err != nil {
 			t.Fatal(err)

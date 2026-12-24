@@ -20,6 +20,7 @@ import (
 // ActionWork records one committed choice, attempt or decision. Its key
 // belongs to a processing ID and event, even if ownership later changes.
 type ActionWork struct {
+	Group                                     *v.GroupContract
 	Ledger, Source, Subscriber, Contract, Key string
 	Step                                      *v.ActionStep
 	Effect                                    *v.EffectRecord
@@ -44,6 +45,7 @@ func (d WorkDirectory) Identity(ctx context.Context) (string, error) {
 }
 
 type workFile struct {
+	Group                                     []byte
 	Ledger, Source, Subscriber, Contract, Key string
 	Step                                      bool
 	Data                                      []byte
@@ -54,7 +56,7 @@ func invalidWork() error {
 }
 
 func (w ActionWork) file() (string, workFile, error) {
-	if w.Source == "" || w.Subscriber == "" || w.Contract == "" || w.Ledger == "" || w.Key == "" || (w.Step == nil) == (w.Effect == nil) {
+	if w.Group == nil || w.Source == "" || w.Subscriber == "" || w.Contract == "" || w.Ledger == "" || w.Key == "" || (w.Step == nil) == (w.Effect == nil) {
 		return "", workFile{}, invalidWork()
 	}
 	var message proto.Message
@@ -83,11 +85,15 @@ func (w ActionWork) file() (string, workFile, error) {
 		return "", workFile{}, err
 	}
 	name := fmt.Sprintf("work-%x-%s", sha256.Sum256([]byte(w.Key)), suffix)
-	return name, workFile{w.Ledger, w.Source, w.Subscriber, w.Contract, w.Key, w.Step != nil, raw}, nil
+	group, err := (proto.MarshalOptions{Deterministic: true}).Marshal(w.Group)
+	if err != nil {
+		return "", workFile{}, err
+	}
+	return name, workFile{Group: group, Ledger: w.Ledger, Source: w.Source, Subscriber: w.Subscriber, Contract: w.Contract, Key: w.Key, Step: w.Step != nil, Data: raw}, nil
 }
 
 func (f workFile) decode(name string) (ActionWork, error) {
-	w := ActionWork{Ledger: f.Ledger, Source: f.Source, Subscriber: f.Subscriber, Contract: f.Contract, Key: f.Key}
+	w := ActionWork{Group: new(v.GroupContract), Ledger: f.Ledger, Source: f.Source, Subscriber: f.Subscriber, Contract: f.Contract, Key: f.Key}
 	var message proto.Message
 	if f.Step {
 		w.Step = new(v.ActionStep)
@@ -96,7 +102,7 @@ func (f workFile) decode(name string) (ActionWork, error) {
 		w.Effect = new(v.EffectRecord)
 		message = w.Effect
 	}
-	if proto.Unmarshal(f.Data, message) != nil {
+	if proto.Unmarshal(f.Group, w.Group) != nil || proto.Unmarshal(f.Data, message) != nil {
 		return ActionWork{}, invalidWork()
 	}
 	if key, _, err := w.file(); err != nil || key != name {

@@ -36,7 +36,7 @@ func (r *Reactor) saveWork(ctx context.Context, key string, step *v.ActionStep, 
 	if r == nil || r.workLedger == nil {
 		return nil
 	}
-	w := recovery.ActionWork{Ledger: r.contract.GetWorkLedger(), Source: r.app.cell.PositionInfo().GetSource(), Subscriber: r.name, Contract: cellstate.ContractID(r.contract), Key: key, Step: step, Effect: record}
+	w := recovery.ActionWork{Group: proto.CloneOf(r.contract), Ledger: r.contract.GetWorkLedger(), Source: r.app.cell.PositionInfo().GetSource(), Subscriber: r.name, Contract: cellstate.ContractID(r.contract), Key: key, Step: step, Effect: record}
 	if record.HasDecision() {
 		// The reply to starting the attempt may have been lost before it was copied.
 		w.Effect = proto.CloneOf(record)

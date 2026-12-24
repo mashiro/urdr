@@ -213,6 +213,11 @@ LoadAudit-epoch original
 LoadAudit-normal 50 original separate independent once matched decided caught
 LoadAudit-open decided
 LoadAudit-retry separate
+MovedWork-id stable
+MovedWork-ledger bound
+MovedWork-name follows
+MovedWork-normal 32 bound stable fenced follows
+MovedWork-pending fenced
 Omissions-early intent
 Omissions-erase winner
 Omissions-late winner

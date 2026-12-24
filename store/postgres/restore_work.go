@@ -28,7 +28,7 @@ func (r recoveryStorage) RestorePage(ctx context.Context, page recovery.WorkPage
 		if meta["isolated"] == "" {
 			return restore.NotIsolated()
 		}
-		change, err := cellstate.RepairWork(page, b.source, b.Epoch(), workState(ctx, tx), func(position string) (int, string, error) {
+		change, err := cellstate.RepairWork(page, b.source, b.Epoch(), workState(ctx, tx), (&emissionTx{ctx: ctx, tx: tx}).Owner, func(position string) (int, string, error) {
 			k, err := b.eventKey(position)
 			if err != nil {
 				return 0, "", err

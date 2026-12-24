@@ -141,7 +141,9 @@ func visitWork(ctx context.Context, ledger WorkLedger, id, source, key string, v
 			seen[w.Key] = true
 			hash.Reset()
 			last = ActionWork{}
-		} else if w.Step != nil || last.Step != nil || last.Effect.HasDecision() || !proto.Equal(w.Effect.GetSend(), last.Effect.GetSend()) {
+		} else if w.Step != nil || last.Step != nil || last.Effect.HasDecision() ||
+			w.Subscriber != last.Subscriber || w.Contract != last.Contract || !proto.Equal(w.Group, last.Group) ||
+			!proto.Equal(w.Effect.GetSend(), last.Effect.GetSend()) {
 			return invalidWork()
 		}
 		if w.Effect != nil {

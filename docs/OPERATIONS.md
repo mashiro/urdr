@@ -1755,6 +1755,13 @@ those digests and installs one key per transaction. No worker can use a
 partial import. Inspect again and approve the new digest only when all
 ledgers are complete. Keep the ledger fenced until Resume finishes.
 
+A split may put the processing ID in a different group in the backup.
+For a settled decision or Step, recovery checks the original contract
+in the ledger and the owner in the backup. Both must bind the same
+processing ID and stream type to that ledger. All attempts of a single
+send must belong to the same owner and contract. An attempt still pending
+in the backup must also match that owner and contract.
+
 Keep requests, Step results and decisions private. Include the ledger in
 your retention and erasure plan. A deleted event cannot become runnable
 by importing a Step. If the event fell outside the surviving log or the

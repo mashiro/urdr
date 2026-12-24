@@ -39,7 +39,7 @@ func (r recoveryStorage) RestorePage(ctx context.Context, page recovery.WorkPage
 			return nil, restore.NotIsolated()
 		}
 		get := g.workState(tx)
-		change, err := cellstate.RepairWork(page, g.source, b.id.epoch, get, func(pos string) (int, string, error) {
+		change, err := cellstate.RepairWork(page, g.source, b.id.epoch, get, (&emissionTx{g: g, tx: tx}).Owner, func(pos string) (int, string, error) {
 			j, stamp, err := g.place(pos)
 			if err != nil {
 				return 0, "", err

@@ -69,7 +69,7 @@ func workConflict() error {
 
 // RepairWork validates one page against the history, owner and previous pages.
 // An event deleted in the backup has an empty stream type.
-func RepairWork(page recovery.WorkPage, source, epoch string, get WorkState, event func(string) (int, string, error)) (*WorkRepair, error) {
+func RepairWork(page recovery.WorkPage, source, epoch string, get WorkState, owner func(string) (string, error), event func(string) (int, string, error)) (*WorkRepair, error) {
 	src, next := page.Review()
 	if src != source || next.Epoch != epoch || next.Operation == "" {
 		return nil, workConflict()
@@ -116,19 +116,32 @@ func RepairWork(page recovery.WorkPage, source, epoch string, get WorkState, eve
 		return change, nil
 	}
 	change.Shard = j
-	saved, err := get(0, ContractKey(w.Subscriber))
-	if err != nil {
-		return nil, err
-	}
-	g, err := readContract(w.Subscriber, saved)
-	if err != nil {
-		return nil, err
-	}
+	// A split can put the processing ID in a different group on either
+	// side of the backup. Check both contracts against the same event and
+	// ledger. An unresolved attempt cannot cross a handover.
 	id := record.GetSend().GetProcessingId()
 	if step != nil {
 		id = step.GetProcessingId()
 	}
-	if g.GetWorkLedger() != w.Ledger || ContractID(g) != w.Contract || !Processes(g, id, stream) {
+	if ContractID(w.Group) != w.Contract || w.Group.GetWorkLedger() != w.Ledger || !Processes(w.Group, id, stream) {
+		return nil, workConflict()
+	}
+	name, err := owner(id)
+	if err != nil {
+		return nil, err
+	}
+	if name == "" {
+		return nil, workConflict()
+	}
+	saved, err := get(0, ContractKey(name))
+	if err != nil {
+		return nil, err
+	}
+	g, err := readContract(name, saved)
+	if err != nil {
+		return nil, err
+	}
+	if g.GetWorkLedger() != w.Ledger || !Processes(g, id, stream) {
 		return nil, workConflict()
 	}
 	old, err := get(j, w.Key)
@@ -160,7 +173,7 @@ func RepairWork(page recovery.WorkPage, source, epoch string, get WorkState, eve
 		}
 		if prior != nil && !prior.HasDecision() {
 			var pending outstanding
-			if !proto.Equal(prior.GetSend(), record.GetSend()) || prior.GetAttempt() > record.GetAttempt() ||
+			if name != w.Subscriber || ContractID(g) != w.Contract || !proto.Equal(prior.GetSend(), record.GetSend()) || prior.GetAttempt() > record.GetAttempt() ||
 				Decode(open, &pending) != nil || pending.Subscriber != w.Subscriber || pending.Attempt != prior.GetAttempt() {
 				return nil, workConflict()
 			}

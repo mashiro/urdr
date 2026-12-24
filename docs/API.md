@@ -1822,7 +1822,7 @@ To preserve choices and tracked sends across a rollback, call
 `action.RecordWork(ctx, recovery.WorkDirectory(path))` before starting
 and check the returned error. Use an absolute path on durable shared
 storage outside the backup set. The directory holds private requests,
-Step results and decisions. All replacement owners must use the same
+Step results, group contracts and decisions. All replacement owners must use the same
 ledger. The Action waits for durable evidence before returning a Step
 result, making an attempt or reporting a confirmed outcome. An unavailable
 ledger stops processing at that point. A Step function that writes to
