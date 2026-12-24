@@ -25,8 +25,9 @@
 				<Table.Row>
 					<Table.Cell class="ps-4 text-end font-mono tabular-nums">{count(r.id)}</Table.Cell>
 					<Table.Cell>
-						{#if r.kind === RequestKind.SKIP_FAILED}
-							Skip {#if r.position}<a class="link text-muted-foreground font-mono" href={links.event(r.position)}>{r.position}</a>{/if}
+						{#if r.kind === RequestKind.SKIP_FAILED || r.kind === RequestKind.VIEW_APPLIED}
+							{r.kind === RequestKind.VIEW_APPLIED ? 'Recovered update' : 'Skip'} {#if r.position}<a class="link text-muted-foreground font-mono" href={links.event(r.position)}>{r.position}</a>{/if}
+						{#if r.omissionOperation}<div class="font-mono text-xs">{r.omissionOperation}</div>{/if}
 						{:else if r.kind === RequestKind.PAUSE}
 							Pause
 						{:else if r.kind === RequestKind.RESUME}

@@ -20,6 +20,8 @@ service ClusterService {
   rpc LookupDecision(LookupDecisionRequest) returns (LookupDecisionResponse);
   rpc CommitDecision(CommitDecisionRequest) returns (CommitDecisionResponse);
   rpc RenewGrant(RenewGrantRequest) returns (RenewGrantResponse);
+  // Return a grant without advancing or counting a failed event.
+  rpc ReleaseGrant(ReleaseGrantRequest) returns (ReleaseGrantResponse);
   rpc Ack(AckRequest) returns (AckResponse);
   // Passed tells how far a subscriber is with everything one command wrote.
   // It refuses a token that this database did not issue, that names a deleted
@@ -213,6 +215,11 @@ message RenewGrantRequest {
 message RenewGrantResponse {
   string grant_id = 1;
 }
+message ReleaseGrantRequest {
+  string subscriber = 1;
+  string grant_id = 2;
+}
+message ReleaseGrantResponse {}
 message AckRequest {
   // Last completed position, inclusive. Empty acknowledges the entire grant.
   // The next grant starts after the acknowledged prefix.
@@ -441,6 +448,10 @@ message GroupContract {
   // database that holds the data and the evidence of this generation, so that
   // the progress cannot continue over another place.
   string generation = 50;
+  // Only a tracked View with durable evidence can allow operator omissions.
+  bool allow_omission = 61;
+  // How long an Action retries before skipping an event with only optional handlers.
+  int64 give_up_after_nanos = 63;
 }
 
 message GroupHandler {
@@ -456,6 +467,8 @@ message GroupHandler {
   // processing ID. Empty for timers of its own. Handlers that share timers
   // cannot move to different groups.
   string timer_owner = 51;
+  // The handler may decline its own work without skipping the event.
+  bool optional_processing = 62;
 }
 
 message StartSubscriberRequest {
@@ -810,6 +823,8 @@ message ApplyStateRequest {
   // The epoch that the changes come from. When set, the call fails with
   // FailedPrecondition after a restore.
   string source_epoch = 30;
+  // A fixed View may reserve or resolve a failed position only under this contract.
+  string omission_contract = 61;
 }
 message ApplyStateResponse {}
 

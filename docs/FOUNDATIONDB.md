@@ -146,7 +146,7 @@ reverse entry in the same transaction. Conflicting claims force a retry.
 A committed page leaves the next page at the front of the range. A watch
 on the wake counter suppresses idle database transactions.
 
-Cell state uses the shard prefix of layout 30. A timer, its due index,
+Cell state uses the shard prefix of layout 31. A timer, its due index,
 its committed firings and the records of its reservations share the shard
 selected by the timer name. Steps and
 failures live on the event shard. A pause or resume updates the subscriber
@@ -330,7 +330,7 @@ restore. In an isolated domain `Inspect` reports it as damage of the `log`.
 
 ## Write and delivery limits
 
-Open atomically binds layout 29, a durable source ID and 1–256 shards to the
+Open atomically binds layout 31, a durable source ID and 1–256 shards to the
 domain. It also stores the domain's epochs and the key that signs [command
 tokens](API.md#command-tokens). Every query reads the current epoch, beside its
 other reads and at the same read version. That is one key of the domain,

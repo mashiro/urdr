@@ -11,7 +11,9 @@ import (
 // DeliveryChange describes the effect of a state transaction on one
 // subscriber's lane.
 type DeliveryChange struct {
-	Failed *bool
+	Revoke     bool
+	ActionSkip string
+	Failed     *bool
 	// BlockedUntil comes with Failed and is zero when nothing waits.
 	BlockedUntil time.Time
 	// Parked changes the number of parked streams. No written one is due
@@ -24,7 +26,8 @@ type DeliveryChange struct {
 
 // Lane is the part of a subscriber's lane that these changes keep.
 type Lane struct {
-	Failed bool `json:",omitempty"`
+	Effects PendingEffects `json:",omitempty"`
+	Failed  bool           `json:",omitempty"`
 	// BlockedUntil delays the shard, but not its parked streams.
 	BlockedUntil time.Time `json:",omitzero"`
 	// Parked is never less than the number of parked streams. The deletion of
@@ -90,6 +93,7 @@ func DeliveryChanges(current, next map[string]*v.StateEntry) (map[string]Deliver
 				return nil, err
 			}
 		}
+		delta.Revoke = delta.Revoke || f.Reserved()
 		if key == Failing(name) {
 			failed := e != nil
 			delta.Failed, delta.BlockedUntil = &failed, f.RetryAt

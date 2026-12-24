@@ -31,6 +31,8 @@ service AdminService {
   // The streams that wait for a reactor to handle a failed event of theirs,
   // while it goes on with the others.
   rpc ListParkedStreams(ListParkedStreamsRequest) returns (ListParkedStreamsResponse);
+  // Tracked sends that still need a decision, ordered by shard and key.
+  rpc ListPendingSends(ListPendingSendsRequest) returns (ListPendingSendsResponse);
   // What operators did to the reactors and scheduled commands, newest first.
   rpc ListRequests(ListRequestsRequest) returns (ListRequestsResponse);
   // The streams of a type that have events, in storage order.
@@ -296,6 +298,8 @@ message Request {
   uint64 handler_version = 8;
   // Why the operator said that RebookScheduledCommand is safe.
   string evidence = 9;
+  // Stable ID for an operator omission, including a recovered update.
+  string omission_operation = 61;
 }
 
 enum RequestKind {
@@ -307,13 +311,15 @@ enum RequestKind {
   // CancelScheduledCommand; its name is the command's key.
   REQUEST_KIND_UNSCHEDULE = 3;
   // CancelScheduledCommand of a committed firing with give_up.
-  REQUEST_KIND_GIVE_UP_FIRING = 6;
+  REQUEST_KIND_GIVE_UP_FIRING = 7;
   // RebookScheduledCommand; its name is the key of the held command.
-  REQUEST_KIND_REBOOK = 7;
+  REQUEST_KIND_REBOOK = 8;
   // PauseReactor, or urdr.Reactor.Pause.
   REQUEST_KIND_PAUSE = 4;
   // SetReactorHandlerVersion, or urdr.Reactor.SetHandlerVersion.
   REQUEST_KIND_HANDLER_VERSION = 5;
+  // Recovery of a View update that committed before an operator omission.
+  REQUEST_KIND_VIEW_APPLIED = 6;
 }
 
 message ListStreamsRequest {
@@ -500,4 +506,26 @@ message RebookScheduledCommandResponse {
   // The key of the new command. Empty when the Cell has the decision of the
   // held one, which is closed then.
   string key = 1;
+}
+
+message ListPendingSendsRequest {
+  uint32 limit = 1;
+  string cursor = 2;
+}
+
+message ListPendingSendsResponse {
+  repeated PendingSend sends = 1;
+  string next_cursor = 2;
+}
+
+// PendingSend omits the command payload, item ID and credentials.
+message PendingSend {
+  string key = 1;
+  string subscriber = 2;
+  string processing_id = 3;
+  string name = 4;
+  string position = 5;
+  string destination = 6;
+  uint64 attempt = 7;
+  google.protobuf.Timestamp attempted_at = 8;
 }

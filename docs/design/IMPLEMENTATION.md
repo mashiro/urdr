@@ -59,22 +59,33 @@ The [Quint models](../../proofs/README.md) check separate assumptions.
 - [x] §5.1. Register [fixed groups](../../group.go) and reject mismatched
   workers. Cover concurrent ownership, lost contracts and late starts in
   [Cell tests](../../celltest/groups.go).
-- [ ] §4.1. [Relays](../../cell_reaction.go) with parking disabled wait for
+- [x] §4.1. [Relays](../../cell_reaction.go) with parking disabled wait for
   [each acceptance](../../tests/relay_test.go) before the next send on the
   shard. [Parking tests](../../tests/parked_test.go) exercise isolation and
-  the full lane. Still bound attempts per destination and verify recovery
-  during a total outage.
+  the full lane. [Destination limits](../../destination.go) bound calls
+  in each process. [Tests](../../destination_test.go) check the sliding
+  window and gradual recovery. [Relay tests](../../tests/relay_test.go)
+  cover an outage and a rejected batch across rate windows. The
+  [Cell contract](../../celltest/park.go) covers grant release.
 - [ ] §§4.3, 5.1. The [application store](../../receipts/postgres/views.go)
   can record an omission. [Concurrent transactions](../../receipts/postgres/views_test.go)
-  show that a late update cannot undo it. Operator skips still need Cell
-  reservations, checks on dependent work, a record outside the backup and
-  reconciliation of subscriber progress. Verify copied starts and mixed obligations.
+  show that a late update cannot undo it. [Operator skips](../../omission.go) reserve the
+  failure, revoke the grant and record the winner [outside the backup](../../recovery/skips.go)
+  before releasing work. [Tests](../../tests/view_skip_test.go) cover lost
+  replies and restarts. Integrate checks on dependent Actions and generation
+  changes, then verify copied starts and restore. [Optional handlers](../../tests/group_test.go)
+  can decline their own work even when another handler is required.
+  [Operator skips and automatic give-up](../../internal/cellstate/request.go)
+  check every matching handler and [exclude pending sends](../../celltest/effect.go).
+  Restoring Action skips from outside the backup remains open.
 - [ ] §§5.2–5.4. Replace and split owners with a durable boundary. Test
   paused transfers, delayed releases, outstanding grants, parked work,
   rollback with old writers and changes in dependencies.
 - [ ] §§6.1–6.2. [Tracked Action sends](../../effect.go) record a prepared
   command and [fence attempts](../../internal/cellstate/effect.go) with the
-  delivery grant. [Cell tests](../../celltest/effect.go) race senders and
+  delivery grant. The [pending index](../../internal/cellstate/pending.go)
+  protects the source event from Ack and deletion until resolution.
+  [Cell tests](../../celltest/effect.go) race senders and
   [application tests](../../tests/effect_test.go) lose both kinds of reply.
   Still cover the unacknowledged range for sends without a prior write,
   administrative reconciliation, destination erasure and recovery of lost
@@ -84,7 +95,7 @@ The [Quint models](../../proofs/README.md) check separate assumptions.
   Actions own timers by [processing ID](../../group.go), and
   [reservations](../../timer.go) keep their identity after a restore.
   [Cell tests](../../celltest/timer.go) race firing, cancellation and
-  replacement, and [application tests](../../tests/timer_owner_test.go) lose
+  replacement, and changes with a skip of their event, and [application tests](../../tests/timer_owner_test.go) lose
   replies and rebook after a restore. Still move timers with their handler
   between groups (§5.2), and keep the evidence for a rebooking outside the
   backup (§8.1).
@@ -98,7 +109,8 @@ The [Quint models](../../proofs/README.md) check separate assumptions.
 - [ ] §8.1. Reconcile surviving evidence before reopening. Restore both
   stores after a skip, pending deletion, lost branch, cancellation or
   give-up. Check old grants, reservations and unfinished administration.
-- [ ] §§8.2, 9.1. Expose outstanding work, stops and recovery procedures.
+- [ ] §§8.2, 9.1. [List pending sends](../../internal/cellstate/outstanding.go)
+  by shard and key. Expose other outstanding work, stops and recovery procedures.
   Bound history reads and account for retained evidence and contention.
 
 ## 4. Measurement and acceptance

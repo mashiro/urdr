@@ -30,7 +30,7 @@ func Validate(shards int, j int32, keys ...string) error {
 func CheckApply(shards int, r *v.ApplyStateRequest) error {
 	keys := Keys(r)
 	for _, k := range keys {
-		for _, owned := range []string{EffectPrefix, TimerPrefix, duePrefix} {
+		for _, owned := range []string{EffectPrefix, OutstandingPrefix, TimerPrefix, duePrefix} {
 			if strings.HasPrefix(k, owned) {
 				return connect.Errorf(connect.CodeFailedPrecondition, "%s entries have a call of their own", owned)
 			}
@@ -65,6 +65,9 @@ func Entries(keys []string, current map[string]*v.StateEntry) []*v.StateEntry {
 // Update stages changes in order. The caller commits only after every
 // condition holds against the snapshot and any preceding changes.
 func Update(current map[string]*v.StateEntry, r *v.ApplyStateRequest) (map[string]*v.StateEntry, error) {
+	if r.GetOmissionContract() != "" && (r.GetSubscriber() == "" || !r.HasGeneration()) {
+		return nil, connect.NewError(connect.CodeInvalidArgument, "an omission needs a subscriber and generation")
+	}
 	next := map[string]*v.StateEntry{}
 	for _, change := range r.GetChanges() {
 		k := change.GetKey()

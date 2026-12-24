@@ -74,12 +74,6 @@ func (c *Cluster) ApplyState(ctx context.Context, r *v.ApplyStateRequest) (*v.Ap
 
 func (c *Cluster) applyState(r *v.ApplyStateRequest) (*v.ApplyStateResponse, error) {
 	j := r.GetShard()
-	if name := r.GetSubscriber(); name != "" {
-		owners := func() ([]cellstate.Owner, error) { return c.owners(name), nil }
-		if err := cellstate.CheckSubscriber(c.state[0][cellstate.GenerationKey(name)], c.state[0][cellstate.ContractKey(name)], r, c.log.Restored(), owners); err != nil {
-			return nil, err
-		}
-	}
 	next, err := cellstate.Update(c.state[j], r)
 	if err != nil {
 		return nil, err
@@ -88,10 +82,27 @@ func (c *Cluster) applyState(r *v.ApplyStateRequest) (*v.ApplyStateResponse, err
 	if err != nil {
 		return nil, err
 	}
+	if name := r.GetSubscriber(); name != "" {
+		owners := func() ([]cellstate.Owner, error) { return c.owners(name), nil }
+		if err := cellstate.CheckSubscriber(c.state[0][cellstate.GenerationKey(name)], c.state[0][cellstate.ContractKey(name)], r, c.log.Restored(), owners, c.state[j], changes); err != nil {
+			return nil, err
+		}
+	}
+	if name := r.GetSubscriber(); changes[name].ActionSkip != "" {
+		if l := c.lanes[laneKey{name, int(j)}]; l != nil {
+			if err := l.Effects.CanSkip(changes[name].ActionSkip); err != nil {
+				return nil, err
+			}
+		}
+	}
 	for name, delta := range changes {
 		k := laneKey{name, int(j)}
 		if c.lanes[k] == nil {
 			c.lanes[k] = c.newLane(name)
+		}
+		if l := c.lanes[k]; delta.Revoke && l.active != nil {
+			delete(c.grants, l.active.id)
+			l.active = nil
 		}
 		c.lanes[k].Lane = delta.Apply(c.lanes[k].Lane)
 	}

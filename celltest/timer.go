@@ -3,6 +3,7 @@ package celltest
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -293,4 +294,112 @@ func source(t *testing.T, c urdr.Cell) string {
 		t.Fatal(err)
 	}
 	return id.GetSource()
+}
+
+// checkTimerSkips skips a failed event while its handlers still change timers.
+// A worker that lost its grant to the skip can neither schedule nor cancel, and
+// the skip leaves a timer of an earlier event alone.
+func checkTimerSkips(t *testing.T, c urdr.Cell) {
+	ctx := t.Context()
+	const name, rounds = "orders", 8
+	p := newParker(t, c, "events", rounds)
+	handler := func(id, owner string) *v.GroupHandler {
+		return v.GroupHandler_builder{StreamType: "cart", EventUnion: "cart.v1.CartEvent", Cases: []string{"added"}, ProcessingId: id, TimerOwner: owner, OptionalProcessing: true}.Build()
+	}
+	group := v.GroupContract_builder{Handlers: []*v.GroupHandler{handler("reserve", ""), handler("cancel", "reserve")}}.Build()
+	sub, err := c.StartSubscriber(ctx, v.StartSubscriberRequest_builder{Subscriber: name, Contract: group, FromNow: new(true)}.Build())
+	if err != nil {
+		t.Fatal(err)
+	}
+	pull := func() *v.PullDeliveryResponse {
+		t.Helper()
+		for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+			d, err := c.PullDelivery(ctx, v.PullDeliveryRequest_builder{Subscriber: name, ContractId: sub.GetContractId(), MaxParked: 16}.Build())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if d.GetGrant().GetGrantId() != "" {
+				return d
+			}
+		}
+		t.Fatal("no grant")
+		return nil
+	}
+	ack := func(d *v.PullDeliveryResponse, park ...*v.ParkedEvent) {
+		t.Helper()
+		if _, err := c.Ack(ctx, v.AckRequest_builder{Subscriber: name, GrantId: d.GetGrant().GetGrantId(), Park: park, MaxBackoffMillis: 1}.Build()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	timer := func(id string) *v.TimerName {
+		return cellstate.NameMessage(store.TimerName{Kind: store.TimerOfAction, Owner: "reserve", Command: "add", ID: id})
+	}
+	due := scheduledRequest("a", time.Now().Add(-time.Minute))
+	change := func(d *v.PullDeliveryResponse, id, processing, position string, s *v.ScheduledRequest) error {
+		_, err := c.ChangeTimer(ctx, v.ChangeTimerRequest_builder{SourceEpoch: c.Epoch(), Timer: timer(id), Reaction: v.TimerReaction_builder{
+			Subscriber: name, GrantId: d.GetGrant().GetGrantId(), Position: position, ProcessingId: processing, Schedule: s,
+		}.Build()}.Build())
+		return err
+	}
+	var want []string
+	for i := range rounds {
+		stream := p.streams[i]
+		earlier, late := fmt.Sprint("earlier/", i), fmt.Sprint("late/", i)
+		p.add(stream, 1)
+		d := pull()
+		if err := change(d, earlier, "reserve", p.at[stream][0], due); err != nil {
+			t.Fatal(err)
+		}
+		ack(d)
+		p.add(stream, 1)
+		at := p.at[stream]
+		ack(pull(), p.fails(stream, 2))
+		held := pull()
+		skip := func() error {
+			_, err := c.SkipFailure(ctx, v.SkipFailureRequest_builder{Subscriber: name, Position: at[1], Actor: "operator"}.Build())
+			return err
+		}
+		schedule := func() error { return change(held, late, "reserve", at[1], due) }
+		cancel := func() error { return change(held, earlier, "cancel", at[1], nil) }
+		var scheduled, canceled, skipped error
+		if i == 0 {
+			// The worker is certain to be late.
+			skipped, scheduled, canceled = skip(), schedule(), cancel()
+			wantCode(t, "a schedule after the skip", scheduled, connect.CodeAborted)
+			wantCode(t, "a cancellation after the skip", canceled, connect.CodeAborted)
+		} else {
+			var wg sync.WaitGroup
+			wg.Go(func() { scheduled = schedule() })
+			wg.Go(func() { canceled = cancel() })
+			skipped = skip()
+			wg.Wait()
+		}
+		if skipped != nil {
+			t.Fatalf("round %d: skip: %v", i, skipped)
+		}
+		if scheduled == nil {
+			want = append(want, cellstate.TimerOperation(timer(late), at[1]))
+		} else {
+			wantCode(t, "a schedule that lost to the skip", scheduled, connect.CodeAborted)
+		}
+		if canceled != nil {
+			wantCode(t, "a cancellation that lost to the skip", canceled, connect.CodeAborted)
+			want = append(want, cellstate.TimerOperation(timer(earlier), at[0]))
+		}
+		wantCode(t, "a repeated schedule with the revoked grant", schedule(), connect.CodeAborted)
+		wantCode(t, "a repeated cancellation with the revoked grant", cancel(), connect.CodeAborted)
+		held = pull()
+		if got := held.GetSkipped(); len(got) != 1 || got[0] != 0 {
+			t.Fatalf("round %d: skipped %v", i, got)
+		}
+		wantCode(t, "a schedule for the skipped event", schedule(), connect.CodeFailedPrecondition)
+		wantCode(t, "a cancellation for the skipped event", cancel(), connect.CodeFailedPrecondition)
+		ack(held)
+	}
+	got := (timerCaller{c}).fire(t, true)
+	slices.Sort(got)
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Fatalf("fired %q, want %q", got, want)
+	}
 }

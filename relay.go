@@ -35,6 +35,9 @@ func NewRelay(app *App, name string, pub publish.Publisher, opts ...ReactorOptio
 	}
 	l := &Relay{pub: pub, streams: map[string]publication{}}
 	l.r = NewReactor(app, name, opts...)
+	if l.r.destination == nil {
+		l.r.destination = NewDestination(l.r.workers, 10000)
+	}
 	l.r.relay = l
 	return l
 }
@@ -106,6 +109,10 @@ func message(x publication, rec store.Record) (publish.Message, bool, error) {
 	}, true, nil
 }
 
+// rejectedBatch asks the worker to isolate an input error. The publisher
+// has not yet tried any of these messages individually.
+type rejectedBatch struct{ error }
+
 func (l *Relay) batch() func(context.Context, []store.Record) (int, error) {
 	return func(ctx context.Context, records []store.Record) (int, error) {
 		var messages []publish.Message
@@ -131,15 +138,10 @@ func (l *Relay) batch() func(context.Context, []store.Record) (int, error) {
 		if len(messages) == 0 {
 			return end, failed
 		}
-		err := l.publish(ctx, messages)
-		if err != nil && len(messages) > 1 && ctx.Err() == nil {
-			for k, m := range messages {
-				if err = l.publish(ctx, []publish.Message{m}); err != nil {
-					return at[k], l.failure(records[at[k]], err)
-				}
+		if err := l.publish(ctx, messages); err != nil {
+			if len(messages) > 1 && !unavailable(err) {
+				return at[0], rejectedBatch{err}
 			}
-		}
-		if err != nil {
 			return at[0], l.failure(records[at[0]], err)
 		}
 		return end, failed
@@ -151,6 +153,7 @@ func (l *Relay) failure(rec store.Record, err error) error {
 }
 
 func (l *Relay) publish(ctx context.Context, messages []publish.Message) (err error) {
+	parent := ctx
 	ctx, cancel := context.WithTimeout(ctx, publishTimeout)
 	defer cancel()
 	t := l.r.app.telemetry
@@ -158,5 +161,5 @@ func (l *Relay) publish(ctx context.Context, messages []publish.Message) (err er
 	ctx, span := t.tracer.Start(ctx, "urdr.publish "+l.r.name, trace.WithSpanKind(trace.SpanKindProducer),
 		trace.WithAttributes(append(who, attribute.Int("urdr.messages", len(messages)))...))
 	defer func() { t.endReaction(ctx, span, who, int64(len(messages)), err) }()
-	return l.pub.Publish(ctx, messages)
+	return l.r.destination.attempt(parent, func() error { return l.pub.Publish(ctx, messages) })
 }

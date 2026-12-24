@@ -933,6 +933,8 @@ func checkStaleGrant(t *testing.T, c *writer, name, id, through string) {
 	wantRestored(t, "RenewGrant", err)
 	_, err = c.RecordEffect(t.Context(), effectRequest(name, id, through, c.Epoch()))
 	wantRestored(t, "RecordEffect", err)
+	_, err = c.ReleaseGrant(t.Context(), v.ReleaseGrantRequest_builder{Subscriber: name, GrantId: id}.Build())
+	wantRestored(t, "ReleaseGrant", err)
 	for what, r := range map[string]*v.AckRequest{
 		"everything": {},
 		"a part":     v.AckRequest_builder{ThroughPosition: through}.Build(),

@@ -29,7 +29,7 @@ func (c *Cluster) ChangeTimer(ctx context.Context, r *v.ChangeTimerRequest) (*v.
 		return cellstate.Entries(keys, c.state[int32(j)]), nil
 	}}
 	if change := r.GetReaction(); change != nil {
-		_, _, granted, err := c.granted(change.GetSubscriber(), change.GetGrantId(), change.GetPosition())
+		_, granted, err := c.granted(change.GetSubscriber(), change.GetGrantId(), change.GetPosition())
 		if err != nil {
 			return nil, err
 		}

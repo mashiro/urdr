@@ -367,7 +367,7 @@ to inspect the entire log.
 
 Upgrade every HTTP Cell server and process with direct database access
 before registering Views or Actions. Older workers may ignore contract
-checks. Use a fresh FoundationDB domain and source for layout 29. On
+checks. Use a fresh FoundationDB domain and source for layout 31. On
 PostgreSQL, start with a new database. Existing reactor names cannot be
 reused for fixed groups.
 
@@ -399,8 +399,15 @@ select.
 If the error says that the Cell server does not support Views and Actions or
 does not know the contract, upgrade the server.
 
-Changing a handler version through the admin service and skipping a
-failure are disabled for fixed groups. Repair the cause and resume the
+The admin service cannot change a fixed group's handler version. An
+optional Action handler can decline its own work on one delivery. Skipping
+the event for the whole Action through the admin service or a configured
+give-up deadline requires every matching handler to be optional. Resolve
+outstanding sends first. The skip and history commit together in the Cell.
+Before resuming after a restore, reconcile independent records of skips
+and external writes. A backup can predate both the skip and its history.
+For a tracked View see [operator skips](#operator-skips-for-tracked-views).
+For a required handler, repair the cause and resume the
 group. A pause does not cancel external writes already in flight. If a
 destination committed before a timeout, reconcile the original key.
 Starting over with a new processing ID creates new effects. Keep the
@@ -506,8 +513,9 @@ databases that a restore affects. Keep that list yourself, and record it under
 the question `read-models`. These steps cover tracked Views alone. An ordinary
 View, `ApplyOnce` and `ObserveBatch` have no such check in their database.
 
-An operator cannot skip an event of a tracked View. Fix the handler in a way
-that keeps the contract, or build a new generation without the problem.
+By default, fix the handler without changing the contract or build a new
+generation. Only a generation registered with `AllowOmissions` can use the
+[operator procedure](#operator-skips-for-tracked-views).
 
 urdr cannot make another generation public yet. The first one that the Cell
 accepted stays public, and a new generation is for building and checking its
@@ -1353,7 +1361,31 @@ sending again. If the destination can no longer establish the outcome,
 pause the Action and reconcile against independent records. A deadline
 or missing result alone does not justify compensation. Do not skip, erase
 or change the destination while an attempt is unresolved. A handler that
-omits a previous call on redelivery cannot reconcile it.
+omits a previous call on redelivery cannot reconcile it. Its Ack cannot
+pass the affected event, even on a retry of a parked stream. Recover the
+original handler and reconcile the send. Ignoring this subscriber during
+deletion cannot override an outstanding send.
+
+Run `urdr pending-sends --limit 50` on the operator endpoint. Continue
+with `--cursor` and the value printed after the page. Each row identifies
+the subscriber, processing ID, effect, event, destination and latest
+attempt. Use its key to reconcile with the destination. The timestamp
+comes from the source server's clock. Start a new scan after a restore.
+A send can finish or a new one can start between pages. To inventory an
+unchanging set, stop workers first. A missing row proves neither delivery
+nor rejection.
+
+The index stores one summary for each open tracked send and removes it
+with the decision. A page reads at most one bounded range per shard visited.
+It does not scan past decisions or fetch request bodies.
+
+The Cell keeps a count of open sends per event in the subscriber's lane.
+The first reservation and the final decision update this index in the same
+transaction as the effect. The encoded index is limited to 48 KiB per lane.
+When it fills, starting another send can return ResourceExhausted. Resolving
+an existing attempt still frees space. Large IDs reduce the number of
+positions that fit. A busy lane serializes these updates with grants and
+acknowledgements. A lane with no pending sends needs no effect lookup on Ack.
 
 After a source restore, the owner can still read a retained decision or
 confirm an existing attempt by querying the destination. A missing entry
@@ -1401,10 +1433,21 @@ not have one today.
 
 ### A stalled destination
 
-A stalled destination parks the streams that need it, and stalls a shard of the
-reactor once `WithMaxParked` of its streams are parked. Unrelated cells have
-independent workers. Per-destination queues and circuit breakers
-are not implemented. Do not assume complete failure isolation inside one reactor.
+Share one `urdr.Destination` per service in each process.
+A connection failure or overload pauses pulls for 250 ms. Each consecutive
+failed probe doubles the wait up to 10 seconds. Calls already running can
+finish. The next probe admits one call. After a successful round, the
+concurrency limit doubles up to the configured maximum. The attempt rate
+still applies. An outage consumes no event retry allowance. An outstanding
+grant is returned or its completed prefix acknowledged before waiting.
+
+A process restart resets these counters. For a fleet budget, divide the
+rate among processes or enforce it at the service. Account for client
+retries and calls that continue after cancellation. Never repeat a payment
+with an unknown result to test recovery. Query its status first.
+
+Separate unrelated destinations into different reactors. Without a
+destination limit, a failed handler can park enough streams to stall its shard.
 External read-model updates must be idempotent and commit their consumed position
 with their data where supported. They cannot use the event DB's transaction for
 atomic cross-DB updates. Monitor replication lag before serving freshness-sensitive
@@ -1737,3 +1780,36 @@ paused all the same.
 [Repair it](#recovering-from-an-isolated-subscriber-lane-halt) by hand, but
 start its processes only after `Resume`. The first delivery in the new epoch
 waits for one more audit.
+
+## Operator skips for tracked Views
+
+Use this only if missing the update is acceptable. Keep the operator tool
+private. Restrict access to both databases and the external ledger. For
+`recovery.SkipDirectory`, create a private directory at an absolute path
+shared by all operators. Its filesystem must support atomic hard links and
+durable file and directory sync. Keep the ledger outside both backup sets
+and retain all records. Losing a record can erase the only evidence that
+an omission was requested after a backup.
+
+1. Check the public generation and the failed position. Record a globally
+   unique operation ID, the actor and the position before starting. Never
+   reuse the ID for another request.
+2. Call `SkipFailed` on that View. The Cell pins the failure and revokes the
+   grant. The ledger must acknowledge preparation before the application
+   store attempts to prohibit the update. A worker already in its transaction
+   may still win. The application store decides which result committed.
+3. If a connection fails or a process stops, leave the failure in place.
+   Restore access and repeat with the same ID, actor and position. A failure
+   can stay pinned indefinitely. Do not clear it by hand. If the subscriber
+   is paused, resume it before retrying. If the ledger confirms that another
+   request owns the ID, the Cell releases this reservation without changing
+   the retry policy. Use a fresh ID only for the conflicting new request.
+4. Inspect the operation history. A recovered update counts as applied.
+   An operator skip counts as omitted. The worker can advance in either case.
+   A confirmed omission cannot be cancelled.
+
+After a restore, keep the affected workers stopped. Use `VisitSkips` to
+inventory the evidence, including preparing records. A preparing record
+does not prove that the application transaction failed. Reconcile it with
+the original generation's evidence before releasing work. The ledger does
+not automatically repair a restored database or authorize a new generation.

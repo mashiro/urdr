@@ -153,7 +153,7 @@ func (f *fakeAdmin) ListRequests(ctx context.Context, req *urdrv1.ListRequestsRe
 	at := timestamppb.New(time.Date(2026, 10, 18, 1, 2, 3, 0, time.UTC))
 	return urdrv1.ListRequestsResponse_builder{Requests: []*urdrv1.Request{
 		urdrv1.Request_builder{Id: 2, Kind: urdrv1.RequestKind_REQUEST_KIND_SKIP_FAILED, Name: "mailer", Position: "1:7", Error: "bad amount",
-			Actor: "ops", RequestedAt: at}.Build(),
+			Actor: "ops", OmissionOperation: "omit-1", RequestedAt: at}.Build(),
 		urdrv1.Request_builder{Id: 1, Kind: urdrv1.RequestKind_REQUEST_KIND_HANDLER_VERSION, Name: "ledger",
 			RequestedAt: at}.Build(),
 	}}.Build(), nil
@@ -549,9 +549,9 @@ func TestRequestsListsTheRequests(t *testing.T) {
 		t.Fatalf("exit code %d: %s", code, stderr)
 	}
 	want := []string{
-		"ID KIND NAME POSITION HANDLER_VERSION ACTOR REQUESTED_AT ERROR",
-		"2 skip_failed mailer 1:7 - ops 2026-10-18T01:02:03Z bad amount",
-		"1 handler_version ledger - 0 - 2026-10-18T01:02:03Z -",
+		"ID KIND NAME POSITION HANDLER_VERSION OPERATION ACTOR REQUESTED_AT ERROR",
+		"2 skip_failed mailer 1:7 - omit-1 ops 2026-10-18T01:02:03Z bad amount",
+		"1 handler_version ledger - 0 - - 2026-10-18T01:02:03Z -",
 	}
 	if got := lines(stdout); strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Errorf("stdout =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
@@ -681,5 +681,20 @@ func TestStatePrintsTheStateAtAVersion(t *testing.T) {
 	}
 	if want := []string{"GetStreamState account 42 2", "GetStreamState account 42 0"}; !slices.Equal(f.calls, want) {
 		t.Errorf("calls = %q, want %q", f.calls, want)
+	}
+}
+
+func (f *fakeAdmin) ListPendingSends(ctx context.Context, r *urdrv1.ListPendingSendsRequest) (*urdrv1.ListPendingSendsResponse, error) {
+	return urdrv1.ListPendingSendsResponse_builder{Sends: []*urdrv1.PendingSend{
+		urdrv1.PendingSend_builder{Key: "fixed", Subscriber: "payment", ProcessingId: "transfer", Name: "fee", Position: "pos", Destination: "bank", Attempt: 2}.Build(),
+	}}.Build(), nil
+}
+
+func TestPendingSendsList(t *testing.T) {
+	t.Parallel()
+	addr := serve(t, &fakeAdmin{})
+	code, out, stderr := urdr(t, "--addr", addr, "pending-sends")
+	if code != 0 || !strings.Contains(strings.Join(strings.Fields(out), " "), "fixed payment transfer fee pos bank 2") {
+		t.Fatalf("exit %d: %s %s", code, out, stderr)
 	}
 }

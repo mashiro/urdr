@@ -48,7 +48,8 @@ EffectAttempts-again unique
 EffectAttempts-backup held
 EffectAttempts-late latest
 EffectAttempts-move fixed
-EffectAttempts-normal 45 unique fixed current latest sealed held
+EffectAttempts-normal 78 unique fixed current latest sealed held decided
+EffectAttempts-pass decided
 EffectAttempts-owner current
 EffectAttempts-replace sealed
 EffectAttempts-stale current
@@ -88,9 +89,11 @@ Generations-fresh agree
 Generations-leftover outdated
 Generations-normal 12766 agree outdated
 Grants-contract fenced
+Grants-discard covered
 Grants-early covered
 Grants-late fenced
 Grants-normal 30754 fenced covered
+Grants-other fenced
 Grants-pause fenced
 Grants-release fenced
 Halts-clear owned
@@ -201,3 +204,15 @@ Views-publish withheld
 Views-recheck truthful
 Views-reuse truthful
 Views-running settled
+Omissions-normal 11 revoked intent winner confirmed
+Omissions-live revoked
+Omissions-early intent
+Omissions-late winner
+Omissions-erase winner
+Omissions-release confirmed
+OptionalSkip-again closed
+OptionalSkip-grant revoked
+OptionalSkip-history recorded
+OptionalSkip-mixed optional
+OptionalSkip-normal 12 optional resolved revoked recorded closed
+OptionalSkip-pending resolved

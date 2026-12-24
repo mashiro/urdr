@@ -19,12 +19,9 @@ func (g *gateway) RecordEffect(ctx context.Context, r *v.RecordEffectRequest) (*
 		if err := emission.CheckState(g.log.Epoch(), r); err != nil {
 			return nil, err
 		}
-		j, paused, granted, err := g.granted(tx, r.GetSubscriber(), r.GetGrantId(), r.GetSend().GetPosition())
+		j, l, granted, err := g.granted(tx, r.GetSubscriber(), r.GetGrantId(), r.GetSend().GetPosition())
 		if err != nil {
 			return nil, err
-		}
-		if paused {
-			return nil, staleGrant()
 		}
 		if err := granted.CheckEffect(r); err != nil {
 			return nil, err
@@ -38,56 +35,69 @@ func (g *gateway) RecordEffect(ctx context.Context, r *v.RecordEffectRequest) (*
 		if err != nil || next == nil {
 			return out, err
 		}
+		l.Effects, err = l.Effects.After(granted.Event, out)
+		if err != nil {
+			return nil, err
+		}
+		// A deletion reads a snapshot of the lanes. Only a new obligation
+		// on its particular stream can turn an allowed deletion into a refusal.
+		if out.GetStarted() && out.GetRecord().GetAttempt() == 1 {
+			if err := tx.AddWriteConflictKey(g.streamKey("pending", streamRef(granted.Event))); err != nil {
+				return nil, err
+			}
+		}
+		tx.Set(g.key(j, "lane", granted.Subscriber), encodeLane(l))
+		marker, entry := cellstate.Outstanding(granted.Subscriber, out.GetRecord())
+		if err := g.writeState(tx, j, marker, nil, entry); err != nil {
+			return nil, err
+		}
 		return out, g.writeState(tx, j, key, entries[0], next)
 	})
 }
 
-func staleGrant() error { return connect.NewError(connect.CodeAborted, "stale or expired grant") }
-
 // granted reads what allows the holder of a grant to act on one of its events.
 // It conflicts with everything that ends the grant.
-func (g *gateway) granted(tx fdb.Transaction, name, id, pos string) (j int, paused bool, out cellstate.Granted, err error) {
+func (g *gateway) granted(tx fdb.Transaction, name, id, pos string) (j int, l lane, out cellstate.Granted, err error) {
 	var ticket grantToken
 	if json.Unmarshal([]byte(id), &ticket) != nil || ticket.Shard < 0 || ticket.Shard >= g.shards {
-		return 0, false, out, invalid()
+		return 0, l, out, invalid()
 	}
 	j = ticket.Shard
 	current := tx.Get(g.key(j, "lane", name))
 	if err := g.checkRunning(tx, j)(); err != nil {
-		return 0, false, out, err
+		return 0, l, out, err
 	}
 	if err := g.audited(tx); err != nil {
-		return 0, false, out, err
+		return 0, l, out, err
 	}
-	l, err := readLane(current.MustGet())
-	if err != nil {
-		return 0, false, out, err
+	if l, err = readLane(current.MustGet()); err != nil {
+		return 0, l, out, err
 	}
 	if l.Halted {
-		return 0, false, out, errLaneHalted
+		return 0, l, out, errLaneHalted
 	}
 	if l.Active == nil || ticket.Source != g.source || ticket.Subscriber != name || ticket.Generation != l.Generation || ticket.After != l.Checkpoint || id != string(encode(l.Active.grantToken)) || !g.clockNow().Add(skew).Before(l.Active.Expires) {
-		return 0, false, out, staleGrant()
+		return 0, l, out, connect.NewError(connect.CodeAborted, "stale or expired grant")
 	}
 	if !g.validLane(l, ticket.End) || ticket.Start != l.Position {
-		return 0, false, out, gap()
+		return 0, l, out, gap()
 	}
 	after, end := ticket.Start, ticket.Stop
 	if ticket.CatchUp != nil {
 		after, end = "", l.Position
 	}
-	out = cellstate.Granted{Subscriber: name, ContractID: l.ContractID, CatchUp: ticket.CatchUp}
+	out = cellstate.Granted{Subscriber: name, ContractID: l.ContractID, Paused: l.Paused, Effects: l.Effects, CatchUp: ticket.CatchUp}
 	if out.Event, err = g.grantReader(tx, j, nil, after, end)(pos); err != nil {
-		return 0, false, out, err
+		return 0, l, out, err
 	}
 	contract, err := g.readState(tx, 0, []string{cellstate.ContractKey(name)})
 	if err != nil {
-		return 0, false, out, err
+		return 0, l, out, err
 	}
-	failure, err := g.readState(tx, j, []string{cellstate.FailureKey(name, ticket.CatchUp)})
+	failure, err := g.readState(tx, j, []string{cellstate.Settlement{Name: name, CatchUp: ticket.CatchUp}.Key()})
 	if err != nil {
-		return 0, false, out, err
+		return 0, l, out, err
 	}
 	out.Contract, out.Failure = contract[0], failure[0]
-	return j, l.Paused, out, nil
+	return j, l, out, nil
 }

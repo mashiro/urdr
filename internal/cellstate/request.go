@@ -1,8 +1,10 @@
 package cellstate
 
 import (
+	"bytes"
 	"cmp"
 	"context"
+	"encoding/json"
 	"fmt"
 	"math"
 	"slices"
@@ -19,10 +21,11 @@ import (
 type RequestKind string
 
 const (
-	RequestResume     RequestKind = "resume"
-	RequestSkipFailed RequestKind = "skip_failed"
-	RequestPause      RequestKind = "pause"
-	RequestUnschedule RequestKind = "unschedule"
+	RequestViewApplied RequestKind = "view_applied"
+	RequestResume      RequestKind = "resume"
+	RequestSkipFailed  RequestKind = "skip_failed"
+	RequestPause       RequestKind = "pause"
+	RequestUnschedule  RequestKind = "unschedule"
 	// RequestGiveUpFiring ends the attempts of a committed firing.
 	RequestGiveUpFiring RequestKind = "give_up_firing"
 	// RequestRebook ends an operation from before a restore.
@@ -33,10 +36,11 @@ const (
 
 // Request is what an operator did, as recorded when it was done.
 type Request struct {
-	ID       uint64
-	Kind     RequestKind
-	Name     string
-	Position string
+	ID                uint64
+	Kind              RequestKind
+	OmissionOperation string `json:",omitempty"`
+	Name              string
+	Position          string
 	// Error is what a skipped event failed with.
 	Error string `json:",omitempty"`
 	// Evidence is why a RequestRebook is safe, as the operator said.
@@ -153,15 +157,31 @@ func Snapshot(entries []*v.StateEntry, marker *v.StateEntry, restored bool) (*v.
 func SubscriberKeys(name string) []string { return []string{GenerationKey(name), ContractKey(name)} }
 
 // CheckSubscriber refuses a decision about a failure that a pause, a resume or
-// a new handler version has overtaken, and any for a fixed group. It reads the
+// a new handler version has overtaken. A fixed group must also authorize it. It reads the
 // lanes only for such a decision, which an operator makes.
-func CheckSubscriber(marker, contract *v.StateEntry, r *v.ApplyStateRequest, restored bool, owners func() ([]Owner, error)) error {
+func CheckSubscriber(marker, contract *v.StateEntry, r *v.ApplyStateRequest, restored bool, owners func() ([]Owner, error), current map[string]*v.StateEntry, changes map[string]DeliveryChange) error {
 	if r.HasGeneration() {
 		lanes, err := owners()
 		if err != nil {
 			return err
 		}
-		if err := CheckUnfixed(r.GetSubscriber(), contract, lanes); err != nil {
+		if id := r.GetOmissionContract(); id != "" {
+			g, err := registered(r.GetSubscriber(), contract, lanes)
+			if err != nil {
+				return err
+			}
+			if !g.GetAllowOmission() || !g.GetView() || g.GetGeneration() == "" || ContractID(g) != id {
+				return ProtectedGroup()
+			}
+		} else if contract.GetVersion() != 0 {
+			g, err := registered(r.GetSubscriber(), contract, lanes)
+			if err != nil {
+				return err
+			}
+			if err := authorizeSkip(g, r, current, changes); err != nil {
+				return err
+			}
+		} else if err := CheckUnfixed(r.GetSubscriber(), contract, lanes); err != nil {
 			return err
 		}
 	}
@@ -172,6 +192,62 @@ func CheckSubscriber(marker, contract *v.StateEntry, r *v.ApplyStateRequest, res
 	if r.HasGeneration() && (res.GetGeneration() != r.GetGeneration() || res.GetPaused()) {
 		return connect.NewError(connect.CodeAborted, "subscriber generation changed or paused")
 	}
+	return nil
+}
+
+// authorizeSkip checks the failed event as recorded by the Cell. An Action
+// can skip only the complete set of handlers for that event. The lane also
+// serializes the skip with the first reservation of an external send.
+func authorizeSkip(g *v.GroupContract, r *v.ApplyStateRequest, current map[string]*v.StateEntry, changes map[string]DeliveryChange) error {
+	name := r.GetSubscriber()
+	if g == nil || g.GetView() || len(r.GetChanges()) != 2 {
+		return ProtectedGroup()
+	}
+	change, history := r.GetChanges()[0], r.GetChanges()[1]
+	key := change.GetKey()
+	old := current[key]
+	if old.GetVersion() == 0 || change.GetIfVersion() != int64(old.GetVersion()) {
+		return ProtectedGroup()
+	}
+	var f Failure
+	if err := Decode(old, &f); err != nil {
+		return err
+	}
+	if key != Failing(name) && key != ParkedKey(name, f.Stream) || f.Position == "" || f.Case == "" || f.Reserved() || f.skips(f.Position) {
+		return ProtectedGroup()
+	}
+	match := false
+	for _, h := range g.GetHandlers() {
+		if h.GetStreamType() != f.Stream.Type || !slices.Contains(h.GetCases(), f.Case) {
+			continue
+		}
+		if !h.GetOptionalProcessing() {
+			return ProtectedGroup()
+		}
+		match = true
+	}
+	if !match {
+		return ProtectedGroup()
+	}
+	var audit Request
+	if err := json.Unmarshal(history.GetValue(), &audit); err != nil ||
+		audit.Kind != RequestSkipFailed || audit.Name != name || audit.Position != f.Position ||
+		audit.Error != f.Error || history.GetKey() != audit.key() ||
+		history.GetIfVersion() != 0 || history.GetDelete() {
+		return ProtectedGroup()
+	}
+	f.Generation = r.GetGeneration()
+	f.markSkipped()
+	if change.GetDelete() || !bytes.Equal(change.GetValue(), Put(key, f, Any).GetValue()) {
+		return ProtectedGroup()
+	}
+	delta, ok := changes[name]
+	if !ok {
+		return ProtectedGroup()
+	}
+	delta.Revoke = true
+	delta.ActionSkip = f.Position
+	changes[name] = delta
 	return nil
 }
 

@@ -35,7 +35,7 @@ func (c *cell) ChangeTimer(ctx context.Context, r *v.ChangeTimerRequest) (*v.Cha
 		}
 		t.Now = now
 		if change := r.GetReaction(); change != nil {
-			_, _, granted, err := c.granted(ctx, tx, change.GetSubscriber(), change.GetGrantId(), change.GetPosition())
+			_, granted, err := c.granted(ctx, tx, change.GetSubscriber(), change.GetGrantId(), change.GetPosition())
 			if err != nil {
 				return err
 			}

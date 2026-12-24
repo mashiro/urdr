@@ -33,6 +33,10 @@ func CheckExpiredGrants(t *testing.T, c urdr.Cell, forward func(time.Duration)) 
 		_, err := p.RenewGrant(t.Context(), v.RenewGrantRequest_builder{Subscriber: p.sub, GrantId: d.GetGrant().GetGrantId()}.Build())
 		return err
 	}
+	release := func(d *v.PullDeliveryResponse) error {
+		_, err := p.ReleaseGrant(t.Context(), v.ReleaseGrantRequest_builder{Subscriber: p.sub, GrantId: d.GetGrant().GetGrantId()}.Build())
+		return err
+	}
 	never := new(uint32(0))
 	expire := func(events string, parked int, left uint64, answers map[string]answer) {
 		t.Helper()
@@ -52,6 +56,7 @@ func CheckExpiredGrants(t *testing.T, c urdr.Cell, forward func(time.Duration)) 
 		"an acknowledgement, parked": ack(v.AckRequest_builder{Park: []*v.ParkedEvent{p.fails(a, 1)}, MaxRetries: never}),
 		"an acknowledgement, failed": ack(v.AckRequest_builder{Blocked: p.fails(a, 1)}),
 		"a renewal":                  renew,
+		"a return":                   release,
 	})
 
 	// A renewal keeps the grant, but only until it is too old.
@@ -74,6 +79,7 @@ func CheckExpiredGrants(t *testing.T, c urdr.Cell, forward func(time.Duration)) 
 		"an acknowledgement":         ack(v.AckRequest_builder{}),
 		"an acknowledgement, failed": ack(v.AckRequest_builder{Park: []*v.ParkedEvent{p.fails(a, 1)}}),
 		"a renewal":                  renew,
+		"a return":                   release,
 	})
 	p.acked(p.granted(1, "a1 a2"), v.AckRequest_builder{})
 	p.progress(0, 0)

@@ -14,19 +14,32 @@ type Granted struct {
 	// ContractID is what the lane names, and Contract the entry of ContractKey.
 	ContractID string
 	Contract   *v.StateEntry
-	// Failure is the entry of FailureKey.
+	// Paused tells whether an operator paused the lane. The holder of a grant
+	// may still acknowledge it.
+	Paused bool
+	// Effects are the sends that the lane waits for.
+	Effects PendingEffects
+	// Failure is the entry of Settlement.Key.
 	Failure *v.StateEntry
 	// Event is nil once it was deleted.
 	Event   *v.ClusterRecord
 	CatchUp *CatchUp
 }
 
-// FailureKey names the entry that tells which events of a grant were skipped.
-func FailureKey(name string, catch *CatchUp) string {
-	if catch != nil {
-		return ParkedKey(name, catch.Stream)
+// skipped refuses the work of an event that an operator or WithGiveUpAfter
+// skipped. A fresh grant can include it so that the worker passes it.
+func (g Granted) skipped(pos string) error {
+	if g.Failure.GetVersion() == 0 {
+		return nil
 	}
-	return Failing(name)
+	var f Failure
+	if err := Decode(g.Failure, &f); err != nil {
+		return err
+	}
+	if f.skips(pos) {
+		return connect.NewError(connect.CodeFailedPrecondition, "this event was skipped")
+	}
+	return nil
 }
 
 // handler returns the handler of an Action that takes the event. It is nil for
@@ -56,13 +69,20 @@ func (g Granted) handler(processingID string) (*v.GroupHandler, error) {
 	return nil, connect.NewError(connect.CodeFailedPrecondition, "the Action does not own this processing ID for the stream")
 }
 
-// CheckEffect allows a tracked send only to the handler that it names.
+// CheckEffect allows a tracked send only to the handler that it names, for an
+// event that was not skipped, while the lane runs.
 func (g Granted) CheckEffect(r *v.RecordEffectRequest) error {
-	h, err := g.handler(r.GetSend().GetProcessingId())
-	if err == nil && h == nil {
-		err = connect.NewError(connect.CodeFailedPrecondition, "a tracked send requires an Action")
+	if g.Paused {
+		return connect.NewError(connect.CodeAborted, "stale or expired grant")
 	}
-	return err
+	h, err := g.handler(r.GetSend().GetProcessingId())
+	if err != nil {
+		return err
+	}
+	if h == nil {
+		return connect.NewError(connect.CodeFailedPrecondition, "a tracked send requires an Action")
+	}
+	return g.skipped(r.GetSend().GetPosition())
 }
 
 // TimerCause returns the event that a reaction changes the timer for, if its
@@ -82,14 +102,8 @@ func (g Granted) TimerCause(n *v.TimerName, r *v.TimerReaction) (*TimerCause, er
 	if n.GetKind() != kind || n.GetOwner() != owner {
 		return nil, connect.NewError(connect.CodeFailedPrecondition, "the handler does not own the timer")
 	}
-	if g.Failure.GetVersion() != 0 {
-		var f Failure
-		if err := Decode(g.Failure, &f); err != nil {
-			return nil, err
-		}
-		if f.skips(r.GetPosition()) {
-			return nil, connect.NewError(connect.CodeFailedPrecondition, "an operator skipped the event")
-		}
+	if err := g.skipped(r.GetPosition()); err != nil {
+		return nil, err
 	}
 	return &TimerCause{Stream: recordStream(g.Event), Version: g.Event.GetVersion(), Position: r.GetPosition()}, nil
 }

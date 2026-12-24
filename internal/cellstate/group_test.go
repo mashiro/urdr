@@ -48,6 +48,8 @@ func TestContractIDCoversEveryField(t *testing.T) {
 				m.Set(f, protoreflect.ValueOfBool(!old.Bool()))
 			case f.Kind() == protoreflect.StringKind:
 				m.Set(f, protoreflect.ValueOfString(old.String()+"x"))
+			case f.Kind() == protoreflect.Int64Kind:
+				m.Set(f, protoreflect.ValueOfInt64(old.Int()+1))
 			case f.Kind() == protoreflect.Uint64Kind:
 				m.Set(f, protoreflect.ValueOfUint64(old.Uint()+1))
 			default:
@@ -191,6 +193,18 @@ func TestRegisteredTellsAnOlderServer(t *testing.T) {
 	for id, want := range map[string]string{"": "does not support Views and Actions", "other": "same urdr version"} {
 		if err := c.Registered(id); !Incompatible(err) || !strings.Contains(err.Error(), want) {
 			t.Errorf("Registered(%q) = %v", id, err)
+		}
+	}
+}
+
+func TestOmissionRequiresSubscriberGeneration(t *testing.T) {
+	n := uint64(1)
+	for _, r := range []*v.ApplyStateRequest{
+		v.ApplyStateRequest_builder{OmissionContract: "contract", Subscriber: "view"}.Build(),
+		v.ApplyStateRequest_builder{OmissionContract: "contract", Generation: &n}.Build(),
+	} {
+		if _, err := Update(nil, r); connect.CodeOf(err) != connect.CodeInvalidArgument {
+			t.Fatal(err)
 		}
 	}
 }

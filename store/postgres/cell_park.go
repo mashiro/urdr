@@ -104,8 +104,8 @@ func (c *cell) settleGrant(ctx context.Context, r *v.AckRequest) (*v.AckResponse
 		var j int16
 		var checkpoint, end uint64
 		var raw []byte
-		err := tx.QueryRow(ctx, `SELECT shard,checkpoint,end_seq,epoch,catch_up,clock_timestamp() FROM urdr_grants`+currentGrant+` FOR UPDATE`, name, r.GetGrantId()).
-			Scan(&j, &checkpoint, &end, &s.Generation, &raw, &s.Now)
+		err := tx.QueryRow(ctx, `SELECT shard,checkpoint,end_seq,epoch,catch_up,clock_timestamp(),pending_effects FROM urdr_grants`+currentGrant+` FOR UPDATE`, name, r.GetGrantId()).
+			Scan(&j, &checkpoint, &end, &s.Generation, &raw, &s.Now, &s.Effects)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return connect.NewError(connect.CodeAborted, "stale or expired grant")
 		}
@@ -175,7 +175,9 @@ func (c *cell) eventReader(ctx context.Context, tx pgx.Tx, j int16, after, end u
 			return nil, invalidCellRequest()
 		}
 		b := v.ClusterRecord_builder{Position: pos}
-		err = tx.QueryRow(ctx, `SELECT stream_type,stream_id,version FROM urdr_events WHERE shard=$1 AND seq=$2`, j, key.seq).Scan(&b.StreamType, &b.StreamId, &b.Version)
+		var event v.DecidedEvent_builder
+		err = tx.QueryRow(ctx, `SELECT stream_type,stream_id,version,event_case FROM urdr_events WHERE shard=$1 AND seq=$2`, j, key.seq).Scan(&b.StreamType, &b.StreamId, &b.Version, &event.EventCase)
+		b.Event = event.Build()
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, nil
 		}

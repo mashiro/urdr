@@ -36,6 +36,12 @@ type group struct {
 
 func (*group) follower() {}
 
+// SkipFailed asks the Cell to skip an event only if all its handlers in
+// this Action are optional and no send at the position is pending.
+func (a *Action) SkipFailed(ctx context.Context, position string) error {
+	return a.r.SkipFailed(ctx, position)
+}
+
 // Await waits until the group has handled every event of the command that
 // returned token, as Reactor.Await does. Filtered events count as handled.
 func (g group) Await(ctx context.Context, token string) error { return g.r.Await(ctx, token) }
@@ -61,10 +67,10 @@ func addGroup(app *App, name string, view bool, opts []ReactorOption) group {
 		panic("urdr: invalid group name")
 	}
 	r := newReactor(app, name, opts...)
-	if r.giveUpAfter != 0 || r.start.reactor != "" {
-		panic("urdr: a fixed group cannot give up or copy progress")
+	if view && r.giveUpAfter != 0 || r.start.reactor != "" {
+		panic("urdr: a View cannot give up and fixed groups cannot copy progress")
 	}
-	r.contract = v.GroupContract_builder{View: view, Revision: r.version, ShardOrder: r.maxParked == 0}.Build()
+	r.contract = v.GroupContract_builder{View: view, GiveUpAfterNanos: int64(r.giveUpAfter), Revision: r.version, ShardOrder: r.maxParked == 0}.Build()
 	r.version = 0
 	return group{r.reactionRunner, r}
 }
@@ -135,26 +141,36 @@ func (a ActionContext) effect(name, item string, variant uint64) string {
 	return idempotency.Key(a.position, a.processingID, item, variant, name)
 }
 
-// OnOption configures a handler that On registers.
-type OnOption func(*onOptions)
+// ActionOption sets a policy for one handler registered with On.
+type ActionOption func(*actionOptions)
 
-type onOptions struct{ timersOf string }
+type actionOptions struct {
+	optional bool
+	timersOf string
+}
+
+// WithOptionalProcessing lets a handler decline its own work with Skip.
+// Other handlers still run. A retry can call this handler again. The
+// handler does not become an emission obligation with WithRequiredProcessing.
+func WithOptionalProcessing() ActionOption {
+	return func(o *actionOptions) { o.optional = true }
+}
 
 // WithTimersOf makes the handler change the timers of another handler of the
 // same Action instead of timers of its own. Use it where one event schedules a
 // timer and another one cancels it. Register the owner first. The two handlers
 // must stay in one group.
-func WithTimersOf(processingID string) OnOption {
+func WithTimersOf(processingID string) ActionOption {
 	if !cellatomic.ValidName(processingID) {
 		panic("urdr: WithTimersOf needs a processing ID")
 	}
-	return func(o *onOptions) { o.timersOf = processingID }
+	return func(o *actionOptions) { o.timersOf = processingID }
 }
 
 // On registers a handler for one event case. processingID identifies the
 // same work in every deployment of this Cell. Return nil only after the
 // destination confirms the effect. Delivery is at least once.
-func On[S State[S, E], E, V proto.Message](action *Action, stream *Stream[S, E], get func(E) V, processingID string, fn func(context.Context, ActionContext, V) error, opts ...OnOption) {
+func On[S State[S, E], E, V proto.Message](action *Action, stream *Stream[S, E], get func(E) V, processingID string, fn func(context.Context, ActionContext, V) error, opts ...ActionOption) {
 	r := action.r
 	if stream.app != r.app || fn == nil || get == nil || !cellatomic.ValidName(processingID) {
 		panic("urdr: invalid action handler")
@@ -162,7 +178,7 @@ func On[S State[S, E], E, V proto.Message](action *Action, stream *Stream[S, E],
 	if r.app.processors[processingID] {
 		panic("urdr: duplicate processing ID " + processingID)
 	}
-	var o onOptions
+	var o actionOptions
 	for _, opt := range opts {
 		opt(&o)
 	}
@@ -176,6 +192,8 @@ func On[S State[S, E], E, V proto.Message](action *Action, stream *Stream[S, E],
 	cases := []string{string(selectedCase(stream.oneof, get).Name())}
 	r.addGroupHandler(stream.typ, cases, processingID, o.timersOf)
 	r.app.processors[processingID] = true
+	handlers := r.contract.GetHandlers()
+	handlers[len(handlers)-1].SetOptionalProcessing(o.optional)
 	react(r, stream, cases, func(ctx context.Context, re Reaction[E]) error {
 		e := get(re.Event)
 		if !e.ProtoReflect().IsValid() {
@@ -183,11 +201,17 @@ func On[S State[S, E], E, V proto.Message](action *Action, stream *Stream[S, E],
 		}
 		a := ActionContext{ID: re.ID, Type: re.Type, Version: re.Version, RecordedAt: re.RecordedAt, position: re.Position, processingID: processingID, timerOwner: owner, c: re.c}
 		grant, _ := ctx.Value(deliveryGrantKey{}).(*deliveryGrant)
-		if grant == nil {
-			return fn(ctx, a, e)
+		if grant != nil {
+			a.sends = &actionSends{grant: grant}
 		}
-		a.sends = &actionSends{grant: grant}
-		return a.sends.close(fn(ctx, a, e))
+		err := fn(ctx, a, e)
+		if o.optional && errors.As(err, new(skipError)) {
+			err = nil
+		}
+		if a.sends != nil {
+			return a.sends.close(err)
+		}
+		return err
 	})
 }
 

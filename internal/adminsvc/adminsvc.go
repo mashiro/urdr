@@ -413,6 +413,7 @@ func (s *Service) decided(ctx context.Context, sc store.Scheduled) (bool, error)
 }
 
 var requestKinds = map[cellstate.RequestKind]urdrv1.RequestKind{
+	cellstate.RequestViewApplied:    urdrv1.RequestKind_REQUEST_KIND_VIEW_APPLIED,
 	cellstate.RequestResume:         urdrv1.RequestKind_REQUEST_KIND_RESUME,
 	cellstate.RequestSkipFailed:     urdrv1.RequestKind_REQUEST_KIND_SKIP_FAILED,
 	cellstate.RequestUnschedule:     urdrv1.RequestKind_REQUEST_KIND_UNSCHEDULE,
@@ -424,15 +425,16 @@ var requestKinds = map[cellstate.RequestKind]urdrv1.RequestKind{
 
 func requestMessage(r cellstate.Request) *urdrv1.Request {
 	return urdrv1.Request_builder{
-		Id:             r.ID,
-		Kind:           requestKinds[r.Kind],
-		Name:           r.Name,
-		Position:       r.Position,
-		Error:          r.Error,
-		Actor:          r.Actor,
-		RequestedAt:    timestamppb.New(r.RequestedAt),
-		HandlerVersion: r.HandlerVersion,
-		Evidence:       r.Evidence,
+		Id:                r.ID,
+		Kind:              requestKinds[r.Kind],
+		OmissionOperation: r.OmissionOperation,
+		Name:              r.Name,
+		Position:          r.Position,
+		Error:             r.Error,
+		Actor:             r.Actor,
+		RequestedAt:       timestamppb.New(r.RequestedAt),
+		HandlerVersion:    r.HandlerVersion,
+		Evidence:          r.Evidence,
 	}.Build()
 }
 
@@ -641,4 +643,9 @@ type Progress struct {
 
 func (s *Service) readEvent(ctx context.Context, reader Events, r store.Record) (*urdrv1.AdminEvent, error) {
 	return reader.Event(r)
+}
+
+// ListPendingSends implements urdrv1connect.AdminServiceHandler.
+func (s *Service) ListPendingSends(ctx context.Context, req *urdrv1.ListPendingSendsRequest) (*urdrv1.ListPendingSendsResponse, error) {
+	return cellstate.PendingSends(ctx, s.cell, req)
 }

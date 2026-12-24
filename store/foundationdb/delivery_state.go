@@ -24,11 +24,7 @@ func (g *gateway) delivery(tx fdb.Transaction, j int, name string, l lane, p *v.
 
 // indexDelivery updates the summary in the same transaction as the state
 // change.
-func (g *gateway) indexDelivery(tx fdb.Transaction, j int, current, next map[string]*v.StateEntry) error {
-	changes, err := cellstate.DeliveryChanges(current, next)
-	if err != nil {
-		return err
-	}
+func (g *gateway) indexDelivery(tx fdb.Transaction, j int, changes map[string]cellstate.DeliveryChange) error {
 	for name, delta := range changes {
 		if !valid(name) {
 			return invalid()
@@ -46,6 +42,12 @@ func (g *gateway) indexDelivery(tx fdb.Transaction, j int, current, next map[str
 			}
 			l.Generation = 1
 			l.Unstarted = true
+		}
+		if err := l.Effects.CanSkip(delta.ActionSkip); err != nil {
+			return err
+		}
+		if delta.Revoke {
+			l.Active = nil
 		}
 		l.Lane = delta.Apply(l.Lane)
 		if l.Parked < 0 {

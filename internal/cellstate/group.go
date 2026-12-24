@@ -41,6 +41,10 @@ func Registration(r *v.StartSubscriberRequest) (Contract, error) {
 	switch {
 	case r.HasFromSubscriber() || r.GetHandlerVersion() != 0:
 		return invalid("a fixed group cannot copy progress or change its handler version")
+	case g.GetGiveUpAfterNanos() < 0 || g.GetGiveUpAfterNanos() > 0 && g.GetView():
+		return invalid("only an Action can give up after a positive duration")
+	case g.GetAllowOmission() && (!g.GetView() || g.GetGeneration() == ""):
+		return invalid("only a tracked View may allow omissions")
 	case n == 0:
 		return invalid("register a handler before starting it")
 	case n > maxHandlers:
@@ -63,6 +67,9 @@ func Registration(r *v.StartSubscriberRequest) (Contract, error) {
 		}
 		id := h.GetProcessingId()
 		if g.GetView() {
+			if h.GetOptionalProcessing() {
+				return invalid("only Action handlers can be optional")
+			}
 			if id != "" || seen[h.GetStreamType()] {
 				return invalid("handler %d has a processing ID or repeats a stream type", i+1)
 			}
@@ -141,8 +148,24 @@ func ContractID(g *v.GroupContract) string {
 			num(i + 1)
 			text(h.GetConversion())
 		}
+	}
+	if g.GetAllowOmission() {
+		num(maxHandlers + 1)
+	}
+	for i, h := range g.GetHandlers() {
+		if h.GetOptionalProcessing() {
+			num(maxHandlers + 2)
+			num(i)
+		}
+	}
+	if g.GetGiveUpAfterNanos() != 0 {
+		num(maxHandlers + 3)
+		b = binary.AppendVarint(b, g.GetGiveUpAfterNanos())
+	}
+	for i, h := range g.GetHandlers() {
 		if h.GetTimerOwner() != "" {
-			num(maxHandlers + i + 1)
+			num(maxHandlers + 4)
+			num(i)
 			text(h.GetTimerOwner())
 		}
 	}
@@ -340,6 +363,8 @@ func differences(old, now *v.GroupContract) []string {
 	diff("revision", old.GetRevision(), now.GetRevision())
 	diff("order", order(old), order(now))
 	diff("batch", old.GetBatch(), now.GetBatch())
+	diff("give up after (ns)", old.GetGiveUpAfterNanos(), now.GetGiveUpAfterNanos())
+	diff("operator omissions", old.GetAllowOmission(), now.GetAllowOmission())
 	diff("place in the application's database", old.GetGeneration(), now.GetGeneration())
 	diff("handler count", len(old.GetHandlers()), len(now.GetHandlers()))
 	for i := range min(len(old.GetHandlers()), len(now.GetHandlers())) {
@@ -350,6 +375,7 @@ func differences(old, now *v.GroupContract) []string {
 		diff(what+"processing ID", a.GetProcessingId(), b.GetProcessingId())
 		diff(what+"conversion", a.GetConversion(), b.GetConversion())
 		diff(what+"owner of the timers", a.GetTimerOwner(), b.GetTimerOwner())
+		diff(what+"optional processing", a.GetOptionalProcessing(), b.GetOptionalProcessing())
 		// A union can have many cases. Name only those that differ.
 		if gone, added := without(a.GetCases(), b.GetCases()), without(b.GetCases(), a.GetCases()); len(gone)+len(added) > 0 {
 			out = append(out, fmt.Sprintf("%scases removed %s, added %s", what, brief(fmt.Sprint(gone)), brief(fmt.Sprint(added))))
@@ -409,5 +435,5 @@ func AlreadyOwned(id, name, owner string) error {
 
 // ProtectedGroup rejects administrative changes that bypass the contract.
 func ProtectedGroup() error {
-	return connect.NewError(connect.CodeFailedPrecondition, "a fixed group does not support skipping or changing handler versions")
+	return connect.NewError(connect.CodeFailedPrecondition, "the registered group does not allow this operation")
 }

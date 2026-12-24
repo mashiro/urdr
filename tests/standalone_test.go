@@ -156,6 +156,7 @@ func TestStandaloneReadOnlyRefusesChanges(t *testing.T) {
 		"GetStreamState":           false,
 		"WatchEvents":              false,
 		"ListScheduledCommands":    false,
+		"ListPendingSends":         false,
 		"CancelScheduledCommand":   true,
 		"RebookScheduledCommand":   true,
 	}

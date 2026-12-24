@@ -172,6 +172,10 @@ func (g *gateway) laneRange(j int) fdb.KeyRange { return tupleChildren(g.key(j, 
 //
 // A restore writes the control record that checkRunning reads.
 func (g *gateway) checkSubscribers(tx fdb.Transaction, r *v.DeleteStreamRequest, j int, last tuple.Versionstamp, lanes fdb.RangeResult) error {
+	ref := cellatomic.Ref(r)
+	if err := tx.AddReadConflictKey(g.streamKey("pending", ref)); err != nil {
+		return err
+	}
 	unread := cellatomic.NewUnread(r)
 	parked := map[string]fdb.FutureByteSlice{}
 	prefix := g.key(j, "lane")
@@ -190,6 +194,9 @@ func (g *gateway) checkSubscribers(tx fdb.Transaction, r *v.DeleteStreamRequest,
 		}
 		l, err := readLane(row.Value)
 		if err != nil {
+			return err
+		}
+		if err := l.Effects.CanDelete(ref); err != nil {
 			return err
 		}
 		if l.Unstarted {

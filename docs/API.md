@@ -1020,8 +1020,25 @@ urdr.ReactTo(fulfilment, orders, (*orderv1.OrderEvent).GetPlaced,
   and `cmd.Cancel(ctx, r, timerID)` set and cancel
   [timers](#timers-and-reservations). Each change is recorded before Ack.
   Requests outside a handler use `cmd.ScheduleAt` and `cmd.Unschedule`.
+- **Destination limits**. Create one `d := urdr.NewDestination(8, 200)` per
+  service in a process. Pass `urdr.WithDestination(d)` to each reactor or
+  relay using that service, including those in other Apps. This example
+  admits up to eight concurrent calls and 200 starts in any one second.
+  Both arguments must be positive. A batch counts once. Each individual
+  attempt to isolate a rejected input counts again. A handler that performs
+  several operations still counts as one call. Client retries are internal
+  to that call. A relay defaults to its own limit of one concurrent call
+  per worker and 10,000 starts per second. Other reactors opt in.
+  - Report a service outage with `Unavailable`, `ResourceExhausted` or
+    `DeadlineExceeded`. Network errors and timeouts while the worker
+    context is live also count. The Kafka and Redis publishers classify
+    broker failures for you. Use a different error for invalid input.
+  - During an outage the worker acknowledges only completed work or
+    returns its grant unchanged. It leaves a failed batch intact. The
+    pause applies to everyone sharing `d`. The next attempt uses real
+    work, so reconcile an unknown outcome before sending again.
 - **Failure handling & operations**:
-  - A failed event parks its stream. The later events of that stream wait, in
+  - An individual input failure parks its stream. The later events of that stream wait, in
     order, and the reactor goes on with the other streams.
     `WithMaxParked(n)` bounds the parked streams per shard (default 16). At
     the bound, the shard waits at the next failing event of another stream.
@@ -1527,7 +1544,7 @@ need them — never in `urdr`, `store` or `publish`.
 
 | Package | Contents |
 | --- | --- |
-| `github.com/mashiro/urdr` | Core CQRS + ES API: `App`, `Stream`, `Command`, `Observe`, `ObserveTo`, `ObserveBatch`, `ApplyOnce`, `Receipts`, `NewTrackedView`, `ProjectBatch`, `AppliedQuery`, `ViewStore`, `ViewOmissionStore`, `Cell`, `CellSetup`, `CellSubscribers`, `CellInspect`, `CellState`, `CellAtomic`, `Connect`, `Run`, `RunContext`, `Config`, `Server`, `Unique`, `UniqueTx`, `StreamRef`, `Reactor`, `Relay`, `StateQuery`, `AwaitQuery`, `Awaiter`, `Paginate`, `ServeEvents`, `Expose`, `Authorized`, `AdminServer`, `WithCloser`, `ErrClosed`, `TokenExpired`, `BeforeRestore` |
+| `github.com/mashiro/urdr` | Core CQRS + ES API: `App`, `Stream`, `Command`, `Observe`, `ObserveTo`, `ObserveBatch`, `ApplyOnce`, `Receipts`, `NewTrackedView`, `ProjectBatch`, `AppliedQuery`, `ViewStore`, `ViewOmissionStore`, `Cell`, `CellSetup`, `CellSubscribers`, `CellInspect`, `CellState`, `CellAtomic`, `Connect`, `Run`, `RunContext`, `Config`, `Server`, `Unique`, `UniqueTx`, `StreamRef`, `Reactor`, `Relay`, `Destination`, `StateQuery`, `AwaitQuery`, `Awaiter`, `Paginate`, `ServeEvents`, `Expose`, `Authorized`, `AdminServer`, `WithCloser`, `ErrClosed`, `TokenExpired`, `BeforeRestore` |
 | `github.com/mashiro/urdr/store` | Values shared by adapters including `StreamRef`, `Record`, `UniqueOp` and `Position` |
 | `github.com/mashiro/urdr/store/postgres` | PostgreSQL Cell (`pgx/v5`) with `Open`, `Driver`, `NewCell`, `Option`, `WithShards`, `WithOutcomeRetention`, `WithTokenLifetime`, `OpenRecovery` |
 | `github.com/mashiro/urdr/store/foundationdb` | FoundationDB cluster client (cgo and native client) with `Open`, `Driver`, `OpenDomain`, `Option`, `OpenRecovery` |
@@ -1713,6 +1730,14 @@ uses the original deadline. The deadline for a new tracked send comes
 from the destination contract at preparation, even for an old event.
 `WithRemoteRetention` governs the other send methods.
 
+The operator API `ListPendingSends` lists tracked sends awaiting a decision
+in the source Cell. `limit` defaults to 50 and cannot exceed 100. Pass
+`next_cursor` as `cursor` on the next request. A cursor belongs to one
+epoch. Results are ordered by shard and effect key. Pages can change during
+delivery. The response includes the latest attempt number and its start
+time but no command data. It cannot prove that the destination received or
+rejected the command.
+
 A decision records acceptance or a final business rejection. A timeout or
 a duplicate without that evidence is an error. Return the error and make
 the same calls on redelivery. The worker also fails the invocation if it
@@ -1752,8 +1777,29 @@ on with the rest, and the group's `Err` says what differs. `App.Status`
 shows what the Cell knows and not whether this process runs the group. See
 [operating fixed groups](OPERATIONS.md#operating-fixed-groups).
 
-All handlers are required. `WithGiveUpAfter` and `FromReactor` panic at
-registration. Returning `urdr.Skip` counts as a failure. Pause stops new
+Handlers are required by default. Returning `urdr.Skip` from a required
+handler counts as a failure. Pass `urdr.WithOptionalProcessing()` as the
+last argument of `urdr.On` to let just that handler return `urdr.Skip`
+successfully. This choice is part of the registration. It does not remove
+an existing emission obligation. For a new Action with
+`WithRequiredProcessing`, only the required handlers become obligations.
+
+The other handlers still run. If one fails or the Ack is lost, the optional
+handler can run again. A pending tracked send must still be resolved.
+For a failed event, `action.SkipFailed(ctx, position)` and the admin
+service can skip the event only if **all** handlers of its case in that
+Action are optional. A required handler for another case does not prevent
+a skip. Use `WithGiveUpAfter(d)` on the Action to make the same decision
+after repeated failures for at least `d`. The duration is part of the
+registration. A pending send blocks either operation.
+
+A skip revokes the grant. The next worker sees the mark, passes over the
+event and can repeat earlier work from the grant. A skip cannot retract
+an external write. The mark and operation history are local to the Cell.
+Keep an independent record before restoring a backup that could lose them.
+
+`WithGiveUpAfter` on a View and `FromReactor` on either kind of fixed
+group panic at registration. Pause stops new
 grants and allows outstanding work to finish. Use a Reactor for workflows
 that need steps, commands or mutable handler versions. Both can set timers.
 
@@ -1796,6 +1842,10 @@ urdr.On(orderTimers, orders, (*orderv1.OrderEvent).GetPaid, "keep-paid",
   The command is tried until it is accepted, its rejection is recorded or its
   stream was deleted. Every attempt has the same command ID, so it takes effect
   once. The Cell keeps the outcome of a fired command without a time limit.
+- **Skips.** A skip of a failed event keeps the timers that its handlers
+  already set, and those of earlier events. Afterwards a worker that still
+  handles the event can neither schedule nor cancel. If the event was meant to
+  cancel a timer, cancel that timer yourself.
 
 Outside of these handlers, make a reservation. Save it before the first call,
 because it identifies the schedule in every later one:
@@ -2710,9 +2760,22 @@ replica that lags behind.
 The optional `urdr.ViewOmissionStore` extends `ViewStore` with `Omit`.
 In the public generation, `Omit` and `Claim` compete for the same record.
 The first transaction to commit decides the result. Retrying `Omit` returns
-that result, even if an update won. This is only the application database
-part of a skip. Never call it to skip a failed delivery. The Cell cannot
-yet reserve a tracked event or reconcile its progress with that decision.
+that result, even if an update won. Use the View to coordinate this with
+the Cell and a durable record outside both backups.
+
+Call `view.AllowOmissions(ledger)` before registration, only for a View whose
+events the business allows an operator to discard. Every process must agree
+on the option and use the same `recovery.SkipLedger`. For example, pass
+`recovery.SkipDirectory("/srv/urdr/skips")` on a shared, durable filesystem.
+See [operator skips](OPERATIONS.md#operator-skips-for-tracked-views).
+
+In a trusted operator tool, authenticate the caller and persist a fresh
+operation ID, the actor and the failed position. Call
+`view.SkipFailed(ctx, position, operationID, actor)` on the started public
+generation. Repeat the same call after an uncertain answer. `urdr.ViewApplied`
+means the update committed first. `urdr.ViewOmitted` means that generation
+can never apply the event. In both cases a worker still has to advance
+progress. Neither result tells you that a later event has been applied.
 
 The evidence takes one record per event and generation. Keep it as long as the
 generation's tables. The [orders example](../examples/orders/orders.go) shows a

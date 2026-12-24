@@ -77,7 +77,7 @@ func TestWithTimersOfNamesAnEarlierHandler(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	action := urdr.NewAction(f.app, "orders")
-	on := func(id string, opts ...urdr.OnOption) (refusal any) {
+	on := func(id string, opts ...urdr.ActionOption) (refusal any) {
 		defer func() { refusal = recover() }()
 		urdr.On(action, f.accounts, (*testv1.AccountEvent).GetOpened, id, func(context.Context, urdr.ActionContext, *testv1.Opened) error { return nil }, opts...)
 		return nil

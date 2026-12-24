@@ -358,7 +358,12 @@ release wait in the same way before activation.
   never changes, and an event with one is never applied again. A store that
   supports omissions accepts them only for the public generation. An update
   and an omission compete for the same record. The first commit wins. The
-  Cell does not yet support operator skips for tracked Views. The stream's
+  Cell accepts an operator skip only for an opted-in tracked View. It
+  reserves the failure and revokes the outstanding grant. Before requesting
+  an omission the operator records intent outside both databases. Only
+  after that ledger confirms the committed result may the Cell release
+  the failure and record the operation. Ordinary updates need no ledger
+  access. The stream's
   current event, converted once from the stored bytes, decides whether the View
   applies it. The contract of a generation is immutable and covers the stream
   types, cases, conversion versions, revision and order. The application's database
@@ -408,13 +413,23 @@ release wait in the same way before activation.
 
 - **Views and Actions** share the grant and checkpoint protocol below. A
   View updates an application-owned read model. An Action runs named
-  handlers in registration order for each event. All handlers are required.
+  handlers in registration order for each event. Handlers are required by
+  default. Only an Action handler declared with `WithOptionalProcessing`
+  can return `Skip` as success. It declines its own work, runs again on
+  redelivery and leaves every other handler responsible for its own work.
   Any failure retries the event, including earlier successful handlers.
-  Fixed groups reject automatic give-up, operator skips and copied starts.
-  A handler returning `Skip` fails the event.
+  An Action can skip a failed event by operator request or a registered
+  give-up deadline only if every matching handler is optional and no send
+  at that position awaits a decision. One transaction records the skip
+  and revokes the grant. A later grant cannot reserve another send at
+  that position. The skip itself has no external recovery ledger yet.
+  Fixed groups reject copied starts. Views reject automatic give-up.
+  Only a tracked View that explicitly allows omissions accepts an operator
+  skip through its own API.
+  Returning `Skip` from a required handler fails the event.
 - **Registration**. The first start of each fixed group atomically binds its
   subscriber name, kind, code revision, batch mode, ordering policy, ordered
-  stream types, event unions, cases and processing IDs, and for a tracked View
+  stream types, event unions, cases, processing IDs and optionality, and for a tracked View
   the ID of its generation and how each stream converts stored events. Each Action
   processing ID belongs to one group in the Cell. Registration checks
   ownership, stores the contract and creates all lanes in the same
@@ -424,7 +439,7 @@ release wait in the same way before activation.
   subscriber's lanes, is `DataLoss` and never a free name. `Migrate` fails on a mismatch. `Run` leaves the refused
   group or reactor out and runs the others. These checks assume trusted
   workers and a Cell server that supports fixed groups.
-- **Required processing**. `WithRequiredProcessing` makes the handlers of a
+- **Required processing**. `WithRequiredProcessing` makes the required handlers of a
   View or an Action part of the emission contract. A case that a handler
   requires can be stored only while the contract names an owner for it. For
   a stream type that has events, the obligation starts after the cut of an
@@ -444,7 +459,10 @@ release wait in the same way before activation.
   A second transaction records the decision under the current grant and
   attempt. A redelivery with a pending attempt queries the destination
   before retrying that exact request. A lost answer does not establish
-  rejection. A confirmed decision survives a worker restart. A source
+  rejection. A confirmed decision survives a worker restart. The Cell
+  refuses an Ack that would pass a pending send. The worker can still
+  park the stream, and other streams can advance. Even an ignored
+  subscriber's undecided send blocks deletion of its source stream. A source
   restore blocks new attempts for events from an earlier epoch. There is
   no atomic commit across the two Cells.
 
@@ -539,6 +557,15 @@ release wait in the same way before activation.
   at a time in shard order. A failed send blocks the remaining messages
   on that shard until the failure is resolved or skipped. This orders
   attempts within a grant. It cannot recall a send after a grant expires.
+
+- **Destination failures**. A relay or a reactor with `WithDestination`
+  shares its attempt budget with all users of the same `Destination` in
+  that process. Connection failures and overload pause pulls and reduce
+  concurrency. A worker returns untouched work or commits the finished
+  prefix. The Cell rejects a release after expiry or replacement. A
+  release alone cannot advance progress or exhaust a stream's retries.
+  Individual input failures still use the parking rules. A restart clears
+  the budget. Delivery and deduplication must tolerate a repeated attempt.
 
 ## 7. Snapshots
 

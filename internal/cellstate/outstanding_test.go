@@ -1,0 +1,82 @@
+package cellstate
+
+import (
+	"context"
+	"testing"
+
+	"connectrpc.com/connect/v2"
+	"github.com/google/uuid"
+	v "github.com/mashiro/urdr/gen/urdr/v1"
+)
+
+type pendingPages struct {
+	Storage
+	epoch string
+	rows  [][]*v.StateEntry
+}
+
+func (p pendingPages) Shards() int   { return len(p.rows) }
+func (p pendingPages) Epoch() string { return p.epoch }
+func (p pendingPages) ScanState(_ context.Context, r *v.ScanStateRequest) (*v.ScanStateResponse, error) {
+	var entries []*v.StateEntry
+	for _, e := range p.rows[r.GetShard()] {
+		if e.GetKey() > r.GetAfter() {
+			entries = append(entries, e)
+		}
+		if uint32(len(entries)) == r.GetLimit() {
+			break
+		}
+	}
+	return v.ScanStateResponse_builder{Entries: entries}.Build(), nil
+}
+
+func TestPendingSendCursor(t *testing.T) {
+	ctx := t.Context()
+	var entries []*v.StateEntry
+	for _, id := range []string{"a", "b", "c"} {
+		request := v.Resend_builder{CommandId: uuid.NewSHA1(uuid.Nil, []byte(id)).String()}.Build()
+		send := v.EffectSend_builder{Position: id, Resend: request}.Build()
+		_, entry := Outstanding("handler", v.EffectRecord_builder{Send: send, Attempt: 2}.Build())
+		entries = append(entries, entry)
+	}
+	if entries[0].GetKey() > entries[1].GetKey() {
+		entries[0], entries[1] = entries[1], entries[0]
+	}
+	p := pendingPages{epoch: "one", rows: [][]*v.StateEntry{entries[:2], nil, entries[2:]}}
+	req := v.ListPendingSendsRequest_builder{Limit: 1}.Build()
+	full, err := PendingSends(ctx, p, &v.ListPendingSendsRequest{})
+	if err != nil || len(full.GetSends()) != 3 {
+		t.Fatal(full, err)
+	}
+	for i, want := range full.GetSends() {
+		page, err := PendingSends(ctx, p, req)
+		if err != nil || len(page.GetSends()) != 1 || page.GetSends()[0].GetKey() != want.GetKey() || (page.GetNextCursor() == "") != (i == 2) {
+			t.Fatalf("page %d: %v %v", i, page, err)
+		}
+		req.SetCursor(page.GetNextCursor())
+		if i == 0 {
+			p.rows[0] = p.rows[0][1:]
+			p.epoch = "two"
+			if _, err := PendingSends(ctx, p, req); connect.CodeOf(err) != connect.CodeInvalidArgument {
+				t.Fatal(err)
+			}
+			p.epoch = "one"
+		}
+	}
+	for _, cursor := range []string{"one/0/bad", "one/3/" + uuid.Nil.String(), "one/-1/" + uuid.Nil.String()} {
+		req.SetCursor(cursor)
+		if _, err := PendingSends(ctx, p, req); connect.CodeOf(err) != connect.CodeInvalidArgument {
+			t.Fatal(err)
+		}
+	}
+	req.SetCursor("")
+	req.SetLimit(101)
+	if _, err := PendingSends(ctx, p, req); connect.CodeOf(err) != connect.CodeInvalidArgument {
+		t.Fatal(err)
+	}
+	req.SetLimit(1)
+	p.rows[0][0].SetVersion(4)
+	if _, err := PendingSends(ctx, p, req); connect.CodeOf(err) != connect.CodeDataLoss {
+		t.Fatal(err)
+	}
+}

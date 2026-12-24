@@ -265,14 +265,14 @@ func (c *cli) requests(ctx context.Context, cmd *ucli.Command) error {
 	if c.json {
 		return c.printJSON(res, protojson.MarshalOptions{})
 	}
-	w := c.table("ID", "KIND", "NAME", "POSITION", "HANDLER_VERSION", "ACTOR", "REQUESTED_AT", "ERROR")
+	w := c.table("ID", "KIND", "NAME", "POSITION", "HANDLER_VERSION", "OPERATION", "ACTOR", "REQUESTED_AT", "ERROR")
 	for _, r := range res.GetRequests() {
 		kind := strings.ToLower(strings.TrimPrefix(r.GetKind().String(), "REQUEST_KIND_"))
 		version := ""
 		if r.GetKind() == urdrv1.RequestKind_REQUEST_KIND_HANDLER_VERSION {
 			version = fmt.Sprint(r.GetHandlerVersion())
 		}
-		row(w, r.GetId(), kind, r.GetName(), r.GetPosition(), version, r.GetActor(), timeText(r.GetRequestedAt()), r.GetError())
+		row(w, r.GetId(), kind, r.GetName(), r.GetPosition(), version, r.GetOmissionOperation(), r.GetActor(), timeText(r.GetRequestedAt()), r.GetError())
 	}
 	return w.Flush()
 }
@@ -333,4 +333,22 @@ func row(w *tabwriter.Writer, cells ...any) {
 		out[i] = s
 	}
 	_, _ = fmt.Fprintln(w, strings.Join(out, "\t"))
+}
+
+func (c *cli) pendingSends(ctx context.Context, cmd *ucli.Command) error {
+	res, err := c.admin().ListPendingSends(ctx, urdrv1.ListPendingSendsRequest_builder{Cursor: cmd.String("cursor"), Limit: cmd.Uint32("limit")}.Build())
+	if err != nil {
+		return err
+	}
+	if c.json {
+		return c.printJSON(res, protojson.MarshalOptions{})
+	}
+	w := c.table("KEY", "SUBSCRIBER", "PROCESSING", "EFFECT", "POSITION", "DESTINATION", "ATTEMPT", "ATTEMPTED_AT")
+	for _, s := range res.GetSends() {
+		row(w, s.GetKey(), s.GetSubscriber(), s.GetProcessingId(), s.GetName(), s.GetPosition(), s.GetDestination(), s.GetAttempt(), timeText(s.GetAttemptedAt()))
+	}
+	if next := res.GetNextCursor(); next != "" {
+		row(w, "--cursor", next)
+	}
+	return w.Flush()
 }

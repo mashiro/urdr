@@ -79,6 +79,7 @@ func (c *Cluster) ackParked(k laneKey, l *testLane, req *v.AckRequest, now time.
 }
 
 func (c *Cluster) settle(k laneKey, s cellstate.Settlement) error {
+	s.Effects = c.lanes[k].Effects
 	s.Name, s.Now = k.subscriber, s.Now.UTC()
 	s.Generation = c.state[0][cellstate.GenerationKey(s.Name)].GetVersion()
 	s.Current = c.state[int32(k.shard)][s.Key()]

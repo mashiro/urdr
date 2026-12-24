@@ -354,7 +354,7 @@ func checkOwner(tx Tx, t *v.EmissionType, r *v.RequiredProcessing) error {
 		return conflict("%s is required but has not started: run Migrate first", work(r))
 	}
 	handles := slices.ContainsFunc(g.GetHandlers(), func(h *v.GroupHandler) bool {
-		return h.GetProcessingId() == r.GetProcessingId() && h.GetStreamType() == r.GetStreamType() && h.GetEventUnion() == t.GetEventUnion() &&
+		return !h.GetOptionalProcessing() && h.GetProcessingId() == r.GetProcessingId() && h.GetStreamType() == r.GetStreamType() && h.GetEventUnion() == t.GetEventUnion() &&
 			!slices.ContainsFunc(r.GetCases(), func(name string) bool { return !slices.Contains(h.GetCases(), name) })
 	})
 	if cellstate.ContractID(g) != r.GetContractId() || !handles {
