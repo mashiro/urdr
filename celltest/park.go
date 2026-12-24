@@ -530,9 +530,11 @@ func CheckRandomParking(t *testing.T, c urdr.Cell, seed uint64, crashes bool) {
 	}
 	check := func() {
 		for id, tokens := range p.tokens {
-			for i := range tokens {
-				if p.passed(id, i+1) && uint64(i+1) > done[id] {
-					fail("a wait for %s version %d passed, but only %d ran", id, i+1, done[id])
+			// Only events that have not run can pass too early. Asking about all
+			// of them takes longer than the lease of a late worker on a slow Cell.
+			for version := int(done[id]) + 1; version <= len(tokens); version++ {
+				if p.passed(id, version) {
+					fail("a wait for %s version %d passed, but only %d ran", id, version, done[id])
 				}
 			}
 		}
