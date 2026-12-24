@@ -19,6 +19,15 @@ type Unique struct {
 	namespace string
 }
 
+// StreamRef identifies a stream by its type and ID.
+type StreamRef struct {
+	Type string
+	ID   string
+}
+
+// String formats the reference as "<type>-<id>" for display.
+func (r StreamRef) String() string { return r.Type + "-" + r.ID }
+
 // UniqueTx collects unique claims and releases for one stream's events inside
 // a command transaction.
 type UniqueTx struct {
@@ -110,11 +119,12 @@ func (u *Unique) Lookup(ctx context.Context, value string) (string, bool, error)
 	return ref.ID, true, nil
 }
 
-// LookupStream resolves a claimed value to the owning StreamRef (type and ID).
-func (u *Unique) LookupStream(ctx context.Context, value string) (store.StreamRef, bool, error) {
+// LookupStream returns the stream that owns value. If no stream has claimed
+// value, it returns a zero StreamRef, false and nil.
+func (u *Unique) LookupStream(ctx context.Context, value string) (StreamRef, bool, error) {
 	res, err := u.app.cell.LookupUnique(ctx, v.LookupUniqueRequest_builder{Namespace: u.namespace, Value: value}.Build())
-	if err != nil {
-		return store.StreamRef{}, false, err
+	if err != nil || res.GetStreamType() == "" {
+		return StreamRef{}, false, err
 	}
-	return store.StreamRef{Type: res.GetStreamType(), ID: res.GetStreamId()}, res.GetStreamType() != "", nil
+	return StreamRef{Type: res.GetStreamType(), ID: res.GetStreamId()}, true, nil
 }
