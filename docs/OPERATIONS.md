@@ -143,8 +143,10 @@ be reused on redelivery, but a crash between the effect and saving the
 step can repeat it. A crash after Ack can leave unused step records.
 When a reactor with individual handlers starts, it scans its steps in
 the background, one shard at a time. It removes a step only after
-confirming that the checkpoint passed the event. A retired reactor or an interrupted scan can leave records
-until the reactor runs again or the stream is deleted.
+confirming that the checkpoint passed the event. A retired reactor or an
+interrupted scan can leave records until the reactor runs again or the stream
+is deleted. See [Steps after a deletion](#steps-after-a-deletion) for workers
+that are still running then.
 
 Timers and their due indexes share a shard chosen by the timer name.
 Every new name costs a persistent record. Canceling or firing removes
@@ -501,8 +503,8 @@ subscriber, so repeat the choice for each affected stream.
 The check compares one position per subscriber on the affected shard. A
 subscriber on which the stream is parked also has unread events of it.
 PostgreSQL and memory may scan entries for other shards. Normal appends
-and deliveries do no extra work for this check. A busy shard can cause
-deletion retries as workers advance.
+and deliveries do no extra work for this check. On PostgreSQL, a busy shard
+can cause deletion retries as workers advance.
 
 On PostgreSQL, the effect on other work depends on whether the deletion
 conflicts with it:
@@ -560,12 +562,36 @@ of the stream for good, so that nobody can use the ID again. An outcome names it
 stream too, and one of a command on two streams names both, even when only one of
 them was deleted.
 
+On FoundationDB, a deletion does not wait for workers, and they do not wait
+for it. Only new events on the stream itself, new subscribers and other
+deletions on the shard can delay it. A stream that takes commands without a
+pause can use up the five seconds of a transaction. The deletion then ends
+with `Unavailable`, which does not tell whether the stream is already hidden.
+Stop those commands and repeat the deletion.
+
 FoundationDB hides the stream and releases claims before cleaning up
 the log. If a timeout interrupts a deletion, repeat it with the same
 ID to finish cleanup. A subsequent deletion on that shard also resumes
 the sweep. A large backlog of uncollected steps or a long history can
 extend cleanup. Deletion cannot retract events already delivered to an
 application or erase copies in its read models, caches or backups.
+
+### Steps after a deletion
+
+A deletion erases the steps recorded for the stream. A worker of an ignored
+subscriber can still hold an event of it, and so can any worker whose lease ran
+out. Its handler goes on and can finish another step. The Cell does not store
+that step, and the handler gets its result without noticing. So no step of the
+stream is left once the deletion has succeeded, even if the handler then fails
+or its process stops. The side effect of the step has still happened.
+
+Workers that record steps of the stream without a pause do not hold back its
+deletion. On PostgreSQL they can make it conflict, and the next attempt then
+keeps them out as described [above](#deleting-a-stream-through-a-cell).
+
+On FoundationDB, steps can remain after an interrupted deletion until it is
+repeated. That includes a deletion that a restore refused, and one that a backup
+has only in part. Repeat it in a process that opened the restored domain.
 
 ### Cleaning up unique claims
 

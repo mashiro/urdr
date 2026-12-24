@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 
+	"github.com/mashiro/urdr/internal/cellstate"
 	"github.com/mashiro/urdr/internal/logposition"
 	"github.com/mashiro/urdr/store"
 )
@@ -57,13 +58,25 @@ func (c *cell) position(shard int16, epoch string, seq uint64) string {
 func (c *cell) at(shard int16, seq uint64) string { return c.At(int(shard), logKey(seq)) }
 
 // eventKey returns where a position of this log is.
-func (c *cell) eventKey(position string) (eventKey, error) {
-	at, err := c.Place(position)
+func (b *binding) eventKey(position string) (eventKey, error) {
+	at, err := b.Place(position)
 	if err != nil {
 		return eventKey{}, err
 	}
 	seq, err := sequence(at.Key)
 	return eventKey{shard: int16(at.Shard), seq: seq}, err
+}
+
+// stepEvent returns where the event of a step is. A state key can look like a
+// step without a position of this log, also one of an event that a restore
+// removed. It belongs to no event then.
+func (s *database) stepEvent(key string) (eventKey, bool) {
+	b := s.bound.Load()
+	if b == nil {
+		return eventKey{}, false
+	}
+	event, err := b.eventKey(cellstate.StepPosition(key))
+	return event, err == nil
 }
 
 // pastEpoch is how the database stores an epoch that a restore ended: the last

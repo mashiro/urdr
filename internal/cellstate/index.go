@@ -27,7 +27,12 @@ type Lane struct {
 	Failed bool `json:",omitempty"`
 	// BlockedUntil delays the shard, but not its parked streams.
 	BlockedUntil time.Time `json:",omitzero"`
-	Parked       int       `json:",omitempty"`
+	// Parked is never less than the number of parked streams. The deletion of
+	// one on FoundationDB leaves it too high. A pull corrects it when there is a
+	// new event, a retry is due or a resume made all of them due. Without any
+	// of these it stays too high forever. Zero means that no stream is parked.
+	// Read the entries wherever another number would decide something.
+	Parked int `json:",omitempty"`
 	// RetryAt is zero when no parked stream is retried.
 	RetryAt time.Time `json:",omitzero"`
 }

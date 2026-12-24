@@ -19,15 +19,11 @@ func (g *gateway) enqueueSweep(tx fdb.Transaction, o claimOwner, ns string) {
 	tx.Add(g.key(0, "wake", sweepQueue), []byte{1, 0, 0, 0, 0, 0, 0, 0})
 }
 
-// The deleted stream's marker supersedes every namespace. A stream with
-// no reverse entries needs neither a marker nor a cleanup job.
-func (g *gateway) releaseClaims(tx fdb.Transaction, ref store.StreamRef) error {
-	rng := tupleChildren(g.streamKey("owner", ref))
-	if len(tx.GetRange(rng, fdb.RangeOptions{Limit: 1}).GetSliceOrPanic()) != 0 {
-		tx.Set(g.streamKey("unique-generation", ref, ""), []byte{1})
-		g.enqueueSweep(tx, claimOwner{ref, 0}, "")
-	}
-	return nil
+// releaseClaims marks a deleted stream, which supersedes every namespace. A
+// stream without reverse entries needs neither the marker nor a cleanup job.
+func (g *gateway) releaseClaims(tx fdb.Transaction, ref store.StreamRef) {
+	tx.Set(g.streamKey("unique-generation", ref, ""), []byte{1})
+	g.enqueueSweep(tx, claimOwner{ref, 0}, "")
 }
 
 // SweepUnique watches an empty queue at the same read version as the scan.

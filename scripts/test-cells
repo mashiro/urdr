@@ -57,6 +57,11 @@ run_suite() {
             TestIsolateWithADamagedName TestIsolateWithALostMarker TestGenerations
             TestReplayNeedsBothStreams TestReadersCheckTheStoredEpoch TestEventLimit
             TestLostCopies TestExpiredGrantsOnFoundationDB
+            TestDeletionPassesBusyWorkers TestDeletionChecksWhatChangesMeanwhile
+            TestDeletionMeetsAGrantOfItsStream TestDeletionGoesOnAfterAnUnknownResult
+            TestDeletionLeavesNoStep TestDeletionLeavesTheCountHigh
+            TestDeletionCountIsCorrectedByAnAcknowledgement TestDeletionRemovesALongFailure
+            TestDeletionBesideAClearedLane TestARestoreStopsADeletion
             FuzzFoundationDBCell)
     fi
     echo "Testing $1"

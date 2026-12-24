@@ -96,11 +96,19 @@ func (c *Cluster) applyState(r *v.ApplyStateRequest) (*v.ApplyStateResponse, err
 		c.state[j] = map[string]*v.StateEntry{}
 	}
 	for k, e := range next {
-		if e == nil {
+		if e == nil || c.deletedStep(int(j), k) {
 			delete(c.state[j], k)
 		} else {
 			c.state[j][k] = e
 		}
 	}
 	return &v.ApplyStateResponse{}, nil
+}
+
+// deletedStep reports whether a key names a step of an event that the log does
+// not have any more. Nothing would clean it up. A key without a position of this
+// log is not a step of an event.
+func (c *Cluster) deletedStep(j int, key string) bool {
+	shard, n, err := c.place(cellstate.StepPosition(key))
+	return err == nil && shard == j && (n > uint64(len(c.logs[j])) || !c.logs[j][n-1].HasEvent())
 }

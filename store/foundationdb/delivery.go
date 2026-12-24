@@ -305,6 +305,7 @@ func (g *gateway) pullDelivery(ctx context.Context, r *v.PullDeliveryRequest, as
 				if parks, err = g.parks(tx.Snapshot(), j, rows); err != nil {
 					return nil, err
 				}
+				l.recount(parks)
 			}
 			now := g.clockNow()
 			fresh, retry := l.Ready(l.Checkpoint < tail, now)
@@ -587,6 +588,7 @@ func (g *gateway) ack(ctx context.Context, r *v.AckRequest, advance bool) (*v.Pu
 					if parks, e = g.parks(tx.Snapshot(), ticket.Shard, g.parkRows(tx.Snapshot(), ticket.Shard, name)); e != nil {
 						return nil, e
 					}
+					l.recount(parks)
 				}
 				p, e := g.reserve(tx, name, ticket.Shard, l, tail, counter.MustGet(), parks)
 				if e != nil {
