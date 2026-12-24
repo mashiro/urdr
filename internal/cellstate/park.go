@@ -286,9 +286,9 @@ func (f Failure) byOperator(positions []string) []string {
 }
 
 // OperatorSkips counts the events that an operator skipped and that this
-// acknowledgement passes. It leaves out one that is deleted, and one that the
-// worker parked and that waits there with its mark. Add them to the lane in the
-// transaction that ends the grant.
+// acknowledgement resolves. It leaves out a deleted one, and one that a parked
+// stream still holds. Add them to the lane in the transaction that ends the
+// grant.
 func (s Settlement) OperatorSkips() (uint64, error) {
 	var old Failure
 	if s.Current.GetVersion() == 0 {
@@ -297,31 +297,36 @@ func (s Settlement) OperatorSkips() (uint64, error) {
 	if err := Decode(s.Current, &old); err != nil || len(old.ByOperator) == 0 {
 		return 0, err
 	}
-	parked := s.Request.GetPark()
-	resolved := func(*v.ClusterRecord) bool { return true }
+	// The streams that are parked after it, by the version they go on with.
+	held := map[store.StreamRef]uint64{}
 	if s.CatchUp != nil {
-		next := s.CatchUp.Through + 1
-		pos := s.Request.GetThroughPosition()
-		if len(parked) > 0 {
-			pos = parked[0].GetPosition()
-		}
-		if pos != "" {
+		held[s.CatchUp.Stream] = s.CatchUp.Through + 1
+		if pos := s.Request.GetThroughPosition(); pos != "" {
 			rec, err := s.Read(pos)
 			if err != nil || rec == nil {
 				return 0, err
 			}
-			if next = rec.GetVersion(); len(parked) == 0 {
-				next++
-			}
+			held[s.CatchUp.Stream] = rec.GetVersion() + 1
 		}
-		resolved = func(rec *v.ClusterRecord) bool { return rec.GetVersion() < next }
+	}
+	for _, p := range s.Request.GetPark() {
+		if s.CatchUp != nil && old.skips(p.GetPosition()) {
+			return 0, nil // The entry stays, and all of its events come again.
+		}
+		rec, err := s.Read(p.GetPosition())
+		if err != nil {
+			return 0, err
+		}
+		if rec != nil {
+			held[recordStream(rec)] = rec.GetVersion()
+		}
 	}
 	var n uint64
 	for _, pos := range old.ByOperator {
 		if s.CatchUp == nil {
 			if passed, err := s.passes(pos); err != nil {
 				return 0, err
-			} else if !passed || slices.ContainsFunc(parked, func(p *v.ParkedEvent) bool { return p.GetPosition() == pos }) {
+			} else if !passed {
 				continue
 			}
 		}
@@ -329,7 +334,10 @@ func (s Settlement) OperatorSkips() (uint64, error) {
 		if err != nil {
 			return 0, err
 		}
-		if rec != nil && resolved(rec) {
+		if rec == nil {
+			continue
+		}
+		if next, ok := held[recordStream(rec)]; !ok || rec.GetVersion() < next {
 			n++
 		}
 	}
