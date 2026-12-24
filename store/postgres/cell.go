@@ -183,6 +183,13 @@ func invalidCellRequest() error {
 	return connect.NewError(connect.CodeInvalidArgument, "invalid cell request")
 }
 
+// purgeOutcomesSQL leaves an expired outcome for another minute. A copy of its
+// command that was in time (outcomeClaimSQL) then finds it, also when the copy
+// was slow. The time is now(), because PostgreSQL searches no index for the
+// volatile clock_timestamp().
+const purgeOutcomesSQL = `DELETE FROM urdr_commands WHERE ctid = ANY(ARRAY(
+ SELECT ctid FROM urdr_commands WHERE expires_at <= now() - interval '1 minute' LIMIT 4096 FOR UPDATE SKIP LOCKED))`
+
 // purgeOutcomes bounds cleanup work per call, including unkeyed retries.
 func (c *cell) purgeOutcomes(ctx context.Context) {
 	now := time.Now()
@@ -190,9 +197,7 @@ func (c *cell) purgeOutcomes(ctx context.Context) {
 	if next > now.UnixNano() || !c.nextPurge.CompareAndSwap(next, now.Add(time.Minute).UnixNano()) {
 		return
 	}
-	result, err := c.db.pool.Exec(ctx, `DELETE FROM urdr_commands WHERE ctid IN (
- SELECT ctid FROM urdr_commands WHERE (key LIKE 'g.%' AND recorded_at < $2)
- OR (key LIKE 'c.%' AND recorded_at < $1) LIMIT 4096 FOR UPDATE SKIP LOCKED)`, outcomeCutoff(c.db.retention), outcomeCutoff(c.retention(true)))
+	result, err := c.db.pool.Exec(ctx, purgeOutcomesSQL)
 	if err != nil || result.RowsAffected() == 4096 {
 		c.nextPurge.Store(0)
 	}

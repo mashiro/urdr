@@ -5,6 +5,7 @@ import (
 
 	"connectrpc.com/connect/v2"
 	"google.golang.org/protobuf/types/known/durationpb"
+	"google.golang.org/protobuf/types/known/timestamppb"
 
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 )
@@ -25,8 +26,9 @@ const (
 	// TargetRulesReason is of a request that another version of the command's
 	// target rules made.
 	TargetRulesReason = "TARGET_RULES_CHANGED"
-	// ContractReason is of a request that asks for the CommandContract.
-	ContractReason = "COMMAND_CONTRACT"
+	// ResendExpiredReason is of a prepared request that the Cell does not
+	// decide any more, because it may have forgotten its outcome.
+	ResendExpiredReason = "RESEND_EXPIRED"
 	// OverloadedReason is of a command that found the queue of its stream
 	// full.
 	OverloadedReason = "TARGET_OVERLOADED"
@@ -68,10 +70,11 @@ func CheckCommit(r owned, source, epoch string) error {
 
 // Identity describes the log of a Cell that keeps outcomes for the retention,
 // or forever without one.
-func Identity(source, epoch string, retention time.Duration) *v.IdentityResponse {
+func Identity(source, epoch string, retention time.Duration, now time.Time) *v.IdentityResponse {
 	id := v.IdentityResponse_builder{Source: source, Epoch: epoch}
 	if retention > 0 {
 		id.OutcomeRetention = durationpb.New(retention)
+		id.DecideBefore = timestamppb.New(now.Add(retention))
 	}
 	return id.Build()
 }

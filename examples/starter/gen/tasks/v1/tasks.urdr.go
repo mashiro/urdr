@@ -6,6 +6,7 @@ package tasksv1
 import (
 	context "context"
 	urdr "github.com/mashiro/urdr"
+	urdrv1connect "github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
 	proto "google.golang.org/protobuf/proto"
 )
 
@@ -35,15 +36,25 @@ func RespondTaskServiceCreateTask[S any](urdrCommand *urdr.Command[S, *CreateTas
 	})
 }
 
-// NewTaskServiceCreateTaskClient wraps the RPC, such as the Connect client's method, so that
-// a request can be sent again without running it twice.
-func NewTaskServiceCreateTaskClient(call func(context.Context, *CreateTaskRequest) (*CreateTaskResponse, error)) *urdr.CommandClient[*CreateTaskRequest, *CreateTaskResponse] {
-	return urdr.NewCommandClient(call, (*CreateTaskRequest).GetCommandId, (*CreateTaskRequest).SetCommandId)
+// NewTaskServiceCreateTaskClient returns the client of the RPC that can send a request
+// again without running it twice. call is the RPC, such as the Connect
+// client's method, and commands the client of the CommandService of the
+// same server.
+func NewTaskServiceCreateTaskClient(
+	call func(context.Context, *CreateTaskRequest) (*CreateTaskResponse, error),
+	commands urdrv1connect.CommandServiceClient,
+) *urdr.CommandClient[*CreateTaskRequest, *CreateTaskResponse] {
+	return urdr.NewCommandClient("/tasks.v1.TaskService/CreateTask", call, commands, (*CreateTaskRequest).GetCommandId, (*CreateTaskRequest).SetCommandId)
 }
 
 // NewTaskServiceCreateTaskRemote sends this command from a reactor with durable retries.
-func NewTaskServiceCreateTaskRemote(call func(context.Context, *CreateTaskRequest) (*CreateTaskResponse, error), opts ...urdr.RemoteOption) *urdr.RemoteCommand[*CreateTaskRequest, *CreateTaskResponse] {
-	return urdr.NewRemoteCommand("tasks.v1.TaskService.CreateTask", call, (*CreateTaskRequest).GetCommandId, (*CreateTaskRequest).SetCommandId, opts...)
+// call and commands are as for NewTaskServiceCreateTaskClient.
+func NewTaskServiceCreateTaskRemote(
+	call func(context.Context, *CreateTaskRequest) (*CreateTaskResponse, error),
+	commands urdrv1connect.CommandServiceClient,
+	opts ...urdr.RemoteOption,
+) *urdr.RemoteCommand[*CreateTaskRequest, *CreateTaskResponse] {
+	return urdr.NewRemoteCommand("tasks.v1.TaskService.CreateTask", "/tasks.v1.TaskService/CreateTask", call, commands, (*CreateTaskRequest).GetCommandId, (*CreateTaskRequest).SetCommandId, opts...)
 }
 
 // NewTaskServiceRenameTaskCommand binds RenameTaskRequest to the stream and the handler: the stream id is
@@ -71,15 +82,25 @@ func RespondTaskServiceRenameTask[S any](urdrCommand *urdr.Command[S, *RenameTas
 	})
 }
 
-// NewTaskServiceRenameTaskClient wraps the RPC, such as the Connect client's method, so that
-// a request can be sent again without running it twice.
-func NewTaskServiceRenameTaskClient(call func(context.Context, *RenameTaskRequest) (*RenameTaskResponse, error)) *urdr.CommandClient[*RenameTaskRequest, *RenameTaskResponse] {
-	return urdr.NewCommandClient(call, (*RenameTaskRequest).GetCommandId, (*RenameTaskRequest).SetCommandId)
+// NewTaskServiceRenameTaskClient returns the client of the RPC that can send a request
+// again without running it twice. call is the RPC, such as the Connect
+// client's method, and commands the client of the CommandService of the
+// same server.
+func NewTaskServiceRenameTaskClient(
+	call func(context.Context, *RenameTaskRequest) (*RenameTaskResponse, error),
+	commands urdrv1connect.CommandServiceClient,
+) *urdr.CommandClient[*RenameTaskRequest, *RenameTaskResponse] {
+	return urdr.NewCommandClient("/tasks.v1.TaskService/RenameTask", call, commands, (*RenameTaskRequest).GetCommandId, (*RenameTaskRequest).SetCommandId)
 }
 
 // NewTaskServiceRenameTaskRemote sends this command from a reactor with durable retries.
-func NewTaskServiceRenameTaskRemote(call func(context.Context, *RenameTaskRequest) (*RenameTaskResponse, error), opts ...urdr.RemoteOption) *urdr.RemoteCommand[*RenameTaskRequest, *RenameTaskResponse] {
-	return urdr.NewRemoteCommand("tasks.v1.TaskService.RenameTask", call, (*RenameTaskRequest).GetCommandId, (*RenameTaskRequest).SetCommandId, opts...)
+// call and commands are as for NewTaskServiceRenameTaskClient.
+func NewTaskServiceRenameTaskRemote(
+	call func(context.Context, *RenameTaskRequest) (*RenameTaskResponse, error),
+	commands urdrv1connect.CommandServiceClient,
+	opts ...urdr.RemoteOption,
+) *urdr.RemoteCommand[*RenameTaskRequest, *RenameTaskResponse] {
+	return urdr.NewRemoteCommand("tasks.v1.TaskService.RenameTask", "/tasks.v1.TaskService/RenameTask", call, commands, (*RenameTaskRequest).GetCommandId, (*RenameTaskRequest).SetCommandId, opts...)
 }
 
 // NewTaskServiceCompleteTaskCommand binds CompleteTaskRequest to the stream and the handler: the stream id is
@@ -107,15 +128,25 @@ func RespondTaskServiceCompleteTask[S any](urdrCommand *urdr.Command[S, *Complet
 	})
 }
 
-// NewTaskServiceCompleteTaskClient wraps the RPC, such as the Connect client's method, so that
-// a request can be sent again without running it twice.
-func NewTaskServiceCompleteTaskClient(call func(context.Context, *CompleteTaskRequest) (*CompleteTaskResponse, error)) *urdr.CommandClient[*CompleteTaskRequest, *CompleteTaskResponse] {
-	return urdr.NewCommandClient(call, (*CompleteTaskRequest).GetCommandId, (*CompleteTaskRequest).SetCommandId)
+// NewTaskServiceCompleteTaskClient returns the client of the RPC that can send a request
+// again without running it twice. call is the RPC, such as the Connect
+// client's method, and commands the client of the CommandService of the
+// same server.
+func NewTaskServiceCompleteTaskClient(
+	call func(context.Context, *CompleteTaskRequest) (*CompleteTaskResponse, error),
+	commands urdrv1connect.CommandServiceClient,
+) *urdr.CommandClient[*CompleteTaskRequest, *CompleteTaskResponse] {
+	return urdr.NewCommandClient("/tasks.v1.TaskService/CompleteTask", call, commands, (*CompleteTaskRequest).GetCommandId, (*CompleteTaskRequest).SetCommandId)
 }
 
 // NewTaskServiceCompleteTaskRemote sends this command from a reactor with durable retries.
-func NewTaskServiceCompleteTaskRemote(call func(context.Context, *CompleteTaskRequest) (*CompleteTaskResponse, error), opts ...urdr.RemoteOption) *urdr.RemoteCommand[*CompleteTaskRequest, *CompleteTaskResponse] {
-	return urdr.NewRemoteCommand("tasks.v1.TaskService.CompleteTask", call, (*CompleteTaskRequest).GetCommandId, (*CompleteTaskRequest).SetCommandId, opts...)
+// call and commands are as for NewTaskServiceCompleteTaskClient.
+func NewTaskServiceCompleteTaskRemote(
+	call func(context.Context, *CompleteTaskRequest) (*CompleteTaskResponse, error),
+	commands urdrv1connect.CommandServiceClient,
+	opts ...urdr.RemoteOption,
+) *urdr.RemoteCommand[*CompleteTaskRequest, *CompleteTaskResponse] {
+	return urdr.NewRemoteCommand("tasks.v1.TaskService.CompleteTask", "/tasks.v1.TaskService/CompleteTask", call, commands, (*CompleteTaskRequest).GetCommandId, (*CompleteTaskRequest).SetCommandId, opts...)
 }
 
 // TaskServiceCommands serves the command RPCs of TaskService with their handlers

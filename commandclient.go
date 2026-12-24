@@ -4,42 +4,46 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
-	"sync/atomic"
 
 	"connectrpc.com/connect/v2"
 	"google.golang.org/protobuf/proto"
 
 	v "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
 	"github.com/mashiro/urdr/internal/decision"
 )
 
 // CommandClient calls one command RPC so that a request can be sent again
 // without running it twice or on other streams. The generated
-// New<Service><RPC>Client makes one from the Connect client's method.
+// New<Service><RPC>Client makes one from the Connect client's method and the
+// client of the server's urdr.v1.CommandService.
 //
-// The first request of a client asks the server which database, epoch and
-// target rules a request is for. That takes one more round trip, and the
-// server checks the caller's permission for it. Later requests reuse the
-// answer.
+// Preparing a request asks the CommandService which database, epoch and
+// target rules the request is for. That takes one more round trip for every
+// new request. The answer is not kept for later ones, because a request that
+// was prepared under rules that have ended can never run. The CommandService
+// decides nothing, and a server without it answers Unimplemented, so nothing
+// is sent to a server that would not keep to what was prepared.
 //
 // To send a request again in a later call or another process, save what
 // Prepare returns before the first Execute.
 type CommandClient[C, R proto.Message] struct {
-	call         func(context.Context, C) (R, error)
+	procedure    string
 	operation    string
+	call         func(context.Context, C) (R, error)
+	commands     urdrv1connect.CommandServiceClient
 	commandID    func(C) string
 	setCommandID func(C, string)
-	contract     atomic.Pointer[v.CommandContract]
 }
 
-// NewCommandClient wraps a typed RPC method and the accessors of its command
-// ID. The request must have a field for a urdr.v1.Resend and the response one
-// for a urdr.v1.Decision. The server must be a urdr application of this
-// contract: another one would run the client's first question as a command.
-func NewCommandClient[C, R proto.Message](call func(context.Context, C) (R, error), commandID func(C) string, setCommandID func(C, string)) *CommandClient[C, R] {
-	if call == nil || commandID == nil || setCommandID == nil {
-		panic("urdr: a command client needs a method and the accessors of its command id")
+// NewCommandClient wraps a typed RPC method, the CommandService of the same
+// server and the accessors of the request's command ID. procedure is the
+// RPC's path, such as /cart.v1.CartService/AddItem. The request must have a
+// field for a urdr.v1.Resend and the response one for a urdr.v1.Decision. In
+// the server's process, commands is NewCommandService(app).
+func NewCommandClient[C, R proto.Message](procedure string, call func(context.Context, C) (R, error), commands urdrv1connect.CommandServiceClient, commandID func(C) string, setCommandID func(C, string)) *CommandClient[C, R] {
+	if procedure == "" || call == nil || commands == nil || commandID == nil || setCommandID == nil {
+		panic("urdr: a command client needs a procedure, its method, a command service and the accessors of its command id")
 	}
 	var request C
 	var response R
@@ -47,48 +51,51 @@ func NewCommandClient[C, R proto.Message](call func(context.Context, C) (R, erro
 	if !decision.HasResend(in) || !decision.HasDecision(out) {
 		panic(fmt.Sprintf("urdr: a command client needs a urdr.v1.Resend in %s and a urdr.v1.Decision in %s", in.FullName(), out.FullName()))
 	}
-	return &CommandClient[C, R]{call: call, operation: string(in.FullName()), commandID: commandID, setCommandID: setCommandID}
+	return &CommandClient[C, R]{procedure: procedure, operation: string(in.FullName()), call: call, commands: commands, commandID: commandID, setCommandID: setCommandID}
 }
 
 // Prepare returns a copy of request to pass to Execute as often as needed. It
 // has a command ID, a new one if request has none, and its Resend holds what
-// the server must agree on. It returns a request that is prepared already as
-// it is.
+// the server must agree on. It sends nothing to be decided. It returns a
+// request that is prepared already as it is, whatever the server says now.
 func (c *CommandClient[C, R]) Prepare(ctx context.Context, request C) (C, error) {
-	if decision.Resend(request).GetSource() != "" {
-		return proto.CloneOf(request), nil
-	}
-	contract, err := c.learn(ctx, request)
-	if err != nil {
-		var zero C
-		return zero, err
-	}
-	return prepared(request, contract, c.commandID, c.setCommandID)
+	request, _, err := c.prepare(ctx, request)
+	return request, err
 }
 
-// learn returns the server's contract, asking for it when it is not known.
-func (c *CommandClient[C, R]) learn(ctx context.Context, request C) (*v.CommandContract, error) {
-	if known := c.contract.Load(); known != nil {
-		return known, nil
+// prepare also returns the server's contract for a request that was not
+// prepared before.
+func (c *CommandClient[C, R]) prepare(ctx context.Context, request C) (C, *v.CommandContract, error) {
+	var zero C
+	if fixed, err := isPrepared(request); err != nil {
+		return zero, nil, err
+	} else if fixed {
+		return proto.CloneOf(request), nil, nil
 	}
-	ask := proto.CloneOf(request)
-	if c.commandID(ask) == "" {
-		c.setCommandID(ask, NewID())
+	request = withCommandID(request, c.commandID, c.setCommandID)
+	data, err := proto.Marshal(request)
+	if err != nil {
+		return zero, nil, err
 	}
-	decision.SetResend(ask, new(v.Resend))
-	_, err := c.call(ctx, ask)
-	if err == nil {
-		return nil, connect.Errorf(connect.CodeUnknown, "the server ran %s without knowing its resend; the outcome is unknown", c.operation)
+	answer, err := c.commands.PrepareCommand(ctx, v.PrepareCommandRequest_builder{Procedure: c.procedure, Operation: c.operation, Request: data}.Build())
+	if err != nil {
+		return zero, nil, c.unanswered(err)
 	}
-	contract := decision.Contract(err)
-	if contract == nil {
-		return nil, decision.Undecided(err)
-	}
+	contract := answer.GetContract()
 	if contract.GetSource() == "" || contract.GetEpoch() == "" || contract.GetTargetRules() == "" || contract.GetOperation() != c.operation {
-		return nil, connect.Errorf(connect.CodeFailedPrecondition, "the server's contract is not for %s", c.operation).WithCause(err)
+		return zero, nil, connect.Errorf(connect.CodeFailedPrecondition, "the server's contract is not for %s; the command was not sent", c.operation)
 	}
-	c.contract.Store(contract)
-	return contract, nil
+	request, err = prepared(request, c.commandID, contract, c.setCommandID)
+	return request, contract, err
+}
+
+// unanswered explains the error of a question.
+func (c *CommandClient[C, R]) unanswered(err error) error {
+	err = decision.Undecided(err)
+	if connect.CodeOf(err) == connect.CodeUnimplemented {
+		return connect.Errorf(connect.CodeUnimplemented, "the server does not serve urdr.v1.CommandService for %s, so the command was not sent", c.operation).WithCause(err)
+	}
+	return err
 }
 
 // Execute sends the request, and prepares it first if it is not. Without an
@@ -103,7 +110,7 @@ func (c *CommandClient[C, R]) Execute(ctx context.Context, request C) (R, error)
 	}
 	response, err := c.call(ctx, request)
 	if err != nil {
-		return zero, c.answered(request, err)
+		return zero, answered(request, err)
 	}
 	d := decision.In(response)
 	if !decision.Matches(d, decision.Resend(request)) || d.GetOutcome() != v.Decision_OUTCOME_ACCEPTED {
@@ -112,34 +119,39 @@ func (c *CommandClient[C, R]) Execute(ctx context.Context, request C) (R, error)
 	return response, nil
 }
 
-// Lookup returns the recorded decision of a prepared request without sending
-// the command, or nil when there is none. It takes the same permission. For a
-// request from before a restore of the server's database, a missing decision
-// is the error ReasonOutcomeUnknown.
+// Lookup returns the recorded decision of a prepared request, or nil when the
+// server confirms that there is none. It asks the CommandService and never
+// sends the command. It takes the same permission. A missing decision is the
+// error ReasonOutcomeUnknown for a request from before a restore of the
+// server's database, and ReasonResendExpired once the server may have
+// forgotten it.
 func (c *CommandClient[C, R]) Lookup(ctx context.Context, request C) (*v.Decision, error) {
-	ask, err := lookupOf(request)
+	if fixed, err := isPrepared(request); err != nil {
+		return nil, err
+	} else if !fixed {
+		return nil, connect.NewError(connect.CodeInvalidArgument, "only a prepared request can be looked up")
+	}
+	data, err := proto.Marshal(request)
 	if err != nil {
 		return nil, err
 	}
-	response, err := c.call(ctx, ask)
+	answer, err := c.commands.LookupCommand(ctx, v.LookupCommandRequest_builder{Procedure: c.procedure, Operation: c.operation, Request: data}.Build())
 	if err != nil {
-		return nil, decision.Undecided(c.answered(request, err))
+		return nil, c.unanswered(err)
 	}
-	d := decision.In(response)
-	if d != nil && !decision.Matches(d, decision.Resend(request)) {
-		return nil, connect.Errorf(connect.CodeUnknown, "the server answered with the decision of another request than this %s", c.operation)
+	r := decision.Resend(request)
+	if d := answer.GetDecision(); decision.Matches(d, r) {
+		return d, nil
 	}
-	return d, nil
+	if u := answer.GetUndecided(); u.GetSource() == r.GetSource() && u.GetEpoch() == r.GetEpoch() && u.GetOperation() == r.GetOperation() && u.GetCommandId() == r.GetCommandId() {
+		return nil, nil
+	}
+	return nil, connect.Errorf(connect.CodeUnknown, "the server did not answer for this %s; the outcome is unknown", c.operation)
 }
 
 // answered marks an error as a recorded rejection only if the server's record
 // is of this request.
-func (c *CommandClient[C, R]) answered(request C, err error) error {
-	changed := []Reason{ReasonSourceMismatch, ReasonTargetRulesChanged, ReasonOutcomeUnknown, ReasonOutcomeOfOtherEpoch}
-	if slices.Contains(changed, ReasonOf(err)) {
-		// Later requests ask again. This one keeps what it was prepared for.
-		c.contract.Store(nil)
-	}
+func answered(request proto.Message, err error) error {
 	ce := new(connect.Error)
 	d := decision.Claimed(err)
 	if errors.As(err, &ce) && decision.Matches(d, decision.Resend(request)) && d.GetOutcome() == v.Decision_OUTCOME_REJECTED {

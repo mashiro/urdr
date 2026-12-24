@@ -113,8 +113,8 @@ func TestRunRecordsWhatTheAppRegistered(t *testing.T) {
 	for _, f := range c.GetFiles().GetFile() {
 		names = append(names, f.GetName())
 	}
-	// duration.proto is what another message of decision.proto needs.
-	if !slices.Equal(names, []string{"google/protobuf/duration.proto", "urdr/v1/decision.proto", "urdrtest/v1/account.proto"}) ||
+	// A Resend has a timestamp, and another message of decision.proto a duration.
+	if !slices.Equal(names, []string{"google/protobuf/duration.proto", "google/protobuf/timestamp.proto", "urdr/v1/decision.proto", "urdrtest/v1/account.proto"}) ||
 		!slices.Equal(c.GetStreamTypes(), []string{"account"}) {
 		t.Errorf("DepositRequest has the files %v and stream types %v", names, c.GetStreamTypes())
 	}

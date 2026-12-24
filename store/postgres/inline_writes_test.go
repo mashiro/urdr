@@ -68,7 +68,7 @@ func TestTheOutcomeOfAnAppendToTwoStreamsNamesItsLastSequences(t *testing.T) {
 					t.Errorf("%d shards, append %d: record %d is of %v, want %v", shards, i, j, r.Stream, want)
 				}
 			}
-			o, ok, err := s.Outcome(ctx, key, 0)
+			o, ok, err := s.Outcome(ctx, key)
 			want := []store.StreamVersion{
 				{Stream: a, Version: va + uint64(c.na), Events: uint64(c.na), Seq: last[0]},
 				{Stream: b, Version: vb + uint64(c.nb), Events: uint64(c.nb), Seq: last[1]},
@@ -122,7 +122,7 @@ func TestAnAppendWithATakenCommandIDLeavesItsOutcome(t *testing.T) {
 	if _, err := s.AppendBatch(ctx, keyed(0, event)); err != nil {
 		t.Fatal(err)
 	}
-	first, ok, err := s.Outcome(ctx, "k", 0)
+	first, ok, err := s.Outcome(ctx, "k")
 	if err != nil || !ok {
 		t.Fatal(first, ok, err)
 	}
@@ -143,7 +143,7 @@ func TestAnAppendWithATakenCommandIDLeavesItsOutcome(t *testing.T) {
 			t.Errorf("an append of %d events with a taken command id used %d database calls, want 1", len(events), n)
 		}
 	}
-	if o, ok, err := s.Outcome(ctx, "k", 0); err != nil || !ok || o.Epoch != "e" || o.Streams[0] != first.Streams[0] {
+	if o, ok, err := s.Outcome(ctx, "k"); err != nil || !ok || o.Epoch != "e" || o.Streams[0] != first.Streams[0] {
 		t.Errorf("the outcome after the refused appends = %+v, %v, %v; want the first %+v", o, ok, err, first)
 	}
 	if got, err := store.Collect(s.Load(ctx, a, store.Range{})); err != nil || len(got) != 1 {

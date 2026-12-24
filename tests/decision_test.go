@@ -163,6 +163,7 @@ func TestScheduleAtAuthorizesWithTheStreamID(t *testing.T) {
 			return urdr.Events(testv1.Opened_builder{Email: urdr.StreamID(ctx)}.AccountEvent()), nil
 		},
 		urdr.WithNewID[*testv1.NoopRequest](urdr.NewID),
+		urdr.WithTargetRules[*testv1.NoopRequest]("test"),
 		urdr.WithAuthorization(func(ctx context.Context, _ *testv1.NoopRequest) *connect.Error {
 			mu.Lock()
 			defer mu.Unlock()

@@ -12,7 +12,6 @@ import (
 	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/trace"
 
-	"github.com/mashiro/urdr/internal/cellatomic"
 	"github.com/mashiro/urdr/internal/decision"
 	"github.com/mashiro/urdr/internal/engine"
 	"github.com/mashiro/urdr/internal/tracing"
@@ -60,6 +59,8 @@ type commandTrace struct {
 	denied    bool
 	// missing is set for a lookup that finds no decision.
 	missing bool
+	// preparing is set for a question about the command's contract.
+	preparing bool
 	// waited is how long other commands of the process held the stream.
 	waited   time.Duration
 	stale    bool
@@ -86,14 +87,14 @@ func (c *commandTrace) outcome(err error) string {
 		return "denied"
 	case c.stale:
 		return "stale"
+	case err == nil && c.preparing:
+		return "prepared"
 	case err == nil:
 		return "accepted"
 	case decision.Rejected(err):
 		return "rejected"
 	case ReasonOf(err) == ReasonOverloaded:
 		return "overloaded"
-	case cellatomic.HasReason(err, cellatomic.ContractReason):
-		return "contract"
 	default:
 		return connect.CodeOf(err).String()
 	}

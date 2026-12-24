@@ -25,7 +25,8 @@ queue watches. The binding keeps one handle per cluster file for the
 process. Canceling startup cannot interrupt a synchronous bind or undo it.
 Set `WithOutcomeRetention` in the store options of either database
 (`postgres` or `foundationdb`). Keep outcomes beyond the longest possible
-redelivery.
+redelivery. Each outcome keeps the time that applied when it was recorded, so a
+shorter retention does not forget earlier ones sooner.
 A failed audit blocks delivery even when command writes continue.
 
 For [speculative calls](API.md#speculative-execution), retry a lost reply
@@ -90,14 +91,41 @@ other error, `urdr.ReasonOf` says what to do:
 | `TARGET_RULES_CHANGED` | A deployment changed how requests choose their streams | Route the request to a server with the old rules. Keep one until these requests are settled |
 | `OUTCOME_UNKNOWN` | The request is from before a restore, which kept no outcome of it | Compare the business data with the caller's. Issue a new request only if the effect is missing |
 | `OUTCOME_OF_OTHER_EPOCH` | The outcome was committed in another epoch than the request names | The same |
-| `SOURCE_MISMATCH` | The request is for another application, or the database was opened as another source | Check the endpoint and the restore |
+| `RESEND_EXPIRED` | The server forgets outcomes, and the time to decide the request is over | The same |
+| `SOURCE_MISMATCH` | The request is for another application, or the server's Cell now holds another application's log | Check the endpoint of the client, then see [A Cell of another application](#a-cell-of-another-application) |
 | `COMMAND_ID_REUSED` | The id belongs to another request on the stream | Fix the caller |
 | `STREAM_DELETED` | A stream of the command was deleted | `Lookup` returns an earlier decision |
 
 During a rolling deployment that changes the target rules, both versions
-refuse the prepared requests of the other. A client prepares its next request
-for the server that answered last. Deploy such a change as a new RPC if the
-clients cannot wait.
+refuse the prepared requests of the other. A new request is prepared by the
+server that answers the question, and another one may get the request. The
+client's retries reach the right one as long as it runs. Keep some servers of
+the old version until the clients have no errors with `TARGET_RULES_CHANGED`,
+or deploy such a change as a new RPC.
+
+Clients that prepare requests need servers with `urdr.v1.CommandService`.
+Deploy the servers first. Until then a client gets `Unimplemented` and sends
+nothing. An old server that gets a prepared request does not check it, so
+finish that deployment before you change target rules or restore a database.
+A client that still asks through the command's own RPC gets `InvalidArgument`
+from a new server.
+
+### A Cell of another application
+
+An App keeps to the source that it read first. When the Cell behind its
+connection later has another one, for example because an address now points to
+another shop's database, every command fails with `SOURCE_MISMATCH`, and
+`App.Check` and `/readyz` fail too. The App never moves to the other log by
+itself, because its events, tokens and checkpoints are of the first one.
+
+1. Compare the address and the database with the shop that the process is for.
+2. If the connection is wrong, correct it. A process whose connection leads to
+   its first source again goes on without a restart.
+3. If the change is meant, such as a restore that rotated the source identity,
+   stop all processes of the application, follow
+   [Restoring an earlier state](#restoring-an-earlier-state), and start them.
+4. Requests that were prepared for the old source stay refused. Compare their
+   effect with the business data before you issue new ones.
 
 PostgreSQL reserves a command ID with a primary-key upsert inside the same
 transaction as its events and final outcome. Other transactions cannot see an
@@ -133,9 +161,10 @@ carries a `urdr.v1.Decision`.
 | Handler returned a decision code such as `InvalidArgument` | Its structured rejection | Yes |
 | The stream is not as the command requires (`WithExistingStream`, `WithNewStream`) | `NotFound` or `AlreadyExists` | Yes |
 | A loader failed before deciding, with any code | Its error | No |
-| Too many commands wait for the stream (`WithMaxQueued`) | `ResourceExhausted`, `TARGET_OVERLOADED` | No |
+| Too many commands wait for the stream (`WithMaxQueued`). `Load` does not run | `ResourceExhausted`, `TARGET_OVERLOADED` | No |
 | The server would choose other streams for the prepared request | `FailedPrecondition`, `TARGET_RULES_CHANGED` | No |
 | The prepared request is from before a restore and has no outcome | `FailedPrecondition`, `OUTCOME_UNKNOWN` | No |
+| The time to decide the prepared request is over and it has no outcome | `FailedPrecondition`, `RESEND_EXPIRED` | No |
 | `urdr.Unique` claim collision | `AlreadyExists` | No |
 | A stream of the command was deleted | `FailedPrecondition` | No |
 | Handler returned a non-Connect error, or `Unavailable`, `Internal`, `Unknown`, `Aborted`, `Canceled`, `DeadlineExceeded` | `Internal` or that code | No |
@@ -533,7 +562,7 @@ ahead of its data.
 | `urdr_shards` | Per-shard latest `seq` (`0..N-1`) |
 | `urdr_streams` | Per-stream latest version and update time |
 | `urdr_events` | All events, indexed by `(shard, stream_type, stream_id, version)` and `(shard, seq)` |
-| `urdr_commands` | Command deduplication outcomes and immutable request hashes |
+| `urdr_commands` | Command deduplication outcomes, immutable request hashes and when each outcome may be forgotten |
 | `urdr_grants` | Subscriber checkpoints, control generations, failure flags, counts of parked streams, retry times and active grants |
 | `urdr_cell_state` | Versioned steps, timers and due indexes, failures, parked streams, requests and registry |
 | `urdr_unique` | Cross-stream claims and the generation of each claim |
@@ -646,8 +675,10 @@ There is no separate remote-delivery queue dashboard yet.
 
 Remote delivery is at least once. Keep destination command outcomes for the entire
 supported outage/replay period (the destination store's `WithOutcomeRetention` must reflect this).
-A destination that forgets them refuses remote commands until the source states
-with `WithRemoteRetention` how long is enough.
+A source refuses a destination that forgets them until `WithRemoteRetention`
+allows it. The destination then decides a request only for that long after its
+event was recorded. An event that waited longer fails with `RESEND_EXPIRED`
+unless its outcome is still there.
 The request and response steps are written when the reaction fails or gives up on
 its event; a reaction that finishes writes neither. A reaction that runs again with
 nothing recorded (its process stopped) sends its request again under the same
@@ -658,7 +689,15 @@ failed reaction whose request changed, not as a rejection). A recorded request
 also names the destination's epoch and target rules. After a restore of the
 destination or a change of its rules, the reaction keeps failing with
 `OUTCOME_UNKNOWN` or `TARGET_RULES_CHANGED`. Compare both sides, repair the
-effect, and then skip the event. A source
+effect, and then skip the event. An event that was not sent before the change
+is prepared for the new state and does not fail.
+
+A record of an unresolved `SendDelivery` lives only in its process. Drain or
+pause the reactors that send to a destination before you restore it or change
+its target rules. Otherwise a source process that stops in between prepares a
+request again that the destination may have run. When a process logs that the
+outcomes of 1000 earlier sends are unknown, it sends nothing new to that
+destination until the outage ends or the events are handled or skipped. A source
 restart after destination commit retries the same identity. HTTP authorization and
 service credentials belong to the configured typed client.
 

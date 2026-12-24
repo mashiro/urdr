@@ -43,7 +43,9 @@ func WithShards(n int) Option {
 // WithOutcomeRetention sets how long explicit command outcomes remain
 // eligible for duplicate replay before expiry and background pruning (0, the
 // default, or less keeps them forever). After expiry the same command ID can
-// execute again. Positive durations have a minimum of ten seconds.
+// execute again, unless the request was prepared (urdr.CommandClient). An
+// outcome keeps the retention that applied when it was recorded. Positive
+// durations have a minimum of ten seconds.
 func WithOutcomeRetention(d time.Duration) Option {
 	return func(o *options) {
 		o.outcomeRetention = 0

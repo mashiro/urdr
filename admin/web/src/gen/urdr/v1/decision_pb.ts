@@ -4,15 +4,15 @@
 
 import type { GenEnum, GenFile, GenMessage } from "@bufbuild/protobuf/codegenv2";
 import { enumDesc, fileDesc, messageDesc } from "@bufbuild/protobuf/codegenv2";
-import type { Duration } from "@bufbuild/protobuf/wkt";
-import { file_google_protobuf_duration } from "@bufbuild/protobuf/wkt";
+import type { Duration, Timestamp } from "@bufbuild/protobuf/wkt";
+import { file_google_protobuf_duration, file_google_protobuf_timestamp } from "@bufbuild/protobuf/wkt";
 import type { Message } from "@bufbuild/protobuf";
 
 /**
  * Describes the file urdr/v1/decision.proto.
  */
 export const file_urdr_v1_decision: GenFile = /*@__PURE__*/
-  fileDesc("ChZ1cmRyL3YxL2RlY2lzaW9uLnByb3RvEgd1cmRyLnYxIo8BCgZSZXNlbmQSDgoGc291cmNlGAEgASgJEg0KBWVwb2NoGAIgASgJEhEKCW9wZXJhdGlvbhgDIAEoCRIUCgx0YXJnZXRfcnVsZXMYBCABKAkSEgoKY29tbWFuZF9pZBgFIAEoCRIUCgxpbnB1dF9kaWdlc3QYBiABKAwSEwoLbG9va3VwX29ubHkYByABKAginAIKCERlY2lzaW9uEg4KBnNvdXJjZRgBIAEoCRINCgVlcG9jaBgCIAEoCRITCgtzdHJlYW1fdHlwZRgDIAEoCRIRCglzdHJlYW1faWQYBCABKAkSEgoKY29tbWFuZF9pZBgFIAEoCRIRCglvcGVyYXRpb24YBiABKAkSFAoMaW5wdXRfZGlnZXN0GAcgASgMEioKB291dGNvbWUYCCABKA4yGS51cmRyLnYxLkRlY2lzaW9uLk91dGNvbWUSEAoIdmVyc2lvbnMYCSADKAQiTgoHT3V0Y29tZRIXChNPVVRDT01FX1VOU1BFQ0lGSUVEEAASFAoQT1VUQ09NRV9BQ0NFUFRFRBABEhQKEE9VVENPTUVfUkVKRUNURUQQAiKPAQoPQ29tbWFuZENvbnRyYWN0Eg4KBnNvdXJjZRgBIAEoCRINCgVlcG9jaBgCIAEoCRIRCglvcGVyYXRpb24YAyABKAkSFAoMdGFyZ2V0X3J1bGVzGAQgASgJEjQKEW91dGNvbWVfcmV0ZW50aW9uGAUgASgLMhkuZ29vZ2xlLnByb3RvYnVmLkR1cmF0aW9uQixaKmdpdGh1Yi5jb20vbWFzaGlyby91cmRyL2dlbi91cmRyL3YxO3VyZHJ2MWIGcHJvdG8z", [file_google_protobuf_duration]);
+  fileDesc("ChZ1cmRyL3YxL2RlY2lzaW9uLnByb3RvEgd1cmRyLnYxIq0BCgZSZXNlbmQSDgoGc291cmNlGAEgASgJEg0KBWVwb2NoGAIgASgJEhEKCW9wZXJhdGlvbhgDIAEoCRIUCgx0YXJnZXRfcnVsZXMYBCABKAkSEgoKY29tbWFuZF9pZBgFIAEoCRIUCgxpbnB1dF9kaWdlc3QYBiABKAwSMQoNZGVjaWRlX2JlZm9yZRgHIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXAinAIKCERlY2lzaW9uEg4KBnNvdXJjZRgBIAEoCRINCgVlcG9jaBgCIAEoCRITCgtzdHJlYW1fdHlwZRgDIAEoCRIRCglzdHJlYW1faWQYBCABKAkSEgoKY29tbWFuZF9pZBgFIAEoCRIRCglvcGVyYXRpb24YBiABKAkSFAoMaW5wdXRfZGlnZXN0GAcgASgMEioKB291dGNvbWUYCCABKA4yGS51cmRyLnYxLkRlY2lzaW9uLk91dGNvbWUSEAoIdmVyc2lvbnMYCSADKAQiTgoHT3V0Y29tZRIXChNPVVRDT01FX1VOU1BFQ0lGSUVEEAASFAoQT1VUQ09NRV9BQ0NFUFRFRBABEhQKEE9VVENPTUVfUkVKRUNURUQQAiLCAQoPQ29tbWFuZENvbnRyYWN0Eg4KBnNvdXJjZRgBIAEoCRINCgVlcG9jaBgCIAEoCRIRCglvcGVyYXRpb24YAyABKAkSFAoMdGFyZ2V0X3J1bGVzGAQgASgJEjQKEW91dGNvbWVfcmV0ZW50aW9uGAUgASgLMhkuZ29vZ2xlLnByb3RvYnVmLkR1cmF0aW9uEjEKDWRlY2lkZV9iZWZvcmUYBiABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wQixaKmdpdGh1Yi5jb20vbWFzaGlyby91cmRyL2dlbi91cmRyL3YxO3VyZHJ2MWIGcHJvdG8z", [file_google_protobuf_duration, file_google_protobuf_timestamp]);
 
 /**
  * Resend is a field of a command request with a command ID. It fixes what a
@@ -21,8 +21,9 @@ export const file_urdr_v1_decision: GenFile = /*@__PURE__*/
  * or in another process.
  *
  * The server decides a request with a Resend only when source, epoch,
- * operation, target_rules and command_id match. An empty one is never decided
- * on. It is answered with a CommandContract.
+ * operation, target_rules and command_id match and decide_before has not
+ * passed. It refuses a Resend that lacks one of them or has a field that it
+ * does not know. PrepareCommand (CommandService) returns the values.
  *
  * @generated from message urdr.v1.Resend
  */
@@ -72,12 +73,12 @@ export type Resend = Message<"urdr.v1.Resend"> & {
   inputDigest: Uint8Array;
 
   /**
-   * Ask only for the recorded decision. The response carries a Decision if
-   * there is one, and nothing else.
+   * The server decides the request only before this time, because it may
+   * forget the outcome afterwards. Unset when it never forgets.
    *
-   * @generated from field: bool lookup_only = 7;
+   * @generated from field: google.protobuf.Timestamp decide_before = 7;
    */
-  lookupOnly: boolean;
+  decideBefore?: Timestamp | undefined;
 };
 
 /**
@@ -185,8 +186,7 @@ export const Decision_OutcomeSchema: GenEnum<Decision_Outcome> = /*@__PURE__*/
   enumDesc(file_urdr_v1_decision, 1, 0);
 
 /**
- * CommandContract is the detail of the error that answers a request with an
- * empty Resend. A client copies it into the Resend of its requests.
+ * CommandContract is what a server expects in the Resend of a new request.
  *
  * @generated from message urdr.v1.CommandContract
  */
@@ -213,11 +213,17 @@ export type CommandContract = Message<"urdr.v1.CommandContract"> & {
 
   /**
    * How long the server remembers a command ID. Unset when it never forgets.
-   * A request sent again later can run a second time.
    *
    * @generated from field: google.protobuf.Duration outcome_retention = 5;
    */
   outcomeRetention?: Duration | undefined;
+
+  /**
+   * The Resend.decide_before of a request that is prepared now.
+   *
+   * @generated from field: google.protobuf.Timestamp decide_before = 6;
+   */
+  decideBefore?: Timestamp | undefined;
 };
 
 /**

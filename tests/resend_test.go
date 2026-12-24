@@ -5,18 +5,23 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"connectrpc.com/connect/v2"
 	"connectrpc.com/connect/v2/connecthttp"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/mashiro/urdr"
 	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
 	"github.com/mashiro/urdr/internal/gen/urdrtest/v1/urdrtestv1connect"
+	"github.com/mashiro/urdr/urdrtest"
 )
 
 var errNoResponse = connect.NewError(connect.CodeUnavailable, "the response was lost")
@@ -25,23 +30,36 @@ var errNoResponse = connect.NewError(connect.CodeUnavailable, "the response was 
 // reports and accepts the new epoch, and outcomes keep the one they have.
 type restoredCell struct {
 	urdr.Cell
-	epoch string
-	// forget is a command ID whose outcome the restore removed.
+	restored atomic.Pointer[string]
+	// forget is a command ID whose outcome is gone.
 	forget  string
 	commits atomic.Int32
+	// forgetful is set when the restore removed every outcome.
+	forgetful atomic.Bool
+}
+
+func (c *restoredCell) restore(epoch string) { c.restored.Store(&epoch) }
+
+func (c *restoredCell) loseOutcomes() { c.forgetful.Store(true) }
+
+func (c *restoredCell) epoch() string {
+	if epoch := c.restored.Load(); epoch != nil {
+		return *epoch
+	}
+	return ""
 }
 
 func (c *restoredCell) Identity(ctx context.Context, r *urdrv1.IdentityRequest) (*urdrv1.IdentityResponse, error) {
 	id, err := c.Cell.Identity(ctx, r)
-	if err == nil && c.epoch != "" {
+	if err == nil && c.epoch() != "" {
 		id = proto.CloneOf(id)
-		id.SetEpoch(c.epoch)
+		id.SetEpoch(c.epoch())
 	}
 	return id, err
 }
 
 func (c *restoredCell) ended(epoch string) error {
-	if c.epoch == "" || epoch == "" || epoch == c.epoch {
+	if c.epoch() == "" || epoch == "" || epoch == c.epoch() {
 		return nil
 	}
 	// The Cell's own refusal of an ended epoch.
@@ -52,27 +70,38 @@ func (c *restoredCell) ended(epoch string) error {
 func (c *restoredCell) LookupDecision(ctx context.Context, r *urdrv1.LookupDecisionRequest) (*urdrv1.LookupDecisionResponse, error) {
 	pinned := r.GetEpoch()
 	r = proto.CloneOf(r)
-	if c.epoch != "" {
+	if c.epoch() != "" {
 		r.SetEpoch("")
 	}
-	out := new(urdrv1.LookupDecisionResponse)
-	var err error
-	if c.forget == "" || r.GetCommandId() != "app/"+c.forget {
-		out, err = c.Cell.LookupDecision(ctx, r)
-	}
+	c.forgotten(r)
+	out, err := c.Cell.LookupDecision(ctx, r)
 	if err == nil && !out.HasOutcome() {
 		err = c.ended(pinned)
 	}
 	return out, err
 }
 
+// forgotten lets the Cell see the forgotten command as one that it never had.
+func (c *restoredCell) forgotten(r interface {
+	GetCommandId() string
+	SetCommandId(string)
+}) {
+	if c.forget != "" && strings.HasSuffix(r.GetCommandId(), c.forget) {
+		r.SetCommandId(r.GetCommandId() + "/again")
+	}
+}
+
 func (c *restoredCell) LookupAtomic(ctx context.Context, r *urdrv1.LookupAtomicRequest) (*urdrv1.LookupAtomicResponse, error) {
 	pinned := r.GetFirst().GetEpoch()
 	r = proto.CloneOf(r)
-	if c.epoch != "" {
+	if c.epoch() != "" {
 		r.GetFirst().SetEpoch("")
 	}
-	out, err := c.Cell.LookupAtomic(ctx, r)
+	out := new(urdrv1.LookupAtomicResponse)
+	var err error
+	if c.epoch() == "" || !c.forgetful.Load() {
+		out, err = c.Cell.LookupAtomic(ctx, r)
+	}
 	if err == nil && !out.HasOutcome() {
 		err = c.ended(pinned)
 	}
@@ -85,13 +114,14 @@ func (c *restoredCell) CommitDecision(ctx context.Context, r *urdrv1.CommitDecis
 		return nil, err
 	}
 	r = proto.CloneOf(r)
-	if c.epoch != "" {
+	if c.epoch() != "" {
 		r.SetEpoch("")
 	}
+	c.forgotten(r)
 	out, err := c.Cell.CommitDecision(ctx, r)
-	if err == nil && c.epoch != "" && !out.GetReplayed() {
+	if err == nil && c.epoch() != "" && !out.GetReplayed() {
 		out = proto.CloneOf(out)
-		out.SetEpoch(c.epoch)
+		out.SetEpoch(c.epoch())
 	}
 	return out, err
 }
@@ -102,12 +132,17 @@ func (c *restoredCell) CommitAtomic(ctx context.Context, r *urdrv1.CommitAtomicR
 		return nil, err
 	}
 	r = proto.CloneOf(r)
-	if c.epoch != "" {
+	if c.epoch() != "" {
 		for _, d := range r.GetDecisions() {
 			d.SetEpoch("")
 		}
 	}
-	return c.Cell.CommitAtomic(ctx, r)
+	out, err := c.Cell.CommitAtomic(ctx, r)
+	if err == nil && c.epoch() != "" && !out.GetReplayed() {
+		out = proto.CloneOf(out)
+		out.SetEpoch(c.epoch())
+	}
+	return out, err
 }
 
 // commandServer serves one transfer command and one open command, as one
@@ -116,6 +151,8 @@ type commandServer struct {
 	urdrtestv1connect.UnimplementedAccountServiceHandler
 	transfer urdr.Handler[*testv1.TransferRequest, *testv1.TransferResponse]
 	open     urdr.Handler[*testv1.OpenRequest, *testv1.OpenResponse]
+	// commands answers what a client asks before it sends a command.
+	commands urdrv1connect.CommandServiceClient
 }
 
 func (s *commandServer) Transfer(ctx context.Context, r *testv1.TransferRequest) (*testv1.TransferResponse, error) {
@@ -127,15 +164,52 @@ func (s *commandServer) Open(ctx context.Context, r *testv1.OpenRequest) (*testv
 }
 
 // path is how a client reaches a command: in the process or over HTTP.
-func path(t *testing.T, over string, f *fixture, s *commandServer) *commandServer {
+func path(t *testing.T, over string, f *fixture, s *commandServer, opts ...urdr.ServeOption) *commandServer {
 	t.Helper()
 	if over == "direct" {
+		s.commands = urdr.NewCommandService(f.app)
 		return s
 	}
-	srv := httptest.NewServer(f.app.Handler(urdrtestv1connect.ServeAccountService(s)))
+	return dial(t, f.app.Handler(append(opts, urdrtestv1connect.ServeAccountService(s))...))
+}
+
+// dial serves handler and returns its clients.
+func dial(t *testing.T, handler http.Handler) *commandServer {
+	t.Helper()
+	srv := httptest.NewServer(handler)
 	t.Cleanup(srv.Close)
-	client := urdrtestv1connect.NewAccountServiceClient(connect.NewClient(connecthttp.NewTransport(http.DefaultClient, srv.URL)))
-	return &commandServer{transfer: client.Transfer, open: client.Open}
+	conn := connect.NewClient(connecthttp.NewTransport(srv.Client(), srv.URL))
+	client := urdrtestv1connect.NewAccountServiceClient(conn)
+	return &commandServer{transfer: client.Transfer, open: client.Open, commands: urdrv1connect.NewCommandServiceClient(conn)}
+}
+
+// deployedCommands is the command service of a server that is replaced, and
+// counts the requests that it prepared.
+type deployedCommands struct {
+	urdrv1connect.CommandServiceClient
+	mu       sync.Mutex
+	prepared atomic.Int32
+}
+
+func (c *deployedCommands) deploy(next urdrv1connect.CommandServiceClient) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.CommandServiceClient = next
+}
+
+func (c *deployedCommands) now() urdrv1connect.CommandServiceClient {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.CommandServiceClient
+}
+
+func (c *deployedCommands) PrepareCommand(ctx context.Context, r *urdrv1.PrepareCommandRequest) (*urdrv1.PrepareCommandResponse, error) {
+	c.prepared.Add(1)
+	return c.now().PrepareCommand(ctx, r)
+}
+
+func (c *deployedCommands) LookupCommand(ctx context.Context, r *urdrv1.LookupCommandRequest) (*urdrv1.LookupCommandResponse, error) {
+	return c.now().LookupCommand(ctx, r)
 }
 
 func onPaths(t *testing.T, test func(t *testing.T, over string)) {
@@ -190,7 +264,7 @@ func TestAResendKeepsItsTargetsAcrossADeployment(t *testing.T) {
 				target := old
 				lose := true
 				client := testv1.NewAccountServiceTransferClient(func(ctx context.Context, r *testv1.TransferRequest) (*testv1.TransferResponse, error) {
-					if !lose || r.GetResend().GetSource() == "" {
+					if !lose {
 						return target.transfer(ctx, r)
 					}
 					if committed {
@@ -199,7 +273,7 @@ func TestAResendKeepsItsTargetsAcrossADeployment(t *testing.T) {
 						}
 					}
 					return nil, errNoResponse
-				})
+				}, old.commands)
 				saved, err := client.Prepare(ctx, transferReq("a", "b", 4))
 				if err != nil {
 					t.Fatal(err)
@@ -249,7 +323,7 @@ func TestAResendWithAnEmptyIDFindsTheSameStream(t *testing.T) {
 				return nil, errNoResponse
 			}
 			return out, err
-		})
+		}, server.commands)
 		saved, err := client.Prepare(ctx, testv1.OpenRequest_builder{Email: "a@example.com"}.Build())
 		if err != nil {
 			t.Fatal(err)
@@ -258,7 +332,7 @@ func TestAResendWithAnEmptyIDFindsTheSameStream(t *testing.T) {
 			t.Fatal(err)
 		}
 		// Another process sends what the first one saved.
-		again, err := testv1.NewAccountServiceOpenClient(server.open).Execute(ctx, saved)
+		again, err := testv1.NewAccountServiceOpenClient(server.open, server.commands).Execute(ctx, saved)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -287,7 +361,7 @@ func TestOneCodeForTwoRefusals(t *testing.T) {
 		create := testv1.NewAccountServiceOpenCommand(f.accounts, Account.OpenAccount, urdr.WithNewStream[*testv1.OpenRequest])
 		f.migrate(t)
 		server := path(t, over, f, &commandServer{open: testv1.RespondAccountServiceOpen(create)})
-		client := testv1.NewAccountServiceOpenClient(server.open)
+		client := testv1.NewAccountServiceOpenClient(server.open, server.commands)
 		prepare := func(id, email string) *testv1.OpenRequest {
 			req, err := client.Prepare(ctx, testv1.OpenRequest_builder{AccountId: id, Email: email}.Build())
 			if err != nil {
@@ -337,7 +411,7 @@ func TestALookupOfADecisionIsAuthorized(t *testing.T) {
 		}))
 		f.migrate(t)
 		server := path(t, over, f, &commandServer{transfer: testv1.RespondAccountServiceTransfer(move)})
-		client := testv1.NewAccountServiceTransferClient(server.transfer)
+		client := testv1.NewAccountServiceTransferClient(server.transfer, server.commands)
 		req, err := client.Prepare(ctx, transferReq("a", "b", 0))
 		if err != nil {
 			t.Fatal(err)
@@ -353,7 +427,7 @@ func TestALookupOfADecisionIsAuthorized(t *testing.T) {
 			"lookup": func() error { _, err := client.Lookup(ctx, req); return err },
 			"resend": func() error { _, err := client.Execute(ctx, req); return err },
 			"first request of a client": func() error {
-				_, err := testv1.NewAccountServiceTransferClient(server.transfer).Prepare(ctx, transferReq("a", "b", 1))
+				_, err := testv1.NewAccountServiceTransferClient(server.transfer, server.commands).Prepare(ctx, transferReq("a", "b", 1))
 				return err
 			},
 		} {
@@ -379,7 +453,7 @@ func TestAResendFromBeforeARestore(t *testing.T) {
 		before := newFixtureFor(f.db, func() urdr.Cell { return cell })
 		before.migrate(t)
 		server := path(t, over, before, &commandServer{open: testv1.RespondAccountServiceOpen(before.open)})
-		client := testv1.NewAccountServiceOpenClient(server.open)
+		client := testv1.NewAccountServiceOpenClient(server.open, server.commands)
 		prepare := func(id string) *testv1.OpenRequest {
 			t.Helper()
 			req, err := client.Prepare(ctx, testv1.OpenRequest_builder{AccountId: id}.Build())
@@ -395,7 +469,8 @@ func TestAResendFromBeforeARestore(t *testing.T) {
 			}
 		}
 
-		cell.epoch, cell.forget = "restored", lost.GetCommandId()
+		cell.forget = lost.GetCommandId()
+		cell.restore("restored")
 		commits, events := cell.commits.Load(), countEvents(t, f.cell)
 		for name, req := range map[string]*testv1.OpenRequest{"lost": lost, "unsent": unsent} {
 			_, err := client.Execute(ctx, req)
@@ -531,12 +606,9 @@ func TestAForeignErrorProvesNoDecision(t *testing.T) {
 		}
 	}
 	// Nor does a client adopt one, whatever the server says.
-	client := testv1.NewAccountServiceOpenClient(func(ctx context.Context, r *testv1.OpenRequest) (*testv1.OpenResponse, error) {
-		if r.GetResend().GetSource() == "" {
-			return testv1.RespondAccountServiceOpen(f.open)(ctx, r)
-		}
+	client := testv1.NewAccountServiceOpenClient(func(context.Context, *testv1.OpenRequest) (*testv1.OpenResponse, error) {
 		return nil, forged.WithRemote()
-	})
+	}, urdr.NewCommandService(f.app))
 	_, err = client.Execute(ctx, testv1.OpenRequest_builder{AccountId: "a"}.Build())
 	if d, ok := urdr.DecisionOf(err); ok {
 		t.Errorf("the client adopted %v", d)
@@ -550,16 +622,27 @@ func TestAForwardedDecisionReachesTheClient(t *testing.T) {
 	f := newFixture(t)
 	f.migrate(t)
 	inner := path(t, "http", f, &commandServer{open: testv1.RespondAccountServiceOpen(f.open)})
-	gateway := newFixture(t)
-	gateway.migrate(t)
-	outer := path(t, "http", gateway, &commandServer{open: urdr.Forward(inner.open)})
-	client := testv1.NewAccountServiceOpenClient(outer.open)
+	outer := dial(t, urdr.New(urdrtest.NewCluster()).Handler(
+		urdrtestv1connect.ServeAccountService(&commandServer{open: urdr.Forward(inner.open)}),
+		urdr.ForwardCommands(inner.commands)))
+	client := testv1.NewAccountServiceOpenClient(outer.open, outer.commands)
 	if _, err := client.Execute(ctx, testv1.OpenRequest_builder{AccountId: "a"}.Build()); err != nil {
 		t.Fatal(err)
 	}
-	_, err := client.Execute(ctx, testv1.OpenRequest_builder{AccountId: "a"}.Build())
-	if d, ok := urdr.DecisionOf(err); !ok || d.GetOutcome() != urdrv1.Decision_OUTCOME_REJECTED || connect.CodeOf(err) != connect.CodeFailedPrecondition {
+	again, err := client.Prepare(ctx, testv1.OpenRequest_builder{AccountId: "a"}.Build())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d, err := client.Lookup(ctx, again); d != nil || err != nil {
+		t.Fatalf("lookup before the command = %v, %v", d, err)
+	}
+	_, err = client.Execute(ctx, again)
+	d, ok := urdr.DecisionOf(err)
+	if !ok || d.GetOutcome() != urdrv1.Decision_OUTCOME_REJECTED || connect.CodeOf(err) != connect.CodeFailedPrecondition {
 		t.Fatalf("%v proves %v, want the rejection", err, d)
+	}
+	if found, err := client.Lookup(ctx, again); err != nil || !proto.Equal(found, d) {
+		t.Fatalf("lookup = %v, %v; want %v", found, err, d)
 	}
 }
 
@@ -612,7 +695,7 @@ func TestALateDeadlineIsNoRejection(t *testing.T) {
 			return nil, context.DeadlineExceeded
 		}
 		return out, err
-	})
+	}, urdr.NewCommandService(f.app))
 	saved, err := client.Prepare(t.Context(), testv1.OpenRequest_builder{AccountId: "a"}.Build())
 	if err != nil {
 		t.Fatal(err)
@@ -627,3 +710,82 @@ func TestALateDeadlineIsNoRejection(t *testing.T) {
 }
 
 var _ urdrv1connect.ClusterServiceClient = (*restoredCell)(nil)
+
+// TestARequestWithAResendNeedsNamedRules binds commands that choose their
+// streams with a function of the application.
+func TestARequestWithAResendNeedsNamedRules(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.migrate(t)
+	next := newFixtureFor(f.db, f.another)
+	bind := func(opts ...urdr.CommandOption[*testv1.TransferRequest]) (refusal any) {
+		defer func() { refusal = recover() }()
+		urdr.NewCommand2(next.accounts, (*testv1.TransferRequest).GetFromId, next.accounts, func(*testv1.TransferRequest) string { return "c" }, transfer, opts...)
+		return nil
+	}
+	id := urdr.WithCommandID((*testv1.TransferRequest).GetCommandId, (*testv1.TransferRequest).SetCommandId)
+	if got, ok := bind(id).(string); !ok || !strings.Contains(got, "WithTargetRules") {
+		t.Errorf("binding without rules: %v, want a panic that names the option", got)
+	}
+
+	// A command that is only scheduled has no Resend, so it says so later.
+	silent := urdr.NewCommand(next.accounts, (*testv1.NoopRequest).GetAccountId, Account.noop)
+	if err := silent.ScheduleAt(t.Context(), "later", time.Now(), testv1.NoopRequest_builder{AccountId: "a"}.Build()); connect.CodeOf(err) != connect.CodeFailedPrecondition || !strings.Contains(err.Error(), "WithTargetRules") {
+		t.Errorf("scheduling without rules: %v, want an error that names the option", err)
+	}
+	if _, err := silent.Execute(t.Context(), testv1.NoopRequest_builder{AccountId: "a"}.Build()); err != nil {
+		t.Errorf("executing without rules: %v", err)
+	}
+}
+
+func (a Account) noop(context.Context, *testv1.NoopRequest) ([]*testv1.AccountEvent, error) {
+	return nil, nil
+}
+
+// TestAPreparedRequestExpiresBeforeItsOutcome sends a request to a server that
+// forgets outcomes. The server must stop deciding it before it can forget it.
+func TestAPreparedRequestExpiresBeforeItsOutcome(t *testing.T) {
+	t.Parallel()
+	onPaths(t, func(t *testing.T, over string) {
+		ctx := t.Context()
+		f := newRetainingFixture(t, time.Hour)
+		f.migrate(t)
+		server := path(t, over, f, &commandServer{open: testv1.RespondAccountServiceOpen(f.open)})
+		client := testv1.NewAccountServiceOpenClient(server.open, server.commands)
+		decided, undecided := prepareOpen(t, server, "a"), prepareOpen(t, server, "b")
+		if left := time.Until(decided.GetResend().GetDecideBefore().AsTime()); left < 55*time.Minute || left > 65*time.Minute {
+			t.Fatalf("a request may be decided for %v, want an hour", left)
+		}
+		if _, err := client.Execute(ctx, decided); err != nil {
+			t.Fatal(err)
+		}
+		for _, req := range []*testv1.OpenRequest{decided, undecided} {
+			req.GetResend().SetDecideBefore(timestamppb.New(time.Now().Add(-time.Second)))
+		}
+		if _, err := client.Execute(ctx, decided); err != nil {
+			t.Errorf("a decided request after its time: %v", err)
+		}
+		if d, err := client.Lookup(ctx, decided); err != nil || d == nil {
+			t.Errorf("lookup of a decided request after its time = %v, %v", d, err)
+		}
+		_, err := client.Execute(ctx, undecided)
+		wantReason(t, err, urdr.ReasonResendExpired)
+		_, err = client.Lookup(ctx, undecided)
+		wantReason(t, err, urdr.ReasonResendExpired)
+		// Preparing it again would hide that it may have been decided.
+		if again, err := client.Prepare(ctx, undecided); err != nil || !proto.Equal(again, undecided) {
+			t.Errorf("an expired request was prepared again: %v, %v", again, err)
+		}
+
+		// One from when the server never forgot, and one that asks for longer
+		// than it remembers.
+		lasting, greedy := prepareOpen(t, server, "c"), prepareOpen(t, server, "d")
+		lasting.GetResend().ClearDecideBefore()
+		greedy.GetResend().SetDecideBefore(timestamppb.New(time.Now().Add(2 * time.Hour)))
+		for _, req := range []*testv1.OpenRequest{lasting, greedy} {
+			_, err := client.Execute(ctx, req)
+			wantReason(t, err, urdr.ReasonResendExpired)
+		}
+		wantEvents(t, f, 1, "refused requests")
+	})
+}

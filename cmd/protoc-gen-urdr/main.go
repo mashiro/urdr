@@ -51,7 +51,8 @@
 //     two streams the version is the first stream's, and the response marks
 //     a field for each id, in the request's order, or none;
 //   - New<Service><RPC>Client, when the request has a command id: the client
-//     of the RPC that can safely send a request again (urdr.CommandClient);
+//     of the RPC that can safely send a request again (urdr.CommandClient). It
+//     takes the RPC and the client of the server's urdr.v1.CommandService;
 //   - New<Service><RPC>Remote, for the same RPCs: the command as a reactor of
 //     another application sends it (urdr.RemoteCommand);
 //
@@ -120,6 +121,7 @@ import (
 
 const (
 	urdrPkg    = protogen.GoImportPath("github.com/mashiro/urdr")
+	connectPkg = protogen.GoImportPath("github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect")
 	contextPkg = protogen.GoImportPath("context")
 	protoPkg   = protogen.GoImportPath("google.golang.org/protobuf/proto")
 )
@@ -1190,16 +1192,30 @@ func genRemote(g *protogen.GeneratedFile, c command) {
 	m := c.method
 	getter, _ := c.commandID.MethodName("Get")
 	setter, _ := c.commandID.MethodName("Set")
+	procedure := strconv.Quote(fmt.Sprintf("/%s/%s", c.service.Desc.FullName(), m.Desc.Name()))
+	params := func() {
+		g.P("call func(", contextPkg.Ident("Context"), ", *", m.Input.GoIdent, ") (*", m.Output.GoIdent, ", error),")
+		g.P("commands ", connectPkg.Ident("CommandServiceClient"), ",")
+	}
+	accessors := []any{"(*", m.Input.GoIdent, ").", getter, ", (*", m.Input.GoIdent, ").", setter}
 	name := "New" + c.service.GoName + m.GoName + "Client"
-	g.P("// ", name, " wraps the RPC, such as the Connect client's method, so that")
-	g.P("// a request can be sent again without running it twice.")
-	g.P("func ", name, "(call func(", contextPkg.Ident("Context"), ", *", m.Input.GoIdent, ") (*", m.Output.GoIdent, ", error)) *", urdrPkg.Ident("CommandClient"), "[*", m.Input.GoIdent, ", *", m.Output.GoIdent, "] {")
-	g.P("return ", urdrPkg.Ident("NewCommandClient"), "(call, (*", m.Input.GoIdent, ").", getter, ", (*", m.Input.GoIdent, ").", setter, ")")
+	g.P("// ", name, " returns the client of the RPC that can send a request")
+	g.P("// again without running it twice. call is the RPC, such as the Connect")
+	g.P("// client's method, and commands the client of the CommandService of the")
+	g.P("// same server.")
+	g.P("func ", name, "(")
+	params()
+	g.P(") *", urdrPkg.Ident("CommandClient"), "[*", m.Input.GoIdent, ", *", m.Output.GoIdent, "] {")
+	g.P(append(append([]any{"return ", urdrPkg.Ident("NewCommandClient"), "(", procedure, ", call, commands, "}, accessors...), ")")...)
 	g.P("}")
 	g.P()
 	name = "New" + c.service.GoName + m.GoName + "Remote"
 	g.P("// ", name, " sends this command from a reactor with durable retries.")
-	g.P("func ", name, "(call func(", contextPkg.Ident("Context"), ", *", m.Input.GoIdent, ") (*", m.Output.GoIdent, ", error), opts ...", urdrPkg.Ident("RemoteOption"), ") *", urdrPkg.Ident("RemoteCommand"), "[*", m.Input.GoIdent, ", *", m.Output.GoIdent, "] {")
-	g.P("return ", urdrPkg.Ident("NewRemoteCommand"), "(", strconv.Quote(string(m.Desc.FullName())), ", call, (*", m.Input.GoIdent, ").", getter, ", (*", m.Input.GoIdent, ").", setter, ", opts...)")
+	g.P("// call and commands are as for New", c.service.GoName, m.GoName, "Client.")
+	g.P("func ", name, "(")
+	params()
+	g.P("opts ...", urdrPkg.Ident("RemoteOption"), ",")
+	g.P(") *", urdrPkg.Ident("RemoteCommand"), "[*", m.Input.GoIdent, ", *", m.Output.GoIdent, "] {")
+	g.P(append(append([]any{"return ", urdrPkg.Ident("NewRemoteCommand"), "(", strconv.Quote(string(m.Desc.FullName())), ", ", procedure, ", call, commands, "}, accessors...), ", opts...)")...)
 	g.P("}")
 }

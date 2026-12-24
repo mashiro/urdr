@@ -148,14 +148,21 @@ it commits. Ordinary calls retain their lookup order.
   of an internal result is one hour or the configured duration if shorter.
 - **Sending a request again**: a request can be prepared before its first
   send. It then holds the application's source, the epoch of its database, the
-  operation, the rules that choose the streams, the command id and a digest of
-  the input. The server decides it only while all of these match. After a
+  operation, the rules that choose the streams, the command id, a digest of
+  the input and, if the server forgets outcomes, the time until which it
+  decides the request. The server decides it only while all of these match, and
+  keeps the outcome at least until that time. After a
   restore a prepared request can find the outcome that the backup kept. It is
   never decided in the new epoch, and a missing outcome is reported as
   unknown. When the rules differ, the server refuses the request and does not
-  look on another stream. The first request of a client asks the server for
-  these values and runs nothing. A request that was not prepared is only
-  deduplicated by its command id.
+  look on another stream. A client asks the server for these values for each
+  new request and never changes them afterwards. Preparing and looking up use
+  their own service, never the command's RPC, so that no server runs a command
+  for a question. They take the command's permission. A request that was not
+  prepared is only deduplicated by its command id.
+- **Commands on one stream take turns** in one process. A limited number may
+  wait for each stream. One more is refused before it loads its input. A copy
+  of a request that waited for the first one gets the first one's outcome.
 - **What an error proves**: a rejection carries the record of its decision:
   source, epoch, stream, command id, operation, input digest, outcome and
   versions. Only an error whose record matches the request proves that the

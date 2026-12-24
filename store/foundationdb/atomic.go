@@ -62,7 +62,9 @@ func (g *gateway) LookupAtomic(ctx context.Context, r *v.LookupAtomicRequest) (*
 		raw := tx.Get(g.streamKey("outcome", refs[0], f.GetCommandId())).MustGet()
 		out, err := g.atomicOutcome(refs, raw, f.GetCommand(), f.GetPayload())
 		if err == nil && out == nil {
-			err = cellatomic.CheckEpoch(f, g.tokens.Epoch())
+			if err = cellatomic.CheckEpoch(f, g.tokens.Epoch()); err == nil {
+				err = cellatomic.CheckLookupWindow(f, g.clockNow())
+			}
 		}
 		if err != nil {
 			return nil, err
@@ -153,7 +155,10 @@ func (g *gateway) CommitAtomic(ctx context.Context, r *v.CommitAtomicRequest) (*
 			base += counts[i]
 		}
 		result := v.CommitAtomicResponse_builder{Versions: versions, Rejection: f.GetRejection()}.Build()
-		expiry := g.outcomeExpiry(f.GetEphemeralOutcome())
+		expiry, err := g.outcomeExpiry(f)
+		if err != nil {
+			return nil, err
+		}
 		raw, err := g.encodeOutcome("", pairDigest(refs[1], f.GetCommand(), f.GetPayload()), counts, result, expiry)
 		if err != nil {
 			return nil, err

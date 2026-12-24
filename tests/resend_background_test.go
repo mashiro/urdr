@@ -35,7 +35,7 @@ func TestAScheduledCommandOutlastsAConflict(t *testing.T) {
 		func(a Account, ctx context.Context, r *testv1.NoopRequest) ([]*testv1.AccountEvent, error) {
 			decided.Add(1)
 			return a.OpenAccount(ctx, openReq(r.GetAccountId(), "taken@example.com"))
-		}, urdr.WithCommandID((*testv1.NoopRequest).GetCommandId, (*testv1.NoopRequest).SetCommandId))
+		}, urdr.WithCommandID((*testv1.NoopRequest).GetCommandId, (*testv1.NoopRequest).SetCommandId), urdr.WithTargetRules[*testv1.NoopRequest]("test"))
 	f.migrate(t)
 	if _, err := f.open.Execute(ctx, openReq("owner", "taken@example.com")); err != nil {
 		t.Fatal(err)
@@ -135,16 +135,18 @@ func TestADeliveredCommandKeepsItsTargets(t *testing.T) {
 	}
 
 	var stage atomic.Int32
+	commands := &deployedCommands{CommandServiceClient: urdr.NewCommandService(destination.app)}
 	remote := testv1.NewAccountServiceTransferRemote(func(ctx context.Context, r *testv1.TransferRequest) (*testv1.TransferResponse, error) {
 		if stage.Load() == 1 {
 			return toC(ctx, r)
 		}
 		res, err := toB(ctx, r)
 		if err == nil && stage.CompareAndSwap(0, 1) {
+			commands.deploy(urdr.NewCommandService(next.app))
 			return nil, errNoResponse
 		}
 		return res, err
-	})
+	}, commands)
 	refused := make(chan error, 2)
 	urdr.Observe(urdr.NewReactor(source.app, "sender", urdr.WithMaxBackoff(20*time.Millisecond)), source.accounts, func(ctx context.Context, d urdr.Delivery[*testv1.AccountEvent]) error {
 		_, rejected, err := remote.SendDelivery(ctx, d, "move", transferReq("a", "b", 3))
@@ -152,8 +154,8 @@ func TestADeliveredCommandKeepsItsTargets(t *testing.T) {
 			t.Errorf("rejected with %v", rejected)
 		}
 		if err != nil && urdr.ReasonOf(err) != "" {
-			// After the first refusal the client knows the new rules. The second
-			// attempt must not be prepared for them.
+			// The refusal is no proof that the first attempt was not decided, so
+			// the second must not be prepared for the new rules.
 			if refused <- err; len(refused) == 2 {
 				stage.Store(2)
 			}
@@ -173,6 +175,9 @@ func TestADeliveredCommandKeepsItsTargets(t *testing.T) {
 		default:
 			t.Error("the new rules took the request")
 		}
+	}
+	if n := commands.prepared.Load(); n != 1 {
+		t.Errorf("the request was prepared %d times, want once", n)
 	}
 	for id, want := range map[string]int64{"a": 7, "b": 3, "c": 0} {
 		if got := destination.balance(t, id); got != want {

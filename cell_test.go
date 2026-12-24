@@ -58,25 +58,51 @@ func TestMemoryCell(t *testing.T) {
 	testCell(t, func(*testing.T) urdr.Cell { return urdrtest.NewCluster() })
 }
 
+func TestMemoryCellRetention(t *testing.T) {
+	testCellRetention(t, func(_ *testing.T, retention time.Duration) urdr.Cell {
+		return urdrtest.NewClusterWithOptions(urdrtest.ClusterOptions{OutcomeRetention: retention})
+	})
+}
+
+func testCellRetention(t *testing.T, open func(t *testing.T, retention time.Duration) urdr.Cell) {
+	t.Parallel()
+	for _, mode := range []string{"direct", "http"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+			celltest.RunRetention(t, func(t *testing.T, retention time.Duration) urdr.Cell {
+				if mode == "direct" {
+					return open(t, retention)
+				}
+				return overHTTP(t, open(t, retention))
+			})
+		})
+	}
+}
+
+// overHTTP serves the Cell and returns its client.
+func overHTTP(t *testing.T, c urdr.Cell) urdr.Cell {
+	t.Helper()
+	if err := c.Migrate(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(cluster.Handler(c))
+	t.Cleanup(srv.Close)
+	remote, err := urdr.Connect(t.Context(), srv.URL, srv.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return remote
+}
+
 func testCell(t *testing.T, open func(*testing.T) urdr.Cell) {
 	for _, mode := range []string{"direct", "http"} {
 		t.Run(mode, func(t *testing.T) {
 			fresh := func(t *testing.T) urdr.Cell {
 				t.Helper()
-				c := open(t)
 				if mode == "direct" {
-					return c
+					return open(t)
 				}
-				if err := c.Migrate(t.Context()); err != nil {
-					t.Fatal(err)
-				}
-				srv := httptest.NewServer(cluster.Handler(c))
-				t.Cleanup(srv.Close)
-				remote, err := urdr.Connect(t.Context(), srv.URL, srv.Client())
-				if err != nil {
-					t.Fatal(err)
-				}
-				return remote
+				return overHTTP(t, open(t))
 			}
 			t.Run("contract", func(t *testing.T) { celltest.Run(t, fresh) })
 			t.Run("pause-before-start", func(t *testing.T) { cellPauseBeforeStart(t, fresh(t)) })

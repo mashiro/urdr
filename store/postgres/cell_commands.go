@@ -135,7 +135,7 @@ func (c *cell) ReadStreamPage(ctx context.Context, r *v1.ReadStreamPageRequest) 
 
 // Identity names the log and epoch that the Cell was opened on.
 func (c *cell) Identity(context.Context, *v1.IdentityRequest) (*v1.IdentityResponse, error) {
-	return cellatomic.Identity(c.source, c.tokens.Epoch(), c.db.OutcomeRetention()), nil
+	return cellatomic.Identity(c.source, c.tokens.Epoch(), c.db.OutcomeRetention(), time.Now()), nil
 }
 
 // CommitDecision atomically validates a decision and records its outcome.
@@ -186,12 +186,15 @@ func (c *cell) LookupDecision(ctx context.Context, r *v1.LookupDecisionRequest) 
 		return nil, err
 	}
 	key := decisionKey(ref, r.GetCommandId(), r.GetEphemeralOutcome())
-	out, exists, err := c.db.Outcome(ctx, key, c.retention(r.GetEphemeralOutcome()))
+	out, exists, err := c.db.Outcome(ctx, key)
 	if err != nil {
 		return nil, storageError(err)
 	}
 	if !exists {
 		if err := cellatomic.CheckEpoch(r, c.tokens.Epoch()); err != nil {
+			return nil, err
+		}
+		if err := cellatomic.CheckLookupWindow(r, time.Now()); err != nil {
 			return nil, err
 		}
 		resp := &v1.LookupDecisionResponse{}

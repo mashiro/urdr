@@ -6,6 +6,7 @@ import (
 
 	"connectrpc.com/connect/v2"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/timestamppb"
 
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/cellatomic"
@@ -23,7 +24,9 @@ const (
 	// command on the stream.
 	ReasonCommandIDReused Reason = cellatomic.IDReusedReason
 	// ReasonSourceMismatch is of a request that was prepared for another
-	// application's database.
+	// application's database, or of a server whose Cell was replaced by that
+	// of another application. Such a server refuses every command until it is
+	// restarted.
 	ReasonSourceMismatch Reason = cellatomic.SourceMismatchReason
 	// ReasonTargetRulesChanged is of a request that was prepared when the
 	// server chose the streams of a request differently (WithTargetRules).
@@ -36,6 +39,11 @@ const (
 	// ReasonOutcomeOfOtherEpoch is of a request whose outcome was committed
 	// in another epoch than the one it was prepared in.
 	ReasonOutcomeOfOtherEpoch Reason = cellatomic.OtherEpochReason
+	// ReasonResendExpired is of a prepared request without an outcome that the
+	// server does not decide any more, because it forgets outcomes and may
+	// have forgotten this one. Compare the business data before you issue the
+	// request as a new one.
+	ReasonResendExpired Reason = cellatomic.ResendExpiredReason
 	// ReasonStreamDeleted is of a command on a deleted stream. Command.Lookup
 	// still finds the decision of an earlier one.
 	ReasonStreamDeleted Reason = cellatomic.StreamDeletedReason
@@ -61,7 +69,9 @@ func DecisionOf(err error) (*v.Decision, bool) { return decision.Of(err) }
 // another stream. A request that was prepared under another name is refused
 // instead of being decided on another stream. The generated bindings name the
 // request's stream fields, and the stream types and WithNewID count too, so
-// only a command with a function of its own needs this option.
+// only a command with a function of its own needs this option. Binding such a
+// command panics without it when its request has a urdr.v1.Resend, and it
+// cannot be scheduled.
 func WithTargetRules[C proto.Message](rules string) CommandOption[C] {
 	if rules == "" {
 		panic("urdr: WithTargetRules needs a name")
@@ -96,9 +106,12 @@ type attempt struct {
 	// epoch is the epoch of the request's first attempt, or "" when the
 	// request does not say.
 	epoch string
-	// queryOnly is set for a request of an earlier epoch, and lookup for one
-	// that asks only for its Decision.
-	queryOnly, lookup bool
+	// queryOnly is set for a request of an earlier epoch.
+	queryOnly bool
+	// prepared is set for a request with a Resend, and decideBefore is the
+	// time in it.
+	prepared     bool
+	decideBefore *timestamppb.Timestamp
 	// uncertain is set when a commit of this run may have gone through.
 	uncertain bool
 }
@@ -113,10 +126,16 @@ func (a *App) identity(ctx context.Context) (*v.IdentityResponse, error) {
 	return a.readIdentity(ctx)
 }
 
+// readIdentity asks the Cell again. A restore starts another epoch of the same
+// source. Another source is another application's log, which this App never
+// moves to.
 func (a *App) readIdentity(ctx context.Context) (*v.IdentityResponse, error) {
 	for n := 1; ; n++ {
 		id, err := a.cell.Identity(ctx, &v.IdentityRequest{})
 		if err == nil {
+			if err := a.sameSource(id.GetSource()); err != nil {
+				return nil, err
+			}
 			a.cellIdentity.Store(id)
 			return id, nil
 		}
@@ -127,6 +146,18 @@ func (a *App) readIdentity(ctx context.Context) (*v.IdentityResponse, error) {
 			return nil, err
 		}
 	}
+}
+
+// sameSource keeps the first source that the App learned.
+func (a *App) sameSource(source string) error {
+	if a.source.CompareAndSwap(nil, &source) || *a.source.Load() == source {
+		return nil
+	}
+	return replacedCell()
+}
+
+func replacedCell() error {
+	return refusal(connect.CodeFailedPrecondition, ReasonSourceMismatch, "the server's Cell now holds the log of another application; check which Cell the process connects to and restart it")
 }
 
 func refusal(code connect.Code, reason Reason, format string, args ...any) *connect.Error {
@@ -151,8 +182,8 @@ func (c *Command[S, C]) begin(ctx context.Context, cmd C, refs []store.StreamRef
 	if c.commandID == nil || c.commandID(cmd) == "" || key != appKey(c.commandID(cmd)) {
 		return run, connect.NewError(connect.CodeInvalidArgument, "a resend belongs to a request with a command id")
 	}
-	if r.GetSource() == "" || r.GetEpoch() == "" || r.GetOperation() == "" || r.GetTargetRules() == "" || r.GetCommandId() == "" {
-		return run, c.contractError(run.id)
+	if err := complete(r); err != nil {
+		return run, err
 	}
 	if r.GetOperation() != c.name || r.GetCommandId() != c.commandID(cmd) || len(r.GetInputDigest()) > 0 && string(r.GetInputDigest()) != string(hash) {
 		return run, connect.NewError(connect.CodeInvalidArgument, "the resend belongs to another request, or this server does not know all of its fields")
@@ -163,7 +194,7 @@ func (c *Command[S, C]) begin(ctx context.Context, cmd C, refs []store.StreamRef
 	if r.GetTargetRules() != c.rules {
 		return run, refusal(connect.CodeFailedPrecondition, ReasonTargetRulesChanged, "the request was prepared for the target rules %q and this server has %q", r.GetTargetRules(), c.rules)
 	}
-	run.epoch, run.lookup = r.GetEpoch(), r.GetLookupOnly()
+	run.epoch, run.prepared, run.decideBefore = r.GetEpoch(), true, r.GetDecideBefore()
 	if run.epoch != run.id.GetEpoch() {
 		// This App may not know yet that the database was restored.
 		if run.id, err = c.app.readIdentity(ctx); err != nil {
@@ -176,14 +207,20 @@ func (c *Command[S, C]) begin(ctx context.Context, cmd C, refs []store.StreamRef
 
 func (c *Command[S, C]) contract(id *v.IdentityResponse) *v.CommandContract {
 	return v.CommandContract_builder{
-		Source: id.GetSource(), Epoch: id.GetEpoch(), Operation: c.name, TargetRules: c.rules, OutcomeRetention: id.GetOutcomeRetention(),
+		Source: id.GetSource(), Epoch: id.GetEpoch(), Operation: c.name, TargetRules: c.rules, OutcomeRetention: id.GetOutcomeRetention(), DecideBefore: id.GetDecideBefore(),
 	}.Build()
 }
 
-// contractError answers a request that asks what to put in its Resend.
-func (c *Command[S, C]) contractError(id *v.IdentityResponse) error {
-	err := cellatomic.WithReason(connect.NewError(connect.CodeFailedPrecondition, "fill in the request's resend from this error's contract"), cellatomic.ContractReason)
-	return decision.WithContract(err, c.contract(id))
+// complete refuses a Resend that does not fix everything, or that asks for
+// something that this server does not know.
+func complete(r *v.Resend) error {
+	if r.GetSource() == "" || r.GetEpoch() == "" || r.GetOperation() == "" || r.GetTargetRules() == "" || r.GetCommandId() == "" {
+		return connect.NewError(connect.CodeInvalidArgument, "the request has an incomplete resend; prepare it with urdr.v1.CommandService")
+	}
+	if len(r.ProtoReflect().GetUnknown()) > 0 {
+		return connect.NewError(connect.CodeInvalidArgument, "the request has a resend with fields that this server does not know")
+	}
+	return nil
 }
 
 // find looks up the recorded outcome of a run, or returns nil.
@@ -210,7 +247,7 @@ func (c *Command[S, C]) findOnce(ctx context.Context, run attempt) (*v.CommitAto
 func (c *Command[S, C]) lookupRequest(run attempt) *v.LookupDecisionRequest {
 	return v.LookupDecisionRequest_builder{
 		StreamType: run.refs[0].Type, StreamId: run.refs[0].ID, Command: c.name, CommandId: run.key,
-		Payload: run.hash, EphemeralOutcome: run.ephemeral(), Source: run.id.GetSource(), Epoch: run.epoch,
+		Payload: run.hash, EphemeralOutcome: run.ephemeral(), Source: run.id.GetSource(), Epoch: run.epoch, DecideBefore: run.decideBefore,
 	}.Build()
 }
 
@@ -220,6 +257,8 @@ func (c *Command[S, C]) cellError(err error) error {
 	case cellatomic.EpochEndedReason:
 		c.app.cellIdentity.Store(nil)
 		return outcomeUnknown()
+	case cellatomic.SourceMismatchReason:
+		return replacedCell()
 	case cellatomic.IDReusedReason, cellatomic.StreamDeletedReason:
 		return decision.Refused(engine.Rejection(err))
 	default:
@@ -234,24 +273,10 @@ func (c *Command[S, C]) query(ctx context.Context, run attempt, observation *com
 		return Result[S]{}, err
 	}
 	if out == nil {
-		if run.queryOnly {
-			return Result[S]{}, outcomeUnknown()
-		}
-		observation.missing = true
-		return Result[S]{}, nil
+		return Result[S]{}, outcomeUnknown()
 	}
-	if !run.lookup {
-		var empty S
-		return c.remoteResult(ctx, run, out, empty, 0, observation)
-	}
-	if err := run.adopts(out.GetEpoch()); err != nil {
-		return Result[S]{}, err
-	}
-	observation.replayed, observation.version = true, out.GetVersions()[0]
-	var none S
-	res := result(run.refs, out.GetVersions(), "", none)
-	res.Decision = c.decision(run, out)
-	return res, nil
+	var empty S
+	return c.remoteResult(ctx, run, out, empty, 0, observation)
 }
 
 // recovered ends a run whose commit was refused because the database was
@@ -301,33 +326,55 @@ func (c *Command[S, C]) decision(run attempt, out *v.CommitAtomicResponse) *v.De
 // prepared already as it is.
 func (c *Command[S, C]) Prepare(ctx context.Context, cmd C) (C, error) {
 	var zero C
-	if c.commandID == nil || !decision.HasResend(cmd.ProtoReflect().Descriptor()) {
-		return zero, connect.Errorf(connect.CodeUnimplemented, "%s needs a command id and a urdr.v1.Resend field to be prepared", c.name)
+	if err := c.preparable(); err != nil {
+		return zero, err
 	}
-	if decision.Resend(cmd).GetSource() != "" {
-		return proto.CloneOf(cmd), nil
+	if fixed, err := isPrepared(cmd); err != nil || fixed {
+		return proto.CloneOf(cmd), err
 	}
-	id, err := c.app.identity(ctx)
+	id, err := c.app.readIdentity(ctx)
 	if err != nil {
 		return zero, err
 	}
-	return prepared(cmd, c.contract(id), c.commandID, c.setCommandID)
+	return prepared(withCommandID(cmd, c.commandID, c.setCommandID), c.commandID, c.contract(id), c.setCommandID)
 }
 
-// prepared returns a copy of the request with a command ID, and a Resend under
-// the contract.
-func prepared[C proto.Message](request C, contract *v.CommandContract, commandID func(C) string, setCommandID func(C, string)) (C, error) {
+func (c *Command[S, C]) preparable() error {
+	var zero C
+	if c.commandID == nil || !decision.HasResend(zero.ProtoReflect().Descriptor()) {
+		return connect.Errorf(connect.CodeUnimplemented, "%s needs a command id and a urdr.v1.Resend field to be prepared", c.name)
+	}
+	return nil
+}
+
+// isPrepared reports whether a request has its Resend. One with a part of it
+// may have been sent, so it is not prepared again.
+func isPrepared(request proto.Message) (bool, error) {
+	r := decision.Resend(request)
+	if r == nil {
+		return false, nil
+	}
+	return true, complete(r)
+}
+
+// withCommandID returns a copy of the request with a command ID.
+func withCommandID[C proto.Message](request C, commandID func(C) string, setCommandID func(C, string)) C {
 	request = proto.CloneOf(request)
 	if commandID(request) == "" {
 		setCommandID(request, NewID())
 	}
+	return request
+}
+
+// prepared fills in the Resend of a request that has a command ID.
+func prepared[C proto.Message](request C, commandID func(C) string, contract *v.CommandContract, setCommandID func(C, string)) (C, error) {
 	digest, err := decision.Digest(request, setCommandID)
 	if err != nil {
 		return request, err
 	}
 	decision.SetResend(request, v.Resend_builder{
 		Source: contract.GetSource(), Epoch: contract.GetEpoch(), Operation: contract.GetOperation(), TargetRules: contract.GetTargetRules(),
-		CommandId: commandID(request), InputDigest: digest,
+		CommandId: commandID(request), InputDigest: digest, DecideBefore: contract.GetDecideBefore(),
 	}.Build())
 	return request, nil
 }
@@ -335,27 +382,88 @@ func prepared[C proto.Message](request C, contract *v.CommandContract, commandID
 // Lookup returns the recorded decision of a prepared request (Prepare) without
 // deciding it, or nil when there is none. The caller must be allowed to run
 // the command. It also finds the decision of a command whose stream was
-// deleted since. For a request from before a restore, a missing decision is
-// the error ReasonOutcomeUnknown.
-func (c *Command[S, C]) Lookup(ctx context.Context, cmd C) (*v.Decision, error) {
-	ask, err := lookupOf(cmd)
-	if err != nil {
+// deleted since. A missing decision is the error ReasonOutcomeUnknown for a
+// request from before a restore, and ReasonResendExpired once the server may
+// have forgotten it.
+func (c *Command[S, C]) Lookup(ctx context.Context, cmd C) (found *v.Decision, err error) {
+	if fixed, err := isPrepared(cmd); err != nil {
 		return nil, err
+	} else if !fixed {
+		return nil, connect.NewError(connect.CodeInvalidArgument, "only a prepared request can be looked up")
 	}
-	res, err := c.Execute(ctx, ask)
-	return res.Decision, err
+	err = c.ask(ctx, cmd, func(ctx context.Context, refs []store.StreamRef, key string, observation *commandTrace) error {
+		hash, err := c.requestHash(cmd, key)
+		if err != nil {
+			return err
+		}
+		run, err := c.begin(ctx, cmd, refs, key, hash)
+		if err != nil {
+			return err
+		}
+		out, err := c.find(ctx, run)
+		if err != nil {
+			return err
+		}
+		if out == nil {
+			observation.missing = true
+			if run.queryOnly {
+				return outcomeUnknown()
+			}
+			return nil
+		}
+		if err := run.adopts(out.GetEpoch()); err != nil {
+			return err
+		}
+		observation.replayed, observation.version = true, out.GetVersions()[0]
+		found = c.decision(run, out)
+		return nil
+	})
+	return found, err
 }
 
-// lookupOf returns a prepared request that asks only for its Decision.
-func lookupOf[C proto.Message](request C) (C, error) {
-	r := decision.Resend(request)
-	if r.GetSource() == "" {
-		return request, connect.NewError(connect.CodeInvalidArgument, "only a prepared request can be looked up")
+// contractOf returns what the Resend of a new request must hold.
+func (c *Command[S, C]) contractOf(ctx context.Context, cmd C) (contract *v.CommandContract, err error) {
+	if err := c.preparable(); err != nil {
+		return nil, err
 	}
-	request, r = proto.CloneOf(request), proto.CloneOf(r)
-	r.SetLookupOnly(true)
-	decision.SetResend(request, r)
-	return request, nil
+	err = c.ask(ctx, cmd, func(ctx context.Context, _ []store.StreamRef, _ string, observation *commandTrace) error {
+		observation.preparing = true
+		id, err := c.app.readIdentity(ctx)
+		if err == nil {
+			contract = c.contract(id)
+		}
+		return err
+	})
+	return contract, err
+}
+
+// ask answers a question about a command, for a caller that may run it. It
+// never decides the command.
+func (c *Command[S, C]) ask(ctx context.Context, cmd C, answer func(ctx context.Context, refs []store.StreamRef, key string, observation *commandTrace) error) (err error) {
+	if c.commandID == nil || c.commandID(cmd) == "" {
+		return connect.NewError(connect.CodeInvalidArgument, "the request needs a command id")
+	}
+	key := appKey(c.commandID(cmd))
+	refs, err := c.named(cmd, key)
+	if err != nil {
+		return err
+	}
+	ctx = deciding(ctx, refs)
+	ctx, observation := c.app.telemetry.startCommand(ctx, c.name, refs[0])
+	defer func() {
+		if _, ok := engine.ContextCode(err); ok {
+			err = queryFailure(err)
+		}
+		observation.end(ctx, err)
+	}()
+	if err := c.authorized(ctx, cmd); err != nil {
+		observation.denied = true
+		return err
+	}
+	if len(refs) == 2 && refs[0] == refs[1] {
+		return connect.Errorf(connect.CodeInvalidArgument, "the command names %s twice", refs[0])
+	}
+	return answer(ctx, refs, key, &observation)
 }
 
 // unprepared refuses a request with a Resend where urdr gives the command its

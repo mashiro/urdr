@@ -3,10 +3,12 @@ package urdr
 import (
 	"context"
 	"fmt"
+	"time"
 	"unicode/utf8"
 
 	"google.golang.org/protobuf/proto"
 
+	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/engine"
 	"github.com/mashiro/urdr/internal/idempotency"
 	"github.com/mashiro/urdr/store"
@@ -17,6 +19,10 @@ import (
 // commands (Command.SendDelivery, RemoteCommand.SendDelivery).
 type EventDelivery interface {
 	deliveryMeta() (position, reactor string, stream store.StreamRef, version uint64, origin store.Origin)
+	recorded() time.Time
+	// passed reports whether the reactor is done with the event, so that it
+	// delivers it to no process again.
+	passed(ctx context.Context) (bool, error)
 }
 
 // Delivery is a committed event for an application-owned read model or saga.
@@ -24,11 +30,29 @@ type EventDelivery interface {
 // It is opaque and unordered. Use it to deduplicate writes per read model.
 type Delivery[E proto.Message] struct {
 	Envelope[E]
-	reactor string
+	// by is nil in a replay.
+	by *Reactor
+}
+
+func (d Delivery[E]) reactor() string {
+	if d.by == nil {
+		return ""
+	}
+	return d.by.name
+}
+
+func (d Delivery[E]) recorded() time.Time { return d.RecordedAt }
+
+func (d Delivery[E]) passed(ctx context.Context) (bool, error) {
+	if d.by == nil {
+		return false, nil
+	}
+	res, err := d.by.app.cell.PassedEvent(ctx, v.PassedEventRequest_builder{Subscriber: d.by.name, Position: d.Position}.Build())
+	return res.GetPassed(), err
 }
 
 func (d Delivery[E]) deliveryMeta() (position, reactor string, stream store.StreamRef, version uint64, origin store.Origin) {
-	return d.Position, d.reactor, store.StreamRef{Type: d.Type, ID: d.ID}, d.Version, store.Origin{
+	return d.Position, d.reactor(), store.StreamRef{Type: d.Type, ID: d.ID}, d.Version, store.Origin{
 		CausedBy:      d.Position,
 		CorrelationID: d.Metadata.CorrelationID,
 		Actor:         d.Metadata.Actor,
@@ -46,7 +70,7 @@ func (d Delivery[E]) EffectKey(effect string) string {
 	if d.Position == "" || effect == "" || utf8.RuneCountInString(effect) > 200 {
 		panic("urdr: Delivery.EffectKey requires a delivery position and an effect name of 1-200 characters")
 	}
-	return idempotency.Key(d.Position, d.reactor, d.ID, d.Version, effect)
+	return idempotency.Key(d.Position, d.reactor(), d.ID, d.Version, effect)
 }
 
 // Observer is a View or a Reactor accepting application-owned writes.
@@ -104,7 +128,7 @@ func ObserveTo[S State[S, E], E, V proto.Message](
 func observe[S State[S, E], E proto.Message](r *Reactor, stream *Stream[S, E], cases []string, apply func(context.Context, Delivery[E]) error) {
 	r.addGroupHandler(stream.typ, cases, "")
 	react(r, stream, cases, func(ctx context.Context, event Reaction[E]) error {
-		return apply(ctx, Delivery[E]{Envelope: event.Envelope, reactor: r.name})
+		return apply(ctx, Delivery[E]{Envelope: event.Envelope, by: r})
 	})
 }
 
@@ -135,7 +159,7 @@ func ObserveBatch[S State[S, E], E proto.Message](target Observer, stream *Strea
 			if err != nil {
 				return first, engine.ApplyError{Key: rec.Key(), Err: err}
 			}
-			d := Delivery[E]{Envelope: envelope(rec, event), reactor: r.name}
+			d := Delivery[E]{Envelope: envelope(rec, event), by: r}
 			batch = append(batch, d)
 		}
 		if first < 0 {

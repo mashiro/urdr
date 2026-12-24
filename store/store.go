@@ -289,7 +289,6 @@ type Append struct {
 	// not at all.
 	Snapshots    []SnapshotWrite
 	Outcome      *Outcome
-	Retention    time.Duration
 	TraceContext string
 	Metadata     Metadata
 }
@@ -327,6 +326,10 @@ type Outcome struct {
 	// Epoch is the epoch of the database at the commit.
 	Epoch     string
 	Rejection []byte
+	// Expires is when the outcome may be forgotten, or zero for never.
+	Expires time.Time
+	// DecideBefore is when the command is no longer decided, or zero.
+	DecideBefore time.Time
 }
 
 var (

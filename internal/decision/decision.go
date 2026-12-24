@@ -22,7 +22,6 @@ import (
 var (
 	resendName   = (*v.Resend)(nil).ProtoReflect().Descriptor().FullName()
 	decisionName = (*v.Decision)(nil).ProtoReflect().Descriptor().FullName()
-	contractName = (*v.CommandContract)(nil).ProtoReflect().Descriptor().FullName()
 )
 
 // field returns the first singular field of the named message type, or nil.
@@ -216,23 +215,6 @@ func Claimed(err error) *v.Decision {
 		return nil
 	}
 	return d
-}
-
-// Contract returns the CommandContract in an error's detail, or nil.
-func Contract(err error) *v.CommandContract {
-	c := new(v.CommandContract)
-	if !detail(err, contractName, c) {
-		return nil
-	}
-	return c
-}
-
-// WithContract adds the detail for a CommandContract.
-func WithContract(err *connect.Error, c *v.CommandContract) *connect.Error {
-	if d, e := connectproto.NewErrorDetail(c); e == nil {
-		return err.WithDetail(d)
-	}
-	return err
 }
 
 // Vetted returns the error for a response. It keeps the detail for a Decision

@@ -248,7 +248,11 @@ func (c *Command[S, C]) executeRemote(ctx context.Context, cmd C, run attempt, e
 			prefix, prefetched = after, history
 		}
 		if !prepared && c.load != nil && denial == nil {
-			var err error
+			// Under overload, spare what the input is loaded from too.
+			err := c.app.engine.QueueFull(ctx, refs)
+			if err != nil {
+				return zero, err
+			}
 			input, err = c.load(ctx, cmd)
 			if err != nil {
 				return zero, err
@@ -271,9 +275,11 @@ func (c *Command[S, C]) executeRemote(ctx context.Context, cmd C, run attempt, e
 			} else {
 				foldCtx = ctx
 			}
-			if waited > 0 {
-				// The command before this one changed the stream.
-				prefetched = nil
+			if waited > 0 && len(hash) > 0 && (!propose || tries > 0) {
+				// The command before this one may have been the same request.
+				// Look its outcome up again, and the state that it left.
+				tries--
+				continue
 			}
 		}
 		if prefetched != nil {
@@ -303,6 +309,8 @@ func (c *Command[S, C]) executeRemote(ctx context.Context, cmd C, run attempt, e
 			EphemeralOutcome: ephemeral,
 			Source:           run.id.GetSource(),
 			Epoch:            run.id.GetEpoch(),
+			Prepared:         run.prepared,
+			DecideBefore:     run.decideBefore,
 		}.Build()
 		var next S
 		var events [][]store.NewEvent
@@ -326,6 +334,10 @@ func (c *Command[S, C]) executeRemote(ctx context.Context, cmd C, run attempt, e
 					propose = false
 					tries--
 					continue
+				}
+				// The state may be the one that the same request left.
+				if res, found, err := c.decidedMeanwhile(ctx, run, tries, observation); found {
+					return res, err
 				}
 				return zero, rej
 			}
@@ -401,18 +413,25 @@ func (c *Command[S, C]) lookupOrHistory(ctx context.Context, run attempt, expect
 	return cellatomic.Single(found.GetOutcome()), prefix, found.GetHistory(), nil
 }
 
-// staleResult handles an expected-version mismatch after a duplicate may
-// have won the race between lookup and the end of the input loader.
+// decidedMeanwhile returns the outcome of a copy of the command that was
+// decided after this one was looked up, such as in another process.
+func (c *Command[S, C]) decidedMeanwhile(ctx context.Context, run attempt, tries int, observation *commandTrace) (res Result[S], found bool, err error) {
+	if len(run.hash) == 0 {
+		return res, false, nil
+	}
+	out, err := c.findOnce(ctx, run)
+	if err != nil || out == nil {
+		return res, false, c.cellError(err)
+	}
+	var empty S
+	res, err = c.remoteResult(ctx, run, out, empty, tries, observation)
+	return res, true, err
+}
+
+// staleResult handles an expected-version mismatch.
 func (c *Command[S, C]) staleResult(ctx context.Context, run attempt, tries int, observation *commandTrace) (Result[S], error) {
-	if len(run.hash) > 0 {
-		out, err := c.findOnce(ctx, run)
-		if err != nil {
-			return Result[S]{}, c.cellError(err)
-		}
-		if out != nil {
-			var empty S
-			return c.remoteResult(ctx, run, out, empty, tries, observation)
-		}
+	if res, found, err := c.decidedMeanwhile(ctx, run, tries, observation); found || err != nil {
+		return res, err
 	}
 	observation.stale = true
 	return Result[S]{}, connect.NewError(connect.CodeAborted, "unexpected stream version")

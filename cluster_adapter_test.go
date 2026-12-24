@@ -881,7 +881,7 @@ func TestRemoteRecordedRejection(t *testing.T) {
 	cmd := urdr.NewCommand(stream, (*task.CreateTaskRequest).GetTaskId, func(tasks.Task, context.Context, *task.CreateTaskRequest) ([]*task.TaskEvent, error) {
 		calls++
 		return nil, rejection
-	}, urdr.WithCommandID((*task.CreateTaskRequest).GetCommandId, (*task.CreateTaskRequest).SetCommandId))
+	}, urdr.WithCommandID((*task.CreateTaskRequest).GetCommandId, (*task.CreateTaskRequest).SetCommandId), urdr.WithTargetRules[*task.CreateTaskRequest]("test"))
 	req := task.CreateTaskRequest_builder{TaskId: "1", CommandId: "key", Title: "first"}.Build()
 	var zero urdr.Result[tasks.Task]
 	for i := range 2 {
@@ -943,9 +943,9 @@ func TestRemoteRetryUsesCommittedPrefix(t *testing.T) {
 	stream := urdr.NewStream[tasks.Task, *task.TaskEvent](urdr.New(stub), "task")
 	stream.SnapshotEvery(2, "task-v1")
 	create := urdr.NewCommand(stream, (*task.CreateTaskRequest).GetTaskId, tasks.Task.Create,
-		urdr.WithCommandID((*task.CreateTaskRequest).GetCommandId, (*task.CreateTaskRequest).SetCommandId))
+		urdr.WithCommandID((*task.CreateTaskRequest).GetCommandId, (*task.CreateTaskRequest).SetCommandId), urdr.WithTargetRules[*task.CreateTaskRequest]("test"))
 	rename := urdr.NewCommand(stream, (*task.RenameTaskRequest).GetTaskId, tasks.Task.Rename,
-		urdr.WithCommandID((*task.RenameTaskRequest).GetCommandId, (*task.RenameTaskRequest).SetCommandId))
+		urdr.WithCommandID((*task.RenameTaskRequest).GetCommandId, (*task.RenameTaskRequest).SetCommandId), urdr.WithTargetRules[*task.RenameTaskRequest]("test"))
 	if _, err := create.Execute(t.Context(), task.CreateTaskRequest_builder{TaskId: "1", CommandId: "create", Title: "first"}.Build()); err != nil {
 		t.Fatal(err)
 	}

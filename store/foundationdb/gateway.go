@@ -365,7 +365,7 @@ func (g *gateway) ReadStreamPage(ctx context.Context, r *v.ReadStreamPageRequest
 
 // Identity names the log and epoch that the Cell was opened on.
 func (g *gateway) Identity(context.Context, *v.IdentityRequest) (*v.IdentityResponse, error) {
-	return cellatomic.Identity(g.source, g.tokens.Epoch(), g.outcomeRetention), nil
+	return cellatomic.Identity(g.source, g.tokens.Epoch(), g.outcomeRetention, g.clockNow()), nil
 }
 
 func (g *gateway) LookupDecision(ctx context.Context, r *v.LookupDecisionRequest) (*v.LookupDecisionResponse, error) {
@@ -397,7 +397,9 @@ func (g *gateway) LookupDecision(ctx context.Context, r *v.LookupDecisionRequest
 		t.read = time.Now()
 		out, err := g.outcome(ref, data, r.GetCommand(), r.GetPayload())
 		if err == nil && out == nil {
-			err = cellatomic.CheckEpoch(r, g.tokens.Epoch())
+			if err = cellatomic.CheckEpoch(r, g.tokens.Epoch()); err == nil {
+				err = cellatomic.CheckLookupWindow(r, g.clockNow())
+			}
 		}
 		if err != nil || out != nil || head == nil {
 			return v.LookupDecisionResponse_builder{Outcome: out}.Build(), err

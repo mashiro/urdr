@@ -84,9 +84,9 @@ func newFaultyFixture(t *testing.T) (*fixture, *faultyStore) {
 	accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
 	f.app, f.accounts = app, accounts
 	f.deposit = urdr.NewCommand(accounts, (*testv1.DepositRequest).GetAccountId, Account.Deposit,
-		urdr.WithCommandID((*testv1.DepositRequest).GetCommandId, (*testv1.DepositRequest).SetCommandId))
+		urdr.WithCommandID((*testv1.DepositRequest).GetCommandId, (*testv1.DepositRequest).SetCommandId), urdr.WithTargetRules[*testv1.DepositRequest]("test"))
 	f.withdraw = urdr.NewCommand(accounts, (*testv1.WithdrawRequest).GetAccountId, Account.Withdraw,
-		urdr.WithCommandID((*testv1.WithdrawRequest).GetCommandId, (*testv1.WithdrawRequest).SetCommandId))
+		urdr.WithCommandID((*testv1.WithdrawRequest).GetCommandId, (*testv1.WithdrawRequest).SetCommandId), urdr.WithTargetRules[*testv1.WithdrawRequest]("test"))
 	f.migrate(t)
 	return f, fs
 }
@@ -251,7 +251,7 @@ func TestAnOutageInBackgroundCommandsIsRetried(t *testing.T) {
 				return limit{}, outage
 			}
 			return limit{Max: 100}, nil
-		}, depositUpTo, urdr.WithCommandID((*testv1.LimitedDepositRequest).GetCommandId, (*testv1.LimitedDepositRequest).SetCommandId))
+		}, depositUpTo, urdr.WithCommandID((*testv1.LimitedDepositRequest).GetCommandId, (*testv1.LimitedDepositRequest).SetCommandId), urdr.WithTargetRules[*testv1.LimitedDepositRequest]("test"))
 	urdr.React(urdr.NewReactor(f.app, "copier"), f.accounts, func(ctx context.Context, r urdr.Reaction[*testv1.AccountEvent]) error {
 		if r.ID != "source" {
 			return nil

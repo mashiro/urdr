@@ -6,6 +6,7 @@ package cartv1
 import (
 	context "context"
 	urdr "github.com/mashiro/urdr"
+	urdrv1connect "github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
 	proto "google.golang.org/protobuf/proto"
 )
 
@@ -35,15 +36,25 @@ func RespondCartServiceCreateCart[S any](urdrCommand *urdr.Command[S, *CreateCar
 	})
 }
 
-// NewCartServiceCreateCartClient wraps the RPC, such as the Connect client's method, so that
-// a request can be sent again without running it twice.
-func NewCartServiceCreateCartClient(call func(context.Context, *CreateCartRequest) (*CreateCartResponse, error)) *urdr.CommandClient[*CreateCartRequest, *CreateCartResponse] {
-	return urdr.NewCommandClient(call, (*CreateCartRequest).GetCommandId, (*CreateCartRequest).SetCommandId)
+// NewCartServiceCreateCartClient returns the client of the RPC that can send a request
+// again without running it twice. call is the RPC, such as the Connect
+// client's method, and commands the client of the CommandService of the
+// same server.
+func NewCartServiceCreateCartClient(
+	call func(context.Context, *CreateCartRequest) (*CreateCartResponse, error),
+	commands urdrv1connect.CommandServiceClient,
+) *urdr.CommandClient[*CreateCartRequest, *CreateCartResponse] {
+	return urdr.NewCommandClient("/cart.v1.CartService/CreateCart", call, commands, (*CreateCartRequest).GetCommandId, (*CreateCartRequest).SetCommandId)
 }
 
 // NewCartServiceCreateCartRemote sends this command from a reactor with durable retries.
-func NewCartServiceCreateCartRemote(call func(context.Context, *CreateCartRequest) (*CreateCartResponse, error), opts ...urdr.RemoteOption) *urdr.RemoteCommand[*CreateCartRequest, *CreateCartResponse] {
-	return urdr.NewRemoteCommand("cart.v1.CartService.CreateCart", call, (*CreateCartRequest).GetCommandId, (*CreateCartRequest).SetCommandId, opts...)
+// call and commands are as for NewCartServiceCreateCartClient.
+func NewCartServiceCreateCartRemote(
+	call func(context.Context, *CreateCartRequest) (*CreateCartResponse, error),
+	commands urdrv1connect.CommandServiceClient,
+	opts ...urdr.RemoteOption,
+) *urdr.RemoteCommand[*CreateCartRequest, *CreateCartResponse] {
+	return urdr.NewRemoteCommand("cart.v1.CartService.CreateCart", "/cart.v1.CartService/CreateCart", call, commands, (*CreateCartRequest).GetCommandId, (*CreateCartRequest).SetCommandId, opts...)
 }
 
 // NewCartServiceAddItemCommand binds AddItemRequest to the stream and the handler: the stream id is
@@ -71,15 +82,25 @@ func RespondCartServiceAddItem[S any](urdrCommand *urdr.Command[S, *AddItemReque
 	})
 }
 
-// NewCartServiceAddItemClient wraps the RPC, such as the Connect client's method, so that
-// a request can be sent again without running it twice.
-func NewCartServiceAddItemClient(call func(context.Context, *AddItemRequest) (*AddItemResponse, error)) *urdr.CommandClient[*AddItemRequest, *AddItemResponse] {
-	return urdr.NewCommandClient(call, (*AddItemRequest).GetCommandId, (*AddItemRequest).SetCommandId)
+// NewCartServiceAddItemClient returns the client of the RPC that can send a request
+// again without running it twice. call is the RPC, such as the Connect
+// client's method, and commands the client of the CommandService of the
+// same server.
+func NewCartServiceAddItemClient(
+	call func(context.Context, *AddItemRequest) (*AddItemResponse, error),
+	commands urdrv1connect.CommandServiceClient,
+) *urdr.CommandClient[*AddItemRequest, *AddItemResponse] {
+	return urdr.NewCommandClient("/cart.v1.CartService/AddItem", call, commands, (*AddItemRequest).GetCommandId, (*AddItemRequest).SetCommandId)
 }
 
 // NewCartServiceAddItemRemote sends this command from a reactor with durable retries.
-func NewCartServiceAddItemRemote(call func(context.Context, *AddItemRequest) (*AddItemResponse, error), opts ...urdr.RemoteOption) *urdr.RemoteCommand[*AddItemRequest, *AddItemResponse] {
-	return urdr.NewRemoteCommand("cart.v1.CartService.AddItem", call, (*AddItemRequest).GetCommandId, (*AddItemRequest).SetCommandId, opts...)
+// call and commands are as for NewCartServiceAddItemClient.
+func NewCartServiceAddItemRemote(
+	call func(context.Context, *AddItemRequest) (*AddItemResponse, error),
+	commands urdrv1connect.CommandServiceClient,
+	opts ...urdr.RemoteOption,
+) *urdr.RemoteCommand[*AddItemRequest, *AddItemResponse] {
+	return urdr.NewRemoteCommand("cart.v1.CartService.AddItem", "/cart.v1.CartService/AddItem", call, commands, (*AddItemRequest).GetCommandId, (*AddItemRequest).SetCommandId, opts...)
 }
 
 // NewCartServiceRemoveItemCommand binds RemoveItemRequest to the stream and the handler: the stream id is
@@ -107,15 +128,25 @@ func RespondCartServiceRemoveItem[S any](urdrCommand *urdr.Command[S, *RemoveIte
 	})
 }
 
-// NewCartServiceRemoveItemClient wraps the RPC, such as the Connect client's method, so that
-// a request can be sent again without running it twice.
-func NewCartServiceRemoveItemClient(call func(context.Context, *RemoveItemRequest) (*RemoveItemResponse, error)) *urdr.CommandClient[*RemoveItemRequest, *RemoveItemResponse] {
-	return urdr.NewCommandClient(call, (*RemoveItemRequest).GetCommandId, (*RemoveItemRequest).SetCommandId)
+// NewCartServiceRemoveItemClient returns the client of the RPC that can send a request
+// again without running it twice. call is the RPC, such as the Connect
+// client's method, and commands the client of the CommandService of the
+// same server.
+func NewCartServiceRemoveItemClient(
+	call func(context.Context, *RemoveItemRequest) (*RemoveItemResponse, error),
+	commands urdrv1connect.CommandServiceClient,
+) *urdr.CommandClient[*RemoveItemRequest, *RemoveItemResponse] {
+	return urdr.NewCommandClient("/cart.v1.CartService/RemoveItem", call, commands, (*RemoveItemRequest).GetCommandId, (*RemoveItemRequest).SetCommandId)
 }
 
 // NewCartServiceRemoveItemRemote sends this command from a reactor with durable retries.
-func NewCartServiceRemoveItemRemote(call func(context.Context, *RemoveItemRequest) (*RemoveItemResponse, error), opts ...urdr.RemoteOption) *urdr.RemoteCommand[*RemoveItemRequest, *RemoveItemResponse] {
-	return urdr.NewRemoteCommand("cart.v1.CartService.RemoveItem", call, (*RemoveItemRequest).GetCommandId, (*RemoveItemRequest).SetCommandId, opts...)
+// call and commands are as for NewCartServiceRemoveItemClient.
+func NewCartServiceRemoveItemRemote(
+	call func(context.Context, *RemoveItemRequest) (*RemoveItemResponse, error),
+	commands urdrv1connect.CommandServiceClient,
+	opts ...urdr.RemoteOption,
+) *urdr.RemoteCommand[*RemoveItemRequest, *RemoveItemResponse] {
+	return urdr.NewRemoteCommand("cart.v1.CartService.RemoveItem", "/cart.v1.CartService/RemoveItem", call, commands, (*RemoveItemRequest).GetCommandId, (*RemoveItemRequest).SetCommandId, opts...)
 }
 
 // CartServiceCommands serves the command RPCs of CartService with their handlers

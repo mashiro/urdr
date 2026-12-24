@@ -318,7 +318,7 @@ func TestKeyedAppendBoundsDatabaseCalls(t *testing.T) {
 		if n := len(records); n > 0 {
 			want.Seq = records[n-1].Seq
 		}
-		o, ok, err := s.Outcome(ctx, step.a.Outcome.Key, 0)
+		o, ok, err := s.Outcome(ctx, step.a.Outcome.Key)
 		if err != nil || !ok {
 			t.Fatalf("%s: outcome = %v, %v", step.name, ok, err)
 		}
@@ -382,12 +382,12 @@ func TestKeyedAppendReportsItsOwnRefusal(t *testing.T) {
 			t.Errorf("%s: reported as a unique violation", c.name)
 		}
 		if c.a.Outcome.Key != "k1" {
-			if _, ok, err := s.Outcome(ctx, c.a.Outcome.Key, 0); err != nil || ok {
+			if _, ok, err := s.Outcome(ctx, c.a.Outcome.Key); err != nil || ok {
 				t.Errorf("%s: outcome recorded = %v, %v", c.name, ok, err)
 			}
 		}
 	}
-	o, ok, err := s.Outcome(ctx, "k1", 0)
+	o, ok, err := s.Outcome(ctx, "k1")
 	if err != nil || !ok || o.Streams[0].Stream.ID != "1" || o.Streams[0].Version != 1 {
 		t.Errorf("first outcome = %+v, %v, %v", o, ok, err)
 	}

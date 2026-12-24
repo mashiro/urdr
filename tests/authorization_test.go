@@ -24,7 +24,7 @@ func TestAuthorizationRunsBeforeEveryReplay(t *testing.T) {
 	accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
 	calls := 0
 	open := urdr.NewCommand(accounts, (*testv1.OpenRequest).GetAccountId, Account.OpenAccount,
-		urdr.WithCommandID((*testv1.OpenRequest).GetCommandId, (*testv1.OpenRequest).SetCommandId),
+		urdr.WithCommandID((*testv1.OpenRequest).GetCommandId, (*testv1.OpenRequest).SetCommandId), urdr.WithTargetRules[*testv1.OpenRequest]("test"),
 		urdr.WithAuthorization(func(ctx context.Context, _ *testv1.OpenRequest) *connect.Error {
 			calls++
 			if urdr.ActorFrom(ctx) != "owner" {
@@ -61,7 +61,7 @@ func TestAuthorizationFailureIsNotRecorded(t *testing.T) {
 	accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
 	failed := true
 	open := urdr.NewCommand(accounts, (*testv1.OpenRequest).GetAccountId, Account.OpenAccount,
-		urdr.WithCommandID((*testv1.OpenRequest).GetCommandId, (*testv1.OpenRequest).SetCommandId),
+		urdr.WithCommandID((*testv1.OpenRequest).GetCommandId, (*testv1.OpenRequest).SetCommandId), urdr.WithTargetRules[*testv1.OpenRequest]("test"),
 		urdr.WithAuthorization(func(context.Context, *testv1.OpenRequest) *connect.Error {
 			if failed {
 				return connect.NewError(connect.CodeUnavailable, "the policy service is down")
@@ -88,7 +88,7 @@ func TestScheduledExecutionChecksAuthorization(t *testing.T) {
 	accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
 	var calls atomic.Int32
 	var revoked atomic.Bool
-	open := urdr.NewCommand(accounts, (*testv1.OpenRequest).GetAccountId, Account.OpenAccount,
+	open := urdr.NewCommand(accounts, (*testv1.OpenRequest).GetAccountId, Account.OpenAccount, urdr.WithTargetRules[*testv1.OpenRequest]("test"),
 		urdr.WithAuthorization(func(ctx context.Context, _ *testv1.OpenRequest) *connect.Error {
 			calls.Add(1)
 			if urdr.ActorFrom(ctx) != "scheduler" {
@@ -138,7 +138,7 @@ func TestScheduleAtChecksAuthorization(t *testing.T) {
 	st := another()
 	app := urdr.New(st)
 	accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
-	open := urdr.NewCommand(accounts, (*testv1.OpenRequest).GetAccountId, Account.OpenAccount,
+	open := urdr.NewCommand(accounts, (*testv1.OpenRequest).GetAccountId, Account.OpenAccount, urdr.WithTargetRules[*testv1.OpenRequest]("test"),
 		urdr.WithAuthorization(func(context.Context, *testv1.OpenRequest) *connect.Error {
 			return connect.NewError(connect.CodePermissionDenied, "not allowed")
 		}))

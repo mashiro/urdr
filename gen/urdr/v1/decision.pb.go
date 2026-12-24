@@ -10,6 +10,7 @@ import (
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 	durationpb "google.golang.org/protobuf/types/known/durationpb"
+	timestamppb "google.golang.org/protobuf/types/known/timestamppb"
 	reflect "reflect"
 	unsafe "unsafe"
 )
@@ -71,19 +72,20 @@ func (x Decision_Outcome) Number() protoreflect.EnumNumber {
 // or in another process.
 //
 // The server decides a request with a Resend only when source, epoch,
-// operation, target_rules and command_id match. An empty one is never decided
-// on. It is answered with a CommandContract.
+// operation, target_rules and command_id match and decide_before has not
+// passed. It refuses a Resend that lacks one of them or has a field that it
+// does not know. PrepareCommand (CommandService) returns the values.
 type Resend struct {
-	state                  protoimpl.MessageState `protogen:"opaque.v1"`
-	xxx_hidden_Source      string                 `protobuf:"bytes,1,opt,name=source,proto3"`
-	xxx_hidden_Epoch       string                 `protobuf:"bytes,2,opt,name=epoch,proto3"`
-	xxx_hidden_Operation   string                 `protobuf:"bytes,3,opt,name=operation,proto3"`
-	xxx_hidden_TargetRules string                 `protobuf:"bytes,4,opt,name=target_rules,json=targetRules,proto3"`
-	xxx_hidden_CommandId   string                 `protobuf:"bytes,5,opt,name=command_id,json=commandId,proto3"`
-	xxx_hidden_InputDigest []byte                 `protobuf:"bytes,6,opt,name=input_digest,json=inputDigest,proto3"`
-	xxx_hidden_LookupOnly  bool                   `protobuf:"varint,7,opt,name=lookup_only,json=lookupOnly,proto3"`
-	unknownFields          protoimpl.UnknownFields
-	sizeCache              protoimpl.SizeCache
+	state                   protoimpl.MessageState `protogen:"opaque.v1"`
+	xxx_hidden_Source       string                 `protobuf:"bytes,1,opt,name=source,proto3"`
+	xxx_hidden_Epoch        string                 `protobuf:"bytes,2,opt,name=epoch,proto3"`
+	xxx_hidden_Operation    string                 `protobuf:"bytes,3,opt,name=operation,proto3"`
+	xxx_hidden_TargetRules  string                 `protobuf:"bytes,4,opt,name=target_rules,json=targetRules,proto3"`
+	xxx_hidden_CommandId    string                 `protobuf:"bytes,5,opt,name=command_id,json=commandId,proto3"`
+	xxx_hidden_InputDigest  []byte                 `protobuf:"bytes,6,opt,name=input_digest,json=inputDigest,proto3"`
+	xxx_hidden_DecideBefore *timestamppb.Timestamp `protobuf:"bytes,7,opt,name=decide_before,json=decideBefore,proto3"`
+	unknownFields           protoimpl.UnknownFields
+	sizeCache               protoimpl.SizeCache
 }
 
 func (x *Resend) Reset() {
@@ -153,11 +155,11 @@ func (x *Resend) GetInputDigest() []byte {
 	return nil
 }
 
-func (x *Resend) GetLookupOnly() bool {
+func (x *Resend) GetDecideBefore() *timestamppb.Timestamp {
 	if x != nil {
-		return x.xxx_hidden_LookupOnly
+		return x.xxx_hidden_DecideBefore
 	}
-	return false
+	return nil
 }
 
 func (x *Resend) SetSource(v string) {
@@ -187,8 +189,19 @@ func (x *Resend) SetInputDigest(v []byte) {
 	x.xxx_hidden_InputDigest = v
 }
 
-func (x *Resend) SetLookupOnly(v bool) {
-	x.xxx_hidden_LookupOnly = v
+func (x *Resend) SetDecideBefore(v *timestamppb.Timestamp) {
+	x.xxx_hidden_DecideBefore = v
+}
+
+func (x *Resend) HasDecideBefore() bool {
+	if x == nil {
+		return false
+	}
+	return x.xxx_hidden_DecideBefore != nil
+}
+
+func (x *Resend) ClearDecideBefore() {
+	x.xxx_hidden_DecideBefore = nil
 }
 
 type Resend_builder struct {
@@ -208,9 +221,9 @@ type Resend_builder struct {
 	// Optional SHA-256 of the request, encoded deterministically without its
 	// command ID and Resend.
 	InputDigest []byte
-	// Ask only for the recorded decision. The response carries a Decision if
-	// there is one, and nothing else.
-	LookupOnly bool
+	// The server decides the request only before this time, because it may
+	// forget the outcome afterwards. Unset when it never forgets.
+	DecideBefore *timestamppb.Timestamp
 }
 
 func (b0 Resend_builder) Build() *Resend {
@@ -223,7 +236,7 @@ func (b0 Resend_builder) Build() *Resend {
 	x.xxx_hidden_TargetRules = b.TargetRules
 	x.xxx_hidden_CommandId = b.CommandId
 	x.xxx_hidden_InputDigest = b.InputDigest
-	x.xxx_hidden_LookupOnly = b.LookupOnly
+	x.xxx_hidden_DecideBefore = b.DecideBefore
 	return m0
 }
 
@@ -407,8 +420,7 @@ func (b0 Decision_builder) Build() *Decision {
 	return m0
 }
 
-// CommandContract is the detail of the error that answers a request with an
-// empty Resend. A client copies it into the Resend of its requests.
+// CommandContract is what a server expects in the Resend of a new request.
 type CommandContract struct {
 	state                       protoimpl.MessageState `protogen:"opaque.v1"`
 	xxx_hidden_Source           string                 `protobuf:"bytes,1,opt,name=source,proto3"`
@@ -416,6 +428,7 @@ type CommandContract struct {
 	xxx_hidden_Operation        string                 `protobuf:"bytes,3,opt,name=operation,proto3"`
 	xxx_hidden_TargetRules      string                 `protobuf:"bytes,4,opt,name=target_rules,json=targetRules,proto3"`
 	xxx_hidden_OutcomeRetention *durationpb.Duration   `protobuf:"bytes,5,opt,name=outcome_retention,json=outcomeRetention,proto3"`
+	xxx_hidden_DecideBefore     *timestamppb.Timestamp `protobuf:"bytes,6,opt,name=decide_before,json=decideBefore,proto3"`
 	unknownFields               protoimpl.UnknownFields
 	sizeCache                   protoimpl.SizeCache
 }
@@ -480,6 +493,13 @@ func (x *CommandContract) GetOutcomeRetention() *durationpb.Duration {
 	return nil
 }
 
+func (x *CommandContract) GetDecideBefore() *timestamppb.Timestamp {
+	if x != nil {
+		return x.xxx_hidden_DecideBefore
+	}
+	return nil
+}
+
 func (x *CommandContract) SetSource(v string) {
 	x.xxx_hidden_Source = v
 }
@@ -500,6 +520,10 @@ func (x *CommandContract) SetOutcomeRetention(v *durationpb.Duration) {
 	x.xxx_hidden_OutcomeRetention = v
 }
 
+func (x *CommandContract) SetDecideBefore(v *timestamppb.Timestamp) {
+	x.xxx_hidden_DecideBefore = v
+}
+
 func (x *CommandContract) HasOutcomeRetention() bool {
 	if x == nil {
 		return false
@@ -507,8 +531,19 @@ func (x *CommandContract) HasOutcomeRetention() bool {
 	return x.xxx_hidden_OutcomeRetention != nil
 }
 
+func (x *CommandContract) HasDecideBefore() bool {
+	if x == nil {
+		return false
+	}
+	return x.xxx_hidden_DecideBefore != nil
+}
+
 func (x *CommandContract) ClearOutcomeRetention() {
 	x.xxx_hidden_OutcomeRetention = nil
+}
+
+func (x *CommandContract) ClearDecideBefore() {
+	x.xxx_hidden_DecideBefore = nil
 }
 
 type CommandContract_builder struct {
@@ -519,8 +554,9 @@ type CommandContract_builder struct {
 	Operation   string
 	TargetRules string
 	// How long the server remembers a command ID. Unset when it never forgets.
-	// A request sent again later can run a second time.
 	OutcomeRetention *durationpb.Duration
+	// The Resend.decide_before of a request that is prepared now.
+	DecideBefore *timestamppb.Timestamp
 }
 
 func (b0 CommandContract_builder) Build() *CommandContract {
@@ -532,6 +568,7 @@ func (b0 CommandContract_builder) Build() *CommandContract {
 	x.xxx_hidden_Operation = b.Operation
 	x.xxx_hidden_TargetRules = b.TargetRules
 	x.xxx_hidden_OutcomeRetention = b.OutcomeRetention
+	x.xxx_hidden_DecideBefore = b.DecideBefore
 	return m0
 }
 
@@ -539,7 +576,7 @@ var File_urdr_v1_decision_proto protoreflect.FileDescriptor
 
 const file_urdr_v1_decision_proto_rawDesc = "" +
 	"\n" +
-	"\x16urdr/v1/decision.proto\x12\aurdr.v1\x1a\x1egoogle/protobuf/duration.proto\"\xda\x01\n" +
+	"\x16urdr/v1/decision.proto\x12\aurdr.v1\x1a\x1egoogle/protobuf/duration.proto\x1a\x1fgoogle/protobuf/timestamp.proto\"\xfa\x01\n" +
 	"\x06Resend\x12\x16\n" +
 	"\x06source\x18\x01 \x01(\tR\x06source\x12\x14\n" +
 	"\x05epoch\x18\x02 \x01(\tR\x05epoch\x12\x1c\n" +
@@ -547,9 +584,8 @@ const file_urdr_v1_decision_proto_rawDesc = "" +
 	"\ftarget_rules\x18\x04 \x01(\tR\vtargetRules\x12\x1d\n" +
 	"\n" +
 	"command_id\x18\x05 \x01(\tR\tcommandId\x12!\n" +
-	"\finput_digest\x18\x06 \x01(\fR\vinputDigest\x12\x1f\n" +
-	"\vlookup_only\x18\a \x01(\bR\n" +
-	"lookupOnly\"\xf7\x02\n" +
+	"\finput_digest\x18\x06 \x01(\fR\vinputDigest\x12?\n" +
+	"\rdecide_before\x18\a \x01(\v2\x1a.google.protobuf.TimestampR\fdecideBefore\"\xf7\x02\n" +
 	"\bDecision\x12\x16\n" +
 	"\x06source\x18\x01 \x01(\tR\x06source\x12\x14\n" +
 	"\x05epoch\x18\x02 \x01(\tR\x05epoch\x12\x1f\n" +
@@ -565,32 +601,36 @@ const file_urdr_v1_decision_proto_rawDesc = "" +
 	"\aOutcome\x12\x17\n" +
 	"\x13OUTCOME_UNSPECIFIED\x10\x00\x12\x14\n" +
 	"\x10OUTCOME_ACCEPTED\x10\x01\x12\x14\n" +
-	"\x10OUTCOME_REJECTED\x10\x02\"\xc8\x01\n" +
+	"\x10OUTCOME_REJECTED\x10\x02\"\x89\x02\n" +
 	"\x0fCommandContract\x12\x16\n" +
 	"\x06source\x18\x01 \x01(\tR\x06source\x12\x14\n" +
 	"\x05epoch\x18\x02 \x01(\tR\x05epoch\x12\x1c\n" +
 	"\toperation\x18\x03 \x01(\tR\toperation\x12!\n" +
 	"\ftarget_rules\x18\x04 \x01(\tR\vtargetRules\x12F\n" +
-	"\x11outcome_retention\x18\x05 \x01(\v2\x19.google.protobuf.DurationR\x10outcomeRetentionB\x85\x01\n" +
+	"\x11outcome_retention\x18\x05 \x01(\v2\x19.google.protobuf.DurationR\x10outcomeRetention\x12?\n" +
+	"\rdecide_before\x18\x06 \x01(\v2\x1a.google.protobuf.TimestampR\fdecideBeforeB\x85\x01\n" +
 	"\vcom.urdr.v1B\rDecisionProtoP\x01Z*github.com/mashiro/urdr/gen/urdr/v1;urdrv1\xa2\x02\x03UXX\xaa\x02\aUrdr.V1\xca\x02\aUrdr\\V1\xe2\x02\x13Urdr\\V1\\GPBMetadata\xea\x02\bUrdr::V1b\x06proto3"
 
 var file_urdr_v1_decision_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
 var file_urdr_v1_decision_proto_msgTypes = make([]protoimpl.MessageInfo, 3)
 var file_urdr_v1_decision_proto_goTypes = []any{
-	(Decision_Outcome)(0),       // 0: urdr.v1.Decision.Outcome
-	(*Resend)(nil),              // 1: urdr.v1.Resend
-	(*Decision)(nil),            // 2: urdr.v1.Decision
-	(*CommandContract)(nil),     // 3: urdr.v1.CommandContract
-	(*durationpb.Duration)(nil), // 4: google.protobuf.Duration
+	(Decision_Outcome)(0),         // 0: urdr.v1.Decision.Outcome
+	(*Resend)(nil),                // 1: urdr.v1.Resend
+	(*Decision)(nil),              // 2: urdr.v1.Decision
+	(*CommandContract)(nil),       // 3: urdr.v1.CommandContract
+	(*timestamppb.Timestamp)(nil), // 4: google.protobuf.Timestamp
+	(*durationpb.Duration)(nil),   // 5: google.protobuf.Duration
 }
 var file_urdr_v1_decision_proto_depIdxs = []int32{
-	0, // 0: urdr.v1.Decision.outcome:type_name -> urdr.v1.Decision.Outcome
-	4, // 1: urdr.v1.CommandContract.outcome_retention:type_name -> google.protobuf.Duration
-	2, // [2:2] is the sub-list for method output_type
-	2, // [2:2] is the sub-list for method input_type
-	2, // [2:2] is the sub-list for extension type_name
-	2, // [2:2] is the sub-list for extension extendee
-	0, // [0:2] is the sub-list for field type_name
+	4, // 0: urdr.v1.Resend.decide_before:type_name -> google.protobuf.Timestamp
+	0, // 1: urdr.v1.Decision.outcome:type_name -> urdr.v1.Decision.Outcome
+	5, // 2: urdr.v1.CommandContract.outcome_retention:type_name -> google.protobuf.Duration
+	4, // 3: urdr.v1.CommandContract.decide_before:type_name -> google.protobuf.Timestamp
+	4, // [4:4] is the sub-list for method output_type
+	4, // [4:4] is the sub-list for method input_type
+	4, // [4:4] is the sub-list for extension type_name
+	4, // [4:4] is the sub-list for extension extendee
+	0, // [0:4] is the sub-list for field type_name
 }
 
 func init() { file_urdr_v1_decision_proto_init() }

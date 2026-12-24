@@ -74,6 +74,8 @@ type serveConfig struct {
 	hosts   []string
 	// ends are EndStreams'.
 	ends []context.Context
+	// forwardCommands is ForwardCommands'.
+	forwardCommands urdrv1connect.CommandServiceClient
 }
 
 type route struct {
@@ -349,6 +351,13 @@ func RunWith(opts ...RunOption) ServeOption {
 // GET /readyz with Check: 200 when the process is ready, 503 when it is
 // not, before the middleware, so that a probe needs no credentials. It
 // ignores AdminServer and RunWith.
+//
+// When a service has a command RPC whose request has a urdr.v1.Resend, the
+// handler serves urdr.v1.CommandService too, which prepares such requests and
+// looks up their decisions. The application's interceptors see such a question
+// as a call of the command's own RPC with its request, but the RPC's handler
+// does not run. The extensions' interceptors, and middleware that goes by the
+// path, see the CommandService.
 func (a *App) Handler(opts ...ServeOption) http.Handler {
 	return a.handler(newServeConfig(opts))
 }
@@ -364,6 +373,7 @@ func (a *App) Procedures(opts ...ServeOption) []string {
 	for _, register := range c.register {
 		register(a, srv)
 	}
+	a.commandServer(c).serve(srv)
 	var procedures []string
 	for spec := range srv.Specs() {
 		procedures = append(procedures, spec.Procedure)
@@ -404,9 +414,15 @@ func (a *App) adminHandler(opts []AdminOption) (http.Handler, func()) {
 // saves.
 const compressMinBytes = 1024
 
+func (a *App) commandServer(c serveConfig) *commandServer {
+	return &commandServer{local: NewCommandService(a), forward: c.forwardCommands}
+}
+
 func (a *App) handler(c serveConfig) http.Handler {
 	interceptors := []connect.ServerInterceptor{vetted}
 	interceptors = append(interceptors, a.interceptors...)
+	commands := a.commandServer(c)
+	interceptors = append(interceptors, commands.intercept)
 	interceptors = append(interceptors, c.interceptors...)
 	for _, end := range c.ends {
 		interceptors = append(interceptors, endStreams(end))
@@ -418,6 +434,7 @@ func (a *App) handler(c serveConfig) http.Handler {
 	for _, register := range c.register {
 		register(a, srv)
 	}
+	commands.serve(srv)
 	mux := http.NewServeMux()
 	connecthttp.Mount(mux, srv, connecthttp.WithCompressMinBytes(compressMinBytes))
 	for _, r := range c.routes {

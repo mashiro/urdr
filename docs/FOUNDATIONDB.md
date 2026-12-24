@@ -95,7 +95,8 @@ outcomes after one hour or the configured retention, whichever is shorter (use `
 `foundationdb.WithOutcomeRetention` to expire explicit command outcomes as well
 — positive values below 10s are raised to 10s, and after expiry a retried or
 redelivered command with the same key executes again, so size retention above
-your maximum retry and redelivery window). For fast unit and integration tests
+your maximum retry and redelivery window; a [prepared
+request](API.md#sending-a-command-again) is refused instead). For fast unit and integration tests
 without a running FoundationDB server or cgo, pass
 `urdrtest.NewCluster()` to `urdr.New`. On FoundationDB, `App.Migrate`
 reapplies the binding check used by Open. `App.Check` verifies the durable binding and

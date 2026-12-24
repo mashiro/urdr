@@ -15,12 +15,13 @@ import (
 	cartv1 "github.com/mashiro/urdr/examples/cart/gen/cart/v1"
 	"github.com/mashiro/urdr/examples/cart/gen/cart/v1/cartv1connect"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
 	"github.com/mashiro/urdr/store/postgres/postgrestest"
 	"github.com/mashiro/urdr/urdrtest"
 )
 
 // serve leaves background work stopped until the test starts it.
-func serve(t *testing.T) (cartv1connect.CartServiceClient, *urdr.App) {
+func serve(t *testing.T) (*connect.Client, *urdr.App) {
 	t.Helper()
 	app, server := cart.New(postgrestest.Open(t))
 	if err := app.Migrate(t.Context()); err != nil {
@@ -31,14 +32,14 @@ func serve(t *testing.T) (cartv1connect.CartServiceClient, *urdr.App) {
 	}
 	srv := httptest.NewServer(app.Handler(server.Services...))
 	t.Cleanup(srv.Close)
-	return cartv1connect.NewCartServiceClient(connect.NewClient(connecthttp.NewTransport(srv.Client(), srv.URL))), app
+	return connect.NewClient(connecthttp.NewTransport(srv.Client(), srv.URL)), app
 }
 
 func client(t *testing.T) cartv1connect.CartServiceClient {
 	t.Helper()
-	c, app := serve(t)
+	conn, app := serve(t)
 	urdrtest.Run(t, app)
-	return c
+	return cartv1connect.NewCartServiceClient(conn)
 }
 
 func addItem(cartID, sku string, quantity int32) *cartv1.AddItemRequest {
@@ -47,7 +48,8 @@ func addItem(cartID, sku string, quantity int32) *cartv1.AddItemRequest {
 
 func TestCart(t *testing.T) {
 	t.Parallel()
-	c, _ := serve(t)
+	conn, _ := serve(t)
+	c := cartv1connect.NewCartServiceClient(conn)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
@@ -112,7 +114,8 @@ func TestCart(t *testing.T) {
 // CreateCart makes up the cart's id, which a repeat of the request keeps.
 func TestCreateCartMakesUpAnID(t *testing.T) {
 	t.Parallel()
-	c := client(t)
+	conn, _ := serve(t)
+	c := cartv1connect.NewCartServiceClient(conn)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
@@ -126,7 +129,7 @@ func TestCreateCartMakesUpAnID(t *testing.T) {
 	}
 	// The first response may get lost. The prepared request says which decision
 	// it asks for, whatever server gets it.
-	create := cartv1.NewCartServiceCreateCartClient(c.CreateCart)
+	create := cartv1.NewCartServiceCreateCartClient(c.CreateCart, urdrv1connect.NewCommandServiceClient(conn))
 	saved, err := create.Prepare(ctx, req)
 	if err != nil {
 		t.Fatal(err)
@@ -177,7 +180,8 @@ func TestCartRejections(t *testing.T) {
 
 func TestSkuTotalsAcrossCarts(t *testing.T) {
 	t.Parallel()
-	c, app := serve(t)
+	conn, app := serve(t)
+	c := cartv1connect.NewCartServiceClient(conn)
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	read := func(after string, want int64) {

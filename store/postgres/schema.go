@@ -114,8 +114,11 @@ var schemaDDL = []string{
 	`ALTER TABLE urdr_events ALTER COLUMN stored_at SET DEFAULT now()`,
 	`CREATE UNIQUE INDEX IF NOT EXISTS urdr_events_log ON urdr_events (shard, seq)`,
 	`CREATE INDEX IF NOT EXISTS urdr_events_recent ON urdr_events (recorded_at DESC)`,
-	`CREATE INDEX IF NOT EXISTS urdr_commands_recorded_at ON urdr_commands (recorded_at)`,
-	`CREATE INDEX IF NOT EXISTS urdr_commands_ephemeral_recorded_at ON urdr_commands (recorded_at) WHERE key LIKE 'g.%'`,
+	// When the outcome may be forgotten. Null for never.
+	`ALTER TABLE urdr_commands ADD COLUMN IF NOT EXISTS expires_at TIMESTAMPTZ`,
+	`CREATE INDEX IF NOT EXISTS urdr_commands_expires_at ON urdr_commands (expires_at) WHERE expires_at IS NOT NULL`,
+	`DROP INDEX IF EXISTS urdr_commands_recorded_at`,
+	`DROP INDEX IF EXISTS urdr_commands_ephemeral_recorded_at`,
 	`CREATE INDEX IF NOT EXISTS urdr_unique_owner ON urdr_unique (stream_type, stream_id, namespace, generation)`,
 	`DROP INDEX IF EXISTS urdr_unique_stream`,
 }

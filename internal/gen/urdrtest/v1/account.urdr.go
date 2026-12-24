@@ -6,6 +6,7 @@ package urdrtestv1
 import (
 	context "context"
 	urdr "github.com/mashiro/urdr"
+	urdrv1connect "github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
 	proto "google.golang.org/protobuf/proto"
 )
 
@@ -35,15 +36,25 @@ func RespondAccountServiceOpen[S any](urdrCommand *urdr.Command[S, *OpenRequest]
 	})
 }
 
-// NewAccountServiceOpenClient wraps the RPC, such as the Connect client's method, so that
-// a request can be sent again without running it twice.
-func NewAccountServiceOpenClient(call func(context.Context, *OpenRequest) (*OpenResponse, error)) *urdr.CommandClient[*OpenRequest, *OpenResponse] {
-	return urdr.NewCommandClient(call, (*OpenRequest).GetCommandId, (*OpenRequest).SetCommandId)
+// NewAccountServiceOpenClient returns the client of the RPC that can send a request
+// again without running it twice. call is the RPC, such as the Connect
+// client's method, and commands the client of the CommandService of the
+// same server.
+func NewAccountServiceOpenClient(
+	call func(context.Context, *OpenRequest) (*OpenResponse, error),
+	commands urdrv1connect.CommandServiceClient,
+) *urdr.CommandClient[*OpenRequest, *OpenResponse] {
+	return urdr.NewCommandClient("/urdrtest.v1.AccountService/Open", call, commands, (*OpenRequest).GetCommandId, (*OpenRequest).SetCommandId)
 }
 
 // NewAccountServiceOpenRemote sends this command from a reactor with durable retries.
-func NewAccountServiceOpenRemote(call func(context.Context, *OpenRequest) (*OpenResponse, error), opts ...urdr.RemoteOption) *urdr.RemoteCommand[*OpenRequest, *OpenResponse] {
-	return urdr.NewRemoteCommand("urdrtest.v1.AccountService.Open", call, (*OpenRequest).GetCommandId, (*OpenRequest).SetCommandId, opts...)
+// call and commands are as for NewAccountServiceOpenClient.
+func NewAccountServiceOpenRemote(
+	call func(context.Context, *OpenRequest) (*OpenResponse, error),
+	commands urdrv1connect.CommandServiceClient,
+	opts ...urdr.RemoteOption,
+) *urdr.RemoteCommand[*OpenRequest, *OpenResponse] {
+	return urdr.NewRemoteCommand("urdrtest.v1.AccountService.Open", "/urdrtest.v1.AccountService/Open", call, commands, (*OpenRequest).GetCommandId, (*OpenRequest).SetCommandId, opts...)
 }
 
 // NewAccountServiceDepositCommand binds DepositRequest to the stream and the handler: the stream id is
@@ -71,15 +82,25 @@ func RespondAccountServiceDeposit[S any](urdrCommand *urdr.Command[S, *DepositRe
 	})
 }
 
-// NewAccountServiceDepositClient wraps the RPC, such as the Connect client's method, so that
-// a request can be sent again without running it twice.
-func NewAccountServiceDepositClient(call func(context.Context, *DepositRequest) (*DepositResponse, error)) *urdr.CommandClient[*DepositRequest, *DepositResponse] {
-	return urdr.NewCommandClient(call, (*DepositRequest).GetCommandId, (*DepositRequest).SetCommandId)
+// NewAccountServiceDepositClient returns the client of the RPC that can send a request
+// again without running it twice. call is the RPC, such as the Connect
+// client's method, and commands the client of the CommandService of the
+// same server.
+func NewAccountServiceDepositClient(
+	call func(context.Context, *DepositRequest) (*DepositResponse, error),
+	commands urdrv1connect.CommandServiceClient,
+) *urdr.CommandClient[*DepositRequest, *DepositResponse] {
+	return urdr.NewCommandClient("/urdrtest.v1.AccountService/Deposit", call, commands, (*DepositRequest).GetCommandId, (*DepositRequest).SetCommandId)
 }
 
 // NewAccountServiceDepositRemote sends this command from a reactor with durable retries.
-func NewAccountServiceDepositRemote(call func(context.Context, *DepositRequest) (*DepositResponse, error), opts ...urdr.RemoteOption) *urdr.RemoteCommand[*DepositRequest, *DepositResponse] {
-	return urdr.NewRemoteCommand("urdrtest.v1.AccountService.Deposit", call, (*DepositRequest).GetCommandId, (*DepositRequest).SetCommandId, opts...)
+// call and commands are as for NewAccountServiceDepositClient.
+func NewAccountServiceDepositRemote(
+	call func(context.Context, *DepositRequest) (*DepositResponse, error),
+	commands urdrv1connect.CommandServiceClient,
+	opts ...urdr.RemoteOption,
+) *urdr.RemoteCommand[*DepositRequest, *DepositResponse] {
+	return urdr.NewRemoteCommand("urdrtest.v1.AccountService.Deposit", "/urdrtest.v1.AccountService/Deposit", call, commands, (*DepositRequest).GetCommandId, (*DepositRequest).SetCommandId, opts...)
 }
 
 // NewAccountServiceWithdrawCommand binds WithdrawRequest to the stream and the handler: the stream id is
@@ -107,15 +128,25 @@ func RespondAccountServiceWithdraw[S any](urdrCommand *urdr.Command[S, *Withdraw
 	})
 }
 
-// NewAccountServiceWithdrawClient wraps the RPC, such as the Connect client's method, so that
-// a request can be sent again without running it twice.
-func NewAccountServiceWithdrawClient(call func(context.Context, *WithdrawRequest) (*WithdrawResponse, error)) *urdr.CommandClient[*WithdrawRequest, *WithdrawResponse] {
-	return urdr.NewCommandClient(call, (*WithdrawRequest).GetCommandId, (*WithdrawRequest).SetCommandId)
+// NewAccountServiceWithdrawClient returns the client of the RPC that can send a request
+// again without running it twice. call is the RPC, such as the Connect
+// client's method, and commands the client of the CommandService of the
+// same server.
+func NewAccountServiceWithdrawClient(
+	call func(context.Context, *WithdrawRequest) (*WithdrawResponse, error),
+	commands urdrv1connect.CommandServiceClient,
+) *urdr.CommandClient[*WithdrawRequest, *WithdrawResponse] {
+	return urdr.NewCommandClient("/urdrtest.v1.AccountService/Withdraw", call, commands, (*WithdrawRequest).GetCommandId, (*WithdrawRequest).SetCommandId)
 }
 
 // NewAccountServiceWithdrawRemote sends this command from a reactor with durable retries.
-func NewAccountServiceWithdrawRemote(call func(context.Context, *WithdrawRequest) (*WithdrawResponse, error), opts ...urdr.RemoteOption) *urdr.RemoteCommand[*WithdrawRequest, *WithdrawResponse] {
-	return urdr.NewRemoteCommand("urdrtest.v1.AccountService.Withdraw", call, (*WithdrawRequest).GetCommandId, (*WithdrawRequest).SetCommandId, opts...)
+// call and commands are as for NewAccountServiceWithdrawClient.
+func NewAccountServiceWithdrawRemote(
+	call func(context.Context, *WithdrawRequest) (*WithdrawResponse, error),
+	commands urdrv1connect.CommandServiceClient,
+	opts ...urdr.RemoteOption,
+) *urdr.RemoteCommand[*WithdrawRequest, *WithdrawResponse] {
+	return urdr.NewRemoteCommand("urdrtest.v1.AccountService.Withdraw", "/urdrtest.v1.AccountService/Withdraw", call, commands, (*WithdrawRequest).GetCommandId, (*WithdrawRequest).SetCommandId, opts...)
 }
 
 // NewAccountServiceTransferCommand binds TransferRequest to two streams and the handler, deciding on
@@ -144,15 +175,25 @@ func RespondAccountServiceTransfer[A, B any](urdrCommand *urdr.Command[urdr.Both
 	})
 }
 
-// NewAccountServiceTransferClient wraps the RPC, such as the Connect client's method, so that
-// a request can be sent again without running it twice.
-func NewAccountServiceTransferClient(call func(context.Context, *TransferRequest) (*TransferResponse, error)) *urdr.CommandClient[*TransferRequest, *TransferResponse] {
-	return urdr.NewCommandClient(call, (*TransferRequest).GetCommandId, (*TransferRequest).SetCommandId)
+// NewAccountServiceTransferClient returns the client of the RPC that can send a request
+// again without running it twice. call is the RPC, such as the Connect
+// client's method, and commands the client of the CommandService of the
+// same server.
+func NewAccountServiceTransferClient(
+	call func(context.Context, *TransferRequest) (*TransferResponse, error),
+	commands urdrv1connect.CommandServiceClient,
+) *urdr.CommandClient[*TransferRequest, *TransferResponse] {
+	return urdr.NewCommandClient("/urdrtest.v1.AccountService/Transfer", call, commands, (*TransferRequest).GetCommandId, (*TransferRequest).SetCommandId)
 }
 
 // NewAccountServiceTransferRemote sends this command from a reactor with durable retries.
-func NewAccountServiceTransferRemote(call func(context.Context, *TransferRequest) (*TransferResponse, error), opts ...urdr.RemoteOption) *urdr.RemoteCommand[*TransferRequest, *TransferResponse] {
-	return urdr.NewRemoteCommand("urdrtest.v1.AccountService.Transfer", call, (*TransferRequest).GetCommandId, (*TransferRequest).SetCommandId, opts...)
+// call and commands are as for NewAccountServiceTransferClient.
+func NewAccountServiceTransferRemote(
+	call func(context.Context, *TransferRequest) (*TransferResponse, error),
+	commands urdrv1connect.CommandServiceClient,
+	opts ...urdr.RemoteOption,
+) *urdr.RemoteCommand[*TransferRequest, *TransferResponse] {
+	return urdr.NewRemoteCommand("urdrtest.v1.AccountService.Transfer", "/urdrtest.v1.AccountService/Transfer", call, commands, (*TransferRequest).GetCommandId, (*TransferRequest).SetCommandId, opts...)
 }
 
 // AccountServiceCommands serves the command RPCs of AccountService with their handlers

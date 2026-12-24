@@ -57,7 +57,7 @@ func cellAtomic(t *testing.T, c urdr.Cell) {
 			left := load.ItemAdded_builder{Sku: "left", Quantity: m.GetQuantity()}.CartEvent()
 			right := load.ItemAdded_builder{Sku: "right", Quantity: m.GetQuantity()}.CartEvent()
 			return urdr.Events(left), urdr.Events(right), nil
-		}, urdr.WithCommandID((*load.AddItemRequest).GetCommandId, (*load.AddItemRequest).SetCommandId))
+		}, urdr.WithCommandID((*load.AddItemRequest).GetCommandId, (*load.AddItemRequest).SetCommandId), urdr.WithTargetRules[*load.AddItemRequest]("test"))
 	r := urdr.NewReactor(app, "shipping")
 	urdr.Observe(r, cart, func(context.Context, urdr.Delivery[*load.CartEvent]) error { return nil })
 	if err := app.Migrate(ctx); err != nil {

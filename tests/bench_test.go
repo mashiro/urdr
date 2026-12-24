@@ -59,7 +59,7 @@ func newBench(b *testing.B, s urdr.Cell, opts ...func(*bench)) *bench {
 		app:      app,
 		accounts: accounts,
 		deposit: urdr.NewCommand(accounts, (*testv1.DepositRequest).GetAccountId, Account.Deposit,
-			urdr.WithCommandID((*testv1.DepositRequest).GetCommandId, (*testv1.DepositRequest).SetCommandId)),
+			urdr.WithCommandID((*testv1.DepositRequest).GetCommandId, (*testv1.DepositRequest).SetCommandId), urdr.WithTargetRules[*testv1.DepositRequest]("test")),
 		touch: urdr.NewCommand(accounts, (*testv1.NoopRequest).GetAccountId,
 			func(Account, context.Context, *testv1.NoopRequest) ([]*testv1.AccountEvent, error) { return nil, nil },
 			urdr.WithCommandID((*testv1.NoopRequest).GetCommandId, (*testv1.NoopRequest).SetCommandId)),
@@ -125,7 +125,7 @@ func BenchmarkExecute(b *testing.B) {
 			app := urdr.New(newDB(b)())
 			accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
 			deposit := urdr.NewCommand(accounts, (*testv1.DepositRequest).GetAccountId, Account.Deposit,
-				urdr.WithCommandID((*testv1.DepositRequest).GetCommandId, (*testv1.DepositRequest).SetCommandId))
+				urdr.WithCommandID((*testv1.DepositRequest).GetCommandId, (*testv1.DepositRequest).SetCommandId), urdr.WithTargetRules[*testv1.DepositRequest]("test"))
 			if err := app.Migrate(ctx); err != nil {
 				b.Fatal(err)
 			}

@@ -3,6 +3,7 @@ syntax = "proto3";
 package urdr.v1;
 
 import "google/protobuf/duration.proto";
+import "google/protobuf/timestamp.proto";
 import "urdr/v1/admin.proto";
 
 option go_package = "github.com/mashiro/urdr/gen/urdr/v1;urdrv1";
@@ -35,6 +36,9 @@ message IdentityResponse {
   string epoch = 2;
   // How long the outcome of an explicit command ID is kept. Unset for ever.
   google.protobuf.Duration outcome_retention = 16;
+  // The Resend.decide_before of a request that is prepared now. Unset when
+  // outcomes are kept for ever.
+  google.protobuf.Timestamp decide_before = 17;
 }
 
 message StreamSnapshot {
@@ -111,6 +115,9 @@ message LookupDecisionRequest {
   // Without an outcome, the Cell refuses an epoch before the current one,
   // because a restore may have removed the outcome.
   string epoch = 17;
+  // The Resend.decide_before of a prepared request. Without an outcome, the
+  // Cell refuses a lookup from then on, because it may have forgotten it.
+  google.protobuf.Timestamp decide_before = 18;
 }
 
 message LookupDecisionResponse {
@@ -143,6 +150,11 @@ message CommitDecisionRequest {
   // when both are its own. Empty values are not checked.
   string source = 16;
   string epoch = 17;
+  // Set for a prepared request, which its sender may send again at any time.
+  // A Cell that forgets outcomes commits it only before decide_before, and
+  // keeps the outcome until then at least.
+  bool prepared = 18;
+  google.protobuf.Timestamp decide_before = 19;
 }
 
 message CommitDecisionResponse {

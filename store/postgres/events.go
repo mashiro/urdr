@@ -435,15 +435,15 @@ const (
 const otherSeq = `COALESCE(NULLIF(current_setting('urdr.seq', true), ''), '0')::int8`
 
 // replaceOutcome completes the row that outcomeClaimSQL reserved.
-const replaceOutcome = ` ON CONFLICT (key) DO UPDATE SET stream_type = EXCLUDED.stream_type, stream_id = EXCLUDED.stream_id, second_type = EXCLUDED.second_type, second_id = EXCLUDED.second_id, version = EXCLUDED.version, second_ver = EXCLUDED.second_ver, events = EXCLUDED.events, second_events = EXCLUDED.second_events, last_seq = EXCLUDED.last_seq, second_seq = EXCLUDED.second_seq, command = EXCLUDED.command, epoch = EXCLUDED.epoch, rejection = EXCLUDED.rejection, recorded_at = EXCLUDED.recorded_at, request_hash = EXCLUDED.request_hash`
+const replaceOutcome = ` ON CONFLICT (key) DO UPDATE SET stream_type = EXCLUDED.stream_type, stream_id = EXCLUDED.stream_id, second_type = EXCLUDED.second_type, second_id = EXCLUDED.second_id, version = EXCLUDED.version, second_ver = EXCLUDED.second_ver, events = EXCLUDED.events, second_events = EXCLUDED.second_events, last_seq = EXCLUDED.last_seq, second_seq = EXCLUDED.second_seq, command = EXCLUDED.command, epoch = EXCLUDED.epoch, rejection = EXCLUDED.rejection, recorded_at = EXCLUDED.recorded_at, request_hash = EXCLUDED.request_hash, expires_at = EXCLUDED.expires_at`
 
 // appendOutcomeSQL completes appendEventsSQL with the command's outcome and
-// the last sequence of each stream. $29 is whether s is of the second stream.
+// the last sequence of each stream. $30 is whether s is of the second stream.
 const appendOutcomeSQL = `, cmd AS (
  INSERT INTO urdr_commands (key, stream_type, stream_id, second_type, second_id,
-  version, second_ver, events, second_events, command, epoch, rejection, request_hash, last_seq, second_seq, recorded_at)
- SELECT $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28,
-  CASE WHEN $29::bool THEN ` + otherSeq + ` ELSE s.seq END, CASE WHEN $29 THEN s.seq ELSE ` + otherSeq + ` END, now() FROM s
+  version, second_ver, events, second_events, command, epoch, rejection, request_hash, expires_at, last_seq, second_seq, recorded_at)
+ SELECT $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29::timestamptz,
+  CASE WHEN $30::bool THEN ` + otherSeq + ` ELSE s.seq END, CASE WHEN $30 THEN s.seq ELSE ` + otherSeq + ` END, now() FROM s
 ` + replaceOutcome + `
 )`
 
@@ -498,7 +498,7 @@ func (s *database) AppendBatch(ctx context.Context, a store.Append) ([]store.Rec
 	queue := func(guard appendGuard) func(*pgx.Batch) {
 		return func(batch *pgx.Batch) {
 			if keyed {
-				batch.Queue(appendClaimSQL, a.Outcome.Key, outcomeCutoff(a.Retention))
+				batch.Queue(appendClaimSQL, a.Outcome.Key, timeOrNull(a.Outcome.DecideBefore))
 			}
 			for n, i := range checks {
 				w := a.Writes[i]
@@ -607,7 +607,7 @@ func readAppendClaim(br pgx.BatchResults) error {
 		return errors.Join(store.ErrDuplicateCommand, pgx.ErrNoRows)
 	}
 	if rows.RawValues()[0] == nil {
-		taken, _, err := scanOutcome(afterClaim{rows})
+		taken, err := scanOutcome(afterClaim{rows})
 		rows.Close()
 		if err != nil {
 			return errors.Join(store.ErrDuplicateCommand, err)
@@ -703,37 +703,41 @@ func (s *database) deleteStream(ctx context.Context, r *v.DeleteStreamRequest, c
 	})
 }
 
-// Outcome returns the recorded outcome for key within retention.
-func (s *database) Outcome(ctx context.Context, key string, retention time.Duration) (store.Outcome, bool, error) {
-	o, recordedAt, err := scanOutcome(s.pool.QueryRow(ctx, `SELECT `+outcomeColumns+` FROM urdr_commands WHERE key = $1`, key))
+// Outcome returns the recorded outcome for key unless it has expired.
+func (s *database) Outcome(ctx context.Context, key string) (store.Outcome, bool, error) {
+	o, err := scanOutcome(s.pool.QueryRow(ctx, `SELECT `+outcomeColumns+` FROM urdr_commands WHERE key = $1`, key))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return store.Outcome{}, false, nil
 	}
 	if err != nil {
 		return store.Outcome{}, false, err
 	}
-	if retention > 0 && time.Since(recordedAt) > retention {
+	if !o.Expires.IsZero() && !time.Now().Before(o.Expires) {
 		return store.Outcome{}, false, nil
 	}
 	return o, true, nil
 }
 
 const outcomeColumns = `key, stream_type, stream_id, second_type, second_id,
- version, second_ver, events, second_events, last_seq, second_seq, command, epoch, rejection, recorded_at, request_hash`
+ version, second_ver, events, second_events, last_seq, second_seq, command, epoch, rejection, expires_at, request_hash`
 
 // scanOutcome reads a row of outcomeColumns.
-func scanOutcome(row pgx.Row) (o store.Outcome, recordedAt time.Time, err error) {
+func scanOutcome(row pgx.Row) (o store.Outcome, err error) {
 	var a, b store.StreamVersion
+	var expires *time.Time
 	if err := row.Scan(&o.Key, &a.Stream.Type, &a.Stream.ID, &b.Stream.Type, &b.Stream.ID,
-		&a.Version, &b.Version, &a.Events, &b.Events, &a.Seq, &b.Seq, &o.Command, &o.Epoch, &o.Rejection, &recordedAt, &o.RequestHash); err != nil {
-		return store.Outcome{}, time.Time{}, err
+		&a.Version, &b.Version, &a.Events, &b.Events, &a.Seq, &b.Seq, &o.Command, &o.Epoch, &o.Rejection, &expires, &o.RequestHash); err != nil {
+		return store.Outcome{}, err
+	}
+	if expires != nil {
+		o.Expires = *expires
 	}
 	for _, s := range []store.StreamVersion{a, b} {
 		if s.Stream.Type != "" {
 			o.Streams = append(o.Streams, s)
 		}
 	}
-	return o, recordedAt, nil
+	return o, nil
 }
 
 // LookupUnique resolves a claimed value in namespace to its owning stream.
@@ -755,27 +759,32 @@ func (s *database) LookupUnique(ctx context.Context, namespace, value string) (s
 // outcomeClaimSQL reserves a key inside the outcome's transaction. An insert
 // avoids the broad predicate locks of reading an absent key before writing it.
 // The complete outcome replaces this reservation before commit.
-const outcomeClaimSQL = `INSERT INTO urdr_commands (key) VALUES ($1)
+//
+// It reserves nothing once $2, the time before which the command must be
+// decided, has passed. An outcome that is kept until $2 is never replaced,
+// because the command may have waited for the row past that time.
+const outcomeClaimSQL = `INSERT INTO urdr_commands (key) SELECT $1
+ WHERE $2::timestamptz IS NULL OR $2 > clock_timestamp()
  ON CONFLICT (key) DO UPDATE SET recorded_at = EXCLUDED.recorded_at
- WHERE $2::timestamptz IS NOT NULL AND urdr_commands.recorded_at < $2
+ WHERE urdr_commands.expires_at <= clock_timestamp()
+  AND ($2::timestamptz IS NULL OR urdr_commands.expires_at < $2)
  RETURNING key`
 
-func outcomeCutoff(retention time.Duration) *time.Time {
-	if retention <= 0 {
+func timeOrNull(t time.Time) *time.Time {
+	if t.IsZero() {
 		return nil
 	}
-	at := time.Now().Add(-retention)
-	return &at
+	return &t
 }
 
 // outcomeArgs returns o's columns without its sequences and time: key, the two
-// streams, their versions and numbers of events, command, epoch, rejection and
-// request hash.
+// streams, their versions and numbers of events, command, epoch, rejection,
+// request hash and expiry.
 func outcomeArgs(o store.Outcome) []any {
 	var s [2]store.StreamVersion
 	copy(s[:], o.Streams)
 	return []any{o.Key, s[0].Stream.Type, s[0].Stream.ID, s[1].Stream.Type, s[1].Stream.ID, int64(s[0].Version), int64(s[1].Version),
-		int16(s[0].Events), int16(s[1].Events), o.Command, o.Epoch, o.Rejection, bytesOrEmpty(o.RequestHash)}
+		int16(s[0].Events), int16(s[1].Events), o.Command, o.Epoch, o.Rejection, bytesOrEmpty(o.RequestHash), timeOrNull(o.Expires)}
 }
 
 // queueOutcome queues the record of the outcome o of a command without
@@ -784,8 +793,8 @@ func outcomeArgs(o store.Outcome) []any {
 func queueOutcome(batch *pgx.Batch, o store.Outcome) {
 	batch.Queue(`
 		INSERT INTO urdr_commands (key, stream_type, stream_id, second_type, second_id,
-			 version, second_ver, events, second_events, command, epoch, rejection, request_hash, recorded_at)
-		SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, now() WHERE `+appendGate+replaceOutcome,
+			 version, second_ver, events, second_events, command, epoch, rejection, request_hash, expires_at, recorded_at)
+		SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14::timestamptz, now() WHERE `+appendGate+replaceOutcome,
 		outcomeArgs(o)...,
 	)
 }

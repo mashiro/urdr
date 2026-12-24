@@ -60,6 +60,7 @@ func sameCommand(a, b *v.CommitDecisionRequest) bool {
 		bytes.Equal(a.GetRejection(), b.GetRejection()) && a.GetRunId() == b.GetRunId() &&
 		a.GetActor() == b.GetActor() && a.GetCorrelationId() == b.GetCorrelationId() &&
 		a.GetSource() == b.GetSource() && a.GetEpoch() == b.GetEpoch() &&
+		a.GetPrepared() == b.GetPrepared() && proto.Equal(a.GetDecideBefore(), b.GetDecideBefore()) &&
 		a.GetCausedBy() == b.GetCausedBy() && a.GetTraceParent() == b.GetTraceParent()
 }
 

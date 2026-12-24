@@ -6,6 +6,7 @@ package urdrtestv1
 import (
 	context "context"
 	urdr "github.com/mashiro/urdr"
+	urdrv1connect "github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
 	proto "google.golang.org/protobuf/proto"
 )
 
@@ -34,15 +35,25 @@ func RespondUserServiceCreate[S any](urdrCommand *urdr.Command[S, *UserServiceCr
 	})
 }
 
-// NewUserServiceCreateClient wraps the RPC, such as the Connect client's method, so that
-// a request can be sent again without running it twice.
-func NewUserServiceCreateClient(call func(context.Context, *UserServiceCreateRequest) (*UserServiceCreateResponse, error)) *urdr.CommandClient[*UserServiceCreateRequest, *UserServiceCreateResponse] {
-	return urdr.NewCommandClient(call, (*UserServiceCreateRequest).GetString, (*UserServiceCreateRequest).SetString)
+// NewUserServiceCreateClient returns the client of the RPC that can send a request
+// again without running it twice. call is the RPC, such as the Connect
+// client's method, and commands the client of the CommandService of the
+// same server.
+func NewUserServiceCreateClient(
+	call func(context.Context, *UserServiceCreateRequest) (*UserServiceCreateResponse, error),
+	commands urdrv1connect.CommandServiceClient,
+) *urdr.CommandClient[*UserServiceCreateRequest, *UserServiceCreateResponse] {
+	return urdr.NewCommandClient("/urdrtest.v1.UserService/Create", call, commands, (*UserServiceCreateRequest).GetString, (*UserServiceCreateRequest).SetString)
 }
 
 // NewUserServiceCreateRemote sends this command from a reactor with durable retries.
-func NewUserServiceCreateRemote(call func(context.Context, *UserServiceCreateRequest) (*UserServiceCreateResponse, error), opts ...urdr.RemoteOption) *urdr.RemoteCommand[*UserServiceCreateRequest, *UserServiceCreateResponse] {
-	return urdr.NewRemoteCommand("urdrtest.v1.UserService.Create", call, (*UserServiceCreateRequest).GetString, (*UserServiceCreateRequest).SetString, opts...)
+// call and commands are as for NewUserServiceCreateClient.
+func NewUserServiceCreateRemote(
+	call func(context.Context, *UserServiceCreateRequest) (*UserServiceCreateResponse, error),
+	commands urdrv1connect.CommandServiceClient,
+	opts ...urdr.RemoteOption,
+) *urdr.RemoteCommand[*UserServiceCreateRequest, *UserServiceCreateResponse] {
+	return urdr.NewRemoteCommand("urdrtest.v1.UserService.Create", "/urdrtest.v1.UserService/Create", call, commands, (*UserServiceCreateRequest).GetString, (*UserServiceCreateRequest).SetString, opts...)
 }
 
 // UserServiceCommands serves the command RPCs of UserService with their handlers

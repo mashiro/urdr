@@ -478,7 +478,7 @@ func TestARepeatedCommandTheHandlerNowRejectsReplaysItsSuccess(t *testing.T) {
 	app := urdr.New(another())
 	accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
 	open := urdr.NewCommand(accounts, (*testv1.OpenRequest).GetAccountId, Account.OpenAccount,
-		urdr.WithCommandID((*testv1.OpenRequest).GetCommandId, (*testv1.OpenRequest).SetCommandId))
+		urdr.WithCommandID((*testv1.OpenRequest).GetCommandId, (*testv1.OpenRequest).SetCommandId), urdr.WithTargetRules[*testv1.OpenRequest]("test"))
 	if err := app.Migrate(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -514,7 +514,7 @@ func TestARepeatedCommandSkipsItsLoader(t *testing.T) {
 		func(a Account, ctx context.Context, req *testv1.OpenRequest, _ struct{}) ([]*testv1.AccountEvent, error) {
 			return a.OpenAccount(ctx, req)
 		},
-		urdr.WithCommandID((*testv1.OpenRequest).GetCommandId, (*testv1.OpenRequest).SetCommandId))
+		urdr.WithCommandID((*testv1.OpenRequest).GetCommandId, (*testv1.OpenRequest).SetCommandId), urdr.WithTargetRules[*testv1.OpenRequest]("test"))
 	if err := app.Migrate(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -550,7 +550,7 @@ func TestRepeatedRejectionPreservesDetails(t *testing.T) {
 		command := urdr.NewCommand(accounts, (*testv1.OpenRequest).GetAccountId,
 			func(_ Account, _ context.Context, _ *testv1.OpenRequest) ([]*testv1.AccountEvent, error) {
 				return nil, rejection
-			}, urdr.WithCommandID((*testv1.OpenRequest).GetCommandId, (*testv1.OpenRequest).SetCommandId))
+			}, urdr.WithCommandID((*testv1.OpenRequest).GetCommandId, (*testv1.OpenRequest).SetCommandId), urdr.WithTargetRules[*testv1.OpenRequest]("test"))
 		if err := app.Migrate(t.Context()); err != nil {
 			t.Fatal(err)
 		}

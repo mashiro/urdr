@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -35,12 +36,6 @@ func runSourceDeposit(t *testing.T, source *fixture) {
 	urdrtest.Settle(t, source.app)
 }
 
-// asksForContract reports whether a client asks what to put in its Resend,
-// rather than sending the command.
-func asksForContract(req *testv1.DepositRequest) bool {
-	return req.HasResend() && req.GetResend().GetSource() == ""
-}
-
 func TestRemoteCommandRetriesLostReplyWithoutRepeatingWrite(t *testing.T) {
 	for _, timeout := range []bool{false, true} {
 		t.Run(fmt.Sprintf("timeout=%v", timeout), func(t *testing.T) {
@@ -49,11 +44,8 @@ func TestRemoteCommandRetriesLostReplyWithoutRepeatingWrite(t *testing.T) {
 			respond := testv1.RespondAccountServiceDeposit(destination.deposit)
 			var calls atomic.Int32
 			var firstID string
-			remote := urdr.NewRemoteCommand("ledger.deposit", func(ctx context.Context, req *testv1.DepositRequest) (*testv1.DepositResponse, error) {
+			remote := urdr.NewRemoteCommand("ledger.deposit", urdrtestv1connect.AccountServiceDepositProcedure, func(ctx context.Context, req *testv1.DepositRequest) (*testv1.DepositResponse, error) {
 				res, err := respond(ctx, req)
-				if asksForContract(req) {
-					return res, err
-				}
 				if calls.Add(1) == 1 {
 					firstID = req.GetCommandId()
 					if err != nil {
@@ -69,7 +61,7 @@ func TestRemoteCommandRetriesLostReplyWithoutRepeatingWrite(t *testing.T) {
 					return nil, errors.New("retry changed identity")
 				}
 				return res, err
-			}, (*testv1.DepositRequest).GetCommandId, (*testv1.DepositRequest).SetCommandId, urdr.WithRemoteTimeout(100*time.Millisecond))
+			}, urdr.NewCommandService(destination.app), (*testv1.DepositRequest).GetCommandId, (*testv1.DepositRequest).SetCommandId, urdr.WithRemoteTimeout(100*time.Millisecond))
 			r := urdr.NewReactor(source.app, "replicate")
 			urdr.ReactTo(r, source.accounts, (*testv1.AccountEvent).GetDeposited,
 				func(ctx context.Context, re urdr.Reaction[*testv1.AccountEvent], d *testv1.Deposited) error {
@@ -100,7 +92,7 @@ func TestRemoteCommandRetriesLostReplyWithoutRepeatingWrite(t *testing.T) {
 func TestRemoteCommandSeparatesBusinessRejection(t *testing.T) {
 	source, destination := newFixture(t), newFixture(t)
 	destination.migrate(t)
-	remote := urdr.NewRemoteCommand("ledger.withdraw", testv1.RespondAccountServiceWithdraw(destination.withdraw), (*testv1.WithdrawRequest).GetCommandId, (*testv1.WithdrawRequest).SetCommandId)
+	remote := urdr.NewRemoteCommand("ledger.withdraw", urdrtestv1connect.AccountServiceWithdrawProcedure, testv1.RespondAccountServiceWithdraw(destination.withdraw), urdr.NewCommandService(destination.app), (*testv1.WithdrawRequest).GetCommandId, (*testv1.WithdrawRequest).SetCommandId)
 	var rejected atomic.Int32
 	r := urdr.NewReactor(source.app, "reserve")
 	urdr.ReactTo(r, source.accounts, (*testv1.AccountEvent).GetDeposited,
@@ -147,11 +139,9 @@ func TestRemoteCommandRestartsAfterDelivery(t *testing.T) {
 	destination.migrate(t)
 	var calls atomic.Int32
 	remote := testv1.NewAccountServiceDepositRemote(func(ctx context.Context, req *testv1.DepositRequest) (*testv1.DepositResponse, error) {
-		if !asksForContract(req) {
-			calls.Add(1)
-		}
+		calls.Add(1)
 		return testv1.RespondAccountServiceDeposit(destination.deposit)(ctx, req)
-	})
+	}, urdr.NewCommandService(destination.app))
 	delivered := make(chan struct{})
 	urdr.ReactTo(urdr.NewReactor(source.app, "transfer"), source.accounts, (*testv1.AccountEvent).GetDeposited,
 		func(ctx context.Context, re urdr.Reaction[*testv1.AccountEvent], d *testv1.Deposited) error {
@@ -190,11 +180,9 @@ func TestNamedRemoteEffectsSeparateReactorsAndRejectChangedPayload(t *testing.T)
 	destination.migrate(t)
 	var calls, changed atomic.Int32
 	remote := testv1.NewAccountServiceDepositRemote(func(ctx context.Context, req *testv1.DepositRequest) (*testv1.DepositResponse, error) {
-		if !asksForContract(req) {
-			calls.Add(1)
-		}
+		calls.Add(1)
 		return testv1.RespondAccountServiceDeposit(destination.deposit)(ctx, req)
-	})
+	}, urdr.NewCommandService(destination.app))
 	for _, name := range []string{"one", "two"} {
 		urdr.ReactTo(urdr.NewReactor(source.app, name), source.accounts, (*testv1.AccountEvent).GetDeposited,
 			func(ctx context.Context, re urdr.Reaction[*testv1.AccountEvent], d *testv1.Deposited) error {
@@ -251,7 +239,7 @@ func TestSendAcceptedSkipsTheEventOnARejection(t *testing.T) {
 	t.Parallel()
 	source, destination := newFixture(t), newFixture(t)
 	destination.migrate(t)
-	remote := urdr.NewRemoteCommand("ledger.withdraw", testv1.RespondAccountServiceWithdraw(destination.withdraw), (*testv1.WithdrawRequest).GetCommandId, (*testv1.WithdrawRequest).SetCommandId)
+	remote := urdr.NewRemoteCommand("ledger.withdraw", urdrtestv1connect.AccountServiceWithdrawProcedure, testv1.RespondAccountServiceWithdraw(destination.withdraw), urdr.NewCommandService(destination.app), (*testv1.WithdrawRequest).GetCommandId, (*testv1.WithdrawRequest).SetCommandId)
 	var local, away atomic.Int32
 	overdraw := urdr.NewReactor(source.app, "overdraw")
 	urdr.ReactTo(overdraw, source.accounts, (*testv1.AccountEvent).GetDeposited,
@@ -303,11 +291,9 @@ func TestRemoteCommandRecordsItsStepsOnlyForAReactionThatDoesNotFinish(t *testin
 	destination.migrate(t)
 	var calls, fails atomic.Int32
 	remote := testv1.NewAccountServiceDepositRemote(func(ctx context.Context, req *testv1.DepositRequest) (*testv1.DepositResponse, error) {
-		if !asksForContract(req) {
-			calls.Add(1)
-		}
+		calls.Add(1)
 		return testv1.RespondAccountServiceDeposit(destination.deposit)(ctx, req)
-	})
+	}, urdr.NewCommandService(destination.app))
 	urdr.ReactTo(urdr.NewReactor(source.app, "transfer"), source.accounts, (*testv1.AccountEvent).GetDeposited,
 		func(ctx context.Context, re urdr.Reaction[*testv1.AccountEvent], d *testv1.Deposited) error {
 			res, decision, err := remote.Send(ctx, re, "credit", depositReq(re.ID, d.GetAmount()))
@@ -367,7 +353,7 @@ func TestRemoteCommandSentAgainGetsTheResponseTheDestinationRecorded(t *testing.
 			mu.Unlock()
 		}
 		return res, err
-	})
+	}, urdr.NewCommandService(destination.app))
 	delivered := make(chan struct{})
 	urdr.ReactTo(urdr.NewReactor(source.app, "transfer"), source.accounts, (*testv1.AccountEvent).GetDeposited,
 		func(ctx context.Context, re urdr.Reaction[*testv1.AccountEvent], d *testv1.Deposited) error {
@@ -459,7 +445,7 @@ func depositEndpoint(t *testing.T, deposit urdr.Handler[*testv1.DepositRequest, 
 }
 
 func changedWhenSentAgain(t *testing.T, source *fixture, deposit func(context.Context, *testv1.DepositRequest) (*testv1.DepositResponse, error), destination *fixture) {
-	remote := testv1.NewAccountServiceDepositRemote(deposit)
+	remote := testv1.NewAccountServiceDepositRemote(deposit, urdr.NewCommandService(destination.app))
 	delivered := make(chan struct{})
 	urdr.ReactTo(urdr.NewReactor(source.app, "transfer"), source.accounts, (*testv1.AccountEvent).GetDeposited,
 		func(ctx context.Context, re urdr.Reaction[*testv1.AccountEvent], d *testv1.Deposited) error {
@@ -510,9 +496,6 @@ func TestAReactionSendsRemoteCommandsAtOnce(t *testing.T) {
 	inFlight := make(chan struct{}, sends)
 	all := make(chan struct{})
 	remote := testv1.NewAccountServiceDepositRemote(func(ctx context.Context, req *testv1.DepositRequest) (*testv1.DepositResponse, error) {
-		if asksForContract(req) {
-			return testv1.RespondAccountServiceDeposit(destination.deposit)(ctx, req)
-		}
 		// No call returns before every one of them is in flight.
 		if calls.Add(1) == sends {
 			close(all)
@@ -524,7 +507,7 @@ func TestAReactionSendsRemoteCommandsAtOnce(t *testing.T) {
 			return nil, ctx.Err()
 		}
 		return testv1.RespondAccountServiceDeposit(destination.deposit)(ctx, req)
-	})
+	}, urdr.NewCommandService(destination.app))
 	var runs atomic.Int32
 	urdr.ReactTo(urdr.NewReactor(source.app, "transfer"), source.accounts, (*testv1.AccountEvent).GetDeposited,
 		func(ctx context.Context, re urdr.Reaction[*testv1.AccountEvent], d *testv1.Deposited) error {
@@ -589,5 +572,140 @@ func clearSteps(t *testing.T, c urdr.Cell) {
 	}
 	if n != 2 {
 		t.Fatalf("cleared %d steps, want request and response", n)
+	}
+}
+
+// passedCell counts how often each event was found to be done.
+type passedCell struct {
+	urdr.Cell
+	mu   sync.Mutex
+	done map[string]int
+}
+
+func (c *passedCell) PassedEvent(ctx context.Context, r *v.PassedEventRequest) (*v.PassedEventResponse, error) {
+	out, err := c.Cell.PassedEvent(ctx, r)
+	if err == nil && out.GetPassed() {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		c.done[r.GetPosition()]++
+	}
+	return out, err
+}
+
+func (c *passedCell) counts(positions []string) []int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var n []int
+	for _, p := range positions {
+		n = append(n, c.done[p])
+	}
+	return n
+}
+
+// TestASkippedDeliveryLeavesNoRequest loses every response of a destination
+// and skips the events. Later sends ask once whether each event is done and
+// then forget its request.
+func TestASkippedDeliveryLeavesNoRequest(t *testing.T) {
+	t.Parallel()
+	source, destination := newFixture(t), newFixture(t)
+	destination.migrate(t)
+	remote := testv1.NewAccountServiceDepositRemote(func(context.Context, *testv1.DepositRequest) (*testv1.DepositResponse, error) {
+		return nil, errNoResponse
+	}, urdr.NewCommandService(destination.app))
+	cell := &passedCell{Cell: source.cell, done: map[string]int{}}
+	source = newFixtureFor(source.db, func() urdr.Cell { return cell })
+	var mu sync.Mutex
+	var positions []string
+	urdr.Observe(urdr.NewReactor(source.app, "sender"), source.accounts, func(ctx context.Context, d urdr.Delivery[*testv1.AccountEvent]) error {
+		_, _, err := remote.SendDelivery(ctx, d, "copy", depositReq("x", 1))
+		if err == nil {
+			t.Error("a send without a response succeeded")
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		positions = append(positions, d.Position)
+		return urdr.Skip(err)
+	})
+	source.migrate(t)
+	urdrtest.Run(t, source.app)
+	send := func(id string) {
+		t.Helper()
+		if _, err := source.deposit.Execute(t.Context(), depositReq(id, 1)); err != nil {
+			t.Fatal(err)
+		}
+		urdrtest.Settle(t, source.app)
+	}
+	for _, id := range []string{"1", "2", "3"} {
+		send(id)
+	}
+	mu.Lock()
+	first := slices.Clone(positions)
+	mu.Unlock()
+	eventually(t, "the first events are found done", func() bool {
+		send("later")
+		return !slices.Contains(cell.counts(first), 0)
+	})
+	asked := cell.counts(first)
+	mu.Lock()
+	later := slices.Clone(positions[len(first):])
+	mu.Unlock()
+	eventually(t, "the later events are found done", func() bool {
+		send("later")
+		return !slices.Contains(cell.counts(later), 0)
+	})
+	if again := cell.counts(first); !slices.Equal(again, asked) {
+		t.Errorf("the first requests are still held: asked %v times, then %v", asked, again)
+	}
+}
+
+// TestASendIsNotRepeatedAfterTheDestinationForgot stops the source with
+// nothing recorded, after a destination that forgets took the request. A new
+// process prepares the request again, but not for a later time.
+func TestASendIsNotRepeatedAfterTheDestinationForgot(t *testing.T) {
+	t.Parallel()
+	source := newFixture(t)
+	base := newRetainingFixture(t, time.Hour)
+	cell := &restoredCell{Cell: base.cell}
+	destination := newFixtureFor(base.db, func() urdr.Cell { return cell })
+	destination.migrate(t)
+	var mu sync.Mutex
+	var sent []*testv1.DepositRequest
+	respond := testv1.RespondAccountServiceDeposit(destination.deposit)
+	remote := testv1.NewAccountServiceDepositRemote(func(ctx context.Context, r *testv1.DepositRequest) (*testv1.DepositResponse, error) {
+		mu.Lock()
+		sent = append(sent, r)
+		mu.Unlock()
+		return respond(ctx, r)
+	}, urdr.NewCommandService(destination.app), urdr.WithRemoteRetention(3*time.Second))
+	delivered := make(chan struct{})
+	urdr.React(urdr.NewReactor(source.app, "sender"), source.accounts, func(ctx context.Context, re urdr.Reaction[*testv1.AccountEvent]) error {
+		if err := remote.SendAccepted(ctx, re, "copy", depositReq("x", 1)); err != nil {
+			return err
+		}
+		close(delivered)
+		<-ctx.Done()
+		return ctx.Err()
+	})
+	stopAfterDelivery(t, source, delivered)
+	clearSteps(t, source.cell)
+
+	first := sent[0]
+	cell.forget = first.GetCommandId()
+	time.Sleep(time.Until(first.GetResend().GetDecideBefore().AsTime()) + 10*time.Millisecond)
+	next := newFixtureFor(source.db, source.another)
+	refused := make(chan error, 1)
+	urdr.React(urdr.NewReactor(next.app, "sender"), next.accounts, func(ctx context.Context, re urdr.Reaction[*testv1.AccountEvent]) error {
+		_, _, err := remote.Send(ctx, re, "copy", depositReq("x", 1))
+		refused <- err
+		return urdr.Skip(err)
+	})
+	urdrtest.Run(t, next.app)
+	wantReason(t, <-refused, urdr.ReasonResendExpired)
+	urdrtest.Settle(t, next.app)
+	if n := countEvents(t, base.cell); n != 1 {
+		t.Errorf("the destination has %d events, want 1", n)
+	}
+	if a, b := first.GetResend().GetDecideBefore(), sent[1].GetResend().GetDecideBefore(); !proto.Equal(a, b) {
+		t.Errorf("the attempts may be decided until %v and %v", a.AsTime(), b.AsTime())
 	}
 }

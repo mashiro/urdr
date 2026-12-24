@@ -273,7 +273,7 @@ func (c *Cluster) Identity(ctx context.Context, _ *v1.IdentityRequest) (*v1.Iden
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return cellatomic.Identity(c.source, c.tokens.Epoch(), c.retention), nil
+	return cellatomic.Identity(c.source, c.tokens.Epoch(), c.retention, time.Now()), nil
 }
 
 // LookupDecision checks a recorded outcome and optionally returns the first history page on miss.
@@ -301,6 +301,9 @@ func (c *Cluster) LookupDecision(ctx context.Context, req *v1.LookupDecisionRequ
 		return v1.LookupDecisionResponse_builder{Outcome: out}.Build(), nil
 	}
 	if err := cellatomic.CheckEpoch(req, c.tokens.Epoch()); err != nil {
+		return nil, err
+	}
+	if err := cellatomic.CheckLookupWindow(req, time.Now()); err != nil {
 		return nil, err
 	}
 	if !req.HasHistoryAfterVersion() {

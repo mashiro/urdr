@@ -81,7 +81,7 @@ func TestARemoteCommandNeedsLastingOutcomes(t *testing.T) {
 		if c.least > 0 {
 			opts = append(opts, urdr.WithRemoteRetention(c.least))
 		}
-		remote := task.NewTaskServiceCreateTaskRemote(call, opts...)
+		remote := task.NewTaskServiceCreateTaskRemote(call, urdr.NewCommandService(forgetful), opts...)
 		app := urdr.New(urdrtest.NewCluster())
 		source := urdr.NewStream[tasks.Task, *task.TaskEvent](app, "task")
 		create := task.NewTaskServiceCreateTaskCommand(source, tasks.Task.Create)

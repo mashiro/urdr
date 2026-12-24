@@ -829,7 +829,10 @@ func (g *gateway) stageStamped(tx fdb.Transaction, j int, r *v.CommitDecisionReq
 	if key != nil {
 		out = v.CommitDecisionResponse_builder{Version: current + n, Rejection: r.GetRejection()}.Build()
 		hash := sha256.Sum256(r.GetPayload())
-		expiresAt := g.outcomeExpiry(r.GetEphemeralOutcome())
+		expiresAt, err := g.outcomeExpiry(r)
+		if err != nil {
+			return nil, err
+		}
 		raw, err = g.encodeOutcome(r.GetCommand(), hash[:], [2]uint16{uint16(n)}, out, expiresAt)
 		if err != nil {
 			return nil, err
@@ -925,18 +928,19 @@ func decodeSnapshot(raw []byte) (uint64, []byte, bool) {
 	return ver, raw[8:], true
 }
 
-func (g *gateway) outcomeExpiry(ephemeral bool) int64 {
-	var d time.Duration
-	if ephemeral {
+// outcomeExpiry returns when the outcome of r expires, in Unix seconds, or 0
+// for never. The transaction has read by then that there is no outcome. That
+// read used an earlier time of the same clock, and a purge waits for the skew.
+func (g *gateway) outcomeExpiry(r *v.CommitDecisionRequest) (int64, error) {
+	d := g.outcomeRetention
+	if r.GetEphemeralOutcome() && (d <= 0 || g.ephemeralRetention < d) {
 		d = g.ephemeralRetention
 	}
-	if g.outcomeRetention > 0 && (d == 0 || g.outcomeRetention < d) {
-		d = g.outcomeRetention
+	end, err := cellatomic.OutcomeExpiry(r, g.clockNow(), d)
+	if err != nil || end.IsZero() {
+		return 0, err
 	}
-	if d <= 0 {
-		return 0
-	}
-	return g.clockNow().Add(d).Unix()
+	return end.Add(time.Second - 1).Unix(), nil
 }
 
 func (g *gateway) outcomeExpiryKey(j int, expiresAt int64, ref store.StreamRef, commandID string) fdb.Key {
@@ -945,7 +949,9 @@ func (g *gateway) outcomeExpiryKey(j int, expiresAt int64, ref store.StreamRef, 
 
 // PurgeExpiredOutcomes removes expired command outcomes in bounded batches of
 // 256 index entries across log shards starting from a random shard. If
-// limit > 0, at most limit index entries are processed.
+// limit > 0, at most limit index entries are processed. An outcome goes only
+// when it has expired by every clock within the skew, because a process with a
+// slower one may still decide a request that relies on it.
 func (g *gateway) PurgeExpiredOutcomes(ctx context.Context, limit int) (int, error) {
 	const batchSize = 256
 	total := 0
@@ -966,7 +972,7 @@ func (g *gateway) PurgeExpiredOutcomes(ctx context.Context, limit int) (int, err
 					batchLimit = rem
 				}
 			}
-			now := g.clockNow()
+			now := g.clockNow().Add(-skew)
 			res, err := run(ctx, g.db.Transact, func(tx fdb.Transaction) (*int, error) {
 				rng, err := fdb.PrefixRange(g.key(j, "outcome_exp"))
 				if err != nil {

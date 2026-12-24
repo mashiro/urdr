@@ -179,7 +179,7 @@ func accountFixture(db *pgxpool.Pool, another func() urdr.Cell, app *urdr.App) *
 		// when the request names none.
 		open: testv1.NewAccountServiceOpenCommand(accounts, Account.OpenAccount),
 		deposit: urdr.NewCommand(accounts, (*testv1.DepositRequest).GetAccountId, Account.Deposit,
-			urdr.WithCommandID((*testv1.DepositRequest).GetCommandId, (*testv1.DepositRequest).SetCommandId)),
+			urdr.WithCommandID((*testv1.DepositRequest).GetCommandId, (*testv1.DepositRequest).SetCommandId), urdr.WithTargetRules[*testv1.DepositRequest]("test")),
 		// From protoc-gen-urdr: with its command id and the version it
 		// expects.
 		withdraw: testv1.NewAccountServiceWithdrawCommand(accounts, Account.Withdraw),

@@ -71,6 +71,7 @@ type Command[S any, C proto.Message] struct {
 	expected     func(C) uint64
 	requires     [2]requirement
 	rules        string
+	unnamedRules bool
 	streams      func(C) []store.StreamRef
 	fold         func(ctx context.Context, refs []store.StreamRef, upTo []uint64) (S, []uint64, bool, error)
 	kept         []keptStream
@@ -319,6 +320,10 @@ func (c *Command[S, C]) bind(opts []CommandOption[C], types ...string) *Command[
 	c.commandID = o.commandID
 	c.setCommandID = o.setCommandID
 	c.rules = targetRules(types, c.newID, o.targetRules)
+	c.unnamedRules = len(o.targetRules) == 0
+	if c.unnamedRules && c.commandID != nil && decision.HasResend(msg.Descriptor()) {
+		panic(fmt.Sprintf("urdr: %s has a urdr.v1.Resend, so its command must name how it chooses its streams (WithTargetRules)", c.name))
+	}
 	ok := c.app.engine.Register(c.name, func(ctx context.Context, s store.Scheduled) (context.Context, error) {
 		ctx, links := continuing(ctx, s.TraceContext)
 		ctx, span := c.app.telemetry.tracer.Start(ctx, "urdr.scheduled "+c.name, trace.WithLinks(links...),
@@ -343,7 +348,7 @@ func (c *Command[S, C]) bind(opts []CommandOption[C], types ...string) *Command[
 	if !ok {
 		panic(fmt.Sprintf("urdr: %s is already bound to a command", c.name))
 	}
-	c.app.commands[c.name] = boundCommand{msg: msg, streamTypes: slices.Compact(types)}
+	c.app.commands[c.name] = boundCommand{msg: msg, streamTypes: slices.Compact(types), command: c}
 	return c
 }
 
@@ -353,27 +358,17 @@ type Handler[C, R proto.Message] func(ctx context.Context, req C) (R, error)
 // Respond wraps a Command into a Connect Handler using respond. It puts the
 // command's Decision in the response's field for one. A request with a
 // urdr.v1.Resend field needs a response with a urdr.v1.Decision field.
-//
-// A request that asks only for its Decision (Command.Lookup) is answered with
-// an empty response but for the Decision, and respond is not called.
 func Respond[S any, C, R proto.Message](c *Command[S, C], respond func(Result[S]) R) Handler[C, R] {
 	var zero R
-	response := zero.ProtoReflect().Type()
+	response := zero.ProtoReflect().Descriptor()
 	var request C
-	if decision.HasResend(request.ProtoReflect().Descriptor()) && !decision.HasDecision(response.Descriptor()) {
-		panic(fmt.Sprintf("urdr: %s has a urdr.v1.Resend, so %s needs a field for the urdr.v1.Decision", c.name, response.Descriptor().FullName()))
+	if decision.HasResend(request.ProtoReflect().Descriptor()) && !decision.HasDecision(response) {
+		panic(fmt.Sprintf("urdr: %s has a urdr.v1.Resend, so %s needs a field for the urdr.v1.Decision", c.name, response.FullName()))
 	}
 	return func(ctx context.Context, req C) (R, error) {
 		res, err := c.Execute(ctx, req)
 		if err != nil {
 			return zero, err
-		}
-		if decision.Resend(req).GetLookupOnly() {
-			out := response.New().Interface().(R)
-			if res.Decision != nil {
-				decision.Set(out, res.Decision)
-			}
-			return out, nil
 		}
 		out := respond(res)
 		if out.ProtoReflect().IsValid() {
@@ -478,7 +473,7 @@ func (c *Command[S, C]) execute(ctx context.Context, cmd C, key string, authoriz
 		return Result[S]{}, err
 	}
 	var out Result[S]
-	if run.queryOnly || run.lookup {
+	if run.queryOnly {
 		out, err = c.query(ctx, run, &observation)
 	} else {
 		out, err = c.executeRemote(ctx, cmd, run, expected, meta, traceparent(ctx), authorizeOnce, denial, &observation)
@@ -656,6 +651,9 @@ func (c *Command[S, C]) ScheduleAt(ctx context.Context, id string, at time.Time,
 	if err := unprepared(cmd); err != nil {
 		return err
 	}
+	if err := c.schedulable(); err != nil {
+		return err
+	}
 	refs, err := c.named(cmd, appKey(id))
 	if err != nil {
 		return err
@@ -677,6 +675,15 @@ func (c *Command[S, C]) ScheduleAt(ctx context.Context, id string, at time.Time,
 		return connect.Errorf(connect.CodeAlreadyExists, "another command or time is scheduled under the id %q", id)
 	}
 	return err
+}
+
+// schedulable refuses a command that would run on another stream, unnoticed,
+// when a deployment changes how it chooses its streams.
+func (c *Command[S, C]) schedulable() error {
+	if c.unnamedRules {
+		return connect.Errorf(connect.CodeFailedPrecondition, "%s must name how it chooses its streams to be scheduled (WithTargetRules)", c.name)
+	}
+	return nil
 }
 
 // Unschedule cancels a command scheduled via ScheduleAt. It returns nil when
@@ -703,6 +710,9 @@ func (c *Command[S, C]) Schedule(ctx context.Context, cause Cause, id string, at
 		return connect.NewError(connect.CodeInvalidArgument, "a timer needs an id")
 	}
 	if err := unprepared(cmd); err != nil {
+		return err
+	}
+	if err := c.schedulable(); err != nil {
 		return err
 	}
 	data, err := proto.Marshal(cmd)
