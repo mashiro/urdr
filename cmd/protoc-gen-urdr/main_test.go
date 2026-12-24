@@ -449,6 +449,31 @@ func TestGeneratesTheQueries(t *testing.T) {
 	}
 }
 
+func TestAQueryThatNeedsEvidenceTakesATrackedView(t *testing.T) {
+	out, err := run(t, func(f *descriptorpb.FileDescriptorProto) {
+		// Its field may keep the name of the other mark.
+		flag(f, "ListLedgerRequest", "after", urdrv1.E_After, nil)
+		flag(f, "ListLedgerRequest", "after", urdrv1.E_Applied, proto.Bool(true))
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	code := out["internal/gen/urdrtest/v1/account.urdr.go"]
+	for _, want := range []string{
+		"func NewAccountServiceListLedgerQuery[Tx any](urdrView *urdr.TrackedView[Tx], urdrRead func(ctx context.Context, tx Tx, q *ListLedgerRequest) (*ListLedgerResponse, error), urdrOptions ...urdr.AppliedOption[Tx, *ListLedgerRequest, *ListLedgerResponse]) urdr.AppliedHandler[*ListLedgerRequest, *ListLedgerResponse] {",
+		"return urdr.AppliedQuery(urdrView, (*ListLedgerRequest).GetAfter, urdrRead, urdrOptions...)",
+		"ListLedgerHandler urdr.AppliedHandler[*ListLedgerRequest, *ListLedgerResponse]",
+		"listLedgerQuery urdr.AppliedHandler[*ListLedgerRequest, *ListLedgerResponse]) AccountServiceQueries {",
+	} {
+		if !strings.Contains(code, want) {
+			t.Errorf("the generated code has no %q", want)
+		}
+	}
+	if strings.Contains(code, "urdr.AwaitQuery") {
+		t.Error("the query can be served without the evidence")
+	}
+}
+
 func TestAStateQueryAnswersWithTheVersionItsResponseMarks(t *testing.T) {
 	out, err := run(t, func(f *descriptorpb.FileDescriptorProto) { unmark(f, "GetAccountResponse") })
 	if err != nil {
@@ -481,7 +506,16 @@ func TestQueryOptionErrors(t *testing.T) {
 	}{
 		"neither": {func(f *descriptorpb.FileDescriptorProto) {
 			mark(f, "GetAccountRequest", "account_id", nil)
-		}, "marks a field (urdr.v1.stream) or (urdr.v1.after)"},
+		}, "marks a field (urdr.v1.stream), (urdr.v1.after) or (urdr.v1.applied)"},
+		"evidence and passage": {func(f *descriptorpb.FileDescriptorProto) {
+			flag(f, "ListLedgerRequest", "page_token", urdrv1.E_Applied, proto.Bool(true))
+		}, "ListLedgerRequest marks both (urdr.v1.after) and (urdr.v1.applied)"},
+		"evidence twice": {func(f *descriptorpb.FileDescriptorProto) {
+			flag(f, "ListLedgerRequest", "after", urdrv1.E_Applied, proto.Bool(true))
+		}, "ListLedgerRequest marks both (urdr.v1.after) and (urdr.v1.applied)"},
+		"evidence for a stream": {func(f *descriptorpb.FileDescriptorProto) {
+			flag(f, "GetAccountRequest", "account_id", urdrv1.E_Applied, proto.Bool(true))
+		}, "(urdr.v1.applied) is for a query without a stream"},
 		"both": {func(f *descriptorpb.FileDescriptorProto) {
 			mark(f, "ListLedgerRequest", "account_id", anyStream())
 		}, "(urdr.v1.after) is for a query without a stream"},
@@ -704,6 +738,9 @@ func TestRequestMarkErrors(t *testing.T) {
 		"a query's mark": {func(f *descriptorpb.FileDescriptorProto) {
 			flag(f, "DepositRequest", "command_id", urdrv1.E_After, on)
 		}, "(urdr.v1.after) is for a query"},
+		"a query's evidence": {func(f *descriptorpb.FileDescriptorProto) {
+			flag(f, "DepositRequest", "command_id", urdrv1.E_Applied, on)
+		}, "(urdr.v1.applied) is for a query"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := run(t, tc.edit)

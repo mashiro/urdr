@@ -54,7 +54,7 @@
 // (<package>connect, as protoc-gen-connect-go names it), for App.Serve.
 //
 // A query RPC is marked too. Its request marks the stream whose state
-// answers it, or the string field holding the position to wait for:
+// answers it, or the string field holding the command token to wait for:
 //
 //	rpc GetCart(GetCartRequest) returns (GetCartResponse) {
 //	  option (urdr.v1.query) = true;
@@ -70,9 +70,13 @@
 //	  string after = 2 [(urdr.v1.after) = true];
 //	}
 //
+// A token marked (urdr.v1.after) waits until a group or reactor has passed the
+// command's events, and one marked (urdr.v1.applied) until a tracked View has
+// the evidence that it applied them.
+//
 // For each, it writes New<Service><RPC>Query (urdr.StateQuery, setting the
-// response's version field when it has one, or urdr.AwaitQuery), and for
-// the service <Service>Queries, a struct of handlers whose methods serve
+// response's version field when it has one, urdr.AwaitQuery or
+// urdr.AppliedQuery), and for the service <Service>Queries, a struct of handlers whose methods serve
 // the query RPCs, with Bind<Service>Queries filling it.
 //
 // Use it with buf as a local plugin, next to protoc-gen-go:
@@ -208,7 +212,7 @@ func commandsOf(s *protogen.Service) ([]command, error) {
 			return nil, fmt.Errorf("%s: %s is the version of a stream that %s says is new, and a new one has none",
 				m.Desc.FullName(), c.expected.Desc.FullName(), c.streamID.Desc.Name())
 		}
-		if err := onlyFor(m.Input, "a query's request", urdrv1.E_After); err != nil {
+		if err := onlyFor(m.Input, "a query's request", urdrv1.E_After, urdrv1.E_Applied); err != nil {
 			return nil, fmt.Errorf("%s: %w", m.Desc.FullName(), err)
 		}
 		if err := onlyFor(m.Input, "a response", urdrv1.E_Version, urdrv1.E_Token); err != nil {
@@ -227,7 +231,7 @@ func commandsOf(s *protogen.Service) ([]command, error) {
 // and perhaps its ids.
 func (c *command) readResponse() error {
 	msg := c.method.Output
-	if err := onlyFor(msg, "a request", urdrv1.E_CommandId, urdrv1.E_ExpectedVersion, urdrv1.E_After); err != nil {
+	if err := onlyFor(msg, "a request", urdrv1.E_CommandId, urdrv1.E_ExpectedVersion, urdrv1.E_After, urdrv1.E_Applied); err != nil {
 		return err
 	}
 	var err error
@@ -287,9 +291,11 @@ type query struct {
 	service *protogen.Service
 	method  *protogen.Method
 	// streamID is the request's field naming the stream, for a query on
-	// its state; after the request's position field, for a query on a
-	// reactor.
+	// its state; after the request's token field, for a query that waits.
 	streamID, after *protogen.Field
+	// applied is whether the token waits for a tracked View's evidence, and
+	// not for a reactor to pass.
+	applied bool
 	// version is the response's field for the stream's version, if it has
 	// one.
 	version *protogen.Field
@@ -313,9 +319,9 @@ func queriesOf(s *protogen.Service) ([]query, error) {
 			return nil, fmt.Errorf("%s: (urdr.v1.stream): %w", m.Desc.FullName(), err)
 		}
 		if len(streams) == 0 {
-			q.after, err = markedField(m.Input, urdrv1.E_After, protoreflect.StringKind)
+			q.after, q.applied, err = tokenField(m.Input)
 		} else {
-			err = onlyFor(m.Input, "a query without a stream", urdrv1.E_After)
+			err = onlyFor(m.Input, "a query without a stream", urdrv1.E_After, urdrv1.E_Applied)
 		}
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", m.Desc.FullName(), err)
@@ -329,7 +335,7 @@ func queriesOf(s *protogen.Service) ([]query, error) {
 		if err := onlyFor(m.Output, "a command", urdrv1.E_CommandId, urdrv1.E_ExpectedVersion, urdrv1.E_Token); err != nil {
 			return nil, fmt.Errorf("%s: %w", m.Desc.FullName(), err)
 		}
-		if err := onlyFor(m.Output, "a request", urdrv1.E_After); err != nil {
+		if err := onlyFor(m.Output, "a request", urdrv1.E_After, urdrv1.E_Applied); err != nil {
 			return nil, fmt.Errorf("%s: %w", m.Desc.FullName(), err)
 		}
 		if answered, err := streamsOf(m.Output); err != nil || len(answered) != 0 {
@@ -348,7 +354,7 @@ func queriesOf(s *protogen.Service) ([]query, error) {
 				return nil, fmt.Errorf("%s: %w", m.Desc.FullName(), err)
 			}
 		case q.after == nil:
-			return nil, fmt.Errorf("%s: a query's request marks a field (urdr.v1.stream) or (urdr.v1.after)", m.Desc.FullName())
+			return nil, fmt.Errorf("%s: a query's request marks a field (urdr.v1.stream), (urdr.v1.after) or (urdr.v1.applied)", m.Desc.FullName())
 		default:
 			if err := onlyFor(m.Output, "a query on a stream", urdrv1.E_Version); err != nil {
 				return nil, fmt.Errorf("%s: %w", m.Desc.FullName(), err)
@@ -357,6 +363,23 @@ func queriesOf(s *protogen.Service) ([]query, error) {
 		queries = append(queries, q)
 	}
 	return queries, nil
+}
+
+// tokenField returns the field for the token that a query waits for, or nil,
+// and whether it needs the evidence that the events were applied.
+func tokenField(msg *protogen.Message) (field *protogen.Field, applied bool, err error) {
+	field, err = markedField(msg, urdrv1.E_Applied, protoreflect.StringKind)
+	if err != nil {
+		return nil, false, err
+	}
+	if field == nil {
+		field, err = markedField(msg, urdrv1.E_After, protoreflect.StringKind)
+		return field, false, err
+	}
+	if slices.ContainsFunc(msg.Fields, func(f *protogen.Field) bool { return marked(f.Desc, urdrv1.E_After) }) {
+		return nil, false, fmt.Errorf("%s marks both %s and %s: a query waits for one of them", msg.Desc.FullName(), markName(urdrv1.E_After), markName(urdrv1.E_Applied))
+	}
+	return field, true, nil
 }
 
 func scalarField(msg *protogen.Message, name string, kind protoreflect.Kind) (*protogen.Field, error) {
@@ -374,7 +397,7 @@ func scalarField(msg *protogen.Message, name string, kind protoreflect.Kind) (*p
 
 // fieldMarks are the field options that are plain marks.
 var fieldMarks = []*protoimpl.ExtensionInfo{
-	urdrv1.E_CommandId, urdrv1.E_ExpectedVersion, urdrv1.E_After, urdrv1.E_Version, urdrv1.E_Token,
+	urdrv1.E_CommandId, urdrv1.E_ExpectedVersion, urdrv1.E_After, urdrv1.E_Applied, urdrv1.E_Version, urdrv1.E_Token,
 }
 
 // markName is a field option as a proto writes it, e.g. (urdr.v1.after).
@@ -1022,11 +1045,32 @@ func genBind(g *protogen.GeneratedFile, s *protogen.Service, commands []command)
 	g.P()
 }
 
+// handler is the Go type that answers the query.
+func (q query) handler(g *protogen.GeneratedFile) string {
+	typ := "Handler"
+	if q.applied {
+		typ = "AppliedHandler"
+	}
+	return g.QualifiedGoIdent(urdrPkg.Ident(typ)) + "[*" + g.QualifiedGoIdent(q.method.Input.GoIdent) + ", *" + g.QualifiedGoIdent(q.method.Output.GoIdent) + "]"
+}
+
 func genQuery(g *protogen.GeneratedFile, q query) {
 	m := q.method
 	req, resp := g.QualifiedGoIdent(m.Input.GoIdent), g.QualifiedGoIdent(m.Output.GoIdent)
-	handler := g.QualifiedGoIdent(urdrPkg.Ident("Handler")) + "[*" + req + ", *" + resp + "]"
+	handler := q.handler(g)
 	name := "New" + q.service.GoName + m.GoName + "Query"
+	if q.applied {
+		getter, _ := q.after.MethodName("Get")
+		g.P("// ", name, " answers ", m.GoName, " from the public generation of a tracked")
+		g.P("// View, once it has applied the command whose token is in its ", q.after.Desc.Name())
+		g.P("// (urdr.AppliedQuery).")
+		g.P("func ", name, "[Tx any](urdrView *", urdrPkg.Ident("TrackedView"), "[Tx], urdrRead func(ctx ", contextPkg.Ident("Context"),
+			", tx Tx, q *", req, ") (*", resp, ", error), urdrOptions ...", urdrPkg.Ident("AppliedOption"), "[Tx, *", req, ", *", resp, "]) ", handler, " {")
+		g.P("return ", urdrPkg.Ident("AppliedQuery"), "(urdrView, (*", req, ").", getter, ", urdrRead, urdrOptions...)")
+		g.P("}")
+		g.P()
+		return
+	}
 	if q.after != nil {
 		getter, _ := q.after.MethodName("Get")
 		g.P("// ", name, " answers ", m.GoName, " after the group or reactor")
@@ -1061,8 +1105,7 @@ func genQueries(g *protogen.GeneratedFile, s *protogen.Service, queries []query)
 	g.P("// implementation, which adds the other RPCs.")
 	g.P("type ", name, " struct {")
 	for _, q := range queries {
-		m := q.method
-		g.P(m.GoName, "Handler ", urdrPkg.Ident("Handler"), "[*", m.Input.GoIdent, ", *", m.Output.GoIdent, "]")
+		g.P(q.method.GoName, "Handler ", q.handler(g))
 	}
 	g.P("}")
 	g.P()
@@ -1070,8 +1113,7 @@ func genQueries(g *protogen.GeneratedFile, s *protogen.Service, queries []query)
 	for _, q := range queries {
 		m := q.method
 		param := lowerInitial(m.GoName) + "Query"
-		params = append(params, fmt.Sprintf("%s %s[*%s, *%s]", param, g.QualifiedGoIdent(urdrPkg.Ident("Handler")),
-			g.QualifiedGoIdent(m.Input.GoIdent), g.QualifiedGoIdent(m.Output.GoIdent)))
+		params = append(params, param+" "+q.handler(g))
 		fields = append(fields, fmt.Sprintf("%sHandler: %s,", m.GoName, param))
 	}
 	g.P("// Bind", name, " serves the query RPCs of ", s.GoName, " with the queries.")
