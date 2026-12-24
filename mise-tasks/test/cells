@@ -1,8 +1,38 @@
 #!/usr/bin/env bash
-#MISE description="Run the shared suite on all three Cells in disposable Linux containers"
+#MISE description="Run the Cell matrix or select tests on one Cell with --run"
 #USAGE arg "[cell]" help="postgres, memory or foundationdb (default: all)"
+#USAGE flag "--run <pattern>" help="Run matching Go tests on one Cell, without coverage"
+#USAGE arg "[packages]..." help="Go packages for --run (default: ./tests)"
 set -euo pipefail
 cd "${MISE_PROJECT_ROOT:-$(git rev-parse --show-toplevel)}"
+# mise validates the arguments but passes them in their original order.
+if [[ ${1:-} == --run && $# -ge 3 ]]; then
+    set -- "$3" --run "$2" "${@:4}"
+fi
+case "${1:-all}" in
+    postgres|memory|foundationdb|all) ;;
+    *) echo "Expected postgres, memory, foundationdb or all" >&2; exit 2 ;;
+esac
+if [[ $# -gt 1 ]]; then
+    if [[ $1 == all || $2 != --run || -z ${3:-} ]]; then
+        echo "Usage: mise run test:cells CELL --run PATTERN [PACKAGES...]" >&2
+        exit 2
+    fi
+    for pkg in "${@:4}"; do
+        if [[ -z $pkg || $pkg == -* ]]; then
+            echo "Expected a Go package after the pattern" >&2
+            exit 2
+        fi
+    done
+    # The memory contract in the root package needs no application database.
+    if [[ $1 == memory && $# == 4 && $4 == . ]]; then
+        exec bash scripts/test-cells "$@"
+    fi
+    if [[ $1 != foundationdb ]]; then
+        exec scripts/with-test-db postgres -- bash scripts/test-cells "$@"
+    fi
+    : "${URDR_CELL_CACHE:=urdr-v3-go-build-linux}"
+fi
 project=$(mktemp -d "${TMPDIR:-/tmp}/urdr-cells-XXXXXXXX")
 compose=(docker compose -f compose.yaml -f scripts/compose.cells.yaml -p "$(basename "$project" | tr '[:upper:]' '[:lower:]')")
 export URDR_POSTGRES_PORT=0
@@ -19,10 +49,11 @@ trap 'exit 143' TERM
 "${compose[@]}" up -d --wait postgres
 mounts=(-v "$project:/coverage")
 if [[ -n ${URDR_CELL_CACHE:-} ]]; then
-    mkdir -p "$URDR_CELL_CACHE"
+    if [[ $URDR_CELL_CACHE == /* ]]; then mkdir -p "$URDR_CELL_CACHE"; fi
     mounts+=(-v "$URDR_CELL_CACHE:/cache" -e GOMODCACHE=/cache/mod -e GOCACHE=/cache/build)
 fi
 "${compose[@]}" run --rm -T "${mounts[@]}" cells "$@"
+if [[ $# -gt 1 ]]; then exit 0; fi
 for profile in "$project"/*.out; do
     scripts/merge-coverage "$profile" >"coverage-${profile##*/}"
 done
