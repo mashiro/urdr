@@ -2,9 +2,6 @@ package store
 
 import "hash/fnv"
 
-// DefaultShards is the default number of logical event log shards.
-const DefaultShards = 64
-
 // Shard maps a stream deterministically to a logical shard in [0, shards).
 func Shard(stream StreamRef, shards int) int {
 	if shards <= 1 {

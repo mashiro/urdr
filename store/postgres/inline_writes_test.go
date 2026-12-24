@@ -94,7 +94,7 @@ func TestTheOutcomeOfAnAppendToTwoStreamsNamesItsLastSequences(t *testing.T) {
 			t.Fatal(err)
 		}
 		for stream, want := range map[store.StreamRef]int{a: 3, b: 5} {
-			if got, err := store.Collect(s.Load(ctx, stream, store.Range{})); err != nil || len(got) != want {
+			if got, err := collect(s.Load(ctx, stream, store.Range{})); err != nil || len(got) != want {
 				t.Errorf("%d shards: %v has %d events, %v; want %d", shards, stream, len(got), err, want)
 			}
 		}
@@ -146,7 +146,7 @@ func TestAnAppendWithATakenCommandIDLeavesItsOutcome(t *testing.T) {
 	if o, ok, err := s.Outcome(ctx, "k", 0); err != nil || !ok || o.Epoch != "e" || o.Streams[0] != first.Streams[0] {
 		t.Errorf("the outcome after the refused appends = %+v, %v, %v; want the first %+v", o, ok, err, first)
 	}
-	if got, err := store.Collect(s.Load(ctx, a, store.Range{})); err != nil || len(got) != 1 {
+	if got, err := collect(s.Load(ctx, a, store.Range{})); err != nil || len(got) != 1 {
 		t.Errorf("the stream has %d events, %v; want 1", len(got), err)
 	}
 }

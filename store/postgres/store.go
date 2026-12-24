@@ -22,7 +22,6 @@ import (
 
 	"github.com/mashiro/urdr/internal/cellatomic"
 	"github.com/mashiro/urdr/internal/commandtoken"
-	"github.com/mashiro/urdr/store"
 )
 
 const (
@@ -89,7 +88,7 @@ type database struct {
 // newOptions applies opts to the defaults and panics if they are invalid.
 func newOptions(opts []Option) options {
 	o := options{
-		shards:        store.DefaultShards,
+		shards:        64,
 		tokenLifetime: commandtoken.DefaultLifetime,
 	}
 	for _, opt := range opts {

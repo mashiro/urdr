@@ -4,10 +4,23 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"iter"
 	"testing"
 
 	"github.com/mashiro/urdr/store"
 )
+
+// collect gathers records from an iterator into a slice.
+func collect[R any](records iter.Seq2[R, error]) ([]R, error) {
+	var rs []R
+	for r, err := range records {
+		if err != nil {
+			return nil, err
+		}
+		rs = append(rs, r)
+	}
+	return rs, nil
+}
 
 func TestLoadingDataOnlyReadsTheVersionsAndData(t *testing.T) {
 	t.Parallel()
@@ -19,11 +32,11 @@ func TestLoadingDataOnlyReadsTheVersionsAndData(t *testing.T) {
 		}
 	}
 	ref := store.StreamRef{Type: "cart", ID: "1"}
-	all, err := store.Collect(st.Load(ctx, ref, store.Range{After: 1}))
+	all, err := collect(st.Load(ctx, ref, store.Range{After: 1}))
 	if err != nil {
 		t.Fatal(err)
 	}
-	bare, err := store.Collect(st.Load(ctx, ref, store.Range{After: 1, DataOnly: true}))
+	bare, err := collect(st.Load(ctx, ref, store.Range{After: 1, DataOnly: true}))
 	if err != nil {
 		t.Fatal(err)
 	}

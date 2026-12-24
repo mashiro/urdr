@@ -357,7 +357,7 @@ func TestKeyedAppendReportsItsOwnRefusal(t *testing.T) {
 		return a
 	}
 	if err := func() error {
-		_, err := s.TestPool().Exec(ctx, "INSERT INTO urdr_deleted VALUES ($1,'cart','gone',now())", store.Shard(store.StreamRef{Type: "cart", ID: "gone"}, store.DefaultShards))
+		_, err := s.TestPool().Exec(ctx, "INSERT INTO urdr_deleted VALUES ($1,'cart','gone',now())", s.TestShard(store.StreamRef{Type: "cart", ID: "gone"}))
 		return err
 	}(); err != nil {
 		t.Fatal(err)
@@ -487,7 +487,7 @@ func TestRefusedAppendCommitsNothing(t *testing.T) {
 		}
 	}
 	if err := func() error {
-		_, err := s.TestPool().Exec(ctx, "INSERT INTO urdr_deleted VALUES ($1,'cart','gone',now())", store.Shard(store.StreamRef{Type: "cart", ID: "gone"}, store.DefaultShards))
+		_, err := s.TestPool().Exec(ctx, "INSERT INTO urdr_deleted VALUES ($1,'cart','gone',now())", s.TestShard(store.StreamRef{Type: "cart", ID: "gone"}))
 		return err
 	}(); err != nil {
 		t.Fatal(err)

@@ -404,8 +404,12 @@ func checkInspection(t *testing.T, c urdr.Cell, p, q string) {
 		t.Fatal(page, err)
 	}
 	heads, err := c.ListStreams(ctx, v.Inspection_ListStreamsRequest_builder{StreamType: "cart", IdPrefix: "a", Limit: 1}.Build())
-	if err != nil || len(heads.GetStreams()) != 1 || heads.GetStreams()[0].GetVersion() != 2 || heads.GetStreams()[0].GetStreamId() != "a" || !heads.GetStreams()[0].HasUpdatedAt() {
+	if err != nil || len(heads.GetStreams()) != 1 {
 		t.Fatal(heads, err)
+	}
+	head := heads.GetStreams()[0]
+	if head.GetStreamType() != "cart" || head.GetStreamId() != "a" || head.GetVersion() != 2 || !head.HasUpdatedAt() {
+		t.Fatal(heads)
 	}
 	for _, limit := range []uint32{1, 2} {
 		a, err := c.ReadActivity(ctx, v.ReadActivityRequest_builder{SinceMicros: time.Now().Add(-time.Minute).UnixMicro(), BucketNanos: int64(time.Hour), Limit: limit}.Build())

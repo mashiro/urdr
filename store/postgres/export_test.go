@@ -32,8 +32,9 @@ func NewTestDatabase(pool *pgxpool.Pool, opts ...Option) *TestDatabase {
 	return newStore(pool, newOptions(opts))
 }
 
-func (s *database) TestPool() *pgxpool.Pool { return s.pool }
-func (s *database) TestSource() string      { return s.bound.Load().source }
+func (s *database) TestPool() *pgxpool.Pool                { return s.pool }
+func (s *database) TestShard(stream store.StreamRef) int16 { return s.shard(stream) }
+func (s *database) TestSource() string                     { return s.bound.Load().source }
 
 // DuplicateOutcome reads the outcome of a command after its append failed with
 // duplicate.

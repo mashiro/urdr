@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"google.golang.org/protobuf/types/known/timestamppb"
 
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/cellatomic"
@@ -188,7 +189,7 @@ func (s *database) scanRecord(row pgx.Row) (event, error) {
 }
 
 // Streams lists streams of f.Type in UTF-8 byte order (1 row per stream).
-func (s *database) Streams(ctx context.Context, f store.StreamFilter) ([]store.StreamInfo, error) {
+func (s *database) Streams(ctx context.Context, f store.StreamFilter) ([]*v.StreamSummary, error) {
 	from, inclusive, to := f.Bounds()
 	q := `SELECT stream_id, version, updated_at FROM urdr_streams WHERE stream_type = $1 AND ` + s.inEpoch()
 	args := []any{f.Type}
@@ -217,7 +218,7 @@ func (s *database) Streams(ctx context.Context, f store.StreamFilter) ([]store.S
 		return nil, err
 	}
 	defer rows.Close()
-	var out []store.StreamInfo
+	var out []*v.StreamSummary
 	for rows.Next() {
 		var id string
 		var ver int64
@@ -225,11 +226,12 @@ func (s *database) Streams(ctx context.Context, f store.StreamFilter) ([]store.S
 		if err := rows.Scan(&id, &ver, &updated); err != nil {
 			return nil, err
 		}
-		out = append(out, store.StreamInfo{
-			Stream:    store.StreamRef{Type: f.Type, ID: id},
-			Version:   uint64(ver),
-			UpdatedAt: updated,
-		})
+		out = append(out, v.StreamSummary_builder{
+			StreamType: f.Type,
+			StreamId:   id,
+			Version:    uint64(ver),
+			UpdatedAt:  timestamppb.New(updated),
+		}.Build())
 	}
 	return out, rows.Err()
 }

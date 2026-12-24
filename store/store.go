@@ -3,7 +3,6 @@ package store
 
 import (
 	"errors"
-	"iter"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -147,13 +146,6 @@ func successor(prefix string) string {
 	return ""
 }
 
-// StreamInfo summarizes a stream that has events.
-type StreamInfo struct {
-	Stream    StreamRef
-	Version   uint64
-	UpdatedAt time.Time
-}
-
 // Origin records what caused a command.
 type Origin struct {
 	CausedBy      string
@@ -199,18 +191,6 @@ type ActivityCount struct {
 type Snapshot struct {
 	Version uint64
 	Data    []byte
-}
-
-// Collect gathers records from an iterator into a slice.
-func Collect[R any](records iter.Seq2[R, error]) ([]R, error) {
-	var rs []R
-	for r, err := range records {
-		if err != nil {
-			return nil, err
-		}
-		rs = append(rs, r)
-	}
-	return rs, nil
 }
 
 // Range selects a stream's events by version.
@@ -275,9 +255,3 @@ var (
 	// ErrScheduled is a schedule under a key that holds a different one.
 	ErrScheduled = errors.New("urdr: another command or time is scheduled with the key")
 )
-
-// Worker is a live follower process and the groups it temporarily cannot serve.
-type Worker struct {
-	ID       string
-	Disabled []int
-}

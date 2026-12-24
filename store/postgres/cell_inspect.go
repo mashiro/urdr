@@ -11,7 +11,6 @@ import (
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/cellinspect"
 	"github.com/mashiro/urdr/store"
-	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
 func (c *cell) ReadEvent(ctx context.Context, r *v.ReadEventRequest) (*v.ReadEventResponse, error) {
@@ -63,13 +62,9 @@ func (c *cell) ListStreams(ctx context.Context, r *v.Inspection_ListStreamsReque
 		return nil, invalidCellRequest()
 	}
 	limit := cellinspect.Filter(r)
-	items, err := c.db.Streams(ctx, store.StreamFilter{Type: r.GetStreamType(), Prefix: r.GetIdPrefix(), After: r.GetAfterId(), Limit: limit})
+	heads, err := c.db.Streams(ctx, store.StreamFilter{Type: r.GetStreamType(), Prefix: r.GetIdPrefix(), After: r.GetAfterId(), Limit: limit})
 	if err != nil {
 		return nil, storageError(err)
-	}
-	var heads []*v.StreamSummary
-	for _, st := range items {
-		heads = append(heads, v.StreamSummary_builder{StreamType: st.Stream.Type, StreamId: st.Stream.ID, Version: st.Version, UpdatedAt: timestamppb.New(st.UpdatedAt)}.Build())
 	}
 	return cellinspect.Streams(heads, limit), nil
 }
