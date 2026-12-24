@@ -12,6 +12,7 @@ import (
 
 	"github.com/mashiro/urdr"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
+	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
 	"github.com/mashiro/urdr/recovery"
 	"github.com/mashiro/urdr/urdrtest"
 )
@@ -76,6 +77,7 @@ func TestOmittingAFailedUpdate(t *testing.T) {
 				t.Fatal(err)
 			}
 			stop()
+			checkOmissions(t, p.cell, "op", false)
 			broken.Store(false)
 			if b.total(t, "v1", "a") != 0 {
 				t.Fatal("the update ran")
@@ -99,6 +101,7 @@ func TestOmittingAFailedUpdate(t *testing.T) {
 			if err := next.view.Await(ctx, second); err != nil {
 				t.Fatal(err)
 			}
+			checkOmissions(t, next.cell, "", true)
 			next.wantStatus(t, first, urdr.AppliedOmitted)
 			next.wantList(t, "a", second, 7)
 		})
@@ -151,6 +154,7 @@ func TestOperatorRecoversAnAppliedUpdate(t *testing.T) {
 		if err := p.view.Await(ctx, token); err != nil {
 			t.Fatal(err)
 		}
+		checkOmissions(t, c, "", false)
 		p.wantStatus(t, token, urdr.AppliedAll)
 		p.wantList(t, "a", token, 4)
 	})
@@ -275,7 +279,100 @@ func TestConflictingLedgerEntryLeavesTheFailureAvailable(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	checkOmissions(t, p.cell, "", false)
 	if result, err := p.view.SkipFailed(ctx, pos, "fresh", "operator"); err != nil || result != urdr.ViewOmitted {
 		t.Fatal(result, err)
 	}
+}
+
+func checkOmissions(t *testing.T, c urdr.Cell, op string, omitted bool) {
+	t.Helper()
+	out, err := c.ReadView(t.Context(), v.ReadViewRequest_builder{View: "ledger"}.Build())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := out.GetState()
+	ids := s.GetOmissions()
+	if (op == "" && len(ids) != 0) || (op != "" && (len(ids) != 1 || ids[0] != op)) || (len(s.GetOmitted()) > 0) != omitted {
+		t.Fatalf("want reservation %q, omitted %t, got %v", op, omitted, s)
+	}
+}
+
+func TestAnActionWaitingForAnUpdatePreventsOmission(t *testing.T) {
+	overBoth(t, func(t *testing.T, c urdr.Cell) {
+		ctx := awaitCtx(t)
+		p := process(newBooks(t), c, "v1", func(context.Context, pgx.Tx, []accountEnvelope) error {
+			return errors.New("poison")
+		}, urdr.WithMaxRetries(0))
+		p.view.AllowOmissions(recovery.SkipDirectory(t.TempDir()))
+		a := urdr.NewAction(p.app, "notices", urdr.WithMaxParked(2))
+		urdr.On(a, p.accounts, (*testv1.AccountEvent).GetDeposited, "notice", func(context.Context, urdr.ActionContext, *testv1.Deposited) error { return nil }, urdr.WithPublicView(p.view))
+		p.migrated(t)
+		pos := endOf(t, p.put(t, "a", 5))
+		urdrtest.Run(t, p.app)
+		eventually(t, "the failure and the wait", func() bool {
+			f, err := c.ReadFailure(ctx, v.ReadFailureRequest_builder{Subscriber: "ledger@v1"}.Build())
+			w := parked(t, c, "notices")
+			return err == nil && f.GetFailure().GetPosition() == pos && len(w) == 1 && w[0].GetWaiting()
+		})
+		if _, err := p.view.SkipFailed(ctx, pos, "blocked", "operator"); connect.CodeOf(err) != connect.CodeFailedPrecondition {
+			t.Fatalf("omission despite pending Action: %v", err)
+		}
+		checkOmissions(t, c, "", false)
+	})
+}
+
+type interruptedRelease struct {
+	urdr.Cell
+	after bool
+	stop  atomic.Bool
+}
+
+func (c *interruptedRelease) ReleaseOmission(ctx context.Context, r *v.ReleaseOmissionRequest) (*v.ReleaseOmissionResponse, error) {
+	if !c.stop.Swap(false) {
+		return c.Cell.ReleaseOmission(ctx, r)
+	}
+	if c.after {
+		if _, err := c.Cell.ReleaseOmission(ctx, r); err != nil {
+			return nil, err
+		}
+	}
+	return nil, errLostSkip
+}
+
+func TestInterruptedOmissionRelease(t *testing.T) {
+	overBoth(t, func(t *testing.T, cell urdr.Cell) {
+		ctx := awaitCtx(t)
+		c := &interruptedRelease{Cell: cell}
+		p := process(newBooks(t), c, "v1", func(context.Context, pgx.Tx, []accountEnvelope) error { return errors.New("poison") }, urdr.WithMaxRetries(0))
+		p.view.AllowOmissions(recovery.SkipDirectory(t.TempDir()))
+		p.migrated(t)
+		pos := endOf(t, p.put(t, "a", 5))
+		skip := func(op string) (urdr.ViewResult, error) { return p.view.SkipFailed(ctx, pos, op, "actor") }
+		// No failure yet. Drop the cancellation request before it reaches the Cell.
+		c.stop.Store(true)
+		if _, err := skip("early"); !errors.Is(err, errLostSkip) {
+			t.Fatal(err)
+		}
+		checkOmissions(t, cell, "early", false)
+		urdrtest.Run(t, p.app)
+		eventually(t, "a failure after cancellation", func() bool {
+			f, err := c.ReadFailure(ctx, v.ReadFailureRequest_builder{Subscriber: "ledger@v1"}.Build())
+			return err == nil && f.GetFailure().GetPosition() == pos
+		})
+		if _, err := skip("early"); err == nil {
+			t.Fatal("a late retry omitted a new failure")
+		}
+		checkOmissions(t, cell, "", false)
+		// Lose the reply after both the decision and release have committed.
+		c.after = true
+		c.stop.Store(true)
+		if _, err := skip("later"); !errors.Is(err, errLostSkip) {
+			t.Fatal(err)
+		}
+		checkOmissions(t, cell, "", true)
+		if result, err := skip("later"); err != nil || result != urdr.ViewOmitted {
+			t.Fatal(result, err)
+		}
+	})
 }

@@ -4,15 +4,19 @@
 module Omissions {
   pure val fault = "normal"
   type State = {
-    pin: bool, grant: bool, prepared: bool, app: str,
+    cancelled: bool, pin: bool, grant: bool, prepared: bool, app: str,
     ledger: str, history: str, ordinary: bool, prohibited: bool
   }
   var s: State
-  action init = s' = { pin: false, grant: true, prepared: false, app: "",
+  action init = s' = { cancelled: false, pin: false, grant: true, prepared: false, app: "",
     ledger: "", history: "", ordinary: false, prohibited: false }
 
   action step = any {
+    // Two callers can both have the reservation. If one cannot find
+    // the failure, it closes the operation before releasing the View.
     all { not(s.pin), s.history == "",
+      s' = { ...s, cancelled: true } },
+    all { not(s.pin), s.history == "", not(s.cancelled) or fault == "retry",
       s' = { ...s, pin: true, grant: fault == "live" } },
     all { s.pin, s' = { ...s, prepared: true } },
     all { s.app == "" or fault == "late",
@@ -31,5 +35,6 @@ module Omissions {
   val intent = s.prohibited implies s.prepared
   val winner = not(s.ordinary and s.prohibited)
   val confirmed = s.history != "" implies (s.history == s.ledger and s.history == s.app)
-  val safety = revoked and intent and winner and confirmed
+  val closed = s.cancelled implies (not(s.pin) and s.history == "")
+  val safety = closed and revoked and intent and winner and confirmed
 }

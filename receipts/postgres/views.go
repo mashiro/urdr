@@ -91,8 +91,12 @@ func (s *Views) SetEpoch(ctx context.Context, source, epoch string) error {
 	return err
 }
 
-// Register stores g, or returns the generation that has its name.
+// Register stores g, or returns the generation that has its name. It also makes
+// the row of the View, which every update locks.
 func (s *Views) Register(ctx context.Context, tx pgx.Tx, g urdr.ViewGeneration) (urdr.ViewGeneration, error) {
+	if _, err := tx.Exec(ctx, `INSERT INTO urdr_views (view) VALUES ($1) ON CONFLICT (view) DO NOTHING`, g.View); err != nil {
+		return urdr.ViewGeneration{}, err
+	}
 	if _, err := tx.Exec(ctx, `INSERT INTO urdr_view_generations (view, generation, id, source, epoch, contract)
 		VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (view, generation) DO NOTHING`,
 		g.View, g.Name, g.ID, g.Source, g.Epoch, g.Contract); err != nil {
@@ -104,38 +108,64 @@ func (s *Views) Register(ctx context.Context, tx pgx.Tx, g urdr.ViewGeneration) 
 	return stored, err
 }
 
-// Publish makes g public unless the View has a public generation. The row of the
-// View orders those who publish its first one.
-func (s *Views) Publish(ctx context.Context, tx pgx.Tx, g urdr.ViewGeneration) error {
-	if err := lockGeneration(ctx, tx, g); err != nil {
-		return err
+var stageNames = map[urdr.ViewSwitchStage]string{urdr.ViewFrozen: "frozen", urdr.ViewPublished: "published", urdr.ViewAborted: "aborted"}
+
+// Lock reads the row of the View and locks it, also when nobody has registered
+// a generation yet.
+func (s *Views) Lock(ctx context.Context, tx pgx.Tx, view string) (urdr.ViewAuthority, error) {
+	if _, err := tx.Exec(ctx, `INSERT INTO urdr_views (view) VALUES ($1) ON CONFLICT (view) DO NOTHING`, view); err != nil {
+		return urdr.ViewAuthority{}, err
 	}
-	_, err := tx.Exec(ctx, `INSERT INTO urdr_views (view, public_id) VALUES ($1, $2) ON CONFLICT (view) DO NOTHING`, g.View, g.ID)
+	var a urdr.ViewAuthority
+	var stage string
+	if err := tx.QueryRow(ctx, `SELECT coalesce(public_id, ''), retired, erasures, coalesce(operation, ''), operation_number, coalesce(stage, ''),
+			coalesce(from_id, ''), coalesce(to_id, ''), erasures_at_freeze FROM urdr_views WHERE view = $1 FOR UPDATE`, view).
+		Scan(&a.Public, &a.Retired, &a.Erasures, &a.Switch.Operation, &a.Switch.Number, &stage, &a.Switch.From, &a.Switch.To, &a.Switch.Erasures); err != nil {
+		return urdr.ViewAuthority{}, err
+	}
+	if stage == "" {
+		return a, nil
+	}
+	for known, name := range stageNames {
+		if name == stage {
+			a.Switch.Stage = known
+			return a, nil
+		}
+	}
+	return urdr.ViewAuthority{}, fmt.Errorf("postgres: unknown stage %q of a switch", stage)
+}
+
+// Save changes the row that Lock has locked.
+func (s *Views) Save(ctx context.Context, tx pgx.Tx, view string, a urdr.ViewAuthority) error {
+	stage, known := stageNames[a.Switch.Stage]
+	if !known && a.Switch != (urdr.ViewSwitchRecord{}) {
+		return fmt.Errorf("postgres: unknown stage %d of a switch", a.Switch.Stage)
+	}
+	changed, err := tx.Exec(ctx, `UPDATE urdr_views SET public_id = nullif($2, ''), retired = coalesce($3::text[], '{}'), erasures = $4, operation = nullif($5, ''),
+			operation_number = $6, stage = nullif($7, ''), from_id = nullif($8, ''), to_id = nullif($9, ''), erasures_at_freeze = $10 WHERE view = $1`,
+		view, a.Public, a.Retired, a.Erasures, a.Switch.Operation, a.Switch.Number, stage, a.Switch.From, a.Switch.To, a.Switch.Erasures)
+	if err == nil && changed.RowsAffected() == 0 {
+		err = fmt.Errorf("postgres: save the authority of View %q after Lock", view)
+	}
 	return err
 }
 
-// holdGeneration finds a generation only as it was registered and in the epoch
-// of its source. It keeps both from changing until the transaction ends.
-const holdGeneration = `SELECT FROM urdr_view_generations g JOIN urdr_view_sources s USING (source, epoch)
-	WHERE g.view = $1 AND g.generation = $2 AND g.id = $3 AND source = $4 AND epoch = $5 AND g.contract = $6 FOR SHARE`
-
-func lockGeneration(ctx context.Context, tx pgx.Tx, g urdr.ViewGeneration) error {
-	if found, err := tx.Exec(ctx, holdGeneration, g.View, g.Name, g.ID, g.Source, g.Epoch, g.Contract); err != nil {
-		return err
-	} else if found.RowsAffected() == 0 {
-		return errNotHeld(g)
-	}
-	return nil
-}
+// holdGeneration finds a generation only as it was registered, in the epoch of
+// its source and while the View lets it write. It keeps all three from changing
+// until the transaction ends.
+const holdGeneration = `SELECT v.public_id IS NOT DISTINCT FROM g.id
+	FROM urdr_view_sources s JOIN urdr_views v ON v.view = $1 JOIN urdr_view_generations g USING (source, epoch)
+	WHERE g.view = $1 AND g.generation = $2 AND g.id = $3 AND source = $4 AND epoch = $5 AND g.contract = $6
+		AND g.id <> ALL(v.retired) AND (v.stage = 'frozen' AND g.id IN (v.from_id, v.to_id)) IS NOT TRUE FOR SHARE`
 
 func errNotHeld(g urdr.ViewGeneration) error {
-	return fmt.Errorf("postgres: this database does not hold generation %q of View %q in the epoch and as this process registered it: restart the process", g.Name, g.View)
+	return fmt.Errorf("postgres: generation %q of View %q may not write: a switch froze it, it is retired, or this database does not hold it in the epoch and as this process registered it", g.Name, g.View)
 }
 
 // Claim records the positions and returns the new ones. It waits for another
 // transaction that has claimed one of them and has not ended. A shared lock on
-// the rows of the generation and its source keeps them from changing until tx
-// ends.
+// the rows of the View, the generation and its source keeps them from changing
+// until tx ends.
 func (s *Views) Claim(ctx context.Context, tx pgx.Tx, g urdr.ViewGeneration, positions []string) ([]string, error) {
 	var b pgx.Batch
 	b.Queue(holdGeneration, g.View, g.Name, g.ID, g.Source, g.Epoch, g.Contract)
@@ -164,14 +194,15 @@ func (s *Views) Claim(ctx context.Context, tx pgx.Tx, g urdr.ViewGeneration, pos
 // Omit records a prohibition under the same key as Claim. The generation
 // must be public and still belong to the current epoch of the source.
 func (s *Views) Omit(ctx context.Context, tx pgx.Tx, g urdr.ViewGeneration, position string) (urdr.ViewResult, error) {
-	if err := lockGeneration(ctx, tx, g); err != nil {
-		return 0, err
+	var public bool
+	err := tx.QueryRow(ctx, holdGeneration, g.View, g.Name, g.ID, g.Source, g.Epoch, g.Contract).Scan(&public)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, errNotHeld(g)
 	}
-	found, err := tx.Exec(ctx, `SELECT FROM urdr_views WHERE view = $1 AND public_id = $2 FOR SHARE`, g.View, g.ID)
 	if err != nil {
 		return 0, err
 	}
-	if found.RowsAffected() == 0 {
+	if !public {
 		return 0, fmt.Errorf("postgres: generation %q of View %q is not public", g.Name, g.View)
 	}
 

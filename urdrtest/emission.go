@@ -37,12 +37,22 @@ func (e emissions) Update(ctx context.Context, fn func(emission.Tx) error) error
 		return err
 	}
 	defer e.c.mu.Unlock()
-	tx := &emissionTx{e.c, e.c.emission, map[string][]byte{}}
+	return e.c.updateEmission(fn)
+}
+
+// updateEmission is one transaction. The caller holds the lock.
+func (c *Cluster) updateEmission(fn func(emission.Tx) error) error {
+	tx := &emissionTx{c: c, version: c.emission, records: map[string][]byte{}, limits: map[laneKey]*uint64{}}
 	if err := fn(tx); err != nil {
 		return err
 	}
-	e.c.emission = tx.version
-	maps.Copy(e.c.emissionRecords, tx.records)
+	c.emission = tx.version
+	maps.Copy(c.emissionRecords, tx.records)
+	for k, limit := range tx.limits {
+		if l := c.lanes[k]; l != nil {
+			l.limit = limit
+		}
+	}
 	return nil
 }
 
@@ -66,6 +76,7 @@ type emissionTx struct {
 	c       *Cluster
 	version uint64
 	records map[string][]byte
+	limits  map[laneKey]*uint64
 }
 
 func (tx *emissionTx) Get(key string) ([]byte, error) {
@@ -130,6 +141,46 @@ func (tx *emissionTx) Handled(name string, ends []string) (bool, error) {
 	}
 	return true, nil
 }
+
+func (tx *emissionTx) Hold(names []string) error {
+	tx.limit(names, func(int) *uint64 { return new(uint64(0)) })
+	return nil
+}
+
+func (tx *emissionTx) Cut(names []string) ([]string, error) {
+	tx.limit(names, func(j int) *uint64 { return new(uint64(len(tx.c.logs[j]))) })
+	return tx.Ends()
+}
+
+func (tx *emissionTx) Open(names []string) error {
+	tx.limit(names, func(int) *uint64 { return nil })
+	return nil
+}
+
+func (tx *emissionTx) limit(names []string, at func(shard int) *uint64) {
+	for _, name := range names {
+		for j := range tx.c.shards {
+			tx.limits[laneKey{name, j}] = at(j)
+		}
+	}
+}
+
+func (tx *emissionTx) Starts(name string) ([]string, error) {
+	starts := make([]string, tx.c.shards)
+	for j := range starts {
+		if l := tx.c.lanes[laneKey{name, j}]; l != nil && l.start > 0 {
+			starts[j] = tx.c.position(j, l.start)
+		}
+	}
+	return starts, nil
+}
+
+func (tx *emissionTx) ShardOf(position string) (int, error) {
+	j, _, err := tx.c.place(position)
+	return j, err
+}
+
+func (tx *emissionTx) ComparePositions(a, b string) (int, bool) { return tx.c.ComparePositions(a, b) }
 
 func (tx *emissionTx) Claim(r *v.CommitAtomicRequest) error {
 	if tx.c.deleted[cellatomic.Ref(r.GetDecisions()[0])] {

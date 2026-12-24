@@ -151,7 +151,7 @@ shard. Collection of outcomes leaves this key alone. It holds the committed
 versions, rejection bit and a checksum bound to the request fingerprint.
 The key omits the stream IDs and the value omits the response and token.
 
-Cell state uses the shard prefix of layout 32. A timer, its due index,
+Cell state uses the shard prefix of layout 35. A timer, its due index,
 its committed firings and the records of its reservations share the shard
 selected by the timer name. Steps and
 failures live on the event shard. A pause or resume updates the subscriber
@@ -206,6 +206,14 @@ and acknowledgements do not touch it. Commands do not either. Clearing a lane
 by hand adds no conflict. Only clear one that is
 [halted](OPERATIONS.md#recovering-from-an-isolated-subscriber-lane-halt): the
 halt has added it.
+
+A switch of a tracked View stops and limits the grants of some subscribers. It
+cannot do that in their lanes, which it would have to read while deliveries
+write them. The limit is a key per lane, `"lane-limit"`, that counts the events
+of the shard which the lane may get. The switch writes it without a read. Every
+transaction that issues a grant to a View or an Action reads it with conflict
+tracking, so none misses it. Renewals and plain acknowledgements do not read it.
+The key exists only during a switch and after a generation has retired.
 
 Claims that an operation rebuilt are stored under their own namespace name,
 which contains the number of the operation. Activation changes the
@@ -335,7 +343,7 @@ restore. In an isolated domain `Inspect` reports it as damage of the `log`.
 
 ## Write and delivery limits
 
-Open atomically binds layout 32, a durable source ID and 1–256 shards to the
+Open atomically binds layout 35, a durable source ID and 1–256 shards to the
 domain. It also stores the domain's epochs and the key that signs [command
 tokens](API.md#command-tokens). Every query reads the current epoch, beside its
 other reads and at the same read version. That is one key of the domain,

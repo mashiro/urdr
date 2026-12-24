@@ -84,7 +84,11 @@ func (c *cli) parked(ctx context.Context, cmd *ucli.Command) error {
 	}
 	w := c.table("TYPE", "ID", "VERSION", "POSITION", "FAILURES", "SINCE", "RETRY_AT", "ERROR")
 	for _, p := range res.GetStreams() {
-		row(w, p.GetStreamType(), p.GetStreamId(), p.GetVersion(), p.GetPosition(), p.GetFailures(), timeText(p.GetSince()), timeText(p.GetRetryAt()), p.GetError())
+		var failures any = p.GetFailures()
+		if p.GetWaiting() {
+			failures = "waiting"
+		}
+		row(w, p.GetStreamType(), p.GetStreamId(), p.GetVersion(), p.GetPosition(), failures, timeText(p.GetSince()), timeText(p.GetRetryAt()), p.GetError())
 	}
 	return w.Flush()
 }

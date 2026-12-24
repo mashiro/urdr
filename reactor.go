@@ -36,7 +36,9 @@ type Reactor struct {
 	handlers map[string][]reactionHandler
 	// takes tells, for each handler of a stream type, the cases of the
 	// type's events it takes; nil for every case.
-	takes       map[string][]func() []string
+	takes map[string][]func() []string
+	// waits holds, for each stream type, the handlers that wait for Views.
+	waits       map[string][]handlerWait
 	workers     int
 	destination *Destination
 	// Keep splitting a rejected batch across rate windows, even if the
@@ -451,8 +453,9 @@ func (e skipError) Unwrap() error { return e.err }
 // pageLimit bounds the size of a page. Zero uses the default of the Cell.
 func pageLimit(limit int) uint32 { return uint32(min(max(0, limit), 1000)) }
 
-// Parked is a stream that waits for a reactor to handle a failed event of its,
-// while the reactor goes on with other streams (WithMaxParked).
+// Parked is a stream that waits for a reactor to handle an event of its that
+// failed or waits for a View, while the reactor goes on with other streams
+// (WithMaxParked).
 type Parked struct {
 	Type, ID string
 	// Version is that of the event, at Position. Later events follow in order.
@@ -466,6 +469,10 @@ type Parked struct {
 	// RetryAt is when it is tried again. It is zero when the stream waits for
 	// an operator (WithMaxRetries). Nothing is retried during a pause.
 	RetryAt time.Time
+	// Waiting says that the event did not fail, but waits for a View
+	// (WithPublicView, WithAppliedView). Error names the View then, and Failures
+	// is zero.
+	Waiting bool
 }
 
 // Parked lists one page of parked streams. Pass the next cursor as after to
@@ -478,7 +485,7 @@ func (r *Reactor) Parked(ctx context.Context, after string, limit int) ([]Parked
 	}
 	out := make([]Parked, len(page.GetStreams()))
 	for i, f := range page.GetStreams() {
-		out[i] = Parked{Type: f.GetStreamType(), ID: f.GetStreamId(), Version: f.GetVersion(), Position: f.GetPosition(), Error: f.GetError(), Failures: int(f.GetFailures()), Since: micros(f.GetSinceMicros()), RetryAt: micros(f.GetRetryMicros())}
+		out[i] = Parked{Type: f.GetStreamType(), ID: f.GetStreamId(), Version: f.GetVersion(), Position: f.GetPosition(), Error: f.GetError(), Failures: int(f.GetFailures()), Since: micros(f.GetSinceMicros()), RetryAt: micros(f.GetRetryMicros()), Waiting: f.GetWaiting()}
 	}
 	return out, page.GetNext(), nil
 }

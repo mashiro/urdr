@@ -45,6 +45,7 @@ type Tx interface {
 	// Claim records the claims of one stream in the namespaces as they are. It
 	// leaves out a stream that is deleted.
 	Claim(*v.CommitAtomicRequest) error
+	Lanes
 }
 
 // Store is what a Cell implements for the service.
@@ -460,6 +461,11 @@ func begin(tx Tx, id string, declared *v.EmissionContract, ended []*v.EndedProce
 	if err != nil {
 		return nil, nil, nil, err
 	}
+	if other, err := tx.Get(switchKey + id); err != nil {
+		return nil, nil, nil, err
+	} else if other != nil {
+		return nil, nil, nil, conflict("the operation %q switched a View: use another ID", id)
+	}
 	number := state.GetOperationNumber() + 1
 	if found {
 		if op.GetStage() != v.EmissionOperation_STAGE_CLOSING && op.GetStage() != v.EmissionOperation_STAGE_CLOSED {
@@ -467,7 +473,7 @@ func begin(tx Tx, id string, declared *v.EmissionContract, ended []*v.EndedProce
 		}
 		number = op.GetNumber()
 	} else if state.GetOperationId() != "" {
-		return nil, nil, nil, conflict("the operation %q is changing the emission contract: activate or abort it first", state.GetOperationId())
+		return nil, nil, nil, conflict("the operation %q runs in this Cell: complete or abort it first", state.GetOperationId())
 	}
 	p, err := change(active, declared, ended, remembered(tx), number)
 	if err != nil {

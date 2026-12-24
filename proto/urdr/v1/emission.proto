@@ -29,6 +29,41 @@ service CellEmissionService {
   rpc ActivateEmission(ActivateEmissionRequest) returns (ActivateEmissionResponse);
   // AbortEmission opens the events again under the former contract.
   rpc AbortEmission(AbortEmissionRequest) returns (AbortEmissionResponse);
+
+  // The next calls move the public generation of a tracked View. A switch is
+  // an operation like a change of the contract, so only one of either runs at a
+  // time. The application's database decides whether the new generation becomes
+  // public. The caller reads that decision before it calls Activate or Abort.
+
+  // ReadView returns which generation of a View the Cell lets become public,
+  // and what depends on it.
+  rpc ReadView(ReadViewRequest) returns (ReadViewResponse);
+  // BeginViewSwitch closes the events of the Actions that need the public
+  // generation, and stops both generations at one position on every shard.
+  // Repeating a call returns the operation.
+  rpc BeginViewSwitch(BeginViewSwitchRequest) returns (BeginViewSwitchResponse);
+  // PrepareViewSwitch records that everything up to the cut is done.
+  // FailedPrecondition while a generation or an Action still has work.
+  rpc PrepareViewSwitch(PrepareViewSwitchRequest) returns (PrepareViewSwitchResponse);
+  // ActivateViewSwitch follows a committed publication. The Actions depend on
+  // the new generation from then on, and all work goes on.
+  rpc ActivateViewSwitch(ActivateViewSwitchRequest) returns (ActivateViewSwitchResponse);
+  // AbortViewSwitch follows a committed abort. All work goes on as before.
+  rpc AbortViewSwitch(AbortViewSwitchRequest) returns (AbortViewSwitchResponse);
+  // RetireView ends a generation for good. FailedPrecondition for the one that
+  // the Actions depend on.
+  rpc RetireView(RetireViewRequest) returns (RetireViewResponse);
+
+  // ReserveOmission keeps switches and new dependencies of a View out while an
+  // operator rules out one of its updates. FailedPrecondition while a switch
+  // runs, for a generation that is not the serving one, and while an Action
+  // that depends on the View is not done with the event. A repeated call
+  // returns the reservation as it is, also after its end, and never makes
+  // another one.
+  rpc ReserveOmission(ReserveOmissionRequest) returns (ReserveOmissionResponse);
+  // ReleaseOmission ends the reservation as completed or aborted. Repeating the
+  // same end succeeds.
+  rpc ReleaseOmission(ReleaseOmissionRequest) returns (ReleaseOmissionResponse);
 }
 
 // EmissionPermit is what a writer or worker believes about the contract. The
@@ -245,4 +280,173 @@ message AbortEmissionRequest {
 }
 message AbortEmissionResponse {
   EmissionOperation operation = 1;
+}
+
+// ViewState is what the Cell keeps of a tracked View apart from the lanes of its
+// generations. Every change of it is one transaction with the operation.
+message ViewState {
+  string view = 1;
+  // The subscriber of the generation that may be public. The first one that the
+  // Cell accepted is, until a switch activates another one.
+  string serving = 2;
+  // The Actions that wait for the View, sorted. They never leave.
+  repeated string dependents = 3;
+  // The switch that runs.
+  string operation_id = 4;
+  // The generations that ended for good.
+  repeated string retired = 5;
+  // The IDs of the omissions in progress.
+  repeated string omissions = 6;
+  // What each generation omitted, if it did. A dependency can only start after
+  // the omissions of the serving one.
+  repeated ViewOmissions omitted = 7;
+}
+
+message ViewOmissions {
+  // The subscriber of the generation.
+  string subscriber = 1;
+  // The last omitted event on each shard that has one.
+  repeated EmissionCut last = 2;
+}
+
+message ViewSwitch {
+  enum Stage {
+    STAGE_UNSPECIFIED = 0;
+    // The events of the dependents are closed. The cut is not known yet.
+    STAGE_CLOSING = 1;
+    // Both generations stop at the cut.
+    STAGE_CUT = 2;
+    // Everything up to the cut is done. The application may compare and publish.
+    STAGE_PREPARED = 3;
+    STAGE_ACTIVATED = 4;
+    STAGE_ABORTED = 5;
+  }
+  // The caller chooses the ID. It never starts another operation.
+  string id = 1;
+  // The number that this operation took from those of all operations.
+  uint64 number = 2;
+  Stage stage = 3;
+  string view = 4;
+  // The subscribers of the two generations and the IDs of their records in the
+  // application's database.
+  string from = 5;
+  string to = 6;
+  string from_generation = 7;
+  string to_generation = 8;
+  // The former generation is lost. Nothing waits for it, and the dependents
+  // stop until the new one is public.
+  bool rebuild = 9;
+  // The Actions that need the public generation.
+  repeated string dependents = 10;
+  repeated ClosedEvents closed = 11;
+  // The end of every shard after the events were closed. No later event depends
+  // on the former generation.
+  repeated EmissionCut last_dependent = 12;
+  // The position at which both generations stop. It is never before the one
+  // above.
+  repeated EmissionCut cut = 13;
+  // The epoch in which it began. After a restore it can only be aborted.
+  string epoch = 14;
+}
+
+message ReadViewRequest {
+  string view = 1;
+  // Also return this operation.
+  string operation_id = 2;
+}
+message ReadViewResponse {
+  string source_epoch = 1;
+  // Unset when no generation of the View has started.
+  ViewState state = 2;
+  // Unset when the operation does not exist or is one of another View.
+  ViewSwitch operation = 3;
+}
+
+message BeginViewSwitchRequest {
+  string source_epoch = 1;
+  string operation_id = 2;
+  string view = 3;
+  // The subscriber that must be the serving one.
+  string from = 4;
+  string to = 5;
+  bool rebuild = 6;
+  // The last operation number that the application's database knows. A restored
+  // Cell can have forgotten it, so the new number is greater than both.
+  uint64 after_number = 7;
+}
+message BeginViewSwitchResponse {
+  ViewSwitch operation = 1;
+}
+
+message PrepareViewSwitchRequest {
+  EmissionStage stage = 1;
+}
+message PrepareViewSwitchResponse {
+  ViewSwitch operation = 1;
+}
+
+message ActivateViewSwitchRequest {
+  EmissionStage stage = 1;
+}
+message ActivateViewSwitchResponse {
+  ViewSwitch operation = 1;
+}
+
+message AbortViewSwitchRequest {
+  EmissionStage stage = 1;
+}
+message AbortViewSwitchResponse {
+  ViewSwitch operation = 1;
+}
+
+message RetireViewRequest {
+  string source_epoch = 1;
+  string view = 2;
+  string subscriber = 3;
+}
+message RetireViewResponse {}
+
+// ViewOmission is one update that an operator rules out.
+message ViewOmission {
+  enum Stage {
+    STAGE_UNSPECIFIED = 0;
+    STAGE_RESERVED = 1;
+    // The omission has taken effect.
+    STAGE_COMPLETED = 2;
+    // Nothing was omitted, and nothing will be under this ID.
+    STAGE_ABORTED = 3;
+  }
+  string operation_id = 1;
+  string view = 2;
+  string subscriber = 3;
+  // The ID of the generation in the application's database.
+  string generation = 4;
+  string position = 5;
+  Stage stage = 6;
+}
+
+message ReserveOmissionRequest {
+  string source_epoch = 1;
+  string operation_id = 2;
+  string subscriber = 3;
+  string generation = 4;
+  string position = 5;
+}
+message ReserveOmissionResponse {
+  ViewOmission omission = 1;
+}
+
+message ReleaseOmissionRequest {
+  string source_epoch = 1;
+  // It must name the reservation as it was made. An abort of an ID that has
+  // none is recorded, so that a late reservation cannot begin.
+  string operation_id = 2;
+  string subscriber = 3;
+  string generation = 4;
+  string position = 5;
+  // Whether the omission took effect. Without it the operation was aborted.
+  bool completed = 6;
+}
+message ReleaseOmissionResponse {
+  ViewOmission omission = 1;
 }

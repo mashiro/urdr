@@ -26,6 +26,13 @@ func Inspect(get Get, controls ...uint64) error {
 	if id == "" {
 		return nil
 	}
+	change := new(v.ViewSwitch)
+	if found, err := load(get, switchKey+id, change); err != nil || found {
+		if err == nil && change.GetNumber() != state.GetOperationNumber() {
+			err = damaged(switchKey + id)
+		}
+		return err
+	}
 	op := new(v.EmissionOperation)
 	if found, err := load(get, operationKey+id, op); err != nil || !found || op.GetNumber() != state.GetOperationNumber() {
 		return cmpErr(err, damaged(operationKey+id))

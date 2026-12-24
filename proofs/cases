@@ -1,3 +1,8 @@
+ActionSteps-early kept
+ActionSteps-normal 10 fenced stable kept
+ActionSteps-overwrite stable
+ActionSteps-rename kept
+ActionSteps-stale fenced
 Applied-again once
 Applied-candidate truthful
 Applied-claim whole
@@ -21,6 +26,14 @@ Cells-rebind pinned
 Cells-scope durable
 Checkpoint-early processed
 Checkpoint-normal 496 processed
+DecisionProof-again closed
+DecisionProof-body minimal
+DecisionProof-normal 20 retained scoped minimal closed
+DecisionProof-public scoped
+DecisionProof-purge retained
+DecisionProof-second minimal
+DecisionProof-split retained
+DecisionProof-target scoped
 Decisions-cas fresh
 Decisions-dedup unique
 Decisions-latest original
@@ -49,8 +62,8 @@ EffectAttempts-backup held
 EffectAttempts-late latest
 EffectAttempts-move fixed
 EffectAttempts-normal 78 unique fixed current latest sealed held decided
-EffectAttempts-pass decided
 EffectAttempts-owner current
+EffectAttempts-pass decided
 EffectAttempts-replace sealed
 EffectAttempts-stale current
 Emission-ack still
@@ -121,6 +134,19 @@ Lanes-normal 2510 relied goesOn
 Lanes-park relied
 Lanes-snapshot relied
 Lanes-tracked goesOn
+Omissions-early intent
+Omissions-erase winner
+Omissions-late winner
+Omissions-live revoked
+Omissions-normal 13 closed revoked intent winner confirmed
+Omissions-release confirmed
+Omissions-retry closed
+OptionalSkip-again closed
+OptionalSkip-grant revoked
+OptionalSkip-history recorded
+OptionalSkip-mixed optional
+OptionalSkip-normal 12 optional resolved revoked recorded closed
+OptionalSkip-pending resolved
 OutcomeKeys-head independent
 OutcomeKeys-missing final
 OutcomeKeys-normal 17 final independent retained
@@ -166,6 +192,13 @@ Resend-silence honest
 Resend-unsettled final
 Resend-vague honest
 Resend-wait final
+Reservations-again once
+Reservations-beside alone
+Reservations-depend needed
+Reservations-during alone
+Reservations-normal 93 once told alone needed
+Reservations-past needed
+Reservations-unasked needed
 Restore-check stable
 Restore-early stable
 Restore-fence covered
@@ -179,6 +212,16 @@ Stamps-normal 810 atomic ordered resume
 Stamps-reset ordered
 Stamps-single 540
 Stamps-stampOnly resume
+Switches-blind evident
+Switches-erase compared
+Switches-forget final
+Switches-guess final
+Switches-hasty final
+Switches-late compared
+Switches-looked left
+Switches-normal 284872 final agreed compared left evident
+Switches-open left
+Switches-unlimited compared
 Timers-blind ended
 Timers-claim canceled
 Timers-clear holds
@@ -204,28 +247,3 @@ Views-publish withheld
 Views-recheck truthful
 Views-reuse truthful
 Views-running settled
-Omissions-normal 11 revoked intent winner confirmed
-Omissions-live revoked
-Omissions-early intent
-Omissions-late winner
-Omissions-erase winner
-Omissions-release confirmed
-OptionalSkip-again closed
-OptionalSkip-grant revoked
-OptionalSkip-history recorded
-OptionalSkip-mixed optional
-OptionalSkip-normal 12 optional resolved revoked recorded closed
-OptionalSkip-pending resolved
-ActionSteps-early kept
-ActionSteps-normal 10 fenced stable kept
-ActionSteps-overwrite stable
-ActionSteps-rename kept
-ActionSteps-stale fenced
-DecisionProof-again closed
-DecisionProof-body minimal
-DecisionProof-normal 20 retained scoped minimal closed
-DecisionProof-public scoped
-DecisionProof-purge retained
-DecisionProof-second minimal
-DecisionProof-split retained
-DecisionProof-target scoped

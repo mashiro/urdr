@@ -5,6 +5,7 @@ import (
 
 	"connectrpc.com/connect/v2"
 
+	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/cellatomic"
 	"github.com/mashiro/urdr/internal/cellstate"
 	"github.com/mashiro/urdr/recovery"
@@ -44,14 +45,50 @@ func (t *TrackedView[Tx]) SkipFailed(ctx context.Context, position, operation, a
 	skip := recovery.ViewSkip{View: g.View, Generation: g.ID, Position: position, Operation: operation, Source: g.Source, Epoch: g.Epoch}
 	o := cellstate.Omission{Skip: skip, Subscriber: t.r.name, Contract: id, Actor: actor}
 	c := t.r.app.cell
+	reservation, err := c.ReserveOmission(ctx, v.ReserveOmissionRequest_builder{
+		SourceEpoch: g.Epoch, OperationId: operation, Subscriber: o.Subscriber, Generation: g.ID, Position: position,
+	}.Build())
+	if err != nil {
+		return 0, err
+	}
+	release := func(omitted bool) error {
+		_, err := c.ReleaseOmission(ctx, v.ReleaseOmissionRequest_builder{
+			SourceEpoch: g.Epoch, OperationId: operation, Subscriber: o.Subscriber, Generation: g.ID, Position: position, Completed: omitted,
+		}.Build())
+		return err
+	}
+	switch reservation.GetOmission().GetStage() {
+	case v.ViewOmission_STAGE_ABORTED, v.ViewOmission_STAGE_COMPLETED:
+		result, err := o.Outcome(ctx, c)
+		if err != nil {
+			return 0, err
+		}
+		if (result == recovery.Omitted) != (reservation.GetOmission().GetStage() == v.ViewOmission_STAGE_COMPLETED) {
+			return 0, connect.NewError(connect.CodeDataLoss, "inconsistent omission decision")
+		}
+		return viewResult(result)
+	case v.ViewOmission_STAGE_RESERVED:
+	case v.ViewOmission_STAGE_UNSPECIFIED:
+		return 0, connect.NewError(connect.CodeDataLoss, "missing omission reservation")
+	default:
+		return 0, connect.NewError(connect.CodeDataLoss, "unknown omission stage")
+	}
 	result, err := o.Change(ctx, c, recovery.Preparing)
 	if err != nil {
+		if err == cellstate.ErrUnclaimed {
+			if releaseErr := release(false); releaseErr != nil {
+				return 0, releaseErr
+			}
+		}
 		return 0, err
 	}
 	if result == recovery.Preparing {
 		if err := t.skips.PrepareSkip(ctx, skip); err != nil {
 			if connect.CodeOf(err) == connect.CodeAlreadyExists {
 				if releaseErr := o.ReleaseConflict(ctx, c); releaseErr != nil {
+					return 0, releaseErr
+				}
+				if releaseErr := release(false); releaseErr != nil {
 					return 0, releaseErr
 				}
 			}
@@ -82,6 +119,13 @@ func (t *TrackedView[Tx]) SkipFailed(ctx context.Context, position, operation, a
 			return 0, err
 		}
 	}
+	if err := release(result == recovery.Omitted); err != nil {
+		return 0, err
+	}
+	return viewResult(result)
+}
+
+func viewResult(result recovery.SkipResult) (ViewResult, error) {
 	switch result {
 	case recovery.Applied:
 		return ViewApplied, nil

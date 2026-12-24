@@ -337,6 +337,70 @@ func (t *emissionTx) Handled(name string, ends []string) (bool, error) {
 	return true, nil
 }
 
+// Hold conflicts with every transaction that issues a grant, and with nothing
+// else of a delivery.
+func (t *emissionTx) Hold(names []string) error {
+	return t.limit(names, func(int) ([]byte, error) { return tuple.Tuple{0}.Pack(), nil })
+}
+
+// Cut reads the count and the end of a shard at one read version. The grants
+// were held before, so none is beyond that end. Later events do not hold it back.
+func (t *emissionTx) Cut(names []string) ([]string, error) {
+	ends, err := t.Ends()
+	if err != nil {
+		return nil, err
+	}
+	return ends, t.limit(names, func(j int) ([]byte, error) {
+		n, err := t.g.total(t.tx.Snapshot().Get(t.g.key(j, "counter")).MustGet())
+		return tuple.Tuple{int64(n)}.Pack(), err
+	})
+}
+
+func (t *emissionTx) Open(names []string) error {
+	return t.limit(names, func(int) ([]byte, error) { return nil, nil })
+}
+
+func (t *emissionTx) limit(names []string, at func(shard int) ([]byte, error)) error {
+	for j := range t.g.shards {
+		value, err := at(j)
+		if err != nil {
+			return err
+		}
+		for _, name := range names {
+			if value == nil {
+				t.tx.Clear(t.g.limitKey(j, name))
+			} else {
+				t.tx.Set(t.g.limitKey(j, name), value)
+			}
+		}
+	}
+	return nil
+}
+
+func (t *emissionTx) Starts(name string) ([]string, error) {
+	starts := make([]string, t.g.shards)
+	for j, read := range t.g.readLanes(t.tx.Snapshot(), name) {
+		if _, err := t.g.relyOn(t.tx, j, name); err != nil {
+			return nil, err
+		}
+		l, err := readLane(read.MustGet())
+		if err != nil || l.Halted {
+			return nil, laneDamaged(name, j)
+		}
+		if l.Start != fromFirst {
+			starts[j] = l.Start
+		}
+	}
+	return starts, nil
+}
+
+func (t *emissionTx) ShardOf(position string) (int, error) {
+	j, _, err := t.g.place(position)
+	return j, err
+}
+
+func (t *emissionTx) ComparePositions(a, b string) (int, bool) { return t.g.log.ComparePositions(a, b) }
+
 // Claim conflicts with the deletion of the stream.
 func (t *emissionTx) Claim(r *v.CommitAtomicRequest) error {
 	if string(t.tx.Get(t.g.streamKey("head", cellatomic.Ref(r.GetDecisions()[0]))).MustGet()) == deletedHead {

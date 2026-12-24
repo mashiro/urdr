@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"maps"
 	"slices"
 	"sync"
 	"time"
@@ -127,6 +128,16 @@ type testLane struct {
 	cellstate.Lane
 	// shardTurn alternates the shard with its parked streams.
 	shardTurn bool
+	// limit is the last sequence to grant, or nil.
+	limit *uint64
+}
+
+// reach returns how far grants may go on a shard with this tail.
+func (l *testLane) reach(tail uint64) uint64 {
+	if l.limit != nil {
+		return min(tail, *l.limit)
+	}
+	return tail
 }
 
 var _ urdr.Cell = (*Cluster)(nil)
@@ -468,7 +479,7 @@ func (c *Cluster) PullDelivery(ctx context.Context, req *v1.PullDeliveryRequest)
 			l = c.newLane(sub)
 			c.lanes[lk] = l
 		}
-		if l.paused {
+		if tail = l.reach(tail); l.paused || l.ack > tail {
 			continue
 		}
 		fresh, retry := l.Ready(l.ack < tail, now)
@@ -923,6 +934,12 @@ func (c *Cluster) StartSubscriber(ctx context.Context, r *v1.StartSubscriberRequ
 			return nil, cellstate.SourceNotStarted(from)
 		}
 	}
+	undo := c.remember(sub)
+	defer func() {
+		if undo != nil {
+			undo()
+		}
+	}()
 	if _, err := c.applyState(v1.ApplyStateRequest_builder{Changes: registration}.Build()); err != nil {
 		return nil, err
 	}
@@ -962,6 +979,10 @@ func (c *Cluster) StartSubscriber(ctx context.Context, r *v1.StartSubscriberRequ
 			l.start = l.ack
 		}
 	}
+	if err := c.updateEmission(func(tx emission.Tx) error { return emission.Accept(tx, sub, r.GetContract()) }); err != nil {
+		return nil, err
+	}
+	undo = nil
 	if r.GetHandlerVersion() > c.handlerVersion(sub) {
 		if err := c.moveVersion(sub, r.GetHandlerVersion()); err != nil {
 			return nil, err
@@ -969,6 +990,30 @@ func (c *Cluster) StartSubscriber(ctx context.Context, r *v1.StartSubscriberRequ
 	}
 	out.HandlerVersion = c.handlerVersion(sub)
 	return out.Build(), nil
+}
+
+// remember returns what puts a subscriber back if its registration is refused.
+func (c *Cluster) remember(sub string) func() {
+	processors, lanes := maps.Clone(c.processors), map[laneKey]testLane{}
+	state := map[int32]map[string]*v1.StateEntry{}
+	for j := range c.logs {
+		if l := c.lanes[laneKey{sub, j}]; l != nil {
+			lanes[laneKey{sub, j}] = *l
+		}
+		state[int32(j)] = maps.Clone(c.state[int32(j)])
+	}
+	return func() {
+		c.processors = processors
+		maps.Copy(c.state, state)
+		for j := range c.logs {
+			k := laneKey{sub, j}
+			if l, ok := lanes[k]; ok {
+				*c.lanes[k] = l
+			} else {
+				delete(c.lanes, k)
+			}
+		}
+	}
 }
 
 // PauseSubscriber blocks new grants without revoking an active one.

@@ -128,7 +128,7 @@ func (c *EmissionChange) Complete(ctx context.Context) (err error) {
 		case emission.IsChanged(err) || code != connect.CodeAborted && code != connect.CodeUnavailable && !emission.IsDraining(err):
 			return err
 		}
-		wait.observe(ctx, c, err)
+		wait.observe(ctx, c.app, "a change of the emission contract waits for required processing", c.op.GetId(), c.op.GetDraining(), err)
 		if !remoteRetry(ctx, attempt) {
 			return wait.end(ctx.Err(), true)
 		}
@@ -154,10 +154,10 @@ type changeWait struct {
 	checked, logged time.Time
 }
 
-// observe keeps the answer. If the change waits for processing, it looks for
-// the failure that holds it back, and logs it when it is new and from time to
-// time.
-func (w *changeWait) observe(ctx context.Context, c *EmissionChange, err error) {
+// observe keeps the answer. If the operation waits for the subscribers, it looks
+// for the failure that holds them back, and logs what when that is new and from
+// time to time.
+func (w *changeWait) observe(ctx context.Context, app *App, what, operation string, subscribers []string, err error) {
 	now := time.Now()
 	w.last, w.since = err, now
 	if !emission.IsDraining(err) {
@@ -169,8 +169,8 @@ func (w *changeWait) observe(ctx context.Context, c *EmissionChange, err error) 
 	}
 	w.checked = now
 	failure := ""
-	for _, name := range c.op.GetDraining() {
-		out, err := c.app.cell.ReadFailure(ctx, v.ReadFailureRequest_builder{Subscriber: name}.Build())
+	for _, name := range subscribers {
+		out, err := app.cell.ReadFailure(ctx, v.ReadFailureRequest_builder{Subscriber: name}.Build())
 		if err != nil {
 			return
 		}
@@ -181,7 +181,7 @@ func (w *changeWait) observe(ctx context.Context, c *EmissionChange, err error) 
 	}
 	if failure != w.failure || now.Sub(w.logged) >= 30*time.Second {
 		w.logged = now
-		slog.WarnContext(ctx, "urdr: a change of the emission contract waits for required processing", "operation", c.op.GetId(), "err", err, "failure", failure)
+		slog.WarnContext(ctx, "urdr: "+what, "operation", operation, "err", err, "failure", failure)
 	}
 	w.failure = failure
 }

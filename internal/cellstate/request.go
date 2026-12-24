@@ -272,8 +272,13 @@ func SourceNotStarted(name string) error {
 	return cellatomic.WithReason(connect.Errorf(connect.CodeFailedPrecondition, "subscriber %q has not started, so there is no position to start from", name), sourceNotStartedReason)
 }
 
-// WaitsForSource reports whether err is that of SourceNotStarted. Another
-// process may start the source.
+// ViewNotStarted refuses a group that waits for a View without a position.
+func ViewNotStarted(name, view string) error {
+	return cellatomic.WithReason(connect.Errorf(connect.CodeFailedPrecondition, "%q waits for the View %q, of which no generation has started", name, view), sourceNotStartedReason)
+}
+
+// WaitsForSource reports whether err is that of SourceNotStarted or
+// ViewNotStarted. Another process may start what is missing.
 func WaitsForSource(err error) bool { return cellatomic.HasReason(err, sourceNotStartedReason) }
 
 // Requests lists matching requests newest first.

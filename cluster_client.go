@@ -627,9 +627,9 @@ func (a *App) runRemote(ctx context.Context, c *runConfig) {
 	for _, r := range a.reactors {
 		switch {
 		case !c.runs(r.asFollower()):
-		case r.bind != nil:
-			// It also needs the application's database. The others do not wait
-			// for that one.
+		case r.bind != nil || r.waits != nil:
+			// It also needs the application's database, or a View that does. The
+			// others do not wait for that one.
 			wg.Go(func() {
 				if a.seedForRun(ctx, []*Reactor{r}) && c.has(r) {
 					r.startWorkers(ctx, &wg)

@@ -375,7 +375,7 @@ to inspect the entire log.
 
 Upgrade every HTTP Cell server and process with direct database access
 before registering Views or Actions. Older workers may ignore contract
-checks. Use a fresh FoundationDB domain and source for layout 32. On
+checks. Use a fresh FoundationDB domain and source for layout 35. On
 PostgreSQL, start with a new database. Existing reactor names cannot be
 reused for fixed groups.
 
@@ -443,25 +443,19 @@ A tracked View (`name@generation` in the Cell) depends on two databases.
   what the View had passed. Workers that already run fail instead of writing. A
   restarted process stores a new ID, which the Cell refuses because its progress
   belongs to the old one, and a refused generation never becomes public. Do not
-  copy the old ID into the empty tables. Create the tables again and release a
-  new generation, for example `v2`. Leave the lost generation out of that
-  release, and out of `WithGeneration` too. While a release registers it,
-  `Migrate` fails, so `urdr.Run` ends and the process does not start. The new
-  generation reads the log from the beginning and becomes public when the Cell
-  accepts it. Until it has caught up, a query
-  without a token reads a list that is not complete, so keep such queries away.
+  copy the old ID into the empty tables. Create the tables again and
+  [rebuild the View](#rebuilding-a-lost-view).
 - **The application's database was restored to an earlier time.** The
   generation is the same, and the events between the backup and the crash are
   missing. The Cell does not deliver them again. Tokens of these events return
   `DataLoss`, but nothing reports the gap by itself. Stop the workers and the
-  queries before the restore. The restored generation is still public, so a new
-  one would not be read. Rebuild under a new View name. If the Cell was restored
+  queries before the restore. The restored generation is still public, until you
+  [rebuild the View](#rebuilding-a-lost-view). If the Cell was restored
   after that backup too, the database has gone back to an older epoch. Repeat
   `SetEpoch` with the current one before anybody writes to it.
 - **Only some of the tables were lost or restored.** The rows and the evidence no
   longer belong together. A query without a token can still answer from what is
-  left. Stop the queries and rebuild under a new View name, without the old View
-  in the release.
+  left. Stop the queries and [rebuild the View](#rebuilding-a-lost-view).
 - **The Cell was replaced or its source rotated.** The View refuses the old
   tables, since their evidence is about events of another history. The old
   generation stays public, because another Cell must not take a View away from
@@ -472,6 +466,70 @@ A tracked View (`name@generation` in the Cell) depends on two databases.
   has the reason of a restore.
 - **The Cell was restored.** Queries, `Applied`, `Migrate` and `View.Err` have a
   reason that `urdr.BeforeRestore` recognizes. See below.
+
+##### Switching a tracked View to another generation
+
+[API.md](API.md#switching-the-public-generation) shows the calls. The operation
+closes events, so prepare it well and keep it short:
+
+1. Release the new generation beside the public one, with tables of its own. Give
+   both to the queries (`WithGeneration`) and to the Actions that wait for the
+   View (`WithPublicView(v2, v1)`). Stop all processes that know only one.
+2. Wait until `App.Status` shows the new generation caught up.
+3. Call `BeginSwitch` and `Complete` from one process. The log names the
+   subscriber for which it waits. Until the end, commands that store an event for
+   an Action with `WithPublicView` get `Unavailable`, both generations stand
+   still, and no change of the emission contract can run.
+4. If it takes too long, call `AbortSwitch` with the same ID. Everything goes on as
+   before. Look for a stopped worker, a parked stream or an Action that cannot
+   finish without a closed event.
+
+The process that runs the operation may stop anywhere. Call the same two functions
+with the same ID again, from any process of the release. `Complete` returns nil if
+the switch is done and an error if it was aborted. Never edit the `urdr_view…`
+tables to end an operation.
+
+While the application's database is away, `Complete` and `AbortSwitch` wait or fail
+with `Unavailable`, because that database decides. The events stay closed until it
+is back. If it is lost for good in the middle of an operation, end the operation
+with `AbortSwitch` once empty tables are there, and rebuild the View.
+
+**Going back.** Keep the workers of the former generation running after the
+switch. To go back, call `BeginSwitch` on it with a new operation ID. It has to
+catch up like any other generation.
+
+**Removing the former generation.** Once nobody wants to go back, take it out of
+the release, stop the processes that run it and call `Retire(ctx, "v1")` on
+another generation. It fails while an Action still has an event for which only
+the old generation has evidence. After that drop its tables. The name `v1` stays
+used up.
+
+##### Rebuilding a lost View
+
+This replaces a public generation that nobody can trust or reach any more: its
+tables or evidence are lost, the Cell was restored, or its upcaster was replaced.
+
+1. Release a new generation, for example `v2`, with tables of its own. Leave the
+   lost one out of the release, and out of `WithGeneration` too. While a release
+   registers it, `Migrate` fails, so `urdr.Run` ends and the process does not
+   start. Keep the default start, so that the new one reads the whole log.
+2. Wait until it has caught up. Queries fail meanwhile. After a restore of the
+   Cell resume it first, like any subscriber.
+3. Call `BeginRebuild` and `Complete` on it. The function that `Complete` calls has
+   nothing to compare with. Check the new tables against what you know from
+   elsewhere, for example the totals of the streams.
+
+Actions with `WithPublicView` on the View wait from the loss to the end of the
+rebuild. Then they go on with their next event, under the same processing IDs and
+effect keys, so a destination that deduplicates gets nothing twice. If they have
+events left, the new generation must have the same handlers, cases, revision and
+order as the lost one. Otherwise `Complete` aborts the operation and says so.
+Rebuild with the same handlers first, and switch to other ones afterwards.
+
+If the Cell does not know the View, because it was restored to a time before it, the
+first generation that starts becomes public without an operation. Until it has
+caught up, a query without a token reads a list that is not complete, so keep such
+queries away.
 
 ##### Restoring the Cell under tracked Views
 
@@ -501,12 +559,11 @@ session.
 2. After `Isolate` and before `Resume`, close each of these databases with
    `pgreceipts.NewViews(pool).SetEpoch(ctx, report.Source, report.Epoch)`. The
    database of an application whose processes start much later needs it most.
-3. Give each tracked View a new name and new tables in the release, and point the
-   queries at it. Leave the old Views out, because their `Migrate` fails. A new
-   generation of the old name does not help, since the old one stays public.
-4. After `Resume` and the start, resume the new View by its name. It reads the
-   log from the beginning. Keep queries without a token away until it has caught
-   up.
+3. Give each tracked View a new generation with new tables in the release. Leave
+   the old ones out, because their `Migrate` fails.
+4. After `Resume` and the start, resume the new generation by its name and
+   [rebuild the View](#rebuilding-a-lost-view). If the backup has a switch that
+   was running, end it with `AbortSwitch` first. It can no longer be completed.
 5. Compare the old tables with the new ones if you must know which removed events
    they had, and then drop them.
 
@@ -515,9 +572,8 @@ one the database belongs to. Never call it for a copy that is given up. A
 database that nobody closed and that no new process registers in stays open to
 the updates described above.
 
-urdr cannot yet check the old tables against the log, use a part of them again,
-switch the public generation under the old name or list the Views of all
-databases that a restore affects. Keep that list yourself, and record it under
+urdr cannot yet check the old tables against the log, use a part of them again
+or list the Views of all databases that a restore affects. Keep that list yourself, and record it under
 the question `read-models`. These steps cover tracked Views alone. An ordinary
 View, `ApplyOnce` and `ObserveBatch` have no such check in their database.
 
@@ -525,15 +581,25 @@ By default, fix the handler without changing the contract or build a new
 generation. Only a generation registered with `AllowOmissions` can use the
 [operator procedure](#operator-skips-for-tracked-views).
 
-urdr cannot make another generation public yet. The first one that the Cell
-accepted stays public, and a new generation is for building and checking its
-tables. The trouble of a generation that is not public, such as a halted lane,
-does not reach the queries of the public one. Until urdr has the
-operation, give the list a new View name when its reads must move, and switch the
-query in a release as for any [rebuilt model](#rebuilding-an-application-owned-read-model).
+The trouble of a generation that is not public, such as a halted lane,
+does not reach the queries of the public one.
 Do not change the `urdr_view…` tables by hand while workers or queries run.
 
-The evidence grows by one row per event and generation. To retire a View, stop
+An Action that [waits for a View](API.md#actions-that-wait-for-a-view) has parked
+streams that show as `waiting` in `urdr parked` and in the console. Look at the
+View then: it is behind, stopped, or its database is away. The stream goes on by
+itself. A stream whose error says that the evidence is lost or that the update
+was omitted has failed, and only a rebuild of the View brings lost evidence back.
+
+Such an Action stays a dependency of the View, also when no release has it any
+more. A switch waits for its open events and names it in the log, and `Retire`
+refuses to drop evidence that it needs. Events that match it go on being stored
+after it is gone. So if you replace the Action by one with another name, let the
+old one run beside it as long as you want to switch the View. urdr cannot remove
+an Action from the Cell yet.
+
+The evidence grows by one row per event and generation. To remove a View with all
+its generations, stop
 every process that registers it, drop its tables and delete its rows from
 `urdr_views`, `urdr_view_generations` and `urdr_view_results` in one transaction.
 Leave `urdr_view_sources` alone, which closes the database to old processes. Never reuse the name of a
@@ -591,12 +657,13 @@ So for the second kind deploy the readers before anybody writes the case:
 1. Release a version that knows the case but has no command that writes it. Keep
    the old View in it, and list all of its old cases with `WithCase`. That is the
    same contract as before, so the View keeps its progress and tables. Leave the
-   upcaster's results for the old cases as they are. Add a View for the new case
-   under a new name with tables of its own.
+   upcaster's results for the old cases as they are. Add a generation of the View
+   that takes the new case too, with tables of its own.
 2. Deploy it, and stop every process of the old release, also those that only
    answer queries.
-3. Wait until `App.Status` shows the new View caught up, then switch reads to it.
-4. Release the commands that write the case. The old View passes it, and its
+3. Wait until `App.Status` shows the new generation caught up, then
+   [switch to it](#switching-a-tracked-view-to-another-generation).
+4. Release the commands that write the case. The old generation passes it, and its
    queries answer `VIEW_NO_TARGETS` for such a command.
 
 ### Changing the emission contract
@@ -625,6 +692,7 @@ plan it for a time when commands of these types may fail for a while.
 4. When `Complete` returns, move the traffic to the new release and stop the
    old one. Commands of the old release fail with `Unavailable` and its
    reactors take no more events of a changed upcaster.
+   [Rebuild](#rebuilding-a-lost-view) each tracked View of that stream type.
 
 **Required processing that stores closed events.** An Action can send a
 command that stores an event of the stream type that the change closes. While
@@ -882,8 +950,8 @@ evidence in a restore. Repeating a command under a new ID can repeat the work.
 Account for one permanent record per prepared decision, including rejections.
 The Cell writes it in the outcome transaction. The key is a 32-byte digest
 and the value is 41 or 49 bytes before database overhead. Shortening outcome
-retention does not remove these records. PostgreSQL schema 24 requires a
-new database. FoundationDB layout 32 requires a new domain and source.
+retention does not remove these records. PostgreSQL schema 27 requires a
+new database. FoundationDB layout 35 requires a new domain and source.
 
 ### Steps after a deletion
 
@@ -1103,7 +1171,7 @@ What the new epoch does to things from before it:
 | The emission contract | Kept. A change that was running at the time of the backup is running again, and its events stay closed. Complete it with the same ID, or abort it. |
 | Scheduled commands and timers | Held, also the ones that were firing. They do not run until an operator [decides about each](#scheduled-commands-after-a-restore). |
 | Subscribers | Paused, at the checkpoint of the backup. |
-| Generations of [tracked Views](#restoring-the-cell-under-tracked-views) | Closed with `FailedPrecondition`. Rebuild them under a new View name. |
+| Generations of [tracked Views](#restoring-the-cell-under-tracked-views) | Closed with `FailedPrecondition`. Rebuild the Views as new generations. |
 | Names that the backup does not have | Paused when they are first registered. |
 
 #### Scheduled commands after a restore
@@ -1817,8 +1885,10 @@ an omission was requested after a backup.
 1. Check the public generation and the failed position. Record a globally
    unique operation ID, the actor and the position before starting. Never
    reuse the ID for another request.
-2. Call `SkipFailed` on that View. The Cell pins the failure and revokes the
-   grant. The ledger must acknowledge preparation before the application
+2. Call `SkipFailed` on that View. The Cell first reserves the operation against
+   a switch, a rebuild and new dependencies. It refuses the reservation if
+   a dependent Action has yet to pass the position or has a parked stream
+   on its shard. It then pins the failure and revokes the grant. The ledger must acknowledge preparation before the application
    store attempts to prohibit the update. A worker already in its transaction
    may still win. The application store decides which result committed.
 3. If a connection fails or a process stops, leave the failure in place.
@@ -1829,7 +1899,10 @@ an omission was requested after a backup.
    the retry policy. Use a fresh ID only for the conflicting new request.
 4. Inspect the operation history. A recovered update counts as applied.
    An operator skip counts as omitted. The worker can advance in either case.
-   A confirmed omission cannot be cancelled.
+   A confirmed omission cannot be cancelled. If releasing the reservation
+   fails, repeat the call even if the operation history shows the result.
+   Only an actual omission limits the starting point of a new dependent
+   Action. A cancelled operation cannot claim a later failure.
 
 After a restore, keep the affected workers stopped. Use `VisitSkips` to
 inventory the evidence, including preparing records. A preparing record

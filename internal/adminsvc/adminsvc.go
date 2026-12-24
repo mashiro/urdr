@@ -212,7 +212,7 @@ func (s *Service) ListParkedStreams(ctx context.Context, req *urdrv1.ListParkedS
 			return nil, err
 		}
 		for _, f := range page.GetStreams() {
-			p := urdrv1.ParkedStream_builder{StreamType: f.GetStreamType(), StreamId: f.GetStreamId(), Version: f.GetVersion(), Position: f.GetPosition(), Error: f.GetError(), Failures: f.GetFailures()}
+			p := urdrv1.ParkedStream_builder{StreamType: f.GetStreamType(), StreamId: f.GetStreamId(), Version: f.GetVersion(), Position: f.GetPosition(), Error: f.GetError(), Failures: f.GetFailures(), Waiting: f.GetWaiting()}
 			if n := f.GetSinceMicros(); n != 0 {
 				p.Since = timestamppb.New(time.UnixMicro(n))
 			}

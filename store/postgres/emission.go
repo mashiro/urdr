@@ -209,6 +209,63 @@ func (t *emissionTx) Handled(name string, ends []string) (done bool, err error) 
 	return done, err
 }
 
+// Hold locks the lanes, so a pull that has not seen the limit starts over.
+func (t *emissionTx) Hold(names []string) error { return t.limit(names, "0") }
+
+// Cut reads the ends only after it has locked the lanes. No grant that is out
+// then reaches beyond them.
+func (t *emissionTx) Cut(names []string) ([]string, error) {
+	if err := t.Hold(names); err != nil {
+		return nil, err
+	}
+	ends, err := t.Ends()
+	if err != nil {
+		return nil, err
+	}
+	// The events after these ends do not count, even if they are there by now.
+	seqs := make([]int64, len(ends))
+	for j, end := range ends {
+		if end != "" {
+			key, err := t.c.eventKey(end)
+			if err != nil {
+				return nil, err
+			}
+			seqs[j] = int64(key.seq)
+		}
+	}
+	return ends, t.limit(names, "($2::int8[])[shard+1]", seqs)
+}
+
+func (t *emissionTx) Open(names []string) error { return t.limit(names, "NULL") }
+
+func (t *emissionTx) limit(names []string, value string, args ...any) error {
+	_, err := t.tx.Exec(t.ctx, `UPDATE urdr_grants g SET limit_seq=`+value+`
+ FROM (SELECT ctid FROM urdr_grants WHERE name=ANY($1) ORDER BY name,shard FOR UPDATE) l WHERE g.ctid=l.ctid`, append([]any{names}, args...)...)
+	return err
+}
+
+func (t *emissionTx) Starts(name string) ([]string, error) {
+	starts := make([]string, t.c.Shards())
+	rows, err := t.tx.Query(t.ctx, "SELECT shard,start_seq FROM urdr_grants WHERE name=$1 AND start_seq>0", name)
+	if err != nil {
+		return nil, err
+	}
+	var shard int16
+	var seq uint64
+	_, err = pgx.ForEachRow(rows, []any{&shard, &seq}, func() error {
+		starts[shard] = t.c.at(shard, seq)
+		return nil
+	})
+	return starts, err
+}
+
+func (t *emissionTx) ShardOf(position string) (int, error) {
+	key, err := t.c.eventKey(position)
+	return int(key.shard), err
+}
+
+func (t *emissionTx) ComparePositions(a, b string) (int, bool) { return t.c.ComparePositions(a, b) }
+
 // Claim updates the stream row without a change, so that a deletion of the
 // stream runs either before it or again after it, and finds the claims.
 func (t *emissionTx) Claim(r *v.CommitAtomicRequest) error {
