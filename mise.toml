@@ -7,6 +7,9 @@ k6 = "2.4.0"
 shellcheck = "0.12.0"
 "github:mashiro/otelop" = "latest"
 
+[env]
+GOFLAGS = "-trimpath"
+
 [settings]
 # Allow newly published releases when refreshing otelop in mise.lock.
 minimum_release_age_excludes = ["github:mashiro/otelop"]
