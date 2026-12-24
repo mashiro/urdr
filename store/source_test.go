@@ -20,8 +20,8 @@ func TestPositionKeepsAnyOrderKey(t *testing.T) {
 		{Source: "orders", Epoch: "first", Shard: 0, Key: "\x00"},
 		{Source: "日本", Epoch: "first", Shard: 255, Key: strings.Repeat("\xff", 12)},
 		{Source: "a", Epoch: "first", Shard: 256, Key: "7:19"},
-		{Source: "a", Epoch: "first", Shard: 70_000, Key: strings.Repeat("k", 4096)},
-		{Source: "a", Epoch: "first", Shard: math.MaxInt32, Key: "/%.\n"},
+		{Source: strings.Repeat("s", store.MaxSource), Epoch: strings.Repeat("e", store.MaxEpoch), Shard: store.MaxShards - 1, Key: strings.Repeat("k", store.MaxKey)},
+		{Source: "a", Epoch: "first", Shard: store.MaxShards - 1, Key: "/%.\n"},
 	} {
 		value := want.String()
 		if seen[value] {
@@ -74,7 +74,11 @@ func TestPositionRefusesDamage(t *testing.T) {
 	refuse("no source", store.Position{Epoch: "first", Shard: 1, Key: "a"}.String())
 	refuse("no epoch", store.Position{Source: "shop", Shard: 1, Key: "a"}.String())
 	refuse("no shard", store.Position{Source: "shop", Epoch: "first", Shard: -1, Key: "a"}.String())
-	refuse("shard too large", store.Position{Source: "shop", Epoch: "first", Shard: math.MaxInt32 + 1, Key: "a"}.String())
+	refuse("shard too large", store.Position{Source: "shop", Epoch: "first", Shard: store.MaxShards, Key: "a"}.String())
+	refuse("shard beyond any number", store.Position{Source: "shop", Epoch: "first", Shard: math.MaxInt, Key: "a"}.String())
+	refuse("key too long", store.Position{Source: "shop", Epoch: "first", Key: strings.Repeat("k", store.MaxKey+1)}.String())
+	refuse("epoch too long", store.Position{Source: "shop", Epoch: strings.Repeat("e", store.MaxEpoch+1), Key: "a"}.String())
+	refuse("source too long", store.Position{Source: strings.Repeat("s", store.MaxSource+1), Epoch: "first", Key: "a"}.String())
 	encoded := base64.RawURLEncoding.EncodeToString
 	refuse("former format", "s1."+encoded([]byte("shop"))+"."+encoded([]byte("3:42")))
 	refuse("former format", scoped.Encode("p1", "shop", []byte("\x03a")))
@@ -92,5 +96,17 @@ func TestEpochNames(t *testing.T) {
 		if store.ValidEpoch(bad) {
 			t.Errorf("accepted the epoch %q", bad)
 		}
+	}
+}
+
+// Text from a client is refused before it is decoded.
+func TestParsePositionDoesNotDecodeLongText(t *testing.T) {
+	long := store.Position{Source: "shop", Epoch: "first", Key: strings.Repeat("k", 1<<20)}.String()
+	if n := testing.AllocsPerRun(10, func() {
+		if _, err := store.ParsePosition(long); err == nil {
+			t.Error("accepted a key of 1 MiB")
+		}
+	}); n > 2 {
+		t.Errorf("refusing long text allocates %v times", n)
 	}
 }

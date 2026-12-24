@@ -20,6 +20,7 @@ import (
 	task "github.com/mashiro/urdr/examples/starter/gen/tasks/v1"
 	"github.com/mashiro/urdr/examples/starter/tasks"
 	v1 "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/internal/logposition"
 	"github.com/mashiro/urdr/store"
 	"github.com/mashiro/urdr/urdrtest"
 )
@@ -363,6 +364,10 @@ type stubHistoryReplayCluster struct {
 }
 
 func (*stubHistoryReplayCluster) Check(context.Context) error { return nil }
+
+func (*stubHistoryReplayCluster) PositionInfo() *v1.PositionInfo {
+	return logposition.New("src1", 1, logposition.Started("e")).PositionInfo()
+}
 
 func (s *stubHistoryReplayCluster) ReadHistory(_ context.Context, req *v1.ReadHistoryRequest) (*v1.ReadHistoryResponse, error) {
 	s.mu.Lock()
@@ -791,6 +796,10 @@ type flakyReplayCluster struct {
 }
 
 func (*flakyReplayCluster) Check(context.Context) error { return nil }
+
+func (*flakyReplayCluster) PositionInfo() *v1.PositionInfo {
+	return logposition.New("src1", 1, logposition.Started("e")).PositionInfo()
+}
 
 func (f *flakyReplayCluster) CaptureReplay(_ context.Context, _ *v1.CaptureReplayRequest) (*v1.CaptureReplayResponse, error) {
 	if f.captureAttempts.Add(1) == 1 {

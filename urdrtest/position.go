@@ -43,6 +43,16 @@ func (c *Cluster) place(position string) (shard int, n uint64, err error) {
 	return at.Shard, n, nil
 }
 
+// checkResume refuses positions that this Cell could not have issued.
+func (c *Cluster) checkResume(positions []string) error {
+	for _, p := range positions {
+		if _, _, err := c.place(p); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // sequence reads the place of a stored event.
 func (c *Cluster) sequence(rec *v.ClusterRecord) uint64 {
 	_, n, err := c.place(rec.GetPosition())

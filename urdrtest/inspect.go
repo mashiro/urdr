@@ -61,6 +61,9 @@ func (c *Cluster) ReadLatest(ctx context.Context, r *v.ReadLatestRequest) (*v.Re
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	if err := c.checkResume(r.GetResumePositions()); err != nil {
+		return nil, err
+	}
 	if r.HasPage() {
 		return cellinspect.Page(c.ReadReplay(ctx, r.GetPage()))
 	}

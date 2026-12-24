@@ -22,9 +22,12 @@ const (
 
 // PositionInfo is all that a client needs to check, compare and resume from the
 // event positions of a Cell without another call. A position has the source, the
-// epoch in which the event was committed, the shard and a key. The events of one shard are in the order of their keys,
-// compared byte by byte. The key means nothing to a client: it can have any
-// length, and the keys of two successive events tell nothing about the distance.
+// epoch in which the event was committed, the shard and a key. The events of one
+// shard are in the order of their keys, compared byte by byte. The key means
+// nothing to a client: keys can have different lengths, and the keys of two
+// successive events tell nothing about the distance. A source has up to 512
+// bytes, an epoch up to 13, a key up to 255 and a log up to 1024 shards. A
+// client refuses a Cell that claims more.
 type PositionInfo struct {
 	state                 protoimpl.MessageState `protogen:"opaque.v1"`
 	xxx_hidden_Source     string                 `protobuf:"bytes,1,opt,name=source,proto3"`

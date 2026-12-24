@@ -108,5 +108,15 @@ func readEpochs(value string) (logposition.History, error) {
 	return past, nil
 }
 
+// checkResume refuses positions that this log cannot have issued.
+func (c *cell) checkResume(positions []string) error {
+	for _, p := range positions {
+		if _, err := c.eventKey(p); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // shard returns the shard of a stream as the tables store it.
 func (s *database) shard(ref store.StreamRef) int16 { return int16(store.Shard(ref, s.shards)) }

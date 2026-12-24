@@ -4,7 +4,6 @@
 package logposition
 
 import (
-	"math"
 	"slices"
 	"strings"
 
@@ -52,17 +51,19 @@ type Log struct {
 }
 
 // New describes the log of a database. Every storage has the same contract for
-// its positions, see store.Position. A storage that reads the history from its
-// data calls Validate before it uses the log.
+// its positions and the same limits, see store.Position. A storage that reads
+// the history from its data calls Validate before it uses the log.
 func New(source string, shards int, history History) Log { return Log{source, shards, history} }
 
-// Parse validates a remote description without retaining caller-owned data.
+// Parse validates a remote description. A server that claims more shards than a
+// log can have is refused before anything visits or allocates them.
 func Parse(info *v.PositionInfo) (Log, error) {
 	invalid := connect.NewError(connect.CodeDataLoss, "invalid cell position configuration")
-	if n := info.GetShards(); n < 1 || n > math.MaxInt32 {
+	src, n := info.GetSource(), info.GetShards()
+	if src == "" || len(src) > store.MaxSource || n < 1 || n > store.MaxShards {
 		return Log{}, invalid
 	}
-	l := Log{source: info.GetSource(), shards: int(info.GetShards())}
+	l := Log{source: src, shards: int(n)}
 	for _, past := range info.GetPastEpochs() {
 		ends := make([]string, len(past.GetEnds()))
 		for j, end := range past.GetEnds() {
@@ -71,14 +72,15 @@ func Parse(info *v.PositionInfo) (Log, error) {
 		l.history = append(l.history, Epoch{ID: past.GetEpoch(), Ends: ends})
 	}
 	l.history = append(l.history, Epoch{ID: info.GetEpoch()})
-	if l.source == "" || l.Validate() != nil {
+	if l.Validate() != nil {
 		return Log{}, invalid
 	}
 	return l, nil
 }
 
 // Validate reports a history that cannot place every position: a repeated
-// epoch, or an epoch that ends before the one that precedes it.
+// epoch, or an epoch that ends before the one that precedes it. The limits of a
+// position hold for its epochs and ends too.
 func (l Log) Validate() error {
 	invalid := connect.NewError(connect.CodeDataLoss, "invalid epoch history")
 	if len(l.history) == 0 {
@@ -87,7 +89,7 @@ func (l Log) Validate() error {
 	seen := map[string]bool{}
 	var before []string
 	for i, e := range l.history {
-		if e.ID == "" || seen[e.ID] {
+		if e.ID == "" || len(e.ID) > store.MaxEpoch || seen[e.ID] {
 			return invalid
 		}
 		seen[e.ID] = true
@@ -101,7 +103,7 @@ func (l Log) Validate() error {
 			return invalid
 		}
 		for j, end := range e.Ends {
-			if before != nil && end < before[j] {
+			if len(end) > store.MaxKey || before != nil && end < before[j] {
 				return invalid
 			}
 		}

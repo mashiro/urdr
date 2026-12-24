@@ -468,6 +468,9 @@ func (c *cell) CaptureReplay(ctx context.Context, r *v.CaptureReplayRequest) (*v
 	if typ := r.GetStreamType(); typ != "" && !validName(typ) {
 		return nil, invalidCellRequest()
 	}
+	if err := c.checkResume(r.GetResumePositions()); err != nil {
+		return nil, err
+	}
 	heads, err := c.db.ShardHeads(ctx)
 	if err != nil {
 		return nil, storageError(err)

@@ -1104,17 +1104,32 @@ subscriber grants and inspection. The operational methods use the generated
   by byte in the order of its events. There is no global event order. An
   adapter chooses its keys and its number of shards. Keys can have gaps and
   different lengths, and no code outside the adapter depends on them.
+- Every log has at most `store.MaxShards` (1024) shards, because workers and
+  operator lists visit each shard and a cursor can hold a position for each. A
+  source has at most `store.MaxSource` (512) bytes, an epoch at most
+  `store.MaxEpoch` (13) and a key at most `store.MaxKey` (255). The longest position then has about 1,000 characters
+  and the longest cursor about 360,000. A position becomes part of other keys,
+  whose length a database limits. A receipt is one position. The state key of a
+  step holds one between the names of the reactor and the step, where a `/` or
+  `%` takes three bytes and another character up to four. The names can
+  therefore need more room than the position. A client refuses a Cell or a
+  position beyond these limits. An adapter can have lower ones.
 - An adapter converts its keys and checks their size and range itself. It
   refuses a position with a key that it could not have issued with
   `InvalidArgument`, wherever a request uses one. It must accept
-  a `caused_by` of any other storage.
+  a `caused_by` of any other storage. `CaptureReplay` and `ReadLatest` check
+  every position in `resume_positions` before they read the log.
 - A decision checks each stream's expected version and deletion marker,
   commits events, unique changes and snapshots together, and saves the
   resulting versions and token or the structured rejection. A repeated ID
   recovers that outcome. The first stream owns the ID for a pair.
 - History, inspection, replay and delivery pages can end early at a
   byte limit. Follow the continuation position or version even when
-  fewer events arrive than requested.
+  fewer events arrive than requested. The last replay page continues at the
+  requested end. `Stream.Replay`, subscriptions and watches stop with
+  `DataLoss` before they use a page that repeats or reorders events, passes
+  the end, names another shard or does not advance. They cannot see that a
+  page leaves out an event, because keys have gaps.
 - A lookup miss may include a history page after the cached prefix.
   A snapshot is usable only with the requested state version. Reading a
   replayed result pins the fold to the original versions.
@@ -1758,8 +1773,8 @@ caller's HTTP client open.
   after opening leaves the pool open. Closing waits for connections in use.
   `postgres.NewCell(ctx, pool, opts...)` takes ownership of an
   existing pool on success. Both bind the shard count and reject
-  former cluster members, legacy outcomes and
-  incompatible reactor state. No data conversion runs on startup.
+  a former cluster member and a database of another schema version. No data
+  conversion runs on startup.
 - `store/foundationdb.OpenDomain(clusterFile, domain, source, shards, opts...)`
   binds a domain synchronously. It accepts `WithOutcomeRetention`,
   `WithTokenLifetime` and `WithMaxGrantAge`. `foundationdb.Open(ctx, url)` takes the cluster
@@ -1810,7 +1825,12 @@ only events committed afterwards have it. Treat positions as opaque, including
 failure positions. Compare them with `Cell.ComparePositions`, which orders two
 events of one shard. Never order epochs. Positions and cursors have a checksum,
 so a value that was cut or changed by accident is refused. The checksum is no
-signature, and a position gives no right to read an event.
+signature, and a position gives no right to read an event. A subscription
+therefore lets the Cell check every position in its cursor before it sends an
+event, including those of shards that it leaves out. This takes no extra call.
+It refuses a key that the storage could not have issued and an event that a
+restore removed, but does not look for each event, which may have been deleted
+since.
 
 Command tokens and subscription cursors also hold the source and an epoch.
 `Await` and subscriptions reject what another database issued with

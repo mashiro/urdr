@@ -12,6 +12,7 @@ import (
 	"connectrpc.com/connect/v2"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/cellatomic"
+	"github.com/mashiro/urdr/store"
 )
 
 // RequestKind is the operator action a Request represents.
@@ -47,12 +48,14 @@ type RequestFilter struct {
 	Limit  int
 }
 
-// stamped dates a request for shard j. The low ten bits of the ID keep apart
-// the requests of one microsecond on different shards, unless 1024 or a
-// multiple of it lies between the shards.
+// The low ten bits of the ID of a request hold its shard. More shards need more
+// bits, or two requests of one microsecond could have the same ID.
+const _ = uint(1<<10 - store.MaxShards)
+
+// stamped dates a request for shard j.
 func (r Request) stamped(j int) Request {
 	r.RequestedAt = time.Now().UTC()
-	r.ID = uint64(r.RequestedAt.UnixNano())&^1023 | uint64(j)&1023
+	r.ID = uint64(r.RequestedAt.UnixNano())&^1023 | uint64(j)
 	return r
 }
 

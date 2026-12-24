@@ -162,8 +162,9 @@ it commits. Ordinary calls retain their lookup order.
     A consumer must preserve the whole position. It names the source, the
     epoch of the commit, the shard and the ordering key, and never changes. A
     restore starts a new epoch, so two restores of one backup never give two
-    events the same position. What the key contains and how many shards are
-    possible is known only to the storage adapter.
+    events the same position. Only the storage adapter knows what the key
+    contains. A log has at most 1024 shards, a source 512 bytes, an epoch 13
+    bytes and a key 255 bytes, and an adapter can allow less.
   - Natural identity `(stream_type, stream_id, version)` is immutable
     across restores and used to derive idempotency keys.
   - An opaque command `Token` lets a query wait on only the shard(s) a

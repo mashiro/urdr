@@ -157,7 +157,8 @@ func (f Failure) active(generation uint64) bool {
 func (f Failure) skips(pos string) bool { return slices.Contains(f.Skipped, pos) }
 
 // SkipFailure implements the call of a Cell that keeps its failures here. The
-// next grant goes on after the event.
+// next grant goes on after the event. The Cell has refused a position that it
+// could not have issued.
 func SkipFailure(ctx context.Context, c Storage, r *v.SkipFailureRequest) (*v.SkipFailureResponse, error) {
 	name, pos := r.GetSubscriber(), r.GetPosition()
 	for {

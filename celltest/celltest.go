@@ -3,6 +3,7 @@ package celltest
 
 import (
 	"context"
+	"crypto/rand"
 	"fmt"
 	"strings"
 	"testing"
@@ -13,6 +14,8 @@ import (
 	"connectrpc.com/connect/v2"
 	"github.com/mashiro/urdr"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/internal/cellstate"
+	"github.com/mashiro/urdr/internal/logposition"
 	"github.com/mashiro/urdr/internal/testutil/tokens"
 	"github.com/mashiro/urdr/store"
 )
@@ -80,8 +83,9 @@ func checkBasic(t *testing.T, c urdr.Cell) {
 	if err := c.Check(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if c.Shards() < 1 {
-		t.Fatal("no shards")
+	// An HTTP client refuses a Cell that is beyond the limits of a position.
+	if log, err := logposition.Parse(c.PositionInfo()); err != nil || log.Shards() != c.Shards() {
+		t.Fatalf("the Cell has %d shards and describes them as %v, %v", c.Shards(), c.PositionInfo(), err)
 	}
 	t.Run("limits", func(t *testing.T) { checkLimits(t, c) })
 	ev := v.DecidedEvent_builder{EventCase: "added", Data: []byte{1}}.Build()
@@ -134,7 +138,7 @@ func checkBasic(t *testing.T, c urdr.Cell) {
 			continue
 		}
 		r, err := c.ReadReplay(ctx, v.ReadReplayRequest_builder{StreamType: "cart", Source: cut.GetSource(), Shard: cut.GetShard(), EndPosition: cut.GetEndPosition(), Limit: 10}.Build())
-		if err != nil || !r.GetDone() {
+		if err != nil || !r.GetDone() || r.GetNextPosition() != cut.GetEndPosition() {
 			t.Fatal(r, err)
 		}
 		for _, rec := range r.GetRecords() {
@@ -199,7 +203,7 @@ func checkKeys(t *testing.T, c urdr.Cell) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, key := range []string{at.Key[:len(at.Key)-1], at.Key + "\x00", "key", strings.Repeat("\xff", 400)} {
+	for _, key := range []string{at.Key[:len(at.Key)-1], at.Key + "\x00", strings.Repeat("\x00", len(at.Key)), "key", strings.Repeat("\xff", store.MaxKey)} {
 		bad := at
 		bad.Key = key
 		if j, err := c.ShardOf(bad.String()); key != "" && (err != nil || j != at.Shard) {
@@ -214,9 +218,15 @@ func checkKeys(t *testing.T, c urdr.Cell) {
 			}
 			return err
 		}
+		// The position of a shard comes back in the cursor whether or not its
+		// events are read, so a capture checks all of them.
+		resume := []string{last, bad.String()}
+		_, capture := c.CaptureReplay(ctx, v.CaptureReplayRequest_builder{ResumePositions: resume}.Build())
+		_, latest := c.ReadLatest(ctx, v.ReadLatestRequest_builder{ResumePositions: resume}.Build())
 		_, read := c.ReadEvent(ctx, v.ReadEventRequest_builder{Position: bad.String()}.Build())
 		_, passed := c.PassedEvent(ctx, v.PassedEventRequest_builder{Subscriber: "keys", Position: bad.String()}.Build())
-		for call, err := range map[string]error{"ReadEvent": read, "PassedEvent": passed, "ReadReplay after": replay(bad.String(), last), "ReadReplay end": replay("", bad.String())} {
+		_, skip := c.SkipFailure(ctx, v.SkipFailureRequest_builder{Subscriber: "keys", Position: bad.String()}.Build())
+		for call, err := range map[string]error{"CaptureReplay": capture, "ReadLatest": latest, "SkipFailure": skip, "ReadEvent": read, "PassedEvent": passed, "ReadReplay after": replay(bad.String(), last), "ReadReplay end": replay("", bad.String())} {
 			if key == "" && call == "ReadReplay after" {
 				continue // An empty position is the beginning.
 			}
@@ -225,8 +235,28 @@ func checkKeys(t *testing.T, c urdr.Cell) {
 			}
 		}
 	}
+	for _, resume := range [][]string{{last}, {store.Position{Source: "another storage", Epoch: at.Epoch, Shard: at.Shard, Key: at.Key}.String()}, {store.Position{Source: at.Source, Epoch: store.NewEpoch(), Shard: at.Shard, Key: at.Key}.String()}, {"text"}, {""}} {
+		_, capture := c.CaptureReplay(ctx, v.CaptureReplayRequest_builder{ResumePositions: resume}.Build())
+		_, latest := c.ReadLatest(ctx, v.ReadLatestRequest_builder{ResumePositions: resume}.Build())
+		want := connect.CodeInvalidArgument
+		if resume[0] == last {
+			want = 0
+		}
+		for call, err := range map[string]error{"CaptureReplay": capture, "ReadLatest": latest} {
+			if err == nil && want == 0 {
+				continue
+			}
+			if connect.CodeOf(err) != want {
+				t.Errorf("%s from %q: %v", call, resume, err)
+			}
+		}
+	}
+	// A position of the log that does not fail is another mistake.
+	if _, err := c.SkipFailure(ctx, v.SkipFailureRequest_builder{Subscriber: "keys", Position: last}.Build()); connect.CodeOf(err) != connect.CodeFailedPrecondition {
+		t.Errorf("SkipFailure of an event that did not fail: %v, want FailedPrecondition", err)
+	}
 	// An event can be caused by one of any other storage.
-	cause := store.Position{Source: "another storage", Epoch: "elsewhere", Shard: 1 << 20, Key: strings.Repeat("\xff\x00", 200)}.String()
+	cause := store.Position{Source: strings.Repeat("s", store.MaxSource), Epoch: strings.Repeat("e", store.MaxEpoch), Shard: store.MaxShards - 1, Key: strings.Repeat("\xff", store.MaxKey)}.String()
 	out, err := c.CommitDecision(ctx, v.CommitDecisionRequest_builder{StreamType: "caused", StreamId: "a", Command: "add", CommandId: "k", CausedBy: cause, Events: added}.Build())
 	if err != nil {
 		t.Fatal(err)
@@ -234,6 +264,20 @@ func checkKeys(t *testing.T, c urdr.Cell) {
 	got, err := c.ReadEvent(ctx, v.ReadEventRequest_builder{Position: tokens.End(t, out.GetToken())}.Build())
 	if err != nil || got.GetRecord().GetCausedBy() != cause {
 		t.Errorf("the cause became %q, %v; want %q", got.GetRecord().GetCausedBy(), err, cause)
+	}
+	// Random text, so that a storage cannot make the key smaller. Names of other
+	// characters can take more bytes than these.
+	text := func(n int) string {
+		var b strings.Builder
+		for b.Len() < n {
+			b.WriteString(rand.Text())
+		}
+		return b.String()[:n]
+	}
+	longest := store.Position{Source: text(store.MaxSource), Epoch: text(store.MaxEpoch), Shard: store.MaxShards - 1, Key: text(store.MaxKey)}.String()
+	step := cellstate.StepPrefix(text(512), longest) + text(store.MaxStepName)
+	if err := cellstate.Apply(ctx, c, 0, cellstate.Put(step, true, 0)); err != nil {
+		t.Errorf("the state key of a step with %d bytes: %v", len(step), err)
 	}
 }
 

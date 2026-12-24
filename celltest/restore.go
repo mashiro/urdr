@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -19,6 +20,8 @@ import (
 	"github.com/mashiro/urdr/internal/cellatomic"
 	"github.com/mashiro/urdr/internal/cellstate"
 	"github.com/mashiro/urdr/internal/celltail"
+	"github.com/mashiro/urdr/internal/logposition"
+	"github.com/mashiro/urdr/internal/testutil/tokens"
 	"github.com/mashiro/urdr/recovery"
 	"github.com/mashiro/urdr/store"
 )
@@ -325,6 +328,7 @@ func checkRestoredTwice(t *testing.T, s Storage) {
 				t.Error("compared events of two histories")
 			}
 		}
+		checkRestoredCursors(t, b.writer, []string{old[0], old[1], b.position}, []string{other.position, gone})
 		_, err := b.Ack(ctx, v.AckRequest_builder{Subscriber: sub, GrantId: grant.GetGrantId()}.Build())
 		wantCode(t, "a grant from before the restore", err, connect.CodeAborted)
 		_, err = b.RenewGrant(ctx, v.RenewGrantRequest_builder{Subscriber: sub, GrantId: grant.GetGrantId()}.Build())
@@ -338,6 +342,89 @@ func checkRestoredTwice(t *testing.T, s Storage) {
 		if err != nil || !again.GetReplayed() || again.GetToken() != committed.GetToken() {
 			t.Error("a command from before the restore", again, err)
 		}
+	}
+}
+
+// checkRestoredCursors reads on from every event of the only stream, across the
+// restore. Neither the events that another history has at the same places nor
+// keys that the storage never issues may get into a cursor.
+func checkRestoredCursors(t *testing.T, c *writer, events, lost []string) {
+	t.Helper()
+	ctx := t.Context()
+	log, err := logposition.Parse(c.PositionInfo())
+	if err != nil {
+		t.Fatal(err)
+	}
+	shard, err := log.ShardOf(events[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	resume := func(positions ...string) map[string]error {
+		_, capture := c.CaptureReplay(ctx, v.CaptureReplayRequest_builder{ResumePositions: positions}.Build())
+		_, latest := c.ReadLatest(ctx, v.ReadLatestRequest_builder{ResumePositions: positions}.Build())
+		return map[string]error{"CaptureReplay": capture, "ReadLatest": latest}
+	}
+	for call, err := range resume(events...) {
+		if err != nil {
+			t.Errorf("%s from kept and new events: %v", call, err)
+		}
+	}
+	for _, at := range lost {
+		calls := resume(events[0], at)
+		_, calls["SkipFailure"] = c.SkipFailure(ctx, v.SkipFailureRequest_builder{Subscriber: "list", Position: at}.Build())
+		for call, err := range calls {
+			wantCode(t, call+" with an event of another history", err, connect.CodeInvalidArgument)
+		}
+	}
+	stop := errors.New("the last event")
+	for _, operator := range []bool{false, true} {
+		for i, at := range events[:len(events)-1] {
+			tail := celltail.New(c, operator, nil)
+			if _, err := tail.Open(ctx, log.Cursor(map[int]string{shard: at}), 0); err != nil {
+				t.Errorf("a cursor at event %d: %v", i+1, err)
+				continue
+			}
+			var got []string
+			var cursor string
+			err := tail.Follow(ctx, func(rec store.Record, at string) error {
+				got, cursor = append(got, rec.Position), at
+				if rec.Position == events[len(events)-1] {
+					return stop
+				}
+				return nil
+			})
+			if !errors.Is(err, stop) || !slices.Equal(got, events[i+1:]) {
+				t.Errorf("after event %d came %q, %v; want %q", i+1, got, err, events[i+1:])
+			}
+			if ends, err := log.DecodeCursor(cursor); err != nil || ends[shard] != events[len(events)-1] {
+				t.Errorf("the last cursor has %v, %v", ends, err)
+			}
+		}
+		for _, at := range events {
+			p, err := store.ParsePosition(at)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, key := range []string{p.Key[:len(p.Key)-1], p.Key + "\x00", strings.Repeat("\x00", len(p.Key)), strings.Repeat("\xff", store.MaxKey)} {
+				forged := log.Cursor(map[int]string{shard: log.At(shard, key)})
+				for _, shards := range [][]uint32{nil, {uint32((shard + 1) % log.Shards())}} {
+					_, err := celltail.New(c, operator, shards).Open(ctx, forged, 0)
+					if connect.CodeOf(err) != connect.CodeInvalidArgument || cellatomic.IsCursorRestored(err) {
+						t.Errorf("a cursor with the key %q for the shards %v: %v, want InvalidArgument", key, shards, err)
+					}
+				}
+			}
+		}
+	}
+	// A cause can be an event of any history, because nobody looks for it.
+	out, err := c.CommitDecision(ctx, v.CommitDecisionRequest_builder{StreamType: "caused", StreamId: "a", Command: "add", CommandId: "k", CausedBy: lost[0],
+		Events: []*v.DecidedEvent{v.DecidedEvent_builder{EventCase: "added", Data: []byte{1}}.Build()}}.Build())
+	if err != nil {
+		t.Fatal("a command caused by an event of another history:", err)
+	}
+	got, err := c.ReadEvent(ctx, v.ReadEventRequest_builder{Position: tokens.End(t, out.GetToken())}.Build())
+	if err != nil || got.GetRecord().GetCausedBy() != lost[0] {
+		t.Errorf("the cause became %q, %v; want %q", got.GetRecord().GetCausedBy(), err, lost[0])
 	}
 }
 
@@ -549,6 +636,14 @@ func checkQueries(t *testing.T, c *writer, old staleCalls, check func(t *testing
 		"SubscriberProgress of nobody":       func() error { _, err := c.SubscriberProgress(ctx, nil); return err },
 		"SubscriberProgress of unknown ones": func() error { _, err := c.SubscriberProgress(ctx, []string{"unknown"}); return err },
 		"CaptureReplay":                      func() error { _, err := c.CaptureReplay(ctx, &v.CaptureReplayRequest{}); return err },
+		"CaptureReplay from an event": func() error {
+			_, err := c.CaptureReplay(ctx, v.CaptureReplayRequest_builder{ResumePositions: []string{old.end}}.Build())
+			return err
+		},
+		"ReadLatest from an event": func() error {
+			_, err := c.ReadLatest(ctx, v.ReadLatestRequest_builder{ResumePositions: []string{old.end}}.Build())
+			return err
+		},
 		"ReadActivity": func() error {
 			_, err := c.ReadActivity(ctx, v.ReadActivityRequest_builder{BucketNanos: int64(time.Hour), Limit: 1}.Build())
 			return err
