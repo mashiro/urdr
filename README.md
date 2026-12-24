@@ -204,7 +204,7 @@ preparing its tools, then runs `mise run test --packages-only`. Coverage
 waits only for the package job and the three Cell profiles.
 Locally, `mise run check` still includes the shared suite on PostgreSQL.
 
-On the host, mise adds `-trimpath` to `GOFLAGS` so Go can reuse compiled
+On the host, mise defaults `GOFLAGS` to `-trimpath` so Go can reuse compiled
 packages across worktrees that share a `GOCACHE`. The first build with this
 flag recompiles packages. Changes to source files, dependencies or build
 flags still cause cache misses. Stack traces use module paths. To get

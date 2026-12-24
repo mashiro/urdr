@@ -9,11 +9,7 @@ shellcheck = "0.12.0"
 "github:mashiro/otelop" = "latest"
 
 [env]
-# Share compiled packages across worktrees. Keep explicit flags on nested runs.
-GOFLAGS = """
-{% set flags = env.GOFLAGS | default(value='') -%}
-{% if '-trimpath' not in flags %}-trimpath{% if flags %} {% endif %}{% endif -%}
-{{ flags }}"""
+GOFLAGS = "{{ env.GOFLAGS | default(value='-trimpath') }}"
 
 [settings]
 # Allow newly published releases when refreshing otelop in mise.lock.
