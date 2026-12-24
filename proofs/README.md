@@ -31,6 +31,7 @@ Change the model in the same change as the protocol.
 | [Halts](protocol/Halts.qnt) | An audit halts a damaged lane while an operator clears it and workers of other contracts ask for grants or register. The contract can get lost. | `store/foundationdb.auditLanes`, `store/foundationdb.subscriber`, `store/foundationdb.recordStart`, `store/foundationdb.StartSubscriber`, `store/foundationdb.PullDelivery`, `internal/cellstate.registered`, `internal/cellstate.Register` | `TestHaltedLaneKeepsItsGroup`, `TestClearedLaneWaitsForItsGroup`, `TestClearedReactorWaitsForItsRegistration`, `TestStartRecordOutlivesTheLanes`, `TestAuditLeavesARepairedLane` |
 | [Parking](protocol/Parking.qnt) | A failed event parks its stream. The shard goes on without it while retries bring the stream up to the checkpoint. | `urdr.deliverCell`, `internal/cellstate.Changes`, `store/postgres.pullParked`, `store/postgres.settleGrant`, `store/foundationdb.reserveParked`, `store/foundationdb.settle` | `TestRandomParkingWithCrashes`, `FuzzPostgresCell`, `FuzzFoundationDBCell` |
 | [Tokens](protocol/Tokens.qnt) | A subscriber starts from another one or from the end of the log, also again after an operator cleared its lane, and a wait asks whether it handled everything that a command wrote. | `internal/cellstate.PassedStatus`, `internal/cellstate.Copy`, `store/postgres.Passed`, `store/postgres.StartSubscriber`, `store/foundationdb.Passed`, `store/foundationdb.StartSubscriber`, `store/foundationdb.forgetDelivery` | `TestMemoryCell`, `FuzzPostgresCell`, `FuzzFoundationDBCell`, `TestClearedLaneForgetsItsFormerRange`, `TestClearedLaneRetriesFailures` |
+| [Applied](protocol/Applied.qnt) | A tracked View records each event with its update in the application's database, across expired grants, crashes, a lost database and a change of the public generation. A query compares what the Cell says with a later snapshot of that evidence. | `urdr.bind`, `urdr.commit`, `urdr.progress`, `urdr.check`, `urdr.judge`, `internal/cellstate.Registration`, `receipts/postgres.Register`, `receipts/postgres.Claim`, `receipts/postgres.Evidence`, `receipts/postgres.Snapshot` | `TestAppliedTellsWhatBecameOfACommand`, `TestAppliedNeedsEveryEventOfTheRange`, `TestAnOmittedUpdateNeverCommits`, `TestRedeliveryAppliesOnce`, `TestALostApplicationDatabaseIsNoticed`, `TestAppliedQueryFollowsThePublicGeneration`, `TestConcurrentWorkersApplyOnce`, `TestViewsHoldTheGenerationDuringAnUpdate` |
 | [Checkpoint](protocol/Checkpoint.qnt) | A client of the event service saves its cursor after it handled an event, and restarts. | `subscriber.follow` | `TestASubscriberHandlesEachEventAndKeepsItsPlace`, `TestASubscriberNamingAShardTwiceReceivesItsEventsOnce` |
 | [Cells](protocol/Cells.qnt) | Two FoundationDB databases bind their sources. Workers copy events to SQL before they acknowledge them. | `store/foundationdb.copyAndAdvance`, `store/foundationdb/internal/history.Save` | `TestCells`, `TestRecovery`, `TestSourceScope` |
 | [Stamps](protocol/Stamps.qnt) | FoundationDB transactions commit decisions in groups, and a reader resumes between events of one transaction. | `store/foundationdb.commitPacket`, `store/foundationdb.commitStampedGroup`, `store/foundationdb.stampedPage` | `TestPacket`, `TestBlockPositions`, `TestPacketWidth`, `TestRecovery` |
@@ -49,6 +50,12 @@ runner changes only that constant in a temporary copy. Compare `fault`
 directly with a string using `==` or `!=` so the runner can check that
 [cases](cases) includes every fault. The second healthy configuration
 of Stamps sets `single` to true and checks the same invariants.
+
+[protocol/Applied](protocol/Applied.qnt) follows one command and one
+generation that keeps its Cell. The result `omitted` is an input, because
+no operation writes it yet, and the public generation only changes once.
+[design/Tokens](design/Tokens.qnt) gives the answer for each combination of
+ranges, conversions and starting points.
 
 For example, [protocol/Tokens](protocol/Tokens.qnt) checks the command's
 whole range when a subscriber inherits parked work. The `leftover` and
