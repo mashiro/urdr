@@ -130,8 +130,7 @@ that cannot confirm support for parked streams refuses to connect with
 failure after a rolling change, it cannot advance the checkpoint. Expect
 redelivery after the grant expires.
 
-A pause before first startup survives migration. Existing checkpoints
-from earlier versions are preserved, including zero. A zero checkpoint
+A pause before first startup survives migration. A zero checkpoint
 alone cannot distinguish a pause before first startup from a subscriber
 that started at the beginning and has yet to acknowledge an event.
 
@@ -161,10 +160,6 @@ scheduler read per shard, up to 100 per shard. It can include a timer
 being dispatched. A retry waiting for its next attempt is excluded.
 Use `App.Status` for a storage count across all shards including retries
 past their original due time.
-
-A PostgreSQL Cell refuses a database containing legacy steps, timers,
-scheduled commands, failures, skips or operator requests. Keep such a
-database with its original application. There is no automatic conversion.
 
 A grant and the worker state used for its first delivery share a commit.
 An operator change committed first is visible in that grant. A worker
@@ -738,12 +733,8 @@ leases. An unacknowledged page becomes eligible for delivery after ten
 seconds without renewal. A grant can be renewed for up to five minutes.
 A replacement worker uses the same subscriber name to resume.
 
-Stop any legacy writers before binding a database. PostgreSQL rejects
-former cluster members, legacy durable command outcomes and incompatible
-reactor state. Old command IDs were database-wide. Reinterpreting them
-as per-stream IDs could replay a command as a new write. No conversion
-tool is provided. A compatible standalone log retains its events and
-subscriber checkpoints.
+A database of an [earlier schema](#postgresql-schema-version) cannot be
+served. No conversion tool is provided.
 
 ### Rebuilding an application-owned read model
 

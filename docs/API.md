@@ -1753,8 +1753,8 @@ caller's HTTP client open.
   after opening leaves the pool open. Closing waits for connections in use.
   `postgres.NewCell(ctx, pool, opts...)` takes ownership of an
   existing pool on success. Both bind the shard count and reject
-  former cluster members, legacy outcomes and
-  incompatible reactor state. No data conversion runs on startup.
+  a former cluster member and a database of another schema version. No data
+  conversion runs on startup.
 - `store/foundationdb.OpenDomain(clusterFile, domain, source, shards, opts...)`
   binds a domain synchronously. It accepts `WithOutcomeRetention` and
   `WithMaxGrantAge`. `foundationdb.Open(ctx, url)` takes the cluster
