@@ -196,19 +196,19 @@ func checkHandoverOmission(t *testing.T, e *handoverCell) {
 		return v.GroupContract_builder{View: true, Batch: batch, Generation: "first", AllowOmission: true, Handlers: []*v.GroupHandler{on("", "paid")}}.Build()
 	}
 	one, two := view(false), view(true)
-	e.must(e.start("totals", one))
+	e.must(e.start("totals@v1", one))
 	e.place("a", 0, paid)
 	e.place("b", 0, paid)
-	failed := e.fail("totals", one)
+	failed := e.fail("totals@v1", one)
 	omit := func(id string, result recovery.SkipResult) error {
 		o := cellstate.Omission{
 			Skip:       recovery.ViewSkip{View: "totals", Generation: "first", Position: failed[id], Operation: "omit-" + id, Source: "ledger", Epoch: e.epoch},
-			Subscriber: "totals", Contract: cellstate.ContractID(one), Actor: "operator",
+			Subscriber: "totals@v1", Contract: cellstate.ContractID(one), Actor: "operator",
 		}
 		_, err := o.Change(t.Context(), e, result)
 		return err
 	}
-	op := e.mustMove("two", declare(orders()), replace("totals", two))
+	op := e.mustMove("two", declare(orders()), replace("totals@v1", two))
 	e.must(omit("a", recovery.Preparing))
 	_, err := e.freeze(op)
 	e.want("a freeze beside a pending omission", err, emission.IsDraining)
@@ -219,8 +219,8 @@ func checkHandoverOmission(t *testing.T, e *handoverCell) {
 	e.want("an omission while the group is frozen", omit("b", recovery.Preparing), code(connect.CodeFailedPrecondition))
 	e.finishFrom(op)
 	e.want("an omission under the former contract", omit("b", recovery.Preparing), code(connect.CodeFailedPrecondition))
-	e.must(e.start("totals", two))
-	if skipped, handled := e.left("totals", two); !slices.Equal(skipped, []string{"a"}) || !slices.Equal(handled, []string{"b"}) {
+	e.must(e.start("totals@v1", two))
+	if skipped, handled := e.left("totals@v1", two); !slices.Equal(skipped, []string{"a"}) || !slices.Equal(handled, []string{"b"}) {
 		t.Fatalf("the new owner skipped %v and handled %v", skipped, handled)
 	}
 }

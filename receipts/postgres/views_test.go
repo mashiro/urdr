@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -36,9 +37,24 @@ func register(t *testing.T, s *postgres.Views, g urdr.ViewGeneration) (stored ur
 	return stored
 }
 
-func publish(t *testing.T, s *postgres.Views, g urdr.ViewGeneration) error {
+// change locks the authority of the View "list" and saves what fn makes of it.
+func change(ctx context.Context, s *postgres.Views, fn func(*urdr.ViewAuthority)) (before urdr.ViewAuthority, err error) {
+	err = s.Transact(ctx, func(tx pgx.Tx) (err error) {
+		if before, err = s.Lock(ctx, tx, "list"); err != nil {
+			return err
+		}
+		after := before
+		fn(&after)
+		return s.Save(ctx, tx, "list", after)
+	})
+	return before, err
+}
+
+func publish(t *testing.T, s *postgres.Views, g urdr.ViewGeneration) {
 	t.Helper()
-	return s.Transact(t.Context(), func(tx pgx.Tx) error { return s.Publish(t.Context(), tx, g) })
+	if _, err := change(t.Context(), s, func(a *urdr.ViewAuthority) { a.Public = g.ID }); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func evidence(t *testing.T, s *postgres.Views, view, name string, positions ...string) (e urdr.ViewEvidence) {
@@ -85,55 +101,144 @@ func TestViewsRegisterOneGenerationForAll(t *testing.T) {
 	}
 }
 
-func TestViewsPublishTheFirstGeneration(t *testing.T) {
+func TestViewsKeepTheAuthorityOfAView(t *testing.T) {
 	t.Parallel()
 	pool := open(t, postgres.ViewSchema)
 	s := postgres.NewViews(pool)
-	if err := publish(t, s, generation("v1", "first")); err == nil {
-		t.Error("published a generation that is not registered")
+	read := func() urdr.ViewAuthority {
+		t.Helper()
+		a, err := change(t.Context(), s, func(*urdr.ViewAuthority) {})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(a.Retired) == 0 {
+			a.Retired = nil
+		}
+		return a
 	}
-	generations := make([]urdr.ViewGeneration, 4)
-	for i := range generations {
-		generations[i] = register(t, s, generation(fmt.Sprint("v", i), fmt.Sprint("id", i)))
+	// A database that lost its tables can have to abort an operation first.
+	if got := read(); !reflect.DeepEqual(got, urdr.ViewAuthority{}) {
+		t.Errorf("an unknown View has the authority %+v", got)
 	}
-	other := generations[0]
-	other.ID = "other"
-	if err := publish(t, s, other); err == nil {
-		t.Error("published a generation under another ID")
+	g := register(t, s, generation("v1", "first"))
+	if got := read(); !reflect.DeepEqual(got, urdr.ViewAuthority{}) {
+		t.Errorf("the registration made the authority %+v", got)
 	}
-	if got := evidence(t, s, "list", "v0").Public; got != "" {
-		t.Errorf("a refused publication left %q", got)
-	}
-	var wg sync.WaitGroup
-	for range 4 {
-		for _, g := range generations {
-			wg.Go(func() {
-				if err := publish(t, s, g); err != nil {
-					t.Error(err)
-				}
-			})
+	for _, stage := range []urdr.ViewSwitchStage{urdr.ViewFrozen, urdr.ViewPublished, urdr.ViewAborted} {
+		want := urdr.ViewAuthority{Public: g.ID, Retired: []string{"a", "A"}, Erasures: 7,
+			Switch: urdr.ViewSwitchRecord{Operation: "change", Number: 3, Stage: stage, From: g.ID, To: "second", Erasures: 6}}
+		if _, err := change(t.Context(), s, func(a *urdr.ViewAuthority) { *a = want }); err != nil {
+			t.Fatal(err)
+		}
+		if got := read(); !reflect.DeepEqual(got, want) {
+			t.Errorf("stored %+v, want %+v", got, want)
+		}
+		if got := evidence(t, s, "list", "v2"); got.Public != "v1" {
+			t.Errorf("the public generation is %q", got.Public)
 		}
 	}
-	wg.Wait()
-	first := evidence(t, s, "list", "v0").Public
-	if first == "" {
-		t.Fatal("nothing is public")
+	if err := s.Transact(t.Context(), func(tx pgx.Tx) error { return s.Save(t.Context(), tx, "other", urdr.ViewAuthority{}) }); err == nil {
+		t.Error("stored the authority of a View that nobody has locked")
 	}
-	for _, g := range generations {
-		if err := publish(t, s, g); err != nil {
-			t.Error(err)
-		}
-		if got := evidence(t, s, "list", g.Name); got.Public != first || got.Generation != g {
-			t.Errorf("%q was public, now %+v", first, got)
-		}
+	if _, err := change(t.Context(), s, func(a *urdr.ViewAuthority) { a.Switch.Stage = 9 }); err == nil {
+		t.Error("stored an unknown stage")
 	}
-	// A later record of the same name is not the one that was published.
+	// A later record of the same name is not the one that is public.
 	if _, err := pool.Exec(t.Context(), `DELETE FROM urdr_view_generations`); err != nil {
 		t.Fatal(err)
 	}
-	register(t, s, generation(first, "again"))
-	if got := evidence(t, s, "list", first).Public; got != "" {
+	register(t, s, generation("v1", "again"))
+	if got := evidence(t, s, "list", "v1").Public; got != "" {
 		t.Errorf("a new record took the publication of %q", got)
+	}
+}
+
+// A switch waits for the updates that run, and those that follow it obey it.
+func TestViewsWriteOnlyWithAuthority(t *testing.T) {
+	t.Parallel()
+	pool := open(t, postgres.ViewSchema)
+	s := postgres.NewViews(pool)
+	first, second, third := register(t, s, generation("v1", "first")), register(t, s, generation("v2", "second")), register(t, s, generation("v3", "third"))
+	claim := func(ctx context.Context, g urdr.ViewGeneration, position string) error {
+		return s.Transact(ctx, func(tx pgx.Tx) error {
+			_, err := s.Claim(ctx, tx, g, []string{position})
+			return err
+		})
+	}
+	for name, tc := range map[string]struct {
+		a    urdr.ViewAuthority
+		want [3]bool
+	}{
+		"nothing":   {urdr.ViewAuthority{}, [3]bool{true, true, true}},
+		"frozen":    {urdr.ViewAuthority{Switch: urdr.ViewSwitchRecord{Stage: urdr.ViewFrozen, From: "first", To: "second"}}, [3]bool{false, false, true}},
+		"lost from": {urdr.ViewAuthority{Switch: urdr.ViewSwitchRecord{Stage: urdr.ViewFrozen, To: "second"}}, [3]bool{true, false, true}},
+		"published": {urdr.ViewAuthority{Switch: urdr.ViewSwitchRecord{Stage: urdr.ViewPublished, From: "first", To: "second"}}, [3]bool{true, true, true}},
+		"aborted":   {urdr.ViewAuthority{Switch: urdr.ViewSwitchRecord{Stage: urdr.ViewAborted, From: "first", To: "second"}}, [3]bool{true, true, true}},
+		"retired":   {urdr.ViewAuthority{Retired: []string{"other", "first"}}, [3]bool{false, true, true}},
+	} {
+		if _, err := change(t.Context(), s, func(a *urdr.ViewAuthority) { *a = tc.a }); err != nil {
+			t.Fatal(err)
+		}
+		for i, g := range []urdr.ViewGeneration{first, second, third} {
+			if err := claim(t.Context(), g, name); (err == nil) != tc.want[i] || tc.a.Writable(g.ID) != tc.want[i] {
+				t.Errorf("%s: %s writes: %v, Writable = %v; want %v", name, g.Name, err, tc.a.Writable(g.ID), tc.want[i])
+			}
+		}
+	}
+
+	freeze := func(a *urdr.ViewAuthority) {
+		*a = urdr.ViewAuthority{Switch: urdr.ViewSwitchRecord{Operation: "o", Number: 1, Stage: urdr.ViewFrozen, From: "first", To: "second"}}
+	}
+	if _, err := change(t.Context(), s, func(a *urdr.ViewAuthority) { *a = urdr.ViewAuthority{} }); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Transact(t.Context(), func(tx pgx.Tx) error {
+		if _, err := s.Claim(t.Context(), tx, first, []string{"running"}); err != nil {
+			return err
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+		defer cancel()
+		if _, err := change(ctx, s, freeze); !errors.Is(err, context.DeadlineExceeded) {
+			t.Error("the switch did not wait for an update:", err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// An update that waits for the switch sees its result, not what was before.
+	done := make(chan error, 1)
+	if err := s.Transact(t.Context(), func(tx pgx.Tx) error {
+		a, err := s.Lock(t.Context(), tx, "list")
+		if err != nil {
+			return err
+		}
+		freeze(&a)
+		if err := s.Save(t.Context(), tx, "list", a); err != nil {
+			return err
+		}
+		go func() { done <- claim(t.Context(), first, "waiting") }()
+		waitForBlocked(t, tx)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err == nil {
+		t.Error("an update that waited for the switch wrote to a frozen generation")
+	}
+	if got := evidence(t, s, "list", "v1", "running", "waiting").Results; len(got) != 1 || got["running"] != urdr.ViewApplied {
+		t.Errorf("the results are %v", got)
+	}
+}
+
+// waitForBlocked returns when another transaction waits for tx.
+func waitForBlocked(t *testing.T, tx pgx.Tx) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	for blocked := false; !blocked; {
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT FROM pg_locks WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid)))`).Scan(&blocked); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 
@@ -159,9 +264,7 @@ func TestViewsClaimEachPositionOnce(t *testing.T) {
 	if got := evidence(t, s, "list", "v1", "a").Results; len(got) != 0 {
 		t.Errorf("a failed update left the results %v", got)
 	}
-	if err := publish(t, s, first); err != nil {
-		t.Fatal(err)
-	}
+	publish(t, s, first)
 	if got, err := omit(t.Context(), s, first, "omitted"); err != nil || got != urdr.ViewOmitted {
 		t.Fatal(got, err)
 	}
@@ -302,58 +405,59 @@ func TestViewsCloseAnEpochAfterItsUpdates(t *testing.T) {
 		},
 		"SetEpoch": func(ctx context.Context, s *postgres.Views) error { return s.SetEpoch(ctx, "cell", "later") },
 	} {
-		for _, held := range []string{"Claim", "Publish"} {
-			t.Run(name+" during "+held, func(t *testing.T) {
-				t.Parallel()
-				s := postgres.NewViews(open(t, postgres.ViewSchema))
-				g := register(t, s, generation("v1", "first"))
-				use := func(tx pgx.Tx, position string) error {
-					if held == "Publish" {
-						return s.Publish(t.Context(), tx, g)
-					}
-					_, err := s.Claim(t.Context(), tx, g, []string{position})
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s := postgres.NewViews(open(t, postgres.ViewSchema))
+			g := register(t, s, generation("v1", "first"))
+			claim := func(tx pgx.Tx, position string) error {
+				_, err := s.Claim(t.Context(), tx, g, []string{position})
+				return err
+			}
+			if err := s.Transact(t.Context(), func(tx pgx.Tx) error {
+				if err := claim(tx, "a"); err != nil {
 					return err
 				}
-				if err := s.Transact(t.Context(), func(tx pgx.Tx) error {
-					if err := use(tx, "a"); err != nil {
-						return err
-					}
-					ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
-					defer cancel()
-					if err := move(ctx, s); !errors.Is(err, context.DeadlineExceeded) {
-						t.Error("the epoch ended during an update:", err)
-					}
-					// To register again changes nothing and waits for nobody.
-					register(t, s, g)
-					return nil
-				}); err != nil {
-					t.Fatal(err)
+				ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+				defer cancel()
+				if err := move(ctx, s); !errors.Is(err, context.DeadlineExceeded) {
+					t.Error("the epoch ended during an update:", err)
 				}
-				if err := move(t.Context(), s); err != nil {
-					t.Fatal(err)
-				}
-				if err := s.Transact(t.Context(), func(tx pgx.Tx) error { return use(tx, "b") }); err == nil {
-					t.Error("a transaction of the old epoch went on")
-				}
-				if got := evidence(t, s, "list", "v1", "b"); got.Epoch != "later" || got.Generation != g || len(got.Results) != 0 {
-					t.Errorf("after the move: %+v", got)
-				}
-			})
-		}
+				// To register again changes nothing and waits for nobody.
+				register(t, s, g)
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if err := move(t.Context(), s); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.Transact(t.Context(), func(tx pgx.Tx) error { return claim(tx, "b") }); err == nil {
+				t.Error("a transaction of the old epoch went on")
+			}
+			if got := evidence(t, s, "list", "v1", "b"); got.Epoch != "later" || got.Generation != g || len(got.Results) != 0 {
+				t.Errorf("after the move: %+v", got)
+			}
+		})
 	}
 }
 
-// The tables of an earlier release do not say in which epoch they were built.
-func TestViewSchemaRefusesTablesWithoutEpochs(t *testing.T) {
+// The tables of an earlier release do not say in which epoch they were built, or
+// which generation may write.
+func TestViewSchemaRefusesTablesOfAnEarlierRelease(t *testing.T) {
 	t.Parallel()
-	pool := open(t, `CREATE TABLE urdr_view_generations (view text, generation text, id text, source text, contract text)`)
-	_, err := pool.Exec(t.Context(), postgres.ViewSchema)
-	if err == nil || !strings.Contains(err.Error(), "earlier version") {
-		t.Errorf("the schema ran over old tables: %v", err)
-	}
-	var tables int
-	if err := pool.QueryRow(t.Context(), `SELECT count(*) FROM pg_tables WHERE schemaname = current_schema() AND tablename LIKE 'urdr_view%'`).Scan(&tables); err != nil || tables != 1 {
-		t.Errorf("%d tables, %v; want the old one alone", tables, err)
+	for _, old := range []string{
+		`CREATE TABLE urdr_view_generations (view text, generation text, id text, source text, contract text)`,
+		`CREATE TABLE urdr_views (view text PRIMARY KEY, public_id text NOT NULL)`,
+	} {
+		pool := open(t, old)
+		_, err := pool.Exec(t.Context(), postgres.ViewSchema)
+		if err == nil || !strings.Contains(err.Error(), "earlier version") {
+			t.Errorf("the schema ran over old tables: %v", err)
+		}
+		var tables int
+		if err := pool.QueryRow(t.Context(), `SELECT count(*) FROM pg_tables WHERE schemaname = current_schema() AND tablename LIKE 'urdr_view%'`).Scan(&tables); err != nil || tables != 1 {
+			t.Errorf("%d tables, %v; want the old one alone", tables, err)
+		}
 	}
 }
 
@@ -421,9 +525,7 @@ func TestViewsOmitOnlyInThePublicGeneration(t *testing.T) {
 		}
 	}
 	reject(first)
-	if err := publish(t, s, first); err != nil {
-		t.Fatal(err)
-	}
+	publish(t, s, first)
 	reject(candidate)
 	wrong := first
 	wrong.Contract += "!"
@@ -467,9 +569,7 @@ func TestViewsRaceAnOmissionWithAnUpdate(t *testing.T) {
 	pool := open(t, postgres.ViewSchema)
 	s := postgres.NewViews(pool)
 	g := register(t, s, generation("v1", "first"))
-	if err := publish(t, s, g); err != nil {
-		t.Fatal(err)
-	}
+	publish(t, s, g)
 	for _, test := range []struct {
 		name                string
 		omitFirst, rollback bool

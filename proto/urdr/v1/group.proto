@@ -40,4 +40,16 @@ message GroupHandler {
   string timer_owner = 51;
   // The handler may decline its own work without skipping the event.
   bool optional_processing = 62;
+  // The tracked Views that must have applied an event before an Action gets
+  // it, sorted by name.
+  repeated ViewWait waits = 70;
+}
+
+// ViewWait makes an Action wait until a tracked View has applied the event.
+message ViewWait {
+  // The name of the View without a generation. The Action waits for the same
+  // event only, so the View must apply all of the handler's cases.
+  string view = 1;
+  // The generation that applied the event must also be public.
+  bool public = 2;
 }

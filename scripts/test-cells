@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
-# Runs inside the disposable Go container in compose.cells.yaml.
+# The full matrix and native FoundationDB tests run in compose.cells.yaml.
+# Filtered memory and PostgreSQL tests share the host Go cache.
 set -euo pipefail
-
-scripts/install-fdb-client
 
 start_fdb() {
     . ./tools/fleet/fdb-release.sh
@@ -42,10 +41,38 @@ start_fdb() {
     export ROLE=native
 }
 
+if [[ ${2:-} == --run ]]; then
+    export URDR_TEST_CELL=$1
+    pattern=$3
+    shift 3
+    if [[ $# == 0 ]]; then set -- ./tests; fi
+    if [[ $URDR_TEST_CELL == foundationdb ]]; then
+        scripts/install-fdb-client
+        start_fdb
+    fi
+    # A missing subtest can still produce a PASS line for its parent.
+    # Check the package result and reject skipped cases as in the matrix.
+    go test -count=1 -parallel=4 -p 2 -v -run "$pattern" "$@" |
+        awk '
+            { print; fflush() }
+            /^ok[[:space:]]/ && !/\[no tests to run\]$/ { ran = 1 }
+            /^FAIL/ { failed = 1 }
+            /^[[:space:]]*--- SKIP:/ { skipped = 1 }
+            END {
+                if (failed) exit 1
+                if (!ran) print "No matching test passed" > "/dev/stderr"
+                if (skipped) print "Unexpected skipped test" > "/dev/stderr"
+                if (!ran || skipped) exit 1
+            }'
+    exit 0
+fi
+
+scripts/install-fdb-client
+
 run_suite() {
     export URDR_TEST_CELL=$1
     local args=(./tests)
-    local required=(TestHandlerDecidesOnTheStreamsState TestActionFindsTheDecisionAfterRestart TestActionUsesFirstStepResult TestActionRetriesALostStartBeforeAcknowledging)
+    local required=(TestHandlerDecidesOnTheStreamsState TestInterruptedOmissionRelease TestAnActionWaitingForAnUpdatePreventsOmission TestAViewSwitchesWhileItsStreamsGoOn TestActionFindsTheDecisionAfterRestart TestActionUsesFirstStepResult TestActionRetriesALostStartBeforeAcknowledging)
     if [[ $1 == foundationdb ]]; then
         start_fdb
         args=(./tests ./store/foundationdb . ./cluster ./tools/fleet/fdbload)

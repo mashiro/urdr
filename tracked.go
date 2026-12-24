@@ -42,8 +42,8 @@ type ViewStore[Tx any] interface {
 
 	// Advance sets the epoch in which this database accepts updates from the
 	// source, if it has none yet or one of past, and returns the one it has then.
-	// A change waits until every transaction that has called Publish or Claim for
-	// the source ends. Later ones fail for a generation of another epoch.
+	// A change waits until every transaction that has called Claim for the source
+	// ends. Later ones fail for a generation of another epoch.
 	Advance(ctx context.Context, tx Tx, source, epoch string, past []string) (string, error)
 
 	// Register stores g unless the View already has a generation of that name,
@@ -52,18 +52,21 @@ type ViewStore[Tx any] interface {
 	// the generation.
 	Register(ctx context.Context, tx Tx, g ViewGeneration) (ViewGeneration, error)
 
-	// Publish makes g the public generation of its View, unless the View already
-	// has one. Of two that publish together, one becomes public and neither
-	// fails. Publish fails unless g is stored as it is given and its epoch is the
-	// one of Advance. What is public is this record with its ID, not any later one
-	// of the same name.
-	Publish(ctx context.Context, tx Tx, g ViewGeneration) error
+	// Lock returns the authority of a View, or an empty one before Save has stored
+	// any. It keeps the authority from changing until tx ends. It also waits for
+	// every transaction that has called Claim for the View, and those that call it
+	// later wait for tx.
+	Lock(ctx context.Context, tx Tx, view string) (ViewAuthority, error)
+
+	// Save stores the authority of a View that tx has locked.
+	Save(ctx context.Context, tx Tx, view string, a ViewAuthority) error
 
 	// Claim records the positions as ViewApplied for g in tx, and returns those
 	// that had no evidence, exactly as given. Compare them byte for byte: they
 	// can differ in case alone. When two transactions claim one position, only
-	// one may commit it as new. Claim fails unless g is stored as it is given and
-	// its epoch is the one of Advance. Neither may change until tx ends.
+	// one may commit it as new. Claim fails unless g is stored as it is given, its
+	// epoch is the one of Advance and the View's authority lets it write
+	// (ViewAuthority.Writable). None of these may change until tx ends.
 	Claim(ctx context.Context, tx Tx, g ViewGeneration, positions []string) ([]string, error)
 
 	// Evidence reads, in tx, what is known about the generation that has the View
@@ -80,7 +83,7 @@ type ViewOmissionStore[Tx any] interface {
 	// Omit records ViewOmitted unless Claim or Omit already recorded a result.
 	// Return the winning result. It is final only if tx commits. After an
 	// uncertain commit, retry with the same generation and position.
-	// Hold the same records as Claim and require g to stay public until tx ends.
+	// Require what Claim requires, and that g is public, until tx ends.
 	Omit(ctx context.Context, tx Tx, g ViewGeneration, position string) (ViewResult, error)
 }
 
@@ -101,6 +104,55 @@ type ViewGeneration struct {
 	// Contract identifies what the generation applies and how: its handlers,
 	// their event cases and conversions, its revision and its order.
 	Contract string
+}
+
+// ViewAuthority says which generation of a View queries read and which ones may
+// write. One record per View holds it. Generations are named by their IDs, so a
+// later generation of the same name never takes over.
+type ViewAuthority struct {
+	// Public is the generation that queries read, or empty.
+	Public string
+	// Retired are the generations that never write again.
+	Retired []string
+	// Erasures counts the erasures in the tables of the View. Whoever erases there
+	// locks the authority in the same transaction and adds one, so that a switch
+	// does not publish what it compared before.
+	Erasures uint64
+	// Switch is the last operation that changed Public, or the one that runs.
+	Switch ViewSwitchRecord
+}
+
+// ViewSwitchRecord is what the application's database knows about an operation
+// that makes another generation public. Its last stage decides the operation.
+type ViewSwitchRecord struct {
+	Operation string
+	// Number orders the operations of a View. An earlier one never changes what a
+	// later one has written.
+	Number uint64
+	Stage  ViewSwitchStage
+	// From is the former public generation, and To the one that follows it.
+	From, To string
+	// Erasures is the count when the operation froze both generations.
+	Erasures uint64
+}
+
+// ViewSwitchStage is how far the application's database is with a switch.
+type ViewSwitchStage int
+
+const (
+	// ViewFrozen says that neither generation may write, until the operation is
+	// published or aborted.
+	ViewFrozen ViewSwitchStage = iota + 1
+	// ViewPublished says that To became the public generation.
+	ViewPublished
+	// ViewAborted says that the operation never makes To public.
+	ViewAborted
+)
+
+// Writable tells whether Claim may write for the generation with this ID.
+func (a ViewAuthority) Writable(id string) bool {
+	frozen := a.Switch.Stage == ViewFrozen && (a.Switch.From == id || a.Switch.To == id)
+	return !frozen && !slices.Contains(a.Retired, id)
 }
 
 // ViewResult is the final result of one event in one generation.
@@ -361,7 +413,7 @@ func (t *TrackedView[Tx]) bind(ctx context.Context) (contract *v.GroupContract, 
 	}
 	contract.SetGeneration(stored.ID)
 	return contract, func(ctx context.Context) error {
-		if err := t.db.Transact(ctx, func(tx Tx) error { return t.db.Publish(ctx, tx, stored) }); err != nil {
+		if err := t.publishFirst(ctx, stored); err != nil {
 			return fmt.Errorf("urdr: publishing %s in the application's database: %w", t.r.name, t.notHeld(ctx, err))
 		}
 		t.bound.Store(&stored)
@@ -429,7 +481,7 @@ func (t *TrackedView[Tx]) owns(stored ViewGeneration) error {
 	case stored.Source != want.Source:
 		return cellstate.Refused("the application's database holds %s of another Cell: use the database of this one or a new generation", t.r.name)
 	case stored.Epoch != want.Epoch:
-		return cellatomic.ViewRestored(cellstate.Refused("the application's database holds %s from before the Cell was restored: rebuild the View under a new name", t.r.name))
+		return cellatomic.ViewRestored(cellstate.Refused("the application's database holds %s from before the Cell was restored: rebuild the View as a new generation (TrackedView.BeginRebuild)", t.r.name))
 	case stored != want:
 		return cellstate.Refused("the application's database holds %s with other handlers, event cases, conversions, revision or order: use a new generation", t.r.name)
 	}

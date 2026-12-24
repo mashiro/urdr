@@ -201,7 +201,7 @@
 	{#if parked}
 		<Section title="Parked streams">
 			<p class="text-muted-foreground">
-				Each has a failed event, and its later events wait for it. The reactor goes on with the other streams. {#if paused}Resuming
+				Each has an event that failed or waits for a View, and its later events wait for it. The reactor goes on with the other streams. {#if paused}Resuming
 					the reactor retries them all.{:else}A stream without a next retry waits until you skip its event, or pause and
 					resume the reactor.{/if}
 			</p>
@@ -235,7 +235,7 @@
 										{#if s.position}<a class="link" href={links.event(s.position)}>{s.version}</a>{:else}{s.version}{/if}
 									</Table.Cell>
 									{#if s.position}
-										<Table.Cell class="text-end font-mono tabular-nums">{count(s.failures)}</Table.Cell>
+										<Table.Cell class="text-end font-mono tabular-nums">{s.waiting ? 'waiting' : count(s.failures)}</Table.Cell>
 										<Table.Cell>{clock(s.since)}</Table.Cell>
 										<Table.Cell>{paused ? 'after a resume' : s.retryAt ? clock(s.retryAt) : 'none'}</Table.Cell>
 										<Table.Cell class="max-w-[24rem] truncate font-mono text-xs" title={s.error}>{s.error}</Table.Cell>

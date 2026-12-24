@@ -75,8 +75,8 @@ The [Quint models](../../proofs/README.md) check separate assumptions.
   show that a late update cannot undo it. [Operator skips](../../omission.go) reserve the
   failure, revoke the grant and record the winner [outside the backup](../../recovery/skips.go)
   before releasing work. [Tests](../../tests/view_skip_test.go) cover lost
-  replies and restarts. Integrate checks on dependent Actions and generation
-  changes, then verify copied starts and restore. [Optional handlers](../../tests/group_test.go)
+  replies, interrupted cancellation, pending dependencies and restarts. The [reservation](../../internal/emission/view.go) excludes
+  generation changes and checks dependent Actions. Verify copied starts and restore. [Optional handlers](../../tests/group_test.go)
   can decline their own work even when another handler is required.
   [Operator skips and automatic give-up](../../internal/cellstate/request.go)
   check every matching handler and [exclude pending sends](../../celltest/effect.go).
@@ -92,9 +92,10 @@ The [Quint models](../../proofs/README.md) check separate assumptions.
   optional work into required work and back. [Application
   tests](../../tests/handover_test.go) run both releases side by side. The
   [model](../../proofs/protocol/Handover.qnt) has a counterexample for each
-  check. Still move dependency waits, which need §7.2. A split cannot be
-  joined again. A View gets another [generation](../../tracked.go) only
-  through §7.3.
+  check. [Waits for a View](../../internal/emission/handover_waits.go) move
+  with their handler ([tests](../../celltest/handover_waits.go),
+  [model](../../proofs/protocol/Dependencies.qnt)). A split cannot be joined
+  again.
 - [ ] §§6.1–6.2. [Tracked Action sends](../../effect.go) record a prepared
   command and [fence attempts](../../internal/cellstate/effect.go) with the
   delivery grant. The [pending index](../../internal/cellstate/pending.go)
@@ -117,8 +118,15 @@ The [Quint models](../../proofs/README.md) check separate assumptions.
 
 ## 3. Publication, erasure and recovery
 
-- [ ] §§7.1–7.3. Check dependencies with one execution slot, verify a
-  common cut, publish and roll back generations, and recover a lost View.
+- [x] §§7.1–7.3. [Actions wait](../../view_wait.go) for a View without holding a
+  worker, a grant or a connection, which
+  [one worker and one connection](../../tests/view_wait_test.go) show.
+  [Switches](../../view_switch.go) find a common cut, compare, publish, go back
+  and replace a lost generation. [Cell tests](../../celltest/views.go) cover the
+  stages and [application tests](../../tests/view_switch_test.go) stop the
+  operation after every step, race the comparison and restore the Cell.
+  [Switches](../../proofs/protocol/Switches.qnt) and
+  [Reservations](../../proofs/protocol/Reservations.qnt) model the order.
 - [ ] §7.4. Coordinate erasure with dependencies and publication. Include
   other orders, a participant joining during erasure and interrupted work.
 - [ ] §8.1. Reconcile surviving evidence before reopening. Restore both

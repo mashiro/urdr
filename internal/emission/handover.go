@@ -246,7 +246,7 @@ func (e endings) has(w *v.RequiredProcessing) bool {
 // returns the ended ones of other groups. An obligation whose handler is gone,
 // or may decline the events now, ends only by name. Otherwise it stays without
 // an owner, and its events stay closed.
-func (h handover) required(p *plan, active, declared *v.EmissionContract, ended []*v.EndedProcessing, number uint64, shut func(*v.ClosedEvents)) ([]*v.EndedProcessing, error) {
+func (h handover) required(p *plan, active, declared *v.EmissionContract, ended []*v.EndedProcessing, number uint64) ([]*v.EndedProcessing, error) {
 	var rest []*v.EndedProcessing
 	named := endings{}
 	for _, e := range ended {
@@ -279,14 +279,14 @@ func (h handover) required(p *plan, active, declared *v.EmissionContract, ended 
 				n.SetCases(kept)
 				if r.GetContractId() == "" {
 					n.SetSinceOperation(number)
-					shut(closing(t, kept))
+					p.shut(closing(t, kept))
 				}
 				next = append(next, n)
 			}
 			if len(gone) == 0 {
 				continue
 			}
-			shut(closing(t, gone))
+			p.shut(closing(t, gone))
 			if r.GetContractId() != "" {
 				p.wait(m.name())
 			}
@@ -320,7 +320,7 @@ func (h handover) required(p *plan, active, declared *v.EmissionContract, ended 
 			n := proto.CloneOf(r)
 			n.SetCases(cases)
 			n.SetSinceOperation(number)
-			shut(closing(find(p.contract, r.GetStreamType()), cases))
+			p.shut(closing(find(p.contract, r.GetStreamType()), cases))
 			p.contract.SetRequired(append(p.contract.GetRequired(), n))
 		}
 	}
@@ -692,7 +692,7 @@ func (h handover) install(tx Tx, next *v.EmissionContract) error {
 			}
 		}
 	}
-	return nil
+	return h.moveWaits(tx)
 }
 
 // giveUp frees the processing IDs of work that a group without the handler kept

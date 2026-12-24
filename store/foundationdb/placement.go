@@ -40,8 +40,6 @@ import (
 	"errors"
 	"fmt"
 	"unsafe"
-
-	"github.com/apple/foundationdb/bindings/go/src/fdb"
 )
 
 // probe owns a read-only placement transaction on the same cluster file.
@@ -61,20 +59,20 @@ func inspectPlacement(path string, read func(probe) (any, error)) (any, error) {
 	defer C.free(unsafe.Pointer(name))
 	var db *C.FDBDatabase
 	if e := C.fdb_create_database(name, &db); e != 0 {
-		return nil, fdb.Error{Code: int(e)}
+		return nil, probeError{Code: int(e)}
 	}
 	defer C.fdb_database_destroy(db)
 	var p probe
 	if e := C.fdb_database_create_transaction(db, &p.tx); e != 0 {
-		return nil, fdb.Error{Code: int(e)}
+		return nil, probeError{Code: int(e)}
 	}
 	defer C.fdb_transaction_destroy(p.tx)
 	if e := C.configure_probe(p.tx); e != 0 {
-		return nil, fdb.Error{Code: int(e)}
+		return nil, probeError{Code: int(e)}
 	}
 	for {
 		if e := C.fdb_transaction_set_option(p.tx, C.FDB_TR_OPTION_INCLUDE_PORT_IN_ADDRESS, nil, 0); e != 0 {
-			return nil, fdb.Error{Code: int(e)}
+			return nil, probeError{Code: int(e)}
 		}
 		result, err := read(p)
 		if err == nil {
@@ -82,24 +80,24 @@ func inspectPlacement(path string, read func(probe) (any, error)) (any, error) {
 			if e == 0 {
 				return result, nil
 			}
-			err = fdb.Error{Code: int(e)}
+			err = probeError{Code: int(e)}
 		}
-		var cause fdb.Error
+		var cause probeError
 		if !errors.As(err, &cause) {
 			return nil, err
 		}
 		if e := waitProbe(C.fdb_transaction_on_error(p.tx, C.fdb_error_t(cause.Code))); e != 0 {
-			return nil, fdb.Error{Code: int(e)}
+			return nil, probeError{Code: int(e)}
 		}
 	}
 }
 
-func (p probe) addresses(key fdb.Key) ([]string, error) {
+func (p probe) addresses(key []byte) ([]string, error) {
 	data := (*C.uint8_t)(unsafe.Pointer(unsafe.SliceData(key)))
 	size := C.int(len(key))
 	var present C.int
 	if e := C.check_key(p.tx, data, size, &present); e != 0 {
-		return nil, fdb.Error{Code: int(e)}
+		return nil, probeError{Code: int(e)}
 	}
 	if present == 0 {
 		return nil, fmt.Errorf("missing key")
@@ -107,12 +105,12 @@ func (p probe) addresses(key fdb.Key) ([]string, error) {
 	f := C.fdb_transaction_get_addresses_for_key(p.tx, data, size)
 	defer C.fdb_future_destroy(f)
 	if e := C.fdb_future_block_until_ready(f); e != 0 {
-		return nil, fdb.Error{Code: int(e)}
+		return nil, probeError{Code: int(e)}
 	}
 	var array **C.char
 	var n C.int
 	if e := C.fdb_future_get_string_array(f, &array, &n); e != 0 {
-		return nil, fdb.Error{Code: int(e)}
+		return nil, probeError{Code: int(e)}
 	}
 	addresses := make([]string, int(n))
 	for i := range addresses {

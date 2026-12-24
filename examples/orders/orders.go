@@ -102,8 +102,9 @@ func App(db *OrderDB, mail Mail) func(urdr.Cell, ...urdr.Option) (*urdr.App, urd
 		app := urdr.New(cell, opts...)
 		orders := shopv1.NewOrderStream[Order](app)
 
-		// To change what the list holds, add a generation with a table of its own.
-		// After a restore of the event database, use another name for the View.
+		// To change what the list holds, add a generation with a table of its own
+		// and move the queries and the Action to it with BeginSwitch. After a
+		// restore of the event database, use BeginRebuild.
 		list := urdr.NewTrackedView(app, "order-list", "v1", db)
 		urdr.ProjectBatch(list, orders, updateList)
 
@@ -111,7 +112,9 @@ func App(db *OrderDB, mail Mail) func(urdr.Cell, ...urdr.Option) (*urdr.App, urd
 		urdr.On(notify, orders, (*shopv1.OrderEvent).GetConfirmed, "confirmation",
 			func(ctx context.Context, a urdr.ActionContext, e *shopv1.Confirmed) error {
 				return mail.Deliver(ctx, a.Effect("receipt-mail"), e.GetOrderId(), e.GetEmail())
-			})
+			},
+			// The mail points to the list, which must show the order as confirmed.
+			urdr.WithPublicView(list))
 
 		server := struct {
 			shopv1.OrderServiceCommands

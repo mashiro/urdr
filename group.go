@@ -16,6 +16,7 @@ import (
 	"github.com/mashiro/urdr/internal/cellatomic"
 	"github.com/mashiro/urdr/internal/engine"
 	"github.com/mashiro/urdr/internal/idempotency"
+	"github.com/mashiro/urdr/store"
 )
 
 // View delivers events to an application-owned projection.
@@ -145,6 +146,7 @@ func (a ActionContext) effect(name, item string, variant uint64) string {
 type ActionOption func(*actionOptions)
 
 type actionOptions struct {
+	waits    []viewWait
 	optional bool
 	timersOf string
 }
@@ -169,7 +171,8 @@ func WithTimersOf(processingID string) ActionOption {
 
 // On registers a handler for one event case. processingID identifies the
 // same work in every deployment of this Cell. Return nil only after the
-// destination confirms the effect. Delivery is at least once.
+// destination confirms the effect. Delivery is at least once. WithPublicView and
+// WithAppliedView make the handler wait for a View.
 func On[S State[S, E], E, V proto.Message](action *Action, stream *Stream[S, E], get func(E) V, processingID string, fn func(context.Context, ActionContext, V) error, opts ...ActionOption) {
 	r := action.r
 	if stream.app != r.app || fn == nil || get == nil || !cellatomic.ValidName(processingID) {
@@ -194,6 +197,11 @@ func On[S State[S, E], E, V proto.Message](action *Action, stream *Stream[S, E],
 	r.app.processors[processingID] = true
 	handlers := r.contract.GetHandlers()
 	handlers[len(handlers)-1].SetOptionalProcessing(o.optional)
+	r.addWaits(stream.typ, o.waits, func(rec store.Record) bool {
+		// An event that this release cannot read fails in the handler.
+		e, err := stream.decode(rec)
+		return err == nil && get(e).ProtoReflect().IsValid()
+	})
 	react(r, stream, cases, func(ctx context.Context, re Reaction[E]) error {
 		e := get(re.Event)
 		if !e.ProtoReflect().IsValid() {

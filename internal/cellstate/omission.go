@@ -10,6 +10,9 @@ import (
 	"github.com/mashiro/urdr/recovery"
 )
 
+// ErrUnclaimed means the operation was closed without pinning a failure.
+var ErrUnclaimed = connect.NewError(connect.CodeFailedPrecondition, "the failed position is unavailable for this omission")
+
 // Omission identifies one operator request, including the generation bound
 // into the subscriber's contract. The history outlives the failure itself.
 type Omission struct {
@@ -19,9 +22,31 @@ type Omission struct {
 
 type omissionRecord struct {
 	Omission
-	Result  recovery.SkipResult
-	Stopped bool
-	RetryAt time.Time
+	Result    recovery.SkipResult
+	Cancelled bool
+	Stopped   bool
+	RetryAt   time.Time
+}
+
+// Outcome reads the failure-side decision when an earlier attempt already
+// released its reservation. A late retry may never pin the failure again.
+func (o Omission) Outcome(ctx context.Context, c Storage) (recovery.SkipResult, error) {
+	j, err := c.ShardOf(o.Skip.Position)
+	if err != nil {
+		return "", err
+	}
+	var prior omissionRecord
+	n, err := Get(ctx, c, j, "omission/"+Component(o.Skip.Operation), &prior)
+	if err != nil {
+		return "", err
+	}
+	if n == 0 || prior.Omission != o || prior.Cancelled {
+		return "", connect.NewError(connect.CodeAlreadyExists, "the omission operation ended without this request")
+	}
+	if prior.Result != recovery.Applied && prior.Result != recovery.Omitted {
+		return "", connect.NewError(connect.CodeDataLoss, "released omission has no decision")
+	}
+	return prior.Result, nil
 }
 
 // ReleaseConflict restores the retry policy only when the ledger guarantees
@@ -59,6 +84,12 @@ func (o Omission) change(ctx context.Context, c Storage, result recovery.SkipRes
 			if prior.Omission != o {
 				return "", connect.NewError(connect.CodeAlreadyExists, "the operation belongs to another omission")
 			}
+			if prior.Cancelled {
+				if conflict {
+					return "", nil
+				}
+				return "", ErrUnclaimed
+			}
 			if prior.Result != recovery.Preparing {
 				if result != recovery.Preparing && prior.Result != result {
 					return "", connect.NewError(connect.CodeDataLoss, "conflicting omission results")
@@ -74,6 +105,19 @@ func (o Omission) change(ctx context.Context, c Storage, result recovery.SkipRes
 			return "", err
 		}
 		if paused || entry == nil || f.Reserved() && f.Reservation != o.Skip.Operation {
+			if n == 0 && result == recovery.Preparing {
+				// Permanently close the operation before giving up the View
+				// reservation. A concurrent retry must lose this same CAS.
+				cancel := omissionRecord{Omission: o, Cancelled: true}
+				_, err = c.ApplyState(ctx, v.ApplyStateRequest_builder{Shard: int32(j), SourceEpoch: o.Skip.Epoch, Changes: []*v.StateChange{Put(key, cancel, 0)}}.Build())
+				if connect.CodeOf(err) == connect.CodeAborted {
+					continue
+				}
+				if err != nil {
+					return "", err
+				}
+				return "", ErrUnclaimed
+			}
 			// A concurrent completion can remove the failure between these reads.
 			if current, err := Get(ctx, c, j, key, nil); err != nil {
 				return "", err
@@ -90,7 +134,7 @@ func (o Omission) change(ctx context.Context, c Storage, result recovery.SkipRes
 				return "", connect.NewError(connect.CodeDataLoss, "the reserved position was lost")
 			}
 			f.Reservation, f.Stopped, f.RetryAt = "", prior.Stopped, prior.RetryAt
-			changes = append(changes, Delete(key, n))
+			record.Cancelled = true
 		case result == recovery.Preparing:
 			if n > 0 {
 				if !f.Reserved() {
@@ -117,9 +161,7 @@ func (o Omission) change(ctx context.Context, c Storage, result recovery.SkipRes
 			f.Stopped = false
 			f.RetryAt = f.UpdatedAt
 		}
-		if !conflict {
-			changes = append(changes, Put(key, record, n))
-		}
+		changes = append(changes, Put(key, record, n))
 		changes = append(changes, Put(entry.GetKey(), f, int64(entry.GetVersion())))
 		_, err = c.ApplyState(ctx, v.ApplyStateRequest_builder{Shard: int32(j), Subscriber: o.Subscriber, Generation: &f.Generation, SourceEpoch: o.Skip.Epoch, OmissionContract: o.Contract, Changes: changes}.Build())
 		if connect.CodeOf(err) != connect.CodeAborted {

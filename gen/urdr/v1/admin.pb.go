@@ -2065,6 +2065,7 @@ type ParkedStream struct {
 	xxx_hidden_Failures   uint32                 `protobuf:"varint,6,opt,name=failures,proto3"`
 	xxx_hidden_Since      *timestamppb.Timestamp `protobuf:"bytes,7,opt,name=since,proto3"`
 	xxx_hidden_RetryAt    *timestamppb.Timestamp `protobuf:"bytes,8,opt,name=retry_at,json=retryAt,proto3"`
+	xxx_hidden_Waiting    bool                   `protobuf:"varint,9,opt,name=waiting,proto3"`
 	unknownFields         protoimpl.UnknownFields
 	sizeCache             protoimpl.SizeCache
 }
@@ -2150,6 +2151,13 @@ func (x *ParkedStream) GetRetryAt() *timestamppb.Timestamp {
 	return nil
 }
 
+func (x *ParkedStream) GetWaiting() bool {
+	if x != nil {
+		return x.xxx_hidden_Waiting
+	}
+	return false
+}
+
 func (x *ParkedStream) SetStreamType(v string) {
 	x.xxx_hidden_StreamType = v
 }
@@ -2180,6 +2188,10 @@ func (x *ParkedStream) SetSince(v *timestamppb.Timestamp) {
 
 func (x *ParkedStream) SetRetryAt(v *timestamppb.Timestamp) {
 	x.xxx_hidden_RetryAt = v
+}
+
+func (x *ParkedStream) SetWaiting(v bool) {
+	x.xxx_hidden_Waiting = v
 }
 
 func (x *ParkedStream) HasSince() bool {
@@ -2219,6 +2231,8 @@ type ParkedStream_builder struct {
 	// When it is retried next, unless the reactor is paused; unset when it waits
 	// for an operator.
 	RetryAt *timestamppb.Timestamp
+	// The event did not fail, but waits for a tracked View, which error names.
+	Waiting bool
 }
 
 func (b0 ParkedStream_builder) Build() *ParkedStream {
@@ -2233,6 +2247,7 @@ func (b0 ParkedStream_builder) Build() *ParkedStream {
 	x.xxx_hidden_Failures = b.Failures
 	x.xxx_hidden_Since = b.Since
 	x.xxx_hidden_RetryAt = b.RetryAt
+	x.xxx_hidden_Waiting = b.Waiting
 	return m0
 }
 
@@ -4799,7 +4814,7 @@ const file_urdr_v1_admin_proto_rawDesc = "" +
 	"\x18ListParkedStreamsRequest\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\"L\n" +
 	"\x19ListParkedStreamsResponse\x12/\n" +
-	"\astreams\x18\x01 \x03(\v2\x15.urdr.v1.ParkedStreamR\astreams\"\x9d\x02\n" +
+	"\astreams\x18\x01 \x03(\v2\x15.urdr.v1.ParkedStreamR\astreams\"\xb7\x02\n" +
 	"\fParkedStream\x12\x1f\n" +
 	"\vstream_type\x18\x01 \x01(\tR\n" +
 	"streamType\x12\x1b\n" +
@@ -4809,7 +4824,8 @@ const file_urdr_v1_admin_proto_rawDesc = "" +
 	"\x05error\x18\x05 \x01(\tR\x05error\x12\x1a\n" +
 	"\bfailures\x18\x06 \x01(\rR\bfailures\x120\n" +
 	"\x05since\x18\a \x01(\v2\x1a.google.protobuf.TimestampR\x05since\x125\n" +
-	"\bretry_at\x18\b \x01(\v2\x1a.google.protobuf.TimestampR\aretryAt\"W\n" +
+	"\bretry_at\x18\b \x01(\v2\x1a.google.protobuf.TimestampR\aretryAt\x12\x18\n" +
+	"\awaiting\x18\t \x01(\bR\awaiting\"W\n" +
 	"\x13ListRequestsRequest\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x16\n" +
 	"\x06before\x18\x02 \x01(\x04R\x06before\x12\x14\n" +

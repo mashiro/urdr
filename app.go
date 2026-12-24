@@ -180,6 +180,9 @@ func (a *App) seed(ctx context.Context, start func(context.Context, string, ...a
 		}
 		return err
 	}
+	// An Action that waits for a View can start only after it.
+	reactors = append(slices.DeleteFunc(slices.Clone(reactors), func(r *Reactor) bool { return r.waits != nil }),
+		slices.DeleteFunc(slices.Clone(reactors), func(r *Reactor) bool { return r.waits == nil })...)
 	// Copy positions before raising any version. The other way round, the new
 	// release could move a reactor on before its position is copied.
 	waiting := map[*Reactor]bool{}

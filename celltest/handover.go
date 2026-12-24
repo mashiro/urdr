@@ -45,6 +45,10 @@ func runHandover(t *testing.T, open func(*testing.T) urdr.Cell) {
 		"omission":    checkHandoverOmission,
 		"release":     checkHandoverRelease,
 		"retries":     checkSplitRetries,
+		"waits":       checkHandoverWaits,
+		"waits-end":   checkHandoverWaitsEnd,
+		"waits-add":   checkHandoverWaitsAdd,
+		"waits-view":  checkHandoverWaitsView,
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -765,6 +769,7 @@ func checkHandoverRefusals(t *testing.T, e *handoverCell) {
 	e.must(e.start("taken", action(1, on("other", "paid"))))
 	view := v.GroupContract_builder{View: true, Handlers: []*v.GroupHandler{on("", "paid")}}.Build()
 	e.must(e.start("totals", view))
+	e.must(e.start("totals@v1", generation("one", "paid")))
 	if _, err := e.StartSubscriber(ctx, v.StartSubscriberRequest_builder{Subscriber: "reactor"}.Build()); err != nil {
 		t.Fatal(err)
 	}
@@ -780,8 +785,6 @@ func checkHandoverRefusals(t *testing.T, e *handoverCell) {
 	converted.SetConversion("2")
 	sharded := action(1, on("mail", "placed"))
 	sharded.SetShardOrder(true)
-	elsewhere := proto.CloneOf(view)
-	elsewhere.SetGeneration("other")
 	for what, r := range map[string]struct {
 		change *v.GroupChange
 		code   connect.Code
@@ -789,7 +792,7 @@ func checkHandoverRefusals(t *testing.T, e *handoverCell) {
 		"a group that has not started":        {replace("none", one), connect.CodeFailedPrecondition},
 		"a reactor":                           {replace("reactor", one), connect.CodeFailedPrecondition},
 		"an Action that becomes a View":       {replace("orders", view), connect.CodeFailedPrecondition},
-		"a View with its data elsewhere":      {replace("totals", elsewhere), connect.CodeFailedPrecondition},
+		"a View with its data elsewhere":      {replace("totals@v1", generation("other", "paid")), connect.CodeFailedPrecondition},
 		"another event union":                 {replace("orders", action(2, union, on("mail", "placed"))), connect.CodeFailedPrecondition},
 		"another conversion":                  {replace("orders", action(2, converted, on("mail", "placed"))), connect.CodeFailedPrecondition},
 		"another stream type":                 {replace("orders", action(2, typ, on("mail", "placed"))), connect.CodeFailedPrecondition},

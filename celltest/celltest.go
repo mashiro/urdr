@@ -36,6 +36,7 @@ func Run(t *testing.T, open func(*testing.T) urdr.Cell) {
 	t.Run("delete-followed", func(t *testing.T) { checkFollowDeleted(t, open(t)) })
 	t.Run("emission", func(t *testing.T) { runEmission(t, open) })
 	t.Run("handover", func(t *testing.T) { runHandover(t, open) })
+	t.Run("views", func(t *testing.T) { runViews(t, open) })
 	t.Run("groups", func(t *testing.T) { checkGroups(t, open(t)) })
 	t.Run("action-step", func(t *testing.T) { checkActionStep(t, open(t)) })
 	t.Run("effects-required", func(t *testing.T) { checkActionSkip(t, open(t), true) })

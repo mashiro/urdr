@@ -57,6 +57,29 @@ type lane struct {
 	ShardTurn bool `json:",omitempty"`
 }
 
+// limitKey holds how many events of the shard the lane may be granted, while a
+// View is switched or after its generation has retired. It is apart from the
+// lane, which deliveries write all the time: a switch writes the limit without
+// a read, and every transaction that issues a grant reads it. So the switch does
+// not wait for deliveries, and no grant misses it.
+func (g *gateway) limitKey(j int, name string) fdb.Key { return g.key(j, "lane-limit", name) }
+
+// reach returns how far grants may go on a shard with this tail.
+func reach(limit []byte, tail uint64) (uint64, error) {
+	if limit == nil {
+		return tail, nil
+	}
+	fields, err := tuple.Unpack(limit)
+	if err != nil || len(fields) != 1 {
+		return 0, gap()
+	}
+	n, ok := fields[0].(int64)
+	if !ok || n < 0 {
+		return 0, gap()
+	}
+	return min(tail, uint64(n)), nil
+}
+
 // fromFirst is the Start of a lane that gets every event.
 const fromFirst = "first"
 
@@ -261,6 +284,10 @@ func (g *gateway) pullDelivery(ctx context.Context, r *v.PullDeliveryRequest, as
 			key := g.key(j, "lane", name)
 			current := tx.Get(key)
 			permit := tx.Get(g.controlKey(j))
+			var limit fdb.FutureByteSlice
+			if r.GetContractId() != "" { // No switch limits a reactor.
+				limit = tx.Get(g.limitKey(j, name))
+			}
 			var rows fdb.RangeResult
 			if hint.Parked > 0 {
 				rows = g.parkRows(tx.Snapshot(), j, name)
@@ -311,6 +338,16 @@ func (g *gateway) pullDelivery(ctx context.Context, r *v.PullDeliveryRequest, as
 				}
 				l = g.startLanes(tx, name, s)[j].lane
 			}
+			end := tail
+			if limit != nil {
+				if end, err = reach(limit.MustGet(), tail); err != nil {
+					damaged = err
+					continue
+				}
+				if l.Checkpoint > end {
+					continue // Its parked streams stop as well.
+				}
+			}
 			var parks cellstate.Parks
 			if l.Parked > 0 {
 				if hint.Parked == 0 {
@@ -322,7 +359,7 @@ func (g *gateway) pullDelivery(ctx context.Context, r *v.PullDeliveryRequest, as
 				l.recount(parks)
 			}
 			now := g.clockNow()
-			fresh, retry := l.Ready(l.Checkpoint < tail, now)
+			fresh, retry := l.Ready(l.Checkpoint < end, now)
 			if retry {
 				ref, due := parks.Due(l.Epoch, now)
 				if !due {
@@ -338,7 +375,7 @@ func (g *gateway) pullDelivery(ctx context.Context, r *v.PullDeliveryRequest, as
 				continue
 			}
 			l.ShardTurn = false
-			p, err := g.reserve(tx, name, j, l, tail, counter, parks)
+			p, err := g.reserve(tx, name, j, l, end, counter, parks)
 			if err != nil {
 				return nil, err
 			}
@@ -395,7 +432,8 @@ func errUnplaced(name string) error {
 	return connect.Errorf(connect.CodeFailedPrecondition, "subscriber %q has no position on a shard: start it again", name)
 }
 
-// reserve runs after the lane has been conflict-read and validated.
+// reserve runs after the lane has been conflict-read and validated. The tail is
+// the last event that the lane may be granted.
 func (g *gateway) reserve(tx fdb.Transaction, name string, j int, l lane, tail uint64, counter []byte, parks cellstate.Parks) (*v.PullResponse, error) {
 	return g.reserveAfter(tx, name, j, l, tail, counter, parks, 1)
 }
@@ -543,6 +581,10 @@ func (g *gateway) ack(ctx context.Context, r *v.AckRequest, advance bool) (*v.Pu
 		key := g.key(ticket.Shard, "lane", name)
 		current := tx.Get(key)
 		running := g.checkRunning(tx, ticket.Shard)
+		var limit fdb.FutureByteSlice
+		if advance {
+			limit = tx.Get(g.limitKey(ticket.Shard, name))
+		}
 		// Launch both reads together. Concurrent appends can only raise the tail.
 		var counter fdb.FutureByteSlice
 		if advance {
@@ -613,6 +655,9 @@ func (g *gateway) ack(ctx context.Context, r *v.AckRequest, advance bool) (*v.Pu
 			tail, e := g.total(counter.MustGet())
 			if e != nil || tail < l.Checkpoint {
 				return nil, gap()
+			}
+			if tail, e = reach(limit.MustGet(), tail); e != nil {
+				return nil, e
 			}
 			if !l.Paused && !l.Frozen && tail > l.Checkpoint {
 				if l.Generation == math.MaxUint64 {
@@ -862,6 +907,9 @@ func (g *gateway) StartSubscriber(ctx context.Context, r *v.StartSubscriberReque
 			if _, err := g.applyState(tx, v.ApplyStateRequest_builder{Shard: int32(j), Changes: changes}.Build()); err != nil {
 				return nil, err
 			}
+		}
+		if err := emission.Accept(&emissionTx{g: g, tx: tx}, name, r.GetContract()); err != nil {
+			return nil, err
 		}
 		out.HandlerVersion = lanes[0].HandlerVersion
 		return out.Build(), nil

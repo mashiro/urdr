@@ -100,19 +100,7 @@ func replaceType(c *v.EmissionContract, t *v.EmissionType) {
 // and the groups that change hands, and says which events to close until then.
 func change(active, declared *v.EmissionContract, ended []*v.EndedProcessing, moves handover, has written, number uint64) (*plan, error) {
 	p := &plan{contract: proto.CloneOf(active)}
-	shut := func(c *v.ClosedEvents) {
-		i := slices.IndexFunc(p.closed, func(o *v.ClosedEvents) bool { return o.GetStreamType() == c.GetStreamType() })
-		if i < 0 {
-			p.closed = append(p.closed, c)
-			return
-		}
-		if o := p.closed[i]; len(o.GetNumbers()) == 0 || len(c.GetNumbers()) == 0 {
-			o.SetNumbers(nil)
-		} else {
-			o.SetNumbers(slices.Compact(slices.Sorted(slices.Values(append(o.GetNumbers(), c.GetNumbers()...)))))
-		}
-	}
-	whole := func(typ string) { shut(v.ClosedEvents_builder{StreamType: typ}.Build()) }
+	whole := func(typ string) { p.shut(v.ClosedEvents_builder{StreamType: typ}.Build()) }
 	rebuild := map[string]bool{}
 	for _, t := range declared.GetTypes() {
 		typ := t.GetStreamType()
@@ -170,7 +158,7 @@ func change(active, declared *v.EmissionContract, ended []*v.EndedProcessing, mo
 		}
 		replaceType(p.contract, n)
 	}
-	ended, err := moves.required(p, active, declared, ended, number, shut)
+	ended, err := moves.required(p, active, declared, ended, number)
 	if err != nil {
 		return nil, err
 	}
@@ -191,7 +179,7 @@ func change(active, declared *v.EmissionContract, ended []*v.EndedProcessing, mo
 		n := proto.CloneOf(r)
 		if old || find(active, r.GetStreamType()) != nil {
 			n.SetSinceOperation(number)
-			shut(closing(find(p.contract, r.GetStreamType()), r.GetCases()))
+			p.shut(closing(find(p.contract, r.GetStreamType()), r.GetCases()))
 		}
 		p.contract.SetRequired(append(p.contract.GetRequired(), n))
 	}
@@ -203,7 +191,7 @@ func change(active, declared *v.EmissionContract, ended []*v.EndedProcessing, mo
 		}
 		for _, h := range held {
 			h.SetUntilOperation(number)
-			shut(closing(find(p.contract, h.GetStreamType()), h.GetCases()))
+			p.shut(closing(find(p.contract, h.GetStreamType()), h.GetCases()))
 		}
 		p.drain(active, func(r *v.RequiredProcessing) bool { return sameWork(r, want) })
 	}
@@ -240,6 +228,31 @@ func readable(t, mine *v.EmissionType) error {
 		}
 	}
 	return nil
+}
+
+// shut adds events to those that nobody may store until the operation ends.
+func (p *plan) shut(c *v.ClosedEvents) {
+	i := slices.IndexFunc(p.closed, func(o *v.ClosedEvents) bool { return o.GetStreamType() == c.GetStreamType() })
+	if i < 0 {
+		p.closed = append(p.closed, c)
+		return
+	}
+	if o := p.closed[i]; len(o.GetNumbers()) == 0 || len(c.GetNumbers()) == 0 {
+		o.SetNumbers(nil)
+	} else {
+		o.SetNumbers(slices.Compact(slices.Sorted(slices.Values(append(o.GetNumbers(), c.GetNumbers()...)))))
+	}
+}
+
+// shutHandler closes the events that a handler takes. Nobody has checked those
+// of a stream type that the contract does not have.
+func (p *plan) shutHandler(c *v.EmissionContract, h *v.GroupHandler) {
+	t := find(c, h.GetStreamType())
+	if t == nil {
+		p.shut(v.ClosedEvents_builder{StreamType: h.GetStreamType()}.Build())
+	} else if becomes(t, h.GetCases()) {
+		p.shut(closing(t, h.GetCases()))
+	}
 }
 
 // owns tells whether the obligations have the cases and the contract of r.

@@ -10,7 +10,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file urdr/v1/group.proto.
  */
 export const file_urdr_v1_group: GenFile = /*@__PURE__*/
-  fileDesc("ChN1cmRyL3YxL2dyb3VwLnByb3RvEgd1cmRyLnYxIsUBCg1Hcm91cENvbnRyYWN0EgwKBHZpZXcYASABKAgSEAoIcmV2aXNpb24YAiABKAQSJwoIaGFuZGxlcnMYAyADKAsyFS51cmRyLnYxLkdyb3VwSGFuZGxlchITCgtzaGFyZF9vcmRlchgEIAEoCBINCgViYXRjaBgFIAEoCBISCgpnZW5lcmF0aW9uGDIgASgJEhYKDmFsbG93X29taXNzaW9uGD0gASgIEhsKE2dpdmVfdXBfYWZ0ZXJfbmFub3MYPyABKAMipAEKDEdyb3VwSGFuZGxlchITCgtzdHJlYW1fdHlwZRgBIAEoCRITCgtldmVudF91bmlvbhgCIAEoCRINCgVjYXNlcxgDIAMoCRIVCg1wcm9jZXNzaW5nX2lkGAQgASgJEhIKCmNvbnZlcnNpb24YMiABKAkSEwoLdGltZXJfb3duZXIYMyABKAkSGwoTb3B0aW9uYWxfcHJvY2Vzc2luZxg+IAEoCEIsWipnaXRodWIuY29tL21hc2hpcm8vdXJkci9nZW4vdXJkci92MTt1cmRydjFiBnByb3RvMw");
+  fileDesc("ChN1cmRyL3YxL2dyb3VwLnByb3RvEgd1cmRyLnYxIsUBCg1Hcm91cENvbnRyYWN0EgwKBHZpZXcYASABKAgSEAoIcmV2aXNpb24YAiABKAQSJwoIaGFuZGxlcnMYAyADKAsyFS51cmRyLnYxLkdyb3VwSGFuZGxlchITCgtzaGFyZF9vcmRlchgEIAEoCBINCgViYXRjaBgFIAEoCBISCgpnZW5lcmF0aW9uGDIgASgJEhYKDmFsbG93X29taXNzaW9uGD0gASgIEhsKE2dpdmVfdXBfYWZ0ZXJfbmFub3MYPyABKAMixgEKDEdyb3VwSGFuZGxlchITCgtzdHJlYW1fdHlwZRgBIAEoCRITCgtldmVudF91bmlvbhgCIAEoCRINCgVjYXNlcxgDIAMoCRIVCg1wcm9jZXNzaW5nX2lkGAQgASgJEhIKCmNvbnZlcnNpb24YMiABKAkSEwoLdGltZXJfb3duZXIYMyABKAkSGwoTb3B0aW9uYWxfcHJvY2Vzc2luZxg+IAEoCBIgCgV3YWl0cxhGIAMoCzIRLnVyZHIudjEuVmlld1dhaXQiKAoIVmlld1dhaXQSDAoEdmlldxgBIAEoCRIOCgZwdWJsaWMYAiABKAhCLFoqZ2l0aHViLmNvbS9tYXNoaXJvL3VyZHIvZ2VuL3VyZHIvdjE7dXJkcnYxYgZwcm90bzM");
 
 /**
  * GroupContract pins the handlers before a View or Action can pull.
@@ -128,6 +128,14 @@ export type GroupHandler = Message<"urdr.v1.GroupHandler"> & {
    * @generated from field: bool optional_processing = 62;
    */
   optionalProcessing: boolean;
+
+  /**
+   * The tracked Views that must have applied an event before an Action gets
+   * it, sorted by name.
+   *
+   * @generated from field: repeated urdr.v1.ViewWait waits = 70;
+   */
+  waits: ViewWait[];
 };
 
 /**
@@ -136,4 +144,33 @@ export type GroupHandler = Message<"urdr.v1.GroupHandler"> & {
  */
 export const GroupHandlerSchema: GenMessage<GroupHandler> = /*@__PURE__*/
   messageDesc(file_urdr_v1_group, 1);
+
+/**
+ * ViewWait makes an Action wait until a tracked View has applied the event.
+ *
+ * @generated from message urdr.v1.ViewWait
+ */
+export type ViewWait = Message<"urdr.v1.ViewWait"> & {
+  /**
+   * The name of the View without a generation. The Action waits for the same
+   * event only, so the View must apply all of the handler's cases.
+   *
+   * @generated from field: string view = 1;
+   */
+  view: string;
+
+  /**
+   * The generation that applied the event must also be public.
+   *
+   * @generated from field: bool public = 2;
+   */
+  public: boolean;
+};
+
+/**
+ * Describes the message urdr.v1.ViewWait.
+ * Use `create(ViewWaitSchema)` to create a new message.
+ */
+export const ViewWaitSchema: GenMessage<ViewWait> = /*@__PURE__*/
+  messageDesc(file_urdr_v1_group, 2);
 

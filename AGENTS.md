@@ -1,5 +1,34 @@
 # Working on urdr
 
+## Starting and resuming work
+
+- At task start, after a context summary or on reassignment, reread this
+  file and check the relevant design section. When delegating, give each
+  worker a distinct scope and point to this revision of the instructions
+  if their checkout is older.
+- Resume from the current diff and the last verified step. Reuse results
+  for unchanged behavior across worktrees. Record gaps honestly and check
+  only what is missing or affected.
+- Keep one short task note under `$(git rev-parse --git-path urdr-progress)`.
+  Existing command output counts as evidence. Before pausing or handing
+  off, summarize the revision, results and next step once. Include that
+  summary in the handoff so it survives worktree removal. No separate
+  reports, transcripts or approval between steps are required.
+
+## Coordinating workers
+
+The integrator owns turnaround time. Compare elapsed time with similar
+tasks at handoffs and when work runs long. Use existing logs and progress
+to distinguish implementation, builds, tests, retries and waiting. Account
+for overlap. Avoid adding reporting work for the worker.
+
+Address the cause during the task. For example, unblock a dependency,
+reduce competing builds or move repeated setup into an existing task.
+Share the change with affected workers and check the next comparable run.
+Keep the verification order and final checks intact.
+
+## Project
+
 urdr is a Go framework for building CQRS applications for large-scale
 commerce. A shop should be able to start on one node and grow within one
 FoundationDB cluster without rewriting its business logic. Independent
@@ -66,32 +95,52 @@ Keep the code and these documents in agreement.
 
 ## Checking a change
 
-- `mise run check` runs the linters, the generated-code and console checks,
-  `mise run test` and `mise run test:proofs`. Run it before calling a
-  change done. CI runs
-  `mise run lint` and `mise run test --packages-only` so that only the
-  Cell matrix runs the shared suite.
+### Implementation, review and intermediate merges
+
+- For protocol changes, follow [the verification order](docs/design/EVIDENCE.md#5-order-of-verification-during-implementation).
+  **Quint comes first.** Define transitions and invariants, then run
+  `mise run test:proofs protocol/ModelName` for the affected model.
+  Verify the normal case and the intended invariant violation for each
+  fault before writing Go tests or implementation. Keep the output.
+  Quint is the only model source.
+- For behavior changes, demonstrate a failing Go assertion, fix it, run
+  the same case and refactor. A build failure does not count. Keep the
+  model, faults and Go changes together. For documentation alone, check
+  the diff and any changed references.
+- Use existing fixtures and commands with the smallest useful filter,
+  such as `go test -run '^TestName$' ./package`. Start with memory for
+  shared logic. Exercise a specific database or HTTP when the change
+  depends on it. Extend shared tests so final integration covers the
+  matrix. Avoid custom runners, repeated load tests and broad mutation
+  sweeps unless the task requires them.
+- Reviewers and integrators focus on new risks and interactions. Do not
+  repeat a worker's checks simply because a commit was merged. Continue
+  independent work while a check runs.
 - When changing GitHub Actions workflows, run `arbitre` from the repository
   root to lint the workflows and their lockfile.
-- `mise run test [packages]` starts disposable PostgreSQL and Redis
-  containers. To pass other `go test` flags, use
-  `scripts/with-test-db postgres redis -- go test <flags> <packages>`.
-- `mise run test:cells [postgres|memory|foundationdb]` runs `tests/` in containers
-  on one Cell or all three, including native tests for FoundationDB.
-  Run it after changing a Cell, delivery or anything under
-  `store/foundationdb`. `check` does not include it. CI also runs
-  `mise run test:fleet` and `scripts/check-database-deps`.
+- Use `mise run test:cells memory --run '^TestName$'` for application
+  tests. Substitute `postgres` or `foundationdb` as needed. For a Cell
+  contract, use e.g. `mise run test:cells memory --run '^TestMemoryCell$/^direct$/^short$' .`.
+  Always include `--run` during development. The task handles services,
+  shared caches and cleanup.
 - To run FoundationDB tests without that container, see
   [Run tests against a local cluster](docs/FOUNDATIONDB.md#run-tests-against-a-local-cluster).
 
-Where tests go:
+### Final integration only
+
+The integrator runs `mise run check` once on the final revision. It
+includes lint, generated-code and console checks, the default Go tests
+and all Quint models. For Cell, delivery or `store/foundationdb` changes,
+also run `mise run test:cells` for all three Cells. CI also runs
+`mise run test:fleet` and `scripts/check-database-deps`. After a failure,
+rerun the affected check and finish any checks that did not run.
+
+### Where tests go
 
 - Behavior every Cell or publisher shares goes in `celltest` or
   `publish/publishtest`. Application-level cases go in `tests/`, which
   runs unchanged on PostgreSQL, memory and FoundationDB.
-- When changing how commands commit, grants move or stamps are ordered,
-  update the matching [Quint models](proofs/README.md) and their fault
-  cases in the same change. Keep Quint as the only model source.
+- Map [Quint models](proofs/README.md) to the code and tests they cover.
 - Do not add a check that neither `mise run check` nor CI runs.
 - Wait for background work with `urdrtest.Run` and `urdrtest.Settle`, not
   with sleeps.

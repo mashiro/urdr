@@ -332,10 +332,22 @@ func (s Settlement) failure(read func(string) (*v.ClusterRecord, error), old Fai
 	}
 	f := Failure{
 		Generation: s.Generation, Position: p.GetPosition(), Error: p.GetError(),
-		Since: s.Now, UpdatedAt: s.Now, Failures: 1,
+		Since: s.Now, UpdatedAt: s.Now,
 		Stream: recordStream(rec), Next: rec.GetVersion(), Case: rec.GetEvent().GetEventCase(),
 	}
-	if old.Position == f.Position && old.Generation == f.Generation {
+	same := old.Position == f.Position && old.Generation == f.Generation
+	if p.GetWaiting() {
+		// The handler did not run, so this is no failure. The checks go on at
+		// a bounded interval, also when nobody tells about the View.
+		f.Waits = 1
+		if same && old.Waits > 0 {
+			f.Since, f.Waits = old.Since, old.Waits+1
+		}
+		f.RetryAt = s.Now.Add(waitBackoff(f.Waits)).Truncate(time.Microsecond)
+		return f, nil
+	}
+	f.Failures = 1
+	if same && old.Failures > 0 {
 		f.Since, f.Failures = old.Since, old.Failures+1
 	}
 	// PostgreSQL keeps the time of the lane in microseconds.
