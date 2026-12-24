@@ -44,6 +44,14 @@ Duplicates-normal 1012 once same turns spared informed
 Duplicates-skip informed
 Duplicates-turn turns
 Duplicates-wait spared
+EffectAttempts-again unique
+EffectAttempts-backup held
+EffectAttempts-late latest
+EffectAttempts-move fixed
+EffectAttempts-normal 45 unique fixed current latest sealed held
+EffectAttempts-owner current
+EffectAttempts-replace sealed
+EffectAttempts-stale current
 Emission-ack still
 Emission-cut separated
 Emission-drain complete

@@ -1089,6 +1089,14 @@ func (r *Reactor) pull(ctx context.Context) error {
 		}
 	})
 	defer stopRenew()
+	if r.contract != nil && !r.contract.GetView() {
+		grant := &actionGrant{cell: r.app.cell, subscriber: r.name, epoch: r.app.cell.Epoch(), id: func() string {
+			grantMu.Lock()
+			defer grantMu.Unlock()
+			return grantID
+		}}
+		batchCtx = context.WithValue(batchCtx, actionGrantKey{}, grant)
+	}
 	progress, runErr := r.deliverCell(batchCtx, records, delivery)
 	stopRenew()
 	cancelBatch()

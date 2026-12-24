@@ -436,8 +436,17 @@ release wait in the same way before activation.
 - **Action keys** derive from the source-scoped event position, processing
   ID, effect name and optional item ID. An item can be any string. An empty
   item differs from none. Keys survive worker changes and retries. The
-  destination must deduplicate them. The Cell does not record external
-  delivery or certify that a View wrote its data.
+  destination must deduplicate them. An application that uses the key
+  directly supplies its own evidence of delivery.
+- **Tracked Action sends** to urdr use `SendAction` or `SendActionItem`.
+  The source Cell checks the grant, event and processing ID and records
+  the prepared request and attempt together. Only the winner sends.
+  A second transaction records the decision under the current grant and
+  attempt. A redelivery with a pending attempt queries the destination
+  before retrying that exact request. A lost answer does not establish
+  rejection. A confirmed decision survives a worker restart. A source
+  restore blocks new attempts for events from an earlier epoch. There is
+  no atomic commit across the two Cells.
 
 - **Reactors** run across shards. Each subscriber advances by acknowledging
   a grant or its completed prefix. The Cell reads the current generation,

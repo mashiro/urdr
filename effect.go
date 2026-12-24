@@ -1,0 +1,229 @@
+package urdr
+
+import (
+	"context"
+	"sync"
+
+	"connectrpc.com/connect/v2"
+	"google.golang.org/protobuf/proto"
+
+	v "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/internal/cellatomic"
+	"github.com/mashiro/urdr/internal/cellstate"
+	"github.com/mashiro/urdr/internal/decision"
+)
+
+type actionGrantKey struct{}
+type actionGrant struct {
+	cell              Cell
+	subscriber, epoch string
+	id                func() string
+}
+
+// Each invocation must resolve its own sends before it acknowledges the
+// event. Even an accidental nil return cannot discard a lost reply.
+type actionSends struct {
+	grant   *actionGrant
+	mu      sync.Mutex
+	closed  bool
+	pending map[string]error
+}
+
+func (s *actionSends) begin(key string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return connect.NewError(connect.CodeFailedPrecondition, "the Action already returned")
+	}
+	if err, ok := s.pending[key]; ok && err == nil {
+		return connect.NewError(connect.CodeAborted, "this effect is already running")
+	}
+	if s.pending == nil {
+		s.pending = make(map[string]error)
+	}
+	s.pending[key] = nil
+	return nil
+}
+
+func (s *actionSends) finish(key string, err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err == nil {
+		delete(s.pending, key)
+	} else {
+		s.pending[key] = err
+	}
+}
+
+func (s *actionSends) close(err error) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.closed = true
+	if err != nil {
+		return err
+	}
+	for _, problem := range s.pending {
+		if problem != nil {
+			return problem
+		}
+		return connect.NewError(connect.CodeAborted, "the Action returned during a send")
+	}
+	return nil
+}
+
+// SendAction records a prepared request under a.Effect(name) before sending it.
+// It returns the destination's decision, including a recorded rejection. On
+// error, return the error from the Action so a later delivery can reconcile
+// that same request. Only use a destination that enforces the prepared
+// command's identity and deadline. Keep its logical name and authorization
+// scope fixed for the lifetime of this processing ID.
+func (c *RemoteCommand[C, R]) SendAction(ctx context.Context, a ActionContext, name string, req C) (*v.Decision, error) {
+	return c.sendEffect(ctx, a, name, nil, req)
+}
+
+// SendActionItem is SendAction under a.ItemEffect(name, item). An empty item
+// and a send without an item have different keys.
+func (c *RemoteCommand[C, R]) SendActionItem(ctx context.Context, a ActionContext, name, item string, req C) (*v.Decision, error) {
+	return c.sendEffect(ctx, a, name, &item, req)
+}
+
+func (g *actionGrant) record(ctx context.Context, send *v.EffectSend, after uint64, d *v.Decision) (*v.RecordEffectResponse, error) {
+	result, err := g.cell.RecordEffect(ctx, v.RecordEffectRequest_builder{Subscriber: g.subscriber, GrantId: g.id(), SourceEpoch: g.epoch, Send: send, After: after, Decision: d}.Build())
+	if err != nil {
+		return nil, undecided(err)
+	}
+	r := result.GetRecord()
+	if !proto.Equal(r.GetSend(), send) || r.GetAttempt() == 0 ||
+		result.GetStarted() && (d != nil || r.HasDecision() || r.GetAttempt() != after+1) ||
+		d != nil && !proto.Equal(d, r.GetDecision()) || r.HasDecision() && !decision.Matches(r.GetDecision(), send.GetResend()) {
+		return nil, connect.NewError(connect.CodeDataLoss, "the Cell returned a different effect")
+	}
+	return result, nil
+}
+
+func (g *actionGrant) read(ctx context.Context, s *v.EffectSend) (*v.EffectRecord, error) {
+	j, err := g.cell.ShardOf(s.GetPosition())
+	if err != nil {
+		return nil, err
+	}
+	key := cellstate.EffectKey(s)
+	out, err := g.cell.GetState(ctx, v.GetStateRequest_builder{Shard: int32(j), Keys: []string{key}}.Build())
+	if err != nil {
+		return nil, undecided(err)
+	}
+	if len(out.GetEntries()) != 1 || out.GetEntries()[0].GetKey() != key {
+		return nil, connect.NewError(connect.CodeDataLoss, "missing effect entry")
+	}
+	return cellstate.ReadEffect(out.GetEntries()[0])
+}
+
+func (c *RemoteCommand[C, R]) sendEffect(ctx context.Context, a ActionContext, name string, item *string, req C) (result *v.Decision, err error) {
+	if a.sends == nil || ctx.Value(actionGrantKey{}) != a.sends.grant {
+		return nil, connect.NewError(connect.CodeFailedPrecondition, "a tracked send needs its Action's delivery context")
+	}
+	if !cellatomic.ValidName(name) || !req.ProtoReflect().IsValid() {
+		return nil, connect.NewError(connect.CodeInvalidArgument, "invalid effect name or command")
+	}
+	ctx, cancel := context.WithTimeout(ctx, c.timeout)
+	defer cancel()
+	send := v.EffectSend_builder{Position: a.position, ProcessingId: a.processingID, Name: name, Destination: c.name, Procedure: c.client.procedure}.Build()
+	id := a.Effect(name)
+	if item != nil {
+		send.SetItem([]byte(*item))
+		id = a.ItemEffect(name, *item)
+	}
+	if err := a.sends.begin(id); err != nil {
+		return nil, err
+	}
+	defer func() { a.sends.finish(id, err) }()
+	g := a.sends.grant
+	plain := proto.CloneOf(req)
+	decision.ClearResend(plain)
+	c.client.setCommandID(plain, id)
+	existing, err := g.read(ctx, send)
+	if err != nil {
+		return nil, err
+	}
+	var request C
+	if existing == nil {
+		// An old event may be sent for the first time today. The durable attempt
+		// fixes one deadline for all retries, even after the sender restarts.
+		if c.contract == nil {
+			request, err = c.client.Prepare(ctx, plain)
+		} else {
+			request, err = c.client.PrepareFixed(plain)
+		}
+		if err != nil {
+			return nil, err
+		}
+		data, err := (proto.MarshalOptions{Deterministic: true}).Marshal(request)
+		if err != nil {
+			return nil, err
+		}
+		send.SetRequest(data)
+		send.SetResend(decision.Resend(request))
+	} else {
+		saved := existing.GetSend()
+		request = plain.ProtoReflect().New().Interface().(C)
+		if proto.Unmarshal(saved.GetRequest(), request) != nil || !proto.Equal(saved.GetResend(), decision.Resend(request)) {
+			return nil, connect.NewError(connect.CodeDataLoss, "invalid prepared command in effect record")
+		}
+		send.SetResend(saved.GetResend())
+		send.SetRequest(saved.GetRequest())
+		if !proto.Equal(send, saved) || !sends(request, plain) {
+			return nil, connect.NewError(connect.CodeFailedPrecondition, "the effect has a different destination or request")
+		}
+	}
+	// Ask for the first attempt even on replay. This checks current ownership
+	// before using stored evidence or querying the original destination.
+	out, err := g.record(ctx, send, 0, nil)
+	if err != nil {
+		return nil, err
+	}
+	rec := out.GetRecord()
+	if rec.HasDecision() {
+		return rec.GetDecision(), nil
+	}
+	var d *v.Decision
+	if !out.GetStarted() {
+		d, err = c.client.Lookup(ctx, request)
+		if err != nil {
+			return nil, err
+		}
+		if d == nil {
+			// A negative lookup does not rule out a delayed send. The destination
+			// must still deduplicate this exact command, including its deadline.
+			out, err = g.record(ctx, send, rec.GetAttempt(), nil)
+			if err != nil {
+				return nil, err
+			}
+			rec = out.GetRecord()
+			if rec.HasDecision() {
+				return rec.GetDecision(), nil
+			}
+			if !out.GetStarted() {
+				return nil, connect.NewError(connect.CodeAborted, "another worker started the next attempt")
+			}
+		}
+	}
+	if d == nil {
+		res, err := c.client.Execute(ctx, request)
+		if err != nil {
+			var found bool
+			d, found = decision.Of(err)
+			if !found {
+				return nil, err
+			}
+		} else {
+			d = decision.In(res)
+		}
+	}
+	if !decision.Matches(d, send.GetResend()) {
+		return nil, connect.NewError(connect.CodeUnknown, "the effect has no confirmed outcome")
+	}
+	confirmed, err := g.record(ctx, send, rec.GetAttempt(), d)
+	if err != nil {
+		return nil, err
+	}
+	return confirmed.GetRecord().GetDecision(), nil
+}

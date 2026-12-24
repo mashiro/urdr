@@ -1286,6 +1286,31 @@ time, which is over for every server. Other refusals, such as `OUTCOME_UNKNOWN`,
 restart after destination commit retries the same identity. HTTP authorization and
 service credentials belong to the configured typed client.
 
+### Tracked Action sends
+
+`SendAction` and `SendActionItem` retain the prepared command, logical
+destination, effect key and attempt in the source Cell. The record is on
+the event's shard. It includes the request body and any item ID. It does
+not store the response body. These records currently have no automatic
+collection. Deleting a stream does not erase them. Restrict access to
+worker state and backups. Avoid this path for data that must disappear
+with a stream.
+
+After a lost reply, restart with the same processing ID, authorization
+scope and request. The worker asks for the recorded decision before
+sending again. If the destination can no longer establish the outcome,
+pause the Action and reconcile against independent records. A deadline
+or missing result alone does not justify compensation. Do not skip, erase
+or change the destination while an attempt is unresolved. A handler that
+omits a previous call on redelivery cannot reconcile it.
+
+After a source restore, the owner can still read a retained decision or
+confirm an existing attempt by querying the destination. A missing entry
+may have been lost with the backup. The Cell refuses new attempts for
+events from before the restore. Keep those deliveries on hold until the
+external work has been accounted for. There is no administrative operation
+yet to import evidence for a lost entry.
+
 ### Events older than the remote retention
 
 With `WithRemoteRetention`, an event is not sent once it is older than that.

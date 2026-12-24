@@ -5,6 +5,7 @@ package urdr.v1;
 import "google/protobuf/duration.proto";
 import "google/protobuf/timestamp.proto";
 import "urdr/v1/admin.proto";
+import "urdr/v1/decision.proto";
 import "urdr/v1/emission.proto";
 
 option go_package = "github.com/mashiro/urdr/gen/urdr/v1;urdrv1";
@@ -553,6 +554,43 @@ service CellStateService {
   rpc GetState(GetStateRequest) returns (GetStateResponse);
   rpc ScanState(ScanStateRequest) returns (ScanStateResponse);
   rpc ApplyState(ApplyStateRequest) returns (ApplyStateResponse);
+  // Order a tracked send and its outcome against revocation of the grant.
+  rpc RecordEffect(RecordEffectRequest) returns (RecordEffectResponse);
+}
+
+// EffectSend fixes a prepared command before the first communication.
+message EffectSend {
+  string position = 1;
+  string processing_id = 2;
+  string name = 3;
+  optional bytes item = 4;
+  string destination = 5;
+  string procedure = 6;
+  bytes request = 7;
+  Resend resend = 8;
+}
+
+message EffectRecord {
+  EffectSend send = 1;
+  uint64 attempt = 2;
+  // Absence means the destination might already have decided.
+  Decision decision = 3;
+}
+
+message RecordEffectRequest {
+  string subscriber = 1;
+  string grant_id = 2;
+  string source_epoch = 3;
+  EffectSend send = 4;
+  // Start after this attempt, or report its decision. Zero starts the first.
+  uint64 after = 5;
+  Decision decision = 6;
+}
+
+message RecordEffectResponse {
+  EffectRecord record = 1;
+  // Only the caller that advanced the attempt may send it.
+  bool started = 2;
 }
 
 message StateEntry {

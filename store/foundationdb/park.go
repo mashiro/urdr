@@ -143,49 +143,13 @@ func (g *gateway) settle(tx fdb.Transaction, ticket grantToken, l lane, r *v.Ack
 			bodies[pos] = tx.Snapshot().Get(g.key(j, "log", s))
 		}
 	}
-	// read covers the events in (after, through]. An empty after is the start.
-	read := func(after, through string) func(string) (*v.ClusterRecord, error) {
-		return func(pos string) (*v.ClusterRecord, error) {
-			s, err := g.stamp(j, pos)
-			if err != nil {
-				return nil, invalid()
-			}
-			at := s.Bytes()
-			if end, err := g.stamp(j, through); err != nil || bytes.Compare(at, end.Bytes()) > 0 {
-				return nil, invalid()
-			}
-			if after != "" {
-				if start, err := g.stamp(j, after); err != nil || bytes.Compare(at, start.Bytes()) <= 0 {
-					return nil, invalid()
-				}
-			}
-			rec := new(v.ClusterRecord)
-			body, ok := bodies[pos]
-			if !ok {
-				body = tx.Snapshot().Get(g.key(j, "log", s))
-			}
-			raw := body.MustGet()
-			if raw == nil {
-				return nil, invalid()
-			}
-			if _, err := g.decodeLogRow(j, g.key(j, "log"), fdb.KeyValue{Key: g.key(j, "log", s), Value: raw}, rec); err != nil {
-				return nil, err
-			}
-			// The head tells of a deletion before the event is gone. This
-			// read conflicts with one that begins now.
-			if !rec.HasEvent() || string(tx.Get(g.streamKey("head", streamRef(rec))).MustGet()) == deletedHead {
-				return nil, nil
-			}
-			return rec, nil
-		}
-	}
 	s := cellstate.Settlement{
 		Name: ticket.Subscriber, Generation: l.Epoch, Now: g.clockNow().UTC(), Request: r,
 		CatchUp: ticket.CatchUp, Moved: l.Checkpoint > ticket.After,
-		Read: read(ticket.Start, l.Position), Pending: read(l.Position, ticket.Stop),
+		Read: g.grantReader(tx, j, bodies, ticket.Start, l.Position), Pending: g.grantReader(tx, j, bodies, l.Position, ticket.Stop),
 	}
 	if s.CatchUp != nil {
-		s.Read = read("", l.Position)
+		s.Read = g.grantReader(tx, j, bodies, "", l.Position)
 	}
 	current, err := g.readState(tx, j, []string{s.Key()})
 	if err != nil {
@@ -312,4 +276,41 @@ func (c *client) SkipFailure(ctx context.Context, r *v.SkipFailureRequest) (*v.S
 		}
 	}
 	return cellstate.SkipFailure(ctx, c, r)
+}
+
+// grantReader covers the events in (after, through]. An empty after is the start.
+func (g *gateway) grantReader(tx fdb.Transaction, j int, bodies map[string]fdb.FutureByteSlice, after, through string) func(string) (*v.ClusterRecord, error) {
+	return func(pos string) (*v.ClusterRecord, error) {
+		s, err := g.stamp(j, pos)
+		if err != nil {
+			return nil, invalid()
+		}
+		at := s.Bytes()
+		if end, err := g.stamp(j, through); err != nil || bytes.Compare(at, end.Bytes()) > 0 {
+			return nil, invalid()
+		}
+		if after != "" {
+			if start, err := g.stamp(j, after); err != nil || bytes.Compare(at, start.Bytes()) <= 0 {
+				return nil, invalid()
+			}
+		}
+		rec := new(v.ClusterRecord)
+		body, ok := bodies[pos]
+		if !ok {
+			body = tx.Snapshot().Get(g.key(j, "log", s))
+		}
+		raw := body.MustGet()
+		if raw == nil {
+			return nil, invalid()
+		}
+		if _, err := g.decodeLogRow(j, g.key(j, "log"), fdb.KeyValue{Key: g.key(j, "log", s), Value: raw}, rec); err != nil {
+			return nil, err
+		}
+		// The head tells of a deletion before the event is gone. This
+		// read conflicts with one that begins now.
+		if !rec.HasEvent() || string(tx.Get(g.streamKey("head", streamRef(rec))).MustGet()) == deletedHead {
+			return nil, nil
+		}
+		return rec, nil
+	}
 }

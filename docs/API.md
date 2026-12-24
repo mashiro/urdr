@@ -1691,6 +1691,43 @@ observer. Use `urdrtest.React` to exercise either group without a database.
 Set `Envelope.Position` there for a handler that calls `Effect` or
 `ItemEffect`, since the key derives from it.
 
+To send a prepared command to another urdr application from an Action,
+use the handler's context and its `ActionContext` together.
+
+```go
+decision, err := bank.SendAction(ctx, a, "credit", request)
+if err != nil {
+    return err
+}
+if decision.GetOutcome() == urdrv1.Decision_OUTCOME_REJECTED {
+    return handleRejection(ctx, a)
+}
+return nil
+```
+
+Here `bank` is a `RemoteCommand`. `SendActionItem(ctx, a, "credit", itemID,
+request)` uses the item key. Both clone the request and set the command ID
+from the key. The sender saves the prepared command, up to 1 MiB including
+its effect metadata, before asking the destination to execute it. A retry
+uses the original deadline. The deadline for a new tracked send comes
+from the destination contract at preparation, even for an old event.
+`WithRemoteRetention` governs the other send methods.
+
+A decision records acceptance or a final business rejection. A timeout or
+a duplicate without that evidence is an error. Return the error and make
+the same calls on redelivery. The worker also fails the invocation if it
+returns nil with a tracked call still unresolved. Only a live delivery
+can make these calls. Exercise them with a running Action and a Cell.
+
+Keep the remote name, procedure, authorized namespace, request and choice
+of effects fixed. The name must identify one destination and authorization
+scope. The sender compares the name, procedure and request, and the
+destination checks the prepared contract. Credentials are application
+configuration and are never copied into the record. Use a destination that
+enforces deduplication through the deadline and refuses later execution.
+Review [recovery and retention](OPERATIONS.md#tracked-action-sends) before
+using this with sensitive data.
+
 A fixed group has an immutable registration. Use `WithHandlerVersion(n)`
 to declare a code revision, including changes to upcasting or destination
 semantics. A different revision refuses to start under the same name.

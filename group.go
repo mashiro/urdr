@@ -91,6 +91,7 @@ type ActionContext struct {
 	Version      uint64
 	position     string
 	processingID string
+	sends        *actionSends
 }
 
 // Position returns the source event's opaque position.
@@ -149,7 +150,12 @@ func On[S State[S, E], E, V proto.Message](action *Action, stream *Stream[S, E],
 			return nil
 		}
 		a := ActionContext{ID: re.ID, Type: re.Type, Version: re.Version, position: re.Position, processingID: processingID}
-		return fn(ctx, a, e)
+		grant, _ := ctx.Value(actionGrantKey{}).(*actionGrant)
+		if grant == nil {
+			return fn(ctx, a, e)
+		}
+		a.sends = &actionSends{grant: grant}
+		return a.sends.close(fn(ctx, a, e))
 	})
 }
 

@@ -1,0 +1,54 @@
+package urdrtest
+
+import (
+	"context"
+	"time"
+
+	"connectrpc.com/connect/v2"
+	v "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/internal/cellstate"
+	"github.com/mashiro/urdr/internal/emission"
+)
+
+// RecordEffect orders a tracked send with the grant that delivered its event.
+func (c *Cluster) RecordEffect(ctx context.Context, r *v.RecordEffectRequest) (*v.RecordEffectResponse, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if err := cellstate.CheckEffect(r); err != nil {
+		return nil, err
+	}
+	if err := c.lock(); err != nil {
+		return nil, err
+	}
+	defer c.mu.Unlock()
+	if err := emission.CheckState(c.Epoch(), r); err != nil {
+		return nil, err
+	}
+	k, ok := c.grants[r.GetGrantId()]
+	l := c.lanes[k]
+	if !ok || k.subscriber != r.GetSubscriber() || l == nil || l.paused || l.active == nil || l.active.id != r.GetGrantId() || !time.Now().Before(l.active.expires) {
+		return nil, connect.NewError(connect.CodeAborted, "stale or expired grant")
+	}
+	after, end := l.ack, l.active.end
+	if l.active.catchUp != nil {
+		after, end = 0, l.ack
+	}
+	event, err := c.reader(k.shard, after, end)(r.GetSend().GetPosition())
+	if err != nil {
+		return nil, err
+	}
+	contract := c.state[0][cellstate.ContractKey(k.subscriber)]
+	if err := cellstate.EffectOwner(r, l.contract, contract, event, l.active.catchUp); err != nil {
+		return nil, err
+	}
+	key := cellstate.EffectKey(r.GetSend())
+	out, next, err := cellstate.RecordEffect(c.state[int32(k.shard)][key], r)
+	if next != nil {
+		if c.state[int32(k.shard)] == nil {
+			c.state[int32(k.shard)] = map[string]*v.StateEntry{}
+		}
+		c.state[int32(k.shard)][key] = next
+	}
+	return out, err
+}

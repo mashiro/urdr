@@ -70,9 +70,13 @@ The [Quint models](../../proofs/README.md) check separate assumptions.
 - [ ] §§5.2–5.4. Replace and split owners with a durable boundary. Test
   paused transfers, delayed releases, outstanding grants, parked work,
   rollback with old writers and changes in dependencies.
-- [ ] §§6.1–6.2. Reconcile ambiguous deliveries including delayed first
-  sends, duplicate-only replies, divergent requests, altered responses,
-  erasure at a destination and loss of the latest attempts.
+- [ ] §§6.1–6.2. [Tracked Action sends](../../effect.go) record a prepared
+  command and [fence attempts](../../internal/cellstate/effect.go) with the
+  delivery grant. [Cell tests](../../celltest/effect.go) race senders and
+  [application tests](../../tests/effect_test.go) lose both kinds of reply.
+  Still cover the unacknowledged range for sends without a prior write,
+  administrative reconciliation, destination erasure and recovery of lost
+  evidence from outside the backup.
 - [ ] §6.3. Enforce one timer owner. Race direct reservations, firing,
   cancellation and replacement. Reconcile their identities after restore.
 
