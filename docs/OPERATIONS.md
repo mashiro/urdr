@@ -358,10 +358,21 @@ Lookups in the namespace fail for that time. Other stream types go on.
 | `BeginEmissionChange` returns `FailedPrecondition` naming another operation | The Cell runs one at a time. Complete or abort that one |
 | `BeginEmissionChange` returns `FailedPrecondition` for the change itself | An event union cannot change, a stored case cannot change its number or name, and required processing cannot move to another owner. A release that changes a claim rule has to register every stream type that claims in the namespace, with all of its cases. Nothing was closed |
 
-An ID belongs to its change for good. Going back after activation is another
-operation with a new ID, started from the old release. The rebuilt claims
+An ID belongs to its change for good. The rebuilt claims
 replace the old ones, which the Cell removes after the activation. If the
 process stops before that, some unused keys remain. They have no effect.
+
+**Going back.** After activation, going back to the old rules is another
+operation with a new ID. The old release can start it only if it knows every
+event case of the stream types whose upcaster or claim rules change. If the new
+release has added a case to one of them, `BeginEmissionChange` of the old
+release returns `FailedPrecondition` and closes nothing, also when no such event
+is stored: the old release cannot tell what these events hold or how to
+convert them. The new contract stays active, and the old release cannot store
+events of that stream type. To go back then, build a release that has the old
+rules and the new cases, and start the operation from it. When you plan a change
+that you may have to take back, add event cases in a release of their own,
+before or after it.
 
 A new stream type cannot be added while an operation runs. A process that
 registers one gets `Unavailable` for it until the operation ends.
