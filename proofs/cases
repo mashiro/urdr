@@ -16,6 +16,12 @@ Decisions-cas fresh
 Decisions-dedup unique
 Decisions-latest original
 Decisions-normal 207 fresh unique original
+Deletion-count counted
+Deletion-event kept
+Deletion-normal 4738 kept clean counted
+Deletion-park clean
+Deletion-seen clean
+Deletion-start kept
 Domain-cursor covered
 Domain-id original
 Domain-normal 29 original covered

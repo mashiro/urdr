@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/json"
+	"maps"
 	"math"
 
 	"github.com/apple/foundationdb/bindings/go/src/fdb"
@@ -106,11 +107,16 @@ func (g *gateway) beginDelete(ctx context.Context, r *v.DeleteStreamRequest) (*d
 	ref := cellatomic.Ref(r)
 	j := g.shard(ref)
 	return run(ctx, g.db.Transact, func(tx fdb.Transaction) (*deletion, error) {
+		// A command on the stream that commits after these reads forces a retry,
+		// so start them together.
+		head := g.streamKey("head", ref)
+		stored := tx.Get(head)
+		lanes := tx.Snapshot().GetRange(g.laneRange(j), fdb.RangeOptions{Mode: fdb.StreamingModeWantAll})
+		claims := tx.GetRange(tupleChildren(g.streamKey("owner", ref)), fdb.RangeOptions{Limit: 1})
 		if d, err := g.pendingDelete(tx, j); err != nil || d != nil {
 			return d, err
 		}
-		head := g.streamKey("head", ref)
-		raw := tx.Get(head).MustGet()
+		raw := stored.MustGet()
 		if string(raw) == deletedHead {
 			return nil, nil
 		}
@@ -119,11 +125,11 @@ func (g *gateway) beginDelete(ctx context.Context, r *v.DeleteStreamRequest) (*d
 			return nil, err
 		}
 		if n > 0 {
-			if err := g.checkSubscribers(tx, r, j, decodeStamp(raw)); err != nil {
+			if err := g.checkSubscribers(tx, r, j, decodeStamp(raw), lanes); err != nil {
 				return nil, err
 			}
-			if err := g.releaseClaims(tx, ref); err != nil {
-				return nil, err
+			if len(claims.GetSliceOrPanic()) > 0 {
+				g.releaseClaims(tx, ref)
 			}
 		}
 		tx.Set(head, []byte(deletedHead))
@@ -139,13 +145,29 @@ func (g *gateway) beginDelete(ctx context.Context, r *v.DeleteStreamRequest) (*d
 	})
 }
 
-// Read the entire range without snapshot reads so a concurrent registration
-// on this shard conflicts with the permanent deletion mark.
-func (g *gateway) checkSubscribers(tx fdb.Transaction, r *v.DeleteStreamRequest, j int, last tuple.Versionstamp) error {
+// laneRange holds the lane of every subscriber on a shard.
+func (g *gateway) laneRange(j int) fdb.KeyRange { return tupleChildren(g.key(j, "lane")) }
+
+// checkSubscribers refuses the deletion while a subscriber has unread events of
+// the stream. It removes the failures of those that may miss them.
+//
+// Workers write their lanes every few milliseconds, so a conflict with each
+// write could hold back the deletion forever. The lanes are read as they were
+// at the read version, which decides correctly for the commit too:
+//   - A lane never moves back, and it parks only events after its checkpoint.
+//     Once it has read the stream it stays so.
+//   - Only a lane that is new or has not started can become unread. These
+//     conflict, as does a new event, which changes the head.
+//   - An ignored subscriber may be anywhere. An acknowledgement that parks the
+//     stream reads its head, and one that retries it reads its entry, so each
+//     of them conflicts with the deletion.
+func (g *gateway) checkSubscribers(tx fdb.Transaction, r *v.DeleteStreamRequest, j int, last tuple.Versionstamp, lanes fdb.RangeResult) error {
 	unread := cellatomic.NewUnread(r)
-	var unpark []*v.StateChange
+	parked := map[string]fdb.FutureByteSlice{}
 	prefix := g.key(j, "lane")
-	rows := tx.GetRange(tupleChildren(prefix), fdb.RangeOptions{}).Iterator()
+	// others is what is left of the range in which a subscriber can start.
+	others := g.laneRange(j)
+	rows := lanes.Iterator()
 	for rows.Advance() {
 		row := rows.MustGet()
 		fields, err := tuple.Unpack(row.Key[len(prefix):])
@@ -163,8 +185,12 @@ func (g *gateway) checkSubscribers(tx fdb.Transaction, r *v.DeleteStreamRequest,
 		if l.Unstarted {
 			continue
 		}
+		if err := tx.AddReadConflictRange(fdb.KeyRange{Begin: others.Begin, End: row.Key}); err != nil {
+			return err
+		}
+		others.Begin = append(row.Key[:len(row.Key):len(row.Key)], 0)
+		unread[name] = true
 		if l.Checkpoint == 0 {
-			unread[name] = true
 			continue
 		}
 		at, err := g.stamp(j, l.Position)
@@ -172,19 +198,29 @@ func (g *gateway) checkSubscribers(tx fdb.Transaction, r *v.DeleteStreamRequest,
 			return gap()
 		}
 		unread[name] = bytes.Compare(at.Bytes(), last.Bytes()) < 0
-		if l.Parked > 0 {
-			key := cellstate.ParkedKey(name, cellatomic.Ref(r))
-			if tx.Get(g.key(j, "state", key)).MustGet() != nil {
-				unread[name] = true
-				unpark = append(unpark, cellstate.Delete(key, cellstate.Any))
-			}
+		if l.Parked > 0 && !unread[name] {
+			parked[name] = tx.Snapshot().Get(g.key(j, "state", cellstate.ParkedKey(name, cellatomic.Ref(r))))
 		}
 	}
-	if err := unread.Check(r.GetIgnoredSubscribers()); err != nil || len(unpark) == 0 {
+	if err := tx.AddReadConflictRange(others); err != nil {
 		return err
 	}
-	_, err := g.applyState(tx, v.ApplyStateRequest_builder{Shard: int32(j), Changes: unpark}.Build())
-	return err
+	for name, row := range parked {
+		unread[name] = row.MustGet() != nil
+	}
+	behind := maps.Clone(unread)
+	if err := unread.Check(r.GetIgnoredSubscribers()); err != nil {
+		return err
+	}
+	// The lanes still count these. The next grant counts what is left.
+	for name, missed := range behind {
+		if missed {
+			key := cellstate.ParkedKey(name, cellatomic.Ref(r))
+			tx.Clear(g.key(j, "state", key))
+			tx.ClearRange(tupleChildren(g.key(j, "state", []byte(key))))
+		}
+	}
+	return nil
 }
 
 // A tombstone has no body. Its digest binds it to this exact log slot.
@@ -246,6 +282,11 @@ func (g *gateway) sweepDelete(tx fdb.Transaction, j int, d *deletion) (bool, err
 
 // A step key contains its reactor and position. Visit all remaining steps
 // on this shard before removing the events that identify their streams.
+//
+// Reactors record steps of other streams all the time, so this page must not
+// conflict with them. A worker that still holds an event of the stream can
+// record a step behind the cursor in any case, and removes it when it
+// acknowledges the event.
 func (g *gateway) sweepSteps(tx fdb.Transaction, j int, d *deletion) error {
 	prefix := g.key(j, "state", "step/")
 	rng, err := fdb.PrefixRange(prefix[:len(prefix)-1])
@@ -255,7 +296,7 @@ func (g *gateway) sweepSteps(tx fdb.Transaction, j int, d *deletion) error {
 	if d.StepAfter != "" {
 		rng.Begin = append(g.key(j, "state", d.StepAfter), 0)
 	}
-	rows := tx.GetRange(rng, fdb.RangeOptions{Limit: deletePage}).GetSliceOrPanic()
+	rows := tx.Snapshot().GetRange(rng, fdb.RangeOptions{Limit: deletePage}).GetSliceOrPanic()
 	for _, row := range rows {
 		fields, err := tuple.Unpack(row.Key)
 		if err != nil || len(fields) != 4 {

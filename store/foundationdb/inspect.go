@@ -79,13 +79,15 @@ func (g *gateway) SubscriberProgress(ctx context.Context, names []string) ([]urd
 				unplaced = unplaced || !l.placed()
 				acked += l.Checkpoint
 				if l.Parked > 0 {
-					parked += l.Parked
-					held, oldest, err := g.held(tx, j, name, l)
+					streams, held, oldest, err := g.held(tx, j, name, l)
 					if err != nil {
 						return nil, err
 					}
+					parked += streams
 					acked -= held
-					lag = max(lag, time.Since(oldest))
+					if streams > 0 {
+						lag = max(lag, time.Since(oldest))
+					}
 				}
 				if l.Checkpoint < counts[j] {
 					first, err := g.stampedPage(tx, j, l.Position, 1, false)

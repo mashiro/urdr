@@ -458,8 +458,8 @@ subscriber, so repeat the choice for each affected stream.
 The check compares one position per subscriber on the affected shard. A
 subscriber on which the stream is parked also has unread events of it.
 PostgreSQL and memory may scan entries for other shards. Normal appends
-and deliveries do no extra work for this check. A busy shard can cause
-deletion retries as workers advance.
+and deliveries do no extra work for this check. On PostgreSQL, a busy shard
+can cause deletion retries as workers advance.
 
 On PostgreSQL, the effect on other work depends on whether the deletion
 conflicts with it:
@@ -479,6 +479,13 @@ context ends stops waiting and releases everything it holds.
 
 The entries of skipped events stay in `urdr requests`. Command outcomes
 retain their normal expiration policy.
+
+On FoundationDB, a deletion does not wait for workers, and they do not wait
+for it. Only new events on the stream itself, new subscribers and other
+deletions on the shard can delay it. A stream that takes commands without a
+pause can use up the five seconds of a transaction. The deletion then ends
+with `Unavailable`, which does not tell whether the stream is already hidden.
+Stop those commands and repeat the deletion.
 
 FoundationDB hides the stream and releases claims before cleaning up
 the log. If a timeout interrupts a deletion, repeat it with the same

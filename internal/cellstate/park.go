@@ -44,6 +44,9 @@ func ReadParks(entries []*v.StateEntry) (Parks, error) {
 	return p, nil
 }
 
+// Len counts the parked streams.
+func (p Parks) Len() int { return len(p.streams) }
+
 // Holds reports whether the shard's own grants leave this record out.
 func (p Parks) Holds(rec *v.ClusterRecord) bool {
 	_, ok := p.streams[recordStream(rec)]

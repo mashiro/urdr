@@ -23,6 +23,7 @@ func Run(t *testing.T, open func(*testing.T) urdr.Cell) {
 	t.Helper()
 	t.Run("add-type", func(t *testing.T) { checkAddType(t, open(t)) })
 	t.Run("basic", func(t *testing.T) { checkBasic(t, open(t)) })
+	t.Run("delete-busy", func(t *testing.T) { checkDeleteBusy(t, open(t)) })
 	t.Run("delete-race", func(t *testing.T) { cellDeleteRace(t, open(t)) })
 	t.Run("delete-subscribers", func(t *testing.T) { cellDeleteSubscribers(t, open(t)) })
 	t.Run("delete", func(t *testing.T) { cellDelete(t, open(t)) })

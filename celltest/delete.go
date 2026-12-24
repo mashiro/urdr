@@ -272,11 +272,11 @@ func cellDeleteRace(t *testing.T, c urdr.Cell) {
 	t.Fatalf("write = %v, delete = %v, history = %v", w, d, out)
 }
 
-// CheckDeleteBusy deletes parked streams while each subscriber keeps retrying
-// them, commands write to their shard and an operator skips a failure there.
-// The other streams of the shard lose nothing. It is apart from Run because a
-// deletion on FoundationDB can run out of time under this load.
-func CheckDeleteBusy(t *testing.T, c urdr.Cell) {
+// checkDeleteBusy deletes parked streams while each subscriber keeps retrying
+// them and records steps of another stream, commands write to their shard and
+// an operator skips a failure there. The other streams of the shard lose
+// nothing.
+func checkDeleteBusy(t *testing.T, c urdr.Cell) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
@@ -309,6 +309,10 @@ func CheckDeleteBusy(t *testing.T, c urdr.Cell) {
 					switch {
 					case rec.GetStreamId() == live:
 						handled[i] = append(handled[i], rec.GetVersion())
+						step := cellstate.Put(cellstate.StepPrefix(name, rec.GetPosition())+"mailed", "x", cellstate.Any)
+						if err := cellstate.Apply(ctx, c, 0, step); err != nil {
+							t.Error("step:", err)
+						}
 					case !mended.Load() && !slices.Contains(d.GetSkipped(), uint32(n)):
 						r.Park = append(r.Park, v.ParkedEvent_builder{Position: rec.GetPosition(), Error: "no address"}.Build())
 					}

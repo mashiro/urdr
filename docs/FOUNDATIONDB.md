@@ -165,15 +165,19 @@ Failure and skip writes update the lane in the same transaction. An
 ordinary grant uses the lane it already reads with conflict tracking. It
 reads the failure key, which also holds the skips, only if the flag is set.
 
-Each parked stream has one entry under the subscriber's failure key, with the
-first unread version, the failure and the next retry. The lane holds their
-number and the earliest retry, so a shard without one reads no more than the
-lane. Every change to an entry also writes the lane, and the conflict read of
-the lane covers both. The transaction that creates a lane clears the entries
-of a former one, which an operator may have [cleared](OPERATIONS.md#recovering-from-an-isolated-subscriber-lane-halt).
-A retry reads the events of its stream through the
-stream index, not by scanning the shard. Progress reads the entries only of
-shards with parked streams.
+Each parked stream has one entry under the subscriber's failure key, with
+the first unread version, the failure and the next retry. The lane holds
+their number and the earliest retry, so a shard without one reads no more
+than the lane. Every change to an entry also writes the lane, and the
+conflict read of the lane covers both. Only the [deletion of a
+stream](#deleting-streams) removes an entry alone. The lane then counts too
+many until the next grant, which reads the entries and corrects it. The
+transaction that creates a lane clears the entries of a former one, which an
+operator may have
+[cleared](OPERATIONS.md#recovering-from-an-isolated-subscriber-lane-halt). A
+retry reads the events of its stream through the stream index, not by
+scanning the shard. Progress reads the entries only of shards with parked
+streams.
 
 Each gateway watches one wake counter per shard without due timers. Changes
 to the due index advance the counter in the same transaction.
@@ -203,24 +207,35 @@ diagnostics.
 
 ## Deleting streams
 
-`DeleteStream` reads the subscriber range on the stream's shard with
-conflict tracking. It checks all stored positions and the calling App's
-reactors except names explicitly ignored for this deletion. A concurrent
-registration or checkpoint update can force a retry. Once the check
-passes, it replaces the head with a permanent deletion marker.
-The same transaction releases
-claims, clears snapshots and saves the current directory head in one
-temporary `deleting` key on that shard. The low 63 bits of the shard
-counter still count every event. An atomic bit operation sets the high
-bit during cleanup so a grant reads the deletion cursor only while it
-is needed. Ordinary appends still add their event count atomically.
+`DeleteStream` reads the subscriber range on the stream's shard. It checks
+all stored positions and the calling App's reactors except names explicitly
+ignored for this deletion. Workers write their lanes every few milliseconds,
+so the deletion does not conflict with grants, acknowledgements, renewals or
+retries. A lane never moves back, so a subscriber that has read the stream
+still has when the deletion commits. What can leave events unread meanwhile
+forces a retry of the check. That is a new event on the stream, a new
+subscriber or the first start of one. Once the check passes, it replaces the
+head with a permanent deletion marker. The same transaction removes the
+stream's failures of ignored subscribers without writing their lanes,
+releases claims, clears snapshots and saves the current directory head in
+one temporary `deleting` key on that shard. The low 63 bits of the shard
+counter still count every event. An atomic bit operation sets the high bit
+during cleanup so a grant reads the deletion cursor only while it is needed.
+Ordinary appends still add their event count atomically.
+
+Commands that write to the stream without a pause can still hold back its
+deletion, because each event changes what the deletion has to check. The
+deletion starts its reads together to keep that window short, and succeeds as
+soon as an attempt fits between two commands. Deletions on one shard take
+turns.
 
 Readers exclude the marked stream immediately. Cleanup checks outstanding
-step positions, then walks the frozen directory in transactions of at
-most 32 log rows. Each row becomes a digest of its exact key without
-event data. The last transaction removes the directory and cursor and
-clears the high bit. Audits count these tombstones and reject missing
-or misplaced ones. Replay and delivery advance across them without
+step positions, then walks the frozen directory in transactions of at most
+32 log rows. It reads the steps without conflict tracking, because reactors
+record steps of other streams all the time. Each row becomes a digest of its
+exact key without event data. The last transaction removes the directory and
+cursor and clears the high bit. Audits count these tombstones and reject
+missing or misplaced ones. Replay and delivery advance across them without
 passing them to handlers. Repeat an interrupted deletion to finish it.
 
 ## Write and delivery limits
