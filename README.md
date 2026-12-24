@@ -222,8 +222,9 @@ Application tests use a disposable PostgreSQL instance unless you set
 Filtered FoundationDB runs use the Linux container and share the Docker
 volume `urdr-v3-go-build-linux` across worktrees by default. The volume caches the pinned client and
 server downloads alongside Go builds. Every use checks the release hash.
-A filtered run of just the application suite or the Fleet driver starts
-one fresh cluster. The full matrix still starts both.
+A filtered run of the root package, the application suite or the Fleet
+driver alone starts one fresh cluster. The native storage suite and full
+matrix still start both.
 
 CI runs dependency checks, offline Fleet tests, lint and package tests in
 four parallel jobs. They restore the same Go and npm cache. Only the lint

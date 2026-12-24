@@ -18,7 +18,7 @@ start_fdb() {
 
     local ports=(4500 4501)
     # Only the native storage and cross-cluster cases need a second log.
-    if [[ $# == 1 && ( $1 == ./tests || $1 == ./tools/fleet/fdbload ) ]]; then
+    if [[ $# == 1 && ( $1 == . || $1 == ./tests || $1 == ./tools/fleet/fdbload ) ]]; then
         ports=(4500)
     fi
     for port in "${ports[@]}"; do
@@ -84,7 +84,7 @@ run_suite() {
         args=(./tests ./store/foundationdb . ./cluster ./tools/fleet/fdbload)
         required+=(TestRecovery TestResendAfterARestore TestSourceScope TestTypedPacket TestTasks TestFoundationDBCell
             TestRunPostgres TestRunFoundationDB TestOpenRunsTasks TestOpenKeepsOutcomeRetention
-            TestServerCell TestServerFoundationDB TestNative
+            TestServerCell TestServerFoundationDB TestNative TestNativeClaims
             TestMaxGrantAge TestFirstCallRenewsTheAudit TestHaltedSubscriberProgress TestAppRunsBesideAHaltedLane
             TestHaltedLaneKeepsItsGroup TestClearedLaneWaitsForItsGroup TestAuditLeavesARepairedLane
             TestClearedLaneForgetsItsFormerRange TestClearedLaneRetriesFailures TestDamagedStartHaltsTheLane
