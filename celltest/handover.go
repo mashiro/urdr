@@ -27,7 +27,9 @@ func runHandover(t *testing.T, open func(*testing.T) urdr.Cell) {
 		"abort":       checkHandoverAbort,
 		"split":       checkSplit,
 		"split-pages": checkSplitPages,
+		"split-large": checkSplitLarge,
 		"split-gone":  checkSplitDeleted,
+		"split-skips": checkSplitSkips,
 		"effects":     checkHandoverEffects,
 		"rollback":    checkRollback,
 		"last-ack":    checkLastAck,
@@ -485,6 +487,34 @@ func checkSplitPages(t *testing.T, e *handoverCell) {
 	e.wantHandled("mails", right, want)
 }
 
+// checkSplitLarge splits a group whose failures do not fit into one
+// transaction of every storage.
+func checkSplitLarge(t *testing.T, e *handoverCell) {
+	one := action(1, on("ship", "paid"), on("mail", "paid"))
+	left, right := action(2, on("ship", "paid")), action(1, on("mail", "paid"))
+	e.must(e.start("orders", one))
+	parked, text := map[string]string{}, strings.Repeat("x", 512<<10)
+	for i, id := 0, "s0"; len(parked) < 24; id = fmt.Sprint("s", i) {
+		if len(parked) == i {
+			e.place(id, 0, paid)
+			i++
+		}
+		// A retry of another stream can come first, and fails again.
+		d := e.next("orders", one)
+		for _, rec := range d.GetGrant().GetRecords() {
+			parked[rec.GetStreamId()] = "1"
+		}
+		_, err := e.Ack(t.Context(), v.AckRequest_builder{Subscriber: "orders", GrantId: d.GetGrant().GetGrantId(), Park: []*v.ParkedEvent{
+			v.ParkedEvent_builder{Position: d.GetGrant().GetRecords()[0].GetPosition(), Error: text}.Build(),
+		}, MaxBackoffMillis: 3600_000}.Build())
+		e.must(err)
+	}
+	op := e.mustMove("split", declare(orders()), replace("orders", left, v.NewGroup_builder{Subscriber: "mails", Contract: right}.Build()))
+	e.finish(op)
+	e.must(e.start("mails", right))
+	e.wantHandled("mails", right, parked)
+}
+
 // checkSplitDeleted erases a parked stream after the split has copied it.
 func checkSplitDeleted(t *testing.T, e *handoverCell) {
 	one := action(1, on("ship", "paid"), on("mail", "paid"))
@@ -519,6 +549,31 @@ func checkSplitDeleted(t *testing.T, e *handoverCell) {
 	e.must(e.start("mails", right))
 	e.wantHandled("orders", left, map[string]string{"b": "1"})
 	e.wantHandled("mails", right, map[string]string{"b": "1"})
+}
+
+// checkSplitSkips splits a group whose shard has a skipped event ahead. Neither
+// half may handle the event.
+func checkSplitSkips(t *testing.T, e *handoverCell) {
+	one := action(1, on("ship", "paid"), on("mail", "paid"))
+	left, right := action(2, on("ship", "paid")), action(1, on("mail", "paid"))
+	e.must(e.start("orders", one))
+	e.place("bad", 0, paid)
+	d := e.pull("orders", one)
+	bad := d.GetGrant().GetRecords()[0].GetPosition()
+	_, err := e.Ack(t.Context(), v.AckRequest_builder{Subscriber: "orders", GrantId: d.GetGrant().GetGrantId(), MaxRetries: new(uint32(0)),
+		Blocked: v.ParkedEvent_builder{Position: bad, Error: "no"}.Build()}.Build())
+	e.must(err)
+	shard, err := e.ShardOf(bad)
+	e.must(err)
+	e.must(cellstate.Apply(t.Context(), e, shard, cellstate.Put(cellstate.Failing("orders"), cellstate.Failure{Position: bad, Skipped: []string{bad}}, cellstate.Any)))
+	e.finish(e.mustMove("split", declare(orders()), replace("orders", left, v.NewGroup_builder{Subscriber: "mails", Contract: right}.Build())))
+	e.must(e.start("orders", left))
+	e.must(e.start("mails", right))
+	for name, g := range map[string]*v.GroupContract{"orders": left, "mails": right} {
+		if d := e.next(name, g); !slices.Equal(d.GetSkipped(), []uint32{0}) || d.GetGrant().GetRecords()[0].GetPosition() != bad {
+			t.Errorf("%s handles the skipped event: %v", name, d)
+		}
+	}
 }
 
 // checkHandoverEffects leaves an effect without a known outcome to the owner

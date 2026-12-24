@@ -19,9 +19,11 @@ const (
 	// storage transaction.
 	maxGroups = 16
 	// movePage bounds the entries that one call of MoveGroups reads, and
-	// moveScans the places where it looks for some.
+	// moveScans the places where it looks for some. After moveBytes it copies no
+	// other entry, which can hold a long error.
 	movePage  = 256
 	moveScans = 256
+	moveBytes = 1 << 20
 )
 
 const blockedReason = "EMISSION_BLOCKED"
@@ -523,19 +525,25 @@ func (s *Service) MoveGroups(ctx context.Context, r *v.MoveGroupsRequest) (*v.Mo
 		if err != nil {
 			return err
 		}
-		for left, scans := movePage, 0; n < len(places) && left > 0 && scans < moveScans; scans++ {
+		size := 0
+		for left, scans := movePage, 0; n < len(places) && left > 0 && size < moveBytes && scans < moveScans; scans++ {
 			at := places[n]
 			entries, err := tx.State(at.shard, at.prefix, after, left)
 			if err != nil {
 				return err
 			}
-			for _, e := range entries {
+			whole := len(entries) < left
+			for i, e := range entries {
 				if err := at.move(tx, e); err != nil {
 					return err
 				}
 				after = e.GetKey()
+				if size += len(e.GetValue()); size >= moveBytes {
+					whole = whole && i == len(entries)-1
+					break
+				}
 			}
-			if len(entries) < left {
+			if whole {
 				n, after = n+1, ""
 			}
 			left -= len(entries)

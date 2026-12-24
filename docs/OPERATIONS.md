@@ -650,6 +650,10 @@ then, release it with both groups.
 | A View or an Action has not handled the events before the change | Work of theirs ends, or its events are converted in another way. Repair or resume the old group |
 | A View or an Action has a parked stream, and its new registration keeps the order of the shard | Repair the failure in the old release |
 
+If `Complete` or `AbortEmissionChange` returns `DataLoss` and names a View or an
+Action that changes hands, neither can go on before the record is
+[repaired](#repairing-the-records-of-a-subscriber).
+
 **Required processing that stores closed events.** An Action can send a
 command that stores an event of the stream type that the change closes. While
 it has an event to handle from before the change, the two wait for each

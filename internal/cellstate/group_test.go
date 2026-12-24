@@ -1,6 +1,8 @@
 package cellstate
 
 import (
+	"encoding/json"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -9,6 +11,7 @@ import (
 	"google.golang.org/protobuf/reflect/protoreflect"
 
 	v "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/store"
 )
 
 func testContract() *v.GroupContract {
@@ -240,6 +243,38 @@ func TestHandedOver(t *testing.T) {
 		got, err := HandedOver("notices", ContractID(g), tc.stored)
 		if got != tc.want || err != nil && connect.CodeOf(err) != tc.code || err == nil && tc.code != 0 {
 			t.Errorf("%s = %v, %v", what, got, err)
+		}
+	}
+}
+
+// A group that splits off gets the failures as they are. It tries again at
+// once, whatever its own generation is.
+func TestCopyEntry(t *testing.T) {
+	stream := store.StreamRef{Type: "order", ID: "a/b"}
+	for from, to := range map[string]string{
+		Failing("orders"):           Failing("mail/s"),
+		ParkedKey("orders", stream): ParkedKey("mail/s", stream),
+		Failing("orders-2"):         "",
+		StepRoot("orders") + "x":    "",
+	} {
+		f := Failure{Generation: 1, Position: "p", Error: "no", Failures: 3, Next: 7}
+		data, err := json.Marshal(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := CopyEntry(v.StateEntry_builder{Key: from, Version: 4, Value: data}.Build(), "orders", "mail/s")
+		if err != nil || got.GetKey() != to {
+			t.Fatalf("%s gives %v, %v", from, got, err)
+		}
+		if to == "" {
+			continue
+		}
+		var copied Failure
+		if err := json.Unmarshal(got.GetValue(), &copied); err != nil {
+			t.Fatal(err)
+		}
+		if f.Generation = 0; !reflect.DeepEqual(copied, f) {
+			t.Errorf("%s = %+v, want %+v", from, copied, f)
 		}
 	}
 }

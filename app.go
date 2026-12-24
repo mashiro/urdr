@@ -315,8 +315,8 @@ func (a *App) reactor(name string) *Reactor {
 }
 
 // seedForRun seeds the reactors until all of them are ready or ctx ends. It
-// leaves out each one that is refused for good, or that stands by. A deployment that needs every
-// one of them calls Migrate before starting workers.
+// leaves out each one that is refused for good, or that stands by. A deployment
+// that needs every one of them calls Migrate before starting workers.
 func (a *App) seedForRun(ctx context.Context, reactors []*Reactor) bool {
 	defer func(all []*Reactor) {
 		for _, r := range all {

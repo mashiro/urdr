@@ -649,28 +649,59 @@ func (c *pullCounter) PullDelivery(ctx context.Context, r *v.PullDeliveryRequest
 	return d, err
 }
 
-// The former release asks once a second whether an operator returned to it.
+// The former release asks once a second whether the group returned to it, after
+// an operator started another handler version or a change gave the group away.
 func TestSupersededReactorAsksOnceASecond(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		cell := &pullCounter{Cluster: urdrtest.NewCluster()}
-		release := func(version int) *urdr.App {
-			app, s := taskApp(cell)
-			observeNothing(urdr.NewReactor(app, "mail", urdr.WithWorkers(1), urdr.WithHandlerVersion(version)), s)
-			return app
-		}
-		former := release(1)
-		if err := former.Migrate(t.Context()); err != nil {
-			t.Fatal(err)
-		}
-		urdrtest.Run(t, former)
-		time.Sleep(time.Minute)
-		if err := release(2).Migrate(t.Context()); err != nil {
-			t.Fatal(err)
-		}
-		time.Sleep(time.Minute)
-		synctest.Wait()
-		if got := cell.superseded.Load(); got < 59 || got > 61 {
-			t.Errorf("the former release asked %d times in a minute, want once a second", got)
-		}
-	})
+	for name, tc := range map[string]struct {
+		group func(app *urdr.App, s *taskStream, version int) urdr.Follower
+		take  func(ctx context.Context, app *urdr.App, group urdr.Follower) error
+	}{
+		"handler version": {
+			group: func(app *urdr.App, s *taskStream, version int) urdr.Follower {
+				r := urdr.NewReactor(app, "mail", urdr.WithWorkers(1), urdr.WithHandlerVersion(version))
+				observeNothing(r, s)
+				return r
+			},
+			take: func(ctx context.Context, app *urdr.App, _ urdr.Follower) error { return app.Migrate(ctx) },
+		},
+		"change of owner": {
+			group: func(app *urdr.App, s *taskStream, version int) urdr.Follower {
+				g := urdr.NewAction(app, "mail", urdr.WithWorkers(1), urdr.WithHandlerVersion(version))
+				urdr.On(g, s, (*task.TaskEvent).GetCreated, "mail", func(context.Context, urdr.ActionContext, *task.Created) error { return nil })
+				return g
+			},
+			take: func(ctx context.Context, app *urdr.App, group urdr.Follower) error {
+				change, err := app.BeginEmissionChange(ctx, "take", urdr.WithReplace(group))
+				if err != nil {
+					return err
+				}
+				return change.Complete(ctx)
+			},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				cell := &pullCounter{Cluster: urdrtest.NewCluster()}
+				release := func(version int) (*urdr.App, urdr.Follower) {
+					app, s := taskApp(cell)
+					return app, tc.group(app, s, version)
+				}
+				former, _ := release(1)
+				if err := former.Migrate(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				urdrtest.Run(t, former)
+				time.Sleep(time.Minute)
+				latter, group := release(2)
+				if err := tc.take(t.Context(), latter, group); err != nil {
+					t.Fatal(err)
+				}
+				time.Sleep(time.Minute)
+				synctest.Wait()
+				if got := cell.superseded.Load(); got < 59 || got > 61 {
+					t.Errorf("the former release asked %d times in a minute, want once a second", got)
+				}
+			})
+		})
+	}
 }

@@ -7,10 +7,9 @@ import (
 )
 
 // GroupPrefixes lists where a shard keeps what a group has not finished: the
-// failure of the shard with its skips, the parked streams, and which events
-// before its start it gets.
+// failure of the shard with its skips, and the parked streams.
 func GroupPrefixes(name string) []string {
-	return []string{Failing(name), ParkedRoot(name), InheritedRoot(name)}
+	return []string{Failing(name), ParkedRoot(name)}
 }
 
 // CopyEntry gives an entry under GroupPrefixes to a group that splits off. It
@@ -18,9 +17,6 @@ func GroupPrefixes(name string) []string {
 // are. The failure counts in no generation, so that the new group tries again.
 // The result is nil for an entry that is not the one of the group itself.
 func CopyEntry(e *v.StateEntry, from, to string) (*v.StateChange, error) {
-	if rest, ok := strings.CutPrefix(e.GetKey(), InheritedRoot(from)); ok {
-		return v.StateChange_builder{Key: InheritedRoot(to) + rest, Value: e.GetValue(), IfVersion: Any}.Build(), nil
-	}
 	key := Failing(to)
 	if e.GetKey() != Failing(from) {
 		rest, ok := strings.CutPrefix(e.GetKey(), ParkedRoot(from))

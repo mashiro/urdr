@@ -238,6 +238,38 @@ func TestReplaceRefusals(t *testing.T) {
 	})
 }
 
+// Another release takes the name of the Action that splits off after the
+// operation began. No time helps then, so Complete gives the group back.
+func TestSplitMeetsATakenName(t *testing.T) {
+	onEveryTransport(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
+		ctx := awaitCtx(t)
+		old, next, other := open(nil), open(nil), open(nil)
+		whole := urdr.NewAction(old.app, "accounts")
+		urdr.On(whole, old.accounts, (*testv1.AccountEvent).GetDeposited, "mail", noting[*testv1.Deposited](old, "mail"))
+		urdr.On(whole, old.accounts, (*testv1.AccountEvent).GetDeposited, "ledger", noting[*testv1.Deposited](old, "ledger"))
+		old.migrate(t)
+		mail, ledger := urdr.NewAction(next.app, "mail"), urdr.NewAction(next.app, "accounts")
+		urdr.On(mail, next.accounts, (*testv1.AccountEvent).GetDeposited, "mail", noting[*testv1.Deposited](next, "mail"))
+		urdr.On(ledger, next.accounts, (*testv1.AccountEvent).GetDeposited, "ledger", noting[*testv1.Deposited](next, "ledger"))
+		change, err := next.app.BeginEmissionChange(ctx, "split", urdr.WithSplit(ledger, mail))
+		if err != nil {
+			t.Fatal(err)
+		}
+		taken := urdr.NewAction(other.app, "mail")
+		urdr.On(taken, other.accounts, (*testv1.AccountEvent).GetDeposited, "other", noting[*testv1.Deposited](other, "other"))
+		other.migrate(t)
+		wantCode(t, change.Complete(ctx), connect.CodeFailedPrecondition)
+		run(t, old.app)
+		deposit(t, old.fixture, "a", 1)
+		if err := whole.Await(ctx, deposit(t, old.fixture, "b", 1).Token); err != nil {
+			t.Fatal(err)
+		}
+		eventually(t, "the former group goes on", func() bool {
+			return slices.Equal(old.notes(), []string{"ledger a", "ledger b", "mail a", "mail b"})
+		})
+	})
+}
+
 // A View keeps its data, so its batches go on after the last event that the
 // former release has applied.
 func TestReplaceView(t *testing.T) {
