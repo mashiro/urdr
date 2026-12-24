@@ -66,10 +66,13 @@ func (c *cell) RecordEffect(ctx context.Context, r *v.RecordEffectRequest) (*v.R
 		if err != nil {
 			return err
 		}
+		marker, entry := cellstate.Outstanding(r.GetSubscriber(), out.GetRecord())
 		_, err = tx.Exec(ctx, `WITH lane AS (
- UPDATE urdr_grants SET pending_effects=$5 WHERE name=$6 AND shard=$1)
- INSERT INTO urdr_cell_state(shard,key,version,value) VALUES($1,$2,$3,$4)
- ON CONFLICT(shard,key) DO UPDATE SET version=excluded.version,value=excluded.value`, j, key, next.GetVersion(), next.GetValue(), pending, r.GetSubscriber())
+ UPDATE urdr_grants SET pending_effects=$5 WHERE name=$6 AND shard=$1),
+ clear AS (DELETE FROM urdr_cell_state WHERE shard=$1 AND key=$7 AND $8::bigint=0)
+ INSERT INTO urdr_cell_state(shard,key,version,value)
+ SELECT $1,$2::text,$3::bigint,$4::bytea UNION ALL SELECT $1,$7,$8,$9::bytea WHERE $8<>0
+ ON CONFLICT(shard,key) DO UPDATE SET version=excluded.version,value=excluded.value`, j, key, next.GetVersion(), next.GetValue(), pending, r.GetSubscriber(), marker, entry.GetVersion(), entry.GetValue())
 		return err
 	})
 	if err != nil {

@@ -80,6 +80,10 @@ func (g *gateway) RecordEffect(ctx context.Context, r *v.RecordEffectRequest) (*
 			}
 		}
 		tx.Set(g.key(j, "lane", name), encodeLane(l))
+		marker, entry := cellstate.Outstanding(name, out.GetRecord())
+		if err := g.writeState(tx, j, marker, nil, entry); err != nil {
+			return nil, err
+		}
 		return out, g.writeState(tx, j, key, entries[0], next)
 	})
 }

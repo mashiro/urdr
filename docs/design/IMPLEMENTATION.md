@@ -98,7 +98,8 @@ The [Quint models](../../proofs/README.md) check separate assumptions.
 - [ ] §8.1. Reconcile surviving evidence before reopening. Restore both
   stores after a skip, pending deletion, lost branch, cancellation or
   give-up. Check old grants, reservations and unfinished administration.
-- [ ] §§8.2, 9.1. Expose outstanding work, stops and recovery procedures.
+- [ ] §§8.2, 9.1. [List pending sends](../../internal/cellstate/outstanding.go)
+  by shard and key. Expose other outstanding work, stops and recovery procedures.
   Bound history reads and account for retained evidence and contention.
 
 ## 4. Measurement and acceptance

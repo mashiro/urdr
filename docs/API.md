@@ -1730,6 +1730,14 @@ uses the original deadline. The deadline for a new tracked send comes
 from the destination contract at preparation, even for an old event.
 `WithRemoteRetention` governs the other send methods.
 
+The operator API `ListPendingSends` lists tracked sends awaiting a decision
+in the source Cell. `limit` defaults to 50 and cannot exceed 100. Pass
+`next_cursor` as `cursor` on the next request. A cursor belongs to one
+epoch. Results are ordered by shard and effect key. Pages can change during
+delivery. The response includes the latest attempt number and its start
+time but no command data. It cannot prove that the destination received or
+rejected the command.
+
 A decision records acceptance or a final business rejection. A timeout or
 a duplicate without that evidence is an error. Return the error and make
 the same calls on redelivery. The worker also fails the invocation if it

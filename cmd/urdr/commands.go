@@ -309,3 +309,21 @@ func row(w *tabwriter.Writer, cells ...any) {
 	}
 	_, _ = fmt.Fprintln(w, strings.Join(out, "\t"))
 }
+
+func (c *cli) pendingSends(ctx context.Context, cmd *ucli.Command) error {
+	res, err := c.admin().ListPendingSends(ctx, urdrv1.ListPendingSendsRequest_builder{Cursor: cmd.String("cursor"), Limit: cmd.Uint32("limit")}.Build())
+	if err != nil {
+		return err
+	}
+	if c.json {
+		return c.printJSON(res, protojson.MarshalOptions{})
+	}
+	w := c.table("KEY", "SUBSCRIBER", "PROCESSING", "EFFECT", "POSITION", "DESTINATION", "ATTEMPT", "ATTEMPTED_AT")
+	for _, s := range res.GetSends() {
+		row(w, s.GetKey(), s.GetSubscriber(), s.GetProcessingId(), s.GetName(), s.GetPosition(), s.GetDestination(), s.GetAttempt(), timeText(s.GetAttemptedAt()))
+	}
+	if next := res.GetNextCursor(); next != "" {
+		row(w, "--cursor", next)
+	}
+	return w.Flush()
+}

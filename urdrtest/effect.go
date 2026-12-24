@@ -54,6 +54,12 @@ func (c *Cluster) RecordEffect(ctx context.Context, r *v.RecordEffectRequest) (*
 			c.state[int32(k.shard)] = map[string]*v.StateEntry{}
 		}
 		c.state[int32(k.shard)][key] = next
+		marker, entry := cellstate.Outstanding(r.GetSubscriber(), out.GetRecord())
+		if entry == nil {
+			delete(c.state[int32(k.shard)], marker)
+		} else {
+			c.state[int32(k.shard)][marker] = entry
+		}
 	}
 	return out, err
 }

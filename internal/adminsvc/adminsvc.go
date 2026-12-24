@@ -556,3 +556,8 @@ type Progress struct {
 func (s *Service) readEvent(ctx context.Context, reader Events, r store.Record) (*urdrv1.AdminEvent, error) {
 	return reader.Event(r)
 }
+
+// ListPendingSends implements urdrv1connect.AdminServiceHandler.
+func (s *Service) ListPendingSends(ctx context.Context, req *urdrv1.ListPendingSendsRequest) (*urdrv1.ListPendingSendsResponse, error) {
+	return cellstate.PendingSends(ctx, s.cell, req)
+}

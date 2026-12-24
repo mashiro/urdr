@@ -136,6 +136,13 @@ func (c *cli) command() *ucli.Command {
 				},
 			},
 			{
+				Name: "pending-sends", Usage: "lists tracked sends awaiting a decision", Action: c.pendingSends,
+				Flags: []ucli.Flag{
+					&ucli.StringFlag{Name: "cursor", Usage: "continue a previous page"},
+					&ucli.Uint32Flag{Name: "limit", Value: defaultPage, Usage: "list at most 100 sends"},
+				},
+			},
+			{
 				Name: "scheduled", Usage: "lists the commands scheduled to run later, the soonest first", Action: c.scheduled,
 				Arguments: []ucli.Argument{&ucli.StringArg{Name: "command", UsageText: "the command message's full name"}},
 				Flags: []ucli.Flag{

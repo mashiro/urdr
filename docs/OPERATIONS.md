@@ -1325,6 +1325,19 @@ pass the affected event, even on a retry of a parked stream. Recover the
 original handler and reconcile the send. Ignoring this subscriber during
 deletion cannot override an outstanding send.
 
+Run `urdr pending-sends --limit 50` on the operator endpoint. Continue
+with `--cursor` and the value printed after the page. Each row identifies
+the subscriber, processing ID, effect, event, destination and latest
+attempt. Use its key to reconcile with the destination. The timestamp
+comes from the source server's clock. Start a new scan after a restore.
+A send can finish or a new one can start between pages. To inventory an
+unchanging set, stop workers first. A missing row proves neither delivery
+nor rejection.
+
+The index stores one summary for each open tracked send and removes it
+with the decision. A page reads at most one bounded range per shard visited.
+It does not scan past decisions or fetch request bodies.
+
 The Cell keeps a count of open sends per event in the subscriber's lane.
 The first reservation and the final decision update this index in the same
 transaction as the effect. The encoded index is limited to 48 KiB per lane.

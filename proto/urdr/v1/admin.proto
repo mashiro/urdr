@@ -31,6 +31,8 @@ service AdminService {
   // The streams that wait for a reactor to handle a failed event of theirs,
   // while it goes on with the others.
   rpc ListParkedStreams(ListParkedStreamsRequest) returns (ListParkedStreamsResponse);
+  // Tracked sends that still need a decision, ordered by shard and key.
+  rpc ListPendingSends(ListPendingSendsRequest) returns (ListPendingSendsResponse);
   // What operators did to the reactors and scheduled commands, newest first.
   rpc ListRequests(ListRequestsRequest) returns (ListRequestsResponse);
   // The streams of a type that have events, in storage order.
@@ -472,3 +474,25 @@ message CancelScheduledCommandRequest {
 }
 
 message CancelScheduledCommandResponse {}
+
+message ListPendingSendsRequest {
+  uint32 limit = 1;
+  string cursor = 2;
+}
+
+message ListPendingSendsResponse {
+  repeated PendingSend sends = 1;
+  string next_cursor = 2;
+}
+
+// PendingSend omits the command payload, item ID and credentials.
+message PendingSend {
+  string key = 1;
+  string subscriber = 2;
+  string processing_id = 3;
+  string name = 4;
+  string position = 5;
+  string destination = 6;
+  uint64 attempt = 7;
+  google.protobuf.Timestamp attempted_at = 8;
+}
