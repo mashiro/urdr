@@ -534,10 +534,10 @@ func (r *Reactor) setHandlerVersion(ctx context.Context, version uint64) (err er
 }
 
 // Err returns any error currently being retried by r in this process, also while
-// Run tries to start it, or why Run left r out because the Cell refuses its
-// registration. It is about this process
-// alone: App.Status tells what the Cell knows, and another release may be
-// running r.
+// Run tries to start it. If the Cell refused the registration of r, so that Run
+// left it out, Err returns the refusal until the Cell accepts r. Err is about
+// this process alone: App.Status tells what the Cell knows, and another release
+// may be running r.
 func (r *Reactor) Err() error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -596,12 +596,23 @@ func errKeyOf(rec store.Record) errKey {
 	return errKey{workerShard{rec.Source, rec.Shard}, rec.Stream}
 }
 
+// setRefused records that Run leaves r out because of err. Run does not try to
+// start r any more, so the refusal replaces the last failure to start.
 func (r *Reactor) setRefused(err error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.refused = err
+	r.refused, r.starting = err, nil
 }
 
+// setAccepted records that the Cell registered r.
+func (r *Reactor) setAccepted() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.refused, r.starting = nil, nil
+}
+
+// setStarting records why Run could not start r yet, or nil once that is over.
+// It keeps the refusal of an earlier Run, because the Cell has not accepted r.
 func (r *Reactor) setStarting(err error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()

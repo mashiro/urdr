@@ -149,7 +149,9 @@ func (a *App) seed(ctx context.Context, start func(context.Context, string, ...a
 		if r.version == 0 {
 			err = r.seed(ctx)
 		} else {
-			_, err = a.cell.StartSubscriber(ctx, r.startRequest().Build())
+			if _, err = a.cell.StartSubscriber(ctx, r.startRequest().Build()); err == nil {
+				r.setStarting(nil)
+			}
 		}
 		if err == nil {
 			placed[r] = true
@@ -222,7 +224,7 @@ func (r *Reactor) seed(ctx context.Context) error {
 	if started.GetHandlerVersion() < r.version {
 		return connect.NewError(connect.CodeFailedPrecondition, "upgrade the Cell server to support handler versions")
 	}
-	r.setRefused(nil)
+	r.setAccepted()
 	return nil
 }
 
@@ -303,13 +305,6 @@ func (a *App) seedForRun(ctx context.Context, reactors []*Reactor) bool {
 	placed := map[*Reactor]bool{}
 	for ctx.Err() == nil {
 		failed := a.seed(ctx, a.telemetry.startRoot, reactors, placed)
-		for _, r := range reactors {
-			var why error
-			if i := slices.IndexFunc(failed, func(f seedError) bool { return f.r == r }); i >= 0 {
-				why = failed[i].err
-			}
-			r.setStarting(why)
-		}
 		if len(failed) == 0 {
 			return true
 		}
@@ -319,12 +314,14 @@ func (a *App) seedForRun(ctx context.Context, reactors []*Reactor) bool {
 			// A reactor that has not started waits for its source. Nobody in this
 			// process starts one that is refused.
 			if refusedForGood(err) || refused[r.start.reactor] && cellstate.WaitsForSource(err) {
-				slog.ErrorContext(ctx, "urdr: not running a reactor that the Cell refuses; restart after repairing it", "reactor", r.name, "err", err)
 				r.setRefused(err)
+				slog.ErrorContext(ctx, "urdr: not running a reactor that the Cell refuses; restart after repairing it", "reactor", r.name, "err", err)
 				refused[r.name] = true
 				reactors = slices.DeleteFunc(reactors, func(o *Reactor) bool { return o == r })
 				continue
 			}
+			// A round ends at the first failure, so it says nothing about the others.
+			r.setStarting(err)
 			slog.WarnContext(ctx, "urdr: seeding reactors failed, retrying", "reactor", r.name, "err", err)
 		}
 		if len(reactors) == left && !engine.Sleep(ctx, time.Second) {
