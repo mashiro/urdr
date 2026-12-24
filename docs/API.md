@@ -1260,7 +1260,10 @@ handover between their positions, which urdr does not have yet.
   its turn on the stream.
 - **Status & health**: `app.Status(ctx)` returns aggregated `TotalEvents`,
   `Behind`, `Lag`, `Parked`, `Paused`, `HandlerVersion`, and `Err` (with `Failing`, the event's position) for
-  every reactor and relay. `app.Check()` checks database connectivity.
+  every reactor and relay. It also has what is
+  [unresolved](OPERATIONS.md#what-is-unresolved): the oldest open event, full
+  parking, events that wait for a View, sends without a known result, operator
+  skips, the state of the audit and the operations in progress. `app.Check()` checks database connectivity.
 - **Admin server & web console**:
   ```go
   urdr.AdminServer("127.0.0.1:9090",
