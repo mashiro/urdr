@@ -72,11 +72,15 @@ type deletionSteps struct {
 	attempts int
 	// ran counts the steps. A query that no longer matches runs none.
 	ran int
-	// begin runs before an attempt starts, and read once it has its snapshot.
-	begin, read func(attempt int, conn *pgx.Conn)
+	// begin runs before an attempt starts, read once it knows the last event
+	// and changed after a batch of changes.
+	begin, read, changed func(attempt int, conn *pgx.Conn)
+	// sent has the SQL of each query, without batches.
+	sent []string
 }
 
 func (d *deletionSteps) TraceQueryStart(ctx context.Context, conn *pgx.Conn, q pgx.TraceQueryStartData) context.Context {
+	d.sent = append(d.sent, q.SQL)
 	if strings.HasPrefix(q.SQL, "BEGIN") {
 		if d.attempts++; d.begin != nil {
 			d.ran++
@@ -91,6 +95,14 @@ func (d *deletionSteps) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, q pgx
 	if sql, _ := ctx.Value(tracedSQL{}).(string); q.Err == nil && d.read != nil && strings.Contains(sql, "MAX(seq)") {
 		d.ran++
 		d.read(d.attempts, conn)
+	}
+}
+
+func (d *deletionSteps) TraceBatchEnd(ctx context.Context, conn *pgx.Conn, b pgx.TraceBatchEndData) {
+	d.deadlocks.TraceBatchEnd(ctx, conn, b)
+	if b.Err == nil && d.changed != nil {
+		d.ran++
+		d.changed(d.attempts, conn)
 	}
 }
 
@@ -236,14 +248,15 @@ func (b *busyShard) remove(ignored ...string) error {
 	return b.removeWithin(ctx, ignored...)
 }
 
+// removeWithin may run in a goroutine of the test, so it ends no test itself.
 func (b *busyShard) removeWithin(ctx context.Context, ignored ...string) error {
-	b.t.Helper()
 	_, err := b.deleter.DeleteStream(ctx, v.DeleteStreamRequest_builder{StreamType: "cart", StreamId: "bad", IgnoredSubscribers: ignored}.Build())
 	close(b.ended)
 	b.pending.Wait()
 	b.ended = make(chan struct{})
-	if (b.steps.begin != nil || b.steps.read != nil) && b.steps.ran == 0 {
-		b.t.Fatal("no step ran during the deletion")
+	if (b.steps.begin != nil || b.steps.read != nil || b.steps.changed != nil) && b.steps.ran == 0 {
+		// Not wrapped, so that no test takes it for the result it expects.
+		return fmt.Errorf("no step ran during the deletion, which returned: %v", err)
 	}
 	return err
 }

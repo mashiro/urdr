@@ -142,38 +142,47 @@ const (
 // automatically retrying SQLSTATE 40001 serialization conflicts with jittered
 // exponential backoff.
 func (s *database) runTx(ctx context.Context, fn func(tx pgx.Tx) error) error {
-	return retryTx(ctx, func() error { return s.tryTx(ctx, fn) })
+	return retryTx(ctx, func() error { return s.tryTx(ctx, indexScansSQL, fn) })
 }
 
-// tryTx is one attempt of runTx.
-func (s *database) tryTx(ctx context.Context, fn func(tx pgx.Tx) error) error {
-	return pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{BeginQuery: beginSQL + "; " + indexScansSQL}, fn)
+// tryTx is one attempt of runTx. The statements of setup travel with BEGIN.
+func (s *database) tryTx(ctx context.Context, setup string, fn func(tx pgx.Tx) error) error {
+	return pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{BeginQuery: beginSQL + "; " + setup}, fn)
 }
 
 // runTxLocking is runTx for a transaction that other work could fail in every
 // attempt. The first attempt runs beside that work. The one after a conflict
 // starts with lock, a LOCK statement that keeps the work out. If the tables are
-// in use for too long, the next attempt runs beside the work again.
+// in use for too long, the next attempt runs beside the work again. No attempt
+// keeps its locks for long if the process is gone.
 func (s *database) runTxLocking(ctx context.Context, lock string, fn func(tx pgx.Tx) error) error {
 	conflict := false
 	return retryTx(ctx, func() error {
-		try := s.tryTx
+		var err error
 		if conflict {
-			try = func(ctx context.Context, fn func(tx pgx.Tx) error) error { return s.tryLockedTx(ctx, lock, fn) }
+			err = s.tryLockedTx(ctx, lock, fn)
+		} else {
+			err = s.tryTx(ctx, indexScansSQL+"; "+limitIdleSQL, fn)
 		}
-		err := try(ctx, fn)
 		conflict = isRetryableTxErr(err) && !errors.Is(err, errTablesInUse)
 		return err
 	})
 }
 
 // While a transaction holds a table lock or waits for one, all later writers of
-// the table wait behind it. These are the longest times it may wait for a lock
-// and for the next statement of the process, which may be gone.
+// the table wait behind it. maxLockWait is the longest time it may wait for each
+// table. maxTxIdle is the longest time that a transaction of runTxLocking may
+// wait for the next statement of the process, which may be gone.
 const (
 	maxLockWait = 300 * time.Millisecond
-	maxLockIdle = 2 * time.Second
+	maxTxIdle   = 2 * time.Second
 )
+
+// limitIdleSQL sets maxTxIdle for one transaction unless the session has a
+// stricter limit. It travels with BEGIN. Being a query, it takes the snapshot,
+// so it cannot come before a LOCK statement.
+var limitIdleSQL = fmt.Sprintf(`SELECT set_config('idle_in_transaction_session_timeout','%[1]d',true)
+ WHERE current_setting('idle_in_transaction_session_timeout')::interval NOT BETWEEN '1ms' AND '%[1]dms'`, maxTxIdle.Milliseconds())
 
 // errTablesInUse says that a transaction with a LOCK statement has given up
 // waiting. It has rolled back and changed nothing.
@@ -193,7 +202,7 @@ func (s *database) tryLockedTx(ctx context.Context, lock string, fn func(tx pgx.
 	if err := conn.QueryRow(ctx, `SELECT least($1,min(nullif(setting::int8,0)) FILTER (WHERE name='lock_timeout')),
  least($2,min(nullif(setting::int8,0)) FILTER (WHERE name='idle_in_transaction_session_timeout'))
  FROM pg_settings WHERE name IN ('lock_timeout','idle_in_transaction_session_timeout')`,
-		once, maxLockWait.Milliseconds(), maxLockIdle.Milliseconds()).Scan(&wait, &idle); err != nil {
+		once, maxLockWait.Milliseconds(), maxTxIdle.Milliseconds()).Scan(&wait, &idle); err != nil {
 		return err
 	}
 	begin := fmt.Sprintf("%s; %s; SET LOCAL lock_timeout = %d; SET LOCAL idle_in_transaction_session_timeout = %d", beginSQL, indexScansSQL, wait, idle)

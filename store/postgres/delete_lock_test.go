@@ -17,6 +17,7 @@ import (
 
 	"github.com/mashiro/urdr"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/internal/cellstate"
 	"github.com/mashiro/urdr/store/postgres"
 )
 
@@ -109,10 +110,11 @@ func (b *busyShard) through() route {
 			if err != nil {
 				return
 			}
-			b.t.Cleanup(func() { _ = client.Close() })
 			if r.isLost() {
-				continue // A request to cancel arrives no more either.
+				_ = client.Close() // A request to cancel arrives no more either.
+				continue
 			}
+			b.t.Cleanup(func() { _ = client.Close() })
 			server, err := net.Dial("tcp", net.JoinHostPort(target.Host, strconv.Itoa(int(target.Port))))
 			if err != nil {
 				b.t.Error(err)
@@ -142,8 +144,30 @@ func (b *busyShard) through() route {
 // alone has to notice, or all writers would wait until TCP gives up.
 func TestALostDeletionReleasesItsLocks(t *testing.T) {
 	t.Parallel()
-	for name, lose := range map[string]func(*busyShard, route){
-		"while it has the locks": func(b *busyShard, r route) {
+	loseLane := func(in int) func(*busyShard, route) {
+		return func(b *busyShard, r route) {
+			b.steps.changed = func(attempt int, _ *pgx.Conn) {
+				if attempt == in {
+					close(r.lost)
+				}
+			}
+		}
+	}
+	loseLaneAfterATimeout := func(b *busyShard, r route) {
+		b.hold(`LOCK TABLE urdr_streams IN SHARE UPDATE EXCLUSIVE MODE`)
+		b.steps.read = func(attempt int, _ *pgx.Conn) {
+			if attempt == 1 {
+				b.conflict()
+			}
+		}
+		loseLane(3)(b, r)
+	}
+	for name, tc := range map[string]struct {
+		lose     func(*busyShard, route)
+		attempts int
+		next     func(*busyShard)
+	}{
+		"while it has the locks": {attempts: 2, next: (*busyShard).delivers, lose: func(b *busyShard, r route) {
 			b.steps.read = func(attempt int, _ *pgx.Conn) {
 				if attempt == 1 {
 					b.conflict()
@@ -151,8 +175,8 @@ func TestALostDeletionReleasesItsLocks(t *testing.T) {
 				}
 				close(r.lost)
 			}
-		},
-		"while it waits for the locks": func(b *busyShard, r route) {
+		}},
+		"while it waits for the locks": {attempts: 2, next: (*busyShard).delivers, lose: func(b *busyShard, r route) {
 			worker := b.hold(`LOCK TABLE urdr_grants IN SHARE UPDATE EXCLUSIVE MODE`)
 			b.steps.read = func(attempt int, _ *pgx.Conn) {
 				if attempt == 1 {
@@ -164,13 +188,17 @@ func TestALostDeletionReleasesItsLocks(t *testing.T) {
 					})
 				}
 			}
-		},
+		}},
+		"with a lane in its first attempt, before a delivery": {loseLane(1), 1, (*busyShard).delivers},
+		"with a lane in its first attempt, before a deletion": {loseLane(1), 1, (*busyShard).deletes},
+		"with a lane after a lock timeout, before a delivery": {loseLaneAfterATimeout, 3, (*busyShard).delivers},
+		"with a lane after a lock timeout, before a deletion": {loseLaneAfterATimeout, 3, (*busyShard).deletes},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			b := newBusyShard(t)
 			r := b.through()
-			lose(b, r)
+			tc.lose(b, r)
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			done := make(chan error, 1)
@@ -181,13 +209,62 @@ func TestALostDeletionReleasesItsLocks(t *testing.T) {
 				t.Fatal("the deletion ended before it was lost:", err)
 			}
 			b.goesOn()
+			tc.next(b)
 			cancel()
-			if err := <-done; !errors.Is(err, context.Canceled) || b.steps.attempts != 2 {
-				t.Fatalf("deletion = %v after %d attempts, want the 2nd to be lost", err, b.steps.attempts)
+			if err := <-done; !errors.Is(err, context.Canceled) || b.steps.attempts != tc.attempts {
+				t.Fatalf("deletion = %v after %d attempts, want attempt %d to be lost", err, b.steps.attempts, tc.attempts)
 			}
-			b.holds(1, 1)
 		})
 	}
+}
+
+// delivers expects that mail gets events of the shard again, and that a lost
+// deletion has left nothing behind.
+func (b *busyShard) delivers() {
+	b.t.Helper()
+	soon, cancel := context.WithTimeout(b.t.Context(), 10*time.Second)
+	defer cancel()
+	// A grant passes over a locked lane, so wait for the lock itself.
+	if _, err := b.pool.Exec(soon, `SELECT FROM urdr_grants WHERE name='mail' FOR UPDATE`); err != nil {
+		b.t.Error("the lane stays locked:", err)
+		return
+	}
+	d, err := b.PullDelivery(soon, v.PullDeliveryRequest_builder{Subscriber: "mail", MaxParked: 1}.Build())
+	if err != nil || d.GetGrant().GetGrantId() == "" {
+		b.t.Errorf("delivery = %v, %v, want a grant", d, err)
+	}
+	b.holds(1, 1)
+}
+
+// deletes expects that another process can repeat a lost deletion.
+func (b *busyShard) deletes() {
+	b.t.Helper()
+	soon, cancel := context.WithTimeout(b.t.Context(), 10*time.Second)
+	defer cancel()
+	if _, err := b.DeleteStream(soon, v.DeleteStreamRequest_builder{StreamType: "cart", StreamId: "bad", IgnoredSubscribers: []string{"mail"}}.Build()); err != nil {
+		b.t.Error("repeated deletion:", err)
+		return
+	}
+	b.holds(0, 0)
+}
+
+// The tests that run a deletion in a goroutine get a result even if it ends
+// before the step they wait for.
+func TestADeletionWithoutItsStepIsReported(t *testing.T) {
+	t.Parallel()
+	b := newBusyShard(t)
+	b.steps.read = func(int, *pgx.Conn) {}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	done := make(chan error)
+	go func() {
+		defer close(done) // Also if the goroutine ends without a result.
+		done <- b.removeWithin(ctx, "mail")
+	}()
+	if err := <-done; err == nil || errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), "no step ran") {
+		t.Fatalf("deletion = %v, want a report that no step ran", err)
+	}
+	b.holds(1, 1)
 }
 
 // VACUUM, ANALYZE and CREATE INDEX CONCURRENTLY take a lock that a deletion
@@ -290,7 +367,7 @@ func (b *busyShard) limit(settings ...string) *pgxpool.Pool {
 	return pool
 }
 
-// A deletion limits its waits in its own transaction, and no less than the
+// A deletion limits its waits in its own transactions, and no less than the
 // application does.
 func TestADeletionKeepsStricterLimits(t *testing.T) {
 	t.Parallel()
@@ -332,13 +409,54 @@ func TestADeletionKeepsStricterLimits(t *testing.T) {
 			}
 			defer conn.Release()
 			lock, idle := read(conn.Conn())
-			if locks[0] != lock || idles[0] != idle {
-				t.Errorf("limits %s and %s in the first attempt and %s and %s afterwards, want no change", locks[0], idles[0], lock, idle)
+			if lock != tc.lock || idle != tc.idle {
+				t.Errorf("limits %s and %s after the deletion, want %s and %s", lock, idle, tc.lock, tc.idle)
+			}
+			if locks[0] != tc.lock || idles[0] != tc.wantIdle {
+				t.Errorf("limits %s and %s in the first attempt, want %s and %s", locks[0], idles[0], tc.lock, tc.wantIdle)
 			}
 			if locks[1] != tc.wantLock || idles[1] != tc.wantIdle {
 				t.Errorf("limits %s and %s with the locks, want %s and %s", locks[1], idles[1], tc.wantLock, tc.wantIdle)
 			}
 		})
+	}
+}
+
+// The limit costs a deletion no statement of its own. Other transactions do not
+// have it, also on the connection that a deletion has used.
+func TestOnlyADeletionLimitsItsIdleTime(t *testing.T) {
+	t.Parallel()
+	b := newBusyShard(t)
+	change := func(key string) (limit string, pid uint32) {
+		t.Helper()
+		b.steps.changed = func(_ int, conn *pgx.Conn) {
+			results, err := conn.PgConn().Exec(t.Context(), "SHOW idle_in_transaction_session_timeout").ReadAll()
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			limit, pid = string(results[0].Rows[0][0]), conn.PgConn().PID()
+		}
+		if _, err := b.deleter.ApplyState(t.Context(), v.ApplyStateRequest_builder{Changes: []*v.StateChange{cellstate.Put(key, "x", 0)}}.Build()); err != nil {
+			t.Fatal(err)
+		}
+		b.steps.changed = nil
+		return limit, pid
+	}
+	limit, pid := change("before")
+	b.steps.sent = nil
+	if err := b.remove("mail"); err != nil || b.steps.attempts != 2 {
+		t.Fatalf("deletion = %v after %d transactions, want success in the 2nd", err, b.steps.attempts)
+	}
+	if sent := b.steps.sent; len(sent) < 2 || !strings.HasPrefix(sent[0], "BEGIN") || !strings.Contains(sent[1], "MAX(seq)") {
+		t.Errorf("the deletion starts with %q, want BEGIN and its first read", sent)
+	}
+	after, same := change("after")
+	if pid != same {
+		t.Fatal("the deletion used another connection")
+	}
+	if limit != "0" || after != "0" {
+		t.Errorf("a change of state has the limit %s before the deletion and %s after it, want none", limit, after)
 	}
 }
 
@@ -472,7 +590,12 @@ func TestADeletionLocksInOneOrder(t *testing.T) {
 			b.pending.Go(func() {
 				let := sync.OnceFunc(func() { close(start) })
 				defer let()
-				<-ready
+				select {
+				case <-ready:
+				case <-b.ended:
+					t.Error("the deletion ended in its first attempt")
+					return
+				}
 				w.run(b, func(conn *pgx.Conn) {
 					let()
 					b.awaitWaiter(conn)
