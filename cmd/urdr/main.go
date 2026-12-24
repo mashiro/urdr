@@ -20,7 +20,7 @@
 //	skip <name>                     gives up on the event a reactor fails on (at --event, if given), and goes on after it
 //	parked <name>                   lists the streams that wait for a failed event of theirs
 //	requests [name]                 lists what operators did (pauses, resumes, skips...), newest first, before --before (an id), at most --limit
-//	scheduled [command]             lists the commands scheduled to run later (of the command message's full name, if given), the soonest first, at most --limit
+//	scheduled [command]             lists the commands scheduled to run later (of the command message's full name, if given), the soonest first, at most --limit; NEXT_AT is held for one from before a restore, which never runs
 //	unschedule <key>                deletes a scheduled command, by the key scheduled lists, so that it never runs
 //	read <stream-type> <stream-id>  a page of a stream's events, after --after and before --before (versions), at most --limit; --newest first
 //	event <position>                an event
