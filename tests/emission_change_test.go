@@ -378,8 +378,18 @@ func TestAbortingAChangeThatWaitsForItself(t *testing.T) {
 // answering replaces answers of the Cell to ActivateEmission.
 type answering struct {
 	urdr.Cell
-	calls  atomic.Int32
-	answer func(ctx context.Context, call int32, ask func() error) error
+	// rebuild fails the first call to RebuildClaims, whose repetition succeeds.
+	rebuild error
+	calls   atomic.Int32
+	answer  func(ctx context.Context, call int32, ask func() error) error
+}
+
+func (c *answering) RebuildClaims(ctx context.Context, r *v.RebuildClaimsRequest) (*v.RebuildClaimsResponse, error) {
+	if err := c.rebuild; err != nil {
+		c.rebuild = nil
+		return nil, err
+	}
+	return c.Cell.RebuildClaims(ctx, r)
 }
 
 func (c *answering) ActivateEmission(ctx context.Context, r *v.ActivateEmissionRequest) (out *v.ActivateEmissionResponse, err error) {
@@ -394,7 +404,7 @@ func (c *answering) ActivateEmission(ctx context.Context, r *v.ActivateEmissionR
 // both count the same deadline or because of its own. The error is the same
 // then as when the context of the caller ends.
 func TestEndOfACompleteInTheServer(t *testing.T) {
-	const waits, noAnswer, contention = "has not handled every event before the change", "did not answer", "storage outcome unresolved"
+	const waits, noAnswer, contention, former = "has not handled every event before the change", "did not answer", "storage outcome unresolved", "the former step"
 	after := func(n int32, last func(context.Context) error) func(context.Context, int32, func() error) error {
 		return func(ctx context.Context, call int32, ask func() error) error {
 			if call <= n {
@@ -453,9 +463,10 @@ func TestEndOfACompleteInTheServer(t *testing.T) {
 					if err := old.moneyIn()(ctx, "a"); err != nil {
 						t.Fatal(err)
 					}
-					next := open(&answering{Cell: another(), answer: test.answer})
+					next := open(&answering{Cell: another(), answer: test.answer, rebuild: connect.NewError(connect.CodeUnavailable, former)})
 					next.onMoney()
 					next.accounts.Upcast("v1", centsInPlace)
+					next.emails() // Its claims are rebuilt before the wait.
 					change, err := next.app.BeginEmissionChange(ctx, "v1")
 					if err != nil {
 						t.Fatal(err)
@@ -473,6 +484,9 @@ func TestEndOfACompleteInTheServer(t *testing.T) {
 						if strings.Contains(err.Error(), what) {
 							t.Errorf("%q says %q", err, what)
 						}
+					}
+					if strings.Contains(err.Error(), former) {
+						t.Errorf("%q says why a step waited that is done", err)
 					}
 					if err := old.app.AbortEmissionChange(ctx, "v1"); err != nil {
 						t.Error("the change has ended:", err)

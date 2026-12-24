@@ -106,7 +106,7 @@ func (c *EmissionChange) Complete(ctx context.Context) (err error) {
 		}
 		err := c.advance(ctx)
 		if err == nil {
-			attempt = 0
+			attempt, wait = 0, changeWait{logged: wait.logged}
 			continue
 		}
 		if ended := contextEnd(ctx, err); ended != nil {
