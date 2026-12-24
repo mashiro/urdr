@@ -145,14 +145,18 @@ func TestADeliveredCommandKeepsItsTargets(t *testing.T) {
 		}
 		return res, err
 	})
-	refused := make(chan error, 1)
+	refused := make(chan error, 2)
 	urdr.Observe(urdr.NewReactor(source.app, "sender", urdr.WithMaxBackoff(20*time.Millisecond)), source.accounts, func(ctx context.Context, d urdr.Delivery[*testv1.AccountEvent]) error {
 		_, rejected, err := remote.SendDelivery(ctx, d, "move", transferReq("a", "b", 3))
 		if rejected != nil {
 			t.Errorf("rejected with %v", rejected)
 		}
-		if err != nil && urdr.ReasonOf(err) != "" && stage.CompareAndSwap(1, 2) {
-			refused <- err
+		if err != nil && urdr.ReasonOf(err) != "" {
+			// After the first refusal the client knows the new rules. The second
+			// attempt must not be prepared for them.
+			if refused <- err; len(refused) == 2 {
+				stage.Store(2)
+			}
 		}
 		return err
 	})
@@ -162,7 +166,14 @@ func TestADeliveredCommandKeepsItsTargets(t *testing.T) {
 		t.Fatal(err)
 	}
 	urdrtest.Settle(t, source.app)
-	wantReason(t, <-refused, urdr.ReasonTargetRulesChanged)
+	for range 2 {
+		select {
+		case err := <-refused:
+			wantReason(t, err, urdr.ReasonTargetRulesChanged)
+		default:
+			t.Error("the new rules took the request")
+		}
+	}
 	for id, want := range map[string]int64{"a": 7, "b": 3, "c": 0} {
 		if got := destination.balance(t, id); got != want {
 			t.Errorf("balance of %s = %d, want %d", id, got, want)
