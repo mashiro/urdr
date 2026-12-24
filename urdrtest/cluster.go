@@ -5,7 +5,6 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
-	"math"
 	"slices"
 	"sync"
 	"time"
@@ -129,7 +128,7 @@ func NewClusterWithOptions(opts ClusterOptions) *Cluster {
 	if shards == 0 {
 		shards = clusterTestShards
 	}
-	if shards < 1 || shards > math.MaxInt32 {
+	if shards < 1 || shards > store.MaxShards {
 		panic("urdrtest: invalid shard count")
 	}
 	if d > 0 {
@@ -587,6 +586,9 @@ func (c *Cluster) CaptureReplay(ctx context.Context, req *v1.CaptureReplayReques
 		if !cellatomic.ValidName(typ) {
 			return nil, connect.NewError(connect.CodeInvalidArgument, "invalid stream type")
 		}
+	}
+	if err := c.checkResume(req.GetResumePositions()); err != nil {
+		return nil, err
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()

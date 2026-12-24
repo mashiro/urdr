@@ -43,20 +43,21 @@ func (l Log) DecodeCursor(cursor string) (map[int]string, error) {
 	if !ok || source != l.source {
 		return nil, invalid
 	}
-	for len(body) > 0 {
+	for last := -1; len(body) > 0; {
 		shard, n := binary.Uvarint(body)
-		if n <= 0 || shard >= uint64(l.shards) {
+		if n <= 0 || shard >= uint64(l.shards) || int(shard) <= last {
 			return nil, invalid
 		}
+		last = int(shard)
 		body = body[n:]
 		size, n := binary.Uvarint(body)
-		if n <= 0 || size == 0 || size > uint64(len(body)-n) {
+		if n <= 0 || size == 0 || size > uint64(min(len(body)-n, store.MaxKey)) {
 			return nil, invalid
 		}
 		out[int(shard)] = store.Position{Source: source, Shard: int(shard), Key: string(body[n : n+int(size)])}.String()
 		body = body[n+int(size):]
 	}
-	// There is one cursor for the same positions, without repeated shards.
+	// There is one text for the same positions.
 	if l.Cursor(out) != cursor {
 		return nil, invalid
 	}

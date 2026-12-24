@@ -160,8 +160,9 @@ it commits. Ordinary calls retain their lookup order.
   - An opaque, source-scoped position identifies each event in history,
     delivery, failures, `caused_by` and admin inspection.
     A consumer must preserve the whole position. It has the source, the
-    shard and the ordering key. What the key contains and how many shards
-    are possible is known only to the storage adapter.
+    shard and the ordering key. Only the storage adapter knows what the key
+    contains. A log has at most 1024 shards, a source 512 bytes and a key
+    255 bytes, and an adapter can allow less.
   - Natural identity `(stream_type, stream_id, version)` is immutable
     across restores and used to derive idempotency keys.
   - An opaque command `Token` lets a query wait on only the shard(s) a

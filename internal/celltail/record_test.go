@@ -9,11 +9,11 @@ import (
 )
 
 func TestDecodeKeepsThePositions(t *testing.T) {
-	pos := store.Position{Source: "cart", Shard: 70_000, Key: "any key"}.String()
+	pos := store.Position{Source: "cart", Shard: store.MaxShards - 1, Key: "any key"}.String()
 	cause := store.Position{Source: "other", Shard: 7, Key: "\x00\xff"}.String()
 	msg := v.ClusterRecord_builder{StreamType: "cart", Position: pos, CausedBy: cause}.Build()
 	rec, err := celltail.Decode(msg)
-	if err != nil || rec.Position != pos || rec.Source != "cart" || rec.Shard != 70_000 || rec.Metadata.CausedBy != cause {
+	if err != nil || rec.Position != pos || rec.Source != "cart" || rec.Shard != store.MaxShards-1 || rec.Metadata.CausedBy != cause {
 		t.Fatal(rec, err)
 	}
 	for _, bad := range []string{"7:19", "p1..eA", "invalid", pos[:len(pos)-1]} {

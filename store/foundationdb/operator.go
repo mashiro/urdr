@@ -228,6 +228,9 @@ func (s *reverseScan) walk(ctx context.Context, g *gateway, visit func(*v.Cluste
 }
 
 func (g *gateway) ReadLatest(ctx context.Context, r *v.ReadLatestRequest) (*v.ReadLatestResponse, error) {
+	if err := g.checkResume(r.GetResumePositions()); err != nil {
+		return nil, err
+	}
 	if r.HasPage() {
 		return cellinspect.Page(g.readReplay(ctx, r.GetPage(), false))
 	}

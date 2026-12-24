@@ -151,5 +151,10 @@ func (c *Cluster) SkipFailure(ctx context.Context, r *v.SkipFailureRequest) (*v.
 	if err := checkSubscriber(ctx, r.GetSubscriber(), 0); err != nil {
 		return nil, err
 	}
+	if pos := r.GetPosition(); pos != "" {
+		if _, _, err := c.place(pos); err != nil {
+			return nil, err
+		}
+	}
 	return cellstate.SkipFailure(ctx, c, r)
 }

@@ -20,9 +20,9 @@ var logs = map[string]struct {
 	keys   []string
 }{
 	"one shard, one byte":         {1, []string{"\x00", "\x01", "\x7f", "\x80", "\xff"}},
-	"text of any length":          {3, []string{"a", "a\x00", "aa", "ab", "b", strings.Repeat("b", 900)}},
+	"text of any length":          {3, []string{"a", "a\x00", "aa", "ab", "b", strings.Repeat("b", store.MaxKey)}},
 	"sparse numbers":              {300, []string{"\x00\x00\x07", "\x00\x01\x00", "\x90\x00\x00"}},
-	"more shards than an int16":   {70_000, []string{strings.Repeat("\x00", 40), strings.Repeat("\x00", 39) + "\x02"}},
+	"the most shards":             {store.MaxShards, []string{strings.Repeat("\x00", 40), strings.Repeat("\x00", 39) + "\x02"}},
 	"looks like another position": {2, []string{"0:9", "7:19", "v1\x07abcdefghijkl"}},
 }
 
@@ -152,15 +152,42 @@ func TestDecodeCursorRefusesAnotherText(t *testing.T) {
 	}
 	for name, body := range map[string]string{
 		"a repeated shard":       "\x01\x01a\x01\x01b",
+		"the first shard twice":  "\x00\x01a\x00\x01a",
 		"shards out of order":    "\x02\x01b\x01\x01a",
+		"the first shard last":   "\x01\x01a\x00\x01a",
 		"a longer number":        "\x81\x00\x01a",
 		"a key without bytes":    "\x01\x00",
 		"a key that ends early":  "\x01\x02a",
 		"a shard without a key":  "\x01",
 		"a shard not in the log": "\x04\x01a",
+		"a key that is too long": "\x01\x80\x02" + strings.Repeat("a", store.MaxKey+1),
 	} {
 		if got, err := log.DecodeCursor(scoped.Encode("w1", "shop", []byte(body))); connect.CodeOf(err) != connect.CodeInvalidArgument {
 			t.Errorf("%s: %v, %v, want InvalidArgument", name, got, err)
+		}
+	}
+}
+
+// A cursor has each shard once, in order, so the first entry that breaks this
+// is the last one to read. Otherwise the length of the text would decide how
+// many positions are made of it.
+func TestDecodeCursorStopsAtTheFirstEntryOutOfOrder(t *testing.T) {
+	log := logposition.New("shop", store.MaxShards)
+	for name, pair := range map[string]string{
+		"the first shard again": "\x00\x01a\x00\x01a",
+		"a shard again":         "\x05\x01a\x05\x01b",
+		"an earlier shard":      "\x05\x01a\x04\x01a",
+	} {
+		allocs := func(entries int) float64 {
+			cursor := scoped.Encode("w1", "shop", []byte(strings.Repeat(pair, entries/2)))
+			return testing.AllocsPerRun(5, func() {
+				if got, err := log.DecodeCursor(cursor); connect.CodeOf(err) != connect.CodeInvalidArgument {
+					t.Errorf("%s: %v, %v, want InvalidArgument", name, got, err)
+				}
+			})
+		}
+		if few, many := allocs(2), allocs(20_000); many > few+10 {
+			t.Errorf("%s: %v allocations for 20,000 entries and %v for 2", name, many, few)
 		}
 	}
 }
@@ -180,7 +207,9 @@ func TestParseRefusesAnImpossibleLog(t *testing.T) {
 		"nothing":         nil,
 		"no source":       v.PositionInfo_builder{Shards: 4}.Build(),
 		"no shards":       v.PositionInfo_builder{Source: "shop"}.Build(),
-		"too many shards": v.PositionInfo_builder{Source: "shop", Shards: math.MaxInt32 + 1}.Build(),
+		"too many shards": v.PositionInfo_builder{Source: "shop", Shards: store.MaxShards + 1}.Build(),
+		"endless shards":  v.PositionInfo_builder{Source: "shop", Shards: math.MaxUint32}.Build(),
+		"a long source":   v.PositionInfo_builder{Source: strings.Repeat("s", store.MaxSource+1), Shards: 4}.Build(),
 	} {
 		if _, err := logposition.Parse(info); connect.CodeOf(err) != connect.CodeDataLoss {
 			t.Errorf("Parse accepted %s: %v", name, err)

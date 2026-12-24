@@ -57,11 +57,22 @@ func (g *gateway) place(position string) (int, tuple.Versionstamp, error) {
 		return 0, tuple.Versionstamp{}, invalid()
 	}
 	s := decodeStamp([]byte(at.Key))
-	// All ones stand for a transaction that has not committed.
-	if s.TransactionVersion == tuple.IncompleteVersionstamp(0).TransactionVersion {
+	// All ones stand for a transaction that has not committed. No transaction
+	// commits at version zero.
+	if s.TransactionVersion == tuple.IncompleteVersionstamp(0).TransactionVersion || s.TransactionVersion == [10]byte{} {
 		return 0, tuple.Versionstamp{}, invalid()
 	}
 	return at.Shard, s, nil
+}
+
+// checkResume refuses positions that this log cannot have issued.
+func (g *gateway) checkResume(positions []string) error {
+	for _, p := range positions {
+		if _, _, err := g.place(p); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // stamp returns the stamp of a position on shard j.

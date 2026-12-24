@@ -116,6 +116,7 @@ func TestPlaceRefusesPositionsItNeverIssued(t *testing.T) {
 		"a short key":              {Source: "s", Shard: 3, Key: key[:11]},
 		"a long key":               {Source: "s", Shard: 3, Key: key + "\x00"},
 		"an uncommitted stamp":     {Source: "s", Shard: 3, Key: strings.Repeat("\xff", 10) + "\x00\x01"},
+		"no stamp":                 {Source: "s", Shard: 3, Key: strings.Repeat("\x00", 11) + "\x01"},
 	} {
 		if _, _, err := g.place(bad.String()); connect.CodeOf(err) != connect.CodeInvalidArgument {
 			t.Errorf("%s: %v, want InvalidArgument", name, err)

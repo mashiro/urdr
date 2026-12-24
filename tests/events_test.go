@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -21,6 +22,7 @@ import (
 	"github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
 	"github.com/mashiro/urdr/internal/logposition"
+	"github.com/mashiro/urdr/store"
 	"github.com/mashiro/urdr/subscriber"
 )
 
@@ -343,6 +345,71 @@ func TestASubscriptionResumesAfterADeletedEvent(t *testing.T) {
 	if got := receive(t, stream, 1); got[0].GetPosition() != endOf(t, kept.Token) {
 		t.Errorf("got %v, want the event after the deleted one", got)
 	}
+}
+
+// A client can make a cursor with a valid checksum. A key that the storage
+// never issues is refused before the first event, on a shard that the
+// subscription leaves out too: its position would come back with each event.
+func TestASubscriptionRefusesACursorTheCellCannotHaveIssued(t *testing.T) {
+	t.Parallel()
+	ctx := awaitCtx(t)
+	f := newFixture(t)
+	f.migrate(t)
+	client := eventClient(t, f)
+	log, err := logposition.Parse(f.cell.PositionInfo())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Events on two shards, so that one can be left out.
+	var ends []string
+	for i := 0; len(ends) < 2; i++ {
+		done, err := f.deposit.Execute(ctx, depositReq(strconv.Itoa(i), 1))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if end := endOf(t, done.Token); len(ends) == 0 || shardOf(t, log, end) != shardOf(t, log, ends[0]) {
+			ends = append(ends, end)
+		}
+	}
+	read, other := shardOf(t, log, ends[0]), shardOf(t, log, ends[1])
+	subscribe := func(at string, shards ...uint32) ([]*urdrv1.SubscribeResponse, error) {
+		stream, err := client.Subscribe(ctx, urdrv1.SubscribeRequest_builder{Cursor: log.Cursor(map[int]string{other: at}), Shards: shards}.Build())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = stream.Close() }()
+		msg, err := stream.Receive()
+		if err != nil {
+			return nil, err
+		}
+		return []*urdrv1.SubscribeResponse{msg}, nil
+	}
+	issued, err := store.ParsePosition(ends[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"\x00", issued.Key[:len(issued.Key)-1], strings.Repeat("\x00", store.MaxKey)} {
+		bad := issued
+		bad.Key = key
+		for _, shards := range [][]uint32{nil, {uint32(read)}} {
+			if got, err := subscribe(bad.String(), shards...); connect.CodeOf(err) != connect.CodeInvalidArgument {
+				t.Errorf("the key %q with the shards %v: %v, %v, want InvalidArgument and no event", key, shards, got, err)
+			}
+		}
+	}
+	got, err := subscribe(ends[1], uint32(read))
+	if err != nil || cursorAt(t, f.cell, got[0].GetCursor(), ends[1]) != ends[1] {
+		t.Errorf("a cursor with an event of a shard that is left out: %v, %v; want it back", got, err)
+	}
+}
+
+func shardOf(t *testing.T, log logposition.Log, position string) int {
+	t.Helper()
+	j, err := log.ShardOf(position)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return j
 }
 
 // publicAccount translates an account's events into what other services

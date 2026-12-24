@@ -4,7 +4,6 @@
 package logposition
 
 import (
-	"math"
 	"strings"
 
 	"connectrpc.com/connect/v2"
@@ -19,13 +18,14 @@ type Log struct {
 }
 
 // New describes the log of a database. Every storage has the same contract for
-// its positions, see store.Position.
+// its positions and the same limits, see store.Position.
 func New(source string, shards int) Log { return Log{source, shards} }
 
-// Parse validates a remote description without retaining caller-owned data.
+// Parse validates a remote description. A server that claims more shards than a
+// log can have is refused before anything visits or allocates them.
 func Parse(info *v.PositionInfo) (Log, error) {
 	src, n := info.GetSource(), info.GetShards()
-	if src == "" || n < 1 || n > math.MaxInt32 {
+	if src == "" || len(src) > store.MaxSource || n < 1 || n > store.MaxShards {
 		return Log{}, connect.NewError(connect.CodeDataLoss, "invalid cell position configuration")
 	}
 	return New(src, int(n)), nil

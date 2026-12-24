@@ -661,7 +661,7 @@ func TestCommitDecisionContextAndValidation(t *testing.T) {
 			t.Fatalf("invalid caused_by %q = %v, want InvalidArgument", bad, err)
 		}
 	}
-	badCause.SetCausedBy(store.Position{Source: "remote", Shard: 1 << 20, Key: "any key"}.String())
+	badCause.SetCausedBy(store.Position{Source: "remote", Shard: store.MaxShards - 1, Key: "any key"}.String())
 	if _, err := g.CommitDecision(ctx, badCause); err != nil {
 		t.Fatalf("opaque caused_by: %v", err)
 	}

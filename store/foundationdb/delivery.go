@@ -606,6 +606,9 @@ func (g *gateway) CaptureReplay(ctx context.Context, r *v.CaptureReplayRequest) 
 			return nil, invalid()
 		}
 	}
+	if err := g.checkResume(r.GetResumePositions()); err != nil {
+		return nil, err
+	}
 	return run(ctx, g.db.ReadTransact, func(tx fdb.ReadTransaction) (*v.CaptureReplayResponse, error) {
 		tails := make([]fdb.FutureByteSlice, g.shards)
 		for j := range g.shards {
@@ -729,7 +732,7 @@ func (g *gateway) readReplay(ctx context.Context, r *v.ReadReplayRequest, audit 
 			}
 		}
 		done := scanned == 0 || (!capped && scanned < limit) || bytes.Compare(lastStamp.Bytes(), endStamp.Bytes()) >= 0
-		if done && lastPos == "" {
+		if done {
 			lastPos = r.GetEndPosition()
 		}
 		return v.ReadReplayResponse_builder{Records: records, NextPosition: lastPos, Done: done}.Build(), nil

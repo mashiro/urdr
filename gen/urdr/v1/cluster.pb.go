@@ -2433,10 +2433,11 @@ func (b0 PassedEventResponse_builder) Build() *PassedEventResponse {
 }
 
 type CaptureReplayRequest struct {
-	state                 protoimpl.MessageState `protogen:"opaque.v1"`
-	xxx_hidden_StreamType string                 `protobuf:"bytes,1,opt,name=stream_type,json=streamType,proto3"`
-	unknownFields         protoimpl.UnknownFields
-	sizeCache             protoimpl.SizeCache
+	state                      protoimpl.MessageState `protogen:"opaque.v1"`
+	xxx_hidden_StreamType      string                 `protobuf:"bytes,1,opt,name=stream_type,json=streamType,proto3"`
+	xxx_hidden_ResumePositions []string               `protobuf:"bytes,2,rep,name=resume_positions,json=resumePositions,proto3"`
+	unknownFields              protoimpl.UnknownFields
+	sizeCache                  protoimpl.SizeCache
 }
 
 func (x *CaptureReplayRequest) Reset() {
@@ -2471,14 +2472,29 @@ func (x *CaptureReplayRequest) GetStreamType() string {
 	return ""
 }
 
+func (x *CaptureReplayRequest) GetResumePositions() []string {
+	if x != nil {
+		return x.xxx_hidden_ResumePositions
+	}
+	return nil
+}
+
 func (x *CaptureReplayRequest) SetStreamType(v string) {
 	x.xxx_hidden_StreamType = v
+}
+
+func (x *CaptureReplayRequest) SetResumePositions(v []string) {
+	x.xxx_hidden_ResumePositions = v
 }
 
 type CaptureReplayRequest_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
 	StreamType string
+	// Where a reader goes on from: at most one position for each shard. The Cell
+	// refuses the whole request with INVALID_ARGUMENT if it could not have issued
+	// one of them. Only its storage can tell. It need not look for the events.
+	ResumePositions []string
 }
 
 func (b0 CaptureReplayRequest_builder) Build() *CaptureReplayRequest {
@@ -2486,6 +2502,7 @@ func (b0 CaptureReplayRequest_builder) Build() *CaptureReplayRequest {
 	b, x := &b0, m0
 	_, _ = b, x
 	x.xxx_hidden_StreamType = b.StreamType
+	x.xxx_hidden_ResumePositions = b.ResumePositions
 	return m0
 }
 
@@ -2760,6 +2777,9 @@ func (b0 ReadReplayRequest_builder) Build() *ReadReplayRequest {
 	return m0
 }
 
+// ReadReplayResponse has events in the order of the shard, after the position
+// that the request goes on from and not beyond its end. A client fails if they
+// are out of place, or if next_position is not a step ahead.
 type ReadReplayResponse struct {
 	state                   protoimpl.MessageState `protogen:"opaque.v1"`
 	xxx_hidden_Records      *[]*ClusterRecord      `protobuf:"bytes,1,rep,name=records,proto3"`
@@ -2832,7 +2852,9 @@ func (x *ReadReplayResponse) SetDone(v bool) {
 type ReadReplayResponse_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
-	Records      []*ClusterRecord
+	Records []*ClusterRecord
+	// Where the next page goes on from. It can be past the last record, and is
+	// the end position of the request when done.
 	NextPosition string
 	Done         bool
 }
@@ -4779,12 +4801,13 @@ func (b0 ReadEventResponse_builder) Build() *ReadEventResponse {
 }
 
 type ReadLatestRequest struct {
-	state                 protoimpl.MessageState `protogen:"opaque.v1"`
-	xxx_hidden_StreamType string                 `protobuf:"bytes,1,opt,name=stream_type,json=streamType,proto3"`
-	xxx_hidden_Limit      uint32                 `protobuf:"varint,2,opt,name=limit,proto3"`
-	xxx_hidden_Page       *ReadReplayRequest     `protobuf:"bytes,3,opt,name=page,proto3"`
-	unknownFields         protoimpl.UnknownFields
-	sizeCache             protoimpl.SizeCache
+	state                      protoimpl.MessageState `protogen:"opaque.v1"`
+	xxx_hidden_StreamType      string                 `protobuf:"bytes,1,opt,name=stream_type,json=streamType,proto3"`
+	xxx_hidden_Limit           uint32                 `protobuf:"varint,2,opt,name=limit,proto3"`
+	xxx_hidden_Page            *ReadReplayRequest     `protobuf:"bytes,3,opt,name=page,proto3"`
+	xxx_hidden_ResumePositions []string               `protobuf:"bytes,4,rep,name=resume_positions,json=resumePositions,proto3"`
+	unknownFields              protoimpl.UnknownFields
+	sizeCache                  protoimpl.SizeCache
 }
 
 func (x *ReadLatestRequest) Reset() {
@@ -4833,6 +4856,13 @@ func (x *ReadLatestRequest) GetPage() *ReadReplayRequest {
 	return nil
 }
 
+func (x *ReadLatestRequest) GetResumePositions() []string {
+	if x != nil {
+		return x.xxx_hidden_ResumePositions
+	}
+	return nil
+}
+
 func (x *ReadLatestRequest) SetStreamType(v string) {
 	x.xxx_hidden_StreamType = v
 }
@@ -4843,6 +4873,10 @@ func (x *ReadLatestRequest) SetLimit(v uint32) {
 
 func (x *ReadLatestRequest) SetPage(v *ReadReplayRequest) {
 	x.xxx_hidden_Page = v
+}
+
+func (x *ReadLatestRequest) SetResumePositions(v []string) {
+	x.xxx_hidden_ResumePositions = v
 }
 
 func (x *ReadLatestRequest) HasPage() bool {
@@ -4863,6 +4897,8 @@ type ReadLatestRequest_builder struct {
 	Limit      uint32
 	// When set, read a forward page on one shard through a captured cut.
 	Page *ReadReplayRequest
+	// As in CaptureReplayRequest.
+	ResumePositions []string
 }
 
 func (b0 ReadLatestRequest_builder) Build() *ReadLatestRequest {
@@ -4872,6 +4908,7 @@ func (b0 ReadLatestRequest_builder) Build() *ReadLatestRequest {
 	x.xxx_hidden_StreamType = b.StreamType
 	x.xxx_hidden_Limit = b.Limit
 	x.xxx_hidden_Page = b.Page
+	x.xxx_hidden_ResumePositions = b.ResumePositions
 	return m0
 }
 
@@ -7042,10 +7079,11 @@ const file_urdr_v1_cluster_proto_rawDesc = "" +
 	"subscriber\x12\x1a\n" +
 	"\bposition\x18\x02 \x01(\tR\bposition\"-\n" +
 	"\x13PassedEventResponse\x12\x16\n" +
-	"\x06passed\x18\x01 \x01(\bR\x06passed\"7\n" +
+	"\x06passed\x18\x01 \x01(\bR\x06passed\"b\n" +
 	"\x14CaptureReplayRequest\x12\x1f\n" +
 	"\vstream_type\x18\x01 \x01(\tR\n" +
-	"streamType\"\\\n" +
+	"streamType\x12)\n" +
+	"\x10resume_positions\x18\x02 \x03(\tR\x0fresumePositions\"\\\n" +
 	"\tReplayCut\x12\x16\n" +
 	"\x06source\x18\x01 \x01(\tR\x06source\x12\x14\n" +
 	"\x05shard\x18\x02 \x01(\x05R\x05shard\x12!\n" +
@@ -7187,12 +7225,13 @@ const file_urdr_v1_cluster_proto_rawDesc = "" +
 	"\x10ReadEventRequest\x12\x1a\n" +
 	"\bposition\x18\x01 \x01(\tR\bposition\"C\n" +
 	"\x11ReadEventResponse\x12.\n" +
-	"\x06record\x18\x01 \x01(\v2\x16.urdr.v1.ClusterRecordR\x06record\"z\n" +
+	"\x06record\x18\x01 \x01(\v2\x16.urdr.v1.ClusterRecordR\x06record\"\xa5\x01\n" +
 	"\x11ReadLatestRequest\x12\x1f\n" +
 	"\vstream_type\x18\x01 \x01(\tR\n" +
 	"streamType\x12\x14\n" +
 	"\x05limit\x18\x02 \x01(\rR\x05limit\x12.\n" +
-	"\x04page\x18\x03 \x01(\v2\x1a.urdr.v1.ReadReplayRequestR\x04page\"\x9f\x01\n" +
+	"\x04page\x18\x03 \x01(\v2\x1a.urdr.v1.ReadReplayRequestR\x04page\x12)\n" +
+	"\x10resume_positions\x18\x04 \x03(\tR\x0fresumePositions\"\x9f\x01\n" +
 	"\x12ReadLatestResponse\x120\n" +
 	"\arecords\x18\x01 \x03(\v2\x16.urdr.v1.ClusterRecordR\arecords\x12&\n" +
 	"\x04cuts\x18\x02 \x03(\v2\x12.urdr.v1.ReplayCutR\x04cuts\x12/\n" +
