@@ -17,7 +17,8 @@ import (
 //   - a process decides the request before d by its own clock, and reports
 //     until then that it has no outcome,
 //   - a process reports the request as expired from d+ClockSkew by its clock,
-//     when no other one decides it any more, and
+//     when no other one starts to decide it any more, and after it made sure
+//     that none that started before still commits (Unsettled), and
 //   - a process removes the outcome from e+ClockSkew by its clock, when every
 //     other one has stopped to decide the request.
 const ClockSkew = time.Minute
@@ -26,8 +27,19 @@ func expired(format string, args ...any) error {
 	return WithReason(connect.Errorf(connect.CodeFailedPrecondition, format, args...), ResendExpiredReason)
 }
 
+func tooShort(format string, args ...any) error {
+	return WithReason(connect.Errorf(connect.CodeFailedPrecondition, format, args...), RetentionTooShortReason)
+}
+
 func undecided(format string, args ...any) error {
 	return WithReason(connect.Errorf(connect.CodeFailedPrecondition, format, args...), ResendUndecidedReason)
+}
+
+// Unsettled refuses to answer for a request whose time is over while an attempt
+// may still commit a decision. A Cell reports a request as expired only when it
+// knows that there is none, because its caller may then act on it.
+func Unsettled() error {
+	return undecided("the time to decide the request is over, but the server cannot tell whether an earlier attempt still decides it")
 }
 
 // CheckLookupWindow refuses a lookup that found no outcome when the Cell may
@@ -40,6 +52,16 @@ func CheckLookupWindow(r *v.LookupDecisionRequest, now time.Time) error {
 		return undecided("the time to decide the request is over on this server; it has no outcome, or the server has forgotten it, or another server decides it now")
 	}
 	return expired("the request has no outcome, or the server has forgotten it since")
+}
+
+// Undecided returns what a Cell says about a request that it found no outcome
+// of (LookupDecisionResponse.undecided_command_id), or "" for one that is not
+// prepared.
+func Undecided(r *v.LookupDecisionRequest) string {
+	if !r.GetPrepared() {
+		return ""
+	}
+	return r.GetCommandId()
 }
 
 // OutcomeExpiry returns when a Cell with the retention may forget the outcome
@@ -59,7 +81,7 @@ func OutcomeExpiry(r *v.CommitDecisionRequest, now time.Time, retention time.Dur
 	}
 	if !r.HasDecideBefore() {
 		if retention > 0 {
-			return end, undecided("the request was prepared for a server that never forgets an outcome, and this one does after %v", retention)
+			return end, tooShort("the request was prepared for a server that never forgets an outcome, and this one does after %v", retention)
 		}
 		return end, nil
 	}
@@ -78,7 +100,7 @@ func OutcomeExpiry(r *v.CommitDecisionRequest, now time.Time, retention time.Dur
 		// Keep the outcome for the request, but not for as long as any caller
 		// asks. The request becomes decidable when its time is near enough.
 		if last.After(end.Add(ClockSkew)) {
-			return end, undecided("the request may be sent for longer than this server keeps an outcome (%v)", retention)
+			return end, tooShort("the request may be sent for longer than this server keeps an outcome (%v)", retention)
 		}
 		if last.After(end) {
 			end = last

@@ -428,6 +428,9 @@ func (c *Command[S, C]) lookupOrHistory(ctx context.Context, run attempt, expect
 		req.SetHistoryAfterVersion(0)
 		found, err = c.app.cell.LookupDecision(ctx, req)
 	}
+	if err == nil {
+		err = run.answered(found.HasOutcome(), found.GetUndecidedCommandId())
+	}
 	if err != nil {
 		return nil, 0, nil, c.cellError(err)
 	}

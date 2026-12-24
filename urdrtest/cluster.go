@@ -1,7 +1,6 @@
 package urdrtest
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -46,6 +45,7 @@ type Cluster struct {
 	deleted    map[store.StreamRef]bool
 	snaps      map[snapKey]*v1.StreamSnapshot
 	retention  time.Duration
+	now        func() time.Time
 	outs       map[outcomeKey]savedOutcome
 	claims     map[cellatomic.Key]*claimGroup
 	groups     map[store.StreamRef]map[string]*claimGroup
@@ -137,7 +137,7 @@ func NewClusterWithOptions(opts ClusterOptions) *Cluster {
 	}
 	source := "test-" + rand.Text()[:8]
 	key := []byte(rand.Text())
-	return &Cluster{retention: d,
+	return &Cluster{retention: d, now: time.Now,
 		positions: logposition.Sequence(source, shards), source: source,
 		key:     key,
 		tokens:  commandtoken.NewIssuer(source, rand.Text(), key),
@@ -273,7 +273,7 @@ func (c *Cluster) Identity(ctx context.Context, _ *v1.IdentityRequest) (*v1.Iden
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return cellatomic.Identity(c.source, c.tokens.Epoch(), c.retention, time.Now()), nil
+	return cellatomic.Identity(c.source, c.tokens.Epoch(), c.retention, c.now()), nil
 }
 
 // LookupDecision checks a recorded outcome and optionally returns the first history page on miss.
@@ -292,28 +292,29 @@ func (c *Cluster) LookupDecision(ctx context.Context, req *v1.LookupDecisionRequ
 	if err := cellatomic.CheckSource(req, c.source); err != nil {
 		return nil, err
 	}
-	if prior, ok := c.lookup(outcomeKey{ref, req.GetCommandId(), req.GetEphemeralOutcome()}); ok {
-		if prior.second.Type != "" || prior.command != req.GetCommand() || !bytes.Equal(prior.hash[:], hash[:]) {
-			return nil, cellatomic.ReusedID()
-		}
-		out := oneDecision(prior.resp)
-		out.SetReplayed(true)
-		return v1.LookupDecisionResponse_builder{Outcome: out}.Build(), nil
+	out, err := c.atomicOutcome(outcomeKey{ref, req.GetCommandId(), req.GetEphemeralOutcome()}, req.GetCommand(), hash, store.StreamRef{}, req.GetPrepared())
+	if err != nil {
+		return nil, err
+	}
+	if out != nil {
+		return v1.LookupDecisionResponse_builder{Outcome: oneDecision(out)}.Build(), nil
 	}
 	if err := cellatomic.CheckEpoch(req, c.tokens.Epoch()); err != nil {
 		return nil, err
 	}
-	if err := cellatomic.CheckLookupWindow(req, time.Now()); err != nil {
+	if err := cellatomic.CheckLookupWindow(req, c.now()); err != nil {
 		return nil, err
 	}
+	resp := v1.LookupDecisionResponse_builder{UndecidedCommandId: cellatomic.Undecided(req)}.Build()
 	if !req.HasHistoryAfterVersion() {
-		return v1.LookupDecisionResponse_builder{}.Build(), nil
+		return resp, nil
 	}
 	hist, err := c.readHistoryLocked(ref, req.GetHistoryAfterVersion(), 0, req.GetSnapshotStateVersion())
 	if err != nil {
 		return nil, err
 	}
-	return v1.LookupDecisionResponse_builder{History: hist}.Build(), nil
+	resp.SetHistory(hist)
+	return resp, nil
 }
 
 // CommitDecision atomically checks version/idempotency and appends events and optional snapshot.

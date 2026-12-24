@@ -118,12 +118,19 @@ message LookupDecisionRequest {
   // The Resend.decide_before of a prepared request. Without an outcome, the
   // Cell refuses a lookup from then on, because it may have forgotten it.
   google.protobuf.Timestamp decide_before = 18;
+  // Set for a prepared request. The Cell then returns an outcome for as long as
+  // it has it, also after it expired.
+  bool prepared = 19;
 }
 
 message LookupDecisionResponse {
   CommitDecisionResponse outcome = 1;
   // Optional on a miss. The same access rules as ReadHistory apply.
   ReadHistoryResponse history = 2;
+  // The command_id of a prepared request, when the Cell checked decide_before
+  // and found that nothing was decided. A server that does not know prepared
+  // requests leaves it out, and its miss proves nothing about one.
+  string undecided_command_id = 16;
 }
 
 message CommitDecisionRequest {
@@ -590,6 +597,8 @@ message LookupAtomicRequest {
 }
 message LookupAtomicResponse {
   CommitAtomicResponse outcome = 1;
+  // As in LookupDecisionResponse.
+  string undecided_command_id = 16;
 }
 message LookupUniqueRequest {
   string namespace = 1;

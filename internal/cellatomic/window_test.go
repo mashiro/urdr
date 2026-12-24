@@ -87,8 +87,15 @@ func TestADeadlineDoesNotExtendTheRetentionAtWill(t *testing.T) {
 			if kept := expires.Sub(now); err == nil && kept > retention+ClockSkew {
 				t.Errorf("an outcome is kept for %v with a retention of %v", kept, retention)
 			}
-			if err != nil && ReasonOf(err) != ResendUndecidedReason {
-				t.Errorf("%v ahead: %v, want that the request can be decided later", ahead, err)
+			want := ""
+			switch {
+			case ahead == 0:
+				want = ResendUndecidedReason
+			case ahead > retention+ClockSkew:
+				want = RetentionTooShortReason
+			}
+			if got := ReasonOf(err); got != want {
+				t.Errorf("%v ahead of a retention of %v: %q (%v), want %q", ahead, retention, got, err, want)
 			}
 		}
 	}

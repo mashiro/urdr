@@ -15,21 +15,25 @@ import (
 	"github.com/mashiro/urdr/store"
 )
 
-func (c *Cluster) lookup(key outcomeKey) (savedOutcome, bool) {
+// atomicOutcome returns the outcome under the key, or nil for none. It must be
+// of the command, or the ID was reused. An expired one counts only for the
+// prepared request that it is of, until ClockSkew has passed.
+func (c *Cluster) atomicOutcome(key outcomeKey, name string, hash [32]byte, second store.StreamRef, prepared bool) (*v.CommitAtomicResponse, error) {
 	prior, ok := c.outs[key]
-	if ok && !prior.expires.IsZero() && !time.Now().Before(prior.expires) {
-		delete(c.outs, key)
-		return savedOutcome{}, false
-	}
-	return prior, ok
-}
-
-func (c *Cluster) atomicOutcome(key outcomeKey, name string, hash [32]byte, second store.StreamRef) (*v.CommitAtomicResponse, error) {
-	prior, ok := c.lookup(key)
 	if !ok {
 		return nil, nil
 	}
-	if prior.command != name || prior.hash != hash || prior.second != second {
+	now := c.now()
+	expired := !prior.expires.IsZero() && !now.Before(prior.expires)
+	if expired && !now.Before(prior.expires.Add(cellatomic.ClockSkew)) {
+		delete(c.outs, key)
+		return nil, nil
+	}
+	same := prior.command == name && prior.hash == hash && prior.second == second
+	if expired && (!same || !prepared) {
+		return nil, nil
+	}
+	if !same {
 		return nil, cellatomic.ReusedID()
 	}
 	out := proto.CloneOf(prior.resp)
@@ -56,16 +60,20 @@ func (c *Cluster) LookupAtomic(ctx context.Context, r *v.LookupAtomicRequest) (*
 	if err := cellatomic.CheckSource(f, c.source); err != nil {
 		return nil, err
 	}
-	out, err := c.atomicOutcome(outcomeKey{refs[0], f.GetCommandId(), f.GetEphemeralOutcome()}, f.GetCommand(), sha256.Sum256(f.GetPayload()), second)
+	out, err := c.atomicOutcome(outcomeKey{refs[0], f.GetCommandId(), f.GetEphemeralOutcome()}, f.GetCommand(), sha256.Sum256(f.GetPayload()), second, f.GetPrepared())
 	if err == nil && out == nil {
 		if err = cellatomic.CheckEpoch(f, c.tokens.Epoch()); err == nil {
-			err = cellatomic.CheckLookupWindow(f, time.Now())
+			err = cellatomic.CheckLookupWindow(f, c.now())
 		}
 	}
 	if err != nil {
 		return nil, err
 	}
-	return v.LookupAtomicResponse_builder{Outcome: out}.Build(), nil
+	resp := v.LookupAtomicResponse_builder{Outcome: out}.Build()
+	if out == nil {
+		resp.SetUndecidedCommandId(cellatomic.Undecided(f))
+	}
+	return resp, nil
 }
 
 // CommitAtomic validates every condition before modifying either stream.
@@ -89,14 +97,14 @@ func (c *Cluster) CommitAtomic(ctx context.Context, r *v.CommitAtomicRequest) (*
 	if err := cellatomic.CheckCommit(f, c.source, c.tokens.Epoch()); err != nil {
 		return nil, err
 	}
-	if out, err := c.atomicOutcome(key, f.GetCommand(), hash, second); err != nil || out != nil {
+	if out, err := c.atomicOutcome(key, f.GetCommand(), hash, second, f.GetPrepared()); err != nil || out != nil {
 		return out, err
 	}
 	d := c.retention
 	if key.ephemeral && (d <= 0 || d > time.Hour) {
 		d = time.Hour
 	}
-	expires, err := cellatomic.OutcomeExpiry(f, time.Now(), d)
+	expires, err := cellatomic.OutcomeExpiry(f, c.now(), d)
 	if err != nil {
 		return nil, err
 	}

@@ -119,7 +119,7 @@ func (g *gateway) commitStamped(ctx context.Context, r *v.CommitDecisionRequest)
 		// both reads in flight for proposals on existing versions.
 		if r.GetExpectedVersion() != 0 || h.MustGet() != nil {
 			if prior := tx.Get(key).MustGet(); prior != nil {
-				out, err := g.outcome(ref, prior, r.GetCommand(), r.GetPayload())
+				out, err := g.outcome(ref, prior, r.GetCommand(), r.GetPayload(), r.GetPrepared())
 				if err != nil || out != nil {
 					return out, err
 				}
@@ -147,8 +147,12 @@ func (g *gateway) commitStamped(ctx context.Context, r *v.CommitDecisionRequest)
 	if err == nil && confirmed != 0 {
 		g.index.confirm(ref, r.GetCommandId(), confirmed)
 	}
-	if err != nil || future == nil {
-		return out, err
+	if err != nil {
+		earlier, err := g.refused(ctx, []store.StreamRef{ref}, r, err)
+		return oneDecision(earlier), err
+	}
+	if future == nil {
+		return out, nil
 	}
 	stamp, err := future.Get()
 	if err != nil || len(stamp) != 10 {

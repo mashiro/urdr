@@ -90,10 +90,12 @@ func (c *CommandClient[C, R]) checkContract(contract *v.CommandContract) error {
 // new request.
 //
 // The client never asks for another contract. After a restore of the server's
-// database or a change of its target rules, the server refuses all requests of
-// the client, also new ones, until the application makes a client with the new
+// database, a change of its target rules, or a shorter retention of its
+// outcomes (ReasonRetentionTooShort), the server refuses all requests of the
+// client, also new ones, until the application makes a client with the new
 // contract. That is meant: only the application knows which of its requests
-// were sent before, and those must keep their contract.
+// were sent before, and those must keep their contract. Waiting does not help
+// new requests, whose time to be decided starts when they are made.
 func (c *CommandClient[C, R]) WithContract(contract *v.CommandContract) (*CommandClient[C, R], error) {
 	if err := c.checkContract(contract); err != nil {
 		return nil, err

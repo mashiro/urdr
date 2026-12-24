@@ -507,9 +507,10 @@ res, err := addItem.Execute(ctx, req)     // one round trip
 ```
 
 The client never replaces a fixed contract by itself. After a restore of the
-server's database or a change of its target rules, the server refuses all
-requests of this client, also new ones, with `ReasonOutcomeUnknown`,
-`ReasonSourceMismatch` or `ReasonTargetRulesChanged`. Only the application
+server's database, a change of its target rules or a shorter retention of its
+outcomes, the server refuses all requests of this client, also new ones, with
+`ReasonOutcomeUnknown`, `ReasonSourceMismatch`, `ReasonTargetRulesChanged` or
+`ReasonRetentionTooShort`. Only the application
 knows which of its requests were sent before. Settle those with the contract
 they have, then make a client with the new contract. Do not ask for a new
 contract when a request fails, and never prepare a sent request again. `Prepare`
@@ -525,9 +526,9 @@ cannot tell them apart.
   `commands := urdr.NewCommandService(cartv1.ServeCartServiceAddItem(addItem, server.AddItem))`.
   Pass `commands.Interceptor()` as the first interceptor and call
   `commands.Register(server)`. Interceptors then see what the table above says.
-- In the server's process, pass such a service to the generated client. A
   Without this interceptor, urdr cannot tell a request that a handler prepared
   from one that a client sent to the wrong RPC, and refuses both.
+- In the server's process, pass such a service to the generated client. A
   `Command` also has the same `Prepare`, `Execute` and `Lookup`.
 - A gateway names `cartv1.ForwardCartServiceAddItem(commands, mayChangeCart)`
   with the client of the other server's command service. It checks its own
@@ -551,7 +552,8 @@ error, ask in this order:
 | `ReasonTargetRulesChanged` | The server now chooses streams differently | See below |
 | `ReasonOutcomeUnknown` | The request is from before a restore and has no outcome | Compare the business data before issuing a new request |
 | `ReasonOutcomeOfOtherEpoch` | The outcome was committed in another epoch than the request names | The same |
-| `ReasonResendUndecided` | The server does not decide the request now, but this or another server may do it or have done it | Send the same request again later. See [below](#when-the-server-forgets-outcomes) |
+| `ReasonResendUndecided` | The time of the request ended just now, or an earlier attempt may still decide it | Send the same request again later. See [below](#when-the-server-forgets-outcomes) |
+| `ReasonRetentionTooShort` | The request may be sent for longer than this server keeps outcomes. Another server may have decided it | Send the same request again later, and make a new contract if the client has a fixed one. See [below](#when-the-server-forgets-outcomes) |
 | `ReasonResendExpired` | No server decides the request any more, and an outcome may have been forgotten | Compare the business data before issuing a new request |
 | `ReasonRequestChanged` | An interceptor or the handler changed the request | Fix the server, then send the same request again |
 | `ReasonSourceMismatch` | The request was prepared for another application, or the server's Cell now holds the log of another one | Send it to the right one, or see [Operations](OPERATIONS.md#a-cell-of-another-application) |
@@ -575,7 +577,9 @@ nothing. It says whether the command was accepted or rejected and at which
 versions. It also finds the decision of a command whose stream was deleted
 since. When it returns nil, an earlier attempt may still be on its way and be
 decided later. Nil always comes from a server that confirmed it for this
-request. An empty or foreign answer is the error `Unknown`.
+request. An empty or foreign answer is the error `Unknown`. When the server's Cell
+is reached over HTTP and does not know prepared requests yet, the error is
+`Unavailable`.
 
 #### When the server forgets outcomes
 
@@ -589,19 +593,31 @@ r from now:
 | from d, for one minute | is refused with `ReasonResendUndecided`, because a server with a slower clock may still decide it |
 | after that | is refused with `ReasonResendExpired`, and no server decides it any more |
 
-An outcome that is still there is returned at any time. The server keeps it
-at least until d and one minute. `ReasonResendExpired` does not say whether the
-command ran.
+`ReasonResendExpired` is final: no attempt is decided after a caller got it, also
+not one that started in time and was held up before its commit. The server
+ends such an attempt or waits for it. When it cannot make sure, because
+the attempt still runs after a second or the database does not answer, it says
+`ReasonResendUndecided` or `Unavailable` instead, and the caller asks again.
+This takes one more transaction, only after d and only when there is no outcome.
+`ReasonResendExpired` does not say whether the command ran, because an outcome
+may have been forgotten.
 
-These rules hold as long as the clocks of all servers are within one minute of
-each other. Keep them synchronized.
+An outcome expires r after the decision, or at d if that is later. The server
+removes it no earlier than one minute after that. A prepared request gets its
+outcome for as long as it is there. For everybody else the command ID
+is free once the outcome has expired.
 
-A server does not keep an outcome longer than r because a request asks for it.
-A request whose d is more than r and one minute away gets
-`ReasonResendUndecided`, for example after the retention was made shorter. The
+These rules hold as long as the clocks of all servers and of a PostgreSQL
+database are within one minute of each other. Keep them synchronized.
+
+A server does not keep an outcome longer than r because a request asks for it,
+except for one minute. A request whose d is further away than that gets
+`ReasonRetentionTooShort`, for example after the retention was made shorter. The
 same request is decided once d is near enough. A request from a time when the
-server forgot nothing has no d. It gets `ReasonResendUndecided` as long as
-the server has a retention. See
+server forgot nothing has no d. It gets `ReasonRetentionTooShort` as long as
+the server has a retention. A client with a fixed contract gives every new
+request the time of that contract, so waiting does not help its new requests: it
+needs a new contract. See
 [Operations](OPERATIONS.md#changing-the-outcome-retention).
 
 A request without a `Resend` has no such time: a repetition after the retention
@@ -1736,7 +1752,9 @@ prepares every send for the contract that `CommandClient.Contract` returned
 once. Keep the contract in the application's configuration, the same for all of
 its processes. The destination then refuses every send after a restore or a
 change of its rules, also of new events, until an operator has resolved the
-unfinished events and configured the new contract.
+unfinished events and configured the new contract. The same goes for a
+destination that forgot nothing when the contract was made and does now
+(`ReasonRetentionTooShort`).
 
 `SendDelivery` keeps the record only in its process, at
 most 1000 of them for each `RemoteCommand`. It forgets one when the outcome is
@@ -1879,7 +1897,10 @@ of type `func(*testing.T) urdr.Cell`. Each call must return a fresh Cell.
 Register cleanup with the supplied test's `t.Cleanup`.
 The cases need independent logs, claims, subscribers and deletion markers.
 `celltest.RunRetention(t, open)` checks how long the Cell keeps outcomes. Its
-function also gets the retention.
+function also gets the retention. `celltest.RunDeadline(t, open)` checks that
+nothing is decided after the Cell said that a request has expired. Its function
+gets a clock for the Cell's processes and returns a `celltest.Deadline`, which
+can also put the clock of the storage ahead.
 
 ```go
 func TestCell(t *testing.T) {
@@ -1956,10 +1977,18 @@ retry or redelivery with the same command ID executes the command again, so
 size explicit retention above the longest retry and redelivery window. A commit
 of a prepared request carries `decide_before`. The Cell refuses to decide it from
 then on, with the reason `RESEND_UNDECIDED` for one minute and
-`RESEND_EXPIRED` after that. It keeps the outcome until then, and removes no
-outcome before one more minute has passed. With a retention, it also refuses a
-prepared request with `RESEND_UNDECIDED` when `decide_before` is missing or more
-than the retention and one minute away. A client that
+`RESEND_EXPIRED` after that. `RESEND_EXPIRED` promises that no attempt commits
+from then on. An attempt that passed the check of its time may still be running,
+so the Cell makes sure of it first, for both `CommitDecision` and `LookupDecision`:
+it serializes with such an attempt over what every attempt reads or writes, or
+answers `RESEND_UNDECIDED`. The Cell keeps an outcome until its retention is over
+or until `decide_before` if that is later, returns it to the matching prepared
+request also after that, and removes it no earlier than one minute later. With a
+retention, it refuses a prepared request with `RETENTION_TOO_SHORT` when
+`decide_before` is missing or more than the retention and one minute away. A
+lookup with `prepared` that finds no outcome is answered with the command ID in
+`undecided_command_id`, which says that all of this was checked. The App
+takes an answer without it as `Unavailable`. A client that
 reaches a Cell over HTTP puts the command ID of a prepared request into
 `prepared_command_id` and leaves `command_id` empty, so that a Cell server from
 before these rules refuses it. The

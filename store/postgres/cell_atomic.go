@@ -5,7 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
-	"time"
+	"strings"
 
 	"connectrpc.com/connect/v2"
 
@@ -34,10 +34,14 @@ func (c *cell) CommitAtomic(ctx context.Context, req *v.CommitAtomicRequest) (*v
 		return nil, err
 	}
 	hash := sha256.Sum256(f.GetPayload())
-	key := decisionKey(cellatomic.Ref(f), f.GetCommandId(), f.GetEphemeralOutcome())
-	expires, err := cellatomic.OutcomeExpiry(f, time.Now(), c.retention(f.GetEphemeralOutcome()))
+	refs := make([]store.StreamRef, len(ds))
+	for i, d := range ds {
+		refs[i] = cellatomic.Ref(d)
+	}
+	key := decisionKey(refs[0], f.GetCommandId(), f.GetEphemeralOutcome())
+	expires, err := cellatomic.OutcomeExpiry(f, c.db.now(), c.retention(f.GetEphemeralOutcome()))
 	if err != nil {
-		return c.expiredCommit(ctx, req, key, err)
+		return c.refusedCommit(ctx, f, refs, err)
 	}
 	out := store.Outcome{Key: key, Epoch: c.tokens.Epoch(), Command: f.GetCommand(), RequestHash: hash[:], Rejection: f.GetRejection()}
 	out.Expires = expires
@@ -53,10 +57,8 @@ func (c *cell) CommitAtomic(ctx context.Context, req *v.CommitAtomicRequest) (*v
 			Origin:  store.Origin{CausedBy: f.GetCausedBy(), CorrelationID: f.GetCorrelationId(), Actor: f.GetActor()},
 		},
 	}
-	refs := make([]store.StreamRef, len(ds))
 	for i, d := range ds {
-		ref := cellatomic.Ref(d)
-		refs[i] = ref
+		ref := refs[i]
 		write := store.Write{Stream: ref, Expected: d.GetExpectedVersion()}
 		for _, ev := range d.GetEvents() {
 			write.Events = append(write.Events, store.NewEvent{Case: ev.GetEventCase(), Data: sqlBytes(ev.GetData())})
@@ -97,10 +99,16 @@ func (c *cell) CommitAtomic(ctx context.Context, req *v.CommitAtomicRequest) (*v
 		} else {
 			var found bool
 			out, found, err = c.db.Outcome(ctx, key)
+			if err == nil && !found && f.GetPrepared() && f.HasDecideBefore() {
+				// Its time ended by the clock of the database.
+				return nil, cellatomic.Unsettled()
+			}
 			if err != nil || !found {
 				return nil, connect.NewError(connect.CodeUnavailable, "command outcome unavailable")
 			}
 		}
+	} else if err != nil && strings.Contains(err.Error(), claimedLate) {
+		return nil, cellatomic.Unsettled()
 	} else if connect.CodeOf(err) == connect.CodeResourceExhausted {
 		return nil, err
 	} else if err != nil && c.db.IsUniqueViolation(err) {
@@ -111,23 +119,62 @@ func (c *cell) CommitAtomic(ctx context.Context, req *v.CommitAtomicRequest) (*v
 	return c.atomicResponse(out, refs, f.GetCommand(), hash[:], replayed)
 }
 
-// expiredCommit answers a commit that comes too late for its request with the
-// outcome of an earlier one, if the Cell still has it.
-func (c *cell) expiredCommit(ctx context.Context, req *v.CommitAtomicRequest, key string, refused error) (*v.CommitAtomicResponse, error) {
-	out, found, err := c.db.Outcome(ctx, key)
+// refusedCommit answers a commit that is not in time with the outcome of an
+// earlier one, if the Cell still has it.
+func (c *cell) refusedCommit(ctx context.Context, f *v.CommitDecisionRequest, refs []store.StreamRef, refused error) (*v.CommitAtomicResponse, error) {
+	out, err := c.lookup(ctx, v.LookupDecisionRequest_builder{
+		Command: f.GetCommand(), CommandId: f.GetCommandId(), Payload: f.GetPayload(), EphemeralOutcome: f.GetEphemeralOutcome(),
+		Epoch: f.GetEpoch(), DecideBefore: f.GetDecideBefore(), Prepared: f.GetPrepared(),
+	}.Build(), refs)
+	if err == nil && out == nil {
+		err = refused
+	}
+	return out, err
+}
+
+// lookup returns the outcome of a command on the streams, or nil when nothing
+// was decided.
+func (c *cell) lookup(ctx context.Context, r *v.LookupDecisionRequest, refs []store.StreamRef) (*v.CommitAtomicResponse, error) {
+	hash := sha256.Sum256(r.GetPayload())
+	recall := func(o store.Outcome) (*v.CommitAtomicResponse, error) {
+		out, err := c.atomicResponse(o, refs, r.GetCommand(), hash[:], true)
+		if !o.Expires.IsZero() && !c.db.now().Before(o.Expires) && (err != nil || !r.GetPrepared()) {
+			// The command ID is free again. Only the request that has the
+			// outcome still gets it.
+			return nil, nil
+		}
+		return out, err
+	}
+	key := decisionKey(refs[0], r.GetCommandId(), r.GetEphemeralOutcome())
+	o, found, err := c.db.Outcome(ctx, key)
 	if err != nil {
 		return nil, storageError(err)
 	}
-	if !found {
-		return nil, refused
+	if found {
+		if out, err := recall(o); out != nil || err != nil {
+			return out, err
+		}
 	}
-	refs := make([]store.StreamRef, len(req.GetDecisions()))
-	for i, d := range req.GetDecisions() {
-		refs[i] = cellatomic.Ref(d)
+	if err := cellatomic.CheckEpoch(r, c.tokens.Epoch()); err != nil {
+		return nil, err
 	}
-	f := req.GetDecisions()[0]
-	hash := sha256.Sum256(f.GetPayload())
-	return c.atomicResponse(out, refs, f.GetCommand(), hash[:], true)
+	expired := cellatomic.CheckLookupWindow(r, c.db.now())
+	if cellatomic.ReasonOf(expired) != cellatomic.ResendExpiredReason {
+		return nil, expired
+	}
+	o, found, err = c.db.settled(ctx, key, r.GetDecideBefore().AsTime())
+	if cellatomic.ReasonOf(err) != "" {
+		return nil, err
+	}
+	if err != nil {
+		return nil, storageError(err)
+	}
+	if found {
+		if out, err := recall(o); out != nil || err != nil {
+			return out, err
+		}
+	}
+	return nil, expired
 }
 
 func (c *cell) atomicResponse(out store.Outcome, refs []store.StreamRef, name string, hash []byte, replayed bool) (*v.CommitAtomicResponse, error) {
@@ -165,26 +212,15 @@ func (c *cell) LookupAtomic(ctx context.Context, r *v.LookupAtomicRequest) (*v.L
 	if err := cellatomic.CheckSource(f, c.source); err != nil {
 		return nil, err
 	}
-	key := decisionKey(refs[0], f.GetCommandId(), f.GetEphemeralOutcome())
-	out, found, err := c.db.Outcome(ctx, key)
-	if err != nil {
-		return nil, storageError(err)
-	}
-	if !found {
-		if err := cellatomic.CheckEpoch(f, c.tokens.Epoch()); err != nil {
-			return nil, err
-		}
-		if err := cellatomic.CheckLookupWindow(f, time.Now()); err != nil {
-			return nil, err
-		}
-		return &v.LookupAtomicResponse{}, nil
-	}
-	hash := sha256.Sum256(f.GetPayload())
-	resp, err := c.atomicResponse(out, refs, f.GetCommand(), hash[:], true)
+	out, err := c.lookup(ctx, f, refs)
 	if err != nil {
 		return nil, err
 	}
-	return v.LookupAtomicResponse_builder{Outcome: resp}.Build(), nil
+	resp := v.LookupAtomicResponse_builder{Outcome: out}.Build()
+	if out == nil {
+		resp.SetUndecidedCommandId(cellatomic.Undecided(f))
+	}
+	return resp, nil
 }
 
 func (c *cell) LookupUnique(ctx context.Context, r *v.LookupUniqueRequest) (*v.LookupUniqueResponse, error) {

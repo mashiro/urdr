@@ -309,7 +309,7 @@ const streamWritten = `COALESCE((SELECT NOT inserted OR $4 = 0 FROM st), false)`
 // claimed would leave a predicate lock on a page of the key's index, and
 // commands with other keys would conflict.
 const appendClaimSQL = `WITH c AS (` + outcomeClaimSQL + `)
-SELECT set_config('urdr.claim', 'true', true), n.*
+SELECT set_config('urdr.claim', c.claimed, true), n.*
 FROM c LEFT JOIN (SELECT ` + outcomeColumns + ` FROM urdr_commands WHERE false) n ON true
 UNION ALL
 SELECT NULL, ` + outcomeColumns + ` FROM urdr_commands WHERE key = $1 AND NOT EXISTS (SELECT 1 FROM c)`
@@ -647,12 +647,9 @@ func readAppendCheck(row pgx.Row, guarded bool) error {
 
 const appendGate = `current_setting('urdr.append', true) = 'true'`
 
-// recordedNow is the time an append records its events at: this process's,
+// recordedNow is the time an append records its events at.
 func (s *database) recordedNow() time.Time {
-	if s.now != nil {
-		return s.now().UTC().Truncate(time.Microsecond)
-	}
-	return time.Now().UTC().Truncate(time.Microsecond)
+	return s.now().UTC().Truncate(time.Microsecond)
 }
 
 func (s *database) deleteStream(ctx context.Context, r *v.DeleteStreamRequest, c *cell) error {
@@ -703,20 +700,16 @@ func (s *database) deleteStream(ctx context.Context, r *v.DeleteStreamRequest, c
 	})
 }
 
-// Outcome returns the recorded outcome for key unless it has expired.
+// Outcome returns the recorded outcome for key, also when it has expired.
 func (s *database) Outcome(ctx context.Context, key string) (store.Outcome, bool, error) {
-	o, err := scanOutcome(s.pool.QueryRow(ctx, `SELECT `+outcomeColumns+` FROM urdr_commands WHERE key = $1`, key))
+	o, err := scanOutcome(s.pool.QueryRow(ctx, outcomeSQL, key))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return store.Outcome{}, false, nil
 	}
-	if err != nil {
-		return store.Outcome{}, false, err
-	}
-	if !o.Expires.IsZero() && !time.Now().Before(o.Expires) {
-		return store.Outcome{}, false, nil
-	}
-	return o, true, nil
+	return o, err == nil, err
 }
+
+const outcomeSQL = `SELECT ` + outcomeColumns + ` FROM urdr_commands WHERE key = $1`
 
 const outcomeColumns = `key, stream_type, stream_id, second_type, second_id,
  version, second_ver, events, second_events, last_seq, second_seq, command, epoch, rejection, expires_at, request_hash`
@@ -763,12 +756,58 @@ func (s *database) LookupUnique(ctx context.Context, namespace, value string) (s
 // It reserves nothing once $2, the time before which the command must be
 // decided, has passed. An outcome that is kept until $2 is never replaced,
 // because the command may have waited for the row past that time.
+//
+// It reads the clock again when the row is in the index, and fails after $2.
+// Whoever finds no such row from then on, and none that is being written, knows
+// that no attempt commits (settled).
 const outcomeClaimSQL = `INSERT INTO urdr_commands (key) SELECT $1
  WHERE $2::timestamptz IS NULL OR $2 > clock_timestamp()
  ON CONFLICT (key) DO UPDATE SET recorded_at = EXCLUDED.recorded_at
  WHERE urdr_commands.expires_at <= clock_timestamp()
   AND ($2::timestamptz IS NULL OR urdr_commands.expires_at < $2)
- RETURNING key`
+ RETURNING CASE WHEN $2::timestamptz IS NULL OR $2 > clock_timestamp() THEN 'true' ELSE ('` + claimedLate + `' || key)::bool::text END AS claimed`
+
+// claimedLate begins what a claim fails with that came too late.
+const claimedLate = `urdr: the time to decide a command is over: `
+
+// settled returns the outcome under the key of a prepared request whose time
+// ended at before, or proves that no attempt commits one from now on.
+//
+// It claims the key as an attempt does, which waits for the end of an attempt
+// that has claimed it and fails without the right to write or on a standby, and
+// takes the claim back. A later attempt reads the clock after its claim, so it
+// is too late. The transaction is READ COMMITTED so that its last statement
+// sees what the claim waited for.
+func (s *database) settled(ctx context.Context, key string, before time.Time) (o store.Outcome, found bool, err error) {
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted, AccessMode: pgx.ReadWrite})
+	if err != nil {
+		return o, false, err
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	var over bool
+	if err := tx.QueryRow(ctx, `SELECT clock_timestamp() >= $1, set_config('lock_timeout', $2, true)`,
+		before.Add(cellatomic.ClockSkew), settleTimeout).Scan(&over, new(string)); err != nil {
+		return o, false, err
+	}
+	if !over {
+		return o, false, cellatomic.Unsettled()
+	}
+	claim, err := tx.Exec(ctx, `INSERT INTO urdr_commands (key) VALUES ($1) ON CONFLICT (key) DO NOTHING`, key)
+	if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok && pgErr.Code == "55P03" {
+		return o, false, cellatomic.Unsettled()
+	}
+	if err != nil || claim.RowsAffected() == 1 {
+		return o, false, err
+	}
+	o, err = scanOutcome(tx.QueryRow(ctx, outcomeSQL, key))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return o, false, nil
+	}
+	return o, err == nil, err
+}
+
+// settleTimeout is how long settled waits for another attempt.
+const settleTimeout = "1s"
 
 func timeOrNull(t time.Time) *time.Time {
 	if t.IsZero() {

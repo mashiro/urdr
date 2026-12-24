@@ -3,7 +3,9 @@
 // drops or keeps the outcome, and a new request in the restored database has
 // the same command ID. Some servers forget outcomes, their clocks differ and
 // their retention changes. Some are too old to know what a question or a
-// prepared request is. Some callers may not run the command.
+// prepared request is. Some callers may not run the command. An attempt may
+// stop between its last look at the clock and its commit, and goes on after its
+// caller gave up.
 //
 // The model leaves out a caller that stops after it sent a request and before
 // it saved it, while the server is restored or its rules change, unless the
@@ -20,6 +22,10 @@ module Resend {
 
   // What a target recorded under the command ID. Epoch 0 stands for nothing.
   type Outcome = { epoch: int, kind: str, own: bool }
+  // An attempt that the database runs. Until it holds the key of the outcome, it
+  // waits for it. Then it looks at its clock for the last time, and commits this
+  // at any time later. No kind stands for no attempt.
+  type Attempt = { target: str, kind: str, ahead: int, holds: bool }
   type State = {
     epoch: int,
     // The epoch that the server's process last read.
@@ -42,6 +48,7 @@ module Resend {
     ahead: int,
     // What the server does with the request, and what the caller knows.
     pc: str,
+    pending: Attempt,
     sent: bool,
     reply: str,
     // The caller may run the command.
@@ -53,12 +60,15 @@ module Resend {
     // The caller was told that the request is over, and it was decided after.
     over: bool,
     broken: bool,
+    // The caller was told that nothing was decided yet, and something was.
+    misled: bool,
     // Every decision of the caller's request, also those a restore dropped.
     history: List[{ target: str, kind: str }]
   }
   var s: State
 
   pure val none = { epoch: 0, kind: "", own: false }
+  pure val nobody = { target: "", kind: "", ahead: 0, holds: false }
   pure def target(rule) = if (rule == 1) "B" else "C"
 
   action init = {
@@ -72,8 +82,8 @@ module Resend {
       s' = {
         epoch: 1, known: 1, rule: 1, old: old, results: Map("B" -> none, "C" -> none),
         first: { epoch: 1, rule: 1 }, stale: false, forgets: forgets, short: short, time: 0, ahead: 0,
-        pc: "new", sent: false, reply: "none", allowed: allowed, claimed: claimed, billed: false,
-        over: false, broken: false, history: []
+        pc: "new", pending: nobody, sent: false, reply: "none", allowed: allowed, claimed: claimed, billed: false,
+        over: false, broken: false, misled: false, history: []
       }
     }
   }
@@ -84,9 +94,9 @@ module Resend {
   val saved = s.results.get(stream)
 
   // An outcome of another epoch than the request's first one is not its own.
-  // One that has expired by the clock of the process may count as missing.
-  def found(ahead, expires) =
-    if (saved.epoch == 0 or (expires and s.forgets and s.time + ahead >= before)) "miss"
+  // Its own request gets it for as long as the server has it.
+  def found(ahead) =
+    if (saved.epoch == 0 or (fault == "hide" and s.forgets and s.time + ahead >= before)) "miss"
     else if (saved.epoch == s.first.epoch or fault == "adopt") saved.kind
     else "other"
 
@@ -101,12 +111,20 @@ module Resend {
   // only when its time is near.
   def early(ahead) = s.short and s.time + ahead < before - 1
 
-  def told(reply) = { ...s, reply: reply, over: s.over or reply == "expired",
-    billed: s.billed or (reply == "accepted" and s.sent) }
+  // The request is over only when no attempt can commit any more. The server
+  // makes sure of that by ending the one that holds the key, or says that it
+  // cannot tell. One that still waits for the key finds that it is late.
+  def told(reply, ends) =
+    val runs = s.pending.holds and fault != "unsettled"
+    val safe = if (reply == "expired" and runs and not(ends)) "later" else reply
+    { ...s, reply: safe, over: s.over or safe == "expired",
+      misled: s.misled or (safe == "undecided" and s.history.length() != 0),
+      pending: if (safe == "expired" and runs) nobody else s.pending,
+      billed: s.billed or (safe == "accepted" and s.sent) }
 
-  def decided(kind) = { ...s,
-    results: s.results.set(stream, { epoch: s.epoch, kind: kind, own: true }),
-    history: s.history.append({ target: stream, kind: kind }),
+  def decided(on, kind) = { ...s,
+    results: s.results.set(on, { epoch: s.epoch, kind: kind, own: true }),
+    history: s.history.append({ target: on, kind: kind }),
     broken: s.broken or s.over }
 
   // An old server runs whatever reaches the command's own RPC.
@@ -115,7 +133,7 @@ module Resend {
     s.old,
     s.pc.in(Set("new", "idle")),
     saved.epoch == 0,
-    s' = decided("accepted")
+    s' = decided(stream, "accepted")
   }
 
   // Preparing asks the Cell which epoch it is in. The caller and the server
@@ -140,12 +158,14 @@ module Resend {
   }
 
   // An old server does not answer. Without an outcome, an earlier one may be
-  // gone with a restore or with time.
-  action lookup(ahead, expires) = all {
+  // gone with a restore or with time. A Cell server that does not know prepared
+  // requests has no outcome either once it forgot one, and does not say so.
+  action lookup(ahead, ends) = all {
     s.pc == "idle",
-    val got = found(ahead, expires)
+    val got = found(ahead)
     val answer =
-      if (s.old) (if (fault == "silence") "undecided" else "unsupported")
+      if (s.old)
+        if (fault == "silence" or (fault == "absent" and got == "miss")) "undecided" else "unsupported"
       else if (not(s.allowed) and fault != "open") "denied"
       else if (s.first.rule != s.rule) "incompatible"
       else if (got != "miss") got
@@ -153,19 +173,19 @@ module Resend {
       else if (ended(ahead) == "expired") (if (fault == "vague") "undecided" else "expired")
       else if (ended(ahead) == "later") (if (fault == "hasty") "undecided" else "later")
       else "undecided"
-    s' = { ...told(answer), billed: s.billed or (fault == "question" and answer == "undecided") }
+    s' = { ...told(answer, ends), billed: s.billed or (fault == "question" and answer == "undecided") }
   }
 
-  action receive(ahead, expires) = all {
+  action receive(ahead, ends) = all {
     s.pc == "idle",
     // The process reads the epoch again when the request names another one.
     val known = if (s.first.epoch != s.known) s.epoch else s.known
-    val got = found(ahead, expires)
+    val got = found(ahead)
     val now = { ...s, sent: true, ahead: ahead }
     if (s.old and fault != "cellid")
       // The client does not turn to the command's own RPC, which would run it.
       if (fault == "fallback" and saved.epoch == 0)
-        s' = { ...decided("accepted"), sent: true, reply: "accepted", billed: true }
+        s' = { ...decided(stream, "accepted"), sent: true, reply: "accepted", billed: true }
       else
         s' = { ...now, reply: "unsupported" }
     else if (not(s.allowed))
@@ -177,29 +197,48 @@ module Resend {
     else if (s.first.epoch != known and fault != "retag")
       s' = { ...now, known: known, reply: "unknown" }
     else if (ended(ahead) != "no" and fault != "late" and fault != "cellid")
-      s' = { ...now, known: known, reply: ended(ahead), over: s.over or ended(ahead) == "expired" }
+      s' = { ...told(ended(ahead), ends), sent: true, ahead: ahead, known: known }
     else if (early(ahead))
-      s' = { ...now, known: known, reply: if (fault == "brief") "expired" else "later", over: s.over or fault == "brief" }
+      s' = { ...told(if (fault == "brief") "expired" else "short", ends), sent: true, ahead: ahead, known: known }
     else
       s' = { ...now, known: known, reply: "none", pc: "decide" }
   }
 
   // The Cell compares the epoch before it looks for an earlier outcome. A Cell
   // server that does not know prepared requests finds no command ID in one.
-  action commit(kind) = all {
+  action start(kind) = all {
     s.pc == "decide",
+    s.pending.kind == "",
     saved.epoch == 0,
     s.known == s.epoch or fault == "epoch",
     not(s.old) or fault == "cellid",
     ended(s.ahead) == "no" or fault == "late" or (fault == "cellid" and s.old),
     not(s.claimed and kind == "accepted"),
-    s' = { ...decided(kind), pc: "sent" }
+    s' = { ...s, pending: { target: stream, kind: kind, ahead: s.ahead, holds: false }, pc: "wait" }
+  }
+  // The caller of the attempt may be gone from here on.
+  action take = all {
+    s.pending.kind != "",
+    not(s.pending.holds),
+    s.results.get(s.pending.target).epoch == 0,
+    ended(s.pending.ahead) == "no" or fault == "wait" or fault == "late" or fault == "cellid",
+    s' = { ...s, pending: { ...s.pending, holds: true } }
+  }
+  action commit = all {
+    s.pending.holds,
+    s.results.get(s.pending.target).epoch == 0,
+    s' = { ...decided(s.pending.target, s.pending.kind), pending: nobody, pc: if (s.pc == "wait") "sent" else s.pc }
+  }
+  action abort = all {
+    s.pending.kind != "",
+    s' = { ...s, pending: nobody, pc: if (s.pc == "wait") "idle" else s.pc, reply: if (s.pc == "wait") "lost" else s.reply }
   }
 
   // Another claim refuses the acceptance with the code of a rejection, and
   // records nothing.
   action conflict = all {
     s.pc == "decide",
+    s.pending.kind == "",
     saved.epoch == 0,
     s.known == s.epoch,
     s.claimed,
@@ -208,24 +247,24 @@ module Resend {
 
   // The Cell refused the request, its epoch or its time, or found an outcome.
   // Only a recorded outcome can answer the request.
-  action recover = all {
+  action recover(ends) = all {
     s.pc == "decide",
     s.known != s.epoch or saved.epoch != 0 or ended(s.ahead) != "no" or s.old,
-    val got = found(s.ahead, false)
+    val got = found(s.ahead)
     val answer =
       if (s.old) "unsupported"
       else if (got != "miss") got
       else if (s.known != s.epoch) "unknown"
       else ended(s.ahead)
-    s' = { ...told(answer), known: s.epoch, pc: "idle" }
+    s' = { ...told(answer, ends), known: s.epoch, pc: "idle" }
   }
 
   action answer = all {
     s.pc == "sent",
-    s' = { ...told(s.history[s.history.length() - 1].kind), pc: "idle" }
+    s' = { ...told(s.history[s.history.length() - 1].kind, false), pc: "idle" }
   }
   action lose = all {
-    s.pc.in(Set("decide", "sent")),
+    s.pc.in(Set("decide", "wait", "sent")),
     s' = { ...s, pc: "idle", reply: "lost" }
   }
 
@@ -254,13 +293,16 @@ module Resend {
   action release = all { s.claimed, s' = { ...s, claimed: false } }
   action deploy = all {
     s.rule == 1,
-    // The process of the old rules stops with its requests.
+    // The process of the old rules stops with its requests. The database may
+    // still commit what it was sent.
     s' = { ...s, rule: 2, pc: if (s.pc == "new") "new" else "idle",
       reply: if (s.pc.in(Set("new", "idle"))) s.reply else "lost" }
   }
   action restore(keep) = all {
     s.epoch == 1,
-    s' = { ...s, epoch: 2, results: if (keep) s.results else Map("B" -> none, "C" -> none) }
+    // No attempt goes on in the restored database.
+    s' = { ...s, epoch: 2, pending: nobody, pc: if (s.pc == "wait") "idle" else s.pc,
+      reply: if (s.pc == "wait") "lost" else s.reply, results: if (keep) s.results else Map("B" -> none, "C" -> none) }
   }
   // Another caller's new request takes the free command ID. In one epoch, two
   // requests with one command ID are the same request.
@@ -277,12 +319,14 @@ module Resend {
     prepare,
     fix,
     nondet ahead = Set(0, 1).oneOf()
-    nondet expires = Set(true, false).oneOf()
-    any { lookup(ahead, expires), receive(ahead, expires), forget(ahead) },
-    commit("accepted"),
-    commit("rejected"),
+    nondet ends = Set(true, false).oneOf()
+    any { lookup(ahead, ends), receive(ahead, ends), recover(ends), forget(ahead) },
+    start("accepted"),
+    start("rejected"),
+    take,
+    commit,
+    abort,
     conflict,
-    recover,
     answer,
     lose,
     tick,
@@ -307,13 +351,17 @@ module Resend {
   val quiet = s.sent or s.history.length() == 0
   // A new request that asked the server is for what the server is now.
   val current = not(s.stale)
-  // The server says that nothing was decided only when that is certain.
-  val honest = s.reply == "undecided" implies s.history.length() == 0
+  // The server says that nothing was decided so far only when that is certain.
+  // An attempt may still be on its way.
+  val honest = not(s.misled)
   // Nothing is decided after a caller was told that the request is over.
   val final = not(s.broken)
+  // No request is over whose outcome the server still has.
+  val kept = s.reply == "expired" implies
+    not(s.results.get(target(s.first.rule)).own and s.results.get(target(s.first.rule)).epoch == s.first.epoch)
   // Whoever counts successful commands counts none for a question.
   val counted = s.billed implies s.history.indices().exists(i => s.history[i].kind == "accepted")
   // A caller that may not run the command learns nothing about it.
   val private = not(s.allowed) implies s.reply.in(Set("none", "lost", "denied", "unsupported"))
-  val safety = once and fixed and proven and quiet and current and honest and final and counted and private
+  val safety = once and fixed and proven and quiet and current and honest and final and kept and counted and private
 }

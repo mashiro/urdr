@@ -15,6 +15,7 @@ import (
 	"connectrpc.com/connect/v2"
 	"connectrpc.com/connect/v2/connecthttp"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/durationpb"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/mashiro/urdr"
@@ -129,13 +130,13 @@ func TestARequestOfAnOldServerIsNotRun(t *testing.T) {
 	ctx := t.Context()
 	f := newRetainingFixture(t, 10*time.Second)
 	f.migrate(t)
-	next, old := path(t, "http", f, serveOpen(f.open)), oldServer(t, f)
+	next, oldApp := path(t, "http", f, serveOpen(f.open)), oldServer(t, f)
 	saved := prepareOpen(t, next, "a")
 	late := prepareOpen(t, next, "late")
 	late.GetResend().SetDecideBefore(timestamppb.New(time.Now().Add(-time.Hour)))
 	for range 2 {
 		for _, r := range []*testv1.OpenRequest{saved, late} {
-			if _, err := testv1.NewAccountServiceOpenClient(old.commands).Execute(ctx, r); connect.CodeOf(err) != connect.CodeUnimplemented {
+			if _, err := testv1.NewAccountServiceOpenClient(oldApp.commands).Execute(ctx, r); connect.CodeOf(err) != connect.CodeUnimplemented {
 				t.Errorf("an old application server: %v, want Unimplemented", err)
 			}
 		}
@@ -151,10 +152,10 @@ func TestARequestOfAnOldServerIsNotRun(t *testing.T) {
 	urdrv1connect.RegisterCellAtomicServiceHandler(server, forgetsPrepared{f.cell})
 	oldMux := http.NewServeMux()
 	connecthttp.Mount(oldMux, server)
-	var isOld atomic.Bool
-	isOld.Store(true)
+	var old atomic.Value
+	old.Store("/Commit")
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if isOld.Load() && strings.Contains(r.URL.Path, "/Commit") {
+		if method := old.Load().(string); method != "" && strings.Contains(r.URL.Path, method) {
 			oldMux.ServeHTTP(w, r)
 			return
 		}
@@ -185,10 +186,36 @@ func TestARequestOfAnOldServerIsNotRun(t *testing.T) {
 	if _, err := app.deposit.Execute(ctx, depositReq("plain", 1)); err != nil {
 		t.Error(err)
 	}
-	isOld.Store(false)
+	// One that answers a lookup did not check the time of the request. It finds
+	// nothing, and that proves nothing.
+	old.Store("/Lookup")
+	latePair := proto.CloneOf(pair)
+	latePair.GetResend().SetDecideBefore(late.GetResend().GetDecideBefore())
+	ask := map[string]func() (*urdrv1.Decision, error){
+		"one stream":              func() (*urdrv1.Decision, error) { return app.open.Lookup(ctx, saved) },
+		"one stream, too late":    func() (*urdrv1.Decision, error) { return app.open.Lookup(ctx, late) },
+		"two streams":             func() (*urdrv1.Decision, error) { return move.Lookup(ctx, pair) },
+		"two streams, too late":   func() (*urdrv1.Decision, error) { return move.Lookup(ctx, latePair) },
+		"one stream, a decision":  func() (*urdrv1.Decision, error) { _, err := app.open.Execute(ctx, saved); return nil, err },
+		"two streams, a decision": func() (*urdrv1.Decision, error) { _, err := move.Execute(ctx, pair); return nil, err },
+	}
+	for name, lookup := range ask {
+		if d, err := lookup(); connect.CodeOf(err) != connect.CodeUnavailable {
+			t.Errorf("an old Cell server on %s: %v, %v; want that the outcome is unknown", name, d, err)
+		}
+	}
+	wantEvents(t, f, 1, "asking an old Cell server")
+	old.Store("")
 	for name, execute := range send {
 		if err := execute(); err != nil {
 			t.Errorf("a new Cell server, %s: %v", name, err)
+		}
+	}
+	// What it finds is an outcome all the same.
+	old.Store("/Lookup")
+	for name, lookup := range map[string]func() (*urdrv1.Decision, error){"one stream": ask["one stream"], "two streams": ask["two streams"]} {
+		if d, err := lookup(); err != nil || d == nil {
+			t.Errorf("an old Cell server on a decided request on %s: %v, %v", name, d, err)
 		}
 	}
 }
@@ -207,6 +234,23 @@ func (c forgetsPrepared) CommitAtomic(ctx context.Context, r *urdrv1.CommitAtomi
 		ds = append(ds, withoutPrepared(d))
 	}
 	return c.Cell.CommitAtomic(ctx, urdrv1.CommitAtomicRequest_builder{Decisions: ds, Uniques: r.GetUniques()}.Build())
+}
+
+func (c forgetsPrepared) LookupDecision(ctx context.Context, r *urdrv1.LookupDecisionRequest) (*urdrv1.LookupDecisionResponse, error) {
+	return c.Cell.LookupDecision(ctx, lookupWithoutPrepared(r))
+}
+
+func (c forgetsPrepared) LookupAtomic(ctx context.Context, r *urdrv1.LookupAtomicRequest) (*urdrv1.LookupAtomicResponse, error) {
+	r = proto.CloneOf(r)
+	r.SetFirst(lookupWithoutPrepared(r.GetFirst()))
+	return c.Cell.LookupAtomic(ctx, r)
+}
+
+func lookupWithoutPrepared(r *urdrv1.LookupDecisionRequest) *urdrv1.LookupDecisionRequest {
+	r = proto.CloneOf(r)
+	r.SetPrepared(false)
+	r.ClearDecideBefore()
+	return r
 }
 
 func withoutPrepared(r *urdrv1.CommitDecisionRequest) *urdrv1.CommitDecisionRequest {
@@ -347,6 +391,57 @@ func TestAFixedContractHasADeadlineForEachRequest(t *testing.T) {
 	if _, err := client.Execute(ctx, saved); err != nil {
 		t.Error(err)
 	}
+}
+
+// TestAFixedContractOutlivesTheRetentionItNames has a server that keeps
+// outcomes for a shorter time than when the contract was fixed. It refuses the
+// new requests of the client for as long as the client keeps the contract.
+func TestAFixedContractOutlivesTheRetentionItNames(t *testing.T) {
+	t.Parallel()
+	onPaths(t, func(t *testing.T, over string) {
+		ctx := t.Context()
+		f := newRetainingFixture(t, 10*time.Second)
+		f.migrate(t)
+		asking := testv1.NewAccountServiceOpenClient(path(t, over, f, serveOpen(f.open)).commands)
+		now, err := asking.Contract(ctx, openReq("any", ""))
+		if err != nil {
+			t.Fatal(err)
+		}
+		events := 0
+		for name, was := range map[string]time.Duration{"forever": 0, "an hour": time.Hour, "less": time.Second} {
+			old := proto.CloneOf(now)
+			old.ClearDecideBefore()
+			old.ClearOutcomeRetention()
+			if was > 0 {
+				old.SetOutcomeRetention(durationpb.New(was))
+			}
+			client, err := asking.WithContract(old)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for n := range 3 {
+				_, err := client.Execute(ctx, openReq(fmt.Sprint(name, n), ""))
+				if name == "less" {
+					if err != nil {
+						t.Errorf("from a contract for %s: %v", name, err)
+					}
+					events++
+					continue
+				}
+				wantReason(t, err, urdr.ReasonRetentionTooShort)
+			}
+			// A client with the new contract goes on.
+			next, err := asking.WithContract(now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := next.Execute(ctx, openReq("next "+name, "")); err != nil {
+				t.Errorf("a new contract after %s: %v", name, err)
+			}
+			events++
+		}
+		wantEvents(t, f, events, "requests with old and new contracts")
+	})
 }
 
 // TestAFixedRemoteContractSurvivesAStop stops the source with nothing recorded
@@ -490,7 +585,7 @@ func TestAnUndecidedRequestIsDecidedOnceItsTimeIsNear(t *testing.T) {
 		saved := prepareOpen(t, server, "a")
 		saved.GetResend().SetDecideBefore(timestamppb.New(time.Now().Add(72 * time.Second)))
 		_, err := client.Execute(ctx, saved)
-		wantReason(t, err, urdr.ReasonResendUndecided)
+		wantReason(t, err, urdr.ReasonRetentionTooShort)
 		if d, err := client.Lookup(ctx, saved); d != nil || err != nil {
 			t.Errorf("lookup = %v, %v; want no decision yet", d, err)
 		}

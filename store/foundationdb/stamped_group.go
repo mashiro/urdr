@@ -95,7 +95,7 @@ func (g *gateway) commitStampedGroup(jobs []*job, holder *timing) groupResults {
 			j := shards[i]
 			a := reads[i]
 			if raw := a.prior; raw != nil {
-				out, err := g.outcome(streamRef(r), raw, r.GetCommand(), r.GetPayload())
+				out, err := g.outcome(streamRef(r), raw, r.GetCommand(), r.GetPayload(), r.GetPrepared())
 				if err != nil || out != nil {
 					answers[i].out, answers[i].err = out, err
 					continue

@@ -47,13 +47,19 @@ const (
 	// and may have forgotten this one. Compare the business data before you
 	// issue the request as a new one.
 	ReasonResendExpired Reason = cellatomic.ResendExpiredReason
-	// ReasonResendUndecided is of a prepared request without an outcome that
-	// this server does not decide now, but that it or another one may still
-	// decide. The server keeps outcomes for a shorter time than the request may
-	// be sent, or the request's time ended just now by its clock and maybe not
-	// yet by another one. It does not say that no earlier attempt was decided.
-	// Send the same request again later, and do not issue it as a new one.
+	// ReasonResendUndecided is of a prepared request without an outcome whose
+	// time ended just now by the clock of this server and maybe not yet by
+	// another one, or that an earlier attempt may still be deciding. It does not
+	// say that no earlier attempt was decided. Send the same request again
+	// later, and do not issue it as a new one.
 	ReasonResendUndecided Reason = cellatomic.ResendUndecidedReason
+	// ReasonRetentionTooShort is of a prepared request without an outcome that
+	// may be sent for longer than this server keeps outcomes, for example
+	// because its retention was made shorter. A server with a longer retention
+	// may still decide it, and so does this one when the request has a time and
+	// it is near. Do not issue it as a new one. Clients with a fixed contract
+	// need a new one (WithContract), or every new request of theirs is refused.
+	ReasonRetentionTooShort Reason = cellatomic.RetentionTooShortReason
 	// ReasonRequestChanged is of a prepared request that is not the same any
 	// more when it reaches the command, for example because an interceptor
 	// filled in a field. It was not decided. Derive such values in the
@@ -294,16 +300,32 @@ func (c *Command[S, C]) findOnce(ctx context.Context, run attempt) (*v.CommitAto
 		found, err := c.app.cell.LookupAtomic(ctx, v.LookupAtomicRequest_builder{
 			First: c.lookupRequest(run), SecondStreamType: run.refs[1].Type, SecondStreamId: run.refs[1].ID,
 		}.Build())
+		if err == nil {
+			err = run.answered(found.HasOutcome(), found.GetUndecidedCommandId())
+		}
 		return found.GetOutcome(), err
 	}
 	found, err := c.app.cell.LookupDecision(ctx, c.lookupRequest(run))
+	if err == nil {
+		err = run.answered(found.HasOutcome(), found.GetUndecidedCommandId())
+	}
 	return cellatomic.Single(found.GetOutcome()), err
+}
+
+// answered refuses the answer of a Cell that has no outcome of a prepared
+// request and does not say that it checked it. Such a Cell server may have
+// forgotten the outcome, or another one may be deciding the request.
+func (a attempt) answered(found bool, undecided string) error {
+	if !a.prepared || found || undecided == a.key {
+		return nil
+	}
+	return connect.NewError(connect.CodeUnavailable, "the Cell server does not check prepared requests, so the outcome is unknown; update it")
 }
 
 func (c *Command[S, C]) lookupRequest(run attempt) *v.LookupDecisionRequest {
 	return v.LookupDecisionRequest_builder{
 		StreamType: run.refs[0].Type, StreamId: run.refs[0].ID, Command: c.name, CommandId: run.key,
-		Payload: run.hash, EphemeralOutcome: run.ephemeral(), Source: run.id.GetSource(), Epoch: run.epoch, DecideBefore: run.decideBefore,
+		Payload: run.hash, EphemeralOutcome: run.ephemeral(), Source: run.id.GetSource(), Epoch: run.epoch, DecideBefore: run.decideBefore, Prepared: run.prepared,
 	}.Build()
 }
 

@@ -73,9 +73,13 @@ func (c *restoredCell) LookupDecision(ctx context.Context, r *urdrv1.LookupDecis
 	if c.epoch() != "" {
 		r.SetEpoch("")
 	}
+	id := r.GetCommandId()
 	c.forgotten(r)
 	out, err := c.Cell.LookupDecision(ctx, r)
 	if err == nil && !out.HasOutcome() {
+		if out.GetUndecidedCommandId() != "" {
+			out.SetUndecidedCommandId(id)
+		}
 		err = c.ended(pinned)
 	}
 	return out, err
@@ -97,7 +101,7 @@ func (c *restoredCell) LookupAtomic(ctx context.Context, r *urdrv1.LookupAtomicR
 	if c.epoch() != "" {
 		r.GetFirst().SetEpoch("")
 	}
-	out := new(urdrv1.LookupAtomicResponse)
+	out := urdrv1.LookupAtomicResponse_builder{UndecidedCommandId: r.GetFirst().GetCommandId()}.Build()
 	var err error
 	if c.epoch() == "" || !c.forgetful.Load() {
 		out, err = c.Cell.LookupAtomic(ctx, r)
@@ -869,7 +873,7 @@ func TestAPreparedRequestExpiresBeforeItsOutcome(t *testing.T) {
 		greedy.GetResend().SetDecideBefore(timestamppb.New(time.Now().Add(2 * time.Hour)))
 		for _, req := range []*testv1.OpenRequest{lasting, greedy} {
 			_, err := client.Execute(ctx, req)
-			wantReason(t, err, urdr.ReasonResendUndecided)
+			wantReason(t, err, urdr.ReasonRetentionTooShort)
 			if d, err := client.Lookup(ctx, req); d != nil || err != nil {
 				t.Errorf("lookup = %v, %v; want no decision yet", d, err)
 			}

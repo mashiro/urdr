@@ -1054,6 +1054,7 @@ type LookupDecisionRequest struct {
 	xxx_hidden_Source               string                 `protobuf:"bytes,16,opt,name=source,proto3"`
 	xxx_hidden_Epoch                string                 `protobuf:"bytes,17,opt,name=epoch,proto3"`
 	xxx_hidden_DecideBefore         *timestamppb.Timestamp `protobuf:"bytes,18,opt,name=decide_before,json=decideBefore,proto3"`
+	xxx_hidden_Prepared             bool                   `protobuf:"varint,19,opt,name=prepared,proto3"`
 	XXX_raceDetectHookData          protoimpl.RaceDetectHookData
 	XXX_presence                    [1]uint32
 	unknownFields                   protoimpl.UnknownFields
@@ -1162,6 +1163,13 @@ func (x *LookupDecisionRequest) GetDecideBefore() *timestamppb.Timestamp {
 	return nil
 }
 
+func (x *LookupDecisionRequest) GetPrepared() bool {
+	if x != nil {
+		return x.xxx_hidden_Prepared
+	}
+	return false
+}
+
 func (x *LookupDecisionRequest) SetStreamId(v string) {
 	x.xxx_hidden_StreamId = v
 }
@@ -1183,7 +1191,7 @@ func (x *LookupDecisionRequest) SetPayload(v []byte) {
 
 func (x *LookupDecisionRequest) SetHistoryAfterVersion(v uint64) {
 	x.xxx_hidden_HistoryAfterVersion = v
-	protoimpl.X.SetPresent(&(x.XXX_presence[0]), 4, 11)
+	protoimpl.X.SetPresent(&(x.XXX_presence[0]), 4, 12)
 }
 
 func (x *LookupDecisionRequest) SetStreamType(v string) {
@@ -1208,6 +1216,10 @@ func (x *LookupDecisionRequest) SetEpoch(v string) {
 
 func (x *LookupDecisionRequest) SetDecideBefore(v *timestamppb.Timestamp) {
 	x.xxx_hidden_DecideBefore = v
+}
+
+func (x *LookupDecisionRequest) SetPrepared(v bool) {
+	x.xxx_hidden_Prepared = v
 }
 
 func (x *LookupDecisionRequest) HasHistoryAfterVersion() bool {
@@ -1256,6 +1268,9 @@ type LookupDecisionRequest_builder struct {
 	// The Resend.decide_before of a prepared request. Without an outcome, the
 	// Cell refuses a lookup from then on, because it may have forgotten it.
 	DecideBefore *timestamppb.Timestamp
+	// Set for a prepared request. The Cell then returns an outcome for as long as
+	// it has it, also after it expired.
+	Prepared bool
 }
 
 func (b0 LookupDecisionRequest_builder) Build() *LookupDecisionRequest {
@@ -1267,7 +1282,7 @@ func (b0 LookupDecisionRequest_builder) Build() *LookupDecisionRequest {
 	x.xxx_hidden_CommandId = b.CommandId
 	x.xxx_hidden_Payload = b.Payload
 	if b.HistoryAfterVersion != nil {
-		protoimpl.X.SetPresentNonAtomic(&(x.XXX_presence[0]), 4, 11)
+		protoimpl.X.SetPresentNonAtomic(&(x.XXX_presence[0]), 4, 12)
 		x.xxx_hidden_HistoryAfterVersion = *b.HistoryAfterVersion
 	}
 	x.xxx_hidden_StreamType = b.StreamType
@@ -1276,15 +1291,17 @@ func (b0 LookupDecisionRequest_builder) Build() *LookupDecisionRequest {
 	x.xxx_hidden_Source = b.Source
 	x.xxx_hidden_Epoch = b.Epoch
 	x.xxx_hidden_DecideBefore = b.DecideBefore
+	x.xxx_hidden_Prepared = b.Prepared
 	return m0
 }
 
 type LookupDecisionResponse struct {
-	state              protoimpl.MessageState  `protogen:"opaque.v1"`
-	xxx_hidden_Outcome *CommitDecisionResponse `protobuf:"bytes,1,opt,name=outcome,proto3"`
-	xxx_hidden_History *ReadHistoryResponse    `protobuf:"bytes,2,opt,name=history,proto3"`
-	unknownFields      protoimpl.UnknownFields
-	sizeCache          protoimpl.SizeCache
+	state                         protoimpl.MessageState  `protogen:"opaque.v1"`
+	xxx_hidden_Outcome            *CommitDecisionResponse `protobuf:"bytes,1,opt,name=outcome,proto3"`
+	xxx_hidden_History            *ReadHistoryResponse    `protobuf:"bytes,2,opt,name=history,proto3"`
+	xxx_hidden_UndecidedCommandId string                  `protobuf:"bytes,16,opt,name=undecided_command_id,json=undecidedCommandId,proto3"`
+	unknownFields                 protoimpl.UnknownFields
+	sizeCache                     protoimpl.SizeCache
 }
 
 func (x *LookupDecisionResponse) Reset() {
@@ -1326,12 +1343,23 @@ func (x *LookupDecisionResponse) GetHistory() *ReadHistoryResponse {
 	return nil
 }
 
+func (x *LookupDecisionResponse) GetUndecidedCommandId() string {
+	if x != nil {
+		return x.xxx_hidden_UndecidedCommandId
+	}
+	return ""
+}
+
 func (x *LookupDecisionResponse) SetOutcome(v *CommitDecisionResponse) {
 	x.xxx_hidden_Outcome = v
 }
 
 func (x *LookupDecisionResponse) SetHistory(v *ReadHistoryResponse) {
 	x.xxx_hidden_History = v
+}
+
+func (x *LookupDecisionResponse) SetUndecidedCommandId(v string) {
+	x.xxx_hidden_UndecidedCommandId = v
 }
 
 func (x *LookupDecisionResponse) HasOutcome() bool {
@@ -1362,6 +1390,10 @@ type LookupDecisionResponse_builder struct {
 	Outcome *CommitDecisionResponse
 	// Optional on a miss. The same access rules as ReadHistory apply.
 	History *ReadHistoryResponse
+	// The command_id of a prepared request, when the Cell checked decide_before
+	// and found that nothing was decided. A server that does not know prepared
+	// requests leaves it out, and its miss proves nothing about one.
+	UndecidedCommandId string
 }
 
 func (b0 LookupDecisionResponse_builder) Build() *LookupDecisionResponse {
@@ -1370,6 +1402,7 @@ func (b0 LookupDecisionResponse_builder) Build() *LookupDecisionResponse {
 	_, _ = b, x
 	x.xxx_hidden_Outcome = b.Outcome
 	x.xxx_hidden_History = b.History
+	x.xxx_hidden_UndecidedCommandId = b.UndecidedCommandId
 	return m0
 }
 
@@ -6452,10 +6485,11 @@ func (b0 LookupAtomicRequest_builder) Build() *LookupAtomicRequest {
 }
 
 type LookupAtomicResponse struct {
-	state              protoimpl.MessageState `protogen:"opaque.v1"`
-	xxx_hidden_Outcome *CommitAtomicResponse  `protobuf:"bytes,1,opt,name=outcome,proto3"`
-	unknownFields      protoimpl.UnknownFields
-	sizeCache          protoimpl.SizeCache
+	state                         protoimpl.MessageState `protogen:"opaque.v1"`
+	xxx_hidden_Outcome            *CommitAtomicResponse  `protobuf:"bytes,1,opt,name=outcome,proto3"`
+	xxx_hidden_UndecidedCommandId string                 `protobuf:"bytes,16,opt,name=undecided_command_id,json=undecidedCommandId,proto3"`
+	unknownFields                 protoimpl.UnknownFields
+	sizeCache                     protoimpl.SizeCache
 }
 
 func (x *LookupAtomicResponse) Reset() {
@@ -6490,8 +6524,19 @@ func (x *LookupAtomicResponse) GetOutcome() *CommitAtomicResponse {
 	return nil
 }
 
+func (x *LookupAtomicResponse) GetUndecidedCommandId() string {
+	if x != nil {
+		return x.xxx_hidden_UndecidedCommandId
+	}
+	return ""
+}
+
 func (x *LookupAtomicResponse) SetOutcome(v *CommitAtomicResponse) {
 	x.xxx_hidden_Outcome = v
+}
+
+func (x *LookupAtomicResponse) SetUndecidedCommandId(v string) {
+	x.xxx_hidden_UndecidedCommandId = v
 }
 
 func (x *LookupAtomicResponse) HasOutcome() bool {
@@ -6509,6 +6554,8 @@ type LookupAtomicResponse_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
 	Outcome *CommitAtomicResponse
+	// As in LookupDecisionResponse.
+	UndecidedCommandId string
 }
 
 func (b0 LookupAtomicResponse_builder) Build() *LookupAtomicResponse {
@@ -6516,6 +6563,7 @@ func (b0 LookupAtomicResponse_builder) Build() *LookupAtomicResponse {
 	b, x := &b0, m0
 	_, _ = b, x
 	x.xxx_hidden_Outcome = b.Outcome
+	x.xxx_hidden_UndecidedCommandId = b.UndecidedCommandId
 	return m0
 }
 
@@ -7148,7 +7196,7 @@ const file_urdr_v1_cluster_proto_rawDesc = "" +
 	"\fDecidedEvent\x12\x1d\n" +
 	"\n" +
 	"event_case\x18\x01 \x01(\tR\teventCase\x12\x12\n" +
-	"\x04data\x18\x02 \x01(\fR\x04data\"\xcd\x03\n" +
+	"\x04data\x18\x02 \x01(\fR\x04data\"\xe9\x03\n" +
 	"\x15LookupDecisionRequest\x12\x1b\n" +
 	"\tstream_id\x18\x01 \x01(\tR\bstreamId\x12\x18\n" +
 	"\acommand\x18\x02 \x01(\tR\acommand\x12\x1d\n" +
@@ -7162,11 +7210,13 @@ const file_urdr_v1_cluster_proto_rawDesc = "" +
 	"\x16snapshot_state_version\x18\b \x01(\tR\x14snapshotStateVersion\x12\x16\n" +
 	"\x06source\x18\x10 \x01(\tR\x06source\x12\x14\n" +
 	"\x05epoch\x18\x11 \x01(\tR\x05epoch\x12?\n" +
-	"\rdecide_before\x18\x12 \x01(\v2\x1a.google.protobuf.TimestampR\fdecideBeforeB\x18\n" +
-	"\x16_history_after_version\"\x8b\x01\n" +
+	"\rdecide_before\x18\x12 \x01(\v2\x1a.google.protobuf.TimestampR\fdecideBefore\x12\x1a\n" +
+	"\bprepared\x18\x13 \x01(\bR\bpreparedB\x18\n" +
+	"\x16_history_after_version\"\xbd\x01\n" +
 	"\x16LookupDecisionResponse\x129\n" +
 	"\aoutcome\x18\x01 \x01(\v2\x1f.urdr.v1.CommitDecisionResponseR\aoutcome\x126\n" +
-	"\ahistory\x18\x02 \x01(\v2\x1c.urdr.v1.ReadHistoryResponseR\ahistory\"\xd1\x05\n" +
+	"\ahistory\x18\x02 \x01(\v2\x1c.urdr.v1.ReadHistoryResponseR\ahistory\x120\n" +
+	"\x14undecided_command_id\x18\x10 \x01(\tR\x12undecidedCommandId\"\xd1\x05\n" +
 	"\x15CommitDecisionRequest\x12\x1b\n" +
 	"\tstream_id\x18\x01 \x01(\tR\bstreamId\x12)\n" +
 	"\x10expected_version\x18\x02 \x01(\x04R\x0fexpectedVersion\x12\x18\n" +
@@ -7464,9 +7514,10 @@ const file_urdr_v1_cluster_proto_rawDesc = "" +
 	"\x13LookupAtomicRequest\x124\n" +
 	"\x05first\x18\x01 \x01(\v2\x1e.urdr.v1.LookupDecisionRequestR\x05first\x12,\n" +
 	"\x12second_stream_type\x18\x02 \x01(\tR\x10secondStreamType\x12(\n" +
-	"\x10second_stream_id\x18\x03 \x01(\tR\x0esecondStreamId\"O\n" +
+	"\x10second_stream_id\x18\x03 \x01(\tR\x0esecondStreamId\"\x81\x01\n" +
 	"\x14LookupAtomicResponse\x127\n" +
-	"\aoutcome\x18\x01 \x01(\v2\x1d.urdr.v1.CommitAtomicResponseR\aoutcome\"I\n" +
+	"\aoutcome\x18\x01 \x01(\v2\x1d.urdr.v1.CommitAtomicResponseR\aoutcome\x120\n" +
+	"\x14undecided_command_id\x18\x10 \x01(\tR\x12undecidedCommandId\"I\n" +
 	"\x13LookupUniqueRequest\x12\x1c\n" +
 	"\tnamespace\x18\x01 \x01(\tR\tnamespace\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value\"T\n" +

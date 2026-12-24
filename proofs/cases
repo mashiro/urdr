@@ -34,6 +34,7 @@ Parking-mark covered
 Parking-normal 1058 covered ordered
 Parking-overlap covered
 Parking-wait covered
+Resend-absent honest
 Resend-adopt proven
 Resend-brief final
 Resend-cache current
@@ -45,9 +46,10 @@ Resend-early once
 Resend-epoch once
 Resend-fallback once
 Resend-hasty honest
+Resend-hide kept
 Resend-late once
 Resend-memory current
-Resend-normal 64864 once fixed proven quiet current honest final counted private
+Resend-normal 86256 once fixed proven quiet current honest final kept counted private
 Resend-open private
 Resend-probe quiet
 Resend-question counted
@@ -55,7 +57,9 @@ Resend-reprepare once
 Resend-retag once
 Resend-rule fixed
 Resend-silence honest
+Resend-unsettled final
 Resend-vague honest
+Resend-wait final
 Stamps-blind atomic
 Stamps-normal 810 atomic ordered resume
 Stamps-reset ordered

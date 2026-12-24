@@ -67,7 +67,7 @@ type database struct {
 	// being sent to (inTurn).
 	shardTurns []chan struct{}
 
-	// now is the clock events are recorded at instead of the process's, in a test.
+	// now is the process's clock, or another one in a test.
 	now func() time.Time
 }
 
@@ -90,6 +90,7 @@ func newStore(pool *pgxpool.Pool, o options) *database {
 		pool:       pool,
 		shards:     o.shards,
 		retention:  o.outcomeRetention,
+		now:        time.Now,
 		shardTurns: make([]chan struct{}, o.shards),
 	}
 	for i := range s.shardTurns {

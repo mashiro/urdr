@@ -378,7 +378,7 @@ func (g *gateway) LookupDecision(ctx context.Context, r *v.LookupDecisionRequest
 
 	var t timing
 	defer func() { t.keep(ctx, timing.lookup) }()
-	return run(ctx, g.db.ReadTransact, func(tx fdb.ReadTransaction) (*v.LookupDecisionResponse, error) {
+	resp, err := run(ctx, g.db.ReadTransact, func(tx fdb.ReadTransaction) (*v.LookupDecisionResponse, error) {
 		t.begin()
 		ref := streamRef(r)
 		j := g.shard(ref)
@@ -395,14 +395,17 @@ func (g *gateway) LookupDecision(ctx context.Context, r *v.LookupDecisionRequest
 		t.issued = time.Now()
 		data := prior.MustGet()
 		t.read = time.Now()
-		out, err := g.outcome(ref, data, r.GetCommand(), r.GetPayload())
+		out, err := g.outcome(ref, data, r.GetCommand(), r.GetPayload(), r.GetPrepared())
 		if err == nil && out == nil {
 			if err = cellatomic.CheckEpoch(r, g.tokens.Epoch()); err == nil {
 				err = cellatomic.CheckLookupWindow(r, g.clockNow())
 			}
 		}
-		if err != nil || out != nil || head == nil {
+		if err != nil || out != nil {
 			return v.LookupDecisionResponse_builder{Outcome: out}.Build(), err
+		}
+		if head == nil {
+			return &v.LookupDecisionResponse{}, nil
 		}
 		raw := head.MustGet()
 		t.staged = time.Now()
@@ -436,6 +439,23 @@ func (g *gateway) LookupDecision(ctx context.Context, r *v.LookupDecisionRequest
 		}
 		return v.LookupDecisionResponse_builder{History: page}.Build(), err
 	})
+	if cellatomic.ReasonOf(err) == cellatomic.ResendExpiredReason {
+		out, unsettled := g.settled(ctx, []store.StreamRef{streamRef(r)}, r)
+		if out != nil || unsettled != nil {
+			return v.LookupDecisionResponse_builder{Outcome: oneDecision(out)}.Build(), unsettled
+		}
+	}
+	if err == nil && !resp.HasOutcome() {
+		resp.SetUndecidedCommandId(cellatomic.Undecided(r))
+	}
+	return resp, err
+}
+
+func oneDecision(out *v.CommitAtomicResponse) *v.CommitDecisionResponse {
+	if out == nil {
+		return nil
+	}
+	return v.CommitDecisionResponse_builder{Version: out.GetVersions()[0], Token: out.GetToken(), Rejection: out.GetRejection(), Replayed: out.GetReplayed(), Epoch: out.GetEpoch()}.Build()
 }
 
 // decisionSize returns the serialized decision size excluding snapshots that

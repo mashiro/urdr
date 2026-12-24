@@ -153,8 +153,11 @@ it commits. Ordinary calls retain their lookup order.
   decides the request. The server decides it only while all of these match, and
   keeps the outcome at least until that time. The clocks of its processes may be
   one minute apart. Within that bound, no process decides a request that
-  another one reported as expired, and none keeps an outcome longer than its
-  retention and one minute because a request asks for it. After a
+  another one reported as expired, also not with an attempt that began before
+  and was held up. A server that cannot make sure of that says so instead. No
+  server lets a request extend its retention by more than one minute. It
+  returns an outcome that it still has to the request, and reports
+  that there is none only after it checked that it has forgotten none. After a
   restore a prepared request can find the outcome that the backup kept. It is
   never decided in the new epoch, and a missing outcome is reported as
   unknown. When the rules differ, the server refuses the request and does not

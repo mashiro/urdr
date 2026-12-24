@@ -92,7 +92,8 @@ other error, `urdr.ReasonOf` says what to do:
 | `TARGET_RULES_CHANGED` | A deployment changed how requests choose their streams | Route the request to a server with the old rules. Keep one until these requests are settled |
 | `OUTCOME_UNKNOWN` | The request is from before a restore, which kept no outcome of it | Compare the business data with the caller's. Issue a new request only if the effect is missing |
 | `OUTCOME_OF_OTHER_EPOCH` | The outcome was committed in another epoch than the request names | The same |
-| `RESEND_UNDECIDED` | This server does not decide the request now, but it or another one may do so or have done so: the time to decide it ended less than a minute ago, or does not fit the server's retention | Send the same request again later. If it lasts, see [Changing the outcome retention](#changing-the-outcome-retention) |
+| `RESEND_UNDECIDED` | The time to decide the request ended less than a minute ago, or an earlier attempt may still decide it | Send the same request again later. If it lasts longer than a minute, look for a transaction on `urdr_commands` that does not end, and compare the clocks |
+| `RETENTION_TOO_SHORT` | The request may be sent for longer than the server keeps outcomes. Another server may have decided it | See [Changing the outcome retention](#changing-the-outcome-retention) |
 | `RESEND_EXPIRED` | The server forgets outcomes, and no server decides the request any more | The same as for `OUTCOME_UNKNOWN` |
 | `REQUEST_CHANGED` | An interceptor or the RPC's handler changed the prepared request. Nothing was decided | Fix the server as in [API.md](API.md#sending-a-command-again), then send the same request again |
 | `SOURCE_MISMATCH` | The request is for another application, or the server's Cell now holds another application's log | Check the endpoint of the client, then see [A Cell of another application](#a-cell-of-another-application) |
@@ -114,7 +115,9 @@ run, some attempts get `Unimplemented`. Send the same request again. If
 you roll back all servers, prepared requests wait until the new version is back.
 A server whose Cell is reached over HTTP needs a Cell server of the
 new version too. An old Cell server refuses the commit of a prepared request
-because its command id is empty. Deploy the Cell servers before the
+because its command id is empty. A lookup of a prepared request that finds no
+outcome there is `Unavailable`, because the old server does not say whether it
+has forgotten one. Deploy the Cell servers before the
 application servers. Commands that were not prepared work with both.
 
 A client from before the service sends its prepared requests to the command's
@@ -124,8 +127,8 @@ business data. Their requests cannot be looked up by an old server.
 
 Keep these requirements in mind for every server that serves the service:
 
-- The clocks of all processes that use one Cell, and of the Cell's servers, are
-  within one minute of each other. Outside of it, a request can be reported as
+- The clocks of all processes that use one Cell, of the Cell's servers and of a
+  PostgreSQL database are within one minute of each other. Outside of it, a request can be reported as
   expired and still be decided by a process with a slow clock, or be decided
   twice when an outcome is removed too early. Alert on clock offsets
   well below one minute.
@@ -139,8 +142,8 @@ Changing `WithOutcomeRetention` affects prepared requests that are not settled:
 
 | Change | What happens to a request that was prepared before |
 | --- | --- |
-| Shorter | It gets `RESEND_UNDECIDED` until its time is at most the new retention and one minute away. Then it is decided until its time is over. |
-| From never forgetting to a retention | It has no time, so it gets `RESEND_UNDECIDED` as long as the server has a retention. An outcome that was recorded is still returned |
+| Shorter | It gets `RETENTION_TOO_SHORT` until its time is at most the new retention and one minute away. Then it is decided until its time is over |
+| From never forgetting to a retention | It has no time, so it gets `RETENTION_TOO_SHORT` as long as the server has a retention. An outcome that was recorded is still returned |
 | Longer, or never forgetting again | It is decided until its time is over, as before |
 
 A server never keeps an outcome for longer than its retention, one minute more
@@ -150,11 +153,24 @@ until they have an outcome, then change the servers. If some are left
 afterwards, remove the retention again, let the clients finish, and set it
 again. Outcomes that were recorded in between without a retention stay forever.
 
+A client with a [fixed contract](API.md#sending-a-command-again) gives each new
+request the retention that the contract names. After the change to a shorter one,
+or from never forgetting to a retention, the server refuses all of its new
+requests, and waiting does not help. So with `WithContract` and with
+`WithRemoteContract`:
+
+1. Settle the requests that were sent with the old contract. They keep it.
+2. Change the retention.
+3. Ask for a new contract, and configure it. A reaction also needs
+   `WithRemoteRetention` once its destination forgets outcomes.
+
+A longer retention needs no new contract, but the client only uses it with one.
+
 While servers with different retentions run together, one of them can answer
-`RESEND_UNDECIDED` and another decide the same request. That is safe. A clock
+`RETENTION_TOO_SHORT` and another decide the same request. That is safe. A clock
 that jumps back by more than a minute, or a client that prepares with a
-[fixed contract](API.md#sending-a-command-again) and has a clock that is more
-than one minute ahead, leads to `RESEND_UNDECIDED` too.
+fixed contract and has a clock that is more than one minute ahead, leads to
+`RETENTION_TOO_SHORT` too.
 
 ### A Cell of another application
 
@@ -210,7 +226,8 @@ carries a `urdr.v1.Decision`.
 | Too many commands wait for the stream (`WithMaxQueued`). `Load` does not run | `ResourceExhausted`, `TARGET_OVERLOADED` | No |
 | The server would choose other streams for the prepared request | `FailedPrecondition`, `TARGET_RULES_CHANGED` | No |
 | The prepared request is from before a restore and has no outcome | `FailedPrecondition`, `OUTCOME_UNKNOWN` | No |
-| The time to decide the prepared request is over by less than a minute or does not fit the server's retention, and it has no outcome | `FailedPrecondition`, `RESEND_UNDECIDED` | No |
+| The time to decide the prepared request is over by less than a minute, or an earlier attempt may still decide it, and it has no outcome | `FailedPrecondition`, `RESEND_UNDECIDED` | No |
+| The prepared request may be sent for longer than the server keeps outcomes, and it has no outcome | `FailedPrecondition`, `RETENTION_TOO_SHORT` | No |
 | The time to decide the prepared request is over for every server and it has no outcome | `FailedPrecondition`, `RESEND_EXPIRED` | No |
 | An interceptor or the handler changed the prepared request | `InvalidArgument`, `REQUEST_CHANGED` | No |
 | The server does not name the command's RPC in `ServeCommands` | `Unimplemented` | No |
