@@ -556,11 +556,6 @@ SELECT coalesce(max(handler_version),0) FROM existing`
 		if err != nil {
 			return err
 		}
-		if len(registration) > 0 {
-			if err := applyStateTx(ctx, tx, v.ApplyStateRequest_builder{Changes: registration}.Build()); err != nil {
-				return err
-			}
-		}
 		var shards []int16
 		if from != "" && !cellstate.Started(owners) {
 			sources, err := readOwners(ctx, tx, from)
@@ -588,6 +583,12 @@ SELECT coalesce(max(handler_version),0) FROM existing`
 		}
 		if err := tx.QueryRow(ctx, start, name, r.GetFromNow(), from, contract.ID).Scan(&current); err != nil {
 			return err
+		}
+		// The lanes come first, as in every transaction (lockOutWriters).
+		if len(registration) > 0 {
+			if err := applyStateTx(ctx, tx, v.ApplyStateRequest_builder{Changes: registration}.Build()); err != nil {
+				return err
+			}
 		}
 		for _, id := range contract.Processors {
 			if _, err := tx.Exec(ctx, `INSERT INTO urdr_processors(processing_id,subscriber) VALUES ($1,$2) ON CONFLICT DO NOTHING`, id, name); err != nil {

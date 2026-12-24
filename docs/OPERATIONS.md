@@ -464,18 +464,42 @@ deletion retries as workers advance.
 On PostgreSQL, the effect on other work depends on whether the deletion
 conflicts with it:
 
-| | First attempt | Later attempts, after a conflict |
+| | First attempt | After a conflict |
 | --- | --- | --- |
-| Commands with events, on every shard | Go on. Those on the stream itself can wait | Wait until the deletion ends |
-| Grants, acknowledgements, skips and pauses, on every shard | Go on. Those that change a parked lane of the stream wait | Wait until the deletion ends |
+| Commands with events, on every shard | Go on. Those on the stream itself can wait | Wait until the attempt ends |
+| Grants, acknowledgements, skips and pauses, on every shard | Go on. Those that change a parked lane of the stream wait | Wait until the attempt ends |
+| Steps, schedules, new subscribers and other Cell state, on every shard | Go on | Wait until the attempt ends |
+| Commands without events, such as rejections | Go on | Go on |
 | Queries and other reads | Go on | Go on |
 
-A later attempt first waits for the transactions that already write
-`urdr_grants` or `urdr_streams`. It then runs alone, usually for some
-milliseconds. Uncollected steps on the shard make it longer. Avoid leaving
-a transaction with changes to these tables open in a session of your own,
-since a waiting deletion also holds back the work behind it. A deletion whose
-context ends stops waiting and releases everything it holds.
+After a conflict, the deletion locks `urdr_grants`, `urdr_cell_state` and
+`urdr_streams`. It first waits for the transactions that already write them,
+and other writers wait behind it. It then usually takes some milliseconds.
+Uncollected steps on the shard make it longer.
+
+Two limits keep this from stopping the Cell. They apply to that transaction
+only, and a shorter limit that you set for the database user stays in force:
+
+- `lock_timeout` is at most 300 ms for each table. `VACUUM`, `ANALYZE` and
+  `CREATE INDEX CONCURRENTLY` on these tables also hold the deletion up, and
+  so does a transaction of your own that changed them. When the time is over,
+  the deletion lets the others pass and tries once without the locks before
+  it asks for them again.
+- `idle_in_transaction_session_timeout` is at most 2 s. PostgreSQL ends the
+  transaction if the process that deletes is lost, even when nothing closes
+  its connection.
+
+A deletion makes at most 20 attempts and then returns `Unavailable`. The
+message `stream not deleted` means that it could not get the locks and changed
+nothing: repeat it after the maintenance. Another `Unavailable` or a
+cancelled call can also come after a commit. It is safe to repeat the
+deletion in every case.
+
+To erase many streams, call `Delete` for one after the other and leave pauses
+between them. Deletions that run at the same time conflict with each other as
+well, and each conflict makes the writers of all shards wait. Watch the latency
+of commands and `Behind` while you do it, and prefer quiet hours. Do not
+schedule it together with maintenance on the tables above.
 
 The entries of skipped events stay in `urdr requests`. Command outcomes
 retain their normal expiration policy.

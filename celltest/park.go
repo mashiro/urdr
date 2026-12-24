@@ -50,18 +50,28 @@ func newParker(t *testing.T, c urdr.Cell, sub string, streams int) *parker {
 
 func (p *parker) add(id string, events int) {
 	p.t.Helper()
-	ev := v.DecidedEvent_builder{EventCase: "added", Data: []byte{1}}.Build()
 	for range events {
-		p.heads[id]++
-		out, err := p.CommitDecision(p.t.Context(), v.CommitDecisionRequest_builder{
-			StreamType: "cart", StreamId: id, Command: "add", CommandId: fmt.Sprint(p.sub, p.heads[id]), ExpectedVersion: p.heads[id] - 1, Events: []*v.DecidedEvent{ev},
-		}.Build())
+		token, err := p.commit(p.t.Context(), id)
 		if err != nil {
 			p.t.Fatal(err)
 		}
-		p.tokens[id] = append(p.tokens[id], out.GetToken())
-		p.at[id] = append(p.at[id], tokens.End(p.t, out.GetToken()))
+		p.tokens[id] = append(p.tokens[id], token)
+		p.at[id] = append(p.at[id], tokens.End(p.t, token))
 	}
+}
+
+// commit appends an event without keeping its position. One goroutine at a time
+// may call it for a stream.
+func (p *parker) commit(ctx context.Context, id string) (string, error) {
+	out, err := p.CommitDecision(ctx, v.CommitDecisionRequest_builder{
+		StreamType: "cart", StreamId: id, Command: "add", CommandId: fmt.Sprint(p.sub, p.heads[id]+1), ExpectedVersion: p.heads[id],
+		Events: []*v.DecidedEvent{v.DecidedEvent_builder{EventCase: "added", Data: []byte{1}}.Build()},
+	}.Build())
+	if err != nil {
+		return "", err
+	}
+	p.heads[id]++
+	return out.GetToken(), nil
 }
 
 // pull returns nil without a grant.

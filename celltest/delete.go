@@ -341,7 +341,10 @@ func CheckDeleteBusy(t *testing.T, c urdr.Cell) {
 			case <-deleted:
 				return
 			default:
-				p.add(live, 1)
+			}
+			if _, err := p.commit(ctx, live); err != nil {
+				t.Error("add:", err)
+				return
 			}
 		}
 	})

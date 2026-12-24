@@ -2,6 +2,7 @@ package postgres_test
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"strings"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/mashiro/urdr"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/internal/cellstate"
 	"github.com/mashiro/urdr/internal/testutil/tokens"
 	"github.com/mashiro/urdr/store/postgres"
 )
@@ -45,6 +47,24 @@ func (d *deadlocks) TraceBatchEnd(_ context.Context, _ *pgx.Conn, b pgx.TraceBat
 }
 
 type tracedSQL struct{}
+
+// another opens a pool to the database of pool. Its sessions look for a
+// deadlock as soon as they wait, before any limit on the wait ends it.
+func another(t *testing.T, pool *pgxpool.Pool, tracer pgx.QueryTracer, settings ...string) *pgxpool.Pool {
+	t.Helper()
+	cfg := pool.Config()
+	cfg.ConnConfig.Tracer = tracer
+	cfg.ConnConfig.RuntimeParams["deadlock_timeout"] = "1ms"
+	for i := 0; i < len(settings); i += 2 {
+		cfg.ConnConfig.RuntimeParams[settings[i]] = settings[i+1]
+	}
+	out, err := pgxpool.NewWithConfig(t.Context(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(out.Close)
+	return out
+}
 
 // deletionSteps runs other work at fixed points of each attempt of a deletion.
 type deletionSteps struct {
@@ -85,24 +105,23 @@ type busyShard struct {
 	steps    *deletionSteps
 	versions map[string]uint64
 	pending  sync.WaitGroup
+	// ended is closed when the deletion returns. The next one has a new channel.
+	ended chan struct{}
 }
 
 func newBusyShard(t *testing.T) *busyShard {
 	t.Helper()
 	steps := &deletionSteps{}
-	traced := tracedPool(t, steps)
-	cfg := traced.Config()
-	cfg.ConnConfig.Tracer = nil
-	pool, err := pgxpool.NewWithConfig(t.Context(), cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	b := &busyShard{t: t, pool: pool, steps: steps, versions: map[string]uint64{}}
+	first := tracedPool(t, nil)
+	t.Cleanup(first.Close)
+	traced := another(t, first, steps)
+	pool := another(t, traced, nil)
+	b := &busyShard{t: t, pool: pool, steps: steps, versions: map[string]uint64{}, ended: make(chan struct{})}
 	for cell, p := range map[*urdr.Cell]*pgxpool.Pool{&b.Cell: pool, &b.deleter: traced} {
+		var err error
 		if *cell, err = postgres.NewCell(t.Context(), p, postgres.WithShards(1)); err != nil {
 			t.Fatal(err)
 		}
-		t.Cleanup(p.Close)
 	}
 	if _, err := b.StartSubscriber(t.Context(), v.StartSubscriberRequest_builder{Subscriber: "mail"}.Build()); err != nil {
 		t.Fatal(err)
@@ -114,6 +133,23 @@ func newBusyShard(t *testing.T) *busyShard {
 	b.holds(1, 1)
 	steps.attempts = 0
 	return b
+}
+
+// reject records a command without events on another stream.
+func (b *busyShard) reject() error {
+	_, err := b.CommitDecision(b.t.Context(), v.CommitDecisionRequest_builder{StreamType: "cart", StreamId: "quiet", Command: "add", CommandId: rand.Text(), Rejection: []byte("full")}.Build())
+	return err
+}
+
+// step records a step of a handler for the first event of a stream.
+func (b *busyShard) step(ctx context.Context, subscriber, id string) error {
+	page, err := b.ReadStreamPage(ctx, v.ReadStreamPageRequest_builder{StreamType: "cart", StreamId: id, Limit: 1}.Build())
+	if err != nil {
+		return err
+	}
+	pos := page.GetRecords()[0].GetPosition()
+	_, err = b.ApplyState(ctx, v.ApplyStateRequest_builder{Changes: []*v.StateChange{cellstate.Put(cellstate.StepRoot(subscriber)+pos+"/"+rand.Text(), "done", 0)}}.Build())
+	return err
 }
 
 func (b *busyShard) add(id string, events int) error {
@@ -165,6 +201,23 @@ func (b *busyShard) meanwhile(deletion *pgx.Conn, other func()) {
 	}
 }
 
+// awaitWaiter returns once the deletion waits for a lock of conn. It fails the
+// test and returns false if the deletion ends without that.
+func (b *busyShard) awaitWaiter(conn *pgx.Conn) bool { return b.awaitWaiterOr(conn, b.ended) }
+
+// awaitWaiterOr is awaitWaiter for other work, which closes ended.
+func (b *busyShard) awaitWaiterOr(conn *pgx.Conn, ended <-chan struct{}) bool {
+	for !b.blocks(conn) {
+		select {
+		case <-ended:
+			b.t.Error("nothing waited for the lock")
+			return false
+		default:
+		}
+	}
+	return true
+}
+
 // blocks reports whether another session waits for a lock of conn.
 func (b *busyShard) blocks(conn *pgx.Conn) (blocks bool) {
 	err := b.pool.QueryRow(b.t.Context(), `SELECT EXISTS(SELECT FROM pg_stat_activity
@@ -178,8 +231,17 @@ func (b *busyShard) blocks(conn *pgx.Conn) (blocks bool) {
 
 func (b *busyShard) remove(ignored ...string) error {
 	b.t.Helper()
-	_, err := b.deleter.DeleteStream(b.t.Context(), v.DeleteStreamRequest_builder{StreamType: "cart", StreamId: "bad", IgnoredSubscribers: ignored}.Build())
+	ctx, cancel := context.WithTimeout(b.t.Context(), 30*time.Second)
+	defer cancel()
+	return b.removeWithin(ctx, ignored...)
+}
+
+func (b *busyShard) removeWithin(ctx context.Context, ignored ...string) error {
+	b.t.Helper()
+	_, err := b.deleter.DeleteStream(ctx, v.DeleteStreamRequest_builder{StreamType: "cart", StreamId: "bad", IgnoredSubscribers: ignored}.Build())
+	close(b.ended)
 	b.pending.Wait()
+	b.ended = make(chan struct{})
 	if (b.steps.begin != nil || b.steps.read != nil) && b.steps.ran == 0 {
 		b.t.Fatal("no step ran during the deletion")
 	}
@@ -218,7 +280,11 @@ func TestDeletionFinishesWhileItsShardIsBusy(t *testing.T) {
 	for name, other := range map[string]func(*busyShard){
 		"a worker acknowledges": (*busyShard).work,
 		"an operator pauses and resumes": func(b *busyShard) {
-			if _, err := b.PauseSubscriber(b.t.Context(), v.PauseSubscriberRequest_builder{Subscriber: "mail", Paused: !b.progress("mail").Paused}.Build()); err != nil {
+			ps, err := b.SubscriberProgress(b.t.Context(), []string{"mail"})
+			if err == nil {
+				_, err = b.PauseSubscriber(b.t.Context(), v.PauseSubscriberRequest_builder{Subscriber: "mail", Paused: !ps[0].Paused}.Build())
+			}
+			if err != nil {
 				b.t.Error(err)
 			}
 		},
@@ -229,6 +295,12 @@ func TestDeletionFinishesWhileItsShardIsBusy(t *testing.T) {
 		},
 		"a command writes to another stream": func(b *busyShard) {
 			if err := b.add("good", 1); err != nil {
+				b.t.Error(err)
+			}
+		},
+		// PostgreSQL fails an attempt only if both commit during it, in this order.
+		"a handler records a step before a command is rejected": func(b *busyShard) {
+			if err := errors.Join(b.step(b.t.Context(), "other", "good"), b.reject()); err != nil {
 				b.t.Error(err)
 			}
 		},
@@ -260,7 +332,9 @@ func TestDeletionWaitsForAWorkerWithItsLane(t *testing.T) {
 			t.Error(err)
 		}
 		b.pending.Go(func() {
-			for !b.blocks(tx.Conn()) {
+			defer func() { _ = tx.Rollback(context.Background()) }()
+			if !b.awaitWaiter(tx.Conn()) {
+				return
 			}
 			if _, err := tx.Exec(t.Context(), `UPDATE urdr_grants SET issued_at=clock_timestamp() WHERE name='mail'`); err != nil {
 				t.Error("the worker lost its lane:", err)
@@ -270,8 +344,8 @@ func TestDeletionWaitsForAWorkerWithItsLane(t *testing.T) {
 			}
 		})
 	}
-	if err := b.remove("mail"); err != nil || b.steps.attempts != 2 || b.steps.n.Load() != 0 {
-		t.Fatalf("deletion = %v after %d attempts and %d deadlocks, want success after 2 without any", err, b.steps.attempts, b.steps.n.Load())
+	if err := b.remove("mail"); err != nil || b.steps.attempts < 2 || b.steps.n.Load() != 0 {
+		t.Fatalf("deletion = %v after %d attempts and %d deadlocks, want success after a wait without any", err, b.steps.attempts, b.steps.n.Load())
 	}
 	b.holds(0, 0)
 }
@@ -343,7 +417,8 @@ func TestCancelledDeletionStopsWaiting(t *testing.T) {
 		}
 		b.pending.Go(func() {
 			defer func() { _ = worker.Rollback(t.Context()) }()
-			for !b.blocks(worker.Conn()) {
+			if !b.awaitWaiter(worker.Conn()) {
+				return
 			}
 			cancel()
 			soon, done := context.WithTimeout(t.Context(), 5*time.Second)
@@ -353,8 +428,7 @@ func TestCancelledDeletionStopsWaiting(t *testing.T) {
 			}
 		})
 	}
-	_, err := b.deleter.DeleteStream(ctx, v.DeleteStreamRequest_builder{StreamType: "cart", StreamId: "bad", IgnoredSubscribers: []string{"mail"}}.Build())
-	b.pending.Wait()
+	err := b.removeWithin(ctx, "mail")
 	if !errors.Is(err, context.Canceled) || b.steps.attempts != 2 {
 		t.Fatalf("deletion = %v after %d attempts, want the 2nd to be cancelled", err, b.steps.attempts)
 	}
