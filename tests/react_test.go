@@ -322,7 +322,7 @@ func TestReactWithHistoryUpcasts(t *testing.T) {
 	t.Parallel()
 	app := urdr.New(urdrtest.NewCluster())
 	r, accounts, seen := overdraft(app)
-	accounts.Upcast(func(e *testv1.AccountEvent) *testv1.AccountEvent {
+	accounts.Upcast("v1", func(e *testv1.AccountEvent) *testv1.AccountEvent {
 		if d := e.GetDeposited(); d != nil {
 			d.SetAmount(d.GetAmount() * 10)
 		}

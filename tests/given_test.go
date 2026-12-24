@@ -76,7 +76,7 @@ func TestGivenClaimsUniqueValues(t *testing.T) {
 func TestGivenStoresAnOlderShape(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
-	f.accounts.Upcast(func(e *testv1.AccountEvent) *testv1.AccountEvent {
+	f.accounts.Upcast("v1", func(e *testv1.AccountEvent) *testv1.AccountEvent {
 		if d := e.GetDeposited(); d != nil {
 			return testv1.MoneyIn_builder{Cents: d.GetAmount() * 100}.AccountEvent()
 		}
@@ -97,7 +97,7 @@ func TestGivenStoresAnOlderShape(t *testing.T) {
 func TestGivenLeavesTheEventsAsTheyAre(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
-	f.accounts.Upcast(func(e *testv1.AccountEvent) *testv1.AccountEvent {
+	f.accounts.Upcast("v1", func(e *testv1.AccountEvent) *testv1.AccountEvent {
 		if d := e.GetDeposited(); d != nil {
 			d.SetAmount(d.GetAmount() * 100)
 		}

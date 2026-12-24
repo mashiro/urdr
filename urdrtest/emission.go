@@ -1,0 +1,139 @@
+package urdrtest
+
+import (
+	"bytes"
+	"context"
+	"maps"
+
+	v "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/internal/cellatomic"
+	"github.com/mashiro/urdr/internal/cellstate"
+	"github.com/mashiro/urdr/internal/emission"
+)
+
+type emissionService = emission.Service
+
+// emissions is the contract of a database as one Cluster reaches it.
+type emissions struct{ c *Cluster }
+
+func (d *database) emissionRecord(key string) ([]byte, error) { return d.emissionRecords[key], nil }
+
+// contract returns the active definition. The caller holds the lock.
+func (c *Cluster) contract() (*emission.Definition, error) {
+	return c.known.Version(c.emission, c.emissionRecord)
+}
+
+func (e emissions) Identity() (source, epoch string) { return e.c.source, e.c.Epoch() }
+
+func (e emissions) Read(ctx context.Context, fn func(emission.Get) error) error {
+	return e.Update(ctx, func(tx emission.Tx) error { return fn(tx.Get) })
+}
+
+func (e emissions) Update(ctx context.Context, fn func(emission.Tx) error) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := e.c.lock(); err != nil {
+		return err
+	}
+	defer e.c.mu.Unlock()
+	tx := &emissionTx{e.c, e.c.emission, map[string][]byte{}}
+	if err := fn(tx); err != nil {
+		return err
+	}
+	e.c.emission = tx.version
+	maps.Copy(e.c.emissionRecords, tx.records)
+	return nil
+}
+
+func (e emissions) DropClaims(ctx context.Context, namespace string) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	if err := e.c.lock(); err != nil {
+		return false, err
+	}
+	defer e.c.mu.Unlock()
+	maps.DeleteFunc(e.c.claims, func(k cellatomic.Key, _ *claimGroup) bool { return k.Namespace == namespace })
+	for _, groups := range e.c.groups {
+		delete(groups, namespace)
+	}
+	return false, nil
+}
+
+// emissionTx holds the records back until the transaction succeeds.
+type emissionTx struct {
+	c       *Cluster
+	version uint64
+	records map[string][]byte
+}
+
+func (tx *emissionTx) Get(key string) ([]byte, error) {
+	if value, ok := tx.records[key]; ok {
+		return value, nil
+	}
+	return tx.c.emissionRecord(key)
+}
+
+func (tx *emissionTx) Put(key string, value []byte) error {
+	tx.records[key] = bytes.Clone(value)
+	return nil
+}
+
+func (*emissionTx) Stop() error { return nil }
+
+func (tx *emissionTx) SetVersion(version uint64) error {
+	tx.version = version
+	return nil
+}
+
+func (tx *emissionTx) Written(typ string) (bool, error) {
+	for ref := range tx.c.streams {
+		if ref.Type == typ {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func (tx *emissionTx) Ends() ([]string, error) {
+	ends := make([]string, tx.c.shards)
+	for j, log := range tx.c.logs {
+		if len(log) > 0 {
+			ends[j] = log[len(log)-1].GetPosition()
+		}
+	}
+	return ends, nil
+}
+
+func (tx *emissionTx) Group(name string) (*v.GroupContract, error) {
+	placed := true
+	for j := range tx.c.shards {
+		l := tx.c.lanes[laneKey{name, j}]
+		placed = placed && l != nil && !l.unstarted
+	}
+	return cellstate.Group(name, tx.c.state[0][cellstate.ContractKey(name)], tx.c.owners(name), placed)
+}
+
+func (tx *emissionTx) Handled(name string, ends []string) (bool, error) {
+	for j, end := range ends {
+		if end == "" {
+			continue
+		}
+		_, last, err := tx.c.place(end)
+		if err != nil {
+			return false, err
+		}
+		if l := tx.c.lanes[laneKey{name, j}]; l == nil || l.unstarted || l.ack < last || l.Parked > 0 {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
+func (tx *emissionTx) Claim(r *v.CommitAtomicRequest) error {
+	if tx.c.deleted[cellatomic.Ref(r.GetDecisions()[0])] {
+		return nil
+	}
+	return tx.c.applyClaims(r)
+}

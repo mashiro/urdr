@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"errors"
@@ -12,6 +13,7 @@ import (
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/cellatomic"
 	"github.com/mashiro/urdr/internal/commandtoken"
+	"github.com/mashiro/urdr/internal/emission"
 	"github.com/mashiro/urdr/store"
 )
 
@@ -23,16 +25,54 @@ func sqlBytes(data []byte) []byte {
 	return data
 }
 
+func uniqueOps(r *v.CommitAtomicRequest) []store.UniqueOp {
+	var ops []store.UniqueOp
+	for _, u := range r.GetUniques() {
+		ops = append(ops, store.UniqueOp{Stream: cellatomic.Ref(r.GetDecisions()[u.GetStreamIndex()]), Namespace: u.GetNamespace(),
+			Claim: u.GetClaim(), Release: u.GetRelease(), ReleaseAll: u.GetReleaseAll()})
+	}
+	return ops
+}
+
+// append stores what the active emission contract allows. A refusal comes
+// after the saved outcome of the same command.
+func (c *cell) append(ctx context.Context, req *v.CommitAtomicRequest, a appendRequest) ([]event, error) {
+	var records []event
+	err := c.emission.current(ctx, func(d *emission.Definition) error {
+		if refusal := d.Check(c.Epoch(), req); refusal != nil {
+			var shards []int16
+			for _, w := range a.Writes {
+				shards = append(shards, c.db.shard(w.Stream))
+			}
+			if err := c.emission.verify(ctx, d, shards); err != nil {
+				return err
+			}
+			if _, found, err := c.db.Outcome(ctx, a.Outcome.Key, a.Retention); err != nil || found {
+				return cmp.Or(err, errDuplicateCommand)
+			}
+			return refusal
+		}
+		a.Uniques, a.Emission = uniqueOps(d.Stored(req)), d.Version()
+		var err error
+		records, err = c.db.AppendBatch(ctx, a)
+		return err
+	})
+	return records, err
+}
+
 // CommitAtomic uses the same guarded batch for a single decision or a pair.
 func (c *cell) CommitAtomic(ctx context.Context, req *v.CommitAtomicRequest) (*v.CommitAtomicResponse, error) {
 	if err := cellatomic.Validate(req); err != nil {
 		return nil, err
 	}
 	ds := req.GetDecisions()
+	if err := emission.CheckEpoch(c.Epoch(), ds...); err != nil {
+		return nil, err
+	}
 	f := ds[0]
 	hash := sha256.Sum256(f.GetPayload())
 	key := decisionKey(cellatomic.Ref(f), f.GetCommandId(), f.GetEphemeralOutcome())
-	out := outcome{Key: key, Epoch: c.tokens.Epoch(), Command: f.GetCommand(), RequestHash: hash[:], Rejection: f.GetRejection(),
+	out := outcome{Key: key, Epoch: c.Epoch(), Command: f.GetCommand(), RequestHash: hash[:], Rejection: f.GetRejection(),
 		TokenExpires: commandtoken.Expiry(c.db.recordedNow(), c.db.tokenLifetime)}
 	a := appendRequest{
 		Outcome:      &out,
@@ -58,16 +98,13 @@ func (c *cell) CommitAtomic(ctx context.Context, req *v.CommitAtomicRequest) (*v
 			a.Snapshots = append(a.Snapshots, store.SnapshotWrite{Stream: ref, StateVersion: s.GetStateVersion(), Snapshot: store.Snapshot{Version: s.GetVersion(), Data: sqlBytes(s.GetData())}})
 		}
 	}
-	for _, u := range req.GetUniques() {
-		a.Uniques = append(a.Uniques, store.UniqueOp{Stream: refs[u.GetStreamIndex()], Namespace: u.GetNamespace(), Claim: u.GetClaim(), Release: u.GetRelease(), ReleaseAll: u.GetReleaseAll()})
-	}
 	c.purgeOutcomes(ctx)
 	// Eventless decisions, including rejections, must check the deletion
 	// marker and their versions in the same transaction as the outcome.
-	records, err := c.db.AppendBatch(ctx, a)
+	records, err := c.append(ctx, req, a)
 	if err == nil && len(records) > 0 {
-		for _, u := range a.Uniques {
-			if u.ReleaseAll {
+		for _, u := range req.GetUniques() {
+			if u.GetReleaseAll() {
 				c.nextSweep.Store(0)
 				break
 			}
@@ -85,14 +122,14 @@ func (c *cell) CommitAtomic(ctx context.Context, req *v.CommitAtomicRequest) (*v
 		if out, err = c.duplicateOutcome(ctx, err, key, a.Retention); err != nil {
 			return nil, err
 		}
-	} else if connect.CodeOf(err) == connect.CodeResourceExhausted {
+	} else if err != nil && connect.CodeOf(err) != connect.CodeUnknown {
 		return nil, err
 	} else if err != nil && c.db.IsUniqueViolation(err) {
 		return nil, connect.NewError(connect.CodeAlreadyExists, "value already claimed")
 	} else if err != nil {
 		return nil, storageError(err)
 	}
-	return c.atomicResponse(out, refs, f.GetCommand(), hash[:], replayed)
+	return c.atomicResponse(ctx, out, refs, f.GetCommand(), hash[:], replayed)
 }
 
 // duplicateOutcome returns the recorded outcome of a command from the error of
@@ -113,7 +150,7 @@ func (c *cell) duplicateOutcome(ctx context.Context, duplicate error, key string
 	return out, nil
 }
 
-func (c *cell) atomicResponse(out outcome, refs []store.StreamRef, name string, hash []byte, replayed bool) (*v.CommitAtomicResponse, error) {
+func (c *cell) atomicResponse(ctx context.Context, out outcome, refs []store.StreamRef, name string, hash []byte, replayed bool) (*v.CommitAtomicResponse, error) {
 	if err := c.db.known(out.Epoch); err != nil {
 		return nil, err
 	}
@@ -127,7 +164,29 @@ func (c *cell) atomicResponse(out outcome, refs []store.StreamRef, name string, 
 		}
 		versions[i] = out.Streams[i].Version
 	}
+	if replayed {
+		if err := c.checkDeleted(ctx, refs...); err != nil {
+			return nil, err
+		}
+	}
 	return v.CommitAtomicResponse_builder{Replayed: replayed, Versions: versions, Rejection: out.Rejection, Token: c.token(out)}.Build(), nil
+}
+
+// checkDeleted keeps a saved outcome from speaking for a stream that is gone.
+// A deletion lasts, so that it can be read after the outcome.
+func (c *cell) checkDeleted(ctx context.Context, refs ...store.StreamRef) error {
+	for _, ref := range refs {
+		var deleted bool
+		err := c.db.pool.QueryRow(ctx, "SELECT EXISTS(SELECT FROM urdr_deleted WHERE shard=$1 AND stream_type=$2 AND stream_id=$3) WHERE "+c.db.inEpoch(),
+			c.db.shard(ref), ref.Type, ref.ID).Scan(&deleted)
+		if err != nil {
+			return storageError(err)
+		}
+		if deleted {
+			return cellatomic.Deleted()
+		}
+	}
+	return nil
 }
 
 // token names the events of a recorded outcome. It carries the epoch of the
@@ -157,7 +216,7 @@ func (c *cell) LookupAtomic(ctx context.Context, r *v.LookupAtomicRequest) (*v.L
 		return &v.LookupAtomicResponse{}, nil
 	}
 	hash := sha256.Sum256(f.GetPayload())
-	resp, err := c.atomicResponse(out, refs, f.GetCommand(), hash[:], true)
+	resp, err := c.atomicResponse(ctx, out, refs, f.GetCommand(), hash[:], true)
 	if err != nil {
 		return nil, err
 	}
@@ -168,12 +227,21 @@ func (c *cell) LookupUnique(ctx context.Context, r *v.LookupUniqueRequest) (*v.L
 	if err := cellatomic.CheckLookup(r); err != nil {
 		return nil, err
 	}
-	ref, ok, err := c.db.LookupUnique(ctx, r.GetNamespace(), r.GetValue())
+	var owner store.StreamRef
+	err := c.emission.current(ctx, func(d *emission.Definition) error {
+		namespace, refusal := d.LookupNamespace(r.GetNamespace())
+		ref, version, err := c.db.LookupUnique(ctx, namespace, r.GetValue())
+		if err != nil {
+			return storageError(err)
+		}
+		if version != d.Version() {
+			return errEmissionChanged
+		}
+		owner = ref
+		return refusal
+	})
 	if err != nil {
-		return nil, storageError(err)
+		return nil, err
 	}
-	if !ok {
-		return &v.LookupUniqueResponse{}, nil
-	}
-	return v.LookupUniqueResponse_builder{StreamType: ref.Type, StreamId: ref.ID}.Build(), nil
+	return v.LookupUniqueResponse_builder{StreamType: owner.Type, StreamId: owner.ID}.Build(), nil
 }

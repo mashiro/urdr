@@ -10,6 +10,7 @@ import (
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/cellatomic"
 	"github.com/mashiro/urdr/internal/cellstate"
+	"github.com/mashiro/urdr/internal/emission"
 	"github.com/mashiro/urdr/internal/restore"
 	"github.com/mashiro/urdr/recovery"
 	"github.com/mashiro/urdr/store"
@@ -47,6 +48,7 @@ func (d *database) copy() *database {
 		claims: make(map[cellatomic.Key]*claimGroup, len(d.claims)), groups: map[store.StreamRef]map[string]*claimGroup{},
 		lanes: make(map[laneKey]*testLane, len(d.lanes)), grants: maps.Clone(d.grants),
 		processors: maps.Clone(d.processors), state: make(map[int32]map[string]*v.StateEntry, len(d.state)),
+		emission: d.emission, emissionRecords: maps.Clone(d.emissionRecords),
 	}
 	for j, log := range d.logs {
 		out.logs[j] = slices.Clone(log)
@@ -166,6 +168,13 @@ func (d memoryRecovery) inspect() (*recovery.Report, error) {
 		r.Events += uint64(len(log))
 	}
 	r.Subscribers = d.subscribers()
+	if err := emission.Inspect(d.emissionRecord, slices.Repeat([]uint64{d.emission}, d.shards)...); err != nil {
+		problem, err := restore.Damage("emission", err)
+		if err != nil {
+			return nil, err
+		}
+		r.Problems = append(r.Problems, problem)
+	}
 	for _, entries := range d.state {
 		n, err := cellstate.CountSchedules(slices.Collect(maps.Values(entries)))
 		if err != nil {

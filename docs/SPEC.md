@@ -152,7 +152,8 @@ it commits. Ordinary calls retain their lookup order.
 ## 4. Events and Sharded Log
 
 - Each stream type's events are one proto message with a `oneof` (a closed
-  union), stored in binary protobuf so proto evolution rules apply.
+  union), stored in binary protobuf so proto evolution rules apply. Each
+  case is a message with the default, length-prefixed encoding.
 - **Sharded log**. Every event belongs to its stream's shard. The storage
   gives it an ordering key, and the keys of a shard increase in the order of
   its events. The log width is fixed at setup.
@@ -180,7 +181,8 @@ it commits. Ordinary calls retain their lookup order.
   serializing them on a global counter. Logical shards share CPU, network
   and storage capacity. A hot stream still has one version to update.
 - **Schema changes** beyond proto's rules use registered upcasters; stored
-  events stay as written.
+  events stay as written. An upcaster has a version. Each reader converts an
+  event once. Kept state and snapshots of another version are not used.
 - **Metadata**: every event records its command name, run id, causing
   event's position (`caused_by`), correlation id, and actor.
 - **Deleting a stream**: a stream's events, snapshots, unique claims, and
@@ -202,6 +204,102 @@ it commits. Ordinary calls retain their lookup order.
 - **Personal data** is the application's to design (field encryption,
   optional fields). urdr treats no data specially.
 
+### Emission contract
+
+The emission contract of a Cell says which events writers may store and who
+has to process them. It holds, for each stream type:
+
+- the event union and the stored cases by number and name,
+- the version of the upcaster and the cases it can turn each case into,
+- the version of the claim rules in each namespace,
+- the [required processing](#6-reacting-to-events) and its owner.
+
+**Checking.** Every shard has a small control record with the epoch and the
+number of the active contract version, also when the shard has no event. A
+transaction that writes a shard compares the record there, in the same
+transaction, with what the writer sent. One transaction reads one control
+record for each shard it writes. It reads no subscriber and calls no other
+service. A cached stream, a snapshot or a reused read version never grants the
+right to write.
+
+The Cell refuses a decision of another epoch or contract version, an event
+case that the contract does not have, a case whose name and number disagree,
+data that is not one message under the number of its case, a claim without a
+rule, and a writer whose upcaster or claim rules have another version. A
+refusal stores nothing, not even an outcome. A saved outcome is still returned
+to a retried command of the same epoch. Work is granted, acknowledged and
+recorded only on a shard that a halt has not stopped. An App reads the
+contract again when the Cell refuses its version, and sends the decision once
+more if its own rules still hold.
+
+A connection belongs to the epoch that it was opened under. After a
+[restore](OPERATIONS.md#restoring-an-earlier-state) the Cell refuses every read
+and write of an older one, directly and over HTTP. So an App never stores a
+decision that it made from the state before, even at the same stream version.
+The command fails with `Aborted`, which is not a decision. The App does not
+decide it again: an attempt whose answer got lost may have succeeded before the
+restore.
+
+A handler can go on after a restore because of a former event and use an App
+that was opened later. The source and epoch of that event travel in the context
+of the handler and in the `Reaction` or `Delivery`. The App compares them, and
+refuses the commands, timers and steps that come from another epoch. It cannot
+refuse what it cannot recognize: input without either of them, and values that
+were read before the restore. The Cell carries that out like new work. Stop
+every process before a restore, as
+the [procedure](OPERATIONS.md#restoring-an-earlier-state) requires.
+
+A stream type that no App has declared is not in the contract. The Cell stores
+its events as before.
+
+**Changing.** An App that starts adds what cannot contradict a stored event: a
+new stream type, a new event case, and the processing required for them. While
+the owner of that processing has not started or has a damaged lane, the App
+leaves out its stream type and goes on with the others.
+Every other change is an operation with an ID that the caller chooses:
+
+1. *Begin* closes the affected events for all writers. Only then does it
+   record the end of every shard as the cut. An event that a slow writer
+   stored in time is at or before the cut.
+2. *Rebuild* applies the new claim rules to the stored events, if they
+   changed. The new claims are kept apart from the active ones. Two streams
+   with one value end the operation without a change. Until activation nobody
+   can claim, release or look up a value in the namespace. The rebuild goes
+   in pages. A stream that is deleted between two of them loses only its own
+   claims.
+3. *Activate* requires that the owners of required processing have handled
+   the events up to the cut, if the upcaster of their stream type changes or
+   their obligation ends. An owner that has a parked stream on a shard with
+   events up to the cut is not done, also when the stream is parked for an event
+   after it. An owner with a halted lane has to be repaired first, on whatever
+   shard, because the Cell no longer knows its position there. *Activate* then
+   makes the new contract the active one on all shards in one transaction.
+4. *Abort* opens the events again under the former contract. It is possible
+   until activation. It is also the way out when an owner has to store a
+   closed event before it is done, which the Cell cannot foresee. The change
+   reports the failure of the owner while it waits.
+
+The release that begins an operation has to know every stream type with claims
+in a namespace that it rebuilds, and every case that the contract has for that
+type. The Cell refuses the operation otherwise, before it closes an event. A
+stored event that the release cannot read during the rebuild ends the
+operation without a change.
+
+The Cell stores the definition of a version before any control record names
+it. A version never changes. A change of the upcaster or the claim rules
+closes the stream type. A change of required processing closes only the
+stored cases that can turn into a required one. When the upcaster does not
+say which cases it changes, that is the whole stream type. Repeating a step
+returns the state of the operation. A step of another epoch, operation or
+number changes nothing, and the ID of an ended operation never starts
+another one. A restore keeps the contract and a running operation, which the
+new epoch can complete or abort. The Cell runs one operation at a time.
+
+A new version of an upcaster changes which state, claims and work follow from
+the stored events. Processes of the former release cannot store events of the
+type afterwards, nor receive work with them. Processes of the new
+release wait in the same way before activation.
+
 ## 5. Read Models, Uniqueness, and Queries
 
 - **Application-owned read models**: a dedicated reactor may deliver
@@ -217,7 +315,7 @@ it commits. Ordinary calls retain their lookup order.
   never changes, and an event with one is never applied again. The stream's
   current event, converted once from the stored bytes, decides whether the View
   applies it. The contract of a generation is immutable and covers the stream
-  types, cases, conversions, revision and order. The application's database
+  types, cases, conversion versions, revision and order. The application's database
   stores it with the Cell's source and epoch, and the Cell binds the View's
   progress to the generation's ID. Either side refuses the other when they do not
   match. The application's database accepts updates and publications of one epoch
@@ -243,7 +341,9 @@ it commits. Ordinary calls retain their lookup order.
   A new owner can claim the value as soon as the invalidation commits.
   Cleanup runs in bounded pages and cannot revoke a newer claim.
   Collisions return `AlreadyExists`. `Lookup` checks a bounded number of
-  keys to resolve a value to its current stream ID.
+  keys to resolve a value to its current stream ID. A stream type has one
+  claim rule per namespace, with a version. Stored events have claims only
+  under the version of the [emission contract](#emission-contract).
 - **Reading a stream**: history (with version cursor and newest-first
   support) and state at any version are read directly from the stream.
 - **Queries** read stream state or call application handlers. Generated
@@ -278,6 +378,15 @@ it commits. Ordinary calls retain their lookup order.
   subscriber's lanes, is `DataLoss` and never a free name. `Migrate` fails on a mismatch. `Run` leaves the refused
   group or reactor out and runs the others. These checks assume trusted
   workers and a Cell server that supports fixed groups.
+- **Required processing**. `WithRequiredProcessing` makes the handlers of a
+  View or an Action part of the emission contract. A case that a handler
+  requires can be stored only while the contract names an owner for it. For
+  a stream type that has events, the obligation starts after the cut of an
+  operation. Removing the handler from the code does not remove it from the
+  contract. An operation ends it when the caller names it. A tracked View cannot
+  have the option, because each generation would be another owner. The contract
+  proves that the owner is registered and has passed the events up to a cut.
+  It does not prove that a handler wrote its data.
 - **Action keys** derive from the source-scoped event position, processing
   ID, effect name and optional item ID. An item can be any string. An empty
   item differs from none. Keys survive worker changes and retries. The
@@ -363,7 +472,8 @@ it commits. Ordinary calls retain their lookup order.
 ## 7. Snapshots
 
 Opt-in per stream type, stored co-located by `shard` with a `state_version`
-tag; old snapshots are ignored when the state version changes.
+tag; old snapshots are ignored when the state version or the version of the
+upcaster changes.
 
 ## 8. Telemetry and Operations
 

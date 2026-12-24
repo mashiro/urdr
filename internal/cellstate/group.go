@@ -155,7 +155,7 @@ func readContract(name string, stored *v.StateEntry) (*v.GroupContract, error) {
 	}
 	g := new(v.GroupContract)
 	if err := proto.Unmarshal(stored.GetValue(), g); err != nil || len(g.GetHandlers()) == 0 {
-		return nil, connect.Errorf(connect.CodeDataLoss, "the contract of subscriber %q is damaged", name)
+		return nil, ContractDamaged(name)
 	}
 	if newer(g) {
 		return nil, incompatible("a newer urdr version registered the contract of subscriber %q", name)
@@ -163,12 +163,15 @@ func readContract(name string, stored *v.StateEntry) (*v.GroupContract, error) {
 	return g, nil
 }
 
-// Owner is what one lane of a subscriber says about its registration.
+// Owner is what one lane of a subscriber says about its registration, or the
+// record of its first start.
 type Owner struct {
 	ContractID string
 	Started    bool
 	// Damaged tells that the lane may have lost its contract.
 	Damaged bool
+	// Start tells that this is the record of the first start and not a lane.
+	Start bool
 }
 
 // Started tells whether a subscriber has a position.
@@ -185,16 +188,34 @@ func registered(name string, stored *v.StateEntry, owners []Owner) (*v.GroupCont
 	if err != nil {
 		return nil, err
 	}
-	if g == nil {
-		return nil, lostContract(name, owners)
-	}
+	return g, checkOwners(name, g, owners)
+}
+
+// checkOwners tells which records do not fit together. It blames one only if
+// nothing else can be wrong. g is nil if no contract is stored.
+func checkOwners(name string, g *v.GroupContract, owners []Owner) error {
 	id := ContractID(g)
+	var lane, start, agrees bool
 	for _, o := range owners {
-		if o.Started && !o.Damaged && o.ContractID != id {
-			return nil, connect.Errorf(connect.CodeDataLoss, "the contract of subscriber %q is not the one its lanes belong to: restore it or use a new name", name)
+		differs := o.ContractID != id
+		if g != nil {
+			differs = differs && o.Started && !o.Damaged
 		}
+		start = start || differs && o.Start
+		lane = lane || differs && !o.Start
+		agrees = agrees || !differs && o.Started && !o.Damaged && !o.Start
 	}
-	return g, nil
+	switch {
+	case !lane && !start:
+		return nil
+	case !lane && agrees:
+		return StartDamaged(name)
+	case g == nil && !agrees:
+		return connect.Errorf(connect.CodeDataLoss, "the contract of subscriber %q is missing: restore it or use a new name", name)
+	case !lane:
+		return connect.Errorf(connect.CodeDataLoss, "the contract and the start record of subscriber %q do not belong together: restore them or use a new name", name)
+	}
+	return connect.Errorf(connect.CodeDataLoss, "the contract of subscriber %q does not belong to every lane: either can be damaged, so compare the lanes with each other before you restore one, or use a new name", name)
 }
 
 // CheckOwners reports a contract that is damaged, lost or not the one of the
@@ -204,12 +225,32 @@ func CheckOwners(name string, stored *v.StateEntry, owners []Owner) error {
 	return err
 }
 
-// lostContract reports lanes of a fixed group whose contract is not stored.
-func lostContract(name string, owners []Owner) error {
-	if slices.ContainsFunc(owners, func(o Owner) bool { return o.ContractID != "" }) {
-		return connect.Errorf(connect.CodeDataLoss, "the contract of subscriber %q is missing: restore it or use a new name", name)
+// StartDamaged reports a record of the first start that does not fit healthy
+// lanes, or that nobody can read.
+func StartDamaged(name string) error {
+	return connect.Errorf(connect.CodeDataLoss, "the start record of subscriber %q is damaged: restore it, or clear it if every lane of the subscriber is healthy", name)
+}
+
+// ContractDamaged reports a contract that nobody can read.
+func ContractDamaged(name string) error {
+	return connect.Errorf(connect.CodeDataLoss, "the contract of subscriber %q is damaged", name)
+}
+
+// Group returns the contract of a View or an Action for a change that depends
+// on its work. It checks the contract like a registration does. The result is
+// nil until every lane is placed, which the next registration does.
+func Group(name string, stored *v.StateEntry, owners []Owner, placed bool) (*v.GroupContract, error) {
+	g, err := registered(name, stored, owners)
+	if err != nil {
+		return nil, err
 	}
-	return nil
+	if g == nil && Started(owners) {
+		return nil, connect.Errorf(connect.CodeFailedPrecondition, "subscriber %q is a Reactor and not a View or an Action", name)
+	}
+	if !placed {
+		return nil, nil
+	}
+	return g, nil
 }
 
 // CheckUnfixed refuses an administrative change that only a Reactor allows.
@@ -217,7 +258,7 @@ func CheckUnfixed(name string, stored *v.StateEntry, owners []Owner) error {
 	if stored.GetVersion() != 0 {
 		return ProtectedGroup()
 	}
-	return lostContract(name, owners)
+	return checkOwners(name, nil, owners)
 }
 
 // Register compares the registration with the entry of ContractKey and the

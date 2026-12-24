@@ -113,6 +113,59 @@ func TestRegisterReportsADamagedContract(t *testing.T) {
 	}
 }
 
+// The record of the first start and the lanes tell different things when one of
+// them is damaged. The error names the one that stands alone, because repairing
+// another one could move a healthy position.
+func TestGroupNamesTheDamagedRecord(t *testing.T) {
+	g := testContract()
+	data, err := proto.Marshal(g)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored := v.StateEntry_builder{Version: 1, Value: data}.Build()
+	id := ContractID(g)
+	lane := func(id string) Owner { return Owner{ContractID: id, Started: true} }
+	start := func(id string) Owner { return Owner{ContractID: id, Started: true, Start: true} }
+	halted := Owner{Started: true, Damaged: true}
+	for _, tc := range []struct {
+		name   string
+		stored *v.StateEntry
+		owners []Owner
+		placed bool
+		found  bool
+		code   connect.Code
+		says   string
+	}{
+		{"unregistered", nil, nil, false, false, 0, ""},
+		{"paused before the start", nil, []Owner{{}}, false, false, 0, ""},
+		{"complete", stored, []Owner{start(id), lane(id)}, true, true, 0, ""},
+		{"a halted lane without its contract", stored, []Owner{start(id), halted, lane(id)}, true, true, 0, ""},
+		{"a cleared lane", stored, []Owner{start(id), lane(id)}, false, false, 0, ""},
+		{"all lanes cleared", stored, []Owner{start(id)}, false, false, 0, ""},
+		{"no start record", stored, []Owner{lane(id)}, true, true, 0, ""},
+		{"a Reactor", nil, []Owner{start(""), lane("")}, true, false, connect.CodeFailedPrecondition, "is a Reactor"},
+		{"a Reactor with cleared lanes", nil, []Owner{start("")}, false, false, connect.CodeFailedPrecondition, "is a Reactor"},
+		{"the start record of another", stored, []Owner{start("other"), lane(id)}, true, false, connect.CodeDataLoss, "the start record of"},
+		{"the start record of a Reactor", stored, []Owner{start(""), lane(id)}, true, false, connect.CodeDataLoss, "the start record of"},
+		{"a Reactor with the start record of a group", nil, []Owner{start(id), lane("")}, true, false, connect.CodeDataLoss, "the start record of"},
+		// Nothing tells which side is damaged, even if most records agree.
+		{"the contract of another", stored, []Owner{start("other"), lane("other")}, true, false, connect.CodeDataLoss, "either can be damaged"},
+		{"one lane of another", stored, []Owner{start(id), lane(id), lane("other"), lane(id)}, true, false, connect.CodeDataLoss, "either can be damaged"},
+		{"one lane of a Reactor", stored, []Owner{start(id), lane(id), lane("")}, true, false, connect.CodeDataLoss, "either can be damaged"},
+		{"a Reactor with one lane of a group", nil, []Owner{start(""), lane(""), lane(id)}, true, false, connect.CodeDataLoss, "either can be damaged"},
+		{"a contract without lanes that agree", stored, []Owner{start("other"), halted}, false, false, connect.CodeDataLoss, "the contract and the start record of"},
+		{"a lost contract", nil, []Owner{start(id), lane(id)}, true, false, connect.CodeDataLoss, "is missing"},
+		{"a lost contract without lanes", nil, []Owner{start(id)}, false, false, connect.CodeDataLoss, "is missing"},
+	} {
+		got, err := Group("notices", tc.stored, tc.owners, tc.placed)
+		if code := connect.CodeOf(err); (err != nil || tc.code != 0) && code != tc.code || (got != nil) != tc.found {
+			t.Errorf("%s = %v, %v, want %v", tc.name, got, err, tc.code)
+		} else if err != nil && !strings.Contains(err.Error(), tc.says) {
+			t.Errorf("%s = %v, want %q", tc.name, err, tc.says)
+		}
+	}
+}
+
 // A contract can hold hundreds of long names, and the error goes to a log.
 func TestContractMismatchIsBrief(t *testing.T) {
 	old, now := testContract(), testContract()

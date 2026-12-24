@@ -834,6 +834,11 @@ func TestInspectFindsDamage(t *testing.T) {
 	if _, err := g.StartSubscriber(ctx, v.StartSubscriberRequest_builder{Subscriber: "list"}.Build()); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := g.ExtendEmission(ctx, v.ExtendEmissionRequest_builder{SourceEpoch: g.log.Epoch(), Declared: v.EmissionContract_builder{Types: []*v.EmissionType{
+		v.EmissionType_builder{StreamType: "order", EventUnion: "shop.v1.Event", Cases: []*v.EmissionCase{v.EmissionCase_builder{Number: 1, Name: "added"}.Build()}}.Build(),
+	}}.Build()}.Build()); err != nil {
+		t.Fatal(err)
+	}
 	ref := streamRef(decision("a", "one", 0, 1))
 	j := g.shard(ref)
 	logs := func(tx fdb.Transaction, j int) []fdb.KeyValue {
@@ -893,6 +898,18 @@ func TestInspectFindsDamage(t *testing.T) {
 			}
 			tx.Set(g.streamKey("outcome", ref, "one"), append(make([]byte, 12), raw...))
 		},
+		"emission control lost":       func(tx fdb.Transaction) { tx.Clear(g.controlKey(1)) },
+		"emission control unreadable": func(tx fdb.Transaction) { tx.Set(g.controlKey(0), []byte("bad")) },
+		"emission control of another version": func(tx fdb.Transaction) {
+			c, err := readControl(tx.Get(g.controlKey(1)).MustGet())
+			if err != nil {
+				panic(err)
+			}
+			c.version++
+			tx.Set(g.controlKey(1), c.pack())
+		},
+		"emission state lost":         func(tx fdb.Transaction) { tx.ClearRange(tupleChildren(g.key(0, "emission-record", "state"))) },
+		"emission records bad":        func(tx fdb.Transaction) { tx.Set(g.key(0, "emission-record", "state", 0), []byte("bad")) },
 		"shards beyond":               func(tx fdb.Transaction) { tx.Set(g.key(2, "counter"), []byte("x")) },
 		"shards before":               func(tx fdb.Transaction) { tx.Set(g.key(-1, "counter"), []byte("x")) },
 		"progress of a damaged start": func(tx fdb.Transaction) { tx.Set(g.key(0, "started", "list"), []byte("bad")) },

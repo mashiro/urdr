@@ -63,6 +63,10 @@ run_suite() {
             TestDeletionLeavesNoStep TestDeletionLeavesTheCountHigh
             TestDeletionCountIsCorrectedByAnAcknowledgement TestDeletionRemovesALongFailure
             TestDeletionBesideAClearedLane TestARestoreStopsADeletion
+            TestHaltConflictsWithEveryChange TestHintedPacketSeesTheCell TestAuditRenewalConflictsWithNothing TestLargeContract TestLostContract
+            TestWrittenConflictsWithTheFirstEvent TestHaltedLaneOfRequiredProcessing
+            TestChangeGoesOnBesideDelivery TestChangeConflictsWithWhatItReliesOn TestChangeWaitsForItsCut TestChangeLooksForParkedStreams TestChangeNamesTheDamagedRecord
+            TestChangeNamesTheEventCounter TestPausingAfterARepairAlignsTheLanes
             FuzzFoundationDBCell)
     fi
     echo "Testing $1"

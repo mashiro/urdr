@@ -1,6 +1,13 @@
 package urdr
 
-import "github.com/mashiro/urdr/internal/cellatomic"
+import (
+	"errors"
+
+	"connectrpc.com/connect/v2"
+
+	"github.com/mashiro/urdr/internal/cellatomic"
+	"github.com/mashiro/urdr/internal/emission"
+)
 
 // TokenExpired reports whether err, also from an RPC, refuses a command token
 // because its query period is over. The command stays committed. Read without
@@ -14,11 +21,27 @@ func TokenExpired(err error) bool { return cellatomic.IsTokenExpired(err) }
 //     database still has the command.
 //   - A cursor of a subscription. The events after the restore point are gone,
 //     so decide where to start again.
-//   - This process. Every call fails until it opens the Cell again. A token or
-//     a cursor in the request can still be good. Such an error has the code
-//     FailedPrecondition, and not InvalidArgument.
+//   - This process. Reopen the Cell. A token or cursor in the request may
+//     still be valid. The Cell reports FailedPrecondition and the App can
+//     return Aborted when the restore interrupted a command.
+//   - Work that a handler or a schedule took before the restore and does through
+//     an App that was opened after it.
 //   - A generation of a tracked View. Its tables can hold events that are gone.
 //     Build the View again under a new name.
 func BeforeRestore(err error) bool {
-	return cellatomic.IsTokenRestored(err) || cellatomic.IsCursorRestored(err) || cellatomic.IsRestored(err) || cellatomic.IsViewRestored(err)
+	return cellatomic.IsTokenRestored(err) || cellatomic.IsCursorRestored(err) || cellatomic.IsRestored(err) || emission.IsRestored(err) || cellatomic.IsViewRestored(err)
+}
+
+// undecided keeps a restore from looking like a decision. The storage refuses a
+// process from before it with FailedPrecondition, which ends a command, a timer
+// or a remote call as a business rule would. Handlers and callers get Aborted
+// with the same reason, because the restore has decided nothing about their work.
+func undecided(err error) error {
+	switch e, ok := errors.AsType[*connect.Error](err); {
+	case emission.IsRestored(err):
+		return emission.Restored()
+	case ok && cellatomic.IsRestored(err):
+		return cellatomic.WithReason(connect.NewError(connect.CodeAborted, e.Message()), cellatomic.RestoredReason)
+	}
+	return err
 }

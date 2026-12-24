@@ -1,7 +1,9 @@
 // One subscriber on two shards. Contracts 1 and 2 are fixed groups, 0 is a
 // Reactor. An audit reads a page of lanes and halts the damaged ones later. An
 // operator clears a damaged or halted lane, also between the two steps. The
-// start record stays then. The contract itself can get lost.
+// start record stays then. The contract itself can get lost. A change of the
+// emission contract looks at the lanes first and at the contract later, and
+// tells whether the contract is lost.
 module Halts {
   pure val fault = "normal"
 
@@ -18,9 +20,14 @@ module Halts {
   var lane: int -> Lane
   var seen: Set[int]
   var owner: int
+  // What the change saw first. lost is history: the contract was gone then.
+  var asked: { open: bool, first: bool, lost: bool }
   // History for the invariants. No step reads them to decide anything.
   var sound: bool
   var spared: bool
+  var told: bool
+
+  pure val idle = { open: false, first: false, lost: false }
 
   action init = all {
     record' = 0,
@@ -28,8 +35,10 @@ module Halts {
     lane' = shards.mapBy(j => missing),
     seen' = Set(),
     owner' = nobody,
+    asked' = idle,
     sound' = true,
     spared' = true,
+    told' = true,
   }
 
   val started = start != nobody or shards.exists(j => lane.get(j).state != "missing")
@@ -53,6 +62,8 @@ module Halts {
       sound' = (sound and Set(nobody, c).contains(owner)),
       seen' = seen,
       spared' = spared,
+      asked' = asked,
+      told' = told,
     }
   }
 
@@ -65,6 +76,8 @@ module Halts {
     owner' = owner,
     sound' = sound,
     spared' = spared,
+    asked' = asked,
+    told' = told,
   }
 
   // A Reactor starts with its first grant, without a registration. That grant
@@ -79,6 +92,8 @@ module Halts {
       seen' = seen,
       owner' = owner,
       spared' = spared,
+      asked' = asked,
+      told' = told,
     },
     all {
       c == 0,
@@ -89,6 +104,8 @@ module Halts {
       record' = record,
       seen' = seen,
       spared' = spared,
+      asked' = asked,
+      told' = told,
     },
   }
 
@@ -103,6 +120,8 @@ module Halts {
     owner' = owner,
     sound' = sound,
     spared' = spared,
+    asked' = asked,
+    told' = told,
   }
 
   action read(j: int): bool = all {
@@ -114,6 +133,8 @@ module Halts {
     owner' = owner,
     sound' = sound,
     spared' = spared,
+    asked' = asked,
+    told' = told,
   }
 
   action halt(j: int): bool = {
@@ -127,6 +148,8 @@ module Halts {
       start' = start,
       owner' = owner,
       sound' = sound,
+      asked' = asked,
+      told' = told,
     }
   }
 
@@ -139,16 +162,56 @@ module Halts {
     owner' = owner,
     sound' = sound,
     spared' = spared,
+    asked' = asked,
+    told' = told,
+  }
+
+  // A registration stores the contract and all lanes at once.
+  val lost = Set(1, 2).contains(owner) and record == 0
+
+  // PostgreSQL reads the lanes and the contract in two statements, and a
+  // registration can commit between them. FoundationDB reads both at once.
+  action look = all {
+    not(asked.open),
+    asked' = { open: true, first: if (fault == "order") record == 0 else named, lost: lost },
+    record' = record,
+    start' = start,
+    lane' = lane,
+    seen' = seen,
+    owner' = owner,
+    sound' = sound,
+    spared' = spared,
+    told' = told,
+  }
+
+  action tell = {
+    val gone = if (fault == "order") named else record == 0
+    val damaged = asked.first and gone and fault != "waits"
+    all {
+      asked.open,
+      asked' = idle,
+      told' = (told and (damaged implies lost) and (asked.lost implies damaged)),
+      record' = record,
+      start' = start,
+      lane' = lane,
+      seen' = seen,
+      owner' = owner,
+      sound' = sound,
+      spared' = spared,
+    }
   }
 
   action step = any {
     { nondet c = contracts.oneOf() register(c) },
     lose,
+    look,
+    tell,
     { nondet j = shards.oneOf() nondet c = contracts.oneOf() grant(j, c) },
     { nondet j = shards.oneOf() any { damage(j), read(j), halt(j), clear(j) } },
     all {
       record' = record, start' = start, lane' = lane, seen' = seen,
       owner' = owner, sound' = sound, spared' = spared,
+      asked' = asked, told' = told,
     },
   }
 
@@ -157,5 +220,8 @@ module Halts {
   val owned = sound
   // An audit halts no lane that was repaired since it read the page.
   val kept = spared
-  val safety = owned and kept
+  // A change reports a contract as lost if it is, and only then. A change that
+  // took a lost one for a missing registration would wait for ever.
+  val reported = told
+  val safety = owned and kept and reported
 }

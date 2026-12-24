@@ -287,7 +287,10 @@ func apply[S State[S, E], E proto.Message](stream *Stream[S, E], state S, events
 		if out[i], err = stream.encode(e); err != nil {
 			return nil, state, err
 		}
-		state = state.Apply(stream.current(e))
+		if e, err = stream.decode(store.Record{Data: out[i].Data, Decoded: out[i].Decoded}); err != nil {
+			return nil, state, err
+		}
+		state = state.Apply(e)
 	}
 	return out, state, nil
 }
@@ -519,7 +522,7 @@ func (c *Command[S, C]) Send(ctx context.Context, cause Cause, cmd C) (res Resul
 	if err := outsideSteps(ctx, "Send"); err != nil {
 		return Result[S]{}, nil, err
 	}
-	ctx = withOrigin(ctx, rc.origin)
+	ctx = withOrigin(rc.work.in(ctx), rc.origin)
 	key := rc.nextKey()
 	if rc.effects == nil {
 		res, err = c.execute(ctx, cmd, key, true)
@@ -551,6 +554,7 @@ func (c *Command[S, C]) SendDelivery(ctx context.Context, d EventDelivery, effec
 		return Result[S]{}, nil, connect.NewError(connect.CodeInvalidArgument, "delivery send needs a delivery, command, and effect name of 1-200 characters")
 	}
 	pos, reactor, stream, version, origin := d.deliveryMeta()
+	ctx = d.deliveryWork().in(ctx)
 	if pos == "" {
 		return Result[S]{}, nil, connect.NewError(connect.CodeFailedPrecondition, "delivery send needs the triggering event's durable position")
 	}
@@ -627,7 +631,7 @@ func (c *Command[S, C]) ScheduleAt(ctx context.Context, id string, at time.Time,
 		Key: appKey(id), Command: c.name, Data: data, Due: at, TraceContext: traceparent(ctx), Origin: originFrom(ctx),
 	}
 
-	err = cellstate.Schedule(ctx, c.app.cell, sc)
+	err = undecided(cellstate.Schedule(ctx, c.app.stateIn(ctx), sc))
 	if errors.Is(err, store.ErrScheduled) {
 		return connect.Errorf(connect.CodeAlreadyExists, "another command or time is scheduled under the id %q", id)
 	}
@@ -637,7 +641,7 @@ func (c *Command[S, C]) ScheduleAt(ctx context.Context, id string, at time.Time,
 // Unschedule cancels a command scheduled via ScheduleAt. It returns nil when
 // none is, also because it has run already.
 func (c *Command[S, C]) Unschedule(ctx context.Context, id string) error {
-	err := cellstate.Cancel(ctx, c.app.cell, store.Scheduled{Key: appKey(id)})
+	err := undecided(cellstate.Cancel(ctx, c.app.stateIn(ctx), store.Scheduled{Key: appKey(id)}))
 	if errors.Is(err, store.ErrNotScheduled) {
 		return nil
 	}

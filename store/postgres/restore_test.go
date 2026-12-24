@@ -384,6 +384,11 @@ func TestInspectFindsDamage(t *testing.T) {
 	if _, err := c.DeleteStream(ctx, v.DeleteStreamRequest_builder{StreamType: "cart", StreamId: "b", IgnoredSubscribers: []string{"list"}}.Build()); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := c.ExtendEmission(ctx, v.ExtendEmissionRequest_builder{SourceEpoch: c.Epoch(), Declared: v.EmissionContract_builder{Types: []*v.EmissionType{
+		v.EmissionType_builder{StreamType: "order", EventUnion: "shop.v1.Event", Cases: []*v.EmissionCase{v.EmissionCase_builder{Number: 1, Name: "added"}.Build()}}.Build(),
+	}}.Build()}.Build()); err != nil {
+		t.Fatal(err)
+	}
 	r, err := s.Recover(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -413,6 +418,10 @@ func TestInspectFindsDamage(t *testing.T) {
 		"shards  ":     `INSERT INTO urdr_shards(shard,seq) VALUES (-1,3)`,
 		"progress":     `UPDATE urdr_grants SET checkpoint=99`,
 		"progress ":    `UPDATE urdr_grants SET paused=false`,
+		"emission":     `DELETE FROM urdr_emission WHERE shard=1`,
+		"emission ":    `UPDATE urdr_emission SET version=version+1 WHERE shard=1`,
+		"emission  ":   `DELETE FROM urdr_emission_records WHERE key='state'`,
+		"emission   ":  `UPDATE urdr_emission_records SET value='bad' WHERE key LIKE 'contract/%'`,
 	} {
 		t.Run(want, func(t *testing.T) {
 			copied := pgStorage{t, backup()}
@@ -500,8 +509,8 @@ func TestInspectChecksContracts(t *testing.T) {
 		{name: "damaged", damage: `UPDATE urdr_cell_state SET value='bad' WHERE ` + view, want: []string{`"view" is damaged`}, listed: "view"},
 		{name: "empty", damage: `UPDATE urdr_cell_state SET value='' WHERE ` + view, want: []string{`"view" is damaged`}, listed: "view"},
 		{name: "lost", damage: `DELETE FROM urdr_cell_state WHERE ` + view, want: []string{`"view" is missing`}, listed: "view"},
-		{name: "another one", damage: `UPDATE urdr_grants SET contract_id='other' WHERE name='view' AND shard=1`, want: []string{`"view" is not the one`}, listed: "view"},
-		{name: "lanes without one", damage: `UPDATE urdr_grants SET contract_id='' WHERE name='view'`, want: []string{`"view" is not the one`}, listed: "view"},
+		{name: "another one", damage: `UPDATE urdr_grants SET contract_id='other' WHERE name='view' AND shard=1`, want: []string{`"view" does not belong to every lane`}, listed: "view"},
+		{name: "lanes without one", damage: `UPDATE urdr_grants SET contract_id='' WHERE name='view'`, want: []string{`"view" does not belong to every lane`}, listed: "view"},
 		{name: "a Reactor with one", damage: `UPDATE urdr_grants SET contract_id='other' WHERE name='list'`, want: []string{`"list" is missing`}, listed: "list"},
 		{name: "two", damage: `DELETE FROM urdr_cell_state WHERE ` + view + ` OR ` + action, want: []string{`"action" is missing`, `"view" is missing`}, listed: "action"},
 		{name: "damaged, without lanes", damage: `WITH g AS (DELETE FROM urdr_grants) UPDATE urdr_cell_state SET value='bad' WHERE ` + view, want: []string{`"view" is damaged`}, listed: "view"},

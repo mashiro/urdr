@@ -78,7 +78,7 @@ func readHistory(tx fdb.ReadTransaction, domain, current string) (logposition.Hi
 	return append(h, logposition.Epoch{ID: current}), nil
 }
 
-// auditState is the state of the log audit in one epoch. Every write reads it.
+// auditState is the state of the log audit in one epoch.
 type auditState struct {
 	epoch string
 	// until is when the audit expires, in Unix nanoseconds, or one of the
@@ -125,20 +125,6 @@ func (g *gateway) fenceKey() fdb.Key { return tuple.Tuple{"dense", "fence", g.do
 func (g *gateway) guard(tx fdb.Transaction) {
 	if err := tx.AddReadConflictKey(g.fenceKey()); err != nil {
 		panic(err)
-	}
-}
-
-// writable starts the check of every commit of events: tx belongs to the current
-// epoch, and the audit has not halted the domain.
-func (g *gateway) writable(tx fdb.Transaction) (check func() error) {
-	g.guard(tx)
-	raw := tx.Snapshot().Get(g.auditKey())
-	return func() error {
-		a, err := g.auditIn(raw.MustGet())
-		if err == nil && a.until == auditHalted {
-			return errAuditHalted
-		}
-		return err
 	}
 }
 

@@ -26,7 +26,7 @@ func TestUpcastRewritesOldEventsWhereverTheyAreRead(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	f := newFixture(t)
-	f.accounts.Upcast(depositsInCents)
+	f.accounts.Upcast("v1", depositsInCents)
 	var mu sync.Mutex
 	var projected []bool // whether each projected event was a MoneyIn
 	urdr.Observe(urdr.NewReactor(f.app, "cases"), f.accounts, func(_ context.Context, e urdr.Delivery[*testv1.AccountEvent]) error {
@@ -89,24 +89,20 @@ func TestUpcastRewritesOldEventsWhereverTheyAreRead(t *testing.T) {
 
 func TestCachedUpcast(t *testing.T) {
 	t.Parallel()
-	f := newFixture(t)
-	f.migrate(t)
-	for id, every := range map[string]uint64{"a": 0, "b": 10} {
+	for _, every := range []uint64{0, 10} {
+		f := newFixture(t)
+		f.migrate(t)
+		// The first event is loaded from storage and the second comes from Append.
+		deposit(t, f, "a", 1)
 		reader := f.anotherProcess()
 		reader.accounts.SnapshotEvery(every, "v1")
-		reader.accounts.Upcast(func(e *testv1.AccountEvent) *testv1.AccountEvent {
-			if d := e.GetDeposited(); d != nil {
-				d.SetAmount(d.GetAmount() * 100)
-			}
-			return e
-		})
-		// The first event is loaded from storage and the second comes from Append.
-		deposit(t, f, id, 1)
-		if got := deposit(t, reader, id, 2); got.State.Balance != 300 {
+		reader.accounts.Upcast("v1", centsInPlace, urdr.WithSameCases)
+		changeEmission(t, reader.app, "cents")
+		if got := deposit(t, reader, "a", 2); got.State.Balance != 300 {
 			t.Fatalf("command balance = %d, want 300", got.State.Balance)
 		}
 		for _, version := range []uint64{1, 2, 2} {
-			state, at, err := reader.accounts.StateAt(t.Context(), id, version)
+			state, at, err := reader.accounts.StateAt(t.Context(), "a", version)
 			want := []int64{0, 100, 300}[version]
 			if err != nil || at != version || state.Balance != want {
 				t.Errorf("snapshot interval %d, version %d: got %+v at %d, %v, want balance %d", every, version, state, at, err, want)

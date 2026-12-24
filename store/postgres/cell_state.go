@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/cellstate"
+	"github.com/mashiro/urdr/internal/emission"
 	"github.com/mashiro/urdr/store"
 )
 
@@ -94,6 +95,9 @@ func (c *cell) ScanState(ctx context.Context, r *v.ScanStateRequest) (*v.ScanSta
 func (c *cell) ApplyState(ctx context.Context, r *v.ApplyStateRequest) (*v.ApplyStateResponse, error) {
 	j, keys := r.GetShard(), cellstate.Keys(r)
 	if err := cellstate.Validate(c.Shards(), j, keys...); err != nil {
+		return nil, err
+	}
+	if err := emission.CheckState(c.Epoch(), r); err != nil {
 		return nil, err
 	}
 	err := c.db.runTx(ctx, func(tx pgx.Tx) error {

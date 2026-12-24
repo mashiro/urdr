@@ -9,8 +9,8 @@ import (
 
 	"connectrpc.com/connect/v2"
 	"github.com/apple/foundationdb/bindings/go/src/fdb"
-
 	"github.com/mashiro/urdr/internal/cellatomic"
+	"github.com/mashiro/urdr/store"
 )
 
 // closed reports an error that every other write of this process gets too.
@@ -27,6 +27,10 @@ func (g *gateway) commitStampedGroup(jobs []*job, holder *timing) groupResults {
 	}
 	firstAttempt, hinted, wrote := true, false, false
 	var expires time.Time
+	refs := make([]store.StreamRef, len(jobs))
+	for i, x := range jobs {
+		refs[i] = streamRef(x.r)
+	}
 	var t timing
 	var confirmed []uint64
 	var future fdb.FutureKey
@@ -59,17 +63,18 @@ func (g *gateway) commitStampedGroup(jobs []*job, holder *timing) groupResults {
 		if g.index != nil {
 			confirmed = make([]uint64, len(jobs))
 		}
-		check := g.writable(tx)
+		admission := g.admit(tx, refs...)
 		reads := make([]read, len(jobs))
 		for i, x := range jobs {
-			ref := streamRef(x.r)
+			ref := refs[i]
 			j := g.shard(ref)
 			shards[i] = j
 			h, k := g.streamKeyAt(j, "head", ref), g.streamKeyAt(j, "outcome", ref, x.r.GetCommandId())
 			reads[i] = read{head: h, key: k, h: tx.Get(h)}
 		}
 		t.issued = time.Now()
-		if err := check(); err != nil {
+		c, err := admission.wait()
+		if err != nil {
 			return nil, err
 		}
 		for i, x := range jobs {
@@ -94,6 +99,10 @@ func (g *gateway) commitStampedGroup(jobs []*job, holder *timing) groupResults {
 			}
 			reads[i].prior = a.o.MustGet()
 		}
+		contract, err := g.contract(tx, c)
+		if err != nil {
+			return nil, err
+		}
 		t.read = time.Now()
 		var next uint16
 		answers := make(groupResults, len(jobs))
@@ -102,11 +111,17 @@ func (g *gateway) commitStampedGroup(jobs []*job, holder *timing) groupResults {
 			j := shards[i]
 			a := reads[i]
 			if raw := a.prior; raw != nil {
-				out, err := g.outcome(streamRef(r), raw, r.GetCommand(), r.GetPayload())
+				out, err := g.replay(refs[i], a.headData, raw, r)
 				if err != nil || out != nil {
 					answers[i].out, answers[i].err = out, err
 					continue
 				}
+			}
+			// The other members may commit. What they write makes the reads of
+			// this one conflict with a newer contract.
+			if err := contract.CheckDecision(c.epoch, r); err != nil {
+				answers[i].err = err
+				continue
 			}
 			out, e := g.stageStamped(tx, j, r, a.head, a.key, a.headData, next, expires)
 			if e != nil {
@@ -128,12 +143,10 @@ func (g *gateway) commitStampedGroup(jobs []*job, holder *timing) groupResults {
 	groupCtx, cancel := context.WithTimeout(context.Background(), packetTimeout)
 	defer cancel()
 	results, err := run(groupCtx, g.db.Transact, stage)
-	// A caller may already have seen a newer write than the hint.
-	// A version mismatch aborts staging before commit. Try the whole
-	// group with a current view before falling back to individual writes.
-	// Without a write there is no commit that conflicts with a restore after
-	// the hint, so answer replays from a current view too.
-	if hinted && (connect.CodeOf(err) == connect.CodeAborted || err == nil && !wrote) {
+	// Only a commit with writes proves that nothing has changed since the hint.
+	// Replays alone, or a failure, may come from an old view: the stream could
+	// be deleted, and the Cell halted or restored since. Take a current one.
+	if hinted && (err == nil && !wrote || err != nil && connect.CodeOf(err) != connect.CodeUnavailable && groupCtx.Err() == nil) {
 		results, err = run(groupCtx, g.db.Transact, stage)
 	}
 	t.returned = time.Now()

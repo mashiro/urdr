@@ -53,7 +53,7 @@ func (a *App) Status(ctx context.Context) (Status, error) {
 		return a.cellProgress(ctx)
 	})
 	if err != nil {
-		return Status{}, err
+		return Status{}, undecided(err)
 	}
 	return Status{Reactors: progresses(st.Reactors), Overdue: st.Overdue}, nil
 }
@@ -105,7 +105,7 @@ func progresses(ps []adminsvc.Progress) []Progress {
 
 // Check verifies connectivity to the event database.
 func (a *App) Check(ctx context.Context) error {
-	return a.cell.Check(ctx)
+	return undecided(a.cell.Check(ctx))
 }
 
 type localFollower struct{ source, name string }

@@ -1015,7 +1015,7 @@ func TestAGenerationKeepsItsContract(t *testing.T) {
 		}),
 		"an upcaster": build(func(f *fixture, view *urdr.TrackedView[pgx.Tx]) {
 			same(f, view)
-			f.accounts.Upcast(depositsInCents)
+			f.accounts.Upcast("cents", depositsInCents)
 		}),
 		"a revision":  build(same, urdr.WithHandlerVersion(2)),
 		"shard order": build(same, urdr.WithMaxParked(0)),
@@ -1032,6 +1032,69 @@ func TestAGenerationKeepsItsContract(t *testing.T) {
 		}
 	}
 	build(same, urdr.WithWorkers(3), urdr.WithMaxParked(5)).migrated(t).wantList(t, "1", token, 7)
+}
+
+// Each generation is another owner, so an obligation could not move on.
+func TestATrackedViewCannotOwnRequiredProcessing(t *testing.T) {
+	t.Parallel()
+	defer func() {
+		if got := fmt.Sprint(recover()); !strings.Contains(got, "a tracked View cannot own required processing") {
+			t.Errorf("NewTrackedView = %s, want a panic", got)
+		}
+	}()
+	urdr.NewTrackedView(newFixture(t).app, "ledger", "v1", newBooks(t), urdr.WithRequiredProcessing())
+}
+
+// The version of the conversion belongs to a generation. The code of the
+// conversion does not, because no process can compare it.
+func TestAGenerationKeepsItsConversion(t *testing.T) {
+	t.Parallel()
+	overBoth(t, func(t *testing.T, cell urdr.Cell) {
+		b := newBooks(t)
+		release := func(generation, version string, convert func(*testv1.AccountEvent) *testv1.AccountEvent) *trackedProcess {
+			p := process(b, cell, generation, nil)
+			p.accounts.Upcast(version, convert, urdr.WithSameCases)
+			return p
+		}
+		first := release("v1", "cents", centsInPlace).migrated(t)
+		stop := run(t, first.app)
+		token := first.put(t, "1", 7)
+		first.wantList(t, "1", token, 700)
+
+		same := release("v1", "cents", func(e *testv1.AccountEvent) *testv1.AccountEvent { return centsInPlace(e) }).migrated(t)
+		same.wantStatus(t, token, urdr.AppliedAll)
+		same.wantList(t, "1", token, 700)
+		stop()
+
+		thousandths := func(e *testv1.AccountEvent) *testv1.AccountEvent {
+			if d := e.GetDeposited(); d != nil {
+				d.SetAmount(d.GetAmount() * 1000)
+			}
+			return e
+		}
+		mixed := release("v1", "thousandths", thousandths)
+		if status, err := mixed.view.Applied(t.Context(), token); status != urdr.AppliedUnknown || connect.CodeOf(err) != connect.CodeFailedPrecondition {
+			t.Errorf("Applied = %v, %v from a generation with another conversion", status, err)
+		}
+		if got, err := mixed.list(awaitCtx(t), "1", token); connect.CodeOf(err) != connect.CodeFailedPrecondition {
+			t.Errorf("a generation with another conversion answered %v, %v", got, err)
+		}
+		// Only the emission contract follows the new conversion.
+		next := release("v2", "thousandths", thousandths)
+		changeEmission(t, next.app, "thousandths")
+		if err := mixed.app.Migrate(t.Context()); connect.CodeOf(err) != connect.CodeFailedPrecondition || !strings.Contains(err.Error(), "use a new generation") {
+			t.Errorf("a process with another conversion joined the generation: %v", err)
+		}
+		next.migrated(t)
+		run(t, next.app)
+		if err := next.view.Await(awaitCtx(t), token); err != nil {
+			t.Fatal(err)
+		}
+		next.wantStatus(t, token, urdr.AppliedAll)
+		next.wantNotPublic(t, token)
+		b.publish(t, "v2")
+		next.wantList(t, "1", token, 7000)
+	})
 }
 
 func (b *books) publish(t *testing.T, generation string) {
@@ -1239,7 +1302,7 @@ func TestANewerCaseWaitsForItsReaders(t *testing.T) {
 			f := newFixtureFor(nil, func() urdr.Cell { return later })
 			view := urdr.NewTrackedView(f.app, "ledger", "v1", b, urdr.WithMaxBackoff(50*time.Millisecond))
 			if c.upcast {
-				f.accounts.Upcast(depositsInCents)
+				f.accounts.Upcast("cents", depositsInCents)
 			}
 			urdr.ProjectBatch(view, f.accounts, applyTo("v1"), c.options...)
 			p := &trackedProcess{fixture: f, books: b, view: view, query: urdr.AppliedQuery(view, (*testv1.ListLedgerRequest).GetAfter, readFrom("v1"))}
@@ -1285,7 +1348,7 @@ func TestATrackedViewConvertsOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	f := newFixtureFor(nil, func() urdr.Cell { return cell })
-	f.accounts.Upcast(func(e *testv1.AccountEvent) *testv1.AccountEvent {
+	f.accounts.Upcast("cents", func(e *testv1.AccountEvent) *testv1.AccountEvent {
 		if e.HasMoneyIn() {
 			e.GetMoneyIn().SetCents(e.GetMoneyIn().GetCents() * 100)
 		}
@@ -1294,15 +1357,16 @@ func TestATrackedViewConvertsOnce(t *testing.T) {
 	view := urdr.NewTrackedView(f.app, "ledger", "v1", b)
 	// The stored case is another one than the case that the View applies.
 	urdr.ProjectBatch(view, f.accounts, applyTo("v1"), urdr.WithCase((*testv1.AccountEvent).GetMoneyIn))
+	// Decides in the new shape. The View gets the stored bytes, converted once.
+	cents := urdr.NewCommand(f.accounts, (*testv1.NoopRequest).GetAccountId, func(Account, context.Context, *testv1.NoopRequest) ([]*testv1.AccountEvent, error) {
+		return urdr.Events(testv1.AccountEvent_builder{MoneyIn: testv1.MoneyIn_builder{Cents: 2}.Build()}.Build()), nil
+	})
 	p := &trackedProcess{fixture: f, books: b, view: view, query: urdr.AppliedQuery(view, (*testv1.ListLedgerRequest).GetAfter, readFrom("v1"))}
+	changeEmission(t, f.app, "cents")
 	p.migrated(t)
 	urdrtest.Run(t, f.app)
 	p.wantList(t, "1", out.Token, 500)
 	p.wantStatus(t, out.Token, urdr.AppliedAll)
-	// Decide in the new shape. The View gets the stored bytes, converted once.
-	cents := urdr.NewCommand(stored.accounts, (*testv1.NoopRequest).GetAccountId, func(Account, context.Context, *testv1.NoopRequest) ([]*testv1.AccountEvent, error) {
-		return urdr.Events(testv1.AccountEvent_builder{MoneyIn: testv1.MoneyIn_builder{Cents: 2}.Build()}.Build()), nil
-	})
 	again, err := cents.Execute(t.Context(), testv1.NoopRequest_builder{AccountId: "1"}.Build())
 	if err != nil {
 		t.Fatal(err)

@@ -24,10 +24,17 @@ func (blockedPulls) GetState(context.Context, *v1.GetStateRequest) (*v1.GetState
 	return nil, context.Canceled
 }
 
+func (blockedPulls) ReadEmission(context.Context, *v1.ReadEmissionRequest) (*v1.ReadEmissionResponse, error) {
+	return &v1.ReadEmissionResponse{}, nil
+}
+
 func (blockedPulls) Shards() int { return 0 }
 func (blockedPulls) ApplyState(context.Context, *v1.ApplyStateRequest) (*v1.ApplyStateResponse, error) {
 	return &v1.ApplyStateResponse{}, nil
 }
+
+func (blockedPulls) PositionInfo() *v1.PositionInfo { return nil }
+func (blockedPulls) Epoch() string                  { return "epoch" }
 
 func (b blockedPulls) PullDelivery(ctx context.Context, req *v1.PullDeliveryRequest) (*v1.PullDeliveryResponse, error) {
 	b.entered <- req.GetSubscriber()
@@ -66,6 +73,9 @@ type batchPullClient struct {
 	Cell
 	acks []string
 }
+
+func (*batchPullClient) PositionInfo() *v1.PositionInfo { return nil }
+func (*batchPullClient) Epoch() string                  { return "epoch" }
 
 func (*batchPullClient) PullDelivery(context.Context, *v1.PullDeliveryRequest) (*v1.PullDeliveryResponse, error) {
 	return v1.PullDeliveryResponse_builder{Grant: v1.PullResponse_builder{

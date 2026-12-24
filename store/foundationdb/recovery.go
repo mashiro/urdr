@@ -176,6 +176,7 @@ func (g *gateway) startEpoch(tx fdb.Transaction, epoch string) (*bool, error) {
 	tx.Set(identityKey(g.domain), identity{epoch: epoch, key: b.id.key, state: domainFenced, previous: b.id.epoch}.pack())
 	tx.Set(g.auditKey(), auditState{epoch: epoch}.pack())
 	tx.Set(g.fenceKey(), []byte(epoch))
+	g.restartControls(tx, epoch)
 	// Wake the polls that sleep. They answer without a read until then.
 	wake := []byte(rand.Text()[:8])
 	tx.Set(g.key(0, "wake", sweepQueue), wake)
@@ -369,6 +370,9 @@ func (g *gateway) inspect(ctx context.Context, report *recovery.Report) error {
 		return err
 	}
 	if err := found("shards", g.inspectShards(ctx)); err != nil {
+		return err
+	}
+	if err := found("emission", g.inspectEmission(ctx)); err != nil {
 		return err
 	}
 	names, damaged, err := g.subscribers(ctx)

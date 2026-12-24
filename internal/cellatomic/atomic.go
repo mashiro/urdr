@@ -12,6 +12,7 @@ import (
 	"connectrpc.com/connect/v2"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/store"
+	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -97,7 +98,7 @@ func Validate(req *v.CommitAtomicRequest) error {
 	}
 	operations := 0
 	for _, u := range req.GetUniques() {
-		if !ValidName(u.GetNamespace()) {
+		if !ValidNamespace(u.GetNamespace()) {
 			return invalid()
 		}
 		before := operations
@@ -204,7 +205,8 @@ const deletedReason = "STREAM_DELETED"
 // IsDeleted reports whether err is that of Deleted, also from another process.
 func IsDeleted(err error) bool { return HasReason(err, deletedReason) }
 
-// CheckEvents applies the event budget across all streams of one command.
+// CheckEvents applies the event budget across all streams of one command, and
+// refuses an event whose data is of another case than it says.
 func CheckEvents(ds ...*v.CommitDecisionRequest) error {
 	count, size := 0, 0
 	for _, r := range ds {
@@ -212,6 +214,10 @@ func CheckEvents(ds ...*v.CommitDecisionRequest) error {
 		for _, e := range r.GetEvents() {
 			if !ValidName(e.GetEventCase()) {
 				return invalid()
+			}
+			// A client without an emission contract may leave the number out.
+			if n := e.GetEventNumber(); n != 0 && !HoldsOnly(e.GetData(), protowire.Number(n)) {
+				return connect.Errorf(connect.CodeInvalidArgument, "the data of an event is not of the case %q", e.GetEventCase())
 			}
 			n := proto.Size(e)
 			if n > 64<<10 {
@@ -227,4 +233,29 @@ func CheckEvents(ds ...*v.CommitDecisionRequest) error {
 		return connect.Errorf(connect.CodeInvalidArgument, "total event size %d bytes exceeds limit %d", size, 1<<20)
 	}
 	return nil
+}
+
+// StoredEvent returns what a record keeps of an event.
+func StoredEvent(e *v.DecidedEvent) *v.DecidedEvent {
+	return v.DecidedEvent_builder{EventCase: e.GetEventCase(), Data: e.GetData()}.Build()
+}
+
+// HoldsOnly tells whether an encoded event union has just the message with the
+// field number.
+func HoldsOnly(data []byte, number protowire.Number) bool {
+	if len(data) == 0 {
+		return false
+	}
+	for len(data) > 0 {
+		n, typ, size := protowire.ConsumeTag(data)
+		if size < 0 || n != number || typ != protowire.BytesType {
+			return false
+		}
+		value := protowire.ConsumeFieldValue(n, typ, data[size:])
+		if value < 0 {
+			return false
+		}
+		data = data[size+value:]
+	}
+	return true
 }

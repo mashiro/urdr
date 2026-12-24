@@ -15,6 +15,7 @@ import (
 
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/cellstate"
+	"github.com/mashiro/urdr/internal/emission"
 	"github.com/mashiro/urdr/internal/logposition"
 	"github.com/mashiro/urdr/internal/restore"
 	"github.com/mashiro/urdr/recovery"
@@ -220,6 +221,21 @@ func inspectContracts(ctx context.Context, tx pgx.Tx, subs []restore.Subscriber)
 	return out, nil
 }
 
+// inspectEmission checks what every write needs of the emission contract.
+func (r recoveryStorage) inspectEmission(ctx context.Context, tx pgx.Tx) error {
+	rows, err := tx.Query(ctx, `SELECT shard,version FROM urdr_emission WHERE shard>=0 AND shard<$1`, r.db.shards)
+	if err != nil {
+		return err
+	}
+	controls := make([]uint64, r.db.shards)
+	var shard int16
+	var version int64
+	if _, err := pgx.ForEachRow(rows, []any{&shard, &version}, func() error { controls[shard] = uint64(version); return nil }); err != nil {
+		return err
+	}
+	return emission.Inspect(emissionGet(ctx, tx, ""), controls...)
+}
+
 func (r recoveryStorage) Inspect(ctx context.Context) (*recovery.Report, error) {
 	var out *recovery.Report
 	err := r.tx(ctx, func(tx pgx.Tx) error {
@@ -335,6 +351,13 @@ func (r recoveryStorage) inspect(ctx context.Context, tx pgx.Tx, b *binding, iso
 		return nil, err
 	}
 	report.Problems = append(report.Problems, damaged...)
+	if err := r.inspectEmission(ctx, tx); err != nil {
+		problem, err := restore.Damage("emission", err)
+		if err != nil {
+			return nil, err
+		}
+		report.Problems = append(report.Problems, problem)
+	}
 	rows, err := tx.Query(ctx, `SELECT key,value FROM urdr_cell_state WHERE key LIKE $1`, cellstate.TimerPrefix+"%")
 	if err != nil {
 		return nil, err
