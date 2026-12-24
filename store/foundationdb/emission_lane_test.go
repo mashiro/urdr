@@ -3,6 +3,7 @@ package foundationdb
 import (
 	"bytes"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -263,7 +264,7 @@ func TestChangeConflictsWithWhatItReliesOn(t *testing.T) {
 		}, connect.CodeFailedPrecondition},
 		{"the contract of the group is lost", func(c *mailCell) {
 			c.raw(func(tx fdb.Transaction) { tx.Clear(c.key(0, "state", cellstate.ContractKey("mail"))) })
-		}, connect.CodeFailedPrecondition},
+		}, connect.CodeDataLoss},
 		{"an event is parked", func(c *mailCell) { c.note(park) }, connect.CodeFailedPrecondition},
 		{"the Cell halts", func(c *mailCell) { c.must(c.other.halt()) }, connect.CodeDataLoss},
 		{"the Cell is restored", func(c *mailCell) {
@@ -394,33 +395,59 @@ func TestChangeLooksForParkedStreams(t *testing.T) {
 }
 
 // A damaged record of the subscriber stops the change, also on a shard without
-// events. The error has to tell a start record from a lane: clearing a healthy
-// lane loses its position.
+// events. The error has to name every damaged record and no healthy one:
+// clearing a healthy lane loses its position.
 func TestChangeNamesTheDamagedRecord(t *testing.T) {
-	const startRecord, halted = "the start record of subscriber", "subscriber lane halted"
+	const (
+		contract = `the contract of subscriber "mail"`
+		marker   = `the state entry "generation/mail" of subscriber "mail"`
+		start    = `the start record of subscriber "mail"`
+		both     = `the contract and the start record of subscriber "mail"`
+		lane     = `the lane of subscriber "mail" on shard `
+	)
+	corrupt := []byte("corrupt")
+	another := []byte(`{"ContractID":"another"}`)
 	for _, tc := range []struct {
-		name          string
-		start, lane   bool
-		says, saysNot string
+		name string
+		// What replaces a record. Nothing clears it, and nil leaves it alone.
+		contract, marker, start, lane []byte
+		says                          []string
 	}{
-		{"start record", true, false, startRecord, halted},
-		{"lane without events", false, true, halted, startRecord},
-		// The start record comes first, because clearing the lane relies on it.
-		{"both", true, true, startRecord, halted},
+		{"start record", nil, nil, corrupt, nil, []string{start}},
+		{"start record of another", nil, nil, another, nil, []string{start}},
+		{"lane without events", nil, nil, nil, corrupt, []string{lane}},
+		{"start record and lane", nil, nil, corrupt, corrupt, []string{start, lane}},
+		{"contract envelope", corrupt, nil, nil, nil, []string{contract}},
+		{"contract missing", []byte{}, nil, nil, nil, []string{contract}},
+		{"marker", nil, corrupt, nil, nil, []string{marker}},
+		{"all", corrupt, corrupt, corrupt, corrupt, []string{marker, contract, start, lane}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := openMailCell(t)
 			c.closed(true)
-			started := c.key(0, "started", "mail")
-			empty := c.key((c.shard(store.StreamRef{Type: "cart", ID: "a"})+1)%c.shards, "lane", "mail")
-			var record, position []byte
+			shard := (c.shard(store.StreamRef{Type: "cart", ID: "a"}) + 1) % c.shards
+			records := []struct {
+				key     fdb.Key
+				damaged []byte
+			}{
+				{c.key(0, "state", cellstate.ContractKey("mail")), tc.contract},
+				{c.key(0, "state", cellstate.GenerationKey("mail")), tc.marker},
+				{c.key(0, "started", "mail"), tc.start},
+				{c.key(shard, "lane", "mail"), tc.lane},
+			}
+			healthy := make([][]byte, len(records))
+			var position []byte
 			c.raw(func(tx fdb.Transaction) {
-				record, position = tx.Get(started).MustGet(), tx.Get(c.laneKey()).MustGet()
-				if tc.start {
-					tx.Set(started, []byte("corrupt"))
-				}
-				if tc.lane {
-					tx.Set(empty, []byte("corrupt"))
+				position = tx.Get(c.laneKey()).MustGet()
+				for i, r := range records {
+					healthy[i] = tx.Get(r.key).MustGet()
+					switch {
+					case r.damaged == nil:
+					case len(r.damaged) == 0:
+						tx.Clear(r.key)
+					default:
+						tx.Set(r.key, r.damaged)
+					}
 				}
 			})
 			c.must(c.other.Audit(t.Context()))
@@ -428,31 +455,57 @@ func TestChangeNamesTheDamagedRecord(t *testing.T) {
 			if connect.CodeOf(err) != connect.CodeDataLoss {
 				t.Fatal(err)
 			}
-			for text, want := range map[string]bool{tc.says: true, tc.saysNot: false, `"mail"`: true, "before you clear or repair anything": true, "without events": true} {
-				if strings.Contains(err.Error(), text) != want {
-					t.Errorf("%v: says %q = %v, want %v", err, text, !want, want)
+			_, reason, found := strings.Cut(err.Error(), "or abort the change: ")
+			if !found || !strings.HasSuffix(reason, " is damaged") && !strings.HasSuffix(reason, " or use a new name") {
+				t.Errorf("%v: does not end with the reason", err)
+			}
+			for _, text := range []string{marker, contract, start, both, lane} {
+				if want := slices.Contains(tc.says, text); strings.Contains(reason, text) != want {
+					t.Errorf("%q: names %s = %v, want %v", reason, text, !want, want)
 				}
+			}
+			if tc.lane != nil && !strings.Contains(reason, fmt.Sprint(lane, shard, " is damaged")) {
+				t.Errorf("%q does not name shard %d", reason, shard)
 			}
 
 			// The recovery in docs/OPERATIONS.md keeps the healthy lanes.
 			c.raw(func(tx fdb.Transaction) {
-				switch {
-				case tc.start && tc.lane:
-					tx.Set(started, record)
-				case tc.start:
-					tx.Clear(started)
-				}
-				if tc.lane {
-					tx.Clear(empty)
+				for i, r := range records {
+					switch isLane, isStart := i == 3, i == 2; {
+					case r.damaged == nil:
+					case isLane, isStart && tc.lane == nil, healthy[i] == nil:
+						tx.Clear(r.key)
+					default:
+						tx.Set(r.key, healthy[i])
+					}
 				}
 			})
 			c.must(c.start(mailGroup(1)))
 			c.raw(func(tx fdb.Transaction) {
-				if !bytes.Equal(tx.Get(c.laneKey()).MustGet(), position) || !bytes.Equal(tx.Get(started).MustGet(), record) {
+				if !bytes.Equal(tx.Get(c.laneKey()).MustGet(), position) || !bytes.Equal(tx.Get(records[2].key).MustGet(), healthy[2]) {
 					t.Error("the recovery changed the healthy lane or did not bring the start record back")
 				}
 			})
 			c.must(c.activate())
 		})
 	}
+}
+
+// Whether the lane or the counter is wrong is for the audit to find out. The
+// error must not send anybody to clear the lane, which is healthy here.
+func TestChangeNamesTheEventCounter(t *testing.T) {
+	c := openMailCell(t)
+	c.closed(true)
+	counter := c.key(c.shard(store.StreamRef{Type: "cart", ID: "a"}), "counter")
+	var healthy []byte
+	c.raw(func(tx fdb.Transaction) {
+		healthy = tx.Get(counter).MustGet()
+		tx.Set(counter, []byte("corrupt"))
+	})
+	err := c.activate()
+	if connect.CodeOf(err) != connect.CodeDataLoss || !strings.Contains(err.Error(), `the lane of subscriber "mail" on shard `) || !strings.HasSuffix(err.Error(), "does not fit the event counter of the shard") {
+		t.Fatal(err)
+	}
+	c.raw(func(tx fdb.Transaction) { tx.Set(counter, healthy) })
+	c.must(c.activate())
 }

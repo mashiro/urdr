@@ -9,7 +9,6 @@ import (
 	"connectrpc.com/connect/v2"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
-	"google.golang.org/protobuf/proto"
 
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/cellatomic"
@@ -185,17 +184,31 @@ func (t *emissionTx) Ends() ([]string, error) {
 }
 
 func (t *emissionTx) Group(name string) (*v.GroupContract, error) {
+	// A registration can commit between the two reads. It stores the lanes and
+	// the contract at once, so read the lanes first: whoever finds them finds
+	// the contract too.
+	rows, err := t.tx.Query(t.ctx, "SELECT contract_id,NOT unstarted,count(*) FROM urdr_grants WHERE name=$1 GROUP BY 1,2", name)
+	if err != nil {
+		return nil, err
+	}
+	started := 0
+	owners, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (o cellstate.Owner, err error) {
+		var lanes int
+		err = row.Scan(&o.ContractID, &o.Started, &lanes)
+		if o.Started {
+			started += lanes
+		}
+		return o, err
+	})
+	if err != nil {
+		return nil, err
+	}
 	key := cellstate.ContractKey(name)
 	entries, err := readState(t.ctx, t.tx, 0, []string{key})
-	if err != nil || entries[key] == nil {
+	if err != nil {
 		return nil, err
 	}
-	var started int
-	if err := t.tx.QueryRow(t.ctx, "SELECT count(*) FROM urdr_grants WHERE name=$1 AND NOT unstarted", name).Scan(&started); err != nil || started != t.c.Shards() {
-		return nil, err
-	}
-	g := new(v.GroupContract)
-	return g, proto.Unmarshal(entries[key].GetValue(), g)
+	return cellstate.Group(name, entries[key], owners, started == t.c.Shards())
 }
 
 func (t *emissionTx) Handled(name string, ends []string) (done bool, err error) {

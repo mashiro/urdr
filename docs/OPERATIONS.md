@@ -355,7 +355,7 @@ Lookups in the namespace fail for that time. Other stream types go on.
 | The change must not go on | `App.AbortEmissionChange` with the ID, from either release. The old contract is active again |
 | `Complete` does not end, or ends with `DeadlineExceeded` or `Canceled` and names a View or an Action | That one has not handled the events before the change, or it has a parked stream, which can also be for a later event. The error has its failure, if there is one. If the failure is that events are closed, abort as described above. Otherwise repair it |
 | `Complete` ends with `DeadlineExceeded` or `Canceled` and says that the Cell did not answer the last call | The context ended, or the server ended the call for a deadline of its own. The error adds the last answer and its age. What it names may be over by now. Run the same code with the same ID |
-| `BeginEmissionChange` or `Complete` returns `DataLoss` naming a View or an Action | One of its records is damaged, and the error ends with the reason. Do not clear a lane yet, because the lanes can be healthy. [Find the record](#finding-the-damaged-record-of-a-subscriber) and repair it, also when it is a lane without events, or abort the change |
+| `BeginEmissionChange` or `Complete` returns `DataLoss` naming a View or an Action | The error ends with the names of its damaged records. [Repair those](#repairing-the-records-of-a-subscriber) and no others, also a lane without events, or abort the change |
 | `Complete` returns `AlreadyExists` | Two streams claim one value under the new rule. The operation is aborted. Change the data or the rule and use a new ID |
 | `Complete` returns `FailedPrecondition` naming a stored event | This release does not know the event and cannot tell what it claims. The operation is aborted. Use a release that knows the case, and a new ID |
 | Commands or `Migrate` return `DataLoss` naming an emission record, or another version of the contract | A record of the contract is lost or damaged. Nothing wrong is stored meanwhile. Stop the writers and restore all records and control records of one backup together with the log |
@@ -874,33 +874,51 @@ scheduled maintenance job or after a restore), call
 offset 0 in parallel and verifies every log digest, directory link, stream
 version, and subscriber lane.
 
-### Finding the damaged record of a subscriber
+### Repairing the records of a subscriber
 
-A change of the emission contract returns `DataLoss` naming a View or an
-Action when it cannot read one of its records. That can be a lane, the start
-record or the contract record. Clearing a healthy lane loses its position, so
-find out first, and change nothing until you have checked all three:
+A change of the emission contract depends on the lanes of a View or an
+Action and on the records of its registration. It checks them like a
+registration does, and returns `DataLoss` if one is damaged. The error ends
+with the names of all damaged records that it has found. Clearing a healthy
+lane loses its position, so repair only what the error names.
+
+| The error names | What to do |
+| --- | --- |
+| `the contract of subscriber …`, damaged or missing | Restore the state entry `contract/<subscriber>` of shard zero from a backup. Never clear it |
+| `the contract of subscriber …`, not the one its lanes belong to | The contract and the lanes come from different registrations. Restore the entry from a backup of this subscriber. Leave the lanes alone |
+| `the state entry "generation/<subscriber>"` (FoundationDB) | Restore this entry of shard zero from a backup. It has the pause and the handler version |
+| `the start record of subscriber …` (FoundationDB) | Follow [its procedure](#recovering-a-damaged-subscriber-start-record) |
+| `the contract and the start record …` (FoundationDB) | They name different registrations, and no healthy lane tells which one is right. Restore both from one backup |
+| `the lane of subscriber … on shard …` is damaged (FoundationDB) | Follow [the next section](#recovering-from-an-isolated-subscriber-lane-halt), for the named shards only |
+| `the lane … does not fit the event counter of the shard` (FoundationDB) | Repair nothing yet. The audit in step 2 finds out which of the two is damaged, and halts the lane or the Cell |
 
 1. Stop the workers of that subscriber. Keep a copy of its lanes on every
-   shard and of both records.
-2. Read the end of the error. `the start record of subscriber … is damaged`
-   says nothing about the lanes, because the start record is checked first.
-   `subscriber lane halted` means that at least one lane is damaged. Any other
-   reason points to an entry in the state of shard zero, such as the contract
-   record `contract/<subscriber>`.
-3. Run `foundationdb.Audit(ctx, client)` and look at the lane on every shard,
-   also on those without events. A damaged one has `Halted: true` afterwards.
-4. Compare the contract record with the contract ID in the healthy lanes.
+   shard and of the records above.
+2. On FoundationDB, run `foundationdb.Audit(ctx, client)`. Repeat
+   `BeginEmissionChange` or `Complete` with the same ID and read the end of
+   the error again.
+3. Repair in the order of the table: first the state entries, then the start
+   record, then the lanes. A cleared lane relies on the others when it starts
+   again.
+4. Register the subscriber again with `App.Migrate`. It compares the records
+   with the registration, and fails while they do not fit.
+5. Repeat the call of step 2. It can name a record that it could not compare
+   before. When it names none, start the workers.
 
-Then repair in this order:
+Without a backup of the contract, abort the change and register the View or
+the Action under a new name.
 
-1. The contract record: restore it from a backup and never clear it.
-2. The start record: follow [its procedure](#recovering-a-damaged-subscriber-start-record).
-   If all lanes are healthy, leave them alone.
-3. A halted lane: follow the next section, for that shard only.
+These answers are not `DataLoss`, and there is nothing to repair:
 
-Start the workers again and repeat `BeginEmissionChange` and `Complete` with
-the same ID.
+- `… has not started` or `… has not handled` means that a subscriber is not
+  registered or has to go on. Run its release.
+- `… is a Reactor` means that the name belongs to a Reactor, which cannot be
+  required processing. Use another name.
+- `… a newer urdr version` means that a newer release registered the
+  subscriber. Use that release.
+
+The check cannot find a record that was replaced by an older copy of the same
+registration, or a lane that was rewritten with a matching checksum.
 
 ### Recovering from an isolated subscriber lane halt
 
@@ -1000,8 +1018,9 @@ any backup, or use a new subscriber name.
 
 If registration, a pause or a change of the emission contract returns
 `DataLoss` naming the start record, check
-`(domain bytes, 0, "started", subscriber)`. A lane audit and `App.Status` can
-both look healthy while this record is unreadable. Workers with intact lanes
+`(domain bytes, 0, "started", subscriber)`. It is unreadable, or it names
+another registration than the contract and the healthy lanes. A lane audit
+and `App.Status` can both look healthy meanwhile. Workers with intact lanes
 may still deliver events.
 
 Stop all workers for that subscriber. Preserve the damaged record, check

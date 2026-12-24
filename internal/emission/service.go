@@ -36,7 +36,7 @@ type Tx interface {
 	// Ends returns the position of the last event of every shard at once.
 	Ends() ([]string, error)
 	// Group returns the contract of a fixed group that has a position on every
-	// shard, or nil.
+	// shard, or nil. It fails like cellstate.Group.
 	Group(name string) (*v.GroupContract, error)
 	// Handled tells whether a subscriber is done with everything through ends.
 	// It is not while a shard with an end has a parked stream, whatever the
@@ -342,7 +342,7 @@ func checkOwners(tx Tx, active, next *v.EmissionContract) error {
 func checkOwner(tx Tx, t *v.EmissionType, r *v.RequiredProcessing) error {
 	g, err := tx.Group(r.GetSubscriber())
 	if connect.CodeOf(err) == connect.CodeDataLoss {
-		return connect.Errorf(connect.CodeDataLoss, "%s is required, and one of its records is damaged: %v. Find out which one before you clear or repair anything", work(r), err)
+		return connect.Errorf(connect.CodeDataLoss, "%s is required, but it needs repair: %s", work(r), message(err))
 	}
 	if err != nil {
 		return err
@@ -650,13 +650,17 @@ func ready(tx Tx, op *v.EmissionOperation, active, next *v.EmissionContract) err
 	for _, c := range op.GetCut() {
 		ends[c.GetShard()] = c.GetPosition()
 	}
+	// The error ends with what is damaged and says nothing about other records.
+	repair := func(name string, err error) error {
+		if connect.CodeOf(err) != connect.CodeDataLoss {
+			return err
+		}
+		return connect.Errorf(connect.CodeDataLoss, "cannot tell whether %q is done: repair only what is named here, also on a shard without events, or abort the change: %s", name, message(err))
+	}
 	for _, name := range op.GetDraining() {
 		g, err := tx.Group(name)
-		if connect.CodeOf(err) == connect.CodeDataLoss {
-			return connect.Errorf(connect.CodeDataLoss, "cannot tell whether %q is done, because one of its records is damaged: %v. Find out which one before you clear or repair anything, also on a shard without events, or abort the change", name, err)
-		}
 		if err != nil {
-			return err
+			return repair(name, err)
 		}
 		for _, r := range active.GetRequired() {
 			if g != nil && r.GetSubscriber() == name && r.GetUntilOperation() == 0 && r.GetContractId() != cellstate.ContractID(g) {
@@ -665,7 +669,7 @@ func ready(tx Tx, op *v.EmissionOperation, active, next *v.EmissionContract) err
 		}
 		done, err := tx.Handled(name, ends)
 		if err != nil {
-			return err
+			return repair(name, err)
 		}
 		if g == nil || !done {
 			return draining(name, op)

@@ -49,6 +49,7 @@ run_suite() {
             TestHaltConflictsWithEveryChange TestHintedPacketSeesTheCell TestAuditRenewalConflictsWithNothing TestLargeContract TestLostContract
             TestWrittenConflictsWithTheFirstEvent TestHaltedLaneOfRequiredProcessing TestEmissionOfFormerEpoch
             TestChangeGoesOnBesideDelivery TestChangeConflictsWithWhatItReliesOn TestChangeWaitsForItsCut TestChangeLooksForParkedStreams TestChangeNamesTheDamagedRecord
+            TestChangeNamesTheEventCounter
             FuzzFoundationDBCell)
     fi
     echo "Testing $1"

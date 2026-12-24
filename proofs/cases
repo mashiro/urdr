@@ -38,8 +38,10 @@ Grants-release fenced
 Halts-clear owned
 Halts-lane owned
 Halts-lost owned
-Halts-normal 450 owned kept
+Halts-normal 1500 owned kept reported
+Halts-order reported
 Halts-stale kept
+Halts-waits reported
 Lanes-clear relied
 Lanes-control relied
 Lanes-count goesOn

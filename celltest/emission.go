@@ -29,6 +29,8 @@ func runEmission(t *testing.T, open func(*testing.T) urdr.Cell) {
 		"extend":        checkEmissionExtend,
 		"required":      checkEmissionRequired,
 		"parked":        checkEmissionParked,
+		"owner-record":  checkEmissionOwnerRecord,
+		"owner-state":   checkEmissionOwnerState,
 		"slow-writer":   checkEmissionSlowWriter,
 		"stages":        checkEmissionStages,
 		"conversion":    checkEmissionConversion,
@@ -428,6 +430,104 @@ func checkEmissionParked(t *testing.T, e *emissionCell) {
 	})
 	ack(false)
 	e.must(e.activate(op))
+}
+
+// checkEmissionOwnerRecord damages the contract that an owner was registered
+// with. A change names it, whether it waits for the owner or needs it for the
+// first time, and does not take the damage for work that is not done. Restoring
+// the record is enough: the owners keep their positions.
+func checkEmissionOwnerRecord(t *testing.T, e *emissionCell) {
+	e.extend(declare(orders()))
+	e.must(e.commit(e.order(orders(), "a", 0, placed, paid)))
+	owner := e.shipping("shipping", "paid")
+	e.must(e.activate(e.mustBegin("require", declare(orders(), owner))))
+	e.read()
+	e.drain(owner)
+	spare := e.shipping("spare", "placed")
+	progress := func() string {
+		t.Helper()
+		ps, err := e.SubscriberProgress(t.Context(), []string{"shipping", "spare"})
+		e.must(err)
+		return fmt.Sprint(ps[0].TotalEvents, ps[0].Behind, ps[1].TotalEvents, ps[1].Behind)
+	}
+	before := progress()
+
+	damage := func(name string, change func() error) {
+		t.Helper()
+		key := cellstate.ContractKey(name)
+		out, err := e.GetState(t.Context(), v.GetStateRequest_builder{Keys: []string{key}}.Build())
+		e.must(err)
+		healthy := out.GetEntries()[0].GetValue()
+		put := func(data []byte) *v.StateChange {
+			return v.StateChange_builder{Key: key, Value: data, IfVersion: cellstate.Any}.Build()
+		}
+		another, err := proto.Marshal(v.GroupContract_builder{Revision: 9, Handlers: []*v.GroupHandler{
+			v.GroupHandler_builder{ProcessingId: name, StreamType: "order", EventUnion: "shop.v1.OrderEvent", Cases: []string{"paid", "placed"}}.Build(),
+		}}.Build())
+		e.must(err)
+		newer := protowire.AppendVarint(protowire.AppendTag(slices.Clone(healthy), 999, protowire.VarintType), 1)
+		for _, tc := range []struct {
+			what string
+			to   *v.StateChange
+			code connect.Code
+			says string
+		}{
+			{"unreadable", put([]byte("corrupt")), connect.CodeDataLoss, "is damaged"},
+			{"empty", put(nil), connect.CodeDataLoss, "is damaged"},
+			{"missing", cellstate.Delete(key, cellstate.Any), connect.CodeDataLoss, "is missing"},
+			{"another", put(another), connect.CodeDataLoss, "is not the one its lanes belong to"},
+			{"newer", put(newer), connect.CodeFailedPrecondition, "a newer urdr version"},
+		} {
+			e.must(cellstate.Apply(t.Context(), e.Cell, 0, tc.to))
+			err := change()
+			if connect.CodeOf(err) != tc.code || emission.IsDraining(err) {
+				t.Errorf("%s with a contract that is %s = %v, want %v", name, tc.what, err, tc.code)
+			} else if text := fmt.Sprintf("the contract of subscriber %q", name); !strings.Contains(err.Error(), text) || !strings.Contains(err.Error(), tc.says) {
+				t.Errorf("%s with a contract that is %s = %v, want %q and %q", name, tc.what, err, text, tc.says)
+			}
+		}
+		e.must(cellstate.Apply(t.Context(), e.Cell, 0, put(healthy)))
+	}
+	op := e.mustBegin("end", declare(orders()), v.EndedProcessing_builder{Subscriber: "shipping", ProcessingId: "shipping", StreamType: "order"}.Build())
+	damage("shipping", func() error { return e.activate(op) })
+	e.must(e.activate(op))
+	e.read()
+	damage("spare", func() error {
+		_, err := e.begin("spare", declare(orders(), spare))
+		return err
+	})
+	e.must(e.activate(e.mustBegin("spare", declare(orders(), spare))))
+	if after := progress(); after != before {
+		t.Errorf("the owners went from %s to %s", before, after)
+	}
+}
+
+// checkEmissionOwnerState names owners that lack nothing, but cannot take the
+// processing yet or ever. None of them is damaged.
+func checkEmissionOwnerState(t *testing.T, e *emissionCell) {
+	e.extend(declare(orders()))
+	e.must(e.commit(e.order(orders(), "a", 0, paid)))
+	needs := func(name string) error {
+		owner := e.shipping("template", "paid")
+		owner.SetSubscriber(name)
+		_, err := e.begin(name, declare(orders(), owner))
+		return err
+	}
+	says := func(text string) func(error) bool {
+		return func(err error) bool {
+			return connect.CodeOf(err) == connect.CodeFailedPrecondition && strings.Contains(err.Error(), text)
+		}
+	}
+	e.want("an owner that is not registered", needs("nobody"), says("has not started"))
+	// A pause can come before the first start.
+	_, err := e.PauseSubscriber(t.Context(), v.PauseSubscriberRequest_builder{Subscriber: "paused", Paused: true, Actor: "operator"}.Build())
+	e.must(err)
+	e.want("an owner that is paused before its start", needs("paused"), says("has not started"))
+	_, err = e.StartSubscriber(t.Context(), v.StartSubscriberRequest_builder{Subscriber: "reactor"}.Build())
+	e.must(err)
+	e.want("an owner that is a Reactor", needs("reactor"), says(`"reactor" is a Reactor`))
+	e.shipping("another", "placed")
+	e.want("an owner with another contract", needs("another"), says("under a contract that the Cell does not have"))
 }
 
 // checkEmissionSlowWriter closes a case while others write it. Whatever was

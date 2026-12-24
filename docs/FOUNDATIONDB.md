@@ -176,7 +176,8 @@ make it run again.
 A parked stream holds the change back if its shard has events from before the
 change. An entry says nothing about the cut, so this includes a stream that was
 parked for a later event. The change reads the lanes of all shards, also those
-without events, and returns `DataLoss` if one is halted.
+without events, and the records of the registration. It returns `DataLoss`
+with the names of [all that are damaged](OPERATIONS.md#repairing-the-records-of-a-subscriber).
 
 The lane counts at least the streams that are parked, so a lane that counts
 none needs no other read. For a lane that counts some, the change reads one of
@@ -207,7 +208,8 @@ started while events wait there. If the record exists, an operator
 [cleared the lane](OPERATIONS.md#recovering-from-an-isolated-subscriber-lane-halt)
 and the pull goes on to the other shards. If it does not, the first grant of
 a Reactor starts every shard. Registration compares the contract entry with
-the lanes and the start record, and returns `DataLoss` if they disagree.
+the lanes and the start record, and returns `DataLoss` if they disagree. A
+change of the emission contract makes the same comparison.
 
 A lane is JSON followed by a CRC-32C of it. It always says where it started.
 

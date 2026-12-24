@@ -7,10 +7,12 @@ import (
 	"crypto/rand"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"hash/crc32"
 	"math"
 	random "math/rand/v2"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -983,6 +985,10 @@ type subscriber struct {
 	contract *v.StateEntry
 	// start is the record of its first start, or nothing.
 	start []cellstate.Owner
+	// damaged names the records that cannot be read, apart from the lanes. Each
+	// is left out above.
+	damaged         []error
+	contractDamaged bool
 }
 
 // owners collects what the lanes and the start record say about the contract.
@@ -1021,9 +1027,9 @@ func (g *gateway) startOwner(tx fdb.ReadTransaction, name string) ([]cellstate.O
 	}
 	var start startRecord
 	if json.Unmarshal(raw, &start) != nil {
-		return nil, connect.Errorf(connect.CodeDataLoss, "the start record of subscriber %q is damaged", name)
+		return nil, cellstate.StartDamaged(name)
 	}
-	return []cellstate.Owner{{ContractID: start.ContractID, Started: true}}, nil
+	return []cellstate.Owner{{ContractID: start.ContractID, Started: true, Start: true}}, nil
 }
 
 func (g *gateway) recordStart(tx fdb.Transaction, name string, s subscriber, contractID string) {
@@ -1037,28 +1043,50 @@ func (g *gateway) recordStart(tx fdb.Transaction, name string, s subscriber, con
 // and the epoch are the same on every lane. A lane that is damaged or missing
 // takes them from the marker, so any lane can speak for the subscriber.
 func (g *gateway) subscriber(tx fdb.ReadTransaction, name string) (subscriber, error) {
-	return g.subscriberWith(tx, tx, name)
+	s := g.subscriberWith(tx, tx, name)
+	return s, joinDamage(s.damaged)
 }
 
-// subscriberWith reads the lanes in a way of its own.
-func (g *gateway) subscriberWith(tx, lanes fdb.ReadTransaction, name string) (subscriber, error) {
+// joinDamage makes one error that names every damaged record, or nil.
+func joinDamage(errs []error) error {
+	if len(errs) == 0 {
+		return nil
+	}
+	texts := make([]string, len(errs))
+	for i, err := range errs {
+		texts[i] = err.Error()
+		if ce, ok := errors.AsType[*connect.Error](err); ok {
+			texts[i] = ce.Message()
+		}
+	}
+	return connect.NewError(connect.CodeDataLoss, strings.Join(texts, "; "))
+}
+
+// subscriberWith reads the lanes in a way of its own, and all other records
+// even if one is damaged.
+func (g *gateway) subscriberWith(tx, lanes fdb.ReadTransaction, name string) subscriber {
 	reads := make([]fdb.FutureByteSlice, g.shards)
 	for j := range reads {
 		reads[j] = lanes.Get(g.key(j, "lane", name))
 	}
-	control, err := g.readState(tx, 0, cellstate.SubscriberKeys(name))
-	if err != nil {
-		return subscriber{}, err
+	s := subscriber{lanes: make([]subscriberLane, g.shards)}
+	keys := cellstate.SubscriberKeys(name)
+	control := []fdb.FutureByteSlice{tx.Get(g.key(0, "state", keys[0])), tx.Get(g.key(0, "state", keys[1]))}
+	marker := new(v.GetStateResponse)
+	entry, err := g.stateEntry(tx, 0, keys[0], control[0].MustGet())
+	if err == nil {
+		marker, err = cellstate.Snapshot(nil, entry)
 	}
-	marker, err := cellstate.Snapshot(nil, control[0])
 	if err != nil {
-		return subscriber{}, err
+		s.damaged = append(s.damaged, connect.Errorf(connect.CodeDataLoss, "the state entry %q of subscriber %q is damaged", keys[0], name))
 	}
-	start, err := g.startOwner(tx, name)
-	if err != nil {
-		return subscriber{}, err
+	if s.contract, err = g.stateEntry(tx, 0, keys[1], control[1].MustGet()); err != nil {
+		s.contractDamaged = true
+		s.damaged = append(s.damaged, cellstate.ContractDamaged(name))
 	}
-	s := subscriber{lanes: make([]subscriberLane, g.shards), contract: control[1], start: start}
+	if s.start, err = g.startOwner(tx, name); err != nil {
+		s.damaged = append(s.damaged, err)
+	}
 	for j, f := range reads {
 		raw := f.MustGet()
 		l, err := readLane(raw)
@@ -1074,7 +1102,7 @@ func (g *gateway) subscriberWith(tx, lanes fdb.ReadTransaction, name string) (su
 		}
 		s.lanes[j] = subscriberLane{lane: l, missing: raw == nil}
 	}
-	return s, nil
+	return s
 }
 
 // startLanes starts every shard with the subscriber's first grant, so that

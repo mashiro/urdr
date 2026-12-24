@@ -7,10 +7,10 @@ import (
 	"connectrpc.com/connect/v2"
 	"github.com/apple/foundationdb/bindings/go/src/fdb"
 	"github.com/apple/foundationdb/bindings/go/src/fdb/tuple"
-	"google.golang.org/protobuf/proto"
 
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/cellatomic"
+	"github.com/mashiro/urdr/internal/cellstate"
 	"github.com/mashiro/urdr/internal/emission"
 	"github.com/mashiro/urdr/store"
 )
@@ -271,23 +271,34 @@ func (t *emissionTx) Group(name string) (*v.GroupContract, error) {
 			return nil, err
 		}
 	}
-	s, err := t.g.subscriberWith(t.tx, t.tx.Snapshot(), name)
-	if err != nil {
-		return nil, err
-	}
-	for _, l := range s.lanes {
+	s := t.g.subscriberWith(t.tx, t.tx.Snapshot(), name)
+	placed := true
+	var halted []error
+	for j, l := range s.lanes {
 		if l.Halted {
-			return nil, errLaneHalted
+			halted = append(halted, laneDamaged(name, j))
 		}
-		if !l.placed() {
-			return nil, nil
-		}
+		placed = placed && l.placed()
 	}
-	if s.contract.GetVersion() == 0 {
-		return nil, nil
+	var g *v.GroupContract
+	var err error
+	if !s.contractDamaged {
+		g, err = cellstate.Group(name, s.contract, s.owners(), placed)
 	}
-	c := new(v.GroupContract)
-	return c, proto.Unmarshal(s.contract.GetValue(), c)
+	// Name all that is damaged. An operator who repairs one record has to know
+	// whether the others are healthy.
+	damaged := s.damaged
+	if connect.CodeOf(err) == connect.CodeDataLoss {
+		damaged = append(damaged, err)
+	}
+	if e := joinDamage(append(damaged, halted...)); e != nil {
+		return nil, e
+	}
+	return g, err
+}
+
+func laneDamaged(name string, j int) error {
+	return connect.Errorf(connect.CodeDataLoss, "the lane of subscriber %q on shard %d is damaged", name, j)
 }
 
 func (t *emissionTx) Handled(name string, ends []string) (bool, error) {
@@ -304,6 +315,10 @@ func (t *emissionTx) Handled(name string, ends []string) (bool, error) {
 			return false, err
 		}
 		l, reached, err := t.g.reachedLane(at, j, name, last)
+		if connect.CodeOf(err) == connect.CodeDataLoss {
+			// Group could read the lane, so either of the two can be wrong.
+			return false, connect.Errorf(connect.CodeDataLoss, "the lane of subscriber %q on shard %d does not fit the event counter of the shard", name, j)
+		}
 		if err != nil || !reached || !l.placed() {
 			return false, err
 		}

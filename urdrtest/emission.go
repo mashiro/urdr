@@ -11,7 +11,6 @@ import (
 	"github.com/mashiro/urdr/internal/cellstate"
 	"github.com/mashiro/urdr/internal/emission"
 	"github.com/mashiro/urdr/store"
-	"google.golang.org/protobuf/proto"
 )
 
 type emissionService = emission.Service
@@ -111,17 +110,12 @@ func (tx *emissionTx) Ends() ([]string, error) {
 }
 
 func (tx *emissionTx) Group(name string) (*v.GroupContract, error) {
-	entry := tx.c.state[0][cellstate.ContractKey(name)]
+	placed := true
 	for j := range tx.c.shards {
-		if l := tx.c.lanes[laneKey{name, j}]; l == nil || l.unstarted {
-			return nil, nil
-		}
+		l := tx.c.lanes[laneKey{name, j}]
+		placed = placed && l != nil && !l.unstarted
 	}
-	if entry == nil {
-		return nil, nil
-	}
-	g := new(v.GroupContract)
-	return g, proto.Unmarshal(entry.GetValue(), g)
+	return cellstate.Group(name, tx.c.state[0][cellstate.ContractKey(name)], tx.c.owners(name), placed)
 }
 
 func (tx *emissionTx) Handled(name string, ends []string) (bool, error) {
