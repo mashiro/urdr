@@ -1,41 +1,41 @@
-Cells-normal 289
+Cells-normal 289 pinned durable
 Cells-rebind pinned
 Cells-scope durable
 Checkpoint-early processed
-Checkpoint-normal 496
+Checkpoint-normal 496 processed
 Decisions-cas fresh
 Decisions-dedup unique
 Decisions-latest original
-Decisions-normal 207
+Decisions-normal 207 fresh unique original
 Domain-cursor covered
 Domain-id original
-Domain-normal 29
+Domain-normal 29 original covered
 Domain-resize original
 Grants-contract fenced
 Grants-early covered
 Grants-late fenced
-Grants-normal 30754
+Grants-normal 30754 fenced covered
 Grants-pause fenced
 Grants-release fenced
 Halts-clear owned
 Halts-lane owned
 Halts-lost owned
-Halts-normal 450
+Halts-normal 450 owned kept
 Halts-stale kept
 Parking-held ordered
 Parking-mark covered
-Parking-normal 1058
+Parking-normal 1058 covered ordered
 Parking-overlap covered
 Parking-wait covered
 Stamps-blind atomic
-Stamps-normal 810
+Stamps-normal 810 atomic ordered resume
 Stamps-reset ordered
 Stamps-single 540
 Stamps-stampOnly resume
 Tokens-forget inRange
 Tokens-last inRange
 Tokens-leftover covered
-Tokens-normal 2641
+Tokens-normal 2641 covered inRange settled
 Tokens-parked covered
 Tokens-side covered
 Tokens-start covered
