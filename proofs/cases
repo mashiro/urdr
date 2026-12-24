@@ -22,6 +22,11 @@ Emission-partial separated
 Emission-rebuild complete
 Emission-rules separated
 Emission-snapshot separated
+Epochs-cache decided
+Epochs-normal 181168 decided bound answered
+Epochs-permit decided
+Epochs-replay answered
+Epochs-work bound
 Grants-contract fenced
 Grants-early covered
 Grants-late fenced
@@ -33,6 +38,9 @@ Halts-lane owned
 Halts-lost owned
 Halts-normal 450 owned kept
 Halts-stale kept
+Pages-gone released
+Pages-normal 966 complete released
+Pages-skip complete
 Parking-held ordered
 Parking-mark covered
 Parking-normal 1058 covered ordered
