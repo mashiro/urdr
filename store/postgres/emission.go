@@ -14,6 +14,7 @@ import (
 	"github.com/mashiro/urdr/internal/cellatomic"
 	"github.com/mashiro/urdr/internal/cellstate"
 	"github.com/mashiro/urdr/internal/emission"
+	"github.com/mashiro/urdr/store"
 )
 
 type emissionService = emission.Service
@@ -87,6 +88,24 @@ func (e *emissionStore) update(ctx context.Context, fn func(pgx.Tx) error) error
 	}))
 }
 
+// Exclude keeps every writer of a stream or a lane out. It holds the tables only
+// for the few statements of fn.
+func (e *emissionStore) Exclude(ctx context.Context, fn func(emission.Tx) error) error {
+	return emissionError(retryTx(ctx, func() error {
+		return e.c.db.tryLockedTx(ctx, lockOutWriters, func(tx pgx.Tx) error {
+			return fn(&emissionTx{emissionStore: e, ctx: ctx, tx: tx})
+		})
+	}))
+}
+
+func (e *emissionStore) Sweep(ctx context.Context, ref store.StreamRef) error {
+	err := e.c.db.deleteStream(ctx, ref, e.c, func(pgx.Tx) error { return nil })
+	if err == nil {
+		e.c.nextSweep.Store(0)
+	}
+	return emissionError(err)
+}
+
 // emissionError keeps the answers of the service.
 func emissionError(err error) error {
 	if err == nil || connect.CodeOf(err) != connect.CodeUnknown {
@@ -110,9 +129,16 @@ type emissionTx struct {
 	*emissionStore
 	ctx context.Context
 	tx  pgx.Tx
+	// reads says that a serializable transaction only reads the records. A lock
+	// on them would come after those on the tables of a deletion, against the
+	// order of the changes.
+	reads bool
 }
 
 func (t *emissionTx) Get(key string) ([]byte, error) {
+	if t.reads {
+		return emissionGet(t.ctx, t.tx, "")(key)
+	}
 	return emissionGet(t.ctx, t.tx, " FOR UPDATE")(key)
 }
 
@@ -283,6 +309,65 @@ func (t *emissionTx) Claim(r *v.CommitAtomicRequest) error {
 		return err
 	}
 	return nil
+}
+
+const (
+	streamClosed  = "closed"
+	streamErasing = "erasing"
+)
+
+func (t *emissionTx) Mark(ref store.StreamRef) (emission.Mark, error) {
+	var state string
+	err := t.tx.QueryRow(t.ctx, "SELECT state FROM urdr_deleted WHERE shard=$1 AND stream_type=$2 AND stream_id=$3", t.c.db.shard(ref), ref.Type, ref.ID).Scan(&state)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return emission.Open, nil
+	case err != nil:
+		return 0, err
+	case state == streamClosed:
+		return emission.Closed, nil
+	}
+	return emission.Erased, nil
+}
+
+// SetMark also updates the stream row without a change. An append that has its
+// snapshot from before this transaction then starts over, and so does one that
+// makes the row.
+func (t *emissionTx) SetMark(ref store.StreamRef, m emission.Mark) error {
+	shard := t.c.db.shard(ref)
+	if m == emission.Open {
+		_, err := t.tx.Exec(t.ctx, "DELETE FROM urdr_deleted WHERE shard=$1 AND stream_type=$2 AND stream_id=$3 AND state=$4", shard, ref.Type, ref.ID, streamClosed)
+		return err
+	}
+	if _, err := t.tx.Exec(t.ctx, "UPDATE urdr_streams SET version=version WHERE stream_type=$1 AND stream_id=$2", ref.Type, ref.ID); err != nil {
+		return err
+	}
+	state := streamClosed
+	if m == emission.Erased {
+		state = streamErasing
+	}
+	_, err := t.tx.Exec(t.ctx, `INSERT INTO urdr_deleted(shard,stream_type,stream_id,state) VALUES($1,$2,$3,$4)
+ ON CONFLICT(shard,stream_type,stream_id) DO UPDATE SET state=excluded.state,deleted_at=excluded.deleted_at WHERE urdr_deleted.state<>'deleted'`, shard, ref.Type, ref.ID, state)
+	return err
+}
+
+func (t *emissionTx) Followers(ref store.StreamRef) ([]string, error) {
+	rows, err := t.tx.Query(t.ctx, "SELECT name FROM urdr_grants WHERE shard=$1 AND NOT unstarted", t.c.db.shard(ref))
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[string])
+}
+
+func (t *emissionTx) Drained(r *v.DeleteStreamRequest) error {
+	ref := cellatomic.Ref(r)
+	shard := t.c.db.shard(ref)
+	var last int64
+	err := t.tx.QueryRow(t.ctx, "SELECT coalesce(MAX(seq),0) FROM urdr_events WHERE shard=$1 AND stream_type=$2 AND stream_id=$3", shard, ref.Type, ref.ID).Scan(&last)
+	if err != nil || last == 0 {
+		return err
+	}
+	return t.c.checkSubscribers(t.ctx, t.tx, r, shard, last)
 }
 
 // current runs fn with the newest definition that this process knows, and with

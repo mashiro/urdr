@@ -133,6 +133,9 @@ func (c *Cluster) CommitAtomic(ctx context.Context, r *v.CommitAtomicRequest) (*
 		if c.deleted[cellatomic.Ref(d)] {
 			return nil, cellatomic.Deleted()
 		}
+		if c.closed[cellatomic.Ref(d)] {
+			return nil, emission.Closing(cellatomic.Ref(d))
+		}
 		if uint64(len(c.streams[cellatomic.Ref(d)])) != d.GetExpectedVersion() {
 			return nil, connect.NewError(connect.CodeAborted, "stale version")
 		}

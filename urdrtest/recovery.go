@@ -44,7 +44,7 @@ func (d *database) copy() *database {
 		now: d.now, lifetime: d.lifetime, shards: d.shards, retention: d.retention,
 		logs:    make([][]*v.ClusterRecord, len(d.logs)),
 		streams: make(map[store.StreamRef][]*v.ClusterRecord, len(d.streams)),
-		deleted: maps.Clone(d.deleted), snaps: maps.Clone(d.snaps), outs: maps.Clone(d.outs),
+		deleted: maps.Clone(d.deleted), closed: maps.Clone(d.closed), snaps: maps.Clone(d.snaps), outs: maps.Clone(d.outs),
 		claims: make(map[cellatomic.Key]*claimGroup, len(d.claims)), groups: map[store.StreamRef]map[string]*claimGroup{},
 		lanes: make(map[laneKey]*testLane, len(d.lanes)), grants: maps.Clone(d.grants),
 		processors: maps.Clone(d.processors), state: make(map[int32]map[string]*v.StateEntry, len(d.state)),

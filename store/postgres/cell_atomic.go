@@ -57,7 +57,23 @@ func (c *cell) append(ctx context.Context, req *v.CommitAtomicRequest, a appendR
 		records, err = c.db.AppendBatch(ctx, a)
 		return err
 	})
+	if errors.Is(err, errDeleted) {
+		return nil, c.refusal(ctx, a.Writes)
+	}
 	return records, err
+}
+
+// refusal tells the streams that only an erasure keeps closed for now from the
+// deleted ones, which an append refuses in the same way.
+func (c *cell) refusal(ctx context.Context, writes []streamAppend) error {
+	refs := make([]store.StreamRef, len(writes))
+	for i, w := range writes {
+		refs[i] = w.Stream
+	}
+	if err := c.checkDeleted(ctx, refs...); err != nil {
+		return err
+	}
+	return emission.Closing(refs[0])
 }
 
 // CommitAtomic uses the same guarded batch for a single decision or a pair.
@@ -255,7 +271,7 @@ func (c *cell) atomicResponse(ctx context.Context, out outcome, refs []store.Str
 func (c *cell) checkDeleted(ctx context.Context, refs ...store.StreamRef) error {
 	for _, ref := range refs {
 		var deleted bool
-		err := c.db.pool.QueryRow(ctx, "SELECT EXISTS(SELECT FROM urdr_deleted WHERE shard=$1 AND stream_type=$2 AND stream_id=$3) WHERE "+c.db.inEpoch(),
+		err := c.db.pool.QueryRow(ctx, "SELECT EXISTS(SELECT FROM urdr_deleted WHERE shard=$1 AND stream_type=$2 AND stream_id=$3 AND state<>'closed') WHERE "+c.db.inEpoch(),
 			c.db.shard(ref), ref.Type, ref.ID).Scan(&deleted)
 		if err != nil {
 			return storageError(err)

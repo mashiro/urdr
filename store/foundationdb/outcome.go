@@ -171,7 +171,7 @@ func (g *gateway) settled(ctx context.Context, refs []store.StreamRef, r *v.Look
 		out, err := g.atomicOutcome(refs, raw, r.GetCommand(), r.GetPayload(), true)
 		if err == nil && out != nil {
 			for _, ref := range refs {
-				if string(tx.Get(g.streamKey("head", ref)).MustGet()) == deletedHead {
+				if gone(tx.Get(g.streamKey("head", ref)).MustGet()) {
 					return nil, cellatomic.Erased(r, out.GetEpoch(), out.GetVersions(), len(out.GetRejection()) > 0)
 				}
 			}
@@ -259,7 +259,7 @@ func (g *gateway) outcome(ref store.StreamRef, raw []byte, command string, paylo
 // there is none. The outcome does not outlive the stream.
 func (g *gateway) replay(ref store.StreamRef, head, raw []byte, r *v.CommitDecisionRequest) (*v.CommitDecisionResponse, error) {
 	out, err := g.outcome(ref, raw, r.GetCommand(), r.GetPayload(), r.GetPrepared())
-	if err == nil && out != nil && string(head) == deletedHead {
+	if err == nil && out != nil && gone(head) {
 		return nil, cellatomic.Deleted()
 	}
 	return out, err

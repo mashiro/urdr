@@ -740,25 +740,16 @@ const lockOutWriters = `LOCK TABLE urdr_grants, urdr_cell_state, urdr_streams IN
 // deleteStream can conflict with every change of a lane or of handler state and
 // with events on the same index page, so a shard that is never idle could fail
 // each attempt.
-func (s *database) deleteStream(ctx context.Context, r *v.DeleteStreamRequest, c *cell) error {
-	stream := cellatomic.Ref(r)
+//
+// check decides in the same transaction whether the stream may go.
+func (s *database) deleteStream(ctx context.Context, stream store.StreamRef, c *cell, check func(pgx.Tx) error) error {
 	shard := s.shard(stream)
 	return s.runTxLocking(ctx, lockOutWriters, func(tx pgx.Tx) error {
-		var maxSeq int64
-		if err := tx.QueryRow(ctx, `
-			SELECT COALESCE(MAX(seq), 0) FROM urdr_events
-			WHERE shard = $1 AND stream_type = $2 AND stream_id = $3`,
-			shard, stream.Type, stream.ID,
-		).Scan(&maxSeq); err != nil {
+		if err := check(tx); err != nil {
 			return err
 		}
-		if maxSeq > 0 {
-			if err := c.checkSubscribers(ctx, tx, r, shard, maxSeq); err != nil {
-				return err
-			}
-			if err := c.deleteSteps(ctx, tx, stream, shard); err != nil {
-				return err
-			}
+		if err := c.deleteSteps(ctx, tx, stream, shard); err != nil {
+			return err
 		}
 		var batch pgx.Batch
 		batch.Queue(`DELETE FROM urdr_events WHERE shard = $1 AND stream_type = $2 AND stream_id = $3`,
@@ -775,7 +766,7 @@ func (s *database) deleteStream(ctx context.Context, r *v.DeleteStreamRequest, c
 			stream.Type, stream.ID)
 		batch.Queue(`
 			INSERT INTO urdr_deleted (shard, stream_type, stream_id, deleted_at)
-			VALUES ($1, $2, $3, now()) ON CONFLICT (shard, stream_type, stream_id) DO UPDATE SET deleted_at = EXCLUDED.deleted_at `,
+			VALUES ($1, $2, $3, now()) ON CONFLICT (shard, stream_type, stream_id) DO UPDATE SET deleted_at = EXCLUDED.deleted_at, state = EXCLUDED.state`,
 			shard, stream.Type, stream.ID)
 		br := tx.SendBatch(ctx, &batch)
 		for range batch.Len() {

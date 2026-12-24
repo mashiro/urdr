@@ -64,6 +64,7 @@ type database struct {
 	logs       [][]*v1.ClusterRecord
 	streams    map[store.StreamRef][]*v1.ClusterRecord
 	deleted    map[store.StreamRef]bool
+	closed     map[store.StreamRef]bool
 	snaps      map[snapKey]*v1.StreamSnapshot
 	retention  time.Duration
 	now        func() time.Time
@@ -189,6 +190,7 @@ func NewClusterWithOptions(opts ClusterOptions) *Cluster {
 		logs:    make([][]*v1.ClusterRecord, shards),
 		streams: map[store.StreamRef][]*v1.ClusterRecord{},
 		deleted: map[store.StreamRef]bool{},
+		closed:  map[store.StreamRef]bool{},
 		snaps:   map[snapKey]*v1.StreamSnapshot{},
 		outs:    map[outcomeKey]savedOutcome{},
 		claims:  make(map[cellatomic.Key]*claimGroup),
@@ -913,6 +915,7 @@ func (c *Cluster) StartSubscriber(ctx context.Context, r *v1.StartSubscriberRequ
 			return nil, cellstate.SourceNotStarted(from)
 		}
 	}
+	replaying := !r.GetFromNow() && !c.started(sub)
 	undo := c.remember(sub)
 	defer func() {
 		if undo != nil {
@@ -958,7 +961,7 @@ func (c *Cluster) StartSubscriber(ctx context.Context, r *v1.StartSubscriberRequ
 			l.start = l.ack
 		}
 	}
-	if err := c.updateEmission(func(tx emission.Tx) error { return emission.Accept(tx, sub, r.GetContract()) }); err != nil {
+	if err := c.updateEmission(func(tx emission.Tx) error { return emission.Accept(tx, sub, r.GetContract(), replaying) }); err != nil {
 		return nil, err
 	}
 	undo = nil

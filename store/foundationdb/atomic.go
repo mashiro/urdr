@@ -70,7 +70,7 @@ func (g *gateway) LookupAtomic(ctx context.Context, r *v.LookupAtomicRequest) (*
 		}
 		if out != nil {
 			for _, ref := range refs {
-				if string(tx.Get(g.streamKey("head", ref)).MustGet()) == deletedHead {
+				if gone(tx.Get(g.streamKey("head", ref)).MustGet()) {
 					return nil, cellatomic.Erased(f, out.GetEpoch(), out.GetVersions(), len(out.GetRejection()) > 0)
 				}
 			}
@@ -135,12 +135,17 @@ func (g *gateway) CommitAtomic(ctx context.Context, r *v.CommitAtomicRequest) (*
 			return nil, err
 		}
 		for i := range refs {
-			if string(heads[i].MustGet()) == deletedHead {
+			if gone(heads[i].MustGet()) {
 				return nil, cellatomic.Deleted()
 			}
 		}
 		if prior != nil {
 			return prior, nil
+		}
+		for i, ref := range refs {
+			if err := refusal(ref, heads[i].MustGet()); err != nil {
+				return nil, err
+			}
 		}
 		contract, err := g.contract(tx, c)
 		if err != nil {

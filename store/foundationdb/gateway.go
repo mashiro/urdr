@@ -429,7 +429,7 @@ func (g *gateway) LookupDecision(ctx context.Context, r *v.LookupDecisionRequest
 		data := prior.MustGet()
 		t.read = time.Now()
 		out, err := g.outcome(ref, data, r.GetCommand(), r.GetPayload(), r.GetPrepared())
-		if err == nil && out != nil && string(head.MustGet()) == deletedHead {
+		if err == nil && out != nil && gone(head.MustGet()) {
 			return nil, cellatomic.Erased(r, out.GetEpoch(), []uint64{out.GetVersion()}, len(out.GetRejection()) > 0)
 		}
 		if err == nil && out == nil {
@@ -559,7 +559,7 @@ func (g *gateway) compactPosition(rec *v.ClusterRecord) ([]byte, error) {
 }
 
 func binding(domain, source string, shards int) (fdb.Key, fdb.Key, []byte) {
-	config := tuple.Tuple{29, source, shards}
+	config := tuple.Tuple{34, source, shards}
 	return tuple.Tuple{"dense", "layout", domain}.Pack(), tuple.Tuple{"dense", "source", source}.Pack(), config.Pack()
 }
 

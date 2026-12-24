@@ -369,7 +369,7 @@ func (c *cell) Passed(ctx context.Context, r *v.PassedRequest) (*v.PassedRespons
 		types, ids, versions = append(types, e.Stream.Type), append(ids, e.Stream.ID), append(versions, int64(e.Last))
 		parked, inherited = append(parked, cellstate.ParkedKey(name, e.Stream)), append(inherited, cellstate.InheritedKey(name, e.Stream))
 	}
-	rows, err := c.db.pool.Query(ctx, `SELECT EXISTS(SELECT FROM urdr_deleted d WHERE d.shard=r.shard AND d.stream_type=r.type AND d.stream_id=r.id),
+	rows, err := c.db.pool.Query(ctx, `SELECT EXISTS(SELECT FROM urdr_deleted d WHERE d.shard=r.shard AND d.stream_type=r.type AND d.stream_id=r.id AND d.state<>'closed'),
  coalesce(e.seq,0),g.name IS NOT NULL AND NOT g.unstarted,coalesce(g.start_seq,0),coalesce(g.checkpoint,0),
  coalesce(p.version,0),p.value,coalesce(i.version,0),i.value
  FROM unnest($2::int2[],$3::text[],$4::text[],$5::int8[],$6::text[],$7::text[]) WITH ORDINALITY r(shard,type,id,version,parked,inherited,n)
@@ -698,7 +698,7 @@ SELECT max(handler_version) FROM urdr_grants WHERE name=$1`
 				return cellstate.AlreadyOwned(id, name, owner)
 			}
 		}
-		if err := emission.Accept(&emissionTx{emissionStore: c.emission, ctx: ctx, tx: tx}, name, r.GetContract()); err != nil {
+		if err := emission.Accept(&emissionTx{emissionStore: c.emission, ctx: ctx, tx: tx}, name, r.GetContract(), started < c.db.shards && !r.GetFromNow()); err != nil {
 			return err
 		}
 		if len(shards) == 0 {

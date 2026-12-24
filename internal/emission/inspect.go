@@ -33,6 +33,13 @@ func Inspect(get Get, controls ...uint64) error {
 		}
 		return err
 	}
+	erasure := new(v.StreamErasure)
+	if found, err := load(get, erasureKey+id, erasure); err != nil || found {
+		if err == nil && erasure.GetNumber() != state.GetOperationNumber() {
+			err = damaged(erasureKey + id)
+		}
+		return err
+	}
 	op := new(v.EmissionOperation)
 	if found, err := load(get, operationKey+id, op); err != nil || !found || op.GetNumber() != state.GetOperationNumber() {
 		return cmpErr(err, damaged(operationKey+id))

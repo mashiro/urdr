@@ -64,6 +64,14 @@ func switching(state *v.ViewState) error {
 // asks it, and one that rules out an update asks switching. Each of them changes
 // the state of the View. So two of them cannot miss each other.
 func viewBusy(state *v.ViewState) error {
+	if err := viewMoves(state); err != nil {
+		return err
+	}
+	return erasing(state)
+}
+
+// viewMoves says what keeps an erasure out. Other erasures do not.
+func viewMoves(state *v.ViewState) error {
 	if err := switching(state); err != nil {
 		return err
 	}
@@ -73,10 +81,24 @@ func viewBusy(state *v.ViewState) error {
 	return nil
 }
 
+// erasing says which erasure keeps other changes of a View out.
+func erasing(state *v.ViewState) error {
+	if ids := state.GetErasures(); len(ids) > 0 {
+		return cellatomic.WithReason(connect.Errorf(connect.CodeUnavailable, "the operation %q erases a stream in the View %q: end it first", ids[0], state.GetView()), closedReason)
+	}
+	return nil
+}
+
 // Accept checks a registration against the state of the tracked Views and keeps
 // what it changes there. The Cell calls it in the transaction that registers the
-// contract, after the lanes have a position.
-func Accept(tx Tx, name string, g *v.GroupContract) error {
+// contract, after the lanes have a position. A subscriber is replaying when it
+// got one in this transaction that is not the present end.
+func Accept(tx Tx, name string, g *v.GroupContract, replaying bool) error {
+	if replaying {
+		if err := acceptDuring(tx, name, g); err != nil {
+			return err
+		}
+	}
 	if g.GetGeneration() != "" {
 		return acceptGeneration(tx, name)
 	}
@@ -323,10 +345,12 @@ func (s *Service) begunSwitch(tx Tx, r *v.BeginViewSwitchRequest, op *v.ViewSwit
 		}
 		return true, nil
 	}
-	if other, err := tx.Get(operationKey + r.GetOperationId()); err != nil {
-		return false, err
-	} else if other != nil {
-		return false, conflict("the operation %q changed the emission contract: use another ID", r.GetOperationId())
+	for _, key := range []string{operationKey, erasureKey} {
+		if other, err := tx.Get(key + r.GetOperationId()); err != nil {
+			return false, err
+		} else if other != nil {
+			return false, conflict("the operation %q did something else: use another ID", r.GetOperationId())
+		}
 	}
 	return false, nil
 }
@@ -352,6 +376,12 @@ func (s *Service) closeView(tx Tx, r *v.BeginViewSwitchRequest, op *v.ViewSwitch
 	if slices.Contains(view.GetRetired(), r.GetTo()) {
 		return conflict("%q is retired: use a new generation", r.GetTo())
 	}
+	if slices.Contains(view.GetVoid(), r.GetTo()) {
+		return conflict("an erasure made %q useless: use a new generation", r.GetTo())
+	}
+	if !r.GetRebuild() && slices.Contains(view.GetVoid(), r.GetFrom()) {
+		return conflict("an erasure made %q useless: use BeginRebuild", r.GetFrom())
+	}
 	if err := viewBusy(view); err != nil {
 		return err
 	}
@@ -371,31 +401,20 @@ func (s *Service) closeView(tx Tx, r *v.BeginViewSwitchRequest, op *v.ViewSwitch
 	proto.Merge(op, v.ViewSwitch_builder{Id: r.GetOperationId(), Number: number, Stage: v.ViewSwitch_STAGE_CLOSING, View: r.GetView(), From: r.GetFrom(), To: r.GetTo(),
 		FromGeneration: from.GetGeneration(), ToGeneration: to.GetGeneration(), Rebuild: r.GetRebuild(), Epoch: epoch}.Build())
 	closed := new(plan)
+	dependents, err := shutDependents(tx, contract, view, closed)
+	if err != nil {
+		return err
+	}
 	for _, name := range view.GetDependents() {
 		g, err := tx.Group(name)
 		if err != nil {
 			return err
 		}
-		if g == nil {
-			return conflict("%q depends on the View %q but has no position on some shard: run Migrate first", name, r.GetView())
-		}
 		if err := covers(tx, r.GetTo(), name, r.GetView(), g); err != nil {
 			return err
 		}
-		handlers := needsPublic(g, r.GetView())
-		if len(handlers) == 0 {
-			continue // The evidence of either generation is enough.
-		}
-		op.SetDependents(append(op.GetDependents(), name))
-		for _, h := range handlers {
-			t := find(contract, h.GetStreamType())
-			if t == nil {
-				closed.shut(v.ClosedEvents_builder{StreamType: h.GetStreamType()}.Build())
-			} else if becomes(t, h.GetCases()) {
-				closed.shut(closing(t, h.GetCases()))
-			}
-		}
 	}
+	op.SetDependents(dependents)
 	op.SetClosed(closed.closed)
 	hold := []string{r.GetFrom(), r.GetTo()}
 	if r.GetRebuild() {
@@ -745,7 +764,7 @@ func (s *Service) ReserveOmission(ctx context.Context, r *v.ReserveOmissionReque
 		if stored != nil {
 			return nil // Also after its end. The caller reads the stage.
 		}
-		if err := switching(view); err != nil {
+		if err := cmp.Or(switching(view), erasing(view)); err != nil {
 			return err
 		}
 		if view.GetServing() != want.GetSubscriber() {

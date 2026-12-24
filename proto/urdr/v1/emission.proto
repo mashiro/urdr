@@ -2,6 +2,8 @@ syntax = "proto3";
 
 package urdr.v1;
 
+import "urdr/v1/erasure.proto";
+
 option go_package = "github.com/mashiro/urdr/gen/urdr/v1;urdrv1";
 
 // CellEmissionService controls which events writers may store. The Cell checks
@@ -64,6 +66,35 @@ service CellEmissionService {
   // ReleaseOmission ends the reservation as completed or aborted. Repeating the
   // same end succeeds.
   rpc ReleaseOmission(ReleaseOmissionRequest) returns (ReleaseOmissionResponse);
+
+  // The next calls erase a stream in the Cell and in every tracked View that
+  // applies its events. Any number of them can run beside each other, one for a
+  // stream. A repeated call of any stage returns the operation as it is.
+
+  // BeginErasure closes the stream to commands and lists the Views. While the
+  // operation runs, no other subscriber can start before the events of the
+  // stream type, and nothing else changes the generations of these Views.
+  // Unavailable while a switch or an omission of one of them runs.
+  rpc BeginErasure(BeginErasureRequest) returns (BeginErasureResponse);
+  // ReadyErasure records that the application has a way to erase the stream in
+  // a View. With rebuild it closes the events of the Actions that need the
+  // public generation. It is Unavailable while another operation closes events.
+  rpc ReadyErasure(ReadyErasureRequest) returns (ReadyErasureResponse);
+  // DecideErasure makes the erasure irrevocable. FailedPrecondition while a
+  // participant is not ready or a subscriber is not done with the stream.
+  rpc DecideErasure(DecideErasureRequest) returns (DecideErasureResponse);
+  // ConfirmErasure follows the committed erasure in the database of a View.
+  rpc ConfirmErasure(ConfirmErasureRequest) returns (ConfirmErasureResponse);
+  // FinishErasure erases the stream in the Cell after all participants.
+  rpc FinishErasure(FinishErasureRequest) returns (FinishErasureResponse);
+  // AbortErasure rules out that the erasure is decided. FailedPrecondition
+  // after it was.
+  rpc AbortErasure(AbortErasureRequest) returns (AbortErasureResponse);
+  // ReleaseErasure opens the stream again after an abort.
+  rpc ReleaseErasure(ReleaseErasureRequest) returns (ReleaseErasureResponse);
+  rpc ReadErasure(ReadErasureRequest) returns (ReadErasureResponse);
+  // ListErasures returns the operations that have not ended.
+  rpc ListErasures(ListErasuresRequest) returns (ListErasuresResponse);
 }
 
 // EmissionPermit is what a writer or worker believes about the contract. The
@@ -300,6 +331,11 @@ message ViewState {
   // What each generation omitted, if it did. A dependency can only start after
   // the omissions of the serving one.
   repeated ViewOmissions omitted = 7;
+  // The IDs of the erasures in progress that erase in the tables of the View.
+  repeated string erasures = 80;
+  // The generations that an erasure made useless. They get no more events, and
+  // only a rebuild replaces the serving one.
+  repeated string void = 81;
 }
 
 message ViewOmissions {

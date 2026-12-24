@@ -842,6 +842,7 @@ func (g *gateway) StartSubscriber(ctx context.Context, r *v.StartSubscriberReque
 			}
 		}
 		out := v.StartSubscriberResponse_builder{ContractId: contract.ID}
+		replaying := !r.GetFromNow() && slices.ContainsFunc(lanes, func(l subscriberLane) bool { return l.Unstarted })
 		for j := range lanes {
 			l := &lanes[j]
 			if !l.Unstarted {
@@ -884,7 +885,7 @@ func (g *gateway) StartSubscriber(ctx context.Context, r *v.StartSubscriberReque
 				return nil, err
 			}
 		}
-		if err := emission.Accept(&emissionTx{g: g, tx: tx}, name, r.GetContract()); err != nil {
+		if err := emission.Accept(&emissionTx{g: g, tx: tx}, name, r.GetContract(), replaying); err != nil {
 			return nil, err
 		}
 		out.HandlerVersion = lanes[0].HandlerVersion

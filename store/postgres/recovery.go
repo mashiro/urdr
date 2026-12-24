@@ -329,11 +329,11 @@ func (r recoveryStorage) inspect(ctx context.Context, tx pgx.Tx, b *binding, iso
  FULL JOIN urdr_streams s ON s.stream_type=e.stream_type AND s.stream_id=e.stream_id
  WHERE s.version IS DISTINCT FROM coalesce(e.n,0) OR e.low<>1 OR e.high<>e.n OR e.unordered`, nil},
 		{"deletions", "deleted streams that still have events", `SELECT count(*) FROM urdr_deleted d
- WHERE EXISTS(SELECT FROM urdr_events e WHERE e.shard=d.shard AND e.stream_type=d.stream_type AND e.stream_id=d.stream_id)
- OR EXISTS(SELECT FROM urdr_streams s WHERE s.stream_type=d.stream_type AND s.stream_id=d.stream_id)`, nil},
+ WHERE d.state='deleted' AND (EXISTS(SELECT FROM urdr_events e WHERE e.shard=d.shard AND e.stream_type=d.stream_type AND e.stream_id=d.stream_id)
+ OR EXISTS(SELECT FROM urdr_streams s WHERE s.stream_type=d.stream_type AND s.stream_id=d.stream_id))`, nil},
 		{"outcomes", "command outcomes that name events or versions that the log does not have", `SELECT count(DISTINCT c.key) FROM urdr_commands c
  CROSS JOIN LATERAL (VALUES (c.stream_type,c.stream_id,c.version,c.events,c.last_seq),(c.second_type,c.second_id,c.second_ver,c.second_events,c.second_seq)) w(type,id,version,events,seq)
- LEFT JOIN urdr_deleted d ON d.stream_type=w.type AND d.stream_id=w.id
+ LEFT JOIN urdr_deleted d ON d.stream_type=w.type AND d.stream_id=w.id AND d.state<>'closed'
  LEFT JOIN urdr_streams s ON s.stream_type=w.type AND s.stream_id=w.id
  LEFT JOIN urdr_events e ON e.shard=s.shard AND e.stream_type=w.type AND e.stream_id=w.id AND e.version=w.version AND e.seq=w.seq AND e.epoch=c.epoch
  WHERE c.epoch<>ALL($1::text[]) OR w.type<>'' AND d.stream_id IS NULL AND (w.version>coalesce(s.version,0) OR w.events>0 AND e.seq IS NULL)`, []any{epochs}},
