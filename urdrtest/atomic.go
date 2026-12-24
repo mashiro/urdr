@@ -19,7 +19,7 @@ import (
 // atomicOutcome returns the outcome under the key, or nil for none. It must be
 // of the command, or the ID was reused. An expired one counts only for the
 // prepared request that it is of, until ClockSkew has passed.
-func (c *Cluster) atomicOutcome(key outcomeKey, name string, hash [32]byte, second store.StreamRef, prepared bool) (*v.CommitAtomicResponse, error) {
+func (c *Cluster) atomicOutcome(key outcomeKey, name string, hash [32]byte, second store.StreamRef, prepared bool, lookup *v.LookupDecisionRequest) (*v.CommitAtomicResponse, error) {
 	prior, ok := c.outs[key]
 	if !ok {
 		return nil, nil
@@ -39,7 +39,7 @@ func (c *Cluster) atomicOutcome(key outcomeKey, name string, hash [32]byte, seco
 	}
 	// The command says nothing about a stream that is gone.
 	if c.deleted[key.stream] || c.deleted[second] {
-		return nil, cellatomic.Deleted()
+		return nil, cellatomic.Erased(lookup, prior.resp.GetEpoch(), prior.resp.GetVersions(), len(prior.resp.GetRejection()) > 0)
 	}
 	out := proto.CloneOf(prior.resp)
 	out.SetReplayed(true)
@@ -67,7 +67,7 @@ func (c *Cluster) LookupAtomic(ctx context.Context, r *v.LookupAtomicRequest) (*
 	if err := cellatomic.CheckSource(f, c.source); err != nil {
 		return nil, err
 	}
-	out, err := c.atomicOutcome(outcomeKey{refs[0], f.GetCommandId(), f.GetEphemeralOutcome()}, f.GetCommand(), sha256.Sum256(f.GetPayload()), second, f.GetPrepared())
+	out, err := c.atomicOutcome(outcomeKey{refs[0], f.GetCommandId(), f.GetEphemeralOutcome()}, f.GetCommand(), sha256.Sum256(f.GetPayload()), second, f.GetPrepared(), f)
 	if err == nil && out == nil {
 		if err = cellatomic.CheckEpoch(f, c.Epoch()); err == nil {
 			err = cellatomic.CheckLookupWindow(f, c.now())
@@ -109,7 +109,7 @@ func (c *Cluster) CommitAtomic(ctx context.Context, r *v.CommitAtomicRequest) (*
 	if err := cellatomic.CheckCommit(f, c.source, c.Epoch()); err != nil {
 		return nil, err
 	}
-	if out, err := c.atomicOutcome(key, f.GetCommand(), hash, second, f.GetPrepared()); err != nil || out != nil {
+	if out, err := c.atomicOutcome(key, f.GetCommand(), hash, second, f.GetPrepared(), nil); err != nil || out != nil {
 		return out, err
 	}
 	d := c.retention

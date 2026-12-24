@@ -20,7 +20,8 @@ import (
 // Handler serves the storage RPCs and readiness probe used by urdr.Connect.
 // Call c.Migrate before making the handler available to clients.
 func Handler(c urdr.Cell) http.Handler {
-	srv := connect.NewServer(cellepoch.Check(c))
+	source := cellepoch.SourceKey(c.PositionInfo().GetSource())
+	srv := connect.NewServer(cellepoch.Check(c, source))
 	urdrv1connect.RegisterCellAtomicServiceHandler(srv, atomicService{c})
 	urdrv1connect.RegisterCellEmissionServiceHandler(srv, c)
 	urdrv1connect.RegisterCellStateServiceHandler(srv, c)
@@ -30,7 +31,7 @@ func Handler(c urdr.Cell) http.Handler {
 	urdrv1connect.RegisterCellInfoServiceHandler(srv, infoService{c})
 	mux := http.NewServeMux()
 	connecthttp.Mount(mux, srv)
-	mux.HandleFunc("GET /readyz", cellepoch.Ready(c))
+	mux.HandleFunc("GET /readyz", cellepoch.Ready(c, source))
 	return mux
 }
 

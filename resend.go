@@ -129,6 +129,8 @@ type attempt struct {
 	epoch string
 	// queryOnly is set for a request of an earlier epoch.
 	queryOnly bool
+	// reconcileErased is exclusive to Lookup, which never replays a response.
+	reconcileErased bool
 	// prepared is set for a request with a Resend, and decideBefore is the
 	// time in it.
 	prepared     bool
@@ -325,7 +327,7 @@ func (a attempt) answered(found bool, undecided string) error {
 func (c *Command[S, C]) lookupRequest(run attempt) *v.LookupDecisionRequest {
 	return v.LookupDecisionRequest_builder{
 		StreamType: run.refs[0].Type, StreamId: run.refs[0].ID, Command: c.name, CommandId: run.key,
-		Payload: run.hash, EphemeralOutcome: run.ephemeral(), Source: run.id.GetSource(), Epoch: run.epoch, DecideBefore: run.decideBefore, Prepared: run.prepared,
+		ReconcileErased: run.reconcileErased, Payload: run.hash, EphemeralOutcome: run.ephemeral(), Source: run.id.GetSource(), Epoch: run.epoch, DecideBefore: run.decideBefore, Prepared: run.prepared,
 	}.Build()
 }
 
@@ -382,13 +384,17 @@ func (a attempt) adopts(epoch string) error {
 
 // decision describes the outcome that the Cell recorded for a run.
 func (c *Command[S, C]) decision(run attempt, out *v.CommitAtomicResponse) *v.Decision {
+	return c.proof(run, out.GetEpoch(), out.GetVersions(), len(out.GetRejection()) > 0)
+}
+
+func (c *Command[S, C]) proof(run attempt, epoch string, versions []uint64, rejected bool) *v.Decision {
 	outcome := v.Decision_OUTCOME_ACCEPTED
-	if len(out.GetRejection()) > 0 {
+	if rejected {
 		outcome = v.Decision_OUTCOME_REJECTED
 	}
 	d := v.Decision_builder{
-		Source: run.id.GetSource(), Epoch: out.GetEpoch(), StreamType: run.refs[0].Type, StreamId: run.refs[0].ID,
-		Operation: c.name, InputDigest: run.hash, Outcome: outcome, Versions: out.GetVersions(),
+		Source: run.id.GetSource(), Epoch: epoch, StreamType: run.refs[0].Type, StreamId: run.refs[0].ID,
+		Operation: c.name, InputDigest: run.hash, Outcome: outcome, Versions: versions,
 	}
 	if !run.ephemeral() {
 		d.CommandId = strings.TrimPrefix(run.key, appKey(""))
@@ -478,7 +484,16 @@ func (c *Command[S, C]) Lookup(ctx context.Context, cmd C) (found *v.Decision, e
 		if err != nil {
 			return err
 		}
+		run.reconcileErased = true
 		out, err := c.find(ctx, run)
+		if p := cellatomic.ErasedProof(err); p != nil && len(p.GetVersions()) == len(run.refs) {
+			if err := run.adopts(p.GetEpoch()); err != nil {
+				return err
+			}
+			observation.replayed, observation.version = true, p.GetVersions()[0]
+			found = c.proof(run, p.GetEpoch(), p.GetVersions(), p.GetRejected())
+			return nil
+		}
 		if err != nil {
 			return err
 		}

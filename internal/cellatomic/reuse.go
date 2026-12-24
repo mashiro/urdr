@@ -75,10 +75,14 @@ func WithReason(err *connect.Error, reason string) *connect.Error {
 }
 
 // HasReason reports whether err carries the reason of WithReason.
-func HasReason(err error, reason string) bool { return ReasonOf(err) == reason }
+func HasReason(err error, reason string) bool { return reason != "" && reasonOf(err, reason) != "" }
 
 // ReasonOf returns the first reason that err carries, or "".
-func ReasonOf(err error) string {
+func ReasonOf(err error) string { return reasonOf(err, "") }
+
+// reasonOf finds a specific detail, or the first one when want is empty.
+// A refusal of a View can also say that it predates a restore.
+func reasonOf(err error, want string) string {
 	var ce *connect.Error
 	if !errors.As(err, &ce) {
 		return ""
@@ -88,7 +92,7 @@ func ReasonOf(err error) string {
 			continue
 		}
 		info := new(errdetails.ErrorInfo)
-		if proto.Unmarshal(detail.Value, info) == nil && info.GetDomain() == reasonDomain {
+		if proto.Unmarshal(detail.Value, info) == nil && info.GetDomain() == reasonDomain && (want == "" || info.GetReason() == want) {
 			return info.GetReason()
 		}
 	}

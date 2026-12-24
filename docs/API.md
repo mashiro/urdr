@@ -1606,6 +1606,11 @@ subscriber grants and inspection. The operational methods use the generated
   `DataLoss` before they use a page that repeats or reorders events, passes
   the end, names another shard or does not advance. They cannot see that a
   page leaves out an event, because keys have gaps.
+- After a stream is deleted, execution and ordinary outcome reads return
+  `STREAM_DELETED`. For a matching prepared request, `Command.Lookup` can
+  still reconcile the decision while the record is retained. The Cell adds
+  an `ErasedDecision` detail with only the epoch, versions and whether it
+  rejected the request. Neither the token nor the rejection body is returned.
 - `Identity` returns the source, the epoch of the database and how long
   explicit outcomes are kept. The source never changes. A restore starts a new
   epoch.

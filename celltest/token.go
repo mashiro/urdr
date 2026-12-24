@@ -11,6 +11,7 @@ import (
 
 	"github.com/mashiro/urdr"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/internal/cellatomic"
 	"github.com/mashiro/urdr/internal/commandtoken"
 	"github.com/mashiro/urdr/store"
 )
@@ -391,5 +392,43 @@ func checkTokenDeleted(t *testing.T, c urdr.Cell) {
 		refuseToken(t, c, right, connect.CodeFailedPrecondition)
 		refuseToken(t, c, pair, connect.CodeFailedPrecondition)
 		wantPassed(t, c, "sub", left, waiting)
+	}
+}
+
+// checkErasedDecision distinguishes reconciliation from replay. Neither
+// execution nor a lookup of different input may recover the rejected body.
+func checkErasedDecision(t *testing.T, c urdr.Cell) {
+	ctx := t.Context()
+	w := newWriter(t, c)
+	for _, id := range []string{"accepted", "rejected"} {
+		w.commit(writes{id, 1})
+		rejected := id == "rejected"
+		d := w.request(writes{id, 0}).GetDecisions()[0]
+		if rejected {
+			d.SetRejection([]byte("private rejection"))
+		}
+		if _, err := c.CommitDecision(ctx, d); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := c.DeleteStream(ctx, v.DeleteStreamRequest_builder{StreamType: "cart", StreamId: id}.Build()); err != nil {
+			t.Fatal(err)
+		}
+		if out, err := c.CommitDecision(ctx, d); out != nil || !cellatomic.IsDeleted(err) || cellatomic.ErasedProof(err) != nil {
+			t.Fatalf("replay: %v, %v", out, err)
+		}
+		r := v.LookupDecisionRequest_builder{StreamType: "cart", StreamId: id, Command: d.GetCommand(), CommandId: d.GetCommandId(), Prepared: true}.Build()
+		if out, err := c.LookupDecision(ctx, r); out != nil || !cellatomic.IsDeleted(err) || cellatomic.ErasedProof(err) != nil {
+			t.Fatalf("ordinary lookup: %v, %v", out, err)
+		}
+		r.SetReconcileErased(true)
+		out, err := c.LookupDecision(ctx, r)
+		proof := cellatomic.ErasedProof(err)
+		if out != nil || proof == nil || proof.GetEpoch() != c.Epoch() || proof.GetRejected() != rejected || !slices.Equal(proof.GetVersions(), []uint64{1}) {
+			t.Fatalf("reconcile %s: %v, %v, %v", id, out, err, proof)
+		}
+		r.SetPayload([]byte("other"))
+		if out, err := c.LookupDecision(ctx, r); out != nil || !cellatomic.IDReused(err) || cellatomic.ErasedProof(err) != nil {
+			t.Fatalf("changed input: %v, %v", out, err)
+		}
 	}
 }

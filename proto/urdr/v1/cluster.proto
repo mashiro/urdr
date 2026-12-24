@@ -125,6 +125,17 @@ message LookupDecisionRequest {
   // Set for a prepared request. The Cell then returns an outcome for as long as
   // it has it, also after it expired.
   bool prepared = 19;
+  // Ask for a proof of a matching decision even if a target was erased.
+  // Only a prepared lookup may ask. Execution never uses this proof.
+  bool reconcile_erased = 20;
+}
+
+// ErasedDecision accompanies STREAM_DELETED on a matching reconciliation.
+// It cannot reconstruct the token, the rejection body or the stream state.
+message ErasedDecision {
+  string epoch = 1;
+  repeated uint64 versions = 2;
+  bool rejected = 3;
 }
 
 message LookupDecisionResponse {

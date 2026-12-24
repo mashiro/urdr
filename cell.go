@@ -99,9 +99,10 @@ type httpCell struct {
 	CellSubscribers
 	urdrv1connect.ClusterServiceClient
 	logposition.Log
-	info     urdrv1connect.CellInfoServiceClient
-	endpoint string
-	client   *http.Client
+	sourceKey string
+	info      urdrv1connect.CellInfoServiceClient
+	endpoint  string
+	client    *http.Client
 }
 
 // Connect reads the configuration of a cell served by cluster.Handler.
@@ -121,8 +122,9 @@ func Connect(ctx context.Context, endpoint string, client *http.Client) (Cell, e
 	if err != nil {
 		return nil, err
 	}
-	rpc := connect.NewClient(transport, cellVerdicts, cellepoch.Send(log.Epoch()))
-	return &httpCell{
+	key := cellepoch.SourceKey(desc.GetPositions().GetSource())
+	rpc := connect.NewClient(transport, cellVerdicts, cellepoch.Send(log.Epoch(), key))
+	return &httpCell{sourceKey: key,
 		CellAtomic:           urdrv1connect.NewCellAtomicServiceClient(rpc),
 		CellEmission:         urdrv1connect.NewCellEmissionServiceClient(rpc),
 		CellState:            urdrv1connect.NewCellStateServiceClient(rpc),
@@ -152,7 +154,7 @@ func (c *httpCell) Check(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	cellepoch.SetHeader(req.Header, c.Epoch())
+	cellepoch.SetHeader(req.Header, c.Epoch(), c.sourceKey)
 	resp, err := c.client.Do(req)
 	if err != nil {
 		return connect.NewError(connect.CodeUnavailable, "storage endpoint unavailable")
@@ -161,6 +163,8 @@ func (c *httpCell) Check(ctx context.Context) error {
 	switch resp.StatusCode {
 	case http.StatusOK:
 		return nil
+	case cellepoch.StatusSourceMismatch:
+		return cellatomic.SourceMismatch()
 	case cellepoch.StatusRestored:
 		return cellatomic.Restored()
 	}

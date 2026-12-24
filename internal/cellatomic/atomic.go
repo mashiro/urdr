@@ -198,7 +198,7 @@ func (u Unread) Check(ignored []string) error {
 }
 
 // Deleted prevents a deleted ID from acquiring a new history.
-func Deleted() error {
+func Deleted() *connect.Error {
 	return WithReason(connect.NewError(connect.CodeFailedPrecondition, "stream deleted"), StreamDeletedReason)
 }
 

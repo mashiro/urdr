@@ -1140,6 +1140,11 @@ An old process can keep reporting no work during the intervals below.
 Such an answer does no work. The process must claim a timer or sweep a claim in a
 transaction, and that is refused.
 
+After discovery, `urdr.Connect` also sends `Urdr-Cell-Source`, a fingerprint of
+the log it opened. Forward it unchanged. A mismatch returns `SOURCE_MISMATCH`
+before checking the epoch, and `/readyz` returns 421. The fingerprint identifies
+the destination and does not authenticate the caller.
+
 A client of `cluster.Handler` names its epoch in the header `Urdr-Cell-Epoch`.
 The server refuses a request without it with `FailedPrecondition`, because it
 cannot tell when that client connected. Only `DescribeCell`, which tells the

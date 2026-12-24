@@ -60,6 +60,12 @@ Epochs-permit decided
 Epochs-read answered
 Epochs-state noted
 Epochs-work bound
+Erased-accept truthful
+Erased-body private
+Erased-lost truthful
+Erased-normal 32 private truthful
+Erased-other truthful
+Erased-second private
 Generations-apart agree
 Generations-clock outdated
 Generations-count outdated

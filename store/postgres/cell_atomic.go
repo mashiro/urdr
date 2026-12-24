@@ -143,7 +143,7 @@ func (c *cell) CommitAtomic(ctx context.Context, req *v.CommitAtomicRequest) (*v
 	} else if err != nil {
 		return nil, storageError(err)
 	}
-	return c.atomicResponse(ctx, out, refs, f.GetCommand(), hash[:], replayed)
+	return c.atomicResponse(ctx, out, refs, f.GetCommand(), hash[:], replayed, nil)
 }
 
 // refusedCommit answers a commit that is not in time with the outcome of an
@@ -164,7 +164,7 @@ func (c *cell) refusedCommit(ctx context.Context, f *v.CommitDecisionRequest, re
 func (c *cell) lookup(ctx context.Context, r *v.LookupDecisionRequest, refs []store.StreamRef) (*v.CommitAtomicResponse, error) {
 	hash := sha256.Sum256(r.GetPayload())
 	recall := func(o outcome) (*v.CommitAtomicResponse, error) {
-		out, err := c.atomicResponse(ctx, o, refs, r.GetCommand(), hash[:], true)
+		out, err := c.atomicResponse(ctx, o, refs, r.GetCommand(), hash[:], true, r)
 		if !o.Expires.IsZero() && !c.db.now().Before(o.Expires) && (cellatomic.IDReused(err) || !r.GetPrepared()) {
 			// The command ID is free again. Only the request that has the
 			// outcome still gets it.
@@ -225,7 +225,7 @@ func (c *cell) duplicateOutcome(ctx context.Context, duplicate error, key string
 	return out, nil
 }
 
-func (c *cell) atomicResponse(ctx context.Context, out outcome, refs []store.StreamRef, name string, hash []byte, replayed bool) (*v.CommitAtomicResponse, error) {
+func (c *cell) atomicResponse(ctx context.Context, out outcome, refs []store.StreamRef, name string, hash []byte, replayed bool, lookup *v.LookupDecisionRequest) (*v.CommitAtomicResponse, error) {
 	if err := c.db.known(out.Epoch); err != nil {
 		return nil, err
 	}
@@ -241,6 +241,9 @@ func (c *cell) atomicResponse(ctx context.Context, out outcome, refs []store.Str
 	}
 	if replayed {
 		if err := c.checkDeleted(ctx, refs...); err != nil {
+			if cellatomic.IsDeleted(err) {
+				return nil, cellatomic.Erased(lookup, out.Epoch, versions, len(out.Rejection) > 0)
+			}
 			return nil, err
 		}
 	}

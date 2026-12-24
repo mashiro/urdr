@@ -13,10 +13,14 @@ The [Quint models](../../proofs/README.md) check separate assumptions.
   Action and a batch View in [one App](../../examples/cart/cart.go).
   The example logs the notification key. [Redelivery](../../tests/group_test.go)
   exercises key stability after a lost acknowledgement.
-- [ ] §3.1. Bound contention per target. Reproduce both targets on retry
-  even when the deployment changes. Expose matching committed decisions
-  through Go and Connect, including rejections. Distinguish an unrecorded
-  conflict from a recorded rejection with the same code.
+- [ ] §3.1. [Command queues](../../tests/command_turns_test.go) bound
+  contention per target. [Prepared requests](../../resend.go) preserve
+  targets across deployments and distinguish a rejected command from an
+  unrecorded conflict. [Resend tests](../../tests/resend_test.go) cover
+  decisions on two streams and [Connect tests](../../tests/command_service_test.go)
+  cover authorization and a change of destination. [Erasure](../../celltest/token.go)
+  permits reconciliation while the matching outcome remains. Durable proof
+  beyond its retention and recovery of interrupted sends still need §6.
 - [x] §3.2. Sign the [command ranges](../../internal/commandtoken/token.go).
   Check all written streams, subscription boundaries and inherited parked
   work in [Passed](../../internal/cellstate/passed.go).
@@ -39,13 +43,15 @@ The [Quint models](../../proofs/README.md) check separate assumptions.
   reads evidence for each target. [Cell scenarios](../../tests/tracked_test.go)
   and [database tests](../../receipts/postgres/views_test.go) exercise
   rollback, redelivery and snapshot reads. [Restore and expiry tests](../../tests/tracked_restore_test.go)
-  cover a query that is waiting when its evidence becomes invalid. Still
-  verify changes to the conversion version with the integrated Cell.
+  cover a query that is waiting when its evidence becomes invalid. The
+  generation also records the [conversion version](../../tests/tracked_test.go).
   Reading an omission does not yet let an operator record one.
-- [ ] §§3.2–3.3. Check emission rights and conversion rules for single,
-  grouped, rejected and two-target decisions. Rebuild changed claims.
-  Test an old read hint, replay-only and mixed packets, splits and an
-  audit stop racing writes.
+- [ ] §§3.2–3.3. [Emission checks](../../internal/emission/check.go) cover
+  new decisions, including rejections, and [changes](../../emission_change.go)
+  can rebuild claims. [Cell tests](../../celltest/emission.go) and
+  [packet tests](../../store/foundationdb/emission_test.go) exercise stale
+  writers, audit halts and mixed packets. The switch of required processing
+  to new owners still needs §5.
 
 ## 2. Delivery, deployment and external effects
 

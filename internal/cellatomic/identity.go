@@ -51,10 +51,15 @@ type owned interface {
 	GetEpoch() string
 }
 
+// SourceMismatch refuses a request for another log.
+func SourceMismatch() error {
+	return WithReason(connect.NewError(connect.CodeFailedPrecondition, "the request is for another source"), SourceMismatchReason)
+}
+
 // CheckSource refuses a request that names the log of another source.
 func CheckSource(r owned, source string) error {
 	if s := r.GetSource(); s != "" && s != source {
-		return WithReason(connect.NewError(connect.CodeFailedPrecondition, "the request is for another source"), SourceMismatchReason)
+		return SourceMismatch()
 	}
 	return nil
 }

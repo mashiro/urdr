@@ -76,6 +76,7 @@ func Run(t *testing.T, open func(*testing.T) urdr.Cell) {
 	t.Run("token-start", func(t *testing.T) { checkTokenStart(t, open(t)) })
 	t.Run("token-parked", func(t *testing.T) { checkTokenParked(t, open(t)) })
 	t.Run("token-inherited", func(t *testing.T) { checkTokenInherited(t, open(t)) })
+	t.Run("erased-decision", func(t *testing.T) { checkErasedDecision(t, open(t)) })
 	t.Run("token-deleted", func(t *testing.T) { checkTokenDeleted(t, open(t)) })
 	t.Run("wide", func(t *testing.T) { CheckWidePages(t, open(t)) })
 }

@@ -71,7 +71,7 @@ func (g *gateway) LookupAtomic(ctx context.Context, r *v.LookupAtomicRequest) (*
 		if out != nil {
 			for _, ref := range refs {
 				if string(tx.Get(g.streamKey("head", ref)).MustGet()) == deletedHead {
-					return nil, cellatomic.Deleted()
+					return nil, cellatomic.Erased(f, out.GetEpoch(), out.GetVersions(), len(out.GetRejection()) > 0)
 				}
 			}
 		}

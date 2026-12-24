@@ -5,6 +5,8 @@ package cellepoch
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
 	"net/http"
 
 	"connectrpc.com/connect/v2"
@@ -15,23 +17,41 @@ import (
 )
 
 const header = "Urdr-Cell-Epoch"
+const sourceHeader = "Urdr-Cell-Source"
+
+// SourceKey keeps non-ASCII source names off HTTP headers.
+func SourceKey(source string) string {
+	sum := sha256.Sum256([]byte(source))
+	return base64.RawURLEncoding.EncodeToString(sum[:])
+}
+
+// StatusSourceMismatch tells a client it reached another log.
+const StatusSourceMismatch = http.StatusMisdirectedRequest
+
+func anotherSource(h interface{ Values(string) []string }, source string) bool {
+	values := h.Values(sourceHeader)
+	return len(values) > 0 && (len(values) != 1 || values[0] != source)
+}
 
 // Send names the epoch that the client knows in every request.
-func Send(epoch string) connect.ClientInterceptor {
+func Send(epoch, source string) connect.ClientInterceptor {
 	return func(next connect.ClientFunc) connect.ClientFunc {
 		return func(ctx context.Context, spec connect.Spec) (connect.ClientStream, error) {
 			info, ok := connect.CallInfoForClientContext(ctx)
 			if !ok {
 				ctx, info = connect.NewClientContext(ctx)
 			}
-			info.RequestHeader().Set(header, epoch)
+			SetHeader(info.RequestHeader(), epoch, source)
 			return next(ctx, spec)
 		}
 	}
 }
 
 // SetHeader names the epoch in a request for Ready.
-func SetHeader(h http.Header, epoch string) { h.Set(header, epoch) }
+func SetHeader(h interface{ Set(string, string) }, epoch, source string) {
+	h.Set(header, epoch)
+	h.Set(sourceHeader, source)
+}
 
 // named returns the epoch of a request, or none. A client sends one value, so
 // several are from a proxy, and none of them tells when the client connected.
@@ -52,9 +72,12 @@ const StatusRestored = http.StatusConflict
 func Ready(cell interface {
 	Epoch() string
 	Check(context.Context) error
-}) http.HandlerFunc {
+}, source string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		switch known, err := named(r.Header.Values(header)); {
+		case anotherSource(r.Header, source):
+			w.WriteHeader(StatusSourceMismatch)
+			return
 		case err != nil:
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
@@ -74,11 +97,14 @@ func Ready(cell interface {
 // Check refuses a request that names another epoch than the server's Cell,
 // several or none. A client without the header could have connected before a restore. Only
 // DescribeCell answers it, because a client learns the epoch there.
-func Check(cell interface{ Epoch() string }) connect.ServerInterceptor {
+func Check(cell interface{ Epoch() string }, source string) connect.ServerInterceptor {
 	return func(next connect.ServerFunc) connect.ServerFunc {
 		return func(ctx context.Context, spec connect.Spec, stream connect.ServerStream) error {
 			var values []string
 			if info, ok := connect.CallInfoForServerContext(ctx); ok {
+				if anotherSource(info.RequestHeader(), source) {
+					return cellatomic.SourceMismatch()
+				}
 				values = info.RequestHeader().Values(header)
 			}
 			known, err := named(values)

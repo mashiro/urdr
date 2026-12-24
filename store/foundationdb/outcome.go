@@ -172,7 +172,7 @@ func (g *gateway) settled(ctx context.Context, refs []store.StreamRef, r *v.Look
 		if err == nil && out != nil {
 			for _, ref := range refs {
 				if string(tx.Get(g.streamKey("head", ref)).MustGet()) == deletedHead {
-					return nil, cellatomic.Deleted()
+					return nil, cellatomic.Erased(r, out.GetEpoch(), out.GetVersions(), len(out.GetRejection()) > 0)
 				}
 			}
 		}

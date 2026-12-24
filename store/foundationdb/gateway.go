@@ -430,7 +430,7 @@ func (g *gateway) LookupDecision(ctx context.Context, r *v.LookupDecisionRequest
 		t.read = time.Now()
 		out, err := g.outcome(ref, data, r.GetCommand(), r.GetPayload(), r.GetPrepared())
 		if err == nil && out != nil && string(head.MustGet()) == deletedHead {
-			return nil, cellatomic.Deleted()
+			return nil, cellatomic.Erased(r, out.GetEpoch(), []uint64{out.GetVersion()}, len(out.GetRejection()) > 0)
 		}
 		if err == nil && out == nil {
 			if err = cellatomic.CheckEpoch(r, g.log.Epoch()); err == nil {

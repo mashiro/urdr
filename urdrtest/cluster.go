@@ -360,7 +360,7 @@ func (c *Cluster) LookupDecision(ctx context.Context, req *v1.LookupDecisionRequ
 	if err := cellatomic.CheckSource(req, c.source); err != nil {
 		return nil, err
 	}
-	out, err := c.atomicOutcome(outcomeKey{ref, req.GetCommandId(), req.GetEphemeralOutcome()}, req.GetCommand(), hash, store.StreamRef{}, req.GetPrepared())
+	out, err := c.atomicOutcome(outcomeKey{ref, req.GetCommandId(), req.GetEphemeralOutcome()}, req.GetCommand(), hash, store.StreamRef{}, req.GetPrepared(), req)
 	if err != nil {
 		return nil, err
 	}
