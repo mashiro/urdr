@@ -265,13 +265,10 @@ func owned(tx Tx, active, declared *v.EmissionContract) (*v.EmissionContract, er
 			continue
 		}
 		err := checkOwner(tx, find(declared, r.GetStreamType()), r)
-		switch connect.CodeOf(err) {
-		case connect.CodeFailedPrecondition, connect.CodeDataLoss:
+		if code := connect.CodeOf(err); code == connect.CodeFailedPrecondition || code == connect.CodeDataLoss {
 			waiting[r.GetStreamType()] = true
-		default:
-			if err != nil {
-				return nil, err
-			}
+		} else if err != nil {
+			return nil, err
 		}
 	}
 	if len(waiting) == 0 {
