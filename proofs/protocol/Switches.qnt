@@ -180,7 +180,8 @@ module Switches {
       if (mine and s.decision == "frozen" and (not(s.erased) or fault == "erase"))
         s' = { ...s, public: target(s.serving), decision: "published", erased: false, processes: at(p, "published"),
           ends: s.ends.setBy(me.number, old => old.union(Set("published"))),
-          drained: s.drained and finished(s.handled),
+          // Also the events after the cut were stored for the former one.
+          drained: s.drained and s.log.indices().forall(i => s.log[i] implies i < s.handled),
           same: s.same and me.same
             and generations.forall(g => s.lanes.get(g).rows == s.cut) }
       else if (s.decided == me.number and s.decision != "frozen") s' = { ...s, processes: at(p, s.decision) }
@@ -260,7 +261,8 @@ module Switches {
   val agreed = not(running) implies s.public == s.serving
   // What became public is what was compared, and both stood at the cut.
   val compared = s.same
-  // No event that needed the former generation was left when that lost its place.
+  // No needed event that was stored while the former generation was public was
+  // left when that lost its place.
   val left = s.drained
   // The Action runs only with evidence of the public generation.
   val evident = s.honest
