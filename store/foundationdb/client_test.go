@@ -125,6 +125,127 @@ func TestHaltedSubscriberProgress(t *testing.T) {
 	}
 }
 
+// stoppedCell is the Cell of a process that stops before it extends the contract.
+type stoppedCell struct{ urdr.Cell }
+
+func (stoppedCell) ExtendEmission(context.Context, *v.ExtendEmissionRequest) (*v.ExtendEmissionResponse, error) {
+	return nil, connect.NewError(connect.CodeCanceled, "the process stops")
+}
+
+// A damaged lane of required processing leaves its owner in doubt. That keeps
+// the contract from relying on it, and nothing else from running.
+func TestHaltedLaneOfRequiredProcessing(t *testing.T) {
+	fdbtest.RequireClusters(t)
+	const file = "/tmp/4500.cluster"
+	for _, over := range []string{"direct", "http"} {
+		t.Run(over, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+			defer cancel()
+			must := func(err error) {
+				t.Helper()
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			want := func(code connect.Code, err error) {
+				t.Helper()
+				if err == nil || connect.CodeOf(err) != code {
+					t.Errorf("got %v, want %v", err, code)
+				}
+			}
+			domain := rand.Text()
+			c, err := foundationdb.OpenDomain(file, domain, domain, 2)
+			must(err)
+			cell := urdr.Cell(c)
+			if over == "http" {
+				srv := httptest.NewServer(cluster.Handler(c))
+				defer srv.Close()
+				cell, err = urdr.Connect(ctx, srv.URL, srv.Client())
+				must(err)
+			}
+			db, err := fdb.OpenDatabase(file)
+			must(err)
+			damage := func(subscriber string) {
+				t.Helper()
+				_, err := db.Transact(func(tx fdb.Transaction) (any, error) {
+					tx.Set(tuple.Tuple{[]byte(domain), 0, "lane", subscriber}, []byte("corrupt"))
+					return nil, nil
+				})
+				must(err)
+				must(foundationdb.Audit(ctx, c))
+			}
+			// open starts a process that requires the receipts and the mails that
+			// it names. The returned functions store an event of each stream type.
+			open := func(cell urdr.Cell, receipts, mails string) (app *urdr.App, createTask, archive func() error) {
+				app = urdr.New(cell)
+				event := urdr.Events(task.Created_builder{Title: "one"}.TaskEvent())
+				work := func(stream *urdr.Stream[tasks.Task, *task.TaskEvent], name string) {
+					if name != "" {
+						urdr.On(urdr.NewAction(app, name, urdr.WithRequiredProcessing()), stream, (*task.TaskEvent).GetCreated, name,
+							func(context.Context, urdr.ActionContext, *task.Created) error { return nil })
+					}
+				}
+				tasksOf := task.NewTaskStream[tasks.Task](app)
+				work(tasksOf, receipts)
+				create := urdr.NewCommand(tasksOf, (*task.CreateTaskRequest).GetTaskId, func(tasks.Task, context.Context, *task.CreateTaskRequest) ([]*task.TaskEvent, error) {
+					return event, nil
+				})
+				createTask = func() error {
+					_, err := create.Execute(ctx, task.CreateTaskRequest_builder{TaskId: urdr.NewID()}.Build())
+					return err
+				}
+				if mails != "" {
+					archived := urdr.NewStream[tasks.Task, *task.TaskEvent](app, "archive")
+					work(archived, mails)
+					store := urdr.NewCommand(archived, (*task.RenameTaskRequest).GetTaskId, func(tasks.Task, context.Context, *task.RenameTaskRequest) ([]*task.TaskEvent, error) {
+						return event, nil
+					})
+					archive = func() error {
+						_, err := store.Execute(ctx, task.RenameTaskRequest_builder{TaskId: urdr.NewID()}.Build())
+						return err
+					}
+				}
+				return app, createTask, archive
+			}
+
+			old, oldTask, _ := open(cell, "", "")
+			must(old.Migrate(ctx))
+			must(oldTask())
+			// The first process stops when it has placed its handlers. The mails are
+			// for a stream type that the contract does not have yet.
+			stopped, _, _ := open(stoppedCell{cell}, "receipts", "mails")
+			want(connect.CodeCanceled, stopped.Migrate(ctx))
+			damage("mails")
+			first, newTask, archive := open(cell, "receipts", "mails")
+			must(first.Migrate(ctx))
+			must(newTask())
+			want(connect.CodeUnavailable, archive())
+			damage("receipts")
+			for range 2 { // A process that has read the contract, and a new one.
+				must(newTask())
+				want(connect.CodeUnavailable, archive())
+				want(connect.CodeFailedPrecondition, first.CheckEmission(ctx))
+				_, err = first.BeginEmissionChange(ctx, "receipts")
+				want(connect.CodeDataLoss, err)
+				must(oldTask())
+				first, newTask, archive = open(cell, "receipts", "mails")
+				must(first.Migrate(ctx))
+			}
+
+			// A lane can also be damaged during the change. It stays closed until
+			// someone ends it.
+			other, otherTask, _ := open(cell, "other-receipts", "")
+			change, err := other.BeginEmissionChange(ctx, "other")
+			must(err)
+			damage("other-receipts")
+			want(connect.CodeDataLoss, change.Complete(ctx))
+			want(connect.CodeUnavailable, otherTask())
+			must(old.AbortEmissionChange(ctx, "other"))
+			must(errors.Join(oldTask(), otherTask()))
+		})
+	}
+}
+
 // One damaged lane must neither stop the App nor the other shards, also after a
 // restart and over HTTP.
 func TestAppRunsBesideAHaltedLane(t *testing.T) {

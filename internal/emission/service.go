@@ -256,7 +256,8 @@ func extended(tx Tx, state *v.EmissionState, active, declared *v.EmissionContrac
 }
 
 // owned leaves out the stream types with required processing that nobody owns
-// yet. Their events would come before their owner.
+// yet, or whose owner has a damaged lane. Their events would come before their
+// owner. The rest of the App does not depend on that, so it goes on.
 func owned(tx Tx, active, declared *v.EmissionContract) (*v.EmissionContract, error) {
 	waiting := map[string]bool{}
 	for _, r := range declared.GetRequired() {
@@ -264,11 +265,13 @@ func owned(tx Tx, active, declared *v.EmissionContract) (*v.EmissionContract, er
 			continue
 		}
 		err := checkOwner(tx, find(declared, r.GetStreamType()), r)
-		if code := connect.CodeOf(err); err != nil && code != connect.CodeFailedPrecondition {
-			return nil, err
-		}
-		if err != nil {
+		switch connect.CodeOf(err) {
+		case connect.CodeFailedPrecondition, connect.CodeDataLoss:
 			waiting[r.GetStreamType()] = true
+		default:
+			if err != nil {
+				return nil, err
+			}
 		}
 	}
 	if len(waiting) == 0 {
@@ -339,6 +342,9 @@ func checkOwners(tx Tx, active, next *v.EmissionContract) error {
 
 func checkOwner(tx Tx, t *v.EmissionType, r *v.RequiredProcessing) error {
 	g, err := tx.Group(r.GetSubscriber())
+	if connect.CodeOf(err) == connect.CodeDataLoss {
+		return connect.Errorf(connect.CodeDataLoss, "%s is required, and its position is damaged: %v", work(r), err)
+	}
 	if err != nil {
 		return err
 	}

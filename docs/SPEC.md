@@ -229,7 +229,9 @@ A stream type that no App has declared is not in the contract. The Cell stores
 its events as before.
 
 **Changing.** An App that starts adds what cannot contradict a stored event: a
-new stream type, a new event case, and the processing required for them.
+new stream type, a new event case, and the processing required for them. While
+the owner of that processing has not started or has a damaged lane, the App
+leaves out its stream type and goes on with the others.
 Every other change is an operation with an ID that the caller chooses:
 
 1. *Begin* closes the affected events for all writers. Only then does it

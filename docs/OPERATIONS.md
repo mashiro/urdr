@@ -801,6 +801,14 @@ the subscriber as stopped and `urdr.stopped` is 1 in every process that
 registers it and runs, so alert on those. Both return to normal once the
 lane is repaired. `urdr.lag` leaves the halted shard out.
 
+If the contract does not have the
+[required processing](API.md#emission-contract) of that subscriber yet, it
+cannot get it while the lane is damaged. `Migrate` succeeds and logs what is
+missing, and all other commands go on. Events of a stream type that is new
+with this processing fail with `Unavailable`. `BeginEmissionChange` and
+`Complete` return `DataLoss` naming the subscriber. An operation that has
+already begun keeps its events closed, so abort it or repair the lane.
+
 Every lane has a checksum and says where it started, also when that is the
 first event. A lane with a missing or changed field returns `DataLoss`
 before the audit finds it, so a wait never succeeds on the strength of a
