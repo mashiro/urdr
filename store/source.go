@@ -36,9 +36,10 @@ const (
 	// as in other names.
 	MaxSource = 512
 	// MaxKey is the largest number of bytes in the key of a position. The text
-	// of a position is part of other keys. The longest one, together with the
-	// names of a reactor and a step, still fits an index entry of PostgreSQL,
-	// where receipts and the state of a Cell can be.
+	// of a position is part of other keys, and an index entry of PostgreSQL has
+	// at most 2704 bytes. A receipt holds one position. The state of a step also
+	// holds the names of the reactor and the step, and fits with the longest
+	// ones in ASCII.
 	MaxKey = 255
 )
 

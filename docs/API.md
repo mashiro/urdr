@@ -1102,9 +1102,10 @@ and the application suite in `tests/` for each adapter.
 - Every log has at most `store.MaxShards` (1024) shards, because workers and
   operator lists visit each shard and a cursor can hold a position for each. A
   source has at most `store.MaxSource` (512) bytes and a key at most
-  `store.MaxKey` (255). The longest position then has about 1,000 characters.
-  With the names of a reactor and a step, it still fits an index entry of
-  PostgreSQL, which holds at most 2,704 bytes. A client refuses a Cell or a
+  `store.MaxKey` (255). The longest position then has about 1,000 characters
+  and the longest cursor about 360,000. An index entry of PostgreSQL has at
+  most 2,704 bytes: a receipt fits, and so does the state of a step with the
+  longest names of a reactor and a step in ASCII. A client refuses a Cell or a
   position beyond these limits. An adapter can have lower ones.
 - An adapter converts its keys and checks their size and range itself. It
   refuses a position with a key that it could not have issued with

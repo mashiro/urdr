@@ -81,7 +81,7 @@ func TestPositionRefusesDamage(t *testing.T) {
 
 // A position is a part of keys that have limits of their own: a receipt is one
 // entry of a PostgreSQL index, and the state key of a step also holds the names
-// of the reactor and of the step.
+// of the reactor and of the step, here of the longest in ASCII.
 func TestTheLongestPositionFitsTheKeysThatHoldOne(t *testing.T) {
 	const indexEntry = 2704 - 16 // PostgreSQL allows so much, with a tuple header.
 	longest := store.Position{Source: strings.Repeat("s", store.MaxSource), Shard: store.MaxShards - 1, Key: strings.Repeat("k", store.MaxKey)}.String()
