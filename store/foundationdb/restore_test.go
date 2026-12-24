@@ -767,6 +767,24 @@ func TestAuditAfterRestore(t *testing.T) {
 	}
 }
 
+// A halt belongs to the log of its epoch. The new one gets an audit of its own,
+// and takes writes until that finds damage.
+func TestRestoreOfAHaltedDomain(t *testing.T) {
+	s := newFDBStorage(t, 2)
+	ctx := t.Context()
+	old := s.gateway(t)
+	if err := old.halt(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := old.CommitDecision(ctx, decision("a", "one", 0, 1)); connect.CodeOf(err) != connect.CodeDataLoss {
+		t.Fatal("a halted domain stored a command:", err)
+	}
+	s.restart(t)
+	if out, err := s.gateway(t).CommitDecision(ctx, decision("a", "one", 0, 1)); err != nil || out.GetVersion() != 1 {
+		t.Fatal(out, err)
+	}
+}
+
 // A packet, a pair of streams and the pages of a block directory must keep the
 // epoch of each event.
 func TestEpochsOfAPacket(t *testing.T) {

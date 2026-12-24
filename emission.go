@@ -165,7 +165,7 @@ func (e *emissionView) missing() error {
 func (a *App) CheckEmission(ctx context.Context) error {
 	view, err := a.readEmission(ctx, a.emitted.latest.Load())
 	if err != nil {
-		return err
+		return undecided(err)
 	}
 	if err := view.missing(); err != nil {
 		return connect.NewError(connect.CodeFailedPrecondition, err.Error())

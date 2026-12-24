@@ -324,9 +324,22 @@ func TestRestoreDropsTheWorkOfTheFormerEpoch(t *testing.T) {
 			}
 		}))
 	}
+	// schedule runs decide in a scheduled command that stores an event.
+	schedule := func(decide func(context.Context, *work)) func(*testing.T, *work) {
+		return func(t *testing.T, w *work) {
+			c := urdr.NewCommand(w.accounts, (*testv1.GetAccountRequest).GetAccountId, func(_ Account, ctx context.Context, _ *testv1.GetAccountRequest) ([]*testv1.AccountEvent, error) {
+				decide(ctx, w)
+				return urdr.Events(testv1.Deposited_builder{Amount: 1}.AccountEvent()), nil
+			})
+			if err := c.ScheduleAt(t.Context(), "book", time.Now(), getReq("booked")); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
 	for name, tc := range map[string]struct {
-		prepare   func(*testing.T, *work)
-		schedules int // Beside the one from before.
+		prepare func(*testing.T, *work)
+		// schedules counts the ones that the work comes from. They need no event.
+		schedules int
 		silent    bool
 	}{
 		"action": {prepare: func(_ *testing.T, w *work) {
@@ -358,16 +371,16 @@ func TestRestoreDropsTheWorkOfTheFormerEpoch(t *testing.T) {
 			})
 		}},
 		// The storage has the schedule. Its decision comes from before the restore.
-		"schedule": {silent: true, schedules: 1, prepare: func(t *testing.T, w *work) {
-			c := urdr.NewCommand(w.accounts, (*testv1.GetAccountRequest).GetAccountId, func(Account, context.Context, *testv1.GetAccountRequest) ([]*testv1.AccountEvent, error) {
-				w.reopen()
-				silent(w)
-				return urdr.Events(testv1.Deposited_builder{Amount: 1}.AccountEvent()), nil
+		"schedule": {silent: true, schedules: 1, prepare: schedule(func(_ context.Context, w *work) {
+			w.reopen()
+			silent(w)
+		})},
+		"schedule that sends to a later App": {schedules: 1, prepare: schedule(func(ctx context.Context, w *work) {
+			_ = handle(w, func(after *fixture) error {
+				_, err := after.deposit.Execute(ctx, withID(depositReq("booked", 1), "book"))
+				return err
 			})
-			if err := c.ScheduleAt(t.Context(), "book", time.Now(), getReq("booked")); err != nil {
-				t.Fatal(err)
-			}
-		}},
+		})},
 		// The Cause knows the epoch without the context of the handler.
 		"later App with a cause": {prepare: react(func(_ context.Context, _ *work, after *fixture, r reaction) error {
 			return after.deposit.SendAccepted(context.Background(), r, depositReq("booked", 1))
@@ -410,11 +423,11 @@ func TestRestoreDropsTheWorkOfTheFormerEpoch(t *testing.T) {
 				if err := w.deposit.ScheduleAt(t.Context(), "kept", time.Now().Add(time.Hour), depositReq("kept", 1)); err != nil {
 					t.Fatal(err)
 				}
-				if name != "schedule" {
+				if tc.schedules == 0 {
 					tc.prepare(t, w)
 				}
 				w.migrate(t)
-				if name == "schedule" {
+				if tc.schedules != 0 {
 					tc.prepare(t, w)
 				} else {
 					deposit(t, w.fixture, "a", 1)
@@ -479,6 +492,7 @@ func TestRestoreDuringAnEmissionChange(t *testing.T) {
 		_, err = next.app.BeginEmissionChange(ctx, "2")
 		wantFormer(t, "BeginEmissionChange", err)
 		wantFormer(t, "AbortEmissionChange", next.app.AbortEmissionChange(ctx, "2"))
+		wantFormer(t, "CheckEmission", next.app.CheckEmission(ctx))
 
 		later, emails := opened("2")
 		if change, err = later.app.BeginEmissionChange(ctx, "2"); err != nil {
