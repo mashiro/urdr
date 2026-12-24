@@ -149,7 +149,7 @@ cancellation and handle errors yourself.
 
 - [docs/SPEC.md](docs/SPEC.md) — requirements, guarantees, and distributed design.
 - [docs/API.md](docs/API.md) — developer API, options, and compile-time checks.
-- [docs/OPERATIONS.md](docs/OPERATIONS.md) — crashes, outages, and PostgreSQL backups.
+- [docs/OPERATIONS.md](docs/OPERATIONS.md) — crashes, outages, backups and restores.
 - [Third-edition design proposal](docs/design/README.md) — target behavior,
   implementation evidence, acceptance tests and review history.
 

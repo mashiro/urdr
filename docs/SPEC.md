@@ -159,17 +159,21 @@ it commits. Ordinary calls retain their lookup order.
 - **Event addressing**:
   - An opaque, source-scoped position identifies each event in history,
     delivery, failures, `caused_by` and admin inspection.
-    A consumer must preserve the whole position.
+    A consumer must preserve the whole position. It names the source, the
+    epoch of the commit, the shard and the place in the shard, and never
+    changes. A restore starts a new epoch, so two restores of one backup
+    never give two events the same position.
   - Natural identity `(stream_type, stream_id, version)` is immutable
     across restores and used to derive idempotency keys.
   - An opaque command `Token` lets a query wait on only the shard(s) a
     command wrote. It names the source, its epoch at the commit, and for
     each written stream the first and last version and the last position.
     A replay of the command ID returns the same token. The Cell signs it
-    and refuses a changed, partial or foreign one. Event positions include
+    and refuses a changed, partial or foreign one, one from before a
+    restore, and one whose query period is over. Event positions include
     the source too, but are not tokens.
   - Subscription `Cursor` is an opaque shard-watermark token encoding the
-    last position seen per shard and its source identity.
+    last position seen per shard, its source and the current epoch.
 - **Concurrency**. The Cell can commit independent shard writes without
   serializing them on a global counter. Logical shards share CPU, network
   and storage capacity. A hot stream still has one version to update.
@@ -358,7 +362,17 @@ database. Loss of a Cell interrupts all work on that log.
 ## 10. Failures and Backups
 
 Back up the event database and each application destination. Reconcile
-them using replay and receipts. See [OPERATIONS.md](OPERATIONS.md).
+them using replay and receipts.
+
+Restoring an event database is a separate operation with the
+[`recovery`](../recovery/recovery.go) package. It fences every process from
+before the restore, starts a new epoch, revokes grants, tokens and cursors, and
+holds the scheduled commands. Kept events keep their positions. The database
+opens only after an inspection without problems and an operator's answers about
+what the backup cannot show. All subscribers then stay paused until an operator
+resumes them. urdr does not keep a record outside the database, and it does not
+detect that a database was restored before the operator says so. See
+[OPERATIONS.md](OPERATIONS.md#restoring-an-earlier-state).
 
 ## Not in scope
 
@@ -393,8 +407,9 @@ lane, and a successful Ack advances it only for a current unexpired grant.
 An expired grant allows redelivery. An application can expose either Cell
 with `cluster.Handler` and connect to it with `urdr.Connect`. Closing a Cell
 releases the resources it owns.
-Clients fetch the source identity, position format and shard
-count at connection time. They can compare positions within a shard and
+Clients fetch the source identity, epochs, position format and shard
+count at connection time. They name the epoch in every call, and a server that
+opened the database after a restore refuses the older clients. They can compare positions within a shard and
 identify the shard of an event without contacting the server.
 The App can reuse an immutable prefix of the stream. A current read always
 contacts the owner to discover the head and fetch missing events.

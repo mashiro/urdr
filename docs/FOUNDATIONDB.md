@@ -26,8 +26,8 @@ retry limit of 20 on that handle. Reuse the client across requests.
 
 For [application startup](API.md#choosing-a-database-by-import), use
 `foundationdb.Open` or pass a configured `Driver.Open` method.
-Set `Driver.Options` with `WithOutcomeRetention` and `WithMaxGrantAge`
-from the same package. `urdr.Run` closes the Cell after the App,
+Set `Driver.Options` with `WithOutcomeRetention`, `WithTokenLifetime` and
+`WithMaxGrantAge` from the same package. `urdr.Run` closes the Cell after the App,
 canceling queue watches and leaving the shared handle and binding intact.
 The App supports reactions, steps,
 timers and the admin service. The standalone console reads the Cell
@@ -105,7 +105,8 @@ delivery progress.
 Two-stream decisions use one transaction outside the packet of independent
 commands. The gateway reads both heads, checks both versions and assigns
 one sequence of ordinals to the two event blocks. It stores both resulting
-versions, both block lengths and the domain's epoch under the first stream.
+versions, both block lengths, the domain's epoch and the end of the token's
+query period under the first stream.
 After an ambiguous commit, `LookupAtomic` reconstructs the same token from
 those and the committed versionstamp. Every other outcome has the same fields,
 so a command recovered from a packet names only its own events. A wait reads
@@ -136,7 +137,7 @@ reverse entry in the same transaction. Conflicting claims force a retry.
 A committed page leaves the next page at the front of the range. A watch
 on the wake counter suppresses idle database transactions.
 
-Cell state uses the shard prefix of layout 23. Timer entries and their
+Cell state uses the shard prefix of layout 24. Timer entries and their
 due indexes share the shard selected by the timer name. Steps and
 failures live on the event shard. A pause or resume updates the subscriber
 lanes and writes one generation marker and one audit entry on shard zero.
@@ -225,12 +226,14 @@ passing them to handlers. Repeat an interrupted deletion to finish it.
 
 ## Write and delivery limits
 
-Open atomically binds layout 23, a durable source ID and 1–256 shards to the
-domain. It also stores the domain's epoch and the key that signs [command
-tokens](API.md#command-tokens). Changing the source or shard count fails on
+Open atomically binds layout 24, a durable source ID and 1–256 shards to the
+domain. It also stores the domain's epochs and the key that signs [command
+tokens](API.md#command-tokens). Every write reads the current epoch and
+conflicts with a [restore](OPERATIONS.md#restoring-a-foundationdb-domain) that
+starts another one, also when it reuses an earlier read version. Changing the source or shard count fails on
 reopen. Adding a stream type with `urdr.NewStream` leaves the binding
 unchanged. Use a fresh domain and source for a new layout. There is no
-migration from layout 22 or earlier and no live resharding. Names and IDs must
+migration from layout 23 or earlier and no live resharding. Names and IDs must
 be nonempty UTF-8 of at most 512 bytes without NUL. If a previous build stored
 stream IDs containing NUL, rebuild the data in a fresh domain with valid IDs
 before upgrading. Such records fail delivery validation and can halt the domain
@@ -245,7 +248,7 @@ polling every shard may read from multiple storage servers.
 
 Heads, command outcomes and history directories use separate type and ID
 tuple fields. `store.Shard` hashes both fields. Types share each shard's
-log and subscriber cursor. A position contains the source, a one-byte
+log and subscriber cursor. A position contains the source, the epoch of the commit, a one-byte
 shard number, the transaction stamp and an event ordinal unique within
 the packet. Preserve the full opaque position in receipts and in
 `caused_by`, including when the triggering event came from another source.
@@ -281,7 +284,7 @@ on failure. Call `foundationdb.Audit(ctx, client)` to run an on-demand full
 audit from offset 0 across every shard. If audit renewal lags past the
 90-second validity window, delivery RPCs return retryable `Unavailable` until
 renewal succeeds. A detected shard log or directory integrity failure writes
-`"halt"` to the cell's audit key so `Check()` (`/readyz`), `CommitDecision`,
+a halt to the cell's audit key so `Check()` (`/readyz`), `CommitDecision`,
 and all delivery RPCs fail with `DataLoss`. A corrupt subscriber `lane` is
 isolated by marking only that subscriber lane halted without halting cell
 writes, unrelated subscribers or the subscriber's other shards. The audit
@@ -323,10 +326,9 @@ one writable database and keep its cluster file stable. A hot stream
 contends on its head and a hot shard shares subscriber progress. A database
 outage interrupts its domains. There is no automatic failover to a second
 database. New domains can start on new databases. To move existing data,
-stop and fence the old writers and consumers, copy the complete database
-including source bindings, outcomes and grants, verify the restored log
-and application receipts, then switch routing before resuming. Keep the
-old copy offline. The [bounded models](../proofs/README.md)
+stop the old writers and consumers, copy the complete domain and follow
+[Restoring a FoundationDB domain](OPERATIONS.md#restoring-a-foundationdb-domain).
+Keep the old copy offline. The [bounded models](../proofs/README.md)
 cover fixed ownership, typed routing, cursor isolation and stamp ordering.
 
 ## Run tests against a local cluster
@@ -338,7 +340,9 @@ with the host's Go, install the client and start disposable 8.0.1 clusters.
   `URDR_TEST_FDB_CLUSTER_FILE` to any disposable cluster file.
 - The tests in `store/foundationdb` and the root package need two fresh
   databases at `/tmp/4500.cluster` and `/tmp/4501.cluster`, and
-  `URDR_TEST_FDB_CLUSTER_FILE=/tmp/4500.cluster`.
+  `URDR_TEST_FDB_CLUSTER_FILE=/tmp/4500.cluster`. The restore tests copy a
+  domain from the first to the second one, which must be ahead. Run this once:
+  `fdbcli -C /tmp/4501.cluster --exec "writemode on; advanceversion 1000000000000"`.
 
 The macOS client package has no server. Run the release's Linux
 `fdbserver` in a container with the public address `127.0.0.1:<port>` and
