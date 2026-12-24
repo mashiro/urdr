@@ -23,8 +23,13 @@ The [Quint models](../../proofs/README.md) check separate assumptions.
   [Cell tests](../../celltest/token.go) include tampering and deletion.
 - [ ] §§3.2, 8.1. Preserve each event's original epoch, expire queries,
   invalidate old authority and distinguish two restores of the same backup.
-- [ ] §§3.2, 4.2. Verify application in a tracked View, including mixed
-  event types, both targets, retained receipts, conversion and skips.
+- [ ] §§3.2, 4.2. [Tracked Views](../../tracked.go) now claim positions
+  in the same transaction as the projection. [Applied](../../applied.go)
+  reads evidence for each target. [Cell scenarios](../../tests/tracked_test.go)
+  and [database tests](../../receipts/postgres/views_test.go) exercise
+  rollback, redelivery and snapshot reads. Still verify changes to the
+  conversion version, query expiry and restores with the integrated Cell.
+  Reading an omission does not yet let an operator record one.
 - [ ] §§3.2–3.3. Check emission rights and conversion rules for single,
   grouped, rejected and two-target decisions. Rebuild changed claims.
   Test an old read hint, replay-only and mixed packets, splits and an
