@@ -173,7 +173,7 @@ func labels(kvs []attribute.KeyValue) string {
 	var out []string
 	for _, kv := range kvs {
 		if kv.Key != "urdr.source" {
-			out = append(out, string(kv.Key)+"="+kv.Value.Emit())
+			out = append(out, string(kv.Key)+"="+kv.Value.String())
 		}
 	}
 	return "{" + strings.Join(out, ",") + "}"

@@ -143,7 +143,7 @@ func OnSend[S State[S, E], E, V proto.Message](action *Action, stream *Stream[S,
 			problem = a.sends.close(plan.Then(ctx, a, sent, e))
 		}
 		// An optional handler that declines its work passes the event.
-		if problem != nil && !(h.GetOptionalProcessing() && errors.As(problem, new(skipError))) {
+		if problem != nil && (!h.GetOptionalProcessing() || !errors.As(problem, new(skipError))) {
 			sent.keep(complete)
 		}
 		return problem
