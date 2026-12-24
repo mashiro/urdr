@@ -9,7 +9,8 @@ guarantees and API available today, see the [specification](../SPEC.md)
 and [API guide](../API.md).
 
 [Evidence and acceptance tests](EVIDENCE.md) ·
-[Review record](REVIEW.md) · [Quint models](../../proofs/README.md)
+[Implementation status](IMPLEMENTATION.md) · [Review record](REVIEW.md) ·
+[Quint models](../../proofs/README.md)
 
 [Go example](#usage) · [Writes](#writes) · [Delivery](#delivery) ·
 [Deployment](#deploy) · [Effects and timers](#effects) ·
