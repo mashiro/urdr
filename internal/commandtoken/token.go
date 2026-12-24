@@ -116,7 +116,9 @@ func (i Issuer) sign(text string) string {
 
 // Verify returns the ranges of a token that this database issued in its
 // current epoch, and InvalidArgument for any other. After its query period a
-// genuine token is FailedPrecondition, whatever became of its events.
+// genuine token is FailedPrecondition, whatever became of its events. The caller
+// passes the error to cellatomic.Refusal, because the epoch is the one in which
+// its process opened the database.
 func (i Issuer) Verify(token string, now time.Time) ([]Range, error) {
 	t, err := Parse(token)
 	if err != nil {

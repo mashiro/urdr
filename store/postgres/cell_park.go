@@ -282,7 +282,7 @@ func (c *cell) SkipFailure(ctx context.Context, r *v.SkipFailureRequest) (*v.Ski
 	}
 	if pos := r.GetPosition(); pos != "" {
 		if _, err := c.eventKey(pos); err != nil {
-			return nil, err
+			return nil, c.refuse(ctx, err)
 		}
 	}
 	return cellstate.SkipFailure(ctx, c, r)

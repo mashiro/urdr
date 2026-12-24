@@ -69,11 +69,20 @@ func committedStamp(key string) bool {
 	return len(key) == stampBytes && key[:len(unset)] != string(unset[:]) && key[:len(zero)] != string(zero[:])
 }
 
+// refuse returns the error for a token or a position that err refused. A halted
+// domain still answers it.
+func (g *gateway) refuse(ctx context.Context, err error) error {
+	return cellatomic.Refusal(ctx, err, func(ctx context.Context) error {
+		_, err := read(ctx, g, func(fdb.ReadTransaction) (*struct{}, error) { return nil, nil })
+		return err
+	})
+}
+
 // checkResume refuses positions that this log cannot have issued.
-func (g *gateway) checkResume(positions []string) error {
+func (g *gateway) checkResume(ctx context.Context, positions []string) error {
 	for _, p := range positions {
 		if _, _, err := g.place(p); err != nil {
-			return err
+			return g.refuse(ctx, err)
 		}
 	}
 	return nil
@@ -82,7 +91,10 @@ func (g *gateway) checkResume(positions []string) error {
 // stamp returns the stamp of a position on shard j.
 func (g *gateway) stamp(j int, position string) (tuple.Versionstamp, error) {
 	shard, s, err := g.place(position)
-	if err != nil || shard != j {
+	if err != nil {
+		return tuple.Versionstamp{}, err
+	}
+	if shard != j {
 		return tuple.Versionstamp{}, invalid()
 	}
 	return s, nil
@@ -742,7 +754,7 @@ func (g *gateway) Passed(ctx context.Context, r *v.PassedRequest) (*v.PassedResp
 	}
 	ranges, err := g.tokens.Verify(r.GetToken(), g.clockNow())
 	if err != nil {
-		return nil, err
+		return nil, g.refuse(ctx, err)
 	}
 	reached := make([]cellstate.Reached, len(ranges))
 	return read(ctx, g, func(tx fdb.ReadTransaction) (*v.PassedResponse, error) {
@@ -811,9 +823,12 @@ func (g *gateway) reached(tx fdb.ReadTransaction, j int, name string, events com
 
 func (g *gateway) PassedEvent(ctx context.Context, r *v.PassedEventRequest) (*v.PassedEventResponse, error) {
 	name := r.GetSubscriber()
-	j, s, err := g.place(r.GetPosition())
-	if err != nil || !valid(name) {
+	if !valid(name) {
 		return nil, invalid()
+	}
+	j, s, err := g.place(r.GetPosition())
+	if err != nil {
+		return nil, g.refuse(ctx, err)
 	}
 	return read(ctx, g, func(tx fdb.ReadTransaction) (*v.PassedEventResponse, error) {
 		if err := g.audited(tx); err != nil {

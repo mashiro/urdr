@@ -218,6 +218,21 @@ func TestEventIDsSurviveARestore(t *testing.T) {
 				t.Fatal(err)
 			}
 			all := append(slices.Clone(old), endOf(t, res.Token))
+			// The old process cannot tell these from the ones before the restore, so
+			// it must not say that they are.
+			_, latest, _ := after.followed(t, "", 4)
+			subscription, err := eventClient(t, before.fixture).Subscribe(ctx, urdrv1.SubscribeRequest_builder{Cursor: latest}.Build())
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, subscribed := subscription.Receive()
+			_, looked := adminClientAt(admin.URL).GetEvent(ctx, urdrv1.GetEventRequest_builder{Position: all[3]}.Build())
+			_, watching := watch(t, adminClientAt(admin.URL), urdrv1.WatchEventsRequest_builder{Cursor: latest}.Build()).Receive()
+			for what, err := range map[string]error{"token": before.view.Await(ctx, res.Token), "cursor": subscribed, "cursor of a watch": watching, "position": looked} {
+				if connect.CodeOf(err) != connect.CodeFailedPrecondition || !urdr.BeforeRestore(err) {
+					t.Errorf("a new %s in the old process: %v", what, err)
+				}
+			}
 			if epochOf(t, all[3]) == epochOf(t, old[0]) || epochOf(t, old[0]) != epochOf(t, old[2]) {
 				t.Fatalf("epochs of %q", all)
 			}

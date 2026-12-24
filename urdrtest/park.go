@@ -153,7 +153,7 @@ func (c *Cluster) SkipFailure(ctx context.Context, r *v.SkipFailureRequest) (*v.
 	}
 	if pos := r.GetPosition(); pos != "" {
 		if _, _, err := c.place(pos); err != nil {
-			return nil, err
+			return nil, c.refuse(ctx, err)
 		}
 	}
 	return cellstate.SkipFailure(ctx, c, r)

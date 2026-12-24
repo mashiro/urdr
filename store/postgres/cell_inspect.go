@@ -17,7 +17,7 @@ import (
 func (c *cell) ReadEvent(ctx context.Context, r *v.ReadEventRequest) (*v.ReadEventResponse, error) {
 	k, err := c.eventKey(r.GetPosition())
 	if err != nil {
-		return nil, err
+		return nil, c.refuse(ctx, err)
 	}
 	rec, err := c.db.Event(ctx, k)
 	if errors.Is(err, store.ErrUnknownPosition) {
@@ -30,7 +30,7 @@ func (c *cell) ReadEvent(ctx context.Context, r *v.ReadEventRequest) (*v.ReadEve
 }
 
 func (c *cell) ReadLatest(ctx context.Context, r *v.ReadLatestRequest) (*v.ReadLatestResponse, error) {
-	if err := c.checkResume(r.GetResumePositions()); err != nil {
+	if err := c.checkResume(ctx, r.GetResumePositions()); err != nil {
 		return nil, err
 	}
 	if r.HasPage() {

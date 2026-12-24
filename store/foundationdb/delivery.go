@@ -609,7 +609,7 @@ func (g *gateway) CaptureReplay(ctx context.Context, r *v.CaptureReplayRequest) 
 			return nil, invalid()
 		}
 	}
-	if err := g.checkResume(r.GetResumePositions()); err != nil {
+	if err := g.checkResume(ctx, r.GetResumePositions()); err != nil {
 		return nil, err
 	}
 	return read(ctx, g, func(tx fdb.ReadTransaction) (*v.CaptureReplayResponse, error) {
@@ -669,14 +669,14 @@ func (g *gateway) readReplay(ctx context.Context, r *v.ReadReplayRequest, audit 
 	j := int(r.GetShard())
 	endStamp, err := g.stamp(j, r.GetEndPosition())
 	if err != nil {
-		return nil, invalid()
+		return nil, g.refuse(ctx, err)
 	}
 	var afterStamp tuple.Versionstamp
 	hasAfter := r.GetAfterPosition() != ""
 	if hasAfter {
 		afterStamp, err = g.stamp(j, r.GetAfterPosition())
 		if err != nil {
-			return nil, invalid()
+			return nil, g.refuse(ctx, err)
 		}
 	}
 	limit := widePageSize
