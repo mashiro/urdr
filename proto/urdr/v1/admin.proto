@@ -56,8 +56,14 @@ service AdminService {
   // once its firing is committed, unless the request gives up on it.
   rpc CancelScheduledCommand(CancelScheduledCommandRequest) returns (CancelScheduledCommandResponse);
   // Replaces a command that a restore holds by one that runs, under another
-  // key. It closes the held one instead when the Cell has its decision.
+  // key. It closes the held one instead when the Cell has its decision. A
+  // reservation that the restore removed can be replaced too. The ledger of the
+  // timers has to show that the command never fired and that nothing canceled
+  // or replaced it. Repeating the call returns the same new key.
   rpc RebookScheduledCommand(RebookScheduledCommandRequest) returns (RebookScheduledCommandResponse);
+  // Compares the commands scheduled before the last restore with the ledger of
+  // the timers, by key. FailedPrecondition without a ledger.
+  rpc ReviewScheduledCommands(ReviewScheduledCommandsRequest) returns (ReviewScheduledCommandsResponse);
 }
 
 message GetApplicationRequest {}
@@ -497,8 +503,8 @@ message CancelScheduledCommandResponse {}
 
 message RebookScheduledCommandRequest {
   string key = 1;
-  // How it is known that the command did not run after the backup and that
-  // nothing canceled or replaced it. The Cell records it and cannot check it.
+  // Why the command should still run, for example a ticket. The Cell records
+  // it beside what the ledger shows.
   string evidence = 2;
 }
 
@@ -506,6 +512,54 @@ message RebookScheduledCommandResponse {
   // The key of the new command. Empty when the Cell has the decision of the
   // held one, which is closed then.
   string key = 1;
+}
+
+message ReviewScheduledCommandsRequest {
+  // At most this many; 0 for 100.
+  uint32 limit = 1;
+  // The key of the last command of the page before; from the first without it.
+  string after_key = 2;
+}
+
+message ReviewScheduledCommandsResponse {
+  repeated ScheduledCommandEvidence commands = 1;
+}
+
+// ScheduledCommandEvidence is what the ledger shows about a command that was
+// scheduled before the last restore.
+message ScheduledCommandEvidence {
+  string key = 1;
+  ScheduledCommandVerdict verdict = 2;
+  string detail = 3;
+  // Whether the restored Cell has the command. Otherwise the restore removed it.
+  bool held = 4;
+  // The command message's full name.
+  string command = 5;
+  // The id Schedule gave the timer, or the name of a reservation.
+  string timer_id = 6;
+  // The reactor or the processing ID that owns the timer, if one does.
+  string reactor = 7;
+  string processing_id = 8;
+  // The epoch in which it was scheduled.
+  string epoch = 9;
+}
+
+enum ScheduledCommandVerdict {
+  SCHEDULED_COMMAND_VERDICT_UNSPECIFIED = 0;
+  // No attempt ran it, and nothing canceled or replaced it. It can be rebooked.
+  SCHEDULED_COMMAND_VERDICT_UNFIRED = 1;
+  // It was canceled, replaced or given up, or that was requested.
+  SCHEDULED_COMMAND_VERDICT_CANCELED = 2;
+  // An attempt may have run it, and nothing tells how that ended.
+  SCHEDULED_COMMAND_VERDICT_FIRED = 3;
+  // It ran, or it can never run.
+  SCHEDULED_COMMAND_VERDICT_DECIDED = 4;
+  // Nothing tells whether the Cell accepted it before the restore.
+  SCHEDULED_COMMAND_VERDICT_UNCONFIRMED = 5;
+  // It was scheduled without a ledger.
+  SCHEDULED_COMMAND_VERDICT_MISSING = 6;
+  // The Cell and the ledger contradict each other.
+  SCHEDULED_COMMAND_VERDICT_CONFLICT = 7;
 }
 
 message ListPendingSendsRequest {

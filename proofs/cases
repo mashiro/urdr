@@ -179,6 +179,15 @@ Stamps-normal 810 atomic ordered resume
 Stamps-reset ordered
 Stamps-single 540
 Stamps-stampOnly resume
+TimerLedger-chain once
+TimerLedger-early once
+TimerLedger-forget once
+TimerLedger-late canceled
+TimerLedger-normal 18549 once canceled former known
+TimerLedger-old former
+TimerLedger-shared once
+TimerLedger-unchecked canceled
+TimerLedger-unseen canceled
 Timers-blind ended
 Timers-claim canceled
 Timers-clear holds

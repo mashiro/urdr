@@ -166,7 +166,7 @@ func TestEventIDsSurviveARestore(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			after := observe(t, connected(restart()), "late")
+			after := observe(t, connected(restart(nil)), "late")
 			// Another process of before went on. It can do nothing.
 			if _, err := before.deposit.Execute(ctx, depositReq("1", 9)); connect.CodeOf(err) != connect.CodeAborted || !urdr.BeforeRestore(err) {
 				t.Errorf("a command in the old process: %v", err)

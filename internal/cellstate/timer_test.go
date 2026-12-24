@@ -1,6 +1,7 @@
 package cellstate
 
 import (
+	"maps"
 	"math/rand/v2"
 	"slices"
 	"strings"
@@ -20,13 +21,59 @@ type timerCell struct {
 	epoch string
 	now   time.Time
 	state map[string]*v.StateEntry
+	// ledger is the one of the caller. notes is what the Cell asked it for, by
+	// operation.
+	ledger string
+	notes  map[string][]*v.TimerNote
 }
 
+// newTimerCell returns one that requires the ledger "book".
 func newTimerCell(t *testing.T) *timerCell {
-	return &timerCell{t: t, epoch: "one", now: time.Unix(1_800_000_000, 0).UTC(), state: map[string]*v.StateEntry{}}
+	c := &timerCell{t: t, epoch: "one", now: time.Unix(1_800_000_000, 0).UTC(), ledger: "book", notes: map[string][]*v.TimerNote{}}
+	c.enroll("book")
+	return c
 }
 
+func (c *timerCell) enroll(ledger string) {
+	if c.state == nil {
+		c.state = map[string]*v.StateEntry{}
+	}
+	c.state[TimerLedgerKey] = v.StateEntry_builder{Key: TimerLedgerKey, Version: 1, Value: Put(TimerLedgerKey, TimerLedgerMark{Ledger: ledger}, 0).GetValue()}.Build()
+}
+
+// change records what the Cell asks for and repeats the call, as Recorder does.
 func (c *timerCell) change(r *v.ChangeTimerRequest, cause *TimerCause) (*v.ChangeTimerResponse, error) {
+	c.t.Helper()
+	if c.ledger == "" {
+		return c.once(r, cause)
+	}
+	evidence := v.TimerEvidence_builder{Ledger: c.ledger}.Build()
+	r.SetEvidence(evidence)
+	before := maps.Clone(c.state)
+	out, err := c.once(r, cause)
+	if err != nil || len(out.GetMissing()) == 0 {
+		return out, err
+	}
+	if !maps.Equal(before, c.state) {
+		c.t.Fatal("the Cell changed something before the ledger had it")
+	}
+	for _, note := range out.GetMissing() {
+		c.notes[note.GetOperationId()] = append(c.notes[note.GetOperationId()], note)
+	}
+	evidence.SetRecorded(out.GetMissing())
+	out, err = c.once(r, cause)
+	if len(out.GetMissing()) != 0 {
+		c.t.Fatal("the Cell asks again for", out.GetMissing())
+	}
+	return out, err
+}
+
+// noted reports whether the ledger was told this about the operation.
+func (c *timerCell) noted(operation string, kind v.TimerNote_Kind) bool {
+	return slices.ContainsFunc(c.notes[operation], func(n *v.TimerNote) bool { return n.GetKind() == kind })
+}
+
+func (c *timerCell) once(r *v.ChangeTimerRequest, cause *TimerCause) (*v.ChangeTimerResponse, error) {
 	c.t.Helper()
 	if err := CheckTimer(r); err != nil {
 		return nil, err
@@ -52,16 +99,42 @@ func (c *timerCell) change(r *v.ChangeTimerRequest, cause *TimerCause) (*v.Chang
 			c.state[k] = e
 		}
 	}
-	c.consistent()
+	if len(out.GetMissing()) == 0 {
+		c.consistent()
+	}
 	return out, nil
 }
 
 // consistent checks that the due index holds exactly the waiting timers and the
-// committed firings.
+// committed firings, and that the ledger was told of every one of them and of
+// how the others ended.
 func (c *timerCell) consistent() {
 	c.t.Helper()
 	want := map[string]bool{}
 	for k, e := range c.state {
+		if operation, ok := strings.CutPrefix(k, timerBookings); ok && c.ledger != "" {
+			var b Booking
+			if err := Decode(e, &b); err != nil {
+				c.t.Fatal(err)
+			}
+			kind := v.TimerNote_KIND_RESERVED
+			switch b.State {
+			case v.TimerBooking_STATE_GIVEN_UP:
+				kind = v.TimerNote_KIND_CANCELED
+			case v.TimerBooking_STATE_CANCELED:
+				if b.Scheduled != 0 { // Otherwise nobody ever scheduled it.
+					kind = v.TimerNote_KIND_CANCELED
+				} else {
+					continue
+				}
+			case v.TimerBooking_STATE_REBOOKED:
+				kind = v.TimerNote_KIND_REBOOKED
+			case v.TimerBooking_STATE_UNSPECIFIED, v.TimerBooking_STATE_UNUSED, v.TimerBooking_STATE_SCHEDULED, v.TimerBooking_STATE_FIRING, v.TimerBooking_STATE_FIRED:
+			}
+			if !c.noted(operation, kind) {
+				c.t.Fatalf("the ledger has no %v of %s in %v", kind, operation, b.State)
+			}
+		}
 		if !strings.HasPrefix(k, timerNames) && !strings.HasPrefix(k, timerFirings) {
 			continue
 		}
@@ -70,6 +143,9 @@ func (c *timerCell) consistent() {
 			c.t.Fatal(err)
 		}
 		if timer.Schedule != nil {
+			if c.ledger != "" && (!c.noted(timer.Schedule.Key, v.TimerNote_KIND_RESERVED) || timer.Ledger != c.ledger) {
+				c.t.Fatalf("the ledger does not know %s", timer.Schedule.Key)
+			}
 			want[dueKey(timer.Epoch, k, timer.Schedule.Next)] = true
 		}
 	}
@@ -664,5 +740,106 @@ func TestOnlyTheOwnersHandlersChangeATimer(t *testing.T) {
 		if (err != nil) != tc.denied {
 			t.Errorf("%s: %v", tc.name, err)
 		}
+	}
+}
+
+// The Cell takes no change without the ledger that it was told to use.
+func TestOnlyTheLedgerOfTheCellChangesTimers(t *testing.T) {
+	c := newTimerCell(t)
+	req := scheduled("a", c.now)
+	for _, ledger := range []string{"", "other"} {
+		c.ledger = ledger
+		_, err := c.reserve("A", 0, req)
+		c.wantCode("with the ledger "+ledger, err, connect.CodeFailedPrecondition)
+	}
+	// Migrate enrolls the ledger first.
+	c = newTimerCell(t)
+	c.enroll("")
+	_, err := c.reserve("A", 0, req)
+	c.wantCode("a ledger that the Cell does not know", err, connect.CodeFailedPrecondition)
+}
+
+// A command from before the ledger gets its record with the next change of it.
+// Nothing shows what happened to it before, so it cannot be rebooked.
+func TestACommandFromBeforeTheLedger(t *testing.T) {
+	for _, kind := range []string{"cancel", "claim", "rebook"} {
+		c := newTimerCell(t)
+		c.ledger = ""
+		c.enroll("")
+		if _, err := c.reserve("A", 0, scheduled("a", c.now)); err != nil {
+			t.Fatal(err)
+		}
+		f := only(t, c.due())
+		if kind == "rebook" {
+			c.epoch = "two"
+			_, err := c.decide(directTimer, v.TimerDecision_KIND_REBOOK, f.GetOperationId())
+			c.wantCode("rebooking without a ledger", err, connect.CodeFailedPrecondition)
+			continue
+		}
+		c.enroll("book")
+		c.ledger = "book"
+		if kind == "cancel" {
+			b, err := c.cancel("A", scheduled("a", c.now))
+			c.wantBooking("cancel", b, err, v.TimerBooking_STATE_CANCELED, 2, 2)
+		} else if _, err := c.claim(directTimer, f); err != nil {
+			t.Fatal(err)
+		}
+		if !c.noted(f.GetOperationId(), v.TimerNote_KIND_RESERVED) || c.noted(f.GetOperationId(), v.TimerNote_KIND_CANCELED) != (kind == "cancel") {
+			t.Fatal(kind, c.notes)
+		}
+	}
+}
+
+// An event that moves a timer ends the command before it, for good.
+func TestAReplacedTimerIsCanceledInTheLedger(t *testing.T) {
+	c := newTimerCell(t)
+	if _, err := c.react(cause("one", "a", 1), scheduled("old", c.now)); err != nil {
+		t.Fatal(err)
+	}
+	old := only(t, c.due()).GetOperationId()
+	if _, err := c.react(cause("one", "a", 2), scheduled("new", c.now)); err != nil {
+		t.Fatal(err)
+	}
+	next := only(t, c.due()).GetOperationId()
+	if !c.noted(old, v.TimerNote_KIND_CANCELED) || c.noted(next, v.TimerNote_KIND_CANCELED) {
+		t.Fatal(c.notes)
+	}
+}
+
+// Only a reservation of an earlier epoch comes back from the ledger, under its
+// own key and name.
+func TestALostReservationComesBackOnce(t *testing.T) {
+	c := newTimerCell(t)
+	c.epoch = "two"
+	revive := func(epoch, key string) (*v.ChangeTimerResponse, error) {
+		return c.change(v.ChangeTimerRequest_builder{Timer: directTimer, Decide: v.TimerDecision_builder{
+			Kind: v.TimerDecision_KIND_REBOOK, OperationId: key, Actor: "ops", Evidence: "ticket",
+			Lost: v.TimerReservation_builder{Epoch: epoch, ReservationId: "A", Schedule: scheduled("a", c.now)}.Build(),
+		}.Build()}.Build(), nil)
+	}
+	key := func(epoch string) string { return ReservationOperation("shop", epoch, directTimer, "A") }
+	_, err := revive("one", key("other"))
+	c.wantCode("another key", err, connect.CodeInvalidArgument)
+	_, err = revive("two", key("two"))
+	c.wantCode("a reservation of this epoch", err, connect.CodeFailedPrecondition)
+	if _, err := c.reserve("B", 0, scheduled("b", c.now)); err != nil {
+		t.Fatal(err)
+	}
+	_, err = revive("one", key("one"))
+	c.wantCode("a name that is taken", err, connect.CodeAlreadyExists)
+	if _, err := c.cancel("B", scheduled("b", c.now)); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		out, err := revive("one", key("one"))
+		if err != nil || out.GetOperationId() != key("two") {
+			t.Fatal(out, err)
+		}
+	}
+	if got := only(t, c.due()).GetOperationId(); got != key("two") {
+		t.Fatal(got)
+	}
+	if !c.noted(key("one"), v.TimerNote_KIND_REBOOKED) || !c.noted(key("two"), v.TimerNote_KIND_RESERVED) {
+		t.Fatal(c.notes)
 	}
 }

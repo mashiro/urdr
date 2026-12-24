@@ -22,7 +22,8 @@
 //	requests [name]                 lists what operators did (pauses, resumes, skips...), newest first, before --before (an id), at most --limit
 //	scheduled [command]             lists the commands scheduled to run later (of the command message's full name, if given), the soonest first, at most --limit; STATE is firing once the firing is committed, and held for one from before a restore, which does not run
 //	unschedule <key>                cancels a scheduled command, by the key scheduled lists, so that it never runs; --give-up ends the attempts of one that is firing, which may have run
-//	rebook <key>                    runs a held command under a new key, which it prints, or closes it when the Cell has its decision; --evidence says why that is safe
+//	rebook <key>                    runs a held command under a new key, which it prints, or closes it when the Cell has its decision; the ledger of the timers has to show that it never fired and was not canceled; --evidence is the reason for the record
+//	evidence                        what the ledger of the timers shows about each command scheduled before the last restore, after --after (a key), at most --limit; rebook runs the unfired ones
 //	read <stream-type> <stream-id>  a page of a stream's events, after --after and before --before (versions), at most --limit; --newest first
 //	event <position>                an event
 //	state <stream-type> <stream-id> a stream's state at --version (the latest by default), as the application's admin server folds it
@@ -34,7 +35,7 @@
 //
 //	--addr url                  the admin server's address; $URDR_ADDR, or http://localhost:9090
 //	--header, -H 'Name: value'  a request header, e.g. credentials for the admin server's interceptor; repeatable; Host sets the host
-//	--json                      prints what status, parked, requests, scheduled, read, event and state show as JSON, and watch's events as JSON lines
+//	--json                      prints what status, parked, requests, scheduled, evidence, read, event and state show as JSON, and watch's events as JSON lines
 //	--timeout d                 gives up on the command after d (1m by default; 0 never); watch runs until interrupted
 //
 // "urdr help" and "urdr <command> --help" show the usage.
@@ -109,7 +110,7 @@ func (c *cli) command() *ucli.Command {
 				Usage: "the admin server's `url` (or host:port)"},
 			&ucli.StringSliceFlag{Name: "header", Aliases: []string{"H"}, Validator: validHeaders,
 				Usage: "a request header, e.g. credentials, as `'Name: value'`; repeatable; Host sets the request's host"},
-			&ucli.BoolFlag{Name: "json", Destination: &c.json, Usage: "print what status, parked, requests, scheduled, read, event and state show as JSON, and watch's events as JSON lines"},
+			&ucli.BoolFlag{Name: "json", Destination: &c.json, Usage: "print what status, parked, requests, scheduled, evidence, read, event and state show as JSON, and watch's events as JSON lines"},
 			&ucli.DurationFlag{Name: "timeout", Value: time.Minute, Destination: &c.timeout,
 				Usage: "give up on the command after this `duration`; 0 (or less) never; watch runs until interrupted"},
 		},
@@ -161,7 +162,14 @@ func (c *cli) command() *ucli.Command {
 			{
 				Name: "rebook", Usage: "runs a command that a restore holds under a new key, or closes it when the Cell has its decision", Arguments: args("key"), Action: c.rebook,
 				Flags: []ucli.Flag{
-					&ucli.StringFlag{Name: "evidence", Required: true, Usage: "why the command did not run since the backup, and was not canceled or replaced, as a `text` for the record"},
+					&ucli.StringFlag{Name: "evidence", Required: true, Usage: "why the command should still run, as a `text` for the record"},
+				},
+			},
+			{
+				Name: "evidence", Usage: "what the ledger of the timers shows about each command scheduled before the last restore", Action: c.evidence,
+				Flags: []ucli.Flag{
+					&ucli.StringFlag{Name: "after", Usage: "list the commands after the one with this `key`"},
+					&ucli.Uint32Flag{Name: "limit", Value: defaultPage, Usage: "list at most `n` commands"},
 				},
 			},
 			{

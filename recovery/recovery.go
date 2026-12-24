@@ -46,6 +46,9 @@ type Storage interface {
 	Isolate(ctx context.Context, epoch string) error
 	// Inspect reads the whole storage. It refuses one that is not isolated.
 	Inspect(ctx context.Context) (*Report, error)
+	// Timers visits what an isolated storage holds about scheduled commands, for
+	// ReviewTimers.
+	Timers(ctx context.Context, visit func(CellTimer) error) error
 	// Resume lets Cells open the storage again. It inspects the storage once
 	// more and refuses an approval of another report.
 	Resume(ctx context.Context, a Approval) error
@@ -69,8 +72,11 @@ type Report struct {
 	// storage or were ever paused or resumed there.
 	Subscribers []string
 	// Schedules counts the scheduled commands of earlier epochs. They never
-	// run. Cancel them, or schedule them again under other IDs.
+	// run. Cancel or rebook them.
 	Schedules int
+	// TimerLedger is the ledger that has the evidence about them, if the Cell
+	// has one. Resume then needs a review of it.
+	TimerLedger string `json:",omitempty"`
 	// Problems stop Resume. Repair the storage or restore another backup.
 	Problems []Problem
 	// Questions need an answer from outside the storage.
@@ -124,6 +130,13 @@ type Approval struct {
 	// address of the reconciliation record. The storage keeps the answers, and
 	// nothing checks them.
 	Evidence map[Question]string
+	// Timers is the result of ReviewTimers. It is needed when the report names
+	// a ledger.
+	Timers *TimerReview `json:",omitempty"`
+	// DropTimerLedger opens the storage without the ledger that the report
+	// names, because it is lost or contradicts the Cell. The Cell never accepts
+	// that ledger again, and nothing scheduled before can be rebooked.
+	DropTimerLedger bool `json:",omitempty"`
 }
 
 // Check reports why the approval does not open the storage of the report.
@@ -148,6 +161,20 @@ func (a Approval) Check(r *Report) error {
 		if strings.TrimSpace(a.Evidence[q]) == "" {
 			return refuse("the approval has no evidence about %s", q)
 		}
+	}
+	switch {
+	case a.DropTimerLedger:
+		if r.TimerLedger == "" || a.Timers != nil {
+			return refuse("only a ledger that the storage names and nobody reviewed can be dropped")
+		}
+	case a.Timers == nil:
+		if r.TimerLedger != "" {
+			return refuse("the timers are recorded in the ledger %q: compare it with ReviewTimers", r.TimerLedger)
+		}
+	case a.Timers.Epoch != r.Epoch || r.TimerLedger != "" && a.Timers.Ledger != r.TimerLedger:
+		return refuse("the review of the timers is for another epoch or ledger")
+	case a.Timers.Conflicts > 0:
+		return refuse("%d scheduled commands contradict the ledger %q: repair the ledger, or drop it", a.Timers.Conflicts, a.Timers.Ledger)
 	}
 	for q := range a.Evidence {
 		if !slices.Contains(r.Questions, q) {

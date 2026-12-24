@@ -634,6 +634,38 @@ message ChangeTimerRequest {
     TimerFiring settle = 7;
     TimerDecision decide = 8;
   }
+  // Required once the Cell names a ledger. See TimerEvidence.
+  TimerEvidence evidence = 9;
+}
+
+// TimerEvidence tells what the caller recorded in the ledger outside of the
+// database. The Cell changes nothing before the notes that it asks for are
+// recorded.
+message TimerEvidence {
+  // The permanent ID of the ledger.
+  string ledger = 1;
+  repeated TimerNote recorded = 2;
+}
+
+// TimerNote is one fact that has to be in the ledger before the Cell commits a
+// change.
+message TimerNote {
+  enum Kind {
+    KIND_UNSPECIFIED = 0;
+    // The operation is about to be scheduled.
+    KIND_RESERVED = 1;
+    // The operation is about to end without firing, or without another attempt.
+    KIND_CANCELED = 2;
+    // The successor is about to replace the operation after a restore.
+    KIND_REBOOKED = 3;
+  }
+  Kind kind = 1;
+  string operation_id = 2;
+  // The epoch of the operation.
+  string epoch = 3;
+  // The position of the event that scheduled it, or the reservation ID.
+  string origin = 4;
+  string successor = 5;
 }
 
 // TimerReaction is the last change that a delivered event declares. The Cell
@@ -690,6 +722,9 @@ message TimerDecision {
   string actor = 3;
   // Why it is safe to rebook.
   string evidence = 4;
+  // To rebook a direct reservation that a restore removed: what the ledger has
+  // about it.
+  TimerReservation lost = 5;
 }
 
 message ChangeTimerResponse {
@@ -701,6 +736,9 @@ message ChangeTimerResponse {
   google.protobuf.Timestamp due = 3;
   // The operation that replaces the one a decision names.
   string operation_id = 4;
+  // Set when nothing was changed yet. Record these notes and repeat the call
+  // with them.
+  repeated TimerNote missing = 5;
 }
 
 // TimerBooking is the recorded fate of one direct reservation.

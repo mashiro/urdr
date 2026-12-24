@@ -97,8 +97,7 @@ The [Quint models](../../proofs/README.md) check separate assumptions.
   [Cell tests](../../celltest/timer.go) race firing, cancellation and
   replacement, and changes with a skip of their event, and [application tests](../../tests/timer_owner_test.go) lose
   replies and rebook after a restore. Still move timers with their handler
-  between groups (§5.2), and keep the evidence for a rebooking outside the
-  backup (§8.1).
+  between groups (§5.2).
 
 ## 3. Publication, erasure and recovery
 
@@ -106,8 +105,13 @@ The [Quint models](../../proofs/README.md) check separate assumptions.
   common cut, publish and roll back generations, and recover a lost View.
 - [ ] §7.4. Coordinate erasure with dependencies and publication. Include
   other orders, a participant joining during erasure and interrupted work.
-- [ ] §8.1. Reconcile surviving evidence before reopening. Restore both
-  stores after a skip, pending deletion, lost branch, cancellation or
+- [ ] §8.1. A [ledger outside the backup](../../recovery/timers.go) has every
+  reservation, cancellation, firing and rebooking of a timer.
+  [Resume](../../recovery/timer_review.go) refuses a ledger that is missing or
+  contradicts the Cell. [Cell tests](../../celltest/timer_ledger.go) restore one
+  backup again and again and lose writes and replies, and a
+  [model](../../proofs/protocol/TimerLedger.qnt) interleaves the epochs. Still
+  reconcile the other surviving evidence before reopening. Restore both stores after a skip, pending deletion, lost branch, cancellation or
   give-up. Check old grants, reservations and unfinished administration.
 - [ ] §§8.2, 9.1. [List pending sends](../../internal/cellstate/outstanding.go)
   by shard and key. Expose other outstanding work, stops and recovery procedures.

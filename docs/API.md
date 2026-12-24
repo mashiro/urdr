@@ -1277,7 +1277,7 @@ handover between their positions, which urdr does not have yet.
   `status`, `pause`, `resume`, `handler-version <reactor> <version>`,
   `skip [--event <position>]`,
   `parked <name>`, `requests`, `scheduled`,
-  `unschedule [--give-up] <key>`, `rebook <key> --evidence <text>`, `streams`, `read`, `event <position>`, `state`,
+  `unschedule [--give-up] <key>`, `rebook <key> --evidence <text>`, `evidence`, `streams`, `read`, `event <position>`, `state`,
   `watch [--cursor <tok>]`, `proto <dir>`, `new <dir>`.
 
 ## 10. The application & Testing
@@ -1548,7 +1548,7 @@ need them — never in `urdr`, `store` or `publish`.
 | `github.com/mashiro/urdr/store` | Values shared by adapters including `StreamRef`, `Record`, `UniqueOp` and `Position` |
 | `github.com/mashiro/urdr/store/postgres` | PostgreSQL Cell (`pgx/v5`) with `Open`, `Driver`, `NewCell`, `Option`, `WithShards`, `WithOutcomeRetention`, `WithTokenLifetime`, `OpenRecovery` |
 | `github.com/mashiro/urdr/store/foundationdb` | FoundationDB cluster client (cgo and native client) with `Open`, `Driver`, `OpenDomain`, `Option`, `OpenRecovery` |
-| `github.com/mashiro/urdr/recovery` | Isolating, inspecting and resuming the storage of a Cell after a restore: `Storage`, `Report`, `Approval`, `NewEpoch`, `EpochRegistry`, `EpochDirectory` |
+| `github.com/mashiro/urdr/recovery` | Isolating, inspecting and resuming the storage of a Cell after a restore: `Storage`, `Report`, `Approval`, `NewEpoch`, `EpochRegistry`, `EpochDirectory`. Evidence outside the backups: `TimerLedger`, `TimerDirectory`, `ReviewTimers`, `SkipLedger`, `SkipDirectory` |
 | `github.com/mashiro/urdr/store/postgres/postgrestest` | Isolated per-test PostgreSQL database helper: `Open`, `Pool`, `URL` |
 | `github.com/mashiro/urdr/celltest` | Cell contract suite: `Run`, and `RunRestore` for a storage that is restored |
 | `github.com/mashiro/urdr/publish/redis/redistest` | Per-test Redis helper |
@@ -1884,6 +1884,29 @@ find the reservation and change nothing. `Unschedule` of a held one fails with
 The Cell keeps a small record of every timer name and every reservation ID for
 good. Without it a late event or a late call could bring a canceled command
 back.
+
+A backup forgets what fired or was canceled after it was taken. To carry
+commands over a restore, keep the evidence outside every backup and open the
+Cell with it:
+
+```go
+cell = urdr.RecordTimers(cell, recovery.TimerDirectory("/srv/urdr/timers"))
+app := urdr.New(cell)
+```
+
+`Migrate` binds the Cell to the ledger. From then on the Cell refuses to
+schedule, cancel or fire a command without it, so pass the same ledger to every
+App and to `admin.Standalone`. A cancellation is in the ledger before
+`Unschedule` confirms it, and a firing is there before the command first runs.
+While the ledger is unavailable, handlers that change timers fail and are
+retried, and nothing fires. Commands from before the ledger go on, but they
+cannot be rebooked if they have not changed since then.
+
+`recovery.TimerDirectory` needs a shared filesystem and keeps a few small files
+per scheduled command for good. Implement `recovery.TimerLedger` over replicated
+storage when that is not enough. A Cell without a ledger works too. After a
+restore its held commands can only be canceled. See
+[operating the ledger](OPERATIONS.md#the-ledger-of-scheduled-commands).
 
 ## Application-owned read models
 
