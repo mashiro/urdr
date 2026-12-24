@@ -28,6 +28,8 @@
 						{#if r.kind === RequestKind.SKIP_FAILED || r.kind === RequestKind.VIEW_APPLIED}
 							{r.kind === RequestKind.VIEW_APPLIED ? 'Recovered update' : 'Skip'} {#if r.position}<a class="link text-muted-foreground font-mono" href={links.event(r.position)}>{r.position}</a>{/if}
 						{#if r.omissionOperation}<div class="font-mono text-xs">{r.omissionOperation}</div>{/if}
+						{:else if r.kind === RequestKind.RECONCILE_FIXED_SENDS}
+							Reconciled sends {#if r.position}<a class="link text-muted-foreground font-mono" href={links.event(r.position)}>{r.position}</a>{/if}
 						{:else if r.kind === RequestKind.PAUSE}
 							Pause
 						{:else if r.kind === RequestKind.RESUME}

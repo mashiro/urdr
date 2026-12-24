@@ -1756,6 +1756,50 @@ enforces deduplication through the deadline and refuses later execution.
 Review [recovery and retention](OPERATIONS.md#tracked-action-sends) before
 using this with sensitive data.
 
+#### Sends without a record
+
+`SendAction` writes to the sender's Cell before and after each send. `OnSend`
+writes neither when its handler succeeds. Use it when the event alone decides
+what is sent.
+
+```go
+urdr.OnSend(payments, accounts, (*accountv1.AccountEvent).GetDeposited, "mirror",
+    urdr.SendPlan[*accountv1.Deposited]{
+        To: []urdr.FixedDestination{bank},
+        Send: func(s *urdr.FixedSends, e *accountv1.Deposited) error {
+            _, err := bank.SendFixed(s, "credit", creditRequest(s.ID, e))
+            return err
+        },
+        Then: func(ctx context.Context, a urdr.ActionContext, s *urdr.FixedSends, e *accountv1.Deposited) error {
+            return notify(ctx, a, s.Decision("credit"))
+        },
+    })
+```
+
+`Send` runs again for every attempt, in any process and release, and must make
+the same sends for the same event. Use only the event, the fields of
+`FixedSends` and the decisions that `SendFixed` returns. A rejection is a
+decision and not an error. urdr cannot check that the function follows this
+rule. It refuses a recorded send whose request differs, and the destination
+refuses another request under the same key. For a choice that needs anything
+else, use `ActionStepResult` and `SendAction` in `Then`, which is optional.
+
+`To` names every destination. Each one needs `WithRemoteContract` and has to
+keep all outcomes, or `OnSend` panics. Names, procedures and contracts of the
+destinations are part of the registration. After the destination was restored
+or changed its target rules, use a new Action with a new processing ID.
+
+If a send gets no answer, the event is not passed, even when `Send` ignores the
+error. The next attempt sends the same command again. If the handler fails after
+a decision, the request and the decision are recorded, and the next attempt uses
+them. Each attempt reads the sender's Cell once per send. `urdrtest.React`
+cannot run these handlers.
+
+Once such an event was delivered, it can be skipped or its stream deleted only
+if the decisions of all its sends are recorded. An operator can record them with
+`action.ReconcileFixedSends(ctx)`. See
+[reconciling fixed sends](OPERATIONS.md#reconciling-fixed-sends).
+
 A fixed group has an immutable registration. Use `WithHandlerVersion(n)`
 to declare a code revision, including changes to upcasting or destination
 semantics. A different revision refuses to start under the same name.

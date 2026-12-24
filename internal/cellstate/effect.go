@@ -28,18 +28,13 @@ func EffectKey(s *v.EffectSend) string {
 // CheckEffect validates an attempt before the adapter looks up its grant.
 func CheckEffect(r *v.RecordEffectRequest) error {
 	s := r.GetSend()
-	fixed := s.GetResend()
 	if !cellatomic.ValidName(r.GetSubscriber()) || r.GetGrantId() == "" || len(r.GetGrantId()) > 8192 || r.GetSourceEpoch() == "" {
 		return connect.NewError(connect.CodeInvalidArgument, "missing delivery authority")
 	}
 	if r.HasStep() {
 		return checkStep(r)
 	}
-	if !cellatomic.ValidName(s.GetProcessingId()) || !cellatomic.ValidName(s.GetName()) || s.GetPosition() == "" ||
-		!cellatomic.ValidName(s.GetDestination()) || s.GetProcedure() == "" || len(s.GetRequest()) == 0 ||
-		fixed.GetSource() == "" || fixed.GetEpoch() == "" || fixed.GetOperation() == "" || fixed.GetTargetRules() == "" ||
-		len(fixed.GetInputDigest()) != 32 || fixed.GetCommandId() != EffectKey(s)[len(EffectPrefix):] ||
-		r.HasDecision() && !decision.Matches(r.GetDecision(), fixed) {
+	if !validSend(s) || r.HasDecision() && !decision.Matches(r.GetDecision(), s.GetResend()) {
 		return connect.NewError(connect.CodeInvalidArgument, "invalid tracked send or decision")
 	}
 	if proto.Size(s) > 1<<20 || proto.Size(r.GetDecision()) > 1<<20 {
@@ -48,13 +43,23 @@ func CheckEffect(r *v.RecordEffectRequest) error {
 	return nil
 }
 
-// ReadEffect decodes one immutable request and its current attempt.
+// validSend checks that a prepared command belongs to its effect.
+func validSend(s *v.EffectSend) bool {
+	fixed := s.GetResend()
+	return cellatomic.ValidName(s.GetProcessingId()) && cellatomic.ValidName(s.GetName()) && s.GetPosition() != "" &&
+		cellatomic.ValidName(s.GetDestination()) && s.GetProcedure() != "" && len(s.GetRequest()) > 0 &&
+		fixed.GetSource() != "" && fixed.GetEpoch() != "" && fixed.GetOperation() != "" && fixed.GetTargetRules() != "" &&
+		len(fixed.GetInputDigest()) == 32 && fixed.GetCommandId() == EffectKey(s)[len(EffectPrefix):]
+}
+
+// ReadEffect decodes one immutable request and its current attempt. A fixed
+// send has no attempts, and its record begins with the decision.
 func ReadEffect(e *v.StateEntry) (*v.EffectRecord, error) {
 	if e.GetVersion() == 0 && len(e.GetValue()) == 0 {
 		return nil, nil
 	}
 	record := new(v.EffectRecord)
-	if proto.Unmarshal(e.GetValue(), record) != nil || !record.HasSend() || record.GetAttempt() == 0 || EffectKey(record.GetSend()) != e.GetKey() ||
+	if proto.Unmarshal(e.GetValue(), record) != nil || !record.HasSend() || record.GetAttempt() == 0 && !record.HasDecision() || EffectKey(record.GetSend()) != e.GetKey() ||
 		record.HasDecision() && !decision.Matches(record.GetDecision(), record.GetSend().GetResend()) {
 		return nil, connect.NewError(connect.CodeDataLoss, "invalid effect record")
 	}
@@ -80,6 +85,9 @@ func RecordEffect(current *v.StateEntry, r *v.RecordEffectRequest) (*v.RecordEff
 	}
 	if record != nil && !proto.Equal(record.GetSend(), r.GetSend()) {
 		return nil, nil, connect.NewError(connect.CodeFailedPrecondition, "the effect already has another request or destination")
+	}
+	if record != nil && record.GetAttempt() == 0 {
+		return nil, nil, connect.NewError(connect.CodeFailedPrecondition, "a fixed send has this effect")
 	}
 	out := v.RecordEffectResponse_builder{Record: record}.Build()
 	if record.HasDecision() {

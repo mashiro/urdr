@@ -514,6 +514,20 @@ release wait in the same way before activation.
   restore blocks new attempts for events from an earlier epoch. There is
   no atomic commit across the two Cells.
 
+- **Fixed Action sends** (`OnSend`) have no record before the send and none
+  after a success. The registration fixes the destinations and their contracts,
+  and the application promises that the same event gives the same commands. The
+  destination must keep every outcome. Each lane keeps the end of what it was
+  ever granted. A release, an expiry, a partial Ack, a park or a revocation
+  never lowers it. The events from the checkpoint to that end and the held
+  events of parked streams can have been sent. Held events that no retry has
+  reached count too. Until the decisions of such an event are recorded as
+  complete, the Cell refuses to skip it or to delete its stream, also for an
+  ignored subscriber. A paused Action without a grant can have them recorded
+  from lookups. That starts no send, passes no event and replaces no record. The
+  end of a lane in a restored backup can be too low, so a restore needs evidence
+  from outside the Cell.
+
 - **Reactors** run across shards. Each subscriber advances by acknowledging
   a grant or its completed prefix. The Cell reads the current generation,
   failure and skips in the transaction that grants the work. HTTP

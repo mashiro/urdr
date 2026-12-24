@@ -262,7 +262,7 @@ func (c *cell) tryPull(ctx context.Context, r *v.PullDeliveryRequest) (d *v.Pull
 		var epoch uint64
 		var failed bool
 		err = tx.QueryRow(ctx, `UPDATE urdr_grants SET grant_id=gen_random_uuid()::text,
- issued_at=clock_timestamp(), expires_at=clock_timestamp()+interval '10 seconds',end_seq=$3,shard_turn=false,catch_up=NULL
+ issued_at=clock_timestamp(), expires_at=clock_timestamp()+interval '10 seconds',end_seq=$3,delivered_seq=greatest(delivered_seq,$3),shard_turn=false,catch_up=NULL
  WHERE name=$1 AND shard=$2 RETURNING grant_id,epoch,failed`, name, j, lane.stop).Scan(&id, &epoch, &failed)
 		if err != nil {
 			return err
@@ -630,11 +630,13 @@ func (c *cell) StartSubscriber(ctx context.Context, r *v.StartSubscriberRequest)
 		return nil, invalidCellRequest()
 	}
 	// A pause can create lanes before the first start. Only that start
-	// may pick a checkpoint, even when two workers start concurrently.
+	// may pick a checkpoint, even when two workers start concurrently. A lane
+	// that a registered group lost can have delivered every event.
 	const start = `WITH lanes AS (
  SELECT shard FROM urdr_grants WHERE name=$1 AND unstarted ORDER BY shard FOR UPDATE
 ), started AS (
- UPDATE urdr_grants g SET unstarted=false,contract_id=$4,checkpoint=f.seq,start_seq=f.seq FROM lanes l
+ UPDATE urdr_grants g SET unstarted=false,contract_id=$4,checkpoint=f.seq,start_seq=f.seq,
+ delivered_seq=CASE WHEN $5 THEN s.seq ELSE 0 END FROM lanes l
  JOIN urdr_shards s USING(shard) LEFT JOIN urdr_grants o ON o.name=$3 AND o.shard=l.shard
  CROSS JOIN LATERAL (SELECT CASE WHEN $2 THEN s.seq ELSE coalesce(o.checkpoint,0) END AS seq) f
  WHERE g.name=$1 AND g.shard=l.shard
@@ -685,7 +687,7 @@ SELECT max(handler_version) FROM urdr_grants WHERE name=$1`
 		if err := c.db.createLanes(ctx, tx, name); err != nil {
 			return err
 		}
-		if err := tx.QueryRow(ctx, start, name, r.GetFromNow(), from, contract.ID).Scan(&current); err != nil {
+		if err := tx.QueryRow(ctx, start, name, r.GetFromNow(), from, contract.ID, stored[cellstate.ContractKey(name)].GetVersion() != 0).Scan(&current); err != nil {
 			return err
 		}
 		// The lanes come first, as in every transaction (lockOutWriters).

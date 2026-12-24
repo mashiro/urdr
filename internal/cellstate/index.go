@@ -13,7 +13,9 @@ import (
 type DeliveryChange struct {
 	Revoke     bool
 	ActionSkip string
-	Failed     *bool
+	// Settled are the entries that the skip needs.
+	Settled []string
+	Failed  *bool
 	// BlockedUntil comes with Failed and is zero when nothing waits.
 	BlockedUntil time.Time
 	// Parked changes the number of parked streams. No written one is due

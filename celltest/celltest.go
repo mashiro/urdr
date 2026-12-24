@@ -40,6 +40,8 @@ func Run(t *testing.T, open func(*testing.T) urdr.Cell) {
 	t.Run("action-step", func(t *testing.T) { checkActionStep(t, open(t)) })
 	t.Run("effects-required", func(t *testing.T) { checkActionSkip(t, open(t), true) })
 	t.Run("effects", func(t *testing.T) { checkEffects(t, open(t)) })
+	t.Run("fixed-delivered", func(t *testing.T) { checkFixedDelivered(t, open(t)) })
+	t.Run("fixed-sends", func(t *testing.T) { checkFixedSends(t, open(t)) })
 	t.Run("timers", func(t *testing.T) { checkTimers(t, open(t)) })
 	t.Run("timer-races", func(t *testing.T) { checkTimerRaces(t, open(t)) })
 	t.Run("timer-skips", func(t *testing.T) { checkTimerSkips(t, open(t)) })

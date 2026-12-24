@@ -328,6 +328,9 @@ enum RequestKind {
   REQUEST_KIND_HANDLER_VERSION = 5;
   // Recovery of a View update that committed before an operator omission.
   REQUEST_KIND_VIEW_APPLIED = 6;
+  // urdr.Action.ReconcileFixedSends recorded what destinations decided about
+  // an event.
+  REQUEST_KIND_RECONCILE_FIXED_SENDS = 80;
 }
 
 message ListStreamsRequest {

@@ -72,6 +72,9 @@ func Registration(r *v.StartSubscriberRequest) (Contract, error) {
 		if err := checkWaits(g, h); err != "" {
 			return invalid("handler %d %s", i+1, err)
 		}
+		if err := checkFixed(g, h); err != "" {
+			return invalid("handler %d %s", i+1, err)
+		}
 		id := h.GetProcessingId()
 		if g.GetView() {
 			if h.GetOptionalProcessing() {
@@ -138,6 +141,8 @@ func newer(g *v.GroupContract) bool {
 	return len(g.ProtoReflect().GetUnknown()) > 0 || slices.ContainsFunc(g.GetHandlers(), func(h *v.GroupHandler) bool {
 		return len(h.ProtoReflect().GetUnknown()) > 0 || slices.ContainsFunc(h.GetWaits(), func(w *v.ViewWait) bool {
 			return len(w.ProtoReflect().GetUnknown()) > 0
+		}) || slices.ContainsFunc(h.GetFixedSends(), func(d *v.FixedDestination) bool {
+			return len(d.ProtoReflect().GetUnknown()) > 0
 		})
 	})
 }
@@ -221,6 +226,18 @@ func ContractID(g *v.GroupContract) string {
 	}
 	if g.GetDurableSkips() {
 		num(maxHandlers + 6)
+	}
+	for i, h := range g.GetHandlers() {
+		if len(h.GetFixedSends()) > 0 {
+			num(maxHandlers + 80)
+			num(i)
+			num(len(h.GetFixedSends()))
+			for _, d := range h.GetFixedSends() {
+				for _, s := range []string{d.GetName(), d.GetProcedure(), d.GetSource(), d.GetEpoch(), d.GetOperation(), d.GetTargetRules()} {
+					text(s)
+				}
+			}
+		}
 	}
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:])
@@ -431,6 +448,7 @@ func differences(old, now *v.GroupContract) []string {
 		diff(what+"owner of the timers", a.GetTimerOwner(), b.GetTimerOwner())
 		diff(what+"optional processing", a.GetOptionalProcessing(), b.GetOptionalProcessing())
 		diff(what+"Views to wait for", waits(a), waits(b))
+		diff(what+"fixed sends", fixedDestinations(a), fixedDestinations(b))
 		// A union can have many cases. Name only those that differ.
 		if gone, added := without(a.GetCases(), b.GetCases()), without(b.GetCases(), a.GetCases()); len(gone)+len(added) > 0 {
 			out = append(out, fmt.Sprintf("%scases removed %s, added %s", what, brief(fmt.Sprint(gone)), brief(fmt.Sprint(added))))

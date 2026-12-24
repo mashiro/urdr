@@ -40,6 +40,11 @@ type lane struct {
 	// not look like another choice.
 	Start  string `json:",omitempty"`
 	Active *grant
+	// Delivered counts the events through DeliveredTo, the last one that a
+	// grant of the shard reached. Nothing lowers it. A checkpoint that moved
+	// without a grant can be further.
+	Delivered   uint64 `json:",omitempty"`
+	DeliveredTo string `json:",omitempty"`
 	// Epoch fences failure writes across pause/resume.
 	Epoch     uint64 `json:",omitempty"`
 	Unstarted bool   `json:",omitempty"`
@@ -489,6 +494,9 @@ func (g *gateway) issue(tx fdb.Transaction, name string, j int, l *lane, t grant
 	now := g.clockNow().UTC()
 	t.Source, t.Subscriber, t.Nonce, t.Shard, t.Generation = g.source, name, rand.Text(), j, l.Generation
 	l.Active = &grant{grantToken: t, Issued: now, Expires: now.Add(lease)}
+	if t.End > l.Delivered {
+		l.Delivered, l.DeliveredTo = t.End, t.Stop
+	}
 
 	tx.Set(g.key(j, "lane", name), encodeLane(*l))
 	out := v.PullResponse_builder{GrantId: string(encode(l.Active.grantToken)), Records: records}
@@ -868,21 +876,21 @@ func (g *gateway) StartSubscriber(ctx context.Context, r *v.StartSubscriberReque
 			l.ContractID = contract.ID
 			l.Unstarted = false
 			l.changed = true
+			if s.contract.GetVersion() != 0 {
+				// A lane that a registered group lost can have delivered every
+				// event.
+				if l.Delivered, l.DeliveredTo, err = g.lastEvent(tx.Snapshot(), j); err != nil {
+					return nil, err
+				}
+			}
 			if !r.GetFromNow() {
 				l.Start = startAfter(l.Position)
 				continue
 			}
 			// Both the count and the position must belong to the same read
 			// version. Concurrent appends need not conflict with registration.
-			l.Checkpoint, err = g.total(tx.Snapshot().Get(g.key(j, "counter")).MustGet())
-			if err != nil {
+			if l.Checkpoint, l.Position, err = g.lastEvent(tx.Snapshot(), j); err != nil {
 				return nil, err
-			}
-			if l.Checkpoint != 0 {
-				l.Position, err = g.lastPosition(tx.Snapshot(), j)
-				if err != nil {
-					return nil, err
-				}
 			}
 			l.Start = startAfter(l.Position)
 		}
@@ -1276,6 +1284,16 @@ func (g *gateway) mark(tx fdb.Transaction, name string, lanes []subscriberLane, 
 func (g *gateway) setControl(l *subscriberLane, m cellstate.Marker, generation uint64) {
 	l.Paused, l.HandlerVersion, l.Epoch, l.changed = m.Paused, m.HandlerVersion, generation, true
 	l.Lane = l.Restart(g.clockNow().UTC())
+}
+
+// lastEvent returns the count and the position of the last event of a shard.
+func (g *gateway) lastEvent(tx fdb.ReadTransaction, j int) (uint64, string, error) {
+	n, err := g.total(tx.Get(g.key(j, "counter")).MustGet())
+	if err != nil || n == 0 {
+		return 0, "", err
+	}
+	last, err := g.lastPosition(tx, j)
+	return n, last, err
 }
 
 func (g *gateway) lastPosition(tx fdb.ReadTransaction, j int) (string, error) {

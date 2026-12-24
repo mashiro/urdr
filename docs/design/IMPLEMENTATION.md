@@ -91,9 +91,14 @@ The [Quint models](../../proofs/README.md) check separate assumptions.
   [application tests](../../tests/effect_test.go) lose both kinds of reply.
   [Action steps](../../action_step.go) preserve a typed choice under the
   processing ID. [Recovery tests](../../step_recovery_test.go) cover lost Ack.
-  Still cover the unacknowledged range for sends without a prior write,
-  administrative reconciliation and recovery of lost
-  evidence from outside the backup.
+  [Fixed sends](../../fixed_send.go) write nothing before a send. Each lane
+  keeps the end of its grants, and [settlements](../../internal/cellstate/fixed.go)
+  protect delivered events from a skip and a deletion.
+  [Cell tests](../../celltest/fixed.go) end grants in every way, and
+  [application tests](../../tests/fixed_send_test.go) lose replies and
+  reconcile a paused Action. Still carry the end and the settlements through a
+  transfer of processing IDs, cover administrative reconciliation of tracked
+  sends and recover lost evidence from outside the backup.
 - [ ] §6.3. [One transaction](../../internal/cellstate/timer.go) orders the
   changes of a timer by the versions of one stream and commits its firing.
   Actions own timers by [processing ID](../../group.go), and

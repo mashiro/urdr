@@ -38,6 +38,13 @@ func (c *Cluster) DeleteStream(ctx context.Context, r *v.DeleteStreamRequest) (*
 		if err := unread.Check(r.GetIgnoredSubscribers()); err != nil {
 			return nil, err
 		}
+		for key, lane := range c.lanes {
+			if key.shard == j && !lane.unstarted {
+				if err := c.checkUnsent(key, lane, ref); err != nil {
+					return nil, err
+				}
+			}
+		}
 		var unpark []*v.StateChange
 		for key := range c.lanes {
 			if key.shard == j {

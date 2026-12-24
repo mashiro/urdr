@@ -375,7 +375,7 @@ to inspect the entire log.
 
 Upgrade every HTTP Cell server and process with direct database access
 before registering Views or Actions. Older workers may ignore contract
-checks. Use a fresh FoundationDB domain and source for layout 35. On
+checks. Use a fresh FoundationDB domain and source for layout 37. On
 PostgreSQL, start with a new database. Existing reactor names cannot be
 reused for fixed groups.
 
@@ -962,7 +962,7 @@ Account for one permanent record per prepared decision, including rejections.
 The Cell writes it in the outcome transaction. The key is a 32-byte digest
 and the value is 41 or 49 bytes before database overhead. Shortening outcome
 retention does not remove these records. PostgreSQL schema 27 requires a
-new database. FoundationDB layout 35 requires a new domain and source.
+new database. FoundationDB layout 37 requires a new domain and source.
 
 ### Steps after a deletion
 
@@ -1550,6 +1550,49 @@ may have been lost with the backup. The Cell refuses new attempts for
 events from before the restore. Keep those deliveries on hold until the
 external work has been accounted for. There is no administrative operation
 yet to import evidence for a lost entry.
+
+### Reconciling fixed sends
+
+A handler of `OnSend` records nothing before it sends, so `urdr pending-sends`
+does not list its sends. Any delivered event that the Action has not passed can
+have been sent. A skip or deletion of such an event fails with "its fixed sends
+are not settled". Usually the Action only has to handle the event. If it cannot,
+let the application run this:
+
+```go
+if err := payments.Pause(ctx); err != nil {
+    return err
+}
+open, err := payments.ReconcileFixedSends(ctx)
+```
+
+The call fails with `FailedPrecondition` while a worker still has a grant. Try
+again after its lease of ten seconds. It makes the commands of each delivered
+event again, looks each one up at its destination and records the decisions. It
+sends and passes nothing. Each recorded event appears in the operator requests
+as "Reconciled sends".
+
+`open` lists the events with a send that has no known decision. A lookup that
+finds nothing does not show that the command was never sent, because it can
+still arrive. Resume the Action, so that it sends the command again, or repeat
+the call later. After a decision for every send, a pause must end before a
+skip, as for any other failure.
+
+An event whose `Send` always fails has no complete set of decisions. Neither an
+operator nor `WithGiveUpAfter` can skip it, even if nothing was ever sent. Deploy
+a corrected `Send` that makes the same sends for the events it already handled.
+
+A parked stream counts with all its events up to the checkpoint, also those that
+no worker has got. A deletion checks at most 1024 delivered events of a stream
+and refuses more. If an operator cleared a lane in the database, the next start
+takes every event of the shard for delivered.
+
+The records contain the requests. They and the marks of complete events are not
+collected, and the deletion of a stream does not erase them.
+
+After a restore from a backup, the end of the delivered events can be older than
+what was really sent. `ReconcileFixedSends` then misses the later events. Find
+them with evidence from outside the backup before you resume.
 
 ### Events older than the remote retention
 

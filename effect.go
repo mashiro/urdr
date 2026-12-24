@@ -31,6 +31,8 @@ type actionSends struct {
 	mu      sync.Mutex
 	closed  bool
 	pending map[string]error
+	// fixed are the effects that belong to fixed sends of the event.
+	fixed map[string]bool
 }
 
 func (s *actionSends) begin(key string) error {
@@ -38,6 +40,9 @@ func (s *actionSends) begin(key string) error {
 	defer s.mu.Unlock()
 	if s.closed {
 		return connect.NewError(connect.CodeFailedPrecondition, "the Action already returned")
+	}
+	if s.fixed[key] {
+		return connect.NewError(connect.CodeFailedPrecondition, "a fixed send has this effect name")
 	}
 	if err, ok := s.pending[key]; ok && err == nil {
 		return connect.NewError(connect.CodeAborted, "this effect is already running")
@@ -105,13 +110,13 @@ func (g *deliveryGrant) record(ctx context.Context, send *v.EffectSend, after ui
 	return result, nil
 }
 
-func (g *deliveryGrant) read(ctx context.Context, s *v.EffectSend) (*v.EffectRecord, error) {
-	j, err := g.cell.ShardOf(s.GetPosition())
+func readEffect(ctx context.Context, cell Cell, s *v.EffectSend) (*v.EffectRecord, error) {
+	j, err := cell.ShardOf(s.GetPosition())
 	if err != nil {
 		return nil, err
 	}
 	key := cellstate.EffectKey(s)
-	out, err := g.cell.GetState(ctx, v.GetStateRequest_builder{Shard: int32(j), Keys: []string{key}}.Build())
+	out, err := cell.GetState(ctx, v.GetStateRequest_builder{Shard: int32(j), Keys: []string{key}}.Build())
 	if err != nil {
 		return nil, undecided(err)
 	}
@@ -147,7 +152,7 @@ func (c *RemoteCommand[C, R]) sendEffect(ctx context.Context, a ActionContext, n
 	plain := proto.CloneOf(req)
 	decision.ClearResend(plain)
 	c.client.setCommandID(plain, id)
-	existing, err := g.read(ctx, send)
+	existing, err := readEffect(ctx, g.cell, send)
 	if err != nil {
 		return nil, err
 	}

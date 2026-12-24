@@ -101,6 +101,18 @@ Erased-lost truthful
 Erased-normal 32 private truthful
 Erased-other truthful
 Erased-second private
+FixedSends-absent faithful
+FixedSends-busy stopped
+FixedSends-delete resolved
+FixedSends-move fixed
+FixedSends-normal 1196 covered resolved faithful bounded stopped fixed
+FixedSends-park covered
+FixedSends-partial covered
+FixedSends-range bounded
+FixedSends-release covered
+FixedSends-replace faithful
+FixedSends-shrink covered
+FixedSends-skip resolved
 Generations-apart agree
 Generations-clock outdated
 Generations-count outdated

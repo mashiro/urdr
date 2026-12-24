@@ -121,10 +121,12 @@ type testLane struct {
 	unstarted bool
 	paused    bool
 	// start is the sequence after which the subscriber gets events.
-	start   uint64
-	ack     uint64
-	active  *testGrant
-	version uint64
+	start uint64
+	ack   uint64
+	// delivered is the last sequence that a grant of the shard reached.
+	delivered uint64
+	active    *testGrant
+	version   uint64
 	cellstate.Lane
 	// shardTurn alternates the shard with its parked streams.
 	shardTurn bool
@@ -553,6 +555,7 @@ func (c *Cluster) PullDelivery(ctx context.Context, req *v1.PullDeliveryRequest)
 			issued:  now,
 			expires: now.Add(clusterTestLease),
 		}
+		l.delivered = max(l.delivered, end)
 		c.grants[gid] = lk
 		grant := v1.PullResponse_builder{GrantId: gid, Records: recs}.Build()
 		d, err := cellstate.Delivery(grant, epoch, c.state[int32(j)][cellstate.Failing(sub)])
