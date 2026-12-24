@@ -8,6 +8,7 @@ import (
 
 	"connectrpc.com/connect/v2"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/timestamppb"
 
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/cellatomic"
@@ -413,7 +414,7 @@ func (s *Service) BeginEmissionChange(ctx context.Context, r *v.BeginEmissionCha
 				Closed: p.closed, ClosedNamespaces: p.rebuild, OperationNumber: state.GetOperationNumber() + 1, OperationId: id}.Build()
 			op = v.EmissionOperation_builder{Id: id, Number: next.GetOperationNumber(), Stage: v.EmissionOperation_STAGE_CLOSING,
 				ContractId: prepared, Closed: p.closed, Namespaces: p.rebuild, ClaimingTypes: p.claiming,
-				Rebuilt: len(p.claiming) == 0, Draining: p.draining, Version: next.GetVersion()}.Build()
+				Rebuilt: len(p.claiming) == 0, Draining: p.draining, Version: next.GetVersion(), BegunAt: timestamppb.Now()}.Build()
 			if err := save(tx, operationKey+id, op); err != nil {
 				return err
 			}

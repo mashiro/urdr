@@ -38,6 +38,10 @@ type fakeAdmin struct {
 	unknown bool
 	// statusErr is GetStatus's error, if any.
 	statusErr error
+	// GetStatus has them too.
+	audit      *urdrv1.AuditStatus
+	operations []*urdrv1.RunningOperation
+	unresolved []*urdrv1.Progress
 
 	mu       sync.Mutex
 	calls    []string
@@ -60,11 +64,13 @@ func (f *fakeAdmin) GetStatus(ctx context.Context, _ *urdrv1.GetStatusRequest) (
 		return nil, f.statusErr
 	}
 	return urdrv1.GetStatusResponse_builder{
-		Reactors: []*urdrv1.Progress{
+		Reactors: append([]*urdrv1.Progress{
 			urdrv1.Progress_builder{Name: "mailer", TotalEvents: 15, Lag: durationpb.New(0)}.Build(),
 			urdrv1.Progress_builder{Name: "biller", TotalEvents: 14, Behind: 1, Lag: durationpb.New(time.Second), Paused: true}.Build(),
-		},
-		Overdue: 2,
+		}, f.unresolved...),
+		Overdue:    2,
+		Audit:      f.audit,
+		Operations: f.operations,
 	}.Build(), nil
 }
 
@@ -276,6 +282,41 @@ func TestStatusPrintsATable(t *testing.T) {
 		"reactor mailer 15 0 0s 0 0 - - -",
 		"reactor biller 14 1 1s 0 0 paused - -",
 		"",
+		"scheduled commands overdue: 2",
+	}
+	if got := lines(stdout); strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Errorf("stdout =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+func TestStatusPrintsWhatIsUnresolved(t *testing.T) {
+	t.Parallel()
+	at := timestamppb.New(time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC))
+	const when = "2026-01-02T03:04:05Z"
+	addr := serve(t, &fakeAdmin{
+		unresolved: []*urdrv1.Progress{urdrv1.Progress_builder{Name: "list", TotalEvents: 15, Behind: 2, Lag: durationpb.New(time.Second),
+			Oldest: "p1", OldestAt: at, FullShards: 1, FullSince: at, Waiting: 2, WaitingSince: at, UnknownSends: 3, UnknownSince: at, OperatorSkips: 4}.Build()},
+		audit: urdrv1.AuditStatus_builder{State: urdrv1.AuditStatus_STATE_STALE, SucceededAt: at, ExpiresAt: at}.Build(),
+		operations: []*urdrv1.RunningOperation{urdrv1.RunningOperation_builder{Kind: urdrv1.RunningOperation_KIND_VIEW_SWITCH, Id: "s1",
+			Stage: urdrv1.RunningOperation_STAGE_PREPARED, Number: 7, View: "list", BegunAt: at}.Build()},
+	})
+	code, stdout, stderr := urdr(t, "--addr", addr, "status")
+	if code != 0 {
+		t.Fatalf("exit code %d: %s", code, stderr)
+	}
+	want := []string{
+		"KIND NAME EVENTS BEHIND LAG PARKED VERSION STATE FAILING ERROR",
+		"reactor mailer 15 0 0s 0 0 - - -",
+		"reactor biller 14 1 1s 0 0 paused - -",
+		"reactor list 15 2 1s 0 0 - - -",
+		"",
+		"NAME OLDEST OLDEST_AT FULL_SHARDS FULL_SINCE WAITING WAITING_SINCE UNKNOWN_SENDS UNKNOWN_SINCE OPERATOR_SKIPS",
+		"list p1 " + when + " 1 " + when + " 2 " + when + " 3 " + when + " 4",
+		"",
+		"OPERATION ID STAGE NUMBER VIEW BEGUN_AT",
+		"view_switch s1 prepared 7 list " + when,
+		"",
+		"audit: stale, last success " + when + ", valid until " + when,
 		"scheduled commands overdue: 2",
 	}
 	if got := lines(stdout); strings.Join(got, "\n") != strings.Join(want, "\n") {

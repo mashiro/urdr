@@ -811,6 +811,8 @@ func checkQueries(t *testing.T, c *writer, old staleCalls, check func(t *testing
 	for name, call := range map[string]func() error{
 		"Identity":                           func() error { _, err := c.Identity(ctx, &v.IdentityRequest{}); return err },
 		"ReadEmission":                       func() error { _, err := c.ReadEmission(ctx, &v.ReadEmissionRequest{}); return err },
+		"ReadAudit":                          func() error { _, err := c.ReadAudit(ctx, &v.ReadAuditRequest{}); return err },
+		"ReadOperations":                     func() error { _, err := c.ReadOperations(ctx, &v.ReadOperationsRequest{}); return err },
 		"SubscriberProgress":                 func() error { _, err := c.SubscriberProgress(ctx, []string{"list"}); return err },
 		"SubscriberProgress of nobody":       func() error { _, err := c.SubscriberProgress(ctx, nil); return err },
 		"SubscriberProgress of unknown ones": func() error { _, err := c.SubscriberProgress(ctx, []string{"unknown"}); return err },

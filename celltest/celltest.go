@@ -68,6 +68,7 @@ func Run(t *testing.T, open func(*testing.T) urdr.Cell) {
 		}
 	})
 	t.Run("outstanding", func(t *testing.T) { checkOutstanding(t, open(t)) })
+	t.Run("audit", func(t *testing.T) { checkAudit(t, open(t)) })
 	t.Run("requests", func(t *testing.T) { checkRequests(t, open(t)) })
 	t.Run("skip-gives-up", func(t *testing.T) { checkGiveUp(t, open(t)) })
 	t.Run("skips-ahead", func(t *testing.T) { checkSkipsAhead(t, open(t)) })

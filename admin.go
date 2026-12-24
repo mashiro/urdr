@@ -6,12 +6,9 @@ import (
 
 	"connectrpc.com/connect/v2"
 	"google.golang.org/protobuf/proto"
-	"google.golang.org/protobuf/types/known/durationpb"
-	"google.golang.org/protobuf/types/known/timestamppb"
 
 	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/adminsvc"
-	"github.com/mashiro/urdr/internal/cellstate"
 	"github.com/mashiro/urdr/internal/celltail"
 	"github.com/mashiro/urdr/store"
 )
@@ -145,25 +142,9 @@ func (a *adminApp) OpenWatch(ctx context.Context, r *urdrv1.WatchEventsRequest) 
 
 // CellStatus includes worker errors as well as durable storage progress.
 func (a *adminApp) CellStatus(ctx context.Context) (*urdrv1.GetStatusResponse, error) {
-	st, err := a.app.Status(ctx)
+	st, err := a.app.readStatus(ctx)
 	if err != nil {
 		return nil, err
 	}
-	out := urdrv1.GetStatusResponse_builder{Overdue: uint32(st.Overdue)}
-	for _, p := range st.Reactors {
-		item := urdrv1.Progress_builder{Name: p.Name, TotalEvents: p.TotalEvents, Behind: p.Behind, Lag: durationpb.New(p.Lag), Parked: uint32(p.Parked), Stopped: p.Stopped, Failing: p.Failing, Paused: p.Paused, HandlerVersion: p.HandlerVersion}
-		if p.Err != nil {
-			item.Error = p.Err.Error()
-		}
-		if !p.Since.IsZero() {
-			item.Since = timestamppb.New(p.Since)
-		}
-		if !p.UpdatedAt.IsZero() {
-			item.UpdatedAt = timestamppb.New(p.UpdatedAt)
-		}
-		m := item.Build()
-		cellstate.Standing(p.Outstanding).Describe(m)
-		out.Reactors = append(out.Reactors, m)
-	}
-	return out.Build(), nil
+	return st.Message(), nil
 }

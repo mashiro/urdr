@@ -7,6 +7,7 @@ import (
 
 	"connectrpc.com/connect/v2"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/timestamppb"
 
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/cellatomic"
@@ -38,6 +39,8 @@ const (
 	viewKey     = "view/"
 	switchKey   = "switch/"
 	omissionKey = "omission/"
+	// reservedKey holds a v.OmissionList.
+	reservedKey = "reserved-omissions"
 )
 
 func readView(get Get, view string) (*v.ViewState, error) {
@@ -369,7 +372,7 @@ func (s *Service) closeView(tx Tx, r *v.BeginViewSwitchRequest, op *v.ViewSwitch
 	number := max(state.GetOperationNumber(), r.GetAfterNumber()) + 1
 	_, epoch := s.store.Identity()
 	proto.Merge(op, v.ViewSwitch_builder{Id: r.GetOperationId(), Number: number, Stage: v.ViewSwitch_STAGE_CLOSING, View: r.GetView(), From: r.GetFrom(), To: r.GetTo(),
-		FromGeneration: from.GetGeneration(), ToGeneration: to.GetGeneration(), Rebuild: r.GetRebuild(), Epoch: epoch}.Build())
+		FromGeneration: from.GetGeneration(), ToGeneration: to.GetGeneration(), Rebuild: r.GetRebuild(), Epoch: epoch, BegunAt: timestamppb.Now()}.Build())
 	closed := new(plan)
 	for _, name := range view.GetDependents() {
 		g, err := tx.Group(name)
@@ -773,6 +776,10 @@ func (s *Service) ReserveOmission(ctx context.Context, r *v.ReserveOmissionReque
 		if err := saveView(tx, view); err != nil {
 			return err
 		}
+		if err := setReserved(tx, want.GetOperationId(), true); err != nil {
+			return err
+		}
+		want.SetBegunAt(timestamppb.Now())
 		return save(tx, omissionKey+want.GetOperationId(), want)
 	})
 	if err != nil {
@@ -805,6 +812,10 @@ func (s *Service) ReleaseOmission(ctx context.Context, r *v.ReleaseOmissionReque
 			if err := saveView(tx, view); err != nil {
 				return err
 			}
+			if err := setReserved(tx, want.GetOperationId(), false); err != nil {
+				return err
+			}
+			want.SetBegunAt(stored.GetBegunAt())
 		}
 		return save(tx, omissionKey+want.GetOperationId(), want)
 	})
@@ -812,6 +823,23 @@ func (s *Service) ReleaseOmission(ctx context.Context, r *v.ReleaseOmissionReque
 		return nil, err
 	}
 	return v.ReleaseOmissionResponse_builder{Omission: out}.Build(), nil
+}
+
+// setReserved keeps the list for ReadOperations, because storage finds a record
+// only by its ID.
+func setReserved(tx Tx, id string, reserved bool) error {
+	list := new(v.OmissionList)
+	if _, err := load(tx.Get, reservedKey, list); err != nil {
+		return err
+	}
+	ids := list.GetOperationIds()
+	if reserved {
+		ids = append(ids, id)
+	} else {
+		ids = slices.DeleteFunc(ids, func(other string) bool { return other == id })
+	}
+	list.SetOperationIds(ids)
+	return save(tx, reservedKey, list)
 }
 
 // omissionsOf returns what a generation omitted, or nil.

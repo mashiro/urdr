@@ -160,8 +160,11 @@ func progressMessages(ps []Progress) []*urdrv1.Progress {
 			Paused:         p.Paused,
 			HandlerVersion: p.HandlerVersion,
 		}
-		if f.Name != "" {
-			b.Since, b.UpdatedAt = timestamppb.New(f.Since), timestamppb.New(f.UpdatedAt)
+		if !f.Since.IsZero() {
+			b.Since = timestamppb.New(f.Since)
+		}
+		if !f.UpdatedAt.IsZero() {
+			b.UpdatedAt = timestamppb.New(f.UpdatedAt)
 		}
 		out[i] = b.Build()
 		p.Describe(out[i])
@@ -678,6 +681,9 @@ func notReadable(streamType string) error {
 type Status struct {
 	Reactors []Progress
 	Overdue  int
+	// Audit and Operations are those of the Cell.
+	Audit      *urdrv1.AuditStatus
+	Operations []*urdrv1.RunningOperation
 }
 
 // Progress summarizes one reactor across all shards.

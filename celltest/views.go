@@ -30,6 +30,7 @@ func runViews(t *testing.T, open func(*testing.T) urdr.Cell) {
 		"retire":       checkViewRetire,
 		"omission":     checkViewOmission,
 		"waiting":      checkViewWaiting,
+		"operations":   checkOperations,
 	} {
 		t.Run(name, func(t *testing.T) {
 			c := open(t)

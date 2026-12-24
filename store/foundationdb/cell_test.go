@@ -1183,6 +1183,48 @@ func TestRenewGrantMaxAgeCap(t *testing.T) {
 	}
 }
 
+// TestAuditStatus has the four things an operator has to tell apart.
+func TestAuditStatus(t *testing.T) {
+	fdbtest.RequireClusters(t)
+	ctx := t.Context()
+	g, err := openCart("/tmp/4500.cluster", "audit-status", "audit-status")
+	if err != nil {
+		t.Fatal(err)
+	}
+	clock := newTestClock(time.Now())
+	g.setClock(clock.Now)
+	want := func(state v.AuditStatus_State, succeeded time.Time) {
+		t.Helper()
+		out, err := g.ReadAudit(ctx, &v.ReadAuditRequest{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		a := out.GetAudit()
+		if a.GetState() != state || a.HasSucceededAt() == succeeded.IsZero() || a.HasExpiresAt() == succeeded.IsZero() {
+			t.Fatalf("audit = %v, want %v", a, state)
+		}
+		if !succeeded.IsZero() && (!a.GetSucceededAt().AsTime().Equal(succeeded) || !a.GetExpiresAt().AsTime().Equal(succeeded.Add(auditLifetime))) {
+			t.Fatalf("audit = %v, want one of %v", a, succeeded)
+		}
+	}
+	want(v.AuditStatus_STATE_PENDING, time.Time{})
+	at := clock.Now()
+	if err := g.Audit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	clock.Add(auditLifetime - 1)
+	want(v.AuditStatus_STATE_FRESH, at)
+	clock.Add(1)
+	want(v.AuditStatus_STATE_STALE, at)
+	if err := g.halt(); err != nil {
+		t.Fatal(err)
+	}
+	want(v.AuditStatus_STATE_DAMAGED, time.Time{})
+	if _, err := g.ReadOperations(ctx, &v.ReadOperationsRequest{}); err != nil {
+		t.Fatal("the operations of a halted Cell:", err)
+	}
+}
+
 func TestOperatorReadsDuringAuditHalt(t *testing.T) {
 	fdbtest.RequireClusters(t)
 	ctx := t.Context()

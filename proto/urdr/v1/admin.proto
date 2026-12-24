@@ -143,6 +143,65 @@ message GetStatusResponse {
   repeated Progress reactors = 1;
   // Scheduled commands that are due and not yet run.
   uint32 overdue = 2;
+  AuditStatus audit = 90;
+  // The operations that began and have not ended, the oldest first. One whose
+  // process stopped stays here until someone completes or aborts it.
+  repeated RunningOperation operations = 91;
+}
+
+// AuditStatus tells whether the log audit of a Cell lets it deliver events. It
+// says nothing about one damaged lane (Progress.stopped).
+message AuditStatus {
+  enum State {
+    STATE_UNSPECIFIED = 0;
+    // The storage needs no audit.
+    STATE_NOT_REQUIRED = 1;
+    // No audit has succeeded since the Cell was created or restored.
+    STATE_PENDING = 2;
+    STATE_FRESH = 3;
+    // The last success has expired. Delivery waits for another one.
+    STATE_STALE = 4;
+    // An audit found damage. The Cell stops until it is restored.
+    STATE_DAMAGED = 5;
+  }
+  State state = 1;
+  // When the last success was published, and until when it lets the Cell
+  // deliver, by the clock of the process that ran it. Unset when there is none,
+  // and when the Cell is damaged.
+  google.protobuf.Timestamp succeeded_at = 2;
+  google.protobuf.Timestamp expires_at = 3;
+}
+
+// RunningOperation is an operation on the deployment that has several stages.
+message RunningOperation {
+  enum Kind {
+    KIND_UNSPECIFIED = 0;
+    // A change of the emission contract.
+    KIND_EMISSION_CHANGE = 1;
+    // A switch to another generation of a tracked View.
+    KIND_VIEW_SWITCH = 2;
+    // An operator rules out one update of a tracked View.
+    KIND_VIEW_OMISSION = 3;
+  }
+  enum Stage {
+    STAGE_UNSPECIFIED = 0;
+    // The affected events are closed. The cut is not known yet.
+    STAGE_CLOSING = 1;
+    // The cut is known. Owners finish the work before it.
+    STAGE_CUT = 2;
+    // The application may publish the new generation.
+    STAGE_PREPARED = 3;
+    // The omission is reserved. Its effect may have been committed.
+    STAGE_RESERVED = 4;
+  }
+  Kind kind = 1;
+  string id = 2;
+  Stage stage = 3;
+  // The number of a change or a switch.
+  uint64 number = 4;
+  // The View of a switch or an omission.
+  string view = 5;
+  google.protobuf.Timestamp begun_at = 6;
 }
 
 message GetActivityRequest {

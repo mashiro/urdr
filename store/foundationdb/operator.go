@@ -4,13 +4,15 @@ import (
 	"bytes"
 	"context"
 	"slices"
-
-	"github.com/mashiro/urdr/internal/cellatomic"
+	"time"
 
 	"connectrpc.com/connect/v2"
 	"github.com/apple/foundationdb/bindings/go/src/fdb"
 	"github.com/apple/foundationdb/bindings/go/src/fdb/tuple"
+	"google.golang.org/protobuf/types/known/timestamppb"
+
 	v "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/internal/cellatomic"
 	"github.com/mashiro/urdr/internal/cellinspect"
 	"github.com/mashiro/urdr/store"
 )
@@ -274,4 +276,30 @@ func (g *gateway) ReadActivity(ctx context.Context, r *v.ReadActivityRequest) (*
 		return nil, err
 	}
 	return a.Result(scan.total), nil
+}
+
+// ReadAudit tells apart an audit that is too old from one that found damage. It
+// reads what a pull checks, and starts no audit.
+func (g *gateway) ReadAudit(ctx context.Context, _ *v.ReadAuditRequest) (*v.ReadAuditResponse, error) {
+	return run(ctx, g.db.ReadTransact, func(tx fdb.ReadTransaction) (*v.ReadAuditResponse, error) {
+		a, err := g.auditIn(tx.Get(g.auditKey()).MustGet())
+		if err != nil && connect.CodeOf(err) != connect.CodeDataLoss {
+			return nil, err
+		}
+		out := v.AuditStatus_builder{State: v.AuditStatus_STATE_FRESH}.Build()
+		switch {
+		case err != nil || a.until == auditHalted: // No one can read the mark, or it says so.
+			out.SetState(v.AuditStatus_STATE_DAMAGED)
+		case a.until == auditPending:
+			out.SetState(v.AuditStatus_STATE_PENDING)
+		default:
+			expires := time.Unix(0, a.until)
+			if !expires.After(g.clockNow()) {
+				out.SetState(v.AuditStatus_STATE_STALE)
+			}
+			out.SetSucceededAt(timestamppb.New(expires.Add(-auditLifetime)))
+			out.SetExpiresAt(timestamppb.New(expires))
+		}
+		return v.ReadAuditResponse_builder{Audit: out}.Build(), nil
+	})
 }

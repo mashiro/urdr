@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"text/tabwriter"
@@ -43,8 +44,67 @@ func (c *cli) status(ctx context.Context, _ *ucli.Command) error {
 	if err := w.Flush(); err != nil {
 		return err
 	}
-	_, err = fmt.Fprintf(c.stdout, "\nscheduled commands overdue: %d\n", res.GetOverdue())
+	if err := c.unresolved(res.GetReactors()); err != nil {
+		return err
+	}
+	if err := c.operations(res.GetOperations()); err != nil {
+		return err
+	}
+	if _, err := fmt.Fprintln(c.stdout); err != nil {
+		return err
+	}
+	if a := res.GetAudit(); a.GetState() > urdrv1.AuditStatus_STATE_NOT_REQUIRED {
+		line := "audit: " + enumName(a.GetState(), "STATE_")
+		if a.HasSucceededAt() {
+			line += ", last success " + timeText(a.GetSucceededAt()) + ", valid until " + timeText(a.GetExpiresAt())
+		}
+		if _, err := fmt.Fprintln(c.stdout, line); err != nil {
+			return err
+		}
+	}
+	_, err = fmt.Fprintf(c.stdout, "scheduled commands overdue: %d\n", res.GetOverdue())
 	return err
+}
+
+// unresolved prints the reactors that have more to tell than their lag.
+func (c *cli) unresolved(reactors []*urdrv1.Progress) error {
+	reactors = slices.DeleteFunc(slices.Clone(reactors), func(p *urdrv1.Progress) bool {
+		return p.GetOldest() == "" && p.GetFullShards() == 0 && p.GetWaiting() == 0 && p.GetUnknownSends() == 0 && p.GetOperatorSkips() == 0
+	})
+	if len(reactors) == 0 {
+		return nil
+	}
+	if _, err := fmt.Fprintln(c.stdout); err != nil {
+		return err
+	}
+	w := c.table("NAME", "OLDEST", "OLDEST_AT", "FULL_SHARDS", "FULL_SINCE", "WAITING", "WAITING_SINCE", "UNKNOWN_SENDS", "UNKNOWN_SINCE", "OPERATOR_SKIPS")
+	for _, p := range reactors {
+		row(w, p.GetName(), p.GetOldest(), timeText(p.GetOldestAt()), p.GetFullShards(), timeText(p.GetFullSince()), p.GetWaiting(), timeText(p.GetWaitingSince()),
+			p.GetUnknownSends(), timeText(p.GetUnknownSince()), p.GetOperatorSkips())
+	}
+	return w.Flush()
+}
+
+func (c *cli) operations(running []*urdrv1.RunningOperation) error {
+	if len(running) == 0 {
+		return nil
+	}
+	if _, err := fmt.Fprintln(c.stdout); err != nil {
+		return err
+	}
+	w := c.table("OPERATION", "ID", "STAGE", "NUMBER", "VIEW", "BEGUN_AT")
+	for _, op := range running {
+		var number any = ""
+		if op.GetNumber() > 0 {
+			number = op.GetNumber()
+		}
+		row(w, enumName(op.GetKind(), "KIND_"), op.GetId(), enumName(op.GetStage(), "STAGE_"), number, op.GetView(), timeText(op.GetBegunAt()))
+	}
+	return w.Flush()
+}
+
+func enumName(value fmt.Stringer, prefix string) string {
+	return strings.ToLower(strings.TrimPrefix(value.String(), prefix))
 }
 
 func (c *cli) pause(ctx context.Context, cmd *ucli.Command) error {
@@ -156,7 +216,7 @@ func (c *cli) evidence(ctx context.Context, cmd *ucli.Command) error {
 	}
 	w := c.table("KEY", "VERDICT", "HELD", "OWNER", "TIMER_ID", "COMMAND", "DETAIL")
 	for _, e := range res.GetCommands() {
-		verdict := strings.ToLower(strings.TrimPrefix(e.GetVerdict().String(), "SCHEDULED_COMMAND_VERDICT_"))
+		verdict := enumName(e.GetVerdict(), "SCHEDULED_COMMAND_VERDICT_")
 		row(w, e.GetKey(), verdict, e.GetHeld(), cmp.Or(e.GetReactor(), e.GetProcessingId()), e.GetTimerId(), e.GetCommand(), e.GetDetail())
 	}
 	return w.Flush()
@@ -295,7 +355,7 @@ func (c *cli) requests(ctx context.Context, cmd *ucli.Command) error {
 	}
 	w := c.table("ID", "KIND", "NAME", "POSITION", "HANDLER_VERSION", "OPERATION", "ACTOR", "REQUESTED_AT", "ERROR")
 	for _, r := range res.GetRequests() {
-		kind := strings.ToLower(strings.TrimPrefix(r.GetKind().String(), "REQUEST_KIND_"))
+		kind := enumName(r.GetKind(), "REQUEST_KIND_")
 		version := ""
 		if r.GetKind() == urdrv1.RequestKind_REQUEST_KIND_HANDLER_VERSION {
 			version = fmt.Sprint(r.GetHandlerVersion())

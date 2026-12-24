@@ -2,6 +2,8 @@ syntax = "proto3";
 
 package urdr.v1;
 
+import "google/protobuf/timestamp.proto";
+
 option go_package = "github.com/mashiro/urdr/gen/urdr/v1;urdrv1";
 
 // CellEmissionService controls which events writers may store. The Cell checks
@@ -53,6 +55,9 @@ service CellEmissionService {
   // RetireView ends a generation for good. FailedPrecondition for the one that
   // the Actions depend on.
   rpc RetireView(RetireViewRequest) returns (RetireViewResponse);
+
+  // ReadOperations returns the operations that began and have not ended.
+  rpc ReadOperations(ReadOperationsRequest) returns (ReadOperationsResponse);
 
   // ReserveOmission keeps switches and new dependencies of a View out while an
   // operator rules out one of its updates. FailedPrecondition while a switch
@@ -187,6 +192,7 @@ message EmissionOperation {
   repeated string draining = 11;
   // The contract version since the operation ended.
   uint64 version = 12;
+  google.protobuf.Timestamp begun_at = 90;
 }
 
 // EmissionState is one version of what writers may do. It never changes.
@@ -347,6 +353,7 @@ message ViewSwitch {
   repeated EmissionCut cut = 13;
   // The epoch in which it began. After a restore it can only be aborted.
   string epoch = 14;
+  google.protobuf.Timestamp begun_at = 90;
 }
 
 message ReadViewRequest {
@@ -423,6 +430,22 @@ message ViewOmission {
   string generation = 4;
   string position = 5;
   Stage stage = 6;
+  // When it was reserved. Unset for one that never was.
+  google.protobuf.Timestamp begun_at = 90;
+}
+
+// OmissionList names the omissions that are reserved in a Cell, of all Views.
+message OmissionList {
+  repeated string operation_ids = 1;
+}
+
+message ReadOperationsRequest {}
+message ReadOperationsResponse {
+  // The operation that runs, if one does. Only one of these is set.
+  EmissionOperation change = 1;
+  ViewSwitch view_switch = 2;
+  // The omissions that are reserved, in the order of their reservation.
+  repeated ViewOmission omissions = 3;
 }
 
 message ReserveOmissionRequest {
