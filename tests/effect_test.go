@@ -13,6 +13,7 @@ import (
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
 	"github.com/mashiro/urdr/internal/gen/urdrtest/v1/urdrtestv1connect"
 	"github.com/mashiro/urdr/urdrtest"
+	"google.golang.org/protobuf/proto"
 )
 
 type loseEffectReply struct {
@@ -204,4 +205,209 @@ func TestActionKeepsARejectionApartFromAnotherItem(t *testing.T) {
 	if calls.calls.Load() != 2 || accountBalance(t, dst.cell, "target") != 7 {
 		t.Fatalf("%d executions", calls.calls.Load())
 	}
+}
+
+// unreached loses the first command before it gets to the destination.
+type unreached struct {
+	*loseEffectReply
+	lost atomic.Bool
+}
+
+func (c *unreached) ExecuteCommand(ctx context.Context, r *v.ExecuteCommandRequest) (*v.ExecuteCommandResponse, error) {
+	if !c.lost.Swap(true) {
+		return nil, connect.NewError(connect.CodeUnavailable, "lost on the way")
+	}
+	return c.loseEffectReply.ExecuteCommand(ctx, r)
+}
+
+// payingAction sends one tracked deposit for each deposit on the source. It
+// reports what each send returned. After an error it keeps its grant until
+// leave is closed.
+func payingAction(t *testing.T, src *fixture, commands urdrv1connect.CommandServiceClient, answers chan<- error, leave <-chan struct{}) *urdr.Action {
+	t.Helper()
+	action := urdr.NewAction(src.app, "payments")
+	urdr.On(action, src.accounts, (*testv1.AccountEvent).GetDeposited, "pay", func(ctx context.Context, a urdr.ActionContext, e *testv1.Deposited) error {
+		d, err := trackedDeposit(commands).SendAction(ctx, a, "credit", depositReq("target", e.GetAmount()))
+		if err == nil && d.GetOutcome() != v.Decision_OUTCOME_ACCEPTED {
+			err = errors.New("not accepted")
+		}
+		answers <- err
+		if err != nil {
+			select {
+			case <-leave:
+			case <-ctx.Done():
+			}
+		}
+		return err
+	})
+	src.migrate(t)
+	return action
+}
+
+func answer(ctx context.Context, answers <-chan error) error {
+	select {
+	case err := <-answers:
+		return err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func onlyPendingSend(t *testing.T, app *urdr.App) *v.PendingSend {
+	t.Helper()
+	open, err := operatorClient(t, app).ListPendingSends(t.Context(), &v.ListPendingSendsRequest{})
+	if err != nil || len(open.GetSends()) != 1 {
+		t.Fatalf("pending sends: %v, %v, want one", open, err)
+	}
+	return open.GetSends()[0]
+}
+
+func TestAnOperatorReconcilesASendOfAPausedAction(t *testing.T) {
+	t.Parallel()
+	ctx := awaitCtx(t)
+	src, dst := newFixture(t), newFixture(t)
+	dst.migrate(t)
+	calls := &loseEffectReply{CommandServiceClient: depositEndpoint(t, dst)}
+	answers, leave := make(chan error, 1), make(chan struct{})
+	action := payingAction(t, src, calls, answers, leave)
+	receipts := urdr.NewAction(newFixtureFor(src.db, src.another).app, "receipts")
+	cmd, err := src.deposit.Execute(ctx, depositReq("source", 7))
+	if err != nil {
+		t.Fatal(err)
+	}
+	run(t, src.app)
+	if err := answer(ctx, answers); connect.CodeOf(err) != connect.CodeUnavailable {
+		t.Fatalf("the first send: %v", err)
+	}
+	bank, send := trackedDeposit(calls), onlyPendingSend(t, src.app)
+	ops := urdr.WithActor(ctx, "ops")
+	if _, err := bank.ReconcileSend(ops, action, send); connect.CodeOf(err) != connect.CodeFailedPrecondition {
+		t.Errorf("a send of a running Action: %v", err)
+	}
+	if err := action.Pause(ops); err != nil {
+		t.Fatal(err)
+	}
+	other := urdr.NewRemoteCommand[*testv1.DepositRequest, *testv1.DepositResponse]("other", urdrtestv1connect.AccountServiceDepositProcedure, calls, (*testv1.DepositRequest).GetCommandId, (*testv1.DepositRequest).SetCommandId)
+	before := calls.lookups.Load()
+	for what, refused := range map[string]func() (*v.Decision, error){
+		"another destination": func() (*v.Decision, error) { return other.ReconcileSend(ops, action, send) },
+		"another Action":      func() (*v.Decision, error) { return bank.ReconcileSend(ops, receipts, send) },
+	} {
+		if d, err := refused(); d != nil || connect.CodeOf(err) != connect.CodeFailedPrecondition {
+			t.Errorf("%s: %v, %v", what, d, err)
+		}
+	}
+	if got := calls.lookups.Load(); got != before {
+		t.Errorf("%d lookups for sends of somebody else", got-before)
+	}
+	if _, err := bank.ReconcileSend(ops, action, send); connect.CodeOf(err) != connect.CodeFailedPrecondition {
+		t.Errorf("a send whose handler still runs: %v", err)
+	}
+	close(leave)
+	var d *v.Decision
+	eventually(t, "the send is reconciled", func() bool {
+		d, err = bank.ReconcileSend(ops, action, send)
+		return err == nil
+	})
+	if d.GetOutcome() != v.Decision_OUTCOME_ACCEPTED || d.GetCommandId() != send.GetKey() {
+		t.Fatalf("reconciled %v", d)
+	}
+	before = calls.lookups.Load()
+	if again, err := bank.ReconcileSend(ops, action, send); err != nil || !proto.Equal(again, d) || calls.lookups.Load() != before {
+		t.Errorf("a retry: %v, %v", again, err)
+	}
+	requests, err := operatorClient(t, src.app).ListRequests(ctx, v.ListRequestsRequest_builder{Name: "payments"}.Build())
+	if err != nil || len(requests.GetRequests()) != 2 {
+		t.Fatalf("requests: %v, %v", requests, err)
+	}
+	if r := requests.GetRequests()[0]; r.GetKind() != v.RequestKind_REQUEST_KIND_RECONCILE_SEND || r.GetActor() != "ops" || r.GetPosition() != send.GetPosition() || r.GetEvidence() != send.GetKey()+" accepted" {
+		t.Errorf("logged %v", r)
+	}
+
+	if err := action.Resume(ops); err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(answer(ctx, answers), action.Await(ctx, cmd.Token)); err != nil {
+		t.Fatal(err, action.Err())
+	}
+	if calls.calls.Load() != 1 || accountBalance(t, dst.cell, "target") != 7 {
+		t.Errorf("%d executions", calls.calls.Load())
+	}
+}
+
+func TestReconcilingAnUndecidedSendLeavesItOpen(t *testing.T) {
+	t.Parallel()
+	ctx := awaitCtx(t)
+	src, dst := newFixture(t), newFixture(t)
+	dst.migrate(t)
+	calls := &unreached{loseEffectReply: &loseEffectReply{CommandServiceClient: depositEndpoint(t, dst)}}
+	calls.calls.Store(1) // Only the first reply gets lost, and this one is not the first.
+	answers, leave := make(chan error, 1), make(chan struct{})
+	action := payingAction(t, src, calls, answers, leave)
+	cmd, err := src.deposit.Execute(ctx, depositReq("source", 7))
+	if err != nil {
+		t.Fatal(err)
+	}
+	run(t, src.app)
+	if err := answer(ctx, answers); connect.CodeOf(err) != connect.CodeUnavailable {
+		t.Fatalf("the first send: %v", err)
+	}
+	if err := action.Pause(ctx); err != nil {
+		t.Fatal(err)
+	}
+	close(leave)
+	send := onlyPendingSend(t, src.app)
+	if d, err := trackedDeposit(calls).ReconcileSend(ctx, action, send); d != nil || connect.CodeOf(err) != connect.CodeFailedPrecondition || calls.lookups.Load() != 1 {
+		t.Fatalf("an undecided send: %v, %v after %d lookups", d, err, calls.lookups.Load())
+	}
+	if again := onlyPendingSend(t, src.app); again.GetAttempt() != 1 || calls.calls.Load() != 1 {
+		t.Fatalf("after the refusal: %v, %d executions", again, calls.calls.Load()-1)
+	}
+	if err := action.Resume(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(answer(ctx, answers), action.Await(ctx, cmd.Token)); err != nil {
+		t.Fatal(err, action.Err())
+	}
+	if calls.calls.Load() != 2 || accountBalance(t, dst.cell, "target") != 7 {
+		t.Errorf("%d executions", calls.calls.Load()-1)
+	}
+}
+
+func TestAnOperatorReconcilesASendFromBeforeARestore(t *testing.T) {
+	onRestore(t, func(t *testing.T, r *restore) {
+		ctx := awaitCtx(t)
+		dst := newFixture(t)
+		dst.migrate(t)
+		calls := &loseEffectReply{CommandServiceClient: depositEndpoint(t, dst)}
+		answers := make(chan error, 1)
+		payingAction(t, r.fixture, calls, answers, nil)
+		if _, err := r.deposit.Execute(ctx, depositReq("source", 7)); err != nil {
+			t.Fatal(err)
+		}
+		stop := run(t, r.app)
+		if err := answer(ctx, answers); connect.CodeOf(err) != connect.CodeUnavailable {
+			t.Fatalf("the first send: %v", err)
+		}
+		stop()
+
+		after := r.reopen()
+		action := payingAction(t, after, calls, answers, nil)
+		send := onlyPendingSend(t, after.app)
+		d, err := trackedDeposit(calls).ReconcileSend(ctx, action, send)
+		if err != nil || d.GetOutcome() != v.Decision_OUTCOME_ACCEPTED {
+			t.Fatalf("reconciled %v, %v", d, err)
+		}
+		if err := action.Resume(ctx); err != nil {
+			t.Fatal(err)
+		}
+		run(t, after.app)
+		if err := answer(ctx, answers); err != nil {
+			t.Fatal(err, action.Err())
+		}
+		urdrtest.Settle(t, after.app)
+		if calls.calls.Load() != 1 || accountBalance(t, dst.cell, "target") != 7 {
+			t.Errorf("%d executions", calls.calls.Load())
+		}
+	})
 }

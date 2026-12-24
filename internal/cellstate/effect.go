@@ -27,17 +27,27 @@ func EffectKey(s *v.EffectSend) string {
 
 // CheckEffect validates an attempt before the adapter looks up its grant.
 func CheckEffect(r *v.RecordEffectRequest) error {
-	s := r.GetSend()
+	if !cellatomic.ValidName(r.GetSubscriber()) || r.GetGrantId() == "" || len(r.GetGrantId()) > 8192 || r.GetSourceEpoch() == "" {
+		return invalidSend()
+	}
+	return checkSend(r.GetSend(), r.GetDecision())
+}
+
+func invalidSend() error {
+	return connect.NewError(connect.CodeInvalidArgument, "invalid tracked send or decision")
+}
+
+// checkSend validates a send and, unless it is nil, the decision about it.
+func checkSend(s *v.EffectSend, d *v.Decision) error {
 	fixed := s.GetResend()
-	if !cellatomic.ValidName(r.GetSubscriber()) || r.GetGrantId() == "" || len(r.GetGrantId()) > 8192 || r.GetSourceEpoch() == "" ||
-		!cellatomic.ValidName(s.GetProcessingId()) || !cellatomic.ValidName(s.GetName()) || s.GetPosition() == "" ||
+	if !cellatomic.ValidName(s.GetProcessingId()) || !cellatomic.ValidName(s.GetName()) || s.GetPosition() == "" ||
 		!cellatomic.ValidName(s.GetDestination()) || s.GetProcedure() == "" || len(s.GetRequest()) == 0 ||
 		fixed.GetSource() == "" || fixed.GetEpoch() == "" || fixed.GetOperation() == "" || fixed.GetTargetRules() == "" ||
 		len(fixed.GetInputDigest()) != 32 || fixed.GetCommandId() != EffectKey(s)[len(EffectPrefix):] ||
-		r.HasDecision() && !decision.Matches(r.GetDecision(), fixed) {
-		return connect.NewError(connect.CodeInvalidArgument, "invalid tracked send or decision")
+		d != nil && !decision.Matches(d, fixed) {
+		return invalidSend()
 	}
-	if proto.Size(s) > 1<<20 || proto.Size(r.GetDecision()) > 1<<20 {
+	if proto.Size(s) > 1<<20 || proto.Size(d) > 1<<20 {
 		return connect.NewError(connect.CodeResourceExhausted, "a tracked send exceeds 1 MiB")
 	}
 	return nil
@@ -71,12 +81,12 @@ func RecordEffect(current *v.StateEntry, r *v.RecordEffectRequest) (*v.RecordEff
 		return nil, nil, err
 	}
 	if record != nil && !proto.Equal(record.GetSend(), r.GetSend()) {
-		return nil, nil, connect.NewError(connect.CodeFailedPrecondition, "the effect already has another request or destination")
+		return nil, nil, otherSend()
 	}
 	out := v.RecordEffectResponse_builder{Record: record}.Build()
 	if record.HasDecision() {
 		if r.HasDecision() && !proto.Equal(r.GetDecision(), record.GetDecision()) {
-			return nil, nil, connect.NewError(connect.CodeFailedPrecondition, "the effect already has another decision")
+			return nil, nil, otherDecision()
 		}
 		return out, nil, nil
 	}
@@ -107,9 +117,23 @@ func RecordEffect(current *v.StateEntry, r *v.RecordEffectRequest) (*v.RecordEff
 		record.SetAttempt(record.GetAttempt() + 1)
 		out.SetStarted(true)
 	}
+	next, err := nextEffect(current, record)
+	return out, next, err
+}
+
+func otherSend() error {
+	return connect.NewError(connect.CodeFailedPrecondition, "the effect already has another request or destination")
+}
+
+func otherDecision() error {
+	return connect.NewError(connect.CodeFailedPrecondition, "the effect already has another decision")
+}
+
+// nextEffect returns the entry of a record that got an attempt or its decision.
+func nextEffect(current *v.StateEntry, record *v.EffectRecord) (*v.StateEntry, error) {
 	data, err := proto.Marshal(record)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	return out, v.StateEntry_builder{Key: EffectKey(r.GetSend()), Version: current.GetVersion() + 1, Value: data}.Build(), nil
+	return v.StateEntry_builder{Key: EffectKey(record.GetSend()), Version: current.GetVersion() + 1, Value: data}.Build(), nil
 }

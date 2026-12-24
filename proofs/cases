@@ -44,14 +44,23 @@ Duplicates-normal 1012 once same turns spared informed
 Duplicates-skip informed
 Duplicates-turn turns
 Duplicates-wait spared
+EffectAttempts-ack silent
 EffectAttempts-again unique
 EffectAttempts-backup held
+EffectAttempts-beside alone
+EffectAttempts-correct sealed
+EffectAttempts-forge traced
+EffectAttempts-former fenced
 EffectAttempts-late latest
+EffectAttempts-loose stopped
+EffectAttempts-mix matched
 EffectAttempts-move fixed
-EffectAttempts-normal 78 unique fixed current latest sealed held decided
+EffectAttempts-normal 666 unique fixed current latest sealed held decided stopped alone fenced matched traced silent
+EffectAttempts-older latest
 EffectAttempts-pass decided
 EffectAttempts-owner current
 EffectAttempts-replace sealed
+EffectAttempts-resend silent
 EffectAttempts-stale current
 Emission-ack still
 Emission-cut separated

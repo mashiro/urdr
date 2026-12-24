@@ -87,9 +87,10 @@ The [Quint models](../../proofs/README.md) check separate assumptions.
   protects the source event from Ack and deletion until resolution.
   [Cell tests](../../celltest/effect.go) race senders and
   [application tests](../../tests/effect_test.go) lose both kinds of reply.
+  An operator can [reconcile a recorded send](../../internal/cellstate/reconcile.go)
+  of a paused Action, also [after a restore](../../celltest/reconcile.go).
   Still cover the unacknowledged range for sends without a prior write,
-  administrative reconciliation, destination erasure and recovery of lost
-  evidence from outside the backup.
+  destination erasure and recovery of lost evidence from outside the backup.
 - [ ] §6.3. [One transaction](../../internal/cellstate/timer.go) orders the
   changes of a timer by the versions of one stream and commits its firing.
   Actions own timers by [processing ID](../../group.go), and

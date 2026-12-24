@@ -14,7 +14,11 @@ import (
 )
 
 func effectRequest(name, id, position, epoch string) *v.RecordEffectRequest {
-	s := v.EffectSend_builder{Position: position, ProcessingId: "send", Name: "charge", Destination: "shop", Procedure: "/shop/Pay", Request: []byte("request")}.Build()
+	return effectRequestOf(name, id, position, epoch, "send")
+}
+
+func effectRequestOf(name, id, position, epoch, processingID string) *v.RecordEffectRequest {
+	s := v.EffectSend_builder{Position: position, ProcessingId: processingID, Name: "charge", Destination: "shop", Procedure: "/shop/Pay", Request: []byte("request")}.Build()
 	s.SetResend(v.Resend_builder{Source: "remote", Epoch: "one", CommandId: strings.TrimPrefix(cellstate.EffectKey(s), cellstate.EffectPrefix), Operation: "pay", TargetRules: "v1", InputDigest: make([]byte, 32)}.Build())
 	return v.RecordEffectRequest_builder{Subscriber: name, GrantId: id, SourceEpoch: epoch, Send: s}.Build()
 }

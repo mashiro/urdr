@@ -463,8 +463,12 @@ release wait in the same way before activation.
   refuses an Ack that would pass a pending send. The worker can still
   park the stream, and other streams can advance. Even an ignored
   subscriber's undecided send blocks deletion of its source stream. A source
-  restore blocks new attempts for events from an earlier epoch. There is
-  no atomic commit across the two Cells.
+  restore blocks new attempts for events from an earlier epoch. While the
+  subscriber is paused and no worker holds its grant, `ReconcileSend` records
+  the destination's decision for the last attempt. One transaction checks the
+  epoch, the pause, the recorded send, the attempt and that no other decision
+  exists. It starts no attempt and does not move the subscriber. There is no
+  atomic commit across the two Cells.
 
 - **Reactors** run across shards. Each subscriber advances by acknowledging
   a grant or its completed prefix. The Cell reads the current generation,
