@@ -164,11 +164,11 @@ func checkPositions(t *testing.T, c urdr.Cell, p, q string) {
 			t.Fatal(got, ok)
 		}
 	}
-	src, local, err := store.PositionSource(p)
-	if err != nil {
+	pos, err := store.ParsePosition(p)
+	if err != nil || pos.Epoch != c.Epoch() {
 		t.Fatal(err)
 	}
-	for _, bad := range []string{"", "bad", store.ScopePosition(src+"x", local), store.ScopePosition(src, "bad")} {
+	for _, bad := range []string{"", "bad", store.Position{Source: pos.Source + "x", Epoch: pos.Epoch, Local: pos.Local}.String(), store.Position{Source: pos.Source, Epoch: "another", Local: pos.Local}.String(), store.Position{Source: pos.Source, Epoch: pos.Epoch, Local: "bad"}.String()} {
 		if _, err := c.ShardOf(bad); connect.CodeOf(err) != connect.CodeInvalidArgument {
 			t.Fatal(bad, err)
 		}

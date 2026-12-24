@@ -12,12 +12,11 @@ import (
 	"github.com/apple/foundationdb/bindings/go/src/fdb/tuple"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/cellinspect"
-	"github.com/mashiro/urdr/internal/logposition"
 	"github.com/mashiro/urdr/store"
 )
 
 func (g *gateway) ReadEvent(ctx context.Context, r *v.ReadEventRequest) (*v.ReadEventResponse, error) {
-	j, err := logposition.Versionstamp(g.source, g.shards).ShardOf(r.GetPosition())
+	j, err := g.log.ShardOf(r.GetPosition())
 	if err != nil {
 		return nil, err
 	}
@@ -128,9 +127,13 @@ type reverseLane struct {
 func (g *gateway) captureLatest(ctx context.Context, withCuts bool) (*reverseScan, error) {
 	return run(ctx, g.db.ReadTransact, func(tx fdb.ReadTransaction) (*reverseScan, error) {
 		scan := new(reverseScan)
+		audit := tx.Get(g.auditKey())
 		counters := make([]fdb.FutureByteSlice, g.shards)
 		for j := range counters {
 			counters[j] = tx.Get(g.key(j, "counter"))
+		}
+		if _, err := g.auditIn(audit.MustGet()); err != nil {
+			return nil, err
 		}
 		ranges := make([]fdb.RangeResult, g.shards)
 		for j, f := range counters {

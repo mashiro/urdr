@@ -94,7 +94,7 @@ func (g *gateway) ScanState(ctx context.Context, r *v.ScanStateRequest) (*v.Scan
 	if r.GetLimit() == 0 {
 		return &v.ScanStateResponse{}, nil
 	}
-	if id := r.GetPoller(); id != "" && r.GetAfter() == "" && r.GetPrefix() == dueQueue {
+	if id := r.GetPoller(); id != "" && r.GetAfter() == "" && r.GetPrefix() == g.dueQueue() {
 		if len(id) > 128 {
 			return nil, invalid()
 		}
@@ -183,7 +183,7 @@ func (g *gateway) ApplyState(ctx context.Context, r *v.ApplyStateRequest) (*v.Ap
 	if err := cellstate.Validate(g.shards, r.GetShard(), keys...); err != nil {
 		return nil, err
 	}
-	return run(ctx, g.db.Transact, func(tx fdb.Transaction) (*v.ApplyStateResponse, error) {
+	return mutate(ctx, g, func(tx fdb.Transaction) (*v.ApplyStateResponse, error) {
 		return g.applyState(tx, r)
 	})
 }

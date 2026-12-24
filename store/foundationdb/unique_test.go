@@ -56,8 +56,9 @@ func TestUniqueOperationCounts(t *testing.T) {
 	if _, err := g.CommitDecision(ctx, decision("plain", "one", 0, 1)); err != nil {
 		t.Fatal(err)
 	}
+	// It reads the head and the fence of the epoch.
 	t.Log("plain", counts.n.Load(), counts.reads, counts.writes)
-	if counts.n.Load() != 1 || counts.reads != 1 || counts.writes != 4 {
+	if counts.n.Load() != 1 || counts.reads != 2 || counts.writes != 4 {
 		t.Errorf("plain commit: %d transactions %d read ranges %d write ranges", counts.n.Load(), counts.reads, counts.writes)
 	}
 	// The pair shares an outcome. Each stream has a head, a log entry
@@ -67,7 +68,7 @@ func TestUniqueOperationCounts(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Log("pair", counts.n.Load(), counts.reads, counts.writes)
-	if counts.n.Load() != 1 || counts.reads != 3 || counts.writes != 7 {
+	if counts.n.Load() != 1 || counts.reads != 4 || counts.writes != 7 {
 		t.Errorf("pair commit: %d transactions %d read ranges %d write ranges", counts.n.Load(), counts.reads, counts.writes)
 	}
 }

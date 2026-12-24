@@ -18,6 +18,8 @@ import (
 
 func storageError(err error) error {
 	switch {
+	case cellatomic.IsRestored(err):
+		return err
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 		return err
 	case errors.Is(err, store.ErrVersionConflict):
@@ -34,7 +36,7 @@ func (c *cell) clusterRecord(rec store.Record) *v1.ClusterRecord {
 		StreamType: rec.Stream.Type,
 		StreamId:   rec.Stream.ID,
 		Version:    rec.Version,
-		Position:   store.ScopePosition(c.source, rec.Key().String()),
+		Position:   store.Position{Source: c.source, Epoch: rec.Epoch, Local: rec.Key().String()}.String(),
 		Event:      v1.DecidedEvent_builder{EventCase: rec.Case, Data: rec.Data}.Build(),
 	}
 	if !rec.RecordedAt.IsZero() {
@@ -192,6 +194,9 @@ func (c *cell) LookupDecision(ctx context.Context, r *v1.LookupDecisionRequest) 
 			resp.SetHistory(h)
 		}
 		return resp, nil
+	}
+	if err := c.db.known(out.Epoch); err != nil {
+		return nil, err
 	}
 	hash := sha256.Sum256(r.GetPayload())
 	result, err := c.recorded(ref, out, r.GetCommand(), hash[:])

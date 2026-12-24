@@ -23,6 +23,17 @@ message PositionInfo {
   string source = 1;
   uint32 shards = 2;
   PositionFormat format = 3;
+  // The epoch of new events. Each restore starts another one.
+  string epoch = 40;
+  // The earlier epochs, oldest first.
+  repeated PastEpoch past_epochs = 41;
+}
+
+// PastEpoch tells which events a restore kept of the epoch that it ended.
+message PastEpoch {
+  string epoch = 1;
+  // The local position of the last event on each shard, empty for none.
+  repeated bytes ends = 2;
 }
 
 message DescribeCellRequest {}

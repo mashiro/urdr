@@ -305,6 +305,7 @@ func (s *Service) ListScheduledCommands(ctx context.Context, req *urdrv1.ListSch
 			CausedBy:      sc.Origin.CausedBy,
 			CorrelationId: sc.Origin.CorrelationID,
 			Actor:         sc.Origin.Actor,
+			Held:          sc.Held,
 		}.Build()
 	}
 	return urdrv1.ListScheduledCommandsResponse_builder{Commands: out}.Build(), nil

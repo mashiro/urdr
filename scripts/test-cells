@@ -23,6 +23,9 @@ start_fdb() {
             -L /tmp -m 1GiB -M 128MB --cache-memory 64MiB &
         fdbcli -C "/tmp/$port.cluster" --timeout 30 --exec "configure new single ssd"
     done
+    # The restore tests copy a domain from the first cluster to the second one,
+    # which must assign higher versions.
+    fdbcli -C /tmp/4501.cluster --timeout 30 --exec "writemode on; advanceversion 1000000000000"
     export URDR_TEST_FDB_CLUSTER_FILE=/tmp/4500.cluster
     cp "$URDR_TEST_FDB_CLUSTER_FILE" /tmp/fdb.cluster
     export ROLE=native
@@ -46,6 +49,9 @@ run_suite() {
             TestClearedLaneKeepsStepsOfItsNewRange TestRunningReactorWaitsAfterItsLanesAreCleared
             TestRunningViewGoesOnBesideAClearedLane
             TestPullGoesOnAfterADamagedLane TestRecentEvents TestDeleteResumesStepSweep
+            TestRestore TestRestoreToAnOlderCluster TestInterruptedIsolate TestOldHintAfterRestore
+            TestAuditAfterRestore TestEpochsOfAPacket TestInspectFindsDamage TestOpenRefusesAMixedRestore
+            TestTokenExpiry
             FuzzFoundationDBCell)
     fi
     echo "Testing $1"

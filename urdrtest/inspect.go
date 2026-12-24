@@ -28,7 +28,9 @@ func (c *Cluster) ReadEvent(ctx context.Context, r *v.ReadEventRequest) (*v.Read
 	if err != nil {
 		return nil, err
 	}
-	c.mu.Lock()
+	if err := c.lock(); err != nil {
+		return nil, err
+	}
 	defer c.mu.Unlock()
 	if k.Seq > uint64(len(c.logs[j])) || !c.logs[j][k.Seq-1].HasEvent() {
 		return nil, connect.NewError(connect.CodeNotFound, "no event at position")
@@ -37,8 +39,10 @@ func (c *Cluster) ReadEvent(ctx context.Context, r *v.ReadEventRequest) (*v.Read
 }
 
 // recent returns a chronological snapshot and the exact cuts it covers.
-func (c *Cluster) recent(typ string) ([]*v.ClusterRecord, []*v.ReplayCut) {
-	c.mu.Lock()
+func (c *Cluster) recent(typ string) ([]*v.ClusterRecord, []*v.ReplayCut, error) {
+	if err := c.lock(); err != nil {
+		return nil, nil, err
+	}
 	defer c.mu.Unlock()
 	var records []*v.ClusterRecord
 	var cuts []*v.ReplayCut
@@ -54,7 +58,7 @@ func (c *Cluster) recent(typ string) ([]*v.ClusterRecord, []*v.ReplayCut) {
 		}
 	}
 	slices.SortStableFunc(records, func(a, b *v.ClusterRecord) int { return cmp.Compare(a.GetRecordedMicros(), b.GetRecordedMicros()) })
-	return records, cuts
+	return records, cuts, nil
 }
 
 // ReadLatest captures the latest events or follows a previously captured cut.
@@ -68,7 +72,10 @@ func (c *Cluster) ReadLatest(ctx context.Context, r *v.ReadLatestRequest) (*v.Re
 	if r.GetStreamType() != "" && !cellatomic.ValidName(r.GetStreamType()) {
 		return nil, connect.NewError(connect.CodeInvalidArgument, "invalid stream type")
 	}
-	records, cuts := c.recent(r.GetStreamType())
+	records, cuts, err := c.recent(r.GetStreamType())
+	if err != nil {
+		return nil, err
+	}
 	records = cellatomic.Latest(records[max(0, len(records)-int(r.GetLimit())):])
 	for i, rec := range records {
 		records[i] = proto.CloneOf(rec)
@@ -84,7 +91,9 @@ func (c *Cluster) ListStreams(ctx context.Context, r *v.Inspection_ListStreamsRe
 	if !cellatomic.ValidName(r.GetStreamType()) {
 		return nil, connect.NewError(connect.CodeInvalidArgument, "invalid stream type")
 	}
-	c.mu.Lock()
+	if err := c.lock(); err != nil {
+		return nil, err
+	}
 	defer c.mu.Unlock()
 	var heads []*v.StreamSummary
 	for ref, log := range c.streams {
@@ -105,7 +114,10 @@ func (c *Cluster) ReadActivity(ctx context.Context, r *v.ReadActivityRequest) (*
 	if err != nil {
 		return nil, err
 	}
-	records, _ := c.recent("")
+	records, _, err := c.recent("")
+	if err != nil {
+		return nil, err
+	}
 	if r.GetLimit() > 0 {
 		for _, rec := range slices.Backward(records) {
 			if !a.Add(rec) {
@@ -113,7 +125,9 @@ func (c *Cluster) ReadActivity(ctx context.Context, r *v.ReadActivityRequest) (*
 			}
 		}
 	}
-	c.mu.Lock()
+	if err := c.lock(); err != nil {
+		return nil, err
+	}
 	defer c.mu.Unlock()
 	var total uint64
 	for _, log := range c.logs {

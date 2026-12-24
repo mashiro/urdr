@@ -26,6 +26,36 @@ func IDReused(err error) bool {
 	return connect.CodeOf(err) == connect.CodeInvalidArgument && HasReason(err, idReusedReason)
 }
 
+const (
+	tokenExpiredReason   = "COMMAND_TOKEN_EXPIRED"
+	tokenRestoredReason  = "COMMAND_TOKEN_RESTORED"
+	cursorRestoredReason = "CURSOR_RESTORED"
+)
+
+// TokenExpired is the error for a genuine token after its query period.
+func TokenExpired() *connect.Error {
+	return WithReason(connect.NewError(connect.CodeFailedPrecondition, "the query period of the command token is over"), tokenExpiredReason)
+}
+
+// TokenRestored is the error for a genuine token of an earlier epoch.
+func TokenRestored() *connect.Error {
+	return WithReason(connect.NewError(connect.CodeInvalidArgument, "the command token is from before the database was restored"), tokenRestoredReason)
+}
+
+// IsTokenExpired reports whether err is TokenExpired, also from an RPC.
+func IsTokenExpired(err error) bool { return HasReason(err, tokenExpiredReason) }
+
+// IsTokenRestored reports whether err is TokenRestored, also from an RPC.
+func IsTokenRestored(err error) bool { return HasReason(err, tokenRestoredReason) }
+
+// CursorRestored is the error for a cursor of an earlier epoch.
+func CursorRestored() *connect.Error {
+	return WithReason(connect.NewError(connect.CodeInvalidArgument, "the cursor is from before the database was restored"), cursorRestoredReason)
+}
+
+// IsCursorRestored reports whether err is CursorRestored, also from an RPC.
+func IsCursorRestored(err error) bool { return HasReason(err, cursorRestoredReason) }
+
 // WithReason adds a detail that tells err from others of its code, also
 // across an RPC.
 func WithReason(err *connect.Error, reason string) *connect.Error {
@@ -51,4 +81,20 @@ func HasReason(err error, reason string) bool {
 		}
 	}
 	return false
+}
+
+const restoredReason = "DATABASE_RESTORED"
+
+// Restored is the error of a Cell that was opened before its database was
+// restored. The process must open the Cell again.
+func Restored() *connect.Error {
+	return WithReason(connect.NewError(connect.CodeFailedPrecondition, "the database was restored: open the Cell again"), restoredReason)
+}
+
+// IsRestored reports whether err is Restored, also from an RPC.
+func IsRestored(err error) bool { return HasReason(err, restoredReason) }
+
+// Isolated is the error of opening a database between a restore and Resume.
+func Isolated() *connect.Error {
+	return connect.NewError(connect.CodeFailedPrecondition, "the database is isolated after a restore: inspect and resume it with the recovery package")
 }

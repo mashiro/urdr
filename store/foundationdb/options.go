@@ -11,6 +11,7 @@ type Option func(*config)
 type config struct {
 	outcomeRetention time.Duration
 	maxGrantAge      *time.Duration
+	tokenLifetime    time.Duration
 }
 
 // WithOutcomeRetention sets how long explicit command outcomes remain eligible
@@ -27,4 +28,17 @@ func WithOutcomeRetention(d time.Duration) Option {
 // negative values are ignored).
 func WithMaxGrantAge(d time.Duration) Option {
 	return func(c *config) { c.maxGrantAge = &d }
+}
+
+// WithTokenLifetime sets how long after its commit the token of a command
+// answers whether a subscriber passed it (default 24 hours). Later the token is
+// refused, also when the subscriber passed. This does not change how long the
+// outcome is kept (WithOutcomeRetention), and a command sent again returns its
+// first token without extending it. It panics unless d is positive.
+// postgres.WithTokenLifetime has the same meaning.
+func WithTokenLifetime(d time.Duration) Option {
+	if d <= 0 {
+		panic("foundationdb: the token lifetime must be positive")
+	}
+	return func(c *config) { c.tokenLifetime = d }
 }

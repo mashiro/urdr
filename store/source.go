@@ -1,49 +1,72 @@
 package store
 
 import (
+	"crypto/rand"
 	"encoding/base64"
 	"errors"
 	"strings"
 )
 
-// ScopePosition binds an opaque position to its durable database identity.
-// An empty position remains empty (no causal dependency).
-func ScopePosition(source, position string) string {
-	if position == "" {
+// Position is the immutable ID of an event: the database it belongs to, the
+// epoch in which it was committed, and its place in the log. A restored backup
+// keeps the positions of its events. The events after the restore have another
+// epoch, so they never take the ID of an event that the restore removed.
+type Position struct {
+	Source string
+	Epoch  string
+	// Local is the shard and the place in it, in the format of the storage.
+	Local string
+}
+
+const positionFormat = "e1."
+
+var positionBase64 = base64.RawURLEncoding.Strict()
+
+// String encodes the position as one opaque value. Without a local position
+// it is empty, which stands for no event.
+func (p Position) String() string {
+	if p.Local == "" {
 		return ""
 	}
-	return "s1." + base64.RawURLEncoding.EncodeToString([]byte(source)) + "." + base64.RawURLEncoding.EncodeToString([]byte(position))
+	return positionFormat + positionBase64.EncodeToString([]byte(p.Source)) + "." +
+		positionBase64.EncodeToString([]byte(p.Epoch)) + "." + positionBase64.EncodeToString([]byte(p.Local))
 }
 
-// PositionSource decodes a scoped event position or subscription cursor. Callers must
-// compare source with the intended database before using the local position.
-func PositionSource(value string) (source, position string, err error) {
+// ParsePosition decodes an event position or a cursor. An empty value is the
+// zero Position. The caller must compare the source and the epoch with those of
+// its database before it uses the local position.
+func ParsePosition(value string) (Position, error) {
 	if value == "" {
-		return "", "", nil
+		return Position{}, nil
 	}
 	parts := strings.Split(value, ".")
-	if len(parts) != 3 || parts[0] != "s1" {
-		return "", "", errors.New("urdr: position has no source identity")
+	if len(parts) != 4 || parts[0]+"." != positionFormat {
+		return Position{}, errors.New("urdr: position has no source and epoch")
 	}
-	src, e1 := base64.RawURLEncoding.DecodeString(parts[1])
-	pos, e2 := base64.RawURLEncoding.DecodeString(parts[2])
-	if e1 != nil || e2 != nil || len(src) == 0 || len(pos) == 0 {
-		return "", "", errors.New("urdr: invalid source position")
+	var decoded [3]string
+	for i, part := range parts[1:] {
+		raw, err := positionBase64.DecodeString(part)
+		if err != nil || len(raw) == 0 {
+			return Position{}, errors.New("urdr: invalid position")
+		}
+		decoded[i] = string(raw)
 	}
-	return string(src), string(pos), nil
+	p := Position{Source: decoded[0], Epoch: decoded[1], Local: decoded[2]}
+	if p.String() != value {
+		return Position{}, errors.New("urdr: invalid position")
+	}
+	return p, nil
 }
 
-// LocalPosition validates a source-scoped position before removing its scope.
-func LocalPosition(source, value string) (string, error) {
-	if value == "" {
-		return "", nil
-	}
-	got, local, err := PositionSource(value)
-	if err != nil {
-		return "", err
-	}
-	if got != source {
-		return "", errors.New("urdr: position belongs to another database")
-	}
-	return local, nil
+// epochLength gives an epoch 65 random bits. Two restores of one backup, on
+// machines that know nothing of each other, then still get different epochs.
+const epochLength = 13
+
+// NewEpoch returns the name of a new epoch. Its value has no order.
+func NewEpoch() string { return rand.Text()[:epochLength] }
+
+// ValidEpoch reports whether NewEpoch could have returned the name. It refuses
+// a counter or a date, which a second restore could use again.
+func ValidEpoch(epoch string) bool {
+	return len(epoch) == epochLength && strings.Trim(epoch, "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567") == ""
 }

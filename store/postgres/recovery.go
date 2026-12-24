@@ -1,0 +1,256 @@
+package postgres
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strconv"
+
+	"connectrpc.com/connect/v2"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	v "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/internal/cellstate"
+	"github.com/mashiro/urdr/internal/logposition"
+	"github.com/mashiro/urdr/internal/restore"
+	"github.com/mashiro/urdr/recovery"
+	"github.com/mashiro/urdr/store"
+)
+
+type recoveryStorage struct{ db *database }
+
+// OpenRecovery opens a restored database for recovery, with the URL that Open
+// takes. It works while Open refuses the database.
+func OpenRecovery(ctx context.Context, raw string) (recovery.Storage, error) {
+	return Driver{}.OpenRecovery(ctx, raw)
+}
+
+// OpenRecovery opens a restored database with the settings of the driver. It
+// ignores Options, because the database knows its number of shards.
+func (d Driver) OpenRecovery(ctx context.Context, raw string) (recovery.Storage, error) {
+	cfg, err := d.poolConfig(raw)
+	if err != nil {
+		return nil, err
+	}
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		return nil, err
+	}
+	s, err := NewRecovery(ctx, pool)
+	if err != nil {
+		pool.Close()
+	}
+	return s, err
+}
+
+// NewRecovery opens a restored database on pool for recovery. On success the
+// result owns the pool.
+func NewRecovery(ctx context.Context, pool *pgxpool.Pool) (recovery.Storage, error) {
+	meta, err := readMeta(ctx, pool)
+	if err != nil {
+		return nil, err
+	}
+	if meta["schema_version"] != schemaVersion {
+		return nil, connect.Errorf(connect.CodeFailedPrecondition, "postgres: the database has schema version %q, but this program recovers version %s", meta["schema_version"], schemaVersion)
+	}
+	shards, err := strconv.Atoi(meta["shard_count"])
+	if err != nil {
+		return nil, fmt.Errorf("postgres: invalid shard_count: %w", err)
+	}
+	return recoveryStorage{newStore(pool, newOptions([]Option{WithShards(shards)}))}, nil
+}
+
+func (r recoveryStorage) Close() error { r.db.Close(); return nil }
+
+func (r recoveryStorage) identity(ctx context.Context, tx pgx.Tx) (*binding, map[string]string, error) {
+	meta, err := readMeta(ctx, tx)
+	if err != nil {
+		return nil, nil, err
+	}
+	b, err := newBinding(meta, r.db.shards)
+	return b, meta, err
+}
+
+const setMeta = `INSERT INTO urdr_meta(key,value) VALUES($1,$2) ON CONFLICT(key) DO UPDATE SET value=excluded.value`
+
+// lockSQL makes the writers of a stale process wait. As the first statement it
+// runs before the transaction's snapshot, which then has their last commits.
+const lockSQL = "LOCK TABLE urdr_meta, urdr_shards, urdr_grants, urdr_cell_state IN EXCLUSIVE MODE"
+
+func (r recoveryStorage) tx(ctx context.Context, fn func(pgx.Tx) error) error {
+	return retryTx(ctx, func() error {
+		return pgx.BeginTxFunc(ctx, r.db.pool, pgx.TxOptions{BeginQuery: beginSQL + "; " + lockSQL}, fn)
+	})
+}
+
+// approvalKey names the approval that opened the database in an epoch.
+func approvalKey(epoch string) string { return "restore/" + epoch }
+
+func (r recoveryStorage) Isolate(ctx context.Context, epoch string) error {
+	return r.tx(ctx, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `SELECT shard,seq FROM urdr_shards`)
+		if err != nil {
+			return err
+		}
+		ends := make([]string, r.db.shards)
+		var end store.EventKey
+		if _, err := pgx.ForEachRow(rows, []any{&end.Shard, &end.Seq}, func() error {
+			if end.Seq > 0 {
+				ends[end.Shard] = end.String()
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
+		b, meta, err := r.identity(ctx, tx)
+		if err != nil {
+			return err
+		}
+		if begun, err := restore.Begin(b.History(), meta["isolated"] != "", epoch); begun || err != nil {
+			return err
+		}
+		history := b.History().Restored(epoch, ends)
+		if err := logposition.Sequence(b.source, r.db.shards, history).Validate(); err != nil {
+			return err
+		}
+		past, err := json.Marshal(history[:len(history)-1])
+		if err != nil {
+			return err
+		}
+		for key, value := range map[string]string{"epoch": epoch, "epochs": string(past), "isolated": epoch} {
+			if _, err := tx.Exec(ctx, setMeta, key, value); err != nil {
+				return err
+			}
+		}
+		rows, err = tx.Query(ctx, `WITH held AS (UPDATE urdr_grants SET paused=true,epoch=epoch+1,`+restartLane+`,
+ grant_id=NULL,end_seq=NULL,issued_at=NULL,expires_at=NULL,catch_up=NULL RETURNING name,handler_version)
+ SELECT name,max(handler_version) FROM held GROUP BY name`)
+		if err != nil {
+			return err
+		}
+		subs, err := pgx.CollectRows(rows, pgx.RowToStructByPos[restore.Subscriber])
+		if err != nil || len(subs) == 0 {
+			return err
+		}
+		return applyStateTx(ctx, tx, restore.Pause(subs...))
+	})
+}
+
+func (r recoveryStorage) Inspect(ctx context.Context) (*recovery.Report, error) {
+	var out *recovery.Report
+	err := r.tx(ctx, func(tx pgx.Tx) error {
+		b, meta, err := r.identity(ctx, tx)
+		if err != nil {
+			return err
+		}
+		out, err = r.inspect(ctx, tx, b, meta["isolated"] != "")
+		return err
+	})
+	return out, err
+}
+
+func (r recoveryStorage) Resume(ctx context.Context, a recovery.Approval) error {
+	return r.tx(ctx, func(tx pgx.Tx) error {
+		b, meta, err := r.identity(ctx, tx)
+		if err != nil {
+			return err
+		}
+		var stored []byte
+		if err := tx.QueryRow(ctx, `SELECT (SELECT value FROM urdr_meta WHERE key=$1)::bytea`, approvalKey(b.Epoch())).Scan(&stored); err != nil {
+			return err
+		}
+		isolated := meta["isolated"] != ""
+		if done, err := restore.Resumed(b.History(), isolated, stored, a); done || err != nil {
+			return err
+		}
+		report, err := r.inspect(ctx, tx, b, isolated)
+		if err != nil {
+			return err
+		}
+		approval, err := restore.Approve(report, a)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, setMeta, approvalKey(b.Epoch()), string(approval)); err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `DELETE FROM urdr_meta WHERE key='isolated'`)
+		return err
+	})
+}
+
+func (r recoveryStorage) inspect(ctx context.Context, tx pgx.Tx, b *binding, isolated bool) (*recovery.Report, error) {
+	report, err := restore.NewReport(b.source, b.History(), isolated)
+	if err != nil {
+		return nil, err
+	}
+	var shards []int16
+	var after, through []int64
+	var epochs []string
+	reached := make([]int64, r.db.shards)
+	for _, e := range b.History()[:len(b.History())-1] {
+		for j, end := range e.Ends {
+			from := reached[j]
+			if end != "" {
+				key, err := store.ParseEventKey(end)
+				if err != nil {
+					return nil, err
+				}
+				reached[j] = int64(key.Seq)
+			}
+			shards, after, through, epochs = append(shards, int16(j)), append(after, from), append(through, reached[j]), append(epochs, e.ID)
+		}
+	}
+	// Each query counts the rows that contradict others.
+	for _, c := range []struct {
+		name, detail, sql string
+		args              []any
+	}{
+		{"log", "events outside the log of their epoch", `SELECT count(*) FROM urdr_events e WHERE NOT EXISTS (
+ SELECT FROM unnest($1::int2[],$2::int8[],$3::int8[],$4::text[]) r(shard,after,through,epoch)
+ WHERE r.shard=e.shard AND e.seq>r.after AND e.seq<=r.through AND r.epoch=e.epoch)`, []any{shards, after, through, epochs}},
+		{"shards", "shards without a counter or beyond the shard count", `SELECT abs($1::int-count(*) FILTER (WHERE shard>=0 AND shard<$1))+count(*) FILTER (WHERE shard<0 OR shard>=$1)
+ FROM urdr_shards`, []any{r.db.shards}},
+		{"streams", "streams whose events are not versions 1 to the recorded version in log order", `SELECT count(*) FROM (
+ SELECT stream_type,stream_id,count(*) n,min(version) low,max(version) high,bool_or(seq<=before) unordered FROM (
+ SELECT stream_type,stream_id,version,seq,lag(seq) OVER (PARTITION BY shard,stream_type,stream_id ORDER BY version) before FROM urdr_events) o
+ GROUP BY stream_type,stream_id) e
+ FULL JOIN urdr_streams s ON s.stream_type=e.stream_type AND s.stream_id=e.stream_id
+ WHERE s.version IS DISTINCT FROM coalesce(e.n,0) OR e.low<>1 OR e.high<>e.n OR e.unordered`, nil},
+		{"deletions", "deleted streams that still have events", `SELECT count(*) FROM urdr_deleted d
+ WHERE EXISTS(SELECT FROM urdr_events e WHERE e.shard=d.shard AND e.stream_type=d.stream_type AND e.stream_id=d.stream_id)
+ OR EXISTS(SELECT FROM urdr_streams s WHERE s.stream_type=d.stream_type AND s.stream_id=d.stream_id)`, nil},
+		{"outcomes", "command outcomes that name other events than the log", `SELECT count(*) FROM urdr_commands c
+ WHERE c.epoch<>ALL($1::text[]) OR EXISTS(
+ SELECT FROM (VALUES (c.stream_type,c.stream_id,c.version,c.events,c.last_seq),(c.second_type,c.second_id,c.second_ver,c.second_events,c.second_seq)) w(type,id,version,events,seq)
+ JOIN urdr_streams s ON s.stream_type=w.type AND s.stream_id=w.id
+ WHERE w.events>0 AND NOT EXISTS(SELECT FROM urdr_events e WHERE e.shard=s.shard AND e.stream_type=w.type AND e.stream_id=w.id
+ AND e.version=w.version AND e.seq=w.seq AND e.epoch=c.epoch))`, []any{epochs}},
+		{"progress", "subscribers that run, hold a grant or are ahead of the log", `SELECT count(*) FROM urdr_grants g
+ LEFT JOIN urdr_shards s ON s.shard=g.shard
+ WHERE NOT g.paused OR g.grant_id IS NOT NULL OR s.seq IS NULL OR g.checkpoint>s.seq OR g.start_seq>s.seq`, nil},
+	} {
+		var n int64
+		if err := tx.QueryRow(ctx, c.sql, c.args...).Scan(&n); err != nil {
+			return nil, fmt.Errorf("postgres: check %s: %w", c.name, err)
+		}
+		if n > 0 {
+			report.Problems = append(report.Problems, recovery.Problem{Check: c.name, Detail: fmt.Sprintf("%d %s", n, c.detail)})
+		}
+	}
+	if err := tx.QueryRow(ctx, `SELECT (SELECT coalesce(sum(seq),0)::int8 FROM urdr_shards),ARRAY(SELECT DISTINCT name FROM urdr_grants ORDER BY name)`).Scan(&report.Events, &report.Subscribers); err != nil {
+		return nil, err
+	}
+	rows, err := tx.Query(ctx, `SELECT key,value FROM urdr_cell_state WHERE key LIKE $1`, cellstate.TimerPrefix+"%")
+	if err != nil {
+		return nil, err
+	}
+	var e v.StateEntry_builder
+	_, err = pgx.ForEachRow(rows, []any{&e.Key, &e.Value}, func() error {
+		n, err := cellstate.CountSchedules([]*v.StateEntry{e.Build()})
+		report.Schedules += n
+		return err
+	})
+	return report, err
+}

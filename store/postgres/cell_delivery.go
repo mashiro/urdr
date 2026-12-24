@@ -43,7 +43,7 @@ WITH candidate AS (
  LIMIT 1 FOR UPDATE OF g SKIP LOCKED
 )
 SELECT e.shard, e.seq, e.stream_type, e.stream_id, e.version, e.event_case, e.data, e.recorded_at,
- e.command, e.run_id, e.caused_by, e.correlation_id, e.actor, e.trace_parent, coalesce(e.stored_at,e.recorded_at),
+ e.command, e.run_id, e.caused_by, e.correlation_id, e.actor, e.trace_parent, coalesce(e.stored_at,e.recorded_at), e.epoch,
  c.shard, c.stop, c.unstarted, c.epoch, c.failed, c.parked, c.retry AND NOT (c.fresh AND c.shard_turn), c.checkpoint, c.head, clock_timestamp()
 FROM candidate c LEFT JOIN urdr_events e ON NOT (c.retry AND NOT (c.fresh AND c.shard_turn)) AND e.shard=c.shard AND e.seq>c.checkpoint AND e.seq<=c.stop
 ORDER BY e.seq`
@@ -77,12 +77,12 @@ func (r *grantRow) Scan(fields ...any) error {
 const startLanes = `WITH lanes AS (
  SELECT shard FROM urdr_grants WHERE name=$1 AND unstarted ORDER BY shard FOR UPDATE
 )
-UPDATE urdr_grants g SET unstarted=false FROM lanes l WHERE g.name=$1 AND g.shard=l.shard`
+UPDATE urdr_grants g SET unstarted=false FROM lanes l WHERE g.name=$1 AND g.shard=l.shard AND ` + currentEpoch + `=$2`
 
 func (c *cell) PullDelivery(ctx context.Context, r *v.PullDeliveryRequest) (*v.PullDeliveryResponse, error) {
 	d, started, err := c.pullDelivery(ctx, r)
 	if err == nil && !started {
-		if _, err := c.db.pool.Exec(ctx, startLanes, r.GetSubscriber()); err != nil {
+		if _, err := c.db.pool.Exec(ctx, startLanes, r.GetSubscriber(), c.Epoch()); err != nil {
 			return nil, storageError(err)
 		}
 		d, _, err = c.pullDelivery(ctx, r)
@@ -288,7 +288,7 @@ func (c *cell) Passed(ctx context.Context, r *v.PassedRequest) (*v.PassedRespons
 	if !validName(name) {
 		return nil, invalidCellRequest()
 	}
-	ranges, err := c.tokens.Verify(r.GetToken())
+	ranges, err := c.tokens.Verify(r.GetToken(), c.db.recordedNow())
 	if err != nil {
 		return nil, err
 	}
@@ -306,7 +306,7 @@ func (c *cell) Passed(ctx context.Context, r *v.PassedRequest) (*v.PassedRespons
 	}
 	rows, err := c.db.pool.Query(ctx, `SELECT EXISTS(SELECT FROM urdr_deleted d WHERE d.shard=r.shard AND d.stream_type=r.type AND d.stream_id=r.id),
  coalesce(e.seq,0),g.name IS NOT NULL AND NOT g.unstarted,coalesce(g.start_seq,0),coalesce(g.checkpoint,0),
- coalesce(p.version,0),p.value,coalesce(i.version,0),i.value
+ coalesce(p.version,0),p.value,coalesce(i.version,0),i.value,`+currentEpoch+`
  FROM unnest($2::int2[],$3::text[],$4::text[],$5::int8[],$6::text[],$7::text[]) WITH ORDINALITY r(shard,type,id,version,parked,inherited,n)
  LEFT JOIN urdr_events e ON e.shard=r.shard AND e.stream_type=r.type AND e.stream_id=r.id AND e.version=r.version
  LEFT JOIN urdr_grants g ON g.name=$1 AND g.shard=r.shard
@@ -321,15 +321,19 @@ func (c *cell) Passed(ctx context.Context, r *v.PassedRequest) (*v.PassedRespons
 	for ; rows.Next(); n++ {
 		e := ranges[n]
 		var deleted, started bool
+		var epoch string
 		var seq, start, checkpoint uint64
 		var park, inherit v.StateEntry_builder
-		if err := rows.Scan(&deleted, &seq, &started, &start, &checkpoint, &park.Version, &park.Value, &inherit.Version, &inherit.Value); err != nil {
+		if err := rows.Scan(&deleted, &seq, &started, &start, &checkpoint, &park.Version, &park.Value, &inherit.Version, &inherit.Value, &epoch); err != nil {
 			return nil, storageError(err)
+		}
+		if epoch != c.Epoch() {
+			return nil, cellatomic.Restored()
 		}
 		if deleted {
 			return nil, cellatomic.Deleted()
 		}
-		if seq == 0 || e.Position != store.ScopePosition(c.source, store.EventKey{Shard: shards[n], Seq: seq}.String()) {
+		if seq == 0 || e.Position != c.At(store.EventKey{Shard: shards[n], Seq: seq}.String()) {
 			return nil, connect.NewError(connect.CodeDataLoss, "events of a command are missing")
 		}
 		// One statement gives the events of a range consecutive sequences.
@@ -355,10 +359,14 @@ func (c *cell) PassedEvent(ctx context.Context, r *v.PassedEventRequest) (*v.Pas
 	}
 	var head, ack uint64
 	var parked bool
-	err = c.db.pool.QueryRow(ctx, `SELECT s.seq,coalesce(g.checkpoint,0),coalesce(g.parked>0,false) FROM urdr_shards s
- LEFT JOIN urdr_grants g ON g.shard=s.shard AND g.name=$1 WHERE s.shard=$2`, r.GetSubscriber(), key.Shard).Scan(&head, &ack, &parked)
+	var epoch string
+	err = c.db.pool.QueryRow(ctx, `SELECT s.seq,coalesce(g.checkpoint,0),coalesce(g.parked>0,false),`+currentEpoch+` FROM urdr_shards s
+ LEFT JOIN urdr_grants g ON g.shard=s.shard AND g.name=$1 WHERE s.shard=$2`, r.GetSubscriber(), key.Shard).Scan(&head, &ack, &parked, &epoch)
 	if err != nil {
 		return nil, storageError(err)
+	}
+	if epoch != c.Epoch() {
+		return nil, cellatomic.Restored()
 	}
 	if key.Seq > head {
 		return nil, invalidCellRequest()
@@ -422,7 +430,7 @@ func (c *cell) CaptureReplay(ctx context.Context, r *v.CaptureReplayRequest) (*v
 		if seq == 0 {
 			continue
 		}
-		end := store.ScopePosition(c.source, store.EventKey{Shard: int16(j), Seq: seq}.String())
+		end := c.At(store.EventKey{Shard: int16(j), Seq: seq}.String())
 		cuts = append(cuts, v.ReplayCut_builder{Source: c.source, Shard: int32(j), EndPosition: end}.Build())
 	}
 	return v.CaptureReplayResponse_builder{Cuts: cuts}.Build(), nil
@@ -479,7 +487,7 @@ func (c *cell) ReadReplay(ctx context.Context, r *v.ReadReplayRequest) (*v.ReadR
 	if page := cellatomic.Page(records); len(page) < len(records) {
 		return v.ReadReplayResponse_builder{Records: page, NextPosition: page[len(page)-1].GetPosition()}.Build(), nil
 	}
-	next := store.ScopePosition(c.source, store.EventKey{Shard: end.Shard, Seq: stop}.String())
+	next := c.At(store.EventKey{Shard: end.Shard, Seq: stop}.String())
 	return v.ReadReplayResponse_builder{Records: records, NextPosition: next, Done: stop == end.Seq}.Build(), nil
 }
 

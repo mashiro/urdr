@@ -5,38 +5,49 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"connectrpc.com/connect/v2"
 
+	"github.com/mashiro/urdr/internal/cellatomic"
 	"github.com/mashiro/urdr/internal/commandtoken"
 	"github.com/mashiro/urdr/store"
 )
 
-func ranges(source string) []commandtoken.Range {
+var (
+	now     = time.UnixMicro(1_750_000_000_000_000)
+	expires = commandtoken.Expiry(now, time.Minute)
+)
+
+func position(source, epoch, local string) string {
+	return store.Position{Source: source, Epoch: epoch, Local: local}.String()
+}
+
+func ranges(source, epoch string) []commandtoken.Range {
 	return []commandtoken.Range{
-		commandtoken.Appended(store.StreamRef{Type: "cart", ID: "a"}, 3, 2, store.ScopePosition(source, "0:7")),
-		commandtoken.Appended(store.StreamRef{Type: "stock", ID: "日本"}, 1, 1, store.ScopePosition(source, "v1\x00\xff")),
+		commandtoken.Appended(store.StreamRef{Type: "cart", ID: "a"}, 3, 2, position(source, epoch, "0:7")),
+		commandtoken.Appended(store.StreamRef{Type: "stock", ID: "日本"}, 1, 1, position(source, epoch, "v1\x00\xff")),
 	}
 }
 
 func TestVerifyReturnsEveryRange(t *testing.T) {
 	t.Parallel()
 	i := commandtoken.NewIssuer("shop", "epoch", make([]byte, 16))
-	want := ranges("shop")
-	token := i.Issue(i.Epoch(), want...)
-	got, err := i.Verify(token)
+	want := ranges("shop", "epoch")
+	token := i.Issue(i.Epoch(), expires, want...)
+	got, err := i.Verify(token, now)
 	if err != nil || !reflect.DeepEqual(got, want) {
 		t.Fatal(got, err)
 	}
-	if again := i.Issue(i.Epoch(), want...); again != token {
+	if again := i.Issue(i.Epoch(), expires, want...); again != token {
 		t.Fatalf("issued %q and then %q", token, again)
 	}
 	// One stream without events does not appear.
 	want[0].First = want[0].Last + 1
-	if got, err := i.Verify(i.Issue(i.Epoch(), want...)); err != nil || !reflect.DeepEqual(got, want[1:]) {
+	if got, err := i.Verify(i.Issue(i.Epoch(), expires, want...), now); err != nil || !reflect.DeepEqual(got, want[1:]) {
 		t.Fatal(got, err)
 	}
-	if got, err := i.Verify(i.Issue(i.Epoch())); err != nil || len(got) != 0 {
+	if got, err := i.Verify(i.Issue(i.Epoch(), expires), now); err != nil || len(got) != 0 {
 		t.Fatal(got, err)
 	}
 }
@@ -45,25 +56,25 @@ func TestVerifyRefusesWhatItDidNotIssue(t *testing.T) {
 	t.Parallel()
 	key := make([]byte, 16)
 	i := commandtoken.NewIssuer("shop", "epoch", key)
-	token := i.Issue(i.Epoch(), ranges("shop")...)
-	body, mac, _ := strings.Cut(strings.TrimPrefix(token, "c1."), ".")
+	token := i.Issue(i.Epoch(), expires, ranges("shop", "epoch")...)
+	body, mac, _ := strings.Cut(strings.TrimPrefix(token, "c2."), ".")
 	raw, err := base64.RawURLEncoding.DecodeString(body)
 	if err != nil {
 		t.Fatal(err)
 	}
-	encode := func(raw []byte) string { return "c1." + base64.RawURLEncoding.EncodeToString(raw) + "." + mac }
+	encode := func(raw []byte) string { return "c2." + base64.RawURLEncoding.EncodeToString(raw) + "." + mac }
 	bad := map[string]string{
 		"empty":            "",
-		"event position":   store.ScopePosition("shop", "0:7"),
+		"event position":   position("shop", "epoch", "0:7"),
 		"no signature":     strings.TrimSuffix(token, "."+mac),
 		"short signature":  token[:len(token)-1],
 		"line break":       token + "\n",
-		"inner line break": "c1.\n" + token[3:],
-		"another source":   commandtoken.NewIssuer("other", "epoch", key).Issue("epoch", ranges("other")...),
-		"another key":      commandtoken.NewIssuer("shop", "epoch", []byte("0123456789abcdef")).Issue("epoch", ranges("shop")...),
-		"earlier epoch":    i.Issue("earlier", ranges("shop")...),
-		"earlier empty":    i.Issue("earlier"),
-		"three ranges":     i.Issue("epoch", append(ranges("shop"), ranges("shop")...)...),
+		"inner line break": "c2.\n" + token[3:],
+		"another source":   commandtoken.NewIssuer("other", "epoch", key).Issue("epoch", expires, ranges("other", "epoch")...),
+		"another key":      commandtoken.NewIssuer("shop", "epoch", []byte("0123456789abcdef")).Issue("epoch", expires, ranges("shop", "epoch")...),
+		"earlier epoch":    i.Issue("earlier", expires, ranges("shop", "earlier")...),
+		"earlier empty":    i.Issue("earlier", expires),
+		"three ranges":     i.Issue("epoch", expires, append(ranges("shop", "epoch"), ranges("shop", "epoch")...)...),
 		"one side missing": encode(raw[:len(raw)-len("stock")-len("日本")-3-1-1-4]),
 		"trailing byte":    encode(append(raw[:len(raw):len(raw)], 0)),
 	}
@@ -74,7 +85,7 @@ func TestVerifyRefusesWhatItDidNotIssue(t *testing.T) {
 		bad["cut at "+string(rune('0'+n))] = encode(raw[:n])
 	}
 	for name, token := range bad {
-		if got, err := i.Verify(token); connect.CodeOf(err) != connect.CodeInvalidArgument {
+		if got, err := i.Verify(token, now); connect.CodeOf(err) != connect.CodeInvalidArgument {
 			t.Errorf("%s: %v, %v", name, got, err)
 		}
 	}
@@ -82,5 +93,28 @@ func TestVerifyRefusesWhatItDidNotIssue(t *testing.T) {
 	// shows that something is missing.
 	if got, err := commandtoken.Parse(bad["one side missing"]); err != nil || len(got.Ranges) != 1 {
 		t.Fatal(got, err)
+	}
+}
+
+func TestVerifyRefusesAfterTheQueryPeriod(t *testing.T) {
+	t.Parallel()
+	i := commandtoken.NewIssuer("shop", "epoch", make([]byte, 16))
+	for name, token := range map[string]string{"events": i.Issue("epoch", expires, ranges("shop", "epoch")...), "no events": i.Issue("epoch", expires)} {
+		if _, err := i.Verify(token, expires.Add(-time.Microsecond)); err != nil {
+			t.Errorf("%s: before the end: %v", name, err)
+		}
+		_, err := i.Verify(token, expires)
+		if connect.CodeOf(err) != connect.CodeFailedPrecondition || !cellatomic.IsTokenExpired(err) || cellatomic.IsTokenRestored(err) {
+			t.Errorf("%s: at the end: %v", name, err)
+		}
+	}
+	old := i.Issue("earlier", expires, ranges("shop", "earlier")...)
+	if _, err := i.Verify(old, expires); !cellatomic.IsTokenRestored(err) || cellatomic.IsTokenExpired(err) {
+		t.Fatal("an old epoch:", err)
+	}
+	// A forged token does not learn whether it would have expired.
+	forged := commandtoken.NewIssuer("shop", "epoch", []byte("0123456789abcdef")).Issue("epoch", expires)
+	if _, err := i.Verify(forged, expires); cellatomic.IsTokenExpired(err) || connect.CodeOf(err) != connect.CodeInvalidArgument {
+		t.Fatal("a forged token:", err)
 	}
 }

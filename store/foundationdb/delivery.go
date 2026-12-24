@@ -210,6 +210,7 @@ func (g *gateway) pullDelivery(ctx context.Context, r *v.PullDeliveryRequest, as
 		// When the first lane was ready last time, avoid sending reads to
 		// every storage range. The audit overlaps the initial probes.
 		probes := g.probeLanes(tx, name, start, cursor.initialProbes(count))
+		g.guard(tx)
 		if e := g.audited(tx); e != nil {
 			return nil, e
 		}
@@ -456,6 +457,7 @@ func (g *gateway) RenewGrant(ctx context.Context, r *v.RenewGrantRequest) (*v.Re
 	return run(ctx, g.db.Transact, func(tx fdb.Transaction) (*v.RenewGrantResponse, error) {
 		key := g.key(ticket.Shard, "lane", name)
 		current := tx.Get(key)
+		g.guard(tx)
 		if e := g.audited(tx); e != nil {
 			return nil, e
 		}
@@ -509,6 +511,7 @@ func (g *gateway) ack(ctx context.Context, r *v.AckRequest, advance bool) (*v.Pu
 		if advance {
 			counter = tx.Snapshot().Get(g.key(ticket.Shard, "counter"))
 		}
+		g.guard(tx)
 		if e := g.audited(tx); e != nil {
 			return nil, e
 		}
@@ -752,7 +755,7 @@ func (g *gateway) StartSubscriber(ctx context.Context, r *v.StartSubscriberReque
 	if r.HasFromSubscriber() && (!valid(from) || from == name) {
 		return nil, invalid()
 	}
-	return run(ctx, g.db.Transact, func(tx fdb.Transaction) (*v.StartSubscriberResponse, error) {
+	return mutate(ctx, g, func(tx fdb.Transaction) (*v.StartSubscriberResponse, error) {
 		s, err := g.subscriber(tx, name)
 		if err != nil {
 			return nil, err
@@ -828,7 +831,7 @@ func (g *gateway) PauseSubscriber(ctx context.Context, r *v.PauseSubscriberReque
 	if !valid(name) {
 		return nil, invalid()
 	}
-	return run(ctx, g.db.Transact, func(tx fdb.Transaction) (*v.PauseSubscriberResponse, error) {
+	return mutate(ctx, g, func(tx fdb.Transaction) (*v.PauseSubscriberResponse, error) {
 		s, err := g.subscriber(tx, name)
 		if err != nil {
 			return nil, err
@@ -864,7 +867,7 @@ func (g *gateway) SetHandlerVersion(ctx context.Context, r *v.SetHandlerVersionR
 	if err := cellstate.ValidateVersion(version); err != nil {
 		return nil, err
 	}
-	return run(ctx, g.db.Transact, func(tx fdb.Transaction) (*v.SetHandlerVersionResponse, error) {
+	return mutate(ctx, g, func(tx fdb.Transaction) (*v.SetHandlerVersionResponse, error) {
 		s, err := g.subscriber(tx, name)
 		if err != nil {
 			return nil, err

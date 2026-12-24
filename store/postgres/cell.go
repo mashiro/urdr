@@ -14,15 +14,11 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/mashiro/urdr"
-	"github.com/mashiro/urdr/internal/commandtoken"
-	"github.com/mashiro/urdr/internal/logposition"
 )
 
 type cell struct {
-	logposition.Log
+	*binding
 	db        *database
-	source    string
-	tokens    commandtoken.Issuer
 	nextPurge atomic.Int64
 	nextSweep atomic.Int64
 }
@@ -41,8 +37,7 @@ func bindCell(ctx context.Context, db *database) (urdr.Cell, error) {
 	if err := c.initialize(ctx); err != nil {
 		return nil, err
 	}
-	c.source, c.tokens = *db.source.Load(), *db.tokens.Load()
-	c.Log = logposition.Sequence(c.source, db.shards)
+	c.binding = db.bound.Load()
 	return c, nil
 }
 
@@ -54,8 +49,11 @@ func (c *cell) Check(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if source != c.source || epoch != c.tokens.Epoch() {
+	if source != c.source {
 		return errors.New("postgres: cell binding changed")
+	}
+	if epoch != c.Epoch() {
+		return cellatomic.Restored()
 	}
 	return nil
 }
@@ -76,6 +74,11 @@ func (c *cell) Migrate(ctx context.Context) error {
 // initialize serializes the first binding with schema changes.
 func (c *cell) initialize(ctx context.Context) error {
 	if err := c.db.Migrate(ctx); err != nil {
+		return err
+	}
+	// A restore can bring back the counter of a shard without its last events,
+	// or the reverse. New events would then take used positions.
+	if err := c.db.checkEnds(ctx); err != nil {
 		return err
 	}
 	// Even ADD COLUMN IF NOT EXISTS takes an exclusive table lock.
@@ -192,7 +195,7 @@ func (c *cell) purgeOutcomes(ctx context.Context) {
 	}
 	result, err := c.db.pool.Exec(ctx, `DELETE FROM urdr_commands WHERE ctid IN (
  SELECT ctid FROM urdr_commands WHERE (key LIKE 'g.%' AND recorded_at < $2)
- OR (key LIKE 'c.%' AND recorded_at < $1) LIMIT 4096 FOR UPDATE SKIP LOCKED)`, outcomeCutoff(c.db.retention), outcomeCutoff(c.retention(true)))
+ OR (key LIKE 'c.%' AND recorded_at < $1) LIMIT 4096 FOR UPDATE SKIP LOCKED) AND `+currentEpoch+`=$3`, outcomeCutoff(c.db.retention), outcomeCutoff(c.retention(true)), c.Epoch())
 	if err != nil || result.RowsAffected() == 4096 {
 		c.nextPurge.Store(0)
 	}

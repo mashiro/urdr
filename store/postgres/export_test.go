@@ -12,4 +12,4 @@ func NewTestDatabase(pool *pgxpool.Pool, opts ...Option) *TestDatabase {
 }
 
 func (s *database) TestPool() *pgxpool.Pool { return s.pool }
-func (s *database) TestSource() string      { return *s.source.Load() }
+func (s *database) TestSource() string      { return s.bound.Load().source }

@@ -48,15 +48,15 @@ func TestIdleWorkerPolls(t *testing.T) {
 	first, reads := open()
 	other, peer := open()
 	poll := func(g *gateway, id string) int {
-		got, err := g.ScanState(ctx, v.ScanStateRequest_builder{Poller: id, Prefix: "due/", Limit: 100}.Build())
+		got, err := g.ScanState(ctx, v.ScanStateRequest_builder{Poller: id, Prefix: g.dueQueue(), Limit: 100}.Build())
 		if err != nil {
 			t.Fatal(err)
 		}
 		return len(got.GetEntries())
 	}
-	key := "due/00000000000000000001/one"
+	key := first.dueQueue() + "00000000000000000001/one"
 	// Adding an earlier deadline must wake an idle peer early.
-	later := fmt.Sprintf("due/%020d/two", time.Now().Add(time.Hour).UnixMicro())
+	later := fmt.Sprintf("%s%020d/two", first.dueQueue(), time.Now().Add(time.Hour).UnixMicro())
 	if err := other.applyPollTest(ctx, cellstate.Put(later, 1, 0)); err != nil {
 		t.Fatal(err)
 	}
@@ -116,11 +116,11 @@ func TestWorkerDeadline(t *testing.T) {
 	now := time.Now()
 	clock := newTestClock(now)
 	g.setClock(clock.Now)
-	future := fmt.Sprintf("due/%020d/two", now.Add(time.Hour).UnixMicro())
+	future := fmt.Sprintf("%s%020d/two", g.dueQueue(), now.Add(time.Hour).UnixMicro())
 	if err := g.applyPollTest(ctx, cellstate.Put(future, 1, 0)); err != nil {
 		t.Fatal(err)
 	}
-	req := v.ScanStateRequest_builder{Poller: "worker", Prefix: "due/", Limit: 100}.Build()
+	req := v.ScanStateRequest_builder{Poller: "worker", Prefix: g.dueQueue(), Limit: 100}.Build()
 	poll := func(want int) {
 		page, err := g.ScanState(ctx, req)
 		if err != nil || len(page.GetEntries()) != want {
@@ -146,7 +146,7 @@ func TestWorkerDeadline(t *testing.T) {
 	if err := g.Close(); err != nil {
 		t.Fatal(err)
 	}
-	slot, _ := g.polls.Load(queueKey{0, "due/"})
+	slot, _ := g.polls.Load(queueKey{0, dueWake})
 	if slot.(*queuePoll).watch != nil {
 		t.Fatal("watch still held")
 	}
@@ -157,9 +157,9 @@ type sleepingWatch struct{ fdb.FutureNil }
 func (sleepingWatch) IsReady() bool { return false }
 
 func TestIdleWatchAllocations(t *testing.T) {
-	g := &gateway{shards: 64, domain: "shop"}
-	g.polls.Store(queueKey{0, "due/"}, &queuePoll{watch: sleepingWatch{}})
-	req := v.ScanStateRequest_builder{Prefix: "due/", Poller: "worker", Limit: 100}.Build()
+	g := &gateway{shards: 64, domain: "shop", log: logposition.Versionstamp("src", 64, logposition.Started("one"))}
+	g.polls.Store(queueKey{0, dueWake}, &queuePoll{watch: sleepingWatch{}})
+	req := v.ScanStateRequest_builder{Prefix: g.dueQueue(), Poller: "worker", Limit: 100}.Build()
 	got := testing.AllocsPerRun(100, func() {
 		res, err := g.ScanState(t.Context(), req)
 		if err != nil || len(res.GetEntries()) != 0 {
@@ -173,11 +173,12 @@ func TestIdleWatchAllocations(t *testing.T) {
 }
 
 func TestIdleTimerScan(t *testing.T) {
+	log := logposition.Versionstamp("src", 64, logposition.Started("one"))
 	cell := &struct {
 		*gateway
 		logposition.Log
-	}{&gateway{domain: "shop", shards: 64}, logposition.Versionstamp("src", 64)}
-	cell.polls.Store(queueKey{0, "due/"}, &queuePoll{watch: sleepingWatch{}})
+	}{&gateway{domain: "shop", shards: 64, log: log}, log}
+	cell.polls.Store(queueKey{0, dueWake}, &queuePoll{watch: sleepingWatch{}})
 	ctx := t.Context()
 	ready := -1
 	got := testing.AllocsPerRun(100, func() {
@@ -187,8 +188,8 @@ func TestIdleTimerScan(t *testing.T) {
 			t.Fatal(ready, err)
 		}
 	})
-	// Only the scan request and response are needed for an empty shard.
-	if got > 2 {
-		t.Fatalf("idle timer scan used %g allocations, want at most 2", got)
+	// An empty shard needs only the scan request, its prefix and the response.
+	if got > 3 {
+		t.Fatalf("idle timer scan used %g allocations, want at most 3", got)
 	}
 }

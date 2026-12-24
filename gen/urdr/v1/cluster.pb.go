@@ -590,6 +590,7 @@ type ClusterRecord struct {
 	xxx_hidden_CorrelationId  string                 `protobuf:"bytes,10,opt,name=correlation_id,json=correlationId,proto3"`
 	xxx_hidden_Actor          string                 `protobuf:"bytes,11,opt,name=actor,proto3"`
 	xxx_hidden_TraceParent    string                 `protobuf:"bytes,12,opt,name=trace_parent,json=traceParent,proto3"`
+	xxx_hidden_StoredEpoch    string                 `protobuf:"bytes,40,opt,name=stored_epoch,json=storedEpoch,proto3"`
 	unknownFields             protoimpl.UnknownFields
 	sizeCache                 protoimpl.SizeCache
 }
@@ -703,6 +704,13 @@ func (x *ClusterRecord) GetTraceParent() string {
 	return ""
 }
 
+func (x *ClusterRecord) GetStoredEpoch() string {
+	if x != nil {
+		return x.xxx_hidden_StoredEpoch
+	}
+	return ""
+}
+
 func (x *ClusterRecord) SetStreamId(v string) {
 	x.xxx_hidden_StreamId = v
 }
@@ -751,6 +759,10 @@ func (x *ClusterRecord) SetTraceParent(v string) {
 	x.xxx_hidden_TraceParent = v
 }
 
+func (x *ClusterRecord) SetStoredEpoch(v string) {
+	x.xxx_hidden_StoredEpoch = v
+}
+
 func (x *ClusterRecord) HasEvent() bool {
 	if x == nil {
 		return false
@@ -777,6 +789,9 @@ type ClusterRecord_builder struct {
 	CorrelationId  string
 	Actor          string
 	TraceParent    string
+	// The epoch of the commit, only in an event that FoundationDB stores.
+	// The position tells it to clients.
+	StoredEpoch string
 }
 
 func (b0 ClusterRecord_builder) Build() *ClusterRecord {
@@ -795,6 +810,7 @@ func (b0 ClusterRecord_builder) Build() *ClusterRecord {
 	x.xxx_hidden_CorrelationId = b.CorrelationId
 	x.xxx_hidden_Actor = b.Actor
 	x.xxx_hidden_TraceParent = b.TraceParent
+	x.xxx_hidden_StoredEpoch = b.StoredEpoch
 	return m0
 }
 
@@ -6776,7 +6792,7 @@ const file_urdr_v1_cluster_proto_rawDesc = "" +
 	"\areverse\x18\x06 \x01(\bR\areverse\"^\n" +
 	"\x16ReadStreamPageResponse\x120\n" +
 	"\arecords\x18\x01 \x03(\v2\x16.urdr.v1.ClusterRecordR\arecords\x12\x12\n" +
-	"\x04more\x18\x02 \x01(\bR\x04more\"\x87\x03\n" +
+	"\x04more\x18\x02 \x01(\bR\x04more\"\xaa\x03\n" +
 	"\rClusterRecord\x12\x1b\n" +
 	"\tstream_id\x18\x01 \x01(\tR\bstreamId\x12\x18\n" +
 	"\aversion\x18\x02 \x01(\x04R\aversion\x12\x1a\n" +
@@ -6791,7 +6807,8 @@ const file_urdr_v1_cluster_proto_rawDesc = "" +
 	"\x0ecorrelation_id\x18\n" +
 	" \x01(\tR\rcorrelationId\x12\x14\n" +
 	"\x05actor\x18\v \x01(\tR\x05actor\x12!\n" +
-	"\ftrace_parent\x18\f \x01(\tR\vtraceParent\"A\n" +
+	"\ftrace_parent\x18\f \x01(\tR\vtraceParent\x12!\n" +
+	"\fstored_epoch\x18( \x01(\tR\vstoredEpoch\"A\n" +
 	"\fDecidedEvent\x12\x1d\n" +
 	"\n" +
 	"event_case\x18\x01 \x01(\tR\teventCase\x12\x12\n" +

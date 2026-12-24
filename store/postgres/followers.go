@@ -12,7 +12,7 @@ import (
 
 // ShardHeads returns the current sequence number of every shard.
 func (s *database) ShardHeads(ctx context.Context) ([]uint64, error) {
-	rows, err := s.pool.Query(ctx, `SELECT shard, seq FROM urdr_shards ORDER BY shard`)
+	rows, err := s.pool.Query(ctx, `SELECT shard, seq, `+currentEpoch+` FROM urdr_shards ORDER BY shard`)
 	if err != nil {
 		return nil, err
 	}
@@ -21,7 +21,11 @@ func (s *database) ShardHeads(ctx context.Context) ([]uint64, error) {
 	for rows.Next() {
 		var sh int16
 		var seq int64
-		if err := rows.Scan(&sh, &seq); err != nil {
+		var epoch string
+		if err := rows.Scan(&sh, &seq, &epoch); err != nil {
+			return nil, err
+		}
+		if err := s.known(epoch); err != nil {
 			return nil, err
 		}
 		if int(sh) >= 0 && int(sh) < len(heads) {
@@ -33,7 +37,7 @@ func (s *database) ShardHeads(ctx context.Context) ([]uint64, error) {
 
 const readShardAfterSQL = `
 		SELECT shard, seq, stream_type, stream_id, version, event_case, data, recorded_at,
-		       command, run_id, caused_by, correlation_id, actor, trace_parent, COALESCE(stored_at, recorded_at)
+		       command, run_id, caused_by, correlation_id, actor, trace_parent, COALESCE(stored_at, recorded_at), epoch
 		FROM urdr_events
 		WHERE shard = $1 AND seq > $2
 		ORDER BY seq ASC
@@ -80,7 +84,7 @@ func (s *database) readLatest(ctx context.Context, limit int, typ string) ([]sto
 	}
 	rows, err := s.pool.Query(ctx, `
 		SELECT shard, seq, stream_type, stream_id, version, event_case, data, recorded_at,
-		       command, run_id, caused_by, correlation_id, actor, trace_parent, COALESCE(stored_at, recorded_at)
+		       command, run_id, caused_by, correlation_id, actor, trace_parent, COALESCE(stored_at, recorded_at), epoch
 		FROM urdr_events WHERE ($2::text='' OR stream_type=$2)
 		ORDER BY recorded_at DESC, shard DESC, seq DESC
 		LIMIT $1`, limit, typ,

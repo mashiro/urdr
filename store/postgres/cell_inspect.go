@@ -48,7 +48,7 @@ func (c *cell) ReadLatest(ctx context.Context, r *v.ReadLatestRequest) (*v.ReadL
 	out.Records = cellatomic.Latest(out.Records)
 	for j := range c.Shards() {
 		if n := heads[int16(j)]; n > 0 {
-			end := store.ScopePosition(c.source, store.EventKey{Shard: int16(j), Seq: n}.String())
+			end := c.At(store.EventKey{Shard: int16(j), Seq: n}.String())
 			out.Cuts = append(out.Cuts, v.ReplayCut_builder{Source: c.source, Shard: int32(j), EndPosition: end}.Build())
 		}
 	}

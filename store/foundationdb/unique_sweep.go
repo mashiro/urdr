@@ -49,7 +49,7 @@ func (g *gateway) SweepUnique(ctx context.Context, r *v.SweepUniqueRequest) (*v.
 	}
 	q.cancel()
 	var watch fdb.FutureNil
-	out, err := run(ctx, g.db.Transact, func(tx fdb.Transaction) (*v.SweepUniqueResponse, error) {
+	out, err := mutate(ctx, g, func(tx fdb.Transaction) (*v.SweepUniqueResponse, error) {
 		watch = nil
 		prefix := g.key(0, sweepQueue)
 		rng, err := fdb.PrefixRange(prefix)

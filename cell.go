@@ -12,6 +12,8 @@ import (
 
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
+	"github.com/mashiro/urdr/internal/cellatomic"
+	"github.com/mashiro/urdr/internal/cellepoch"
 	"github.com/mashiro/urdr/internal/logposition"
 )
 
@@ -34,6 +36,9 @@ type Cell interface {
 type CellSetup interface {
 	Migrate(context.Context) error
 	Shards() int
+	// Epoch names the history of the log since its last restore from a backup.
+	// The position of a new event has it. It has no order.
+	Epoch() string
 	ShardOf(position string) (int, error)
 	// ComparePositions returns -1, 0 or 1 for positions on the same shard.
 	// Unrelated or invalid positions return ok=false.
@@ -86,9 +91,8 @@ func Connect(ctx context.Context, endpoint string, client *http.Client) (Cell, e
 		client = http.DefaultClient
 	}
 	endpoint = strings.TrimRight(endpoint, "/")
-	rpc := connect.NewClient(connecthttp.NewTransport(client, endpoint), cellVerdicts)
-	info := urdrv1connect.NewCellInfoServiceClient(rpc)
-	desc, err := describeCell(ctx, info)
+	transport := connecthttp.NewTransport(client, endpoint)
+	desc, err := describeCell(ctx, urdrv1connect.NewCellInfoServiceClient(connect.NewClient(transport, cellVerdicts)))
 	if err != nil {
 		return nil, err
 	}
@@ -96,13 +100,14 @@ func Connect(ctx context.Context, endpoint string, client *http.Client) (Cell, e
 	if err != nil {
 		return nil, err
 	}
+	rpc := connect.NewClient(transport, cellVerdicts, cellepoch.Send(log.Epoch()))
 	return &httpCell{
 		CellAtomic:           urdrv1connect.NewCellAtomicServiceClient(rpc),
 		CellState:            urdrv1connect.NewCellStateServiceClient(rpc),
 		CellInspect:          urdrv1connect.NewCellInspectServiceClient(rpc),
 		CellSubscribers:      urdrv1connect.NewCellSubscribersServiceClient(rpc),
 		ClusterServiceClient: urdrv1connect.NewClusterServiceClient(rpc),
-		Log:                  log, info: info, endpoint: endpoint, client: client,
+		Log:                  log, info: urdrv1connect.NewCellInfoServiceClient(rpc), endpoint: endpoint, client: client,
 	}, nil
 }
 
@@ -120,7 +125,25 @@ func describeCell(ctx context.Context, info urdrv1connect.CellInfoServiceClient)
 // Close leaves the caller-owned HTTP client open.
 func (*httpCell) Close() error { return nil }
 
-func (c *httpCell) Check(ctx context.Context) error { return checkEndpoint(ctx, c.client, c.endpoint) }
+func (c *httpCell) Check(ctx context.Context) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.endpoint+"/readyz", nil)
+	if err != nil {
+		return err
+	}
+	cellepoch.SetHeader(req.Header, c.Epoch())
+	resp, err := c.client.Do(req)
+	if err != nil {
+		return connect.NewError(connect.CodeUnavailable, "storage endpoint unavailable")
+	}
+	_ = resp.Body.Close()
+	switch resp.StatusCode {
+	case http.StatusOK:
+		return nil
+	case cellepoch.StatusRestored:
+		return cellatomic.Restored()
+	}
+	return connect.NewError(connect.CodeUnavailable, "storage endpoint not ready")
+}
 
 func (c *httpCell) Migrate(ctx context.Context) error {
 	desc, err := describeCell(ctx, c.info)

@@ -70,6 +70,9 @@ type Scheduled struct {
 	Next         time.Time
 	Attempts     int
 	Claim        time.Time
+	// Held reports a schedule from before the database was restored. It never
+	// runs. Cancel it, or schedule the command again under another ID.
+	Held bool `json:"-"`
 }
 
 // TimerName builds a reactor timer name.
@@ -235,7 +238,9 @@ type Record struct {
 	// RemotePosition carries an opaque remote delivery identity when there is no numeric sequence.
 	RemotePosition string
 	// Source is populated when a record crosses a database boundary.
-	Source  string
+	Source string
+	// Epoch is the epoch of the database when the event was committed.
+	Epoch   string
 	Stream  StreamRef
 	Version uint64
 	Shard   int16
@@ -267,7 +272,7 @@ func (r Record) Position() string {
 	if r.Source == "" {
 		return ""
 	}
-	return ScopePosition(r.Source, r.Key().String())
+	return Position{Source: r.Source, Epoch: r.Epoch, Local: r.Key().String()}.String()
 }
 
 // NewEvent is an event to append.
@@ -322,8 +327,11 @@ type Outcome struct {
 	Streams     []StreamVersion
 	Command     string
 	// Epoch is the epoch of the database at the commit.
-	Epoch     string
-	Rejection []byte
+	Epoch string
+	// TokenExpires is the end of the query period of the command's token. It
+	// does not tell how long the outcome itself is kept.
+	TokenExpires time.Time
+	Rejection    []byte
 }
 
 var (

@@ -12,7 +12,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file urdr/v1/cell.proto.
  */
 export const file_urdr_v1_cell: GenFile = /*@__PURE__*/
-  fileDesc("ChJ1cmRyL3YxL2NlbGwucHJvdG8SB3VyZHIudjEiVwoMUG9zaXRpb25JbmZvEg4KBnNvdXJjZRgBIAEoCRIOCgZzaGFyZHMYAiABKA0SJwoGZm9ybWF0GAMgASgOMhcudXJkci52MS5Qb3NpdGlvbkZvcm1hdCIVChNEZXNjcmliZUNlbGxSZXF1ZXN0In4KFERlc2NyaWJlQ2VsbFJlc3BvbnNlEigKCXBvc2l0aW9ucxgBIAEoCzIVLnVyZHIudjEuUG9zaXRpb25JbmZvEhsKE3N1cHBvcnRzX2Fja19wcmVmaXgYAiABKAgSHwoXc3VwcG9ydHNfcGFya2VkX3N0cmVhbXMYAyABKAgiNAodUmVhZFN1YnNjcmliZXJQcm9ncmVzc1JlcXVlc3QSEwoLc3Vic2NyaWJlcnMYASADKAkiXQoSU3Vic2NyaWJlclByb2dyZXNzEg4KBnNvdXJjZRgBIAEoCRIjCghwcm9ncmVzcxgCIAEoCzIRLnVyZHIudjEuUHJvZ3Jlc3MSEgoKZXJyb3JfY29kZRgDIAEoDSJSCh5SZWFkU3Vic2NyaWJlclByb2dyZXNzUmVzcG9uc2USMAoLc3Vic2NyaWJlcnMYASADKAsyGy51cmRyLnYxLlN1YnNjcmliZXJQcm9ncmVzcypxCg5Qb3NpdGlvbkZvcm1hdBIfChtQT1NJVElPTl9GT1JNQVRfVU5TUEVDSUZJRUQQABIcChhQT1NJVElPTl9GT1JNQVRfU0VRVUVOQ0UQARIgChxQT1NJVElPTl9GT1JNQVRfVkVSU0lPTlNUQU1QEAIyyQEKD0NlbGxJbmZvU2VydmljZRJLCgxEZXNjcmliZUNlbGwSHC51cmRyLnYxLkRlc2NyaWJlQ2VsbFJlcXVlc3QaHS51cmRyLnYxLkRlc2NyaWJlQ2VsbFJlc3BvbnNlEmkKFlJlYWRTdWJzY3JpYmVyUHJvZ3Jlc3MSJi51cmRyLnYxLlJlYWRTdWJzY3JpYmVyUHJvZ3Jlc3NSZXF1ZXN0GicudXJkci52MS5SZWFkU3Vic2NyaWJlclByb2dyZXNzUmVzcG9uc2VCLFoqZ2l0aHViLmNvbS9tYXNoaXJvL3VyZHIvZ2VuL3VyZHIvdjE7dXJkcnYxYgZwcm90bzM", [file_urdr_v1_admin]);
+  fileDesc("ChJ1cmRyL3YxL2NlbGwucHJvdG8SB3VyZHIudjEijwEKDFBvc2l0aW9uSW5mbxIOCgZzb3VyY2UYASABKAkSDgoGc2hhcmRzGAIgASgNEicKBmZvcm1hdBgDIAEoDjIXLnVyZHIudjEuUG9zaXRpb25Gb3JtYXQSDQoFZXBvY2gYKCABKAkSJwoLcGFzdF9lcG9jaHMYKSADKAsyEi51cmRyLnYxLlBhc3RFcG9jaCIoCglQYXN0RXBvY2gSDQoFZXBvY2gYASABKAkSDAoEZW5kcxgCIAMoDCIVChNEZXNjcmliZUNlbGxSZXF1ZXN0In4KFERlc2NyaWJlQ2VsbFJlc3BvbnNlEigKCXBvc2l0aW9ucxgBIAEoCzIVLnVyZHIudjEuUG9zaXRpb25JbmZvEhsKE3N1cHBvcnRzX2Fja19wcmVmaXgYAiABKAgSHwoXc3VwcG9ydHNfcGFya2VkX3N0cmVhbXMYAyABKAgiNAodUmVhZFN1YnNjcmliZXJQcm9ncmVzc1JlcXVlc3QSEwoLc3Vic2NyaWJlcnMYASADKAkiXQoSU3Vic2NyaWJlclByb2dyZXNzEg4KBnNvdXJjZRgBIAEoCRIjCghwcm9ncmVzcxgCIAEoCzIRLnVyZHIudjEuUHJvZ3Jlc3MSEgoKZXJyb3JfY29kZRgDIAEoDSJSCh5SZWFkU3Vic2NyaWJlclByb2dyZXNzUmVzcG9uc2USMAoLc3Vic2NyaWJlcnMYASADKAsyGy51cmRyLnYxLlN1YnNjcmliZXJQcm9ncmVzcypxCg5Qb3NpdGlvbkZvcm1hdBIfChtQT1NJVElPTl9GT1JNQVRfVU5TUEVDSUZJRUQQABIcChhQT1NJVElPTl9GT1JNQVRfU0VRVUVOQ0UQARIgChxQT1NJVElPTl9GT1JNQVRfVkVSU0lPTlNUQU1QEAIyyQEKD0NlbGxJbmZvU2VydmljZRJLCgxEZXNjcmliZUNlbGwSHC51cmRyLnYxLkRlc2NyaWJlQ2VsbFJlcXVlc3QaHS51cmRyLnYxLkRlc2NyaWJlQ2VsbFJlc3BvbnNlEmkKFlJlYWRTdWJzY3JpYmVyUHJvZ3Jlc3MSJi51cmRyLnYxLlJlYWRTdWJzY3JpYmVyUHJvZ3Jlc3NSZXF1ZXN0GicudXJkci52MS5SZWFkU3Vic2NyaWJlclByb2dyZXNzUmVzcG9uc2VCLFoqZ2l0aHViLmNvbS9tYXNoaXJvL3VyZHIvZ2VuL3VyZHIvdjE7dXJkcnYxYgZwcm90bzM", [file_urdr_v1_admin]);
 
 /**
  * @generated from message urdr.v1.PositionInfo
@@ -32,6 +32,20 @@ export type PositionInfo = Message<"urdr.v1.PositionInfo"> & {
    * @generated from field: urdr.v1.PositionFormat format = 3;
    */
   format: PositionFormat;
+
+  /**
+   * The epoch of new events. Each restore starts another one.
+   *
+   * @generated from field: string epoch = 40;
+   */
+  epoch: string;
+
+  /**
+   * The earlier epochs, oldest first.
+   *
+   * @generated from field: repeated urdr.v1.PastEpoch past_epochs = 41;
+   */
+  pastEpochs: PastEpoch[];
 };
 
 /**
@@ -40,6 +54,32 @@ export type PositionInfo = Message<"urdr.v1.PositionInfo"> & {
  */
 export const PositionInfoSchema: GenMessage<PositionInfo> = /*@__PURE__*/
   messageDesc(file_urdr_v1_cell, 0);
+
+/**
+ * PastEpoch tells which events a restore kept of the epoch that it ended.
+ *
+ * @generated from message urdr.v1.PastEpoch
+ */
+export type PastEpoch = Message<"urdr.v1.PastEpoch"> & {
+  /**
+   * @generated from field: string epoch = 1;
+   */
+  epoch: string;
+
+  /**
+   * The local position of the last event on each shard, empty for none.
+   *
+   * @generated from field: repeated bytes ends = 2;
+   */
+  ends: Uint8Array[];
+};
+
+/**
+ * Describes the message urdr.v1.PastEpoch.
+ * Use `create(PastEpochSchema)` to create a new message.
+ */
+export const PastEpochSchema: GenMessage<PastEpoch> = /*@__PURE__*/
+  messageDesc(file_urdr_v1_cell, 1);
 
 /**
  * @generated from message urdr.v1.DescribeCellRequest
@@ -52,7 +92,7 @@ export type DescribeCellRequest = Message<"urdr.v1.DescribeCellRequest"> & {
  * Use `create(DescribeCellRequestSchema)` to create a new message.
  */
 export const DescribeCellRequestSchema: GenMessage<DescribeCellRequest> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_cell, 1);
+  messageDesc(file_urdr_v1_cell, 2);
 
 /**
  * @generated from message urdr.v1.DescribeCellResponse
@@ -82,7 +122,7 @@ export type DescribeCellResponse = Message<"urdr.v1.DescribeCellResponse"> & {
  * Use `create(DescribeCellResponseSchema)` to create a new message.
  */
 export const DescribeCellResponseSchema: GenMessage<DescribeCellResponse> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_cell, 2);
+  messageDesc(file_urdr_v1_cell, 3);
 
 /**
  * @generated from message urdr.v1.ReadSubscriberProgressRequest
@@ -99,7 +139,7 @@ export type ReadSubscriberProgressRequest = Message<"urdr.v1.ReadSubscriberProgr
  * Use `create(ReadSubscriberProgressRequestSchema)` to create a new message.
  */
 export const ReadSubscriberProgressRequestSchema: GenMessage<ReadSubscriberProgressRequest> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_cell, 3);
+  messageDesc(file_urdr_v1_cell, 4);
 
 /**
  * @generated from message urdr.v1.SubscriberProgress
@@ -126,7 +166,7 @@ export type SubscriberProgress = Message<"urdr.v1.SubscriberProgress"> & {
  * Use `create(SubscriberProgressSchema)` to create a new message.
  */
 export const SubscriberProgressSchema: GenMessage<SubscriberProgress> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_cell, 4);
+  messageDesc(file_urdr_v1_cell, 5);
 
 /**
  * @generated from message urdr.v1.ReadSubscriberProgressResponse
@@ -143,7 +183,7 @@ export type ReadSubscriberProgressResponse = Message<"urdr.v1.ReadSubscriberProg
  * Use `create(ReadSubscriberProgressResponseSchema)` to create a new message.
  */
 export const ReadSubscriberProgressResponseSchema: GenMessage<ReadSubscriberProgressResponse> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_cell, 5);
+  messageDesc(file_urdr_v1_cell, 6);
 
 /**
  * @generated from enum urdr.v1.PositionFormat

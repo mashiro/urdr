@@ -3,7 +3,6 @@ package foundationdb
 import (
 	"context"
 	"crypto/rand"
-	"encoding/binary"
 	"errors"
 	"fmt"
 	"strconv"
@@ -36,7 +35,7 @@ func (c *testClock) Now() time.Time      { return time.Unix(0, c.ns.Load()) }
 func (c *testClock) Set(t time.Time)     { c.ns.Store(t.UnixNano()) }
 func (c *testClock) Add(d time.Duration) { c.ns.Add(int64(d)) }
 
-// openCart binds a two-shard cart gateway to one durable layout-23 database.
+// openCart binds a two-shard cart gateway to one durable layout-24 database.
 func openCart(path, domain, source string) (*gateway, error) {
 	return openGateway(path, domain, source, 2)
 }
@@ -661,7 +660,7 @@ func TestCommitDecisionContextAndValidation(t *testing.T) {
 			t.Fatalf("invalid caused_by %q = %v, want InvalidArgument", bad, err)
 		}
 	}
-	badCause.SetCausedBy(store.ScopePosition("remote", "v1\x07abcdefghijkl"))
+	badCause.SetCausedBy(store.Position{Source: "remote", Epoch: "elsewhere", Local: "v1\x07abcdefghijkl"}.String())
 	if _, err := g.CommitDecision(ctx, badCause); err != nil {
 		t.Fatalf("opaque caused_by: %v", err)
 	}
@@ -718,8 +717,8 @@ func TestAuditIncrementalMonotonicAndHalt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := binary.BigEndian.Uint64(rawExp.([]byte)); got != uint64(exp1.UnixNano()) {
-		t.Fatalf("audit expiry rolled back: got %d, want %d", got, exp1.UnixNano())
+	if got, err := g.auditIn(rawExp.([]byte)); err != nil || got.until != exp1.UnixNano() {
+		t.Fatalf("audit expiry rolled back: got %v, %v, want %d", got, err, exp1.UnixNano())
 	}
 
 	// Appending more events advances the watermark incrementally.
@@ -1128,7 +1127,10 @@ func TestOperatorReadsDuringAuditHalt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = g.db.Transact(func(tx fdb.Transaction) (any, error) { tx.Set(g.auditKey(), []byte("halt")); return nil, nil })
+	_, err = g.db.Transact(func(tx fdb.Transaction) (any, error) {
+		tx.Set(g.auditKey(), auditState{g.log.Epoch(), auditHalted}.pack())
+		return nil, nil
+	})
 	if err != nil {
 		t.Fatal(err)
 	}

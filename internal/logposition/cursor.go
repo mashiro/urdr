@@ -7,23 +7,26 @@ import (
 
 	"connectrpc.com/connect/v2"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/internal/cellatomic"
 	"github.com/mashiro/urdr/internal/logcursor"
 	"github.com/mashiro/urdr/store"
 )
 
-// Cursor encodes the last delivered position on every visited shard.
-// Sequence logs retain the compact subscription cursor used by PostgreSQL.
+// Cursor encodes the last delivered position on every visited shard, with the
+// current epoch. Sequence logs have a compact encoding.
 func (l Log) Cursor(positions map[int]string) string {
 	if len(positions) == 0 {
 		return ""
 	}
+	cursor := store.Position{Source: l.source, Epoch: l.Epoch()}
 	if l.format == v.PositionFormat_POSITION_FORMAT_SEQUENCE {
 		c := logcursor.Cursor{}
 		for j, value := range positions {
 			p, _ := l.decode(value)
 			c[int16(j)] = p.seq
 		}
-		return store.ScopePosition(l.source, c.Encode())
+		cursor.Local = c.Encode()
+		return cursor.String()
 	}
 	var b strings.Builder
 	b.WriteString("c1")
@@ -32,22 +35,28 @@ func (l Log) Cursor(positions map[int]string) string {
 		b.WriteByte(byte(j))
 		b.WriteString(p.stamp)
 	}
-	return store.ScopePosition(l.source, b.String())
+	cursor.Local = b.String()
+	return cursor.String()
 }
 
-// DecodeCursor rejects a cursor scoped to a different log.
+// DecodeCursor rejects a cursor of a different log or of an earlier epoch. The
+// events that a reader saw before a restore can be gone, so it must decide
+// where to start again.
 func (l Log) DecodeCursor(cursor string) (map[int]string, error) {
 	out := map[int]string{}
 	if cursor == "" {
 		return out, nil
 	}
 	invalid := connect.NewError(connect.CodeInvalidArgument, "invalid cursor")
-	raw, err := store.LocalPosition(l.source, cursor)
-	if err != nil {
+	scope, err := store.ParsePosition(cursor)
+	if err != nil || scope.Source != l.source {
 		return nil, invalid
 	}
+	if scope.Epoch != l.Epoch() {
+		return nil, cellatomic.CursorRestored()
+	}
 	if l.format == v.PositionFormat_POSITION_FORMAT_SEQUENCE {
-		seqs, err := logcursor.Decode(raw)
+		seqs, err := logcursor.Decode(scope.Local)
 		if err != nil {
 			return nil, invalid
 		}
@@ -55,10 +64,10 @@ func (l Log) DecodeCursor(cursor string) (map[int]string, error) {
 			if int(j) >= l.shards {
 				return nil, invalid
 			}
-			out[int(j)] = store.ScopePosition(l.source, store.EventKey{Shard: j, Seq: n}.String())
+			out[int(j)] = l.At(store.EventKey{Shard: j, Seq: n}.String())
 		}
 	} else {
-		data, ok := strings.CutPrefix(raw, "c1")
+		data, ok := strings.CutPrefix(scope.Local, "c1")
 		if !ok || len(data)%13 != 0 {
 			return nil, invalid
 		}
@@ -66,7 +75,7 @@ func (l Log) DecodeCursor(cursor string) (map[int]string, error) {
 			if int(data[0]) >= l.shards {
 				return nil, invalid
 			}
-			out[int(data[0])] = store.ScopePosition(l.source, "v1"+data[:13])
+			out[int(data[0])] = l.At("v1" + data[:13])
 			data = data[13:]
 		}
 	}

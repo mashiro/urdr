@@ -87,6 +87,18 @@ func PauseAudit(name, actor string, paused bool) *v.StateChange {
 	return audit(0, Request{Kind: kind, Name: name, Actor: actor})
 }
 
+// PauseAudits records one operator action that paused several subscribers.
+func PauseAudits(actor string, names ...string) []*v.StateChange {
+	r := Request{Kind: RequestPause, Actor: actor}.stamped(0)
+	out := make([]*v.StateChange, len(names))
+	for i, name := range names {
+		r.Name = name
+		out[i] = r.record()
+		r.ID += 1024
+	}
+	return out
+}
+
 // skipRequest tells who gave up on a failed event of a shard, and why it failed.
 func skipRequest(j int, name string, f Failure, actor string) Request {
 	return Request{Kind: RequestSkipFailed, Name: name, Position: f.Position, Error: f.Error, Actor: actor}.stamped(j)

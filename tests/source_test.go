@@ -23,15 +23,15 @@ func TestCommandTokensAreBoundToTheirDatabase(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sourceA, _, err := store.PositionSource(endOf(t, first.Token))
+	positionA, err := store.ParsePosition(endOf(t, first.Token))
 	if err != nil {
 		t.Fatal(err)
 	}
-	sourceB, _, err := store.PositionSource(endOf(t, second.Token))
+	positionB, err := store.ParsePosition(endOf(t, second.Token))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if sourceA == sourceB {
+	if positionA.Source == positionB.Source {
 		t.Fatal("independent databases shared an identity")
 	}
 	wantCode(t, reactor.Await(t.Context(), first.Token), connect.CodeInvalidArgument)
@@ -41,7 +41,7 @@ func TestCommandTokensAreBoundToTheirDatabase(t *testing.T) {
 	}
 	// Source identity belongs to storage, not to the process that opened it.
 	id := a.cell.PositionInfo().GetSource()
-	if err != nil || id != sourceA {
+	if err != nil || id != positionA.Source {
 		t.Fatalf("source changed on reopen: %q %v", id, err)
 	}
 }

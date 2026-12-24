@@ -88,7 +88,7 @@ func Validate(req *v.CommitAtomicRequest) error {
 		if r.GetExpectedVersion() > math.MaxInt64-uint64(n) || n > 0 && len(r.GetRejection()) > 0 {
 			return invalid()
 		}
-		if _, _, err := store.PositionSource(r.GetCausedBy()); err != nil {
+		if _, err := store.ParsePosition(r.GetCausedBy()); err != nil {
 			return invalid()
 		}
 		if s := r.GetSnapshot(); s != nil && (!ValidName(s.GetStateVersion()) || n == 0 || s.GetVersion() != r.GetExpectedVersion()+uint64(n)) {

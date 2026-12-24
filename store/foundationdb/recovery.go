@@ -1,0 +1,505 @@
+package foundationdb
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+
+	"connectrpc.com/connect/v2"
+	"github.com/apple/foundationdb/bindings/go/src/fdb"
+	"github.com/apple/foundationdb/bindings/go/src/fdb/tuple"
+	"google.golang.org/protobuf/proto"
+
+	v "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/internal/cellatomic"
+	"github.com/mashiro/urdr/internal/cellstate"
+	"github.com/mashiro/urdr/internal/logposition"
+	"github.com/mashiro/urdr/internal/restore"
+	"github.com/mashiro/urdr/recovery"
+	"github.com/mashiro/urdr/store"
+)
+
+// recoveryStorage binds a new gateway for each call, because Isolate changes
+// the epoch.
+type recoveryStorage struct {
+	file, domain, source string
+	shards               int
+}
+
+// OpenRecovery opens a restored domain for recovery, with the URL that Open
+// takes. It works while Open refuses the domain.
+func OpenRecovery(ctx context.Context, raw string) (recovery.Storage, error) {
+	u, err := parseURL(raw)
+	if err != nil {
+		return nil, err
+	}
+	return OpenDomainRecovery(ctx, u.file, u.domain, u.source, u.shards)
+}
+
+// OpenDomainRecovery is OpenRecovery with the arguments of OpenDomain.
+func OpenDomainRecovery(ctx context.Context, clusterFile, domain, source string, shards int) (recovery.Storage, error) {
+	r := recoveryStorage{clusterFile, domain, source, shards}
+	if _, _, err := r.bind(ctx); err != nil {
+		return nil, fmt.Errorf("foundationdb: recover domain %q: %w", domain, err)
+	}
+	return r, nil
+}
+
+func (recoveryStorage) Close() error { return nil }
+
+// bound is what one call works on.
+type bound struct {
+	id      identity
+	history logposition.History
+}
+
+// bind returns a gateway in the current epoch, whatever the state of the domain.
+func (r recoveryStorage) bind(ctx context.Context) (*gateway, *bound, error) {
+	g, err := newGateway(r.file, r.domain, r.source, r.shards)
+	if err != nil {
+		return nil, nil, err
+	}
+	g.inspecting = true
+	b, err := run(ctx, g.db.ReadTransact, func(tx fdb.ReadTransaction) (*bound, error) { return g.identity(tx) })
+	if err != nil {
+		return nil, nil, err
+	}
+	g.adopt(b.id, b.history)
+	return g, b, g.log.Validate()
+}
+
+// identity reads what bind created, and never creates it.
+func (g *gateway) identity(tx fdb.ReadTransaction) (*bound, error) {
+	layout, owner, config := binding(g.domain, g.source, g.shards)
+	a, b, c := tx.Get(layout), tx.Get(owner), tx.Get(identityKey(g.domain))
+	if !bytes.Equal(a.MustGet(), config) || string(b.MustGet()) != g.domain {
+		return nil, connect.NewError(connect.CodeFailedPrecondition, "the domain does not exist or has another layout")
+	}
+	id, err := decodeIdentity(c.MustGet())
+	if err != nil {
+		return nil, err
+	}
+	history, err := readHistory(tx, g.domain, id.epoch)
+	return &bound{id, history}, err
+}
+
+// Isolate fences the writers in one transaction. The other steps then read a
+// log that stands still, and a repeated call finishes them.
+func (r recoveryStorage) Isolate(ctx context.Context, epoch string) error {
+	g, _, err := r.bind(ctx)
+	if err != nil {
+		return err
+	}
+	done, err := run(ctx, g.db.Transact, func(tx fdb.Transaction) (*bool, error) { return g.startEpoch(tx, epoch) })
+	if err != nil || *done {
+		return err
+	}
+	if _, err := run(ctx, g.db.Transact, func(tx fdb.Transaction) (*struct{}, error) {
+		return &struct{}{}, g.endEpoch(tx, epoch)
+	}); err != nil {
+		return err
+	}
+	g, _, err = r.bind(ctx)
+	if err != nil {
+		return err
+	}
+	if g.log.Epoch() != epoch {
+		return cellatomic.Restored()
+	}
+	names, err := g.subscribers(ctx)
+	if err != nil {
+		return err
+	}
+	for _, name := range names {
+		if _, err := mutate(ctx, g, func(tx fdb.Transaction) (*struct{}, error) {
+			return &struct{}{}, g.holdSubscriber(tx, name)
+		}); err != nil {
+			return err
+		}
+	}
+	_, err = mutate(ctx, g, func(tx fdb.Transaction) (*struct{}, error) {
+		b, err := g.identity(tx)
+		if err == nil && b.id.state == domainFenced {
+			b.id.state = domainIsolated
+			tx.Set(identityKey(g.domain), b.id.pack())
+		}
+		return &struct{}{}, err
+	})
+	return err
+}
+
+// startEpoch refuses every process of the previous epoch from its commit on. It
+// reports whether an earlier call finished the isolation.
+func (g *gateway) startEpoch(tx fdb.Transaction, epoch string) (*bool, error) {
+	b, err := g.identity(tx)
+	if err != nil {
+		return nil, err
+	}
+	done := b.id.state == domainIsolated && b.id.epoch == epoch
+	if b.id.state == domainFenced {
+		if b.id.epoch != epoch {
+			return nil, connect.Errorf(connect.CodeFailedPrecondition, "recovery: isolating the storage in epoch %q was interrupted: repeat it with that epoch", b.id.epoch)
+		}
+		return &done, nil
+	}
+	if begun, err := restore.Begin(b.history, b.id.state != domainOpen, epoch); begun || err != nil {
+		return &done, err
+	}
+	tx.Set(identityKey(g.domain), identity{epoch: epoch, key: b.id.key, state: domainFenced, previous: b.id.epoch}.pack())
+	tx.Set(g.auditKey(), auditState{epoch: epoch}.pack())
+	tx.Set(g.fenceKey(), []byte(epoch))
+	// The new epoch verifies the whole log before the first delivery.
+	tx.ClearRange(tupleChildren(tuple.Tuple{"audit_cut", g.domain, g.source}.Pack()))
+	return &done, nil
+}
+
+// endEpoch records where the previous epoch ends. No write can move the ends
+// after startEpoch.
+func (g *gateway) endEpoch(tx fdb.Transaction, epoch string) error {
+	b, err := g.identity(tx)
+	if err != nil {
+		return err
+	}
+	if b.id.epoch != epoch {
+		return cellatomic.Restored()
+	}
+	past := b.history[:len(b.history)-1]
+	if len(past) > 0 && past[len(past)-1].ID == b.id.previous {
+		return nil
+	}
+	rows := make([]fdb.RangeResult, g.shards)
+	for j := range rows {
+		rows[j] = g.lastRow(tx, j)
+	}
+	ended := v.PastEpoch_builder{Epoch: b.id.previous, Ends: make([][]byte, g.shards)}
+	for j, row := range rows {
+		stamp, err := g.lastStamp(j, row)
+		if err != nil {
+			return err
+		}
+		if stamp != nil {
+			ended.Ends[j] = []byte(localStamp(j, stamp))
+		}
+	}
+	raw, err := proto.Marshal(ended.Build())
+	if err != nil {
+		return err
+	}
+	tx.Set(historyKey(g.domain, len(past)), raw)
+	return nil
+}
+
+// eachPage reads a range in pages of their own transactions. The caller knows
+// that nothing writes to it.
+func (g *gateway) eachPage(ctx context.Context, rng fdb.KeyRange, visit func(fdb.ReadTransaction, []fdb.KeyValue) error) error {
+	begin := rng.Begin.FDBKey()
+	for {
+		page, err := run(ctx, g.db.ReadTransact, func(tx fdb.ReadTransaction) (*[]fdb.KeyValue, error) {
+			rows := tx.GetRange(fdb.KeyRange{Begin: begin, End: rng.End}, fdb.RangeOptions{Limit: auditLanePageSize}).GetSliceOrPanic()
+			return &rows, visit(tx, rows)
+		})
+		if err != nil {
+			return err
+		}
+		if len(*page) < auditLanePageSize {
+			return nil
+		}
+		begin = append(slices.Clone((*page)[len(*page)-1].Key), 0)
+	}
+}
+
+// subscribers returns the names that have a lane on any shard.
+func (g *gateway) subscribers(ctx context.Context) ([]string, error) {
+	names := map[string]bool{}
+	for j := range g.shards {
+		if err := g.eachPage(ctx, tupleChildren(g.key(j, "lane")), func(_ fdb.ReadTransaction, rows []fdb.KeyValue) error {
+			for _, row := range rows {
+				fields, err := tuple.Unpack(row.Key)
+				if err != nil || len(fields) != 4 {
+					return gap()
+				}
+				name, ok := fields[3].(string)
+				if !ok || !valid(name) {
+					return gap()
+				}
+				names[name] = true
+			}
+			return nil
+		}); err != nil {
+			return nil, err
+		}
+	}
+	return slices.Sorted(maps.Keys(names)), nil
+}
+
+// holdSubscriber pauses a subscriber and revokes its grants. A lane that an
+// operator cleared stays so, and takes the pause from the marker.
+func (g *gateway) holdSubscriber(tx fdb.Transaction, name string) error {
+	s, err := g.subscriber(tx, name)
+	if err != nil {
+		return err
+	}
+	for j := range s.lanes {
+		if l := &s.lanes[j]; !l.missing {
+			l.Paused, l.Active, l.changed = true, nil, true
+			l.Epoch++
+			l.Lane = l.Restart(g.clockNow().UTC())
+		}
+	}
+	if _, err := g.applyState(tx, restore.Pause(restore.Subscriber{Name: name, HandlerVersion: s.lanes[0].HandlerVersion})); err != nil {
+		return err
+	}
+	g.writeLanes(tx, name, s.lanes)
+	return nil
+}
+
+func (r recoveryStorage) Inspect(ctx context.Context) (*recovery.Report, error) {
+	g, b, err := r.bind(ctx)
+	if err != nil {
+		return nil, err
+	}
+	report, err := restore.NewReport(g.source, b.history, b.id.state == domainIsolated)
+	if err != nil {
+		return nil, err
+	}
+	if err := g.inspect(ctx, report); err != nil {
+		return nil, err
+	}
+	// Another operator can have changed the state since the first read.
+	_, now, err := r.bind(ctx)
+	if err == nil && (now.id.epoch != b.id.epoch || now.id.state != b.id.state) {
+		err = connect.NewError(connect.CodeAborted, "recovery: the storage changed during the inspection")
+	}
+	return report, err
+}
+
+func (g *gateway) inspect(ctx context.Context, report *recovery.Report) error {
+	// Damage is a finding. Anything else, such as a timeout, is not.
+	found := func(check string, err error) error {
+		if err == nil || connect.CodeOf(err) != connect.CodeDataLoss {
+			return err
+		}
+		report.Problems = append(report.Problems, recovery.Problem{Check: check, Detail: err.Error()})
+		return nil
+	}
+	behind, err := g.checkEnds(ctx)
+	if err := found("log", err); err != nil {
+		return err
+	}
+	if behind != "" {
+		report.Problems = append(report.Problems, recovery.Problem{Check: "version", Detail: behind})
+	}
+	// The audit reads every event, its place in its stream and every lane.
+	if err := found("log", g.auditShards(ctx, false)); err != nil {
+		return err
+	}
+	if report.Subscribers, err = g.subscribers(ctx); err != nil {
+		if err := found("progress", err); err != nil {
+			return err
+		}
+	}
+	for j := range g.shards {
+		n, err := run(ctx, g.db.ReadTransact, func(tx fdb.ReadTransaction) (*uint64, error) {
+			n, err := g.total(tx.Get(g.key(j, "counter")).MustGet())
+			return &n, err
+		})
+		if err != nil {
+			if err := found("log", err); err != nil {
+				return err
+			}
+			continue
+		}
+		report.Events += *n
+		for check, step := range map[string]func() error{
+			"streams":   func() error { return g.inspectHeads(ctx, j) },
+			"outcomes":  func() error { return g.inspectOutcomes(ctx, j) },
+			"progress":  func() error { return g.inspectLanes(ctx, j) },
+			"schedules": func() error { return g.countSchedules(ctx, j, &report.Schedules) },
+		} {
+			if err := found(check, step()); err != nil {
+				return err
+			}
+		}
+	}
+	slices.SortStableFunc(report.Problems, func(a, b recovery.Problem) int { return strings.Compare(a.Check, b.Check) })
+	return nil
+}
+
+func damage(format string, args ...any) error {
+	return connect.Errorf(connect.CodeDataLoss, format, args...)
+}
+
+// inspectHeads finds a stream that names an event the log does not have. The
+// audit only looks from the log to the streams.
+func (g *gateway) inspectHeads(ctx context.Context, j int) error {
+	return g.eachPage(ctx, tupleChildren(g.key(j, "head")), func(tx fdb.ReadTransaction, rows []fdb.KeyValue) error {
+		type last struct {
+			ref     store.StreamRef
+			version uint64
+			stamp   []byte
+			body    fdb.FutureByteSlice
+		}
+		var streams []last
+		for _, row := range rows {
+			fields, err := tuple.Unpack(row.Key)
+			if err != nil || len(fields) != 5 {
+				return gap()
+			}
+			typ, _ := fields[3].(string)
+			id, _ := fields[4].(string)
+			s := last{ref: store.StreamRef{Type: typ, ID: id}}
+			if !validStream(s.ref) || g.shard(s.ref) != j {
+				return gap()
+			}
+			raw, _, err := g.splitHead(row.Value)
+			if err != nil {
+				return err
+			}
+			if s.version, err = g.headNumber(row.Value); err != nil {
+				return err
+			}
+			if s.version == 0 {
+				continue
+			}
+			s.stamp = raw[:12]
+			s.body = tx.Get(g.key(j, "log", decodeStamp(raw)))
+			streams = append(streams, s)
+		}
+		for _, s := range streams {
+			rec := new(v.ClusterRecord)
+			key := g.key(j, "log", decodeStamp(s.stamp))
+			if _, err := g.decodeLogRow(j, g.key(j, "log"), fdb.KeyValue{Key: key, Value: s.body.MustGet()}, rec); err != nil || streamRef(rec) != s.ref || rec.GetVersion() != s.version {
+				return damage("stream %s/%s has no event at its version %d", s.ref.Type, s.ref.ID, s.version)
+			}
+		}
+		return nil
+	})
+}
+
+// inspectOutcomes finds an outcome whose token would name another event.
+func (g *gateway) inspectOutcomes(ctx context.Context, j int) error {
+	return g.eachPage(ctx, tupleChildren(g.key(j, "outcome")), func(tx fdb.ReadTransaction, rows []fdb.KeyValue) error {
+		logged := make([]fdb.FutureByteSlice, len(rows))
+		for i, row := range rows {
+			o, err := parseOutcome(row.Value)
+			if err != nil {
+				return err
+			}
+			if !g.log.History().Has(o.epoch) {
+				return damage("a command outcome has the unknown epoch %q", o.epoch)
+			}
+			if o.counts[0] == 0 {
+				continue
+			}
+			// The events of a second stream follow, maybe on another shard.
+			last := decodeStamp(o.stamp)
+			last.UserVersion -= o.counts[1]
+			if epoch, _ := g.log.EpochAt(localStamp(j, last.Bytes())); epoch != o.epoch {
+				return damage("a command outcome of epoch %q has an event of another", o.epoch)
+			}
+			logged[i] = tx.Get(g.key(j, "log", last))
+		}
+		for _, f := range logged {
+			if f != nil && f.MustGet() == nil {
+				return damage("a command outcome names an event that is not in the log")
+			}
+		}
+		return nil
+	})
+}
+
+func (g *gateway) inspectLanes(ctx context.Context, j int) error {
+	return g.eachPage(ctx, tupleChildren(g.key(j, "lane")), func(tx fdb.ReadTransaction, rows []fdb.KeyValue) error {
+		tail, err := g.total(tx.Get(g.key(j, "counter")).MustGet())
+		if err != nil {
+			return err
+		}
+		for _, row := range rows {
+			l, err := readLane(row.Value)
+			fields, e := tuple.Unpack(row.Key)
+			if e != nil || len(fields) != 4 {
+				return gap()
+			}
+			switch name := fields[3]; {
+			case err != nil || l.Halted || !g.soundLane(j, l, tail):
+				return damage("shard %d of subscriber %q is damaged: clear its lane and start it again", j, name)
+			case !l.Paused || l.Active != nil:
+				return damage("shard %d of subscriber %q runs or holds a grant", j, name)
+			}
+		}
+		return nil
+	})
+}
+
+func (g *gateway) countSchedules(ctx context.Context, j int, total *int) error {
+	count := 0
+	err := g.eachPage(ctx, statePrefix(g.key(j, "state", cellstate.TimerPrefix)), func(tx fdb.ReadTransaction, rows []fdb.KeyValue) error {
+		entries := make([]*v.StateEntry, len(rows))
+		for i, row := range rows {
+			e, err := g.stateRow(tx, j, row)
+			if err != nil {
+				return err
+			}
+			entries[i] = e
+		}
+		n, err := cellstate.CountSchedules(entries)
+		count += n
+		return err
+	})
+	*total += count
+	return err
+}
+
+// approvalKey holds the approval that opened the domain in an epoch.
+func approvalKey(domain, epoch string) fdb.Key {
+	return tuple.Tuple{"dense", "approval", domain, epoch}.Pack()
+}
+
+func (r recoveryStorage) Resume(ctx context.Context, a recovery.Approval) error {
+	g, b, err := r.bind(ctx)
+	if err != nil {
+		return err
+	}
+	stored, err := run(ctx, g.db.ReadTransact, func(tx fdb.ReadTransaction) (*[]byte, error) {
+		raw := tx.Get(approvalKey(g.domain, b.id.epoch)).MustGet()
+		return &raw, nil
+	})
+	if err != nil {
+		return err
+	}
+	if done, err := restore.Resumed(b.history, b.id.state != domainOpen, *stored, a); done || err != nil {
+		return err
+	}
+	report, err := r.Inspect(ctx)
+	if err != nil {
+		return err
+	}
+	raw, err := restore.Approve(report, a)
+	if err != nil {
+		return err
+	}
+	if len(raw) > maxValue {
+		return connect.Errorf(connect.CodeInvalidArgument, "recovery: the evidence is longer than %d bytes: name the record that holds it", maxValue)
+	}
+	_, err = mutate(ctx, g, func(tx fdb.Transaction) (*struct{}, error) {
+		now, err := g.identity(tx)
+		if err != nil {
+			return nil, err
+		}
+		if now.id.state != domainIsolated {
+			// The first try of this transaction can have committed.
+			if !bytes.Equal(tx.Get(approvalKey(g.domain, now.id.epoch)).MustGet(), raw) {
+				return nil, connect.NewError(connect.CodeAborted, "recovery: the storage changed during the inspection")
+			}
+			return &struct{}{}, nil
+		}
+		now.id.state = domainOpen
+		tx.Set(identityKey(g.domain), now.id.pack())
+		tx.Set(approvalKey(g.domain, now.id.epoch), raw)
+		return &struct{}{}, nil
+	})
+	return err
+}

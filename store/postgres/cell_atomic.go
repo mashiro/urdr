@@ -31,7 +31,8 @@ func (c *cell) CommitAtomic(ctx context.Context, req *v.CommitAtomicRequest) (*v
 	f := ds[0]
 	hash := sha256.Sum256(f.GetPayload())
 	key := decisionKey(cellatomic.Ref(f), f.GetCommandId(), f.GetEphemeralOutcome())
-	out := store.Outcome{Key: key, Epoch: c.tokens.Epoch(), Command: f.GetCommand(), RequestHash: hash[:], Rejection: f.GetRejection()}
+	out := store.Outcome{Key: key, Epoch: c.tokens.Epoch(), Command: f.GetCommand(), RequestHash: hash[:], Rejection: f.GetRejection(),
+		TokenExpires: commandtoken.Expiry(c.db.recordedNow(), c.db.tokenLifetime)}
 	a := store.Append{
 		Outcome:      &out,
 		Retention:    c.retention(f.GetEphemeralOutcome()),
@@ -101,6 +102,9 @@ func (c *cell) CommitAtomic(ctx context.Context, req *v.CommitAtomicRequest) (*v
 }
 
 func (c *cell) atomicResponse(out store.Outcome, refs []store.StreamRef, name string, hash []byte, replayed bool) (*v.CommitAtomicResponse, error) {
+	if err := c.db.known(out.Epoch); err != nil {
+		return nil, err
+	}
 	if name != out.Command || !bytes.Equal(hash, out.RequestHash) || len(out.Streams) != len(refs) {
 		return nil, cellatomic.ReusedID()
 	}
@@ -115,14 +119,15 @@ func (c *cell) atomicResponse(out store.Outcome, refs []store.StreamRef, name st
 }
 
 // token names the events of a recorded outcome. It carries the epoch of the
-// commit, so that a replay after a restore does not look like a new command.
+// commit and the end of its query period, so that a replay gives the same token
+// and neither a restore nor the replay makes it valid again.
 func (c *cell) token(out store.Outcome) string {
 	written := make([]commandtoken.Range, len(out.Streams))
 	for i, s := range out.Streams {
 		last := store.EventKey{Shard: store.Shard(s.Stream, c.db.shards), Seq: s.Seq}
-		written[i] = commandtoken.Appended(s.Stream, s.Version, s.Events, store.ScopePosition(c.source, last.String()))
+		written[i] = commandtoken.Appended(s.Stream, s.Version, s.Events, store.Position{Source: c.source, Epoch: out.Epoch, Local: last.String()}.String())
 	}
-	return c.tokens.Issue(out.Epoch, written...)
+	return c.tokens.Issue(out.Epoch, out.TokenExpires, written...)
 }
 
 // LookupAtomic recovers both stream versions from the first stream's outcome.

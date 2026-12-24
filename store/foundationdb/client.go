@@ -56,7 +56,7 @@ type client struct {
 
 // client returns a co-located client with one bounded packet queue.
 func (g *gateway) client() *client {
-	return &client{gateway: g, Log: logposition.Versionstamp(g.source, g.shards)}
+	return &client{gateway: g, Log: g.log}
 }
 
 // CommitDecision keeps admitted requests alive until the shared call returns.

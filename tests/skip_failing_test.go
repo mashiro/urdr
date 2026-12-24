@@ -140,11 +140,13 @@ func TestAReactorSkipsTheEventItKeepsFailingOn(t *testing.T) {
 	stuckKey := localToken(endOf(t, stuck.Token))
 	eventually(t, "the reaction fails", func() bool { return mail.Err() != nil })
 	wantCode(t, mail.SkipFailed(ctx, nextPosition(t, endOf(t, stuck.Token))), connect.CodeFailedPrecondition)
-	source, _, err := store.PositionSource(endOf(t, stuck.Token))
+	stuckAt, err := store.ParsePosition(endOf(t, stuck.Token))
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, bad := range []string{stuckKey, store.ScopePosition("foreign", stuckKey), store.ScopePosition(source, endOf(t, stuck.Token))} {
+	foreign, earlier, nested := stuckAt, stuckAt, stuckAt
+	foreign.Source, earlier.Epoch, nested.Local = "foreign", "earlier", stuckAt.String()
+	for _, bad := range []string{stuckKey, foreign.String(), earlier.String(), nested.String()} {
 		wantCode(t, mail.SkipFailed(ctx, bad), connect.CodeInvalidArgument)
 	}
 	if err := mail.SkipFailed(ctx, endOf(t, stuck.Token)); err != nil {

@@ -83,7 +83,7 @@ func mustTaskRecord(t *testing.T, pos string, ver uint64, title string) *v1.Clus
 		StreamType: "task",
 		StreamId:   "1",
 		Version:    ver,
-		Position:   store.ScopePosition("src1", pos),
+		Position:   store.Position{Source: "src1", Epoch: "e", Local: pos}.String(),
 		Event:      v1.DecidedEvent_builder{EventCase: "created", Data: data}.Build(),
 	}.Build()
 }
@@ -200,7 +200,7 @@ func TestRemoteObserveBatchDecodeErrorDoesNotAck(t *testing.T) {
 			StreamType: "task",
 			StreamId:   "1",
 			Version:    1,
-			Position:   store.ScopePosition("src1", "0:1"),
+			Position:   store.Position{Source: "src1", Epoch: "e", Local: "0:1"}.String(),
 			Event:      v1.DecidedEvent_builder{EventCase: "created", Data: []byte{0xff, 0xff}}.Build(),
 		}.Build()
 		stub := &stubPullCluster{Cell: urdrtest.NewCluster(), records: []*v1.ClusterRecord{bad}}
@@ -433,7 +433,7 @@ func (s *stubHistoryReplayCluster) CommitDecision(_ context.Context, req *v1.Com
 	var lastPos string
 	for _, ev := range req.GetEvents() {
 		ver++
-		lastPos = store.ScopePosition("src1", fmt.Sprintf("0:%d", len(s.records)+1))
+		lastPos = store.Position{Source: "src1", Epoch: "e", Local: fmt.Sprintf("0:%d", len(s.records)+1)}.String()
 		s.records = append(s.records, v1.ClusterRecord_builder{
 			StreamType: req.GetStreamType(),
 			StreamId:   req.GetStreamId(),
@@ -586,7 +586,7 @@ func (s *stubSnapshotCluster) CommitDecision(_ context.Context, req *v1.CommitDe
 	var lastPos string
 	for _, ev := range req.GetEvents() {
 		ver++
-		lastPos = store.ScopePosition("src1", fmt.Sprintf("0:%d", len(s.records)+1))
+		lastPos = store.Position{Source: "src1", Epoch: "e", Local: fmt.Sprintf("0:%d", len(s.records)+1)}.String()
 		s.records = append(s.records, v1.ClusterRecord_builder{
 			StreamType: req.GetStreamType(),
 			StreamId:   req.GetStreamId(),

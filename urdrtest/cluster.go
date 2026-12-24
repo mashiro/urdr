@@ -36,9 +36,19 @@ type positions = logposition.Log
 // usual.
 type Cluster struct {
 	positions
+	tokens commandtoken.Issuer
+	*database
+}
+
+// database is what several Clusters share, each as its own process would.
+type database struct {
 	mu         sync.Mutex
 	source     string
-	tokens     commandtoken.Issuer
+	key        []byte
+	history    logposition.History
+	isolated   bool
+	approval   []byte
+	lifetime   time.Duration
 	shards     int
 	logs       [][]*v1.ClusterRecord
 	streams    map[store.StreamRef][]*v1.ClusterRecord
@@ -106,7 +116,7 @@ type testLane struct {
 var _ urdr.Cell = (*Cluster)(nil)
 
 // Migrate needs no setup for an in-memory log.
-func (*Cluster) Migrate(ctx context.Context) error { return ctx.Err() }
+func (c *Cluster) Migrate(ctx context.Context) error { return c.Check(ctx) }
 
 // NewCluster creates an in-memory cluster client.
 func NewCluster() *Cluster {
@@ -120,6 +130,9 @@ type ClusterOptions struct {
 	// OutcomeRetention retains explicit command IDs forever if nonpositive.
 	// Positive durations have a minimum of ten seconds.
 	OutcomeRetention time.Duration
+	// TokenLifetime is how long urdr.Passed answers about a command after its
+	// commit. It defaults to 24 hours and does not depend on OutcomeRetention.
+	TokenLifetime time.Duration
 }
 
 // NewClusterWithOptions creates a cluster with the given options.
@@ -134,10 +147,17 @@ func NewClusterWithOptions(opts ClusterOptions) *Cluster {
 	if d > 0 {
 		d = max(d, 10*time.Second)
 	}
-	source := "test-" + rand.Text()[:8]
-	return &Cluster{retention: d,
-		positions: logposition.Sequence(source, shards), source: source,
-		tokens:  commandtoken.NewIssuer(source, rand.Text(), []byte(rand.Text())),
+	lifetime := opts.TokenLifetime
+	if lifetime == 0 {
+		lifetime = commandtoken.DefaultLifetime
+	}
+	if lifetime < 0 {
+		panic("urdrtest: the token lifetime must be positive")
+	}
+	db := &database{retention: d, lifetime: lifetime,
+		source:  "test-" + rand.Text()[:8],
+		key:     []byte(rand.Text()),
+		history: logposition.Started(store.NewEpoch()),
 		shards:  shards,
 		logs:    make([][]*v1.ClusterRecord, shards),
 		streams: map[store.StreamRef][]*v1.ClusterRecord{},
@@ -150,10 +170,39 @@ func NewClusterWithOptions(opts ClusterOptions) *Cluster {
 		grants:  map[string]laneKey{},
 		state:   map[int32]map[string]*v1.StateEntry{},
 	}
+	return db.bind()
 }
 
-// Check reports whether the context is still active.
-func (c *Cluster) Check(ctx context.Context) error { return ctx.Err() }
+// bind returns a Cluster that is valid until the next restore.
+func (d *database) bind() *Cluster {
+	return &Cluster{
+		positions: logposition.Sequence(d.source, d.shards, d.history),
+		tokens:    commandtoken.NewIssuer(d.source, d.history.Current(), d.key),
+		database:  d,
+	}
+}
+
+// lock gives access to the database unless it was restored since c was bound.
+func (c *Cluster) lock() error {
+	c.mu.Lock()
+	if c.isolated || c.history.Current() != c.Epoch() {
+		c.mu.Unlock()
+		return cellatomic.Restored()
+	}
+	return nil
+}
+
+// Check fails after the contents were restored.
+func (c *Cluster) Check(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := c.lock(); err != nil {
+		return err
+	}
+	c.mu.Unlock()
+	return nil
+}
 
 func (c *Cluster) readHistoryLocked(ref store.StreamRef, after, through uint64, sv string) (*v1.ReadHistoryResponse, error) {
 	recs := c.streams[ref]
@@ -195,7 +244,9 @@ func (c *Cluster) ReadHistory(ctx context.Context, req *v1.ReadHistoryRequest) (
 	if !cellatomic.ValidStream(req.GetStreamType(), req.GetStreamId()) {
 		return nil, connect.NewError(connect.CodeInvalidArgument, "invalid stream")
 	}
-	c.mu.Lock()
+	if err := c.lock(); err != nil {
+		return nil, err
+	}
 	defer c.mu.Unlock()
 	ref := store.StreamRef{Type: req.GetStreamType(), ID: req.GetStreamId()}
 	return c.readHistoryLocked(ref, req.GetAfterVersion(), req.GetThroughVersion(), req.GetSnapshotStateVersion())
@@ -216,7 +267,9 @@ func (c *Cluster) ReadStreamPage(ctx context.Context, req *v1.ReadStreamPageRequ
 	if l := int(req.GetLimit()); l > 0 && l < limit {
 		limit = l
 	}
-	c.mu.Lock()
+	if err := c.lock(); err != nil {
+		return nil, err
+	}
 	defer c.mu.Unlock()
 	recs := c.streams[store.StreamRef{Type: req.GetStreamType(), ID: req.GetStreamId()}]
 	end := uint64(len(recs))
@@ -266,7 +319,9 @@ func (c *Cluster) LookupDecision(ctx context.Context, req *v1.LookupDecisionRequ
 	ref := store.StreamRef{Type: req.GetStreamType(), ID: req.GetStreamId()}
 	hash := sha256.Sum256(req.GetPayload())
 
-	c.mu.Lock()
+	if err := c.lock(); err != nil {
+		return nil, err
+	}
 	defer c.mu.Unlock()
 	if prior, ok := c.lookup(outcomeKey{ref, req.GetCommandId(), req.GetEphemeralOutcome()}); ok {
 		if prior.second.Type != "" || prior.command != req.GetCommand() || !bytes.Equal(prior.hash[:], hash[:]) {
@@ -311,7 +366,7 @@ func (c *Cluster) appendDecision(req *v1.CommitDecisionRequest) commandtoken.Ran
 	var last string
 	for i, ev := range req.GetEvents() {
 		seq := uint64(len(c.logs[shard]) + 1)
-		pos := store.ScopePosition(c.source, fmt.Sprintf("%d:%d", shard, seq))
+		pos := c.At(fmt.Sprintf("%d:%d", shard, seq))
 		rec := v1.ClusterRecord_builder{
 			StreamType:     ref.Type,
 			StreamId:       ref.ID,
@@ -347,7 +402,9 @@ func (c *Cluster) PullDelivery(ctx context.Context, req *v1.PullDeliveryRequest)
 		return nil, connect.NewError(connect.CodeInvalidArgument, "subscriber required")
 	}
 	now := time.Now()
-	c.mu.Lock()
+	if err := c.lock(); err != nil {
+		return nil, err
+	}
 	defer c.mu.Unlock()
 	if c.contractID(sub) != req.GetContractId() || c.handlerVersion(sub) != req.GetHandlerVersion() {
 		return v1.PullDeliveryResponse_builder{Grant: &v1.PullResponse{}, Superseded: true}.Build(), nil
@@ -458,7 +515,9 @@ func (c *Cluster) RenewGrant(ctx context.Context, req *v1.RenewGrantRequest) (*v
 		return nil, connect.NewError(connect.CodeInvalidArgument, "invalid renewal")
 	}
 	now := time.Now()
-	c.mu.Lock()
+	if err := c.lock(); err != nil {
+		return nil, err
+	}
 	defer c.mu.Unlock()
 	lk, ok := c.grants[req.GetGrantId()]
 	if !ok || lk.subscriber != req.GetSubscriber() {
@@ -478,7 +537,9 @@ func (c *Cluster) Ack(ctx context.Context, req *v1.AckRequest) (*v1.AckResponse,
 		return nil, err
 	}
 	now := time.Now()
-	c.mu.Lock()
+	if err := c.lock(); err != nil {
+		return nil, err
+	}
 	defer c.mu.Unlock()
 	lk, ok := c.grants[req.GetGrantId()]
 	if !ok || lk.subscriber != req.GetSubscriber() {
@@ -523,11 +584,13 @@ func (c *Cluster) Passed(ctx context.Context, req *v1.PassedRequest) (*v1.Passed
 	if err := checkSubscriber(ctx, req.GetSubscriber(), 0); err != nil {
 		return nil, err
 	}
-	ranges, err := c.tokens.Verify(req.GetToken())
+	ranges, err := c.tokens.Verify(req.GetToken(), time.Now())
 	if err != nil {
 		return nil, err
 	}
-	c.mu.Lock()
+	if err := c.lock(); err != nil {
+		return nil, err
+	}
 	defer c.mu.Unlock()
 	reached := make([]cellstate.Reached, len(ranges))
 	for i, r := range ranges {
@@ -564,7 +627,9 @@ func (c *Cluster) PassedEvent(ctx context.Context, req *v1.PassedEventRequest) (
 	if err != nil {
 		return nil, connect.NewError(connect.CodeInvalidArgument, "invalid position")
 	}
-	c.mu.Lock()
+	if err := c.lock(); err != nil {
+		return nil, err
+	}
 	defer c.mu.Unlock()
 	if key.Seq > uint64(len(c.logs[key.Shard])) {
 		return nil, connect.NewError(connect.CodeInvalidArgument, "unknown position")
@@ -591,7 +656,9 @@ func (c *Cluster) CaptureReplay(ctx context.Context, req *v1.CaptureReplayReques
 			return nil, connect.NewError(connect.CodeInvalidArgument, "invalid stream type")
 		}
 	}
-	c.mu.Lock()
+	if err := c.lock(); err != nil {
+		return nil, err
+	}
 	defer c.mu.Unlock()
 	var cuts []*v1.ReplayCut
 	for j := range c.shards {
@@ -621,39 +688,36 @@ func (c *Cluster) ReadReplay(ctx context.Context, req *v1.ReadReplayRequest) (*v
 	if req.GetSource() != c.source || j < 0 || j >= c.shards || req.GetEndPosition() == "" {
 		return nil, connect.NewError(connect.CodeInvalidArgument, "invalid replay request")
 	}
-	endLocal, err := store.LocalPosition(c.source, req.GetEndPosition())
-	if err != nil {
-		return nil, connect.NewError(connect.CodeInvalidArgument, "invalid end position")
+	at := func(position string) (uint64, bool) {
+		shard, err := c.ShardOf(position)
+		key, parseErr := store.ParseEventKey(position)
+		return key.Seq, err == nil && parseErr == nil && shard == j
 	}
-	endKey, err := store.ParseEventKey(endLocal)
-	if err != nil || int(endKey.Shard) != j || endKey.Seq == 0 {
+	last, ok := at(req.GetEndPosition())
+	if !ok {
 		return nil, connect.NewError(connect.CodeInvalidArgument, "invalid end position")
 	}
 	afterSeq := uint64(0)
 	if req.GetAfterPosition() != "" {
-		afterLocal, err := store.LocalPosition(c.source, req.GetAfterPosition())
-		if err != nil {
+		if afterSeq, ok = at(req.GetAfterPosition()); !ok {
 			return nil, connect.NewError(connect.CodeInvalidArgument, "invalid after position")
 		}
-		afterKey, err := store.ParseEventKey(afterLocal)
-		if err != nil || int(afterKey.Shard) != j {
-			return nil, connect.NewError(connect.CodeInvalidArgument, "invalid after position")
-		}
-		afterSeq = afterKey.Seq
 	}
-	if afterSeq >= endKey.Seq {
+	if afterSeq >= last {
 		return v1.ReadReplayResponse_builder{NextPosition: req.GetEndPosition(), Done: true}.Build(), nil
 	}
 	limit := 256
 	if l := int(req.GetLimit()); l > 0 && l < limit {
 		limit = l
 	}
-	c.mu.Lock()
+	if err := c.lock(); err != nil {
+		return nil, err
+	}
 	defer c.mu.Unlock()
-	if endKey.Seq > uint64(len(c.logs[j])) {
+	if last > uint64(len(c.logs[j])) {
 		return nil, connect.NewError(connect.CodeDataLoss, "missing replay log entries")
 	}
-	stop := min(endKey.Seq, afterSeq+uint64(limit))
+	stop := min(last, afterSeq+uint64(limit))
 	var recs []*v1.ClusterRecord
 	var budget cellatomic.PageBudget
 	for idx := afterSeq; idx < stop; idx++ {
@@ -670,7 +734,7 @@ func (c *Cluster) ReadReplay(ctx context.Context, req *v1.ReadReplayRequest) (*v
 	return v1.ReadReplayResponse_builder{
 		Records:      recs,
 		NextPosition: nextPos,
-		Done:         stop >= endKey.Seq,
+		Done:         stop >= last,
 	}.Build(), nil
 }
 
@@ -680,7 +744,9 @@ func (c *Cluster) SubscriberProgress(ctx context.Context, subscribers []string) 
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	c.mu.Lock()
+	if err := c.lock(); err != nil {
+		return nil, err
+	}
 	defer c.mu.Unlock()
 	var total uint64
 	for j := range c.shards {
@@ -757,7 +823,9 @@ func (c *Cluster) StartSubscriber(ctx context.Context, r *v1.StartSubscriberRequ
 	if err := checkSubscriber(ctx, sub, r.GetHandlerVersion()); err != nil {
 		return nil, err
 	}
-	c.mu.Lock()
+	if err := c.lock(); err != nil {
+		return nil, err
+	}
 	defer c.mu.Unlock()
 	from := r.GetFromSubscriber()
 	if r.HasFromSubscriber() && (from == "" || from == sub) {
@@ -842,7 +910,9 @@ func (c *Cluster) PauseSubscriber(ctx context.Context, r *v1.PauseSubscriberRequ
 	if err := checkSubscriber(ctx, sub, 0); err != nil {
 		return nil, err
 	}
-	c.mu.Lock()
+	if err := c.lock(); err != nil {
+		return nil, err
+	}
 	defer c.mu.Unlock()
 	if l := c.lanes[laneKey{sub, 0}]; paused == (l != nil && l.paused) {
 		return nil, connect.NewError(connect.CodeFailedPrecondition, "subscriber already in requested state")
@@ -868,7 +938,9 @@ func (c *Cluster) SetHandlerVersion(ctx context.Context, r *v1.SetHandlerVersion
 	if err := checkSubscriber(ctx, sub, version); err != nil {
 		return nil, err
 	}
-	c.mu.Lock()
+	if err := c.lock(); err != nil {
+		return nil, err
+	}
 	defer c.mu.Unlock()
 	if err := cellstate.CheckUnfixed(sub, c.state[0][cellstate.ContractKey(sub)], c.owners(sub)); err != nil {
 		return nil, err

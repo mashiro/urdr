@@ -169,18 +169,21 @@ func (t *Tail) Follow(ctx context.Context, send func(store.Record, string) error
 
 // Record retains the entire scoped identity for nonnumeric remote positions.
 func Record(position string) (store.Record, error) {
-	source, pos, err := store.PositionSource(position)
-	if err != nil || pos == "" {
+	pos, err := store.ParsePosition(position)
+	if err != nil || pos.Local == "" {
 		return store.Record{}, connect.NewError(connect.CodeDataLoss, "invalid remote position")
 	}
-	if len(pos) == 15 && strings.HasPrefix(pos, "v1") && position == store.ScopePosition(source, pos) {
-		return store.Record{Source: source, RemotePosition: position, Shard: int16(pos[2])}, nil
+	rec := store.Record{Source: pos.Source, Epoch: pos.Epoch}
+	if len(pos.Local) == 15 && strings.HasPrefix(pos.Local, "v1") {
+		rec.RemotePosition, rec.Shard = position, int16(pos.Local[2])
+		return rec, nil
 	}
-	key, err := store.ParseEventKey(pos)
+	key, err := store.ParseEventKey(pos.Local)
 	if err != nil {
 		return store.Record{}, err
 	}
-	return store.Record{Source: source, Shard: key.Shard, Seq: key.Seq}, nil
+	rec.Shard, rec.Seq = key.Shard, key.Seq
+	return rec, nil
 }
 
 // Decode validates the position and stream type and unpacks a log entry.
@@ -201,8 +204,7 @@ func Decode(rec *v.ClusterRecord) (store.Record, error) {
 	record.Metadata.Actor = rec.GetActor()
 	record.TraceContext = rec.GetTraceParent()
 	if cb := rec.GetCausedBy(); cb != "" {
-		_, _, err := store.PositionSource(cb)
-		if err != nil {
+		if _, err := store.ParsePosition(cb); err != nil {
 			return store.Record{}, connect.NewError(connect.CodeDataLoss, "invalid caused_by position")
 		}
 		record.Metadata.CausedBy = cb

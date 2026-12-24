@@ -13,6 +13,7 @@ import (
 	"github.com/mashiro/urdr"
 	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
+	"github.com/mashiro/urdr/recovery"
 	"github.com/mashiro/urdr/store"
 	"github.com/mashiro/urdr/store/foundationdb"
 	"github.com/mashiro/urdr/store/postgres"
@@ -88,7 +89,15 @@ func testStore(t *testing.T, opts ...poolOption) (*pgxpool.Pool, func() urdr.Cel
 
 func testCellStore(t *testing.T, shards int, retention time.Duration, opts ...poolOption) (*pgxpool.Pool, func() urdr.Cell) {
 	t.Helper()
-	pool := postgrestest.Pool(t)
+	pool, c, _ := openTestCell(t, shards, retention, opts...)
+	return pool, func() urdr.Cell { return c }
+}
+
+// openTestCell returns the Cell with a function that starts another epoch, as an
+// operator does after a restore, and opens it again. c is then from before.
+func openTestCell(t *testing.T, shards int, retention time.Duration, opts ...poolOption) (pool *pgxpool.Pool, c urdr.Cell, restart func() urdr.Cell) {
+	t.Helper()
+	pool = postgrestest.Pool(t)
 	if len(opts) > 0 {
 		cfg := pool.Config().Copy()
 		for _, opt := range opts {
@@ -102,16 +111,31 @@ func testCellStore(t *testing.T, shards int, retention time.Duration, opts ...po
 		pool = custom
 		t.Cleanup(pool.Close)
 	}
-	var c urdr.Cell
 	var err error
+	var reopen func() (urdr.Cell, error)
+	var storage func() (recovery.Storage, error)
 	switch os.Getenv("URDR_TEST_CELL") {
 	case "memory":
-		c = urdrtest.NewClusterWithOptions(urdrtest.ClusterOptions{Shards: shards, OutcomeRetention: retention})
+		m := urdrtest.NewClusterWithOptions(urdrtest.ClusterOptions{Shards: shards, OutcomeRetention: retention})
+		c = m
+		reopen = func() (urdr.Cell, error) { return m.Reopen() }
+		storage = func() (recovery.Storage, error) { return m.Recovery(), nil }
 	case "foundationdb":
 		id := "test-" + rand.Text()
-		c, err = foundationdb.OpenDomain(os.Getenv("URDR_TEST_FDB_CLUSTER_FILE"), id, id, shards, foundationdb.WithOutcomeRetention(retention))
+		file := os.Getenv("URDR_TEST_FDB_CLUSTER_FILE")
+		reopen = func() (urdr.Cell, error) {
+			return foundationdb.OpenDomain(file, id, id, shards, foundationdb.WithOutcomeRetention(retention))
+		}
+		storage = func() (recovery.Storage, error) {
+			return foundationdb.OpenDomainRecovery(t.Context(), file, id, id, shards)
+		}
+		c, err = reopen()
 	case "postgres", "":
-		c, err = postgres.NewCell(t.Context(), pool, postgres.WithShards(shards), postgres.WithOutcomeRetention(retention))
+		reopen = func() (urdr.Cell, error) {
+			return postgres.NewCell(t.Context(), pool, postgres.WithShards(shards), postgres.WithOutcomeRetention(retention))
+		}
+		storage = func() (recovery.Storage, error) { return postgres.NewRecovery(t.Context(), pool) }
+		c, err = reopen()
 	default:
 		t.Fatal("unknown URDR_TEST_CELL")
 	}
@@ -123,7 +147,32 @@ func testCellStore(t *testing.T, shards int, retention time.Duration, opts ...po
 			t.Error(err)
 		}
 	})
-	return pool, func() urdr.Cell { return c }
+	return pool, c, func() urdr.Cell {
+		t.Helper()
+		s, err := storage()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Isolate(t.Context(), recovery.NewEpoch()); err != nil {
+			t.Fatal(err)
+		}
+		report, err := s.Inspect(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		a := recovery.Approval{Epoch: report.Epoch, Digest: report.Digest(), Operator: "test", Evidence: map[recovery.Question]string{}}
+		for _, q := range report.Questions {
+			a.Evidence[q] = "nothing was lost"
+		}
+		if err := s.Resume(t.Context(), a); err != nil {
+			t.Fatal(err)
+		}
+		c, err := reopen()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
 }
 
 // fixture is an app on a fresh database with the account stream, its
@@ -262,27 +311,29 @@ func countEvents(t *testing.T, c urdr.Cell) int {
 // nextPosition constructs a well-formed position not yet in the log.
 func nextPosition(t *testing.T, position string) string {
 	t.Helper()
-	source, local, err := store.PositionSource(position)
+	pos, err := store.ParsePosition(position)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(local) == 15 && local[:2] == "v1" {
-		b := []byte(local)
+	if len(pos.Local) == 15 && pos.Local[:2] == "v1" {
+		b := []byte(pos.Local)
 		b[len(b)-1]++
-		return store.ScopePosition(source, string(b))
+		pos.Local = string(b)
+		return pos.String()
 	}
-	k, err := store.ParseEventKey(local)
+	k, err := store.ParseEventKey(pos.Local)
 	if err != nil {
 		t.Fatal(err)
 	}
 	k.Seq++
-	return store.ScopePosition(source, k.String())
+	pos.Local = k.String()
+	return pos.String()
 }
 
 func localToken(token string) string {
-	_, local, err := store.PositionSource(token)
+	pos, err := store.ParsePosition(token)
 	if err != nil {
 		return token
 	}
-	return local
+	return pos.Local
 }

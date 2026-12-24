@@ -9,13 +9,14 @@ import (
 	"github.com/apple/foundationdb/bindings/go/src/fdb/tuple"
 
 	v "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/internal/logposition"
 	"github.com/mashiro/urdr/store"
 )
 
 // A directory block lists its newest decision first. Any range of versions
 // must get the stamps that the decisions' transactions gave them.
 func TestBlockPositions(t *testing.T) {
-	g := &gateway{source: "s", blockEntries: 8}
+	g := &gateway{source: "s", blockEntries: 8, log: logposition.Versionstamp("s", 8, logposition.Started("one"))}
 	var block []byte
 	var stamps []tuple.Versionstamp
 	for i, events := range []int{2, 1, 4, 2} {

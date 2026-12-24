@@ -163,6 +163,9 @@ func (g *gateway) blockPage(tx fdb.ReadTransaction, ref store.StreamRef, after, 
 		if proto.Unmarshal(checkedBody(f.MustGet()), rec) != nil || !rec.HasEvent() || rec.GetPosition() != "" || streamRef(rec) != ref || rec.GetVersion() != after+uint64(i)+1 {
 			return nil, gap()
 		}
+		if err := g.checkEpoch(j, stamps[i].Bytes(), rec); err != nil {
+			return nil, err
+		}
 		rec.SetPosition(g.position(j, stamps[i].Bytes()))
 		records[i] = rec
 	}

@@ -33,7 +33,7 @@ func TestApplyOnceRefusesPositionsItCannotTell(t *testing.T) {
 		position string
 		take     func([]string) []string
 	}{
-		"padded by a fixed-width column": {"s1.a", func(p []string) []string { return []string{p[0] + " "} }},
+		"padded by a fixed-width column": {"e1.YQ.YQ.YQ", func(p []string) []string { return []string{p[0] + " "} }},
 		"none on the event":              {"", func(p []string) []string { return p }},
 	} {
 		r := &fakeReceipts{take: c.take}

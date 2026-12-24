@@ -41,16 +41,16 @@ func (k EventKey) String() string {
 }
 
 // ParseEventKey parses an event key formatted as "<shard>:<seq>".
-// Scoped positions are accepted for diagnostics without validating the source.
-// Validate with LocalPosition before using them against a database.
+// It also reads a whole Position, without validating its source and epoch. The
+// caller validates them before it uses the key against a database.
 // An empty string returns the zero EventKey and nil error.
 func ParseEventKey(s string) (EventKey, error) {
-	if strings.HasPrefix(s, "s1.") {
-		_, local, err := PositionSource(s)
+	if strings.HasPrefix(s, positionFormat) {
+		p, err := ParsePosition(s)
 		if err != nil {
 			return EventKey{}, err
 		}
-		s = local
+		s = p.Local
 	}
 	if s == "" {
 		return EventKey{}, nil

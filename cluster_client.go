@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"log/slog"
-	"net/http"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -1031,22 +1030,6 @@ func (r *Reactor) runRemoteBatch(ctx context.Context, records []store.Record) (i
 		return n, errors.New(incomplete)
 	}
 	return n, err
-}
-
-func checkEndpoint(ctx context.Context, client *http.Client, endpoint string) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint+"/readyz", nil)
-	if err != nil {
-		return err
-	}
-	resp, err := client.Do(req)
-	if err != nil {
-		return connect.NewError(connect.CodeUnavailable, "storage endpoint unavailable")
-	}
-	_ = resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return connect.NewError(connect.CodeUnavailable, "storage endpoint not ready")
-	}
-	return nil
 }
 
 func (r *Reactor) pauseRemote(ctx context.Context, paused bool) error {

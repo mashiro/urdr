@@ -18,7 +18,9 @@ func (c *Cluster) GetState(ctx context.Context, r *v.GetStateRequest) (*v.GetSta
 	if err := cellstate.Validate(c.shards, j, r.GetKeys()...); err != nil {
 		return nil, err
 	}
-	c.mu.Lock()
+	if err := c.lock(); err != nil {
+		return nil, err
+	}
 	defer c.mu.Unlock()
 	var marker *v.StateEntry
 	if r.GetSubscriber() != "" {
@@ -36,7 +38,9 @@ func (c *Cluster) ScanState(ctx context.Context, r *v.ScanStateRequest) (*v.Scan
 	if err := cellstate.Validate(c.shards, j); err != nil {
 		return nil, err
 	}
-	c.mu.Lock()
+	if err := c.lock(); err != nil {
+		return nil, err
+	}
 	defer c.mu.Unlock()
 	var keys []string
 	for k := range c.state[j] {
@@ -58,7 +62,9 @@ func (c *Cluster) ApplyState(ctx context.Context, r *v.ApplyStateRequest) (*v.Ap
 	if err := cellstate.Validate(c.shards, j, cellstate.Keys(r)...); err != nil {
 		return nil, err
 	}
-	c.mu.Lock()
+	if err := c.lock(); err != nil {
+		return nil, err
+	}
 	defer c.mu.Unlock()
 	return c.applyState(r)
 }

@@ -45,7 +45,7 @@ func readParks(ctx context.Context, db stateReader, j int16, name string) (cells
 func (c *cell) pullParked(ctx context.Context, tx pgx.Tx, name string, lane grantRow, parks cellstate.Parks, ref store.StreamRef) (*v.PullDeliveryResponse, error) {
 	from := parks.Next(ref)
 	rows, err := tx.Query(ctx, `SELECT shard, seq, stream_type, stream_id, version, event_case, data, recorded_at,
- command, run_id, caused_by, correlation_id, actor, trace_parent, coalesce(stored_at,recorded_at)
+ command, run_id, caused_by, correlation_id, actor, trace_parent, coalesce(stored_at,recorded_at), epoch
  FROM urdr_events WHERE shard=$1 AND stream_type=$2 AND stream_id=$3 AND version>=$4 AND seq<=$5 ORDER BY version LIMIT 257`, lane.shard, ref.Type, ref.ID, from, lane.checkpoint)
 	if err != nil {
 		return nil, err

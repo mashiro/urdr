@@ -14,6 +14,7 @@ import (
 type Storage interface {
 	urdrv1connect.CellStateServiceClient
 	Shards() int
+	Epoch() string
 	ShardOf(string) (int, error)
 	ComparePositions(string, string) (int, bool)
 }
