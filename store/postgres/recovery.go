@@ -70,7 +70,7 @@ func NewRecovery(ctx context.Context, pool *pgxpool.Pool, epochs recovery.EpochR
 
 func (r recoveryStorage) Close() error { r.db.Close(); return nil }
 
-func (r recoveryStorage) identity(ctx context.Context, tx pgx.Tx) (*binding, map[string]string, error) {
+func (r recoveryStorage) identity(ctx context.Context, tx querier) (*binding, map[string]string, error) {
 	meta, err := readMeta(ctx, tx)
 	if err != nil {
 		return nil, nil, err
@@ -244,6 +244,22 @@ func (r recoveryStorage) inspectEmission(ctx context.Context, tx pgx.Tx) error {
 	return emission.Inspect(emissionGet(ctx, tx, ""), controls...)
 }
 
+// Reconcile works through a cell in the epoch of Isolate, which nobody else can
+// open.
+func (r recoveryStorage) Reconcile(ctx context.Context, ledger recovery.ErasureLedger) error {
+	b, meta, err := r.identity(ctx, r.db.pool)
+	if err != nil {
+		return err
+	}
+	if _, err := restore.NewReport(b.source, b.History(), meta["isolated"] != ""); err != nil {
+		return err
+	}
+	c := &cell{binding: b, db: newStore(r.db.pool, newOptions([]Option{WithShards(r.db.shards)}))}
+	c.db.bound.Store(b)
+	c.emission = &emissionStore{c: c}
+	return emission.Reconcile(ctx, c.emission, ledger)
+}
+
 func (r recoveryStorage) Inspect(ctx context.Context) (*recovery.Report, error) {
 	var out *recovery.Report
 	err := r.tx(ctx, func(tx pgx.Tx) error {
@@ -371,6 +387,11 @@ func (r recoveryStorage) inspect(ctx context.Context, tx pgx.Tx, b *binding, iso
 		}
 		report.Problems = append(report.Problems, problem)
 	}
+	missing, err := emission.InspectErasures(emissionGet(ctx, tx, ""), b.Epoch())
+	if err != nil {
+		return nil, err
+	}
+	report.Problems = append(report.Problems, missing...)
 	rows, err := tx.Query(ctx, `SELECT key,value FROM urdr_cell_state WHERE key LIKE $1`, cellstate.TimerPrefix+"%")
 	if err != nil {
 		return nil, err

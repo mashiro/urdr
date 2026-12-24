@@ -53,3 +53,9 @@ func TestTokenExpiry(t *testing.T) {
 		return urdrtest.NewClusterWithOptions(urdrtest.ClusterOptions{TokenLifetime: lifetime}), nil
 	})
 }
+
+func TestTrackedViewErasures(t *testing.T) {
+	viewtest.RunErasures(t, func(t *testing.T) celltest.Storage {
+		return memoryStorage{urdrtest.NewCluster(), recovery.EpochDirectory(t.TempDir())}
+	})
+}

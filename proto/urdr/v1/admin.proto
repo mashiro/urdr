@@ -5,6 +5,7 @@ package urdr.v1;
 import "google/protobuf/descriptor.proto";
 import "google/protobuf/duration.proto";
 import "google/protobuf/timestamp.proto";
+import "urdr/v1/erasure.proto";
 import "urdr/v1/urdr.proto";
 
 option go_package = "github.com/mashiro/urdr/gen/urdr/v1;urdrv1";
@@ -31,6 +32,10 @@ service AdminService {
   // The streams that wait for a reactor to handle a failed event of theirs,
   // while it goes on with the others.
   rpc ListParkedStreams(ListParkedStreamsRequest) returns (ListParkedStreamsResponse);
+  // The erasures that have not ended (Stream.BeginErasure). Each names the
+  // tracked Views that it erases from besides the Cell. One without any erases
+  // in the Cell alone, whatever handlers keep elsewhere.
+  rpc ListRunningErasures(ListRunningErasuresRequest) returns (ListRunningErasuresResponse);
   // What operators did to the reactors and scheduled commands, newest first.
   rpc ListRequests(ListRequestsRequest) returns (ListRequestsResponse);
   // The streams of a type that have events, in storage order.
@@ -230,6 +235,15 @@ message SetReactorHandlerVersionRequest {
 }
 
 message SetReactorHandlerVersionResponse {}
+
+message ListRunningErasuresRequest {}
+
+message ListRunningErasuresResponse {
+  repeated StreamErasure erasures = 1;
+  // Whether the erasures of the Cell are also recorded in a ledger that no
+  // restore takes back (WithErasureLedger).
+  bool recorded_outside = 2;
+}
 
 message ListParkedStreamsRequest {
   // A reactor's name.

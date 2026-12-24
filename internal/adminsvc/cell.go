@@ -20,6 +20,7 @@ type CellReader interface {
 	cellstate.Cell
 	urdrv1connect.CellInspectServiceClient
 	ReadStreamPage(context.Context, *v.ReadStreamPageRequest) (*v.ReadStreamPageResponse, error)
+	ListErasures(context.Context, *v.ListErasuresRequest) (*v.ListErasuresResponse, error)
 }
 
 // Follow sends events after a watch's initial cursor.

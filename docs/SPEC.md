@@ -377,6 +377,30 @@ release wait in the same way before activation.
   does. Only an operation replaces it (see *Switching generations*). Registration can be repeated after any interruption. An event whose case
   a release does not know fails, unless the View selects other cases and the
   stream has no conversion. An ordinary View stores none of this.
+- **Erasing a stream from the Cell and its Views**. `Delete` works on the Cell
+  alone, and refuses a stream that a [tracked View](API.md#tracked-views)
+  applies. An erasure is an operation with an ID that also covers these Views,
+  with every generation that has a position, retired ones included.
+  1. *Close*. The stream takes no commands. The operation fixes the Views that
+     take part. It excludes a switch of them, and no subscriber can start that
+     would still get events of this stream type.
+  2. *Prepare*. Each application tries its part in a transaction that it rolls
+     back. If a View has to be rebuilt afterwards, the Cell also closes the events
+     of the Actions that need its public generation, and waits until they have
+     handled the stored ones, also of other streams.
+  3. *Decide*. One transaction of the Cell checks that everything has handled the
+     stream and marks it erased. An abort before that leaves the stream as it was.
+     There is none afterwards.
+  4. *Erase*. Each application erases its tables and turns the evidence of the
+     events into `ViewErased` in one transaction, so a late update finds nothing
+     to apply. Then the Cell removes the events.
+
+  Every step can be repeated and compares the epoch and the stage. The
+  application can keep a ledger that no restore takes back. The operation is
+  recorded there before its decision, and its decision before anything is erased
+  from a View. An abort is recorded before the stream opens. The guarantee
+  ends at the registered Views. urdr does not know of other copies, of data that
+  was already read or of effects that were already sent.
 - **Switching generations**. An operation makes another generation of a tracked
   View public. The application's database holds one record per View with the
   public generation, the retired ones and the last operation. A transaction of
@@ -620,8 +644,11 @@ An external epoch registry reserves each new name once and allows one opening
 attempt, even across restores of an isolated copy. All operators must use
 the same durable registry. Loss of the registry or using an independent copy
 breaks this guarantee. urdr cannot tell that a database was restored before
-the operator says so or that an answer is wrong. It cannot delete streams in an
-isolated database yet, so one that lacks deletions must stay isolated. See
+the operator says so or that an answer is wrong. With a ledger of the
+[erasures](API.md#erasing-a-stream), the isolated database erases again what was
+erased after the backup, and does not open while the end of one is unknown. Each
+tracked View does the same before it registers. Deletions that nobody recorded
+come back. See
 [OPERATIONS.md](OPERATIONS.md#restoring-an-earlier-state).
 
 ## Not in scope

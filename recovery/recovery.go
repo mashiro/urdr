@@ -12,9 +12,11 @@
 //     Cell that was opened before, revokes the grants and pauses the
 //     subscribers. No Cell opens until Resume, and a subscriber that the backup
 //     does not have starts paused too.
-//  3. Inspect checks the storage. It also lists the questions that the storage
+//  3. Reconcile erases again what an ErasureLedger says was erased after the
+//     backup. A storage whose application writes no ledger does not need it.
+//  4. Inspect checks the storage. It also lists the questions that the storage
 //     cannot answer, such as which events were sent to other systems.
-//  4. Resume opens the storage, with an answer to each of those questions. The
+//  5. Resume opens the storage, with an answer to each of those questions. The
 //     subscribers stay paused, and an operator resumes them one by one.
 //
 // Nothing here resumes by itself.
@@ -44,6 +46,15 @@ type Storage interface {
 	// the given one, which comes from NewEpoch. It keeps the source and the IDs
 	// of the events. A call with the same epoch completes an earlier one.
 	Isolate(ctx context.Context, epoch string) error
+	// Reconcile takes in what the ledger knows and the backup does not. It erases
+	// the streams whose erasure was decided, and releases those whose erasure was
+	// aborted. An operation that was only prepared can have ended either way after
+	// the backup, unless the storage still has its decision. Inspect then reports
+	// it as a problem: find out how it ended, or decide it now, because nothing
+	// was erased yet. Record that with ErasureLedger.FinishErasure, and call
+	// Reconcile again. It refuses a storage that is not isolated and a ledger that
+	// lacks a decision of the storage.
+	Reconcile(ctx context.Context, ledger ErasureLedger) error
 	// Inspect reads the whole storage. It refuses one that is not isolated.
 	Inspect(ctx context.Context) (*Report, error)
 	// Resume lets Cells open the storage again. It inspects the storage once
@@ -84,8 +95,10 @@ type Problem struct{ Check, Detail string }
 type Question string
 
 const (
-	// Deletions: no stream was deleted after the backup. One that was can be read
-	// again as soon as the storage is open, and nothing here can delete it before.
+	// Deletions: every stream that was deleted after the backup is in the ledger
+	// that Reconcile took in. Any other one can be read again as soon as the
+	// storage is open. To delete it before, add it to a ledger, prepared and
+	// decided, and call Reconcile.
 	Deletions Question = "deletions"
 	// Decisions: the skips, pauses and other operator decisions made after the
 	// backup are made again, or are no longer needed.

@@ -94,11 +94,24 @@ The [Quint models](../../proofs/README.md) check separate assumptions.
   operation after every step, race the comparison and restore the Cell.
   [Switches](../../proofs/protocol/Switches.qnt) and
   [Omissions](../../proofs/protocol/Omissions.qnt) model the order.
-- [ ] §7.4. Coordinate erasure with dependencies and publication. Include
-  other orders, a participant joining during erasure and interrupted work.
-- [ ] §8.1. Reconcile surviving evidence before reopening. Restore both
-  stores after a skip, pending deletion, lost branch, cancellation or
-  give-up. Check old grants, reservations and unfinished administration.
+- [x] §7.4. An [erasure](../../erasure.go) fixes the Views that take part,
+  excludes registrations and switches, and can be aborted until the
+  [Cell decides](../../internal/emission/erasure.go).
+  [Cell tests](../../celltest/erasures.go) cover other orders that need the View,
+  a participant that joins and a busy stream.
+  [Application tests](../../tests/erasure_test.go) stop the operation after every
+  step. [Erasures](../../proofs/protocol/Erasures.qnt) and
+  [ErasureDependents](../../proofs/protocol/ErasureDependents.qnt) model the
+  order. An Action that is gone from the code still counts as a dependent.
+- [ ] §8.1. Reconcile surviving evidence before reopening. Done for erasures:
+  [Reconcile](../../internal/emission/reconcile.go) takes a
+  [ledger](../../recovery/erasures.go) outside of all backups into the Cell, and
+  each View takes it in before it registers.
+  [ErasureLedger](../../proofs/protocol/ErasureLedger.qnt) models it, and tests
+  restore [the Cell](../../celltest/restore_erasures.go) and
+  [either database or both](../../tests/viewtest/erasures.go). Still restore both
+  stores after a skip, lost branch, cancellation or give-up. Check old
+  reservations and unfinished administration.
 - [ ] §§8.2, 9.1. Expose outstanding work, stops and recovery procedures.
   Bound history reads and account for retained evidence and contention.
 

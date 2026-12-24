@@ -13,6 +13,7 @@ import (
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/cellstate"
 	"github.com/mashiro/urdr/internal/emission"
+	"github.com/mashiro/urdr/recovery"
 	"github.com/mashiro/urdr/store"
 )
 
@@ -61,9 +62,19 @@ func WithRebuildAfterErase() EraseOption { return func(o *eraseOptions) { o.rebu
 // viewEraser erases from one View, whose transaction type it hides.
 type viewEraser struct {
 	rebuild bool
-	// run erases what the operation covers, or tries to and rolls back.
-	run func(ctx context.Context, op *v.StreamErasure, positions []string, trial bool) error
+	run     func(ctx context.Context, op *v.StreamErasure, positions []string, how eraseMode) error
 }
+
+type eraseMode int
+
+const (
+	// eraseTrial rolls back what it did.
+	eraseTrial eraseMode = iota
+	eraseNow
+	// eraseAgain is for a database that a restore took back to before the
+	// erasure. It holds no generation that was built without the stream.
+	eraseAgain
+)
 
 type eraserKey struct{ view, streamType string }
 
@@ -109,8 +120,8 @@ func OnErase[Tx any, S State[S, E], E proto.Message](
 	if app.erasers == nil {
 		app.erasers = map[eraserKey]*viewEraser{}
 	}
-	app.erasers[key] = &viewEraser{rebuild: o.rebuild, run: func(ctx context.Context, op *v.StreamErasure, positions []string, trial bool) error {
-		return view.erase(ctx, db, op, positions, erase, o.rebuild, trial)
+	app.erasers[key] = &viewEraser{rebuild: o.rebuild, run: func(ctx context.Context, op *v.StreamErasure, positions []string, how eraseMode) error {
+		return view.erase(ctx, db, op, positions, erase, o.rebuild, how)
 	}}
 }
 
@@ -119,8 +130,8 @@ var errTrial = errors.New("urdr: the erasure was only tried")
 
 // erase runs the application's function and changes the evidence and the
 // authority of the View in one transaction.
-func (t *TrackedView[Tx]) erase(ctx context.Context, db ViewErasureStore[Tx], op *v.StreamErasure, positions []string, erase func(context.Context, Tx, string, string) error, rebuild, trial bool) error {
-	serving := ""
+func (t *TrackedView[Tx]) erase(ctx context.Context, db ViewErasureStore[Tx], op *v.StreamErasure, positions []string, erase func(context.Context, Tx, string, string) error, rebuild bool, how eraseMode) error {
+	trial, serving := how == eraseTrial, ""
 	if trial {
 		now, err := t.r.app.cell.ReadView(ctx, v.ReadViewRequest_builder{View: t.name}.Build())
 		if err != nil {
@@ -160,7 +171,7 @@ func (t *TrackedView[Tx]) erase(ctx context.Context, db ViewErasureStore[Tx], op
 		}
 		a.Erasures++
 		if rebuild {
-			a = a.void(op, t.name, generations)
+			a = a.void(op, t.name, generations, how == eraseAgain)
 		}
 		if err := db.Save(ctx, tx, t.name, a); err != nil {
 			return err
@@ -180,16 +191,20 @@ func (t *TrackedView[Tx]) erase(ctx context.Context, db ViewErasureStore[Tx], op
 	}
 }
 
-// void ends the generations that take part in the operation. One that the Cell
-// has not accepted has empty tables and can still begin.
-func (a ViewAuthority) void(op *v.StreamErasure, view string, generations []ViewGeneration) ViewAuthority {
+// void ends all generations, or those that take part in the operation: one that
+// the Cell has not accepted has empty tables and can still begin.
+func (a ViewAuthority) void(op *v.StreamErasure, view string, generations []ViewGeneration, all bool) ViewAuthority {
+	var names []string
+	for _, p := range op.GetParticipants() {
+		if p.GetView() == view {
+			names = p.GetGenerations()
+		}
+	}
 	a.Public = ""
 	a.Retired = slices.Clone(a.Retired)
-	for _, p := range op.GetParticipants() {
-		for _, g := range generations {
-			if p.GetView() == view && slices.Contains(p.GetGenerations(), view+"@"+g.Name) && !slices.Contains(a.Retired, g.ID) {
-				a.Retired = append(a.Retired, g.ID)
-			}
+	for _, g := range generations {
+		if (all || slices.Contains(names, view+"@"+g.Name)) && !slices.Contains(a.Retired, g.ID) {
+			a.Retired = append(a.Retired, g.ID)
 		}
 	}
 	return a
@@ -261,7 +276,8 @@ func (s *Stream[S, E]) BeginErasure(ctx context.Context, id, operationID string,
 		return nil, err
 	}
 	out, err := s.app.cell.BeginErasure(ctx, v.BeginErasureRequest_builder{SourceEpoch: now.GetSourceEpoch(), OperationId: operationID,
-		StreamType: s.typ, StreamId: id, Subscribers: followers, IgnoredSubscribers: o.ignored}.Build())
+		StreamType: s.typ, StreamId: id, Subscribers: followers, IgnoredSubscribers: o.ignored,
+		RecordedOutside: s.app.ledger != nil}.Build())
 	if err != nil {
 		return nil, err
 	}
@@ -380,12 +396,15 @@ func (e *Erasure) advance(ctx context.Context) error {
 	cell := e.app.cell
 	if !e.Decided() {
 		if err := e.each(ctx, v.ErasureParticipant_STATE_LISTED, func(view string, r *viewEraser, positions []string) (*v.StreamErasure, error) {
-			if err := r.run(ctx, e.op, positions, true); err != nil {
+			if err := r.run(ctx, e.op, positions, eraseTrial); err != nil {
 				return nil, err
 			}
 			out, err := cell.ReadyErasure(ctx, v.ReadyErasureRequest_builder{SourceEpoch: e.epoch, OperationId: e.OperationID(), View: view, Rebuild: r.rebuild}.Build())
 			return out.GetErasure(), err
 		}); err != nil {
+			return err
+		}
+		if done, err := e.prepare(ctx); err != nil || done {
 			return err
 		}
 		out, err := cell.DecideErasure(ctx, v.DecideErasureRequest_builder{SourceEpoch: e.epoch, OperationId: e.OperationID()}.Build())
@@ -396,8 +415,14 @@ func (e *Erasure) advance(ctx context.Context) error {
 		e.app.cache.forgetStream(e.ref())
 		return nil
 	}
+	// Until this is recorded, a restore could bring back what is erased here.
+	if err := e.record(ctx, func(l recovery.ErasureLedger, entry recovery.Erasure) error {
+		return l.FinishErasure(ctx, entry, recovery.ErasureDecided)
+	}); err != nil {
+		return err
+	}
 	if err := e.each(ctx, v.ErasureParticipant_STATE_READY, func(view string, r *viewEraser, positions []string) (*v.StreamErasure, error) {
-		if err := r.run(ctx, e.op, positions, false); err != nil {
+		if err := r.run(ctx, e.op, positions, eraseNow); err != nil {
 			return nil, err
 		}
 		out, err := cell.ConfirmErasure(ctx, v.ConfirmErasureRequest_builder{SourceEpoch: e.epoch, OperationId: e.OperationID(), View: view}.Build())
@@ -410,6 +435,43 @@ func (e *Erasure) advance(ctx context.Context) error {
 		e.op = out.GetErasure()
 	}
 	return err
+}
+
+// record passes the entry of the operation to the ledger that the Cell says it
+// has.
+func (e *Erasure) record(ctx context.Context, write func(recovery.ErasureLedger, recovery.Erasure) error) error {
+	if !e.op.GetRecordedOutside() {
+		return nil
+	}
+	if e.app.ledger == nil {
+		return errNoLedger()
+	}
+	entry := recovery.Erasure{Source: e.app.source, Epoch: e.op.GetEpoch(), Operation: e.OperationID(), StreamType: e.StreamType(), StreamID: e.StreamID()}
+	for _, p := range e.op.GetParticipants() {
+		entry.Views = append(entry.Views, p.GetView())
+	}
+	err := write(e.app.ledger, entry)
+	if err == nil || ctx.Err() != nil {
+		return err
+	}
+	return fmt.Errorf("urdr: the ledger of the erasure %q: %w", e.OperationID(), err)
+}
+
+func errNoLedger() error {
+	return connect.NewError(connect.CodeFailedPrecondition, "the erasures of this Cell are recorded in a ledger: give the App the same one (WithErasureLedger)")
+}
+
+// prepare records the operation before anybody can decide it. It reports done
+// when another process has gone on meanwhile, so that the ledger has its end.
+func (e *Erasure) prepare(ctx context.Context) (done bool, err error) {
+	err = e.record(ctx, func(l recovery.ErasureLedger, entry recovery.Erasure) error { return l.PrepareErasure(ctx, entry) })
+	if connect.CodeOf(err) != connect.CodeAlreadyExists {
+		return false, err
+	}
+	if e.refresh(ctx) == nil && e.op.GetStage() != v.StreamErasure_STAGE_PREPARING {
+		return true, nil
+	}
+	return false, err
 }
 
 // each calls do for the participants in the state that this App has a function
@@ -466,9 +528,119 @@ func (e *Erasure) Abort(ctx context.Context) (err error) {
 		return err
 	}
 	e.op = aborted.GetErasure()
+	// Nobody can decide it any more. The stream opens when a restore knows that too.
+	if err := e.record(ctx, func(l recovery.ErasureLedger, entry recovery.Erasure) error {
+		err := l.FinishErasure(ctx, entry, recovery.ErasureAborted)
+		if connect.CodeOf(err) != connect.CodeNotFound {
+			return err
+		}
+		if err := l.PrepareErasure(ctx, entry); err != nil && connect.CodeOf(err) != connect.CodeAlreadyExists {
+			return err
+		}
+		return l.FinishErasure(ctx, entry, recovery.ErasureAborted)
+	}); err != nil {
+		return err
+	}
 	released, err := e.app.cell.ReleaseErasure(ctx, v.ReleaseErasureRequest_builder{SourceEpoch: e.epoch, OperationId: e.OperationID()}.Build())
 	if err == nil {
 		e.op = released.GetErasure()
 	}
 	return err
+}
+
+// WithErasureLedger records every erasure of the App in a ledger that no restore
+// takes back, for example a recovery.ErasureDirectory. Then a backup from before
+// an erasure can be used again: recovery.Storage.Reconcile erases the stream in
+// the restored Cell, and the App erases it from its Views before they go on.
+//
+// Give the same ledger to every App on the Cell that has tracked Views or erases.
+// The first erasure with a ledger makes it a rule for the Cell: BeginErasure
+// without one and Stream.Delete fail with FailedPrecondition from then on.
+func WithErasureLedger(ledger recovery.ErasureLedger) Option {
+	if ledger == nil {
+		panic("urdr: WithErasureLedger needs a ledger")
+	}
+	return func(a *App) { a.ledger = ledger }
+}
+
+// ReapplyErasures erases from the tracked Views of this App everything that the
+// ledger says was erased. Call it after the application's database was restored
+// and the Cell was not, before any process uses the database. A View whose Cell
+// was restored does the same by itself when it registers.
+func (a *App) ReapplyErasures(ctx context.Context) error {
+	if a.ledger == nil {
+		return errNoLedger()
+	}
+	seen := map[string]bool{}
+	for _, r := range a.reactors {
+		view, ok := r.owner.(interface {
+			viewName() string
+			eraseAgain(context.Context) error
+		})
+		if !ok || seen[view.viewName()] {
+			continue
+		}
+		seen[view.viewName()] = true
+		if err := view.eraseAgain(ctx); err != nil {
+			return undecided(err)
+		}
+	}
+	return nil
+}
+
+func (t *TrackedView[Tx]) viewName() string { return t.name }
+
+// eraseAgain erases what the ledger says was erased from the View, and records
+// that the View has taken in the ledger in this epoch. What the database still
+// knows to be erased it leaves alone.
+func (t *TrackedView[Tx]) eraseAgain(ctx context.Context) error {
+	app := t.r.app
+	known, err := app.cell.ListErasures(ctx, &v.ListErasuresRequest{})
+	if err != nil {
+		return err
+	}
+	if known.GetRecordedOutside() && app.ledger == nil {
+		return errNoLedger()
+	}
+	var erased []recovery.Erasure
+	if app.ledger != nil {
+		if err := app.ledger.VisitErasures(ctx, func(e recovery.Erasure, result recovery.ErasureResult) error {
+			if e.Source == app.source && result == recovery.ErasureDecided && slices.Contains(e.Views, t.name) {
+				erased = append(erased, e)
+			}
+			return nil
+		}); err != nil {
+			return fmt.Errorf("urdr: reading the ledger of the erasures: %w", err)
+		}
+	}
+	for _, e := range erased {
+		op, err := app.Erasure(ctx, e.Operation)
+		if err != nil && connect.CodeOf(err) != connect.CodeNotFound {
+			return err
+		}
+		if err != nil || !op.Decided() || op.StreamType() != e.StreamType || op.StreamID() != e.StreamID {
+			return connect.Errorf(connect.CodeFailedPrecondition,
+				"the Cell does not have the erasure %q that the ledger has: it was restored without recovery.Storage.Reconcile, or the ledger is of another Cell", e.Operation)
+		}
+		r := app.erasers[eraserKey{t.name, e.StreamType}]
+		if r == nil {
+			return connect.Errorf(connect.CodeFailedPrecondition, "a stream %q was erased from the View %q, which has no OnErase for it", e.StreamType, t.name)
+		}
+		// The Cell has positions left only while the operation still runs.
+		positions, err := op.positions(ctx)
+		if err != nil {
+			return err
+		}
+		if err := r.run(ctx, op.op, positions, eraseAgain); err != nil {
+			return err
+		}
+	}
+	return t.db.Transact(ctx, func(tx Tx) error {
+		a, err := t.db.Lock(ctx, tx, t.name)
+		if err != nil {
+			return err
+		}
+		a.Reconciled = t.log().epoch
+		return t.db.Save(ctx, tx, t.name, a)
+	})
 }

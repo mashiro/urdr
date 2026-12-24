@@ -125,7 +125,7 @@ func TestViewsKeepTheAuthorityOfAView(t *testing.T) {
 		t.Errorf("the registration made the authority %+v", got)
 	}
 	for _, stage := range []urdr.ViewSwitchStage{urdr.ViewFrozen, urdr.ViewPublished, urdr.ViewAborted} {
-		want := urdr.ViewAuthority{Public: g.ID, Retired: []string{"a", "A"}, Erasures: 7,
+		want := urdr.ViewAuthority{Public: g.ID, Retired: []string{"a", "A"}, Erasures: 7, Reconciled: "now",
 			Switch: urdr.ViewSwitchRecord{Operation: "change", Number: 3, Stage: stage, From: g.ID, To: "second", Erasures: 6}}
 		if _, err := change(t.Context(), s, func(a *urdr.ViewAuthority) { *a = want }); err != nil {
 			t.Fatal(err)
@@ -133,8 +133,8 @@ func TestViewsKeepTheAuthorityOfAView(t *testing.T) {
 		if got := read(); !reflect.DeepEqual(got, want) {
 			t.Errorf("stored %+v, want %+v", got, want)
 		}
-		if got := evidence(t, s, "list", "v2"); got.Public != "v1" {
-			t.Errorf("the public generation is %q", got.Public)
+		if got := evidence(t, s, "list", "v2"); got.Public != "v1" || got.Reconciled != "now" {
+			t.Errorf("the public generation is %q, reconciled in %q", got.Public, got.Reconciled)
 		}
 	}
 	if err := s.Transact(t.Context(), func(tx pgx.Tx) error { return s.Save(t.Context(), tx, "other", urdr.ViewAuthority{}) }); err == nil {

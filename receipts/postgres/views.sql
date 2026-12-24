@@ -1,7 +1,7 @@
 -- Tables of an earlier release cannot say which side of a restore they belong
 -- to, or which generation may write.
 DO $$ BEGIN
-    IF EXISTS (SELECT FROM (VALUES ('urdr_view_generations', 'epoch'), ('urdr_views', 'erasures')) AS needed (tab, col)
+    IF EXISTS (SELECT FROM (VALUES ('urdr_view_generations', 'epoch'), ('urdr_views', 'reconciled')) AS needed (tab, col)
         WHERE EXISTS (SELECT FROM pg_attribute WHERE attrelid = to_regclass(tab) AND attnum > 0)
             AND NOT EXISTS (SELECT FROM pg_attribute WHERE attrelid = to_regclass(tab) AND attname = col)) THEN
         RAISE EXCEPTION 'the urdr_view tables are of an earlier version of urdr'
@@ -25,6 +25,7 @@ CREATE TABLE IF NOT EXISTS urdr_views (
     public_id text COLLATE "C",
     retired text[] COLLATE "C" NOT NULL DEFAULT '{}',
     erasures bigint NOT NULL DEFAULT 0,
+    reconciled text COLLATE "C",
     operation text COLLATE "C",
     operation_number bigint NOT NULL DEFAULT 0,
     stage text CHECK (stage IN ('frozen', 'published', 'aborted')),

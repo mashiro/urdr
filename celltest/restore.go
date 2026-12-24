@@ -54,6 +54,8 @@ func RunRestore(t *testing.T, open func(*testing.T) Storage) {
 	t.Run("deletions", func(t *testing.T) { checkRestoredDeletions(t, open(t)) })
 	t.Run("steps", func(t *testing.T) { checkRestoredSteps(t, open(t)) })
 	t.Run("interrupted deletions", func(t *testing.T) { checkInterruptedDeletions(t, open(t)) })
+	t.Run("erasures", func(t *testing.T) { checkRestoredErasures(t, open(t)) })
+	t.Run("foreign ledger", func(t *testing.T) { checkForeignLedger(t, open(t)) })
 	t.Run("emission", func(t *testing.T) { checkRestoredEmission(t, open(t)) })
 	t.Run("concurrent", func(t *testing.T) { checkIsolateConcurrent(t, open(t)) })
 }

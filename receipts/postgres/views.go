@@ -122,8 +122,8 @@ func (s *Views) Lock(ctx context.Context, tx pgx.Tx, view string) (urdr.ViewAuth
 	var a urdr.ViewAuthority
 	var stage string
 	if err := tx.QueryRow(ctx, `SELECT coalesce(public_id, ''), retired, erasures, coalesce(operation, ''), operation_number, coalesce(stage, ''),
-			coalesce(from_id, ''), coalesce(to_id, ''), erasures_at_freeze FROM urdr_views WHERE view = $1 FOR UPDATE`, view).
-		Scan(&a.Public, &a.Retired, &a.Erasures, &a.Switch.Operation, &a.Switch.Number, &stage, &a.Switch.From, &a.Switch.To, &a.Switch.Erasures); err != nil {
+			coalesce(from_id, ''), coalesce(to_id, ''), erasures_at_freeze, coalesce(reconciled, '') FROM urdr_views WHERE view = $1 FOR UPDATE`, view).
+		Scan(&a.Public, &a.Retired, &a.Erasures, &a.Switch.Operation, &a.Switch.Number, &stage, &a.Switch.From, &a.Switch.To, &a.Switch.Erasures, &a.Reconciled); err != nil {
 		return urdr.ViewAuthority{}, err
 	}
 	if stage == "" {
@@ -145,8 +145,8 @@ func (s *Views) Save(ctx context.Context, tx pgx.Tx, view string, a urdr.ViewAut
 		return fmt.Errorf("postgres: unknown stage %d of a switch", a.Switch.Stage)
 	}
 	changed, err := tx.Exec(ctx, `UPDATE urdr_views SET public_id = nullif($2, ''), retired = coalesce($3::text[], '{}'), erasures = $4, operation = nullif($5, ''),
-			operation_number = $6, stage = nullif($7, ''), from_id = nullif($8, ''), to_id = nullif($9, ''), erasures_at_freeze = $10 WHERE view = $1`,
-		view, a.Public, a.Retired, a.Erasures, a.Switch.Operation, a.Switch.Number, stage, a.Switch.From, a.Switch.To, a.Switch.Erasures)
+			operation_number = $6, stage = nullif($7, ''), from_id = nullif($8, ''), to_id = nullif($9, ''), erasures_at_freeze = $10, reconciled = nullif($11, '') WHERE view = $1`,
+		view, a.Public, a.Retired, a.Erasures, a.Switch.Operation, a.Switch.Number, stage, a.Switch.From, a.Switch.To, a.Switch.Erasures, a.Reconciled)
 	if err == nil && changed.RowsAffected() == 0 {
 		err = fmt.Errorf("postgres: save the authority of View %q after Lock", view)
 	}
@@ -256,9 +256,10 @@ func (s *Views) Evidence(ctx context.Context, tx pgx.Tx, own urdr.ViewGeneration
 	err := tx.QueryRow(ctx, `SELECT coalesce((SELECT p.generation FROM urdr_views v
 			JOIN urdr_view_generations p ON p.view = v.view AND p.id = v.public_id WHERE v.view = $1), ''),
 			coalesce((SELECT s.epoch FROM urdr_view_sources s WHERE s.source = $3), ''),
+			coalesce((SELECT v.reconciled FROM urdr_views v WHERE v.view = $1), ''),
 			g.id, g.source, g.epoch, g.contract
 		FROM (VALUES (1)) one LEFT JOIN urdr_view_generations g ON g.view = $1 AND g.generation = $2`,
-		own.View, own.Name, own.Source).Scan(&e.Public, &e.Epoch, &id, &source, &epoch, &contract)
+		own.View, own.Name, own.Source).Scan(&e.Public, &e.Epoch, &e.Reconciled, &id, &source, &epoch, &contract)
 	if err != nil {
 		return urdr.ViewEvidence{}, err
 	}

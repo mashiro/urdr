@@ -14,6 +14,7 @@ import (
 
 	"github.com/mashiro/urdr"
 	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/recovery"
 )
 
 // eraseFrom removes an account from the table of a generation.
@@ -174,6 +175,32 @@ func (r *ledgerRelease) migratedRelease(t *testing.T) *ledgerRelease {
 	return r
 }
 
+// failingLedger loses an answer as failing does.
+type failingLedger struct {
+	recovery.ErasureLedger
+	f *failing
+}
+
+func (l failingLedger) PrepareErasure(ctx context.Context, e recovery.Erasure) error {
+	return l.f.step(func() error { return l.ErasureLedger.PrepareErasure(ctx, e) })
+}
+
+func (l failingLedger) FinishErasure(ctx context.Context, e recovery.Erasure, result recovery.ErasureResult) error {
+	return l.f.step(func() error { return l.ErasureLedger.FinishErasure(ctx, e, result) })
+}
+
+func ends(t *testing.T, l recovery.ErasureLedger) map[string]recovery.ErasureResult {
+	t.Helper()
+	out := map[string]recovery.ErasureResult{}
+	if err := l.VisitErasures(t.Context(), func(e recovery.Erasure, result recovery.ErasureResult) error {
+		out[e.Operation] = result
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
 func (f *failing) BeginErasure(ctx context.Context, r *urdrv1.BeginErasureRequest) (out *urdrv1.BeginErasureResponse, err error) {
 	return out, f.step(func() (err error) { out, err = f.Cell.BeginErasure(ctx, r); return err })
 }
@@ -210,7 +237,9 @@ func TestAnErasureGoesOnAfterEveryInterruption(t *testing.T) {
 		t.Run(then, func(t *testing.T) {
 			t.Parallel()
 			overBoth(t, func(t *testing.T, cell urdr.Cell) {
+				ledger := recovery.ErasureDirectory(t.TempDir())
 				r := erasable(t, cell, "v1", "v2").migratedRelease(t)
+				urdr.WithErasureLedger(ledger)(r.app)
 				run(t, r.app)
 				aborted := 0
 				for at := int64(1); ; at++ {
@@ -226,6 +255,7 @@ func TestAnErasureGoesOnAfterEveryInterruption(t *testing.T) {
 					}}
 					f.at.Store(at)
 					crashing := releaseOn(t, r.books, f, f, r.sent, "v1", "v2").withErasure(eraseFrom)
+					urdr.WithErasureLedger(failingLedger{ledger, f})(crashing.app)
 					op, err := crashing.accounts.BeginErasure(ctx, account, id)
 					if err == nil {
 						err = op.Complete(ctx)
@@ -244,6 +274,9 @@ func TestAnErasureGoesOnAfterEveryInterruption(t *testing.T) {
 							aborted++
 							r.passed(t, r.put(t, account, 1))
 							r.wantTotals(t, account, 8, "v1", "v2")
+							if end := ends(t, ledger)[id]; end != recovery.ErasureAborted {
+								t.Errorf("step %d: the ledger says %q", at, end)
+							}
 							continue
 						}
 						// It had not begun, or it was decided.
@@ -255,6 +288,9 @@ func TestAnErasureGoesOnAfterEveryInterruption(t *testing.T) {
 						t.Fatalf("step %d: %v", at, err)
 					}
 					r.wantTotals(t, account, 0, "v1", "v2")
+					if end := ends(t, ledger)[id]; end != recovery.ErasureDecided {
+						t.Errorf("step %d: the ledger says %q", at, end)
+					}
 					if done {
 						if (aborted > 0) != (then == "abort") || len(r.running(t)) != 0 {
 							t.Errorf("%d operations were aborted, and %q still run", aborted, r.running(t))
@@ -487,4 +523,75 @@ func TestOnEraseIsRegisteredOnce(t *testing.T) {
 			register()
 		}()
 	}
+}
+
+// Nothing is erased while a restore could still bring it back.
+func TestAnErasureWaitsForItsLedger(t *testing.T) {
+	t.Parallel()
+	_, open := testStore(t)
+	cell, ctx := open(), awaitCtx(t)
+	if err := cell.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	r := erasable(t, cell, "v1").migratedRelease(t)
+	ledger := &readOnly{ErasureLedger: recovery.ErasureDirectory(t.TempDir())}
+	urdr.WithErasureLedger(ledger)(r.app)
+	run(t, r.app)
+	r.passed(t, r.put(t, "1", 7))
+	full := errors.New("no space left")
+
+	ledger.prepare = full
+	op := r.erase(t, "one", "1")
+	listed, err := adminClient(t, r.fixture).ListRunningErasures(ctx, &urdrv1.ListRunningErasuresRequest{})
+	if err != nil || !listed.GetRecordedOutside() || len(listed.GetErasures()) != 1 || listed.GetErasures()[0].GetParticipants()[0].GetView() != "ledger" {
+		t.Error("operators see", listed, err)
+	}
+	if err := op.Complete(ctx); !errors.Is(err, full) || op.Decided() {
+		t.Errorf("decided %t without a record: %v", op.Decided(), err)
+	}
+	if err := op.Abort(ctx); !errors.Is(err, full) {
+		t.Error("aborted without a record:", err)
+	}
+	_, err = r.deposit.Execute(ctx, depositReq("1", 1))
+	wantCode(t, err, connect.CodeUnavailable)
+	ledger.prepare = nil
+	if err := op.Abort(ctx); err != nil {
+		t.Fatal(err)
+	}
+	r.passed(t, r.put(t, "1", 1))
+
+	ledger.finish = full
+	op = r.erase(t, "two", "1")
+	if err := op.Complete(ctx); !errors.Is(err, full) || !op.Decided() {
+		t.Errorf("decided %t: %v", op.Decided(), err)
+	}
+	r.wantTotals(t, "1", 8, "v1")
+	ledger.finish = nil
+	if err := op.Complete(ctx); err != nil {
+		t.Fatal(err)
+	}
+	r.wantTotals(t, "1", 0, "v1")
+	if got := ends(t, ledger); len(got) != 2 || got["one"] != recovery.ErasureAborted || got["two"] != recovery.ErasureDecided {
+		t.Errorf("the ledger has %v", got)
+	}
+}
+
+// readOnly is a ledger that refuses some writes.
+type readOnly struct {
+	recovery.ErasureLedger
+	prepare, finish error
+}
+
+func (l *readOnly) PrepareErasure(ctx context.Context, e recovery.Erasure) error {
+	if l.prepare != nil {
+		return l.prepare
+	}
+	return l.ErasureLedger.PrepareErasure(ctx, e)
+}
+
+func (l *readOnly) FinishErasure(ctx context.Context, e recovery.Erasure, result recovery.ErasureResult) error {
+	if l.finish != nil {
+		return l.finish
+	}
+	return l.ErasureLedger.FinishErasure(ctx, e, result)
 }
