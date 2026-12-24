@@ -11,6 +11,17 @@ Domain-cursor covered
 Domain-id original
 Domain-normal 29 original covered
 Domain-resize original
+Emission-ack still
+Emission-cut separated
+Emission-drain complete
+Emission-halt still
+Emission-hint answers
+Emission-normal 211056 separated complete still answers named
+Emission-number named
+Emission-partial separated
+Emission-rebuild complete
+Emission-rules separated
+Emission-snapshot separated
 Grants-contract fenced
 Grants-early covered
 Grants-late fenced

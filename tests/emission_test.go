@@ -476,3 +476,28 @@ func TestChangeWaitsForRequiredProcessing(t *testing.T) {
 		}
 	})
 }
+
+// restoredCell is a connection whose server can come back on another database.
+type restoredCell struct{ urdr.Cell }
+
+// A client that stays connected while the Cell is restored has the events of
+// the former epoch. It must not decide from them.
+func TestRestoreDropsTheKeptState(t *testing.T) {
+	t.Parallel()
+	before, after := urdrtest.NewCluster(), urdrtest.NewCluster()
+	deposited := func(c urdr.Cell, amounts ...int64) *fixture {
+		f := newFixtureFor(nil, func() urdr.Cell { return c })
+		f.migrate(t)
+		for _, n := range amounts {
+			deposit(t, f, "a", n)
+		}
+		return f
+	}
+	deposited(after, 10, 20)
+	conn := &restoredCell{before}
+	client := deposited(conn, 1, 2)
+	conn.Cell = after
+	if res := deposit(t, client, "a", 5); res.State.Balance != 35 {
+		t.Fatalf("balance %d, want 35", res.State.Balance)
+	}
+}

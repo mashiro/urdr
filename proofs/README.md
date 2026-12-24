@@ -27,6 +27,7 @@ Change the model in the same change as the protocol.
 | Model | Protocol | Go code | Tests |
 | --- | --- | --- | --- |
 | [Decisions](protocol/Decisions.qnt) | Two clients decide on one stream, conflict, retry and recover a lost reply. | `urdr.executeRemote`, `store/postgres.CommitAtomic`, `store/postgres.LookupDecision`, `store/foundationdb.CommitAtomic`, `store/foundationdb.LookupDecision` | `FuzzCommands`, `TestConcurrentReplay` |
+| [Emission](protocol/Emission.qnt) | Writers of two releases store events while an operation closes a stream type, finds the end of the shards, rebuilds claims, waits for required processing and switches the rules. An audit stops the Cell, and a repeated command reads ahead. | `internal/emission.BeginEmissionChange`, `internal/emission.RebuildClaims`, `internal/emission.ActivateEmission`, `internal/emission.AbortEmission`, `internal/emission.CheckDecision`, `urdr.underContract`, `urdr.permitWork`, `urdr.Complete`, `store/postgres.SetVersion`, `store/postgres.verify`, `store/foundationdb.SetVersion`, `store/foundationdb.admit`, `store/foundationdb.halt`, `store/foundationdb.commitStampedGroup` | `TestMemoryCell`, `TestPostgresCell`, `TestFoundationDBCell`, `TestHaltConflictsWithEveryChange`, `TestHintedPacketSeesTheCell`, `TestUpcasterVersion`, `TestClaimRulesChangeUnderWrites`, `TestChangeWaitsForRequiredProcessing` |
 | [Grants](protocol/Grants.qnt) | Workers lease, handle and acknowledge a shard across an expired lease, a partial acknowledgement, a pause, a contract mismatch and a new handler version. | `internal/cellstate.Registration`, `urdr.deliverCell`, `store/postgres.PullDelivery`, `store/postgres.Ack`, `store/postgres.PauseSubscriber`, `store/postgres.SetHandlerVersion`, `store/foundationdb.PullDelivery`, `store/foundationdb.Ack`, `store/foundationdb.PauseSubscriber`, `store/foundationdb.SetHandlerVersion` | `FuzzDelivery`, `FuzzPostgresCell`, `FuzzFoundationDBCell` |
 | [Halts](protocol/Halts.qnt) | An audit halts a damaged lane while an operator clears it and workers of other contracts ask for grants or register. The contract can get lost. | `store/foundationdb.auditLanes`, `store/foundationdb.subscriber`, `store/foundationdb.recordStart`, `store/foundationdb.StartSubscriber`, `store/foundationdb.PullDelivery`, `internal/cellstate.registered`, `internal/cellstate.Register` | `TestHaltedLaneKeepsItsGroup`, `TestClearedLaneWaitsForItsGroup`, `TestClearedReactorWaitsForItsRegistration`, `TestStartRecordOutlivesTheLanes`, `TestAuditLeavesARepairedLane` |
 | [Parking](protocol/Parking.qnt) | A failed event parks its stream. The shard goes on without it while retries bring the stream up to the checkpoint. | `urdr.deliverCell`, `internal/cellstate.Changes`, `store/postgres.pullParked`, `store/postgres.settleGrant`, `store/foundationdb.reserveParked`, `store/foundationdb.settle` | `TestRandomParkingWithCrashes`, `FuzzPostgresCell`, `FuzzFoundationDBCell` |
@@ -55,7 +56,9 @@ whole range when a subscriber inherits parked work. The `leftover` and
 `uncounted` cases leave stale data behind when an operator clears a
 lane. Both let a wait succeed before the copy handles the whole command.
 [protocol/Halts](protocol/Halts.qnt) checks ownership during audit, lane
-repair and loss of a registration. The models use small bounds and assume
+repair and loss of a registration.
+[protocol/Emission](protocol/Emission.qnt) checks that no writer crosses
+the cut of a contract change and that nothing changes after an audit stop. The models use small bounds and assume
 atomic store operations. The Go tests exercise the adapters.
 
 ## Design checks
