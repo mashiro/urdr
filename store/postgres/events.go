@@ -19,9 +19,22 @@ import (
 	"github.com/mashiro/urdr/store"
 )
 
+var (
+	errVersionConflict  = errors.New("urdr: the stream has moved on")
+	errDuplicateCommand = errors.New("urdr: the command's key is already recorded")
+	errDeleted          = errors.New("urdr: the stream was deleted")
+)
+
+// streamAppend holds the version check and events for one stream in a batch.
+type streamAppend struct {
+	Stream   store.StreamRef
+	Expected uint64
+	Events   []store.NewEvent
+}
+
 // appendRequest is what a command appends atomically.
 type appendRequest struct {
-	Writes  []store.Write
+	Writes  []streamAppend
 	Uniques []store.UniqueOp
 	// Snapshots are stored with the events, each unless a newer version is
 	// already stored for its StateVersion, or not at all.
@@ -53,14 +66,14 @@ type streamVersion struct {
 	Events, Seq uint64
 }
 
-// duplicateCommandError is store.ErrDuplicateCommand with the outcome
+// duplicateCommandError is errDuplicateCommand with the outcome
 // recorded under the command's key, so that the caller need not read it.
 type duplicateCommandError struct{ Outcome outcome }
 
-func (*duplicateCommandError) Error() string { return store.ErrDuplicateCommand.Error() }
+func (*duplicateCommandError) Error() string { return errDuplicateCommand.Error() }
 
-// Is reports that the error is store.ErrDuplicateCommand.
-func (*duplicateCommandError) Is(target error) bool { return target == store.ErrDuplicateCommand }
+// Is reports that the error is errDuplicateCommand.
+func (*duplicateCommandError) Is(target error) bool { return target == errDuplicateCommand }
 
 // Load streams a stream's events in version order (or newest first).
 func (s *database) Load(ctx context.Context, stream store.StreamRef, r store.Range) iter.Seq2[event, error] {
@@ -634,13 +647,13 @@ func readAppendClaim(br pgx.BatchResults) error {
 		if err := rows.Err(); err != nil {
 			return err
 		}
-		return errors.Join(store.ErrDuplicateCommand, pgx.ErrNoRows)
+		return errors.Join(errDuplicateCommand, pgx.ErrNoRows)
 	}
 	if rows.RawValues()[0] == nil {
 		taken, _, err := scanOutcome(afterClaim{rows})
 		rows.Close()
 		if err != nil {
-			return errors.Join(store.ErrDuplicateCommand, err)
+			return errors.Join(errDuplicateCommand, err)
 		}
 		return &duplicateCommandError{Outcome: taken}
 	}
@@ -660,17 +673,17 @@ func readAppendCheck(row pgx.Row, guarded bool) error {
 		var refused *pgconn.PgError
 		if _, reason, found := strings.Cut(err.Error(), appendRefused); found && errors.As(err, &refused) {
 			if strings.HasPrefix(reason, "true") {
-				return store.ErrDeleted
+				return errDeleted
 			}
-			return store.ErrVersionConflict
+			return errVersionConflict
 		}
 		return err
 	}
 	if deleted {
-		return store.ErrDeleted
+		return errDeleted
 	}
 	if !expected {
-		return store.ErrVersionConflict
+		return errVersionConflict
 	}
 	return nil
 }

@@ -266,19 +266,9 @@ type SnapshotWrite struct {
 	Snapshot     Snapshot
 }
 
-// Write is what a command appends to one stream.
-type Write struct {
-	Stream   StreamRef
-	Expected uint64
-	Events   []NewEvent
-}
-
 var (
-	ErrVersionConflict  = errors.New("urdr: the stream has moved on")
-	ErrDuplicateCommand = errors.New("urdr: the command's key is already recorded")
-	ErrUnknownPosition  = errors.New("urdr: no event has the key")
-	ErrDeleted          = errors.New("urdr: the stream was deleted")
-	ErrNotScheduled     = errors.New("urdr: no command is scheduled with the key")
+	ErrUnknownPosition = errors.New("urdr: no event has the key")
+	ErrNotScheduled    = errors.New("urdr: no command is scheduled with the key")
 	// ErrScheduled is a schedule under a key that holds a different one.
 	ErrScheduled = errors.New("urdr: another command or time is scheduled with the key")
 )

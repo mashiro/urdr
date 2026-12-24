@@ -46,7 +46,7 @@ func (c *cell) CommitAtomic(ctx context.Context, req *v.CommitAtomicRequest) (*v
 	for i, d := range ds {
 		ref := cellatomic.Ref(d)
 		refs[i] = ref
-		write := store.Write{Stream: ref, Expected: d.GetExpectedVersion()}
+		write := streamAppend{Stream: ref, Expected: d.GetExpectedVersion()}
 		for _, ev := range d.GetEvents() {
 			write.Events = append(write.Events, store.NewEvent{Case: ev.GetEventCase(), Data: sqlBytes(ev.GetData())})
 		}
@@ -78,7 +78,7 @@ func (c *cell) CommitAtomic(ctx context.Context, req *v.CommitAtomicRequest) (*v
 			}
 		}
 	}
-	replayed := errors.Is(err, store.ErrDuplicateCommand)
+	replayed := errors.Is(err, errDuplicateCommand)
 	if replayed {
 		var taken *duplicateCommandError
 		if errors.As(err, &taken) {
