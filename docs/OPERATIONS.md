@@ -768,22 +768,26 @@ parked streams and skips of the former lane, so an event skipped before can
 be delivered again. A skip between the two steps fails with
 `FailedPrecondition`.
 
-Steps recorded for an unacknowledged event stay if the new start delivers
-that event again, and its next reaction does not run them again. That covers
-`FromBeginning` and, with `FromReactor`, the events which that reactor has
-not passed, including those of the streams it has parked. Steps of an event
-that the new start leaves out, such as every earlier one with `FromNow`, are
-deleted when a process starts the reactor. Steps of acknowledged events are
-gone in either case.
+The new start determines which recorded steps the reactor keeps. An Ack
+normally leads to step cleanup, but a crash between Ack and cleanup can
+leave a step behind. If the new start delivers the event again, the reactor
+reuses any surviving steps and skips their side effects. This applies to
+`FromBeginning` and to events still due under `FromReactor`, including those
+on inherited parked streams. Startup cleanup removes steps for events the
+new start leaves out, such as earlier events with `FromNow`.
 
 Until that start, no worker receives a cleared shard, not even one that was
 left running, and a grant from before the clearing cannot be acknowledged.
 The start record tells a cleared lane from a new subscriber, also when all
-lanes are gone. The other shards go on. `App.Status` shows the subscriber as
-stopped and `urdr.stopped` is 1. A worker without other events logs that the
-subscriber has no position or that the group is no longer registered. An App
-that does not register the subscriber can delete events that the cleared
-shard has not read, so do not delete streams between the two steps.
+lanes are gone. The other shards go on. If a View or Action worker finds
+no work on those shards and learns that a lane needs registration, it waits
+one second before returning the error to its retry loop. New events on a
+healthy shard can wait through that delay and the retry backoff.
+`App.Status` shows the subscriber as stopped and `urdr.stopped` is 1.
+A worker without other events logs that the subscriber has no position
+or that the group is no longer registered. An App that does not register
+the subscriber can delete events that the cleared shard has not read,
+so do not delete streams between the two steps.
 
 Never clear the contract record `contract/<subscriber>` in the state of shard
 zero. If it is damaged, missing or not the one that the lanes and the start
@@ -792,6 +796,26 @@ record name, every start of the subscriber and every copy from it fail with
 only that group. Processes that already run go on until they restart,
 because a pull does not read the record. It never changes, so restore it from
 any backup, or use a new subscriber name.
+
+### Recovering a damaged subscriber start record
+
+If registration or a pause returns `DataLoss` naming the start record,
+check `(domain bytes, 0, "started", subscriber)`. A lane audit and
+`App.Status` can both look healthy while this record is unreadable. Workers
+with intact lanes may still deliver events.
+
+Stop all workers for that subscriber. Preserve the damaged record, check
+the subscriber's contract and inspect the lanes on every shard.
+
+- If only the start record is damaged and every original lane is healthy,
+  clear just the start record. Run `App.Migrate` with the same registration.
+  It recreates the record without moving the existing checkpoints. Verify
+  registration succeeds before restarting the workers.
+- If any lane is also missing or damaged, do not clear the start record.
+  Restore it from a verified backup of the same subscriber in this domain
+  before following the lane recovery procedure above. Losing both the
+  start record and all lanes can make a previously started Reactor look
+  new and replay old events.
 
 ### Recovering from a cell-wide audit halt
 
