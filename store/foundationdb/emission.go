@@ -304,8 +304,11 @@ func (t *emissionTx) Handled(name string, ends []string) (bool, error) {
 			return false, err
 		}
 		l, reached, err := t.g.reachedLane(at, j, name, last)
-		if err != nil || !reached || !l.placed() || l.Parked > 0 {
+		if err != nil || !reached || !l.placed() {
 			return false, err
+		}
+		if l.Parked > 0 && t.g.anyParked(at, j, name) {
+			return false, nil
 		}
 	}
 	return true, nil

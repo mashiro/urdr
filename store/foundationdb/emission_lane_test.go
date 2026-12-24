@@ -142,6 +142,43 @@ func (c *mailCell) raw(change func(tx fdb.Transaction)) {
 	c.must(err)
 }
 
+// park sets the event aside and never retries it.
+func park(events []*v.ClusterRecord, r *v.AckRequest) {
+	r.SetPark([]*v.ParkedEvent{v.ParkedEvent_builder{Position: events[0].GetPosition(), Error: "no"}.Build()})
+	r.SetMaxRetries(0)
+}
+
+// forget removes the entry of a parked stream and leaves the lane counting it.
+func (c *mailCell) forget(ref store.StreamRef) {
+	c.t.Helper()
+	c.raw(func(tx fdb.Transaction) {
+		key := c.key(c.shard(ref), "state", cellstate.ParkedKey("mail", ref))
+		if tx.Get(key).MustGet() == nil {
+			c.t.Errorf("%v is not parked", ref)
+		}
+		tx.Clear(key)
+	})
+}
+
+// overcounted has the lane count a stream that is no longer parked.
+func (c *mailCell) overcounted() {
+	c.t.Helper()
+	c.note(park)
+	c.forget(store.StreamRef{Type: "note", ID: fmt.Sprint("note", c.notes)})
+	c.counts(1)
+}
+
+// counts checks how many parked streams the lane has, whether they are there
+// or not.
+func (c *mailCell) counts(want int) {
+	c.t.Helper()
+	c.raw(func(tx fdb.Transaction) {
+		if l, err := readLane(tx.Get(c.laneKey()).MustGet()); err != nil || l.Parked != want {
+			c.t.Errorf("the lane counts %d parked streams, want %d (%v)", l.Parked, want, err)
+		}
+	})
+}
+
 func (c *mailCell) laneKey() fdb.Key {
 	return c.key(c.shard(store.StreamRef{Type: "cart", ID: "a"}), "lane", "mail")
 }
@@ -149,14 +186,19 @@ func (c *mailCell) laneKey() fdb.Key {
 // The subscriber of a change goes on with other events. That changes its lanes
 // all the time, and none of it makes the change wait again.
 func TestChangeGoesOnBesideDelivery(t *testing.T) {
-	t.Run("activate", func(t *testing.T) {
-		c := openMailCell(t)
-		c.closed(true)
-		c.mid.attempts, c.mid.run = 0, func() { c.note(nil) }
-		if err := c.activate(); err != nil || c.mid.attempts != 1 {
-			t.Fatalf("%d attempts, %v", c.mid.attempts, err)
-		}
-	})
+	for _, over := range []bool{false, true} {
+		t.Run(fmt.Sprint("activate/overcounted ", over), func(t *testing.T) {
+			c := openMailCell(t)
+			c.closed(true)
+			if over {
+				c.overcounted()
+			}
+			c.mid.attempts, c.mid.run = 0, func() { c.note(nil) }
+			if err := c.activate(); err != nil || c.mid.attempts != 1 {
+				t.Fatalf("%d attempts, %v", c.mid.attempts, err)
+			}
+		})
+	}
 	for _, governed := range []bool{true, false} {
 		t.Run(fmt.Sprint("begin/governed ", governed), func(t *testing.T) {
 			c := openMailCell(t)
@@ -220,11 +262,7 @@ func TestChangeConflictsWithWhatItReliesOn(t *testing.T) {
 		{"the contract of the group is lost", func(c *mailCell) {
 			c.raw(func(tx fdb.Transaction) { tx.Clear(c.key(0, "state", cellstate.ContractKey("mail"))) })
 		}, connect.CodeFailedPrecondition},
-		{"an event is parked", func(c *mailCell) {
-			c.note(func(events []*v.ClusterRecord, r *v.AckRequest) {
-				r.SetPark([]*v.ParkedEvent{v.ParkedEvent_builder{Position: events[0].GetPosition(), Error: "no"}.Build()})
-			})
-		}, connect.CodeFailedPrecondition},
+		{"an event is parked", func(c *mailCell) { c.note(park) }, connect.CodeFailedPrecondition},
 		{"the Cell halts", func(c *mailCell) { c.must(c.other.halt()) }, connect.CodeDataLoss},
 		{"the Cell is restored", func(c *mailCell) {
 			c.raw(func(tx fdb.Transaction) { c.other.adoptEpoch(tx, "restored") })
@@ -234,21 +272,26 @@ func TestChangeConflictsWithWhatItReliesOn(t *testing.T) {
 			c.must(err)
 		}, connect.CodeFailedPrecondition},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			c := openMailCell(t)
-			c.closed(true)
-			before := ""
-			c.mid.attempts, c.mid.run = 0, func() {
-				tc.do(c)
-				before = c.state()
-			}
-			if err := c.activate(); connect.CodeOf(err) != tc.want || c.mid.attempts != 2 {
-				t.Errorf("%d attempts, %v, want %v on the second", c.mid.attempts, err, tc.want)
-			}
-			if c.state() != before {
-				t.Error("the change left something behind")
-			}
-		})
+		for _, over := range []bool{false, true} {
+			t.Run(fmt.Sprint(tc.name, "/overcounted ", over), func(t *testing.T) {
+				c := openMailCell(t)
+				c.closed(true)
+				if over {
+					c.overcounted()
+				}
+				before := ""
+				c.mid.attempts, c.mid.run = 0, func() {
+					tc.do(c)
+					before = c.state()
+				}
+				if err := c.activate(); connect.CodeOf(err) != tc.want || c.mid.attempts != 2 {
+					t.Errorf("%d attempts, %v, want %v on the second", c.mid.attempts, err, tc.want)
+				}
+				if c.state() != before {
+					t.Error("the change left something behind")
+				}
+			})
+		}
 	}
 	// Beginning a change that makes processing required relies on its group.
 	t.Run("begin", func(t *testing.T) {
@@ -280,9 +323,7 @@ func TestChangeWaitsForItsCut(t *testing.T) {
 		{"blocked", func(events []*v.ClusterRecord, r *v.AckRequest) {
 			r.SetBlocked(v.ParkedEvent_builder{Position: events[0].GetPosition(), Error: "no"}.Build())
 		}},
-		{"parked", func(events []*v.ClusterRecord, r *v.AckRequest) {
-			r.SetPark([]*v.ParkedEvent{v.ParkedEvent_builder{Position: events[0].GetPosition(), Error: "no"}.Build()})
-		}},
+		{"parked", park},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := openMailCell(t)
@@ -299,4 +340,53 @@ func TestChangeWaitsForItsCut(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A lane can count more parked streams than there are. The change looks for
+// them, because nothing corrects the count while no event arrives.
+func TestChangeLooksForParkedStreams(t *testing.T) {
+	cart := store.StreamRef{Type: "cart", ID: "a"}
+	idle := func(c *mailCell, count int) {
+		c.t.Helper()
+		if c.settle(nil) {
+			c.t.Error("a grant without a new event")
+		}
+		c.counts(count)
+	}
+	t.Run("one is left", func(t *testing.T) {
+		c := openMailCell(t)
+		c.closed(false)
+		c.settle(park)
+		c.note(park)
+		idle(c, 2)
+		if err := c.activate(); !emission.IsDraining(err) {
+			t.Error(err)
+		}
+		c.forget(cart)
+		idle(c, 2)
+		before := c.state()
+		if err := c.activate(); !emission.IsDraining(err) {
+			t.Error(err)
+		}
+		if c.state() != before {
+			t.Error("the change left something behind")
+		}
+		c.forget(store.StreamRef{Type: "note", ID: fmt.Sprint("note", c.notes)})
+		idle(c, 2)
+		c.must(c.activate())
+	})
+	t.Run("the stream is deleted", func(t *testing.T) {
+		c := openMailCell(t)
+		c.closed(false)
+		c.settle(park)
+		if err := c.activate(); !emission.IsDraining(err) {
+			t.Error(err)
+		}
+		_, err := c.other.DeleteStream(t.Context(), v.DeleteStreamRequest_builder{StreamType: "cart", StreamId: "a", IgnoredSubscribers: []string{"mail"}}.Build())
+		c.must(err)
+		if c.settle(nil) {
+			t.Error("a grant for a deleted stream")
+		}
+		c.must(c.activate())
+	})
 }

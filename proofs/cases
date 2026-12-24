@@ -42,8 +42,11 @@ Halts-normal 450 owned kept
 Halts-stale kept
 Lanes-clear relied
 Lanes-control relied
+Lanes-count goesOn
+Lanes-entries relied
+Lanes-grown relied
 Lanes-halt relied
-Lanes-normal 1465 relied goesOn
+Lanes-normal 2510 relied goesOn
 Lanes-park relied
 Lanes-snapshot relied
 Lanes-tracked goesOn

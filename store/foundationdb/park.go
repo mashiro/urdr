@@ -21,6 +21,14 @@ func (g *gateway) parkRows(tx fdb.ReadTransaction, j int, name string) fdb.Range
 	return tx.GetRange(statePrefix(g.key(j, "state", cellstate.ParkedRoot(name))), fdb.RangeOptions{Mode: fdb.StreamingModeWantAll})
 }
 
+// anyParked looks for one entry. The lane counts at least the streams that are
+// parked, so only a lane that counts some has to be looked at. With relyOn it
+// needs no other conflict: only a parked stream adds an entry, which calls
+// setBack.
+func (g *gateway) anyParked(tx fdb.ReadTransaction, j int, name string) bool {
+	return len(tx.GetRange(statePrefix(g.key(j, "state", cellstate.ParkedRoot(name))), fdb.RangeOptions{Limit: 1}).GetSliceOrPanic()) > 0
+}
+
 func (g *gateway) parks(tx fdb.ReadTransaction, j int, rows fdb.RangeResult) (cellstate.Parks, error) {
 	var entries []*v.StateEntry
 	for _, row := range rows.GetSliceOrPanic() {

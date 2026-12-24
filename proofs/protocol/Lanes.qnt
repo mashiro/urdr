@@ -3,11 +3,14 @@
 // a conflict with a key that is written only by what can take back progress.
 // Meanwhile the subscriber handles or parks events, an audit halts a damaged
 // lane, an operator clears it, the subscriber starts again, and the control
-// record changes with an audit stop or a restore.
+// record changes with an audit stop or a restore. The deletion of
+// a parked stream may remove its entry and leave the count on the lane until the
+// next grant, which comes only with another event.
 module Lanes {
   pure val fault = "normal"
 
-  type Lane = { state: str, done: int, parked: Set[int], contract: int }
+  // The entries of parked events are stored beside the lane, which has their count.
+  type Lane = { state: str, done: int, parked: Set[int], count: int, contract: int }
   // How often each has been written, up to a bound.
   type Writes = { lane: int, back: int, control: int }
 
@@ -24,7 +27,7 @@ module Lanes {
   var sound: bool
   var free: bool
 
-  pure val fresh: Lane = { state: "ok", done: 0, parked: Set(), contract: 1 }
+  pure val fresh: Lane = { state: "ok", done: 0, parked: Set(), count: 0, contract: 1 }
   pure val none: Writes = { lane: 0, back: 0, control: 0 }
   pure val idle = { reading: false, lane: fresh, at: none }
 
@@ -39,9 +42,16 @@ module Lanes {
   }
 
   // Contract 1 is the one that the change waits for.
-  pure def ready(l: Lane): bool = and {
+  pure def passed(l: Lane): bool = and {
     l.state == "ok", l.done >= cut, l.parked == Set(), l.contract == 1,
   }
+
+  // The change looks for entries only if the lane counts some.
+  pure def ready(l: Lane): bool =
+    if (l.count == 0) passed(l)
+    else if (fault == "count") false
+    else if (fault == "entries") passed({ ...l, parked: Set() })
+    else passed(l)
 
   action keepChange = all { view' = view, active' = active, sound' = sound, free' = free }
 
@@ -53,24 +63,41 @@ module Lanes {
     keepChange,
   }
 
-  // An acknowledgement moves the checkpoint and does not add the conflict.
+  // An acknowledgement moves the checkpoint and does not add the conflict. The
+  // grant before it has corrected the count.
   action ack = all {
     lane.state == "ok", lane.done < last,
-    write({ ...lane, done: lane.done + 1 }, false),
+    write({ ...lane, done: lane.done + 1, count: lane.parked.size() }, false),
     handled' = handled.union(Set(lane.done + 1)),
   }
 
-  action park = all {
-    lane.state == "ok", lane.done < last,
-    write({ ...lane, done: lane.done + 1, parked: lane.parked.union(Set(lane.done + 1)) }, fault != "park"),
-    handled' = handled,
+  // The new entry adds the conflict, whatever the lane counted before. The fault
+  // compares the count with the one that is stored.
+  action park = {
+    val count = lane.parked.size() + 1
+    all {
+      lane.state == "ok", lane.done < last,
+      write({ ...lane, done: lane.done + 1, parked: lane.parked.union(Set(lane.done + 1)), count: count },
+        fault != "park" and (fault == "grown" implies count > lane.count)),
+      handled' = handled,
+    }
   }
 
   action retry = all {
     lane.state == "ok",
     lane.parked != Set(),
-    write({ ...lane, parked: Set() }, false),
+    write({ ...lane, parked: Set(), count: 0 }, false),
     handled' = handled.union(lane.parked),
+  }
+
+  // A deletion that the subscriber may miss removes the entry and writes neither
+  // the lane nor the conflict. Nothing is left to handle.
+  action delete = all {
+    lane.parked != Set(),
+    lane' = { ...lane, parked: Set() },
+    writes' = writes,
+    handled' = handled.union(lane.parked),
+    keepChange,
   }
 
   action halt = all {
@@ -126,21 +153,21 @@ module Lanes {
       active' = commits,
       // The answer is still true at the commit, and the work is done.
       sound' = (sound and (commits implies
-        (ready(lane) and handled.contains(cut) and writes.control == view.at.control))),
-      free' = (free and not(ready(view.lane) and undisturbed and conflict)),
+        (passed(lane) and handled.contains(cut) and writes.control == view.at.control))),
+      free' = (free and not(passed(view.lane) and undisturbed and not(commits))),
       lane' = lane, writes' = writes, handled' = handled,
     }
   }
 
   action step = any {
-    ack, park, retry, halt, clear, switch, read, commit,
+    ack, park, retry, delete, halt, clear, switch, read, commit,
     { nondet c = Set(1, 2).oneOf() start(c) },
     all { lane' = lane, writes' = writes, handled' = handled, keepChange },
   }
 
   // A change becomes active only if everything that it relied on still holds.
   val relied = sound
-  // Deliveries do not hold it back.
+  // Deliveries do not hold it back, nor does a count of streams that are gone.
   val goesOn = free
   val safety = relied and goesOn
 }
