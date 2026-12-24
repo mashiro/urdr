@@ -32,17 +32,19 @@ Change the model in the same change as the protocol.
 | [Stamps](protocol/Stamps.qnt) | FoundationDB transactions commit decisions in groups, and a reader resumes between events of one transaction. | `store/foundationdb.commitPacket`, `store/foundationdb.commitStampedGroup`, `store/foundationdb.stampedPage` | `TestPacket`, `TestBlockPositions`, `TestPacketWidth`, `TestRecovery` |
 | [Domain](protocol/Domain.qnt) | Streams of two types share an ID and a command ID in one domain. | `store.Shard`, `store/foundationdb.streamKey` | `TestDomain`, `TestTypedPacket`, `TestDecisionIndexNeedsEveryDecision` |
 
-[cases](cases) lists the protocol configurations. A number is the expected
-count of distinct reachable states. TLC must finish the search with no
-violation of `safety`. The other rows name the individual invariant that
-the injected fault must break. A type error, timeout or unrelated failure
-does not count as a counterexample.
+[cases](cases) lists the protocol configurations. Each `normal` row gives
+the expected number of distinct reachable states and all the invariants
+that must hold. Write `val safety` on one line, joining these invariants
+in order with `and`. TLC must finish the search with no violation of
+`safety`. Each fault row names the individual invariant that the fault
+must break. A type error, timeout or unrelated failure does not count as
+a counterexample.
 
 Each module declares `pure val fault = "normal"`. For a fault case the
 runner changes only that constant in a temporary copy. Compare `fault`
 directly with a string using `==` or `!=` so the runner can check that
 [cases](cases) includes every fault. The second healthy configuration
-of Stamps sets `single` to true.
+of Stamps sets `single` to true and checks the same invariants.
 
 For example, [protocol/Tokens](protocol/Tokens.qnt) checks the command's
 whole range when a subscriber inherits parked work. The `leftover` and
@@ -90,8 +92,10 @@ Quint 0.35 cannot translate multiple initializers sharing an action to
 TLC (QNT409). For each finite design check, [check.mjs](check.mjs) keeps
 the selected initializer and omits other initializers and fixed runs in a
 temporary copy. Keep each initializer on one line with two leading spaces
-and indent continuations of `run` by four spaces. Keep the transition and
-invariant definitions common to every case.
+and indent continuations of `run` by four spaces. Write fault actions as
+`action initFaultName = …`, `action initStuckName = …` or, for induction,
+`action stepFaultName = …` without type annotations. The runner rejects
+faults it cannot enumerate.
 
 ## Search for more failures
 
