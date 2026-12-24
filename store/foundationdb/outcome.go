@@ -131,6 +131,7 @@ func (g *gateway) outcome(ref store.StreamRef, raw []byte, command string, paylo
 		return nil, gap()
 	}
 	out.SetReplayed(true)
+	out.SetEpoch(o.epoch)
 	return out, nil
 }
 

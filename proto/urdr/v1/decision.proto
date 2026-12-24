@@ -1,0 +1,72 @@
+syntax = "proto3";
+
+package urdr.v1;
+
+import "google/protobuf/duration.proto";
+
+option go_package = "github.com/mashiro/urdr/gen/urdr/v1;urdrv1";
+
+// Resend is a field of a command request with a command ID. It fixes what a
+// repeated request must agree on, before the first send. Generated clients
+// fill it in. Keep the whole request to send it again after a lost response
+// or in another process.
+//
+// The server decides a request with a Resend only when source, epoch,
+// operation, target_rules and command_id match. An empty one is never decided
+// on. It is answered with a CommandContract.
+message Resend {
+  // The logical application that the request was first sent to.
+  string source = 1;
+  // The epoch of its database then. After a restore the request can only
+  // find a decision of that epoch. It is not decided again.
+  string epoch = 2;
+  // The full name of the request message.
+  string operation = 3;
+  // How the server derived the streams of a request then, as an opaque name.
+  string target_rules = 4;
+  // The command ID of the request that this belongs to.
+  string command_id = 5;
+  // Optional SHA-256 of the request, encoded deterministically without its
+  // command ID and Resend.
+  bytes input_digest = 6;
+  // Ask only for the recorded decision. The response carries a Decision if
+  // there is one, and nothing else.
+  bool lookup_only = 7;
+}
+
+// Decision is the record of a command that the target Cell committed. It is a
+// field of a command response, and a detail of a rejection. An error without
+// one does not tell whether the command was decided.
+message Decision {
+  enum Outcome {
+    OUTCOME_UNSPECIFIED = 0;
+    OUTCOME_ACCEPTED = 1;
+    OUTCOME_REJECTED = 2;
+  }
+  string source = 1;
+  // The epoch in which the command was committed.
+  string epoch = 2;
+  // The first stream, which holds the record.
+  string stream_type = 3;
+  string stream_id = 4;
+  // Empty for a request without a command ID.
+  string command_id = 5;
+  string operation = 6;
+  // Empty for a request without a command ID.
+  bytes input_digest = 7;
+  Outcome outcome = 8;
+  // The versions of the command's streams after it, in the command's order.
+  repeated uint64 versions = 9;
+}
+
+// CommandContract is the detail of the error that answers a request with an
+// empty Resend. A client copies it into the Resend of its requests.
+message CommandContract {
+  string source = 1;
+  string epoch = 2;
+  string operation = 3;
+  string target_rules = 4;
+  // How long the server remembers a command ID. Unset when it never forgets.
+  // A request sent again later can run a second time.
+  google.protobuf.Duration outcome_retention = 5;
+}

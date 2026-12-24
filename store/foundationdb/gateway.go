@@ -363,9 +363,17 @@ func (g *gateway) ReadStreamPage(ctx context.Context, r *v.ReadStreamPageRequest
 	})
 }
 
+// Identity names the log and epoch that the Cell was opened on.
+func (g *gateway) Identity(context.Context, *v.IdentityRequest) (*v.IdentityResponse, error) {
+	return cellatomic.Identity(g.source, g.tokens.Epoch(), g.outcomeRetention), nil
+}
+
 func (g *gateway) LookupDecision(ctx context.Context, r *v.LookupDecisionRequest) (*v.LookupDecisionResponse, error) {
 	if !validStream(streamRef(r)) || !valid(r.GetCommandId()) || !valid(r.GetCommand()) || len(r.GetPayload()) > maxValue {
 		return nil, invalid()
+	}
+	if err := cellatomic.CheckSource(r, g.source); err != nil {
+		return nil, err
 	}
 
 	var t timing
@@ -388,6 +396,9 @@ func (g *gateway) LookupDecision(ctx context.Context, r *v.LookupDecisionRequest
 		data := prior.MustGet()
 		t.read = time.Now()
 		out, err := g.outcome(ref, data, r.GetCommand(), r.GetPayload())
+		if err == nil && out == nil {
+			err = cellatomic.CheckEpoch(r, g.tokens.Epoch())
+		}
 		if err != nil || out != nil || head == nil {
 			return v.LookupDecisionResponse_builder{Outcome: out}.Build(), err
 		}
@@ -441,6 +452,9 @@ func (g *gateway) validateDecision(r *v.CommitDecisionRequest) error {
 	expected := r.GetExpectedVersion()
 	if !validStream(ref) || !valid(cmd) || !valid(r.GetCommand()) || expected > math.MaxInt64-n || n > 0 && len(r.GetRejection()) > 0 || len(r.GetPayload()) > maxValue {
 		return invalid()
+	}
+	if err := cellatomic.CheckCommit(r, g.source, g.tokens.Epoch()); err != nil {
+		return err
 	}
 	if n > 0 {
 		if _, _, err := store.PositionSource(r.GetCausedBy()); err != nil {

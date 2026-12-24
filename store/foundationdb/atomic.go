@@ -45,6 +45,7 @@ func (g *gateway) atomicOutcome(refs []store.StreamRef, raw []byte, name string,
 		return nil, gap()
 	}
 	out.SetReplayed(true)
+	out.SetEpoch(o.epoch)
 	return out, nil
 }
 
@@ -54,9 +55,15 @@ func (g *gateway) LookupAtomic(ctx context.Context, r *v.LookupAtomicRequest) (*
 		return nil, err
 	}
 	f := r.GetFirst()
+	if err := cellatomic.CheckSource(f, g.source); err != nil {
+		return nil, err
+	}
 	return run(ctx, g.db.ReadTransact, func(tx fdb.ReadTransaction) (*v.LookupAtomicResponse, error) {
 		raw := tx.Get(g.streamKey("outcome", refs[0], f.GetCommandId())).MustGet()
 		out, err := g.atomicOutcome(refs, raw, f.GetCommand(), f.GetPayload())
+		if err == nil && out == nil {
+			err = cellatomic.CheckEpoch(f, g.tokens.Epoch())
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -151,6 +158,7 @@ func (g *gateway) CommitAtomic(ctx context.Context, r *v.CommitAtomicRequest) (*
 		if err != nil {
 			return nil, err
 		}
+		result.SetEpoch(g.tokens.Epoch())
 		if expiry > 0 {
 			tx.Set(g.outcomeExpiryKey(g.shard(refs[0]), expiry, refs[0], f.GetCommandId()), nil)
 		}

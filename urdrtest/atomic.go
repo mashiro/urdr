@@ -53,7 +53,13 @@ func (c *Cluster) LookupAtomic(ctx context.Context, r *v.LookupAtomicRequest) (*
 	f := r.GetFirst()
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if err := cellatomic.CheckSource(f, c.source); err != nil {
+		return nil, err
+	}
 	out, err := c.atomicOutcome(outcomeKey{refs[0], f.GetCommandId(), f.GetEphemeralOutcome()}, f.GetCommand(), sha256.Sum256(f.GetPayload()), second)
+	if err == nil && out == nil {
+		err = cellatomic.CheckEpoch(f, c.tokens.Epoch())
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -78,6 +84,9 @@ func (c *Cluster) CommitAtomic(ctx context.Context, r *v.CommitAtomicRequest) (*
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if err := cellatomic.CheckCommit(f, c.source, c.tokens.Epoch()); err != nil {
+		return nil, err
+	}
 	if out, err := c.atomicOutcome(key, f.GetCommand(), hash, second); err != nil || out != nil {
 		return out, err
 	}
@@ -100,7 +109,7 @@ func (c *Cluster) CommitAtomic(ctx context.Context, r *v.CommitAtomicRequest) (*
 	for i, d := range ds {
 		written[i] = c.appendDecision(d)
 	}
-	out := v.CommitAtomicResponse_builder{Versions: versions, Token: c.tokens.Issue(c.tokens.Epoch(), written...), Rejection: slices.Clone(f.GetRejection())}.Build()
+	out := v.CommitAtomicResponse_builder{Versions: versions, Token: c.tokens.Issue(c.tokens.Epoch(), written...), Rejection: slices.Clone(f.GetRejection()), Epoch: c.tokens.Epoch()}.Build()
 	d := c.retention
 	if key.ephemeral && (d <= 0 || d > time.Hour) {
 		d = time.Hour

@@ -29,6 +29,9 @@ func (c *cell) CommitAtomic(ctx context.Context, req *v.CommitAtomicRequest) (*v
 	}
 	ds := req.GetDecisions()
 	f := ds[0]
+	if err := cellatomic.CheckCommit(f, c.source, c.tokens.Epoch()); err != nil {
+		return nil, err
+	}
 	hash := sha256.Sum256(f.GetPayload())
 	key := decisionKey(cellatomic.Ref(f), f.GetCommandId(), f.GetEphemeralOutcome())
 	out := store.Outcome{Key: key, Epoch: c.tokens.Epoch(), Command: f.GetCommand(), RequestHash: hash[:], Rejection: f.GetRejection()}
@@ -111,7 +114,7 @@ func (c *cell) atomicResponse(out store.Outcome, refs []store.StreamRef, name st
 		}
 		versions[i] = out.Streams[i].Version
 	}
-	return v.CommitAtomicResponse_builder{Replayed: replayed, Versions: versions, Rejection: out.Rejection, Token: c.token(out)}.Build(), nil
+	return v.CommitAtomicResponse_builder{Replayed: replayed, Versions: versions, Rejection: out.Rejection, Token: c.token(out), Epoch: out.Epoch}.Build(), nil
 }
 
 // token names the events of a recorded outcome. It carries the epoch of the
@@ -132,12 +135,18 @@ func (c *cell) LookupAtomic(ctx context.Context, r *v.LookupAtomicRequest) (*v.L
 		return nil, err
 	}
 	f := r.GetFirst()
+	if err := cellatomic.CheckSource(f, c.source); err != nil {
+		return nil, err
+	}
 	key := decisionKey(refs[0], f.GetCommandId(), f.GetEphemeralOutcome())
 	out, found, err := c.db.Outcome(ctx, key, c.retention(f.GetEphemeralOutcome()))
 	if err != nil {
 		return nil, storageError(err)
 	}
 	if !found {
+		if err := cellatomic.CheckEpoch(f, c.tokens.Epoch()); err != nil {
+			return nil, err
+		}
 		return &v.LookupAtomicResponse{}, nil
 	}
 	hash := sha256.Sum256(f.GetPayload())

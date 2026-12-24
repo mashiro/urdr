@@ -38,6 +38,7 @@ type Cluster struct {
 	positions
 	mu         sync.Mutex
 	source     string
+	key        []byte
 	tokens     commandtoken.Issuer
 	shards     int
 	logs       [][]*v1.ClusterRecord
@@ -135,9 +136,11 @@ func NewClusterWithOptions(opts ClusterOptions) *Cluster {
 		d = max(d, 10*time.Second)
 	}
 	source := "test-" + rand.Text()[:8]
+	key := []byte(rand.Text())
 	return &Cluster{retention: d,
 		positions: logposition.Sequence(source, shards), source: source,
-		tokens:  commandtoken.NewIssuer(source, rand.Text(), []byte(rand.Text())),
+		key:     key,
+		tokens:  commandtoken.NewIssuer(source, rand.Text(), key),
 		shards:  shards,
 		logs:    make([][]*v1.ClusterRecord, shards),
 		streams: map[store.StreamRef][]*v1.ClusterRecord{},
@@ -150,6 +153,14 @@ func NewClusterWithOptions(opts ClusterOptions) *Cluster {
 		grants:  map[string]laneKey{},
 		state:   map[int32]map[string]*v1.StateEntry{},
 	}
+}
+
+// StartEpoch starts a new epoch, as a restore of a database does, and keeps
+// what is stored. Commands sent before it are not decided again.
+func (c *Cluster) StartEpoch() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.tokens = commandtoken.NewIssuer(c.source, rand.Text(), c.key)
 }
 
 // Check reports whether the context is still active.
@@ -255,6 +266,16 @@ func (c *Cluster) ReadStreamPage(ctx context.Context, req *v1.ReadStreamPageRequ
 	return v1.ReadStreamPageResponse_builder{Records: out, More: after+uint64(len(out)) < end}.Build(), nil
 }
 
+// Identity names the log and its current epoch.
+func (c *Cluster) Identity(ctx context.Context, _ *v1.IdentityRequest) (*v1.IdentityResponse, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return cellatomic.Identity(c.source, c.tokens.Epoch(), c.retention), nil
+}
+
 // LookupDecision checks a recorded outcome and optionally returns the first history page on miss.
 func (c *Cluster) LookupDecision(ctx context.Context, req *v1.LookupDecisionRequest) (*v1.LookupDecisionResponse, error) {
 	if err := ctx.Err(); err != nil {
@@ -268,6 +289,9 @@ func (c *Cluster) LookupDecision(ctx context.Context, req *v1.LookupDecisionRequ
 
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if err := cellatomic.CheckSource(req, c.source); err != nil {
+		return nil, err
+	}
 	if prior, ok := c.lookup(outcomeKey{ref, req.GetCommandId(), req.GetEphemeralOutcome()}); ok {
 		if prior.second.Type != "" || prior.command != req.GetCommand() || !bytes.Equal(prior.hash[:], hash[:]) {
 			return nil, cellatomic.ReusedID()
@@ -275,6 +299,9 @@ func (c *Cluster) LookupDecision(ctx context.Context, req *v1.LookupDecisionRequ
 		out := oneDecision(prior.resp)
 		out.SetReplayed(true)
 		return v1.LookupDecisionResponse_builder{Outcome: out}.Build(), nil
+	}
+	if err := cellatomic.CheckEpoch(req, c.tokens.Epoch()); err != nil {
+		return nil, err
 	}
 	if !req.HasHistoryAfterVersion() {
 		return v1.LookupDecisionResponse_builder{}.Build(), nil
@@ -299,7 +326,7 @@ func (c *Cluster) CommitDecision(ctx context.Context, req *v1.CommitDecisionRequ
 }
 
 func oneDecision(out *v1.CommitAtomicResponse) *v1.CommitDecisionResponse {
-	return v1.CommitDecisionResponse_builder{Version: out.GetVersions()[0], Replayed: out.GetReplayed(), Token: out.GetToken(), Rejection: slices.Clone(out.GetRejection())}.Build()
+	return v1.CommitDecisionResponse_builder{Version: out.GetVersions()[0], Replayed: out.GetReplayed(), Token: out.GetToken(), Rejection: slices.Clone(out.GetRejection()), Epoch: out.GetEpoch()}.Build()
 }
 
 func (c *Cluster) appendDecision(req *v1.CommitDecisionRequest) commandtoken.Range {
@@ -523,7 +550,10 @@ func (c *Cluster) Passed(ctx context.Context, req *v1.PassedRequest) (*v1.Passed
 	if err := checkSubscriber(ctx, req.GetSubscriber(), 0); err != nil {
 		return nil, err
 	}
-	ranges, err := c.tokens.Verify(req.GetToken())
+	c.mu.Lock()
+	issuer := c.tokens
+	c.mu.Unlock()
+	ranges, err := issuer.Verify(req.GetToken())
 	if err != nil {
 		return nil, err
 	}

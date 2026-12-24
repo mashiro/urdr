@@ -834,6 +834,7 @@ func (g *gateway) stageStamped(tx fdb.Transaction, j int, r *v.CommitDecisionReq
 		if err != nil {
 			return nil, err
 		}
+		out.SetEpoch(g.tokens.Epoch())
 		if expiresAt > 0 {
 			tx.Set(g.outcomeExpiryKey(j, expiresAt, ref, r.GetCommandId()), nil)
 		}
