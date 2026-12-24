@@ -27,6 +27,12 @@ Parking-mark covered
 Parking-normal 1058 covered ordered
 Parking-overlap covered
 Parking-wait covered
+Resend-adopt proven
+Resend-code proven
+Resend-epoch once
+Resend-normal 303 once fixed proven
+Resend-retag once
+Resend-rule fixed
 Stamps-blind atomic
 Stamps-normal 810 atomic ordered resume
 Stamps-reset ordered
