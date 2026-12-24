@@ -172,7 +172,9 @@ func visitMembers(name string, outer types.Type, visit func(string, types.Type))
 				if obj == field {
 					visit(name+"."+field.Name(), field.Type())
 				}
-			} else if field.Embedded() {
+			}
+			// Shadowing an embedded field can leave its members visible.
+			if field.Embedded() {
 				fields(field.Type())
 			}
 		}

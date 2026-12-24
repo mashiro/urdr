@@ -51,6 +51,7 @@ func TestApplicationBoundary(t *testing.T) {
 		`import "state"; type helper = state.Helper; type Public struct{ helper }`,
 		`import "state"; type helper = state.Helper; func Get() struct{ helper }`,
 		`import "state"; type wrapper = state.Wrapper; type Public struct{ *wrapper }`,
+		`import "state"; type hidden struct{ state.Wrapper }; type Public struct{ hidden; Wrapper int }`,
 	} {
 		if checkAPITypes(build(path, "package feature; "+decl)) {
 			t.Errorf("missed a public store type in %s", decl)
