@@ -76,15 +76,9 @@ func ClaimUnique[S State[S, E], E proto.Message](
 	}
 	u.app.register("binding unique namespace " + u.namespace + " on stream " + stream.typ)
 	stream.uniques = append(stream.uniques, func(ref store.StreamRef, version uint64, ev store.NewEvent) (store.UniqueOp, bool, error) {
-		var msg E
-		if dec, ok := ev.Decoded.(E); ok {
-			msg = stream.current(dec)
-		} else {
-			var err error
-			msg, err = stream.decode(store.Record{Stream: ref, Version: version, Data: ev.Data, Case: ev.Case})
-			if err != nil {
-				return store.UniqueOp{}, false, err
-			}
+		msg, err := stream.decode(store.Record{Stream: ref, Version: version, Case: ev.Case, Data: ev.Data, Decoded: ev.Decoded})
+		if err != nil {
+			return store.UniqueOp{}, false, err
 		}
 		var utx UniqueTx
 		fn(Envelope[E]{Type: ref.Type, ID: ref.ID, Version: version, Event: msg}, &utx)

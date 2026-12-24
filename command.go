@@ -287,7 +287,10 @@ func apply[S State[S, E], E proto.Message](stream *Stream[S, E], state S, events
 		if out[i], err = stream.encode(e); err != nil {
 			return nil, state, err
 		}
-		state = state.Apply(stream.current(e))
+		if e, err = stream.decode(store.Record{Data: out[i].Data, Decoded: out[i].Decoded}); err != nil {
+			return nil, state, err
+		}
+		state = state.Apply(e)
 	}
 	return out, state, nil
 }

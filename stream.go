@@ -167,20 +167,14 @@ func (s *Stream[S, E]) ref(id string) store.StreamRef {
 	return store.StreamRef{Type: s.typ, ID: id}
 }
 
-func (s *Stream[S, E]) current(e E) E {
-	if s.upcast == nil {
-		return e
-	}
-	return s.upcast(e)
-}
-
 func (s *Stream[S, E]) encode(e E) (store.NewEvent, error) {
 	return engine.EncodeEvent(s.oneof, e)
 }
 
+// decode returns the event as today's code reads it. Each reader decodes for
+// itself: an upcaster may change its input, so an event that it has seen must
+// not get to it again.
 func (s *Stream[S, E]) decode(r store.Record) (E, error) {
-	// An upcaster may mutate its input. Always start from the stored bytes
-	// when one is registered, even for events returned by Append.
 	if dec, ok := r.Decoded.(E); ok && s.upcast == nil {
 		return dec, nil
 	}
@@ -189,7 +183,10 @@ func (s *Stream[S, E]) decode(r store.Record) (E, error) {
 	if err := proto.Unmarshal(r.Data, e); err != nil {
 		return zero, fmt.Errorf("urdr: decoding %s version %d: %w", r.Stream, r.Version, err)
 	}
-	return s.current(e), nil
+	if s.upcast != nil {
+		e = s.upcast(e)
+	}
+	return e, nil
 }
 
 func (s *Stream[S, E]) uniqueOps(ref store.StreamRef, afterVersion uint64, events []store.NewEvent) ([]store.UniqueOp, error) {
