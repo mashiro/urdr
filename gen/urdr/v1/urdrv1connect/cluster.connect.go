@@ -104,6 +104,9 @@ const (
 	// CellStateServiceRecordEffectProcedure is the procedure name of the CellStateService's
 	// RecordEffect RPC.
 	CellStateServiceRecordEffectProcedure = "/urdr.v1.CellStateService/RecordEffect"
+	// CellStateServiceReconcileEffectProcedure is the procedure name of the CellStateService's
+	// ReconcileEffect RPC.
+	CellStateServiceReconcileEffectProcedure = "/urdr.v1.CellStateService/ReconcileEffect"
 	// CellStateServiceChangeTimerProcedure is the procedure name of the CellStateService's ChangeTimer
 	// RPC.
 	CellStateServiceChangeTimerProcedure = "/urdr.v1.CellStateService/ChangeTimer"
@@ -1077,6 +1080,13 @@ var (
 			Procedure:  CellStateServiceRecordEffectProcedure,
 		}
 	})
+	cellStateServiceReconcileEffectSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_urdr_v1_cluster_proto.Services().ByName("CellStateService").Methods().ByName("ReconcileEffect"),
+			Procedure:  CellStateServiceReconcileEffectProcedure,
+		}
+	})
 	cellStateServiceChangeTimerSpec = sync.OnceValue(func() connect.Spec {
 		return connect.Spec{
 			StreamType: connect.StreamTypeUnary,
@@ -1093,6 +1103,10 @@ type CellStateServiceClient interface {
 	ApplyState(context.Context, *v1.ApplyStateRequest) (*v1.ApplyStateResponse, error)
 	// Order a tracked send and its outcome against revocation of the grant.
 	RecordEffect(context.Context, *v1.RecordEffectRequest) (*v1.RecordEffectResponse, error)
+	// Record what the destination decided about an unresolved send of a paused
+	// subscriber. It starts no attempt, acknowledges nothing and replaces no
+	// decision.
+	ReconcileEffect(context.Context, *v1.ReconcileEffectRequest) (*v1.ReconcileEffectResponse, error)
 	// Change one timer, its due index and the record of the change together.
 	// ApplyState refuses these entries.
 	ChangeTimer(context.Context, *v1.ChangeTimerRequest) (*v1.ChangeTimerResponse, error)
@@ -1111,6 +1125,10 @@ type CellStateServiceHandler interface {
 	ApplyState(context.Context, *v1.ApplyStateRequest) (*v1.ApplyStateResponse, error)
 	// Order a tracked send and its outcome against revocation of the grant.
 	RecordEffect(context.Context, *v1.RecordEffectRequest) (*v1.RecordEffectResponse, error)
+	// Record what the destination decided about an unresolved send of a paused
+	// subscriber. It starts no attempt, acknowledges nothing and replaces no
+	// decision.
+	ReconcileEffect(context.Context, *v1.ReconcileEffectRequest) (*v1.ReconcileEffectResponse, error)
 	// Change one timer, its due index and the record of the change together.
 	// ApplyState refuses these entries.
 	ChangeTimer(context.Context, *v1.ChangeTimerRequest) (*v1.ChangeTimerResponse, error)
@@ -1125,6 +1143,7 @@ func RegisterCellStateServiceHandler(server *connect.Server, svc CellStateServic
 		connect.Method{Spec: cellStateServiceScanStateSpec(), Handler: adapter.scanState},
 		connect.Method{Spec: cellStateServiceApplyStateSpec(), Handler: adapter.applyState},
 		connect.Method{Spec: cellStateServiceRecordEffectSpec(), Handler: adapter.recordEffect},
+		connect.Method{Spec: cellStateServiceReconcileEffectSpec(), Handler: adapter.reconcileEffect},
 		connect.Method{Spec: cellStateServiceChangeTimerSpec(), Handler: adapter.changeTimer},
 	)
 }
@@ -1146,6 +1165,10 @@ func (UnimplementedCellStateServiceHandler) ApplyState(context.Context, *v1.Appl
 
 func (UnimplementedCellStateServiceHandler) RecordEffect(context.Context, *v1.RecordEffectRequest) (*v1.RecordEffectResponse, error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.CellStateService.RecordEffect is not implemented")
+}
+
+func (UnimplementedCellStateServiceHandler) ReconcileEffect(context.Context, *v1.ReconcileEffectRequest) (*v1.ReconcileEffectResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.CellStateService.ReconcileEffect is not implemented")
 }
 
 func (UnimplementedCellStateServiceHandler) ChangeTimer(context.Context, *v1.ChangeTimerRequest) (*v1.ChangeTimerResponse, error) {
@@ -1183,6 +1206,14 @@ func (c *cellStateServiceClient) ApplyState(ctx context.Context, req *v1.ApplySt
 func (c *cellStateServiceClient) RecordEffect(ctx context.Context, req *v1.RecordEffectRequest) (*v1.RecordEffectResponse, error) {
 	var res v1.RecordEffectResponse
 	if err := c.client.CallUnary(ctx, cellStateServiceRecordEffectSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *cellStateServiceClient) ReconcileEffect(ctx context.Context, req *v1.ReconcileEffectRequest) (*v1.ReconcileEffectResponse, error) {
+	var res v1.ReconcileEffectResponse
+	if err := c.client.CallUnary(ctx, cellStateServiceReconcileEffectSpec(), req, &res); err != nil {
 		return nil, err
 	}
 	return &res, nil
@@ -1240,6 +1271,18 @@ func (h cellStateServiceHandler) recordEffect(ctx context.Context, _ connect.Spe
 		return err
 	}
 	res, err := h.svc.RecordEffect(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h cellStateServiceHandler) reconcileEffect(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.ReconcileEffectRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.ReconcileEffect(ctx, &req)
 	if err != nil {
 		return err
 	}

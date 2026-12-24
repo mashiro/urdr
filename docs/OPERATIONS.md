@@ -1532,6 +1532,38 @@ A send can finish or a new one can start between pages. To inventory an
 unchanging set, stop workers first. A missing row proves neither delivery
 nor rejection.
 
+#### Reconcile a send of a paused Action
+
+Normally the worker that gets the event again asks the destination and
+records the answer. While the Action has to stay stopped, for example
+after a restore, an operator can record it instead. Build a tool from the application's own registrations that opens
+the source Cell and calls `RemoteCommand.ReconcileSend` with each row of
+`ListPendingSends`. Use the `RemoteCommand` and credentials that the Action
+sends with, and name the operator with `urdr.WithActor`.
+
+1. Pause the Action. After a restore it is already paused.
+2. Wait until its workers returned their grants. A worker that still handles
+   an event keeps its grant, and one that crashed loses it after about ten
+   seconds. Until then the call fails with FailedPrecondition.
+3. Call `ReconcileSend` for each pending send. It asks the destination for the
+   recorded decision, and the Cell stores it if the pause, the send and its
+   last attempt are still the same. Repeat the call if the answer is lost.
+4. Resume the Action. Its handler runs again, gets the recorded decisions
+   and finishes the rest of the event. Only then is the event acknowledged.
+
+| Error | Meaning |
+| --- | --- |
+| FailedPrecondition | The Action is running or a worker has a grant. The destination has not decided. The row belongs to another Action, destination or request. The Cell has another decision. The message says which. |
+| Aborted | The Action was paused again or the attempt changed. List the sends again. |
+| NotFound | The Cell has no record of the send, for example because a restore removed it. |
+
+Reconciling never sends the command, passes the event or replaces a decision.
+A destination without a decision leaves the send open, since a delayed
+request can still arrive. When a refusal contradicts what the destination
+says, leave the Action paused and find out why. `urdr requests` lists each
+recorded reconciliation and its operator. With `--json` it includes the
+command ID and the decision as evidence.
+
 The index stores one summary for each open tracked send and removes it
 with the decision. A page reads at most one bounded range per shard visited.
 It does not scan past decisions or fetch request bodies.
@@ -1548,8 +1580,10 @@ After a source restore, the owner can still read a retained decision or
 confirm an existing attempt by querying the destination. A missing entry
 may have been lost with the backup. The Cell refuses new attempts for
 events from before the restore. Keep those deliveries on hold until the
-external work has been accounted for. There is no administrative operation
-yet to import evidence for a lost entry.
+external work has been accounted for. `ReconcileSend` resolves only an entry
+that the Cell still has, and only by its last attempt there. Attempts after
+the backup are not in that entry. Compare it with independent records first.
+There is no administrative operation yet to import evidence for a lost entry.
 
 ### Events older than the remote retention
 

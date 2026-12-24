@@ -43,6 +43,8 @@ const (
 	RequestKind_REQUEST_KIND_HANDLER_VERSION RequestKind = 5
 	// Recovery of a View update that committed before an operator omission.
 	RequestKind_REQUEST_KIND_VIEW_APPLIED RequestKind = 6
+	// urdr.RemoteCommand.ReconcileSend; its name is the Action's.
+	RequestKind_REQUEST_KIND_RECONCILE_SEND RequestKind = 9
 )
 
 // Enum value maps for RequestKind.
@@ -57,6 +59,7 @@ var (
 		4: "REQUEST_KIND_PAUSE",
 		5: "REQUEST_KIND_HANDLER_VERSION",
 		6: "REQUEST_KIND_VIEW_APPLIED",
+		9: "REQUEST_KIND_RECONCILE_SEND",
 	}
 	RequestKind_value = map[string]int32{
 		"REQUEST_KIND_UNSPECIFIED":     0,
@@ -68,6 +71,7 @@ var (
 		"REQUEST_KIND_PAUSE":           4,
 		"REQUEST_KIND_HANDLER_VERSION": 5,
 		"REQUEST_KIND_VIEW_APPLIED":    6,
+		"REQUEST_KIND_RECONCILE_SEND":  9,
 	}
 )
 
@@ -2465,8 +2469,8 @@ func (b0 ListRequestsResponse_builder) Build() *ListRequestsResponse {
 	return m0
 }
 
-// A pause, a resume, a skip, an unschedule or a move to another handler
-// version, as recorded when it was done.
+// What an operator did to a reactor, a scheduled command or a tracked send, as
+// recorded when it was done.
 type Request struct {
 	state                        protoimpl.MessageState `protogen:"opaque.v1"`
 	xxx_hidden_Id                uint64                 `protobuf:"varint,1,opt,name=id,proto3"`
@@ -2636,7 +2640,8 @@ type Request_builder struct {
 	Kind RequestKind
 	// The reactor's name, or the key of the scheduled command it was about.
 	Name string
-	// The opaque position of the event a skip gave up on.
+	// The opaque position of the event that a skip gave up on, or that the
+	// reconciled send belongs to.
 	Position string
 	// What that event last failed with.
 	Error string
@@ -2648,7 +2653,8 @@ type Request_builder struct {
 	RequestedAt *timestamppb.Timestamp
 	// The version SetReactorHandlerVersion selected.
 	HandlerVersion uint64
-	// Why the operator said that RebookScheduledCommand is safe.
+	// Why the operator said that RebookScheduledCommand is safe, or the command
+	// ID of a reconciled send and what its destination decided.
 	Evidence string
 	// Stable ID for an operator omission, including a recovered update.
 	OmissionOperation string
@@ -5335,7 +5341,7 @@ const file_urdr_v1_admin_proto_rawDesc = "" +
 	"\bposition\x18\x05 \x01(\tR\bposition\x12 \n" +
 	"\vdestination\x18\x06 \x01(\tR\vdestination\x12\x18\n" +
 	"\aattempt\x18\a \x01(\x04R\aattempt\x12=\n" +
-	"\fattempted_at\x18\b \x01(\v2\x1a.google.protobuf.TimestampR\vattemptedAt*\x92\x02\n" +
+	"\fattempted_at\x18\b \x01(\v2\x1a.google.protobuf.TimestampR\vattemptedAt*\xb3\x02\n" +
 	"\vRequestKind\x12\x1c\n" +
 	"\x18REQUEST_KIND_UNSPECIFIED\x10\x00\x12\x17\n" +
 	"\x13REQUEST_KIND_RESUME\x10\x01\x12\x1c\n" +
@@ -5345,7 +5351,8 @@ const file_urdr_v1_admin_proto_rawDesc = "" +
 	"\x13REQUEST_KIND_REBOOK\x10\b\x12\x16\n" +
 	"\x12REQUEST_KIND_PAUSE\x10\x04\x12 \n" +
 	"\x1cREQUEST_KIND_HANDLER_VERSION\x10\x05\x12\x1d\n" +
-	"\x19REQUEST_KIND_VIEW_APPLIED\x10\x06*\xd9\x02\n" +
+	"\x19REQUEST_KIND_VIEW_APPLIED\x10\x06\x12\x1f\n" +
+	"\x1bREQUEST_KIND_RECONCILE_SEND\x10\t*\xd9\x02\n" +
 	"\x17ScheduledCommandVerdict\x12)\n" +
 	"%SCHEDULED_COMMAND_VERDICT_UNSPECIFIED\x10\x00\x12%\n" +
 	"!SCHEDULED_COMMAND_VERDICT_UNFIRED\x10\x01\x12&\n" +

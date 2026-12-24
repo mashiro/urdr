@@ -93,9 +93,10 @@ The [Quint models](../../proofs/README.md) check separate assumptions.
   [application tests](../../tests/effect_test.go) lose both kinds of reply.
   [Action steps](../../action_step.go) preserve a typed choice under the
   processing ID. [Recovery tests](../../step_recovery_test.go) cover lost Ack.
+  An operator can [reconcile a recorded send](../../internal/cellstate/reconcile.go)
+  of a paused Action, also [after a restore](../../celltest/reconcile.go).
   Still cover the unacknowledged range for sends without a prior write,
-  administrative reconciliation and recovery of lost
-  evidence from outside the backup.
+  destination erasure and recovery of lost evidence from outside the backup.
 - [ ] §6.3. [One transaction](../../internal/cellstate/timer.go) orders the
   changes of a timer by the versions of one stream and commits its firing.
   Actions own timers by [processing ID](../../group.go), and

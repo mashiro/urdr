@@ -1741,6 +1741,21 @@ delivery. The response includes the latest attempt number and its start
 time but no command data. It cannot prove that the destination received or
 rejected the command.
 
+While the Action is paused, also after a restore, an operator can record
+what the destination decided about a row:
+
+```go
+decision, err := bank.ReconcileSend(urdr.WithActor(ctx, "ops"), action, send)
+```
+
+`action` is the registered Action on an App with the source Cell, and `bank`
+the `RemoteCommand` it sends with. The App need not run. The call looks the
+stored request up at the destination and records its decision. It never sends
+the command, acknowledges the event or replaces a decision. It fails while a
+worker holds a grant, and when the destination has no decision. The handler
+gets the decision from `SendAction` once the Action is resumed. See
+[the procedure](OPERATIONS.md#reconcile-a-send-of-a-paused-action).
+
 A decision records acceptance or a final business rejection. A timeout or
 a duplicate without that evidence is an error. Return the error and make
 the same calls on redelivery. The worker also fails the invocation if it

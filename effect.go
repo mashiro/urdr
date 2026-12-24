@@ -115,10 +115,19 @@ func (g *deliveryGrant) read(ctx context.Context, s *v.EffectSend) (*v.EffectRec
 	if err != nil {
 		return nil, undecided(err)
 	}
+	return effectIn(out, key)
+}
+
+// effectIn returns the record that a read of the key found, or nil.
+func effectIn(out *v.GetStateResponse, key string) (*v.EffectRecord, error) {
 	if len(out.GetEntries()) != 1 || out.GetEntries()[0].GetKey() != key {
 		return nil, connect.NewError(connect.CodeDataLoss, "missing effect entry")
 	}
 	return cellstate.ReadEffect(out.GetEntries()[0])
+}
+
+func invalidPrepared() error {
+	return connect.NewError(connect.CodeDataLoss, "invalid prepared command in effect record")
 }
 
 func (c *RemoteCommand[C, R]) sendEffect(ctx context.Context, a ActionContext, name string, item *string, req C) (result *v.Decision, err error) {
@@ -173,7 +182,7 @@ func (c *RemoteCommand[C, R]) sendEffect(ctx context.Context, a ActionContext, n
 		saved := existing.GetSend()
 		request = plain.ProtoReflect().New().Interface().(C)
 		if proto.Unmarshal(saved.GetRequest(), request) != nil || !proto.Equal(saved.GetResend(), decision.Resend(request)) {
-			return nil, connect.NewError(connect.CodeDataLoss, "invalid prepared command in effect record")
+			return nil, invalidPrepared()
 		}
 		send.SetResend(saved.GetResend())
 		send.SetRequest(saved.GetRequest())
@@ -233,4 +242,75 @@ func (c *RemoteCommand[C, R]) sendEffect(ctx context.Context, a ActionContext, n
 		return nil, err
 	}
 	return confirmed.GetRecord().GetDecision(), nil
+}
+
+// ReconcileSend records what the destination decided about a send that
+// ListPendingSends returned, for an operator. Pause the Action first, or leave
+// it paused after a restore, and wait until its workers returned their grants.
+// Authenticate the operator before calling, and name them with WithActor.
+//
+// It asks the destination of c, which must be the RemoteCommand that the Action
+// sends with. A destination without a decision is an error, and the send stays
+// unresolved: a delayed request can still arrive. ReconcileSend never sends the
+// command, acknowledges the event or replaces a recorded decision. Once the
+// Action is resumed, its handler gets the decision from SendAction. A repeated
+// call returns the recorded decision.
+func (c *RemoteCommand[C, R]) ReconcileSend(ctx context.Context, a *Action, send *v.PendingSend) (*v.Decision, error) {
+	if a.r.name != send.GetSubscriber() || c.name != send.GetDestination() {
+		return nil, connect.Errorf(connect.CodeFailedPrecondition, "this is a send of %q to %q", send.GetSubscriber(), send.GetDestination())
+	}
+	cell := a.r.app.cell
+	epoch := cell.Epoch()
+	j, err := cell.ShardOf(send.GetPosition())
+	if err != nil {
+		return nil, err
+	}
+	key := cellstate.EffectPrefix + send.GetKey()
+	// The generation tells the Cell which pause this evidence is for.
+	state, err := cell.GetState(ctx, v.GetStateRequest_builder{Shard: int32(j), Keys: []string{key}, Subscriber: a.r.name}.Build())
+	if err != nil {
+		return nil, undecided(err)
+	}
+	record, err := effectIn(state, key)
+	if err != nil {
+		return nil, err
+	}
+	saved := record.GetSend()
+	if saved == nil {
+		return nil, connect.NewError(connect.CodeNotFound, "the Cell has no record of this send")
+	}
+	if saved.GetDestination() != c.name || saved.GetProcedure() != c.client.procedure {
+		return nil, connect.NewError(connect.CodeFailedPrecondition, "the send has a different destination or procedure")
+	}
+	if record.HasDecision() {
+		return record.GetDecision(), nil
+	}
+	if record.GetAttempt() != send.GetAttempt() {
+		return nil, connect.NewError(connect.CodeAborted, "the effect attempt changed; list the pending sends again")
+	}
+	var command C
+	request := command.ProtoReflect().New().Interface().(C)
+	if proto.Unmarshal(saved.GetRequest(), request) != nil || !proto.Equal(saved.GetResend(), decision.Resend(request)) {
+		return nil, invalidPrepared()
+	}
+	asked, cancel := context.WithTimeout(ctx, c.timeout)
+	defer cancel()
+	d, err := c.client.Lookup(asked, request)
+	if err != nil {
+		return nil, err
+	}
+	if d == nil {
+		return nil, connect.NewError(connect.CodeFailedPrecondition, "the destination has not decided this command; a delayed request can still arrive")
+	}
+	out, err := cell.ReconcileEffect(ctx, v.ReconcileEffectRequest_builder{
+		Subscriber: a.r.name, SourceEpoch: epoch, Generation: state.GetGeneration(),
+		Send: saved, Attempt: record.GetAttempt(), Decision: d, Actor: ActorFrom(ctx),
+	}.Build())
+	if err != nil {
+		return nil, undecided(err)
+	}
+	if got := out.GetRecord(); !proto.Equal(got.GetSend(), saved) || !proto.Equal(got.GetDecision(), d) {
+		return nil, connect.NewError(connect.CodeDataLoss, "the Cell returned a different effect")
+	}
+	return d, nil
 }

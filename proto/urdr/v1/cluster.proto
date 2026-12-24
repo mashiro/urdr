@@ -599,6 +599,10 @@ service CellStateService {
   rpc ApplyState(ApplyStateRequest) returns (ApplyStateResponse);
   // Order a tracked send and its outcome against revocation of the grant.
   rpc RecordEffect(RecordEffectRequest) returns (RecordEffectResponse);
+  // Record what the destination decided about an unresolved send of a paused
+  // subscriber. It starts no attempt, acknowledges nothing and replaces no
+  // decision.
+  rpc ReconcileEffect(ReconcileEffectRequest) returns (ReconcileEffectResponse);
   // Change one timer, its due index and the record of the change together.
   // ApplyState refuses these entries.
   rpc ChangeTimer(ChangeTimerRequest) returns (ChangeTimerResponse);
@@ -842,6 +846,23 @@ message RecordEffectResponse {
   EffectRecord record = 1;
   // Only the caller that advanced the attempt may send it.
   bool started = 2;
+}
+
+message ReconcileEffectRequest {
+  string subscriber = 1;
+  string source_epoch = 2;
+  // GetStateResponse.generation of the pause that the operator relies on.
+  uint64 generation = 3;
+  // The send and its last attempt as the Cell has them.
+  EffectSend send = 4;
+  uint64 attempt = 5;
+  // The destination's final decision about that request.
+  Decision decision = 6;
+  string actor = 7;
+}
+
+message ReconcileEffectResponse {
+  EffectRecord record = 1;
 }
 
 message StateEntry {
