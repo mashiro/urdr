@@ -117,6 +117,12 @@ func unionOf(desc protoreflect.MessageDescriptor) protoreflect.OneofDescriptor {
 	if oneofs.Len() != 1 || oneofs.Get(0).IsSynthetic() || oneofs.Get(0).Fields().Len() != desc.Fields().Len() {
 		panic(fmt.Sprintf("urdr: %s must hold its events in one oneof and nothing else", desc.FullName()))
 	}
+	for i := range oneofs.Get(0).Fields().Len() {
+		// The Cell compares the case with the one field that the data holds.
+		if f := oneofs.Get(0).Fields().Get(i); f.Kind() != protoreflect.MessageKind {
+			panic(fmt.Sprintf("urdr: %s must hold each event as a message, and %s is a %s", desc.FullName(), f.Name(), f.Kind()))
+		}
+	}
 	return oneofs.Get(0)
 }
 

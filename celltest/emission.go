@@ -238,6 +238,19 @@ func checkEmissionPermit(t *testing.T, e *emissionCell) {
 	e.want("an unknown case", bad(func(d *v.CommitDecisionRequest) { d.GetEvents()[0].SetEventCase("shipped") }), emission.IsRefused)
 	e.want("an event without a number", bad(func(d *v.CommitDecisionRequest) { d.GetEvents()[0].SetEventNumber(0) }), emission.IsRefused)
 	e.want("the body of another case", bad(func(d *v.CommitDecisionRequest) { d.GetEvents()[0].SetData(event(paid).GetData()) }), code(connect.CodeInvalidArgument))
+	tag := func(typ protowire.Type) []byte { return protowire.AppendTag(nil, protowire.Number(placed), typ) }
+	for what, data := range map[string][]byte{
+		"a number":           protowire.AppendVarint(tag(protowire.VarintType), 7),
+		"a fixed number":     protowire.AppendFixed64(tag(protowire.Fixed64Type), 7),
+		"a group":            protowire.AppendGroup(tag(protowire.StartGroupType), protowire.Number(placed), nil),
+		"a cut-off message":  append(tag(protowire.BytesType), 7),
+		"another case too":   append(event(placed).GetData(), event(paid).GetData()...),
+		"no case":            {},
+		"a number after it":  protowire.AppendVarint(append(event(placed).GetData(), tag(protowire.VarintType)...), 7),
+		"a case of the past": protowire.AppendBytes(protowire.AppendTag(nil, 99, protowire.BytesType), nil),
+	} {
+		e.want("an event whose data is "+what, bad(func(d *v.CommitDecisionRequest) { d.GetEvents()[0].SetData(data) }), code(connect.CodeInvalidArgument))
+	}
 	history, err := e.ReadHistory(t.Context(), v.ReadHistoryRequest_builder{StreamType: "order", StreamId: "b"}.Build())
 	if err != nil || history.GetThroughVersion() != 0 {
 		t.Fatal(history, err)

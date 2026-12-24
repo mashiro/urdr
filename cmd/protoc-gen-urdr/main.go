@@ -663,6 +663,9 @@ func unionsOf(file *protogen.File) ([]*protogen.Message, error) {
 				if f.Message == nil {
 					return fmt.Errorf("%s.%s: an event is a message", m.Desc.FullName(), f.Desc.Name())
 				}
+				if f.Desc.Kind() == protoreflect.GroupKind {
+					return fmt.Errorf("%s.%s: an event is a message without message_encoding = DELIMITED", m.Desc.FullName(), f.Desc.Name())
+				}
 				if seen[f.Message.Desc.FullName()] {
 					return fmt.Errorf("%s: %s is more than one of its events", m.Desc.FullName(), f.Message.Desc.FullName())
 				}

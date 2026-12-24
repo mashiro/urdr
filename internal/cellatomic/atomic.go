@@ -209,7 +209,7 @@ func CheckEvents(ds ...*v.CommitDecisionRequest) error {
 				return invalid()
 			}
 			// A client without an emission contract may leave the number out.
-			if n := e.GetEventNumber(); n != 0 && !holdsOnly(e.GetData(), protowire.Number(n)) {
+			if n := e.GetEventNumber(); n != 0 && !HoldsOnly(e.GetData(), protowire.Number(n)) {
 				return connect.Errorf(connect.CodeInvalidArgument, "the data of an event is not of the case %q", e.GetEventCase())
 			}
 			n := proto.Size(e)
@@ -233,14 +233,15 @@ func StoredEvent(e *v.DecidedEvent) *v.DecidedEvent {
 	return v.DecidedEvent_builder{EventCase: e.GetEventCase(), Data: e.GetData()}.Build()
 }
 
-// holdsOnly tells whether an encoded event union has just the field number.
-func holdsOnly(data []byte, number protowire.Number) bool {
+// HoldsOnly tells whether an encoded event union has just the message with the
+// field number.
+func HoldsOnly(data []byte, number protowire.Number) bool {
 	if len(data) == 0 {
 		return false
 	}
 	for len(data) > 0 {
 		n, typ, size := protowire.ConsumeTag(data)
-		if size < 0 || n != number {
+		if size < 0 || n != number || typ != protowire.BytesType {
 			return false
 		}
 		value := protowire.ConsumeFieldValue(n, typ, data[size:])

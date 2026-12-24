@@ -152,7 +152,8 @@ it commits. Ordinary calls retain their lookup order.
 ## 4. Events and Sharded Log
 
 - Each stream type's events are one proto message with a `oneof` (a closed
-  union), stored in binary protobuf so proto evolution rules apply.
+  union), stored in binary protobuf so proto evolution rules apply. Each
+  case is a message with the default, length-prefixed encoding.
 - **Sharded log**. Every event belongs to its stream's shard. PostgreSQL
   assigns contiguous sequences within each shard. FoundationDB orders
   events by versionstamp and ordinal. The log width is fixed at setup.
@@ -217,7 +218,7 @@ right to write.
 
 The Cell refuses a decision of another epoch or contract version, an event
 case that the contract does not have, a case whose name and number disagree,
-a claim without a rule, and a writer whose upcaster or claim rules have
+data that is not one message under the number of its case, a claim without a rule, and a writer whose upcaster or claim rules have
 another version. A refusal stores nothing, not even an outcome. A saved
 outcome is still returned to a retried command of the same epoch. Work is
 granted, acknowledged and recorded only on a shard that a halt has not
