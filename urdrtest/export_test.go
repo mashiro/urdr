@@ -3,6 +3,7 @@ package urdrtest
 import (
 	"encoding/binary"
 	"strings"
+	"time"
 )
 
 // UseSparseKeys gives the events of an unused Cell keys of many lengths with
@@ -29,3 +30,6 @@ func (c *Cluster) UseSparseKeys() {
 		},
 	}
 }
+
+// SetClock replaces the clock before the Cluster is used.
+func (c *Cluster) SetClock(now func() time.Time) { c.now = now }

@@ -1,7 +1,6 @@
 package postgres
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
@@ -27,7 +26,7 @@ func storageError(err error) error {
 	case errors.Is(err, errVersionConflict):
 		return connect.NewError(connect.CodeAborted, "stream version changed")
 	case errors.Is(err, errDeleted):
-		return connect.NewError(connect.CodeFailedPrecondition, "stream deleted")
+		return cellatomic.Deleted()
 	default:
 		return connect.NewError(connect.CodeUnavailable, "stream storage unavailable")
 	}
@@ -134,13 +133,25 @@ func (c *cell) ReadStreamPage(ctx context.Context, r *v1.ReadStreamPageRequest) 
 	return v1.ReadStreamPageResponse_builder{Records: page, More: more || len(page) < len(records)}.Build(), nil
 }
 
+// Identity names the log and epoch that the Cell was opened on.
+func (c *cell) Identity(ctx context.Context, _ *v1.IdentityRequest) (*v1.IdentityResponse, error) {
+	if err := c.inEpoch(ctx); err != nil {
+		return nil, err
+	}
+	return cellatomic.Identity(c.source, c.tokens.Epoch(), c.db.OutcomeRetention(), c.db.now()), nil
+}
+
 // CommitDecision atomically validates a decision and records its outcome.
 func (c *cell) CommitDecision(ctx context.Context, r *v1.CommitDecisionRequest) (*v1.CommitDecisionResponse, error) {
 	out, err := c.CommitAtomic(ctx, v1.CommitAtomicRequest_builder{Decisions: []*v1.CommitDecisionRequest{r}}.Build())
 	if err != nil {
 		return nil, err
 	}
-	return v1.CommitDecisionResponse_builder{Version: out.GetVersions()[0], Token: out.GetToken(), Rejection: out.GetRejection(), Replayed: out.GetReplayed()}.Build(), nil
+	return oneDecision(out), nil
+}
+
+func oneDecision(out *v1.CommitAtomicResponse) *v1.CommitDecisionResponse {
+	return v1.CommitDecisionResponse_builder{Version: out.GetVersions()[0], Token: out.GetToken(), Rejection: out.GetRejection(), Replayed: out.GetReplayed(), Epoch: out.GetEpoch()}.Build()
 }
 
 func (c *cell) retention(ephemeral bool) time.Duration {
@@ -161,13 +172,6 @@ func decisionKey(ref store.StreamRef, id string, ephemeral bool) string {
 	return prefix + base64.RawURLEncoding.EncodeToString(hash[:])
 }
 
-func (c *cell) recorded(ref store.StreamRef, out outcome, command string, hash []byte) (*v1.CommitDecisionResponse, error) {
-	if out.Command != command || !bytes.Equal(out.RequestHash, hash) || len(out.Streams) != 1 || out.Streams[0].Stream != ref {
-		return nil, cellatomic.ReusedID()
-	}
-	return v1.CommitDecisionResponse_builder{Replayed: true, Version: out.Streams[0].Version, Token: c.token(out), Rejection: out.Rejection}.Build(), nil
-}
-
 // LookupDecision recovers an acknowledged or ambiguous commit before the
 // application reloads its external input or makes a new decision.
 func (c *cell) LookupDecision(ctx context.Context, r *v1.LookupDecisionRequest) (*v1.LookupDecisionResponse, error) {
@@ -178,32 +182,23 @@ func (c *cell) LookupDecision(ctx context.Context, r *v1.LookupDecisionRequest) 
 	if !validName(r.GetCommandId()) || !validName(r.GetCommand()) {
 		return nil, connect.NewError(connect.CodeInvalidArgument, "command and command ID required")
 	}
-	key := decisionKey(ref, r.GetCommandId(), r.GetEphemeralOutcome())
-	out, exists, err := c.db.Outcome(ctx, key, c.retention(r.GetEphemeralOutcome()))
-	if err != nil {
-		return nil, storageError(err)
+	if err := cellatomic.CheckSource(r, c.source); err != nil {
+		return nil, err
 	}
-	if !exists {
-		resp := &v1.LookupDecisionResponse{}
-		if r.HasHistoryAfterVersion() {
-			h, err := c.ReadHistory(ctx, v1.ReadHistoryRequest_builder{StreamType: ref.Type, StreamId: ref.ID, AfterVersion: r.GetHistoryAfterVersion(), SnapshotStateVersion: r.GetSnapshotStateVersion()}.Build())
-			if err != nil {
-				return nil, err
-			}
-			resp.SetHistory(h)
+	out, err := c.lookup(ctx, r, []store.StreamRef{ref})
+	if err != nil {
+		return nil, err
+	}
+	if out != nil {
+		return v1.LookupDecisionResponse_builder{Outcome: oneDecision(out)}.Build(), nil
+	}
+	resp := v1.LookupDecisionResponse_builder{UndecidedCommandId: cellatomic.Undecided(r)}.Build()
+	if r.HasHistoryAfterVersion() {
+		h, err := c.ReadHistory(ctx, v1.ReadHistoryRequest_builder{StreamType: ref.Type, StreamId: ref.ID, AfterVersion: r.GetHistoryAfterVersion(), SnapshotStateVersion: r.GetSnapshotStateVersion()}.Build())
+		if err != nil {
+			return nil, err
 		}
-		return resp, nil
+		resp.SetHistory(h)
 	}
-	if err := c.db.known(out.Epoch); err != nil {
-		return nil, err
-	}
-	hash := sha256.Sum256(r.GetPayload())
-	result, err := c.recorded(ref, out, r.GetCommand(), hash[:])
-	if err != nil {
-		return nil, err
-	}
-	if err := c.checkDeleted(ctx, ref); err != nil {
-		return nil, err
-	}
-	return v1.LookupDecisionResponse_builder{Outcome: result}.Build(), nil
+	return resp, nil
 }

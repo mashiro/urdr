@@ -46,7 +46,9 @@ func WithShards(n int) Option {
 // WithOutcomeRetention sets how long explicit command outcomes remain
 // eligible for duplicate replay before expiry and background pruning (0, the
 // default, or less keeps them forever). After expiry the same command ID can
-// execute again. Positive durations have a minimum of ten seconds.
+// execute again, unless the request was prepared (urdr.CommandClient). An
+// outcome keeps the retention that applied when it was recorded. Positive
+// durations have a minimum of ten seconds.
 func WithOutcomeRetention(d time.Duration) Option {
 	return func(o *options) {
 		o.outcomeRetention = 0
@@ -81,7 +83,7 @@ type database struct {
 	// being sent to (inTurn).
 	shardTurns []chan struct{}
 
-	// now is the clock events are recorded at instead of the process's, in a test.
+	// now is the process's clock, or another one in a test.
 	now func() time.Time
 }
 
@@ -102,6 +104,7 @@ func newOptions(opts []Option) options {
 
 func newStore(pool *pgxpool.Pool, o options) *database {
 	s := &database{
+		now:           time.Now,
 		pool:          pool,
 		shards:        o.shards,
 		retention:     o.outcomeRetention,

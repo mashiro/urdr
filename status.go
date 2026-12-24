@@ -103,9 +103,15 @@ func progresses(ps []adminsvc.Progress) []Progress {
 	return out
 }
 
-// Check verifies connectivity to the event database.
+// Check verifies connectivity to the event database. It fails when the Cell
+// now holds the log of another application than when the App first used it. The
+// App then refuses commands, until its process is restarted.
 func (a *App) Check(ctx context.Context) error {
-	return undecided(a.cell.Check(ctx))
+	if err := a.cell.Check(ctx); err != nil {
+		return undecided(err)
+	}
+	_, err := a.readIdentity(ctx)
+	return undecided(err)
 }
 
 type localFollower struct{ source, name string }

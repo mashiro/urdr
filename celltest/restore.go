@@ -676,6 +676,20 @@ func checkStale(t *testing.T, c *writer, old staleCalls) {
 	stage := v.EmissionStage_builder{SourceEpoch: c.Epoch(), OperationId: "stale", Number: 1}.Build()
 	wantRestored(t, "Check", c.Check(ctx))
 	wantRestored(t, "Migrate", c.Migrate(ctx))
+	// A request from this process still has the epoch it expects. It must
+	// check the storage before replaying the decision or recording a new one.
+	for _, req := range []*v.CommitAtomicRequest{proto.CloneOf(old.committed), proto.CloneOf(old.pair), c.request(writes{"pending", 1})} {
+		for _, d := range req.GetDecisions() {
+			d.SetSource(c.PositionInfo().GetSource())
+			d.SetEpoch(c.Epoch())
+		}
+		if len(req.GetDecisions()) == 1 {
+			_, err := c.CommitDecision(ctx, req.GetDecisions()[0])
+			wantRestored(t, "CommitDecision with epoch", err)
+		}
+		_, err := c.CommitAtomic(ctx, req)
+		wantRestored(t, "CommitAtomic with epoch", err)
+	}
 	for name, call := range map[string]func() error{
 		"CommitAtomic": func() error { _, err := c.CommitAtomic(ctx, c.request(writes{"stale", 1})); return err },
 		"CommitDecision": func() error {
@@ -756,6 +770,7 @@ func checkQueries(t *testing.T, c *writer, old staleCalls, check func(t *testing
 		t.Fatal(err)
 	}
 	for name, call := range map[string]func() error{
+		"Identity":                           func() error { _, err := c.Identity(ctx, &v.IdentityRequest{}); return err },
 		"ReadEmission":                       func() error { _, err := c.ReadEmission(ctx, &v.ReadEmissionRequest{}); return err },
 		"SubscriberProgress":                 func() error { _, err := c.SubscriberProgress(ctx, []string{"list"}); return err },
 		"SubscriberProgress of nobody":       func() error { _, err := c.SubscriberProgress(ctx, nil); return err },
@@ -819,6 +834,12 @@ func checkQueries(t *testing.T, c *writer, old staleCalls, check func(t *testing
 		}
 		_, err = c.LookupAtomic(ctx, both)
 		check(t, "LookupAtomic of "+what, err)
+		r.SetSource(source)
+		r.SetEpoch(c.Epoch())
+		_, err = c.LookupAtomic(ctx, both)
+		check(t, "LookupAtomic with epoch of "+what, err)
+		_, err = c.LookupDecision(ctx, r)
+		check(t, "LookupDecision with epoch of "+what, err)
 	}
 	for _, value := range []string{"b", "unknown"} {
 		_, err := c.LookupUnique(ctx, v.LookupUniqueRequest_builder{Namespace: "name", Value: value}.Build())

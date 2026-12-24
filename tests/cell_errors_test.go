@@ -31,7 +31,7 @@ func pairExpectedRace(t *testing.T, cell urdr.Cell) {
 			func(s urdr.Both[Account, Account], ctx context.Context, m *testv1.TransferRequest, _ struct{}) ([]*testv1.AccountEvent, []*testv1.AccountEvent, error) {
 				return transfer(s, ctx, m)
 			},
-			urdr.WithCommandID((*testv1.TransferRequest).GetCommandId, (*testv1.TransferRequest).SetCommandId),
+			urdr.WithCommandID((*testv1.TransferRequest).GetCommandId, (*testv1.TransferRequest).SetCommandId), urdr.WithTargetRules[*testv1.TransferRequest]("test"),
 			urdr.WithExpectedVersion(func(*testv1.TransferRequest) uint64 { return 1 }))
 	}
 	if _, err := deposit.Execute(ctx, depositReq("a", 10)); err != nil {

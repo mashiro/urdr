@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -121,13 +122,17 @@ func TestHTTPJSONAnswersCommandsAndQueriesAsConnectServingDoes(t *testing.T) {
 		if plain != c.want || overConnect != c.want {
 			t.Errorf("%s %s: through httpjson %d %s, over Connect %d %s; want %d", c.method, c.body, plain, plainBody, overConnect, connectBody, c.want)
 		}
-		// The bodies are the same but for the accounts' names.
+		// The bodies are the same but for the accounts' names. An error
+		// detail has them in its encoded value too, and shows them in debug.
 		plainBody = strings.NewReplacer("p1", "c1", "p2", "c2").Replace(plainBody)
+		plainBody, connectBody = detailValue.ReplaceAllString(plainBody, ""), detailValue.ReplaceAllString(connectBody, "")
 		if !jsonEqual(t, plainBody, connectBody) {
 			t.Errorf("%s %s: through httpjson %s, over Connect %s", c.method, c.body, plainBody, connectBody)
 		}
 	}
 }
+
+var detailValue = regexp.MustCompile(`"value":"[^"]*",`)
 
 // jsonEqual reports whether two JSON texts hold the same value.
 func jsonEqual(t *testing.T, a, b string) bool {

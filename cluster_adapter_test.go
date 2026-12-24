@@ -363,6 +363,10 @@ type stubHistoryReplayCluster struct {
 	commitCount int
 }
 
+func (*stubHistoryReplayCluster) Identity(context.Context, *v1.IdentityRequest) (*v1.IdentityResponse, error) {
+	return v1.IdentityResponse_builder{Source: "src1", Epoch: "e"}.Build(), nil
+}
+
 func (*stubHistoryReplayCluster) Check(context.Context) error { return nil }
 
 func (*stubHistoryReplayCluster) PositionInfo() *v1.PositionInfo {
@@ -893,13 +897,20 @@ func TestRemoteRecordedRejection(t *testing.T) {
 	cmd := urdr.NewCommand(stream, (*task.CreateTaskRequest).GetTaskId, func(tasks.Task, context.Context, *task.CreateTaskRequest) ([]*task.TaskEvent, error) {
 		calls++
 		return nil, rejection
-	}, urdr.WithCommandID((*task.CreateTaskRequest).GetCommandId, (*task.CreateTaskRequest).SetCommandId))
+	}, urdr.WithCommandID((*task.CreateTaskRequest).GetCommandId, (*task.CreateTaskRequest).SetCommandId), urdr.WithTargetRules[*task.CreateTaskRequest]("test"))
 	req := task.CreateTaskRequest_builder{TaskId: "1", CommandId: "key", Title: "first"}.Build()
 	var zero urdr.Result[tasks.Task]
 	for i := range 2 {
 		res, err := cmd.Execute(t.Context(), req)
 		var got *connect.Error
-		if !reflect.DeepEqual(res, zero) || !errors.As(err, &got) || got.Code() != rejection.Code() || got.Message() != rejection.Message() || !reflect.DeepEqual(got.Details(), rejection.Details()) {
+		if !reflect.DeepEqual(res, zero) || !errors.As(err, &got) || got.Code() != rejection.Code() || got.Message() != rejection.Message() {
+			t.Fatalf("attempt %d = %+v, %v", i, res, err)
+		}
+		// The recorded details, and the Decision for a client.
+		if details := got.Details(); len(details) != 3 || !reflect.DeepEqual(details[:2], rejection.Details()) || details[2].Type != "urdr.v1.Decision" {
+			t.Fatalf("attempt %d has the details %v", i, details)
+		}
+		if d, ok := urdr.DecisionOf(err); !ok || d.GetCommandId() != "key" || d.GetOutcome() != v1.Decision_OUTCOME_REJECTED {
 			t.Fatalf("attempt %d = %+v, %v", i, res, err)
 		}
 	}
@@ -948,9 +959,9 @@ func TestRemoteRetryUsesCommittedPrefix(t *testing.T) {
 	stream := urdr.NewStream[tasks.Task, *task.TaskEvent](urdr.New(stub), "task")
 	stream.SnapshotEvery(2, "task-v1")
 	create := urdr.NewCommand(stream, (*task.CreateTaskRequest).GetTaskId, tasks.Task.Create,
-		urdr.WithCommandID((*task.CreateTaskRequest).GetCommandId, (*task.CreateTaskRequest).SetCommandId))
+		urdr.WithCommandID((*task.CreateTaskRequest).GetCommandId, (*task.CreateTaskRequest).SetCommandId), urdr.WithTargetRules[*task.CreateTaskRequest]("test"))
 	rename := urdr.NewCommand(stream, (*task.RenameTaskRequest).GetTaskId, tasks.Task.Rename,
-		urdr.WithCommandID((*task.RenameTaskRequest).GetCommandId, (*task.RenameTaskRequest).SetCommandId))
+		urdr.WithCommandID((*task.RenameTaskRequest).GetCommandId, (*task.RenameTaskRequest).SetCommandId), urdr.WithTargetRules[*task.RenameTaskRequest]("test"))
 	if _, err := create.Execute(t.Context(), task.CreateTaskRequest_builder{TaskId: "1", CommandId: "create", Title: "first"}.Build()); err != nil {
 		t.Fatal(err)
 	}

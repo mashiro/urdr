@@ -77,13 +77,20 @@ func (c *emissionCell) version() int64 {
 	return at.(int64)
 }
 
+// useHint freezes the clock until the packet has used this version.
+// Scheduling delays must not consume the ten milliseconds the hint lasts.
+func (g *gateway) useHint(at int64) {
+	now := g.clockNow()
+	g.setClock(func() time.Time { return now })
+	g.hint = new(readHint)
+	g.hint.observe(at, now)
+}
+
 // packet commits several decisions in one transaction whose first attempt reads
 // at an old version.
 func (c *emissionCell) packet(at int64, ds ...*v.CommitDecisionRequest) ([]*v.CommitDecisionResponse, []error) {
 	c.t.Helper()
-	c.hint = new(readHint)
-	c.hint.observe(at, c.clockNow().Add(5*time.Millisecond))
-	c.setClock(func() time.Time { return time.Now().Add(5 * time.Millisecond) })
+	c.useHint(at)
 	defer c.setClock(nil)
 	out, errs := c.commitPacket(context.Background(), ds)
 	if c.hint.used.Load() == 0 {

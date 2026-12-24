@@ -13,6 +13,8 @@ import (
 	"google.golang.org/protobuf/reflect/protoreflect"
 
 	"github.com/mashiro/urdr"
+	v "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/internal/decision"
 	"github.com/mashiro/urdr/internal/engine"
 	"github.com/mashiro/urdr/store"
 )
@@ -41,9 +43,9 @@ type Reacted struct {
 // React runs the group or reactor handlers of the stream's events on the event,
 // as Run would, without a database, in the test's context. Only what a
 // reaction does through the reaction is intercepted: the commands it sends
-// (Command.Send) are recorded instead of run, and accepted unless running
-// them would reject them before deciding (a stream id missing, a denial
-// by WithAuthorization) or Rejecting says otherwise; Send's result for
+// (Command.Send) are recorded instead of run, and accepted unless they could
+// not run (a stream id missing, which Send returns as its error), are denied
+// by WithAuthorization, or Rejecting says otherwise; Send's result for
 // an accepted command names the streams, with the ids WithNewID made, and its versions, position
 // and state are zero. The timers it sets or cancels (Command.Schedule and
 // Cancel) are recorded. Read them with Sent, Scheduled and Canceled. Its
@@ -132,12 +134,20 @@ func (e *reactionEffects) Send(command string, message proto.Message, refs []sto
 		return connect.Errorf(connect.CodeInvalidArgument, "the command names %s twice", refs[0])
 	}
 	if err := authorize(); err != nil {
+		if ce := engine.Rejection(err); engine.IsDecision(ce.Code()) {
+			return recordedAs(command, ce)
+		}
 		return err
 	}
 	if code, ok := e.rejections[command]; ok {
-		return connect.NewError(code, command+" rejected by the test")
+		return recordedAs(command, connect.NewError(code, command+" rejected by the test"))
 	}
 	return nil
+}
+
+// recordedAs is a command's rejection as if the Cell had recorded it.
+func recordedAs(command string, err *connect.Error) error {
+	return decision.Recorded(err, v.Decision_builder{Operation: command, Outcome: v.Decision_OUTCOME_REJECTED}.Build())
 }
 
 func (e *reactionEffects) StartStep(name string) {

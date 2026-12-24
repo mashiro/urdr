@@ -60,6 +60,8 @@ func sameCommand(a, b *v.CommitDecisionRequest) bool {
 		bytes.Equal(a.GetPayload(), b.GetPayload()) && a.GetEphemeralOutcome() == b.GetEphemeralOutcome() &&
 		bytes.Equal(a.GetRejection(), b.GetRejection()) && a.GetRunId() == b.GetRunId() &&
 		a.GetActor() == b.GetActor() && a.GetCorrelationId() == b.GetCorrelationId() &&
+		a.GetSource() == b.GetSource() && a.GetEpoch() == b.GetEpoch() &&
+		a.GetPrepared() == b.GetPrepared() && proto.Equal(a.GetDecideBefore(), b.GetDecideBefore()) &&
 		a.GetCausedBy() == b.GetCausedBy() && a.GetTraceParent() == b.GetTraceParent()
 }
 
@@ -131,7 +133,7 @@ func Single(out *v.CommitDecisionResponse) *v.CommitAtomicResponse {
 	if out == nil {
 		return nil
 	}
-	return v.CommitAtomicResponse_builder{Versions: []uint64{out.GetVersion()}, Replayed: out.GetReplayed(), Token: out.GetToken(), Rejection: out.GetRejection()}.Build()
+	return v.CommitAtomicResponse_builder{Versions: []uint64{out.GetVersion()}, Replayed: out.GetReplayed(), Token: out.GetToken(), Rejection: out.GetRejection(), Epoch: out.GetEpoch()}.Build()
 }
 
 // CheckDelete validates the stream and subscriber names.
@@ -197,13 +199,11 @@ func (u Unread) Check(ignored []string) error {
 
 // Deleted prevents a deleted ID from acquiring a new history.
 func Deleted() error {
-	return WithReason(connect.NewError(connect.CodeFailedPrecondition, "stream deleted"), deletedReason)
+	return WithReason(connect.NewError(connect.CodeFailedPrecondition, "stream deleted"), StreamDeletedReason)
 }
 
-const deletedReason = "STREAM_DELETED"
-
 // IsDeleted reports whether err is that of Deleted, also from another process.
-func IsDeleted(err error) bool { return HasReason(err, deletedReason) }
+func IsDeleted(err error) bool { return HasReason(err, StreamDeletedReason) }
 
 // CheckEvents applies the event budget across all streams of one command, and
 // refuses an event whose data is of another case than it says.

@@ -41,7 +41,7 @@ func (s *database) TestSource() string                     { return s.bound.Load
 // DuplicateOutcome reads the outcome of a command after its append failed with
 // duplicate.
 func DuplicateOutcome(ctx context.Context, opened urdr.Cell, duplicate error, stream store.StreamRef, id string) (Outcome, error) {
-	return opened.(*cell).duplicateOutcome(ctx, duplicate, decisionKey(stream, id, false), 0)
+	return opened.(*cell).duplicateOutcome(ctx, duplicate, decisionKey(stream, id, false), false)
 }
 
 // NextSweep returns when a poll of the Cell asks the database again for released
@@ -63,4 +63,13 @@ func OwnerGroup(ctx context.Context, c urdr.Cell, name string) (g *v.GroupContra
 		return err
 	})
 	return g, err
+}
+
+const PurgeOutcomesSQL = purgeOutcomesSQL
+
+// NewClockedCell opens a cell on pool whose process reads the time with now.
+func NewClockedCell(ctx context.Context, pool *pgxpool.Pool, now func() time.Time) (urdr.Cell, error) {
+	db := newStore(pool, newOptions(nil))
+	db.now = now
+	return bindCell(ctx, db)
 }

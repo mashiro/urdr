@@ -95,7 +95,8 @@ it commits. Ordinary calls retain their lookup order.
 - **Inputs from outside the stream**: what a decision needs from elsewhere
   (another service, another database, an index, another stream's state) is
   loaded once per run of the command, before the handler, and passed to it;
-  a re-decision reuses it. Loading only reads.
+  a re-decision reuses it. Loading only reads. A failure to load is no
+  decision, whatever its code is.
 - **The time and stream id of a decision**: `Now` is one time for the whole
   run of a command, in its authorization, loader and handler, also when it
   is decided again after a conflict. A later attempt under the same command
@@ -118,10 +119,13 @@ it commits. Ordinary calls retain their lookup order.
 - **Concurrent commands on one stream**: optimistic concurrency. The append
   checks the stream's version; a command that lost the race is decided
   again on the new state. After a limited number of lost races in a row it
-  fails with `Aborted`. Single-stream commands can race even within
-  one App. Two-stream commands in one App take turns on their shared
-  streams in a fixed order to reduce conflicts. Nested commands in the
-  same context skip that wait. A command may also name the version the client
+  fails with `Aborted`. Within one App, commands on a stream are decided one
+  after another in the order they came, after they loaded their input. A
+  command on two streams waits for both in a fixed order. The number that may
+  wait for a stream is limited. One more fails with `ResourceExhausted`, is not
+  decided and can be sent again. A cancelled command leaves the queue. Nested
+  commands in the same context skip the wait. The queue only avoids lost
+  races. The Cell always checks the versions. A command may also name the version the client
   expects the stream at (`WithExpectedVersion`): at another version a
   client's command fails with `Aborted` without being decided; a command a
   reaction sends or a scheduled one is rejected with `FailedPrecondition`
@@ -137,9 +141,48 @@ it commits. Ordinary calls retain their lookup order.
   gets the first result, including a rejection and its structured error
   details. An ordinary replay bypasses the loader and handler. The first
   stream scopes the ID. Reuse on that stream with a different command or
-  payload returns `InvalidArgument`. Explicit IDs are retained forever
+  payload returns `InvalidArgument`. The recorded decision also answers a
+  lookup that does not run the command, with the same authorization, and
+  outlives the stream. Explicit IDs are retained forever
   by default. A positive duration has a ten-second minimum. The lifetime
   of an internal result is one hour or the configured duration if shorter.
+- **Sending a request again**: a request can be prepared before its first
+  send. It then holds the application's source, the epoch of its database, the
+  operation, the rules that choose the streams, the command id, a digest of
+  the input and, if the server forgets outcomes, the time until which it
+  decides the request. The server decides it only while all of these match, and
+  keeps the outcome at least until that time. The clocks of its processes may be
+  one minute apart. Within that bound, no process decides a request that
+  another one reported as expired, also not with an attempt that began before
+  and was held up. A server that cannot make sure of that says so instead. No
+  server lets a request extend its retention by more than one minute. It
+  returns an outcome that it still has to the request, and reports
+  that there is none only after it checked that it has forgotten none. After a
+  restore a prepared request can find the outcome that the backup kept. It is
+  never decided in the new epoch, and a missing outcome is reported as
+  unknown. When the rules differ, the server refuses the request and does not
+  look on another stream. A client asks the server for these values for each
+  new request, or uses values that the application fixed, and never changes
+  them afterwards. Preparing, looking up and executing such a request use their
+  own service, never the command's RPC. A server without the service decides
+  nothing, no server runs a command for a question, and no interceptor sees a
+  question as a success of the command. A prepared request that arrives on
+  another RPC is refused before any code of the application sees it. A server
+  offers this only for the commands that it names, which must have an
+  authorization. All three take that
+  permission first. An interceptor or handler that changes such a request
+  makes the server refuse it before it decides. A request that was not
+  prepared is only deduplicated by its command id.
+- **Commands on one stream take turns** in one process. A limited number may
+  wait for each stream. One more is refused before it loads its input. A copy
+  of a request that waited for the first one gets the first one's outcome. A
+  command that waited only for others does not look for an outcome again.
+- **What an error proves**: a rejection carries the record of its decision:
+  source, epoch, stream, command id, operation, input digest, outcome and
+  versions. Only an error whose record matches the request proves that the
+  command was rejected. A code alone proves nothing: a rejection by the
+  handler and a conflict over a unique value can both be `AlreadyExists`. A
+  server never passes on a record that it did not confirm.
 - **Errors** map to Connect codes: a handler rejection is a Connect error
   with its code; a conflict → `Aborted`; a unique-value collision (§5) →
   `AlreadyExists`. Any other error from the handler is `Internal` and is
@@ -454,7 +497,10 @@ release wait in the same way before activation.
   first start survives seeding and leaves the starting positions undecided
   until then.
 - **Process managers and timers**. Reactions send deduplicated commands
-  and change named timers before Ack. An older event cannot reverse a
+  and change named timers before Ack. A command that was not decided, such as
+  one with a conflict over a unique value, is tried again. A timer ends with a
+  recorded decision or a command that can never run. It runs only under the
+  target rules it was scheduled with. An older event cannot reverse a
   newer timer change. Positions decide within a shard. Across shards,
   recorded time decides and clock skew can affect the result. A cancelled
   or completed timer retains its last change without its payload.
@@ -603,8 +649,10 @@ Each Cell is authoritative for its own log. Events
 are the source of truth; events and uniqueness share the local transaction.
 Remote commands run from durable reactors, with named effects, a command id the
 destination binds to the request's payload, destination deduplication, and request
-and response checkpoints for reactions that do not finish. Delivery is at least
-once. Business rejections require explicit transitions/compensation; transport
+and response checkpoints for reactions that do not finish. The recorded request
+names the destination's source, epoch and target rules, and the retries of a
+restored or changed destination are refused. Delivery is at least
+once. A rejection counts only with its recorded decision. Business rejections require explicit transitions/compensation; transport
 failures remain pending and retry. There is no atomic cross-cell commit.
 
 Applications route requests between independent shops. Tokens and

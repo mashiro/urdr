@@ -3,6 +3,7 @@ syntax = "proto3";
 package tasks.v1;
 
 import "buf/validate/validate.proto";
+import "urdr/v1/decision.proto";
 import "urdr/v1/options.proto";
 
 option go_package = "github.com/mashiro/urdr/examples/starter/gen/tasks/v1;tasksv1";
@@ -54,6 +55,9 @@ message CreateTaskRequest {
     min_len: 1
     max_len: 200
   }];
+  // Filled in by the generated client, so that the request can be sent
+  // again safely.
+  urdr.v1.Resend resend = 4;
 }
 
 message CreateTaskResponse {
@@ -66,6 +70,8 @@ message CreateTaskResponse {
   // handled it (urdr.v1.after). No query here needs to: all read the events
   // themselves.
   string token = 3 [(urdr.v1.token) = true];
+  // The record of the decision that this response is for.
+  urdr.v1.Decision decision = 4;
 }
 
 message RenameTaskRequest {
@@ -83,12 +89,16 @@ message RenameTaskRequest {
     min_len: 1
     max_len: 200
   }];
+  // As CreateTaskRequest's.
+  urdr.v1.Resend resend = 5;
 }
 
 message RenameTaskResponse {
   // As CreateTaskResponse's, like the token.
   uint64 version = 1 [(urdr.v1.version) = true];
   string token = 2 [(urdr.v1.token) = true];
+  // As CreateTaskResponse's.
+  urdr.v1.Decision decision = 3;
 }
 
 message CompleteTaskRequest {
@@ -101,12 +111,16 @@ message CompleteTaskRequest {
   ];
   // As RenameTaskRequest's.
   uint64 expected_version = 3 [(urdr.v1.expected_version) = true];
+  // As CreateTaskRequest's.
+  urdr.v1.Resend resend = 4;
 }
 
 message CompleteTaskResponse {
   // As CreateTaskResponse's, like the token.
   uint64 version = 1 [(urdr.v1.version) = true];
   string token = 2 [(urdr.v1.token) = true];
+  // As CreateTaskResponse's.
+  urdr.v1.Decision decision = 3;
 }
 
 message GetTaskRequest {

@@ -41,7 +41,7 @@ type appendRequest struct {
 	// already stored for its StateVersion, or not at all.
 	Snapshots    []store.SnapshotWrite
 	Outcome      *outcome
-	Retention    time.Duration
+	Prepared     bool
 	TraceContext string
 	Metadata     store.Metadata
 	// Emission is the version of the emission contract that allows the append.
@@ -62,6 +62,8 @@ type outcome struct {
 	// TokenExpires is the end of the query period of the command's token. A
 	// replay does not move it.
 	TokenExpires time.Time
+	Expires      time.Time
+	DecideBefore time.Time
 }
 
 // streamVersion is where a command left one stream.
@@ -365,7 +367,7 @@ const streamWritten = `COALESCE((SELECT NOT inserted OR $4 = 0 FROM st), false)`
 // claimed would leave a predicate lock on a page of the key's index, and
 // commands with other keys would conflict.
 const appendClaimSQL = `WITH c AS (` + outcomeClaimSQL + `)
-SELECT set_config('urdr.claim', 'true', true), n.*
+SELECT set_config('urdr.claim', c.claimed, true), n.*
 FROM c LEFT JOIN (SELECT ` + outcomeColumns + ` FROM urdr_commands WHERE false) n ON true
 UNION ALL
 SELECT NULL, ` + outcomeColumns + ` FROM urdr_commands WHERE key = $1 AND NOT EXISTS (SELECT 1 FROM c)`
@@ -491,15 +493,15 @@ const (
 const otherSeq = `COALESCE(NULLIF(current_setting('urdr.seq', true), ''), '0')::int8`
 
 // replaceOutcome completes the row that outcomeClaimSQL reserved.
-const replaceOutcome = ` ON CONFLICT (key) DO UPDATE SET stream_type = EXCLUDED.stream_type, stream_id = EXCLUDED.stream_id, second_type = EXCLUDED.second_type, second_id = EXCLUDED.second_id, version = EXCLUDED.version, second_ver = EXCLUDED.second_ver, events = EXCLUDED.events, second_events = EXCLUDED.second_events, last_seq = EXCLUDED.last_seq, second_seq = EXCLUDED.second_seq, command = EXCLUDED.command, epoch = EXCLUDED.epoch, rejection = EXCLUDED.rejection, token_expires = EXCLUDED.token_expires, recorded_at = EXCLUDED.recorded_at, request_hash = EXCLUDED.request_hash`
+const replaceOutcome = ` ON CONFLICT (key) DO UPDATE SET stream_type = EXCLUDED.stream_type, stream_id = EXCLUDED.stream_id, second_type = EXCLUDED.second_type, second_id = EXCLUDED.second_id, version = EXCLUDED.version, second_ver = EXCLUDED.second_ver, events = EXCLUDED.events, second_events = EXCLUDED.second_events, last_seq = EXCLUDED.last_seq, second_seq = EXCLUDED.second_seq, command = EXCLUDED.command, epoch = EXCLUDED.epoch, rejection = EXCLUDED.rejection, token_expires = EXCLUDED.token_expires, recorded_at = EXCLUDED.recorded_at, request_hash = EXCLUDED.request_hash, expires_at = EXCLUDED.expires_at`
 
 // appendOutcomeSQL completes appendEventsSQL with the command's outcome and
-// the last sequence of each stream. $30 is whether s is of the second stream.
+// the last sequence of each stream. $31 is whether s is of the second stream.
 const appendOutcomeSQL = `, cmd AS (
  INSERT INTO urdr_commands (key, stream_type, stream_id, second_type, second_id,
-  version, second_ver, events, second_events, command, epoch, rejection, request_hash, token_expires, last_seq, second_seq, recorded_at)
- SELECT $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29,
-  CASE WHEN $30::bool THEN ` + otherSeq + ` ELSE s.seq END, CASE WHEN $30 THEN s.seq ELSE ` + otherSeq + ` END, now() FROM s
+  version, second_ver, events, second_events, command, epoch, rejection, request_hash, token_expires, expires_at, last_seq, second_seq, recorded_at)
+ SELECT $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30::timestamptz,
+  CASE WHEN $31::bool THEN ` + otherSeq + ` ELSE s.seq END, CASE WHEN $31 THEN s.seq ELSE ` + otherSeq + ` END, now() FROM s
 ` + replaceOutcome + `
 )`
 
@@ -554,7 +556,12 @@ func (s *database) AppendBatch(ctx context.Context, a appendRequest) ([]event, e
 	queue := func(guard appendGuard) func(*pgx.Batch) {
 		return func(batch *pgx.Batch) {
 			if keyed {
-				batch.Queue(appendClaimSQL, a.Outcome.Key, outcomeCutoff(a.Retention))
+				o := a.Outcome
+				var second store.StreamRef
+				if len(o.Streams) == 2 {
+					second = o.Streams[1].Stream
+				}
+				batch.Queue(appendClaimSQL, o.Key, timeOrNull(o.DecideBefore), a.Prepared, o.Command, bytesOrEmpty(o.RequestHash), second.Type, second.ID)
 			}
 			if a.Emission != 0 {
 				batch.Queue(checkEmission, shardsOf(shards), int64(a.Emission), keyed)
@@ -672,7 +679,7 @@ func readAppendClaim(br pgx.BatchResults) error {
 		return errors.Join(errDuplicateCommand, pgx.ErrNoRows)
 	}
 	if rows.RawValues()[0] == nil {
-		taken, _, err := scanOutcome(afterClaim{rows})
+		taken, err := scanOutcome(afterClaim{rows})
 		rows.Close()
 		if err != nil {
 			return errors.Join(errDuplicateCommand, err)
@@ -712,12 +719,9 @@ func readAppendCheck(row pgx.Row, guarded bool) error {
 
 const appendGate = `current_setting('urdr.append', true) = 'true'`
 
-// recordedNow is the time an append records its events at: this process's,
+// recordedNow is the time an append records its events at.
 func (s *database) recordedNow() time.Time {
-	if s.now != nil {
-		return s.now().UTC().Truncate(time.Microsecond)
-	}
-	return time.Now().UTC().Truncate(time.Microsecond)
+	return s.now().UTC().Truncate(time.Microsecond)
 }
 
 // lockOutWriters lets the running transactions that write what a deletion reads
@@ -784,37 +788,37 @@ func (s *database) deleteStream(ctx context.Context, r *v.DeleteStreamRequest, c
 	})
 }
 
-// Outcome returns the recorded outcome for key within retention.
-func (s *database) Outcome(ctx context.Context, key string, retention time.Duration) (outcome, bool, error) {
-	o, recordedAt, err := scanOutcome(s.pool.QueryRow(ctx, `SELECT `+outcomeColumns+` FROM urdr_commands WHERE key = $1 AND `+s.inEpoch(), key))
+// Outcome returns the recorded outcome for key, also when it has expired.
+func (s *database) Outcome(ctx context.Context, key string) (outcome, bool, error) {
+	o, err := scanOutcome(s.pool.QueryRow(ctx, outcomeSQL+" AND "+s.inEpoch(), key))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return outcome{}, false, nil
 	}
-	if err != nil {
-		return outcome{}, false, err
-	}
-	if retention > 0 && time.Since(recordedAt) > retention {
-		return outcome{}, false, nil
-	}
-	return o, true, nil
+	return o, err == nil, err
 }
 
+const outcomeSQL = `SELECT ` + outcomeColumns + ` FROM urdr_commands WHERE key = $1`
+
 const outcomeColumns = `key, stream_type, stream_id, second_type, second_id,
- version, second_ver, events, second_events, last_seq, second_seq, command, epoch, rejection, recorded_at, request_hash, token_expires`
+ version, second_ver, events, second_events, last_seq, second_seq, command, epoch, rejection, expires_at, request_hash, token_expires`
 
 // scanOutcome reads a row of outcomeColumns.
-func scanOutcome(row pgx.Row) (o outcome, recordedAt time.Time, err error) {
+func scanOutcome(row pgx.Row) (o outcome, err error) {
 	var a, b streamVersion
+	var expires *time.Time
 	if err := row.Scan(&o.Key, &a.Stream.Type, &a.Stream.ID, &b.Stream.Type, &b.Stream.ID,
-		&a.Version, &b.Version, &a.Events, &b.Events, &a.Seq, &b.Seq, &o.Command, &o.Epoch, &o.Rejection, &recordedAt, &o.RequestHash, &o.TokenExpires); err != nil {
-		return outcome{}, time.Time{}, err
+		&a.Version, &b.Version, &a.Events, &b.Events, &a.Seq, &b.Seq, &o.Command, &o.Epoch, &o.Rejection, &expires, &o.RequestHash, &o.TokenExpires); err != nil {
+		return outcome{}, err
+	}
+	if expires != nil {
+		o.Expires = *expires
 	}
 	for _, s := range []streamVersion{a, b} {
 		if s.Stream.Type != "" {
 			o.Streams = append(o.Streams, s)
 		}
 	}
-	return o, recordedAt, nil
+	return o, nil
 }
 
 // LookupUnique resolves a claimed value in namespace to its owning stream, if
@@ -835,27 +839,83 @@ func (s *database) LookupUnique(ctx context.Context, namespace, value string) (s
 // outcomeClaimSQL reserves a key inside the outcome's transaction. An insert
 // avoids the broad predicate locks of reading an absent key before writing it.
 // The complete outcome replaces this reservation before commit.
-const outcomeClaimSQL = `INSERT INTO urdr_commands (key) VALUES ($1)
+//
+// It reserves nothing once $2, the time before which the command must be
+// decided, has passed. An outcome that is kept until $2 is never replaced,
+// because the command may have waited for the row past that time.
+// A prepared request also keeps its own result while it is present. The
+// key identifies the first stream and the command ID. Compare the rest of
+// the request while holding the row, even for speculative execution.
+//
+// It reads the clock again when the row is in the index, and fails after $2.
+// Whoever finds no such row from then on, and none that is being written, knows
+// that no attempt commits (settled).
+const outcomeClaimSQL = `INSERT INTO urdr_commands (key) SELECT $1
+ WHERE $2::timestamptz IS NULL OR $2 > clock_timestamp()
  ON CONFLICT (key) DO UPDATE SET recorded_at = EXCLUDED.recorded_at
- WHERE $2::timestamptz IS NOT NULL AND urdr_commands.recorded_at < $2
- RETURNING key`
+ WHERE urdr_commands.expires_at <= clock_timestamp()
+  AND ($2::timestamptz IS NULL OR urdr_commands.expires_at < $2)
+  AND (NOT $3::bool OR (urdr_commands.command, urdr_commands.request_hash, urdr_commands.second_type, urdr_commands.second_id)
+    IS DISTINCT FROM ($4::text, $5::bytea, $6::text, $7::text))
+ RETURNING CASE WHEN $2::timestamptz IS NULL OR $2 > clock_timestamp() THEN 'true' ELSE ('` + claimedLate + `' || key)::bool::text END AS claimed`
 
-func outcomeCutoff(retention time.Duration) *time.Time {
-	if retention <= 0 {
+// claimedLate begins what a claim fails with that came too late.
+const claimedLate = `urdr: the time to decide a command is over: `
+
+// settled returns the outcome under the key of a prepared request whose time
+// ended at before, or proves that no attempt commits one from now on.
+//
+// It claims the key as an attempt does, which waits for the end of an attempt
+// that has claimed it and fails without the right to write or on a standby, and
+// takes the claim back. A later attempt reads the clock after its claim, so it
+// is too late. The transaction is READ COMMITTED so that its last statement
+// sees what the claim waited for.
+func (s *database) settled(ctx context.Context, key string, before time.Time) (o outcome, found bool, err error) {
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{BeginQuery: "BEGIN ISOLATION LEVEL READ COMMITTED READ WRITE; " + lockChange + "; SELECT " + s.fenceSQL()})
+	if err != nil {
+		return o, false, fenced(err)
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	var over bool
+	if err := tx.QueryRow(ctx, `SELECT clock_timestamp() >= $1, set_config('lock_timeout', $2, true)`,
+		before.Add(cellatomic.ClockSkew), settleTimeout).Scan(&over, new(string)); err != nil {
+		return o, false, err
+	}
+	if !over {
+		return o, false, cellatomic.Unsettled()
+	}
+	claim, err := tx.Exec(ctx, `INSERT INTO urdr_commands (key) VALUES ($1) ON CONFLICT (key) DO NOTHING`, key)
+	if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok && pgErr.Code == "55P03" {
+		return o, false, cellatomic.Unsettled()
+	}
+	if err != nil || claim.RowsAffected() == 1 {
+		return o, false, err
+	}
+	o, err = scanOutcome(tx.QueryRow(ctx, outcomeSQL+" AND "+s.inEpoch(), key))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return o, false, nil
+	}
+	return o, err == nil, err
+}
+
+// settleTimeout is how long settled waits for another attempt.
+const settleTimeout = "1s"
+
+func timeOrNull(t time.Time) *time.Time {
+	if t.IsZero() {
 		return nil
 	}
-	at := time.Now().Add(-retention)
-	return &at
+	return &t
 }
 
 // outcomeArgs returns o's columns without its sequences and time: key, the two
 // streams, their versions and numbers of events, command, epoch, rejection,
-// request hash and the end of the token's query period.
+// request hash and expiry.
 func outcomeArgs(o outcome) []any {
 	var s [2]streamVersion
 	copy(s[:], o.Streams)
 	return []any{o.Key, s[0].Stream.Type, s[0].Stream.ID, s[1].Stream.Type, s[1].Stream.ID, int64(s[0].Version), int64(s[1].Version),
-		int16(s[0].Events), int16(s[1].Events), o.Command, o.Epoch, o.Rejection, bytesOrEmpty(o.RequestHash), o.TokenExpires}
+		int16(s[0].Events), int16(s[1].Events), o.Command, o.Epoch, o.Rejection, bytesOrEmpty(o.RequestHash), o.TokenExpires, timeOrNull(o.Expires)}
 }
 
 // queueOutcome queues the record of the outcome o of a command without
@@ -864,8 +924,8 @@ func outcomeArgs(o outcome) []any {
 func queueOutcome(batch *pgx.Batch, o outcome) {
 	batch.Queue(`
 		INSERT INTO urdr_commands (key, stream_type, stream_id, second_type, second_id,
-			 version, second_ver, events, second_events, command, epoch, rejection, request_hash, token_expires, recorded_at)
-		SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, now() WHERE `+appendGate+replaceOutcome,
+			 version, second_ver, events, second_events, command, epoch, rejection, request_hash, token_expires, expires_at, recorded_at)
+		SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15::timestamptz, now() WHERE `+appendGate+replaceOutcome,
 		outcomeArgs(o)...,
 	)
 }

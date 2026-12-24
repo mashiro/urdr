@@ -108,7 +108,7 @@ func ChangeTimer(ctx context.Context, c Storage, name, pos string, at time.Time,
 }
 
 // Schedule records a schedule for an application command ID. When the ID
-// already holds one, it returns nil if that is the same command at the same
+// already holds one, it returns nil if that is the same command with the same target rules at the same
 // time, and store.ErrScheduled if not. An ID with a schedule from before a
 // restore is refused, because that one never runs. It reads only in that case.
 func Schedule(ctx context.Context, c Storage, sc store.Scheduled) error {
@@ -129,7 +129,7 @@ func Schedule(ctx context.Context, c Storage, sc store.Scheduled) error {
 			if old.Epoch != c.Epoch() {
 				return connect.NewError(connect.CodeFailedPrecondition, "the ID has a schedule from before the database was restored: cancel it first")
 			}
-			if held.Command == sc.Command && held.Due.Equal(sc.Due) && bytes.Equal(held.Data, sc.Data) {
+			if held.Command == sc.Command && held.Due.Equal(sc.Due) && bytes.Equal(held.Data, sc.Data) && held.TargetRules == sc.TargetRules {
 				return nil
 			}
 			return store.ErrScheduled

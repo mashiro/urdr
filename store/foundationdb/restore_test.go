@@ -691,9 +691,9 @@ func TestOldHintAfterRestore(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.restart(t)
+	defer g.setClock(nil)
 	for name, packet := range packets {
-		g.hint = new(readHint)
-		g.hint.observe(old.(int64), g.clockNow())
+		g.useHint(old.(int64))
 		out, errs := g.commitPacket(ctx, packet)
 		if g.hint.used.Load() == 0 {
 			t.Fatal(name, "did not use the hint")

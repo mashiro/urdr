@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"connectrpc.com/connect/v2"
 
@@ -83,14 +84,22 @@ func TestCellClient(t *testing.T) {
 
 func TestFoundationDBCell(t *testing.T) {
 	fdbtest.RequireClusters(t)
-	testCell(t, func(t *testing.T) urdr.Cell {
-		name := urdr.NewID()
-		c, err := foundationdb.OpenDomain("/tmp/4500.cluster", name, name, 4)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return c
-	})
+	testCell(t, func(t *testing.T) urdr.Cell { return openFoundationDB(t, 0) })
+}
+
+func TestFoundationDBCellRetention(t *testing.T) {
+	fdbtest.RequireClusters(t)
+	testCellRetention(t, openFoundationDB)
+}
+
+func openFoundationDB(t *testing.T, retention time.Duration) urdr.Cell {
+	t.Helper()
+	name := urdr.NewID()
+	c, err := foundationdb.OpenDomain("/tmp/4500.cluster", name, name, 4, foundationdb.WithOutcomeRetention(retention))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c
 }
 
 func TestFoundationDBAtomicAudit(t *testing.T) {

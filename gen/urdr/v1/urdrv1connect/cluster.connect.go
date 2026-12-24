@@ -32,6 +32,8 @@ const (
 // reflection-formatted method names, remove the leading slash and convert the remaining slash to a
 // period.
 const (
+	// ClusterServiceIdentityProcedure is the procedure name of the ClusterService's Identity RPC.
+	ClusterServiceIdentityProcedure = "/urdr.v1.ClusterService/Identity"
 	// ClusterServiceReadHistoryProcedure is the procedure name of the ClusterService's ReadHistory RPC.
 	ClusterServiceReadHistoryProcedure = "/urdr.v1.ClusterService/ReadHistory"
 	// ClusterServiceReadStreamPageProcedure is the procedure name of the ClusterService's
@@ -114,6 +116,13 @@ const (
 )
 
 var (
+	clusterServiceIdentitySpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_urdr_v1_cluster_proto.Services().ByName("ClusterService").Methods().ByName("Identity"),
+			Procedure:  ClusterServiceIdentityProcedure,
+		}
+	})
 	clusterServiceReadHistorySpec = sync.OnceValue(func() connect.Spec {
 		return connect.Spec{
 			StreamType: connect.StreamTypeUnary,
@@ -188,6 +197,9 @@ var (
 
 // ClusterServiceClient is a client for the urdr.v1.ClusterService service.
 type ClusterServiceClient interface {
+	// Identity names the log that this Cell owns. The source never changes. A
+	// restore of the database starts a new epoch.
+	Identity(context.Context, *v1.IdentityRequest) (*v1.IdentityResponse, error)
 	ReadHistory(context.Context, *v1.ReadHistoryRequest) (*v1.ReadHistoryResponse, error)
 	ReadStreamPage(context.Context, *v1.ReadStreamPageRequest) (*v1.ReadStreamPageResponse, error)
 	LookupDecision(context.Context, *v1.LookupDecisionRequest) (*v1.LookupDecisionResponse, error)
@@ -213,6 +225,9 @@ func NewClusterServiceClient(client *connect.Client) ClusterServiceClient {
 
 // ClusterServiceHandler is an implementation of the urdr.v1.ClusterService service.
 type ClusterServiceHandler interface {
+	// Identity names the log that this Cell owns. The source never changes. A
+	// restore of the database starts a new epoch.
+	Identity(context.Context, *v1.IdentityRequest) (*v1.IdentityResponse, error)
 	ReadHistory(context.Context, *v1.ReadHistoryRequest) (*v1.ReadHistoryResponse, error)
 	ReadStreamPage(context.Context, *v1.ReadStreamPageRequest) (*v1.ReadStreamPageResponse, error)
 	LookupDecision(context.Context, *v1.LookupDecisionRequest) (*v1.LookupDecisionResponse, error)
@@ -235,6 +250,7 @@ type ClusterServiceHandler interface {
 func RegisterClusterServiceHandler(server *connect.Server, svc ClusterServiceHandler) {
 	adapter := clusterServiceHandler{svc: svc}
 	server.Register(
+		connect.Method{Spec: clusterServiceIdentitySpec(), Handler: adapter.identity},
 		connect.Method{Spec: clusterServiceReadHistorySpec(), Handler: adapter.readHistory},
 		connect.Method{Spec: clusterServiceReadStreamPageSpec(), Handler: adapter.readStreamPage},
 		connect.Method{Spec: clusterServiceLookupDecisionSpec(), Handler: adapter.lookupDecision},
@@ -250,6 +266,10 @@ func RegisterClusterServiceHandler(server *connect.Server, svc ClusterServiceHan
 
 // UnimplementedClusterServiceHandler returns CodeUnimplemented from all methods.
 type UnimplementedClusterServiceHandler struct{}
+
+func (UnimplementedClusterServiceHandler) Identity(context.Context, *v1.IdentityRequest) (*v1.IdentityResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.ClusterService.Identity is not implemented")
+}
 
 func (UnimplementedClusterServiceHandler) ReadHistory(context.Context, *v1.ReadHistoryRequest) (*v1.ReadHistoryResponse, error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.ClusterService.ReadHistory is not implemented")
@@ -293,6 +313,14 @@ func (UnimplementedClusterServiceHandler) ReadReplay(context.Context, *v1.ReadRe
 
 type clusterServiceClient struct {
 	client *connect.Client
+}
+
+func (c *clusterServiceClient) Identity(ctx context.Context, req *v1.IdentityRequest) (*v1.IdentityResponse, error) {
+	var res v1.IdentityResponse
+	if err := c.client.CallUnary(ctx, clusterServiceIdentitySpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
 }
 
 func (c *clusterServiceClient) ReadHistory(ctx context.Context, req *v1.ReadHistoryRequest) (*v1.ReadHistoryResponse, error) {
@@ -376,6 +404,18 @@ func (c *clusterServiceClient) ReadReplay(ctx context.Context, req *v1.ReadRepla
 }
 
 type clusterServiceHandler struct{ svc ClusterServiceHandler }
+
+func (h clusterServiceHandler) identity(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.IdentityRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.Identity(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
 
 func (h clusterServiceHandler) readHistory(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
 	var req v1.ReadHistoryRequest

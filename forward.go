@@ -6,6 +6,8 @@ import (
 
 	"connectrpc.com/connect/v2"
 	"google.golang.org/protobuf/proto"
+
+	"github.com/mashiro/urdr/internal/decision"
 )
 
 // Forward makes a trusted typed RPC method a local handler. It explicitly
@@ -13,14 +15,21 @@ import (
 // error contract. Connect otherwise hides remote verdicts returned by handlers.
 // HTTP headers and trailers are not forwarded. Local errors and causes are
 // preserved; Forward adds neither retries nor durable delivery. Use
-// RemoteCommand.Send for commands sent by reactors.
+// RemoteCommand.Send for commands sent by reactors. A decision in the peer's
+// error is passed on only if it is of the forwarded request.
 func Forward[C, R proto.Message](call func(context.Context, C) (R, error)) Handler[C, R] {
 	if call == nil {
 		panic("urdr: Forward requires an RPC method")
 	}
 	return func(ctx context.Context, req C) (R, error) {
 		response, err := call(ctx, req)
-		return response, localVerdict(err)
+		verdict := localVerdict(err)
+		if ce, ok := errors.AsType[*connect.Error](verdict); ok {
+			if d := decision.Claimed(verdict); decision.Matches(d, decision.Resend(req)) {
+				verdict = decision.Recorded(ce, d)
+			}
+		}
+		return response, verdict
 	}
 }
 

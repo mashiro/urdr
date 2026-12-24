@@ -3,6 +3,7 @@ syntax = "proto3";
 package shop.v1;
 
 import "buf/validate/validate.proto";
+import "urdr/v1/decision.proto";
 import "urdr/v1/options.proto";
 
 // Orders of a shop, the example of a list in the application's own database.
@@ -37,6 +38,7 @@ message PlaceOrderRequest {
   string command_id = 2 [(urdr.v1.command_id) = true];
   string email = 3 [(buf.validate.field).string.email = true];
   int64 total_cents = 4 [(buf.validate.field).int64.gt = 0];
+  urdr.v1.Resend resend = 5;
 }
 
 message PlaceOrderResponse {
@@ -44,26 +46,31 @@ message PlaceOrderResponse {
   string order_id = 1 [(urdr.v1.stream) = {}];
   uint64 version = 2 [(urdr.v1.version) = true];
   string token = 3 [(urdr.v1.token) = true];
+  urdr.v1.Decision decision = 4;
 }
 
 message ConfirmOrderRequest {
   string order_id = 1 [(urdr.v1.stream).existing = true];
   string command_id = 2 [(urdr.v1.command_id) = true];
+  urdr.v1.Resend resend = 3;
 }
 
 message ConfirmOrderResponse {
   uint64 version = 1 [(urdr.v1.version) = true];
   string token = 2 [(urdr.v1.token) = true];
+  urdr.v1.Decision decision = 3;
 }
 
 message CancelOrderRequest {
   string order_id = 1 [(urdr.v1.stream).existing = true];
   string command_id = 2 [(urdr.v1.command_id) = true];
+  urdr.v1.Resend resend = 3;
 }
 
 message CancelOrderResponse {
   uint64 version = 1 [(urdr.v1.version) = true];
   string token = 2 [(urdr.v1.token) = true];
+  urdr.v1.Decision decision = 3;
 }
 
 message GetOrderRequest {

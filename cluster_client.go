@@ -14,8 +14,10 @@ import (
 	"go.opentelemetry.io/otel/metric"
 
 	v1 "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/internal/cellatomic"
 	"github.com/mashiro/urdr/internal/cellstate"
 	"github.com/mashiro/urdr/internal/celltail"
+	"github.com/mashiro/urdr/internal/decision"
 	"github.com/mashiro/urdr/internal/emission"
 	"github.com/mashiro/urdr/internal/engine"
 	"github.com/mashiro/urdr/internal/logposition"
@@ -208,58 +210,49 @@ func (s *Stream[S, E]) remoteFold(ctx context.Context, id string, through uint64
 	}
 }
 
-func (c *Command[S, C]) executeRemote(ctx context.Context, cmd C, refs []store.StreamRef, key string, hash []byte, expected uint64, meta store.Metadata, traceParent string, staleDecides bool, denial error, observation *commandTrace) (out Result[S], err error) {
-	// After a restore, an attempt whose answer got lost may have stored the
-	// command before it. The caller has to decide whether to repeat it.
+func (c *Command[S, C]) executeRemote(ctx context.Context, cmd C, run attempt, expected uint64, meta store.Metadata, traceParent string, staleDecides bool, denial error, observation *commandTrace) (out Result[S], err error) {
 	defer func() { err = undecided(err) }()
 	var zero Result[S]
 	if err := c.app.refuseFormer(ctx); err != nil {
 		return zero, err
 	}
-
-	ephemeral := key == ""
+	refs, hash := run.refs, run.hash
+	ephemeral := run.key == ""
 	if ephemeral {
-		key = "generated/" + NewID()
+		run.key = "generated/" + NewID()
 	}
 	var input any
-	prepared := false
+	prepared, turned := false, false
+	// Another run of this request in the process may decide it while this one
+	// waits for its turn. looked is how many had their turn before the last
+	// lookup of the outcome.
+	var copies *engine.Copies
+	var looked uint64
+	if len(hash) > 0 {
+		copies = c.app.engine.JoinCopies(refs[0], run.key)
+		defer copies.Leave()
+	}
 	propose := len(refs) == 1 && len(hash) > 0 && c.load == nil && c.expected == nil && c.app.cache != nil && ctx.Value(proposalCommand{}) == c
 	var last error
-	for attempt := 0; attempt < c.app.engine.MaxAttempts; attempt++ {
-		observation.attempts = attempt + 1
-		refresh := propose && attempt == 1 && connect.CodeOf(last) == connect.CodeAborted
-		if attempt > 0 && !refresh && !remoteRetry(ctx, attempt) {
+	for tries := 0; tries < c.app.engine.MaxAttempts; tries++ {
+		observation.attempts = tries + 1
+		refresh := propose && tries == 1 && connect.CodeOf(last) == connect.CodeAborted
+		if tries > 0 && !refresh && !remoteRetry(ctx, tries) {
 			return zero, ctx.Err()
 		}
 		foldCtx := ctx
-		if propose && attempt == 0 {
+		var prefetched *v1.ReadHistoryResponse
+		var prefix uint64
+		if propose && tries == 0 {
 			if err := ctx.Err(); err != nil {
 				return zero, err
 			}
 			foldCtx = context.WithValue(ctx, proposalRef{}, refs[0])
-		} else if len(refs) == 2 {
-			if attempt > 0 || len(hash) > 0 {
-				found, err := c.lookupPair(ctx, refs, key, hash, ephemeral)
-				if err != nil {
-					last = err
-					if connect.CodeOf(err) == connect.CodeUnavailable {
-						continue
-					}
-					return zero, err
-				}
-				if found.HasOutcome() {
-					var empty S
-					return c.atomicResult(ctx, refs, found.GetOutcome(), empty, attempt, observation)
-				}
+		} else if tries > 0 || len(hash) > 0 {
+			if copies != nil {
+				looked = copies.Turns()
 			}
-		} else if attempt > 0 || len(hash) > 0 {
-			req := c.remoteLookupRequest(refs[0], key, hash, ephemeral, expected)
-			lookup, err := c.app.cell.LookupDecision(ctx, req)
-			if err != nil && req.GetHistoryAfterVersion() > 0 && connect.CodeOf(err) == connect.CodeInvalidArgument {
-				c.app.cache.forget(refs[0])
-				req.SetHistoryAfterVersion(0)
-				lookup, err = c.app.cell.LookupDecision(ctx, req)
-			}
+			out, after, history, err := c.lookupOrHistory(ctx, run, expected)
 			if err != nil {
 				last = err
 				if connect.CodeOf(err) == connect.CodeUnavailable {
@@ -267,21 +260,58 @@ func (c *Command[S, C]) executeRemote(ctx context.Context, cmd C, refs []store.S
 				}
 				return zero, err
 			}
-			if lookup.HasOutcome() {
+			if out != nil {
 				var empty S
-				return c.remoteResult(ctx, refs, lookup.GetOutcome(), empty, attempt, nil, observation)
+				return c.remoteResult(ctx, run, out, empty, tries, observation)
 			}
-			if req.HasHistoryAfterVersion() && lookup.HasHistory() {
-				foldCtx = context.WithValue(ctx, historyPrefix{refs[0], req.GetHistoryAfterVersion()}, lookup.GetHistory())
-			}
+			prefix, prefetched = after, history
 		}
 		if !prepared && c.load != nil && denial == nil {
-			var err error
+			// Under overload, spare what the input is loaded from too.
+			err := c.app.engine.QueueFull(ctx, refs)
+			if err != nil {
+				return zero, err
+			}
 			input, err = c.load(ctx, cmd)
 			if err != nil {
 				return zero, err
 			}
 			prepared = true
+		}
+		if !turned {
+			// The input is loaded and a recorded outcome found outside the
+			// turn. Commands on one stream then decide one after another.
+			in, give, waited, err := c.app.engine.TakeTurns(ctx, refs)
+			observation.waited = waited
+			if err != nil {
+				return zero, err
+			}
+			defer func() {
+				if copies != nil {
+					copies.EndTurn()
+				}
+				give()
+			}()
+			turned = true
+			ctx = in
+			if propose && tries == 0 {
+				foldCtx = context.WithValue(ctx, proposalRef{}, refs[0])
+			} else {
+				foldCtx = ctx
+			}
+			if copies != nil && copies.Turns() != looked && (!propose || tries > 0) {
+				// Another run of this request may have decided it. Look its
+				// outcome up again, and the state that it left.
+				tries--
+				continue
+			}
+			if waited > 0 {
+				// The command before this one changed the stream.
+				prefetched = nil
+			}
+		}
+		if prefetched != nil {
+			foldCtx = context.WithValue(foldCtx, historyPrefix{refs[0], prefix}, prefetched)
 		}
 		state, versions, cached, err := c.fold(foldCtx, refs, nil)
 		observation.cached = cached
@@ -297,7 +327,7 @@ func (c *Command[S, C]) executeRemote(ctx context.Context, cmd C, refs []store.S
 			StreamId:         refs[0].ID,
 			ExpectedVersion:  versions[0],
 			Command:          c.name,
-			CommandId:        key,
+			CommandId:        run.key,
 			Payload:          hash,
 			RunId:            meta.RunID,
 			CausedBy:         meta.CausedBy,
@@ -305,6 +335,10 @@ func (c *Command[S, C]) executeRemote(ctx context.Context, cmd C, refs []store.S
 			Actor:            meta.Actor,
 			TraceParent:      traceParent,
 			EphemeralOutcome: ephemeral,
+			Source:           run.id.GetSource(),
+			Epoch:            run.id.GetEpoch(),
+			Prepared:         run.prepared,
+			DecideBefore:     run.decideBefore,
 		}.Build()
 		var next S
 		var events [][]store.NewEvent
@@ -313,7 +347,7 @@ func (c *Command[S, C]) executeRemote(ctx context.Context, cmd C, refs []store.S
 			err = denial
 		} else if stale {
 			if !staleDecides {
-				return c.staleResult(ctx, refs, key, hash, ephemeral, expected, attempt, observation)
+				return c.staleResult(ctx, run, tries, observation)
 			}
 			err = connect.Errorf(connect.CodeFailedPrecondition, "%s is at version %d, not %d", refs[0], versions[0], expected)
 		} else if err = c.required(refs, versions); err == nil {
@@ -321,13 +355,17 @@ func (c *Command[S, C]) executeRemote(ctx context.Context, cmd C, refs []store.S
 		}
 		var snaps []store.SnapshotWrite
 		if err != nil {
-			rej := engine.Rejection(err)
+			rej := engine.Rejection(decision.Undecided(err))
 			if !engine.IsDecision(rej.Code()) {
 				// The proposed state may be stale, even on a retry of a saved command.
-				if propose && attempt == 0 {
+				if propose && tries == 0 {
 					propose = false
-					attempt--
+					tries--
 					continue
+				}
+				// The state may be the one that the same request left.
+				if res, found, err := c.decidedMeanwhile(ctx, run, tries, observation); found {
+					return res, err
 				}
 				return zero, rej
 			}
@@ -337,94 +375,103 @@ func (c *Command[S, C]) executeRemote(ctx context.Context, cmd C, refs []store.S
 			}
 			req.SetRejection(data)
 		}
+		var pair *v1.CommitAtomicRequest
 		if len(refs) == 2 || (len(c.app.uniques) > 0 && len(events) > 0) {
-			atomic, err := c.atomicRequest(req, refs, versions, events, next)
-			if err != nil {
+			if pair, err = c.atomicRequest(req, refs, versions, events, next); err != nil {
 				return zero, err
 			}
-			if atomic != nil {
-				out, err := underContract(ctx, c.app, atomic.GetDecisions(), func() (*v1.CommitAtomicResponse, error) {
-					return c.app.cell.CommitAtomic(ctx, atomic)
-				})
-				if err != nil {
-					last = err
-					if commitAgain(err) {
-						continue
-					}
-					return zero, err
-				}
-				observation.stale = stale
-				return c.atomicResult(ctx, refs, out, next, attempt, observation)
+		}
+		var out *v1.CommitAtomicResponse
+		if pair != nil {
+			out, err = underContract(ctx, c.app, pair.GetDecisions(), func() (*v1.CommitAtomicResponse, error) {
+				return c.app.cell.CommitAtomic(ctx, pair)
+			})
+		} else {
+			if len(events) > 0 {
+				snaps = c.setRemoteEvents(req, refs, versions, events[0], next)
+			}
+			var one *v1.CommitDecisionResponse
+			if one, err = underContract(ctx, c.app, []*v1.CommitDecisionRequest{req}, func() (*v1.CommitDecisionResponse, error) {
+				return c.app.cell.CommitDecision(ctx, req)
+			}); err == nil {
+				c.app.cache.recordRemoteCommit(refs[0], versions[0], req, one, snaps)
+				out = cellatomic.Single(one)
 			}
 		}
-		if len(events) > 0 {
-			snaps = c.setRemoteEvents(req, refs, versions, events[0], next)
-		}
-		out, err := underContract(ctx, c.app, []*v1.CommitDecisionRequest{req}, func() (*v1.CommitDecisionResponse, error) {
-			return c.app.cell.CommitDecision(ctx, req)
-		})
 		if err != nil {
 			last = err
-			if commitAgain(err) {
+			switch {
+			case cellatomic.HasReason(err, cellatomic.EpochEndedReason):
+				return c.recovered(ctx, run, observation)
+			case emission.IsRefused(err):
+				return zero, err
+			case connect.CodeOf(err) == connect.CodeUnavailable:
+				run.uncertain = true
+				continue
+			case connect.CodeOf(err) == connect.CodeAborted:
 				continue
 			}
-			return zero, err
+			return zero, c.cellError(err)
 		}
 		observation.stale = stale
-		c.app.cache.recordRemoteCommit(refs[0], versions[0], req, out, snaps)
-		return c.remoteResult(ctx, refs, out, next, attempt, nil, observation)
+		return c.remoteResult(ctx, run, out, next, tries, observation)
 	}
 	return zero, last
 }
 
-// commitAgain tells whether another attempt can commit the command.
-func commitAgain(err error) bool {
-	code := connect.CodeOf(err)
-	return code == connect.CodeAborted || code == connect.CodeUnavailable && !emission.IsRefused(err)
+// lookupOrHistory looks up the outcome of a run. On a miss of a command on one
+// stream it may return the history after a prefix, to decide on.
+func (c *Command[S, C]) lookupOrHistory(ctx context.Context, run attempt, expected uint64) (out *v1.CommitAtomicResponse, prefix uint64, history *v1.ReadHistoryResponse, err error) {
+	if len(run.refs) == 2 {
+		out, err = c.findOnce(ctx, run)
+		return out, 0, nil, c.cellError(err)
+	}
+	req := c.lookupRequest(run)
+	if c.load == nil && expected == 0 {
+		prefix = c.app.cache.prefixVersion(run.refs[0])
+		req.SetHistoryAfterVersion(prefix)
+		if prefix == 0 {
+			req.SetSnapshotStateVersion(c.kept[0].snapshotStateVersion())
+		}
+	}
+	found, err := c.app.cell.LookupDecision(ctx, req)
+	if err != nil && prefix > 0 && connect.CodeOf(err) == connect.CodeInvalidArgument {
+		c.app.cache.forget(run.refs[0])
+		prefix = 0
+		req.SetHistoryAfterVersion(0)
+		found, err = c.app.cell.LookupDecision(ctx, req)
+	}
+	if err == nil {
+		err = run.answered(found.HasOutcome(), found.GetUndecidedCommandId())
+	}
+	if err != nil {
+		return nil, 0, nil, c.cellError(err)
+	}
+	return cellatomic.Single(found.GetOutcome()), prefix, found.GetHistory(), nil
 }
 
-// staleResult handles an expected-version mismatch after a duplicate may
-// have won the race between lookup and the end of the input loader.
-func (c *Command[S, C]) staleResult(ctx context.Context, refs []store.StreamRef, key string, hash []byte, ephemeral bool, expected uint64, attempt int, observation *commandTrace) (Result[S], error) {
-	if len(hash) > 0 && len(refs) == 2 {
-		found, err := c.lookupPair(ctx, refs, key, hash, ephemeral)
-		if err != nil {
-			return Result[S]{}, err
-		}
-		if found.HasOutcome() {
-			var empty S
-			return c.atomicResult(ctx, refs, found.GetOutcome(), empty, attempt, observation)
-		}
-	} else if len(hash) > 0 {
-		lookup, err := c.app.cell.LookupDecision(ctx, c.remoteLookupRequest(refs[0], key, hash, ephemeral, expected))
-		if err != nil {
-			return Result[S]{}, err
-		}
-		if lookup.HasOutcome() {
-			var empty S
-			return c.remoteResult(ctx, refs, lookup.GetOutcome(), empty, attempt, nil, observation)
-		}
+// decidedMeanwhile returns the outcome of a copy of the command that was
+// decided after this one was looked up, such as in another process.
+func (c *Command[S, C]) decidedMeanwhile(ctx context.Context, run attempt, tries int, observation *commandTrace) (res Result[S], found bool, err error) {
+	if len(run.hash) == 0 {
+		return res, false, nil
+	}
+	out, err := c.findOnce(ctx, run)
+	if err != nil || out == nil {
+		return res, false, c.cellError(err)
+	}
+	var empty S
+	res, err = c.remoteResult(ctx, run, out, empty, tries, observation)
+	return res, true, err
+}
+
+// staleResult handles an expected-version mismatch.
+func (c *Command[S, C]) staleResult(ctx context.Context, run attempt, tries int, observation *commandTrace) (Result[S], error) {
+	if res, found, err := c.decidedMeanwhile(ctx, run, tries, observation); found || err != nil {
+		return res, err
 	}
 	observation.stale = true
 	return Result[S]{}, connect.NewError(connect.CodeAborted, "unexpected stream version")
-}
-
-func (c *Command[S, C]) remoteLookupRequest(ref store.StreamRef, key string, hash []byte, ephemeral bool, expected uint64) *v1.LookupDecisionRequest {
-	req := v1.LookupDecisionRequest_builder{
-		StreamType: ref.Type, StreamId: ref.ID, Command: c.name,
-		CommandId: key, Payload: hash, EphemeralOutcome: ephemeral,
-	}.Build()
-	if c.load != nil || expected != 0 {
-		return req
-	}
-	after := c.app.cache.prefixVersion(ref)
-	req.SetHistoryAfterVersion(after)
-	if after == 0 && len(c.kept) > 0 {
-		if sv := c.kept[0].snapshotStateVersion(); sv != "" {
-			req.SetSnapshotStateVersion(sv)
-		}
-	}
-	return req
 }
 
 func (c *Command[S, C]) setRemoteEvents(req *v1.CommitDecisionRequest, refs []store.StreamRef, versions []uint64, events []store.NewEvent, next S) []store.SnapshotWrite {
@@ -476,39 +523,50 @@ func (cache *stateCache) recordRemoteCommit(ref store.StreamRef, before uint64, 
 	cache.appended(ref, appended)
 }
 
-func (c *Command[S, C]) remoteResult(ctx context.Context, refs []store.StreamRef, out *v1.CommitDecisionResponse, next S, attempt int, versions []uint64, observation *commandTrace) (Result[S], error) {
-	observation.replayed = out.GetReplayed()
-	if versions == nil {
-		versions = []uint64{out.GetVersion()}
-	}
-	observation.version, observation.token = versions[0], out.GetToken()
+func (c *Command[S, C]) remoteResult(ctx context.Context, run attempt, out *v1.CommitAtomicResponse, next S, tries int, observation *commandTrace) (Result[S], error) {
 	var zero Result[S]
-	var err error
+	refs, versions := run.refs, out.GetVersions()
+	if len(versions) != len(refs) {
+		return zero, connect.NewError(connect.CodeDataLoss, "incomplete atomic result")
+	}
+	observation.replayed = out.GetReplayed()
+	observation.version, observation.token = versions[0], out.GetToken()
+	if err := run.adopts(out.GetEpoch()); err != nil {
+		return zero, err
+	}
+	d := c.decision(run, out)
 	if len(out.GetRejection()) > 0 {
 		rejection, err := engine.UnmarshalRejection(out.GetRejection())
 		if err != nil {
 			return zero, err
 		}
-		return zero, rejection
+		return zero, decision.Recorded(rejection, d)
 	}
 	if observation.replayed {
 		// A lost response can be recovered while the new owner is still
 		// catching up. Retry only the pinned read within the original budget.
 		for {
+			var err error
 			next, _, _, err = c.fold(ctx, refs, versions)
 			if err == nil {
 				break
 			}
-			attempt++
-			if connect.CodeOf(err) != connect.CodeUnavailable || attempt >= c.app.engine.MaxAttempts {
+			if connect.CodeOf(err) == connect.CodeOutOfRange {
+				// The versions that the outcome names are gone.
+				return zero, c.cellError(cellatomic.Deleted())
+			}
+			tries++
+			if connect.CodeOf(err) != connect.CodeUnavailable || tries >= c.app.engine.MaxAttempts {
 				return zero, err
 			}
-			if !remoteRetry(ctx, attempt) {
+			if !remoteRetry(ctx, tries) {
 				return zero, ctx.Err()
 			}
 		}
 	}
-	return result(refs, versions, observation.token, next), nil
+	res := result(refs, versions, observation.token, next)
+	res.Decision = d
+	return res, nil
 }
 
 func remotePause(ctx context.Context) bool { return remoteRetry(ctx, 1) }

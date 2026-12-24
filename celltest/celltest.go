@@ -64,6 +64,7 @@ func Run(t *testing.T, open func(*testing.T) urdr.Cell) {
 	t.Run("start-by-pull", func(t *testing.T) { checkStartByPull(t, open(t)) })
 	t.Run("start-from-now", func(t *testing.T) { checkStartFromNow(t, open(t)) })
 	t.Run("start-from", func(t *testing.T) { checkStartFrom(t, open(t)) })
+	t.Run("identity", func(t *testing.T) { checkIdentity(t, open(t)) })
 	t.Run("many-claims", func(t *testing.T) { cellManyClaims(t, open(t)) })
 	t.Run("atomic-limits", func(t *testing.T) { cellClaimLimits(t, open(t)) })
 	t.Run("atomic-order", func(t *testing.T) { CheckAtomicOrder(t, open(t)) })

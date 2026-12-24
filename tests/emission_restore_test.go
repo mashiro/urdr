@@ -19,17 +19,17 @@ import (
 	"github.com/mashiro/urdr/store"
 )
 
-// restoredCell is the Cell of an App that stays open while an operator restores
+// restoredWorkCell is the Cell of an App that stays open while an operator restores
 // the storage. lost runs after the next commit, whose answer does not arrive.
 // refused runs when the storage refused what the App writes after a handler,
 // whose error nobody gets.
-type restoredCell struct {
+type restoredWorkCell struct {
 	urdr.Cell
 	lost    func()
 	refused atomic.Pointer[func()]
 }
 
-func (c *restoredCell) answer(err error) error {
+func (c *restoredWorkCell) answer(err error) error {
 	if err != nil || c.lost == nil {
 		return err
 	}
@@ -39,29 +39,29 @@ func (c *restoredCell) answer(err error) error {
 	return connect.NewError(connect.CodeUnavailable, "the answer got lost")
 }
 
-func (c *restoredCell) CommitDecision(ctx context.Context, r *v.CommitDecisionRequest) (*v.CommitDecisionResponse, error) {
+func (c *restoredWorkCell) CommitDecision(ctx context.Context, r *v.CommitDecisionRequest) (*v.CommitDecisionResponse, error) {
 	out, err := c.Cell.CommitDecision(ctx, r)
 	return out, c.answer(err)
 }
 
-func (c *restoredCell) CommitAtomic(ctx context.Context, r *v.CommitAtomicRequest) (*v.CommitAtomicResponse, error) {
+func (c *restoredWorkCell) CommitAtomic(ctx context.Context, r *v.CommitAtomicRequest) (*v.CommitAtomicResponse, error) {
 	out, err := c.Cell.CommitAtomic(ctx, r)
 	return out, c.answer(err)
 }
 
-func (c *restoredCell) wrote(err error) error {
+func (c *restoredWorkCell) wrote(err error) error {
 	if refused := c.refused.Load(); refused != nil && urdr.BeforeRestore(err) {
 		(*refused)()
 	}
 	return err
 }
 
-func (c *restoredCell) ApplyState(ctx context.Context, r *v.ApplyStateRequest) (*v.ApplyStateResponse, error) {
+func (c *restoredWorkCell) ApplyState(ctx context.Context, r *v.ApplyStateRequest) (*v.ApplyStateResponse, error) {
 	out, err := c.Cell.ApplyState(ctx, r)
 	return out, c.wrote(err)
 }
 
-func (c *restoredCell) Ack(ctx context.Context, r *v.AckRequest) (*v.AckResponse, error) {
+func (c *restoredWorkCell) Ack(ctx context.Context, r *v.AckRequest) (*v.AckResponse, error) {
 	out, err := c.Cell.Ack(ctx, r)
 	return out, c.wrote(err)
 }
@@ -69,7 +69,7 @@ func (c *restoredCell) Ack(ctx context.Context, r *v.AckRequest) (*v.AckResponse
 // restore is an App from before a restore, and the way to one after it.
 type restore struct {
 	*fixture
-	conn *restoredCell
+	conn *restoredWorkCell
 	// reopen restores the storage and opens an App on it. Only the first call
 	// restores.
 	reopen func() *fixture
@@ -100,7 +100,7 @@ func onRestore(t *testing.T, test func(t *testing.T, r *restore)) {
 			if err := c.Migrate(t.Context()); err != nil {
 				t.Fatal(err)
 			}
-			r := &restore{conn: &restoredCell{Cell: connected(c)}}
+			r := &restore{conn: &restoredWorkCell{Cell: connected(c)}}
 			r.fixture = newFixtureFor(nil, func() urdr.Cell { return r.conn })
 			r.reopen = sync.OnceValue(func() *fixture {
 				after := connected(restart())

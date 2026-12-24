@@ -4,8 +4,7 @@ import (
 	"context"
 	"log/slog"
 
-	"connectrpc.com/connect/v2"
-
+	"github.com/mashiro/urdr/internal/decision"
 	"github.com/mashiro/urdr/store"
 )
 
@@ -22,15 +21,25 @@ func (e *Engine) Register(name string, run func(ctx context.Context, s store.Sch
 }
 
 // RunScheduled invokes the registered command under its durable timer ID.
-// An unbound command or a transient failure leaves the timer pending.
+// An unbound command or an error that is not final (decision.Final) leaves
+// the timer pending.
 func (e *Engine) RunScheduled(ctx context.Context, sc store.Scheduled) bool {
 	run, ok := e.commands[sc.Command]
 	if !ok {
 		return false
 	}
 	commandCtx, err := run(ctx, sc)
-	if err != nil && IsDecision(connect.CodeOf(err)) {
+	switch {
+	case err == nil:
+		return true
+	case decision.Rejected(err):
 		slog.WarnContext(commandCtx, "urdr: a scheduled command was rejected", "command", sc.Command, "err", err)
+		return true
+	case decision.Final(err):
+		slog.WarnContext(commandCtx, "urdr: a scheduled command can never run", "command", sc.Command, "err", err)
+		return true
+	default:
+		slog.WarnContext(commandCtx, "urdr: a scheduled command failed and is tried again", "command", sc.Command, "attempts", sc.Attempts+1, "err", err)
+		return false
 	}
-	return err == nil || IsDecision(connect.CodeOf(err))
 }

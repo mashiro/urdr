@@ -35,6 +35,13 @@ Domain-cursor covered
 Domain-id original
 Domain-normal 29 original covered
 Domain-resize original
+Duplicates-cancel informed
+Duplicates-commit once
+Duplicates-error same
+Duplicates-normal 1012 once same turns spared informed
+Duplicates-skip informed
+Duplicates-turn turns
+Duplicates-wait spared
 Emission-ack still
 Emission-cut separated
 Emission-drain complete
@@ -72,6 +79,14 @@ Halts-normal 1500 owned kept reported
 Halts-order reported
 Halts-stale kept
 Halts-waits reported
+Holds-clear going
+Holds-copy held
+Holds-default held
+Holds-inplace held
+Holds-late going
+Holds-normal 11850 held going
+Holds-strict going
+Holds-unlisted held
 Lanes-clear relied
 Lanes-control relied
 Lanes-count goesOn
@@ -82,6 +97,10 @@ Lanes-normal 2510 relied goesOn
 Lanes-park relied
 Lanes-snapshot relied
 Lanes-tracked goesOn
+OutcomeKeys-head independent
+OutcomeKeys-missing final
+OutcomeKeys-normal 17 final independent retained
+OutcomeKeys-replace retained
 Pages-gone released
 Pages-normal 966 complete released
 Pages-skip complete
@@ -90,14 +109,6 @@ Parking-mark covered
 Parking-normal 1058 covered ordered
 Parking-overlap covered
 Parking-wait covered
-Holds-clear going
-Holds-copy held
-Holds-default held
-Holds-inplace held
-Holds-late going
-Holds-normal 11850 held going
-Holds-strict going
-Holds-unlisted held
 Queries-apart current
 Queries-normal 7351 current
 Queries-query current
@@ -105,6 +116,32 @@ Queries-tail current
 Relay-ack prefix
 Relay-batch ordered
 Relay-normal 16 ordered prefix
+Resend-absent honest
+Resend-adopt proven
+Resend-brief final
+Resend-cache current
+Resend-cellid once
+Resend-clock once
+Resend-code proven
+Resend-deadline once
+Resend-early once
+Resend-epoch once
+Resend-fallback once
+Resend-hasty honest
+Resend-hide kept
+Resend-late once
+Resend-memory current
+Resend-normal 86256 once fixed proven quiet current honest final kept counted private
+Resend-open private
+Resend-probe quiet
+Resend-question counted
+Resend-reprepare once
+Resend-retag once
+Resend-rule fixed
+Resend-silence honest
+Resend-unsettled final
+Resend-vague honest
+Resend-wait final
 Restore-check stable
 Restore-early stable
 Restore-fence covered

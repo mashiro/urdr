@@ -2,6 +2,8 @@ syntax = "proto3";
 
 package urdr.v1;
 
+import "google/protobuf/duration.proto";
+import "google/protobuf/timestamp.proto";
 import "urdr/v1/admin.proto";
 import "urdr/v1/emission.proto";
 
@@ -9,6 +11,9 @@ option go_package = "github.com/mashiro/urdr/gen/urdr/v1;urdrv1";
 
 // Storage protocol for an application with independently deployed business types.
 service ClusterService {
+  // Identity names the log that this Cell owns. The source never changes. A
+  // restore of the database starts a new epoch.
+  rpc Identity(IdentityRequest) returns (IdentityResponse);
   rpc ReadHistory(ReadHistoryRequest) returns (ReadHistoryResponse);
   rpc ReadStreamPage(ReadStreamPageRequest) returns (ReadStreamPageResponse);
   rpc LookupDecision(LookupDecisionRequest) returns (LookupDecisionResponse);
@@ -24,6 +29,17 @@ service ClusterService {
   rpc PassedEvent(PassedEventRequest) returns (PassedEventResponse);
   rpc CaptureReplay(CaptureReplayRequest) returns (CaptureReplayResponse);
   rpc ReadReplay(ReadReplayRequest) returns (ReadReplayResponse);
+}
+
+message IdentityRequest {}
+message IdentityResponse {
+  string source = 1;
+  string epoch = 2;
+  // How long the outcome of an explicit command ID is kept. Unset for ever.
+  google.protobuf.Duration outcome_retention = 16;
+  // The Resend.decide_before of a request that is prepared now. Unset when
+  // outcomes are kept for ever.
+  google.protobuf.Timestamp decide_before = 17;
 }
 
 message StreamSnapshot {
@@ -97,12 +113,28 @@ message LookupDecisionRequest {
   // When history_after_version == 0, ask storage to include the latest snapshot
   // for this state_version in the miss history response.
   string snapshot_state_version = 8;
+  // When set, the Cell must own the log of this source.
+  string source = 16;
+  // The epoch that the request was first sent in, when the caller knows it.
+  // Without an outcome, the Cell refuses an epoch before the current one,
+  // because a restore may have removed the outcome.
+  string epoch = 17;
+  // The Resend.decide_before of a prepared request. Without an outcome, the
+  // Cell refuses a lookup from then on, because it may have forgotten it.
+  google.protobuf.Timestamp decide_before = 18;
+  // Set for a prepared request. The Cell then returns an outcome for as long as
+  // it has it, also after it expired.
+  bool prepared = 19;
 }
 
 message LookupDecisionResponse {
   CommitDecisionResponse outcome = 1;
   // Optional on a miss. The same access rules as ReadHistory apply.
   ReadHistoryResponse history = 2;
+  // The command_id of a prepared request, when the Cell checked decide_before
+  // and found that nothing was decided. A server that does not know prepared
+  // requests leaves it out, and its miss proves nothing about one.
+  string undecided_command_id = 16;
 }
 
 message CommitDecisionRequest {
@@ -125,6 +157,19 @@ message CommitDecisionRequest {
   bool ephemeral_outcome = 14;
   // Optional encoded stream state at expected_version + len(events) to persist atomically.
   StreamSnapshot snapshot = 15;
+  // The source and epoch that the caller decided for. The Cell commits only
+  // when both are its own. Empty values are not checked.
+  string source = 16;
+  string epoch = 17;
+  // Set for a prepared request, which its sender may send again at any time.
+  // A Cell that forgets outcomes commits it only before decide_before, and
+  // keeps the outcome until then at least.
+  bool prepared = 18;
+  google.protobuf.Timestamp decide_before = 19;
+  // The command_id of a prepared request on the way to a Cell server, which
+  // has command_id empty then. A server that would ignore prepared and
+  // decide_before finds no command ID and refuses the request.
+  string prepared_command_id = 20;
   // Aborted when the contract has another version or the source another epoch.
   EmissionPermit emission = 30;
 }
@@ -136,6 +181,8 @@ message CommitDecisionResponse {
   string token = 2;
   bytes rejection = 3;
   bool replayed = 4;
+  // The epoch in which the outcome was first committed.
+  string epoch = 16;
 }
 
 message PullResponse {
@@ -583,6 +630,8 @@ message CommitAtomicResponse {
   string token = 2;
   bytes rejection = 3;
   bool replayed = 4;
+  // As in CommitDecisionResponse.
+  string epoch = 16;
 }
 message LookupAtomicRequest {
   LookupDecisionRequest first = 1;
@@ -591,6 +640,8 @@ message LookupAtomicRequest {
 }
 message LookupAtomicResponse {
   CommitAtomicResponse outcome = 1;
+  // As in LookupDecisionResponse.
+  string undecided_command_id = 16;
 }
 message LookupUniqueRequest {
   string namespace = 1;

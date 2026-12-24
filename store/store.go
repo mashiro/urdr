@@ -57,10 +57,14 @@ type Step struct {
 
 // Scheduled is a command scheduled to run when due.
 type Scheduled struct {
-	Key          string
-	Timer        string
-	Command      string
-	Data         []byte
+	Key     string
+	Timer   string
+	Command string
+	Data    []byte
+	// TargetRules says how the command chose its streams when it was
+	// scheduled, or which it chose. Only a command that chooses them in the
+	// same way runs it.
+	TargetRules  string
 	Due          time.Time
 	TraceContext string
 	Origin       Origin

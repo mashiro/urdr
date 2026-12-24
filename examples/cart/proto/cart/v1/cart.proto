@@ -3,6 +3,7 @@ syntax = "proto3";
 package cart.v1;
 
 import "buf/validate/validate.proto";
+import "urdr/v1/decision.proto";
 import "urdr/v1/options.proto";
 
 // A shopping cart, urdr's example application.
@@ -46,6 +47,9 @@ message CreateCartRequest {
   // Optional; a request sent again with the same id gets the first outcome,
   // the same cart.
   string command_id = 2 [(urdr.v1.command_id) = true];
+  // Filled in by the generated client, so that the request can be sent
+  // again safely.
+  urdr.v1.Resend resend = 3;
 }
 
 message CreateCartResponse {
@@ -55,6 +59,8 @@ message CreateCartResponse {
   // GetSkuTotals can wait for.
   uint64 version = 2 [(urdr.v1.version) = true];
   string token = 3 [(urdr.v1.token) = true];
+  // The record of the decision that this response is for.
+  urdr.v1.Decision decision = 4;
 }
 
 // The fields' rules are checked by protovalidate before the command runs.
@@ -65,6 +71,8 @@ message AddItemRequest {
   string command_id = 2 [(urdr.v1.command_id) = true];
   string sku = 3 [(buf.validate.field).string.min_len = 1];
   int32 quantity = 4 [(buf.validate.field).int32.gt = 0];
+  // As CreateCartRequest's.
+  urdr.v1.Resend resend = 5;
 }
 
 message RemoveItemRequest {
@@ -76,18 +84,24 @@ message RemoveItemRequest {
   // command's): the item is not removed when someone changed the cart since.
   uint64 expected_version = 3 [(urdr.v1.expected_version) = true];
   string sku = 4 [(buf.validate.field).string.min_len = 1];
+  // As CreateCartRequest's.
+  urdr.v1.Resend resend = 5;
 }
 
 message AddItemResponse {
   // As CreateCartResponse's, like the token.
   uint64 version = 1 [(urdr.v1.version) = true];
   string token = 2 [(urdr.v1.token) = true];
+  // As CreateCartResponse's.
+  urdr.v1.Decision decision = 3;
 }
 
 message RemoveItemResponse {
   // As CreateCartResponse's, like the token.
   uint64 version = 1 [(urdr.v1.version) = true];
   string token = 2 [(urdr.v1.token) = true];
+  // As CreateCartResponse's.
+  urdr.v1.Decision decision = 3;
 }
 
 // A cart's events. They do not say which cart, or when: urdr stores the

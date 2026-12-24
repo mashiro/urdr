@@ -8,7 +8,7 @@ package shopv1
 
 import (
 	_ "buf.build/gen/go/bufbuild/protovalidate/protocolbuffers/go/buf/validate"
-	_ "github.com/mashiro/urdr/gen/urdr/v1"
+	v1 "github.com/mashiro/urdr/gen/urdr/v1"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 	reflect "reflect"
@@ -75,6 +75,7 @@ type PlaceOrderRequest struct {
 	xxx_hidden_CommandId  string                 `protobuf:"bytes,2,opt,name=command_id,json=commandId,proto3"`
 	xxx_hidden_Email      string                 `protobuf:"bytes,3,opt,name=email,proto3"`
 	xxx_hidden_TotalCents int64                  `protobuf:"varint,4,opt,name=total_cents,json=totalCents,proto3"`
+	xxx_hidden_Resend     *v1.Resend             `protobuf:"bytes,5,opt,name=resend,proto3"`
 	unknownFields         protoimpl.UnknownFields
 	sizeCache             protoimpl.SizeCache
 }
@@ -132,6 +133,13 @@ func (x *PlaceOrderRequest) GetTotalCents() int64 {
 	return 0
 }
 
+func (x *PlaceOrderRequest) GetResend() *v1.Resend {
+	if x != nil {
+		return x.xxx_hidden_Resend
+	}
+	return nil
+}
+
 func (x *PlaceOrderRequest) SetOrderId(v string) {
 	x.xxx_hidden_OrderId = v
 }
@@ -148,6 +156,21 @@ func (x *PlaceOrderRequest) SetTotalCents(v int64) {
 	x.xxx_hidden_TotalCents = v
 }
 
+func (x *PlaceOrderRequest) SetResend(v *v1.Resend) {
+	x.xxx_hidden_Resend = v
+}
+
+func (x *PlaceOrderRequest) HasResend() bool {
+	if x == nil {
+		return false
+	}
+	return x.xxx_hidden_Resend != nil
+}
+
+func (x *PlaceOrderRequest) ClearResend() {
+	x.xxx_hidden_Resend = nil
+}
+
 type PlaceOrderRequest_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
@@ -157,6 +180,7 @@ type PlaceOrderRequest_builder struct {
 	CommandId  string
 	Email      string
 	TotalCents int64
+	Resend     *v1.Resend
 }
 
 func (b0 PlaceOrderRequest_builder) Build() *PlaceOrderRequest {
@@ -167,16 +191,18 @@ func (b0 PlaceOrderRequest_builder) Build() *PlaceOrderRequest {
 	x.xxx_hidden_CommandId = b.CommandId
 	x.xxx_hidden_Email = b.Email
 	x.xxx_hidden_TotalCents = b.TotalCents
+	x.xxx_hidden_Resend = b.Resend
 	return m0
 }
 
 type PlaceOrderResponse struct {
-	state              protoimpl.MessageState `protogen:"opaque.v1"`
-	xxx_hidden_OrderId string                 `protobuf:"bytes,1,opt,name=order_id,json=orderId,proto3"`
-	xxx_hidden_Version uint64                 `protobuf:"varint,2,opt,name=version,proto3"`
-	xxx_hidden_Token   string                 `protobuf:"bytes,3,opt,name=token,proto3"`
-	unknownFields      protoimpl.UnknownFields
-	sizeCache          protoimpl.SizeCache
+	state               protoimpl.MessageState `protogen:"opaque.v1"`
+	xxx_hidden_OrderId  string                 `protobuf:"bytes,1,opt,name=order_id,json=orderId,proto3"`
+	xxx_hidden_Version  uint64                 `protobuf:"varint,2,opt,name=version,proto3"`
+	xxx_hidden_Token    string                 `protobuf:"bytes,3,opt,name=token,proto3"`
+	xxx_hidden_Decision *v1.Decision           `protobuf:"bytes,4,opt,name=decision,proto3"`
+	unknownFields       protoimpl.UnknownFields
+	sizeCache           protoimpl.SizeCache
 }
 
 func (x *PlaceOrderResponse) Reset() {
@@ -225,6 +251,13 @@ func (x *PlaceOrderResponse) GetToken() string {
 	return ""
 }
 
+func (x *PlaceOrderResponse) GetDecision() *v1.Decision {
+	if x != nil {
+		return x.xxx_hidden_Decision
+	}
+	return nil
+}
+
 func (x *PlaceOrderResponse) SetOrderId(v string) {
 	x.xxx_hidden_OrderId = v
 }
@@ -237,13 +270,29 @@ func (x *PlaceOrderResponse) SetToken(v string) {
 	x.xxx_hidden_Token = v
 }
 
+func (x *PlaceOrderResponse) SetDecision(v *v1.Decision) {
+	x.xxx_hidden_Decision = v
+}
+
+func (x *PlaceOrderResponse) HasDecision() bool {
+	if x == nil {
+		return false
+	}
+	return x.xxx_hidden_Decision != nil
+}
+
+func (x *PlaceOrderResponse) ClearDecision() {
+	x.xxx_hidden_Decision = nil
+}
+
 type PlaceOrderResponse_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
 	// The order's id, made up when the request named none.
-	OrderId string
-	Version uint64
-	Token   string
+	OrderId  string
+	Version  uint64
+	Token    string
+	Decision *v1.Decision
 }
 
 func (b0 PlaceOrderResponse_builder) Build() *PlaceOrderResponse {
@@ -253,6 +302,7 @@ func (b0 PlaceOrderResponse_builder) Build() *PlaceOrderResponse {
 	x.xxx_hidden_OrderId = b.OrderId
 	x.xxx_hidden_Version = b.Version
 	x.xxx_hidden_Token = b.Token
+	x.xxx_hidden_Decision = b.Decision
 	return m0
 }
 
@@ -260,6 +310,7 @@ type ConfirmOrderRequest struct {
 	state                protoimpl.MessageState `protogen:"opaque.v1"`
 	xxx_hidden_OrderId   string                 `protobuf:"bytes,1,opt,name=order_id,json=orderId,proto3"`
 	xxx_hidden_CommandId string                 `protobuf:"bytes,2,opt,name=command_id,json=commandId,proto3"`
+	xxx_hidden_Resend    *v1.Resend             `protobuf:"bytes,3,opt,name=resend,proto3"`
 	unknownFields        protoimpl.UnknownFields
 	sizeCache            protoimpl.SizeCache
 }
@@ -303,6 +354,13 @@ func (x *ConfirmOrderRequest) GetCommandId() string {
 	return ""
 }
 
+func (x *ConfirmOrderRequest) GetResend() *v1.Resend {
+	if x != nil {
+		return x.xxx_hidden_Resend
+	}
+	return nil
+}
+
 func (x *ConfirmOrderRequest) SetOrderId(v string) {
 	x.xxx_hidden_OrderId = v
 }
@@ -311,11 +369,27 @@ func (x *ConfirmOrderRequest) SetCommandId(v string) {
 	x.xxx_hidden_CommandId = v
 }
 
+func (x *ConfirmOrderRequest) SetResend(v *v1.Resend) {
+	x.xxx_hidden_Resend = v
+}
+
+func (x *ConfirmOrderRequest) HasResend() bool {
+	if x == nil {
+		return false
+	}
+	return x.xxx_hidden_Resend != nil
+}
+
+func (x *ConfirmOrderRequest) ClearResend() {
+	x.xxx_hidden_Resend = nil
+}
+
 type ConfirmOrderRequest_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
 	OrderId   string
 	CommandId string
+	Resend    *v1.Resend
 }
 
 func (b0 ConfirmOrderRequest_builder) Build() *ConfirmOrderRequest {
@@ -324,15 +398,17 @@ func (b0 ConfirmOrderRequest_builder) Build() *ConfirmOrderRequest {
 	_, _ = b, x
 	x.xxx_hidden_OrderId = b.OrderId
 	x.xxx_hidden_CommandId = b.CommandId
+	x.xxx_hidden_Resend = b.Resend
 	return m0
 }
 
 type ConfirmOrderResponse struct {
-	state              protoimpl.MessageState `protogen:"opaque.v1"`
-	xxx_hidden_Version uint64                 `protobuf:"varint,1,opt,name=version,proto3"`
-	xxx_hidden_Token   string                 `protobuf:"bytes,2,opt,name=token,proto3"`
-	unknownFields      protoimpl.UnknownFields
-	sizeCache          protoimpl.SizeCache
+	state               protoimpl.MessageState `protogen:"opaque.v1"`
+	xxx_hidden_Version  uint64                 `protobuf:"varint,1,opt,name=version,proto3"`
+	xxx_hidden_Token    string                 `protobuf:"bytes,2,opt,name=token,proto3"`
+	xxx_hidden_Decision *v1.Decision           `protobuf:"bytes,3,opt,name=decision,proto3"`
+	unknownFields       protoimpl.UnknownFields
+	sizeCache           protoimpl.SizeCache
 }
 
 func (x *ConfirmOrderResponse) Reset() {
@@ -374,6 +450,13 @@ func (x *ConfirmOrderResponse) GetToken() string {
 	return ""
 }
 
+func (x *ConfirmOrderResponse) GetDecision() *v1.Decision {
+	if x != nil {
+		return x.xxx_hidden_Decision
+	}
+	return nil
+}
+
 func (x *ConfirmOrderResponse) SetVersion(v uint64) {
 	x.xxx_hidden_Version = v
 }
@@ -382,11 +465,27 @@ func (x *ConfirmOrderResponse) SetToken(v string) {
 	x.xxx_hidden_Token = v
 }
 
+func (x *ConfirmOrderResponse) SetDecision(v *v1.Decision) {
+	x.xxx_hidden_Decision = v
+}
+
+func (x *ConfirmOrderResponse) HasDecision() bool {
+	if x == nil {
+		return false
+	}
+	return x.xxx_hidden_Decision != nil
+}
+
+func (x *ConfirmOrderResponse) ClearDecision() {
+	x.xxx_hidden_Decision = nil
+}
+
 type ConfirmOrderResponse_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
-	Version uint64
-	Token   string
+	Version  uint64
+	Token    string
+	Decision *v1.Decision
 }
 
 func (b0 ConfirmOrderResponse_builder) Build() *ConfirmOrderResponse {
@@ -395,6 +494,7 @@ func (b0 ConfirmOrderResponse_builder) Build() *ConfirmOrderResponse {
 	_, _ = b, x
 	x.xxx_hidden_Version = b.Version
 	x.xxx_hidden_Token = b.Token
+	x.xxx_hidden_Decision = b.Decision
 	return m0
 }
 
@@ -402,6 +502,7 @@ type CancelOrderRequest struct {
 	state                protoimpl.MessageState `protogen:"opaque.v1"`
 	xxx_hidden_OrderId   string                 `protobuf:"bytes,1,opt,name=order_id,json=orderId,proto3"`
 	xxx_hidden_CommandId string                 `protobuf:"bytes,2,opt,name=command_id,json=commandId,proto3"`
+	xxx_hidden_Resend    *v1.Resend             `protobuf:"bytes,3,opt,name=resend,proto3"`
 	unknownFields        protoimpl.UnknownFields
 	sizeCache            protoimpl.SizeCache
 }
@@ -445,6 +546,13 @@ func (x *CancelOrderRequest) GetCommandId() string {
 	return ""
 }
 
+func (x *CancelOrderRequest) GetResend() *v1.Resend {
+	if x != nil {
+		return x.xxx_hidden_Resend
+	}
+	return nil
+}
+
 func (x *CancelOrderRequest) SetOrderId(v string) {
 	x.xxx_hidden_OrderId = v
 }
@@ -453,11 +561,27 @@ func (x *CancelOrderRequest) SetCommandId(v string) {
 	x.xxx_hidden_CommandId = v
 }
 
+func (x *CancelOrderRequest) SetResend(v *v1.Resend) {
+	x.xxx_hidden_Resend = v
+}
+
+func (x *CancelOrderRequest) HasResend() bool {
+	if x == nil {
+		return false
+	}
+	return x.xxx_hidden_Resend != nil
+}
+
+func (x *CancelOrderRequest) ClearResend() {
+	x.xxx_hidden_Resend = nil
+}
+
 type CancelOrderRequest_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
 	OrderId   string
 	CommandId string
+	Resend    *v1.Resend
 }
 
 func (b0 CancelOrderRequest_builder) Build() *CancelOrderRequest {
@@ -466,15 +590,17 @@ func (b0 CancelOrderRequest_builder) Build() *CancelOrderRequest {
 	_, _ = b, x
 	x.xxx_hidden_OrderId = b.OrderId
 	x.xxx_hidden_CommandId = b.CommandId
+	x.xxx_hidden_Resend = b.Resend
 	return m0
 }
 
 type CancelOrderResponse struct {
-	state              protoimpl.MessageState `protogen:"opaque.v1"`
-	xxx_hidden_Version uint64                 `protobuf:"varint,1,opt,name=version,proto3"`
-	xxx_hidden_Token   string                 `protobuf:"bytes,2,opt,name=token,proto3"`
-	unknownFields      protoimpl.UnknownFields
-	sizeCache          protoimpl.SizeCache
+	state               protoimpl.MessageState `protogen:"opaque.v1"`
+	xxx_hidden_Version  uint64                 `protobuf:"varint,1,opt,name=version,proto3"`
+	xxx_hidden_Token    string                 `protobuf:"bytes,2,opt,name=token,proto3"`
+	xxx_hidden_Decision *v1.Decision           `protobuf:"bytes,3,opt,name=decision,proto3"`
+	unknownFields       protoimpl.UnknownFields
+	sizeCache           protoimpl.SizeCache
 }
 
 func (x *CancelOrderResponse) Reset() {
@@ -516,6 +642,13 @@ func (x *CancelOrderResponse) GetToken() string {
 	return ""
 }
 
+func (x *CancelOrderResponse) GetDecision() *v1.Decision {
+	if x != nil {
+		return x.xxx_hidden_Decision
+	}
+	return nil
+}
+
 func (x *CancelOrderResponse) SetVersion(v uint64) {
 	x.xxx_hidden_Version = v
 }
@@ -524,11 +657,27 @@ func (x *CancelOrderResponse) SetToken(v string) {
 	x.xxx_hidden_Token = v
 }
 
+func (x *CancelOrderResponse) SetDecision(v *v1.Decision) {
+	x.xxx_hidden_Decision = v
+}
+
+func (x *CancelOrderResponse) HasDecision() bool {
+	if x == nil {
+		return false
+	}
+	return x.xxx_hidden_Decision != nil
+}
+
+func (x *CancelOrderResponse) ClearDecision() {
+	x.xxx_hidden_Decision = nil
+}
+
 type CancelOrderResponse_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
-	Version uint64
-	Token   string
+	Version  uint64
+	Token    string
+	Decision *v1.Decision
 }
 
 func (b0 CancelOrderResponse_builder) Build() *CancelOrderResponse {
@@ -537,6 +686,7 @@ func (b0 CancelOrderResponse_builder) Build() *CancelOrderResponse {
 	_, _ = b, x
 	x.xxx_hidden_Version = b.Version
 	x.xxx_hidden_Token = b.Token
+	x.xxx_hidden_Decision = b.Decision
 	return m0
 }
 
@@ -1357,32 +1507,38 @@ var File_shop_v1_shop_proto protoreflect.FileDescriptor
 
 const file_shop_v1_shop_proto_rawDesc = "" +
 	"\n" +
-	"\x12shop/v1/shop.proto\x12\ashop.v1\x1a\x1bbuf/validate/validate.proto\x1a\x15urdr/v1/options.proto\"\xa6\x01\n" +
+	"\x12shop/v1/shop.proto\x12\ashop.v1\x1a\x1bbuf/validate/validate.proto\x1a\x16urdr/v1/decision.proto\x1a\x15urdr/v1/options.proto\"\xcf\x01\n" +
 	"\x11PlaceOrderRequest\x12\"\n" +
 	"\border_id\x18\x01 \x01(\tB\a\x82˴\x01\x02\x10\x01R\aorderId\x12$\n" +
 	"\n" +
 	"command_id\x18\x02 \x01(\tB\x05\x88˴\x01\x01R\tcommandId\x12\x1d\n" +
 	"\x05email\x18\x03 \x01(\tB\a\xbaH\x04r\x02`\x01R\x05email\x12(\n" +
 	"\vtotal_cents\x18\x04 \x01(\x03B\a\xbaH\x04\"\x02 \x00R\n" +
-	"totalCents\"t\n" +
+	"totalCents\x12'\n" +
+	"\x06resend\x18\x05 \x01(\v2\x0f.urdr.v1.ResendR\x06resend\"\xa3\x01\n" +
 	"\x12PlaceOrderResponse\x12 \n" +
 	"\border_id\x18\x01 \x01(\tB\x05\x82˴\x01\x00R\aorderId\x12\x1f\n" +
 	"\aversion\x18\x02 \x01(\x04B\x05\xa0˴\x01\x01R\aversion\x12\x1b\n" +
-	"\x05token\x18\x03 \x01(\tB\x05\xa8˴\x01\x01R\x05token\"_\n" +
+	"\x05token\x18\x03 \x01(\tB\x05\xa8˴\x01\x01R\x05token\x12-\n" +
+	"\bdecision\x18\x04 \x01(\v2\x11.urdr.v1.DecisionR\bdecision\"\x88\x01\n" +
 	"\x13ConfirmOrderRequest\x12\"\n" +
 	"\border_id\x18\x01 \x01(\tB\a\x82˴\x01\x02\b\x01R\aorderId\x12$\n" +
 	"\n" +
-	"command_id\x18\x02 \x01(\tB\x05\x88˴\x01\x01R\tcommandId\"T\n" +
+	"command_id\x18\x02 \x01(\tB\x05\x88˴\x01\x01R\tcommandId\x12'\n" +
+	"\x06resend\x18\x03 \x01(\v2\x0f.urdr.v1.ResendR\x06resend\"\x83\x01\n" +
 	"\x14ConfirmOrderResponse\x12\x1f\n" +
 	"\aversion\x18\x01 \x01(\x04B\x05\xa0˴\x01\x01R\aversion\x12\x1b\n" +
-	"\x05token\x18\x02 \x01(\tB\x05\xa8˴\x01\x01R\x05token\"^\n" +
+	"\x05token\x18\x02 \x01(\tB\x05\xa8˴\x01\x01R\x05token\x12-\n" +
+	"\bdecision\x18\x03 \x01(\v2\x11.urdr.v1.DecisionR\bdecision\"\x87\x01\n" +
 	"\x12CancelOrderRequest\x12\"\n" +
 	"\border_id\x18\x01 \x01(\tB\a\x82˴\x01\x02\b\x01R\aorderId\x12$\n" +
 	"\n" +
-	"command_id\x18\x02 \x01(\tB\x05\x88˴\x01\x01R\tcommandId\"S\n" +
+	"command_id\x18\x02 \x01(\tB\x05\x88˴\x01\x01R\tcommandId\x12'\n" +
+	"\x06resend\x18\x03 \x01(\v2\x0f.urdr.v1.ResendR\x06resend\"\x82\x01\n" +
 	"\x13CancelOrderResponse\x12\x1f\n" +
 	"\aversion\x18\x01 \x01(\x04B\x05\xa0˴\x01\x01R\aversion\x12\x1b\n" +
-	"\x05token\x18\x02 \x01(\tB\x05\xa8˴\x01\x01R\x05token\"5\n" +
+	"\x05token\x18\x02 \x01(\tB\x05\xa8˴\x01\x01R\x05token\x12-\n" +
+	"\bdecision\x18\x03 \x01(\v2\x11.urdr.v1.DecisionR\bdecision\"5\n" +
 	"\x0fGetOrderRequest\x12\"\n" +
 	"\border_id\x18\x01 \x01(\tB\a\x82˴\x01\x02\b\x01R\aorderId\"Y\n" +
 	"\x10GetOrderResponse\x12\x1f\n" +
@@ -1452,29 +1608,37 @@ var file_shop_v1_shop_proto_goTypes = []any{
 	(*Placed)(nil),               // 13: shop.v1.Placed
 	(*Confirmed)(nil),            // 14: shop.v1.Confirmed
 	(*Cancelled)(nil),            // 15: shop.v1.Cancelled
+	(*v1.Resend)(nil),            // 16: urdr.v1.Resend
+	(*v1.Decision)(nil),          // 17: urdr.v1.Decision
 }
 var file_shop_v1_shop_proto_depIdxs = []int32{
-	11, // 0: shop.v1.GetOrderResponse.order:type_name -> shop.v1.Order
-	11, // 1: shop.v1.ListOrdersResponse.orders:type_name -> shop.v1.Order
-	0,  // 2: shop.v1.Order.status:type_name -> shop.v1.OrderStatus
-	13, // 3: shop.v1.OrderEvent.placed:type_name -> shop.v1.Placed
-	14, // 4: shop.v1.OrderEvent.confirmed:type_name -> shop.v1.Confirmed
-	15, // 5: shop.v1.OrderEvent.cancelled:type_name -> shop.v1.Cancelled
-	1,  // 6: shop.v1.OrderService.PlaceOrder:input_type -> shop.v1.PlaceOrderRequest
-	3,  // 7: shop.v1.OrderService.ConfirmOrder:input_type -> shop.v1.ConfirmOrderRequest
-	5,  // 8: shop.v1.OrderService.CancelOrder:input_type -> shop.v1.CancelOrderRequest
-	7,  // 9: shop.v1.OrderService.GetOrder:input_type -> shop.v1.GetOrderRequest
-	9,  // 10: shop.v1.OrderService.ListOrders:input_type -> shop.v1.ListOrdersRequest
-	2,  // 11: shop.v1.OrderService.PlaceOrder:output_type -> shop.v1.PlaceOrderResponse
-	4,  // 12: shop.v1.OrderService.ConfirmOrder:output_type -> shop.v1.ConfirmOrderResponse
-	6,  // 13: shop.v1.OrderService.CancelOrder:output_type -> shop.v1.CancelOrderResponse
-	8,  // 14: shop.v1.OrderService.GetOrder:output_type -> shop.v1.GetOrderResponse
-	10, // 15: shop.v1.OrderService.ListOrders:output_type -> shop.v1.ListOrdersResponse
-	11, // [11:16] is the sub-list for method output_type
-	6,  // [6:11] is the sub-list for method input_type
-	6,  // [6:6] is the sub-list for extension type_name
-	6,  // [6:6] is the sub-list for extension extendee
-	0,  // [0:6] is the sub-list for field type_name
+	16, // 0: shop.v1.PlaceOrderRequest.resend:type_name -> urdr.v1.Resend
+	17, // 1: shop.v1.PlaceOrderResponse.decision:type_name -> urdr.v1.Decision
+	16, // 2: shop.v1.ConfirmOrderRequest.resend:type_name -> urdr.v1.Resend
+	17, // 3: shop.v1.ConfirmOrderResponse.decision:type_name -> urdr.v1.Decision
+	16, // 4: shop.v1.CancelOrderRequest.resend:type_name -> urdr.v1.Resend
+	17, // 5: shop.v1.CancelOrderResponse.decision:type_name -> urdr.v1.Decision
+	11, // 6: shop.v1.GetOrderResponse.order:type_name -> shop.v1.Order
+	11, // 7: shop.v1.ListOrdersResponse.orders:type_name -> shop.v1.Order
+	0,  // 8: shop.v1.Order.status:type_name -> shop.v1.OrderStatus
+	13, // 9: shop.v1.OrderEvent.placed:type_name -> shop.v1.Placed
+	14, // 10: shop.v1.OrderEvent.confirmed:type_name -> shop.v1.Confirmed
+	15, // 11: shop.v1.OrderEvent.cancelled:type_name -> shop.v1.Cancelled
+	1,  // 12: shop.v1.OrderService.PlaceOrder:input_type -> shop.v1.PlaceOrderRequest
+	3,  // 13: shop.v1.OrderService.ConfirmOrder:input_type -> shop.v1.ConfirmOrderRequest
+	5,  // 14: shop.v1.OrderService.CancelOrder:input_type -> shop.v1.CancelOrderRequest
+	7,  // 15: shop.v1.OrderService.GetOrder:input_type -> shop.v1.GetOrderRequest
+	9,  // 16: shop.v1.OrderService.ListOrders:input_type -> shop.v1.ListOrdersRequest
+	2,  // 17: shop.v1.OrderService.PlaceOrder:output_type -> shop.v1.PlaceOrderResponse
+	4,  // 18: shop.v1.OrderService.ConfirmOrder:output_type -> shop.v1.ConfirmOrderResponse
+	6,  // 19: shop.v1.OrderService.CancelOrder:output_type -> shop.v1.CancelOrderResponse
+	8,  // 20: shop.v1.OrderService.GetOrder:output_type -> shop.v1.GetOrderResponse
+	10, // 21: shop.v1.OrderService.ListOrders:output_type -> shop.v1.ListOrdersResponse
+	17, // [17:22] is the sub-list for method output_type
+	12, // [12:17] is the sub-list for method input_type
+	12, // [12:12] is the sub-list for extension type_name
+	12, // [12:12] is the sub-list for extension extendee
+	0,  // [0:12] is the sub-list for field type_name
 }
 
 func init() { file_shop_v1_shop_proto_init() }

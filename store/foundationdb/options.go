@@ -17,8 +17,10 @@ type config struct {
 // WithOutcomeRetention sets how long explicit command outcomes remain eligible
 // for duplicate replay before expiry and background pruning (0, the default,
 // or less keeps them forever). After expiry the same command ID can execute
-// again. Positive values below 10s are raised to 10s to stay safely above
-// clock skew. postgres.WithOutcomeRetention has the same meaning.
+// again, unless the request was prepared (urdr.CommandClient). An outcome keeps
+// the retention that applied when it was recorded. Positive values below 10s
+// are raised to 10s to stay safely above clock skew.
+// postgres.WithOutcomeRetention has the same meaning.
 func WithOutcomeRetention(d time.Duration) Option {
 	return func(c *config) { c.outcomeRetention = d }
 }

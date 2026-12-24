@@ -3,6 +3,7 @@ package urdr_test
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"connectrpc.com/connect/v2"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -32,6 +33,12 @@ func openPostgres(t *testing.T, pool *pgxpool.Pool, opts ...postgres.Option) urd
 func TestPostgresCell(t *testing.T) {
 	testCell(t, func(t *testing.T) urdr.Cell {
 		return openPostgres(t, postgrestest.Pool(t), postgres.WithShards(4))
+	})
+}
+
+func TestPostgresCellRetention(t *testing.T) {
+	testCellRetention(t, func(t *testing.T, retention time.Duration) urdr.Cell {
+		return openPostgres(t, postgrestest.Pool(t), postgres.WithShards(4), postgres.WithOutcomeRetention(retention))
 	})
 }
 

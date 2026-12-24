@@ -95,7 +95,15 @@ outcomes after one hour or the configured retention, whichever is shorter (use `
 `foundationdb.WithOutcomeRetention` to expire explicit command outcomes as well
 — positive values below 10s are raised to 10s, and after expiry a retried or
 redelivered command with the same key executes again, so size retention above
-your maximum retry and redelivery window). For fast unit and integration tests
+your maximum retry and redelivery window; a [prepared
+request](API.md#sending-a-command-again) gets its stored result while present).
+Cleanup waits another minute for clock skew. To answer that a prepared
+request has expired, a lookup with no matching outcome declares a write
+conflict on the outcome key. A concurrent attempt for that ID must retry
+even if it skipped the outcome read on an empty stream or an index miss.
+Other IDs on a hot stream can commit without conflicting with that lookup.
+
+For fast unit and integration tests
 without a running FoundationDB server or cgo, pass
 `urdrtest.NewCluster()` to `urdr.New`. On FoundationDB, `App.Migrate`
 reapplies the binding check used by Open. `App.Check` verifies the durable binding and
@@ -138,7 +146,7 @@ reverse entry in the same transaction. Conflicting claims force a retry.
 A committed page leaves the next page at the front of the range. A watch
 on the wake counter suppresses idle database transactions.
 
-Cell state uses the shard prefix of layout 28. Timer entries and their
+Cell state uses the shard prefix of layout 29. Timer entries and their
 due indexes share the shard selected by the timer name. Steps and
 failures live on the event shard. A pause or resume updates the subscriber
 lanes and writes one generation marker and one audit entry on shard zero.
@@ -321,7 +329,7 @@ restore. In an isolated domain `Inspect` reports it as damage of the `log`.
 
 ## Write and delivery limits
 
-Open atomically binds layout 28, a durable source ID and 1–256 shards to the
+Open atomically binds layout 29, a durable source ID and 1–256 shards to the
 domain. It also stores the domain's epochs and the key that signs [command
 tokens](API.md#command-tokens). Every query reads the current epoch, beside its
 other reads and at the same read version. That is one key of the domain,
@@ -333,7 +341,7 @@ with a [restore](OPERATIONS.md#restoring-a-foundationdb-domain) that starts
 another epoch, also when it reuses an earlier read version. Changing the source or shard count fails on
 reopen. Adding a stream type with `urdr.NewStream` leaves the binding
 unchanged. Use a fresh domain and source for a new layout. There is no
-migration from layout 27 or earlier and no live resharding. Names and IDs must
+migration from layout 28 or earlier and no live resharding. Names and IDs must
 be nonempty UTF-8 of at most 512 bytes without NUL. If a previous build stored
 stream IDs containing NUL, rebuild the data in a fresh domain with valid IDs
 before upgrading. Such records fail delivery validation and can halt the domain

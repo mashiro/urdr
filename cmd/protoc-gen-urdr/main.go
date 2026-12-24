@@ -20,7 +20,20 @@
 // expects the stream at (urdr.v1.expected_version). A field named as a mark
 // but without it is an error, unless the mark is false.
 //
-// Retrying a command uses the same ordered stream IDs and command ID.
+// A request with a command id also has a field of the type urdr.v1.Resend, and
+// its response one of the type urdr.v1.Decision, under any name:
+//
+//	message AddItemRequest {
+//	  string cart_id = 1 [(urdr.v1.stream) = {}];
+//	  string command_id = 2 [(urdr.v1.command_id) = true];
+//	  urdr.v1.Resend resend = 3;
+//	}
+//	message AddItemResponse {
+//	  urdr.v1.Decision decision = 1;
+//	}
+//
+// The generated client fills in the first and checks the second, so that a
+// request sent again never runs twice or on other streams.
 //
 // For each service with commands it writes, in the service's Go package,
 // for each command:
@@ -37,6 +50,14 @@
 //     id when the response marks a field (urdr.v1.stream). For a command on
 //     two streams the version is the first stream's, and the response marks
 //     a field for each id, in the request's order, or none;
+//   - New<Service><RPC>Client, when the request has a command id: the client
+//     of the RPC that can safely send a request again (urdr.CommandClient). It
+//     takes the client of the server's urdr.v1.CommandService;
+//   - New<Service><RPC>Remote, for the same RPCs: the command as a reactor of
+//     another application sends it (urdr.RemoteCommand);
+//   - Serve<Service><RPC>, for the same RPCs: lets a server's CommandService
+//     serve the RPC (urdr.ServeCommands), and Forward<Service><RPC>, the same
+//     for a gateway in front of that server;
 //
 // and <Service>Commands, a struct of handlers whose methods serve the
 // command RPCs, to embed in the service's implementation beside its
@@ -107,7 +128,9 @@ import (
 
 const (
 	urdrPkg    = protogen.GoImportPath("github.com/mashiro/urdr")
+	connectPkg = protogen.GoImportPath("github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect")
 	contextPkg = protogen.GoImportPath("context")
+	errorPkg   = protogen.GoImportPath("connectrpc.com/connect/v2")
 	protoPkg   = protogen.GoImportPath("google.golang.org/protobuf/proto")
 )
 
@@ -205,6 +228,9 @@ func commandsOf(s *protogen.Service) ([]command, error) {
 		if c.commandID, err = markedField(m.Input, urdrv1.E_CommandId, protoreflect.StringKind); err != nil {
 			return nil, fmt.Errorf("%s: %w", m.Desc.FullName(), err)
 		}
+		if err := c.checkResend(); err != nil {
+			return nil, fmt.Errorf("%s: %w", m.Desc.FullName(), err)
+		}
 		if c.expected, err = markedField(m.Input, urdrv1.E_ExpectedVersion, protoreflect.Uint64Kind); err != nil {
 			return nil, fmt.Errorf("%s: %w", m.Desc.FullName(), err)
 		}
@@ -224,6 +250,47 @@ func commandsOf(s *protogen.Service) ([]command, error) {
 		commands = append(commands, c)
 	}
 	return commands, nil
+}
+
+// checkResend requires the fields that make a command with an id safe to send
+// again: the client's record in the request, and the server's in the response.
+func (c *command) checkResend() error {
+	in, out := c.method.Input, c.method.Output
+	resend, err := onlyField(in, (*urdrv1.Resend)(nil))
+	if err != nil {
+		return err
+	}
+	answer, err := onlyField(out, (*urdrv1.Decision)(nil))
+	if err != nil {
+		return err
+	}
+	switch {
+	case c.commandID == nil && resend:
+		return fmt.Errorf("%s has a urdr.v1.Resend, which needs a field (urdr.v1.command_id)", in.Desc.FullName())
+	case c.commandID != nil && !resend:
+		return fmt.Errorf("%s has a command id, so it needs a field of the type urdr.v1.Resend (import \"urdr/v1/decision.proto\")", in.Desc.FullName())
+	case c.commandID != nil && !answer:
+		return fmt.Errorf("%s answers a command with an id, so it needs a field of the type urdr.v1.Decision (import \"urdr/v1/decision.proto\")", out.Desc.FullName())
+	}
+	return nil
+}
+
+// onlyField reports whether a message has a field of the type, which urdr
+// finds by it. Another field of the type, a list or a member of a oneof would
+// leave the one that urdr sets in doubt.
+func onlyField(msg *protogen.Message, typ proto.Message) (bool, error) {
+	name := typ.ProtoReflect().Descriptor().FullName()
+	found := false
+	for _, f := range msg.Fields {
+		if f.Message == nil || f.Message.Desc.FullName() != name {
+			continue
+		}
+		if found || f.Desc.IsList() || f.Oneof != nil && !f.Oneof.Desc.IsSynthetic() {
+			return false, fmt.Errorf("%s: a command's message has one plain field of the type %s", f.Desc.FullName(), name)
+		}
+		found = true
+	}
+	return found, nil
 }
 
 // readResponse finds the response's marked fields. They are set together, by
@@ -855,7 +922,8 @@ func genCommand(g *protogen.GeneratedFile, c command) {
 	if c.commandID != nil {
 		commandGetter, _ := c.commandID.MethodName("Get")
 		commandSetter, _ := c.commandID.MethodName("Set")
-		given = append(given, g.QualifiedGoIdent(urdrPkg.Ident("WithCommandID"))+"((*"+req+")."+commandGetter+", (*"+req+")."+commandSetter+")")
+		given = append(given, g.QualifiedGoIdent(urdrPkg.Ident("WithCommandID"))+"((*"+req+")."+commandGetter+", (*"+req+")."+commandSetter+")",
+			g.QualifiedGoIdent(urdrPkg.Ident("WithTargetRules"))+"[*"+req+"]("+strconv.Quote(targetRules(c))+")")
 	}
 	if c.expected != nil {
 		expectedGetter, _ := c.expected.MethodName("Get")
@@ -1154,16 +1222,69 @@ func lowerInitial(name string) string {
 	return strings.ToLower(name[:n]) + name[n:]
 }
 
-// genRemote binds delivery identity to the proto's declared command-id field.
+// targetRules names the request's fields that hold the stream ids. A field
+// keeps its number when it is renamed.
+func targetRules(c command) string {
+	rules := "field " + strconv.Itoa(int(c.streamID.Desc.Number()))
+	if c.second != nil {
+		rules += "," + strconv.Itoa(int(c.second.Desc.Number()))
+	}
+	return rules
+}
+
+// genRemote binds the clients of a command to the proto's declared command-id
+// field.
 func genRemote(g *protogen.GeneratedFile, c command) {
 	if c.commandID == nil {
 		return
 	}
 	m := c.method
+	getter, _ := c.commandID.MethodName("Get")
 	setter, _ := c.commandID.MethodName("Set")
-	name := "New" + c.service.GoName + m.GoName + "Remote"
+	procedure := strconv.Quote(fmt.Sprintf("/%s/%s", c.service.Desc.FullName(), m.Desc.Name()))
+	request, response := []any{"*", m.Input.GoIdent}, []any{"*", m.Output.GoIdent}
+	types := slices.Concat([]any{"["}, request, []any{", "}, response, []any{"]"})
+	line := func(parts ...any) {
+		var out []any
+		for _, p := range parts {
+			if list, ok := p.([]any); ok {
+				out = append(out, list...)
+			} else {
+				out = append(out, p)
+			}
+		}
+		g.P(out...)
+	}
+	accessors := []any{"(*", m.Input.GoIdent, ").", getter, ", (*", m.Input.GoIdent, ").", setter}
+	rpc := c.service.GoName + m.GoName
+	name := "New" + rpc + "Client"
+	g.P("// ", name, " returns the client of the RPC that can send a request")
+	g.P("// again without running it twice. commands is the client of the server's")
+	g.P("// CommandService, which has to serve this RPC (Serve", rpc, ").")
+	line("func ", name, "(commands ", connectPkg.Ident("CommandServiceClient"), ") *", urdrPkg.Ident("CommandClient"), types, " {")
+	line("return ", urdrPkg.Ident("NewCommandClient"), types, "(", procedure, ", commands, ", accessors, ")")
+	g.P("}")
+	g.P()
+	name = "New" + rpc + "Remote"
 	g.P("// ", name, " sends this command from a reactor with durable retries.")
-	g.P("func ", name, "(call func(", contextPkg.Ident("Context"), ", *", m.Input.GoIdent, ") (*", m.Output.GoIdent, ", error), opts ...", urdrPkg.Ident("RemoteOption"), ") *", urdrPkg.Ident("RemoteCommand"), "[*", m.Input.GoIdent, ", *", m.Output.GoIdent, "] {")
-	g.P("return ", urdrPkg.Ident("NewRemoteCommand"), "(", strconv.Quote(string(m.Desc.FullName())), ", call, (*", m.Input.GoIdent, ").", setter, ", opts...)")
+	g.P("// commands is as for New", rpc, "Client.")
+	line("func ", name, "(commands ", connectPkg.Ident("CommandServiceClient"), ", opts ...", urdrPkg.Ident("RemoteOption"), ") *", urdrPkg.Ident("RemoteCommand"), types, " {")
+	line("return ", urdrPkg.Ident("NewRemoteCommand"), types, "(", strconv.Quote(string(m.Desc.FullName())), ", ", procedure, ", commands, ", accessors, ", opts...)")
+	g.P("}")
+	g.P()
+	name = "Serve" + rpc
+	g.P("// ", name, " lets the clients of the RPC send a request again. Pass it")
+	g.P("// to urdr.ServeCommands. handler is what serves the RPC and has to run")
+	g.P("// command, which needs urdr.WithAuthorization.")
+	line("func ", name, "[S any](command *", urdrPkg.Ident("Command"), "[S, ", request, "], handler ", urdrPkg.Ident("Handler"), types, ") ", urdrPkg.Ident("CommandRPC"), " {")
+	line("return ", urdrPkg.Ident("ServeCommand"), "(", procedure, ", command, handler)")
+	g.P("}")
+	g.P()
+	name = "Forward" + rpc
+	g.P("// ", name, " is Serve", rpc, " for a gateway. commands is the client of")
+	g.P("// the CommandService of the server that has the command. authorize checks the")
+	g.P("// callers of the gateway.")
+	line("func ", name, "(commands ", connectPkg.Ident("CommandServiceClient"), ", authorize func(", contextPkg.Ident("Context"), ", ", request, ") *", errorPkg.Ident("Error"), ") ", urdrPkg.Ident("CommandRPC"), " {")
+	line("return ", urdrPkg.Ident("ForwardCommand"), types, "(", procedure, ", commands, authorize)")
 	g.P("}")
 }

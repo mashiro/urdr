@@ -8,7 +8,7 @@ package tasksv1
 
 import (
 	_ "buf.build/gen/go/bufbuild/protovalidate/protocolbuffers/go/buf/validate"
-	_ "github.com/mashiro/urdr/gen/urdr/v1"
+	v1 "github.com/mashiro/urdr/gen/urdr/v1"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 	reflect "reflect"
@@ -27,6 +27,7 @@ type CreateTaskRequest struct {
 	xxx_hidden_TaskId    string                 `protobuf:"bytes,1,opt,name=task_id,json=taskId,proto3"`
 	xxx_hidden_CommandId string                 `protobuf:"bytes,2,opt,name=command_id,json=commandId,proto3"`
 	xxx_hidden_Title     string                 `protobuf:"bytes,3,opt,name=title,proto3"`
+	xxx_hidden_Resend    *v1.Resend             `protobuf:"bytes,4,opt,name=resend,proto3"`
 	unknownFields        protoimpl.UnknownFields
 	sizeCache            protoimpl.SizeCache
 }
@@ -77,6 +78,13 @@ func (x *CreateTaskRequest) GetTitle() string {
 	return ""
 }
 
+func (x *CreateTaskRequest) GetResend() *v1.Resend {
+	if x != nil {
+		return x.xxx_hidden_Resend
+	}
+	return nil
+}
+
 func (x *CreateTaskRequest) SetTaskId(v string) {
 	x.xxx_hidden_TaskId = v
 }
@@ -89,6 +97,21 @@ func (x *CreateTaskRequest) SetTitle(v string) {
 	x.xxx_hidden_Title = v
 }
 
+func (x *CreateTaskRequest) SetResend(v *v1.Resend) {
+	x.xxx_hidden_Resend = v
+}
+
+func (x *CreateTaskRequest) HasResend() bool {
+	if x == nil {
+		return false
+	}
+	return x.xxx_hidden_Resend != nil
+}
+
+func (x *CreateTaskRequest) ClearResend() {
+	x.xxx_hidden_Resend = nil
+}
+
 type CreateTaskRequest_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
@@ -98,6 +121,9 @@ type CreateTaskRequest_builder struct {
 	// keeps, to get the first outcome. Never reuse an id for another request.
 	CommandId string
 	Title     string
+	// Filled in by the generated client, so that the request can be sent
+	// again safely.
+	Resend *v1.Resend
 }
 
 func (b0 CreateTaskRequest_builder) Build() *CreateTaskRequest {
@@ -107,16 +133,18 @@ func (b0 CreateTaskRequest_builder) Build() *CreateTaskRequest {
 	x.xxx_hidden_TaskId = b.TaskId
 	x.xxx_hidden_CommandId = b.CommandId
 	x.xxx_hidden_Title = b.Title
+	x.xxx_hidden_Resend = b.Resend
 	return m0
 }
 
 type CreateTaskResponse struct {
-	state              protoimpl.MessageState `protogen:"opaque.v1"`
-	xxx_hidden_TaskId  string                 `protobuf:"bytes,1,opt,name=task_id,json=taskId,proto3"`
-	xxx_hidden_Version uint64                 `protobuf:"varint,2,opt,name=version,proto3"`
-	xxx_hidden_Token   string                 `protobuf:"bytes,3,opt,name=token,proto3"`
-	unknownFields      protoimpl.UnknownFields
-	sizeCache          protoimpl.SizeCache
+	state               protoimpl.MessageState `protogen:"opaque.v1"`
+	xxx_hidden_TaskId   string                 `protobuf:"bytes,1,opt,name=task_id,json=taskId,proto3"`
+	xxx_hidden_Version  uint64                 `protobuf:"varint,2,opt,name=version,proto3"`
+	xxx_hidden_Token    string                 `protobuf:"bytes,3,opt,name=token,proto3"`
+	xxx_hidden_Decision *v1.Decision           `protobuf:"bytes,4,opt,name=decision,proto3"`
+	unknownFields       protoimpl.UnknownFields
+	sizeCache           protoimpl.SizeCache
 }
 
 func (x *CreateTaskResponse) Reset() {
@@ -165,6 +193,13 @@ func (x *CreateTaskResponse) GetToken() string {
 	return ""
 }
 
+func (x *CreateTaskResponse) GetDecision() *v1.Decision {
+	if x != nil {
+		return x.xxx_hidden_Decision
+	}
+	return nil
+}
+
 func (x *CreateTaskResponse) SetTaskId(v string) {
 	x.xxx_hidden_TaskId = v
 }
@@ -175,6 +210,21 @@ func (x *CreateTaskResponse) SetVersion(v uint64) {
 
 func (x *CreateTaskResponse) SetToken(v string) {
 	x.xxx_hidden_Token = v
+}
+
+func (x *CreateTaskResponse) SetDecision(v *v1.Decision) {
+	x.xxx_hidden_Decision = v
+}
+
+func (x *CreateTaskResponse) HasDecision() bool {
+	if x == nil {
+		return false
+	}
+	return x.xxx_hidden_Decision != nil
+}
+
+func (x *CreateTaskResponse) ClearDecision() {
+	x.xxx_hidden_Decision = nil
 }
 
 type CreateTaskResponse_builder struct {
@@ -189,6 +239,8 @@ type CreateTaskResponse_builder struct {
 	// handled it (urdr.v1.after). No query here needs to: all read the events
 	// themselves.
 	Token string
+	// The record of the decision that this response is for.
+	Decision *v1.Decision
 }
 
 func (b0 CreateTaskResponse_builder) Build() *CreateTaskResponse {
@@ -198,6 +250,7 @@ func (b0 CreateTaskResponse_builder) Build() *CreateTaskResponse {
 	x.xxx_hidden_TaskId = b.TaskId
 	x.xxx_hidden_Version = b.Version
 	x.xxx_hidden_Token = b.Token
+	x.xxx_hidden_Decision = b.Decision
 	return m0
 }
 
@@ -207,6 +260,7 @@ type RenameTaskRequest struct {
 	xxx_hidden_CommandId       string                 `protobuf:"bytes,2,opt,name=command_id,json=commandId,proto3"`
 	xxx_hidden_ExpectedVersion uint64                 `protobuf:"varint,3,opt,name=expected_version,json=expectedVersion,proto3"`
 	xxx_hidden_Title           string                 `protobuf:"bytes,4,opt,name=title,proto3"`
+	xxx_hidden_Resend          *v1.Resend             `protobuf:"bytes,5,opt,name=resend,proto3"`
 	unknownFields              protoimpl.UnknownFields
 	sizeCache                  protoimpl.SizeCache
 }
@@ -264,6 +318,13 @@ func (x *RenameTaskRequest) GetTitle() string {
 	return ""
 }
 
+func (x *RenameTaskRequest) GetResend() *v1.Resend {
+	if x != nil {
+		return x.xxx_hidden_Resend
+	}
+	return nil
+}
+
 func (x *RenameTaskRequest) SetTaskId(v string) {
 	x.xxx_hidden_TaskId = v
 }
@@ -280,6 +341,21 @@ func (x *RenameTaskRequest) SetTitle(v string) {
 	x.xxx_hidden_Title = v
 }
 
+func (x *RenameTaskRequest) SetResend(v *v1.Resend) {
+	x.xxx_hidden_Resend = v
+}
+
+func (x *RenameTaskRequest) HasResend() bool {
+	if x == nil {
+		return false
+	}
+	return x.xxx_hidden_Resend != nil
+}
+
+func (x *RenameTaskRequest) ClearResend() {
+	x.xxx_hidden_Resend = nil
+}
+
 type RenameTaskRequest_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
@@ -290,6 +366,8 @@ type RenameTaskRequest_builder struct {
 	// when someone changed it since.
 	ExpectedVersion uint64
 	Title           string
+	// As CreateTaskRequest's.
+	Resend *v1.Resend
 }
 
 func (b0 RenameTaskRequest_builder) Build() *RenameTaskRequest {
@@ -300,15 +378,17 @@ func (b0 RenameTaskRequest_builder) Build() *RenameTaskRequest {
 	x.xxx_hidden_CommandId = b.CommandId
 	x.xxx_hidden_ExpectedVersion = b.ExpectedVersion
 	x.xxx_hidden_Title = b.Title
+	x.xxx_hidden_Resend = b.Resend
 	return m0
 }
 
 type RenameTaskResponse struct {
-	state              protoimpl.MessageState `protogen:"opaque.v1"`
-	xxx_hidden_Version uint64                 `protobuf:"varint,1,opt,name=version,proto3"`
-	xxx_hidden_Token   string                 `protobuf:"bytes,2,opt,name=token,proto3"`
-	unknownFields      protoimpl.UnknownFields
-	sizeCache          protoimpl.SizeCache
+	state               protoimpl.MessageState `protogen:"opaque.v1"`
+	xxx_hidden_Version  uint64                 `protobuf:"varint,1,opt,name=version,proto3"`
+	xxx_hidden_Token    string                 `protobuf:"bytes,2,opt,name=token,proto3"`
+	xxx_hidden_Decision *v1.Decision           `protobuf:"bytes,3,opt,name=decision,proto3"`
+	unknownFields       protoimpl.UnknownFields
+	sizeCache           protoimpl.SizeCache
 }
 
 func (x *RenameTaskResponse) Reset() {
@@ -350,6 +430,13 @@ func (x *RenameTaskResponse) GetToken() string {
 	return ""
 }
 
+func (x *RenameTaskResponse) GetDecision() *v1.Decision {
+	if x != nil {
+		return x.xxx_hidden_Decision
+	}
+	return nil
+}
+
 func (x *RenameTaskResponse) SetVersion(v uint64) {
 	x.xxx_hidden_Version = v
 }
@@ -358,12 +445,29 @@ func (x *RenameTaskResponse) SetToken(v string) {
 	x.xxx_hidden_Token = v
 }
 
+func (x *RenameTaskResponse) SetDecision(v *v1.Decision) {
+	x.xxx_hidden_Decision = v
+}
+
+func (x *RenameTaskResponse) HasDecision() bool {
+	if x == nil {
+		return false
+	}
+	return x.xxx_hidden_Decision != nil
+}
+
+func (x *RenameTaskResponse) ClearDecision() {
+	x.xxx_hidden_Decision = nil
+}
+
 type RenameTaskResponse_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
 	// As CreateTaskResponse's, like the token.
 	Version uint64
 	Token   string
+	// As CreateTaskResponse's.
+	Decision *v1.Decision
 }
 
 func (b0 RenameTaskResponse_builder) Build() *RenameTaskResponse {
@@ -372,6 +476,7 @@ func (b0 RenameTaskResponse_builder) Build() *RenameTaskResponse {
 	_, _ = b, x
 	x.xxx_hidden_Version = b.Version
 	x.xxx_hidden_Token = b.Token
+	x.xxx_hidden_Decision = b.Decision
 	return m0
 }
 
@@ -380,6 +485,7 @@ type CompleteTaskRequest struct {
 	xxx_hidden_TaskId          string                 `protobuf:"bytes,1,opt,name=task_id,json=taskId,proto3"`
 	xxx_hidden_CommandId       string                 `protobuf:"bytes,2,opt,name=command_id,json=commandId,proto3"`
 	xxx_hidden_ExpectedVersion uint64                 `protobuf:"varint,3,opt,name=expected_version,json=expectedVersion,proto3"`
+	xxx_hidden_Resend          *v1.Resend             `protobuf:"bytes,4,opt,name=resend,proto3"`
 	unknownFields              protoimpl.UnknownFields
 	sizeCache                  protoimpl.SizeCache
 }
@@ -430,6 +536,13 @@ func (x *CompleteTaskRequest) GetExpectedVersion() uint64 {
 	return 0
 }
 
+func (x *CompleteTaskRequest) GetResend() *v1.Resend {
+	if x != nil {
+		return x.xxx_hidden_Resend
+	}
+	return nil
+}
+
 func (x *CompleteTaskRequest) SetTaskId(v string) {
 	x.xxx_hidden_TaskId = v
 }
@@ -442,6 +555,21 @@ func (x *CompleteTaskRequest) SetExpectedVersion(v uint64) {
 	x.xxx_hidden_ExpectedVersion = v
 }
 
+func (x *CompleteTaskRequest) SetResend(v *v1.Resend) {
+	x.xxx_hidden_Resend = v
+}
+
+func (x *CompleteTaskRequest) HasResend() bool {
+	if x == nil {
+		return false
+	}
+	return x.xxx_hidden_Resend != nil
+}
+
+func (x *CompleteTaskRequest) ClearResend() {
+	x.xxx_hidden_Resend = nil
+}
+
 type CompleteTaskRequest_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
@@ -450,6 +578,8 @@ type CompleteTaskRequest_builder struct {
 	CommandId string
 	// As RenameTaskRequest's.
 	ExpectedVersion uint64
+	// As CreateTaskRequest's.
+	Resend *v1.Resend
 }
 
 func (b0 CompleteTaskRequest_builder) Build() *CompleteTaskRequest {
@@ -459,15 +589,17 @@ func (b0 CompleteTaskRequest_builder) Build() *CompleteTaskRequest {
 	x.xxx_hidden_TaskId = b.TaskId
 	x.xxx_hidden_CommandId = b.CommandId
 	x.xxx_hidden_ExpectedVersion = b.ExpectedVersion
+	x.xxx_hidden_Resend = b.Resend
 	return m0
 }
 
 type CompleteTaskResponse struct {
-	state              protoimpl.MessageState `protogen:"opaque.v1"`
-	xxx_hidden_Version uint64                 `protobuf:"varint,1,opt,name=version,proto3"`
-	xxx_hidden_Token   string                 `protobuf:"bytes,2,opt,name=token,proto3"`
-	unknownFields      protoimpl.UnknownFields
-	sizeCache          protoimpl.SizeCache
+	state               protoimpl.MessageState `protogen:"opaque.v1"`
+	xxx_hidden_Version  uint64                 `protobuf:"varint,1,opt,name=version,proto3"`
+	xxx_hidden_Token    string                 `protobuf:"bytes,2,opt,name=token,proto3"`
+	xxx_hidden_Decision *v1.Decision           `protobuf:"bytes,3,opt,name=decision,proto3"`
+	unknownFields       protoimpl.UnknownFields
+	sizeCache           protoimpl.SizeCache
 }
 
 func (x *CompleteTaskResponse) Reset() {
@@ -509,6 +641,13 @@ func (x *CompleteTaskResponse) GetToken() string {
 	return ""
 }
 
+func (x *CompleteTaskResponse) GetDecision() *v1.Decision {
+	if x != nil {
+		return x.xxx_hidden_Decision
+	}
+	return nil
+}
+
 func (x *CompleteTaskResponse) SetVersion(v uint64) {
 	x.xxx_hidden_Version = v
 }
@@ -517,12 +656,29 @@ func (x *CompleteTaskResponse) SetToken(v string) {
 	x.xxx_hidden_Token = v
 }
 
+func (x *CompleteTaskResponse) SetDecision(v *v1.Decision) {
+	x.xxx_hidden_Decision = v
+}
+
+func (x *CompleteTaskResponse) HasDecision() bool {
+	if x == nil {
+		return false
+	}
+	return x.xxx_hidden_Decision != nil
+}
+
+func (x *CompleteTaskResponse) ClearDecision() {
+	x.xxx_hidden_Decision = nil
+}
+
 type CompleteTaskResponse_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
 	// As CreateTaskResponse's, like the token.
 	Version uint64
 	Token   string
+	// As CreateTaskResponse's.
+	Decision *v1.Decision
 }
 
 func (b0 CompleteTaskResponse_builder) Build() *CompleteTaskResponse {
@@ -531,6 +687,7 @@ func (b0 CompleteTaskResponse_builder) Build() *CompleteTaskResponse {
 	_, _ = b, x
 	x.xxx_hidden_Version = b.Version
 	x.xxx_hidden_Token = b.Token
+	x.xxx_hidden_Decision = b.Decision
 	return m0
 }
 
@@ -1398,35 +1555,41 @@ var File_tasks_v1_tasks_proto protoreflect.FileDescriptor
 
 const file_tasks_v1_tasks_proto_rawDesc = "" +
 	"\n" +
-	"\x14tasks/v1/tasks.proto\x12\btasks.v1\x1a\x1bbuf/validate/validate.proto\x1a\x15urdr/v1/options.proto\"\x93\x01\n" +
+	"\x14tasks/v1/tasks.proto\x12\btasks.v1\x1a\x1bbuf/validate/validate.proto\x1a\x16urdr/v1/decision.proto\x1a\x15urdr/v1/options.proto\"\xbc\x01\n" +
 	"\x11CreateTaskRequest\x12+\n" +
 	"\atask_id\x18\x01 \x01(\tB\x12\xbaH\b\xd8\x01\x01r\x03\xb0\x01\x01\x82˴\x01\x02\x10\x01R\x06taskId\x12/\n" +
 	"\n" +
 	"command_id\x18\x02 \x01(\tB\x10\xbaH\b\xd8\x01\x01r\x03\xb0\x01\x01\x88˴\x01\x01R\tcommandId\x12 \n" +
 	"\x05title\x18\x03 \x01(\tB\n" +
-	"\xbaH\ar\x05\x10\x01\x18\xc8\x01R\x05title\"r\n" +
+	"\xbaH\ar\x05\x10\x01\x18\xc8\x01R\x05title\x12'\n" +
+	"\x06resend\x18\x04 \x01(\v2\x0f.urdr.v1.ResendR\x06resend\"\xa1\x01\n" +
 	"\x12CreateTaskResponse\x12\x1e\n" +
 	"\atask_id\x18\x01 \x01(\tB\x05\x82˴\x01\x00R\x06taskId\x12\x1f\n" +
 	"\aversion\x18\x02 \x01(\x04B\x05\xa0˴\x01\x01R\aversion\x12\x1b\n" +
-	"\x05token\x18\x03 \x01(\tB\x05\xa8˴\x01\x01R\x05token\"\xba\x01\n" +
+	"\x05token\x18\x03 \x01(\tB\x05\xa8˴\x01\x01R\x05token\x12-\n" +
+	"\bdecision\x18\x04 \x01(\v2\x11.urdr.v1.DecisionR\bdecision\"\xe3\x01\n" +
 	"\x11RenameTaskRequest\x12 \n" +
 	"\atask_id\x18\x01 \x01(\tB\a\x82˴\x01\x02\b\x01R\x06taskId\x12/\n" +
 	"\n" +
 	"command_id\x18\x02 \x01(\tB\x10\xbaH\b\xd8\x01\x01r\x03\xb0\x01\x01\x88˴\x01\x01R\tcommandId\x120\n" +
 	"\x10expected_version\x18\x03 \x01(\x04B\x05\x90˴\x01\x01R\x0fexpectedVersion\x12 \n" +
 	"\x05title\x18\x04 \x01(\tB\n" +
-	"\xbaH\ar\x05\x10\x01\x18\xc8\x01R\x05title\"R\n" +
+	"\xbaH\ar\x05\x10\x01\x18\xc8\x01R\x05title\x12'\n" +
+	"\x06resend\x18\x05 \x01(\v2\x0f.urdr.v1.ResendR\x06resend\"\x81\x01\n" +
 	"\x12RenameTaskResponse\x12\x1f\n" +
 	"\aversion\x18\x01 \x01(\x04B\x05\xa0˴\x01\x01R\aversion\x12\x1b\n" +
-	"\x05token\x18\x02 \x01(\tB\x05\xa8˴\x01\x01R\x05token\"\x9a\x01\n" +
+	"\x05token\x18\x02 \x01(\tB\x05\xa8˴\x01\x01R\x05token\x12-\n" +
+	"\bdecision\x18\x03 \x01(\v2\x11.urdr.v1.DecisionR\bdecision\"\xc3\x01\n" +
 	"\x13CompleteTaskRequest\x12 \n" +
 	"\atask_id\x18\x01 \x01(\tB\a\x82˴\x01\x02\b\x01R\x06taskId\x12/\n" +
 	"\n" +
 	"command_id\x18\x02 \x01(\tB\x10\xbaH\b\xd8\x01\x01r\x03\xb0\x01\x01\x88˴\x01\x01R\tcommandId\x120\n" +
-	"\x10expected_version\x18\x03 \x01(\x04B\x05\x90˴\x01\x01R\x0fexpectedVersion\"T\n" +
+	"\x10expected_version\x18\x03 \x01(\x04B\x05\x90˴\x01\x01R\x0fexpectedVersion\x12'\n" +
+	"\x06resend\x18\x04 \x01(\v2\x0f.urdr.v1.ResendR\x06resend\"\x83\x01\n" +
 	"\x14CompleteTaskResponse\x12\x1f\n" +
 	"\aversion\x18\x01 \x01(\x04B\x05\xa0˴\x01\x01R\aversion\x12\x1b\n" +
-	"\x05token\x18\x02 \x01(\tB\x05\xa8˴\x01\x01R\x05token\"2\n" +
+	"\x05token\x18\x02 \x01(\tB\x05\xa8˴\x01\x01R\x05token\x12-\n" +
+	"\bdecision\x18\x03 \x01(\v2\x11.urdr.v1.DecisionR\bdecision\"2\n" +
 	"\x0eGetTaskRequest\x12 \n" +
 	"\atask_id\x18\x01 \x01(\tB\a\x82˴\x01\x02\b\x01R\x06taskId\"V\n" +
 	"\x0fGetTaskResponse\x12\x1f\n" +
@@ -1494,32 +1657,40 @@ var file_tasks_v1_tasks_proto_goTypes = []any{
 	(*GetTasksRequest)(nil),      // 15: tasks.v1.GetTasksRequest
 	(*GetTasksResponse)(nil),     // 16: tasks.v1.GetTasksResponse
 	nil,                          // 17: tasks.v1.GetTasksResponse.TasksEntry
+	(*v1.Resend)(nil),            // 18: urdr.v1.Resend
+	(*v1.Decision)(nil),          // 19: urdr.v1.Decision
 }
 var file_tasks_v1_tasks_proto_depIdxs = []int32{
-	8,  // 0: tasks.v1.GetTaskResponse.task:type_name -> tasks.v1.Task
-	8,  // 1: tasks.v1.ListTasksResponse.tasks:type_name -> tasks.v1.Task
-	12, // 2: tasks.v1.TaskEvent.created:type_name -> tasks.v1.Created
-	13, // 3: tasks.v1.TaskEvent.renamed:type_name -> tasks.v1.Renamed
-	14, // 4: tasks.v1.TaskEvent.completed:type_name -> tasks.v1.Completed
-	17, // 5: tasks.v1.GetTasksResponse.tasks:type_name -> tasks.v1.GetTasksResponse.TasksEntry
-	8,  // 6: tasks.v1.GetTasksResponse.TasksEntry.value:type_name -> tasks.v1.Task
-	0,  // 7: tasks.v1.TaskService.CreateTask:input_type -> tasks.v1.CreateTaskRequest
-	2,  // 8: tasks.v1.TaskService.RenameTask:input_type -> tasks.v1.RenameTaskRequest
-	4,  // 9: tasks.v1.TaskService.CompleteTask:input_type -> tasks.v1.CompleteTaskRequest
-	6,  // 10: tasks.v1.TaskService.GetTask:input_type -> tasks.v1.GetTaskRequest
-	9,  // 11: tasks.v1.TaskService.ListTasks:input_type -> tasks.v1.ListTasksRequest
-	15, // 12: tasks.v1.TaskService.GetTasks:input_type -> tasks.v1.GetTasksRequest
-	1,  // 13: tasks.v1.TaskService.CreateTask:output_type -> tasks.v1.CreateTaskResponse
-	3,  // 14: tasks.v1.TaskService.RenameTask:output_type -> tasks.v1.RenameTaskResponse
-	5,  // 15: tasks.v1.TaskService.CompleteTask:output_type -> tasks.v1.CompleteTaskResponse
-	7,  // 16: tasks.v1.TaskService.GetTask:output_type -> tasks.v1.GetTaskResponse
-	10, // 17: tasks.v1.TaskService.ListTasks:output_type -> tasks.v1.ListTasksResponse
-	16, // 18: tasks.v1.TaskService.GetTasks:output_type -> tasks.v1.GetTasksResponse
-	13, // [13:19] is the sub-list for method output_type
-	7,  // [7:13] is the sub-list for method input_type
-	7,  // [7:7] is the sub-list for extension type_name
-	7,  // [7:7] is the sub-list for extension extendee
-	0,  // [0:7] is the sub-list for field type_name
+	18, // 0: tasks.v1.CreateTaskRequest.resend:type_name -> urdr.v1.Resend
+	19, // 1: tasks.v1.CreateTaskResponse.decision:type_name -> urdr.v1.Decision
+	18, // 2: tasks.v1.RenameTaskRequest.resend:type_name -> urdr.v1.Resend
+	19, // 3: tasks.v1.RenameTaskResponse.decision:type_name -> urdr.v1.Decision
+	18, // 4: tasks.v1.CompleteTaskRequest.resend:type_name -> urdr.v1.Resend
+	19, // 5: tasks.v1.CompleteTaskResponse.decision:type_name -> urdr.v1.Decision
+	8,  // 6: tasks.v1.GetTaskResponse.task:type_name -> tasks.v1.Task
+	8,  // 7: tasks.v1.ListTasksResponse.tasks:type_name -> tasks.v1.Task
+	12, // 8: tasks.v1.TaskEvent.created:type_name -> tasks.v1.Created
+	13, // 9: tasks.v1.TaskEvent.renamed:type_name -> tasks.v1.Renamed
+	14, // 10: tasks.v1.TaskEvent.completed:type_name -> tasks.v1.Completed
+	17, // 11: tasks.v1.GetTasksResponse.tasks:type_name -> tasks.v1.GetTasksResponse.TasksEntry
+	8,  // 12: tasks.v1.GetTasksResponse.TasksEntry.value:type_name -> tasks.v1.Task
+	0,  // 13: tasks.v1.TaskService.CreateTask:input_type -> tasks.v1.CreateTaskRequest
+	2,  // 14: tasks.v1.TaskService.RenameTask:input_type -> tasks.v1.RenameTaskRequest
+	4,  // 15: tasks.v1.TaskService.CompleteTask:input_type -> tasks.v1.CompleteTaskRequest
+	6,  // 16: tasks.v1.TaskService.GetTask:input_type -> tasks.v1.GetTaskRequest
+	9,  // 17: tasks.v1.TaskService.ListTasks:input_type -> tasks.v1.ListTasksRequest
+	15, // 18: tasks.v1.TaskService.GetTasks:input_type -> tasks.v1.GetTasksRequest
+	1,  // 19: tasks.v1.TaskService.CreateTask:output_type -> tasks.v1.CreateTaskResponse
+	3,  // 20: tasks.v1.TaskService.RenameTask:output_type -> tasks.v1.RenameTaskResponse
+	5,  // 21: tasks.v1.TaskService.CompleteTask:output_type -> tasks.v1.CompleteTaskResponse
+	7,  // 22: tasks.v1.TaskService.GetTask:output_type -> tasks.v1.GetTaskResponse
+	10, // 23: tasks.v1.TaskService.ListTasks:output_type -> tasks.v1.ListTasksResponse
+	16, // 24: tasks.v1.TaskService.GetTasks:output_type -> tasks.v1.GetTasksResponse
+	19, // [19:25] is the sub-list for method output_type
+	13, // [13:19] is the sub-list for method input_type
+	13, // [13:13] is the sub-list for extension type_name
+	13, // [13:13] is the sub-list for extension extendee
+	0,  // [0:13] is the sub-list for field type_name
 }
 
 func init() { file_tasks_v1_tasks_proto_init() }

@@ -2,10 +2,12 @@ package foundationdb
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/binary"
 	"time"
 
+	"github.com/apple/foundationdb/bindings/go/src/fdb"
 	"github.com/apple/foundationdb/bindings/go/src/fdb/tuple"
 	"google.golang.org/protobuf/proto"
 
@@ -132,16 +134,70 @@ func (o *savedOutcome) parts(ref store.StreamRef) ([]outcomePart, error) {
 
 func (o *savedOutcome) expired(now time.Time) bool { return o.expires > 0 && now.Unix() >= o.expires }
 
-// decodeOutcome returns nil for a missing or expired outcome.
-func (g *gateway) decodeOutcome(raw []byte) (*savedOutcome, error) {
+// decodeOutcome returns the outcome that raw holds under a command ID, or nil
+// for none. It must be of the command, or the ID was reused. An expired one
+// counts only for the prepared request that it is of, which gets it for as
+// long as it is there.
+func (g *gateway) decodeOutcome(raw []byte, command string, digest []byte, prepared bool) (*savedOutcome, error) {
 	if raw == nil {
 		return nil, nil
 	}
 	o, err := parseOutcome(raw)
-	if err != nil || o.expired(g.clockNow()) {
+	if err != nil {
 		return nil, err
 	}
+	same := o.command == command && bytes.Equal(o.digest, digest)
+	if (!same || !prepared) && o.expired(g.clockNow()) {
+		return nil, nil
+	}
+	if !same {
+		return nil, cellatomic.ReusedID()
+	}
 	return o, nil
+}
+
+// settled returns the outcome of a prepared request whose time is over, or nil
+// when no attempt commits one from now on.
+//
+// Only an attempt for this outcome must restart. Every attempt checks the
+// outcome key for conflicts before it decides. An attempt with a later
+// read version checks the clock after the deadline on every server within
+// cellatomic.ClockSkew.
+func (g *gateway) settled(ctx context.Context, refs []store.StreamRef, r *v.LookupDecisionRequest) (*v.CommitAtomicResponse, error) {
+	type result struct{ out *v.CommitAtomicResponse }
+	res, err := mutate(ctx, g, func(tx fdb.Transaction) (*result, error) {
+		key := g.streamKey("outcome", refs[0], r.GetCommandId())
+		raw := tx.Get(key).MustGet()
+		out, err := g.atomicOutcome(refs, raw, r.GetCommand(), r.GetPayload(), true)
+		if err == nil && out != nil {
+			for _, ref := range refs {
+				if string(tx.Get(g.streamKey("head", ref)).MustGet()) == deletedHead {
+					return nil, cellatomic.Deleted()
+				}
+			}
+		}
+		if err != nil || out != nil {
+			return &result{out}, err
+		}
+		return &result{}, tx.AddWriteConflictKey(key)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return res.out, nil
+}
+
+// refused ends a commit that failed with err. One that came too late gets the
+// outcome of an earlier attempt, or the error once there can be none.
+func (g *gateway) refused(ctx context.Context, refs []store.StreamRef, f *v.CommitDecisionRequest, err error) (*v.CommitAtomicResponse, error) {
+	if cellatomic.ReasonOf(err) != cellatomic.ResendExpiredReason {
+		return nil, err
+	}
+	out, unsettled := g.settled(ctx, refs, v.LookupDecisionRequest_builder{Command: f.GetCommand(), CommandId: f.GetCommandId(), Payload: f.GetPayload()}.Build())
+	if out != nil || unsettled != nil {
+		return out, unsettled
+	}
+	return nil, err
 }
 
 // token returns the token that the command was first answered with.
@@ -179,14 +235,11 @@ func (g *gateway) written(ref store.StreamRef, version uint64, count uint16, sta
 	return commandtoken.Appended(ref, version, uint64(count), g.position(g.shard(ref), last))
 }
 
-func (g *gateway) outcome(ref store.StreamRef, raw []byte, command string, payload []byte) (*v.CommitDecisionResponse, error) {
-	o, err := g.decodeOutcome(raw)
+func (g *gateway) outcome(ref store.StreamRef, raw []byte, command string, payload []byte, prepared bool) (*v.CommitDecisionResponse, error) {
+	hash := sha256.Sum256(payload)
+	o, err := g.decodeOutcome(raw, command, hash[:], prepared)
 	if err != nil || o == nil {
 		return nil, err
-	}
-	hash := sha256.Sum256(payload)
-	if o.command != command || !bytes.Equal(o.digest, hash[:]) {
-		return nil, cellatomic.ReusedID()
 	}
 	out := new(v.CommitDecisionResponse)
 	if proto.Unmarshal(o.response, out) != nil || out.GetToken() != "" || o.counts[1] != 0 {
@@ -198,13 +251,14 @@ func (g *gateway) outcome(ref store.StreamRef, raw []byte, command string, paylo
 	}
 	out.SetToken(token)
 	out.SetReplayed(true)
+	out.SetEpoch(o.epoch)
 	return out, nil
 }
 
 // replay answers a command again from its saved outcome, or with nothing when
 // there is none. The outcome does not outlive the stream.
 func (g *gateway) replay(ref store.StreamRef, head, raw []byte, r *v.CommitDecisionRequest) (*v.CommitDecisionResponse, error) {
-	out, err := g.outcome(ref, raw, r.GetCommand(), r.GetPayload())
+	out, err := g.outcome(ref, raw, r.GetCommand(), r.GetPayload(), r.GetPrepared())
 	if err == nil && out != nil && string(head) == deletedHead {
 		return nil, cellatomic.Deleted()
 	}

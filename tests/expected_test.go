@@ -148,7 +148,7 @@ func TestARequestSentAgainWhileTheFirstRunsGetsItsOutcome(t *testing.T) {
 		func(a Account, ctx context.Context, cmd *testv1.WithdrawRequest, _ struct{}) ([]*testv1.AccountEvent, error) {
 			return a.Withdraw(ctx, cmd)
 		},
-		urdr.WithCommandID((*testv1.WithdrawRequest).GetCommandId, (*testv1.WithdrawRequest).SetCommandId),
+		urdr.WithCommandID((*testv1.WithdrawRequest).GetCommandId, (*testv1.WithdrawRequest).SetCommandId), urdr.WithTargetRules[*testv1.WithdrawRequest]("test"),
 		urdr.WithExpectedVersion((*testv1.WithdrawRequest).GetExpectedVersion))
 	f.migrate(t)
 	if _, err := f.deposit.Execute(ctx, depositReq("1", 10)); err != nil {

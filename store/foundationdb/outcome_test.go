@@ -4,9 +4,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mashiro/urdr"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/commandtoken"
 	"github.com/mashiro/urdr/internal/testutil/fdbtest"
+	"github.com/mashiro/urdr/internal/testutil/restoretest"
 )
 
 // The commands of a packet share one stamp, so each outcome has to find its
@@ -51,4 +53,23 @@ func TestPacketTokens(t *testing.T) {
 			t.Fatalf("token = %+v, want %+v", ranges, one)
 		}
 	}
+}
+
+func TestResendAfterARestore(t *testing.T) {
+	s := newFDBStorage(t, 4)
+	open := func() urdr.Cell {
+		c, err := s.Open(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	restoretest.Check(t, open(), func() urdr.Cell {
+		db, err := s.Recover(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		restoretest.Restart(t, db)
+		return open()
+	})
 }

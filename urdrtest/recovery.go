@@ -41,7 +41,7 @@ func (d *database) copy() *database {
 	defer d.mu.Unlock()
 	out := &database{
 		source: d.source, keys: d.keys, key: d.key, history: d.history, isolated: d.isolated, approval: d.approval,
-		lifetime: d.lifetime, shards: d.shards, retention: d.retention,
+		now: d.now, lifetime: d.lifetime, shards: d.shards, retention: d.retention,
 		logs:    make([][]*v.ClusterRecord, len(d.logs)),
 		streams: make(map[store.StreamRef][]*v.ClusterRecord, len(d.streams)),
 		deleted: maps.Clone(d.deleted), snaps: maps.Clone(d.snaps), outs: maps.Clone(d.outs),

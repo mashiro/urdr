@@ -1,7 +1,6 @@
 package foundationdb
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"time"
@@ -26,17 +25,14 @@ func pairDigest(second store.StreamRef, name string, payload []byte) []byte {
 
 // atomicOutcome uses the ordinary outcome key and format. An empty
 // command name marks a pair and cannot collide with a single decision.
-func (g *gateway) atomicOutcome(refs []store.StreamRef, raw []byte, name string, payload []byte) (*v.CommitAtomicResponse, error) {
+func (g *gateway) atomicOutcome(refs []store.StreamRef, raw []byte, name string, payload []byte, prepared bool) (*v.CommitAtomicResponse, error) {
 	if len(refs) == 1 {
-		out, err := g.outcome(refs[0], raw, name, payload)
+		out, err := g.outcome(refs[0], raw, name, payload, prepared)
 		return cellatomic.Single(out), err
 	}
-	o, err := g.decodeOutcome(raw)
+	o, err := g.decodeOutcome(raw, "", pairDigest(refs[1], name, payload), prepared)
 	if err != nil || o == nil {
 		return nil, err
-	}
-	if o.command != "" || !bytes.Equal(o.digest, pairDigest(refs[1], name, payload)) {
-		return nil, cellatomic.ReusedID()
 	}
 	out := new(v.CommitAtomicResponse)
 	if proto.Unmarshal(o.response, out) != nil || len(out.GetVersions()) != 2 || out.GetToken() != "" || o.second != refs[1] {
@@ -48,6 +44,7 @@ func (g *gateway) atomicOutcome(refs []store.StreamRef, raw []byte, name string,
 	}
 	out.SetToken(token)
 	out.SetReplayed(true)
+	out.SetEpoch(o.epoch)
 	return out, nil
 }
 
@@ -57,9 +54,17 @@ func (g *gateway) LookupAtomic(ctx context.Context, r *v.LookupAtomicRequest) (*
 		return nil, err
 	}
 	f := r.GetFirst()
-	return read(ctx, g, func(tx fdb.ReadTransaction) (*v.LookupAtomicResponse, error) {
+	if err := cellatomic.CheckSource(f, g.source); err != nil {
+		return nil, err
+	}
+	resp, err := read(ctx, g, func(tx fdb.ReadTransaction) (*v.LookupAtomicResponse, error) {
 		raw := tx.Get(g.streamKey("outcome", refs[0], f.GetCommandId())).MustGet()
-		out, err := g.atomicOutcome(refs, raw, f.GetCommand(), f.GetPayload())
+		out, err := g.atomicOutcome(refs, raw, f.GetCommand(), f.GetPayload(), f.GetPrepared())
+		if err == nil && out == nil {
+			if err = cellatomic.CheckEpoch(f, g.log.Epoch()); err == nil {
+				err = cellatomic.CheckLookupWindow(f, g.clockNow())
+			}
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -70,8 +75,19 @@ func (g *gateway) LookupAtomic(ctx context.Context, r *v.LookupAtomicRequest) (*
 				}
 			}
 		}
-		return v.LookupAtomicResponse_builder{Outcome: out}.Build(), nil
+		resp := v.LookupAtomicResponse_builder{Outcome: out}.Build()
+		if out == nil {
+			resp.SetUndecidedCommandId(cellatomic.Undecided(f))
+		}
+		return resp, nil
 	})
+	if cellatomic.ReasonOf(err) == cellatomic.ResendExpiredReason {
+		out, unsettled := g.settled(ctx, refs, f)
+		if out != nil || unsettled != nil {
+			return v.LookupAtomicResponse_builder{Outcome: out}.Build(), unsettled
+		}
+	}
+	return resp, err
 }
 
 func (c *client) CommitAtomic(ctx context.Context, r *v.CommitAtomicRequest) (*v.CommitAtomicResponse, error) {
@@ -114,7 +130,7 @@ func (g *gateway) CommitAtomic(ctx context.Context, r *v.CommitAtomicRequest) (*
 		if err != nil {
 			return nil, err
 		}
-		prior, err := g.atomicOutcome(refs, old.MustGet(), f.GetCommand(), f.GetPayload())
+		prior, err := g.atomicOutcome(refs, old.MustGet(), f.GetCommand(), f.GetPayload(), f.GetPrepared())
 		if err != nil {
 			return nil, err
 		}
@@ -171,11 +187,15 @@ func (g *gateway) CommitAtomic(ctx context.Context, r *v.CommitAtomicRequest) (*
 			base += counts[i]
 		}
 		result := v.CommitAtomicResponse_builder{Versions: versions, Rejection: f.GetRejection()}.Build()
-		expiry := g.outcomeExpiry(f.GetEphemeralOutcome())
+		expiry, err := g.outcomeExpiry(f)
+		if err != nil {
+			return nil, err
+		}
 		raw, err := g.encodeOutcome("", pairDigest(refs[1], f.GetCommand(), f.GetPayload()), counts, result, expiry, expires, refs[1])
 		if err != nil {
 			return nil, err
 		}
+		result.SetEpoch(g.log.Epoch())
 		if expiry > 0 {
 			tx.Set(g.outcomeExpiryKey(g.shard(refs[0]), expiry, refs[0], f.GetCommandId()), nil)
 		}
@@ -187,8 +207,11 @@ func (g *gateway) CommitAtomic(ctx context.Context, r *v.CommitAtomicRequest) (*
 		}
 		return result, nil
 	})
-	if err != nil || future == nil {
-		return out, err
+	if err != nil {
+		return g.refused(ctx, refs, f, err)
+	}
+	if future == nil {
+		return out, nil
 	}
 	stamp, err := future.Get()
 	if err != nil || len(stamp) != 10 {

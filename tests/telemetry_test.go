@@ -705,7 +705,7 @@ func TestMetricsDoNotScanSchedules(t *testing.T) {
 			return nil, ctx.Err()
 		}
 		return s.Deposit(ctx, r)
-	}, urdr.WithCommandID((*testv1.DepositRequest).GetCommandId, (*testv1.DepositRequest).SetCommandId))
+	}, urdr.WithCommandID((*testv1.DepositRequest).GetCommandId, (*testv1.DepositRequest).SetCommandId), urdr.WithTargetRules[*testv1.DepositRequest]("test"))
 	if err := app.Migrate(t.Context()); err != nil {
 		t.Fatal(err)
 	}

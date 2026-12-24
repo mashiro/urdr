@@ -2,6 +2,7 @@ syntax = "proto3";
 
 package urdrtest.v1;
 
+import "urdr/v1/decision.proto";
 import "urdr/v1/options.proto";
 
 // Same-name RPCs use distinct, service-qualified request and response types.
@@ -21,11 +22,13 @@ service OrderService {
 message UserServiceCreateRequest {
   optional string reset = 1 [(urdr.v1.stream) = {}];
   string string = 2 [(urdr.v1.command_id) = true];
+  urdr.v1.Resend resend = 3;
 }
 
 message UserServiceCreateResponse {
   optional uint64 reset = 1 [(urdr.v1.version) = true];
   string string = 2 [(urdr.v1.token) = true];
+  urdr.v1.Decision decision = 3;
 }
 
 message OrderServiceCreateRequest {

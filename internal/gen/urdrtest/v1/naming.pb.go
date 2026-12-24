@@ -7,7 +7,7 @@
 package urdrtestv1
 
 import (
-	_ "github.com/mashiro/urdr/gen/urdr/v1"
+	v1 "github.com/mashiro/urdr/gen/urdr/v1"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 	reflect "reflect"
@@ -26,6 +26,7 @@ type UserServiceCreateRequest struct {
 	state                  protoimpl.MessageState `protogen:"opaque.v1"`
 	xxx_hidden_Reset_      *string                `protobuf:"bytes,1,opt,name=reset,proto3,oneof"`
 	xxx_hidden_String_     string                 `protobuf:"bytes,2,opt,name=string,proto3"`
+	xxx_hidden_Resend      *v1.Resend             `protobuf:"bytes,3,opt,name=resend,proto3"`
 	XXX_raceDetectHookData protoimpl.RaceDetectHookData
 	XXX_presence           [1]uint32
 	unknownFields          protoimpl.UnknownFields
@@ -74,13 +75,24 @@ func (x *UserServiceCreateRequest) GetString() string {
 	return ""
 }
 
+func (x *UserServiceCreateRequest) GetResend() *v1.Resend {
+	if x != nil {
+		return x.xxx_hidden_Resend
+	}
+	return nil
+}
+
 func (x *UserServiceCreateRequest) SetReset(v string) {
 	x.xxx_hidden_Reset_ = &v
-	protoimpl.X.SetPresent(&(x.XXX_presence[0]), 0, 2)
+	protoimpl.X.SetPresent(&(x.XXX_presence[0]), 0, 3)
 }
 
 func (x *UserServiceCreateRequest) SetString(v string) {
 	x.xxx_hidden_String_ = v
+}
+
+func (x *UserServiceCreateRequest) SetResend(v *v1.Resend) {
+	x.xxx_hidden_Resend = v
 }
 
 func (x *UserServiceCreateRequest) HasReset() bool {
@@ -90,9 +102,20 @@ func (x *UserServiceCreateRequest) HasReset() bool {
 	return protoimpl.X.Present(&(x.XXX_presence[0]), 0)
 }
 
+func (x *UserServiceCreateRequest) HasResend() bool {
+	if x == nil {
+		return false
+	}
+	return x.xxx_hidden_Resend != nil
+}
+
 func (x *UserServiceCreateRequest) ClearReset() {
 	protoimpl.X.ClearPresent(&(x.XXX_presence[0]), 0)
 	x.xxx_hidden_Reset_ = nil
+}
+
+func (x *UserServiceCreateRequest) ClearResend() {
+	x.xxx_hidden_Resend = nil
 }
 
 type UserServiceCreateRequest_builder struct {
@@ -100,6 +123,7 @@ type UserServiceCreateRequest_builder struct {
 
 	Reset  *string
 	String string
+	Resend *v1.Resend
 }
 
 func (b0 UserServiceCreateRequest_builder) Build() *UserServiceCreateRequest {
@@ -107,10 +131,11 @@ func (b0 UserServiceCreateRequest_builder) Build() *UserServiceCreateRequest {
 	b, x := &b0, m0
 	_, _ = b, x
 	if b.Reset != nil {
-		protoimpl.X.SetPresentNonAtomic(&(x.XXX_presence[0]), 0, 2)
+		protoimpl.X.SetPresentNonAtomic(&(x.XXX_presence[0]), 0, 3)
 		x.xxx_hidden_Reset_ = b.Reset
 	}
 	x.xxx_hidden_String_ = b.String
+	x.xxx_hidden_Resend = b.Resend
 	return m0
 }
 
@@ -118,6 +143,7 @@ type UserServiceCreateResponse struct {
 	state                  protoimpl.MessageState `protogen:"opaque.v1"`
 	xxx_hidden_Reset_      uint64                 `protobuf:"varint,1,opt,name=reset,proto3,oneof"`
 	xxx_hidden_String_     string                 `protobuf:"bytes,2,opt,name=string,proto3"`
+	xxx_hidden_Decision    *v1.Decision           `protobuf:"bytes,3,opt,name=decision,proto3"`
 	XXX_raceDetectHookData protoimpl.RaceDetectHookData
 	XXX_presence           [1]uint32
 	unknownFields          protoimpl.UnknownFields
@@ -163,13 +189,24 @@ func (x *UserServiceCreateResponse) GetString() string {
 	return ""
 }
 
+func (x *UserServiceCreateResponse) GetDecision() *v1.Decision {
+	if x != nil {
+		return x.xxx_hidden_Decision
+	}
+	return nil
+}
+
 func (x *UserServiceCreateResponse) SetReset(v uint64) {
 	x.xxx_hidden_Reset_ = v
-	protoimpl.X.SetPresent(&(x.XXX_presence[0]), 0, 2)
+	protoimpl.X.SetPresent(&(x.XXX_presence[0]), 0, 3)
 }
 
 func (x *UserServiceCreateResponse) SetString(v string) {
 	x.xxx_hidden_String_ = v
+}
+
+func (x *UserServiceCreateResponse) SetDecision(v *v1.Decision) {
+	x.xxx_hidden_Decision = v
 }
 
 func (x *UserServiceCreateResponse) HasReset() bool {
@@ -179,16 +216,28 @@ func (x *UserServiceCreateResponse) HasReset() bool {
 	return protoimpl.X.Present(&(x.XXX_presence[0]), 0)
 }
 
+func (x *UserServiceCreateResponse) HasDecision() bool {
+	if x == nil {
+		return false
+	}
+	return x.xxx_hidden_Decision != nil
+}
+
 func (x *UserServiceCreateResponse) ClearReset() {
 	protoimpl.X.ClearPresent(&(x.XXX_presence[0]), 0)
 	x.xxx_hidden_Reset_ = 0
 }
 
+func (x *UserServiceCreateResponse) ClearDecision() {
+	x.xxx_hidden_Decision = nil
+}
+
 type UserServiceCreateResponse_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
-	Reset  *uint64
-	String string
+	Reset    *uint64
+	String   string
+	Decision *v1.Decision
 }
 
 func (b0 UserServiceCreateResponse_builder) Build() *UserServiceCreateResponse {
@@ -196,10 +245,11 @@ func (b0 UserServiceCreateResponse_builder) Build() *UserServiceCreateResponse {
 	b, x := &b0, m0
 	_, _ = b, x
 	if b.Reset != nil {
-		protoimpl.X.SetPresentNonAtomic(&(x.XXX_presence[0]), 0, 2)
+		protoimpl.X.SetPresentNonAtomic(&(x.XXX_presence[0]), 0, 3)
 		x.xxx_hidden_Reset_ = *b.Reset
 	}
 	x.xxx_hidden_String_ = b.String
+	x.xxx_hidden_Decision = b.Decision
 	return m0
 }
 
@@ -505,14 +555,16 @@ var File_urdrtest_v1_naming_proto protoreflect.FileDescriptor
 
 const file_urdrtest_v1_naming_proto_rawDesc = "" +
 	"\n" +
-	"\x18urdrtest/v1/naming.proto\x12\vurdrtest.v1\x1a\x15urdr/v1/options.proto\"e\n" +
+	"\x18urdrtest/v1/naming.proto\x12\vurdrtest.v1\x1a\x16urdr/v1/decision.proto\x1a\x15urdr/v1/options.proto\"\x8e\x01\n" +
 	"\x18UserServiceCreateRequest\x12 \n" +
 	"\x05reset\x18\x01 \x01(\tB\x05\x82˴\x01\x00H\x00R\x05reset\x88\x01\x01\x12\x1d\n" +
-	"\x06string\x18\x02 \x01(\tB\x05\x88˴\x01\x01R\x06stringB\b\n" +
-	"\x06_reset\"f\n" +
+	"\x06string\x18\x02 \x01(\tB\x05\x88˴\x01\x01R\x06string\x12'\n" +
+	"\x06resend\x18\x03 \x01(\v2\x0f.urdr.v1.ResendR\x06resendB\b\n" +
+	"\x06_reset\"\x95\x01\n" +
 	"\x19UserServiceCreateResponse\x12 \n" +
 	"\x05reset\x18\x01 \x01(\x04B\x05\xa0˴\x01\x01H\x00R\x05reset\x88\x01\x01\x12\x1d\n" +
-	"\x06string\x18\x02 \x01(\tB\x05\xa8˴\x01\x01R\x06stringB\b\n" +
+	"\x06string\x18\x02 \x01(\tB\x05\xa8˴\x01\x01R\x06string\x12-\n" +
+	"\bdecision\x18\x03 \x01(\v2\x11.urdr.v1.DecisionR\bdecisionB\b\n" +
 	"\x06_reset\"=\n" +
 	"\x19OrderServiceCreateRequest\x12 \n" +
 	"\border_id\x18\x01 \x01(\tB\x05\x82˴\x01\x00R\aorderId\"Z\n" +
@@ -537,18 +589,22 @@ var file_urdrtest_v1_naming_proto_goTypes = []any{
 	(*OrderServiceCreateResponse)(nil), // 3: urdrtest.v1.OrderServiceCreateResponse
 	(*NamingEvent)(nil),                // 4: urdrtest.v1.NamingEvent
 	(*NamingReset)(nil),                // 5: urdrtest.v1.NamingReset
+	(*v1.Resend)(nil),                  // 6: urdr.v1.Resend
+	(*v1.Decision)(nil),                // 7: urdr.v1.Decision
 }
 var file_urdrtest_v1_naming_proto_depIdxs = []int32{
-	5, // 0: urdrtest.v1.NamingEvent.reset:type_name -> urdrtest.v1.NamingReset
-	0, // 1: urdrtest.v1.UserService.Create:input_type -> urdrtest.v1.UserServiceCreateRequest
-	2, // 2: urdrtest.v1.OrderService.Create:input_type -> urdrtest.v1.OrderServiceCreateRequest
-	1, // 3: urdrtest.v1.UserService.Create:output_type -> urdrtest.v1.UserServiceCreateResponse
-	3, // 4: urdrtest.v1.OrderService.Create:output_type -> urdrtest.v1.OrderServiceCreateResponse
-	3, // [3:5] is the sub-list for method output_type
-	1, // [1:3] is the sub-list for method input_type
-	1, // [1:1] is the sub-list for extension type_name
-	1, // [1:1] is the sub-list for extension extendee
-	0, // [0:1] is the sub-list for field type_name
+	6, // 0: urdrtest.v1.UserServiceCreateRequest.resend:type_name -> urdr.v1.Resend
+	7, // 1: urdrtest.v1.UserServiceCreateResponse.decision:type_name -> urdr.v1.Decision
+	5, // 2: urdrtest.v1.NamingEvent.reset:type_name -> urdrtest.v1.NamingReset
+	0, // 3: urdrtest.v1.UserService.Create:input_type -> urdrtest.v1.UserServiceCreateRequest
+	2, // 4: urdrtest.v1.OrderService.Create:input_type -> urdrtest.v1.OrderServiceCreateRequest
+	1, // 5: urdrtest.v1.UserService.Create:output_type -> urdrtest.v1.UserServiceCreateResponse
+	3, // 6: urdrtest.v1.OrderService.Create:output_type -> urdrtest.v1.OrderServiceCreateResponse
+	5, // [5:7] is the sub-list for method output_type
+	3, // [3:5] is the sub-list for method input_type
+	3, // [3:3] is the sub-list for extension type_name
+	3, // [3:3] is the sub-list for extension extendee
+	0, // [0:3] is the sub-list for field type_name
 }
 
 func init() { file_urdrtest_v1_naming_proto_init() }
