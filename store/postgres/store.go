@@ -164,6 +164,37 @@ func (s *database) fenceSQL() string {
 	return `CASE WHEN ` + currentEpoch + `<>'` + b.Epoch() + `' THEN ('` + restoredText + `' || ` + currentEpoch + `)::int END`
 }
 
+// restored tells whether a subscriber without a marker is paused, as in
+// cellstate.Marker. A database open for recovery is not bound.
+func (s *database) restored() bool {
+	b := s.bound.Load()
+	return b == nil || b.Restored()
+}
+
+// inEpoch is a condition that fails a read of a process that opened the
+// database before a restore. It names no table of the query, so PostgreSQL
+// evaluates it once before the first row, also when there is none, and in the
+// snapshot of the rows. LIMIT 0 is the exception: nothing is evaluated then.
+func (s *database) inEpoch() string {
+	if s.bound.Load() == nil {
+		return `true`
+	}
+	return `(` + s.fenceSQL() + `) IS NULL`
+}
+
+// current runs a query that ends in its WHERE clause in the current epoch.
+type current struct{ *database }
+
+func (c current) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+	return c.pool.Query(ctx, sql+" AND "+c.inEpoch(), args...)
+}
+
+// readTx gives several reads the same snapshot, in the current epoch. It takes
+// more round trips than one statement with inEpoch.
+func (s *database) readTx(ctx context.Context, fn func(tx pgx.Tx) error) error {
+	return fenced(pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{BeginQuery: "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY; SELECT " + s.fenceSQL()}, fn))
+}
+
 const currentEpoch = `(SELECT value FROM urdr_meta WHERE key='epoch')`
 
 const restoredText = "urdr: the database was restored to epoch "
@@ -187,6 +218,9 @@ func (s *database) checkEnds(ctx context.Context) error {
 	var key store.EventKey
 	var beyond bool
 	_, err = pgx.ForEachRow(rows, []any{&key.Shard, &key.Seq, &beyond}, func() error {
+		if key.Shard < 0 || int(key.Shard) >= s.shards {
+			return connect.Errorf(connect.CodeDataLoss, "postgres: the database has a shard %d beyond its %d shards", key.Shard, s.shards)
+		}
 		if beyond || b.EndsAfter(int(key.Shard), key.String()) {
 			return connect.Errorf(connect.CodeDataLoss, "postgres: shard %d counts fewer events than it had: restore the whole database", key.Shard)
 		}

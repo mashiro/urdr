@@ -712,10 +712,10 @@ func (g *gateway) Passed(ctx context.Context, r *v.PassedRequest) (*v.PassedResp
 		return nil, err
 	}
 	reached := make([]cellstate.Reached, len(ranges))
-	if len(ranges) == 0 {
-		return cellstate.PassedStatus(ranges, reached)
-	}
-	return run(ctx, g.db.ReadTransact, func(tx fdb.ReadTransaction) (*v.PassedResponse, error) {
+	return read(ctx, g, func(tx fdb.ReadTransaction) (*v.PassedResponse, error) {
+		if len(ranges) == 0 {
+			return cellstate.PassedStatus(ranges, reached)
+		}
 		if err := g.audited(tx); err != nil {
 			return nil, err
 		}
@@ -786,7 +786,7 @@ func (g *gateway) PassedEvent(ctx context.Context, r *v.PassedEventRequest) (*v.
 	if err != nil {
 		return nil, err
 	}
-	return run(ctx, g.db.ReadTransact, func(tx fdb.ReadTransaction) (*v.PassedEventResponse, error) {
+	return read(ctx, g, func(tx fdb.ReadTransaction) (*v.PassedEventResponse, error) {
 		if err := g.audited(tx); err != nil {
 			return nil, err
 		}

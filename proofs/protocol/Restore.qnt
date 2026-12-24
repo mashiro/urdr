@@ -1,8 +1,14 @@
-// One shard is restored from the same backup up to two times, or changes its
-// epoch in place. Two processes open it, append events and acknowledge them.
-// Each can stay open through a restore and has a transaction in flight. An
+// One shard is restored up to two times, from the first backup or a later one,
+// or changes its epoch in place, also while it is isolated. Two processes open
+// it, append events, acknowledge them and query it. Each can stay open through a
+// restore, has a transaction in flight and keeps the events it has read. An
 // event ID is an epoch and a sequence number. The number is shared by whatever
 // event is at that place, so the epoch must tell the histories apart.
+//
+// Holds has the subscribers. The model has none of these: a grant that the
+// restore revokes, the epoch in an HTTP request, the end of a token's query
+// period, a schedule that waits for an operator, and the version of a
+// FoundationDB cluster.
 //
 // The operator stops the processes until Isolate has fenced the restored
 // storage. Without this nothing can tell it from the original.
@@ -14,21 +20,24 @@ module Restore {
   // A transaction read the storage in the epoch seen. It appends an event, or
   // acknowledges the one at place after its handler returned.
   type Tx = { kind: str, seen: int, place: int }
+  type Past = { epoch: int, end: int }
   type State = {
     log: List[int],
     epoch: int,
     // The past epochs, with the last sequence number of each.
-    history: List[{ epoch: int, end: int }],
+    history: List[Past],
     phase: str,
     ack: int,
     // The rest lies outside the storage, and a restore does not undo it.
+    backup: { log: List[int], epoch: int, history: List[Past], ack: int },
     fresh: int,
     restores: int,
     events: int,
     issued: Set[ID],
     handled: Set[int],
     opened: int -> int,
-    tx: int -> Tx
+    tx: int -> Tx,
+    kept: int -> List[int]
   }
   var s: State
 
@@ -42,24 +51,32 @@ module Restore {
     history: [],
     phase: "open",
     ack: 0,
+    backup: { log: [1], epoch: 0, history: [], ack: 0 },
     fresh: 0,
     restores: 0,
     events: 1,
     issued: Set({ epoch: 0, seq: 1, event: 1 }),
     handled: Set(),
     opened: processes.mapBy(_ => 0),
-    tx: processes.mapBy(_ => idle)
+    tx: processes.mapBy(_ => idle),
+    kept: processes.mapBy(_ => [1])
   }
 
   action restore = all {
     s.restores < 2,
-    s' = { ...s, log: [1], epoch: 0, history: [], ack: 0, phase: "restored", restores: s.restores + 1 }
+    s' = { ...s, log: s.backup.log, epoch: s.backup.epoch, history: s.backup.history, ack: s.backup.ack,
+      phase: "restored", restores: s.restores + 1 }
+  }
+
+  action save = all {
+    s.phase == "open",
+    s' = { ...s, backup: { log: s.log, epoch: s.epoch, history: s.history, ack: s.ack } }
   }
 
   // Isolate first refuses the writers of the epoch and then records its end.
   // FoundationDB takes a transaction for each step, PostgreSQL one for both.
   action fence = all {
-    s.phase.in(Set("open", "restored", "ended")),
+    s.phase.in(Set("open", "restored", "ended", "isolated")),
     s.fresh < 2,
     fault != "order" or s.phase != "open",
     s' = { ...s,
@@ -91,7 +108,7 @@ module Restore {
 
   action open(p) = all {
     s.phase == "open" or (fault == "early" and s.phase == "fenced"),
-    s' = { ...s, opened: s.opened.set(p, s.epoch), tx: s.tx.set(p, idle) }
+    s' = { ...s, opened: s.opened.set(p, s.epoch), tx: s.tx.set(p, idle), kept: s.kept.set(p, s.log) }
   }
 
   // Every transaction compares the stored epoch to the one of its process.
@@ -121,6 +138,7 @@ module Restore {
         s' = { ...after,
           log: s.log.append(s.events + 1),
           events: s.events + 1,
+          kept: s.kept.set(p, s.log.append(s.events + 1)),
           issued: s.issued.union(Set({ epoch: s.opened.get(p), seq: seq, event: s.events + 1 })) }
       } else all {
         s.ack == tx.place - 1,
@@ -134,6 +152,7 @@ module Restore {
     nondet kind = Set("append", "acknowledge").oneOf()
     any {
       restore,
+      save,
       fence,
       end,
       endFirst,
@@ -164,5 +183,10 @@ module Restore {
   // that nobody handled.
   val truthful = s.issued.forall(t =>
     (t.epoch == s.epoch or fault == "token") and t.seq <= s.ack implies t.event.in(s.handled))
-  val safety = unique and stable and covered and truthful
+  // A query reads only the events after those the process kept, and finds none
+  // in a log of the same length. It still answers with the events of the log.
+  val current = s.phase == "restored" or processes.forall(p =>
+    (s.opened.get(p) == s.epoch or fault == "query") and s.kept.get(p).length() == s.log.length()
+      implies s.kept.get(p) == s.log)
+  val safety = unique and stable and covered and truthful and current
 }

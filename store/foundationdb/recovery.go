@@ -3,6 +3,7 @@ package foundationdb
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"fmt"
 	"maps"
 	"slices"
@@ -97,9 +98,7 @@ func (r recoveryStorage) Isolate(ctx context.Context, epoch string) error {
 	if err != nil || *done {
 		return err
 	}
-	if _, err := run(ctx, g.db.Transact, func(tx fdb.Transaction) (*struct{}, error) {
-		return &struct{}{}, g.endEpoch(tx, epoch)
-	}); err != nil {
+	if done, err := g.isolating(ctx, epoch, g.endEpoch); done || err != nil {
 		return err
 	}
 	g, _, err = r.bind(ctx)
@@ -114,21 +113,46 @@ func (r recoveryStorage) Isolate(ctx context.Context, epoch string) error {
 		return err
 	}
 	for _, name := range names {
-		if _, err := mutate(ctx, g, func(tx fdb.Transaction) (*struct{}, error) {
-			return &struct{}{}, g.holdSubscriber(tx, name)
-		}); err != nil {
+		if done, err := g.isolating(ctx, epoch, func(tx fdb.Transaction, _ *bound) error {
+			return g.holdSubscriber(tx, name)
+		}); done || err != nil {
 			return err
 		}
 	}
-	_, err = mutate(ctx, g, func(tx fdb.Transaction) (*struct{}, error) {
-		b, err := g.identity(tx)
-		if err == nil && b.id.state == domainFenced {
-			b.id.state = domainIsolated
-			tx.Set(identityKey(g.domain), b.id.pack())
-		}
-		return &struct{}{}, err
+	_, err = g.isolating(ctx, epoch, func(tx fdb.Transaction, b *bound) error {
+		b.id.state = domainIsolated
+		tx.Set(identityKey(g.domain), b.id.pack())
+		return nil
 	})
 	return err
+}
+
+// isolating runs a step of the isolation, unless another call has finished it.
+// By then an operator can have opened the domain and resumed subscribers, and a
+// call that was slow must not stop them again.
+func (g *gateway) isolating(ctx context.Context, epoch string, step func(fdb.Transaction, *bound) error) (done bool, err error) {
+	out, err := run(ctx, g.db.Transact, func(tx fdb.Transaction) (*bool, error) {
+		b, err := g.identity(tx)
+		if err != nil {
+			return nil, err
+		}
+		if b.id.state == domainFenced && b.id.epoch == epoch {
+			return new(bool), step(tx, b)
+		}
+		done, err := restore.Begin(b.history, b.id.state != domainOpen, epoch)
+		if err == nil && !done {
+			err = cellatomic.Restored()
+		}
+		return &done, err
+	})
+	if err != nil {
+		return false, err
+	}
+	return *out, nil
+}
+
+func interrupted(epoch string) error {
+	return connect.Errorf(connect.CodeFailedPrecondition, "recovery: isolating the storage in epoch %q was interrupted: repeat it with that epoch", epoch)
 }
 
 // startEpoch refuses every process of the previous epoch from its commit on. It
@@ -141,7 +165,7 @@ func (g *gateway) startEpoch(tx fdb.Transaction, epoch string) (*bool, error) {
 	done := b.id.state == domainIsolated && b.id.epoch == epoch
 	if b.id.state == domainFenced {
 		if b.id.epoch != epoch {
-			return nil, connect.Errorf(connect.CodeFailedPrecondition, "recovery: isolating the storage in epoch %q was interrupted: repeat it with that epoch", b.id.epoch)
+			return nil, interrupted(b.id.epoch)
 		}
 		return &done, nil
 	}
@@ -151,6 +175,10 @@ func (g *gateway) startEpoch(tx fdb.Transaction, epoch string) (*bool, error) {
 	tx.Set(identityKey(g.domain), identity{epoch: epoch, key: b.id.key, state: domainFenced, previous: b.id.epoch}.pack())
 	tx.Set(g.auditKey(), auditState{epoch: epoch}.pack())
 	tx.Set(g.fenceKey(), []byte(epoch))
+	for j := range g.shards {
+		// Wake the timer polls that sleep. They answer without a read until then.
+		tx.Set(g.key(j, "wake", dueWake), []byte(rand.Text()[:8]))
+	}
 	// The new epoch verifies the whole log before the first delivery.
 	tx.ClearRange(tupleChildren(tuple.Tuple{"audit_cut", g.domain, g.source}.Pack()))
 	return &done, nil
@@ -158,14 +186,7 @@ func (g *gateway) startEpoch(tx fdb.Transaction, epoch string) (*bool, error) {
 
 // endEpoch records where the previous epoch ends. No write can move the ends
 // after startEpoch.
-func (g *gateway) endEpoch(tx fdb.Transaction, epoch string) error {
-	b, err := g.identity(tx)
-	if err != nil {
-		return err
-	}
-	if b.id.epoch != epoch {
-		return cellatomic.Restored()
-	}
+func (g *gateway) endEpoch(tx fdb.Transaction, b *bound) error {
 	past := b.history[:len(b.history)-1]
 	if len(past) > 0 && past[len(past)-1].ID == b.id.previous {
 		return nil
@@ -211,34 +232,47 @@ func (g *gateway) eachPage(ctx context.Context, rng fdb.KeyRange, visit func(fdb
 	}
 }
 
-// subscribers returns the names that have a lane on any shard.
+// subscribers returns the names that have a lane on any shard, a start record or
+// a marker. The last two stay when an operator clears the lanes, and a marker
+// can then still say that the subscriber runs.
 func (g *gateway) subscribers(ctx context.Context) ([]string, error) {
 	names := map[string]bool{}
-	for j := range g.shards {
-		if err := g.eachPage(ctx, tupleChildren(g.key(j, "lane")), func(_ fdb.ReadTransaction, rows []fdb.KeyValue) error {
+	collect := func(rng fdb.KeyRange, name func(string) string) error {
+		return g.eachPage(ctx, rng, func(_ fdb.ReadTransaction, rows []fdb.KeyValue) error {
 			for _, row := range rows {
 				fields, err := tuple.Unpack(row.Key)
 				if err != nil || len(fields) != 4 {
 					return gap()
 				}
-				name, ok := fields[3].(string)
-				if !ok || !valid(name) {
+				last, ok := fields[3].(string)
+				if last = name(last); !ok || !valid(last) {
 					return gap()
 				}
-				names[name] = true
+				names[last] = true
 			}
 			return nil
-		}); err != nil {
+		})
+	}
+	same := func(name string) string { return name }
+	for j := range g.shards {
+		if err := collect(tupleChildren(g.key(j, "lane")), same); err != nil {
 			return nil, err
 		}
+	}
+	if err := collect(tupleChildren(g.key(0, "started")), same); err != nil {
+		return nil, err
+	}
+	if err := collect(statePrefix(g.key(0, "state", cellstate.GenerationPrefix)), cellstate.MarkedName); err != nil {
+		return nil, err
 	}
 	return slices.Sorted(maps.Keys(names)), nil
 }
 
 // holdSubscriber pauses a subscriber and revokes its grants. A lane that an
-// operator cleared stays so, and takes the pause from the marker.
+// operator cleared stays so, and takes the pause from the marker. Inspect
+// reports a damaged start record.
 func (g *gateway) holdSubscriber(tx fdb.Transaction, name string) error {
-	s, err := g.subscriber(tx, name)
+	s, err := g.controlled(tx, name)
 	if err != nil {
 		return err
 	}
@@ -260,6 +294,9 @@ func (r recoveryStorage) Inspect(ctx context.Context) (*recovery.Report, error) 
 	g, b, err := r.bind(ctx)
 	if err != nil {
 		return nil, err
+	}
+	if b.id.state == domainFenced {
+		return nil, interrupted(b.id.epoch)
 	}
 	report, err := restore.NewReport(g.source, b.history, b.id.state == domainIsolated)
 	if err != nil {
@@ -296,8 +333,16 @@ func (g *gateway) inspect(ctx context.Context, report *recovery.Report) error {
 	if err := found("log", g.auditShards(ctx, false)); err != nil {
 		return err
 	}
+	if err := found("shards", g.inspectShards(ctx)); err != nil {
+		return err
+	}
 	if report.Subscribers, err = g.subscribers(ctx); err != nil {
 		if err := found("progress", err); err != nil {
+			return err
+		}
+	}
+	for _, name := range report.Subscribers {
+		if err := found("progress", g.inspectSubscriber(ctx, name)); err != nil {
 			return err
 		}
 	}
@@ -330,6 +375,37 @@ func (g *gateway) inspect(ctx context.Context, report *recovery.Report) error {
 
 func damage(format string, args ...any) error {
 	return connect.Errorf(connect.CodeDataLoss, format, args...)
+}
+
+// inspectShards finds data that no process of this layout reads or audits.
+func (g *gateway) inspectShards(ctx context.Context) error {
+	all, last := tupleChildren(tuple.Tuple{[]byte(g.domain)}.Pack()), fdb.Key(tuple.Tuple{[]byte(g.domain), g.shards}.Pack())
+	first := fdb.Key(tuple.Tuple{[]byte(g.domain), 0}.Pack())
+	_, err := run(ctx, g.db.ReadTransact, func(tx fdb.ReadTransaction) (*struct{}, error) {
+		before := tx.GetRange(fdb.KeyRange{Begin: all.Begin, End: first}, fdb.RangeOptions{Limit: 1})
+		beyond := tx.GetRange(fdb.KeyRange{Begin: last, End: all.End}, fdb.RangeOptions{Limit: 1})
+		if len(before.GetSliceOrPanic())+len(beyond.GetSliceOrPanic()) > 0 {
+			return nil, damage("the domain has data beyond its %d shards", g.shards)
+		}
+		return &struct{}{}, nil
+	})
+	return err
+}
+
+// inspectSubscriber compares the start record, the contract and the lanes. The
+// first registration writes them together.
+func (g *gateway) inspectSubscriber(ctx context.Context, name string) error {
+	_, err := run(ctx, g.db.ReadTransact, func(tx fdb.ReadTransaction) (*struct{}, error) {
+		s, err := g.subscriber(tx, name)
+		if err == nil {
+			err = cellstate.CheckOwners(name, s.contract, s.owners())
+		}
+		if cellstate.Incompatible(err) {
+			err = nil // Only a newer program can read the contract.
+		}
+		return &struct{}{}, err
+	})
+	return err
 }
 
 // inspectHeads finds a stream that names an event the log does not have. The
@@ -379,15 +455,38 @@ func (g *gateway) inspectHeads(ctx context.Context, j int) error {
 	})
 }
 
-// inspectOutcomes finds an outcome whose token would name another event.
+// inspectOutcomes finds an outcome that names an event or a version its stream
+// does not have. A deleted stream keeps its place in the log. The row has only a
+// digest of the second stream of a pair, so no check covers that one.
 func (g *gateway) inspectOutcomes(ctx context.Context, j int) error {
 	return g.eachPage(ctx, tupleChildren(g.key(j, "outcome")), func(tx fdb.ReadTransaction, rows []fdb.KeyValue) error {
-		logged := make([]fdb.FutureByteSlice, len(rows))
+		type outcome struct {
+			ref        store.StreamRef
+			version    uint64
+			head, body fdb.FutureByteSlice
+			key        fdb.Key
+		}
+		outcomes := make([]outcome, len(rows))
 		for i, row := range rows {
+			fields, err := tuple.Unpack(row.Key)
+			if err != nil || len(fields) != 6 {
+				return gap()
+			}
+			typ, _ := fields[3].(string)
+			id, _ := fields[4].(string)
+			ref := store.StreamRef{Type: typ, ID: id}
+			if !validStream(ref) || g.shard(ref) != j {
+				return gap()
+			}
 			o, err := parseOutcome(row.Value)
 			if err != nil {
 				return err
 			}
+			version, err := o.version()
+			if err != nil {
+				return err
+			}
+			outcomes[i] = outcome{ref: ref, version: version, head: tx.Get(g.streamKey("head", ref))}
 			if !g.log.History().Has(o.epoch) {
 				return damage("a command outcome has the unknown epoch %q", o.epoch)
 			}
@@ -400,11 +499,30 @@ func (g *gateway) inspectOutcomes(ctx context.Context, j int) error {
 			if epoch, _ := g.log.EpochAt(localStamp(j, last.Bytes())); epoch != o.epoch {
 				return damage("a command outcome of epoch %q has an event of another", o.epoch)
 			}
-			logged[i] = tx.Get(g.key(j, "log", last))
+			outcomes[i].key = g.key(j, "log", last)
+			outcomes[i].body = tx.Get(outcomes[i].key)
 		}
-		for _, f := range logged {
-			if f != nil && f.MustGet() == nil {
-				return damage("a command outcome names an event that is not in the log")
+		for _, o := range outcomes {
+			if o.body != nil {
+				rec, raw := new(v.ClusterRecord), o.body.MustGet()
+				if raw == nil {
+					return damage("a command outcome names an event that is not in the log")
+				}
+				// The audit reports a damaged row. A deleted event has none.
+				if _, err := g.decodeLogRow(j, g.key(j, "log"), fdb.KeyValue{Key: o.key, Value: raw}, rec); err == nil && rec.HasEvent() && (streamRef(rec) != o.ref || rec.GetVersion() != o.version) {
+					return damage("a command outcome of stream %s/%s names another event", o.ref.Type, o.ref.ID)
+				}
+			}
+			head := o.head.MustGet()
+			if string(head) == deletedHead {
+				continue
+			}
+			n, err := g.headNumber(head)
+			if err != nil {
+				continue // inspectHeads reports it.
+			}
+			if o.version > n {
+				return damage("a command outcome has version %d of stream %s/%s, which is at version %d", o.version, o.ref.Type, o.ref.ID, n)
 			}
 		}
 		return nil

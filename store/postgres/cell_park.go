@@ -153,7 +153,7 @@ func (c *cell) settleGrant(ctx context.Context, r *v.AckRequest) (*v.AckResponse
 		if _, err := tx.Exec(ctx, `UPDATE urdr_grants SET checkpoint=$3,grant_id=NULL,end_seq=NULL,expires_at=NULL,catch_up=NULL WHERE name=$1 AND shard=$2`, name, j, through); err != nil || len(changes) == 0 {
 			return err
 		}
-		return applyStateTx(ctx, tx, v.ApplyStateRequest_builder{Shard: int32(j), Changes: changes}.Build())
+		return c.db.applyState(ctx, tx, v.ApplyStateRequest_builder{Shard: int32(j), Changes: changes}.Build())
 	})
 	if err != nil {
 		if connect.CodeOf(err) != connect.CodeUnknown {
@@ -187,9 +187,9 @@ func (c *cell) eventReader(ctx context.Context, tx pgx.Tx, j int16, after, end u
 }
 
 // holds reports whether an acknowledged event waits in a parked stream.
-func (c *cell) holds(ctx context.Context, name string, key store.EventKey) (bool, error) {
+func holds(ctx context.Context, tx pgx.Tx, name string, key store.EventKey) (bool, error) {
 	var rec v.ClusterRecord_builder
-	err := c.db.pool.QueryRow(ctx, `SELECT stream_type,stream_id,version FROM urdr_events WHERE shard=$1 AND seq=$2`, key.Shard, key.Seq).Scan(&rec.StreamType, &rec.StreamId, &rec.Version)
+	err := tx.QueryRow(ctx, `SELECT stream_type,stream_id,version FROM urdr_events WHERE shard=$1 AND seq=$2`, key.Shard, key.Seq).Scan(&rec.StreamType, &rec.StreamId, &rec.Version)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
@@ -197,7 +197,7 @@ func (c *cell) holds(ctx context.Context, name string, key store.EventKey) (bool
 		return false, err
 	}
 	k := cellstate.ParkedKey(name, store.StreamRef{Type: rec.StreamType, ID: rec.StreamId})
-	entries, err := readState(ctx, c.db.pool, int32(key.Shard), []string{k})
+	entries, err := readState(ctx, tx, int32(key.Shard), []string{k})
 	if err != nil || entries[k] == nil {
 		return false, err
 	}
@@ -209,8 +209,8 @@ func (c *cell) holds(ctx context.Context, name string, key store.EventKey) (bool
 }
 
 // addHeld counts the unread events of parked streams and dates the oldest.
-func (c *cell) addHeld(ctx context.Context, p *urdr.Progress) error {
-	rows, err := c.db.pool.Query(ctx, `SELECT shard,checkpoint FROM urdr_grants WHERE name=$1 AND parked>0`, p.Name)
+func addHeld(ctx context.Context, tx pgx.Tx, p *urdr.Progress) error {
+	rows, err := tx.Query(ctx, `SELECT shard,checkpoint FROM urdr_grants WHERE name=$1 AND parked>0`, p.Name)
 	if err != nil {
 		return err
 	}
@@ -223,7 +223,7 @@ func (c *cell) addHeld(ctx context.Context, p *urdr.Progress) error {
 		return err
 	}
 	for _, l := range lanes {
-		parks, err := readParks(ctx, c.db.pool, l.Shard, p.Name)
+		parks, err := readParks(ctx, tx, l.Shard, p.Name)
 		if err != nil {
 			return err
 		}
@@ -235,7 +235,7 @@ func (c *cell) addHeld(ctx context.Context, p *urdr.Progress) error {
 		})
 		var n uint64
 		var oldest *time.Time
-		if err := c.db.pool.QueryRow(ctx, `SELECT count(*),min(e.recorded_at)
+		if err := tx.QueryRow(ctx, `SELECT count(*),min(e.recorded_at)
  FROM unnest($2::text[],$3::text[],$4::int8[]) p(type,id,next) JOIN urdr_events e
  ON e.shard=$1 AND e.stream_type=p.type AND e.stream_id=p.id AND e.version>=p.next AND e.seq<=$5`, l.Shard, types, ids, next, l.Checkpoint).Scan(&n, &oldest); err != nil {
 			return err

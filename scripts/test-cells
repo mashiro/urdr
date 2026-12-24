@@ -51,7 +51,8 @@ run_suite() {
             TestPullGoesOnAfterADamagedLane TestRecentEvents TestDeleteResumesStepSweep
             TestRestore TestRestoreToAnOlderCluster TestInterruptedIsolate TestOldHintAfterRestore
             TestAuditAfterRestore TestEpochsOfAPacket TestInspectFindsDamage TestOpenRefusesAMixedRestore
-            TestTokenExpiry
+            TestTokenExpiry TestClearedLanesAfterRestore TestIsolateWithADamagedStartRecord
+            TestSlowIsolate TestRestoreWakesTimerPolls TestAStaleProcessKeepsOutcomes
             FuzzFoundationDBCell)
     fi
     echo "Testing $1"

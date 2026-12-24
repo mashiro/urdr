@@ -4,6 +4,7 @@ import (
 	"context"
 	"maps"
 	"slices"
+	"strings"
 	"time"
 
 	v "github.com/mashiro/urdr/gen/urdr/v1"
@@ -116,17 +117,13 @@ func (d memoryRecovery) Isolate(ctx context.Context, epoch string) error {
 	d.history, d.isolated, d.approval = d.history.Restored(epoch, ends), true, nil
 	clear(d.grants)
 	c := d.bind()
-	names := map[string]bool{}
-	for k := range d.lanes {
-		names[k.subscriber] = true
-	}
 	var subs []restore.Subscriber
-	for name := range names {
+	for _, name := range d.subscribers() {
 		subs = append(subs, restore.Subscriber{Name: name, HandlerVersion: c.handlerVersion(name)})
 		for j := range d.logs {
 			k := laneKey{name, j}
 			if d.lanes[k] == nil {
-				d.lanes[k] = &testLane{unstarted: true}
+				d.lanes[k] = c.newLane(name)
 			}
 			l := d.lanes[k]
 			l.paused, l.active = true, nil
@@ -135,6 +132,20 @@ func (d memoryRecovery) Isolate(ctx context.Context, epoch string) error {
 	}
 	_, err := c.applyState(restore.Pause(subs...))
 	return err
+}
+
+// subscribers returns every name with a lane or a marker.
+func (d memoryRecovery) subscribers() []string {
+	names := map[string]bool{}
+	for k := range d.lanes {
+		names[k.subscriber] = true
+	}
+	for key := range d.state[0] {
+		if strings.HasPrefix(key, cellstate.GenerationPrefix) {
+			names[cellstate.MarkedName(key)] = true
+		}
+	}
+	return slices.Sorted(maps.Keys(names))
 }
 
 func (d memoryRecovery) Inspect(ctx context.Context) (*recovery.Report, error) {
@@ -154,11 +165,7 @@ func (d memoryRecovery) inspect() (*recovery.Report, error) {
 	for _, log := range d.logs {
 		r.Events += uint64(len(log))
 	}
-	names := map[string]bool{}
-	for k := range d.lanes {
-		names[k.subscriber] = true
-	}
-	r.Subscribers = slices.Sorted(maps.Keys(names))
+	r.Subscribers = d.subscribers()
 	for _, entries := range d.state {
 		n, err := cellstate.CountSchedules(slices.Collect(maps.Values(entries)))
 		if err != nil {

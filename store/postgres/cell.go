@@ -58,6 +58,11 @@ func (c *cell) Check(ctx context.Context) error {
 	return nil
 }
 
+// inEpoch is for an answer that needs nothing from the database.
+func (c *cell) inEpoch(ctx context.Context) error {
+	return storageError(c.db.pool.QueryRow(ctx, `SELECT `+c.db.inEpoch()).Scan(new(bool)))
+}
+
 // Migrate verifies the binding established at open. App migration still
 // seeds subscribers, but does not repeat the schema changes.
 func (c *cell) Migrate(ctx context.Context) error {

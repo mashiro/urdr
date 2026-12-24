@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"slices"
+	"strings"
 	"time"
 
 	"connectrpc.com/connect/v2"
@@ -64,10 +65,22 @@ func (r Request) record() *v.StateChange { return Put(r.key(), r, 0) }
 func audit(j int, r Request) *v.StateChange { return r.stamped(j).record() }
 
 // GenerationKey identifies the sole invalidation marker on shard zero.
-func GenerationKey(name string) string { return "generation/" + Component(name) }
+func GenerationKey(name string) string { return GenerationPrefix + Component(name) }
+
+// GenerationPrefix groups the invalidation markers of all subscribers.
+const GenerationPrefix = "generation/"
+
+// MarkedName returns the subscriber of a GenerationKey.
+func MarkedName(key string) string { return ComponentValue(strings.TrimPrefix(key, GenerationPrefix)) }
 
 // Marker is what the generation marker holds. Its entry version is the
 // generation, so rewriting it invalidates failures recorded before.
+//
+// A subscriber without one was never paused or resumed. It runs in a Cell that
+// was never restored. After a restore it is paused like the subscribers of the
+// backup, because it can have sent something that the restored Cell does not
+// know. Isolate marks every known subscriber as paused, so after it only a
+// resume leaves a marker that is not.
 type Marker struct {
 	Paused         bool
 	HandlerVersion uint64 `json:",omitempty"`
@@ -115,9 +128,11 @@ func VersionAudit(name, actor string, version uint64) *v.StateChange {
 }
 
 // Snapshot includes a subscriber's control state in a read of its shard.
-func Snapshot(entries []*v.StateEntry, marker *v.StateEntry) (*v.GetStateResponse, error) {
-	var m Marker
+// restored tells whether the Cell was ever restored from a backup.
+func Snapshot(entries []*v.StateEntry, marker *v.StateEntry, restored bool) (*v.GetStateResponse, error) {
+	m := Marker{Paused: restored}
 	if marker.GetVersion() > 0 {
+		m = Marker{}
 		if err := Decode(marker, &m); err != nil {
 			return nil, err
 		}
@@ -132,7 +147,7 @@ func SubscriberKeys(name string) []string { return []string{GenerationKey(name),
 // CheckSubscriber refuses a decision about a failure that a pause, a resume or
 // a new handler version has overtaken, and any for a fixed group. It reads the
 // lanes only for such a decision, which an operator makes.
-func CheckSubscriber(marker, contract *v.StateEntry, r *v.ApplyStateRequest, owners func() ([]Owner, error)) error {
+func CheckSubscriber(marker, contract *v.StateEntry, r *v.ApplyStateRequest, restored bool, owners func() ([]Owner, error)) error {
 	if r.HasGeneration() {
 		lanes, err := owners()
 		if err != nil {
@@ -142,7 +157,7 @@ func CheckSubscriber(marker, contract *v.StateEntry, r *v.ApplyStateRequest, own
 			return err
 		}
 	}
-	res, err := Snapshot(nil, marker)
+	res, err := Snapshot(nil, marker, restored)
 	if err != nil {
 		return err
 	}

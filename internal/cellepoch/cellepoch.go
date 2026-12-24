@@ -9,6 +9,7 @@ import (
 
 	"connectrpc.com/connect/v2"
 
+	"github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
 	"github.com/mashiro/urdr/internal/cellatomic"
 )
 
@@ -53,16 +54,23 @@ func Ready(cell interface {
 	}
 }
 
-// Check refuses a request that names another epoch than the server's Cell.
+// Check refuses a request that names another epoch than the server's Cell, or
+// none. A client without the header could have connected before a restore. Only
+// DescribeCell answers it, because a client learns the epoch there.
 func Check(cell interface{ Epoch() string }) connect.ServerInterceptor {
 	return func(next connect.ServerFunc) connect.ServerFunc {
 		return func(ctx context.Context, spec connect.Spec, stream connect.ServerStream) error {
+			known := ""
 			if info, ok := connect.CallInfoForServerContext(ctx); ok {
-				if known := info.RequestHeader().Get(header); known != "" && known != cell.Epoch() {
-					return cellatomic.Restored()
-				}
+				known = info.RequestHeader().Get(header)
 			}
-			return next(ctx, spec, stream)
+			switch {
+			case known == cell.Epoch(), known == "" && spec.Procedure == urdrv1connect.CellInfoServiceDescribeCellProcedure:
+				return next(ctx, spec, stream)
+			case known == "":
+				return connect.Errorf(connect.CodeFailedPrecondition, "the request has no %s header: use urdr.Connect, and let proxies pass the header on", header)
+			}
+			return cellatomic.Restored()
 		}
 	}
 }

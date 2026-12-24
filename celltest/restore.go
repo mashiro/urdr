@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"connectrpc.com/connect/v2"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/mashiro/urdr"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
@@ -39,6 +41,8 @@ func RunRestore(t *testing.T, open func(*testing.T) Storage) {
 	t.Run("twice", func(t *testing.T) { checkRestoredTwice(t, open(t)) })
 	t.Run("isolated", func(t *testing.T) { checkIsolated(t, open(t)) })
 	t.Run("chain", func(t *testing.T) { checkRestoreChain(t, open(t)) })
+	t.Run("names", func(t *testing.T) { checkRestoredNames(t, open(t)) })
+	t.Run("copies", func(t *testing.T) { checkRestoredCopies(t, open(t)) })
 	t.Run("schedules", func(t *testing.T) { checkRestoredSchedules(t, open(t)) })
 	t.Run("deletions", func(t *testing.T) { checkRestoredDeletions(t, open(t)) })
 	t.Run("concurrent", func(t *testing.T) { checkIsolateConcurrent(t, open(t)) })
@@ -110,6 +114,14 @@ func wantRestored(t *testing.T, what string, err error) {
 	t.Helper()
 	if !cellatomic.IsRestored(err) || connect.CodeOf(err) != connect.CodeFailedPrecondition {
 		t.Errorf("%s: %v, want the refusal of a process from before the restore", what, err)
+	}
+}
+
+// wantAnswer accepts an answer, also that the request can have none.
+func wantAnswer(t *testing.T, what string, err error) {
+	t.Helper()
+	if err != nil && connect.CodeOf(err) != connect.CodeInvalidArgument {
+		t.Errorf("%s in a current process: %v", what, err)
 	}
 }
 
@@ -337,15 +349,26 @@ func checkIsolated(t *testing.T, s Storage) {
 	stale.commit(writes{"a", 3})
 	stale.ack("list", 1)
 	kept := stale.request(writes{"b", 1})
+	kept.SetUniques([]*v.UniqueChange{v.UniqueChange_builder{Namespace: "name", Claim: []string{"b"}}.Build()})
 	out, err := stale.CommitAtomic(ctx, kept)
 	if err != nil {
+		t.Fatal(err)
+	}
+	pair := stale.request(writes{"b", 0}, writes{"a", 0})
+	if _, err := stale.CommitAtomic(ctx, pair); err != nil {
+		t.Fatal(err)
+	}
+	refused := stale.request(writes{"b", 0})
+	refused.GetDecisions()[0].SetRejection([]byte("no"))
+	if _, err := stale.CommitAtomic(ctx, refused); err != nil {
 		t.Fatal(err)
 	}
 	grant, err := pullGrant(ctx, stale, "list")
 	if err != nil {
 		t.Fatal(err)
 	}
-	end := positions(stale.records("a"))[2]
+	old := staleCalls{pair: pair, refused: refused, grant: grant.GetGrantId(), committed: kept, token: out.GetToken(), eventless: stale.commit(writes{"b", 0}), end: positions(stale.records("a"))[2]}
+	checkQueries(t, stale, old, wantAnswer)
 	begin, storage, epoch := stale.Epoch(), r.recovery(), recovery.NewEpoch()
 
 	_, err = storage.Inspect(ctx)
@@ -362,7 +385,7 @@ func checkIsolated(t *testing.T, s Storage) {
 			t.Fatal(err)
 		}
 	}
-	checkStale(t, stale, grant.GetGrantId(), kept, out.GetToken(), end)
+	checkStale(t, stale, old)
 	if _, err := s.Open(ctx); connect.CodeOf(err) != connect.CodeFailedPrecondition || cellatomic.IsRestored(err) {
 		t.Error("opened an isolated storage", err)
 	}
@@ -392,11 +415,11 @@ func checkIsolated(t *testing.T, s Storage) {
 	wantCode(t, "the first epoch again", storage.Isolate(ctx, begin), connect.CodeFailedPrecondition)
 	_, err = storage.Inspect(ctx)
 	wantCode(t, "inspecting an open storage", err, connect.CodeFailedPrecondition)
-	checkStale(t, stale, grant.GetGrantId(), kept, out.GetToken(), end)
+	checkStale(t, stale, old)
 
 	w := r.open()
 	// A remote Cell is as old as its client, also behind a new server.
-	checkStale(t, stale, grant.GetGrantId(), kept, out.GetToken(), end)
+	checkStale(t, stale, old)
 	w.heads = map[string]uint64{"a": 3, "b": 1}
 	w.next = 100
 	w.commit(writes{"a", 1})
@@ -421,11 +444,41 @@ func checkIsolated(t *testing.T, s Storage) {
 	if got := w.drain("idle"); len(got) != 0 {
 		t.Fatalf("another subscriber got %q", got)
 	}
+
+	// The stale process cannot use what the storage grants now either.
+	w.resume("idle")
+	current, err := pullGrant(ctx, w, "idle")
+	if err != nil || current.GetGrantId() == "" {
+		t.Fatal(current, err)
+	}
+	checkStaleGrant(t, stale, "idle", current.GetGrantId(), current.GetRecords()[0].GetPosition())
+	if _, err := w.RenewGrant(ctx, v.RenewGrantRequest_builder{Subscriber: "idle", GrantId: current.GetGrantId()}.Build()); err != nil {
+		t.Fatal("the stale process changed a grant", err)
+	}
+	left, err := w.GetState(ctx, v.GetStateRequest_builder{Subscriber: "late", Keys: []string{"stale"}}.Build())
+	if err != nil || left.GetEntries()[0].GetVersion() != 0 || left.GetGeneration() != 0 {
+		t.Fatal("the stale process changed the state", left, err)
+	}
+	progress, err = w.SubscriberProgress(ctx, []string{"idle", "late"})
+	if err != nil || progress[0].Behind != 5 || progress[1].Behind != 5 {
+		t.Fatal("the stale process acknowledged events", progress, err)
+	}
 }
 
-// checkStale calls everything that changes the storage, or answers about it, in
-// a process that opened it before the restore.
-func checkStale(t *testing.T, c *writer, grant string, committed *v.CommitAtomicRequest, token, position string) {
+// staleCalls is what a process kept from before the restore.
+type staleCalls struct {
+	grant            string
+	committed        *v.CommitAtomicRequest
+	pair, refused    *v.CommitAtomicRequest
+	token, eventless string
+	// end is the position of the last event of stream a, at version 3.
+	end string
+}
+
+// checkStale makes every call to the storage in a process that opened it before
+// the restore. An answer, also an empty one, would describe a history that is
+// not the current one.
+func checkStale(t *testing.T, c *writer, old staleCalls) {
 	t.Helper()
 	ctx := t.Context()
 	wantRestored(t, "Check", c.Check(ctx))
@@ -440,8 +493,10 @@ func checkStale(t *testing.T, c *writer, grant string, committed *v.CommitAtomic
 			_, err := c.CommitAtomic(ctx, c.request(writes{"stale", 1}, writes{"stale2", 1}))
 			return err
 		},
-		"a command sent again":      func() error { _, err := c.CommitAtomic(ctx, committed); return err },
-		"a decision sent again":     func() error { _, err := c.CommitDecision(ctx, committed.GetDecisions()[0]); return err },
+		"a command sent again":      func() error { _, err := c.CommitAtomic(ctx, old.committed); return err },
+		"a decision sent again":     func() error { _, err := c.CommitDecision(ctx, old.committed.GetDecisions()[0]); return err },
+		"a pair sent again":         func() error { _, err := c.CommitAtomic(ctx, old.pair); return err },
+		"a rejection sent again":    func() error { _, err := c.CommitAtomic(ctx, old.refused); return err },
 		"a decision without events": func() error { _, err := c.CommitAtomic(ctx, c.request(writes{"stale", 0})); return err },
 		"DeleteStream": func() error {
 			_, err := c.DeleteStream(ctx, v.DeleteStreamRequest_builder{StreamType: "cart", StreamId: "a", IgnoredSubscribers: []string{"list", "idle"}}.Build())
@@ -459,30 +514,319 @@ func checkStale(t *testing.T, c *writer, grant string, committed *v.CommitAtomic
 			_, err := c.SetHandlerVersion(ctx, v.SetHandlerVersionRequest_builder{Subscriber: "list", HandlerVersion: 7}.Build())
 			return err
 		},
-		"PullDelivery": func() error { _, err := pullGrant(ctx, c, "list"); return err },
+		"PullDelivery":                    func() error { _, err := pullGrant(ctx, c, "list"); return err },
+		"PullDelivery of an unknown name": func() error { _, err := pullGrant(ctx, c, "unknown"); return err },
+		"ApplyState":                      func() error { return cellstate.Apply(ctx, c, 0, cellstate.Put("stale", 1, cellstate.Any)) },
+		"SweepUnique":                     func() error { _, err := c.SweepUnique(ctx, &v.SweepUniqueRequest{}); return err },
 		"Ack": func() error {
-			_, err := c.Ack(ctx, v.AckRequest_builder{Subscriber: "list", GrantId: grant}.Build())
-			return err
-		},
-		"ApplyState": func() error { return cellstate.Apply(ctx, c, 0, cellstate.Put("stale", 1, cellstate.Any)) },
-		"Passed": func() error {
-			_, err := c.Passed(ctx, v.PassedRequest_builder{Subscriber: "list", Token: token}.Build())
-			return err
-		},
-		"PassedEvent": func() error {
-			_, err := c.PassedEvent(ctx, v.PassedEventRequest_builder{Subscriber: "list", Position: position}.Build())
-			return err
-		},
-		"CaptureReplay": func() error { _, err := c.CaptureReplay(ctx, &v.CaptureReplayRequest{}); return err },
-		"ReadLatest": func() error {
-			_, err := c.ReadLatest(ctx, v.ReadLatestRequest_builder{Limit: 1}.Build())
+			_, err := c.Ack(ctx, v.AckRequest_builder{Subscriber: "list", GrantId: old.grant}.Build())
 			return err
 		},
 	} {
 		wantRestored(t, name, call())
 	}
-	if _, err := c.RenewGrant(ctx, v.RenewGrantRequest_builder{Subscriber: "list", GrantId: grant}.Build()); connect.CodeOf(err) != connect.CodeAborted {
-		wantRestored(t, "RenewGrant", err)
+	for _, name := range []string{"list", "unknown"} {
+		_, err := c.SkipFailure(ctx, v.SkipFailureRequest_builder{Subscriber: name, Position: old.end}.Build())
+		wantRestored(t, "SkipFailure of "+name, err)
+	}
+	checkStaleGrant(t, c, "list", old.grant, old.end)
+	checkQueries(t, c, old, wantRestored)
+}
+
+// checkQueries passes the result of every kind of query to check.
+func checkQueries(t *testing.T, c *writer, old staleCalls, check func(t *testing.T, what string, err error)) {
+	t.Helper()
+	ctx := t.Context()
+	source := c.PositionInfo().GetSource()
+	shard, err := c.ShardOf(old.end)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, call := range map[string]func() error{
+		"SubscriberProgress":                 func() error { _, err := c.SubscriberProgress(ctx, []string{"list"}); return err },
+		"SubscriberProgress of nobody":       func() error { _, err := c.SubscriberProgress(ctx, nil); return err },
+		"SubscriberProgress of unknown ones": func() error { _, err := c.SubscriberProgress(ctx, []string{"unknown"}); return err },
+		"CaptureReplay":                      func() error { _, err := c.CaptureReplay(ctx, &v.CaptureReplayRequest{}); return err },
+		"ReadActivity": func() error {
+			_, err := c.ReadActivity(ctx, v.ReadActivityRequest_builder{BucketNanos: int64(time.Hour), Limit: 1}.Build())
+			return err
+		},
+		"ReadActivity without a limit": func() error {
+			_, err := c.ReadActivity(ctx, v.ReadActivityRequest_builder{BucketNanos: int64(time.Hour)}.Build())
+			return err
+		},
+	} {
+		check(t, name, call())
+	}
+	for what, r := range map[string]*v.ReadHistoryRequest{
+		"the whole stream":      v.ReadHistoryRequest_builder{StreamId: "a"}.Build(),
+		"no new event":          v.ReadHistoryRequest_builder{StreamId: "a", AfterVersion: 3}.Build(),
+		"more than its version": v.ReadHistoryRequest_builder{StreamId: "a", AfterVersion: 4}.Build(),
+		"a fixed version":       v.ReadHistoryRequest_builder{StreamId: "a", AfterVersion: 1, ThroughVersion: 2}.Build(),
+		"an unknown stream":     v.ReadHistoryRequest_builder{StreamId: "unknown"}.Build(),
+		"a snapshot":            v.ReadHistoryRequest_builder{StreamId: "a", SnapshotStateVersion: "s"}.Build(),
+	} {
+		r.SetStreamType("cart")
+		_, err := c.ReadHistory(ctx, r)
+		check(t, "ReadHistory of "+what, err)
+	}
+	for what, r := range map[string]*v.ReadStreamPageRequest{
+		"a stream":          v.ReadStreamPageRequest_builder{StreamId: "a"}.Build(),
+		"the newest events": v.ReadStreamPageRequest_builder{StreamId: "a", Reverse: true, Limit: 1}.Build(),
+		"no new event":      v.ReadStreamPageRequest_builder{StreamId: "a", AfterVersion: 3}.Build(),
+		"an empty range":    v.ReadStreamPageRequest_builder{StreamId: "a", AfterVersion: 2, BeforeVersion: 2}.Build(),
+		"an unknown stream": v.ReadStreamPageRequest_builder{StreamId: "unknown"}.Build(),
+	} {
+		r.SetStreamType("cart")
+		_, err := c.ReadStreamPage(ctx, r)
+		check(t, "ReadStreamPage of "+what, err)
+	}
+	for what, commit := range map[string]*v.CommitAtomicRequest{"a command": old.committed, "a rejection": old.refused, "a pair": old.pair,
+		"an unknown command": c.request(writes{"unknown", 1}), "an unknown pair": c.request(writes{"unknown", 1}, writes{"unknown2", 1})} {
+		d := commit.GetDecisions()[0]
+		r := v.LookupDecisionRequest_builder{StreamType: "cart", StreamId: d.GetStreamId(), Command: d.GetCommand(), CommandId: d.GetCommandId(), Payload: d.GetPayload()}.Build()
+		_, err := c.LookupDecision(ctx, r)
+		check(t, "LookupDecision of "+what, err)
+		r.SetHistoryAfterVersion(0)
+		_, err = c.LookupDecision(ctx, r)
+		check(t, "LookupDecision with the history of "+what, err)
+		both := v.LookupAtomicRequest_builder{First: r}.Build()
+		if ds := commit.GetDecisions(); len(ds) == 2 {
+			both.SetSecondStreamType(ds[1].GetStreamType())
+			both.SetSecondStreamId(ds[1].GetStreamId())
+		}
+		_, err = c.LookupAtomic(ctx, both)
+		check(t, "LookupAtomic of "+what, err)
+	}
+	for _, value := range []string{"b", "unknown"} {
+		_, err := c.LookupUnique(ctx, v.LookupUniqueRequest_builder{Namespace: "name", Value: value}.Build())
+		check(t, "LookupUnique of "+value, err)
+	}
+	_, err = c.ReadEvent(ctx, v.ReadEventRequest_builder{Position: old.end}.Build())
+	check(t, "ReadEvent", err)
+	for _, typ := range []string{"cart", "unknown"} {
+		_, err := c.ListStreams(ctx, v.Inspection_ListStreamsRequest_builder{StreamType: typ, Limit: 1}.Build())
+		check(t, "ListStreams of "+typ, err)
+	}
+	replay := v.ReadReplayRequest_builder{StreamType: "cart", Source: source, Shard: int32(shard), EndPosition: old.end, Limit: 2}.Build()
+	for what, r := range map[string]*v.ReadLatestRequest{
+		"events":      v.ReadLatestRequest_builder{Limit: 1}.Build(),
+		"only cuts":   {},
+		"a type":      v.ReadLatestRequest_builder{Limit: 1, StreamType: "unknown"}.Build(),
+		"a page":      v.ReadLatestRequest_builder{Page: replay}.Build(),
+		"a last page": v.ReadLatestRequest_builder{Page: v.ReadReplayRequest_builder{Source: source, Shard: int32(shard), AfterPosition: old.end, EndPosition: old.end}.Build()}.Build(),
+	} {
+		_, err := c.ReadLatest(ctx, r)
+		check(t, "ReadLatest of "+what, err)
+		if r.HasPage() {
+			_, err = c.ReadReplay(ctx, r.GetPage())
+			check(t, "ReadReplay of "+what, err)
+		}
+	}
+	for what, r := range map[string]*v.GetStateRequest{
+		"a subscriber":   v.GetStateRequest_builder{Subscriber: "list"}.Build(),
+		"an unknown key": v.GetStateRequest_builder{Keys: []string{"unknown"}}.Build(),
+		"nothing":        {},
+	} {
+		_, err := c.GetState(ctx, r)
+		check(t, "GetState of "+what, err)
+	}
+	for what, r := range map[string]*v.ScanStateRequest{
+		"everything":     v.ScanStateRequest_builder{Limit: 1}.Build(),
+		"an empty range": v.ScanStateRequest_builder{Prefix: "a", After: "b", Limit: 1}.Build(),
+		"nothing":        {},
+	} {
+		_, err := c.ScanState(ctx, r)
+		check(t, "ScanState of "+what, err)
+	}
+	for _, name := range []string{"list", "unknown"} {
+		for _, token := range []string{old.token, old.eventless} {
+			_, err := c.Passed(ctx, v.PassedRequest_builder{Subscriber: name, Token: token}.Build())
+			check(t, "Passed of "+name, err)
+		}
+		_, err := c.PassedEvent(ctx, v.PassedEventRequest_builder{Subscriber: name, Position: old.end}.Build())
+		check(t, "PassedEvent of "+name, err)
+		_, err = c.ReadFailure(ctx, v.ReadFailureRequest_builder{Subscriber: name}.Build())
+		check(t, "ReadFailure of "+name, err)
+		_, err = c.ListParked(ctx, v.ListParkedRequest_builder{Subscriber: name}.Build())
+		check(t, "ListParked of "+name, err)
+	}
+}
+
+// checkStaleGrant uses a grant in a process that opened the storage before the
+// restore. The epoch refuses it, whether the grant is still valid or not.
+func checkStaleGrant(t *testing.T, c *writer, name, id, through string) {
+	t.Helper()
+	_, err := c.RenewGrant(t.Context(), v.RenewGrantRequest_builder{Subscriber: name, GrantId: id}.Build())
+	wantRestored(t, "RenewGrant", err)
+	for what, r := range map[string]*v.AckRequest{
+		"everything": {},
+		"a part":     v.AckRequest_builder{ThroughPosition: through}.Build(),
+		"a failure":  v.AckRequest_builder{Blocked: v.ParkedEvent_builder{Position: through, Error: "stale"}.Build()}.Build(),
+	} {
+		r.SetSubscriber(name)
+		r.SetGrantId(id)
+		_, err := c.Ack(t.Context(), r)
+		wantRestored(t, "Ack of "+what, err)
+	}
+}
+
+// held checks that nothing reaches the subscriber, and that an operator sees
+// why.
+func (w *writer) held(name string) {
+	w.t.Helper()
+	if got := w.drain(name); len(got) != 0 {
+		w.t.Fatalf("subscriber %q got %q before anybody resumed it", name, got)
+	}
+	control, err := w.GetState(w.t.Context(), v.GetStateRequest_builder{Subscriber: name}.Build())
+	if err != nil || !control.GetPaused() {
+		w.t.Fatalf("the state of subscriber %q: %v, %v; want it paused", name, control, err)
+	}
+	progress, err := w.SubscriberProgress(w.t.Context(), []string{name})
+	if err != nil || !progress[0].Paused {
+		w.t.Fatalf("the progress of subscriber %q: %+v, %v; want it paused", name, progress, err)
+	}
+	_, err = w.PauseSubscriber(w.t.Context(), v.PauseSubscriberRequest_builder{Subscriber: name, Paused: true}.Build())
+	wantCode(w.t, "pausing "+name+" again", err, connect.CodeFailedPrecondition)
+}
+
+// checkRestoredNames restores a storage that does not know every subscriber.
+// One that was first deployed after the backup may already have sent something,
+// so it waits for its own resume like those of the backup.
+func checkRestoredNames(t *testing.T, s Storage) {
+	ctx := t.Context()
+	r := restored{s, t}
+	w := r.open()
+	w.commit(writes{"a", 2})
+	// Nothing changes before the first restore: a new subscriber runs.
+	w.start("known", v.StartSubscriberRequest_builder{})
+	if got := w.drain("known"); len(got) != 2 {
+		t.Fatalf("a new subscriber got %q", got)
+	}
+	if got := w.drain("unregistered"); len(got) != 2 {
+		t.Fatalf("a subscriber without a registration got %q", got)
+	}
+	r.restart()
+	w = r.open()
+	w.heads, w.next = map[string]uint64{"a": 2}, 100
+	w.commit(writes{"a", 1})
+
+	starts := map[string]v.StartSubscriberRequest_builder{
+		"known":    {},
+		"new":      {},
+		"from-now": {FromNow: proto.Bool(true)},
+		"release":  {HandlerVersion: 3},
+	}
+	pull := func(name string) ([]string, error) {
+		d, err := w.PullDelivery(ctx, v.PullDeliveryRequest_builder{Subscriber: name, HandlerVersion: starts[name].HandlerVersion}.Build())
+		return positions(d.GetGrant().GetRecords()), err
+	}
+	for name, b := range starts {
+		for range 2 { // Two processes start it, or one restarts.
+			w.start(name, b)
+			if got, err := pull(name); err != nil || len(got) != 0 {
+				t.Fatalf("subscriber %q got %q, %v before anybody resumed it", name, got, err)
+			}
+		}
+		if name != "release" {
+			w.held(name)
+		}
+	}
+	view := v.GroupContract_builder{View: true, Handlers: []*v.GroupHandler{v.GroupHandler_builder{StreamType: "cart", EventUnion: "test.v1.Cart", Cases: []string{"added"}}.Build()}}.Build()
+	registered, err := w.StartSubscriber(ctx, v.StartSubscriberRequest_builder{Subscriber: "view", Contract: view}.Build())
+	if err != nil {
+		t.Fatal(err)
+	}
+	viewGrant := func() *v.PullResponse {
+		t.Helper()
+		d, err := w.PullDelivery(ctx, v.PullDeliveryRequest_builder{Subscriber: "view", ContractId: registered.GetContractId()}.Build())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return d.GetGrant()
+	}
+	if g := viewGrant(); g.GetGrantId() != "" {
+		t.Fatal("a new View got", g)
+	}
+	w.held("unregistered")
+	w.held("never seen")
+
+	// Each one needs its own resume, which can come before the first start.
+	w.commit(writes{"a", 1})
+	resumed := map[string]int{"known": 2, "new": 4, "from-now": 1, "planned": 4, "unregistered": 2}
+	for name, want := range resumed {
+		w.resume(name)
+		w.start(name, starts[name])
+		if got := w.drain(name); len(got) != want {
+			t.Fatalf("subscriber %q got %q after its resume, want %d events", name, got, want)
+		}
+		w.held("never seen")
+	}
+	// A later start does not hold them again.
+	w.commit(writes{"a", 1})
+	for name := range resumed {
+		w.start(name, starts[name])
+		if got := w.drain(name); len(got) != 1 {
+			t.Fatalf("subscriber %q got %q after a restart, want one event", name, got)
+		}
+	}
+	w.resume("release")
+	if got, err := pull("release"); err != nil || len(got) == 0 {
+		t.Fatalf("a new release got %q, %v after its resume", got, err)
+	}
+	w.resume("view")
+	if g := viewGrant(); len(g.GetRecords()) == 0 {
+		t.Fatal("a View got nothing after its resume")
+	}
+
+	// Another restore ends every one of these decisions.
+	report, _ := r.restart()
+	// A Cell can also list a name that a worker only asked for.
+	for _, name := range []string{"from-now", "known", "new", "planned", "release", "unregistered", "view"} {
+		if !slices.Contains(report.Subscribers, name) {
+			t.Fatalf("the report does not have subscriber %q: %q", name, report.Subscribers)
+		}
+	}
+	w = r.open()
+	for _, name := range []string{"known", "new", "from-now", "planned", "unregistered", "never seen"} {
+		w.held(name)
+	}
+	if got, err := pull("release"); err != nil || len(got) != 0 {
+		t.Fatalf("a release got %q, %v after another restore", got, err)
+	}
+	if g := viewGrant(); g.GetGrantId() != "" {
+		t.Fatal("a View got", g, "after another restore")
+	}
+}
+
+// checkRestoredCopies starts subscribers from others after a restore. The
+// decision to resume one name says nothing about another.
+func checkRestoredCopies(t *testing.T, s Storage) {
+	r := restored{s, t}
+	w := r.open()
+	w.commit(writes{"a", 3})
+	w.start("relay", v.StartSubscriberRequest_builder{})
+	w.ack("relay", 1)
+	r.restart()
+	w = r.open()
+	copied := func(from string) v.StartSubscriberRequest_builder {
+		return v.StartSubscriberRequest_builder{FromSubscriber: &from}
+	}
+	w.start("of a held one", copied("relay"))
+	w.held("of a held one")
+	w.held("relay")
+	w.resume("relay")
+	w.start("of a running one", copied("relay"))
+	w.start("of a held one", copied("relay"))
+	w.held("of a running one")
+	w.held("of a held one")
+	for _, name := range []string{"relay", "of a held one", "of a running one"} {
+		if name != "relay" {
+			w.resume(name)
+		}
+		if got := w.drain(name); len(got) != 2 {
+			t.Fatalf("subscriber %q got %q, want the two events after the copied position", name, got)
+		}
 	}
 }
 
@@ -522,6 +866,8 @@ func checkRestoreChain(t *testing.T, s Storage) {
 		t.Fatalf("replay %v", got)
 	}
 	w.start("late", v.StartSubscriberRequest_builder{})
+	w.held("late")
+	w.resume("late")
 	if got := w.drain("late"); len(got) != 5 {
 		t.Fatalf("delivered %q", got)
 	}

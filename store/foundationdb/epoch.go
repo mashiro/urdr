@@ -104,7 +104,7 @@ func decodeAudit(raw []byte) (auditState, error) {
 }
 
 // auditIn refuses the state of another epoch. This process then knows an
-// outdated history and must not write or tell what is acknowledged.
+// outdated history and must neither write nor answer a query.
 func (g *gateway) auditIn(raw []byte) (auditState, error) {
 	a, err := decodeAudit(raw)
 	if err == nil && a.epoch != g.log.Epoch() {
@@ -145,6 +145,20 @@ func mutate[T any](ctx context.Context, g *gateway, fn func(fdb.Transaction) (*T
 	return run(ctx, g.db.Transact, func(tx fdb.Transaction) (*T, error) {
 		g.guard(tx)
 		raw := tx.Snapshot().Get(g.auditKey())
+		out, err := fn(tx)
+		if _, stale := g.auditIn(raw.MustGet()); stale != nil {
+			return nil, stale
+		}
+		return out, err
+	})
+}
+
+// read runs a query in the current epoch. The check costs no round trip of its
+// own and has the read version of fn. Its refusal wins over what fn found: a
+// process from before a restore can find anything, or nothing.
+func read[T any](ctx context.Context, g *gateway, fn func(fdb.ReadTransaction) (*T, error)) (*T, error) {
+	return run(ctx, g.db.ReadTransact, func(tx fdb.ReadTransaction) (*T, error) {
+		raw := tx.Get(g.auditKey())
 		out, err := fn(tx)
 		if _, stale := g.auditIn(raw.MustGet()); stale != nil {
 			return nil, stale

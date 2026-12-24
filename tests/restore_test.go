@@ -25,13 +25,17 @@ type observed struct {
 	view   *urdr.View
 	relay  *urdr.Relay
 	broker *broker
+	// copies is a Relay with a name of its own in each App.
+	copies *urdr.Relay
+	copied *broker
+	ask    func(context.Context, *testv1.GetAccountRequest) (*testv1.GetAccountResponse, error)
 	mu     sync.Mutex
 	seen   []string
 }
 
 func observe(t *testing.T, c urdr.Cell, view string) *observed {
 	t.Helper()
-	o := &observed{fixture: newFixtureFor(nil, func() urdr.Cell { return c }), broker: &broker{}}
+	o := &observed{fixture: newFixtureFor(nil, func() urdr.Cell { return c }), broker: &broker{}, copied: &broker{}}
 	o.view = urdr.NewView(o.app, view)
 	urdr.Observe(o.view, o.accounts, func(_ context.Context, d urdr.Delivery[*testv1.AccountEvent]) error {
 		o.mu.Lock()
@@ -41,6 +45,12 @@ func observe(t *testing.T, c urdr.Cell, view string) *observed {
 	})
 	o.relay = urdr.NewRelay(o.app, "broker", o.broker)
 	urdr.Publish(o.relay, o.accounts)
+	o.copies = urdr.NewRelay(o.app, view+"-copies", o.copied)
+	urdr.Publish(o.copies, o.accounts)
+	o.ask = urdr.StateQuery(o.accounts, (*testv1.GetAccountRequest).GetAccountId,
+		func(a Account, _ context.Context, _ *testv1.GetAccountRequest) (*testv1.GetAccountResponse, error) {
+			return testv1.GetAccountResponse_builder{Balance: a.Balance}.Build(), nil
+		})
 	o.migrate(t)
 	return o
 }
@@ -144,6 +154,10 @@ func TestEventIDsSurviveARestore(t *testing.T) {
 			if got := before.delivered(); !slices.Equal(got, old) {
 				t.Fatalf("delivered %q, want %q", got, old)
 			}
+			balance := testv1.GetAccountRequest_builder{AccountId: "1"}.Build()
+			if got, err := before.ask(ctx, balance); err != nil || got.GetBalance() != 6 {
+				t.Fatalf("the balance is %v, %v; want 6", got, err)
+			}
 			stop()
 			if err := before.deposit.ScheduleAt(ctx, "bonus", time.Now(), depositReq("1", 100)); err != nil {
 				t.Fatal(err)
@@ -153,6 +167,10 @@ func TestEventIDsSurviveARestore(t *testing.T) {
 			// Another process of before went on. It can do nothing.
 			if _, err := before.deposit.Execute(ctx, depositReq("1", 9)); connect.CodeOf(err) != connect.CodeFailedPrecondition || !urdr.BeforeRestore(err) {
 				t.Errorf("a command in the old process: %v", err)
+			}
+			// It has the state of the account, and no event came since.
+			if got, err := before.ask(ctx, balance); !urdr.BeforeRestore(err) {
+				t.Errorf("a query in the old process = %v, %v", got, err)
 			}
 			if err := before.app.Check(ctx); !urdr.BeforeRestore(err) {
 				t.Errorf("Check in the old process: %v", err)
@@ -191,7 +209,8 @@ func TestEventIDsSurviveARestore(t *testing.T) {
 				}
 			}
 
-			// The relay is paused, and it goes on after the events it published.
+			// Every subscriber is paused, also one with a name that the backup does
+			// not have. The relay goes on after the events it published.
 			run(t, after.app)
 			res, err := after.deposit.Execute(ctx, depositReq("1", 4))
 			if err != nil {
@@ -201,22 +220,34 @@ func TestEventIDsSurviveARestore(t *testing.T) {
 			if epochOf(t, all[3]) == epochOf(t, old[0]) || epochOf(t, old[0]) != epochOf(t, old[2]) {
 				t.Fatalf("epochs of %q", all)
 			}
-			if err := after.view.Await(ctx, res.Token); err != nil {
-				t.Fatal(err)
+			paused := []interface {
+				Await(context.Context, string) error
+				Resume(context.Context) error
+			}{after.view, after.relay, after.copies}
+			for _, s := range paused {
+				short, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
+				err := s.Await(short, res.Token)
+				cancel()
+				if err == nil {
+					t.Fatal("a subscriber got an event before its resume")
+				}
 			}
-			short, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
-			defer cancel()
-			if err := after.relay.Await(short, res.Token); err == nil || len(after.broker.messages()) != 0 {
-				t.Fatal("a paused relay published:", err, ids(after.broker.messages()))
+			if n := len(after.delivered()) + len(after.broker.messages()) + len(after.copied.messages()); n != 0 {
+				t.Fatalf("paused subscribers got %d events", n)
 			}
-			if err := after.relay.Resume(ctx); err != nil {
-				t.Fatal(err)
-			}
-			if err := after.relay.Await(ctx, res.Token); err != nil {
-				t.Fatal(err)
+			for _, s := range paused {
+				if err := s.Resume(ctx); err != nil {
+					t.Fatal(err)
+				}
+				if err := s.Await(ctx, res.Token); err != nil {
+					t.Fatal(err)
+				}
 			}
 			if got := append(ids(before.broker.messages()), ids(after.broker.messages())...); !slices.Equal(got, all) {
 				t.Errorf("published %q, want %q", got, all)
+			}
+			if got := ids(after.copied.messages()); !slices.Equal(got, all) {
+				t.Errorf("a new relay published %q, want %q", got, all)
 			}
 			if got := after.delivered(); !slices.Equal(got, all) {
 				t.Errorf("a new subscriber got %q, want %q", got, all)

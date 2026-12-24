@@ -144,3 +144,8 @@ func Walk(ctx context.Context, c Storage, j int, prefix string, visit func(*v.St
 func Component(value string) string { return componentEscaper.Replace(value) }
 
 var componentEscaper = strings.NewReplacer("%", "%25", "/", "%2F")
+
+// ComponentValue returns the value of an escaped segment.
+func ComponentValue(segment string) string { return componentUnescaper.Replace(segment) }
+
+var componentUnescaper = strings.NewReplacer("%25", "%", "%2F", "/")

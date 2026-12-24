@@ -177,6 +177,13 @@ func registered(name string, stored *v.StateEntry, owners []Owner) (*v.GroupCont
 	return g, nil
 }
 
+// CheckOwners reports a contract that is damaged, lost or not the one of the
+// owners.
+func CheckOwners(name string, stored *v.StateEntry, owners []Owner) error {
+	_, err := registered(name, stored, owners)
+	return err
+}
+
 // lostContract reports lanes of a fixed group whose contract is not stored.
 func lostContract(name string, owners []Owner) error {
 	if slices.ContainsFunc(owners, func(o Owner) bool { return o.ContractID != "" }) {

@@ -57,7 +57,7 @@ func (g *gateway) LookupAtomic(ctx context.Context, r *v.LookupAtomicRequest) (*
 		return nil, err
 	}
 	f := r.GetFirst()
-	return run(ctx, g.db.ReadTransact, func(tx fdb.ReadTransaction) (*v.LookupAtomicResponse, error) {
+	return read(ctx, g, func(tx fdb.ReadTransaction) (*v.LookupAtomicResponse, error) {
 		raw := tx.Get(g.streamKey("outcome", refs[0], f.GetCommandId())).MustGet()
 		out, err := g.atomicOutcome(refs, raw, f.GetCommand(), f.GetPayload())
 		if err != nil {

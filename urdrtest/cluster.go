@@ -417,7 +417,7 @@ func (c *Cluster) PullDelivery(ctx context.Context, req *v1.PullDeliveryRequest)
 		lk := laneKey{subscriber: sub, shard: j}
 		l := c.lanes[lk]
 		if l == nil {
-			l = &testLane{unstarted: true}
+			l = c.newLane(sub)
 			c.lanes[lk] = l
 		}
 		if l.paused {
@@ -703,9 +703,6 @@ func (c *Cluster) ReadReplay(ctx context.Context, req *v1.ReadReplayRequest) (*v
 			return nil, connect.NewError(connect.CodeInvalidArgument, "invalid after position")
 		}
 	}
-	if afterSeq >= last {
-		return v1.ReadReplayResponse_builder{NextPosition: req.GetEndPosition(), Done: true}.Build(), nil
-	}
 	limit := 256
 	if l := int(req.GetLimit()); l > 0 && l < limit {
 		limit = l
@@ -714,6 +711,9 @@ func (c *Cluster) ReadReplay(ctx context.Context, req *v1.ReadReplayRequest) (*v
 		return nil, err
 	}
 	defer c.mu.Unlock()
+	if afterSeq >= last {
+		return v1.ReadReplayResponse_builder{NextPosition: req.GetEndPosition(), Done: true}.Build(), nil
+	}
 	if last > uint64(len(c.logs[j])) {
 		return nil, connect.NewError(connect.CodeDataLoss, "missing replay log entries")
 	}
@@ -757,11 +757,10 @@ func (c *Cluster) SubscriberProgress(ctx context.Context, subscribers []string) 
 		var acked uint64
 		var parked int
 		var lag time.Duration
-		paused := false
+		paused := c.paused(sub)
 		for j := range c.shards {
 			var checkpoint uint64
 			if l := c.lanes[laneKey{subscriber: sub, shard: j}]; l != nil {
-				paused = paused || l.paused
 				acked += l.ack
 				checkpoint = l.ack
 				if l.Parked > 0 {
@@ -870,7 +869,7 @@ func (c *Cluster) StartSubscriber(ctx context.Context, r *v1.StartSubscriberRequ
 		k := laneKey{sub, j}
 		l := c.lanes[k]
 		if l == nil {
-			l = &testLane{unstarted: true}
+			l = c.newLane(sub)
 			c.lanes[k] = l
 		}
 		if l.unstarted {
@@ -914,7 +913,7 @@ func (c *Cluster) PauseSubscriber(ctx context.Context, r *v1.PauseSubscriberRequ
 		return nil, err
 	}
 	defer c.mu.Unlock()
-	if l := c.lanes[laneKey{sub, 0}]; paused == (l != nil && l.paused) {
+	if paused == c.paused(sub) {
 		return nil, connect.NewError(connect.CodeFailedPrecondition, "subscriber already in requested state")
 	}
 	marker := cellstate.Marker{Paused: paused, HandlerVersion: c.handlerVersion(sub)}
@@ -924,7 +923,7 @@ func (c *Cluster) PauseSubscriber(ctx context.Context, r *v1.PauseSubscriberRequ
 	for j := range c.logs {
 		k := laneKey{sub, j}
 		if c.lanes[k] == nil {
-			c.lanes[k] = &testLane{unstarted: true}
+			c.lanes[k] = c.newLane(sub)
 		}
 		c.lanes[k].paused = paused
 		c.lanes[k].Lane = c.lanes[k].Restart(time.Now())
@@ -969,10 +968,21 @@ func (c *Cluster) startLanes(sub string) {
 	for j := range c.logs {
 		k := laneKey{sub, j}
 		if c.lanes[k] == nil {
-			c.lanes[k] = &testLane{}
+			c.lanes[k] = c.newLane(sub)
 		}
 		c.lanes[k].unstarted = false
 	}
+}
+
+// newLane is a lane of a subscriber that has none on its shard.
+func (c *Cluster) newLane(sub string) *testLane {
+	return &testLane{unstarted: true, paused: c.paused(sub)}
+}
+
+// paused reads the marker, which says the same as every lane.
+func (c *Cluster) paused(sub string) bool {
+	control, err := cellstate.Snapshot(nil, c.state[0][cellstate.GenerationKey(sub)], c.Restored())
+	return err != nil || control.GetPaused()
 }
 
 func (c *Cluster) handlerVersion(sub string) uint64 {
@@ -985,7 +995,7 @@ func (c *Cluster) handlerVersion(sub string) uint64 {
 // moveVersion revokes active grants by changing their identity. The lease
 // stays, so the old handler has time to stop before the next delivery.
 func (c *Cluster) moveVersion(sub string, version uint64, audit ...*v1.StateChange) error {
-	marker := cellstate.Marker{Paused: c.lanes[laneKey{sub, 0}].paused, HandlerVersion: version}
+	marker := cellstate.Marker{Paused: c.paused(sub), HandlerVersion: version}
 	if _, err := c.applyState(cellstate.Mark(sub, marker, audit...)); err != nil {
 		return err
 	}
@@ -993,7 +1003,7 @@ func (c *Cluster) moveVersion(sub string, version uint64, audit ...*v1.StateChan
 		k := laneKey{sub, j}
 		l := c.lanes[k]
 		if l == nil {
-			l = &testLane{unstarted: true}
+			l = c.newLane(sub)
 			c.lanes[k] = l
 		}
 		l.version = version

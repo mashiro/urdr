@@ -66,7 +66,7 @@ func (g *gateway) GetState(ctx context.Context, r *v.GetStateRequest) (*v.GetSta
 	if err := cellstate.Validate(g.shards, r.GetShard(), r.GetKeys()...); err != nil {
 		return nil, err
 	}
-	return run(ctx, g.db.ReadTransact, func(tx fdb.ReadTransaction) (*v.GetStateResponse, error) {
+	return read(ctx, g, func(tx fdb.ReadTransaction) (*v.GetStateResponse, error) {
 		var marker fdb.FutureByteSlice
 		k := cellstate.GenerationKey(r.GetSubscriber())
 		if r.GetSubscriber() != "" {
@@ -83,7 +83,7 @@ func (g *gateway) GetState(ctx context.Context, r *v.GetStateRequest) (*v.GetSta
 				return nil, err
 			}
 		}
-		return cellstate.Snapshot(entries, e)
+		return cellstate.Snapshot(entries, e, g.log.Restored())
 	})
 }
 
@@ -91,10 +91,7 @@ func (g *gateway) ScanState(ctx context.Context, r *v.ScanStateRequest) (*v.Scan
 	if err := cellstate.Validate(g.shards, r.GetShard()); err != nil {
 		return nil, err
 	}
-	if r.GetLimit() == 0 {
-		return &v.ScanStateResponse{}, nil
-	}
-	if id := r.GetPoller(); id != "" && r.GetAfter() == "" && r.GetPrefix() == g.dueQueue() {
+	if id := r.GetPoller(); id != "" && r.GetLimit() != 0 && r.GetAfter() == "" && r.GetPrefix() == g.dueQueue() {
 		if len(id) > 128 {
 			return nil, invalid()
 		}
@@ -104,10 +101,10 @@ func (g *gateway) ScanState(ctx context.Context, r *v.ScanStateRequest) (*v.Scan
 	if err != nil {
 		return nil, err
 	}
-	if bytes.Compare(rng.Begin.FDBKey(), rng.End.FDBKey()) >= 0 {
-		return &v.ScanStateResponse{}, nil
-	}
-	return run(ctx, g.db.ReadTransact, func(tx fdb.ReadTransaction) (*v.ScanStateResponse, error) {
+	return read(ctx, g, func(tx fdb.ReadTransaction) (*v.ScanStateResponse, error) {
+		if r.GetLimit() == 0 || bytes.Compare(rng.Begin.FDBKey(), rng.End.FDBKey()) >= 0 {
+			return &v.ScanStateResponse{}, nil
+		}
 		return g.scanPage(tx, r, rng)
 	})
 }
@@ -200,7 +197,7 @@ func (g *gateway) applyState(tx fdb.Transaction, r *v.ApplyStateRequest) (*v.App
 			s, err := g.subscriber(tx.Snapshot(), name)
 			return s.owners(), err
 		}
-		if err := cellstate.CheckSubscriber(control[0], control[1], r, owners); err != nil {
+		if err := cellstate.CheckSubscriber(control[0], control[1], r, g.log.Restored(), owners); err != nil {
 			return nil, err
 		}
 	}

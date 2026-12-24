@@ -12,6 +12,7 @@ import (
 
 	"github.com/mashiro/urdr"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/internal/cellstate"
 	"github.com/mashiro/urdr/store"
 )
 
@@ -33,10 +34,7 @@ type PlacementSample struct {
 // SubscriberProgress reads all shard counters and each named subscriber's lanes
 // at one read version.
 func (g *gateway) SubscriberProgress(ctx context.Context, names []string) ([]urdr.Progress, error) {
-	if len(names) == 0 {
-		return nil, nil
-	}
-	out, err := run(ctx, g.db.ReadTransact, func(tx fdb.ReadTransaction) (*[]urdr.Progress, error) {
+	out, err := read(ctx, g, func(tx fdb.ReadTransaction) (*[]urdr.Progress, error) {
 		tails := make([]fdb.FutureByteSlice, g.shards)
 		for j := range g.shards {
 			tails[j] = tx.Get(g.key(j, "counter"))
@@ -68,8 +66,11 @@ func (g *gateway) SubscriberProgress(ctx context.Context, names []string) ([]urd
 			var lag time.Duration
 			halted, paused, unplaced := false, false, false
 			var version uint64
+			missing := false
 			for j := range g.shards {
-				l, err := readLane(lanes[i][j].MustGet())
+				raw := lanes[i][j].MustGet()
+				missing = missing || raw == nil
+				l, err := readLane(raw)
 				version = max(version, l.HandlerVersion)
 				if err != nil || l.Halted || !g.validLane(l, counts[j]) {
 					halted = true
@@ -96,6 +97,19 @@ func (g *gateway) SubscriberProgress(ctx context.Context, names []string) ([]urd
 						lag = max(lag, time.Since(time.UnixMicro(at)))
 					}
 				}
+			}
+			if missing {
+				// The marker tells what such a lane will be.
+				key := cellstate.GenerationKey(name)
+				entries, err := g.readState(tx, 0, []string{key})
+				if err != nil {
+					return nil, err
+				}
+				marker, err := cellstate.Snapshot(nil, entries[0], g.log.Restored())
+				if err != nil {
+					return nil, err
+				}
+				paused = paused || marker.GetPaused()
 			}
 			var behind uint64
 			if total > acked {
@@ -127,7 +141,7 @@ func (g *gateway) SubscriberProgress(ctx context.Context, names []string) ([]urd
 
 // Progress reads all shard counters and subscriber checkpoints at one read version.
 func (g *gateway) Progress(name string) (uint64, uint64, error) {
-	result, err := g.db.ReadTransact(func(tx fdb.ReadTransaction) (any, error) {
+	totals, err := read(context.Background(), g, func(tx fdb.ReadTransaction) (*[2]uint64, error) {
 		tails := make([]fdb.FutureByteSlice, g.shards)
 		lanes := make([]fdb.FutureByteSlice, g.shards)
 		for j := range g.shards {
@@ -147,12 +161,11 @@ func (g *gateway) Progress(name string) (uint64, uint64, error) {
 			totals[0] += n
 			totals[1] += l.Checkpoint
 		}
-		return totals, nil
+		return &totals, nil
 	})
 	if err != nil {
 		return 0, 0, err
 	}
-	totals := result.([2]uint64)
 	return totals[0], totals[1], nil
 }
 

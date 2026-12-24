@@ -34,7 +34,8 @@ Change the model in the same change as the protocol.
 | [Checkpoint](protocol/Checkpoint.qnt) | A client of the event service saves its cursor after it handled an event, and restarts. | `subscriber.follow` | `TestASubscriberHandlesEachEventAndKeepsItsPlace`, `TestASubscriberNamingAShardTwiceReceivesItsEventsOnce` |
 | [Cells](protocol/Cells.qnt) | Two FoundationDB databases bind their sources. Workers copy events to SQL before they acknowledge them. | `store/foundationdb.copyAndAdvance`, `store/foundationdb/internal/history.Save` | `TestCells`, `TestRecovery`, `TestSourceScope` |
 | [Stamps](protocol/Stamps.qnt) | FoundationDB transactions commit decisions in groups, and a reader resumes between events of one transaction. | `store/foundationdb.commitPacket`, `store/foundationdb.commitStampedGroup`, `store/foundationdb.stampedPage` | `TestPacket`, `TestBlockPositions`, `TestPacketWidth`, `TestRecovery` |
-| [Restore](protocol/Restore.qnt) | One backup is restored twice, or the epoch changes in place, while processes from before still write, acknowledge and wait. | `internal/restore.Begin`, `internal/logposition.EpochAt`, `internal/commandtoken.Verify`, `store/postgres.Isolate`, `store/postgres.fenceSQL`, `store/postgres.checkEnds`, `store/foundationdb.startEpoch`, `store/foundationdb.endEpoch`, `store/foundationdb.guard`, `store/foundationdb.auditIn`, `store/foundationdb.checkEnds` | `TestRestore`, `TestInterruptedIsolate`, `TestOldHintAfterRestore`, `TestAuditAfterRestore`, `TestEventIDsSurviveARestore` |
+| [Restore](protocol/Restore.qnt) | A database goes back to its first backup or a later one up to two times, or its epoch changes in place, also while it is isolated. Processes from before still write, acknowledge, wait and query with the events they kept. | `internal/restore.Begin`, `internal/logposition.EpochAt`, `internal/commandtoken.Verify`, `store/postgres.Isolate`, `store/postgres.fenceSQL`, `store/postgres.inEpoch`, `store/foundationdb.startEpoch`, `store/foundationdb.endEpoch`, `store/foundationdb.guard`, `store/foundationdb.auditIn`, `store/foundationdb.read` | `TestRestore`, `TestInterruptedIsolate`, `TestOldHintAfterRestore`, `TestAuditAfterRestore`, `TestEventIDsSurviveARestore` |
+| [Holds](protocol/Holds.qnt) | Subscribers register, copy each other, lose their lanes and get resumed in a Cell that is restored up to two times. | `internal/cellstate.Snapshot`, `internal/restore.Pause`, `store/postgres.markerPaused`, `store/postgres.StartSubscriber`, `store/postgres.PauseSubscriber`, `store/postgres.Isolate`, `store/postgres.subscribers`, `store/foundationdb.controlled`, `store/foundationdb.StartSubscriber`, `store/foundationdb.PauseSubscriber`, `store/foundationdb.isolating`, `store/foundationdb.holdSubscriber`, `store/foundationdb.subscribers` | `TestRestore`, `TestClearedLanesAfterRestore`, `TestSlowIsolate`, `TestEventIDsSurviveARestore` |
 | [Domain](protocol/Domain.qnt) | Streams of two types share an ID and a command ID in one domain. | `store.Shard`, `store/foundationdb.streamKey` | `TestDomain`, `TestTypedPacket`, `TestDecisionIndexNeedsEveryDecision` |
 
 [cases](cases) lists the protocol configurations. Each `normal` row gives
@@ -55,10 +56,18 @@ For example, [protocol/Tokens](protocol/Tokens.qnt) checks the command's
 whole range when a subscriber inherits parked work. The `leftover` and
 `uncounted` cases leave stale data behind when an operator clears a
 lane. Both let a wait succeed before the copy handles the whole command.
-[protocol/Restore](protocol/Restore.qnt) checks event IDs, tokens and late
-transactions after a restore. It assumes, as the
+[protocol/Restore](protocol/Restore.qnt) checks event IDs, tokens, queries and
+late transactions after a restore. It assumes, as the
 [procedure](../docs/OPERATIONS.md#restoring-an-earlier-state) requires, that
-nothing writes between the restore and `Isolate`.
+nothing writes between the restore and `Isolate` and that no epoch is used for
+two restores. The `reuse` case shows what happens otherwise.
+[protocol/Holds](protocol/Holds.qnt) checks that no subscriber runs after a
+restore before an operator resumes it, and that a resumed one goes on.
+Neither model covers revoked grants, the epoch in HTTP requests, the query period
+of tokens, held schedules, the version of a FoundationDB cluster or the checks
+that compare a database with its recorded ends when it opens. Only Go tests cover
+those: `TestRestore`, `TestRequestsWithoutAnEpoch`, `TestTokenExpiry`,
+`TestRestoreToAnOlderCluster` and `TestOpenRefusesAMixedRestore`.
 [protocol/Halts](protocol/Halts.qnt) checks ownership during audit, lane
 repair and loss of a registration. The models use small bounds and assume
 atomic store operations. The Go tests exercise the adapters.

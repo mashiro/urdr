@@ -24,7 +24,7 @@ func (g *gateway) ReadEvent(ctx context.Context, r *v.ReadEventRequest) (*v.Read
 	if err != nil {
 		return nil, err
 	}
-	return run(ctx, g.db.ReadTransact, func(tx fdb.ReadTransaction) (*v.ReadEventResponse, error) {
+	return read(ctx, g, func(tx fdb.ReadTransaction) (*v.ReadEventResponse, error) {
 		key := g.key(j, "log", stamp)
 		raw := tx.Get(key).MustGet()
 		if raw == nil {
@@ -52,7 +52,7 @@ func (g *gateway) ListStreams(ctx context.Context, r *v.Inspection_ListStreamsRe
 	if r.GetAfterId() != "" {
 		first = g.shard(store.StreamRef{Type: typ, ID: r.GetAfterId()})
 	}
-	return run(ctx, g.db.ReadTransact, func(tx fdb.ReadTransaction) (*v.Inspection_ListStreamsResponse, error) {
+	return read(ctx, g, func(tx fdb.ReadTransaction) (*v.Inspection_ListStreamsResponse, error) {
 		var heads []*v.StreamSummary
 		for j := first; j < g.shards; j++ {
 			filter := store.StreamFilter{Type: typ, Prefix: r.GetIdPrefix()}
@@ -125,15 +125,11 @@ type reverseLane struct {
 }
 
 func (g *gateway) captureLatest(ctx context.Context, withCuts bool) (*reverseScan, error) {
-	return run(ctx, g.db.ReadTransact, func(tx fdb.ReadTransaction) (*reverseScan, error) {
+	return read(ctx, g, func(tx fdb.ReadTransaction) (*reverseScan, error) {
 		scan := new(reverseScan)
-		audit := tx.Get(g.auditKey())
 		counters := make([]fdb.FutureByteSlice, g.shards)
 		for j := range counters {
 			counters[j] = tx.Get(g.key(j, "counter"))
-		}
-		if _, err := g.auditIn(audit.MustGet()); err != nil {
-			return nil, err
 		}
 		ranges := make([]fdb.RangeResult, g.shards)
 		for j, f := range counters {
@@ -174,7 +170,7 @@ func (g *gateway) captureLatest(ctx context.Context, withCuts bool) (*reverseSca
 }
 
 func (l *reverseLane) load(ctx context.Context, g *gateway, end fdb.Key) error {
-	page, err := run(ctx, g.db.ReadTransact, func(tx fdb.ReadTransaction) (*[]fdb.KeyValue, error) {
+	page, err := read(ctx, g, func(tx fdb.ReadTransaction) (*[]fdb.KeyValue, error) {
 		rng := fdb.KeyRange{Begin: l.prefix, End: end}
 		rows := tx.GetRange(rng, fdb.RangeOptions{Reverse: true, Limit: 64}).GetSliceOrPanic()
 		if len(rows) == 0 || uint64(len(rows)) > l.remaining {

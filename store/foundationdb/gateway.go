@@ -271,7 +271,7 @@ func (g *gateway) readWindow(ctx context.Context, r *v.ReadHistoryRequest, limit
 		copies = func() map[uint64]*v.ClusterRecord { <-ready; return rows }
 	}
 
-	return run(ctx, g.db.ReadTransact, func(tx fdb.ReadTransaction) (*v.ReadHistoryResponse, error) {
+	return read(ctx, g, func(tx fdb.ReadTransaction) (*v.ReadHistoryResponse, error) {
 		headF := tx.Get(g.streamKey("head", ref))
 		sv := r.GetSnapshotStateVersion()
 		var snapF fdb.FutureByteSlice
@@ -334,7 +334,7 @@ func (g *gateway) ReadStreamPage(ctx context.Context, r *v.ReadStreamPageRequest
 	if reqLimit := int(r.GetLimit()); reqLimit > 0 && reqLimit < limit {
 		limit = reqLimit
 	}
-	return run(ctx, g.db.ReadTransact, func(tx fdb.ReadTransaction) (*v.ReadStreamPageResponse, error) {
+	return read(ctx, g, func(tx fdb.ReadTransaction) (*v.ReadStreamPageResponse, error) {
 		raw := tx.Get(g.streamKey("head", ref)).MustGet()
 		n, err := g.headNumber(raw)
 		if err != nil {
@@ -394,7 +394,7 @@ func (g *gateway) LookupDecision(ctx context.Context, r *v.LookupDecisionRequest
 
 	var t timing
 	defer func() { t.keep(ctx, timing.lookup) }()
-	return run(ctx, g.db.ReadTransact, func(tx fdb.ReadTransaction) (*v.LookupDecisionResponse, error) {
+	return read(ctx, g, func(tx fdb.ReadTransaction) (*v.LookupDecisionResponse, error) {
 		t.begin()
 		ref := streamRef(r)
 		j := g.shard(ref)

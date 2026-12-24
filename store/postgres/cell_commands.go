@@ -17,7 +17,9 @@ import (
 )
 
 func storageError(err error) error {
-	switch {
+	switch err = fenced(err); {
+	case err == nil:
+		return nil
 	case cellatomic.IsRestored(err):
 		return err
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
@@ -111,9 +113,6 @@ func (c *cell) ReadStreamPage(ctx context.Context, r *v1.ReadStreamPageRequest) 
 		}
 		rng = store.Range{Before: before, Limit: limit + 1, Newest: true}
 	} else {
-		if before > 0 && after >= before {
-			return v1.ReadStreamPageResponse_builder{}.Build(), nil
-		}
 		rng = store.Range{After: after, Before: before, Limit: limit + 1}
 	}
 	var raw []store.Record

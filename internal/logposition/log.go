@@ -142,6 +142,10 @@ func (l Log) Shards() int { return l.shards }
 // Epoch returns the epoch of new events. It changes with every restore.
 func (l Log) Epoch() string { return l.history.Current() }
 
+// Restored reports whether the log ever went back to a backup. No name of a
+// subscriber is new to such a log, because the restore can have removed it.
+func (l Log) Restored() bool { return len(l.history) > 1 }
+
 // History returns the epochs of the log.
 func (l Log) History() History { return l.history }
 
@@ -188,7 +192,7 @@ func (l Log) epochAt(p place) string {
 // place.
 func (l Log) EndsAfter(shard int, local string) bool {
 	past := l.history[:len(l.history)-1]
-	if len(past) == 0 {
+	if len(past) == 0 || shard < 0 || shard >= l.shards {
 		return false
 	}
 	end, ended := l.place(past[len(past)-1].Ends[shard])

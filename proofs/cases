@@ -27,11 +27,19 @@ Parking-mark covered
 Parking-normal 1058 covered ordered
 Parking-overlap covered
 Parking-wait covered
+Holds-clear going
+Holds-copy held
+Holds-default held
+Holds-late going
+Holds-normal 7280 held going
+Holds-strict going
+Holds-unlisted held
 Restore-check stable
 Restore-early stable
 Restore-fence covered
-Restore-normal 18651 unique stable covered truthful
+Restore-normal 218175 unique stable covered truthful current
 Restore-order stable
+Restore-query current
 Restore-reuse unique
 Restore-token truthful
 Stamps-blind atomic

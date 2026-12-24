@@ -2,18 +2,23 @@ package postgres_test
 
 import (
 	"context"
+	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"connectrpc.com/connect/v2"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/mashiro/urdr"
 	"github.com/mashiro/urdr/celltest"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/internal/cellatomic"
 	"github.com/mashiro/urdr/internal/testutil/remotetest"
 	"github.com/mashiro/urdr/recovery"
+	"github.com/mashiro/urdr/store"
 	"github.com/mashiro/urdr/store/postgres"
 	"github.com/mashiro/urdr/store/postgres/postgrestest"
 )
@@ -66,6 +71,205 @@ func TestTokenExpiry(t *testing.T) {
 	})
 }
 
+func approval(r *recovery.Report) recovery.Approval {
+	a := recovery.Approval{Epoch: r.Epoch, Digest: r.Digest(), Operator: "test", Evidence: map[recovery.Question]string{}}
+	for _, q := range r.Questions {
+		a.Evidence[q] = "known"
+	}
+	return a
+}
+
+func (s pgStorage) isolate(t *testing.T) (recovery.Storage, *recovery.Report) {
+	t.Helper()
+	r, err := s.Recover(t.Context())
+	if err == nil {
+		err = r.Isolate(t.Context(), recovery.NewEpoch())
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	report, err := r.Inspect(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r, report
+}
+
+// The marker of a subscriber outlives its lanes. An approved subscriber goes on
+// without them until another restore.
+func TestClearedLanesAfterRestore(t *testing.T) {
+	ctx := t.Context()
+	s := pgStorage{t, postgrestest.Pool(t)}
+	c, err := s.Open(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.CommitDecision(ctx, v.CommitDecisionRequest_builder{StreamType: "cart", StreamId: "a", Command: "add", CommandId: "k",
+		Events: []*v.DecidedEvent{v.DecidedEvent_builder{EventCase: "added"}.Build()}}.Build()); err != nil {
+		t.Fatal(err)
+	}
+	start := func(t *testing.T, c urdr.Cell, name string) {
+		t.Helper()
+		if _, err := c.StartSubscriber(ctx, v.StartSubscriberRequest_builder{Subscriber: name}.Build()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	clearLanes := func(t *testing.T) {
+		t.Helper()
+		if _, err := s.pool.Exec(ctx, `DELETE FROM urdr_grants`); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reopen := func(t *testing.T, listed ...string) urdr.Cell {
+		t.Helper()
+		r, report := s.isolate(t)
+		if !slices.Equal(report.Subscribers, listed) || len(report.Problems) != 0 {
+			t.Fatalf("report %+v, want the subscribers %q", report, listed)
+		}
+		if err := r.Resume(ctx, approval(report)); err != nil {
+			t.Fatal(err)
+		}
+		c, err := s.Open(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	pulls := func(t *testing.T, c urdr.Cell, name string, want int) {
+		t.Helper()
+		d, err := c.PullDelivery(ctx, v.PullDeliveryRequest_builder{Subscriber: name}.Build())
+		if n := len(d.GetGrant().GetRecords()); err != nil || n != want {
+			t.Fatalf("%s got %d events, %v; want %d", name, n, err, want)
+		}
+	}
+	start(t, c, "list")
+	clearLanes(t)
+	pulls(t, c, "list", 1) // Nothing was ever restored.
+	clearLanes(t)
+
+	c = reopen(t)
+	start(t, c, "list")
+	pulls(t, c, "list", 0)
+	if _, err := c.PauseSubscriber(ctx, v.PauseSubscriberRequest_builder{Subscriber: "list"}.Build()); err != nil {
+		t.Fatal(err)
+	}
+	clearLanes(t)
+	ps, err := c.SubscriberProgress(ctx, []string{"list", "mail"})
+	if err != nil || ps[0].Paused || !ps[1].Paused {
+		t.Fatalf("progress without lanes %+v, %v", ps, err)
+	}
+	start(t, c, "list")
+	pulls(t, c, "list", 1)
+	clearLanes(t)
+
+	c = reopen(t, "list")
+	start(t, c, "list")
+	pulls(t, c, "list", 0)
+}
+
+// A process from before a restore cleans up with its own settings and its own
+// idea of what is over. It must not remove an outcome.
+func TestAStaleProcessKeepsOutcomes(t *testing.T) {
+	ctx := t.Context()
+	s := pgStorage{t, postgrestest.Pool(t)}
+	commit := func(c urdr.Cell, id string) error {
+		_, err := c.CommitDecision(ctx, v.CommitDecisionRequest_builder{StreamType: "cart", StreamId: id, Command: "add", CommandId: id, EphemeralOutcome: true,
+			Events: []*v.DecidedEvent{v.DecidedEvent_builder{EventCase: "added"}.Build()}}.Build())
+		return err
+	}
+	open := func() urdr.Cell {
+		c, err := s.Open(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	left := func() (n int) {
+		if err := s.pool.QueryRow(ctx, `SELECT count(*) FROM urdr_commands WHERE stream_id='a'`).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	if err := commit(open(), "a"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.pool.Exec(ctx, `UPDATE urdr_commands SET recorded_at=now()-interval '1 day'`); err != nil {
+		t.Fatal(err)
+	}
+	// The first command of a process cleans up.
+	stale := open()
+	r, report := s.isolate(t)
+	if err := r.Resume(ctx, approval(report)); err != nil {
+		t.Fatal(err)
+	}
+	if err := commit(stale, "b"); !urdr.BeforeRestore(err) || left() != 1 {
+		t.Fatalf("after a stale command (%v) %d outcomes are left, want 1", err, left())
+	}
+	if err := commit(open(), "c"); err != nil || left() != 0 {
+		t.Fatalf("after a command (%v) %d outcomes are left, want 0", err, left())
+	}
+}
+
+// TestDuplicateOutcomeAfterRestore covers a duplicate whose append could not
+// read the recorded outcome. The query that follows can come after a restore,
+// which must not look like an outcome that is only missing.
+func TestDuplicateOutcomeAfterRestore(t *testing.T) {
+	ctx := t.Context()
+	s := pgStorage{t, postgrestest.Pool(t)}
+	open := func() urdr.Cell {
+		c, err := s.Open(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	stream := store.StreamRef{Type: "cart", ID: "a"}
+	stale := open()
+	if _, err := stale.CommitDecision(ctx, v.CommitDecisionRequest_builder{StreamType: stream.Type, StreamId: stream.ID, Command: "add", CommandId: "stored",
+		Events: []*v.DecidedEvent{v.DecidedEvent_builder{EventCase: "added"}.Build()}}.Build()); err != nil {
+		t.Fatal(err)
+	}
+	r, report := s.isolate(t)
+	if err := r.Resume(ctx, approval(report)); err != nil {
+		t.Fatal(err)
+	}
+	unread := errors.Join(store.ErrDuplicateCommand, pgx.ErrNoRows)
+	for _, id := range []string{"stored", "missing"} {
+		if _, err := postgres.DuplicateOutcome(ctx, stale, unread, stream, id); !cellatomic.IsRestored(err) {
+			t.Errorf("a stale process reads the %s outcome = %v, want the restore", id, err)
+		}
+	}
+	current := open()
+	if out, err := postgres.DuplicateOutcome(ctx, current, unread, stream, "stored"); err != nil || out.Command != "add" {
+		t.Errorf("the stored outcome = %+v, %v", out, err)
+	}
+	if _, err := postgres.DuplicateOutcome(ctx, current, unread, stream, "missing"); connect.CodeOf(err) != connect.CodeUnavailable || cellatomic.IsRestored(err) {
+		t.Errorf("a missing outcome = %v, want Unavailable", err)
+	}
+}
+
+// TestOpenRefusesAnotherShard opens a database with a counter that no process
+// would continue. Isolate must work, so that Inspect can report it.
+func TestOpenRefusesAnotherShard(t *testing.T) {
+	for _, shard := range []int{-1, 99} {
+		ctx := t.Context()
+		s := pgStorage{t, postgrestest.Pool(t)}
+		if _, err := s.Open(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.pool.Exec(ctx, `INSERT INTO urdr_shards(shard,seq) VALUES ($1,3)`, shard); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.Open(ctx); connect.CodeOf(err) != connect.CodeDataLoss {
+			t.Fatalf("opened with a shard %d: %v", shard, err)
+		}
+		_, report := s.isolate(t)
+		if len(report.Problems) != 1 || report.Problems[0].Check != "shards" {
+			t.Fatalf("problems with a shard %d: %+v", shard, report.Problems)
+		}
+	}
+}
+
 // TestInspectFindsDamage changes one row of an isolated database at a time.
 func TestInspectFindsDamage(t *testing.T) {
 	ctx := t.Context()
@@ -108,8 +312,14 @@ func TestInspectFindsDamage(t *testing.T) {
 		"deletions": `INSERT INTO urdr_deleted SELECT shard,stream_type,stream_id,now() FROM urdr_streams`,
 		"outcomes":  `UPDATE urdr_commands SET last_seq=last_seq-1 WHERE stream_id='a'`,
 		"outcomes ": `UPDATE urdr_commands SET epoch='elsewhere'`,
-		"progress":  `UPDATE urdr_grants SET checkpoint=99`,
-		"progress ": `UPDATE urdr_grants SET paused=false`,
+		// Without its events, a stream was either deleted or lost.
+		"outcomes  ":   `WITH e AS (DELETE FROM urdr_events), s AS (DELETE FROM urdr_streams) UPDATE urdr_shards SET seq=0`,
+		"outcomes   ":  `DELETE FROM urdr_deleted`,
+		"outcomes    ": `UPDATE urdr_commands SET events=0,last_seq=0,version=9 WHERE stream_id='a'`,
+		"shards ":      `INSERT INTO urdr_shards(shard,seq) VALUES (99,3)`,
+		"shards  ":     `INSERT INTO urdr_shards(shard,seq) VALUES (-1,3)`,
+		"progress":     `UPDATE urdr_grants SET checkpoint=99`,
+		"progress ":    `UPDATE urdr_grants SET paused=false`,
 	} {
 		t.Run(want, func(t *testing.T) {
 			copied := pgStorage{t, backup()}
@@ -131,11 +341,7 @@ func TestInspectFindsDamage(t *testing.T) {
 			if !found {
 				t.Fatalf("problems %+v", report.Problems)
 			}
-			approval := recovery.Approval{Epoch: report.Epoch, Digest: report.Digest(), Operator: "test", Evidence: map[recovery.Question]string{}}
-			for _, q := range report.Questions {
-				approval.Evidence[q] = "known"
-			}
-			if err := r.Resume(ctx, approval); connect.CodeOf(err) != connect.CodeFailedPrecondition {
+			if err := r.Resume(ctx, approval(report)); connect.CodeOf(err) != connect.CodeFailedPrecondition {
 				t.Fatal("resumed a damaged database", err)
 			}
 		})

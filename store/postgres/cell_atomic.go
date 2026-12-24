@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
+	"time"
 
 	"connectrpc.com/connect/v2"
 
@@ -81,15 +82,8 @@ func (c *cell) CommitAtomic(ctx context.Context, req *v.CommitAtomicRequest) (*v
 	}
 	replayed := errors.Is(err, store.ErrDuplicateCommand)
 	if replayed {
-		var taken *store.DuplicateCommandError
-		if errors.As(err, &taken) {
-			out = taken.Outcome
-		} else {
-			var found bool
-			out, found, err = c.db.Outcome(ctx, key, a.Retention)
-			if err != nil || !found {
-				return nil, connect.NewError(connect.CodeUnavailable, "command outcome unavailable")
-			}
+		if out, err = c.duplicateOutcome(ctx, err, key, a.Retention); err != nil {
+			return nil, err
 		}
 	} else if connect.CodeOf(err) == connect.CodeResourceExhausted {
 		return nil, err
@@ -99,6 +93,24 @@ func (c *cell) CommitAtomic(ctx context.Context, req *v.CommitAtomicRequest) (*v
 		return nil, storageError(err)
 	}
 	return c.atomicResponse(out, refs, f.GetCommand(), hash[:], replayed)
+}
+
+// duplicateOutcome returns the recorded outcome of a command from the error of
+// its append. An append that could not read the outcome needs another query,
+// and a restore can come before it.
+func (c *cell) duplicateOutcome(ctx context.Context, duplicate error, key string, retention time.Duration) (store.Outcome, error) {
+	var taken *store.DuplicateCommandError
+	if errors.As(duplicate, &taken) {
+		return taken.Outcome, nil
+	}
+	out, found, err := c.db.Outcome(ctx, key, retention)
+	if err != nil {
+		return store.Outcome{}, storageError(err)
+	}
+	if !found {
+		return store.Outcome{}, connect.NewError(connect.CodeUnavailable, "command outcome unavailable")
+	}
+	return out, nil
 }
 
 func (c *cell) atomicResponse(out store.Outcome, refs []store.StreamRef, name string, hash []byte, replayed bool) (*v.CommitAtomicResponse, error) {

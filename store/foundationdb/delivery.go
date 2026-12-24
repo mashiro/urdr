@@ -366,7 +366,7 @@ func (g *gateway) unplacedDelivery(tx fdb.ReadTransaction, r *v.PullDeliveryRequ
 	if err != nil {
 		return nil, err
 	}
-	marker, err := cellstate.Snapshot(nil, control[0])
+	marker, err := cellstate.Snapshot(nil, control[0], g.log.Restored())
 	if err != nil {
 		return nil, err
 	}
@@ -609,7 +609,7 @@ func (g *gateway) CaptureReplay(ctx context.Context, r *v.CaptureReplayRequest) 
 			return nil, invalid()
 		}
 	}
-	return run(ctx, g.db.ReadTransact, func(tx fdb.ReadTransaction) (*v.CaptureReplayResponse, error) {
+	return read(ctx, g, func(tx fdb.ReadTransaction) (*v.CaptureReplayResponse, error) {
 		tails := make([]fdb.FutureByteSlice, g.shards)
 		for j := range g.shards {
 			tails[j] = tx.Get(g.key(j, "counter"))
@@ -675,15 +675,15 @@ func (g *gateway) readReplay(ctx context.Context, r *v.ReadReplayRequest, audit 
 		if err != nil {
 			return nil, invalid()
 		}
-		if bytes.Compare(afterStamp.Bytes(), endStamp.Bytes()) >= 0 {
-			return v.ReadReplayResponse_builder{NextPosition: r.GetEndPosition(), Done: true}.Build(), nil
-		}
 	}
 	limit := widePageSize
 	if reqLimit := int(r.GetLimit()); reqLimit > 0 && reqLimit < limit {
 		limit = reqLimit
 	}
-	return run(ctx, g.db.ReadTransact, func(tx fdb.ReadTransaction) (*v.ReadReplayResponse, error) {
+	return read(ctx, g, func(tx fdb.ReadTransaction) (*v.ReadReplayResponse, error) {
+		if hasAfter && bytes.Compare(afterStamp.Bytes(), endStamp.Bytes()) >= 0 {
+			return v.ReadReplayResponse_builder{NextPosition: r.GetEndPosition(), Done: true}.Build(), nil
+		}
 		if audit {
 			if e := g.audited(tx); e != nil {
 				return nil, e
@@ -1006,7 +1006,7 @@ func (g *gateway) startOwner(tx fdb.ReadTransaction, name string) ([]cellstate.O
 	}
 	var start startRecord
 	if json.Unmarshal(raw, &start) != nil {
-		return nil, connect.Errorf(connect.CodeDataLoss, "the start record of subscriber %q is damaged", name)
+		return nil, connect.Errorf(connect.CodeDataLoss, "the start record of subscriber %q is damaged: restore it, or clear it if every lane of the subscriber is healthy", name)
 	}
 	return []cellstate.Owner{{ContractID: start.ContractID, Started: true}}, nil
 }
@@ -1022,6 +1022,16 @@ func (g *gateway) recordStart(tx fdb.Transaction, name string, s subscriber, con
 // and the epoch are the same on every lane. A lane that is damaged or missing
 // takes them from the marker, so any lane can speak for the subscriber.
 func (g *gateway) subscriber(tx fdb.ReadTransaction, name string) (subscriber, error) {
+	s, err := g.controlled(tx, name)
+	if err == nil {
+		s.start, err = g.startOwner(tx, name)
+	}
+	return s, err
+}
+
+// controlled is subscriber without the start record, which a restore can find
+// damaged when it pauses the subscriber.
+func (g *gateway) controlled(tx fdb.ReadTransaction, name string) (subscriber, error) {
 	reads := make([]fdb.FutureByteSlice, g.shards)
 	for j := range reads {
 		reads[j] = tx.Get(g.key(j, "lane", name))
@@ -1030,15 +1040,11 @@ func (g *gateway) subscriber(tx fdb.ReadTransaction, name string) (subscriber, e
 	if err != nil {
 		return subscriber{}, err
 	}
-	marker, err := cellstate.Snapshot(nil, control[0])
+	marker, err := cellstate.Snapshot(nil, control[0], g.log.Restored())
 	if err != nil {
 		return subscriber{}, err
 	}
-	start, err := g.startOwner(tx, name)
-	if err != nil {
-		return subscriber{}, err
-	}
-	s := subscriber{lanes: make([]subscriberLane, g.shards), contract: control[1], start: start}
+	s := subscriber{lanes: make([]subscriberLane, g.shards), contract: control[1]}
 	for j, f := range reads {
 		raw := f.MustGet()
 		l, err := readLane(raw)

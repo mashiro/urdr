@@ -1,9 +1,11 @@
 package postgres
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strconv"
 
 	"connectrpc.com/connect/v2"
@@ -96,7 +98,8 @@ func (r recoveryStorage) Isolate(ctx context.Context, epoch string) error {
 		ends := make([]string, r.db.shards)
 		var end store.EventKey
 		if _, err := pgx.ForEachRow(rows, []any{&end.Shard, &end.Seq}, func() error {
-			if end.Seq > 0 {
+			// Inspect reports a shard that the database cannot have.
+			if end.Seq > 0 && end.Shard >= 0 && int(end.Shard) < len(ends) {
 				ends[end.Shard] = end.String()
 			}
 			return nil
@@ -123,18 +126,40 @@ func (r recoveryStorage) Isolate(ctx context.Context, epoch string) error {
 				return err
 			}
 		}
-		rows, err = tx.Query(ctx, `WITH held AS (UPDATE urdr_grants SET paused=true,epoch=epoch+1,`+restartLane+`,
- grant_id=NULL,end_seq=NULL,issued_at=NULL,expires_at=NULL,catch_up=NULL RETURNING name,handler_version)
- SELECT name,max(handler_version) FROM held GROUP BY name`)
-		if err != nil {
+		if _, err := tx.Exec(ctx, `UPDATE urdr_grants SET paused=true,epoch=epoch+1,`+restartLane+`,
+ grant_id=NULL,end_seq=NULL,issued_at=NULL,expires_at=NULL,catch_up=NULL`); err != nil {
 			return err
 		}
-		subs, err := pgx.CollectRows(rows, pgx.RowToStructByPos[restore.Subscriber])
+		subs, err := subscribers(ctx, tx)
 		if err != nil || len(subs) == 0 {
 			return err
 		}
-		return applyStateTx(ctx, tx, restore.Pause(subs...))
+		return r.db.applyState(ctx, tx, restore.Pause(subs...))
 	})
+}
+
+// subscribers returns every name with a lane or a marker, sorted by name. A
+// marker without a lane can say that the subscriber runs.
+func subscribers(ctx context.Context, tx pgx.Tx) ([]restore.Subscriber, error) {
+	rows, err := tx.Query(ctx, `SELECT name,max(handler_version) FROM urdr_grants GROUP BY name`)
+	if err != nil {
+		return nil, err
+	}
+	subs, err := pgx.CollectRows(rows, pgx.RowToStructByPos[restore.Subscriber])
+	if err != nil {
+		return nil, err
+	}
+	rows, err = tx.Query(ctx, `SELECT key,value FROM urdr_cell_state WHERE shard=0 AND starts_with(key,$1)`, cellstate.GenerationPrefix)
+	if err != nil {
+		return nil, err
+	}
+	var e v.StateEntry_builder
+	_, err = pgx.ForEachRow(rows, []any{&e.Key, &e.Value}, func() error {
+		subs = restore.Marked(subs, e.Build())
+		return nil
+	})
+	slices.SortFunc(subs, func(a, b restore.Subscriber) int { return cmp.Compare(a.Name, b.Name) })
+	return subs, err
 }
 
 func (r recoveryStorage) Inspect(ctx context.Context) (*recovery.Report, error) {
@@ -221,12 +246,12 @@ func (r recoveryStorage) inspect(ctx context.Context, tx pgx.Tx, b *binding, iso
 		{"deletions", "deleted streams that still have events", `SELECT count(*) FROM urdr_deleted d
  WHERE EXISTS(SELECT FROM urdr_events e WHERE e.shard=d.shard AND e.stream_type=d.stream_type AND e.stream_id=d.stream_id)
  OR EXISTS(SELECT FROM urdr_streams s WHERE s.stream_type=d.stream_type AND s.stream_id=d.stream_id)`, nil},
-		{"outcomes", "command outcomes that name other events than the log", `SELECT count(*) FROM urdr_commands c
- WHERE c.epoch<>ALL($1::text[]) OR EXISTS(
- SELECT FROM (VALUES (c.stream_type,c.stream_id,c.version,c.events,c.last_seq),(c.second_type,c.second_id,c.second_ver,c.second_events,c.second_seq)) w(type,id,version,events,seq)
- JOIN urdr_streams s ON s.stream_type=w.type AND s.stream_id=w.id
- WHERE w.events>0 AND NOT EXISTS(SELECT FROM urdr_events e WHERE e.shard=s.shard AND e.stream_type=w.type AND e.stream_id=w.id
- AND e.version=w.version AND e.seq=w.seq AND e.epoch=c.epoch))`, []any{epochs}},
+		{"outcomes", "command outcomes that name events or versions that the log does not have", `SELECT count(DISTINCT c.key) FROM urdr_commands c
+ CROSS JOIN LATERAL (VALUES (c.stream_type,c.stream_id,c.version,c.events,c.last_seq),(c.second_type,c.second_id,c.second_ver,c.second_events,c.second_seq)) w(type,id,version,events,seq)
+ LEFT JOIN urdr_deleted d ON d.stream_type=w.type AND d.stream_id=w.id
+ LEFT JOIN urdr_streams s ON s.stream_type=w.type AND s.stream_id=w.id
+ LEFT JOIN urdr_events e ON e.shard=s.shard AND e.stream_type=w.type AND e.stream_id=w.id AND e.version=w.version AND e.seq=w.seq AND e.epoch=c.epoch
+ WHERE c.epoch<>ALL($1::text[]) OR w.type<>'' AND d.stream_id IS NULL AND (w.version>coalesce(s.version,0) OR w.events>0 AND e.seq IS NULL)`, []any{epochs}},
 		{"progress", "subscribers that run, hold a grant or are ahead of the log", `SELECT count(*) FROM urdr_grants g
  LEFT JOIN urdr_shards s ON s.shard=g.shard
  WHERE NOT g.paused OR g.grant_id IS NOT NULL OR s.seq IS NULL OR g.checkpoint>s.seq OR g.start_seq>s.seq`, nil},
@@ -239,8 +264,15 @@ func (r recoveryStorage) inspect(ctx context.Context, tx pgx.Tx, b *binding, iso
 			report.Problems = append(report.Problems, recovery.Problem{Check: c.name, Detail: fmt.Sprintf("%d %s", n, c.detail)})
 		}
 	}
-	if err := tx.QueryRow(ctx, `SELECT (SELECT coalesce(sum(seq),0)::int8 FROM urdr_shards),ARRAY(SELECT DISTINCT name FROM urdr_grants ORDER BY name)`).Scan(&report.Events, &report.Subscribers); err != nil {
+	if err := tx.QueryRow(ctx, `SELECT coalesce(sum(seq),0)::int8 FROM urdr_shards`).Scan(&report.Events); err != nil {
 		return nil, err
+	}
+	subs, err := subscribers(ctx, tx)
+	if err != nil {
+		return nil, err
+	}
+	for _, s := range subs {
+		report.Subscribers = append(report.Subscribers, s.Name)
 	}
 	rows, err := tx.Query(ctx, `SELECT key,value FROM urdr_cell_state WHERE key LIKE $1`, cellstate.TimerPrefix+"%")
 	if err != nil {

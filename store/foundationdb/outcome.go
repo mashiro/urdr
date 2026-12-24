@@ -77,6 +77,23 @@ func parseOutcome(raw []byte) (*savedOutcome, error) {
 	return o, nil
 }
 
+// version is the one of the stream that the outcome is stored with. An empty
+// command marks a pair.
+func (o *savedOutcome) version() (uint64, error) {
+	if o.command == "" {
+		out := new(v.CommitAtomicResponse)
+		if proto.Unmarshal(o.response, out) != nil || len(out.GetVersions()) != 2 {
+			return 0, gap()
+		}
+		return out.GetVersions()[0], nil
+	}
+	out := new(v.CommitDecisionResponse)
+	if proto.Unmarshal(o.response, out) != nil {
+		return 0, gap()
+	}
+	return out.GetVersion(), nil
+}
+
 func (o *savedOutcome) expired(now time.Time) bool { return o.expires > 0 && now.Unix() >= o.expires }
 
 // decodeOutcome returns nil for a missing or expired outcome.
