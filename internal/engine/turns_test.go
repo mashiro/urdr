@@ -120,9 +120,13 @@ func TestACanceledWaitGivesItsPlaceBack(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		done := make(chan error, 1)
 		go func() {
-			_, _, _, err := ts.take(ctx, []store.StreamRef{b, a})
+			_, _, waited, err := ts.take(ctx, []store.StreamRef{b, a})
+			if waited != time.Second {
+				t.Errorf("the canceled command waited %v, want 1s", waited)
+			}
 			done <- err
 		}()
+		time.Sleep(time.Second)
 		synctest.Wait()
 		if _, _, _, err := ts.take(t.Context(), []store.StreamRef{b}); !errors.Is(err, errQueueFull) {
 			t.Fatalf("err = %v, want a full queue", err)

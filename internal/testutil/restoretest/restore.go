@@ -17,12 +17,7 @@ import (
 type account struct{ balance int64 }
 
 func (a account) Apply(e *testv1.AccountEvent) account {
-	switch e.WhichEvent() {
-	case testv1.AccountEvent_Deposited_case:
-		a.balance += e.GetDeposited().GetAmount()
-	case testv1.AccountEvent_Withdrawn_case:
-		a.balance -= e.GetWithdrawn().GetAmount()
-	}
+	a.balance += e.GetDeposited().GetAmount() - e.GetWithdrawn().GetAmount()
 	return a
 }
 

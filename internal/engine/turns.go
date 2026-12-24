@@ -45,8 +45,8 @@ type inTurn struct{}
 // of its streams is refused at once, before it takes a place. A command sent
 // while another has its turns in the same context, such as from a
 // decide function, takes none: waiting for a stream its sender holds
-// would never end. waited is how long the command waited, 0 when every
-// turn was free.
+// would never end. waited is how long the command waited, also in vain, and 0
+// when every turn was free.
 func (t *turns) take(ctx context.Context, streams []store.StreamRef) (in context.Context, give func(), waited time.Duration, err error) {
 	if ctx.Value(inTurn{}) != nil || len(streams) == 0 {
 		return ctx, func() {}, 0, nil
@@ -84,7 +84,7 @@ func (t *turns) take(ctx context.Context, streams []store.StreamRef) (in context
 			waited += time.Since(start)
 		case <-ctx.Done():
 			give()
-			return ctx, nil, 0, ctx.Err()
+			return ctx, nil, waited + time.Since(start), ctx.Err()
 		}
 	}
 	return context.WithValue(ctx, inTurn{}, true), give, waited, nil

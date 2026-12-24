@@ -905,6 +905,12 @@ urdr.ReactTo(fulfilment, orders, (*orderv1.OrderEvent).GetPlaced,
   before that, `app.Migrate` above all, set the SDK up first with
   `otel.Start` and pass the extension `otel.WithoutSDKSetup()`, as
   `otel.Startup` does for `urdr.Config.Telemetry`.
+- **Command outcomes**: `urdr.outcome` on a command's span and metrics is
+  `accepted`, `rejected` (recorded), `replayed`, `denied`, `stale` (another
+  `expected_version`), `overloaded`, `undecided` (a `Lookup` without a
+  decision), `contract` (a client's first question) or the Connect code of any
+  other error. `urdr.queue_us` on the span is how long the command waited for
+  its turn on the stream.
 - **Status & health**: `app.Status(ctx)` returns aggregated `TotalEvents`,
   `Behind`, `Lag`, `Parked`, `Paused`, `HandlerVersion`, and `Err` (with `Failing`, the event's position) for
   every reactor and relay. `app.Check()` checks database connectivity.

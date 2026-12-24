@@ -259,11 +259,11 @@ func (c *Command[S, C]) executeRemote(ctx context.Context, cmd C, run attempt, e
 			// The input is loaded and a recorded outcome found outside the
 			// turn. Commands on one stream then decide one after another.
 			in, give, waited, err := c.app.engine.TakeTurns(ctx, refs)
+			observation.waited = waited
 			if err != nil {
 				return zero, err
 			}
 			defer give()
-			observation.waited = waited
 			turned = true
 			ctx = in
 			if propose && tries == 0 {

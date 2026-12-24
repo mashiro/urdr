@@ -186,6 +186,11 @@ being dispatched. A retry waiting for its next attempt is excluded.
 Use `App.Status` for a storage count across all shards including retries
 past their original due time.
 
+A scheduled command that is not decided stays scheduled and is tried again
+with a growing delay, whatever the code of its error is. `urdr scheduled`
+shows it. When its error can never go away, such as a value that another
+stream keeps for good, remove it with `urdr unschedule`.
+
 A PostgreSQL Cell refuses a database containing legacy steps, timers,
 scheduled commands, failures, skips or operator requests. Keep such a
 database with its original application. There is no automatic conversion.
