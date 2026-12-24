@@ -26,6 +26,7 @@ func Run(t *testing.T, open func(*testing.T) urdr.Cell) {
 	t.Run("delete-race", func(t *testing.T) { cellDeleteRace(t, open(t)) })
 	t.Run("delete-subscribers", func(t *testing.T) { cellDeleteSubscribers(t, open(t)) })
 	t.Run("delete", func(t *testing.T) { cellDelete(t, open(t)) })
+	t.Run("emission", func(t *testing.T) { runEmission(t, open) })
 	t.Run("groups", func(t *testing.T) { checkGroups(t, open(t)) })
 	t.Run("group-late-source", func(t *testing.T) {
 		t.Run("empty", func(t *testing.T) { checkGroupLateSource(t, open(t), false) })

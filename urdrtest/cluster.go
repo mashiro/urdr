@@ -18,6 +18,7 @@ import (
 	"github.com/mashiro/urdr/internal/cellatomic"
 	"github.com/mashiro/urdr/internal/cellstate"
 	"github.com/mashiro/urdr/internal/commandtoken"
+	"github.com/mashiro/urdr/internal/emission"
 	"github.com/mashiro/urdr/internal/logposition"
 	"github.com/mashiro/urdr/store"
 )
@@ -36,6 +37,8 @@ type positions = logposition.Log
 // usual.
 type Cluster struct {
 	positions
+	*emissionService
+	emissions  *emissions
 	mu         sync.Mutex
 	source     string
 	tokens     commandtoken.Issuer
@@ -135,7 +138,7 @@ func NewClusterWithOptions(opts ClusterOptions) *Cluster {
 		d = max(d, 10*time.Second)
 	}
 	source := "test-" + rand.Text()[:8]
-	return &Cluster{retention: d,
+	c := &Cluster{retention: d,
 		positions: logposition.Sequence(source, shards), source: source,
 		tokens:  commandtoken.NewIssuer(source, rand.Text(), []byte(rand.Text())),
 		shards:  shards,
@@ -150,6 +153,9 @@ func NewClusterWithOptions(opts ClusterOptions) *Cluster {
 		grants:  map[string]laneKey{},
 		state:   map[int32]map[string]*v1.StateEntry{},
 	}
+	c.emissions = &emissions{c: c, version: emission.FirstVersion, records: map[string][]byte{}}
+	c.emissionService = emission.NewService(c.emissions)
+	return c
 }
 
 // Check reports whether the context is still active.
@@ -272,6 +278,9 @@ func (c *Cluster) LookupDecision(ctx context.Context, req *v1.LookupDecisionRequ
 		if prior.second.Type != "" || prior.command != req.GetCommand() || !bytes.Equal(prior.hash[:], hash[:]) {
 			return nil, cellatomic.ReusedID()
 		}
+		if c.deleted[ref] {
+			return nil, cellatomic.Deleted()
+		}
 		out := oneDecision(prior.resp)
 		out.SetReplayed(true)
 		return v1.LookupDecisionResponse_builder{Outcome: out}.Build(), nil
@@ -324,7 +333,7 @@ func (c *Cluster) appendDecision(req *v1.CommitDecisionRequest) commandtoken.Ran
 			CorrelationId:  req.GetCorrelationId(),
 			Actor:          req.GetActor(),
 			TraceParent:    req.GetTraceParent(),
-			Event:          proto.CloneOf(ev),
+			Event:          proto.CloneOf(cellatomic.StoredEvent(ev)),
 		}.Build()
 		c.logs[shard] = append(c.logs[shard], rec)
 		c.streams[ref] = append(c.streams[ref], rec)
@@ -349,6 +358,9 @@ func (c *Cluster) PullDelivery(ctx context.Context, req *v1.PullDeliveryRequest)
 	now := time.Now()
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if err := emission.CheckVersion(c.tokens.Epoch(), c.emissions.version, req.GetEmission()); err != nil {
+		return nil, err
+	}
 	if c.contractID(sub) != req.GetContractId() || c.handlerVersion(sub) != req.GetHandlerVersion() {
 		return v1.PullDeliveryResponse_builder{Grant: &v1.PullResponse{}, Superseded: true}.Build(), nil
 	}

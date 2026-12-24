@@ -289,6 +289,9 @@ type Append struct {
 	Retention    time.Duration
 	TraceContext string
 	Metadata     Metadata
+	// Emission is the version of the emission contract that allows the append.
+	// Zero is for an append that no contract has to allow.
+	Emission uint64
 }
 
 // SnapshotWrite is a snapshot an append stores with its events.

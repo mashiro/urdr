@@ -88,7 +88,11 @@ func TestEpoch(t *testing.T) {
 	if g.Check(ctx) == nil || g.Migrate(ctx) == nil {
 		t.Fatal("a process kept the old epoch")
 	}
+	old := g
 	g = open()
+	if _, err := old.CommitDecision(ctx, decision("a", "late", 1, 1)); connect.CodeOf(err) != connect.CodeUnavailable {
+		t.Fatal("a write of a process with the old epoch:", err)
+	}
 	if err := g.Audit(ctx); err != nil {
 		t.Fatal(err)
 	}

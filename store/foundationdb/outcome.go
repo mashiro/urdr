@@ -134,6 +134,16 @@ func (g *gateway) outcome(ref store.StreamRef, raw []byte, command string, paylo
 	return out, nil
 }
 
+// replay answers a command again from its saved outcome, or with nothing when
+// there is none. The outcome does not outlive the stream.
+func (g *gateway) replay(ref store.StreamRef, head, raw []byte, r *v.CommitDecisionRequest) (*v.CommitDecisionResponse, error) {
+	out, err := g.outcome(ref, raw, r.GetCommand(), r.GetPayload())
+	if err == nil && out != nil && string(head) == deletedHead {
+		return nil, cellatomic.Deleted()
+	}
+	return out, err
+}
+
 // outcomeExpired reports whether a raw stored outcome value has a finite expiry
 // at or before now.
 func outcomeExpired(raw []byte, now time.Time) bool {

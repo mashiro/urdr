@@ -500,6 +500,9 @@ func (s *database) AppendBatch(ctx context.Context, a store.Append) ([]store.Rec
 			if keyed {
 				batch.Queue(appendClaimSQL, a.Outcome.Key, outcomeCutoff(a.Retention))
 			}
+			if a.Emission != 0 {
+				batch.Queue(checkEmission, shardsOf(shards), int64(a.Emission), a.Outcome.Epoch, keyed)
+			}
 			for n, i := range checks {
 				w := a.Writes[i]
 				sql := appendChecks[min(len(w.Events), 1)][min(n, 1)][unguarded]
@@ -551,6 +554,12 @@ func (s *database) AppendBatch(ctx context.Context, a store.Append) ([]store.Rec
 			if keyed {
 				more--
 				if err := readAppendClaim(br); err != nil {
+					return err
+				}
+			}
+			if a.Emission != 0 {
+				more--
+				if err := readEmissionCheck(br); err != nil {
 					return err
 				}
 			}
@@ -736,20 +745,19 @@ func scanOutcome(row pgx.Row) (o store.Outcome, recordedAt time.Time, err error)
 	return o, recordedAt, nil
 }
 
-// LookupUnique resolves a claimed value in namespace to its owning stream.
-func (s *database) LookupUnique(ctx context.Context, namespace, value string) (store.StreamRef, bool, error) {
-	var ref store.StreamRef
-	err := s.pool.QueryRow(ctx,
-		`SELECT stream_type, stream_id FROM urdr_unique u WHERE namespace = $1 AND value = $2 AND NOT `+staleClaim,
+// LookupUnique resolves a claimed value in namespace to its owning stream, if
+// any, with the version of the emission contract at the time.
+func (s *database) LookupUnique(ctx context.Context, namespace, value string) (store.StreamRef, uint64, error) {
+	var typ, id *string
+	var version int64
+	err := s.pool.QueryRow(ctx, `SELECT e.version, u.stream_type, u.stream_id FROM urdr_emission e
+ LEFT JOIN urdr_unique u ON u.namespace = $1 AND u.value = $2 AND NOT `+staleClaim+` WHERE e.shard = 0`,
 		namespace, value,
-	).Scan(&ref.Type, &ref.ID)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return store.StreamRef{}, false, nil
+	).Scan(&version, &typ, &id)
+	if err != nil || typ == nil {
+		return store.StreamRef{}, uint64(version), err
 	}
-	if err != nil {
-		return store.StreamRef{}, false, err
-	}
-	return ref, true, nil
+	return store.StreamRef{Type: *typ, ID: *id}, uint64(version), nil
 }
 
 // outcomeClaimSQL reserves a key inside the outcome's transaction. An insert

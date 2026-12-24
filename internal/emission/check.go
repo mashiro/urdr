@@ -1,0 +1,315 @@
+package emission
+
+import (
+	"cmp"
+	"slices"
+
+	"connectrpc.com/connect/v2"
+	"google.golang.org/protobuf/proto"
+
+	v "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/internal/cellatomic"
+)
+
+// Reasons tell the refusals apart, also across an RPC.
+const (
+	changedReason = "EMISSION_CHANGED"
+	closedReason  = "EMISSION_CLOSED"
+	refusedReason = "EMISSION_REFUSED"
+)
+
+// Changed asks the client to read the contract again.
+func Changed() error {
+	return cellatomic.WithReason(connect.NewError(connect.CodeAborted, "the emission contract has changed"), changedReason)
+}
+
+// IsChanged reports whether the client has to read the contract again.
+func IsChanged(err error) bool {
+	return connect.CodeOf(err) == connect.CodeAborted && cellatomic.HasReason(err, changedReason)
+}
+
+func closed(what string) error {
+	return cellatomic.WithReason(connect.Errorf(connect.CodeUnavailable, "%s is closed while the emission contract changes", what), closedReason)
+}
+
+// IsClosed reports whether an operation has closed what the client asked for.
+func IsClosed(err error) bool {
+	return connect.CodeOf(err) == connect.CodeUnavailable && cellatomic.HasReason(err, closedReason)
+}
+
+// Refused tells a client that it does not follow the contract. The request may
+// be right for another release, so it is not a decision about the command.
+func Refused(format string, args ...any) error {
+	return cellatomic.WithReason(connect.Errorf(connect.CodeUnavailable, format, args...), refusedReason)
+}
+
+// IsRefused reports whether this release cannot follow the contract.
+func IsRefused(err error) bool {
+	return connect.CodeOf(err) == connect.CodeUnavailable && cellatomic.HasReason(err, refusedReason)
+}
+
+// Definition answers for one version of the contract. It never changes.
+type Definition struct {
+	State      *v.EmissionState
+	Contract   *v.EmissionContract
+	types      map[string]*typeRules
+	namespaces map[string]bool
+	closed     map[string]bool
+	generation map[string]uint64
+}
+
+type typeRules struct {
+	// governed is unset for a stream type that only the running operation adds.
+	governed  bool
+	rules     string
+	cases     map[int32]string
+	claims    map[string]bool
+	allClosed bool
+	closed    map[int32]bool
+}
+
+// Compile prepares a stored version for the checks of every write.
+func Compile(state *v.EmissionState, contract *v.EmissionContract) *Definition {
+	d := &Definition{State: state, Contract: contract, types: map[string]*typeRules{},
+		namespaces: map[string]bool{}, closed: map[string]bool{}, generation: map[string]uint64{}}
+	for _, t := range contract.GetTypes() {
+		r := &typeRules{governed: true, rules: Rules(t), cases: map[int32]string{}, claims: map[string]bool{}, closed: map[int32]bool{}}
+		for _, c := range t.GetCases() {
+			r.cases[c.GetNumber()] = c.GetName()
+		}
+		for _, c := range t.GetClaims() {
+			r.claims[c.GetNamespace()] = true
+			d.namespaces[c.GetNamespace()] = true
+		}
+		d.types[t.GetStreamType()] = r
+	}
+	for _, c := range state.GetClosed() {
+		r := d.types[c.GetStreamType()]
+		if r == nil {
+			// The operation adds a stream type that already has events.
+			r = &typeRules{}
+			d.types[c.GetStreamType()] = r
+		}
+		if len(c.GetNumbers()) == 0 {
+			r.allClosed = true
+		}
+		for _, n := range c.GetNumbers() {
+			r.closed[n] = true
+		}
+	}
+	for _, ns := range state.GetClosedNamespaces() {
+		d.closed[ns] = true
+	}
+	for _, g := range contract.GetGenerations() {
+		d.generation[g.GetNamespace()] = g.GetGeneration()
+	}
+	return d
+}
+
+// Version is the number that the control record of every shard must have.
+func (d *Definition) Version() uint64 { return d.State.GetVersion() }
+
+// CheckVersion checks what a client knows about the contract, if anything.
+func CheckVersion(epoch string, version uint64, p *v.EmissionPermit) error {
+	if p.GetSourceEpoch() != "" && p.GetSourceEpoch() != epoch || p.GetVersion() != 0 && p.GetVersion() != version {
+		return Changed()
+	}
+	return nil
+}
+
+// CheckEpoch refuses a client of another epoch, also for a saved outcome.
+func CheckEpoch(epoch string, ds ...*v.CommitDecisionRequest) error {
+	for _, d := range ds {
+		if e := d.GetEmission().GetSourceEpoch(); e != "" && e != epoch {
+			return Changed()
+		}
+	}
+	return nil
+}
+
+// Check decides whether the decisions of one command may commit under this
+// version. The caller proves in the same transaction that the version is the
+// one of every shard that the command touches.
+func (d *Definition) Check(epoch string, r *v.CommitAtomicRequest) error {
+	for _, w := range r.GetDecisions() {
+		if err := d.CheckDecision(epoch, w); err != nil {
+			return err
+		}
+	}
+	for _, u := range r.GetUniques() {
+		ns := u.GetNamespace()
+		w := r.GetDecisions()[u.GetStreamIndex()]
+		t := d.types[w.GetStreamType()]
+		if d.closed[ns] {
+			return closed("the namespace of unique values")
+		}
+		if governed := t != nil && t.governed; governed && !t.claims[ns] || !governed && d.namespaces[ns] {
+			return Refused("the emission contract has no claim rule of the stream type %q for this namespace", w.GetStreamType())
+		}
+	}
+	return nil
+}
+
+// CheckDecision is Check for one stream without unique values.
+func (d *Definition) CheckDecision(epoch string, r *v.CommitDecisionRequest) error {
+	if err := CheckVersion(epoch, d.Version(), r.GetEmission()); err != nil {
+		return err
+	}
+	typ := r.GetStreamType()
+	t := d.types[typ]
+	if t == nil {
+		return nil
+	}
+	if t.allClosed && len(r.GetEvents()) > 0 {
+		return closed("the stream type " + typ)
+	}
+	if !t.governed {
+		return nil
+	}
+	if r.GetEmission().GetVersion() == 0 || r.GetEmission().GetRules() != t.rules {
+		return Refused("this writer does not follow the emission contract of the stream type %q", typ)
+	}
+	for _, e := range r.GetEvents() {
+		if name, ok := t.cases[e.GetEventNumber()]; !ok || name != e.GetEventCase() {
+			return Refused("the emission contract of the stream type %q has no event case %q with the number %d", typ, e.GetEventCase(), e.GetEventNumber())
+		}
+		if t.closed[e.GetEventNumber()] {
+			return closed("the event " + e.GetEventCase() + " of " + typ)
+		}
+	}
+	return nil
+}
+
+// Stored returns the request with the namespaces of the active generations.
+func (d *Definition) Stored(r *v.CommitAtomicRequest) *v.CommitAtomicRequest {
+	if !slices.ContainsFunc(r.GetUniques(), func(u *v.UniqueChange) bool { return d.generation[u.GetNamespace()] != 0 }) {
+		return r
+	}
+	uniques := make([]*v.UniqueChange, len(r.GetUniques()))
+	for i, u := range r.GetUniques() {
+		uniques[i] = proto.CloneOf(u)
+		uniques[i].SetNamespace(cellatomic.StoredNamespace(u.GetNamespace(), d.generation[u.GetNamespace()]))
+	}
+	return v.CommitAtomicRequest_builder{Decisions: r.GetDecisions(), Uniques: uniques}.Build()
+}
+
+// LookupNamespace returns where to look up a value of the namespace.
+func (d *Definition) LookupNamespace(namespace string) (string, error) {
+	if d.closed[namespace] {
+		return "", closed("the namespace of unique values")
+	}
+	return cellatomic.StoredNamespace(namespace, d.generation[namespace]), nil
+}
+
+// Permits returns what the App sends with writes of each declared stream type.
+// A type that this release cannot write has the reason instead.
+func Permits(epoch string, state *v.EmissionState, active, declared *v.EmissionContract) (map[string]*v.EmissionPermit, map[string]error) {
+	permits, refused := map[string]*v.EmissionPermit{}, map[string]error{}
+	for _, t := range declared.GetTypes() {
+		typ := t.GetStreamType()
+		if err := follows(find(active, typ), t); err != nil {
+			refused[typ] = err
+			continue
+		}
+		permits[typ] = v.EmissionPermit_builder{SourceEpoch: epoch, Version: state.GetVersion(), Rules: Rules(t)}.Build()
+	}
+	return permits, refused
+}
+
+// follows tells whether a release that declares mine can write under the
+// contract, and otherwise how they differ.
+func follows(active, mine *v.EmissionType) error {
+	typ := mine.GetStreamType()
+	if active == nil {
+		return Refused("the stream type %q is not in the emission contract yet", typ)
+	}
+	if active.GetEventUnion() != mine.GetEventUnion() {
+		return Refused("the stream type %q stores %s in this Cell, not %s", typ, active.GetEventUnion(), mine.GetEventUnion())
+	}
+	if active.GetConversion() != mine.GetConversion() {
+		return Refused("the stream type %q is upcast with version %q in this Cell, not %q", typ, active.GetConversion(), mine.GetConversion())
+	}
+	if !slices.EqualFunc(active.GetClaims(), mine.GetClaims(), func(a, b *v.ClaimRule) bool { return proto.Equal(a, b) }) {
+		return Refused("the stream type %q claims unique values by other rules in this Cell", typ)
+	}
+	if err := sameCases(active, mine); err != nil {
+		return Refused("%s", message(err))
+	}
+	return nil
+}
+
+// sameCases compares the cases that both types have.
+func sameCases(active, mine *v.EmissionType) error {
+	for _, c := range mine.GetCases() {
+		for _, a := range active.GetCases() {
+			if (a.GetNumber() == c.GetNumber()) != (a.GetName() == c.GetName()) {
+				return connect.Errorf(connect.CodeFailedPrecondition, "the stream type %q has the event case %q with the number %d, not %q with %d",
+					mine.GetStreamType(), a.GetName(), a.GetNumber(), c.GetName(), c.GetNumber())
+			}
+			if a.GetNumber() == c.GetNumber() && active.GetConversion() == mine.GetConversion() &&
+				(active.GetAnyCase() != mine.GetAnyCase() || !sameNames(reaches(active, a), reaches(mine, c), mine)) {
+				return connect.Errorf(connect.CodeFailedPrecondition, "the upcaster of the stream type %q turns %q into other cases without a new version",
+					mine.GetStreamType(), c.GetName())
+			}
+		}
+	}
+	return nil
+}
+
+// sameNames compares targets of a conversion. An older release does not know
+// every case of the contract, which only matters for the ones it names.
+func sameNames(active, mine []string, t *v.EmissionType) bool {
+	if t.GetAnyCase() {
+		return true
+	}
+	slices.Sort(active)
+	slices.Sort(mine)
+	return slices.Equal(active, mine)
+}
+
+// Knows tells whether every case that the App declares may be stored.
+func (d *Definition) Knows(typ string, number int32) bool {
+	t := d.types[typ]
+	return t != nil && t.cases[number] != ""
+}
+
+func message(err error) string {
+	if ce, ok := err.(*connect.Error); ok { //nolint:errorlint // Only what this package made.
+		return ce.Message()
+	}
+	return err.Error()
+}
+
+// Missing lists the declared cases and processing that the active contract
+// lacks, in a fixed order.
+func Missing(active, declared *v.EmissionContract) []string {
+	var out []string
+	for _, t := range declared.GetTypes() {
+		a := find(active, t.GetStreamType())
+		if a == nil {
+			continue
+		}
+		for _, c := range t.GetCases() {
+			if !slices.ContainsFunc(a.GetCases(), func(k *v.EmissionCase) bool { return k.GetNumber() == c.GetNumber() }) {
+				out = append(out, "the event case "+c.GetName()+" of "+t.GetStreamType())
+			}
+		}
+	}
+	for _, r := range declared.GetRequired() {
+		if held(active, r) == nil {
+			out = append(out, "the required processing of "+work(r))
+		}
+	}
+	slices.SortStableFunc(out, cmp.Compare[string])
+	return out
+}
+
+// held returns the obligation that holds now for the same work.
+func held(c *v.EmissionContract, r *v.RequiredProcessing) *v.RequiredProcessing {
+	for _, a := range c.GetRequired() {
+		if a.GetUntilOperation() == 0 && sameWork(a, r) {
+			return a
+		}
+	}
+	return nil
+}

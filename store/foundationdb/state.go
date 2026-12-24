@@ -184,7 +184,12 @@ func (g *gateway) ApplyState(ctx context.Context, r *v.ApplyStateRequest) (*v.Ap
 		return nil, err
 	}
 	return run(ctx, g.db.Transact, func(tx fdb.Transaction) (*v.ApplyStateResponse, error) {
-		return g.applyState(tx, r)
+		running := g.checkRunning(tx, int(r.GetShard()))
+		out, err := g.applyState(tx, r)
+		if e := running(); e != nil {
+			return nil, e
+		}
+		return out, err
 	})
 }
 

@@ -15,11 +15,14 @@ import (
 
 	"github.com/mashiro/urdr"
 	"github.com/mashiro/urdr/internal/commandtoken"
+	"github.com/mashiro/urdr/internal/emission"
 	"github.com/mashiro/urdr/internal/logposition"
 )
 
 type cell struct {
 	logposition.Log
+	*emissionService
+	emission  *emissionStore
 	db        *database
 	source    string
 	tokens    commandtoken.Issuer
@@ -43,6 +46,8 @@ func bindCell(ctx context.Context, db *database) (urdr.Cell, error) {
 	}
 	c.source, c.tokens = *db.source.Load(), *db.tokens.Load()
 	c.Log = logposition.Sequence(c.source, db.shards)
+	c.emission = &emissionStore{c: c}
+	c.emissionService = emission.NewService(c.emission)
 	return c, nil
 }
 
@@ -76,6 +81,12 @@ func (c *cell) Migrate(ctx context.Context) error {
 // initialize serializes the first binding with schema changes.
 func (c *cell) initialize(ctx context.Context) error {
 	if err := c.db.Migrate(ctx); err != nil {
+		return err
+	}
+	// A restored database has a new epoch, and processes with the old one must
+	// not write any more. The emission contract stays.
+	if _, err := c.db.pool.Exec(ctx, `UPDATE urdr_emission SET epoch=m.value FROM urdr_meta m
+ WHERE m.key='epoch' AND shard IN (SELECT shard FROM urdr_emission WHERE epoch<>(SELECT value FROM urdr_meta WHERE key='epoch') ORDER BY shard FOR UPDATE)`); err != nil {
 		return err
 	}
 	// Even ADD COLUMN IF NOT EXISTS takes an exclusive table lock.

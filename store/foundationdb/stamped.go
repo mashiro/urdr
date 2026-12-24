@@ -19,6 +19,7 @@ import (
 	"github.com/mashiro/urdr/internal/cellatomic"
 	"github.com/mashiro/urdr/internal/cellstate"
 	"github.com/mashiro/urdr/internal/commandtoken"
+	"github.com/mashiro/urdr/internal/emission"
 	"github.com/mashiro/urdr/store"
 	"google.golang.org/protobuf/proto"
 )
@@ -109,17 +110,18 @@ func (g *gateway) commitStamped(ctx context.Context, r *v.CommitDecisionRequest)
 		future = nil
 		confirmed = 0
 		head, key := g.streamKeyAt(j, "head", ref), g.streamKeyAt(j, "outcome", ref, r.GetCommandId())
-		audit := tx.Snapshot().Get(g.auditKey())
+		admission := g.admit(tx, ref)
 		h := tx.Get(head)
 		t.issued = time.Now()
-		if string(audit.MustGet()) == "halt" {
-			return nil, errAuditHalted
+		c, err := admission.wait()
+		if err != nil {
+			return nil, err
 		}
 		// A normal conflict read serializes concurrent first decisions. Keep
 		// both reads in flight for proposals on existing versions.
 		if r.GetExpectedVersion() != 0 || h.MustGet() != nil {
 			if prior := tx.Get(key).MustGet(); prior != nil {
-				out, err := g.outcome(ref, prior, r.GetCommand(), r.GetPayload())
+				out, err := g.replay(ref, h.MustGet(), prior, r)
 				if err != nil || out != nil {
 					return out, err
 				}
@@ -127,6 +129,13 @@ func (g *gateway) commitStamped(ctx context.Context, r *v.CommitDecisionRequest)
 		}
 		headData := h.MustGet()
 		t.read = time.Now()
+		contract, err := g.contract(tx, c)
+		if err != nil {
+			return nil, err
+		}
+		if err := contract.CheckDecision(c.epoch, r); err != nil {
+			return nil, err
+		}
 		out, err := g.stageStamped(tx, j, r, head, key, headData, 0)
 		t.staged = time.Now()
 		if err == nil && g.index != nil {
@@ -640,10 +649,25 @@ func (g *gateway) publishAudit(ctx context.Context) (time.Time, error) {
 	return published, err
 }
 
+// halt stops the Cell. A transaction that has read the control record of its
+// shard before cannot commit any more.
+func (g *gateway) halt() error {
+	_, err := g.db.Transact(func(tx fdb.Transaction) (any, error) {
+		tx.Set(g.auditKey(), []byte("halt"))
+		return nil, g.eachControl(tx, func(c control, err error) (control, error) {
+			if err != nil {
+				c = control{epoch: g.tokens.Epoch(), version: emission.FirstVersion}
+			}
+			c.halted = true
+			return c, nil
+		})
+	})
+	return err
+}
+
 func (g *gateway) auditError(err error) error {
 	if connect.CodeOf(err) == connect.CodeDataLoss {
-		_, e := g.db.Transact(func(tx fdb.Transaction) (any, error) { tx.Set(g.auditKey(), []byte("halt")); return nil, nil })
-		if e != nil {
+		if e := g.halt(); e != nil {
 			return e
 		}
 	}
@@ -874,7 +898,7 @@ func (g *gateway) stageStamped(tx fdb.Transaction, j int, r *v.CommitDecisionReq
 			CorrelationId:  r.GetCorrelationId(),
 			Actor:          r.GetActor(),
 			TraceParent:    r.GetTraceParent(),
-			Event:          event,
+			Event:          cellatomic.StoredEvent(event),
 		}.Build()
 		data, err := proto.Marshal(rec)
 		if size := len(data) + 32; size > maxValue {
@@ -967,12 +991,16 @@ func (g *gateway) PurgeExpiredOutcomes(ctx context.Context, limit int) (int, err
 			}
 			now := g.clockNow()
 			res, err := run(ctx, g.db.Transact, func(tx fdb.Transaction) (*int, error) {
+				running := g.checkRunning(tx, j)
 				rng, err := fdb.PrefixRange(g.key(j, "outcome_exp"))
 				if err != nil {
 					return nil, err
 				}
 				rng.End = g.key(j, "outcome_exp", now.Unix()+1)
 				rows := tx.GetRange(rng, fdb.RangeOptions{Limit: batchLimit, Mode: fdb.StreamingModeWantAll}).GetSliceOrPanic()
+				if err := running(); err != nil {
+					return nil, err
+				}
 				if len(rows) == 0 {
 					zero := 0
 					return &zero, nil

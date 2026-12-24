@@ -1128,8 +1128,7 @@ func TestOperatorReadsDuringAuditHalt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = g.db.Transact(func(tx fdb.Transaction) (any, error) { tx.Set(g.auditKey(), []byte("halt")); return nil, nil })
-	if err != nil {
+	if err := g.halt(); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = g.CaptureReplay(ctx, &v.CaptureReplayRequest{}); !errors.Is(err, errAuditHalted) {

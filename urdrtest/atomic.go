@@ -12,6 +12,7 @@ import (
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/cellatomic"
 	"github.com/mashiro/urdr/internal/commandtoken"
+	"github.com/mashiro/urdr/internal/emission"
 	"github.com/mashiro/urdr/store"
 )
 
@@ -31,6 +32,10 @@ func (c *Cluster) atomicOutcome(key outcomeKey, name string, hash [32]byte, seco
 	}
 	if prior.command != name || prior.hash != hash || prior.second != second {
 		return nil, cellatomic.ReusedID()
+	}
+	// The command says nothing about a stream that is gone.
+	if c.deleted[key.stream] || c.deleted[second] {
+		return nil, cellatomic.Deleted()
 	}
 	out := proto.CloneOf(prior.resp)
 	out.SetReplayed(true)
@@ -78,9 +83,20 @@ func (c *Cluster) CommitAtomic(ctx context.Context, r *v.CommitAtomicRequest) (*
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if err := emission.CheckEpoch(c.tokens.Epoch(), ds...); err != nil {
+		return nil, err
+	}
 	if out, err := c.atomicOutcome(key, f.GetCommand(), hash, second); err != nil || out != nil {
 		return out, err
 	}
+	contract, err := c.emission()
+	if err != nil {
+		return nil, err
+	}
+	if err := contract.Check(c.tokens.Epoch(), r); err != nil {
+		return nil, err
+	}
+	r = contract.Stored(r)
 	versions := make([]uint64, len(ds))
 	for i, d := range ds {
 		if c.deleted[cellatomic.Ref(d)] {
@@ -123,6 +139,14 @@ func (c *Cluster) LookupUnique(ctx context.Context, r *v.LookupUniqueRequest) (*
 	if err := cellatomic.CheckLookup(r); err != nil {
 		return nil, err
 	}
-	owner := c.owner(cellatomic.Key{Namespace: r.GetNamespace(), Value: r.GetValue()})
+	contract, err := c.emission()
+	if err != nil {
+		return nil, err
+	}
+	namespace, err := contract.LookupNamespace(r.GetNamespace())
+	if err != nil {
+		return nil, err
+	}
+	owner := c.owner(cellatomic.Key{Namespace: namespace, Value: r.GetValue()})
 	return v.LookupUniqueResponse_builder{StreamType: owner.Type, StreamId: owner.ID}.Build(), nil
 }

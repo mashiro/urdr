@@ -27,6 +27,7 @@ type Cell interface {
 	CellInspect
 	CellState
 	CellAtomic
+	CellEmission
 }
 
 // CellSetup initializes storage and interprets opaque event positions.
@@ -58,6 +59,12 @@ type CellAtomic interface {
 	urdrv1connect.CellAtomicServiceClient
 }
 
+// CellEmission controls which events writers may store. The Cell checks each
+// write against its contract in the transaction that commits it.
+type CellEmission interface {
+	urdrv1connect.CellEmissionServiceClient
+}
+
 // CellState stores versioned steps, timers and operator state.
 type CellState interface {
 	urdrv1connect.CellStateServiceClient
@@ -69,6 +76,7 @@ const AnyVersion int64 = -1
 type httpCell struct {
 	CellState
 	CellAtomic
+	CellEmission
 	CellInspect
 	CellSubscribers
 	urdrv1connect.ClusterServiceClient
@@ -98,6 +106,7 @@ func Connect(ctx context.Context, endpoint string, client *http.Client) (Cell, e
 	}
 	return &httpCell{
 		CellAtomic:           urdrv1connect.NewCellAtomicServiceClient(rpc),
+		CellEmission:         urdrv1connect.NewCellEmissionServiceClient(rpc),
 		CellState:            urdrv1connect.NewCellStateServiceClient(rpc),
 		CellInspect:          urdrv1connect.NewCellInspectServiceClient(rpc),
 		CellSubscribers:      urdrv1connect.NewCellSubscribersServiceClient(rpc),

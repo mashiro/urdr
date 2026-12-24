@@ -244,7 +244,12 @@ func TestPostgresCellEpoch(t *testing.T) {
 	if c.Check(ctx) == nil || c.Migrate(ctx) == nil {
 		t.Fatal("a process kept the old epoch")
 	}
+	old := c
 	c = openPostgres(t, pool)
+	late := v.CommitDecisionRequest_builder{StreamType: "cart", StreamId: "b", CommandId: "late", Command: "add", Events: request.Events}.Build()
+	if _, err := old.CommitDecision(ctx, late); err == nil {
+		t.Fatal("a process with the old epoch wrote")
+	}
 	again, err := c.CommitDecision(ctx, request.Build())
 	if err != nil || !again.GetReplayed() || again.GetToken() != first.GetToken() {
 		t.Fatal(again, err)

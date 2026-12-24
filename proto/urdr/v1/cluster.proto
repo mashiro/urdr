@@ -3,6 +3,7 @@ syntax = "proto3";
 package urdr.v1;
 
 import "urdr/v1/admin.proto";
+import "urdr/v1/emission.proto";
 
 option go_package = "github.com/mashiro/urdr/gen/urdr/v1;urdrv1";
 
@@ -79,6 +80,9 @@ message ClusterRecord {
 message DecidedEvent {
   string event_case = 1;
   bytes data = 2;
+  // The field number of event_case in the event union. Required for a stream
+  // type of the emission contract. The data must hold only this field.
+  int32 event_number = 30;
 }
 
 message LookupDecisionRequest {
@@ -121,6 +125,8 @@ message CommitDecisionRequest {
   bool ephemeral_outcome = 14;
   // Optional encoded stream state at expected_version + len(events) to persist atomically.
   StreamSnapshot snapshot = 15;
+  // Aborted when the contract has another version or the source another epoch.
+  EmissionPermit emission = 30;
 }
 
 message CommitDecisionResponse {
@@ -315,6 +321,8 @@ message PullDeliveryRequest {
   // How many streams the subscriber may park on each shard.
   uint32 max_parked = 3;
   string contract_id = 4;
+  // Aborted when the contract has another version or the source another epoch.
+  EmissionPermit emission = 30;
 }
 message PullDeliveryResponse {
   PullResponse grant = 1;

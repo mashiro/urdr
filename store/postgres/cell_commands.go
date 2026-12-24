@@ -198,5 +198,8 @@ func (c *cell) LookupDecision(ctx context.Context, r *v1.LookupDecisionRequest) 
 	if err != nil {
 		return nil, err
 	}
+	if err := c.checkDeleted(ctx, ref); err != nil {
+		return nil, err
+	}
 	return v1.LookupDecisionResponse_builder{Outcome: result}.Build(), nil
 }

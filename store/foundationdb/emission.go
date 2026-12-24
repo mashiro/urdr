@@ -1,0 +1,321 @@
+package foundationdb
+
+import (
+	"bytes"
+	"context"
+
+	"connectrpc.com/connect/v2"
+	"github.com/apple/foundationdb/bindings/go/src/fdb"
+	"github.com/apple/foundationdb/bindings/go/src/fdb/tuple"
+	"google.golang.org/protobuf/proto"
+
+	v "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/internal/cellatomic"
+	"github.com/mashiro/urdr/internal/emission"
+	"github.com/mashiro/urdr/store"
+)
+
+type emissionService = emission.Service
+
+// control is the small record of a shard that every transaction which writes to
+// the shard reads, with a conflict range. A change of the emission contract and
+// an audit halt write it on every shard at once, and so exclude each
+// transaction that has not seen them.
+type control struct {
+	epoch   string
+	version uint64
+	halted  bool
+}
+
+func (g *gateway) controlKey(j int) fdb.Key { return g.key(j, "emission") }
+
+func (c control) pack() []byte { return tuple.Tuple{c.epoch, c.version, c.halted}.Pack() }
+
+func readControl(raw []byte) (control, error) {
+	fields, err := tuple.Unpack(raw)
+	if err != nil || len(fields) != 3 {
+		return control{}, gap()
+	}
+	var c control
+	var ok [3]bool
+	var version int64
+	c.epoch, ok[0] = fields[0].(string)
+	version, ok[1] = fields[1].(int64)
+	c.halted, ok[2] = fields[2].(bool)
+	if ok != [3]bool{true, true, true} || c.epoch == "" || version < emission.FirstVersion {
+		return control{}, gap()
+	}
+	c.version = uint64(version)
+	return c, nil
+}
+
+// running tells whether the shard may change, given its control record.
+func (g *gateway) running(raw []byte) (control, error) {
+	c, err := readControl(raw)
+	if err != nil {
+		return c, err
+	}
+	if c.halted {
+		return c, errAuditHalted
+	}
+	if c.epoch != g.tokens.Epoch() {
+		return c, connect.NewError(connect.CodeUnavailable, "the domain has another epoch than when it was opened")
+	}
+	return c, nil
+}
+
+// checkRunning is running for a transaction that has other reads to wait for.
+func (g *gateway) checkRunning(tx fdb.ReadTransaction, j int) func() error {
+	raw := tx.Get(g.controlKey(j))
+	return func() error {
+		_, err := g.running(raw.MustGet())
+		return err
+	}
+}
+
+// contract returns the definition that a control record names. A version never
+// changes, so the ones that this process has seen need no read.
+func (g *gateway) contract(tx fdb.ReadTransaction, c control) (*emission.Definition, error) {
+	return g.known.Version(c.version, g.emissionRecord(tx.Snapshot()))
+}
+
+// emissionRecord reads the records of the emission contract, in parts as large
+// as a value may be.
+func (g *gateway) emissionRecord(tx fdb.ReadTransaction) emission.Get {
+	return func(key string) ([]byte, error) {
+		rows := tx.GetRange(tupleChildren(g.key(0, "emission-record", key)), fdb.RangeOptions{Mode: fdb.StreamingModeWantAll}).GetSliceOrPanic()
+		if len(rows) == 0 {
+			return nil, nil
+		}
+		var value []byte
+		for i, row := range rows {
+			if !bytes.Equal(row.Key, g.key(0, "emission-record", key, i)) {
+				return nil, gap()
+			}
+			value = append(value, row.Value...)
+		}
+		return value, nil
+	}
+}
+
+// emissionStore implements the storage of the emission service.
+type emissionStore struct{ g *gateway }
+
+func (e emissionStore) Identity() (source, epoch string) { return e.g.source, e.g.tokens.Epoch() }
+
+func (e emissionStore) Read(ctx context.Context, fn func(emission.Get) error) error {
+	_, err := run(ctx, e.g.db.ReadTransact, func(tx fdb.ReadTransaction) (*struct{}, error) {
+		return new(struct{}), fn(e.g.emissionRecord(tx))
+	})
+	return err
+}
+
+func (e emissionStore) Update(ctx context.Context, fn func(emission.Tx) error) error {
+	_, err := run(ctx, e.g.db.Transact, func(tx fdb.Transaction) (*struct{}, error) {
+		if err := e.g.checkRunning(tx, 0)(); err != nil {
+			return nil, err
+		}
+		return new(struct{}), fn(&emissionTx{g: e.g, tx: tx})
+	})
+	return err
+}
+
+func (e emissionStore) DropClaims(ctx context.Context, namespace string) (bool, error) {
+	more := false
+	for j := range e.g.shards {
+		page, err := run(ctx, e.g.db.Transact, func(tx fdb.Transaction) (*bool, error) {
+			if err := e.g.checkRunning(tx, j)(); err != nil {
+				return nil, err
+			}
+			rows := tx.GetRange(tupleChildren(e.g.key(j, "unique", namespace)), fdb.RangeOptions{Limit: widePageSize}).GetSliceOrPanic()
+			for _, row := range rows {
+				o, err := unpackOwner(row.Value)
+				fields, e2 := tuple.Unpack(row.Key)
+				if err != nil || e2 != nil || len(fields) != 5 {
+					return nil, gap()
+				}
+				value, _ := fields[4].(string)
+				tx.Clear(row.Key)
+				tx.Clear(e.g.ownerKey(o, cellatomic.Key{Namespace: namespace, Value: value}))
+			}
+			return new(len(rows) == widePageSize), nil
+		})
+		if err != nil {
+			return false, err
+		}
+		more = more || *page
+	}
+	return more, nil
+}
+
+type emissionTx struct {
+	g  *gateway
+	tx fdb.Transaction
+}
+
+func (t *emissionTx) Get(key string) ([]byte, error) { return t.g.emissionRecord(t.tx)(key) }
+
+func (t *emissionTx) Put(key string, value []byte) error {
+	t.tx.ClearRange(tupleChildren(t.g.key(0, "emission-record", key)))
+	for i := 0; i == 0 || i*maxValue < len(value); i++ {
+		t.tx.Set(t.g.key(0, "emission-record", key, i), value[i*maxValue:min(len(value), (i+1)*maxValue)])
+	}
+	return nil
+}
+
+// Stop has nothing to do: whoever read a control record that this transaction
+// changes conflicts with it, and this transaction with what it has read.
+func (t *emissionTx) Stop() error { return nil }
+
+func (t *emissionTx) SetVersion(version uint64) error {
+	return t.g.eachControl(t.tx, func(c control, err error) (control, error) {
+		if err == nil && c.halted {
+			err = errAuditHalted
+		}
+		c.version = version
+		return c, err
+	})
+}
+
+// eachControl changes the control records of all shards. Its reads keep a halt
+// and a new version from overwriting each other.
+func (g *gateway) eachControl(tx fdb.Transaction, change func(control, error) (control, error)) error {
+	reads := make([]fdb.FutureByteSlice, g.shards)
+	for j := range reads {
+		reads[j] = tx.Get(g.controlKey(j))
+	}
+	for j, f := range reads {
+		c, err := change(readControl(f.MustGet()))
+		if err != nil {
+			return err
+		}
+		tx.Set(g.controlKey(j), c.pack())
+	}
+	return nil
+}
+
+// adoptEpoch moves the control records of a restored domain to its new epoch.
+// The contract and a halt stay, and so does a damaged record.
+func (g *gateway) adoptEpoch(tx fdb.Transaction, epoch string) {
+	reads := make([]fdb.FutureByteSlice, g.shards)
+	for j := range reads {
+		reads[j] = tx.Get(g.controlKey(j))
+	}
+	for j, f := range reads {
+		if c, err := readControl(f.MustGet()); err == nil && c.epoch != epoch {
+			c.epoch = epoch
+			tx.Set(g.controlKey(j), c.pack())
+		}
+	}
+}
+
+// Written conflicts with the first event of the stream type.
+func (t *emissionTx) Written(typ string) (bool, error) {
+	ranges := make([]fdb.RangeResult, t.g.shards)
+	for j := range ranges {
+		ranges[j] = t.tx.GetRange(tupleChildren(t.g.key(j, "head", typ)), fdb.RangeOptions{})
+	}
+	for _, r := range ranges {
+		for iter := r.Iterator(); iter.Advance(); {
+			if n, err := t.g.headNumber(iter.MustGet().Value); err != nil || n > 0 {
+				return n > 0, err
+			}
+		}
+	}
+	return false, nil
+}
+
+func (t *emissionTx) Ends() ([]string, error) {
+	ends := make([]string, t.g.shards)
+	for j := range ends {
+		n, err := t.g.total(t.tx.Snapshot().Get(t.g.key(j, "counter")).MustGet())
+		if err != nil {
+			return nil, err
+		}
+		if n == 0 {
+			continue
+		}
+		if ends[j], err = t.g.lastPosition(t.tx.Snapshot(), j); err != nil {
+			return nil, err
+		}
+	}
+	return ends, nil
+}
+
+func (t *emissionTx) Group(name string) (*v.GroupContract, error) {
+	s, err := t.g.subscriber(t.tx, name)
+	if err != nil {
+		return nil, err
+	}
+	for _, l := range s.lanes {
+		if l.Halted {
+			return nil, errLaneHalted
+		}
+		if !l.placed() {
+			return nil, nil
+		}
+	}
+	if s.contract.GetVersion() == 0 {
+		return nil, nil
+	}
+	c := new(v.GroupContract)
+	return c, proto.Unmarshal(s.contract.GetValue(), c)
+}
+
+func (t *emissionTx) Handled(name string, ends []string) (bool, error) {
+	for j, end := range ends {
+		if end == "" {
+			continue
+		}
+		last, err := t.g.stamp(j, end)
+		if err != nil {
+			return false, err
+		}
+		l, reached, err := t.g.reachedLane(t.tx, j, name, last)
+		if err != nil || !reached || !l.placed() || l.Parked > 0 {
+			return false, err
+		}
+	}
+	return true, nil
+}
+
+// Claim conflicts with the deletion of the stream.
+func (t *emissionTx) Claim(r *v.CommitAtomicRequest) error {
+	if string(t.tx.Get(t.g.streamKey("head", cellatomic.Ref(r.GetDecisions()[0]))).MustGet()) == deletedHead {
+		return nil
+	}
+	return t.g.stageClaims(t.tx, r)
+}
+
+// admission is what one transaction reads to check decisions against the
+// emission contract: the control record of every shard that it writes to.
+type admission struct {
+	g     *gateway
+	reads map[int]fdb.FutureByteSlice
+}
+
+func (g *gateway) admit(tx fdb.Transaction, refs ...store.StreamRef) admission {
+	a := admission{g, make(map[int]fdb.FutureByteSlice, len(refs))}
+	for _, ref := range refs {
+		if j := g.shard(ref); a.reads[j] == nil {
+			a.reads[j] = tx.Get(g.controlKey(j))
+		}
+	}
+	return a
+}
+
+// wait returns the one version of these shards.
+func (a admission) wait() (control, error) {
+	var out control
+	for _, f := range a.reads {
+		c, err := a.g.running(f.MustGet())
+		if err != nil {
+			return c, err
+		}
+		if out.version != 0 && out != c {
+			return c, gap()
+		}
+		out = c
+	}
+	return out, nil
+}

@@ -2,6 +2,7 @@ package foundationdb
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/binary"
@@ -18,6 +19,7 @@ import (
 	"github.com/apple/foundationdb/bindings/go/src/fdb/tuple"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/cellstate"
+	"github.com/mashiro/urdr/internal/emission"
 )
 
 const (
@@ -253,9 +255,17 @@ func (g *gateway) pullDelivery(ctx context.Context, r *v.PullDeliveryRequest, as
 			// Snapshot probes are hints only. Conflict-read the chosen lane.
 			key := g.key(j, "lane", name)
 			current := tx.Get(key)
+			permit := tx.Get(g.controlKey(j))
 			var rows fdb.RangeResult
 			if hint.Parked > 0 {
 				rows = g.parkRows(tx.Snapshot(), j, name)
+			}
+			c, err := g.running(permit.MustGet())
+			if err != nil {
+				return nil, err
+			}
+			if err := emission.CheckVersion(c.epoch, c.version, r.GetEmission()); err != nil {
+				return nil, err
 			}
 			l, err := readLane(current.MustGet())
 			if err != nil || l.Generation == math.MaxUint64 || !l.Halted && !g.soundLane(j, l, tail) {
@@ -456,7 +466,8 @@ func (g *gateway) RenewGrant(ctx context.Context, r *v.RenewGrantRequest) (*v.Re
 	return run(ctx, g.db.Transact, func(tx fdb.Transaction) (*v.RenewGrantResponse, error) {
 		key := g.key(ticket.Shard, "lane", name)
 		current := tx.Get(key)
-		if e := g.audited(tx); e != nil {
+		running := g.checkRunning(tx, ticket.Shard)
+		if e := cmp.Or(running(), g.audited(tx)); e != nil {
 			return nil, e
 		}
 		l, err := readLane(current.MustGet())
@@ -504,12 +515,13 @@ func (g *gateway) ack(ctx context.Context, r *v.AckRequest, advance bool) (*v.Pu
 	return run(ctx, g.db.Transact, func(tx fdb.Transaction) (*v.PullResponse, error) {
 		key := g.key(ticket.Shard, "lane", name)
 		current := tx.Get(key)
+		running := g.checkRunning(tx, ticket.Shard)
 		// Launch both reads together. Concurrent appends can only raise the tail.
 		var counter fdb.FutureByteSlice
 		if advance {
 			counter = tx.Snapshot().Get(g.key(ticket.Shard, "counter"))
 		}
-		if e := g.audited(tx); e != nil {
+		if e := cmp.Or(running(), g.audited(tx)); e != nil {
 			return nil, e
 		}
 		l, err := readLane(current.MustGet())
@@ -753,9 +765,11 @@ func (g *gateway) StartSubscriber(ctx context.Context, r *v.StartSubscriberReque
 		return nil, invalid()
 	}
 	return run(ctx, g.db.Transact, func(tx fdb.Transaction) (*v.StartSubscriberResponse, error) {
+		// A halt writes to every shard. One of them tells.
+		running := g.checkRunning(tx, 0)
 		s, err := g.subscriber(tx, name)
-		if err != nil {
-			return nil, err
+		if e := cmp.Or(running(), err); e != nil {
+			return nil, e
 		}
 		lanes := s.lanes
 		// A halted lane does not refuse the registration. Its own shard waits
@@ -829,9 +843,11 @@ func (g *gateway) PauseSubscriber(ctx context.Context, r *v.PauseSubscriberReque
 		return nil, invalid()
 	}
 	return run(ctx, g.db.Transact, func(tx fdb.Transaction) (*v.PauseSubscriberResponse, error) {
+		// A halt writes to every shard. One of them tells.
+		running := g.checkRunning(tx, 0)
 		s, err := g.subscriber(tx, name)
-		if err != nil {
-			return nil, err
+		if e := cmp.Or(running(), err); e != nil {
+			return nil, e
 		}
 		lanes := s.lanes
 		changed := false
@@ -865,9 +881,11 @@ func (g *gateway) SetHandlerVersion(ctx context.Context, r *v.SetHandlerVersionR
 		return nil, err
 	}
 	return run(ctx, g.db.Transact, func(tx fdb.Transaction) (*v.SetHandlerVersionResponse, error) {
+		// A halt writes to every shard. One of them tells.
+		running := g.checkRunning(tx, 0)
 		s, err := g.subscriber(tx, name)
-		if err != nil {
-			return nil, err
+		if e := cmp.Or(running(), err); e != nil {
+			return nil, e
 		}
 		lanes := s.lanes
 		if err := cellstate.CheckUnfixed(name, s.contract, s.owners()); err != nil {
