@@ -109,8 +109,9 @@ The [Quint models](../../proofs/README.md) check separate assumptions.
   processing ID. [Recovery tests](../../step_recovery_test.go) cover lost Ack.
   An operator can [reconcile a recorded send](../../internal/cellstate/reconcile.go)
   of a paused Action, also [after a restore](../../celltest/reconcile.go).
-  Still cover the unacknowledged range for sends without a prior write,
-  destination erasure and recovery of lost evidence from outside the backup.
+  [External evidence](../../recovery/restore_work.go) can restore the choice
+  and result together or [confirm a lost reply](../../tests/work_evidence_test.go).
+  Still cover sends without a prior write and destination erasure.
 - [ ] §6.3. [One transaction](../../internal/cellstate/timer.go) orders the
   changes of a timer by the versions of one stream and commits its firing.
   Actions own timers by [processing ID](../../group.go), and

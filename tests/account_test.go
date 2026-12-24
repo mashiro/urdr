@@ -103,6 +103,15 @@ func testCellStore(t *testing.T, shards int, retention time.Duration, opts ...po
 // timers, if the Cell has one.
 func openTestCell(t *testing.T, shards int, retention, lifetime time.Duration, opts ...poolOption) (pool *pgxpool.Pool, c urdr.Cell, restart func(recovery.TimerLedger) urdr.Cell) {
 	t.Helper()
+	pool, c, open := openRecoveryCell(t, shards, retention, lifetime, opts...)
+	return pool, c, func(ledger recovery.TimerLedger) urdr.Cell {
+		t.Helper()
+		return open(func(s recovery.Storage) { resumeTestBackup(t, s, ledger) })
+	}
+}
+
+func openRecoveryCell(t *testing.T, shards int, retention, lifetime time.Duration, opts ...poolOption) (pool *pgxpool.Pool, c urdr.Cell, restart func(func(recovery.Storage)) urdr.Cell) {
+	t.Helper()
 	pool = postgrestest.Pool(t)
 	if len(opts) > 0 {
 		cfg := pool.Config().Copy()
@@ -154,13 +163,14 @@ func openTestCell(t *testing.T, shards int, retention, lifetime time.Duration, o
 			t.Error(err)
 		}
 	})
-	return pool, c, func(ledger recovery.TimerLedger) urdr.Cell {
+	return pool, c, func(recoverCell func(recovery.Storage)) urdr.Cell {
 		t.Helper()
 		s, err := storage()
 		if err != nil {
 			t.Fatal(err)
 		}
-		resumeTestBackup(t, s, ledger)
+		// The PostgreSQL recovery handle borrows the pool used by reopen.
+		recoverCell(s)
 		c, err := reopen()
 		if err != nil {
 			t.Fatal(err)

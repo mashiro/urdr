@@ -298,19 +298,9 @@ func (c *RemoteCommand[C, R]) ReconcileSend(ctx context.Context, a *Action, send
 	if record.GetAttempt() != send.GetAttempt() {
 		return nil, connect.NewError(connect.CodeAborted, "the effect attempt changed; list the pending sends again")
 	}
-	var command C
-	request := command.ProtoReflect().New().Interface().(C)
-	if proto.Unmarshal(saved.GetRequest(), request) != nil || !proto.Equal(saved.GetResend(), decision.Resend(request)) {
-		return nil, invalidPrepared()
-	}
-	asked, cancel := context.WithTimeout(ctx, c.timeout)
-	defer cancel()
-	d, err := c.client.Lookup(asked, request)
+	d, err := c.lookupWork(ctx, saved)
 	if err != nil {
 		return nil, err
-	}
-	if d == nil {
-		return nil, connect.NewError(connect.CodeFailedPrecondition, "the destination has not decided this command; a delayed request can still arrive")
 	}
 	out, err := cell.ReconcileEffect(ctx, v.ReconcileEffectRequest_builder{
 		Subscriber: a.r.name, SourceEpoch: epoch, Generation: state.GetGeneration(),
@@ -324,6 +314,24 @@ func (c *RemoteCommand[C, R]) ReconcileSend(ctx context.Context, a *Action, send
 	}
 	if err := a.r.saveWork(ctx, key, nil, out.GetRecord()); err != nil {
 		return nil, err
+	}
+	return d, nil
+}
+
+func (c *RemoteCommand[C, R]) lookupWork(ctx context.Context, saved *v.EffectSend) (*v.Decision, error) {
+	var command C
+	request := command.ProtoReflect().New().Interface().(C)
+	if proto.Unmarshal(saved.GetRequest(), request) != nil || !proto.Equal(saved.GetResend(), decision.Resend(request)) {
+		return nil, invalidPrepared()
+	}
+	asked, cancel := context.WithTimeout(ctx, c.timeout)
+	defer cancel()
+	d, err := c.client.Lookup(asked, request)
+	if err != nil {
+		return nil, err
+	}
+	if d == nil {
+		return nil, connect.NewError(connect.CodeFailedPrecondition, "the destination has not decided this command; a delayed request can still arrive")
 	}
 	return d, nil
 }

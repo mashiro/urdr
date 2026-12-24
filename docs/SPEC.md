@@ -574,6 +574,13 @@ release wait in the same way before activation.
   exists. It starts no attempt and does not move the subscriber. There is no
   atomic commit across the two Cells.
 
+  With `Action.RecordWork`, the external ledger must confirm each choice
+  before use, each attempt before transmission and each outcome before
+  returning it. During isolation, a recovery operation binds the epoch and
+  ledger to a digest of the evidence. Resume requires a complete import for
+  each ledger in the surviving contracts. Operators must establish that
+  the ledger covers the rollback interval and that writers have stopped.
+
 - **Reactors** run across shards. Each subscriber advances by acknowledging
   a grant or its completed prefix. The Cell reads the current generation,
   failure and skips in the transaction that grants the work. HTTP

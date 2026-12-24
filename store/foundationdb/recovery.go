@@ -399,7 +399,7 @@ func (g *gateway) inspect(ctx context.Context, report *recovery.Report) error {
 		return err
 	}
 	for _, name := range report.Subscribers {
-		if err := found("progress", g.inspectSubscriber(ctx, name)); err != nil {
+		if err := found("progress", g.inspectSubscriber(ctx, name, report)); err != nil {
 			return err
 		}
 	}
@@ -451,11 +451,14 @@ func (g *gateway) inspectShards(ctx context.Context) error {
 
 // inspectSubscriber compares the start record, the contract and the lanes. The
 // first registration writes them together.
-func (g *gateway) inspectSubscriber(ctx context.Context, name string) error {
+func (g *gateway) inspectSubscriber(ctx context.Context, name string, report *recovery.Report) error {
 	_, err := run(ctx, g.db.ReadTransact, func(tx fdb.ReadTransaction) (*struct{}, error) {
 		s, err := g.subscriber(tx, name)
 		if err == nil {
 			err = cellstate.CheckOwners(name, s.contract, s.owners())
+			if err == nil {
+				err = cellstate.InspectWork(report, name, s.contract, g.workState(tx))
+			}
 		}
 		if cellstate.Incompatible(err) {
 			err = nil // Only a newer program can read the contract.

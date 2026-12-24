@@ -6,9 +6,13 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"connectrpc.com/connect/v2"
+	"google.golang.org/protobuf/proto"
+
 	"github.com/mashiro/urdr"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
 	"github.com/mashiro/urdr/recovery"
+	"github.com/mashiro/urdr/urdrtest"
 )
 
 type unavailableWork struct {
@@ -89,5 +93,192 @@ func TestEvidenceBeforeUsingActionWork(t *testing.T) {
 				t.Errorf("evidence at %s: %d %d %d", at, steps, attempts, decisions)
 			}
 		})
+	}
+}
+
+// A backup taken before the choice has neither Step nor effect. The
+// destination and the evidence survive the loss of both records.
+func TestRestoreActionWork(t *testing.T) {
+	ctx := awaitCtx(t)
+	cell := urdrtest.NewCluster()
+	dst := newFixture(t)
+	dst.migrate(t)
+	calls := &loseEffectReply{CommandServiceClient: depositEndpoint(t, dst)}
+	calls.calls.Store(1)
+	ledger := recovery.WorkDirectory(t.TempDir())
+	answers := make(chan error, 2)
+	var choices atomic.Int32
+	owner := func(c urdr.Cell) (*fixture, *urdr.Action) {
+		src := newFixtureFor(nil, func() urdr.Cell { return c })
+		a := urdr.NewAction(src.app, "payments")
+		if err := a.RecordWork(ctx, ledger); err != nil {
+			t.Fatal(err)
+		}
+		urdr.On(a, src.accounts, (*testv1.AccountEvent).GetDeposited, "pay", func(ctx context.Context, a urdr.ActionContext, e *testv1.Deposited) error {
+			target, err := urdr.ActionStepResult(ctx, a, "choose", func(context.Context) (*testv1.DepositRequest, error) {
+				if choices.Add(1) != 1 {
+					return depositReq("other", e.GetAmount()), nil
+				}
+				return depositReq("target", e.GetAmount()), nil
+			})
+			if err == nil {
+				_, err = trackedDeposit(calls).SendAction(ctx, a, "credit", target)
+			}
+			answers <- err
+			return err
+		})
+		src.migrate(t)
+		return src, a
+	}
+	before, _ := owner(cell)
+	if _, err := before.deposit.Execute(ctx, depositReq("source", 7)); err != nil {
+		t.Fatal(err)
+	}
+	backup := cell.Backup()
+	stop := run(t, before.app)
+	if err := answer(ctx, answers); err != nil {
+		stop()
+		t.Fatal(err)
+	}
+	urdrtest.Settle(t, before.app)
+	stop()
+	restored := backup()
+	s := restored.Recovery(recovery.EpochDirectory(t.TempDir()))
+	defer func() { _ = s.Close() }()
+	epoch := recovery.NewEpoch()
+	if err := s.Isolate(ctx, epoch); err != nil {
+		t.Fatal(err)
+	}
+	approve := func() error {
+		report, err := s.Inspect(ctx)
+		if err != nil {
+			return err
+		}
+		a := recovery.Approval{Epoch: epoch, Operator: "test", Digest: report.Digest(), Evidence: map[recovery.Question]string{}}
+		for _, q := range report.Questions {
+			a.Evidence[q] = "checked"
+		}
+		return s.Resume(ctx, a)
+	}
+	if err := approve(); connect.CodeOf(err) != connect.CodeFailedPrecondition {
+		t.Fatalf("before review: %v", err)
+	}
+	for range 2 {
+		if err := recovery.RestoreWork(ctx, s, epoch, "payments-1", ledger); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := recovery.RestoreWork(ctx, s, epoch, "different", ledger); connect.CodeOf(err) != connect.CodeFailedPrecondition {
+		t.Fatalf("changed operation: %v", err)
+	}
+	if err := approve(); err != nil {
+		t.Fatal(err)
+	}
+	current, err := restored.Reopen()
+	if err != nil {
+		t.Fatal(err)
+	}
+	after, a := owner(current)
+	if err := a.Resume(ctx); err != nil {
+		t.Fatal(err)
+	}
+	stop = run(t, after.app)
+	defer stop()
+	if err := answer(ctx, answers); err != nil {
+		t.Fatal(err)
+	}
+	urdrtest.Settle(t, after.app)
+	if choices.Load() != 1 || calls.calls.Load() != 2 || calls.lookups.Load() != 0 || accountBalance(t, dst.cell, "target") != 7 {
+		t.Errorf("choices %d sends %d lookups %d", choices.Load(), calls.calls.Load()-1, calls.lookups.Load())
+	}
+}
+
+// The destination decided the command but its reply never reached the
+// sender. The backup still has the pending marker and no decision.
+func TestConfirmActionWork(t *testing.T) {
+	ctx := awaitCtx(t)
+	_, cell, restart := openRecoveryCell(t, 4, 0, 0)
+	dst := newFixture(t)
+	dst.migrate(t)
+	calls := &loseEffectReply{CommandServiceClient: depositEndpoint(t, dst)}
+	remote := trackedDeposit(calls)
+	ledger := recovery.WorkDirectory(t.TempDir())
+	failed := make(chan error, 1)
+	src := newFixtureFor(nil, func() urdr.Cell { return cell })
+	action := urdr.NewAction(src.app, "payments")
+	if err := action.RecordWork(ctx, ledger); err != nil {
+		t.Fatal(err)
+	}
+	urdr.On(action, src.accounts, (*testv1.AccountEvent).GetDeposited, "pay", func(ctx context.Context, a urdr.ActionContext, e *testv1.Deposited) error {
+		_, err := remote.SendAction(ctx, a, "credit", depositReq("target", e.GetAmount()))
+		failed <- err
+		<-ctx.Done()
+		return ctx.Err()
+	})
+	src.migrate(t)
+	if _, err := src.deposit.Execute(ctx, depositReq("source", 7)); err != nil {
+		t.Fatal(err)
+	}
+	stop := run(t, src.app)
+	err := answer(ctx, failed)
+	stop()
+	if err == nil || ctx.Err() != nil {
+		t.Fatalf("missing lost reply: %v", err)
+	}
+	current := restart(func(s recovery.Storage) {
+		epoch := recovery.NewEpoch()
+		if err := s.Isolate(ctx, epoch); err != nil {
+			t.Fatal(err)
+		}
+		restore := func() error { return recovery.RestoreWork(ctx, s, epoch, "payments-2", ledger) }
+		if err := restore(); connect.CodeOf(err) != connect.CodeFailedPrecondition {
+			t.Fatalf("unknown outcome: %v", err)
+		}
+		var attempt recovery.ActionWork
+		if err := ledger.VisitWork(ctx, func(w recovery.ActionWork) error { attempt = w; return nil }); err != nil {
+			t.Fatal(err)
+		}
+		if attempt.Effect.GetAttempt() != 1 || attempt.Effect.HasDecision() {
+			t.Fatal("missing first attempt")
+		}
+		// An attempt on either side of a gap does not establish a history.
+		partial := recovery.WorkDirectory(t.TempDir())
+		id, err := partial.Identity(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, n := range []uint64{1, 3} {
+			row := attempt
+			row.Ledger = id
+			row.Effect = proto.CloneOf(attempt.Effect)
+			row.Effect.SetAttempt(n)
+			if err := partial.RecordWork(ctx, row); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := remote.ConfirmWork(ctx, partial, attempt.Source, attempt.Key); connect.CodeOf(err) != connect.CodeDataLoss || calls.lookups.Load() != 0 {
+			t.Fatalf("gap in attempt history: %v, %d lookups", err, calls.lookups.Load())
+		}
+		if _, err := remote.ConfirmWork(ctx, ledger, attempt.Source, attempt.Key); err != nil {
+			t.Fatal(err)
+		}
+		if err := restore(); err != nil {
+			t.Fatal(err)
+		}
+		report, err := s.Inspect(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		a := recovery.Approval{Epoch: epoch, Operator: "test", Digest: report.Digest(), Evidence: map[recovery.Question]string{}}
+		for _, q := range report.Questions {
+			a.Evidence[q] = "checked"
+		}
+		if err := s.Resume(ctx, a); err != nil {
+			t.Fatal(err)
+		}
+	})
+	defer func() { _ = current.Close() }()
+	if calls.calls.Load() != 1 || calls.lookups.Load() != 1 || accountBalance(t, dst.cell, "target") != 7 {
+		t.Fatalf("sent %d looked up %d", calls.calls.Load(), calls.lookups.Load())
 	}
 }

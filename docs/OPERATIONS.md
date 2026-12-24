@@ -1642,7 +1642,33 @@ events from before the restore. Keep those deliveries on hold until the
 external work has been accounted for. `ReconcileSend` resolves only an entry
 that the Cell still has, and only by its last attempt there. Attempts after
 the backup are not in that entry. Compare it with independent records first.
-There is no administrative operation yet to import evidence for a lost entry.
+### Restore Action work from a ledger
+
+Fence all writers to the ledger before inspecting the isolated Cell. Check
+that the evidence covers the whole rollback interval, including Actions
+registered after the backup. A backup cannot tell you that a registration
+or an entire chain of attempts is missing. If the inventory is incomplete,
+keep the affected processing closed and reconcile with the business owner.
+
+For each ledger in `Report.Work`, use the original shared directory. If an
+attempt has no result, use the original remote command and authorization
+scope to call `ConfirmWork(ctx, ledger, source, key)`. The key is the full
+`ActionWork.Key` from `VisitWork`. The call checks every attempt in order
+and looks up the request. It never executes it. An unknown answer, a gap
+or conflicting evidence blocks recovery.
+
+Call `recovery.RestoreWork(ctx, storage, epoch, operation, ledger)` while
+isolated. Keep the same operation ID for retries. The first pass checks
+the history and records a digest per key in memory. The second checks
+those digests and installs one key per transaction. No worker can use a
+partial import. Inspect again and approve the new digest only when all
+ledgers are complete. Keep the ledger fenced until Resume finishes.
+
+Keep requests, Step results and decisions private. Include the ledger in
+your retention and erasure plan. A deleted event cannot become runnable
+by importing a Step. If the event fell outside the surviving log or the
+backup cannot establish the original contract, reconcile the affected
+work separately before reopening.
 
 ### Events older than the remote retention
 
