@@ -99,7 +99,23 @@ func queryFailure(err error) error {
 	if ce := (*connect.Error)(nil); errors.As(err, &ce) {
 		return err
 	}
-	return engine.Failure(err)
+	return engine.Failure(uncoded{err})
+}
+
+// uncoded is the cause of a failure for which the application chose no code.
+type uncoded struct{ error }
+
+func (u uncoded) Unwrap() error { return u.error }
+
+// codeChosen tells whether the application gave err its code, rather than
+// queryFailure.
+func codeChosen(err error) bool {
+	ce := (*connect.Error)(nil)
+	if !errors.As(err, &ce) {
+		return false
+	}
+	_, wrapped := errors.Unwrap(ce).(uncoded)
+	return !wrapped
 }
 
 // Page is a page of a list (Paginate).

@@ -294,6 +294,11 @@ func (a *App) reactor(name string) *Reactor {
 // leaves out each one that is refused for good. A deployment that needs every
 // one of them calls Migrate before starting workers.
 func (a *App) seedForRun(ctx context.Context, reactors []*Reactor) bool {
+	defer func(all []*Reactor) {
+		for _, r := range all {
+			r.setStarting(nil) // Nobody tries any more.
+		}
+	}(slices.Clone(reactors))
 	refused := map[string]bool{}
 	placed := map[*Reactor]bool{}
 	for ctx.Err() == nil {
@@ -316,7 +321,6 @@ func (a *App) seedForRun(ctx context.Context, reactors []*Reactor) bool {
 			if refusedForGood(err) || refused[r.start.reactor] && cellstate.WaitsForSource(err) {
 				slog.ErrorContext(ctx, "urdr: not running a reactor that the Cell refuses; restart after repairing it", "reactor", r.name, "err", err)
 				r.setRefused(err)
-				r.setStarting(nil)
 				refused[r.name] = true
 				reactors = slices.DeleteFunc(reactors, func(o *Reactor) bool { return o == r })
 				continue

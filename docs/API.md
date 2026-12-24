@@ -1890,7 +1890,8 @@ error for every status that waiting cannot change, and
 
 A token that is not valid is `InvalidArgument`. An application's database that
 cannot be read is `Unavailable`, because no answer is not a loss. That includes a
-connection that breaks while the function reads. Every one of
+connection that breaks while the function reads, also inside `Paginate`. A
+Connect error that the function itself returns keeps its code. Every one of
 the command's events counts, on both streams, and not just the last. An empty
 token asks for no evidence. The query then reads the public generation at once,
 which must still be registered in the application's database.
@@ -1909,6 +1910,10 @@ knows two generations can answer from whichever is public:
 urdr.AppliedQuery(v2, (*shopv1.ListOrdersRequest).GetAfter, readV2,
     urdr.WithGeneration(v1, readV1))
 ```
+
+`Migrate` fails while the release registers a generation that is refused, for
+example one whose tables were lost. Leave such a generation out of the release
+that [rebuilds the View](OPERATIONS.md#operating-tracked-views).
 
 The query notices a change of the public generation, also while it waits. The
 trouble of the other generation, such as a halted lane, does not reach it. urdr

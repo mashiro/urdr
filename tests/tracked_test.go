@@ -592,37 +592,91 @@ func TestTheApplicationsDatabaseRestarts(t *testing.T) {
 	}
 }
 
-// The code tells a client whether asking again can help.
+// The code tells a client whether asking again can help. A code that the
+// application chose stays, whatever became of the connection.
 func TestAFailedReadSaysWhy(t *testing.T) {
 	t.Parallel()
 	_, open := testStore(t)
 	b := newBooks(t)
 	p := process(b, open(), "v1", nil).migrated(t)
+	type read = func(context.Context, pgx.Tx) error
+	lost := func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := b.pool.Exec(ctx, `SELECT pg_terminate_backend($1)`, tx.Conn().PgConn().PID()); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `SELECT 1`)
+		return err
+	}
+	mistake := func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `SELECT 1 / 0`)
+		return err
+	}
+	// Its canceled statement closes the connection too.
+	late := func(ctx context.Context, tx pgx.Tx) error {
+		ctx, cancel := context.WithTimeout(ctx, 20*time.Millisecond)
+		defer cancel()
+		_, err := tx.Exec(ctx, `SELECT pg_sleep(30)`)
+		return err
+	}
+	paged := func(fetch read) read {
+		return func(ctx context.Context, tx pgx.Tx) error {
+			_, err := urdr.Paginate(ctx, "", 0, func(ctx context.Context, _ *string, _ int) ([]string, error) {
+				return nil, fetch(ctx, tx)
+			}, func(s string) string { return s })
+			return err
+		}
+	}
+	chosen := func(code connect.Code, inner read) read {
+		return func(ctx context.Context, tx pgx.Tx) error {
+			return fmt.Errorf("reading: %w", connect.NewError(code, "chosen").WithCause(inner(ctx, tx)))
+		}
+	}
 	for name, c := range map[string]struct {
-		read func(context.Context, pgx.Tx) error
+		read read
 		want connect.Code
 	}{
-		"the connection breaks": {func(ctx context.Context, tx pgx.Tx) error {
-			if _, err := b.pool.Exec(ctx, `SELECT pg_terminate_backend($1)`, tx.Conn().PgConn().PID()); err != nil {
-				return err
-			}
-			_, err := tx.Exec(ctx, `SELECT 1`)
-			return err
-		}, connect.CodeUnavailable},
-		"the function's own mistake": {func(ctx context.Context, tx pgx.Tx) error {
-			_, err := tx.Exec(ctx, `SELECT 1 / 0`)
-			return err
-		}, connect.CodeInternal},
-		"the function's own code": {func(context.Context, pgx.Tx) error {
-			return connect.NewError(connect.CodeNotFound, "no such account")
-		}, connect.CodeNotFound},
+		"the connection breaks":                 {lost, connect.CodeUnavailable},
+		"the connection breaks in a page":       {paged(lost), connect.CodeUnavailable},
+		"a mistake":                             {mistake, connect.CodeInternal},
+		"a mistake in a page":                   {paged(mistake), connect.CodeInternal},
+		"its own deadline":                      {late, connect.CodeDeadlineExceeded},
+		"its own deadline in a page":            {paged(late), connect.CodeDeadlineExceeded},
+		"a chosen code":                         {chosen(connect.CodeNotFound, mistake), connect.CodeNotFound},
+		"a chosen code without the connection":  {chosen(connect.CodeNotFound, lost), connect.CodeNotFound},
+		"a chosen Internal":                     {chosen(connect.CodeInternal, lost), connect.CodeInternal},
+		"a chosen Internal in a page":           {paged(chosen(connect.CodeInternal, lost)), connect.CodeInternal},
+		"a chosen Internal for a failed page":   {chosen(connect.CodeInternal, paged(lost)), connect.CodeInternal},
+		"a chosen Unavailable for its own rows": {chosen(connect.CodeUnavailable, mistake), connect.CodeUnavailable},
 	} {
 		query := urdr.AppliedQuery(p.view, (*testv1.ListLedgerRequest).GetAfter, func(ctx context.Context, tx pgx.Tx, _ *testv1.ListLedgerRequest) (*testv1.ListLedgerResponse, error) {
 			return nil, c.read(ctx, tx)
 		})
-		if _, err := query(t.Context(), &testv1.ListLedgerRequest{}); connect.CodeOf(err) != c.want {
+		_, err := query(t.Context(), &testv1.ListLedgerRequest{})
+		if connect.CodeOf(err) != c.want {
 			t.Errorf("%s: %v, want the code %v", name, err, c.want)
 		}
+		if strings.Contains(name, "chosen") && !strings.Contains(err.Error(), "chosen") {
+			t.Errorf("%s: the application's message is gone: %v", name, err)
+		}
+	}
+}
+
+// Nothing is being retried once Run has ended.
+func TestAStoppedStartLeavesNoFailure(t *testing.T) {
+	t.Parallel()
+	admin, open := testStore(t)
+	b := newBooks(t)
+	p := process(b, open(), "v1", nil).migrated(t)
+	end := b.outage(t, admin)
+	stop := run(t, p.app)
+	wantFailure(t, p.view)
+	stop()
+	if err := p.view.Err(); err != nil {
+		t.Error("after Run:", err)
+	}
+	end()
+	if err := p.migrated(t).view.Err(); err != nil {
+		t.Error("after Migrate:", err)
 	}
 }
 
@@ -711,6 +765,40 @@ func TestARebuiltGenerationReplacesALostOne(t *testing.T) {
 		next.wantStatus(t, token, urdr.AppliedAll)
 		restarted.wantNotPublic(t, next.put(t, "1", 1))
 	})
+}
+
+// The release that rebuilds a lost View leaves the lost generation out. While it
+// is registered, Migrate fails, whichever of the two comes first.
+func TestTheLostGenerationHoldsBackItsRelease(t *testing.T) {
+	t.Parallel()
+	for _, order := range [][]string{{"v1", "v2"}, {"v2", "v1"}} {
+		t.Run(strings.Join(order, " before "), func(t *testing.T) {
+			t.Parallel()
+			_, open := testStore(t)
+			b := newBooks(t)
+			cell := open()
+			old := process(b, cell, "v1", nil).migrated(t)
+			stop := run(t, old.app)
+			token := old.put(t, "1", 7)
+			old.wantList(t, "1", token, 7)
+			stop()
+			b.exec(t, `TRUNCATE urdr_views, urdr_view_generations, urdr_view_results, ledger_v1`)
+
+			f := newFixtureFor(nil, func() urdr.Cell { return cell })
+			for _, generation := range order {
+				urdr.ProjectBatch(urdr.NewTrackedView(f.app, "ledger", generation, b), f.accounts, applyTo(generation), movements()...)
+			}
+			err := f.app.Migrate(t.Context())
+			wantCode(t, err, connect.CodeFailedPrecondition)
+			if !strings.Contains(err.Error(), "ledger@v1") {
+				t.Error("the refusal does not name the generation:", err)
+			}
+
+			next := process(b, cell, "v2", nil).migrated(t)
+			urdrtest.Run(t, next.app)
+			next.wantList(t, "1", token, 7)
+		})
+	}
 }
 
 // lostStart starts subscribers but hides the first answers.

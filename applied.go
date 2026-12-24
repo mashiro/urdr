@@ -2,7 +2,6 @@ package urdr
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"slices"
 
@@ -183,7 +182,7 @@ func (t *TrackedView[Tx]) check(ctx context.Context, q question, progress Applie
 		return failed
 	})
 	switch {
-	case failed != nil && (errors.As(failed, new(*connect.Error)) || connect.CodeOf(err) != connect.CodeUnavailable):
+	case failed != nil && (codeChosen(failed) || connect.CodeOf(err) != connect.CodeUnavailable):
 		return answer{}, queryFailure(failed)
 	case refused != nil:
 		return answer{}, refused

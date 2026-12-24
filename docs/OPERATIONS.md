@@ -293,8 +293,11 @@ A tracked View (`name@generation` in the Cell) depends on two databases.
   restarted process stores a new ID, which the Cell refuses because its progress
   belongs to the old one, and a refused generation never becomes public. Do not
   copy the old ID into the empty tables. Create the tables again and release a
-  new generation, for example `v2`. It reads the log from the beginning and
-  becomes public when the Cell accepts it. Until it has caught up, a query
+  new generation, for example `v2`. Leave the lost generation out of that
+  release, and out of `WithGeneration` too. While a release registers it,
+  `Migrate` fails, so `urdr.Run` ends and the process does not start. The new
+  generation reads the log from the beginning and becomes public when the Cell
+  accepts it. Until it has caught up, a query
   without a token reads a list that is not complete, so keep such queries away.
 - **The application's database was restored to an earlier time.** The
   generation is the same, and the events between the backup and the crash are
@@ -304,11 +307,13 @@ A tracked View (`name@generation` in the Cell) depends on two databases.
   one would not be read. Rebuild under a new View name.
 - **Only some of the tables were lost or restored.** The rows and the evidence no
   longer belong together. A query without a token can still answer from what is
-  left. Stop the queries and rebuild under a new View name.
+  left. Stop the queries and rebuild under a new View name, without the old View
+  in the release.
 - **The Cell was replaced or its source rotated.** The View refuses the old
   tables, since their evidence is about events of another history. The old
   generation stays public, because another Cell must not take a View away from
-  the one that uses it. Rebuild under a new View name.
+  the one that uses it. Rebuild under a new View name, and leave the old View out
+  of the release, whose `Migrate` it would fail.
 
 An operator cannot skip an event of a tracked View. Fix the handler in a way
 that keeps the contract, or build a new generation without the problem.
