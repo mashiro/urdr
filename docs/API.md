@@ -924,6 +924,11 @@ read the actor with `urdr.ActorFrom(ctx)`.
     deletion. It leaves their progress and all other streams protected as
     before. The Cell HTTP API takes the same names in
     `DeleteStreamRequest.ignored_subscribers`.
+  - `Delete` erases in the Cell alone. It fails with `FailedPrecondition` for a
+    stream that a tracked View applies, and when erasures are recorded in a
+    ledger. Use [`BeginErasure`](#erasing-a-stream) for these. It also fails
+    while a [scheduled command](#timers-and-reservations) targets the stream or was
+    scheduled by one of its events. Let it run or cancel it first.
 
 ## 6. Reacting to events
 
@@ -3046,13 +3051,98 @@ means the update committed first. `urdr.ViewOmitted` means that generation
 can never apply the event. In both cases a worker still has to advance
 progress. Neither result tells you that a later event has been applied.
 
-**Erasing data from the tables of a View.** Call `Lock` in the transaction that
-erases, add one to `Erasures` and `Save`. A switch that has compared the tables
-before is then aborted.
+The optional `urdr.ViewErasureStore` extends `ViewStore` with `Erase`, which
+[an erasure](#erasing-a-stream) needs. To remove other data from the tables of a
+View, call `Lock` in the transaction that does it, add one to `Erasures` and
+`Save`. A switch that has compared the tables before is then aborted.
 
 The evidence takes one record per event and generation. Keep it as long as the
 generation's tables. The [orders example](../examples/orders/orders.go) shows a
 complete application with two databases.
+
+#### Erasing a stream
+
+`Stream.BeginErasure` erases a stream from the Cell and from the tables of every
+tracked View that applies it. Say once per View and stream type how the View does
+that:
+
+```go
+urdr.OnErase(ledger, accounts, func(ctx context.Context, tx pgx.Tx, generation, id string) error {
+	_, err := tx.Exec(ctx, `DELETE FROM `+tables[generation]+` WHERE account_id = $1`, id)
+	return err
+})
+
+op, err := accounts.BeginErasure(ctx, "42", "forget-42") // The ID is yours.
+if err != nil {
+	return err
+}
+return op.Complete(ctx)
+```
+
+The function gets each generation that the database holds, also those that this
+release no longer has. It must remove what the generation has of the stream, only
+through `tx`. The evidence of the events changes in the same transaction, and
+`Applied` returns `AppliedDeleted`.
+
+- `BeginErasure` closes the stream. Its commands return `Unavailable`, reads go
+  on, and other streams are not affected. Switches of these Views wait, and
+  so does a new subscriber that would get events of this stream type. It fails
+  when a View of this App has no `OnErase` or a reactor has not started yet.
+- `Complete` waits until every subscriber has handled the stream. It
+  first runs each function in a transaction that it rolls back, so one that
+  cannot work fails while the operation can still be aborted. Then it decides,
+  erases and returns `nil` when the stream is gone everywhere. A View in another
+  App is erased when that App calls `Complete` for the same operation.
+- `Abort` opens the stream again. It fails once the operation is decided
+  (`Decided`).
+
+A subscriber can still have an event whose handling sends a command to the same
+stream, for example an `Action` that writes back to it. The command waits for the
+end of the operation, and `Complete` waits for the subscriber. Neither goes on.
+Call `Abort`, let the subscriber finish and begin again with a new ID, or begin
+with `WithIgnoredSubscribers`. Better let the event that asks for the erasure be
+the last one that such an `Action` acts on.
+
+The operation also waits for every scheduled command that targets the stream or
+that one of its events scheduled. While the stream is closed, `Schedule` for it
+returns `Unavailable`. An event of the stream itself can still schedule one, which
+the operation then waits for. A command that comes due meanwhile does not run on
+the closed stream. Cancel it, give up on a committed firing, or `Abort`. Once the
+stream is erased, `Schedule` returns `FailedPrecondition`, and a reaction to an
+event of another stream goes on without scheduling anything on it.
+
+An operation outlives its process. `App.Erasures` returns the ones that run, and
+`App.Erasure(ctx, id)` finds one by its ID, also after its end. Repeating any
+call is safe.
+
+If totals or other rows include the stream and cannot be corrected, pass
+`urdr.WithRebuildAfterErase()` and empty the tables. The View then has no public
+generation until [a rebuild](#switching-the-public-generation) publishes a new one. Before the
+decision, the operation holds back the events of the Actions that need the public
+generation and waits until they have handled the earlier ones. A release that
+adds or removes the option cannot complete an operation that another one has
+decided. Complete it from the release that decided it.
+
+A backup from before an erasure still has the stream. An App with
+`urdr.WithErasureLedger` records every erasure in a `recovery.ErasureLedger`
+outside all backups, and [a restore](OPERATIONS.md#erasures-after-a-restore)
+erases again what it says:
+
+```go
+app := urdr.New(cell, urdr.WithErasureLedger(recovery.ErasureDirectory("/mnt/recovery/shop-erasures")))
+```
+
+With the ledger, `Migrate` fails with `FailedPrecondition` on a Cell that was
+restored to before an erasure and not reconciled, and `Run` starts no worker
+there. Give it to every App on the Cell.
+
+Without a ledger, a restored backup brings erased streams back. Decide before the
+first erasure. Once one is recorded, the Cell refuses `Delete` and erasures
+without a ledger.
+
+Handlers without a tracked View have to erase what they keep themselves, for
+example when they observe an event that says so. urdr cannot retract what
+somebody has read or what was sent.
 
 ### Command tokens
 

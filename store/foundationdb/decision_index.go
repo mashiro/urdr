@@ -75,6 +75,7 @@ func (d *decisionIndex) confirm(ref store.StreamRef, command string, count uint6
 // splitHead removes the decision count only from a live head. Sealed
 // directory entries never include it. A missing head is a new stream.
 func (g *gateway) splitHead(raw []byte) ([]byte, uint64, error) {
+	_, raw = markOf(raw)
 	if g.index == nil || raw == nil {
 		return raw, 0, nil
 	}

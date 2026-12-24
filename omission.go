@@ -105,6 +105,9 @@ func (t *TrackedView[Tx]) SkipFailed(ctx context.Context, position, operation, a
 				result = recovery.Applied
 			case ViewOmitted:
 				result = recovery.Omitted
+			case ViewErased:
+				// The reservation holds the erasure of the stream back.
+				return connect.NewError(connect.CodeDataLoss, "the event of a View omission was erased while it was reserved")
 			default:
 				return connect.NewError(connect.CodeDataLoss, "missing result of a View omission")
 			}

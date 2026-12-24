@@ -47,6 +47,9 @@ const (
 	// AdminServiceListPendingSendsProcedure is the procedure name of the AdminService's
 	// ListPendingSends RPC.
 	AdminServiceListPendingSendsProcedure = "/urdr.v1.AdminService/ListPendingSends"
+	// AdminServiceListRunningErasuresProcedure is the procedure name of the AdminService's
+	// ListRunningErasures RPC.
+	AdminServiceListRunningErasuresProcedure = "/urdr.v1.AdminService/ListRunningErasures"
 	// AdminServiceListRequestsProcedure is the procedure name of the AdminService's ListRequests RPC.
 	AdminServiceListRequestsProcedure = "/urdr.v1.AdminService/ListRequests"
 	// AdminServiceListStreamsProcedure is the procedure name of the AdminService's ListStreams RPC.
@@ -136,6 +139,13 @@ var (
 			StreamType: connect.StreamTypeUnary,
 			Schema:     v1.File_urdr_v1_admin_proto.Services().ByName("AdminService").Methods().ByName("ListPendingSends"),
 			Procedure:  AdminServiceListPendingSendsProcedure,
+		}
+	})
+	adminServiceListRunningErasuresSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_urdr_v1_admin_proto.Services().ByName("AdminService").Methods().ByName("ListRunningErasures"),
+			Procedure:  AdminServiceListRunningErasuresProcedure,
 		}
 	})
 	adminServiceListRequestsSpec = sync.OnceValue(func() connect.Spec {
@@ -234,6 +244,10 @@ type AdminServiceClient interface {
 	ListParkedStreams(context.Context, *v1.ListParkedStreamsRequest) (*v1.ListParkedStreamsResponse, error)
 	// Tracked sends that still need a decision, ordered by shard and key.
 	ListPendingSends(context.Context, *v1.ListPendingSendsRequest) (*v1.ListPendingSendsResponse, error)
+	// The erasures that have not ended (Stream.BeginErasure). Each names the
+	// tracked Views that it erases from besides the Cell. One without any erases
+	// in the Cell alone, whatever handlers keep elsewhere.
+	ListRunningErasures(context.Context, *v1.ListRunningErasuresRequest) (*v1.ListRunningErasuresResponse, error)
 	// What operators did to the reactors and scheduled commands, newest first.
 	ListRequests(context.Context, *v1.ListRequestsRequest) (*v1.ListRequestsResponse, error)
 	// The streams of a type that have events, in storage order.
@@ -317,6 +331,10 @@ type AdminServiceHandler interface {
 	ListParkedStreams(context.Context, *v1.ListParkedStreamsRequest) (*v1.ListParkedStreamsResponse, error)
 	// Tracked sends that still need a decision, ordered by shard and key.
 	ListPendingSends(context.Context, *v1.ListPendingSendsRequest) (*v1.ListPendingSendsResponse, error)
+	// The erasures that have not ended (Stream.BeginErasure). Each names the
+	// tracked Views that it erases from besides the Cell. One without any erases
+	// in the Cell alone, whatever handlers keep elsewhere.
+	ListRunningErasures(context.Context, *v1.ListRunningErasuresRequest) (*v1.ListRunningErasuresResponse, error)
 	// What operators did to the reactors and scheduled commands, newest first.
 	ListRequests(context.Context, *v1.ListRequestsRequest) (*v1.ListRequestsResponse, error)
 	// The streams of a type that have events, in storage order.
@@ -363,6 +381,7 @@ func RegisterAdminServiceHandler(server *connect.Server, svc AdminServiceHandler
 		connect.Method{Spec: adminServiceSetReactorHandlerVersionSpec(), Handler: adapter.setReactorHandlerVersion},
 		connect.Method{Spec: adminServiceListParkedStreamsSpec(), Handler: adapter.listParkedStreams},
 		connect.Method{Spec: adminServiceListPendingSendsSpec(), Handler: adapter.listPendingSends},
+		connect.Method{Spec: adminServiceListRunningErasuresSpec(), Handler: adapter.listRunningErasures},
 		connect.Method{Spec: adminServiceListRequestsSpec(), Handler: adapter.listRequests},
 		connect.Method{Spec: adminServiceListStreamsSpec(), Handler: adapter.listStreams},
 		connect.Method{Spec: adminServiceReadStreamSpec(), Handler: adapter.readStream},
@@ -428,6 +447,10 @@ func (UnimplementedAdminServiceHandler) ListParkedStreams(context.Context, *v1.L
 
 func (UnimplementedAdminServiceHandler) ListPendingSends(context.Context, *v1.ListPendingSendsRequest) (*v1.ListPendingSendsResponse, error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.AdminService.ListPendingSends is not implemented")
+}
+
+func (UnimplementedAdminServiceHandler) ListRunningErasures(context.Context, *v1.ListRunningErasuresRequest) (*v1.ListRunningErasuresResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.AdminService.ListRunningErasures is not implemented")
 }
 
 func (UnimplementedAdminServiceHandler) ListRequests(context.Context, *v1.ListRequestsRequest) (*v1.ListRequestsResponse, error) {
@@ -541,6 +564,14 @@ func (c *adminServiceClient) ListParkedStreams(ctx context.Context, req *v1.List
 func (c *adminServiceClient) ListPendingSends(ctx context.Context, req *v1.ListPendingSendsRequest) (*v1.ListPendingSendsResponse, error) {
 	var res v1.ListPendingSendsResponse
 	if err := c.client.CallUnary(ctx, adminServiceListPendingSendsSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *adminServiceClient) ListRunningErasures(ctx context.Context, req *v1.ListRunningErasuresRequest) (*v1.ListRunningErasuresResponse, error) {
+	var res v1.ListRunningErasuresResponse
+	if err := c.client.CallUnary(ctx, adminServiceListRunningErasuresSpec(), req, &res); err != nil {
 		return nil, err
 	}
 	return &res, nil
@@ -730,6 +761,18 @@ func (h adminServiceHandler) listPendingSends(ctx context.Context, _ connect.Spe
 		return err
 	}
 	res, err := h.svc.ListPendingSends(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h adminServiceHandler) listRunningErasures(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.ListRunningErasuresRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.ListRunningErasures(ctx, &req)
 	if err != nil {
 		return err
 	}

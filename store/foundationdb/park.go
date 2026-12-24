@@ -311,7 +311,7 @@ func (g *gateway) grantReader(tx fdb.Transaction, j int, bodies map[string]fdb.F
 		}
 		// The head tells of a deletion before the event is gone. This
 		// read conflicts with one that begins now.
-		if !rec.HasEvent() || string(tx.Get(g.streamKey("head", streamRef(rec))).MustGet()) == deletedHead {
+		if !rec.HasEvent() || gone(tx.Get(g.streamKey("head", streamRef(rec))).MustGet()) {
 			return nil, nil
 		}
 		return rec, nil

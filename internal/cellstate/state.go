@@ -30,7 +30,7 @@ func Validate(shards int, j int32, keys ...string) error {
 func CheckApply(shards int, r *v.ApplyStateRequest) error {
 	keys := Keys(r)
 	for _, k := range keys {
-		for _, owned := range []string{EffectPrefix, OutstandingPrefix, TimerPrefix, duePrefix} {
+		for _, owned := range []string{EffectPrefix, OutstandingPrefix, TimerPrefix, timedPrefix, duePrefix} {
 			if strings.HasPrefix(k, owned) {
 				return connect.Errorf(connect.CodeFailedPrecondition, "%s entries have a call of their own", owned)
 			}

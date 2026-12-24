@@ -74,13 +74,11 @@ func (t *TrackedView[Tx]) restoreOmissions(ctx context.Context, g ViewGeneration
 		if event.GetRecord().GetPosition() != s.Position {
 			return connect.NewError(connect.CodeDataLoss, "the event of a View omission changed")
 		}
-		if result == recovery.Preparing {
-			return connect.Errorf(connect.CodeFailedPrecondition, "resolve View omission %q before recovery", s.Operation)
-		}
-		if err := t.restoreResult(ctx, g, erasures, s.Position, result); err != nil {
+		restored, err := t.restoreResult(ctx, g, erasures, s, result)
+		if err != nil {
 			return err
 		}
-		if result == recovery.Omitted {
+		if restored == ViewOmitted {
 			j, err := c.ShardOf(s.Position)
 			if err != nil {
 				return err
@@ -112,8 +110,10 @@ func (t *TrackedView[Tx]) restoreOmissions(ctx context.Context, g ViewGeneration
 	return slices.DeleteFunc(last, func(p string) bool { return p == "" }), nil
 }
 
-func (t *TrackedView[Tx]) restoreResult(ctx context.Context, g ViewGeneration, erasures uint64, pos string, result recovery.SkipResult) error {
-	return t.db.Transact(ctx, func(tx Tx) error {
+// restoreResult returns what the generation has about the event from now on. An
+// erasure comes before every result of the ledger.
+func (t *TrackedView[Tx]) restoreResult(ctx context.Context, g ViewGeneration, erasures uint64, s recovery.ViewSkip, result recovery.SkipResult) (restored ViewResult, err error) {
+	err = t.db.Transact(ctx, func(tx Tx) error {
 		a, err := t.db.Lock(ctx, tx, t.name)
 		if err != nil {
 			return err
@@ -121,35 +121,39 @@ func (t *TrackedView[Tx]) restoreResult(ctx context.Context, g ViewGeneration, e
 		if a.Erasures != erasures {
 			return connect.NewError(connect.CodeAborted, "erasure during View recovery: retry registration")
 		}
-		e, err := t.db.Evidence(ctx, tx, g, []string{pos})
+		e, err := t.db.Evidence(ctx, tx, g, []string{s.Position})
 		if err != nil {
 			return err
 		}
 		if e.Epoch != g.Epoch || e.Generation != g {
 			return connect.NewError(connect.CodeFailedPrecondition, "View generation changed during recovery")
 		}
-		prior := e.Results[pos]
+		restored = e.Results[s.Position]
+		if restored == ViewErased {
+			return nil
+		}
 		switch result {
 		case recovery.Applied:
-			if prior == ViewApplied {
+			if restored == ViewApplied {
 				return nil
 			}
-			if prior == 0 {
+			if restored == 0 {
 				return connect.Errorf(connect.CodeFailedPrecondition, "missing applied update in %s: rebuild the View as a new generation", t.r.name)
 			}
 		case recovery.Omitted:
-			if prior == 0 {
-				prior, err = t.db.(ViewOmissionStore[Tx]).RestoreOmission(ctx, tx, g, pos)
+			if restored == 0 {
+				restored, err = t.db.(ViewOmissionStore[Tx]).RestoreOmission(ctx, tx, g, s.Position)
 				if err != nil {
 					return err
 				}
 			}
-			if prior == ViewOmitted {
+			if restored == ViewOmitted || restored == ViewErased {
 				return nil
 			}
 		case recovery.Preparing:
-			return connect.NewError(connect.CodeFailedPrecondition, "unfinished View omission")
+			return connect.Errorf(connect.CodeFailedPrecondition, "resolve View omission %q before recovery", s.Operation)
 		}
-		return connect.Errorf(connect.CodeDataLoss, "ledger contradicts the evidence of %s at %s", t.r.name, pos)
+		return connect.Errorf(connect.CodeDataLoss, "ledger contradicts the evidence of %s at %s", t.r.name, s.Position)
 	})
+	return restored, err
 }

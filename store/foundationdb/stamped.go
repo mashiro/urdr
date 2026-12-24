@@ -792,7 +792,7 @@ func (g *gateway) Passed(ctx context.Context, r *v.PassedRequest) (*v.PassedResp
 			return nil, err
 		}
 		for i, events := range ranges {
-			if string(tx.Get(g.streamKey("head", events.Stream)).MustGet()) == deletedHead {
+			if gone(tx.Get(g.streamKey("head", events.Stream)).MustGet()) {
 				return nil, cellatomic.Deleted()
 			}
 			j := g.shard(events.Stream)
@@ -891,8 +891,8 @@ func (g *gateway) PassedEvent(ctx context.Context, r *v.PassedEventRequest) (*v.
 func (g *gateway) stageStamped(tx fdb.Transaction, j int, r *v.CommitDecisionRequest, head, key fdb.Key, headData []byte, base uint16, expires time.Time) (*v.CommitDecisionResponse, error) {
 	ref := streamRef(r)
 	n := uint64(len(r.GetEvents()))
-	if string(headData) == deletedHead {
-		return nil, cellatomic.Deleted()
+	if err := refusal(ref, headData); err != nil {
+		return nil, err
 	}
 	current, err := g.headNumber(headData)
 

@@ -228,6 +228,15 @@ func (s *Service) ListParkedStreams(ctx context.Context, req *urdrv1.ListParkedS
 	}
 }
 
+// ListRunningErasures implements urdrv1connect.AdminServiceHandler.
+func (s *Service) ListRunningErasures(ctx context.Context, _ *urdrv1.ListRunningErasuresRequest) (*urdrv1.ListRunningErasuresResponse, error) {
+	all, err := s.cell.ListErasures(ctx, &urdrv1.ListErasuresRequest{})
+	if err != nil {
+		return nil, err
+	}
+	return urdrv1.ListRunningErasuresResponse_builder{Erasures: all.GetErasures(), RecordedOutside: all.GetRecordedOutside()}.Build(), nil
+}
+
 // reactor checks that the application has the reactor.
 func (s *Service) reactor(ctx context.Context, name string) error {
 	app, err := s.app.Application(ctx)

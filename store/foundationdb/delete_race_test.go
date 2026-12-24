@@ -477,7 +477,7 @@ func TestDeletionMeetsAGrantOfItsStream(t *testing.T) {
 				return nil
 			}
 			// Its cleanup has not come to the event.
-			_, err := g.beginDelete(t.Context(), goneRequest())
+			_, err := g.beginDelete(t.Context(), cellatomic.Ref(goneRequest()), g.checkDelete(goneRequest()))
 			return err
 		}}
 		c.db = db

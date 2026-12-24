@@ -131,16 +131,34 @@ The [Quint models](../../proofs/README.md) check separate assumptions.
   operation after every step, race the comparison and restore the Cell.
   [Switches](../../proofs/protocol/Switches.qnt) and
   [Reservations](../../proofs/protocol/Reservations.qnt) model the order.
-- [ ] §7.4. Coordinate erasure with dependencies and publication. Include
-  other orders, a participant joining during erasure and interrupted work.
+- [x] §7.4. An [erasure](../../erasure.go) fixes the Views that take part,
+  excludes registrations and switches, and can be aborted until the
+  [Cell decides](../../internal/emission/erasure.go).
+  [Cell tests](../../celltest/erasures.go) cover other orders that need the View,
+  a participant that joins and a busy stream. The decision also waits for the
+  [scheduled commands](../../internal/cellstate/timed.go) of the stream, which
+  [ErasureTimers](../../proofs/protocol/ErasureTimers.qnt) models and
+  [Cell tests](../../celltest/erasure_timers.go) race with new reservations.
+  [Application tests](../../tests/erasure_test.go) stop the operation after every
+  step. [Erasures](../../proofs/protocol/Erasures.qnt) and
+  [ErasureDependents](../../proofs/protocol/ErasureDependents.qnt) model the
+  order.
 - [ ] §8.1. A [ledger outside the backup](../../recovery/timers.go) has every
   reservation, cancellation, firing and rebooking of a timer.
   [Resume](../../recovery/timer_review.go) refuses a ledger that is missing or
   contradicts the Cell. [Cell tests](../../celltest/timer_ledger.go) restore one
   backup again and again and lose writes and replies, and a
-  [model](../../proofs/protocol/TimerLedger.qnt) interleaves the epochs. Still
-  reconcile the other surviving evidence before reopening. Restore both stores after a skip, pending deletion, lost branch, cancellation or
-  give-up. Check old grants, reservations and unfinished administration.
+  [model](../../proofs/protocol/TimerLedger.qnt) interleaves the epochs.
+  [Reconcile](../../internal/emission/reconcile.go) takes the erasures of another
+  [ledger](../../recovery/erasures.go) into the Cell, and each View takes them in
+  before it registers. No worker runs on a Cell that missed this.
+  [ErasureLedger](../../proofs/protocol/ErasureLedger.qnt) models the order,
+  [ErasureCopies](../../proofs/protocol/ErasureCopies.qnt) how an old copy of the
+  ledger is found, and tests restore [the Cell](../../celltest/restore_erasures.go) and
+  [either database or both](../../tests/viewtest/erasures.go). Still reconcile the
+  other surviving evidence before reopening: restore both stores after a lost
+  branch, cancellation or give-up. Check old grants, reservations and unfinished
+  administration.
 - [ ] §§8.2, 9.1. [List pending sends](../../internal/cellstate/outstanding.go)
   by shard and key. Expose other outstanding work, stops and recovery procedures.
   Bound history reads and account for retained evidence and contention.

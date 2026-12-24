@@ -102,6 +102,20 @@ func (p PendingEffects) CanDelete(ref store.StreamRef) error {
 	return nil
 }
 
+// Forget returns the index without the sends of a stream, and their positions.
+func (p PendingEffects) Forget(ref store.StreamRef) (PendingEffects, []string) {
+	var gone []string
+	next := PendingEffects{}
+	for pos, e := range p {
+		if e.Stream == ref {
+			gone = append(gone, pos)
+		} else {
+			next[pos] = e
+		}
+	}
+	return next, gone
+}
+
 // checkEffects lets an Ack park an unresolved event, or an earlier event
 // of its stream, and still make progress on other streams.
 func (s Settlement) checkEffects() error {

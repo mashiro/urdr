@@ -18,6 +18,7 @@ import (
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/cellatomic"
 	"github.com/mashiro/urdr/internal/cellstate"
+	"github.com/mashiro/urdr/internal/emission"
 	"github.com/mashiro/urdr/internal/logposition"
 	"github.com/mashiro/urdr/internal/restore"
 	"github.com/mashiro/urdr/recovery"
@@ -331,6 +332,20 @@ func (g *gateway) heldMarker(tx fdb.Transaction, name string, reached uint64) (g
 	return e.GetVersion(), m.HandlerVersion, nil
 }
 
+func (r recoveryStorage) Reconcile(ctx context.Context, ledger recovery.ErasureLedger) error {
+	g, b, err := r.bind(ctx)
+	if err != nil {
+		return err
+	}
+	if b.id.state == domainFenced {
+		return interrupted(b.id.epoch)
+	}
+	if _, err := restore.NewReport(g.source, b.history, b.id.state == domainIsolated); err != nil {
+		return err
+	}
+	return emission.Reconcile(ctx, emissionStore{g}, ledger)
+}
+
 func (r recoveryStorage) Inspect(ctx context.Context) (*recovery.Report, error) {
 	g, b, err := r.bind(ctx)
 	if err != nil {
@@ -379,6 +394,15 @@ func (g *gateway) inspect(ctx context.Context, report *recovery.Report) error {
 	}
 	if err := found("emission", g.inspectEmission(ctx)); err != nil {
 		return err
+	}
+	if err := (emissionStore{g}).Read(ctx, func(get emission.Get) error {
+		missing, err := emission.InspectErasures(get, report.Epoch)
+		report.Problems = append(report.Problems, missing...)
+		return err
+	}); err != nil {
+		if err := found("emission", err); err != nil {
+			return err
+		}
 	}
 	names, damaged, err := g.subscribers(ctx)
 	if err != nil {
@@ -575,7 +599,7 @@ func (g *gateway) inspectOutcomes(ctx context.Context, j int) error {
 				}
 			}
 			head := s.head.MustGet()
-			if string(head) == deletedHead {
+			if gone(head) {
 				continue
 			}
 			n, err := g.headNumber(head)

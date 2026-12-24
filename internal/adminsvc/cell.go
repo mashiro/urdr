@@ -22,6 +22,7 @@ type CellReader interface {
 	ReadStreamPage(context.Context, *v.ReadStreamPageRequest) (*v.ReadStreamPageResponse, error)
 	LookupDecision(context.Context, *v.LookupDecisionRequest) (*v.LookupDecisionResponse, error)
 	LookupAtomic(context.Context, *v.LookupAtomicRequest) (*v.LookupAtomicResponse, error)
+	ListErasures(context.Context, *v.ListErasuresRequest) (*v.ListErasuresResponse, error)
 }
 
 // Follow sends events after a watch's initial cursor.
