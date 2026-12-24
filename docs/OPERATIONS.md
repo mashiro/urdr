@@ -459,7 +459,7 @@ have an entry for each stage that they reached, up to `activated`, `erased` or
 | Change of the emission contract | No name | One |
 | Handover | Each reactor that it stops or starts | One for each reactor |
 | Switch of a View | The View | One |
-| Erasure | The stream, as in `account-42` | One |
+| Erasure | The stream, as in `account-42`. In the type only, write `%` as `%25` and `-` as `%2D` | One |
 
 The entry has the actor of the context that ran the stage. Set it with
 `urdr.WithActor` for `BeginEmissionChange`, `BeginSwitch`, `BeginRebuild`,

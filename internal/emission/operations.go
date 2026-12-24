@@ -105,9 +105,13 @@ func recordSwitch(tx Tx, op *v.ViewSwitch, before v.RunningOperation_Stage, acto
 	return record(tx, cellstate.RequestViewSwitch, op.GetId(), before, SwitchStage(op), actor, op.GetView())
 }
 
+// Escape only the type so that the first dash always separates it from the ID.
+var erasureType = strings.NewReplacer("%", "%25", "-", "%2D")
+
 // recordErasure is recordChange for an erasure.
 func recordErasure(tx Tx, op *v.StreamErasure, before v.RunningOperation_Stage, actor string) error {
-	return record(tx, cellstate.RequestStreamErasure, op.GetOperationId(), before, ErasureStage(op), actor, refOf(op).String())
+	name := erasureType.Replace(op.GetStreamType()) + "-" + op.GetStreamId()
+	return record(tx, cellstate.RequestStreamErasure, op.GetOperationId(), before, ErasureStage(op), actor, name)
 }
 
 func record(tx Tx, kind cellstate.RequestKind, operation string, before, now v.RunningOperation_Stage, actor string, targets ...string) error {

@@ -3,6 +3,7 @@ package cellstate
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -98,6 +99,16 @@ const (
 	requestByOpPrefix = "request-op/" // and the operation
 )
 
+// targetPrefix keeps the index key bounded even when an erasure names two
+// long, escaped components. The page filter still checks the complete name.
+func targetPrefix(name string) string {
+	part := Component(name)
+	if len(part) > 1536 {
+		return fmt.Sprintf("request-of-long/%x/", sha256.Sum256([]byte(name)))
+	}
+	return requestOfPrefix + part + "/"
+}
+
 func requestOrder(id uint64) string { return fmt.Sprintf("%020d", math.MaxUint64-id) }
 
 func (r Request) key() string { return requestPrefix + requestOrder(r.ID) }
@@ -108,7 +119,7 @@ func (r Request) records() []*v.StateChange {
 	order := requestOrder(r.ID)
 	out := []*v.StateChange{Put(r.key(), r, 0)}
 	if r.Name != "" {
-		out = append(out, Put(requestOfPrefix+Component(r.Name)+"/"+order, r, 0))
+		out = append(out, Put(targetPrefix(r.Name)+order, r, 0))
 	}
 	if r.Operation != "" {
 		out = append(out, Put(requestByOpPrefix+Component(r.Operation)+"/"+order, r, 0))
@@ -365,7 +376,7 @@ func (f RequestFilter) prefix() string {
 	case f.Operation != "":
 		return requestByOpPrefix + Component(f.Operation) + "/"
 	case f.Name != "":
-		return requestOfPrefix + Component(f.Name) + "/"
+		return targetPrefix(f.Name)
 	}
 	return requestPrefix
 }

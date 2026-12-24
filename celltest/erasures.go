@@ -23,6 +23,7 @@ import (
 func runErasures(t *testing.T, open func(*testing.T) urdr.Cell) {
 	for name, check := range map[string]func(*testing.T, *erasureCell){
 		"plain":        checkErasurePlain,
+		"targets":      checkErasureTargets,
 		"participants": checkErasureParticipants,
 		"abort":        checkErasureAbort,
 		"unfinished":   checkErasureUnfinished,
@@ -172,6 +173,20 @@ func (e *erasureCell) wantGone(id string, positions ...string) {
 		e.want("an event of the erased stream", err, code(connect.CodeNotFound))
 	}
 	e.want("a command on "+id, e.commit(e.order(orders(), id, 0, placed)), cellatomic.IsDeleted)
+}
+
+func checkErasureTargets(t *testing.T, e *erasureCell) {
+	e.mustBeginErasure("one", "line-1")
+	e.mustBeginErasure("two", "1", func(r *v.BeginErasureRequest) { r.SetStreamType("order-line") })
+	e.mustBeginErasure("three", "1", func(r *v.BeginErasureRequest) { r.SetStreamType("order%2Dline") })
+	for name, op := range map[string]string{
+		"order-line-1": "one", "order%2Dline-1": "two", "order%252Dline-1": "three",
+	} {
+		page, _, err := cellstate.Requests(t.Context(), e, cellstate.RequestFilter{Name: name})
+		if err != nil || len(page) != 1 || page[0].Operation != op {
+			t.Errorf("history of %q: %v, %v, want only %q", name, page, err, op)
+		}
+	}
 }
 
 // checkErasurePlain erases a stream that no tracked View applies.
