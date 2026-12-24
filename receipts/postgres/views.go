@@ -32,7 +32,10 @@ var ViewSchema string
 //	list := urdr.NewTrackedView(app, "order-list", "v1", views)
 type Views struct{ pool *pgxpool.Pool }
 
-var _ urdr.ViewOmissionStore[pgx.Tx] = (*Views)(nil)
+var (
+	_ urdr.ViewOmissionStore[pgx.Tx] = (*Views)(nil)
+	_ urdr.ViewErasureStore[pgx.Tx]  = (*Views)(nil)
+)
 
 // NewViews returns the evidence in the tables of ViewSchema, which the pool's
 // search path must find.
@@ -119,8 +122,8 @@ func (s *Views) Lock(ctx context.Context, tx pgx.Tx, view string) (urdr.ViewAuth
 	var a urdr.ViewAuthority
 	var stage string
 	if err := tx.QueryRow(ctx, `SELECT coalesce(public_id, ''), retired, erasures, coalesce(operation, ''), operation_number, coalesce(stage, ''),
-			coalesce(from_id, ''), coalesce(to_id, ''), erasures_at_freeze FROM urdr_views WHERE view = $1 FOR UPDATE`, view).
-		Scan(&a.Public, &a.Retired, &a.Erasures, &a.Switch.Operation, &a.Switch.Number, &stage, &a.Switch.From, &a.Switch.To, &a.Switch.Erasures); err != nil {
+			coalesce(from_id, ''), coalesce(to_id, ''), erasures_at_freeze, coalesce(reconciled, '') FROM urdr_views WHERE view = $1 FOR UPDATE`, view).
+		Scan(&a.Public, &a.Retired, &a.Erasures, &a.Switch.Operation, &a.Switch.Number, &stage, &a.Switch.From, &a.Switch.To, &a.Switch.Erasures, &a.Reconciled); err != nil {
 		return urdr.ViewAuthority{}, err
 	}
 	if stage == "" {
@@ -142,8 +145,8 @@ func (s *Views) Save(ctx context.Context, tx pgx.Tx, view string, a urdr.ViewAut
 		return fmt.Errorf("postgres: unknown stage %d of a switch", a.Switch.Stage)
 	}
 	changed, err := tx.Exec(ctx, `UPDATE urdr_views SET public_id = nullif($2, ''), retired = coalesce($3::text[], '{}'), erasures = $4, operation = nullif($5, ''),
-			operation_number = $6, stage = nullif($7, ''), from_id = nullif($8, ''), to_id = nullif($9, ''), erasures_at_freeze = $10 WHERE view = $1`,
-		view, a.Public, a.Retired, a.Erasures, a.Switch.Operation, a.Switch.Number, stage, a.Switch.From, a.Switch.To, a.Switch.Erasures)
+			operation_number = $6, stage = nullif($7, ''), from_id = nullif($8, ''), to_id = nullif($9, ''), erasures_at_freeze = $10, reconciled = nullif($11, '') WHERE view = $1`,
+		view, a.Public, a.Retired, a.Erasures, a.Switch.Operation, a.Switch.Number, stage, a.Switch.From, a.Switch.To, a.Switch.Erasures, a.Reconciled)
 	if err == nil && changed.RowsAffected() == 0 {
 		err = fmt.Errorf("postgres: save the authority of View %q after Lock", view)
 	}
@@ -234,6 +237,26 @@ func (s *Views) omit(ctx context.Context, tx pgx.Tx, g urdr.ViewGeneration, posi
 	return viewResult(stored)
 }
 
+// Erase marks the positions as erased in every generation of the View. Lock keeps
+// out the updates that could claim one of them meanwhile.
+func (s *Views) Erase(ctx context.Context, tx pgx.Tx, view string, e urdr.ViewErasure) (generations []urdr.ViewGeneration, done bool, err error) {
+	recorded, err := tx.Exec(ctx, `INSERT INTO urdr_view_erasures (view, epoch, operation) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING`, view, e.Epoch, e.Operation)
+	if err != nil || recorded.RowsAffected() == 0 {
+		return nil, err == nil, err
+	}
+	if _, err := tx.Exec(ctx, `INSERT INTO urdr_view_results (view, generation_id, position, result)
+		SELECT $1, g.id, p.position, $3 FROM urdr_view_generations g, unnest($2::text[]) AS p (position) WHERE g.view = $1
+		ON CONFLICT (view, generation_id, position) DO UPDATE SET result = excluded.result`, view, e.Positions, resultNames[urdr.ViewErased]); err != nil {
+		return nil, false, err
+	}
+	rows, err := tx.Query(ctx, `SELECT view, generation, id, source, epoch, contract FROM urdr_view_generations WHERE view = $1 ORDER BY generation`, view)
+	if err != nil {
+		return nil, false, err
+	}
+	generations, err = pgx.CollectRows(rows, pgx.RowToStructByPos[urdr.ViewGeneration])
+	return generations, false, err
+}
+
 // Evidence reads the epoch of own's source, the View's public generation, the
 // generation of own's name and the results of the positions.
 func (s *Views) Evidence(ctx context.Context, tx pgx.Tx, own urdr.ViewGeneration, positions []string) (urdr.ViewEvidence, error) {
@@ -242,9 +265,10 @@ func (s *Views) Evidence(ctx context.Context, tx pgx.Tx, own urdr.ViewGeneration
 	err := tx.QueryRow(ctx, `SELECT coalesce((SELECT p.generation FROM urdr_views v
 			JOIN urdr_view_generations p ON p.view = v.view AND p.id = v.public_id WHERE v.view = $1), ''),
 			coalesce((SELECT s.epoch FROM urdr_view_sources s WHERE s.source = $3), ''),
+			coalesce((SELECT v.reconciled FROM urdr_views v WHERE v.view = $1), ''),
 			g.id, g.source, g.epoch, g.contract
 		FROM (VALUES (1)) one LEFT JOIN urdr_view_generations g ON g.view = $1 AND g.generation = $2`,
-		own.View, own.Name, own.Source).Scan(&e.Public, &e.Epoch, &id, &source, &epoch, &contract)
+		own.View, own.Name, own.Source).Scan(&e.Public, &e.Epoch, &e.Reconciled, &id, &source, &epoch, &contract)
 	if err != nil {
 		return urdr.ViewEvidence{}, err
 	}
@@ -271,7 +295,7 @@ func (s *Views) Evidence(ctx context.Context, tx pgx.Tx, own urdr.ViewGeneration
 	return e, err
 }
 
-var resultNames = map[urdr.ViewResult]string{urdr.ViewApplied: "applied", urdr.ViewOmitted: "omitted"}
+var resultNames = map[urdr.ViewResult]string{urdr.ViewApplied: "applied", urdr.ViewOmitted: "omitted", urdr.ViewErased: "erased"}
 
 func viewResult(stored string) (urdr.ViewResult, error) {
 	for result, name := range resultNames {

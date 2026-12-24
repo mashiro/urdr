@@ -84,6 +84,9 @@ message RunningErasures {
   string reconciled_epoch = 3;
   // The operations that this comparison left undecided.
   repeated string undecided = 4;
+  // The last operation that was recorded outside and erased its stream. A record
+  // without it is not the one of this Cell, or an old copy.
+  string last_erased = 5;
 }
 message RunningErasure {
   string operation_id = 1;

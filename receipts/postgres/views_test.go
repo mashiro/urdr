@@ -125,7 +125,7 @@ func TestViewsKeepTheAuthorityOfAView(t *testing.T) {
 		t.Errorf("the registration made the authority %+v", got)
 	}
 	for _, stage := range []urdr.ViewSwitchStage{urdr.ViewFrozen, urdr.ViewPublished, urdr.ViewAborted} {
-		want := urdr.ViewAuthority{Public: g.ID, Retired: []string{"a", "A"}, Erasures: 7,
+		want := urdr.ViewAuthority{Public: g.ID, Retired: []string{"a", "A"}, Erasures: 7, Reconciled: "now",
 			Switch: urdr.ViewSwitchRecord{Operation: "change", Number: 3, Stage: stage, From: g.ID, To: "second", Erasures: 6}}
 		if _, err := change(t.Context(), s, func(a *urdr.ViewAuthority) { *a = want }); err != nil {
 			t.Fatal(err)
@@ -133,8 +133,8 @@ func TestViewsKeepTheAuthorityOfAView(t *testing.T) {
 		if got := read(); !reflect.DeepEqual(got, want) {
 			t.Errorf("stored %+v, want %+v", got, want)
 		}
-		if got := evidence(t, s, "list", "v2"); got.Public != "v1" {
-			t.Errorf("the public generation is %q", got.Public)
+		if got := evidence(t, s, "list", "v2"); got.Public != "v1" || got.Reconciled != "now" {
+			t.Errorf("the public generation is %q, reconciled in %q", got.Public, got.Reconciled)
 		}
 	}
 	if err := s.Transact(t.Context(), func(tx pgx.Tx) error { return s.Save(t.Context(), tx, "other", urdr.ViewAuthority{}) }); err == nil {
@@ -650,4 +650,100 @@ func TestViewsRaceAnOmissionWithAnUpdate(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestViewsEraseInEveryGeneration(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	s := postgres.NewViews(open(t, postgres.ViewSchema))
+	first := register(t, s, generation("v1", "first"))
+	second := register(t, s, generation("v2", "second"))
+	claim := func(tx pgx.Tx, g urdr.ViewGeneration, positions ...string) []string {
+		t.Helper()
+		fresh, err := s.Claim(ctx, tx, g, positions)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return fresh
+	}
+	erase := func(tx pgx.Tx, e urdr.ViewErasure) (names []string, done bool) {
+		t.Helper()
+		if _, err := s.Lock(ctx, tx, "list"); err != nil {
+			t.Fatal(err)
+		}
+		all, done, err := s.Erase(ctx, tx, "list", e)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, g := range all {
+			names = append(names, g.Name)
+		}
+		return names, done
+	}
+	inTx := func(fn func(tx pgx.Tx) error) error { return s.Transact(ctx, fn) }
+	want := func(g urdr.ViewGeneration, results map[string]urdr.ViewResult) {
+		t.Helper()
+		if got := evidence(t, s, "list", g.Name, "a", "b", "c").Results; !reflect.DeepEqual(got, results) {
+			t.Errorf("%s has %v, want %v", g.Name, got, results)
+		}
+	}
+	// The first generation has applied both streams, the second one nothing.
+	if err := inTx(func(tx pgx.Tx) error { claim(tx, first, "a", "c"); return nil }); err != nil {
+		t.Fatal(err)
+	}
+	before := evidence(t, s, "list", "v1", "a", "b", "c").Results
+	gone := urdr.ViewErasure{Operation: "forget", Epoch: "now", Positions: []string{"a", "b"}}
+
+	rolledBack := errors.New("rolled back")
+	if err := inTx(func(tx pgx.Tx) error { erase(tx, gone); return rolledBack }); !errors.Is(err, rolledBack) {
+		t.Fatal(err)
+	}
+	want(first, before)
+
+	// An update that comes too late waits for the erasure and then has nothing left.
+	late := make(chan []string, 1)
+	if err := inTx(func(tx pgx.Tx) error {
+		if names, done := erase(tx, gone); done || !slices.Equal(names, []string{"v1", "v2"}) {
+			t.Errorf("erased from %q, done %t", names, done)
+		}
+		go func() {
+			var fresh []string
+			if err := inTx(func(tx pgx.Tx) (err error) {
+				fresh, err = s.Claim(ctx, tx, second, []string{"a", "b", "c"})
+				return err
+			}); err != nil {
+				t.Error("the late update:", err)
+			}
+			late <- fresh
+		}()
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if fresh := <-late; !slices.Equal(fresh, []string{"c"}) {
+		t.Errorf("the late update may apply %q, want only c", fresh)
+	}
+	erased := map[string]urdr.ViewResult{"a": urdr.ViewErased, "b": urdr.ViewErased, "c": urdr.ViewApplied}
+	want(first, erased)
+	want(second, erased)
+
+	for name, again := range map[string]struct {
+		urdr.ViewErasure
+		done bool
+	}{
+		"the same operation":      {gone, true},
+		"without positions":       {urdr.ViewErasure{Operation: "forget", Epoch: "now"}, true},
+		"the ID in another epoch": {urdr.ViewErasure{Operation: "forget", Epoch: "later"}, false},
+		"an operation of its own": {urdr.ViewErasure{Operation: "other", Epoch: "now"}, false},
+	} {
+		if err := inTx(func(tx pgx.Tx) error {
+			if names, done := erase(tx, again.ViewErasure); done != again.done || (len(names) == 0) != done {
+				t.Errorf("%s: %q, done %t", name, names, done)
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want(first, erased)
 }

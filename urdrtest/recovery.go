@@ -148,6 +148,20 @@ func (d memoryRecovery) subscribers() []string {
 	return slices.Sorted(maps.Keys(names))
 }
 
+// Reconcile works through a Cluster of its own, because no other one can open the
+// contents.
+func (d memoryRecovery) Reconcile(ctx context.Context, ledger recovery.ErasureLedger) error {
+	d.mu.Lock()
+	_, err := restore.NewReport(d.source, d.history, d.isolated)
+	c := d.bind()
+	d.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	c.recovering = true
+	return emission.Reconcile(ctx, emissions{c}, ledger)
+}
+
 func (d memoryRecovery) Inspect(ctx context.Context) (*recovery.Report, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -173,6 +187,15 @@ func (d memoryRecovery) inspect() (*recovery.Report, error) {
 		}
 		r.Problems = append(r.Problems, problem)
 	}
+	missing, err := emission.InspectErasures(d.emissionRecord, d.history.Current())
+	if err != nil {
+		problem, err := restore.Damage("emission", err)
+		if err != nil {
+			return nil, err
+		}
+		missing = []recovery.Problem{problem}
+	}
+	r.Problems = append(r.Problems, missing...)
 	for _, entries := range d.state {
 		n, err := cellstate.CountSchedules(slices.Collect(maps.Values(entries)))
 		if err != nil {

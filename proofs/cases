@@ -125,6 +125,13 @@ ErasureDependents-other drained
 ErasureDependents-unclosed drained
 ErasureDependents-void void
 ErasureDependents-writer drained
+ErasureLedger-normal 494 gone told known
+ErasureLedger-pending known
+ErasureLedger-released told
+ErasureLedger-resumed gone
+ErasureLedger-served gone
+ErasureLedger-unconfirmed gone
+ErasureLedger-unrecorded gone
 Erasures-again once
 Erasures-early once
 Erasures-evidence erased

@@ -472,6 +472,7 @@ type RunningErasures struct {
 	xxx_hidden_RecordedOutside bool                   `protobuf:"varint,2,opt,name=recorded_outside,json=recordedOutside,proto3"`
 	xxx_hidden_ReconciledEpoch string                 `protobuf:"bytes,3,opt,name=reconciled_epoch,json=reconciledEpoch,proto3"`
 	xxx_hidden_Undecided       []string               `protobuf:"bytes,4,rep,name=undecided,proto3"`
+	xxx_hidden_LastErased      string                 `protobuf:"bytes,5,opt,name=last_erased,json=lastErased,proto3"`
 	unknownFields              protoimpl.UnknownFields
 	sizeCache                  protoimpl.SizeCache
 }
@@ -531,6 +532,13 @@ func (x *RunningErasures) GetUndecided() []string {
 	return nil
 }
 
+func (x *RunningErasures) GetLastErased() string {
+	if x != nil {
+		return x.xxx_hidden_LastErased
+	}
+	return ""
+}
+
 func (x *RunningErasures) SetRunning(v []*RunningErasure) {
 	x.xxx_hidden_Running = &v
 }
@@ -547,6 +555,10 @@ func (x *RunningErasures) SetUndecided(v []string) {
 	x.xxx_hidden_Undecided = v
 }
 
+func (x *RunningErasures) SetLastErased(v string) {
+	x.xxx_hidden_LastErased = v
+}
+
 type RunningErasures_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
@@ -559,6 +571,9 @@ type RunningErasures_builder struct {
 	ReconciledEpoch string
 	// The operations that this comparison left undecided.
 	Undecided []string
+	// The last operation that was recorded outside and erased its stream. A record
+	// without it is not the one of this Cell, or an old copy.
+	LastErased string
 }
 
 func (b0 RunningErasures_builder) Build() *RunningErasures {
@@ -569,6 +584,7 @@ func (b0 RunningErasures_builder) Build() *RunningErasures {
 	x.xxx_hidden_RecordedOutside = b.RecordedOutside
 	x.xxx_hidden_ReconciledEpoch = b.ReconciledEpoch
 	x.xxx_hidden_Undecided = b.Undecided
+	x.xxx_hidden_LastErased = b.LastErased
 	return m0
 }
 
@@ -2050,12 +2066,14 @@ const file_urdr_v1_erasure_proto_rawDesc = "" +
 	"\x11STATE_UNSPECIFIED\x10\x00\x12\x10\n" +
 	"\fSTATE_LISTED\x10\x01\x12\x0f\n" +
 	"\vSTATE_READY\x10\x02\x12\x10\n" +
-	"\fSTATE_ERASED\x10\x03\"\xb8\x01\n" +
+	"\fSTATE_ERASED\x10\x03\"\xd9\x01\n" +
 	"\x0fRunningErasures\x121\n" +
 	"\arunning\x18\x01 \x03(\v2\x17.urdr.v1.RunningErasureR\arunning\x12)\n" +
 	"\x10recorded_outside\x18\x02 \x01(\bR\x0frecordedOutside\x12)\n" +
 	"\x10reconciled_epoch\x18\x03 \x01(\tR\x0freconciledEpoch\x12\x1c\n" +
-	"\tundecided\x18\x04 \x03(\tR\tundecided\"q\n" +
+	"\tundecided\x18\x04 \x03(\tR\tundecided\x12\x1f\n" +
+	"\vlast_erased\x18\x05 \x01(\tR\n" +
+	"lastErased\"q\n" +
 	"\x0eRunningErasure\x12!\n" +
 	"\foperation_id\x18\x01 \x01(\tR\voperationId\x12\x1f\n" +
 	"\vstream_type\x18\x02 \x01(\tR\n" +

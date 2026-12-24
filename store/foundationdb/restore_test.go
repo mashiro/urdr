@@ -1276,3 +1276,7 @@ func openLoss(t *testing.T) (celltest.Storage, celltest.Loss) {
 		},
 	}
 }
+
+func TestTrackedViewErasures(t *testing.T) {
+	viewtest.RunErasures(t, func(t *testing.T) celltest.Storage { return newFDBStorage(t, 4) })
+}

@@ -129,6 +129,7 @@ func (c *cli) command() *ucli.Command {
 				},
 			},
 			{Name: "parked", Usage: "lists the streams that wait for a failed event of theirs", Arguments: args("name"), Action: c.parked},
+			{Name: "erasures", Usage: "lists the erasures of streams that have not ended, and what each erases from", Action: c.erasures},
 			{
 				Name: "requests", Usage: "lists what operators did (pauses, resumes, skips...), newest first", Action: c.requests,
 				Arguments: []ucli.Argument{&ucli.StringArg{Name: "name"}},

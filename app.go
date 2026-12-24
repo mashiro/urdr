@@ -22,6 +22,7 @@ import (
 	"github.com/mashiro/urdr/internal/cellatomic"
 	"github.com/mashiro/urdr/internal/cellstate"
 	"github.com/mashiro/urdr/internal/engine"
+	"github.com/mashiro/urdr/recovery"
 )
 
 // App holds an application's streams, unique namespaces,
@@ -42,6 +43,8 @@ type App struct {
 	processors   map[string]bool
 	uniques      map[string]bool
 	reactors     []*Reactor
+	erasers      map[eraserKey]*viewEraser
+	ledger       recovery.ErasureLedger
 	// emits declare the stream types to the emission contract.
 	emits []func() *v.EmissionType
 	// claims read what a stream holds under the rules of this release.

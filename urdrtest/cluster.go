@@ -47,6 +47,8 @@ type Cluster struct {
 	tokens commandtoken.Issuer
 	*emissionService
 	known emission.Definitions
+	// recovering says that this one works in contents that are isolated.
+	recovering bool
 	*database
 }
 
@@ -246,7 +248,7 @@ func (d *database) bind() *Cluster {
 // lock gives access to the database unless it was restored since c was bound.
 func (c *Cluster) lock() error {
 	c.mu.Lock()
-	if c.isolated || c.history.Current() != c.Epoch() {
+	if c.isolated != c.recovering || c.history.Current() != c.Epoch() {
 		c.mu.Unlock()
 		return cellatomic.Restored()
 	}

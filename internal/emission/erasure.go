@@ -138,7 +138,7 @@ func CheckDelete(tx Tx, ref store.StreamRef) error {
 		}
 	}
 	if all.GetRecordedOutside() {
-		return conflict("the erasures of this Cell are recorded outside: use BeginErasure, or a restore would bring the stream %s back", ref)
+		return conflict("the erasures of this Cell are recorded in a ledger: use BeginErasure, or a restore would bring the stream %s back", ref)
 	}
 	views, err := participants(tx, ref)
 	if err != nil {
@@ -195,7 +195,7 @@ func (s *Service) BeginErasure(ctx context.Context, r *v.BeginErasureRequest) (*
 		}
 		if found {
 			if refOf(op) != ref || op.GetRecordedOutside() != r.GetRecordedOutside() {
-				return conflict("the operation %q erases another stream or was begun with another record outside: use another ID", id)
+				return conflict("the operation %q erases another stream, or only one of the two is recorded in a ledger: use another ID", id)
 			}
 			return nil
 		}
@@ -211,10 +211,20 @@ func (s *Service) BeginErasure(ctx context.Context, r *v.BeginErasureRequest) (*
 			return err
 		}
 		if all.GetRecordedOutside() && !r.GetRecordedOutside() {
-			return conflict("the erasures of this Cell are recorded outside: give the App the same record")
+			return conflict("the erasures of this Cell are recorded in a ledger: give the App the same one (WithErasureLedger)")
 		}
 		if i := slices.IndexFunc(all.GetRunning(), func(r *v.RunningErasure) bool { return refOf(r) == ref }); i >= 0 {
 			return conflict("the operation %q erases the stream %s already", all.GetRunning()[i].GetOperationId(), ref)
+		}
+		followers, err := tx.Followers(ref)
+		if err != nil {
+			return err
+		}
+		// Nobody can start during the operation, so it would never end.
+		for _, name := range r.GetSubscribers() {
+			if !slices.Contains(followers, name) && !slices.Contains(r.GetIgnoredSubscribers(), name) {
+				return undrained("%q has not started yet, and could not start during the erasure: start it first", name)
+			}
 		}
 		for _, need := range contract.GetRequired() {
 			if need.GetStreamType() == ref.Type && need.GetUntilOperation() == 0 && slices.Contains(r.GetIgnoredSubscribers(), need.GetSubscriber()) {
@@ -579,6 +589,9 @@ func endErasure(tx Tx, op *v.StreamErasure, last v.StreamErasure_Stage) error {
 		return err
 	}
 	all.SetRunning(slices.DeleteFunc(all.GetRunning(), func(r *v.RunningErasure) bool { return r.GetOperationId() == op.GetOperationId() }))
+	if last == v.StreamErasure_STAGE_ERASED && op.GetRecordedOutside() {
+		all.SetLastErased(op.GetOperationId())
+	}
 	if err := save(tx, erasuresKey, all); err != nil {
 		return err
 	}

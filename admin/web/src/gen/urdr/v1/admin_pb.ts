@@ -6,6 +6,8 @@ import type { GenEnum, GenFile, GenMessage, GenService } from "@bufbuild/protobu
 import { enumDesc, fileDesc, messageDesc, serviceDesc } from "@bufbuild/protobuf/codegenv2";
 import type { Duration, FileDescriptorSet, Timestamp } from "@bufbuild/protobuf/wkt";
 import { file_google_protobuf_descriptor, file_google_protobuf_duration, file_google_protobuf_timestamp } from "@bufbuild/protobuf/wkt";
+import type { StreamErasure } from "./erasure_pb";
+import { file_urdr_v1_erasure } from "./erasure_pb";
 import type { Event } from "./urdr_pb";
 import { file_urdr_v1_urdr } from "./urdr_pb";
 import type { Message } from "@bufbuild/protobuf";
@@ -647,6 +649,44 @@ export const SetReactorHandlerVersionResponseSchema: GenMessage<SetReactorHandle
   messageDesc(file_urdr_v1_admin, 20);
 
 /**
+ * @generated from message urdr.v1.ListRunningErasuresRequest
+ */
+export type ListRunningErasuresRequest = Message<"urdr.v1.ListRunningErasuresRequest"> & {
+};
+
+/**
+ * Describes the message urdr.v1.ListRunningErasuresRequest.
+ * Use `create(ListRunningErasuresRequestSchema)` to create a new message.
+ */
+export const ListRunningErasuresRequestSchema: GenMessage<ListRunningErasuresRequest> = /*@__PURE__*/
+  messageDesc(file_urdr_v1_admin, 21);
+
+/**
+ * @generated from message urdr.v1.ListRunningErasuresResponse
+ */
+export type ListRunningErasuresResponse = Message<"urdr.v1.ListRunningErasuresResponse"> & {
+  /**
+   * @generated from field: repeated urdr.v1.StreamErasure erasures = 1;
+   */
+  erasures: StreamErasure[];
+
+  /**
+   * Whether the erasures of the Cell are also recorded in a ledger that no
+   * restore takes back (WithErasureLedger).
+   *
+   * @generated from field: bool recorded_outside = 2;
+   */
+  recordedOutside: boolean;
+};
+
+/**
+ * Describes the message urdr.v1.ListRunningErasuresResponse.
+ * Use `create(ListRunningErasuresResponseSchema)` to create a new message.
+ */
+export const ListRunningErasuresResponseSchema: GenMessage<ListRunningErasuresResponse> = /*@__PURE__*/
+  messageDesc(file_urdr_v1_admin, 22);
+
+/**
  * @generated from message urdr.v1.ListParkedStreamsRequest
  */
 export type ListParkedStreamsRequest = Message<"urdr.v1.ListParkedStreamsRequest"> & {
@@ -663,7 +703,7 @@ export type ListParkedStreamsRequest = Message<"urdr.v1.ListParkedStreamsRequest
  * Use `create(ListParkedStreamsRequestSchema)` to create a new message.
  */
 export const ListParkedStreamsRequestSchema: GenMessage<ListParkedStreamsRequest> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_admin, 21);
+  messageDesc(file_urdr_v1_admin, 23);
 
 /**
  * @generated from message urdr.v1.ListParkedStreamsResponse
@@ -680,7 +720,7 @@ export type ListParkedStreamsResponse = Message<"urdr.v1.ListParkedStreamsRespon
  * Use `create(ListParkedStreamsResponseSchema)` to create a new message.
  */
 export const ListParkedStreamsResponseSchema: GenMessage<ListParkedStreamsResponse> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_admin, 22);
+  messageDesc(file_urdr_v1_admin, 24);
 
 /**
  * A stream that waits for a reactor to handle its event at version. The later
@@ -749,7 +789,7 @@ export type ParkedStream = Message<"urdr.v1.ParkedStream"> & {
  * Use `create(ParkedStreamSchema)` to create a new message.
  */
 export const ParkedStreamSchema: GenMessage<ParkedStream> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_admin, 23);
+  messageDesc(file_urdr_v1_admin, 25);
 
 /**
  * @generated from message urdr.v1.ListRequestsRequest
@@ -783,7 +823,7 @@ export type ListRequestsRequest = Message<"urdr.v1.ListRequestsRequest"> & {
  * Use `create(ListRequestsRequestSchema)` to create a new message.
  */
 export const ListRequestsRequestSchema: GenMessage<ListRequestsRequest> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_admin, 24);
+  messageDesc(file_urdr_v1_admin, 26);
 
 /**
  * @generated from message urdr.v1.ListRequestsResponse
@@ -800,7 +840,7 @@ export type ListRequestsResponse = Message<"urdr.v1.ListRequestsResponse"> & {
  * Use `create(ListRequestsResponseSchema)` to create a new message.
  */
 export const ListRequestsResponseSchema: GenMessage<ListRequestsResponse> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_admin, 25);
+  messageDesc(file_urdr_v1_admin, 27);
 
 /**
  * What an operator did to a reactor, a scheduled command or a tracked send, as
@@ -884,7 +924,7 @@ export type Request = Message<"urdr.v1.Request"> & {
  * Use `create(RequestSchema)` to create a new message.
  */
 export const RequestSchema: GenMessage<Request> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_admin, 26);
+  messageDesc(file_urdr_v1_admin, 28);
 
 /**
  * @generated from message urdr.v1.ListStreamsRequest
@@ -925,7 +965,7 @@ export type ListStreamsRequest = Message<"urdr.v1.ListStreamsRequest"> & {
  * Use `create(ListStreamsRequestSchema)` to create a new message.
  */
 export const ListStreamsRequestSchema: GenMessage<ListStreamsRequest> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_admin, 27);
+  messageDesc(file_urdr_v1_admin, 29);
 
 /**
  * @generated from message urdr.v1.ListStreamsResponse
@@ -949,7 +989,7 @@ export type ListStreamsResponse = Message<"urdr.v1.ListStreamsResponse"> & {
  * Use `create(ListStreamsResponseSchema)` to create a new message.
  */
 export const ListStreamsResponseSchema: GenMessage<ListStreamsResponse> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_admin, 28);
+  messageDesc(file_urdr_v1_admin, 30);
 
 /**
  * A stream that has events.
@@ -987,7 +1027,7 @@ export type StreamSummary = Message<"urdr.v1.StreamSummary"> & {
  * Use `create(StreamSummarySchema)` to create a new message.
  */
 export const StreamSummarySchema: GenMessage<StreamSummary> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_admin, 29);
+  messageDesc(file_urdr_v1_admin, 31);
 
 /**
  * @generated from message urdr.v1.ReadStreamRequest
@@ -1040,7 +1080,7 @@ export type ReadStreamRequest = Message<"urdr.v1.ReadStreamRequest"> & {
  * Use `create(ReadStreamRequestSchema)` to create a new message.
  */
 export const ReadStreamRequestSchema: GenMessage<ReadStreamRequest> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_admin, 30);
+  messageDesc(file_urdr_v1_admin, 32);
 
 /**
  * @generated from message urdr.v1.ReadStreamResponse
@@ -1057,7 +1097,7 @@ export type ReadStreamResponse = Message<"urdr.v1.ReadStreamResponse"> & {
  * Use `create(ReadStreamResponseSchema)` to create a new message.
  */
 export const ReadStreamResponseSchema: GenMessage<ReadStreamResponse> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_admin, 31);
+  messageDesc(file_urdr_v1_admin, 33);
 
 /**
  * @generated from message urdr.v1.GetEventRequest
@@ -1076,7 +1116,7 @@ export type GetEventRequest = Message<"urdr.v1.GetEventRequest"> & {
  * Use `create(GetEventRequestSchema)` to create a new message.
  */
 export const GetEventRequestSchema: GenMessage<GetEventRequest> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_admin, 32);
+  messageDesc(file_urdr_v1_admin, 34);
 
 /**
  * @generated from message urdr.v1.GetEventResponse
@@ -1093,7 +1133,7 @@ export type GetEventResponse = Message<"urdr.v1.GetEventResponse"> & {
  * Use `create(GetEventResponseSchema)` to create a new message.
  */
 export const GetEventResponseSchema: GenMessage<GetEventResponse> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_admin, 33);
+  messageDesc(file_urdr_v1_admin, 35);
 
 /**
  * @generated from message urdr.v1.GetStreamStateRequest
@@ -1122,7 +1162,7 @@ export type GetStreamStateRequest = Message<"urdr.v1.GetStreamStateRequest"> & {
  * Use `create(GetStreamStateRequestSchema)` to create a new message.
  */
 export const GetStreamStateRequestSchema: GenMessage<GetStreamStateRequest> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_admin, 34);
+  messageDesc(file_urdr_v1_admin, 36);
 
 /**
  * @generated from message urdr.v1.GetStreamStateResponse
@@ -1158,7 +1198,7 @@ export type GetStreamStateResponse = Message<"urdr.v1.GetStreamStateResponse"> &
  * Use `create(GetStreamStateResponseSchema)` to create a new message.
  */
 export const GetStreamStateResponseSchema: GenMessage<GetStreamStateResponse> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_admin, 35);
+  messageDesc(file_urdr_v1_admin, 37);
 
 /**
  * @generated from message urdr.v1.WatchEventsRequest
@@ -1193,7 +1233,7 @@ export type WatchEventsRequest = Message<"urdr.v1.WatchEventsRequest"> & {
  * Use `create(WatchEventsRequestSchema)` to create a new message.
  */
 export const WatchEventsRequestSchema: GenMessage<WatchEventsRequest> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_admin, 36);
+  messageDesc(file_urdr_v1_admin, 38);
 
 /**
  * @generated from message urdr.v1.WatchEventsResponse
@@ -1219,7 +1259,7 @@ export type WatchEventsResponse = Message<"urdr.v1.WatchEventsResponse"> & {
  * Use `create(WatchEventsResponseSchema)` to create a new message.
  */
 export const WatchEventsResponseSchema: GenMessage<WatchEventsResponse> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_admin, 37);
+  messageDesc(file_urdr_v1_admin, 39);
 
 /**
  * An event as AdminService returns it.
@@ -1256,7 +1296,7 @@ export type AdminEvent = Message<"urdr.v1.AdminEvent"> & {
  * Use `create(AdminEventSchema)` to create a new message.
  */
 export const AdminEventSchema: GenMessage<AdminEvent> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_admin, 38);
+  messageDesc(file_urdr_v1_admin, 40);
 
 /**
  * @generated from message urdr.v1.ListScheduledCommandsRequest
@@ -1310,7 +1350,7 @@ export type ListScheduledCommandsRequest = Message<"urdr.v1.ListScheduledCommand
  * Use `create(ListScheduledCommandsRequestSchema)` to create a new message.
  */
 export const ListScheduledCommandsRequestSchema: GenMessage<ListScheduledCommandsRequest> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_admin, 39);
+  messageDesc(file_urdr_v1_admin, 41);
 
 /**
  * @generated from message urdr.v1.ListScheduledCommandsResponse
@@ -1327,7 +1367,7 @@ export type ListScheduledCommandsResponse = Message<"urdr.v1.ListScheduledComman
  * Use `create(ListScheduledCommandsResponseSchema)` to create a new message.
  */
 export const ListScheduledCommandsResponseSchema: GenMessage<ListScheduledCommandsResponse> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_admin, 40);
+  messageDesc(file_urdr_v1_admin, 42);
 
 /**
  * A command scheduled to run later.
@@ -1447,7 +1487,7 @@ export type ScheduledCommand = Message<"urdr.v1.ScheduledCommand"> & {
  * Use `create(ScheduledCommandSchema)` to create a new message.
  */
 export const ScheduledCommandSchema: GenMessage<ScheduledCommand> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_admin, 41);
+  messageDesc(file_urdr_v1_admin, 43);
 
 /**
  * @generated from message urdr.v1.CancelScheduledCommandRequest
@@ -1472,7 +1512,7 @@ export type CancelScheduledCommandRequest = Message<"urdr.v1.CancelScheduledComm
  * Use `create(CancelScheduledCommandRequestSchema)` to create a new message.
  */
 export const CancelScheduledCommandRequestSchema: GenMessage<CancelScheduledCommandRequest> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_admin, 42);
+  messageDesc(file_urdr_v1_admin, 44);
 
 /**
  * @generated from message urdr.v1.CancelScheduledCommandResponse
@@ -1485,7 +1525,7 @@ export type CancelScheduledCommandResponse = Message<"urdr.v1.CancelScheduledCom
  * Use `create(CancelScheduledCommandResponseSchema)` to create a new message.
  */
 export const CancelScheduledCommandResponseSchema: GenMessage<CancelScheduledCommandResponse> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_admin, 43);
+  messageDesc(file_urdr_v1_admin, 45);
 
 /**
  * @generated from message urdr.v1.RebookScheduledCommandRequest
