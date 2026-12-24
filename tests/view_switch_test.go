@@ -191,7 +191,10 @@ func TestAViewSwitchesWhileItsStreamsGoOn(t *testing.T) {
 		eventually(t, "every account has a notice", func() bool { return len(r.sent.all()) > 10 })
 		for i, to := range []string{"v2", "v1", "v2"} { // There, back and there again.
 			id := fmt.Sprint("switch-", i)
-			op := r.begin(t, id, to)
+			op, err := r.views[to].BeginSwitch(ctx, id)
+			if err != nil {
+				t.Fatal(err)
+			}
 			if err := op.Complete(ctx, func(ctx context.Context, tx pgx.Tx) error {
 				// Nothing new reaches the generations that are being compared.
 				if _, err := r.deposit.Execute(ctx, depositReq("0", 2)); connect.CodeOf(err) != connect.CodeUnavailable {
