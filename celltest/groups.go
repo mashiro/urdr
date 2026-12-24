@@ -2,6 +2,7 @@ package celltest
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -11,9 +12,83 @@ import (
 	task "github.com/mashiro/urdr/examples/starter/gen/tasks/v1"
 	"github.com/mashiro/urdr/examples/starter/tasks"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/internal/cellstate"
 	"github.com/mashiro/urdr/internal/testutil/tokens"
 	"github.com/mashiro/urdr/urdrtest"
 )
+
+// checkGroupSource covers a subscriber that starts from a fixed group. The App
+// can say which contract it expects there.
+func checkGroupSource(t *testing.T, c urdr.Cell) {
+	t.Helper()
+	ctx := t.Context()
+	group := v.GroupContract_builder{View: true, Handlers: []*v.GroupHandler{
+		v.GroupHandler_builder{StreamType: "task", EventUnion: "tasks.v1.TaskEvent", Cases: []string{"created"}}.Build(),
+	}}.Build()
+	source, err := c.StartSubscriber(ctx, v.StartSubscriberRequest_builder{Subscriber: "source", Contract: group}.Build())
+	if err != nil {
+		t.Fatal(err)
+	}
+	copyFrom := func(name string, contract *string) error {
+		_, err := c.StartSubscriber(ctx, v.StartSubscriberRequest_builder{Subscriber: name, FromSubscriber: new("source"), FromContractId: contract}.Build())
+		return err
+	}
+	for _, other := range []string{"", "other"} {
+		if err := copyFrom("copy", &other); !cellstate.Incompatible(err) || connect.CodeOf(err) != connect.CodeFailedPrecondition {
+			t.Fatalf("copying from another contract than %q = %v, want an incompatible contract", other, err)
+		}
+	}
+	if err := copyFrom("copy", new(source.GetContractId())); err != nil {
+		t.Fatal(err)
+	}
+	if err := copyFrom("unaware", nil); err != nil {
+		t.Fatal(err)
+	}
+	// Once it has a position, the source does not matter.
+	if err := copyFrom("copy", new("other")); err != nil {
+		t.Fatal(err)
+	}
+	// A refusal for good differs from a source that may still start.
+	_, err = c.StartSubscriber(ctx, v.StartSubscriberRequest_builder{Subscriber: "source", FromSubscriber: new("nobody")}.Build())
+	if !cellstate.Incompatible(err) {
+		t.Fatalf("a reactor under the name of a View = %v, want an incompatible contract", err)
+	}
+	stored, err := c.GetState(ctx, v.GetStateRequest_builder{Keys: []string{cellstate.ContractKey("source"), cellstate.ContractKey("copy")}}.Build())
+	if err != nil || stored.GetEntries()[0].GetVersion() != 1 || stored.GetEntries()[1].GetVersion() != 0 {
+		t.Fatal(stored, err)
+	}
+}
+
+// checkGroupRace starts a name as a group and as a reactor at once. The stored
+// contract has to tell which one won.
+func checkGroupRace(t *testing.T, c urdr.Cell) {
+	t.Helper()
+	ctx := t.Context()
+	group := v.GroupContract_builder{View: true, Handlers: []*v.GroupHandler{
+		v.GroupHandler_builder{StreamType: "task", EventUnion: "tasks.v1.TaskEvent", Cases: []string{"created"}}.Build(),
+	}}.Build()
+	for i := range 8 {
+		name := fmt.Sprintf("race-%d", i)
+		start := func(contract *v.GroupContract) error {
+			_, err := c.StartSubscriber(ctx, v.StartSubscriberRequest_builder{Subscriber: name, Contract: contract}.Build())
+			return err
+		}
+		reactor := make(chan error, 1)
+		go func() { reactor <- start(nil) }()
+		asGroup, asReactor := start(group), <-reactor
+		stored, err := c.GetState(ctx, v.GetStateRequest_builder{Keys: []string{cellstate.ContractKey(name)}}.Build())
+		if err != nil {
+			t.Fatal(err)
+		}
+		won, lost := asGroup, asReactor
+		if stored.GetEntries()[0].GetVersion() == 0 {
+			won, lost = lost, won
+		}
+		if won != nil || !cellstate.Incompatible(lost) {
+			t.Fatalf("group = %v, reactor = %v, stored = %v", asGroup, asReactor, stored)
+		}
+	}
+}
 
 func checkGroups(t *testing.T, c urdr.Cell) {
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
@@ -103,6 +178,8 @@ func checkGroups(t *testing.T, c urdr.Cell) {
 	refused(err)
 	_, err = c.SetHandlerVersion(ctx, v.SetHandlerVersionRequest_builder{Subscriber: "notify", HandlerVersion: 1}.Build())
 	refused(err)
+	checkGroupSource(t, c)
+	checkGroupRace(t, c)
 	out, err := create.Execute(ctx, task.CreateTaskRequest_builder{TaskId: "group", Title: "first"}.Build())
 	must(err)
 	for _, name := range []string{"list", "notify"} {

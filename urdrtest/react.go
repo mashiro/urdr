@@ -59,7 +59,8 @@ type Reacted struct {
 // Metadata are as given, as the handlers see them: Position derives the
 // ids of the commands sent, Metadata.RunID and Version the idempotency
 // keys, and Metadata.Actor is the actor the reaction acts as
-// (urdr.ActorFrom). React fails the test when the reactor has no handler
+// (urdr.ActorFrom). An Action's Effect and ItemEffect panic without a
+// Position. React fails the test when the reactor has no handler
 // for the stream's events. Observe handlers receive the position as supplied.
 func React[S urdr.State[S, E], E proto.Message](t testing.TB, r urdr.ReactionTarget, stream *urdr.Stream[S, E], e urdr.Envelope[E], opts ...ReactOption) Reacted {
 	t.Helper()

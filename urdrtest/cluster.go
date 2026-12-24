@@ -739,6 +739,15 @@ func (c *Cluster) contractID(name string) string {
 	return ""
 }
 
+func (c *Cluster) started(name string) bool {
+	for j := range c.logs {
+		if l := c.lanes[laneKey{name, j}]; l != nil && !l.unstarted {
+			return true
+		}
+	}
+	return false
+}
+
 // StartSubscriber initializes every shard once and raises the handler version.
 func (c *Cluster) StartSubscriber(ctx context.Context, r *v1.StartSubscriberRequest) (*v1.StartSubscriberResponse, error) {
 	sub := r.GetSubscriber()
@@ -755,20 +764,29 @@ func (c *Cluster) StartSubscriber(ctx context.Context, r *v1.StartSubscriberRequ
 	if err != nil {
 		return nil, err
 	}
+	registration, err := contract.Register(c.state[0][cellstate.ContractKey(sub)], c.started(sub))
+	if err != nil {
+		return nil, err
+	}
 	for _, id := range contract.Processors {
 		if owner := c.processors[id]; owner != "" && owner != sub {
-			return nil, cellstate.AlreadyOwned(id)
+			return nil, cellstate.AlreadyOwned(id, sub, owner)
+		}
+	}
+	if from != "" && !c.started(sub) {
+		if err := cellstate.CheckSource(r, c.state[0][cellstate.ContractKey(from)]); err != nil {
+			return nil, err
 		}
 	}
 	// Check every shard first, so that a failure starts none.
 	for j, log := range c.logs {
 		l, source := c.lanes[laneKey{sub, j}], c.lanes[laneKey{from, j}]
-		if l != nil && !l.unstarted && l.contract != contract.ID {
-			return nil, cellstate.ContractMismatch(sub)
-		}
 		if from != "" && len(log) > 0 && (l == nil || l.unstarted) && (source == nil || source.unstarted) {
 			return nil, cellstate.SourceNotStarted(from)
 		}
+	}
+	if _, err := c.applyState(v1.ApplyStateRequest_builder{Changes: registration}.Build()); err != nil {
+		return nil, err
 	}
 	if c.processors == nil {
 		c.processors = map[string]string{}
@@ -849,15 +867,10 @@ func (c *Cluster) SetHandlerVersion(ctx context.Context, r *v1.SetHandlerVersion
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	started := false
-	for j := range c.logs {
-		l := c.lanes[laneKey{sub, j}]
-		started = started || l != nil && !l.unstarted
-	}
 	if c.contractID(sub) != "" {
 		return nil, cellstate.ProtectedGroup()
 	}
-	if !started || c.handlerVersion(sub) == version {
+	if !c.started(sub) || c.handlerVersion(sub) == version {
 		return nil, cellstate.VersionUnchanged()
 	}
 	if err := c.moveVersion(sub, version, cellstate.VersionAudit(sub, r.GetActor(), version)); err != nil {

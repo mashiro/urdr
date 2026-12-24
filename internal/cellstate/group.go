@@ -2,8 +2,11 @@ package cellstate
 
 import (
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
+	"fmt"
 	"slices"
+	"strings"
 
 	"connectrpc.com/connect/v2"
 	"google.golang.org/protobuf/proto"
@@ -17,65 +20,254 @@ import (
 type Contract struct {
 	ID         string
 	Processors []string
+	name       string
+	group      *v.GroupContract
 }
+
+const maxHandlers = 256
 
 // Registration validates a group's first registration and every restart.
 // Worker count, retry delays and the initial start choice do not change identity.
 func Registration(r *v.StartSubscriberRequest) (Contract, error) {
-	g := r.GetContract()
+	g, name := r.GetContract(), r.GetSubscriber()
+	c := Contract{name: name, group: g}
 	if g == nil {
-		return Contract{}, nil
+		return c, nil
 	}
-	invalid := connect.NewError(connect.CodeInvalidArgument, "invalid group contract")
-	if r.HasFromSubscriber() || r.GetHandlerVersion() != 0 || len(g.GetHandlers()) == 0 || len(g.GetHandlers()) > 256 {
-		return Contract{}, invalid
+	invalid := func(format string, args ...any) (Contract, error) {
+		return Contract{}, connect.Errorf(connect.CodeInvalidArgument, "%s %q: %s", kind(g), name, fmt.Sprintf(format, args...))
 	}
-	if g.GetBatch() && (!g.GetView() || len(g.GetHandlers()) != 1) {
-		return Contract{}, invalid
+	n := len(g.GetHandlers())
+	switch {
+	case r.HasFromSubscriber() || r.GetHandlerVersion() != 0:
+		return invalid("a fixed group cannot copy progress or change its handler version")
+	case n == 0:
+		return invalid("register a handler before starting it")
+	case n > maxHandlers:
+		return invalid("%d handlers exceed the limit of %d", n, maxHandlers)
+	case g.GetBatch() && (!g.GetView() || n != 1):
+		return invalid("a batch observer needs a View of its own")
 	}
-	var c Contract
 	seen := map[string]bool{}
-	for _, h := range g.GetHandlers() {
+	for i, h := range g.GetHandlers() {
 		if !cellatomic.ValidName(h.GetStreamType()) || !cellatomic.ValidName(h.GetEventUnion()) || len(h.GetCases()) == 0 {
-			return Contract{}, invalid
+			return invalid("handler %d names no valid stream type and event cases", i+1)
 		}
-		for _, name := range h.GetCases() {
-			if !cellatomic.ValidName(name) {
-				return Contract{}, invalid
-			}
+		if slices.ContainsFunc(h.GetCases(), func(name string) bool { return !cellatomic.ValidName(name) }) {
+			return invalid("handler %d names an invalid event case", i+1)
 		}
 		id := h.GetProcessingId()
 		if g.GetView() {
 			if id != "" || seen[h.GetStreamType()] {
-				return Contract{}, invalid
+				return invalid("handler %d has a processing ID or repeats a stream type", i+1)
 			}
 			seen[h.GetStreamType()] = true
 		} else {
 			if !cellatomic.ValidName(id) || seen[id] {
-				return Contract{}, invalid
+				return invalid("handler %d has an invalid or repeated processing ID", i+1)
 			}
 			seen[id] = true
 			c.Processors = append(c.Processors, id)
 		}
 	}
-	slices.Sort(c.Processors)
-	b, err := proto.MarshalOptions{Deterministic: true}.Marshal(g)
-	if err != nil {
-		return Contract{}, invalid
+	// A server must not register what it cannot compare.
+	if newer(g) {
+		return Contract{}, incompatible("%s %q uses a contract that this Cell server does not know: upgrade the server", kind(g), name)
 	}
-	sum := sha256.Sum256(b)
-	c.ID = hex.EncodeToString(sum[:])
+	slices.Sort(c.Processors)
+	c.ID = ContractID(g)
 	return c, nil
 }
 
-// ContractMismatch rejects a change before a worker can take over progress.
-func ContractMismatch(name string) error {
-	return connect.Errorf(connect.CodeFailedPrecondition, "subscriber %q has a different group contract", name)
+// newer reports a contract with fields that this release does not know.
+func newer(g *v.GroupContract) bool {
+	return len(g.ProtoReflect().GetUnknown()) > 0 || slices.ContainsFunc(g.GetHandlers(), func(h *v.GroupHandler) bool {
+		return len(h.ProtoReflect().GetUnknown()) > 0
+	})
+}
+
+// ContractID identifies the content of a contract. It is empty without one.
+// Releases compare it, so the encoding must stay the same: a new field may only
+// add to it when the field is set.
+func ContractID(g *v.GroupContract) string {
+	if g == nil {
+		return ""
+	}
+	var b []byte
+	num := func(n int) { b = binary.AppendUvarint(b, uint64(n)) }
+	text := func(s string) {
+		num(len(s))
+		b = append(b, s...)
+	}
+	flag := func(set bool) {
+		if set {
+			num(1)
+		} else {
+			num(0)
+		}
+	}
+	flag(g.GetView())
+	flag(g.GetShardOrder())
+	flag(g.GetBatch())
+	b = binary.AppendUvarint(b, g.GetRevision())
+	num(len(g.GetHandlers()))
+	for _, h := range g.GetHandlers() {
+		text(h.GetStreamType())
+		text(h.GetEventUnion())
+		text(h.GetProcessingId())
+		num(len(h.GetCases()))
+		for _, c := range h.GetCases() {
+			text(c)
+		}
+	}
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
+}
+
+// ContractKey is the key on shard zero that holds the contract a fixed group
+// was registered with. It never changes. A subscriber without one is not a
+// fixed group, whatever its lanes say.
+func ContractKey(name string) string { return "contract/" + Component(name) }
+
+func readContract(name string, stored *v.StateEntry) (*v.GroupContract, error) {
+	if stored.GetVersion() == 0 {
+		return nil, nil
+	}
+	g := new(v.GroupContract)
+	if err := proto.Unmarshal(stored.GetValue(), g); err != nil || len(g.GetHandlers()) == 0 {
+		return nil, connect.Errorf(connect.CodeDataLoss, "the contract of subscriber %q is damaged", name)
+	}
+	if newer(g) {
+		return nil, incompatible("a newer urdr version registered the contract of subscriber %q", name)
+	}
+	return g, nil
+}
+
+// Register compares the registration with the entry of ContractKey. started
+// tells whether the subscriber has a position. The caller commits the changes
+// on shard zero with the first position.
+func (c Contract) Register(stored *v.StateEntry, started bool) ([]*v.StateChange, error) {
+	old, err := readContract(c.name, stored)
+	if err != nil {
+		return nil, err
+	}
+	if old == nil && !started && c.group != nil {
+		data, err := proto.MarshalOptions{Deterministic: true}.Marshal(c.group)
+		if err != nil {
+			return nil, connect.NewError(connect.CodeInvalidArgument, "invalid group contract").WithCause(err)
+		}
+		return []*v.StateChange{v.StateChange_builder{Key: ContractKey(c.name), Value: data}.Build()}, nil
+	}
+	if ContractID(old) == c.ID {
+		return nil, nil
+	}
+	return nil, incompatible("subscriber %q has a different contract: %s", c.name, strings.Join(differences(old, c.group), "; "))
+}
+
+// CheckSource refuses to copy the position of a subscriber that is not the
+// one the App registers under that name. The stored entry is that of its
+// ContractKey.
+func CheckSource(r *v.StartSubscriberRequest, stored *v.StateEntry) error {
+	from := r.GetFromSubscriber()
+	g, err := readContract(from, stored)
+	if err != nil {
+		return err
+	}
+	if r.HasFromContractId() && r.GetFromContractId() != ContractID(g) {
+		return incompatible("subscriber %q cannot start from %q, which has a different contract in the Cell", r.GetSubscriber(), from)
+	}
+	return nil
+}
+
+func kind(g *v.GroupContract) string {
+	switch {
+	case g == nil:
+		return "Reactor"
+	case g.GetView():
+		return "View"
+	}
+	return "Action"
+}
+
+// differences names what an operator has to restore. Contracts hold only names
+// from the application's code, so they can go into a log.
+func differences(old, now *v.GroupContract) []string {
+	if kind(old) != kind(now) {
+		return []string{fmt.Sprintf("registered as %s, now %s", kind(old), kind(now))}
+	}
+	var out []string
+	diff := func(what string, a, b any) {
+		if x, y := fmt.Sprint(a), fmt.Sprint(b); x != y {
+			out = append(out, fmt.Sprintf("%s registered as %s, now %s", what, brief(x), brief(y)))
+		}
+	}
+	order := func(g *v.GroupContract) string {
+		if g.GetShardOrder() {
+			return "by shard"
+		}
+		return "by stream"
+	}
+	diff("revision", old.GetRevision(), now.GetRevision())
+	diff("order", order(old), order(now))
+	diff("batch", old.GetBatch(), now.GetBatch())
+	diff("handler count", len(old.GetHandlers()), len(now.GetHandlers()))
+	for i := range min(len(old.GetHandlers()), len(now.GetHandlers())) {
+		a, b := old.GetHandlers()[i], now.GetHandlers()[i]
+		what := fmt.Sprintf("handler %d ", i+1)
+		diff(what+"stream type", a.GetStreamType(), b.GetStreamType())
+		diff(what+"event union", a.GetEventUnion(), b.GetEventUnion())
+		diff(what+"processing ID", a.GetProcessingId(), b.GetProcessingId())
+		// A union can have many cases. Name only those that differ.
+		if gone, added := without(a.GetCases(), b.GetCases()), without(b.GetCases(), a.GetCases()); len(gone)+len(added) > 0 {
+			out = append(out, fmt.Sprintf("%scases removed %s, added %s", what, brief(fmt.Sprint(gone)), brief(fmt.Sprint(added))))
+		} else {
+			diff(what+"case order", a.GetCases(), b.GetCases())
+		}
+	}
+	const most = 4
+	if len(out) > most {
+		out = append(out[:most], fmt.Sprintf("and %d more", len(out)-most))
+	}
+	return out
+}
+
+func without(names, other []string) []string {
+	return slices.DeleteFunc(slices.Clone(names), func(name string) bool { return slices.Contains(other, name) })
+}
+
+func brief(s string) string {
+	const most = 200
+	if len(s) > most {
+		s = strings.ToValidUTF8(s[:most], "") + "…"
+	}
+	return fmt.Sprintf("%q", s)
+}
+
+const incompatibleReason = "INCOMPATIBLE_CONTRACT"
+
+func incompatible(format string, args ...any) error {
+	return cellatomic.WithReason(connect.Errorf(connect.CodeFailedPrecondition, format, args...), incompatibleReason)
+}
+
+// Incompatible reports whether err refuses a registration that will not succeed
+// later either, because a contract never changes. Other failures, such as a
+// source that has not started, can pass.
+func Incompatible(err error) bool { return cellatomic.HasReason(err, incompatibleReason) }
+
+// Registered checks the server's answer to a registration.
+func (c Contract) Registered(id string) error {
+	switch id {
+	case c.ID:
+		return nil
+	case "":
+		return incompatible("the Cell server does not support Views and Actions: upgrade it before starting %q", c.name)
+	}
+	return incompatible("the Cell server identifies the contract of %q differently: run the same urdr version on both", c.name)
 }
 
 // AlreadyOwned rejects moving an Action by registering it under a new name.
-func AlreadyOwned(id string) error {
-	return connect.Errorf(connect.CodeFailedPrecondition, "processing ID %q belongs to another group", id)
+func AlreadyOwned(id, name, owner string) error {
+	return incompatible("subscriber %q cannot use processing ID %q, which belongs to %q", name, id, owner)
 }
 
 // ProtectedGroup rejects administrative changes that bypass the contract.

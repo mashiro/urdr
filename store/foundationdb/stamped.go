@@ -503,12 +503,8 @@ func (g *gateway) auditLanes(ctx context.Context, j int) error {
 		return err
 	}
 	begin := fullRange.Begin
-	type corruptLane struct {
-		key fdb.Key
-		gen uint64
-	}
 	type pageResult struct {
-		corrupt []corruptLane
+		corrupt []fdb.Key
 		lastKey fdb.Key
 		count   int
 	}
@@ -535,22 +531,8 @@ func (g *gateway) auditLanes(ctx context.Context, j int) error {
 				if !ok || !valid(name) {
 					return nil, gap()
 				}
-				l, e := readLane(kv.Value)
-				if e == nil && l.Halted {
-					continue
-				}
-				bad := e != nil || !g.validLane(l, count) || (l.Checkpoint == 0) != (l.Position == "")
-				if !bad && l.Checkpoint > 0 {
-					if _, e := g.stamp(j, l.Position); e != nil {
-						bad = true
-					}
-				}
-				if bad {
-					gen := l.Generation
-					if gen == 0 {
-						gen = 1
-					}
-					res.corrupt = append(res.corrupt, corruptLane{key: slices.Clone(kv.Key), gen: gen})
+				if g.damaged(j, kv.Value, count) {
+					res.corrupt = append(res.corrupt, slices.Clone(kv.Key))
 				}
 			}
 			return res, nil
@@ -560,9 +542,21 @@ func (g *gateway) auditLanes(ctx context.Context, j int) error {
 		}
 		if len(page.corrupt) > 0 {
 			// Isolate corrupt subscriber lanes without halting cell-wide writes.
+			// The page may be old by now, so judge what is stored again.
 			if _, err := run(ctx, g.db.Transact, func(tx fdb.Transaction) (*struct{}, error) {
-				for _, c := range page.corrupt {
-					tx.Set(c.key, encode(lane{Generation: c.gen, Halted: true}))
+				tail := tx.Snapshot().Get(g.key(j, "counter"))
+				rows := make([]fdb.FutureByteSlice, len(page.corrupt))
+				for i, key := range page.corrupt {
+					rows[i] = tx.Get(key)
+				}
+				count, err := g.total(tail.MustGet())
+				if err != nil {
+					return nil, err
+				}
+				for i, row := range rows {
+					if raw := row.MustGet(); raw != nil && g.damaged(j, raw, count) {
+						tx.Set(page.corrupt[i], encode(halted(raw)))
+					}
 				}
 				return &struct{}{}, nil
 			}); err != nil {
@@ -574,6 +568,25 @@ func (g *gateway) auditLanes(ctx context.Context, j int) error {
 		}
 		begin = append(page.lastKey, 0)
 	}
+}
+
+// damaged reports a lane that no write of the Cell leaves behind, unless it is
+// halted already.
+func (g *gateway) damaged(j int, raw []byte, tail uint64) bool {
+	l, err := readLane(raw)
+	if err != nil {
+		return true
+	}
+	if l.Halted {
+		return false
+	}
+	if !g.validLane(l, tail) || (l.Checkpoint == 0) != (l.Position == "") {
+		return true
+	}
+	if l.Checkpoint > 0 {
+		_, err = g.stamp(j, l.Position)
+	}
+	return err != nil
 }
 
 func (g *gateway) publishAudit(ctx context.Context) (time.Time, error) {

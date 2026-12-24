@@ -115,10 +115,11 @@ type boundCommand struct {
 	streamTypes []string
 }
 
-// seed registers the selected subscribers before any worker pulls.
-func (a *App) seed(ctx context.Context, start func(context.Context, string, ...attribute.KeyValue) (context.Context, func(error)), reactors []*Reactor) (err error) {
+// seed registers the selected subscribers before any worker pulls. It stops at
+// the first one that fails, and returns it with the error.
+func (a *App) seed(ctx context.Context, start func(context.Context, string, ...attribute.KeyValue) (context.Context, func(error)), reactors []*Reactor) (failed *Reactor, err error) {
 	if len(reactors) == 0 {
-		return nil
+		return nil, nil
 	}
 	names := make([]string, len(reactors))
 	for i, r := range reactors {
@@ -131,30 +132,38 @@ func (a *App) seed(ctx context.Context, start func(context.Context, string, ...a
 	// release could move a reactor on before its position is copied.
 	for _, r := range copyOrder(reactors) {
 		if _, err := a.cell.StartSubscriber(ctx, r.startRequest().Build()); err != nil {
-			return err
+			return r, err
 		}
 	}
 	for _, r := range reactors {
-		req := r.startRequest()
-		req.HandlerVersion = r.version
-		request := req.Build()
-		contract, err := cellstate.Registration(request)
-		if err != nil {
-			return err
-		}
-		started, err := a.cell.StartSubscriber(ctx, request)
-		if err != nil {
-			return err
-		}
-		if started.GetContractId() != contract.ID {
-			return cellstate.ContractMismatch(r.name)
-		}
-		r.contractID.Store(contract.ID)
-		// A server that does not know versions leaves the field empty.
-		if started.GetHandlerVersion() < r.version {
-			return connect.NewError(connect.CodeFailedPrecondition, "upgrade the Cell server to support handler versions")
+		if err := r.seed(ctx); err != nil {
+			return r, err
 		}
 	}
+	return nil, nil
+}
+
+func (r *Reactor) seed(ctx context.Context) error {
+	req := r.startRequest()
+	req.HandlerVersion = r.version
+	request := req.Build()
+	contract, err := cellstate.Registration(request)
+	if err != nil {
+		return err
+	}
+	started, err := r.app.cell.StartSubscriber(ctx, request)
+	if err != nil {
+		return err
+	}
+	if err := contract.Registered(started.GetContractId()); err != nil {
+		return err
+	}
+	r.contractID.Store(contract.ID)
+	// A server that does not know versions leaves the field empty.
+	if started.GetHandlerVersion() < r.version {
+		return connect.NewError(connect.CodeFailedPrecondition, "upgrade the Cell server to support handler versions")
+	}
+	r.setRefused(nil)
 	return nil
 }
 
@@ -165,6 +174,9 @@ func (r *Reactor) startRequest() v.StartSubscriberRequest_builder {
 		req.FromNow = &r.start.now
 	case r.start.reactor != "":
 		req.FromSubscriber = &r.start.reactor
+		if source := r.app.reactor(r.start.reactor); source != nil {
+			req.FromContractId = new(cellstate.ContractID(source.contract))
+		}
 	}
 	return req
 }
@@ -201,51 +213,55 @@ func (a *App) checkStart(r *Reactor) {
 		if from == r.name {
 			panic(fmt.Sprintf("urdr: reactor %q starts from itself", r.name))
 		}
-		i := slices.IndexFunc(a.reactors, func(o *Reactor) bool { return o.name == from })
-		if i < 0 {
+		source := a.reactor(from)
+		if source == nil {
 			return
 		}
-		from = a.reactors[i].start.reactor
+		from = source.start.reactor
 	}
 }
 
-// seedForRun keeps incompatible fixed groups out of this Run. A deployment
-// that needs every group to match calls Migrate before starting workers.
+func (a *App) reactor(name string) *Reactor {
+	if i := slices.IndexFunc(a.reactors, func(r *Reactor) bool { return r.name == name }); i >= 0 {
+		return a.reactors[i]
+	}
+	return nil
+}
+
+// seedForRun seeds what Run selects, until all of it is ready or ctx ends. It
+// leaves out each reactor that the Cell refuses for good. A deployment that
+// needs every one of them calls Migrate before starting workers.
 func (a *App) seedForRun(ctx context.Context, c *runConfig) bool {
-	var reactors []*Reactor
-	for _, r := range a.reactors {
-		if !c.runs(r.asFollower()) {
-			continue
-		}
-		if r.contract == nil {
-			reactors = append(reactors, r)
-			continue
-		}
-		// Register fixed sources before any reactor copies their positions.
-		err := a.seedUntilReady(ctx, []*Reactor{r}, true)
-		if err != nil {
-			if ctx.Err() != nil {
-				return false
-			}
-			slog.ErrorContext(ctx, "urdr: refusing to run incompatible group", "group", r.name, "err", err)
-			Except(r.asFollower())(c)
-		}
-	}
-	return a.seedUntilReady(ctx, reactors, false) == nil
-}
-
-func (a *App) seedUntilReady(ctx context.Context, reactors []*Reactor, fixed bool) error {
+	reactors := slices.DeleteFunc(slices.Clone(a.reactors), func(r *Reactor) bool { return !c.runs(r.asFollower()) })
+	refused := map[string]bool{}
 	for ctx.Err() == nil {
-		err := a.seed(ctx, a.telemetry.startRoot, reactors)
-		if err == nil || fixed && (connect.CodeOf(err) == connect.CodeFailedPrecondition || connect.CodeOf(err) == connect.CodeInvalidArgument) {
-			return err
+		r, err := a.seed(ctx, a.telemetry.startRoot, reactors)
+		if err == nil {
+			return true
 		}
-		slog.WarnContext(ctx, "urdr: seeding reactors failed, retrying", "err", err)
+		// A reactor that has not started waits for its source. Nobody in this
+		// process starts one that is refused.
+		if refusedForGood(err) || refused[r.start.reactor] && connect.CodeOf(err) == connect.CodeFailedPrecondition {
+			slog.ErrorContext(ctx, "urdr: not running a reactor that the Cell refuses; restart after repairing it", "reactor", r.name, "err", err)
+			r.setRefused(err)
+			refused[r.name] = true
+			Except(r.asFollower())(c)
+			reactors = slices.DeleteFunc(reactors, func(o *Reactor) bool { return o == r })
+			continue
+		}
+		slog.WarnContext(ctx, "urdr: seeding reactors failed, retrying", "reactor", r.name, "err", err)
 		if !engine.Sleep(ctx, time.Second) {
 			break
 		}
 	}
-	return ctx.Err()
+	return false
+}
+
+// refusedForGood tells a registration that no retry repairs from one that waits
+// for the storage or for another process.
+func refusedForGood(err error) bool {
+	code := connect.CodeOf(err)
+	return cellstate.Incompatible(err) || code == connect.CodeInvalidArgument || code == connect.CodeDataLoss
 }
 
 // Migrate initializes the event database and seeds new reactors.
@@ -255,7 +271,8 @@ func (a *App) Migrate(ctx context.Context) (err error) {
 	if err := a.cell.Migrate(ctx); err != nil {
 		return err
 	}
-	return a.seed(ctx, a.telemetry.start, a.reactors)
+	_, err = a.seed(ctx, a.telemetry.start, a.reactors)
+	return err
 }
 
 // Follower selects a group, reactor, relay or scheduler for Run.

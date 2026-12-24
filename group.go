@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"slices"
 
 	"google.golang.org/protobuf/proto"
@@ -43,7 +44,8 @@ func (g group) Pause(ctx context.Context) error { return g.r.Pause(ctx) }
 // Resume allows the group to acquire grants again.
 func (g group) Resume(ctx context.Context) error { return g.r.Resume(ctx) }
 
-// Err returns the latest local failure known to this worker.
+// Err returns the failures this process knows, as Reactor.Err does. A group that
+// Run left out returns how its contract differs from the registered one.
 func (g group) Err() error { return g.r.Err() }
 
 func newGroup(app *App, name string, view bool, opts []ReactorOption) group {
@@ -90,21 +92,34 @@ func (a ActionContext) Position() string { return a.position }
 // Effect returns a stable idempotency key for the destination. The same
 // event and processing ID produce the same key across retries. The caller
 // must keep the destination and request fixed and arrange deduplication.
-func (a ActionContext) Effect(name string) string { return a.effect(name, "") }
+// It panics on an invalid name, so make name a constant. Use ItemEffect for a
+// value of the event.
+func (a ActionContext) Effect(name string) string { return a.effect(name, "", 0) }
 
-// ItemEffect distinguishes multiple items of one effect on the same event.
+// ItemEffect distinguishes multiple items of one effect on the same event. The
+// item can be any string, also an empty one, whose key differs from Effect's.
+// Items that are equal share a key.
 func (a ActionContext) ItemEffect(name, item string) string {
-	if !cellatomic.ValidName(item) {
-		panic("urdr: invalid effect item")
+	if item == "" {
+		return a.effect(name, item, emptyItem)
 	}
-	return a.effect(name, item)
+	return a.effect(name, item, 0)
 }
 
-func (a ActionContext) effect(name, item string) string {
-	if a.processingID == "" || a.position == "" || !cellatomic.ValidName(name) {
-		panic("urdr: invalid action or effect name")
+// emptyItem stands in the key for an item that is there and empty. No stream
+// has as many versions, so it is apart from the keys of reactions too.
+const emptyItem = math.MaxUint64
+
+func (a ActionContext) effect(name, item string, variant uint64) string {
+	switch {
+	case a.processingID == "":
+		panic("urdr: an effect needs the ActionContext of an Action's handler (urdrtest.React runs a handler in a test)")
+	case a.position == "":
+		panic("urdr: an effect needs the event's position: set Envelope.Position in urdrtest.React")
+	case !cellatomic.ValidName(name):
+		panic("urdr: invalid effect name")
 	}
-	return idempotency.Key(a.position, a.processingID, item, 0, name)
+	return idempotency.Key(a.position, a.processingID, item, variant, name)
 }
 
 // On registers a handler for one event case. processingID identifies the

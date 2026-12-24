@@ -227,17 +227,21 @@ it commits. Ordinary calls retain their lookup order.
   Any failure retries the event, including earlier successful handlers.
   Fixed groups reject automatic give-up, operator skips and copied starts.
   A handler returning `Skip` fails the event.
-- **Registration**. The first start of each fixed group atomically binds
-  its subscriber name, kind, code revision, batch mode, ordering policy,
-  ordered stream types, event unions, cases and processing IDs. Each Action processing ID belongs to
-  one group in the Cell. Registration checks ownership and creates all
-  lanes in the same transaction. A mismatch fails registration and a pull
-  with the wrong contract receives no grant. These checks assume trusted
+- **Registration**. The first start of each fixed group atomically binds its
+  subscriber name, kind, code revision, batch mode, ordering policy, ordered
+  stream types, event unions, cases and processing IDs. Each Action
+  processing ID belongs to one group in the Cell. Registration checks
+  ownership, stores the contract and creates all lanes in the same
+  transaction. The stored contract never changes. A mismatch fails
+  registration, naming the difference, and a pull with the wrong contract
+  receives no grant. `Migrate` fails on a mismatch. `Run` leaves the refused
+  group or reactor out and runs the others. These checks assume trusted
   workers and a Cell server that supports fixed groups.
 - **Action keys** derive from the source-scoped event position, processing
-  ID, effect name and optional item ID. Keys survive worker changes and
-  retries. The destination must deduplicate them. The Cell does not record
-  external delivery or certify that a View wrote its data.
+  ID, effect name and optional item ID. An item can be any string. An empty
+  item differs from none. Keys survive worker changes and retries. The
+  destination must deduplicate them. The Cell does not record external
+  delivery or certify that a View wrote its data.
 
 - **Reactors** run across shards. Each subscriber advances by acknowledging
   a grant or its completed prefix. The Cell reads the current generation,

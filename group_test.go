@@ -3,14 +3,23 @@ package urdr_test
 import (
 	"context"
 	"errors"
+	"fmt"
+	"maps"
+	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
 	"connectrpc.com/connect/v2"
+	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
+	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 
 	"github.com/mashiro/urdr"
+	"github.com/mashiro/urdr/cluster"
 	task "github.com/mashiro/urdr/examples/starter/gen/tasks/v1"
 	"github.com/mashiro/urdr/examples/starter/tasks"
+	v "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/internal/cellstate"
 	"github.com/mashiro/urdr/urdrtest"
 )
 
@@ -77,5 +86,331 @@ func TestRunIsolatesIncompatibleGroup(t *testing.T) {
 	urdrtest.Run(t, app)
 	if err := ok.Await(ctx, out.Token); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// An event decides the items, so no value may stop the process, and no two
+// may share a key.
+func TestItemEffectTakesAnyItem(t *testing.T) {
+	a := urdr.New(urdrtest.NewCluster())
+	s := urdr.NewStream[tasks.Task, *task.TaskEvent](a, "task")
+	action := urdr.NewAction(a, "notices")
+	keys := func(a urdr.ActionContext) map[string]string {
+		out := map[string]string{"effect": a.Effect("notice")}
+		for _, item := range []string{"", "a", "\x00", "a\x00", "\xff", strings.Repeat("x", 513), strings.Repeat("x", 514)} {
+			out[fmt.Sprintf("item %.8q of %d bytes", item, len(item))] = a.ItemEffect("notice", item)
+		}
+		return out
+	}
+	var got []map[string]string
+	urdr.On(action, s, (*task.TaskEvent).GetCreated, "mail", func(_ context.Context, a urdr.ActionContext, _ *task.Created) error {
+		got = append(got, keys(a))
+		return nil
+	})
+	for range 2 {
+		event := urdr.Envelope[*task.TaskEvent]{Position: "p", Event: task.Created_builder{Title: "one"}.TaskEvent()}
+		if r := urdrtest.React(t, action, s, event); r.Err != nil {
+			t.Fatal(r.Err)
+		}
+	}
+	seen := map[string]string{}
+	for what, key := range got[0] {
+		if got[1][what] != key {
+			t.Errorf("the key of %s changed on a retry", what)
+		}
+		if other, ok := seen[key]; ok {
+			t.Errorf("%s and %s share a key", what, other)
+		}
+		seen[key] = what
+	}
+	// Destinations keep these keys, so a release must not change them.
+	if got[0]["effect"] != "d4cd9f2a-a7fe-5bf4-ada2-25139c4a6872" || got[0][`item "a" of 1 bytes`] != "b55694d6-9ee0-5529-8c3b-56944ba127ac" {
+		t.Errorf("the keys changed: %v", got[0])
+	}
+}
+
+func TestEffectNamesTheMissingPosition(t *testing.T) {
+	a := urdr.New(urdrtest.NewCluster())
+	s := urdr.NewStream[tasks.Task, *task.TaskEvent](a, "task")
+	action := urdr.NewAction(a, "notices")
+	urdr.On(action, s, (*task.TaskEvent).GetCreated, "mail", func(_ context.Context, a urdr.ActionContext, _ *task.Created) error {
+		a.Effect("notice")
+		return nil
+	})
+	for want, call := range map[string]func(){
+		"Envelope.Position": func() {
+			urdrtest.React(t, action, s, urdr.Envelope[*task.TaskEvent]{Event: task.Created_builder{Title: "one"}.TaskEvent()})
+		},
+		"urdrtest.React": func() { urdr.ActionContext{ID: "one"}.Effect("notice") },
+	} {
+		func() {
+			defer func() {
+				if msg := fmt.Sprint(recover()); !strings.Contains(msg, want) {
+					t.Errorf("the panic is %q, want it to name %s", msg, want)
+				}
+			}()
+			call()
+		}()
+	}
+}
+
+// cells runs a test on a Cell used directly and over HTTP.
+func cells(t *testing.T, test func(t *testing.T, cell urdr.Cell)) {
+	t.Run("direct", func(t *testing.T) { test(t, urdrtest.NewCluster()) })
+	t.Run("http", func(t *testing.T) {
+		srv := httptest.NewServer(cluster.Handler(urdrtest.NewCluster()))
+		t.Cleanup(srv.Close)
+		cell, err := urdr.Connect(t.Context(), srv.URL, srv.Client())
+		if err != nil {
+			t.Fatal(err)
+		}
+		test(t, cell)
+	})
+}
+
+type taskStream = urdr.Stream[tasks.Task, *task.TaskEvent]
+
+func taskApp(cell urdr.Cell) (*urdr.App, *taskStream) {
+	app := urdr.New(cell)
+	return app, urdr.NewStream[tasks.Task, *task.TaskEvent](app, "task")
+}
+
+func observeNothing(target urdr.Observer, s *taskStream) {
+	urdr.Observe(target, s, func(context.Context, urdr.Delivery[*task.TaskEvent]) error { return nil })
+}
+
+func createTask(t *testing.T, s *taskStream) string {
+	t.Helper()
+	create := task.NewTaskServiceCreateTaskCommand(s, tasks.Task.Create)
+	out, err := create.Execute(t.Context(), task.CreateTaskRequest_builder{TaskId: urdr.NewID(), Title: "one"}.Build())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out.Token
+}
+
+func wantRefused(t *testing.T, what string, err error, texts ...string) {
+	t.Helper()
+	if connect.CodeOf(err) != connect.CodeFailedPrecondition {
+		t.Fatalf("%s: Err = %v, want FailedPrecondition", what, err)
+	}
+	for _, text := range texts {
+		if !strings.Contains(err.Error(), text) {
+			t.Errorf("%s: Err = %v, want it to name %s", what, err, text)
+		}
+	}
+}
+
+// A Reactor under the name of a fixed group stops alone, with the reactors
+// that would take its place from it.
+func TestRunIsolatesReactorNamedLikeAGroup(t *testing.T) {
+	cells(t, func(t *testing.T, cell urdr.Cell) {
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		old, s := taskApp(cell)
+		observeNothing(urdr.NewView(old, "x"), s)
+		observeNothing(urdr.NewReactor(old, "running", urdr.WithStart(urdr.FromReactor("x"))), s)
+		if err := old.Migrate(ctx); err != nil {
+			t.Fatal(err)
+		}
+		app, s := taskApp(cell)
+		x := urdr.NewReactor(app, "x")
+		observeNothing(x, s)
+		// It has a position of its own and needs its source no more.
+		running := urdr.NewReactor(app, "running", urdr.WithStart(urdr.FromReactor("x")))
+		observeNothing(running, s)
+		// The View's position says nothing about what this Reactor "x" did.
+		heir := urdr.NewReactor(app, "heir", urdr.WithStart(urdr.FromReactor("x")))
+		observeNothing(heir, s)
+		third := urdr.NewReactor(app, "third", urdr.WithStart(urdr.FromReactor("heir")))
+		observeNothing(third, s)
+		healthy := urdr.NewView(app, "healthy")
+		observeNothing(healthy, s)
+		token := createTask(t, s)
+		if err := app.Migrate(ctx); connect.CodeOf(err) != connect.CodeFailedPrecondition {
+			t.Fatalf("Migrate = %v, want FailedPrecondition", err)
+		}
+		urdrtest.Run(t, app)
+		if err := healthy.Await(ctx, token); err != nil {
+			t.Fatal("the healthy View does not run:", err)
+		}
+		if err := running.Await(ctx, token); err != nil {
+			t.Fatal("the reactor that had started does not run:", err)
+		}
+		wantRefused(t, "x", x.Err(), `"x"`, "View")
+		wantRefused(t, "heir", heir.Err(), `"x"`)
+		wantRefused(t, "third", third.Err(), `"heir"`)
+		if err := errors.Join(healthy.Err(), running.Err()); err != nil {
+			t.Error(err)
+		}
+	})
+}
+
+// A group that the Cell refuses never starts, so waiting for its position
+// would hold up everything else.
+func TestRunRefusesACopyOfARefusedGroup(t *testing.T) {
+	cells(t, func(t *testing.T, cell urdr.Cell) {
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		notify := func(app *urdr.App, s *taskStream, name string) *urdr.Action {
+			action := urdr.NewAction(app, name)
+			urdr.On(action, s, (*task.TaskEvent).GetCreated, "mail", func(context.Context, urdr.ActionContext, *task.Created) error { return nil })
+			return action
+		}
+		old, s := taskApp(cell)
+		notify(old, s, "owner")
+		if err := old.Migrate(ctx); err != nil {
+			t.Fatal(err)
+		}
+		app, s := taskApp(cell)
+		thief := notify(app, s, "thief")
+		heir := urdr.NewReactor(app, "heir", urdr.WithStart(urdr.FromReactor("thief")))
+		observeNothing(heir, s)
+		healthy := urdr.NewView(app, "healthy")
+		observeNothing(healthy, s)
+		token := createTask(t, s)
+		urdrtest.Run(t, app)
+		if err := healthy.Await(ctx, token); err != nil {
+			t.Fatal(err)
+		}
+		wantRefused(t, "thief", thief.Err(), `"mail"`, `"owner"`)
+		wantRefused(t, "heir", heir.Err(), `"thief"`)
+	})
+}
+
+// A source that another process has yet to start is worth waiting for.
+func TestRunWaitsForASourceBesideARefusedReactor(t *testing.T) {
+	cells(t, func(t *testing.T, cell urdr.Cell) {
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		old, s := taskApp(cell)
+		observeNothing(urdr.NewView(old, "x"), s)
+		if err := old.Migrate(ctx); err != nil {
+			t.Fatal(err)
+		}
+		app, s := taskApp(cell)
+		heir := urdr.NewReactor(app, "heir", urdr.WithStart(urdr.FromReactor("late")))
+		observeNothing(heir, s)
+		x := urdr.NewReactor(app, "x")
+		observeNothing(x, s)
+		token := createTask(t, s)
+		urdrtest.Run(t, app)
+		other, s := taskApp(cell)
+		observeNothing(urdr.NewReactor(other, "late"), s)
+		if err := other.Migrate(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if err := heir.Await(ctx, token); err != nil {
+			t.Fatal("the reactor gave up on its source:", err, heir.Err())
+		}
+		wantRefused(t, "x", x.Err(), `"x"`)
+	})
+}
+
+// The error says what to compare, without a look at the database.
+func TestContractMismatchNamesTheDifference(t *testing.T) {
+	cells(t, func(t *testing.T, cell urdr.Cell) {
+		ctx := t.Context()
+		old, s := taskApp(cell)
+		observeNothing(urdr.NewView(old, "list"), s)
+		if err := old.Migrate(ctx); err != nil {
+			t.Fatal(err)
+		}
+		for want, register := range map[string]func(*urdr.App, *taskStream){
+			"revision": func(a *urdr.App, s *taskStream) {
+				observeNothing(urdr.NewView(a, "list", urdr.WithHandlerVersion(2)), s)
+			},
+			"order": func(a *urdr.App, s *taskStream) { observeNothing(urdr.NewView(a, "list", urdr.WithMaxParked(0)), s) },
+			"batch": func(a *urdr.App, s *taskStream) {
+				urdr.ObserveBatch(urdr.NewView(a, "list"), s, func(context.Context, []urdr.Delivery[*task.TaskEvent]) error { return nil })
+			},
+			"renamed": func(a *urdr.App, s *taskStream) {
+				urdr.ObserveTo(urdr.NewView(a, "list"), s, (*task.TaskEvent).GetCreated,
+					func(context.Context, urdr.Delivery[*task.TaskEvent], *task.Created) error { return nil })
+			},
+			"Action": func(a *urdr.App, s *taskStream) {
+				urdr.On(urdr.NewAction(a, "list"), s, (*task.TaskEvent).GetCreated, "list", func(context.Context, urdr.ActionContext, *task.Created) error { return nil })
+			},
+			"Reactor": func(a *urdr.App, s *taskStream) { observeNothing(urdr.NewReactor(a, "list"), s) },
+		} {
+			app, s := taskApp(cell)
+			register(app, s)
+			wantRefused(t, want, app.Migrate(ctx), `"list"`, want)
+		}
+		empty, _ := taskApp(cell)
+		urdr.NewView(empty, "forgotten")
+		if err := empty.Migrate(ctx); connect.CodeOf(err) != connect.CodeInvalidArgument || !strings.Contains(err.Error(), `"forgotten"`) {
+			t.Errorf("Migrate without a handler = %v, want InvalidArgument naming the View", err)
+		}
+	})
+}
+
+// Only an operator can repair a damaged contract. The rest must not wait.
+func TestRunIsolatesADamagedContract(t *testing.T) {
+	cells(t, func(t *testing.T, cell urdr.Cell) {
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		app, s := taskApp(cell)
+		broken, healthy := urdr.NewView(app, "broken"), urdr.NewView(app, "healthy")
+		observeNothing(broken, s)
+		observeNothing(healthy, s)
+		if err := app.Migrate(ctx); err != nil {
+			t.Fatal(err)
+		}
+		damage := v.StateChange_builder{Key: cellstate.ContractKey("broken"), Value: []byte("corrupt"), IfVersion: cellstate.Any}.Build()
+		if err := cellstate.Apply(ctx, cell, 0, damage); err != nil {
+			t.Fatal(err)
+		}
+		token := createTask(t, s)
+		urdrtest.Run(t, app)
+		if err := healthy.Await(ctx, token); err != nil {
+			t.Fatal(err)
+		}
+		if err := broken.Err(); connect.CodeOf(err) != connect.CodeDataLoss {
+			t.Errorf("Err = %v, want DataLoss", err)
+		}
+	})
+}
+
+// An alert has to see a group that never pulls.
+func TestRefusedGroupIsReportedStopped(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	cell := urdrtest.NewCluster()
+	old, s := taskApp(cell)
+	observeNothing(urdr.NewView(old, "list"), s)
+	if err := old.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	reader := sdkmetric.NewManualReader()
+	app := urdr.New(cell, urdr.WithExtensions(func(x *urdr.Extender) {
+		x.MeterProvider(sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader)))
+	}))
+	s = urdr.NewStream[tasks.Task, *task.TaskEvent](app, "task")
+	observeNothing(urdr.NewView(app, "list", urdr.WithHandlerVersion(2)), s)
+	healthy := urdr.NewView(app, "healthy")
+	observeNothing(healthy, s)
+	token := createTask(t, s)
+	urdrtest.Run(t, app)
+	if err := healthy.Await(ctx, token); err != nil {
+		t.Fatal(err)
+	}
+	var rm metricdata.ResourceMetrics
+	if err := reader.Collect(ctx, &rm); err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]int64{}
+	for _, sm := range rm.ScopeMetrics {
+		for _, m := range sm.Metrics {
+			if g, ok := m.Data.(metricdata.Gauge[int64]); ok && m.Name == "urdr.stopped" {
+				for _, dp := range g.DataPoints {
+					name, _ := dp.Attributes.Value("urdr.reactor")
+					got[name.AsString()] = dp.Value
+				}
+			}
+		}
+	}
+	if want := map[string]int64{"list": 1, "healthy": 0}; !maps.Equal(got, want) {
+		t.Errorf("urdr.stopped = %v, want %v", got, want)
 	}
 }

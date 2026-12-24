@@ -231,17 +231,32 @@ to inspect the entire log.
 
 Upgrade every HTTP Cell server and process with direct database access
 before registering Views or Actions. Older workers may ignore contract
-checks. Use a fresh FoundationDB domain and source for layout 21. On
+checks. Use a fresh FoundationDB domain and source for layout 22. On
 PostgreSQL, start with a new database. Existing reactor names cannot be
 reused for fixed groups.
 
 Run `App.Migrate` to check the deployment. Each group registers atomically.
 If one fails, earlier registrations remain. A different contract or a
 processing ID owned by another group returns `FailedPrecondition`.
-Compare the group kind, revision, batch mode, ordering, handler order,
-stream types, event unions, cases and processing IDs. Restore the matching registration. `App.Run`
-logs and excludes an incompatible fixed group. Matching groups can run.
 The first start wins even if two different deployments race.
+
+The error names the first differences between the registered contract and
+that of the process: the group kind, revision, order, batch mode, and by
+handler the stream type, event union, cases and processing ID. It contains
+names from the application's code and no event data. Restore the matching
+registration or use a new name.
+
+`App.Run` logs the error, leaves that group out and runs the others. It does
+the same for a Reactor that uses the name of a View or Action, for a registration the
+Cell finds invalid or damaged, and for a Reactor that has not started and
+copies its position from a group that was left out. The group's `Err`
+returns the reason and `urdr.stopped` is 1 in that process. Restart the
+process after the repair. Failures that can pass, such as an unreachable
+Cell or a source that has not started, are retried and hold back the start
+of the other groups of that `Run`.
+
+If the error says that the Cell server does not support Views and Actions or
+does not know the contract, upgrade the server.
 
 Changing a handler version through the admin service and skipping a
 failure are disabled for fixed groups. Repair the cause and resume the
@@ -249,6 +264,29 @@ group. A pause does not cancel external writes already in flight. If a
 destination committed before a timeout, reconcile the original key.
 Starting over with a new processing ID creates new effects. Keep the
 destination's deduplication records for as long as retries are possible.
+
+#### Adding an event case
+
+A View registered with `Observe` or `ObserveBatch` takes every case of its
+event union. A release with one more case therefore needs a new View name:
+
+1. In the release that adds the case, register the View under a new name
+   with a new destination, for example `totals-2`. Keep the default start,
+   so that it reads the whole log. Keep the old destination for the
+   processes of the old release.
+2. Deploy it. Old processes go on with the old View. They pass an event of
+   the new case to its handler with no case set.
+3. Wait until `App.Status` shows the new View caught up, then switch reads
+   to its destination.
+4. Stop the old release before you delete the old destination. The old name
+   keeps its progress and holds back
+   [deletions](#deleting-a-stream-through-a-cell) like any retired
+   subscriber.
+
+Views registered with `ObserveTo` and Actions name one case each and are not
+affected. To react to the new case with an effect, add an Action with its
+own name and processing ID. Choose `WithStart(urdr.FromNow())` unless it
+should also act on stored events.
 
 ### Changing the handlers of a reactor
 
@@ -671,16 +709,40 @@ version, and subscriber lane.
 ### Recovering from an isolated subscriber lane halt
 
 If an audit finds an inconsistent subscriber `lane` row, it marks only that
-subscriber's lane `Halted: true` so cell writes and unrelated subscribers keep
-running, while `Pull`, `RenewGrant`, `Ack`, and `Passed` for that subscriber
-return `DataLoss`. To recover:
+subscriber's lane `Halted: true` so cell writes and unrelated subscribers
+keep running, while `Pull`, `RenewGrant`, `Ack`, and `Passed` for that
+subscriber and shard return `DataLoss`. The subscriber goes on with its
+other shards. `Migrate` and `Run` succeed. `App.Status` shows the subscriber
+as stopped.
 
-1. Preserve the corrupted lane record and compare the subscriber's external
+The halted lane counts as unread, so event deletion waits for it. It keeps
+the contract and handler version as far as the row was readable, and up to 4
+KiB of the damaged row in `Damaged`, base64-encoded. The contract of a View
+or Action also has its own record on shard zero. A damaged lane therefore
+never lets another contract, a skip or a handler version change through. To
+recover:
+
+1. Preserve the halted lane record and compare the subscriber's external
    receipts against the cell log.
 2. Either start a new subscriber name to rebuild from the log (or via
    `Replay` / `ReplayBatch`), or—after reconciling receipts—clear the halted
-   lane key `(domain bytes, shard, "lane", subscriber)` while that subscriber's
-   workers are stopped.
+   lane key `(domain bytes, shard, "lane", subscriber)` while that
+   subscriber's workers are stopped. Then start the processes again.
+
+A cleared lane has lost its position, and the next start chooses a new one
+for that shard alone. With `FromBeginning`, the default, the shard is
+delivered again from its first stored event, so the destination must still
+hold its receipts. With `FromNow`, the shard goes on after its newest event
+and the ones in between are never delivered. Check `WithStart` before you
+clear the lane. The pause and handler version stay.
+
+Until that start, no worker receives a cleared shard of a View or Action,
+and its running processes report that the group is no longer registered. An
+App that does not register the subscriber can delete events that the cleared
+shard has not read, so do not delete streams between the two steps. Never
+clear the contract record `contract/<subscriber>` in the state of shard
+zero. If it is damaged, `Migrate` fails with `DataLoss`: restore it from a
+backup or use a new subscriber name.
 
 ### Recovering from a cell-wide audit halt
 

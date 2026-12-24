@@ -136,17 +136,20 @@ reverse entry in the same transaction. Conflicting claims force a retry.
 A committed page leaves the next page at the front of the range. A watch
 on the wake counter suppresses idle database transactions.
 
-Cell state uses the shard prefix of layout 21. Timer entries and their
+Cell state uses the shard prefix of layout 22. Timer entries and their
 due indexes share the shard selected by the timer name. Steps and
 failures live on the event shard. A pause or resume updates the subscriber
 lanes and writes one generation marker and one audit entry on shard zero.
 It does not scan the failure records. A stale worker cannot restore a
 previous generation's failure.
 
-Each lane stores the fixed group's contract ID. Registration also checks
-one key per Action processing ID on shard zero in the same transaction.
-These keys have no shared counter. A pull checks the contract on the lane
-it already reads. Appends do not read the processing ID directory.
+Each lane stores the fixed group's contract ID. The contract itself is a
+state entry on shard zero that registration writes once. It decides
+registrations and skips, so a damaged lane cannot change what the group is.
+Registration also checks one key per Action processing ID on shard zero in
+the same transaction. These keys have no shared counter. A pull checks the
+contract on the lane it already reads. Only the first grant of a missing
+lane reads the contract entry. Appends read neither.
 
 The subscriber lane also holds the control generation and a failure flag.
 Failure and skip writes update the lane in the same transaction. An
@@ -211,12 +214,12 @@ passing them to handlers. Repeat an interrupted deletion to finish it.
 
 ## Write and delivery limits
 
-Open atomically binds layout 21, a durable source ID and 1–256 shards to the
+Open atomically binds layout 22, a durable source ID and 1–256 shards to the
 domain. It also stores the domain's epoch and the key that signs [command
 tokens](API.md#command-tokens). Changing the source or shard count fails on
 reopen. Adding a stream type with `urdr.NewStream` leaves the binding
 unchanged. Use a fresh domain and source for a new layout. There is no
-migration from layout 20 or earlier and no live resharding. Names and IDs must
+migration from layout 21 or earlier and no live resharding. Names and IDs must
 be nonempty UTF-8 of at most 512 bytes without NUL. If a previous build stored
 stream IDs containing NUL, rebuild the data in a fresh domain with valid IDs
 before upgrading. Such records fail delivery validation and can halt the domain
@@ -270,7 +273,9 @@ renewal succeeds. A detected shard log or directory integrity failure writes
 `"halt"` to the cell's audit key so `Check()` (`/readyz`), `CommitDecision`,
 and all delivery RPCs fail with `DataLoss`. A corrupt subscriber `lane` is
 isolated by marking only that subscriber lane halted without halting cell
-writes or unrelated subscribers. Stop writers, investigate and recover a
+writes, unrelated subscribers or the subscriber's other shards. The audit
+reads the lane again in the transaction that halts it, so it never
+overwrites one repaired meanwhile. Stop writers, investigate and recover a
 consistent copy before clearing a cell halt (see [OPERATIONS.md](OPERATIONS.md#foundationdb-audit-and-recovery)).
 Never clear a halt to bypass verification.
 

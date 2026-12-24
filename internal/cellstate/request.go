@@ -112,9 +112,16 @@ func Snapshot(entries []*v.StateEntry, marker *v.StateEntry) (*v.GetStateRespons
 	return v.GetStateResponse_builder{Entries: entries, Generation: marker.GetVersion(), Paused: m.Paused, HandlerVersion: m.HandlerVersion}.Build(), nil
 }
 
+// SubscriberKeys are the entries on shard zero that CheckSubscriber takes, in
+// this order.
+func SubscriberKeys(name string) []string { return []string{GenerationKey(name), ContractKey(name)} }
+
 // CheckSubscriber refuses a decision about a failure that a pause, a resume or
-// a new handler version has overtaken.
-func CheckSubscriber(marker *v.StateEntry, r *v.ApplyStateRequest) error {
+// a new handler version has overtaken, and any for a fixed group.
+func CheckSubscriber(marker, contract *v.StateEntry, r *v.ApplyStateRequest) error {
+	if r.HasGeneration() && contract.GetVersion() != 0 {
+		return ProtectedGroup()
+	}
 	res, err := Snapshot(nil, marker)
 	if err != nil {
 		return err

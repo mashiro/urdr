@@ -38,7 +38,9 @@ run_suite() {
         required+=(TestRecovery TestSourceScope TestTypedPacket TestTasks TestFoundationDBCell
             TestRunPostgres TestRunFoundationDB TestOpenRunsTasks TestOpenKeepsOutcomeRetention
             TestServerCell TestServerFoundationDB TestNative
-            TestMaxGrantAge TestHaltedSubscriberProgress TestRecentEvents TestDeleteResumesStepSweep
+            TestMaxGrantAge TestHaltedSubscriberProgress TestAppRunsBesideAHaltedLane
+            TestHaltedLaneKeepsItsGroup TestClearedLaneWaitsForItsGroup TestAuditLeavesARepairedLane
+            TestRecentEvents TestDeleteResumesStepSweep
             FuzzFoundationDBCell)
     fi
     echo "Testing $1"
