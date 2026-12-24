@@ -1,5 +1,28 @@
 # Working on urdr
 
+## Starting, resuming and handing off work
+
+- At the start of a task, after a context summary, and whenever the
+  assignment changes, reread this file from the checkout and the relevant
+  design section. For protocol work, read [the verification order](docs/design/EVIDENCE.md#5-order-of-verification-during-implementation)
+  before writing code. Apply the same instructions to delegated work.
+- Keep a short per-task record under `$(git rev-parse --git-path urdr-progress)`.
+  Record the scope, current revision, evidence for each completed step,
+  and the next unfinished step. Update it at each transition and before
+  handing off. Include the evidence and remaining work in the handoff
+  so they survive removal of the worktree.
+- On resumption, compare that record with the current diff and commit
+  history. Continue from the first unverified step. Reuse relevant
+  results for unchanged behavior. If a step was done out of order,
+  record the gap and verify it before continuing.
+- For a protocol, record the normal Quint result and each fault with the
+  invariant it violated before starting Go work. Then record the failing
+  Go assertion and the same test passing after the fix. A build failure
+  does not demonstrate the counterexample.
+- Use existing test tasks and fixtures with focused filters. Reuse the
+  same commands across worktrees. Avoid one-off test runners for cases
+  the repository already supports. Leave full suites to final integration.
+
 urdr is a Go framework for building CQRS applications for large-scale
 commerce. A shop should be able to start on one node and grow within one
 FoundationDB cluster without rewriting its business logic. Independent
