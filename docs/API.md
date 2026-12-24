@@ -1346,7 +1346,7 @@ changes by a new [generation](#tracked-views) instead.
   `Behind`, `Lag`, `Parked`, `Paused`, `HandlerVersion`, and `Err` (with `Failing`, the event's position) for
   every reactor and relay. It also has what is
   [unresolved](OPERATIONS.md#what-is-unresolved): the oldest open event, full
-  parking, events that wait for a View, sends without a known result, operator
+  parking, events that wait for a View, tracked sends without a result, operator
   skips, whether a handover froze the reactor (`Frozen`), the state of the
   audit, the operations in progress and the ledgers that the Cell requires
   (`Ledgers`). `app.Check()` checks database connectivity.

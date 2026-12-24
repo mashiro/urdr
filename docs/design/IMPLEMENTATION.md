@@ -13,15 +13,15 @@ The [Quint models](../../proofs/README.md) check separate assumptions.
   Action and a batch View in [one App](../../examples/cart/cart.go).
   The example logs the notification key. [Redelivery](../../tests/group_test.go)
   exercises key stability after a lost acknowledgement.
-- [ ] §3.1. [Command queues](../../tests/command_turns_test.go) bound
+- [x] §3.1. [Command queues](../../tests/command_turns_test.go) bound
   contention per target. [Prepared requests](../../resend.go) preserve
   targets across deployments and distinguish a rejected command from an
   unrecorded conflict. [Resend tests](../../tests/resend_test.go) cover
   decisions on two streams and [Connect tests](../../tests/command_service_test.go)
   cover authorization and a change of destination. [Erasure](../../celltest/token.go)
   and the [decision proof](../../internal/cellatomic/proof.go) permit
-  reconciliation after collection of ordinary outcomes. Recovery of
-  interrupted sends still needs §6.
+  reconciliation after collection of ordinary outcomes. [Lost replies](../../tests/work_evidence_test.go)
+  are reconciled under the original command ID, including after a restore.
 - [x] §3.2. Sign the [command ranges](../../internal/commandtoken/token.go).
   Check all written streams, subscription boundaries and inherited parked
   work in [Passed](../../internal/cellstate/passed.go).
@@ -41,21 +41,22 @@ The [Quint models](../../proofs/README.md) check separate assumptions.
   registry](../../recovery/epochs.go) blocks reuse of a name and reopening
   of an isolated backup. [Concurrent claims](../../recovery/epochs_test.go)
   check both operations.
-- [ ] §§3.2, 4.2. [Tracked Views](../../tracked.go) now claim positions
+- [x] §§3.2, 4.2. [Tracked Views](../../tracked.go) now claim positions
   in the same transaction as the projection. [Applied](../../applied.go)
   reads evidence for each target. [Cell scenarios](../../tests/tracked_test.go)
   and [database tests](../../receipts/postgres/views_test.go) exercise
   rollback, redelivery and snapshot reads. [Restore and expiry tests](../../tests/tracked_restore_test.go)
   cover a query that is waiting when its evidence becomes invalid. The
   generation also records the [conversion version](../../tests/tracked_test.go).
-- [ ] §§3.2–3.3. [Emission checks](../../internal/emission/check.go) cover
+- [x] §§3.2–3.3. [Emission checks](../../internal/emission/check.go) cover
   new decisions, including rejections, and [changes](../../emission_change.go)
   can rebuild claims. [Cell tests](../../celltest/emission.go) and
   [packet tests](../../store/foundationdb/emission_test.go) exercise stale
   writers, audit halts and mixed packets. [Handovers](../../internal/emission/handover.go)
   move required processing to new owners, and leave its events closed when the
   new registration drops it ([rollback](../../celltest/handover.go)).
-  Dependencies in the contract still need §7.2.
+  [View waits](../../internal/emission/handover_waits.go) follow the processing
+  ID through a [change of owner](../../celltest/handover_waits.go).
 
 ## 2. Delivery, deployment and external effects
 
@@ -70,7 +71,7 @@ The [Quint models](../../proofs/README.md) check separate assumptions.
   window and gradual recovery. [Relay tests](../../tests/relay_test.go)
   cover an outage and a rejected batch across rate windows. The
   [Cell contract](../../celltest/park.go) covers grant release.
-- [ ] §§4.3, 5.1. The [application store](../../receipts/postgres/views.go)
+- [x] §§4.3, 5.1. The [application store](../../receipts/postgres/views.go)
   can record an omission. [Concurrent transactions](../../receipts/postgres/views_test.go)
   show that a late update cannot undo it. [Operator skips](../../omission.go) reserve the
   failure, revoke the grant and record the winner [outside the backup](../../recovery/skips.go)
@@ -78,7 +79,9 @@ The [Quint models](../../proofs/README.md) check separate assumptions.
   replies, interrupted cancellation, pending dependencies and restarts. The [reservation](../../internal/emission/view.go) excludes
   generation changes and checks dependent Actions. [Registration](../../view_recovery.go)
   restores exclusions [after rollback](../../tests/view_recovery_test.go).
-  Verify copied starts. [Optional handlers](../../tests/group_test.go)
+  [Copied starts](../../tests/start_test.go) keep the source's parked work
+  and skips even when [only one lane needs a copy](../../celltest/lostcopy.go).
+  [Optional handlers](../../tests/group_test.go)
   can decline their own work even when another handler is required.
   [Operator skips and automatic give-up](../../internal/cellstate/request.go)
   check every matching handler and [exclude pending sends](../../celltest/effect.go).
@@ -87,7 +90,7 @@ The [Quint models](../../proofs/README.md) check separate assumptions.
   [fix the identity of the skip ledger](../../celltest/views.go) for restarts,
   replacements, splits and generations. A backup from before the ledger was
   adopted cannot name it.
-- [ ] §§5.2–5.4. [Replace and split](../../internal/emission/handover.go)
+- [x] §§5.2–5.4. [Replace and split](../../internal/emission/handover.go)
   groups on all three Cells, as stages of an [emission
   change](../../emission_change.go). [Cell tests](../../celltest/handover.go)
   stop at every stage and cover late workers and calls, parked streams across
@@ -102,7 +105,7 @@ The [Quint models](../../proofs/README.md) check separate assumptions.
   with their handler ([tests](../../celltest/handover_waits.go),
   [model](../../proofs/protocol/Dependencies.qnt)). A split cannot be joined
   again.
-- [ ] §§6.1–6.2. [Tracked Action sends](../../effect.go) record a prepared
+- [x] §§6.1–6.2. [Tracked Action sends](../../effect.go) record a prepared
   command and [fence attempts](../../internal/cellstate/effect.go) with the
   delivery grant. The [pending index](../../internal/cellstate/pending.go)
   protects the source event from Ack and deletion until resolution.
@@ -131,9 +134,9 @@ The [Quint models](../../proofs/README.md) check separate assumptions.
   [application test](../../tests/fixed_send_test.go)). An erasure of the source
   stream waits for their settlement, and no worker gets the events after its
   decision ([Cell tests](../../celltest/fixed.go),
-  [races](../../store/foundationdb/delete_race_test.go)). Still cover
-  destination erasure.
-- [ ] §6.3. [One transaction](../../internal/cellstate/timer.go) orders the
+  [races](../../store/foundationdb/delete_race_test.go)). At the destination, [an authorized lookup](../../tests/resend_test.go)
+  can still confirm a decision after either stream was erased.
+- [x] §6.3. [One transaction](../../internal/cellstate/timer.go) orders the
   changes of a timer by the versions of one stream and commits its firing.
   Actions own timers by [processing ID](../../group.go), and
   [reservations](../../timer.go) keep their identity after a restore.
@@ -164,7 +167,7 @@ The [Quint models](../../proofs/README.md) check separate assumptions.
   step. [Erasures](../../proofs/protocol/Erasures.qnt) and
   [ErasureDependents](../../proofs/protocol/ErasureDependents.qnt) model the
   order.
-- [ ] §8.1. A [ledger outside the backup](../../recovery/timers.go) has every
+- [x] §8.1. A [ledger outside the backup](../../recovery/timers.go) has every
   reservation, cancellation, firing and rebooking of a timer.
   [Resume](../../recovery/timer_review.go) refuses a ledger that is missing or
   contradicts the Cell. [Cell tests](../../celltest/timer_ledger.go) restore one
@@ -176,10 +179,14 @@ The [Quint models](../../proofs/README.md) check separate assumptions.
   [ErasureLedger](../../proofs/protocol/ErasureLedger.qnt) models the order,
   [ErasureCopies](../../proofs/protocol/ErasureCopies.qnt) how an old copy of the
   ledger is found, and tests restore [the Cell](../../celltest/restore_erasures.go) and
-  [either database or both](../../tests/viewtest/erasures.go). Still reconcile the
-  other surviving evidence before reopening: restore both stores after a lost
-  branch, cancellation or give-up. Check old grants, reservations and unfinished
-  administration.
+  [either database or both](../../tests/viewtest/erasures.go).
+  [RestoreWork](../../recovery/restore_work.go) restores a branch and the
+  destination's [decision](../../tests/work_evidence_test.go) before reopening.
+  Registration checks [operator skips and automatic give-ups](../../tests/action_skip_test.go)
+  and [View omissions](../../tests/view_recovery_test.go) before delivery.
+  The [Cell tests](../../celltest/restore.go) also exercise stale grants,
+  subscriptions and interrupted administration. Recovery depends on the
+  operator preserving evidence outside the backups and fencing old processes.
 - [ ] §§8.2, 9.1. [List pending sends](../../internal/cellstate/outstanding.go)
   by shard and key. The [status](../../internal/cellstate/standing.go) has the
   oldest unresolved event, full parking, waits for a View, unknown sends, passed
@@ -191,10 +198,13 @@ The [Quint models](../../proofs/README.md) check separate assumptions.
   operation ID and has every stage of an emission change, a handover and a View
   switch. The console shows all of it. [Cell tests](../../celltest/outstanding.go)
   run on all three Cells, with [handovers](../../celltest/handover_status.go).
-  Still open: automatic responses (concurrency limits, probes, separation of a
-  destination), erasure among the running operations, unresolved entries inside a
-  ledger, the identity of a skip ledger, and the size and contention of retained
-  evidence. Extensions by `App.Migrate` and retired Views are not in the history.
+  [Destination limits](../../destination.go) slow attempts during outages and
+  [restore concurrency in stages](../../destination_test.go).
+  [Ledger checks](../../tests/ledger_status_test.go) compare the IDs of work,
+  skip and timer ledgers. They do not scan the contents. The count of unknown
+  sends covers tracked sends. [Fixed sends](../../tests/fixed_send_test.go)
+  require a lookup to tell which decisions are still missing.
+  Extensions by `App.Migrate` and retired Views are outside the operation history.
 
 ## 4. Measurement and acceptance
 
@@ -208,7 +218,8 @@ The [Quint models](../../proofs/README.md) check separate assumptions.
   [Unique trials](../../tools/fleet/README.md#foundationdb-workload)
   count conflicts and [verify ownership](../../tools/fleet/fdbload/audit.go)
   after each run. [Native tests](../../tools/fleet/fdbload/native_test.go)
-  check competing carts. Compare control reads, delivery strategies, hot targets, unique claims,
+  check competing carts. Before adopting any optimization, compare control
+  reads, delivery strategies, hot targets, unique claims,
   outage recovery and capacity changes independently. Record limits,
   unresolved work and the decision for each experiment.
 - [ ] [Verification §5](EVIDENCE.md#5-order-of-verification-during-implementation).
