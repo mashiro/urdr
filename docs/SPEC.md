@@ -227,14 +227,23 @@ contract again when the Cell refuses its version, and sends the decision once
 more if its own rules still hold.
 
 An App reads the state for a decision and sends the decision under one epoch.
-If the Cell was restored in between, the App never stores a decision that
-comes from the former events, even at the same stream version. The command
-fails with `Aborted`, and the App does not decide it again: an attempt whose
-answer got lost may have succeeded before the restore. A command that a handler
-or a schedule sends for a former event fails in the same way, and so does the
-state that it writes: timers and steps. The epoch of that event travels in the
-context of the handler and in the `Reaction` or `Delivery`. A replayed outcome
-comes with the state of its own epoch.
+If the Cell was restored in between, the App never stores a decision that it
+made from the state before, even at the same stream version. The command fails
+with `Aborted`, and the App does not decide it again: an attempt whose answer
+got lost may have succeeded before the restore. A replayed outcome comes with
+the state of its own epoch. A direct connection stays with the epoch that it
+was opened under, so its commands and pulls fail with `Unavailable`. PostgreSQL
+does not check the epoch of its timers, steps and acknowledgements.
+
+A handler or a schedule can go on after a restore because of a former event.
+The source and epoch of that event travel in the context of the handler and in
+the `Reaction` or `Delivery`. An App that was opened with the same source
+compares them, and refuses the commands, timers and steps that come from
+another epoch. It cannot refuse what it cannot recognize: input without either
+of them, values that were read before the restore, and any work of a former
+event if the restore changed the source and the App was opened after it. The
+Cell carries that out like new work. Stop every process before a restore, as
+the [procedure](OPERATIONS.md#restoring-an-earlier-state) requires.
 
 A stream type that no App has declared is not in the contract. The Cell stores
 its events as before.

@@ -1,7 +1,12 @@
 package urdr_test
 
 import (
+	"context"
+	nethttp "net/http"
+	"net/http/httptest"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 
 	"connectrpc.com/connect/v2"
@@ -9,7 +14,10 @@ import (
 
 	"github.com/mashiro/urdr"
 	"github.com/mashiro/urdr/celltest"
+	"github.com/mashiro/urdr/cluster"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
+	load "github.com/mashiro/urdr/internal/gen/urdrtest/load/v1"
+	"github.com/mashiro/urdr/internal/testutil/loadcart"
 	"github.com/mashiro/urdr/internal/testutil/tokens"
 	"github.com/mashiro/urdr/store/postgres"
 	"github.com/mashiro/urdr/store/postgres/postgrestest"
@@ -279,6 +287,98 @@ func TestPostgresCellFormerEpoch(t *testing.T) {
 		}
 		return openPostgres(t, pool)
 	})
+}
+
+// A handler goes on after a restore and sends a command through another App of
+// its process. docs/OPERATIONS.md says which Apps can tell where it comes from.
+func TestPostgresWorkOfAFormerEpoch(t *testing.T) {
+	const direct, http = 0, 1
+	for _, tc := range []struct {
+		name string
+		late bool // The App was opened after the restore.
+		meta string
+		want [2]connect.Code // Zero if the command is carried out.
+	}{
+		// A direct connection stays with the epoch that it was opened under.
+		{"opened before", false, "'epoch'", [...]connect.Code{direct: connect.CodeUnavailable, http: connect.CodeAborted}},
+		{"opened before with another source", false, "'epoch','source_id'", [...]connect.Code{direct: connect.CodeUnavailable, http: connect.CodeAborted}},
+		{"opened after", true, "'epoch'", [...]connect.Code{direct: connect.CodeAborted, http: connect.CodeAborted}},
+		{"opened after with another source", true, "'epoch','source_id'", [2]connect.Code{}},
+	} {
+		for over, name := range []string{direct: "direct", http: "http"} {
+			t.Run(tc.name+"/"+name, func(t *testing.T) { checkFormerWork(t, over == http, tc.late, tc.meta, tc.want[over]) })
+		}
+	}
+}
+
+func checkFormerWork(t *testing.T, remote, late bool, meta string, want connect.Code) {
+	ctx := t.Context()
+	pool := postgrestest.Pool(t)
+	var server atomic.Pointer[nethttp.Handler]
+	start := func() {
+		h := cluster.Handler(openPostgres(t, pool))
+		server.Store(&h)
+	}
+	srv := httptest.NewServer(nethttp.HandlerFunc(func(w nethttp.ResponseWriter, r *nethttp.Request) { (*server.Load()).ServeHTTP(w, r) }))
+	t.Cleanup(srv.Close)
+	type process struct {
+		app   *urdr.App
+		carts *urdr.Stream[loadcart.State, *load.CartEvent]
+		add   func(context.Context, string) error
+	}
+	open := func() process {
+		c := urdr.Cell(nil)
+		if remote {
+			var err error
+			if c, err = urdr.Connect(ctx, srv.URL, srv.Client()); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			c = openPostgres(t, pool)
+		}
+		app := urdr.New(c)
+		carts := urdr.NewStream[loadcart.State, *load.CartEvent](app, "cart")
+		add := load.NewLoadServiceAddItemCommand(carts, loadcart.State.Add)
+		return process{app, carts, func(ctx context.Context, id string) error {
+			_, err := add.Execute(ctx, load.AddItemRequest_builder{CartId: id, CommandId: id, Sku: "tea", Quantity: 1}.Build())
+			return err
+		}}
+	}
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	start()
+	first, other := open(), open()
+	handler := make(chan context.Context, 1)
+	urdr.React(urdr.NewReactor(first.app, "copy"), first.carts, func(ctx context.Context, _ urdr.Reaction[*load.CartEvent]) error {
+		select {
+		case handler <- context.WithoutCancel(ctx):
+		default:
+		}
+		return nil
+	})
+	must(first.app.Migrate(ctx))
+	must(other.add(ctx, "one"))
+	running, stop := context.WithCancel(ctx)
+	var worker sync.WaitGroup
+	worker.Go(func() { first.app.Run(running) })
+	work := <-handler
+	stop()
+	worker.Wait()
+
+	_, err := pool.Exec(ctx, "UPDATE urdr_meta SET value='restored' WHERE key IN ("+meta+")")
+	must(err)
+	start()
+	if late {
+		other = open()
+	}
+	if err := other.add(work, "copied"); want == 0 && err != nil || want != 0 && connect.CodeOf(err) != want {
+		t.Errorf("%v, want %v", err, want)
+	}
 }
 
 // A lost record of the active contract must not start the versions again: the

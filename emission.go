@@ -208,10 +208,11 @@ type (
 
 // work is where an event or a timer comes from. What is done because of it must
 // not get into the Cell after a restore, which may not have the event. Without
-// an epoch it is unknown, and nothing is refused.
+// an epoch it is unknown, and nothing is refused. That is also so for an App
+// that was opened after a restore that changed the source.
 type work struct{ source, epoch string }
 
-// in adds the work to ctx, for every App of the Cell.
+// in adds the work to ctx, for every App that was opened with its source.
 func (w work) in(ctx context.Context) context.Context {
 	if w.epoch == "" {
 		return ctx

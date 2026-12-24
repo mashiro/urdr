@@ -629,31 +629,47 @@ If you restore to a point in time before recent commits:
    log. A caller has to read again whatever it read before the restore,
    also a version, before it sends another command because of it.
 
-   Every command that is under way fails with `Aborted`, and so does the first
-   one of an App that has not noticed the restore. It stores nothing in the
-   restored database. If an attempt before the restore lost its answer, the
-   command may have succeeded there and be missing in the backup. The App does
-   not repeat it, because only its caller can tell whether it is still right.
+   Every command that is under way in such an App fails with `Aborted`, and so
+   does the first one after the restore if the App has not noticed it. It
+   stores nothing in the restored database. If an attempt before the restore
+   lost its answer, the command may have succeeded there and be missing in the
+   backup. The App does not repeat it, because only its caller can tell whether
+   it is still right.
    When the caller repeats it with the same command ID, it gets the saved
    outcome if the backup has one. Otherwise the command is carried out.
 
-   What a handler or a schedule of the former epoch does in the Cell also fails
-   with `Aborted`: commands, timers, steps, `ScheduleAt` and `Unschedule`. The
-   App knows where such work comes from through the context of the handler, and
-   for `Send`, `SendAccepted`, `SendDelivery`, `Schedule` and `Step` also
-   through the event that is passed to them. This also holds for another App
-   of the process that is connected to the same Cell.
+   A process that still has a **direct connection** from before the restore
+   never notices the new epoch. Its commands and pulls fail with `Unavailable`
+   until you restart it. On PostgreSQL it can still write timers and steps and
+   acknowledge events, so it must not run.
 
-   The App **cannot** know it in these cases:
+   What a handler or a schedule of the former epoch does through an App that
+   knows the new one also fails with `Aborted`, if the App can tell where it
+   comes from: commands, timers, steps, `ScheduleAt` and `Unschedule`. The App
+   knows it through the context of the handler, and for `Send`, `SendAccepted`,
+   `SendDelivery`, `Schedule` and `Step` also through the event that is passed
+   to them.
+
+   A handler can also pass its context or event to another App of the process
+   that is connected to the same Cell:
+
+   | The other App was opened | What it does with the work of a former event |
+   | --- | --- |
+   | Before the restore, through an HTTP Cell server | Refuses it, also if the restore changed the source identity |
+   | After a restore that kept the source identity | Refuses it |
+   | After a restore that changed the source identity | **Carries it out.** The work names a source that this App does not know, like work from another database |
+
+   No App can know it in these cases:
    - A handler calls `Execute` or `ScheduleAt` with a context that does not
      come from its own.
    - A handler hands its input to another process, or to a goroutine with
      another context.
    - A caller read the input before the restore, also through `Replay`.
 
-   Once the App has noticed the restore, it carries out such work in the
-   restored database. Pass the context on, and stop all processes before the
-   restore.
+   An App that was opened after the restore, or has noticed it, carries out
+   such work in the restored database. Pass the context on, and stop all
+   processes before the restore. Then no handler of the former epoch is left,
+   and only callers outside can still have input from before.
 3. **Subscribers** must deliberately reset to an appropriate checkpoint in the
    new source namespace and tolerate replay. Old-source positions are rejected.
 4. **External effects remain done.** Preserve recorded event `run_id`s and remote
