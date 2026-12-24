@@ -44,46 +44,86 @@ func TestApplicationAPIHidesStoreTypes(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, name := range pkg.Scope().Names() {
-			if token.IsExported(name) {
-				checkAPIType(t, pkg.Scope().Lookup(name))
-			}
-		}
+		checkAPITypes(t, pkg)
 	}
 }
 
-func checkAPIType(t *testing.T, obj types.Object) {
-	check := func(name string, typ types.Type) {
-		types.TypeString(typ, func(pkg *types.Package) string {
-			if pkg.Path() == urdrModule+"/store" {
-				t.Errorf("%s.%s exposes a store type in %s", obj.Pkg().Path(), name, typ)
+// Follow types reachable from exported declarations, including unnamed
+// results, private aliases and promoted fields. Skip implementation state.
+func checkAPITypes(t *testing.T, pkg *types.Package) {
+	seen := make(map[types.Type]bool)
+	var visit func(string, types.Type)
+	visit = func(name string, typ types.Type) {
+		typ = types.Unalias(typ)
+		if seen[typ] {
+			return
+		}
+		seen[typ] = true
+		switch s := typ.(type) {
+		case *types.Named:
+			for arg := range s.TypeArgs().Types() {
+				visit(name, arg)
 			}
-			return pkg.Name()
-		})
+			owner := s.Obj().Pkg()
+			if owner != nil && owner.Path() == urdrModule+"/store" {
+				t.Errorf("%s.%s exposes %s", pkg.Path(), name, s)
+			}
+			if owner != pkg {
+				return
+			}
+			if s.Obj().Exported() {
+				name = s.Obj().Name()
+			}
+			for param := range s.TypeParams().TypeParams() {
+				visit(name, param)
+			}
+			for method := range s.Methods() {
+				if method.Exported() {
+					visit(name+"."+method.Name(), method.Type())
+				}
+			}
+			visit(name, s.Underlying())
+		case *types.Struct:
+			for field := range s.Fields() {
+				if field.Exported() || field.Embedded() {
+					visit(name+"."+field.Name(), field.Type())
+				}
+			}
+		case *types.Interface:
+			for method := range s.Methods() {
+				if method.Exported() {
+					visit(name+"."+method.Name(), method.Type())
+				}
+			}
+			for embedded := range s.EmbeddedTypes() {
+				visit(name, embedded)
+			}
+		case *types.Signature:
+			for param := range s.TypeParams().TypeParams() {
+				visit(name, param)
+			}
+			visit(name, s.Params())
+			visit(name, s.Results())
+		case *types.Tuple:
+			for v := range s.Variables() {
+				visit(name, v.Type())
+			}
+		case *types.TypeParam:
+			visit(name, s.Constraint())
+		case *types.Union:
+			for term := range s.Terms() {
+				visit(name, term.Type())
+			}
+		case *types.Map:
+			visit(name, s.Key())
+			visit(name, s.Elem())
+		case interface{ Elem() types.Type }:
+			visit(name, s.Elem())
+		}
 	}
-	typ := obj.Type()
-	if named, ok := typ.(*types.Named); ok && named.Obj() == obj {
-		for method := range named.Methods() {
-			if method.Exported() {
-				check(obj.Name()+"."+method.Name(), method.Type())
-			}
+	for _, name := range pkg.Scope().Names() {
+		if token.IsExported(name) {
+			visit(name, pkg.Scope().Lookup(name).Type())
 		}
-		typ = named.Underlying()
-	}
-	switch s := typ.(type) {
-	case *types.Struct:
-		for field := range s.Fields() {
-			if field.Exported() {
-				check(obj.Name()+"."+field.Name(), field.Type())
-			}
-		}
-	case *types.Interface:
-		for method := range s.Methods() {
-			if method.Exported() {
-				check(obj.Name()+"."+method.Name(), method.Type())
-			}
-		}
-	default:
-		check(obj.Name(), types.Unalias(typ))
 	}
 }
