@@ -49,7 +49,7 @@ func oldServer(t *testing.T, f *fixture) *commandServer {
 
 func prepareOpen(t *testing.T, s *commandServer, id string) *testv1.OpenRequest {
 	t.Helper()
-	req, err := testv1.NewAccountServiceOpenClient(s.open, s.commands).Prepare(t.Context(), openReq(id, id+"@example.com"))
+	req, err := testv1.NewAccountServiceOpenClient(s.commands).Prepare(t.Context(), openReq(id, id+"@example.com"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -71,10 +71,10 @@ func TestAnOldServerDecidesNothingItIsAsked(t *testing.T) {
 	ctx := t.Context()
 	f := newFixture(t)
 	f.migrate(t)
-	saved := prepareOpen(t, path(t, "direct", f, &commandServer{open: testv1.RespondAccountServiceOpen(f.open)}), "a")
+	saved := prepareOpen(t, path(t, "direct", f, serveOpen(f.open)), "a")
 
 	old := oldServer(t, f)
-	client := testv1.NewAccountServiceOpenClient(old.open, old.commands)
+	client := testv1.NewAccountServiceOpenClient(old.commands)
 	for name, ask := range map[string]func() error{
 		"prepare": func() error { _, err := client.Prepare(ctx, openReq("b", "b@example.com")); return err },
 		"execute": func() error { _, err := client.Execute(ctx, openReq("b", "b@example.com")); return err },
@@ -87,28 +87,28 @@ func TestAnOldServerDecidesNothingItIsAsked(t *testing.T) {
 	wantEvents(t, f, 0, "asking an old server")
 }
 
-// TestAHandlerThatForgetsTheResendProvesNothing serves the CommandService
-// beside a handler that drops the Resend.
-func TestAHandlerThatForgetsTheResendProvesNothing(t *testing.T) {
+// TestAHandlerThatForgetsTheResendRunsNothing serves a handler that drops the
+// Resend. Without it, the command would be decided on whatever streams the
+// server chooses now.
+func TestAHandlerThatForgetsTheResendRunsNothing(t *testing.T) {
 	t.Parallel()
 	onPaths(t, func(t *testing.T, over string) {
 		ctx := t.Context()
 		f := newFixture(t)
 		f.migrate(t)
-		server := path(t, over, f, &commandServer{open: forgetsResend(f)})
-		client := testv1.NewAccountServiceOpenClient(server.open, server.commands)
+		server := path(t, over, f, serveOpen(f.open, forgetsResend(f)))
+		client := testv1.NewAccountServiceOpenClient(server.commands)
 		saved := prepareOpen(t, server, "a")
 		if d, err := client.Lookup(ctx, saved); d != nil || err != nil {
 			t.Fatalf("lookup before the command = %v, %v", d, err)
 		}
 		wantEvents(t, f, 0, "preparing and looking up")
-		// The handler runs the command, but its response is no proof of that.
-		if _, err := client.Execute(ctx, saved); err == nil || connect.CodeOf(err) != connect.CodeUnknown {
-			t.Errorf("execute: %v, want an unknown outcome", err)
+		_, err := client.Execute(ctx, saved)
+		wantReason(t, err, urdr.ReasonRequestChanged)
+		if d, err := client.Lookup(ctx, saved); d != nil || err != nil {
+			t.Errorf("lookup = %v, %v; want no decision", d, err)
 		}
-		if d, err := client.Lookup(ctx, saved); err != nil || d.GetOutcome() != urdrv1.Decision_OUTCOME_ACCEPTED {
-			t.Errorf("lookup = %v, %v; want the decision", d, err)
-		}
+		wantEvents(t, f, 0, "the refusal")
 	})
 }
 
@@ -119,14 +119,15 @@ func TestARollbackBetweenPreparingAndSending(t *testing.T) {
 	ctx := t.Context()
 	f := newFixture(t)
 	f.migrate(t)
-	next := path(t, "http", f, &commandServer{open: testv1.RespondAccountServiceOpen(f.open)})
+	next := path(t, "http", f, serveOpen(f.open))
 	old := oldServer(t, f)
 	saved := prepareOpen(t, next, "a")
-	_, err := testv1.NewAccountServiceOpenClient(old.open, old.commands).Execute(ctx, saved)
-	if _, ok := urdr.DecisionOf(err); ok || err == nil || connect.CodeOf(err) != connect.CodeUnknown {
-		t.Fatalf("the old server: %v, want an unknown outcome", err)
+	_, err := testv1.NewAccountServiceOpenClient(old.commands).Execute(ctx, saved)
+	if _, ok := urdr.DecisionOf(err); ok || connect.CodeOf(err) != connect.CodeUnimplemented {
+		t.Fatalf("the old server: %v, want Unimplemented", err)
 	}
-	out, err := testv1.NewAccountServiceOpenClient(next.open, next.commands).Execute(ctx, saved)
+	wantEvents(t, f, 0, "sending to the old server")
+	out, err := testv1.NewAccountServiceOpenClient(next.commands).Execute(ctx, saved)
 	if err != nil || out.GetAccountId() != "a" {
 		t.Fatalf("the new server: %v, %v", out, err)
 	}
@@ -135,6 +136,7 @@ func TestARollbackBetweenPreparingAndSending(t *testing.T) {
 
 // cannedCommands answers every question with the same messages.
 type cannedCommands struct {
+	calls   *int
 	prepare *urdrv1.PrepareCommandResponse
 	lookup  *urdrv1.LookupCommandResponse
 }
@@ -147,6 +149,11 @@ func (c cannedCommands) LookupCommand(context.Context, *urdrv1.LookupCommandRequ
 	return c.lookup, nil
 }
 
+func (c cannedCommands) ExecuteCommand(context.Context, *urdrv1.ExecuteCommandRequest) (*urdrv1.ExecuteCommandResponse, error) {
+	*c.calls++
+	return &urdrv1.ExecuteCommandResponse{}, nil
+}
+
 // TestAWrongAnswerIsNoAnswer gets answers that are empty or about another
 // command. Nothing is sent, and no request counts as undecided.
 func TestAWrongAnswerIsNoAnswer(t *testing.T) {
@@ -154,8 +161,8 @@ func TestAWrongAnswerIsNoAnswer(t *testing.T) {
 	ctx := t.Context()
 	f := newFixture(t)
 	f.migrate(t)
-	server := path(t, "direct", f, &commandServer{open: testv1.RespondAccountServiceOpen(f.open)})
-	client := testv1.NewAccountServiceOpenClient(server.open, server.commands)
+	server := path(t, "direct", f, serveOpen(f.open))
+	client := testv1.NewAccountServiceOpenClient(server.commands)
 	saved, other := prepareOpen(t, server, "a"), prepareOpen(t, server, "b")
 	accepted, err := client.Execute(ctx, other)
 	if err != nil {
@@ -163,11 +170,6 @@ func TestAWrongAnswerIsNoAnswer(t *testing.T) {
 	}
 	before := countEvents(t, f.cell)
 	calls := 0
-	send := func(ctx context.Context, r *testv1.OpenRequest) (*testv1.OpenResponse, error) {
-		calls++
-		return server.open(ctx, r)
-	}
-
 	complete := urdrv1.CommandContract_builder{Source: "s", Epoch: "e", Operation: "urdrtest.v1.OpenRequest", TargetRules: "r"}.Build()
 	for name, change := range map[string]func(*urdrv1.CommandContract){
 		"empty":             func(c *urdrv1.CommandContract) { proto.Reset(c) },
@@ -177,7 +179,7 @@ func TestAWrongAnswerIsNoAnswer(t *testing.T) {
 	} {
 		contract := proto.CloneOf(complete)
 		change(contract)
-		wrong := testv1.NewAccountServiceOpenClient(send, cannedCommands{prepare: urdrv1.PrepareCommandResponse_builder{Contract: contract}.Build()})
+		wrong := testv1.NewAccountServiceOpenClient(cannedCommands{calls: &calls, prepare: urdrv1.PrepareCommandResponse_builder{Contract: contract}.Build()})
 		if _, err := wrong.Execute(ctx, openReq("c", "c@example.com")); connect.CodeOf(err) != connect.CodeFailedPrecondition || calls != 0 {
 			t.Errorf("a contract that is %s: %v after %d calls, want FailedPrecondition before the first", name, err, calls)
 		}
@@ -192,7 +194,7 @@ func TestAWrongAnswerIsNoAnswer(t *testing.T) {
 		"that some request is undecided":        urdrv1.LookupCommandResponse_builder{Undecided: &urdrv1.UndecidedCommand{}}.Build(),
 		"a decision that names nothing but yes": urdrv1.LookupCommandResponse_builder{Decision: urdrv1.Decision_builder{Outcome: urdrv1.Decision_OUTCOME_ACCEPTED}.Build()}.Build(),
 	} {
-		wrong := testv1.NewAccountServiceOpenClient(send, cannedCommands{lookup: answer})
+		wrong := testv1.NewAccountServiceOpenClient(cannedCommands{calls: &calls, lookup: answer})
 		if d, err := wrong.Lookup(ctx, saved); d != nil || err == nil || connect.CodeOf(err) != connect.CodeUnknown {
 			t.Errorf("an answer that is %s: %v, %v; want an unknown outcome", name, d, err)
 		}
@@ -209,14 +211,14 @@ func TestNoFieldOfAResendMakesExecuteALookup(t *testing.T) {
 		f := newFixture(t)
 		f.migrate(t)
 		var shipped atomic.Int32
-		server := path(t, over, f, &commandServer{open: func(ctx context.Context, r *testv1.OpenRequest) (*testv1.OpenResponse, error) {
+		server := path(t, over, f, serveOpen(f.open, func(ctx context.Context, r *testv1.OpenRequest) (*testv1.OpenResponse, error) {
 			res, err := f.open.Execute(ctx, r)
 			if err != nil {
 				return nil, err
 			}
 			shipped.Add(1)
 			return testv1.OpenResponse_builder{AccountId: res.ID, Decision: res.Decision}.Build(), nil
-		}})
+		}))
 		if _, err := f.open.Execute(ctx, openReq("taken", "first@example.com")); err != nil {
 			t.Fatal(err)
 		}
@@ -245,25 +247,29 @@ func TestNoFieldOfAResendMakesExecuteALookup(t *testing.T) {
 	})
 }
 
-// TestInterceptorsGuardQuestionsAsTheCommand has an application that
-// authorizes by the RPC and its request, outside of the command.
-func TestInterceptorsGuardQuestionsAsTheCommand(t *testing.T) {
+// TestInterceptorsTellQuestionsFromCommands has an application that counts and
+// authorizes commands by their RPC and its request.
+func TestInterceptorsTellQuestionsFromCommands(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	f := newFixture(t)
 	f.migrate(t)
 	var mu sync.Mutex
-	seen := map[string]int{}
+	var seen []string
 	guard := func(next connect.ServerFunc) connect.ServerFunc {
 		return func(ctx context.Context, spec connect.Spec, stream connect.ServerStream) error {
+			call := spec.Procedure
+			if q, ok := urdr.QuestionFrom(ctx); ok {
+				call += " about " + q.Procedure + " of " + q.Operation
+			}
 			mu.Lock()
-			seen[spec.Procedure]++
+			seen = append(seen, call)
 			mu.Unlock()
 			return next(ctx, spec, &guardedStream{stream})
 		}
 	}
-	server := path(t, "http", f, &commandServer{open: testv1.RespondAccountServiceOpen(f.open)}, urdr.Interceptors(guard))
-	client := testv1.NewAccountServiceOpenClient(server.open, server.commands)
+	server := path(t, "http", f, serveOpen(f.open), urdr.Interceptors(guard))
+	client := testv1.NewAccountServiceOpenClient(server.commands)
 	saved := prepareOpen(t, server, "a")
 	if _, err := client.Lookup(ctx, saved); err != nil {
 		t.Fatal(err)
@@ -271,8 +277,13 @@ func TestInterceptorsGuardQuestionsAsTheCommand(t *testing.T) {
 	if _, err := client.Execute(ctx, saved); err != nil {
 		t.Fatal(err)
 	}
-	if want := map[string]int{urdrtestv1connect.AccountServiceOpenProcedure: 3}; seen[urdrtestv1connect.AccountServiceOpenProcedure] != 3 || len(seen) != 1 {
-		t.Errorf("the interceptor saw %v, want %v", seen, want)
+	about := " about " + urdrtestv1connect.AccountServiceOpenProcedure + " of urdrtest.v1.OpenRequest"
+	if want := []string{
+		urdrv1connect.CommandServicePrepareCommandProcedure + about,
+		urdrv1connect.CommandServiceLookupCommandProcedure + about,
+		urdrtestv1connect.AccountServiceOpenProcedure,
+	}; !slices.Equal(seen, want) {
+		t.Errorf("the interceptor saw %q, want %q", seen, want)
 	}
 
 	secret, err := f.open.Prepare(ctx, openReq("secret", "secret@example.com"))
@@ -315,7 +326,12 @@ func (s *guardedStream) Receive(into any) error {
 	if err := s.ServerStream.Receive(into); err != nil {
 		return err
 	}
-	if r, ok := into.(*testv1.OpenRequest); !ok || r.GetAccountId() == "secret" {
+	r, ok := into.(*testv1.OpenRequest)
+	if q, asks := into.(interface{ GetRequest() []byte }); asks {
+		r = new(testv1.OpenRequest)
+		ok = proto.Unmarshal(q.GetRequest(), r) == nil
+	}
+	if ok && r.GetAccountId() == "secret" {
 		return connect.NewError(connect.CodePermissionDenied, "a secret account")
 	}
 	return nil
@@ -323,13 +339,15 @@ func (s *guardedStream) Receive(into any) error {
 
 func TestProceduresNameTheCommandService(t *testing.T) {
 	t.Parallel()
-	app := urdr.New(urdrtest.NewCluster())
-	with := app.Procedures(urdrtestv1connect.ServeAccountService(&commandServer{}))
-	if !slices.Contains(with, urdrv1connect.CommandServicePrepareCommandProcedure) || !slices.Contains(with, urdrv1connect.CommandServiceLookupCommandProcedure) {
-		t.Errorf("a server of commands has %v", with)
-	}
-	if without := app.Procedures(urdr.ServeReflection()); slices.Contains(without, urdrv1connect.CommandServicePrepareCommandProcedure) {
-		t.Errorf("a server without commands has %v", without)
+	f := accountFixture(nil, nil, urdr.New(urdrtest.NewCluster()))
+	server := serveOpen(f.open)
+	asked := []string{urdrv1connect.CommandServicePrepareCommandProcedure, urdrv1connect.CommandServiceLookupCommandProcedure, urdrv1connect.CommandServiceExecuteCommandProcedure}
+	account := urdrtestv1connect.ServeAccountService(server)
+	with, without := f.app.Procedures(account, urdr.ServeCommands(server.rpcs...)), f.app.Procedures(account)
+	for _, procedure := range asked {
+		if !slices.Contains(with, procedure) || slices.Contains(without, procedure) {
+			t.Errorf("%s is served for %v and for %v; want only for the one with ServeCommands", procedure, with, without)
+		}
 	}
 }
 
@@ -363,8 +381,8 @@ func newChangingDestination(t *testing.T, over string) *changingDestination {
 	first.migrate(t)
 	second := newFixtureFor(base.db, func() urdr.Cell { return d.cell })
 	toBToo := transferTo(second, "v2", (*testv1.TransferRequest).GetToId)
-	d.old = path(t, over, first, &commandServer{transfer: testv1.RespondAccountServiceTransfer(toB)})
-	d.next = path(t, over, second, &commandServer{transfer: testv1.RespondAccountServiceTransfer(toBToo)})
+	d.old = path(t, over, first, serveTransfer(toB))
+	d.next = path(t, over, second, serveTransfer(toBToo))
 	d.commands = &deployedCommands{CommandServiceClient: d.old.commands}
 	return d
 }
@@ -473,7 +491,7 @@ func TestASentRequestSurvivesNoChange(t *testing.T) {
 // after an error until until returns, and otherwise until it succeeds.
 var senders = map[string]func(t *testing.T, d *changingDestination, failed func(error), until ...func()) func(event string, amount int64){
 	"CommandClient": func(t *testing.T, d *changingDestination, failed func(error), until ...func()) func(string, int64) {
-		client := testv1.NewAccountServiceTransferClient(d.transfer, d.commands)
+		client := testv1.NewAccountServiceTransferClient(calling(d.transfer, d.commands))
 		return func(_ string, amount int64) {
 			req := transferReq("a", "b", amount)
 			if len(until) == 0 {
@@ -498,7 +516,7 @@ var senders = map[string]func(t *testing.T, d *changingDestination, failed func(
 		}
 	},
 	"Send": func(t *testing.T, d *changingDestination, failed func(error), until ...func()) func(string, int64) {
-		remote := testv1.NewAccountServiceTransferRemote(d.transfer, d.commands)
+		remote := testv1.NewAccountServiceTransferRemote(calling(d.transfer, d.commands))
 		return senderEvents(t, until, func(source *fixture, r *urdr.Reactor) {
 			urdr.React(r, source.accounts, func(ctx context.Context, re urdr.Reaction[*testv1.AccountEvent]) error {
 				_, rejected, err := remote.Send(ctx, re, "move", transferReq("a", "b", re.Event.GetDeposited().GetAmount()))
@@ -513,7 +531,7 @@ var senders = map[string]func(t *testing.T, d *changingDestination, failed func(
 		})
 	},
 	"SendDelivery": func(t *testing.T, d *changingDestination, failed func(error), until ...func()) func(string, int64) {
-		remote := testv1.NewAccountServiceTransferRemote(d.transfer, d.commands)
+		remote := testv1.NewAccountServiceTransferRemote(calling(d.transfer, d.commands))
 		return senderEvents(t, until, func(source *fixture, r *urdr.Reactor) {
 			urdr.Observe(r, source.accounts, func(ctx context.Context, e urdr.Delivery[*testv1.AccountEvent]) error {
 				_, rejected, err := remote.SendDelivery(ctx, e, "move", transferReq("a", "b", e.Event.GetDeposited().GetAmount()))
@@ -575,12 +593,12 @@ func TestARequestIsPreparedByTheCellAndNotFromMemory(t *testing.T) {
 		cell := &refusingCell{Cell: base.cell}
 		f := newFixtureFor(base.db, func() urdr.Cell { return cell })
 		f.migrate(t)
-		server := path(t, over, f, &commandServer{open: testv1.RespondAccountServiceOpen(f.open)})
+		server := path(t, over, f, serveOpen(f.open))
 		calls := 0
-		client := testv1.NewAccountServiceOpenClient(func(ctx context.Context, r *testv1.OpenRequest) (*testv1.OpenResponse, error) {
+		client := testv1.NewAccountServiceOpenClient(calling(func(ctx context.Context, r *testv1.OpenRequest) (*testv1.OpenResponse, error) {
 			calls++
 			return server.open(ctx, r)
-		}, server.commands)
+		}, server.commands))
 		if _, err := client.Execute(ctx, openReq("a", "a@example.com")); err != nil {
 			t.Fatal(err)
 		}

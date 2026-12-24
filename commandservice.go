@@ -2,7 +2,9 @@ package urdr
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"strings"
 
 	"connectrpc.com/connect/v2"
 	"google.golang.org/protobuf/proto"
@@ -14,262 +16,461 @@ import (
 	"github.com/mashiro/urdr/internal/decision"
 )
 
-// CommandService answers a CommandClient or a RemoteCommand in the process of
-// the App. It prepares requests and looks up decisions and never decides a
-// command. App.Handler and App.Serve serve it for the commands of their
-// services, behind the interceptors for those.
-type CommandService struct{ app *App }
+// CommandRPC is one command RPC that a CommandService serves. The generated
+// Serve<Service><RPC> and Forward<Service><RPC> make one.
+type CommandRPC struct {
+	spec  connect.Spec
+	input protoreflect.MessageType
+	// The three calls authorize the caller first.
+	prepare func(ctx context.Context, q *v.PrepareCommandRequest, request proto.Message) (*v.PrepareCommandResponse, error)
+	lookup  func(ctx context.Context, q *v.LookupCommandRequest, request proto.Message) (*v.LookupCommandResponse, error)
+	execute func(ctx context.Context, request proto.Message) (proto.Message, error)
+}
+
+// ServeCommand lets a CommandService prepare, look up and execute requests of
+// the RPC at procedure, such as /cart.v1.CartService/AddItem. handle is what
+// serves the RPC. It has to run command with the request it gets and to return
+// the Decision, as Respond does. Prefer the generated Serve<Service><RPC>.
+//
+// The command needs WithAuthorization, because a question does not run handle
+// and says whether a command was decided. ServeCommand panics without it, and
+// when the RPC, the command and the handler do not belong together. Use
+// AllowEveryone for a command that every caller of the server may run.
+func ServeCommand[S any, C, R proto.Message](procedure string, command *Command[S, C], handle Handler[C, R]) CommandRPC {
+	rpc := newCommandRPC[C, R](procedure)
+	if command == nil || handle == nil {
+		panic("urdr: ServeCommand needs a command and a handler for " + procedure)
+	}
+	if command.commandID == nil {
+		panic(fmt.Sprintf("urdr: %s has no command id, so %s cannot be sent again (WithCommandID)", command.name, procedure))
+	}
+	if command.authorize == nil {
+		panic(fmt.Sprintf("urdr: %s tells its callers whether %s was decided, so the command needs WithAuthorization", procedure, command.name))
+	}
+	rpc.prepare = func(ctx context.Context, _ *v.PrepareCommandRequest, request proto.Message) (*v.PrepareCommandResponse, error) {
+		contract, err := command.contractOf(ctx, request.(C))
+		if err != nil {
+			return nil, err
+		}
+		return v.PrepareCommandResponse_builder{Contract: contract}.Build(), nil
+	}
+	rpc.lookup = func(ctx context.Context, _ *v.LookupCommandRequest, request proto.Message) (*v.LookupCommandResponse, error) {
+		d, err := command.Lookup(ctx, request.(C))
+		if err != nil {
+			return nil, err
+		}
+		if d != nil {
+			return v.LookupCommandResponse_builder{Decision: d}.Build(), nil
+		}
+		return v.LookupCommandResponse_builder{Undecided: undecided(decision.Resend(request))}.Build(), nil
+	}
+	rpc.execute = func(ctx context.Context, request proto.Message) (proto.Message, error) {
+		response, err := handle(executing(ctx, request), request.(C))
+		if err != nil {
+			return nil, err
+		}
+		return response, nil
+	}
+	return rpc
+}
+
+// ForwardCommand is ServeCommand for a gateway. The CommandService of the
+// server behind to answers for the RPC. authorize checks the callers of the
+// gateway before anything is forwarded, because the server behind it may only
+// see the gateway's own credentials. Prefer the generated
+// Forward<Service><RPC>.
+func ForwardCommand[C, R proto.Message](procedure string, to urdrv1connect.CommandServiceClient, authorize func(context.Context, C) *connect.Error) CommandRPC {
+	rpc := newCommandRPC[C, R](procedure)
+	if to == nil || authorize == nil {
+		panic("urdr: ForwardCommand needs a client and an authorization for " + procedure)
+	}
+	allowed := func(ctx context.Context, request proto.Message) error {
+		if denied := authorize(ctx, request.(C)); denied != nil {
+			return decision.Undecided(denied)
+		}
+		return nil
+	}
+	rpc.prepare = func(ctx context.Context, q *v.PrepareCommandRequest, request proto.Message) (*v.PrepareCommandResponse, error) {
+		if err := allowed(ctx, request); err != nil {
+			return nil, err
+		}
+		answer, err := to.PrepareCommand(ctx, q)
+		return answer, decision.Undecided(localVerdict(err))
+	}
+	rpc.lookup = func(ctx context.Context, q *v.LookupCommandRequest, request proto.Message) (*v.LookupCommandResponse, error) {
+		if err := allowed(ctx, request); err != nil {
+			return nil, err
+		}
+		answer, err := to.LookupCommand(ctx, q)
+		return answer, decision.Undecided(localVerdict(err))
+	}
+	send := Forward(func(ctx context.Context, request C) (R, error) {
+		return executePrepared[C, R](ctx, to, procedure, request)
+	})
+	rpc.execute = func(ctx context.Context, request proto.Message) (proto.Message, error) {
+		if err := allowed(ctx, request); err != nil {
+			return nil, err
+		}
+		response, err := send(ctx, request.(C))
+		if err != nil {
+			return nil, err
+		}
+		return response, nil
+	}
+	return rpc
+}
+
+// AllowEveryone is a check for WithAuthorization and ForwardCommand that
+// allows every caller. Use it when everyone who reaches the server may run the
+// command and learn what was decided.
+func AllowEveryone[C proto.Message](context.Context, C) *connect.Error { return nil }
+
+// newCommandRPC finds the RPC among the compiled protos.
+func newCommandRPC[C, R proto.Message](procedure string) CommandRPC {
+	var request C
+	var response R
+	in, out := request.ProtoReflect().Descriptor(), response.ProtoReflect().Descriptor()
+	if !decision.HasResend(in) || !decision.HasDecision(out) {
+		panic(fmt.Sprintf("urdr: %s needs a urdr.v1.Resend in %s and a urdr.v1.Decision in %s", procedure, in.FullName(), out.FullName()))
+	}
+	name := protoreflect.FullName(strings.ReplaceAll(strings.TrimPrefix(procedure, "/"), "/", "."))
+	found, err := protoregistry.GlobalFiles.FindDescriptorByName(name)
+	method, ok := found.(protoreflect.MethodDescriptor)
+	if err != nil || !ok || method.IsStreamingClient() || method.IsStreamingServer() || method.Input() != in || method.Output() != out {
+		panic(fmt.Sprintf("urdr: %s is no RPC from %s to %s", procedure, in.FullName(), out.FullName()))
+	}
+	return CommandRPC{spec: connect.Spec{StreamType: connect.StreamTypeUnary, Schema: method, Procedure: procedure}, input: request.ProtoReflect().Type()}
+}
+
+func undecided(r *v.Resend) *v.UndecidedCommand {
+	return v.UndecidedCommand_builder{
+		Source: r.GetSource(), Epoch: r.GetEpoch(), Operation: r.GetOperation(), CommandId: r.GetCommandId(),
+	}.Build()
+}
+
+// CommandService serves the requests of a CommandClient and a RemoteCommand:
+// it prepares them, looks up their decisions and executes them. It knows only
+// the RPCs that it was made for.
+//
+// ServeCommands adds one to App.Handler and App.Serve. In the server's process,
+// pass it to a generated client.
+type CommandService struct{ rpcs map[string]CommandRPC }
 
 var (
 	_ urdrv1connect.CommandServiceClient  = (*CommandService)(nil)
 	_ urdrv1connect.CommandServiceHandler = (*CommandService)(nil)
 )
 
-// NewCommandService returns the service for the commands of app, to pass to a
-// generated client together with the command's handler (Respond).
-func NewCommandService(app *App) *CommandService { return &CommandService{app} }
-
-// ForwardCommands lets a gateway answer for commands of its services that
-// another server decides, such as with Forward. The server's answers come
-// from client. The interceptors for the command's RPC run in the gateway too.
-func ForwardCommands(client urdrv1connect.CommandServiceClient) HandlerOption {
-	if client == nil {
-		panic("urdr: ForwardCommands requires a client")
+// NewCommandService returns the service for the RPCs. It panics when two are
+// at the same procedure, such as one that is served here and one that is
+// forwarded.
+func NewCommandService(rpcs ...CommandRPC) *CommandService {
+	s := &CommandService{map[string]CommandRPC{}}
+	for _, rpc := range rpcs {
+		if rpc.execute == nil {
+			panic("urdr: a CommandRPC comes from ServeCommand or ForwardCommand")
+		}
+		if _, ok := s.rpcs[rpc.spec.Procedure]; ok {
+			panic(fmt.Sprintf("urdr: the command service has %s twice", rpc.spec.Procedure))
+		}
+		s.rpcs[rpc.spec.Procedure] = rpc
 	}
-	return func(c *serveConfig) { c.forwardCommands = client }
+	return s
 }
 
-// askable answers questions about a command without deciding it.
-type askable interface {
-	askContract(ctx context.Context, request proto.Message) (*v.CommandContract, error)
-	askDecision(ctx context.Context, request proto.Message) (*v.LookupCommandResponse, error)
+// ServeCommands serves urdr.v1.CommandService for the RPCs, so that a generated
+// client can send their requests again. Nothing is served for a command that is
+// not named here. It panics in App.Handler and App.Serve when the server does
+// not serve one of the RPCs itself.
+//
+// Executing a prepared request passes every interceptor as a call of the
+// command's own RPC, with its request and response. Preparing and looking up
+// pass them as calls of the CommandService, never as the command (QuestionFrom).
+// HTTP middleware sees the path of the CommandService for all three.
+func ServeCommands(rpcs ...CommandRPC) HandlerOption {
+	return func(c *serveConfig) { c.commands = append(c.commands, rpcs...) }
 }
 
-func (c *Command[S, C]) askContract(ctx context.Context, request proto.Message) (*v.CommandContract, error) {
-	return c.contractOf(ctx, request.(C))
-}
-
-func (c *Command[S, C]) askDecision(ctx context.Context, request proto.Message) (*v.LookupCommandResponse, error) {
-	d, err := c.Lookup(ctx, request.(C))
-	if err != nil {
-		return nil, err
-	}
-	if d != nil {
-		return v.LookupCommandResponse_builder{Decision: d}.Build(), nil
-	}
-	r := decision.Resend(request)
-	return v.LookupCommandResponse_builder{Undecided: v.UndecidedCommand_builder{
-		Source: r.GetSource(), Epoch: r.GetEpoch(), Operation: r.GetOperation(), CommandId: r.GetCommandId(),
-	}.Build()}.Build(), nil
-}
-
-// question is a request of the CommandService.
-type question interface {
+// enclosedRequest is a request of the CommandService.
+type enclosedRequest interface {
+	proto.Message
 	GetProcedure() string
 	GetOperation() string
 	GetRequest() []byte
 }
 
-func (s *CommandService) command(q question) (askable, proto.Message, error) {
-	c, ok := s.app.commands[q.GetOperation()]
-	if !ok {
-		return nil, nil, unknownCommand(q)
+// open returns the RPC that an envelope names and the request in it.
+func (s *CommandService) open(q enclosedRequest) (CommandRPC, proto.Message, error) {
+	rpc, ok := s.rpcs[q.GetProcedure()]
+	if !ok || string(rpc.input.Descriptor().FullName()) != q.GetOperation() {
+		return rpc, nil, connect.Errorf(connect.CodeUnimplemented, "the command service of this server does not serve %q with %q", q.GetProcedure(), q.GetOperation())
 	}
-	request, err := decodeQuestion(c.msg, q)
-	return c.command, request, err
-}
-
-func decodeQuestion(typ protoreflect.MessageType, q question) (proto.Message, error) {
-	m := typ.New().Interface()
-	if err := proto.Unmarshal(q.GetRequest(), m); err != nil {
-		return nil, connect.Errorf(connect.CodeInvalidArgument, "the request is no %s", q.GetOperation())
+	request := rpc.input.New().Interface()
+	if err := proto.Unmarshal(q.GetRequest(), request); err != nil {
+		return rpc, nil, connect.Errorf(connect.CodeInvalidArgument, "the request is no %s", q.GetOperation())
 	}
-	return m, nil
-}
-
-func unknownCommand(q question) error {
-	return connect.Errorf(connect.CodeUnimplemented, "this server has no command %s behind %q", q.GetOperation(), q.GetProcedure())
+	return rpc, request, nil
 }
 
 // PrepareCommand returns what the Resend of a new request must hold.
 func (s *CommandService) PrepareCommand(ctx context.Context, q *v.PrepareCommandRequest) (*v.PrepareCommandResponse, error) {
-	c, request, err := s.command(q)
+	rpc, request, err := s.open(q)
 	if err != nil {
 		return nil, err
 	}
-	contract, err := c.askContract(ctx, request)
-	if err != nil {
-		return nil, err
-	}
-	return v.PrepareCommandResponse_builder{Contract: contract}.Build(), nil
+	return rpc.prepare(ctx, q, request)
 }
 
 // LookupCommand returns the recorded decision of a prepared request.
 func (s *CommandService) LookupCommand(ctx context.Context, q *v.LookupCommandRequest) (*v.LookupCommandResponse, error) {
-	c, request, err := s.command(q)
+	rpc, request, err := s.open(q)
 	if err != nil {
 		return nil, err
 	}
-	return c.askDecision(ctx, request)
+	return rpc.lookup(ctx, q, request)
 }
 
-// commandServer serves the CommandService beside the RPCs of a connect.Server.
-// A question passes the interceptors as the RPC of its command, so that what
-// guards the command guards its decisions too, but it ends in the
-// CommandService and not in the RPC's handler.
-type commandServer struct {
-	local   *CommandService
-	forward urdrv1connect.CommandServiceClient
-	// rpcs are the command RPCs of the server by their procedure.
-	rpcs map[string]connect.Spec
+// ExecuteCommand runs the command's RPC with a prepared request.
+func (s *CommandService) ExecuteCommand(ctx context.Context, q *v.ExecuteCommandRequest) (*v.ExecuteCommandResponse, error) {
+	rpc, request, err := s.open(q)
+	if err != nil {
+		return nil, err
+	}
+	response, err := rpc.run(ctx, request)
+	if err != nil {
+		return nil, err
+	}
+	return enclosed(response)
 }
 
-type asked struct {
-	request proto.Message
-	answer  func(ctx context.Context, request proto.Message) error
-	done    bool
+func enclosed(response proto.Message) (*v.ExecuteCommandResponse, error) {
+	data, err := proto.Marshal(response)
+	if err != nil {
+		return nil, err
+	}
+	return v.ExecuteCommandResponse_builder{Response: data}.Build(), nil
 }
 
-type askedKey struct{}
+// run executes a prepared request. A response without the decision of the
+// request proves nothing, so it is no success.
+func (rpc CommandRPC) run(ctx context.Context, request proto.Message) (proto.Message, error) {
+	if fixed, err := isPrepared(request); err != nil {
+		return nil, err
+	} else if !fixed {
+		return nil, connect.NewError(connect.CodeInvalidArgument, "only a prepared request can be executed by the command service")
+	}
+	response, err := rpc.execute(ctx, request)
+	if err != nil {
+		return nil, err
+	}
+	if !accepts(response, request) {
+		return nil, unproven(string(rpc.input.Descriptor().FullName()))
+	}
+	return response, nil
+}
 
-// intercept hands a question on as the RPC that it is about.
-func (s *commandServer) intercept(next connect.ServerFunc) connect.ServerFunc {
-	return func(ctx context.Context, spec connect.Spec, stream connect.ServerStream) error {
-		if s.rpcs == nil {
-			return next(ctx, spec, stream)
-		}
-		switch spec.Procedure {
-		case urdrv1connect.CommandServicePrepareCommandProcedure:
-			q := new(v.PrepareCommandRequest)
-			return s.pass(ctx, stream, next, q, func(ctx context.Context, to urdrv1connect.CommandServiceClient, request []byte) (proto.Message, error) {
-				q.SetRequest(request)
-				return to.PrepareCommand(ctx, q)
-			})
-		case urdrv1connect.CommandServiceLookupCommandProcedure:
-			q := new(v.LookupCommandRequest)
-			return s.pass(ctx, stream, next, q, func(ctx context.Context, to urdrv1connect.CommandServiceClient, request []byte) (proto.Message, error) {
-				q.SetRequest(request)
-				return to.LookupCommand(ctx, q)
-			})
-		default:
-			return next(ctx, spec, stream)
+func accepts(response, request proto.Message) bool {
+	d := decision.In(response)
+	return decision.Matches(d, decision.Resend(request)) && d.GetOutcome() == v.Decision_OUTCOME_ACCEPTED
+}
+
+func unproven(operation string) error {
+	return connect.Errorf(connect.CodeUnknown, "the handler answered %s without its decision; the outcome is unknown", operation)
+}
+
+// executingKey is of the context in which a prepared request runs.
+type executingKey struct{}
+
+func executing(ctx context.Context, request proto.Message) context.Context {
+	return context.WithValue(ctx, executingKey{}, decision.Resend(request))
+}
+
+// Question tells which command a call of the CommandService asks about.
+type Question struct {
+	// Procedure is the command's RPC, such as /cart.v1.CartService/AddItem.
+	Procedure string
+	// Operation is the full name of its request message.
+	Operation string
+}
+
+type questionKey struct{}
+
+// QuestionFrom returns what an interceptor's call prepares or looks up. ok is
+// false for every other call, such as one that executes a command. An
+// interceptor that guards commands by their procedure checks the question's
+// too.
+func QuestionFrom(ctx context.Context) (q Question, ok bool) {
+	q, ok = ctx.Value(questionKey{}).(Question)
+	return q, ok
+}
+
+// Interceptor has the other interceptors of a connect.Server see prepared
+// requests as ServeCommands says. Put it first, and register the service with
+// Register. App.Handler does both.
+func (s *CommandService) Interceptor() connect.ServerInterceptor {
+	return func(next connect.ServerFunc) connect.ServerFunc {
+		return func(ctx context.Context, spec connect.Spec, stream connect.ServerStream) error {
+			switch spec.Procedure {
+			case urdrv1connect.CommandServicePrepareCommandProcedure:
+				return s.question(ctx, spec, stream, next, new(v.PrepareCommandRequest))
+			case urdrv1connect.CommandServiceLookupCommandProcedure:
+				return s.question(ctx, spec, stream, next, new(v.LookupCommandRequest))
+			case urdrv1connect.CommandServiceExecuteCommandProcedure:
+				return s.command(ctx, stream, next)
+			default:
+				return next(ctx, spec, stream)
+			}
 		}
 	}
 }
 
-func (s *commandServer) pass(ctx context.Context, stream connect.ServerStream, next connect.ServerFunc, q interface {
-	question
-	proto.Message
-}, send func(ctx context.Context, to urdrv1connect.CommandServiceClient, request []byte) (proto.Message, error)) error {
+func (s *CommandService) question(ctx context.Context, spec connect.Spec, stream connect.ServerStream, next connect.ServerFunc, q enclosedRequest) error {
 	if err := stream.Receive(q); err != nil {
 		return err
 	}
-	rpc, ok := s.rpcs[q.GetProcedure()]
-	if !ok || inputOf(rpc) == nil || string(inputOf(rpc).FullName()) != q.GetOperation() {
-		return unknownCommand(q)
+	// An interceptor can rely on the question being about a served RPC.
+	if _, _, err := s.open(q); err != nil {
+		return err
 	}
-	var to urdrv1connect.CommandServiceClient = s.local
-	if _, ok := s.local.app.commands[q.GetOperation()]; !ok {
-		if to = s.forward; to == nil {
-			return unknownCommand(q)
-		}
+	ctx = context.WithValue(ctx, questionKey{}, Question{Procedure: q.GetProcedure(), Operation: q.GetOperation()})
+	return next(ctx, spec, &readStream{ServerStream: stream, request: q})
+}
+
+// command passes an ExecuteCommand on as a call of the command's RPC.
+func (s *CommandService) command(ctx context.Context, stream connect.ServerStream, next connect.ServerFunc) error {
+	q := new(v.ExecuteCommandRequest)
+	if err := stream.Receive(q); err != nil {
+		return err
 	}
-	typ, err := protoregistry.GlobalTypes.FindMessageByName(protoreflect.FullName(q.GetOperation()))
-	if err != nil {
-		return unknownCommand(q)
-	}
-	request, err := decodeQuestion(typ, q)
+	rpc, request, err := s.open(q)
 	if err != nil {
 		return err
 	}
-	var response proto.Message
-	a := &asked{request: request, answer: func(ctx context.Context, request proto.Message) error {
-		data, err := proto.Marshal(request)
+	run := &commandStream{readStream: readStream{ServerStream: stream, request: request}, rpc: rpc}
+	if err := next(context.WithValue(ctx, commandStreamKey{}, run), rpc.spec, run); err != nil {
+		return err
+	}
+	if run.response == nil {
+		return unproven(q.GetOperation())
+	}
+	// An interceptor may have answered, or changed the answer.
+	if !accepts(run.response, request) {
+		return unproven(q.GetOperation())
+	}
+	out, err := enclosed(run.response)
+	if err != nil {
+		return err
+	}
+	return stream.Send(out)
+}
+
+// Register adds the service to a connect.Server, for use with Interceptor.
+func (s *CommandService) Register(server *connect.Server) {
+	register := func(name protoreflect.Name, procedure string, handle connect.ServerFunc) {
+		schema := v.File_urdr_v1_command_proto.Services().ByName("CommandService").Methods().ByName(name)
+		server.Register(connect.Method{Spec: connect.Spec{StreamType: connect.StreamTypeUnary, Schema: schema, Procedure: procedure}, Handler: handle})
+	}
+	register("PrepareCommand", urdrv1connect.CommandServicePrepareCommandProcedure, unary(s.PrepareCommand))
+	register("LookupCommand", urdrv1connect.CommandServiceLookupCommandProcedure, unary(s.LookupCommand))
+	direct := unary(s.ExecuteCommand)
+	register("ExecuteCommand", urdrv1connect.CommandServiceExecuteCommandProcedure, func(ctx context.Context, spec connect.Spec, stream connect.ServerStream) error {
+		run, ok := ctx.Value(commandStreamKey{}).(*commandStream)
+		if !ok {
+			return direct(ctx, spec, stream)
+		}
+		request := run.rpc.input.New().Interface()
+		if err := stream.Receive(request); err != nil {
+			return err
+		}
+		response, err := run.rpc.run(ctx, request)
 		if err != nil {
 			return err
 		}
-		if response, err = send(ctx, to, data); err != nil {
-			return decision.Undecided(localVerdict(err))
+		return stream.Send(response)
+	})
+}
+
+func unary[Q any, A any](handle func(context.Context, *Q) (*A, error)) connect.ServerFunc {
+	return func(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+		q := new(Q)
+		if err := stream.Receive(q); err != nil {
+			return err
 		}
-		return nil
-	}}
-	if err := next(context.WithValue(ctx, askedKey{}, a), rpc, &askedStream{a.request}); err != nil {
-		return err
+		answer, err := handle(ctx, q)
+		if err != nil {
+			return err
+		}
+		return stream.Send(answer)
 	}
-	if !a.done {
-		return connect.NewError(connect.CodeInternal, "an interceptor answered in place of the command service")
-	}
-	return stream.Send(response)
 }
 
-// handle ends every question.
-func (s *commandServer) handle(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
-	a, ok := ctx.Value(askedKey{}).(*asked)
-	if !ok {
-		return connect.NewError(connect.CodeUnimplemented, "the command service has no command to answer for")
-	}
-	request := a.request.ProtoReflect().New().Interface()
-	if err := stream.Receive(request); err != nil {
-		return err
-	}
-	if err := a.answer(ctx, request); err != nil {
-		return err
-	}
-	a.done = true
-	return nil
+// readStream gives the interceptors and the handler a request that was
+// received already.
+type readStream struct {
+	connect.ServerStream
+	request proto.Message
 }
 
-// askedStream gives the interceptors and handle the request in a question.
-type askedStream struct{ request proto.Message }
-
-func (s *askedStream) Receive(into any) error {
+func (s *readStream) Receive(into any) error {
 	m, ok := into.(proto.Message)
 	if !ok || m.ProtoReflect().Descriptor() != s.request.ProtoReflect().Descriptor() {
-		return connect.NewError(connect.CodeInternal, fmt.Sprintf("a question about %s was read as %T", s.request.ProtoReflect().Descriptor().FullName(), into))
+		return connect.Errorf(connect.CodeInternal, "a request of the command service was read as %T; register the service with CommandService.Register", into)
 	}
 	proto.Reset(m)
 	proto.Merge(m, s.request)
 	return nil
 }
 
-func (*askedStream) SendHeaders() error { return nil }
+type commandStreamKey struct{}
 
-func (*askedStream) Send(any) error {
-	return connect.NewError(connect.CodeInternal, "an interceptor answered in place of the command service")
+// commandStream is the call of a command's RPC inside an ExecuteCommand.
+type commandStream struct {
+	readStream
+	rpc      CommandRPC
+	response proto.Message
 }
 
-func inputOf(spec connect.Spec) protoreflect.MessageDescriptor {
-	method, ok := spec.Schema.(protoreflect.MethodDescriptor)
-	if !ok || method.IsStreamingClient() || method.IsStreamingServer() {
-		return nil
+func (*commandStream) SendHeaders() error { return nil }
+
+func (s *commandStream) Send(msg any) error {
+	m, ok := msg.(proto.Message)
+	if !ok || s.response != nil {
+		return connect.Errorf(connect.CodeInternal, "the RPC of a command answered with %T", msg)
 	}
-	return method.Input()
+	s.response = m
+	return nil
 }
 
-// serve registers the service when the server has an RPC whose request can be
-// prepared and the application does not serve a CommandService of its own.
-func (s *commandServer) serve(srv *connect.Server) {
-	rpcs := map[string]connect.Spec{}
-	for spec := range srv.Specs() {
-		if spec.Procedure == urdrv1connect.CommandServicePrepareCommandProcedure {
-			return
+// check panics when the server lacks one of the RPCs, because its plain
+// clients would get another answer than those that prepare requests.
+func (s *CommandService) check(server *connect.Server) {
+	served := map[string]bool{}
+	for spec := range server.Specs() {
+		served[spec.Procedure] = true
+	}
+	for procedure := range s.rpcs {
+		if !served[procedure] {
+			panic(fmt.Sprintf("urdr: ServeCommands names %s, which the server does not serve", procedure))
 		}
-		if in := inputOf(spec); in != nil && decision.HasResend(in) {
-			rpcs[spec.Procedure] = spec
-		}
 	}
-	if len(rpcs) == 0 {
-		return
+}
+
+// executePrepared sends a prepared request to the only RPC that decides it.
+func executePrepared[C, R proto.Message](ctx context.Context, to urdrv1connect.CommandServiceClient, procedure string, request C) (R, error) {
+	var none R
+	data, err := proto.Marshal(request)
+	if err != nil {
+		return none, err
 	}
-	s.rpcs = rpcs
-	methods := v.File_urdr_v1_command_proto.Services().ByName("CommandService").Methods()
-	for name, procedure := range map[protoreflect.Name]string{
-		"PrepareCommand": urdrv1connect.CommandServicePrepareCommandProcedure,
-		"LookupCommand":  urdrv1connect.CommandServiceLookupCommandProcedure,
-	} {
-		srv.Register(connect.Method{
-			Spec:    connect.Spec{StreamType: connect.StreamTypeUnary, Schema: methods.ByName(name), Procedure: procedure},
-			Handler: s.handle,
-		})
+	answer, err := to.ExecuteCommand(ctx, v.ExecuteCommandRequest_builder{
+		Procedure: procedure, Operation: string(request.ProtoReflect().Descriptor().FullName()), Request: data,
+	}.Build())
+	if err != nil {
+		return none, err
 	}
+	response := none.ProtoReflect().New().Interface().(R)
+	if err := proto.Unmarshal(answer.GetResponse(), response); err != nil {
+		return none, errors.Join(unproven(string(request.ProtoReflect().Descriptor().FullName())), err)
+	}
+	return response, nil
 }

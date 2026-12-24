@@ -86,7 +86,14 @@ func checkWindow(t *testing.T, c urdr.Cell, retention time.Duration) {
 		t.Errorf("a new request may be decided for %v, want %v", left, retention)
 	}
 	now := time.Now()
-	past, soon, later := now.Add(-time.Minute), now.Add(time.Hour), now.Add(retention+time.Hour)
+	past, ended := now.Add(-2*cellatomic.ClockSkew), now.Add(-10*time.Second)
+	soon, later := now.Add(time.Hour), now.Add(retention+time.Hour)
+	// Only after past has every process stopped to decide the request. The
+	// others may still be decided, by another process or later.
+	forgets := ""
+	if retention > 0 {
+		forgets = cellatomic.ResendUndecidedReason
+	}
 	for _, w := range []windowedCommand{{c, false}, {c, true}} {
 		name := "one-stream"
 		if w.pair {
@@ -97,25 +104,26 @@ func checkWindow(t *testing.T, c urdr.Cell, retention time.Duration) {
 				id       string
 				prepared bool
 				before   time.Time
-				refused  bool
+				refused  string
 			}{
-				{"plain", false, time.Time{}, false},
-				{"lasting", true, time.Time{}, retention > 0},
-				{"past", true, past, true},
-				{"soon", true, soon, false},
-				{"later", true, later, retention > 0},
+				{"plain", false, time.Time{}, ""},
+				{"lasting", true, time.Time{}, forgets},
+				{"past", true, past, cellatomic.ResendExpiredReason},
+				{"ended", true, ended, cellatomic.ResendUndecidedReason},
+				{"soon", true, soon, ""},
+				{"later", true, later, forgets},
 			} {
 				id := name + "-" + r.id
 				_, err := w.commit(t, id, r.prepared, r.before)
-				if r.refused {
-					wantReason(t, err, cellatomic.ResendExpiredReason)
+				if r.refused != "" {
+					wantReason(t, err, r.refused)
 				} else if err != nil {
 					t.Errorf("%s: %v", r.id, err)
 				}
-				if wrote := w.written(t, id) > 0; wrote == r.refused {
-					t.Errorf("%s: wrote = %v, refused = %v", r.id, wrote, r.refused)
+				if wrote := w.written(t, id) > 0; wrote != (r.refused == "") {
+					t.Errorf("%s: wrote = %v, refused = %q", r.id, wrote, r.refused)
 				}
-				if r.refused {
+				if r.refused != "" {
 					continue
 				}
 				// A recorded outcome answers at any time.
@@ -132,7 +140,11 @@ func checkWindow(t *testing.T, c urdr.Cell, retention time.Duration) {
 			if found, err := w.lookup(t, name+"-none", soon); err != nil || found {
 				t.Errorf("lookup of an undecided command = %v, %v", found, err)
 			}
-			_, err := w.lookup(t, name+"-none", past)
+			// The outcome may be gone already, so this is no proof that there
+			// is none.
+			_, err := w.lookup(t, name+"-none", ended)
+			wantReason(t, err, cellatomic.ResendUndecidedReason)
+			_, err = w.lookup(t, name+"-none", past)
 			wantReason(t, err, cellatomic.ResendExpiredReason)
 		})
 	}
@@ -165,7 +177,10 @@ func checkKeptUntilDecideBefore(t *testing.T, c urdr.Cell) {
 		if replayed, err := w.commit(t, id, true, before); err == nil && !replayed {
 			t.Errorf("%s ran again after the end", id)
 		} else if err != nil {
-			wantReason(t, err, cellatomic.ResendExpiredReason)
+			wantReason(t, err, cellatomic.ResendUndecidedReason)
+		}
+		if found, err := w.lookup(t, id, before); err == nil && !found {
+			t.Errorf("a lookup says that %s was not decided", id)
 		}
 		if got := w.written(t, id); got != 1 {
 			t.Errorf("%s wrote %d events, want 1", id, got)

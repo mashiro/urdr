@@ -26,9 +26,15 @@ const (
 	// TargetRulesReason is of a request that another version of the command's
 	// target rules made.
 	TargetRulesReason = "TARGET_RULES_CHANGED"
-	// ResendExpiredReason is of a prepared request that the Cell does not
-	// decide any more, because it may have forgotten its outcome.
+	// ResendExpiredReason is of a prepared request that no process of the Cell
+	// decides any more, because it may have forgotten its outcome.
 	ResendExpiredReason = "RESEND_EXPIRED"
+	// ResendUndecidedReason is of a prepared request that this process does
+	// not decide now, but that it or another one may decide later.
+	ResendUndecidedReason = "RESEND_UNDECIDED"
+	// RequestChangedReason is of a prepared request that is not what was
+	// prepared any more.
+	RequestChangedReason = "REQUEST_CHANGED"
 	// OverloadedReason is of a command that found the queue of its stream
 	// full.
 	OverloadedReason = "TARGET_OVERLOADED"

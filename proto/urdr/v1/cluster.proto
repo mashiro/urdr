@@ -155,6 +155,10 @@ message CommitDecisionRequest {
   // keeps the outcome until then at least.
   bool prepared = 18;
   google.protobuf.Timestamp decide_before = 19;
+  // The command_id of a prepared request on the way to a Cell server, which
+  // has command_id empty then. A server that would ignore prepared and
+  // decide_before finds no command ID and refuses the request.
+  string prepared_command_id = 20;
 }
 
 message CommitDecisionResponse {

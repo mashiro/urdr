@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strconv"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -17,15 +18,39 @@ import (
 type endedDelivery struct {
 	Delivery[*wrapperspb.StringValue]
 	done, broken bool
-	asked        int
+	asked        atomic.Int32
 }
 
 func (d *endedDelivery) passed(context.Context) (bool, error) {
-	d.asked++
+	d.asked.Add(1)
 	if d.broken {
 		return true, errors.New("the Cell is down")
 	}
 	return d.done, nil
+}
+
+// TestOneFinishedSendMakesRoomSoon fills the store and finishes one event. Each
+// further send looks for room before it is refused.
+func TestOneFinishedSendMakesRoomSoon(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		for _, finished := range []int{0, maxUnresolved / 2, maxUnresolved - 1} {
+			var u unresolvedSends
+			nothing := func() (proto.Message, error) { return wrapperspb.String("x"), nil }
+			for i := range maxUnresolved {
+				if _, err := u.keep(strconv.Itoa(i), &endedDelivery{done: i == finished, broken: i%7 == 1}, nothing); err != nil {
+					t.Fatal(err)
+				}
+			}
+			sends := 0
+			for ; len(u.byID) == maxUnresolved && sends < maxUnresolved; sends++ {
+				time.Sleep(time.Second)
+				u.expire(t.Context())
+			}
+			if want := maxUnresolved/64 + 1; sends > want || len(u.byID) != maxUnresolved-1 {
+				t.Errorf("with event %d finished, there is room for %d after %d sends, want one after at most %d", finished, maxUnresolved-len(u.byID), sends, want)
+			}
+		}
+	})
 }
 
 func TestUnresolvedSendsAreBoundedAndNotReplaced(t *testing.T) {

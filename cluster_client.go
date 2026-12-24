@@ -216,6 +216,15 @@ func (c *Command[S, C]) executeRemote(ctx context.Context, cmd C, run attempt, e
 	}
 	var input any
 	prepared, turned := false, false
+	// Another run of this request in the process may decide it while this one
+	// waits for its turn. looked is how many had their turn before the last
+	// lookup of the outcome.
+	var copies *engine.Copies
+	var looked uint64
+	if len(hash) > 0 {
+		copies = c.app.engine.JoinCopies(refs[0], run.key)
+		defer copies.Leave()
+	}
 	propose := len(refs) == 1 && len(hash) > 0 && c.load == nil && c.expected == nil && c.app.cache != nil && ctx.Value(proposalCommand{}) == c
 	var last error
 	for tries := 0; tries < c.app.engine.MaxAttempts; tries++ {
@@ -233,6 +242,9 @@ func (c *Command[S, C]) executeRemote(ctx context.Context, cmd C, run attempt, e
 			}
 			foldCtx = context.WithValue(ctx, proposalRef{}, refs[0])
 		} else if tries > 0 || len(hash) > 0 {
+			if copies != nil {
+				looked = copies.Turns()
+			}
 			out, after, history, err := c.lookupOrHistory(ctx, run, expected)
 			if err != nil {
 				last = err
@@ -267,7 +279,12 @@ func (c *Command[S, C]) executeRemote(ctx context.Context, cmd C, run attempt, e
 			if err != nil {
 				return zero, err
 			}
-			defer give()
+			defer func() {
+				if copies != nil {
+					copies.EndTurn()
+				}
+				give()
+			}()
 			turned = true
 			ctx = in
 			if propose && tries == 0 {
@@ -275,11 +292,15 @@ func (c *Command[S, C]) executeRemote(ctx context.Context, cmd C, run attempt, e
 			} else {
 				foldCtx = ctx
 			}
-			if waited > 0 && len(hash) > 0 && (!propose || tries > 0) {
-				// The command before this one may have been the same request.
-				// Look its outcome up again, and the state that it left.
+			if copies != nil && copies.Turns() != looked && (!propose || tries > 0) {
+				// Another run of this request may have decided it. Look its
+				// outcome up again, and the state that it left.
 				tries--
 				continue
+			}
+			if waited > 0 {
+				// The command before this one changed the stream.
+				prefetched = nil
 			}
 		}
 		if prefetched != nil {

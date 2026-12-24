@@ -12,7 +12,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file urdr/v1/command.proto.
  */
 export const file_urdr_v1_command: GenFile = /*@__PURE__*/
-  fileDesc("ChV1cmRyL3YxL2NvbW1hbmQucHJvdG8SB3VyZHIudjEiTgoVUHJlcGFyZUNvbW1hbmRSZXF1ZXN0EhEKCXByb2NlZHVyZRgBIAEoCRIRCglvcGVyYXRpb24YAiABKAkSDwoHcmVxdWVzdBgDIAEoDCJEChZQcmVwYXJlQ29tbWFuZFJlc3BvbnNlEioKCGNvbnRyYWN0GAEgASgLMhgudXJkci52MS5Db21tYW5kQ29udHJhY3QiTQoUTG9va3VwQ29tbWFuZFJlcXVlc3QSEQoJcHJvY2VkdXJlGAEgASgJEhEKCW9wZXJhdGlvbhgCIAEoCRIPCgdyZXF1ZXN0GAMgASgMIngKFUxvb2t1cENvbW1hbmRSZXNwb25zZRIlCghkZWNpc2lvbhgBIAEoCzIRLnVyZHIudjEuRGVjaXNpb25IABIuCgl1bmRlY2lkZWQYAiABKAsyGS51cmRyLnYxLlVuZGVjaWRlZENvbW1hbmRIAEIICgZyZXN1bHQiWAoQVW5kZWNpZGVkQ29tbWFuZBIOCgZzb3VyY2UYASABKAkSDQoFZXBvY2gYAiABKAkSEQoJb3BlcmF0aW9uGAMgASgJEhIKCmNvbW1hbmRfaWQYBCABKAkyswEKDkNvbW1hbmRTZXJ2aWNlElEKDlByZXBhcmVDb21tYW5kEh4udXJkci52MS5QcmVwYXJlQ29tbWFuZFJlcXVlc3QaHy51cmRyLnYxLlByZXBhcmVDb21tYW5kUmVzcG9uc2USTgoNTG9va3VwQ29tbWFuZBIdLnVyZHIudjEuTG9va3VwQ29tbWFuZFJlcXVlc3QaHi51cmRyLnYxLkxvb2t1cENvbW1hbmRSZXNwb25zZUIsWipnaXRodWIuY29tL21hc2hpcm8vdXJkci9nZW4vdXJkci92MTt1cmRydjFiBnByb3RvMw", [file_urdr_v1_decision]);
+  fileDesc("ChV1cmRyL3YxL2NvbW1hbmQucHJvdG8SB3VyZHIudjEiTgoVUHJlcGFyZUNvbW1hbmRSZXF1ZXN0EhEKCXByb2NlZHVyZRgBIAEoCRIRCglvcGVyYXRpb24YAiABKAkSDwoHcmVxdWVzdBgDIAEoDCJEChZQcmVwYXJlQ29tbWFuZFJlc3BvbnNlEioKCGNvbnRyYWN0GAEgASgLMhgudXJkci52MS5Db21tYW5kQ29udHJhY3QiTQoUTG9va3VwQ29tbWFuZFJlcXVlc3QSEQoJcHJvY2VkdXJlGAEgASgJEhEKCW9wZXJhdGlvbhgCIAEoCRIPCgdyZXF1ZXN0GAMgASgMIngKFUxvb2t1cENvbW1hbmRSZXNwb25zZRIlCghkZWNpc2lvbhgBIAEoCzIRLnVyZHIudjEuRGVjaXNpb25IABIuCgl1bmRlY2lkZWQYAiABKAsyGS51cmRyLnYxLlVuZGVjaWRlZENvbW1hbmRIAEIICgZyZXN1bHQiWAoQVW5kZWNpZGVkQ29tbWFuZBIOCgZzb3VyY2UYASABKAkSDQoFZXBvY2gYAiABKAkSEQoJb3BlcmF0aW9uGAMgASgJEhIKCmNvbW1hbmRfaWQYBCABKAkiTgoVRXhlY3V0ZUNvbW1hbmRSZXF1ZXN0EhEKCXByb2NlZHVyZRgBIAEoCRIRCglvcGVyYXRpb24YAiABKAkSDwoHcmVxdWVzdBgDIAEoDCIqChZFeGVjdXRlQ29tbWFuZFJlc3BvbnNlEhAKCHJlc3BvbnNlGAEgASgMMoYCCg5Db21tYW5kU2VydmljZRJRCg5QcmVwYXJlQ29tbWFuZBIeLnVyZHIudjEuUHJlcGFyZUNvbW1hbmRSZXF1ZXN0Gh8udXJkci52MS5QcmVwYXJlQ29tbWFuZFJlc3BvbnNlEk4KDUxvb2t1cENvbW1hbmQSHS51cmRyLnYxLkxvb2t1cENvbW1hbmRSZXF1ZXN0Gh4udXJkci52MS5Mb29rdXBDb21tYW5kUmVzcG9uc2USUQoORXhlY3V0ZUNvbW1hbmQSHi51cmRyLnYxLkV4ZWN1dGVDb21tYW5kUmVxdWVzdBofLnVyZHIudjEuRXhlY3V0ZUNvbW1hbmRSZXNwb25zZUIsWipnaXRodWIuY29tL21hc2hpcm8vdXJkci9nZW4vdXJkci92MTt1cmRydjFiBnByb3RvMw", [file_urdr_v1_decision]);
 
 /**
  * @generated from message urdr.v1.PrepareCommandRequest
@@ -161,13 +161,65 @@ export const UndecidedCommandSchema: GenMessage<UndecidedCommand> = /*@__PURE__*
   messageDesc(file_urdr_v1_command, 4);
 
 /**
- * CommandService answers questions about the commands of the services that a
- * server has beside it. Neither RPC decides a command, whatever it is asked. A
- * server that does not know this service answers Unimplemented, so a client
- * never has to send a command to find out what the server supports.
+ * @generated from message urdr.v1.ExecuteCommandRequest
+ */
+export type ExecuteCommandRequest = Message<"urdr.v1.ExecuteCommandRequest"> & {
+  /**
+   * @generated from field: string procedure = 1;
+   */
+  procedure: string;
+
+  /**
+   * @generated from field: string operation = 2;
+   */
+  operation: string;
+
+  /**
+   * The encoded request, with its Resend.
+   *
+   * @generated from field: bytes request = 3;
+   */
+  request: Uint8Array;
+};
+
+/**
+ * Describes the message urdr.v1.ExecuteCommandRequest.
+ * Use `create(ExecuteCommandRequestSchema)` to create a new message.
+ */
+export const ExecuteCommandRequestSchema: GenMessage<ExecuteCommandRequest> = /*@__PURE__*/
+  messageDesc(file_urdr_v1_command, 5);
+
+/**
+ * @generated from message urdr.v1.ExecuteCommandResponse
+ */
+export type ExecuteCommandResponse = Message<"urdr.v1.ExecuteCommandResponse"> & {
+  /**
+   * The encoded response of the command's RPC, with its Decision. A rejection
+   * is the RPC's error.
+   *
+   * @generated from field: bytes response = 1;
+   */
+  response: Uint8Array;
+};
+
+/**
+ * Describes the message urdr.v1.ExecuteCommandResponse.
+ * Use `create(ExecuteCommandResponseSchema)` to create a new message.
+ */
+export const ExecuteCommandResponseSchema: GenMessage<ExecuteCommandResponse> = /*@__PURE__*/
+  messageDesc(file_urdr_v1_command, 6);
+
+/**
+ * CommandService prepares, looks up and executes requests that a client may
+ * send again (Resend). It serves the command RPCs that the application names.
  *
- * A question needs the same permission as the command. The interceptors for
- * the command's own RPC and its authorization see the request in the question.
+ * PrepareCommand and LookupCommand never decide a command. ExecuteCommand is
+ * the only way to have a prepared request decided over the network. A server
+ * that does not know what a Resend is does not have this service. It answers
+ * Unimplemented and does not decide the request, which it would do if the
+ * client sent it to the command's own RPC.
+ *
+ * Every call needs the same permission as the command.
  *
  * @generated from service urdr.v1.CommandService
  */
@@ -191,6 +243,16 @@ export const CommandService: GenService<{
     methodKind: "unary";
     input: typeof LookupCommandRequestSchema;
     output: typeof LookupCommandResponseSchema;
+  },
+  /**
+   * ExecuteCommand runs the command's own RPC with a prepared request.
+   *
+   * @generated from rpc urdr.v1.CommandService.ExecuteCommand
+   */
+  executeCommand: {
+    methodKind: "unary";
+    input: typeof ExecuteCommandRequestSchema;
+    output: typeof ExecuteCommandResponseSchema;
   },
 }> = /*@__PURE__*/
   serviceDesc(file_urdr_v1_command, 0);

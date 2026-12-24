@@ -4,6 +4,7 @@
 package loadv1
 
 import (
+	v2 "connectrpc.com/connect/v2"
 	context "context"
 	urdr "github.com/mashiro/urdr"
 	urdrv1connect "github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
@@ -37,24 +38,30 @@ func RespondLoadServiceCreateCart[S any](urdrCommand *urdr.Command[S, *CreateCar
 }
 
 // NewLoadServiceCreateCartClient returns the client of the RPC that can send a request
-// again without running it twice. call is the RPC, such as the Connect
-// client's method, and commands the client of the CommandService of the
-// same server.
-func NewLoadServiceCreateCartClient(
-	call func(context.Context, *CreateCartRequest) (*CreateCartResponse, error),
-	commands urdrv1connect.CommandServiceClient,
-) *urdr.CommandClient[*CreateCartRequest, *CreateCartResponse] {
-	return urdr.NewCommandClient("/urdrtest.load.v1.LoadService/CreateCart", call, commands, (*CreateCartRequest).GetCommandId, (*CreateCartRequest).SetCommandId)
+// again without running it twice. commands is the client of the server's
+// CommandService, which has to serve this RPC (ServeLoadServiceCreateCart).
+func NewLoadServiceCreateCartClient(commands urdrv1connect.CommandServiceClient) *urdr.CommandClient[*CreateCartRequest, *CreateCartResponse] {
+	return urdr.NewCommandClient[*CreateCartRequest, *CreateCartResponse]("/urdrtest.load.v1.LoadService/CreateCart", commands, (*CreateCartRequest).GetCommandId, (*CreateCartRequest).SetCommandId)
 }
 
 // NewLoadServiceCreateCartRemote sends this command from a reactor with durable retries.
-// call and commands are as for NewLoadServiceCreateCartClient.
-func NewLoadServiceCreateCartRemote(
-	call func(context.Context, *CreateCartRequest) (*CreateCartResponse, error),
-	commands urdrv1connect.CommandServiceClient,
-	opts ...urdr.RemoteOption,
-) *urdr.RemoteCommand[*CreateCartRequest, *CreateCartResponse] {
-	return urdr.NewRemoteCommand("urdrtest.load.v1.LoadService.CreateCart", "/urdrtest.load.v1.LoadService/CreateCart", call, commands, (*CreateCartRequest).GetCommandId, (*CreateCartRequest).SetCommandId, opts...)
+// commands is as for NewLoadServiceCreateCartClient.
+func NewLoadServiceCreateCartRemote(commands urdrv1connect.CommandServiceClient, opts ...urdr.RemoteOption) *urdr.RemoteCommand[*CreateCartRequest, *CreateCartResponse] {
+	return urdr.NewRemoteCommand[*CreateCartRequest, *CreateCartResponse]("urdrtest.load.v1.LoadService.CreateCart", "/urdrtest.load.v1.LoadService/CreateCart", commands, (*CreateCartRequest).GetCommandId, (*CreateCartRequest).SetCommandId, opts...)
+}
+
+// ServeLoadServiceCreateCart lets the clients of the RPC send a request again. Pass it
+// to urdr.ServeCommands. handler is what serves the RPC and has to run
+// command, which needs urdr.WithAuthorization.
+func ServeLoadServiceCreateCart[S any](command *urdr.Command[S, *CreateCartRequest], handler urdr.Handler[*CreateCartRequest, *CreateCartResponse]) urdr.CommandRPC {
+	return urdr.ServeCommand("/urdrtest.load.v1.LoadService/CreateCart", command, handler)
+}
+
+// ForwardLoadServiceCreateCart is ServeLoadServiceCreateCart for a gateway. commands is the client of
+// the CommandService of the server that has the command. authorize checks the
+// callers of the gateway.
+func ForwardLoadServiceCreateCart(commands urdrv1connect.CommandServiceClient, authorize func(context.Context, *CreateCartRequest) *v2.Error) urdr.CommandRPC {
+	return urdr.ForwardCommand[*CreateCartRequest, *CreateCartResponse]("/urdrtest.load.v1.LoadService/CreateCart", commands, authorize)
 }
 
 // NewLoadServiceAddItemCommand binds AddItemRequest to the stream and the handler: the stream id is
@@ -83,24 +90,30 @@ func RespondLoadServiceAddItem[S any](urdrCommand *urdr.Command[S, *AddItemReque
 }
 
 // NewLoadServiceAddItemClient returns the client of the RPC that can send a request
-// again without running it twice. call is the RPC, such as the Connect
-// client's method, and commands the client of the CommandService of the
-// same server.
-func NewLoadServiceAddItemClient(
-	call func(context.Context, *AddItemRequest) (*AddItemResponse, error),
-	commands urdrv1connect.CommandServiceClient,
-) *urdr.CommandClient[*AddItemRequest, *AddItemResponse] {
-	return urdr.NewCommandClient("/urdrtest.load.v1.LoadService/AddItem", call, commands, (*AddItemRequest).GetCommandId, (*AddItemRequest).SetCommandId)
+// again without running it twice. commands is the client of the server's
+// CommandService, which has to serve this RPC (ServeLoadServiceAddItem).
+func NewLoadServiceAddItemClient(commands urdrv1connect.CommandServiceClient) *urdr.CommandClient[*AddItemRequest, *AddItemResponse] {
+	return urdr.NewCommandClient[*AddItemRequest, *AddItemResponse]("/urdrtest.load.v1.LoadService/AddItem", commands, (*AddItemRequest).GetCommandId, (*AddItemRequest).SetCommandId)
 }
 
 // NewLoadServiceAddItemRemote sends this command from a reactor with durable retries.
-// call and commands are as for NewLoadServiceAddItemClient.
-func NewLoadServiceAddItemRemote(
-	call func(context.Context, *AddItemRequest) (*AddItemResponse, error),
-	commands urdrv1connect.CommandServiceClient,
-	opts ...urdr.RemoteOption,
-) *urdr.RemoteCommand[*AddItemRequest, *AddItemResponse] {
-	return urdr.NewRemoteCommand("urdrtest.load.v1.LoadService.AddItem", "/urdrtest.load.v1.LoadService/AddItem", call, commands, (*AddItemRequest).GetCommandId, (*AddItemRequest).SetCommandId, opts...)
+// commands is as for NewLoadServiceAddItemClient.
+func NewLoadServiceAddItemRemote(commands urdrv1connect.CommandServiceClient, opts ...urdr.RemoteOption) *urdr.RemoteCommand[*AddItemRequest, *AddItemResponse] {
+	return urdr.NewRemoteCommand[*AddItemRequest, *AddItemResponse]("urdrtest.load.v1.LoadService.AddItem", "/urdrtest.load.v1.LoadService/AddItem", commands, (*AddItemRequest).GetCommandId, (*AddItemRequest).SetCommandId, opts...)
+}
+
+// ServeLoadServiceAddItem lets the clients of the RPC send a request again. Pass it
+// to urdr.ServeCommands. handler is what serves the RPC and has to run
+// command, which needs urdr.WithAuthorization.
+func ServeLoadServiceAddItem[S any](command *urdr.Command[S, *AddItemRequest], handler urdr.Handler[*AddItemRequest, *AddItemResponse]) urdr.CommandRPC {
+	return urdr.ServeCommand("/urdrtest.load.v1.LoadService/AddItem", command, handler)
+}
+
+// ForwardLoadServiceAddItem is ServeLoadServiceAddItem for a gateway. commands is the client of
+// the CommandService of the server that has the command. authorize checks the
+// callers of the gateway.
+func ForwardLoadServiceAddItem(commands urdrv1connect.CommandServiceClient, authorize func(context.Context, *AddItemRequest) *v2.Error) urdr.CommandRPC {
+	return urdr.ForwardCommand[*AddItemRequest, *AddItemResponse]("/urdrtest.load.v1.LoadService/AddItem", commands, authorize)
 }
 
 // LoadServiceCommands serves the command RPCs of LoadService with their handlers

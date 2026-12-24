@@ -2,6 +2,7 @@ package urdr
 
 import (
 	"context"
+	"slices"
 	"sync"
 	"time"
 
@@ -25,6 +26,7 @@ type unresolvedSends struct {
 }
 
 type unresolvedSend struct {
+	id       string
 	delivery EventDelivery
 	request  proto.Message
 	// asked is when the send began, or when expire last asked about it.
@@ -42,7 +44,7 @@ func (u *unresolvedSends) keep(id string, d EventDelivery, prepare func() (proto
 	if err != nil {
 		return nil, err
 	}
-	return u.hold(id, &unresolvedSend{delivery: d, request: request, asked: time.Now()})
+	return u.hold(id, &unresolvedSend{id: id, delivery: d, request: request, asked: time.Now()})
 }
 
 // hold returns the request under the command ID. Without one it holds that of
@@ -72,24 +74,67 @@ func (u *unresolvedSends) drop(id string) {
 	delete(u.byID, id)
 }
 
-// expire asks about a few of the sends whether their event is still to be
-// delivered again, and forgets those for which it is not.
+// expire asks about the sends that it asked about longest ago whether their
+// event is still to be delivered again, and forgets those for which it is not.
+// Without room for another send it asks about more of them, until there is.
 func (u *unresolvedSends) expire(ctx context.Context) {
-	due := map[string]*unresolvedSend{}
-	u.mu.Lock()
-	for id, s := range u.byID {
-		if len(due) == 4 {
+	due, full := u.due()
+	if !full {
+		for _, s := range due {
+			u.ask(ctx, s)
+		}
+		return
+	}
+	var wg sync.WaitGroup
+	next := make(chan *unresolvedSend)
+	for range 8 {
+		wg.Go(func() {
+			for s := range next {
+				u.ask(ctx, s)
+			}
+		})
+	}
+	for _, s := range due {
+		if ctx.Err() != nil || !u.full() {
 			break
 		}
-		if time.Since(s.asked) >= time.Second {
-			s.asked = time.Now()
-			due[id] = s
+		next <- s
+	}
+	close(next)
+	wg.Wait()
+}
+
+// due takes the next sends to ask about, and tells whether there is no room.
+func (u *unresolvedSends) due() (due []*unresolvedSend, full bool) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	full = len(u.byID) >= maxUnresolved
+	some := 4
+	if full {
+		some = 64
+	}
+	now := time.Now()
+	for _, s := range u.byID {
+		if now.Sub(s.asked) >= time.Second {
+			due = append(due, s)
 		}
 	}
-	u.mu.Unlock()
-	for id, s := range due {
-		if passed, err := s.delivery.passed(ctx); err == nil && passed {
-			u.drop(id)
-		}
+	slices.SortFunc(due, func(a, b *unresolvedSend) int { return a.asked.Compare(b.asked) })
+	due = due[:min(some, len(due))]
+	for _, s := range due {
+		s.asked = now
+	}
+	return due, full
+}
+
+func (u *unresolvedSends) full() bool {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return len(u.byID) >= maxUnresolved
+}
+
+func (u *unresolvedSends) ask(ctx context.Context, s *unresolvedSend) {
+	if passed, err := s.delivery.passed(ctx); err == nil && passed {
+		u.drop(s.id)
 	}
 }

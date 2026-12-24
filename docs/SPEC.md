@@ -151,18 +151,27 @@ it commits. Ordinary calls retain their lookup order.
   operation, the rules that choose the streams, the command id, a digest of
   the input and, if the server forgets outcomes, the time until which it
   decides the request. The server decides it only while all of these match, and
-  keeps the outcome at least until that time. After a
+  keeps the outcome at least until that time. The clocks of its processes may be
+  one minute apart. Within that bound, no process decides a request that
+  another one reported as expired, and none keeps an outcome longer than its
+  retention and one minute because a request asks for it. After a
   restore a prepared request can find the outcome that the backup kept. It is
   never decided in the new epoch, and a missing outcome is reported as
   unknown. When the rules differ, the server refuses the request and does not
   look on another stream. A client asks the server for these values for each
-  new request and never changes them afterwards. Preparing and looking up use
-  their own service, never the command's RPC, so that no server runs a command
-  for a question. They take the command's permission. A request that was not
+  new request, or uses values that the application fixed, and never changes
+  them afterwards. Preparing, looking up and executing such a request use their
+  own service, never the command's RPC. A server without the service decides
+  nothing, no server runs a command for a question, and no interceptor sees a
+  question as a success of the command. A server offers this only for the
+  commands that it names, which must have an authorization. All three take that
+  permission first. An interceptor or handler that changes such a request
+  makes the server refuse it before it decides. A request that was not
   prepared is only deduplicated by its command id.
 - **Commands on one stream take turns** in one process. A limited number may
   wait for each stream. One more is refused before it loads its input. A copy
-  of a request that waited for the first one gets the first one's outcome.
+  of a request that waited for the first one gets the first one's outcome. A
+  command that waited only for others does not look for an outcome again.
 - **What an error proves**: a rejection carries the record of its decision:
   source, epoch, stream, command id, operation, input digest, outcome and
   versions. Only an error whose record matches the request proves that the

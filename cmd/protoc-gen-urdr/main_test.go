@@ -161,6 +161,10 @@ func TestGeneratesTheTestProto(t *testing.T) {
 		// Open makes up an id (new_if_empty) and answers with it (account_id).
 		"urdr.WithNewID[*OpenRequest](urdr.NewID)",
 		"urdrResponse.SetAccountId(urdrResult.ID)",
+		// A client knows only the command service, and a server names each RPC.
+		"func NewAccountServiceDepositClient(commands urdrv1connect.CommandServiceClient)",
+		"func ServeAccountServiceDeposit[S any](command *urdr.Command[S, *DepositRequest], handler urdr.Handler[*DepositRequest, *DepositResponse]) urdr.CommandRPC {",
+		"func ForwardAccountServiceDeposit(commands urdrv1connect.CommandServiceClient, authorize func(context.Context, *DepositRequest) *v2.Error) urdr.CommandRPC {",
 		"func (b Deposited_builder) AccountEvent() *AccountEvent {",
 		"func (x *Withdrawn) AccountEvent() *AccountEvent {",
 		// Withdraw names the version it expects (expected_version).

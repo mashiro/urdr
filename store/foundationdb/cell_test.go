@@ -15,11 +15,13 @@ import (
 	"github.com/apple/foundationdb/bindings/go/src/fdb"
 	"github.com/jackc/pgx/v5/pgxpool"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/internal/cellatomic"
 	"github.com/mashiro/urdr/internal/testutil/fdbtest"
 	"github.com/mashiro/urdr/internal/testutil/tokens"
 	"github.com/mashiro/urdr/store"
 	"github.com/mashiro/urdr/store/foundationdb/internal/history"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
 type testClock struct {
@@ -1006,6 +1008,11 @@ func TestOutcomeRetentionAndPurge(t *testing.T) {
 	}.Build()); err != nil || lk.HasOutcome() {
 		t.Fatalf("LookupDecision on expired ephemeral = %v, %v; want absent", lk, err)
 	}
+	// The clock of another process may still be before the expiry.
+	if n, err := g.PurgeExpiredOutcomes(ctx, 0); err != nil || n != 0 {
+		t.Fatalf("PurgeExpiredOutcomes just after 1h = %d, %v; want 0", n, err)
+	}
+	clk.Set(base.Add(time.Hour + cellatomic.ClockSkew + time.Second))
 	if n, err := g.PurgeExpiredOutcomes(ctx, 0); err != nil || n != 13 {
 		t.Fatalf("PurgeExpiredOutcomes after 1h = %d, %v; want 13", n, err)
 	}
@@ -1032,22 +1039,22 @@ func TestOutcomeRetentionAndPurge(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Advance past 10m WITHOUT purging yet, and reuse "cmd-reuse" with a new payload & expected version 1.
-	clk.Set(base.Add(11 * time.Minute))
+	clk.Set(base.Add(10*time.Minute + cellatomic.ClockSkew + time.Second))
 	second := decision("s2", "cmd-reuse", 1, 1)
 	second.SetPayload([]byte("new-payload"))
 	out2, err := g2.CommitDecision(ctx, second)
 	if err != nil || out2.GetReplayed() || out2.GetVersion() != 2 {
 		t.Fatalf("reused expired command = %v, %v; want fresh version 2", out2, err)
 	}
-	// Now purge cleans the stale 10m index entry, while keeping the live 21m outcome intact!
+	// Now purge cleans the stale 10m index entry, while keeping the live outcome intact!
 	if n, err := g2.PurgeExpiredOutcomes(ctx, 0); err != nil || n != 1 {
 		t.Fatalf("purge stale index entry = %d, %v; want 1", n, err)
 	}
 	if replay2, err := g2.CommitDecision(ctx, second); err != nil || !replay2.GetReplayed() || replay2.GetVersion() != 2 {
 		t.Fatalf("live reused outcome after stale purge = %v, %v; want replayed version 2", replay2, err)
 	}
-	// Advance past 21m and verify the newer outcome is purged cleanly.
-	clk.Set(base.Add(22 * time.Minute))
+	// Advance past its expiry and verify the newer outcome is purged cleanly.
+	clk.Set(base.Add(20*time.Minute + 2*cellatomic.ClockSkew + 2*time.Second))
 	if n, err := g2.PurgeExpiredOutcomes(ctx, 0); err != nil || n != 1 {
 		t.Fatalf("purge second outcome = %d, %v; want 1", n, err)
 	}
@@ -1055,6 +1062,54 @@ func TestOutcomeRetentionAndPurge(t *testing.T) {
 		return tx.Get(g2.streamKey("outcome", store.StreamRef{Type: "cart", ID: "s2"}, "cmd-reuse")).MustGet(), nil
 	}); err != nil || raw.([]byte) != nil {
 		t.Fatalf("expired explicit outcome key still exists after purge: %v, %v", raw, err)
+	}
+}
+
+// TestOneRequestRunsOnceOnTwoClocks has a process whose clock is ahead remove
+// expired outcomes, while one whose clock is behind may still get the request.
+func TestOneRequestRunsOnceOnTwoClocks(t *testing.T) {
+	fdbtest.RequireClusters(t)
+	ctx := t.Context()
+	const retention = 10 * time.Second
+	for _, apart := range []time.Duration{0, 2 * time.Second, 20 * time.Second, cellatomic.ClockSkew} {
+		t.Run(apart.String(), func(t *testing.T) {
+			domain := "clocks-" + apart.String()
+			slow, err := openGatewayWithOptions("/tmp/4500.cluster", domain, domain, 1, WithOutcomeRetention(retention))
+			if err != nil {
+				t.Fatal(err)
+			}
+			fast, err := openGatewayWithOptions("/tmp/4500.cluster", domain, domain, 1, WithOutcomeRetention(retention))
+			if err != nil {
+				t.Fatal(err)
+			}
+			base := time.Now().Truncate(time.Second)
+			now := base
+			slow.setClock(func() time.Time { return now })
+			fast.setClock(func() time.Time { return now.Add(apart) })
+			request := func(expected uint64) *v.CommitDecisionRequest {
+				r := decision("a", "k", expected, 1)
+				r.SetPrepared(true)
+				r.SetDecideBefore(timestamppb.New(base.Add(retention)))
+				return r
+			}
+			if _, err := slow.CommitDecision(ctx, request(0)); err != nil {
+				t.Fatal(err)
+			}
+			for now = base.Add(retention - 100*time.Millisecond); now.Before(base.Add(retention + 3*cellatomic.ClockSkew)); now = now.Add(9 * time.Second) {
+				if _, err := fast.PurgeExpiredOutcomes(ctx, 0); err != nil {
+					t.Fatal(err)
+				}
+				for name, g := range map[string]*gateway{"slow": slow, "fast": fast} {
+					// The App folds the stream again, so it expects version 1.
+					if out, err := g.CommitDecision(ctx, request(1)); err == nil && !out.GetReplayed() {
+						t.Fatalf("the %s process decided the request again %v after its time", name, now.Sub(base.Add(retention)))
+					}
+				}
+			}
+			if n, err := fast.PurgeExpiredOutcomes(ctx, 0); err != nil || n != 0 {
+				t.Errorf("%d outcomes are left, %v", n, err)
+			}
+		})
 	}
 }
 

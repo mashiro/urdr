@@ -1374,28 +1374,29 @@ func (b0 LookupDecisionResponse_builder) Build() *LookupDecisionResponse {
 }
 
 type CommitDecisionRequest struct {
-	state                       protoimpl.MessageState `protogen:"opaque.v1"`
-	xxx_hidden_StreamId         string                 `protobuf:"bytes,1,opt,name=stream_id,json=streamId,proto3"`
-	xxx_hidden_ExpectedVersion  uint64                 `protobuf:"varint,2,opt,name=expected_version,json=expectedVersion,proto3"`
-	xxx_hidden_Command          string                 `protobuf:"bytes,3,opt,name=command,proto3"`
-	xxx_hidden_CommandId        string                 `protobuf:"bytes,4,opt,name=command_id,json=commandId,proto3"`
-	xxx_hidden_Payload          []byte                 `protobuf:"bytes,5,opt,name=payload,proto3"`
-	xxx_hidden_Events           *[]*DecidedEvent       `protobuf:"bytes,6,rep,name=events,proto3"`
-	xxx_hidden_Rejection        []byte                 `protobuf:"bytes,7,opt,name=rejection,proto3"`
-	xxx_hidden_StreamType       string                 `protobuf:"bytes,8,opt,name=stream_type,json=streamType,proto3"`
-	xxx_hidden_RunId            string                 `protobuf:"bytes,9,opt,name=run_id,json=runId,proto3"`
-	xxx_hidden_CausedBy         string                 `protobuf:"bytes,10,opt,name=caused_by,json=causedBy,proto3"`
-	xxx_hidden_CorrelationId    string                 `protobuf:"bytes,11,opt,name=correlation_id,json=correlationId,proto3"`
-	xxx_hidden_Actor            string                 `protobuf:"bytes,12,opt,name=actor,proto3"`
-	xxx_hidden_TraceParent      string                 `protobuf:"bytes,13,opt,name=trace_parent,json=traceParent,proto3"`
-	xxx_hidden_EphemeralOutcome bool                   `protobuf:"varint,14,opt,name=ephemeral_outcome,json=ephemeralOutcome,proto3"`
-	xxx_hidden_Snapshot         *StreamSnapshot        `protobuf:"bytes,15,opt,name=snapshot,proto3"`
-	xxx_hidden_Source           string                 `protobuf:"bytes,16,opt,name=source,proto3"`
-	xxx_hidden_Epoch            string                 `protobuf:"bytes,17,opt,name=epoch,proto3"`
-	xxx_hidden_Prepared         bool                   `protobuf:"varint,18,opt,name=prepared,proto3"`
-	xxx_hidden_DecideBefore     *timestamppb.Timestamp `protobuf:"bytes,19,opt,name=decide_before,json=decideBefore,proto3"`
-	unknownFields               protoimpl.UnknownFields
-	sizeCache                   protoimpl.SizeCache
+	state                        protoimpl.MessageState `protogen:"opaque.v1"`
+	xxx_hidden_StreamId          string                 `protobuf:"bytes,1,opt,name=stream_id,json=streamId,proto3"`
+	xxx_hidden_ExpectedVersion   uint64                 `protobuf:"varint,2,opt,name=expected_version,json=expectedVersion,proto3"`
+	xxx_hidden_Command           string                 `protobuf:"bytes,3,opt,name=command,proto3"`
+	xxx_hidden_CommandId         string                 `protobuf:"bytes,4,opt,name=command_id,json=commandId,proto3"`
+	xxx_hidden_Payload           []byte                 `protobuf:"bytes,5,opt,name=payload,proto3"`
+	xxx_hidden_Events            *[]*DecidedEvent       `protobuf:"bytes,6,rep,name=events,proto3"`
+	xxx_hidden_Rejection         []byte                 `protobuf:"bytes,7,opt,name=rejection,proto3"`
+	xxx_hidden_StreamType        string                 `protobuf:"bytes,8,opt,name=stream_type,json=streamType,proto3"`
+	xxx_hidden_RunId             string                 `protobuf:"bytes,9,opt,name=run_id,json=runId,proto3"`
+	xxx_hidden_CausedBy          string                 `protobuf:"bytes,10,opt,name=caused_by,json=causedBy,proto3"`
+	xxx_hidden_CorrelationId     string                 `protobuf:"bytes,11,opt,name=correlation_id,json=correlationId,proto3"`
+	xxx_hidden_Actor             string                 `protobuf:"bytes,12,opt,name=actor,proto3"`
+	xxx_hidden_TraceParent       string                 `protobuf:"bytes,13,opt,name=trace_parent,json=traceParent,proto3"`
+	xxx_hidden_EphemeralOutcome  bool                   `protobuf:"varint,14,opt,name=ephemeral_outcome,json=ephemeralOutcome,proto3"`
+	xxx_hidden_Snapshot          *StreamSnapshot        `protobuf:"bytes,15,opt,name=snapshot,proto3"`
+	xxx_hidden_Source            string                 `protobuf:"bytes,16,opt,name=source,proto3"`
+	xxx_hidden_Epoch             string                 `protobuf:"bytes,17,opt,name=epoch,proto3"`
+	xxx_hidden_Prepared          bool                   `protobuf:"varint,18,opt,name=prepared,proto3"`
+	xxx_hidden_DecideBefore      *timestamppb.Timestamp `protobuf:"bytes,19,opt,name=decide_before,json=decideBefore,proto3"`
+	xxx_hidden_PreparedCommandId string                 `protobuf:"bytes,20,opt,name=prepared_command_id,json=preparedCommandId,proto3"`
+	unknownFields                protoimpl.UnknownFields
+	sizeCache                    protoimpl.SizeCache
 }
 
 func (x *CommitDecisionRequest) Reset() {
@@ -1558,6 +1559,13 @@ func (x *CommitDecisionRequest) GetDecideBefore() *timestamppb.Timestamp {
 	return nil
 }
 
+func (x *CommitDecisionRequest) GetPreparedCommandId() string {
+	if x != nil {
+		return x.xxx_hidden_PreparedCommandId
+	}
+	return ""
+}
+
 func (x *CommitDecisionRequest) SetStreamId(v string) {
 	x.xxx_hidden_StreamId = v
 }
@@ -1640,6 +1648,10 @@ func (x *CommitDecisionRequest) SetDecideBefore(v *timestamppb.Timestamp) {
 	x.xxx_hidden_DecideBefore = v
 }
 
+func (x *CommitDecisionRequest) SetPreparedCommandId(v string) {
+	x.xxx_hidden_PreparedCommandId = v
+}
+
 func (x *CommitDecisionRequest) HasSnapshot() bool {
 	if x == nil {
 		return false
@@ -1693,6 +1705,10 @@ type CommitDecisionRequest_builder struct {
 	// keeps the outcome until then at least.
 	Prepared     bool
 	DecideBefore *timestamppb.Timestamp
+	// The command_id of a prepared request on the way to a Cell server, which
+	// has command_id empty then. A server that would ignore prepared and
+	// decide_before finds no command ID and refuses the request.
+	PreparedCommandId string
 }
 
 func (b0 CommitDecisionRequest_builder) Build() *CommitDecisionRequest {
@@ -1718,6 +1734,7 @@ func (b0 CommitDecisionRequest_builder) Build() *CommitDecisionRequest {
 	x.xxx_hidden_Epoch = b.Epoch
 	x.xxx_hidden_Prepared = b.Prepared
 	x.xxx_hidden_DecideBefore = b.DecideBefore
+	x.xxx_hidden_PreparedCommandId = b.PreparedCommandId
 	return m0
 }
 
@@ -7149,7 +7166,7 @@ const file_urdr_v1_cluster_proto_rawDesc = "" +
 	"\x16_history_after_version\"\x8b\x01\n" +
 	"\x16LookupDecisionResponse\x129\n" +
 	"\aoutcome\x18\x01 \x01(\v2\x1f.urdr.v1.CommitDecisionResponseR\aoutcome\x126\n" +
-	"\ahistory\x18\x02 \x01(\v2\x1c.urdr.v1.ReadHistoryResponseR\ahistory\"\xa1\x05\n" +
+	"\ahistory\x18\x02 \x01(\v2\x1c.urdr.v1.ReadHistoryResponseR\ahistory\"\xd1\x05\n" +
 	"\x15CommitDecisionRequest\x12\x1b\n" +
 	"\tstream_id\x18\x01 \x01(\tR\bstreamId\x12)\n" +
 	"\x10expected_version\x18\x02 \x01(\x04R\x0fexpectedVersion\x12\x18\n" +
@@ -7172,7 +7189,8 @@ const file_urdr_v1_cluster_proto_rawDesc = "" +
 	"\x06source\x18\x10 \x01(\tR\x06source\x12\x14\n" +
 	"\x05epoch\x18\x11 \x01(\tR\x05epoch\x12\x1a\n" +
 	"\bprepared\x18\x12 \x01(\bR\bprepared\x12?\n" +
-	"\rdecide_before\x18\x13 \x01(\v2\x1a.google.protobuf.TimestampR\fdecideBefore\"\x98\x01\n" +
+	"\rdecide_before\x18\x13 \x01(\v2\x1a.google.protobuf.TimestampR\fdecideBefore\x12.\n" +
+	"\x13prepared_command_id\x18\x14 \x01(\tR\x11preparedCommandId\"\x98\x01\n" +
 	"\x16CommitDecisionResponse\x12\x18\n" +
 	"\aversion\x18\x01 \x01(\x04R\aversion\x12\x14\n" +
 	"\x05token\x18\x02 \x01(\tR\x05token\x12\x1c\n" +

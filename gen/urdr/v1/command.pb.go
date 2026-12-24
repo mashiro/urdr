@@ -544,6 +544,157 @@ func (b0 UndecidedCommand_builder) Build() *UndecidedCommand {
 	return m0
 }
 
+type ExecuteCommandRequest struct {
+	state                protoimpl.MessageState `protogen:"opaque.v1"`
+	xxx_hidden_Procedure string                 `protobuf:"bytes,1,opt,name=procedure,proto3"`
+	xxx_hidden_Operation string                 `protobuf:"bytes,2,opt,name=operation,proto3"`
+	xxx_hidden_Request   []byte                 `protobuf:"bytes,3,opt,name=request,proto3"`
+	unknownFields        protoimpl.UnknownFields
+	sizeCache            protoimpl.SizeCache
+}
+
+func (x *ExecuteCommandRequest) Reset() {
+	*x = ExecuteCommandRequest{}
+	mi := &file_urdr_v1_command_proto_msgTypes[5]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ExecuteCommandRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ExecuteCommandRequest) ProtoMessage() {}
+
+func (x *ExecuteCommandRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_urdr_v1_command_proto_msgTypes[5]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+func (x *ExecuteCommandRequest) GetProcedure() string {
+	if x != nil {
+		return x.xxx_hidden_Procedure
+	}
+	return ""
+}
+
+func (x *ExecuteCommandRequest) GetOperation() string {
+	if x != nil {
+		return x.xxx_hidden_Operation
+	}
+	return ""
+}
+
+func (x *ExecuteCommandRequest) GetRequest() []byte {
+	if x != nil {
+		return x.xxx_hidden_Request
+	}
+	return nil
+}
+
+func (x *ExecuteCommandRequest) SetProcedure(v string) {
+	x.xxx_hidden_Procedure = v
+}
+
+func (x *ExecuteCommandRequest) SetOperation(v string) {
+	x.xxx_hidden_Operation = v
+}
+
+func (x *ExecuteCommandRequest) SetRequest(v []byte) {
+	if v == nil {
+		v = []byte{}
+	}
+	x.xxx_hidden_Request = v
+}
+
+type ExecuteCommandRequest_builder struct {
+	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
+
+	Procedure string
+	Operation string
+	// The encoded request, with its Resend.
+	Request []byte
+}
+
+func (b0 ExecuteCommandRequest_builder) Build() *ExecuteCommandRequest {
+	m0 := &ExecuteCommandRequest{}
+	b, x := &b0, m0
+	_, _ = b, x
+	x.xxx_hidden_Procedure = b.Procedure
+	x.xxx_hidden_Operation = b.Operation
+	x.xxx_hidden_Request = b.Request
+	return m0
+}
+
+type ExecuteCommandResponse struct {
+	state               protoimpl.MessageState `protogen:"opaque.v1"`
+	xxx_hidden_Response []byte                 `protobuf:"bytes,1,opt,name=response,proto3"`
+	unknownFields       protoimpl.UnknownFields
+	sizeCache           protoimpl.SizeCache
+}
+
+func (x *ExecuteCommandResponse) Reset() {
+	*x = ExecuteCommandResponse{}
+	mi := &file_urdr_v1_command_proto_msgTypes[6]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ExecuteCommandResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ExecuteCommandResponse) ProtoMessage() {}
+
+func (x *ExecuteCommandResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_urdr_v1_command_proto_msgTypes[6]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+func (x *ExecuteCommandResponse) GetResponse() []byte {
+	if x != nil {
+		return x.xxx_hidden_Response
+	}
+	return nil
+}
+
+func (x *ExecuteCommandResponse) SetResponse(v []byte) {
+	if v == nil {
+		v = []byte{}
+	}
+	x.xxx_hidden_Response = v
+}
+
+type ExecuteCommandResponse_builder struct {
+	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
+
+	// The encoded response of the command's RPC, with its Decision. A rejection
+	// is the RPC's error.
+	Response []byte
+}
+
+func (b0 ExecuteCommandResponse_builder) Build() *ExecuteCommandResponse {
+	m0 := &ExecuteCommandResponse{}
+	b, x := &b0, m0
+	_, _ = b, x
+	x.xxx_hidden_Response = b.Response
+	return m0
+}
+
 var File_urdr_v1_command_proto protoreflect.FileDescriptor
 
 const file_urdr_v1_command_proto_rawDesc = "" +
@@ -568,32 +719,43 @@ const file_urdr_v1_command_proto_rawDesc = "" +
 	"\x05epoch\x18\x02 \x01(\tR\x05epoch\x12\x1c\n" +
 	"\toperation\x18\x03 \x01(\tR\toperation\x12\x1d\n" +
 	"\n" +
-	"command_id\x18\x04 \x01(\tR\tcommandId2\xb3\x01\n" +
+	"command_id\x18\x04 \x01(\tR\tcommandId\"m\n" +
+	"\x15ExecuteCommandRequest\x12\x1c\n" +
+	"\tprocedure\x18\x01 \x01(\tR\tprocedure\x12\x1c\n" +
+	"\toperation\x18\x02 \x01(\tR\toperation\x12\x18\n" +
+	"\arequest\x18\x03 \x01(\fR\arequest\"4\n" +
+	"\x16ExecuteCommandResponse\x12\x1a\n" +
+	"\bresponse\x18\x01 \x01(\fR\bresponse2\x86\x02\n" +
 	"\x0eCommandService\x12Q\n" +
 	"\x0ePrepareCommand\x12\x1e.urdr.v1.PrepareCommandRequest\x1a\x1f.urdr.v1.PrepareCommandResponse\x12N\n" +
-	"\rLookupCommand\x12\x1d.urdr.v1.LookupCommandRequest\x1a\x1e.urdr.v1.LookupCommandResponseB\x84\x01\n" +
+	"\rLookupCommand\x12\x1d.urdr.v1.LookupCommandRequest\x1a\x1e.urdr.v1.LookupCommandResponse\x12Q\n" +
+	"\x0eExecuteCommand\x12\x1e.urdr.v1.ExecuteCommandRequest\x1a\x1f.urdr.v1.ExecuteCommandResponseB\x84\x01\n" +
 	"\vcom.urdr.v1B\fCommandProtoP\x01Z*github.com/mashiro/urdr/gen/urdr/v1;urdrv1\xa2\x02\x03UXX\xaa\x02\aUrdr.V1\xca\x02\aUrdr\\V1\xe2\x02\x13Urdr\\V1\\GPBMetadata\xea\x02\bUrdr::V1b\x06proto3"
 
-var file_urdr_v1_command_proto_msgTypes = make([]protoimpl.MessageInfo, 5)
+var file_urdr_v1_command_proto_msgTypes = make([]protoimpl.MessageInfo, 7)
 var file_urdr_v1_command_proto_goTypes = []any{
 	(*PrepareCommandRequest)(nil),  // 0: urdr.v1.PrepareCommandRequest
 	(*PrepareCommandResponse)(nil), // 1: urdr.v1.PrepareCommandResponse
 	(*LookupCommandRequest)(nil),   // 2: urdr.v1.LookupCommandRequest
 	(*LookupCommandResponse)(nil),  // 3: urdr.v1.LookupCommandResponse
 	(*UndecidedCommand)(nil),       // 4: urdr.v1.UndecidedCommand
-	(*CommandContract)(nil),        // 5: urdr.v1.CommandContract
-	(*Decision)(nil),               // 6: urdr.v1.Decision
+	(*ExecuteCommandRequest)(nil),  // 5: urdr.v1.ExecuteCommandRequest
+	(*ExecuteCommandResponse)(nil), // 6: urdr.v1.ExecuteCommandResponse
+	(*CommandContract)(nil),        // 7: urdr.v1.CommandContract
+	(*Decision)(nil),               // 8: urdr.v1.Decision
 }
 var file_urdr_v1_command_proto_depIdxs = []int32{
-	5, // 0: urdr.v1.PrepareCommandResponse.contract:type_name -> urdr.v1.CommandContract
-	6, // 1: urdr.v1.LookupCommandResponse.decision:type_name -> urdr.v1.Decision
+	7, // 0: urdr.v1.PrepareCommandResponse.contract:type_name -> urdr.v1.CommandContract
+	8, // 1: urdr.v1.LookupCommandResponse.decision:type_name -> urdr.v1.Decision
 	4, // 2: urdr.v1.LookupCommandResponse.undecided:type_name -> urdr.v1.UndecidedCommand
 	0, // 3: urdr.v1.CommandService.PrepareCommand:input_type -> urdr.v1.PrepareCommandRequest
 	2, // 4: urdr.v1.CommandService.LookupCommand:input_type -> urdr.v1.LookupCommandRequest
-	1, // 5: urdr.v1.CommandService.PrepareCommand:output_type -> urdr.v1.PrepareCommandResponse
-	3, // 6: urdr.v1.CommandService.LookupCommand:output_type -> urdr.v1.LookupCommandResponse
-	5, // [5:7] is the sub-list for method output_type
-	3, // [3:5] is the sub-list for method input_type
+	5, // 5: urdr.v1.CommandService.ExecuteCommand:input_type -> urdr.v1.ExecuteCommandRequest
+	1, // 6: urdr.v1.CommandService.PrepareCommand:output_type -> urdr.v1.PrepareCommandResponse
+	3, // 7: urdr.v1.CommandService.LookupCommand:output_type -> urdr.v1.LookupCommandResponse
+	6, // 8: urdr.v1.CommandService.ExecuteCommand:output_type -> urdr.v1.ExecuteCommandResponse
+	6, // [6:9] is the sub-list for method output_type
+	3, // [3:6] is the sub-list for method input_type
 	3, // [3:3] is the sub-list for extension type_name
 	3, // [3:3] is the sub-list for extension extendee
 	0, // [0:3] is the sub-list for field type_name
@@ -615,7 +777,7 @@ func file_urdr_v1_command_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_urdr_v1_command_proto_rawDesc), len(file_urdr_v1_command_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   5,
+			NumMessages:   7,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

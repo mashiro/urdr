@@ -65,7 +65,8 @@ type Scheduled struct {
 	Command string
 	Data    []byte
 	// TargetRules says how the command chose its streams when it was
-	// scheduled. Only a command with the same rules runs it.
+	// scheduled, or which it chose. Only a command that chooses them in the
+	// same way runs it.
 	TargetRules  string
 	Due          time.Time
 	TraceContext string

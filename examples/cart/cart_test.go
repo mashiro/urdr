@@ -129,7 +129,7 @@ func TestCreateCartMakesUpAnID(t *testing.T) {
 	}
 	// The first response may get lost. The prepared request says which decision
 	// it asks for, whatever server gets it.
-	create := cartv1.NewCartServiceCreateCartClient(c.CreateCart, urdrv1connect.NewCommandServiceClient(conn))
+	create := cartv1.NewCartServiceCreateCartClient(urdrv1connect.NewCommandServiceClient(conn))
 	saved, err := create.Prepare(ctx, req)
 	if err != nil {
 		t.Fatal(err)

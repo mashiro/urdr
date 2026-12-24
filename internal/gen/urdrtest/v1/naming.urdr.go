@@ -4,6 +4,7 @@
 package urdrtestv1
 
 import (
+	v2 "connectrpc.com/connect/v2"
 	context "context"
 	urdr "github.com/mashiro/urdr"
 	urdrv1connect "github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
@@ -36,24 +37,30 @@ func RespondUserServiceCreate[S any](urdrCommand *urdr.Command[S, *UserServiceCr
 }
 
 // NewUserServiceCreateClient returns the client of the RPC that can send a request
-// again without running it twice. call is the RPC, such as the Connect
-// client's method, and commands the client of the CommandService of the
-// same server.
-func NewUserServiceCreateClient(
-	call func(context.Context, *UserServiceCreateRequest) (*UserServiceCreateResponse, error),
-	commands urdrv1connect.CommandServiceClient,
-) *urdr.CommandClient[*UserServiceCreateRequest, *UserServiceCreateResponse] {
-	return urdr.NewCommandClient("/urdrtest.v1.UserService/Create", call, commands, (*UserServiceCreateRequest).GetString, (*UserServiceCreateRequest).SetString)
+// again without running it twice. commands is the client of the server's
+// CommandService, which has to serve this RPC (ServeUserServiceCreate).
+func NewUserServiceCreateClient(commands urdrv1connect.CommandServiceClient) *urdr.CommandClient[*UserServiceCreateRequest, *UserServiceCreateResponse] {
+	return urdr.NewCommandClient[*UserServiceCreateRequest, *UserServiceCreateResponse]("/urdrtest.v1.UserService/Create", commands, (*UserServiceCreateRequest).GetString, (*UserServiceCreateRequest).SetString)
 }
 
 // NewUserServiceCreateRemote sends this command from a reactor with durable retries.
-// call and commands are as for NewUserServiceCreateClient.
-func NewUserServiceCreateRemote(
-	call func(context.Context, *UserServiceCreateRequest) (*UserServiceCreateResponse, error),
-	commands urdrv1connect.CommandServiceClient,
-	opts ...urdr.RemoteOption,
-) *urdr.RemoteCommand[*UserServiceCreateRequest, *UserServiceCreateResponse] {
-	return urdr.NewRemoteCommand("urdrtest.v1.UserService.Create", "/urdrtest.v1.UserService/Create", call, commands, (*UserServiceCreateRequest).GetString, (*UserServiceCreateRequest).SetString, opts...)
+// commands is as for NewUserServiceCreateClient.
+func NewUserServiceCreateRemote(commands urdrv1connect.CommandServiceClient, opts ...urdr.RemoteOption) *urdr.RemoteCommand[*UserServiceCreateRequest, *UserServiceCreateResponse] {
+	return urdr.NewRemoteCommand[*UserServiceCreateRequest, *UserServiceCreateResponse]("urdrtest.v1.UserService.Create", "/urdrtest.v1.UserService/Create", commands, (*UserServiceCreateRequest).GetString, (*UserServiceCreateRequest).SetString, opts...)
+}
+
+// ServeUserServiceCreate lets the clients of the RPC send a request again. Pass it
+// to urdr.ServeCommands. handler is what serves the RPC and has to run
+// command, which needs urdr.WithAuthorization.
+func ServeUserServiceCreate[S any](command *urdr.Command[S, *UserServiceCreateRequest], handler urdr.Handler[*UserServiceCreateRequest, *UserServiceCreateResponse]) urdr.CommandRPC {
+	return urdr.ServeCommand("/urdrtest.v1.UserService/Create", command, handler)
+}
+
+// ForwardUserServiceCreate is ServeUserServiceCreate for a gateway. commands is the client of
+// the CommandService of the server that has the command. authorize checks the
+// callers of the gateway.
+func ForwardUserServiceCreate(commands urdrv1connect.CommandServiceClient, authorize func(context.Context, *UserServiceCreateRequest) *v2.Error) urdr.CommandRPC {
+	return urdr.ForwardCommand[*UserServiceCreateRequest, *UserServiceCreateResponse]("/urdrtest.v1.UserService/Create", commands, authorize)
 }
 
 // UserServiceCommands serves the command RPCs of UserService with their handlers

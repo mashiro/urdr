@@ -20,7 +20,7 @@ import (
 // Call c.Migrate before making the handler available to clients.
 func Handler(c urdr.Cell) http.Handler {
 	srv := connect.NewServer()
-	urdrv1connect.RegisterCellAtomicServiceHandler(srv, c)
+	urdrv1connect.RegisterCellAtomicServiceHandler(srv, atomicService{c})
 	urdrv1connect.RegisterCellStateServiceHandler(srv, c)
 	urdrv1connect.RegisterCellInspectServiceHandler(srv, c)
 	urdrv1connect.RegisterCellSubscribersServiceHandler(srv, c)
@@ -49,6 +49,47 @@ func (s storageService) Ack(ctx context.Context, req *v.AckRequest) (*v.AckRespo
 		req.SetPrefixGrantId("")
 	}
 	return s.Cell.Ack(ctx, req)
+}
+
+// CommitDecision restores the command ID sent separately for a prepared
+// request.
+func (s storageService) CommitDecision(ctx context.Context, req *v.CommitDecisionRequest) (*v.CommitDecisionResponse, error) {
+	req, err := receivedPrepared(req)
+	if err != nil {
+		return nil, err
+	}
+	return s.Cell.CommitDecision(ctx, req)
+}
+
+type atomicService struct{ urdr.CellAtomic }
+
+// CommitAtomic is as storageService.CommitDecision.
+func (s atomicService) CommitAtomic(ctx context.Context, req *v.CommitAtomicRequest) (*v.CommitAtomicResponse, error) {
+	for i, d := range req.GetDecisions() {
+		restored, err := receivedPrepared(d)
+		if err != nil {
+			return nil, err
+		}
+		if restored != d {
+			req = proto.CloneOf(req)
+			req.GetDecisions()[i] = restored
+		}
+	}
+	return s.CellAtomic.CommitAtomic(ctx, req)
+}
+
+func receivedPrepared(req *v.CommitDecisionRequest) (*v.CommitDecisionRequest, error) {
+	id := req.GetPreparedCommandId()
+	if id == "" {
+		return req, nil
+	}
+	if req.GetCommandId() != "" || !req.GetPrepared() {
+		return nil, connect.NewError(connect.CodeInvalidArgument, "invalid prepared decision")
+	}
+	req = proto.CloneOf(req)
+	req.SetCommandId(id)
+	req.SetPreparedCommandId("")
+	return req, nil
 }
 
 type infoService struct{ cell urdr.Cell }

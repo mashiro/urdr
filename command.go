@@ -2,6 +2,7 @@ package urdr
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"slices"
@@ -334,12 +335,12 @@ func (c *Command[S, C]) bind(opts []CommandOption[C], types ...string) *Command[
 			fail(span, err)
 			return ctx, engine.Failure(err)
 		}
-		if s.TargetRules != c.rules {
-			err := refusal(connect.CodeFailedPrecondition, ReasonTargetRulesChanged, "the command was scheduled for the target rules %q and this process has %q", s.TargetRules, c.rules)
+		err := c.sameTargets(s, m)
+		if err != nil {
 			fail(span, err)
 			return ctx, err
 		}
-		_, err := c.execute(withOrigin(ctx, s.Origin), m, s.Key, true)
+		_, err = c.execute(withOrigin(ctx, s.Origin), m, s.Key, true)
 		if err != nil && !decision.Final(err) {
 			fail(span, err)
 		}
@@ -348,7 +349,7 @@ func (c *Command[S, C]) bind(opts []CommandOption[C], types ...string) *Command[
 	if !ok {
 		panic(fmt.Sprintf("urdr: %s is already bound to a command", c.name))
 	}
-	c.app.commands[c.name] = boundCommand{msg: msg, streamTypes: slices.Compact(types), command: c}
+	c.app.commands[c.name] = boundCommand{msg: msg, streamTypes: slices.Compact(types)}
 	return c
 }
 
@@ -640,18 +641,17 @@ func accepted(name string, rejected *connect.Error, err error) error {
 // nothing when it is due. The schedule ends when the command was accepted or
 // its rejection recorded, or when it can never run because its stream was
 // deleted or its id taken. After any other error, such as the conflict of a
-// Unique claim, it is tried again later. So is a command whose target rules
-// (WithTargetRules) changed since it was scheduled: it stays until a process
-// with its rules runs it, or Unschedule removes it. A command that names no
-// stream id and has no WithNewID is InvalidArgument at once.
+// Unique claim, it is tried again later. So is a command that would now run on
+// other streams than when it was scheduled, because its target rules
+// (WithTargetRules) changed or, without a name for them, the streams that they
+// choose: it stays until a process with its rules runs it, or Unschedule
+// removes it. A command that names no stream id and has no WithNewID is
+// InvalidArgument at once.
 func (c *Command[S, C]) ScheduleAt(ctx context.Context, id string, at time.Time, cmd C) error {
 	if id == "" {
 		return connect.NewError(connect.CodeInvalidArgument, "a scheduled command needs an id")
 	}
 	if err := unprepared(cmd); err != nil {
-		return err
-	}
-	if err := c.schedulable(); err != nil {
 		return err
 	}
 	refs, err := c.named(cmd, appKey(id))
@@ -667,7 +667,7 @@ func (c *Command[S, C]) ScheduleAt(ctx context.Context, id string, at time.Time,
 		return engine.Failure(err)
 	}
 	sc := store.Scheduled{
-		Key: appKey(id), Command: c.name, Data: data, TargetRules: c.rules, Due: at, TraceContext: traceparent(ctx), Origin: originFrom(ctx),
+		Key: appKey(id), Command: c.name, Data: data, TargetRules: c.targets(refs), Due: at, TraceContext: traceparent(ctx), Origin: originFrom(ctx),
 	}
 
 	err = cellstate.Schedule(ctx, c.app.cell, sc)
@@ -677,11 +677,32 @@ func (c *Command[S, C]) ScheduleAt(ctx context.Context, id string, at time.Time,
 	return err
 }
 
-// schedulable refuses a command that would run on another stream, unnoticed,
-// when a deployment changes how it chooses its streams.
-func (c *Command[S, C]) schedulable() error {
+// targets describes how a scheduled command chose its streams. Without a name
+// for its rules, it is the streams that they chose.
+func (c *Command[S, C]) targets(refs []store.StreamRef) string {
+	if !c.unnamedRules {
+		return c.rules
+	}
+	var chosen []byte
+	for _, ref := range refs {
+		chosen = fmt.Appendf(chosen, "%q/%q\n", ref.Type, ref.ID)
+	}
+	digest := sha256.Sum256(chosen)
+	return fmt.Sprintf("%s streams %x", c.rules, digest[:16])
+}
+
+// sameTargets refuses a scheduled command that would now run on other streams.
+func (c *Command[S, C]) sameTargets(s store.Scheduled, cmd C) error {
+	now := c.rules
 	if c.unnamedRules {
-		return connect.Errorf(connect.CodeFailedPrecondition, "%s must name how it chooses its streams to be scheduled (WithTargetRules)", c.name)
+		refs, err := c.named(cmd, s.Key)
+		if err != nil {
+			return err
+		}
+		now = c.targets(refs)
+	}
+	if s.TargetRules != now {
+		return refusal(connect.CodeFailedPrecondition, ReasonTargetRulesChanged, "the command was scheduled for the target rules %q and this process has %q", s.TargetRules, now)
 	}
 	return nil
 }
@@ -712,19 +733,17 @@ func (c *Command[S, C]) Schedule(ctx context.Context, cause Cause, id string, at
 	if err := unprepared(cmd); err != nil {
 		return err
 	}
-	if err := c.schedulable(); err != nil {
-		return err
-	}
 	data, err := proto.Marshal(cmd)
 	if err != nil {
 		return err
 	}
 	key := rc.nextKey()
-	if _, err := c.named(cmd, key); err != nil {
+	refs, err := c.named(cmd, key)
+	if err != nil {
 		return err
 	}
 	rc.changeTimer(c.name, id, &store.Scheduled{
-		Key: key, Command: c.name, Data: data, TargetRules: c.rules, Due: at, TraceContext: traceparent(ctx), Origin: rc.origin,
+		Key: key, Command: c.name, Data: data, TargetRules: c.targets(refs), Due: at, TraceContext: traceparent(ctx), Origin: rc.origin,
 	})
 	return nil
 }

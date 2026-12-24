@@ -26,7 +26,8 @@ process. Canceling startup cannot interrupt a synchronous bind or undo it.
 Set `WithOutcomeRetention` in the store options of either database
 (`postgres` or `foundationdb`). Keep outcomes beyond the longest possible
 redelivery. Each outcome keeps the time that applied when it was recorded, so a
-shorter retention does not forget earlier ones sooner.
+shorter retention does not forget earlier ones sooner. See
+[Changing the outcome retention](#changing-the-outcome-retention).
 A failed audit blocks delivery even when command writes continue.
 
 For [speculative calls](API.md#speculative-execution), retry a lost reply
@@ -91,9 +92,11 @@ other error, `urdr.ReasonOf` says what to do:
 | `TARGET_RULES_CHANGED` | A deployment changed how requests choose their streams | Route the request to a server with the old rules. Keep one until these requests are settled |
 | `OUTCOME_UNKNOWN` | The request is from before a restore, which kept no outcome of it | Compare the business data with the caller's. Issue a new request only if the effect is missing |
 | `OUTCOME_OF_OTHER_EPOCH` | The outcome was committed in another epoch than the request names | The same |
-| `RESEND_EXPIRED` | The server forgets outcomes, and the time to decide the request is over | The same |
+| `RESEND_UNDECIDED` | This server does not decide the request now, but it or another one may do so or have done so: the time to decide it ended less than a minute ago, or does not fit the server's retention | Send the same request again later. If it lasts, see [Changing the outcome retention](#changing-the-outcome-retention) |
+| `RESEND_EXPIRED` | The server forgets outcomes, and no server decides the request any more | The same as for `OUTCOME_UNKNOWN` |
+| `REQUEST_CHANGED` | An interceptor or the RPC's handler changed the prepared request. Nothing was decided | Fix the server as in [API.md](API.md#sending-a-command-again), then send the same request again |
 | `SOURCE_MISMATCH` | The request is for another application, or the server's Cell now holds another application's log | Check the endpoint of the client, then see [A Cell of another application](#a-cell-of-another-application) |
-| `COMMAND_ID_REUSED` | The id belongs to another request on the stream | Fix the caller |
+| `COMMAND_ID_REUSED` | The id belongs to another request on the stream | Fix the caller. It does not prove that the refused request never ran, because an earlier outcome can have been forgotten and the id taken by another request since |
 | `STREAM_DELETED` | A stream of the command was deleted | `Lookup` returns an earlier decision |
 
 During a rolling deployment that changes the target rules, both versions
@@ -103,12 +106,55 @@ client's retries reach the right one as long as it runs. Keep some servers of
 the old version until the clients have no errors with `TARGET_RULES_CHANGED`,
 or deploy such a change as a new RPC.
 
-Clients that prepare requests need servers with `urdr.v1.CommandService`.
-Deploy the servers first. Until then a client gets `Unimplemented` and sends
-nothing. An old server that gets a prepared request does not check it, so
-finish that deployment before you change target rules or restore a database.
-A client that still asks through the command's own RPC gets `InvalidArgument`
-from a new server.
+Clients that prepare requests need servers that name their RPCs in
+`urdr.ServeCommands`. Deploy the servers first. A server without the service,
+also one that you roll back to, answers `Unimplemented` and decides nothing.
+The client does not fall back to the command's own RPC. While both versions
+run, some attempts get `Unimplemented`. Send the same request again. If
+you roll back all servers, prepared requests wait until the new version is back.
+A server whose Cell is reached over HTTP needs a Cell server of the
+new version too. An old Cell server refuses the commit of a prepared request
+because its command id is empty. Deploy the Cell servers before the
+application servers. Commands that were not prepared work with both.
+
+A client from before the service sends its prepared requests to the command's
+own RPC. A new server refuses them with `InvalidArgument` and decides nothing.
+Deploy such clients again, and settle what they had sent by comparing the
+business data. Their requests cannot be looked up by an old server.
+
+Keep these requirements in mind for every server that serves the service:
+
+- The clocks of all processes that use one Cell, and of the Cell's servers, are
+  within one minute of each other. Outside of it, a request can be reported as
+  expired and still be decided by a process with a slow clock, or be decided
+  twice when an outcome is removed too early. Alert on clock offsets
+  well below one minute.
+- Checks by the path in HTTP middleware or a proxy see
+  `/urdr.v1.CommandService/…` for every command. Do not treat them as a check of
+  the command.
+
+### Changing the outcome retention
+
+Changing `WithOutcomeRetention` affects prepared requests that are not settled:
+
+| Change | What happens to a request that was prepared before |
+| --- | --- |
+| Shorter | It gets `RESEND_UNDECIDED` until its time is at most the new retention and one minute away. Then it is decided until its time is over. |
+| From never forgetting to a retention | It has no time, so it gets `RESEND_UNDECIDED` as long as the server has a retention. An outcome that was recorded is still returned |
+| Longer, or never forgetting again | It is decided until its time is over, as before |
+
+A server never keeps an outcome for longer than its retention, one minute more
+at most, because a request asks for it. Settle the requests without a time
+before you set a retention for the first time: let the clients send them
+until they have an outcome, then change the servers. If some are left
+afterwards, remove the retention again, let the clients finish, and set it
+again. Outcomes that were recorded in between without a retention stay forever.
+
+While servers with different retentions run together, one of them can answer
+`RESEND_UNDECIDED` and another decide the same request. That is safe. A clock
+that jumps back by more than a minute, or a client that prepares with a
+[fixed contract](API.md#sending-a-command-again) and has a clock that is more
+than one minute ahead, leads to `RESEND_UNDECIDED` too.
 
 ### A Cell of another application
 
@@ -164,7 +210,10 @@ carries a `urdr.v1.Decision`.
 | Too many commands wait for the stream (`WithMaxQueued`). `Load` does not run | `ResourceExhausted`, `TARGET_OVERLOADED` | No |
 | The server would choose other streams for the prepared request | `FailedPrecondition`, `TARGET_RULES_CHANGED` | No |
 | The prepared request is from before a restore and has no outcome | `FailedPrecondition`, `OUTCOME_UNKNOWN` | No |
-| The time to decide the prepared request is over and it has no outcome | `FailedPrecondition`, `RESEND_EXPIRED` | No |
+| The time to decide the prepared request is over by less than a minute or does not fit the server's retention, and it has no outcome | `FailedPrecondition`, `RESEND_UNDECIDED` | No |
+| The time to decide the prepared request is over for every server and it has no outcome | `FailedPrecondition`, `RESEND_EXPIRED` | No |
+| An interceptor or the handler changed the prepared request | `InvalidArgument`, `REQUEST_CHANGED` | No |
+| The server does not name the command's RPC in `ServeCommands` | `Unimplemented` | No |
 | `urdr.Unique` claim collision | `AlreadyExists` | No |
 | A stream of the command was deleted | `FailedPrecondition` | No |
 | Handler returned a non-Connect error, or `Unavailable`, `Internal`, `Unknown`, `Aborted`, `Canceled`, `DeadlineExceeded` | `Internal` or that code | No |
@@ -617,6 +666,10 @@ If you restore to a point in time before recent commits:
    ```
 4. Resend a command id known to be in the backup and verify it replays its
    recorded outcome without appending a new event.
+5. Give clients and reactors with a
+   [fixed contract](API.md#sending-a-command-again) the contract of the restored
+   database, after their earlier requests are settled. Until then the
+   server refuses their requests.
 
 ## PostgreSQL transaction performance
 
@@ -677,8 +730,9 @@ Remote delivery is at least once. Keep destination command outcomes for the enti
 supported outage/replay period (the destination store's `WithOutcomeRetention` must reflect this).
 A source refuses a destination that forgets them until `WithRemoteRetention`
 allows it. The destination then decides a request only for that long after its
-event was recorded. An event that waited longer fails with `RESEND_EXPIRED`
-unless its outcome is still there.
+event was recorded. An event that waited longer fails with `RESEND_UNDECIDED`
+for one minute and with `RESEND_EXPIRED` after it, unless its outcome is still
+there.
 The request and response steps are written when the reaction fails or gives up on
 its event; a reaction that finishes writes neither. A reaction that runs again with
 nothing recorded (its process stopped) sends its request again under the same
@@ -695,11 +749,44 @@ is prepared for the new state and does not fail.
 A record of an unresolved `SendDelivery` lives only in its process. Drain or
 pause the reactors that send to a destination before you restore it or change
 its target rules. Otherwise a source process that stops in between prepares a
-request again that the destination may have run. When a process logs that the
+request again that the destination may have run. `WithRemoteContract` removes
+this case: every attempt then names the same contract, and the destination
+refuses all of them after such a change. Before you configure the new contract,
+handle or skip the events that failed.
+
+When a process logs that the
 outcomes of 1000 earlier sends are unknown, it sends nothing new to that
-destination until the outage ends or the events are handled or skipped. A source
+destination until the outage ends or the events are handled or skipped. With
+each new event it checks up to 64 of them for whether their event is done, also
+in another process, and goes on as soon as there is room. It never drops a send
+whose event is not done to make room. A source
 restart after destination commit retries the same identity. HTTP authorization and
 service credentials belong to the configured typed client.
+
+### Events older than the remote retention
+
+With `WithRemoteRetention`, an event is not sent once it is older than that.
+This happens after a long stop, and also when a new reactor starts at the
+beginning of the log and finds old events. The source has no durable record of
+what it sent, so it cannot tell an event that was never sent from one whose
+outcome the destination has forgotten. It stops with `RESEND_EXPIRED` instead of
+sending the command a second time.
+
+1. Start a new reactor from the current end of the log
+   (`urdr.FromNow`) when old events need no effect.
+2. For a reactor that is stopped, read the request that the failed
+   event recorded, and compare the destination's business data with it.
+3. If the effect is there, skip the event. If it is missing, run the command at
+   the destination under a new command id, then skip the event.
+4. To send a long history on purpose, have the destination keep outcomes
+   forever, and send without `WithRemoteRetention` before the first event is
+   sent.
+
+Sending such events without an operator needs a durable record in the source,
+written before the first send, that says which contract the send has. urdr does
+not have one today.
+
+### A stalled destination
 
 A stalled destination parks the streams that need it, and stalls a shard of the
 reactor once `WithMaxParked` of its streams are parked. Unrelated cells have

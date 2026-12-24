@@ -10,6 +10,7 @@ import (
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
+	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
 	"github.com/mashiro/urdr/internal/cellatomic"
 	"github.com/mashiro/urdr/internal/decision"
@@ -30,6 +31,7 @@ type RemoteCommand[C, R proto.Message] struct {
 // RemoteOption configures remote execution.
 type RemoteOption func(*remoteOptions)
 type remoteOptions struct {
+	contract  *v.CommandContract
 	timeout   time.Duration
 	retention time.Duration
 }
@@ -62,11 +64,28 @@ func WithRemoteRetention(least time.Duration) RemoteOption {
 	return func(o *remoteOptions) { o.retention = least }
 }
 
-// NewRemoteCommand wraps a typed RPC method and what else NewCommandClient
-// takes. name is a stable logical destination/operation name; changing
+// WithRemoteContract prepares every request for this contract instead of asking
+// the destination before each one (CommandClient.Contract). An ordinary send
+// then takes one round trip.
+//
+// Keep the contract in the application's configuration, the same for all of
+// its processes. A send that is repeated after its process stopped then has the
+// contract of the first attempt, so a restore or a change of the target rules
+// in between cannot run the command a second time. The destination refuses
+// every send after such a change. Resolve the unfinished events first, and
+// configure the new contract then.
+func WithRemoteContract(contract *v.CommandContract) RemoteOption {
+	if contract.GetSource() == "" || contract.GetEpoch() == "" || contract.GetTargetRules() == "" {
+		panic("urdr: the remote contract is not complete")
+	}
+	contract = proto.CloneOf(contract)
+	return func(o *remoteOptions) { o.contract = contract }
+}
+
+// NewRemoteCommand names what NewCommandClient makes. name is a stable logical destination/operation name; changing
 // endpoints must not change it. Prefer the generated
 // New<Service><Method>Remote constructor.
-func NewRemoteCommand[C, R proto.Message](name, procedure string, call func(context.Context, C) (R, error), commands urdrv1connect.CommandServiceClient, commandID func(C) string, setCommandID func(C, string), opts ...RemoteOption) *RemoteCommand[C, R] {
+func NewRemoteCommand[C, R proto.Message](name, procedure string, commands urdrv1connect.CommandServiceClient, commandID func(C) string, setCommandID func(C, string), opts ...RemoteOption) *RemoteCommand[C, R] {
 	if name == "" || utf8.RuneCountInString(name) > 200 {
 		panic("urdr: remote command needs a name of at most 200 characters")
 	}
@@ -74,18 +93,33 @@ func NewRemoteCommand[C, R proto.Message](name, procedure string, call func(cont
 	for _, opt := range opts {
 		opt(&o)
 	}
-	return &RemoteCommand[C, R]{name: name, client: NewCommandClient(procedure, call, commands, commandID, setCommandID), remoteOptions: o}
+	client := NewCommandClient[C, R](procedure, commands, commandID, setCommandID)
+	if o.contract != nil {
+		fixed, err := client.WithContract(o.contract)
+		if err != nil {
+			panic(fmt.Sprintf("urdr: the contract of %s: %v", name, err))
+		}
+		client = fixed
+	}
+	return &RemoteCommand[C, R]{name: name, client: client, remoteOptions: o}
 }
 
 // prepare fixes what the destination must agree on before the first send, for
 // an event that was recorded at the given time.
 func (c *RemoteCommand[C, R]) prepare(ctx context.Context, request C, recorded time.Time) (C, error) {
-	request, contract, err := c.client.prepare(ctx, request)
-	if err != nil {
-		return request, err
+	contract := c.contract
+	if contract == nil {
+		var err error
+		if contract, err = c.client.Contract(ctx, request); err != nil {
+			return request, err
+		}
 	}
 	if kept := contract.GetOutcomeRetention(); kept != nil && (c.retention == 0 || kept.AsDuration() < c.retention) {
 		return request, connect.Errorf(connect.CodeFailedPrecondition, "%s forgets command ids after %v, so a request sent again could run twice; allow it with WithRemoteRetention", c.name, kept.AsDuration())
+	}
+	request, err := prepared(proto.CloneOf(request), c.client.commandID, contract, c.client.setCommandID)
+	if err != nil {
+		return request, err
 	}
 	if c.retention > 0 {
 		// An earlier attempt may have been prepared when the destination
@@ -154,6 +188,7 @@ func (c *RemoteCommand[C, R]) Send(ctx context.Context, cause Cause, effect stri
 	changed := func() error {
 		return connect.Errorf(connect.CodeFailedPrecondition, "remote effect %q on %q changed its request", effect, c.name)
 	}
+	taken := func(err error) error { return c.taken(effect, err) }
 	// The destination answers a request sent again from its record, and
 	// holds the command id for the request it took, so the request and the
 	// response are late steps: written when the reaction does not finish.
@@ -168,21 +203,25 @@ func (c *RemoteCommand[C, R]) Send(ctx context.Context, cause Cause, effect stri
 	if !sends(saved, request) {
 		return result, nil, changed()
 	}
-	reused := false
+	var reused error
 	result, err = stepResult(ctx, cause, step+"/response", true, func(ctx context.Context) (R, error) {
 		attempt, cancel := context.WithTimeout(ctx, c.timeout)
 		defer cancel()
 		response, callErr := c.client.Execute(attempt, saved)
-		reused = cellatomic.IDReused(callErr)
+		if cellatomic.IDReused(callErr) {
+			reused = callErr
+		}
 		_, rejected, _ = settled(response, callErr)
 		return response, callErr
 	})
-	if reused {
-		// The destination took another request under the command id: the
-		// one this reaction sent before it ran again with nothing recorded.
-		// This one is not what the reaction sent, and is not recorded as it.
+	if reused != nil {
+		// The destination took another request under the command id, such as
+		// one that this reaction sent before it ran again with nothing
+		// recorded. This one is not recorded as what the reaction sent. That
+		// does not say whether the effect happened, so nothing is sent under
+		// another id.
 		rc.unlate(step + "/request")
-		return result, nil, changed()
+		return result, nil, taken(reused)
 	}
 	if rejected != nil {
 		return result, rejected, nil
@@ -191,6 +230,14 @@ func (c *RemoteCommand[C, R]) Send(ctx context.Context, cause Cause, effect stri
 		return result, nil, fmt.Errorf("remote %s effect %s: %w", c.name, effect, err)
 	}
 	return result, nil, nil
+}
+
+// taken explains that the destination has decided another request under the
+// effect's command id. It keeps the reason.
+func (c *RemoteCommand[C, R]) taken(effect string, err error) error {
+	return cellatomic.WithReason(connect.Errorf(connect.CodeFailedPrecondition,
+		"remote effect %q on %q changed its request: the destination decided another one under its command id; find out what it did before you send anything else for it", effect, c.name).WithCause(decision.Undecided(err)),
+		cellatomic.IDReusedReason)
 }
 
 // SendDelivery sends the request to a remote service on behalf of an observer
@@ -234,11 +281,12 @@ func (c *RemoteCommand[C, R]) SendDelivery(ctx context.Context, d EventDelivery,
 		return result, nil, connect.Errorf(connect.CodeFailedPrecondition, "remote effect %q on %q changed its request", effect, c.name)
 	}
 	response, callErr := c.client.Execute(attempt, saved.(C))
-	if callErr == nil || decision.Final(callErr) || cellatomic.IDReused(callErr) {
-		c.unresolved.drop(key)
-	}
 	if cellatomic.IDReused(callErr) {
-		return result, nil, connect.Errorf(connect.CodeFailedPrecondition, "remote effect %q on %q changed its request", effect, c.name).WithCause(callErr)
+		// Something was decided under the id, so the request stays held.
+		return result, nil, c.taken(effect, callErr)
+	}
+	if callErr == nil || decision.Final(callErr) {
+		c.unresolved.drop(key)
 	}
 	response, rejected, callErr = settled(response, callErr)
 	if callErr != nil {

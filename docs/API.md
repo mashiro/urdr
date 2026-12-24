@@ -301,8 +301,9 @@ The token covers every event on both streams. See
   the stream, and change it whenever that function could choose another one
   for a request that was already sent. Binding a command by hand panics
   without this option when the command has an ID and its request a
-  `urdr.v1.Resend`. `Schedule` and `ScheduleAt` return `FailedPrecondition`
-  without it.
+  `urdr.v1.Resend`. `Schedule` and `ScheduleAt` do not need it. Without it,
+  they store a digest of the streams that the command has then, and the command
+  fails when it would run on other ones.
 - `urdr.WithExpectedVersion(func(C) uint64)`: rejects with `Aborted` (not
   recorded) when the stream's current version differs from a non-zero
   expected version. For `Send`/scheduled commands, returns
@@ -368,8 +369,7 @@ decided. The generated client makes it safe to ask again:
 
 ```go
 conn := connect.NewClient(connecthttp.NewTransport(http.DefaultClient, url))
-cartClient := cartv1connect.NewCartServiceClient(conn)
-addItem := cartv1.NewCartServiceAddItemClient(cartClient.AddItem, urdrv1connect.NewCommandServiceClient(conn))
+addItem := cartv1.NewCartServiceAddItemClient(urdrv1connect.NewCommandServiceClient(conn))
 
 req, err := addItem.Prepare(ctx, cartv1.AddItemRequest_builder{CartId: id, Sku: sku, Quantity: 1}.Build())
 if err != nil {
@@ -401,43 +401,120 @@ A prepared request never changes. `Prepare` returns it as it is, and no
 refusal makes the client prepare it again: a server that refuses a request
 does not know whether an earlier attempt was decided.
 
-**The command service.** `Prepare` and `Lookup` ask `urdr.v1.CommandService`
-and not the command's own RPC, so that a question can never run the command.
-`App.Handler` and `App.Serve` serve it beside every service that has a command
-with a `Resend`. A server without it, such as one from before the command had a
-`Resend`, answers `Unimplemented`. The client then returns that error and has
-sent nothing.
+**The server names what can be sent again.** The client uses only
+`urdr.v1.CommandService`. It has one RPC to prepare a request, one to look up
+its decision and one to execute it. A server serves none of them until it names
+the RPCs of its commands:
 
-Preparing costs one more round trip for each new request. The client keeps no
-answer for later requests, because the server may have been deployed or
-restored since, and a request that is prepared for the state before that can
-never run. When the rules change or the database is restored between `Prepare`
-and the first `Execute`, the request is refused in the same way as one that was
-sent before. The server cannot tell them apart.
+```go
+addItem := cartv1.NewCartServiceAddItemCommand(carts, handler, urdr.WithAuthorization(mayChangeCart))
+server := &CartServer{AddItem: cartv1.RespondCartServiceAddItem(addItem)}
 
-A question needs the same permission as the command. The interceptors that you
-pass to `App.Handler` or `App.Serve` see it as a call of the command's own RPC
-with the command's request, and then `WithAuthorization` runs. The RPC's
-handler does not run. HTTP middleware and the interceptors of extensions see
-the procedures of `urdr.v1.CommandService`.
+app.Handler(
+	cartv1connect.ServeCartService(server),
+	urdr.ServeCommands(cartv1.ServeCartServiceAddItem(addItem, server.AddItem)),
+)
+```
 
-- A server that you build with `connect.NewServer` has to register the
-  service: `urdrv1connect.RegisterCommandServiceHandler(server,
-  urdr.NewCommandService(app))`. `WithAuthorization` still runs, but your
-  interceptors see the command service and not the command. Authorize in the
-  command, or do not register the service.
-- In the server's process, pass `urdr.NewCommandService(app)` to the generated
-  constructor. A `Command` also has the same `Prepare`, `Execute` and `Lookup`.
-- A gateway that serves a command with `urdr.Forward` passes the questions on
-  with `urdr.ForwardCommands(urdrv1connect.NewCommandServiceClient(conn))`.
-- A handler that you write for a command RPC passes the request with its
-  `Resend` to `Execute` and the result's `Decision` to the response. If it
-  leaves out one of them, `Execute` of the client says that the outcome is
-  unknown, and a repetition is not protected from a restore or a deployment.
+- The second argument is what serves the RPC, also when you write it by hand. It
+  has to pass the request with its `Resend` to `Execute` of the command, and the
+  `Decision` of the result to the response. A handler that drops the `Resend`
+  is refused with `ReasonRequestChanged` and decides nothing. A handler that
+  drops the `Decision` gives the client the error `Unknown`, never a success.
+- The command needs `WithAuthorization`. A question does not run the handler,
+  so a check that exists only there would not protect it. Without the option,
+  `ServeCart…` panics when the process starts. Pass
+  `urdr.AllowEveryone[*cartv1.AddItemRequest]` when every caller of the server
+  may run the command and learn what was decided.
+- `App.Handler` and `App.Serve` panic when the server does not serve the RPC
+  itself, or when it is named twice, such as once as a command of this process
+  and once as a forwarded one.
+- Everything else, such as a command that only reactors send, is
+  `Unimplemented` with the same answer as an RPC that does not exist.
+
+`Prepare`, `Lookup` and `Execute` all run `WithAuthorization` before they
+look at anything. A caller who is refused gets the same error whether or not
+the command was decided.
+
+**What interceptors and middleware see.**
+
+| Call | Interceptors, also of extensions | HTTP middleware |
+| --- | --- | --- |
+| Execute | The command's own RPC with its request and response | `/urdr.v1.CommandService/ExecuteCommand` |
+| Prepare and look up | An RPC of `urdr.v1.CommandService`, never the command. `urdr.QuestionFrom(ctx)` tells which command it is about | `/urdr.v1.CommandService/PrepareCommand` and `…/LookupCommand` |
+
+So an interceptor that audits, bills or notifies when a command's RPC succeeds
+does not count a question. One that allows callers by the procedure has to
+allow the questions too, and checks `Question.Procedure` for them. Middleware
+that allows callers by the path cannot tell the commands apart. Move such a
+check to `WithAuthorization` or to an interceptor before you name the command
+in `ServeCommands`.
+
+An interceptor or a handler must not change a prepared request, because the
+digest is of the input that the client sent. The server refuses a changed one
+with `ReasonRequestChanged` before it decides anything. If an interceptor
+fills in defaults, such as a tenant from the credentials, do one of these
+before you name the command:
+
+1. Put the value into the context and read it in the handler or in `Load`.
+2. Have the client set the field, and only compare it in the interceptor or in
+   `WithAuthorization`.
+3. Do it in the command's handler, which gets the request after the digest was
+   checked.
+
+Clients without a prepared request keep calling the RPC as before.
+
+**One path for a prepared request.** A server from before this service does
+not know the `Resend` and would run the command without looking at it. So the
+client never sends a prepared request to the command's own RPC, also not when
+the server answers `Unimplemented`. Then nothing was decided. In the
+other direction, a server refuses a prepared request that arrives on the
+command's own RPC with `InvalidArgument`.
+
+**One round trip for each request.** Preparing takes one more round trip for
+each new request, because the client asks for the server's contract: its
+source and epoch, the target rules and how long it keeps outcomes. A
+client that sends many requests can fix the contract when it starts:
+
+```go
+contract, err := addItem.Contract(ctx, anyRequest) // asks the server once
+if err != nil { return err }
+addItem, err = addItem.WithContract(contract)
+if err != nil { return err }
+
+req, err := addItem.PrepareFixed(request) // asks nobody
+res, err := addItem.Execute(ctx, req)     // one round trip
+```
+
+The client never replaces a fixed contract by itself. After a restore of the
+server's database or a change of its target rules, the server refuses all
+requests of this client, also new ones, with `ReasonOutcomeUnknown`,
+`ReasonSourceMismatch` or `ReasonTargetRulesChanged`. Only the application
+knows which of its requests were sent before. Settle those with the contract
+they have, then make a client with the new contract. Do not ask for a new
+contract when a request fails, and never prepare a sent request again. `Prepare`
+always asks the server, also with a fixed contract.
+
+Without `WithContract`, a change between `Prepare` and the first `Execute`
+refuses the request in the same way as one that was sent before. The server
+cannot tell them apart.
+
+**Other servers and clients.**
+
+- For a server that you build with `connect.NewServer`, make the service with
+  `commands := urdr.NewCommandService(cartv1.ServeCartServiceAddItem(addItem, server.AddItem))`.
+  Pass `commands.Interceptor()` as the first interceptor and call
+  `commands.Register(server)`. Interceptors then see what the table above says.
+- In the server's process, pass such a service to the generated client. A
+  `Command` also has the same `Prepare`, `Execute` and `Lookup`.
+- A gateway names `cartv1.ForwardCartServiceAddItem(commands, mayChangeCart)`
+  with the client of the other server's command service. It checks its own
+  callers with `mayChangeCart` before it forwards anything, because the server
+  behind it may see only the gateway's credentials.
 
 An incomplete `Resend`, or one with a field that the server does not know, is
-`InvalidArgument`. No field turns `Execute` into a lookup: when it returns no
-error, the command was accepted.
+`InvalidArgument`. `Execute` never becomes a lookup: when it returns no error,
+the command was accepted.
 
 **What an answer proves.** Without an error the command was accepted. For an
 error, ask in this order:
@@ -452,9 +529,11 @@ error, ask in this order:
 | `ReasonTargetRulesChanged` | The server now chooses streams differently | See below |
 | `ReasonOutcomeUnknown` | The request is from before a restore and has no outcome | Compare the business data before issuing a new request |
 | `ReasonOutcomeOfOtherEpoch` | The outcome was committed in another epoch than the request names | The same |
-| `ReasonResendExpired` | The server forgets outcomes, and the time to decide this request is over | The same |
+| `ReasonResendUndecided` | The server does not decide the request now, but this or another server may do it or have done it | Send the same request again later. See [below](#when-the-server-forgets-outcomes) |
+| `ReasonResendExpired` | No server decides the request any more, and an outcome may have been forgotten | Compare the business data before issuing a new request |
+| `ReasonRequestChanged` | An interceptor or the handler changed the request | Fix the server, then send the same request again |
 | `ReasonSourceMismatch` | The request was prepared for another application, or the server's Cell now holds the log of another one | Send it to the right one, or see [Operations](OPERATIONS.md#a-cell-of-another-application) |
-| `ReasonCommandIDReused` | The command ID belongs to another request on the stream | Fix the caller |
+| `ReasonCommandIDReused` | The command ID belongs to another request on the stream | Fix the caller. It does not prove that this request never ran: an earlier outcome may have been forgotten since |
 | `ReasonStreamDeleted` | The stream was deleted | `Lookup` still finds an earlier decision |
 
 3. After any other error the outcome is unknown. Send the same prepared
@@ -476,15 +555,39 @@ since. When it returns nil, an earlier attempt may still be on its way and be
 decided later. Nil always comes from a server that confirmed it for this
 request. An empty or foreign answer is the error `Unknown`.
 
-**When the server forgets outcomes.** By default outcomes are kept forever, and
-a prepared request can be sent again at any time. With `WithOutcomeRetention`
-the server decides a prepared request only until the time in it, and keeps the
-outcome at least that long. After it, `Execute` and `Lookup` still return an
-outcome that is there, and otherwise `ReasonResendExpired`. That error does not
-say whether the command ran. A request without a `Resend` has no such time: a
-repetition after the retention runs the command again.
+#### When the server forgets outcomes
 
-**Changing how streams are chosen.** Suppose version 1 of a server moves
+By default outcomes are kept forever, and a prepared request can be sent again
+at any time. With `WithOutcomeRetention` of r, `Prepare` names a time d that is
+r from now:
+
+| Time on the server | A request without an outcome |
+| --- | --- |
+| before d | is decided. `Lookup` returns nil |
+| from d, for one minute | is refused with `ReasonResendUndecided`, because a server with a slower clock may still decide it |
+| after that | is refused with `ReasonResendExpired`, and no server decides it any more |
+
+An outcome that is still there is returned at any time. The server keeps it
+at least until d and one minute. `ReasonResendExpired` does not say whether the
+command ran.
+
+These rules hold as long as the clocks of all servers are within one minute of
+each other. Keep them synchronized.
+
+A server does not keep an outcome longer than r because a request asks for it.
+A request whose d is more than r and one minute away gets
+`ReasonResendUndecided`, for example after the retention was made shorter. The
+same request is decided once d is near enough. A request from a time when the
+server forgot nothing has no d. It gets `ReasonResendUndecided` as long as
+the server has a retention. See
+[Operations](OPERATIONS.md#changing-the-outcome-retention).
+
+A request without a `Resend` has no such time: a repetition after the retention
+runs the command again.
+
+#### Changing how streams are chosen
+
+Suppose version 1 of a server moves
 money from A to B, and version 2 reads the target from another field, which
 says C. A request that was sent to version 1 and got no answer is refused by
 version 2 with `ReasonTargetRulesChanged`. It may have been decided on B. Keep
@@ -492,7 +595,7 @@ a server with the old rules until its requests are settled, or make the change
 a new RPC. An App takes one command for each request message. To look the
 decision up in a process of the new version, bind a command with the old
 accessors and the old `WithTargetRules` name in a second App on the same Cell.
-Scheduled commands keep their target rules in the same way.
+Scheduled commands keep their streams in the same way.
 
 Renaming a field changes nothing, because the rules name field numbers. The
 stream types and the use of `WithNewID` are part of the rules. With an empty
@@ -507,8 +610,9 @@ It is not protected from a restore or a change of the rules.
 An App decides the commands on one stream in the order they came, so that they
 do not overtake each other. A command first looks for a recorded outcome and
 loads its input. Then it waits for its turn, folds the state, decides and
-commits. A command with an ID that had to wait looks for the outcome once more,
-because the command before it may have been a copy of the same request. A
+commits. When another copy of the same request, which has the same command ID,
+had its turn while a command waited, the command looks for the outcome once
+more. Waiting for other commands costs no second lookup. A
 command on two streams waits for one after the other, always in the same order.
 
 `urdr.WithMaxQueued(n)` limits how many commands may wait for one stream (128
@@ -624,7 +728,9 @@ for a field that means something else.
 - `New<Service><RPC>Client`, a `urdr.CommandClient` that can
   [send a request again](#sending-a-command-again), and
   `New<Service><RPC>Remote` for reactors, when the request marks a command ID.
-  Both take the RPC and the client of the server's `urdr.v1.CommandService`
+  Both take the client of the server's `urdr.v1.CommandService`
+- `Serve<Service><RPC>` and `Forward<Service><RPC>` for the same RPCs, which a
+  server or a gateway passes to `urdr.ServeCommands`
 - `<Service>Commands` and `Bind<Service>Commands`
 - `New<Service><RPC>Query` (`urdr.StateQuery` for a query that marks a
   stream; `urdr.AwaitQuery` taking `urdr.Awaiter` for one that marks `after`)
@@ -1207,7 +1313,7 @@ app := urdr.New(cell,
 - **The other side of a command client**: `urdrtest.Destination(handle)` wraps
   a function as the RPC of an application that remembers its decisions, for
   tests of a `CommandClient` or `RemoteCommand` without that application. It
-  returns the RPC and its command service, which a generated constructor takes:
+  returns the command service, which a generated constructor takes:
   `cartv1.NewCartServiceAddItemRemote(urdrtest.Destination(handle))`.
 - **App tests without an event database or cgo**. Pass
   `urdrtest.NewCluster()` to `urdr.New`. To configure retention
@@ -1551,12 +1657,12 @@ tables and new receipts, then
 Events and unique claims commit together. Application handlers run asynchronously.
 
 For commands with a proto `command_id`, code generation provides
-`New<Service><Method>Remote(call, commands, ...urdr.RemoteOption)`. Pass a typed
-Connect client method and the client of the destination's
-[command service](#sending-a-command-again). In a reactor:
+`New<Service><Method>Remote(commands, ...urdr.RemoteOption)`. Pass the client of
+the destination's [command service](#sending-a-command-again), which has to
+name the RPC in `urdr.ServeCommands`. In a reactor:
 
 ```go
-addItem := cartv1.NewCartServiceAddItemRemote(cartClient.AddItem, urdrv1connect.NewCommandServiceClient(conn))
+addItem := cartv1.NewCartServiceAddItemRemote(urdrv1connect.NewCommandServiceClient(conn))
 // Inside the reaction, with a typed request and its triggering reaction:
 response, rejected, err := addItem.Send(ctx, reaction, "add-item", request)
 if err != nil { return err } // durable reactor retry, including unknown outcomes
@@ -1592,8 +1698,8 @@ necessary. `rejected` holds only what the destination recorded for this request
 (`urdr.DecisionOf`). Every other error is `err`, whatever its code is.
 
 The request is [prepared](#sending-a-command-again) for the destination before
-its first send, which costs one more round trip for each effect. A new event is
-always prepared for the destination as it is now. A retry with this record is
+its first send, which costs one more round trip for each effect. An event that
+was not sent before is prepared for the destination as it is now. A retry with this record is
 refused when the destination was restored or changed its target rules since,
 and needs an operator (`urdr.ReasonOf`). urdr does not prepare it again by
 itself, because a refusal does not prove that no attempt was decided.
@@ -1601,7 +1707,16 @@ itself, because a refusal does not prove that no attempt was decided.
 A process that stops before the record is written prepares the request again,
 for the destination as it is then. If the destination was restored or changed
 its rules in between, the command can run twice. urdr has no durable record of
-a send before the send. `SendDelivery` keeps the record only in its process, at
+a send before the send.
+
+`WithRemoteContract(contract)` closes this gap and saves the round trip. It
+prepares every send for the contract that `CommandClient.Contract` returned
+once. Keep the contract in the application's configuration, the same for all of
+its processes. The destination then refuses every send after a restore or a
+change of its rules, also of new events, until an operator has resolved the
+unfinished events and configured the new contract.
+
+`SendDelivery` keeps the record only in its process, at
 most 1000 of them for each `RemoteCommand`. It forgets one when the outcome is
 known or its reactor is done with the event. When there is no room, a send for
 another event is `Unavailable` and sends nothing.
@@ -1609,10 +1724,14 @@ another event is `Unavailable` and sends nothing.
 A destination that forgets command IDs is refused with `FailedPrecondition`
 until `WithRemoteRetention(least)` allows it. The destination then decides a
 request only until `least` after its event was recorded, whichever process sends
-it. A later send gets an outcome that is still there, or fails with
-`ReasonResendExpired` and needs an operator. Choose a `least` that covers the
-longest outage, at most the destination's retention. Do not raise it while
-events wait. Do not wrap `RemoteCommand.Send` in `Step`; it manages its own steps.
+it. A later send gets an outcome that is still there. Otherwise it fails with
+`ReasonResendUndecided` for a minute and with `ReasonResendExpired` after that,
+and needs an operator. This is also so for an event that was never sent, such
+as one that a new reactor finds in the history or that waited during a long
+stop. urdr cannot prove that nobody sent it, so it does not send it. See
+[Operations](OPERATIONS.md#events-older-than-the-remote-retention). Choose a
+`least` that covers the longest outage, at most the destination's retention. Do
+not raise it while events wait. Do not wrap `RemoteCommand.Send` in `Step`; it manages its own steps.
 A reaction may send remote commands of different effects at once, each from
 a goroutine of its own, and wait for them all: an effect's identity is its
 name, not the order of the sends, so a reaction that runs again sends none
@@ -1621,7 +1740,7 @@ identity from the order of the reaction's sends, which must stay the same
 from one run to the next.
 Business decisions and delivery errors occupy separate return values.
 For an isolated `urdrtest.React` test, supply the event version and `Metadata.RunID`
-and inject a fake typed RPC method into the remote constructor; remote callbacks
+and pass a fake command service to the remote constructor; remote calls
 are not intercepted by `urdrtest.Sent`.
 
 ### Independent storage service
@@ -1813,8 +1932,15 @@ ID, only retries inside the current call share a generated ID marked
 retention. Once an outcome expires, a subsequent
 retry or redelivery with the same command ID executes the command again, so
 size explicit retention above the longest retry and redelivery window. A commit
-of a prepared request carries `decide_before`. The Cell refuses it from then on
-with the reason `RESEND_EXPIRED` and keeps the outcome until then. The
+of a prepared request carries `decide_before`. The Cell refuses to decide it from
+then on, with the reason `RESEND_UNDECIDED` for one minute and
+`RESEND_EXPIRED` after that. It keeps the outcome until then, and removes no
+outcome before one more minute has passed. With a retention, it also refuses a
+prepared request with `RESEND_UNDECIDED` when `decide_before` is missing or more
+than the retention and one minute away. A client that
+reaches a Cell over HTTP puts the command ID of a prepared request into
+`prepared_command_id` and leaves `command_id` empty, so that a Cell server from
+before these rules refuses it. The
 request fingerprint excludes the ID. A commit carries the source and epoch that
 the App read from `Identity`, and a lookup the epoch of the request's first
 attempt.
@@ -2069,8 +2195,9 @@ Use `urdr.Forward(client.Method)` when a local handler deliberately exposes a
 trusted remote RPC's error contract. It returns a typed `Handler[C, R]` and
 preserves the remote Connect code, message and protobuf details. Without that
 explicit adoption, Connect v2 hides a returned remote verdict as an internal
-error. Add `urdr.ForwardCommands` for a command whose clients
-[prepare requests](#sending-a-command-again). Headers/trailers are not forwarded; local errors and causes remain
+error. For a command whose clients
+[prepare requests](#sending-a-command-again), also pass the generated
+`Forward<Service><RPC>` to `urdr.ServeCommands`. Headers/trailers are not forwarded; local errors and causes remain
 unchanged. Forward makes one call and adds no retry or persistence. Use
 `RemoteCommand.Send` for durable effects from reactors. Authentication and
 actor propagation remain the application's responsibility.

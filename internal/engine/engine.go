@@ -17,6 +17,8 @@ type Engine struct {
 	commands map[string]func(ctx context.Context, s store.Scheduled) (context.Context, error)
 	// turns are the turns of this process's commands on each stream.
 	turns turns
+	// copies are the runs of each request in this process.
+	copies copies
 }
 
 // New returns an Engine with the default retry budget and queue limit.

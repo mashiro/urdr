@@ -930,7 +930,7 @@ func decodeSnapshot(raw []byte) (uint64, []byte, bool) {
 
 // outcomeExpiry returns when the outcome of r expires, in Unix seconds, or 0
 // for never. The transaction has read by then that there is no outcome. That
-// read used an earlier time of the same clock, and a purge waits for the skew.
+// read used an earlier time of the same clock, and a purge waits for cellatomic.ClockSkew.
 func (g *gateway) outcomeExpiry(r *v.CommitDecisionRequest) (int64, error) {
 	d := g.outcomeRetention
 	if r.GetEphemeralOutcome() && (d <= 0 || g.ephemeralRetention < d) {
@@ -950,8 +950,8 @@ func (g *gateway) outcomeExpiryKey(j int, expiresAt int64, ref store.StreamRef, 
 // PurgeExpiredOutcomes removes expired command outcomes in bounded batches of
 // 256 index entries across log shards starting from a random shard. If
 // limit > 0, at most limit index entries are processed. An outcome goes only
-// when it has expired by every clock within the skew, because a process with a
-// slower one may still decide a request that relies on it.
+// when it has expired by every clock within cellatomic.ClockSkew, because a
+// process with a slower one may still decide a request that relies on it.
 func (g *gateway) PurgeExpiredOutcomes(ctx context.Context, limit int) (int, error) {
 	const batchSize = 256
 	total := 0
@@ -972,7 +972,7 @@ func (g *gateway) PurgeExpiredOutcomes(ctx context.Context, limit int) (int, err
 					batchLimit = rem
 				}
 			}
-			now := g.clockNow().Add(-skew)
+			now := g.clockNow().Add(-cellatomic.ClockSkew)
 			res, err := run(ctx, g.db.Transact, func(tx fdb.Transaction) (*int, error) {
 				rng, err := fdb.PrefixRange(g.key(j, "outcome_exp"))
 				if err != nil {

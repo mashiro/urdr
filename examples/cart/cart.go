@@ -133,12 +133,12 @@ func New(s urdr.Cell, opts ...urdr.Option) (*urdr.App, urdr.Server) {
 			slog.InfoContext(ctx, "item added", "cart", a.ID, "sku", e.GetSku(), "key", a.Effect("notice"))
 			return nil
 		})
+	// Everyone may change every cart here. Put your own check in its place.
+	create := cartv1.NewCartServiceCreateCartCommand(carts, Cart.Create, urdr.WithAuthorization(urdr.AllowEveryone[*cartv1.CreateCartRequest]))
+	addItem := cartv1.NewCartServiceAddItemCommand(carts, Cart.AddItem, urdr.WithAuthorization(urdr.AllowEveryone[*cartv1.AddItemRequest]))
+	removeItem := cartv1.NewCartServiceRemoveItemCommand(carts, Cart.RemoveItem, urdr.WithAuthorization(urdr.AllowEveryone[*cartv1.RemoveItemRequest]))
 	server := &Server{
-		CartServiceCommands: cartv1.BindCartServiceCommands(
-			cartv1.NewCartServiceCreateCartCommand(carts, Cart.Create),
-			cartv1.NewCartServiceAddItemCommand(carts, Cart.AddItem),
-			cartv1.NewCartServiceRemoveItemCommand(carts, Cart.RemoveItem),
-		),
+		CartServiceCommands: cartv1.BindCartServiceCommands(create, addItem, removeItem),
 		CartServiceQueries: cartv1.BindCartServiceQueries(
 			cartv1.NewCartServiceGetCartQuery(carts, Cart.Get),
 			cartv1.NewCartServiceGetSkuTotalsQuery(totals, index.get),
@@ -146,7 +146,16 @@ func New(s urdr.Cell, opts ...urdr.Option) (*urdr.App, urdr.Server) {
 		carts: carts,
 	}
 	return app, urdr.Server{
-		Services:     []urdr.ServeOption{cartv1connect.ServeCartService(server), urdr.ServeEvents(carts)},
+		Services: []urdr.ServeOption{
+			cartv1connect.ServeCartService(server),
+			// What a client can send again after it lost the response.
+			urdr.ServeCommands(
+				cartv1.ServeCartServiceCreateCart(create, server.CreateCart),
+				cartv1.ServeCartServiceAddItem(addItem, server.AddItem),
+				cartv1.ServeCartServiceRemoveItem(removeItem, server.RemoveItem),
+			),
+			urdr.ServeEvents(carts),
+		},
 		Admin:        []urdr.AdminOption{urdr.AdminStreams(carts), urdr.ServeReflection(), admin.Console("/")},
 		AfterMigrate: func(ctx context.Context) error { return carts.ReplayBatch(ctx, index.apply) },
 	}

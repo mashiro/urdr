@@ -126,27 +126,27 @@ func TestADeliveredCommandKeepsItsTargets(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	source, destination := newFixture(t), newFixture(t)
-	toB := testv1.RespondAccountServiceTransfer(transferTo(destination, "v1", (*testv1.TransferRequest).GetToId))
+	first := serveTransfer(transferTo(destination, "v1", (*testv1.TransferRequest).GetToId))
 	destination.migrate(t)
 	next := newFixtureFor(destination.db, destination.another)
-	toC := testv1.RespondAccountServiceTransfer(transferTo(next, "v2", func(*testv1.TransferRequest) string { return "c" }))
+	second := serveTransfer(transferTo(next, "v2", func(*testv1.TransferRequest) string { return "c" }))
 	if _, err := destination.deposit.Execute(ctx, depositReq("a", 10)); err != nil {
 		t.Fatal(err)
 	}
 
 	var stage atomic.Int32
-	commands := &deployedCommands{CommandServiceClient: urdr.NewCommandService(destination.app)}
-	remote := testv1.NewAccountServiceTransferRemote(func(ctx context.Context, r *testv1.TransferRequest) (*testv1.TransferResponse, error) {
+	commands := &deployedCommands{CommandServiceClient: urdr.NewCommandService(first.rpcs...)}
+	remote := testv1.NewAccountServiceTransferRemote(calling(func(ctx context.Context, r *testv1.TransferRequest) (*testv1.TransferResponse, error) {
 		if stage.Load() == 1 {
-			return toC(ctx, r)
+			return second.transfer(ctx, r)
 		}
-		res, err := toB(ctx, r)
+		res, err := first.transfer(ctx, r)
 		if err == nil && stage.CompareAndSwap(0, 1) {
-			commands.deploy(urdr.NewCommandService(next.app))
+			commands.deploy(urdr.NewCommandService(second.rpcs...))
 			return nil, errNoResponse
 		}
 		return res, err
-	}, commands)
+	}, commands))
 	refused := make(chan error, 2)
 	urdr.Observe(urdr.NewReactor(source.app, "sender", urdr.WithMaxBackoff(20*time.Millisecond)), source.accounts, func(ctx context.Context, d urdr.Delivery[*testv1.AccountEvent]) error {
 		_, rejected, err := remote.SendDelivery(ctx, d, "move", transferReq("a", "b", 3))

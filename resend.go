@@ -6,6 +6,7 @@ import (
 
 	"connectrpc.com/connect/v2"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/reflect/protoreflect"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	v "github.com/mashiro/urdr/gen/urdr/v1"
@@ -21,7 +22,9 @@ type Reason string
 
 const (
 	// ReasonCommandIDReused is of a command ID that belongs to another
-	// command on the stream.
+	// command on the stream. Something was decided under the ID. That may have
+	// been this request with another input, so do not send it under a new ID
+	// before you know what it was.
 	ReasonCommandIDReused Reason = cellatomic.IDReusedReason
 	// ReasonSourceMismatch is of a request that was prepared for another
 	// application's database, or of a server whose Cell was replaced by that
@@ -39,11 +42,23 @@ const (
 	// ReasonOutcomeOfOtherEpoch is of a request whose outcome was committed
 	// in another epoch than the one it was prepared in.
 	ReasonOutcomeOfOtherEpoch Reason = cellatomic.OtherEpochReason
-	// ReasonResendExpired is of a prepared request without an outcome that the
-	// server does not decide any more, because it forgets outcomes and may
-	// have forgotten this one. Compare the business data before you issue the
-	// request as a new one.
+	// ReasonResendExpired is of a prepared request without an outcome that no
+	// server of the application decides any more, because they forget outcomes
+	// and may have forgotten this one. Compare the business data before you
+	// issue the request as a new one.
 	ReasonResendExpired Reason = cellatomic.ResendExpiredReason
+	// ReasonResendUndecided is of a prepared request without an outcome that
+	// this server does not decide now, but that it or another one may still
+	// decide. The server keeps outcomes for a shorter time than the request may
+	// be sent, or the request's time ended just now by its clock and maybe not
+	// yet by another one. It does not say that no earlier attempt was decided.
+	// Send the same request again later, and do not issue it as a new one.
+	ReasonResendUndecided Reason = cellatomic.ResendUndecidedReason
+	// ReasonRequestChanged is of a prepared request that is not the same any
+	// more when it reaches the command, for example because an interceptor
+	// filled in a field. It was not decided. Derive such values in the
+	// command from its context, or set them before the request is prepared.
+	ReasonRequestChanged Reason = cellatomic.RequestChangedReason
 	// ReasonStreamDeleted is of a command on a deleted stream. Command.Lookup
 	// still finds the decision of an earlier one.
 	ReasonStreamDeleted Reason = cellatomic.StreamDeletedReason
@@ -176,6 +191,9 @@ func (c *Command[S, C]) begin(ctx context.Context, cmd C, refs []store.StreamRef
 		return run, err
 	}
 	r := decision.Resend(cmd)
+	if err := c.carried(ctx, r); err != nil {
+		return run, err
+	}
 	if r == nil {
 		return run, nil
 	}
@@ -186,7 +204,7 @@ func (c *Command[S, C]) begin(ctx context.Context, cmd C, refs []store.StreamRef
 		return run, err
 	}
 	if r.GetOperation() != c.name || r.GetCommandId() != c.commandID(cmd) || len(r.GetInputDigest()) > 0 && string(r.GetInputDigest()) != string(hash) {
-		return run, connect.NewError(connect.CodeInvalidArgument, "the resend belongs to another request, or this server does not know all of its fields")
+		return run, requestChanged(c.name)
 	}
 	if r.GetSource() != run.id.GetSource() {
 		return run, refusal(connect.CodeFailedPrecondition, ReasonSourceMismatch, "the request was prepared for another application")
@@ -203,6 +221,42 @@ func (c *Command[S, C]) begin(ctx context.Context, cmd C, refs []store.StreamRef
 		run.queryOnly = run.epoch != run.id.GetEpoch()
 	}
 	return run, nil
+}
+
+// carried compares the Resend with how the request reached the process. A
+// request that the CommandService executes must reach its command as it was
+// prepared. One that came through the command's own RPC could as well have
+// reached a server that does not look at the Resend.
+func (c *Command[S, C]) carried(ctx context.Context, r *v.Resend) error {
+	if sent, ok := ctx.Value(executingKey{}).(*v.Resend); ok {
+		if sent.GetOperation() == c.name && !proto.Equal(sent, r) {
+			return requestChanged(c.name)
+		}
+		return nil
+	}
+	if r == nil {
+		return nil
+	}
+	info, ok := connect.CallInfoForServerContext(ctx)
+	if !ok {
+		return nil
+	}
+	if in := inputOf(info.Spec); in != nil && string(in.FullName()) == c.name {
+		return connect.Errorf(connect.CodeInvalidArgument, "a prepared %s goes to urdr.v1.CommandService.ExecuteCommand and not to %s; use the generated client", c.name, info.Spec.Procedure)
+	}
+	return nil
+}
+
+func inputOf(spec connect.Spec) protoreflect.MessageDescriptor {
+	if method, ok := spec.Schema.(protoreflect.MethodDescriptor); ok {
+		return method.Input()
+	}
+	return nil
+}
+
+func requestChanged(operation string) error {
+	return refusal(connect.CodeInvalidArgument, ReasonRequestChanged,
+		"%s is not the request that was prepared: an interceptor or its handler changed it or dropped its resend, or this server does not know all of its fields", operation)
 }
 
 func (c *Command[S, C]) contract(id *v.IdentityResponse) *v.CommandContract {
@@ -383,8 +437,8 @@ func prepared[C proto.Message](request C, commandID func(C) string, contract *v.
 // deciding it, or nil when there is none. The caller must be allowed to run
 // the command. It also finds the decision of a command whose stream was
 // deleted since. A missing decision is the error ReasonOutcomeUnknown for a
-// request from before a restore, and ReasonResendExpired once the server may
-// have forgotten it.
+// request from before a restore, and ReasonResendUndecided or then
+// ReasonResendExpired once the server may have forgotten it.
 func (c *Command[S, C]) Lookup(ctx context.Context, cmd C) (found *v.Decision, err error) {
 	if fixed, err := isPrepared(cmd); err != nil {
 		return nil, err

@@ -127,7 +127,6 @@ func New(cell Cell, opts ...Option) *App {
 type boundCommand struct {
 	msg         protoreflect.MessageType
 	streamTypes []string
-	command     askable
 }
 
 // seedError is why a reactor could not be registered.

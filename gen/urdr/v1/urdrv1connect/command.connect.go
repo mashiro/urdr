@@ -30,6 +30,9 @@ const (
 	// CommandServiceLookupCommandProcedure is the procedure name of the CommandService's LookupCommand
 	// RPC.
 	CommandServiceLookupCommandProcedure = "/urdr.v1.CommandService/LookupCommand"
+	// CommandServiceExecuteCommandProcedure is the procedure name of the CommandService's
+	// ExecuteCommand RPC.
+	CommandServiceExecuteCommandProcedure = "/urdr.v1.CommandService/ExecuteCommand"
 )
 
 var (
@@ -47,6 +50,13 @@ var (
 			Procedure:  CommandServiceLookupCommandProcedure,
 		}
 	})
+	commandServiceExecuteCommandSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_urdr_v1_command_proto.Services().ByName("CommandService").Methods().ByName("ExecuteCommand"),
+			Procedure:  CommandServiceExecuteCommandProcedure,
+		}
+	})
 )
 
 // CommandServiceClient is a client for the urdr.v1.CommandService service.
@@ -55,6 +65,8 @@ type CommandServiceClient interface {
 	PrepareCommand(context.Context, *v1.PrepareCommandRequest) (*v1.PrepareCommandResponse, error)
 	// LookupCommand returns the recorded decision of a prepared request.
 	LookupCommand(context.Context, *v1.LookupCommandRequest) (*v1.LookupCommandResponse, error)
+	// ExecuteCommand runs the command's own RPC with a prepared request.
+	ExecuteCommand(context.Context, *v1.ExecuteCommandRequest) (*v1.ExecuteCommandResponse, error)
 }
 
 // NewCommandServiceClient constructs a client for the urdr.v1.CommandService service. Multiple
@@ -69,6 +81,8 @@ type CommandServiceHandler interface {
 	PrepareCommand(context.Context, *v1.PrepareCommandRequest) (*v1.PrepareCommandResponse, error)
 	// LookupCommand returns the recorded decision of a prepared request.
 	LookupCommand(context.Context, *v1.LookupCommandRequest) (*v1.LookupCommandResponse, error)
+	// ExecuteCommand runs the command's own RPC with a prepared request.
+	ExecuteCommand(context.Context, *v1.ExecuteCommandRequest) (*v1.ExecuteCommandResponse, error)
 }
 
 // RegisterCommandServiceHandler registers svc as the urdr.v1.CommandService implementation on
@@ -78,6 +92,7 @@ func RegisterCommandServiceHandler(server *connect.Server, svc CommandServiceHan
 	server.Register(
 		connect.Method{Spec: commandServicePrepareCommandSpec(), Handler: adapter.prepareCommand},
 		connect.Method{Spec: commandServiceLookupCommandSpec(), Handler: adapter.lookupCommand},
+		connect.Method{Spec: commandServiceExecuteCommandSpec(), Handler: adapter.executeCommand},
 	)
 }
 
@@ -90,6 +105,10 @@ func (UnimplementedCommandServiceHandler) PrepareCommand(context.Context, *v1.Pr
 
 func (UnimplementedCommandServiceHandler) LookupCommand(context.Context, *v1.LookupCommandRequest) (*v1.LookupCommandResponse, error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.CommandService.LookupCommand is not implemented")
+}
+
+func (UnimplementedCommandServiceHandler) ExecuteCommand(context.Context, *v1.ExecuteCommandRequest) (*v1.ExecuteCommandResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.CommandService.ExecuteCommand is not implemented")
 }
 
 type commandServiceClient struct {
@@ -107,6 +126,14 @@ func (c *commandServiceClient) PrepareCommand(ctx context.Context, req *v1.Prepa
 func (c *commandServiceClient) LookupCommand(ctx context.Context, req *v1.LookupCommandRequest) (*v1.LookupCommandResponse, error) {
 	var res v1.LookupCommandResponse
 	if err := c.client.CallUnary(ctx, commandServiceLookupCommandSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *commandServiceClient) ExecuteCommand(ctx context.Context, req *v1.ExecuteCommandRequest) (*v1.ExecuteCommandResponse, error) {
+	var res v1.ExecuteCommandResponse
+	if err := c.client.CallUnary(ctx, commandServiceExecuteCommandSpec(), req, &res); err != nil {
 		return nil, err
 	}
 	return &res, nil
@@ -132,6 +159,18 @@ func (h commandServiceHandler) lookupCommand(ctx context.Context, _ connect.Spec
 		return err
 	}
 	res, err := h.svc.LookupCommand(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h commandServiceHandler) executeCommand(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.ExecuteCommandRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.ExecuteCommand(ctx, &req)
 	if err != nil {
 		return err
 	}

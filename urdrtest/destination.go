@@ -17,9 +17,9 @@ import (
 	"github.com/mashiro/urdr/internal/engine"
 )
 
-// Destination makes handle an RPC and a CommandService that answer a
-// urdr.CommandClient or a urdr.RemoteCommand as an application's command does,
-// for a test without that application. Pass both to a generated constructor:
+// Destination makes handle a CommandService that answers a urdr.CommandClient
+// or a urdr.RemoteCommand as an application's command does, for a test without
+// that application. Pass it to a generated constructor:
 //
 //	remote := cartv1.NewCartServiceAddItemRemote(urdrtest.Destination(handle))
 //
@@ -30,19 +30,18 @@ import (
 //
 // The request that handle gets has no Resend. Destination panics when the
 // messages lack a urdr.v1.Resend or a urdr.v1.Decision.
-func Destination[C, R proto.Message](handle func(context.Context, C) (R, error)) (func(context.Context, C) (R, error), urdrv1connect.CommandServiceClient) {
+func Destination[C, R proto.Message](handle func(context.Context, C) (R, error)) urdrv1connect.CommandServiceClient {
 	var request C
 	var response R
 	in, out := request.ProtoReflect().Descriptor(), response.ProtoReflect().Descriptor()
 	if !decision.HasResend(in) || !decision.HasDecision(out) {
 		panic(fmt.Sprintf("urdrtest: Destination needs a urdr.v1.Resend in %s and a urdr.v1.Decision in %s", in.FullName(), out.FullName()))
 	}
-	d := &destination[C, R]{
+	return &destination[C, R]{
 		handle:   handle,
 		contract: v.CommandContract_builder{Source: "destination-" + rand.Text()[:8], Epoch: rand.Text(), Operation: string(in.FullName()), TargetRules: "test"}.Build(),
 		answers:  map[string]destinationAnswer[C, R]{},
 	}
-	return d.call, d
 }
 
 type destination[C, R proto.Message] struct {
@@ -62,6 +61,23 @@ type destinationAnswer[C, R proto.Message] struct {
 
 func (d *destination[C, R]) PrepareCommand(context.Context, *v.PrepareCommandRequest) (*v.PrepareCommandResponse, error) {
 	return v.PrepareCommandResponse_builder{Contract: d.contract}.Build(), nil
+}
+
+func (d *destination[C, R]) ExecuteCommand(ctx context.Context, q *v.ExecuteCommandRequest) (*v.ExecuteCommandResponse, error) {
+	var none C
+	req := none.ProtoReflect().New().Interface().(C)
+	if err := proto.Unmarshal(q.GetRequest(), req); err != nil {
+		return nil, connect.NewError(connect.CodeInvalidArgument, err.Error())
+	}
+	res, err := d.call(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	data, err := proto.Marshal(res)
+	if err != nil {
+		return nil, err
+	}
+	return v.ExecuteCommandResponse_builder{Response: data}.Build(), nil
 }
 
 func (d *destination[C, R]) LookupCommand(_ context.Context, q *v.LookupCommandRequest) (*v.LookupCommandResponse, error) {

@@ -6,18 +6,23 @@ import "urdr/v1/decision.proto";
 
 option go_package = "github.com/mashiro/urdr/gen/urdr/v1;urdrv1";
 
-// CommandService answers questions about the commands of the services that a
-// server has beside it. Neither RPC decides a command, whatever it is asked. A
-// server that does not know this service answers Unimplemented, so a client
-// never has to send a command to find out what the server supports.
+// CommandService prepares, looks up and executes requests that a client may
+// send again (Resend). It serves the command RPCs that the application names.
 //
-// A question needs the same permission as the command. The interceptors for
-// the command's own RPC and its authorization see the request in the question.
+// PrepareCommand and LookupCommand never decide a command. ExecuteCommand is
+// the only way to have a prepared request decided over the network. A server
+// that does not know what a Resend is does not have this service. It answers
+// Unimplemented and does not decide the request, which it would do if the
+// client sent it to the command's own RPC.
+//
+// Every call needs the same permission as the command.
 service CommandService {
   // PrepareCommand returns what to put in the Resend of a new request.
   rpc PrepareCommand(PrepareCommandRequest) returns (PrepareCommandResponse);
   // LookupCommand returns the recorded decision of a prepared request.
   rpc LookupCommand(LookupCommandRequest) returns (LookupCommandResponse);
+  // ExecuteCommand runs the command's own RPC with a prepared request.
+  rpc ExecuteCommand(ExecuteCommandRequest) returns (ExecuteCommandResponse);
 }
 
 message PrepareCommandRequest {
@@ -56,4 +61,17 @@ message UndecidedCommand {
   string epoch = 2;
   string operation = 3;
   string command_id = 4;
+}
+
+message ExecuteCommandRequest {
+  string procedure = 1;
+  string operation = 2;
+  // The encoded request, with its Resend.
+  bytes request = 3;
+}
+
+message ExecuteCommandResponse {
+  // The encoded response of the command's RPC, with its Decision. A rejection
+  // is the RPC's error.
+  bytes response = 1;
 }
