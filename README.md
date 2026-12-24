@@ -203,6 +203,23 @@ data. All three verify the native client against the
 [Fleet release hashes](tools/fleet/fdb-release.sh). The FoundationDB job
 also verifies the server and creates two fresh clusters for native tests.
 
+For a focused run, choose one Cell and pass a Go test pattern. The package
+defaults to `./tests`. Use `.` for the Cell contract and select its direct
+or HTTP subtest by name.
+
+```sh
+mise run test:cells memory --run '^TestHandlerDecidesOnTheStreamsState$'
+mise run test:cells postgres --run '^TestPostgresCell$/^direct$/^short$' .
+mise run test:cells foundationdb --run '^TestFoundationDBCell$/^http$/^short$' .
+```
+
+Filtered runs skip coverage, fail on skipped tests and fail if no test
+matches. Memory and PostgreSQL use the host toolchain and Go cache.
+Application tests use a disposable PostgreSQL instance unless you set
+`URDR_TEST_POSTGRES_URL`. The memory contract in `.` needs no container.
+Filtered FoundationDB runs use the Linux container and share the Docker
+volume `urdr-v3-go-build-linux` across worktrees by default.
+
 CI runs dependency checks, offline Fleet tests, lint and package tests in
 four parallel jobs. They restore the same Go and npm cache. Only the lint
 job on main saves it. The package job starts PostgreSQL and Redis while
@@ -220,8 +237,8 @@ absolute source paths for debugging, pass `-trimpath=false` directly to
 The Cell jobs restore Go modules and compiled packages from a common cache.
 Only the FoundationDB job on main saves it, since that job builds the most
 packages. Tests run with `-count=1`, even on a cache hit. To reuse these
-caches locally, set `URDR_CELL_CACHE` to a dedicated absolute directory
-writable by Docker. By default, the containers discard their caches.
+caches locally, set `URDR_CELL_CACHE` to a Docker volume name or a dedicated
+absolute directory writable by Docker. Full runs discard caches by default.
 
 Use full version tags in GitHub Actions workflows. After updating an action,
 run [`gh actions-lock`](https://github.com/github/gh-actions-lock)
