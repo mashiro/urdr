@@ -183,7 +183,7 @@ module Applied {
       (public == "other" and fault != "public") or (public == "none" and fault != "unpublished"))
     val told =
       if (asked == "failed" or asked == "foreign") "failed"
-      else if (hidden) "private"
+      else if (hidden and (fault != "leak" or not(missing))) "private"
       else if (missing and passed) "lost"
       else if (wanted.exists(e => evidence.get(e) == "omitted")) "omitted"
       else if (missing) "waiting"
@@ -193,9 +193,10 @@ module Applied {
       answer' = told,
       honest' = and {
         told == "failed" implies asked == "failed",
-        // Applied answers for any generation.
-        told == "private" implies (query and public != "this"),
-        told == "applied" implies ((not(query) or public == "this") and targets.forall(e => rows.get(e) == 1)),
+        // A query answers for the public generation alone, and Applied for any.
+        // The Cell's failure decides before the snapshot.
+        told != "failed" implies (told == "private" iff (query and public != "this")),
+        told == "applied" implies targets.forall(e => rows.get(e) == 1),
         told == "lost" implies place != bound,
         told == "omitted" implies targets.exists(e => result.get(e) == "omitted"),
         // Nobody waits for what never comes.
