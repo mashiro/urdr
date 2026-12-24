@@ -142,6 +142,7 @@ func TestParseRefusesWhatNoLogHas(t *testing.T) {
 	}
 	for name, bad := range map[string]string{
 		"a shard beyond any log": token("shop", "epoch", store.MaxShards, "a", 1),
+		"no key":                 token("shop", "epoch", 0, "", 1),
 		"a long key":             token("shop", "epoch", 0, strings.Repeat("k", store.MaxKey+1), 1),
 		"a long epoch":           token("shop", strings.Repeat("e", store.MaxEpoch+1), 0, "a", 1),
 		"a long source":          token(strings.Repeat("s", store.MaxSource+1), "epoch", 0, "a", 1),

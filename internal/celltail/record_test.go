@@ -16,7 +16,7 @@ func TestDecodeKeepsThePositions(t *testing.T) {
 	if err != nil || rec.Position != pos || rec.Source != "cart" || rec.Shard != store.MaxShards-1 || rec.Metadata.CausedBy != cause {
 		t.Fatal(rec, err)
 	}
-	for _, bad := range []string{"7:19", "p1..eA", "invalid", pos[:len(pos)-1]} {
+	for _, bad := range []string{"7:19", "p2..eA", "invalid", pos[:len(pos)-1]} {
 		msg.SetCausedBy(bad)
 		if _, err := celltail.Decode(msg); err == nil {
 			t.Error("accepted the cause", bad)
