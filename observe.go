@@ -89,7 +89,7 @@ func ObserveTo[S State[S, E], E, V proto.Message](
 	}
 	var cases []string
 	if r.contract != nil {
-		cases = selectedCase(stream, get)
+		cases = []string{string(selectedCase(stream.oneof, get).Name())}
 	} else {
 		cases = casesTaken(stream.oneof, get)
 	}

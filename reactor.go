@@ -51,10 +51,12 @@ type Reactor struct {
 	contract   *v.GroupContract
 	contractID atomic.Value
 	batch      func(context.Context, []store.Record) (int, error)
+	// required makes the handlers of a group part of the emission contract.
+	required bool
 
 	mu   sync.Mutex
 	errs map[errKey]*reactionErr
-	// refused is why the last Run left the reactor out.
+	// refused is why this process gives the reactor no events.
 	refused error
 }
 
@@ -197,6 +199,14 @@ func (*Reactor) follower() {}
 // where WithStart says, by default at the first event, and repeats the side
 // effects of the old one.
 func NewReactor(app *App, name string, opts ...ReactorOption) *Reactor {
+	r := newReactor(app, name, opts...)
+	if r.required {
+		panic(fmt.Sprintf("urdr: WithRequiredProcessing on %q: only a View or an Action can own required processing", name))
+	}
+	return r
+}
+
+func newReactor(app *App, name string, opts ...ReactorOption) *Reactor {
 	app.addReactor(name)
 	r := &Reactor{
 		app:        app,
@@ -518,8 +528,9 @@ func (r *Reactor) setHandlerVersion(ctx context.Context, version uint64) (err er
 	return err
 }
 
-// Err returns any error currently being retried by r in this process, or why Run
-// left r out because the Cell refuses its registration. It is about this process
+// Err returns any error currently being retried by r in this process, or why r
+// gets no events here: the Cell refuses its registration, or the emission
+// contract upcasts them in another way than this release. It is about this process
 // alone: App.Status tells what the Cell knows, and another release may be
 // running r.
 func (r *Reactor) Err() error {
@@ -580,10 +591,13 @@ func errKeyOf(rec store.Record) errKey {
 	return errKey{workerShard{rec.Source, rec.Shard}, rec.Stream}
 }
 
-func (r *Reactor) setRefused(err error) {
+// setRefused returns whether the reactor was not refused before.
+func (r *Reactor) setRefused(err error) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	first := r.refused == nil
 	r.refused = err
+	return first
 }
 
 func (r *Reactor) setErr(rec store.Record, err error) {

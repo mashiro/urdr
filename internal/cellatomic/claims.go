@@ -1,6 +1,7 @@
 package cellatomic
 
 import (
+	"cmp"
 	"maps"
 	"strconv"
 	"strings"
@@ -55,6 +56,11 @@ func StoredNamespace(namespace string, generation uint64) string {
 
 // Key identifies a value in the cell-wide claim index.
 type Key struct{ Namespace, Value string }
+
+// Compare orders keys by namespace and then by value.
+func (k Key) Compare(o Key) int {
+	return cmp.Or(cmp.Compare(k.Namespace, o.Namespace), cmp.Compare(k.Value, o.Value))
+}
 
 // ClaimLimit reports a command exceeding the claim budget.
 func ClaimLimit() error {

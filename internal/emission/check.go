@@ -13,9 +13,10 @@ import (
 
 // Reasons tell the refusals apart, also across an RPC.
 const (
-	changedReason = "EMISSION_CHANGED"
-	closedReason  = "EMISSION_CLOSED"
-	refusedReason = "EMISSION_REFUSED"
+	changedReason  = "EMISSION_CHANGED"
+	closedReason   = "EMISSION_CLOSED"
+	refusedReason  = "EMISSION_REFUSED"
+	drainingReason = "EMISSION_DRAINING"
 )
 
 // Changed asks the client to read the contract again.
@@ -46,6 +47,15 @@ func Refused(format string, args ...any) error {
 // IsRefused reports whether this release cannot follow the contract.
 func IsRefused(err error) bool {
 	return connect.CodeOf(err) == connect.CodeUnavailable && cellatomic.HasReason(err, refusedReason)
+}
+
+func draining(name string) error {
+	return cellatomic.WithReason(connect.Errorf(connect.CodeFailedPrecondition, "%q has not handled every event before the change", name), drainingReason)
+}
+
+// IsDraining reports whether an operation waits for a View or an Action.
+func IsDraining(err error) bool {
+	return connect.CodeOf(err) == connect.CodeFailedPrecondition && cellatomic.HasReason(err, drainingReason)
 }
 
 // Definition answers for one version of the contract. It never changes.
@@ -157,13 +167,13 @@ func (d *Definition) CheckDecision(epoch string, r *v.CommitDecisionRequest) err
 	}
 	typ := r.GetStreamType()
 	t := d.types[typ]
-	if t == nil {
-		return nil
-	}
-	if t.allClosed && len(r.GetEvents()) > 0 {
+	if t != nil && t.allClosed && len(r.GetEvents()) > 0 {
 		return closed("the stream type " + typ)
 	}
-	if !t.governed {
+	if t == nil || !t.governed {
+		if r.GetEmission().GetRules() != "" {
+			return Refused("the emission contract does not have the stream type %q yet", typ)
+		}
 		return nil
 	}
 	if r.GetEmission().GetVersion() == 0 || r.GetEmission().GetRules() != t.rules {
@@ -201,19 +211,45 @@ func (d *Definition) LookupNamespace(namespace string) (string, error) {
 	return cellatomic.StoredNamespace(namespace, d.generation[namespace]), nil
 }
 
-// Permits returns what the App sends with writes of each declared stream type.
-// A type that this release cannot write has the reason instead.
-func Permits(epoch string, state *v.EmissionState, active, declared *v.EmissionContract) (map[string]*v.EmissionPermit, map[string]error) {
-	permits, refused := map[string]*v.EmissionPermit{}, map[string]error{}
+// Permits returns what an App sends with its writes of each stream type.
+func Permits(epoch string, state *v.EmissionState, declared *v.EmissionContract) map[string]*v.EmissionPermit {
+	permits := map[string]*v.EmissionPermit{}
 	for _, t := range declared.GetTypes() {
-		typ := t.GetStreamType()
-		if err := follows(find(active, typ), t); err != nil {
-			refused[typ] = err
-			continue
-		}
-		permits[typ] = v.EmissionPermit_builder{SourceEpoch: epoch, Version: state.GetVersion(), Rules: Rules(t)}.Build()
+		permits[t.GetStreamType()] = v.EmissionPermit_builder{SourceEpoch: epoch, Version: state.GetVersion(), Rules: Rules(t)}.Build()
 	}
-	return permits, refused
+	return permits
+}
+
+// Refusals tells for which stream types an App cannot follow the contract.
+func Refusals(active, declared *v.EmissionContract) map[string]error {
+	refused := map[string]error{}
+	for _, t := range declared.GetTypes() {
+		if err := follows(find(active, t.GetStreamType()), t); err != nil {
+			refused[t.GetStreamType()] = err
+		}
+	}
+	return refused
+}
+
+// SameEvents returns an error if an App reads the stored events of a stream
+// type in another way than the contract says.
+func SameEvents(active, declared *v.EmissionContract, typ string) error {
+	a, mine := find(active, typ), find(declared, typ)
+	if a == nil || mine == nil {
+		return nil
+	}
+	return sameEvents(a, mine)
+}
+
+func sameEvents(active, mine *v.EmissionType) error {
+	typ := mine.GetStreamType()
+	if active.GetEventUnion() != mine.GetEventUnion() {
+		return Refused("the stream type %q stores %s in this Cell, not %s", typ, active.GetEventUnion(), mine.GetEventUnion())
+	}
+	if active.GetConversion() != mine.GetConversion() {
+		return Refused("the stream type %q is upcast with version %q in this Cell, not %q", typ, active.GetConversion(), mine.GetConversion())
+	}
+	return nil
 }
 
 // follows tells whether a release that declares mine can write under the
@@ -223,11 +259,8 @@ func follows(active, mine *v.EmissionType) error {
 	if active == nil {
 		return Refused("the stream type %q is not in the emission contract yet", typ)
 	}
-	if active.GetEventUnion() != mine.GetEventUnion() {
-		return Refused("the stream type %q stores %s in this Cell, not %s", typ, active.GetEventUnion(), mine.GetEventUnion())
-	}
-	if active.GetConversion() != mine.GetConversion() {
-		return Refused("the stream type %q is upcast with version %q in this Cell, not %q", typ, active.GetConversion(), mine.GetConversion())
+	if err := sameEvents(active, mine); err != nil {
+		return err
 	}
 	if !slices.EqualFunc(active.GetClaims(), mine.GetClaims(), func(a, b *v.ClaimRule) bool { return proto.Equal(a, b) }) {
 		return Refused("the stream type %q claims unique values by other rules in this Cell", typ)
@@ -265,12 +298,6 @@ func sameNames(active, mine []string, t *v.EmissionType) bool {
 	slices.Sort(active)
 	slices.Sort(mine)
 	return slices.Equal(active, mine)
-}
-
-// Knows tells whether every case that the App declares may be stored.
-func (d *Definition) Knows(typ string, number int32) bool {
-	t := d.types[typ]
-	return t != nil && t.cases[number] != ""
 }
 
 func message(err error) string {

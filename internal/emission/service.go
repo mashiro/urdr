@@ -650,7 +650,7 @@ func ready(tx Tx, op *v.EmissionOperation, active, next *v.EmissionContract) err
 			return err
 		}
 		if !done {
-			return conflict("%q has not handled every event before the change", name)
+			return draining(name)
 		}
 	}
 	return checkOwners(tx, active, next)

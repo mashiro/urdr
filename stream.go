@@ -8,7 +8,6 @@ import (
 	"math"
 	"reflect"
 	"slices"
-	"unicode/utf8"
 
 	"connectrpc.com/connect/v2"
 	"google.golang.org/protobuf/proto"
@@ -39,6 +38,7 @@ type Stream[S State[S, E], E proto.Message] struct {
 	typ             string
 	oneof           protoreflect.OneofDescriptor
 	upcast          func(E) E
+	rules           eventRules
 	snapshotEvery   uint64
 	snapshotVersion string
 	marshal         func(S) ([]byte, error)
@@ -65,6 +65,8 @@ func NewStream[S State[S, E], E proto.Message](app *App, typ string) *Stream[S, 
 	app.streams[typ] = oneof
 	s := &Stream[S, E]{app: app, typ: typ, oneof: oneof}
 	app.readables = append(app.readables, s)
+	app.emits = append(app.emits, s.declared)
+	app.claims[typ] = s.held
 	app.appenders[typ] = s.append
 	return s
 }
@@ -119,21 +121,38 @@ func unionOf(desc protoreflect.MessageDescriptor) protoreflect.OneofDescriptor {
 }
 
 // Upcast registers fn, which turns events of an older shape into today's each
-// time they are read. The stored events stay as they are.
-func (s *Stream[S, E]) Upcast(fn func(E) E) {
+// time they are read. The stored events stay as they are. fn can get an event
+// that has today's shape.
+//
+// Change version whenever fn returns something else for a stored event. A
+// Cell keeps to one version per stream type, because states, claims and
+// required processing follow from it: with events stored, a new version takes
+// effect by BeginEmissionChange, and snapshots of another one are not used.
+//
+// Without options, the contract assumes that fn can turn any case into any
+// other. WithSameCases and WithCaseChange say more, so that a later change
+// closes fewer events.
+func (s *Stream[S, E]) Upcast(version string, fn func(E) E, opts ...UpcastOption[E]) {
 	s.app.register("Upcast of " + s.typ)
-	s.upcast = fn
+	if fn == nil || !cellatomic.ValidName(version) || len(version) > maxVersionName {
+		panic(fmt.Sprintf("urdr: Upcast of %s requires a version (1-%d UTF-8 bytes) and a function", s.typ, maxVersionName))
+	}
+	var o UpcastOptions[E]
+	for _, opt := range opts {
+		opt(&o)
+	}
+	s.upcast, s.rules.conversion, s.rules.becomes = fn, version, o.becomes
 }
 
 // SnapshotEvery stores the state every n versions, so that reading a long
 // stream does not begin at its first event. Without it, or with n 0, none is
-// stored. Change stateVersion whenever the state type, what Apply does, the
-// encoding or the upcaster changes: an older snapshot is used as it is
-// otherwise.
+// stored. Change stateVersion whenever the state type, what Apply does or the
+// encoding changes: an older snapshot is used as it is otherwise. The version of
+// Upcast counts by itself.
 func (s *Stream[S, E]) SnapshotEvery(n uint64, stateVersion string) {
 	s.app.register("SnapshotEvery of " + s.typ)
-	if n > 0 && (stateVersion == "" || len(stateVersion) > 512 || !utf8.ValidString(stateVersion)) {
-		panic(fmt.Sprintf("urdr: SnapshotEvery of %s requires a valid stateVersion (1-512 UTF-8 bytes)", s.typ))
+	if n > 0 && (!cellatomic.ValidName(stateVersion) || len(stateVersion) > maxVersionName) {
+		panic(fmt.Sprintf("urdr: SnapshotEvery of %s requires a valid stateVersion (1-%d UTF-8 bytes)", s.typ, maxVersionName))
 	}
 	s.snapshotEvery = n
 	s.snapshotVersion = stateVersion
@@ -183,8 +202,13 @@ func (s *Stream[S, E]) decode(r store.Record) (E, error) {
 	if err := proto.Unmarshal(r.Data, e); err != nil {
 		return zero, fmt.Errorf("urdr: decoding %s version %d: %w", r.Stream, r.Version, err)
 	}
-	if s.upcast != nil {
-		e = s.upcast(e)
+	if s.upcast == nil {
+		return e, nil
+	}
+	before := e.ProtoReflect().WhichOneof(s.oneof)
+	e = s.upcast(e)
+	if !s.rules.allows(before, e.ProtoReflect().WhichOneof(s.oneof)) {
+		return zero, fmt.Errorf("urdr: the upcaster %q changed the case %s of %s version %d in a way that its options do not name", s.rules.conversion, before.Name(), r.Stream, r.Version)
 	}
 	return e, nil
 }
@@ -275,7 +299,10 @@ func (s *Stream[S, E]) snapshotStateVersion() string {
 	if s.snapshotEvery == 0 {
 		return ""
 	}
-	return s.snapshotVersion
+	if s.rules.conversion == "" {
+		return s.snapshotVersion
+	}
+	return s.snapshotVersion + "\x1f" + s.rules.conversion
 }
 
 // snapshot returns the snapshot to store with the events that take the
@@ -290,7 +317,7 @@ func (s *Stream[S, E]) snapshot(ref store.StreamRef, before, version uint64, sta
 		slog.Warn("urdr: encoding a snapshot failed", "stream", ref, "err", err)
 		return nil
 	}
-	return []store.SnapshotWrite{{Stream: ref, StateVersion: s.snapshotVersion, Snapshot: store.Snapshot{Version: version, Data: data}}}
+	return []store.SnapshotWrite{{Stream: ref, StateVersion: s.snapshotStateVersion(), Snapshot: store.Snapshot{Version: version, Data: data}}}
 }
 
 // HistoryPage is a page of a stream's events.

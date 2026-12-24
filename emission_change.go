@@ -1,0 +1,302 @@
+package urdr
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"maps"
+	"slices"
+
+	"connectrpc.com/connect/v2"
+	"go.opentelemetry.io/otel/attribute"
+
+	v "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/internal/cellatomic"
+	"github.com/mashiro/urdr/internal/emission"
+	"github.com/mashiro/urdr/store"
+)
+
+// EmissionChange is an operation that makes the emission contract of the Cell
+// follow this release. Complete or AbortEmissionChange ends it.
+type EmissionChange struct {
+	app   *App
+	epoch string
+	op    *v.EmissionOperation
+}
+
+// EmissionChangeOption configures BeginEmissionChange.
+type EmissionChangeOption func(*v.BeginEmissionChangeRequest)
+
+// WithEndedProcessing ends the obligation of a View or an Action to handle the
+// events of a stream type (WithRequiredProcessing). processingID is the one of
+// On, and empty for a View. Taking the handler out of the code does not end it,
+// so that nobody drops the work by mistake.
+func WithEndedProcessing(subscriber, processingID, streamType string) EmissionChangeOption {
+	return func(r *v.BeginEmissionChangeRequest) {
+		r.SetEnded(append(r.GetEnded(), v.EndedProcessing_builder{Subscriber: subscriber, ProcessingId: processingID, StreamType: streamType}.Build()))
+	}
+}
+
+// BeginEmissionChange starts the change of the emission contract to what this
+// App registers: another version of Upcast or of ClaimUnique, required
+// processing for a stream type that has events, or the end of an obligation.
+// Commands that store the events that the change affects fail with Unavailable
+// until Complete or AbortEmissionChange. All other events stay open.
+//
+// operationID names the change for good. Calling again with it, from any
+// process of the release, returns the same operation, also when it has ended.
+// The Cell runs one operation at a time.
+func (a *App) BeginEmissionChange(ctx context.Context, operationID string, opts ...EmissionChangeOption) (_ *EmissionChange, err error) {
+	ctx, end := a.telemetry.start(ctx, "urdr.emission_change", attribute.String("urdr.operation", operationID))
+	defer func() { end(err) }()
+	if err := a.prepare(ctx); err != nil {
+		return nil, err
+	}
+	declared, err := a.declared()
+	if err != nil {
+		return nil, err
+	}
+	current, err := a.cell.ReadEmission(ctx, &v.ReadEmissionRequest{})
+	if err != nil {
+		return nil, err
+	}
+	req := v.BeginEmissionChangeRequest_builder{SourceEpoch: current.GetSourceEpoch(), OperationId: operationID, Declared: declared}.Build()
+	for _, opt := range opts {
+		opt(req)
+	}
+	out, err := a.cell.BeginEmissionChange(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	return &EmissionChange{app: a, epoch: current.GetSourceEpoch(), op: out.GetOperation()}, nil
+}
+
+// Complete rebuilds the unique claims that the change affects from the stored
+// events, waits until the required processing under the former contract has
+// handled everything before the change, and then activates the new contract. It
+// returns nil at once when the operation was activated before.
+//
+// Keep the workers of the former release running until it returns. When ctx ends
+// first, the events stay closed: call Complete again, or AbortEmissionChange.
+// When two streams claim one value under the new rules, Complete aborts the
+// operation and returns AlreadyExists.
+func (c *EmissionChange) Complete(ctx context.Context) (err error) {
+	ctx, end := c.app.telemetry.start(ctx, "urdr.emission_complete", attribute.String("urdr.operation", c.op.GetId()))
+	defer func() { end(err) }()
+	for attempt := 1; ; attempt++ {
+		switch c.op.GetStage() {
+		case v.EmissionOperation_STAGE_ACTIVATED:
+			_, err := c.app.readEmission(ctx, c.app.emitted.latest.Load())
+			return err
+		case v.EmissionOperation_STAGE_ABORTED:
+			return connect.Errorf(connect.CodeFailedPrecondition, "the change %q of the emission contract was aborted: use another operation ID", c.op.GetId())
+		case v.EmissionOperation_STAGE_UNSPECIFIED, v.EmissionOperation_STAGE_CLOSING, v.EmissionOperation_STAGE_CLOSED:
+		}
+		err := c.advance(ctx)
+		switch code := connect.CodeOf(err); {
+		case err == nil:
+			attempt = 0
+			continue
+		case code == connect.CodeAlreadyExists:
+			if abortErr := c.app.AbortEmissionChange(ctx, c.op.GetId()); abortErr != nil {
+				return fmt.Errorf("%w (and aborting the change: %w)", err, abortErr)
+			}
+			return err
+		case emission.IsChanged(err) || code != connect.CodeAborted && code != connect.CodeUnavailable && !emission.IsDraining(err):
+			return err
+		}
+		if !remoteRetry(ctx, attempt) {
+			return fmt.Errorf("%w: %w", ctx.Err(), err)
+		}
+		if err := c.reload(ctx); err != nil && connect.CodeOf(err) != connect.CodeUnavailable {
+			return err
+		}
+	}
+}
+
+// advance does the next step of the operation.
+func (c *EmissionChange) advance(ctx context.Context) error {
+	if !c.op.GetRebuilt() {
+		page, err := c.claims(ctx)
+		if err != nil {
+			return err
+		}
+		out, err := c.app.cell.RebuildClaims(ctx, page)
+		if err == nil {
+			c.op = out.GetOperation()
+		}
+		return err
+	}
+	out, err := c.app.cell.ActivateEmission(ctx, v.ActivateEmissionRequest_builder{Stage: c.stage()}.Build())
+	if err == nil {
+		c.op = out.GetOperation()
+	}
+	return err
+}
+
+func (c *EmissionChange) stage() *v.EmissionStage {
+	return v.EmissionStage_builder{SourceEpoch: c.epoch, OperationId: c.op.GetId(), Number: c.op.GetNumber()}.Build()
+}
+
+// reload finds out what another process did, or a call whose answer got lost.
+func (c *EmissionChange) reload(ctx context.Context) error {
+	op, _, err := c.app.emissionOperation(ctx, c.op.GetId())
+	if err == nil {
+		c.op = op
+	}
+	return err
+}
+
+func (a *App) emissionOperation(ctx context.Context, id string) (*v.EmissionOperation, string, error) {
+	out, err := a.cell.ReadEmission(ctx, v.ReadEmissionRequest_builder{OperationId: id}.Build())
+	if err != nil {
+		return nil, "", err
+	}
+	if !out.HasOperation() {
+		return nil, "", connect.Errorf(connect.CodeNotFound, "there is no change %q of the emission contract", id)
+	}
+	return out.GetOperation(), out.GetSourceEpoch(), nil
+}
+
+// AbortEmissionChange ends an operation without its change and opens the events
+// again under the former contract. Any release can call it. It returns nil when
+// the operation was aborted before, and FailedPrecondition once it is active.
+func (a *App) AbortEmissionChange(ctx context.Context, operationID string) (err error) {
+	ctx, end := a.telemetry.start(ctx, "urdr.emission_abort", attribute.String("urdr.operation", operationID))
+	defer func() { end(err) }()
+	op, epoch, err := a.emissionOperation(ctx, operationID)
+	if err != nil {
+		return err
+	}
+	c := &EmissionChange{app: a, epoch: epoch, op: op}
+	if _, err := a.cell.AbortEmission(ctx, v.AbortEmissionRequest_builder{Stage: c.stage()}.Build()); err != nil {
+		return err
+	}
+	_, err = a.readEmission(ctx, a.emitted.latest.Load())
+	return err
+}
+
+// claimCursor is where the rebuild goes on. The events are closed meanwhile, so
+// that a stream has the same claims each time.
+type claimCursor struct {
+	// Type and After are the last stream that is done.
+	Type  string `json:"type,omitempty"`
+	After string `json:"after,omitempty"`
+	// Skip counts the claims of the next stream that are done.
+	Skip int `json:"skip,omitempty"`
+}
+
+// claimPage keeps a page of the rebuild within one transaction.
+const claimPage = cellatomic.MaxClaims
+
+// claims reads the stored events of the next streams and returns the values
+// that they hold under this App's rules.
+func (c *EmissionChange) claims(ctx context.Context) (*v.RebuildClaimsRequest, error) {
+	var at claimCursor
+	if s := c.op.GetRebuildCursor(); s != "" {
+		if err := json.Unmarshal([]byte(s), &at); err != nil {
+			return nil, connect.NewError(connect.CodeDataLoss, "the cursor of the claims is damaged").WithCause(err)
+		}
+	}
+	req := v.RebuildClaimsRequest_builder{Stage: c.stage(), Cursor: c.op.GetRebuildCursor()}.Build()
+	left, streams := claimPage, 0
+	next := func() (*v.RebuildClaimsRequest, error) {
+		data, err := json.Marshal(at)
+		req.SetNextCursor(string(data))
+		return req, err
+	}
+	for _, typ := range c.op.GetClaimingTypes() {
+		if typ < at.Type {
+			continue
+		}
+		if typ != at.Type {
+			at = claimCursor{Type: typ}
+		}
+		held := c.app.claims[typ]
+		if held == nil {
+			return nil, connect.Errorf(connect.CodeFailedPrecondition, "this App does not register the stream type %q, whose claims the change rebuilds", typ)
+		}
+		for {
+			page, err := c.app.cell.ListStreams(ctx, v.Inspection_ListStreamsRequest_builder{StreamType: typ, AfterId: at.After, Limit: claimPage}.Build())
+			if err != nil {
+				return nil, err
+			}
+			for _, s := range page.GetStreams() {
+				values, err := held(ctx, s.GetStreamId(), c.op.GetNamespaces())
+				if err != nil {
+					return nil, err
+				}
+				values = values[min(at.Skip, len(values)):]
+				if len(values) > left {
+					addClaims(req, typ, s.GetStreamId(), values[:left])
+					at.Skip += left
+					return next()
+				}
+				addClaims(req, typ, s.GetStreamId(), values)
+				left -= len(values)
+				at.After, at.Skip = s.GetStreamId(), 0
+				// Streams without a claim take time to read as well.
+				if streams++; left == 0 || streams == claimPage {
+					return next()
+				}
+			}
+			if page.GetNextId() == "" {
+				break
+			}
+			at.After = page.GetNextId()
+		}
+	}
+	req.SetDone(true)
+	return req, nil
+}
+
+// addClaims adds values, which are sorted by namespace, of one stream.
+func addClaims(req *v.RebuildClaimsRequest, typ, id string, values []cellatomic.Key) {
+	for len(values) > 0 {
+		ns := values[0].Namespace
+		claim := v.StreamClaims_builder{StreamType: typ, StreamId: id, Namespace: ns}.Build()
+		for len(values) > 0 && values[0].Namespace == ns {
+			claim.SetValues(append(claim.GetValues(), values[0].Value))
+			values = values[1:]
+		}
+		req.SetClaims(append(req.GetClaims(), claim))
+	}
+}
+
+// held returns what a stream has claimed in the namespaces after all of its
+// events, in a fixed order.
+func (s *Stream[S, E]) held(ctx context.Context, id string, namespaces []string) ([]cellatomic.Key, error) {
+	ref := s.ref(id)
+	held := map[cellatomic.Key]bool{}
+	for after := uint64(0); ; {
+		page, err := s.app.cell.ReadStreamPage(ctx, v.ReadStreamPageRequest_builder{StreamType: s.typ, StreamId: id, AfterVersion: after, Limit: 256}.Build())
+		if err != nil {
+			return nil, err
+		}
+		for _, rec := range page.GetRecords() {
+			after = rec.GetVersion()
+			ops, err := s.uniqueOps(ref, after, []store.NewEvent{{Case: rec.GetEvent().GetEventCase(), Data: rec.GetEvent().GetData()}})
+			if err != nil {
+				return nil, err
+			}
+			for _, op := range ops {
+				if !slices.Contains(namespaces, op.Namespace) {
+					continue
+				}
+				if op.ReleaseAll {
+					maps.DeleteFunc(held, func(k cellatomic.Key, _ bool) bool { return k.Namespace == op.Namespace })
+				}
+				for _, value := range op.Release {
+					delete(held, cellatomic.Key{Namespace: op.Namespace, Value: value})
+				}
+				for _, value := range op.Claim {
+					held[cellatomic.Key{Namespace: op.Namespace, Value: value}] = true
+				}
+			}
+		}
+		if !page.GetMore() || len(page.GetRecords()) == 0 {
+			break
+		}
+	}
+	return slices.SortedFunc(maps.Keys(held), cellatomic.Key.Compare), nil
+}

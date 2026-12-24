@@ -19,6 +19,7 @@ import (
 	"google.golang.org/protobuf/reflect/protoreflect"
 
 	v "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/internal/cellatomic"
 	"github.com/mashiro/urdr/internal/cellstate"
 	"github.com/mashiro/urdr/internal/engine"
 )
@@ -39,6 +40,11 @@ type App struct {
 	processors   map[string]bool
 	uniques      map[string]bool
 	reactors     []*Reactor
+	// emits declare the stream types to the emission contract.
+	emits []func() *v.EmissionType
+	// claims read what a stream holds under the rules of this release.
+	claims  map[string]func(ctx context.Context, id string, namespaces []string) ([]cellatomic.Key, error)
+	emitted emissionKnown
 
 	extensions     []Extension
 	tracerProvider trace.TracerProvider
@@ -93,7 +99,9 @@ func New(cell Cell, opts ...Option) *App {
 		reactorNames: map[string]bool{},
 		processors:   map[string]bool{},
 		uniques:      map[string]bool{},
+		claims:       map[string]func(context.Context, string, []string) ([]cellatomic.Key, error){},
 		cache:        newStateCache(defaultStateCache),
+		emitted:      emissionKnown{turn: make(chan struct{}, 1)},
 	}
 	a.eventAppender = a.appendEvents
 	a.initLifecycle()
@@ -316,10 +324,20 @@ func refusedForGood(err error) bool {
 	return cellstate.Incompatible(err) || code == connect.CodeInvalidArgument || code == connect.CodeDataLoss
 }
 
-// Migrate initializes the event database and seeds new reactors.
+// Migrate initializes the event database, seeds new reactors and adds what the
+// App registers to the emission contract. It logs a warning about what needs an
+// operation (BeginEmissionChange), without which the rest of the App works.
 func (a *App) Migrate(ctx context.Context) (err error) {
 	ctx, end := a.telemetry.start(ctx, "urdr.migrate")
 	defer func() { end(err) }()
+	if err := a.prepare(ctx); err != nil {
+		return err
+	}
+	return a.extendEmission(ctx)
+}
+
+// prepare gives every reactor its position.
+func (a *App) prepare(ctx context.Context) error {
 	if err := a.cell.Migrate(ctx); err != nil {
 		return err
 	}
@@ -399,6 +417,7 @@ func (a *App) register(what string) {
 	if a.running.Load() {
 		panic("urdr: " + what + " after Run started; register everything before running the App")
 	}
+	a.emitted.latest.Store(nil)
 }
 
 func (a *App) addReactor(name string) {

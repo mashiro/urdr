@@ -207,6 +207,21 @@ func (c *stateCache) snapshotted(ref store.StreamRef, version uint64, snapshot [
 	sh.set(entry)
 }
 
+// clear drops everything.
+func (c *stateCache) clear() {
+	if c == nil {
+		return
+	}
+	for i := range c.shards {
+		sh := &c.shards[i]
+		sh.mu.Lock()
+		sh.lru.Init()
+		clear(sh.streams)
+		sh.size = 0
+		sh.mu.Unlock()
+	}
+}
+
 // forgetStream drops all that is kept of the stream.
 func (c *stateCache) forgetStream(ref store.StreamRef) {
 	c.forget(ref)

@@ -13,6 +13,7 @@ import (
 	"connectrpc.com/connect/v2"
 
 	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/internal/testutil/permit"
 )
 
 // wantJSON fails the test unless the event's json is want's JSON, upcast
@@ -105,12 +106,24 @@ func TestAdminServiceGivesNoJSONForFieldsTheUnionDoesNotHave(t *testing.T) {
 	client := adminClient(t, f)
 	// As if a newer process appended events of a new case 99 (= 1), and of
 	// the deposited case with a new field 99 (= 1).
-	for i, data := range []string{"980601", "1203980601"} {
+	contract, err := f.cell.ReadEmission(ctx, &urdrv1.ReadEmissionRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	account := contract.GetContract().GetTypes()[0]
+	account.SetCases(append(account.GetCases(), urdrv1.EmissionCase_builder{Number: 99, Name: "newer"}.Build()))
+	if _, err := f.cell.ExtendEmission(ctx, urdrv1.ExtendEmissionRequest_builder{SourceEpoch: contract.GetSourceEpoch(), Declared: contract.GetContract()}.Build()); err != nil {
+		t.Fatal(err)
+	}
+	for i, tt := range []struct{ name, data string }{{"newer", "980601"}, {"deposited", "1203980601"}} {
+		data := tt.data
 		raw, err := hex.DecodeString(data)
 		if err != nil {
 			t.Fatal(err)
 		}
-		last, err := f.cell.CommitDecision(ctx, urdrv1.CommitDecisionRequest_builder{StreamType: "account", StreamId: "1", ExpectedVersion: uint64(i), CommandId: data, Command: "deposit", Events: []*urdrv1.DecidedEvent{urdrv1.DecidedEvent_builder{EventCase: "deposited", Data: raw}.Build()}}.Build())
+		decision := urdrv1.CommitDecisionRequest_builder{StreamType: "account", StreamId: "1", ExpectedVersion: uint64(i), CommandId: data, Command: "deposit", Events: []*urdrv1.DecidedEvent{urdrv1.DecidedEvent_builder{EventCase: tt.name, Data: raw}.Build()}}.Build()
+		permit.Follow(t, f.cell, decision)
+		last, err := f.cell.CommitDecision(ctx, decision)
 		if err != nil {
 			t.Fatal(err)
 		}

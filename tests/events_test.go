@@ -370,7 +370,7 @@ func TestAnExposedStreamTypeSendsItsTranslation(t *testing.T) {
 	t.Parallel()
 	ctx := awaitCtx(t)
 	f := newFixture(t)
-	f.accounts.Upcast(depositsInCents)
+	f.accounts.Upcast("v1", depositsInCents)
 	f.migrate(t)
 	client := eventClient(t, f, urdr.Expose(f.accounts, publicAccount))
 

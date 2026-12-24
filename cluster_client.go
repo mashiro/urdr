@@ -16,6 +16,7 @@ import (
 	v1 "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/cellstate"
 	"github.com/mashiro/urdr/internal/celltail"
+	"github.com/mashiro/urdr/internal/emission"
 	"github.com/mashiro/urdr/internal/engine"
 	"github.com/mashiro/urdr/store"
 )
@@ -104,7 +105,7 @@ func (s *Stream[S, E]) remoteFold(ctx context.Context, id string, through uint64
 		}
 	}
 	start := version
-	useSnapshot := version == 0 && s.snapshotEvery > 0 && s.snapshotVersion != ""
+	useSnapshot := version == 0 && s.snapshotEvery > 0
 	skipPrefetch := false
 	for {
 		var page *v1.ReadHistoryResponse
@@ -114,7 +115,7 @@ func (s *Stream[S, E]) remoteFold(ctx context.Context, id string, through uint64
 		if page == nil {
 			req := v1.ReadHistoryRequest_builder{StreamType: s.typ, StreamId: id, AfterVersion: version, ThroughVersion: through}.Build()
 			if version == 0 && useSnapshot {
-				req.SetSnapshotStateVersion(s.snapshotVersion)
+				req.SetSnapshotStateVersion(s.snapshotStateVersion())
 			}
 			page, err = s.app.cell.ReadHistory(ctx, req)
 			// A deletion in another App invalidates an immutable prefix.
@@ -138,7 +139,7 @@ func (s *Stream[S, E]) remoteFold(ctx context.Context, id string, through uint64
 		through = page.GetThroughVersion()
 		if page.HasSnapshot() {
 			snap := page.GetSnapshot()
-			if !useSnapshot || snap.GetStateVersion() != s.snapshotVersion || snap.GetVersion() <= version || snap.GetVersion() > through {
+			if !useSnapshot || snap.GetStateVersion() != s.snapshotStateVersion() || snap.GetVersion() <= version || snap.GetVersion() > through {
 				useSnapshot = false
 				skipPrefetch = true
 				continue
@@ -334,10 +335,12 @@ func (c *Command[S, C]) executeRemote(ctx context.Context, cmd C, refs []store.S
 				return zero, err
 			}
 			if atomic != nil {
-				out, err := c.app.cell.CommitAtomic(ctx, atomic)
+				out, err := underContract(ctx, c.app, atomic.GetDecisions(), func() (*v1.CommitAtomicResponse, error) {
+					return c.app.cell.CommitAtomic(ctx, atomic)
+				})
 				if err != nil {
 					last = err
-					if connect.CodeOf(err) == connect.CodeAborted || connect.CodeOf(err) == connect.CodeUnavailable {
+					if commitAgain(err) {
 						continue
 					}
 					return zero, err
@@ -349,10 +352,12 @@ func (c *Command[S, C]) executeRemote(ctx context.Context, cmd C, refs []store.S
 		if len(events) > 0 {
 			snaps = c.setRemoteEvents(req, refs, versions, events[0], next)
 		}
-		out, err := c.app.cell.CommitDecision(ctx, req)
+		out, err := underContract(ctx, c.app, []*v1.CommitDecisionRequest{req}, func() (*v1.CommitDecisionResponse, error) {
+			return c.app.cell.CommitDecision(ctx, req)
+		})
 		if err != nil {
 			last = err
-			if connect.CodeOf(err) == connect.CodeAborted || connect.CodeOf(err) == connect.CodeUnavailable {
+			if commitAgain(err) {
 				continue
 			}
 			return zero, err
@@ -362,6 +367,12 @@ func (c *Command[S, C]) executeRemote(ctx context.Context, cmd C, refs []store.S
 		return c.remoteResult(ctx, refs, out, next, attempt, nil, observation)
 	}
 	return zero, last
+}
+
+// commitAgain tells whether another attempt can commit the command.
+func commitAgain(err error) bool {
+	code := connect.CodeOf(err)
+	return code == connect.CodeAborted || code == connect.CodeUnavailable && !emission.IsRefused(err)
 }
 
 // staleResult handles an expected-version mismatch after a duplicate may
@@ -411,7 +422,7 @@ func (c *Command[S, C]) remoteLookupRequest(ref store.StreamRef, key string, has
 func (c *Command[S, C]) setRemoteEvents(req *v1.CommitDecisionRequest, refs []store.StreamRef, versions []uint64, events []store.NewEvent, next S) []store.SnapshotWrite {
 	var batch []*v1.DecidedEvent
 	for _, e := range events {
-		batch = append(batch, v1.DecidedEvent_builder{EventCase: e.Case, Data: e.Data}.Build())
+		batch = append(batch, v1.DecidedEvent_builder{EventCase: e.Case, EventNumber: e.Number, Data: e.Data}.Build())
 	}
 	req.SetEvents(batch)
 	if len(batch) == 0 {
@@ -921,7 +932,23 @@ func (r *Reactor) startGrantRenewal(parent context.Context, grantMu *sync.Mutex,
 func (r *Reactor) pull(ctx context.Context) error {
 	c := r.app.cell
 	id, _ := r.contractID.Load().(string)
-	delivery, err := c.PullDelivery(ctx, v1.PullDeliveryRequest_builder{Subscriber: r.name, ContractId: id, HandlerVersion: r.version, MaxParked: uint32(r.maxParked)}.Build())
+	view, permit, err := r.permitWork(ctx)
+	if emission.IsRefused(err) {
+		if r.setRefused(err) {
+			slog.WarnContext(ctx, "urdr: this process receives no events of a reactor until the emission contract follows its release", "reactor", r.name, "err", err)
+		}
+		engine.Sleep(ctx, emissionRetry)
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	r.setRefused(nil)
+	delivery, err := c.PullDelivery(ctx, v1.PullDeliveryRequest_builder{Subscriber: r.name, ContractId: id, HandlerVersion: r.version, MaxParked: uint32(r.maxParked), Emission: permit}.Build())
+	if emission.IsChanged(err) {
+		_, err = r.app.readEmission(ctx, view)
+		return err
+	}
 	if err != nil {
 		return err
 	}

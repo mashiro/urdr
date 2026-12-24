@@ -24,6 +24,10 @@ func (blockedPulls) GetState(context.Context, *v1.GetStateRequest) (*v1.GetState
 	return nil, context.Canceled
 }
 
+func (blockedPulls) ReadEmission(context.Context, *v1.ReadEmissionRequest) (*v1.ReadEmissionResponse, error) {
+	return &v1.ReadEmissionResponse{}, nil
+}
+
 func (blockedPulls) Shards() int { return 0 }
 func (blockedPulls) ApplyState(context.Context, *v1.ApplyStateRequest) (*v1.ApplyStateResponse, error) {
 	return &v1.ApplyStateResponse{}, nil

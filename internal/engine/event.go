@@ -22,7 +22,7 @@ func EncodeEvent(oneof protoreflect.OneofDescriptor, e proto.Message) (store.New
 	if err != nil {
 		return store.NewEvent{}, err
 	}
-	return store.NewEvent{Case: string(field.Name()), Data: data, Decoded: e}, nil
+	return store.NewEvent{Case: string(field.Name()), Number: int32(field.Number()), Data: data, Decoded: e}, nil
 }
 
 // EventAppender appends events to a stream of a registered type without a

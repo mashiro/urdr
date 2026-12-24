@@ -134,7 +134,7 @@ func openCarts(c urdr.Cell, snapshotEvery uint64, upcast bool, opts ...urdr.Opti
 		p.carts.SnapshotEvery(snapshotEvery, "v1")
 	}
 	if upcast {
-		p.carts.Upcast(inflate)
+		p.carts.Upcast("v1", inflate)
 	}
 	events := func(commandID string, n int) []*load.CartEvent {
 		var out []*load.CartEvent

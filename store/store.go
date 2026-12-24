@@ -272,7 +272,9 @@ func (r Record) Position() string {
 
 // NewEvent is an event to append.
 type NewEvent struct {
-	Case    string
+	Case string
+	// Number is the field number of Case in the event union.
+	Number  int32
 	Data    []byte
 	Decoded any
 }

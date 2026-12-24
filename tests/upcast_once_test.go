@@ -26,7 +26,7 @@ func TestEveryPathUpcastsOnce(t *testing.T) {
 	t.Parallel()
 	ctx := awaitCtx(t)
 	f := newFixture(t)
-	f.accounts.Upcast(centsInPlace)
+	f.accounts.Upcast("v1", centsInPlace)
 	var claims []*urdr.Unique
 	for i := range 3 {
 		u := urdr.NewUnique(f.app, fmt.Sprintf("amount_%d", i))
