@@ -746,4 +746,20 @@ func TestViewsEraseInEveryGeneration(t *testing.T) {
 		}
 	}
 	want(first, erased)
+
+	// A generation that came later learns that an omission is void, and gets no
+	// evidence about the erased event.
+	third := register(t, s, generation("v3", "third"))
+	for position, result := range map[string]urdr.ViewResult{"a": urdr.ViewErased, "c": urdr.ViewOmitted} {
+		if err := inTx(func(tx pgx.Tx) error {
+			got, err := s.RestoreOmission(ctx, tx, third, position)
+			if got != result {
+				t.Errorf("restoring the omission of %s returns %v, want %v", position, got, result)
+			}
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want(third, map[string]urdr.ViewResult{"c": urdr.ViewOmitted})
 }

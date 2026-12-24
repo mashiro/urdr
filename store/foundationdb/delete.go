@@ -60,7 +60,7 @@ func gone(raw []byte) bool {
 func refusal(ref store.StreamRef, raw []byte) error {
 	switch m, _ := markOf(raw); m {
 	case emission.Closed:
-		return emission.Closing(ref)
+		return cellatomic.Closing(ref)
 	case emission.Erased:
 		return cellatomic.Deleted()
 	case emission.Open:
@@ -196,6 +196,9 @@ func (g *gateway) beginDelete(ctx context.Context, ref store.StreamRef, check fu
 		}
 		if n > 0 && len(claims.GetSliceOrPanic()) > 0 {
 			g.releaseClaims(tx, ref)
+		}
+		if err := tx.AddWriteConflictKey(g.markChanged(ref)); err != nil {
+			return nil, err
 		}
 		tx.Set(head, []byte(deletedHead))
 		snaps := tupleChildren(g.streamKey("snap", ref))

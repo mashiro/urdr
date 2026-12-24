@@ -31,6 +31,9 @@ func runErasures(t *testing.T, open func(*testing.T) urdr.Cell) {
 		"outside":      checkErasureOutside,
 		"rebuild":      checkErasureRebuild,
 		"race":         checkErasureRace,
+		"timers":       checkErasureTimers,
+		"reactions":    checkErasureReactions,
+		"timer_race":   checkErasureTimerRace,
 	} {
 		t.Run(name, func(t *testing.T) {
 			c := open(t)

@@ -472,7 +472,7 @@ type RunningErasures struct {
 	xxx_hidden_RecordedOutside bool                   `protobuf:"varint,2,opt,name=recorded_outside,json=recordedOutside,proto3"`
 	xxx_hidden_ReconciledEpoch string                 `protobuf:"bytes,3,opt,name=reconciled_epoch,json=reconciledEpoch,proto3"`
 	xxx_hidden_Undecided       []string               `protobuf:"bytes,4,rep,name=undecided,proto3"`
-	xxx_hidden_LastErased      string                 `protobuf:"bytes,5,opt,name=last_erased,json=lastErased,proto3"`
+	xxx_hidden_Ended           []string               `protobuf:"bytes,100,rep,name=ended,proto3"`
 	unknownFields              protoimpl.UnknownFields
 	sizeCache                  protoimpl.SizeCache
 }
@@ -532,11 +532,11 @@ func (x *RunningErasures) GetUndecided() []string {
 	return nil
 }
 
-func (x *RunningErasures) GetLastErased() string {
+func (x *RunningErasures) GetEnded() []string {
 	if x != nil {
-		return x.xxx_hidden_LastErased
+		return x.xxx_hidden_Ended
 	}
-	return ""
+	return nil
 }
 
 func (x *RunningErasures) SetRunning(v []*RunningErasure) {
@@ -555,8 +555,8 @@ func (x *RunningErasures) SetUndecided(v []string) {
 	x.xxx_hidden_Undecided = v
 }
 
-func (x *RunningErasures) SetLastErased(v string) {
-	x.xxx_hidden_LastErased = v
+func (x *RunningErasures) SetEnded(v []string) {
+	x.xxx_hidden_Ended = v
 }
 
 type RunningErasures_builder struct {
@@ -571,9 +571,11 @@ type RunningErasures_builder struct {
 	ReconciledEpoch string
 	// The operations that this comparison left undecided.
 	Undecided []string
-	// The last operation that was recorded outside and erased its stream. A record
-	// without it is not the one of this Cell, or an old copy.
-	LastErased string
+	// Operations that were recorded outside and erased their streams. A record
+	// without one of them is not the one of this Cell, or an old copy. One that
+	// had ended when a later one began is left out once that one ends too, because
+	// a record with the later one has both.
+	Ended []string
 }
 
 func (b0 RunningErasures_builder) Build() *RunningErasures {
@@ -584,7 +586,7 @@ func (b0 RunningErasures_builder) Build() *RunningErasures {
 	x.xxx_hidden_RecordedOutside = b.RecordedOutside
 	x.xxx_hidden_ReconciledEpoch = b.ReconciledEpoch
 	x.xxx_hidden_Undecided = b.Undecided
-	x.xxx_hidden_LastErased = b.LastErased
+	x.xxx_hidden_Ended = b.Ended
 	return m0
 }
 
@@ -593,6 +595,7 @@ type RunningErasure struct {
 	xxx_hidden_OperationId string                 `protobuf:"bytes,1,opt,name=operation_id,json=operationId,proto3"`
 	xxx_hidden_StreamType  string                 `protobuf:"bytes,2,opt,name=stream_type,json=streamType,proto3"`
 	xxx_hidden_StreamId    string                 `protobuf:"bytes,3,opt,name=stream_id,json=streamId,proto3"`
+	xxx_hidden_Follows     []string               `protobuf:"bytes,100,rep,name=follows,proto3"`
 	unknownFields          protoimpl.UnknownFields
 	sizeCache              protoimpl.SizeCache
 }
@@ -643,6 +646,13 @@ func (x *RunningErasure) GetStreamId() string {
 	return ""
 }
 
+func (x *RunningErasure) GetFollows() []string {
+	if x != nil {
+		return x.xxx_hidden_Follows
+	}
+	return nil
+}
+
 func (x *RunningErasure) SetOperationId(v string) {
 	x.xxx_hidden_OperationId = v
 }
@@ -655,12 +665,18 @@ func (x *RunningErasure) SetStreamId(v string) {
 	x.xxx_hidden_StreamId = v
 }
 
+func (x *RunningErasure) SetFollows(v []string) {
+	x.xxx_hidden_Follows = v
+}
+
 type RunningErasure_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
 	OperationId string
 	StreamType  string
 	StreamId    string
+	// What RunningErasures.ended was when it began.
+	Follows []string
 }
 
 func (b0 RunningErasure_builder) Build() *RunningErasure {
@@ -670,6 +686,7 @@ func (b0 RunningErasure_builder) Build() *RunningErasure {
 	x.xxx_hidden_OperationId = b.OperationId
 	x.xxx_hidden_StreamType = b.StreamType
 	x.xxx_hidden_StreamId = b.StreamId
+	x.xxx_hidden_Follows = b.Follows
 	return m0
 }
 
@@ -1946,6 +1963,7 @@ type ListErasuresResponse struct {
 	xxx_hidden_SourceEpoch     string                 `protobuf:"bytes,1,opt,name=source_epoch,json=sourceEpoch,proto3"`
 	xxx_hidden_Erasures        *[]*StreamErasure      `protobuf:"bytes,2,rep,name=erasures,proto3"`
 	xxx_hidden_RecordedOutside bool                   `protobuf:"varint,3,opt,name=recorded_outside,json=recordedOutside,proto3"`
+	xxx_hidden_ReconciledEpoch string                 `protobuf:"bytes,100,opt,name=reconciled_epoch,json=reconciledEpoch,proto3"`
 	unknownFields              protoimpl.UnknownFields
 	sizeCache                  protoimpl.SizeCache
 }
@@ -1998,6 +2016,13 @@ func (x *ListErasuresResponse) GetRecordedOutside() bool {
 	return false
 }
 
+func (x *ListErasuresResponse) GetReconciledEpoch() string {
+	if x != nil {
+		return x.xxx_hidden_ReconciledEpoch
+	}
+	return ""
+}
+
 func (x *ListErasuresResponse) SetSourceEpoch(v string) {
 	x.xxx_hidden_SourceEpoch = v
 }
@@ -2010,6 +2035,10 @@ func (x *ListErasuresResponse) SetRecordedOutside(v bool) {
 	x.xxx_hidden_RecordedOutside = v
 }
 
+func (x *ListErasuresResponse) SetReconciledEpoch(v string) {
+	x.xxx_hidden_ReconciledEpoch = v
+}
+
 type ListErasuresResponse_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
@@ -2017,6 +2046,9 @@ type ListErasuresResponse_builder struct {
 	// The operations that have not ended, in the order in which they began.
 	Erasures        []*StreamErasure
 	RecordedOutside bool
+	// The epoch of the last restore after which the Cell was compared with the
+	// record outside.
+	ReconciledEpoch string
 }
 
 func (b0 ListErasuresResponse_builder) Build() *ListErasuresResponse {
@@ -2026,6 +2058,7 @@ func (b0 ListErasuresResponse_builder) Build() *ListErasuresResponse {
 	x.xxx_hidden_SourceEpoch = b.SourceEpoch
 	x.xxx_hidden_Erasures = &b.Erasures
 	x.xxx_hidden_RecordedOutside = b.RecordedOutside
+	x.xxx_hidden_ReconciledEpoch = b.ReconciledEpoch
 	return m0
 }
 
@@ -2066,19 +2099,19 @@ const file_urdr_v1_erasure_proto_rawDesc = "" +
 	"\x11STATE_UNSPECIFIED\x10\x00\x12\x10\n" +
 	"\fSTATE_LISTED\x10\x01\x12\x0f\n" +
 	"\vSTATE_READY\x10\x02\x12\x10\n" +
-	"\fSTATE_ERASED\x10\x03\"\xd9\x01\n" +
+	"\fSTATE_ERASED\x10\x03\"\xce\x01\n" +
 	"\x0fRunningErasures\x121\n" +
 	"\arunning\x18\x01 \x03(\v2\x17.urdr.v1.RunningErasureR\arunning\x12)\n" +
 	"\x10recorded_outside\x18\x02 \x01(\bR\x0frecordedOutside\x12)\n" +
 	"\x10reconciled_epoch\x18\x03 \x01(\tR\x0freconciledEpoch\x12\x1c\n" +
-	"\tundecided\x18\x04 \x03(\tR\tundecided\x12\x1f\n" +
-	"\vlast_erased\x18\x05 \x01(\tR\n" +
-	"lastErased\"q\n" +
+	"\tundecided\x18\x04 \x03(\tR\tundecided\x12\x14\n" +
+	"\x05ended\x18d \x03(\tR\x05ended\"\x8b\x01\n" +
 	"\x0eRunningErasure\x12!\n" +
 	"\foperation_id\x18\x01 \x01(\tR\voperationId\x12\x1f\n" +
 	"\vstream_type\x18\x02 \x01(\tR\n" +
 	"streamType\x12\x1b\n" +
-	"\tstream_id\x18\x03 \x01(\tR\bstreamId\"\x97\x02\n" +
+	"\tstream_id\x18\x03 \x01(\tR\bstreamId\x12\x18\n" +
+	"\afollows\x18d \x03(\tR\afollows\"\x97\x02\n" +
 	"\x13BeginErasureRequest\x12!\n" +
 	"\fsource_epoch\x18\x01 \x01(\tR\vsourceEpoch\x12!\n" +
 	"\foperation_id\x18\x02 \x01(\tR\voperationId\x12\x1f\n" +
@@ -2128,11 +2161,12 @@ const file_urdr_v1_erasure_proto_rawDesc = "" +
 	"\x13ReadErasureResponse\x12!\n" +
 	"\fsource_epoch\x18\x01 \x01(\tR\vsourceEpoch\x120\n" +
 	"\aerasure\x18\x02 \x01(\v2\x16.urdr.v1.StreamErasureR\aerasure\"\x15\n" +
-	"\x13ListErasuresRequest\"\x98\x01\n" +
+	"\x13ListErasuresRequest\"\xc3\x01\n" +
 	"\x14ListErasuresResponse\x12!\n" +
 	"\fsource_epoch\x18\x01 \x01(\tR\vsourceEpoch\x122\n" +
 	"\berasures\x18\x02 \x03(\v2\x16.urdr.v1.StreamErasureR\berasures\x12)\n" +
-	"\x10recorded_outside\x18\x03 \x01(\bR\x0frecordedOutsideB\x84\x01\n" +
+	"\x10recorded_outside\x18\x03 \x01(\bR\x0frecordedOutside\x12)\n" +
+	"\x10reconciled_epoch\x18d \x01(\tR\x0freconciledEpochB\x84\x01\n" +
 	"\vcom.urdr.v1B\fErasureProtoP\x01Z*github.com/mashiro/urdr/gen/urdr/v1;urdrv1\xa2\x02\x03UXX\xaa\x02\aUrdr.V1\xca\x02\aUrdr\\V1\xe2\x02\x13Urdr\\V1\\GPBMetadata\xea\x02\bUrdr::V1b\x06proto3"
 
 var file_urdr_v1_erasure_proto_enumTypes = make([]protoimpl.EnumInfo, 2)

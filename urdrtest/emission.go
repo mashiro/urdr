@@ -114,14 +114,32 @@ func (tx *emissionTx) Mark(ref store.StreamRef) (emission.Mark, error) {
 	if m, ok := tx.marks[ref]; ok {
 		return m, nil
 	}
+	return tx.c.mark(ref)
+}
+
+func (c *Cluster) mark(ref store.StreamRef) (emission.Mark, error) {
 	switch {
-	case tx.c.deleted[ref]:
+	case c.deleted[ref]:
 		return emission.Erased, nil
-	case tx.c.closed[ref]:
+	case c.closed[ref]:
 		return emission.Closed, nil
 	}
 	return emission.Open, nil
 }
+
+func (tx *emissionTx) ForgetSends(ref store.StreamRef) (positions []string, err error) {
+	tx.change()
+	for k, l := range tx.c.lanes {
+		if k.shard == store.Shard(ref, tx.c.shards) {
+			var gone []string
+			l.Effects, gone = l.Effects.Forget(ref)
+			positions = append(positions, gone...)
+		}
+	}
+	return positions, nil
+}
+
+func (tx *emissionTx) Shards() int { return tx.c.shards }
 
 func (tx *emissionTx) SetMark(ref store.StreamRef, m emission.Mark) error {
 	tx.marks[ref] = m

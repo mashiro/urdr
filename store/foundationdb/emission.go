@@ -553,7 +553,40 @@ func (t *emissionTx) Mark(ref store.StreamRef) (emission.Mark, error) {
 	return m, nil
 }
 
+// markChanged is a key without a value. Whoever changes a mark writes it, and a
+// transaction that relies on the mark and not on the events reads it: commands
+// change the head all the time.
+func (g *gateway) markChanged(ref store.StreamRef) fdb.Key { return g.streamKey("mark", ref) }
+
+// relyOnMark conflicts with a change of the mark and not with commands.
+func (g *gateway) relyOnMark(tx fdb.Transaction, ref store.StreamRef) (emission.Mark, error) {
+	m, _ := markOf(tx.Snapshot().Get(g.streamKey("head", ref)).MustGet())
+	return m, tx.AddReadConflictKey(g.markChanged(ref))
+}
+
+func (t *emissionTx) ForgetSends(ref store.StreamRef) (positions []string, err error) {
+	for _, row := range t.tx.GetRange(t.g.laneRange(t.g.shard(ref)), fdb.RangeOptions{Mode: fdb.StreamingModeWantAll}).GetSliceOrPanic() {
+		l, err := readLane(row.Value)
+		if err != nil {
+			return nil, err
+		}
+		rest, gone := l.Effects.Forget(ref)
+		if len(gone) == 0 {
+			continue
+		}
+		l.Effects = rest
+		t.tx.Set(row.Key, encodeLane(l))
+		positions = append(positions, gone...)
+	}
+	return positions, nil
+}
+
+func (t *emissionTx) Shards() int { return t.g.shards }
+
 func (t *emissionTx) SetMark(ref store.StreamRef, m emission.Mark) error {
+	if err := t.tx.AddWriteConflictKey(t.g.markChanged(ref)); err != nil {
+		return err
+	}
 	key := t.g.streamKey("head", ref)
 	if m == emission.Closed {
 		t.tx.AppendIfFits(key, []byte(closedMark))

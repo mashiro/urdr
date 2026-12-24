@@ -926,7 +926,9 @@ read the actor with `urdr.ActorFrom(ctx)`.
     `DeleteStreamRequest.ignored_subscribers`.
   - `Delete` erases in the Cell alone. It fails with `FailedPrecondition` for a
     stream that a tracked View applies, and when erasures are recorded in a
-    ledger. Use [`BeginErasure`](#erasing-a-stream) for these.
+    ledger. Use [`BeginErasure`](#erasing-a-stream) for these. It also fails
+    while a [scheduled command](#timers-and-reservations) targets the stream or was
+    scheduled by one of its events. Let it run or cancel it first.
 
 ## 6. Reacting to events
 
@@ -3096,6 +3098,14 @@ Call `Abort`, let the subscriber finish and begin again with a new ID, or begin
 with `WithIgnoredSubscribers`. Better let the event that asks for the erasure be
 the last one that such an `Action` acts on.
 
+The operation also waits for every scheduled command that targets the stream or
+that one of its events scheduled. While the stream is closed, `Schedule` for it
+returns `Unavailable`. An event of the stream itself can still schedule one, which
+the operation then waits for. A command that comes due meanwhile does not run on
+the closed stream. Cancel it, give up on a committed firing, or `Abort`. Once the
+stream is erased, `Schedule` returns `FailedPrecondition`, and a reaction to an
+event of another stream goes on without scheduling anything on it.
+
 An operation outlives its process. `App.Erasures` returns the ones that run, and
 `App.Erasure(ctx, id)` finds one by its ID, also after its end. Repeating any
 call is safe.
@@ -3116,6 +3126,10 @@ erases again what it says:
 ```go
 app := urdr.New(cell, urdr.WithErasureLedger(recovery.ErasureDirectory("/mnt/recovery/shop-erasures")))
 ```
+
+With the ledger, `Migrate` fails with `FailedPrecondition` on a Cell that was
+restored to before an erasure and not reconciled, and `Run` starts no worker
+there. Give it to every App on the Cell.
 
 Without a ledger, a restored backup brings erased streams back. Decide before the
 first erasure. Once one is recorded, the Cell refuses `Delete` and erasures

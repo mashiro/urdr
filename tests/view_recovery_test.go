@@ -115,6 +115,18 @@ func TestRecoverOmissionsInTheSameGeneration(t *testing.T) {
 			if err := ledger.FinishSkip(ctx, s, result); err != nil {
 				t.Fatal(err)
 			}
+			// An erasure is final, whatever the operator did before.
+			b.exec(t, "INSERT INTO urdr_view_results (view, generation_id, position, result) VALUES ('ledger', $1, $2, 'erased')", id, pos)
+			erased := process(b, c, "v1", nil)
+			erased.view.AllowOmissions(ledger)
+			if err := erased.app.Migrate(ctx); err != nil {
+				t.Errorf("a View without the erased event: %v", err)
+			}
+			var kept string
+			if err := b.pool.QueryRow(ctx, "SELECT result FROM urdr_view_results WHERE position=$1", pos).Scan(&kept); err != nil || kept != "erased" {
+				t.Errorf("the evidence of the erased event is %q, %v", kept, err)
+			}
+			b.exec(t, "DELETE FROM urdr_view_results WHERE position=$1", pos)
 			next := process(b, c, "v1", nil)
 			next.view.AllowOmissions(ledger)
 			err := next.app.Migrate(ctx)

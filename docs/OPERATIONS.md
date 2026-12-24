@@ -1040,6 +1040,10 @@ applies, because it would leave the rows of the View. Use
 - An `Action` that sends a command to the stream itself cannot finish while the
   stream is closed, and `Complete` waits for it forever. Abort, let it finish, and
   begin again with a new ID.
+- A [scheduled command](API.md#timers-and-reservations) that targets the stream, or
+  that one of its events scheduled, holds the decision back until it ended. The
+  log names it. Cancel it, or give up on it if its firing is committed. To let it
+  run, abort. `Stream.Delete` refuses such a stream too.
 - A View that no running App has any more still takes part, because its tables can
   hold the stream. Run an App that has it and its `OnErase`.
 - If the application's database has lost the generation that the Cell serves, the
@@ -1274,16 +1278,17 @@ remove an entry. If it is lost, keep a restored database isolated.
 
 | Ledger | Isolated database | What happens |
 | --- | --- | --- |
-| `decided` | anything but aborted | The stream is erased again. No subscriber is asked. |
+| `decided` | anything but aborted | The stream is erased again. No subscriber is asked. Its scheduled commands and unresolved sends in the backup end, because they had ended before the erasure. |
 | `aborted` | anything but decided | The stream is open. |
 | `preparing` | decided, or aborting | The ledger gets that result, and the database follows. |
 | `preparing` | anything else | Nobody knows. `Inspect` reports a problem and `Resume` refuses. |
-| nothing | decided and still running, or the last one that erased its stream | `Reconcile` refuses the ledger. It is an old copy or the one of another Cell. |
+| nothing | decided or erased | `Reconcile` refuses the ledger. It is an old copy or the one of another Cell. |
 | the opposite | decided, erased or aborted | `Reconcile` refuses the ledger. |
 
-It does not notice when the ledger lacks an older erasure that the backup has.
-Such a stream stays erased in the Cell, but a View restored from before that
-erasure keeps it.
+The Cell does not keep the name of every erasure. It names enough of them to tell
+that a ledger is an earlier copy, also when several erasures ran at once. It does
+not notice when somebody removed an older entry. Such a stream stays erased in
+the Cell, but a View restored from before that erasure keeps it.
 
 Nothing was erased from a View before the ledger says `decided`. So for an
 unknown one you may choose either result. Ask whoever requested the erasure,
@@ -1302,11 +1307,17 @@ it with `PrepareErasure` and `FinishErasure` under a new operation ID and the
 epoch before the restore. Then call `Reconcile`. From then on the Cell takes
 erasures with a ledger only.
 
+A backup from before the first erasure does not know that there is a ledger, so
+`Inspect` cannot ask for it. An App with `WithErasureLedger` finds that out:
+`Migrate` fails and `Run` starts no worker until the database was isolated again
+and reconciled.
+
 The Views follow without an operator. When a tracked View registers in the new
 epoch for the first time, it first erases from all its generations in the
 application's database what the ledger says. It does not start without the ledger,
 without `OnErase` for a stream type that was erased, or when `Reconcile` was
-left out.
+left out. The result of an erased event is final. Taking in the
+omissions of an earlier epoch does not change it.
 
 If only the application's database goes back, the Cell does not notice. Stop the
 processes that use the database, restore it, and call `App.ReapplyErasures` in an

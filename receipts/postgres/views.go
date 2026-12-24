@@ -201,7 +201,17 @@ func (s *Views) Omit(ctx context.Context, tx pgx.Tx, g urdr.ViewGeneration, posi
 }
 
 // RestoreOmission restores a confirmed exclusion even in a private generation.
+// It leaves an erased event alone.
 func (s *Views) RestoreOmission(ctx context.Context, tx pgx.Tx, g urdr.ViewGeneration, position string) (urdr.ViewResult, error) {
+	var erased bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT FROM urdr_view_generations g
+		JOIN urdr_view_results r ON r.view = g.view AND r.generation_id = g.id
+		WHERE g.view = $1 AND r.position = $2 AND r.result = $3)`, g.View, position, resultNames[urdr.ViewErased]).Scan(&erased); err != nil {
+		return 0, err
+	}
+	if erased {
+		return urdr.ViewErased, nil
+	}
 	return s.omit(ctx, tx, g, position, false)
 }
 

@@ -9,6 +9,7 @@ import (
 
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/cellatomic"
+	"github.com/mashiro/urdr/internal/cellstate"
 	"github.com/mashiro/urdr/recovery"
 	"github.com/mashiro/urdr/store"
 )
@@ -116,9 +117,7 @@ func (s *Service) compare(ctx context.Context, all []ledgerEntry) (undecided []s
 	}
 	if err := s.store.Read(ctx, func(get Get) error {
 		all, err := readRunning(get)
-		if err == nil && all.GetLastErased() != "" {
-			needs = append(needs, all.GetLastErased())
-		}
+		needs = append(needs, all.GetEnded()...)
 		return err
 	}); err != nil {
 		return nil, err
@@ -185,13 +184,100 @@ func (e ledgerEntry) load(tx Tx) (op *v.StreamErasure, err error) {
 	return v.StreamErasure_builder{OperationId: e.Operation, Epoch: e.Epoch, StreamType: e.StreamType, StreamId: e.StreamID, RecordedOutside: true}.Build(), nil
 }
 
+// forgetPage bounds what one transaction forgets.
+const forgetPage = 50
+
+// forgetWork ends the scheduled commands and the unresolved sends of a stream.
+// All of them had ended before the stream was erased, and a command of an erased
+// stream can never run.
+func (s *Service) forgetWork(ctx context.Context, ref store.StreamRef) error {
+	_, epoch := s.store.Identity()
+	for more := true; more; {
+		if err := s.store.Update(ctx, func(tx Tx) error {
+			page, err := tx.State(store.Shard(ref, tx.Shards()), cellstate.TimedPrefix(ref), "", forgetPage)
+			if err != nil {
+				return err
+			}
+			more = len(page) == forgetPage
+			for _, e := range page {
+				if err := forgetTimer(tx, epoch, ref, e); err != nil {
+					return err
+				}
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
+	}
+	return s.store.Update(ctx, func(tx Tx) error {
+		positions, err := tx.ForgetSends(ref)
+		if err != nil || len(positions) == 0 {
+			return err
+		}
+		shard, after := store.Shard(ref, tx.Shards()), ""
+		for {
+			page, err := tx.State(shard, cellstate.OutstandingPrefix, after, forgetPage)
+			if err != nil {
+				return err
+			}
+			var gone []*v.StateChange
+			for _, e := range page {
+				position, err := cellstate.SendPosition(e)
+				if err != nil {
+					return err
+				}
+				if slices.Contains(positions, position) {
+					gone = append(gone, cellstate.Delete(e.GetKey(), cellstate.Any))
+				}
+			}
+			if len(gone) > 0 {
+				if err := tx.Change(shard, gone...); err != nil {
+					return err
+				}
+			}
+			if len(page) < forgetPage {
+				return nil
+			}
+			after = page[len(page)-1].GetKey()
+		}
+	})
+}
+
+func forgetTimer(tx Tx, epoch string, ref store.StreamRef, e *v.StateEntry) error {
+	n, operation, err := cellstate.TimedCommand(ref, e)
+	if err != nil {
+		return err
+	}
+	shard := cellstate.TimerShard(tx.Shards(), n)
+	return cellstate.TimerTx{Epoch: epoch, Shard: shard, Shards: tx.Shards(), Read: func(keys ...string) ([]*v.StateEntry, error) {
+		found := map[string]*v.StateEntry{}
+		for _, key := range keys {
+			// The key itself comes before the longer ones.
+			page, err := tx.State(shard, key, "", 1)
+			if err != nil {
+				return nil, err
+			}
+			if len(page) == 1 && page[0].GetKey() == key {
+				found[key] = page[0]
+			}
+		}
+		return cellstate.Entries(keys, found), nil
+	}}.Forget(n, operation, func(r *v.ApplyStateRequest) error { return tx.Change(int(r.GetShard()), r.GetChanges()...) })
+}
+
 // eraseAgain decides the operation without asking the subscribers, which had
 // handled the stream in the history that the restore ended.
 func (s *Service) eraseAgain(ctx context.Context, e ledgerEntry) error {
-	ref, done := e.ref(), false
+	ref := e.ref()
+	if op, err := s.recorded(ctx, e); err != nil || op.GetStage() == v.StreamErasure_STAGE_ERASED {
+		return err
+	}
+	if err := s.forgetWork(ctx, ref); err != nil {
+		return err
+	}
 	if err := s.store.Exclude(ctx, func(tx Tx) error {
 		op, err := e.load(tx)
-		if done = op.GetStage() == v.StreamErasure_STAGE_ERASED; err != nil || done {
+		if err != nil {
 			return err
 		}
 		if m, err := tx.Mark(ref); err != nil {
@@ -214,7 +300,7 @@ func (s *Service) eraseAgain(ctx context.Context, e ledgerEntry) error {
 		}
 		op.SetStage(v.StreamErasure_STAGE_DECIDED)
 		return saveErasure(tx, op)
-	}); err != nil || done {
+	}); err != nil {
 		return err
 	}
 	if err := s.store.Sweep(ctx, ref); err != nil {

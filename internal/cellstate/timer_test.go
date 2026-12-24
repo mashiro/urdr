@@ -78,7 +78,7 @@ func (c *timerCell) once(r *v.ChangeTimerRequest, cause *TimerCause) (*v.ChangeT
 	if err := CheckTimer(r); err != nil {
 		return nil, err
 	}
-	tx := TimerTx{Source: "shop", Epoch: c.epoch, Now: c.now, Cause: cause, Read: func(keys ...string) ([]*v.StateEntry, error) {
+	tx := TimerTx{Source: "shop", Epoch: c.epoch, Now: c.now, Cause: cause, Mark: func(store.StreamRef) (StreamMark, error) { return StreamOpen, nil }, Read: func(keys ...string) ([]*v.StateEntry, error) {
 		return Entries(keys, c.state), nil
 	}}
 	out, changes, err := tx.Change(r)

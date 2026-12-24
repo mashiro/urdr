@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -148,6 +149,10 @@ func runErasures(t *testing.T, s celltest.Storage, http bool) {
 			t.Fatal(err)
 		}
 	}
+	stop()
+	restoreFirst := s.Backup(t)
+	first = startLedger(opened(s), pool, "v1", true, recorded) // The copy can end older connections.
+	stop = first.run(t)
 	first.erase(t, "early")
 	stop()
 	restoreCell, restoreViews := s.Backup(t), postgrestest.Backup(t, pool)
@@ -207,6 +212,27 @@ func runErasures(t *testing.T, s celltest.Storage, http bool) {
 		t.Errorf("erased %d times, want once", again.calls)
 	}
 	wantRows(t, "the database alone, erased again", views, "v1:kept")
+
+	// A backup from before the first erasure does not know of the ledger, so only
+	// the App can see that nobody has read it.
+	forgotten := restoreFirst()
+	isolateAndResume(t, forgotten, recovery.NewEpoch())
+	late := urdr.New(opened(forgotten), recorded)
+	mail, sent := urdr.NewReactor(late, "mail"), atomic.Int64{}
+	urdr.Observe(mail, testv1.NewAccountStream[account](late), func(context.Context, urdr.Delivery[*testv1.AccountEvent]) error {
+		sent.Add(1)
+		return nil
+	})
+	refusedWith(t, "a Cell that nobody reconciled", late.Migrate(ctx), "Reconcile")
+	stop = (&ledger{app: late}).run(t)
+	for deadline := time.Now().Add(20 * time.Second); mail.Err() == nil && time.Now().Before(deadline); {
+		time.Sleep(time.Millisecond)
+	}
+	refusedWith(t, "a worker of that Cell", mail.Err(), "Reconcile")
+	stop()
+	if n := sent.Load(); n != 0 {
+		t.Errorf("a worker handled %d events of a Cell that nobody reconciled", n)
+	}
 
 	// Both go back. Nobody has to ask for the Views.
 	copied, epoch := restoreCell(), recovery.NewEpoch()

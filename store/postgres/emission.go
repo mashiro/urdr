@@ -411,9 +411,42 @@ const (
 	streamErasing = "erasing"
 )
 
+func (t *emissionTx) ForgetSends(ref store.StreamRef) (positions []string, err error) {
+	shard := t.c.db.shard(ref)
+	rows, err := t.tx.Query(t.ctx, "SELECT name,pending_effects FROM urdr_grants WHERE shard=$1 AND pending_effects<>'{}' FOR UPDATE", shard)
+	if err != nil {
+		return nil, err
+	}
+	type lane struct {
+		Name    string
+		Effects cellstate.PendingEffects
+	}
+	lanes, err := pgx.CollectRows(rows, pgx.RowToStructByPos[lane])
+	if err != nil {
+		return nil, err
+	}
+	for _, l := range lanes {
+		rest, gone := l.Effects.Forget(ref)
+		if len(gone) == 0 {
+			continue
+		}
+		if _, err := t.tx.Exec(t.ctx, "UPDATE urdr_grants SET pending_effects=$3 WHERE shard=$1 AND name=$2", shard, l.Name, rest); err != nil {
+			return nil, err
+		}
+		positions = append(positions, gone...)
+	}
+	return positions, nil
+}
+
+func (t *emissionTx) Shards() int { return t.c.Shards() }
+
 func (t *emissionTx) Mark(ref store.StreamRef) (emission.Mark, error) {
+	return t.c.db.streamMark(t.ctx, t.tx, ref)
+}
+
+func (s *database) streamMark(ctx context.Context, tx pgx.Tx, ref store.StreamRef) (emission.Mark, error) {
 	var state string
-	err := t.tx.QueryRow(t.ctx, "SELECT state FROM urdr_deleted WHERE shard=$1 AND stream_type=$2 AND stream_id=$3", t.c.db.shard(ref), ref.Type, ref.ID).Scan(&state)
+	err := tx.QueryRow(ctx, "SELECT state FROM urdr_deleted WHERE shard=$1 AND stream_type=$2 AND stream_id=$3", s.shard(ref), ref.Type, ref.ID).Scan(&state)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		return emission.Open, nil

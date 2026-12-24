@@ -36,6 +36,13 @@ func Outstanding(name string, r *v.EffectRecord) (string, *v.StateEntry) {
 	return key, v.StateEntry_builder{Key: key, Version: r.GetAttempt(), Value: Put(key, value, Any).GetValue()}.Build()
 }
 
+// SendPosition returns the position of the event of an unresolved send.
+func SendPosition(e *v.StateEntry) (string, error) {
+	var row outstanding
+	err := Decode(e, &row)
+	return row.Position, err
+}
+
 // PendingSends reads at most one page per shard. A cursor resumes after a
 // key even if the decision was recorded in the meantime.
 func PendingSends(ctx context.Context, c Storage, r *v.ListPendingSendsRequest) (*v.ListPendingSendsResponse, error) {

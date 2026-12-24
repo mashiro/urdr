@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
+	"time"
 
 	"connectrpc.com/connect/v2"
 	"go.opentelemetry.io/otel/attribute"
@@ -13,6 +15,7 @@ import (
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/cellstate"
 	"github.com/mashiro/urdr/internal/emission"
+	"github.com/mashiro/urdr/internal/engine"
 	"github.com/mashiro/urdr/recovery"
 	"github.com/mashiro/urdr/store"
 )
@@ -251,6 +254,10 @@ func (e *Erasure) Decided() bool {
 // same stream, for example from an Action. That command waits for the end of the
 // operation, and the operation waits for the event. Then Abort, let the
 // subscriber finish and begin again, or name it with WithIgnoredSubscribers.
+//
+// It waits for every scheduled command, too, that targets the stream or that one
+// of its events scheduled. Cancel these or let them run before. While the stream
+// is closed, Schedule for it fails with Unavailable.
 //
 // operationID names the erasure for good. Calling again with it, from any
 // process, returns the same operation, also when it has ended.
@@ -577,7 +584,10 @@ func (e *Erasure) Abort(ctx context.Context) (err error) {
 // an erasure can be used again: recovery.Storage.Reconcile erases the stream in
 // the restored Cell, and the App erases it from its Views before they go on.
 //
-// Give the same ledger to every App on the Cell that has tracked Views or erases.
+// Give the same ledger to every App on the Cell. With it, Migrate fails with
+// FailedPrecondition on a Cell that was restored to before an erasure without
+// Reconcile, and Run starts no worker there. An App that erases or has tracked
+// Views needs it.
 // The first erasure with a ledger makes it a rule for the Cell: BeginErasure
 // without one and Stream.Delete fail with FailedPrecondition from then on.
 func WithErasureLedger(ledger recovery.ErasureLedger) Option {
@@ -612,6 +622,68 @@ func (a *App) ReapplyErasures(ctx context.Context) error {
 	return nil
 }
 
+// checkErased refuses to work on a Cell that a restore took back to before an
+// erasure, as long as nobody has erased the stream there again. A backup from
+// before the first erasure does not know that there is a ledger.
+func (a *App) checkErased(ctx context.Context) error {
+	if a.ledger == nil {
+		return nil
+	}
+	known, err := a.cell.ListErasures(ctx, &v.ListErasuresRequest{})
+	if err != nil || known.GetReconciledEpoch() == known.GetSourceEpoch() {
+		return err
+	}
+	var before []recovery.Erasure
+	if err := a.ledger.VisitErasures(ctx, func(e recovery.Erasure, result recovery.ErasureResult) error {
+		if e.Source == a.source && result == recovery.ErasureDecided && e.Epoch != known.GetSourceEpoch() {
+			before = append(before, e)
+		}
+		return nil
+	}); err != nil {
+		return fmt.Errorf("urdr: reading the ledger of the erasures: %w", err)
+	}
+	for _, e := range before {
+		if _, err := a.erased(ctx, e); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// erased returns the operation of an entry that the ledger has as decided.
+func (a *App) erased(ctx context.Context, e recovery.Erasure) (*Erasure, error) {
+	op, err := a.Erasure(ctx, e.Operation)
+	if err != nil && connect.CodeOf(err) != connect.CodeNotFound {
+		return nil, err
+	}
+	if err != nil || !op.Decided() || op.StreamType() != e.StreamType || op.StreamID() != e.StreamID {
+		return nil, connect.Errorf(connect.CodeFailedPrecondition,
+			"the Cell does not have the erasure %q that the ledger has: it was restored without recovery.Storage.Reconcile, or the ledger is of another Cell", e.Operation)
+	}
+	return op, nil
+}
+
+// awaitErased waits until checkErased lets the workers of the reactors start.
+func (a *App) awaitErased(ctx context.Context, reactors []*Reactor) bool {
+	starting := func(err error) {
+		for _, r := range reactors {
+			r.setStarting(err)
+		}
+	}
+	defer starting(nil)
+	for {
+		err := a.checkErased(ctx)
+		if err == nil || ctx.Err() != nil {
+			return err == nil
+		}
+		starting(err)
+		slog.WarnContext(ctx, "urdr: running nothing before the erasures of the Cell are known, retrying", "err", err)
+		if !engine.Sleep(ctx, time.Second) {
+			return false
+		}
+	}
+}
+
 func (t *TrackedView[Tx]) viewName() string { return t.name }
 
 // eraseAgain erases what the ledger says was erased from the View, and records
@@ -638,13 +710,9 @@ func (t *TrackedView[Tx]) eraseAgain(ctx context.Context) error {
 		}
 	}
 	for _, e := range erased {
-		op, err := app.Erasure(ctx, e.Operation)
-		if err != nil && connect.CodeOf(err) != connect.CodeNotFound {
+		op, err := app.erased(ctx, e)
+		if err != nil {
 			return err
-		}
-		if err != nil || !op.Decided() || op.StreamType() != e.StreamType || op.StreamID() != e.StreamID {
-			return connect.Errorf(connect.CodeFailedPrecondition,
-				"the Cell does not have the erasure %q that the ledger has: it was restored without recovery.Storage.Reconcile, or the ledger is of another Cell", e.Operation)
 		}
 		r := app.erasers[eraserKey{t.name, e.StreamType}]
 		if r == nil {

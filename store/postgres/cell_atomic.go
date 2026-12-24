@@ -73,7 +73,7 @@ func (c *cell) refusal(ctx context.Context, writes []streamAppend) error {
 	if err := c.checkDeleted(ctx, refs...); err != nil {
 		return err
 	}
-	return emission.Closing(refs[0])
+	return cellatomic.Closing(refs[0])
 }
 
 // CommitAtomic uses the same guarded batch for a single decision or a pair.

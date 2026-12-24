@@ -43,6 +43,8 @@ const (
 	OverloadedReason = "TARGET_OVERLOADED"
 	// StreamDeletedReason is of a command on a deleted stream.
 	StreamDeletedReason = "STREAM_DELETED"
+	// ClosedReason: an operation keeps the stream or the event closed for now.
+	ClosedReason = "EMISSION_CLOSED"
 )
 
 // owned is a request that may name the log it is for.

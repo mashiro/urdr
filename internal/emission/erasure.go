@@ -2,6 +2,7 @@ package emission
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strings"
 
@@ -14,17 +15,13 @@ import (
 	"github.com/mashiro/urdr/store"
 )
 
-// Mark says what a stream allows. The transaction of every command reads it.
-type Mark int
+// Mark says what a stream allows.
+type Mark = cellstate.StreamMark
 
 const (
-	// Open streams take commands.
-	Open Mark = iota
-	// Closed streams take none until an erasure of them is aborted.
-	Closed
-	// Erased streams are deleted for every reader but the ones that finish the
-	// erasure. Their events can still be there.
-	Erased
+	Open   = cellstate.StreamOpen
+	Closed = cellstate.StreamClosed
+	Erased = cellstate.StreamErased
 )
 
 // Streams is what an erasure needs of one stream.
@@ -40,17 +37,17 @@ type Streams interface {
 	// the stream, and otherwise forgets the failures of those that may miss it.
 	// It checks what DeleteStream checks.
 	Drained(r *v.DeleteStreamRequest) error
+	// ForgetSends takes the unresolved sends for events of the stream out of the
+	// lanes of its shard and returns the positions of the events. Nobody works on
+	// the storage.
+	ForgetSends(ref store.StreamRef) (positions []string, err error)
+	Shards() int
 }
 
 const (
 	erasureKey  = "erasure/"
 	erasuresKey = "erasures"
 )
-
-// Closing tells a command that its stream is closed for now.
-func Closing(ref store.StreamRef) error {
-	return cellatomic.WithReason(connect.Errorf(connect.CodeUnavailable, "the stream %s is closed while its erasure is prepared", ref), closedReason)
-}
 
 func undrained(format string, args ...any) error {
 	return cellatomic.WithReason(connect.Errorf(connect.CodeFailedPrecondition, format, args...), drainingReason)
@@ -125,6 +122,21 @@ func participants(tx Tx, ref store.StreamRef) ([]*v.ErasureParticipant, error) {
 	return out, nil
 }
 
+// timed names a scheduled command that the stream still has to do with, or
+// returns nothing. The reservation of another one conflicts with this
+// transaction, or finds the mark that it sets.
+func timed(tx Tx, ref store.StreamRef) (string, error) {
+	page, err := tx.State(store.Shard(ref, tx.Shards()), cellstate.TimedPrefix(ref), "", 1)
+	if err != nil || len(page) == 0 {
+		return "", err
+	}
+	n, operation, err := cellstate.TimedCommand(ref, page[0])
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("%s of the timer %q, with the key %q", n.GetCommand(), n.GetId(), operation), nil
+}
+
 // CheckDelete refuses to delete a stream past its erasure. A Cell calls it in
 // the transaction of DeleteStream.
 func CheckDelete(tx Tx, ref store.StreamRef) error {
@@ -139,6 +151,11 @@ func CheckDelete(tx Tx, ref store.StreamRef) error {
 	}
 	if all.GetRecordedOutside() {
 		return conflict("the erasures of this Cell are recorded in a ledger: use BeginErasure, or a restore would bring the stream %s back", ref)
+	}
+	if command, err := timed(tx, ref); err != nil {
+		return err
+	} else if command != "" {
+		return conflict("the stream %s still has to do with a scheduled command, %s: let it run or cancel it", ref, command)
 	}
 	views, err := participants(tx, ref)
 	if err != nil {
@@ -255,7 +272,7 @@ func (s *Service) BeginErasure(ctx context.Context, r *v.BeginErasureRequest) (*
 				return err
 			}
 		}
-		all.SetRunning(append(all.GetRunning(), v.RunningErasure_builder{OperationId: id, StreamType: ref.Type, StreamId: ref.ID}.Build()))
+		all.SetRunning(append(all.GetRunning(), v.RunningErasure_builder{OperationId: id, StreamType: ref.Type, StreamId: ref.ID, Follows: all.GetEnded()}.Build()))
 		all.SetRecordedOutside(r.GetRecordedOutside())
 		if err := save(tx, erasuresKey, all); err != nil {
 			return err
@@ -516,6 +533,11 @@ func (s *Service) decide(tx Tx, op *v.StreamErasure) error {
 		}
 		return err
 	}
+	if command, err := timed(tx, ref); err != nil {
+		return err
+	} else if command != "" {
+		return undrained("the stream %s still has to do with a scheduled command, %s: cancel it or give up on it, or abort the erasure %q to let it run", ref, command, op.GetOperationId())
+	}
 	if err := tx.SetMark(ref, Erased); err != nil {
 		return err
 	}
@@ -588,9 +610,17 @@ func endErasure(tx Tx, op *v.StreamErasure, last v.StreamErasure_Stage) error {
 	if err != nil {
 		return err
 	}
-	all.SetRunning(slices.DeleteFunc(all.GetRunning(), func(r *v.RunningErasure) bool { return r.GetOperationId() == op.GetOperationId() }))
+	var follows []string
+	all.SetRunning(slices.DeleteFunc(all.GetRunning(), func(r *v.RunningErasure) bool {
+		found := r.GetOperationId() == op.GetOperationId()
+		if found {
+			follows = r.GetFollows()
+		}
+		return found
+	}))
 	if last == v.StreamErasure_STAGE_ERASED && op.GetRecordedOutside() {
-		all.SetLastErased(op.GetOperationId())
+		ended := slices.DeleteFunc(all.GetEnded(), func(id string) bool { return id == op.GetOperationId() || slices.Contains(follows, id) })
+		all.SetEnded(append(ended, op.GetOperationId()))
 	}
 	if err := save(tx, erasuresKey, all); err != nil {
 		return err
@@ -684,7 +714,7 @@ func (s *Service) ListErasures(ctx context.Context, _ *v.ListErasuresRequest) (*
 		if err != nil {
 			return err
 		}
-		out = v.ListErasuresResponse_builder{SourceEpoch: epoch, RecordedOutside: all.GetRecordedOutside()}.Build()
+		out = v.ListErasuresResponse_builder{SourceEpoch: epoch, RecordedOutside: all.GetRecordedOutside(), ReconciledEpoch: all.GetReconciledEpoch()}.Build()
 		for _, r := range all.GetRunning() {
 			op := new(v.StreamErasure)
 			if found, err := load(get, erasureKey+r.GetOperationId(), op); err != nil || !found {

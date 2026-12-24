@@ -418,6 +418,9 @@ func (a *App) prepare(ctx context.Context, except ...*Reactor) error {
 	if err := a.cell.Migrate(ctx); err != nil {
 		return err
 	}
+	if err := a.checkErased(ctx); err != nil {
+		return err
+	}
 	reactors := slices.DeleteFunc(slices.Clone(a.reactors), func(r *Reactor) bool { return slices.Contains(except, r) })
 	if failed := a.seed(ctx, a.telemetry.start, reactors, map[*Reactor]bool{}); len(failed) > 0 {
 		return failed[0].err

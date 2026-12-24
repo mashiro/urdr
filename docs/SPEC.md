@@ -452,7 +452,9 @@ release wait in the same way before activation.
      of the Actions that need its public generation, and waits until they have
      handled the stored ones, also of other streams.
   3. *Decide*. One transaction of the Cell checks that everything has handled the
-     stream and marks it erased. An abort before that leaves the stream as it was.
+     stream and that no scheduled command targets it or comes from one of its
+     events, and marks it erased. A reservation made at the same time either is
+     refused or holds the decision back. An abort before that leaves the stream as it was.
      There is none afterwards.
   4. *Erase*. Each application erases its tables and turns the evidence of the
      events into `ViewErased` in one transaction, so a late update finds nothing

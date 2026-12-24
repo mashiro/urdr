@@ -84,14 +84,18 @@ message RunningErasures {
   string reconciled_epoch = 3;
   // The operations that this comparison left undecided.
   repeated string undecided = 4;
-  // The last operation that was recorded outside and erased its stream. A record
-  // without it is not the one of this Cell, or an old copy.
-  string last_erased = 5;
+  // Operations that were recorded outside and erased their streams. A record
+  // without one of them is not the one of this Cell, or an old copy. One that
+  // had ended when a later one began is left out once that one ends too, because
+  // a record with the later one has both.
+  repeated string ended = 100;
 }
 message RunningErasure {
   string operation_id = 1;
   string stream_type = 2;
   string stream_id = 3;
+  // What RunningErasures.ended was when it began.
+  repeated string follows = 100;
 }
 
 message BeginErasureRequest {
@@ -173,4 +177,7 @@ message ListErasuresResponse {
   // The operations that have not ended, in the order in which they began.
   repeated StreamErasure erasures = 2;
   bool recorded_outside = 3;
+  // The epoch of the last restore after which the Cell was compared with the
+  // record outside.
+  string reconciled_epoch = 100;
 }

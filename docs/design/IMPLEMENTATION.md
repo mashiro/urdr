@@ -134,7 +134,10 @@ The [Quint models](../../proofs/README.md) check separate assumptions.
   excludes registrations and switches, and can be aborted until the
   [Cell decides](../../internal/emission/erasure.go).
   [Cell tests](../../celltest/erasures.go) cover other orders that need the View,
-  a participant that joins and a busy stream.
+  a participant that joins and a busy stream. The decision also waits for the
+  [scheduled commands](../../internal/cellstate/timed.go) of the stream, which
+  [ErasureTimers](../../proofs/protocol/ErasureTimers.qnt) models and
+  [Cell tests](../../celltest/erasure_timers.go) race with new reservations.
   [Application tests](../../tests/erasure_test.go) stop the operation after every
   step. [Erasures](../../proofs/protocol/Erasures.qnt) and
   [ErasureDependents](../../proofs/protocol/ErasureDependents.qnt) model the
@@ -147,8 +150,10 @@ The [Quint models](../../proofs/README.md) check separate assumptions.
   [model](../../proofs/protocol/TimerLedger.qnt) interleaves the epochs.
   [Reconcile](../../internal/emission/reconcile.go) takes the erasures of another
   [ledger](../../recovery/erasures.go) into the Cell, and each View takes them in
-  before it registers. [ErasureLedger](../../proofs/protocol/ErasureLedger.qnt)
-  models it, and tests restore [the Cell](../../celltest/restore_erasures.go) and
+  before it registers. No worker runs on a Cell that missed this.
+  [ErasureLedger](../../proofs/protocol/ErasureLedger.qnt) models the order,
+  [ErasureCopies](../../proofs/protocol/ErasureCopies.qnt) how an old copy of the
+  ledger is found, and tests restore [the Cell](../../celltest/restore_erasures.go) and
   [either database or both](../../tests/viewtest/erasures.go). Still reconcile the
   other surviving evidence before reopening: restore both stores after a lost
   branch, cancellation or give-up. Check old grants, reservations and unfinished

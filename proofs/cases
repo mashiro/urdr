@@ -119,6 +119,9 @@ Erased-lost truthful
 Erased-normal 32 private truthful
 Erased-other truthful
 Erased-second private
+ErasureCopies-last whole
+ErasureCopies-none whole
+ErasureCopies-normal 714 whole fits
 ErasureDependents-cut drained
 ErasureDependents-normal 155 drained void
 ErasureDependents-other drained
@@ -132,6 +135,13 @@ ErasureLedger-resumed gone
 ErasureLedger-served gone
 ErasureLedger-unconfirmed gone
 ErasureLedger-unrecorded gone
+ErasureTimers-firing settled
+ErasureTimers-kept settled
+ErasureTimers-moved settled
+ErasureTimers-normal 3623 settled quiet indexed
+ErasureTimers-tried settled
+ErasureTimers-unguarded quiet
+ErasureTimers-waiting settled
 Erasures-again once
 Erasures-early once
 Erasures-evidence erased

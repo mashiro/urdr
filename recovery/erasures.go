@@ -1,7 +1,6 @@
 package recovery
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -9,13 +8,11 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
-	"path/filepath"
 	"reflect"
 	"strings"
 	"unicode/utf8"
 
 	"connectrpc.com/connect/v2"
-	"github.com/google/uuid"
 
 	"github.com/mashiro/urdr/store"
 )
@@ -105,35 +102,20 @@ func (e Erasure) same(o Erasure) bool {
 
 const finished = ".result"
 
-func (d ErasureDirectory) open(ctx context.Context) (*os.Root, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	if !filepath.IsAbs(string(d)) {
-		return nil, connect.NewError(connect.CodeInvalidArgument, "recovery: need an absolute path of the erasure ledger")
-	}
-	return os.OpenRoot(string(d))
-}
-
 // PrepareErasure implements ErasureLedger.
 func (d ErasureDirectory) PrepareErasure(ctx context.Context, e Erasure) error {
 	if err := e.validate(); err != nil {
 		return err
 	}
-	root, err := d.open(ctx)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = root.Close() }()
-	if err := publishErasure(root, e.key(), erasureEntry{e, ErasurePreparing}); err != nil {
-		return err
-	}
-	if _, err := root.Stat(e.key() + finished); err == nil {
+	return withLedger(ctx, string(d), func(root *os.Root) error {
+		if err := writeErasure(root, e.key(), erasureEntry{e, ErasurePreparing}); err != nil {
+			return err
+		}
+		if _, ended, err := readErasure(root, e.key()+finished); err != nil || !ended {
+			return err
+		}
 		return connect.Errorf(connect.CodeAlreadyExists, "recovery: the erasure %q has ended", e.Operation)
-	} else if !errors.Is(err, fs.ErrNotExist) {
-		return err
-	}
-	return nil
+	})
 }
 
 // FinishErasure implements ErasureLedger.
@@ -144,66 +126,59 @@ func (d ErasureDirectory) FinishErasure(ctx context.Context, e Erasure, result E
 	if result != ErasureDecided && result != ErasureAborted {
 		return connect.Errorf(connect.CodeInvalidArgument, "recovery: %q does not end an erasure", result)
 	}
-	root, err := d.open(ctx)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = root.Close() }()
-	prepared, err := readErasure(root, e.key())
-	if errors.Is(err, fs.ErrNotExist) {
-		return connect.Errorf(connect.CodeNotFound, "recovery: the erasure %q is not prepared", e.Operation)
-	}
-	if err != nil {
-		return err
-	}
-	if !prepared.Erasure.same(e) {
-		return otherErasure(e)
-	}
-	return publishErasure(root, e.key()+finished, erasureEntry{e, result})
+	return withLedger(ctx, string(d), func(root *os.Root) error {
+		prepared, found, err := readErasure(root, e.key())
+		switch {
+		case err != nil:
+			return err
+		case !found:
+			return connect.Errorf(connect.CodeNotFound, "recovery: the erasure %q is not prepared", e.Operation)
+		case !prepared.Erasure.same(e):
+			return otherErasure(e)
+		}
+		return writeErasure(root, e.key()+finished, erasureEntry{e, result})
+	})
 }
 
 // VisitErasures implements ErasureLedger.
 func (d ErasureDirectory) VisitErasures(ctx context.Context, visit func(Erasure, ErasureResult) error) error {
-	root, err := d.open(ctx)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = root.Close() }()
-	files, err := fs.ReadDir(root.FS(), ".")
-	if err != nil {
-		return err
-	}
-	for _, f := range files {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		if !strings.HasPrefix(f.Name(), "erasure-") {
-			continue
-		}
-		key, result := strings.CutSuffix(f.Name(), finished)
-		e, err := readErasure(root, key)
-		if result {
-			if err != nil { // The result alone does not say what else is lost.
-				return damagedErasure(f.Name())
-			}
-			continue // It comes with its preparation.
-		}
+	return withLedger(ctx, string(d), func(root *os.Root) error {
+		files, err := fs.ReadDir(root.FS(), ".")
 		if err != nil {
 			return err
 		}
-		if end, err := readErasure(root, key+finished); err == nil {
-			if !end.Erasure.same(e.Erasure) {
+		for _, f := range files {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if !strings.HasPrefix(f.Name(), "erasure-") {
+				continue
+			}
+			key, result := strings.CutSuffix(f.Name(), finished)
+			e, found, err := readErasure(root, key)
+			if err != nil {
+				return err
+			}
+			if !found { // The result alone does not say what else is lost.
 				return damagedErasure(f.Name())
 			}
-			e = end
-		} else if !errors.Is(err, fs.ErrNotExist) {
-			return err
+			if result {
+				continue // It comes with its preparation.
+			}
+			if end, ended, err := readErasure(root, key+finished); err != nil {
+				return err
+			} else if ended {
+				if !end.Erasure.same(e.Erasure) {
+					return damagedErasure(f.Name())
+				}
+				e = end
+			}
+			if err := visit(e.Erasure, e.Result); err != nil {
+				return err
+			}
 		}
-		if err := visit(e.Erasure, e.Result); err != nil {
-			return err
-		}
-	}
-	return nil
+		return nil
+	})
 }
 
 func otherErasure(e Erasure) error {
@@ -214,65 +189,32 @@ func damagedErasure(name string) error {
 	return connect.Errorf(connect.CodeDataLoss, "recovery: the entry %s of the erasure ledger is damaged", name)
 }
 
-// publishErasure writes an entry that readers find complete or not at all. A
-// crash can leave a temporary file, which they ignore.
-func publishErasure(root *os.Root, name string, e erasureEntry) error {
-	data, err := json.Marshal(e)
+// writeErasure succeeds when the same entry is there already.
+func writeErasure(root *os.Root, name string, e erasureEntry) error {
+	err := writeLedgerFile(root, name, e)
+	if !errors.Is(err, fs.ErrExist) {
+		return err
+	}
+	stored, _, err := readErasure(root, name)
 	if err != nil {
 		return err
 	}
-	sum := sha256.Sum256(data)
-	temp := ".pending-" + uuid.NewString()
-	f, err := root.OpenFile(temp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
-	if err != nil {
-		return err
+	if stored.Result != e.Result || !stored.Erasure.same(e.Erasure) {
+		return otherErasure(e.Erasure)
 	}
-	defer func() { _ = root.Remove(temp) }()
-	_, err = f.Write(append(sum[:], data...))
-	if err == nil {
-		err = f.Sync()
-	}
-	if err := errors.Join(err, f.Close()); err != nil {
-		return err
-	}
-	if err := root.Link(temp, name); errors.Is(err, fs.ErrExist) {
-		stored, err := readErasure(root, name)
-		if err != nil {
-			return err
-		}
-		if stored.Result != e.Result || !stored.Erasure.same(e.Erasure) {
-			return otherErasure(e.Erasure)
-		}
-	} else if err != nil {
-		return err
-	}
-	// Another process can have made the entry and not synced it yet.
-	dir, err := root.Open(".")
-	if err != nil {
-		return err
-	}
-	return errors.Join(dir.Sync(), dir.Close())
+	return nil
 }
 
-func readErasure(root *os.Root, name string) (erasureEntry, error) {
-	raw, err := root.ReadFile(name)
-	if err != nil {
-		return erasureEntry{}, err
-	}
-	var e erasureEntry
-	if len(raw) <= sha256.Size {
-		return e, damagedErasure(name)
-	}
-	sum := sha256.Sum256(raw[sha256.Size:])
-	if !bytes.Equal(sum[:], raw[:sha256.Size]) || json.Unmarshal(raw[sha256.Size:], &e) != nil || e.Erasure.validate() != nil {
-		return e, damagedErasure(name)
+func readErasure(root *os.Root, name string) (e erasureEntry, found bool, err error) {
+	if found, err := readLedgerFile(root, name, &e); err != nil || !found {
+		return e, false, err
 	}
 	want := e.Erasure.key()
 	if e.Result != ErasurePreparing {
 		want += finished
 	}
-	if name != want {
-		return e, damagedErasure(name)
+	if e.Erasure.validate() != nil || name != want {
+		return e, false, damagedErasure(name)
 	}
-	return e, nil
+	return e, true, nil
 }

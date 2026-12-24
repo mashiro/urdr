@@ -4,12 +4,15 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"connectrpc.com/connect/v2"
 
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/cellatomic"
+	"github.com/mashiro/urdr/internal/cellstate"
 	"github.com/mashiro/urdr/recovery"
+	"github.com/mashiro/urdr/store"
 )
 
 // recorded is a Cell whose erasures are in a ledger, as an App keeps them.
@@ -256,4 +259,96 @@ func checkForeignLedger(t *testing.T, s Storage) {
 	now.wantGone("b")
 	now.wantGone("done")
 	now.must(now.commitAt("c", paid))
+}
+
+// checkRestoredWork restores a stream that still had scheduled commands and an
+// unresolved send, all of which ended before its erasure.
+func checkRestoredWork(t *testing.T, s Storage) {
+	ctx := t.Context()
+	ledger := recovery.ErasureDirectory(t.TempDir())
+	r := restored{s, t}
+	old := r.erasures(ledger)
+	old.extend(declare(orders()))
+	old.must(old.start("pay", v.GroupContract_builder{Handlers: []*v.GroupHandler{
+		v.GroupHandler_builder{StreamType: "order", EventUnion: "shop.v1.OrderEvent", Cases: []string{"placed"}, ProcessingId: "send"}.Build(),
+	}}.Build(), false))
+	past, later := time.Now().Add(-time.Minute), time.Now().Add(time.Hour)
+	old.must(old.commitAt("a", placed))
+	old.must(old.commitAt("b", paid))
+	waiting := old.mustReserve("waiting", later, "b", "a")
+	fired := old.mustReserve("fired", past, "a")
+	old.mustReserve("other", later, "b")
+	firing, err := timerCaller{old.Cell}.claim(ctx, "fired", fired)
+	old.must(err)
+	grant := old.pull("pay").GetGrant()
+	send := effectRequest("pay", grant.GetGrantId(), grant.GetRecords()[0].GetPosition(), old.epoch)
+	_, err = old.RecordEffect(ctx, send)
+	old.must(err)
+	restore := s.Backup(t)
+
+	old = old.reopened(r) // The copy can end older connections.
+	old.must(old.decideTimer("waiting", waiting, v.TimerDecision_KIND_CANCEL))
+	old.must(timerCaller{old.Cell}.settle(ctx, "fired", firing))
+	send.SetDecision(decided(send.GetSend()))
+	send.SetAfter(1)
+	_, err = old.RecordEffect(ctx, send)
+	old.must(err)
+	_, err = old.Ack(ctx, v.AckRequest_builder{Subscriber: "pay", GrantId: grant.GetGrantId()}.Build())
+	old.must(err)
+	old.begin("a")
+	old.prepare("a")
+	old.erased("a")
+
+	back := restored{restore(), t}
+	st := back.recovery()
+	old.must(st.Isolate(ctx, recovery.NewEpoch()))
+	for range 2 {
+		old.must(st.Reconcile(ctx, ledger))
+	}
+	report, err := st.Inspect(ctx)
+	old.must(err)
+	if len(report.Problems) != 0 || report.Schedules != 1 {
+		t.Fatal(report)
+	}
+	old.must(st.Resume(ctx, approve(report)))
+	now := back.erasures(ledger)
+	now.wantGone("a")
+	all, err := cellstate.Schedules(ctx, now.Cell, store.ScheduleFilter{})
+	if err != nil || len(all) != 1 || all[0].Timer.ID != "other" {
+		t.Error("scheduled commands:", all, err)
+	}
+	sends, err := cellstate.PendingSends(ctx, now.Cell, &v.ListPendingSendsRequest{})
+	if err != nil || len(sends.GetSends()) != 0 {
+		t.Error("unresolved sends:", sends, err)
+	}
+	now.want("a command of the erased stream", now.decideTimer("waiting", waiting, v.TimerDecision_KIND_CANCEL), code(connect.CodeNotFound))
+	now.want("a firing of the erased stream", now.decideTimer("fired", fired, v.TimerDecision_KIND_GIVE_UP), code(connect.CodeNotFound))
+}
+
+// checkOverlappingLedger refuses an old copy of the ledger after erasures that
+// ran beside each other.
+func checkOverlappingLedger(t *testing.T, s Storage) {
+	ctx := t.Context()
+	ledger, stale := recovery.ErasureDirectory(t.TempDir()), recovery.ErasureDirectory(t.TempDir())
+	r := restored{s, t}
+	old := r.erasures(ledger)
+	old.extend(declare(orders()))
+	for _, id := range []string{"a", "b", "c"} {
+		old.must(old.commitAt(id, placed))
+	}
+	old.begin("a")
+	old.prepare("a")
+	old.must(stale.PrepareErasure(ctx, old.entry("a")))
+	old.begin("b")
+	old.decided("a")
+	old.end("a", recovery.ErasureDecided)
+	old.must(stale.FinishErasure(ctx, old.entry("a"), recovery.ErasureDecided))
+	old.prepare("b")
+	old.erased("b")
+	old.must(old.finish("op-a"))
+
+	st := r.recovery()
+	old.must(st.Isolate(ctx, recovery.NewEpoch()))
+	wantCode(t, "a copy from before one of the erasures", st.Reconcile(ctx, stale), connect.CodeFailedPrecondition)
+	old.must(st.Reconcile(ctx, ledger))
 }

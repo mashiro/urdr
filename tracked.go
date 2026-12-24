@@ -88,7 +88,9 @@ type ViewOmissionStore[Tx any] interface {
 
 	// RestoreOmission has the same conditions as Claim. A generation being
 	// rebuilt can restore a confirmed prohibition before publication.
-	// Return the existing result on a conflict, without overwriting it.
+	// Return the existing result on a conflict, without overwriting it. If any
+	// generation of the View has the position as ViewErased, record nothing and
+	// return that. The caller has locked the View.
 	RestoreOmission(ctx context.Context, tx Tx, g ViewGeneration, position string) (ViewResult, error)
 }
 
