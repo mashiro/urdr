@@ -18,6 +18,7 @@ type deliveryGrantKey struct{}
 // deliveryGrant is the current grant of the delivery that a handler runs in.
 // The Cell checks it with what the handler records.
 type deliveryGrant struct {
+	owner             *Reactor
 	cell              Cell
 	subscriber, epoch string
 	id                func() string
@@ -101,6 +102,11 @@ func (g *deliveryGrant) record(ctx context.Context, send *v.EffectSend, after ui
 		result.GetStarted() && (d != nil || r.HasDecision() || r.GetAttempt() != after+1) ||
 		d != nil && !proto.Equal(d, r.GetDecision()) || r.HasDecision() && !decision.Matches(r.GetDecision(), send.GetResend()) {
 		return nil, connect.NewError(connect.CodeDataLoss, "the Cell returned a different effect")
+	}
+	if g.owner != nil && g.owner.workLedger != nil {
+		if err := g.owner.saveWork(ctx, cellstate.EffectKey(send), nil, r); err != nil {
+			return nil, err
+		}
 	}
 	return result, nil
 }
@@ -284,6 +290,9 @@ func (c *RemoteCommand[C, R]) ReconcileSend(ctx context.Context, a *Action, send
 		return nil, connect.NewError(connect.CodeFailedPrecondition, "the send has a different destination or procedure")
 	}
 	if record.HasDecision() {
+		if err := a.r.saveWork(ctx, key, nil, record); err != nil {
+			return nil, err
+		}
 		return record.GetDecision(), nil
 	}
 	if record.GetAttempt() != send.GetAttempt() {
@@ -312,6 +321,9 @@ func (c *RemoteCommand[C, R]) ReconcileSend(ctx context.Context, a *Action, send
 	}
 	if got := out.GetRecord(); !proto.Equal(got.GetSend(), saved) || !proto.Equal(got.GetDecision(), d) {
 		return nil, connect.NewError(connect.CodeDataLoss, "the Cell returned a different effect")
+	}
+	if err := a.r.saveWork(ctx, key, nil, out.GetRecord()); err != nil {
+		return nil, err
 	}
 	return d, nil
 }

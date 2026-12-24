@@ -35,6 +35,7 @@ type GroupContract struct {
 	xxx_hidden_AllowOmission    bool                   `protobuf:"varint,61,opt,name=allow_omission,json=allowOmission,proto3"`
 	xxx_hidden_GiveUpAfterNanos int64                  `protobuf:"varint,63,opt,name=give_up_after_nanos,json=giveUpAfterNanos,proto3"`
 	xxx_hidden_DurableSkips     bool                   `protobuf:"varint,64,opt,name=durable_skips,json=durableSkips,proto3"`
+	xxx_hidden_WorkLedger       string                 `protobuf:"bytes,65,opt,name=work_ledger,json=workLedger,proto3"`
 	unknownFields               protoimpl.UnknownFields
 	sizeCache                   protoimpl.SizeCache
 }
@@ -129,6 +130,13 @@ func (x *GroupContract) GetDurableSkips() bool {
 	return false
 }
 
+func (x *GroupContract) GetWorkLedger() string {
+	if x != nil {
+		return x.xxx_hidden_WorkLedger
+	}
+	return ""
+}
+
 func (x *GroupContract) SetView(v bool) {
 	x.xxx_hidden_View = v
 }
@@ -165,6 +173,10 @@ func (x *GroupContract) SetDurableSkips(v bool) {
 	x.xxx_hidden_DurableSkips = v
 }
 
+func (x *GroupContract) SetWorkLedger(v string) {
+	x.xxx_hidden_WorkLedger = v
+}
+
 type GroupContract_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
@@ -184,6 +196,8 @@ type GroupContract_builder struct {
 	GiveUpAfterNanos int64
 	// The Action records operator and automatic skips outside the backup.
 	DurableSkips bool
+	// Identity of the external ledger for Step results and tracked sends.
+	WorkLedger string
 }
 
 func (b0 GroupContract_builder) Build() *GroupContract {
@@ -199,6 +213,7 @@ func (b0 GroupContract_builder) Build() *GroupContract {
 	x.xxx_hidden_AllowOmission = b.AllowOmission
 	x.xxx_hidden_GiveUpAfterNanos = b.GiveUpAfterNanos
 	x.xxx_hidden_DurableSkips = b.DurableSkips
+	x.xxx_hidden_WorkLedger = b.WorkLedger
 	return m0
 }
 
@@ -447,7 +462,7 @@ var File_urdr_v1_group_proto protoreflect.FileDescriptor
 
 const file_urdr_v1_group_proto_rawDesc = "" +
 	"\n" +
-	"\x13urdr/v1/group.proto\x12\aurdr.v1\"\xc4\x02\n" +
+	"\x13urdr/v1/group.proto\x12\aurdr.v1\"\xe5\x02\n" +
 	"\rGroupContract\x12\x12\n" +
 	"\x04view\x18\x01 \x01(\bR\x04view\x12\x1a\n" +
 	"\brevision\x18\x02 \x01(\x04R\brevision\x121\n" +
@@ -460,7 +475,9 @@ const file_urdr_v1_group_proto_rawDesc = "" +
 	"generation\x12%\n" +
 	"\x0eallow_omission\x18= \x01(\bR\rallowOmission\x12-\n" +
 	"\x13give_up_after_nanos\x18? \x01(\x03R\x10giveUpAfterNanos\x12#\n" +
-	"\rdurable_skips\x18@ \x01(\bR\fdurableSkips\"\xa6\x02\n" +
+	"\rdurable_skips\x18@ \x01(\bR\fdurableSkips\x12\x1f\n" +
+	"\vwork_ledger\x18A \x01(\tR\n" +
+	"workLedger\"\xa6\x02\n" +
 	"\fGroupHandler\x12\x1f\n" +
 	"\vstream_type\x18\x01 \x01(\tR\n" +
 	"streamType\x12\x1f\n" +

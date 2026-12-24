@@ -1813,6 +1813,16 @@ delivery. The response includes the latest attempt number and its start
 time but no command data. It cannot prove that the destination received or
 rejected the command.
 
+To preserve choices and tracked sends across a rollback, call
+`action.RecordWork(ctx, recovery.WorkDirectory(path))` before starting
+and check the returned error. Use an absolute path on durable shared
+storage outside the backup set. The directory holds private requests,
+Step results and decisions. All replacement owners must use the same
+ledger. The Action waits for durable evidence before returning a Step
+result, making an attempt or reporting a confirmed outcome. An unavailable
+ledger stops processing at that point. A Step function that writes to
+another system still needs its own idempotency key.
+
 While the Action is paused or frozen for a handover, an operator can
 record the destination's decision for a row.
 

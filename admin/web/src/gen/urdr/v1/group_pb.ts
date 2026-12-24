@@ -10,7 +10,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file urdr/v1/group.proto.
  */
 export const file_urdr_v1_group: GenFile = /*@__PURE__*/
-  fileDesc("ChN1cmRyL3YxL2dyb3VwLnByb3RvEgd1cmRyLnYxItwBCg1Hcm91cENvbnRyYWN0EgwKBHZpZXcYASABKAgSEAoIcmV2aXNpb24YAiABKAQSJwoIaGFuZGxlcnMYAyADKAsyFS51cmRyLnYxLkdyb3VwSGFuZGxlchITCgtzaGFyZF9vcmRlchgEIAEoCBINCgViYXRjaBgFIAEoCBISCgpnZW5lcmF0aW9uGDIgASgJEhYKDmFsbG93X29taXNzaW9uGD0gASgIEhsKE2dpdmVfdXBfYWZ0ZXJfbmFub3MYPyABKAMSFQoNZHVyYWJsZV9za2lwcxhAIAEoCCLGAQoMR3JvdXBIYW5kbGVyEhMKC3N0cmVhbV90eXBlGAEgASgJEhMKC2V2ZW50X3VuaW9uGAIgASgJEg0KBWNhc2VzGAMgAygJEhUKDXByb2Nlc3NpbmdfaWQYBCABKAkSEgoKY29udmVyc2lvbhgyIAEoCRITCgt0aW1lcl9vd25lchgzIAEoCRIbChNvcHRpb25hbF9wcm9jZXNzaW5nGD4gASgIEiAKBXdhaXRzGEYgAygLMhEudXJkci52MS5WaWV3V2FpdCIoCghWaWV3V2FpdBIMCgR2aWV3GAEgASgJEg4KBnB1YmxpYxgCIAEoCEIsWipnaXRodWIuY29tL21hc2hpcm8vdXJkci9nZW4vdXJkci92MTt1cmRydjFiBnByb3RvMw");
+  fileDesc("ChN1cmRyL3YxL2dyb3VwLnByb3RvEgd1cmRyLnYxIvEBCg1Hcm91cENvbnRyYWN0EgwKBHZpZXcYASABKAgSEAoIcmV2aXNpb24YAiABKAQSJwoIaGFuZGxlcnMYAyADKAsyFS51cmRyLnYxLkdyb3VwSGFuZGxlchITCgtzaGFyZF9vcmRlchgEIAEoCBINCgViYXRjaBgFIAEoCBISCgpnZW5lcmF0aW9uGDIgASgJEhYKDmFsbG93X29taXNzaW9uGD0gASgIEhsKE2dpdmVfdXBfYWZ0ZXJfbmFub3MYPyABKAMSFQoNZHVyYWJsZV9za2lwcxhAIAEoCBITCgt3b3JrX2xlZGdlchhBIAEoCSLGAQoMR3JvdXBIYW5kbGVyEhMKC3N0cmVhbV90eXBlGAEgASgJEhMKC2V2ZW50X3VuaW9uGAIgASgJEg0KBWNhc2VzGAMgAygJEhUKDXByb2Nlc3NpbmdfaWQYBCABKAkSEgoKY29udmVyc2lvbhgyIAEoCRITCgt0aW1lcl9vd25lchgzIAEoCRIbChNvcHRpb25hbF9wcm9jZXNzaW5nGD4gASgIEiAKBXdhaXRzGEYgAygLMhEudXJkci52MS5WaWV3V2FpdCIoCghWaWV3V2FpdBIMCgR2aWV3GAEgASgJEg4KBnB1YmxpYxgCIAEoCEIsWipnaXRodWIuY29tL21hc2hpcm8vdXJkci9nZW4vdXJkci92MTt1cmRydjFiBnByb3RvMw");
 
 /**
  * GroupContract pins the handlers before a View or Action can pull.
@@ -77,6 +77,13 @@ export type GroupContract = Message<"urdr.v1.GroupContract"> & {
    * @generated from field: bool durable_skips = 64;
    */
   durableSkips: boolean;
+
+  /**
+   * Identity of the external ledger for Step results and tracked sends.
+   *
+   * @generated from field: string work_ledger = 65;
+   */
+  workLedger: string;
 };
 
 /**

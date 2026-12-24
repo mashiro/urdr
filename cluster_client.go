@@ -1113,7 +1113,7 @@ func (r *Reactor) pull(ctx context.Context) error {
 		}
 	})
 	defer stopRenew()
-	grant := &deliveryGrant{cell: r.app.cell, subscriber: r.name, epoch: r.app.cell.Epoch(), id: func() string {
+	grant := &deliveryGrant{owner: r, cell: r.app.cell, subscriber: r.name, epoch: r.app.cell.Epoch(), id: func() string {
 		grantMu.Lock()
 		defer grantMu.Unlock()
 		return grantID

@@ -150,6 +150,8 @@ func (m *move) check() error {
 	switch {
 	case m.from.GetView() != now.GetView():
 		return conflict("%q cannot change between a View and an Action", m.name())
+	case m.from.GetWorkLedger() != "" && now.GetWorkLedger() != m.from.GetWorkLedger():
+		return conflict("%q must keep its Action work ledger", m.name())
 	case m.from.GetDurableSkips() && !now.GetDurableSkips():
 		return conflict("%q must keep its durable skip ledger", m.name())
 	case m.from.GetGeneration() != now.GetGeneration():
@@ -163,6 +165,9 @@ func (m *move) check() error {
 		return err
 	}
 	for _, g := range m.change.GetSplit() {
+		if m.from.GetWorkLedger() != "" && g.GetContract().GetWorkLedger() != m.from.GetWorkLedger() {
+			return conflict("%q must keep the Action work ledger of %q", g.GetSubscriber(), m.name())
+		}
 		if m.from.GetDurableSkips() && !g.GetContract().GetDurableSkips() {
 			return conflict("%q must keep the durable skip ledger of %q", g.GetSubscriber(), m.name())
 		}
