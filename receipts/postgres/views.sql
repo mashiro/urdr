@@ -1,7 +1,7 @@
--- The generation of each View that queries read.
+-- The generation of each View that queries read, by the ID of its record below.
 CREATE TABLE IF NOT EXISTS urdr_views (
     view text COLLATE "C" PRIMARY KEY,
-    public_generation text NOT NULL
+    public_id text COLLATE "C" NOT NULL
 );
 
 -- What each generation applies. A row never changes.

@@ -193,9 +193,10 @@ func (a *App) seed(ctx context.Context, start func(context.Context, string, ...a
 func (r *Reactor) seed(ctx context.Context) error {
 	req := r.startRequest()
 	req.HandlerVersion = r.version
+	var accepted func(context.Context) error
 	if r.bind != nil {
 		var err error
-		if req.Contract, err = r.bind(ctx); err != nil {
+		if req.Contract, accepted, err = r.bind(ctx); err != nil {
 			return err
 		}
 	}
@@ -210,6 +211,11 @@ func (r *Reactor) seed(ctx context.Context) error {
 	}
 	if err := contract.Registered(started.GetContractId()); err != nil {
 		return err
+	}
+	if accepted != nil {
+		if err := accepted(ctx); err != nil {
+			return err
+		}
 	}
 	r.contractID.Store(contract.ID)
 	// A server that does not know versions leaves the field empty.
@@ -292,6 +298,13 @@ func (a *App) seedForRun(ctx context.Context, reactors []*Reactor) bool {
 	placed := map[*Reactor]bool{}
 	for ctx.Err() == nil {
 		failed := a.seed(ctx, a.telemetry.startRoot, reactors, placed)
+		for _, r := range reactors {
+			var why error
+			if i := slices.IndexFunc(failed, func(f seedError) bool { return f.r == r }); i >= 0 {
+				why = failed[i].err
+			}
+			r.setStarting(why)
+		}
 		if len(failed) == 0 {
 			return true
 		}
@@ -303,6 +316,7 @@ func (a *App) seedForRun(ctx context.Context, reactors []*Reactor) bool {
 			if refusedForGood(err) || refused[r.start.reactor] && cellstate.WaitsForSource(err) {
 				slog.ErrorContext(ctx, "urdr: not running a reactor that the Cell refuses; restart after repairing it", "reactor", r.name, "err", err)
 				r.setRefused(err)
+				r.setStarting(nil)
 				refused[r.name] = true
 				reactors = slices.DeleteFunc(reactors, func(o *Reactor) bool { return o == r })
 				continue

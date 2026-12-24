@@ -15,6 +15,8 @@ import (
 	"connectrpc.com/connect/v2"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
+	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 
 	"github.com/mashiro/urdr"
 	"github.com/mashiro/urdr/cluster"
@@ -335,6 +337,56 @@ func TestAppliedNeedsEveryEventOfTheRange(t *testing.T) {
 	})
 }
 
+// Both streams of a command count, whichever of them the View applies first.
+func TestAppliedNeedsBothStreams(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		bad func(*testv1.AccountEvent) bool
+		// The other stream goes on.
+		other string
+		total int64
+	}{
+		"the first waits":  {(*testv1.AccountEvent).HasWithdrawn, "2", 4},
+		"the second waits": {func(e *testv1.AccountEvent) bool { return e.GetDeposited().GetAmount() == 4 }, "1", 6},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			_, open := testStore(t)
+			b := newBooks(t)
+			var broken atomic.Bool
+			broken.Store(true)
+			p := process(b, open(), "v1", func(ctx context.Context, tx pgx.Tx, batch []accountEnvelope) error {
+				if broken.Load() && slices.ContainsFunc(batch, func(e accountEnvelope) bool { return c.bad(e.Event) }) {
+					return errors.New("broken")
+				}
+				return applyTo("v1")(ctx, tx, batch)
+			}, urdr.WithMaxBackoff(50*time.Millisecond)).migrated(t)
+			p.put(t, "1", 10)
+			moved, err := newTransfer(p.fixture).Execute(t.Context(), transferReq("1", "2", 4))
+			if err != nil {
+				t.Fatal(err)
+			}
+			urdrtest.Run(t, p.app)
+			wantFailure(t, p.view)
+			eventually(t, "the other stream goes on", func() bool { return b.total(t, "v1", c.other) == c.total })
+			p.wantStatus(t, moved.Token, urdr.AppliedWaiting)
+			broken.Store(false)
+			p.wantList(t, "1", moved.Token, 6)
+			p.wantStatus(t, moved.Token, urdr.AppliedAll)
+			b.exec(t, `CREATE TABLE kept AS TABLE urdr_view_results`)
+			for _, account := range []string{"1", "2"} {
+				history, err := p.accounts.History(t.Context(), account, 0, 0)
+				if err != nil {
+					t.Fatal(err)
+				}
+				b.exec(t, `DELETE FROM urdr_view_results WHERE position = $1`, history.Events[len(history.Events)-1].Position)
+				p.wantStatus(t, moved.Token, urdr.AppliedLost)
+				b.exec(t, `INSERT INTO urdr_view_results TABLE kept ON CONFLICT DO NOTHING`)
+			}
+		})
+	}
+}
+
 func TestAnOmittedUpdateNeverCommits(t *testing.T) {
 	t.Parallel()
 	b := newBooks(t)
@@ -529,8 +581,49 @@ func TestTheApplicationsDatabaseRestarts(t *testing.T) {
 	if err := beside.Await(ctx, second); err != nil {
 		t.Fatal(err)
 	}
+	wantFailure(t, next.view)
+	if err := beside.Err(); err != nil {
+		t.Error("another group shows the failure:", err)
+	}
 	end()
 	next.wantList(t, "1", second, 12)
+	if err := next.view.Err(); err != nil {
+		t.Error("the View still shows a failure:", err)
+	}
+}
+
+// The code tells a client whether asking again can help.
+func TestAFailedReadSaysWhy(t *testing.T) {
+	t.Parallel()
+	_, open := testStore(t)
+	b := newBooks(t)
+	p := process(b, open(), "v1", nil).migrated(t)
+	for name, c := range map[string]struct {
+		read func(context.Context, pgx.Tx) error
+		want connect.Code
+	}{
+		"the connection breaks": {func(ctx context.Context, tx pgx.Tx) error {
+			if _, err := b.pool.Exec(ctx, `SELECT pg_terminate_backend($1)`, tx.Conn().PgConn().PID()); err != nil {
+				return err
+			}
+			_, err := tx.Exec(ctx, `SELECT 1`)
+			return err
+		}, connect.CodeUnavailable},
+		"the function's own mistake": {func(ctx context.Context, tx pgx.Tx) error {
+			_, err := tx.Exec(ctx, `SELECT 1 / 0`)
+			return err
+		}, connect.CodeInternal},
+		"the function's own code": {func(context.Context, pgx.Tx) error {
+			return connect.NewError(connect.CodeNotFound, "no such account")
+		}, connect.CodeNotFound},
+	} {
+		query := urdr.AppliedQuery(p.view, (*testv1.ListLedgerRequest).GetAfter, func(ctx context.Context, tx pgx.Tx, _ *testv1.ListLedgerRequest) (*testv1.ListLedgerResponse, error) {
+			return nil, c.read(ctx, tx)
+		})
+		if _, err := query(t.Context(), &testv1.ListLedgerRequest{}); connect.CodeOf(err) != c.want {
+			t.Errorf("%s: %v, want the code %v", name, err, c.want)
+		}
+	}
 }
 
 // wantFailure waits until the View reports one.
@@ -569,7 +662,149 @@ func TestALostApplicationDatabaseIsNoticed(t *testing.T) {
 	if got := b.total(t, "v1", "1"); got != 0 {
 		t.Errorf("the View went on in empty tables: total %d", got)
 	}
-	next.wantRefused(t, token, urdr.AppliedLost, connect.CodeDataLoss)
+	next.wantStatus(t, token, urdr.AppliedLost)
+	for _, after := range []string{"", token, later} {
+		next.wantNotPublic(t, after)
+	}
+}
+
+// wantNotPublic checks that the query answers at once that it has no public
+// generation to read.
+func (p *trackedProcess) wantNotPublic(t *testing.T, token string) {
+	t.Helper()
+	got, err := p.list(awaitCtx(t), "1", token)
+	if urdr.AppliedStatusOf(err) != urdr.AppliedNotPublic || connect.CodeOf(err) != connect.CodeFailedPrecondition {
+		t.Errorf("the query answered %v, %v; want that no generation is public", got, err)
+	}
+}
+
+// Only a generation that the Cell accepted can become the public one. So the
+// restart of an old release does not take the place of the rebuilt one.
+func TestARebuiltGenerationReplacesALostOne(t *testing.T) {
+	t.Parallel()
+	overBoth(t, func(t *testing.T, cell urdr.Cell) {
+		b := newBooks(t)
+		p := process(b, cell, "v1", nil).migrated(t)
+		stop := run(t, p.app)
+		token := p.put(t, "1", 7)
+		p.wantList(t, "1", token, 7)
+		b.exec(t, `TRUNCATE urdr_views, urdr_view_generations, urdr_view_results, ledger_v1`)
+		p.wantNotPublic(t, "")
+		// Registering again does not lead the running workers into the new tables.
+		wantCode(t, p.app.Migrate(t.Context()), connect.CodeFailedPrecondition)
+		p.put(t, "1", 5)
+		wantFailure(t, p.view)
+		if got := b.total(t, "v1", "1"); got != 0 {
+			t.Errorf("the View went on in empty tables: total %d", got)
+		}
+		stop()
+
+		restarted := process(b, cell, "v1", nil)
+		urdrtest.Run(t, restarted.app)
+		wantFailure(t, restarted.view)
+		restarted.wantNotPublic(t, "")
+		restarted.wantNotPublic(t, token)
+
+		next := process(b, cell, "v2", nil).migrated(t)
+		urdrtest.Run(t, next.app)
+		next.wantList(t, "1", token, 12)
+		next.wantStatus(t, token, urdr.AppliedAll)
+		restarted.wantNotPublic(t, next.put(t, "1", 1))
+	})
+}
+
+// lostStart starts subscribers but hides the first answers.
+type lostStart struct {
+	urdr.Cell
+	left atomic.Int64
+	fail func()
+}
+
+func (c *lostStart) StartSubscriber(ctx context.Context, r *urdrv1.StartSubscriberRequest) (*urdrv1.StartSubscriberResponse, error) {
+	out, err := c.Cell.StartSubscriber(ctx, r)
+	if err == nil && c.left.Add(-1) >= 0 {
+		if c.fail == nil {
+			return nil, connect.NewError(connect.CodeUnavailable, "the answer was lost")
+		}
+		c.fail()
+	}
+	return out, err
+}
+
+func TestARegistrationGoesOnWhereItStopped(t *testing.T) {
+	t.Parallel()
+	admin, open := testStore(t)
+	cell := open()
+	t.Run("the Cell's answer is lost", func(t *testing.T) {
+		b := newBooks(t)
+		lossy := &lostStart{Cell: cell}
+		lossy.left.Store(1)
+		p := process(b, lossy, "v1", nil)
+		wantCode(t, p.app.Migrate(t.Context()), connect.CodeUnavailable)
+		p.wantNotPublic(t, "")
+		p.migrated(t).migrated(t)
+		p.wantList(t, "1", "")
+	})
+	t.Run("the application's database goes away", func(t *testing.T) {
+		b := newBooks(t)
+		var end func()
+		lossy := &lostStart{Cell: cell, fail: func() { end = b.outage(t, admin) }}
+		lossy.left.Store(1)
+		f := newFixtureFor(nil, func() urdr.Cell { return lossy })
+		view := urdr.NewTrackedView(f.app, "statements", "v1", b)
+		urdr.ProjectBatch(view, f.accounts, applyTo("v1"), movements()...)
+		if err := f.app.Migrate(t.Context()); err == nil {
+			t.Fatal("registered a generation that nobody can read")
+		}
+		end()
+		if err := f.app.Migrate(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		query := urdr.AppliedQuery(view, (*testv1.ListLedgerRequest).GetAfter, readFrom("v1"))
+		if _, err := query(t.Context(), testv1.ListLedgerRequest_builder{AccountId: "1"}.Build()); err != nil {
+			t.Error("the generation did not become public:", err)
+		}
+	})
+}
+
+// A public generation without its record has lost its evidence.
+func TestTheQueryNeedsARegisteredGeneration(t *testing.T) {
+	t.Parallel()
+	_, open := testStore(t)
+	b := newBooks(t)
+	p := process(b, open(), "v1", nil).migrated(t)
+	urdrtest.Run(t, p.app)
+	token := p.put(t, "1", 7)
+	p.wantList(t, "1", token, 7)
+	b.exec(t, `CREATE TABLE kept AS TABLE urdr_views`)
+	b.exec(t, `DELETE FROM urdr_views`)
+	p.wantNotPublic(t, "")
+	p.wantNotPublic(t, token)
+	b.exec(t, `INSERT INTO urdr_views TABLE kept`)
+	p.wantList(t, "1", "", 7)
+	b.exec(t, `DELETE FROM urdr_view_generations`)
+	p.wantNotPublic(t, "")
+	p.wantNotPublic(t, token)
+
+	// Another store may keep the name alone.
+	named := &namedOnly{books: b}
+	f := newFixtureFor(nil, func() urdr.Cell { return p.cell })
+	view := urdr.NewTrackedView(f.app, "ledger", "v1", named)
+	urdr.ProjectBatch(view, f.accounts, applyTo("v1"), movements()...)
+	other := &trackedProcess{fixture: f, books: b, view: view, query: urdr.AppliedQuery(view, (*testv1.ListLedgerRequest).GetAfter, readFrom("v1"))}
+	for _, after := range []string{"", token} {
+		if got, err := other.list(awaitCtx(t), "1", after); urdr.AppliedStatusOf(err) != urdr.AppliedLost {
+			t.Errorf("without a record of the generation the query answered %v, %v", got, err)
+		}
+	}
+}
+
+type namedOnly struct{ *books }
+
+func (n *namedOnly) Evidence(ctx context.Context, tx pgx.Tx, view, name string, positions []string) (urdr.ViewEvidence, error) {
+	e, err := n.books.Evidence(ctx, tx, view, name, positions)
+	e.Public = "v1"
+	return e, err
 }
 
 // The evidence of anything else in the same database proves nothing.
@@ -602,6 +837,34 @@ func TestEvidenceBelongsToOneGenerationOfOneCell(t *testing.T) {
 	if !strings.Contains(err.Error(), "another Cell") {
 		t.Error("the refusal does not say why:", err)
 	}
+}
+
+// A Cell that replaces another one builds its lists under new View names.
+func TestAnotherCellTakesNoViewAway(t *testing.T) {
+	t.Parallel()
+	b := newBooks(t)
+	_, open := testStore(t)
+	p := process(b, open(), "v1", nil).migrated(t)
+	urdrtest.Run(t, p.app)
+	token := p.put(t, "1", 7)
+	p.wantList(t, "1", token, 7)
+
+	_, openAnother := testStore(t)
+	next := process(b, openAnother(), "v2", nil)
+	renamed := urdr.NewTrackedView(next.app, "ledger-2", "v1", b)
+	// Its rows would need a table of their own. Nothing here writes twice.
+	urdr.ProjectBatch(renamed, next.accounts, func(context.Context, pgx.Tx, []accountEnvelope) error { return nil }, movements()...)
+	next.migrated(t)
+	urdrtest.Run(t, next.app)
+	other := next.put(t, "1", 5)
+	if err := next.view.Await(awaitCtx(t), other); err != nil {
+		t.Fatal(err)
+	}
+	next.wantStatus(t, other, urdr.AppliedAll)
+	next.wantNotPublic(t, other)
+	p.wantList(t, "1", token, 7)
+	next.query = urdr.AppliedQuery(renamed, (*testv1.ListLedgerRequest).GetAfter, readFrom("v2"))
+	next.wantList(t, "1", other, 5)
 }
 
 func TestAGenerationKeepsItsContract(t *testing.T) {
@@ -648,7 +911,7 @@ func TestAGenerationKeepsItsContract(t *testing.T) {
 
 func (b *books) publish(t *testing.T, generation string) {
 	t.Helper()
-	b.exec(t, `UPDATE urdr_views SET public_generation = $1`, generation)
+	b.exec(t, `UPDATE urdr_views SET public_id = (SELECT id FROM urdr_view_generations WHERE generation = $1)`, generation)
 }
 
 func TestAppliedQueryFollowsThePublicGeneration(t *testing.T) {
@@ -710,6 +973,176 @@ func TestAppliedQueryFollowsThePublicGeneration(t *testing.T) {
 			t.Error("the generations share rows")
 		}
 	})
+}
+
+// haltedLane fails Passed for the subscribers it names.
+type haltedLane struct {
+	urdr.Cell
+	halted sync.Map
+}
+
+func (c *haltedLane) Passed(ctx context.Context, r *urdrv1.PassedRequest) (*urdrv1.PassedResponse, error) {
+	if code, ok := c.halted.Load(r.GetSubscriber()); ok {
+		return nil, connect.NewError(code.(connect.Code), "the lane is halted")
+	}
+	return c.Cell.Passed(ctx, r)
+}
+
+// The query asks the Cell about the public generation alone.
+func TestACandidatesTroubleStaysItsOwn(t *testing.T) {
+	t.Parallel()
+	for _, code := range []connect.Code{connect.CodeDataLoss, connect.CodeUnavailable} {
+		t.Run(code.String(), func(t *testing.T) {
+			t.Parallel()
+			overBoth(t, func(t *testing.T, cell urdr.Cell) {
+				ctx := awaitCtx(t)
+				b := newBooks(t)
+				old := process(b, cell, "v1", nil).migrated(t)
+				next := process(b, cell, "v2", nil).migrated(t)
+				urdrtest.Run(t, old.app)
+				urdrtest.Run(t, next.app)
+				token := old.put(t, "1", 7)
+				old.wantList(t, "1", token, 7)
+				if err := next.view.Await(ctx, token); err != nil {
+					t.Fatal(err)
+				}
+
+				lanes := &haltedLane{Cell: cell}
+				f := newFixtureFor(nil, func() urdr.Cell { return lanes })
+				view := func(generation string) *urdr.TrackedView[pgx.Tx] {
+					v := urdr.NewTrackedView(f.app, "ledger", generation, b)
+					urdr.ProjectBatch(v, f.accounts, applyTo(generation), movements()...)
+					return v
+				}
+				both := &trackedProcess{query: urdr.AppliedQuery(view("v2"), (*testv1.ListLedgerRequest).GetAfter, readFrom("v2"),
+					urdr.WithGeneration(view("v1"), readFrom("v1")))}
+				lanes.halted.Store("ledger@v2", code)
+				both.wantList(t, "1", token, 7)
+				both.wantList(t, "1", "", 7)
+
+				// Its own trouble does count, until another one is public.
+				lanes.halted.Delete("ledger@v2")
+				lanes.halted.Store("ledger@v1", code)
+				short, cancel := context.WithTimeout(ctx, 200*time.Millisecond)
+				defer cancel()
+				want := code
+				if code == connect.CodeUnavailable {
+					want = connect.CodeDeadlineExceeded
+				}
+				_, err := both.list(short, "1", token)
+				wantCode(t, err, want)
+				answered := make(chan struct{})
+				if code == connect.CodeUnavailable {
+					go func() {
+						defer close(answered)
+						both.wantList(t, "1", token, 7)
+					}()
+				} else {
+					close(answered)
+				}
+				b.publish(t, "v2")
+				<-answered
+				both.wantList(t, "1", token, 7)
+			})
+		})
+	}
+}
+
+// newerCase stores what a later release writes: a case that this one lacks.
+type newerCase struct {
+	urdr.Cell
+	on atomic.Bool
+	// name is the stored name of the case.
+	name string
+}
+
+func (c *newerCase) CommitDecision(ctx context.Context, r *urdrv1.CommitDecisionRequest) (*urdrv1.CommitDecisionResponse, error) {
+	if c.on.Load() {
+		for _, e := range r.GetEvents() {
+			e.SetData([]byte{0x9a, 0x06, 0x00}) // field 99, an empty message
+			e.SetEventCase(c.name)
+		}
+	}
+	return c.Cell.CommitDecision(ctx, r)
+}
+
+func (c *newerCase) put(t *testing.T, p *trackedProcess, id string) string {
+	t.Helper()
+	c.on.Store(true)
+	defer c.on.Store(false)
+	return p.put(t, id, 1)
+}
+
+func TestANewerCaseIsNoTargetOfOtherCases(t *testing.T) {
+	t.Parallel()
+	overBoth(t, func(t *testing.T, cell urdr.Cell) {
+		b := newBooks(t)
+		later := &newerCase{Cell: cell, name: "refunded"}
+		p := process(b, later, "v1", nil).migrated(t)
+		token := later.put(t, p, "1")
+		// More than the streams that a shard may leave behind.
+		for i := range 40 {
+			later.put(t, p, fmt.Sprint("newer", i))
+		}
+		urdrtest.Run(t, p.app)
+		p.wantList(t, "1", p.put(t, "1", 5), 5)
+		p.wantRefused(t, token, urdr.AppliedNoTargets, connect.CodeFailedPrecondition)
+		urdrtest.Settle(t, p.app)
+		if err := p.view.Err(); err != nil {
+			t.Error(err)
+		}
+	})
+}
+
+// Whoever may need the event waits for a release that knows its case.
+func TestANewerCaseWaitsForItsReaders(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		stored  string
+		options []urdr.ProjectOption[*testv1.AccountEvent]
+		upcast  bool
+	}{
+		"every case":                     {"refunded", nil, false},
+		"an upcaster could convert it":   {"refunded", movements(), true},
+		"the stored name is a known one": {"deposited", movements(), false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			_, open := testStore(t)
+			b := newBooks(t)
+			later := &newerCase{Cell: open(), name: c.stored}
+			f := newFixtureFor(nil, func() urdr.Cell { return later })
+			view := urdr.NewTrackedView(f.app, "ledger", "v1", b, urdr.WithMaxBackoff(50*time.Millisecond))
+			if c.upcast {
+				f.accounts.Upcast(depositsInCents)
+			}
+			urdr.ProjectBatch(view, f.accounts, applyTo("v1"), c.options...)
+			p := &trackedProcess{fixture: f, books: b, view: view, query: urdr.AppliedQuery(view, (*testv1.ListLedgerRequest).GetAfter, readFrom("v1"))}
+			p.migrated(t)
+			token := later.put(t, p, "1")
+			urdrtest.Run(t, f.app)
+			wantFailure(t, view)
+			_, err := view.Applied(t.Context(), token)
+			wantCode(t, err, connect.CodeFailedPrecondition)
+		})
+	}
+}
+
+// The release that introduces a case names the cases of the old generation. It
+// is then the same one as without names, and goes on beside the new one.
+func TestNamingEveryCaseKeepsTheGeneration(t *testing.T) {
+	t.Parallel()
+	_, open := testStore(t)
+	b := newBooks(t)
+	cell := open()
+	register := func(opts ...urdr.ProjectOption[*testv1.AccountEvent]) *trackedProcess {
+		f := newFixtureFor(nil, func() urdr.Cell { return cell })
+		view := urdr.NewTrackedView(f.app, "ledger", "v1", b)
+		urdr.ProjectBatch(view, f.accounts, applyTo("v1"), opts...)
+		return (&trackedProcess{fixture: f, books: b, view: view}).migrated(t)
+	}
+	register()
+	register(append(movements(), urdr.WithCase((*testv1.AccountEvent).GetOpened), urdr.WithCase((*testv1.AccountEvent).GetMoneyIn))...)
 }
 
 // A conversion that changes its input shows every time it runs too often.
@@ -871,5 +1304,52 @@ func TestTrackedViewRegistration(t *testing.T) {
 	// Without a case the View might miss an event that it needs.
 	if out := urdrtest.React(t, view, accounts, accountEnvelope{ID: "1", Event: &testv1.AccountEvent{}}); out.Err == nil {
 		t.Error("an event without a known case was passed over")
+	}
+}
+
+// The metric counts the events that the View applied, not those it was given.
+func TestATrackedViewCountsWhatItApplied(t *testing.T) {
+	t.Parallel()
+	_, open := testStore(t)
+	b := newBooks(t)
+	cell := &lostAcks{Cell: open()}
+	cell.left.Store(1)
+	metrics := sdkmetric.NewManualReader()
+	f := newFixtureFor(nil, func() urdr.Cell { return cell }, urdr.WithExtensions(func(x *urdr.Extender) {
+		x.MeterProvider(sdkmetric.NewMeterProvider(sdkmetric.WithReader(metrics)))
+	}))
+	view := urdr.NewTrackedView(f.app, "ledger", "v1", b)
+	urdr.ProjectBatch(view, f.accounts, applyTo("v1"), movements()...)
+	if err := f.app.Migrate(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	// Three of the five events are targets. The first acknowledgement gets lost.
+	many := urdr.NewCommand(f.accounts, (*testv1.EmptyEventRequest).GetAccountId, func(Account, context.Context, *testv1.EmptyEventRequest) ([]*testv1.AccountEvent, error) {
+		return urdr.Events(depositedEvent(1), openedEvent("a"), depositedEvent(20), openedEvent("b"), depositedEvent(300)), nil
+	})
+	if _, err := many.Execute(t.Context(), testv1.EmptyEventRequest_builder{AccountId: "1"}.Build()); err != nil {
+		t.Fatal(err)
+	}
+	urdrtest.Run(t, f.app)
+	urdrtest.Settle(t, f.app)
+	if cell.left.Load() >= 0 {
+		t.Fatal("the events came only once")
+	}
+	var rm metricdata.ResourceMetrics
+	if err := metrics.Collect(t.Context(), &rm); err != nil {
+		t.Fatal(err)
+	}
+	var applied int64
+	for _, sm := range rm.ScopeMetrics {
+		for _, m := range sm.Metrics {
+			if m.Name == "urdr.events.applied" {
+				for _, dp := range m.Data.(metricdata.Sum[int64]).DataPoints {
+					applied += dp.Value
+				}
+			}
+		}
+	}
+	if applied != 3 {
+		t.Errorf("counted %d events, want 3", applied)
 	}
 }

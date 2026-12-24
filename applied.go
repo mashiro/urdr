@@ -2,6 +2,7 @@ package urdr
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 
@@ -39,13 +40,14 @@ const (
 	// AppliedOmitted says that the update of an event was ruled out for good.
 	AppliedOmitted
 	// AppliedLost says that the View has passed an event without evidence in the
-	// application's database, or that the Cell no longer has an event it needs
-	// for the answer. Rebuild the View in a new generation.
+	// application's database, that this database has no record of the public
+	// generation, or that the Cell no longer has an event it needs for the
+	// answer. Rebuild the View.
 	AppliedLost
 	// AppliedDeleted says that a stream the command wrote to was deleted.
 	AppliedDeleted
-	// AppliedNotPublic says that this process can read none of the View's public
-	// generations. Only AppliedQuery reports it.
+	// AppliedNotPublic says that no generation of the View is public, or one that
+	// this process does not read. Only AppliedQuery reports it.
 	AppliedNotPublic
 )
 
@@ -62,9 +64,9 @@ var appliedStatuses = map[AppliedStatus]struct {
 	AppliedNoWrites:   {"VIEW_NO_WRITES", connect.CodeFailedPrecondition, "has nothing to apply, because this command wrote no events"},
 	AppliedOutOfRange: {"VIEW_OUT_OF_RANGE", connect.CodeOutOfRange, "started after events of this command and never gets them"},
 	AppliedOmitted:    {"VIEW_OMITTED", connect.CodeFailedPrecondition, "never applies an event of this command, which was omitted"},
-	AppliedLost:       {"VIEW_EVIDENCE_LOST", connect.CodeDataLoss, "has lost the evidence for an event of this command"},
+	AppliedLost:       {"VIEW_EVIDENCE_LOST", connect.CodeDataLoss, "has lost evidence that it needs for an answer"},
 	AppliedDeleted:    {"VIEW_STREAM_DELETED", connect.CodeFailedPrecondition, "cannot tell about a stream that was deleted"},
-	AppliedNotPublic:  {"VIEW_NOT_PUBLIC", connect.CodeFailedPrecondition, "is not the public generation"},
+	AppliedNotPublic:  {"VIEW_NOT_PUBLIC", connect.CodeFailedPrecondition, "has no public generation that this process reads"},
 }
 
 func (s AppliedStatus) String() string {
@@ -88,7 +90,11 @@ func AppliedStatusOf(err error) AppliedStatus {
 
 func (t *TrackedView[Tx]) statusError(s AppliedStatus) error {
 	d := appliedStatuses[s]
-	return cellatomic.WithReason(connect.Errorf(d.code, "%s %s", t.r.name, d.text), d.name)
+	name := t.r.name
+	if s == AppliedNotPublic {
+		name = t.name
+	}
+	return cellatomic.WithReason(connect.Errorf(d.code, "%s %s", name, d.text), d.name)
 }
 
 // errEvidence reports that the application's database could not be read, which
@@ -139,8 +145,9 @@ func (t *TrackedView[Tx]) Applied(ctx context.Context, token string) (AppliedSta
 // commits before the View acknowledges an event. So when the Cell said that the
 // events passed, a later snapshot without evidence means that it is lost.
 //
-// With read, only the public generation counts. Check calls read in the same
-// snapshot when that generation has applied every event.
+// With read, only the public generation counts, and nothing else is checked while
+// another one is public. Check calls read in the same snapshot when the
+// generation has applied every event.
 func (t *TrackedView[Tx]) check(ctx context.Context, q question, progress AppliedStatus, read func(Tx) error) (answer, error) {
 	var out answer
 	var refused, failed error
@@ -156,25 +163,27 @@ func (t *TrackedView[Tx]) check(ctx context.Context, q question, progress Applie
 			return err
 		}
 		out.public = e.Public
-		if read != nil && out.public != "" && out.public != t.generation {
+		if read != nil && out.public != t.generation {
 			return nil
 		}
-		// Without a generation nothing was ever applied, or the tables were lost.
 		if e.Generation != (ViewGeneration{}) {
 			if refused = t.owns(e.Generation); refused != nil {
 				return refused
 			}
+		} else if read != nil {
+			out.status = AppliedLost
+			return nil
 		}
 		if undecided {
 			out.status = judge(positions, e.Results, progress == AppliedAll)
 		}
-		if read != nil && out.status == AppliedAll && out.public != "" {
+		if read != nil && out.status == AppliedAll {
 			failed = read(tx)
 		}
 		return failed
 	})
 	switch {
-	case failed != nil:
+	case failed != nil && (errors.As(failed, new(*connect.Error)) || connect.CodeOf(err) != connect.CodeUnavailable):
 		return answer{}, queryFailure(failed)
 	case refused != nil:
 		return answer{}, refused
@@ -288,7 +297,7 @@ func (t *TrackedView[Tx]) resolve(ctx context.Context, q *question, written []*v
 				}
 				taken, err := p.takes(rec)
 				if err != nil {
-					return false, engine.Failure(err)
+					return false, queryFailure(err)
 				}
 				if taken {
 					positions = append(positions, rec.Position())
@@ -345,9 +354,11 @@ func WithGeneration[Tx any, Q, R proto.Message](view *TrackedView[Tx], read func
 // were checked, so what it reads includes the update. It must not write. No
 // transaction stays open while the query waits.
 //
-// The query fails with a reason, which AppliedStatusOf returns, when waiting
-// cannot help: the View applies none of the events, never gets one of them, has
-// omitted one, or lost its evidence. It never falls back to an answer without
+// The query asks the Cell about the public generation alone, so the trouble of
+// another one does not reach it. It fails with a reason, which AppliedStatusOf
+// returns, when waiting cannot help: no generation is public, the View applies
+// none of the events, never gets one of them, has omitted one, or lost its
+// evidence. It never falls back to an answer without
 // the evidence. An application's database that cannot be read is Unavailable.
 func AppliedQuery[Tx any, Q, R proto.Message](
 	view *TrackedView[Tx],
@@ -376,44 +387,67 @@ func AppliedQuery[Tx any, Q, R proto.Message](
 func (o *appliedQuery[Tx, Q, R]) answer(ctx context.Context, token string, q Q) (R, error) {
 	var out R
 	questions := make([]question, len(o.generations))
-	at := 0
-	for {
+	first := o.generations[0].view
+	// Without a token there is nothing to ask the Cell. The check finds out which
+	// generation is public.
+	public := first.generation
+	var err error
+	if token != "" {
+		public, err = first.public(ctx)
+	}
+	for err == nil {
+		at := slices.IndexFunc(o.generations, func(g readGeneration[Tx, Q, R]) bool { return g.view.generation == public })
+		if at < 0 {
+			return out, first.statusError(AppliedNotPublic)
+		}
 		g, asked := o.generations[at], &questions[at]
 		asked.token = token
 		progress := AppliedAll
-		var err error
 		if token != "" {
 			progress, err = g.view.progress(ctx, asked)
 		}
-		// Wait for a Cell that is away, as Await does.
-		if connect.CodeOf(err) != connect.CodeUnavailable {
-			if err != nil {
-				return out, err
+		if connect.CodeOf(err) == connect.CodeUnavailable {
+			// Wait for a Cell that is away, as Await does. Another generation can
+			// become public meanwhile.
+			if !remotePause(ctx) {
+				return out, ctx.Err()
 			}
-			a, err := g.view.check(ctx, *asked, progress, func(tx Tx) (err error) {
-				out, err = g.read(ctx, tx, q)
-				return err
-			})
-			switch {
-			case err != nil:
-				return out, err
-			case a.public != "" && a.public != g.view.generation:
-				// What this generation has applied does not matter.
-				at = slices.IndexFunc(o.generations, func(g readGeneration[Tx, Q, R]) bool { return g.view.generation == a.public })
-				if at < 0 {
-					return out, g.view.statusError(AppliedNotPublic)
-				}
-				continue
-			case a.status == AppliedAll && a.public == "":
-				return out, g.view.statusError(AppliedNotPublic)
-			case a.status == AppliedAll:
-				return out, nil
-			case a.status != AppliedWaiting:
-				return out, g.view.statusError(a.status)
-			}
+			public, err = first.public(ctx)
+			continue
+		}
+		if err != nil {
+			return out, err
+		}
+		a, err := g.view.check(ctx, *asked, progress, func(tx Tx) (err error) {
+			out, err = g.read(ctx, tx, q)
+			return err
+		})
+		switch {
+		case err != nil:
+			return out, err
+		case a.public != public:
+			public = a.public
+			continue
+		case a.status == AppliedAll:
+			return out, nil
+		case a.status != AppliedWaiting:
+			return out, g.view.statusError(a.status)
 		}
 		if !remotePause(ctx) {
 			return out, ctx.Err()
 		}
 	}
+	return out, err
+}
+
+// public returns the name of the View's public generation, or nothing.
+func (t *TrackedView[Tx]) public(ctx context.Context) (name string, err error) {
+	if err := t.db.Snapshot(ctx, func(tx Tx) error {
+		e, err := t.db.Evidence(ctx, tx, t.name, t.generation, nil)
+		name = e.Public
+		return err
+	}); err != nil {
+		return "", t.errEvidence(err)
+	}
+	return name, nil
 }

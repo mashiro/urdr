@@ -52,13 +52,16 @@ type Reactor struct {
 	contractID atomic.Value
 	batch      func(context.Context, []store.Record) (int, error)
 	// bind returns the contract to register, once the application's database
-	// has the generation it names; nil when contract is complete.
-	bind func(context.Context) (*v.GroupContract, error)
+	// has the generation it names, and what to do when the Cell has accepted it.
+	// It is nil when contract is complete.
+	bind func(context.Context) (contract *v.GroupContract, accepted func(context.Context) error, err error)
 
 	mu   sync.Mutex
 	errs map[errKey]*reactionErr
 	// refused is why the last Run left the reactor out.
 	refused error
+	// starting is why Run could not start the reactor yet.
+	starting error
 }
 
 // ReactorOption configures a reactor or relay.
@@ -530,15 +533,16 @@ func (r *Reactor) setHandlerVersion(ctx context.Context, version uint64) (err er
 	return err
 }
 
-// Err returns any error currently being retried by r in this process, or why Run
-// left r out because the Cell refuses its registration. It is about this process
+// Err returns any error currently being retried by r in this process, also while
+// Run tries to start it, or why Run left r out because the Cell refuses its
+// registration. It is about this process
 // alone: App.Status tells what the Cell knows, and another release may be
 // running r.
 func (r *Reactor) Err() error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	errs := make([]error, 0, len(r.errs)+1)
-	errs = append(errs, r.refused)
+	errs := make([]error, 0, len(r.errs)+2)
+	errs = append(errs, r.refused, r.starting)
 	for _, err := range r.errs {
 		errs = append(errs, err.err)
 	}
@@ -596,6 +600,12 @@ func (r *Reactor) setRefused(err error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.refused = err
+}
+
+func (r *Reactor) setStarting(err error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.starting = err
 }
 
 func (r *Reactor) setErr(rec store.Record, err error) {
