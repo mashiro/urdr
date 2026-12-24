@@ -121,9 +121,9 @@ type seedError struct {
 	err error
 }
 
-// seed registers the selected subscribers before any worker pulls. It returns
-// all those that wait for a source, or else the first other failure. The placed
-// ones have their position, and another call does not ask for it again.
+// seed registers the selected subscribers before any worker pulls. It reports
+// the failure that ended the round first, followed by any subscribers still
+// waiting for a source. A placed subscriber already has its position.
 func (a *App) seed(ctx context.Context, start func(context.Context, string, ...attribute.KeyValue) (context.Context, func(error)), reactors []*Reactor, placed map[*Reactor]bool) (failed []seedError) {
 	if len(reactors) == 0 {
 		return nil
@@ -166,7 +166,7 @@ func (a *App) seed(ctx context.Context, start func(context.Context, string, ...a
 			waiting[r] = true
 			failed = append(failed, seedError{r, err})
 		} else if err != nil {
-			return []seedError{{r, err}}
+			return append([]seedError{{r, err}}, failed...)
 		}
 	}
 	if len(failed) > 0 {
@@ -176,7 +176,7 @@ func (a *App) seed(ctx context.Context, start func(context.Context, string, ...a
 				continue
 			}
 			if err := place(r); err != nil {
-				return []seedError{{r, err}}
+				return append([]seedError{{r, err}}, failed...)
 			}
 		}
 		return failed

@@ -218,6 +218,41 @@ func TestErrKeepsAFailureThatWasNotTriedAgain(t *testing.T) {
 	wantErrs(t, "once started", second, nil)
 }
 
+// A failure later in the round must not hide a missing copy source.
+func TestErrKeepsTheWaitForASource(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		opts []urdr.ReactorOption
+	}{
+		{"during copy", []urdr.ReactorOption{urdr.WithStart(urdr.FromReactor("another"))}},
+		{"after copy", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			g, f := newStartGate(t)
+			depositTo(t, f, "1", 5)
+			moved := urdr.NewReactor(f.app, "moved", urdr.WithStart(urdr.FromReactor("elsewhere")))
+			other := urdr.NewReactor(f.app, "other", tc.opts...)
+			for _, r := range []*urdr.Reactor{moved, other} {
+				urdr.Observe(r, f.accounts, func(context.Context, accountDelivery) error { return nil })
+			}
+			g.hold("moved", "other")
+			stop := run(t, f.app)
+			g.next(t, "moved")(nil)
+			g.next(t, "other")(errStartAway)
+			g.next(t, "moved") // The second round has begun.
+			wantErrs(t, "during retry", other, map[error]int{errStartAway: 1})
+			if err := moved.Err(); connect.CodeOf(err) != connect.CodeFailedPrecondition || !strings.Contains(err.Error(), "elsewhere") {
+				t.Errorf("moved.Err() = %v, want the wait for elsewhere", err)
+			}
+			stop()
+			if err := moved.Err(); err != nil {
+				t.Errorf("after stopping, moved.Err() = %v", err)
+			}
+		})
+	}
+}
+
 // A reactor gets its position before it gets its version. A failure of the
 // first step is over once that step is done, also if another reactor then ends
 // the round.
