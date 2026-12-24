@@ -63,6 +63,11 @@ Emission-partial separated
 Emission-rebuild complete
 Emission-rules separated
 Emission-snapshot separated
+EpochRegistry-normal 12 reserved once exclusive recorded
+EpochRegistry-reopen exclusive
+EpochRegistry-reuse once
+EpochRegistry-unrecorded recorded
+EpochRegistry-unreserved reserved
 Epochs-again once
 Epochs-cache decided
 Epochs-normal 309904 decided bound answered once noted

@@ -24,7 +24,7 @@ func TestSubscriberProgressRefusesAProcessFromBeforeARestore(t *testing.T) {
 				want := f.read([]string{"ledger"})
 				restored := false
 				*f.gaps = statementGaps{at: gap, move: func() {
-					r, report := pgStorage{t, f.pool}.isolate(t)
+					r, report := newPGStorage(t, f.pool).isolate(t)
 					if err := r.Resume(t.Context(), approval(report)); err != nil {
 						t.Fatal(err)
 					}

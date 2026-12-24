@@ -283,7 +283,7 @@ func TestChangeConflictsWithWhatItReliesOn(t *testing.T) {
 		{"an event is parked", func(c *mailCell) { c.note(park) }, connect.CodeFailedPrecondition},
 		{"the Cell halts", func(c *mailCell) { c.must(c.other.halt()) }, connect.CodeDataLoss},
 		{"the Cell is restored", func(c *mailCell) {
-			storage, err := OpenDomainRecovery(ctx, baseCluster, c.domain, c.source, c.shards)
+			storage, err := OpenDomainRecovery(ctx, baseCluster, c.domain, c.source, c.shards, recovery.EpochDirectory(t.TempDir()))
 			c.must(err)
 			defer func() { c.must(storage.Close()) }()
 			c.must(storage.Isolate(ctx, recovery.NewEpoch()))

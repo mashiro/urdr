@@ -25,8 +25,13 @@ import (
 )
 
 type pgStorage struct {
-	t    *testing.T
-	pool *pgxpool.Pool
+	t      *testing.T
+	pool   *pgxpool.Pool
+	epochs recovery.EpochRegistry
+}
+
+func newPGStorage(t *testing.T, pool *pgxpool.Pool) pgStorage {
+	return pgStorage{t, pool, recovery.EpochDirectory(t.TempDir())}
 }
 
 // another returns a pool that its Cell or recovery.Storage can close.
@@ -53,20 +58,20 @@ func (s pgStorage) Recover(ctx context.Context) (recovery.Storage, error) {
 	if err != nil {
 		return nil, err
 	}
-	return postgres.NewRecovery(ctx, pool)
+	return postgres.NewRecovery(ctx, pool, s.epochs)
 }
 
 func (s pgStorage) Backup(t *testing.T) func() celltest.Storage {
 	restore := postgrestest.Backup(t, s.pool)
-	return func() celltest.Storage { return pgStorage{t, restore()} }
+	return func() celltest.Storage { return pgStorage{t, restore(), s.epochs} }
 }
 
 func TestRestore(t *testing.T) {
-	remotetest.RunRestore(t, func(t *testing.T) celltest.Storage { return pgStorage{t, postgrestest.Pool(t)} })
+	remotetest.RunRestore(t, func(t *testing.T) celltest.Storage { return newPGStorage(t, postgrestest.Pool(t)) })
 }
 
 func TestTrackedViewBranches(t *testing.T) {
-	viewtest.RunBranches(t, true, func(t *testing.T) celltest.Storage { return pgStorage{t, postgrestest.Pool(t)} })
+	viewtest.RunBranches(t, true, func(t *testing.T) celltest.Storage { return newPGStorage(t, postgrestest.Pool(t)) })
 }
 
 func TestTokenExpiry(t *testing.T) {
@@ -104,7 +109,7 @@ func (s pgStorage) isolate(t *testing.T) (recovery.Storage, *recovery.Report) {
 // without them until another restore.
 func TestClearedLanesAfterRestore(t *testing.T) {
 	ctx := t.Context()
-	s := pgStorage{t, postgrestest.Pool(t)}
+	s := newPGStorage(t, postgrestest.Pool(t))
 	c, err := s.Open(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -175,7 +180,7 @@ func TestClearedLanesAfterRestore(t *testing.T) {
 // Isolate pauses a subscriber whose marker nobody can read.
 func TestIsolateWithADamagedMarker(t *testing.T) {
 	ctx := t.Context()
-	s := pgStorage{t, postgrestest.Pool(t)}
+	s := newPGStorage(t, postgrestest.Pool(t))
 	open := func() urdr.Cell {
 		c, err := s.Open(ctx)
 		if err != nil {
@@ -231,7 +236,7 @@ func TestIsolateWithADamagedMarker(t *testing.T) {
 // idea of what is over. It must not remove an outcome.
 func TestAStaleProcessKeepsOutcomes(t *testing.T) {
 	ctx := t.Context()
-	s := pgStorage{t, postgrestest.Pool(t)}
+	s := newPGStorage(t, postgrestest.Pool(t))
 	commit := func(c urdr.Cell, id string) error {
 		_, err := c.CommitDecision(ctx, v.CommitDecisionRequest_builder{StreamType: "cart", StreamId: id, Command: "add", CommandId: id, EphemeralOutcome: true,
 			Events: []*v.DecidedEvent{v.DecidedEvent_builder{EventCase: "added"}.Build()}}.Build())
@@ -275,7 +280,7 @@ func TestAStaleProcessKeepsOutcomes(t *testing.T) {
 // which must not look like an outcome that is only missing.
 func TestDuplicateOutcomeAfterRestore(t *testing.T) {
 	ctx := t.Context()
-	s := pgStorage{t, postgrestest.Pool(t)}
+	s := newPGStorage(t, postgrestest.Pool(t))
 	open := func() urdr.Cell {
 		c, err := s.Open(ctx)
 		if err != nil {
@@ -312,7 +317,7 @@ func TestDuplicateOutcomeAfterRestore(t *testing.T) {
 // needs no query for 30 seconds, and the restore cannot tell the process.
 func TestStaleSweep(t *testing.T) {
 	ctx := t.Context()
-	s := pgStorage{t, postgrestest.Pool(t)}
+	s := newPGStorage(t, postgrestest.Pool(t))
 	stale, err := s.Open(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -346,7 +351,7 @@ func TestStaleSweep(t *testing.T) {
 func TestOpenRefusesAnotherShard(t *testing.T) {
 	for _, shard := range []int{-1, 99} {
 		ctx := t.Context()
-		s := pgStorage{t, postgrestest.Pool(t)}
+		s := newPGStorage(t, postgrestest.Pool(t))
 		if _, err := s.Open(ctx); err != nil {
 			t.Fatal(err)
 		}
@@ -367,7 +372,7 @@ func TestOpenRefusesAnotherShard(t *testing.T) {
 func TestInspectFindsDamage(t *testing.T) {
 	ctx := t.Context()
 	pool := postgrestest.Pool(t)
-	s := pgStorage{t, pool}
+	s := newPGStorage(t, pool)
 	c, err := s.Open(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -424,7 +429,7 @@ func TestInspectFindsDamage(t *testing.T) {
 		"emission   ":  `UPDATE urdr_emission_records SET value='bad' WHERE key LIKE 'contract/%'`,
 	} {
 		t.Run(want, func(t *testing.T) {
-			copied := pgStorage{t, backup()}
+			copied := pgStorage{t, backup(), s.epochs}
 			if _, err := copied.pool.Exec(ctx, damage); err != nil {
 				t.Fatal(err)
 			}
@@ -455,7 +460,7 @@ func TestInspectFindsDamage(t *testing.T) {
 func TestOpenRefusesAMixedRestore(t *testing.T) {
 	ctx := t.Context()
 	pool := postgrestest.Pool(t)
-	s := pgStorage{t, pool}
+	s := newPGStorage(t, pool)
 	c, err := s.Open(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -477,7 +482,7 @@ func TestGenerations(t *testing.T) { celltest.CheckGenerations(t, openLoss) }
 func TestLostCopies(t *testing.T) { remotetest.CheckLostCopies(t, openLoss) }
 
 func openLoss(t *testing.T) (celltest.Storage, celltest.Loss) {
-	s := pgStorage{t, postgrestest.Pool(t)}
+	s := newPGStorage(t, postgrestest.Pool(t))
 	exec := func(sql string, args ...any) {
 		t.Helper()
 		if tag, err := s.pool.Exec(t.Context(), sql, args...); err != nil || tag.RowsAffected() > 1 {
@@ -523,7 +528,7 @@ func TestInspectChecksContracts(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			ctx := t.Context()
-			s := pgStorage{t, postgrestest.Pool(t)}
+			s := newPGStorage(t, postgrestest.Pool(t))
 			open := func() urdr.Cell {
 				t.Helper()
 				cell, err := s.Open(ctx)

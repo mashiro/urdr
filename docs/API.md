@@ -1534,7 +1534,7 @@ need them — never in `urdr`, `store` or `publish`.
 | `github.com/mashiro/urdr/store` | Values shared by adapters including `StreamRef`, `Record`, `UniqueOp` and `Position` |
 | `github.com/mashiro/urdr/store/postgres` | PostgreSQL Cell (`pgx/v5`) with `Open`, `Driver`, `NewCell`, `Option`, `WithShards`, `WithOutcomeRetention`, `WithTokenLifetime`, `OpenRecovery` |
 | `github.com/mashiro/urdr/store/foundationdb` | FoundationDB cluster client (cgo and native client) with `Open`, `Driver`, `OpenDomain`, `Option`, `OpenRecovery` |
-| `github.com/mashiro/urdr/recovery` | Isolating, inspecting and resuming the storage of a Cell after a restore: `Storage`, `Report`, `Approval`, `NewEpoch` |
+| `github.com/mashiro/urdr/recovery` | Isolating, inspecting and resuming the storage of a Cell after a restore: `Storage`, `Report`, `Approval`, `NewEpoch`, `EpochRegistry`, `EpochDirectory` |
 | `github.com/mashiro/urdr/store/postgres/postgrestest` | Isolated per-test PostgreSQL database helper: `Open`, `Pool`, `URL` |
 | `github.com/mashiro/urdr/celltest` | Cell contract suite: `Run`, and `RunRestore` for a storage that is restored |
 | `github.com/mashiro/urdr/publish/redis/redistest` | Per-test Redis helper |
@@ -2386,7 +2386,9 @@ caller's HTTP client open.
 
 After a restore from a backup, `postgres.OpenRecovery` and
 `foundationdb.OpenRecovery` open the database for the
-[`recovery`](OPERATIONS.md#restoring-an-earlier-state) package. The Cell stays
+[`recovery`](OPERATIONS.md#restoring-an-earlier-state) package. Pass the
+same durable `recovery.EpochRegistry` to every recovery of that source.
+It must survive rollback of all the participating databases. The Cell stays
 closed until `Resume`. From then on every subscriber starts paused until
 `Resume` is called on it, also one with a new name.
 

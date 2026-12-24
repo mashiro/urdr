@@ -11,6 +11,7 @@ import (
 	task "github.com/mashiro/urdr/examples/starter/gen/tasks/v1"
 	"github.com/mashiro/urdr/examples/starter/tasks"
 	"github.com/mashiro/urdr/internal/testutil/restoretest"
+	"github.com/mashiro/urdr/recovery"
 	"github.com/mashiro/urdr/store/postgres"
 	"github.com/mashiro/urdr/store/postgres/postgrestest"
 	"github.com/mashiro/urdr/urdrtest"
@@ -19,7 +20,7 @@ import (
 func TestResendAfterARestoreOfPostgres(t *testing.T) {
 	pool := postgrestest.Pool(t)
 	restoretest.Check(t, openPostgres(t, pool), func() urdr.Cell {
-		db, err := postgres.NewRecovery(t.Context(), pool)
+		db, err := postgres.NewRecovery(t.Context(), pool, recovery.EpochDirectory(t.TempDir()))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -31,7 +32,7 @@ func TestResendAfterARestoreOfPostgres(t *testing.T) {
 func TestResendAfterANewEpochInMemory(t *testing.T) {
 	cell := urdrtest.NewCluster()
 	restoretest.Check(t, cell, func() urdr.Cell {
-		restoretest.Restart(t, cell.Recovery())
+		restoretest.Restart(t, cell.Recovery(recovery.EpochDirectory(t.TempDir())))
 		c, err := cell.Reopen()
 		if err != nil {
 			t.Fatal(err)
@@ -50,7 +51,7 @@ func TestANewEpochEndsARunningCommand(t *testing.T) {
 		calls := 0
 		create := task.NewTaskServiceCreateTaskCommand(stream, func(s tasks.Task, ctx context.Context, r *task.CreateTaskRequest) ([]*task.TaskEvent, error) {
 			calls++
-			restoretest.Restart(t, cell.Recovery())
+			restoretest.Restart(t, cell.Recovery(recovery.EpochDirectory(t.TempDir())))
 			return s.Create(ctx, r)
 		})
 		req := task.CreateTaskRequest_builder{TaskId: "id", Title: "x", CommandId: "k"}.Build()

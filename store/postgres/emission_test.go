@@ -41,7 +41,7 @@ func TestDropClaimsOfFormerEpoch(t *testing.T) {
 		t.Fatal(err, left())
 	}
 	claim()
-	r, report := (pgStorage{t, pool}).isolate(t)
+	r, report := newPGStorage(t, pool).isolate(t)
 	if err := r.Resume(ctx, approval(report)); err != nil {
 		t.Fatal(err)
 	}

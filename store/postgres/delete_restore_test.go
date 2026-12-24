@@ -18,7 +18,7 @@ func (b *busyShard) isolate() { b.recovery()() }
 
 // recovery opens the database for a restore, which the returned function begins.
 func (b *busyShard) recovery() (isolate func()) {
-	r, err := postgres.NewRecovery(b.t.Context(), another(b.t, b.pool, &b.steps.deadlocks))
+	r, err := postgres.NewRecovery(b.t.Context(), another(b.t, b.pool, &b.steps.deadlocks), recovery.EpochDirectory(b.t.TempDir()))
 	if err != nil {
 		b.t.Error("open the recovery:", err)
 		return func() {}
@@ -185,7 +185,7 @@ func restoresDuringALockedDeletion(t *testing.T) bool {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
-	r, err := postgres.NewRecovery(ctx, b.pool)
+	r, err := postgres.NewRecovery(ctx, b.pool, recovery.EpochDirectory(b.t.TempDir()))
 	if err != nil {
 		t.Fatal(err)
 	}

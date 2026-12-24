@@ -986,10 +986,12 @@ that lost the last commits.
    [FoundationDB](#restoring-a-foundationdb-domain). Do not combine tables or
    ranges from different times.
 3. **Isolate** the restored database. Choose an epoch with `recovery.NewEpoch`
-   and write it down outside the database. Repeat a failed or interrupted call
-   with the same value, but **never use an epoch for another restore**. A backup
-   from before the first use does not know it, so urdr accepts it again, and two
-   events can then get one ID. Nothing in the database can detect this.
+   and record it outside the database. Every recovery host must use the
+   same `recovery.EpochRegistry` for this source. It reserves the name before
+   the database changes. Repeat an interrupted call with the same name.
+   Only a database already in that isolation can finish it. If the registry
+   spent the name before the database changed, repeat with a fresh name.
+   Never change the registry to get past a refusal.
    `Isolate` records where the old epoch ends on each shard, revokes all
    grants and pauses all subscribers. From then on the database refuses every
    process that opened it before, and no App can open it.
@@ -1018,7 +1020,11 @@ that lost the last commits.
 6. **Resume** with the operator's name, the digest of the report and an answer
    to each question. The database keeps the approval. `Resume` inspects again
    and refuses when the storage changed since the report. If you cannot answer
-   a question, leave the database isolated.
+   a question, leave the database isolated. Once the approval checks pass,
+   the registry consumes the right to open that epoch. After an ambiguous
+   result, repeat the exact approval. If the database already opened, it
+   confirms the approval. If it stayed isolated but the registry consumed
+   the right, isolate in a new epoch and repeat all the checks.
 7. **Start the Apps** with new database credentials. Commands work again. Every
    subscriber stays paused, also one whose name the backup does not have.
    Resume them one by one, each after you compared its receipts and external
@@ -1026,7 +1032,8 @@ that lost the last commits.
    ones that send.
 
 ```go
-storage, err := postgres.OpenRecovery(ctx, url) // Or foundationdb.OpenRecovery.
+epochs := recovery.EpochDirectory("/mnt/recovery/shop-epochs")
+storage, err := postgres.OpenRecovery(ctx, url, epochs) // Or foundationdb.OpenRecovery.
 if err != nil {
 	return err
 }
@@ -1036,6 +1043,16 @@ if err := storage.Isolate(ctx, epoch); err != nil {
 }
 report, err := storage.Inspect(ctx)
 ```
+
+Provision a private directory on independent durable storage before first
+use. `EpochDirectory` needs atomic directory creation and directory sync.
+Keep all entries permanently. Do not replace the directory with an empty
+one or restore it with the Cell. If its history is missing, stop recovery.
+If these filesystem guarantees are unavailable, implement `EpochRegistry`
+with conditional, durable writes on a separate service. Its calls must
+be independent of the Cell, which may be locked during approval. The
+registry only tracks epochs. The answers to the recovery questions need
+their own evidence.
 
 The [example](../recovery/example_test.go) shows the approval too. Nothing
 resumes by itself. The steps cover one event database. urdr does not coordinate

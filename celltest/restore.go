@@ -42,6 +42,7 @@ type Storage interface {
 // restored. For each subtest, open must return a new and empty Storage.
 func RunRestore(t *testing.T, open func(*testing.T) Storage) {
 	t.Helper()
+	t.Run("reuse", func(t *testing.T) { checkEpochReuse(t, open(t)) })
 	t.Run("twice", func(t *testing.T) { checkRestoredTwice(t, open(t)) })
 	t.Run("isolated", func(t *testing.T) { checkIsolated(t, open(t)) })
 	t.Run("chain", func(t *testing.T) { checkRestoreChain(t, open(t)) })
@@ -224,6 +225,34 @@ func (w *writer) drain(name string) []string {
 			w.t.Fatal(err)
 		}
 	}
+}
+
+// checkEpochReuse forces the same name on two restores. Neither an old
+// backup nor one taken in isolation may put an opened epoch back in use.
+func checkEpochReuse(t *testing.T, s Storage) {
+	ctx := t.Context()
+	r := restored{s, t}
+	r.open().commit(writes{"account", 1})
+	before := s.Backup(t)
+	epoch := recovery.NewEpoch()
+	if err := r.recovery().Isolate(ctx, epoch); err != nil {
+		t.Fatal(err)
+	}
+	during := s.Backup(t)
+	db := r.recovery()
+	report, err := db.Inspect(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	approval := approve(report)
+	if err := db.Resume(ctx, approval); err != nil {
+		t.Fatal(err)
+	}
+	same := restored{during(), t}
+	wantCode(t, "resume a copy in an opened epoch", same.recovery().Resume(ctx, approval), connect.CodeFailedPrecondition)
+	older := restored{before(), t}
+	wantCode(t, "reuse an epoch absent from the backup", older.recovery().Isolate(ctx, epoch), connect.CodeFailedPrecondition)
+	older.restart()
 }
 
 // checkRestoredTwice restores one backup two times and commits different events

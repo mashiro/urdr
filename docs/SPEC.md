@@ -577,9 +577,11 @@ what the backup cannot show. No subscriber gets an event or sends anything until
 an operator resumes it by name. This holds for every later registration too,
 whether the name is in the backup, new, renamed or a copy.
 
-urdr does not keep a record outside the database. It therefore does not detect
-that a database was restored before the operator says so, that an epoch was used
-for another restore, or that an answer is wrong. It cannot delete streams in an
+An external epoch registry reserves each new name once and allows one opening
+attempt, even across restores of an isolated copy. All operators must use
+the same durable registry. Loss of the registry or using an independent copy
+breaks this guarantee. urdr cannot tell that a database was restored before
+the operator says so or that an answer is wrong. It cannot delete streams in an
 isolated database yet, so one that lacks deletions must stay isolated. See
 [OPERATIONS.md](OPERATIONS.md#restoring-an-earlier-state).
 

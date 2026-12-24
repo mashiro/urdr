@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 
 	"connectrpc.com/connect/v2"
 	"github.com/jackc/pgx/v5"
@@ -21,17 +22,20 @@ import (
 	"github.com/mashiro/urdr/recovery"
 )
 
-type recoveryStorage struct{ db *database }
+type recoveryStorage struct {
+	db     *database
+	epochs recovery.EpochRegistry
+}
 
 // OpenRecovery opens a restored database for recovery, with the URL that Open
 // takes. It works while Open refuses the database.
-func OpenRecovery(ctx context.Context, raw string) (recovery.Storage, error) {
-	return Driver{}.OpenRecovery(ctx, raw)
+func OpenRecovery(ctx context.Context, raw string, epochs recovery.EpochRegistry) (recovery.Storage, error) {
+	return Driver{}.OpenRecovery(ctx, raw, epochs)
 }
 
 // OpenRecovery opens a restored database with the settings of the driver. It
 // ignores Options, because the database knows its number of shards.
-func (d Driver) OpenRecovery(ctx context.Context, raw string) (recovery.Storage, error) {
+func (d Driver) OpenRecovery(ctx context.Context, raw string, epochs recovery.EpochRegistry) (recovery.Storage, error) {
 	cfg, err := d.poolConfig(raw)
 	if err != nil {
 		return nil, err
@@ -40,7 +44,7 @@ func (d Driver) OpenRecovery(ctx context.Context, raw string) (recovery.Storage,
 	if err != nil {
 		return nil, err
 	}
-	s, err := NewRecovery(ctx, pool)
+	s, err := NewRecovery(ctx, pool, epochs)
 	if err != nil {
 		pool.Close()
 	}
@@ -49,7 +53,7 @@ func (d Driver) OpenRecovery(ctx context.Context, raw string) (recovery.Storage,
 
 // NewRecovery opens a restored database on pool for recovery. On success the
 // result owns the pool.
-func NewRecovery(ctx context.Context, pool *pgxpool.Pool) (recovery.Storage, error) {
+func NewRecovery(ctx context.Context, pool *pgxpool.Pool, epochs recovery.EpochRegistry) (recovery.Storage, error) {
 	meta, err := readMeta(ctx, pool)
 	if err != nil {
 		return nil, err
@@ -61,7 +65,7 @@ func NewRecovery(ctx context.Context, pool *pgxpool.Pool) (recovery.Storage, err
 	if err != nil {
 		return nil, fmt.Errorf("postgres: invalid shard_count: %w", err)
 	}
-	return recoveryStorage{newStore(pool, newOptions([]Option{WithShards(shards)}))}, nil
+	return recoveryStorage{newStore(pool, newOptions([]Option{WithShards(shards)})), epochs}, nil
 }
 
 func (r recoveryStorage) Close() error { r.db.Close(); return nil }
@@ -92,6 +96,10 @@ func (r recoveryStorage) tx(ctx context.Context, fn func(pgx.Tx) error) error {
 func approvalKey(epoch string) string { return "restore/" + epoch }
 
 func (r recoveryStorage) Isolate(ctx context.Context, epoch string) error {
+	fresh, err := restore.Reserve(ctx, r.epochs, epoch)
+	if err != nil {
+		return err
+	}
 	return r.tx(ctx, func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `SELECT shard,seq FROM urdr_shards`)
 		if err != nil {
@@ -113,7 +121,7 @@ func (r recoveryStorage) Isolate(ctx context.Context, epoch string) error {
 		if err != nil {
 			return err
 		}
-		if begun, err := restore.Begin(b.History(), meta["isolated"] != "", epoch); begun || err != nil {
+		if begun, err := restore.Begin(b.History(), meta["isolated"] != "", epoch, fresh); begun || err != nil {
 			return err
 		}
 		history := b.History().Restored(epoch, ends)
@@ -250,6 +258,8 @@ func (r recoveryStorage) Inspect(ctx context.Context) (*recovery.Report, error) 
 }
 
 func (r recoveryStorage) Resume(ctx context.Context, a recovery.Approval) error {
+	// A serialization retry is part of this same opening attempt.
+	activate := sync.OnceValue(func() error { return restore.Activate(ctx, r.epochs, a.Epoch) })
 	return r.tx(ctx, func(tx pgx.Tx) error {
 		b, meta, err := r.identity(ctx, tx)
 		if err != nil {
@@ -269,6 +279,9 @@ func (r recoveryStorage) Resume(ctx context.Context, a recovery.Approval) error 
 		}
 		approval, err := restore.Approve(report, a)
 		if err != nil {
+			return err
+		}
+		if err := activate(); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, setMeta, approvalKey(b.Epoch()), string(approval)); err != nil {

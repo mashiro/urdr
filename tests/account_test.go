@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"os"
+	"sync"
 	"testing"
 	"time"
 
@@ -118,12 +119,13 @@ func openTestCell(t *testing.T, shards int, retention, lifetime time.Duration, o
 	var err error
 	var reopen func() (urdr.Cell, error)
 	var storage func() (recovery.Storage, error)
+	epochs := sync.OnceValue(func() recovery.EpochDirectory { return recovery.EpochDirectory(t.TempDir()) })
 	switch os.Getenv("URDR_TEST_CELL") {
 	case "memory":
 		m := urdrtest.NewClusterWithOptions(urdrtest.ClusterOptions{Shards: shards, OutcomeRetention: retention, TokenLifetime: lifetime})
 		c = m
 		reopen = func() (urdr.Cell, error) { return m.Reopen() }
-		storage = func() (recovery.Storage, error) { return m.Recovery(), nil }
+		storage = func() (recovery.Storage, error) { return m.Recovery(epochs()), nil }
 	case "foundationdb":
 		id := "test-" + rand.Text()
 		file := os.Getenv("URDR_TEST_FDB_CLUSTER_FILE")
@@ -131,14 +133,14 @@ func openTestCell(t *testing.T, shards int, retention, lifetime time.Duration, o
 			return foundationdb.OpenDomain(file, id, id, shards, foundationdb.WithOutcomeRetention(retention), foundationdb.WithTokenLifetime(cmp.Or(lifetime, commandtoken.DefaultLifetime)))
 		}
 		storage = func() (recovery.Storage, error) {
-			return foundationdb.OpenDomainRecovery(t.Context(), file, id, id, shards)
+			return foundationdb.OpenDomainRecovery(t.Context(), file, id, id, shards, epochs())
 		}
 		c, err = reopen()
 	case "postgres", "":
 		reopen = func() (urdr.Cell, error) {
 			return postgres.NewCell(t.Context(), pool, postgres.WithShards(shards), postgres.WithOutcomeRetention(retention), postgres.WithTokenLifetime(cmp.Or(lifetime, commandtoken.DefaultLifetime)))
 		}
-		storage = func() (recovery.Storage, error) { return postgres.NewRecovery(t.Context(), pool) }
+		storage = func() (recovery.Storage, error) { return postgres.NewRecovery(t.Context(), pool, epochs()) }
 		c, err = reopen()
 	default:
 		t.Fatal("unknown URDR_TEST_CELL")

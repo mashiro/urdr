@@ -23,12 +23,14 @@ func refuse(format string, args ...any) error {
 
 // Begin checks the epoch of an Isolate call. It reports begun when an earlier
 // call already started the epoch.
-func Begin(h logposition.History, isolated bool, epoch string) (begun bool, err error) {
+func Begin(h logposition.History, isolated bool, epoch string, fresh bool) (begun bool, err error) {
 	switch {
 	case !store.ValidEpoch(epoch):
 		return false, connect.NewError(connect.CodeInvalidArgument, "recovery: invalid epoch: use recovery.NewEpoch")
 	case h.Current() == epoch && isolated:
 		return true, nil
+	case !fresh:
+		return false, refuse("the epoch was reserved before: isolate in a new epoch")
 	case h.Has(epoch):
 		return false, refuse("the storage had the epoch before: a restore needs a new one")
 	}
