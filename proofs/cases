@@ -60,8 +60,9 @@ Stamps-stampOnly resume
 Tokens-forget inRange
 Tokens-last inRange
 Tokens-leftover covered
-Tokens-normal 2641 covered inRange settled
+Tokens-normal 5264 covered inRange settled complete
 Tokens-parked covered
+Tokens-partly complete
 Tokens-side covered
 Tokens-start covered
 Tokens-uncounted covered

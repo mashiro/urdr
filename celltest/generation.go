@@ -16,6 +16,8 @@ import (
 type Loss struct {
 	Marker func()
 	Lane   func(shard int)
+	// Source removes a lane of the subscriber "source".
+	Source func(shard int)
 	// Reach gives every lane a generation. A marker that was made again while the
 	// clock was ahead leaves such lanes behind.
 	Reach func(generation uint64)

@@ -56,6 +56,7 @@ run_suite() {
             TestInspectChecksBothStreams TestOutcomeLimitOfAPair TestIsolateWithDamagedControl
             TestIsolateWithADamagedName TestIsolateWithALostMarker TestGenerations
             TestReplayNeedsBothStreams TestReadersCheckTheStoredEpoch TestEventLimit
+            TestLostCopies
             FuzzFoundationDBCell)
     fi
     echo "Testing $1"

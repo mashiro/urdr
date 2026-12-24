@@ -122,7 +122,10 @@ func (s *database) applyState(ctx context.Context, tx pgx.Tx, r *v.ApplyStateReq
 		if err != nil {
 			return err
 		}
-		owners := func() ([]cellstate.Owner, error) { return readOwners(ctx, tx, name) }
+		owners := func() ([]cellstate.Owner, error) {
+			owners, _, err := readOwners(ctx, tx, name)
+			return owners, err
+		}
 		if err := cellstate.CheckSubscriber(control[keys[0]], control[keys[1]], r, s.restored(), owners); err != nil {
 			return err
 		}

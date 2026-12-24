@@ -3,7 +3,8 @@
 // 1. One subscriber reads the log from its beginning. A copy starts from it,
 // or from the end of the log between two commands. A token names the first and
 // the last event of a command on each stream. An operator can clear the lane of
-// the copy, which then starts again. Within a stream, positions and versions
+// the copy, which then starts again. The copy also has a lane on another shard,
+// which that operator clears too or leaves. Within a stream, positions and versions
 // have one order, so the model uses event numbers for both.
 module Tokens {
   pure val fault = "normal"
@@ -30,7 +31,10 @@ module Tokens {
   var started: bool
   var start: int
   var inherited: int -> int
+  // The events that the copy has to handle.
   var gets: Set[int]
+  // Whether the copy kept its lane on the other shard when this one was lost.
+  var partly: bool
 
   action init = all {
     ack' = subs.mapBy(b => 0),
@@ -41,6 +45,7 @@ module Tokens {
     start' = 0,
     inherited' = none,
     gets' = Set(),
+    partly' = false,
   }
 
   def running(b: str): bool = b == "source" or started
@@ -80,6 +85,7 @@ module Tokens {
       start' = start,
       inherited' = inherited,
       gets' = gets,
+      partly' = partly,
     }
   }
 
@@ -101,13 +107,15 @@ module Tokens {
       started' = started,
       start' = start,
       gets' = gets,
+      partly' = partly,
     }
   }
 
   // The count goes with the lane. The parked and inherited streams stay behind.
   // What the copy did before says nothing about its next range.
-  action clear = all {
+  action clear(others: bool): bool = all {
     started,
+    partly' = others,
     started' = false,
     ack' = ack.set("copy", 0),
     count' = count.set("copy", 0),
@@ -119,8 +127,10 @@ module Tokens {
   }
 
   // One transaction reads the source's lane and creates the copy's. It clears
-  // what a former lane left behind.
-  action begin(at: int, from: int -> int): bool = {
+  // what a former lane left behind. The events up to its position that the source
+  // has not handled are owed to the copy.
+  action begin(at: int, parks: int -> int, owed: Set[int]): bool = {
+    val from = if (fault == "partly" and partly) none else parks
     def kept(stale: bool, old: int -> int): int -> int =
       streams.mapBy(s => if (stale and from.get(s) == 0) old.get(s) else from.get(s))
     val added = streams.filter(s =>
@@ -133,8 +143,8 @@ module Tokens {
       parked' = parked.set("copy", kept(fault == "uncounted", parked.get("copy"))),
       count' = count.set("copy", added.size()),
       inherited' = kept(fault == "leftover", inherited),
-      gets' = events.filter(e =>
-        e > at or (from.get(streamOf(e)) != 0 and e >= from.get(streamOf(e)))),
+      gets' = events.filter(e => e > at).union(owed),
+      partly' = partly,
       handled' = handled,
     }
   }
@@ -142,12 +152,14 @@ module Tokens {
   action step = any {
     { nondet b = subs.oneOf() pass(b) },
     { nondet b = subs.oneOf() nondet s = streams.oneOf() retry(b, s) },
-    begin(ack.get("source"), parked.get("source")),
-    { nondet at = Set(0, 2, 4).oneOf() begin(at, none) },
-    clear,
+    begin(ack.get("source"), parked.get("source"),
+      1.to(ack.get("source")).exclude(handled.get("source"))),
+    { nondet at = Set(0, 2, 4).oneOf() begin(at, none, Set()) },
+    { nondet others = Set(true, false).oneOf() clear(others) },
     all {
       ack' = ack, parked' = parked, count' = count, handled' = handled,
       started' = started, start' = start, inherited' = inherited, gets' = gets,
+      partly' = partly,
     },
   }
 
@@ -178,5 +190,8 @@ module Tokens {
   // A copy that has caught up leaves no wait behind.
   val settled = (started and ack.get("copy") == 4 and parked.get("copy") == none) implies
     commands.forall(c => status(c) != "waiting")
-  val safety = covered and inRange and settled
+  // It has then handled every event that the source did not.
+  val complete = (started and ack.get("copy") == 4 and streams.forall(s => held("copy", s) == 0))
+    implies gets.subseteq(handled.get("copy"))
+  val safety = covered and inRange and settled and complete
 }

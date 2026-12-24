@@ -1188,32 +1188,35 @@ func TestOpenRefusesAMixedRestore(t *testing.T) {
 	}
 }
 
-func TestGenerations(t *testing.T) {
-	celltest.CheckGenerations(t, func(t *testing.T) (celltest.Storage, celltest.Loss) {
-		s := newFDBStorage(t, 3)
-		clear := func(key func(g *gateway) fdb.Key) {
-			t.Helper()
+func TestGenerations(t *testing.T) { celltest.CheckGenerations(t, openLoss) }
+
+func TestLostCopies(t *testing.T) { remotetest.CheckLostCopies(t, openLoss) }
+
+func openLoss(t *testing.T) (celltest.Storage, celltest.Loss) {
+	s := newFDBStorage(t, 3)
+	clear := func(key func(g *gateway) fdb.Key) {
+		t.Helper()
+		g := s.gateway(t)
+		s.edit(t, func(tx fdb.Transaction) {
+			tx.Clear(key(g))
+		})
+	}
+	return s, celltest.Loss{
+		Marker: func() { clear(func(g *gateway) fdb.Key { return g.key(0, "state", cellstate.GenerationKey("list")) }) },
+		Lane:   func(j int) { clear(func(g *gateway) fdb.Key { return g.key(j, "lane", "list") }) },
+		Source: func(j int) { clear(func(g *gateway) fdb.Key { return g.key(j, "lane", "source") }) },
+		Reach: func(generation uint64) {
 			g := s.gateway(t)
 			s.edit(t, func(tx fdb.Transaction) {
-				tx.Clear(key(g))
-			})
-		}
-		return s, celltest.Loss{
-			Marker: func() { clear(func(g *gateway) fdb.Key { return g.key(0, "state", cellstate.GenerationKey("list")) }) },
-			Lane:   func(j int) { clear(func(g *gateway) fdb.Key { return g.key(j, "lane", "list") }) },
-			Reach: func(generation uint64) {
-				g := s.gateway(t)
-				s.edit(t, func(tx fdb.Transaction) {
-					for j := range g.shards {
-						l, err := readLane(tx.Get(g.key(j, "lane", "list")).MustGet())
-						if err != nil {
-							t.Error(err)
-						}
-						l.Epoch = generation
-						tx.Set(g.key(j, "lane", "list"), encodeLane(l))
+				for j := range g.shards {
+					l, err := readLane(tx.Get(g.key(j, "lane", "list")).MustGet())
+					if err != nil {
+						t.Error(err)
 					}
-				})
-			},
-		}
-	})
+					l.Epoch = generation
+					tx.Set(g.key(j, "lane", "list"), encodeLane(l))
+				}
+			})
+		},
+	}
 }
