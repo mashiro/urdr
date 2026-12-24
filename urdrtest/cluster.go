@@ -596,7 +596,7 @@ func (c *Cluster) Passed(ctx context.Context, req *v1.PassedRequest) (*v1.Passed
 	}
 	ranges, err := c.tokens.Verify(req.GetToken(), time.Now())
 	if err != nil {
-		return nil, err
+		return nil, c.refuse(ctx, err)
 	}
 	if err := c.lock(); err != nil {
 		return nil, err
@@ -632,7 +632,7 @@ func (c *Cluster) PassedEvent(ctx context.Context, req *v1.PassedEventRequest) (
 	}
 	j, n, err := c.place(req.GetPosition())
 	if err != nil {
-		return nil, err
+		return nil, c.refuse(ctx, err)
 	}
 	if err := c.lock(); err != nil {
 		return nil, err
@@ -663,7 +663,7 @@ func (c *Cluster) CaptureReplay(ctx context.Context, req *v1.CaptureReplayReques
 			return nil, connect.NewError(connect.CodeInvalidArgument, "invalid stream type")
 		}
 	}
-	if err := c.checkResume(req.GetResumePositions()); err != nil {
+	if err := c.checkResume(ctx, req.GetResumePositions()); err != nil {
 		return nil, err
 	}
 	if err := c.lock(); err != nil {
@@ -699,12 +699,18 @@ func (c *Cluster) ReadReplay(ctx context.Context, req *v1.ReadReplayRequest) (*v
 		return nil, connect.NewError(connect.CodeInvalidArgument, "invalid replay request")
 	}
 	shard, endSeq, err := c.place(req.GetEndPosition())
-	if err != nil || shard != j {
+	if err != nil {
+		return nil, c.refuse(ctx, err)
+	}
+	if shard != j {
 		return nil, connect.NewError(connect.CodeInvalidArgument, "invalid end position")
 	}
 	afterSeq := uint64(0)
 	if req.GetAfterPosition() != "" {
-		if shard, afterSeq, err = c.place(req.GetAfterPosition()); err != nil || shard != j {
+		if shard, afterSeq, err = c.place(req.GetAfterPosition()); err != nil {
+			return nil, c.refuse(ctx, err)
+		}
+		if shard != j {
 			return nil, connect.NewError(connect.CodeInvalidArgument, "invalid after position")
 		}
 	}

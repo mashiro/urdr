@@ -86,6 +86,14 @@ func (t *Tail) Open(ctx context.Context, cursor string, limit uint32) ([]store.R
 	}
 	if cursor != "" {
 		t.positions, err = t.log.DecodeCursor(cursor)
+		if cellatomic.IsCursorRestored(err) {
+			// Only a process of the current epoch can tell that the cursor is
+			// from before a restore. To an older one a new cursor looks the
+			// same, and the Cell refuses this call.
+			if _, err := t.capture(ctx, 0, nil); err != nil {
+				return nil, err
+			}
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -102,10 +110,8 @@ func (t *Tail) Open(ctx context.Context, cursor string, limit uint32) ([]store.R
 	if err != nil {
 		return nil, err
 	}
-	for j, pos := range t.positions {
-		if cmp, ok := t.log.ComparePositions(pos, t.ends[j]); !ok || cmp > 0 {
-			return nil, connect.NewError(connect.CodeInvalidArgument, "cursor outside log")
-		}
+	if !t.reached() {
+		return nil, connect.NewError(connect.CodeInvalidArgument, "cursor outside log")
 	}
 	if t.operator && cursor == "" {
 		t.positions = maps.Clone(t.ends)
@@ -121,6 +127,18 @@ func (t *Tail) Open(ctx context.Context, cursor string, limit uint32) ([]store.R
 	return out, nil
 }
 
+// reached reports whether the log still has the place of every position, also on
+// the shards that the subscription leaves out. A shard keeps its last position
+// when streams are deleted, so its end never goes back or away.
+func (t *Tail) reached() bool {
+	for j, pos := range t.positions {
+		if cmp, ok := t.log.ComparePositions(pos, t.ends[j]); !ok || cmp > 0 {
+			return false
+		}
+	}
+	return true
+}
+
 func (t *Tail) page(ctx context.Context, req *v.ReadReplayRequest) (*v.ReadReplayResponse, error) {
 	if !t.operator {
 		return t.cell.ReadReplay(ctx, req)
@@ -132,6 +150,9 @@ func (t *Tail) page(ctx context.Context, req *v.ReadReplayRequest) (*v.ReadRepla
 	return out.GetPage(), nil
 }
 
+// Follow sends the events after the positions of the tail, and new ones as they
+// come, until ctx ends. It fails with DataLoss when a shard no longer reaches the
+// position of the tail, before it sends anything that it finds afterwards.
 func (t *Tail) Follow(ctx context.Context, send func(store.Record, string) error) error {
 	for ctx.Err() == nil {
 		for _, j := range slices.Sorted(maps.Keys(t.ends)) {
@@ -167,6 +188,9 @@ func (t *Tail) Follow(ctx context.Context, send func(store.Record, string) error
 		}
 		if _, err := t.capture(ctx, 0, nil); err != nil {
 			return err
+		}
+		if !t.reached() {
+			return connect.NewError(connect.CodeDataLoss, "the log ends before an event that it had")
 		}
 	}
 	return ctx.Err()

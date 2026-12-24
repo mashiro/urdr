@@ -1,11 +1,13 @@
 package urdrtest
 
 import (
+	"context"
 	"encoding/binary"
 
 	"connectrpc.com/connect/v2"
 
 	v "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/internal/cellatomic"
 )
 
 // orderKeys gives the nth event of a shard its key, counted from 1. Tests
@@ -43,11 +45,22 @@ func (c *Cluster) place(position string) (shard int, n uint64, err error) {
 	return at.Shard, n, nil
 }
 
+// refuse returns the error for a token or a position that err refused.
+func (c *Cluster) refuse(ctx context.Context, err error) error {
+	return cellatomic.Refusal(ctx, err, func(context.Context) error {
+		if err := c.lock(); err != nil {
+			return err
+		}
+		c.mu.Unlock()
+		return nil
+	})
+}
+
 // checkResume refuses positions that this Cell could not have issued.
-func (c *Cluster) checkResume(positions []string) error {
+func (c *Cluster) checkResume(ctx context.Context, positions []string) error {
 	for _, p := range positions {
 		if _, _, err := c.place(p); err != nil {
-			return err
+			return c.refuse(ctx, err)
 		}
 	}
 	return nil

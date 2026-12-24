@@ -3,6 +3,7 @@ package celltail_test
 import (
 	"context"
 	"errors"
+	"maps"
 	"slices"
 	"testing"
 	"time"
@@ -10,6 +11,7 @@ import (
 	"connectrpc.com/connect/v2"
 
 	v "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/internal/cellatomic"
 	"github.com/mashiro/urdr/internal/celltail"
 	"github.com/mashiro/urdr/internal/logposition"
 	"github.com/mashiro/urdr/store"
@@ -49,8 +51,11 @@ func (l *sparseLog) CaptureReplay(_ context.Context, r *v.CaptureReplayRequest) 
 		}
 	}
 	var cuts []*v.ReplayCut
-	for _, j := range []int{3, farShard} {
+	for _, j := range slices.Sorted(maps.Keys(l.keys)) {
 		keys := l.keys[j]
+		if len(keys) == 0 {
+			continue
+		}
 		cuts = append(cuts, v.ReplayCut_builder{Source: "shop", Shard: int32(j), EndPosition: at(j, keys[len(keys)-1])}.Build())
 	}
 	if l.cuts != nil {
@@ -279,5 +284,135 @@ func TestTailNoticesPositionsOutOfPlace(t *testing.T) {
 				t.Errorf("%s: %v, want DataLoss", name, err)
 			}
 		}
+	}
+}
+
+// A log never gets shorter, also when its streams are deleted. A subscription
+// that waited for more events on a shard without its last one would wait forever.
+func TestTailNoticesALostEnd(t *testing.T) {
+	const lost = connect.CodeDataLoss
+	more := func(l *sparseLog, j int) { l.keys[j] = append(l.keys[j], "\xff\xff\xff") }
+	for name, tc := range map[string]struct {
+		shards []uint32
+		// after is the cursor. Without one the tail starts at the first event.
+		after map[int]string
+		// change happens once the tail has every event.
+		change func(*sparseLog)
+		want   connect.Code
+	}{
+		"of every shard":              {change: func(l *sparseLog) { l.keys = nil }, want: lost},
+		"of one shard":                {change: func(l *sparseLog) { delete(l.keys, 3); more(l, farShard) }, want: lost},
+		"of a later shard":            {change: func(l *sparseLog) { delete(l.keys, farShard); more(l, 3) }, want: lost},
+		"that is empty":               {change: func(l *sparseLog) { l.cuts = func(cuts []*v.ReplayCut) { cuts[1].SetEndPosition("") }; more(l, 3) }, want: lost},
+		"by one event":                {change: func(l *sparseLog) { l.keys[farShard] = l.keys[farShard][:1]; more(l, 3) }, want: lost},
+		"that the cursor has":         {shards: []uint32{3}, after: map[int]string{farShard: "\x00"}, change: func(l *sparseLog) { delete(l.keys, farShard); more(l, 3) }, want: lost},
+		"before the one of a cursor":  {shards: []uint32{3}, after: map[int]string{farShard: "\xff\xff"}, change: func(l *sparseLog) { l.keys[farShard] = l.keys[farShard][:1]; more(l, 3) }, want: lost},
+		"of a shard that it left out": {shards: []uint32{3}, change: func(l *sparseLog) { delete(l.keys, farShard); more(l, 3) }},
+		"after the one of a cursor":   {shards: []uint32{3}, after: map[int]string{farShard: "\x00"}, change: func(l *sparseLog) { l.keys[farShard] = l.keys[farShard][:1]; more(l, 3) }},
+		"of no shard":                 {change: func(l *sparseLog) { more(l, 3) }},
+		"of a shard without events":   {change: func(l *sparseLog) { l.keys[5] = nil; more(l, 3) }},
+		"but got a new shard":         {change: func(l *sparseLog) { l.keys[5] = []string{"a"} }},
+	} {
+		for _, operator := range []bool{false, true} {
+			l := newSparseLog()
+			cursor, all := map[int]string{}, 0
+			for j, keys := range l.keys {
+				if len(tc.shards) > 0 && !slices.Contains(tc.shards, uint32(j)) {
+					continue
+				}
+				all += len(keys)
+				if operator {
+					// Without a cursor a watch starts at the end.
+					cursor[j] = at(j, keys[0])
+					all--
+				}
+			}
+			for j, key := range tc.after {
+				cursor[j] = at(j, key)
+			}
+			tail := celltail.New(l, operator, tc.shards)
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			if _, err := tail.Open(ctx, l.Cursor(cursor), 0); err != nil {
+				t.Fatalf("%s: %v", name, err)
+			}
+			n := 0
+			err := tail.Follow(ctx, func(store.Record, string) error {
+				if n++; n == all {
+					tc.change(l)
+				}
+				if n > all {
+					return errEnough
+				}
+				return nil
+			})
+			if tc.want == 0 {
+				if !errors.Is(err, errEnough) {
+					t.Errorf("a lost end %s, operator %v: %v, want the next event", name, operator, err)
+				}
+				continue
+			}
+			if connect.CodeOf(err) != tc.want || n != all {
+				t.Errorf("a lost end %s, operator %v: %v after %d events, want %v after %d", name, operator, err, n, tc.want, all)
+			}
+		}
+	}
+}
+
+// staleLog is the log in a process that opened it before a restore, or while
+// nobody can reach the storage.
+type staleLog struct {
+	*sparseLog
+	err   error
+	calls int
+}
+
+func (l *staleLog) CaptureReplay(ctx context.Context, r *v.CaptureReplayRequest) (*v.CaptureReplayResponse, error) {
+	if l.calls++; l.err != nil {
+		return nil, l.err
+	}
+	return l.sparseLog.CaptureReplay(ctx, r)
+}
+
+func (l *staleLog) ReadLatest(ctx context.Context, r *v.ReadLatestRequest) (*v.ReadLatestResponse, error) {
+	if l.calls++; l.err != nil {
+		return nil, l.err
+	}
+	return l.sparseLog.ReadLatest(ctx, r)
+}
+
+// A cursor of an epoch that the process does not know can be from before a
+// restore or from after one. The storage decides, in the call that would open
+// the subscription.
+func TestTailAsksTheStoreAboutAnotherEpoch(t *testing.T) {
+	other := func(source string) string {
+		p := store.Position{Source: source, Epoch: "second", Shard: 3, Key: "a"}
+		return logposition.New(source, farShard+1, logposition.Started("second")).Cursor(map[int]string{3: p.String()})
+	}
+	unavailable := connect.NewError(connect.CodeUnavailable, "no connection")
+	for name, tc := range map[string]struct {
+		cursor string
+		err    error
+		want   func(error) bool
+		calls  int
+	}{
+		"in a current process": {other("shop"), nil, cellatomic.IsCursorRestored, 1},
+		"in a stale process":   {other("shop"), cellatomic.Restored(), cellatomic.IsRestored, 1},
+		"without the store":    {other("shop"), unavailable, func(err error) bool { return errors.Is(err, unavailable) }, 1},
+		// These are wrong in every epoch.
+		"of another store": {other("store"), cellatomic.Restored(), func(err error) bool { return connect.CodeOf(err) == connect.CodeInvalidArgument }, 0},
+		"that was cut":     {other("shop")[:20], cellatomic.Restored(), func(err error) bool { return connect.CodeOf(err) == connect.CodeInvalidArgument }, 0},
+	} {
+		for _, operator := range []bool{false, true} {
+			l := &staleLog{sparseLog: newSparseLog(), err: tc.err}
+			_, err := celltail.New(l, operator, nil).Open(t.Context(), tc.cursor, 0)
+			if !tc.want(err) || l.calls != tc.calls {
+				t.Errorf("a cursor %s, operator %v: %v after %d calls, want %d", name, operator, err, l.calls, tc.calls)
+			}
+		}
+	}
+	l := &staleLog{sparseLog: newSparseLog()}
+	if _, err := celltail.New(l, false, nil).Open(t.Context(), l.Cursor(map[int]string{3: at(3, "a")}), 0); err != nil || l.calls != 1 {
+		t.Errorf("a cursor of the current epoch: %v after %d calls, want 1", err, l.calls)
 	}
 }

@@ -318,7 +318,7 @@ func (c *cell) Ack(ctx context.Context, r *v.AckRequest) (*v.AckResponse, error)
 	if pos := r.GetThroughPosition(); pos != "" {
 		k, e := c.eventKey(pos)
 		if e != nil {
-			return nil, e
+			return nil, c.refuse(ctx, e)
 		}
 		const prefix = `UPDATE urdr_grants SET checkpoint=$4,grant_id=NULL,end_seq=NULL,expires_at=NULL` + currentGrant +
 			` AND shard=$3 AND checkpoint<$4 AND $4<=end_seq AND NOT failed AND catch_up IS NULL AND EXISTS (SELECT FROM urdr_events WHERE shard=$3 AND seq=$4)`
@@ -343,7 +343,7 @@ func (c *cell) Passed(ctx context.Context, r *v.PassedRequest) (*v.PassedRespons
 	}
 	ranges, err := c.tokens.Verify(r.GetToken(), c.db.recordedNow())
 	if err != nil {
-		return nil, err
+		return nil, c.refuse(ctx, err)
 	}
 	reached := make([]cellstate.Reached, len(ranges))
 	if len(ranges) == 0 {
@@ -407,7 +407,7 @@ func (c *cell) PassedEvent(ctx context.Context, r *v.PassedEventRequest) (*v.Pas
 	}
 	key, err := c.eventKey(r.GetPosition())
 	if err != nil {
-		return nil, err
+		return nil, c.refuse(ctx, err)
 	}
 	var head, ack uint64
 	var parked bool
@@ -496,7 +496,7 @@ func (c *cell) CaptureReplay(ctx context.Context, r *v.CaptureReplayRequest) (*v
 	if typ := r.GetStreamType(); typ != "" && !validName(typ) {
 		return nil, invalidCellRequest()
 	}
-	if err := c.checkResume(r.GetResumePositions()); err != nil {
+	if err := c.checkResume(ctx, r.GetResumePositions()); err != nil {
 		return nil, err
 	}
 	heads, err := c.db.ShardHeads(ctx)
@@ -539,13 +539,19 @@ func (c *cell) ReadReplay(ctx context.Context, r *v.ReadReplayRequest) (*v.ReadR
 		return nil, invalidCellRequest()
 	}
 	end, err := c.eventKey(r.GetEndPosition())
-	if err != nil || int32(end.shard) != r.GetShard() {
+	if err != nil {
+		return nil, c.refuse(ctx, err)
+	}
+	if int32(end.shard) != r.GetShard() {
 		return nil, invalidCellRequest()
 	}
 	var after uint64
 	if r.GetAfterPosition() != "" {
 		key, err := c.eventKey(r.GetAfterPosition())
-		if err != nil || key.shard != end.shard {
+		if err != nil {
+			return nil, c.refuse(ctx, err)
+		}
+		if key.shard != end.shard {
 			return nil, invalidCellRequest()
 		}
 		after = key.seq

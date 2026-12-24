@@ -21,7 +21,7 @@ func (c *Cluster) ReadEvent(ctx context.Context, r *v.ReadEventRequest) (*v.Read
 	}
 	j, n, err := c.place(r.GetPosition())
 	if err != nil {
-		return nil, err
+		return nil, c.refuse(ctx, err)
 	}
 	if err := c.lock(); err != nil {
 		return nil, err
@@ -61,7 +61,7 @@ func (c *Cluster) ReadLatest(ctx context.Context, r *v.ReadLatestRequest) (*v.Re
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if err := c.checkResume(r.GetResumePositions()); err != nil {
+	if err := c.checkResume(ctx, r.GetResumePositions()); err != nil {
 		return nil, err
 	}
 	if r.HasPage() {

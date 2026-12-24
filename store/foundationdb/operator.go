@@ -18,7 +18,7 @@ import (
 func (g *gateway) ReadEvent(ctx context.Context, r *v.ReadEventRequest) (*v.ReadEventResponse, error) {
 	j, stamp, err := g.place(r.GetPosition())
 	if err != nil {
-		return nil, err
+		return nil, g.refuse(ctx, err)
 	}
 	return read(ctx, g, func(tx fdb.ReadTransaction) (*v.ReadEventResponse, error) {
 		key := g.key(j, "log", stamp)
@@ -228,7 +228,7 @@ func (s *reverseScan) walk(ctx context.Context, g *gateway, visit func(*v.Cluste
 }
 
 func (g *gateway) ReadLatest(ctx context.Context, r *v.ReadLatestRequest) (*v.ReadLatestResponse, error) {
-	if err := g.checkResume(r.GetResumePositions()); err != nil {
+	if err := g.checkResume(ctx, r.GetResumePositions()); err != nil {
 		return nil, err
 	}
 	if r.HasPage() {

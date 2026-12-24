@@ -64,7 +64,8 @@ Queries-tail current
 Restore-check stable
 Restore-early stable
 Restore-fence covered
-Restore-normal 120310 unique stable covered truthful
+Restore-judge fair
+Restore-normal 120310 unique stable covered truthful fair
 Restore-order stable
 Restore-reuse unique
 Restore-token truthful

@@ -14,7 +14,9 @@ func TokenExpired(err error) bool { return cellatomic.IsTokenExpired(err) }
 //     database still has the command.
 //   - A cursor of a subscription. The events after the restore point are gone,
 //     so decide where to start again.
-//   - This process. Every call fails until it opens the Cell again.
+//   - This process. Every call fails until it opens the Cell again. A token or
+//     a cursor in the request can still be good. Such an error has the code
+//     FailedPrecondition, and not InvalidArgument.
 //   - A generation of a tracked View. Its tables can hold events that are gone.
 //     Build the View again under a new name.
 func BeforeRestore(err error) bool {

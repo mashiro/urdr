@@ -179,5 +179,12 @@ module Restore {
   // that nobody handled.
   val truthful = s.issued.forall(t =>
     (t.epoch == s.epoch or fault == "token") and t.seq <= s.ack implies t.event.in(s.handled))
-  val safety = unique and stable and covered and truthful
+  // A process takes an ID, token or cursor of an epoch that it does not know for
+  // one from before a restore. It says so only after the storage confirmed that
+  // the process knows the current epoch. The fault trusts what the process knows.
+  def callsOld(p: int, t: ID): bool =
+    t.epoch != s.opened.get(p) and (s.epoch == s.opened.get(p) or fault == "judge")
+  // Nobody drops an ID of the current epoch because of an old process.
+  val fair = s.issued.forall(t => processes.forall(p => callsOld(p, t) implies t.epoch != s.epoch))
+  val safety = unique and stable and covered and truthful and fair
 }

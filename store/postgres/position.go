@@ -1,11 +1,13 @@
 package postgres
 
 import (
+	"context"
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"math"
 
+	"github.com/mashiro/urdr/internal/cellatomic"
 	"github.com/mashiro/urdr/internal/logposition"
 	"github.com/mashiro/urdr/store"
 )
@@ -108,11 +110,16 @@ func readEpochs(value string) (logposition.History, error) {
 	return past, nil
 }
 
+// refuse returns the error for a token or a position that err refused.
+func (c *cell) refuse(ctx context.Context, err error) error {
+	return cellatomic.Refusal(ctx, err, c.inEpoch)
+}
+
 // checkResume refuses positions that this log cannot have issued.
-func (c *cell) checkResume(positions []string) error {
+func (c *cell) checkResume(ctx context.Context, positions []string) error {
 	for _, p := range positions {
 		if _, err := c.eventKey(p); err != nil {
-			return err
+			return c.refuse(ctx, err)
 		}
 	}
 	return nil

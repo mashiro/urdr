@@ -9,6 +9,7 @@ import (
 
 	"connectrpc.com/connect/v2"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/internal/cellatomic"
 	"github.com/mashiro/urdr/store"
 )
 
@@ -169,20 +170,19 @@ func (l Log) At(shard int, key string) string {
 }
 
 // Place reads a position of this log. It refuses one of an event that a restore
-// removed, because the epoch of such an event does not reach its place. Only
-// the storage can tell whether it issued the key.
+// removed, because the epoch of such an event does not reach its place. In a
+// process from before a restore it also refuses new events, so the caller passes
+// the error to cellatomic.Refusal. Only the storage can tell whether it issued
+// the key.
 func (l Log) Place(value string) (store.Position, error) {
-	p, ok := l.place(value)
-	if !ok {
+	p, err := store.ParsePosition(value)
+	if err != nil || p.Key == "" || p.Source != l.source || p.Shard >= l.shards {
 		return store.Position{}, connect.NewError(connect.CodeInvalidArgument, "invalid position for cell")
 	}
+	if p.Epoch != l.EpochAt(p.Shard, p.Key) {
+		return store.Position{}, cellatomic.OtherEpoch()
+	}
 	return p, nil
-}
-
-func (l Log) place(value string) (store.Position, bool) {
-	p, err := store.ParsePosition(value)
-	ok := err == nil && p.Key != "" && p.Source == l.source && p.Shard < l.shards && p.Epoch == l.EpochAt(p.Shard, p.Key)
-	return p, ok
 }
 
 // ShardOf returns the shard of a position in this log.
@@ -193,12 +193,12 @@ func (l Log) ShardOf(value string) (int, error) {
 
 // ComparePositions orders positions only within a single shard.
 func (l Log) ComparePositions(a, b string) (int, bool) {
-	p, ok := l.place(a)
-	if !ok {
+	p, err := l.Place(a)
+	if err != nil {
 		return 0, false
 	}
-	q, ok := l.place(b)
-	if !ok || p.Shard != q.Shard {
+	q, err := l.Place(b)
+	if err != nil || p.Shard != q.Shard {
 		return 0, false
 	}
 	return strings.Compare(p.Key, q.Key), true

@@ -1,6 +1,7 @@
 package cellatomic
 
 import (
+	"context"
 	"errors"
 
 	"connectrpc.com/connect/v2"
@@ -101,6 +102,29 @@ func Restored() *connect.Error {
 
 // IsRestored reports whether err is Restored, also from an RPC.
 func IsRestored(err error) bool { return HasReason(err, restoredReason) }
+
+// OtherEpoch is the error for a position whose epoch does not have its place in
+// the log that the process knows.
+func OtherEpoch() *connect.Error {
+	return connect.NewError(connect.CodeInvalidArgument, "invalid position for cell").WithCause(errOtherEpoch)
+}
+
+var errOtherEpoch = errors.New("the epoch of the position does not have its place")
+
+// Refusal returns the error for a token or a position of a request that the
+// process refused with err. What the process knows about epochs is as old as the
+// process. After a restore it would call new things old, and its caller would
+// drop them. So when err depends on the epoch, current first asks the storage
+// whether this process may still answer, and its error wins. Everything else
+// needs no call.
+func Refusal(ctx context.Context, err error, current func(context.Context) error) error {
+	if errors.Is(err, errOtherEpoch) || IsTokenRestored(err) || IsTokenExpired(err) {
+		if stale := current(ctx); stale != nil {
+			return stale
+		}
+	}
+	return err
+}
 
 // Isolated is the error of opening a database between a restore and Resume.
 func Isolated() *connect.Error {

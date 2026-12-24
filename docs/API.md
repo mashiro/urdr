@@ -1121,7 +1121,9 @@ subscriber grants and inspection. The operational methods use the generated
   adapter can have lower ones.
 - An adapter converts its keys and checks their size and range itself. It
   refuses a position with a key that it could not have issued with
-  `InvalidArgument`, wherever a request uses one. It must accept
+  `InvalidArgument`, wherever a request uses one. Before it refuses a position
+  or a token because of the epoch, it makes sure that its own epoch is still the
+  one of the storage, and otherwise returns `DATABASE_RESTORED`. It must accept
   a `caused_by` of any other storage. `CaptureReplay` and `ReadLatest` check
   every position in `resume_positions` before they read the log.
 - A decision checks each stream's expected version and deletion marker,
@@ -1844,6 +1846,22 @@ Command tokens and subscription cursors also hold the source and an epoch.
 databases need their own durable consumed-source checkpoints; local `Await` is
 not a cross-DB barrier.
 
+A process that opened the Cell before a restore knows no later epoch. It cannot
+tell a new token, cursor or position from one that a restore made useless. So it
+asks the database before it refuses one because of its epoch, and answers with
+`FailedPrecondition` and the reason `DATABASE_RESTORED`, or with the error of a
+database that it cannot reach. Keep the token, cursor or position after both, and
+send it again when the process was restarted. Only a process of the current
+epoch says `COMMAND_TOKEN_RESTORED` or `CURSOR_RESTORED`. Accepted requests need
+no extra call.
+
+A running subscription ends with `DataLoss` when a shard ends before the position
+that its cursor has there, or has no end any more. It sends no event that it
+finds after that. When `subscriber.Run` connects again with such a cursor, it
+returns `InvalidArgument`. Deleting a stream does not move the end of its shard.
+A shard that never had events and one that a subscription leaves out and that is
+not in its cursor cause no error.
+
 ### Tracked Views
 
 A tracked View records which events it applied, in the same transaction as its
@@ -2037,7 +2055,9 @@ query with an `after` token, so a browser can read them too. A cursor from
 before a restore has the reason `CURSOR_RESTORED`, and a process that must open
 the Cell again gets `FailedPrecondition` with `DATABASE_RESTORED`. A tracked View
 from before a restore gives `FailedPrecondition` with `VIEW_RESTORED`.
-`urdr.BeforeRestore` recognizes them all.
+`urdr.BeforeRestore` recognizes them all. To decide what to drop, look at the
+code or the reason: after `DATABASE_RESTORED` the token or cursor can still be
+good, and only the process is old.
 
 A token is not a position. `Delivery.Position` identifies one event, for
 receipts, `SkipFailed` and `caused_by`. `Await` takes only tokens, and nothing

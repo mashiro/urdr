@@ -511,7 +511,17 @@ func checkIsolated(t *testing.T, s Storage) {
 	checkStale(t, stale, old)
 	w.heads = map[string]uint64{"a": 3, "b": 1}
 	w.next = 100
-	w.commit(writes{"a", 1})
+	fresh := w.issue("a")
+	fresh.known = old.end
+	for what, err := range fresh.uses(t, w) {
+		if err != nil && connect.CodeOf(err) != connect.CodeFailedPrecondition {
+			t.Errorf("%s in the process that issued it: %v", what, err)
+		}
+	}
+	// To the stale process these look like the ones from before a restore.
+	for what, err := range fresh.uses(t, stale) {
+		wantRestored(t, what+" in a process from before it was issued", err)
+	}
 	// The epoch of the new event is unknown there, so no position is right.
 	_, err = stale.ReadHistory(ctx, v.ReadHistoryRequest_builder{StreamType: "cart", StreamId: "a"}.Build())
 	wantRestored(t, "reading a stream with a new event", err)
@@ -541,6 +551,7 @@ func checkIsolated(t *testing.T, s Storage) {
 		t.Fatal(current, err)
 	}
 	checkStaleGrant(t, stale, "idle", current.GetGrantId(), current.GetRecords()[0].GetPosition())
+	checkStaleGrant(t, stale, "idle", current.GetGrantId(), fresh.position)
 	if _, err := w.RenewGrant(ctx, v.RenewGrantRequest_builder{Subscriber: "idle", GrantId: current.GetGrantId()}.Build()); err != nil {
 		t.Fatal("the stale process changed a grant", err)
 	}
@@ -552,6 +563,94 @@ func checkIsolated(t *testing.T, s Storage) {
 	if err != nil || progress[0].Behind != 5 || progress[1].Behind != 5 {
 		t.Fatal("the stale process acknowledged events", progress, err)
 	}
+
+	// Only a current process can tell that something is from before a restore.
+	// One that gets no answer from the storage does not know.
+	log, err := logposition.Parse(stale.PositionInfo())
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := issued{token: old.token, cursor: log.Cursor(map[int]string{fresh.shard: old.end})}
+	closed, cancel := context.WithCancel(ctx)
+	cancel()
+	for what, err := range before.uses(t, w) {
+		if connect.CodeOf(err) != connect.CodeInvalidArgument || !urdr.BeforeRestore(err) || cellatomic.IsRestored(err) {
+			t.Errorf("%s from before the restore: %v", what, err)
+		}
+	}
+	for what, err := range before.usesIn(closed, t, w) {
+		if err == nil || urdr.BeforeRestore(err) {
+			t.Errorf("%s without an answer from the storage: %v", what, err)
+		}
+	}
+	// The next restore makes this process stale too, before anybody resumes.
+	if err := r.recovery().Isolate(ctx, recovery.NewEpoch()); err != nil {
+		t.Fatal(err)
+	}
+	for what, err := range before.uses(t, w) {
+		wantRestored(t, what+" from two epochs ago in a stale process", err)
+	}
+}
+
+// issued is what a client got from a Cell.
+type issued struct {
+	token, cursor string
+	// position is empty when only the token and the cursor are used. known is an
+	// earlier one on the same shard, from before the restore.
+	position, known string
+	shard           int
+}
+
+// issue commits an event and returns what names it.
+func (w *writer) issue(id string) issued {
+	w.t.Helper()
+	token := w.commit(writes{id, 1})
+	log, err := logposition.Parse(w.PositionInfo())
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	at := tokens.End(w.t, token)
+	shard, err := log.ShardOf(at)
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	return issued{token: token, cursor: log.Cursor(map[int]string{shard: at}), position: at, shard: shard}
+}
+
+// uses passes what was issued to every call of c that takes it.
+func (i issued) uses(t *testing.T, c *writer) map[string]error { return i.usesIn(t.Context(), t, c) }
+
+func (i issued) usesIn(ctx context.Context, t *testing.T, c *writer) map[string]error {
+	t.Helper()
+	out := map[string]error{}
+	for _, name := range []string{"list", "unknown"} {
+		_, out["Passed of "+name] = c.Passed(ctx, v.PassedRequest_builder{Subscriber: name, Token: i.token}.Build())
+	}
+	for _, operator := range []bool{false, true} {
+		for _, shards := range [][]uint32{nil, {uint32((i.shard + 1) % c.Shards())}} {
+			_, out[fmt.Sprintf("a cursor, operator %v, shards %v", operator, shards)] = celltail.New(c, operator, shards).Open(ctx, i.cursor, 0)
+		}
+	}
+	if i.position == "" {
+		return out
+	}
+	source, shard := c.PositionInfo().GetSource(), int32(i.shard)
+	for _, name := range []string{"list", "unknown"} {
+		_, out["PassedEvent of "+name] = c.PassedEvent(ctx, v.PassedEventRequest_builder{Subscriber: name, Position: i.position}.Build())
+		_, out["SkipFailure of "+name] = c.SkipFailure(ctx, v.SkipFailureRequest_builder{Subscriber: name, Position: i.position}.Build())
+	}
+	_, out["ReadEvent"] = c.ReadEvent(ctx, v.ReadEventRequest_builder{Position: i.position}.Build())
+	_, out["CaptureReplay"] = c.CaptureReplay(ctx, v.CaptureReplayRequest_builder{ResumePositions: []string{i.position}}.Build())
+	_, out["ReadLatest"] = c.ReadLatest(ctx, v.ReadLatestRequest_builder{ResumePositions: []string{i.position}}.Build())
+	for what, r := range map[string]*v.ReadReplayRequest{
+		"to it":           v.ReadReplayRequest_builder{Source: source, Shard: shard, EndPosition: i.position}.Build(),
+		"after it":        v.ReadReplayRequest_builder{Source: source, Shard: shard, AfterPosition: i.position, EndPosition: i.position}.Build(),
+		"that it is past": v.ReadReplayRequest_builder{Source: source, Shard: shard, AfterPosition: i.position, EndPosition: i.known}.Build(),
+	} {
+		_, out["a replay "+what] = c.ReadReplay(ctx, r)
+		_, out["an operator's replay "+what] = c.ReadLatest(ctx, v.ReadLatestRequest_builder{Page: r}.Build())
+	}
+	return out
 }
 
 // staleCalls is what a process kept from before the restore.

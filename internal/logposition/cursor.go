@@ -22,8 +22,8 @@ func (l Log) Cursor(positions map[int]string) string {
 	}
 	body := append(binary.AppendUvarint(nil, uint64(len(l.Epoch()))), l.Epoch()...)
 	for _, j := range slices.Sorted(maps.Keys(positions)) {
-		p, ok := l.place(positions[j])
-		if !ok || p.Shard != j {
+		p, err := l.Place(positions[j])
+		if err != nil || p.Shard != j {
 			panic(fmt.Sprintf("urdr: a cursor has no position on shard %d", j))
 		}
 		body = binary.AppendUvarint(body, uint64(j))
@@ -35,7 +35,9 @@ func (l Log) Cursor(positions map[int]string) string {
 
 // DecodeCursor rejects a damaged cursor and one of a different log or of an
 // earlier epoch. The events that a reader saw before a restore can be gone, so
-// it must decide where to start again.
+// it must decide where to start again. A process from before the restore takes
+// a new cursor for an old one, so the caller asks the storage before it returns
+// CursorRestored.
 func (l Log) DecodeCursor(cursor string) (map[int]string, error) {
 	out := map[int]string{}
 	if cursor == "" {

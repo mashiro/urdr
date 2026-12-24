@@ -822,6 +822,12 @@ transaction or statement that does the work, so a query fails also when it finds
 no new event for a state in memory. `Check` and `/readyz` fail. Restart the
 process.
 
+Such a process can still get a token, cursor or position that a new one issued,
+for example through a load balancer. It answers with the reason
+`DATABASE_RESTORED`, never that the token or cursor is from before the restore.
+`subscriber.Run` keeps its cursor then and tries again. A caller of `Await`
+should do the same with its token.
+
 The exception is a background poll that finds nothing to do without asking the
 database. In an old process it can go on to answer "none" for a while:
 
