@@ -3,12 +3,14 @@ package urdr
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
 
 	"connectrpc.com/connect/v2"
 	"go.opentelemetry.io/otel/attribute"
+	"google.golang.org/protobuf/reflect/protoreflect"
 
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/cellatomic"
@@ -78,8 +80,10 @@ func (a *App) BeginEmissionChange(ctx context.Context, operationID string, opts 
 //
 // Keep the workers of the former release running until it returns. When ctx ends
 // first, the events stay closed: call Complete again, or AbortEmissionChange.
-// When two streams claim one value under the new rules, Complete aborts the
-// operation and returns AlreadyExists.
+// Complete aborts the operation when the stored events do not allow it: it
+// returns AlreadyExists when two streams claim one value under the new rules,
+// and FailedPrecondition when this release cannot read an event that may have
+// claims.
 func (c *EmissionChange) Complete(ctx context.Context) (err error) {
 	ctx, end := c.app.telemetry.start(ctx, "urdr.emission_complete", attribute.String("urdr.operation", c.op.GetId()))
 	defer func() { end(err) }()
@@ -97,7 +101,7 @@ func (c *EmissionChange) Complete(ctx context.Context) (err error) {
 		case err == nil:
 			attempt = 0
 			continue
-		case code == connect.CodeAlreadyExists:
+		case code == connect.CodeAlreadyExists || errors.As(err, new(unreadable)):
 			if abortErr := c.app.AbortEmissionChange(ctx, c.op.GetId()); abortErr != nil {
 				return fmt.Errorf("%w (and aborting the change: %w)", err, abortErr)
 			}
@@ -182,9 +186,17 @@ type claimCursor struct {
 	// Type and After are the last stream that is done.
 	Type  string `json:"type,omitempty"`
 	After string `json:"after,omitempty"`
-	// Skip counts the claims of the next stream that are done.
-	Skip int `json:"skip,omitempty"`
+	// Stream is the next one if the page ended in it, and Skip counts its claims
+	// that are done. It can be deleted before the next page.
+	Stream string `json:"stream,omitempty"`
+	Skip   int    `json:"skip,omitempty"`
 }
+
+// unreadable is the error of a stored event that this release cannot read. No
+// further attempt can rebuild its claims.
+type unreadable struct{ error }
+
+func (e unreadable) Unwrap() error { return e.error }
 
 // claimPage keeps a page of the rebuild within one transaction.
 const claimPage = cellatomic.MaxClaims
@@ -226,15 +238,18 @@ func (c *EmissionChange) claims(ctx context.Context) (*v.RebuildClaimsRequest, e
 				if err != nil {
 					return nil, err
 				}
+				if s.GetStreamId() != at.Stream {
+					at.Stream, at.Skip = "", 0
+				}
 				values = values[min(at.Skip, len(values)):]
 				if len(values) > left {
 					addClaims(req, typ, s.GetStreamId(), values[:left])
-					at.Skip += left
+					at.Stream, at.Skip = s.GetStreamId(), at.Skip+left
 					return next()
 				}
 				addClaims(req, typ, s.GetStreamId(), values)
 				left -= len(values)
-				at.After, at.Skip = s.GetStreamId(), 0
+				at = claimCursor{Type: typ, After: s.GetStreamId()}
 				// Streams without a claim take time to read as well.
 				if streams++; left == 0 || streams == claimPage {
 					return next()
@@ -275,9 +290,14 @@ func (s *Stream[S, E]) held(ctx context.Context, id string, namespaces []string)
 		}
 		for _, rec := range page.GetRecords() {
 			after = rec.GetVersion()
-			ops, err := s.uniqueOps(ref, after, []store.NewEvent{{Case: rec.GetEvent().GetEventCase(), Data: rec.GetEvent().GetData()}})
+			name, data := rec.GetEvent().GetEventCase(), rec.GetEvent().GetData()
+			field := s.oneof.Fields().ByName(protoreflect.Name(name))
+			if field == nil || !cellatomic.HoldsOnly(data, field.Number()) {
+				return nil, unreadable{connect.Errorf(connect.CodeFailedPrecondition, "this release does not know the event %q of %s version %d, which may claim unique values", name, ref, after)}
+			}
+			ops, err := s.uniqueOps(ref, after, []store.NewEvent{{Case: name, Data: data}})
 			if err != nil {
-				return nil, err
+				return nil, unreadable{connect.Errorf(connect.CodeFailedPrecondition, "the claims of %s version %d: %v", ref, after, err)}
 			}
 			for _, op := range ops {
 				if !slices.Contains(namespaces, op.Namespace) {

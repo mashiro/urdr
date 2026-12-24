@@ -198,6 +198,11 @@ func change(active, declared *v.EmissionContract, ended []*v.EndedProcessing, ha
 		p.drain(active, func(r *v.RequiredProcessing) bool { return sameWork(r, want) })
 	}
 	p.regenerate(active, rebuild, number, whole)
+	for _, typ := range p.claiming {
+		if err := readable(find(p.contract, typ), find(declared, typ)); err != nil {
+			return nil, err
+		}
+	}
 	normalize(p.contract)
 	for _, c := range p.closed {
 		if n := len(find(p.contract, c.GetStreamType()).GetCases()); n == len(c.GetNumbers()) {
@@ -211,6 +216,20 @@ func change(active, declared *v.EmissionContract, ended []*v.EndedProcessing, ha
 		return 1
 	})
 	return p, nil
+}
+
+// readable tells whether the release that declares mine can find the claims in
+// the stored events of a stream type. It runs before anything closes.
+func readable(t, mine *v.EmissionType) error {
+	if mine == nil {
+		return conflict("this release does not register the stream type %q, which claims unique values in a namespace that the change rebuilds", t.GetStreamType())
+	}
+	for _, c := range t.GetCases() {
+		if !slices.ContainsFunc(mine.GetCases(), func(k *v.EmissionCase) bool { return k.GetNumber() == c.GetNumber() }) {
+			return conflict("this release does not know the case %q of the stream type %q, which may claim unique values that the change rebuilds: keep the case in %s", c.GetName(), t.GetStreamType(), t.GetEventUnion())
+		}
+	}
+	return nil
 }
 
 func (p *plan) drain(active *v.EmissionContract, of func(*v.RequiredProcessing) bool) {

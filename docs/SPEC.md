@@ -238,13 +238,21 @@ Every other change is an operation with an ID that the caller chooses:
 2. *Rebuild* applies the new claim rules to the stored events, if they
    changed. The new claims are kept apart from the active ones. Two streams
    with one value end the operation without a change. Until activation nobody
-   can claim, release or look up a value in the namespace.
+   can claim, release or look up a value in the namespace. The rebuild goes
+   in pages. A stream that is deleted between two of them loses only its own
+   claims.
 3. *Activate* requires that the owners of required processing have handled
    the events up to the cut, if the upcaster of their stream type changes or
    their obligation ends. It then makes the new contract the active one on
    all shards in one transaction.
 4. *Abort* opens the events again under the former contract. It is possible
    until activation.
+
+The release that begins an operation has to know every stream type with claims
+in a namespace that it rebuilds, and every case that the contract has for that
+type. The Cell refuses the operation otherwise, before it closes an event. A
+stored event that the release cannot read during the rebuild ends the
+operation without a change.
 
 The Cell stores the definition of a version before any control record names
 it. A version never changes. A change of the upcaster or the claim rules

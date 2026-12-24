@@ -556,6 +556,13 @@ func skus(version string) *v.EmissionType {
 	})
 }
 
+// offers shares the namespace of the orders.
+func offers(version string) *v.EmissionType {
+	o := skus(version)
+	o.SetStreamType("offer")
+	return o
+}
+
 func (e *emissionCell) claim(t *v.EmissionType, id string, version uint64, values ...string) error {
 	_, err := e.CommitAtomic(e.t.Context(), v.CommitAtomicRequest_builder{Decisions: []*v.CommitDecisionRequest{e.order(t, id, version, placed)},
 		Uniques: []*v.UniqueChange{v.UniqueChange_builder{Namespace: "sku", Claim: values}.Build()}}.Build())
@@ -590,8 +597,24 @@ func checkEmissionClaims(t *testing.T, e *emissionCell) {
 		return err
 	}(), emission.IsRefused)
 
-	op := e.mustBegin("lower", declare(skus("lower")))
-	if !slices.Equal(op.GetNamespaces(), []string{"sku"}) || !slices.Equal(op.GetClaimingTypes(), []string{"order"}) || op.GetRebuilt() {
+	// A release has to know every case that can have a claim, and every stream
+	// type with claims in the namespace. Nothing closes until then.
+	e.extend(v.EmissionContract_builder{Types: []*v.EmissionType{skus(""), offers("")}}.Build())
+	for what, declared := range map[string]*v.EmissionContract{
+		"a release without a case": v.EmissionContract_builder{Types: []*v.EmissionType{offers("lower"), func() *v.EmissionType {
+			o := skus("lower")
+			o.SetCases(o.GetCases()[:1])
+			return o
+		}()}}.Build(),
+		"a release without a stream type": declare(skus("lower")),
+	} {
+		_, err := e.begin("unknown", declared)
+		e.want(what, err, code(connect.CodeFailedPrecondition))
+		e.must(e.claim(skus(""), what, 0, what))
+	}
+
+	op := e.mustBegin("lower", v.EmissionContract_builder{Types: []*v.EmissionType{skus("lower"), offers("lower")}}.Build())
+	if !slices.Equal(op.GetNamespaces(), []string{"sku"}) || !slices.Equal(op.GetClaimingTypes(), []string{"offer", "order"}) || op.GetRebuilt() {
 		t.Fatal(op)
 	}
 	e.want("a claim during the rebuild", e.claim(skus(""), "c", 0, "Rice"), emission.IsClosed)
@@ -616,7 +639,7 @@ func checkEmissionClaims(t *testing.T, e *emissionCell) {
 	e.must(e.claim(skus("lower"), "c", 0, "rice"))
 	e.wantOwner("rice", "c")
 	// Another change starts from claims of its own.
-	op = e.mustBegin("back", declare(skus("")))
+	op = e.mustBegin("back", v.EmissionContract_builder{Types: []*v.EmissionType{skus(""), offers("")}}.Build())
 	_, err = e.rebuild(op, "", "", true, nil)
 	e.must(err)
 	e.must(e.activate(op))

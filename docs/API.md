@@ -842,8 +842,13 @@ return change.Complete(ctx)
 - The ID names the change for good. A job that restarts calls both functions
   again with the same ID.
 - `app.AbortEmissionChange(ctx, id)` goes back to the former contract until
-  the change is active. `Complete` does so itself, and returns
-  `AlreadyExists`, if two streams claim one value under the new rules.
+  the change is active. `Complete` does so itself in two cases. It returns
+  `AlreadyExists` if two streams claim one value under the new rules, and
+  `FailedPrecondition` if this release cannot read a stored event that may
+  have claims.
+- To change a claim rule, the App registers every stream type that claims in
+  the namespace and knows all of their event cases. `BeginEmissionChange`
+  fails otherwise and closes nothing.
 
 See [changing the emission
 contract](OPERATIONS.md#changing-the-emission-contract) for the order of a
