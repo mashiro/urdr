@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -17,12 +18,15 @@ import (
 )
 
 func generation(name, id string) urdr.ViewGeneration {
-	return urdr.ViewGeneration{View: "list", Name: name, ID: id, Source: "cell", Contract: "contract"}
+	return urdr.ViewGeneration{View: "list", Name: name, ID: id, Source: "cell", Epoch: "now", Contract: "contract"}
 }
 
 func register(t *testing.T, s *postgres.Views, g urdr.ViewGeneration) (stored urdr.ViewGeneration) {
 	t.Helper()
 	if err := s.Transact(t.Context(), func(tx pgx.Tx) (err error) {
+		if _, err = s.Advance(t.Context(), tx, g.Source, g.Epoch, nil); err != nil {
+			return err
+		}
 		stored, err = s.Register(t.Context(), tx, g)
 		return err
 	}); err != nil {
@@ -39,7 +43,7 @@ func publish(t *testing.T, s *postgres.Views, g urdr.ViewGeneration) error {
 func evidence(t *testing.T, s *postgres.Views, view, name string, positions ...string) (e urdr.ViewEvidence) {
 	t.Helper()
 	if err := s.Snapshot(t.Context(), func(tx pgx.Tx) (err error) {
-		e, err = s.Evidence(t.Context(), tx, view, name, positions)
+		e, err = s.Evidence(t.Context(), tx, urdr.ViewGeneration{View: view, Name: name, Source: "cell"}, positions)
 		return err
 	}); err != nil {
 		t.Fatal(err)
@@ -172,10 +176,11 @@ func TestViewsClaimEachPositionOnce(t *testing.T) {
 		t.Errorf("results = %v", got)
 	}
 	for name, g := range map[string]urdr.ViewGeneration{
-		"another ID":       {View: "list", Name: "v1", ID: "other", Source: "cell", Contract: "contract"},
-		"another Cell":     {View: "list", Name: "v1", ID: "first", Source: "other", Contract: "contract"},
-		"another contract": {View: "list", Name: "v1", ID: "first", Source: "cell", Contract: "other"},
-		"another View":     {View: "other", Name: "v1", ID: "first", Source: "cell", Contract: "contract"},
+		"another ID":       {View: "list", Name: "v1", ID: "other", Source: "cell", Epoch: "now", Contract: "contract"},
+		"another Cell":     {View: "list", Name: "v1", ID: "first", Source: "other", Epoch: "now", Contract: "contract"},
+		"another epoch":    {View: "list", Name: "v1", ID: "first", Source: "cell", Epoch: "before", Contract: "contract"},
+		"another contract": {View: "list", Name: "v1", ID: "first", Source: "cell", Epoch: "now", Contract: "other"},
+		"another View":     {View: "other", Name: "v1", ID: "first", Source: "cell", Epoch: "now", Contract: "contract"},
 	} {
 		if _, err := claim(g, nil, "z"); err == nil {
 			t.Error("claimed for", name)
@@ -222,6 +227,129 @@ func TestViewsHoldTheGenerationDuringAnUpdate(t *testing.T) {
 		return err
 	}); err == nil {
 		t.Error("an old worker wrote to a generation that changed")
+	}
+}
+
+// A database accepts one epoch of a source. Only a later epoch of the same
+// history or the operator changes it.
+func TestViewsAcceptOneEpochOfASource(t *testing.T) {
+	t.Parallel()
+	s := postgres.NewViews(open(t, postgres.ViewSchema))
+	advance := func(source, epoch string, past ...string) (got string) {
+		t.Helper()
+		if err := s.Transact(t.Context(), func(tx pgx.Tx) (err error) {
+			got, err = s.Advance(t.Context(), tx, source, epoch, past)
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	if got := evidence(t, s, "list", "v1").Epoch; got != "" {
+		t.Errorf("an empty database has the epoch %q", got)
+	}
+	for _, step := range []struct {
+		epoch string
+		past  []string
+		want  string
+	}{
+		{"first", nil, "first"},
+		{"first", nil, "first"},
+		{"third", []string{"first", "second"}, "third"},
+		{"second", []string{"first"}, "third"},
+		{"sibling", []string{"first", "second"}, "third"},
+	} {
+		if got := advance("cell", step.epoch, step.past...); got != step.want {
+			t.Errorf("Advance to %q after %q = %q, want %q", step.epoch, step.past, got, step.want)
+		}
+	}
+	if got := advance("other", "first"); got != "first" {
+		t.Errorf("another source has the epoch %q", got)
+	}
+	if got := evidence(t, s, "list", "v1").Epoch; got != "third" {
+		t.Errorf("Evidence has the epoch %q", got)
+	}
+	if err := s.SetEpoch(t.Context(), "cell", "sibling"); err != nil {
+		t.Fatal(err)
+	}
+	if got := advance("cell", "third", "first", "second"); got != "sibling" {
+		t.Errorf("a process undid the operator's choice: %q", got)
+	}
+	if got := advance("other", "first"); got != "first" {
+		t.Errorf("another source moved to %q", got)
+	}
+	for _, missing := range [][2]string{{"", "first"}, {"cell", ""}} {
+		if err := s.SetEpoch(t.Context(), missing[0], missing[1]); err == nil {
+			t.Errorf("SetEpoch accepted %q", missing)
+		}
+	}
+}
+
+// A new epoch waits for the updates that run, in every View of the source, and
+// locks out later ones.
+func TestViewsCloseAnEpochAfterItsUpdates(t *testing.T) {
+	t.Parallel()
+	for name, move := range map[string]func(context.Context, *postgres.Views) error{
+		"Advance": func(ctx context.Context, s *postgres.Views) error {
+			return s.Transact(ctx, func(tx pgx.Tx) error {
+				_, err := s.Advance(ctx, tx, "cell", "later", []string{"now"})
+				return err
+			})
+		},
+		"SetEpoch": func(ctx context.Context, s *postgres.Views) error { return s.SetEpoch(ctx, "cell", "later") },
+	} {
+		for _, held := range []string{"Claim", "Publish"} {
+			t.Run(name+" during "+held, func(t *testing.T) {
+				t.Parallel()
+				s := postgres.NewViews(open(t, postgres.ViewSchema))
+				g := register(t, s, generation("v1", "first"))
+				use := func(tx pgx.Tx, position string) error {
+					if held == "Publish" {
+						return s.Publish(t.Context(), tx, g)
+					}
+					_, err := s.Claim(t.Context(), tx, g, []string{position})
+					return err
+				}
+				if err := s.Transact(t.Context(), func(tx pgx.Tx) error {
+					if err := use(tx, "a"); err != nil {
+						return err
+					}
+					ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+					defer cancel()
+					if err := move(ctx, s); !errors.Is(err, context.DeadlineExceeded) {
+						t.Error("the epoch ended during an update:", err)
+					}
+					// To register again changes nothing and waits for nobody.
+					register(t, s, g)
+					return nil
+				}); err != nil {
+					t.Fatal(err)
+				}
+				if err := move(t.Context(), s); err != nil {
+					t.Fatal(err)
+				}
+				if err := s.Transact(t.Context(), func(tx pgx.Tx) error { return use(tx, "b") }); err == nil {
+					t.Error("a transaction of the old epoch went on")
+				}
+				if got := evidence(t, s, "list", "v1", "b"); got.Epoch != "later" || got.Generation != g || len(got.Results) != 0 {
+					t.Errorf("after the move: %+v", got)
+				}
+			})
+		}
+	}
+}
+
+// The tables of an earlier release do not say in which epoch they were built.
+func TestViewSchemaRefusesTablesWithoutEpochs(t *testing.T) {
+	t.Parallel()
+	pool := open(t, `CREATE TABLE urdr_view_generations (view text, generation text, id text, source text, contract text)`)
+	_, err := pool.Exec(t.Context(), postgres.ViewSchema)
+	if err == nil || !strings.Contains(err.Error(), "earlier version") {
+		t.Errorf("the schema ran over old tables: %v", err)
+	}
+	var tables int
+	if err := pool.QueryRow(t.Context(), `SELECT count(*) FROM pg_tables WHERE schemaname = current_schema() AND tablename LIKE 'urdr_view%'`).Scan(&tables); err != nil || tables != 1 {
+		t.Errorf("%d tables, %v; want the old one alone", tables, err)
 	}
 }
 

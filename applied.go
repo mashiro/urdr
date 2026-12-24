@@ -137,7 +137,33 @@ func (t *TrackedView[Tx]) Applied(ctx context.Context, token string) (AppliedSta
 		return AppliedUnknown, err
 	}
 	a, err := t.check(ctx, q, progress, nil)
-	return a.status, err
+	if err != nil {
+		return AppliedUnknown, err
+	}
+	return t.settled(ctx, token, a.status)
+}
+
+// settled asks the Cell again before an answer that ends the question. The
+// token can expire, the stream can be deleted and the Cell can be restored
+// while the application's database is read. Evidence from before a restore says
+// nothing about the Cell after it. Without a token only the restore counts.
+func (t *TrackedView[Tx]) settled(ctx context.Context, token string, status AppliedStatus) (AppliedStatus, error) {
+	if status == AppliedWaiting {
+		return status, nil
+	}
+	var err error
+	if token == "" {
+		_, err = t.r.app.cell.ScanState(ctx, new(v1.ScanStateRequest))
+	} else {
+		_, err = t.passed(ctx, token)
+	}
+	if cellatomic.IsDeleted(err) {
+		return AppliedDeleted, nil
+	}
+	if err != nil {
+		return AppliedUnknown, err
+	}
+	return status, nil
 }
 
 // check compares the evidence with what progress returned earlier. Evidence
@@ -157,9 +183,12 @@ func (t *TrackedView[Tx]) check(ctx context.Context, q question, progress Applie
 		if undecided {
 			positions = q.positions
 		}
-		e, err := t.db.Evidence(ctx, tx, t.name, t.generation, positions)
+		e, err := t.db.Evidence(ctx, tx, t.own(), positions)
 		if err != nil {
 			return err
+		}
+		if refused = t.accepts(e.Epoch); refused != nil {
+			return refused
 		}
 		out.public = e.Public
 		if read != nil && out.public != t.generation {
@@ -354,7 +383,9 @@ func WithGeneration[Tx any, Q, R proto.Message](view *TrackedView[Tx], read func
 // transaction stays open while the query waits.
 //
 // The query asks the Cell about the public generation alone, so the trouble of
-// another one does not reach it. It fails with a reason, which AppliedStatusOf
+// another one does not reach it. It also asks after the read, with an empty
+// token too, whether the Cell was restored meanwhile, and does not answer
+// without the Cell. It fails with a reason, which AppliedStatusOf
 // returns, when waiting cannot help: no generation is public, the View applies
 // none of the events, never gets one of them, has omitted one, or lost its
 // evidence. It never falls back to an answer without
@@ -387,7 +418,7 @@ func (o *appliedQuery[Tx, Q, R]) answer(ctx context.Context, token string, q Q) 
 	var out R
 	questions := make([]question, len(o.generations))
 	first := o.generations[0].view
-	// Without a token there is nothing to ask the Cell. The check finds out which
+	// Without a token there is nothing to wait for. The check finds out which
 	// generation is public.
 	public := first.generation
 	var err error
@@ -397,7 +428,12 @@ func (o *appliedQuery[Tx, Q, R]) answer(ctx context.Context, token string, q Q) 
 	for err == nil {
 		at := slices.IndexFunc(o.generations, func(g readGeneration[Tx, Q, R]) bool { return g.view.generation == public })
 		if at < 0 {
-			return out, first.statusError(AppliedNotPublic)
+			// This is no question about the command, so the token does not count.
+			status, err := first.settled(ctx, "", AppliedNotPublic)
+			if err != nil {
+				return out, err
+			}
+			return out, first.statusError(status)
 		}
 		g, asked := o.generations[at], &questions[at]
 		asked.token = token
@@ -405,34 +441,36 @@ func (o *appliedQuery[Tx, Q, R]) answer(ctx context.Context, token string, q Q) 
 		if token != "" {
 			progress, err = g.view.progress(ctx, asked)
 		}
-		if connect.CodeOf(err) == connect.CodeUnavailable {
+		var a answer
+		if err == nil {
+			a, err = g.view.check(ctx, *asked, progress, func(tx Tx) (err error) {
+				out, err = g.read(ctx, tx, q)
+				return err
+			})
+			if err != nil {
+				return out, err
+			}
+			if a.public != public {
+				public = a.public
+				continue
+			}
+			a.status, err = g.view.settled(ctx, token, a.status)
+		}
+		switch {
+		case token != "" && connect.CodeOf(err) == connect.CodeUnavailable:
 			// Wait for a Cell that is away, as Await does. Another generation can
 			// become public meanwhile.
 			if !remotePause(ctx) {
 				return out, ctx.Err()
 			}
 			public, err = first.public(ctx)
-			continue
-		}
-		if err != nil {
-			return out, err
-		}
-		a, err := g.view.check(ctx, *asked, progress, func(tx Tx) (err error) {
-			out, err = g.read(ctx, tx, q)
-			return err
-		})
-		switch {
 		case err != nil:
 			return out, err
-		case a.public != public:
-			public = a.public
-			continue
 		case a.status == AppliedAll:
 			return out, nil
 		case a.status != AppliedWaiting:
 			return out, g.view.statusError(a.status)
-		}
-		if !remotePause(ctx) {
+		case !remotePause(ctx):
 			return out, ctx.Err()
 		}
 	}
@@ -441,11 +479,19 @@ func (o *appliedQuery[Tx, Q, R]) answer(ctx context.Context, token string, q Q) 
 
 // public returns the name of the View's public generation, or nothing.
 func (t *TrackedView[Tx]) public(ctx context.Context) (name string, err error) {
-	if err := t.db.Snapshot(ctx, func(tx Tx) error {
-		e, err := t.db.Evidence(ctx, tx, t.name, t.generation, nil)
-		name = e.Public
-		return err
-	}); err != nil {
+	var refused error
+	err = t.db.Snapshot(ctx, func(tx Tx) error {
+		e, err := t.db.Evidence(ctx, tx, t.own(), nil)
+		if err != nil {
+			return err
+		}
+		name, refused = e.Public, t.accepts(e.Epoch)
+		return nil
+	})
+	if refused != nil {
+		return "", refused
+	}
+	if err != nil {
 		return "", t.errEvidence(err)
 	}
 	return name, nil

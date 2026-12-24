@@ -304,7 +304,9 @@ A tracked View (`name@generation` in the Cell) depends on two databases.
   missing. The Cell does not deliver them again. Tokens of these events return
   `DataLoss`, but nothing reports the gap by itself. Stop the workers and the
   queries before the restore. The restored generation is still public, so a new
-  one would not be read. Rebuild under a new View name.
+  one would not be read. Rebuild under a new View name. If the Cell was restored
+  after that backup too, the database has gone back to an older epoch. Repeat
+  `SetEpoch` with the current one before anybody writes to it.
 - **Only some of the tables were lost or restored.** The rows and the evidence no
   longer belong together. A query without a token can still answer from what is
   left. Stop the queries and rebuild under a new View name, without the old View
@@ -314,6 +316,59 @@ A tracked View (`name@generation` in the Cell) depends on two databases.
   generation stays public, because another Cell must not take a View away from
   the one that uses it. Rebuild under a new View name, and leave the old View out
   of the release, whose `Migrate` it would fail.
+- **The Cell is away.** Queries without a token return `Unavailable`, because
+  nobody knows whether it comes back restored. Queries with one wait. Neither
+  has the reason of a restore.
+- **The Cell was restored.** Queries, `Applied`, `Migrate` and `View.Err` have a
+  reason that `urdr.BeforeRestore` recognizes. See below.
+
+##### Restoring the Cell under tracked Views
+
+[Restoring the Cell](#restoring-an-earlier-state) leaves the application's
+databases as they are. Their tables can hold updates of events that are gone, and
+nothing proves which. So every generation from before the restore is closed for
+good, public or not:
+
+| Who | What stops it |
+| --- | --- |
+| A query of an old process, with or without a token | The Cell refuses the old epoch after the read. |
+| A query, `Applied` or `Migrate` of a new process with the old generation | The generation has another epoch than the process. |
+| An old worker that holds events, or an old process that publishes | The application's database refuses the epoch in the transaction, **once it has the new one**. |
+| A copy of the Cell that was restored from the same backup | The application's database refuses an epoch that does not follow its own. |
+
+The two databases cannot change together. After `Isolate` nobody gets new events
+in the old epoch, but until the application's database has the new epoch, an old
+worker can still commit events that it already holds, also when it cannot reach
+the Cell. Only taking away its access to that database prevents this. The first
+`Migrate` or `Run` of a new process that registers a tracked View there sets the
+new epoch, and `SetEpoch` does it earlier. Both wait for updates that run, so an
+old process that hangs in its transaction holds them up until PostgreSQL ends its
+session.
+
+1. Stop the old processes. Revoke their access to each application's database as
+   well, and end their sessions there. urdr cannot revoke either.
+2. After `Isolate` and before `Resume`, close each of these databases with
+   `pgreceipts.NewViews(pool).SetEpoch(ctx, report.Source, report.Epoch)`. The
+   database of an application whose processes start much later needs it most.
+3. Give each tracked View a new name and new tables in the release, and point the
+   queries at it. Leave the old Views out, because their `Migrate` fails. A new
+   generation of the old name does not help, since the old one stays public.
+4. After `Resume` and the start, resume the new View by its name. It reads the
+   log from the beginning. Keep queries without a token away until it has caught
+   up.
+5. Compare the old tables with the new ones if you must know which removed events
+   they had, and then drop them.
+
+`SetEpoch` trusts the operator. If two copies of the Cell exist, it decides which
+one the database belongs to. Never call it for a copy that is given up. A
+database that nobody closed and that no new process registers in stays open to
+the updates described above.
+
+urdr cannot yet check the old tables against the log, use a part of them again,
+switch the public generation under the old name or list the Views of all
+databases that a restore affects. Keep that list yourself, and record it under
+the question `read-models`. These steps cover tracked Views alone. An ordinary
+View, `ApplyOnce` and `ObserveBatch` have no such check in their database.
 
 An operator cannot skip an event of a tracked View. Fix the handler in a way
 that keeps the contract, or build a new generation without the problem.
@@ -327,8 +382,9 @@ query in a release as for any [rebuilt model](#rebuilding-an-application-owned-r
 Do not change the `urdr_view…` tables by hand while workers or queries run.
 
 The evidence grows by one row per event and generation. To retire a View, stop
-every process that registers it, drop its tables and delete its rows from the
-three `urdr_view…` tables in one transaction. Never reuse the name of a
+every process that registers it, drop its tables and delete its rows from
+`urdr_views`, `urdr_view_generations` and `urdr_view_results` in one transaction.
+Leave `urdr_view_sources` alone, which closes the database to old processes. Never reuse the name of a
 generation that was removed. Its progress stays in the Cell under
 `name@generation` and holds back [deletions](#deleting-a-stream-through-a-cell)
 like that of any retired subscriber. Deleting a stream leaves its
@@ -647,7 +703,7 @@ that lost the last commits.
    | `decisions` | Which skips, pauses, handler versions and other decisions of operators were made after the backup? |
    | `sends` | What was sent to other systems after the backup, also for events that are gone? Ask the receivers. A missing step in the database does not prove that nothing was sent. |
    | `schedules` | Which scheduled commands were added, ran or were canceled after the backup? |
-   | `read-models` | Were the read models and other databases restored to the same time? Rebuild the others. A read model that saw removed events must not be reused. |
+   | `read-models` | Were the read models and other databases restored to the same time? Rebuild the others. A read model that saw removed events must not be reused. Close the databases of [tracked Views](#restoring-the-cell-under-tracked-views) before you answer. |
 
    A stream that was deleted after the backup can be read as soon as the
    database is open. urdr has **no way yet to delete it while the database is
@@ -691,6 +747,7 @@ What the new epoch does to things from before it:
 | Command outcomes | Kept. A command sent again gets its first result and its old token. |
 | Scheduled commands and timers | Held. They never run, and the console shows them as held. Cancel them, and schedule what is still due under another ID. The ID of a held one is refused until it is canceled. |
 | Subscribers | Paused, at the checkpoint of the backup. |
+| Generations of [tracked Views](#restoring-the-cell-under-tracked-views) | Closed with `FailedPrecondition`. Rebuild them under a new View name. |
 | Names that the backup does not have | Paused when they are first registered. |
 
 A subscriber that the backup does not know can still have sent something, and

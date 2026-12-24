@@ -217,8 +217,15 @@ it commits. Ordinary calls retain their lookup order.
   current event, converted once from the stored bytes, decides whether the View
   applies it. The contract of a generation is immutable and covers the stream
   types, cases, conversions, revision and order. The application's database
-  stores it with the Cell's source, and the Cell binds the View's progress to
-  the generation's ID. Either side refuses the other when they do not match. The
+  stores it with the Cell's source and epoch, and the Cell binds the View's
+  progress to the generation's ID. Either side refuses the other when they do not
+  match. The application's database accepts updates and publications of one epoch
+  per source, checked in the transaction that commits them. The first
+  registration in a later epoch of the same history moves it forward, and waits
+  for the updates that run. Only an operator moves it to another history. A
+  restore of the Cell thus ends every earlier generation. Until the application's
+  database has the new epoch, an old process can still commit there what the Cell
+  had delivered to it. The two databases never commit together. The
   first generation that the Cell accepts becomes public, and a refused one never
   does. Registration can be repeated after any interruption. An event whose case
   a release does not know fails, unless the View selects other cases and the
@@ -244,7 +251,8 @@ it commits. Ordinary calls retain their lookup order.
   command that the View applies, on both streams. They ask the Cell about the
   public generation alone. They then check the evidence, check that the
   generation is still public and read, in one snapshot of the application's
-  database.
+  database. After that they ask the Cell again, and do not answer if it was
+  restored or the token expired. A query without a token asks the Cell only then.
   They distinguish an event that waits from one that is out of range, omitted,
   deleted or without evidence, a command without targets or events, and a
   database that cannot be read. None of these counts as applied.

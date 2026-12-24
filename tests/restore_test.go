@@ -124,7 +124,7 @@ func TestEventIDsSurviveARestore(t *testing.T) {
 		t.Run(over, func(t *testing.T) {
 			t.Parallel()
 			ctx := awaitCtx(t)
-			_, c, restart := openTestCell(t, 4, 0)
+			_, c, restart := openTestCell(t, 4, 0, 0)
 			connected := func(c urdr.Cell) urdr.Cell {
 				if over == "direct" {
 					return c

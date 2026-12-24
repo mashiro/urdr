@@ -1,6 +1,7 @@
 package urdr_test
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"os"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/mashiro/urdr"
 	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/internal/commandtoken"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
 	"github.com/mashiro/urdr/internal/logposition"
 	"github.com/mashiro/urdr/recovery"
@@ -90,13 +92,14 @@ func testStore(t *testing.T, opts ...poolOption) (*pgxpool.Pool, func() urdr.Cel
 
 func testCellStore(t *testing.T, shards int, retention time.Duration, opts ...poolOption) (*pgxpool.Pool, func() urdr.Cell) {
 	t.Helper()
-	pool, c, _ := openTestCell(t, shards, retention, opts...)
+	pool, c, _ := openTestCell(t, shards, retention, 0, opts...)
 	return pool, func() urdr.Cell { return c }
 }
 
 // openTestCell returns the Cell with a function that starts another epoch, as an
-// operator does after a restore, and opens it again. c is then from before.
-func openTestCell(t *testing.T, shards int, retention time.Duration, opts ...poolOption) (pool *pgxpool.Pool, c urdr.Cell, restart func() urdr.Cell) {
+// operator does after a restore, and opens it again. c is then from before. A
+// lifetime of 0 is the default one of tokens.
+func openTestCell(t *testing.T, shards int, retention, lifetime time.Duration, opts ...poolOption) (pool *pgxpool.Pool, c urdr.Cell, restart func() urdr.Cell) {
 	t.Helper()
 	pool = postgrestest.Pool(t)
 	if len(opts) > 0 {
@@ -117,7 +120,7 @@ func openTestCell(t *testing.T, shards int, retention time.Duration, opts ...poo
 	var storage func() (recovery.Storage, error)
 	switch os.Getenv("URDR_TEST_CELL") {
 	case "memory":
-		m := urdrtest.NewClusterWithOptions(urdrtest.ClusterOptions{Shards: shards, OutcomeRetention: retention})
+		m := urdrtest.NewClusterWithOptions(urdrtest.ClusterOptions{Shards: shards, OutcomeRetention: retention, TokenLifetime: lifetime})
 		c = m
 		reopen = func() (urdr.Cell, error) { return m.Reopen() }
 		storage = func() (recovery.Storage, error) { return m.Recovery(), nil }
@@ -125,7 +128,7 @@ func openTestCell(t *testing.T, shards int, retention time.Duration, opts ...poo
 		id := "test-" + rand.Text()
 		file := os.Getenv("URDR_TEST_FDB_CLUSTER_FILE")
 		reopen = func() (urdr.Cell, error) {
-			return foundationdb.OpenDomain(file, id, id, shards, foundationdb.WithOutcomeRetention(retention))
+			return foundationdb.OpenDomain(file, id, id, shards, foundationdb.WithOutcomeRetention(retention), foundationdb.WithTokenLifetime(cmp.Or(lifetime, commandtoken.DefaultLifetime)))
 		}
 		storage = func() (recovery.Storage, error) {
 			return foundationdb.OpenDomainRecovery(t.Context(), file, id, id, shards)
@@ -133,7 +136,7 @@ func openTestCell(t *testing.T, shards int, retention time.Duration, opts ...poo
 		c, err = reopen()
 	case "postgres", "":
 		reopen = func() (urdr.Cell, error) {
-			return postgres.NewCell(t.Context(), pool, postgres.WithShards(shards), postgres.WithOutcomeRetention(retention))
+			return postgres.NewCell(t.Context(), pool, postgres.WithShards(shards), postgres.WithOutcomeRetention(retention), postgres.WithTokenLifetime(cmp.Or(lifetime, commandtoken.DefaultLifetime)))
 		}
 		storage = func() (recovery.Storage, error) { return postgres.NewRecovery(t.Context(), pool) }
 		c, err = reopen()

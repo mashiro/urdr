@@ -103,6 +103,7 @@ func App(db *OrderDB, mail Mail) func(urdr.Cell, ...urdr.Option) (*urdr.App, urd
 		orders := shopv1.NewOrderStream[Order](app)
 
 		// To change what the list holds, add a generation with a table of its own.
+		// After a restore of the event database, use another name for the View.
 		list := urdr.NewTrackedView(app, "order-list", "v1", db)
 		urdr.ProjectBatch(list, orders, updateList)
 

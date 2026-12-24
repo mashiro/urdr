@@ -327,13 +327,13 @@ func brief(s string) string {
 
 const incompatibleReason = "INCOMPATIBLE_CONTRACT"
 
-func incompatible(format string, args ...any) error {
+func incompatible(format string, args ...any) *connect.Error {
 	return cellatomic.WithReason(connect.Errorf(connect.CodeFailedPrecondition, format, args...), incompatibleReason)
 }
 
 // Refused returns an error that Incompatible reports, for a registration that
 // the application's database does not accept.
-func Refused(format string, args ...any) error { return incompatible(format, args...) }
+func Refused(format string, args ...any) *connect.Error { return incompatible(format, args...) }
 
 // Incompatible reports whether err refuses a registration that will not succeed
 // later either, because a contract never changes. Other failures, such as a

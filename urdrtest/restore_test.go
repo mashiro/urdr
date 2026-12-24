@@ -9,6 +9,7 @@ import (
 	"github.com/mashiro/urdr/celltest"
 	"github.com/mashiro/urdr/internal/testutil/remotetest"
 	"github.com/mashiro/urdr/recovery"
+	"github.com/mashiro/urdr/tests/viewtest"
 	"github.com/mashiro/urdr/urdrtest"
 )
 
@@ -31,6 +32,10 @@ func (s memoryStorage) Backup(*testing.T) func() celltest.Storage {
 
 func TestRestore(t *testing.T) {
 	remotetest.RunRestore(t, func(*testing.T) celltest.Storage { return memoryStorage{urdrtest.NewCluster()} })
+}
+
+func TestTrackedViewBranches(t *testing.T) {
+	viewtest.RunBranches(t, true, func(*testing.T) celltest.Storage { return memoryStorage{urdrtest.NewCluster()} })
 }
 
 func TestTokenExpiry(t *testing.T) {

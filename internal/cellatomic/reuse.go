@@ -30,6 +30,7 @@ const (
 	tokenExpiredReason   = "COMMAND_TOKEN_EXPIRED"
 	tokenRestoredReason  = "COMMAND_TOKEN_RESTORED"
 	cursorRestoredReason = "CURSOR_RESTORED"
+	viewRestoredReason   = "VIEW_RESTORED"
 )
 
 // TokenExpired is the error for a genuine token after its query period.
@@ -55,6 +56,13 @@ func CursorRestored() *connect.Error {
 
 // IsCursorRestored reports whether err is CursorRestored, also from an RPC.
 func IsCursorRestored(err error) bool { return HasReason(err, cursorRestoredReason) }
+
+// ViewRestored adds to err that the evidence of a tracked View and the Cell are
+// on different sides of a restore.
+func ViewRestored(err *connect.Error) *connect.Error { return WithReason(err, viewRestoredReason) }
+
+// IsViewRestored reports whether err is from ViewRestored, also from an RPC.
+func IsViewRestored(err error) bool { return HasReason(err, viewRestoredReason) }
 
 // WithReason adds a detail that tells err from others of its code, also
 // across an RPC.

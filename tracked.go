@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 
 	"connectrpc.com/connect/v2"
@@ -38,6 +39,12 @@ type ViewStore[Tx any] interface {
 	// Unavailable when the database went away while fn ran.
 	Snapshot(ctx context.Context, fn func(tx Tx) error) error
 
+	// Advance sets the epoch in which this database accepts updates from the
+	// source, if it has none yet or one of past, and returns the one it has then.
+	// A change waits until every transaction that has called Publish or Claim for
+	// the source ends. Later ones fail for a generation of another epoch.
+	Advance(ctx context.Context, tx Tx, source, epoch string, past []string) (string, error)
+
 	// Register stores g unless the View already has a generation of that name,
 	// and returns the stored one. Of two that register together, both get the one
 	// that was stored. It makes nothing public, because the Cell can still refuse
@@ -46,20 +53,21 @@ type ViewStore[Tx any] interface {
 
 	// Publish makes g the public generation of its View, unless the View already
 	// has one. Of two that publish together, one becomes public and neither
-	// fails. Publish fails unless g is stored as it is given. What is public is
-	// this record with its ID, not any later one of the same name.
+	// fails. Publish fails unless g is stored as it is given and its epoch is the
+	// one of Advance. What is public is this record with its ID, not any later one
+	// of the same name.
 	Publish(ctx context.Context, tx Tx, g ViewGeneration) error
 
 	// Claim records the positions as ViewApplied for g in tx, and returns those
 	// that had no evidence, exactly as given. Compare them byte for byte: they
 	// can differ in case alone. When two transactions claim one position, only
-	// one may commit it as new. Claim fails unless g is stored as it is given,
-	// and nothing else may change that generation until tx ends.
+	// one may commit it as new. Claim fails unless g is stored as it is given and
+	// its epoch is the one of Advance. Neither may change until tx ends.
 	Claim(ctx context.Context, tx Tx, g ViewGeneration, positions []string) ([]string, error)
 
-	// Evidence reads, in tx, what is known about a generation of a View and the
-	// positions.
-	Evidence(ctx context.Context, tx Tx, view, name string, positions []string) (ViewEvidence, error)
+	// Evidence reads, in tx, what is known about the generation that has the View
+	// and the name of own, about the source of own and about the positions.
+	Evidence(ctx context.Context, tx Tx, own ViewGeneration, positions []string) (ViewEvidence, error)
 }
 
 // ViewGeneration is a generation of a tracked View as a ViewStore keeps it.
@@ -72,6 +80,10 @@ type ViewGeneration struct {
 	ID string
 	// Source identifies the Cell whose events the generation applies.
 	Source string
+	// Epoch is the epoch of the Cell's log in which the generation was
+	// registered. A restore of the Cell starts another one. The tables can then
+	// hold events that the Cell no longer has.
+	Epoch string
 	// Contract identifies what the generation applies and how: its handlers,
 	// their event cases and conversions, its revision and its order.
 	Contract string
@@ -89,6 +101,8 @@ const (
 
 // ViewEvidence is what a ViewStore knows about a generation.
 type ViewEvidence struct {
+	// Epoch is the one of Advance for the source, or empty when there is none.
+	Epoch string
 	// Public is the name of the View's public generation, or empty when none is
 	// public or its record is gone.
 	Public string
@@ -107,8 +121,16 @@ type TrackedView[Tx any] struct {
 	name        string
 	generation  string
 	projections map[string]projection[Tx]
+	// log describes the Cell's log as this process opened it, which never changes.
+	log func() viewLog
 	// bound is the generation that the Cell accepted.
 	bound atomic.Pointer[ViewGeneration]
+}
+
+type viewLog struct {
+	source, epoch string
+	// past are the epochs before, each ended by a restore.
+	past []string
 }
 
 // projection is the part of a tracked View that applies one stream type.
@@ -148,6 +170,14 @@ func NewTrackedView[Tx any](app *App, name, generation string, db ViewStore[Tx],
 	}
 	t := &TrackedView[Tx]{db: db, name: name, generation: generation, projections: map[string]projection[Tx]{}}
 	t.group = addGroup(app, name+"@"+generation, true, opts)
+	t.log = sync.OnceValue(func() viewLog {
+		info := app.cell.PositionInfo()
+		l := viewLog{source: info.GetSource(), epoch: info.GetEpoch()}
+		for _, past := range info.GetPastEpochs() {
+			l.past = append(l.past, past.GetEpoch())
+		}
+		return l
+	})
 	t.r.owner = t
 	t.r.contract.SetBatch(true)
 	t.r.batch = t.project
@@ -289,7 +319,8 @@ func (t *TrackedView[Tx]) contract() *v.GroupContract {
 func (t *TrackedView[Tx]) own() ViewGeneration {
 	return ViewGeneration{
 		View: t.name, Name: t.generation,
-		Source:   t.r.app.cell.PositionInfo().GetSource(),
+		Source:   t.log().source,
+		Epoch:    t.log().epoch,
 		Contract: cellstate.ContractID(t.contract()),
 	}
 }
@@ -311,7 +342,7 @@ func (t *TrackedView[Tx]) bind(ctx context.Context) (contract *v.GroupContract, 
 	contract.SetGeneration(stored.ID)
 	return contract, func(ctx context.Context) error {
 		if err := t.db.Transact(ctx, func(tx Tx) error { return t.db.Publish(ctx, tx, stored) }); err != nil {
-			return fmt.Errorf("urdr: publishing %s in the application's database: %w", t.r.name, err)
+			return fmt.Errorf("urdr: publishing %s in the application's database: %w", t.r.name, t.notHeld(ctx, err))
 		}
 		t.bound.Store(&stored)
 		return nil
@@ -322,13 +353,50 @@ func (t *TrackedView[Tx]) register(ctx context.Context) (ViewGeneration, error) 
 	want := t.own()
 	want.ID = NewID()
 	var stored ViewGeneration
-	if err := t.db.Transact(ctx, func(tx Tx) (err error) {
+	if err := t.db.Transact(ctx, func(tx Tx) error {
+		epoch, err := t.db.Advance(ctx, tx, want.Source, want.Epoch, t.log().past)
+		if err != nil {
+			return err
+		}
+		if err := t.accepts(epoch); err != nil {
+			return err
+		}
 		stored, err = t.db.Register(ctx, tx, want)
 		return err
 	}); err != nil {
 		return ViewGeneration{}, fmt.Errorf("urdr: registering %s in the application's database: %w", t.r.name, err)
 	}
 	return stored, t.owns(stored)
+}
+
+// accepts refuses to use an application's database in an epoch that this
+// process does not know. The Cell was restored since the process opened it, or
+// the database has seen another restore than this Cell. An epoch from before is
+// no reason to refuse, because the next registration ends it.
+func (t *TrackedView[Tx]) accepts(epoch string) error {
+	if epoch == "" || epoch == t.log().epoch || slices.Contains(t.log().past, epoch) {
+		return nil
+	}
+	return cellatomic.ViewRestored(cellstate.Refused("the application's database of %s is in another epoch than this process: the Cell was restored", t.r.name))
+}
+
+// notHeld returns why the application's database refused the generation in a
+// transaction that failed with err, or err when that was not the reason.
+func (t *TrackedView[Tx]) notHeld(ctx context.Context, err error) error {
+	var refused error
+	if failed := t.db.Snapshot(ctx, func(tx Tx) error {
+		e, err := t.db.Evidence(ctx, tx, t.own(), nil)
+		if err != nil {
+			return err
+		}
+		if refused = t.accepts(e.Epoch); refused == nil && e.Generation != (ViewGeneration{}) {
+			refused = t.owns(e.Generation)
+		}
+		return nil
+	}); failed != nil || refused == nil {
+		return err
+	}
+	return refused
 }
 
 // owns refuses a stored generation that is not the one this process registers.
@@ -340,6 +408,8 @@ func (t *TrackedView[Tx]) owns(stored ViewGeneration) error {
 		return errors.New("urdr: the application's database returned a generation without an ID")
 	case stored.Source != want.Source:
 		return cellstate.Refused("the application's database holds %s of another Cell: use the database of this one or a new generation", t.r.name)
+	case stored.Epoch != want.Epoch:
+		return cellatomic.ViewRestored(cellstate.Refused("the application's database holds %s from before the Cell was restored: rebuild the View under a new name", t.r.name))
 	case stored != want:
 		return cellstate.Refused("the application's database holds %s with other handlers, event cases, conversions, revision or order: use a new generation", t.r.name)
 	}
@@ -399,9 +469,10 @@ func (t *TrackedView[Tx]) commit(ctx context.Context, records []store.Record) (a
 		}
 		g = &stored
 	}
+	held := true
 	err = t.db.Transact(ctx, func(tx Tx) error {
 		claimed, err := t.db.Claim(ctx, tx, *g, positions)
-		if err != nil {
+		if held = err == nil; !held {
 			return err
 		}
 		fresh := make(map[string]bool, len(claimed))
@@ -424,5 +495,8 @@ func (t *TrackedView[Tx]) commit(ctx context.Context, records []store.Record) (a
 		}
 		return nil
 	})
+	if !held {
+		err = t.notHeld(ctx, err)
+	}
 	return applied, err
 }
