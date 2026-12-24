@@ -375,6 +375,12 @@ func checkFormerWork(t *testing.T, remote, late bool, meta string, want connect.
 	start()
 	if late {
 		other = open()
+	} else if remote {
+		// Until an App has noticed the restore, it refuses any command.
+		if err := other.add(ctx, "unrelated"); connect.CodeOf(err) != connect.CodeAborted {
+			t.Fatal(err)
+		}
+		must(other.add(ctx, "unrelated"))
 	}
 	if err := other.add(work, "copied"); want == 0 && err != nil || want != 0 && connect.CodeOf(err) != want {
 		t.Errorf("%v, want %v", err, want)

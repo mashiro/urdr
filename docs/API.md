@@ -172,9 +172,9 @@ Errors from a handler:
   `DeadlineExceeded` are operational errors, not decisions, and are not
   recorded under `command_id`.
 - A command that was under way when the Cell was restored from a backup fails
-  with `Aborted`, or with `Unavailable` in a process that still has a direct
-  connection from before. So does a command that a handler sends for an event
-  from before, but only if the App can tell where it comes from. Read again
+  with `Aborted`. So does a command that a handler sends for an event from
+  before, but only if the App can tell where it comes from. This does not cover
+  a process that still has a direct connection from before. Read again
   what the command depends on before you repeat it. [Restoring an earlier
   state](OPERATIONS.md#restoring-an-earlier-state) lists what an App cannot
   tell.

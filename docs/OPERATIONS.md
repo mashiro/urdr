@@ -643,9 +643,12 @@ If you restore to a point in time before recent commits:
    outcome if the backup has one. Otherwise the command is carried out.
 
    A process that still has a **direct connection** from before the restore
-   never notices the new epoch. Its commands and pulls fail with `Unavailable`
-   until you restart it. On PostgreSQL it can still write timers and steps and
-   acknowledge events, so it must not run.
+   must not run. It goes on as before until another process has opened the
+   restored database. After that its commands, pulls and changes of the
+   emission contract fail with `Unavailable` until you restart it. PostgreSQL
+   checks nothing else, so the process can still write timers and steps,
+   acknowledge events, delete streams, and start or pause subscribers. Neither
+   database checks its reads, which can mix both histories.
 
    What a handler or a schedule of the former epoch does through an App that
    knows the new one also fails with `Aborted`, if the App can tell where it

@@ -232,8 +232,9 @@ made from the state before, even at the same stream version. The command fails
 with `Aborted`, and the App does not decide it again: an attempt whose answer
 got lost may have succeeded before the restore. A replayed outcome comes with
 the state of its own epoch. A direct connection stays with the epoch that it
-was opened under, so its commands and pulls fail with `Unavailable`. PostgreSQL
-does not check the epoch of its timers, steps and acknowledgements.
+was opened under. Once another process has opened the restored database, its
+commands, pulls and changes of the contract fail with `Unavailable`. Its reads
+are not checked, and on PostgreSQL neither are its other writes.
 
 A handler or a schedule can go on after a restore because of a former event.
 The source and epoch of that event travel in the context of the handler and in
