@@ -14,13 +14,13 @@ import (
 // The same binding works with urdr.New. Supply a stable stream ID for retries.
 // Use ExecuteSpeculative only for pure decisions that can be discarded on replay.
 func NewUserServiceCreateCommand[S urdr.State[S, E], E proto.Message](urdrStream *urdr.Stream[S, E], urdrDecide urdr.Decide[S, E, *UserServiceCreateRequest], urdrOpts ...urdr.CommandOption[*UserServiceCreateRequest]) *urdr.Command[S, *UserServiceCreateRequest] {
-	return urdr.NewCommand(urdrStream, (*UserServiceCreateRequest).GetReset, urdrDecide, append([]urdr.CommandOption[*UserServiceCreateRequest]{urdr.WithCommandID((*UserServiceCreateRequest).GetString, (*UserServiceCreateRequest).SetString)}, urdrOpts...)...)
+	return urdr.NewCommand(urdrStream, (*UserServiceCreateRequest).GetReset, urdrDecide, append([]urdr.CommandOption[*UserServiceCreateRequest]{urdr.WithCommandID((*UserServiceCreateRequest).GetString, (*UserServiceCreateRequest).SetString), urdr.WithTargetRules[*UserServiceCreateRequest]("field 1")}, urdrOpts...)...)
 }
 
 // NewUserServiceCreateCommandWith is NewUserServiceCreateCommand for a handler with an input, which load loads
 // once per run of the command (urdr.NewCommandWith).
 func NewUserServiceCreateCommandWith[S urdr.State[S, E], E proto.Message, I any](urdrStream *urdr.Stream[S, E], urdrLoad urdr.Load[*UserServiceCreateRequest, I], urdrDecide urdr.DecideWith[S, E, *UserServiceCreateRequest, I], urdrOpts ...urdr.CommandOption[*UserServiceCreateRequest]) *urdr.Command[S, *UserServiceCreateRequest] {
-	return urdr.NewCommandWith(urdrStream, (*UserServiceCreateRequest).GetReset, urdrLoad, urdrDecide, append([]urdr.CommandOption[*UserServiceCreateRequest]{urdr.WithCommandID((*UserServiceCreateRequest).GetString, (*UserServiceCreateRequest).SetString)}, urdrOpts...)...)
+	return urdr.NewCommandWith(urdrStream, (*UserServiceCreateRequest).GetReset, urdrLoad, urdrDecide, append([]urdr.CommandOption[*UserServiceCreateRequest]{urdr.WithCommandID((*UserServiceCreateRequest).GetString, (*UserServiceCreateRequest).SetString), urdr.WithTargetRules[*UserServiceCreateRequest]("field 1")}, urdrOpts...)...)
 }
 
 // RespondUserServiceCreate makes the command the Create RPC, answering with the stream's version
@@ -34,9 +34,15 @@ func RespondUserServiceCreate[S any](urdrCommand *urdr.Command[S, *UserServiceCr
 	})
 }
 
+// NewUserServiceCreateClient wraps the RPC, such as the Connect client's method, so that
+// a request can be sent again without running it twice.
+func NewUserServiceCreateClient(call func(context.Context, *UserServiceCreateRequest) (*UserServiceCreateResponse, error)) *urdr.CommandClient[*UserServiceCreateRequest, *UserServiceCreateResponse] {
+	return urdr.NewCommandClient(call, (*UserServiceCreateRequest).GetString, (*UserServiceCreateRequest).SetString)
+}
+
 // NewUserServiceCreateRemote sends this command from a reactor with durable retries.
 func NewUserServiceCreateRemote(call func(context.Context, *UserServiceCreateRequest) (*UserServiceCreateResponse, error), opts ...urdr.RemoteOption) *urdr.RemoteCommand[*UserServiceCreateRequest, *UserServiceCreateResponse] {
-	return urdr.NewRemoteCommand("urdrtest.v1.UserService.Create", call, (*UserServiceCreateRequest).SetString, opts...)
+	return urdr.NewRemoteCommand("urdrtest.v1.UserService.Create", call, (*UserServiceCreateRequest).GetString, (*UserServiceCreateRequest).SetString, opts...)
 }
 
 // UserServiceCommands serves the command RPCs of UserService with their handlers

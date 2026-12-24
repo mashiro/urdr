@@ -3,10 +3,14 @@ package engine
 import (
 	"cmp"
 	"context"
+	"errors"
 	"slices"
 	"sync"
 	"time"
 
+	"connectrpc.com/connect/v2"
+
+	"github.com/mashiro/urdr/internal/cellatomic"
 	"github.com/mashiro/urdr/store"
 )
 
@@ -16,6 +20,9 @@ import (
 // saves lost races; the append's version check is what keeps a stream's
 // commands, of this and other processes, consistent.
 type turns struct {
+	// limit is how many commands may wait for one stream. Zero has no limit.
+	limit int
+
 	mu      sync.Mutex
 	streams map[store.StreamRef]*turn
 }
@@ -27,11 +34,15 @@ type turn struct {
 	users int
 }
 
+var errQueueFull = errors.New("too many commands wait for the stream")
+
 // inTurn marks the context of a command that has its turns.
 type inTurn struct{}
 
 // take waits for the turns of the streams and returns the context to
-// run the command in and what gives the turns back. A command sent
+// run the command in and what gives the turns back. Commands get their turns
+// in the order they came. A command that finds too many others waiting for any
+// of its streams is refused at once, before it takes a place. A command sent
 // while another has its turns in the same context, such as from a
 // decide function, takes none: waiting for a stream its sender holds
 // would never end. waited is how long the command waited, 0 when every
@@ -48,28 +59,30 @@ func (t *turns) take(ctx context.Context, streams []store.StreamRef) (in context
 			return cmp.Or(cmp.Compare(a.Type, b.Type), cmp.Compare(a.ID, b.ID))
 		})
 	}
-	taken := make([]*turn, 0, len(streams))
-	give = func() {
-		for i := len(taken) - 1; i >= 0; i-- {
-			<-taken[i].held
-			t.leave(streams[i], taken[i])
-		}
+	places, err := t.enter(streams)
+	if err != nil {
+		return ctx, nil, 0, err
 	}
-	for _, ref := range streams {
-		s := t.enter(ref)
+	taken := 0
+	give = func() {
+		for _, s := range places[:taken] {
+			<-s.held
+		}
+		t.leave(streams, places)
+	}
+	for _, s := range places {
 		select {
 		case s.held <- struct{}{}:
-			taken = append(taken, s)
+			taken++
 			continue
 		default:
 		}
 		start := time.Now()
 		select {
 		case s.held <- struct{}{}:
-			taken = append(taken, s)
+			taken++
 			waited += time.Since(start)
 		case <-ctx.Done():
-			t.leave(ref, s)
 			give()
 			return ctx, nil, 0, ctx.Err()
 		}
@@ -77,32 +90,51 @@ func (t *turns) take(ctx context.Context, streams []store.StreamRef) (in context
 	return context.WithValue(ctx, inTurn{}, true), give, waited, nil
 }
 
-func (t *turns) enter(ref store.StreamRef) *turn {
+// enter takes a place in the queues of all streams, or of none.
+func (t *turns) enter(streams []store.StreamRef) ([]*turn, error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	s := t.streams[ref]
-	if s == nil {
-		if t.streams == nil {
-			t.streams = map[store.StreamRef]*turn{}
+	if t.limit > 0 {
+		for _, ref := range streams {
+			if s := t.streams[ref]; s != nil && s.users > t.limit {
+				return nil, errQueueFull
+			}
 		}
-		s = &turn{held: make(chan struct{}, 1)}
-		t.streams[ref] = s
 	}
-	s.users++
-	return s
+	if t.streams == nil {
+		t.streams = map[store.StreamRef]*turn{}
+	}
+	places := make([]*turn, len(streams))
+	for i, ref := range streams {
+		s := t.streams[ref]
+		if s == nil {
+			s = &turn{held: make(chan struct{}, 1)}
+			t.streams[ref] = s
+		}
+		s.users++
+		places[i] = s
+	}
+	return places, nil
 }
 
-func (t *turns) leave(ref store.StreamRef, s *turn) {
+func (t *turns) leave(streams []store.StreamRef, places []*turn) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if s.users--; s.users == 0 {
-		delete(t.streams, ref)
+	for i, s := range places {
+		if s.users--; s.users == 0 {
+			delete(t.streams, streams[i])
+		}
 	}
 }
 
-// TakeTurns serializes overlapping multi-stream decisions in this App.
-// Storage still validates both heads against concurrent processes.
-func (e *Engine) TakeTurns(ctx context.Context, refs []store.StreamRef) (context.Context, func(), error) {
-	in, give, _, err := e.turns.take(ctx, refs)
-	return in, give, err
+// TakeTurns waits until the App runs no other command on the streams. The
+// Cell still validates the heads against other processes. waited is how long
+// it took. A stream with a full queue is ResourceExhausted, which is not
+// recorded.
+func (e *Engine) TakeTurns(ctx context.Context, refs []store.StreamRef) (in context.Context, give func(), waited time.Duration, err error) {
+	in, give, waited, err = e.turns.take(ctx, refs)
+	if errors.Is(err, errQueueFull) {
+		err = cellatomic.WithReason(connect.NewError(connect.CodeResourceExhausted, "too many commands wait for the stream; try again later"), cellatomic.OverloadedReason)
+	}
+	return in, give, waited, err
 }

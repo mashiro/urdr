@@ -559,7 +559,7 @@ func TestRepeatedRejectionPreservesDetails(t *testing.T) {
 		if !errors.As(err, &got) {
 			t.Fatalf("error = %v", err)
 		}
-		if got.Code() != rejection.Code() || got.Message() != rejection.Message() || len(got.Details()) != 2 {
+		if got.Code() != rejection.Code() || got.Message() != rejection.Message() || len(got.Details()) != 3 || got.Details()[2].Type != "urdr.v1.Decision" {
 			t.Fatalf("attempt %d: error = %v, details = %v", i, got, got.Details())
 		}
 		for j, want := range rejection.Details() {

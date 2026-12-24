@@ -133,21 +133,21 @@ func TestReactRunsAsTheEventsActorAndNamesTheStreamsSent(t *testing.T) {
 	}
 }
 
-func TestReactRejectsACommandNamingNoStream(t *testing.T) {
+func TestReactFailsACommandNamingNoStream(t *testing.T) {
 	t.Parallel()
 	app := urdr.New(urdrtest.NewCluster())
 	accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
 	deposit := urdr.NewCommand(accounts, (*testv1.DepositRequest).GetAccountId, Account.Deposit)
 	reactor := urdr.NewReactor(app, "r")
 	var rejected *connect.Error
+	var err error
 	urdr.React(reactor, accounts, func(ctx context.Context, re urdr.Reaction[*testv1.AccountEvent]) error {
-		var err error
 		_, rejected, err = deposit.Send(ctx, re, depositReq("", 1))
-		return err
+		return nil
 	})
 	urdrtest.React(t, reactor, accounts, accountEvent("1", opened))
-	if connect.CodeOf(rejected) != connect.CodeInvalidArgument {
-		t.Errorf("Send rejected it with %v, want InvalidArgument", rejected)
+	if rejected != nil || connect.CodeOf(err) != connect.CodeInvalidArgument {
+		t.Errorf("Send returned the rejection %v and the error %v, want an InvalidArgument error", rejected, err)
 	}
 }
 

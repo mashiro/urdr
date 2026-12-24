@@ -109,9 +109,14 @@ func TestRunRecordsWhatTheAppRegistered(t *testing.T) {
 	if err := proto.Unmarshal(data[key{store.KindCommand, "urdrtest.v1.DepositRequest"}], &c); err != nil {
 		t.Fatal(err)
 	}
-	if fs := c.GetFiles().GetFile(); len(fs) != 1 || fs[0].GetName() != "urdrtest/v1/account.proto" || len(fs[0].GetDependency()) != 0 ||
+	var names []string
+	for _, f := range c.GetFiles().GetFile() {
+		names = append(names, f.GetName())
+	}
+	// duration.proto is what another message of decision.proto needs.
+	if !slices.Equal(names, []string{"google/protobuf/duration.proto", "urdr/v1/decision.proto", "urdrtest/v1/account.proto"}) ||
 		!slices.Equal(c.GetStreamTypes(), []string{"account"}) {
-		t.Errorf("DepositRequest = %v, want its stream type and its own file alone", &c)
+		t.Errorf("DepositRequest has the files %v and stream types %v", names, c.GetStreamTypes())
 	}
 	if files, err := protodesc.NewFiles(c.GetFiles()); err != nil {
 		t.Error(err)

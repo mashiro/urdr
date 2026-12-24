@@ -36,6 +36,10 @@ func (s *lookupHistory) LookupDecision(ctx context.Context, req *v1.LookupDecisi
 	return v1.LookupDecisionResponse_builder{History: s.page}.Build(), nil
 }
 
+func (*lookupHistory) Identity(context.Context, *v1.IdentityRequest) (*v1.IdentityResponse, error) {
+	return v1.IdentityResponse_builder{Source: "s", Epoch: "e"}.Build(), nil
+}
+
 func (s *lookupHistory) ReadHistory(_ context.Context, r *v1.ReadHistoryRequest) (*v1.ReadHistoryResponse, error) {
 	s.reads.Add(1)
 	if r.GetAfterVersion() == 0 {

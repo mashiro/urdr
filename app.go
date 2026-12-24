@@ -31,6 +31,7 @@ type App struct {
 	engine       *engine.Engine
 	telemetry    telemetry
 	cache        *stateCache
+	cellIdentity atomic.Pointer[v.IdentityResponse]
 	streams      map[string]protoreflect.OneofDescriptor
 	readables    []Readable
 	appenders    map[string]eventAppend
@@ -81,6 +82,18 @@ type Option func(*App)
 // version conflict before returning Aborted (default 5, minimum 1).
 func WithMaxAttempts(n int) Option {
 	return func(a *App) { a.engine.MaxAttempts = n }
+}
+
+// WithMaxQueued sets how many commands may wait for one stream in this process
+// (default 128, minimum 1). The App runs commands on a stream one after
+// another, so that they do not keep overtaking each other. When the queue is
+// full, a command fails at once with ResourceExhausted (ReasonOverloaded) and
+// is not recorded. The Cell checks every commit against other processes.
+func WithMaxQueued(n int) Option {
+	if n < 1 {
+		panic(fmt.Sprintf("urdr: WithMaxQueued(%d): at least one command may wait", n))
+	}
+	return func(a *App) { a.engine.LimitQueues(n) }
 }
 
 // New binds handlers to cell. The caller owns the cell unless WithCloser is supplied.

@@ -78,6 +78,10 @@ func lossy[Req, Res any](ctx context.Context, c *lossyCell, req Req, call func(c
 	return res, err
 }
 
+func (c *lossyCell) Identity(ctx context.Context, r *v.IdentityRequest) (*v.IdentityResponse, error) {
+	return lossy(ctx, c, r, c.Cell.Identity)
+}
+
 func (c *lossyCell) CommitDecision(ctx context.Context, r *v.CommitDecisionRequest) (*v.CommitDecisionResponse, error) {
 	return lossy(ctx, c, r, c.Cell.CommitDecision)
 }

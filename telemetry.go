@@ -12,6 +12,8 @@ import (
 	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/trace"
 
+	"github.com/mashiro/urdr/internal/cellatomic"
+	"github.com/mashiro/urdr/internal/decision"
 	"github.com/mashiro/urdr/internal/engine"
 	"github.com/mashiro/urdr/internal/tracing"
 	"github.com/mashiro/urdr/store"
@@ -56,11 +58,15 @@ type commandTrace struct {
 	span      trace.Span
 	replayed  bool
 	denied    bool
-	stale     bool
-	attempts  int
-	cached    bool
-	token     string
-	version   uint64
+	// missing is set for a lookup that finds no decision.
+	missing bool
+	// waited is how long other commands of the process held the stream.
+	waited   time.Duration
+	stale    bool
+	attempts int
+	cached   bool
+	token    string
+	version  uint64
 }
 
 func (t *telemetry) startCommand(ctx context.Context, name string, stream store.StreamRef) (context.Context, commandTrace) {
@@ -74,14 +80,20 @@ func (c *commandTrace) outcome(err error) string {
 	switch {
 	case c.replayed:
 		return "replayed"
+	case c.missing:
+		return "undecided"
 	case c.denied && engine.IsDecision(connect.CodeOf(err)):
 		return "denied"
 	case c.stale:
 		return "stale"
 	case err == nil:
 		return "accepted"
-	case engine.IsDecision(connect.CodeOf(err)):
+	case decision.Rejected(err):
 		return "rejected"
+	case ReasonOf(err) == ReasonOverloaded:
+		return "overloaded"
+	case cellatomic.HasReason(err, cellatomic.ContractReason):
+		return "contract"
 	default:
 		return connect.CodeOf(err).String()
 	}
@@ -94,6 +106,7 @@ func (c *commandTrace) recordResult(result string) {
 		attribute.String("urdr.token", c.token),
 		attribute.Int("urdr.attempts", c.attempts),
 		attribute.Bool("urdr.cached", c.cached),
+		attribute.Int64("urdr.queue_us", c.waited.Microseconds()),
 	)
 }
 

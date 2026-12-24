@@ -30,6 +30,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/mashiro/urdr"
+	"github.com/mashiro/urdr/internal/decision"
 )
 
 // MaxBytes is the largest request body Handle and HandleQuery read,
@@ -173,6 +174,7 @@ func Status(err error) int {
 // error, Canceled or DeadlineExceeded when it is the context's end (or a
 // deadline of the os package), else Unknown, without a message.
 func answer(err error) (connect.Code, string, []*connect.ErrorDetail) {
+	err = decision.Vetted(err)
 	if ce, ok := errors.AsType[*connect.Error](err); ok && ce != nil {
 		if ce.IsRemote() {
 			return connect.CodeInternal, "", nil

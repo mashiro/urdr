@@ -405,7 +405,7 @@ func (a *App) adminHandler(opts []AdminOption) (http.Handler, func()) {
 const compressMinBytes = 1024
 
 func (a *App) handler(c serveConfig) http.Handler {
-	var interceptors []connect.ServerInterceptor
+	interceptors := []connect.ServerInterceptor{vetted}
 	interceptors = append(interceptors, a.interceptors...)
 	interceptors = append(interceptors, c.interceptors...)
 	for _, end := range c.ends {

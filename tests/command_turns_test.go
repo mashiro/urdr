@@ -41,9 +41,12 @@ func TestCommandsOnOneStreamOfOneProcessAllCount(t *testing.T) {
 	}
 }
 
-func TestSingleStreamDecisionCanBeOvertakenInTheSameApp(t *testing.T) {
+// TestCommandsOnOneStreamDecideInTurn holds one command in its handler. The
+// others wait and decide on what it wrote. A full queue refuses more at once,
+// and that is no decision.
+func TestCommandsOnOneStreamDecideInTurn(t *testing.T) {
 	t.Parallel()
-	f := newFixture(t)
+	f := newFixture(t, urdr.WithMaxQueued(1))
 	deciding, release := make(chan struct{}), make(chan struct{})
 	var calls atomic.Int32
 	slow := urdr.NewCommand(f.accounts, (*testv1.ContendedDepositRequest).GetAccountId,
@@ -54,33 +57,95 @@ func TestSingleStreamDecisionCanBeOvertakenInTheSameApp(t *testing.T) {
 			}
 			return a.Deposit(ctx, depositReq(req.GetAccountId(), req.GetAmount()))
 		})
+	move := newTransfer(f)
 	f.migrate(t)
 
-	done := make(chan error, 1)
-	go func() {
-		_, err := slow.Execute(t.Context(), contendedReq("a", 1))
-		done <- err
-	}()
-	select {
-	case <-deciding:
-	case err := <-done:
-		t.Fatalf("first command stopped before deciding: %v", err)
+	results := make(chan uint64, 2)
+	run := func() {
+		res, err := slow.Execute(t.Context(), contendedReq("a", 1))
+		for urdr.ReasonOf(err) == urdr.ReasonOverloaded {
+			// A command below had the only place to wait.
+			res, err = slow.Execute(t.Context(), contendedReq("a", 1))
+		}
+		if err != nil {
+			t.Error(err)
+		}
+		results <- res.Version
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
-	defer cancel()
-	first, err := f.deposit.Execute(ctx, depositReq("a", 2))
+	go run()
+	<-deciding
+	go run()
+	// One waits. Until it does, others get its place and end with their
+	// deadline.
+	overloaded := func(execute func(context.Context) error) error {
+		for {
+			ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
+			err := execute(ctx)
+			cancel()
+			if connect.CodeOf(err) != connect.CodeDeadlineExceeded || t.Context().Err() != nil {
+				return err
+			}
+		}
+	}
+	for name, execute := range map[string]func(context.Context) error{
+		"one stream": func(ctx context.Context) error {
+			_, err := f.deposit.Execute(ctx, withID(depositReq("a", 1), "late"))
+			return err
+		},
+		"two streams": func(ctx context.Context) error { _, err := move.Execute(ctx, transferReq("b", "a", 0)); return err },
+	} {
+		err := overloaded(execute)
+		wantCode(t, err, connect.CodeResourceExhausted)
+		if _, decided := urdr.DecisionOf(err); decided || urdr.ReasonOf(err) != urdr.ReasonOverloaded {
+			t.Errorf("%s: %v, want an overload without a decision", name, err)
+		}
+	}
+	// Other streams are not held up.
+	if _, err := f.deposit.Execute(t.Context(), depositReq("b", 1)); err != nil {
+		t.Error(err)
+	}
 	close(release)
-	if slowErr := <-done; slowErr != nil {
-		t.Fatal(slowErr)
-	}
-	if err != nil || first.Version != 1 {
-		t.Fatalf("concurrent command at version %d: %v, want version 1", first.Version, err)
+	if a, b := <-results, <-results; a != 1 || b != 2 {
+		t.Errorf("versions %d and %d, want 1 and 2", a, b)
 	}
 	if got := calls.Load(); got != 2 {
-		t.Errorf("slow command decided %d times, want a retry on the new version", got)
+		t.Errorf("decided %d times, want once for each command", got)
 	}
-	if got := f.balance(t, "a"); got != 3 {
-		t.Errorf("balance = %d, want 3", got)
+	// The refused command was not recorded, and runs now.
+	if _, err := f.deposit.Execute(t.Context(), withID(depositReq("a", 1), "late")); err != nil {
+		t.Error(err)
+	}
+}
+
+// TestACommandSentFromADecisionDoesNotWait nests a command on the stream that
+// its sender holds, also through another App on the same Cell.
+func TestACommandSentFromADecisionDoesNotWait(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	other := newFixtureFor(f.db, f.another)
+	for name, inner := range map[string]*urdr.Command[Account, *testv1.DepositRequest]{"same App": f.deposit, "other App": other.deposit} {
+		app := newFixtureFor(f.db, f.another)
+		if inner == f.deposit {
+			app = f
+		}
+		var nested atomic.Bool
+		outer := urdr.NewCommand(app.accounts, (*testv1.ContendedDepositRequest).GetAccountId,
+			func(a Account, ctx context.Context, req *testv1.ContendedDepositRequest) ([]*testv1.AccountEvent, error) {
+				if nested.CompareAndSwap(false, true) {
+					if _, err := inner.Execute(ctx, depositReq(req.GetAccountId(), 1)); err != nil {
+						return nil, err
+					}
+				}
+				return a.Deposit(ctx, depositReq(req.GetAccountId(), req.GetAmount()))
+			})
+		app.migrate(t)
+		ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+		res, err := outer.Execute(ctx, contendedReq(name, 1))
+		cancel()
+		// The Cell refused the version that the nested command replaced.
+		if err != nil || res.Version != 2 || res.State.Balance != 2 {
+			t.Errorf("%s: %+v, %v", name, res, err)
+		}
 	}
 }
 

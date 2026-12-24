@@ -351,6 +351,10 @@ type stubHistoryReplayCluster struct {
 	commitCount int
 }
 
+func (*stubHistoryReplayCluster) Identity(context.Context, *v1.IdentityRequest) (*v1.IdentityResponse, error) {
+	return v1.IdentityResponse_builder{Source: "src1", Epoch: "e1"}.Build(), nil
+}
+
 func (*stubHistoryReplayCluster) Check(context.Context) error { return nil }
 
 func (s *stubHistoryReplayCluster) ReadHistory(_ context.Context, req *v1.ReadHistoryRequest) (*v1.ReadHistoryResponse, error) {
@@ -544,6 +548,10 @@ type stubSnapshotCluster struct {
 	corruptSnap   bool
 	readCalls     int
 	readSnapState []string
+}
+
+func (*stubSnapshotCluster) Identity(context.Context, *v1.IdentityRequest) (*v1.IdentityResponse, error) {
+	return v1.IdentityResponse_builder{Source: "src1", Epoch: "e1"}.Build(), nil
 }
 
 func (*stubSnapshotCluster) Check(context.Context) error { return nil }
@@ -879,7 +887,14 @@ func TestRemoteRecordedRejection(t *testing.T) {
 	for i := range 2 {
 		res, err := cmd.Execute(t.Context(), req)
 		var got *connect.Error
-		if !reflect.DeepEqual(res, zero) || !errors.As(err, &got) || got.Code() != rejection.Code() || got.Message() != rejection.Message() || !reflect.DeepEqual(got.Details(), rejection.Details()) {
+		if !reflect.DeepEqual(res, zero) || !errors.As(err, &got) || got.Code() != rejection.Code() || got.Message() != rejection.Message() {
+			t.Fatalf("attempt %d = %+v, %v", i, res, err)
+		}
+		// The recorded details, and the Decision for a client.
+		if details := got.Details(); len(details) != 3 || !reflect.DeepEqual(details[:2], rejection.Details()) || details[2].Type != "urdr.v1.Decision" {
+			t.Fatalf("attempt %d has the details %v", i, details)
+		}
+		if d, ok := urdr.DecisionOf(err); !ok || d.GetCommandId() != "key" || d.GetOutcome() != v1.Decision_OUTCOME_REJECTED {
 			t.Fatalf("attempt %d = %+v, %v", i, res, err)
 		}
 	}
