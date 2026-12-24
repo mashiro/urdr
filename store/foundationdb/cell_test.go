@@ -13,6 +13,7 @@ import (
 	"connectrpc.com/connect/v2"
 	"github.com/apple/foundationdb/bindings/go/src/fdb"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/mashiro/urdr/celltest"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/testutil/fdbtest"
 	"github.com/mashiro/urdr/internal/testutil/tokens"
@@ -1082,6 +1083,17 @@ func TestGroupCommitIsolatesStreamCorruption(t *testing.T) {
 	if errs[1] != nil || outs[1].GetVersion() != 1 {
 		t.Fatalf("healthy sibling failed in group packet: out=%v err=%v", outs[1], errs[1])
 	}
+}
+
+func TestExpiredGrantsOnFoundationDB(t *testing.T) {
+	fdbtest.RequireClusters(t)
+	clk := newTestClock(time.Now().Truncate(time.Second))
+	g, err := openGatewayWithOptions("/tmp/4501.cluster", "grant-lease", "grant-lease", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.setClock(clk.Now)
+	celltest.CheckExpiredGrants(t, g.client(), clk.Add)
 }
 
 func TestRenewGrantMaxAgeCap(t *testing.T) {

@@ -461,7 +461,9 @@ func checkParkMany(t *testing.T, c urdr.Cell) {
 // operators skip and pause. No event may be lost, hidden from a wait or handled
 // before an earlier one of its stream. With crashes, workers also vanish or
 // answer after their lease, which needs a test with a fake clock. Without them,
-// a worker that answers late keeps its grant, however slow the Cell is.
+// a worker that answers late renews its grant. That works on a slow Cell too, as
+// long as each question takes less than the lease and the worker answers within
+// the 5 minutes for which a grant can be renewed.
 func CheckRandomParking(t *testing.T, c urdr.Cell, seed uint64, crashes bool) {
 	t.Helper()
 	rng := rand.New(rand.NewPCG(seed, 7))

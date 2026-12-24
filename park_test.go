@@ -34,6 +34,12 @@ func TestRandomParkingWithCrashes(t *testing.T) {
 	}
 }
 
+func TestExpiredGrants(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		celltest.CheckExpiredGrants(t, urdrtest.NewCluster(), time.Sleep)
+	})
+}
+
 // slowCell answers a wait after a delay, as a busy database does.
 type slowCell struct {
 	*urdrtest.Cluster
