@@ -369,7 +369,9 @@ still open:
 | `UNKNOWN_SENDS`, `UNKNOWN_SINCE` | `urdr.sends.unknown`, `urdr.sends.unknown.duration` (s) | Tracked sends without a recorded decision. `urdr pending-sends` lists them |
 | `OPERATOR_SKIPS` | `urdr.operator.skips` | Events that an operator skipped and an acknowledgement has passed |
 | `audit` | `urdr.audit`, `urdr.audit.age` (s) | The FoundationDB log audit, see below |
-| Operations | `urdr.operations`, `urdr.operations.duration` (s) | Changes of the emission contract, switches of a View and omissions that began and have not ended |
+| `frozen` | `urdr.frozen` | A handover has stopped the reactor. It gets no events until the operation ends |
+| Operations | `urdr.operations`, `urdr.operations.duration` (s) | Changes of the emission contract, handovers, switches of a View and omissions that began and have not ended |
+| Ledgers | `urdr.ledger` | The ledgers outside of the backups that the Cell requires, and whether this process reaches them, see below |
 
 The metrics have the name of the reactor, the source, and the state, kind or
 stage as labels. IDs, positions and error texts are only in the status.
@@ -398,6 +400,26 @@ How to read them:
   stage, then complete or abort it with the same ID. A `reserved` omission can
   have taken effect in the application's database already. Run it again with its
   ID. It finds out.
+- A handover is `freezing` while the workers finish what they have, `frozen`
+  while parked streams, waits and skips are copied to the reactors that split
+  off, and `moved` when all of it is copied. One that stays at `cut` waits for
+  the former release to finish. Look at `WAITING`, `PARKED` and `UNKNOWN_SENDS`
+  of its reactors. `freezing` lasts one lease at most after a worker crashed.
+  If the last acknowledgements left something open, it goes back to `cut`.
+- A reactor that splits off starts its `OPERATOR_SKIPS` at zero. A skip that no
+  acknowledgement had passed before the split counts once in each reactor that
+  takes it over, since each of them leaves out its own work for the event.
+- A ledger that is `ready` answers this process and is the one that the Cell
+  requires. When it is `unavailable`, the work that needs it fails until it is
+  back. `other` means that this process has another ledger, for example an empty
+  directory in its place. Bring back the one with the shown ID and never go on
+  with the other. `partial` means that `App.Migrate` has not reached every
+  shard. `required` is all that a process can tell that does not use the ledger,
+  such as a standalone admin server. For Action skips and View omissions,
+  the status shows the ID that each registered contract requires. Ask a
+  process of the application to check the directory against that ID.
+- The status asks a ledger who it is and does not read its entries. Use the
+  [review after a restore](#restoring-an-earlier-state) for what a ledger has evidence of.
 - On FoundationDB, a reactor whose next events are all deleted can have events
   behind and no oldest one. The next pull passes them.
 
@@ -409,17 +431,32 @@ Nothing responds to these numbers by itself.
 ### What operators did
 
 `urdr requests` pages through the pauses, resumes, skips, changes of the handler
-version and decisions about scheduled commands, the newest first. Name a reactor
-or the key of a scheduled command to see its own. `--operation <id>` selects one
-omission, Action skip or scheduled command, and `--since` and `--until` a period.
+version, decisions about scheduled commands and the stages of the operations
+below, the newest first. Name a reactor, a View or the key of a scheduled command
+to see its own. `--operation <id>` selects one operation, Action skip or
+scheduled command, and `--since` and `--until` a period.
 The last row has the `--before` of the next page. A page reads little more than
 it shows, however long the history is. Each entry commits with what it
 describes, and nothing removes it.
 
 The times are from the clocks of the processes that made the requests. A
 request of a process whose clock is behind can appear on a page that was read
-before. Changes of the emission contract and switches of a View are not in this
-history. Read them by the ID of the operation.
+before.
+
+A change of the emission contract, a handover and a switch of a View have an
+entry for each stage that they reached, up to `activated` or `aborted`. A
+handover that went back to `cut` has it twice.
+
+| Operation | Listed under | Entries for a stage |
+| --- | --- | --- |
+| Change of the emission contract | No name | One |
+| Handover | Each reactor that it stops or starts | One for each reactor |
+| Switch of a View | The View | One |
+
+The entry has the actor of the context that ran the stage. Set it with
+`urdr.WithActor` for `BeginEmissionChange`, `BeginSwitch`, `BeginRebuild` and the calls that
+complete or abort them. The extension of the contract that `App.Migrate` makes by
+itself and the retirement of a View have no entry.
 
 ### A paused reactor
 

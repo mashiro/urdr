@@ -1,6 +1,6 @@
-<!-- What needs an operator, at the top of the overview: the stopped
-failing reactors, each with its error and a
-link to it, or that everything runs. -->
+<!-- What needs an operator, at the top of the overview: what is wrong with the
+Cell, then the stopped and failing reactors, each with its error and a link to
+it, or that everything runs. -->
 <script lang="ts">
 	import ArrowRightIcon from '@lucide/svelte/icons/arrow-right';
 	import CircleAlertIcon from '@lucide/svelte/icons/circle-alert';
@@ -10,7 +10,7 @@ link to it, or that everything runs. -->
 	import * as Item from '#lib/components/ui/item/index.js';
 	import { ago, count } from '#lib/api.js';
 	import { links } from '#lib/links.js';
-	import { live, reactorOf } from '#lib/live.svelte.js';
+	import { live, reactorOf, troubles } from '#lib/live.svelte.js';
 	import { cn } from '#lib/utils.js';
 	import type { GetStatusResponse, Progress } from '#gen/urdr/v1/admin_pb.js';
 
@@ -20,13 +20,15 @@ link to it, or that everything runs. -->
 	const rows = $derived<Row[]>([
 		...status.reactors.filter((p) => p.error).map((p) => ({ p, kind: 'reactor' as const }))
 	].sort((a, b) => Number(b.p.stopped) - Number(a.p.stopped)));
-	const stopped = $derived(rows.filter((r) => r.p.stopped).length);
+	const cell = $derived(troubles(status));
+	const stopped = $derived(rows.some((r) => r.p.stopped) || cell.some((t) => t.bad));
+	const total = $derived(rows.length + cell.length);
 	const all = $derived(status.reactors.length);
 	const href = (r: Row) => links.reactor(reactorOf(r.p));
 	const firstLine = (s: string) => s.split('\n')[0];
 </script>
 
-{#if rows.length}
+{#if total}
 	<section
 		aria-label="Needs attention"
 		class={cn(
@@ -45,16 +47,28 @@ link to it, or that everything runs. -->
 			</span>
 			<div>
 				<h2 class="font-semibold">
-					{rows.length === 1 ? '1 needs attention' : `${rows.length} need attention`}
+					{total === 1 ? '1 needs attention' : `${total} need attention`}
 				</h2>
-				<p class="text-muted-foreground text-sm">
-						They retry by themselves, waiting longer each time; skip the event if it can never succeed.
-				</p>
+				{#if rows.length}
+					<p class="text-muted-foreground text-sm">
+						Reactors retry by themselves, waiting longer each time; skip the event if it can never succeed.
+					</p>
+				{/if}
 			</div>
 		</div>
 		<Item.Group class="bg-background gap-0 overflow-hidden rounded-lg border">
-			{#each rows as r, i (r.p.name)}
+			{#each cell as t, i (t.title)}
 				{#if i}<Item.Separator class="my-0" />{/if}
+				<Item.Root size="sm" class="rounded-none">
+					<Item.Media><CircleAlertIcon class={cn('size-5', t.bad ? 'text-destructive' : 'text-warning')} /></Item.Media>
+					<Item.Content class="min-w-0">
+						<Item.Title>{t.title}</Item.Title>
+						<Item.Description class="break-all">{t.text}</Item.Description>
+					</Item.Content>
+				</Item.Root>
+			{/each}
+			{#each rows as r, i (r.p.name)}
+				{#if i || cell.length}<Item.Separator class="my-0" />{/if}
 				<Item.Root size="sm" class="rounded-none">
 					<Item.Media>
 						{#if r.p.stopped}

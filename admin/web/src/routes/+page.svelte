@@ -7,6 +7,7 @@
 	import { untrack } from 'svelte';
 	import ActivityChart from '#lib/components/console/activity-chart.svelte';
 	import Attention from '#lib/components/console/attention.svelte';
+	import Deployment from '#lib/components/console/deployment.svelte';
 	import Empty from '#lib/components/console/empty.svelte';
 	import Failure from '#lib/components/console/failure.svelte';
 	import PageHeader from '#lib/components/console/page-header.svelte';
@@ -29,7 +30,7 @@
 	const status = $derived(live.status);
 	const reactors = $derived([...(status?.reactors ?? [])].sort(byHealth));
 	const all = $derived(reactors);
-	const running = $derived(all.filter((p) => !p.stopped && !p.error && !p.paused).length);
+	const running = $derived(all.filter((p) => !p.stopped && !p.error && !p.paused && !p.frozen).length);
 	const stopped = $derived(all.some((p) => p.stopped));
 	const types = $derived((live.app?.streamTypes ?? []).map((t) => t.name));
 </script>
@@ -120,4 +121,6 @@
 	{:else}
 		<Empty>The application runs no reactor.</Empty>
 	{/if}
+
+	<Deployment {status} />
 {/if}

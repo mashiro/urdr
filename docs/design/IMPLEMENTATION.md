@@ -184,13 +184,17 @@ The [Quint models](../../proofs/README.md) check separate assumptions.
   by shard and key. The [status](../../internal/cellstate/standing.go) has the
   oldest unresolved event, full parking, waits for a View, unknown sends, passed
   operator skips, the [age and damage of the audit](../../store/foundationdb/operator.go)
-  and the stage of [running operations](../../internal/emission/operations.go).
+  and the stage of [running operations](../../internal/emission/operations.go)
+  with handovers. It also tells whether the
+  [ledgers](../../internal/adminsvc/ledgers.go) that the Cell requires answer.
   The [history](../../internal/cellstate/request.go) pages by target, time and
-  operation ID. [Cell tests](../../celltest/outstanding.go) run on all three
-  Cells. Still open: automatic responses (concurrency limits, probes, separation
-  of a destination), emission changes and View switches in the history, erasure
-  and moves of a handler among the running operations, and the size and
-  contention of retained evidence. The console does not show the new values yet.
+  operation ID and has every stage of an emission change, a handover and a View
+  switch. The console shows all of it. [Cell tests](../../celltest/outstanding.go)
+  run on all three Cells, with [handovers](../../celltest/handover_status.go).
+  Still open: automatic responses (concurrency limits, probes, separation of a
+  destination), erasure among the running operations, unresolved entries inside a
+  ledger, the identity of a skip ledger, and the size and contention of retained
+  evidence. Extensions by `App.Migrate` and retired Views are not in the history.
 
 ## 4. Measurement and acceptance
 

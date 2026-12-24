@@ -24,7 +24,18 @@ export const glossary = {
 	command:
 		'A command decides on a stream’s state and appends the events it decides, or is refused. Commands are the only way events are written.',
 	scheduled:
-		'Commands to run later: timers that event handlers set, or commands an application scheduled. One past its time and not yet run is overdue.'
+		'Commands to run later: timers that event handlers set, or commands an application scheduled. One past its time and not yet run is overdue.',
+	audit:
+		'FoundationDB lets the Cell deliver events only for a while after a check of the whole log. A stale audit starts again with the next pull. A damaged log stops the Cell until it is restored.',
+	ledger:
+		'Evidence that a restore needs, kept outside of every backup. The Cell refuses or fails the work that needs one while it is not there.',
+	oldest: 'The oldest event that the reactor has not passed, or that waits in a parked stream.',
+	fullShards:
+		'Shards with as many parked streams as the reactor allows (WithMaxParked). The next failure there stops the shard.',
+	unknownSends:
+		'Tracked sends without a recorded decision, with those on their way. The destination can have accepted one that takes long.',
+	operatorSkips:
+		'Events that an operator skipped and that the reactor has passed. What it gave up on by itself does not count.'
 } as const;
 
 export type Term = keyof typeof glossary;

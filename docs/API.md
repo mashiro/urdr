@@ -1227,6 +1227,8 @@ return change.Complete(ctx)
   `FailedPrecondition` if this release cannot read a stored event that may
   have claims, or if another group has taken a name or a processing ID that a
   [handover](#handing-a-group-over) needs.
+- Each stage is in the [history](OPERATIONS.md#what-operators-did). Name who
+  runs it with `urdr.WithActor(ctx, actor)`.
 - To change a claim rule, the App registers every stream type that claims in
   the namespace and knows all of their event cases. `BeginEmissionChange`
   fails otherwise and closes nothing.
@@ -1345,7 +1347,9 @@ changes by a new [generation](#tracked-views) instead.
   every reactor and relay. It also has what is
   [unresolved](OPERATIONS.md#what-is-unresolved): the oldest open event, full
   parking, events that wait for a View, sends without a known result, operator
-  skips, the state of the audit and the operations in progress. `app.Check()` checks database connectivity.
+  skips, whether a handover froze the reactor (`Frozen`), the state of the
+  audit, the operations in progress and the ledgers that the Cell requires
+  (`Ledgers`). `app.Check()` checks database connectivity.
 - **Admin server & web console**:
   ```go
   urdr.AdminServer("127.0.0.1:9090",
