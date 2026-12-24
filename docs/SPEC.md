@@ -323,7 +323,8 @@ Every other change is an operation with an ID that the caller chooses:
    after it. An owner with a halted lane has to be repaired first, on whatever
    shard, because the Cell no longer knows its position there. *Activate* then
    makes the new contract the active one on all shards in one transaction.
-4. *Abort* opens the events again under the former contract. It is possible
+4. *Abort* opens the events again under the former contract. It also gives
+   groups that are changing hands back to their former owner. It is possible
    until activation. It is also the way out when an owner has to store a
    closed event before it is done, which the Cell cannot foresee. The change
    reports the failure of the owner while it waits.
@@ -344,6 +345,54 @@ number changes nothing, and the ID of an ended operation never starts
 another one. A restore keeps the contract and a running operation, which the
 new epoch can complete or abort. The Cell runs one operation at a time.
 
+**Handing groups over.** An operation can give a View or an Action another
+registration, and move processing IDs of an Action to new Actions. The Cell
+refuses it at the beginning when the new owners could not go on with the work:
+if the kind, the event union or the place of a View's data changes, if a
+conversion changes that the operation does not change in the contract too, if a
+split would separate work whose order counts across streams or handlers that
+share timers, if a new name or
+processing ID is in use, and if the change drops work without naming it. Two
+stages come between the rebuild and the activation:
+
+1. *Freeze* first stops new grants and renewals of the groups. A worker may
+   finish what it has. Once no grant is valid, the Cell takes the grants away in
+   the transaction that also checks again what the former owner has to finish
+   itself: the events up to the cut whose work the new registration drops or
+   converts in another way, every effect without a known outcome, every
+   omission of a View's update without a result, and for a new shard order every parked stream. If something is left, the former owner goes
+   on until it is done.
+2. *Move* gives each group that splits off the position, the parked streams and
+   the skips of the first one, in pages. A repeated page changes nothing. The
+   copies count as records of the new group from the start, so the deletion of
+   a stream finds them. Nobody works on either group. Steps, timers and effect
+   records need no copy, because their keys have the processing ID and not the
+   group.
+
+*Activate* then changes the registrations, the owners of the processing IDs and
+the contract in one transaction. At every moment the Cell gives grants to at
+most one owner of a processing ID. After the fence, no acknowledgement, step,
+timer or effect record of a former grant gets into the Cell. A request that a
+worker has already sent to another system is outside this rule.
+
+A condition on a View stays with the processing ID. The activation makes the
+group that has the handler a dependent of the View and removes one that has no
+such handler left, in the same transaction. Until then the View asks the former
+group, which has every event that a new owner can still wait for. A switch and
+a handover exclude each other. A stronger condition covers only events after the
+change. The Cell closes these events first, and the former owner finishes the
+stored ones. A new contract of the public generation has to keep the events of
+all dependents.
+
+No skip can begin while a group is frozen. A handler that was required and is
+optional in the new registration counts as dropped work, because it no longer
+promises to handle the events.
+
+Required work that the new registration drops without naming it keeps its
+obligation without an owner. Its events are closed until an operation gives
+the work to a registration that has the handler, or ends it by name. No release
+can pass such an event as out of scope.
+
 A new version of an upcaster changes which state, claims and work follow from
 the stored events. Processes of the former release cannot store events of the
 type afterwards, nor receive work with them. Processes of the new
@@ -361,8 +410,9 @@ release wait in the same way before activation.
 - **Tracked Views** (optional): one generation of a View commits its updates
   together with one record per event, under the View's name, the generation's
   random ID and the event's position. A record is `applied` or `omitted` and
-  never changes, and an event with one is never applied again. A store that
-  supports omissions accepts them only for the public generation. An update
+  never changes, and an event with one is never applied again. The store
+  accepts operator requests only for the public generation. Recovery can
+  restore confirmed omissions into a private generation before publication. An update
   and an omission compete for the same record. The first commit wins. The
   Cell accepts an operator skip only for an opted-in tracked View. It
   first blocks generation changes and new dependencies and checks that
@@ -370,7 +420,10 @@ release wait in the same way before activation.
   an omission the operator records intent outside both databases. Only
   after that ledger confirms the committed result may the Cell release
   the failure and record the operation. Ordinary updates need no ledger
-  access. The stream's
+  access. Registration restores confirmed omissions for surviving events
+  before delivery can start. A new generation must replay applied events
+  to produce its own evidence. A dependent Action must have passed any
+  exclusion before that generation can take over. The stream's
   current event, converted once from the stored bytes, decides whether the View
   applies it. The contract of a generation is immutable and covers the stream
   types, cases, conversion versions, revision and order. The application's database
@@ -473,11 +526,13 @@ release wait in the same way before activation.
   the ID of its generation and how each stream converts stored events. Each Action
   processing ID belongs to one group in the Cell. Registration checks
   ownership, stores the contract and creates all lanes in the same
-  transaction. The stored contract never changes. A mismatch fails
+  transaction. Only an operation that [hands the group
+  over](#emission-contract) changes the stored contract. A mismatch fails
   registration, naming the difference, and a pull with the wrong contract
   receives no grant. A stored contract that is lost, or that contradicts the
   subscriber's lanes, is `DataLoss` and never a free name. `Migrate` fails on a mismatch. `Run` leaves the refused
-  group or reactor out and runs the others. These checks assume trusted
+  group or reactor out and runs the others. A group with another contract
+  stands by until an operation gives it to that process. These checks assume trusted
   workers and a Cell server that supports fixed groups.
 - **Required processing**. `WithRequiredProcessing` makes the required handlers of a
   View or an Action part of the emission contract. A case that a handler
@@ -490,7 +545,7 @@ release wait in the same way before activation.
   It does not prove that a handler wrote its data.
 - **Waiting for a View**. A handler of an Action can require that a tracked View
   has applied the event, in the public generation or in any that the release
-  names. The condition is part of the immutable contract. Registration checks that
+  names. The condition is part of the contract of the group. Registration checks that
   the View applies every event of the handler from the Action's start on. The
   check reads the public generation and the evidence in one snapshot before the
   handler runs and locks nothing afterwards. An event that waits gives back its
@@ -511,8 +566,13 @@ release wait in the same way before activation.
   refuses an Ack that would pass a pending send. The worker can still
   park the stream, and other streams can advance. Even an ignored
   subscriber's undecided send blocks deletion of its source stream. A source
-  restore blocks new attempts for events from an earlier epoch. There is
-  no atomic commit across the two Cells.
+  restore blocks new attempts for events from an earlier epoch. While the
+  subscriber is paused or frozen and no worker holds a grant on its lane,
+  `ReconcileSend` records
+  the destination's decision for the last attempt. One transaction checks the
+  epoch, the stop generation, the send, the attempt and that no other decision
+  exists. It starts no attempt and does not move the subscriber. There is no
+  atomic commit across the two Cells.
 
 - **Fixed Action sends** (`OnSend`) have no record before the send and none
   after a success. The registration fixes the destinations and their contracts,
@@ -524,8 +584,11 @@ release wait in the same way before activation.
   reached count too. Until the decisions of such an event are recorded as
   complete, the Cell refuses to skip it or to delete its stream, also for an
   ignored subscriber. A paused Action without a grant can have them recorded
-  from lookups. That starts no send, passes no event and replaces no record. The
-  end of a lane in a restored backup can be too low, so a restore needs evidence
+  from lookups. That starts no send, passes no event and replaces no record. A
+  handover gives the new owner the same end, held events and records, and
+  refuses other destinations under the processing ID. It takes the handler or
+  one of its cases away only after the former owner has passed all events that
+  this concerns. The end of a lane in a restored backup can be too low, so a restore needs evidence
   from outside the Cell.
 
 - **Reactors** run across shards. Each subscriber advances by acknowledging
@@ -555,7 +618,9 @@ release wait in the same way before activation.
   The owner can collect the result once it has passed the event.
 - **Reactor steps**. A named step records its result under the reactor, source-scoped
   event position and step name. Concurrent attempts can run an effect twice.
-  The first recorded result wins. Step cleanup
+  The first recorded result wins. A worker can record a step or change a timer
+  because of an event only while its grant is valid and holds the event. The
+  same transaction checks both, also for a timer on another shard. Step cleanup
   follows Ack, for a handled event and for a skipped one.
   The Cell does not store a step of an event that is already deleted.
 - **Pausing**. A pause stops new grants on every shard. Work already granted

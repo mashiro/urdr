@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"maps"
+	"time"
 
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/cellatomic"
@@ -42,17 +43,15 @@ func (e emissions) Update(ctx context.Context, fn func(emission.Tx) error) error
 
 // updateEmission is one transaction. The caller holds the lock.
 func (c *Cluster) updateEmission(fn func(emission.Tx) error) error {
-	tx := &emissionTx{c: c, version: c.emission, records: map[string][]byte{}, limits: map[laneKey]*uint64{}}
+	tx := &emissionTx{c: c, version: c.emission, records: map[string][]byte{}}
 	if err := fn(tx); err != nil {
+		if tx.before != nil {
+			c.deliveries = *tx.before
+		}
 		return err
 	}
 	c.emission = tx.version
 	maps.Copy(c.emissionRecords, tx.records)
-	for k, limit := range tx.limits {
-		if l := c.lanes[k]; l != nil {
-			l.limit = limit
-		}
-	}
 	return nil
 }
 
@@ -76,7 +75,16 @@ type emissionTx struct {
 	c       *Cluster
 	version uint64
 	records map[string][]byte
-	limits  map[laneKey]*uint64
+	// before is what the subscribers had, if the transaction changed any.
+	before *deliveries
+}
+
+// change keeps what an error has to bring back.
+func (tx *emissionTx) change() {
+	if tx.before == nil {
+		before := tx.c.deliveries.copy()
+		tx.before = &before
+	}
 }
 
 func (tx *emissionTx) Get(key string) ([]byte, error) {
@@ -158,9 +166,12 @@ func (tx *emissionTx) Open(names []string) error {
 }
 
 func (tx *emissionTx) limit(names []string, at func(shard int) *uint64) {
+	tx.change()
 	for _, name := range names {
 		for j := range tx.c.shards {
-			tx.limits[laneKey{name, j}] = at(j)
+			if l := tx.c.lanes[laneKey{name, j}]; l != nil {
+				l.limit = at(j)
+			}
 		}
 	}
 }
@@ -187,4 +198,97 @@ func (tx *emissionTx) Claim(r *v.CommitAtomicRequest) error {
 		return nil
 	}
 	return tx.c.applyClaims(r)
+}
+
+func (tx *emissionTx) State(shard int, prefix, after string, limit int) ([]*v.StateEntry, error) {
+	return tx.c.scanState(int32(shard), prefix, after, limit), nil
+}
+
+func (tx *emissionTx) Change(shard int, changes ...*v.StateChange) error {
+	tx.change()
+	_, err := tx.c.applyState(v.ApplyStateRequest_builder{Shard: int32(shard), Changes: changes}.Build())
+	return err
+}
+
+func (tx *emissionTx) Known(name string) (bool, error) {
+	for _, key := range cellstate.SubscriberKeys(name) {
+		if tx.c.state[0][key] != nil {
+			return true, nil
+		}
+	}
+	return len(tx.c.owners(name)) > 0, nil
+}
+
+func (tx *emissionTx) SetLanes(name, contractID string, frozen bool) error {
+	tx.change()
+	marker := cellstate.Marker{Paused: tx.c.paused(name), HandlerVersion: tx.c.handlerVersion(name)}
+	if _, err := tx.c.applyState(cellstate.Mark(name, marker)); err != nil {
+		return err
+	}
+	for j := range tx.c.shards {
+		l := tx.c.lanes[laneKey{name, j}]
+		l.contract, l.frozen = contractID, frozen
+		l.Lane = l.Restart(time.Now())
+	}
+	return nil
+}
+
+func (tx *emissionTx) Fence(name string) (bool, error) {
+	for j := range tx.c.shards {
+		if a := tx.c.lanes[laneKey{name, j}].active; a != nil && time.Now().Before(a.expires) {
+			return false, nil
+		}
+	}
+	tx.change()
+	for j := range tx.c.shards {
+		if l := tx.c.lanes[laneKey{name, j}]; l.active != nil {
+			delete(tx.c.grants, l.active.id)
+			l.active = nil
+		}
+	}
+	return true, nil
+}
+
+func (tx *emissionTx) Unresolved(name string) (bool, error) {
+	for j := range tx.c.shards {
+		if len(tx.c.lanes[laneKey{name, j}].Effects) > 0 {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func (tx *emissionTx) Fork(from, to, contractID string) error {
+	tx.change()
+	marker := cellstate.Marker{Paused: tx.c.paused(from)}
+	for j := range tx.c.shards {
+		source := tx.c.lanes[laneKey{from, j}]
+		tx.c.lanes[laneKey{to, j}] = &testLane{contract: contractID, paused: marker.Paused, frozen: true, start: source.start, ack: source.ack, delivered: source.delivered}
+	}
+	_, err := tx.c.applyState(cellstate.Mark(to, marker))
+	return err
+}
+
+func (tx *emissionTx) Drop(name string) error {
+	tx.change()
+	for _, entries := range tx.c.state {
+		maps.DeleteFunc(entries, func(key string, _ *v.StateEntry) bool { return cellstate.GroupKey(key, name, name) != "" })
+	}
+	for _, key := range cellstate.SubscriberKeys(name) {
+		delete(tx.c.state[0], key)
+	}
+	for j := range tx.c.shards {
+		delete(tx.c.lanes, laneKey{name, j})
+	}
+	return nil
+}
+
+func (tx *emissionTx) Owner(id string) (string, error) { return tx.c.processors[id], nil }
+
+func (tx *emissionTx) SetOwner(id, name string) error {
+	tx.change()
+	if tx.c.processors[id] = name; name == "" {
+		delete(tx.c.processors, id)
+	}
+	return nil
 }

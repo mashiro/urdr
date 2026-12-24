@@ -34,6 +34,8 @@ const (
 	RequestHandlerVersion RequestKind = "handler_version"
 	// RequestReconcileFixedSends records what destinations decided.
 	RequestReconcileFixedSends RequestKind = "reconcile_fixed_sends"
+	// RequestReconcileSend records what a destination decided about a send.
+	RequestReconcileSend RequestKind = "reconcile_send"
 )
 
 // Request is what an operator did, as recorded when it was done.
@@ -45,7 +47,8 @@ type Request struct {
 	Position          string
 	// Error is what a skipped event failed with.
 	Error string `json:",omitempty"`
-	// Evidence is why a RequestRebook is safe, as the operator said.
+	// Evidence is why a RequestRebook is safe, as the operator said, or the
+	// command ID and the decision of a RequestReconcileSend.
 	Evidence    string `json:",omitempty"`
 	Actor       string
 	RequestedAt time.Time
@@ -166,6 +169,9 @@ func CheckSubscriber(marker, contract *v.StateEntry, r *v.ApplyStateRequest, res
 		lanes, err := owners()
 		if err != nil {
 			return err
+		}
+		if slices.ContainsFunc(lanes, func(o Owner) bool { return o.Frozen }) {
+			return connect.Errorf(connect.CodeFailedPrecondition, "subscriber %q changes hands: wait for the change to end, or abort it", r.GetSubscriber())
 		}
 		if id := r.GetOmissionContract(); id != "" {
 			g, err := registered(r.GetSubscriber(), contract, lanes)

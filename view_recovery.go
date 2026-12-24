@@ -1,0 +1,127 @@
+package urdr
+
+import (
+	"context"
+	"slices"
+
+	"connectrpc.com/connect/v2"
+
+	v "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/recovery"
+)
+
+// restoreOmissions runs before publication and before workers can start.
+// A new generation replays the updates of its predecessors. Only exclusions
+// survive a restore. A surviving generation needs its own evidence of updates.
+func (t *TrackedView[Tx]) restoreOmissions(ctx context.Context, g ViewGeneration) ([]string, error) {
+	if t.skips == nil {
+		return nil, nil
+	}
+	c := t.r.app.cell
+	last := make([]string, c.Shards())
+	var erasures uint64
+	if err := t.authority(ctx, func(a ViewAuthority) (ViewAuthority, bool) {
+		erasures = a.Erasures
+		return a, false
+	}); err != nil {
+		return nil, err
+	}
+	err := t.skips.VisitSkips(ctx, func(s recovery.ViewSkip, result recovery.SkipResult) error {
+		if s.Source != g.Source || s.View != g.View {
+			return nil
+		}
+		same := s.Generation == g.ID
+		if same && s.Epoch != g.Epoch {
+			return connect.Errorf(connect.CodeDataLoss, "generation %q reused across epochs", g.ID)
+		}
+		if s.Epoch == g.Epoch && (!same || result == recovery.Preparing) {
+			// In the current epoch the original operator can still be
+			// working. Its reservation pins the event until it finishes.
+			return nil
+		}
+		if !same && result == recovery.Applied {
+			return nil
+		}
+		// Do not hold a database connection while reading the Cell. The
+		// erasure counter below fences a deletion between these two reads.
+		event, err := c.ReadEvent(ctx, v.ReadEventRequest_builder{Position: s.Position}.Build())
+		if connect.CodeOf(err) == connect.CodeNotFound {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if event.GetRecord().GetPosition() != s.Position {
+			return connect.NewError(connect.CodeDataLoss, "the event of a View omission changed")
+		}
+		if result == recovery.Preparing {
+			return connect.Errorf(connect.CodeFailedPrecondition, "resolve View omission %q before recovery", s.Operation)
+		}
+		if err := t.restoreResult(ctx, g, erasures, s.Position, result); err != nil {
+			return err
+		}
+		if result == recovery.Omitted {
+			j, err := c.ShardOf(s.Position)
+			if err != nil {
+				return err
+			}
+			if last[j] != "" {
+				cmp, ok := c.ComparePositions(last[j], s.Position)
+				if !ok {
+					return connect.NewError(connect.CodeDataLoss, "incomparable View omissions")
+				}
+				if cmp >= 0 {
+					return nil
+				}
+			}
+			last[j] = s.Position
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(last, func(p string) bool { return p == "" }), nil
+}
+
+func (t *TrackedView[Tx]) restoreResult(ctx context.Context, g ViewGeneration, erasures uint64, pos string, result recovery.SkipResult) error {
+	return t.db.Transact(ctx, func(tx Tx) error {
+		a, err := t.db.Lock(ctx, tx, t.name)
+		if err != nil {
+			return err
+		}
+		if a.Erasures != erasures {
+			return connect.NewError(connect.CodeAborted, "erasure during View recovery: retry registration")
+		}
+		e, err := t.db.Evidence(ctx, tx, g, []string{pos})
+		if err != nil {
+			return err
+		}
+		if e.Epoch != g.Epoch || e.Generation != g {
+			return connect.NewError(connect.CodeFailedPrecondition, "View generation changed during recovery")
+		}
+		prior := e.Results[pos]
+		switch result {
+		case recovery.Applied:
+			if prior == ViewApplied {
+				return nil
+			}
+			if prior == 0 {
+				return connect.Errorf(connect.CodeFailedPrecondition, "missing applied update in %s: rebuild the View as a new generation", t.r.name)
+			}
+		case recovery.Omitted:
+			if prior == 0 {
+				prior, err = t.db.(ViewOmissionStore[Tx]).RestoreOmission(ctx, tx, g, pos)
+				if err != nil {
+					return err
+				}
+			}
+			if prior == ViewOmitted {
+				return nil
+			}
+		case recovery.Preparing:
+			return connect.NewError(connect.CodeFailedPrecondition, "unfinished View omission")
+		}
+		return connect.Errorf(connect.CodeDataLoss, "ledger contradicts the evidence of %s at %s", t.r.name, pos)
+	})
+}

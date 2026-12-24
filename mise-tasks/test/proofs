@@ -7,8 +7,21 @@ cd "${MISE_PROJECT_ROOT:-$(git rev-parse --show-toplevel)}/proofs"
 # The README names the Go code that each model describes. Fail when that
 # code is renamed or deleted, so that somebody looks at the model again.
 missing=0
-refs=$(sed -n '/^| Model/,/^$/p' README.md | grep -oE "\`[A-Za-z0-9./]+\`" | tr -d '`' | sort -u)
+# A focused run needs only the rows for its models.
+refs=$(sed -n '/^| Model/,/^$/p' README.md | awk -v models="$*" '
+    BEGIN { n = split(models, names, " ") }
+    {
+        selected = !n
+        for (i = 1; i <= n; i++)
+            if (index($0, "(" names[i] ".qnt)")) selected = 1
+        while (selected && match($0, /`[A-Za-z0-9.\/]+`/)) {
+            print substr($0, RSTART + 1, RLENGTH - 2)
+            $0 = substr($0, RSTART + RLENGTH)
+        }
+    }
+' | sort -u)
 while IFS= read -r ref; do
+    [[ -n $ref ]] || continue
     dir=${ref%.*} name=${ref##*.}
     case $ref in
         Test* | Fuzz*) files=(':(top,glob)**/*_test.go') ;;

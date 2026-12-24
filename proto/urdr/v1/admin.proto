@@ -285,14 +285,15 @@ message ListRequestsResponse {
   repeated Request requests = 1;
 }
 
-// A pause, a resume, a skip, an unschedule or a move to another handler
-// version, as recorded when it was done.
+// What an operator did to a reactor, a scheduled command or a tracked send, as
+// recorded when it was done.
 message Request {
   uint64 id = 1;
   RequestKind kind = 2;
   // The reactor's name, or the key of the scheduled command it was about.
   string name = 3;
-  // The opaque position of the event a skip gave up on.
+  // The opaque position of the event that a skip gave up on, or that the
+  // reconciled send belongs to.
   string position = 4;
   // What that event last failed with.
   string error = 5;
@@ -304,7 +305,8 @@ message Request {
   google.protobuf.Timestamp requested_at = 7;
   // The version SetReactorHandlerVersion selected.
   uint64 handler_version = 8;
-  // Why the operator said that RebookScheduledCommand is safe.
+  // Why the operator said that RebookScheduledCommand is safe, or the command
+  // ID of a reconciled send and what its destination decided.
   string evidence = 9;
   // Stable ID for an operator omission, including a recovered update.
   string omission_operation = 61;
@@ -328,6 +330,8 @@ enum RequestKind {
   REQUEST_KIND_HANDLER_VERSION = 5;
   // Recovery of a View update that committed before an operator omission.
   REQUEST_KIND_VIEW_APPLIED = 6;
+  // urdr.RemoteCommand.ReconcileSend; its name is the Action's.
+  REQUEST_KIND_RECONCILE_SEND = 9;
   // urdr.Action.ReconcileFixedSends recorded what destinations decided about
   // an event.
   REQUEST_KIND_RECONCILE_FIXED_SENDS = 80;

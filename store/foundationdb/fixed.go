@@ -172,11 +172,12 @@ func (g *gateway) checkSettled(tx fdb.ReadTransaction, j int, keys []string) err
 }
 
 // checkUnsent refuses to delete events that a lane was given and has not
-// passed, while the outcome of their fixed sends may be unknown. The lane comes
+// passed, while the outcome of their fixed sends may be unknown. A handover can
+// change the contract, so the deletion conflicts with that. The lane comes
 // from a snapshot, and a later grant can reach more of the stream, so a
 // deletion that gets this far conflicts with the deliveries of the lane.
 func (g *gateway) checkUnsent(tx fdb.Transaction, name string, j int, l lane, ref store.StreamRef) error {
-	stored, err := g.readState(tx.Snapshot(), 0, []string{cellstate.ContractKey(name)})
+	stored, err := g.readState(tx, 0, []string{cellstate.ContractKey(name)})
 	if err != nil {
 		return err
 	}

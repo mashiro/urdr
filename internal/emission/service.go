@@ -42,6 +42,28 @@ type Tx interface {
 	// It is not while a shard with an end has a parked stream, whatever the
 	// position of the event.
 	Handled(name string, ends []string) (bool, error)
+	// State returns a page of the state entries of a shard in key order.
+	State(shard int, prefix, after string, limit int) ([]*v.StateEntry, error)
+	// Change applies changes to the state of a shard, like ApplyState.
+	Change(shard int, changes ...*v.StateChange) error
+	// Known tells whether there is anything of a subscriber.
+	Known(name string) (bool, error)
+	// SetLanes gives every lane of a started group a contract, and stops or
+	// allows new grants and renewals. Failures count in a new generation.
+	SetLanes(name, contractID string, frozen bool) error
+	// Fence ends the grants of a frozen group. It ends none and returns false
+	// while one of them has not expired.
+	Fence(name string) (bool, error)
+	// Unresolved tells whether an effect of a group has no known outcome.
+	Unresolved(name string) (bool, error)
+	// Fork starts a frozen group without failures or parked streams at the
+	// position of another one. It takes the same events for delivered.
+	Fork(from, to, contractID string) error
+	// Drop removes a group that Fork started, with all that it has.
+	Drop(name string) error
+	// Owner returns the group of a processing ID, or nothing. SetOwner changes it.
+	Owner(processingID string) (string, error)
+	SetOwner(processingID, name string) error
 	// Claim records the claims of one stream in the namespaces as they are. It
 	// leaves out a stream that is deleted.
 	Claim(*v.CommitAtomicRequest) error
@@ -264,7 +286,7 @@ func extended(tx Tx, state *v.EmissionState, active, declared *v.EmissionContrac
 func owned(tx Tx, active, declared *v.EmissionContract) (*v.EmissionContract, error) {
 	waiting := map[string]bool{}
 	for _, r := range declared.GetRequired() {
-		if held(active, r) != nil {
+		if len(pending(active, r)) == 0 {
 			continue
 		}
 		err := checkOwner(tx, find(declared, r.GetStreamType()), r)
@@ -324,7 +346,7 @@ func remembered(tx Tx) written {
 func checkOwners(tx Tx, active, next *v.EmissionContract) error {
 	owners := map[string]*v.RequiredProcessing{}
 	for _, r := range next.GetRequired() {
-		if r.GetUntilOperation() != 0 {
+		if r.GetUntilOperation() != 0 || r.GetContractId() == "" {
 			continue
 		}
 		if id := r.GetProcessingId(); id != "" {
@@ -333,7 +355,7 @@ func checkOwners(tx Tx, active, next *v.EmissionContract) error {
 			}
 			owners[id] = r
 		}
-		if held(active, r) != nil {
+		if slices.ContainsFunc(active.GetRequired(), func(a *v.RequiredProcessing) bool { return proto.Equal(a, r) }) {
 			continue
 		}
 		if err := checkOwner(tx, find(next, r.GetStreamType()), r); err != nil {
@@ -377,12 +399,15 @@ func (s *Service) BeginEmissionChange(ctx context.Context, r *v.BeginEmissionCha
 	if err != nil {
 		return nil, err
 	}
+	if err := checkGroups(r.GetGroups()); err != nil {
+		return nil, err
+	}
 	var op *v.EmissionOperation
 	for op == nil {
 		var prepared string
 		// Store the new contract before the writers have to wait.
 		err := s.store.Update(ctx, func(tx Tx) error {
-			known, _, p, err := begin(tx, id, declared, r.GetEnded())
+			known, _, p, err := begin(tx, id, declared, r)
 			op, prepared = known, ""
 			if err != nil || known != nil {
 				return err
@@ -401,7 +426,7 @@ func (s *Service) BeginEmissionChange(ctx context.Context, r *v.BeginEmissionCha
 			if err := tx.Stop(); err != nil {
 				return err
 			}
-			known, state, p, err := begin(tx, id, declared, r.GetEnded())
+			known, state, p, err := begin(tx, id, declared, r)
 			if err != nil || known != nil {
 				op = known
 				return err
@@ -413,7 +438,7 @@ func (s *Service) BeginEmissionChange(ctx context.Context, r *v.BeginEmissionCha
 				Closed: p.closed, ClosedNamespaces: p.rebuild, OperationNumber: state.GetOperationNumber() + 1, OperationId: id}.Build()
 			op = v.EmissionOperation_builder{Id: id, Number: next.GetOperationNumber(), Stage: v.EmissionOperation_STAGE_CLOSING,
 				ContractId: prepared, Closed: p.closed, Namespaces: p.rebuild, ClaimingTypes: p.claiming,
-				Rebuilt: len(p.claiming) == 0, Draining: p.draining, Version: next.GetVersion()}.Build()
+				Rebuilt: len(p.claiming) == 0, Draining: p.draining, Groups: p.groups, Version: next.GetVersion()}.Build()
 			if err := save(tx, operationKey+id, op); err != nil {
 				return err
 			}
@@ -451,7 +476,7 @@ func (s *Service) BeginEmissionChange(ctx context.Context, r *v.BeginEmissionCha
 }
 
 // begin returns the operation if it exists, or else what it would do.
-func begin(tx Tx, id string, declared *v.EmissionContract, ended []*v.EndedProcessing) (*v.EmissionOperation, *v.EmissionState, *plan, error) {
+func begin(tx Tx, id string, declared *v.EmissionContract, r *v.BeginEmissionChangeRequest) (*v.EmissionOperation, *v.EmissionState, *plan, error) {
 	state, active, err := current(tx.Get)
 	if err != nil {
 		return nil, nil, nil, err
@@ -468,28 +493,51 @@ func begin(tx Tx, id string, declared *v.EmissionContract, ended []*v.EndedProce
 	}
 	number := state.GetOperationNumber() + 1
 	if found {
-		if op.GetStage() != v.EmissionOperation_STAGE_CLOSING && op.GetStage() != v.EmissionOperation_STAGE_CLOSED {
+		if !running(op) {
 			return op, state, nil, nil
 		}
 		number = op.GetNumber()
 	} else if state.GetOperationId() != "" {
 		return nil, nil, nil, conflict("the operation %q runs in this Cell: complete or abort it first", state.GetOperationId())
 	}
-	p, err := change(active, declared, ended, remembered(tx), number)
+	moves, err := readMoves(tx, r.GetGroups())
 	if err != nil {
 		return nil, nil, nil, err
+	}
+	p, err := change(active, declared, r.GetEnded(), moves, remembered(tx), number)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	if err := moves.waits(planned{tx, moves}, p); err != nil {
+		return nil, nil, nil, err
+	}
+	for _, m := range moves {
+		p.groups = append(p.groups, v.GroupMove_builder{Change: m.change, FromContractId: cellstate.ContractID(m.from)}.Build())
 	}
 	contract, _, err := ContractID(p.contract)
 	if err != nil {
 		return nil, nil, nil, err
 	}
 	if found {
-		if contract != op.GetContractId() {
+		if contract != op.GetContractId() || !slices.EqualFunc(p.groups, op.GetGroups(), func(a, b *v.GroupMove) bool { return proto.Equal(a, b) }) {
 			return nil, nil, nil, conflict("the operation %q started with other declarations: abort it and use another ID", id)
 		}
 		return op, state, nil, nil
 	}
-	return nil, state, p, checkOwners(tx, active, p.contract)
+	if err := moves.free(tx, true); err != nil {
+		return nil, nil, nil, err
+	}
+	return nil, state, p, checkOwners(planned{tx, moves}, active, p.contract)
+}
+
+// running tells whether the operation can still end either way.
+func running(op *v.EmissionOperation) bool {
+	switch op.GetStage() {
+	case v.EmissionOperation_STAGE_CLOSING, v.EmissionOperation_STAGE_CLOSED, v.EmissionOperation_STAGE_FREEZING, v.EmissionOperation_STAGE_FROZEN:
+		return true
+	case v.EmissionOperation_STAGE_UNSPECIFIED, v.EmissionOperation_STAGE_ACTIVATED, v.EmissionOperation_STAGE_ABORTED:
+	}
+	return false
 }
 
 // stage runs fn on an operation after comparing the epoch, ID and number. A
@@ -598,7 +646,7 @@ func (s *Service) end(ctx context.Context, at *v.EmissionStage, last v.EmissionO
 		if op.GetStage() == last {
 			return nil // The answer got lost.
 		}
-		if op.GetStage() != v.EmissionOperation_STAGE_CLOSING && op.GetStage() != v.EmissionOperation_STAGE_CLOSED {
+		if !running(op) {
 			return conflict("the operation %q has already ended", op.GetId())
 		}
 		active, err := readContract(tx.Get, state.GetContractId())
@@ -611,7 +659,17 @@ func (s *Service) end(ctx context.Context, at *v.EmissionStage, last v.EmissionO
 			if err != nil {
 				return err
 			}
-			if err := ready(tx, op, active, contract); err != nil {
+			moves, err := operationMoves(tx, op)
+			if err != nil {
+				return err
+			}
+			if err := ready(tx, op, moves, active, contract); err != nil {
+				return err
+			}
+			if err := moves.install(tx, contract); err != nil {
+				return err
+			}
+			if err := giveUp(tx, moves, active, contract, op.GetNumber()); err != nil {
 				return err
 			}
 			next.SetContractId(op.GetContractId())
@@ -619,6 +677,9 @@ func (s *Service) end(ctx context.Context, at *v.EmissionStage, last v.EmissionO
 				drop = append(drop, cellatomic.StoredNamespace(ns, generationOf(active, ns)))
 			}
 		} else {
+			if err := undo(tx, op); err != nil {
+				return err
+			}
 			for _, ns := range op.GetNamespaces() {
 				drop = append(drop, cellatomic.StoredNamespace(ns, op.GetNumber()))
 			}
@@ -648,10 +709,25 @@ func generationOf(c *v.EmissionContract, namespace string) uint64 {
 
 // ready checks everything that the new contract relies on once more, in the
 // transaction that activates it.
-func ready(tx Tx, op *v.EmissionOperation, active, next *v.EmissionContract) error {
-	if op.GetStage() != v.EmissionOperation_STAGE_CLOSED {
+func ready(tx Tx, op *v.EmissionOperation, moves handover, active, next *v.EmissionContract) error {
+	switch {
+	case op.GetStage() == v.EmissionOperation_STAGE_CLOSING:
 		return conflict("the operation %q has not found the end of every shard: begin it again", op.GetId())
+	case len(moves) > 0 && (op.GetStage() != v.EmissionOperation_STAGE_FROZEN || !op.GetMoved()):
+		return conflict("the operation %q has not taken over all work of its groups", op.GetId())
 	}
+	if err := drained(tx, op, active); err != nil {
+		return err
+	}
+	if err := moves.free(tx, false); err != nil {
+		return err
+	}
+	return checkOwners(planned{tx, moves}, active, next)
+}
+
+// drained checks that the former owners are done with everything before the
+// cut, and that the claims are rebuilt.
+func drained(tx Tx, op *v.EmissionOperation, active *v.EmissionContract) error {
 	if !op.GetRebuilt() {
 		return conflict("the claims in %s are not rebuilt", strings.Join(op.GetNamespaces(), ", "))
 	}
@@ -672,7 +748,7 @@ func ready(tx Tx, op *v.EmissionOperation, active, next *v.EmissionContract) err
 			return damaged(name, "repair only what is named here, also on a shard without events", err)
 		}
 		for _, r := range active.GetRequired() {
-			if g != nil && r.GetSubscriber() == name && r.GetUntilOperation() == 0 && r.GetContractId() != cellstate.ContractID(g) {
+			if g != nil && r.GetSubscriber() == name && r.GetUntilOperation() == 0 && r.GetContractId() != "" && r.GetContractId() != cellstate.ContractID(g) {
 				return conflict("%q has another contract than the processing that the change waits for: abort the change", name)
 			}
 		}
@@ -685,7 +761,7 @@ func ready(tx Tx, op *v.EmissionOperation, active, next *v.EmissionContract) err
 			return draining(name, op)
 		}
 	}
-	return checkOwners(tx, active, next)
+	return nil
 }
 
 // dropClaims frees the space of claims that no version refers to. It is

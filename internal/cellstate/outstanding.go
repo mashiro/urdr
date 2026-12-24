@@ -28,7 +28,7 @@ type outstanding struct {
 // A nil entry removes the key when the decision becomes final.
 func Outstanding(name string, r *v.EffectRecord) (string, *v.StateEntry) {
 	s := r.GetSend()
-	key := OutstandingPrefix + s.GetResend().GetCommandId()
+	key := SendMarker(s)
 	if r.HasDecision() {
 		return key, nil
 	}

@@ -7,6 +7,7 @@ import "google/protobuf/timestamp.proto";
 import "urdr/v1/admin.proto";
 import "urdr/v1/decision.proto";
 import "urdr/v1/emission.proto";
+import "urdr/v1/group.proto";
 
 option go_package = "github.com/mashiro/urdr/gen/urdr/v1;urdrv1";
 
@@ -439,75 +440,6 @@ message PullDeliveryResponse {
   uint32 park_room = 6;
 }
 
-// GroupContract pins the handlers before a View or Action can pull.
-// The order of handlers is significant. Worker count is local to each App.
-// The Cell stores it at the first registration to report what differs later.
-// A new field also needs a place in cellstate.ContractID.
-message GroupContract {
-  bool view = 1;
-  uint64 revision = 2;
-  repeated GroupHandler handlers = 3;
-  // A shard-ordered group never parks a stream to deliver later events.
-  bool shard_order = 4;
-  bool batch = 5;
-  // Set for a tracked View. It identifies the one place in the application's
-  // database that holds the data and the evidence of this generation, so that
-  // the progress cannot continue over another place.
-  string generation = 50;
-  // Only a tracked View with durable evidence can allow operator omissions.
-  bool allow_omission = 61;
-  // How long an Action retries before skipping an event with only optional handlers.
-  int64 give_up_after_nanos = 63;
-  // The Action records operator and automatic skips outside the backup.
-  bool durable_skips = 64;
-}
-
-message GroupHandler {
-  string stream_type = 1;
-  string event_union = 2;
-  repeated string cases = 3;
-  // Required for Actions. Views have no effect identity.
-  string processing_id = 4;
-  // The rules that convert stored events before the cases are compared. Empty
-  // without any. The Cell compares it and does not interpret it.
-  string conversion = 50;
-  // The handler of this group that owns the timers this one changes, by its
-  // processing ID. Empty for timers of its own. Handlers that share timers
-  // cannot move to different groups.
-  string timer_owner = 51;
-  // The handler may decline its own work without skipping the event.
-  bool optional_processing = 62;
-  // The tracked Views that must have applied an event before an Action gets
-  // it, sorted by name.
-  repeated ViewWait waits = 70;
-  // The handler sends to these destinations without a record before the send,
-  // sorted by name. A delivered event stays protected until the handler has
-  // passed it or its decisions are recorded.
-  repeated FixedDestination fixed_sends = 80;
-}
-
-// FixedDestination is all that a send without a record has to repeat. Another
-// value needs another processing ID, as the old one can still have sends that
-// only the destination knows.
-message FixedDestination {
-  string name = 1;
-  string procedure = 2;
-  // The contract of the destination. It never forgets an outcome.
-  string source = 3;
-  string epoch = 4;
-  string operation = 5;
-  string target_rules = 6;
-}
-
-// ViewWait makes an Action wait until a tracked View has applied the event.
-message ViewWait {
-  // The name of the View without a generation. The Action waits for the same
-  // event only, so the View must apply all of the handler's cases.
-  string view = 1;
-  // The generation that applied the event must also be public.
-  bool public = 2;
-}
-
 message StartSubscriberRequest {
   string subscriber = 1;
   // Only the first registration chooses the initial checkpoint. Without a
@@ -528,6 +460,9 @@ message StartSubscriberRequest {
   // position belongs to other handlers. A subscriber that has not started has
   // neither, so the App can try again. Unset when the App does not know it.
   optional string from_contract_id = 6;
+  // Latest confirmed omission on each affected shard when a tracked View
+  // restores its evidence from the ledger. No lane advances.
+  repeated string restored_omissions = 7;
 }
 message StartSubscriberResponse {
   // The current version after this call.
@@ -611,6 +546,11 @@ service CellStateService {
   rpc GetState(GetStateRequest) returns (GetStateResponse);
   rpc ScanState(ScanStateRequest) returns (ScanStateResponse);
   rpc ApplyState(ApplyStateRequest) returns (ApplyStateResponse);
+  // ApplyDelivery changes the steps of an event that a Reactor handles, in the
+  // transaction that checks its grant. FailedPrecondition once the grant is not
+  // valid any more, and Aborted when an entry has another version, as for
+  // ApplyState. RecordEffect records the steps of an Action.
+  rpc ApplyDelivery(ApplyDeliveryRequest) returns (ApplyDeliveryResponse);
   // Order a tracked send and its outcome against revocation of the grant.
   rpc RecordEffect(RecordEffectRequest) returns (RecordEffectResponse);
   // Record what destinations decided about sends that had no record before.
@@ -619,6 +559,10 @@ service CellStateService {
   rpc RecordFixedSends(RecordFixedSendsRequest) returns (RecordFixedSendsResponse);
   // How far one shard of a subscriber was delivered.
   rpc ReadDelivered(ReadDeliveredRequest) returns (ReadDeliveredResponse);
+  // Record what the destination decided about an unresolved send of a paused
+  // subscriber. It starts no attempt, acknowledges nothing and replaces no
+  // decision.
+  rpc ReconcileEffect(ReconcileEffectRequest) returns (ReconcileEffectResponse);
   // Change one timer, its due index and the record of the change together.
   // ApplyState refuses these entries.
   rpc ChangeTimer(ChangeTimerRequest) returns (ChangeTimerResponse);
@@ -907,6 +851,23 @@ message ReadDeliveredResponse {
   string end_position = 2;
 }
 
+message ReconcileEffectRequest {
+  string subscriber = 1;
+  string source_epoch = 2;
+  // GetStateResponse.generation of the pause that the operator relies on.
+  uint64 generation = 3;
+  // The send and its last attempt as the Cell has them.
+  EffectSend send = 4;
+  uint64 attempt = 5;
+  // The destination's final decision about that request.
+  Decision decision = 6;
+  string actor = 7;
+}
+
+message ReconcileEffectResponse {
+  EffectRecord record = 1;
+}
+
 message StateEntry {
   string key = 1;
   bytes value = 2;
@@ -966,6 +927,19 @@ message ApplyStateRequest {
   string omission_contract = 61;
 }
 message ApplyStateResponse {}
+
+message ApplyDeliveryRequest {
+  // The epoch of the grant. The call fails with FailedPrecondition after a
+  // restore.
+  string source_epoch = 1;
+  string subscriber = 2;
+  string grant_id = 3;
+  // The event. Its shard holds the steps.
+  string position = 4;
+  // Apply all in order, or none.
+  repeated StateChange changes = 5;
+}
+message ApplyDeliveryResponse {}
 
 // CellAtomicService records one command on one or two streams. The first
 // stream owns the outcome, including the versions of both streams.

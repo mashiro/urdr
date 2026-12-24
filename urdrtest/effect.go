@@ -60,6 +60,35 @@ func (c *Cluster) RecordEffect(ctx context.Context, r *v.RecordEffectRequest) (*
 	return out, nil
 }
 
+// ApplyDelivery changes the steps of an event that a Reactor handles.
+func (c *Cluster) ApplyDelivery(ctx context.Context, r *v.ApplyDeliveryRequest) (*v.ApplyDeliveryResponse, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	steps, err := cellstate.DeliveredSteps(c, r)
+	if err != nil {
+		return nil, err
+	}
+	if err := emission.CheckState(c.Epoch(), r); err != nil {
+		return nil, err
+	}
+	if err := c.lock(); err != nil {
+		return nil, err
+	}
+	defer c.mu.Unlock()
+	_, granted, err := c.granted(r.GetSubscriber(), r.GetGrantId(), r.GetPosition())
+	if err != nil {
+		return nil, cellstate.StaleSteps(err)
+	}
+	if err := granted.CheckSteps(r.GetPosition()); err != nil {
+		return nil, err
+	}
+	if _, err := c.applyState(steps); err != nil {
+		return nil, err
+	}
+	return &v.ApplyDeliveryResponse{}, nil
+}
+
 // granted reads what allows the holder of a grant to act on one of its events.
 func (c *Cluster) granted(name, id, pos string) (j int32, out cellstate.Granted, err error) {
 	k, ok := c.grants[id]
@@ -78,4 +107,47 @@ func (c *Cluster) granted(name, id, pos string) (j int32, out cellstate.Granted,
 	}
 	out.Event, err = c.reader(k.shard, after, end)(pos)
 	return j, out, err
+}
+
+// ReconcileEffect records what the destination of a send decided while its
+// subscriber is paused or frozen.
+func (c *Cluster) ReconcileEffect(ctx context.Context, r *v.ReconcileEffectRequest) (*v.ReconcileEffectResponse, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if err := cellstate.CheckReconcile(r); err != nil {
+		return nil, err
+	}
+	name, send := r.GetSubscriber(), r.GetSend()
+	if err := c.lock(); err != nil {
+		return nil, err
+	}
+	defer c.mu.Unlock()
+	if err := emission.CheckState(c.Epoch(), r); err != nil {
+		return nil, err
+	}
+	shard, err := c.ShardOf(send.GetPosition())
+	if err != nil {
+		return nil, err
+	}
+	j, l := int32(shard), c.lanes[laneKey{name, shard}]
+	if l == nil {
+		return nil, cellstate.NoLane(name)
+	}
+	key, marker := cellstate.EffectKey(send), cellstate.SendMarker(send)
+	out, change, err := cellstate.StoppedLane{
+		Stopped: l.paused || l.frozen, Granted: l.active != nil && time.Now().Before(l.active.expires),
+		Generation: c.state[0][cellstate.GenerationKey(name)].GetVersion(), Effects: l.Effects,
+		Record: c.state[j][key], Marker: c.state[j][marker],
+	}.Reconcile(shard, r)
+	if err != nil || change == nil {
+		return out, err
+	}
+	if _, err := c.applyState(v.ApplyStateRequest_builder{Shard: j, Changes: []*v.StateChange{change.Audit}}.Build()); err != nil {
+		return nil, err
+	}
+	l.Effects = change.Effects
+	c.state[j][key] = change.Record
+	delete(c.state[j], marker)
+	return out, nil
 }

@@ -389,14 +389,17 @@ that of the process: the group kind, revision, order, batch mode, place in the
 application's database, and by handler the stream type, event union, cases,
 conversion and processing ID. It contains
 names from the application's code and no event data. Restore the matching
-registration or use a new name.
+registration, use a new name, or [hand the group
+over](#handing-a-view-or-an-action-over).
 
-`App.Run` logs the error, leaves that group out and runs the others. It does
-the same for a Reactor that uses the name of a View or Action, for a registration the
-Cell finds invalid or damaged, and for a Reactor that has not started and
-copies its position from a group that was left out. The group's `Err`
-returns the reason and `urdr.stopped` is 1 in that process. Restart the
-process after the repair. Failures that can pass, such as an unreachable
+`App.Run` logs the error, leaves that group out and runs the others. The
+group's `Err` returns the reason and `urdr.stopped` is 1 in that process. The
+process asks the Cell again every second, and starts the group once an
+operation gives it to this release. `Run` also leaves out a Reactor that uses
+the name of a View or Action, a registration the Cell finds invalid or
+damaged, and a Reactor that has not started and copies its position from a
+group that was left out. Restart the process after repairing one of these.
+Failures that can pass, such as an unreachable
 Cell or a source that has not started, are retried and hold back the workers
 of that `Run`. While it waits for a source, it still gives its other
 reactors and groups their place in the log, so that processes which copy
@@ -605,9 +608,12 @@ was omitted has failed, and only a rebuild of the View brings lost evidence back
 Such an Action stays a dependency of the View, also when no release has it any
 more. A switch waits for its open events and names it in the log, and `Retire`
 refuses to drop evidence that it needs. Events that match it go on being stored
-after it is gone. So if you replace the Action by one with another name, let the
-old one run beside it as long as you want to switch the View. urdr cannot remove
-an Action from the Cell yet.
+after it is gone. Before you give up the Action, [hand it
+over](#handing-a-view-or-an-action-over) to a release whose handler has no
+condition, or that leaves this handler out and names it in
+`WithEndedProcessing`. The View no longer waits for it then.
+`WithEndedProcessing` without the handover keeps the dependency. urdr cannot
+remove an Action from the Cell yet.
 
 The evidence grows by one row per event and generation. To remove a View with all
 its generations, stop
@@ -629,8 +635,10 @@ processing for the case, it can be stored only after
 [an operation](#changing-the-emission-contract).
 
 A View registered with `Observe` or `ObserveBatch` takes every case of its
-event union. A release with one more case therefore needs a new View name.
-[Tracked Views](#adding-an-event-case-to-a-tracked-view) have another procedure.
+event union. A release with one more case therefore [takes the View
+over](#handing-a-view-or-an-action-over), or uses a new View name to build the
+read model again. [Tracked Views](#adding-an-event-case-to-a-tracked-view) have
+another procedure. With a new name:
 
 1. In the release that adds the case, register the View under a new name
    with a new destination, for example `totals-2`. Keep the default start,
@@ -705,6 +713,54 @@ plan it for a time when commands of these types may fail for a while.
    reactors take no more events of a changed upcaster.
    [Rebuild](#rebuilding-a-lost-view) each tracked View of that stream type.
 
+#### Handing a View or an Action over
+
+A release that registers a View or an Action in another way takes it over with
+`urdr.WithReplace` or `urdr.WithSplit` on
+[an operation](API.md#handing-a-group-over). The steps above stay the same.
+
+1. Deploy the new release next to the old one. Its groups stand by, and
+   `urdr.stopped` is 1 for them. Do not run `Migrate` of the new release yet,
+   which fails.
+2. Run the operation. `Complete` stops the groups of the old release, waits for
+   its workers and activates the new ones. A crashed worker delays it until its
+   lease of 10 seconds is over.
+3. Run `Migrate` of the new release. Its processes that stand by start the
+   groups within a second or two. Stop the old release. Its workers have
+   stopped taking events by then.
+
+Between the freeze and the activation nobody works on these groups. If the
+process that runs `Complete` stops there, they stand still and `urdr.lag`
+grows. Run the same code with the same ID, or abort. Both work from any process
+and after a restore, which the operation survives.
+
+To go back, run an operation with `WithReplace` from the old release, with a new
+ID. If the new release has required work that the old one does not know, the
+new release has to handle what is stored, so keep it running. Afterwards
+commands that store such an event fail with `Unavailable` until a release with
+the handler takes the group over again, or an operation ends the work with
+`WithEndedProcessing`. A split cannot be undone this way, because a processing ID
+cannot go back into the group that it came from. To go back to the former code
+then, release it with both groups.
+
+Skips of failed events are refused with `FailedPrecondition` while the groups
+stand still. Skip before the operation or after it. Handlers that share timers
+with `WithTimersOf` cannot be split into two Actions. `BeginEmissionChange` says
+which ones and closes nothing. A switch of a View and a handover exclude each
+other, so finish or abort one before you begin the other.
+
+| `Complete` waits and says | What to do |
+| --- | --- |
+| A worker still has a grant | It is in a handler. Wait, or stop that process. Its lease ends 10 seconds later at most |
+| A View or an Action has sent a request without a known outcome | The old release has to find out, so leave it running and repair the [destination](#tracked-action-sends) |
+| A View or an Action has not handled the events before the change | Work of theirs ends, or its events are converted in another way. Repair or resume the old group |
+| An operator omits an event of a View | Repeat [the skip](#operator-skips-for-tracked-views) in the old release with the same ID until it has a result |
+| A View or an Action has a parked stream, and its new registration keeps the order of the shard | Repair the failure in the old release |
+
+If `Complete` or `AbortEmissionChange` returns `DataLoss` and names a View or an
+Action that changes hands, neither can go on before the record is
+[repaired](#repairing-the-records-of-a-subscriber).
+
 **Required processing that stores closed events.** An Action can send a
 command that stores an event of the stream type that the change closes. While
 it has an event to handle from before the change, the two wait for each
@@ -740,7 +796,7 @@ Lookups in the namespace fail for that time. Other stream types go on.
 | `Complete` returns `FailedPrecondition` naming a stored event | This release does not know the event and cannot tell what it claims. The operation is aborted. Use a release that knows the case, and a new ID |
 | Commands or `Migrate` return `DataLoss` naming an emission record, or another version of the contract | A record of the contract is lost or damaged. Nothing wrong is stored meanwhile. Stop the writers and restore all records and control records of one backup together with the log |
 | `BeginEmissionChange` returns `FailedPrecondition` naming another operation | The Cell runs one at a time. Complete or abort that one |
-| `BeginEmissionChange` returns `FailedPrecondition` for the change itself | An event union cannot change, a stored case cannot change its number or name, and required processing cannot move to another owner. A release that changes a claim rule has to register every stream type that claims in the namespace, with all of its cases. Nothing was closed |
+| `BeginEmissionChange` returns `FailedPrecondition` for the change itself | An event union cannot change, a stored case cannot change its number or name, and required processing moves only with [its group](#handing-a-view-or-an-action-over). A release that changes a claim rule has to register every stream type that claims in the namespace, with all of its cases. Nothing was closed |
 
 An ID belongs to its change for good. The rebuilt claims
 replace the old ones, which the Cell removes after the activation. If the
@@ -961,7 +1017,7 @@ evidence in a restore. Repeating a command under a new ID can repeat the work.
 Account for one permanent record per prepared decision, including rejections.
 The Cell writes it in the outcome transaction. The key is a 32-byte digest
 and the value is 41 or 49 bytes before database overhead. Shortening outcome
-retention does not remove these records. PostgreSQL schema 27 requires a
+retention does not remove these records. PostgreSQL schema 29 requires a
 new database. FoundationDB layout 37 requires a new domain and source.
 
 ### Steps after a deletion
@@ -1032,7 +1088,7 @@ databases and backups together. Do not clear those markers.
 
 ### PostgreSQL schema version
 
-This version needs schema 19 and refuses a database of any other schema
+This version needs schema 28 and refuses a database of any other schema
 version without changing it. The positions that earlier versions stored, in
 `caused_by`, steps and failures, are written another way, and there is no
 conversion. Start with a new database. Keep the old database with the version
@@ -1532,6 +1588,42 @@ A send can finish or a new one can start between pages. To inventory an
 unchanging set, stop workers first. A missing row proves neither delivery
 nor rejection.
 
+#### Reconcile a send of a paused Action
+
+Normally the worker that gets the event again asks the destination and
+records the answer. While the Action has to stay stopped, for example
+after a restore, an operator can record it instead. Build a tool from the application's own registrations that opens
+the source Cell and calls `RemoteCommand.ReconcileSend` with each row of
+`ListPendingSends`. Use the `RemoteCommand` and credentials that the Action
+sends with, and name the operator with `urdr.WithActor`.
+
+1. Pause the Action. After a restore it is already paused. If a grant
+   issued before an ownership change has made a send during the freeze,
+   the freeze itself supplies the stop. Fetch fresh evidence after each
+   change of generation.
+2. Wait until its workers returned their grants. A worker that still handles
+   an event keeps its grant, and one that crashed loses it after about ten
+   seconds. Until then the call fails with FailedPrecondition.
+3. Call `ReconcileSend` for each pending send. It asks the destination for the
+   recorded decision, and the Cell stores it if the pause, the send and its
+   last attempt are still the same. Repeat the call if the answer is lost.
+4. Resume the Action or complete the handover. Its handler runs again,
+   gets the recorded decisions
+   and finishes the rest of the event. Only then is the event acknowledged.
+
+| Error | Meaning |
+| --- | --- |
+| FailedPrecondition | The Action is running or a worker has a grant. The destination has not decided. The row belongs to another Action, destination or request. The Cell has another decision. The message says which. |
+| Aborted | The Action was paused again or the attempt changed. List the sends again. |
+| NotFound | The Cell has no record of the send, for example because a restore removed it. |
+
+Reconciling never sends the command, passes the event or replaces a decision.
+A destination without a decision leaves the send open, since a delayed
+request can still arrive. When a refusal contradicts what the destination
+says, leave the Action paused and find out why. `urdr requests` lists each
+recorded reconciliation and its operator. With `--json` it includes the
+command ID and the decision as evidence.
+
 The index stores one summary for each open tracked send and removes it
 with the decision. A page reads at most one bounded range per shard visited.
 It does not scan past decisions or fetch request bodies.
@@ -1548,8 +1640,10 @@ After a source restore, the owner can still read a retained decision or
 confirm an existing attempt by querying the destination. A missing entry
 may have been lost with the backup. The Cell refuses new attempts for
 events from before the restore. Keep those deliveries on hold until the
-external work has been accounted for. There is no administrative operation
-yet to import evidence for a lost entry.
+external work has been accounted for. `ReconcileSend` resolves only an entry
+that the Cell still has, and only by its last attempt there. Attempts after
+the backup are not in that entry. Compare it with independent records first.
+There is no administrative operation yet to import evidence for a lost entry.
 
 ### Reconciling fixed sends
 
@@ -1589,6 +1683,11 @@ takes every event of the shard for delivered.
 
 The records contain the requests. They and the marks of complete events are not
 collected, and the deletion of a stream does not erase them.
+
+If a handover moved the handler, the new owner reconciles the events, also those
+that only the former owner was given. A handover that ends the handler waits
+until the former release has passed them. If that one cannot, reconcile and skip
+them there, or abort the operation.
 
 After a restore from a backup, the end of the delivered events can be older than
 what was really sent. `ReconcileFixedSends` then misses the later events. Find
@@ -2016,5 +2115,15 @@ an omission was requested after a backup.
 After a restore, keep the affected workers stopped. Use `VisitSkips` to
 inventory the evidence, including preparing records. A preparing record
 does not prove that the application transaction failed. Reconcile it with
-the original generation's evidence before releasing work. The ledger does
-not automatically repair a restored database or authorize a new generation.
+the original generation's evidence before releasing work. Check that the
+ledger covers the entire interval since the backup. A missing file cannot
+be distinguished from a decision that was never made.
+
+Register with the same ledger. In the same generation, registration restores
+missing omissions and stops if evidence for an applied update is missing.
+After a Cell restore, use a fresh generation. Registration restores confirmed
+exclusions for events still present and refuses unresolved decisions from
+the old epoch. It never advances the checkpoint or copies an applied receipt.
+Replaying history rebuilds the updates. Retry interrupted registration with
+the same settings. Keep workers stopped if the ledger is incomplete or if
+a dependent still needs an excluded event.

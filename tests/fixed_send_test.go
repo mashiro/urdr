@@ -256,6 +256,53 @@ func TestAnOperatorReconcilesFixedSends(t *testing.T) {
 	}
 }
 
+// A handler goes to another Action while the rest of its work fails. Its send
+// was accepted, and the new owner must neither repeat nor lose it.
+func TestASplitKeepsFixedSends(t *testing.T) {
+	onEveryTransport(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
+		ctx := awaitCtx(t)
+		dst := newFixture(t)
+		dst.migrate(t)
+		calls := &loseEffectReply{CommandServiceClient: depositEndpoint(t, dst)}
+		bank := fixedDeposit(t, calls)
+		calls.calls.Store(1) // Loses no reply.
+		old, next := open(nil), open(nil)
+		failing := credit(bank)
+		failing.Then = func(context.Context, urdr.ActionContext, *urdr.FixedSends, *testv1.Deposited) error {
+			return errors.New("the rest failed")
+		}
+		whole := urdr.NewAction(old.app, "accounts")
+		urdr.OnSend(whole, old.accounts, (*testv1.AccountEvent).GetDeposited, "pay", failing)
+		urdr.On(whole, old.accounts, (*testv1.AccountEvent).GetDeposited, "ledger", noting[*testv1.Deposited](old, "ledger"))
+		old.migrate(t)
+		stop := run(t, old.app)
+		deposit(t, old.fixture, "source", 7)
+		eventually(t, "the event is parked with its decision", func() bool { return whole.Err() != nil && len(sendState(t, old.cell)) == 2 })
+
+		pay, ledger := urdr.NewAction(next.app, "payments"), urdr.NewAction(next.app, "accounts")
+		urdr.OnSend(pay, next.accounts, (*testv1.AccountEvent).GetDeposited, "pay", credit(bank))
+		urdr.On(ledger, next.accounts, (*testv1.AccountEvent).GetDeposited, "ledger", noting[*testv1.Deposited](next, "ledger"))
+		run(t, next.app)
+		changeEmission(t, next.app, "split", urdr.WithSplit(ledger, pay))
+		stop()
+		if err := pay.Pause(ctx); err != nil {
+			t.Fatal(err)
+		}
+		urdrtest.Settle(t, next.app)
+		eventually(t, "the new owner can reconcile", func() bool {
+			open, err := pay.ReconcileFixedSends(ctx)
+			return err == nil && len(open) == 0
+		})
+		if err := pay.Resume(ctx); err != nil {
+			t.Fatal(err)
+		}
+		urdrtest.Settle(t, next.app)
+		if n := accountBalance(t, dst.cell, "target"); n != 7 || calls.calls.Load() != 2 {
+			t.Fatalf("balance %d after %d calls", n, calls.calls.Load()-1)
+		}
+	})
+}
+
 func TestAFixedSendNeedsAFixedContract(t *testing.T) {
 	t.Parallel()
 	src, dst := newFixture(t), newFixture(t)

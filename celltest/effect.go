@@ -14,9 +14,18 @@ import (
 )
 
 func effectRequest(name, id, position, epoch string) *v.RecordEffectRequest {
-	s := v.EffectSend_builder{Position: position, ProcessingId: "send", Name: "charge", Destination: "shop", Procedure: "/shop/Pay", Request: []byte("request")}.Build()
+	return effectRequestOf(name, id, position, epoch, "send")
+}
+
+func effectRequestOf(name, id, position, epoch, processingID string) *v.RecordEffectRequest {
+	s := v.EffectSend_builder{Position: position, ProcessingId: processingID, Name: "charge", Destination: "shop", Procedure: "/shop/Pay", Request: []byte("request")}.Build()
 	s.SetResend(v.Resend_builder{Source: "remote", Epoch: "one", CommandId: strings.TrimPrefix(cellstate.EffectKey(s), cellstate.EffectPrefix), Operation: "pay", TargetRules: "v1", InputDigest: make([]byte, 32)}.Build())
 	return v.RecordEffectRequest_builder{Subscriber: name, GrantId: id, SourceEpoch: epoch, Send: s}.Build()
+}
+
+func decided(s *v.EffectSend) *v.Decision {
+	fixed := s.GetResend()
+	return v.Decision_builder{Source: fixed.GetSource(), Epoch: fixed.GetEpoch(), Operation: fixed.GetOperation(), CommandId: fixed.GetCommandId(), InputDigest: fixed.GetInputDigest(), Outcome: v.Decision_OUTCOME_REJECTED}.Build()
 }
 
 func checkEffects(t *testing.T, c urdr.Cell) {
@@ -132,8 +141,7 @@ func checkActionSkip(t *testing.T, c urdr.Cell, required bool) {
 	if err != nil || !out.GetStarted() || out.GetRecord().GetAttempt() != 2 {
 		t.Fatalf("retry %v: %v", out, err)
 	}
-	fixed := r.GetSend().GetResend()
-	r.SetDecision(v.Decision_builder{Source: fixed.GetSource(), Epoch: fixed.GetEpoch(), Operation: fixed.GetOperation(), CommandId: fixed.GetCommandId(), InputDigest: fixed.GetInputDigest(), Outcome: v.Decision_OUTCOME_REJECTED}.Build())
+	r.SetDecision(decided(r.GetSend()))
 	refuse(r, connect.CodeAborted)
 	r.SetAfter(2)
 	for range 2 {

@@ -41,6 +41,8 @@ func Registration(r *v.StartSubscriberRequest) (Contract, error) {
 	switch {
 	case r.HasFromSubscriber() || r.GetHandlerVersion() != 0:
 		return invalid("a fixed group cannot copy progress or change its handler version")
+	case g.GetWorkLedger() != "" && (g.GetView() || !cellatomic.ValidName(g.GetWorkLedger())):
+		return invalid("invalid Action work ledger")
 	case g.GetDurableSkips() && g.GetView():
 		return invalid("only an Action can keep an Action skip ledger")
 	case g.GetGiveUpAfterNanos() < 0 || g.GetGiveUpAfterNanos() > 0 && g.GetView():
@@ -227,6 +229,10 @@ func ContractID(g *v.GroupContract) string {
 	if g.GetDurableSkips() {
 		num(maxHandlers + 6)
 	}
+	if g.GetWorkLedger() != "" {
+		num(maxHandlers + 7)
+		text(g.GetWorkLedger())
+	}
 	for i, h := range g.GetHandlers() {
 		if len(h.GetFixedSends()) > 0 {
 			num(maxHandlers + 80)
@@ -265,6 +271,17 @@ func readContract(name string, stored *v.StateEntry) (*v.GroupContract, error) {
 	return g, nil
 }
 
+// HandedOver tells whether the entry of ContractKey holds another contract than
+// the one of a worker that the Cell does not know any more. An operation has
+// installed it then, and otherwise an operator has cleared the lane.
+func HandedOver(name, contractID string, stored *v.StateEntry) (bool, error) {
+	g, err := readContract(name, stored)
+	if Incompatible(err) {
+		return true, nil // A newer release has it.
+	}
+	return g != nil && ContractID(g) != contractID, err
+}
+
 // Owner is what one lane of a subscriber says about its registration, or the
 // record of its first start.
 type Owner struct {
@@ -272,6 +289,8 @@ type Owner struct {
 	Started    bool
 	// Damaged tells that the lane may have lost its contract.
 	Damaged bool
+	// Frozen tells that the group changes hands.
+	Frozen bool
 	// Start tells that this is the record of the first start and not a lane.
 	Start bool
 }
@@ -434,6 +453,7 @@ func differences(old, now *v.GroupContract) []string {
 	diff("order", order(old), order(now))
 	diff("batch", old.GetBatch(), now.GetBatch())
 	diff("give up after (ns)", old.GetGiveUpAfterNanos(), now.GetGiveUpAfterNanos())
+	diff("Action work ledger", old.GetWorkLedger(), now.GetWorkLedger())
 	diff("durable Action skips", old.GetDurableSkips(), now.GetDurableSkips())
 	diff("operator omissions", old.GetAllowOmission(), now.GetAllowOmission())
 	diff("place in the application's database", old.GetGeneration(), now.GetGeneration())

@@ -48,10 +48,10 @@ var seedLane = `INSERT INTO urdr_grants(name,shard,unstarted,` + markedColumns +
 // createLanes adds the lanes that a subscriber does not have on some shard.
 // Without a marker the other lanes say what the new ones have.
 var createLanes = `WITH others AS (
- SELECT max(epoch) AS epoch,max(handler_version) AS version,bool_or(paused) AS paused FROM urdr_grants WHERE name=$1
+ SELECT max(epoch) AS epoch,max(handler_version) AS version,bool_or(paused) AS paused,bool_or(frozen) AS frozen FROM urdr_grants WHERE name=$1
 )
-INSERT INTO urdr_grants(name,shard,unstarted,` + markedColumns + `)
- SELECT $1,s.shard,true,` + markedLane("$2", "o.epoch,0", "o.version,0", "o.paused,$3") + ` FROM urdr_shards s CROSS JOIN others o
+INSERT INTO urdr_grants(name,shard,unstarted,frozen,` + markedColumns + `)
+ SELECT $1,s.shard,true,coalesce(o.frozen,false),` + markedLane("$2", "o.epoch,0", "o.version,0", "o.paused,$3") + ` FROM urdr_shards s CROSS JOIN others o
  WHERE NOT EXISTS (SELECT FROM urdr_grants g WHERE g.name=$1 AND g.shard=s.shard)
  ORDER BY s.shard ON CONFLICT DO NOTHING RETURNING shard`
 
@@ -73,9 +73,13 @@ func (s *database) createLanes(ctx context.Context, tx pgx.Tx, name string) erro
 	if err != nil || len(created) == 0 {
 		return err
 	}
-	left := []string{cellstate.Failing(name), strings.TrimSuffix(cellstate.InheritedRoot(name), "/")}
-	_, err = tx.Exec(ctx, clearLanes, created, left)
+	_, err = tx.Exec(ctx, clearLanes, created, leftBehind(name))
 	return err
+}
+
+// leftBehind are the keys for clearLanes.
+func leftBehind(name string) []string {
+	return []string{cellstate.Failing(name), strings.TrimSuffix(cellstate.InheritedRoot(name), "/")}
 }
 
 // pullLane reads the contract and the handler version of a subscriber, and
@@ -92,7 +96,7 @@ WITH candidate AS (
  coalesce(g.parked>0 AND g.retry_at<=clock_timestamp(),false) AS retry,
  g.checkpoint<r.seq AND coalesce(g.blocked_until<=clock_timestamp(),true) AS fresh, g.shard_turn
  FROM urdr_grants g JOIN urdr_shards s USING(shard) CROSS JOIN LATERAL (SELECT least(s.seq,g.limit_seq) AS seq) r
- WHERE g.name=$1 AND NOT g.paused AND coalesce(g.checkpoint<=g.limit_seq,true)
+ WHERE g.name=$1 AND NOT g.paused AND NOT g.frozen AND coalesce(g.checkpoint<=g.limit_seq,true)
  AND (g.checkpoint<r.seq AND coalesce(g.blocked_until<=clock_timestamp(),true) OR g.parked>0 AND g.retry_at<=clock_timestamp())
  AND (g.grant_id IS NULL OR g.expires_at<=clock_timestamp())
  ORDER BY g.issued_at NULLS FIRST,g.shard
@@ -309,7 +313,7 @@ const currentGrant = ` WHERE name=$1 AND grant_id=$2 AND expires_at>clock_timest
 
 func (c *cell) RenewGrant(ctx context.Context, r *v.RenewGrantRequest) (*v.RenewGrantResponse, error) {
 	err := c.updateGrant(ctx, `UPDATE urdr_grants SET expires_at=clock_timestamp()+interval '10 seconds'`+currentGrant+
-		` AND issued_at>clock_timestamp()-interval '5 minutes'`, r.GetSubscriber(), r.GetGrantId())
+		` AND NOT frozen AND issued_at>clock_timestamp()-interval '5 minutes'`, r.GetSubscriber(), r.GetGrantId())
 	if err != nil {
 		return nil, err
 	}
@@ -598,13 +602,13 @@ func (c *cell) ReadReplay(ctx context.Context, r *v.ReadReplayRequest) (*v.ReadR
 // readOwners returns what the lanes of a subscriber say about its contract, and
 // how many of them started.
 func readOwners(ctx context.Context, tx pgx.Tx, name string) (owners []cellstate.Owner, started int, err error) {
-	rows, err := tx.Query(ctx, `SELECT contract_id,NOT unstarted,count(*) FROM urdr_grants WHERE name=$1 GROUP BY 1,2`, name)
+	rows, err := tx.Query(ctx, `SELECT contract_id,NOT unstarted,frozen,count(*) FROM urdr_grants WHERE name=$1 GROUP BY 1,2,3`, name)
 	if err != nil {
 		return nil, 0, err
 	}
 	owners, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (o cellstate.Owner, err error) {
 		var lanes int
-		err = row.Scan(&o.ContractID, &o.Started, &lanes)
+		err = row.Scan(&o.ContractID, &o.Started, &o.Frozen, &lanes)
 		if o.Started {
 			started += lanes
 		}
@@ -708,7 +712,7 @@ SELECT max(handler_version) FROM urdr_grants WHERE name=$1`
 				return cellstate.AlreadyOwned(id, name, owner)
 			}
 		}
-		if err := emission.Accept(&emissionTx{emissionStore: c.emission, ctx: ctx, tx: tx}, name, r.GetContract()); err != nil {
+		if err := emission.Accept(&emissionTx{emissionStore: c.emission, ctx: ctx, tx: tx}, name, r.GetContract(), r.GetRestoredOmissions()); err != nil {
 			return err
 		}
 		if len(shards) == 0 {

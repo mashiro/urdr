@@ -2,8 +2,9 @@
 // it sends. Any worker that ever got an event can still send its request, also
 // after its grant ended, and the destination decides each request once. The
 // Cell knows only the lane: the checkpoint, how far it has granted, the parked
-// stream and the decisions that somebody recorded. A restore of either side is
-// outside this model.
+// stream and the decisions that somebody recorded. A handover gives all of that
+// to another owner once, or ends the handler. Handover checks how it stops the
+// workers. A restore of either side is outside this model.
 module FixedSends {
   pure val fault = "normal"
   pure val events = Set(1, 2)
@@ -16,13 +17,13 @@ module FixedSends {
     // What the workers really got, what the destination decided and what the
     // Cell has recorded of that.
     seen: int, decided: int -> int, known: int -> int,
-    gone: Set[int], stray: bool, loose: bool, moved: bool
+    gone: Set[int], stray: bool, loose: bool, owner: int, moved: bool, lost: bool
   }
   var s: State
   action init = s' = {
     after: 0, top: 0, end: 0, parked: 0, paused: false,
     seen: 0, decided: Map(1 -> 0, 2 -> 0), known: Map(1 -> 0, 2 -> 0),
-    gone: Set(), stray: false, loose: false, moved: false
+    gone: Set(), stray: false, loose: false, owner: 1, moved: false, lost: false
   }
 
   pure def larger(a: int, b: int): int = if (a > b) a else b
@@ -129,14 +130,26 @@ module FixedSends {
     events.forall(e => delivered(e) implies (s.known.get(e) != 0 or s.gone.contains(e))) or fault == "delete",
     s' = { ...s, gone: events, end: 0, parked: 0 }
   }
-  // Another owner or contract would send the same events elsewhere.
+  // Another owner takes over what the lane says, after all grants have ended.
+  // With another destination it would send the same events elsewhere.
   action move = all {
-    fault == "move",
-    events.exists(delivered),
-    s' = { ...s, moved: true }
+    s.owner == 1, not(erased), s.end == 0,
+    s' = { ...s, owner: 2,
+      top: if (fault == "bound") s.after else s.top,
+      parked: if (fault == "unpark") 0 else s.parked,
+      known: if (fault == "forget") events.mapBy(_ => 0) else s.known,
+      lost: fault == "forget" and events.exists(e => s.known.get(e) != 0),
+      moved: fault == "move" and events.exists(delivered) }
+  }
+  // Nobody has the handler any more. The former owner first passes all that it
+  // was given.
+  action retire = all {
+    not(erased), s.end == 0,
+    not(events.exists(delivered)) or fault == "retire",
+    s' = { ...s, gone: events, parked: 0 }
   }
 
-  action step = any { pull, pass, lose, send, keep, ack, park, retry, catchUp, pause, reconcile, skip, erase, move, s' = s }
+  action step = any { pull, pass, lose, send, keep, ack, park, retry, catchUp, pause, reconcile, skip, erase, move, retire, s' = s }
 
   val covered = events.forall(e => (e <= s.seen and (e > s.after or held(e)) and not(s.gone.contains(e))) implies delivered(e))
   val resolved = s.gone.forall(e => e <= s.seen implies s.decided.get(e) != 0)
@@ -144,5 +157,7 @@ module FixedSends {
   val bounded = not(s.stray)
   val stopped = not(s.loose)
   val fixed = not(s.moved)
-  val safety = covered and resolved and faithful and bounded and stopped and fixed
+  val preserved = not(s.lost)
+  val handled = events.forall(e => (e <= s.after and not(held(e))) implies finished(e))
+  val safety = covered and resolved and faithful and bounded and stopped and fixed and preserved and handled
 }

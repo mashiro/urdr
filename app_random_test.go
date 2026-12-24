@@ -114,6 +114,10 @@ func (c *lossyCell) ApplyState(ctx context.Context, r *v.ApplyStateRequest) (*v.
 	return lossy(ctx, c, r, c.Cell.ApplyState)
 }
 
+func (c *lossyCell) ApplyDelivery(ctx context.Context, r *v.ApplyDeliveryRequest) (*v.ApplyDeliveryResponse, error) {
+	return lossy(ctx, c, r, c.Cell.ApplyDelivery)
+}
+
 func (c *lossyCell) GetState(ctx context.Context, r *v.GetStateRequest) (*v.GetStateResponse, error) {
 	return lossy(ctx, c, r, c.Cell.GetState)
 }

@@ -3,6 +3,7 @@ package foundationdb
 import (
 	"bytes"
 	"context"
+	"slices"
 
 	"connectrpc.com/connect/v2"
 	"github.com/apple/foundationdb/bindings/go/src/fdb"
@@ -337,6 +338,118 @@ func (t *emissionTx) Handled(name string, ends []string) (bool, error) {
 	return true, nil
 }
 
+func (t *emissionTx) State(shard int, prefix, after string, limit int) ([]*v.StateEntry, error) {
+	rng := statePrefix(t.g.key(shard, "state", prefix))
+	if after != "" {
+		rng.Begin = append(t.g.key(shard, "state", after), 0)
+	}
+	page, err := t.g.scanPage(t.tx, v.ScanStateRequest_builder{Shard: int32(shard), Limit: uint32(limit)}.Build(), rng)
+	return page.GetEntries(), err
+}
+
+func (t *emissionTx) Change(shard int, changes ...*v.StateChange) error {
+	_, err := t.g.applyState(t.tx, v.ApplyStateRequest_builder{Shard: int32(shard), Changes: changes}.Build())
+	return err
+}
+
+func (t *emissionTx) Known(name string) (bool, error) {
+	s, err := t.g.subscriber(t.tx, name)
+	if err != nil {
+		return false, err
+	}
+	control, err := t.g.readState(t.tx, 0, cellstate.SubscriberKeys(name))
+	if err != nil {
+		return false, err
+	}
+	return len(s.owners()) > 0 || slices.ContainsFunc(control, func(e *v.StateEntry) bool { return e.GetVersion() != 0 }), nil
+}
+
+// groupLanes reads the lanes of a group that has started. Unlike Group it
+// conflicts with every delivery.
+func (t *emissionTx) groupLanes(name string) (subscriber, error) {
+	s, err := t.g.subscriber(t.tx, name)
+	for j, l := range s.lanes {
+		if err == nil && (l.Halted || !l.placed()) {
+			err = laneDamaged(name, j)
+		}
+	}
+	return s, err
+}
+
+func (t *emissionTx) SetLanes(name, contractID string, frozen bool) error {
+	s, err := t.groupLanes(name)
+	if err != nil {
+		return err
+	}
+	for j := range s.lanes {
+		s.lanes[j].ContractID, s.lanes[j].Frozen = contractID, frozen
+	}
+	marker := cellstate.Marker{Paused: s.lanes[0].Paused, HandlerVersion: s.lanes[0].HandlerVersion}
+	if err := t.g.mark(t.tx, name, s.lanes, marker); err != nil {
+		return err
+	}
+	t.g.writeLanes(t.tx, name, s.lanes)
+	t.tx.Set(t.g.key(0, "started", name), encode(startRecord{contractID}))
+	return nil
+}
+
+func (t *emissionTx) Fence(name string) (bool, error) {
+	s, err := t.groupLanes(name)
+	if err != nil {
+		return false, err
+	}
+	now := t.g.clockNow()
+	for j := range s.lanes {
+		l := &s.lanes[j]
+		if l.Active == nil {
+			continue
+		}
+		if now.Before(l.Active.Expires.Add(skew)) {
+			return false, nil
+		}
+		l.Active, l.changed = nil, true
+	}
+	t.g.writeLanes(t.tx, name, s.lanes)
+	return true, nil
+}
+
+func (t *emissionTx) Unresolved(name string) (bool, error) {
+	s, err := t.groupLanes(name)
+	return slices.ContainsFunc(s.lanes, func(l subscriberLane) bool { return len(l.Effects) > 0 }), err
+}
+
+func (t *emissionTx) Fork(from, to, contractID string) error {
+	s, err := t.groupLanes(from)
+	if err != nil {
+		return err
+	}
+	lanes := make([]subscriberLane, len(s.lanes))
+	for j, l := range s.lanes {
+		lanes[j] = subscriberLane{missing: true, lane: lane{Generation: 1, Position: l.Position, Checkpoint: l.Checkpoint, Delivered: l.Delivered, DeliveredTo: l.DeliveredTo, Start: l.Start, ContractID: contractID, Frozen: true}}
+	}
+	if err := t.g.mark(t.tx, to, lanes, cellstate.Marker{Paused: s.lanes[0].Paused}); err != nil {
+		return err
+	}
+	t.g.writeLanes(t.tx, to, lanes)
+	t.g.recordStart(t.tx, to, subscriber{}, contractID)
+	return nil
+}
+
+func (t *emissionTx) Drop(name string) error {
+	for j := range t.g.shards {
+		t.g.forgetDelivery(t.tx, j, name)
+		t.g.setBack(t.tx, j, name)
+		t.tx.Clear(t.g.key(j, "lane", name))
+	}
+	t.tx.Clear(t.g.key(0, "started", name))
+	for _, key := range cellstate.SubscriberKeys(name) {
+		// The contract can be long.
+		t.tx.Clear(t.g.key(0, "state", key))
+		t.tx.ClearRange(tupleChildren(t.g.key(0, "state", []byte(key))))
+	}
+	return nil
+}
+
 // Hold conflicts with every transaction that issues a grant, and with nothing
 // else of a delivery.
 func (t *emissionTx) Hold(names []string) error {
@@ -374,6 +487,20 @@ func (t *emissionTx) limit(names []string, at func(shard int) ([]byte, error)) e
 			}
 		}
 	}
+	return nil
+}
+
+func (t *emissionTx) Owner(id string) (string, error) {
+	return string(t.tx.Get(t.g.key(0, "processor", id)).MustGet()), nil
+}
+
+func (t *emissionTx) SetOwner(id, name string) error {
+	key := t.g.key(0, "processor", id)
+	if name == "" {
+		t.tx.Clear(key)
+		return nil
+	}
+	t.tx.Set(key, []byte(name))
 	return nil
 }
 

@@ -40,7 +40,7 @@ func CheckApply(shards int, r *v.ApplyStateRequest) error {
 }
 
 // Keys collects the distinct keys in request order.
-func Keys(r *v.ApplyStateRequest) []string {
+func Keys(r interface{ GetChanges() []*v.StateChange }) []string {
 	var keys []string
 	seen := make(map[string]bool)
 	for _, change := range r.GetChanges() {

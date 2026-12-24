@@ -82,6 +82,11 @@ func fixedDestinations(h *v.GroupHandler) []string {
 	return out
 }
 
+// SameFixedSends reports whether two handlers have the same destinations.
+func SameFixedSends(a, b *v.GroupHandler) bool {
+	return slices.EqualFunc(a.GetFixedSends(), b.GetFixedSends(), func(a, b *v.FixedDestination) bool { return proto.Equal(a, b) })
+}
+
 // CheckFixedSends validates a report before the adapter looks up who may make
 // it.
 func CheckFixedSends(r *v.RecordFixedSendsRequest) error {

@@ -60,12 +60,13 @@ type Reactor struct {
 	// fixed runs the fixed sends of an Action's handlers again, by processing ID.
 	fixed         map[string]fixedLookup
 	actionLedger  recovery.ActionSkipLedger
+	workLedger    recovery.WorkLedger
 	restoredSkips atomic.Pointer[skipIndex]
 	batch         func(context.Context, []store.Record) (int, error)
 	// bind returns the contract to register, once the application's database
 	// has the generation it names, and what to do when the Cell has accepted it.
 	// It is nil when contract is complete.
-	bind func(context.Context) (contract *v.GroupContract, accepted func(context.Context) error, err error)
+	bind func(context.Context, *v.StartSubscriberRequest_builder) (contract *v.GroupContract, accepted func(context.Context) error, err error)
 	// required makes the handlers of a group part of the emission contract.
 	required bool
 
@@ -616,6 +617,13 @@ func (r *Reactor) setRefused(err error) bool {
 	first := r.refused == nil
 	r.refused, r.starting = err, nil
 	return first
+}
+
+// refusal returns why this process gives r no events, or nil.
+func (r *Reactor) refusal() error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.refused
 }
 
 // setAccepted records that the Cell registered r.

@@ -221,8 +221,16 @@ Claims that an operation rebuilt are stored under their own namespace name,
 which contains the number of the operation. Activation changes the
 number in the contract, so that all readers and writers move at once.
 
+A handover writes the lanes of its groups in the transaction of each stage.
+A frozen lane says so, and a pull reads the lane anyway. The stage conflicts
+with every grant and acknowledgement of the group, so it retries at most until
+the worker is done. A deletion reads the parked entry of its stream with
+conflict tracking while a lane is frozen, because a page of the move may be
+copying it.
+
 Each lane stores the fixed group's contract ID. The contract itself is a
-state entry on shard zero that registration writes once. It decides
+state entry on shard zero that registration writes once and a handover
+replaces. It decides
 registrations and skips, so a damaged lane cannot change what the group is.
 Registration also checks one key per Action processing ID on shard zero in
 the same transaction. These keys have no shared counter. A pull checks the
@@ -357,7 +365,7 @@ with a [restore](OPERATIONS.md#restoring-a-foundationdb-domain) that starts
 another epoch, also when it reuses an earlier read version. Changing the source or shard count fails on
 reopen. Adding a stream type with `urdr.NewStream` leaves the binding
 unchanged. Use a fresh domain and source for a new layout. There is no
-migration from layout 28 or earlier and no live resharding. Names and IDs must
+migration from another layout and no live resharding. Names and IDs must
 be nonempty UTF-8 of at most 512 bytes without NUL. If a previous build stored
 stream IDs containing NUL, rebuild the data in a fresh domain with valid IDs
 before upgrading. Such records fail delivery validation and can halt the domain
