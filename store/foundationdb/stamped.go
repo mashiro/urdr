@@ -41,17 +41,36 @@ func (g *gateway) total(raw []byte) (uint64, error) {
 	return binary.LittleEndian.Uint64(raw) & math.MaxInt64, nil
 }
 
+// stampBytes is the length of the key of every position: the ten bytes that
+// FoundationDB gives a transaction and the ordinal of the event in it.
+const stampBytes = 12
+
 func (g *gateway) position(j int, stamp []byte) string {
-	return store.ScopePosition(g.source, "v1"+string([]byte{byte(j)})+string(stamp))
+	return store.Position{Source: g.source, Shard: j, Key: string(stamp)}.String()
 }
 
-func (g *gateway) stamp(j int, position string) (tuple.Versionstamp, error) {
-	var s tuple.Versionstamp
-	local, err := store.LocalPosition(g.source, position)
-	if err != nil || len(local) != 15 || g.position(j, []byte(local[3:])) != position {
-		return s, invalid()
+// place returns where a position of this log is. It refuses a key that
+// FoundationDB cannot have issued.
+func (g *gateway) place(position string) (int, tuple.Versionstamp, error) {
+	at, err := store.ParsePosition(position)
+	if err != nil || at.Source != g.source || at.Shard >= g.shards || len(at.Key) != stampBytes {
+		return 0, tuple.Versionstamp{}, invalid()
 	}
-	return decodeStamp([]byte(local[3:])), nil
+	s := decodeStamp([]byte(at.Key))
+	// All ones stand for a transaction that has not committed.
+	if s.TransactionVersion == tuple.IncompleteVersionstamp(0).TransactionVersion {
+		return 0, tuple.Versionstamp{}, invalid()
+	}
+	return at.Shard, s, nil
+}
+
+// stamp returns the stamp of a position on shard j.
+func (g *gateway) stamp(j int, position string) (tuple.Versionstamp, error) {
+	shard, s, err := g.place(position)
+	if err != nil || shard != j {
+		return tuple.Versionstamp{}, invalid()
+	}
+	return s, nil
 }
 
 // decodeStamp takes a validated 12-byte transaction stamp and ordinal.
@@ -768,14 +787,9 @@ func (g *gateway) reached(tx fdb.ReadTransaction, j int, name string, events com
 
 func (g *gateway) PassedEvent(ctx context.Context, r *v.PassedEventRequest) (*v.PassedEventResponse, error) {
 	name := r.GetSubscriber()
-	local, err := store.LocalPosition(g.source, r.GetPosition())
-	if err != nil || !valid(name) || len(local) != 15 || int(local[2]) >= g.shards {
+	j, s, err := g.place(r.GetPosition())
+	if err != nil || !valid(name) {
 		return nil, invalid()
-	}
-	j := int(local[2])
-	s, err := g.stamp(j, r.GetPosition())
-	if err != nil {
-		return nil, err
 	}
 	return run(ctx, g.db.ReadTransact, func(tx fdb.ReadTransaction) (*v.PassedEventResponse, error) {
 		if err := g.audited(tx); err != nil {
@@ -857,7 +871,7 @@ func (g *gateway) stageStamped(tx fdb.Transaction, j int, r *v.CommitDecisionReq
 		}
 		return out, nil
 	}
-	if _, _, err := store.PositionSource(r.GetCausedBy()); err != nil {
+	if _, err := store.ParsePosition(r.GetCausedBy()); err != nil {
 		return nil, connect.NewError(connect.CodeInvalidArgument, "invalid caused_by position")
 	}
 	now := g.clockNow().UnixMicro()

@@ -15,7 +15,7 @@ import (
 )
 
 const statementsApart = "\n;\n"
-const schemaVersion = "17"
+const schemaVersion = "18"
 
 var schemaDDL = []string{
 	`CREATE TABLE IF NOT EXISTS urdr_meta (
@@ -130,12 +130,10 @@ func (s *database) Migrate(ctx context.Context) error {
 		return nil
 	}
 	if err != nil {
-		// A new database has no meta table or stream index to upgrade.
+		// A new database has no meta table.
 		if pgErr, ok := errors.AsType[*pgconn.PgError](err); !ok || pgErr.Code != "42P01" {
 			return err
 		}
-	} else if err := s.migrateStreamOrder(ctx); err != nil {
-		return fmt.Errorf("postgres: migrate stream order: %w", err)
 	}
 	// The schema and what a database starts with are one query, and so
 	// one transaction.
@@ -186,19 +184,13 @@ func (s *database) migrated(ctx context.Context) (bool, error) {
 	if n != s.shards {
 		return false, fmt.Errorf("postgres: database has %d shards, store configured with %d", n, s.shards)
 	}
-	if meta["source_id"] != "" && (meta["epoch"] == "" || meta["token_key"] == "") {
-		// Its outcomes do not tell which events each command wrote.
-		return false, errors.New("postgres: the database is from an earlier version of urdr that does not record the events of a command: create a new database")
-	}
-	if meta["schema_version"] != schemaVersion {
-		return false, nil
+	if version := meta["schema_version"]; version != schemaVersion {
+		// The stored positions and state are written another way.
+		return false, fmt.Errorf("postgres: the database has schema version %q and this version of urdr needs %q: create a new database", version, schemaVersion)
 	}
 	// The database's identity came with the read: the process's first
 	// command does not read it.
 	id := meta["source_id"]
-	if id == "" {
-		return false, nil
-	}
 	if source := s.source.Load(); source != nil && *source != id {
 		return false, errors.New("postgres: cell source changed")
 	}
@@ -230,8 +222,7 @@ func (s *database) startStatements() []string {
 	mine := `EXISTS (SELECT 1 FROM urdr_meta WHERE key = 'shard_count' AND value = '` + shards + `')`
 	return []string{
 		`INSERT INTO urdr_meta (key, value) VALUES ('shard_count', '` + shards + `') ON CONFLICT (key) DO NOTHING`,
-		`INSERT INTO urdr_meta (key, value) SELECT 'schema_version', '` + schemaVersion + `' WHERE ` + mine + `
-			ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`,
+		`INSERT INTO urdr_meta (key, value) VALUES ('schema_version', '` + schemaVersion + `') ON CONFLICT (key) DO NOTHING`,
 		`INSERT INTO urdr_meta (key, value) VALUES ('source_id', gen_random_uuid()::TEXT) ON CONFLICT (key) DO NOTHING`,
 		`INSERT INTO urdr_meta (key, value) VALUES ('epoch', gen_random_uuid()::TEXT) ON CONFLICT (key) DO NOTHING`,
 		// The key signs command tokens. No client may learn it.

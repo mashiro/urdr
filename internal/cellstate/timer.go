@@ -24,7 +24,7 @@ type Timer struct {
 
 // TimerShard keeps the timer and its ordered due index on one shard.
 func TimerShard(c Storage, key string) int {
-	return int(store.Shard(store.StreamRef{Type: "timer", ID: key}, c.Shards()))
+	return store.Shard(store.StreamRef{Type: "timer", ID: key}, c.Shards())
 }
 
 func dueKey(key string, next time.Time) string {

@@ -13,16 +13,14 @@ service CellInfoService {
   rpc ReadSubscriberProgress(ReadSubscriberProgressRequest) returns (ReadSubscriberProgressResponse);
 }
 
-enum PositionFormat {
-  POSITION_FORMAT_UNSPECIFIED = 0;
-  POSITION_FORMAT_SEQUENCE = 1;
-  POSITION_FORMAT_VERSIONSTAMP = 2;
-}
-
+// PositionInfo is all that a client needs to check, compare and resume from the
+// event positions of a Cell without another call. A position has the source, the
+// shard and a key. The events of one shard are in the order of their keys,
+// compared byte by byte. The key means nothing to a client: it can have any
+// length, and the keys of two successive events tell nothing about the distance.
 message PositionInfo {
   string source = 1;
   uint32 shards = 2;
-  PositionFormat format = 3;
 }
 
 message DescribeCellRequest {}

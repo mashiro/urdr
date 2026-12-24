@@ -20,55 +20,15 @@ const (
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
 
-type PositionFormat int32
-
-const (
-	PositionFormat_POSITION_FORMAT_UNSPECIFIED  PositionFormat = 0
-	PositionFormat_POSITION_FORMAT_SEQUENCE     PositionFormat = 1
-	PositionFormat_POSITION_FORMAT_VERSIONSTAMP PositionFormat = 2
-)
-
-// Enum value maps for PositionFormat.
-var (
-	PositionFormat_name = map[int32]string{
-		0: "POSITION_FORMAT_UNSPECIFIED",
-		1: "POSITION_FORMAT_SEQUENCE",
-		2: "POSITION_FORMAT_VERSIONSTAMP",
-	}
-	PositionFormat_value = map[string]int32{
-		"POSITION_FORMAT_UNSPECIFIED":  0,
-		"POSITION_FORMAT_SEQUENCE":     1,
-		"POSITION_FORMAT_VERSIONSTAMP": 2,
-	}
-)
-
-func (x PositionFormat) Enum() *PositionFormat {
-	p := new(PositionFormat)
-	*p = x
-	return p
-}
-
-func (x PositionFormat) String() string {
-	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
-}
-
-func (PositionFormat) Descriptor() protoreflect.EnumDescriptor {
-	return file_urdr_v1_cell_proto_enumTypes[0].Descriptor()
-}
-
-func (PositionFormat) Type() protoreflect.EnumType {
-	return &file_urdr_v1_cell_proto_enumTypes[0]
-}
-
-func (x PositionFormat) Number() protoreflect.EnumNumber {
-	return protoreflect.EnumNumber(x)
-}
-
+// PositionInfo is all that a client needs to check, compare and resume from the
+// event positions of a Cell without another call. A position has the source, the
+// shard and a key. The events of one shard are in the order of their keys,
+// compared byte by byte. The key means nothing to a client: it can have any
+// length, and the keys of two successive events tell nothing about the distance.
 type PositionInfo struct {
 	state             protoimpl.MessageState `protogen:"opaque.v1"`
 	xxx_hidden_Source string                 `protobuf:"bytes,1,opt,name=source,proto3"`
 	xxx_hidden_Shards uint32                 `protobuf:"varint,2,opt,name=shards,proto3"`
-	xxx_hidden_Format PositionFormat         `protobuf:"varint,3,opt,name=format,proto3,enum=urdr.v1.PositionFormat"`
 	unknownFields     protoimpl.UnknownFields
 	sizeCache         protoimpl.SizeCache
 }
@@ -112,13 +72,6 @@ func (x *PositionInfo) GetShards() uint32 {
 	return 0
 }
 
-func (x *PositionInfo) GetFormat() PositionFormat {
-	if x != nil {
-		return x.xxx_hidden_Format
-	}
-	return PositionFormat_POSITION_FORMAT_UNSPECIFIED
-}
-
 func (x *PositionInfo) SetSource(v string) {
 	x.xxx_hidden_Source = v
 }
@@ -127,16 +80,11 @@ func (x *PositionInfo) SetShards(v uint32) {
 	x.xxx_hidden_Shards = v
 }
 
-func (x *PositionInfo) SetFormat(v PositionFormat) {
-	x.xxx_hidden_Format = v
-}
-
 type PositionInfo_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
 	Source string
 	Shards uint32
-	Format PositionFormat
 }
 
 func (b0 PositionInfo_builder) Build() *PositionInfo {
@@ -145,7 +93,6 @@ func (b0 PositionInfo_builder) Build() *PositionInfo {
 	_, _ = b, x
 	x.xxx_hidden_Source = b.Source
 	x.xxx_hidden_Shards = b.Shards
-	x.xxx_hidden_Format = b.Format
 	return m0
 }
 
@@ -506,11 +453,10 @@ var File_urdr_v1_cell_proto protoreflect.FileDescriptor
 
 const file_urdr_v1_cell_proto_rawDesc = "" +
 	"\n" +
-	"\x12urdr/v1/cell.proto\x12\aurdr.v1\x1a\x13urdr/v1/admin.proto\"o\n" +
+	"\x12urdr/v1/cell.proto\x12\aurdr.v1\x1a\x13urdr/v1/admin.proto\">\n" +
 	"\fPositionInfo\x12\x16\n" +
 	"\x06source\x18\x01 \x01(\tR\x06source\x12\x16\n" +
-	"\x06shards\x18\x02 \x01(\rR\x06shards\x12/\n" +
-	"\x06format\x18\x03 \x01(\x0e2\x17.urdr.v1.PositionFormatR\x06format\"\x15\n" +
+	"\x06shards\x18\x02 \x01(\rR\x06shards\"\x15\n" +
 	"\x13DescribeCellRequest\"\xb3\x01\n" +
 	"\x14DescribeCellResponse\x123\n" +
 	"\tpositions\x18\x01 \x01(\v2\x15.urdr.v1.PositionInfoR\tpositions\x12.\n" +
@@ -524,42 +470,35 @@ const file_urdr_v1_cell_proto_rawDesc = "" +
 	"\n" +
 	"error_code\x18\x03 \x01(\rR\terrorCode\"_\n" +
 	"\x1eReadSubscriberProgressResponse\x12=\n" +
-	"\vsubscribers\x18\x01 \x03(\v2\x1b.urdr.v1.SubscriberProgressR\vsubscribers*q\n" +
-	"\x0ePositionFormat\x12\x1f\n" +
-	"\x1bPOSITION_FORMAT_UNSPECIFIED\x10\x00\x12\x1c\n" +
-	"\x18POSITION_FORMAT_SEQUENCE\x10\x01\x12 \n" +
-	"\x1cPOSITION_FORMAT_VERSIONSTAMP\x10\x022\xc9\x01\n" +
+	"\vsubscribers\x18\x01 \x03(\v2\x1b.urdr.v1.SubscriberProgressR\vsubscribers2\xc9\x01\n" +
 	"\x0fCellInfoService\x12K\n" +
 	"\fDescribeCell\x12\x1c.urdr.v1.DescribeCellRequest\x1a\x1d.urdr.v1.DescribeCellResponse\x12i\n" +
 	"\x16ReadSubscriberProgress\x12&.urdr.v1.ReadSubscriberProgressRequest\x1a'.urdr.v1.ReadSubscriberProgressResponseB\x81\x01\n" +
 	"\vcom.urdr.v1B\tCellProtoP\x01Z*github.com/mashiro/urdr/gen/urdr/v1;urdrv1\xa2\x02\x03UXX\xaa\x02\aUrdr.V1\xca\x02\aUrdr\\V1\xe2\x02\x13Urdr\\V1\\GPBMetadata\xea\x02\bUrdr::V1b\x06proto3"
 
-var file_urdr_v1_cell_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
 var file_urdr_v1_cell_proto_msgTypes = make([]protoimpl.MessageInfo, 6)
 var file_urdr_v1_cell_proto_goTypes = []any{
-	(PositionFormat)(0),                    // 0: urdr.v1.PositionFormat
-	(*PositionInfo)(nil),                   // 1: urdr.v1.PositionInfo
-	(*DescribeCellRequest)(nil),            // 2: urdr.v1.DescribeCellRequest
-	(*DescribeCellResponse)(nil),           // 3: urdr.v1.DescribeCellResponse
-	(*ReadSubscriberProgressRequest)(nil),  // 4: urdr.v1.ReadSubscriberProgressRequest
-	(*SubscriberProgress)(nil),             // 5: urdr.v1.SubscriberProgress
-	(*ReadSubscriberProgressResponse)(nil), // 6: urdr.v1.ReadSubscriberProgressResponse
-	(*Progress)(nil),                       // 7: urdr.v1.Progress
+	(*PositionInfo)(nil),                   // 0: urdr.v1.PositionInfo
+	(*DescribeCellRequest)(nil),            // 1: urdr.v1.DescribeCellRequest
+	(*DescribeCellResponse)(nil),           // 2: urdr.v1.DescribeCellResponse
+	(*ReadSubscriberProgressRequest)(nil),  // 3: urdr.v1.ReadSubscriberProgressRequest
+	(*SubscriberProgress)(nil),             // 4: urdr.v1.SubscriberProgress
+	(*ReadSubscriberProgressResponse)(nil), // 5: urdr.v1.ReadSubscriberProgressResponse
+	(*Progress)(nil),                       // 6: urdr.v1.Progress
 }
 var file_urdr_v1_cell_proto_depIdxs = []int32{
-	0, // 0: urdr.v1.PositionInfo.format:type_name -> urdr.v1.PositionFormat
-	1, // 1: urdr.v1.DescribeCellResponse.positions:type_name -> urdr.v1.PositionInfo
-	7, // 2: urdr.v1.SubscriberProgress.progress:type_name -> urdr.v1.Progress
-	5, // 3: urdr.v1.ReadSubscriberProgressResponse.subscribers:type_name -> urdr.v1.SubscriberProgress
-	2, // 4: urdr.v1.CellInfoService.DescribeCell:input_type -> urdr.v1.DescribeCellRequest
-	4, // 5: urdr.v1.CellInfoService.ReadSubscriberProgress:input_type -> urdr.v1.ReadSubscriberProgressRequest
-	3, // 6: urdr.v1.CellInfoService.DescribeCell:output_type -> urdr.v1.DescribeCellResponse
-	6, // 7: urdr.v1.CellInfoService.ReadSubscriberProgress:output_type -> urdr.v1.ReadSubscriberProgressResponse
-	6, // [6:8] is the sub-list for method output_type
-	4, // [4:6] is the sub-list for method input_type
-	4, // [4:4] is the sub-list for extension type_name
-	4, // [4:4] is the sub-list for extension extendee
-	0, // [0:4] is the sub-list for field type_name
+	0, // 0: urdr.v1.DescribeCellResponse.positions:type_name -> urdr.v1.PositionInfo
+	6, // 1: urdr.v1.SubscriberProgress.progress:type_name -> urdr.v1.Progress
+	4, // 2: urdr.v1.ReadSubscriberProgressResponse.subscribers:type_name -> urdr.v1.SubscriberProgress
+	1, // 3: urdr.v1.CellInfoService.DescribeCell:input_type -> urdr.v1.DescribeCellRequest
+	3, // 4: urdr.v1.CellInfoService.ReadSubscriberProgress:input_type -> urdr.v1.ReadSubscriberProgressRequest
+	2, // 5: urdr.v1.CellInfoService.DescribeCell:output_type -> urdr.v1.DescribeCellResponse
+	5, // 6: urdr.v1.CellInfoService.ReadSubscriberProgress:output_type -> urdr.v1.ReadSubscriberProgressResponse
+	5, // [5:7] is the sub-list for method output_type
+	3, // [3:5] is the sub-list for method input_type
+	3, // [3:3] is the sub-list for extension type_name
+	3, // [3:3] is the sub-list for extension extendee
+	0, // [0:3] is the sub-list for field type_name
 }
 
 func init() { file_urdr_v1_cell_proto_init() }
@@ -573,14 +512,13 @@ func file_urdr_v1_cell_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_urdr_v1_cell_proto_rawDesc), len(file_urdr_v1_cell_proto_rawDesc)),
-			NumEnums:      1,
+			NumEnums:      0,
 			NumMessages:   6,
 			NumExtensions: 0,
 			NumServices:   1,
 		},
 		GoTypes:           file_urdr_v1_cell_proto_goTypes,
 		DependencyIndexes: file_urdr_v1_cell_proto_depIdxs,
-		EnumInfos:         file_urdr_v1_cell_proto_enumTypes,
 		MessageInfos:      file_urdr_v1_cell_proto_msgTypes,
 	}.Build()
 	File_urdr_v1_cell_proto = out.File

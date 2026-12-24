@@ -5,7 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
-	"fmt"
+	"math"
 	"slices"
 	"sync"
 	"time"
@@ -38,6 +38,7 @@ type Cluster struct {
 	positions
 	mu         sync.Mutex
 	source     string
+	keys       orderKeys
 	tokens     commandtoken.Issuer
 	shards     int
 	logs       [][]*v1.ClusterRecord
@@ -128,7 +129,7 @@ func NewClusterWithOptions(opts ClusterOptions) *Cluster {
 	if shards == 0 {
 		shards = clusterTestShards
 	}
-	if shards < 1 || shards > 256 {
+	if shards < 1 || shards > math.MaxInt32 {
 		panic("urdrtest: invalid shard count")
 	}
 	if d > 0 {
@@ -136,7 +137,7 @@ func NewClusterWithOptions(opts ClusterOptions) *Cluster {
 	}
 	source := "test-" + rand.Text()[:8]
 	return &Cluster{retention: d,
-		positions: logposition.Sequence(source, shards), source: source,
+		positions: logposition.New(source, shards), source: source, keys: numberKeys,
 		tokens:  commandtoken.NewIssuer(source, rand.Text(), []byte(rand.Text())),
 		shards:  shards,
 		logs:    make([][]*v1.ClusterRecord, shards),
@@ -306,12 +307,11 @@ func (c *Cluster) appendDecision(req *v1.CommitDecisionRequest) commandtoken.Ran
 	ref := cellatomic.Ref(req)
 	current := req.GetExpectedVersion()
 	n := len(req.GetEvents())
-	shard := int(store.Shard(ref, c.shards))
+	shard := store.Shard(ref, c.shards)
 	nowMicros := time.Now().UnixMicro()
 	var last string
 	for i, ev := range req.GetEvents() {
-		seq := uint64(len(c.logs[shard]) + 1)
-		pos := store.ScopePosition(c.source, fmt.Sprintf("%d:%d", shard, seq))
+		pos := c.position(shard, uint64(len(c.logs[shard])+1))
 		rec := v1.ClusterRecord_builder{
 			StreamType:     ref.Type,
 			StreamId:       ref.ID,
@@ -538,12 +538,12 @@ func (c *Cluster) Passed(ctx context.Context, req *v1.PassedRequest) (*v1.Passed
 		if r.Last > uint64(len(history)) || history[r.Last-1].GetPosition() != r.Position {
 			return nil, connect.NewError(connect.CodeDataLoss, "events of a command are missing")
 		}
-		j := int(store.Shard(r.Stream, c.shards))
+		j := store.Shard(r.Stream, c.shards)
 		if l := c.lanes[laneKey{req.GetSubscriber(), j}]; l != nil {
 			reached[i] = cellstate.Reached{
 				Started:      !l.unstarted,
-				BeforeStart:  sequence(history[r.First-1]) <= l.start,
-				Acknowledged: sequence(history[r.Last-1]) <= l.ack,
+				BeforeStart:  c.sequence(history[r.First-1]) <= l.start,
+				Acknowledged: c.sequence(history[r.Last-1]) <= l.ack,
 				Parked:       c.state[int32(j)][cellstate.ParkedKey(req.GetSubscriber(), r.Stream)],
 				Inherited:    c.state[int32(j)][cellstate.InheritedKey(req.GetSubscriber(), r.Stream)],
 			}
@@ -557,26 +557,23 @@ func (c *Cluster) PassedEvent(ctx context.Context, req *v1.PassedEventRequest) (
 	if err := checkSubscriber(ctx, req.GetSubscriber(), 0); err != nil {
 		return nil, err
 	}
-	if _, err := c.ShardOf(req.GetPosition()); err != nil {
-		return nil, err
-	}
-	key, err := store.ParseEventKey(req.GetPosition())
+	j, n, err := c.place(req.GetPosition())
 	if err != nil {
-		return nil, connect.NewError(connect.CodeInvalidArgument, "invalid position")
+		return nil, err
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if key.Seq > uint64(len(c.logs[key.Shard])) {
+	if n > uint64(len(c.logs[j])) {
 		return nil, connect.NewError(connect.CodeInvalidArgument, "unknown position")
 	}
-	l := c.lanes[laneKey{subscriber: req.GetSubscriber(), shard: int(key.Shard)}]
-	passed := l != nil && l.ack >= key.Seq
+	l := c.lanes[laneKey{subscriber: req.GetSubscriber(), shard: j}]
+	passed := l != nil && l.ack >= n
 	if passed && l.Parked > 0 {
-		parks, err := c.parks(req.GetSubscriber(), int(key.Shard))
+		parks, err := c.parks(req.GetSubscriber(), j)
 		if err != nil {
 			return nil, err
 		}
-		passed = !parks.Unread(c.logs[key.Shard][key.Seq-1])
+		passed = !parks.Unread(c.logs[j][n-1])
 	}
 	return v1.PassedEventResponse_builder{Passed: passed}.Build(), nil
 }
@@ -621,27 +618,17 @@ func (c *Cluster) ReadReplay(ctx context.Context, req *v1.ReadReplayRequest) (*v
 	if req.GetSource() != c.source || j < 0 || j >= c.shards || req.GetEndPosition() == "" {
 		return nil, connect.NewError(connect.CodeInvalidArgument, "invalid replay request")
 	}
-	endLocal, err := store.LocalPosition(c.source, req.GetEndPosition())
-	if err != nil {
-		return nil, connect.NewError(connect.CodeInvalidArgument, "invalid end position")
-	}
-	endKey, err := store.ParseEventKey(endLocal)
-	if err != nil || int(endKey.Shard) != j || endKey.Seq == 0 {
+	shard, endSeq, err := c.place(req.GetEndPosition())
+	if err != nil || shard != j {
 		return nil, connect.NewError(connect.CodeInvalidArgument, "invalid end position")
 	}
 	afterSeq := uint64(0)
 	if req.GetAfterPosition() != "" {
-		afterLocal, err := store.LocalPosition(c.source, req.GetAfterPosition())
-		if err != nil {
+		if shard, afterSeq, err = c.place(req.GetAfterPosition()); err != nil || shard != j {
 			return nil, connect.NewError(connect.CodeInvalidArgument, "invalid after position")
 		}
-		afterKey, err := store.ParseEventKey(afterLocal)
-		if err != nil || int(afterKey.Shard) != j {
-			return nil, connect.NewError(connect.CodeInvalidArgument, "invalid after position")
-		}
-		afterSeq = afterKey.Seq
 	}
-	if afterSeq >= endKey.Seq {
+	if afterSeq >= endSeq {
 		return v1.ReadReplayResponse_builder{NextPosition: req.GetEndPosition(), Done: true}.Build(), nil
 	}
 	limit := 256
@@ -650,10 +637,10 @@ func (c *Cluster) ReadReplay(ctx context.Context, req *v1.ReadReplayRequest) (*v
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if endKey.Seq > uint64(len(c.logs[j])) {
+	if endSeq > uint64(len(c.logs[j])) {
 		return nil, connect.NewError(connect.CodeDataLoss, "missing replay log entries")
 	}
-	stop := min(endKey.Seq, afterSeq+uint64(limit))
+	stop := min(endSeq, afterSeq+uint64(limit))
 	var recs []*v1.ClusterRecord
 	var budget cellatomic.PageBudget
 	for idx := afterSeq; idx < stop; idx++ {
@@ -670,7 +657,7 @@ func (c *Cluster) ReadReplay(ctx context.Context, req *v1.ReadReplayRequest) (*v
 	return v1.ReadReplayResponse_builder{
 		Records:      recs,
 		NextPosition: nextPos,
-		Done:         stop >= endKey.Seq,
+		Done:         stop >= endSeq,
 	}.Build(), nil
 }
 

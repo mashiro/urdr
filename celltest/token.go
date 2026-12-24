@@ -121,8 +121,8 @@ func (w *writer) ack(name string, records int) {
 // streams returns two streams of one shard and one of another.
 func (w *writer) streams() (a, b, elsewhere string) {
 	a = "stream"
-	shard := func(id string) int32 {
-		return int32(store.Shard(store.StreamRef{Type: "cart", ID: id}, w.Shards()))
+	shard := func(id string) int {
+		return store.Shard(store.StreamRef{Type: "cart", ID: id}, w.Shards())
 	}
 	for i := 0; b == "" || elsewhere == ""; i++ {
 		if id := strconv.Itoa(i); shard(id) == shard(a) {

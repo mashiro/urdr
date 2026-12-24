@@ -1,49 +1,55 @@
 package store
 
 import (
-	"encoding/base64"
+	"encoding/binary"
 	"errors"
-	"strings"
+	"math"
+
+	"github.com/mashiro/urdr/internal/scoped"
 )
 
-// ScopePosition binds an opaque position to its durable database identity.
-// An empty position remains empty (no causal dependency).
-func ScopePosition(source, position string) string {
-	if position == "" {
+// Position is the place of an event in a log, and so the event's identity.
+//
+// The events of one shard are in the order of their keys, compared byte by
+// byte. Events of different shards have no order. A storage chooses its keys
+// freely: they can have gaps and different lengths, and only the storage that
+// issued a key knows what its bytes mean. It refuses a key that it could not
+// have issued when a request uses it.
+type Position struct {
+	// Source is the durable identity of the database.
+	Source string
+	// Shard counts from 0.
+	Shard int
+	// Key is empty only in the zero Position, which stands for no event.
+	Key string
+}
+
+const positionFormat = "p1"
+
+// String encodes p as opaque text, or as "" without a key.
+func (p Position) String() string {
+	if p.Key == "" {
 		return ""
 	}
-	return "s1." + base64.RawURLEncoding.EncodeToString([]byte(source)) + "." + base64.RawURLEncoding.EncodeToString([]byte(position))
+	return scoped.Encode(positionFormat, p.Source, append(binary.AppendUvarint(nil, uint64(p.Shard)), p.Key...))
 }
 
-// PositionSource decodes a scoped event position or subscription cursor. Callers must
-// compare source with the intended database before using the local position.
-func PositionSource(value string) (source, position string, err error) {
+// ParsePosition reads the text of a position and refuses a damaged one. Text
+// without a position is the zero Position. The caller must compare the source
+// with the one of its database.
+func ParsePosition(value string) (Position, error) {
 	if value == "" {
-		return "", "", nil
+		return Position{}, nil
 	}
-	parts := strings.Split(value, ".")
-	if len(parts) != 3 || parts[0] != "s1" {
-		return "", "", errors.New("urdr: position has no source identity")
+	source, body, ok := scoped.Decode(positionFormat, value)
+	shard, n := binary.Uvarint(body)
+	p := Position{Source: source, Shard: int(shard)}
+	if ok && n > 0 && shard <= math.MaxInt32 {
+		p.Key = string(body[n:])
 	}
-	src, e1 := base64.RawURLEncoding.DecodeString(parts[1])
-	pos, e2 := base64.RawURLEncoding.DecodeString(parts[2])
-	if e1 != nil || e2 != nil || len(src) == 0 || len(pos) == 0 {
-		return "", "", errors.New("urdr: invalid source position")
+	// There is one text for each position.
+	if p.String() != value {
+		return Position{}, errors.New("urdr: invalid position")
 	}
-	return string(src), string(pos), nil
-}
-
-// LocalPosition validates a source-scoped position before removing its scope.
-func LocalPosition(source, value string) (string, error) {
-	if value == "" {
-		return "", nil
-	}
-	got, local, err := PositionSource(value)
-	if err != nil {
-		return "", err
-	}
-	if got != source {
-		return "", errors.New("urdr: position belongs to another database")
-	}
-	return local, nil
+	return p, nil
 }

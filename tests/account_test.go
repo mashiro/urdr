@@ -13,6 +13,7 @@ import (
 	"github.com/mashiro/urdr"
 	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
+	"github.com/mashiro/urdr/internal/logposition"
 	"github.com/mashiro/urdr/store"
 	"github.com/mashiro/urdr/store/foundationdb"
 	"github.com/mashiro/urdr/store/postgres"
@@ -262,27 +263,18 @@ func countEvents(t *testing.T, c urdr.Cell) int {
 // nextPosition constructs a well-formed position not yet in the log.
 func nextPosition(t *testing.T, position string) string {
 	t.Helper()
-	source, local, err := store.PositionSource(position)
+	at, err := store.ParsePosition(position)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(local) == 15 && local[:2] == "v1" {
-		b := []byte(local)
-		b[len(b)-1]++
-		return store.ScopePosition(source, string(b))
-	}
-	k, err := store.ParseEventKey(local)
-	if err != nil {
-		t.Fatal(err)
-	}
-	k.Seq++
-	return store.ScopePosition(source, k.String())
+	last := len(at.Key) - 1
+	at.Key = at.Key[:last] + string([]byte{at.Key[last] + 1})
+	return at.String()
 }
 
-func localToken(token string) string {
-	_, local, err := store.PositionSource(token)
-	if err != nil {
-		return token
-	}
-	return local
+// unknownCursor is a cursor at an event that the empty log of a cell lacks.
+func unknownCursor(cell urdr.Cell) string {
+	source := cell.PositionInfo().GetSource()
+	pos := store.Position{Source: source, Key: "unknown"}.String()
+	return logposition.New(source, cell.Shards()).Cursor(map[int]string{0: pos})
 }

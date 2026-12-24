@@ -184,8 +184,8 @@ func cellClaims(t *testing.T, c urdr.Cell) {
 	}
 }
 
-// CheckAtomicOrder covers two blocks sharing a transaction versionstamp
-// on one shard, and a checked stream that contributes no events.
+// CheckAtomicOrder covers the events of two streams that one transaction
+// writes on one shard, and a checked stream that contributes no events.
 func CheckAtomicOrder(t *testing.T, c urdr.Cell) {
 	ctx := t.Context()
 	if err := c.Migrate(ctx); err != nil {

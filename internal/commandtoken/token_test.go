@@ -14,8 +14,8 @@ import (
 
 func ranges(source string) []commandtoken.Range {
 	return []commandtoken.Range{
-		commandtoken.Appended(store.StreamRef{Type: "cart", ID: "a"}, 3, 2, store.ScopePosition(source, "0:7")),
-		commandtoken.Appended(store.StreamRef{Type: "stock", ID: "日本"}, 1, 1, store.ScopePosition(source, "v1\x00\xff")),
+		commandtoken.Appended(store.StreamRef{Type: "cart", ID: "a"}, 3, 2, store.Position{Source: source, Key: "0:7"}.String()),
+		commandtoken.Appended(store.StreamRef{Type: "stock", ID: "日本"}, 1, 1, store.Position{Source: source, Shard: 70_000, Key: strings.Repeat("\xff", 300)}.String()),
 	}
 }
 
@@ -52,9 +52,10 @@ func TestVerifyRefusesWhatItDidNotIssue(t *testing.T) {
 		t.Fatal(err)
 	}
 	encode := func(raw []byte) string { return "c1." + base64.RawURLEncoding.EncodeToString(raw) + "." + mac }
+	alone := i.Issue("epoch", ranges("shop")[0])
 	bad := map[string]string{
 		"empty":            "",
-		"event position":   store.ScopePosition("shop", "0:7"),
+		"event position":   store.Position{Source: "shop", Key: "0:7"}.String(),
 		"no signature":     strings.TrimSuffix(token, "."+mac),
 		"short signature":  token[:len(token)-1],
 		"line break":       token + "\n",
@@ -64,7 +65,7 @@ func TestVerifyRefusesWhatItDidNotIssue(t *testing.T) {
 		"earlier epoch":    i.Issue("earlier", ranges("shop")...),
 		"earlier empty":    i.Issue("earlier"),
 		"three ranges":     i.Issue("epoch", append(ranges("shop"), ranges("shop")...)...),
-		"one side missing": encode(raw[:len(raw)-len("stock")-len("日本")-3-1-1-4]),
+		"one side missing": alone[:strings.LastIndexByte(alone, '.')+1] + mac,
 		"trailing byte":    encode(append(raw[:len(raw):len(raw)], 0)),
 	}
 	for n := range raw {

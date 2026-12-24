@@ -7,6 +7,14 @@ import (
 // TestDatabase exposes SQL primitives only to the adapter tests.
 type TestDatabase = database
 
+// These name what the SQL primitives take and return.
+type (
+	Append                = appendRequest
+	Outcome               = outcome
+	StreamVersion         = streamVersion
+	DuplicateCommandError = duplicateCommandError
+)
+
 func NewTestDatabase(pool *pgxpool.Pool, opts ...Option) *TestDatabase {
 	return newStore(pool, newOptions(opts))
 }

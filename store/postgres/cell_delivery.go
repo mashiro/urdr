@@ -2,7 +2,6 @@ package postgres
 
 import (
 	"context"
-	"math"
 	"slices"
 	"time"
 
@@ -13,7 +12,6 @@ import (
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/cellatomic"
 	"github.com/mashiro/urdr/internal/cellstate"
-	"github.com/mashiro/urdr/store"
 )
 
 // seedLane leaves the first position to StartSubscriber or the first grant.
@@ -258,7 +256,7 @@ func (c *cell) Ack(ctx context.Context, r *v.AckRequest) (*v.AckResponse, error)
 		}
 		const prefix = `UPDATE urdr_grants SET checkpoint=$4,grant_id=NULL,end_seq=NULL,expires_at=NULL` + currentGrant +
 			` AND shard=$3 AND checkpoint<$4 AND $4<=end_seq AND NOT failed AND catch_up IS NULL AND EXISTS (SELECT FROM urdr_events WHERE shard=$3 AND seq=$4)`
-		err = c.updateGrant(ctx, prefix, r.GetSubscriber(), r.GetGrantId(), k.Shard, k.Seq)
+		err = c.updateGrant(ctx, prefix, r.GetSubscriber(), r.GetGrantId(), k.shard, k.seq)
 	} else {
 		err = c.updateGrant(ctx, ackGrant, r.GetSubscriber(), r.GetGrantId())
 	}
@@ -269,17 +267,6 @@ func (c *cell) Ack(ctx context.Context, r *v.AckRequest) (*v.AckResponse, error)
 		return nil, err
 	}
 	return &v.AckResponse{}, nil
-}
-
-func (c *cell) eventKey(position string) (store.EventKey, error) {
-	if _, err := c.ShardOf(position); err != nil {
-		return store.EventKey{}, err
-	}
-	key, err := store.ParseEventKey(position)
-	if err != nil || key.Seq > math.MaxInt64 {
-		return store.EventKey{}, invalidCellRequest()
-	}
-	return key, nil
 }
 
 // Passed reads both streams of a token in one statement and so at one time.
@@ -300,7 +287,7 @@ func (c *cell) Passed(ctx context.Context, r *v.PassedRequest) (*v.PassedRespons
 	var types, ids, parked, inherited []string
 	var versions []int64
 	for _, e := range ranges {
-		shards = append(shards, store.Shard(e.Stream, c.db.shards))
+		shards = append(shards, c.db.shard(e.Stream))
 		types, ids, versions = append(types, e.Stream.Type), append(ids, e.Stream.ID), append(versions, int64(e.Last))
 		parked, inherited = append(parked, cellstate.ParkedKey(name, e.Stream)), append(inherited, cellstate.InheritedKey(name, e.Stream))
 	}
@@ -329,7 +316,7 @@ func (c *cell) Passed(ctx context.Context, r *v.PassedRequest) (*v.PassedRespons
 		if deleted {
 			return nil, cellatomic.Deleted()
 		}
-		if seq == 0 || e.Position != store.ScopePosition(c.source, store.EventKey{Shard: shards[n], Seq: seq}.String()) {
+		if seq == 0 || e.Position != c.position(shards[n], seq) {
 			return nil, connect.NewError(connect.CodeDataLoss, "events of a command are missing")
 		}
 		// One statement gives the events of a range consecutive sequences.
@@ -356,14 +343,14 @@ func (c *cell) PassedEvent(ctx context.Context, r *v.PassedEventRequest) (*v.Pas
 	var head, ack uint64
 	var parked bool
 	err = c.db.pool.QueryRow(ctx, `SELECT s.seq,coalesce(g.checkpoint,0),coalesce(g.parked>0,false) FROM urdr_shards s
- LEFT JOIN urdr_grants g ON g.shard=s.shard AND g.name=$1 WHERE s.shard=$2`, r.GetSubscriber(), key.Shard).Scan(&head, &ack, &parked)
+ LEFT JOIN urdr_grants g ON g.shard=s.shard AND g.name=$1 WHERE s.shard=$2`, r.GetSubscriber(), key.shard).Scan(&head, &ack, &parked)
 	if err != nil {
 		return nil, storageError(err)
 	}
-	if key.Seq > head {
+	if key.seq > head {
 		return nil, invalidCellRequest()
 	}
-	passed := ack >= key.Seq
+	passed := ack >= key.seq
 	if passed && parked {
 		held, err := c.holds(ctx, r.GetSubscriber(), key)
 		if err != nil {
@@ -422,7 +409,7 @@ func (c *cell) CaptureReplay(ctx context.Context, r *v.CaptureReplayRequest) (*v
 		if seq == 0 {
 			continue
 		}
-		end := store.ScopePosition(c.source, store.EventKey{Shard: int16(j), Seq: seq}.String())
+		end := c.position(int16(j), seq)
 		cuts = append(cuts, v.ReplayCut_builder{Source: c.source, Shard: int32(j), EndPosition: end}.Build())
 	}
 	return v.CaptureReplayResponse_builder{Cuts: cuts}.Build(), nil
@@ -453,34 +440,34 @@ func (c *cell) ReadReplay(ctx context.Context, r *v.ReadReplayRequest) (*v.ReadR
 		return nil, invalidCellRequest()
 	}
 	end, err := c.eventKey(r.GetEndPosition())
-	if err != nil || int32(end.Shard) != r.GetShard() {
+	if err != nil || int32(end.shard) != r.GetShard() {
 		return nil, invalidCellRequest()
 	}
 	var after uint64
 	if r.GetAfterPosition() != "" {
 		key, err := c.eventKey(r.GetAfterPosition())
-		if err != nil || key.Shard != end.Shard {
+		if err != nil || key.shard != end.shard {
 			return nil, invalidCellRequest()
 		}
-		after = key.Seq
+		after = key.seq
 	}
-	if after >= end.Seq {
+	if after >= end.seq {
 		return v.ReadReplayResponse_builder{NextPosition: r.GetEndPosition(), Done: true}.Build(), nil
 	}
 	limit := uint64(r.GetLimit())
 	if limit == 0 || limit > 256 {
 		limit = 256
 	}
-	stop := min(end.Seq, after+limit)
-	records, err := c.page(ctx, end.Shard, after, stop, typ)
+	stop := min(end.seq, after+limit)
+	records, err := c.page(ctx, end.shard, after, stop, typ)
 	if err != nil {
 		return nil, err
 	}
 	if page := cellatomic.Page(records); len(page) < len(records) {
 		return v.ReadReplayResponse_builder{Records: page, NextPosition: page[len(page)-1].GetPosition()}.Build(), nil
 	}
-	next := store.ScopePosition(c.source, store.EventKey{Shard: end.Shard, Seq: stop}.String())
-	return v.ReadReplayResponse_builder{Records: records, NextPosition: next, Done: stop == end.Seq}.Build(), nil
+	next := c.position(end.shard, stop)
+	return v.ReadReplayResponse_builder{Records: records, NextPosition: next, Done: stop == end.seq}.Build(), nil
 }
 
 func readOwners(ctx context.Context, tx pgx.Tx, name string) ([]cellstate.Owner, error) {

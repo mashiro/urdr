@@ -296,9 +296,10 @@ which the list needs, and A2, which it does not, the position of A2 alone
 cannot prove the update for A1.
 
 - The immutable ID of an event is `(source, epoch at recording, shard,
-  position)`. Callers receive it as one opaque `Delivery.Position`.
-  FoundationDB uses a versionstamp and the ordinal within the packet.
-  PostgreSQL uses the sequence within the shard. Compare positions only within
+  ordering key)`. Callers receive it as one opaque `Delivery.Position`.
+  Shared code and HTTP clients compare the keys byte by byte. The length of a
+  key, its bytes and the largest number of shards belong to the adapter, which
+  refuses keys it could not have issued. Compare positions only within
   the same shard of the same history. Do not treat the difference between
   positions as a number of events. A restore must be able to start new writes
   at positions greater than the retained end of each shard. A store that cannot

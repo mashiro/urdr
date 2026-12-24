@@ -231,7 +231,7 @@ to inspect the entire log.
 
 Upgrade every HTTP Cell server and process with direct database access
 before registering Views or Actions. Older workers may ignore contract
-checks. Use a fresh FoundationDB domain and source for layout 23. On
+checks. Use a fresh FoundationDB domain and source for layout 24. On
 PostgreSQL, start with a new database. Existing reactor names cannot be
 reused for fixed groups.
 
@@ -560,25 +560,15 @@ starts new subscribers.
 PostgreSQL `Migrate` rejects former cluster members marked with
 `partition_cell` or `partition_endpoint`. Their history can include
 imported events that a standalone database cannot serve. Keep the original
-databases and backups together. Do not clear those markers. Existing
-standalone databases can still be opened. Migration leaves old tables intact.
+databases and backups together. Do not clear those markers.
 
-### PostgreSQL stream order
+### PostgreSQL schema version
 
-Schema 16 uses the `C` collation for `urdr_streams.stream_id` so that
-`ListStreams` compares prefixes and page cursors in UTF-8 byte order.
-Restart any listing in progress when upgrading a database that sorted IDs
-differently.
-
-On first open, allow space for a second primary-key index while PostgreSQL
-builds it concurrently. Writes can continue during the scans, with extra
-I/O and temporary index maintenance. The final swap needs an exclusive
-table lock. Each attempt waits up to 10 ms for the lock, then backs off
-and retries. This limits the wait to acquire the lock, not how long the
-swap takes. Long transactions can delay startup. Use a direct connection
-or session pooling for the upgrade because a session advisory lock
-serializes the builds. If interrupted, reopen the database to resume.
-The swap leaves one primary key and no additional index.
+This version needs schema 18 and refuses a database of any other schema
+version without changing it. The positions that earlier versions stored, in
+`caused_by`, steps and failures, are written another way, and there is no
+conversion. Start with a new database. Keep the old database with the version
+that wrote it. FoundationDB refuses a domain of another layout the same way.
 
 ### What a backup holds
 

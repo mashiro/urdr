@@ -133,7 +133,7 @@ func (c *cell) settleGrant(ctx context.Context, r *v.AckRequest) (*v.AckResponse
 				if err != nil {
 					return err
 				}
-				through = key.Seq
+				through = key.seq
 			} else if r.HasBlocked() {
 				through = checkpoint
 			}
@@ -171,11 +171,11 @@ func (c *cell) eventReader(ctx context.Context, tx pgx.Tx, j int16, after, end u
 		if err != nil {
 			return nil, err
 		}
-		if key.Shard != j || key.Seq <= after || key.Seq > end {
+		if key.shard != j || key.seq <= after || key.seq > end {
 			return nil, invalidCellRequest()
 		}
 		b := v.ClusterRecord_builder{Position: pos}
-		err = tx.QueryRow(ctx, `SELECT stream_type,stream_id,version FROM urdr_events WHERE shard=$1 AND seq=$2`, j, key.Seq).Scan(&b.StreamType, &b.StreamId, &b.Version)
+		err = tx.QueryRow(ctx, `SELECT stream_type,stream_id,version FROM urdr_events WHERE shard=$1 AND seq=$2`, j, key.seq).Scan(&b.StreamType, &b.StreamId, &b.Version)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, nil
 		}
@@ -187,9 +187,9 @@ func (c *cell) eventReader(ctx context.Context, tx pgx.Tx, j int16, after, end u
 }
 
 // holds reports whether an acknowledged event waits in a parked stream.
-func (c *cell) holds(ctx context.Context, name string, key store.EventKey) (bool, error) {
+func (c *cell) holds(ctx context.Context, name string, key eventKey) (bool, error) {
 	var rec v.ClusterRecord_builder
-	err := c.db.pool.QueryRow(ctx, `SELECT stream_type,stream_id,version FROM urdr_events WHERE shard=$1 AND seq=$2`, key.Shard, key.Seq).Scan(&rec.StreamType, &rec.StreamId, &rec.Version)
+	err := c.db.pool.QueryRow(ctx, `SELECT stream_type,stream_id,version FROM urdr_events WHERE shard=$1 AND seq=$2`, key.shard, key.seq).Scan(&rec.StreamType, &rec.StreamId, &rec.Version)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
@@ -197,7 +197,7 @@ func (c *cell) holds(ctx context.Context, name string, key store.EventKey) (bool
 		return false, err
 	}
 	k := cellstate.ParkedKey(name, store.StreamRef{Type: rec.StreamType, ID: rec.StreamId})
-	entries, err := readState(ctx, c.db.pool, int32(key.Shard), []string{k})
+	entries, err := readState(ctx, c.db.pool, int32(key.shard), []string{k})
 	if err != nil || entries[k] == nil {
 		return false, err
 	}

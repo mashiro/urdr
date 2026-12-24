@@ -2,8 +2,8 @@
 // @generated from file urdr/v1/cell.proto (package urdr.v1, syntax proto3)
 /* eslint-disable */
 
-import type { GenEnum, GenFile, GenMessage, GenService } from "@bufbuild/protobuf/codegenv2";
-import { enumDesc, fileDesc, messageDesc, serviceDesc } from "@bufbuild/protobuf/codegenv2";
+import type { GenFile, GenMessage, GenService } from "@bufbuild/protobuf/codegenv2";
+import { fileDesc, messageDesc, serviceDesc } from "@bufbuild/protobuf/codegenv2";
 import type { Progress } from "./admin_pb";
 import { file_urdr_v1_admin } from "./admin_pb";
 import type { Message } from "@bufbuild/protobuf";
@@ -12,9 +12,15 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file urdr/v1/cell.proto.
  */
 export const file_urdr_v1_cell: GenFile = /*@__PURE__*/
-  fileDesc("ChJ1cmRyL3YxL2NlbGwucHJvdG8SB3VyZHIudjEiVwoMUG9zaXRpb25JbmZvEg4KBnNvdXJjZRgBIAEoCRIOCgZzaGFyZHMYAiABKA0SJwoGZm9ybWF0GAMgASgOMhcudXJkci52MS5Qb3NpdGlvbkZvcm1hdCIVChNEZXNjcmliZUNlbGxSZXF1ZXN0In4KFERlc2NyaWJlQ2VsbFJlc3BvbnNlEigKCXBvc2l0aW9ucxgBIAEoCzIVLnVyZHIudjEuUG9zaXRpb25JbmZvEhsKE3N1cHBvcnRzX2Fja19wcmVmaXgYAiABKAgSHwoXc3VwcG9ydHNfcGFya2VkX3N0cmVhbXMYAyABKAgiNAodUmVhZFN1YnNjcmliZXJQcm9ncmVzc1JlcXVlc3QSEwoLc3Vic2NyaWJlcnMYASADKAkiXQoSU3Vic2NyaWJlclByb2dyZXNzEg4KBnNvdXJjZRgBIAEoCRIjCghwcm9ncmVzcxgCIAEoCzIRLnVyZHIudjEuUHJvZ3Jlc3MSEgoKZXJyb3JfY29kZRgDIAEoDSJSCh5SZWFkU3Vic2NyaWJlclByb2dyZXNzUmVzcG9uc2USMAoLc3Vic2NyaWJlcnMYASADKAsyGy51cmRyLnYxLlN1YnNjcmliZXJQcm9ncmVzcypxCg5Qb3NpdGlvbkZvcm1hdBIfChtQT1NJVElPTl9GT1JNQVRfVU5TUEVDSUZJRUQQABIcChhQT1NJVElPTl9GT1JNQVRfU0VRVUVOQ0UQARIgChxQT1NJVElPTl9GT1JNQVRfVkVSU0lPTlNUQU1QEAIyyQEKD0NlbGxJbmZvU2VydmljZRJLCgxEZXNjcmliZUNlbGwSHC51cmRyLnYxLkRlc2NyaWJlQ2VsbFJlcXVlc3QaHS51cmRyLnYxLkRlc2NyaWJlQ2VsbFJlc3BvbnNlEmkKFlJlYWRTdWJzY3JpYmVyUHJvZ3Jlc3MSJi51cmRyLnYxLlJlYWRTdWJzY3JpYmVyUHJvZ3Jlc3NSZXF1ZXN0GicudXJkci52MS5SZWFkU3Vic2NyaWJlclByb2dyZXNzUmVzcG9uc2VCLFoqZ2l0aHViLmNvbS9tYXNoaXJvL3VyZHIvZ2VuL3VyZHIvdjE7dXJkcnYxYgZwcm90bzM", [file_urdr_v1_admin]);
+  fileDesc("ChJ1cmRyL3YxL2NlbGwucHJvdG8SB3VyZHIudjEiLgoMUG9zaXRpb25JbmZvEg4KBnNvdXJjZRgBIAEoCRIOCgZzaGFyZHMYAiABKA0iFQoTRGVzY3JpYmVDZWxsUmVxdWVzdCJ+ChREZXNjcmliZUNlbGxSZXNwb25zZRIoCglwb3NpdGlvbnMYASABKAsyFS51cmRyLnYxLlBvc2l0aW9uSW5mbxIbChNzdXBwb3J0c19hY2tfcHJlZml4GAIgASgIEh8KF3N1cHBvcnRzX3BhcmtlZF9zdHJlYW1zGAMgASgIIjQKHVJlYWRTdWJzY3JpYmVyUHJvZ3Jlc3NSZXF1ZXN0EhMKC3N1YnNjcmliZXJzGAEgAygJIl0KElN1YnNjcmliZXJQcm9ncmVzcxIOCgZzb3VyY2UYASABKAkSIwoIcHJvZ3Jlc3MYAiABKAsyES51cmRyLnYxLlByb2dyZXNzEhIKCmVycm9yX2NvZGUYAyABKA0iUgoeUmVhZFN1YnNjcmliZXJQcm9ncmVzc1Jlc3BvbnNlEjAKC3N1YnNjcmliZXJzGAEgAygLMhsudXJkci52MS5TdWJzY3JpYmVyUHJvZ3Jlc3MyyQEKD0NlbGxJbmZvU2VydmljZRJLCgxEZXNjcmliZUNlbGwSHC51cmRyLnYxLkRlc2NyaWJlQ2VsbFJlcXVlc3QaHS51cmRyLnYxLkRlc2NyaWJlQ2VsbFJlc3BvbnNlEmkKFlJlYWRTdWJzY3JpYmVyUHJvZ3Jlc3MSJi51cmRyLnYxLlJlYWRTdWJzY3JpYmVyUHJvZ3Jlc3NSZXF1ZXN0GicudXJkci52MS5SZWFkU3Vic2NyaWJlclByb2dyZXNzUmVzcG9uc2VCLFoqZ2l0aHViLmNvbS9tYXNoaXJvL3VyZHIvZ2VuL3VyZHIvdjE7dXJkcnYxYgZwcm90bzM", [file_urdr_v1_admin]);
 
 /**
+ * PositionInfo is all that a client needs to check, compare and resume from the
+ * event positions of a Cell without another call. A position has the source, the
+ * shard and a key. The events of one shard are in the order of their keys,
+ * compared byte by byte. The key means nothing to a client: it can have any
+ * length, and the keys of two successive events tell nothing about the distance.
+ *
  * @generated from message urdr.v1.PositionInfo
  */
 export type PositionInfo = Message<"urdr.v1.PositionInfo"> & {
@@ -27,11 +33,6 @@ export type PositionInfo = Message<"urdr.v1.PositionInfo"> & {
    * @generated from field: uint32 shards = 2;
    */
   shards: number;
-
-  /**
-   * @generated from field: urdr.v1.PositionFormat format = 3;
-   */
-  format: PositionFormat;
 };
 
 /**
@@ -144,32 +145,6 @@ export type ReadSubscriberProgressResponse = Message<"urdr.v1.ReadSubscriberProg
  */
 export const ReadSubscriberProgressResponseSchema: GenMessage<ReadSubscriberProgressResponse> = /*@__PURE__*/
   messageDesc(file_urdr_v1_cell, 5);
-
-/**
- * @generated from enum urdr.v1.PositionFormat
- */
-export enum PositionFormat {
-  /**
-   * @generated from enum value: POSITION_FORMAT_UNSPECIFIED = 0;
-   */
-  UNSPECIFIED = 0,
-
-  /**
-   * @generated from enum value: POSITION_FORMAT_SEQUENCE = 1;
-   */
-  SEQUENCE = 1,
-
-  /**
-   * @generated from enum value: POSITION_FORMAT_VERSIONSTAMP = 2;
-   */
-  VERSIONSTAMP = 2,
-}
-
-/**
- * Describes the enum urdr.v1.PositionFormat.
- */
-export const PositionFormatSchema: GenEnum<PositionFormat> = /*@__PURE__*/
-  enumDesc(file_urdr_v1_cell, 0);
 
 /**
  * CellInfoService exposes read-only configuration and delivery progress.

@@ -136,7 +136,7 @@ reverse entry in the same transaction. Conflicting claims force a retry.
 A committed page leaves the next page at the front of the range. A watch
 on the wake counter suppresses idle database transactions.
 
-Cell state uses the shard prefix of layout 23. Timer entries and their
+Cell state uses the shard prefix of layout 24. Timer entries and their
 due indexes share the shard selected by the timer name. Steps and
 failures live on the event shard. A pause or resume updates the subscriber
 lanes and writes one generation marker and one audit entry on shard zero.
@@ -225,12 +225,12 @@ passing them to handlers. Repeat an interrupted deletion to finish it.
 
 ## Write and delivery limits
 
-Open atomically binds layout 23, a durable source ID and 1–256 shards to the
+Open atomically binds layout 24, a durable source ID and 1–256 shards to the
 domain. It also stores the domain's epoch and the key that signs [command
 tokens](API.md#command-tokens). Changing the source or shard count fails on
 reopen. Adding a stream type with `urdr.NewStream` leaves the binding
 unchanged. Use a fresh domain and source for a new layout. There is no
-migration from layout 22 or earlier and no live resharding. Names and IDs must
+migration from layout 23 or earlier and no live resharding. Names and IDs must
 be nonempty UTF-8 of at most 512 bytes without NUL. If a previous build stored
 stream IDs containing NUL, rebuild the data in a fresh domain with valid IDs
 before upgrading. Such records fail delivery validation and can halt the domain
@@ -245,9 +245,9 @@ polling every shard may read from multiple storage servers.
 
 Heads, command outcomes and history directories use separate type and ID
 tuple fields. `store.Shard` hashes both fields. Types share each shard's
-log and subscriber cursor. A position contains the source, a one-byte
-shard number, the transaction stamp and an event ordinal unique within
-the packet. Preserve the full opaque position in receipts and in
+log and subscriber cursor. The ordering key of a position is 12 bytes, the
+transaction stamp and an event ordinal unique within the packet. Only this
+adapter knows that. Preserve the full opaque position in receipts and in
 `caused_by`, including when the triggering event came from another source.
 Delivery follows log order within a shard. There is no order
 across shards. A reactor advances past types it does not observe. Keep

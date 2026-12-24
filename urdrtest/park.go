@@ -44,7 +44,7 @@ func (c *Cluster) pullParked(k laneKey, l *testLane, parks cellstate.Parks, epoc
 	var recs []*v.ClusterRecord
 	var budget cellatomic.PageBudget
 	for _, rec := range c.streams[ref][catchUp.From-1:] {
-		if sequence(rec) > l.ack {
+		if c.sequence(rec) > l.ack {
 			break
 		}
 		if len(recs) == 256 || !budget.Add(rec) {
@@ -93,15 +93,14 @@ func (c *Cluster) settle(k laneKey, s cellstate.Settlement) error {
 // reader reads the events of a shard in (after, end], without deleted ones.
 func (c *Cluster) reader(j int, after, end uint64) func(string) (*v.ClusterRecord, error) {
 	return func(position string) (*v.ClusterRecord, error) {
-		shard, err := c.ShardOf(position)
+		shard, n, err := c.place(position)
 		if err != nil {
 			return nil, err
 		}
-		key, err := store.ParseEventKey(position)
-		if err != nil || shard != j || key.Seq <= after || key.Seq > end {
+		if shard != j || n <= after || n > end {
 			return nil, connect.NewError(connect.CodeInvalidArgument, "position outside grant")
 		}
-		if rec := c.logs[j][key.Seq-1]; rec.HasEvent() {
+		if rec := c.logs[j][n-1]; rec.HasEvent() {
 			return rec, nil
 		}
 		return nil, nil
@@ -118,7 +117,7 @@ func (c *Cluster) held(sub string, j int) (n uint64, oldest time.Time, err error
 	ack := c.lanes[laneKey{sub, j}].ack
 	err = parks.Each(func(ref store.StreamRef, next uint64) error {
 		for i, rec := range c.streams[ref][next-1:] {
-			if sequence(rec) > ack {
+			if c.sequence(rec) > ack {
 				break
 			}
 			if at := time.UnixMicro(rec.GetRecordedMicros()); i == 0 && at.Before(oldest) {
@@ -129,14 +128,6 @@ func (c *Cluster) held(sub string, j int) (n uint64, oldest time.Time, err error
 		return nil
 	})
 	return n, oldest, err
-}
-
-func sequence(rec *v.ClusterRecord) uint64 {
-	key, err := store.ParseEventKey(rec.GetPosition())
-	if err != nil {
-		panic(err)
-	}
-	return key.Seq
 }
 
 // ReadFailure returns an event the subscriber fails on.

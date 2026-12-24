@@ -7,7 +7,6 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
-	"github.com/mashiro/urdr/internal/engine"
 	"github.com/mashiro/urdr/internal/idempotency"
 	"github.com/mashiro/urdr/store"
 )
@@ -133,7 +132,7 @@ func ObserveBatch[S State[S, E], E proto.Message](target Observer, stream *Strea
 			}
 			event, err := stream.decode(rec)
 			if err != nil {
-				return first, engine.ApplyError{Key: rec.Key(), Err: err}
+				return first, err
 			}
 			d := Delivery[E]{Envelope: envelope(rec, event), reactor: r.name}
 			batch = append(batch, d)
@@ -147,7 +146,7 @@ func ObserveBatch[S State[S, E], E proto.Message](target Observer, stream *Strea
 		err := r.handlerError(apply(spanCtx, batch))
 		t.endReaction(spanCtx, span, who, int64(len(batch)), err)
 		if err != nil {
-			return first, engine.ApplyError{Key: records[first].Key(), Err: err}
+			return first, err
 		}
 		return len(records), nil
 	}

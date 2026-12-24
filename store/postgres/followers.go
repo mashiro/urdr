@@ -5,9 +5,6 @@ import (
 	"slices"
 
 	"github.com/jackc/pgx/v5"
-
-	"github.com/mashiro/urdr/internal/logcursor"
-	"github.com/mashiro/urdr/store"
 )
 
 // ShardHeads returns the current sequence number of every shard.
@@ -40,7 +37,7 @@ const readShardAfterSQL = `
 		LIMIT $3`
 
 // ReadShardAfter reads up to limit events on shard with seq > afterSeq.
-func (s *database) ReadShardAfter(ctx context.Context, shard int16, afterSeq uint64, limit int) ([]store.Record, error) {
+func (s *database) ReadShardAfter(ctx context.Context, shard int16, afterSeq uint64, limit int) ([]event, error) {
 	if limit <= 0 {
 		return nil, nil
 	}
@@ -52,8 +49,8 @@ func (s *database) ReadShardAfter(ctx context.Context, shard int16, afterSeq uin
 	return s.scanRecords(rows)
 }
 
-func (s *database) scanRecords(rows pgx.Rows) ([]store.Record, error) {
-	var out []store.Record
+func (s *database) scanRecords(rows pgx.Rows) ([]event, error) {
+	var out []event
 	for rows.Next() {
 		rec, err := s.scanRecord(rows)
 		if err != nil {
@@ -64,19 +61,15 @@ func (s *database) scanRecords(rows pgx.Rows) ([]store.Record, error) {
 	return out, rows.Err()
 }
 
-func (s *database) readLatest(ctx context.Context, limit int, typ string) ([]store.Record, logcursor.Cursor, error) {
+// readLatest returns the newest events and the head of every shard they were
+// read after.
+func (s *database) readLatest(ctx context.Context, limit int, typ string) ([]event, []uint64, error) {
 	heads, err := s.ShardHeads(ctx)
 	if err != nil {
 		return nil, nil, err
 	}
-	cursor := logcursor.Cursor{}
-	for sh, seq := range heads {
-		if seq > 0 {
-			cursor[int16(sh)] = seq
-		}
-	}
 	if limit <= 0 {
-		return nil, cursor, nil
+		return nil, heads, nil
 	}
 	rows, err := s.pool.Query(ctx, `
 		SELECT shard, seq, stream_type, stream_id, version, event_case, data, recorded_at,
@@ -94,8 +87,8 @@ func (s *database) readLatest(ctx context.Context, limit int, typ string) ([]sto
 		return nil, nil, err
 	}
 	// The events were read after the heads: those appended in between come
-	// after the cursor, and are left to the read that continues from it.
-	recs = slices.DeleteFunc(recs, func(r store.Record) bool { return r.Seq > cursor[r.Shard] })
+	// after them, and are left to the read that continues from it.
+	recs = slices.DeleteFunc(recs, func(r event) bool { return r.Seq > heads[r.Shard] })
 	slices.Reverse(recs)
-	return recs, cursor, nil
+	return recs, heads, nil
 }

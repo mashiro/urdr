@@ -29,12 +29,12 @@ func storageError(err error) error {
 	}
 }
 
-func (c *cell) clusterRecord(rec store.Record) *v1.ClusterRecord {
+func (c *cell) clusterRecord(rec event) *v1.ClusterRecord {
 	b := v1.ClusterRecord_builder{
 		StreamType: rec.Stream.Type,
 		StreamId:   rec.Stream.ID,
 		Version:    rec.Version,
-		Position:   store.ScopePosition(c.source, rec.Key().String()),
+		Position:   c.position(int16(rec.Shard), rec.Seq),
 		Event:      v1.DecidedEvent_builder{EventCase: rec.Case, Data: rec.Data}.Build(),
 	}
 	if !rec.RecordedAt.IsZero() {
@@ -114,7 +114,7 @@ func (c *cell) ReadStreamPage(ctx context.Context, r *v1.ReadStreamPageRequest) 
 		}
 		rng = store.Range{After: after, Before: before, Limit: limit + 1}
 	}
-	var raw []store.Record
+	var raw []event
 	for rec, err := range c.db.Load(ctx, ref, rng) {
 		if err != nil {
 			return nil, storageError(err)
@@ -160,7 +160,7 @@ func decisionKey(ref store.StreamRef, id string, ephemeral bool) string {
 	return prefix + base64.RawURLEncoding.EncodeToString(hash[:])
 }
 
-func (c *cell) recorded(ref store.StreamRef, out store.Outcome, command string, hash []byte) (*v1.CommitDecisionResponse, error) {
+func (c *cell) recorded(ref store.StreamRef, out outcome, command string, hash []byte) (*v1.CommitDecisionResponse, error) {
 	if out.Command != command || !bytes.Equal(out.RequestHash, hash) || len(out.Streams) != 1 || out.Streams[0].Stream != ref {
 		return nil, cellatomic.ReusedID()
 	}

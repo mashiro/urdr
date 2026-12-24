@@ -11,7 +11,6 @@ import (
 	"connectrpc.com/connect/v2"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/cellinspect"
-	"github.com/mashiro/urdr/store"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -20,20 +19,16 @@ func (c *Cluster) ReadEvent(ctx context.Context, r *v.ReadEventRequest) (*v.Read
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	j, err := c.ShardOf(r.GetPosition())
-	if err != nil {
-		return nil, err
-	}
-	k, err := store.ParseEventKey(r.GetPosition())
+	j, n, err := c.place(r.GetPosition())
 	if err != nil {
 		return nil, err
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if k.Seq > uint64(len(c.logs[j])) || !c.logs[j][k.Seq-1].HasEvent() {
+	if n > uint64(len(c.logs[j])) || !c.logs[j][n-1].HasEvent() {
 		return nil, connect.NewError(connect.CodeNotFound, "no event at position")
 	}
-	return v.ReadEventResponse_builder{Record: proto.CloneOf(c.logs[j][k.Seq-1])}.Build(), nil
+	return v.ReadEventResponse_builder{Record: proto.CloneOf(c.logs[j][n-1])}.Build(), nil
 }
 
 // recent returns a chronological snapshot and the exact cuts it covers.

@@ -9,7 +9,6 @@ import (
 	"go.opentelemetry.io/otel/trace"
 	"google.golang.org/protobuf/proto"
 
-	"github.com/mashiro/urdr/internal/engine"
 	"github.com/mashiro/urdr/publish"
 	"github.com/mashiro/urdr/store"
 )
@@ -98,7 +97,7 @@ func message(x publication, rec store.Record) (publish.Message, bool, error) {
 		headers = append(headers, publish.Header{Key: publish.HeaderTraceparent, Value: rec.TraceContext})
 	}
 	return publish.Message{
-		ID:      rec.Position(),
+		ID:      rec.Position,
 		Key:     rec.Stream.String(),
 		Value:   value,
 		Headers: headers,
@@ -146,11 +145,7 @@ func (l *Relay) batch() func(context.Context, []store.Record) (int, error) {
 }
 
 func (l *Relay) failure(rec store.Record, err error) error {
-	pos := rec.RemotePosition
-	if pos == "" {
-		pos = rec.Key().String()
-	}
-	return engine.ApplyError{Key: rec.Key(), Err: fmt.Errorf("relay %s at %s (%s version %d): %w", l.r.name, pos, rec.Stream, rec.Version, err)}
+	return fmt.Errorf("relay %s at %s (%s version %d): %w", l.r.name, rec.Position, rec.Stream, rec.Version, err)
 }
 
 func (l *Relay) publish(ctx context.Context, messages []publish.Message) (err error) {

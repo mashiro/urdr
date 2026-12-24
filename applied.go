@@ -299,7 +299,7 @@ func (t *TrackedView[Tx]) resolve(ctx context.Context, q *question, written []*v
 					return false, queryFailure(err)
 				}
 				if taken {
-					positions = append(positions, rec.Position())
+					positions = append(positions, rec.Position)
 				}
 				next++
 			}
