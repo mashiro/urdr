@@ -20,7 +20,8 @@ import (
 // saves lost races; the append's version check is what keeps a stream's
 // commands, of this and other processes, consistent.
 type turns struct {
-	// limit is how many commands may wait for one stream. Zero has no limit.
+	// limit is how many commands may wait for one stream, besides the one that
+	// has its turn. Zero has no limit.
 	limit int
 
 	mu      sync.Mutex
@@ -28,7 +29,7 @@ type turns struct {
 }
 
 // turn is one stream's: held holds a value while a command has the turn,
-// and users counts the commands that have or wait for it.
+// and users counts the commands that have it or wait for it now.
 type turn struct {
 	held  chan struct{}
 	users int
@@ -40,16 +41,25 @@ var errQueueFull = errors.New("too many commands wait for the stream")
 type inTurn struct{}
 
 // take waits for the turns of the streams and returns the context to
-// run the command in and what gives the turns back. Commands get their turns
-// in the order they came. A command that finds too many others waiting for any
-// of its streams is refused at once, before it takes a place. A command sent
-// while another has its turns in the same context, such as from a
-// decide function, takes none: waiting for a stream its sender holds
-// would never end. waited is how long the command waited, also in vain, and 0
-// when every turn was free.
+// run the command in and what gives the turns back. Commands get the turn of a
+// stream in the order in which they began to wait for it.
+//
+// A command on two streams takes their turns one after the other and has a
+// place only in the queue of the stream that it waits for now, so that a busy
+// stream does not fill the queue of an idle one. It is refused at once when
+// either queue is full, and later when the second queue filled up while it
+// waited for the first. It then gives back what it has.
+//
+// A command sent while another has its turns in the same context, such as from
+// a decide function, takes none: waiting for a stream its sender holds would
+// never end. waited is how long the command waited, also in vain, and 0 when
+// every turn was free.
 func (t *turns) take(ctx context.Context, streams []store.StreamRef) (in context.Context, give func(), waited time.Duration, err error) {
 	if ctx.Value(inTurn{}) != nil || len(streams) == 0 {
 		return ctx, func() {}, 0, nil
+	}
+	if t.full(ctx, streams) {
+		return ctx, nil, 0, errQueueFull
 	}
 	// In one order, so two commands on the same two streams cannot each
 	// wait for the other.
@@ -59,72 +69,96 @@ func (t *turns) take(ctx context.Context, streams []store.StreamRef) (in context
 			return cmp.Or(cmp.Compare(a.Type, b.Type), cmp.Compare(a.ID, b.ID))
 		})
 	}
-	places, err := t.enter(streams)
-	if err != nil {
-		return ctx, nil, 0, err
-	}
-	taken := 0
+	taken := make([]*turn, 0, len(streams))
 	give = func() {
-		for _, s := range places[:taken] {
+		for i, s := range taken {
 			<-s.held
+			t.leave(streams[i], s)
 		}
-		t.leave(streams, places)
 	}
-	for _, s := range places {
-		select {
-		case s.held <- struct{}{}:
-			taken++
-			continue
-		default:
-		}
-		start := time.Now()
-		select {
-		case s.held <- struct{}{}:
-			taken++
-			waited += time.Since(start)
-		case <-ctx.Done():
+	for _, ref := range streams {
+		s, wait, err := t.await(ctx, ref)
+		waited += wait
+		if err != nil {
 			give()
-			return ctx, nil, waited + time.Since(start), ctx.Err()
+			return ctx, nil, waited, err
 		}
+		taken = append(taken, s)
 	}
 	return context.WithValue(ctx, inTurn{}, true), give, waited, nil
 }
 
-// enter takes a place in the queues of all streams, or of none.
-func (t *turns) enter(streams []store.StreamRef) ([]*turn, error) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	if t.limit > 0 {
-		for _, ref := range streams {
-			if s := t.streams[ref]; s != nil && s.users > t.limit {
-				return nil, errQueueFull
-			}
-		}
+// await waits for the turn of one stream.
+func (t *turns) await(ctx context.Context, ref store.StreamRef) (s *turn, waited time.Duration, err error) {
+	if s = t.enter(ref); s == nil {
+		return nil, 0, errQueueFull
 	}
-	if t.streams == nil {
-		t.streams = map[store.StreamRef]*turn{}
+	select {
+	case s.held <- struct{}{}:
+		return s, 0, nil
+	default:
 	}
-	places := make([]*turn, len(streams))
-	for i, ref := range streams {
-		s := t.streams[ref]
-		if s == nil {
-			s = &turn{held: make(chan struct{}, 1)}
-			t.streams[ref] = s
-		}
-		s.users++
-		places[i] = s
+	start := time.Now()
+	select {
+	case s.held <- struct{}{}:
+		return s, time.Since(start), nil
+	case <-ctx.Done():
+		t.leave(ref, s)
+		return nil, time.Since(start), ctx.Err()
 	}
-	return places, nil
 }
 
-func (t *turns) leave(streams []store.StreamRef, places []*turn) {
+// full reports whether a command would be refused now. It takes no place.
+func (t *turns) full(ctx context.Context, streams []store.StreamRef) bool {
+	if t.limit == 0 || ctx.Value(inTurn{}) != nil {
+		return false
+	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	for i, s := range places {
-		if s.users--; s.users == 0 {
-			delete(t.streams, streams[i])
-		}
+	return slices.ContainsFunc(streams, func(ref store.StreamRef) bool { return t.streams[ref].full(t.limit) })
+}
+
+// full reports whether limit commands wait behind the one that has the turn.
+func (s *turn) full(limit int) bool { return s != nil && limit > 0 && s.users > limit }
+
+// enter takes a place in the queue of the stream, or returns nil.
+func (t *turns) enter(ref store.StreamRef) *turn {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	s := t.streams[ref]
+	if s.full(t.limit) {
+		return nil
 	}
+	if s == nil {
+		if t.streams == nil {
+			t.streams = map[store.StreamRef]*turn{}
+		}
+		s = &turn{held: make(chan struct{}, 1)}
+		t.streams[ref] = s
+	}
+	s.users++
+	return s
+}
+
+func (t *turns) leave(ref store.StreamRef, s *turn) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if s.users--; s.users == 0 {
+		delete(t.streams, ref)
+	}
+}
+
+// QueueFull returns the error of TakeTurns when it would refuse the command
+// now. Ask before work that is only worth doing for a command that can run.
+func (e *Engine) QueueFull(ctx context.Context, refs []store.StreamRef) error {
+	if e.turns.full(ctx, refs) {
+		return overloaded()
+	}
+	return nil
+}
+
+func overloaded() error {
+	return cellatomic.WithReason(connect.NewError(connect.CodeResourceExhausted, "too many commands wait for the stream; try again later"), cellatomic.OverloadedReason)
 }
 
 // TakeTurns waits until the App runs no other command on the streams. The
@@ -134,7 +168,7 @@ func (t *turns) leave(streams []store.StreamRef, places []*turn) {
 func (e *Engine) TakeTurns(ctx context.Context, refs []store.StreamRef) (in context.Context, give func(), waited time.Duration, err error) {
 	in, give, waited, err = e.turns.take(ctx, refs)
 	if errors.Is(err, errQueueFull) {
-		err = cellatomic.WithReason(connect.NewError(connect.CodeResourceExhausted, "too many commands wait for the stream; try again later"), cellatomic.OverloadedReason)
+		err = overloaded()
 	}
 	return in, give, waited, err
 }

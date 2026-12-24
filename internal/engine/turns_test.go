@@ -87,8 +87,9 @@ func TestAFullQueueRefusesAtOnce(t *testing.T) {
 		var order []int
 		for i := range 2 {
 			go func() {
-				ts.hold(t, b)()
+				give := ts.hold(t, b)
 				order = append(order, i)
+				give()
 			}()
 			synctest.Wait()
 		}
@@ -140,6 +141,47 @@ func TestACanceledWaitGivesItsPlaceBack(t *testing.T) {
 		go func() { ts.hold(t, b)() }()
 		synctest.Wait()
 		give()
+		synctest.Wait()
+		if len(ts.streams) != 0 {
+			t.Errorf("%d streams are kept after their commands", len(ts.streams))
+		}
+	})
+}
+
+// TestAPairQueuesForOneStreamAtATime has a pair wait for its first stream. It
+// has no place at the second, and is refused there when that queue fills up.
+func TestAPairQueuesForOneStreamAtATime(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		ts := turns{limit: 1}
+		a, b := store.StreamRef{Type: "account", ID: "a"}, store.StreamRef{Type: "account", ID: "b"}
+		giveA := ts.hold(t, a)
+		pair := make(chan error, 1)
+		go func() {
+			_, _, waited, err := ts.take(t.Context(), []store.StreamRef{b, a})
+			if waited != time.Second {
+				t.Errorf("the pair waited %v, want 1s", waited)
+			}
+			pair <- err
+		}()
+		synctest.Wait()
+		if ts.streams[b] != nil {
+			t.Error("the pair has a place at the stream that it does not wait for")
+		}
+		if ts.full(t.Context(), []store.StreamRef{b}) || !ts.full(t.Context(), []store.StreamRef{b, a}) {
+			t.Error("full does not tell the idle stream from the busy one")
+		}
+		giveB := ts.hold(t, b)
+		go func() { ts.hold(t, b)() }()
+		time.Sleep(time.Second)
+		giveA()
+		if err := <-pair; !errors.Is(err, errQueueFull) {
+			t.Errorf("the pair at the second full queue: %v, want a full queue", err)
+		}
+		if ts.streams[a] != nil {
+			t.Error("the refused pair kept its first stream")
+		}
+		giveB()
 		synctest.Wait()
 		if len(ts.streams) != 0 {
 			t.Errorf("%d streams are kept after their commands", len(ts.streams))
