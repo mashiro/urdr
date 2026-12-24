@@ -7,6 +7,7 @@ import (
 	"maps"
 	"math"
 	"slices"
+	"time"
 
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
@@ -86,12 +87,16 @@ func NewAction(app *App, name string, opts ...ReactorOption) *Action {
 
 // ActionContext identifies the source of a named action.
 type ActionContext struct {
-	ID           string
-	Type         string
-	Version      uint64
+	ID      string
+	Type    string
+	Version uint64
+	// RecordedAt is when the event was recorded (Envelope.RecordedAt).
+	RecordedAt   time.Time
 	position     string
 	processingID string
+	timerOwner   string
 	sends        *actionSends
+	c            *cause
 }
 
 // Position returns the source event's opaque position.
@@ -130,10 +135,26 @@ func (a ActionContext) effect(name, item string, variant uint64) string {
 	return idempotency.Key(a.position, a.processingID, item, variant, name)
 }
 
+// OnOption configures a handler that On registers.
+type OnOption func(*onOptions)
+
+type onOptions struct{ timersOf string }
+
+// WithTimersOf makes the handler change the timers of another handler of the
+// same Action instead of timers of its own. Use it where one event schedules a
+// timer and another one cancels it. Register the owner first. The two handlers
+// must stay in one group.
+func WithTimersOf(processingID string) OnOption {
+	if !cellatomic.ValidName(processingID) {
+		panic("urdr: WithTimersOf needs a processing ID")
+	}
+	return func(o *onOptions) { o.timersOf = processingID }
+}
+
 // On registers a handler for one event case. processingID identifies the
 // same work in every deployment of this Cell. Return nil only after the
 // destination confirms the effect. Delivery is at least once.
-func On[S State[S, E], E, V proto.Message](action *Action, stream *Stream[S, E], get func(E) V, processingID string, fn func(context.Context, ActionContext, V) error) {
+func On[S State[S, E], E, V proto.Message](action *Action, stream *Stream[S, E], get func(E) V, processingID string, fn func(context.Context, ActionContext, V) error, opts ...OnOption) {
 	r := action.r
 	if stream.app != r.app || fn == nil || get == nil || !cellatomic.ValidName(processingID) {
 		panic("urdr: invalid action handler")
@@ -141,16 +162,27 @@ func On[S State[S, E], E, V proto.Message](action *Action, stream *Stream[S, E],
 	if r.app.processors[processingID] {
 		panic("urdr: duplicate processing ID " + processingID)
 	}
+	var o onOptions
+	for _, opt := range opts {
+		opt(&o)
+	}
+	owner := processingID
+	if o.timersOf != "" {
+		owner = o.timersOf
+		if !slices.ContainsFunc(r.contract.GetHandlers(), func(h *v.GroupHandler) bool { return h.GetProcessingId() == owner && h.GetTimerOwner() == "" }) {
+			panic(fmt.Sprintf("urdr: WithTimersOf(%q): register that handler on the Action %q first, with timers of its own", owner, r.name))
+		}
+	}
 	cases := []string{string(selectedCase(stream.oneof, get).Name())}
-	r.addGroupHandler(stream.typ, cases, processingID)
+	r.addGroupHandler(stream.typ, cases, processingID, o.timersOf)
 	r.app.processors[processingID] = true
 	react(r, stream, cases, func(ctx context.Context, re Reaction[E]) error {
 		e := get(re.Event)
 		if !e.ProtoReflect().IsValid() {
 			return nil
 		}
-		a := ActionContext{ID: re.ID, Type: re.Type, Version: re.Version, position: re.Position, processingID: processingID}
-		grant, _ := ctx.Value(actionGrantKey{}).(*actionGrant)
+		a := ActionContext{ID: re.ID, Type: re.Type, Version: re.Version, RecordedAt: re.RecordedAt, position: re.Position, processingID: processingID, timerOwner: owner, c: re.c}
+		grant, _ := ctx.Value(deliveryGrantKey{}).(*deliveryGrant)
 		if grant == nil {
 			return fn(ctx, a, e)
 		}
@@ -185,7 +217,7 @@ func selectedCase[E, V proto.Message](oneof protoreflect.OneofDescriptor, get fu
 	return selected
 }
 
-func (r *Reactor) addGroupHandler(typ string, cases []string, processingID string) {
+func (r *Reactor) addGroupHandler(typ string, cases []string, processingID, timerOwner string) {
 	if r.contract == nil {
 		return
 	}
@@ -199,7 +231,7 @@ func (r *Reactor) addGroupHandler(typ string, cases []string, processingID strin
 	if cases == nil {
 		cases = slices.Sorted(maps.Keys(casesOf(r.app.streams[typ])))
 	}
-	h := v.GroupHandler_builder{StreamType: typ, EventUnion: string(r.app.streams[typ].Parent().FullName()), Cases: cases, ProcessingId: processingID}.Build()
+	h := v.GroupHandler_builder{StreamType: typ, EventUnion: string(r.app.streams[typ].Parent().FullName()), Cases: cases, ProcessingId: processingID, TimerOwner: timerOwner}.Build()
 	r.contract.SetHandlers(append(r.contract.GetHandlers(), h))
 }
 

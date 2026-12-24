@@ -160,7 +160,9 @@ func TestEventIDsSurviveARestore(t *testing.T) {
 				t.Fatalf("the balance is %v, %v; want 6", got, err)
 			}
 			stop()
-			if err := before.deposit.ScheduleAt(ctx, "bonus", time.Now(), depositReq("1", 100)); err != nil {
+			due := time.Now()
+			bonus, err := scheduleNew(ctx, before.deposit, "bonus", due, depositReq("1", 100))
+			if err != nil {
 				t.Fatal(err)
 			}
 
@@ -197,9 +199,16 @@ func TestEventIDsSurviveARestore(t *testing.T) {
 			if err != nil || len(held.GetCommands()) != 1 || !held.GetCommands()[0].GetHeld() {
 				t.Fatalf("a schedule from before = %v, %v; want it held", held, err)
 			}
-			if err := after.deposit.ScheduleAt(ctx, "bonus", time.Now(), depositReq("1", 100)); connect.CodeOf(err) != connect.CodeFailedPrecondition {
-				t.Fatalf("scheduling its ID again: %v", err)
+			// Its outcome is still known, and a lost one is not made up.
+			status, err := after.deposit.ScheduleAt(ctx, bonus, 0, due, depositReq("1", 100))
+			wantStatus(t, "scheduling it again", status, err, urdr.ReservationScheduled, 1, 1)
+			if !status.Held {
+				t.Errorf("%+v, want it held", status)
 			}
+			lost := bonus
+			lost.ID = "lost"
+			_, err = after.deposit.ScheduleAt(ctx, lost, 0, due, depositReq("1", 100))
+			wantReason(t, err, urdr.ReasonOutcomeUnknown)
 			if _, err := watch(t, client, urdrv1.WatchEventsRequest_builder{Cursor: watched}.Build()).Receive(); connect.CodeOf(err) != connect.CodeInvalidArgument || !urdr.BeforeRestore(err) {
 				t.Fatalf("a cursor of a watch from before: %v", err)
 			}

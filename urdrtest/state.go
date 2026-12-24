@@ -59,8 +59,7 @@ func (c *Cluster) ApplyState(ctx context.Context, r *v.ApplyStateRequest) (*v.Ap
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	j := r.GetShard()
-	if err := cellstate.Validate(c.shards, j, cellstate.Keys(r)...); err != nil {
+	if err := cellstate.CheckApply(c.shards, r); err != nil {
 		return nil, err
 	}
 	if err := emission.CheckState(c.Epoch(), r); err != nil {

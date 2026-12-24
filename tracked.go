@@ -258,7 +258,7 @@ func ProjectBatch[Tx any, S State[S, E], E proto.Message](
 		cases = append(cases, c)
 	}
 	slices.Sort(cases)
-	r.addGroupHandler(stream.typ, cases, "")
+	r.addGroupHandler(stream.typ, cases, "", "")
 
 	// take decodes the record once and decides by the converted case.
 	take := func(rec store.Record) (e E, taken bool, err error) {

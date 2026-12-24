@@ -2,10 +2,12 @@ package urdr_test
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 	"time"
 
 	"connectrpc.com/connect/v2"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/mashiro/urdr"
 	"github.com/mashiro/urdr/internal/cellstate"
@@ -22,6 +24,23 @@ func scheduled(t *testing.T, f *fixture) int {
 	return len(items)
 }
 
+// scheduleNew schedules cmd under a name that was never used.
+func scheduleNew[S any, C proto.Message](ctx context.Context, c *urdr.Command[S, C], name string, at time.Time, cmd C) (urdr.Reservation, error) {
+	r, err := c.NewReservation(ctx, name)
+	if err != nil {
+		return r, err
+	}
+	_, err = c.ScheduleAt(ctx, r, 0, at, cmd)
+	return r, err
+}
+
+func wantStatus(t *testing.T, what string, got urdr.ReservationStatus, err error, state urdr.ReservationState, generation, current uint64) {
+	t.Helper()
+	if err != nil || got.State != state || got.Generation != generation || got.Current != current {
+		t.Fatalf("%s: %+v %v, want %s at %d of %d", what, got, err, state, generation, current)
+	}
+}
+
 func TestARequestSchedulesACommand(t *testing.T) {
 	t.Parallel()
 	ctx := urdr.WithActor(context.Background(), "user:7")
@@ -31,7 +50,8 @@ func TestARequestSchedulesACommand(t *testing.T) {
 	const delay = 300 * time.Millisecond
 
 	scheduledAt := time.Now()
-	if err := f.deposit.ScheduleAt(ctx, "bonus-1", scheduledAt.Add(delay), depositReq("1", 5)); err != nil {
+	r, err := scheduleNew(ctx, f.deposit, "bonus-1", scheduledAt.Add(delay), depositReq("1", 5))
+	if err != nil {
 		t.Fatal(err)
 	}
 	eventually(t, "the deposit is made", func() bool { return f.balance(t, "1") > 0 })
@@ -42,13 +62,13 @@ func TestARequestSchedulesACommand(t *testing.T) {
 		t.Errorf("balance = %d, want 5", got)
 	}
 	eventually(t, "the schedule is cleared", func() bool { return scheduled(t, f) == 0 })
-	// The command ran under the id: sending it with the same id replays it.
-	res, err := f.deposit.Execute(ctx, withID(depositReq("1", 5), "bonus-1"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if res.Version != 1 || f.balance(t, "1") != 5 {
-		t.Errorf("version, balance = %d, %d; want 1, 5", res.Version, f.balance(t, "1"))
+	// Neither the same call nor a cancellation makes it run again.
+	status, err := f.deposit.ScheduleAt(ctx, r, 0, scheduledAt.Add(delay), depositReq("1", 5))
+	wantStatus(t, "the same call after the firing", status, err, urdr.ReservationFired, 1, 2)
+	status, err = f.deposit.Unschedule(ctx, r, depositReq("1", 5))
+	wantStatus(t, "a cancellation after the firing", status, err, urdr.ReservationFired, 2, 2)
+	if got := scheduled(t, f); got != 0 {
+		t.Errorf("scheduled = %d, want none", got)
 	}
 	// The event carries the request's actor.
 	history, err := f.accounts.History(ctx, "1", 0, 0)
@@ -60,43 +80,79 @@ func TestARequestSchedulesACommand(t *testing.T) {
 	}
 }
 
-// An id holds one schedule: asking for the same one again is a retry, and
-// asking for another fails instead of being ignored.
-func TestSchedulingUnderATakenID(t *testing.T) {
+// A name holds one reservation at a time, and every call about one says which.
+func TestAReservationHoldsItsName(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	f := newFixture(t)
 	f.migrate(t)
-	due := time.Now().Add(time.Hour)
-	if err := f.deposit.ScheduleAt(ctx, "bonus-1", due, depositReq("1", 5)); err != nil {
-		t.Fatal(err)
-	}
-	if err := f.deposit.ScheduleAt(ctx, "bonus-1", due, depositReq("1", 5)); err != nil {
-		t.Errorf("the same schedule again: %v, want no error", err)
-	}
-	for name, err := range map[string]error{
-		"another message": f.deposit.ScheduleAt(ctx, "bonus-1", due, depositReq("1", 50)),
-		"another time":    f.deposit.ScheduleAt(ctx, "bonus-1", due.Add(time.Minute), depositReq("1", 5)),
-		"another command": f.withdraw.ScheduleAt(ctx, "bonus-1", due, withdrawReq("1", 5)),
-	} {
-		if connect.CodeOf(err) != connect.CodeAlreadyExists {
-			t.Errorf("%s: %v, want already_exists", name, err)
-		}
-	}
-	items, err := cellstate.Schedules(ctx, f.cell, store.ScheduleFilter{})
+	due := time.Now().Add(time.Hour).Truncate(time.Microsecond)
+	a, err := f.deposit.NewReservation(ctx, "bonus-1")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(items) != 1 || !items[0].Due.Equal(due) {
-		t.Fatalf("scheduled = %+v, want the first schedule alone", items)
+	status, err := f.deposit.Reserved(ctx, a, depositReq("1", 5))
+	wantStatus(t, "before the schedule", status, err, urdr.ReservationUnused, 0, 0)
+	for range 2 {
+		status, err = f.deposit.ScheduleAt(ctx, a, 0, due, depositReq("1", 5))
+		wantStatus(t, "schedule A", status, err, urdr.ReservationScheduled, 1, 1)
 	}
-	// Unschedule frees the id.
-	if err := f.deposit.Unschedule(ctx, "bonus-1"); err != nil {
+	if !status.Due.Equal(due) {
+		t.Errorf("due %v, want %v", status.Due, due)
+	}
+	b, err := f.deposit.NewReservation(ctx, "bonus-1")
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := f.deposit.ScheduleAt(ctx, "bonus-1", due.Add(time.Minute), depositReq("1", 50)); err != nil {
-		t.Errorf("after Unschedule: %v, want no error", err)
+	for _, tc := range []struct {
+		name       string
+		r          urdr.Reservation
+		generation uint64
+		due        time.Time
+		amount     int64
+		want       connect.Code
+	}{
+		{"another message", a, 0, due, 50, connect.CodeFailedPrecondition},
+		{"another time", a, 0, due.Add(time.Minute), 5, connect.CodeFailedPrecondition},
+		{"a held name", b, 1, due, 5, connect.CodeAlreadyExists},
+		{"a stale generation", b, 0, due, 5, connect.CodeAborted},
+	} {
+		if _, err := f.deposit.ScheduleAt(ctx, tc.r, tc.generation, tc.due, depositReq("1", tc.amount)); connect.CodeOf(err) != tc.want {
+			t.Errorf("%s: %v, want %v", tc.name, err, tc.want)
+		}
 	}
+	// The name belongs to the command, and so does the reservation.
+	if _, err := scheduleNew(ctx, f.withdraw, "bonus-1", due, withdrawReq("1", 5)); err != nil {
+		t.Errorf("another command: %v", err)
+	}
+	_, err = f.withdraw.ScheduleAt(ctx, a, 0, due, withdrawReq("1", 5))
+	wantCode(t, err, connect.CodeInvalidArgument)
+
+	// The application stores the reservation, and another process cancels it.
+	saved, err := json.Marshal(a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var restored urdr.Reservation
+	if err := json.Unmarshal(saved, &restored); err != nil {
+		t.Fatal(err)
+	}
+	other := anotherProcess(f)
+	_, err = other.deposit.Unschedule(ctx, restored, depositReq("1", 50))
+	wantCode(t, err, connect.CodeFailedPrecondition)
+	status, err = other.deposit.Unschedule(ctx, restored, depositReq("1", 5))
+	wantStatus(t, "cancel A", status, err, urdr.ReservationCanceled, 2, 2)
+	status, err = f.deposit.ScheduleAt(ctx, b, status.Current, due, depositReq("1", 50))
+	wantStatus(t, "schedule B", status, err, urdr.ReservationScheduled, 3, 3)
+	// However often A is canceled or scheduled again, B stays.
+	for range 2 {
+		status, err = f.deposit.Unschedule(ctx, a, depositReq("1", 5))
+		wantStatus(t, "cancel A again", status, err, urdr.ReservationCanceled, 2, 3)
+		status, err = f.deposit.ScheduleAt(ctx, a, 0, due, depositReq("1", 5))
+		wantStatus(t, "schedule A again", status, err, urdr.ReservationCanceled, 1, 3)
+	}
+	status, err = f.deposit.Reserved(ctx, b, depositReq("1", 50))
+	wantStatus(t, "look up B", status, err, urdr.ReservationScheduled, 3, 3)
 }
 
 func TestUnscheduleCancelsAScheduledCommand(t *testing.T) {
@@ -104,14 +160,13 @@ func TestUnscheduleCancelsAScheduledCommand(t *testing.T) {
 	ctx := context.Background()
 	f := newFixture(t)
 	f.migrate(t)
-	if err := f.deposit.ScheduleAt(ctx, "bonus-1", time.Now().Add(100*time.Millisecond), depositReq("1", 5)); err != nil {
+	r, err := scheduleNew(ctx, f.deposit, "bonus-1", time.Now().Add(100*time.Millisecond), depositReq("1", 5))
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := f.deposit.Unschedule(ctx, "bonus-1"); err != nil {
-		t.Fatal(err)
-	}
-	if err := f.deposit.Unschedule(ctx, "bonus-1"); err != nil {
-		t.Errorf("unscheduling again: %v, want no error", err)
+	for range 2 {
+		status, err := f.deposit.Unschedule(ctx, r, depositReq("1", 5))
+		wantStatus(t, "cancel", status, err, urdr.ReservationCanceled, 2, 2)
 	}
 	if got := scheduled(t, f); got != 0 {
 		t.Fatalf("scheduled = %d, want 0", got)
@@ -123,30 +178,79 @@ func TestUnscheduleCancelsAScheduledCommand(t *testing.T) {
 	}
 }
 
-func TestAScheduledCommandNeedsAnID(t *testing.T) {
+// The request to cancel can arrive before the one to schedule.
+func TestACancellationBeforeItsSchedule(t *testing.T) {
 	t.Parallel()
+	ctx := t.Context()
 	f := newFixture(t)
 	f.migrate(t)
-	err := f.deposit.ScheduleAt(context.Background(), "", time.Now(), depositReq("1", 5))
-	wantCode(t, err, connect.CodeInvalidArgument)
+	r, err := f.deposit.NewReservation(ctx, "bonus-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	status, err := f.deposit.Unschedule(ctx, r, depositReq("1", 5))
+	wantStatus(t, "cancel", status, err, urdr.ReservationCanceled, 0, 0)
+	_, err = f.deposit.ScheduleAt(ctx, r, 0, time.Now(), depositReq("1", 5))
+	wantCode(t, err, connect.CodeFailedPrecondition)
+	if _, err := scheduleNew(ctx, f.deposit, "bonus-1", time.Now().Add(time.Hour), depositReq("1", 5)); err != nil {
+		t.Errorf("another reservation: %v", err)
+	}
 }
 
-// A command that already ran under an id is not run again by a schedule
-// under that id.
-func TestASchedulePlayedAfterTheCommandRanIsReplayed(t *testing.T) {
+func TestAReservationIsChecked(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	f := newFixture(t)
+	f.migrate(t)
+	_, err := f.deposit.NewReservation(ctx, "")
+	wantCode(t, err, connect.CodeInvalidArgument)
+	r, err := f.deposit.NewReservation(ctx, "bonus-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	call := func(r urdr.Reservation) error {
+		_, scheduled := f.deposit.ScheduleAt(ctx, r, 0, time.Now(), depositReq("1", 5))
+		_, canceled := f.deposit.Unschedule(ctx, r, depositReq("1", 5))
+		_, found := f.deposit.Reserved(ctx, r, depositReq("1", 5))
+		if connect.CodeOf(scheduled) != connect.CodeOf(canceled) || connect.CodeOf(canceled) != connect.CodeOf(found) {
+			t.Errorf("%+v: %v, %v and %v", r, scheduled, canceled, found)
+		}
+		return scheduled
+	}
+	wantCode(t, call(urdr.Reservation{}), connect.CodeInvalidArgument)
+	other := r
+	other.Source = "another"
+	wantReason(t, call(other), urdr.ReasonSourceMismatch)
+	former := r
+	former.Epoch = "former"
+	wantReason(t, call(former), urdr.ReasonOutcomeUnknown)
+	if got := scheduled(t, f); got != 0 {
+		t.Errorf("scheduled = %d, want none", got)
+	}
+}
+
+// A schedule is its own operation: a command that ran under the reservation's
+// name or ID as a command ID does not stand in for it.
+func TestAReservationIsNoCommandID(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	f := newFixture(t)
 	f.migrate(t)
-	if _, err := f.deposit.Execute(ctx, withID(depositReq("1", 5), "bonus-1")); err != nil {
+	r, err := f.deposit.NewReservation(ctx, "bonus-1")
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := f.deposit.ScheduleAt(ctx, "bonus-1", time.Now(), depositReq("1", 5)); err != nil {
+	for _, id := range []string{r.Name, r.ID} {
+		if _, err := f.deposit.Execute(ctx, withID(depositReq("1", 5), id)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := f.deposit.ScheduleAt(ctx, r, 0, time.Now(), depositReq("1", 5)); err != nil {
 		t.Fatal(err)
 	}
 	run(t, f.app)
 	eventually(t, "the schedule is cleared", func() bool { return scheduled(t, f) == 0 })
-	if got := f.balance(t, "1"); got != 5 {
-		t.Errorf("balance = %d, want 5: the deposit was not made twice", got)
+	if got := f.balance(t, "1"); got != 15 {
+		t.Errorf("balance = %d, want 15", got)
 	}
 }

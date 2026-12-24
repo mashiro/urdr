@@ -524,7 +524,7 @@ func TestAScheduleKeepsItsStreamsWithoutNamedRules(t *testing.T) {
 	}
 	first := bind(f, (*testv1.NoopRequest).GetAccountId)
 	f.migrate(t)
-	if err := first.ScheduleAt(ctx, "request", time.Now(), testv1.NoopRequest_builder{AccountId: "request"}.Build()); err != nil {
+	if _, err := scheduleNew(ctx, first, "request", time.Now(), testv1.NoopRequest_builder{AccountId: "request"}.Build()); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := f.open.Execute(ctx, openReq("a", "a@example.com")); err != nil {

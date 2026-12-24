@@ -75,7 +75,7 @@ func TestOnlyWithoutFollowersLeavesAllWorkToTheWorkers(t *testing.T) {
 	run(t, api.app, urdr.Only())
 	run(t, f.app, urdr.Only())
 
-	if err := f.deposit.ScheduleAt(ctx, "bonus", time.Now(), depositReq("1", 5)); err != nil {
+	if _, err := scheduleNew(ctx, f.deposit, "bonus", time.Now(), depositReq("1", 5)); err != nil {
 		t.Fatal(err)
 	}
 	res, err := f.deposit.Execute(ctx, depositReq("1", 1))
@@ -123,7 +123,7 @@ func TestExceptLeavesTheScheduledCommandsToAnotherProcess(t *testing.T) {
 	w := newWorker(f)
 	run(t, w.app, urdr.Except(urdr.Schedules, w.ledger))
 
-	if err := f.deposit.ScheduleAt(ctx, "bonus", time.Now(), depositReq("1", 5)); err != nil {
+	if _, err := scheduleNew(ctx, f.deposit, "bonus", time.Now(), depositReq("1", 5)); err != nil {
 		t.Fatal(err)
 	}
 	res, err := f.deposit.Execute(ctx, depositReq("1", 1))

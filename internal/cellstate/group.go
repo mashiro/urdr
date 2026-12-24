@@ -75,6 +75,11 @@ func Registration(r *v.StartSubscriberRequest) (Contract, error) {
 			c.Processors = append(c.Processors, id)
 		}
 	}
+	for i, h := range g.GetHandlers() {
+		if owner := h.GetTimerOwner(); owner != "" && !slices.Contains(c.Processors, owner) {
+			return invalid("handler %d uses the timers of %q, which is no processing ID of the group", i+1, owner)
+		}
+	}
 	// A server must not register what it cannot compare.
 	if newer(g) {
 		return Contract{}, incompatible("%s %q uses a contract that this Cell server does not know: upgrade the server", kind(g), name)
@@ -135,6 +140,10 @@ func ContractID(g *v.GroupContract) string {
 		if h.GetConversion() != "" {
 			num(i + 1)
 			text(h.GetConversion())
+		}
+		if h.GetTimerOwner() != "" {
+			num(maxHandlers + i + 1)
+			text(h.GetTimerOwner())
 		}
 	}
 	sum := sha256.Sum256(b)
@@ -340,6 +349,7 @@ func differences(old, now *v.GroupContract) []string {
 		diff(what+"event union", a.GetEventUnion(), b.GetEventUnion())
 		diff(what+"processing ID", a.GetProcessingId(), b.GetProcessingId())
 		diff(what+"conversion", a.GetConversion(), b.GetConversion())
+		diff(what+"owner of the timers", a.GetTimerOwner(), b.GetTimerOwner())
 		// A union can have many cases. Name only those that differ.
 		if gone, added := without(a.GetCases(), b.GetCases()), without(b.GetCases(), a.GetCases()); len(gone)+len(added) > 0 {
 			out = append(out, fmt.Sprintf("%scases removed %s, added %s", what, brief(fmt.Sprint(gone)), brief(fmt.Sprint(added))))

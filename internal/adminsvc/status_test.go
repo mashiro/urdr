@@ -4,6 +4,9 @@ import (
 	"testing"
 	"time"
 
+	"google.golang.org/protobuf/types/known/timestamppb"
+
+	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/adminsvc"
 	"github.com/mashiro/urdr/internal/cellstate"
 	"github.com/mashiro/urdr/store"
@@ -24,17 +27,25 @@ func TestStatusCountsACommandThatRunsOrIsScheduledWhileTheProgressIsRead(t *test
 			t.Parallel()
 			s := urdrtest.NewCluster()
 			ctx := t.Context()
-			sc := store.Scheduled{Key: "app/id", Command: "test", Due: time.Now().Add(-time.Second)}
+			timer := cellstate.NameMessage(store.TimerName{Kind: store.TimerDirect, Command: "test", ID: "id"})
+			sc := v.TimerReservation_builder{Epoch: s.Epoch(), ReservationId: "id", Schedule: v.ScheduledRequest_builder{
+				TargetRules: "rules", Targets: []*v.StreamName{v.StreamName_builder{Type: "test", Id: "id"}.Build()}, Due: timestamppb.New(time.Now().Add(-time.Second)),
+			}.Build()}.Build()
+			schedule := func() error {
+				_, err := s.ChangeTimer(ctx, v.ChangeTimerRequest_builder{Timer: timer, Reserve: sc}.Build())
+				return err
+			}
 			if overdue[0] > 0 {
-				if err := cellstate.Schedule(ctx, s, sc); err != nil {
+				if err := schedule(); err != nil {
 					t.Fatal(err)
 				}
 			}
 			st, err := adminsvc.ReadCellStatus(ctx, s, func() ([]adminsvc.Progress, error) {
 				if overdue[1] > 0 {
-					return nil, cellstate.Schedule(ctx, s, sc)
+					return nil, schedule()
 				}
-				return nil, cellstate.Cancel(ctx, s, sc)
+				_, err := s.ChangeTimer(ctx, v.ChangeTimerRequest_builder{Timer: timer, Cancel: sc}.Build())
+				return nil, err
 			})
 			if err != nil {
 				t.Fatal(err)

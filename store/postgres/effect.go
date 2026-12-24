@@ -21,38 +21,18 @@ func (c *cell) RecordEffect(ctx context.Context, r *v.RecordEffectRequest) (*v.R
 		if err := emission.CheckState(c.Epoch(), r); err != nil {
 			return err
 		}
-		var j int16
-		var after, end uint64
-		var raw []byte
-		var id string
-		err := tx.QueryRow(ctx, `SELECT shard,checkpoint,end_seq,catch_up,contract_id FROM urdr_grants`+currentGrant+` AND NOT paused FOR SHARE`, r.GetSubscriber(), r.GetGrantId()).Scan(&j, &after, &end, &raw, &id)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return connect.NewError(connect.CodeAborted, "stale or expired grant")
-		}
+		j, paused, granted, err := c.granted(ctx, tx, r.GetSubscriber(), r.GetGrantId(), r.GetSend().GetPosition())
 		if err != nil {
 			return err
 		}
-		var catch *cellstate.CatchUp
-		if raw != nil {
-			if json.Unmarshal(raw, &catch) != nil || catch == nil {
-				return connect.NewError(connect.CodeDataLoss, "invalid grant")
-			}
-			after, end = 0, after
+		if paused {
+			return staleGrant()
 		}
-		event, err := c.eventReader(ctx, tx, j, after, end)(r.GetSend().GetPosition())
-		if err != nil {
-			return err
-		}
-		contract := cellstate.ContractKey(r.GetSubscriber())
-		stored, err := readState(ctx, tx, 0, []string{contract})
-		if err != nil {
-			return err
-		}
-		if err := cellstate.EffectOwner(r, id, stored[contract], event, catch); err != nil {
+		if err := granted.CheckEffect(r); err != nil {
 			return err
 		}
 		key := cellstate.EffectKey(r.GetSend())
-		entries, err := readState(ctx, tx, int32(j), []string{key})
+		entries, err := readState(ctx, tx, j, []string{key})
 		if err != nil {
 			return err
 		}
@@ -72,4 +52,44 @@ func (c *cell) RecordEffect(ctx context.Context, r *v.RecordEffectRequest) (*v.R
 		return nil, storageError(err)
 	}
 	return result, nil
+}
+
+func staleGrant() error { return connect.NewError(connect.CodeAborted, "stale or expired grant") }
+
+// granted reads what allows the holder of a grant to act on one of its events.
+// The lock on the lane orders that with everything that ends the grant.
+func (c *cell) granted(ctx context.Context, tx pgx.Tx, name, id, pos string) (j int32, paused bool, out cellstate.Granted, err error) {
+	var shard int16
+	var after, end uint64
+	var raw []byte
+	out.Subscriber = name
+	err = tx.QueryRow(ctx, `SELECT shard,paused,checkpoint,end_seq,catch_up,contract_id FROM urdr_grants`+currentGrant+` FOR SHARE`, name, id).
+		Scan(&shard, &paused, &after, &end, &raw, &out.ContractID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, false, out, staleGrant()
+	}
+	if err != nil {
+		return 0, false, out, err
+	}
+	j = int32(shard)
+	if raw != nil {
+		if json.Unmarshal(raw, &out.CatchUp) != nil || out.CatchUp == nil {
+			return 0, false, out, connect.NewError(connect.CodeDataLoss, "invalid grant")
+		}
+		after, end = 0, after
+	}
+	if out.Event, err = c.eventReader(ctx, tx, shard, after, end)(pos); err != nil {
+		return 0, false, out, err
+	}
+	contract, failure := cellstate.ContractKey(name), cellstate.FailureKey(name, out.CatchUp)
+	stored, err := readState(ctx, tx, 0, []string{contract})
+	if err != nil {
+		return 0, false, out, err
+	}
+	failures, err := readState(ctx, tx, j, []string{failure})
+	if err != nil {
+		return 0, false, out, err
+	}
+	out.Contract, out.Failure = stored[contract], failures[failure]
+	return j, paused, out, nil
 }

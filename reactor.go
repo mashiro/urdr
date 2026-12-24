@@ -247,7 +247,7 @@ type Reaction[E proto.Message] struct {
 
 func (r Reaction[E]) reaction() *cause { return r.c }
 
-// Cause identifies the triggering reaction for Send, Schedule, Cancel, and Step.
+// Cause identifies the triggering reaction for Send and Step.
 type Cause interface {
 	reaction() *cause
 }
@@ -264,11 +264,10 @@ func reactionOf(c Cause) *cause {
 type cause struct {
 	eventRecord store.Record
 	reactor     string
-	storedAt    time.Time
 	issued      int
 	origin      store.Origin
 	work        work
-	timers      map[string]store.TimerChange
+	timers      []engine.TimerChange
 	skipped     string
 	app         *App
 
@@ -285,16 +284,7 @@ type cause struct {
 
 func (c *cause) nextKey() string {
 	c.issued++
-
 	return "reaction/" + idempotency.Key(c.eventRecord.Position, c.reactor, "", uint64(c.issued), "command")
-}
-
-func (c *cause) changeTimer(command, id string, sc *store.Scheduled) {
-	name := store.TimerName(c.reactor, command, id)
-	if c.timers == nil {
-		c.timers = map[string]store.TimerChange{}
-	}
-	c.timers[name] = store.TimerChange{Timer: name, StoredAt: c.storedAt, Schedule: sc}
 }
 
 // React registers a handler for stream's events on reactor r. fn runs at least
@@ -696,7 +686,7 @@ func (r *Reactor) paused(ctx context.Context) bool {
 
 func (r *Reactor) react(ctx context.Context, rec store.Record, effects engine.ReactionEffects, recorded map[string]store.Step) (c *cause, err error) {
 	if len(r.handlers[rec.Stream.Type]) == 0 {
-		return &cause{reactor: r.name, storedAt: storedAt(rec)}, nil
+		return &cause{reactor: r.name}, nil
 	}
 	t := r.app.telemetry
 	who := reactorAttrs(r)
@@ -704,7 +694,7 @@ func (r *Reactor) react(ctx context.Context, rec store.Record, effects engine.Re
 	ctx, span := t.tracer.Start(ctx, "urdr.react "+r.name, trace.WithSpanKind(trace.SpanKindConsumer), trace.WithLinks(links...),
 		trace.WithAttributes(append(who, streamAttr(rec.Stream.String()), eventAttr(rec), positionAttr(rec.Position))...))
 	defer func() { t.endReaction(ctx, span, who, 1, err) }()
-	c = &cause{eventRecord: rec, reactor: r.name, storedAt: storedAt(rec), origin: following(rec), work: r.app.workIn(ctx), app: r.app, effects: effects}
+	c = &cause{eventRecord: rec, reactor: r.name, origin: following(rec), work: r.app.workIn(ctx), app: r.app, effects: effects}
 	if recorded != nil {
 		c.steps, c.running, c.written = recorded, map[string]chan struct{}{}, len(recorded) > 0
 	}
@@ -736,13 +726,4 @@ func (r *Reactor) runEvent(ctx context.Context, stream reactionStream, rec store
 		return engine.ReactionOutcome{}, err
 	}
 	return engine.ReactionOutcome{Timers: c.timers, Skipped: c.skipped}, nil
-}
-
-// storedAt orders timer changes across shards. Cell deliveries carry the
-// time recorded by the appending process.
-func storedAt(rec store.Record) time.Time {
-	if rec.StoredAt.IsZero() {
-		return rec.RecordedAt
-	}
-	return rec.StoredAt
 }

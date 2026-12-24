@@ -192,7 +192,9 @@ func TestAScheduledCommandAtAStaleVersionIsRejected(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := f.withdraw.ScheduleAt(ctx, "stale", time.Now(), expecting(withdrawReq("1", 4), 1)); err != nil {
+	due := time.Now()
+	r, err := scheduleNew(ctx, f.withdraw, "stale", due, expecting(withdrawReq("1", 4), 1))
+	if err != nil {
 		t.Fatal(err)
 	}
 	urdrtest.Run(t, f.app)
@@ -201,12 +203,7 @@ func TestAScheduledCommandAtAStaleVersionIsRejected(t *testing.T) {
 	if scheduled != 0 || f.balance(t, "1") != 20 {
 		t.Errorf("%d scheduled, balance %d; want the command rejected, not retried, and 20", scheduled, f.balance(t, "1"))
 	}
-	// Scheduled again with the same id, it gets the recorded rejection.
-	if err := f.withdraw.ScheduleAt(ctx, "stale", time.Now(), expecting(withdrawReq("1", 4), 2)); err != nil {
-		t.Fatal(err)
-	}
-	urdrtest.Settle(t, f.app)
-	if f.balance(t, "1") != 20 {
-		t.Errorf("balance %d, want 20: the id's outcome is the rejection", f.balance(t, "1"))
-	}
+	// The rejection ended the reservation.
+	status, err := f.withdraw.ScheduleAt(ctx, r, 0, due, expecting(withdrawReq("1", 4), 1))
+	wantStatus(t, "the same call after the rejection", status, err, urdr.ReservationFired, 1, 2)
 }

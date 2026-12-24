@@ -171,7 +171,7 @@ func TestScheduleAtAuthorizesWithTheStreamID(t *testing.T) {
 			return nil
 		}))
 	f.migrate(t)
-	if err := open.ScheduleAt(ctx, "later", time.Now(), &testv1.NoopRequest{}); err != nil {
+	if _, err := scheduleNew(ctx, open, "later", time.Now(), &testv1.NoopRequest{}); err != nil {
 		t.Fatal(err)
 	}
 	run(t, f.app)
@@ -191,5 +191,6 @@ func TestScheduleAtRefusesACommandWithoutAStream(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	f.migrate(t)
-	wantCode(t, f.deposit.ScheduleAt(t.Context(), "later", time.Now(), depositReq("", 1)), connect.CodeInvalidArgument)
+	_, err := scheduleNew(t.Context(), f.deposit, "later", time.Now(), depositReq("", 1))
+	wantCode(t, err, connect.CodeInvalidArgument)
 }

@@ -91,9 +91,10 @@ func (c *cli) parked(ctx context.Context, cmd *ucli.Command) error {
 
 func (c *cli) scheduled(ctx context.Context, cmd *ucli.Command) error {
 	res, err := c.admin().ListScheduledCommands(ctx, urdrv1.ListScheduledCommandsRequest_builder{
-		Command: cmd.StringArg("command"),
-		Reactor: cmd.String("reactor"),
-		Limit:   cmd.Uint32("limit"),
+		Command:      cmd.StringArg("command"),
+		Reactor:      cmd.String("reactor"),
+		ProcessingId: cmd.String("processing-id"),
+		Limit:        cmd.Uint32("limit"),
 	}.Build())
 	if err != nil {
 		return err
@@ -101,19 +102,43 @@ func (c *cli) scheduled(ctx context.Context, cmd *ucli.Command) error {
 	if c.json {
 		return c.printJSON(res, protojson.MarshalOptions{})
 	}
-	w := c.table("KEY", "REACTOR", "TIMER_ID", "COMMAND", "DUE_AT", "NEXT_AT", "ATTEMPTS", "ACTOR")
+	w := c.table("KEY", "OWNER", "TIMER_ID", "COMMAND", "DUE_AT", "NEXT_AT", "STATE", "ATTEMPTS", "ACTOR")
 	for _, sc := range res.GetCommands() {
-		next := timeText(sc.GetNextAt())
-		if sc.GetHeld() {
-			next = "held"
-		}
-		row(w, sc.GetKey(), sc.GetReactor(), sc.GetTimerId(), sc.GetCommand(), timeText(sc.GetDueAt()), next, sc.GetAttempts(), sc.GetActor())
+		owner := cmp.Or(sc.GetReactor(), sc.GetProcessingId())
+		row(w, sc.GetKey(), owner, sc.GetTimerId(), sc.GetCommand(), timeText(sc.GetDueAt()), timeText(sc.GetNextAt()), scheduledState(sc), sc.GetAttempts(), sc.GetActor())
 	}
 	return w.Flush()
 }
 
+func scheduledState(sc *urdrv1.ScheduledCommand) string {
+	state := "waiting"
+	if sc.GetFiring() {
+		state = "firing"
+	}
+	if sc.GetHeld() {
+		state += ",held"
+	}
+	return state
+}
+
 func (c *cli) unschedule(ctx context.Context, cmd *ucli.Command) error {
-	_, err := c.admin().CancelScheduledCommand(ctx, urdrv1.CancelScheduledCommandRequest_builder{Key: cmd.StringArg("key")}.Build())
+	_, err := c.admin().CancelScheduledCommand(ctx, urdrv1.CancelScheduledCommandRequest_builder{Key: cmd.StringArg("key"), GiveUp: cmd.Bool("give-up")}.Build())
+	return err
+}
+
+func (c *cli) rebook(ctx context.Context, cmd *ucli.Command) error {
+	res, err := c.admin().RebookScheduledCommand(ctx, urdrv1.RebookScheduledCommandRequest_builder{Key: cmd.StringArg("key"), Evidence: cmd.String("evidence")}.Build())
+	if err != nil {
+		return err
+	}
+	if c.json {
+		return c.printJSON(res, protojson.MarshalOptions{})
+	}
+	if res.GetKey() == "" {
+		_, err = fmt.Fprintln(c.stdout, "closed: the command was decided before the backup")
+	} else {
+		_, err = fmt.Fprintln(c.stdout, res.GetKey())
+	}
 	return err
 }
 

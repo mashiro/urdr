@@ -43,32 +43,6 @@ func CheckEffect(r *v.RecordEffectRequest) error {
 	return nil
 }
 
-// EffectOwner checks the event and handler of the current grant in its transaction.
-func EffectOwner(r *v.RecordEffectRequest, contractID string, stored *v.StateEntry, rec *v.ClusterRecord, catch *CatchUp) error {
-	if rec == nil {
-		return connect.NewError(connect.CodeFailedPrecondition, "the triggering event was deleted")
-	}
-	if catch != nil && (catch.Stream != recordStream(rec) || rec.GetVersion() < catch.From || rec.GetVersion() > catch.Through) {
-		return connect.NewError(connect.CodeInvalidArgument, "position outside the parked grant")
-	}
-	g, err := readContract(r.GetSubscriber(), stored)
-	if err != nil {
-		return err
-	}
-	if contractID == "" || g.GetView() {
-		return connect.NewError(connect.CodeFailedPrecondition, "a tracked send requires an Action")
-	}
-	if ContractID(g) != contractID {
-		return ContractDamaged(r.GetSubscriber())
-	}
-	for _, h := range g.GetHandlers() {
-		if h.GetProcessingId() == r.GetSend().GetProcessingId() && h.GetStreamType() == rec.GetStreamType() {
-			return nil
-		}
-	}
-	return connect.NewError(connect.CodeFailedPrecondition, "the Action does not own this processing ID for the stream")
-}
-
 // ReadEffect decodes one immutable request and its current attempt.
 func ReadEffect(e *v.StateEntry) (*v.EffectRecord, error) {
 	if e.GetVersion() == 0 && len(e.GetValue()) == 0 {

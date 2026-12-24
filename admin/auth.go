@@ -113,6 +113,7 @@ var changes = []string{
 	urdrv1connect.AdminServiceResumeReactorProcedure,
 	urdrv1connect.AdminServiceSetReactorHandlerVersionProcedure,
 	urdrv1connect.AdminServiceCancelScheduledCommandProcedure,
+	urdrv1connect.AdminServiceRebookScheduledCommandProcedure,
 }
 
 // BasicAuth authenticates with HTTP Basic authentication the users of two

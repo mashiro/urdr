@@ -19,8 +19,8 @@ func TestAdminServiceListsAndCancelsScheduledCommands(t *testing.T) {
 	f.migrate(t)
 	client := operatorClient(t, f.app, urdr.AdminStreams(f.accounts))
 	at := time.Now().Add(time.Hour)
-	for _, id := range []string{"bonus-1", "bonus-2"} {
-		if err := f.deposit.ScheduleAt(urdr.WithActor(ctx, "app"), id, at, depositReq("1", 5)); err != nil {
+	for i, id := range []string{"bonus-1", "bonus-2"} {
+		if _, err := scheduleNew(urdr.WithActor(ctx, "app"), f.deposit, id, at.Add(time.Duration(i)*time.Second), depositReq("1", 5)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -29,7 +29,7 @@ func TestAdminServiceListsAndCancelsScheduledCommands(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cs := page.GetCommands(); len(cs) != 1 || cs[0].GetKey() != "app/bonus-1" || cs[0].GetCommand() != "urdrtest.v1.DepositRequest" ||
+	if cs := page.GetCommands(); len(cs) != 1 || cs[0].GetTimerId() != "bonus-1" || cs[0].GetCommand() != "urdrtest.v1.DepositRequest" ||
 		cs[0].GetActor() != "app" || cs[0].GetSize() == 0 || cs[0].GetAttempts() != 0 || !cs[0].GetNextAt().AsTime().Equal(cs[0].GetDueAt().AsTime()) {
 		t.Fatalf("first page = %v, want bonus-1", cs)
 	} else {
@@ -42,7 +42,7 @@ func TestAdminServiceListsAndCancelsScheduledCommands(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cs := next.GetCommands(); len(cs) != 1 || cs[0].GetKey() != "app/bonus-2" {
+	if cs := next.GetCommands(); len(cs) != 1 || cs[0].GetTimerId() != "bonus-2" {
 		t.Errorf("next page = %v, want bonus-2", cs)
 	}
 	_, err = client.ListScheduledCommands(ctx, urdrv1.ListScheduledCommandsRequest_builder{AfterKey: last.GetKey()}.Build())
@@ -59,10 +59,10 @@ func TestAdminServiceListsAndCancelsScheduledCommands(t *testing.T) {
 		t.Errorf("without AdminStreams = %v, want the commands without JSON", cs)
 	}
 
-	if _, err := client.CancelScheduledCommand(ctx, urdrv1.CancelScheduledCommandRequest_builder{Key: "app/bonus-1"}.Build()); err != nil {
+	if _, err := client.CancelScheduledCommand(ctx, urdrv1.CancelScheduledCommandRequest_builder{Key: last.GetKey()}.Build()); err != nil {
 		t.Fatal(err)
 	}
-	_, err = client.CancelScheduledCommand(ctx, urdrv1.CancelScheduledCommandRequest_builder{Key: "app/bonus-1"}.Build())
+	_, err = client.CancelScheduledCommand(ctx, urdrv1.CancelScheduledCommandRequest_builder{Key: last.GetKey()}.Build())
 	wantCode(t, err, connect.CodeNotFound)
 	_, err = client.CancelScheduledCommand(ctx, &urdrv1.CancelScheduledCommandRequest{})
 	wantCode(t, err, connect.CodeInvalidArgument)
@@ -70,7 +70,7 @@ func TestAdminServiceListsAndCancelsScheduledCommands(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if rs := list.GetRequests(); len(rs) != 1 || rs[0].GetKind() != urdrv1.RequestKind_REQUEST_KIND_UNSCHEDULE || rs[0].GetName() != "app/bonus-1" ||
+	if rs := list.GetRequests(); len(rs) != 1 || rs[0].GetKind() != urdrv1.RequestKind_REQUEST_KIND_UNSCHEDULE || rs[0].GetName() != last.GetKey() ||
 		rs[0].GetActor() != "ops" {
 		t.Errorf("requests = %v, want the unschedule by ops", rs)
 	}
@@ -87,7 +87,7 @@ func TestAdminServiceListsAndCancelsScheduledCommands(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cs := got.GetCommands(); len(cs) != 1 || cs[0].GetKey() != "app/bonus-2" {
+	if cs := got.GetCommands(); len(cs) != 1 || cs[0].GetTimerId() != "bonus-2" {
 		t.Fatalf("standalone = %v, want bonus-2", cs)
 	} else {
 		wantJSONText(t, cs[0].GetJson(), `{"accountId": "1", "amount": "5", "commandId": ""}`)

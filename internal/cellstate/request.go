@@ -23,6 +23,10 @@ const (
 	RequestSkipFailed RequestKind = "skip_failed"
 	RequestPause      RequestKind = "pause"
 	RequestUnschedule RequestKind = "unschedule"
+	// RequestGiveUpFiring ends the attempts of a committed firing.
+	RequestGiveUpFiring RequestKind = "give_up_firing"
+	// RequestRebook ends an operation from before a restore.
+	RequestRebook RequestKind = "rebook"
 	// RequestHandlerVersion moves a reactor to another handler version.
 	RequestHandlerVersion RequestKind = "handler_version"
 )
@@ -34,7 +38,9 @@ type Request struct {
 	Name     string
 	Position string
 	// Error is what a skipped event failed with.
-	Error       string `json:",omitempty"`
+	Error string `json:",omitempty"`
+	// Evidence is why a RequestRebook is safe, as the operator said.
+	Evidence    string `json:",omitempty"`
 	Actor       string
 	RequestedAt time.Time
 	// HandlerVersion is the version a RequestHandlerVersion selected.
@@ -122,11 +128,6 @@ func PauseAudits(actor string, names ...string) []*v.StateChange {
 // skipRequest tells who gave up on a failed event of a shard, and why it failed.
 func skipRequest(j int, name string, f Failure, actor string) Request {
 	return Request{Kind: RequestSkipFailed, Name: name, Position: f.Position, Error: f.Error, Actor: actor}.stamped(j)
-}
-
-// unscheduleAudit records who deleted a scheduled command.
-func unscheduleAudit(j int, key, actor string) *v.StateChange {
-	return audit(j, Request{Kind: RequestUnschedule, Name: key, Actor: actor})
 }
 
 // VersionAudit records who moved a subscriber to a handler version.

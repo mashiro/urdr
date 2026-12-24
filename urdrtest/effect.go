@@ -25,30 +25,45 @@ func (c *Cluster) RecordEffect(ctx context.Context, r *v.RecordEffectRequest) (*
 	if err := emission.CheckState(c.Epoch(), r); err != nil {
 		return nil, err
 	}
-	k, ok := c.grants[r.GetGrantId()]
+	shard, paused, granted, err := c.granted(r.GetSubscriber(), r.GetGrantId(), r.GetSend().GetPosition())
+	if err != nil {
+		return nil, err
+	}
+	if paused {
+		return nil, staleGrant()
+	}
+	if err := granted.CheckEffect(r); err != nil {
+		return nil, err
+	}
+	key := cellstate.EffectKey(r.GetSend())
+	out, next, err := cellstate.RecordEffect(c.state[shard][key], r)
+	if next != nil {
+		if c.state[shard] == nil {
+			c.state[shard] = map[string]*v.StateEntry{}
+		}
+		c.state[shard][key] = next
+	}
+	return out, err
+}
+
+func staleGrant() error { return connect.NewError(connect.CodeAborted, "stale or expired grant") }
+
+// granted reads what allows the holder of a grant to act on one of its events.
+func (c *Cluster) granted(name, id, pos string) (j int32, paused bool, out cellstate.Granted, err error) {
+	k, ok := c.grants[id]
 	l := c.lanes[k]
-	if !ok || k.subscriber != r.GetSubscriber() || l == nil || l.paused || l.active == nil || l.active.id != r.GetGrantId() || !time.Now().Before(l.active.expires) {
-		return nil, connect.NewError(connect.CodeAborted, "stale or expired grant")
+	if !ok || k.subscriber != name || l == nil || l.active == nil || l.active.id != id || !time.Now().Before(l.active.expires) {
+		return 0, false, out, staleGrant()
 	}
 	after, end := l.ack, l.active.end
 	if l.active.catchUp != nil {
 		after, end = 0, l.ack
 	}
-	event, err := c.reader(k.shard, after, end)(r.GetSend().GetPosition())
-	if err != nil {
-		return nil, err
+	j = int32(k.shard)
+	out = cellstate.Granted{
+		Subscriber: name, ContractID: l.contract, Contract: c.state[0][cellstate.ContractKey(name)],
+		Failure: c.state[j][cellstate.FailureKey(name, l.active.catchUp)], CatchUp: l.active.catchUp,
 	}
-	contract := c.state[0][cellstate.ContractKey(k.subscriber)]
-	if err := cellstate.EffectOwner(r, l.contract, contract, event, l.active.catchUp); err != nil {
-		return nil, err
-	}
-	key := cellstate.EffectKey(r.GetSend())
-	out, next, err := cellstate.RecordEffect(c.state[int32(k.shard)][key], r)
-	if next != nil {
-		if c.state[int32(k.shard)] == nil {
-			c.state[int32(k.shard)] = map[string]*v.StateEntry{}
-		}
-		c.state[int32(k.shard)][key] = next
-	}
-	return out, err
+	out.Event, err = c.reader(k.shard, after, end)(pos)
+	return j, l.paused, out, err
 }
