@@ -1238,7 +1238,9 @@ func checkRestoredSchedules(t *testing.T, s Storage) {
 	}
 	wantCode(t, "a new reservation of a held name", schedule(w, "early"), connect.CodeAborted)
 	_, err = w.cancel(ctx, "early", former, "A")
-	wantCode(t, "a cancellation of an old reservation", err, connect.CodeFailedPrecondition)
+	if connect.CodeOf(err) != connect.CodeFailedPrecondition || urdr.ReasonOf(err) == urdr.ReasonOutcomeUnknown {
+		t.Fatal("a cancellation of a reservation that is held:", err)
+	}
 	_, err = w.cancel(ctx, "unknown", former, "A")
 	if connect.CodeOf(err) != connect.CodeFailedPrecondition || urdr.ReasonOf(err) != urdr.ReasonOutcomeUnknown {
 		t.Fatal(err)

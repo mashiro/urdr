@@ -80,6 +80,9 @@ const (
 // Two attempts at once are safe, because they run under one operation ID.
 const FiringLease = time.Minute
 
+// maxEvidence bounds what an operator writes about a rebooking.
+const maxEvidence = 4096
+
 // TimerOwnerPrefix starts the keys of the timers of one owner on every shard.
 func TimerOwnerPrefix(kind store.TimerKind, owner string) string {
 	return timerNames + string(kind) + "/" + Component(owner) + "/"
@@ -210,7 +213,7 @@ func CheckTimer(r *v.ChangeTimerRequest) error {
 	case v.ChangeTimerRequest_Decide_case:
 		d := r.GetDecide()
 		if d.GetKind() == v.TimerDecision_KIND_UNSPECIFIED || !IsOperation(d.GetOperationId()) ||
-			d.GetKind() == v.TimerDecision_KIND_REBOOK && strings.TrimSpace(d.GetEvidence()) == "" {
+			d.GetKind() == v.TimerDecision_KIND_REBOOK && strings.TrimSpace(d.GetEvidence()) == "" || len(d.GetEvidence()) > maxEvidence {
 			return invalid("decision")
 		}
 	default:
@@ -380,6 +383,15 @@ func refused(format string, args ...any) *connect.Error {
 
 func timerChanged() error { return connect.NewError(connect.CodeAborted, "the timer changed") }
 
+// ready refuses an attempt before its time by the clock of the Cell, also while
+// another attempt has its lease.
+func (tx TimerTx) ready(t Timer) error {
+	if t.Schedule.Next.After(tx.Now) {
+		return connect.NewError(connect.CodeAborted, "it is not time for the next attempt")
+	}
+	return nil
+}
+
 func heldOperation() error {
 	return refused("the timer is from before the database was restored: an operator has to cancel or rebook it")
 }
@@ -506,6 +518,9 @@ func (tx TimerTx) cancel(n *v.TimerName, r *v.TimerReservation) (*v.ChangeTimerR
 		return answer(), nil, nil
 	}
 	if r.GetEpoch() != tx.Epoch {
+		if state.booking.found() {
+			return nil, nil, heldOperation()
+		}
 		return nil, nil, outcomeUnknown()
 	}
 	var changes []change
@@ -582,6 +597,9 @@ func (tx TimerTx) claim(n *v.TimerName, f *v.TimerFiring) (*v.ChangeTimerRespons
 		if state.name.value.Epoch != tx.Epoch {
 			return nil, nil, heldOperation()
 		}
+		if err := tx.ready(state.name.value); err != nil {
+			return nil, nil, err
+		}
 		schedule := *state.name.value.Schedule
 		changes = append(changes, state.take())
 		if err := state.next(n); err != nil {
@@ -600,6 +618,9 @@ func (tx TimerTx) claim(n *v.TimerName, f *v.TimerFiring) (*v.ChangeTimerRespons
 		}
 		if state.firing.value.Epoch != tx.Epoch {
 			return nil, nil, heldOperation()
+		}
+		if err := tx.ready(state.firing.value); err != nil {
+			return nil, nil, err
 		}
 		changes = append(changes, Delete(dueKey(tx.Epoch, state.firing.key, state.firing.value.Schedule.Next), Any))
 		state.firing.value.Schedule.Next = lease

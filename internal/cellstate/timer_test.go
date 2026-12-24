@@ -136,8 +136,10 @@ func (c *timerCell) react(by *TimerCause, s *v.ScheduledRequest) (*v.ChangeTimer
 	}.Build()}.Build(), by)
 }
 
+// claim lets the due time and an earlier lease pass first.
 func (c *timerCell) claim(name *v.TimerName, f *v.TimerFiring) (*v.TimerFiring, error) {
 	c.t.Helper()
+	c.now = c.now.Add(time.Hour)
 	out, err := c.change(v.ChangeTimerRequest_builder{Timer: name, Claim: f}.Build(), nil)
 	if err != nil {
 		return nil, err
@@ -243,6 +245,9 @@ func TestACommittedFiringOutlivesItsTimer(t *testing.T) {
 	if _, err := c.react(cause("one", "a", 2), scheduled("second", c.now)); err != nil {
 		t.Fatal(err)
 	}
+	stale := v.TimerFiring_builder{OperationId: TimerOperation(actionTimer, cause("one", "a", 5).Position)}.Build()
+	_, err = c.claim(actionTimer, stale)
+	c.wantCode("a claim of what does not hold the timer", err, connect.CodeAborted)
 	if got := c.due(); len(got) != 2 {
 		t.Fatal("the replacement lost a request", got)
 	}
@@ -413,6 +418,7 @@ func TestARestoreHoldsACommittedFiring(t *testing.T) {
 		c.epoch = "two"
 		_, err = c.claim(directTimer, f)
 		c.wantCode("another attempt", err, connect.CodeFailedPrecondition)
+		c.wantCode("a late report", c.settle(directTimer, f), connect.CodeFailedPrecondition)
 		_, err = c.decide(directTimer, v.TimerDecision_KIND_CANCEL, f.GetOperationId())
 		c.wantCode("canceling a committed firing", err, connect.CodeFailedPrecondition)
 		out, err := c.decide(directTimer, kind, f.GetOperationId())
@@ -426,6 +432,26 @@ func TestARestoreHoldsACommittedFiring(t *testing.T) {
 		} else if len(c.due()) != 0 {
 			t.Fatal(c.due())
 		}
+	}
+}
+
+// A rebooked reservation keeps its ID. A caller may have used that ID already
+// in the new epoch.
+func TestARebookingNeedsAnUnusedReservation(t *testing.T) {
+	c := newTimerCell(t)
+	req := scheduled("a", c.now)
+	if _, err := c.reserve("A", 0, req); err != nil {
+		t.Fatal(err)
+	}
+	id := only(t, c.due()).GetOperationId()
+	c.epoch = "two"
+	if _, err := c.cancel("A", req); err != nil {
+		t.Fatal(err)
+	}
+	_, err := c.decide(directTimer, v.TimerDecision_KIND_REBOOK, id)
+	c.wantCode("rebooking under a used ID", err, connect.CodeFailedPrecondition)
+	if _, err := c.decide(directTimer, v.TimerDecision_KIND_CANCEL, id); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -572,7 +598,8 @@ func TestATimerChangeIsChecked(t *testing.T) {
 		"a reaction without owner":  v.ChangeTimerRequest_builder{Timer: directTimer, Reaction: v.TimerReaction_builder{Subscriber: "s", GrantId: "g", Position: "p"}.Build()}.Build(),
 		"a reaction without grant":  v.ChangeTimerRequest_builder{Timer: actionTimer, Reaction: v.TimerReaction_builder{Subscriber: "s", Position: "p", ProcessingId: "unpaid"}.Build()}.Build(),
 		"no due time":               v.ChangeTimerRequest_builder{Timer: directTimer, Reserve: v.TimerReservation_builder{Epoch: "one", ReservationId: "A", Schedule: &v.ScheduledRequest{}}.Build()}.Build(),
-		"no evidence":               v.ChangeTimerRequest_builder{Timer: directTimer, Decide: v.TimerDecision_builder{Kind: v.TimerDecision_KIND_REBOOK, OperationId: "x"}.Build()}.Build(),
+		"no evidence":               v.ChangeTimerRequest_builder{Timer: directTimer, Decide: v.TimerDecision_builder{Kind: v.TimerDecision_KIND_REBOOK, OperationId: "timer/x", Evidence: " "}.Build()}.Build(),
+		"long evidence":             v.ChangeTimerRequest_builder{Timer: directTimer, Decide: v.TimerDecision_builder{Kind: v.TimerDecision_KIND_REBOOK, OperationId: "timer/x", Evidence: strings.Repeat("x", 4097)}.Build()}.Build(),
 	} {
 		if err := CheckTimer(r); connect.CodeOf(err) != connect.CodeInvalidArgument {
 			t.Errorf("%s: %v", name, err)

@@ -194,6 +194,12 @@ func checkTimerRaces(t *testing.T, cell urdr.Cell) {
 		wg.Wait()
 		return first, second
 	}
+	if _, err := c.schedule(ctx, "later", "a", 0, time.Now().Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	later := cellstate.ReservationOperation(source(t, c), c.Epoch(), directTimer("later"), "a")
+	_, err := c.ChangeTimer(ctx, v.ChangeTimerRequest_builder{Timer: directTimer("later"), Claim: v.TimerFiring_builder{OperationId: later}.Build()}.Build())
+	wantCode(t, "a claim by a worker whose clock is ahead", err, connect.CodeAborted)
 	var generation uint64
 	for i := range 12 {
 		id := func(who string) string { return fmt.Sprint(who, i) }
@@ -237,6 +243,8 @@ func checkTimerRaces(t *testing.T, cell urdr.Cell) {
 		if claimed == nil {
 			_, err := c.ChangeTimer(ctx, claim)
 			wantCode(t, "a second claim", err, connect.CodeAborted)
+			_, err = c.ChangeTimer(ctx, v.ChangeTimerRequest_builder{Timer: directTimer("race"), Claim: v.TimerFiring_builder{OperationId: operation, Version: firing.GetFiringVersion()}.Build()}.Build())
+			wantCode(t, "a claim during the lease of another worker", err, connect.CodeAborted)
 			settle := v.ChangeTimerRequest_builder{Timer: directTimer("race"), Settle: v.TimerFiring_builder{OperationId: operation, Version: firing.GetFiringVersion()}.Build()}.Build()
 			if _, err := c.ChangeTimer(ctx, settle); err != nil {
 				t.Fatal(err)

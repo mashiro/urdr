@@ -315,8 +315,10 @@ func (c *Command[S, C]) ScheduleAt(ctx context.Context, r Reservation, generatio
 // Unschedule cancels one reservation, and never another one of the same name.
 // cmd is the scheduled command, which WithAuthorization checks. Read State: a
 // reservation that is ReservationFiring or later was not canceled. Without a
-// schedule, a later ScheduleAt with this reservation is refused. For a
-// reservation from before a restore it only returns a recorded outcome.
+// schedule, a later ScheduleAt with this reservation is refused. A reservation
+// from before a restore cannot be canceled. One that has ended returns how, one
+// that is held fails with FailedPrecondition, and one without a record with
+// ReasonOutcomeUnknown.
 func (c *Command[S, C]) Unschedule(ctx context.Context, r Reservation, cmd C) (ReservationStatus, error) {
 	return c.reservation(ctx, r, cmd, func(state epochState, name *v.TimerName, sc *v.ScheduledRequest) (*v.TimerBooking, error) {
 		res, err := state.ChangeTimer(ctx, v.ChangeTimerRequest_builder{Timer: name, Cancel: v.TimerReservation_builder{

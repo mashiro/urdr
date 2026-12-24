@@ -1827,7 +1827,8 @@ again. Take the time from the request or from stored data, not from the clock.
 `Unschedule` that arrives before the `ScheduleAt` cancels the reservation for
 good. All calls pass `WithAuthorization`, which gets the scheduled command. A
 reservation gives nobody a permission. After a restore the same calls still
-find the reservation and change nothing. See
+find the reservation and change nothing. `Unschedule` of a held one fails with
+`FailedPrecondition`. See
 [scheduled commands after a restore](OPERATIONS.md#scheduled-commands-after-a-restore).
 
 The Cell keeps a small record of every timer name and every reservation ID for

@@ -3,6 +3,7 @@ package urdr_test
 import (
 	"context"
 	"encoding/json"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -10,6 +11,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/mashiro/urdr"
+	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/cellstate"
 	"github.com/mashiro/urdr/store"
 )
@@ -38,6 +40,57 @@ func wantStatus(t *testing.T, what string, got urdr.ReservationStatus, err error
 	t.Helper()
 	if err != nil || got.State != state || got.Generation != generation || got.Current != current {
 		t.Fatalf("%s: %+v %v, want %s at %d of %d", what, got, err, state, generation, current)
+	}
+}
+
+// firingCell counts the decisions whose outcome the Cell has to keep, because
+// they belong to a committed firing.
+type firingCell struct {
+	urdr.Cell
+	firing, other atomic.Int32
+}
+
+func (c *firingCell) CommitDecision(ctx context.Context, r *urdrv1.CommitDecisionRequest) (*urdrv1.CommitDecisionResponse, error) {
+	if r.GetFiring() {
+		c.firing.Add(1)
+	} else {
+		c.other.Add(1)
+	}
+	return c.Cell.CommitDecision(ctx, r)
+}
+
+func (c *firingCell) CommitAtomic(ctx context.Context, r *urdrv1.CommitAtomicRequest) (*urdrv1.CommitAtomicResponse, error) {
+	for _, d := range r.GetDecisions() {
+		if d.GetFiring() {
+			c.firing.Add(1)
+		} else {
+			c.other.Add(1)
+		}
+	}
+	return c.Cell.CommitAtomic(ctx, r)
+}
+
+func TestTheCellKnowsTheDecisionsOfFirings(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	db, another := testStore(t)
+	cell := &firingCell{Cell: another()}
+	f := newFixtureFor(db, func() urdr.Cell { return cell })
+	move := newTransfer(f)
+	f.migrate(t)
+	if _, err := f.deposit.Execute(ctx, depositReq("a", 5)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := scheduleNew(ctx, f.deposit, "one stream", time.Now(), depositReq("a", 5)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := scheduleNew(ctx, move, "two streams", time.Now(), transferReq("a", "b", 1)); err != nil {
+		t.Fatal(err)
+	}
+	run(t, f.app)
+	eventually(t, "both commands run", func() bool { return scheduled(t, f) == 0 && f.balance(t, "a") == 9 })
+	if firing, other := cell.firing.Load(), cell.other.Load(); firing < 3 || other != 1 {
+		t.Errorf("%d decisions of firings and %d others, want at least 3 and 1", firing, other)
 	}
 }
 
