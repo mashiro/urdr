@@ -123,3 +123,17 @@ func TestAttemptLedger(t *testing.T) {
 		t.Fatal("resumed in another epoch")
 	}
 }
+
+func TestClaimConflict(t *testing.T) {
+	d := driver{sent: map[operation]event{}, open: map[operation]bool{}}
+	slots := []drive.Slot{
+		{ID: "bid-" + drive.ID(0), CommandID: "op-0", Position: "p1", Version: 1},
+		{ID: "bid-" + drive.ID(1), CommandID: "op-1", Response: "conflict", Err: "value already claimed"},
+	}
+	if err := d.keep(t.Context(), slots); err != nil || len(d.open) != 0 || len(d.sent) != 1 {
+		t.Errorf("conflict counted as unresolved: %v %v", d.open, err)
+	}
+	if w := drive.Summarize(slots, 2, time.Second); w.Failed != 0 || w.OK != 1 || w.Sent != 2 {
+		t.Errorf("claim window: %+v", w)
+	}
+}

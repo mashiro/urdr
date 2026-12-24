@@ -116,6 +116,11 @@ func (d *driver) audit(ctx context.Context, db *pgxpool.Pool) (drive.Audit, erro
 	if err := d.checkDecisions(ctx, slices.Collect(maps.Keys(d.sent)), false); err != nil {
 		return out, err
 	}
+	if d.claimants > 0 {
+		if err := d.checkClaims(ctx, &out); err != nil {
+			return out, err
+		}
+	}
 	expected := make(map[string]event, len(d.sent))
 	totals := map[string]total{}
 	for _, e := range d.sent {
@@ -190,6 +195,12 @@ func (d *driver) checkDecisions(ctx context.Context, ops []operation, resolve bo
 		}
 		for i, op := range batch {
 			r := records[i]
+			if d.conflicts[op] {
+				if r != nil {
+					return fmt.Errorf("conflicting request committed: %v", op)
+				}
+				continue
+			}
 			if r == nil && resolve {
 				continue
 			}
@@ -205,6 +216,43 @@ func (d *driver) checkDecisions(ctx context.Context, ops []operation, resolve bo
 			} else if d.sent[op] != got {
 				return fmt.Errorf("decision differs from the answer for %v", op)
 			}
+		}
+	}
+	return nil
+}
+
+// checkClaims compares the winners with the unique index and rules out
+// any decision for an attempt that reported a collision.
+func (d *driver) checkClaims(ctx context.Context, out *drive.Audit) error {
+	owners := map[string]string{}
+	for op := range d.conflicts {
+		owners[claimValue(op.cart, d.claimants)] = ""
+	}
+	for op := range d.sent {
+		value := claimValue(op.cart, d.claimants)
+		if value == "" {
+			continue
+		}
+		if owners[value] != "" {
+			return fmt.Errorf("two winners for %s", value)
+		}
+		owners[value] = op.cart
+	}
+	if err := d.checkDecisions(ctx, slices.Collect(maps.Keys(d.conflicts)), false); err != nil {
+		return err
+	}
+	out.Conflicts = len(d.conflicts)
+	out.ClaimValues = len(owners)
+	for value, want := range owners {
+		if want == "" {
+			return fmt.Errorf("no winner for %s", value)
+		}
+		owner, ok, err := d.claims.LookupStream(ctx, value)
+		if err != nil {
+			return err
+		}
+		if !ok || owner.Type != "cart" || owner.ID != want {
+			return fmt.Errorf("claim %s belongs to %v, expected %s", value, owner, want)
 		}
 	}
 	return nil

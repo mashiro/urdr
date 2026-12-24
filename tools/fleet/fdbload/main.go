@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -43,7 +44,7 @@ const (
 	scope      = "urdr.fleet.fdb"
 )
 
-func open(cluster string) (urdr.Cell, error) {
+func open(cluster string, claimants int) (urdr.Cell, error) {
 	// All roles and stages of a trial share the cluster identity, even
 	// when the set of coordinators changes.
 	raw, err := os.ReadFile(cluster)
@@ -56,7 +57,11 @@ func open(cluster string) (urdr.Cell, error) {
 			continue
 		}
 		if id, _, ok := bytes.Cut(line, []byte("@")); ok && len(id) > 0 {
-			return foundationdb.OpenDomain(cluster, domain, fmt.Sprintf("shop-%x", sha256.Sum256(id)), shards)
+			name := domain
+			if claimants > 0 {
+				name += "-claims"
+			}
+			return foundationdb.OpenDomain(cluster, name, fmt.Sprintf("%s-%x", name, sha256.Sum256(id)), shards)
 		}
 		break
 	}
@@ -88,6 +93,22 @@ func (t traced) CommitDecision(ctx context.Context, r *v.CommitDecisionRequest) 
 	return t.Cell.CommitDecision(ctx, r)
 }
 
+func (t traced) CommitAtomic(ctx context.Context, r *v.CommitAtomicRequest) (*v.CommitAtomicResponse, error) {
+	ctx, span := otel.Tracer(scope).Start(ctx, "CommitAtomic")
+	defer span.End()
+	return t.Cell.CommitAtomic(ctx, r)
+}
+
+const claimNamespace = "load-claims"
+
+func claimValue(id string, claimants int) string {
+	cart, ok := strings.CutPrefix(id, "bid-")
+	if !ok || claimants <= 0 {
+		return ""
+	}
+	return drive.ID(drive.Index(cart) / claimants)
+}
+
 type service struct {
 	load.LoadServiceCommands
 	rpc.UnimplementedLoadServiceHandler
@@ -101,15 +122,28 @@ func (s service) AddItem(ctx context.Context, r *load.AddItemRequest) (*load.Add
 	return s.LoadServiceCommands.AddItem(ctx, r)
 }
 
+func cartStream(a *urdr.App, claimants int) *urdr.Stream[loadcart.State, *load.CartEvent] {
+	stream := load.NewCartStream[loadcart.State](a)
+	if claimants > 0 {
+		claims := urdr.NewUnique(a, claimNamespace)
+		urdr.ClaimUnique(claims, stream, func(e urdr.Envelope[*load.CartEvent], tx *urdr.UniqueTx) {
+			if v := claimValue(e.ID, claimants); v != "" {
+				tx.Claim(v)
+			}
+		})
+	}
+	return stream
+}
+
 // app serves the cart commands as any App would: the generated command
 // loads the stream's state through the client and commits its decision.
-func app(cluster string) (*urdr.App, http.Handler, error) {
-	client, err := open(cluster)
+func app(cluster string, claimants int) (*urdr.App, http.Handler, error) {
+	client, err := open(cluster, claimants)
 	if err != nil {
 		return nil, nil, err
 	}
 	a := urdr.New(traced{client})
-	stream := load.NewCartStream[loadcart.State](a)
+	stream := cartStream(a, claimants)
 	commands := load.BindLoadServiceCommands(load.NewLoadServiceCreateCartCommand(stream, loadcart.State.Create), load.NewLoadServiceAddItemCommand(stream, loadcart.State.Add))
 	// The binding returns the handle the client opened for this file.
 	db, err := fdb.OpenDatabase(cluster)
@@ -155,7 +189,7 @@ CREATE TABLE attempts(attempt bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, s
 type deliveries = []urdr.Delivery[*load.CartEvent]
 
 func validCartID(id string) bool {
-	if drive.Index(id) >= 0 {
+	if drive.Index(strings.TrimPrefix(id, "bid-")) >= 0 {
 		return true
 	}
 	u, err := uuid.Parse(id)
@@ -202,13 +236,13 @@ func project(ctx context.Context, db *pgxpool.Pool, b deliveries) error {
 
 // subscriber follows the cart events and acknowledges each batch after
 // its receipts are committed in the application's own database.
-func subscriber(cluster string, db *pgxpool.Pool) (*urdr.App, error) {
-	client, err := open(cluster)
+func subscriber(cluster string, db *pgxpool.Pool, claimants int) (*urdr.App, error) {
+	client, err := open(cluster, claimants)
 	if err != nil {
 		return nil, err
 	}
 	a := urdr.New(client)
-	stream := load.NewCartStream[loadcart.State](a)
+	stream := cartStream(a, claimants)
 	reactor := urdr.NewReactor(a, projection, urdr.WithWorkers(4))
 	urdr.ObserveBatch(reactor, stream, func(ctx context.Context, b deliveries) error {
 		err := project(ctx, db, b)
@@ -261,6 +295,7 @@ func run(ctx context.Context, args []string) (err error) {
 	cluster := flags.String("cluster", "/tmp/fdb.cluster", "cluster file")
 	listen := flags.String("listen", "", "HTTP address")
 	var d driver
+	flags.IntVar(&d.claimants, "claimants", 0, "carts per unique value in a separate trial")
 	if args[0] == "drive" {
 		d.flags(flags)
 	}
@@ -280,7 +315,7 @@ func run(ctx context.Context, args []string) (err error) {
 	}
 	switch args[0] {
 	case "app":
-		a, h, e := app(*cluster)
+		a, h, e := app(*cluster, d.claimants)
 		if e != nil {
 			return e
 		}
@@ -296,7 +331,7 @@ func run(ctx context.Context, args []string) (err error) {
 			_, err = db.Exec(ctx, schema)
 			return err
 		case "subscribe":
-			a, e := subscriber(*cluster, db)
+			a, e := subscriber(*cluster, db, d.claimants)
 			if e != nil {
 				return e
 			}

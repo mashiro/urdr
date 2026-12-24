@@ -205,6 +205,11 @@ Lanes-normal 2510 relied goesOn
 Lanes-park relied
 Lanes-snapshot relied
 Lanes-tracked goesOn
+ClaimAudit-absent won
+ClaimAudit-both unique
+ClaimAudit-lost known
+ClaimAudit-normal 13 won unique matched known
+ClaimAudit-other matched
 LoadAudit-cart independent
 LoadAudit-checkpoint caught
 LoadAudit-count matched

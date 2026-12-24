@@ -125,6 +125,8 @@ func TestFDBRejects(t *testing.T) {
 		"reuse first":         func(f *FDB) { f.Stages[0].Reuse = true },
 		"reuse changes hosts": func(f *FDB) { f.Stages[2].Storage = 2 },
 		"no lanes":            func(f *FDB) { f.Stages[0].Lanes = 0 },
+		"claim on hot cart":   func(f *FDB) { f.Stages[0].Carts = 2; f.Stages[0].Claimants = 2 },
+		"negative claimants":  func(f *FDB) { f.Stages[0].Claimants = -1 },
 		"negative cart count": func(f *FDB) { f.Stages[0].Carts = -1 },
 		"descending rates":    func(f *FDB) { f.Stages[0].Rates = []int{32000, 16000} },
 		"repeated stage":      func(f *FDB) { f.Stages[1].Name = "A" },

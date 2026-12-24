@@ -53,6 +53,7 @@ type Slot struct {
 // is the part before sending, which grows when every lane is busy, and
 // Serve is the part after.
 type Window struct {
+	Conflicts                                         int `json:",omitempty"`
 	Target                                            int
 	Offered, Sent, Unsent, OK, InWindow, Late, Failed int
 	PerSecond                                         float64
@@ -80,6 +81,10 @@ func Summarize(slots []Slot, target int, window time.Duration) Window {
 		}
 		w.Sent++
 		wait = append(wait, s.Sent-s.Due)
+		if s.Response == "conflict" && strings.HasPrefix(s.ID, "bid-") {
+			w.Conflicts++
+			continue
+		}
 		if s.Err != "" || s.Position == "" {
 			w.Failed++
 			continue

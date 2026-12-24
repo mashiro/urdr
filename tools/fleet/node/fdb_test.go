@@ -117,6 +117,11 @@ func TestDriveArgs(t *testing.T) {
 	if got != want {
 		t.Fatal(got)
 	}
+	n.fdb.Stages[0].Claimants = 4
+	if got := strings.Join(n.driveArgs(0, 0), " "); !strings.Contains(got, "-claimants 4") {
+		t.Fatal(got)
+	}
+	n.fdb.Stages[0].Claimants = 0
 	n.fdb.Stages[0].Carts = 1
 	if got := strings.Join(n.driveArgs(0, 0), " "); !strings.Contains(got, " -carts 1 ") {
 		t.Fatal(got)

@@ -174,7 +174,10 @@ The [Quint models](../../proofs/README.md) check separate assumptions.
   [Native tests](../../tools/fleet/fdbload/native_test.go) include a hot cart
   and a lost answer. A request without a decision stays unconfirmed.
 - [ ] [Measurement §4.2](EVIDENCE.md#42-what-to-change-one-at-a-time).
-  Compare control reads, delivery strategies, hot targets, unique claims,
+  [Unique trials](../../tools/fleet/README.md#foundationdb-workload)
+  count conflicts and [verify ownership](../../tools/fleet/fdbload/audit.go)
+  after each run. [Native tests](../../tools/fleet/fdbload/native_test.go)
+  check competing carts. Compare control reads, delivery strategies, hot targets, unique claims,
   outage recovery and capacity changes independently. Record limits,
   unresolved work and the decision for each experiment.
 - [ ] [Verification §5](EVIDENCE.md#5-order-of-verification-during-implementation).

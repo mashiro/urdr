@@ -40,9 +40,16 @@ func verify(f *spec.FDB, log string) (report, error) {
 		if s.Gate == nil || !s.Gate.Settled {
 			problems = append(problems, fmt.Errorf("stage %s was measured before its storage processes shared the load", s.Name))
 		}
+		var conflicts, winners int
+		for _, w := range s.Windows {
+			conflicts += w.Conflicts
+			winners += w.OK
+		}
 		switch {
 		case s.Audit == nil:
 			problems = append(problems, fmt.Errorf("stage %s left its receipts unconfirmed", s.Name))
+		case want.Claimants > 0 && (winners == 0 || s.Audit.ClaimValues != winners || s.Audit.Conflicts != conflicts), want.Claimants == 0 && (conflicts != 0 || s.Audit.ClaimValues != 0 || s.Audit.Conflicts != 0):
+			problems = append(problems, fmt.Errorf("stage %s: claims differ from the measured windows", s.Name))
 		case s.Audit.Unconfirmed != 0 || s.Audit.Lost != 0 || s.Audit.Invalid != 0 || s.Audit.Confirmed == 0:
 			problems = append(problems, fmt.Errorf("stage %s: receipts differ from the answers: %+v", s.Name, *s.Audit))
 		}

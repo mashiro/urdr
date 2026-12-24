@@ -39,6 +39,10 @@ type event struct {
 // driver sends AddItem commands to the Apps. Each stage
 // of a run is one invocation.
 type driver struct {
+	claimants                          int
+	claims                             *urdr.Unique
+	conflicts                          map[operation]bool
+	competing                          bool
 	timeIDs, placement                 bool
 	stage, apps, rates, status, fdbcli string
 	lanes, seed, base, warm, carts     int
@@ -117,6 +121,9 @@ func (d *driver) send(ctx context.Context, rate, count int, window time.Duration
 		slots[i].CommandID = "op-" + strconv.Itoa(d.next+i)
 		if !d.timeIDs {
 			slots[i].ID = d.cartID(d.next + i)
+			if d.competing {
+				slots[i].ID = "bid-" + slots[i].ID
+			}
 		}
 		slots[i].Due = drive.Arrival(i, rate)
 	}
@@ -166,6 +173,11 @@ func (d *driver) keep(ctx context.Context, slots []drive.Slot) error {
 			op := operation{s.ID, s.CommandID}
 			delete(d.open, op)
 			d.sent[op] = event{s.ID, s.Position, s.Version}
+		} else if s.Response == "conflict" && strings.HasPrefix(s.ID, "bid-") {
+			if d.conflicts == nil {
+				d.conflicts = map[operation]bool{}
+			}
+			d.conflicts[operation{s.ID, s.CommandID}] = true
 		} else if s.Err != "" {
 			op := operation{s.ID, s.CommandID}
 			if _, ok := d.sent[op]; !ok {
@@ -312,7 +324,10 @@ func (d *driver) run(ctx context.Context, file string, db *pgxpool.Pool) (runErr
 		tr.MaxIdleConns, tr.MaxIdleConnsPerHost = 0, d.lanes
 		d.clients = append(d.clients, rpc.NewLoadServiceClient(connect.NewClient(connecthttp.NewTransport(&http.Client{Transport: tr, Timeout: 10 * time.Second}, "http://"+addr))))
 	}
-	cell, err := open(file)
+	if d.claimants < 0 || d.claimants > drive.Space || d.claimants > 0 && (d.carts != 0 || d.timeIDs || d.base > 0) {
+		return errors.New("claims require distinct deterministic carts on a fresh cluster")
+	}
+	cell, err := open(file, d.claimants)
 	if err != nil {
 		return err
 	}
@@ -324,6 +339,9 @@ func (d *driver) run(ctx context.Context, file string, db *pgxpool.Pool) (runErr
 	inspector, ok := cell.(foundationdb.Inspector)
 	if !ok {
 		return fmt.Errorf("FoundationDB cell %T lacks Fleet diagnostics", cell)
+	}
+	if d.claimants > 0 {
+		d.claims = urdr.NewUnique(urdr.New(cell), claimNamespace)
 	}
 	info := cell.PositionInfo()
 	d.source, d.epoch, d.db = info.GetSource(), cell.Epoch(), db
@@ -379,6 +397,7 @@ func (d *driver) run(ctx context.Context, file string, db *pgxpool.Pool) (runErr
 			return e
 		}
 	}
+	d.competing = d.claimants > 0
 	var samples []foundationdb.PlacementSample
 	complete := true
 	for _, rate := range rates {

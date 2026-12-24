@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"os"
 	"strings"
@@ -15,6 +16,7 @@ import (
 	load "github.com/mashiro/urdr/internal/gen/urdrtest/load/v1"
 	rpc "github.com/mashiro/urdr/internal/gen/urdrtest/load/v1/loadv1connect"
 	"github.com/mashiro/urdr/store"
+	"github.com/mashiro/urdr/store/postgres/postgrestest"
 
 	"github.com/mashiro/urdr/tools/fleet/internal/drive"
 )
@@ -60,8 +62,6 @@ func windows(t *testing.T, out string, offered ...int) (answered, unsent int) {
 	return answered, unsent
 }
 
-// TestNative runs the three roles against a real database: an App and a
-// subscriber over HTTP, and two driver stages on the same cluster.
 func TestCartIDs(t *testing.T) {
 	d := driver{}
 	if id := d.cartID(42); id != drive.ID(42) || !validCartID(id) {
@@ -79,7 +79,12 @@ func TestCartIDs(t *testing.T) {
 	}
 }
 
-func TestNative(t *testing.T) {
+func TestNative(t *testing.T)       { runNative(t, 0) }
+func TestNativeClaims(t *testing.T) { runNative(t, drive.Space) }
+
+// runNative exercises all three roles and compares the receipt database
+// with the outcome and log in FoundationDB.
+func runNative(t *testing.T, claimants int) {
 	if os.Getenv("ROLE") != "native" {
 		t.Skip()
 	}
@@ -91,16 +96,19 @@ func TestNative(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
+	if claimants > 0 {
+		db = postgrestest.Pool(t)
+	}
 	if _, err = db.Exec(ctx, schema); err != nil {
 		t.Fatal(err)
 	}
 	served := make(chan error, 2)
-	a, h, err := app(file)
+	a, h, err := app(file, claimants)
 	if err != nil {
 		t.Fatal(err)
 	}
 	go func() { served <- serve(ctx, "127.0.0.1:18401", a, h) }()
-	sub, err := subscriber(file, db)
+	sub, err := subscriber(file, db, claimants)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -118,10 +126,21 @@ func TestNative(t *testing.T) {
 			time.Sleep(50 * time.Millisecond)
 		}
 	}
+	defer func() {
+		cancel()
+		for range 2 {
+			if err := <-served; err != nil && !errors.Is(err, context.Canceled) {
+				t.Error(err)
+			}
+		}
+	}()
 	stage := func(name string, seed, base, lanes int, rates string) (string, int) {
 		var out bytes.Buffer
-		d := driver{stage: name, apps: "127.0.0.1:18401,127.0.0.1:18401", rates: rates, status: t.TempDir(), fdbcli: "fdbcli",
+		d := driver{claimants: claimants, stage: name, apps: "127.0.0.1:18401,127.0.0.1:18401", rates: rates, status: t.TempDir(), fdbcli: "fdbcli",
 			lanes: lanes, seed: seed, base: base, warm: 50, window: time.Second, settle: 40 * time.Second, drain: 20 * time.Second, chunk: 3 * time.Second, out: &out}
+		if claimants > 0 {
+			d.settle = 0
+		}
 		if name == "D" {
 			d.carts = 1
 		}
@@ -133,10 +152,19 @@ func TestNative(t *testing.T) {
 			t.Fatal(out.String())
 		}
 		samples, _ := os.ReadDir(d.status)
-		if len(samples) < 4 {
+		if claimants == 0 && len(samples) < 4 {
 			t.Fatal("status samples", len(samples))
 		}
 		return out.String(), next
+	}
+	if claimants > 0 {
+		out, _ := stage("U", 2, 0, 4, "20")
+		var w drive.Window
+		var audit drive.Audit
+		if results(t, out, "WINDOW", &w) != 1 || results(t, out, "AUDIT", &audit) != 1 || w.OK != 1 || w.Conflicts < 1 || w.OK+w.Conflicts != w.Sent || audit.Conflicts != w.Conflicts || audit.Confirmed != 3 || audit.ClaimValues != 1 || audit.Invalid+audit.Lost != 0 {
+			t.Fatal(out)
+		}
+		return
 	}
 	out, next := stage("A", 64, 0, 8, "50,100")
 	var gate drive.Gate
@@ -194,12 +222,6 @@ func TestNative(t *testing.T) {
 	var version, units int
 	if err := db.QueryRow(ctx, "SELECT version, units FROM totals WHERE cart=$1", drive.ID(0)).Scan(&version, &units); err != nil || version < 2 || units != 2*version {
 		t.Fatalf("repeated updates: version %d, units %d, err %v", version, units, err)
-	}
-	cancel()
-	for range 2 {
-		if e := <-served; e != nil && ctx.Err() == nil {
-			t.Fatal(e)
-		}
 	}
 }
 

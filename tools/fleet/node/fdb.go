@@ -71,6 +71,10 @@ func (n host) units(d desired) (string, []unit) {
 		return "", nil
 	}
 	file := n.clusterFile(d.Cluster)
+	workload := func(role string, port int) []string {
+		args := []string{"./fdbload", role, "-cluster", file, "-listen", fmt.Sprintf("%s:%d", n.ip(), port)}
+		return withClaims(args, f.Stages[d.Stage].Claimants)
+	}
 	switch f.Role(n.rank) {
 	case "log", "storage":
 		var list []unit
@@ -88,13 +92,13 @@ func (n host) units(d desired) (string, []unit) {
 		if !d.Serving || !slices.Contains(f.Apps(d.Stage), n.rank) {
 			return "", nil
 		}
-		return fmt.Sprintf("%s/%d", d.Cluster, d.Stage), []unit{{name: "app", args: []string{"./fdbload", "app", "-cluster", file, "-listen", fmt.Sprintf("%s:%d", n.ip(), appPort)}, env: n.telemetry("urdr-fdb-app")}}
+		return fmt.Sprintf("%s/%d", d.Cluster, d.Stage), []unit{{name: "app", args: workload("app", appPort), env: n.telemetry("urdr-fdb-app")}}
 	case "sql":
 		if !d.Serving {
 			return "", nil
 		}
 		env := append(n.telemetry("urdr-fdb-subscriber"), "PGPORT="+strconv.Itoa(sqlPort), "PGDATABASE="+strings.ToLower(clusterName(d.Cluster)))
-		return fmt.Sprintf("%s/%d", d.Cluster, d.Stage), []unit{{name: "subscriber", args: []string{"./fdbload", "subscribe", "-cluster", file, "-listen", fmt.Sprintf("%s:%d", n.ip(), subscribePort)}, env: env}}
+		return fmt.Sprintf("%s/%d", d.Cluster, d.Stage), []unit{{name: "subscriber", args: workload("subscribe", subscribePort), env: env}}
 	}
 	return "", nil
 }
@@ -206,6 +210,7 @@ func (n host) driveArgs(stage, base int) []string {
 	}
 	args := []string{"./fdbload", "drive", "-cluster", n.clusterFile(f.Cluster(stage, n.stopUnix, n.ips)), "-stage", s.Name, "-apps", strings.Join(apps, ","), "-rates", strings.Join(rates, ","), "-status", "status",
 		"-lanes", strconv.Itoa(s.Lanes), "-window", f.Window, "-settle", f.SettleLimit().String(), "-drain", f.DrainLimit().String(), "-warm", strconv.Itoa(s.Rates[0])}
+	args = withClaims(args, s.Claimants)
 	if s.Carts > 0 {
 		args = append(args, "-carts", strconv.Itoa(s.Carts))
 	}
@@ -215,6 +220,12 @@ func (n host) driveArgs(stage, base int) []string {
 	return append(args, "-seed", strconv.Itoa(f.Seed))
 }
 
+func withClaims(args []string, n int) []string {
+	if n > 0 {
+		return append(args, "-claimants", strconv.Itoa(n))
+	}
+	return args
+}
 func (n host) driveEnv(stage int, password string) []string {
 	name := strings.ToLower(clusterName(n.fdb.Cluster(stage, n.stopUnix, n.ips)))
 	return append(n.telemetry("urdr-fdb-driver"), "PGHOST="+n.ips[n.fdb.Rank("sql")], "PGPORT="+strconv.Itoa(sqlPort), "PGUSER=postgres", "PGPASSWORD="+password, "PGDATABASE="+name)

@@ -37,7 +37,7 @@ type Gate struct {
 // receipts belong to commands that failed for the driver and committed
 // all the same. Invalid receipts match no command or differ from its
 // answer.
-type Audit struct{ Receipts, Confirmed, Unanswered, Lost, Invalid, Redelivered, Unconfirmed int }
+type Audit struct{ Receipts, Confirmed, Unanswered, Lost, Invalid, Redelivered, Unconfirmed, ClaimValues, Conflicts int }
 
 // Measured is one window and the subscriber's catch-up after it.
 type Measured struct {

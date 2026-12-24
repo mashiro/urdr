@@ -108,3 +108,12 @@ func TestVerify(t *testing.T) {
 		}
 	}
 }
+
+func TestVerifyClaimEvidence(t *testing.T) {
+	f := small(t).fdb
+	log := driverLog(f, 2)
+	f.Stages[0].Claimants = 1
+	if _, err := verify(f, log); err == nil {
+		t.Fatal("ordinary run passed as a trial with unique claims")
+	}
+}
