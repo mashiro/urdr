@@ -26,6 +26,17 @@ func RunRestore(t *testing.T, open func(*testing.T) celltest.Storage) {
 	})
 }
 
+// CheckLostCopies runs the test of lost lanes direct and over HTTP.
+func CheckLostCopies(t *testing.T, open func(*testing.T) (celltest.Storage, celltest.Loss)) {
+	t.Run("direct", func(t *testing.T) { celltest.CheckLostCopies(t, open) })
+	t.Run("http", func(t *testing.T) {
+		celltest.CheckLostCopies(t, func(t *testing.T) (celltest.Storage, celltest.Loss) {
+			s, loss := open(t)
+			return remote{s, t}, loss
+		})
+	})
+}
+
 // CheckTokenExpiry runs the test of the query period direct and over HTTP.
 func CheckTokenExpiry(t *testing.T, lifetime time.Duration, open func(*testing.T) (urdr.Cell, error)) {
 	for _, over := range []string{"direct", "http"} {

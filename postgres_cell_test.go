@@ -186,7 +186,7 @@ func TestPostgresGrantWrites(t *testing.T) {
  CREATE FUNCTION track_grant() RETURNS trigger AS $$
  BEGIN INSERT INTO grant_writes VALUES (NEW.grant_id); RETURN NEW; END;
  $$ LANGUAGE plpgsql;
- CREATE TRIGGER track_write AFTER UPDATE ON urdr_grants FOR EACH ROW EXECUTE FUNCTION track_grant()`); err != nil {
+ CREATE TRIGGER track_write AFTER UPDATE ON urdr_grants FOR EACH ROW WHEN (NOT OLD.unstarted) EXECUTE FUNCTION track_grant()`); err != nil {
 		t.Fatal(err)
 	}
 	celltest.CheckWidePages(t, c)

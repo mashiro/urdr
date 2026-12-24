@@ -558,14 +558,22 @@ func (c *cell) ReadReplay(ctx context.Context, r *v.ReadReplayRequest) (*v.ReadR
 	return v.ReadReplayResponse_builder{Records: records, NextPosition: next, Done: stop == end.seq}.Build(), nil
 }
 
-func readOwners(ctx context.Context, tx pgx.Tx, name string) ([]cellstate.Owner, error) {
-	rows, err := tx.Query(ctx, `SELECT DISTINCT contract_id,NOT unstarted FROM urdr_grants WHERE name=$1`, name)
+// readOwners returns what the lanes of a subscriber say about its contract, and
+// how many of them started.
+func readOwners(ctx context.Context, tx pgx.Tx, name string) (owners []cellstate.Owner, started int, err error) {
+	rows, err := tx.Query(ctx, `SELECT contract_id,NOT unstarted,count(*) FROM urdr_grants WHERE name=$1 GROUP BY 1,2`, name)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
-	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (o cellstate.Owner, err error) {
-		return o, row.Scan(&o.ContractID, &o.Started)
+	owners, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (o cellstate.Owner, err error) {
+		var lanes int
+		err = row.Scan(&o.ContractID, &o.Started, &lanes)
+		if o.Started {
+			started += lanes
+		}
+		return o, err
 	})
+	return owners, started, err
 }
 
 func (c *cell) StartSubscriber(ctx context.Context, r *v.StartSubscriberRequest) (*v.StartSubscriberResponse, error) {
@@ -602,7 +610,7 @@ SELECT max(handler_version) FROM urdr_grants WHERE name=$1`
 		if err != nil {
 			return err
 		}
-		owners, err := readOwners(ctx, tx, name)
+		owners, started, err := readOwners(ctx, tx, name)
 		if err != nil {
 			return err
 		}
@@ -611,8 +619,10 @@ SELECT max(handler_version) FROM urdr_grants WHERE name=$1`
 			return err
 		}
 		var shards []int16
-		if from != "" && !cellstate.Started(owners) {
-			sources, err := readOwners(ctx, tx, from)
+		// A subscriber can also have lost only some of its lanes. Each one that
+		// starts takes the position of the source with what waits before it.
+		if from != "" && started < c.db.shards {
+			sources, _, err := readOwners(ctx, tx, from)
 			if err != nil {
 				return err
 			}
@@ -730,7 +740,7 @@ func (c *cell) moveVersion(ctx context.Context, name string, next func(current u
 		if err != nil {
 			return err
 		}
-		owners, err := readOwners(ctx, tx, name)
+		owners, _, err := readOwners(ctx, tx, name)
 		if err != nil {
 			return err
 		}

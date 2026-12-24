@@ -806,7 +806,11 @@ contract is lost from the lanes and, on PostgreSQL, from the processing IDs of a
 Action in `urdr_processors` or, on FoundationDB, from the start record. Without
 any of these, the subscriber looks like one that never started. Lanes that are
 lost are no problem by themselves. The next start chooses their position again and
-discards the failures, parked streams and skips that belong to the former one.
+discards the failures, parked streams and skips that belong to the former one. The
+other lanes stay as they are. With `FromReactor`, a lost lane takes the position
+that the other reactor has now, with the streams it has parked and the skips it
+has not reached. The start is refused with `FailedPrecondition` while that reactor
+has no position on the shard or is not the one that the App registers.
 
 `Isolate` also finishes when it cannot read what a subscriber was told last. It
 replaces a damaged marker with one that says paused, so nothing runs because of
