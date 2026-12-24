@@ -88,7 +88,7 @@ func (s *stuckReactor) reacted(id string) bool {
 // skips lists the events that operators or WithGiveUpAfter gave up on.
 func skips(t *testing.T, c urdr.Cell, name string) []cellstate.Request {
 	t.Helper()
-	rs, err := cellstate.Requests(t.Context(), c, cellstate.RequestFilter{Name: name})
+	rs, _, err := cellstate.Requests(t.Context(), c, cellstate.RequestFilter{Name: name})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -153,7 +153,7 @@ func TestAReactorSkipsTheEventItKeepsFailingOn(t *testing.T) {
 	}
 	// It goes on at once, without waiting out its backoff.
 	eventually(t, "the next event is reacted to", func() bool { return s.reacted("next") })
-	rs, err := cellstate.Requests(ctx, f.cell, cellstate.RequestFilter{})
+	rs, _, err := cellstate.Requests(ctx, f.cell, cellstate.RequestFilter{})
 	if err != nil || len(rs) != 1 || rs[0].Kind != cellstate.RequestSkipFailed || rs[0].Name != "mail" || rs[0].Position != endOf(t, stuck.Token) || rs[0].Error == "" {
 		t.Errorf("requests = %+v, %v; want the skip", rs, err)
 	}
@@ -186,7 +186,7 @@ func TestAReactorGivesUpOnAnEventAfterAWhile(t *testing.T) {
 	if since := time.Since(start); since < 300*time.Millisecond {
 		t.Errorf("gave up after %v, want 300ms", since)
 	}
-	rs, err := cellstate.Requests(ctx, f.cell, cellstate.RequestFilter{})
+	rs, _, err := cellstate.Requests(ctx, f.cell, cellstate.RequestFilter{})
 	if err != nil || len(rs) != 1 || rs[0].Kind != cellstate.RequestSkipFailed || rs[0].Actor != "urdr" || rs[0].Position != endOf(t, stuck.Token) || rs[0].Error == "" {
 		t.Errorf("requests = %+v, %v; want the skip by urdr", rs, err)
 	}

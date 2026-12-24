@@ -174,7 +174,7 @@ func TestSkipFailureByTwoAtOnce(t *testing.T) {
 	if _, err := cellstate.SkipFailure(t.Context(), beaten{c, pos}, v.SkipFailureRequest_builder{Subscriber: "mail", Position: pos, Actor: "second"}.Build()); err != nil {
 		t.Fatal(err)
 	}
-	rs, err := cellstate.Requests(t.Context(), c, cellstate.RequestFilter{})
+	rs, _, err := cellstate.Requests(t.Context(), c, cellstate.RequestFilter{})
 	if err != nil || len(rs) != 1 || rs[0].Actor != "first" {
 		t.Fatal(rs, err)
 	}

@@ -2318,12 +2318,15 @@ func (b0 ParkedStream_builder) Build() *ParkedStream {
 }
 
 type ListRequestsRequest struct {
-	state             protoimpl.MessageState `protogen:"opaque.v1"`
-	xxx_hidden_Name   string                 `protobuf:"bytes,1,opt,name=name,proto3"`
-	xxx_hidden_Before uint64                 `protobuf:"varint,2,opt,name=before,proto3"`
-	xxx_hidden_Limit  uint32                 `protobuf:"varint,3,opt,name=limit,proto3"`
-	unknownFields     protoimpl.UnknownFields
-	sizeCache         protoimpl.SizeCache
+	state                  protoimpl.MessageState `protogen:"opaque.v1"`
+	xxx_hidden_Name        string                 `protobuf:"bytes,1,opt,name=name,proto3"`
+	xxx_hidden_Before      uint64                 `protobuf:"varint,2,opt,name=before,proto3"`
+	xxx_hidden_Limit       uint32                 `protobuf:"varint,3,opt,name=limit,proto3"`
+	xxx_hidden_OperationId string                 `protobuf:"bytes,90,opt,name=operation_id,json=operationId,proto3"`
+	xxx_hidden_Since       *timestamppb.Timestamp `protobuf:"bytes,91,opt,name=since,proto3"`
+	xxx_hidden_Until       *timestamppb.Timestamp `protobuf:"bytes,92,opt,name=until,proto3"`
+	unknownFields          protoimpl.UnknownFields
+	sizeCache              protoimpl.SizeCache
 }
 
 func (x *ListRequestsRequest) Reset() {
@@ -2372,6 +2375,27 @@ func (x *ListRequestsRequest) GetLimit() uint32 {
 	return 0
 }
 
+func (x *ListRequestsRequest) GetOperationId() string {
+	if x != nil {
+		return x.xxx_hidden_OperationId
+	}
+	return ""
+}
+
+func (x *ListRequestsRequest) GetSince() *timestamppb.Timestamp {
+	if x != nil {
+		return x.xxx_hidden_Since
+	}
+	return nil
+}
+
+func (x *ListRequestsRequest) GetUntil() *timestamppb.Timestamp {
+	if x != nil {
+		return x.xxx_hidden_Until
+	}
+	return nil
+}
+
 func (x *ListRequestsRequest) SetName(v string) {
 	x.xxx_hidden_Name = v
 }
@@ -2384,16 +2408,57 @@ func (x *ListRequestsRequest) SetLimit(v uint32) {
 	x.xxx_hidden_Limit = v
 }
 
+func (x *ListRequestsRequest) SetOperationId(v string) {
+	x.xxx_hidden_OperationId = v
+}
+
+func (x *ListRequestsRequest) SetSince(v *timestamppb.Timestamp) {
+	x.xxx_hidden_Since = v
+}
+
+func (x *ListRequestsRequest) SetUntil(v *timestamppb.Timestamp) {
+	x.xxx_hidden_Until = v
+}
+
+func (x *ListRequestsRequest) HasSince() bool {
+	if x == nil {
+		return false
+	}
+	return x.xxx_hidden_Since != nil
+}
+
+func (x *ListRequestsRequest) HasUntil() bool {
+	if x == nil {
+		return false
+	}
+	return x.xxx_hidden_Until != nil
+}
+
+func (x *ListRequestsRequest) ClearSince() {
+	x.xxx_hidden_Since = nil
+}
+
+func (x *ListRequestsRequest) ClearUntil() {
+	x.xxx_hidden_Until = nil
+}
+
 type ListRequestsRequest_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
-	// The reactor's name; empty for every request.
+	// What the requests were about: the name of a reactor or the key of a
+	// scheduled command. Empty for every request.
 	Name string
-	// The id of the request after which to list, from the previous page's
-	// last; 0 from the newest.
+	// List the requests before the one with this id; 0 from the newest. Pass the
+	// next of the page before.
 	Before uint64
-	// How many requests to list at most; 0 for 100.
+	// How many requests to list at most; 0 for 100, and no more than 1000.
 	Limit uint32
+	// Only the requests of this operation.
+	OperationId string
+	// Only the requests made at or after since and before until, by the clock of
+	// the process that made each of them.
+	Since *timestamppb.Timestamp
+	Until *timestamppb.Timestamp
 }
 
 func (b0 ListRequestsRequest_builder) Build() *ListRequestsRequest {
@@ -2403,12 +2468,16 @@ func (b0 ListRequestsRequest_builder) Build() *ListRequestsRequest {
 	x.xxx_hidden_Name = b.Name
 	x.xxx_hidden_Before = b.Before
 	x.xxx_hidden_Limit = b.Limit
+	x.xxx_hidden_OperationId = b.OperationId
+	x.xxx_hidden_Since = b.Since
+	x.xxx_hidden_Until = b.Until
 	return m0
 }
 
 type ListRequestsResponse struct {
 	state               protoimpl.MessageState `protogen:"opaque.v1"`
 	xxx_hidden_Requests *[]*Request            `protobuf:"bytes,1,rep,name=requests,proto3"`
+	xxx_hidden_Next     uint64                 `protobuf:"varint,90,opt,name=next,proto3"`
 	unknownFields       protoimpl.UnknownFields
 	sizeCache           protoimpl.SizeCache
 }
@@ -2447,14 +2516,28 @@ func (x *ListRequestsResponse) GetRequests() []*Request {
 	return nil
 }
 
+func (x *ListRequestsResponse) GetNext() uint64 {
+	if x != nil {
+		return x.xxx_hidden_Next
+	}
+	return 0
+}
+
 func (x *ListRequestsResponse) SetRequests(v []*Request) {
 	x.xxx_hidden_Requests = &v
+}
+
+func (x *ListRequestsResponse) SetNext(v uint64) {
+	x.xxx_hidden_Next = v
 }
 
 type ListRequestsResponse_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
 	Requests []*Request
+	// Pass it as before to go on; 0 on the last page. A page can end before its
+	// limit when its requests are large.
+	Next uint64
 }
 
 func (b0 ListRequestsResponse_builder) Build() *ListRequestsResponse {
@@ -2462,25 +2545,26 @@ func (b0 ListRequestsResponse_builder) Build() *ListRequestsResponse {
 	b, x := &b0, m0
 	_, _ = b, x
 	x.xxx_hidden_Requests = &b.Requests
+	x.xxx_hidden_Next = b.Next
 	return m0
 }
 
 // A pause, a resume, a skip, an unschedule or a move to another handler
 // version, as recorded when it was done.
 type Request struct {
-	state                        protoimpl.MessageState `protogen:"opaque.v1"`
-	xxx_hidden_Id                uint64                 `protobuf:"varint,1,opt,name=id,proto3"`
-	xxx_hidden_Kind              RequestKind            `protobuf:"varint,2,opt,name=kind,proto3,enum=urdr.v1.RequestKind"`
-	xxx_hidden_Name              string                 `protobuf:"bytes,3,opt,name=name,proto3"`
-	xxx_hidden_Position          string                 `protobuf:"bytes,4,opt,name=position,proto3"`
-	xxx_hidden_Error             string                 `protobuf:"bytes,5,opt,name=error,proto3"`
-	xxx_hidden_Actor             string                 `protobuf:"bytes,6,opt,name=actor,proto3"`
-	xxx_hidden_RequestedAt       *timestamppb.Timestamp `protobuf:"bytes,7,opt,name=requested_at,json=requestedAt,proto3"`
-	xxx_hidden_HandlerVersion    uint64                 `protobuf:"varint,8,opt,name=handler_version,json=handlerVersion,proto3"`
-	xxx_hidden_Evidence          string                 `protobuf:"bytes,9,opt,name=evidence,proto3"`
-	xxx_hidden_OmissionOperation string                 `protobuf:"bytes,61,opt,name=omission_operation,json=omissionOperation,proto3"`
-	unknownFields                protoimpl.UnknownFields
-	sizeCache                    protoimpl.SizeCache
+	state                     protoimpl.MessageState `protogen:"opaque.v1"`
+	xxx_hidden_Id             uint64                 `protobuf:"varint,1,opt,name=id,proto3"`
+	xxx_hidden_Kind           RequestKind            `protobuf:"varint,2,opt,name=kind,proto3,enum=urdr.v1.RequestKind"`
+	xxx_hidden_Name           string                 `protobuf:"bytes,3,opt,name=name,proto3"`
+	xxx_hidden_Position       string                 `protobuf:"bytes,4,opt,name=position,proto3"`
+	xxx_hidden_Error          string                 `protobuf:"bytes,5,opt,name=error,proto3"`
+	xxx_hidden_Actor          string                 `protobuf:"bytes,6,opt,name=actor,proto3"`
+	xxx_hidden_RequestedAt    *timestamppb.Timestamp `protobuf:"bytes,7,opt,name=requested_at,json=requestedAt,proto3"`
+	xxx_hidden_HandlerVersion uint64                 `protobuf:"varint,8,opt,name=handler_version,json=handlerVersion,proto3"`
+	xxx_hidden_Evidence       string                 `protobuf:"bytes,9,opt,name=evidence,proto3"`
+	xxx_hidden_OperationId    string                 `protobuf:"bytes,90,opt,name=operation_id,json=operationId,proto3"`
+	unknownFields             protoimpl.UnknownFields
+	sizeCache                 protoimpl.SizeCache
 }
 
 func (x *Request) Reset() {
@@ -2571,9 +2655,9 @@ func (x *Request) GetEvidence() string {
 	return ""
 }
 
-func (x *Request) GetOmissionOperation() string {
+func (x *Request) GetOperationId() string {
 	if x != nil {
-		return x.xxx_hidden_OmissionOperation
+		return x.xxx_hidden_OperationId
 	}
 	return ""
 }
@@ -2614,8 +2698,8 @@ func (x *Request) SetEvidence(v string) {
 	x.xxx_hidden_Evidence = v
 }
 
-func (x *Request) SetOmissionOperation(v string) {
-	x.xxx_hidden_OmissionOperation = v
+func (x *Request) SetOperationId(v string) {
+	x.xxx_hidden_OperationId = v
 }
 
 func (x *Request) HasRequestedAt() bool {
@@ -2632,6 +2716,7 @@ func (x *Request) ClearRequestedAt() {
 type Request_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
+	// Orders the requests by time. Two of one time have different ids.
 	Id   uint64
 	Kind RequestKind
 	// The reactor's name, or the key of the scheduled command it was about.
@@ -2650,8 +2735,10 @@ type Request_builder struct {
 	HandlerVersion uint64
 	// Why the operator said that RebookScheduledCommand is safe.
 	Evidence string
-	// Stable ID for an operator omission, including a recovered update.
-	OmissionOperation string
+	// The operation that the request belongs to: the ID of the omission of a View
+	// update, the ID of an Action skip in its ledger or the key of a scheduled
+	// command. Empty when the request is the whole operation.
+	OperationId string
 }
 
 func (b0 Request_builder) Build() *Request {
@@ -2667,7 +2754,7 @@ func (b0 Request_builder) Build() *Request {
 	x.xxx_hidden_RequestedAt = b.RequestedAt
 	x.xxx_hidden_HandlerVersion = b.HandlerVersion
 	x.xxx_hidden_Evidence = b.Evidence
-	x.xxx_hidden_OmissionOperation = b.OmissionOperation
+	x.xxx_hidden_OperationId = b.OperationId
 	return m0
 }
 
@@ -5199,13 +5286,17 @@ const file_urdr_v1_admin_proto_rawDesc = "" +
 	"\bfailures\x18\x06 \x01(\rR\bfailures\x120\n" +
 	"\x05since\x18\a \x01(\v2\x1a.google.protobuf.TimestampR\x05since\x125\n" +
 	"\bretry_at\x18\b \x01(\v2\x1a.google.protobuf.TimestampR\aretryAt\x12\x18\n" +
-	"\awaiting\x18\t \x01(\bR\awaiting\"W\n" +
+	"\awaiting\x18\t \x01(\bR\awaiting\"\xde\x01\n" +
 	"\x13ListRequestsRequest\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x16\n" +
 	"\x06before\x18\x02 \x01(\x04R\x06before\x12\x14\n" +
-	"\x05limit\x18\x03 \x01(\rR\x05limit\"D\n" +
+	"\x05limit\x18\x03 \x01(\rR\x05limit\x12!\n" +
+	"\foperation_id\x18Z \x01(\tR\voperationId\x120\n" +
+	"\x05since\x18[ \x01(\v2\x1a.google.protobuf.TimestampR\x05since\x120\n" +
+	"\x05until\x18\\ \x01(\v2\x1a.google.protobuf.TimestampR\x05until\"X\n" +
 	"\x14ListRequestsResponse\x12,\n" +
-	"\brequests\x18\x01 \x03(\v2\x10.urdr.v1.RequestR\brequests\"\xd2\x02\n" +
+	"\brequests\x18\x01 \x03(\v2\x10.urdr.v1.RequestR\brequests\x12\x12\n" +
+	"\x04next\x18Z \x01(\x04R\x04next\"\xc6\x02\n" +
 	"\aRequest\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\x04R\x02id\x12(\n" +
 	"\x04kind\x18\x02 \x01(\x0e2\x14.urdr.v1.RequestKindR\x04kind\x12\x12\n" +
@@ -5215,8 +5306,8 @@ const file_urdr_v1_admin_proto_rawDesc = "" +
 	"\x05actor\x18\x06 \x01(\tR\x05actor\x12=\n" +
 	"\frequested_at\x18\a \x01(\v2\x1a.google.protobuf.TimestampR\vrequestedAt\x12'\n" +
 	"\x0fhandler_version\x18\b \x01(\x04R\x0ehandlerVersion\x12\x1a\n" +
-	"\bevidence\x18\t \x01(\tR\bevidence\x12-\n" +
-	"\x12omission_operation\x18= \x01(\tR\x11omissionOperation\"\x83\x01\n" +
+	"\bevidence\x18\t \x01(\tR\bevidence\x12!\n" +
+	"\foperation_id\x18Z \x01(\tR\voperationId\"\x83\x01\n" +
 	"\x12ListStreamsRequest\x12\x1f\n" +
 	"\vstream_type\x18\x01 \x01(\tR\n" +
 	"streamType\x12\x1b\n" +
@@ -5463,66 +5554,68 @@ var file_urdr_v1_admin_proto_depIdxs = []int32{
 	25, // 18: urdr.v1.ListParkedStreamsResponse.streams:type_name -> urdr.v1.ParkedStream
 	54, // 19: urdr.v1.ParkedStream.since:type_name -> google.protobuf.Timestamp
 	54, // 20: urdr.v1.ParkedStream.retry_at:type_name -> google.protobuf.Timestamp
-	28, // 21: urdr.v1.ListRequestsResponse.requests:type_name -> urdr.v1.Request
-	0,  // 22: urdr.v1.Request.kind:type_name -> urdr.v1.RequestKind
-	54, // 23: urdr.v1.Request.requested_at:type_name -> google.protobuf.Timestamp
-	31, // 24: urdr.v1.ListStreamsResponse.streams:type_name -> urdr.v1.StreamSummary
-	54, // 25: urdr.v1.StreamSummary.updated_at:type_name -> google.protobuf.Timestamp
-	40, // 26: urdr.v1.ReadStreamResponse.events:type_name -> urdr.v1.AdminEvent
-	40, // 27: urdr.v1.GetEventResponse.event:type_name -> urdr.v1.AdminEvent
-	40, // 28: urdr.v1.WatchEventsResponse.event:type_name -> urdr.v1.AdminEvent
-	57, // 29: urdr.v1.AdminEvent.event:type_name -> urdr.v1.Event
-	54, // 30: urdr.v1.ListScheduledCommandsRequest.after_next_at:type_name -> google.protobuf.Timestamp
-	43, // 31: urdr.v1.ListScheduledCommandsResponse.commands:type_name -> urdr.v1.ScheduledCommand
-	54, // 32: urdr.v1.ScheduledCommand.due_at:type_name -> google.protobuf.Timestamp
-	54, // 33: urdr.v1.ScheduledCommand.next_at:type_name -> google.protobuf.Timestamp
-	50, // 34: urdr.v1.ReviewScheduledCommandsResponse.commands:type_name -> urdr.v1.ScheduledCommandEvidence
-	1,  // 35: urdr.v1.ScheduledCommandEvidence.verdict:type_name -> urdr.v1.ScheduledCommandVerdict
-	53, // 36: urdr.v1.ListPendingSendsResponse.sends:type_name -> urdr.v1.PendingSend
-	54, // 37: urdr.v1.PendingSend.attempted_at:type_name -> google.protobuf.Timestamp
-	2,  // 38: urdr.v1.AdminService.GetApplication:input_type -> urdr.v1.GetApplicationRequest
-	9,  // 39: urdr.v1.AdminService.GetStatus:input_type -> urdr.v1.GetStatusRequest
-	11, // 40: urdr.v1.AdminService.GetActivity:input_type -> urdr.v1.GetActivityRequest
-	15, // 41: urdr.v1.AdminService.SkipFailedEvent:input_type -> urdr.v1.SkipFailedEventRequest
-	17, // 42: urdr.v1.AdminService.PauseReactor:input_type -> urdr.v1.PauseReactorRequest
-	19, // 43: urdr.v1.AdminService.ResumeReactor:input_type -> urdr.v1.ResumeReactorRequest
-	21, // 44: urdr.v1.AdminService.SetReactorHandlerVersion:input_type -> urdr.v1.SetReactorHandlerVersionRequest
-	23, // 45: urdr.v1.AdminService.ListParkedStreams:input_type -> urdr.v1.ListParkedStreamsRequest
-	51, // 46: urdr.v1.AdminService.ListPendingSends:input_type -> urdr.v1.ListPendingSendsRequest
-	26, // 47: urdr.v1.AdminService.ListRequests:input_type -> urdr.v1.ListRequestsRequest
-	29, // 48: urdr.v1.AdminService.ListStreams:input_type -> urdr.v1.ListStreamsRequest
-	32, // 49: urdr.v1.AdminService.ReadStream:input_type -> urdr.v1.ReadStreamRequest
-	34, // 50: urdr.v1.AdminService.GetEvent:input_type -> urdr.v1.GetEventRequest
-	36, // 51: urdr.v1.AdminService.GetStreamState:input_type -> urdr.v1.GetStreamStateRequest
-	38, // 52: urdr.v1.AdminService.WatchEvents:input_type -> urdr.v1.WatchEventsRequest
-	41, // 53: urdr.v1.AdminService.ListScheduledCommands:input_type -> urdr.v1.ListScheduledCommandsRequest
-	44, // 54: urdr.v1.AdminService.CancelScheduledCommand:input_type -> urdr.v1.CancelScheduledCommandRequest
-	46, // 55: urdr.v1.AdminService.RebookScheduledCommand:input_type -> urdr.v1.RebookScheduledCommandRequest
-	48, // 56: urdr.v1.AdminService.ReviewScheduledCommands:input_type -> urdr.v1.ReviewScheduledCommandsRequest
-	3,  // 57: urdr.v1.AdminService.GetApplication:output_type -> urdr.v1.GetApplicationResponse
-	10, // 58: urdr.v1.AdminService.GetStatus:output_type -> urdr.v1.GetStatusResponse
-	12, // 59: urdr.v1.AdminService.GetActivity:output_type -> urdr.v1.GetActivityResponse
-	16, // 60: urdr.v1.AdminService.SkipFailedEvent:output_type -> urdr.v1.SkipFailedEventResponse
-	18, // 61: urdr.v1.AdminService.PauseReactor:output_type -> urdr.v1.PauseReactorResponse
-	20, // 62: urdr.v1.AdminService.ResumeReactor:output_type -> urdr.v1.ResumeReactorResponse
-	22, // 63: urdr.v1.AdminService.SetReactorHandlerVersion:output_type -> urdr.v1.SetReactorHandlerVersionResponse
-	24, // 64: urdr.v1.AdminService.ListParkedStreams:output_type -> urdr.v1.ListParkedStreamsResponse
-	52, // 65: urdr.v1.AdminService.ListPendingSends:output_type -> urdr.v1.ListPendingSendsResponse
-	27, // 66: urdr.v1.AdminService.ListRequests:output_type -> urdr.v1.ListRequestsResponse
-	30, // 67: urdr.v1.AdminService.ListStreams:output_type -> urdr.v1.ListStreamsResponse
-	33, // 68: urdr.v1.AdminService.ReadStream:output_type -> urdr.v1.ReadStreamResponse
-	35, // 69: urdr.v1.AdminService.GetEvent:output_type -> urdr.v1.GetEventResponse
-	37, // 70: urdr.v1.AdminService.GetStreamState:output_type -> urdr.v1.GetStreamStateResponse
-	39, // 71: urdr.v1.AdminService.WatchEvents:output_type -> urdr.v1.WatchEventsResponse
-	42, // 72: urdr.v1.AdminService.ListScheduledCommands:output_type -> urdr.v1.ListScheduledCommandsResponse
-	45, // 73: urdr.v1.AdminService.CancelScheduledCommand:output_type -> urdr.v1.CancelScheduledCommandResponse
-	47, // 74: urdr.v1.AdminService.RebookScheduledCommand:output_type -> urdr.v1.RebookScheduledCommandResponse
-	49, // 75: urdr.v1.AdminService.ReviewScheduledCommands:output_type -> urdr.v1.ReviewScheduledCommandsResponse
-	57, // [57:76] is the sub-list for method output_type
-	38, // [38:57] is the sub-list for method input_type
-	38, // [38:38] is the sub-list for extension type_name
-	38, // [38:38] is the sub-list for extension extendee
-	0,  // [0:38] is the sub-list for field type_name
+	54, // 21: urdr.v1.ListRequestsRequest.since:type_name -> google.protobuf.Timestamp
+	54, // 22: urdr.v1.ListRequestsRequest.until:type_name -> google.protobuf.Timestamp
+	28, // 23: urdr.v1.ListRequestsResponse.requests:type_name -> urdr.v1.Request
+	0,  // 24: urdr.v1.Request.kind:type_name -> urdr.v1.RequestKind
+	54, // 25: urdr.v1.Request.requested_at:type_name -> google.protobuf.Timestamp
+	31, // 26: urdr.v1.ListStreamsResponse.streams:type_name -> urdr.v1.StreamSummary
+	54, // 27: urdr.v1.StreamSummary.updated_at:type_name -> google.protobuf.Timestamp
+	40, // 28: urdr.v1.ReadStreamResponse.events:type_name -> urdr.v1.AdminEvent
+	40, // 29: urdr.v1.GetEventResponse.event:type_name -> urdr.v1.AdminEvent
+	40, // 30: urdr.v1.WatchEventsResponse.event:type_name -> urdr.v1.AdminEvent
+	57, // 31: urdr.v1.AdminEvent.event:type_name -> urdr.v1.Event
+	54, // 32: urdr.v1.ListScheduledCommandsRequest.after_next_at:type_name -> google.protobuf.Timestamp
+	43, // 33: urdr.v1.ListScheduledCommandsResponse.commands:type_name -> urdr.v1.ScheduledCommand
+	54, // 34: urdr.v1.ScheduledCommand.due_at:type_name -> google.protobuf.Timestamp
+	54, // 35: urdr.v1.ScheduledCommand.next_at:type_name -> google.protobuf.Timestamp
+	50, // 36: urdr.v1.ReviewScheduledCommandsResponse.commands:type_name -> urdr.v1.ScheduledCommandEvidence
+	1,  // 37: urdr.v1.ScheduledCommandEvidence.verdict:type_name -> urdr.v1.ScheduledCommandVerdict
+	53, // 38: urdr.v1.ListPendingSendsResponse.sends:type_name -> urdr.v1.PendingSend
+	54, // 39: urdr.v1.PendingSend.attempted_at:type_name -> google.protobuf.Timestamp
+	2,  // 40: urdr.v1.AdminService.GetApplication:input_type -> urdr.v1.GetApplicationRequest
+	9,  // 41: urdr.v1.AdminService.GetStatus:input_type -> urdr.v1.GetStatusRequest
+	11, // 42: urdr.v1.AdminService.GetActivity:input_type -> urdr.v1.GetActivityRequest
+	15, // 43: urdr.v1.AdminService.SkipFailedEvent:input_type -> urdr.v1.SkipFailedEventRequest
+	17, // 44: urdr.v1.AdminService.PauseReactor:input_type -> urdr.v1.PauseReactorRequest
+	19, // 45: urdr.v1.AdminService.ResumeReactor:input_type -> urdr.v1.ResumeReactorRequest
+	21, // 46: urdr.v1.AdminService.SetReactorHandlerVersion:input_type -> urdr.v1.SetReactorHandlerVersionRequest
+	23, // 47: urdr.v1.AdminService.ListParkedStreams:input_type -> urdr.v1.ListParkedStreamsRequest
+	51, // 48: urdr.v1.AdminService.ListPendingSends:input_type -> urdr.v1.ListPendingSendsRequest
+	26, // 49: urdr.v1.AdminService.ListRequests:input_type -> urdr.v1.ListRequestsRequest
+	29, // 50: urdr.v1.AdminService.ListStreams:input_type -> urdr.v1.ListStreamsRequest
+	32, // 51: urdr.v1.AdminService.ReadStream:input_type -> urdr.v1.ReadStreamRequest
+	34, // 52: urdr.v1.AdminService.GetEvent:input_type -> urdr.v1.GetEventRequest
+	36, // 53: urdr.v1.AdminService.GetStreamState:input_type -> urdr.v1.GetStreamStateRequest
+	38, // 54: urdr.v1.AdminService.WatchEvents:input_type -> urdr.v1.WatchEventsRequest
+	41, // 55: urdr.v1.AdminService.ListScheduledCommands:input_type -> urdr.v1.ListScheduledCommandsRequest
+	44, // 56: urdr.v1.AdminService.CancelScheduledCommand:input_type -> urdr.v1.CancelScheduledCommandRequest
+	46, // 57: urdr.v1.AdminService.RebookScheduledCommand:input_type -> urdr.v1.RebookScheduledCommandRequest
+	48, // 58: urdr.v1.AdminService.ReviewScheduledCommands:input_type -> urdr.v1.ReviewScheduledCommandsRequest
+	3,  // 59: urdr.v1.AdminService.GetApplication:output_type -> urdr.v1.GetApplicationResponse
+	10, // 60: urdr.v1.AdminService.GetStatus:output_type -> urdr.v1.GetStatusResponse
+	12, // 61: urdr.v1.AdminService.GetActivity:output_type -> urdr.v1.GetActivityResponse
+	16, // 62: urdr.v1.AdminService.SkipFailedEvent:output_type -> urdr.v1.SkipFailedEventResponse
+	18, // 63: urdr.v1.AdminService.PauseReactor:output_type -> urdr.v1.PauseReactorResponse
+	20, // 64: urdr.v1.AdminService.ResumeReactor:output_type -> urdr.v1.ResumeReactorResponse
+	22, // 65: urdr.v1.AdminService.SetReactorHandlerVersion:output_type -> urdr.v1.SetReactorHandlerVersionResponse
+	24, // 66: urdr.v1.AdminService.ListParkedStreams:output_type -> urdr.v1.ListParkedStreamsResponse
+	52, // 67: urdr.v1.AdminService.ListPendingSends:output_type -> urdr.v1.ListPendingSendsResponse
+	27, // 68: urdr.v1.AdminService.ListRequests:output_type -> urdr.v1.ListRequestsResponse
+	30, // 69: urdr.v1.AdminService.ListStreams:output_type -> urdr.v1.ListStreamsResponse
+	33, // 70: urdr.v1.AdminService.ReadStream:output_type -> urdr.v1.ReadStreamResponse
+	35, // 71: urdr.v1.AdminService.GetEvent:output_type -> urdr.v1.GetEventResponse
+	37, // 72: urdr.v1.AdminService.GetStreamState:output_type -> urdr.v1.GetStreamStateResponse
+	39, // 73: urdr.v1.AdminService.WatchEvents:output_type -> urdr.v1.WatchEventsResponse
+	42, // 74: urdr.v1.AdminService.ListScheduledCommands:output_type -> urdr.v1.ListScheduledCommandsResponse
+	45, // 75: urdr.v1.AdminService.CancelScheduledCommand:output_type -> urdr.v1.CancelScheduledCommandResponse
+	47, // 76: urdr.v1.AdminService.RebookScheduledCommand:output_type -> urdr.v1.RebookScheduledCommandResponse
+	49, // 77: urdr.v1.AdminService.ReviewScheduledCommands:output_type -> urdr.v1.ReviewScheduledCommandsResponse
+	59, // [59:78] is the sub-list for method output_type
+	40, // [40:59] is the sub-list for method input_type
+	40, // [40:40] is the sub-list for extension type_name
+	40, // [40:40] is the sub-list for extension extendee
+	0,  // [0:40] is the sub-list for field type_name
 }
 
 func init() { file_urdr_v1_admin_proto_init() }

@@ -151,11 +151,11 @@ func (o Omission) change(ctx context.Context, c Storage, result recovery.SkipRes
 				return "", connect.NewError(connect.CodeFailedPrecondition, "missing omission reservation or result")
 			}
 			audit := skipRequest(j, o.Subscriber, f, o.Actor)
-			audit.OmissionOperation = o.Skip.Operation
+			audit.Operation = o.Skip.Operation
 			if result == recovery.Applied {
 				audit.Kind = RequestViewApplied
 			}
-			changes = append(changes, audit.record())
+			changes = append(changes, audit.records()...)
 			f.Reservation = ""
 			f.Skipped = append(f.Skipped, pos)
 			f.Stopped = false

@@ -240,23 +240,21 @@ func (s *Service) reactor(ctx context.Context, name string) error {
 	return nil
 }
 
-// defaultRequests is how many requests ListRequests lists without a limit.
-const defaultRequests = 100
-
 // ListRequests implements urdrv1connect.AdminServiceHandler.
 func (s *Service) ListRequests(ctx context.Context, req *urdrv1.ListRequestsRequest) (*urdrv1.ListRequestsResponse, error) {
-	limit := int(req.GetLimit())
-	if limit == 0 {
-		limit = defaultRequests
+	filter := cellstate.RequestFilter{Name: req.GetName(), Operation: req.GetOperationId(), Before: req.GetBefore(), Limit: req.GetLimit()}
+	if req.HasSince() {
+		filter.Since = req.GetSince().AsTime()
 	}
-	filter := cellstate.RequestFilter{Name: req.GetName(), Before: req.GetBefore(), Limit: limit}
-
-	ops, err := cellstate.Requests(ctx, s.cell, filter)
+	if req.HasUntil() {
+		filter.Until = req.GetUntil().AsTime()
+	}
+	page, next, err := cellstate.Requests(ctx, s.cell, filter)
 	if err != nil {
 		return nil, err
 	}
-	var out urdrv1.ListRequestsResponse_builder
-	for _, op := range ops {
+	out := urdrv1.ListRequestsResponse_builder{Next: next}
+	for _, op := range page {
 		out.Requests = append(out.Requests, requestMessage(op))
 	}
 	return out.Build(), nil
@@ -479,16 +477,16 @@ var requestKinds = map[cellstate.RequestKind]urdrv1.RequestKind{
 
 func requestMessage(r cellstate.Request) *urdrv1.Request {
 	return urdrv1.Request_builder{
-		Id:                r.ID,
-		Kind:              requestKinds[r.Kind],
-		OmissionOperation: r.OmissionOperation,
-		Name:              r.Name,
-		Position:          r.Position,
-		Error:             r.Error,
-		Actor:             r.Actor,
-		RequestedAt:       timestamppb.New(r.RequestedAt),
-		HandlerVersion:    r.HandlerVersion,
-		Evidence:          r.Evidence,
+		Id:             r.ID,
+		Kind:           requestKinds[r.Kind],
+		OperationId:    r.Operation,
+		Name:           r.Name,
+		Position:       r.Position,
+		Error:          r.Error,
+		Actor:          r.Actor,
+		RequestedAt:    timestamppb.New(r.RequestedAt),
+		HandlerVersion: r.HandlerVersion,
+		Evidence:       r.Evidence,
 	}.Build()
 }
 

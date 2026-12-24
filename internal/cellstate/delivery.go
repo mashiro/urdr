@@ -206,11 +206,12 @@ func skip(ctx context.Context, c Storage, r *v.SkipFailureRequest, op *actionSki
 			if err := op.prepare(ctx, f); err != nil {
 				return nil, err
 			}
+			request.Operation = op.record.Operation
 		}
 		// The Cell recorded the failure, so by its clock that time has passed. The
 		// clock here can be ahead.
 		f.markSkipped()
-		changes := []*v.StateChange{Put(entry.GetKey(), f, int64(entry.GetVersion())), request.record()}
+		changes := append([]*v.StateChange{Put(entry.GetKey(), f, int64(entry.GetVersion()))}, request.records()...)
 		if op != nil {
 			changes = append(changes, Put(op.key(), op.record, 0))
 		}

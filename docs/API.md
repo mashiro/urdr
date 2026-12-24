@@ -1276,7 +1276,7 @@ handover between their positions, which urdr does not have yet.
   Application administration commands include
   `status`, `pause`, `resume`, `handler-version <reactor> <version>`,
   `skip [--event <position>]`,
-  `parked <name>`, `requests`, `scheduled`,
+  `parked <name>`, `requests [--operation <id>] [--since <time>] [--until <time>]`, `scheduled`,
   `unschedule [--give-up] <key>`, `rebook <key> --evidence <text>`, `evidence`, `streams`, `read`, `event <position>`, `state`,
   `watch [--cursor <tok>]`, `proto <dir>`, `new <dir>`.
 

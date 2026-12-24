@@ -152,9 +152,12 @@ func (f *fakeAdmin) GetEvent(ctx context.Context, req *urdrv1.GetEventRequest) (
 func (f *fakeAdmin) ListRequests(ctx context.Context, req *urdrv1.ListRequestsRequest) (*urdrv1.ListRequestsResponse, error) {
 	f.record(ctx, "ListRequests "+req.GetName())
 	at := timestamppb.New(time.Date(2026, 10, 18, 1, 2, 3, 0, time.UTC))
+	if req.GetOperationId() == "omit-1" && req.GetBefore() == 9 && req.GetSince().AsTime().Equal(at.AsTime()) && req.GetUntil().AsTime().Equal(at.AsTime().Add(time.Hour)) {
+		return urdrv1.ListRequestsResponse_builder{Next: 7}.Build(), nil
+	}
 	return urdrv1.ListRequestsResponse_builder{Requests: []*urdrv1.Request{
 		urdrv1.Request_builder{Id: 2, Kind: urdrv1.RequestKind_REQUEST_KIND_SKIP_FAILED, Name: "mailer", Position: "1:7", Error: "bad amount",
-			Actor: "ops", OmissionOperation: "omit-1", RequestedAt: at}.Build(),
+			Actor: "ops", OperationId: "omit-1", RequestedAt: at}.Build(),
 		urdrv1.Request_builder{Id: 1, Kind: urdrv1.RequestKind_REQUEST_KIND_HANDLER_VERSION, Name: "ledger",
 			RequestedAt: at}.Build(),
 	}}.Build(), nil
@@ -565,6 +568,15 @@ func TestRequestsListsTheRequests(t *testing.T) {
 	}
 	if got := lines(stdout); strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Errorf("stdout =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+func TestRequestsSelectsAPage(t *testing.T) {
+	t.Parallel()
+	addr := serve(t, &fakeAdmin{})
+	code, stdout, stderr := urdr(t, "--addr", addr, "requests", "--operation", "omit-1", "--before", "9", "--since", "2026-10-18T01:02:03Z", "--until", "2026-10-18T02:02:03Z")
+	if got := lines(stdout); code != 0 || len(got) != 2 || got[1] != "--before 7" {
+		t.Errorf("exit code %d: %q, %s", code, got, stderr)
 	}
 }
 

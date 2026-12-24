@@ -81,12 +81,11 @@ func (op *actionSkip) prepare(ctx context.Context, f Failure) error {
 	return op.ledger.PrepareActionSkip(ctx, op.record)
 }
 
-func validSkipDecision(r *v.ApplyStateRequest, f Failure, audit Request, ids []string) bool {
-	change := r.GetChanges()[2]
+func validSkipDecision(r *v.ApplyStateRequest, change *v.StateChange, f Failure, audit Request, ids []string) bool {
 	var s recovery.ActionSkip
 	if json.Unmarshal(change.GetValue(), &s) != nil || s.Source == "" || s.Epoch == "" || s.Epoch != r.GetSourceEpoch() ||
 		s.Group != audit.Name || s.Actor != audit.Actor || s.Position != f.Position || !slices.Equal(s.Processing, ids) ||
-		s.Operation != skipOperation(s.Source, s.Epoch, s.Group, s.Position) {
+		s.Operation != audit.Operation || s.Operation != skipOperation(s.Source, s.Epoch, s.Group, s.Position) {
 		return false
 	}
 	return !change.GetDelete() && change.GetIfVersion() == 0 && change.GetKey() == "action-skip/"+s.Operation &&

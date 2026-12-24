@@ -333,7 +333,7 @@ event, its error and the next retry.
   `urdr skip <name> --event <position>`. The stream goes on after it, and the
   reactor never handles the event again. `urdr requests <name>` lists the
   skip with who did it and the last error, as it does for
-  `WithGiveUpAfter`.
+  `WithGiveUpAfter`. See [What operators did](#what-operators-did).
 - An event that a handler gives up on with `urdr.Skip` does not fail, so
   it is not listed. The log has its position and error. The counter
   `urdr.events.skipped` includes it. Alert on that counter if no event may be
@@ -929,6 +929,23 @@ To erase many streams, call `Delete` for one after the other and leave pauses
 between them. Deletions that run at the same time conflict with each other as
 well, and each conflict makes the writers of all shards wait. Watch the latency
 of commands and `Behind` while you do it, and prefer quiet hours.
+
+<a id="what-operators-did"></a>
+
+### What operators did
+
+`urdr requests` pages through the pauses, resumes, skips, changes of the handler
+version and decisions about scheduled commands, the newest first. Name a reactor
+or the key of a scheduled command to see its own. `--operation <id>` selects one
+omission, Action skip or scheduled command, and `--since` and `--until` a period.
+The last row has the `--before` of the next page. A page reads little more than
+it shows, however long the history is. Each entry commits with what it
+describes, and nothing removes it.
+
+The times are from the clocks of the processes that made the requests. A
+request of a process whose clock is behind can appear on a page that was read
+before. Changes of the emission contract and switches of a View are not in this
+history. Read them by the ID of the operation.
 
 The entries of skipped events stay in `urdr requests`. Command outcomes
 retain their normal expiration policy. The deletion mark keeps the type and ID

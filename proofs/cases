@@ -172,6 +172,10 @@ Queries-tail current
 Relay-ack prefix
 Relay-batch ordered
 Relay-normal 16 ordered prefix
+RequestPages-again ordered
+RequestPages-normal 687 complete ordered
+RequestPages-shard complete
+RequestPages-time complete
 Resend-absent honest
 Resend-adopt proven
 Resend-brief final

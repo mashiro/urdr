@@ -19,7 +19,7 @@
 //	resume <name>                   resumes a paused reactor
 //	skip <name>                     gives up on the event a reactor fails on (at --event, if given), and goes on after it
 //	parked <name>                   lists the streams that wait for a failed event of theirs
-//	requests [name]                 lists what operators did (pauses, resumes, skips...), newest first, before --before (an id), at most --limit
+//	requests [name]                 lists what operators did (pauses, resumes, skips...), newest first, before --before (an id), at most --limit; --operation, --since and --until select among them
 //	scheduled [command]             lists the commands scheduled to run later (of the command message's full name, if given), the soonest first, at most --limit; STATE is firing once the firing is committed, and held for one from before a restore, which does not run
 //	unschedule <key>                cancels a scheduled command, by the key scheduled lists, so that it never runs; --give-up ends the attempts of one that is firing, which may have run
 //	rebook <key>                    runs a held command under a new key, which it prints, or closes it when the Cell has its decision; the ledger of the timers has to show that it never fired and was not canceled; --evidence is the reason for the record
@@ -98,6 +98,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	return 1
 }
 
+// timestamps is how the times of flags are written.
+var timestamps = ucli.TimestampConfig{Layouts: []string{time.RFC3339Nano}}
+
 func (c *cli) command() *ucli.Command {
 	var cancel context.CancelFunc
 	return &ucli.Command{
@@ -134,6 +137,9 @@ func (c *cli) command() *ucli.Command {
 				Arguments: []ucli.Argument{&ucli.StringArg{Name: "name"}},
 				Flags: []ucli.Flag{
 					&ucli.Uint64Flag{Name: "before", Usage: "list the requests made before the one with this `id`"},
+					&ucli.StringFlag{Name: "operation", Usage: "list only the requests of the operation with this `id`"},
+					&ucli.TimestampFlag{Name: "since", Config: timestamps, Usage: "list only the requests made at or after this `time` (RFC 3339)"},
+					&ucli.TimestampFlag{Name: "until", Config: timestamps, Usage: "list only the requests made before this `time` (RFC 3339)"},
 					&ucli.Uint32Flag{Name: "limit", Value: defaultPage, Usage: "list at most `n` requests"},
 				},
 			},

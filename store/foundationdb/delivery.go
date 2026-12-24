@@ -927,7 +927,7 @@ func (g *gateway) PauseSubscriber(ctx context.Context, r *v.PauseSubscriberReque
 			return nil, connect.NewError(connect.CodeFailedPrecondition, "subscriber already in requested state")
 		}
 		marker := cellstate.Marker{Paused: paused, HandlerVersion: lanes[0].HandlerVersion}
-		if err := g.mark(tx, name, lanes, marker, cellstate.PauseAudit(name, r.GetActor(), paused)); err != nil {
+		if err := g.mark(tx, name, lanes, marker, cellstate.PauseAudit(name, r.GetActor(), paused)...); err != nil {
 			return nil, err
 		}
 		g.writeLanes(tx, name, lanes)
@@ -957,7 +957,7 @@ func (g *gateway) SetHandlerVersion(ctx context.Context, r *v.SetHandlerVersionR
 		if !cellstate.Started(s.owners()) || lanes[0].HandlerVersion == version {
 			return nil, cellstate.VersionUnchanged()
 		}
-		if err := g.moveVersion(tx, name, lanes, version, cellstate.VersionAudit(name, r.GetActor(), version)); err != nil {
+		if err := g.moveVersion(tx, name, lanes, version, cellstate.VersionAudit(name, r.GetActor(), version)...); err != nil {
 			return nil, err
 		}
 		g.writeLanes(tx, name, lanes)

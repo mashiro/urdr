@@ -1300,7 +1300,7 @@ func checkRestoredSchedules(t *testing.T, s Storage) {
 	if b := lookup("early", w.Epoch()); b.GetState() != v.TimerBooking_STATE_FIRED {
 		t.Fatal(b)
 	}
-	requests, err := cellstate.Requests(ctx, w, cellstate.RequestFilter{})
+	requests, _, err := cellstate.Requests(ctx, w, cellstate.RequestFilter{})
 	if err != nil {
 		t.Fatal(err)
 	}

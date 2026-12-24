@@ -763,7 +763,7 @@ func (c *cell) SetHandlerVersion(ctx context.Context, r *v.SetHandlerVersionRequ
 			return 0, cellstate.VersionUnchanged()
 		}
 		return version, nil
-	}, cellstate.VersionAudit(name, r.GetActor(), version))
+	}, cellstate.VersionAudit(name, r.GetActor(), version)...)
 	if err != nil {
 		return nil, err
 	}
@@ -843,7 +843,7 @@ func (c *cell) PauseSubscriber(ctx context.Context, r *v.PauseSubscriberRequest)
 			return err
 		}
 		marker := cellstate.Marker{Paused: r.GetPaused(), HandlerVersion: version}
-		return c.db.mark(ctx, tx, cellstate.Mark(name, marker, cellstate.PauseAudit(name, r.GetActor(), r.GetPaused())), restore.Subscriber{Name: name, HandlerVersion: version})
+		return c.db.mark(ctx, tx, cellstate.Mark(name, marker, cellstate.PauseAudit(name, r.GetActor(), r.GetPaused())...), restore.Subscriber{Name: name, HandlerVersion: version})
 	})
 	if err != nil {
 		if connect.CodeOf(err) != connect.CodeUnknown {

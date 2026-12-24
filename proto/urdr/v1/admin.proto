@@ -272,22 +272,33 @@ message ParkedStream {
 }
 
 message ListRequestsRequest {
-  // The reactor's name; empty for every request.
+  // What the requests were about: the name of a reactor or the key of a
+  // scheduled command. Empty for every request.
   string name = 1;
-  // The id of the request after which to list, from the previous page's
-  // last; 0 from the newest.
+  // List the requests before the one with this id; 0 from the newest. Pass the
+  // next of the page before.
   uint64 before = 2;
-  // How many requests to list at most; 0 for 100.
+  // How many requests to list at most; 0 for 100, and no more than 1000.
   uint32 limit = 3;
+  // Only the requests of this operation.
+  string operation_id = 90;
+  // Only the requests made at or after since and before until, by the clock of
+  // the process that made each of them.
+  google.protobuf.Timestamp since = 91;
+  google.protobuf.Timestamp until = 92;
 }
 
 message ListRequestsResponse {
   repeated Request requests = 1;
+  // Pass it as before to go on; 0 on the last page. A page can end before its
+  // limit when its requests are large.
+  uint64 next = 90;
 }
 
 // A pause, a resume, a skip, an unschedule or a move to another handler
 // version, as recorded when it was done.
 message Request {
+  // Orders the requests by time. Two of one time have different ids.
   uint64 id = 1;
   RequestKind kind = 2;
   // The reactor's name, or the key of the scheduled command it was about.
@@ -306,8 +317,10 @@ message Request {
   uint64 handler_version = 8;
   // Why the operator said that RebookScheduledCommand is safe.
   string evidence = 9;
-  // Stable ID for an operator omission, including a recovered update.
-  string omission_operation = 61;
+  // The operation that the request belongs to: the ID of the omission of a View
+  // update, the ID of an Action skip in its ledger or the key of a scheduled
+  // command. Empty when the request is the whole operation.
+  string operation_id = 90;
 }
 
 enum RequestKind {

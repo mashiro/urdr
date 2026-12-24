@@ -1030,7 +1030,7 @@ func (c *Cluster) PauseSubscriber(ctx context.Context, r *v1.PauseSubscriberRequ
 		return nil, connect.NewError(connect.CodeFailedPrecondition, "subscriber already in requested state")
 	}
 	marker := cellstate.Marker{Paused: paused, HandlerVersion: c.handlerVersion(sub)}
-	if _, err := c.applyState(cellstate.Mark(sub, marker, cellstate.PauseAudit(sub, r.GetActor(), paused))); err != nil {
+	if _, err := c.applyState(cellstate.Mark(sub, marker, cellstate.PauseAudit(sub, r.GetActor(), paused)...)); err != nil {
 		return nil, err
 	}
 	for j := range c.logs {
@@ -1060,7 +1060,7 @@ func (c *Cluster) SetHandlerVersion(ctx context.Context, r *v1.SetHandlerVersion
 	if !c.started(sub) || c.handlerVersion(sub) == version {
 		return nil, cellstate.VersionUnchanged()
 	}
-	if err := c.moveVersion(sub, version, cellstate.VersionAudit(sub, r.GetActor(), version)); err != nil {
+	if err := c.moveVersion(sub, version, cellstate.VersionAudit(sub, r.GetActor(), version)...); err != nil {
 		return nil, err
 	}
 	return &v1.SetHandlerVersionResponse{}, nil

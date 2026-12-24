@@ -274,11 +274,19 @@ func (c *cli) eventTable(events []*urdrv1.AdminEvent) error {
 }
 
 func (c *cli) requests(ctx context.Context, cmd *ucli.Command) error {
-	res, err := c.admin().ListRequests(ctx, urdrv1.ListRequestsRequest_builder{
-		Name:   cmd.StringArg("name"),
-		Before: cmd.Uint64("before"),
-		Limit:  cmd.Uint32("limit"),
-	}.Build())
+	req := urdrv1.ListRequestsRequest_builder{
+		Name:        cmd.StringArg("name"),
+		Before:      cmd.Uint64("before"),
+		Limit:       cmd.Uint32("limit"),
+		OperationId: cmd.String("operation"),
+	}
+	if cmd.IsSet("since") {
+		req.Since = timestamppb.New(cmd.Timestamp("since"))
+	}
+	if cmd.IsSet("until") {
+		req.Until = timestamppb.New(cmd.Timestamp("until"))
+	}
+	res, err := c.admin().ListRequests(ctx, req.Build())
 	if err != nil {
 		return err
 	}
@@ -292,7 +300,10 @@ func (c *cli) requests(ctx context.Context, cmd *ucli.Command) error {
 		if r.GetKind() == urdrv1.RequestKind_REQUEST_KIND_HANDLER_VERSION {
 			version = fmt.Sprint(r.GetHandlerVersion())
 		}
-		row(w, r.GetId(), kind, r.GetName(), r.GetPosition(), version, r.GetOmissionOperation(), r.GetActor(), timeText(r.GetRequestedAt()), r.GetError())
+		row(w, r.GetId(), kind, r.GetName(), r.GetPosition(), version, r.GetOperationId(), r.GetActor(), timeText(r.GetRequestedAt()), r.GetError())
+	}
+	if next := res.GetNext(); next != 0 {
+		row(w, "--before", next)
 	}
 	return w.Flush()
 }
