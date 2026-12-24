@@ -2,10 +2,12 @@
 // and 3 to its rows in the application's database, and records the result of
 // each beside them. Two workers can hold the same events, because a grant
 // expires while its transaction runs. The database can be lost and created
-// again, which gives the generation another place. A query asks the Cell
-// whether the View passed the events, and later reads the evidence, the public
-// generation and the rows in one snapshot. Somebody can rule out an update for
-// good by recording it as omitted first.
+// again, which gives the generation another place that the Cell refuses. The
+// generation becomes public only after the Cell accepted it, unless another one
+// was first. A query that finds it public asks the Cell whether the View passed
+// the events, and later reads the evidence, the public generation and the rows
+// in one snapshot. Applied asks the same without looking at what is public.
+// Somebody can rule out an update for good by recording it as omitted first.
 module Applied {
   pure val fault = "normal"
 
@@ -24,9 +26,14 @@ module Applied {
   var place: int
   var result: int -> str
   var rows: int -> int
-  var public: bool
+  // Which generation is public: "none", "this" or "other".
+  var public: str
+  // The Cell can lose the lane of this generation for good.
+  var halted: bool
   var work: str -> Work
-  // The query keeps what the Cell answered until it reads the evidence.
+  // The query, or Applied, keeps what the Cell answered until it reads the
+  // evidence.
+  var query: bool
   var asked: str
   var seen: int -> str
   var answer: str
@@ -37,8 +44,10 @@ module Applied {
     place' = bound,
     result' = empty,
     rows' = targets.mapBy(e => 0),
-    public' = true,
+    public' = "none",
+    halted' = false,
     work' = workers.mapBy(w => idle),
+    query' = true,
     asked' = "idle",
     seen' = empty,
     answer' = "none",
@@ -46,7 +55,7 @@ module Applied {
   }
 
   action database(p, r, n) = all { place' = p, result' = r, rows' = n }
-  action quiet = all { asked' = asked, seen' = seen, answer' = answer, honest' = honest }
+  action quiet = all { halted' = halted, query' = query, asked' = asked, seen' = seen, answer' = answer, honest' = honest }
 
   // A process that already runs knows its place. One that starts reads the
   // place from the database, and the Cell compares it with its own.
@@ -115,7 +124,8 @@ module Applied {
   action lose = all {
     place == bound,
     database(0, empty, targets.mapBy(e => 0)),
-    ack' = ack, public' = public, work' = work, quiet,
+    public' = "none",
+    ack' = ack, work' = work, quiet,
   }
 
   action register = all {
@@ -124,29 +134,56 @@ module Applied {
     ack' = ack, public' = public, work' = work, quiet,
   }
 
-  action retire = all {
-    public,
-    public' = false,
+  // The Cell accepts only the place that it is bound to. The database compares
+  // the place again, because it can be lost in between.
+  action publish = all {
+    public == "none",
+    if (fault == "refused") place != 0 else place == bound,
+    public' = "this",
     ack' = ack, work' = work, database(place, result, rows), quiet,
   }
 
-  action ask = all {
+  // Another generation was accepted first, or takes over.
+  action succeed = all {
+    place != 0,
+    public != "other",
+    public' = "other",
+    ack' = ack, work' = work, database(place, result, rows), quiet,
+  }
+
+  action halt = all {
+    not(halted),
+    halted' = true,
+    query' = query, asked' = asked, seen' = seen, answer' = answer, honest' = honest,
+    ack' = ack, public' = public, work' = work, database(place, result, rows),
+  }
+
+  // The trouble of a generation that is not public is "foreign" to a query.
+  action ask(q: bool): bool = all {
     asked == "idle",
-    asked' = if (ack == 3) "passed" else "waiting",
+    or { not(q), public == "this", public == "none" and fault == "unpublished", fault == "candidate" },
+    query' = q,
+    asked' =
+      if (halted) { if (q and public != "this") "foreign" else "failed" }
+      else if (ack == 3) "passed"
+      else "waiting",
     seen' = if (fault == "order") result else empty,
-    answer' = "none", honest' = true,
+    answer' = "none", honest' = true, halted' = halted,
     ack' = ack, public' = public, work' = work, database(place, result, rows),
   }
 
   // The snapshot. A lost result decides before an omitted one, and that before
   // one that can still come.
   action read = {
-    val passed = if (fault == "order") ack == 3 else asked == "passed"
+    val passed = if (fault == "order") ack == 3 else asked == "passed" and fault != "wait"
     val evidence = if (fault == "order") seen else result
-    val wanted = if (fault == "last") Set(3) else targets
+    val wanted = if (fault == "first") Set(1) else if (fault == "last") Set(3) else targets
     val missing = wanted.exists(e => evidence.get(e) == "none")
+    val hidden = (query or fault == "direct") and (
+      (public == "other" and fault != "public") or (public == "none" and fault != "unpublished"))
     val told =
-      if (not(public) and fault != "public") "private"
+      if (asked == "failed" or asked == "foreign") "failed"
+      else if (hidden and (fault != "leak" or not(missing))) "private"
       else if (missing and passed) "lost"
       else if (wanted.exists(e => evidence.get(e) == "omitted")) "omitted"
       else if (missing) "waiting"
@@ -155,11 +192,17 @@ module Applied {
       asked != "idle",
       answer' = told,
       honest' = and {
-        told == "applied" implies (public and targets.forall(e => rows.get(e) == 1)),
+        told == "failed" implies asked == "failed",
+        // A query answers for the public generation alone, and Applied for any.
+        // The Cell's failure decides before the snapshot.
+        told != "failed" implies (told == "private" iff (query and public != "this")),
+        told == "applied" implies targets.forall(e => rows.get(e) == 1),
         told == "lost" implies place != bound,
         told == "omitted" implies targets.exists(e => result.get(e) == "omitted"),
+        // Nobody waits for what never comes.
+        told == "waiting" implies asked == "waiting",
       },
-      asked' = "idle", seen' = empty,
+      asked' = "idle", seen' = empty, query' = query, halted' = halted,
       ack' = ack, public' = public, work' = work, database(place, result, rows),
     }
   }
@@ -176,8 +219,10 @@ module Applied {
     { nondet e = targets.oneOf() omit(e) },
     lose,
     register,
-    retire,
-    ask,
+    publish,
+    succeed,
+    halt,
+    { nondet q = Set(true, false).oneOf() ask(q) },
     read,
     all {
       ack' = ack, public' = public, work' = work, database(place, result, rows), quiet,
@@ -190,7 +235,9 @@ module Applied {
   val together = targets.forall(e => (rows.get(e) >= 1) iff (result.get(e) == "applied"))
   // Empty tables are not filled from the middle of the log.
   val whole = place == 2 implies result == empty
-  // The query's answer was true in its snapshot, and lost stays true.
+  // Nobody reads the tables of a generation that the Cell refused.
+  val accepted = public == "this" implies place == bound
+  // The answer was true in its snapshot, and lost stays true.
   val truthful = honest
-  val safety = once and together and whole and truthful
+  val safety = once and together and whole and accepted and truthful
 }

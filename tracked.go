@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync/atomic"
 
+	"connectrpc.com/connect/v2"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
 
@@ -34,13 +35,21 @@ type ViewStore[Tx any] interface {
 
 	// Snapshot runs fn once in a transaction that only reads. Everything fn
 	// reads is from one point in time, after every commit that finished before
-	// Snapshot was called.
+	// Snapshot was called. It returns fn's error, or one with the code
+	// Unavailable when the database went away while fn ran.
 	Snapshot(ctx context.Context, fn func(tx Tx) error) error
 
 	// Register stores g unless the View already has a generation of that name,
-	// and returns the stored one. The first generation of a View is public from
-	// the start. Of two that register together, both get the one that was stored.
+	// and returns the stored one. Of two that register together, both get the one
+	// that was stored. It makes nothing public, because the Cell can still refuse
+	// the generation.
 	Register(ctx context.Context, tx Tx, g ViewGeneration) (ViewGeneration, error)
+
+	// Publish makes g the public generation of its View, unless the View already
+	// has one. Of two that publish together, one becomes public and neither
+	// fails. Publish fails unless g is stored as it is given. What is public is
+	// this record with its ID, not any later one of the same name.
+	Publish(ctx context.Context, tx Tx, g ViewGeneration) error
 
 	// Claim records the positions as ViewApplied for g in tx, and returns those
 	// that had no evidence, exactly as given. Compare them byte for byte: they
@@ -81,7 +90,8 @@ const (
 
 // ViewEvidence is what a ViewStore knows about a generation.
 type ViewEvidence struct {
-	// Public is the name of the View's public generation, or empty.
+	// Public is the name of the View's public generation, or empty when none is
+	// public or its record is gone.
 	Public string
 	// Generation is the stored generation, or zero.
 	Generation ViewGeneration
@@ -98,7 +108,8 @@ type TrackedView[Tx any] struct {
 	name        string
 	generation  string
 	projections map[string]projection[Tx]
-	bound       atomic.Pointer[ViewGeneration]
+	// bound is the generation that the Cell accepted.
+	bound atomic.Pointer[ViewGeneration]
 }
 
 // projection is the part of a tracked View that applies one stream type.
@@ -124,8 +135,9 @@ type pending[Tx any] struct {
 // A generation has its own progress in the Cell and its own evidence, and what
 // it applies never changes. To change a handler, an event case or an upcaster,
 // add a new generation with empty tables of its own. The first generation of a
-// View is the public one, which AppliedQuery reads. The name of the group in the
-// Cell, in metrics and in the console is "name@generation".
+// View that the Cell accepts is the public one, which AppliedQuery reads. The
+// name of the group in the Cell, in metrics and in the console is
+// "name@generation".
 func NewTrackedView[Tx any](app *App, name, generation string, db ViewStore[Tx], opts ...ReactorOption) *TrackedView[Tx] {
 	if db == nil {
 		panic("urdr: a tracked View needs the application's database")
@@ -201,17 +213,23 @@ func ProjectBatch[Tx any, S State[S, E], E proto.Message](
 	slices.Sort(cases)
 	r.addGroupHandler(stream.typ, cases, "")
 
-	// take decodes the record once. A case that this release does not know could
-	// be one that the View needs, so it is an error.
+	// take decodes the record once and decides by the converted case.
 	take := func(rec store.Record) (e E, taken bool, err error) {
 		if e, err = stream.decode(rec); err != nil {
 			return e, false, err
 		}
-		c := caseOf(e, stream.oneof)
-		if c == "" {
-			return e, false, fmt.Errorf("urdr: %s version %d holds no event that this release knows", rec.Stream, rec.Version)
+		if c := caseOf(e, stream.oneof); c != "" {
+			return e, cases == nil || slices.Contains(cases, c), nil
 		}
-		return e, cases == nil || slices.Contains(cases, c), nil
+		// A later release wrote this case. It is none of the selected ones. But a
+		// View of every case needs it, and so may one whose upcaster in that
+		// release turns it into a selected case.
+		newer := rec.Case != "" && stream.oneof.Fields().ByName(protoreflect.Name(rec.Case)) == nil
+		if newer && cases != nil && stream.conversion() == "" {
+			return e, false, nil
+		}
+		return e, false, connect.Errorf(connect.CodeFailedPrecondition,
+			"this release does not know the event %q in version %d of %s: upgrade the processes that read it first", rec.Case, rec.Version, rec.Stream)
 	}
 	p := projection[Tx]{
 		conversion: stream.conversion,
@@ -253,7 +271,8 @@ func ProjectBatch[Tx any, S State[S, E], E proto.Message](
 		}
 		return cases
 	}, func(ctx context.Context, rec store.Record, _ *cause) error {
-		return view.commit(ctx, []store.Record{rec})
+		_, err := view.commit(ctx, []store.Record{rec})
+		return err
 	})
 }
 
@@ -278,12 +297,29 @@ func (t *TrackedView[Tx]) own() ViewGeneration {
 
 // bind registers the generation in the application's database and returns the
 // contract that binds the progress in the Cell to it. A database that lost the
-// generation gives it another ID, which the Cell then refuses.
-func (t *TrackedView[Tx]) bind(ctx context.Context) (*v.GroupContract, error) {
-	contract := t.contract()
+// generation gives it another ID, which the Cell then refuses. Only when the Cell
+// has accepted the contract, accepted lets workers and queries use the
+// generation. Both can run again after an error or a crash.
+func (t *TrackedView[Tx]) bind(ctx context.Context) (contract *v.GroupContract, accepted func(context.Context) error, err error) {
+	contract = t.contract()
 	if len(contract.GetHandlers()) == 0 {
-		return contract, nil // The Cell refuses it. Store nothing.
+		return contract, nil, nil // The Cell refuses it. Store nothing.
 	}
+	stored, err := t.register(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	contract.SetGeneration(stored.ID)
+	return contract, func(ctx context.Context) error {
+		if err := t.db.Transact(ctx, func(tx Tx) error { return t.db.Publish(ctx, tx, stored) }); err != nil {
+			return fmt.Errorf("urdr: publishing %s in the application's database: %w", t.r.name, err)
+		}
+		t.bound.Store(&stored)
+		return nil
+	}, nil
+}
+
+func (t *TrackedView[Tx]) register(ctx context.Context) (ViewGeneration, error) {
 	want := t.own()
 	want.ID = NewID()
 	var stored ViewGeneration
@@ -291,14 +327,9 @@ func (t *TrackedView[Tx]) bind(ctx context.Context) (*v.GroupContract, error) {
 		stored, err = t.db.Register(ctx, tx, want)
 		return err
 	}); err != nil {
-		return nil, fmt.Errorf("urdr: registering %s in the application's database: %w", t.r.name, err)
+		return ViewGeneration{}, fmt.Errorf("urdr: registering %s in the application's database: %w", t.r.name, err)
 	}
-	if err := t.owns(stored); err != nil {
-		return nil, err
-	}
-	t.bound.Store(&stored)
-	contract.SetGeneration(stored.ID)
-	return contract, nil
+	return stored, t.owns(stored)
 }
 
 // owns refuses a stored generation that is not the one this process registers.
@@ -326,8 +357,9 @@ func (t *TrackedView[Tx]) project(ctx context.Context, records []store.Record) (
 	tel := t.r.app.telemetry
 	who := reactorAttrs(t.r)
 	ctx, span := tel.tracer.Start(ctx, "urdr.observe "+t.r.name)
-	err := t.r.handlerError(t.commit(ctx, records))
-	tel.endReaction(ctx, span, who, int64(len(records)), err)
+	applied, err := t.commit(ctx, records)
+	err = t.r.handlerError(err)
+	tel.endReaction(ctx, span, who, int64(applied), err)
 	if err != nil {
 		return first, engine.ApplyError{Key: records[first].Key(), Err: err}
 	}
@@ -335,8 +367,9 @@ func (t *TrackedView[Tx]) project(ctx context.Context, records []store.Record) (
 }
 
 // commit applies what the View takes of the records, together with the
-// evidence. Without any it does not use the database.
-func (t *TrackedView[Tx]) commit(ctx context.Context, records []store.Record) error {
+// evidence, and returns how many events that were. Without any it does not use
+// the database.
+func (t *TrackedView[Tx]) commit(ctx context.Context, records []store.Record) (applied int, err error) {
 	var runs []pending[Tx]
 	var positions []string
 	for len(records) > 0 {
@@ -348,7 +381,7 @@ func (t *TrackedView[Tx]) commit(ctx context.Context, records []store.Record) er
 		if p, ok := t.projections[typ]; ok {
 			run, err := p.prepare(records[:n])
 			if err != nil {
-				return err
+				return 0, err
 			}
 			runs = append(runs, run)
 			positions = append(positions, run.positions...)
@@ -356,17 +389,18 @@ func (t *TrackedView[Tx]) commit(ctx context.Context, records []store.Record) er
 		records = records[n:]
 	}
 	if len(positions) == 0 {
-		return nil
+		return 0, nil
 	}
 	g := t.bound.Load()
 	if g == nil {
 		// Only urdrtest.React runs a handler that no Migrate or Run started.
-		if _, err := t.bind(ctx); err != nil {
-			return err
+		stored, err := t.register(ctx)
+		if err != nil {
+			return 0, err
 		}
-		g = t.bound.Load()
+		g = &stored
 	}
-	return t.db.Transact(ctx, func(tx Tx) error {
+	err = t.db.Transact(ctx, func(tx Tx) error {
 		claimed, err := t.db.Claim(ctx, tx, *g, positions)
 		if err != nil {
 			return err
@@ -375,13 +409,13 @@ func (t *TrackedView[Tx]) commit(ctx context.Context, records []store.Record) er
 		for _, pos := range claimed {
 			fresh[pos] = true
 		}
-		given := 0
+		applied = 0
 		for _, pos := range positions {
 			if fresh[pos] {
-				given++
+				applied++
 			}
 		}
-		if given != len(fresh) {
+		if applied != len(fresh) {
 			return errors.New("urdr: Claim returned positions it was not given")
 		}
 		for _, run := range runs {
@@ -391,4 +425,5 @@ func (t *TrackedView[Tx]) commit(ctx context.Context, records []store.Record) er
 		}
 		return nil
 	})
+	return applied, err
 }

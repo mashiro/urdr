@@ -3,11 +3,13 @@ package postgres_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"sync"
 	"testing"
 	"time"
 
+	"connectrpc.com/connect/v2"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/mashiro/urdr"
@@ -27,6 +29,11 @@ func register(t *testing.T, s *postgres.Views, g urdr.ViewGeneration) (stored ur
 		t.Fatal(err)
 	}
 	return stored
+}
+
+func publish(t *testing.T, s *postgres.Views, g urdr.ViewGeneration) error {
+	t.Helper()
+	return s.Transact(t.Context(), func(tx pgx.Tx) error { return s.Publish(t.Context(), tx, g) })
 }
 
 func evidence(t *testing.T, s *postgres.Views, view, name string, positions ...string) (e urdr.ViewEvidence) {
@@ -57,12 +64,11 @@ func TestViewsRegisterOneGenerationForAll(t *testing.T) {
 			t.Fatalf("registered %+v and %+v", g, stored[0])
 		}
 	}
-	// The first one stays public.
-	second := register(t, s, generation("v2", "second"))
-	if got := evidence(t, s, "list", "v2"); got.Public != "v1" || got.Generation != second {
-		t.Errorf("after a second one: %+v", got)
+	// To be registered is not to be public.
+	if got := evidence(t, s, "list", "v1"); got.Public != "" || got.Generation != stored[0] {
+		t.Errorf("after the registration: %+v", got)
 	}
-	if got := evidence(t, s, "list", "v3"); got.Public != "v1" || got.Generation != (urdr.ViewGeneration{}) {
+	if got := evidence(t, s, "list", "v3"); got.Generation != (urdr.ViewGeneration{}) {
 		t.Errorf("an unknown one: %+v", got)
 	}
 	// The script can run again beside the application.
@@ -71,6 +77,58 @@ func TestViewsRegisterOneGenerationForAll(t *testing.T) {
 		return err
 	}); err != nil {
 		t.Error(err)
+	}
+}
+
+func TestViewsPublishTheFirstGeneration(t *testing.T) {
+	t.Parallel()
+	pool := open(t, postgres.ViewSchema)
+	s := postgres.NewViews(pool)
+	if err := publish(t, s, generation("v1", "first")); err == nil {
+		t.Error("published a generation that is not registered")
+	}
+	generations := make([]urdr.ViewGeneration, 4)
+	for i := range generations {
+		generations[i] = register(t, s, generation(fmt.Sprint("v", i), fmt.Sprint("id", i)))
+	}
+	other := generations[0]
+	other.ID = "other"
+	if err := publish(t, s, other); err == nil {
+		t.Error("published a generation under another ID")
+	}
+	if got := evidence(t, s, "list", "v0").Public; got != "" {
+		t.Errorf("a refused publication left %q", got)
+	}
+	var wg sync.WaitGroup
+	for range 4 {
+		for _, g := range generations {
+			wg.Go(func() {
+				if err := publish(t, s, g); err != nil {
+					t.Error(err)
+				}
+			})
+		}
+	}
+	wg.Wait()
+	first := evidence(t, s, "list", "v0").Public
+	if first == "" {
+		t.Fatal("nothing is public")
+	}
+	for _, g := range generations {
+		if err := publish(t, s, g); err != nil {
+			t.Error(err)
+		}
+		if got := evidence(t, s, "list", g.Name); got.Public != first || got.Generation != g {
+			t.Errorf("%q was public, now %+v", first, got)
+		}
+	}
+	// A later record of the same name is not the one that was published.
+	if _, err := pool.Exec(t.Context(), `DELETE FROM urdr_view_generations`); err != nil {
+		t.Fatal(err)
+	}
+	register(t, s, generation(first, "again"))
+	if got := evidence(t, s, "list", first).Public; got != "" {
+		t.Errorf("a new record took the publication of %q", got)
 	}
 }
 
@@ -194,5 +252,14 @@ func TestViewsSnapshotIsOnePointInTimeAndReadOnly(t *testing.T) {
 		return err
 	}); err == nil {
 		t.Error("a reader wrote")
+	}
+	// A broken connection is told apart from a mistake in the function.
+	for query, want := range map[string]connect.Code{`SELECT 1 / 0`: connect.CodeUnknown, `SELECT pg_terminate_backend(pg_backend_pid())`: connect.CodeUnavailable} {
+		if err := s.Snapshot(t.Context(), func(tx pgx.Tx) error {
+			_, err := tx.Exec(t.Context(), query)
+			return err
+		}); connect.CodeOf(err) != want {
+			t.Errorf("%s: %v, want the code %v", query, err, want)
+		}
 	}
 }

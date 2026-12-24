@@ -1,12 +1,19 @@
 Applied-again once
+Applied-candidate truthful
 Applied-claim whole
+Applied-direct truthful
 Applied-early truthful
+Applied-first truthful
 Applied-last truthful
-Applied-normal 15928 once together whole truthful
+Applied-leak truthful
+Applied-normal 74026 once together whole accepted truthful
 Applied-order truthful
 Applied-place whole
 Applied-public truthful
+Applied-refused accepted
 Applied-separate together
+Applied-unpublished truthful
+Applied-wait truthful
 Cells-normal 289 pinned durable
 Cells-rebind pinned
 Cells-scope durable

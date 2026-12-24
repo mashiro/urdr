@@ -274,9 +274,10 @@ destination's deduplication records for as long as retries are possible.
 
 A tracked View (`name@generation` in the Cell) depends on two databases.
 
-- **The application's database is away.** The View retries, and its failures
-  show like those of any handler. The other groups of the process go on. `Run`
-  starts them without the View and starts the View once its database answers.
+- **The application's database is away.** The View retries, and `View.Err` and
+  the log show why, also while the process starts. The other groups of the
+  process go on. `Run` starts them without the View and starts the View once its
+  database answers.
   `Migrate` fails, because it registers the generation there. Queries that need
   evidence return `Unavailable`, also with an empty token.
 - **The View is paused, stopped or behind.** Queries with a new token wait until
@@ -285,26 +286,42 @@ A tracked View (`name@generation` in the Cell) depends on two databases.
   and queries of that process return `FailedPrecondition`. Restore the
   registration or use a new generation. A process that only answers queries is
   checked too, so deploy the new generation there first or together.
-- **The application's database was lost, emptied or replaced.** Tokens that the
-  View had passed return `DataLoss`. Workers that already run fail instead of
-  writing. A restarted process stores a new ID, which the Cell refuses because
-  its progress belongs to the old one. Do not copy the old ID into the empty
-  tables. Register a new generation, which reads the log from the beginning.
+- **The application's database was lost, emptied or replaced.** No generation is
+  public any more, so every query returns `FailedPrecondition` with the reason
+  `VIEW_NOT_PUBLIC`, also with an empty token. `Applied` tells `AppliedLost` for
+  what the View had passed. Workers that already run fail instead of writing. A
+  restarted process stores a new ID, which the Cell refuses because its progress
+  belongs to the old one, and a refused generation never becomes public. Do not
+  copy the old ID into the empty tables. Create the tables again and release a
+  new generation, for example `v2`. Leave the lost generation out of that
+  release, and out of `WithGeneration` too. While a release registers it,
+  `Migrate` fails, so `urdr.Run` ends and the process does not start. The new
+  generation reads the log from the beginning and becomes public when the Cell
+  accepts it. Until it has caught up, a query
+  without a token reads a list that is not complete, so keep such queries away.
 - **The application's database was restored to an earlier time.** The
   generation is the same, and the events between the backup and the crash are
   missing. The Cell does not deliver them again. Tokens of these events return
   `DataLoss`, but nothing reports the gap by itself. Stop the workers and the
-  queries before the restore, and rebuild in a new generation afterwards.
-  Restoring only some of the tables breaks the evidence.
+  queries before the restore. The restored generation is still public, so a new
+  one would not be read. Rebuild under a new View name.
+- **Only some of the tables were lost or restored.** The rows and the evidence no
+  longer belong together. A query without a token can still answer from what is
+  left. Stop the queries and rebuild under a new View name, without the old View
+  in the release.
 - **The Cell was replaced or its source rotated.** The View refuses the old
-  tables, since their evidence is about events of another history. Use a new
-  generation.
+  tables, since their evidence is about events of another history. The old
+  generation stays public, because another Cell must not take a View away from
+  the one that uses it. Rebuild under a new View name, and leave the old View out
+  of the release, whose `Migrate` it would fail.
 
 An operator cannot skip an event of a tracked View. Fix the handler in a way
 that keeps the contract, or build a new generation without the problem.
 
-urdr cannot make another generation public yet. The first one stays public, and
-a new generation is for building and checking its tables. Until urdr has the
+urdr cannot make another generation public yet. The first one that the Cell
+accepted stays public, and a new generation is for building and checking its
+tables. The trouble of a generation that is not public, such as a halted lane,
+does not reach the queries of the public one. Until urdr has the
 operation, give the list a new View name when its reads must move, and switch the
 query in a release as for any [rebuilt model](#rebuilding-an-application-owned-read-model).
 Do not change the `urdr_view…` tables by hand while workers or queries run.
@@ -321,8 +338,8 @@ an event that removes them and wait for the View before you delete the stream.
 #### Adding an event case
 
 A View registered with `Observe` or `ObserveBatch` takes every case of its
-event union, and so does a tracked View without `WithCase`. A release with one
-more case therefore needs a new View name:
+event union. A release with one more case therefore needs a new View name.
+[Tracked Views](#adding-an-event-case-to-a-tracked-view) have another procedure.
 
 1. In the release that adds the case, register the View under a new name
    with a new destination, for example `totals-2`. Keep the default start,
@@ -341,6 +358,32 @@ Views registered with `ObserveTo` and Actions name one case each and are not
 affected. To react to the new case with an effect, add an Action with its
 own name and processing ID. Choose `WithStart(urdr.FromNow())` unless it
 should also act on stored events.
+
+#### Adding an event case to a tracked View
+
+A process of an old release can meet a case that it does not know:
+
+- **The View selects cases with `WithCase`, and its stream has no upcaster.** The
+  event is none of the selected ones. The View passes it, and there is nothing
+  to prepare.
+- **The View takes every case, or its stream has an upcaster.** The View may need
+  the event, for example after the upcaster of the later release has converted
+  it. The event fails and its stream waits. When as many streams of a shard wait
+  as `WithMaxParked` allows, the whole shard waits. `Applied` and queries with
+  the event's token return `FailedPrecondition` in that process.
+
+So for the second kind deploy the readers before anybody writes the case:
+
+1. Release a version that knows the case but has no command that writes it. Keep
+   the old View in it, and list all of its old cases with `WithCase`. That is the
+   same contract as before, so the View keeps its progress and tables. Leave the
+   upcaster's results for the old cases as they are. Add a View for the new case
+   under a new name with tables of its own.
+2. Deploy it, and stop every process of the old release, also those that only
+   answer queries.
+3. Wait until `App.Status` shows the new View caught up, then switch reads to it.
+4. Release the commands that write the case. The old View passes it, and its
+   queries answer `VIEW_NO_TARGETS` for such a command.
 
 ### Changing the handlers of a reactor
 
@@ -578,7 +621,8 @@ If you restore to a point in time before recent commits:
 2. **Restart all application processes** to clear cached source IDs and state.
 3. **Subscribers** must deliberately reset to an appropriate checkpoint in the
    new source namespace and tolerate replay. Old-source positions are rejected.
-   Tracked Views need a new generation.
+   Tracked Views need a new name, as described in
+   [operating tracked Views](#operating-tracked-views).
 4. **External effects remain done.** Preserve recorded event `run_id`s and remote
    effect identities. Reconcile effects from commits lost in the restore before
    resuming business processing; rotating source identity does not undo a charge.

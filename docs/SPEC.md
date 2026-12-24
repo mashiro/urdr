@@ -213,8 +213,11 @@ it commits. Ordinary calls retain their lookup order.
   applies it. The contract of a generation is immutable and covers the stream
   types, cases, conversions, revision and order. The application's database
   stores it with the Cell's source, and the Cell binds the View's progress to
-  the generation's ID. Either side refuses the other when they do not match. An
-  ordinary View stores none of this.
+  the generation's ID. Either side refuses the other when they do not match. The
+  first generation that the Cell accepts becomes public, and a refused one never
+  does. Registration can be repeated after any interruption. An event whose case
+  a release does not know fails, unless the View selects other cases and the
+  stream has no conversion. An ordinary View stores none of this.
 - **First-class cross-stream uniqueness (`Unique`)**: declarative claims
   and releases bound to stream events (`Claim`, `Release`, `ReleaseAll`),
   committed with the command's events and outcome. A Cell limits each
@@ -233,8 +236,10 @@ it commits. Ordinary calls retain their lookup order.
 - **Queries** read stream state or call application handlers. Generated
   queries with `after` can wait on the reactor that feeds the index. Queries
   with `applied` need evidence from a tracked View for every event of the
-  command that the View applies, on both streams. They check it, check that the
-  generation is public and read, in one snapshot of the application's database.
+  command that the View applies, on both streams. They ask the Cell about the
+  public generation alone. They then check the evidence, check that the
+  generation is still public and read, in one snapshot of the application's
+  database.
   They distinguish an event that waits from one that is out of range, omitted,
   deleted or without evidence, a command without targets or events, and a
   database that cannot be read. None of these counts as applied.

@@ -3,9 +3,9 @@ package postgres
 import (
 	"context"
 	_ "embed"
-	"errors"
 	"fmt"
 
+	"connectrpc.com/connect/v2"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -49,18 +49,22 @@ func (s *Views) Transact(ctx context.Context, fn func(pgx.Tx) error) error {
 }
 
 // Snapshot runs fn in a read-only transaction whose statements all see the same
-// commits.
+// commits. Its error has the code Unavailable when the connection broke.
 func (s *Views) Snapshot(ctx context.Context, fn func(pgx.Tx) error) error {
-	return pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, fn)
+	broken := false
+	err := pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		err := fn(tx)
+		broken = err != nil && ctx.Err() == nil && tx.Conn().IsClosed()
+		return err
+	})
+	if broken {
+		return connect.NewError(connect.CodeUnavailable, "postgres: the connection broke during a snapshot").WithCause(err)
+	}
+	return err
 }
 
 // Register stores g, or returns the generation that has its name.
 func (s *Views) Register(ctx context.Context, tx pgx.Tx, g urdr.ViewGeneration) (urdr.ViewGeneration, error) {
-	// The row of the View orders those who register its first generation.
-	if _, err := tx.Exec(ctx, `INSERT INTO urdr_views (view, public_generation) VALUES ($1, $2)
-		ON CONFLICT (view) DO NOTHING`, g.View, g.Name); err != nil {
-		return urdr.ViewGeneration{}, err
-	}
 	if _, err := tx.Exec(ctx, `INSERT INTO urdr_view_generations (view, generation, id, source, contract)
 		VALUES ($1, $2, $3, $4, $5) ON CONFLICT (view, generation) DO NOTHING`,
 		g.View, g.Name, g.ID, g.Source, g.Contract); err != nil {
@@ -72,14 +76,33 @@ func (s *Views) Register(ctx context.Context, tx pgx.Tx, g urdr.ViewGeneration) 
 	return stored, err
 }
 
+// Publish makes g public unless the View has a public generation. The row of the
+// View orders those who publish its first one.
+func (s *Views) Publish(ctx context.Context, tx pgx.Tx, g urdr.ViewGeneration) error {
+	if found, err := tx.Exec(ctx, holdGeneration, g.View, g.Name, g.ID, g.Source, g.Contract); err != nil {
+		return err
+	} else if found.RowsAffected() == 0 {
+		return errNotHeld(g)
+	}
+	_, err := tx.Exec(ctx, `INSERT INTO urdr_views (view, public_id) VALUES ($1, $2) ON CONFLICT (view) DO NOTHING`, g.View, g.ID)
+	return err
+}
+
+// holdGeneration finds a generation only as it was registered, and keeps it
+// from changing until the transaction ends.
+const holdGeneration = `SELECT FROM urdr_view_generations
+	WHERE view = $1 AND generation = $2 AND id = $3 AND source = $4 AND contract = $5 FOR SHARE`
+
+func errNotHeld(g urdr.ViewGeneration) error {
+	return fmt.Errorf("postgres: this database does not hold generation %q of View %q as this process registered it: restart the process", g.Name, g.View)
+}
+
 // Claim records the positions and returns the new ones. It waits for another
 // transaction that has claimed one of them and has not ended. A shared lock on
 // the generation's row keeps it from changing until tx ends.
 func (s *Views) Claim(ctx context.Context, tx pgx.Tx, g urdr.ViewGeneration, positions []string) ([]string, error) {
 	var b pgx.Batch
-	b.Queue(`SELECT FROM urdr_view_generations
-		WHERE view = $1 AND generation = $2 AND id = $3 AND source = $4 AND contract = $5 FOR SHARE`,
-		g.View, g.Name, g.ID, g.Source, g.Contract)
+	b.Queue(holdGeneration, g.View, g.Name, g.ID, g.Source, g.Contract)
 	b.Queue(`INSERT INTO urdr_view_results (view, generation_id, position, result)
 		SELECT $1, $2, unnest($3::text[]), $4 ON CONFLICT DO NOTHING RETURNING position`,
 		g.View, g.ID, positions, resultNames[urdr.ViewApplied])
@@ -88,7 +111,7 @@ func (s *Views) Claim(ctx context.Context, tx pgx.Tx, g urdr.ViewGeneration, pos
 		if found, err := results.Exec(); err != nil {
 			return nil, err
 		} else if found.RowsAffected() == 0 {
-			return nil, fmt.Errorf("postgres: this database does not hold generation %q of View %q as this process registered it: restart the process", g.Name, g.View)
+			return nil, errNotHeld(g)
 		}
 		rows, err := results.Query()
 		if err != nil {
@@ -107,12 +130,11 @@ func (s *Views) Claim(ctx context.Context, tx pgx.Tx, g urdr.ViewGeneration, pos
 func (s *Views) Evidence(ctx context.Context, tx pgx.Tx, view, name string, positions []string) (urdr.ViewEvidence, error) {
 	e := urdr.ViewEvidence{Results: map[string]urdr.ViewResult{}}
 	var id, source, contract *string
-	err := tx.QueryRow(ctx, `SELECT v.public_generation, g.id, g.source, g.contract FROM urdr_views v
-		LEFT JOIN urdr_view_generations g ON g.view = v.view AND g.generation = $2 WHERE v.view = $1`,
+	err := tx.QueryRow(ctx, `SELECT coalesce((SELECT p.generation FROM urdr_views v
+			JOIN urdr_view_generations p ON p.view = v.view AND p.id = v.public_id WHERE v.view = $1), ''),
+			g.id, g.source, g.contract
+		FROM (VALUES (1)) one LEFT JOIN urdr_view_generations g ON g.view = $1 AND g.generation = $2`,
 		view, name).Scan(&e.Public, &id, &source, &contract)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return e, nil
-	}
 	if err != nil {
 		return urdr.ViewEvidence{}, err
 	}

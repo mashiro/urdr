@@ -149,7 +149,9 @@ func (a *App) seed(ctx context.Context, start func(context.Context, string, ...a
 		if r.version == 0 {
 			err = r.seed(ctx)
 		} else {
-			_, err = a.cell.StartSubscriber(ctx, r.startRequest().Build())
+			if _, err = a.cell.StartSubscriber(ctx, r.startRequest().Build()); err == nil {
+				r.setStarting(nil)
+			}
 		}
 		if err == nil {
 			placed[r] = true
@@ -193,9 +195,10 @@ func (a *App) seed(ctx context.Context, start func(context.Context, string, ...a
 func (r *Reactor) seed(ctx context.Context) error {
 	req := r.startRequest()
 	req.HandlerVersion = r.version
+	var accepted func(context.Context) error
 	if r.bind != nil {
 		var err error
-		if req.Contract, err = r.bind(ctx); err != nil {
+		if req.Contract, accepted, err = r.bind(ctx); err != nil {
 			return err
 		}
 	}
@@ -211,12 +214,17 @@ func (r *Reactor) seed(ctx context.Context) error {
 	if err := contract.Registered(started.GetContractId()); err != nil {
 		return err
 	}
+	if accepted != nil {
+		if err := accepted(ctx); err != nil {
+			return err
+		}
+	}
 	r.contractID.Store(contract.ID)
 	// A server that does not know versions leaves the field empty.
 	if started.GetHandlerVersion() < r.version {
 		return connect.NewError(connect.CodeFailedPrecondition, "upgrade the Cell server to support handler versions")
 	}
-	r.setRefused(nil)
+	r.setAccepted()
 	return nil
 }
 
@@ -288,6 +296,11 @@ func (a *App) reactor(name string) *Reactor {
 // leaves out each one that is refused for good. A deployment that needs every
 // one of them calls Migrate before starting workers.
 func (a *App) seedForRun(ctx context.Context, reactors []*Reactor) bool {
+	defer func(all []*Reactor) {
+		for _, r := range all {
+			r.setStarting(nil) // Nobody tries any more.
+		}
+	}(slices.Clone(reactors))
 	refused := map[string]bool{}
 	placed := map[*Reactor]bool{}
 	for ctx.Err() == nil {
@@ -301,12 +314,14 @@ func (a *App) seedForRun(ctx context.Context, reactors []*Reactor) bool {
 			// A reactor that has not started waits for its source. Nobody in this
 			// process starts one that is refused.
 			if refusedForGood(err) || refused[r.start.reactor] && cellstate.WaitsForSource(err) {
-				slog.ErrorContext(ctx, "urdr: not running a reactor that the Cell refuses; restart after repairing it", "reactor", r.name, "err", err)
 				r.setRefused(err)
+				slog.ErrorContext(ctx, "urdr: not running a reactor that the Cell refuses; restart after repairing it", "reactor", r.name, "err", err)
 				refused[r.name] = true
 				reactors = slices.DeleteFunc(reactors, func(o *Reactor) bool { return o == r })
 				continue
 			}
+			// A round ends at the first failure, so it says nothing about the others.
+			r.setStarting(err)
 			slog.WarnContext(ctx, "urdr: seeding reactors failed, retrying", "reactor", r.name, "err", err)
 		}
 		if len(reactors) == left && !engine.Sleep(ctx, time.Second) {

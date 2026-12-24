@@ -1820,8 +1820,13 @@ gets an `Envelope` and nothing to send commands with.
 
 Without an option the View applies every case of the union.
 `urdr.WithCase((*shopv1.OrderEvent).GetPlaced)` limits it, and can be repeated.
-The case counts after the stream's upcaster ran. An event whose case this
-release does not know fails instead of being passed over. A View can project
+The case counts after the stream's upcaster ran. An event that a later release
+wrote can have a case that this one does not know. With `WithCase` and without an
+upcaster it is none of the selected ones, and the View passes it. Otherwise the
+View may need the event, so it fails and waits for a release that knows the
+case. Deploy such a release
+[before anybody writes the case](OPERATIONS.md#adding-an-event-case-to-a-tracked-view).
+A View can project
 several stream types, each with one `ProjectBatch`. Events of one grant share a
 transaction and reach the handlers in shard order.
 
@@ -1835,7 +1840,9 @@ included, so use a new generation for that too. In the Cell, in metrics and in
 the console the group is named `order-list@v1`.
 
 The first start stores the generation in the application's database under a
-random ID, and binds the View's progress in the Cell to that ID. If the
+random ID, and binds the View's progress in the Cell to that ID. After the Cell
+has accepted it, the generation becomes public unless another one already is. A
+start that was interrupted goes on with the same ID. If the
 database is lost, replaced or belongs to another Cell, the View refuses to start
 instead of going on in empty tables. See
 [operating tracked Views](OPERATIONS.md#operating-tracked-views).
@@ -1858,7 +1865,8 @@ listOrders := shopv1.NewOrderServiceListOrdersQuery(list,
     })
 ```
 
-The query waits until the evidence is there. It then checks the evidence and the
+The query looks which generation is public and asks the Cell about that one alone.
+It waits until the evidence is there. It then checks the evidence and the
 public generation and calls the function, all in one snapshot. It holds no
 transaction while it waits. The function's result includes the command's
 updates, and later ones too: a row that the command inserted can be gone after a
@@ -1876,21 +1884,25 @@ error for every status that waiting cannot change, and
 | `AppliedNoWrites` | the command wrote no events | `FailedPrecondition` |
 | `AppliedOutOfRange` | the View started after one of the events | `OutOfRange` |
 | `AppliedOmitted` | the update of an event was ruled out for good | `FailedPrecondition` |
-| `AppliedLost` | the View passed an event, and its evidence is gone | `DataLoss` |
+| `AppliedLost` | the View passed an event, and its evidence is gone, or the record of the public generation is | `DataLoss` |
 | `AppliedDeleted` | one of the streams was deleted | `FailedPrecondition` |
-| `AppliedNotPublic` | the generation is not the public one | `FailedPrecondition` |
+| `AppliedNotPublic` | no generation is public, or one that the query does not read | `FailedPrecondition` |
 
 A token that is not valid is `InvalidArgument`. An application's database that
-cannot be read is `Unavailable`, because no answer is not a loss. Every one of
+cannot be read is `Unavailable`, because no answer is not a loss. That includes a
+connection that breaks while the function reads, also inside `Paginate`. A
+Connect error that the function itself returns keeps its code. Every one of
 the command's events counts, on both streams, and not just the last. An empty
-token asks for no evidence. The query then reads the public generation at once.
+token asks for no evidence. The query then reads the public generation at once,
+which must still be registered in the application's database.
 Send none when a command's result says that it changed nothing the list shows.
 
 `list.Await` only waits until the View has passed the events. It is no
 evidence, and `AppliedQuery` never falls back to it.
 
-**Generations and the public one.** The first generation of a View is public
-from the start, and `AppliedQuery` reads only the public one. A later generation
+**Generations and the public one.** The first generation of a View that the Cell
+accepts is public from then on, and `AppliedQuery` reads only the public one. A
+generation that the Cell refuses never becomes public. A later generation
 builds its tables beside it, and `Applied` tells how far it is. A release that
 knows two generations can answer from whichever is public:
 
@@ -1899,13 +1911,20 @@ urdr.AppliedQuery(v2, (*shopv1.ListOrdersRequest).GetAfter, readV2,
     urdr.WithGeneration(v1, readV1))
 ```
 
-The query notices a change of the public generation, also while it waits. urdr
+`Migrate` fails while the release registers a generation that is refused, for
+example one whose tables were lost. Leave such a generation out of the release
+that [rebuilds the View](OPERATIONS.md#operating-tracked-views).
+
+The query notices a change of the public generation, also while it waits. The
+trouble of the other generation, such as a halted lane, does not reach it. urdr
 has no operation yet that makes another generation public, removes an old one or
 marks an update as omitted.
 
 **Another database.** Implement `urdr.ViewStore` for its transaction type. The
 [source](../receipts/postgres/views.go) of `receipts/postgres` can serve as a
-sample. The interface says what each method guarantees. A claim must lock the
+sample. The interface says what each method guarantees. `Register` stores a
+generation without making it public, and `Publish` follows once the Cell has
+accepted it. A claim must lock the
 generation's record against changes until the transaction ends. A snapshot must
 include every commit that finished before it began, so do not point it at a
 replica that lags behind.
