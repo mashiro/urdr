@@ -163,8 +163,10 @@ it commits. Ordinary calls retain their lookup order.
   them afterwards. Preparing, looking up and executing such a request use their
   own service, never the command's RPC. A server without the service decides
   nothing, no server runs a command for a question, and no interceptor sees a
-  question as a success of the command. A server offers this only for the
-  commands that it names, which must have an authorization. All three take that
+  question as a success of the command. A prepared request that arrives on
+  another RPC is refused before any code of the application sees it. A server
+  offers this only for the commands that it names, which must have an
+  authorization. All three take that
   permission first. An interceptor or handler that changes such a request
   makes the server refuse it before it decides. A request that was not
   prepared is only deduplicated by its command id.

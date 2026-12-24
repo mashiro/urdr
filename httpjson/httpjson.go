@@ -58,8 +58,9 @@ var codec = connectproto.NewJSONCodec()
 //
 // As Connect does, it answers another method 405, and a body sent as
 // anything but application/json (UTF-8) 415, so that a page of another
-// site cannot run a command without a CORS preflight. A query that may
-// also be read with GET is served with HandleQuery.
+// site cannot run a command without a CORS preflight. A request with a
+// urdr.v1.Resend is refused, because it belongs to urdr.v1.CommandService. A
+// query that may also be read with GET is served with HandleQuery.
 func Handle[Q, R proto.Message](w http.ResponseWriter, r *http.Request, h urdr.Handler[Q, R], fill ...func(Q)) {
 	if r.Method != http.MethodPost {
 		w.Header().Set("Allow", http.MethodPost)
@@ -101,6 +102,10 @@ func handle[Q, R proto.Message](w http.ResponseWriter, r *http.Request, h urdr.H
 	}
 	req := newMessage[Q]()
 	if err := read(r, req); err != nil {
+		writeError(w, err)
+		return
+	}
+	if err := decision.PlainRequest(req, r.URL.Path); err != nil {
 		writeError(w, err)
 		return
 	}

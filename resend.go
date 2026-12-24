@@ -225,8 +225,10 @@ func (c *Command[S, C]) begin(ctx context.Context, cmd C, refs []store.StreamRef
 
 // carried compares the Resend with how the request reached the process. A
 // request that the CommandService executes must reach its command as it was
-// prepared. One that came through the command's own RPC could as well have
-// reached a server that does not look at the Resend.
+// prepared, so its handler cannot execute another request of the same kind. In
+// a call of the command's own RPC, a prepared request is either one that the
+// handler prepared, or came with the call. plainCall refuses the latter, so
+// without it nothing tells them apart.
 func (c *Command[S, C]) carried(ctx context.Context, r *v.Resend) error {
 	if sent, ok := ctx.Value(executingKey{}).(*v.Resend); ok {
 		if sent.GetOperation() == c.name && !proto.Equal(sent, r) {
@@ -241,8 +243,8 @@ func (c *Command[S, C]) carried(ctx context.Context, r *v.Resend) error {
 	if !ok {
 		return nil
 	}
-	if in := inputOf(info.Spec); in != nil && string(in.FullName()) == c.name {
-		return connect.Errorf(connect.CodeInvalidArgument, "a prepared %s goes to urdr.v1.CommandService.ExecuteCommand and not to %s; use the generated client", c.name, info.Spec.Procedure)
+	if in := inputOf(info.Spec); in != nil && string(in.FullName()) == c.name && !guarded(ctx, info) {
+		return connect.Errorf(connect.CodeInvalidArgument, "a prepared %s in a call of %s: it goes to urdr.v1.CommandService.ExecuteCommand, with the generated client. If the handler prepared it, the server needs CommandService.Interceptor", c.name, info.Spec.Procedure)
 	}
 	return nil
 }
@@ -256,7 +258,7 @@ func inputOf(spec connect.Spec) protoreflect.MessageDescriptor {
 
 func requestChanged(operation string) error {
 	return refusal(connect.CodeInvalidArgument, ReasonRequestChanged,
-		"%s is not the request that was prepared: an interceptor or its handler changed it or dropped its resend, or this server does not know all of its fields", operation)
+		"%s is not the request that was prepared: an interceptor or its handler changed it, dropped its resend or executed another request of this kind, or this server does not know all of its fields", operation)
 }
 
 func (c *Command[S, C]) contract(id *v.IdentityResponse) *v.CommandContract {

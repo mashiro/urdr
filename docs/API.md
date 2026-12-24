@@ -468,8 +468,28 @@ Clients without a prepared request keep calling the RPC as before.
 not know the `Resend` and would run the command without looking at it. So the
 client never sends a prepared request to the command's own RPC, also not when
 the server answers `Unimplemented`. Then nothing was decided. In the
-other direction, a server refuses a prepared request that arrives on the
-command's own RPC with `InvalidArgument`.
+other direction, a server refuses a prepared request that arrives on another
+RPC with `InvalidArgument`, before an interceptor or the handler sees it.
+`httpjson.Handle` does the same.
+
+**Preparing inside a handler.** The handler of the command's own RPC may
+prepare the request that it got, or one that it made from it, and execute that:
+
+```go
+req, err := s.addItem.Prepare(ctx, plain) // plain came without a Resend
+if err != nil { return nil, err }
+return s.respond(s.addItem.Execute(ctx, req))
+```
+
+It works the same when the handler is called in the process and over HTTP. The
+same handler can serve `ExecuteCommand`: `Prepare` then returns the request that
+the client prepared as it is.
+
+While a handler runs for a prepared request, it can execute no other request of
+the same message type: `Execute` answers `ReasonRequestChanged` and decides
+nothing. The server could not tell such a request from a changed one. Commands
+of other types are free. To handle several of one type, for example a batch, use
+an RPC with a request message of its own, or a reaction.
 
 **One round trip for each request.** Preparing takes one more round trip for
 each new request, because the client asks for the server's contract: its
@@ -506,6 +526,8 @@ cannot tell them apart.
   Pass `commands.Interceptor()` as the first interceptor and call
   `commands.Register(server)`. Interceptors then see what the table above says.
 - In the server's process, pass such a service to the generated client. A
+  Without this interceptor, urdr cannot tell a request that a handler prepared
+  from one that a client sent to the wrong RPC, and refuses both.
   `Command` also has the same `Prepare`, `Execute` and `Lookup`.
 - A gateway names `cartv1.ForwardCartServiceAddItem(commands, mayChangeCart)`
   with the client of the other server's command service. It checks its own

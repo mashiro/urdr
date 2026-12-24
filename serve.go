@@ -416,6 +416,8 @@ func (a *App) handler(c serveConfig) http.Handler {
 	commands := NewCommandService(c.commands...)
 	if len(c.commands) > 0 {
 		interceptors = append(interceptors, commands.Interceptor())
+	} else {
+		interceptors = append(interceptors, plainCalls)
 	}
 	interceptors = append(interceptors, a.interceptors...)
 	interceptors = append(interceptors, c.interceptors...)

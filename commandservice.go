@@ -305,8 +305,10 @@ func QuestionFrom(ctx context.Context) (q Question, ok bool) {
 }
 
 // Interceptor has the other interceptors of a connect.Server see prepared
-// requests as ServeCommands says. Put it first, and register the service with
-// Register. App.Handler does both.
+// requests as ServeCommands says. It also refuses a prepared request that
+// arrives on another RPC. Only behind it can the handler of a command's RPC
+// prepare the request that it got, and execute it. Put it first, and register
+// the service with Register. App.Handler does both.
 func (s *CommandService) Interceptor() connect.ServerInterceptor {
 	return func(next connect.ServerFunc) connect.ServerFunc {
 		return func(ctx context.Context, spec connect.Spec, stream connect.ServerStream) error {
@@ -318,10 +320,50 @@ func (s *CommandService) Interceptor() connect.ServerInterceptor {
 			case urdrv1connect.CommandServiceExecuteCommandProcedure:
 				return s.command(ctx, stream, next)
 			default:
-				return next(ctx, spec, stream)
+				return plainCall(ctx, spec, stream, next)
 			}
 		}
 	}
+}
+
+// plainCalls guards a server without a CommandService.
+func plainCalls(next connect.ServerFunc) connect.ServerFunc {
+	return func(ctx context.Context, spec connect.Spec, stream connect.ServerStream) error {
+		return plainCall(ctx, spec, stream, next)
+	}
+}
+
+type plainCallKey struct{}
+
+// plainCall refuses a request that arrives on another RPC than ExecuteCommand
+// with a Resend, before an interceptor or the handler sees it. What the handler
+// prepares then is its own (Command.carried).
+func plainCall(ctx context.Context, spec connect.Spec, stream connect.ServerStream, next connect.ServerFunc) error {
+	if info, ok := connect.CallInfoForServerContext(ctx); ok {
+		ctx = context.WithValue(ctx, plainCallKey{}, info)
+	}
+	return next(ctx, spec, plainStream{stream, spec.Procedure})
+}
+
+// guarded reports whether plainCall read the request of the call.
+func guarded(ctx context.Context, call *connect.CallInfo) bool {
+	of, _ := ctx.Value(plainCallKey{}).(*connect.CallInfo)
+	return of == call
+}
+
+type plainStream struct {
+	connect.ServerStream
+	procedure string
+}
+
+func (s plainStream) Receive(into any) error {
+	if err := s.ServerStream.Receive(into); err != nil {
+		return err
+	}
+	if m, ok := into.(proto.Message); ok {
+		return decision.PlainRequest(m, s.procedure)
+	}
+	return nil
 }
 
 func (s *CommandService) question(ctx context.Context, spec connect.Spec, stream connect.ServerStream, next connect.ServerFunc, q enclosedRequest) error {

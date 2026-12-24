@@ -81,6 +81,16 @@ func SetResend(request proto.Message, r *v.Resend) bool { return set(request, re
 // ClearResend removes the Resend of a request.
 func ClearResend(request proto.Message) { set(request, resendName, nil) }
 
+// PlainRequest refuses a request with a Resend that arrived at the procedure of
+// its command, or in a call of the application's own. It could as well have
+// reached a server that does not look at the Resend.
+func PlainRequest(request proto.Message, procedure string) error {
+	if Resend(request) == nil {
+		return nil
+	}
+	return connect.Errorf(connect.CodeInvalidArgument, "a prepared %s goes to urdr.v1.CommandService.ExecuteCommand and not to %s; use the generated client", request.ProtoReflect().Descriptor().FullName(), procedure)
+}
+
 // In returns the Decision of a response, or nil.
 func In(response proto.Message) *v.Decision {
 	d, _ := get[*v.Decision](response, decisionName)
