@@ -36,7 +36,7 @@ func (c *testClock) Now() time.Time      { return time.Unix(0, c.ns.Load()) }
 func (c *testClock) Set(t time.Time)     { c.ns.Store(t.UnixNano()) }
 func (c *testClock) Add(d time.Duration) { c.ns.Add(int64(d)) }
 
-// openCart binds a two-shard cart gateway to one durable layout-22 database.
+// openCart binds a two-shard cart gateway to one durable layout-23 database.
 func openCart(path, domain, source string) (*gateway, error) {
 	return openGateway(path, domain, source, 2)
 }
@@ -744,7 +744,7 @@ func TestAuditIncrementalMonotonicAndHalt(t *testing.T) {
 
 	// A corrupt subscriber lane is isolated to that subscriber without halting cell-wide writes.
 	if _, err := g.db.Transact(func(tx fdb.Transaction) (any, error) {
-		tx.Set(g.key(j, "lane", "broken"), encode(lane{Checkpoint: 999, Generation: 1, Position: "bad"}))
+		tx.Set(g.key(j, "lane", "broken"), encodeLane(lane{Checkpoint: 999, Generation: 1, Position: "bad"}))
 		return nil, nil
 	}); err != nil {
 		t.Fatal(err)

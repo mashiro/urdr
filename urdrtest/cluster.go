@@ -739,14 +739,17 @@ func (c *Cluster) contractID(name string) string {
 	return ""
 }
 
-func (c *Cluster) started(name string) bool {
+func (c *Cluster) owners(name string) []cellstate.Owner {
+	var out []cellstate.Owner
 	for j := range c.logs {
-		if l := c.lanes[laneKey{name, j}]; l != nil && !l.unstarted {
-			return true
+		if l := c.lanes[laneKey{name, j}]; l != nil {
+			out = append(out, cellstate.Owner{ContractID: l.contract, Started: !l.unstarted})
 		}
 	}
-	return false
+	return out
 }
+
+func (c *Cluster) started(name string) bool { return cellstate.Started(c.owners(name)) }
 
 // StartSubscriber initializes every shard once and raises the handler version.
 func (c *Cluster) StartSubscriber(ctx context.Context, r *v1.StartSubscriberRequest) (*v1.StartSubscriberResponse, error) {
@@ -764,7 +767,7 @@ func (c *Cluster) StartSubscriber(ctx context.Context, r *v1.StartSubscriberRequ
 	if err != nil {
 		return nil, err
 	}
-	registration, err := contract.Register(c.state[0][cellstate.ContractKey(sub)], c.started(sub))
+	registration, err := contract.Register(c.state[0][cellstate.ContractKey(sub)], c.owners(sub))
 	if err != nil {
 		return nil, err
 	}
@@ -774,7 +777,7 @@ func (c *Cluster) StartSubscriber(ctx context.Context, r *v1.StartSubscriberRequ
 		}
 	}
 	if from != "" && !c.started(sub) {
-		if err := cellstate.CheckSource(r, c.state[0][cellstate.ContractKey(from)], c.started(from)); err != nil {
+		if err := cellstate.CheckSource(r, c.state[0][cellstate.ContractKey(from)], c.owners(from)); err != nil {
 			return nil, err
 		}
 	}
@@ -867,8 +870,8 @@ func (c *Cluster) SetHandlerVersion(ctx context.Context, r *v1.SetHandlerVersion
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.contractID(sub) != "" {
-		return nil, cellstate.ProtectedGroup()
+	if err := cellstate.CheckUnfixed(sub, c.state[0][cellstate.ContractKey(sub)], c.owners(sub)); err != nil {
+		return nil, err
 	}
 	if !c.started(sub) || c.handlerVersion(sub) == version {
 		return nil, cellstate.VersionUnchanged()

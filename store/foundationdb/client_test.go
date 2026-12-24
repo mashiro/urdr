@@ -377,6 +377,100 @@ func TestClearedLaneRetriesFailures(t *testing.T) {
 	}
 }
 
+// An operator clears the lanes of a reactor without stopping its worker, against
+// the runbook. Events from before the reactor must still not reach it.
+func TestRunningReactorWaitsAfterItsLanesAreCleared(t *testing.T) {
+	fdbtest.RequireClusters(t)
+	const file = "/tmp/4500.cluster"
+	for _, over := range []string{"direct", "http"} {
+		t.Run(over, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+			defer cancel()
+			domain := rand.Text()
+			c, err := foundationdb.OpenDomain(file, domain, domain, 1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			db, err := fdb.OpenDatabase(file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cell := urdr.Cell(c)
+			if over == "http" {
+				srv := httptest.NewServer(cluster.Handler(c))
+				defer srv.Close()
+				if cell, err = urdr.Connect(ctx, srv.URL, srv.Client()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			reader := sdkmetric.NewManualReader()
+			got := make(chan string, 16)
+			release := func(opts ...urdr.Option) (*urdr.App, *urdr.Reactor, func() string) {
+				app := urdr.New(cell, opts...)
+				s := urdr.NewStream[tasks.Task, *task.TaskEvent](app, "task")
+				mail := urdr.NewReactor(app, "mail", urdr.WithStart(urdr.FromNow()))
+				urdr.Observe(mail, s, func(_ context.Context, d urdr.Delivery[*task.TaskEvent]) error {
+					got <- d.Position
+					return nil
+				})
+				create := task.NewTaskServiceCreateTaskCommand(s, tasks.Task.Create)
+				return app, mail, func() string {
+					t.Helper()
+					out, err := create.Execute(ctx, task.CreateTaskRequest_builder{TaskId: urdr.NewID(), Title: "one"}.Build())
+					if err != nil {
+						t.Fatal(err)
+					}
+					return out.Token
+				}
+			}
+			app, mail, write := release(urdr.WithExtensions(func(x *urdr.Extender) {
+				x.MeterProvider(sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader)))
+			}))
+			write() // Before the reactor starts.
+			if err := app.Migrate(ctx); err != nil {
+				t.Fatal(err)
+			}
+			defer run(ctx, app)()
+			first := write()
+			if err := mail.Await(ctx, first); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := db.Transact(func(tx fdb.Transaction) (any, error) {
+				tx.Clear(tuple.Tuple{[]byte(domain), 0, "lane", "mail"})
+				return nil, nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			write()
+			st, err := app.Status(ctx)
+			if err != nil || !st.Reactors[0].Stopped || gauges.ByReactor(t, reader, "urdr.stopped")["mail"] != 1 {
+				t.Errorf("status without a lane = %+v, %v", st, err)
+			}
+			// Ask as the worker does, so that it had its chance.
+			for range 3 {
+				d, err := cell.PullDelivery(ctx, v.PullDeliveryRequest_builder{Subscriber: "mail"}.Build())
+				if connect.CodeOf(err) != connect.CodeFailedPrecondition {
+					t.Fatalf("a pull = %v, %v", d, err)
+				}
+			}
+			next, _, _ := release()
+			if err := next.Migrate(ctx); err != nil {
+				t.Fatal(err)
+			}
+			last := write()
+			if err := mail.Await(ctx, last); err != nil {
+				t.Fatal(err)
+			}
+			if a, b := <-got, <-got; len(got) != 0 || a != tokens.End(t, first) || b != tokens.End(t, last) {
+				t.Errorf("the reactor got %s, %s and %d more", a, b, len(got))
+			}
+			if st, err := app.Status(ctx); err != nil || st.Reactors[0].Stopped {
+				t.Errorf("status after the start = %+v, %v", st, err)
+			}
+		})
+	}
+}
+
 func TestTasks(t *testing.T) {
 	fdbtest.RequireClusters(t)
 	ctx, cancel := context.WithTimeout(urdr.WithActor(t.Context(), "owner"), 10*time.Second)

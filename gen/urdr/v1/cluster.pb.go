@@ -3623,7 +3623,9 @@ type PullDeliveryResponse_builder struct {
 	// Zero-based indexes in grant.records of the events that SkipFailure gave up
 	// on. The worker leaves them out and acknowledges them with the others.
 	Skipped []uint32
-	// The subscriber is at another handler version. The grant is empty.
+	// The subscriber is at another handler version or contract, or a group has
+	// lost its position on a shard. The grant is empty. A Reactor that has lost
+	// one gets FailedPrecondition. Only StartSubscriber places it again.
 	Superseded bool
 	// How many streams this grant may park.
 	ParkRoom uint32

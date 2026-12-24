@@ -1,6 +1,6 @@
 # FoundationDB design history
 
-The [current client](FOUNDATIONDB.md) uses layout 22. The
+The [current client](FOUNDATIONDB.md) uses layout 23. The
 [Fleet workload](../tools/fleet/README.md#foundationdb-workload) exercises one database
 through that client. No historical rate describes this configuration.
 

@@ -1201,7 +1201,9 @@ export type PullDeliveryResponse = Message<"urdr.v1.PullDeliveryResponse"> & {
   skipped: number[];
 
   /**
-   * The subscriber is at another handler version. The grant is empty.
+   * The subscriber is at another handler version or contract, or a group has
+   * lost its position on a shard. The grant is empty. A Reactor that has lost
+   * one gets FailedPrecondition. Only StartSubscriber places it again.
    *
    * @generated from field: bool superseded = 5;
    */

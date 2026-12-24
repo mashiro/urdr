@@ -131,7 +131,7 @@ func viewContract(revision uint64) *v.GroupContract {
 var damages = map[string]func(l lane) []byte{
 	"readable": func(l lane) []byte {
 		l.Checkpoint, l.Position = 999, "bad"
-		return encode(l)
+		return encodeLane(l)
 	},
 	"mistyped":   func(lane) []byte { return []byte(`{"Checkpoint":"x","Generation":1}`) },
 	"unreadable": func(lane) []byte { return []byte("corrupt") },
@@ -309,7 +309,7 @@ func TestDamagedStartHaltsTheLane(t *testing.T) {
 		return err
 	}
 	for _, healthy := range []lane{first, last} {
-		c.set("mail", encode(healthy))
+		c.set("mail", encodeLane(healthy))
 		c.audit()
 		if l := c.lane("mail"); l.Halted || passed() != nil {
 			t.Errorf("a healthy lane was halted: %+v, %v", l, passed())
@@ -325,13 +325,22 @@ func TestDamagedStartHaltsTheLane(t *testing.T) {
 		"of another shard":     {last, c.positions[1]},
 		"after the checkpoint": {first, second},
 		"before any event":     {unread, first.Start},
+		// A checksum does not help against a release that forgets the start.
+		"not written":                  {last, ""},
+		"not written before any event": {unread, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			l := damage.lane
 			l.Start = damage.start
-			c.set("mail", encode(l))
+			c.set("mail", encodeLane(l))
 			c.want("Passed before the audit", passed(), connect.CodeDataLoss)
-			_, err := c.StartSubscriber(ctx, v.StartSubscriberRequest_builder{Subscriber: "copy", FromSubscriber: new("mail")}.Build())
+			_, err := c.PassedEvent(ctx, v.PassedEventRequest_builder{Subscriber: "mail", Position: c.positions[0]}.Build())
+			c.want("PassedEvent before the audit", err, connect.CodeDataLoss)
+			if l.Position != second { // It has an event to get.
+				_, err = c.pull(0, "mail", "", 0)
+				c.want("a pull before the audit", err, connect.CodeDataLoss)
+			}
+			_, err = c.StartSubscriber(ctx, v.StartSubscriberRequest_builder{Subscriber: "copy", FromSubscriber: new("mail")}.Build())
 			c.want("a copy before the audit", err, connect.CodeDataLoss)
 			c.audit()
 			if l := c.lane("mail"); !l.Halted {
@@ -433,7 +442,7 @@ func TestAuditLeavesARepairedLane(t *testing.T) {
 			raw := c.db
 			repair := func() {
 				if _, err := raw.Transact(func(tx fdb.Transaction) (any, error) {
-					tx.Set(c.key(0, "lane", "list"), encode(healthy))
+					tx.Set(c.key(0, "lane", "list"), encodeLane(healthy))
 					return nil, nil
 				}); err != nil {
 					t.Error(err)

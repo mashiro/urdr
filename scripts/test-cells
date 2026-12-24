@@ -41,6 +41,9 @@ run_suite() {
             TestMaxGrantAge TestFirstCallRenewsTheAudit TestHaltedSubscriberProgress TestAppRunsBesideAHaltedLane
             TestHaltedLaneKeepsItsGroup TestClearedLaneWaitsForItsGroup TestAuditLeavesARepairedLane
             TestClearedLaneForgetsItsFormerRange TestClearedLaneRetriesFailures TestDamagedStartHaltsTheLane
+            TestRewrittenLaneIsDamaged TestAuditAcceptsEveryStart TestStartRecordOutlivesTheLanes
+            TestClearedReactorWaitsForItsRegistration TestClearedGroupGoesOnWithItsOtherShard
+            TestClearedLaneKeepsStepsOfItsNewRange TestRunningReactorWaitsAfterItsLanesAreCleared
             TestPullGoesOnAfterADamagedLane TestRecentEvents TestDeleteResumesStepSweep
             FuzzFoundationDBCell)
     fi

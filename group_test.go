@@ -348,6 +348,15 @@ func TestContractMismatchNamesTheDifference(t *testing.T) {
 
 // Only an operator can repair a damaged contract. The rest must not wait.
 func TestRunIsolatesADamagedContract(t *testing.T) {
+	for name, damage := range map[string]*v.StateChange{
+		"unreadable": v.StateChange_builder{Key: cellstate.ContractKey("broken"), Value: []byte("corrupt"), IfVersion: cellstate.Any}.Build(),
+		"missing":    cellstate.Delete(cellstate.ContractKey("broken"), cellstate.Any),
+	} {
+		t.Run(name, func(t *testing.T) { runBesideADamagedContract(t, damage) })
+	}
+}
+
+func runBesideADamagedContract(t *testing.T, damage *v.StateChange) {
 	cells(t, func(t *testing.T, cell urdr.Cell) {
 		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 		defer cancel()
@@ -358,7 +367,6 @@ func TestRunIsolatesADamagedContract(t *testing.T) {
 		if err := app.Migrate(ctx); err != nil {
 			t.Fatal(err)
 		}
-		damage := v.StateChange_builder{Key: cellstate.ContractKey("broken"), Value: []byte("corrupt"), IfVersion: cellstate.Any}.Build()
 		if err := cellstate.Apply(ctx, cell, 0, damage); err != nil {
 			t.Fatal(err)
 		}

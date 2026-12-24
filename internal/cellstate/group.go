@@ -143,15 +143,64 @@ func readContract(name string, stored *v.StateEntry) (*v.GroupContract, error) {
 	return g, nil
 }
 
-// Register compares the registration with the entry of ContractKey. started
-// tells whether the subscriber has a position. The caller commits the changes
-// on shard zero with the first position.
-func (c Contract) Register(stored *v.StateEntry, started bool) ([]*v.StateChange, error) {
-	old, err := readContract(c.name, stored)
+// Owner is what one lane of a subscriber says about its registration.
+type Owner struct {
+	ContractID string
+	Started    bool
+	// Damaged tells that the lane may have lost its contract.
+	Damaged bool
+}
+
+// Started tells whether a subscriber has a position.
+func Started(owners []Owner) bool {
+	return slices.ContainsFunc(owners, func(o Owner) bool { return o.Started })
+}
+
+// registered reads the contract that a subscriber was registered with, or nil
+// if it has none. One transaction stores the contract and every lane, so a lane
+// that names another one shows that something was lost. No guess about which of
+// them is right may move the subscriber's position.
+func registered(name string, stored *v.StateEntry, owners []Owner) (*v.GroupContract, error) {
+	g, err := readContract(name, stored)
 	if err != nil {
 		return nil, err
 	}
-	if old == nil && !started && c.group != nil {
+	if g == nil {
+		return nil, lostContract(name, owners)
+	}
+	id := ContractID(g)
+	for _, o := range owners {
+		if o.Started && !o.Damaged && o.ContractID != id {
+			return nil, connect.Errorf(connect.CodeDataLoss, "the contract of subscriber %q is not the one its lanes belong to: restore it or use a new name", name)
+		}
+	}
+	return g, nil
+}
+
+// lostContract reports lanes of a fixed group whose contract is not stored.
+func lostContract(name string, owners []Owner) error {
+	if slices.ContainsFunc(owners, func(o Owner) bool { return o.ContractID != "" }) {
+		return connect.Errorf(connect.CodeDataLoss, "the contract of subscriber %q is missing: restore it or use a new name", name)
+	}
+	return nil
+}
+
+// CheckUnfixed refuses an administrative change that only a Reactor allows.
+func CheckUnfixed(name string, stored *v.StateEntry, owners []Owner) error {
+	if stored.GetVersion() != 0 {
+		return ProtectedGroup()
+	}
+	return lostContract(name, owners)
+}
+
+// Register compares the registration with the entry of ContractKey and the
+// lanes. The caller commits the changes on shard zero with the first position.
+func (c Contract) Register(stored *v.StateEntry, owners []Owner) ([]*v.StateChange, error) {
+	old, err := registered(c.name, stored, owners)
+	if err != nil {
+		return nil, err
+	}
+	if old == nil && !Started(owners) && c.group != nil {
 		data, err := proto.MarshalOptions{Deterministic: true}.Marshal(c.group)
 		if err != nil {
 			return nil, connect.NewError(connect.CodeInvalidArgument, "invalid group contract").WithCause(err)
@@ -166,15 +215,15 @@ func (c Contract) Register(stored *v.StateEntry, started bool) ([]*v.StateChange
 
 // CheckSource refuses to copy the position of a subscriber that is not the
 // one the App registers under that name. The stored entry is that of its
-// ContractKey, and started tells whether the source has a position. One without
-// either can still become the right one.
-func CheckSource(r *v.StartSubscriberRequest, stored *v.StateEntry, started bool) error {
+// ContractKey, and the owners are its lanes. One that has neither can still
+// become the right one.
+func CheckSource(r *v.StartSubscriberRequest, stored *v.StateEntry, owners []Owner) error {
 	from := r.GetFromSubscriber()
-	g, err := readContract(from, stored)
+	g, err := registered(from, stored, owners)
 	if err != nil {
 		return err
 	}
-	if g == nil && !started {
+	if g == nil && !Started(owners) {
 		return nil
 	}
 	if r.HasFromContractId() && r.GetFromContractId() != ContractID(g) {

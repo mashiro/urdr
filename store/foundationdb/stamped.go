@@ -555,7 +555,7 @@ func (g *gateway) auditLanes(ctx context.Context, j int) error {
 				}
 				for i, row := range rows {
 					if raw := row.MustGet(); raw != nil && g.damaged(j, raw, count) {
-						tx.Set(page.corrupt[i], encode(halted(raw)))
+						tx.Set(page.corrupt[i], encodeLane(halted(raw)))
 					}
 				}
 				return &struct{}{}, nil
@@ -590,7 +590,7 @@ func (g *gateway) soundLane(j int, l lane, tail uint64) bool {
 			return false
 		}
 	}
-	if l.Start != "" {
+	if l.placed() {
 		if _, err := g.laneStart(j, l); err != nil {
 			return false
 		}
@@ -598,9 +598,12 @@ func (g *gateway) soundLane(j int, l lane, tail uint64) bool {
 	return true
 }
 
-// laneStart reads where a lane began. Its checkpoint never moves back, so it is
-// not before that.
+// laneStart reads where a lane began, which is before every event for
+// fromFirst. Its checkpoint never moves back, so it is not before that.
 func (g *gateway) laneStart(j int, l lane) (tuple.Versionstamp, error) {
+	if l.Start == fromFirst {
+		return tuple.Versionstamp{}, nil
+	}
 	start, err := g.stamp(j, l.Start)
 	if err != nil {
 		return start, gap()
@@ -675,7 +678,7 @@ func (g *gateway) reachedLane(tx fdb.ReadTransaction, j int, name string, s tupl
 	if l.Halted {
 		return l, false, errLaneHalted
 	}
-	if !g.validLane(l, n) {
+	if !g.soundLane(j, l, n) {
 		return l, false, gap()
 	}
 	if l.Checkpoint == 0 {
@@ -735,9 +738,8 @@ func (g *gateway) reached(tx fdb.ReadTransaction, j int, name string, events com
 	if err != nil {
 		return cellstate.Reached{}, err
 	}
-	// Generation is zero without a lane.
-	out := cellstate.Reached{Started: l.Generation != 0 && !l.Unstarted, Acknowledged: acknowledged}
-	if l.Start != "" {
+	out := cellstate.Reached{Started: l.placed(), Acknowledged: acknowledged}
+	if out.Started {
 		start, err := g.laneStart(j, l)
 		if err != nil {
 			return out, err

@@ -7,7 +7,6 @@ import (
 	"strings"
 	"time"
 
-	"connectrpc.com/connect/v2"
 	"github.com/apple/foundationdb/bindings/go/src/fdb"
 	"github.com/apple/foundationdb/bindings/go/src/fdb/tuple"
 
@@ -67,7 +66,7 @@ func (g *gateway) SubscriberProgress(ctx context.Context, names []string) ([]urd
 			var acked uint64
 			var parked int
 			var lag time.Duration
-			halted, paused := false, false
+			halted, paused, unplaced := false, false, false
 			var version uint64
 			for j := range g.shards {
 				l, err := readLane(lanes[i][j].MustGet())
@@ -77,6 +76,7 @@ func (g *gateway) SubscriberProgress(ctx context.Context, names []string) ([]urd
 					continue
 				}
 				paused = paused || l.Paused
+				unplaced = unplaced || !l.placed()
 				acked += l.Checkpoint
 				if l.Parked > 0 {
 					parked += l.Parked
@@ -109,8 +109,12 @@ func (g *gateway) SubscriberProgress(ctx context.Context, names []string) ([]urd
 				Stopped: halted, Paused: paused, Parked: parked,
 				HandlerVersion: version,
 			}
-			if halted {
-				ps[i].Err = connect.NewError(connect.CodeDataLoss, "subscriber lane halted")
+			switch {
+			case halted:
+				ps[i].Err = errLaneHalted
+			case unplaced && tx.Get(g.key(0, "started", name)).MustGet() != nil:
+				// An operator cleared a lane, and no registration followed.
+				ps[i].Stopped, ps[i].Err = true, errUnplaced(name)
 			}
 		}
 		return &ps, nil

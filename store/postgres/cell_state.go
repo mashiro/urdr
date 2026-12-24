@@ -118,7 +118,8 @@ func applyStateTx(ctx context.Context, tx pgx.Tx, r *v.ApplyStateRequest) error 
 		if err != nil {
 			return err
 		}
-		if err := cellstate.CheckSubscriber(control[keys[0]], control[keys[1]], r); err != nil {
+		owners := func() ([]cellstate.Owner, error) { return readOwners(ctx, tx, name) }
+		if err := cellstate.CheckSubscriber(control[keys[0]], control[keys[1]], r, owners); err != nil {
 			return err
 		}
 	}

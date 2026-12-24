@@ -325,7 +325,9 @@ message PullDeliveryResponse {
   // Zero-based indexes in grant.records of the events that SkipFailure gave up
   // on. The worker leaves them out and acknowledges them with the others.
   repeated uint32 skipped = 4;
-  // The subscriber is at another handler version. The grant is empty.
+  // The subscriber is at another handler version or contract, or a group has
+  // lost its position on a shard. The grant is empty. A Reactor that has lost
+  // one gets FailedPrecondition. Only StartSubscriber places it again.
   bool superseded = 5;
   // How many streams this grant may park.
   uint32 park_room = 6;

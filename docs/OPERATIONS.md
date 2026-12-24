@@ -231,7 +231,7 @@ to inspect the entire log.
 
 Upgrade every HTTP Cell server and process with direct database access
 before registering Views or Actions. Older workers may ignore contract
-checks. Use a fresh FoundationDB domain and source for layout 22. On
+checks. Use a fresh FoundationDB domain and source for layout 23. On
 PostgreSQL, start with a new database. Existing reactor names cannot be
 reused for fixed groups.
 
@@ -728,20 +728,29 @@ the subscriber as stopped and `urdr.stopped` is 1 in every process that
 registers it and runs, so alert on those. Both return to normal once the
 lane is repaired. `urdr.lag` leaves the halted shard out.
 
-The audit also checks where the lane started, because a wrong start could
-end a wait for an event that never arrived. The halted lane counts as unread,
-so event deletion waits for it. It keeps the contract and handler version as
-far as the row was readable, and up to 4 KiB of the damaged row in `Damaged`,
-base64-encoded. The contract of a View or Action also has its own record on
-shard zero. A damaged lane therefore never lets another contract, a skip or a
-handler version change through. To recover:
+Every lane has a checksum and says where it started, also when that is the
+first event. A lane with a missing or changed field returns `DataLoss`
+before the audit finds it, so a wait never succeeds on the strength of a
+wrong start or a missing count of parked streams. This finds accidents and
+not forgeries. It cannot detect a whole lane replaced by an older copy of
+itself, a row rewritten with a matching checksum, or lost `inherited/` and
+`failing/` entries, which have their own keys. Never restore a lane from an
+older copy.
+
+The halted lane counts as unread, so event deletion waits for it. It keeps
+the contract and handler version as far as the row was readable, and up to
+4 KiB of the damaged row in `Damaged`, base64-encoded. The contract of a
+View or Action also has its own record on shard zero. A damaged lane
+therefore never lets another contract, a skip or a handler version change
+through. To recover:
 
 1. Preserve the halted lane record and compare the subscriber's external
    receipts against the cell log.
 2. Either start a new subscriber name to rebuild from the log (or via
    `Replay` / `ReplayBatch`), or—after reconciling receipts—clear the halted
    lane key `(domain bytes, shard, "lane", subscriber)` while that
-   subscriber's workers are stopped. Then start the processes again.
+   subscriber's workers are stopped. Then start the processes again. Leave
+   the start record `(domain bytes, 0, "started", subscriber)` in place.
 
 A cleared lane has lost its position, and the next start chooses a new one
 for that shard alone. With `FromBeginning`, the default, the shard is
@@ -757,17 +766,32 @@ means for the shard. Until then `Await` waits. Afterwards it succeeds only
 for events that the subscriber got since. The start discards the failures,
 parked streams and skips of the former lane, so an event skipped before can
 be delivered again. A skip between the two steps fails with
-`FailedPrecondition`. Steps recorded for an event that was not acknowledged
-stay, and its next reaction does not run them again. After an acknowledged
-event, they are gone.
+`FailedPrecondition`.
 
-Until that start, no worker receives a cleared shard of a View or Action,
-and its running processes report that the group is no longer registered. An
-App that does not register the subscriber can delete events that the cleared
-shard has not read, so do not delete streams between the two steps. Never
-clear the contract record `contract/<subscriber>` in the state of shard
-zero. If it is damaged, `Migrate` fails with `DataLoss`: restore it from a
-backup or use a new subscriber name.
+Steps recorded for an unacknowledged event stay if the new start delivers
+that event again, and its next reaction does not run them again. That covers
+`FromBeginning` and, with `FromReactor`, the events which that reactor has
+not passed, including those of the streams it has parked. Steps of an event
+that the new start leaves out, such as every earlier one with `FromNow`, are
+deleted when a process starts the reactor. Steps of acknowledged events are
+gone in either case.
+
+Until that start, no worker receives a cleared shard, not even one that was
+left running, and a grant from before the clearing cannot be acknowledged.
+The start record tells a cleared lane from a new subscriber, also when all
+lanes are gone. The other shards go on. `App.Status` shows the subscriber as
+stopped and `urdr.stopped` is 1. A worker without other events logs that the
+subscriber has no position or that the group is no longer registered. An App
+that does not register the subscriber can delete events that the cleared
+shard has not read, so do not delete streams between the two steps.
+
+Never clear the contract record `contract/<subscriber>` in the state of shard
+zero. If it is damaged, missing or not the one that the lanes and the start
+record name, every start of the subscriber and every copy from it fail with
+`DataLoss`. Skips and handler version changes stay refused. `Run` leaves out
+only that group. Processes that already run go on until they restart,
+because a pull does not read the record. It never changes, so restore it from
+any backup, or use a new subscriber name.
 
 ### Recovering from a cell-wide audit halt
 

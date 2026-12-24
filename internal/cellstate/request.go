@@ -118,10 +118,17 @@ func Snapshot(entries []*v.StateEntry, marker *v.StateEntry) (*v.GetStateRespons
 func SubscriberKeys(name string) []string { return []string{GenerationKey(name), ContractKey(name)} }
 
 // CheckSubscriber refuses a decision about a failure that a pause, a resume or
-// a new handler version has overtaken, and any for a fixed group.
-func CheckSubscriber(marker, contract *v.StateEntry, r *v.ApplyStateRequest) error {
-	if r.HasGeneration() && contract.GetVersion() != 0 {
-		return ProtectedGroup()
+// a new handler version has overtaken, and any for a fixed group. It reads the
+// lanes only for such a decision, which an operator makes.
+func CheckSubscriber(marker, contract *v.StateEntry, r *v.ApplyStateRequest, owners func() ([]Owner, error)) error {
+	if r.HasGeneration() {
+		lanes, err := owners()
+		if err != nil {
+			return err
+		}
+		if err := CheckUnfixed(r.GetSubscriber(), contract, lanes); err != nil {
+			return err
+		}
 	}
 	res, err := Snapshot(nil, marker)
 	if err != nil {

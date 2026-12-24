@@ -177,11 +177,14 @@ func TestClearedLaneForgetsItsFormerRange(t *testing.T) {
 	}{
 		"from now":           {start(true), nil},
 		"from the beginning": {start(false), []string{"a1", "a2", "b1"}},
-		"by a pull": {func(c *clearedCell) {
-			if got := c.take("copy", "b1"); !slices.Equal(got, []string{"a1", "a2", "b1"}) {
-				c.t.Errorf("the first grant holds %v", got)
+		"from now after a pull": {func(c *clearedCell) {
+			d, err := c.pull(0, "copy", "", 0)
+			c.want("a pull before the start", err, connect.CodeFailedPrecondition)
+			if d.GetGrant().GetGrantId() != "" {
+				c.t.Errorf("the pull got %v", d)
 			}
-		}, []string{"a1", "a2", "b1"}},
+			start(true)(c)
+		}, nil},
 		"from the same source": {func(c *clearedCell) { c.copy("copy") }, []string{"a2"}},
 		"from a source that has caught up": {func(c *clearedCell) {
 			if got := c.take("source", ""); !slices.Equal(got, []string{"a2"}) {
@@ -214,20 +217,13 @@ func TestClearedLaneForgetsItsFormerRange(t *testing.T) {
 				for _, event := range how.gets {
 					want[event] = waiting
 				}
-				if name == "by a pull" {
-					want["a1"], want["a2"] = passed, passed
-				}
 				c.statuses("after the start", want)
 				c.want("the old grant after the start", c.ackOld(), connect.CodeAborted)
 
 				// Parking b1 makes the lane read its parked streams.
 				got := map[string]bool{}
-				if name == "by a pull" {
-					got = map[string]bool{"a1": true, "a2": true}
-				} else {
-					for _, event := range c.take("copy", "b1") {
-						got[event] = event != "b1"
-					}
+				for _, event := range c.take("copy", "b1") {
+					got[event] = event != "b1"
 				}
 				c.write("a3")
 				for range 8 {

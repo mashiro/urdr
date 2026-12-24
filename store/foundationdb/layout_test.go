@@ -61,7 +61,7 @@ func TestLayoutAuditLanePages(t *testing.T) {
 	_, err = g.db.Transact(func(tx fdb.Transaction) (any, error) {
 		for j := range g.shards {
 			for i := 0; i <= auditLanePageSize; i++ {
-				tx.Set(key(j, i), encode(lane{Generation: 1, Checkpoint: 1, Position: "bad"}))
+				tx.Set(key(j, i), encodeLane(lane{Generation: 1, Checkpoint: 1, Position: "bad"}))
 			}
 		}
 		return nil, nil

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"connectrpc.com/connect/v2"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/mashiro/urdr"
 	task "github.com/mashiro/urdr/examples/starter/gen/tasks/v1"
@@ -363,5 +364,120 @@ func checkGroupCrossSource(t *testing.T, c urdr.Cell) {
 		if err := one[name].Await(ctx, after); err != nil {
 			t.Fatal(name, err)
 		}
+	}
+}
+
+// checkGroupLostContract deletes the contract of a View. Its lanes still name
+// it, so neither another subscriber nor an operator can take it for a Reactor.
+func checkGroupLostContract(t *testing.T, c urdr.Cell) {
+	t.Helper()
+	ctx := t.Context()
+	if err := c.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	contract := func(revision uint64) *v.GroupContract {
+		return v.GroupContract_builder{View: true, Revision: revision, Handlers: []*v.GroupHandler{
+			v.GroupHandler_builder{StreamType: "cart", EventUnion: "cart.v1.CartEvent", Cases: []string{"added"}}.Build(),
+		}}.Build()
+	}
+	start := func(name string, contract *v.GroupContract, from string) error {
+		r := v.StartSubscriberRequest_builder{Subscriber: name, Contract: contract}
+		if from != "" {
+			r.FromSubscriber = &from
+		}
+		_, err := c.StartSubscriber(ctx, r.Build())
+		return err
+	}
+	want := func(what string, err error, code connect.Code) {
+		t.Helper()
+		if connect.CodeOf(err) != code {
+			t.Errorf("%s = %v, want %v", what, err, code)
+		}
+	}
+	out, err := c.StartSubscriber(ctx, v.StartSubscriberRequest_builder{Subscriber: "list", Contract: contract(1)}.Build())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := start("mail", nil, ""); err != nil {
+		t.Fatal(err)
+	}
+	ev := v.DecidedEvent_builder{EventCase: "added", Data: []byte{1}}.Build()
+	written, err := c.CommitDecision(ctx, v.CommitDecisionRequest_builder{StreamType: "cart", StreamId: "a", Command: "add", CommandId: "k", Events: []*v.DecidedEvent{ev}}.Build())
+	if err != nil {
+		t.Fatal(err)
+	}
+	position := tokens.End(t, written.GetToken())
+	pull := func(name, id string) *v.PullDeliveryResponse {
+		t.Helper()
+		d, err := c.PullDelivery(ctx, v.PullDeliveryRequest_builder{Subscriber: name, ContractId: id}.Build())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return d
+	}
+	fail := func(name, id string) {
+		t.Helper()
+		d := pull(name, id)
+		blocked := v.ParkedEvent_builder{Position: position, Error: "down"}.Build()
+		if _, err := c.Ack(ctx, v.AckRequest_builder{Subscriber: name, GrantId: d.GetGrant().GetGrantId(), Blocked: blocked, MaxBackoffMillis: 1}.Build()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fail("list", out.GetContractId())
+	fail("mail", "")
+
+	key := cellstate.ContractKey("list")
+	stored, err := c.GetState(ctx, v.GetStateRequest_builder{Keys: []string{key}}.Build())
+	if err != nil {
+		t.Fatal(err)
+	}
+	replace := func(change *v.StateChange) {
+		t.Helper()
+		if err := cellstate.Apply(ctx, c, 0, change); err != nil {
+			t.Fatal(err)
+		}
+	}
+	other, err := proto.Marshal(contract(2))
+	if err != nil {
+		t.Fatal(err)
+	}
+	skip := v.SkipFailureRequest_builder{Subscriber: "list", Position: position, Actor: "operator"}.Build()
+	version := v.SetHandlerVersionRequest_builder{Subscriber: "list", HandlerVersion: 1}.Build()
+	for when, change := range map[string]*v.StateChange{
+		"missing":    cellstate.Delete(key, cellstate.Any),
+		"of another": v.StateChange_builder{Key: key, Value: other, IfVersion: cellstate.Any}.Build(),
+	} {
+		replace(change)
+		want(when+": a Reactor under the name", start("list", nil, ""), connect.CodeDataLoss)
+		want(when+": a Reactor that copies under the name", start("list", nil, "mail"), connect.CodeDataLoss)
+		want(when+": the same contract", start("list", contract(1), ""), connect.CodeDataLoss)
+		want(when+": another contract", start("list", contract(2), ""), connect.CodeDataLoss)
+		want(when+": a copy", start("copy", nil, "list"), connect.CodeDataLoss)
+		protected := connect.CodeFailedPrecondition
+		if when == "missing" {
+			protected = connect.CodeDataLoss
+		}
+		_, err := c.SkipFailure(ctx, skip)
+		want(when+": a skip", err, protected)
+		_, err = c.SetHandlerVersion(ctx, version)
+		want(when+": a handler version", err, protected)
+		if d := pull("list", ""); !d.GetSuperseded() {
+			t.Errorf("%s: a worker without the contract got %v", when, d)
+		}
+		if err := start("mail", nil, ""); err != nil {
+			t.Errorf("%s: another subscriber: %v", when, err)
+		}
+	}
+	// An operator can skip for a Reactor, and restoring the contract is enough.
+	skip.SetSubscriber("mail")
+	if _, err := c.SkipFailure(ctx, skip); err != nil {
+		t.Error(err)
+	}
+	replace(v.StateChange_builder{Key: key, Value: stored.GetEntries()[0].GetValue(), IfVersion: cellstate.Any}.Build())
+	if err := start("list", contract(1), ""); err != nil {
+		t.Error("with the contract restored:", err)
+	}
+	if err := start("copy", nil, "list"); err != nil {
+		t.Error("a copy with the contract restored:", err)
 	}
 }

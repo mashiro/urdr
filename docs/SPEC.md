@@ -234,7 +234,8 @@ it commits. Ordinary calls retain their lookup order.
   ownership, stores the contract and creates all lanes in the same
   transaction. The stored contract never changes. A mismatch fails
   registration, naming the difference, and a pull with the wrong contract
-  receives no grant. `Migrate` fails on a mismatch. `Run` leaves the refused
+  receives no grant. A stored contract that is lost, or that contradicts the
+  subscriber's lanes, is `DataLoss` and never a free name. `Migrate` fails on a mismatch. `Run` leaves the refused
   group or reactor out and runs the others. These checks assume trusted
   workers and a Cell server that supports fixed groups.
 - **Action keys** derive from the source-scoped event position, processing

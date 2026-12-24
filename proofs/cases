@@ -19,6 +19,7 @@ Grants-pause Fenced
 Grants-release Fenced
 Halts-clear Owned
 Halts-lane Owned
+Halts-lost Owned
 Halts-normal pass
 Halts-stale Kept
 Parking-held Ordered

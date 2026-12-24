@@ -94,7 +94,7 @@ func TestRegistrationRefusesAContractFromANewerRelease(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := c.Register(v.StateEntry_builder{Version: 1, Value: data}.Build(), true); !Incompatible(err) {
+		if _, err := c.Register(v.StateEntry_builder{Version: 1, Value: data}.Build(), nil); !Incompatible(err) {
 			t.Errorf("a contract with an unknown field matches: %v", err)
 		}
 	}
@@ -107,7 +107,7 @@ func TestRegisterReportsADamagedContract(t *testing.T) {
 	}
 	for _, value := range []string{"", "corrupt"} {
 		stored := v.StateEntry_builder{Version: 1, Value: []byte(value)}.Build()
-		if _, err := c.Register(stored, true); connect.CodeOf(err) != connect.CodeDataLoss {
+		if _, err := c.Register(stored, nil); connect.CodeOf(err) != connect.CodeDataLoss {
 			t.Errorf("Register over %q = %v, want DataLoss", value, err)
 		}
 	}

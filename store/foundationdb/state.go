@@ -195,7 +195,12 @@ func (g *gateway) applyState(tx fdb.Transaction, r *v.ApplyStateRequest) (*v.App
 		if err != nil {
 			return nil, err
 		}
-		if err := cellstate.CheckSubscriber(control[0], control[1], r); err != nil {
+		owners := func() ([]cellstate.Owner, error) {
+			// An acknowledgement on another shard must not hold back a skip.
+			s, err := g.subscriber(tx.Snapshot(), name)
+			return s.owners(), err
+		}
+		if err := cellstate.CheckSubscriber(control[0], control[1], r, owners); err != nil {
 			return nil, err
 		}
 	}

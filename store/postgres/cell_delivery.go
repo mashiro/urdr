@@ -2,7 +2,6 @@ package postgres
 
 import (
 	"context"
-	"errors"
 	"math"
 	"slices"
 	"time"
@@ -484,9 +483,14 @@ func (c *cell) ReadReplay(ctx context.Context, r *v.ReadReplayRequest) (*v.ReadR
 	return v.ReadReplayResponse_builder{Records: records, NextPosition: next, Done: stop == end.Seq}.Build(), nil
 }
 
-func hasStarted(ctx context.Context, tx pgx.Tx, name string) (started bool, err error) {
-	err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM urdr_grants WHERE name=$1 AND NOT unstarted)`, name).Scan(&started)
-	return started, err
+func readOwners(ctx context.Context, tx pgx.Tx, name string) ([]cellstate.Owner, error) {
+	rows, err := tx.Query(ctx, `SELECT DISTINCT contract_id,NOT unstarted FROM urdr_grants WHERE name=$1`, name)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (o cellstate.Owner, err error) {
+		return o, row.Scan(&o.ContractID, &o.Started)
+	})
 }
 
 func (c *cell) StartSubscriber(ctx context.Context, r *v.StartSubscriberRequest) (*v.StartSubscriberResponse, error) {
@@ -526,11 +530,11 @@ SELECT coalesce(max(handler_version),0) FROM existing`
 		if err != nil {
 			return err
 		}
-		started, err := hasStarted(ctx, tx, name)
+		owners, err := readOwners(ctx, tx, name)
 		if err != nil {
 			return err
 		}
-		registration, err := contract.Register(stored[cellstate.ContractKey(name)], started)
+		registration, err := contract.Register(stored[cellstate.ContractKey(name)], owners)
 		if err != nil {
 			return err
 		}
@@ -540,12 +544,12 @@ SELECT coalesce(max(handler_version),0) FROM existing`
 			}
 		}
 		var shards []int16
-		if from != "" && !started {
-			fromStarted, err := hasStarted(ctx, tx, from)
+		if from != "" && !cellstate.Started(owners) {
+			sources, err := readOwners(ctx, tx, from)
 			if err != nil {
 				return err
 			}
-			if err := cellstate.CheckSource(r, stored[cellstate.ContractKey(from)], fromStarted); err != nil {
+			if err := cellstate.CheckSource(r, stored[cellstate.ContractKey(from)], sources); err != nil {
 				return err
 			}
 			// Check the source and copy its position from one snapshot.
@@ -645,17 +649,24 @@ func (c *cell) SetHandlerVersion(ctx context.Context, r *v.SetHandlerVersionRequ
 func (c *cell) moveVersion(ctx context.Context, name string, next func(current uint64) (uint64, error), audit ...*v.StateChange) (uint64, error) {
 	var version uint64
 	err := c.db.runTx(ctx, func(tx pgx.Tx) error {
-		var current uint64
-		var paused bool
-		var contract string
-		err := tx.QueryRow(ctx, `SELECT handler_version,paused,contract_id FROM urdr_grants WHERE name=$1
- AND EXISTS(SELECT FROM urdr_grants WHERE name=$1 AND NOT unstarted) ORDER BY shard LIMIT 1 FOR UPDATE`, name).Scan(&current, &paused, &contract)
-		if contract != "" {
-			return cellstate.ProtectedGroup()
+		key := cellstate.ContractKey(name)
+		stored, err := readState(ctx, tx, 0, []string{key})
+		if err != nil {
+			return err
 		}
-		if errors.Is(err, pgx.ErrNoRows) {
+		owners, err := readOwners(ctx, tx, name)
+		if err != nil {
+			return err
+		}
+		if err := cellstate.CheckUnfixed(name, stored[key], owners); err != nil {
+			return err
+		}
+		if !cellstate.Started(owners) {
 			return cellstate.VersionUnchanged()
 		}
+		var current uint64
+		var paused bool
+		err = tx.QueryRow(ctx, `SELECT handler_version,paused FROM urdr_grants WHERE name=$1 ORDER BY shard LIMIT 1 FOR UPDATE`, name).Scan(&current, &paused)
 		if err != nil {
 			return err
 		}
