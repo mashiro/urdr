@@ -124,7 +124,17 @@ func TestCreateCartMakesUpAnID(t *testing.T) {
 	if created.GetCartId() == "" || created.GetVersion() != 1 {
 		t.Fatalf("response = %v, want a cart id at version 1", created)
 	}
-	again, err := c.CreateCart(ctx, req)
+	// The first response may get lost. The prepared request says which decision
+	// it asks for, whatever server gets it.
+	create := cartv1.NewCartServiceCreateCartClient(c.CreateCart)
+	saved, err := create.Prepare(ctx, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if decided, err := create.Lookup(ctx, saved); err != nil || decided.GetStreamId() != created.GetCartId() {
+		t.Fatalf("lookup = %v, %v", decided, err)
+	}
+	again, err := create.Execute(ctx, saved)
 	if err != nil {
 		t.Fatal(err)
 	}

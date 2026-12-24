@@ -34,7 +34,9 @@ go run ./cmd/server
   missing task with `NotFound`, and `new` an existing one with
   `AlreadyExists`, so that handlers do not check it. Its command id and
   expected version are marked `(urdr.v1.command_id)` and
-  `(urdr.v1.expected_version)`.
+  `(urdr.v1.expected_version)`. With a command id, the request also has a
+  `urdr.v1.Resend` and the response a `urdr.v1.Decision`, which urdr and the
+  generated client fill in.
   protovalidate rules check an RPC's request before the handler, not a
   command a reactor sends or schedules: a rule it must keep is in the
   handler too.
@@ -58,6 +60,8 @@ go run ./cmd/server
   same command id gets again. One with `Unavailable`, `Aborted`,
   `Internal`, `Unknown`, `Canceled` or `DeadlineExceeded`, or any other
   error (the client gets `Internal`) is not recorded. The client may retry.
+  Other errors can have the code of a rejection. `urdr.DecisionOf(err)` tells
+  whether one is recorded.
 - **Side effects belong in an Action** (`notifier` in `tasks.New`).
   Give each handler a stable processing ID. Send the same request to
   a destination that deduplicates `r.Effect(name)` across retries.
@@ -77,6 +81,8 @@ go run ./cmd/server
   `expected_version` is the version `GetTask` or the last command
   returned (0 expects nothing); at another, the command is `Aborted`,
   undecided. A handler does not run when an outcome is replayed.
+  `New<Service><RPC>Client` wraps the Connect client's method: save what
+  `Prepare` returns, and pass it to `Execute` as often as needed.
 - **Tests.** `urdrtest.Decide(...).Then(events...)` or
   `.ThenRejected(code)` tests a handler without a database. It does not
   apply the request's `existing` or `new`.
