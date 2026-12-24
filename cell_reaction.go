@@ -31,8 +31,19 @@ func (c *cause) readSteps(ctx context.Context) ([]store.Step, error) {
 	return steps, undecided(err)
 }
 
+// state is the Cell for what the reaction changes. The write fails once another
+// worker may have the event.
+func (c *cause) state() cellstate.Storage {
+	if c.grant == nil {
+		return epochState{c.app.cell, c.work.epoch}
+	}
+	return cellstate.Delivered{Storage: c.app.cell, Work: v.DeliveredWork_builder{
+		SourceEpoch: c.grant.epoch, Subscriber: c.reactor, GrantId: c.grant.id(), Position: c.eventRecord.Position,
+	}.Build()}
+}
+
 func (c *cause) recordCellStep(ctx context.Context, st store.Step) (store.Step, error) {
-	cell := epochState{c.app.cell, c.work.epoch}
+	cell := c.state()
 	j := c.eventRecord.Shard
 	key := cellstate.StepPrefix(c.reactor, c.eventRecord.Position) + cellstate.Component(st.Name)
 	for {
@@ -81,7 +92,10 @@ func (r *Reactor) applyCell(ctx context.Context, rec store.Record) (*cause, erro
 	if err != nil {
 		return nil, err
 	}
-	state := epochState{r.app.cell, c.work.epoch}
+	if len(c.timers) == 0 {
+		return c, nil
+	}
+	state := c.state()
 	for _, change := range c.timers {
 		if err := cellstate.ChangeTimer(ctx, state, change.Timer, rec.Position, change.StoredAt, change.Schedule); err != nil {
 			err = undecided(err)

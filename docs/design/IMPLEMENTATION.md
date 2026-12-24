@@ -51,8 +51,10 @@ The [Quint models](../../proofs/README.md) check separate assumptions.
   new decisions, including rejections, and [changes](../../emission_change.go)
   can rebuild claims. [Cell tests](../../celltest/emission.go) and
   [packet tests](../../store/foundationdb/emission_test.go) exercise stale
-  writers, audit halts and mixed packets. The switch of required processing
-  to new owners still needs §5.
+  writers, audit halts and mixed packets. [Handovers](../../internal/emission/handover.go)
+  move required processing to new owners, and leave its events closed when the
+  new registration drops it ([rollback](../../celltest/handover.go)).
+  Dependencies in the contract still need §7.2.
 
 ## 2. Delivery, deployment and external effects
 
@@ -69,9 +71,19 @@ The [Quint models](../../proofs/README.md) check separate assumptions.
   show that a late update cannot undo it. Operator skips still need Cell
   reservations, checks on dependent work, a record outside the backup and
   reconciliation of subscriber progress. Verify copied starts and mixed obligations.
-- [ ] §§5.2–5.4. Replace and split owners with a durable boundary. Test
-  paused transfers, delayed releases, outstanding grants, parked work,
-  rollback with old writers and changes in dependencies.
+- [ ] §§5.2–5.4. [Replace and split](../../internal/emission/handover.go)
+  groups on all three Cells, as stages of an [emission
+  change](../../emission_change.go). [Cell tests](../../celltest/handover.go)
+  stop at every stage and cover late workers and calls, parked streams across
+  pages, unresolved effects, rollback with closed events and a restore in
+  between. [Steps and timers](../../celltest/work.go) of a delivered event
+  check its grant, also on another shard. [Application
+  tests](../../tests/handover_test.go) run both releases side by side. The
+  [model](../../proofs/protocol/Handover.qnt) has a counterexample for each
+  check. Still move dependency waits, which need §7.2, refuse a split of a
+  shared timer, which needs its owner from §6.3, and carry steps of Actions
+  over, which have no API yet. A split cannot be joined again. A View gets
+  another [generation](../../tracked.go) only through §7.3.
 - [ ] §§6.1–6.2. [Tracked Action sends](../../effect.go) record a prepared
   command and [fence attempts](../../internal/cellstate/effect.go) with the
   delivery grant. [Cell tests](../../celltest/effect.go) race senders and

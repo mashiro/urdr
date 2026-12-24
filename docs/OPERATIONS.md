@@ -379,14 +379,17 @@ that of the process: the group kind, revision, order, batch mode, place in the
 application's database, and by handler the stream type, event union, cases,
 conversion and processing ID. It contains
 names from the application's code and no event data. Restore the matching
-registration or use a new name.
+registration, use a new name, or [hand the group
+over](#handing-a-view-or-an-action-over).
 
-`App.Run` logs the error, leaves that group out and runs the others. It does
-the same for a Reactor that uses the name of a View or Action, for a registration the
-Cell finds invalid or damaged, and for a Reactor that has not started and
-copies its position from a group that was left out. The group's `Err`
-returns the reason and `urdr.stopped` is 1 in that process. Restart the
-process after the repair. Failures that can pass, such as an unreachable
+`App.Run` logs the error, leaves that group out and runs the others. The
+group's `Err` returns the reason and `urdr.stopped` is 1 in that process. The
+process asks the Cell again every second, and starts the group once an
+operation gives it to this release. `Run` also leaves out a Reactor that uses
+the name of a View or Action, a registration the Cell finds invalid or
+damaged, and a Reactor that has not started and copies its position from a
+group that was left out. Restart the process after repairing one of these.
+Failures that can pass, such as an unreachable
 Cell or a source that has not started, are retried and hold back the workers
 of that `Run`. While it waits for a source, it still gives its other
 reactors and groups their place in the log, so that processes which copy
@@ -534,8 +537,10 @@ processing for the case, it can be stored only after
 [an operation](#changing-the-emission-contract).
 
 A View registered with `Observe` or `ObserveBatch` takes every case of its
-event union. A release with one more case therefore needs a new View name.
-[Tracked Views](#adding-an-event-case-to-a-tracked-view) have another procedure.
+event union. A release with one more case therefore [takes the View
+over](#handing-a-view-or-an-action-over), or uses a new View name to build the
+read model again. [Tracked Views](#adding-an-event-case-to-a-tracked-view) have
+another procedure. With a new name:
 
 1. In the release that adds the case, register the View under a new name
    with a new destination, for example `totals-2`. Keep the default start,
@@ -608,6 +613,43 @@ plan it for a time when commands of these types may fail for a while.
    old one. Commands of the old release fail with `Unavailable` and its
    reactors take no more events of a changed upcaster.
 
+#### Handing a View or an Action over
+
+A release that registers a View or an Action in another way takes it over with
+`urdr.WithReplace` or `urdr.WithSplit` on
+[an operation](API.md#handing-a-group-over). The steps above stay the same.
+
+1. Deploy the new release next to the old one. Its groups stand by, and
+   `urdr.stopped` is 1 for them. Do not run `Migrate` of the new release yet,
+   which fails.
+2. Run the operation. `Complete` stops the groups of the old release, waits for
+   its workers and activates the new ones. A crashed worker delays it until its
+   lease of 10 seconds is over.
+3. Run `Migrate` of the new release. Its processes that stand by start the
+   groups within a second or two. Stop the old release. Its workers have
+   stopped taking events by then.
+
+Between the freeze and the activation nobody works on these groups. If the
+process that runs `Complete` stops there, they stand still and `urdr.lag`
+grows. Run the same code with the same ID, or abort. Both work from any process
+and after a restore, which the operation survives.
+
+To go back, run an operation with `WithReplace` from the old release, with a new
+ID. If the new release has required work that the old one does not know, the
+new release has to handle what is stored, so keep it running. Afterwards
+commands that store such an event fail with `Unavailable` until a release with
+the handler takes the group over again, or an operation ends the work with
+`WithEndedProcessing`. A split cannot be undone this way, because a processing ID
+cannot go back into the group that it came from. To go back to the former code
+then, release it with both groups.
+
+| `Complete` waits and says | What to do |
+| --- | --- |
+| A worker still has a grant | It is in a handler. Wait, or stop that process. Its lease ends 10 seconds later at most |
+| A View or an Action has sent a request without a known outcome | The old release has to find out, so leave it running and repair the [destination](#tracked-action-sends) |
+| A View or an Action has not handled the events before the change | Work of theirs ends, or its events are converted in another way. Repair or resume the old group |
+| A View or an Action has a parked stream, and its new registration keeps the order of the shard | Repair the failure in the old release |
+
 **Required processing that stores closed events.** An Action can send a
 command that stores an event of the stream type that the change closes. While
 it has an event to handle from before the change, the two wait for each
@@ -643,7 +685,7 @@ Lookups in the namespace fail for that time. Other stream types go on.
 | `Complete` returns `FailedPrecondition` naming a stored event | This release does not know the event and cannot tell what it claims. The operation is aborted. Use a release that knows the case, and a new ID |
 | Commands or `Migrate` return `DataLoss` naming an emission record, or another version of the contract | A record of the contract is lost or damaged. Nothing wrong is stored meanwhile. Stop the writers and restore all records and control records of one backup together with the log |
 | `BeginEmissionChange` returns `FailedPrecondition` naming another operation | The Cell runs one at a time. Complete or abort that one |
-| `BeginEmissionChange` returns `FailedPrecondition` for the change itself | An event union cannot change, a stored case cannot change its number or name, and required processing cannot move to another owner. A release that changes a claim rule has to register every stream type that claims in the namespace, with all of its cases. Nothing was closed |
+| `BeginEmissionChange` returns `FailedPrecondition` for the change itself | An event union cannot change, a stored case cannot change its number or name, and required processing moves only with [its group](#handing-a-view-or-an-action-over). A release that changes a claim rule has to register every stream type that claims in the namespace, with all of its cases. Nothing was closed |
 
 An ID belongs to its change for good. The rebuilt claims
 replace the old ones, which the Cell removes after the activation. If the

@@ -660,6 +660,9 @@ func (s *Service) end(ctx context.Context, at *v.EmissionStage, last v.EmissionO
 			if err := moves.install(tx, contract); err != nil {
 				return err
 			}
+			if err := giveUp(tx, moves, active, contract, op.GetNumber()); err != nil {
+				return err
+			}
 			next.SetContractId(op.GetContractId())
 			for _, ns := range op.GetNamespaces() {
 				drop = append(drop, cellatomic.StoredNamespace(ns, generationOf(active, ns)))

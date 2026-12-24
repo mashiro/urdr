@@ -35,6 +35,7 @@ func runHandover(t *testing.T, open func(*testing.T) urdr.Cell) {
 		"late-stage":  checkLateStage,
 		"shard-order": checkHandoverOrder,
 		"mixed":       checkSplitMixed,
+		"ownerless":   checkOwnerlessWork,
 		"view":        checkReplaceView,
 		"conversion":  checkHandoverConversion,
 	} {
@@ -818,6 +819,27 @@ func checkSplitMixed(t *testing.T, e *handoverCell) {
 	e.want("a freeze before the required work", err, emission.IsDraining)
 	e.wantHandled("parcels", right, map[string]string{"a": "1", "b": "1"})
 	e.finish(op)
+}
+
+// checkOwnerlessWork ends required work that a rollback has left without an
+// owner. Only then another group can have its processing ID.
+func checkOwnerlessWork(t *testing.T, e *handoverCell) {
+	one, two := action(1, on("mail", "placed")), action(2, on("mail", "placed"), on("ship", "paid"))
+	next := action(1, on("ship", "paid"))
+	e.must(e.start("orders", two))
+	op := e.mustMove("require", declare(orders(), need("orders", two, "ship", "paid")))
+	e.must(e.activate(op))
+	e.finish(e.mustMove("back", declare(orders()), replace("orders", one)))
+	e.want("the processing ID of required work", e.start("parcels", next), code(connect.CodeFailedPrecondition))
+	e.want("an event that nobody handles", e.commit(e.order(orders(), "a", 0, paid)), emission.IsRefused)
+	op, err := e.beginMove("end", declare(orders()), []*v.EndedProcessing{v.EndedProcessing_builder{Subscriber: "orders", ProcessingId: "ship", StreamType: "order"}.Build()})
+	e.must(err)
+	e.must(e.activate(op))
+	e.read()
+	e.place("a", 0, paid)
+	e.must(e.start("parcels", next))
+	e.wantHandled("parcels", next, map[string]string{"a": "1"})
+	e.must(e.start("orders", one))
 }
 
 // checkReplaceView lets a View take batches and another case. It keeps its

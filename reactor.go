@@ -268,9 +268,11 @@ type cause struct {
 	issued      int
 	origin      store.Origin
 	work        work
-	timers      map[string]store.TimerChange
-	skipped     string
-	app         *App
+	// grant is the one that delivered the event, or nil in a test of the handler.
+	grant   *actionGrant
+	timers  map[string]store.TimerChange
+	skipped string
+	app     *App
 
 	stepMu  sync.Mutex
 	steps   map[string]store.Step
@@ -611,6 +613,13 @@ func (r *Reactor) setRefused(err error) bool {
 	return first
 }
 
+// refusal returns why this process gives r no events, or nil.
+func (r *Reactor) refusal() error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.refused
+}
+
 // setAccepted records that the Cell registered r.
 func (r *Reactor) setAccepted() {
 	r.mu.Lock()
@@ -705,6 +714,7 @@ func (r *Reactor) react(ctx context.Context, rec store.Record, effects engine.Re
 		trace.WithAttributes(append(who, streamAttr(rec.Stream.String()), eventAttr(rec), positionAttr(rec.Position))...))
 	defer func() { t.endReaction(ctx, span, who, 1, err) }()
 	c = &cause{eventRecord: rec, reactor: r.name, storedAt: storedAt(rec), origin: following(rec), work: r.app.workIn(ctx), app: r.app, effects: effects}
+	c.grant, _ = ctx.Value(actionGrantKey{}).(*actionGrant)
 	if recorded != nil {
 		c.steps, c.running, c.written = recorded, map[string]chan struct{}{}, len(recorded) > 0
 	}

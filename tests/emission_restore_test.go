@@ -61,6 +61,11 @@ func (c *restoredWorkCell) ApplyState(ctx context.Context, r *v.ApplyStateReques
 	return out, c.wrote(err)
 }
 
+func (c *restoredWorkCell) ApplyDelivery(ctx context.Context, r *v.ApplyDeliveryRequest) (*v.ApplyDeliveryResponse, error) {
+	out, err := c.Cell.ApplyDelivery(ctx, r)
+	return out, c.wrote(err)
+}
+
 func (c *restoredWorkCell) Ack(ctx context.Context, r *v.AckRequest) (*v.AckResponse, error) {
 	out, err := c.Cell.Ack(ctx, r)
 	return out, c.wrote(err)

@@ -194,3 +194,52 @@ func TestRegisteredTellsAnOlderServer(t *testing.T) {
 		}
 	}
 }
+
+// A decision about a failure waits while the group changes hands, also when it
+// comes from an operator who may otherwise decide.
+func TestFrozenSubscriberTakesNoDecision(t *testing.T) {
+	r := v.ApplyStateRequest_builder{Subscriber: "mail", Generation: new(uint64(1))}.Build()
+	marker := v.StateEntry_builder{Version: 1, Value: []byte("{}")}.Build()
+	check := func(frozen bool) error {
+		return CheckSubscriber(marker, nil, r, false, func() ([]Owner, error) {
+			return []Owner{{Started: true}, {Started: true, Frozen: frozen}}, nil
+		})
+	}
+	if err := check(false); err != nil {
+		t.Fatal(err)
+	}
+	if err := check(true); connect.CodeOf(err) != connect.CodeFailedPrecondition || !strings.Contains(err.Error(), "changes hands") {
+		t.Fatal(err)
+	}
+}
+
+// Only another contract tells a worker that an operation gave its group away.
+func TestHandedOver(t *testing.T) {
+	g := testContract()
+	entry := func(g *v.GroupContract) *v.StateEntry {
+		data, err := proto.Marshal(g)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v.StateEntry_builder{Version: 1, Value: data}.Build()
+	}
+	other, newer := testContract(), testContract()
+	other.SetRevision(g.GetRevision() + 1)
+	newer.ProtoReflect().SetUnknown([]byte{0x98, 0x06, 0x01})
+	for what, tc := range map[string]struct {
+		stored *v.StateEntry
+		want   bool
+		code   connect.Code
+	}{
+		"a cleared lane":             {entry(g), false, 0},
+		"a lost contract":            {nil, false, 0},
+		"another release":            {entry(other), true, 0},
+		"a newer version of urdr":    {entry(newer), true, 0},
+		"a contract that is damaged": {v.StateEntry_builder{Version: 1, Value: []byte("corrupt")}.Build(), false, connect.CodeDataLoss},
+	} {
+		got, err := HandedOver("notices", ContractID(g), tc.stored)
+		if got != tc.want || err != nil && connect.CodeOf(err) != tc.code || err == nil && tc.code != 0 {
+			t.Errorf("%s = %v, %v", what, got, err)
+		}
+	}
+}

@@ -163,6 +163,17 @@ func readContract(name string, stored *v.StateEntry) (*v.GroupContract, error) {
 	return g, nil
 }
 
+// HandedOver tells whether the entry of ContractKey holds another contract than
+// the one of a worker that the Cell does not know any more. An operation has
+// installed it then, and otherwise an operator has cleared the lane.
+func HandedOver(name, contractID string, stored *v.StateEntry) (bool, error) {
+	g, err := readContract(name, stored)
+	if Incompatible(err) {
+		return true, nil // A newer release has it.
+	}
+	return g != nil && ContractID(g) != contractID, err
+}
+
 // Owner is what one lane of a subscriber says about its registration, or the
 // record of its first start.
 type Owner struct {

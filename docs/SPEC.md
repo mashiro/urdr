@@ -317,7 +317,8 @@ Every other change is an operation with an ID that the caller chooses:
    after it. An owner with a halted lane has to be repaired first, on whatever
    shard, because the Cell no longer knows its position there. *Activate* then
    makes the new contract the active one on all shards in one transaction.
-4. *Abort* opens the events again under the former contract. It is possible
+4. *Abort* opens the events again under the former contract. It also gives
+   groups that are changing hands back to their former owner. It is possible
    until activation. It is also the way out when an owner has to store a
    closed event before it is done, which the Cell cannot foresee. The change
    reports the failure of the owner while it waits.
@@ -337,6 +338,38 @@ returns the state of the operation. A step of another epoch, operation or
 number changes nothing, and the ID of an ended operation never starts
 another one. A restore keeps the contract and a running operation, which the
 new epoch can complete or abort. The Cell runs one operation at a time.
+
+**Handing groups over.** An operation can give a View or an Action another
+registration, and move processing IDs of an Action to new Actions. The Cell
+refuses it at the beginning when the new owners could not go on with the work:
+if the kind, the event union or the place of a View's data changes, if a
+conversion changes that the operation does not change in the contract too, if a
+split would separate work whose order counts across streams, if a new name or
+processing ID is in use, and if the change drops work without naming it. Two
+stages come between the rebuild and the activation:
+
+1. *Freeze* first stops new grants and renewals of the groups. A worker may
+   finish what it has. Once no grant is valid, the Cell takes the grants away in
+   the transaction that also checks again what the former owner has to finish
+   itself: the events up to the cut whose work the new registration drops or
+   converts in another way, every effect without a known outcome, and for a new
+   shard order every parked stream. If something is left, the former owner goes
+   on until it is done.
+2. *Move* gives each group that splits off the position, the parked streams and
+   the skips of the first one, in pages. A repeated page changes nothing. The
+   copies count as records of the new group from the start, so the deletion of
+   a stream finds them. Nobody works on either group.
+
+*Activate* then changes the registrations, the owners of the processing IDs and
+the contract in one transaction. At every moment the Cell gives grants to at
+most one owner of a processing ID. After the fence, no acknowledgement, step,
+timer or effect record of a former grant gets into the Cell. A request that a
+worker has already sent to another system is outside this rule.
+
+Required work that the new registration drops without naming it keeps its
+obligation without an owner. Its events are closed until an operation gives
+the work to a registration that has the handler, or ends it by name. No release
+can pass such an event as out of scope.
 
 A new version of an upcaster changes which state, claims and work follow from
 the stored events. Processes of the former release cannot store events of the
@@ -418,11 +451,13 @@ release wait in the same way before activation.
   the ID of its generation and how each stream converts stored events. Each Action
   processing ID belongs to one group in the Cell. Registration checks
   ownership, stores the contract and creates all lanes in the same
-  transaction. The stored contract never changes. A mismatch fails
+  transaction. Only an operation that [hands the group
+  over](#emission-contract) changes the stored contract. A mismatch fails
   registration, naming the difference, and a pull with the wrong contract
   receives no grant. A stored contract that is lost, or that contradicts the
   subscriber's lanes, is `DataLoss` and never a free name. `Migrate` fails on a mismatch. `Run` leaves the refused
-  group or reactor out and runs the others. These checks assume trusted
+  group or reactor out and runs the others. A group with another contract
+  stands by until an operation gives it to that process. These checks assume trusted
   workers and a Cell server that supports fixed groups.
 - **Required processing**. `WithRequiredProcessing` makes the handlers of a
   View or an Action part of the emission contract. A case that a handler
@@ -470,7 +505,9 @@ release wait in the same way before activation.
   is the same. The state comes from the stream, not from a read model.
 - **Steps**. A named step records its result under the reactor, source-scoped
   event position and step name. Concurrent attempts can run an effect twice.
-  The first recorded result wins. Step cleanup
+  The first recorded result wins. A worker can record a step or change a timer
+  because of an event only while its grant is valid and holds the event. The
+  same transaction checks both, also for a timer on another shard. Step cleanup
   follows Ack, for a handled event and for a skipped one.
   The Cell does not store a step of an event that is already deleted.
 - **Pausing**. A pause stops new grants on every shard. Work already granted

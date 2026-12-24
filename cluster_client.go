@@ -652,6 +652,13 @@ func (a *App) runRemote(ctx context.Context, c *runConfig) {
 	}
 	for _, r := range reactors {
 		if !c.has(r) {
+			if c.runs(r.asFollower()) && r.standsBy(r.refusal()) {
+				wg.Go(func() {
+					if r.standBy(ctx) {
+						r.startWorkers(ctx, &wg)
+					}
+				})
+			}
 			continue
 		}
 		if r.contract == nil && len(r.handlers) != 0 && r.batch == nil && r.relay == nil {
@@ -1058,21 +1065,26 @@ func (r *Reactor) pull(ctx context.Context) error {
 	}
 	r.withdrawErrs(ctx)
 	if delivery.GetSuperseded() && r.contract != nil {
-		// The contract of a group never changes, so an operator cleared its
-		// lane. Only a new start may choose the position. The caller retries
-		// soon, because the other shards go on.
-		return connect.Errorf(connect.CodeFailedPrecondition, "group %q is no longer registered in the Cell: restart this process", r.name)
+		handed, err := r.handedOver(ctx, id)
+		if err != nil {
+			return err
+		}
+		if !handed {
+			// An operator cleared its lane. Only a new start may choose the
+			// position. The caller retries soon, because the other shards go on.
+			return connect.Errorf(connect.CodeFailedPrecondition, "group %q is no longer registered in the Cell: restart this process", r.name)
+		}
 	}
 	if delivery.GetSuperseded() {
 		if !r.superseded.Swap(true) {
-			slog.WarnContext(ctx, "urdr: the reactor is at another handler version; this process receives none of its events", "reactor", r.name, "handler_version", r.version)
+			slog.WarnContext(ctx, "urdr: the reactor belongs to another release or handler version; this process receives none of its events", "reactor", r.name, "handler_version", r.version)
 		}
-		// Keep asking: an operator can return to this version.
+		// Keep asking: it can return to this one.
 		engine.Sleep(ctx, time.Second)
 		return nil
 	}
 	if r.superseded.Swap(false) {
-		slog.InfoContext(ctx, "urdr: the reactor is back at this handler version", "reactor", r.name, "handler_version", r.version)
+		slog.InfoContext(ctx, "urdr: the reactor is back at this release and handler version", "reactor", r.name, "handler_version", r.version)
 	}
 	if batch.GetGrantId() == "" || len(records) == 0 {
 		remotePause(ctx)
@@ -1089,14 +1101,11 @@ func (r *Reactor) pull(ctx context.Context) error {
 		}
 	})
 	defer stopRenew()
-	if r.contract != nil && !r.contract.GetView() {
-		grant := &actionGrant{cell: r.app.cell, subscriber: r.name, epoch: r.app.cell.Epoch(), id: func() string {
-			grantMu.Lock()
-			defer grantMu.Unlock()
-			return grantID
-		}}
-		batchCtx = context.WithValue(batchCtx, actionGrantKey{}, grant)
-	}
+	batchCtx = context.WithValue(batchCtx, actionGrantKey{}, &actionGrant{cell: r.app.cell, subscriber: r.name, epoch: r.app.cell.Epoch(), id: func() string {
+		grantMu.Lock()
+		defer grantMu.Unlock()
+		return grantID
+	}})
 	progress, runErr := r.deliverCell(batchCtx, records, delivery)
 	stopRenew()
 	cancelBatch()
@@ -1133,6 +1142,19 @@ func (r *Reactor) pull(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// handedOver tells whether an operation gave the group to another release, whose
+// contract is not the one with this ID.
+func (r *Reactor) handedOver(ctx context.Context, id string) (bool, error) {
+	out, err := r.app.cell.GetState(ctx, v1.GetStateRequest_builder{Keys: []string{cellstate.ContractKey(r.name)}}.Build())
+	if err != nil {
+		return false, err
+	}
+	if len(out.GetEntries()) != 1 {
+		return false, connect.NewError(connect.CodeDataLoss, "missing contract entry")
+	}
+	return cellstate.HandedOver(r.name, id, out.GetEntries()[0])
 }
 
 func (r *Reactor) ack(grant string, p cellProgress) *v1.AckRequest {

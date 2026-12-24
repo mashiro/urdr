@@ -400,7 +400,8 @@ func (s *Service) FreezeGroups(ctx context.Context, r *v.FreezeGroupsRequest) (*
 			op.SetMoved(!slices.ContainsFunc(op.GetGroups(), func(g *v.GroupMove) bool { return len(g.GetChange().GetSplit()) > 0 }))
 		case v.EmissionOperation_STAGE_FROZEN:
 			return nil // The answer got lost.
-		default:
+		case v.EmissionOperation_STAGE_UNSPECIFIED, v.EmissionOperation_STAGE_CLOSING,
+			v.EmissionOperation_STAGE_ACTIVATED, v.EmissionOperation_STAGE_ABORTED:
 			return conflict("the operation %q cannot freeze its groups now", op.GetId())
 		}
 		return save(tx, operationKey+op.GetId(), op)
@@ -621,6 +622,28 @@ func (h handover) install(tx Tx, next *v.EmissionContract) error {
 			if err := tx.SetOwner(id, ""); err != nil {
 				return err
 			}
+		}
+	}
+	return nil
+}
+
+// giveUp frees the processing IDs of work that a group without the handler kept
+// until this operation ended it. No other group could take them before.
+func giveUp(tx Tx, h handover, active, next *v.EmissionContract, number uint64) error {
+	for _, r := range next.GetRequired() {
+		ownerless := slices.ContainsFunc(held(active, r), func(a *v.RequiredProcessing) bool { return a.GetContractId() == "" })
+		if r.GetUntilOperation() != number || r.GetProcessingId() == "" || h.changes(r.GetSubscriber()) || !ownerless {
+			continue
+		}
+		g, err := tx.Group(r.GetSubscriber())
+		if err != nil {
+			return err
+		}
+		if slices.ContainsFunc(g.GetHandlers(), func(e *v.GroupHandler) bool { return e.GetProcessingId() == r.GetProcessingId() }) {
+			continue // It still has the handler for other events.
+		}
+		if err := tx.SetOwner(r.GetProcessingId(), ""); err != nil {
+			return err
 		}
 	}
 	return nil

@@ -13,7 +13,9 @@ import (
 	"github.com/mashiro/urdr/internal/decision"
 )
 
+// actionGrantKey is the key of a context for the grant that delivered its event.
 type actionGrantKey struct{}
+
 type actionGrant struct {
 	cell              Cell
 	subscriber, epoch string

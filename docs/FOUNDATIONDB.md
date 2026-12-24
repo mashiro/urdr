@@ -205,8 +205,16 @@ Claims that an operation rebuilt are stored under their own namespace name,
 which contains the number of the operation. Activation changes the
 number in the contract, so that all readers and writers move at once.
 
+A handover writes the lanes of its groups in the transaction of each stage.
+A frozen lane says so, and a pull reads the lane anyway. The stage conflicts
+with every grant and acknowledgement of the group, so it retries at most until
+the worker is done. A deletion reads the parked entry of its stream with
+conflict tracking while a lane is frozen, because a page of the move may be
+copying it.
+
 Each lane stores the fixed group's contract ID. The contract itself is a
-state entry on shard zero that registration writes once. It decides
+state entry on shard zero that registration writes once and a handover
+replaces. It decides
 registrations and skips, so a damaged lane cannot change what the group is.
 Registration also checks one key per Action processing ID on shard zero in
 the same transaction. These keys have no shared counter. A pull checks the
