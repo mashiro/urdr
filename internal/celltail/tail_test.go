@@ -287,6 +287,78 @@ func TestTailNoticesPositionsOutOfPlace(t *testing.T) {
 	}
 }
 
+// A log never gets shorter, also when its streams are deleted. A subscription
+// that waited for more events on a shard without its last one would wait forever.
+func TestTailNoticesALostEnd(t *testing.T) {
+	const lost = connect.CodeDataLoss
+	more := func(l *sparseLog, j int) { l.keys[j] = append(l.keys[j], "\xff\xff\xff") }
+	for name, tc := range map[string]struct {
+		shards []uint32
+		// after is the cursor. Without one the tail starts at the first event.
+		after map[int]string
+		// change happens once the tail has every event.
+		change func(*sparseLog)
+		want   connect.Code
+	}{
+		"of every shard":              {change: func(l *sparseLog) { l.keys = nil }, want: lost},
+		"of one shard":                {change: func(l *sparseLog) { delete(l.keys, 3); more(l, farShard) }, want: lost},
+		"of a later shard":            {change: func(l *sparseLog) { delete(l.keys, farShard); more(l, 3) }, want: lost},
+		"that is empty":               {change: func(l *sparseLog) { l.cuts = func(cuts []*v.ReplayCut) { cuts[1].SetEndPosition("") }; more(l, 3) }, want: lost},
+		"by one event":                {change: func(l *sparseLog) { l.keys[farShard] = l.keys[farShard][:1]; more(l, 3) }, want: lost},
+		"that the cursor has":         {shards: []uint32{3}, after: map[int]string{farShard: "\x00"}, change: func(l *sparseLog) { delete(l.keys, farShard); more(l, 3) }, want: lost},
+		"before the one of a cursor":  {shards: []uint32{3}, after: map[int]string{farShard: "\xff\xff"}, change: func(l *sparseLog) { l.keys[farShard] = l.keys[farShard][:1]; more(l, 3) }, want: lost},
+		"of a shard that it left out": {shards: []uint32{3}, change: func(l *sparseLog) { delete(l.keys, farShard); more(l, 3) }},
+		"after the one of a cursor":   {shards: []uint32{3}, after: map[int]string{farShard: "\x00"}, change: func(l *sparseLog) { l.keys[farShard] = l.keys[farShard][:1]; more(l, 3) }},
+		"of no shard":                 {change: func(l *sparseLog) { more(l, 3) }},
+		"of a shard without events":   {change: func(l *sparseLog) { l.keys[5] = nil; more(l, 3) }},
+		"but got a new shard":         {change: func(l *sparseLog) { l.keys[5] = []string{"a"} }},
+	} {
+		for _, operator := range []bool{false, true} {
+			l := newSparseLog()
+			cursor, all := map[int]string{}, 0
+			for j, keys := range l.keys {
+				if len(tc.shards) > 0 && !slices.Contains(tc.shards, uint32(j)) {
+					continue
+				}
+				all += len(keys)
+				if operator {
+					// Without a cursor a watch starts at the end.
+					cursor[j] = at(j, keys[0])
+					all--
+				}
+			}
+			for j, key := range tc.after {
+				cursor[j] = at(j, key)
+			}
+			tail := celltail.New(l, operator, tc.shards)
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			if _, err := tail.Open(ctx, l.Cursor(cursor), 0); err != nil {
+				t.Fatalf("%s: %v", name, err)
+			}
+			n := 0
+			err := tail.Follow(ctx, func(store.Record, string) error {
+				if n++; n == all {
+					tc.change(l)
+				}
+				if n > all {
+					return errEnough
+				}
+				return nil
+			})
+			if tc.want == 0 {
+				if !errors.Is(err, errEnough) {
+					t.Errorf("a lost end %s, operator %v: %v, want the next event", name, operator, err)
+				}
+				continue
+			}
+			if connect.CodeOf(err) != tc.want || n != all {
+				t.Errorf("a lost end %s, operator %v: %v after %d events, want %v after %d", name, operator, err, n, tc.want, all)
+			}
+		}
+	}
+}
+
 // staleLog is the log in a process that opened it before a restore, or while
 // nobody can reach the storage.
 type staleLog struct {

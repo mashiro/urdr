@@ -150,6 +150,9 @@ func (t *Tail) page(ctx context.Context, req *v.ReadReplayRequest) (*v.ReadRepla
 	return out.GetPage(), nil
 }
 
+// Follow sends the events after the positions of the tail, and new ones as they
+// come, until ctx ends. It fails with DataLoss when a shard no longer reaches the
+// position of the tail, before it sends anything that it finds afterwards.
 func (t *Tail) Follow(ctx context.Context, send func(store.Record, string) error) error {
 	for ctx.Err() == nil {
 		for _, j := range slices.Sorted(maps.Keys(t.ends)) {
@@ -185,6 +188,9 @@ func (t *Tail) Follow(ctx context.Context, send func(store.Record, string) error
 		}
 		if _, err := t.capture(ctx, 0, nil); err != nil {
 			return err
+		}
+		if !t.reached() {
+			return connect.NewError(connect.CodeDataLoss, "the log ends before an event that it had")
 		}
 	}
 	return ctx.Err()

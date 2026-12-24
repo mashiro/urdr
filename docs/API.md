@@ -1855,6 +1855,13 @@ send it again when the process was restarted. Only a process of the current
 epoch says `COMMAND_TOKEN_RESTORED` or `CURSOR_RESTORED`. Accepted requests need
 no extra call.
 
+A running subscription ends with `DataLoss` when a shard ends before the position
+that its cursor has there, or has no end any more. It sends no event that it
+finds after that. When `subscriber.Run` connects again with such a cursor, it
+returns `InvalidArgument`. Deleting a stream does not move the end of its shard.
+A shard that never had events and one that a subscription leaves out and that is
+not in its cursor cause no error.
+
 ### Tracked Views
 
 A tracked View records which events it applied, in the same transaction as its
