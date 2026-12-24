@@ -118,6 +118,15 @@ func applyStateTx(ctx context.Context, tx pgx.Tx, r *v.ApplyStateRequest) error 
 		if err != nil {
 			return err
 		}
+		if r.HasGeneration() {
+			var fixed bool
+			if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM urdr_grants WHERE name=$1 AND shard=0 AND contract_id<>'')`, name).Scan(&fixed); err != nil {
+				return err
+			}
+			if fixed {
+				return cellstate.ProtectedGroup()
+			}
+		}
 		if err := cellstate.CheckSubscriber(marker[k], r); err != nil {
 			return err
 		}

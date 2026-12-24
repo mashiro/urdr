@@ -1,0 +1,178 @@
+package urdr
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"maps"
+	"slices"
+
+	"google.golang.org/protobuf/proto"
+
+	v "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/internal/cellatomic"
+	"github.com/mashiro/urdr/internal/engine"
+	"github.com/mashiro/urdr/internal/idempotency"
+)
+
+// View delivers events to an application-owned projection.
+type View struct{ group }
+
+// Action runs named handlers with stable identities for external effects.
+type Action struct{ group }
+
+// ReactionTarget is a View, Action or Reactor for urdrtest.React.
+type ReactionTarget interface {
+	engine.ReactionTarget[reactionStream]
+}
+
+type group struct {
+	reactionRunner
+	r *Reactor
+}
+
+func (*group) follower() {}
+
+// Await waits for the group to pass the command, including filtered events.
+func (g group) Await(ctx context.Context, token string) error { return g.r.Await(ctx, token) }
+
+// Pause stops new grants. Outstanding work may still finish.
+func (g group) Pause(ctx context.Context) error { return g.r.Pause(ctx) }
+
+// Resume allows the group to acquire grants again.
+func (g group) Resume(ctx context.Context) error { return g.r.Resume(ctx) }
+
+// Err returns the latest local failure known to this worker.
+func (g group) Err() error { return g.r.Err() }
+
+func newGroup(app *App, name string, view bool, opts []ReactorOption) group {
+	if !cellatomic.ValidName(name) {
+		panic("urdr: invalid group name")
+	}
+	r := NewReactor(app, name, opts...)
+	if r.giveUpAfter != 0 || r.start.reactor != "" {
+		panic("urdr: a fixed group cannot give up or copy progress")
+	}
+	r.contract = v.GroupContract_builder{View: view, Revision: r.version, ShardOrder: r.maxParked == 0}.Build()
+	r.version = 0
+	return group{r.reactionRunner, r}
+}
+
+// NewView registers a projection group with a fixed handler contract.
+// Register one observer per stream type. A batch observer owns the group.
+func NewView(app *App, name string, opts ...ReactorOption) *View {
+	g := &View{newGroup(app, name, true, opts)}
+	g.r.owner = g
+	return g
+}
+
+// NewAction registers a group of effects. Register each handler with On.
+// Workers with a different contract cannot acquire this group's progress.
+func NewAction(app *App, name string, opts ...ReactorOption) *Action {
+	g := &Action{newGroup(app, name, false, opts)}
+	g.r.owner = g
+	return g
+}
+
+// ActionContext identifies the source of a named action.
+type ActionContext struct {
+	ID           string
+	Type         string
+	Version      uint64
+	position     string
+	processingID string
+}
+
+// Position returns the source event's opaque position.
+func (a ActionContext) Position() string { return a.position }
+
+// Effect returns a stable idempotency key for the destination. The same
+// event and processing ID produce the same key across retries. The caller
+// must keep the destination and request fixed and arrange deduplication.
+func (a ActionContext) Effect(name string) string { return a.effect(name, "") }
+
+// ItemEffect distinguishes multiple items of one effect on the same event.
+func (a ActionContext) ItemEffect(name, item string) string {
+	if !cellatomic.ValidName(item) {
+		panic("urdr: invalid effect item")
+	}
+	return a.effect(name, item)
+}
+
+func (a ActionContext) effect(name, item string) string {
+	if a.processingID == "" || a.position == "" || !cellatomic.ValidName(name) {
+		panic("urdr: invalid action or effect name")
+	}
+	return idempotency.Key(a.position, a.processingID, item, 0, name)
+}
+
+// On registers a handler for one event case. processingID identifies the
+// same work in every deployment of this Cell. Return nil only after the
+// destination confirms the effect. Delivery is at least once.
+func On[S State[S, E], E, V proto.Message](action *Action, stream *Stream[S, E], get func(E) V, processingID string, fn func(context.Context, ActionContext, V) error) {
+	r := action.r
+	if stream.app != r.app || fn == nil || get == nil || !cellatomic.ValidName(processingID) {
+		panic("urdr: invalid action handler")
+	}
+	if r.app.processors[processingID] {
+		panic("urdr: duplicate processing ID " + processingID)
+	}
+	cases := selectedCase(stream, get)
+	r.addGroupHandler(stream.typ, cases, processingID)
+	r.app.processors[processingID] = true
+	react(r, stream, cases, func(ctx context.Context, re Reaction[E]) error {
+		e := get(re.Event)
+		if !e.ProtoReflect().IsValid() {
+			return nil
+		}
+		a := ActionContext{ID: re.ID, Type: re.Type, Version: re.Version, position: re.Position, processingID: processingID}
+		return fn(ctx, a, e)
+	})
+}
+
+func selectedCase[S State[S, E], E, V proto.Message](s *Stream[S, E], get func(E) V) []string {
+	var cases []string
+	fields := s.oneof.Fields()
+	for i := range fields.Len() {
+		f := fields.Get(i)
+		var zero E
+		e := zero.ProtoReflect().New()
+		e.Set(f, e.NewField(f))
+		taken, ok := returnsFor(get, e.Interface().(E))
+		if !ok {
+			panic("urdr: invalid case getter")
+		}
+		if taken {
+			cases = append(cases, string(f.Name()))
+		}
+	}
+	if len(cases) != 1 {
+		panic("urdr: expected a getter for one event case")
+	}
+	return cases
+}
+
+func (r *Reactor) addGroupHandler(typ string, cases []string, processingID string) {
+	if r.contract == nil {
+		return
+	}
+	r.app.register("adding a handler to " + r.name)
+	if r.batch != nil {
+		panic("urdr: a batch observer needs its own group")
+	}
+	if r.contract.GetView() && len(r.handlers[typ]) > 0 {
+		panic("urdr: duplicate View stream " + typ)
+	}
+	if cases == nil {
+		cases = slices.Sorted(maps.Keys(casesOf(r.app.streams[typ])))
+	}
+	h := v.GroupHandler_builder{StreamType: typ, EventUnion: string(r.app.streams[typ].Parent().FullName()), Cases: cases, ProcessingId: processingID}.Build()
+	r.contract.SetHandlers(append(r.contract.GetHandlers(), h))
+}
+
+func (r *Reactor) handlerError(err error) error {
+	if r.contract != nil && errors.As(err, new(skipError)) {
+		return fmt.Errorf("urdr: group %q cannot skip an event: %v", r.name, err)
+	}
+	return err
+}

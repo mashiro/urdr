@@ -40,6 +40,7 @@ type lane struct {
 	Halted    bool   `json:",omitempty"`
 	// HandlerVersion is the same on every lane of a subscriber.
 	HandlerVersion uint64 `json:",omitempty"`
+	ContractID     string `json:",omitempty"`
 	cellstate.Lane
 	// ShardTurn alternates the shard with its parked streams.
 	ShardTurn bool `json:",omitempty"`
@@ -98,7 +99,7 @@ func (l lane) available(tail uint64, now time.Time) bool {
 }
 
 func (g *gateway) PullDelivery(ctx context.Context, r *v.PullDeliveryRequest) (*v.PullDeliveryResponse, error) {
-	return g.pullDelivery(ctx, r.GetSubscriber(), r.GetHandlerVersion(), r.GetMaxParked(), -1)
+	return g.pullDelivery(ctx, r, -1)
 }
 
 // The last successful first probe only changes prefetching. Workers
@@ -131,7 +132,8 @@ func (g *gateway) probeLanes(tx fdb.Transaction, name string, start, count int) 
 
 // pullDelivery limits discovery to one shard when assigned is not negative.
 // All consumers still compete for the same durable grants.
-func (g *gateway) pullDelivery(ctx context.Context, name string, version uint64, maxParked uint32, assigned int) (*v.PullDeliveryResponse, error) {
+func (g *gateway) pullDelivery(ctx context.Context, r *v.PullDeliveryRequest, assigned int) (*v.PullDeliveryResponse, error) {
+	name, version, maxParked := r.GetSubscriber(), r.GetHandlerVersion(), r.GetMaxParked()
 	if !valid(name) || assigned < -1 || assigned >= g.shards {
 		return nil, invalid()
 	}
@@ -175,7 +177,7 @@ func (g *gateway) pullDelivery(ctx context.Context, name string, version uint64,
 			if err != nil {
 				return nil, gap()
 			}
-			if hint.HandlerVersion != version {
+			if hint.HandlerVersion != version || hint.ContractID != r.GetContractId() {
 				return supersededDelivery(), nil
 			}
 			if hint.Halted {
@@ -198,7 +200,7 @@ func (g *gateway) pullDelivery(ctx context.Context, name string, version uint64,
 			if err != nil || l.Generation == math.MaxUint64 {
 				return nil, gap()
 			}
-			if l.HandlerVersion != version {
+			if l.HandlerVersion != version || l.ContractID != r.GetContractId() {
 				return supersededDelivery(), nil
 			}
 			if l.Halted {
@@ -645,6 +647,10 @@ func (g *gateway) StartSubscriber(ctx context.Context, r *v.StartSubscriberReque
 	if err := cellstate.ValidateVersion(version); err != nil {
 		return nil, err
 	}
+	contract, err := cellstate.Registration(r)
+	if err != nil {
+		return nil, err
+	}
 	from := r.GetFromSubscriber()
 	if r.HasFromSubscriber() && (!valid(from) || from == name) {
 		return nil, invalid()
@@ -654,18 +660,29 @@ func (g *gateway) StartSubscriber(ctx context.Context, r *v.StartSubscriberReque
 		if err != nil {
 			return nil, err
 		}
+		for _, l := range lanes {
+			if !l.Unstarted && l.ContractID != contract.ID {
+				return nil, cellstate.ContractMismatch(name)
+			}
+		}
+		if len(contract.Processors) > 0 {
+			if err := g.bindProcessors(tx, contract.Processors, name); err != nil {
+				return nil, err
+			}
+		}
 		copied := make([][]*v.StateChange, len(lanes))
 		if from != "" {
 			if err := g.copyPositions(tx, from, name, lanes, copied); err != nil {
 				return nil, err
 			}
 		}
-		var out v.StartSubscriberResponse_builder
+		out := v.StartSubscriberResponse_builder{ContractId: contract.ID}
 		for j := range lanes {
 			l := &lanes[j]
 			if !l.Unstarted {
 				continue
 			}
+			l.ContractID = contract.ID
 			l.Unstarted = false
 			l.changed = true
 			if !r.GetFromNow() {
@@ -749,6 +766,9 @@ func (g *gateway) SetHandlerVersion(ctx context.Context, r *v.SetHandlerVersionR
 			return nil, err
 		}
 		started := slices.ContainsFunc(lanes, func(l subscriberLane) bool { return !l.Unstarted })
+		if lanes[0].ContractID != "" {
+			return nil, cellstate.ProtectedGroup()
+		}
 		if !started || lanes[0].HandlerVersion == version {
 			return nil, cellstate.VersionUnchanged()
 		}
@@ -897,4 +917,22 @@ func (g *gateway) lastPosition(tx fdb.ReadTransaction, j int) (string, error) {
 		return "", err
 	}
 	return g.token(j, s.Bytes()), nil
+}
+
+// bindProcessors reads every owner at one read version. A racing registration
+// conflicts with these reads and retries before it can install any lanes.
+func (g *gateway) bindProcessors(tx fdb.Transaction, ids []string, name string) error {
+	reads := make([]fdb.FutureByteSlice, len(ids))
+	for i, id := range ids {
+		reads[i] = tx.Get(g.key(0, "processor", id))
+	}
+	for i, id := range ids {
+		owner := reads[i].MustGet()
+		if owner == nil {
+			tx.Set(g.key(0, "processor", id), []byte(name))
+		} else if string(owner) != name {
+			return cellstate.AlreadyOwned(id)
+		}
+	}
+	return nil
 }

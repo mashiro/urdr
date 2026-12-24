@@ -76,7 +76,7 @@ func TestOperatorWinsBeforeGrantCommit(t *testing.T) {
 				return e
 			}
 			g.db = db
-			d, err := g.pullDelivery(ctx, sub, 0, 0, -1)
+			d, err := g.pullDelivery(ctx, v.PullDeliveryRequest_builder{Subscriber: sub, MaxParked: 0}.Build(), -1)
 			if err != nil || db.attempts < 2 {
 				t.Fatal("grant did not retry", d, err, db.attempts)
 			}
@@ -120,7 +120,7 @@ func TestDeletionWinsBeforeParkedCopyCommit(t *testing.T) {
 	if err = g.Audit(ctx); err != nil {
 		t.Fatal(err)
 	}
-	d, err := g.pullDelivery(ctx, "old", 0, 1, -1)
+	d, err := g.pullDelivery(ctx, v.PullDeliveryRequest_builder{Subscriber: "old", MaxParked: 1}.Build(), -1)
 	if err != nil {
 		t.Fatal(err)
 	}

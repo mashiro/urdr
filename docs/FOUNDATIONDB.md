@@ -134,12 +134,17 @@ reverse entry in the same transaction. Conflicting claims force a retry.
 A committed page leaves the next page at the front of the range. A watch
 on the wake counter suppresses idle database transactions.
 
-Cell state uses the shard prefix of layout 19. Timer entries and their
+Cell state uses the shard prefix of layout 20. Timer entries and their
 due indexes share the shard selected by the timer name. Steps and
 failures live on the event shard. A pause or resume updates the subscriber
 lanes and writes one generation marker and one audit entry on shard zero.
 It does not scan the failure records. A stale worker cannot restore a
 previous generation's failure.
+
+Each lane stores the fixed group's contract ID. Registration also checks
+one key per Action processing ID on shard zero in the same transaction.
+These keys have no shared counter. A pull checks the contract on the lane
+it already reads. Appends do not read the processing ID directory.
 
 The subscriber lane also holds the control generation and a failure flag.
 Failure and skip writes update the lane in the same transaction. An
@@ -204,11 +209,11 @@ passing them to handlers. Repeat an interrupted deletion to finish it.
 
 ## Write and delivery limits
 
-Open atomically binds layout 19, a durable source ID and 1–256 shards
+Open atomically binds layout 20, a durable source ID and 1–256 shards
 to the domain. Changing the source or shard count fails on reopen.
 Adding a stream type with `urdr.NewStream` leaves the binding unchanged.
 Use a fresh domain and source for a new layout. There is no migration
-from layout 18 or earlier and no live resharding. Names and IDs must be nonempty UTF-8
+from layout 19 or earlier and no live resharding. Names and IDs must be nonempty UTF-8
 of at most 512 bytes without NUL. If a previous build stored stream IDs
 containing NUL, rebuild the data in a fresh domain with valid IDs before
 upgrading. Such records fail delivery validation and can halt the domain

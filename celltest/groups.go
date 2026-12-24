@@ -1,0 +1,136 @@
+package celltest
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"connectrpc.com/connect/v2"
+
+	"github.com/mashiro/urdr"
+	task "github.com/mashiro/urdr/examples/starter/gen/tasks/v1"
+	"github.com/mashiro/urdr/examples/starter/tasks"
+	v "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/urdrtest"
+)
+
+func checkGroups(t *testing.T, c urdr.Cell) {
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	refused := func(err error) {
+		t.Helper()
+		if connect.CodeOf(err) != connect.CodeFailedPrecondition {
+			t.Fatalf("want FailedPrecondition, got %v", err)
+		}
+	}
+	register := func(name string, ids ...string) *urdr.App {
+		a := urdr.New(c)
+		s := urdr.NewStream[tasks.Task, *task.TaskEvent](a, "task")
+		group := urdr.NewAction(a, name)
+		for _, id := range ids {
+			urdr.On(group, s, (*task.TaskEvent).GetCreated, id, func(context.Context, urdr.ActionContext, *task.Created) error { return nil })
+		}
+		return a
+	}
+	// Only one registration may acquire the same processing ID.
+	results := make(chan error, 2)
+	start := make(chan struct{})
+	for _, name := range []string{"east", "west"} {
+		a := register(name, "race")
+		go func() {
+			<-start
+			results <- a.Migrate(ctx)
+		}()
+	}
+	close(start)
+	first, second := <-results, <-results
+	if first != nil {
+		first, second = second, first
+	}
+	must(first)
+	refused(second)
+
+	app := urdr.New(c)
+	s := urdr.NewStream[tasks.Task, *task.TaskEvent](app, "task")
+	create := task.NewTaskServiceCreateTaskCommand(s, tasks.Task.Create)
+	view := urdr.NewView(app, "list")
+	applied := make(chan string, 2)
+	urdr.ObserveBatch(view, s, func(_ context.Context, events []urdr.Delivery[*task.TaskEvent]) error {
+		for _, d := range events {
+			applied <- d.Position
+		}
+		return nil
+	})
+	action := urdr.NewAction(app, "notify")
+	sent := make(chan string, 4)
+	for _, id := range []string{"mail", "text"} {
+		urdr.On(action, s, (*task.TaskEvent).GetCreated, id, func(_ context.Context, a urdr.ActionContext, _ *task.Created) error {
+			sent <- a.Effect("notice")
+			return nil
+		})
+	}
+	must(app.Migrate(ctx))
+	must(register("notify", "mail", "text").Migrate(ctx))
+	refused(register("notify", "text", "mail").Migrate(ctx))
+	refused(register("notify", "mail").Migrate(ctx))
+	refused(register("other", "free", "mail").Migrate(ctx))
+	must(register("another", "free").Migrate(ctx))
+	refused(register("list", "relabel").Migrate(ctx))
+	for _, parked := range []int{0, 4} {
+		other := urdr.New(c)
+		stream := urdr.NewStream[tasks.Task, *task.TaskEvent](other, "task")
+		list := urdr.NewView(other, "list", urdr.WithMaxParked(parked))
+		urdr.ObserveBatch(list, stream, func(context.Context, []urdr.Delivery[*task.TaskEvent]) error { return nil })
+		if parked == 0 {
+			// Shard ordering cannot take over stream-ordered progress.
+			refused(other.Migrate(ctx))
+		} else {
+			must(other.Migrate(ctx))
+		}
+	}
+	single := urdr.New(c)
+	stream := urdr.NewStream[tasks.Task, *task.TaskEvent](single, "task")
+	urdr.Observe(urdr.NewView(single, "list"), stream, func(context.Context, urdr.Delivery[*task.TaskEvent]) error { return nil })
+	refused(single.Migrate(ctx))
+	_, err := c.StartSubscriber(ctx, v.StartSubscriberRequest_builder{Subscriber: "notify"}.Build())
+	refused(err)
+	_, err = c.SetHandlerVersion(ctx, v.SetHandlerVersionRequest_builder{Subscriber: "notify", HandlerVersion: 1}.Build())
+	refused(err)
+	out, err := create.Execute(ctx, task.CreateTaskRequest_builder{TaskId: "group", Title: "first"}.Build())
+	must(err)
+	for _, name := range []string{"list", "notify"} {
+		d, err := c.PullDelivery(ctx, v.PullDeliveryRequest_builder{Subscriber: name}.Build())
+		must(err)
+		if !d.GetSuperseded() || d.GetGrant().GetGrantId() != "" {
+			t.Fatalf("unregistered worker got %v", d)
+		}
+	}
+	// A failed fixed group cannot be advanced by an operator skip.
+	group := v.GroupContract_builder{View: true, Handlers: []*v.GroupHandler{
+		v.GroupHandler_builder{StreamType: "task", EventUnion: "tasks.v1.TaskEvent", Cases: []string{"created"}}.Build(),
+	}}.Build()
+	started, err := c.StartSubscriber(ctx, v.StartSubscriberRequest_builder{Subscriber: "blocked", Contract: group}.Build())
+	must(err)
+	d, err := c.PullDelivery(ctx, v.PullDeliveryRequest_builder{Subscriber: "blocked", ContractId: started.GetContractId()}.Build())
+	must(err)
+	blocked := v.ParkedEvent_builder{Position: out.Token, Error: "unavailable"}.Build()
+	_, err = c.Ack(ctx, v.AckRequest_builder{Subscriber: "blocked", GrantId: d.GetGrant().GetGrantId(), Blocked: blocked, MaxBackoffMillis: 1}.Build())
+	must(err)
+	_, err = c.SkipFailure(ctx, v.SkipFailureRequest_builder{Subscriber: "blocked", Position: out.Token, Actor: "operator"}.Build())
+	refused(err)
+	urdrtest.Run(t, app, urdr.Only(view, action))
+	must(view.Await(ctx, out.Token))
+	must(action.Await(ctx, out.Token))
+	if len(applied) != 1 || <-applied == "" || len(sent) != 2 {
+		t.Fatal("expected one projection and two notifications")
+	}
+	if a, b := <-sent, <-sent; a == b {
+		t.Fatal("two processing IDs shared a key")
+	}
+}

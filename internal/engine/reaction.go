@@ -36,5 +36,8 @@ type ReactionRunner[S any] func(context.Context, S, store.Record, ReactionEffect
 
 func (run ReactionRunner[S]) runner() ReactionRunner[S] { return run }
 
+// ReactionTarget exposes the test entry point of a group or reactor.
+type ReactionTarget[S any] interface{ runner() ReactionRunner[S] }
+
 // Runner returns the single-event entry point of a registered reactor.
-func Runner[S any](r interface{ runner() ReactionRunner[S] }) ReactionRunner[S] { return r.runner() }
+func Runner[S any](r ReactionTarget[S]) ReactionRunner[S] { return r.runner() }

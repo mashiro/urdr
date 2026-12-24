@@ -8,7 +8,6 @@ import (
 	"log/slog"
 	"slices"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"time"
 
@@ -20,6 +19,7 @@ import (
 	"google.golang.org/protobuf/reflect/protoreflect"
 
 	v "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/internal/cellstate"
 	"github.com/mashiro/urdr/internal/engine"
 )
 
@@ -36,6 +36,7 @@ type App struct {
 	appenders    map[string]eventAppend
 	commands     map[string]boundCommand
 	reactorNames map[string]bool
+	processors   map[string]bool
 	uniques      map[string]bool
 	reactors     []*Reactor
 
@@ -90,6 +91,7 @@ func New(cell Cell, opts ...Option) *App {
 		appenders:    map[string]eventAppend{},
 		commands:     map[string]boundCommand{},
 		reactorNames: map[string]bool{},
+		processors:   map[string]bool{},
 		uniques:      map[string]bool{},
 		cache:        newStateCache(defaultStateCache),
 	}
@@ -135,10 +137,19 @@ func (a *App) seed(ctx context.Context, start func(context.Context, string, ...a
 	for _, r := range reactors {
 		req := r.startRequest()
 		req.HandlerVersion = r.version
-		started, err := a.cell.StartSubscriber(ctx, req.Build())
+		request := req.Build()
+		contract, err := cellstate.Registration(request)
 		if err != nil {
 			return err
 		}
+		started, err := a.cell.StartSubscriber(ctx, request)
+		if err != nil {
+			return err
+		}
+		if started.GetContractId() != contract.ID {
+			return cellstate.ContractMismatch(r.name)
+		}
+		r.contractID.Store(contract.ID)
 		// A server that does not know versions leaves the field empty.
 		if started.GetHandlerVersion() < r.version {
 			return connect.NewError(connect.CodeFailedPrecondition, "upgrade the Cell server to support handler versions")
@@ -148,7 +159,7 @@ func (a *App) seed(ctx context.Context, start func(context.Context, string, ...a
 }
 
 func (r *Reactor) startRequest() v.StartSubscriberRequest_builder {
-	req := v.StartSubscriberRequest_builder{Subscriber: r.name}
+	req := v.StartSubscriberRequest_builder{Subscriber: r.name, Contract: r.contract}
 	switch {
 	case r.start.now:
 		req.FromNow = &r.start.now
@@ -198,35 +209,43 @@ func (a *App) checkStart(r *Reactor) {
 	}
 }
 
-// seeding seeds the reactors a Run runs, once and together, before the
-// first of them follows.
-type seeding struct {
-	app      *App
-	reactors []*Reactor
-	mu       sync.Mutex
-	done     bool
-}
-
-// once reports whether the reactors are seeded; it tries until they are or
-// ctx ends.
-func (s *seeding) once(ctx context.Context) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for !s.done {
-		if ctx.Err() != nil {
-			return false
+// seedForRun keeps incompatible fixed groups out of this Run. A deployment
+// that needs every group to match calls Migrate before starting workers.
+func (a *App) seedForRun(ctx context.Context, c *runConfig) bool {
+	var reactors []*Reactor
+	for _, r := range a.reactors {
+		if !c.runs(r.asFollower()) {
+			continue
 		}
-		err := s.app.seed(ctx, s.app.telemetry.startRoot, s.reactors)
-		if err == nil {
-			s.done = true
-			break
+		if r.contract == nil {
+			reactors = append(reactors, r)
+			continue
 		}
-		slog.WarnContext(ctx, "urdr: seeding reactors failed; retrying", "err", err)
-		if !engine.Sleep(ctx, time.Second) {
-			return false
+		// Register fixed sources before any reactor copies their positions.
+		err := a.seedUntilReady(ctx, []*Reactor{r}, true)
+		if err != nil {
+			if ctx.Err() != nil {
+				return false
+			}
+			slog.ErrorContext(ctx, "urdr: refusing to run incompatible group", "group", r.name, "err", err)
+			Except(r.asFollower())(c)
 		}
 	}
-	return true
+	return a.seedUntilReady(ctx, reactors, false) == nil
+}
+
+func (a *App) seedUntilReady(ctx context.Context, reactors []*Reactor, fixed bool) error {
+	for ctx.Err() == nil {
+		err := a.seed(ctx, a.telemetry.startRoot, reactors)
+		if err == nil || fixed && (connect.CodeOf(err) == connect.CodeFailedPrecondition || connect.CodeOf(err) == connect.CodeInvalidArgument) {
+			return err
+		}
+		slog.WarnContext(ctx, "urdr: seeding reactors failed, retrying", "err", err)
+		if !engine.Sleep(ctx, time.Second) {
+			break
+		}
+	}
+	return ctx.Err()
 }
 
 // Migrate initializes the event database and seeds new reactors.
@@ -239,7 +258,7 @@ func (a *App) Migrate(ctx context.Context) (err error) {
 	return a.seed(ctx, a.telemetry.start, a.reactors)
 }
 
-// Follower selects a reactor, relay or scheduler for Run.
+// Follower selects a group, reactor, relay or scheduler for Run.
 type Follower interface {
 	follower()
 }
@@ -287,7 +306,7 @@ func (c *runConfig) runs(f Follower) bool {
 	return (c.only == nil || c.only[f]) && !c.except[f]
 }
 
-// Run executes all selected reactors, relays and scheduled commands, and
+// Run executes all selected groups, reactors, relays and scheduled commands, and
 // records what the application registers, until ctx ends or Close is called.
 // After Close it returns at once.
 func (a *App) Run(ctx context.Context, opts ...RunOption) {

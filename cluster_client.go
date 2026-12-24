@@ -532,13 +532,7 @@ func (a *App) runUniqueSweep(ctx context.Context) {
 }
 
 func (a *App) runRemote(ctx context.Context, c *runConfig) {
-	seeds := &seeding{app: a}
-	for _, r := range a.reactors {
-		if c.runs(r.asFollower()) {
-			seeds.reactors = append(seeds.reactors, r)
-		}
-	}
-	if !seeds.once(ctx) {
+	if !a.seedForRun(ctx, c) {
 		return
 	}
 
@@ -556,7 +550,7 @@ func (a *App) runRemote(ctx context.Context, c *runConfig) {
 		if !c.runs(r.asFollower()) {
 			continue
 		}
-		if len(r.handlers) != 0 && r.batch == nil && r.relay == nil {
+		if r.contract == nil && len(r.handlers) != 0 && r.batch == nil && r.relay == nil {
 			wg.Go(func() {
 				if err := r.recoverSteps(ctx); err != nil && ctx.Err() == nil {
 					slog.WarnContext(ctx, "urdr: recovering acknowledged steps", "reactor", r.name, "err", err)
@@ -917,7 +911,8 @@ func (r *Reactor) startGrantRenewal(parent context.Context, grantMu *sync.Mutex,
 
 func (r *Reactor) pull(ctx context.Context) error {
 	c := r.app.cell
-	delivery, err := c.PullDelivery(ctx, v1.PullDeliveryRequest_builder{Subscriber: r.name, HandlerVersion: r.version, MaxParked: uint32(r.maxParked)}.Build())
+	id, _ := r.contractID.Load().(string)
+	delivery, err := c.PullDelivery(ctx, v1.PullDeliveryRequest_builder{Subscriber: r.name, ContractId: id, HandlerVersion: r.version, MaxParked: uint32(r.maxParked)}.Build())
 	if err != nil {
 		return err
 	}

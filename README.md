@@ -31,14 +31,17 @@ You can also pass a Cell directly to `urdr.New` or connect over HTTP.
   relays share one database across App instances.
 - **[Storage over HTTP](docs/API.md#independent-storage-service)**. Serve a Cell with `cluster.Handler` and connect with `urdr.Connect`.
 - **Application-owned read models**: use `Observe` or `ObserveBatch` on
-  a reactor. The application chooses its database, schema and indexes.
+  a View. The application chooses its database, schema and indexes.
   Deduplicate by `Delivery.Position` and acknowledge after committing.
   `ApplyOnce` does this with receipts in the application's database, and
   `receipts/postgres` implements them for PostgreSQL. See
   [how to choose](docs/API.md#choosing-how-to-handle-repeats).
   `ReplayBatch` rebuilds from history without moving live progress.
 - **Queries** read stream state or application data. A query can wait
-  for the reactor to acknowledge a command token.
+  for the View or reactor to acknowledge a command token.
+- **[Actions](docs/API.md#views-and-actions)** deliver events to named handlers
+  with stable keys for external writes. A View and an Action can share an
+  App while keeping independent progress and retries.
 - **Unique** enforces cross-stream claims in the command transaction.
 - **Reactors** for side effects and process managers: shard-native
   parallel execution (zero wasted log scanning), at-least-once delivery,
@@ -112,12 +115,13 @@ The [cart example](examples/cart/cart.go) reads current cart state and
 counts units of each SKU in a single-process in-memory index.
 
 ```go
-totals := urdr.NewReactor(app, "sku_index")
+totals := urdr.NewView(app, "sku_index")
 urdr.ObserveBatch(totals, carts, index.apply)
 ```
 
 `GetSkuTotals` accepts a command token in `after` to wait for delivery.
-The example restores its index on startup and folds history for lists.
+The example restores its index on startup. A separate Action logs a
+notification for each addition. A retry can repeat the log with the same key.
 For a shared durable index, see the [load application](tests/load/server.go).
 It commits receipts and increments together in a separate database.
 

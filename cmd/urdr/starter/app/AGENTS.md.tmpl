@@ -57,18 +57,13 @@ go run ./cmd/server
   same command id gets again. One with `Unavailable`, `Aborted`,
   `Internal`, `Unknown`, `Canceled` or `DeadlineExceeded`, or any other
   error (the client gets `Internal`) is not recorded. The client may retry.
-- **Side effects belong in a reactor** (`notifier` in `tasks.New`),
-  which handles each event at least once: give an outside service
-  `r.IdempotencyKey(name)`, and do an effect in `urdr.Step` (or
-  `urdr.StepResult`, for what it returns) so that a retried reaction
-  does not do it again once it is done. A reaction sends a command (kept in a
-  variable in `tasks.New`) with its `Send` or `Schedule`, which give it an
-  id from the event; `Send` returns a rejection as a value to handle. A
-  reaction that needs the task's state takes it as an argument with
-  `urdr.ReactToWithState`.
+- **Side effects belong in an Action** (`notifier` in `tasks.New`).
+  Give each handler a stable processing ID. Send the same request to
+  a destination that deduplicates `r.Effect(name)` across retries.
+  A crash before acknowledgement can repeat the call.
 - **Queries.** The example folds history for a list. For larger lists, maintain an index
   with `urdr.ObserveBatch` and query that index.
-- **Application-owned read models.** Use `urdr.Observe` on a reactor to
+- **Application-owned read models.** Use `urdr.Observe` on a View to
   deliver typed events to your own handler. Keep storage inside the
   handler. Deduplicate by `Delivery.Position` and return success after
   the write commits. The same handler can rebuild with `Stream.Replay`

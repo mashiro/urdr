@@ -10,12 +10,13 @@ Tickets == 1..3
 Unused == [done |-> 0, end |-> 0, version |-> 0]
 Init == /\ ack=0 /\ last=0 /\ leased=FALSE /\ revoked=FALSE /\ paused=FALSE
         /\ version=1 /\ ticket=[i \in Tickets |-> Unused] /\ handled={} /\ valid=TRUE
-Grant ==
+Grant(matches) ==
+ /\ (matches \/ Fault="contract")
  /\ ~leased /\ ack<3 /\ last<3 /\ (~paused \/ Fault="pause")
  /\ \E end \in (ack+1)..3:
       ticket'=[ticket EXCEPT ![last+1]=[done |-> ack, end |-> end, version |-> version]]
  /\ last'=last+1 /\ leased'=TRUE /\ revoked'=FALSE
- /\ valid'=(valid /\ ~paused)
+ /\ valid'=(valid /\ ~paused /\ matches)
  /\ UNCHANGED <<ack,paused,version,handled>>
 Handle(i) ==
  /\ i<=last /\ ticket[i].done<ticket[i].end
@@ -42,11 +43,11 @@ Pause == /\ paused'=~paused
 \* the lease run out, so that the old handler has time to stop.
 Release == /\ version=1 /\ version'=2 /\ revoked'=(leased /\ Fault#"release")
            /\ UNCHANGED <<ack,last,leased,paused,ticket,handled,valid>>
-Next == Grant \/ Expire \/ Pause \/ Release
+Next == (\E matches \in BOOLEAN: Grant(matches)) \/ Expire \/ Pause \/ Release
      \/ (\E i \in Tickets: Handle(i) \/ Ack(i)) \/ UNCHANGED vars
 \* No acknowledged event is left unhandled.
 Covered == 1..ack \subseteq handled
-\* No grant is issued in a pause. An acknowledgement moves forward and comes
+\* No grant is issued in a pause or to a mismatched worker. An acknowledgement moves forward and comes
 \* from the version in charge.
 Fenced == valid
 =============================================================================

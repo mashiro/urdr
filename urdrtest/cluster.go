@@ -35,21 +35,22 @@ type positions = logposition.Log
 // usual.
 type Cluster struct {
 	positions
-	mu        sync.Mutex
-	source    string
-	shards    int
-	logs      [][]*v1.ClusterRecord
-	streams   map[store.StreamRef][]*v1.ClusterRecord
-	deleted   map[store.StreamRef]bool
-	snaps     map[snapKey]*v1.StreamSnapshot
-	retention time.Duration
-	outs      map[outcomeKey]savedOutcome
-	claims    map[cellatomic.Key]*claimGroup
-	groups    map[store.StreamRef]map[string]*claimGroup
-	stale     []map[string]*claimGroup
-	lanes     map[laneKey]*testLane
-	grants    map[string]laneKey
-	state     map[int32]map[string]*v1.StateEntry
+	mu         sync.Mutex
+	source     string
+	shards     int
+	logs       [][]*v1.ClusterRecord
+	streams    map[store.StreamRef][]*v1.ClusterRecord
+	deleted    map[store.StreamRef]bool
+	snaps      map[snapKey]*v1.StreamSnapshot
+	retention  time.Duration
+	outs       map[outcomeKey]savedOutcome
+	claims     map[cellatomic.Key]*claimGroup
+	groups     map[store.StreamRef]map[string]*claimGroup
+	stale      []map[string]*claimGroup
+	lanes      map[laneKey]*testLane
+	grants     map[string]laneKey
+	processors map[string]string
+	state      map[int32]map[string]*v1.StateEntry
 }
 
 type snapKey struct {
@@ -87,6 +88,7 @@ type testGrant struct {
 }
 
 type testLane struct {
+	contract  string
 	unstarted bool
 	paused    bool
 	ack       uint64
@@ -342,7 +344,7 @@ func (c *Cluster) PullDelivery(ctx context.Context, req *v1.PullDeliveryRequest)
 	now := time.Now()
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.handlerVersion(sub) != req.GetHandlerVersion() {
+	if c.contractID(sub) != req.GetContractId() || c.handlerVersion(sub) != req.GetHandlerVersion() {
 		return v1.PullDeliveryResponse_builder{Grant: &v1.PullResponse{}, Superseded: true}.Build(), nil
 	}
 	for j := range c.shards {
@@ -699,6 +701,13 @@ func (c *Cluster) SubscriberProgress(ctx context.Context, subscribers []string) 
 // Close has no per-cell resources to release.
 func (*Cluster) Close() error { return nil }
 
+func (c *Cluster) contractID(name string) string {
+	if l := c.lanes[laneKey{name, 0}]; l != nil {
+		return l.contract
+	}
+	return ""
+}
+
 // StartSubscriber initializes every shard once and raises the handler version.
 func (c *Cluster) StartSubscriber(ctx context.Context, r *v1.StartSubscriberRequest) (*v1.StartSubscriberResponse, error) {
 	sub := r.GetSubscriber()
@@ -711,14 +720,32 @@ func (c *Cluster) StartSubscriber(ctx context.Context, r *v1.StartSubscriberRequ
 	if r.HasFromSubscriber() && (from == "" || from == sub) {
 		return nil, connect.NewError(connect.CodeInvalidArgument, "invalid start")
 	}
+	contract, err := cellstate.Registration(r)
+	if err != nil {
+		return nil, err
+	}
+	for _, id := range contract.Processors {
+		if owner := c.processors[id]; owner != "" && owner != sub {
+			return nil, cellstate.AlreadyOwned(id)
+		}
+	}
 	// Check every shard first, so that a failure starts none.
 	for j, log := range c.logs {
 		l, source := c.lanes[laneKey{sub, j}], c.lanes[laneKey{from, j}]
+		if l != nil && !l.unstarted && l.contract != contract.ID {
+			return nil, cellstate.ContractMismatch(sub)
+		}
 		if from != "" && len(log) > 0 && (l == nil || l.unstarted) && (source == nil || source.unstarted) {
 			return nil, cellstate.SourceNotStarted(from)
 		}
 	}
-	var out v1.StartSubscriberResponse_builder
+	if c.processors == nil {
+		c.processors = map[string]string{}
+	}
+	for _, id := range contract.Processors {
+		c.processors[id] = sub
+	}
+	out := v1.StartSubscriberResponse_builder{ContractId: contract.ID}
 	for j, log := range c.logs {
 		k := laneKey{sub, j}
 		l := c.lanes[k]
@@ -727,6 +754,7 @@ func (c *Cluster) StartSubscriber(ctx context.Context, r *v1.StartSubscriberRequ
 			c.lanes[k] = l
 		}
 		if l.unstarted {
+			l.contract = contract.ID
 			l.unstarted = false
 			if r.GetFromNow() {
 				l.ack = uint64(len(log))
@@ -793,6 +821,9 @@ func (c *Cluster) SetHandlerVersion(ctx context.Context, r *v1.SetHandlerVersion
 	for j := range c.logs {
 		l := c.lanes[laneKey{sub, j}]
 		started = started || l != nil && !l.unstarted
+	}
+	if c.contractID(sub) != "" {
+		return nil, cellstate.ProtectedGroup()
 	}
 	if !started || c.handlerVersion(sub) == version {
 		return nil, cellstate.VersionUnchanged()

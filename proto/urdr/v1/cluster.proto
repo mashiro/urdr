@@ -286,6 +286,7 @@ message PullDeliveryRequest {
   uint64 handler_version = 2;
   // How many streams the subscriber may park on each shard.
   uint32 max_parked = 3;
+  string contract_id = 4;
 }
 message PullDeliveryResponse {
   PullResponse grant = 1;
@@ -302,6 +303,25 @@ message PullDeliveryResponse {
   uint32 park_room = 6;
 }
 
+// GroupContract pins the handlers before a View or Action can pull.
+// The order of handlers is significant. Worker count is local to each App.
+message GroupContract {
+  bool view = 1;
+  uint64 revision = 2;
+  repeated GroupHandler handlers = 3;
+  // A shard-ordered group never parks a stream to deliver later events.
+  bool shard_order = 4;
+  bool batch = 5;
+}
+
+message GroupHandler {
+  string stream_type = 1;
+  string event_union = 2;
+  repeated string cases = 3;
+  // Required for Actions. Views have no effect identity.
+  string processing_id = 4;
+}
+
 message StartSubscriberRequest {
   string subscriber = 1;
   // Only the first registration chooses the initial checkpoint. Without a
@@ -316,10 +336,12 @@ message StartSubscriberRequest {
   // Their events are delivered again once the leases expire. A lower
   // version changes nothing.
   uint64 handler_version = 3;
+  GroupContract contract = 5;
 }
 message StartSubscriberResponse {
   // The current version after this call.
   uint64 handler_version = 1;
+  string contract_id = 2;
 }
 
 message PauseSubscriberRequest {

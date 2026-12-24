@@ -191,6 +191,15 @@ func (g *gateway) applyState(tx fdb.Transaction, r *v.ApplyStateRequest) (*v.App
 		if err != nil {
 			return nil, err
 		}
+		if r.HasGeneration() {
+			l, err := readLane(tx.Get(g.key(0, "lane", name)).MustGet())
+			if err != nil {
+				return nil, err
+			}
+			if l.ContractID != "" {
+				return nil, cellstate.ProtectedGroup()
+			}
+		}
 		if err := cellstate.CheckSubscriber(marker[0], r); err != nil {
 			return nil, err
 		}

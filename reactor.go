@@ -47,6 +47,9 @@ type Reactor struct {
 	// superseded is what the last pull learned about version.
 	superseded atomic.Bool
 	relay      *Relay
+	owner      Follower
+	contract   *v.GroupContract
+	contractID atomic.Value
 	batch      func(context.Context, []store.Record) (int, error)
 
 	mu   sync.Mutex
@@ -160,7 +163,10 @@ func WithStart(p StartPosition) ReactorOption {
 	return func(r *Reactor) { r.start = p }
 }
 
-// WithHandlerVersion numbers what the reactor's handlers do, from 1. Raise it
+// WithHandlerVersion fixes a View or Action's code revision in its contract.
+// Changing it prevents that worker from starting on the same group.
+//
+// For a Reactor, WithHandlerVersion numbers what the reactor's handlers do, from 1. Raise it
 // when a release changes them under the same reactor name. Once Migrate or Run
 // of the new release has started version n, processes registering a lower
 // version receive no more events and cannot acknowledge those they hold, so
@@ -530,6 +536,9 @@ func (r *Reactor) Await(ctx context.Context, token string) error {
 }
 
 func (r *Reactor) asFollower() Follower {
+	if r.owner != nil {
+		return r.owner
+	}
 	if r.relay != nil {
 		return r.relay
 	}
@@ -646,7 +655,7 @@ func (r *Reactor) react(ctx context.Context, rec store.Record, effects engine.Re
 	}
 	ctx = withOrigin(ctx, c.origin)
 	for _, h := range r.handlers[rec.Stream.Type] {
-		err := h(ctx, rec, c)
+		err := r.handlerError(h(ctx, rec, c))
 		if se := (skipError{}); errors.As(err, &se) {
 			slog.ErrorContext(ctx, "urdr: a reaction gave up on an event", "reactor", r.name, "position", rec.Position(), "err", se.err)
 			if c.skipped == "" {

@@ -227,6 +227,29 @@ heads and activity. External event delivery still requires a successful
 audit. Restrict the storage service to trusted callers with permission
 to inspect the entire log.
 
+### Operating fixed groups
+
+Upgrade every HTTP Cell server and process with direct database access
+before registering Views or Actions. Older workers may ignore contract
+checks. Use a fresh FoundationDB domain and source for layout 20. On
+PostgreSQL, opening the Cell adds the contract column and processing ID
+table. Existing reactor names cannot be reused for fixed groups.
+
+Run `App.Migrate` to check the deployment. Each group registers atomically.
+If one fails, earlier registrations remain. A different contract or a
+processing ID owned by another group returns `FailedPrecondition`.
+Compare the group kind, revision, batch mode, ordering, handler order,
+stream types, event unions, cases and processing IDs. Restore the matching registration. `App.Run`
+logs and excludes an incompatible fixed group. Matching groups can run.
+The first start wins even if two different deployments race.
+
+Changing a handler version through the admin service and skipping a
+failure are disabled for fixed groups. Repair the cause and resume the
+group. A pause does not cancel external writes already in flight. If a
+destination committed before a timeout, reconcile the original key.
+Starting over with a new processing ID creates new effects. Keep the
+destination's deduplication records for as long as retries are possible.
+
 ### Changing the handlers of a reactor
 
 Processes that run one reactor name must handle the same events. An older

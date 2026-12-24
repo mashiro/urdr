@@ -14,6 +14,7 @@ import (
 	"github.com/mashiro/urdr/examples/cart"
 	cartv1 "github.com/mashiro/urdr/examples/cart/gen/cart/v1"
 	"github.com/mashiro/urdr/examples/cart/gen/cart/v1/cartv1connect"
+	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/store/postgres/postgrestest"
 	"github.com/mashiro/urdr/urdrtest"
 )
@@ -234,4 +235,50 @@ func TestListCartsPageByPage(t *testing.T) {
 	if strings.Join(ids, ",") != "a,b,c" {
 		t.Errorf("carts = %v, want a, b and c", ids)
 	}
+}
+
+func TestSkuTotalsWhileNotificationsArePaused(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	cell := urdrtest.NewCluster()
+	app, server := cart.New(cell)
+	if err := app.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := server.AfterMigrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(app.Handler(server.Services...))
+	t.Cleanup(srv.Close)
+	client := cartv1connect.NewCartServiceClient(connect.NewClient(connecthttp.NewTransport(srv.Client(), srv.URL)))
+	pause := func(paused bool) {
+		t.Helper()
+		req := v.PauseSubscriberRequest_builder{Subscriber: "notifications", Paused: paused, Actor: "operator"}.Build()
+		if _, err := cell.PauseSubscriber(ctx, req); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pause(true)
+	urdrtest.Run(t, app)
+	added, err := client.AddItem(ctx, addItem("one", "book", 3))
+	if err != nil {
+		t.Fatal(err)
+	}
+	token := added.GetToken()
+	got, err := client.GetSkuTotals(ctx, cartv1.GetSkuTotalsRequest_builder{Sku: "book", After: token}.Build())
+	if err != nil || got.GetItems() != 3 {
+		t.Fatalf("total while paused = %v, %v", got, err)
+	}
+	checkNotice := func(want bool) {
+		t.Helper()
+		state, err := cell.Passed(ctx, v.PassedRequest_builder{Subscriber: "notifications", Token: token}.Build())
+		if err != nil || state.GetPassed() != want {
+			t.Fatalf("notice progress = %v, %v, want %t", state, err, want)
+		}
+	}
+	checkNotice(false)
+	pause(false)
+	urdrtest.Settle(t, app)
+	checkNotice(true)
 }

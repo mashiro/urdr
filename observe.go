@@ -49,10 +49,17 @@ func (d Delivery[E]) EffectKey(effect string) string {
 	return idempotency.Key(d.Position, d.reactor, d.ID, d.Version, effect)
 }
 
+// Observer is a View or a Reactor accepting application-owned writes.
+type Observer interface{ observer() *Reactor }
+
+func (r *Reactor) observer() *Reactor { return r }
+func (v *View) observer() *Reactor    { return v.r }
+
 // Observe registers a typed event handler on r. Return nil only after the
 // destination has accepted the write. A crash before r saves its progress
 // can repeat the call. Different shards can call apply concurrently.
-func Observe[S State[S, E], E proto.Message](r *Reactor, stream *Stream[S, E], apply func(context.Context, Delivery[E]) error) {
+func Observe[S State[S, E], E proto.Message](target Observer, stream *Stream[S, E], apply func(context.Context, Delivery[E]) error) {
+	r := target.observer()
 	if apply == nil {
 		panic("urdr: nil observer")
 	}
@@ -68,18 +75,25 @@ func Observe[S State[S, E], E proto.Message](r *Reactor, stream *Stream[S, E], a
 // r saves its progress can repeat the call. Different shards can call apply
 // concurrently.
 func ObserveTo[S State[S, E], E, V proto.Message](
-	r *Reactor,
+	target Observer,
 	stream *Stream[S, E],
 	get func(E) V,
 	apply func(context.Context, Delivery[E], V) error,
 ) {
+	r := target.observer()
 	if get == nil || apply == nil {
 		panic("urdr: nil observer")
 	}
 	if stream.app != r.app {
 		panic("urdr: observer and stream belong to different applications")
 	}
-	observe(r, stream, casesTaken(stream.oneof, get), func(ctx context.Context, d Delivery[E]) error {
+	var cases []string
+	if r.contract != nil {
+		cases = selectedCase(stream, get)
+	} else {
+		cases = casesTaken(stream.oneof, get)
+	}
+	observe(r, stream, cases, func(ctx context.Context, d Delivery[E]) error {
 		if v := get(d.Event); v.ProtoReflect().IsValid() {
 			return apply(ctx, d, v)
 		}
@@ -88,6 +102,7 @@ func ObserveTo[S State[S, E], E, V proto.Message](
 }
 
 func observe[S State[S, E], E proto.Message](r *Reactor, stream *Stream[S, E], cases []string, apply func(context.Context, Delivery[E]) error) {
+	r.addGroupHandler(stream.typ, cases, "")
 	react(r, stream, cases, func(ctx context.Context, event Reaction[E]) error {
 		return apply(ctx, Delivery[E]{Envelope: event.Envelope, reactor: r.name})
 	})
@@ -97,11 +112,15 @@ func observe[S State[S, E], E proto.Message](r *Reactor, stream *Stream[S, E], c
 // batches. After a failure, apply gets the events of the batch one at a time,
 // which finds the failed one. A batch can also be delivered again with
 // different boundaries. Deduplicate every position at the destination.
-func ObserveBatch[S State[S, E], E proto.Message](r *Reactor, stream *Stream[S, E], apply func(context.Context, []Delivery[E]) error) {
+func ObserveBatch[S State[S, E], E proto.Message](target Observer, stream *Stream[S, E], apply func(context.Context, []Delivery[E]) error) {
+	r := target.observer()
 	if len(r.handlers) != 0 || apply == nil {
 		panic("urdr: a batch observer needs a handler and its own reactor")
 	}
 	Observe(r, stream, func(ctx context.Context, d Delivery[E]) error { return apply(ctx, []Delivery[E]{d}) })
+	if r.contract != nil {
+		r.contract.SetBatch(true)
+	}
 	r.batch = func(ctx context.Context, records []store.Record) (int, error) {
 		first := -1
 		batch := make([]Delivery[E], 0, len(records))
@@ -125,7 +144,7 @@ func ObserveBatch[S State[S, E], E proto.Message](r *Reactor, stream *Stream[S, 
 		t := r.app.telemetry
 		who := reactorAttrs(r)
 		spanCtx, span := t.tracer.Start(ctx, "urdr.observe "+r.name)
-		err := apply(spanCtx, batch)
+		err := r.handlerError(apply(spanCtx, batch))
 		t.endReaction(spanCtx, span, who, int64(len(batch)), err)
 		if err != nil {
 			return first, engine.ApplyError{Key: records[first].Key(), Err: err}

@@ -218,6 +218,24 @@ it commits. Ordinary calls retain their lookup order.
 
 ## 6. Reacting to events
 
+- **Views and Actions** share the grant and checkpoint protocol below. A
+  View updates an application-owned read model. An Action runs named
+  handlers in registration order for each event. All handlers are required.
+  Any failure retries the event, including earlier successful handlers.
+  Fixed groups reject automatic give-up, operator skips and copied starts.
+  A handler returning `Skip` fails the event.
+- **Registration**. The first start of each fixed group atomically binds
+  its subscriber name, kind, code revision, batch mode, ordering policy,
+  ordered stream types, event unions, cases and processing IDs. Each Action processing ID belongs to
+  one group in the Cell. Registration checks ownership and creates all
+  lanes in the same transaction. A mismatch fails registration and a pull
+  with the wrong contract receives no grant. These checks assume trusted
+  workers and a Cell server that supports fixed groups.
+- **Action keys** derive from the source-scoped event position, processing
+  ID, effect name and optional item ID. Keys survive worker changes and
+  retries. The destination must deduplicate them. The Cell does not record
+  external delivery or certify that a View wrote its data.
+
 - **Reactors** run across shards. Each subscriber advances by acknowledging
   a grant or its completed prefix. The Cell reads the current generation,
   failure and skips in the transaction that grants the work. HTTP
@@ -246,7 +264,7 @@ it commits. Ordinary calls retain their lookup order.
   may still finish and acknowledge. A pause or resume advances the failure
   generation, records the operator and updates the grant rows together.
   Skips of failed events are refused while paused.
-- **Skipping**. An operator, or `WithGiveUpAfter`, skips a failed event. The
+- **Skipping on mutable reactors**. An operator, or `WithGiveUpAfter`, skips a failed event. The
   mark, the operator record and the retry commit together. The mark holds in
   every generation and handler version until the subscriber has passed the
   event, and then goes. A handler that returns `urdr.Skip` finishes the event

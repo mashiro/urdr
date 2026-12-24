@@ -38,7 +38,7 @@ type Reacted struct {
 	timers map[string]store.TimerChange
 }
 
-// React runs the reactor's handlers of the stream's events on the event,
+// React runs the group or reactor handlers of the stream's events on the event,
 // as Run would, without a database, in the test's context. Only what a
 // reaction does through the reaction is intercepted: the commands it sends
 // (Command.Send) are recorded instead of run, and accepted unless running
@@ -61,7 +61,7 @@ type Reacted struct {
 // keys, and Metadata.Actor is the actor the reaction acts as
 // (urdr.ActorFrom). React fails the test when the reactor has no handler
 // for the stream's events. Observe handlers receive the position as supplied.
-func React[S urdr.State[S, E], E proto.Message](t testing.TB, r *urdr.Reactor, stream *urdr.Stream[S, E], e urdr.Envelope[E], opts ...ReactOption) Reacted {
+func React[S urdr.State[S, E], E proto.Message](t testing.TB, r urdr.ReactionTarget, stream *urdr.Stream[S, E], e urdr.Envelope[E], opts ...ReactOption) Reacted {
 	t.Helper()
 	o := &reactSettings{steps: make(map[string]store.Step)}
 	for _, opt := range opts {

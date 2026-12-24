@@ -26,7 +26,8 @@ const seedLane = `INSERT INTO urdr_grants(name,shard,unstarted)
 // pullLane seeds a new subscriber and reads its handler version in one
 // round trip. A subscriber seeded here is at version zero.
 const pullLane = `WITH seeded AS (` + seedLane + `)
-SELECT coalesce((SELECT handler_version FROM urdr_grants WHERE name=$1 ORDER BY shard LIMIT 1),0)`
+SELECT coalesce((SELECT handler_version FROM urdr_grants WHERE name=$1 ORDER BY shard LIMIT 1),0),
+ coalesce((SELECT contract_id FROM urdr_grants WHERE name=$1 AND shard=0),'')`
 
 // Lock only the candidate subscriber lane. Appends never wait for a handler
 // and multiple workers can lease distinct shards of the same subscription.
@@ -113,10 +114,11 @@ func (c *cell) tryPull(ctx context.Context, r *v.PullDeliveryRequest) (d *v.Pull
 		started, again = true, false
 		d = v.PullDeliveryResponse_builder{Grant: &v.PullResponse{}}.Build()
 		var version uint64
-		if err := tx.QueryRow(ctx, pullLane, name).Scan(&version); err != nil {
+		var contract string
+		if err := tx.QueryRow(ctx, pullLane, name).Scan(&version, &contract); err != nil {
 			return err
 		}
-		if version != r.GetHandlerVersion() {
+		if version != r.GetHandlerVersion() || contract != r.GetContractId() {
 			d.SetSuperseded(true)
 			return nil
 		}
@@ -431,6 +433,10 @@ func (c *cell) StartSubscriber(ctx context.Context, r *v.StartSubscriberRequest)
 	if err := cellstate.ValidateVersion(version); err != nil {
 		return nil, err
 	}
+	contract, err := cellstate.Registration(r)
+	if err != nil {
+		return nil, err
+	}
 	from := r.GetFromSubscriber()
 	if r.HasFromSubscriber() && (!validName(from) || from == name) {
 		return nil, invalidCellRequest()
@@ -440,21 +446,19 @@ func (c *cell) StartSubscriber(ctx context.Context, r *v.StartSubscriberRequest)
 	const start = `WITH existing AS (
  SELECT shard,unstarted,handler_version FROM urdr_grants WHERE name=$1
 ), seeded AS (
- INSERT INTO urdr_grants(name,shard,checkpoint)
- SELECT $1,s.shard,CASE WHEN $2 THEN s.seq ELSE coalesce(
+ INSERT INTO urdr_grants(name,shard,contract_id,checkpoint)
+ SELECT $1,s.shard,$4,CASE WHEN $2 THEN s.seq ELSE coalesce(
   (SELECT g.checkpoint FROM urdr_grants g WHERE g.name=$3 AND g.shard=s.shard),0) END FROM urdr_shards s
  LEFT JOIN existing e USING(shard) WHERE e.shard IS NULL OR e.unstarted
  ORDER BY s.shard ON CONFLICT(name,shard) DO UPDATE
- SET checkpoint=excluded.checkpoint,unstarted=false WHERE urdr_grants.unstarted
+ SET checkpoint=excluded.checkpoint,contract_id=excluded.contract_id,unstarted=false WHERE urdr_grants.unstarted
 )
 SELECT coalesce(max(handler_version),0) FROM existing`
 	var current uint64
-	var err error
-	if from == "" {
-		err = c.db.pool.QueryRow(ctx, start, name, r.GetFromNow(), from).Scan(&current)
-	} else {
-		// Check the source and copy its position from one snapshot.
-		err = c.db.runTx(ctx, func(tx pgx.Tx) error {
+	err = c.db.runTx(ctx, func(tx pgx.Tx) error {
+		var shards []int16
+		if from != "" {
+			// Check the source and copy its position from one snapshot.
 			var missing bool
 			if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM urdr_shards s
  LEFT JOIN urdr_grants g ON g.name=$1 AND g.shard=s.shard
@@ -465,39 +469,62 @@ SELECT coalesce(max(handler_version),0) FROM existing`
 			if missing {
 				return cellstate.SourceNotStarted(from)
 			}
-			shards, err := unstartedFailed(ctx, tx, name, from)
+			var err error
+			shards, err = unstartedFailed(ctx, tx, name, from)
 			if err != nil {
 				return err
 			}
-			if err := tx.QueryRow(ctx, start, name, false, from).Scan(&current); err != nil {
-				return err
-			}
-			var now time.Time
-			if err := tx.QueryRow(ctx, `SELECT clock_timestamp()`).Scan(&now); err != nil {
-				return err
-			}
-			for _, j := range shards {
-				parks, err := readParks(ctx, tx, j, from)
-				if err != nil {
-					return err
-				}
-				entries, err := readState(ctx, tx, int32(j), []string{cellstate.Failing(from)})
-				if err != nil {
-					return err
-				}
-				changes, err := parks.Copy(name, entries[cellstate.Failing(from)], now.UTC())
-				if err != nil {
-					return err
-				}
-				if err := applyStateTx(ctx, tx, v.ApplyStateRequest_builder{Shard: int32(j), Changes: changes}.Build()); err != nil {
-					return err
-				}
-			}
-			return nil
-		})
-		if connect.CodeOf(err) == connect.CodeFailedPrecondition {
-			return nil, err
 		}
+		if err := tx.QueryRow(ctx, start, name, r.GetFromNow(), from, contract.ID).Scan(&current); err != nil {
+			return err
+		}
+		var mismatch bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM urdr_grants WHERE name=$1 AND contract_id<>$2)`, name, contract.ID).Scan(&mismatch); err != nil {
+			return err
+		}
+		if mismatch {
+			return cellstate.ContractMismatch(name)
+		}
+		for _, id := range contract.Processors {
+			if _, err := tx.Exec(ctx, `INSERT INTO urdr_processors(processing_id,subscriber) VALUES ($1,$2) ON CONFLICT DO NOTHING`, id, name); err != nil {
+				return err
+			}
+			var owner string
+			if err := tx.QueryRow(ctx, `SELECT subscriber FROM urdr_processors WHERE processing_id=$1`, id).Scan(&owner); err != nil {
+				return err
+			}
+			if owner != name {
+				return cellstate.AlreadyOwned(id)
+			}
+		}
+		if len(shards) == 0 {
+			return nil
+		}
+		var now time.Time
+		if err := tx.QueryRow(ctx, `SELECT clock_timestamp()`).Scan(&now); err != nil {
+			return err
+		}
+		for _, j := range shards {
+			parks, err := readParks(ctx, tx, j, from)
+			if err != nil {
+				return err
+			}
+			entries, err := readState(ctx, tx, int32(j), []string{cellstate.Failing(from)})
+			if err != nil {
+				return err
+			}
+			changes, err := parks.Copy(name, entries[cellstate.Failing(from)], now.UTC())
+			if err != nil {
+				return err
+			}
+			if err := applyStateTx(ctx, tx, v.ApplyStateRequest_builder{Shard: int32(j), Changes: changes}.Build()); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if connect.CodeOf(err) == connect.CodeFailedPrecondition {
+		return nil, err
 	}
 	if err != nil {
 		return nil, storageError(err)
@@ -508,7 +535,7 @@ SELECT coalesce(max(handler_version),0) FROM existing`
 			return nil, err
 		}
 	}
-	return v.StartSubscriberResponse_builder{HandlerVersion: current}.Build(), nil
+	return v.StartSubscriberResponse_builder{HandlerVersion: current, ContractId: contract.ID}.Build(), nil
 }
 
 func (c *cell) SetHandlerVersion(ctx context.Context, r *v.SetHandlerVersionRequest) (*v.SetHandlerVersionResponse, error) {
@@ -538,8 +565,12 @@ func (c *cell) moveVersion(ctx context.Context, name string, next func(current u
 	err := c.db.runTx(ctx, func(tx pgx.Tx) error {
 		var current uint64
 		var paused bool
-		err := tx.QueryRow(ctx, `SELECT handler_version,paused FROM urdr_grants WHERE name=$1
- AND EXISTS(SELECT FROM urdr_grants WHERE name=$1 AND NOT unstarted) ORDER BY shard LIMIT 1 FOR UPDATE`, name).Scan(&current, &paused)
+		var contract string
+		err := tx.QueryRow(ctx, `SELECT handler_version,paused,contract_id FROM urdr_grants WHERE name=$1
+ AND EXISTS(SELECT FROM urdr_grants WHERE name=$1 AND NOT unstarted) ORDER BY shard LIMIT 1 FOR UPDATE`, name).Scan(&current, &paused, &contract)
+		if contract != "" {
+			return cellstate.ProtectedGroup()
+		}
 		if errors.Is(err, pgx.ErrNoRows) {
 			return cellstate.VersionUnchanged()
 		}

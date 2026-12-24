@@ -3,6 +3,7 @@ package cart
 
 import (
 	"context"
+	"log/slog"
 	"maps"
 	"slices"
 	"sync"
@@ -77,19 +78,19 @@ func summarizeCart(id string, c Cart) *cartv1.CartSummary {
 // skuIndex is local to this single-process example. Replay restores it on
 // startup. A multi-process deployment needs a shared durable destination.
 type skuIndex struct {
-	mu       sync.RWMutex
-	versions map[string]uint64
-	counts   map[string]int64
+	mu     sync.RWMutex
+	seen   map[string]bool
+	counts map[string]int64
 }
 
 func (idx *skuIndex) apply(_ context.Context, batch []urdr.Delivery[*cartv1.CartEvent]) error {
 	idx.mu.Lock()
 	defer idx.mu.Unlock()
 	for _, e := range batch {
-		if e.Version <= idx.versions[e.ID] {
+		if idx.seen[e.Position] {
 			continue
 		}
-		idx.versions[e.ID] = e.Version
+		idx.seen[e.Position] = true
 		var sku string
 		var delta int64
 		switch e.Event.WhichEvent() {
@@ -122,9 +123,17 @@ var _ cartv1connect.CartServiceHandler = (*Server)(nil)
 func New(s urdr.Cell, opts ...urdr.Option) (*urdr.App, urdr.Server) {
 	app := urdr.New(s, opts...)
 	carts := cartv1.NewCartStream[Cart](app)
-	index := &skuIndex{versions: map[string]uint64{}, counts: map[string]int64{}}
-	totals := urdr.NewReactor(app, "sku_index")
+	index := &skuIndex{seen: map[string]bool{}, counts: map[string]int64{}}
+	totals := urdr.NewView(app, "sku_index")
 	urdr.ObserveBatch(totals, carts, index.apply)
+
+	notifications := urdr.NewAction(app, "notifications")
+	urdr.On(notifications, carts, (*cartv1.CartEvent).GetItemAdded, "item-added-notice",
+		func(ctx context.Context, a urdr.ActionContext, e *cartv1.ItemAdded) error {
+			// A real destination must deduplicate this key. The log may repeat.
+			slog.InfoContext(ctx, "item added", "cart", a.ID, "sku", e.GetSku(), "key", a.Effect("notice"))
+			return nil
+		})
 	server := &Server{
 		cell: s,
 		CartServiceCommands: cartv1.BindCartServiceCommands(

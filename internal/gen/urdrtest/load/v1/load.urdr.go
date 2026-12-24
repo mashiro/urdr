@@ -103,7 +103,7 @@ func NewLoadServiceGetCartQuery[S urdr.State[S, E], E proto.Message](urdrStream 
 	return urdr.StateQuery(urdrStream, (*GetCartRequest).GetCartId, urdrRead, urdr.WithResponseVersion((*GetCartResponse).SetVersion))
 }
 
-// NewLoadServiceGetSkuTotalsQuery answers GetSkuTotals after the reactor
+// NewLoadServiceGetSkuTotalsQuery answers GetSkuTotals after the group or reactor
 // has reached the consistency token in its after (urdr.AwaitQuery).
 func NewLoadServiceGetSkuTotalsQuery(urdrAwaiter urdr.Awaiter, urdrQuery urdr.Handler[*GetSkuTotalsRequest, *GetSkuTotalsResponse]) urdr.Handler[*GetSkuTotalsRequest, *GetSkuTotalsResponse] {
 	return urdr.AwaitQuery(urdrAwaiter, (*GetSkuTotalsRequest).GetAfter, urdrQuery)

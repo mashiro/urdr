@@ -86,13 +86,13 @@ var _ tasksv1connect.TaskServiceHandler = (*Server)(nil)
 func New(s urdr.Cell, opts ...urdr.Option) (*urdr.App, urdr.Server) {
 	app := urdr.New(s, opts...)
 	tasks := tasksv1.NewTaskStream[Task](app)
-	// A reactor runs side effects in the background, at least once per
+	// An Action runs side effects in the background, at least once per
 	// event: here it only logs, where an application would send a mail or
 	// call another service, passing the key for it to drop repeats.
-	notifier := urdr.NewReactor(app, "notifier")
-	urdr.ReactTo(notifier, tasks, (*tasksv1.TaskEvent).GetCompleted,
-		func(ctx context.Context, r urdr.Reaction[*tasksv1.TaskEvent], _ *tasksv1.Completed) error {
-			slog.InfoContext(ctx, "tasks: a task is done", "task", r.ID, "idempotency_key", r.IdempotencyKey("done-notice"))
+	notifier := urdr.NewAction(app, "notifier")
+	urdr.On(notifier, tasks, (*tasksv1.TaskEvent).GetCompleted, "task-completed",
+		func(ctx context.Context, r urdr.ActionContext, _ *tasksv1.Completed) error {
+			slog.InfoContext(ctx, "tasks: a task is done", "task", r.ID, "idempotency_key", r.Effect("done-notice"))
 			return nil
 		})
 

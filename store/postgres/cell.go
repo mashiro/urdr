@@ -79,7 +79,8 @@ func (c *cell) initialize(ctx context.Context) error {
 	// Even ADD COLUMN IF NOT EXISTS takes an exclusive table lock.
 	var ready bool
 	if err := c.db.pool.QueryRow(ctx, `SELECT to_regclass('urdr_cell_state') IS NOT NULL
- AND ARRAY['paused','unstarted','epoch','failed','catch_up'] <@ ARRAY(
+ AND to_regclass('urdr_processors') IS NOT NULL
+ AND ARRAY['contract_id','paused','unstarted','epoch','failed','catch_up'] <@ ARRAY(
  SELECT attname::text FROM pg_attribute WHERE attrelid = to_regclass('urdr_grants') AND NOT attisdropped)`).Scan(&ready); err != nil || ready {
 		return err
 	}
@@ -92,6 +93,10 @@ func (c *cell) initialize(ctx context.Context) error {
  PRIMARY KEY(shard,key))`); err != nil {
 			return err
 		}
+		if _, err := tx.Exec(ctx, `CREATE TABLE IF NOT EXISTS urdr_processors (
+ processing_id text COLLATE "C" PRIMARY KEY, subscriber text COLLATE "C" NOT NULL)`); err != nil {
+			return err
+		}
 		// Creating grants and importing legacy progress commit together.
 		var initialized bool
 		if err := tx.QueryRow(ctx, "SELECT to_regclass('urdr_grants') IS NOT NULL").Scan(&initialized); err != nil {
@@ -102,6 +107,7 @@ func (c *cell) initialize(ctx context.Context) error {
  ADD COLUMN IF NOT EXISTS unstarted boolean NOT NULL DEFAULT false,
  ADD COLUMN IF NOT EXISTS epoch int8 NOT NULL DEFAULT 0,
  ADD COLUMN IF NOT EXISTS failed boolean NOT NULL DEFAULT false,
+ ADD COLUMN IF NOT EXISTS contract_id text NOT NULL DEFAULT '',
  ADD COLUMN IF NOT EXISTS handler_version int8 NOT NULL DEFAULT 0,
  ADD COLUMN IF NOT EXISTS blocked_until timestamptz,
  ADD COLUMN IF NOT EXISTS parked int8 NOT NULL DEFAULT 0,
@@ -121,6 +127,7 @@ func (c *cell) initialize(ctx context.Context) error {
  name text NOT NULL, shard int2 NOT NULL, checkpoint int8 NOT NULL DEFAULT 0,
  paused boolean NOT NULL DEFAULT false, unstarted boolean NOT NULL DEFAULT false, epoch int8 NOT NULL DEFAULT 0,
  failed boolean NOT NULL DEFAULT false,
+ contract_id text NOT NULL DEFAULT '',
  handler_version int8 NOT NULL DEFAULT 0,
  blocked_until timestamptz, parked int8 NOT NULL DEFAULT 0, retry_at timestamptz, shard_turn boolean NOT NULL DEFAULT false, catch_up jsonb,
  grant_id text, end_seq int8, issued_at timestamptz, expires_at timestamptz,

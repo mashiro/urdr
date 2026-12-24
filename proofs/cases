@@ -11,6 +11,7 @@ Domain-cursor Covered
 Domain-id Original
 Domain-normal pass
 Domain-resize Original
+Grants-contract Fenced
 Grants-early Covered
 Grants-late Fenced
 Grants-normal pass

@@ -66,6 +66,9 @@ func (c *Cluster) ApplyState(ctx context.Context, r *v.ApplyStateRequest) (*v.Ap
 func (c *Cluster) applyState(r *v.ApplyStateRequest) (*v.ApplyStateResponse, error) {
 	j := r.GetShard()
 	if name := r.GetSubscriber(); name != "" {
+		if r.HasGeneration() && c.contractID(name) != "" {
+			return nil, cellstate.ProtectedGroup()
+		}
 		if err := cellstate.CheckSubscriber(c.state[0][cellstate.GenerationKey(name)], r); err != nil {
 			return nil, err
 		}

@@ -34,7 +34,7 @@ func (c *testClock) Now() time.Time      { return time.Unix(0, c.ns.Load()) }
 func (c *testClock) Set(t time.Time)     { c.ns.Store(t.UnixNano()) }
 func (c *testClock) Add(d time.Duration) { c.ns.Add(int64(d)) }
 
-// openCart binds a two-shard cart gateway to one durable layout-19 database.
+// openCart binds a two-shard cart gateway to one durable layout-20 database.
 func openCart(path, domain, source string) (*gateway, error) {
 	return openGateway(path, domain, source, 2)
 }
@@ -536,7 +536,7 @@ func TestShardBoundary(t *testing.T) {
 		t.Fatal(e)
 	}
 	for _, j := range []int{255, 0} {
-		d, e := g.pullDelivery(ctx, "reader", 0, 0, j)
+		d, e := g.pullDelivery(ctx, v.PullDeliveryRequest_builder{Subscriber: "reader", MaxParked: 0}.Build(), j)
 		p := d.GetGrant()
 		if e != nil || len(p.GetRecords()) != 1 || g.shard(streamRef(p.GetRecords()[0])) != j {
 			t.Fatal(j, p, e)

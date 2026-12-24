@@ -1134,15 +1134,60 @@ and the application suite in `tests/` for each adapter.
 See [Independent storage service](#independent-storage-service) for the
 configuration handshake, position functions and RPC behavior.
 
+## Views and Actions
+
+Use a View for a read model and an Action for external effects. Each has
+its own checkpoint, pause, retries and initial position. Use `Only` or
+`Except` to run them in separate processes. The default start is
+`FromBeginning()`. Use `WithStart(FromNow())` for future events only.
+The first successful start fixes the position. A restart never resets it.
+
+```go
+notices := urdr.NewAction(app, "notifications", urdr.WithWorkers(4))
+urdr.On(notices, carts, (*cartv1.CartEvent).GetItemAdded, "item-added-notice",
+    func(ctx context.Context, a urdr.ActionContext, e *cartv1.ItemAdded) error {
+        return inbox.Deliver(ctx, a.Effect("notice"), a.ID, e.GetSku())
+    })
+```
+
+Here `inbox` is application code. It must accept the same key and request
+on a retry and return success for a completed duplicate. Use a stable
+destination and payload from the event. For several writes of the same
+kind use `a.ItemEffect("notice", itemID)` with a stable item ID. Do not
+use a loop index that may change on retry. `a.Position()` identifies the
+event. `a.ID`, `a.Type` and `a.Version` identify the stream and its version.
+
+The processing ID (`"item-added-notice"`) is unique across Actions in
+one Cell. Register up to 256 handlers per group. Use generated case
+getters with `On` and `ObserveTo`. Handlers of an Action run in order.
+A failure can repeat earlier effects. Give independent work separate
+groups. A View accepts one observer per stream type or a single batch
+observer. Use `urdrtest.React` to exercise either group without a database.
+
+A fixed group has an immutable registration. Use `WithHandlerVersion(n)`
+to declare a code revision, including changes to upcasting or destination
+semantics. A different revision refuses to start under the same name.
+Batch and single-event registration cannot be interchanged. By default a
+failed stream may be parked while others advance. Use `WithMaxParked(0)`
+to stop the entire shard at a failure. This choice is fixed. Positive
+parking limits, worker counts and retry delays can change. The Cell cannot detect changes
+inside Go functions. There is no operation to transfer a processing ID.
+See [operating fixed groups](OPERATIONS.md#operating-fixed-groups).
+
+All handlers are required. `WithGiveUpAfter` and `FromReactor` panic at
+registration. Returning `urdr.Skip` counts as a failure. Pause stops new
+grants and allows outstanding work to finish. Use a Reactor for workflows
+that need steps, commands, timers or mutable handler versions.
+
 ## Application-owned read models
 
 The PostgreSQL connection passed to urdr is for urdr's state. An application
 can keep a read model anywhere that can accept a write, including a remote
-service. Register a handler on a reactor before migration. Only the handler
+service. Register a handler on a View before migration. Only the handler
 needs access to the destination.
 
 ```go
-indexer := urdr.NewReactor(app, "cart-search")
+indexer := urdr.NewView(app, "cart-search")
 index := func(ctx context.Context, d urdr.Delivery[*cartv1.CartEvent]) error {
     return search.Apply(ctx, d.Position, d.ID, d.Event)
 }
@@ -1158,12 +1203,12 @@ older or equal stream versions. See
 and replay. Never sort it. Handlers for different shards can run
 concurrently.
 
-The reactor handles worker placement, retries and checkpoints. Return an
+The View handles worker placement, retries and checkpoints. Return an
 error to retry. `indexer.Await(ctx, result.Token)` and generated queries
-with an `after` field can wait on this reactor. The wait covers the
-handler's acknowledgement, including any skips. If the handler enqueues
-work, the wait covers enqueueing only. Do not skip failed writes when a
-query requires every change.
+with an `after` field wait for progress. Filtered events and events before
+the initial position may already have passed. This wait cannot verify
+the contents of the destination. If the handler enqueues work, the wait
+covers enqueueing only.
 
 To handle a single event case without writing a `switch`, use `ObserveTo`:
 
@@ -1174,10 +1219,10 @@ urdr.ObserveTo(indexer, carts, (*cartv1.CartEvent).GetItemAdded,
     })
 ```
 
-For batches, use a dedicated reactor with one handler:
+For batches, use a dedicated View with one handler.
 
 ```go
-indexer := urdr.NewReactor(app, "cart-index")
+indexer := urdr.NewView(app, "cart-index")
 apply := func(ctx context.Context, batch []urdr.Delivery[*cartv1.CartEvent]) error {
     return index.Apply(ctx, batch)
 }
