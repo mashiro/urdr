@@ -1530,7 +1530,7 @@ need them — never in `urdr`, `store` or `publish`.
 
 | Package | Contents |
 | --- | --- |
-| `github.com/mashiro/urdr` | Core CQRS + ES API: `App`, `Stream`, `Command`, `Observe`, `ObserveTo`, `ObserveBatch`, `ApplyOnce`, `Receipts`, `NewTrackedView`, `ProjectBatch`, `AppliedQuery`, `ViewStore`, `Cell`, `CellSetup`, `CellSubscribers`, `CellInspect`, `CellState`, `CellAtomic`, `Connect`, `Run`, `RunContext`, `Config`, `Server`, `Unique`, `UniqueTx`, `StreamRef`, `Reactor`, `Relay`, `StateQuery`, `AwaitQuery`, `Awaiter`, `Paginate`, `ServeEvents`, `Expose`, `Authorized`, `AdminServer`, `WithCloser`, `ErrClosed`, `TokenExpired`, `BeforeRestore` |
+| `github.com/mashiro/urdr` | Core CQRS + ES API: `App`, `Stream`, `Command`, `Observe`, `ObserveTo`, `ObserveBatch`, `ApplyOnce`, `Receipts`, `NewTrackedView`, `ProjectBatch`, `AppliedQuery`, `ViewStore`, `ViewOmissionStore`, `Cell`, `CellSetup`, `CellSubscribers`, `CellInspect`, `CellState`, `CellAtomic`, `Connect`, `Run`, `RunContext`, `Config`, `Server`, `Unique`, `UniqueTx`, `StreamRef`, `Reactor`, `Relay`, `StateQuery`, `AwaitQuery`, `Awaiter`, `Paginate`, `ServeEvents`, `Expose`, `Authorized`, `AdminServer`, `WithCloser`, `ErrClosed`, `TokenExpired`, `BeforeRestore` |
 | `github.com/mashiro/urdr/store` | Values shared by adapters including `StreamRef`, `Record`, `UniqueOp` and `Position` |
 | `github.com/mashiro/urdr/store/postgres` | PostgreSQL Cell (`pgx/v5`) with `Open`, `Driver`, `NewCell`, `Option`, `WithShards`, `WithOutcomeRetention`, `WithTokenLifetime`, `OpenRecovery` |
 | `github.com/mashiro/urdr/store/foundationdb` | FoundationDB cluster client (cgo and native client) with `Open`, `Driver`, `OpenDomain`, `Option`, `OpenRecovery` |
@@ -2577,8 +2577,8 @@ that [rebuilds the View](OPERATIONS.md#operating-tracked-views).
 
 The query notices a change of the public generation, also while it waits. The
 trouble of the other generation, such as a halted lane, does not reach it. urdr
-has no operation yet that makes another generation public, removes an old one or
-marks an update as omitted.
+has no operator command yet to switch the public generation, remove an old
+one or skip a tracked update.
 
 **Another database.** Implement `urdr.ViewStore` for its transaction type. The
 [source](../receipts/postgres/views.go) of `receipts/postgres` can serve as a
@@ -2589,6 +2589,13 @@ a Cell. `Publish` and `Claim` must fail for a generation of another epoch, and
 lock both records against changes until the transaction ends. A snapshot must
 include every commit that finished before it began, so do not point it at a
 replica that lags behind.
+
+The optional `urdr.ViewOmissionStore` extends `ViewStore` with `Omit`.
+In the public generation, `Omit` and `Claim` compete for the same record.
+The first transaction to commit decides the result. Retrying `Omit` returns
+that result, even if an update won. This is only the application database
+part of a skip. Never call it to skip a failed delivery. The Cell cannot
+yet reserve a tracked event or reconcile its progress with that decision.
 
 The evidence takes one record per event and generation. Keep it as long as the
 generation's tables. The [orders example](../examples/orders/orders.go) shows a

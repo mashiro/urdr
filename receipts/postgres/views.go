@@ -32,7 +32,7 @@ var ViewSchema string
 //	list := urdr.NewTrackedView(app, "order-list", "v1", views)
 type Views struct{ pool *pgxpool.Pool }
 
-var _ urdr.ViewStore[pgx.Tx] = (*Views)(nil)
+var _ urdr.ViewOmissionStore[pgx.Tx] = (*Views)(nil)
 
 // NewViews returns the evidence in the tables of ViewSchema, which the pool's
 // search path must find.
@@ -107,10 +107,8 @@ func (s *Views) Register(ctx context.Context, tx pgx.Tx, g urdr.ViewGeneration) 
 // Publish makes g public unless the View has a public generation. The row of the
 // View orders those who publish its first one.
 func (s *Views) Publish(ctx context.Context, tx pgx.Tx, g urdr.ViewGeneration) error {
-	if found, err := tx.Exec(ctx, holdGeneration, g.View, g.Name, g.ID, g.Source, g.Epoch, g.Contract); err != nil {
+	if err := lockGeneration(ctx, tx, g); err != nil {
 		return err
-	} else if found.RowsAffected() == 0 {
-		return errNotHeld(g)
 	}
 	_, err := tx.Exec(ctx, `INSERT INTO urdr_views (view, public_id) VALUES ($1, $2) ON CONFLICT (view) DO NOTHING`, g.View, g.ID)
 	return err
@@ -120,6 +118,15 @@ func (s *Views) Publish(ctx context.Context, tx pgx.Tx, g urdr.ViewGeneration) e
 // of its source. It keeps both from changing until the transaction ends.
 const holdGeneration = `SELECT FROM urdr_view_generations g JOIN urdr_view_sources s USING (source, epoch)
 	WHERE g.view = $1 AND g.generation = $2 AND g.id = $3 AND source = $4 AND epoch = $5 AND g.contract = $6 FOR SHARE`
+
+func lockGeneration(ctx context.Context, tx pgx.Tx, g urdr.ViewGeneration) error {
+	if found, err := tx.Exec(ctx, holdGeneration, g.View, g.Name, g.ID, g.Source, g.Epoch, g.Contract); err != nil {
+		return err
+	} else if found.RowsAffected() == 0 {
+		return errNotHeld(g)
+	}
+	return nil
+}
 
 func errNotHeld(g urdr.ViewGeneration) error {
 	return fmt.Errorf("postgres: this database does not hold generation %q of View %q in the epoch and as this process registered it: restart the process", g.Name, g.View)
@@ -154,6 +161,39 @@ func (s *Views) Claim(ctx context.Context, tx pgx.Tx, g urdr.ViewGeneration, pos
 	return fresh, err
 }
 
+// Omit records a prohibition under the same key as Claim. The generation
+// must be public and still belong to the current epoch of the source.
+func (s *Views) Omit(ctx context.Context, tx pgx.Tx, g urdr.ViewGeneration, position string) (urdr.ViewResult, error) {
+	if err := lockGeneration(ctx, tx, g); err != nil {
+		return 0, err
+	}
+	found, err := tx.Exec(ctx, `SELECT FROM urdr_views WHERE view = $1 AND public_id = $2 FOR SHARE`, g.View, g.ID)
+	if err != nil {
+		return 0, err
+	}
+	if found.RowsAffected() == 0 {
+		return 0, fmt.Errorf("postgres: generation %q of View %q is not public", g.Name, g.View)
+	}
+
+	inserted, err := tx.Exec(ctx, `INSERT INTO urdr_view_results (view, generation_id, position, result)
+		VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING`, g.View, g.ID, position, resultNames[urdr.ViewOmitted])
+	if err != nil {
+		return 0, err
+	}
+	if inserted.RowsAffected() == 1 {
+		return urdr.ViewOmitted, nil
+	}
+
+	// Read in a new statement. A competing transaction may have committed
+	// after the INSERT took its snapshot.
+	var stored string
+	if err := tx.QueryRow(ctx, `SELECT result FROM urdr_view_results
+		WHERE view = $1 AND generation_id = $2 AND position = $3`, g.View, g.ID, position).Scan(&stored); err != nil {
+		return 0, err
+	}
+	return viewResult(stored)
+}
+
 // Evidence reads the epoch of own's source, the View's public generation, the
 // generation of own's name and the results of the positions.
 func (s *Views) Evidence(ctx context.Context, tx pgx.Tx, own urdr.ViewGeneration, positions []string) (urdr.ViewEvidence, error) {
@@ -182,15 +222,22 @@ func (s *Views) Evidence(ctx context.Context, tx pgx.Tx, own urdr.ViewGeneration
 	}
 	var position, stored string
 	_, err = pgx.ForEachRow(rows, []any{&position, &stored}, func() error {
-		for result, name := range resultNames {
-			if name == stored {
-				e.Results[position] = result
-				return nil
-			}
+		result, err := viewResult(stored)
+		if err == nil {
+			e.Results[position] = result
 		}
-		return fmt.Errorf("postgres: unknown result %q", stored)
+		return err
 	})
 	return e, err
 }
 
 var resultNames = map[urdr.ViewResult]string{urdr.ViewApplied: "applied", urdr.ViewOmitted: "omitted"}
+
+func viewResult(stored string) (urdr.ViewResult, error) {
+	for result, name := range resultNames {
+		if name == stored {
+			return result, nil
+		}
+	}
+	return 0, fmt.Errorf("postgres: unknown result %q", stored)
+}

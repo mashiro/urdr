@@ -12,6 +12,7 @@ import (
 
 	"connectrpc.com/connect/v2"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/mashiro/urdr"
 	"github.com/mashiro/urdr/receipts/postgres"
@@ -158,8 +159,11 @@ func TestViewsClaimEachPositionOnce(t *testing.T) {
 	if got := evidence(t, s, "list", "v1", "a").Results; len(got) != 0 {
 		t.Errorf("a failed update left the results %v", got)
 	}
-	if _, err := pool.Exec(t.Context(), `INSERT INTO urdr_view_results VALUES ('list', 'first', 'omitted', 'omitted')`); err != nil {
+	if err := publish(t, s, first); err != nil {
 		t.Fatal(err)
+	}
+	if got, err := omit(t.Context(), s, first, "omitted"); err != nil || got != urdr.ViewOmitted {
+		t.Fatal(got, err)
 	}
 	// Positions can differ in case alone, and an omitted one is never fresh.
 	if got, err := claim(first, nil, "a", "A", "omitted"); err != nil || !slices.Equal(got, []string{"A", "a"}) {
@@ -389,5 +393,161 @@ func TestViewsSnapshotIsOnePointInTimeAndReadOnly(t *testing.T) {
 		}); connect.CodeOf(err) != want {
 			t.Errorf("%s: %v, want the code %v", query, err, want)
 		}
+	}
+}
+
+func omit(ctx context.Context, s urdr.ViewOmissionStore[pgx.Tx], g urdr.ViewGeneration, position string) (result urdr.ViewResult, err error) {
+	err = s.Transact(ctx, func(tx pgx.Tx) (err error) {
+		result, err = s.Omit(ctx, tx, g, position)
+		return err
+	})
+	return result, err
+}
+
+func TestViewsOmitOnlyInThePublicGeneration(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool := open(t, postgres.ViewSchema)
+	s := postgres.NewViews(pool)
+	first := register(t, s, generation("v1", "first"))
+	candidate := register(t, s, generation("v2", "second"))
+	reject := func(g urdr.ViewGeneration) {
+		t.Helper()
+		if _, err := omit(ctx, s, g, "a"); err == nil {
+			t.Errorf("omitted for %+v", g)
+		}
+		if results := evidence(t, s, first.View, first.Name, "a").Results; len(results) != 0 {
+			t.Fatalf("failed omission left %v", results)
+		}
+	}
+	reject(first)
+	if err := publish(t, s, first); err != nil {
+		t.Fatal(err)
+	}
+	reject(candidate)
+	wrong := first
+	wrong.Contract += "!"
+	reject(wrong)
+	reject(generation("v2", "first"))
+	reject(generation("v1", "other"))
+	wrong = first
+	wrong.Source = "other"
+	reject(wrong)
+	wrong = first
+	wrong.Epoch = "other"
+	reject(wrong)
+	// Each of the three records must remain stable through commit.
+	if err := s.Transact(ctx, func(tx pgx.Tx) error {
+		if _, err := s.Omit(ctx, tx, first, "b"); err != nil {
+			return err
+		}
+		for _, query := range []string{
+			"SELECT FROM urdr_views FOR UPDATE NOWAIT",
+			"SELECT FROM urdr_view_generations WHERE generation = 'v1' FOR UPDATE NOWAIT",
+			"SELECT FROM urdr_view_sources FOR UPDATE NOWAIT",
+		} {
+			_, err := pool.Exec(ctx, query)
+			var lock *pgconn.PgError
+			if !errors.As(err, &lock) || lock.Code != "55P03" {
+				return fmt.Errorf("%s should have conflicted, got %v", query, err)
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetEpoch(ctx, first.Source, "new"); err != nil {
+		t.Fatal(err)
+	}
+	reject(first)
+}
+
+func TestViewsRaceAnOmissionWithAnUpdate(t *testing.T) {
+	t.Parallel()
+	pool := open(t, postgres.ViewSchema)
+	s := postgres.NewViews(pool)
+	g := register(t, s, generation("v1", "first"))
+	if err := publish(t, s, g); err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		name                string
+		omitFirst, rollback bool
+		want                urdr.ViewResult
+	}{
+		{"apply", false, false, urdr.ViewApplied},
+		{"undo apply", false, true, urdr.ViewOmitted},
+		{"omit", true, false, urdr.ViewOmitted},
+		{"undo omission", true, true, urdr.ViewApplied},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			pos := test.name
+			tx, err := pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = tx.Rollback(context.Background()) }()
+			if test.omitFirst {
+				if got, err := s.Omit(ctx, tx, g, pos); err != nil || got != urdr.ViewOmitted {
+					t.Fatal(got, err)
+				}
+			} else if fresh, err := s.Claim(ctx, tx, g, []string{pos}); err != nil || len(fresh) != 1 {
+				t.Fatal(fresh, err)
+			}
+			done := make(chan error, 1)
+			go func() {
+				if !test.omitFirst {
+					got, err := omit(ctx, s, g, pos)
+					if err == nil && got != test.want {
+						err = fmt.Errorf("omission got %v, want %v", got, test.want)
+					}
+					done <- err
+					return
+				}
+				done <- s.Transact(ctx, func(other pgx.Tx) error {
+					fresh, err := s.Claim(ctx, other, g, []string{pos})
+					if err == nil && (len(fresh) == 1) != test.rollback {
+						return fmt.Errorf("fresh positions %v, rollback %v", fresh, test.rollback)
+					}
+					return err
+				})
+			}()
+			// Wait for a real conflict on the result key before ending the first transaction.
+			for {
+				select {
+				case err := <-done:
+					t.Fatalf("second transaction returned before the first ended: %v", err)
+				default:
+				}
+				var waiting bool
+				if err := tx.QueryRow(ctx, `SELECT EXISTS (
+                    SELECT FROM pg_locks WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid))
+                )`).Scan(&waiting); err != nil {
+					t.Fatal(err)
+				}
+				if waiting {
+					break
+				}
+			}
+			if test.rollback {
+				err = tx.Rollback(ctx)
+			} else {
+				err = tx.Commit(ctx)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := <-done; err != nil {
+				t.Fatal(err)
+			}
+			if got, err := omit(ctx, s, g, pos); err != nil || got != test.want {
+				t.Fatal("retry", got, err)
+			}
+			if got := evidence(t, s, g.View, g.Name, pos).Results[pos]; got != test.want {
+				t.Fatalf("stored %v, want %v", got, test.want)
+			}
+		})
 	}
 }

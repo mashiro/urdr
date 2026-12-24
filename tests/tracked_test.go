@@ -411,7 +411,18 @@ func TestAnOmittedUpdateNeverCommits(t *testing.T) {
 	_, open := testStore(t)
 	p := process(b, open(), "v1", nil).migrated(t)
 	token := p.put(t, "1", 7)
-	b.exec(t, `INSERT INTO urdr_view_results SELECT view, id, $1, 'omitted' FROM urdr_view_generations`, endOf(t, token))
+	pos := endOf(t, token)
+	ctx := t.Context()
+	if err := b.Transact(ctx, func(tx pgx.Tx) error {
+		e, err := b.Evidence(ctx, tx, urdr.ViewGeneration{View: "ledger", Name: "v1"}, nil)
+		if err != nil {
+			return err
+		}
+		_, err = b.Omit(ctx, tx, e.Generation, pos)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
 	p.wantRefused(t, token, urdr.AppliedOmitted, connect.CodeFailedPrecondition)
 	urdrtest.Run(t, p.app)
 	if err := p.view.Await(awaitCtx(t), token); err != nil {

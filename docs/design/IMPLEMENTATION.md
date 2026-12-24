@@ -45,7 +45,6 @@ The [Quint models](../../proofs/README.md) check separate assumptions.
   rollback, redelivery and snapshot reads. [Restore and expiry tests](../../tests/tracked_restore_test.go)
   cover a query that is waiting when its evidence becomes invalid. The
   generation also records the [conversion version](../../tests/tracked_test.go).
-  Reading an omission does not yet let an operator record one.
 - [ ] §§3.2–3.3. [Emission checks](../../internal/emission/check.go) cover
   new decisions, including rejections, and [changes](../../emission_change.go)
   can rebuild claims. [Cell tests](../../celltest/emission.go) and
@@ -63,8 +62,11 @@ The [Quint models](../../proofs/README.md) check separate assumptions.
   shard. [Parking tests](../../tests/parked_test.go) exercise isolation and
   the full lane. Still bound attempts per destination and verify recovery
   during a total outage.
-- [ ] §§4.3, 5.1. Keep late work from undoing a skip. Verify copied
-  starts, mixed obligations, reservations and recorded prohibitions.
+- [ ] §§4.3, 5.1. The [application store](../../receipts/postgres/views.go)
+  can record an omission. [Concurrent transactions](../../receipts/postgres/views_test.go)
+  show that a late update cannot undo it. Operator skips still need Cell
+  reservations, checks on dependent work, a record outside the backup and
+  reconciliation of subscriber progress. Verify copied starts and mixed obligations.
 - [ ] §§5.2–5.4. Replace and split owners with a durable boundary. Test
   paused transfers, delayed releases, outstanding grants, parked work,
   rollback with old writers and changes in dependencies.
