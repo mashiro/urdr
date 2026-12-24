@@ -189,7 +189,11 @@ past their original due time.
 A scheduled command that is not decided stays scheduled and is tried again
 with a growing delay, whatever the code of its error is. `urdr scheduled`
 shows it. When its error can never go away, such as a value that another
-stream keeps for good, remove it with `urdr unschedule`.
+stream keeps for good, remove it with `urdr unschedule`. A schedule also
+keeps the target rules of the command. After a deployment that changes them,
+only a process with the old rules runs it. Keep one until these schedules are
+done, or remove them and schedule the commands again. First check whether the
+command was already decided.
 
 A PostgreSQL Cell refuses a database containing legacy steps, timers,
 scheduled commands, failures, skips or operator requests. Keep such a

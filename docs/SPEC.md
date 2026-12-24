@@ -332,7 +332,8 @@ it commits. Ordinary calls retain their lookup order.
 - **Process managers and timers**. Reactions send deduplicated commands
   and change named timers before Ack. A command that was not decided, such as
   one with a conflict over a unique value, is tried again. A timer ends with a
-  recorded decision or a command that can never run. An older event cannot reverse a
+  recorded decision or a command that can never run. It runs only under the
+  target rules it was scheduled with. An older event cannot reverse a
   newer timer change. Positions decide within a shard. Across shards,
   recorded time decides and clock skew can affect the result. A cancelled
   or completed timer retains its last change without its payload.

@@ -91,8 +91,8 @@ func ChangeTimer(ctx context.Context, c Storage, name, pos string, at time.Time,
 }
 
 // Schedule records a schedule for an application command ID. When the ID
-// already holds one, it returns nil if that is the same command at the same
-// time, and store.ErrScheduled if not. It reads only in that case.
+// already holds one, it returns nil if that is the same command, with the
+// same target rules, at the same time, and store.ErrScheduled if not. It reads only in that case.
 func Schedule(ctx context.Context, c Storage, sc store.Scheduled) error {
 	key := "timer//" + sc.Key
 	j := TimerShard(c, key)
@@ -108,7 +108,7 @@ func Schedule(ctx context.Context, c Storage, sc store.Scheduled) error {
 			return err
 		}
 		if held := old.Schedule; held != nil {
-			if held.Command == sc.Command && held.Due.Equal(sc.Due) && bytes.Equal(held.Data, sc.Data) {
+			if held.Command == sc.Command && held.Due.Equal(sc.Due) && bytes.Equal(held.Data, sc.Data) && held.TargetRules == sc.TargetRules {
 				return nil
 			}
 			return store.ErrScheduled

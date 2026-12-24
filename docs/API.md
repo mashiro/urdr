@@ -436,8 +436,10 @@ money from A to B, and version 2 reads the target from another field, which
 says C. A request that was sent to version 1 and got no answer is refused by
 version 2 with `ReasonTargetRulesChanged`. It may have been decided on B. Keep
 a server with the old rules until its requests are settled, or make the change
-a new RPC. To look the decision up in the new version, register a second
-command with the old accessors and `WithTargetRules` under the old name.
+a new RPC. An App takes one command for each request message. To look the
+decision up in a process of the new version, bind a command with the old
+accessors and the old `WithTargetRules` name in a second App on the same Cell.
+Scheduled commands keep their target rules in the same way.
 
 Renaming a field changes nothing, because the rules name field numbers. The
 stream types and the use of `WithNewID` are part of the rules. With an empty

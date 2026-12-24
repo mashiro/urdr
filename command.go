@@ -329,6 +329,11 @@ func (c *Command[S, C]) bind(opts []CommandOption[C], types ...string) *Command[
 			fail(span, err)
 			return ctx, engine.Failure(err)
 		}
+		if s.TargetRules != c.rules {
+			err := refusal(connect.CodeFailedPrecondition, ReasonTargetRulesChanged, "the command was scheduled for the target rules %q and this process has %q", s.TargetRules, c.rules)
+			fail(span, err)
+			return ctx, err
+		}
 		_, err := c.execute(withOrigin(ctx, s.Origin), m, s.Key, true)
 		if err != nil && !decision.Final(err) {
 			fail(span, err)
@@ -640,8 +645,10 @@ func accepted(name string, rejected *connect.Error, err error) error {
 // nothing when it is due. The schedule ends when the command was accepted or
 // its rejection recorded, or when it can never run because its stream was
 // deleted or its id taken. After any other error, such as the conflict of a
-// Unique claim, it is tried again later. A command that names no stream id and has no
-// WithNewID is InvalidArgument at once.
+// Unique claim, it is tried again later. So is a command whose target rules
+// (WithTargetRules) changed since it was scheduled: it stays until a process
+// with its rules runs it, or Unschedule removes it. A command that names no
+// stream id and has no WithNewID is InvalidArgument at once.
 func (c *Command[S, C]) ScheduleAt(ctx context.Context, id string, at time.Time, cmd C) error {
 	if id == "" {
 		return connect.NewError(connect.CodeInvalidArgument, "a scheduled command needs an id")
@@ -662,7 +669,7 @@ func (c *Command[S, C]) ScheduleAt(ctx context.Context, id string, at time.Time,
 		return engine.Failure(err)
 	}
 	sc := store.Scheduled{
-		Key: appKey(id), Command: c.name, Data: data, Due: at, TraceContext: traceparent(ctx), Origin: originFrom(ctx),
+		Key: appKey(id), Command: c.name, Data: data, TargetRules: c.rules, Due: at, TraceContext: traceparent(ctx), Origin: originFrom(ctx),
 	}
 
 	err = cellstate.Schedule(ctx, c.app.cell, sc)
@@ -707,7 +714,7 @@ func (c *Command[S, C]) Schedule(ctx context.Context, cause Cause, id string, at
 		return err
 	}
 	rc.changeTimer(c.name, id, &store.Scheduled{
-		Key: key, Command: c.name, Data: data, Due: at, TraceContext: traceparent(ctx), Origin: rc.origin,
+		Key: key, Command: c.name, Data: data, TargetRules: c.rules, Due: at, TraceContext: traceparent(ctx), Origin: rc.origin,
 	})
 	return nil
 }

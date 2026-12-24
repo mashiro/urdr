@@ -10,7 +10,9 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/mashiro/urdr"
+	"github.com/mashiro/urdr/internal/cellstate"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
+	"github.com/mashiro/urdr/store"
 	"github.com/mashiro/urdr/urdrtest"
 )
 
@@ -55,6 +57,39 @@ func TestAScheduledCommandOutlastsAConflict(t *testing.T) {
 	if got := scheduled(t, f); got != 0 {
 		t.Errorf("%d timers are left", got)
 	}
+}
+
+// TestAScheduledCommandKeepsItsTargets deploys other target rules between the
+// time a command is scheduled and the time it is due.
+func TestAScheduledCommandKeepsItsTargets(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	f := newFixture(t)
+	toB := transferTo(f, "v1", (*testv1.TransferRequest).GetToId)
+	f.migrate(t)
+	if _, err := f.deposit.Execute(ctx, depositReq("a", 10)); err != nil {
+		t.Fatal(err)
+	}
+	if err := toB.ScheduleAt(ctx, "later", time.Now(), transferReq("a", "b", 3)); err != nil {
+		t.Fatal(err)
+	}
+	next := newFixtureFor(f.db, f.another)
+	transferTo(next, "v2", func(*testv1.TransferRequest) string { return "c" })
+	nextCtx, stop := context.WithCancel(ctx)
+	ended := make(chan struct{})
+	go func() { defer close(ended); next.app.Run(nextCtx) }()
+	eventually(t, "the new rules refuse the command", func() bool {
+		waiting, err := cellstate.Schedules(ctx, f.cell, store.ScheduleFilter{})
+		return err == nil && len(waiting) == 1 && waiting[0].Attempts > 0
+	})
+	stop()
+	<-ended
+	if got := f.balance(t, "c"); got != 0 {
+		t.Errorf("the new rules moved %d to c", got)
+	}
+	// The old rules still run it.
+	urdrtest.Run(t, f.app)
+	eventually(t, "the old rules run the command", func() bool { return f.balance(t, "b") == 3 })
 }
 
 // TestAPreparedRequestIsForExecute sends one where urdr names the command.
