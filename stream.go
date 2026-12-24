@@ -407,10 +407,19 @@ func WithIgnoredSubscribers(names ...string) DeleteOption {
 // Delete permanently deletes a stream's events, snapshots, unique claims, and
 // steps once every started subscriber in the Cell and every reactor registered
 // in this App has passed its last event, subject to WithIgnoredSubscribers.
+//
+// It erases in the Cell alone. It fails with FailedPrecondition while a scheduled
+// command targets the stream or was scheduled by one of its events, for a stream
+// that a tracked View applies, and when erasures are recorded in a ledger
+// (WithErasureLedger). Use BeginErasure then. A restore of the Cell from an
+// earlier backup brings a deleted stream back.
 func (s *Stream[S, E]) Delete(ctx context.Context, id string, opts ...DeleteOption) error {
 	var o deleteOptions
 	for _, opt := range opts {
 		opt(&o)
+	}
+	if s.app.ledger != nil {
+		return connect.NewError(connect.CodeFailedPrecondition, "this App records its erasures in a ledger, which a deletion would get around: use BeginErasure")
 	}
 	var followers []string
 	for _, r := range s.app.reactors {

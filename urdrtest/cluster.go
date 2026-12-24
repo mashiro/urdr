@@ -47,6 +47,8 @@ type Cluster struct {
 	tokens commandtoken.Issuer
 	*emissionService
 	known emission.Definitions
+	// recovering says that this one works in contents that are isolated.
+	recovering bool
 	*database
 }
 
@@ -64,6 +66,7 @@ type database struct {
 	logs      [][]*v1.ClusterRecord
 	streams   map[store.StreamRef][]*v1.ClusterRecord
 	deleted   map[store.StreamRef]bool
+	closed    map[store.StreamRef]bool
 	snaps     map[snapKey]*v1.StreamSnapshot
 	retention time.Duration
 	now       func() time.Time
@@ -217,6 +220,7 @@ func NewClusterWithOptions(opts ClusterOptions) *Cluster {
 		logs:    make([][]*v1.ClusterRecord, shards),
 		streams: map[store.StreamRef][]*v1.ClusterRecord{},
 		deleted: map[store.StreamRef]bool{},
+		closed:  map[store.StreamRef]bool{},
 		snaps:   map[snapKey]*v1.StreamSnapshot{},
 		outs:    map[outcomeKey]savedOutcome{},
 		proofs:  map[[32]byte][]byte{},
@@ -246,7 +250,7 @@ func (d *database) bind() *Cluster {
 // lock gives access to the database unless it was restored since c was bound.
 func (c *Cluster) lock() error {
 	c.mu.Lock()
-	if c.isolated || c.history.Current() != c.Epoch() {
+	if c.isolated != c.recovering || c.history.Current() != c.Epoch() {
 		c.mu.Unlock()
 		return cellatomic.Restored()
 	}
@@ -542,7 +546,7 @@ func (c *Cluster) PullDelivery(ctx context.Context, req *v1.PullDeliveryRequest)
 			end = min(tail, l.ack+256)
 			var budget cellatomic.PageBudget
 			for idx := l.ack; idx < end; idx++ {
-				if rec := c.logs[j][idx]; rec.HasEvent() && !parks.Holds(rec) {
+				if rec := c.logs[j][idx]; c.readable(rec) && !parks.Holds(rec) {
 					if !budget.Add(rec) {
 						end = idx
 						break
@@ -961,6 +965,7 @@ func (c *Cluster) StartSubscriber(ctx context.Context, r *v1.StartSubscriberRequ
 			return nil, cellstate.SourceNotStarted(from)
 		}
 	}
+	replaying := !r.GetFromNow() && !c.started(sub)
 	before, accepted := c.deliveries.copy(), false
 	defer func() {
 		if !accepted {
@@ -1003,7 +1008,9 @@ func (c *Cluster) StartSubscriber(ctx context.Context, r *v1.StartSubscriberRequ
 			l.start = l.ack
 		}
 	}
-	if err := c.updateEmission(func(tx emission.Tx) error { return emission.Accept(tx, sub, r.GetContract(), r.GetRestoredOmissions()) }); err != nil {
+	if err := c.updateEmission(func(tx emission.Tx) error {
+		return emission.Accept(tx, sub, r.GetContract(), r.GetRestoredOmissions(), replaying)
+	}); err != nil {
 		return nil, err
 	}
 	accepted = true

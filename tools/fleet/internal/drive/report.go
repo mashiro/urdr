@@ -9,9 +9,15 @@ import (
 
 // Drained is how far the subscriber got after a window.
 type Drained struct {
-	Seconds          float64
-	Committed, Acked uint64
-	Complete         bool
+	ObservedMicros              int64 // Actual observation time, including any delay before the first poll.
+	Seconds                     float64
+	PollSeconds, LastIncomplete float64
+	Oldest                      string
+	Unconfirmed                 int `json:",omitempty"`
+	Blocked                     int
+	Ends                        []uint64
+	Committed, Acked            uint64
+	Complete                    bool
 }
 
 // Gate is how a stage's warm-up ended: whether every storage process
@@ -20,7 +26,7 @@ type Gate struct {
 	Settled  bool
 	Seconds  float64
 	Commands int // Commands actually sent, including failed calls.
-	Unsent   int // Skipped slots still reserve their cart IDs.
+	Unsent   int // Skipped slots still reserve their operation IDs.
 	// Failed counts the warm-up steps in which a command failed.
 	Failed int `json:",omitempty"`
 	Last   string
@@ -31,7 +37,7 @@ type Gate struct {
 // receipts belong to commands that failed for the driver and committed
 // all the same. Invalid receipts match no command or differ from its
 // answer.
-type Audit struct{ Receipts, Confirmed, Unanswered, Lost, Invalid int }
+type Audit struct{ Receipts, Confirmed, Unanswered, Lost, Invalid, Redelivered, Unconfirmed int }
 
 // Measured is one window and the subscriber's catch-up after it.
 type Measured struct {
@@ -50,7 +56,7 @@ type Stage struct {
 	Seed    *Drained `json:",omitempty"`
 	Gate    *Gate    `json:",omitempty"`
 	Windows []Measured
-	// Carts is how many carts the stage and those before it on the
+	// Carts counts operation slots that this stage and those before it on the
 	// same cluster offered, sent or not.
 	Carts int
 	// Audit is nil when the subscriber had not caught up.

@@ -457,6 +457,7 @@ func (g *gateway) reserveAfter(tx fdb.Transaction, name string, j int, l lane, t
 	if (l.Checkpoint == 0) != (l.Position == "") {
 		return nil, gap()
 	}
+	erasing := g.erasing(tx, j)
 	records, err = g.stampedPage(tx, j, l.Position, int(end-l.Checkpoint), false)
 	if err != nil {
 		return nil, err
@@ -470,8 +471,12 @@ func (g *gateway) reserveAfter(tx fdb.Transaction, name string, j int, l lane, t
 	if err != nil {
 		return nil, err
 	}
+	erased, err := erasing()
+	if err != nil {
+		return nil, err
+	}
 	records = slices.DeleteFunc(records, func(rec *v.ClusterRecord) bool {
-		return !rec.HasEvent() || gone.Type != "" && streamRef(rec) == gone || parks.Holds(rec)
+		return !rec.HasEvent() || gone.Type != "" && streamRef(rec) == gone || erased[streamRef(rec)] || parks.Holds(rec)
 	})
 	if len(records) == 0 {
 		l.Position = stop
@@ -874,6 +879,7 @@ func (g *gateway) StartSubscriber(ctx context.Context, r *v.StartSubscriberReque
 			}
 		}
 		out := v.StartSubscriberResponse_builder{ContractId: contract.ID}
+		replaying := !r.GetFromNow() && slices.ContainsFunc(lanes, func(l subscriberLane) bool { return l.Unstarted })
 		for j := range lanes {
 			l := &lanes[j]
 			if !l.Unstarted {
@@ -916,7 +922,7 @@ func (g *gateway) StartSubscriber(ctx context.Context, r *v.StartSubscriberReque
 				return nil, err
 			}
 		}
-		if err := emission.Accept(&emissionTx{g: g, tx: tx}, name, r.GetContract(), r.GetRestoredOmissions()); err != nil {
+		if err := emission.Accept(&emissionTx{g: g, tx: tx}, name, r.GetContract(), r.GetRestoredOmissions(), replaying); err != nil {
 			return nil, err
 		}
 		out.HandlerVersion = lanes[0].HandlerVersion

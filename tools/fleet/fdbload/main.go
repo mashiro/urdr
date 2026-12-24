@@ -5,7 +5,9 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"flag"
 	"fmt"
@@ -18,6 +20,7 @@ import (
 	"github.com/apple/foundationdb/bindings/go/src/fdb"
 	"github.com/exaring/otelpgx"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
@@ -34,14 +37,30 @@ import (
 )
 
 const (
-	domain, source = "shop", "shop-1"
-	shards         = 64
-	projection     = "receipts"
-	scope          = "urdr.fleet.fdb"
+	domain     = "shop"
+	shards     = 64
+	projection = "receipts"
+	scope      = "urdr.fleet.fdb"
 )
 
 func open(cluster string) (urdr.Cell, error) {
-	return foundationdb.OpenDomain(cluster, domain, source, shards)
+	// All roles and stages of a trial share the cluster identity, even
+	// when the set of coordinators changes.
+	raw, err := os.ReadFile(cluster)
+	if err != nil {
+		return nil, err
+	}
+	for line := range bytes.Lines(raw) {
+		line = bytes.TrimSpace(line)
+		if len(line) == 0 || line[0] == '#' {
+			continue
+		}
+		if id, _, ok := bytes.Cut(line, []byte("@")); ok && len(id) > 0 {
+			return foundationdb.OpenDomain(cluster, domain, fmt.Sprintf("shop-%x", sha256.Sum256(id)), shards)
+		}
+		break
+	}
+	return nil, errors.New("missing trial cluster identity")
 }
 
 // traced gives each storage call a span, which the client fills with
@@ -124,7 +143,14 @@ func database(ctx context.Context) (*pgxpool.Pool, error) {
 	return db, nil
 }
 
-const schema = "CREATE TABLE receipts(position text PRIMARY KEY,cart text UNIQUE NOT NULL,units int NOT NULL)"
+const schema = `
+CREATE TABLE receipts(position text PRIMARY KEY, cart text NOT NULL, version bigint NOT NULL,
+  units int NOT NULL, calls bigint NOT NULL DEFAULT 1, UNIQUE(cart,version));
+CREATE TABLE totals(cart text PRIMARY KEY, items bigint NOT NULL, units bigint NOT NULL, version bigint NOT NULL);
+CREATE TABLE attempts(attempt bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, stage text NOT NULL, source text NOT NULL, epoch text NOT NULL,
+ cart text NOT NULL, command text NOT NULL, due bigint NOT NULL, sent bigint NOT NULL,
+ done bigint NOT NULL, skipped boolean NOT NULL, failure text NOT NULL,
+ position text NOT NULL, version bigint NOT NULL, response text NOT NULL)`
 
 type deliveries = []urdr.Delivery[*load.CartEvent]
 
@@ -137,28 +163,41 @@ func validCartID(id string) bool {
 }
 
 // project stores the receipts of a batch. A redelivered batch finds its
-// rows and changes nothing.
+// rows and increments only their call counts.
 func project(ctx context.Context, db *pgxpool.Pool, b deliveries) error {
 	ids := make([]string, len(b))
-	tokens := make([]string, len(b))
+	positions := make([]string, len(b))
+	versions := make([]uint64, len(b))
 	for i, d := range b {
 		item := d.Event.GetItemAdded()
-		if d.Version != 1 || item.GetSku() != "sku" || item.GetQuantity() != 2 || !validCartID(d.ID) || d.Position == "" {
+		if d.Version == 0 || item.GetSku() != "sku" || item.GetQuantity() != 2 || !validCartID(d.ID) || d.Position == "" {
 			return errors.New("invalid cart event")
 		}
-		ids[i], tokens[i] = d.ID, d.Position
+		ids[i], positions[i], versions[i] = d.ID, d.Position, d.Version
 	}
-	tag, err := db.Exec(ctx, `INSERT INTO receipts AS r(cart,position,units)
- SELECT id,token,2 FROM unnest($1::text[],$2::text[]) AS b(id,token)
- ON CONFLICT(position) DO UPDATE SET units=excluded.units
- WHERE r.cart=excluded.cart AND r.units=excluded.units`, ids, tokens)
-	if err != nil {
-		return err
-	}
-	if tag.RowsAffected() != int64(len(b)) {
-		return errors.New("conflicting receipt")
-	}
-	return nil
+	return pgx.BeginFunc(ctx, db, func(tx pgx.Tx) error {
+		var accepted int
+		err := tx.QueryRow(ctx, `WITH accepted AS (
+ INSERT INTO receipts AS r(cart,position,version,units)
+ SELECT id,pos,version,2 FROM unnest($1::text[],$2::text[],$3::bigint[]) AS b(id,pos,version)
+ ON CONFLICT(position) DO UPDATE SET calls=r.calls+1
+ WHERE (r.cart,r.version,r.units)=(excluded.cart,excluded.version,excluded.units)
+ RETURNING cart,units,version,calls
+ ), updated AS (
+ INSERT INTO totals AS t(cart,items,units,version)
+ SELECT cart,count(*),sum(units),max(version) FROM accepted WHERE calls=1 GROUP BY cart ORDER BY cart
+ ON CONFLICT(cart) DO UPDATE SET items=t.items+excluded.items,units=t.units+excluded.units,
+ version=greatest(t.version,excluded.version)
+ )
+ SELECT count(*) FROM accepted`, ids, positions, versions).Scan(&accepted)
+		if err != nil {
+			return err
+		}
+		if accepted != len(b) {
+			return errors.New("conflicting receipt")
+		}
+		return nil
+	})
 }
 
 // subscriber follows the cart events and acknowledges each batch after

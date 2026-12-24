@@ -206,6 +206,9 @@ func (n host) driveArgs(stage, base int) []string {
 	}
 	args := []string{"./fdbload", "drive", "-cluster", n.clusterFile(f.Cluster(stage, n.stopUnix, n.ips)), "-stage", s.Name, "-apps", strings.Join(apps, ","), "-rates", strings.Join(rates, ","), "-status", "status",
 		"-lanes", strconv.Itoa(s.Lanes), "-window", f.Window, "-settle", f.SettleLimit().String(), "-drain", f.DrainLimit().String(), "-warm", strconv.Itoa(s.Rates[0])}
+	if s.Carts > 0 {
+		args = append(args, "-carts", strconv.Itoa(s.Carts))
+	}
 	if s.Reuse {
 		return append(args, "-base", strconv.Itoa(base))
 	}

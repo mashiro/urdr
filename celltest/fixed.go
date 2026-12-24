@@ -11,6 +11,8 @@ import (
 	"github.com/mashiro/urdr"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/cellstate"
+	"github.com/mashiro/urdr/internal/emission"
+	"github.com/mashiro/urdr/recovery"
 )
 
 // fixedSender drives an Action whose handler sends without a record.
@@ -325,4 +327,136 @@ func checkRestoredFixedSends(t *testing.T, s Storage) {
 	f.wantDelivered("", last)
 	_, err = f.DeleteStream(t.Context(), v.DeleteStreamRequest_builder{StreamType: "cart", StreamId: b, IgnoredSubscribers: []string{f.name, f.sub, known}}.Build())
 	wantProtected(t, "delete what an unknown Action can have sent", err)
+}
+
+// erasing drives the erasure of a stream that the Action and the subscriber of
+// the parker may miss.
+type erasing struct {
+	*fixedSender
+	op, stream string
+	outside    bool
+}
+
+func (e *erasing) begin() {
+	e.t.Helper()
+	if _, err := e.BeginErasure(e.t.Context(), v.BeginErasureRequest_builder{SourceEpoch: e.Epoch(), OperationId: e.op, StreamType: "cart", StreamId: e.stream,
+		IgnoredSubscribers: []string{e.name, e.sub}, RecordedOutside: e.outside}.Build()); err != nil {
+		e.t.Fatal(err)
+	}
+}
+
+func (e *erasing) decide() error {
+	_, err := e.DecideErasure(e.t.Context(), v.DecideErasureRequest_builder{SourceEpoch: e.Epoch(), OperationId: e.op}.Build())
+	return err
+}
+
+func (e *erasing) finish() {
+	e.t.Helper()
+	if _, err := e.FinishErasure(e.t.Context(), v.FinishErasureRequest_builder{SourceEpoch: e.Epoch(), OperationId: e.op}.Build()); err != nil {
+		e.t.Fatal(err)
+	}
+}
+
+// checkFixedErasure erases a stream while its Action gets the events. Until the
+// decision they count like for a deletion, and after it nobody gets them, although
+// they are still there.
+func checkFixedErasure(t *testing.T, c urdr.Cell) {
+	f := newFixedSender(t, c, 2)
+	a, b := f.streams[0], f.streams[1]
+	f.add(a, 2)
+	f.add(b, 1)
+	e := &erasing{fixedSender: f, op: "forget", stream: a}
+	e.begin()
+	f.release(f.next("a1 a2 b1"))
+	err := e.decide()
+	wantProtected(t, "decide after a grant during the erasure", err)
+	if !emission.IsDraining(err) {
+		t.Fatal("the erasure does not wait for the sends:", err)
+	}
+	generation := f.pause(true)
+	f.records(f.operates(f.at[a][0], generation), 0)
+	wantProtected(t, "decide with one unsettled event", e.decide())
+	f.records(f.operates(f.at[a][1], generation), 0)
+	f.pause(false)
+
+	// This worker has the events when the erasure is decided.
+	grant := f.next("a1 a2 b1")
+	if err := e.decide(); err != nil {
+		t.Fatal(err)
+	}
+	r := effectRequest(f.name, grant, f.at[a][0], f.Epoch())
+	r.GetSend().SetName("late")
+	r.GetSend().GetResend().SetCommandId(strings.TrimPrefix(cellstate.EffectKey(r.GetSend()), cellstate.EffectPrefix))
+	if _, err := f.RecordEffect(t.Context(), r); err == nil {
+		t.Fatal("a send for an event of a decided erasure")
+	}
+	f.release(grant)
+	f.release(f.next("b1"))
+	e.finish()
+	f.ends(v.AckRequest_builder{GrantId: f.next("b1")})
+	f.wantDelivered(f.at[b][0], f.at[b][0])
+}
+
+// checkRestoredFixedErasure restores a backup from before the first grant. The
+// ledger says that a stream was erased since, which had settled its sends. The
+// other stream stays protected.
+func checkRestoredFixedErasure(t *testing.T, s Storage) {
+	ctx := t.Context()
+	ledger := recovery.ErasureDirectory(t.TempDir())
+	f := newFixedSender(t, restored{s, t}.open().Cell, 2)
+	a, b := f.streams[0], f.streams[1]
+	f.add(a, 2)
+	f.add(b, 1)
+	backup := s.Backup(t)
+	reopen := func(r restored) {
+		parker := *f.parker
+		parker.Cell = r.open().Cell
+		f.parker = &parker
+	}
+	reopen(restored{s, t})
+	e := &erasing{fixedSender: f, op: "forget", stream: a, outside: true}
+	e.begin()
+	entry := recovery.Erasure{Source: f.PositionInfo().GetSource(), Epoch: f.Epoch(), Operation: e.op, StreamType: "cart", StreamID: a}
+	if err := ledger.PrepareErasure(ctx, entry); err != nil {
+		t.Fatal(err)
+	}
+	f.release(f.next("a1 a2 b1"))
+	generation := f.pause(true)
+	f.records(f.operates(f.at[a][0], generation), 0)
+	f.records(f.operates(f.at[a][1], generation), 0)
+	if err := e.decide(); err != nil {
+		t.Fatal(err)
+	}
+	if err := ledger.FinishErasure(ctx, entry, recovery.ErasureDecided); err != nil {
+		t.Fatal(err)
+	}
+
+	r := restored{backup(), t}
+	st := r.recovery()
+	if err := st.Isolate(ctx, recovery.NewEpoch()); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := st.Reconcile(ctx, ledger); err != nil {
+			t.Fatal(err)
+		}
+	}
+	report, err := st.Inspect(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Resume(ctx, approve(report)); err != nil {
+		t.Fatal(err)
+	}
+	reopen(r)
+	f.wantDelivered("", f.at[b][0])
+	h, err := f.ReadHistory(ctx, v.ReadHistoryRequest_builder{StreamType: "cart", StreamId: a}.Build())
+	if err != nil || len(h.GetRecords()) != 0 {
+		t.Fatalf("the erased stream has %v, %v", h, err)
+	}
+	other := &erasing{fixedSender: f, op: "another", stream: b, outside: true}
+	other.begin()
+	wantProtected(t, "decide after a restore", other.decide())
+	f.pause(false)
+	f.release(f.next("b1"))
 }

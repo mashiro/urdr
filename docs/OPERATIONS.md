@@ -375,7 +375,7 @@ to inspect the entire log.
 
 Upgrade every HTTP Cell server and process with direct database access
 before registering Views or Actions. Older workers may ignore contract
-checks. Use a fresh FoundationDB domain and source for layout 37. On
+checks. Use a fresh FoundationDB domain and source for layout 41. On
 PostgreSQL, start with a new database. Existing reactor names cannot be
 reused for fixed groups.
 
@@ -618,13 +618,13 @@ remove an Action from the Cell yet.
 The evidence grows by one row per event and generation. To remove a View with all
 its generations, stop
 every process that registers it, drop its tables and delete its rows from
-`urdr_views`, `urdr_view_generations` and `urdr_view_results` in one transaction.
+`urdr_views`, `urdr_view_generations`, `urdr_view_results` and
+`urdr_view_erasures` in one transaction.
 Leave `urdr_view_sources` alone, which closes the database to old processes. Never reuse the name of a
 generation that was removed. Its progress stays in the Cell under
 `name@generation` and holds back [deletions](#deleting-a-stream-through-a-cell)
-like that of any retired subscriber. Deleting a stream leaves its
-rows and evidence in the application's database. If the rows have to go, append
-an event that removes them and wait for the View before you delete the stream.
+like that of any retired subscriber. A stream that a tracked View applies cannot
+be deleted in the Cell alone. [Erase it](#erasing-a-stream-from-tracked-views).
 
 #### Adding an event case
 
@@ -1018,7 +1018,43 @@ Account for one permanent record per prepared decision, including rejections.
 The Cell writes it in the outcome transaction. The key is a 32-byte digest
 and the value is 41 or 49 bytes before database overhead. Shortening outcome
 retention does not remove these records. PostgreSQL schema 29 requires a
-new database. FoundationDB layout 37 requires a new domain and source.
+new database. FoundationDB layout 41 requires a new domain and source.
+
+### Erasing a stream from tracked Views
+
+`Stream.Delete` refuses a stream that a [tracked View](API.md#tracked-views)
+applies, because it would leave the rows of the View. Use
+[`BeginErasure`](API.md#erasing-a-stream) in an App that has the Views.
+`urdr erasures` lists the operations that have not ended:
+
+| Column | Meaning |
+| --- | --- |
+| `STAGE` | `preparing` can still be aborted. `decided` can only be completed. `aborting` was interrupted: call `Abort` again. |
+| `ERASES_FROM` | `cell` alone, or also the tracked Views, with `(done)` behind those that have erased. A copy that urdr does not know, such as a table of an untracked View, never shows here. |
+| `LEDGER` | Whether a restore would know of the erasure. |
+
+- The stream takes no commands while the operation is open, so do not leave one.
+  After a crash, call `Complete` or `Abort` for each of `App.Erasures`.
+- `Complete` logs whom it waits for. A paused or failing subscriber holds it back,
+  as it holds back a deletion. Resume it, or abort and begin with
+  `WithIgnoredSubscribers`.
+- An `Action` that sends a command to the stream itself cannot finish while the
+  stream is closed, and `Complete` waits for it forever. Abort, let it finish, and
+  begin again with a new ID.
+- A [scheduled command](API.md#timers-and-reservations) that targets the stream, or
+  that one of its events scheduled, holds the decision back until it ended. The
+  log names it. Cancel it, or give up on it if its firing is committed. To let it
+  run, abort. `Stream.Delete` refuses such a stream too.
+- An `Action` with [fixed sends](#reconciling-fixed-sends) that was given an event
+  of the stream holds the decision back until it passes the event or its sends
+  are recorded, also as an ignored subscriber and also when it got the event during
+  the operation. Reconcile them, or abort.
+- A View that no running App has any more still takes part, because its tables can
+  hold the stream. Run an App that has it and its `OnErase`.
+- If the application's database has lost the generation that the Cell serves, the
+  erasure cannot be decided. Abort it and rebuild the View first.
+- A View with `WithRebuildAfterErase` answers no queries from the erasure until
+  its rebuild. Plan both together.
 
 ### Steps after a deletion
 
@@ -1163,33 +1199,32 @@ that lost the last commits.
    `Isolate` records where the old epoch ends on each shard, revokes all
    grants and pauses all subscribers. From then on the database refuses every
    process that opened it before, and no App can open it.
-4. **Inspect** it. The report has the number of events, the subscribers, the
+4. **Reconcile** the erasures, if the application records them in a
+   [ledger](#erasures-after-a-restore).
+5. **Inspect** it. The report has the number of events, the subscribers, the
    held schedules and the problems found in the log, streams, outcomes,
    progress and the records of the [emission contract](API.md#emission-contract).
    `Resume` refuses a database with problems. Repair it, or restore
    another backup and start again with a new epoch.
-5. **Answer the questions** of the report from records outside the database.
+6. **Answer the questions** of the report from records outside the database.
    urdr cannot answer them and does not keep such records. It stores the answers
    that `Resume` gets, but it does not check that they are true.
 
    | Question | What to find out |
    | --- | --- |
-   | `deletions` | Which streams were deleted after the backup? They are back. See below. |
+   | `deletions` | Which streams were deleted after the backup and are not in the ledger that step 4 took in? They are back. See [below](#erasures-after-a-restore). |
    | `decisions` | Which skips, pauses, handler versions and other decisions of operators were made after the backup? |
    | `sends` | What was sent to other systems after the backup, also for events that are gone? Ask the receivers. A missing step in the database does not prove that nothing was sent. |
    | `schedules` | Which scheduled commands were added, ran or were canceled after the backup? |
    | `read-models` | Were the read models and other databases restored to the same time? Rebuild the others. A read model that saw removed events must not be reused. Close the databases of [tracked Views](#restoring-the-cell-under-tracked-views) before you answer. |
 
    A stream that was deleted after the backup can be read as soon as the
-   database is open. urdr has **no way yet to delete it while the database is
-   isolated**, so do not open the database to delete it afterwards. Leave it
-   isolated and restore a backup from after the deletion, or wait until the
-   deletions can be repeated in isolation.
+   database is open. Delete it before, with step 4.
    If the report names a ledger in `TimerLedger`, compare the scheduled commands
    with it: put the result of `recovery.ReviewTimers` into `Approval.Timers`.
    `Resume` refuses to go on without this, and also when the ledger and the
    database [contradict each other](#the-ledger-of-scheduled-commands).
-6. **Resume** with the operator's name, the digest of the report and an answer
+7. **Resume** with the operator's name, the digest of the report and an answer
    to each question. The database keeps the approval. `Resume` inspects again
    and refuses when the storage changed since the report. If you cannot answer
    a question, leave the database isolated. Once the approval checks pass,
@@ -1197,7 +1232,7 @@ that lost the last commits.
    result, repeat the exact approval. If the database already opened, it
    confirms the approval. If it stayed isolated but the registry consumed
    the right, isolate in a new epoch and repeat all the checks.
-7. **Start the Apps** with new database credentials. Commands work again. Every
+8. **Start the Apps** with new database credentials. Commands work again. Every
    subscriber stays paused, also one whose name the backup does not have.
    Resume them one by one, each after you compared its receipts and external
    effects with the log. First the ones that only write read models, then the
@@ -1235,6 +1270,66 @@ their own evidence.
 The [example](../recovery/example_test.go) shows the approval too. Nothing
 resumes by itself. The steps cover one event database. urdr does not coordinate
 them with other databases or with the systems that received effects.
+
+#### Erasures after a restore
+
+A backup from before an erasure still has the stream. An App with
+[`WithErasureLedger`](API.md#erasing-a-stream) keeps the later history in a
+`recovery.ErasureLedger`, for example in a directory on independent durable
+storage as for the epochs. Never restore the ledger with a backup and never
+remove an entry. If it is lost, keep a restored database isolated.
+
+`Reconcile` compares the ledger with the isolated database:
+
+| Ledger | Isolated database | What happens |
+| --- | --- | --- |
+| `decided` | anything but aborted | The stream is erased again. No subscriber is asked. Its scheduled commands and unresolved sends in the backup end, because they had ended before the erasure. Its fixed sends are not checked again for the same reason. |
+| `aborted` | anything but decided | The stream is open. |
+| `preparing` | decided, or aborting | The ledger gets that result, and the database follows. |
+| `preparing` | anything else | Nobody knows. `Inspect` reports a problem and `Resume` refuses. |
+| nothing | decided or erased | `Reconcile` refuses the ledger. It is an old copy or the one of another Cell. |
+| the opposite | decided, erased or aborted | `Reconcile` refuses the ledger. |
+
+The Cell does not keep the name of every erasure. It names enough of them to tell
+that a ledger is an earlier copy, also when several erasures ran at once. It does
+not notice when somebody removed an older entry. Such a stream stays erased in
+the Cell, but a View restored from before that erasure keeps it.
+
+Nothing was erased from a View before the ledger says `decided`. So for an
+unknown one you may choose either result. Ask whoever requested the erasure,
+record the result with `FinishErasure` and call `Reconcile` again:
+
+```go
+ledger := recovery.ErasureDirectory("/mnt/recovery/shop-erasures")
+if err := storage.Reconcile(ctx, ledger); err != nil {
+	return err
+}
+report, err := storage.Inspect(ctx)
+```
+
+To repeat a deletion that no ledger has, for example one by `Stream.Delete`, add
+it with `PrepareErasure` and `FinishErasure` under a new operation ID and the
+epoch before the restore. Then call `Reconcile`. From then on the Cell takes
+erasures with a ledger only.
+
+A backup from before the first erasure does not know that there is a ledger, so
+`Inspect` cannot ask for it. An App with `WithErasureLedger` finds that out:
+`Migrate` fails and `Run` starts no worker until the database was isolated again
+and reconciled.
+
+The Views follow without an operator. When a tracked View registers in the new
+epoch for the first time, it first erases from all its generations in the
+application's database what the ledger says. It does not start without the ledger,
+without `OnErase` for a stream type that was erased, or when `Reconcile` was
+left out. The result of an erased event is final. Taking in the
+omissions of an earlier epoch does not change it.
+
+If only the application's database goes back, the Cell does not notice. Stop the
+processes that use the database, restore it, and call `App.ReapplyErasures` in an
+App with these Views and the ledger before you start any other process. What it
+erases again is only what the restored database does not know to be erased.
+
+#### What the new epoch changes
 
 What the new epoch does to things from before it:
 

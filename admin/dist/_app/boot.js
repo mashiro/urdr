@@ -6,7 +6,7 @@ version: "console"
 
 const element = document.currentScript.parentElement;
 
-import("./immutable/bundle.D7-NFe9r.js").then((app) => {
+import("./immutable/bundle.DnxSCB2G.js").then((app) => {
 app.start(element)
 });
 }

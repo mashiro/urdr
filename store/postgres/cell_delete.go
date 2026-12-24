@@ -10,6 +10,7 @@ import (
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/cellatomic"
 	"github.com/mashiro/urdr/internal/cellstate"
+	"github.com/mashiro/urdr/internal/emission"
 	"github.com/mashiro/urdr/store"
 )
 
@@ -17,7 +18,14 @@ func (c *cell) DeleteStream(ctx context.Context, r *v.DeleteStreamRequest) (*v.D
 	if err := cellatomic.CheckDelete(r); err != nil {
 		return nil, err
 	}
-	err := c.db.deleteStream(ctx, r, c)
+	ref := cellatomic.Ref(r)
+	err := c.db.deleteStream(ctx, ref, c, func(tx pgx.Tx) error {
+		t := &emissionTx{emissionStore: c.emission, ctx: ctx, tx: tx, reads: true}
+		if err := t.Drained(r); err != nil {
+			return err
+		}
+		return emission.CheckDelete(t, ref)
+	})
 	if err != nil {
 		if connect.CodeOf(err) == connect.CodeFailedPrecondition {
 			return nil, err

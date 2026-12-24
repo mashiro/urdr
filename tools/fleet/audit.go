@@ -43,7 +43,7 @@ func verify(f *spec.FDB, log string) (report, error) {
 		switch {
 		case s.Audit == nil:
 			problems = append(problems, fmt.Errorf("stage %s left its receipts unconfirmed", s.Name))
-		case s.Audit.Lost != 0 || s.Audit.Invalid != 0 || s.Audit.Confirmed == 0:
+		case s.Audit.Unconfirmed != 0 || s.Audit.Lost != 0 || s.Audit.Invalid != 0 || s.Audit.Confirmed == 0:
 			problems = append(problems, fmt.Errorf("stage %s: receipts differ from the answers: %+v", s.Name, *s.Audit))
 		}
 	}

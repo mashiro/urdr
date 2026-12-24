@@ -117,6 +117,10 @@ func TestDriveArgs(t *testing.T) {
 	if got != want {
 		t.Fatal(got)
 	}
+	n.fdb.Stages[0].Carts = 1
+	if got := strings.Join(n.driveArgs(0, 0), " "); !strings.Contains(got, " -carts 1 ") {
+		t.Fatal(got)
+	}
 	// A reused cluster continues after the carts of the stage before.
 	got = strings.Join(n.driveArgs(2, 1234), " ")
 	if !strings.HasSuffix(got, "-lanes 4096 -window 30s -settle 5m0s -drain 3m0s -warm 32000 -base 1234") || !strings.Contains(got, "-cluster /work/B77.cluster -stage C -apps 10.0.0.10:8401,10.0.0.11:8401,10.0.0.12:8401,10.0.0.13:8401") {

@@ -93,6 +93,34 @@ func (c *cli) parked(ctx context.Context, cmd *ucli.Command) error {
 	return w.Flush()
 }
 
+func (c *cli) erasures(ctx context.Context, _ *ucli.Command) error {
+	res, err := c.admin().ListRunningErasures(ctx, &urdrv1.ListRunningErasuresRequest{})
+	if err != nil {
+		return err
+	}
+	if c.json {
+		return c.printJSON(res, protojson.MarshalOptions{})
+	}
+	w := c.table("OPERATION", "TYPE", "ID", "STAGE", "ERASES_FROM", "LEDGER")
+	for _, e := range res.GetErasures() {
+		from := []string{"cell"}
+		for _, p := range e.GetParticipants() {
+			view := p.GetView()
+			if p.GetState() == urdrv1.ErasureParticipant_STATE_ERASED {
+				view += " (done)"
+			}
+			from = append(from, view)
+		}
+		stage := strings.ToLower(strings.TrimPrefix(e.GetStage().String(), "STAGE_"))
+		ledger := "no"
+		if e.GetRecordedOutside() {
+			ledger = "yes"
+		}
+		row(w, e.GetOperationId(), e.GetStreamType(), e.GetStreamId(), stage, strings.Join(from, ", "), ledger)
+	}
+	return w.Flush()
+}
+
 func (c *cli) scheduled(ctx context.Context, cmd *ucli.Command) error {
 	res, err := c.admin().ListScheduledCommands(ctx, urdrv1.ListScheduledCommandsRequest_builder{
 		Command:      cmd.StringArg("command"),

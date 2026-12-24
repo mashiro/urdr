@@ -6,6 +6,9 @@
 // to another owner once, or ends the handler. Handover checks how it stops the
 // workers. A restore can take the lane back to a backup that has both events.
 // The destination and the requests of former workers stay as they are.
+//
+// Besides a deletion, an erasure can decide first and remove the events later.
+// A ledger outside the backup keeps its decision, and a restore repeats it.
 module FixedSends {
   pure val fault = "normal"
   pure val events = Set(1, 2)
@@ -21,7 +24,10 @@ module FixedSends {
     gone: Set[int], stray: bool, loose: bool, owner: int, moved: bool, lost: bool,
     // Whether a backup exists or was restored, and whether a former event got a
     // new request after that.
-    restored: int, revived: bool
+    restored: int, revived: bool,
+    // Whether an erasure is decided, which no restore takes back, and whether a
+    // restore could not repeat it.
+    doomed: bool, stuck: bool
   }
   type Backup = { after: int, top: int, parked: int, owner: int, known: int -> int, gone: Set[int] }
   var s: State
@@ -30,7 +36,7 @@ module FixedSends {
   action init = all { backup' = nothing, s' = {
     after: 0, top: 0, end: 0, parked: 0, paused: false,
     seen: 0, decided: Map(1 -> 0, 2 -> 0), known: Map(1 -> 0, 2 -> 0),
-    gone: Set(), stray: false, loose: false, owner: 1, moved: false, lost: false, restored: 0, revived: false
+    gone: Set(), stray: false, loose: false, owner: 1, moved: false, lost: false, restored: 0, revived: false, doomed: false, stuck: false
   } }
 
   pure def larger(a: int, b: int): int = if (a > b) a else b
@@ -40,9 +46,12 @@ module FixedSends {
   def delivered(e: int): bool = (e > s.after and e <= s.top) or (held(e) and fault != "park")
   def finished(e: int): bool = s.decided.get(e) != 0 or s.gone.contains(e)
   val erased = s.gone == events
+  // No worker gets the events of a decided erasure.
+  val shut = erased or (s.doomed and fault != "late")
+  val settled = events.forall(e => delivered(e) implies (s.known.get(e) != 0 or s.gone.contains(e)))
 
   action pull = all {
-    not(s.paused), not(erased), s.end == 0, s.parked == 0,
+    not(s.paused), not(shut), s.end == 0, s.parked == 0,
     nondet end = events.oneOf()
     val first = s.restored == 2 and fault != "resend"
     all {
@@ -55,7 +64,7 @@ module FixedSends {
   }
   // Events of the parked stream go by without a grant.
   action pass = all {
-    not(s.paused), not(erased), s.end == 0, s.parked > 0, s.after < 2,
+    not(s.paused), not(shut), s.end == 0, s.parked > 0, s.after < 2,
     s' = { ...s, after: s.after + 1 }
   }
   // The grant expires, is returned or is revoked.
@@ -94,7 +103,7 @@ module FixedSends {
   action park = {
     nondet first = events.oneOf()
     all {
-      first > s.after, first <= s.end,
+      not(shut), first > s.after, first <= s.end,
       events.forall(e => (e > s.after and e < first) implies finished(e)),
       s' = { ...s, after: s.end, end: 0, parked: first }
     }
@@ -137,7 +146,16 @@ module FixedSends {
   // Deletes the stream although this Action has not finished it.
   action erase = all {
     not(erased),
-    events.forall(e => delivered(e) implies (s.known.get(e) != 0 or s.gone.contains(e))) or fault == "delete",
+    settled or fault == "delete",
+    s' = { ...s, gone: events, end: 0, parked: 0 }
+  }
+  action decide = all {
+    not(erased), not(s.doomed),
+    settled or fault == "decide",
+    s' = { ...s, doomed: true, parked: 0 }
+  }
+  action sweep = all {
+    not(erased), s.doomed,
     s' = { ...s, gone: events, end: 0, parked: 0 }
   }
   // Another owner takes over what the lane says, after all grants have ended.
@@ -165,16 +183,20 @@ module FixedSends {
     s' = { ...s, restored: 1 }
   }
   // The grants after the backup are not in it, so every event that the log kept
-  // and the lane has not passed counts as delivered.
+  // and the lane has not passed counts as delivered. A decided erasure found
+  // every send settled before, and the backup can lack these records. So its
+  // repetition must not ask for them.
   action restore = all {
     s.restored == 1,
     backup' = nothing,
     s' = { ...s, restored: 2, paused: true, end: 0,
-      after: backup.after, parked: backup.parked, owner: backup.owner, known: backup.known, gone: backup.gone,
+      after: backup.after, parked: if (s.doomed) 0 else backup.parked, owner: backup.owner, known: backup.known,
+      gone: if (s.doomed) events else backup.gone,
+      stuck: fault == "again" and s.doomed and events.exists(e => e > backup.after and backup.known.get(e) == 0 and not(backup.gone.contains(e))),
       top: if (fault == "rollback") backup.top else 2 }
   }
 
-  action change = any { pull, pass, lose, send, keep, ack, park, retry, catchUp, pause, reconcile, skip, erase, move, retire, s' = s }
+  action change = any { pull, pass, lose, send, keep, ack, park, retry, catchUp, pause, reconcile, skip, erase, decide, sweep, move, retire, s' = s }
   action step = any { all { change, backup' = backup }, copy, restore }
 
   val covered = events.forall(e => (e <= s.seen and (e > s.after or held(e)) and not(s.gone.contains(e))) implies delivered(e))
@@ -186,5 +208,6 @@ module FixedSends {
   val preserved = not(s.lost)
   val handled = events.forall(e => (e <= s.after and not(held(e))) implies finished(e))
   val once = not(s.revived)
-  val safety = covered and resolved and faithful and bounded and stopped and fixed and preserved and handled and once
+  val repeated = not(s.stuck)
+  val safety = covered and resolved and faithful and bounded and stopped and fixed and preserved and handled and once and repeated
 }

@@ -19,7 +19,7 @@ import (
 )
 
 const statementsApart = "\n;\n"
-const schemaVersion = "29"
+const schemaVersion = "33"
 
 var schemaDDL = []string{
 	`CREATE TABLE IF NOT EXISTS urdr_meta (
@@ -82,8 +82,12 @@ var schemaDDL = []string{
 		stream_type TEXT        NOT NULL,
 		stream_id   TEXT        NOT NULL,
 		deleted_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+		-- A stream with a row takes no command. It is closed until an erasure
+		-- is decided or aborted, and erasing while its events are still there.
+		state       TEXT        NOT NULL DEFAULT 'deleted' CHECK (state IN ('closed', 'erasing', 'deleted')),
 		PRIMARY KEY (shard, stream_type, stream_id)
 	)`,
+	`CREATE INDEX IF NOT EXISTS urdr_deleted_erasing ON urdr_deleted (shard, stream_type, stream_id) WHERE state='erasing'`,
 	`CREATE TABLE IF NOT EXISTS urdr_commands (
 		key         TEXT        NOT NULL,
 		stream_type TEXT        NOT NULL DEFAULT '',

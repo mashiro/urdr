@@ -15,7 +15,7 @@ import (
 // Reasons tell the refusals apart, also across an RPC.
 const (
 	changedReason  = "EMISSION_CHANGED"
-	closedReason   = "EMISSION_CLOSED"
+	closedReason   = cellatomic.ClosedReason
 	refusedReason  = "EMISSION_REFUSED"
 	drainingReason = "EMISSION_DRAINING"
 	restoredReason = "EMISSION_RESTORED"

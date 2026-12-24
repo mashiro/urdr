@@ -25,7 +25,7 @@ func (c *Cluster) ChangeTimer(ctx context.Context, r *v.ChangeTimerRequest) (*v.
 		return nil, err
 	}
 	j := cellstate.TimerShard(c.shards, r.GetTimer())
-	t := cellstate.TimerTx{Source: c.source, Epoch: c.Epoch(), Shard: j, Now: time.Now(), Read: func(keys ...string) ([]*v.StateEntry, error) {
+	t := cellstate.TimerTx{Source: c.source, Epoch: c.Epoch(), Shard: j, Shards: c.shards, Now: time.Now(), Mark: c.mark, Read: func(keys ...string) ([]*v.StateEntry, error) {
 		return cellstate.Entries(keys, c.state[int32(j)]), nil
 	}}
 	if change := r.GetReaction(); change != nil {
@@ -37,10 +37,8 @@ func (c *Cluster) ChangeTimer(ctx context.Context, r *v.ChangeTimerRequest) (*v.
 			return nil, err
 		}
 	}
-	out, changes, err := t.Change(r)
-	if err != nil || len(changes) == 0 {
-		return out, err
-	}
-	_, err = c.applyState(v.ApplyStateRequest_builder{Shard: int32(j), Changes: changes}.Build())
-	return out, err
+	return t.Apply(r, func(w *v.ApplyStateRequest) error {
+		_, err := c.applyState(w)
+		return err
+	})
 }

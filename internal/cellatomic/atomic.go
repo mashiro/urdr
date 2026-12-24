@@ -202,6 +202,11 @@ func Deleted() *connect.Error {
 	return WithReason(connect.NewError(connect.CodeFailedPrecondition, "stream deleted"), StreamDeletedReason)
 }
 
+// Closing tells a caller that the stream takes nothing new for now.
+func Closing(ref store.StreamRef) error {
+	return WithReason(connect.Errorf(connect.CodeUnavailable, "the stream %s is closed while its erasure is prepared", ref), ClosedReason)
+}
+
 // IsDeleted reports whether err is that of Deleted, also from another process.
 func IsDeleted(err error) bool { return HasReason(err, StreamDeletedReason) }
 

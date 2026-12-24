@@ -7,6 +7,7 @@ import (
 	"connectrpc.com/connect/v2"
 	"github.com/apple/foundationdb/bindings/go/src/fdb"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/internal/cellatomic"
 	"github.com/mashiro/urdr/internal/cellstate"
 	"github.com/mashiro/urdr/internal/testutil/fdbtest"
 	"github.com/mashiro/urdr/internal/testutil/tokens"
@@ -39,7 +40,7 @@ func TestDeleteTombstoneAudit(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Lose the caller after the durable mark, before rewriting the first page.
-	if _, err := g.beginDelete(ctx, r); err != nil {
+	if _, err := g.beginDelete(ctx, cellatomic.Ref(r), g.checkDelete(r)); err != nil {
 		t.Fatal(err)
 	}
 	g = open()
@@ -119,7 +120,7 @@ func TestDeleteResumesStepSweep(t *testing.T) {
 		t.Fatal(err)
 	}
 	req := v.DeleteStreamRequest_builder{StreamType: "cart", StreamId: "gone"}.Build()
-	if _, err := g.beginDelete(ctx, req); err != nil {
+	if _, err := g.beginDelete(ctx, cellatomic.Ref(req), g.checkDelete(req)); err != nil {
 		t.Fatal(err)
 	}
 	// Interrupt DeleteStream after the event and the first page of steps.

@@ -72,6 +72,33 @@ const (
 	// CellEmissionServiceReleaseOmissionProcedure is the procedure name of the CellEmissionService's
 	// ReleaseOmission RPC.
 	CellEmissionServiceReleaseOmissionProcedure = "/urdr.v1.CellEmissionService/ReleaseOmission"
+	// CellEmissionServiceBeginErasureProcedure is the procedure name of the CellEmissionService's
+	// BeginErasure RPC.
+	CellEmissionServiceBeginErasureProcedure = "/urdr.v1.CellEmissionService/BeginErasure"
+	// CellEmissionServiceReadyErasureProcedure is the procedure name of the CellEmissionService's
+	// ReadyErasure RPC.
+	CellEmissionServiceReadyErasureProcedure = "/urdr.v1.CellEmissionService/ReadyErasure"
+	// CellEmissionServiceDecideErasureProcedure is the procedure name of the CellEmissionService's
+	// DecideErasure RPC.
+	CellEmissionServiceDecideErasureProcedure = "/urdr.v1.CellEmissionService/DecideErasure"
+	// CellEmissionServiceConfirmErasureProcedure is the procedure name of the CellEmissionService's
+	// ConfirmErasure RPC.
+	CellEmissionServiceConfirmErasureProcedure = "/urdr.v1.CellEmissionService/ConfirmErasure"
+	// CellEmissionServiceFinishErasureProcedure is the procedure name of the CellEmissionService's
+	// FinishErasure RPC.
+	CellEmissionServiceFinishErasureProcedure = "/urdr.v1.CellEmissionService/FinishErasure"
+	// CellEmissionServiceAbortErasureProcedure is the procedure name of the CellEmissionService's
+	// AbortErasure RPC.
+	CellEmissionServiceAbortErasureProcedure = "/urdr.v1.CellEmissionService/AbortErasure"
+	// CellEmissionServiceReleaseErasureProcedure is the procedure name of the CellEmissionService's
+	// ReleaseErasure RPC.
+	CellEmissionServiceReleaseErasureProcedure = "/urdr.v1.CellEmissionService/ReleaseErasure"
+	// CellEmissionServiceReadErasureProcedure is the procedure name of the CellEmissionService's
+	// ReadErasure RPC.
+	CellEmissionServiceReadErasureProcedure = "/urdr.v1.CellEmissionService/ReadErasure"
+	// CellEmissionServiceListErasuresProcedure is the procedure name of the CellEmissionService's
+	// ListErasures RPC.
+	CellEmissionServiceListErasuresProcedure = "/urdr.v1.CellEmissionService/ListErasures"
 )
 
 var (
@@ -187,6 +214,69 @@ var (
 			Procedure:  CellEmissionServiceReleaseOmissionProcedure,
 		}
 	})
+	cellEmissionServiceBeginErasureSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_urdr_v1_emission_proto.Services().ByName("CellEmissionService").Methods().ByName("BeginErasure"),
+			Procedure:  CellEmissionServiceBeginErasureProcedure,
+		}
+	})
+	cellEmissionServiceReadyErasureSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_urdr_v1_emission_proto.Services().ByName("CellEmissionService").Methods().ByName("ReadyErasure"),
+			Procedure:  CellEmissionServiceReadyErasureProcedure,
+		}
+	})
+	cellEmissionServiceDecideErasureSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_urdr_v1_emission_proto.Services().ByName("CellEmissionService").Methods().ByName("DecideErasure"),
+			Procedure:  CellEmissionServiceDecideErasureProcedure,
+		}
+	})
+	cellEmissionServiceConfirmErasureSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_urdr_v1_emission_proto.Services().ByName("CellEmissionService").Methods().ByName("ConfirmErasure"),
+			Procedure:  CellEmissionServiceConfirmErasureProcedure,
+		}
+	})
+	cellEmissionServiceFinishErasureSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_urdr_v1_emission_proto.Services().ByName("CellEmissionService").Methods().ByName("FinishErasure"),
+			Procedure:  CellEmissionServiceFinishErasureProcedure,
+		}
+	})
+	cellEmissionServiceAbortErasureSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_urdr_v1_emission_proto.Services().ByName("CellEmissionService").Methods().ByName("AbortErasure"),
+			Procedure:  CellEmissionServiceAbortErasureProcedure,
+		}
+	})
+	cellEmissionServiceReleaseErasureSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_urdr_v1_emission_proto.Services().ByName("CellEmissionService").Methods().ByName("ReleaseErasure"),
+			Procedure:  CellEmissionServiceReleaseErasureProcedure,
+		}
+	})
+	cellEmissionServiceReadErasureSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_urdr_v1_emission_proto.Services().ByName("CellEmissionService").Methods().ByName("ReadErasure"),
+			Procedure:  CellEmissionServiceReadErasureProcedure,
+		}
+	})
+	cellEmissionServiceListErasuresSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_urdr_v1_emission_proto.Services().ByName("CellEmissionService").Methods().ByName("ListErasures"),
+			Procedure:  CellEmissionServiceListErasuresProcedure,
+		}
+	})
 )
 
 // CellEmissionServiceClient is a client for the urdr.v1.CellEmissionService service.
@@ -245,6 +335,30 @@ type CellEmissionServiceClient interface {
 	// ReleaseOmission ends the reservation as completed or aborted. Repeating the
 	// same end succeeds.
 	ReleaseOmission(context.Context, *v1.ReleaseOmissionRequest) (*v1.ReleaseOmissionResponse, error)
+	// BeginErasure closes the stream to commands and lists the Views. While the
+	// operation runs, no other subscriber can start before the events of the
+	// stream type, and nothing else changes the generations of these Views.
+	// Unavailable while a switch or an omission of one of them runs.
+	BeginErasure(context.Context, *v1.BeginErasureRequest) (*v1.BeginErasureResponse, error)
+	// ReadyErasure records that the application has a way to erase the stream in
+	// a View. With rebuild it closes the events of the Actions that need the
+	// public generation. It is Unavailable while another operation closes events.
+	ReadyErasure(context.Context, *v1.ReadyErasureRequest) (*v1.ReadyErasureResponse, error)
+	// DecideErasure makes the erasure irrevocable. FailedPrecondition while a
+	// participant is not ready or a subscriber is not done with the stream.
+	DecideErasure(context.Context, *v1.DecideErasureRequest) (*v1.DecideErasureResponse, error)
+	// ConfirmErasure follows the committed erasure in the database of a View.
+	ConfirmErasure(context.Context, *v1.ConfirmErasureRequest) (*v1.ConfirmErasureResponse, error)
+	// FinishErasure erases the stream in the Cell after all participants.
+	FinishErasure(context.Context, *v1.FinishErasureRequest) (*v1.FinishErasureResponse, error)
+	// AbortErasure rules out that the erasure is decided. FailedPrecondition
+	// after it was.
+	AbortErasure(context.Context, *v1.AbortErasureRequest) (*v1.AbortErasureResponse, error)
+	// ReleaseErasure opens the stream again after an abort.
+	ReleaseErasure(context.Context, *v1.ReleaseErasureRequest) (*v1.ReleaseErasureResponse, error)
+	ReadErasure(context.Context, *v1.ReadErasureRequest) (*v1.ReadErasureResponse, error)
+	// ListErasures returns the operations that have not ended.
+	ListErasures(context.Context, *v1.ListErasuresRequest) (*v1.ListErasuresResponse, error)
 }
 
 // NewCellEmissionServiceClient constructs a client for the urdr.v1.CellEmissionService service.
@@ -309,6 +423,30 @@ type CellEmissionServiceHandler interface {
 	// ReleaseOmission ends the reservation as completed or aborted. Repeating the
 	// same end succeeds.
 	ReleaseOmission(context.Context, *v1.ReleaseOmissionRequest) (*v1.ReleaseOmissionResponse, error)
+	// BeginErasure closes the stream to commands and lists the Views. While the
+	// operation runs, no other subscriber can start before the events of the
+	// stream type, and nothing else changes the generations of these Views.
+	// Unavailable while a switch or an omission of one of them runs.
+	BeginErasure(context.Context, *v1.BeginErasureRequest) (*v1.BeginErasureResponse, error)
+	// ReadyErasure records that the application has a way to erase the stream in
+	// a View. With rebuild it closes the events of the Actions that need the
+	// public generation. It is Unavailable while another operation closes events.
+	ReadyErasure(context.Context, *v1.ReadyErasureRequest) (*v1.ReadyErasureResponse, error)
+	// DecideErasure makes the erasure irrevocable. FailedPrecondition while a
+	// participant is not ready or a subscriber is not done with the stream.
+	DecideErasure(context.Context, *v1.DecideErasureRequest) (*v1.DecideErasureResponse, error)
+	// ConfirmErasure follows the committed erasure in the database of a View.
+	ConfirmErasure(context.Context, *v1.ConfirmErasureRequest) (*v1.ConfirmErasureResponse, error)
+	// FinishErasure erases the stream in the Cell after all participants.
+	FinishErasure(context.Context, *v1.FinishErasureRequest) (*v1.FinishErasureResponse, error)
+	// AbortErasure rules out that the erasure is decided. FailedPrecondition
+	// after it was.
+	AbortErasure(context.Context, *v1.AbortErasureRequest) (*v1.AbortErasureResponse, error)
+	// ReleaseErasure opens the stream again after an abort.
+	ReleaseErasure(context.Context, *v1.ReleaseErasureRequest) (*v1.ReleaseErasureResponse, error)
+	ReadErasure(context.Context, *v1.ReadErasureRequest) (*v1.ReadErasureResponse, error)
+	// ListErasures returns the operations that have not ended.
+	ListErasures(context.Context, *v1.ListErasuresRequest) (*v1.ListErasuresResponse, error)
 }
 
 // RegisterCellEmissionServiceHandler registers svc as the urdr.v1.CellEmissionService
@@ -332,6 +470,15 @@ func RegisterCellEmissionServiceHandler(server *connect.Server, svc CellEmission
 		connect.Method{Spec: cellEmissionServiceRetireViewSpec(), Handler: adapter.retireView},
 		connect.Method{Spec: cellEmissionServiceReserveOmissionSpec(), Handler: adapter.reserveOmission},
 		connect.Method{Spec: cellEmissionServiceReleaseOmissionSpec(), Handler: adapter.releaseOmission},
+		connect.Method{Spec: cellEmissionServiceBeginErasureSpec(), Handler: adapter.beginErasure},
+		connect.Method{Spec: cellEmissionServiceReadyErasureSpec(), Handler: adapter.readyErasure},
+		connect.Method{Spec: cellEmissionServiceDecideErasureSpec(), Handler: adapter.decideErasure},
+		connect.Method{Spec: cellEmissionServiceConfirmErasureSpec(), Handler: adapter.confirmErasure},
+		connect.Method{Spec: cellEmissionServiceFinishErasureSpec(), Handler: adapter.finishErasure},
+		connect.Method{Spec: cellEmissionServiceAbortErasureSpec(), Handler: adapter.abortErasure},
+		connect.Method{Spec: cellEmissionServiceReleaseErasureSpec(), Handler: adapter.releaseErasure},
+		connect.Method{Spec: cellEmissionServiceReadErasureSpec(), Handler: adapter.readErasure},
+		connect.Method{Spec: cellEmissionServiceListErasuresSpec(), Handler: adapter.listErasures},
 	)
 }
 
@@ -400,6 +547,42 @@ func (UnimplementedCellEmissionServiceHandler) ReserveOmission(context.Context, 
 
 func (UnimplementedCellEmissionServiceHandler) ReleaseOmission(context.Context, *v1.ReleaseOmissionRequest) (*v1.ReleaseOmissionResponse, error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.CellEmissionService.ReleaseOmission is not implemented")
+}
+
+func (UnimplementedCellEmissionServiceHandler) BeginErasure(context.Context, *v1.BeginErasureRequest) (*v1.BeginErasureResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.CellEmissionService.BeginErasure is not implemented")
+}
+
+func (UnimplementedCellEmissionServiceHandler) ReadyErasure(context.Context, *v1.ReadyErasureRequest) (*v1.ReadyErasureResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.CellEmissionService.ReadyErasure is not implemented")
+}
+
+func (UnimplementedCellEmissionServiceHandler) DecideErasure(context.Context, *v1.DecideErasureRequest) (*v1.DecideErasureResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.CellEmissionService.DecideErasure is not implemented")
+}
+
+func (UnimplementedCellEmissionServiceHandler) ConfirmErasure(context.Context, *v1.ConfirmErasureRequest) (*v1.ConfirmErasureResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.CellEmissionService.ConfirmErasure is not implemented")
+}
+
+func (UnimplementedCellEmissionServiceHandler) FinishErasure(context.Context, *v1.FinishErasureRequest) (*v1.FinishErasureResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.CellEmissionService.FinishErasure is not implemented")
+}
+
+func (UnimplementedCellEmissionServiceHandler) AbortErasure(context.Context, *v1.AbortErasureRequest) (*v1.AbortErasureResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.CellEmissionService.AbortErasure is not implemented")
+}
+
+func (UnimplementedCellEmissionServiceHandler) ReleaseErasure(context.Context, *v1.ReleaseErasureRequest) (*v1.ReleaseErasureResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.CellEmissionService.ReleaseErasure is not implemented")
+}
+
+func (UnimplementedCellEmissionServiceHandler) ReadErasure(context.Context, *v1.ReadErasureRequest) (*v1.ReadErasureResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.CellEmissionService.ReadErasure is not implemented")
+}
+
+func (UnimplementedCellEmissionServiceHandler) ListErasures(context.Context, *v1.ListErasuresRequest) (*v1.ListErasuresResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.CellEmissionService.ListErasures is not implemented")
 }
 
 type cellEmissionServiceClient struct {
@@ -529,6 +712,78 @@ func (c *cellEmissionServiceClient) ReserveOmission(ctx context.Context, req *v1
 func (c *cellEmissionServiceClient) ReleaseOmission(ctx context.Context, req *v1.ReleaseOmissionRequest) (*v1.ReleaseOmissionResponse, error) {
 	var res v1.ReleaseOmissionResponse
 	if err := c.client.CallUnary(ctx, cellEmissionServiceReleaseOmissionSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *cellEmissionServiceClient) BeginErasure(ctx context.Context, req *v1.BeginErasureRequest) (*v1.BeginErasureResponse, error) {
+	var res v1.BeginErasureResponse
+	if err := c.client.CallUnary(ctx, cellEmissionServiceBeginErasureSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *cellEmissionServiceClient) ReadyErasure(ctx context.Context, req *v1.ReadyErasureRequest) (*v1.ReadyErasureResponse, error) {
+	var res v1.ReadyErasureResponse
+	if err := c.client.CallUnary(ctx, cellEmissionServiceReadyErasureSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *cellEmissionServiceClient) DecideErasure(ctx context.Context, req *v1.DecideErasureRequest) (*v1.DecideErasureResponse, error) {
+	var res v1.DecideErasureResponse
+	if err := c.client.CallUnary(ctx, cellEmissionServiceDecideErasureSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *cellEmissionServiceClient) ConfirmErasure(ctx context.Context, req *v1.ConfirmErasureRequest) (*v1.ConfirmErasureResponse, error) {
+	var res v1.ConfirmErasureResponse
+	if err := c.client.CallUnary(ctx, cellEmissionServiceConfirmErasureSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *cellEmissionServiceClient) FinishErasure(ctx context.Context, req *v1.FinishErasureRequest) (*v1.FinishErasureResponse, error) {
+	var res v1.FinishErasureResponse
+	if err := c.client.CallUnary(ctx, cellEmissionServiceFinishErasureSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *cellEmissionServiceClient) AbortErasure(ctx context.Context, req *v1.AbortErasureRequest) (*v1.AbortErasureResponse, error) {
+	var res v1.AbortErasureResponse
+	if err := c.client.CallUnary(ctx, cellEmissionServiceAbortErasureSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *cellEmissionServiceClient) ReleaseErasure(ctx context.Context, req *v1.ReleaseErasureRequest) (*v1.ReleaseErasureResponse, error) {
+	var res v1.ReleaseErasureResponse
+	if err := c.client.CallUnary(ctx, cellEmissionServiceReleaseErasureSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *cellEmissionServiceClient) ReadErasure(ctx context.Context, req *v1.ReadErasureRequest) (*v1.ReadErasureResponse, error) {
+	var res v1.ReadErasureResponse
+	if err := c.client.CallUnary(ctx, cellEmissionServiceReadErasureSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *cellEmissionServiceClient) ListErasures(ctx context.Context, req *v1.ListErasuresRequest) (*v1.ListErasuresResponse, error) {
+	var res v1.ListErasuresResponse
+	if err := c.client.CallUnary(ctx, cellEmissionServiceListErasuresSpec(), req, &res); err != nil {
 		return nil, err
 	}
 	return &res, nil
@@ -722,6 +977,114 @@ func (h cellEmissionServiceHandler) releaseOmission(ctx context.Context, _ conne
 		return err
 	}
 	res, err := h.svc.ReleaseOmission(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h cellEmissionServiceHandler) beginErasure(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.BeginErasureRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.BeginErasure(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h cellEmissionServiceHandler) readyErasure(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.ReadyErasureRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.ReadyErasure(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h cellEmissionServiceHandler) decideErasure(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.DecideErasureRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.DecideErasure(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h cellEmissionServiceHandler) confirmErasure(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.ConfirmErasureRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.ConfirmErasure(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h cellEmissionServiceHandler) finishErasure(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.FinishErasureRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.FinishErasure(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h cellEmissionServiceHandler) abortErasure(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.AbortErasureRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.AbortErasure(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h cellEmissionServiceHandler) releaseErasure(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.ReleaseErasureRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.ReleaseErasure(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h cellEmissionServiceHandler) readErasure(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.ReadErasureRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.ReadErasure(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h cellEmissionServiceHandler) listErasures(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.ListErasuresRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.ListErasures(ctx, &req)
 	if err != nil {
 		return err
 	}

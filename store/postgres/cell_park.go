@@ -176,7 +176,7 @@ func (c *cell) eventReader(ctx context.Context, tx pgx.Tx, j int16, after, end u
 		}
 		b := v.ClusterRecord_builder{Position: pos}
 		var event v.DecidedEvent_builder
-		err = tx.QueryRow(ctx, `SELECT stream_type,stream_id,version,event_case FROM urdr_events WHERE shard=$1 AND seq=$2`, j, key.seq).Scan(&b.StreamType, &b.StreamId, &b.Version, &event.EventCase)
+		err = tx.QueryRow(ctx, `SELECT stream_type,stream_id,version,event_case FROM urdr_events e WHERE shard=$1 AND seq=$2 AND NOT `+erasingEvent, j, key.seq).Scan(&b.StreamType, &b.StreamId, &b.Version, &event.EventCase)
 		b.Event = event.Build()
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, nil

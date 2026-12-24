@@ -119,13 +119,49 @@ Erased-lost truthful
 Erased-normal 32 private truthful
 Erased-other truthful
 Erased-second private
+ErasureCopies-last whole
+ErasureCopies-none whole
+ErasureCopies-normal 714 whole fits
+ErasureDependents-cut drained
+ErasureDependents-normal 155 drained void
+ErasureDependents-other drained
+ErasureDependents-unclosed drained
+ErasureDependents-void void
+ErasureDependents-writer drained
+ErasureLedger-normal 494 gone told known
+ErasureLedger-pending known
+ErasureLedger-released told
+ErasureLedger-resumed gone
+ErasureLedger-served gone
+ErasureLedger-unconfirmed gone
+ErasureLedger-unrecorded gone
+ErasureTimers-firing settled
+ErasureTimers-kept settled
+ErasureTimers-moved settled
+ErasureTimers-normal 3623 settled quiet indexed
+ErasureTimers-tried settled
+ErasureTimers-unguarded quiet
+ErasureTimers-waiting settled
+Erasures-again once
+Erasures-early once
+Erasures-evidence erased
+Erasures-finish erased
+Erasures-join drained
+Erasures-late once
+Erasures-normal 1661 erased drained once
+Erasures-old erased
+Erasures-open drained
+Erasures-undrained drained
 FixedSends-absent faithful
+FixedSends-again repeated
 FixedSends-bound covered
 FixedSends-busy stopped
+FixedSends-decide resolved
 FixedSends-delete resolved
 FixedSends-forget preserved
+FixedSends-late resolved
 FixedSends-move fixed
-FixedSends-normal 44630 covered resolved faithful bounded stopped fixed preserved handled once
+FixedSends-normal 63838 covered resolved faithful bounded stopped fixed preserved handled once repeated
 FixedSends-park covered
 FixedSends-partial covered
 FixedSends-range bounded
@@ -190,6 +226,14 @@ Lanes-normal 2510 relied goesOn
 Lanes-park relied
 Lanes-snapshot relied
 Lanes-tracked goesOn
+LoadAudit-cart independent
+LoadAudit-checkpoint caught
+LoadAudit-count matched
+LoadAudit-duplicate once
+LoadAudit-epoch original
+LoadAudit-normal 50 original separate independent once matched decided caught
+LoadAudit-open decided
+LoadAudit-retry separate
 Omissions-early intent
 Omissions-erase winner
 Omissions-late winner

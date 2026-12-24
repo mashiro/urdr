@@ -12,6 +12,7 @@ import (
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/cellatomic"
 	"github.com/mashiro/urdr/internal/cellstate"
+	"github.com/mashiro/urdr/store"
 )
 
 // FirstVersion is the version of the empty contract of a new Cell.
@@ -68,6 +69,7 @@ type Tx interface {
 	// leaves out a stream that is deleted.
 	Claim(*v.CommitAtomicRequest) error
 	Lanes
+	Streams
 }
 
 // Store is what a Cell implements for the service.
@@ -76,6 +78,12 @@ type Store interface {
 	Read(ctx context.Context, fn func(Get) error) error
 	// Update runs fn in one transaction, again if needed.
 	Update(ctx context.Context, fn func(Tx) error) error
+	// Exclude is Update for a transaction that decides about a stream from what
+	// commands, workers and registrations write all the time.
+	Exclude(ctx context.Context, fn func(Tx) error) error
+	// Sweep erases what the Cell has of an Erased stream. It can go on where an
+	// earlier call stopped.
+	Sweep(ctx context.Context, ref store.StreamRef) error
 	// DropClaims removes a page of the claims in a stored namespace.
 	DropClaims(ctx context.Context, namespace string) (more bool, err error)
 	// Identity returns the source and its epoch.
@@ -223,7 +231,7 @@ func (s *Service) ExtendEmission(ctx context.Context, r *v.ExtendEmissionRequest
 			if err != nil {
 				return err
 			}
-			id, err = store(tx, next)
+			id, err = keep(tx, next)
 			if id == state.GetContractId() {
 				out.SetState(state)
 				out.SetContract(active)
@@ -316,7 +324,7 @@ func owned(tx Tx, active, declared *v.EmissionContract) (*v.EmissionContract, er
 	return out, nil
 }
 
-func store(tx Tx, c *v.EmissionContract) (string, error) {
+func keep(tx Tx, c *v.EmissionContract) (string, error) {
 	id, data, err := ContractID(c)
 	if err != nil || id == "" {
 		return id, err
@@ -412,7 +420,7 @@ func (s *Service) BeginEmissionChange(ctx context.Context, r *v.BeginEmissionCha
 			if err != nil || known != nil {
 				return err
 			}
-			prepared, err = store(tx, p.contract)
+			prepared, err = keep(tx, p.contract)
 			return err
 		})
 		if err != nil {
@@ -486,10 +494,12 @@ func begin(tx Tx, id string, declared *v.EmissionContract, r *v.BeginEmissionCha
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	if other, err := tx.Get(switchKey + id); err != nil {
-		return nil, nil, nil, err
-	} else if other != nil {
-		return nil, nil, nil, conflict("the operation %q switched a View: use another ID", id)
+	for _, key := range []string{switchKey, erasureKey} {
+		if other, err := tx.Get(key + id); err != nil {
+			return nil, nil, nil, err
+		} else if other != nil {
+			return nil, nil, nil, conflict("the operation %q did something else: use another ID", id)
+		}
 	}
 	number := state.GetOperationNumber() + 1
 	if found {
