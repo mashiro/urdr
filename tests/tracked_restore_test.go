@@ -75,6 +75,11 @@ func (i *interrupted) Transact(ctx context.Context, fn func(pgx.Tx) error) error
 	return i.books.Transact(ctx, fn)
 }
 
+func (i *interrupted) Claim(ctx context.Context, tx pgx.Tx, g urdr.ViewGeneration, positions []string) ([]string, error) {
+	i.before("claim")
+	return i.books.Claim(ctx, tx, g, positions)
+}
+
 func (i *interrupted) Snapshot(ctx context.Context, fn func(pgx.Tx) error) error {
 	i.before("snapshot")
 	return i.books.Snapshot(ctx, fn)
@@ -303,11 +308,15 @@ func TestAnOldUpdateAfterTheDatabaseMovedOn(t *testing.T) {
 		var released sync.Once
 		goOn := func() { released.Do(func() { close(release) }) }
 		defer goOn()
-		// The first two transactions of Run register and publish.
-		db.before = nth("transact", 3, func() { close(reached); <-release })
+		// Stop before the update takes the lock that protects its generation.
+		db.before = nth("claim", 1, func() { close(reached); <-release })
 		old.put(t, "1", 7)
 		stop := run(t, old.app)
-		<-reached
+		select {
+		case <-reached:
+		case <-awaitCtx(t).Done():
+			t.Fatal("the old View never tried to claim its event")
+		}
 		rebuilt(b, restore()).migrated(t)
 		goOn()
 		wantFailure(t, old.view)
