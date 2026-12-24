@@ -174,8 +174,16 @@ func WithTimersOf(processingID string) ActionOption {
 // destination confirms the effect. Delivery is at least once. WithPublicView and
 // WithAppliedView make the handler wait for a View.
 func On[S State[S, E], E, V proto.Message](action *Action, stream *Stream[S, E], get func(E) V, processingID string, fn func(context.Context, ActionContext, V) error, opts ...ActionOption) {
+	if fn == nil {
+		panic("urdr: invalid action handler")
+	}
+	onAction(action, stream, get, processingID, opts, fn)
+}
+
+// onAction registers a handler and returns its part of the contract.
+func onAction[S State[S, E], E, V proto.Message](action *Action, stream *Stream[S, E], get func(E) V, processingID string, opts []ActionOption, fn func(context.Context, ActionContext, V) error) *v.GroupHandler {
 	r := action.r
-	if stream.app != r.app || fn == nil || get == nil || !cellatomic.ValidName(processingID) {
+	if stream.app != r.app || get == nil || !cellatomic.ValidName(processingID) {
 		panic("urdr: invalid action handler")
 	}
 	if r.app.processors[processingID] {
@@ -196,7 +204,8 @@ func On[S State[S, E], E, V proto.Message](action *Action, stream *Stream[S, E],
 	r.addGroupHandler(stream.typ, cases, processingID, o.timersOf)
 	r.app.processors[processingID] = true
 	handlers := r.contract.GetHandlers()
-	handlers[len(handlers)-1].SetOptionalProcessing(o.optional)
+	registered := handlers[len(handlers)-1]
+	registered.SetOptionalProcessing(o.optional)
 	r.addWaits(stream.typ, o.waits, func(rec store.Record) bool {
 		if r.prohibited(rec.Position, processingID) {
 			return false
@@ -227,6 +236,7 @@ func On[S State[S, E], E, V proto.Message](action *Action, stream *Stream[S, E],
 		}
 		return err
 	})
+	return registered
 }
 
 // selectedCase returns the one case of a union that get returns.

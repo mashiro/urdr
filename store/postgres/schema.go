@@ -19,7 +19,7 @@ import (
 )
 
 const statementsApart = "\n;\n"
-const schemaVersion = "34"
+const schemaVersion = "35"
 
 var schemaDDL = []string{
 	`CREATE TABLE IF NOT EXISTS urdr_meta (
@@ -87,6 +87,7 @@ var schemaDDL = []string{
 		state       TEXT        NOT NULL DEFAULT 'deleted' CHECK (state IN ('closed', 'erasing', 'deleted')),
 		PRIMARY KEY (shard, stream_type, stream_id)
 	)`,
+	`CREATE INDEX IF NOT EXISTS urdr_deleted_erasing ON urdr_deleted (shard, stream_type, stream_id) WHERE state='erasing'`,
 	`CREATE TABLE IF NOT EXISTS urdr_commands (
 		key         TEXT        NOT NULL,
 		stream_type TEXT        NOT NULL DEFAULT '',

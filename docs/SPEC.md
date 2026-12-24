@@ -456,7 +456,11 @@ release wait in the same way before activation.
   3. *Decide*. One transaction of the Cell checks that everything has handled the
      stream and that no scheduled command targets it or comes from one of its
      events, and marks it erased. A reservation made at the same time either is
-     refused or holds the decision back. An abort before that leaves the stream as it was.
+     refused or holds the decision back. Like a deletion, it is refused while a
+     delivered event has fixed sends (`OnSend`) that are not settled, also of an
+     ignored subscriber and of an event that was delivered after step 1.
+     Afterwards no worker gets the events or records work for them, although they
+     are still there. An abort before the decision leaves the stream as it was.
      There is none afterwards.
   4. *Erase*. Each application erases its tables and turns the evidence of the
      events into `ViewErased` in one transaction, so a late update finds nothing
@@ -610,6 +614,31 @@ release wait in the same way before activation.
   ledger to a digest of the evidence. Resume requires a complete import for
   each ledger in the surviving contracts. Operators must establish that
   the ledger covers the rollback interval and that writers have stopped.
+
+- **Fixed Action sends** (`OnSend`) have no record before the send and none
+  after a success. The registration fixes the destinations and their contracts,
+  and the application promises that the same event gives the same commands. The
+  destination must keep every outcome. Each lane keeps the end of what it was
+  ever granted. A release, an expiry, a partial Ack, a park or a revocation
+  never lowers it. The events from the checkpoint to that end and the held
+  events of parked streams can have been sent. Held events that no retry has
+  reached count too. Until the decisions of such an event are recorded as
+  complete, the Cell refuses to skip it or to delete its stream, also for an
+  ignored subscriber. A paused Action without a grant can have them recorded
+  from lookups. That starts no send, passes no event and replaces no record. A
+  handover gives the new owner the same end, held events and records, and
+  refuses other destinations under the processing ID. It takes the handler or
+  one of its cases away only after the former owner has passed all events that
+  this concerns.
+
+  A restored backup can have an end that is too low. In a Cell that was
+  restored, each lane that started therefore counts every event that the last
+  restore kept as delivered, unless the lane has passed it. This also holds for
+  subscribers that the backup does not know until they start. Such an event is
+  never sent again. Its handler and `ReconcileFixedSends` only look up the
+  decisions under the original command IDs. Without a decision the event stays
+  unresolved, and a request that arrives late settles it. Sends of events that
+  the restore removed need evidence from outside the Cell.
 
 - **Reactors** run across shards. Each subscriber advances by acknowledging
   a grant or its completed prefix. The Cell reads the current generation,

@@ -99,6 +99,9 @@ func (c *Cluster) applyState(r *v.ApplyStateRequest) (*v.ApplyStateResponse, err
 			}
 		}
 	}
+	if err := c.checkSettled(j, changes[r.GetSubscriber()].Settled); err != nil {
+		return nil, err
+	}
 	for name, delta := range changes {
 		k := laneKey{name, int(j)}
 		if c.lanes[k] == nil {

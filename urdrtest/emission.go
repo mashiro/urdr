@@ -164,6 +164,10 @@ func (tx *emissionTx) Drained(r *v.DeleteStreamRequest) error {
 	return tx.Change(store.Shard(cellatomic.Ref(r), tx.c.shards), changes...)
 }
 
+func (tx *emissionTx) Unpark(ref store.StreamRef) error {
+	return tx.Change(store.Shard(ref, tx.c.shards), tx.c.unpark(ref)...)
+}
+
 func (tx *emissionTx) Get(key string) ([]byte, error) {
 	if value, ok := tx.records[key]; ok {
 		return value, nil
@@ -340,7 +344,7 @@ func (tx *emissionTx) Fork(from, to, contractID string) error {
 	marker := cellstate.Marker{Paused: tx.c.paused(from)}
 	for j := range tx.c.shards {
 		source := tx.c.lanes[laneKey{from, j}]
-		tx.c.lanes[laneKey{to, j}] = &testLane{contract: contractID, paused: marker.Paused, frozen: true, start: source.start, ack: source.ack}
+		tx.c.lanes[laneKey{to, j}] = &testLane{contract: contractID, paused: marker.Paused, frozen: true, start: source.start, ack: source.ack, delivered: source.delivered}
 	}
 	_, err := tx.c.applyState(cellstate.Mark(to, marker))
 	return err

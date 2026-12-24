@@ -435,7 +435,7 @@ func (t *emissionTx) Fork(from, to, contractID string) error {
 	}
 	lanes := make([]subscriberLane, len(s.lanes))
 	for j, l := range s.lanes {
-		lanes[j] = subscriberLane{missing: true, lane: lane{Generation: 1, Position: l.Position, Checkpoint: l.Checkpoint, Start: l.Start, ContractID: contractID, Frozen: true}}
+		lanes[j] = subscriberLane{missing: true, lane: lane{Generation: 1, Position: l.Position, Checkpoint: l.Checkpoint, Delivered: l.Delivered, DeliveredTo: l.DeliveredTo, Start: l.Start, ContractID: contractID, Frozen: true}}
 	}
 	if err := t.g.mark(t.tx, to, lanes, cellstate.Marker{Paused: s.lanes[0].Paused}); err != nil {
 		return err
@@ -599,6 +599,7 @@ func (t *emissionTx) SetMark(ref store.StreamRef, m emission.Mark) error {
 		t.tx.Set(key, head)
 	case m == emission.Erased:
 		t.tx.Set(key, append(head, erasingMark...))
+		t.tx.Set(t.g.erasingKey(ref), nil)
 	case head == nil:
 		t.tx.Clear(key)
 	default:
@@ -650,6 +651,14 @@ func (t *emissionTx) Drained(r *v.DeleteStreamRequest) error {
 		return err
 	}
 	return t.g.checkSubscribers(t.tx, r, j, decodeStamp(head), lanes)
+}
+
+func (t *emissionTx) Unpark(ref store.StreamRef) error {
+	names, err := t.Followers(ref)
+	for _, name := range names {
+		t.g.unpark(t.tx, name, ref)
+	}
+	return err
 }
 
 // admission is what one transaction reads to check decisions against the

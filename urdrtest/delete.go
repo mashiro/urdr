@@ -57,13 +57,24 @@ func (c *Cluster) drained(r *v.DeleteStreamRequest) ([]*v.StateChange, error) {
 	if err := unread.Check(r.GetIgnoredSubscribers()); err != nil {
 		return nil, err
 	}
-	var unpark []*v.StateChange
-	for key := range c.lanes {
-		if key.shard == j {
-			unpark = append(unpark, cellstate.Delete(cellstate.ParkedKey(key.subscriber, ref), cellstate.Any))
+	for key, lane := range c.lanes {
+		if key.shard == j && !lane.unstarted {
+			if err := c.checkUnsent(key, lane, ref); err != nil {
+				return nil, err
+			}
 		}
 	}
-	return unpark, nil
+	return c.unpark(ref), nil
+}
+
+// unpark returns the changes that forget every failure for the stream.
+func (c *Cluster) unpark(ref store.StreamRef) (out []*v.StateChange) {
+	for key := range c.lanes {
+		if key.shard == store.Shard(ref, c.shards) {
+			out = append(out, cellstate.Delete(cellstate.ParkedKey(key.subscriber, ref), cellstate.Any))
+		}
+	}
+	return out
 }
 
 // sweep removes the contents of a stream for good.

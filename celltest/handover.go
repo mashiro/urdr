@@ -47,6 +47,8 @@ func runHandover(t *testing.T, open func(*testing.T) urdr.Cell) {
 		"omission":    checkHandoverOmission,
 		"release":     checkHandoverRelease,
 		"retries":     checkSplitRetries,
+		"fixed":       checkHandoverFixed,
+		"fixed-end":   checkHandoverFixedEnd,
 		"waits":       checkHandoverWaits,
 		"waits-end":   checkHandoverWaitsEnd,
 		"waits-add":   checkHandoverWaitsAdd,

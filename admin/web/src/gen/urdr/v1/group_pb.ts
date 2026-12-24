@@ -10,7 +10,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file urdr/v1/group.proto.
  */
 export const file_urdr_v1_group: GenFile = /*@__PURE__*/
-  fileDesc("ChN1cmRyL3YxL2dyb3VwLnByb3RvEgd1cmRyLnYxItcBCg1Hcm91cENvbnRyYWN0EgwKBHZpZXcYASABKAgSEAoIcmV2aXNpb24YAiABKAQSJwoIaGFuZGxlcnMYAyADKAsyFS51cmRyLnYxLkdyb3VwSGFuZGxlchITCgtzaGFyZF9vcmRlchgEIAEoCBINCgViYXRjaBgFIAEoCBISCgpnZW5lcmF0aW9uGDIgASgJEhsKE2dpdmVfdXBfYWZ0ZXJfbmFub3MYPyABKAMSEwoLd29ya19sZWRnZXIYQSABKAkSEwoLc2tpcF9sZWRnZXIYbiABKAkixgEKDEdyb3VwSGFuZGxlchITCgtzdHJlYW1fdHlwZRgBIAEoCRITCgtldmVudF91bmlvbhgCIAEoCRINCgVjYXNlcxgDIAMoCRIVCg1wcm9jZXNzaW5nX2lkGAQgASgJEhIKCmNvbnZlcnNpb24YMiABKAkSEwoLdGltZXJfb3duZXIYMyABKAkSGwoTb3B0aW9uYWxfcHJvY2Vzc2luZxg+IAEoCBIgCgV3YWl0cxhGIAMoCzIRLnVyZHIudjEuVmlld1dhaXQiKAoIVmlld1dhaXQSDAoEdmlldxgBIAEoCRIOCgZwdWJsaWMYAiABKAhCLFoqZ2l0aHViLmNvbS9tYXNoaXJvL3VyZHIvZ2VuL3VyZHIvdjE7dXJkcnYxYgZwcm90bzM");
+  fileDesc("ChN1cmRyL3YxL2dyb3VwLnByb3RvEgd1cmRyLnYxItcBCg1Hcm91cENvbnRyYWN0EgwKBHZpZXcYASABKAgSEAoIcmV2aXNpb24YAiABKAQSJwoIaGFuZGxlcnMYAyADKAsyFS51cmRyLnYxLkdyb3VwSGFuZGxlchITCgtzaGFyZF9vcmRlchgEIAEoCBINCgViYXRjaBgFIAEoCBISCgpnZW5lcmF0aW9uGDIgASgJEhsKE2dpdmVfdXBfYWZ0ZXJfbmFub3MYPyABKAMSEwoLd29ya19sZWRnZXIYQSABKAkSEwoLc2tpcF9sZWRnZXIYbiABKAki9gEKDEdyb3VwSGFuZGxlchITCgtzdHJlYW1fdHlwZRgBIAEoCRITCgtldmVudF91bmlvbhgCIAEoCRINCgVjYXNlcxgDIAMoCRIVCg1wcm9jZXNzaW5nX2lkGAQgASgJEhIKCmNvbnZlcnNpb24YMiABKAkSEwoLdGltZXJfb3duZXIYMyABKAkSGwoTb3B0aW9uYWxfcHJvY2Vzc2luZxg+IAEoCBIgCgV3YWl0cxhGIAMoCzIRLnVyZHIudjEuVmlld1dhaXQSLgoLZml4ZWRfc2VuZHMYUCADKAsyGS51cmRyLnYxLkZpeGVkRGVzdGluYXRpb24iewoQRml4ZWREZXN0aW5hdGlvbhIMCgRuYW1lGAEgASgJEhEKCXByb2NlZHVyZRgCIAEoCRIOCgZzb3VyY2UYAyABKAkSDQoFZXBvY2gYBCABKAkSEQoJb3BlcmF0aW9uGAUgASgJEhQKDHRhcmdldF9ydWxlcxgGIAEoCSIoCghWaWV3V2FpdBIMCgR2aWV3GAEgASgJEg4KBnB1YmxpYxgCIAEoCEIsWipnaXRodWIuY29tL21hc2hpcm8vdXJkci9nZW4vdXJkci92MTt1cmRydjFiBnByb3RvMw");
 
 /**
  * GroupContract pins the handlers before a View or Action can pull.
@@ -145,6 +145,15 @@ export type GroupHandler = Message<"urdr.v1.GroupHandler"> & {
    * @generated from field: repeated urdr.v1.ViewWait waits = 70;
    */
   waits: ViewWait[];
+
+  /**
+   * The handler sends to these destinations without a record before the send,
+   * sorted by name. A delivered event stays protected until the handler has
+   * passed it or its decisions are recorded.
+   *
+   * @generated from field: repeated urdr.v1.FixedDestination fixed_sends = 80;
+   */
+  fixedSends: FixedDestination[];
 };
 
 /**
@@ -153,6 +162,54 @@ export type GroupHandler = Message<"urdr.v1.GroupHandler"> & {
  */
 export const GroupHandlerSchema: GenMessage<GroupHandler> = /*@__PURE__*/
   messageDesc(file_urdr_v1_group, 1);
+
+/**
+ * FixedDestination is all that a send without a record has to repeat. Another
+ * value needs another processing ID, as the old one can still have sends that
+ * only the destination knows.
+ *
+ * @generated from message urdr.v1.FixedDestination
+ */
+export type FixedDestination = Message<"urdr.v1.FixedDestination"> & {
+  /**
+   * @generated from field: string name = 1;
+   */
+  name: string;
+
+  /**
+   * @generated from field: string procedure = 2;
+   */
+  procedure: string;
+
+  /**
+   * The contract of the destination. It never forgets an outcome.
+   *
+   * @generated from field: string source = 3;
+   */
+  source: string;
+
+  /**
+   * @generated from field: string epoch = 4;
+   */
+  epoch: string;
+
+  /**
+   * @generated from field: string operation = 5;
+   */
+  operation: string;
+
+  /**
+   * @generated from field: string target_rules = 6;
+   */
+  targetRules: string;
+};
+
+/**
+ * Describes the message urdr.v1.FixedDestination.
+ * Use `create(FixedDestinationSchema)` to create a new message.
+ */
+export const FixedDestinationSchema: GenMessage<FixedDestination> = /*@__PURE__*/
+  messageDesc(file_urdr_v1_group, 2);
 
 /**
  * ViewWait makes an Action wait until a tracked View has applied the event.
@@ -181,5 +238,5 @@ export type ViewWait = Message<"urdr.v1.ViewWait"> & {
  * Use `create(ViewWaitSchema)` to create a new message.
  */
 export const ViewWaitSchema: GenMessage<ViewWait> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_group, 2);
+  messageDesc(file_urdr_v1_group, 3);
 

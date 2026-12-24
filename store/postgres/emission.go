@@ -285,8 +285,8 @@ func (t *emissionTx) Unresolved(name string) (open bool, err error) {
 }
 
 func (t *emissionTx) Fork(from, to, contractID string) error {
-	tag, err := t.tx.Exec(t.ctx, `INSERT INTO urdr_grants(name,shard,checkpoint,start_seq,contract_id,unstarted,paused,frozen)
- SELECT $2,shard,checkpoint,start_seq,$3,false,paused,true FROM urdr_grants WHERE name=$1 ORDER BY shard ON CONFLICT DO NOTHING`, from, to, contractID)
+	tag, err := t.tx.Exec(t.ctx, `INSERT INTO urdr_grants(name,shard,checkpoint,delivered_seq,start_seq,contract_id,unstarted,paused,frozen)
+ SELECT $2,shard,checkpoint,delivered_seq,start_seq,$3,false,paused,true FROM urdr_grants WHERE name=$1 ORDER BY shard ON CONFLICT DO NOTHING`, from, to, contractID)
 	if err != nil {
 		return err
 	}
@@ -496,6 +496,27 @@ func (t *emissionTx) Drained(r *v.DeleteStreamRequest) error {
 		return err
 	}
 	return t.c.checkSubscribers(t.ctx, t.tx, r, shard, last)
+}
+
+func (t *emissionTx) Unpark(ref store.StreamRef) error {
+	names, err := t.Followers(ref)
+	if err != nil {
+		return err
+	}
+	shard := t.c.db.shard(ref)
+	keys := make([]string, len(names))
+	for i, name := range names {
+		keys[i] = cellstate.ParkedKey(name, ref)
+	}
+	held, err := readState(t.ctx, t.tx, int32(shard), keys)
+	if err != nil || len(held) == 0 {
+		return err
+	}
+	var gone []*v.StateChange
+	for key := range held {
+		gone = append(gone, cellstate.Delete(key, cellstate.Any))
+	}
+	return t.Change(int(shard), gone...)
 }
 
 // current runs fn with the newest definition that this process knows, and with

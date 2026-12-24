@@ -367,6 +367,9 @@ func (m *move) optional(active *v.EmissionContract, named endings) error {
 func (m *move) compatible(p *plan, active *v.EmissionContract) error {
 	for _, old := range m.from.GetHandlers() {
 		_, now := m.next(old.GetProcessingId(), old.GetStreamType())
+		if err := m.fixed(p, old, now); err != nil {
+			return err
+		}
 		if now == nil {
 			if _, other := m.sameID(old.GetProcessingId()); other != nil {
 				return conflict("the processing ID %q of %q moves from the stream type %q to %q: use another ID", old.GetProcessingId(), m.name(), old.GetStreamType(), other.GetStreamType())
@@ -383,6 +386,26 @@ func (m *move) compatible(p *plan, active *v.EmissionContract) error {
 		if before.GetConversion() != old.GetConversion() || after.GetConversion() != now.GetConversion() || before == nil {
 			return conflict("%q reads the stream type %q with the upcaster version %q, and the new contract with %q, which the emission contract does not change here", m.name(), old.GetStreamType(), old.GetConversion(), now.GetConversion())
 		}
+		p.wait(m.name())
+	}
+	return nil
+}
+
+// fixed keeps what only the destinations of fixed sends know in reach. The new
+// handler asks the same ones about every event that was delivered. An event that
+// it does not take has to pass its former owner first.
+func (m *move) fixed(p *plan, old, now *v.GroupHandler) error {
+	if len(old.GetFixedSends()) == 0 {
+		return nil
+	}
+	if now != nil && !cellstate.SameFixedSends(old, now) {
+		return conflict("the processing ID %q of %q changes the destinations of its fixed sends, which can still be on their way: use another ID", old.GetProcessingId(), m.name())
+	}
+	if gone := without(old.GetCases(), now.GetCases()); len(gone) > 0 {
+		// Without new ones, its former owner has then passed all of them.
+		left := proto.CloneOf(old)
+		left.SetCases(gone)
+		p.shutHandler(p.contract, left)
 		p.wait(m.name())
 	}
 	return nil

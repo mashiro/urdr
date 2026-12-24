@@ -283,12 +283,9 @@ func (s *Service) eraseAgain(ctx context.Context, e ledgerEntry) error {
 		if m, err := tx.Mark(ref); err != nil {
 			return err
 		} else if m != Erased {
-			// This forgets what they still hold of the stream.
-			followers, err := tx.Followers(ref)
-			if err != nil {
-				return err
-			}
-			if err := tx.Drained(v.DeleteStreamRequest_builder{StreamType: ref.Type, StreamId: ref.ID, IgnoredSubscribers: followers}.Build()); err != nil {
+			// The decision found every fixed send settled. The backup can lack
+			// these records, so nothing asks for them again.
+			if err := tx.Unpark(ref); err != nil {
 				return err
 			}
 			if err := tx.SetMark(ref, Erased); err != nil {

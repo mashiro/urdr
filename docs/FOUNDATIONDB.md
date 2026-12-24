@@ -151,7 +151,7 @@ shard. Collection of outcomes leaves this key alone. It holds the committed
 versions, rejection bit and a checksum bound to the request fingerprint.
 The key omits the stream IDs and the value omits the response and token.
 
-Cell state uses the shard prefix of layout 42. A timer, its due index,
+Cell state uses the shard prefix of layout 43. A timer, its due index,
 its committed firings and the records of its reservations share the shard
 selected by the timer name. Every shard also names the
 [ledger](OPERATIONS.md#the-ledger-of-scheduled-commands) that a change of its
@@ -314,6 +314,12 @@ counter still count every event. An atomic bit operation sets the high bit
 during cleanup so a grant reads the deletion cursor only while it is needed.
 Ordinary appends still add their event count atomically.
 
+An [erasure](API.md#erasing-a-stream) decides some time before it deletes. Its
+decision writes an `erasing` key on the shard, which the start of the deletion
+removes. Each grant of new events reads the range of these keys beside its
+page. The range is empty unless an erasure of the shard is between the two, and
+the read makes a grant conflict with a decision that it has not seen.
+
 Commands that write to the stream without a pause can still hold back its
 deletion, because each event changes what the deletion has to check. The
 deletion starts its reads together to keep that window short, and succeeds as
@@ -353,7 +359,7 @@ restore. In an isolated domain `Inspect` reports it as damage of the `log`.
 
 ## Write and delivery limits
 
-Open atomically binds layout 42, a durable source ID and 1–256 shards to the
+Open atomically binds layout 43, a durable source ID and 1–256 shards to the
 domain. It also stores the domain's epochs and the key that signs [command
 tokens](API.md#command-tokens). Every query reads the current epoch, beside its
 other reads and at the same read version. That is one key of the domain,

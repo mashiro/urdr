@@ -110,6 +110,12 @@ const (
 	// CellStateServiceRecordEffectProcedure is the procedure name of the CellStateService's
 	// RecordEffect RPC.
 	CellStateServiceRecordEffectProcedure = "/urdr.v1.CellStateService/RecordEffect"
+	// CellStateServiceRecordFixedSendsProcedure is the procedure name of the CellStateService's
+	// RecordFixedSends RPC.
+	CellStateServiceRecordFixedSendsProcedure = "/urdr.v1.CellStateService/RecordFixedSends"
+	// CellStateServiceReadDeliveredProcedure is the procedure name of the CellStateService's
+	// ReadDelivered RPC.
+	CellStateServiceReadDeliveredProcedure = "/urdr.v1.CellStateService/ReadDelivered"
 	// CellStateServiceReconcileEffectProcedure is the procedure name of the CellStateService's
 	// ReconcileEffect RPC.
 	CellStateServiceReconcileEffectProcedure = "/urdr.v1.CellStateService/ReconcileEffect"
@@ -1131,6 +1137,20 @@ var (
 			Procedure:  CellStateServiceRecordEffectProcedure,
 		}
 	})
+	cellStateServiceRecordFixedSendsSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_urdr_v1_cluster_proto.Services().ByName("CellStateService").Methods().ByName("RecordFixedSends"),
+			Procedure:  CellStateServiceRecordFixedSendsProcedure,
+		}
+	})
+	cellStateServiceReadDeliveredSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_urdr_v1_cluster_proto.Services().ByName("CellStateService").Methods().ByName("ReadDelivered"),
+			Procedure:  CellStateServiceReadDeliveredProcedure,
+		}
+	})
 	cellStateServiceReconcileEffectSpec = sync.OnceValue(func() connect.Spec {
 		return connect.Spec{
 			StreamType: connect.StreamTypeUnary,
@@ -1159,6 +1179,12 @@ type CellStateServiceClient interface {
 	ApplyDelivery(context.Context, *v1.ApplyDeliveryRequest) (*v1.ApplyDeliveryResponse, error)
 	// Order a tracked send and its outcome against revocation of the grant.
 	RecordEffect(context.Context, *v1.RecordEffectRequest) (*v1.RecordEffectResponse, error)
+	// Record what destinations decided about sends that had no record before.
+	// It takes the grant of the event, or an operator while the subscriber is
+	// paused and has no grant. It replaces nothing.
+	RecordFixedSends(context.Context, *v1.RecordFixedSendsRequest) (*v1.RecordFixedSendsResponse, error)
+	// How far one shard of a subscriber was delivered.
+	ReadDelivered(context.Context, *v1.ReadDeliveredRequest) (*v1.ReadDeliveredResponse, error)
 	// Record what the destination decided about an unresolved send of a paused
 	// subscriber. It starts no attempt, acknowledges nothing and replaces no
 	// decision.
@@ -1186,6 +1212,12 @@ type CellStateServiceHandler interface {
 	ApplyDelivery(context.Context, *v1.ApplyDeliveryRequest) (*v1.ApplyDeliveryResponse, error)
 	// Order a tracked send and its outcome against revocation of the grant.
 	RecordEffect(context.Context, *v1.RecordEffectRequest) (*v1.RecordEffectResponse, error)
+	// Record what destinations decided about sends that had no record before.
+	// It takes the grant of the event, or an operator while the subscriber is
+	// paused and has no grant. It replaces nothing.
+	RecordFixedSends(context.Context, *v1.RecordFixedSendsRequest) (*v1.RecordFixedSendsResponse, error)
+	// How far one shard of a subscriber was delivered.
+	ReadDelivered(context.Context, *v1.ReadDeliveredRequest) (*v1.ReadDeliveredResponse, error)
 	// Record what the destination decided about an unresolved send of a paused
 	// subscriber. It starts no attempt, acknowledges nothing and replaces no
 	// decision.
@@ -1205,6 +1237,8 @@ func RegisterCellStateServiceHandler(server *connect.Server, svc CellStateServic
 		connect.Method{Spec: cellStateServiceApplyStateSpec(), Handler: adapter.applyState},
 		connect.Method{Spec: cellStateServiceApplyDeliverySpec(), Handler: adapter.applyDelivery},
 		connect.Method{Spec: cellStateServiceRecordEffectSpec(), Handler: adapter.recordEffect},
+		connect.Method{Spec: cellStateServiceRecordFixedSendsSpec(), Handler: adapter.recordFixedSends},
+		connect.Method{Spec: cellStateServiceReadDeliveredSpec(), Handler: adapter.readDelivered},
 		connect.Method{Spec: cellStateServiceReconcileEffectSpec(), Handler: adapter.reconcileEffect},
 		connect.Method{Spec: cellStateServiceChangeTimerSpec(), Handler: adapter.changeTimer},
 	)
@@ -1231,6 +1265,14 @@ func (UnimplementedCellStateServiceHandler) ApplyDelivery(context.Context, *v1.A
 
 func (UnimplementedCellStateServiceHandler) RecordEffect(context.Context, *v1.RecordEffectRequest) (*v1.RecordEffectResponse, error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.CellStateService.RecordEffect is not implemented")
+}
+
+func (UnimplementedCellStateServiceHandler) RecordFixedSends(context.Context, *v1.RecordFixedSendsRequest) (*v1.RecordFixedSendsResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.CellStateService.RecordFixedSends is not implemented")
+}
+
+func (UnimplementedCellStateServiceHandler) ReadDelivered(context.Context, *v1.ReadDeliveredRequest) (*v1.ReadDeliveredResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.CellStateService.ReadDelivered is not implemented")
 }
 
 func (UnimplementedCellStateServiceHandler) ReconcileEffect(context.Context, *v1.ReconcileEffectRequest) (*v1.ReconcileEffectResponse, error) {
@@ -1280,6 +1322,22 @@ func (c *cellStateServiceClient) ApplyDelivery(ctx context.Context, req *v1.Appl
 func (c *cellStateServiceClient) RecordEffect(ctx context.Context, req *v1.RecordEffectRequest) (*v1.RecordEffectResponse, error) {
 	var res v1.RecordEffectResponse
 	if err := c.client.CallUnary(ctx, cellStateServiceRecordEffectSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *cellStateServiceClient) RecordFixedSends(ctx context.Context, req *v1.RecordFixedSendsRequest) (*v1.RecordFixedSendsResponse, error) {
+	var res v1.RecordFixedSendsResponse
+	if err := c.client.CallUnary(ctx, cellStateServiceRecordFixedSendsSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *cellStateServiceClient) ReadDelivered(ctx context.Context, req *v1.ReadDeliveredRequest) (*v1.ReadDeliveredResponse, error) {
+	var res v1.ReadDeliveredResponse
+	if err := c.client.CallUnary(ctx, cellStateServiceReadDeliveredSpec(), req, &res); err != nil {
 		return nil, err
 	}
 	return &res, nil
@@ -1357,6 +1415,30 @@ func (h cellStateServiceHandler) recordEffect(ctx context.Context, _ connect.Spe
 		return err
 	}
 	res, err := h.svc.RecordEffect(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h cellStateServiceHandler) recordFixedSends(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.RecordFixedSendsRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.RecordFixedSends(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h cellStateServiceHandler) readDelivered(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.ReadDeliveredRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.ReadDelivered(ctx, &req)
 	if err != nil {
 		return err
 	}

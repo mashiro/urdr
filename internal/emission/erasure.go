@@ -27,7 +27,8 @@ const (
 // Streams is what an erasure needs of one stream.
 type Streams interface {
 	Mark(ref store.StreamRef) (Mark, error)
-	// SetMark conflicts with every command on the stream. Closed is only for a
+	// SetMark conflicts with every command on the stream. No worker gets the
+	// events of an Erased one any more, or can record work for them. Closed is only for a
 	// stream that is Open, and Open for one that is Closed.
 	SetMark(ref store.StreamRef, m Mark) error
 	// Followers returns the subscribers that have a position on the shard of the
@@ -37,6 +38,9 @@ type Streams interface {
 	// the stream, and otherwise forgets the failures of those that may miss it.
 	// It checks what DeleteStream checks.
 	Drained(r *v.DeleteStreamRequest) error
+	// Unpark forgets the failures of every subscriber for the stream. Nobody
+	// works on the storage.
+	Unpark(ref store.StreamRef) error
 	// ForgetSends takes the unresolved sends for events of the stream out of the
 	// lanes of its shard and returns the positions of the events. Nobody works on
 	// the storage.

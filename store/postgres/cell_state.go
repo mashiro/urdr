@@ -171,6 +171,9 @@ func (s *database) applyState(ctx context.Context, tx pgx.Tx, r *v.ApplyStateReq
 			if err := pending.CanSkip(delta.ActionSkip); err != nil {
 				return err
 			}
+			if err := checkSettled(ctx, tx, j, delta.Settled); err != nil {
+				return err
+			}
 		}
 		if delta.Revoke {
 			batch.Queue("UPDATE urdr_grants SET grant_id=NULL,end_seq=NULL,issued_at=NULL,expires_at=NULL,catch_up=NULL WHERE name=$1 AND shard=$2", name, j)

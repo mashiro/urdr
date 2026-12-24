@@ -1284,6 +1284,11 @@ stopped. Each gets the streams that `billing` had parked.
   it has already sent, so the destination still has to deduplicate.
 - An effect without a known outcome (`SendAction`) stays with the release that
   sent it. `Complete` waits until that one has found out.
+- The destinations of `OnSend` go with the processing ID and cannot change under
+  it. The new owner knows which events were delivered and which decisions are
+  recorded, so it protects the same events. If the new registration leaves the
+  handler or one of its cases out, these events are closed until the former
+  release has handled all that are stored.
 - A skip that is recorded goes with the group. New skips are refused from the
   moment that `Complete` stops the grants until the new owner is active.
 - Results of `ActionStep` and timers belong to the processing ID and go with
@@ -1865,6 +1870,54 @@ configuration and are never copied into the record. Use a destination that
 enforces deduplication through the deadline and refuses later execution.
 Review [recovery and retention](OPERATIONS.md#tracked-action-sends) before
 using this with sensitive data.
+
+#### Sends without a record
+
+`SendAction` writes to the sender's Cell before and after each send. `OnSend`
+writes neither when its handler succeeds. Use it when the event alone decides
+what is sent.
+
+```go
+urdr.OnSend(payments, accounts, (*accountv1.AccountEvent).GetDeposited, "mirror",
+    urdr.SendPlan[*accountv1.Deposited]{
+        To: []urdr.FixedDestination{bank},
+        Send: func(s *urdr.FixedSends, e *accountv1.Deposited) error {
+            _, err := bank.SendFixed(s, "credit", creditRequest(s.ID, e))
+            return err
+        },
+        Then: func(ctx context.Context, a urdr.ActionContext, s *urdr.FixedSends, e *accountv1.Deposited) error {
+            return notify(ctx, a, s.Decision("credit"))
+        },
+    })
+```
+
+`Send` runs again for every attempt, in any process and release, and must make
+the same sends for the same event. Use only the event, the fields of
+`FixedSends` and the decisions that `SendFixed` returns. A rejection is a
+decision and not an error. urdr cannot check that the function follows this
+rule. It refuses a recorded send whose request differs, and the destination
+refuses another request under the same key. For a choice that needs anything
+else, use `ActionStepResult` and `SendAction` in `Then`, which is optional.
+
+`To` names every destination. Each one needs `WithRemoteContract` and has to
+keep all outcomes, or `OnSend` panics. Names, procedures and contracts of the
+destinations are part of the registration. After the destination was restored
+or changed its target rules, use a new Action with a new processing ID.
+
+If a send gets no answer, the event is not passed, even when `Send` ignores the
+error. The next attempt sends the same command again. If the handler fails after
+a decision, the request and the decision are recorded, and the next attempt uses
+them. Each attempt reads the sender's Cell once per send. `urdrtest.React`
+cannot run these handlers.
+
+Once such an event was delivered, it can be skipped or its stream deleted or
+[erased](#erasing-a-stream) only if the decisions of all its sends are recorded. An operator can record them with
+`action.ReconcileFixedSends(ctx)`. See
+[reconciling fixed sends](OPERATIONS.md#reconciling-fixed-sends).
+
+After a restore of the sender's Cell, `SendFixed` does not send for an event
+from before the restore. It looks the command up and returns the decision, or an
+error while the destination has none.
 
 A fixed group has an immutable registration. Use `WithHandlerVersion(n)`
 to declare a code revision, including changes to upcasting or destination

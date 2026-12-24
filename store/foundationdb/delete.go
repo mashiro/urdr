@@ -107,6 +107,36 @@ func (g *gateway) deletingRef(tx fdb.ReadTransaction, j int, counter []byte) (st
 	return d.Ref, nil
 }
 
+// erasingKey is there from the decision of an erasure until the deletion of the
+// events begins. The keys of a shard are together, so that a grant finds the
+// streams to leave out with one read, which is almost always empty.
+func (g *gateway) erasingKey(ref store.StreamRef) fdb.Key {
+	return g.key(g.shard(ref), "erasing", ref.Type, ref.ID)
+}
+
+// erasing starts to read these streams. A grant in the same transaction conflicts
+// with a decision that it has not seen.
+func (g *gateway) erasing(tx fdb.Transaction, j int) func() (map[store.StreamRef]bool, error) {
+	prefix := g.key(j, "erasing")
+	rows := tx.GetRange(tupleChildren(prefix), fdb.RangeOptions{Mode: fdb.StreamingModeWantAll})
+	return func() (map[store.StreamRef]bool, error) {
+		out := map[store.StreamRef]bool{}
+		for _, row := range rows.GetSliceOrPanic() {
+			fields, err := tuple.Unpack(row.Key[len(prefix):])
+			if err != nil || len(fields) != 2 {
+				return nil, gap()
+			}
+			typ, ok := fields[0].(string)
+			id, valid := fields[1].(string)
+			if !ok || !valid {
+				return nil, gap()
+			}
+			out[store.StreamRef{Type: typ, ID: id}] = true
+		}
+		return out, nil
+	}
+}
+
 // DeleteStream marks the head and releases ownership in the transaction
 // that checks the last acknowledged position. Retries and later deletions
 // on the same shard finish an interrupted sweep before starting another.
@@ -201,6 +231,7 @@ func (g *gateway) beginDelete(ctx context.Context, ref store.StreamRef, check fu
 			return nil, err
 		}
 		tx.Set(head, []byte(deletedHead))
+		tx.Clear(g.erasingKey(ref))
 		snaps := tupleChildren(g.streamKey("snap", ref))
 		tx.ClearRange(snaps)
 		if n == 0 {
@@ -231,7 +262,8 @@ func (g *gateway) laneRange(j int) fdb.KeyRange { return tupleChildren(g.key(j, 
 //     conflict, as does a new event, which changes the head.
 //   - An ignored subscriber may be anywhere. An acknowledgement that parks the
 //     stream reads its head, and one that retries it reads its entry, so each
-//     of them conflicts with the deletion.
+//     of them conflicts with the deletion. If it is an Action with fixed
+//     sends, any change of its lane does. See checkUnsent.
 //
 // A restore writes the control record that checkRunning reads.
 func (g *gateway) checkSubscribers(tx fdb.Transaction, r *v.DeleteStreamRequest, j int, last tuple.Versionstamp, lanes fdb.RangeResult) error {
@@ -241,6 +273,7 @@ func (g *gateway) checkSubscribers(tx fdb.Transaction, r *v.DeleteStreamRequest,
 	}
 	unread := cellatomic.NewUnread(r)
 	parked := map[string]fdb.FutureByteSlice{}
+	started := map[string]lane{}
 	prefix := g.key(j, "lane")
 	// others is what is left of the range in which a subscriber can start.
 	others := g.laneRange(j)
@@ -269,7 +302,7 @@ func (g *gateway) checkSubscribers(tx fdb.Transaction, r *v.DeleteStreamRequest,
 			return err
 		}
 		others.Begin = append(row.Key[:len(row.Key):len(row.Key)], 0)
-		unread[name] = true
+		unread[name], started[name] = true, l
 		if l.Checkpoint == 0 {
 			continue
 		}
@@ -295,15 +328,27 @@ func (g *gateway) checkSubscribers(tx fdb.Transaction, r *v.DeleteStreamRequest,
 	if err := unread.Check(r.GetIgnoredSubscribers()); err != nil {
 		return err
 	}
-	// The lanes still count these. See cellstate.Lane.
+	for name, l := range started {
+		if behind[name] {
+			if err := g.checkUnsent(tx, name, j, l, ref); err != nil {
+				return err
+			}
+		}
+	}
 	for name, missed := range behind {
 		if missed {
-			key := cellstate.ParkedKey(name, cellatomic.Ref(r))
-			tx.Clear(g.key(j, "state", key))
-			tx.ClearRange(tupleChildren(g.key(j, "state", []byte(key))))
+			g.unpark(tx, name, ref)
 		}
 	}
 	return nil
+}
+
+// unpark removes the failure of a subscriber for a stream. The lane still counts
+// it. See cellstate.Lane.
+func (g *gateway) unpark(tx fdb.Transaction, name string, ref store.StreamRef) {
+	j, key := g.shard(ref), cellstate.ParkedKey(name, ref)
+	tx.Clear(g.key(j, "state", key))
+	tx.ClearRange(tupleChildren(g.key(j, "state", []byte(key))))
 }
 
 // A tombstone has no body. Its digest binds it to this exact log slot.

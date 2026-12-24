@@ -110,13 +110,29 @@ The [Quint models](../../proofs/README.md) check separate assumptions.
   [application tests](../../tests/effect_test.go) lose both kinds of reply.
   [Action steps](../../action_step.go) preserve a typed choice under the
   processing ID. [Recovery tests](../../step_recovery_test.go) cover lost Ack.
+  [Fixed sends](../../fixed_send.go) write nothing before a send. Each lane
+  keeps the end of its grants, and [settlements](../../internal/cellstate/fixed.go)
+  protect delivered events from a skip and a deletion.
+  [Cell tests](../../celltest/fixed.go) end grants in every way, and
+  [application tests](../../tests/fixed_send_test.go) lose replies and
+  reconcile a paused Action. A [handover](../../internal/emission/handover.go)
+  keeps the end and the settlements, and ends a handler only after its former
+  owner has passed what it was given
+  ([tests](../../celltest/handover_fixed.go)).
   An operator can [reconcile a recorded send](../../internal/cellstate/reconcile.go)
   of a paused Action, also [after a restore](../../celltest/reconcile.go).
   [External evidence](../../recovery/restore_work.go) can restore the choice
   and result together or [confirm a lost reply](../../tests/work_evidence_test.go).
   [Recovery across a split](../../proofs/protocol/MovedWork.qnt) checks
   the contract of each owner against the same processing ID.
-  Still cover sends without a prior write and destination erasure.
+  After a restore, a [fixed send](../../internal/logposition/log.go) counts as
+  delivered for every event that the log kept and is only looked up
+  ([Cell test](../../celltest/fixed.go),
+  [application test](../../tests/fixed_send_test.go)). An erasure of the source
+  stream waits for their settlement, and no worker gets the events after its
+  decision ([Cell tests](../../celltest/fixed.go),
+  [races](../../store/foundationdb/delete_race_test.go)). Still cover
+  destination erasure.
 - [ ] §6.3. [One transaction](../../internal/cellstate/timer.go) orders the
   changes of a timer by the versions of one stream and commits its firing.
   Actions own timers by [processing ID](../../group.go), and

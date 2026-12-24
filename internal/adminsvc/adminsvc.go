@@ -479,18 +479,19 @@ func (s *Service) decided(ctx context.Context, sc store.Scheduled) (bool, error)
 }
 
 var requestKinds = map[cellstate.RequestKind]urdrv1.RequestKind{
-	cellstate.RequestViewApplied:    urdrv1.RequestKind_REQUEST_KIND_VIEW_APPLIED,
-	cellstate.RequestResume:         urdrv1.RequestKind_REQUEST_KIND_RESUME,
-	cellstate.RequestSkipFailed:     urdrv1.RequestKind_REQUEST_KIND_SKIP_FAILED,
-	cellstate.RequestUnschedule:     urdrv1.RequestKind_REQUEST_KIND_UNSCHEDULE,
-	cellstate.RequestGiveUpFiring:   urdrv1.RequestKind_REQUEST_KIND_GIVE_UP_FIRING,
-	cellstate.RequestRebook:         urdrv1.RequestKind_REQUEST_KIND_REBOOK,
-	cellstate.RequestPause:          urdrv1.RequestKind_REQUEST_KIND_PAUSE,
-	cellstate.RequestHandlerVersion: urdrv1.RequestKind_REQUEST_KIND_HANDLER_VERSION,
-	cellstate.RequestReconcileSend:  urdrv1.RequestKind_REQUEST_KIND_RECONCILE_SEND,
-	cellstate.RequestEmissionChange: urdrv1.RequestKind_REQUEST_KIND_EMISSION_CHANGE,
-	cellstate.RequestGroupHandover:  urdrv1.RequestKind_REQUEST_KIND_GROUP_HANDOVER,
-	cellstate.RequestViewSwitch:     urdrv1.RequestKind_REQUEST_KIND_VIEW_SWITCH,
+	cellstate.RequestViewApplied:         urdrv1.RequestKind_REQUEST_KIND_VIEW_APPLIED,
+	cellstate.RequestResume:              urdrv1.RequestKind_REQUEST_KIND_RESUME,
+	cellstate.RequestSkipFailed:          urdrv1.RequestKind_REQUEST_KIND_SKIP_FAILED,
+	cellstate.RequestUnschedule:          urdrv1.RequestKind_REQUEST_KIND_UNSCHEDULE,
+	cellstate.RequestGiveUpFiring:        urdrv1.RequestKind_REQUEST_KIND_GIVE_UP_FIRING,
+	cellstate.RequestRebook:              urdrv1.RequestKind_REQUEST_KIND_REBOOK,
+	cellstate.RequestPause:               urdrv1.RequestKind_REQUEST_KIND_PAUSE,
+	cellstate.RequestHandlerVersion:      urdrv1.RequestKind_REQUEST_KIND_HANDLER_VERSION,
+	cellstate.RequestReconcileSend:       urdrv1.RequestKind_REQUEST_KIND_RECONCILE_SEND,
+	cellstate.RequestEmissionChange:      urdrv1.RequestKind_REQUEST_KIND_EMISSION_CHANGE,
+	cellstate.RequestGroupHandover:       urdrv1.RequestKind_REQUEST_KIND_GROUP_HANDOVER,
+	cellstate.RequestViewSwitch:          urdrv1.RequestKind_REQUEST_KIND_VIEW_SWITCH,
+	cellstate.RequestReconcileFixedSends: urdrv1.RequestKind_REQUEST_KIND_RECONCILE_FIXED_SENDS,
 }
 
 func requestMessage(r cellstate.Request) *urdrv1.Request {

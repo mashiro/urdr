@@ -35,6 +35,8 @@ const (
 	RequestRebook RequestKind = "rebook"
 	// RequestHandlerVersion moves a reactor to another handler version.
 	RequestHandlerVersion RequestKind = "handler_version"
+	// RequestReconcileFixedSends records what destinations decided.
+	RequestReconcileFixedSends RequestKind = "reconcile_fixed_sends"
 	// RequestReconcileSend records what a destination decided about a send.
 	RequestReconcileSend RequestKind = "reconcile_send"
 	// The operations of several stages have a request for each stage.
@@ -317,6 +319,11 @@ func authorizeSkip(g *v.GroupContract, r *v.ApplyStateRequest, current map[strin
 	}
 	delta.Revoke = true
 	delta.ActionSkip = f.Position
+	settled, err := Settlements(g, f.Stream, []EventRef{{f.Position, f.Case}})
+	if err != nil {
+		return err
+	}
+	delta.Settled = settled
 	changes[name] = delta
 	return nil
 }

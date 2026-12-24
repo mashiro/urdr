@@ -561,6 +561,12 @@ service CellStateService {
   rpc ApplyDelivery(ApplyDeliveryRequest) returns (ApplyDeliveryResponse);
   // Order a tracked send and its outcome against revocation of the grant.
   rpc RecordEffect(RecordEffectRequest) returns (RecordEffectResponse);
+  // Record what destinations decided about sends that had no record before.
+  // It takes the grant of the event, or an operator while the subscriber is
+  // paused and has no grant. It replaces nothing.
+  rpc RecordFixedSends(RecordFixedSendsRequest) returns (RecordFixedSendsResponse);
+  // How far one shard of a subscriber was delivered.
+  rpc ReadDelivered(ReadDeliveredRequest) returns (ReadDeliveredResponse);
   // Record what the destination decided about an unresolved send of a paused
   // subscriber. It starts no attempt, acknowledges nothing and replaces no
   // decision.
@@ -808,6 +814,49 @@ message RecordEffectResponse {
   EffectRecord record = 1;
   // Only the caller that advanced the attempt may send it.
   bool started = 2;
+}
+
+// FixedSend is a send that got a decision. Without one there is nothing to
+// record.
+message FixedSend {
+  EffectSend send = 1;
+  Decision decision = 2;
+}
+
+message RecordFixedSendsRequest {
+  string subscriber = 1;
+  string source_epoch = 2;
+  string position = 3;
+  string processing_id = 4;
+  repeated FixedSend sends = 5;
+  // These are all sends of the handler for the event, so the event can be
+  // skipped or deleted. A later call cannot name others.
+  bool complete = 6;
+  oneof authority {
+    string grant_id = 7;
+    Operator operator = 8;
+  }
+
+  message Operator {
+    string contract_id = 1;
+    // The generation of the pause.
+    uint64 generation = 2;
+    string actor = 3;
+  }
+}
+message RecordFixedSendsResponse {}
+
+message ReadDeliveredRequest {
+  string subscriber = 1;
+  int32 shard = 2;
+}
+
+message ReadDeliveredResponse {
+  // The events after after_position through end_position may have been
+  // delivered and are not acknowledged. Both can be empty. Parked streams wait
+  // before after_position.
+  string after_position = 1;
+  string end_position = 2;
 }
 
 message ReconcileEffectRequest {

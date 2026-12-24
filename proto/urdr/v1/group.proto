@@ -47,6 +47,23 @@ message GroupHandler {
   // The tracked Views that must have applied an event before an Action gets
   // it, sorted by name.
   repeated ViewWait waits = 70;
+  // The handler sends to these destinations without a record before the send,
+  // sorted by name. A delivered event stays protected until the handler has
+  // passed it or its decisions are recorded.
+  repeated FixedDestination fixed_sends = 80;
+}
+
+// FixedDestination is all that a send without a record has to repeat. Another
+// value needs another processing ID, as the old one can still have sends that
+// only the destination knows.
+message FixedDestination {
+  string name = 1;
+  string procedure = 2;
+  // The contract of the destination. It never forgets an outcome.
+  string source = 3;
+  string epoch = 4;
+  string operation = 5;
+  string target_rules = 6;
 }
 
 // ViewWait makes an Action wait until a tracked View has applied the event.

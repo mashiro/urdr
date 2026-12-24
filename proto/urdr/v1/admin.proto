@@ -503,6 +503,9 @@ enum RequestKind {
   REQUEST_KIND_VIEW_APPLIED = 6;
   // urdr.RemoteCommand.ReconcileSend; its name is the Action's.
   REQUEST_KIND_RECONCILE_SEND = 9;
+  // urdr.Action.ReconcileFixedSends recorded what destinations decided about
+  // an event.
+  REQUEST_KIND_RECONCILE_FIXED_SENDS = 80;
   // A change of the emission contract (urdr.App.BeginEmissionChange). It has an
   // entry for each stage that it reached, like the next two.
   REQUEST_KIND_EMISSION_CHANGE = 90;

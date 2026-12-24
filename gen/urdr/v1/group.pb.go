@@ -214,6 +214,7 @@ type GroupHandler struct {
 	xxx_hidden_TimerOwner         string                 `protobuf:"bytes,51,opt,name=timer_owner,json=timerOwner,proto3"`
 	xxx_hidden_OptionalProcessing bool                   `protobuf:"varint,62,opt,name=optional_processing,json=optionalProcessing,proto3"`
 	xxx_hidden_Waits              *[]*ViewWait           `protobuf:"bytes,70,rep,name=waits,proto3"`
+	xxx_hidden_FixedSends         *[]*FixedDestination   `protobuf:"bytes,80,rep,name=fixed_sends,json=fixedSends,proto3"`
 	unknownFields                 protoimpl.UnknownFields
 	sizeCache                     protoimpl.SizeCache
 }
@@ -301,6 +302,15 @@ func (x *GroupHandler) GetWaits() []*ViewWait {
 	return nil
 }
 
+func (x *GroupHandler) GetFixedSends() []*FixedDestination {
+	if x != nil {
+		if x.xxx_hidden_FixedSends != nil {
+			return *x.xxx_hidden_FixedSends
+		}
+	}
+	return nil
+}
+
 func (x *GroupHandler) SetStreamType(v string) {
 	x.xxx_hidden_StreamType = v
 }
@@ -333,6 +343,10 @@ func (x *GroupHandler) SetWaits(v []*ViewWait) {
 	x.xxx_hidden_Waits = &v
 }
 
+func (x *GroupHandler) SetFixedSends(v []*FixedDestination) {
+	x.xxx_hidden_FixedSends = &v
+}
+
 type GroupHandler_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
@@ -353,6 +367,10 @@ type GroupHandler_builder struct {
 	// The tracked Views that must have applied an event before an Action gets
 	// it, sorted by name.
 	Waits []*ViewWait
+	// The handler sends to these destinations without a record before the send,
+	// sorted by name. A delivered event stays protected until the handler has
+	// passed it or its decisions are recorded.
+	FixedSends []*FixedDestination
 }
 
 func (b0 GroupHandler_builder) Build() *GroupHandler {
@@ -367,6 +385,138 @@ func (b0 GroupHandler_builder) Build() *GroupHandler {
 	x.xxx_hidden_TimerOwner = b.TimerOwner
 	x.xxx_hidden_OptionalProcessing = b.OptionalProcessing
 	x.xxx_hidden_Waits = &b.Waits
+	x.xxx_hidden_FixedSends = &b.FixedSends
+	return m0
+}
+
+// FixedDestination is all that a send without a record has to repeat. Another
+// value needs another processing ID, as the old one can still have sends that
+// only the destination knows.
+type FixedDestination struct {
+	state                  protoimpl.MessageState `protogen:"opaque.v1"`
+	xxx_hidden_Name        string                 `protobuf:"bytes,1,opt,name=name,proto3"`
+	xxx_hidden_Procedure   string                 `protobuf:"bytes,2,opt,name=procedure,proto3"`
+	xxx_hidden_Source      string                 `protobuf:"bytes,3,opt,name=source,proto3"`
+	xxx_hidden_Epoch       string                 `protobuf:"bytes,4,opt,name=epoch,proto3"`
+	xxx_hidden_Operation   string                 `protobuf:"bytes,5,opt,name=operation,proto3"`
+	xxx_hidden_TargetRules string                 `protobuf:"bytes,6,opt,name=target_rules,json=targetRules,proto3"`
+	unknownFields          protoimpl.UnknownFields
+	sizeCache              protoimpl.SizeCache
+}
+
+func (x *FixedDestination) Reset() {
+	*x = FixedDestination{}
+	mi := &file_urdr_v1_group_proto_msgTypes[2]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *FixedDestination) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*FixedDestination) ProtoMessage() {}
+
+func (x *FixedDestination) ProtoReflect() protoreflect.Message {
+	mi := &file_urdr_v1_group_proto_msgTypes[2]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+func (x *FixedDestination) GetName() string {
+	if x != nil {
+		return x.xxx_hidden_Name
+	}
+	return ""
+}
+
+func (x *FixedDestination) GetProcedure() string {
+	if x != nil {
+		return x.xxx_hidden_Procedure
+	}
+	return ""
+}
+
+func (x *FixedDestination) GetSource() string {
+	if x != nil {
+		return x.xxx_hidden_Source
+	}
+	return ""
+}
+
+func (x *FixedDestination) GetEpoch() string {
+	if x != nil {
+		return x.xxx_hidden_Epoch
+	}
+	return ""
+}
+
+func (x *FixedDestination) GetOperation() string {
+	if x != nil {
+		return x.xxx_hidden_Operation
+	}
+	return ""
+}
+
+func (x *FixedDestination) GetTargetRules() string {
+	if x != nil {
+		return x.xxx_hidden_TargetRules
+	}
+	return ""
+}
+
+func (x *FixedDestination) SetName(v string) {
+	x.xxx_hidden_Name = v
+}
+
+func (x *FixedDestination) SetProcedure(v string) {
+	x.xxx_hidden_Procedure = v
+}
+
+func (x *FixedDestination) SetSource(v string) {
+	x.xxx_hidden_Source = v
+}
+
+func (x *FixedDestination) SetEpoch(v string) {
+	x.xxx_hidden_Epoch = v
+}
+
+func (x *FixedDestination) SetOperation(v string) {
+	x.xxx_hidden_Operation = v
+}
+
+func (x *FixedDestination) SetTargetRules(v string) {
+	x.xxx_hidden_TargetRules = v
+}
+
+type FixedDestination_builder struct {
+	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
+
+	Name      string
+	Procedure string
+	// The contract of the destination. It never forgets an outcome.
+	Source      string
+	Epoch       string
+	Operation   string
+	TargetRules string
+}
+
+func (b0 FixedDestination_builder) Build() *FixedDestination {
+	m0 := &FixedDestination{}
+	b, x := &b0, m0
+	_, _ = b, x
+	x.xxx_hidden_Name = b.Name
+	x.xxx_hidden_Procedure = b.Procedure
+	x.xxx_hidden_Source = b.Source
+	x.xxx_hidden_Epoch = b.Epoch
+	x.xxx_hidden_Operation = b.Operation
+	x.xxx_hidden_TargetRules = b.TargetRules
 	return m0
 }
 
@@ -381,7 +531,7 @@ type ViewWait struct {
 
 func (x *ViewWait) Reset() {
 	*x = ViewWait{}
-	mi := &file_urdr_v1_group_proto_msgTypes[2]
+	mi := &file_urdr_v1_group_proto_msgTypes[3]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -393,7 +543,7 @@ func (x *ViewWait) String() string {
 func (*ViewWait) ProtoMessage() {}
 
 func (x *ViewWait) ProtoReflect() protoreflect.Message {
-	mi := &file_urdr_v1_group_proto_msgTypes[2]
+	mi := &file_urdr_v1_group_proto_msgTypes[3]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -464,7 +614,7 @@ const file_urdr_v1_group_proto_rawDesc = "" +
 	"\vwork_ledger\x18A \x01(\tR\n" +
 	"workLedger\x12\x1f\n" +
 	"\vskip_ledger\x18n \x01(\tR\n" +
-	"skipLedger\"\xa6\x02\n" +
+	"skipLedger\"\xe2\x02\n" +
 	"\fGroupHandler\x12\x1f\n" +
 	"\vstream_type\x18\x01 \x01(\tR\n" +
 	"streamType\x12\x1f\n" +
@@ -478,27 +628,38 @@ const file_urdr_v1_group_proto_rawDesc = "" +
 	"\vtimer_owner\x183 \x01(\tR\n" +
 	"timerOwner\x12/\n" +
 	"\x13optional_processing\x18> \x01(\bR\x12optionalProcessing\x12'\n" +
-	"\x05waits\x18F \x03(\v2\x11.urdr.v1.ViewWaitR\x05waits\"6\n" +
+	"\x05waits\x18F \x03(\v2\x11.urdr.v1.ViewWaitR\x05waits\x12:\n" +
+	"\vfixed_sends\x18P \x03(\v2\x19.urdr.v1.FixedDestinationR\n" +
+	"fixedSends\"\xb3\x01\n" +
+	"\x10FixedDestination\x12\x12\n" +
+	"\x04name\x18\x01 \x01(\tR\x04name\x12\x1c\n" +
+	"\tprocedure\x18\x02 \x01(\tR\tprocedure\x12\x16\n" +
+	"\x06source\x18\x03 \x01(\tR\x06source\x12\x14\n" +
+	"\x05epoch\x18\x04 \x01(\tR\x05epoch\x12\x1c\n" +
+	"\toperation\x18\x05 \x01(\tR\toperation\x12!\n" +
+	"\ftarget_rules\x18\x06 \x01(\tR\vtargetRules\"6\n" +
 	"\bViewWait\x12\x12\n" +
 	"\x04view\x18\x01 \x01(\tR\x04view\x12\x16\n" +
 	"\x06public\x18\x02 \x01(\bR\x06publicB\x82\x01\n" +
 	"\vcom.urdr.v1B\n" +
 	"GroupProtoP\x01Z*github.com/mashiro/urdr/gen/urdr/v1;urdrv1\xa2\x02\x03UXX\xaa\x02\aUrdr.V1\xca\x02\aUrdr\\V1\xe2\x02\x13Urdr\\V1\\GPBMetadata\xea\x02\bUrdr::V1b\x06proto3"
 
-var file_urdr_v1_group_proto_msgTypes = make([]protoimpl.MessageInfo, 3)
+var file_urdr_v1_group_proto_msgTypes = make([]protoimpl.MessageInfo, 4)
 var file_urdr_v1_group_proto_goTypes = []any{
-	(*GroupContract)(nil), // 0: urdr.v1.GroupContract
-	(*GroupHandler)(nil),  // 1: urdr.v1.GroupHandler
-	(*ViewWait)(nil),      // 2: urdr.v1.ViewWait
+	(*GroupContract)(nil),    // 0: urdr.v1.GroupContract
+	(*GroupHandler)(nil),     // 1: urdr.v1.GroupHandler
+	(*FixedDestination)(nil), // 2: urdr.v1.FixedDestination
+	(*ViewWait)(nil),         // 3: urdr.v1.ViewWait
 }
 var file_urdr_v1_group_proto_depIdxs = []int32{
 	1, // 0: urdr.v1.GroupContract.handlers:type_name -> urdr.v1.GroupHandler
-	2, // 1: urdr.v1.GroupHandler.waits:type_name -> urdr.v1.ViewWait
-	2, // [2:2] is the sub-list for method output_type
-	2, // [2:2] is the sub-list for method input_type
-	2, // [2:2] is the sub-list for extension type_name
-	2, // [2:2] is the sub-list for extension extendee
-	0, // [0:2] is the sub-list for field type_name
+	3, // 1: urdr.v1.GroupHandler.waits:type_name -> urdr.v1.ViewWait
+	2, // 2: urdr.v1.GroupHandler.fixed_sends:type_name -> urdr.v1.FixedDestination
+	3, // [3:3] is the sub-list for method output_type
+	3, // [3:3] is the sub-list for method input_type
+	3, // [3:3] is the sub-list for extension type_name
+	3, // [3:3] is the sub-list for extension extendee
+	0, // [0:3] is the sub-list for field type_name
 }
 
 func init() { file_urdr_v1_group_proto_init() }
@@ -512,7 +673,7 @@ func file_urdr_v1_group_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_urdr_v1_group_proto_rawDesc), len(file_urdr_v1_group_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   3,
+			NumMessages:   4,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

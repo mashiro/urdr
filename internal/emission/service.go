@@ -59,7 +59,7 @@ type Tx interface {
 	// Unresolved tells whether an effect of a group has no known outcome.
 	Unresolved(name string) (bool, error)
 	// Fork starts a frozen group without failures or parked streams at the
-	// position of another one.
+	// position of another one. It takes the same events for delivered.
 	Fork(from, to, contractID string) error
 	// Drop removes a group that Fork started, with all that it has.
 	Drop(name string) error
