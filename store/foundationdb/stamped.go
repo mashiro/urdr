@@ -514,6 +514,7 @@ func (g *gateway) auditLanes(ctx context.Context, j int) error {
 	begin := fullRange.Begin
 	type pageResult struct {
 		corrupt []fdb.Key
+		names   []string // Of the subscribers of these lanes.
 		lastKey fdb.Key
 		count   int
 	}
@@ -541,7 +542,7 @@ func (g *gateway) auditLanes(ctx context.Context, j int) error {
 					return nil, gap()
 				}
 				if g.damaged(j, kv.Value, count) {
-					res.corrupt = append(res.corrupt, slices.Clone(kv.Key))
+					res.corrupt, res.names = append(res.corrupt, slices.Clone(kv.Key)), append(res.names, name)
 				}
 			}
 			return res, nil
@@ -564,6 +565,7 @@ func (g *gateway) auditLanes(ctx context.Context, j int) error {
 				}
 				for i, row := range rows {
 					if raw := row.MustGet(); raw != nil && g.damaged(j, raw, count) {
+						g.setBack(tx, j, page.names[i])
 						tx.Set(page.corrupt[i], encodeLane(halted(raw)))
 					}
 				}

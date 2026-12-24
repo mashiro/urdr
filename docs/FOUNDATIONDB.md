@@ -159,6 +159,26 @@ version reads old control records too. It cannot commit if one has changed
 since. When it finds a reason to refuse a decision, it runs again at a new
 read version before it answers.
 
+`BeginEmissionChange` and the activation also depend on how far required
+processing has got. They read its lanes without conflict tracking, because a
+busy subscriber writes them all the time and the change would never commit.
+An acknowledgement only moves a checkpoint forward, so an answer that the
+events before the change are handled stays true. For every other write of a
+lane there is a key per lane, `"lane-back"`, that never has a value. The change
+adds a read conflict with it. A write adds a write conflict with it when it
+starts or pauses the subscriber, changes its handler version, parks a stream,
+or halts the lane. The change then runs again and sees the new lane. The
+contract entry of the subscriber, the control records and the operation are
+read with conflict tracking as before, so another contract, an audit halt of
+the Cell, a restored epoch and another process that ends the operation also
+make it run again.
+
+The key costs no read and no round trip, and stores nothing. Grants, renewals
+and acknowledgements do not touch it. Commands do not either. Clearing a lane
+by hand adds no conflict. Only clear one that is
+[halted](OPERATIONS.md#recovering-from-an-isolated-subscriber-lane-halt): the
+halt has added it.
+
 Claims that an operation rebuilt are stored under their own namespace name,
 which contains the number of the operation. Activation changes the
 number in the contract, so that all readers and writers move at once.

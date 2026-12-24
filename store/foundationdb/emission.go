@@ -266,7 +266,12 @@ func (t *emissionTx) Ends() ([]string, error) {
 }
 
 func (t *emissionTx) Group(name string) (*v.GroupContract, error) {
-	s, err := t.g.subscriber(t.tx, name)
+	for j := range t.g.shards {
+		if _, err := t.g.relyOn(t.tx, j, name); err != nil {
+			return nil, err
+		}
+	}
+	s, err := t.g.subscriberWith(t.tx, t.tx.Snapshot(), name)
 	if err != nil {
 		return nil, err
 	}
@@ -294,7 +299,11 @@ func (t *emissionTx) Handled(name string, ends []string) (bool, error) {
 		if err != nil {
 			return false, err
 		}
-		l, reached, err := t.g.reachedLane(t.tx, j, name, last)
+		at, err := t.g.relyOn(t.tx, j, name)
+		if err != nil {
+			return false, err
+		}
+		l, reached, err := t.g.reachedLane(at, j, name, last)
 		if err != nil || !reached || !l.placed() || l.Parked > 0 {
 			return false, err
 		}

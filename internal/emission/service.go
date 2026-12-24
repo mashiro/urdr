@@ -649,11 +649,20 @@ func ready(tx Tx, op *v.EmissionOperation, active, next *v.EmissionContract) err
 		ends[c.GetShard()] = c.GetPosition()
 	}
 	for _, name := range op.GetDraining() {
+		g, err := tx.Group(name)
+		if err != nil {
+			return err
+		}
+		for _, r := range active.GetRequired() {
+			if g != nil && r.GetSubscriber() == name && r.GetUntilOperation() == 0 && r.GetContractId() != cellstate.ContractID(g) {
+				return conflict("%q has another contract than the processing that the change waits for: abort the change", name)
+			}
+		}
 		done, err := tx.Handled(name, ends)
 		if err != nil {
 			return err
 		}
-		if !done {
+		if g == nil || !done {
 			return draining(name, op)
 		}
 	}

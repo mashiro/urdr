@@ -1037,9 +1037,14 @@ func (g *gateway) recordStart(tx fdb.Transaction, name string, s subscriber, con
 // and the epoch are the same on every lane. A lane that is damaged or missing
 // takes them from the marker, so any lane can speak for the subscriber.
 func (g *gateway) subscriber(tx fdb.ReadTransaction, name string) (subscriber, error) {
+	return g.subscriberWith(tx, tx, name)
+}
+
+// subscriberWith reads the lanes in a way of its own.
+func (g *gateway) subscriberWith(tx, lanes fdb.ReadTransaction, name string) (subscriber, error) {
 	reads := make([]fdb.FutureByteSlice, g.shards)
 	for j := range reads {
-		reads[j] = tx.Get(g.key(j, "lane", name))
+		reads[j] = lanes.Get(g.key(j, "lane", name))
 	}
 	control, err := g.readState(tx, 0, cellstate.SubscriberKeys(name))
 	if err != nil {
@@ -1091,8 +1096,28 @@ func (g *gateway) writeLanes(tx fdb.Transaction, name string, lanes []subscriber
 			g.forgetDelivery(tx, j, name)
 		}
 		if l.changed {
+			g.setBack(tx, j, name)
 			tx.Set(g.key(j, "lane", name), encodeLane(l.lane))
 		}
+	}
+}
+
+// A transaction that relies on how far a subscriber has got must not conflict
+// with its deliveries: they write its lanes all the time, but never take back
+// what they have passed. relyOn makes it conflict only with the writes that can,
+// which call setBack. Neither stores anything under the key.
+func (g *gateway) laneBack(j int, name string) fdb.Key { return g.key(j, "lane-back", name) }
+
+// relyOn returns the transaction to read the lane with.
+func (g *gateway) relyOn(tx fdb.Transaction, j int, name string) (fdb.ReadTransaction, error) {
+	return tx.Snapshot(), tx.AddReadConflictKey(g.laneBack(j, name))
+}
+
+// setBack belongs to every write of a lane that is not the grant, renewal or
+// acknowledgement of a delivery, and to those that park a stream.
+func (g *gateway) setBack(tx fdb.Transaction, j int, name string) {
+	if err := tx.AddWriteConflictKey(g.laneBack(j, name)); err != nil {
+		panic(err) // Like a failed read, for Transact to recover.
 	}
 }
 
