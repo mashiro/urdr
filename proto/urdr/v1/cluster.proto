@@ -194,6 +194,17 @@ message PassedResponse {
     STATUS_OUT_OF_RANGE = 4;
   }
   Status status = 1;
+  // What the command wrote, one entry per stream, from the token that the Cell
+  // has just verified. A caller that needs the events reads the streams.
+  repeated WrittenRange written = 50;
+}
+// WrittenRange is the events that one command appended to one stream.
+message WrittenRange {
+  string stream_type = 1;
+  string stream_id = 2;
+  // Both versions are included.
+  uint64 first_version = 3;
+  uint64 last_version = 4;
 }
 message PassedEventRequest {
   string subscriber = 1;
@@ -344,6 +355,10 @@ message GroupContract {
   // A shard-ordered group never parks a stream to deliver later events.
   bool shard_order = 4;
   bool batch = 5;
+  // Set for a tracked View. It identifies the one place in the application's
+  // database that holds the data and the evidence of this generation, so that
+  // the progress cannot continue over another place.
+  string generation = 50;
 }
 
 message GroupHandler {
@@ -352,6 +367,9 @@ message GroupHandler {
   repeated string cases = 3;
   // Required for Actions. Views have no effect identity.
   string processing_id = 4;
+  // The rules that convert stored events before the cases are compared. Empty
+  // without any. The Cell compares it and does not interpret it.
+  string conversion = 50;
 }
 
 message StartSubscriberRequest {

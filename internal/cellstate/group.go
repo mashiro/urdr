@@ -45,7 +45,9 @@ func Registration(r *v.StartSubscriberRequest) (Contract, error) {
 		return invalid("register a handler before starting it")
 	case n > maxHandlers:
 		return invalid("%d handlers exceed the limit of %d", n, maxHandlers)
-	case g.GetBatch() && (!g.GetView() || n != 1):
+	case g.GetGeneration() != "" && (!g.GetView() || !cellatomic.ValidName(g.GetGeneration())):
+		return invalid("only a View has a generation, with a valid name")
+	case g.GetBatch() && (!g.GetView() || n != 1 && g.GetGeneration() == ""):
 		return invalid("a batch observer needs a View of its own")
 	}
 	seen := map[string]bool{}
@@ -55,6 +57,9 @@ func Registration(r *v.StartSubscriberRequest) (Contract, error) {
 		}
 		if slices.ContainsFunc(h.GetCases(), func(name string) bool { return !cellatomic.ValidName(name) }) {
 			return invalid("handler %d names an invalid event case", i+1)
+		}
+		if c := h.GetConversion(); c != "" && !cellatomic.ValidName(c) {
+			return invalid("handler %d names an invalid conversion", i+1)
 		}
 		id := h.GetProcessingId()
 		if g.GetView() {
@@ -118,6 +123,18 @@ func ContractID(g *v.GroupContract) string {
 		num(len(h.GetCases()))
 		for _, c := range h.GetCases() {
 			text(c)
+		}
+	}
+	// What follows is there only when it is set. Each part begins with a number
+	// that no other one has, so that two contracts never give the same bytes.
+	if g.GetGeneration() != "" {
+		num(0)
+		text(g.GetGeneration())
+	}
+	for i, h := range g.GetHandlers() {
+		if h.GetConversion() != "" {
+			num(i + 1)
+			text(h.GetConversion())
 		}
 	}
 	sum := sha256.Sum256(b)
@@ -263,6 +280,7 @@ func differences(old, now *v.GroupContract) []string {
 	diff("revision", old.GetRevision(), now.GetRevision())
 	diff("order", order(old), order(now))
 	diff("batch", old.GetBatch(), now.GetBatch())
+	diff("place in the application's database", old.GetGeneration(), now.GetGeneration())
 	diff("handler count", len(old.GetHandlers()), len(now.GetHandlers()))
 	for i := range min(len(old.GetHandlers()), len(now.GetHandlers())) {
 		a, b := old.GetHandlers()[i], now.GetHandlers()[i]
@@ -270,6 +288,7 @@ func differences(old, now *v.GroupContract) []string {
 		diff(what+"stream type", a.GetStreamType(), b.GetStreamType())
 		diff(what+"event union", a.GetEventUnion(), b.GetEventUnion())
 		diff(what+"processing ID", a.GetProcessingId(), b.GetProcessingId())
+		diff(what+"conversion", a.GetConversion(), b.GetConversion())
 		// A union can have many cases. Name only those that differ.
 		if gone, added := without(a.GetCases(), b.GetCases()), without(b.GetCases(), a.GetCases()); len(gone)+len(added) > 0 {
 			out = append(out, fmt.Sprintf("%scases removed %s, added %s", what, brief(fmt.Sprint(gone)), brief(fmt.Sprint(added))))

@@ -40,10 +40,12 @@ type Reached struct {
 // that the subscriber never gets decides before one that it still waits for.
 func PassedStatus(ranges []commandtoken.Range, reached []Reached) (*v.PassedResponse, error) {
 	status := v.PassedResponse_STATUS_PASSED
+	written := make([]*v.WrittenRange, 0, len(ranges))
 	if len(ranges) == 0 {
 		status = v.PassedResponse_STATUS_NO_WRITES
 	}
 	for i, r := range ranges {
+		written = append(written, v.WrittenRange_builder{StreamType: r.Stream.Type, StreamId: r.Stream.ID, FirstVersion: r.First, LastVersion: r.Last}.Build())
 		one, err := reached[i].status(r)
 		if err != nil {
 			return nil, err
@@ -52,7 +54,7 @@ func PassedStatus(ranges []commandtoken.Range, reached []Reached) (*v.PassedResp
 			status = one
 		}
 	}
-	return v.PassedResponse_builder{Status: status}.Build(), nil
+	return v.PassedResponse_builder{Status: status, Written: written}.Build(), nil
 }
 
 func (r Reached) status(events commandtoken.Range) (v.PassedResponse_Status, error) {

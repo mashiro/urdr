@@ -33,6 +33,7 @@ func Run(t *testing.T, open func(*testing.T) urdr.Cell) {
 	})
 	t.Run("group-cross-source", func(t *testing.T) { checkGroupCrossSource(t, open(t)) })
 	t.Run("group-lost-contract", func(t *testing.T) { checkGroupLostContract(t, open(t)) })
+	t.Run("group-generation", func(t *testing.T) { checkGroupGeneration(t, open(t)) })
 	t.Run("handler-version", func(t *testing.T) { checkHandlerVersion(t, open(t)) })
 	t.Run("park", func(t *testing.T) { checkPark(t, open(t)) })
 	t.Run("park-deleted", func(t *testing.T) { checkParkDeleted(t, open(t)) })

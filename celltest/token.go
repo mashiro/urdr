@@ -29,6 +29,22 @@ func wantPassed(t *testing.T, c urdr.Cell, sub, token string, want v.PassedRespo
 	}
 }
 
+// wantWritten checks that Passed names the events behind a token. Its caller
+// does not read the token itself.
+func wantWritten(t *testing.T, c urdr.Cell, token string, want []commandtoken.Range) {
+	t.Helper()
+	got, err := c.Passed(t.Context(), v.PassedRequest_builder{Subscriber: "sub", Token: token}.Build())
+	if err != nil || len(got.GetWritten()) != len(want) {
+		t.Fatalf("written = %v, %v; want %+v", got, err, want)
+	}
+	for i, w := range got.GetWritten() {
+		r := want[i]
+		if w.GetStreamType() != r.Stream.Type || w.GetStreamId() != r.Stream.ID || w.GetFirstVersion() != r.First || w.GetLastVersion() != r.Last {
+			t.Fatalf("written = %v, want %+v", got, want)
+		}
+	}
+}
+
 func refuseToken(t *testing.T, c urdr.Cell, token string, want connect.Code) {
 	t.Helper()
 	got, err := c.Passed(t.Context(), v.PassedRequest_builder{Subscriber: "sub", Token: token}.Build())
@@ -165,6 +181,7 @@ func checkTokenRanges(t *testing.T, c urdr.Cell) {
 		if !slices.Equal(parsed.Ranges, want) {
 			t.Fatalf("%v: token = %+v, want %+v", shape, parsed.Ranges, want)
 		}
+		wantWritten(t, c, out.GetToken(), want)
 	}
 	// Later events do not change what an earlier command wrote.
 	for _, one := range answers {
