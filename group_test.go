@@ -4,11 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"connectrpc.com/connect/v2"
@@ -528,6 +531,146 @@ func TestMigratePlacesTheOthersWhileOneWaits(t *testing.T) {
 			if err := migrate(names[0], names[1]); err != nil {
 				t.Fatal(names, err)
 			}
+		}
+	})
+}
+
+// clearedCell answers a worker as a Cell does whose healthy shards have nothing
+// to deliver while another shard waits for a registration.
+type clearedCell struct {
+	*urdrtest.Cluster
+	idle, starts atomic.Int64
+}
+
+func (c *clearedCell) StartSubscriber(ctx context.Context, r *v.StartSubscriberRequest) (*v.StartSubscriberResponse, error) {
+	c.starts.Add(1)
+	return c.Cluster.StartSubscriber(ctx, r)
+}
+
+func (c *clearedCell) PullDelivery(ctx context.Context, r *v.PullDeliveryRequest) (*v.PullDeliveryResponse, error) {
+	d, err := c.Cluster.PullDelivery(ctx, r)
+	if err != nil || d.GetSuperseded() || d.GetGrant().GetGrantId() != "" {
+		return d, err
+	}
+	c.idle.Add(1)
+	if r.GetContractId() == "" {
+		return nil, connect.Errorf(connect.CodeFailedPrecondition, "subscriber %q has no position on a shard", r.GetSubscriber())
+	}
+	d.SetSuperseded(true)
+	return d, nil
+}
+
+// logged counts the lines that a slog.TextHandler writes.
+type logged struct{ lines atomic.Int64 }
+
+func (l *logged) Write(p []byte) (int, error) {
+	l.lines.Add(1)
+	return len(p), nil
+}
+
+// A lane that waits for its registration must not hold back the other shards,
+// and asking again must neither spin, fill the log nor register the subscriber.
+func TestClearedLaneDoesNotDelayOtherShards(t *testing.T) {
+	const longestRetry = 120 * time.Millisecond
+	for kind, register := range map[string]func(*urdr.App, *taskStream, func()){
+		"view": func(app *urdr.App, s *taskStream, got func()) {
+			urdr.Observe(urdr.NewView(app, "list", urdr.WithWorkers(1)), s, func(context.Context, urdr.Delivery[*task.TaskEvent]) error {
+				got()
+				return nil
+			})
+		},
+		"action": func(app *urdr.App, s *taskStream, got func()) {
+			urdr.On(urdr.NewAction(app, "list", urdr.WithWorkers(1)), s, (*task.TaskEvent).GetCreated, "got", func(context.Context, urdr.ActionContext, *task.Created) error {
+				got()
+				return nil
+			})
+		},
+		"reactor": func(app *urdr.App, s *taskStream, got func()) {
+			urdr.Observe(urdr.NewReactor(app, "list", urdr.WithWorkers(1)), s, func(context.Context, urdr.Delivery[*task.TaskEvent]) error {
+				got()
+				return nil
+			})
+		},
+	} {
+		t.Run(kind, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var log logged
+				previous := slog.Default()
+				slog.SetDefault(slog.New(slog.NewTextHandler(&log, nil)))
+				t.Cleanup(func() { slog.SetDefault(previous) })
+
+				cell := &clearedCell{Cluster: urdrtest.NewCluster()}
+				app, s := taskApp(cell)
+				delivered := make(chan time.Time, 1)
+				register(app, s, func() { delivered <- time.Now() })
+				create := task.NewTaskServiceCreateTaskCommand(s, tasks.Task.Create)
+				began := time.Now()
+				urdrtest.Run(t, app)
+
+				time.Sleep(time.Minute)
+				synctest.Wait()
+				if got, most := cell.idle.Load(), int64(time.Minute/longestRetry)+5; got > most {
+					t.Errorf("an idle worker asked %d times in a minute, want at most %d", got, most)
+				}
+				for i := range 100 {
+					// Write at different points of the wait.
+					time.Sleep(200*time.Millisecond + time.Duration(i)*7*time.Millisecond)
+					written := time.Now()
+					if _, err := create.Execute(t.Context(), task.CreateTaskRequest_builder{TaskId: urdr.NewID(), Title: "one"}.Build()); err != nil {
+						t.Fatal(err)
+					}
+					if late := (<-delivered).Sub(written); late > longestRetry {
+						t.Errorf("event %d came after %v, want at most %v", i, late, longestRetry)
+					}
+				}
+				synctest.Wait()
+				if got, most := log.lines.Load(), int64(time.Since(began)/(10*time.Second))+1; got == 0 || got > most {
+					t.Errorf("the worker logged %d lines, want 1 to %d", got, most)
+				}
+				if got := cell.starts.Load(); got != 1 {
+					t.Errorf("%d registrations, want the one of the start", got)
+				}
+			})
+		})
+	}
+}
+
+// pullCounter counts the pulls that a Cell refuses to another handler version.
+type pullCounter struct {
+	*urdrtest.Cluster
+	superseded atomic.Int64
+}
+
+func (c *pullCounter) PullDelivery(ctx context.Context, r *v.PullDeliveryRequest) (*v.PullDeliveryResponse, error) {
+	d, err := c.Cluster.PullDelivery(ctx, r)
+	if d.GetSuperseded() {
+		c.superseded.Add(1)
+	}
+	return d, err
+}
+
+// The former release asks once a second whether an operator returned to it.
+func TestSupersededReactorAsksOnceASecond(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		cell := &pullCounter{Cluster: urdrtest.NewCluster()}
+		release := func(version int) *urdr.App {
+			app, s := taskApp(cell)
+			observeNothing(urdr.NewReactor(app, "mail", urdr.WithWorkers(1), urdr.WithHandlerVersion(version)), s)
+			return app
+		}
+		former := release(1)
+		if err := former.Migrate(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		urdrtest.Run(t, former)
+		time.Sleep(time.Minute)
+		if err := release(2).Migrate(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(time.Minute)
+		synctest.Wait()
+		if got := cell.superseded.Load(); got < 59 || got > 61 {
+			t.Errorf("the former release asked %d times in a minute, want once a second", got)
 		}
 	})
 }

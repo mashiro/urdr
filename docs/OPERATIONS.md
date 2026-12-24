@@ -366,6 +366,14 @@ and `receipts` misses those events. The order of events between the two
 reactors is no longer kept. Merging two reactors has no such step, because
 their positions differ.
 
+`Run` raises no version until every copy is made. If another reactor it
+starts waits for a source that has not started, the old release of
+`notifier` keeps handling events that `receipts`, already placed, gets too.
+The overlap grows with the wait. To keep it short, start the sources first
+and run `App.Migrate` with both reactors registered just before the release.
+Once it raises the version, `notifier` handles nothing until the new release
+runs.
+
 Upgrade HTTP Cell servers before using `FromReactor`. An older server
 ignores it and starts at the beginning.
 
@@ -779,15 +787,14 @@ new start leaves out, such as earlier events with `FromNow`.
 Until that start, no worker receives a cleared shard, not even one that was
 left running, and a grant from before the clearing cannot be acknowledged.
 The start record tells a cleared lane from a new subscriber, also when all
-lanes are gone. The other shards go on. If a View or Action worker finds
-no work on those shards and learns that a lane needs registration, it waits
-one second before returning the error to its retry loop. New events on a
-healthy shard can wait through that delay and the retry backoff.
-`App.Status` shows the subscriber as stopped and `urdr.stopped` is 1.
-A worker without other events logs that the subscriber has no position
-or that the group is no longer registered. An App that does not register
-the subscriber can delete events that the cleared shard has not read,
-so do not delete streams between the two steps.
+lanes are gone. The other shards go on. A worker that finds no work on them
+asks again after the usual retry backoff of at most 120 ms, so a new event
+on a healthy shard can wait that long. Meanwhile it logs, at most every ten
+seconds, that the subscriber has no position or that the group is no longer
+registered. `App.Status` shows the subscriber as stopped and `urdr.stopped`
+is 1. An App that does not register the subscriber can delete events that
+the cleared shard has not read, so do not delete streams between the two
+steps.
 
 Never clear the contract record `contract/<subscriber>` in the state of shard
 zero. If it is damaged, missing or not the one that the lanes and the start

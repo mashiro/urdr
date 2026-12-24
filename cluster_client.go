@@ -585,8 +585,8 @@ func (a *App) runRemote(ctx context.Context, c *runConfig) {
 						}
 						continue
 					}
+					// Keep lastWarn: some shards can go on while another keeps failing.
 					fails = 0
-					lastWarn = time.Time{}
 				}
 			})
 		}
@@ -937,8 +937,8 @@ func (r *Reactor) pull(ctx context.Context) error {
 	r.withdrawErrs(ctx)
 	if delivery.GetSuperseded() && r.contract != nil {
 		// The contract of a group never changes, so an operator cleared its
-		// lane. Only a new start may choose the position.
-		engine.Sleep(ctx, time.Second)
+		// lane. Only a new start may choose the position. The caller retries
+		// soon, because the other shards go on.
 		return connect.Errorf(connect.CodeFailedPrecondition, "group %q is no longer registered in the Cell: restart this process", r.name)
 	}
 	if delivery.GetSuperseded() {

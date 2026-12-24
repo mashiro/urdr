@@ -29,6 +29,7 @@ import (
 	"github.com/mashiro/urdr/internal/testutil/loadcart"
 	"github.com/mashiro/urdr/internal/testutil/tokens"
 	"github.com/mashiro/urdr/publish"
+	"github.com/mashiro/urdr/store"
 	"github.com/mashiro/urdr/store/foundationdb"
 	"github.com/mashiro/urdr/urdrtest"
 )
@@ -247,6 +248,119 @@ func run(ctx context.Context, app *urdr.App, opts ...urdr.RunOption) (stop func(
 	done := make(chan struct{})
 	go func() { defer close(done); app.Run(ctx, opts...) }()
 	return sync.OnceFunc(func() { cancel(); <-done })
+}
+
+// A running View loses one lane. Its worker goes on with the other shard, and
+// only the next registration brings the cleared one back.
+func TestRunningViewGoesOnBesideAClearedLane(t *testing.T) {
+	fdbtest.RequireClusters(t)
+	const file = "/tmp/4500.cluster"
+	for _, over := range []string{"direct", "http"} {
+		t.Run(over, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+			defer cancel()
+			domain := rand.Text()
+			c, err := foundationdb.OpenDomain(file, domain, domain, 2)
+			if err != nil {
+				t.Fatal(err)
+			}
+			db, err := fdb.OpenDatabase(file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cell := urdr.Cell(c)
+			if over == "http" {
+				srv := httptest.NewServer(cluster.Handler(c))
+				defer srv.Close()
+				if cell, err = urdr.Connect(ctx, srv.URL, srv.Client()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			reader := sdkmetric.NewManualReader()
+			var mu sync.Mutex
+			got := map[string]int{}
+			app := urdr.New(cell, urdr.WithExtensions(func(x *urdr.Extender) {
+				x.MeterProvider(sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader)))
+			}))
+			s := urdr.NewStream[tasks.Task, *task.TaskEvent](app, "task")
+			list := urdr.NewView(app, "list", urdr.WithWorkers(1))
+			urdr.Observe(list, s, func(_ context.Context, d urdr.Delivery[*task.TaskEvent]) error {
+				mu.Lock()
+				defer mu.Unlock()
+				got[d.Position]++
+				return nil
+			})
+			create := task.NewTaskServiceCreateTaskCommand(s, tasks.Task.Create)
+			// write appends to the shard j, and to no other one.
+			write := func(j int) string {
+				t.Helper()
+				for {
+					id := urdr.NewID()
+					if int(store.Shard(store.StreamRef{Type: "task", ID: id}, 2)) != j {
+						continue
+					}
+					out, err := create.Execute(ctx, task.CreateTaskRequest_builder{TaskId: id, Title: "one"}.Build())
+					if err != nil {
+						t.Fatal(err)
+					}
+					return out.Token
+				}
+			}
+			stopped := func(when string, want bool) {
+				t.Helper()
+				st, err := app.Status(ctx)
+				if err != nil || st.Reactors[0].Stopped != want || (gauges.ByReactor(t, reader, "urdr.stopped")["list"] == 1) != want {
+					t.Errorf("%s: status = %+v, %v, want stopped %t", when, st, err, want)
+				}
+			}
+			if err := app.Migrate(ctx); err != nil {
+				t.Fatal(err)
+			}
+			defer run(ctx, app)()
+			var passed []string
+			for j := range 2 {
+				token := write(j)
+				if err := list.Await(ctx, token); err != nil {
+					t.Fatal(err)
+				}
+				passed = append(passed, token)
+			}
+			stopped("before", false)
+			if _, err := db.Transact(func(tx fdb.Transaction) (any, error) {
+				tx.Clear(tuple.Tuple{[]byte(domain), 0, "lane", "list"})
+				return nil, nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			waiting := write(0)
+			for range 5 {
+				token := write(1)
+				if err := list.Await(ctx, token); err != nil {
+					t.Fatal("the healthy shard:", err)
+				}
+				passed = append(passed, token)
+				stopped("with a cleared lane", true)
+			}
+			mu.Lock()
+			for _, token := range passed {
+				if n := got[tokens.End(t, token)]; n != 1 {
+					t.Errorf("%s came %d times, want once", token, n)
+				}
+			}
+			if n := got[tokens.End(t, waiting)]; n != 0 || len(got) != len(passed) {
+				t.Errorf("the cleared shard was delivered %d times, %d events in total", n, len(got))
+			}
+			mu.Unlock()
+
+			if err := app.Migrate(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if err := list.Await(ctx, waiting); err != nil {
+				t.Fatal("after the registration:", err)
+			}
+			stopped("after the registration", false)
+		})
+	}
 }
 
 // A View parks a stream and then loses its lane. After the documented recovery,
