@@ -54,7 +54,8 @@ run_suite() {
             TestTokenExpiry TestClearedLanesAfterRestore TestIsolateWithADamagedStartRecord
             TestSlowIsolate TestRestoreWakesPolls TestStalePollOfALeasedShard TestAStaleProcessKeepsOutcomes
             TestInspectChecksBothStreams TestOutcomeLimitOfAPair TestIsolateWithDamagedControl
-            TestIsolateWithADamagedName TestIsolateWithALostMarker
+            TestIsolateWithADamagedName TestIsolateWithALostMarker TestGenerations
+            TestReplayNeedsBothStreams
             FuzzFoundationDBCell)
     fi
     echo "Testing $1"

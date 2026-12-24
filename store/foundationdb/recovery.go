@@ -235,9 +235,9 @@ func (g *gateway) eachPage(ctx context.Context, rng fdb.KeyRange, visit func(fdb
 	}
 }
 
-// subscribers returns the names that have a lane on any shard, a start record or
-// a marker. The last two stay when an operator clears the lanes, and a marker
-// can then still say that the subscriber runs. A key without a valid name comes
+// subscribers returns the names that have a lane on any shard, a start record, a
+// marker or a contract. The others stay when an operator clears the lanes, and a
+// marker can then still say that the subscriber runs. A key without a valid name comes
 // back as damage beside the names, because no process can run under it.
 func (g *gateway) subscribers(ctx context.Context) (names []string, damaged, err error) {
 	found := map[string]bool{}
@@ -266,8 +266,10 @@ func (g *gateway) subscribers(ctx context.Context) (names []string, damaged, err
 	if err := collect(tupleChildren(g.key(0, "started")), same); err != nil {
 		return nil, nil, err
 	}
-	if err := collect(statePrefix(g.key(0, "state", cellstate.GenerationPrefix)), cellstate.MarkedName); err != nil {
-		return nil, nil, err
+	for _, prefix := range []string{cellstate.GenerationPrefix, cellstate.ContractPrefix} {
+		if err := collect(statePrefix(g.key(0, "state", prefix)), cellstate.ControlName); err != nil {
+			return nil, nil, err
+		}
 	}
 	return slices.Sorted(maps.Keys(found)), damaged, nil
 }
@@ -290,9 +292,8 @@ func (g *gateway) holdSubscriber(tx fdb.Transaction, name string) error {
 	version = max(version, marked)
 	for j := range lanes {
 		if l := &lanes[j]; !l.missing {
-			l.Paused, l.Active, l.HandlerVersion, l.changed = true, nil, version, true
-			l.Epoch = generation + 1 // The one of the marker below.
-			l.Lane = l.Restart(g.clockNow().UTC())
+			l.Active = nil
+			g.setControl(l, cellstate.Marker{Paused: true, HandlerVersion: version}, generation+1)
 		}
 	}
 	if _, err := g.applyState(tx, restore.Pause(restore.Subscriber{Name: name, HandlerVersion: version})); err != nil {
@@ -304,15 +305,16 @@ func (g *gateway) holdSubscriber(tx fdb.Transaction, name string) error {
 
 // heldMarker returns the generation and the handler version of a marker. It
 // writes another one for a damaged row, and for a lost one when the lanes have
-// reached a later generation. No count of pauses reaches the generation of that,
-// so a failure from before cannot look current.
+// reached a later generation. That goes on after the present time, which no count
+// of pauses reaches, and after the lanes in case the clock went back. So a
+// failure from before cannot look current.
 func (g *gateway) heldMarker(tx fdb.Transaction, name string, reached uint64) (generation, version uint64, err error) {
 	key := cellstate.GenerationKey(name)
 	e, err := g.stateEntry(tx, 0, key, tx.Get(g.key(0, "state", key)).MustGet())
 	if connect.CodeOf(err) == connect.CodeDataLoss || err == nil && e.GetVersion() < reached {
 		tx.ClearRange(tupleChildren(g.key(0, "state", []byte(key))))
 		change := cellstate.Put(key, cellstate.Marker{Paused: true}, cellstate.Any)
-		e = v.StateEntry_builder{Key: key, Version: uint64(g.clockNow().UnixMicro()), Value: change.GetValue()}.Build()
+		e = v.StateEntry_builder{Key: key, Version: max(uint64(g.clockNow().UnixMicro()), reached), Value: change.GetValue()}.Build()
 		err = g.writeState(tx, 0, key, nil, e)
 	}
 	if err != nil || e.GetVersion() == 0 {

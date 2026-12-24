@@ -801,8 +801,6 @@ func checkRestoredNames(t *testing.T, s Storage) {
 	}
 }
 
-// checkRestoredCopies starts subscribers from others after a restore. The
-// decision to resume one name says nothing about another.
 // checkDamagedMarker restores a storage where nobody can read whether a
 // subscriber runs. Isolate must finish, and only a resume lets it go on.
 func checkDamagedMarker(t *testing.T, s Storage) {
@@ -839,6 +837,8 @@ func checkDamagedMarker(t *testing.T, s Storage) {
 	}
 }
 
+// checkRestoredCopies starts subscribers from others after a restore. The
+// decision to resume one name says nothing about another.
 func checkRestoredCopies(t *testing.T, s Storage) {
 	r := restored{s, t}
 	w := r.open()

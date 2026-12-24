@@ -142,7 +142,7 @@ func (d memoryRecovery) subscribers() []string {
 	}
 	for key := range d.state[0] {
 		if strings.HasPrefix(key, cellstate.GenerationPrefix) {
-			names[cellstate.MarkedName(key)] = true
+			names[cellstate.ControlName(key)] = true
 		}
 	}
 	return slices.Sorted(maps.Keys(names))

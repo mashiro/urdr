@@ -127,7 +127,10 @@ func ContractID(g *v.GroupContract) string {
 // ContractKey is the key on shard zero that holds the contract a fixed group
 // was registered with. It never changes. A subscriber without one is not a
 // fixed group, whatever its lanes say.
-func ContractKey(name string) string { return "contract/" + Component(name) }
+func ContractKey(name string) string { return ContractPrefix + Component(name) }
+
+// ContractPrefix groups the contracts of all fixed groups.
+const ContractPrefix = "contract/"
 
 func readContract(name string, stored *v.StateEntry) (*v.GroupContract, error) {
 	if stored.GetVersion() == 0 {

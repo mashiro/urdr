@@ -1,12 +1,14 @@
 package postgres
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
+	"strings"
 
 	"connectrpc.com/connect/v2"
 	"github.com/jackc/pgx/v5"
@@ -126,7 +128,7 @@ func (r recoveryStorage) Isolate(ctx context.Context, epoch string) error {
 				return err
 			}
 		}
-		if _, err := tx.Exec(ctx, `UPDATE urdr_grants SET paused=true,epoch=epoch+1,`+restartLane+`,
+		if _, err := tx.Exec(ctx, `UPDATE urdr_grants SET paused=true,`+restartLane+`,
  grant_id=NULL,end_seq=NULL,issued_at=NULL,expires_at=NULL,catch_up=NULL`); err != nil {
 			return err
 		}
@@ -134,32 +136,88 @@ func (r recoveryStorage) Isolate(ctx context.Context, epoch string) error {
 		if err != nil || len(subs) == 0 {
 			return err
 		}
-		return r.db.applyState(ctx, tx, restore.Pause(subs...))
+		return r.db.mark(ctx, tx, restore.Pause(subs...), subs...)
 	})
 }
 
-// subscribers returns every name with a lane or a marker, sorted by name. A
-// marker without a lane can say that the subscriber runs.
+// subscribers returns every name with a lane, a marker or a contract, sorted by
+// name. The last two can outlive the lanes, and a marker without a lane can say
+// that the subscriber runs. A damaged one only loses its handler version.
 func subscribers(ctx context.Context, tx pgx.Tx) ([]restore.Subscriber, error) {
 	rows, err := tx.Query(ctx, `SELECT name,max(handler_version) FROM urdr_grants GROUP BY name`)
 	if err != nil {
 		return nil, err
 	}
-	subs, err := pgx.CollectRows(rows, pgx.RowToStructByPos[restore.Subscriber])
-	if err != nil {
+	versions := map[string]uint64{}
+	var name string
+	var version uint64
+	if _, err := pgx.ForEachRow(rows, []any{&name, &version}, func() error { versions[name] = version; return nil }); err != nil {
 		return nil, err
 	}
-	rows, err = tx.Query(ctx, `SELECT key,value FROM urdr_cell_state WHERE shard=0 AND starts_with(key,$1)`, cellstate.GenerationPrefix)
+	rows, err = tx.Query(ctx, `SELECT key,value FROM urdr_cell_state WHERE shard=0 AND (starts_with(key,$1) OR starts_with(key,$2))`, cellstate.GenerationPrefix, cellstate.ContractPrefix)
 	if err != nil {
 		return nil, err
 	}
 	var e v.StateEntry_builder
-	_, err = pgx.ForEachRow(rows, []any{&e.Key, &e.Value}, func() error {
-		subs = restore.Marked(subs, e.Build())
+	if _, err := pgx.ForEachRow(rows, []any{&e.Key, &e.Value}, func() error {
+		var m cellstate.Marker
+		if strings.HasPrefix(e.Key, cellstate.ContractPrefix) || cellstate.Decode(e.Build(), &m) != nil {
+			m = cellstate.Marker{}
+		}
+		name := cellstate.ControlName(e.Key)
+		versions[name] = max(versions[name], m.HandlerVersion)
 		return nil
-	})
-	slices.SortFunc(subs, func(a, b restore.Subscriber) int { return cmp.Compare(a.Name, b.Name) })
-	return subs, err
+	}); err != nil {
+		return nil, err
+	}
+	var subs []restore.Subscriber
+	for _, name := range slices.Sorted(maps.Keys(versions)) {
+		subs = append(subs, restore.Subscriber{Name: name, HandlerVersion: versions[name]})
+	}
+	return subs, nil
+}
+
+// inspectContracts finds a contract that is damaged, lost or not the one of the
+// lanes. A processing ID is also a sign of a contract, because the first
+// registration writes them together.
+func inspectContracts(ctx context.Context, tx pgx.Tx, subs []restore.Subscriber) ([]recovery.Problem, error) {
+	rows, err := tx.Query(ctx, `SELECT DISTINCT name,contract_id,NOT unstarted FROM urdr_grants
+ UNION ALL SELECT subscriber,processing_id,false FROM urdr_processors`)
+	if err != nil {
+		return nil, err
+	}
+	owners := map[string][]cellstate.Owner{}
+	var name string
+	var o cellstate.Owner
+	if _, err := pgx.ForEachRow(rows, []any{&name, &o.ContractID, &o.Started}, func() error { owners[name] = append(owners[name], o); return nil }); err != nil {
+		return nil, err
+	}
+	keys := make([]string, 0, len(owners)+len(subs))
+	for _, s := range subs {
+		keys = append(keys, cellstate.ContractKey(s.Name))
+	}
+	for name := range owners {
+		keys = append(keys, cellstate.ContractKey(name))
+	}
+	stored, err := readState(ctx, tx, 0, keys)
+	if err != nil {
+		return nil, err
+	}
+	slices.Sort(keys)
+	var out []recovery.Problem
+	for _, key := range slices.Compact(keys) {
+		name := cellstate.ControlName(key)
+		err := cellstate.CheckOwners(name, stored[key], owners[name])
+		if err == nil || cellstate.Incompatible(err) {
+			continue // Only a newer program can read the contract.
+		}
+		e, ok := errors.AsType[*connect.Error](err)
+		if !ok {
+			return nil, err
+		}
+		out = append(out, recovery.Problem{Check: "progress", Detail: e.Message()})
+	}
+	return out, nil
 }
 
 func (r recoveryStorage) Inspect(ctx context.Context) (*recovery.Report, error) {
@@ -274,6 +332,11 @@ func (r recoveryStorage) inspect(ctx context.Context, tx pgx.Tx, b *binding, iso
 	for _, s := range subs {
 		report.Subscribers = append(report.Subscribers, s.Name)
 	}
+	damaged, err := inspectContracts(ctx, tx, subs)
+	if err != nil {
+		return nil, err
+	}
+	report.Problems = append(report.Problems, damaged...)
 	rows, err := tx.Query(ctx, `SELECT key,value FROM urdr_cell_state WHERE key LIKE $1`, cellstate.TimerPrefix+"%")
 	if err != nil {
 		return nil, err

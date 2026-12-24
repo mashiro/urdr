@@ -457,3 +457,119 @@ func TestOpenRefusesAMixedRestore(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestGenerations(t *testing.T) {
+	celltest.CheckGenerations(t, func(t *testing.T) (celltest.Storage, celltest.Loss) {
+		s := pgStorage{t, postgrestest.Pool(t)}
+		exec := func(sql string, args ...any) {
+			t.Helper()
+			if tag, err := s.pool.Exec(t.Context(), sql, args...); err != nil || tag.RowsAffected() > 1 {
+				t.Fatal(sql, tag, err)
+			}
+		}
+		return s, celltest.Loss{
+			Marker: func() { exec(`DELETE FROM urdr_cell_state WHERE key='generation/list'`) },
+			Lane:   func(j int) { exec(`DELETE FROM urdr_grants WHERE name='list' AND shard=$1`, j) },
+			Reach: func(generation uint64) {
+				if _, err := s.pool.Exec(t.Context(), `UPDATE urdr_grants SET epoch=$1`, generation); err != nil {
+					t.Fatal(err)
+				}
+			},
+		}
+	})
+}
+
+// Inspect reports a contract that no process could start with. Lanes that are
+// lost are no damage, because the next start makes them again.
+func TestInspectChecksContracts(t *testing.T) {
+	const view, action = `key='contract/view'`, `key='contract/action'`
+	for _, c := range []struct {
+		name, damage string
+		want         []string // The problems.
+		listed       string   // A subscriber that the report has to name.
+	}{
+		{name: "intact", damage: `SELECT 1`},
+		{name: "damaged", damage: `UPDATE urdr_cell_state SET value='bad' WHERE ` + view, want: []string{`"view" is damaged`}, listed: "view"},
+		{name: "empty", damage: `UPDATE urdr_cell_state SET value='' WHERE ` + view, want: []string{`"view" is damaged`}, listed: "view"},
+		{name: "lost", damage: `DELETE FROM urdr_cell_state WHERE ` + view, want: []string{`"view" is missing`}, listed: "view"},
+		{name: "another one", damage: `UPDATE urdr_grants SET contract_id='other' WHERE name='view' AND shard=1`, want: []string{`"view" is not the one`}, listed: "view"},
+		{name: "lanes without one", damage: `UPDATE urdr_grants SET contract_id='' WHERE name='view'`, want: []string{`"view" is not the one`}, listed: "view"},
+		{name: "a Reactor with one", damage: `UPDATE urdr_grants SET contract_id='other' WHERE name='list'`, want: []string{`"list" is missing`}, listed: "list"},
+		{name: "two", damage: `DELETE FROM urdr_cell_state WHERE ` + view + ` OR ` + action, want: []string{`"action" is missing`, `"view" is missing`}, listed: "action"},
+		{name: "damaged, without lanes", damage: `WITH g AS (DELETE FROM urdr_grants) UPDATE urdr_cell_state SET value='bad' WHERE ` + view, want: []string{`"view" is damaged`}, listed: "view"},
+		{name: "lost, without lanes", damage: `WITH g AS (DELETE FROM urdr_grants) DELETE FROM urdr_cell_state WHERE ` + action, want: []string{`"action" is missing`}},
+		{name: "no lanes", damage: `DELETE FROM urdr_grants`},
+		{name: "no lane on a shard", damage: `DELETE FROM urdr_grants WHERE shard=0`},
+		// The unknown field 99 is from a newer version, which can go on.
+		{name: "of a newer version", damage: `UPDATE urdr_cell_state SET value=value||'\x980601'::bytea WHERE ` + view},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			s := pgStorage{t, postgrestest.Pool(t)}
+			open := func() urdr.Cell {
+				t.Helper()
+				cell, err := s.Open(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return cell
+			}
+			handler := func(id string) []*v.GroupHandler {
+				return []*v.GroupHandler{v.GroupHandler_builder{StreamType: "cart", EventUnion: "cart.Event", Cases: []string{"added"}, ProcessingId: id}.Build()}
+			}
+			start := func(cell urdr.Cell, name string) error {
+				r := v.StartSubscriberRequest_builder{Subscriber: name}
+				switch name {
+				case "view":
+					r.Contract = v.GroupContract_builder{View: true, Handlers: handler("")}.Build()
+				case "action":
+					r.Contract = v.GroupContract_builder{Handlers: handler("mail")}.Build()
+				}
+				_, err := cell.StartSubscriber(ctx, r.Build())
+				return err
+			}
+			names := []string{"action", "list", "view"}
+			cell := open()
+			for _, name := range names {
+				if err := start(cell, name); err != nil {
+					t.Fatal(err)
+				}
+			}
+			// A pause before the first start makes lanes that name no contract.
+			if _, err := cell.PauseSubscriber(ctx, v.PauseSubscriberRequest_builder{Subscriber: "planned", Paused: true}.Build()); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.pool.Exec(ctx, c.damage); err != nil {
+				t.Fatal(err)
+			}
+			r, report := s.isolate(t)
+			matches := slices.EqualFunc(report.Problems, c.want, func(p recovery.Problem, want string) bool {
+				return p.Check == "progress" && strings.Contains(p.Detail, want)
+			})
+			if !matches {
+				t.Fatalf("problems %+v, want %q", report.Problems, c.want)
+			}
+			if c.want == nil {
+				if err := r.Resume(ctx, approval(report)); err != nil {
+					t.Fatal(err)
+				}
+				if c.name != "of a newer version" {
+					cell = open()
+					for _, name := range names {
+						if err := start(cell, name); err != nil {
+							t.Errorf("starting %q: %v", name, err)
+						}
+					}
+				}
+				return
+			}
+			if err := r.Resume(ctx, approval(report)); connect.CodeOf(err) != connect.CodeFailedPrecondition {
+				t.Fatal("resumed:", err)
+			}
+			if c.listed != "" && !slices.Contains(report.Subscribers, c.listed) {
+				t.Errorf("subscribers %q", report.Subscribers)
+			}
+		})
+	}
+}

@@ -4,39 +4,74 @@ import (
 	"context"
 	"math"
 	"slices"
+	"strings"
 	"time"
 
 	"connectrpc.com/connect/v2"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/mashiro/urdr"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/cellatomic"
 	"github.com/mashiro/urdr/internal/cellstate"
+	"github.com/mashiro/urdr/internal/restore"
 	"github.com/mashiro/urdr/store"
 )
 
-// markerPaused reads whether a subscriber without a lane is paused from its
-// marker with the given key, or takes the given default. As a subselect without
-// a row of the query it is evaluated only for a lane that is missing.
-func markerPaused(key, unmarked string) string {
-	return `coalesce((SELECT ` + pausedField + ` FROM urdr_cell_state WHERE shard=0 AND key=` + key + `),` + unmarked + `)`
+// marked reads a field of a subscriber's marker with the given key, or takes the
+// given default. As a subselect without a row of the query it is evaluated only
+// for a lane that is missing.
+func marked(field, key, unmarked string) string {
+	return `coalesce((SELECT ` + field + ` FROM urdr_cell_state WHERE shard=0 AND key=` + key + `),` + unmarked + `)`
 }
 
-// pausedField is cellstate.Marker's Paused.
-const pausedField = `(convert_from(value,'UTF8')::jsonb->>'Paused')::boolean`
+// These are the fields of cellstate.Marker.
+const (
+	pausedField  = `(convert_from(value,'UTF8')::jsonb->>'Paused')::boolean`
+	versionField = `(convert_from(value,'UTF8')::jsonb->>'HandlerVersion')::int8`
+)
+
+// markedColumns are what every lane of a subscriber has from its marker.
+const markedColumns = `epoch,handler_version,paused`
+
+// markedLane is the values of markedColumns for a lane that is missing.
+func markedLane(key, epoch, version, paused string) string {
+	return marked("version", key, epoch) + `,` + marked(versionField, key, version) + `,` + marked(pausedField, key, paused)
+}
 
 // seedLane leaves the first position to StartSubscriber or the first grant.
-var seedLane = `INSERT INTO urdr_grants(name,shard,unstarted,paused)
- SELECT $1,shard,true,` + markerPaused("$2", "$3") + ` FROM urdr_shards
+var seedLane = `INSERT INTO urdr_grants(name,shard,unstarted,` + markedColumns + `)
+ SELECT $1,shard,true,` + markedLane("$2", "0", "0", "$3") + ` FROM urdr_shards
  WHERE NOT EXISTS (SELECT FROM urdr_grants WHERE name=$1)
  ORDER BY shard ON CONFLICT DO NOTHING`
 
-// pullLane seeds a new subscriber and reads its handler version in one
-// round trip. A subscriber seeded here is at version zero.
-var pullLane = `WITH seeded AS (` + seedLane + `)
-SELECT coalesce((SELECT handler_version FROM urdr_grants WHERE name=$1 ORDER BY shard LIMIT 1),0),
- coalesce((SELECT contract_id FROM urdr_grants WHERE name=$1 AND shard=0),'')`
+// createLanes adds the lanes that a subscriber does not have on some shard. It
+// also clears the failures, parked streams and inherited streams there. A lane
+// that is lost leaves them behind. They describe a position that is lost too, so
+// a new lane must not count them. Steps stay, because their effects took place.
+// Without a marker the other lanes say what the new ones have.
+var createLanes = `WITH others AS (
+ SELECT max(epoch) AS epoch,max(handler_version) AS version,bool_or(paused) AS paused FROM urdr_grants WHERE name=$1
+), created AS (
+ INSERT INTO urdr_grants(name,shard,unstarted,` + markedColumns + `)
+ SELECT $1,s.shard,true,` + markedLane("$2", "o.epoch,0", "o.version,0", "o.paused,$3") + ` FROM urdr_shards s CROSS JOIN others o
+ WHERE NOT EXISTS (SELECT FROM urdr_grants g WHERE g.name=$1 AND g.shard=s.shard)
+ ORDER BY s.shard ON CONFLICT DO NOTHING RETURNING shard
+)
+DELETE FROM urdr_cell_state s USING created c, unnest($4::text[]) k(key)
+ WHERE s.shard=c.shard AND (s.key=k.key OR s.key>k.key||'/' AND s.key<k.key||'0')` // '0' follows the slash.
+
+func (s *database) createLanes(ctx context.Context, tx pgx.Tx, name string) error {
+	left := []string{cellstate.Failing(name), strings.TrimSuffix(cellstate.InheritedRoot(name), "/")}
+	_, err := tx.Exec(ctx, createLanes, name, cellstate.GenerationKey(name), s.restored(), left)
+	return err
+}
+
+// pullLane reads the contract and the handler version of a subscriber, and
+// whether it has any lane.
+const pullLane = `SELECT count(*)>0,coalesce(max(handler_version),0),
+ coalesce(max(contract_id) FILTER (WHERE shard=0),'') FROM urdr_grants WHERE name=$1`
 
 // Lock only the candidate subscriber lane. Appends never wait for a handler
 // and multiple workers can lease distinct shards of the same subscription.
@@ -101,7 +136,7 @@ func (c *cell) PullDelivery(ctx context.Context, r *v.PullDeliveryRequest) (*v.P
 }
 
 // pullDelivery claims nothing when the lane to claim has not started. It
-// commits then, to keep the lanes it seeded for startLanes.
+// commits then, to keep the lanes it created for startLanes.
 func (c *cell) pullDelivery(ctx context.Context, r *v.PullDeliveryRequest) (d *v.PullDeliveryResponse, started bool, err error) {
 	for range 8 {
 		var again bool
@@ -124,8 +159,17 @@ func (c *cell) tryPull(ctx context.Context, r *v.PullDeliveryRequest) (d *v.Pull
 		d = v.PullDeliveryResponse_builder{Grant: &v.PullResponse{}}.Build()
 		var version uint64
 		var contract string
-		if err := tx.QueryRow(ctx, pullLane, name, cellstate.GenerationKey(name), c.Restored()).Scan(&version, &contract); err != nil {
+		var known bool
+		if err := tx.QueryRow(ctx, pullLane, name).Scan(&known, &version, &contract); err != nil {
 			return err
+		}
+		if !known {
+			if err := c.db.createLanes(ctx, tx, name); err != nil {
+				return err
+			}
+			if err := tx.QueryRow(ctx, pullLane, name).Scan(&known, &version, &contract); err != nil {
+				return err
+			}
 		}
 		if version != r.GetHandlerVersion() || contract != r.GetContractId() {
 			d.SetSuperseded(true)
@@ -538,18 +582,15 @@ func (c *cell) StartSubscriber(ctx context.Context, r *v.StartSubscriberRequest)
 	}
 	// A pause can create lanes before the first start. Only that start
 	// may pick a checkpoint, even when two workers start concurrently.
-	start := `WITH existing AS (
- SELECT shard,unstarted,handler_version FROM urdr_grants WHERE name=$1
-), seeded AS (
- INSERT INTO urdr_grants(name,shard,contract_id,checkpoint,start_seq,paused)
- SELECT $1,s.shard,$4,f.seq,f.seq,` + markerPaused("$5", "$6") + ` FROM urdr_shards s
- LEFT JOIN urdr_grants g ON g.name=$3 AND g.shard=s.shard
- CROSS JOIN LATERAL (SELECT CASE WHEN $2 THEN s.seq ELSE coalesce(g.checkpoint,0) END AS seq) f
- LEFT JOIN existing e ON e.shard=s.shard WHERE e.shard IS NULL OR e.unstarted
- ORDER BY s.shard ON CONFLICT(name,shard) DO UPDATE
- SET checkpoint=excluded.checkpoint,start_seq=excluded.start_seq,contract_id=excluded.contract_id,unstarted=false WHERE urdr_grants.unstarted
+	const start = `WITH lanes AS (
+ SELECT shard FROM urdr_grants WHERE name=$1 AND unstarted ORDER BY shard FOR UPDATE
+), started AS (
+ UPDATE urdr_grants g SET unstarted=false,contract_id=$4,checkpoint=f.seq,start_seq=f.seq FROM lanes l
+ JOIN urdr_shards s USING(shard) LEFT JOIN urdr_grants o ON o.name=$3 AND o.shard=l.shard
+ CROSS JOIN LATERAL (SELECT CASE WHEN $2 THEN s.seq ELSE coalesce(o.checkpoint,0) END AS seq) f
+ WHERE g.name=$1 AND g.shard=l.shard
 )
-SELECT coalesce(max(handler_version),0) FROM existing`
+SELECT max(handler_version) FROM urdr_grants WHERE name=$1`
 	var current uint64
 	err = c.db.runTx(ctx, func(tx pgx.Tx) error {
 		// A concurrent registration conflicts with these reads.
@@ -595,7 +636,10 @@ SELECT coalesce(max(handler_version),0) FROM existing`
 				return err
 			}
 		}
-		if err := tx.QueryRow(ctx, start, name, r.GetFromNow(), from, contract.ID, cellstate.GenerationKey(name), c.Restored()).Scan(&current); err != nil {
+		if err := c.db.createLanes(ctx, tx, name); err != nil {
+			return err
+		}
+		if err := tx.QueryRow(ctx, start, name, r.GetFromNow(), from, contract.ID).Scan(&current); err != nil {
 			return err
 		}
 		for _, id := range contract.Processors {
@@ -700,11 +744,11 @@ func (c *cell) moveVersion(ctx context.Context, name string, next func(current u
 		if version, err = next(current); err != nil || version == current {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `UPDATE urdr_grants SET handler_version=$2,epoch=epoch+1,`+restartLane+`,
- grant_id=CASE WHEN grant_id IS NOT NULL THEN gen_random_uuid()::text END WHERE name=$1`, name, version); err != nil {
+		if _, err := tx.Exec(ctx, `UPDATE urdr_grants SET `+restartLane+`,
+ grant_id=CASE WHEN grant_id IS NOT NULL THEN gen_random_uuid()::text END WHERE name=$1`, name); err != nil {
 			return err
 		}
-		return c.db.applyState(ctx, tx, cellstate.Mark(name, cellstate.Marker{Paused: paused, HandlerVersion: version}, audit...))
+		return c.db.mark(ctx, tx, cellstate.Mark(name, cellstate.Marker{Paused: paused, HandlerVersion: version}, audit...), restore.Subscriber{Name: name, HandlerVersion: version})
 	})
 	if err != nil {
 		if connect.CodeOf(err) != connect.CodeUnknown {
@@ -720,9 +764,19 @@ func (c *cell) PauseSubscriber(ctx context.Context, r *v.PauseSubscriberRequest)
 		return nil, invalidCellRequest()
 	}
 	err := c.db.runTx(ctx, func(tx pgx.Tx) error {
-		result, err := tx.Exec(ctx, `INSERT INTO urdr_grants(name,shard,paused,epoch,unstarted)
- SELECT $1,shard,$2,1,true FROM urdr_shards WHERE EXISTS(SELECT FROM urdr_grants WHERE name=$1) OR $2<>`+markerPaused("$3", "$4")+` ORDER BY shard
- ON CONFLICT(name,shard) DO UPDATE SET paused=excluded.paused,epoch=urdr_grants.epoch+1,`+restartLane+` WHERE urdr_grants.paused<>excluded.paused`, r.GetSubscriber(), r.GetPaused(), cellstate.GenerationKey(r.GetSubscriber()), c.Restored())
+		name := r.GetSubscriber()
+		update := func() (pgconn.CommandTag, error) {
+			return tx.Exec(ctx, `UPDATE urdr_grants SET paused=$2,`+restartLane+` WHERE name=$1
+ AND EXISTS(SELECT FROM urdr_grants WHERE name=$1 AND paused<>$2)`, name, r.GetPaused())
+		}
+		result, err := update()
+		if err == nil && result.RowsAffected() == 0 {
+			// Without a lane only the marker tells the state. A refusal rolls the
+			// new lanes back.
+			if err = c.db.createLanes(ctx, tx, name); err == nil {
+				result, err = update()
+			}
+		}
 		if err != nil {
 			return err
 		}
@@ -730,11 +784,11 @@ func (c *cell) PauseSubscriber(ctx context.Context, r *v.PauseSubscriberRequest)
 			return connect.NewError(connect.CodeFailedPrecondition, "subscriber already in requested state")
 		}
 		var version uint64
-		if err := tx.QueryRow(ctx, `SELECT max(handler_version) FROM urdr_grants WHERE name=$1`, r.GetSubscriber()).Scan(&version); err != nil {
+		if err := tx.QueryRow(ctx, `SELECT max(handler_version) FROM urdr_grants WHERE name=$1`, name).Scan(&version); err != nil {
 			return err
 		}
 		marker := cellstate.Marker{Paused: r.GetPaused(), HandlerVersion: version}
-		return c.db.applyState(ctx, tx, cellstate.Mark(r.GetSubscriber(), marker, cellstate.PauseAudit(r.GetSubscriber(), r.GetActor(), r.GetPaused())))
+		return c.db.mark(ctx, tx, cellstate.Mark(name, marker, cellstate.PauseAudit(name, r.GetActor(), r.GetPaused())), restore.Subscriber{Name: name, HandlerVersion: version})
 	})
 	if err != nil {
 		if connect.CodeOf(err) != connect.CodeUnknown {
@@ -743,4 +797,33 @@ func (c *cell) PauseSubscriber(ctx context.Context, r *v.PauseSubscriberRequest)
 		return nil, storageError(err)
 	}
 	return &v.PauseSubscriberResponse{}, nil
+}
+
+// mark applies r, which writes the markers of the subscribers, and gives their
+// lanes the same generation and handler version. A failure counts only in the
+// generation of the marker, and a delivery takes the one of its lane.
+//
+// A marker that is lost would count from one again. When the lanes have reached a
+// later generation, it goes on after the present time, which no count of pauses
+// reaches, and after the lanes in case the clock went back.
+func (s *database) mark(ctx context.Context, tx pgx.Tx, r *v.ApplyStateRequest, subs ...restore.Subscriber) error {
+	var names, keys []string
+	var versions []int64
+	for _, sub := range subs {
+		names, keys, versions = append(names, sub.Name), append(keys, cellstate.GenerationKey(sub.Name)), append(versions, int64(sub.HandlerVersion))
+	}
+	if _, err := tx.Exec(ctx, `INSERT INTO urdr_cell_state(shard,key,version,value)
+ SELECT 0,k.key,greatest(l.reached,(extract(epoch FROM clock_timestamp())*1000000)::int8),''
+ FROM unnest($1::text[],$2::text[]) k(name,key) CROSS JOIN LATERAL (SELECT max(epoch) AS reached FROM urdr_grants WHERE name=k.name) l
+ WHERE l.reached>coalesce((SELECT version FROM urdr_cell_state WHERE shard=0 AND key=k.key),0)
+ ON CONFLICT(shard,key) DO UPDATE SET version=excluded.version`, names, keys); err != nil {
+		return err
+	}
+	if err := s.applyState(ctx, tx, r); err != nil {
+		return err
+	}
+	_, err := tx.Exec(ctx, `UPDATE urdr_grants g SET epoch=m.version,handler_version=k.handler
+ FROM unnest($1::text[],$2::text[],$3::int8[]) k(name,key,handler) JOIN urdr_cell_state m ON m.shard=0 AND m.key=k.key
+ WHERE g.name=k.name`, names, keys, versions)
+	return err
 }

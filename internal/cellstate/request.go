@@ -70,8 +70,11 @@ func GenerationKey(name string) string { return GenerationPrefix + Component(nam
 // GenerationPrefix groups the invalidation markers of all subscribers.
 const GenerationPrefix = "generation/"
 
-// MarkedName returns the subscriber of a GenerationKey.
-func MarkedName(key string) string { return ComponentValue(strings.TrimPrefix(key, GenerationPrefix)) }
+// ControlName returns the subscriber of a GenerationKey or a ContractKey.
+func ControlName(key string) string {
+	_, name, _ := strings.Cut(key, "/")
+	return ComponentValue(name)
+}
 
 // Marker is what the generation marker holds. Its entry version is the
 // generation, so rewriting it invalidates failures recorded before.

@@ -662,21 +662,30 @@ is from the client. `/readyz` answers those with status 400.
 `Inspect` compares the events, shard counters, stream heads, outcomes, deletion
 marks and checkpoints with each other. An outcome whose events are gone is damage
 unless the stream has a deletion mark. An outcome of two streams is checked
-against both. It also reports data on shards that the database does not have and,
-on FoundationDB, a start record or contract that does not fit the lanes of its
-subscriber and a key that names no subscriber. `Inspect` cannot find what the
-backup itself does not have.
+against both. It also reports data on shards that the database does not have and
+the contract of a View or an Action that is damaged, lost or not the one that its
+lanes belong to. On FoundationDB it reports a damaged start record and a key that
+names no subscriber too. `Resume` refuses a database with any of these problems.
+Restore the contract from another backup, because it never changes.
+
+`Inspect` cannot find what the backup itself does not have. It knows that a
+contract is lost from the lanes and, on PostgreSQL, from the processing IDs of an
+Action in `urdr_processors` or, on FoundationDB, from the start record. Without
+any of these, the subscriber looks like one that never started. Lanes that are
+lost are no problem by themselves. The next start chooses their position again and
+discards the failures, parked streams and skips that belong to the former one.
 
 `Isolate` also finishes when it cannot read what a subscriber was told last. It
 replaces a damaged marker with one that says paused, so nothing runs because of
-the damage, and `Inspect` does not report it. On FoundationDB it does the same
-for a lost marker when the lanes of the subscriber show that there was one. The
-handler version comes from the lanes. If those were cleared as well, the next
-process that registers the subscriber sets its own version, so start the right
-release first. Outside a restore, a damaged marker still fails the calls that
-read it. `Isolate` does not repair a damaged contract. On FoundationDB `Inspect`
-reports it and `Resume` refuses the database. On PostgreSQL the subscriber
-refuses to start.
+the damage, and `Inspect` does not report it. It does the same for a lost marker
+when the lanes of the subscriber show that there was one. Failures from before
+then do not count, and those after the resume do. The handler version comes from
+the lanes. If those were cleared as well, the next process that registers the
+subscriber sets its own version, so start the right release first.
+
+Outside a restore, a damaged marker still fails the calls that read it. After a
+marker was lost there, the subscriber goes on, but its failures are not listed and
+`WithGiveUpAfter` does not end them until an operator pauses and resumes it.
 
 After `Resume`, check reactor lag in the console or with
 `urdr status`, and resend a command ID known to be in the backup. It must return

@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -878,6 +879,9 @@ func TestInspectFindsDamage(t *testing.T) {
 		"progress of another contract": func(tx fdb.Transaction) {
 			tx.Set(g.key(0, "started", "list"), encode(startRecord{ContractID: "other"}))
 		},
+		"progress of a contract alone": func(tx fdb.Transaction) {
+			tx.Set(g.key(0, "state", cellstate.ContractKey("gone")), []byte("bad"))
+		},
 		"progress ": func(tx fdb.Transaction) {
 			key := g.key(j, "lane", "list")
 			l, err := readLane(tx.Get(key).MustGet())
@@ -1059,6 +1063,53 @@ func TestInspectChecksBothStreams(t *testing.T) {
 	}
 }
 
+// A pair that is sent again gets no answer from an outcome that names another
+// second stream, although the digest and the first stream fit.
+func TestReplayNeedsBothStreams(t *testing.T) {
+	s := newFDBStorage(t, 2)
+	ctx := t.Context()
+	g := s.gateway(t)
+	for _, n := range [][2]int{{1, 1}, {1, 0}, {0, 1}, {0, 0}} {
+		id := fmt.Sprintf("%d and %d", n[0], n[1])
+		first, other := decision("a "+id, "one", 0, n[0]), decision("b "+id, "one", 0, n[1])
+		send := v.CommitAtomicRequest_builder{Decisions: []*v.CommitDecisionRequest{first, other}}.Build()
+		look := v.LookupAtomicRequest_builder{
+			First:            v.LookupDecisionRequest_builder{StreamType: "cart", StreamId: first.GetStreamId(), Command: "add", CommandId: "one", Payload: first.GetPayload()}.Build(),
+			SecondStreamType: "cart", SecondStreamId: other.GetStreamId(),
+		}.Build()
+		if _, err := g.CommitAtomic(ctx, send); err != nil {
+			t.Fatal(err)
+		}
+		key := g.streamKey("outcome", streamRef(first), "one")
+		raw := valueOf(t, s, key)
+		for name, c := range map[string]struct {
+			typ, id string
+			want    connect.Code
+		}{
+			"itself":       {"cart", other.GetStreamId(), 0},
+			"another ID":   {"cart", first.GetStreamId(), connect.CodeDataLoss},
+			"another type": {"order", other.GetStreamId(), connect.CodeDataLoss},
+			"no ID":        {"cart", "", connect.CodeDataLoss},
+		} {
+			fields, err := tuple.Unpack(raw[12:])
+			if err != nil {
+				t.Fatal(err)
+			}
+			fields[8], fields[9] = c.typ, c.id
+			s.edit(t, func(tx fdb.Transaction) { tx.Set(key, append(raw[:12:12], fields.Pack()...)) })
+			sent, sendErr := g.CommitAtomic(ctx, send)
+			found, lookErr := g.LookupAtomic(ctx, look)
+			if c.want == 0 {
+				if err := errors.Join(sendErr, lookErr); err != nil || !sent.GetReplayed() || found.GetOutcome().GetToken() != sent.GetToken() {
+					t.Errorf("%s, %s: %v, %v, %v", id, name, sent, found, err)
+				}
+			} else if connect.CodeOf(sendErr) != c.want || connect.CodeOf(lookErr) != c.want {
+				t.Errorf("%s, %s: sent again %v, looked up %v; want %v", id, name, sendErr, lookErr, c.want)
+			}
+		}
+	}
+}
+
 // TestOutcomeLimitOfAPair fills an outcome of two streams with the longest names
 // up to its limit.
 func TestOutcomeLimitOfAPair(t *testing.T) {
@@ -1120,4 +1171,34 @@ func TestOpenRefusesAMixedRestore(t *testing.T) {
 	if _, err := s.Open(t.Context()); connect.CodeOf(err) != connect.CodeDataLoss {
 		t.Fatal(err)
 	}
+}
+
+func TestGenerations(t *testing.T) {
+	celltest.CheckGenerations(t, func(t *testing.T) (celltest.Storage, celltest.Loss) {
+		s := newFDBStorage(t, 3)
+		clear := func(key func(g *gateway) fdb.Key) {
+			t.Helper()
+			g := s.gateway(t)
+			s.edit(t, func(tx fdb.Transaction) {
+				tx.Clear(key(g))
+			})
+		}
+		return s, celltest.Loss{
+			Marker: func() { clear(func(g *gateway) fdb.Key { return g.key(0, "state", cellstate.GenerationKey("list")) }) },
+			Lane:   func(j int) { clear(func(g *gateway) fdb.Key { return g.key(j, "lane", "list") }) },
+			Reach: func(generation uint64) {
+				g := s.gateway(t)
+				s.edit(t, func(tx fdb.Transaction) {
+					for j := range g.shards {
+						l, err := readLane(tx.Get(g.key(j, "lane", "list")).MustGet())
+						if err != nil {
+							t.Error(err)
+						}
+						l.Epoch = generation
+						tx.Set(g.key(j, "lane", "list"), encodeLane(l))
+					}
+				})
+			},
+		}
+	})
 }

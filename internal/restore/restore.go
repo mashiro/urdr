@@ -35,25 +35,11 @@ func Begin(h logposition.History, isolated bool, epoch string) (begun bool, err 
 }
 
 // Subscriber is a subscriber that a restore pauses. Isolate has to find every
-// name that has a marker, also one without a lane: the marker can say that the
-// subscriber runs.
+// name that has a marker or a contract, also one without a lane: the marker can
+// say that the subscriber runs.
 type Subscriber struct {
 	Name           string
 	HandlerVersion uint64
-}
-
-// Marked adds the subscriber of a marker unless subs has it. Pause replaces the
-// marker, so a damaged one only loses its handler version.
-func Marked(subs []Subscriber, marker *v.StateEntry) []Subscriber {
-	s := Subscriber{Name: cellstate.MarkedName(marker.GetKey())}
-	if slices.ContainsFunc(subs, func(have Subscriber) bool { return have.Name == s.Name }) {
-		return subs
-	}
-	var m cellstate.Marker
-	if cellstate.Decode(marker, &m) == nil {
-		s.HandlerVersion = m.HandlerVersion
-	}
-	return append(subs, s)
 }
 
 // Pause returns the state change that pauses the subscribers and makes their

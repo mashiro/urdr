@@ -6,6 +6,7 @@ import (
 
 	"connectrpc.com/connect/v2"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/cellstate"
 	"github.com/mashiro/urdr/store"
@@ -142,11 +143,21 @@ func (s *database) applyState(ctx context.Context, tx pgx.Tx, r *v.ApplyStateReq
 	// Touch the lane even for a replacement with unchanged counts. A
 	// concurrent grant must serialize with every manual skip and failure.
 	for name, delta := range changes {
-		batch.Queue(seedLane, name, cellstate.GenerationKey(name), s.restored())
+		if !delta.Known {
+			batch.Queue(seedLane, name, cellstate.GenerationKey(name), s.restored())
+		}
 		batch.Queue(`UPDATE urdr_grants SET failed=coalesce($3,failed),
  blocked_until=CASE WHEN $3 IS NULL THEN blocked_until ELSE $4 END,
  parked=parked+$5,retry_at=CASE WHEN parked+$5>0 THEN least(retry_at,$6) END
- WHERE name=$1 AND shard=$2`, name, j, delta.Failed, instant(delta.BlockedUntil), delta.Parked, instant(delta.RetryAt))
+ WHERE name=$1 AND shard=$2`, name, j, delta.Failed, instant(delta.BlockedUntil), delta.Parked, instant(delta.RetryAt)).
+			Exec(func(tag pgconn.CommandTag) error {
+				// Only a lane that was lost leaves failures without one. The next
+				// start clears them.
+				if tag.RowsAffected() == 0 {
+					return connect.Errorf(connect.CodeFailedPrecondition, "subscriber %q has no position on shard %d: start it again", name, j)
+				}
+				return nil
+			})
 	}
 	for _, k := range keys {
 		if e := next[k]; e == nil {
