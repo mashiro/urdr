@@ -224,7 +224,8 @@ func checkKeys(t *testing.T, c urdr.Cell) {
 		_, latest := c.ReadLatest(ctx, v.ReadLatestRequest_builder{ResumePositions: resume}.Build())
 		_, read := c.ReadEvent(ctx, v.ReadEventRequest_builder{Position: bad.String()}.Build())
 		_, passed := c.PassedEvent(ctx, v.PassedEventRequest_builder{Subscriber: "keys", Position: bad.String()}.Build())
-		for call, err := range map[string]error{"CaptureReplay": capture, "ReadLatest": latest, "ReadEvent": read, "PassedEvent": passed, "ReadReplay after": replay(bad.String(), last), "ReadReplay end": replay("", bad.String())} {
+		_, skip := c.SkipFailure(ctx, v.SkipFailureRequest_builder{Subscriber: "keys", Position: bad.String()}.Build())
+		for call, err := range map[string]error{"CaptureReplay": capture, "ReadLatest": latest, "SkipFailure": skip, "ReadEvent": read, "PassedEvent": passed, "ReadReplay after": replay(bad.String(), last), "ReadReplay end": replay("", bad.String())} {
 			if key == "" && call == "ReadReplay after" {
 				continue // An empty position is the beginning.
 			}
@@ -248,6 +249,10 @@ func checkKeys(t *testing.T, c urdr.Cell) {
 				t.Errorf("%s from %q: %v", call, resume, err)
 			}
 		}
+	}
+	// A position of the log that does not fail is another mistake.
+	if _, err := c.SkipFailure(ctx, v.SkipFailureRequest_builder{Subscriber: "keys", Position: last}.Build()); connect.CodeOf(err) != connect.CodeFailedPrecondition {
+		t.Errorf("SkipFailure of an event that did not fail: %v, want FailedPrecondition", err)
 	}
 	// An event can be caused by one of any other storage.
 	cause := store.Position{Source: strings.Repeat("s", store.MaxSource), Shard: store.MaxShards - 1, Key: strings.Repeat("\xff", store.MaxKey)}.String()

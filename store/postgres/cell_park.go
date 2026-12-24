@@ -280,5 +280,10 @@ func (c *cell) SkipFailure(ctx context.Context, r *v.SkipFailureRequest) (*v.Ski
 	if !validName(r.GetSubscriber()) {
 		return nil, invalidCellRequest()
 	}
+	if pos := r.GetPosition(); pos != "" {
+		if _, err := c.eventKey(pos); err != nil {
+			return nil, err
+		}
+	}
 	return cellstate.SkipFailure(ctx, c, r)
 }
