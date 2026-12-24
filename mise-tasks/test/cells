@@ -6,6 +6,11 @@
 set -euo pipefail
 cd "${MISE_PROJECT_ROOT:-$(git rev-parse --show-toplevel)}"
 # mise validates the arguments but passes them in their original order.
+if [[ ${1:-} == --run=* ]]; then
+    set -- --run "${1#--run=}" "${@:2}"
+elif [[ ${2:-} == --run=* ]]; then
+    set -- "$1" --run "${2#--run=}" "${@:3}"
+fi
 if [[ ${1:-} == --run && $# -ge 3 ]]; then
     set -- "$3" --run "$2" "${@:4}"
 fi

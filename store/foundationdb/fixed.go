@@ -14,12 +14,25 @@ import (
 	"github.com/mashiro/urdr/store"
 )
 
-// end returns how far the lane was delivered.
-func (l lane) end() (uint64, string) {
-	if l.Delivered > l.Checkpoint {
-		return l.Delivered, l.DeliveredTo
+// deliveredTo returns how far a lane can have been delivered, or "" before its
+// first event. After a restore that is at least the last event that the restore
+// kept, because workers of the lost time can have got it.
+func (g *gateway) deliveredTo(j int, l lane) (string, error) {
+	if !l.placed() {
+		return "", nil
 	}
-	return l.Checkpoint, l.Position
+	end := l.Position
+	if l.Delivered > l.Checkpoint {
+		end = l.DeliveredTo
+	}
+	former := g.log.At(j, g.log.FormerEnd(j))
+	if former == "" {
+		return end, nil
+	}
+	if later, err := g.after(j, former, end); err != nil || !later {
+		return end, err
+	}
+	return former, nil
 }
 
 func (g *gateway) RecordFixedSends(ctx context.Context, r *v.RecordFixedSendsRequest) (*v.RecordFixedSendsResponse, error) {
@@ -87,7 +100,10 @@ func (g *gateway) checkFixed(tx fdb.Transaction, r *v.RecordFixedSendsRequest) (
 	if !l.placed() {
 		return 0, connect.NewError(connect.CodeFailedPrecondition, "the subscriber has not started")
 	}
-	_, end := l.end()
+	end, err := g.deliveredTo(j, l)
+	if err != nil {
+		return 0, err
+	}
 	last, err := g.after(j, pos, end)
 	if err != nil {
 		return 0, err
@@ -145,14 +161,18 @@ func (g *gateway) ReadDelivered(ctx context.Context, r *v.ReadDeliveredRequest) 
 		return nil, err
 	}
 	return read(ctx, g, func(tx fdb.ReadTransaction) (*v.ReadDeliveredResponse, error) {
-		l, err := readLane(tx.Get(g.key(int(r.GetShard()), "lane", r.GetSubscriber())).MustGet())
+		j := int(r.GetShard())
+		l, err := readLane(tx.Get(g.key(j, "lane", r.GetSubscriber())).MustGet())
 		if err != nil {
 			return nil, err
 		}
 		if l.Halted {
 			return nil, errLaneHalted
 		}
-		_, end := l.end()
+		end, err := g.deliveredTo(j, l)
+		if err != nil {
+			return nil, err
+		}
 		return v.ReadDeliveredResponse_builder{AfterPosition: l.Position, EndPosition: end}.Build(), nil
 	})
 }
@@ -223,7 +243,10 @@ func (g *gateway) unpassed(tx fdb.ReadTransaction, j int, l lane, ref store.Stre
 	if err != nil {
 		return nil, err
 	}
-	_, end := l.end()
+	end, err := g.deliveredTo(j, l)
+	if err != nil {
+		return nil, err
+	}
 	var out []cellstate.EventRef
 	for head > 0 && len(out) <= cellstate.MaxUnsettled {
 		n := min(head, widePageSize)

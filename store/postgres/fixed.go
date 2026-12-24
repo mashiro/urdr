@@ -48,6 +48,11 @@ func (c *cell) RecordFixedSends(ctx context.Context, r *v.RecordFixedSendsReques
 	return &v.RecordFixedSendsResponse{}, nil
 }
 
+// former returns the last event of a shard that a restore kept, or 0. Workers of
+// the lost time can have got everything up to there, so no lane that started
+// was delivered less.
+func (c *cell) former(shard int) (uint64, error) { return sequence(c.FormerEnd(shard)) }
+
 // checkFixed returns the shard of the event if the caller may report its sends.
 // It holds the lane, so no grant, skip or other report can interleave.
 func (c *cell) checkFixed(ctx context.Context, tx pgx.Tx, r *v.RecordFixedSendsRequest) (int32, error) {
@@ -63,10 +68,14 @@ func (c *cell) checkFixed(ctx context.Context, tx pgx.Tx, r *v.RecordFixedSendsR
 	if err != nil {
 		return 0, err
 	}
+	former, err := c.former(int(at.shard))
+	if err != nil {
+		return 0, err
+	}
 	seen := cellstate.Reconciled{Granted: cellstate.Granted{Subscriber: name}, Restored: c.Restored()}
 	var checkpoint, delivered uint64
-	err = tx.QueryRow(ctx, `SELECT contract_id,checkpoint,greatest(checkpoint,delivered_seq),grant_id IS NOT NULL AND expires_at>clock_timestamp()
- FROM urdr_grants WHERE name=$1 AND shard=$2 AND NOT unstarted FOR UPDATE`, name, at.shard).Scan(&seen.ContractID, &checkpoint, &delivered, &seen.Busy)
+	err = tx.QueryRow(ctx, `SELECT contract_id,checkpoint,greatest(checkpoint,delivered_seq,$3),grant_id IS NOT NULL AND expires_at>clock_timestamp()
+ FROM urdr_grants WHERE name=$1 AND shard=$2 AND NOT unstarted FOR UPDATE`, name, at.shard, int64(former)).Scan(&seen.ContractID, &checkpoint, &delivered, &seen.Busy)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return 0, connect.NewError(connect.CodeFailedPrecondition, "the subscriber has not started")
 	}
@@ -104,8 +113,12 @@ func (c *cell) ReadDelivered(ctx context.Context, r *v.ReadDeliveredRequest) (*v
 	if err := cellstate.Validate(c.Shards(), r.GetShard()); err != nil {
 		return nil, err
 	}
+	former, err := c.former(int(r.GetShard()))
+	if err != nil {
+		return nil, err
+	}
 	var after, end uint64
-	err := c.db.pool.QueryRow(ctx, `SELECT coalesce(max(checkpoint),0),coalesce(max(greatest(checkpoint,delivered_seq)),0) FROM urdr_grants WHERE name=$1 AND shard=$2 AND `+c.db.inEpoch(), r.GetSubscriber(), r.GetShard()).Scan(&after, &end)
+	err = c.db.pool.QueryRow(ctx, `SELECT coalesce(max(checkpoint),0),coalesce(max(greatest(checkpoint,delivered_seq,$3)),0) FROM urdr_grants WHERE name=$1 AND shard=$2 AND NOT unstarted AND `+c.db.inEpoch(), r.GetSubscriber(), r.GetShard(), int64(former)).Scan(&after, &end)
 	if err != nil {
 		return nil, storageError(err)
 	}
@@ -153,9 +166,13 @@ func (c *cell) checkUnsent(ctx context.Context, tx pgx.Tx, name string, j int16,
 		}
 		next = new(int64(parks.Next(ref)))
 	}
+	former, err := c.former(int(j))
+	if err != nil {
+		return err
+	}
 	rows, err := tx.Query(ctx, `SELECT e.seq,e.event_case FROM urdr_grants g JOIN urdr_events e ON e.shard=g.shard
- AND e.seq<=greatest(g.checkpoint,g.delivered_seq) AND (e.seq>g.checkpoint OR e.version>=$5)
- WHERE g.name=$1 AND g.shard=$2 AND e.stream_type=$3 AND e.stream_id=$4 LIMIT $6`, name, j, ref.Type, ref.ID, next, cellstate.MaxUnsettled+1)
+ AND e.seq<=greatest(g.checkpoint,g.delivered_seq,$7) AND (e.seq>g.checkpoint OR e.version>=$5)
+ WHERE g.name=$1 AND g.shard=$2 AND e.stream_type=$3 AND e.stream_id=$4 LIMIT $6`, name, j, ref.Type, ref.ID, next, cellstate.MaxUnsettled+1, int64(former))
 	if err != nil {
 		return err
 	}

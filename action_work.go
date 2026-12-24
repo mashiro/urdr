@@ -48,3 +48,33 @@ func (r *Reactor) saveWork(ctx context.Context, key string, step *v.ActionStep, 
 	}
 	return r.workLedger.RecordWork(ctx, w)
 }
+
+// ConfirmWork looks up the final attempt in a fenced work ledger during
+// recovery. It never executes a command. If the destination cannot confirm
+// its decision, the ledger stays open and RestoreWork refuses to proceed.
+func (c *RemoteCommand[C, R]) ConfirmWork(ctx context.Context, ledger recovery.WorkLedger, source, key string) (*v.Decision, error) {
+	last, err := recovery.FindWork(ctx, ledger, source, key)
+	if err != nil {
+		return nil, err
+	}
+	send := last.Effect.GetSend()
+	if send == nil || cellstate.EffectKey(send) != key || cellstate.CheckEffect(v.RecordEffectRequest_builder{Subscriber: last.Subscriber, SourceEpoch: "recovery", GrantId: "recovery", Send: send, Decision: last.Effect.GetDecision()}.Build()) != nil {
+		return nil, connect.NewError(connect.CodeDataLoss, "inconsistent send history")
+	}
+	if send.GetDestination() != c.name || send.GetProcedure() != c.client.procedure {
+		return nil, connect.NewError(connect.CodeFailedPrecondition, "the send has a different destination or procedure")
+	}
+	if last.Effect.HasDecision() {
+		return last.Effect.GetDecision(), nil
+	}
+	d, err := c.lookupWork(ctx, last.Effect.GetSend())
+	if err != nil {
+		return nil, err
+	}
+	last.Effect = proto.CloneOf(last.Effect)
+	last.Effect.SetDecision(d)
+	if err := ledger.RecordWork(ctx, last); err != nil {
+		return nil, err
+	}
+	return d, nil
+}

@@ -275,3 +275,54 @@ func CheckFixedLostLane(t *testing.T, c urdr.Cell, lose func(subscriber string))
 	f.wantDelivered("", f.at[a][1])
 	wantProtected(t, "delete after a lost lane", f.erase(a))
 }
+
+// checkRestoredFixedSends restores a backup from before the first grant. The
+// workers of the lost time can have sent everything that the log still has.
+func checkRestoredFixedSends(t *testing.T, s Storage) {
+	f := newFixedSender(t, restored{s, t}.open().Cell, 2)
+	a, b := f.streams[0], f.streams[1]
+	f.add(a, 2)
+	f.add(b, 1)
+	backup := s.Backup(t)
+	// The copy can end older connections.
+	reopen := func(r restored) {
+		parker := *f.parker
+		parker.Cell = r.open().Cell
+		f.parker = &parker
+	}
+	reopen(restored{s, t})
+	f.ends(v.AckRequest_builder{GrantId: f.next("a1 a2 b1"), ThroughPosition: f.at[a][1]})
+	f.wantDelivered(f.at[a][1], f.at[b][0])
+
+	r := restored{backup(), t}
+	r.restart()
+	reopen(r)
+	last := f.at[b][0]
+	f.wantDelivered("", last)
+	wantProtected(t, "delete after a restore", f.erase(a))
+	state, err := f.GetState(t.Context(), v.GetStateRequest_builder{Subscriber: f.name}.Build())
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.records(f.operates(f.at[a][0], state.GetGeneration()), 0)
+	wantProtected(t, "delete with an unsettled event after a restore", f.erase(a))
+	f.records(f.operates(f.at[a][1], state.GetGeneration()), 0)
+	if err := f.erase(a); err != nil {
+		t.Fatal(err)
+	}
+
+	// An event of the new epoch was never delivered.
+	f.add(b, 1)
+	f.wantDelivered("", last)
+	f.records(f.operates(f.at[b][1], state.GetGeneration()), connect.CodeFailedPrecondition)
+	// The backup can also lack the Action that sent.
+	known := f.name
+	f.name = "unknown"
+	f.group.GetHandlers()[0].SetProcessingId("unknown")
+	if _, err := f.StartSubscriber(t.Context(), v.StartSubscriberRequest_builder{Subscriber: f.name, Contract: f.group}.Build()); err != nil {
+		t.Fatal(err)
+	}
+	f.wantDelivered("", last)
+	_, err = f.DeleteStream(t.Context(), v.DeleteStreamRequest_builder{StreamType: "cart", StreamId: b, IgnoredSubscribers: []string{f.name, f.sub, known}}.Build())
+	wantProtected(t, "delete what an unknown Action can have sent", err)
+}

@@ -26,7 +26,8 @@ type ActionWork struct {
 }
 
 // WorkLedger must retain each fact outside the backup, durably and without
-// replacement. VisitWork runs with writers fenced during recovery.
+// replacement. During recovery, fence writers and visit in stable order.
+// Group entries by key, in ascending attempt order with the decision last.
 type WorkLedger interface {
 	Identity(context.Context) (string, error)
 	RecordWork(context.Context, ActionWork) error

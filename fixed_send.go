@@ -79,6 +79,13 @@ func (s *FixedSends) ItemDecision(name, item string) *v.Decision {
 	return s.decided(s.action.ItemEffect(name, item))
 }
 
+// former reports whether a restore kept the event from before it. A worker of
+// the lost time can have sent the same commands, and they can still arrive.
+func (s *FixedSends) former() (bool, error) {
+	at, err := store.ParsePosition(s.action.position)
+	return at.Epoch != s.cell.Epoch(), err
+}
+
 func (s *FixedSends) decided(id string) *v.Decision {
 	for _, m := range s.made {
 		if m.GetDecision().GetCommandId() == id {
@@ -99,6 +106,10 @@ func (s *FixedSends) decided(id string) *v.Decision {
 // they cannot change under a processing ID. An event that was delivered can only
 // be skipped or deleted after its decisions are recorded. See
 // Action.ReconcileFixedSends.
+//
+// An event from before a restore is never sent again, because a worker of the
+// lost time can have sent it. Its handler looks the decisions up, and fails
+// while the destination has none.
 func OnSend[S State[S, E], E, V proto.Message](action *Action, stream *Stream[S, E], get func(E) V, processingID string, plan SendPlan[V], opts ...ActionOption) {
 	if plan.Send == nil || len(plan.To) == 0 {
 		panic("urdr: OnSend needs a Send function and its destinations")
@@ -263,7 +274,11 @@ func (c *RemoteCommand[C, R]) sendFixed(s *FixedSends, name string, item *string
 	}
 	send.SetRequest(data)
 	send.SetResend(decision.Resend(request))
-	d, err := c.decide(ctx, request, s.lookup)
+	former, err := s.former()
+	if err != nil {
+		return nil, err
+	}
+	d, err := c.decide(ctx, request, s.lookup || former)
 	if err != nil {
 		return nil, err
 	}
@@ -298,7 +313,7 @@ func (c *RemoteCommand[C, R]) decide(ctx context.Context, request C, lookup bool
 	d, err := c.client.Lookup(ctx, request)
 	if err == nil && d == nil {
 		// A command can still be on its way.
-		err = connect.Errorf(connect.CodeUnknown, "%s has no decision for the command", c.name)
+		err = connect.Errorf(connect.CodeUnknown, "%s has no decision for the command, which may have been sent earlier", c.name)
 	}
 	return d, err
 }
@@ -319,7 +334,8 @@ type UnresolvedSend struct {
 // that this Action was given and has not passed. It takes a paused Action whose
 // grants have ended, sends nothing and passes no event. The events that it
 // returns still have sends without a known decision. A resume makes the Action
-// send them again.
+// send them again, except for the events from before a restore. For those it only
+// asks again.
 //
 // The Action must be registered with the same handlers and destinations. Its
 // streams that wait for a retry count with all their events before the

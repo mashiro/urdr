@@ -7,6 +7,7 @@ import (
 	"connectrpc.com/connect/v2"
 
 	"github.com/mashiro/urdr"
+	v "github.com/mashiro/urdr/gen/urdr/v1"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
 	"github.com/mashiro/urdr/recovery"
 	"github.com/mashiro/urdr/urdrtest"
@@ -135,4 +136,47 @@ func TestRecoverOmissionsInTheSameGeneration(t *testing.T) {
 			wantCode(t, again.app.Migrate(ctx), connect.CodeDataLoss)
 		})
 	}
+}
+
+// A backup after reservation but before release must not pin a rebuild
+// forever when the decision is known outside that backup.
+func TestRecoverReservedOmission(t *testing.T) {
+	overRestores(t, func(t *testing.T, c urdr.Cell, restore func() urdr.Cell) {
+		ctx := awaitCtx(t)
+		ledger := recovery.SkipDirectory(t.TempDir())
+		b := newBooks(t)
+		p := process(b, c, "v1", nil)
+		p.view.AllowOmissions(ledger)
+		p.migrated(t)
+		var generation string
+		if err := b.pool.QueryRow(ctx, "SELECT id FROM urdr_view_generations WHERE view='ledger'").Scan(&generation); err != nil {
+			t.Fatal(err)
+		}
+		s := recovery.ViewSkip{Source: c.PositionInfo().GetSource(), Epoch: c.Epoch(), Operation: "pin", View: "ledger", Generation: generation, Position: endOf(t, p.put(t, "a", 7))}
+		if _, err := c.ReserveOmission(ctx, v.ReserveOmissionRequest_builder{SourceEpoch: s.Epoch, OperationId: s.Operation, Subscriber: "ledger@v1", Generation: s.Generation, Position: s.Position}.Build()); err != nil {
+			t.Fatal(err)
+		}
+		if err := ledger.PrepareSkip(ctx, s); err != nil {
+			t.Fatal(err)
+		}
+		after := restore()
+		owner := func() *trackedProcess {
+			next := process(b, after, "v2", nil)
+			next.view.AllowOmissions(ledger)
+			return next
+		}
+		if err := owner().app.Migrate(ctx); connect.CodeOf(err) != connect.CodeFailedPrecondition {
+			t.Fatalf("unfinished decision: %v", err)
+		}
+		checkOmissions(t, after, "pin", false)
+		if err := ledger.FinishSkip(ctx, s, recovery.Omitted); err != nil {
+			t.Fatal(err)
+		}
+		owner().migrated(t)
+		checkOmissions(t, after, "", true)
+		replacement := owner().migrated(t)
+		if _, err := replacement.view.BeginRebuild(ctx, "rebuild"); err != nil {
+			t.Fatal(err)
+		}
+	})
 }

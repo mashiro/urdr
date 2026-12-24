@@ -125,13 +125,15 @@ FixedSends-busy stopped
 FixedSends-delete resolved
 FixedSends-forget preserved
 FixedSends-move fixed
-FixedSends-normal 2392 covered resolved faithful bounded stopped fixed preserved handled
+FixedSends-normal 44630 covered resolved faithful bounded stopped fixed preserved handled once
 FixedSends-park covered
 FixedSends-partial covered
 FixedSends-range bounded
 FixedSends-release covered
 FixedSends-replace faithful
+FixedSends-resend once
 FixedSends-retire resolved
+FixedSends-rollback covered
 FixedSends-shrink covered
 FixedSends-skip resolved
 FixedSends-unpark handled
@@ -251,8 +253,11 @@ RecoverOmissions-copy truthful
 RecoverOmissions-drop kept
 RecoverOmissions-early kept
 RecoverOmissions-erase absent
+RecoverOmissions-live live
 RecoverOmissions-missing complete
-RecoverOmissions-normal 218 known kept truthful consistent complete absent guarded reachable
+RecoverOmissions-normal 547 known kept truthful consistent complete absent guarded reachable live decided released
+RecoverOmissions-stuck released
+RecoverOmissions-uncertain decided
 RecoverOmissions-unknown known
 RecoverOmissions-unmarked guarded
 RecoverOmissions-waiting reachable

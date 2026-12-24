@@ -26,6 +26,10 @@ func (t *TrackedView[Tx]) restoreOmissions(ctx context.Context, g ViewGeneration
 	}); err != nil {
 		return nil, err
 	}
+	// Only a decision made before the restore can finish a reservation
+	// here. The original operator may still be running in the current epoch.
+	var state *v.ReadViewResponse
+	var releases []*v.ReleaseOmissionRequest
 	err := t.skips.VisitSkips(ctx, func(s recovery.ViewSkip, result recovery.SkipResult) error {
 		if s.Source != g.Source || s.View != g.View {
 			return nil
@@ -38,6 +42,22 @@ func (t *TrackedView[Tx]) restoreOmissions(ctx context.Context, g ViewGeneration
 			// In the current epoch the original operator can still be
 			// working. Its reservation pins the event until it finishes.
 			return nil
+		}
+		if s.Epoch != g.Epoch && (result == recovery.Omitted || result == recovery.Applied) {
+			if state == nil {
+				var err error
+				state, err = c.ReadView(ctx, v.ReadViewRequest_builder{View: g.View}.Build())
+				if err != nil {
+					return err
+				}
+			}
+			view := state.GetState()
+			if slices.Contains(view.GetOmissions(), s.Operation) {
+				releases = append(releases, v.ReleaseOmissionRequest_builder{
+					SourceEpoch: g.Epoch, OperationId: s.Operation, Subscriber: view.GetServing(), Generation: s.Generation,
+					Position: s.Position, Completed: result == recovery.Omitted,
+				}.Build())
+			}
 		}
 		if !same && result == recovery.Applied {
 			return nil
@@ -80,6 +100,14 @@ func (t *TrackedView[Tx]) restoreOmissions(ctx context.Context, g ViewGeneration
 	})
 	if err != nil {
 		return nil, err
+	}
+	// A pending reservation pins the serving generation. ReleaseOmission
+	// rechecks the operation, subscriber, generation and position together
+	// and publishes the exclusion before admitting any new dependent.
+	for _, req := range releases {
+		if _, err := c.ReleaseOmission(ctx, req); err != nil {
+			return nil, err
+		}
 	}
 	return slices.DeleteFunc(last, func(p string) bool { return p == "" }), nil
 }

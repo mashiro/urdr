@@ -45,6 +45,13 @@ func (c *Cluster) RecordFixedSends(ctx context.Context, r *v.RecordFixedSendsReq
 	return &v.RecordFixedSendsResponse{}, nil
 }
 
+// deliveredTo returns how far the shard of a started lane can have been
+// delivered. After a restore that is every event that the restore kept.
+func (c *Cluster) deliveredTo(j int, l *testLane) uint64 {
+	former, _ := c.keys.decode(c.log.FormerEnd(j)) // 0 without one.
+	return max(l.ack, l.delivered, former)
+}
+
 // checkFixed returns the shard of the event if the caller may report its sends.
 func (c *Cluster) checkFixed(ctx context.Context, r *v.RecordFixedSendsRequest) (int32, error) {
 	name, pos := r.GetSubscriber(), r.GetPosition()
@@ -63,7 +70,7 @@ func (c *Cluster) checkFixed(ctx context.Context, r *v.RecordFixedSendsRequest) 
 	if l == nil || l.unstarted {
 		return 0, connect.NewError(connect.CodeFailedPrecondition, "the subscriber has not started")
 	}
-	event, err := c.reader(j, 0, max(l.ack, l.delivered))(pos)
+	event, err := c.reader(j, 0, c.deliveredTo(j, l))(pos)
 	if err != nil {
 		return 0, connect.NewError(connect.CodeFailedPrecondition, "the event was never delivered")
 	}
@@ -94,17 +101,18 @@ func (c *Cluster) ReadDelivered(ctx context.Context, r *v.ReadDeliveredRequest) 
 		return nil, err
 	}
 	defer c.mu.Unlock()
-	l := c.lanes[laneKey{r.GetSubscriber(), int(r.GetShard())}]
-	if l == nil {
+	j := int(r.GetShard())
+	l := c.lanes[laneKey{r.GetSubscriber(), j}]
+	if l == nil || l.unstarted {
 		return &v.ReadDeliveredResponse{}, nil
 	}
 	at := func(n uint64) string {
 		if n == 0 {
 			return ""
 		}
-		return c.logs[r.GetShard()][n-1].GetPosition()
+		return c.logs[j][n-1].GetPosition()
 	}
-	return v.ReadDeliveredResponse_builder{AfterPosition: at(l.ack), EndPosition: at(max(l.ack, l.delivered))}.Build(), nil
+	return v.ReadDeliveredResponse_builder{AfterPosition: at(l.ack), EndPosition: at(c.deliveredTo(j, l))}.Build(), nil
 }
 
 // checkSettled refuses to give up the events unless each has these entries.
@@ -132,8 +140,9 @@ func (c *Cluster) checkUnsent(k laneKey, l *testLane, ref store.StreamRef) error
 		}
 	}
 	var events []cellstate.EventRef
+	end := c.deliveredTo(k.shard, l)
 	for _, rec := range c.streams[ref] {
-		if n := c.sequence(rec); n <= max(l.ack, l.delivered) && (n > l.ack || parks.Unread(rec)) {
+		if n := c.sequence(rec); n <= end && (n > l.ack || parks.Unread(rec)) {
 			events = append(events, cellstate.EventRef{Position: rec.GetPosition(), Case: rec.GetEvent().GetEventCase()})
 		}
 	}

@@ -4,7 +4,8 @@
 // Cell knows only the lane: the checkpoint, how far it has granted, the parked
 // stream and the decisions that somebody recorded. A handover gives all of that
 // to another owner once, or ends the handler. Handover checks how it stops the
-// workers. A restore of either side is outside this model.
+// workers. A restore can take the lane back to a backup that has both events.
+// The destination and the requests of former workers stay as they are.
 module FixedSends {
   pure val fault = "normal"
   pure val events = Set(1, 2)
@@ -17,14 +18,20 @@ module FixedSends {
     // What the workers really got, what the destination decided and what the
     // Cell has recorded of that.
     seen: int, decided: int -> int, known: int -> int,
-    gone: Set[int], stray: bool, loose: bool, owner: int, moved: bool, lost: bool
+    gone: Set[int], stray: bool, loose: bool, owner: int, moved: bool, lost: bool,
+    // Whether a backup exists or was restored, and whether a former event got a
+    // new request after that.
+    restored: int, revived: bool
   }
+  type Backup = { after: int, top: int, parked: int, owner: int, known: int -> int, gone: Set[int] }
   var s: State
-  action init = s' = {
+  var backup: Backup
+  pure val nothing = { after: 0, top: 0, parked: 0, owner: 1, known: Map(1 -> 0, 2 -> 0), gone: Set() }
+  action init = all { backup' = nothing, s' = {
     after: 0, top: 0, end: 0, parked: 0, paused: false,
     seen: 0, decided: Map(1 -> 0, 2 -> 0), known: Map(1 -> 0, 2 -> 0),
-    gone: Set(), stray: false, loose: false, owner: 1, moved: false, lost: false
-  }
+    gone: Set(), stray: false, loose: false, owner: 1, moved: false, lost: false, restored: 0, revived: false
+  } }
 
   pure def larger(a: int, b: int): int = if (a > b) a else b
   def held(e: int): bool = s.parked > 0 and e >= s.parked and e <= s.after
@@ -37,9 +44,12 @@ module FixedSends {
   action pull = all {
     not(s.paused), not(erased), s.end == 0, s.parked == 0,
     nondet end = events.oneOf()
+    val first = s.restored == 2 and fault != "resend"
     all {
       end > s.after,
-      s' = { ...s, end: end, seen: larger(s.seen, end),
+      // A worker only asks for the decisions of events from before the restore.
+      s' = { ...s, end: end, seen: if (first) s.seen else larger(s.seen, end),
+        revived: s.revived or (s.restored == 2 and not(first) and end > s.seen),
         top: if (fault == "shrink") end else larger(s.top, end) }
     }
   }
@@ -91,7 +101,7 @@ module FixedSends {
   }
   action retry = all {
     not(s.paused), not(erased), s.end == 0, s.parked > 0,
-    s' = { ...s, seen: larger(s.seen, s.after) }
+    s' = { ...s, seen: if (s.restored == 2) s.seen else larger(s.seen, s.after) }
   }
   action catchUp = all {
     not(s.paused), not(erased), s.end == 0, s.parked > 0, s.parked <= s.seen, finished(s.parked),
@@ -149,7 +159,23 @@ module FixedSends {
     s' = { ...s, gone: events, parked: 0 }
   }
 
-  action step = any { pull, pass, lose, send, keep, ack, park, retry, catchUp, pause, reconcile, skip, erase, move, retire, s' = s }
+  action copy = all {
+    s.restored == 0,
+    backup' = { after: s.after, top: s.top, parked: s.parked, owner: s.owner, known: s.known, gone: s.gone },
+    s' = { ...s, restored: 1 }
+  }
+  // The grants after the backup are not in it, so every event that the log kept
+  // and the lane has not passed counts as delivered.
+  action restore = all {
+    s.restored == 1,
+    backup' = nothing,
+    s' = { ...s, restored: 2, paused: true, end: 0,
+      after: backup.after, parked: backup.parked, owner: backup.owner, known: backup.known, gone: backup.gone,
+      top: if (fault == "rollback") backup.top else 2 }
+  }
+
+  action change = any { pull, pass, lose, send, keep, ack, park, retry, catchUp, pause, reconcile, skip, erase, move, retire, s' = s }
+  action step = any { all { change, backup' = backup }, copy, restore }
 
   val covered = events.forall(e => (e <= s.seen and (e > s.after or held(e)) and not(s.gone.contains(e))) implies delivered(e))
   val resolved = s.gone.forall(e => e <= s.seen implies s.decided.get(e) != 0)
@@ -159,5 +185,6 @@ module FixedSends {
   val fixed = not(s.moved)
   val preserved = not(s.lost)
   val handled = events.forall(e => (e <= s.after and not(held(e))) implies finished(e))
-  val safety = covered and resolved and faithful and bounded and stopped and fixed and preserved and handled
+  val once = not(s.revived)
+  val safety = covered and resolved and faithful and bounded and stopped and fixed and preserved and handled and once
 }

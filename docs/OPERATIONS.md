@@ -1643,7 +1643,33 @@ events from before the restore. Keep those deliveries on hold until the
 external work has been accounted for. `ReconcileSend` resolves only an entry
 that the Cell still has, and only by its last attempt there. Attempts after
 the backup are not in that entry. Compare it with independent records first.
-There is no administrative operation yet to import evidence for a lost entry.
+### Restore Action work from a ledger
+
+Fence all writers to the ledger before inspecting the isolated Cell. Check
+that the evidence covers the whole rollback interval, including Actions
+registered after the backup. A backup cannot tell you that a registration
+or an entire chain of attempts is missing. If the inventory is incomplete,
+keep the affected processing closed and reconcile with the business owner.
+
+For each ledger in `Report.Work`, use the original shared directory. If an
+attempt has no result, use the original remote command and authorization
+scope to call `ConfirmWork(ctx, ledger, source, key)`. The key is the full
+`ActionWork.Key` from `VisitWork`. The call checks every attempt in order
+and looks up the request. It never executes it. An unknown answer, a gap
+or conflicting evidence blocks recovery.
+
+Call `recovery.RestoreWork(ctx, storage, epoch, operation, ledger)` while
+isolated. Keep the same operation ID for retries. The first pass checks
+the history and records a digest per key in memory. The second checks
+those digests and installs one key per transaction. No worker can use a
+partial import. Inspect again and approve the new digest only when all
+ledgers are complete. Keep the ledger fenced until Resume finishes.
+
+Keep requests, Step results and decisions private. Include the ledger in
+your retention and erasure plan. A deleted event cannot become runnable
+by importing a Step. If the event fell outside the surviving log or the
+backup cannot establish the original contract, reconcile the affected
+work separately before reopening.
 
 ### Reconciling fixed sends
 
@@ -1689,9 +1715,30 @@ that only the former owner was given. A handover that ends the handler waits
 until the former release has passed them. If that one cannot, reconcile and skip
 them there, or abort the operation.
 
-After a restore from a backup, the end of the delivered events can be older than
-what was really sent. `ReconcileFixedSends` then misses the later events. Find
-them with evidence from outside the backup before you resume.
+After a restore from a backup, every event that the restore kept and the Action
+has not passed counts as delivered, because the workers of the lost time can
+have got it. Reconcile the sends in this order:
+
+1. Restore the recorded work of the Action [from its
+   ledger](#restore-action-work-from-a-ledger), if it has one, and resume the
+   storage. All Actions stay paused.
+2. Deploy the Action with the same handlers and destinations as before, and
+   call `ReconcileFixedSends`. It records the decisions that the destinations
+   have.
+3. Resume the Action. An event with all decisions goes on with the original
+   effect keys. Any other event from before the restore is not sent again. Its
+   handler looks the command up at each retry, so a command that arrives late
+   still settles it.
+
+A command that was never sent before the restore has no decision either, and
+nothing in the Cell tells the two apart. Such an event stays open until its
+destination has decided the command. The default retries park its stream. Settle
+it with the owner of the destination.
+
+A lookup covers only the events that the restored log has. Use the evidence for
+the questions `recovery.Sends` and `recovery.Decisions` for commands of events
+that the restore removed, for Actions and destinations that were registered
+after the backup, and for an Action that you register again with `FromNow`.
 
 ### Events older than the remote retention
 
@@ -2123,7 +2170,10 @@ Register with the same ledger. In the same generation, registration restores
 missing omissions and stops if evidence for an applied update is missing.
 After a Cell restore, use a fresh generation. Registration restores confirmed
 exclusions for events still present and refuses unresolved decisions from
-the old epoch. It never advances the checkpoint or copies an applied receipt.
+the old epoch. A final ledger decision also releases its restored reservation
+so rebuilding can begin. A current operator retains its reservation until it
+finishes. A reservation without evidence needs independent reconciliation.
+Registration never advances the checkpoint or copies an applied receipt.
 Replaying history rebuilds the updates. Retry interrupted registration with
 the same settings. Keep workers stopped if the ledger is incomplete or if
 a dependent still needs an excluded event.

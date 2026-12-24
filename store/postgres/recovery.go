@@ -189,7 +189,7 @@ func subscribers(ctx context.Context, tx pgx.Tx) ([]restore.Subscriber, error) {
 // inspectContracts finds a contract that is damaged, lost or not the one of the
 // lanes. A processing ID is also a sign of a contract, because the first
 // registration writes them together.
-func inspectContracts(ctx context.Context, tx pgx.Tx, subs []restore.Subscriber) ([]recovery.Problem, error) {
+func inspectContracts(ctx context.Context, tx pgx.Tx, subs []restore.Subscriber, report *recovery.Report) ([]recovery.Problem, error) {
 	rows, err := tx.Query(ctx, `SELECT DISTINCT name,contract_id,NOT unstarted FROM urdr_grants
  UNION ALL SELECT subscriber,processing_id,false FROM urdr_processors`)
 	if err != nil {
@@ -217,6 +217,9 @@ func inspectContracts(ctx context.Context, tx pgx.Tx, subs []restore.Subscriber)
 	for _, key := range slices.Compact(keys) {
 		name := cellstate.ControlName(key)
 		err := cellstate.CheckOwners(name, stored[key], owners[name])
+		if err == nil {
+			err = cellstate.InspectWork(report, name, stored[key], workState(ctx, tx))
+		}
 		if err == nil || cellstate.Incompatible(err) {
 			continue // Only a newer program can read the contract.
 		}
@@ -417,7 +420,7 @@ func (r recoveryStorage) inspect(ctx context.Context, tx pgx.Tx, b *binding, iso
 	for _, s := range subs {
 		report.Subscribers = append(report.Subscribers, s.Name)
 	}
-	damaged, err := inspectContracts(ctx, tx, subs)
+	damaged, err := inspectContracts(ctx, tx, subs, report)
 	if err != nil {
 		return nil, err
 	}

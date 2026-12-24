@@ -1828,6 +1828,11 @@ result, making an attempt or reporting a confirmed outcome. An unavailable
 ledger stops processing at that point. A Step function that writes to
 another system still needs its own idempotency key.
 
+During isolation, `bank.ConfirmWork(ctx, ledger, source, key)` can retrieve
+a lost reply from the original destination. Use
+`recovery.RestoreWork(ctx, storage, epoch, operation, ledger)` to restore
+the original choices and decisions. See [the recovery procedure](OPERATIONS.md#restore-action-work-from-a-ledger).
+
 While the Action is paused or frozen for a handover, an operator can
 record the destination's decision for a row.
 
@@ -1901,6 +1906,10 @@ Once such an event was delivered, it can be skipped or its stream deleted only
 if the decisions of all its sends are recorded. An operator can record them with
 `action.ReconcileFixedSends(ctx)`. See
 [reconciling fixed sends](OPERATIONS.md#reconciling-fixed-sends).
+
+After a restore of the sender's Cell, `SendFixed` does not send for an event
+from before the restore. It looks the command up and returns the decision, or an
+error while the destination has none.
 
 A fixed group has an immutable registration. Use `WithHandlerVersion(n)`
 to declare a code revision, including changes to upcasting or destination

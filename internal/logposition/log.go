@@ -156,8 +156,18 @@ func (l Log) EpochAt(shard int, key string) string {
 // EndsAfter reports whether a past epoch of the shard ended after the key, or
 // after an empty shard for "". A new event could then take an old place.
 func (l Log) EndsAfter(shard int, key string) bool {
+	return l.FormerEnd(shard) > key
+}
+
+// FormerEnd returns the key of the last event of a shard that the last restore
+// kept, or "" without one. A worker of the lost time can have got every event up
+// to there, whatever the backup says about it.
+func (l Log) FormerEnd(shard int) string {
 	past := l.past()
-	return len(past) > 0 && past[len(past)-1].Ends[shard] > key
+	if len(past) == 0 {
+		return ""
+	}
+	return past[len(past)-1].Ends[shard]
 }
 
 // At returns the position of the event with a key on a shard, or "" without a

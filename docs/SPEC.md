@@ -574,6 +574,13 @@ release wait in the same way before activation.
   exists. It starts no attempt and does not move the subscriber. There is no
   atomic commit across the two Cells.
 
+  With `Action.RecordWork`, the external ledger must confirm each choice
+  before use, each attempt before transmission and each outcome before
+  returning it. During isolation, a recovery operation binds the epoch and
+  ledger to a digest of the evidence. Resume requires a complete import for
+  each ledger in the surviving contracts. Operators must establish that
+  the ledger covers the rollback interval and that writers have stopped.
+
 - **Fixed Action sends** (`OnSend`) have no record before the send and none
   after a success. The registration fixes the destinations and their contracts,
   and the application promises that the same event gives the same commands. The
@@ -588,8 +595,16 @@ release wait in the same way before activation.
   handover gives the new owner the same end, held events and records, and
   refuses other destinations under the processing ID. It takes the handler or
   one of its cases away only after the former owner has passed all events that
-  this concerns. The end of a lane in a restored backup can be too low, so a restore needs evidence
-  from outside the Cell.
+  this concerns.
+
+  A restored backup can have an end that is too low. In a Cell that was
+  restored, each lane that started therefore counts every event that the last
+  restore kept as delivered, unless the lane has passed it. This also holds for
+  subscribers that the backup does not know until they start. Such an event is
+  never sent again. Its handler and `ReconcileFixedSends` only look up the
+  decisions under the original command IDs. Without a decision the event stays
+  unresolved, and a request that arrives late settles it. Sends of events that
+  the restore removed need evidence from outside the Cell.
 
 - **Reactors** run across shards. Each subscriber advances by acknowledging
   a grant or its completed prefix. The Cell reads the current generation,

@@ -9,12 +9,14 @@ import (
 	"time"
 
 	"connectrpc.com/connect/v2"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/mashiro/urdr"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
 	"github.com/mashiro/urdr/internal/gen/urdrtest/v1/urdrtestv1connect"
+	"github.com/mashiro/urdr/recovery"
 	"github.com/mashiro/urdr/urdrtest"
 )
 
@@ -23,12 +25,17 @@ type depositRemote = urdr.RemoteCommand[*testv1.DepositRequest, *testv1.DepositR
 // fixedDeposit is trackedDeposit for the contract that the destination has now.
 func fixedDeposit(t *testing.T, commands urdrv1connect.CommandServiceClient) *depositRemote {
 	t.Helper()
+	return fixedDepositTo(t, "bank", commands)
+}
+
+func fixedDepositTo(t *testing.T, name string, commands urdrv1connect.CommandServiceClient) *depositRemote {
+	t.Helper()
 	client := urdr.NewCommandClient[*testv1.DepositRequest, *testv1.DepositResponse](urdrtestv1connect.AccountServiceDepositProcedure, commands, (*testv1.DepositRequest).GetCommandId, (*testv1.DepositRequest).SetCommandId)
 	contract, err := client.Contract(t.Context(), depositReq("target", 1))
 	if err != nil {
 		t.Fatal(err)
 	}
-	return urdr.NewRemoteCommand[*testv1.DepositRequest, *testv1.DepositResponse]("bank", urdrtestv1connect.AccountServiceDepositProcedure, commands, (*testv1.DepositRequest).GetCommandId, (*testv1.DepositRequest).SetCommandId, urdr.WithRemoteContract(contract))
+	return urdr.NewRemoteCommand[*testv1.DepositRequest, *testv1.DepositResponse](name, urdrtestv1connect.AccountServiceDepositProcedure, commands, (*testv1.DepositRequest).GetCommandId, (*testv1.DepositRequest).SetCommandId, urdr.WithRemoteContract(contract))
 }
 
 // credit sends the deposited amount to the account "target".
@@ -301,6 +308,151 @@ func TestASplitKeepsFixedSends(t *testing.T) {
 			t.Fatalf("balance %d after %d calls", n, calls.calls.Load()-1)
 		}
 	})
+}
+
+// delayedRequests keeps the last request instead of delivering it.
+type delayedRequests struct {
+	urdrv1connect.CommandServiceClient
+	calls atomic.Int32
+	last  atomic.Pointer[v.ExecuteCommandRequest]
+}
+
+func (c *delayedRequests) ExecuteCommand(_ context.Context, r *v.ExecuteCommandRequest) (*v.ExecuteCommandResponse, error) {
+	c.calls.Add(1)
+	c.last.Store(r)
+	return nil, connect.NewError(connect.CodeUnavailable, "still on its way")
+}
+
+// A backup from before the first delivery knows nothing of what an Action sent
+// later. One send was accepted, together with a recorded choice and a tracked
+// send that depend on it. The other one is still on its way.
+func TestRestoreFixedSends(t *testing.T) {
+	ctx := awaitCtx(t)
+	cell, dst := urdrtest.NewCluster(), newFixture(t)
+	dst.migrate(t)
+	commands := depositEndpoint(t, dst)
+	fixed, tracked, delayed := &loseEffectReply{CommandServiceClient: commands}, &loseEffectReply{CommandServiceClient: commands}, &delayedRequests{CommandServiceClient: commands}
+	fixed.calls.Store(1) // Neither loses a reply.
+	tracked.calls.Store(1)
+	bank, late := fixedDeposit(t, fixed), fixedDepositTo(t, "late", delayed)
+	ledger := recovery.WorkDirectory(t.TempDir())
+	var choices atomic.Int32
+	owner := func(c urdr.Cell) (*fixture, *urdr.Action) {
+		src := newFixtureFor(nil, func() urdr.Cell { return c })
+		a := urdr.NewAction(src.app, "payments", urdr.WithMaxBackoff(10*time.Millisecond))
+		if err := a.RecordWork(ctx, ledger); err != nil {
+			t.Fatal(err)
+		}
+		urdr.OnSend(a, src.accounts, (*testv1.AccountEvent).GetDeposited, "pay", urdr.SendPlan[*testv1.Deposited]{
+			To: []urdr.FixedDestination{bank, late},
+			Send: func(s *urdr.FixedSends, e *testv1.Deposited) error {
+				to := bank
+				if s.ID == "other" {
+					to = late
+				}
+				_, err := to.SendFixed(s, "credit", depositReq("target", e.GetAmount()))
+				return err
+			},
+			Then: func(ctx context.Context, a urdr.ActionContext, _ *urdr.FixedSends, e *testv1.Deposited) error {
+				if a.ID == "other" {
+					return nil
+				}
+				receipt, err := urdr.ActionStepResult(ctx, a, "choose", func(context.Context) (*testv1.DepositRequest, error) {
+					return depositReq("receipt", int64(choices.Add(1))), nil
+				})
+				if err == nil {
+					_, err = trackedDeposit(tracked).SendAction(ctx, a, "receipt", receipt)
+				}
+				return err
+			},
+		})
+		src.migrate(t)
+		return src, a
+	}
+	before, _ := owner(cell)
+	deposit(t, before, "source", 7)
+	deposit(t, before, "other", 8)
+	backup := cell.Backup()
+	stop := run(t, before.app)
+	eventually(t, "both sends", func() bool { return tracked.calls.Load() == 2 && delayed.last.Load() != nil })
+	stop()
+
+	storage := backup()
+	s := storage.Recovery(recovery.EpochDirectory(t.TempDir()))
+	defer func() { _ = s.Close() }()
+	epoch := recovery.NewEpoch()
+	if err := errors.Join(s.Isolate(ctx, epoch), recovery.RestoreWork(ctx, s, epoch, "payments", ledger)); err != nil {
+		t.Fatal(err)
+	}
+	report, err := s.Inspect(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	approval := recovery.Approval{Epoch: epoch, Operator: "test", Digest: report.Digest(), Evidence: map[recovery.Question]string{}}
+	for _, q := range report.Questions {
+		approval.Evidence[q] = "checked"
+	}
+	if err := s.Resume(ctx, approval); err != nil {
+		t.Fatal(err)
+	}
+	current, err := storage.Reopen()
+	if err != nil {
+		t.Fatal(err)
+	}
+	after, a := owner(current)
+	executed := delayed.calls.Load()
+	open, err := a.ReconcileFixedSends(ctx)
+	if err != nil || len(open) != 1 || open[0].ID != "other" {
+		t.Fatalf("unresolved %+v, %v", open, err)
+	}
+	for j := range current.Shards() {
+		out, err := current.ScanState(ctx, v.ScanStateRequest_builder{Shard: int32(j), Prefix: "effect/", Limit: 100}.Build())
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, e := range out.GetEntries() {
+			record := new(v.EffectRecord)
+			if proto.Unmarshal(e.GetValue(), record) == nil && record.GetSend().GetName() == "credit" && record.GetAttempt() != 0 {
+				t.Fatalf("an attempt that never was: %v", record)
+			}
+		}
+	}
+	if err := a.Resume(ctx); err != nil {
+		t.Fatal(err)
+	}
+	stop = run(t, after.app)
+	defer stop()
+	parked := func() []*v.DeliveryFailure {
+		list, err := current.ListParked(ctx, v.ListParkedRequest_builder{Subscriber: "payments"}.Build())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return list.GetStreams()
+	}
+	eventually(t, "the unresolved event waits", func() bool { return len(parked()) == 1 && parked()[0].GetStreamId() == "other" })
+	_, err = current.SkipFailure(ctx, v.SkipFailureRequest_builder{Subscriber: "payments", Position: parked()[0].GetPosition(), Actor: "operator"}.Build())
+	wantCode(t, err, connect.CodeFailedPrecondition)
+	_, err = current.DeleteStream(ctx, v.DeleteStreamRequest_builder{StreamType: "account", StreamId: "other", IgnoredSubscribers: []string{"payments"}}.Build())
+	wantCode(t, err, connect.CodeFailedPrecondition)
+	if n := delayed.calls.Load(); n != executed {
+		t.Fatalf("sent %d commands whose outcome is unknown", n-executed)
+	}
+
+	// The request arrives, and the next attempt finds its decision.
+	if _, err := commands.ExecuteCommand(ctx, delayed.last.Load()); err != nil {
+		t.Fatal(err)
+	}
+	urdrtest.Settle(t, after.app)
+	if fixed.calls.Load() != 2 || tracked.calls.Load() != 2 || delayed.calls.Load() != executed || choices.Load() != 1 {
+		t.Fatalf("sent %d, %d and %d again, %d choices", fixed.calls.Load()-2, tracked.calls.Load()-2, delayed.calls.Load()-executed, choices.Load())
+	}
+	if target, receipt := accountBalance(t, dst.cell, "target"), accountBalance(t, dst.cell, "receipt"); target != 15 || receipt != 1 {
+		t.Fatalf("balances %d and %d", target, receipt)
+	}
+
+	// An event of the new epoch goes out as usual.
+	deposit(t, after, "source", 3)
+	eventually(t, "a new send", func() bool { return fixed.calls.Load() == 3 })
 }
 
 func TestAFixedSendNeedsAFixedContract(t *testing.T) {
