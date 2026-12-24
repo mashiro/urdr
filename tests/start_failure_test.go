@@ -218,7 +218,8 @@ func TestErrKeepsAFailureThatWasNotTriedAgain(t *testing.T) {
 	wantErrs(t, "once started", second, nil)
 }
 
-// A failure later in the round must not hide a missing copy source.
+// Migrate reports the failure that ends the round. Run also reports the
+// earlier wait for a missing copy source on the reactor that needs it.
 func TestErrKeepsTheWaitForASource(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -237,6 +238,15 @@ func TestErrKeepsTheWaitForASource(t *testing.T) {
 				urdr.Observe(r, f.accounts, func(context.Context, accountDelivery) error { return nil })
 			}
 			g.hold("moved", "other")
+			ctx := awaitCtx(t)
+			migrated := make(chan error, 1)
+			go func() { migrated <- f.app.Migrate(ctx) }()
+			g.next(t, "moved")(nil)
+			g.next(t, "other")(errStartAway)
+			if err := <-migrated; !errors.Is(err, errStartAway) {
+				t.Errorf("Migrate() = %v, want %v", err, errStartAway)
+			}
+
 			stop := run(t, f.app)
 			g.next(t, "moved")(nil)
 			g.next(t, "other")(errStartAway)
