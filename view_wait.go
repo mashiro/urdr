@@ -29,7 +29,7 @@ import (
 //
 // Registration fails unless the View applies every event of the handler, from the
 // first one that the Action gets on. The Cell keeps the condition with the
-// contract of the Action. To add one later, use a new Action.
+// contract of the Action. WithReplace can add one later, for new events only.
 func WithPublicView[Tx any](view *TrackedView[Tx], more ...*TrackedView[Tx]) ActionOption {
 	return waitFor(true, view, more)
 }

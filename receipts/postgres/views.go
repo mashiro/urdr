@@ -194,6 +194,15 @@ func (s *Views) Claim(ctx context.Context, tx pgx.Tx, g urdr.ViewGeneration, pos
 // Omit records a prohibition under the same key as Claim. The generation
 // must be public and still belong to the current epoch of the source.
 func (s *Views) Omit(ctx context.Context, tx pgx.Tx, g urdr.ViewGeneration, position string) (urdr.ViewResult, error) {
+	return s.omit(ctx, tx, g, position, true)
+}
+
+// RestoreOmission restores a confirmed exclusion even in a private generation.
+func (s *Views) RestoreOmission(ctx context.Context, tx pgx.Tx, g urdr.ViewGeneration, position string) (urdr.ViewResult, error) {
+	return s.omit(ctx, tx, g, position, false)
+}
+
+func (s *Views) omit(ctx context.Context, tx pgx.Tx, g urdr.ViewGeneration, position string, requirePublic bool) (urdr.ViewResult, error) {
 	var public bool
 	err := tx.QueryRow(ctx, holdGeneration, g.View, g.Name, g.ID, g.Source, g.Epoch, g.Contract).Scan(&public)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -202,7 +211,7 @@ func (s *Views) Omit(ctx context.Context, tx pgx.Tx, g urdr.ViewGeneration, posi
 	if err != nil {
 		return 0, err
 	}
-	if !public {
+	if requirePublic && !public {
 		return 0, fmt.Errorf("postgres: generation %q of View %q is not public", g.Name, g.View)
 	}
 

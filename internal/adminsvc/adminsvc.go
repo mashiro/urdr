@@ -477,6 +477,7 @@ var requestKinds = map[cellstate.RequestKind]urdrv1.RequestKind{
 	cellstate.RequestRebook:         urdrv1.RequestKind_REQUEST_KIND_REBOOK,
 	cellstate.RequestPause:          urdrv1.RequestKind_REQUEST_KIND_PAUSE,
 	cellstate.RequestHandlerVersion: urdrv1.RequestKind_REQUEST_KIND_HANDLER_VERSION,
+	cellstate.RequestReconcileSend:  urdrv1.RequestKind_REQUEST_KIND_RECONCILE_SEND,
 }
 
 func requestMessage(r cellstate.Request) *urdrv1.Request {

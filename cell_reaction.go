@@ -31,17 +31,24 @@ func (c *cause) readSteps(ctx context.Context) ([]store.Step, error) {
 	return steps, undecided(err)
 }
 
+// recordCellStep records a step under the grant that delivered the event. The
+// Cell refuses it once another worker may have the event.
 func (c *cause) recordCellStep(ctx context.Context, st store.Step) (store.Step, error) {
-	cell := epochState{c.app.cell, c.work.epoch}
-	j := c.eventRecord.Shard
-	key := cellstate.StepPrefix(c.reactor, c.eventRecord.Position) + cellstate.Component(st.Name)
+	grant, _ := ctx.Value(deliveryGrantKey{}).(*deliveryGrant)
+	if grant == nil {
+		return st, connect.NewError(connect.CodeFailedPrecondition, "a step needs the delivery of its event")
+	}
+	cell, pos := c.app.cell, c.eventRecord.Position
+	key := cellstate.StepPrefix(c.reactor, pos) + cellstate.Component(st.Name)
+	r := v.ApplyDeliveryRequest_builder{SourceEpoch: grant.epoch, Subscriber: c.reactor, Position: pos, Changes: []*v.StateChange{cellstate.Put(key, st, 0)}}.Build()
 	for {
-		err := cellstate.Apply(ctx, cell, j, cellstate.Put(key, st, 0))
+		r.SetGrantId(grant.id())
+		_, err := cell.ApplyDelivery(ctx, r)
 		if connect.CodeOf(err) != connect.CodeAborted {
 			return st, undecided(err)
 		}
 		var first store.Step
-		n, err := cellstate.Get(ctx, cell, j, key, &first)
+		n, err := cellstate.Get(ctx, cell, c.eventRecord.Shard, key, &first)
 		if err != nil || n != 0 {
 			return first, undecided(err)
 		}

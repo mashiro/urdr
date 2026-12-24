@@ -1,5 +1,6 @@
 ActionSkips-all scoped
 ActionSkips-blind intent
+ActionSkips-downgrade prohibited
 ActionSkips-early truthful
 ActionSkips-move prohibited
 ActionSkips-normal 16 intent truthful known prohibited scoped
@@ -56,6 +57,14 @@ Deletion-park clean
 Deletion-retry fresh
 Deletion-seen clean
 Deletion-start kept
+Dependencies-beside served
+Dependencies-drain fresh
+Dependencies-during served
+Dependencies-early needed
+Dependencies-keep exact
+Dependencies-names needed
+Dependencies-normal 691 needed served fresh exact
+Dependencies-open fresh
 Domain-cursor covered
 Domain-id original
 Domain-normal 29 original covered
@@ -67,14 +76,23 @@ Duplicates-normal 1012 once same turns spared informed
 Duplicates-skip informed
 Duplicates-turn turns
 Duplicates-wait spared
+EffectAttempts-ack silent
 EffectAttempts-again unique
 EffectAttempts-backup held
+EffectAttempts-beside alone
+EffectAttempts-correct sealed
+EffectAttempts-forge traced
+EffectAttempts-former fenced
 EffectAttempts-late latest
+EffectAttempts-loose stopped
+EffectAttempts-mix matched
 EffectAttempts-move fixed
-EffectAttempts-normal 78 unique fixed current latest sealed held decided
+EffectAttempts-normal 666 unique fixed current latest sealed held decided stopped alone fenced matched traced silent
+EffectAttempts-older latest
 EffectAttempts-owner current
 EffectAttempts-pass decided
 EffectAttempts-replace sealed
+EffectAttempts-resend silent
 EffectAttempts-stale current
 Emission-ack still
 Emission-cut separated
@@ -126,6 +144,20 @@ Halts-normal 1500 owned kept reported
 Halts-order reported
 Halts-stale kept
 Halts-waits reported
+Handover-decide kept
+Handover-drop returned
+Handover-early kept
+Handover-effect finished
+Handover-grant stopped
+Handover-normal 6635 stopped alone finished kept returned named
+Handover-number named
+Handover-omission finished
+Handover-page kept
+Handover-pull alone
+Handover-recheck finished
+Handover-release returned
+Handover-required finished
+Handover-wait alone
 Holds-clear going
 Holds-copy held
 Holds-default held
@@ -210,6 +242,19 @@ Resend-silence honest
 Resend-unsettled final
 Resend-vague honest
 Resend-wait final
+RecoverOmissions-conflict consistent
+RecoverOmissions-copy truthful
+RecoverOmissions-drop kept
+RecoverOmissions-early kept
+RecoverOmissions-erase absent
+RecoverOmissions-live live
+RecoverOmissions-missing complete
+RecoverOmissions-normal 547 known kept truthful consistent complete absent guarded reachable live decided released
+RecoverOmissions-stuck released
+RecoverOmissions-uncertain decided
+RecoverOmissions-unknown known
+RecoverOmissions-unmarked guarded
+RecoverOmissions-waiting reachable
 Reservations-again once
 Reservations-beside alone
 Reservations-depend needed
@@ -283,3 +328,13 @@ Views-publish withheld
 Views-recheck truthful
 Views-reuse truthful
 Views-running settled
+WorkEvidence-attempt recorded
+WorkEvidence-choice before
+WorkEvidence-conflict consistent
+WorkEvidence-early complete
+WorkEvidence-epoch bound
+WorkEvidence-erase deleted
+WorkEvidence-normal 93 before recorded known retained complete consistent bound deleted
+WorkEvidence-older complete
+WorkEvidence-omit retained
+WorkEvidence-unknown known

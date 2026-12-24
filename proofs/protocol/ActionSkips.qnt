@@ -5,12 +5,12 @@ module ActionSkips {
   pure val fault = "normal"
   type State = {
     prepared: bool, committed: bool, confirmed: bool, passed: bool,
-    restored: bool, started: bool, delivered: bool, sent: bool, other: bool
+    restored: bool, downgrade: bool, started: bool, delivered: bool, sent: bool, other: bool
   }
   var s: State
   action init = s' = {
     prepared: false, committed: false, confirmed: false, passed: false,
-    restored: false, started: false, delivered: false, sent: false, other: false
+    restored: false, downgrade: false, started: false, delivered: false, sent: false, other: false
   }
 
   action step = any {
@@ -25,11 +25,14 @@ module ActionSkips {
     all { not(s.restored), s.prepared, s.committed or fault == "early",
       s' = { ...s, confirmed: true } },
     all { not(s.restored), s' = { ...s, restored: true, passed: false } },
+    // Neither a replacement nor a split can turn off durable skips.
+    all { fault == "downgrade", not(s.started), s.confirmed,
+      s' = { ...s, downgrade: true } },
     all { s.restored, not(s.started),
       not(s.prepared) or s.confirmed or fault == "unknown",
       s' = { ...s, started: true } },
     all { s.started, not(s.delivered),
-      s' = { ...s, delivered: true, sent: not(s.confirmed) or fault == "move",
+      s' = { ...s, delivered: true, sent: not(s.confirmed) or s.downgrade or fault == "move",
         other: not(s.confirmed) or fault != "all" } },
     s' = s
   }

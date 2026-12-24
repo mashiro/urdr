@@ -70,26 +70,32 @@ func (c *cell) ScanState(ctx context.Context, r *v.ScanStateRequest) (*v.ScanSta
 	if r.GetLimit() == 0 {
 		return &v.ScanStateResponse{}, c.inEpoch(ctx)
 	}
-	f := store.StreamFilter{Prefix: r.GetPrefix(), After: r.GetAfter()}
-	from, _, to := f.Bounds()
-	rows, err := c.db.pool.Query(ctx, `SELECT key,version,value FROM urdr_cell_state
- WHERE shard=$1 AND key>=$2 AND key>$3 AND ($4::text='' OR key<$4) AND `+c.db.inEpoch()+` ORDER BY key LIMIT $5`, r.GetShard(), from, r.GetAfter(), to, r.GetLimit())
+	entries, err := scanState(ctx, c.db.pool, " AND "+c.db.inEpoch(), r.GetShard(), r.GetPrefix(), r.GetAfter(), int(r.GetLimit()))
 	if err != nil {
 		return nil, storageError(err)
 	}
+	return v.ScanStateResponse_builder{Entries: entries}.Build(), nil
+}
+
+// scanState reads a page under a further condition.
+func scanState(ctx context.Context, db stateReader, and string, j int32, prefix, after string, limit int) ([]*v.StateEntry, error) {
+	f := store.StreamFilter{Prefix: prefix, After: after}
+	from, _, to := f.Bounds()
+	rows, err := db.Query(ctx, `SELECT key,version,value FROM urdr_cell_state
+ WHERE shard=$1 AND key>=$2 AND key>$3 AND ($4::text='' OR key<$4)`+and+` ORDER BY key LIMIT $5`, j, from, after, to, limit)
+	if err != nil {
+		return nil, err
+	}
 	defer rows.Close()
-	out := v.ScanStateResponse_builder{}
+	var out []*v.StateEntry
 	for rows.Next() {
 		var e v.StateEntry_builder
 		if err := rows.Scan(&e.Key, &e.Version, &e.Value); err != nil {
-			return nil, storageError(err)
+			return nil, err
 		}
-		out.Entries = append(out.Entries, e.Build())
+		out = append(out, e.Build())
 	}
-	if err := rows.Err(); err != nil {
-		return nil, storageError(err)
-	}
-	return out.Build(), nil
+	return out, rows.Err()
 }
 
 func (c *cell) ApplyState(ctx context.Context, r *v.ApplyStateRequest) (*v.ApplyStateResponse, error) {

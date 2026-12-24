@@ -1,0 +1,59 @@
+syntax = "proto3";
+
+package urdr.v1;
+
+option go_package = "github.com/mashiro/urdr/gen/urdr/v1;urdrv1";
+
+// GroupContract pins the handlers before a View or Action can pull.
+// The order of handlers is significant. Worker count is local to each App.
+// The Cell stores it at the first registration to report what differs later.
+// A new field also needs a place in cellstate.ContractID.
+message GroupContract {
+  bool view = 1;
+  uint64 revision = 2;
+  repeated GroupHandler handlers = 3;
+  // A shard-ordered group never parks a stream to deliver later events.
+  bool shard_order = 4;
+  bool batch = 5;
+  // Set for a tracked View. It identifies the one place in the application's
+  // database that holds the data and the evidence of this generation, so that
+  // the progress cannot continue over another place.
+  string generation = 50;
+  // Only a tracked View with durable evidence can allow operator omissions.
+  bool allow_omission = 61;
+  // How long an Action retries before skipping an event with only optional handlers.
+  int64 give_up_after_nanos = 63;
+  // The Action records operator and automatic skips outside the backup.
+  bool durable_skips = 64;
+  // Identity of the external ledger for Step results and tracked sends.
+  string work_ledger = 65;
+}
+
+message GroupHandler {
+  string stream_type = 1;
+  string event_union = 2;
+  repeated string cases = 3;
+  // Required for Actions. Views have no effect identity.
+  string processing_id = 4;
+  // The rules that convert stored events before the cases are compared. Empty
+  // without any. The Cell compares it and does not interpret it.
+  string conversion = 50;
+  // The handler of this group that owns the timers this one changes, by its
+  // processing ID. Empty for timers of its own. Handlers that share timers
+  // cannot move to different groups.
+  string timer_owner = 51;
+  // The handler may decline its own work without skipping the event.
+  bool optional_processing = 62;
+  // The tracked Views that must have applied an event before an Action gets
+  // it, sorted by name.
+  repeated ViewWait waits = 70;
+}
+
+// ViewWait makes an Action wait until a tracked View has applied the event.
+message ViewWait {
+  // The name of the View without a generation. The Action waits for the same
+  // event only, so the View must apply all of the handler's cases.
+  string view = 1;
+  // The generation that applied the event must also be public.
+  bool public = 2;
+}

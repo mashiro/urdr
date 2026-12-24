@@ -151,7 +151,7 @@ shard. Collection of outcomes leaves this key alone. It holds the committed
 versions, rejection bit and a checksum bound to the request fingerprint.
 The key omits the stream IDs and the value omits the response and token.
 
-Cell state uses the shard prefix of layout 35. A timer, its due index,
+Cell state uses the shard prefix of layout 36. A timer, its due index,
 its committed firings and the records of its reservations share the shard
 selected by the timer name. Every shard also names the
 [ledger](OPERATIONS.md#the-ledger-of-scheduled-commands) that a change of its
@@ -221,8 +221,16 @@ Claims that an operation rebuilt are stored under their own namespace name,
 which contains the number of the operation. Activation changes the
 number in the contract, so that all readers and writers move at once.
 
+A handover writes the lanes of its groups in the transaction of each stage.
+A frozen lane says so, and a pull reads the lane anyway. The stage conflicts
+with every grant and acknowledgement of the group, so it retries at most until
+the worker is done. A deletion reads the parked entry of its stream with
+conflict tracking while a lane is frozen, because a page of the move may be
+copying it.
+
 Each lane stores the fixed group's contract ID. The contract itself is a
-state entry on shard zero that registration writes once. It decides
+state entry on shard zero that registration writes once and a handover
+replaces. It decides
 registrations and skips, so a damaged lane cannot change what the group is.
 Registration also checks one key per Action processing ID on shard zero in
 the same transaction. These keys have no shared counter. A pull checks the
@@ -345,7 +353,7 @@ restore. In an isolated domain `Inspect` reports it as damage of the `log`.
 
 ## Write and delivery limits
 
-Open atomically binds layout 35, a durable source ID and 1–256 shards to the
+Open atomically binds layout 36, a durable source ID and 1–256 shards to the
 domain. It also stores the domain's epochs and the key that signs [command
 tokens](API.md#command-tokens). Every query reads the current epoch, beside its
 other reads and at the same read version. That is one key of the domain,
@@ -357,7 +365,7 @@ with a [restore](OPERATIONS.md#restoring-a-foundationdb-domain) that starts
 another epoch, also when it reuses an earlier read version. Changing the source or shard count fails on
 reopen. Adding a stream type with `urdr.NewStream` leaves the binding
 unchanged. Use a fresh domain and source for a new layout. There is no
-migration from layout 28 or earlier and no live resharding. Names and IDs must
+migration from another layout and no live resharding. Names and IDs must
 be nonempty UTF-8 of at most 512 bytes without NUL. If a previous build stored
 stream IDs containing NUL, rebuild the data in a fresh domain with valid IDs
 before upgrading. Such records fail delivery validation and can halt the domain

@@ -6,13 +6,15 @@ import type { GenEnum, GenFile, GenMessage, GenService } from "@bufbuild/protobu
 import { enumDesc, fileDesc, messageDesc, serviceDesc } from "@bufbuild/protobuf/codegenv2";
 import type { Timestamp } from "@bufbuild/protobuf/wkt";
 import { file_google_protobuf_timestamp } from "@bufbuild/protobuf/wkt";
+import type { GroupContract } from "./group_pb";
+import { file_urdr_v1_group } from "./group_pb";
 import type { Message } from "@bufbuild/protobuf";
 
 /**
  * Describes the file urdr/v1/emission.proto.
  */
 export const file_urdr_v1_emission: GenFile = /*@__PURE__*/
-  fileDesc("ChZ1cmRyL3YxL2VtaXNzaW9uLnByb3RvEgd1cmRyLnYxIkYKDkVtaXNzaW9uUGVybWl0EhQKDHNvdXJjZV9lcG9jaBgBIAEoCRIPCgd2ZXJzaW9uGAIgASgEEg0KBXJ1bGVzGAMgASgJIpYBChBFbWlzc2lvbkNvbnRyYWN0EiQKBXR5cGVzGAEgAygLMhUudXJkci52MS5FbWlzc2lvblR5cGUSLQoIcmVxdWlyZWQYAiADKAsyGy51cmRyLnYxLlJlcXVpcmVkUHJvY2Vzc2luZxItCgtnZW5lcmF0aW9ucxgDIAMoCzIYLnVyZHIudjEuQ2xhaW1HZW5lcmF0aW9uIqgBCgxFbWlzc2lvblR5cGUSEwoLc3RyZWFtX3R5cGUYASABKAkSEwoLZXZlbnRfdW5pb24YAiABKAkSEgoKY29udmVyc2lvbhgDIAEoCRIkCgVjYXNlcxgEIAMoCzIVLnVyZHIudjEuRW1pc3Npb25DYXNlEhAKCGFueV9jYXNlGAUgASgIEiIKBmNsYWltcxgGIAMoCzISLnVyZHIudjEuQ2xhaW1SdWxlIj0KDEVtaXNzaW9uQ2FzZRIOCgZudW1iZXIYASABKAUSDAoEbmFtZRgCIAEoCRIPCgdiZWNvbWVzGAMgAygFIi8KCUNsYWltUnVsZRIRCgluYW1lc3BhY2UYASABKAkSDwoHdmVyc2lvbhgCIAEoCSI4Cg9DbGFpbUdlbmVyYXRpb24SEQoJbmFtZXNwYWNlGAEgASgJEhIKCmdlbmVyYXRpb24YAiABKAQiqgEKElJlcXVpcmVkUHJvY2Vzc2luZxISCgpzdWJzY3JpYmVyGAEgASgJEhMKC2NvbnRyYWN0X2lkGAIgASgJEhUKDXByb2Nlc3NpbmdfaWQYAyABKAkSEwoLc3RyZWFtX3R5cGUYBCABKAkSDQoFY2FzZXMYBSADKAkSFwoPc2luY2Vfb3BlcmF0aW9uGAYgASgEEhcKD3VudGlsX29wZXJhdGlvbhgHIAEoBCI0CgxDbG9zZWRFdmVudHMSEwoLc3RyZWFtX3R5cGUYASABKAkSDwoHbnVtYmVycxgCIAMoBSIuCgtFbWlzc2lvbkN1dBINCgVzaGFyZBgBIAEoBRIQCghwb3NpdGlvbhgCIAEoCSLSAwoRRW1pc3Npb25PcGVyYXRpb24SCgoCaWQYASABKAkSDgoGbnVtYmVyGAIgASgEEi8KBXN0YWdlGAMgASgOMiAudXJkci52MS5FbWlzc2lvbk9wZXJhdGlvbi5TdGFnZRITCgtjb250cmFjdF9pZBgEIAEoCRIlCgZjbG9zZWQYBSADKAsyFS51cmRyLnYxLkNsb3NlZEV2ZW50cxIhCgNjdXQYBiADKAsyFC51cmRyLnYxLkVtaXNzaW9uQ3V0EhIKCm5hbWVzcGFjZXMYByADKAkSFgoOY2xhaW1pbmdfdHlwZXMYCCADKAkSFgoOcmVidWlsZF9jdXJzb3IYCSABKAkSDwoHcmVidWlsdBgKIAEoCBIQCghkcmFpbmluZxgLIAMoCRIPCgd2ZXJzaW9uGAwgASgEEiwKCGJlZ3VuX2F0GFogASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcCJrCgVTdGFnZRIVChFTVEFHRV9VTlNQRUNJRklFRBAAEhEKDVNUQUdFX0NMT1NJTkcQARIQCgxTVEFHRV9DTE9TRUQQAhITCg9TVEFHRV9BQ1RJVkFURUQQAxIRCg1TVEFHRV9BQk9SVEVEEAQipwEKDUVtaXNzaW9uU3RhdGUSDwoHdmVyc2lvbhgBIAEoBBITCgtjb250cmFjdF9pZBgCIAEoCRIlCgZjbG9zZWQYAyADKAsyFS51cmRyLnYxLkNsb3NlZEV2ZW50cxIZChFjbG9zZWRfbmFtZXNwYWNlcxgEIAMoCRIYChBvcGVyYXRpb25fbnVtYmVyGAUgASgEEhQKDG9wZXJhdGlvbl9pZBgGIAEoCSIrChNSZWFkRW1pc3Npb25SZXF1ZXN0EhQKDG9wZXJhdGlvbl9pZBgBIAEoCSK/AQoUUmVhZEVtaXNzaW9uUmVzcG9uc2USDgoGc291cmNlGAEgASgJEhQKDHNvdXJjZV9lcG9jaBgCIAEoCRIlCgVzdGF0ZRgDIAEoCzIWLnVyZHIudjEuRW1pc3Npb25TdGF0ZRIrCghjb250cmFjdBgEIAEoCzIZLnVyZHIudjEuRW1pc3Npb25Db250cmFjdBItCglvcGVyYXRpb24YBSABKAsyGi51cmRyLnYxLkVtaXNzaW9uT3BlcmF0aW9uIloKFUV4dGVuZEVtaXNzaW9uUmVxdWVzdBIUCgxzb3VyY2VfZXBvY2gYASABKAkSKwoIZGVjbGFyZWQYAiABKAsyGS51cmRyLnYxLkVtaXNzaW9uQ29udHJhY3QibAoWRXh0ZW5kRW1pc3Npb25SZXNwb25zZRIlCgVzdGF0ZRgBIAEoCzIWLnVyZHIudjEuRW1pc3Npb25TdGF0ZRIrCghjb250cmFjdBgCIAEoCzIZLnVyZHIudjEuRW1pc3Npb25Db250cmFjdCKeAQoaQmVnaW5FbWlzc2lvbkNoYW5nZVJlcXVlc3QSFAoMc291cmNlX2Vwb2NoGAEgASgJEhQKDG9wZXJhdGlvbl9pZBgCIAEoCRIrCghkZWNsYXJlZBgDIAEoCzIZLnVyZHIudjEuRW1pc3Npb25Db250cmFjdBInCgVlbmRlZBgEIAMoCzIYLnVyZHIudjEuRW5kZWRQcm9jZXNzaW5nIlEKD0VuZGVkUHJvY2Vzc2luZxISCgpzdWJzY3JpYmVyGAEgASgJEhUKDXByb2Nlc3NpbmdfaWQYAiABKAkSEwoLc3RyZWFtX3R5cGUYAyABKAkiTAobQmVnaW5FbWlzc2lvbkNoYW5nZVJlc3BvbnNlEi0KCW9wZXJhdGlvbhgBIAEoCzIaLnVyZHIudjEuRW1pc3Npb25PcGVyYXRpb24iSwoNRW1pc3Npb25TdGFnZRIUCgxzb3VyY2VfZXBvY2gYASABKAkSFAoMb3BlcmF0aW9uX2lkGAIgASgJEg4KBm51bWJlchgDIAEoBCJZCgxTdHJlYW1DbGFpbXMSEwoLc3RyZWFtX3R5cGUYASABKAkSEQoJc3RyZWFtX2lkGAIgASgJEhEKCW5hbWVzcGFjZRgDIAEoCRIOCgZ2YWx1ZXMYBCADKAkilwEKFFJlYnVpbGRDbGFpbXNSZXF1ZXN0EiUKBXN0YWdlGAEgASgLMhYudXJkci52MS5FbWlzc2lvblN0YWdlEg4KBmN1cnNvchgCIAEoCRIlCgZjbGFpbXMYAyADKAsyFS51cmRyLnYxLlN0cmVhbUNsYWltcxITCgtuZXh0X2N1cnNvchgEIAEoCRIMCgRkb25lGAUgASgIIkYKFVJlYnVpbGRDbGFpbXNSZXNwb25zZRItCglvcGVyYXRpb24YASABKAsyGi51cmRyLnYxLkVtaXNzaW9uT3BlcmF0aW9uIkAKF0FjdGl2YXRlRW1pc3Npb25SZXF1ZXN0EiUKBXN0YWdlGAEgASgLMhYudXJkci52MS5FbWlzc2lvblN0YWdlIkkKGEFjdGl2YXRlRW1pc3Npb25SZXNwb25zZRItCglvcGVyYXRpb24YASABKAsyGi51cmRyLnYxLkVtaXNzaW9uT3BlcmF0aW9uIj0KFEFib3J0RW1pc3Npb25SZXF1ZXN0EiUKBXN0YWdlGAEgASgLMhYudXJkci52MS5FbWlzc2lvblN0YWdlIkYKFUFib3J0RW1pc3Npb25SZXNwb25zZRItCglvcGVyYXRpb24YASABKAsyGi51cmRyLnYxLkVtaXNzaW9uT3BlcmF0aW9uIqEBCglWaWV3U3RhdGUSDAoEdmlldxgBIAEoCRIPCgdzZXJ2aW5nGAIgASgJEhIKCmRlcGVuZGVudHMYAyADKAkSFAoMb3BlcmF0aW9uX2lkGAQgASgJEg8KB3JldGlyZWQYBSADKAkSEQoJb21pc3Npb25zGAYgAygJEicKB29taXR0ZWQYByADKAsyFi51cmRyLnYxLlZpZXdPbWlzc2lvbnMiRwoNVmlld09taXNzaW9ucxISCgpzdWJzY3JpYmVyGAEgASgJEiIKBGxhc3QYAiADKAsyFC51cmRyLnYxLkVtaXNzaW9uQ3V0IoIECgpWaWV3U3dpdGNoEgoKAmlkGAEgASgJEg4KBm51bWJlchgCIAEoBBIoCgVzdGFnZRgDIAEoDjIZLnVyZHIudjEuVmlld1N3aXRjaC5TdGFnZRIMCgR2aWV3GAQgASgJEgwKBGZyb20YBSABKAkSCgoCdG8YBiABKAkSFwoPZnJvbV9nZW5lcmF0aW9uGAcgASgJEhUKDXRvX2dlbmVyYXRpb24YCCABKAkSDwoHcmVidWlsZBgJIAEoCBISCgpkZXBlbmRlbnRzGAogAygJEiUKBmNsb3NlZBgLIAMoCzIVLnVyZHIudjEuQ2xvc2VkRXZlbnRzEiwKDmxhc3RfZGVwZW5kZW50GAwgAygLMhQudXJkci52MS5FbWlzc2lvbkN1dBIhCgNjdXQYDSADKAsyFC51cmRyLnYxLkVtaXNzaW9uQ3V0Eg0KBWVwb2NoGA4gASgJEiwKCGJlZ3VuX2F0GFogASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcCJ8CgVTdGFnZRIVChFTVEFHRV9VTlNQRUNJRklFRBAAEhEKDVNUQUdFX0NMT1NJTkcQARINCglTVEFHRV9DVVQQAhISCg5TVEFHRV9QUkVQQVJFRBADEhMKD1NUQUdFX0FDVElWQVRFRBAEEhEKDVNUQUdFX0FCT1JURUQQBSI1Cg9SZWFkVmlld1JlcXVlc3QSDAoEdmlldxgBIAEoCRIUCgxvcGVyYXRpb25faWQYAiABKAkicwoQUmVhZFZpZXdSZXNwb25zZRIUCgxzb3VyY2VfZXBvY2gYASABKAkSIQoFc3RhdGUYAiABKAsyEi51cmRyLnYxLlZpZXdTdGF0ZRImCglvcGVyYXRpb24YAyABKAsyEy51cmRyLnYxLlZpZXdTd2l0Y2gikwEKFkJlZ2luVmlld1N3aXRjaFJlcXVlc3QSFAoMc291cmNlX2Vwb2NoGAEgASgJEhQKDG9wZXJhdGlvbl9pZBgCIAEoCRIMCgR2aWV3GAMgASgJEgwKBGZyb20YBCABKAkSCgoCdG8YBSABKAkSDwoHcmVidWlsZBgGIAEoCBIUCgxhZnRlcl9udW1iZXIYByABKAQiQQoXQmVnaW5WaWV3U3dpdGNoUmVzcG9uc2USJgoJb3BlcmF0aW9uGAEgASgLMhMudXJkci52MS5WaWV3U3dpdGNoIkEKGFByZXBhcmVWaWV3U3dpdGNoUmVxdWVzdBIlCgVzdGFnZRgBIAEoCzIWLnVyZHIudjEuRW1pc3Npb25TdGFnZSJDChlQcmVwYXJlVmlld1N3aXRjaFJlc3BvbnNlEiYKCW9wZXJhdGlvbhgBIAEoCzITLnVyZHIudjEuVmlld1N3aXRjaCJCChlBY3RpdmF0ZVZpZXdTd2l0Y2hSZXF1ZXN0EiUKBXN0YWdlGAEgASgLMhYudXJkci52MS5FbWlzc2lvblN0YWdlIkQKGkFjdGl2YXRlVmlld1N3aXRjaFJlc3BvbnNlEiYKCW9wZXJhdGlvbhgBIAEoCzITLnVyZHIudjEuVmlld1N3aXRjaCI/ChZBYm9ydFZpZXdTd2l0Y2hSZXF1ZXN0EiUKBXN0YWdlGAEgASgLMhYudXJkci52MS5FbWlzc2lvblN0YWdlIkEKF0Fib3J0Vmlld1N3aXRjaFJlc3BvbnNlEiYKCW9wZXJhdGlvbhgBIAEoCzITLnVyZHIudjEuVmlld1N3aXRjaCJLChFSZXRpcmVWaWV3UmVxdWVzdBIUCgxzb3VyY2VfZXBvY2gYASABKAkSDAoEdmlldxgCIAEoCRISCgpzdWJzY3JpYmVyGAMgASgJIhQKElJldGlyZVZpZXdSZXNwb25zZSKiAgoMVmlld09taXNzaW9uEhQKDG9wZXJhdGlvbl9pZBgBIAEoCRIMCgR2aWV3GAIgASgJEhIKCnN1YnNjcmliZXIYAyABKAkSEgoKZ2VuZXJhdGlvbhgEIAEoCRIQCghwb3NpdGlvbhgFIAEoCRIqCgVzdGFnZRgGIAEoDjIbLnVyZHIudjEuVmlld09taXNzaW9uLlN0YWdlEiwKCGJlZ3VuX2F0GFogASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcCJaCgVTdGFnZRIVChFTVEFHRV9VTlNQRUNJRklFRBAAEhIKDlNUQUdFX1JFU0VSVkVEEAESEwoPU1RBR0VfQ09NUExFVEVEEAISEQoNU1RBR0VfQUJPUlRFRBADIiUKDE9taXNzaW9uTGlzdBIVCg1vcGVyYXRpb25faWRzGAEgAygJIhcKFVJlYWRPcGVyYXRpb25zUmVxdWVzdCKYAQoWUmVhZE9wZXJhdGlvbnNSZXNwb25zZRIqCgZjaGFuZ2UYASABKAsyGi51cmRyLnYxLkVtaXNzaW9uT3BlcmF0aW9uEigKC3ZpZXdfc3dpdGNoGAIgASgLMhMudXJkci52MS5WaWV3U3dpdGNoEigKCW9taXNzaW9ucxgDIAMoCzIVLnVyZHIudjEuVmlld09taXNzaW9uIn4KFlJlc2VydmVPbWlzc2lvblJlcXVlc3QSFAoMc291cmNlX2Vwb2NoGAEgASgJEhQKDG9wZXJhdGlvbl9pZBgCIAEoCRISCgpzdWJzY3JpYmVyGAMgASgJEhIKCmdlbmVyYXRpb24YBCABKAkSEAoIcG9zaXRpb24YBSABKAkiQgoXUmVzZXJ2ZU9taXNzaW9uUmVzcG9uc2USJwoIb21pc3Npb24YASABKAsyFS51cmRyLnYxLlZpZXdPbWlzc2lvbiKRAQoWUmVsZWFzZU9taXNzaW9uUmVxdWVzdBIUCgxzb3VyY2VfZXBvY2gYASABKAkSFAoMb3BlcmF0aW9uX2lkGAIgASgJEhIKCnN1YnNjcmliZXIYAyABKAkSEgoKZ2VuZXJhdGlvbhgEIAEoCRIQCghwb3NpdGlvbhgFIAEoCRIRCgljb21wbGV0ZWQYBiABKAgiQgoXUmVsZWFzZU9taXNzaW9uUmVzcG9uc2USJwoIb21pc3Npb24YASABKAsyFS51cmRyLnYxLlZpZXdPbWlzc2lvbjL+CQoTQ2VsbEVtaXNzaW9uU2VydmljZRJLCgxSZWFkRW1pc3Npb24SHC51cmRyLnYxLlJlYWRFbWlzc2lvblJlcXVlc3QaHS51cmRyLnYxLlJlYWRFbWlzc2lvblJlc3BvbnNlElEKDkV4dGVuZEVtaXNzaW9uEh4udXJkci52MS5FeHRlbmRFbWlzc2lvblJlcXVlc3QaHy51cmRyLnYxLkV4dGVuZEVtaXNzaW9uUmVzcG9uc2USYAoTQmVnaW5FbWlzc2lvbkNoYW5nZRIjLnVyZHIudjEuQmVnaW5FbWlzc2lvbkNoYW5nZVJlcXVlc3QaJC51cmRyLnYxLkJlZ2luRW1pc3Npb25DaGFuZ2VSZXNwb25zZRJOCg1SZWJ1aWxkQ2xhaW1zEh0udXJkci52MS5SZWJ1aWxkQ2xhaW1zUmVxdWVzdBoeLnVyZHIudjEuUmVidWlsZENsYWltc1Jlc3BvbnNlElcKEEFjdGl2YXRlRW1pc3Npb24SIC51cmRyLnYxLkFjdGl2YXRlRW1pc3Npb25SZXF1ZXN0GiEudXJkci52MS5BY3RpdmF0ZUVtaXNzaW9uUmVzcG9uc2USTgoNQWJvcnRFbWlzc2lvbhIdLnVyZHIudjEuQWJvcnRFbWlzc2lvblJlcXVlc3QaHi51cmRyLnYxLkFib3J0RW1pc3Npb25SZXNwb25zZRI/CghSZWFkVmlldxIYLnVyZHIudjEuUmVhZFZpZXdSZXF1ZXN0GhkudXJkci52MS5SZWFkVmlld1Jlc3BvbnNlElQKD0JlZ2luVmlld1N3aXRjaBIfLnVyZHIudjEuQmVnaW5WaWV3U3dpdGNoUmVxdWVzdBogLnVyZHIudjEuQmVnaW5WaWV3U3dpdGNoUmVzcG9uc2USWgoRUHJlcGFyZVZpZXdTd2l0Y2gSIS51cmRyLnYxLlByZXBhcmVWaWV3U3dpdGNoUmVxdWVzdBoiLnVyZHIudjEuUHJlcGFyZVZpZXdTd2l0Y2hSZXNwb25zZRJdChJBY3RpdmF0ZVZpZXdTd2l0Y2gSIi51cmRyLnYxLkFjdGl2YXRlVmlld1N3aXRjaFJlcXVlc3QaIy51cmRyLnYxLkFjdGl2YXRlVmlld1N3aXRjaFJlc3BvbnNlElQKD0Fib3J0Vmlld1N3aXRjaBIfLnVyZHIudjEuQWJvcnRWaWV3U3dpdGNoUmVxdWVzdBogLnVyZHIudjEuQWJvcnRWaWV3U3dpdGNoUmVzcG9uc2USRQoKUmV0aXJlVmlldxIaLnVyZHIudjEuUmV0aXJlVmlld1JlcXVlc3QaGy51cmRyLnYxLlJldGlyZVZpZXdSZXNwb25zZRJRCg5SZWFkT3BlcmF0aW9ucxIeLnVyZHIudjEuUmVhZE9wZXJhdGlvbnNSZXF1ZXN0Gh8udXJkci52MS5SZWFkT3BlcmF0aW9uc1Jlc3BvbnNlElQKD1Jlc2VydmVPbWlzc2lvbhIfLnVyZHIudjEuUmVzZXJ2ZU9taXNzaW9uUmVxdWVzdBogLnVyZHIudjEuUmVzZXJ2ZU9taXNzaW9uUmVzcG9uc2USVAoPUmVsZWFzZU9taXNzaW9uEh8udXJkci52MS5SZWxlYXNlT21pc3Npb25SZXF1ZXN0GiAudXJkci52MS5SZWxlYXNlT21pc3Npb25SZXNwb25zZUIsWipnaXRodWIuY29tL21hc2hpcm8vdXJkci9nZW4vdXJkci92MTt1cmRydjFiBnByb3RvMw", [file_google_protobuf_timestamp]);
+  fileDesc("ChZ1cmRyL3YxL2VtaXNzaW9uLnByb3RvEgd1cmRyLnYxIkYKDkVtaXNzaW9uUGVybWl0EhQKDHNvdXJjZV9lcG9jaBgBIAEoCRIPCgd2ZXJzaW9uGAIgASgEEg0KBXJ1bGVzGAMgASgJIpYBChBFbWlzc2lvbkNvbnRyYWN0EiQKBXR5cGVzGAEgAygLMhUudXJkci52MS5FbWlzc2lvblR5cGUSLQoIcmVxdWlyZWQYAiADKAsyGy51cmRyLnYxLlJlcXVpcmVkUHJvY2Vzc2luZxItCgtnZW5lcmF0aW9ucxgDIAMoCzIYLnVyZHIudjEuQ2xhaW1HZW5lcmF0aW9uIqgBCgxFbWlzc2lvblR5cGUSEwoLc3RyZWFtX3R5cGUYASABKAkSEwoLZXZlbnRfdW5pb24YAiABKAkSEgoKY29udmVyc2lvbhgDIAEoCRIkCgVjYXNlcxgEIAMoCzIVLnVyZHIudjEuRW1pc3Npb25DYXNlEhAKCGFueV9jYXNlGAUgASgIEiIKBmNsYWltcxgGIAMoCzISLnVyZHIudjEuQ2xhaW1SdWxlIj0KDEVtaXNzaW9uQ2FzZRIOCgZudW1iZXIYASABKAUSDAoEbmFtZRgCIAEoCRIPCgdiZWNvbWVzGAMgAygFIi8KCUNsYWltUnVsZRIRCgluYW1lc3BhY2UYASABKAkSDwoHdmVyc2lvbhgCIAEoCSI4Cg9DbGFpbUdlbmVyYXRpb24SEQoJbmFtZXNwYWNlGAEgASgJEhIKCmdlbmVyYXRpb24YAiABKAQiqgEKElJlcXVpcmVkUHJvY2Vzc2luZxISCgpzdWJzY3JpYmVyGAEgASgJEhMKC2NvbnRyYWN0X2lkGAIgASgJEhUKDXByb2Nlc3NpbmdfaWQYAyABKAkSEwoLc3RyZWFtX3R5cGUYBCABKAkSDQoFY2FzZXMYBSADKAkSFwoPc2luY2Vfb3BlcmF0aW9uGAYgASgEEhcKD3VudGlsX29wZXJhdGlvbhgHIAEoBCI0CgxDbG9zZWRFdmVudHMSEwoLc3RyZWFtX3R5cGUYASABKAkSDwoHbnVtYmVycxgCIAMoBSIuCgtFbWlzc2lvbkN1dBINCgVzaGFyZBgBIAEoBRIQCghwb3NpdGlvbhgCIAEoCSLBBAoRRW1pc3Npb25PcGVyYXRpb24SCgoCaWQYASABKAkSDgoGbnVtYmVyGAIgASgEEi8KBXN0YWdlGAMgASgOMiAudXJkci52MS5FbWlzc2lvbk9wZXJhdGlvbi5TdGFnZRITCgtjb250cmFjdF9pZBgEIAEoCRIlCgZjbG9zZWQYBSADKAsyFS51cmRyLnYxLkNsb3NlZEV2ZW50cxIhCgNjdXQYBiADKAsyFC51cmRyLnYxLkVtaXNzaW9uQ3V0EhIKCm5hbWVzcGFjZXMYByADKAkSFgoOY2xhaW1pbmdfdHlwZXMYCCADKAkSFgoOcmVidWlsZF9jdXJzb3IYCSABKAkSDwoHcmVidWlsdBgKIAEoCBIQCghkcmFpbmluZxgLIAMoCRIPCgd2ZXJzaW9uGAwgASgEEiIKBmdyb3VwcxgNIAMoCzISLnVyZHIudjEuR3JvdXBNb3ZlEhMKC21vdmVfY3Vyc29yGA4gASgJEg0KBW1vdmVkGA8gASgIEiwKCGJlZ3VuX2F0GFogASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcCKRAQoFU3RhZ2USFQoRU1RBR0VfVU5TUEVDSUZJRUQQABIRCg1TVEFHRV9DTE9TSU5HEAESEAoMU1RBR0VfQ0xPU0VEEAISEgoOU1RBR0VfRlJFRVpJTkcQAxIQCgxTVEFHRV9GUk9aRU4QBBITCg9TVEFHRV9BQ1RJVkFURUQQBRIRCg1TVEFHRV9BQk9SVEVEEAYibQoLR3JvdXBDaGFuZ2USEgoKc3Vic2NyaWJlchgBIAEoCRIoCghjb250cmFjdBgCIAEoCzIWLnVyZHIudjEuR3JvdXBDb250cmFjdBIgCgVzcGxpdBgDIAMoCzIRLnVyZHIudjEuTmV3R3JvdXAiSAoITmV3R3JvdXASEgoKc3Vic2NyaWJlchgBIAEoCRIoCghjb250cmFjdBgCIAEoCzIWLnVyZHIudjEuR3JvdXBDb250cmFjdCJLCglHcm91cE1vdmUSJAoGY2hhbmdlGAEgASgLMhQudXJkci52MS5Hcm91cENoYW5nZRIYChBmcm9tX2NvbnRyYWN0X2lkGAIgASgJIqcBCg1FbWlzc2lvblN0YXRlEg8KB3ZlcnNpb24YASABKAQSEwoLY29udHJhY3RfaWQYAiABKAkSJQoGY2xvc2VkGAMgAygLMhUudXJkci52MS5DbG9zZWRFdmVudHMSGQoRY2xvc2VkX25hbWVzcGFjZXMYBCADKAkSGAoQb3BlcmF0aW9uX251bWJlchgFIAEoBBIUCgxvcGVyYXRpb25faWQYBiABKAkiKwoTUmVhZEVtaXNzaW9uUmVxdWVzdBIUCgxvcGVyYXRpb25faWQYASABKAkivwEKFFJlYWRFbWlzc2lvblJlc3BvbnNlEg4KBnNvdXJjZRgBIAEoCRIUCgxzb3VyY2VfZXBvY2gYAiABKAkSJQoFc3RhdGUYAyABKAsyFi51cmRyLnYxLkVtaXNzaW9uU3RhdGUSKwoIY29udHJhY3QYBCABKAsyGS51cmRyLnYxLkVtaXNzaW9uQ29udHJhY3QSLQoJb3BlcmF0aW9uGAUgASgLMhoudXJkci52MS5FbWlzc2lvbk9wZXJhdGlvbiJaChVFeHRlbmRFbWlzc2lvblJlcXVlc3QSFAoMc291cmNlX2Vwb2NoGAEgASgJEisKCGRlY2xhcmVkGAIgASgLMhkudXJkci52MS5FbWlzc2lvbkNvbnRyYWN0ImwKFkV4dGVuZEVtaXNzaW9uUmVzcG9uc2USJQoFc3RhdGUYASABKAsyFi51cmRyLnYxLkVtaXNzaW9uU3RhdGUSKwoIY29udHJhY3QYAiABKAsyGS51cmRyLnYxLkVtaXNzaW9uQ29udHJhY3QixAEKGkJlZ2luRW1pc3Npb25DaGFuZ2VSZXF1ZXN0EhQKDHNvdXJjZV9lcG9jaBgBIAEoCRIUCgxvcGVyYXRpb25faWQYAiABKAkSKwoIZGVjbGFyZWQYAyABKAsyGS51cmRyLnYxLkVtaXNzaW9uQ29udHJhY3QSJwoFZW5kZWQYBCADKAsyGC51cmRyLnYxLkVuZGVkUHJvY2Vzc2luZxIkCgZncm91cHMYBSADKAsyFC51cmRyLnYxLkdyb3VwQ2hhbmdlIlEKD0VuZGVkUHJvY2Vzc2luZxISCgpzdWJzY3JpYmVyGAEgASgJEhUKDXByb2Nlc3NpbmdfaWQYAiABKAkSEwoLc3RyZWFtX3R5cGUYAyABKAkiTAobQmVnaW5FbWlzc2lvbkNoYW5nZVJlc3BvbnNlEi0KCW9wZXJhdGlvbhgBIAEoCzIaLnVyZHIudjEuRW1pc3Npb25PcGVyYXRpb24iSwoNRW1pc3Npb25TdGFnZRIUCgxzb3VyY2VfZXBvY2gYASABKAkSFAoMb3BlcmF0aW9uX2lkGAIgASgJEg4KBm51bWJlchgDIAEoBCJZCgxTdHJlYW1DbGFpbXMSEwoLc3RyZWFtX3R5cGUYASABKAkSEQoJc3RyZWFtX2lkGAIgASgJEhEKCW5hbWVzcGFjZRgDIAEoCRIOCgZ2YWx1ZXMYBCADKAkilwEKFFJlYnVpbGRDbGFpbXNSZXF1ZXN0EiUKBXN0YWdlGAEgASgLMhYudXJkci52MS5FbWlzc2lvblN0YWdlEg4KBmN1cnNvchgCIAEoCRIlCgZjbGFpbXMYAyADKAsyFS51cmRyLnYxLlN0cmVhbUNsYWltcxITCgtuZXh0X2N1cnNvchgEIAEoCRIMCgRkb25lGAUgASgIIkYKFVJlYnVpbGRDbGFpbXNSZXNwb25zZRItCglvcGVyYXRpb24YASABKAsyGi51cmRyLnYxLkVtaXNzaW9uT3BlcmF0aW9uIjwKE0ZyZWV6ZUdyb3Vwc1JlcXVlc3QSJQoFc3RhZ2UYASABKAsyFi51cmRyLnYxLkVtaXNzaW9uU3RhZ2UiRQoURnJlZXplR3JvdXBzUmVzcG9uc2USLQoJb3BlcmF0aW9uGAEgASgLMhoudXJkci52MS5FbWlzc2lvbk9wZXJhdGlvbiJKChFNb3ZlR3JvdXBzUmVxdWVzdBIlCgVzdGFnZRgBIAEoCzIWLnVyZHIudjEuRW1pc3Npb25TdGFnZRIOCgZjdXJzb3IYAiABKAkiQwoSTW92ZUdyb3Vwc1Jlc3BvbnNlEi0KCW9wZXJhdGlvbhgBIAEoCzIaLnVyZHIudjEuRW1pc3Npb25PcGVyYXRpb24iQAoXQWN0aXZhdGVFbWlzc2lvblJlcXVlc3QSJQoFc3RhZ2UYASABKAsyFi51cmRyLnYxLkVtaXNzaW9uU3RhZ2UiSQoYQWN0aXZhdGVFbWlzc2lvblJlc3BvbnNlEi0KCW9wZXJhdGlvbhgBIAEoCzIaLnVyZHIudjEuRW1pc3Npb25PcGVyYXRpb24iPQoUQWJvcnRFbWlzc2lvblJlcXVlc3QSJQoFc3RhZ2UYASABKAsyFi51cmRyLnYxLkVtaXNzaW9uU3RhZ2UiRgoVQWJvcnRFbWlzc2lvblJlc3BvbnNlEi0KCW9wZXJhdGlvbhgBIAEoCzIaLnVyZHIudjEuRW1pc3Npb25PcGVyYXRpb24ioQEKCVZpZXdTdGF0ZRIMCgR2aWV3GAEgASgJEg8KB3NlcnZpbmcYAiABKAkSEgoKZGVwZW5kZW50cxgDIAMoCRIUCgxvcGVyYXRpb25faWQYBCABKAkSDwoHcmV0aXJlZBgFIAMoCRIRCglvbWlzc2lvbnMYBiADKAkSJwoHb21pdHRlZBgHIAMoCzIWLnVyZHIudjEuVmlld09taXNzaW9ucyJHCg1WaWV3T21pc3Npb25zEhIKCnN1YnNjcmliZXIYASABKAkSIgoEbGFzdBgCIAMoCzIULnVyZHIudjEuRW1pc3Npb25DdXQiggQKClZpZXdTd2l0Y2gSCgoCaWQYASABKAkSDgoGbnVtYmVyGAIgASgEEigKBXN0YWdlGAMgASgOMhkudXJkci52MS5WaWV3U3dpdGNoLlN0YWdlEgwKBHZpZXcYBCABKAkSDAoEZnJvbRgFIAEoCRIKCgJ0bxgGIAEoCRIXCg9mcm9tX2dlbmVyYXRpb24YByABKAkSFQoNdG9fZ2VuZXJhdGlvbhgIIAEoCRIPCgdyZWJ1aWxkGAkgASgIEhIKCmRlcGVuZGVudHMYCiADKAkSJQoGY2xvc2VkGAsgAygLMhUudXJkci52MS5DbG9zZWRFdmVudHMSLAoObGFzdF9kZXBlbmRlbnQYDCADKAsyFC51cmRyLnYxLkVtaXNzaW9uQ3V0EiEKA2N1dBgNIAMoCzIULnVyZHIudjEuRW1pc3Npb25DdXQSDQoFZXBvY2gYDiABKAkSLAoIYmVndW5fYXQYWiABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wInwKBVN0YWdlEhUKEVNUQUdFX1VOU1BFQ0lGSUVEEAASEQoNU1RBR0VfQ0xPU0lORxABEg0KCVNUQUdFX0NVVBACEhIKDlNUQUdFX1BSRVBBUkVEEAMSEwoPU1RBR0VfQUNUSVZBVEVEEAQSEQoNU1RBR0VfQUJPUlRFRBAFIjUKD1JlYWRWaWV3UmVxdWVzdBIMCgR2aWV3GAEgASgJEhQKDG9wZXJhdGlvbl9pZBgCIAEoCSJzChBSZWFkVmlld1Jlc3BvbnNlEhQKDHNvdXJjZV9lcG9jaBgBIAEoCRIhCgVzdGF0ZRgCIAEoCzISLnVyZHIudjEuVmlld1N0YXRlEiYKCW9wZXJhdGlvbhgDIAEoCzITLnVyZHIudjEuVmlld1N3aXRjaCKTAQoWQmVnaW5WaWV3U3dpdGNoUmVxdWVzdBIUCgxzb3VyY2VfZXBvY2gYASABKAkSFAoMb3BlcmF0aW9uX2lkGAIgASgJEgwKBHZpZXcYAyABKAkSDAoEZnJvbRgEIAEoCRIKCgJ0bxgFIAEoCRIPCgdyZWJ1aWxkGAYgASgIEhQKDGFmdGVyX251bWJlchgHIAEoBCJBChdCZWdpblZpZXdTd2l0Y2hSZXNwb25zZRImCglvcGVyYXRpb24YASABKAsyEy51cmRyLnYxLlZpZXdTd2l0Y2giQQoYUHJlcGFyZVZpZXdTd2l0Y2hSZXF1ZXN0EiUKBXN0YWdlGAEgASgLMhYudXJkci52MS5FbWlzc2lvblN0YWdlIkMKGVByZXBhcmVWaWV3U3dpdGNoUmVzcG9uc2USJgoJb3BlcmF0aW9uGAEgASgLMhMudXJkci52MS5WaWV3U3dpdGNoIkIKGUFjdGl2YXRlVmlld1N3aXRjaFJlcXVlc3QSJQoFc3RhZ2UYASABKAsyFi51cmRyLnYxLkVtaXNzaW9uU3RhZ2UiRAoaQWN0aXZhdGVWaWV3U3dpdGNoUmVzcG9uc2USJgoJb3BlcmF0aW9uGAEgASgLMhMudXJkci52MS5WaWV3U3dpdGNoIj8KFkFib3J0Vmlld1N3aXRjaFJlcXVlc3QSJQoFc3RhZ2UYASABKAsyFi51cmRyLnYxLkVtaXNzaW9uU3RhZ2UiQQoXQWJvcnRWaWV3U3dpdGNoUmVzcG9uc2USJgoJb3BlcmF0aW9uGAEgASgLMhMudXJkci52MS5WaWV3U3dpdGNoIksKEVJldGlyZVZpZXdSZXF1ZXN0EhQKDHNvdXJjZV9lcG9jaBgBIAEoCRIMCgR2aWV3GAIgASgJEhIKCnN1YnNjcmliZXIYAyABKAkiFAoSUmV0aXJlVmlld1Jlc3BvbnNlIqICCgxWaWV3T21pc3Npb24SFAoMb3BlcmF0aW9uX2lkGAEgASgJEgwKBHZpZXcYAiABKAkSEgoKc3Vic2NyaWJlchgDIAEoCRISCgpnZW5lcmF0aW9uGAQgASgJEhAKCHBvc2l0aW9uGAUgASgJEioKBXN0YWdlGAYgASgOMhsudXJkci52MS5WaWV3T21pc3Npb24uU3RhZ2USLAoIYmVndW5fYXQYWiABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wIloKBVN0YWdlEhUKEVNUQUdFX1VOU1BFQ0lGSUVEEAASEgoOU1RBR0VfUkVTRVJWRUQQARITCg9TVEFHRV9DT01QTEVURUQQAhIRCg1TVEFHRV9BQk9SVEVEEAMiJQoMT21pc3Npb25MaXN0EhUKDW9wZXJhdGlvbl9pZHMYASADKAkiFwoVUmVhZE9wZXJhdGlvbnNSZXF1ZXN0IpgBChZSZWFkT3BlcmF0aW9uc1Jlc3BvbnNlEioKBmNoYW5nZRgBIAEoCzIaLnVyZHIudjEuRW1pc3Npb25PcGVyYXRpb24SKAoLdmlld19zd2l0Y2gYAiABKAsyEy51cmRyLnYxLlZpZXdTd2l0Y2gSKAoJb21pc3Npb25zGAMgAygLMhUudXJkci52MS5WaWV3T21pc3Npb24ifgoWUmVzZXJ2ZU9taXNzaW9uUmVxdWVzdBIUCgxzb3VyY2VfZXBvY2gYASABKAkSFAoMb3BlcmF0aW9uX2lkGAIgASgJEhIKCnN1YnNjcmliZXIYAyABKAkSEgoKZ2VuZXJhdGlvbhgEIAEoCRIQCghwb3NpdGlvbhgFIAEoCSJCChdSZXNlcnZlT21pc3Npb25SZXNwb25zZRInCghvbWlzc2lvbhgBIAEoCzIVLnVyZHIudjEuVmlld09taXNzaW9uIpEBChZSZWxlYXNlT21pc3Npb25SZXF1ZXN0EhQKDHNvdXJjZV9lcG9jaBgBIAEoCRIUCgxvcGVyYXRpb25faWQYAiABKAkSEgoKc3Vic2NyaWJlchgDIAEoCRISCgpnZW5lcmF0aW9uGAQgASgJEhAKCHBvc2l0aW9uGAUgASgJEhEKCWNvbXBsZXRlZBgGIAEoCCJCChdSZWxlYXNlT21pc3Npb25SZXNwb25zZRInCghvbWlzc2lvbhgBIAEoCzIVLnVyZHIudjEuVmlld09taXNzaW9uMpILChNDZWxsRW1pc3Npb25TZXJ2aWNlEksKDFJlYWRFbWlzc2lvbhIcLnVyZHIudjEuUmVhZEVtaXNzaW9uUmVxdWVzdBodLnVyZHIudjEuUmVhZEVtaXNzaW9uUmVzcG9uc2USUQoORXh0ZW5kRW1pc3Npb24SHi51cmRyLnYxLkV4dGVuZEVtaXNzaW9uUmVxdWVzdBofLnVyZHIudjEuRXh0ZW5kRW1pc3Npb25SZXNwb25zZRJgChNCZWdpbkVtaXNzaW9uQ2hhbmdlEiMudXJkci52MS5CZWdpbkVtaXNzaW9uQ2hhbmdlUmVxdWVzdBokLnVyZHIudjEuQmVnaW5FbWlzc2lvbkNoYW5nZVJlc3BvbnNlEk4KDVJlYnVpbGRDbGFpbXMSHS51cmRyLnYxLlJlYnVpbGRDbGFpbXNSZXF1ZXN0Gh4udXJkci52MS5SZWJ1aWxkQ2xhaW1zUmVzcG9uc2USSwoMRnJlZXplR3JvdXBzEhwudXJkci52MS5GcmVlemVHcm91cHNSZXF1ZXN0Gh0udXJkci52MS5GcmVlemVHcm91cHNSZXNwb25zZRJFCgpNb3ZlR3JvdXBzEhoudXJkci52MS5Nb3ZlR3JvdXBzUmVxdWVzdBobLnVyZHIudjEuTW92ZUdyb3Vwc1Jlc3BvbnNlElcKEEFjdGl2YXRlRW1pc3Npb24SIC51cmRyLnYxLkFjdGl2YXRlRW1pc3Npb25SZXF1ZXN0GiEudXJkci52MS5BY3RpdmF0ZUVtaXNzaW9uUmVzcG9uc2USTgoNQWJvcnRFbWlzc2lvbhIdLnVyZHIudjEuQWJvcnRFbWlzc2lvblJlcXVlc3QaHi51cmRyLnYxLkFib3J0RW1pc3Npb25SZXNwb25zZRI/CghSZWFkVmlldxIYLnVyZHIudjEuUmVhZFZpZXdSZXF1ZXN0GhkudXJkci52MS5SZWFkVmlld1Jlc3BvbnNlElQKD0JlZ2luVmlld1N3aXRjaBIfLnVyZHIudjEuQmVnaW5WaWV3U3dpdGNoUmVxdWVzdBogLnVyZHIudjEuQmVnaW5WaWV3U3dpdGNoUmVzcG9uc2USWgoRUHJlcGFyZVZpZXdTd2l0Y2gSIS51cmRyLnYxLlByZXBhcmVWaWV3U3dpdGNoUmVxdWVzdBoiLnVyZHIudjEuUHJlcGFyZVZpZXdTd2l0Y2hSZXNwb25zZRJdChJBY3RpdmF0ZVZpZXdTd2l0Y2gSIi51cmRyLnYxLkFjdGl2YXRlVmlld1N3aXRjaFJlcXVlc3QaIy51cmRyLnYxLkFjdGl2YXRlVmlld1N3aXRjaFJlc3BvbnNlElQKD0Fib3J0Vmlld1N3aXRjaBIfLnVyZHIudjEuQWJvcnRWaWV3U3dpdGNoUmVxdWVzdBogLnVyZHIudjEuQWJvcnRWaWV3U3dpdGNoUmVzcG9uc2USRQoKUmV0aXJlVmlldxIaLnVyZHIudjEuUmV0aXJlVmlld1JlcXVlc3QaGy51cmRyLnYxLlJldGlyZVZpZXdSZXNwb25zZRJRCg5SZWFkT3BlcmF0aW9ucxIeLnVyZHIudjEuUmVhZE9wZXJhdGlvbnNSZXF1ZXN0Gh8udXJkci52MS5SZWFkT3BlcmF0aW9uc1Jlc3BvbnNlElQKD1Jlc2VydmVPbWlzc2lvbhIfLnVyZHIudjEuUmVzZXJ2ZU9taXNzaW9uUmVxdWVzdBogLnVyZHIudjEuUmVzZXJ2ZU9taXNzaW9uUmVzcG9uc2USVAoPUmVsZWFzZU9taXNzaW9uEh8udXJkci52MS5SZWxlYXNlT21pc3Npb25SZXF1ZXN0GiAudXJkci52MS5SZWxlYXNlT21pc3Npb25SZXNwb25zZUIsWipnaXRodWIuY29tL21hc2hpcm8vdXJkci9nZW4vdXJkci92MTt1cmRydjFiBnByb3RvMw", [file_google_protobuf_timestamp, file_urdr_v1_group]);
 
 /**
  * EmissionPermit is what a writer or worker believes about the contract. The
@@ -223,7 +225,9 @@ export const ClaimGenerationSchema: GenMessage<ClaimGeneration> = /*@__PURE__*/
  */
 export type RequiredProcessing = Message<"urdr.v1.RequiredProcessing"> & {
   /**
-   * The View or Action that owns the work, and the contract it registered.
+   * The View or Action that owns the work, and the contract it registered. The
+   * contract is empty when the last owner went back to a release without the
+   * handler. Nobody may store the events then.
    *
    * @generated from field: string subscriber = 1;
    */
@@ -411,6 +415,23 @@ export type EmissionOperation = Message<"urdr.v1.EmissionOperation"> & {
   version: bigint;
 
   /**
+   * @generated from field: repeated urdr.v1.GroupMove groups = 13;
+   */
+  groups: GroupMove[];
+
+  /**
+   * Where MoveGroups goes on, and whether it is done.
+   *
+   * @generated from field: string move_cursor = 14;
+   */
+  moveCursor: string;
+
+  /**
+   * @generated from field: bool moved = 15;
+   */
+  moved: boolean;
+
+  /**
    * @generated from field: google.protobuf.Timestamp begun_at = 90;
    */
   begunAt?: Timestamp | undefined;
@@ -447,14 +468,28 @@ export enum EmissionOperation_Stage {
   CLOSED = 2,
 
   /**
-   * @generated from enum value: STAGE_ACTIVATED = 3;
+   * The groups get no new grants. Some that they have can still be valid.
+   *
+   * @generated from enum value: STAGE_FREEZING = 3;
    */
-  ACTIVATED = 3,
+  FREEZING = 3,
 
   /**
-   * @generated from enum value: STAGE_ABORTED = 4;
+   * No grant of the groups is valid any more.
+   *
+   * @generated from enum value: STAGE_FROZEN = 4;
    */
-  ABORTED = 4,
+  FROZEN = 4,
+
+  /**
+   * @generated from enum value: STAGE_ACTIVATED = 5;
+   */
+  ACTIVATED = 5,
+
+  /**
+   * @generated from enum value: STAGE_ABORTED = 6;
+   */
+  ABORTED = 6,
 }
 
 /**
@@ -462,6 +497,86 @@ export enum EmissionOperation_Stage {
  */
 export const EmissionOperation_StageSchema: GenEnum<EmissionOperation_Stage> = /*@__PURE__*/
   enumDesc(file_urdr_v1_emission, 9, 0);
+
+/**
+ * GroupChange is what becomes of the work of one View or Action.
+ *
+ * @generated from message urdr.v1.GroupChange
+ */
+export type GroupChange = Message<"urdr.v1.GroupChange"> & {
+  /**
+   * @generated from field: string subscriber = 1;
+   */
+  subscriber: string;
+
+  /**
+   * The contract that the group has afterwards.
+   *
+   * @generated from field: urdr.v1.GroupContract contract = 2;
+   */
+  contract?: GroupContract | undefined;
+
+  /**
+   * The Actions that take over some of its processing IDs, with their progress.
+   * None of them may exist yet.
+   *
+   * @generated from field: repeated urdr.v1.NewGroup split = 3;
+   */
+  split: NewGroup[];
+};
+
+/**
+ * Describes the message urdr.v1.GroupChange.
+ * Use `create(GroupChangeSchema)` to create a new message.
+ */
+export const GroupChangeSchema: GenMessage<GroupChange> = /*@__PURE__*/
+  messageDesc(file_urdr_v1_emission, 10);
+
+/**
+ * @generated from message urdr.v1.NewGroup
+ */
+export type NewGroup = Message<"urdr.v1.NewGroup"> & {
+  /**
+   * @generated from field: string subscriber = 1;
+   */
+  subscriber: string;
+
+  /**
+   * @generated from field: urdr.v1.GroupContract contract = 2;
+   */
+  contract?: GroupContract | undefined;
+};
+
+/**
+ * Describes the message urdr.v1.NewGroup.
+ * Use `create(NewGroupSchema)` to create a new message.
+ */
+export const NewGroupSchema: GenMessage<NewGroup> = /*@__PURE__*/
+  messageDesc(file_urdr_v1_emission, 11);
+
+/**
+ * GroupMove is a GroupChange with the contract that it replaces.
+ *
+ * @generated from message urdr.v1.GroupMove
+ */
+export type GroupMove = Message<"urdr.v1.GroupMove"> & {
+  /**
+   * @generated from field: urdr.v1.GroupChange change = 1;
+   */
+  change?: GroupChange | undefined;
+
+  /**
+   * @generated from field: string from_contract_id = 2;
+   */
+  fromContractId: string;
+};
+
+/**
+ * Describes the message urdr.v1.GroupMove.
+ * Use `create(GroupMoveSchema)` to create a new message.
+ */
+export const GroupMoveSchema: GenMessage<GroupMove> = /*@__PURE__*/
+  messageDesc(file_urdr_v1_emission, 12);
 
 /**
  * EmissionState is one version of what writers may do. It never changes.
@@ -509,7 +624,7 @@ export type EmissionState = Message<"urdr.v1.EmissionState"> & {
  * Use `create(EmissionStateSchema)` to create a new message.
  */
 export const EmissionStateSchema: GenMessage<EmissionState> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_emission, 10);
+  messageDesc(file_urdr_v1_emission, 13);
 
 /**
  * @generated from message urdr.v1.ReadEmissionRequest
@@ -528,7 +643,7 @@ export type ReadEmissionRequest = Message<"urdr.v1.ReadEmissionRequest"> & {
  * Use `create(ReadEmissionRequestSchema)` to create a new message.
  */
 export const ReadEmissionRequestSchema: GenMessage<ReadEmissionRequest> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_emission, 11);
+  messageDesc(file_urdr_v1_emission, 14);
 
 /**
  * @generated from message urdr.v1.ReadEmissionResponse
@@ -567,7 +682,7 @@ export type ReadEmissionResponse = Message<"urdr.v1.ReadEmissionResponse"> & {
  * Use `create(ReadEmissionResponseSchema)` to create a new message.
  */
 export const ReadEmissionResponseSchema: GenMessage<ReadEmissionResponse> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_emission, 12);
+  messageDesc(file_urdr_v1_emission, 15);
 
 /**
  * @generated from message urdr.v1.ExtendEmissionRequest
@@ -591,7 +706,7 @@ export type ExtendEmissionRequest = Message<"urdr.v1.ExtendEmissionRequest"> & {
  * Use `create(ExtendEmissionRequestSchema)` to create a new message.
  */
 export const ExtendEmissionRequestSchema: GenMessage<ExtendEmissionRequest> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_emission, 13);
+  messageDesc(file_urdr_v1_emission, 16);
 
 /**
  * @generated from message urdr.v1.ExtendEmissionResponse
@@ -613,7 +728,7 @@ export type ExtendEmissionResponse = Message<"urdr.v1.ExtendEmissionResponse"> &
  * Use `create(ExtendEmissionResponseSchema)` to create a new message.
  */
 export const ExtendEmissionResponseSchema: GenMessage<ExtendEmissionResponse> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_emission, 14);
+  messageDesc(file_urdr_v1_emission, 17);
 
 /**
  * @generated from message urdr.v1.BeginEmissionChangeRequest
@@ -641,6 +756,11 @@ export type BeginEmissionChangeRequest = Message<"urdr.v1.BeginEmissionChangeReq
    * @generated from field: repeated urdr.v1.EndedProcessing ended = 4;
    */
   ended: EndedProcessing[];
+
+  /**
+   * @generated from field: repeated urdr.v1.GroupChange groups = 5;
+   */
+  groups: GroupChange[];
 };
 
 /**
@@ -648,7 +768,7 @@ export type BeginEmissionChangeRequest = Message<"urdr.v1.BeginEmissionChangeReq
  * Use `create(BeginEmissionChangeRequestSchema)` to create a new message.
  */
 export const BeginEmissionChangeRequestSchema: GenMessage<BeginEmissionChangeRequest> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_emission, 15);
+  messageDesc(file_urdr_v1_emission, 18);
 
 /**
  * @generated from message urdr.v1.EndedProcessing
@@ -677,7 +797,7 @@ export type EndedProcessing = Message<"urdr.v1.EndedProcessing"> & {
  * Use `create(EndedProcessingSchema)` to create a new message.
  */
 export const EndedProcessingSchema: GenMessage<EndedProcessing> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_emission, 16);
+  messageDesc(file_urdr_v1_emission, 19);
 
 /**
  * @generated from message urdr.v1.BeginEmissionChangeResponse
@@ -694,7 +814,7 @@ export type BeginEmissionChangeResponse = Message<"urdr.v1.BeginEmissionChangeRe
  * Use `create(BeginEmissionChangeResponseSchema)` to create a new message.
  */
 export const BeginEmissionChangeResponseSchema: GenMessage<BeginEmissionChangeResponse> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_emission, 17);
+  messageDesc(file_urdr_v1_emission, 20);
 
 /**
  * EmissionStage names a running operation. A stage never applies to another one.
@@ -723,7 +843,7 @@ export type EmissionStage = Message<"urdr.v1.EmissionStage"> & {
  * Use `create(EmissionStageSchema)` to create a new message.
  */
 export const EmissionStageSchema: GenMessage<EmissionStage> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_emission, 18);
+  messageDesc(file_urdr_v1_emission, 21);
 
 /**
  * @generated from message urdr.v1.StreamClaims
@@ -755,7 +875,7 @@ export type StreamClaims = Message<"urdr.v1.StreamClaims"> & {
  * Use `create(StreamClaimsSchema)` to create a new message.
  */
 export const StreamClaimsSchema: GenMessage<StreamClaims> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_emission, 19);
+  messageDesc(file_urdr_v1_emission, 22);
 
 /**
  * @generated from message urdr.v1.RebuildClaimsRequest
@@ -796,7 +916,7 @@ export type RebuildClaimsRequest = Message<"urdr.v1.RebuildClaimsRequest"> & {
  * Use `create(RebuildClaimsRequestSchema)` to create a new message.
  */
 export const RebuildClaimsRequestSchema: GenMessage<RebuildClaimsRequest> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_emission, 20);
+  messageDesc(file_urdr_v1_emission, 23);
 
 /**
  * @generated from message urdr.v1.RebuildClaimsResponse
@@ -813,7 +933,82 @@ export type RebuildClaimsResponse = Message<"urdr.v1.RebuildClaimsResponse"> & {
  * Use `create(RebuildClaimsResponseSchema)` to create a new message.
  */
 export const RebuildClaimsResponseSchema: GenMessage<RebuildClaimsResponse> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_emission, 21);
+  messageDesc(file_urdr_v1_emission, 24);
+
+/**
+ * @generated from message urdr.v1.FreezeGroupsRequest
+ */
+export type FreezeGroupsRequest = Message<"urdr.v1.FreezeGroupsRequest"> & {
+  /**
+   * @generated from field: urdr.v1.EmissionStage stage = 1;
+   */
+  stage?: EmissionStage | undefined;
+};
+
+/**
+ * Describes the message urdr.v1.FreezeGroupsRequest.
+ * Use `create(FreezeGroupsRequestSchema)` to create a new message.
+ */
+export const FreezeGroupsRequestSchema: GenMessage<FreezeGroupsRequest> = /*@__PURE__*/
+  messageDesc(file_urdr_v1_emission, 25);
+
+/**
+ * @generated from message urdr.v1.FreezeGroupsResponse
+ */
+export type FreezeGroupsResponse = Message<"urdr.v1.FreezeGroupsResponse"> & {
+  /**
+   * @generated from field: urdr.v1.EmissionOperation operation = 1;
+   */
+  operation?: EmissionOperation | undefined;
+};
+
+/**
+ * Describes the message urdr.v1.FreezeGroupsResponse.
+ * Use `create(FreezeGroupsResponseSchema)` to create a new message.
+ */
+export const FreezeGroupsResponseSchema: GenMessage<FreezeGroupsResponse> = /*@__PURE__*/
+  messageDesc(file_urdr_v1_emission, 26);
+
+/**
+ * @generated from message urdr.v1.MoveGroupsRequest
+ */
+export type MoveGroupsRequest = Message<"urdr.v1.MoveGroupsRequest"> & {
+  /**
+   * @generated from field: urdr.v1.EmissionStage stage = 1;
+   */
+  stage?: EmissionStage | undefined;
+
+  /**
+   * The cursor of the operation. Another one changes nothing.
+   *
+   * @generated from field: string cursor = 2;
+   */
+  cursor: string;
+};
+
+/**
+ * Describes the message urdr.v1.MoveGroupsRequest.
+ * Use `create(MoveGroupsRequestSchema)` to create a new message.
+ */
+export const MoveGroupsRequestSchema: GenMessage<MoveGroupsRequest> = /*@__PURE__*/
+  messageDesc(file_urdr_v1_emission, 27);
+
+/**
+ * @generated from message urdr.v1.MoveGroupsResponse
+ */
+export type MoveGroupsResponse = Message<"urdr.v1.MoveGroupsResponse"> & {
+  /**
+   * @generated from field: urdr.v1.EmissionOperation operation = 1;
+   */
+  operation?: EmissionOperation | undefined;
+};
+
+/**
+ * Describes the message urdr.v1.MoveGroupsResponse.
+ * Use `create(MoveGroupsResponseSchema)` to create a new message.
+ */
+export const MoveGroupsResponseSchema: GenMessage<MoveGroupsResponse> = /*@__PURE__*/
+  messageDesc(file_urdr_v1_emission, 28);
 
 /**
  * @generated from message urdr.v1.ActivateEmissionRequest
@@ -830,7 +1025,7 @@ export type ActivateEmissionRequest = Message<"urdr.v1.ActivateEmissionRequest">
  * Use `create(ActivateEmissionRequestSchema)` to create a new message.
  */
 export const ActivateEmissionRequestSchema: GenMessage<ActivateEmissionRequest> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_emission, 22);
+  messageDesc(file_urdr_v1_emission, 29);
 
 /**
  * @generated from message urdr.v1.ActivateEmissionResponse
@@ -847,7 +1042,7 @@ export type ActivateEmissionResponse = Message<"urdr.v1.ActivateEmissionResponse
  * Use `create(ActivateEmissionResponseSchema)` to create a new message.
  */
 export const ActivateEmissionResponseSchema: GenMessage<ActivateEmissionResponse> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_emission, 23);
+  messageDesc(file_urdr_v1_emission, 30);
 
 /**
  * @generated from message urdr.v1.AbortEmissionRequest
@@ -864,7 +1059,7 @@ export type AbortEmissionRequest = Message<"urdr.v1.AbortEmissionRequest"> & {
  * Use `create(AbortEmissionRequestSchema)` to create a new message.
  */
 export const AbortEmissionRequestSchema: GenMessage<AbortEmissionRequest> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_emission, 24);
+  messageDesc(file_urdr_v1_emission, 31);
 
 /**
  * @generated from message urdr.v1.AbortEmissionResponse
@@ -881,7 +1076,7 @@ export type AbortEmissionResponse = Message<"urdr.v1.AbortEmissionResponse"> & {
  * Use `create(AbortEmissionResponseSchema)` to create a new message.
  */
 export const AbortEmissionResponseSchema: GenMessage<AbortEmissionResponse> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_emission, 25);
+  messageDesc(file_urdr_v1_emission, 32);
 
 /**
  * ViewState is what the Cell keeps of a tracked View apart from the lanes of its
@@ -904,7 +1099,8 @@ export type ViewState = Message<"urdr.v1.ViewState"> & {
   serving: string;
 
   /**
-   * The Actions that wait for the View, sorted. They never leave.
+   * The Actions with a handler that waits for the View, sorted. A handover
+   * changes them together with the contracts.
    *
    * @generated from field: repeated string dependents = 3;
    */
@@ -945,7 +1141,7 @@ export type ViewState = Message<"urdr.v1.ViewState"> & {
  * Use `create(ViewStateSchema)` to create a new message.
  */
 export const ViewStateSchema: GenMessage<ViewState> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_emission, 26);
+  messageDesc(file_urdr_v1_emission, 33);
 
 /**
  * @generated from message urdr.v1.ViewOmissions
@@ -971,7 +1167,7 @@ export type ViewOmissions = Message<"urdr.v1.ViewOmissions"> & {
  * Use `create(ViewOmissionsSchema)` to create a new message.
  */
 export const ViewOmissionsSchema: GenMessage<ViewOmissions> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_emission, 27);
+  messageDesc(file_urdr_v1_emission, 34);
 
 /**
  * @generated from message urdr.v1.ViewSwitch
@@ -1078,7 +1274,7 @@ export type ViewSwitch = Message<"urdr.v1.ViewSwitch"> & {
  * Use `create(ViewSwitchSchema)` to create a new message.
  */
 export const ViewSwitchSchema: GenMessage<ViewSwitch> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_emission, 28);
+  messageDesc(file_urdr_v1_emission, 35);
 
 /**
  * @generated from enum urdr.v1.ViewSwitch.Stage
@@ -1125,7 +1321,7 @@ export enum ViewSwitch_Stage {
  * Describes the enum urdr.v1.ViewSwitch.Stage.
  */
 export const ViewSwitch_StageSchema: GenEnum<ViewSwitch_Stage> = /*@__PURE__*/
-  enumDesc(file_urdr_v1_emission, 28, 0);
+  enumDesc(file_urdr_v1_emission, 35, 0);
 
 /**
  * @generated from message urdr.v1.ReadViewRequest
@@ -1149,7 +1345,7 @@ export type ReadViewRequest = Message<"urdr.v1.ReadViewRequest"> & {
  * Use `create(ReadViewRequestSchema)` to create a new message.
  */
 export const ReadViewRequestSchema: GenMessage<ReadViewRequest> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_emission, 29);
+  messageDesc(file_urdr_v1_emission, 36);
 
 /**
  * @generated from message urdr.v1.ReadViewResponse
@@ -1180,7 +1376,7 @@ export type ReadViewResponse = Message<"urdr.v1.ReadViewResponse"> & {
  * Use `create(ReadViewResponseSchema)` to create a new message.
  */
 export const ReadViewResponseSchema: GenMessage<ReadViewResponse> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_emission, 30);
+  messageDesc(file_urdr_v1_emission, 37);
 
 /**
  * @generated from message urdr.v1.BeginViewSwitchRequest
@@ -1232,7 +1428,7 @@ export type BeginViewSwitchRequest = Message<"urdr.v1.BeginViewSwitchRequest"> &
  * Use `create(BeginViewSwitchRequestSchema)` to create a new message.
  */
 export const BeginViewSwitchRequestSchema: GenMessage<BeginViewSwitchRequest> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_emission, 31);
+  messageDesc(file_urdr_v1_emission, 38);
 
 /**
  * @generated from message urdr.v1.BeginViewSwitchResponse
@@ -1249,7 +1445,7 @@ export type BeginViewSwitchResponse = Message<"urdr.v1.BeginViewSwitchResponse">
  * Use `create(BeginViewSwitchResponseSchema)` to create a new message.
  */
 export const BeginViewSwitchResponseSchema: GenMessage<BeginViewSwitchResponse> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_emission, 32);
+  messageDesc(file_urdr_v1_emission, 39);
 
 /**
  * @generated from message urdr.v1.PrepareViewSwitchRequest
@@ -1266,7 +1462,7 @@ export type PrepareViewSwitchRequest = Message<"urdr.v1.PrepareViewSwitchRequest
  * Use `create(PrepareViewSwitchRequestSchema)` to create a new message.
  */
 export const PrepareViewSwitchRequestSchema: GenMessage<PrepareViewSwitchRequest> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_emission, 33);
+  messageDesc(file_urdr_v1_emission, 40);
 
 /**
  * @generated from message urdr.v1.PrepareViewSwitchResponse
@@ -1283,7 +1479,7 @@ export type PrepareViewSwitchResponse = Message<"urdr.v1.PrepareViewSwitchRespon
  * Use `create(PrepareViewSwitchResponseSchema)` to create a new message.
  */
 export const PrepareViewSwitchResponseSchema: GenMessage<PrepareViewSwitchResponse> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_emission, 34);
+  messageDesc(file_urdr_v1_emission, 41);
 
 /**
  * @generated from message urdr.v1.ActivateViewSwitchRequest
@@ -1300,7 +1496,7 @@ export type ActivateViewSwitchRequest = Message<"urdr.v1.ActivateViewSwitchReque
  * Use `create(ActivateViewSwitchRequestSchema)` to create a new message.
  */
 export const ActivateViewSwitchRequestSchema: GenMessage<ActivateViewSwitchRequest> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_emission, 35);
+  messageDesc(file_urdr_v1_emission, 42);
 
 /**
  * @generated from message urdr.v1.ActivateViewSwitchResponse
@@ -1317,7 +1513,7 @@ export type ActivateViewSwitchResponse = Message<"urdr.v1.ActivateViewSwitchResp
  * Use `create(ActivateViewSwitchResponseSchema)` to create a new message.
  */
 export const ActivateViewSwitchResponseSchema: GenMessage<ActivateViewSwitchResponse> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_emission, 36);
+  messageDesc(file_urdr_v1_emission, 43);
 
 /**
  * @generated from message urdr.v1.AbortViewSwitchRequest
@@ -1334,7 +1530,7 @@ export type AbortViewSwitchRequest = Message<"urdr.v1.AbortViewSwitchRequest"> &
  * Use `create(AbortViewSwitchRequestSchema)` to create a new message.
  */
 export const AbortViewSwitchRequestSchema: GenMessage<AbortViewSwitchRequest> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_emission, 37);
+  messageDesc(file_urdr_v1_emission, 44);
 
 /**
  * @generated from message urdr.v1.AbortViewSwitchResponse
@@ -1351,7 +1547,7 @@ export type AbortViewSwitchResponse = Message<"urdr.v1.AbortViewSwitchResponse">
  * Use `create(AbortViewSwitchResponseSchema)` to create a new message.
  */
 export const AbortViewSwitchResponseSchema: GenMessage<AbortViewSwitchResponse> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_emission, 38);
+  messageDesc(file_urdr_v1_emission, 45);
 
 /**
  * @generated from message urdr.v1.RetireViewRequest
@@ -1378,7 +1574,7 @@ export type RetireViewRequest = Message<"urdr.v1.RetireViewRequest"> & {
  * Use `create(RetireViewRequestSchema)` to create a new message.
  */
 export const RetireViewRequestSchema: GenMessage<RetireViewRequest> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_emission, 39);
+  messageDesc(file_urdr_v1_emission, 46);
 
 /**
  * @generated from message urdr.v1.RetireViewResponse
@@ -1391,7 +1587,7 @@ export type RetireViewResponse = Message<"urdr.v1.RetireViewResponse"> & {
  * Use `create(RetireViewResponseSchema)` to create a new message.
  */
 export const RetireViewResponseSchema: GenMessage<RetireViewResponse> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_emission, 40);
+  messageDesc(file_urdr_v1_emission, 47);
 
 /**
  * ViewOmission is one update that an operator rules out.
@@ -1444,7 +1640,7 @@ export type ViewOmission = Message<"urdr.v1.ViewOmission"> & {
  * Use `create(ViewOmissionSchema)` to create a new message.
  */
 export const ViewOmissionSchema: GenMessage<ViewOmission> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_emission, 41);
+  messageDesc(file_urdr_v1_emission, 48);
 
 /**
  * @generated from enum urdr.v1.ViewOmission.Stage
@@ -1479,7 +1675,7 @@ export enum ViewOmission_Stage {
  * Describes the enum urdr.v1.ViewOmission.Stage.
  */
 export const ViewOmission_StageSchema: GenEnum<ViewOmission_Stage> = /*@__PURE__*/
-  enumDesc(file_urdr_v1_emission, 41, 0);
+  enumDesc(file_urdr_v1_emission, 48, 0);
 
 /**
  * OmissionList names the omissions that are reserved in a Cell, of all Views.
@@ -1498,7 +1694,7 @@ export type OmissionList = Message<"urdr.v1.OmissionList"> & {
  * Use `create(OmissionListSchema)` to create a new message.
  */
 export const OmissionListSchema: GenMessage<OmissionList> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_emission, 42);
+  messageDesc(file_urdr_v1_emission, 49);
 
 /**
  * @generated from message urdr.v1.ReadOperationsRequest
@@ -1511,7 +1707,7 @@ export type ReadOperationsRequest = Message<"urdr.v1.ReadOperationsRequest"> & {
  * Use `create(ReadOperationsRequestSchema)` to create a new message.
  */
 export const ReadOperationsRequestSchema: GenMessage<ReadOperationsRequest> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_emission, 43);
+  messageDesc(file_urdr_v1_emission, 50);
 
 /**
  * @generated from message urdr.v1.ReadOperationsResponse
@@ -1542,7 +1738,7 @@ export type ReadOperationsResponse = Message<"urdr.v1.ReadOperationsResponse"> &
  * Use `create(ReadOperationsResponseSchema)` to create a new message.
  */
 export const ReadOperationsResponseSchema: GenMessage<ReadOperationsResponse> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_emission, 44);
+  messageDesc(file_urdr_v1_emission, 51);
 
 /**
  * @generated from message urdr.v1.ReserveOmissionRequest
@@ -1579,7 +1775,7 @@ export type ReserveOmissionRequest = Message<"urdr.v1.ReserveOmissionRequest"> &
  * Use `create(ReserveOmissionRequestSchema)` to create a new message.
  */
 export const ReserveOmissionRequestSchema: GenMessage<ReserveOmissionRequest> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_emission, 45);
+  messageDesc(file_urdr_v1_emission, 52);
 
 /**
  * @generated from message urdr.v1.ReserveOmissionResponse
@@ -1596,7 +1792,7 @@ export type ReserveOmissionResponse = Message<"urdr.v1.ReserveOmissionResponse">
  * Use `create(ReserveOmissionResponseSchema)` to create a new message.
  */
 export const ReserveOmissionResponseSchema: GenMessage<ReserveOmissionResponse> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_emission, 46);
+  messageDesc(file_urdr_v1_emission, 53);
 
 /**
  * @generated from message urdr.v1.ReleaseOmissionRequest
@@ -1643,7 +1839,7 @@ export type ReleaseOmissionRequest = Message<"urdr.v1.ReleaseOmissionRequest"> &
  * Use `create(ReleaseOmissionRequestSchema)` to create a new message.
  */
 export const ReleaseOmissionRequestSchema: GenMessage<ReleaseOmissionRequest> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_emission, 47);
+  messageDesc(file_urdr_v1_emission, 54);
 
 /**
  * @generated from message urdr.v1.ReleaseOmissionResponse
@@ -1660,7 +1856,7 @@ export type ReleaseOmissionResponse = Message<"urdr.v1.ReleaseOmissionResponse">
  * Use `create(ReleaseOmissionResponseSchema)` to create a new message.
  */
 export const ReleaseOmissionResponseSchema: GenMessage<ReleaseOmissionResponse> = /*@__PURE__*/
-  messageDesc(file_urdr_v1_emission, 48);
+  messageDesc(file_urdr_v1_emission, 55);
 
 /**
  * CellEmissionService controls which events writers may store. The Cell checks
@@ -1670,6 +1866,11 @@ export const ReleaseOmissionResponseSchema: GenMessage<ReleaseOmissionResponse> 
  * A change of a contract that has events is an operation: Begin closes the
  * affected events and finds the end of every shard, and Activate or Abort opens
  * them again. The Cell runs one operation at a time.
+ *
+ * An operation can also hand the work of Views and Actions over to other
+ * contracts and owners. FreezeGroups then ends the grants of the former owners,
+ * MoveGroups checks and copies what they leave, and Activate installs the new
+ * owners together with the contract.
  *
  * @generated from service urdr.v1.CellEmissionService
  */
@@ -1717,6 +1918,31 @@ export const CellEmissionService: GenService<{
     methodKind: "unary";
     input: typeof RebuildClaimsRequestSchema;
     output: typeof RebuildClaimsResponseSchema;
+  },
+  /**
+   * FreezeGroups stops new grants and renewals of the groups that the operation
+   * changes, and then ends their grants. FailedPrecondition while one of them
+   * has work to finish, an effect without a known outcome or a grant that has
+   * not expired: call it again. The operation goes back to CLOSED, and the
+   * groups go on, when their last worker left something to finish.
+   *
+   * @generated from rpc urdr.v1.CellEmissionService.FreezeGroups
+   */
+  freezeGroups: {
+    methodKind: "unary";
+    input: typeof FreezeGroupsRequestSchema;
+    output: typeof FreezeGroupsResponseSchema;
+  },
+  /**
+   * MoveGroups copies one page of what the frozen groups have parked and skipped
+   * to those that split off.
+   *
+   * @generated from rpc urdr.v1.CellEmissionService.MoveGroups
+   */
+  moveGroups: {
+    methodKind: "unary";
+    input: typeof MoveGroupsRequestSchema;
+    output: typeof MoveGroupsResponseSchema;
   },
   /**
    * ActivateEmission makes the new contract the active one and opens its events.

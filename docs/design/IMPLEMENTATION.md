@@ -52,8 +52,10 @@ The [Quint models](../../proofs/README.md) check separate assumptions.
   new decisions, including rejections, and [changes](../../emission_change.go)
   can rebuild claims. [Cell tests](../../celltest/emission.go) and
   [packet tests](../../store/foundationdb/emission_test.go) exercise stale
-  writers, audit halts and mixed packets. The switch of required processing
-  to new owners still needs §5.
+  writers, audit halts and mixed packets. [Handovers](../../internal/emission/handover.go)
+  move required processing to new owners, and leave its events closed when the
+  new registration drops it ([rollback](../../celltest/handover.go)).
+  Dependencies in the contract still need §7.2.
 
 ## 2. Delivery, deployment and external effects
 
@@ -74,15 +76,29 @@ The [Quint models](../../proofs/README.md) check separate assumptions.
   failure, revoke the grant and record the winner [outside the backup](../../recovery/skips.go)
   before releasing work. [Tests](../../tests/view_skip_test.go) cover lost
   replies, interrupted cancellation, pending dependencies and restarts. The [reservation](../../internal/emission/view.go) excludes
-  generation changes and checks dependent Actions. Verify copied starts and restore. [Optional handlers](../../tests/group_test.go)
+  generation changes and checks dependent Actions. [Registration](../../view_recovery.go)
+  restores exclusions [after rollback](../../tests/view_recovery_test.go).
+  Verify copied starts. [Optional handlers](../../tests/group_test.go)
   can decline their own work even when another handler is required.
   [Operator skips and automatic give-up](../../internal/cellstate/request.go)
   check every matching handler and [exclude pending sends](../../celltest/effect.go).
   [Action skip recovery](../../action_skip.go) preserves prohibitions by
   processing ID [across a rollback](../../tests/action_skip_test.go).
-- [ ] §§5.2–5.4. Replace and split owners with a durable boundary. Test
-  paused transfers, delayed releases, outstanding grants, parked work,
-  rollback with old writers and changes in dependencies.
+- [ ] §§5.2–5.4. [Replace and split](../../internal/emission/handover.go)
+  groups on all three Cells, as stages of an [emission
+  change](../../emission_change.go). [Cell tests](../../celltest/handover.go)
+  stop at every stage and cover late workers and calls, parked streams across
+  pages, rollback with closed events and a restore in between. Steps, timers
+  and effects stay with their processing ID.
+  [Further tests](../../celltest/handover_rules.go) refuse a split of a shared
+  timer, make the former owner finish pending skips and sends, and turn
+  optional work into required work and back. [Application
+  tests](../../tests/handover_test.go) run both releases side by side. The
+  [model](../../proofs/protocol/Handover.qnt) has a counterexample for each
+  check. [Waits for a View](../../internal/emission/handover_waits.go) move
+  with their handler ([tests](../../celltest/handover_waits.go),
+  [model](../../proofs/protocol/Dependencies.qnt)). A split cannot be joined
+  again.
 - [ ] §§6.1–6.2. [Tracked Action sends](../../effect.go) record a prepared
   command and [fence attempts](../../internal/cellstate/effect.go) with the
   delivery grant. The [pending index](../../internal/cellstate/pending.go)
@@ -91,17 +107,18 @@ The [Quint models](../../proofs/README.md) check separate assumptions.
   [application tests](../../tests/effect_test.go) lose both kinds of reply.
   [Action steps](../../action_step.go) preserve a typed choice under the
   processing ID. [Recovery tests](../../step_recovery_test.go) cover lost Ack.
-  Still cover the unacknowledged range for sends without a prior write,
-  administrative reconciliation and recovery of lost
-  evidence from outside the backup.
+  An operator can [reconcile a recorded send](../../internal/cellstate/reconcile.go)
+  of a paused Action, also [after a restore](../../celltest/reconcile.go).
+  [External evidence](../../recovery/restore_work.go) can restore the choice
+  and result together or [confirm a lost reply](../../tests/work_evidence_test.go).
+  Still cover sends without a prior write and destination erasure.
 - [ ] §6.3. [One transaction](../../internal/cellstate/timer.go) orders the
   changes of a timer by the versions of one stream and commits its firing.
   Actions own timers by [processing ID](../../group.go), and
   [reservations](../../timer.go) keep their identity after a restore.
   [Cell tests](../../celltest/timer.go) race firing, cancellation and
   replacement, and changes with a skip of their event, and [application tests](../../tests/timer_owner_test.go) lose
-  replies and rebook after a restore. Still move timers with their handler
-  between groups (§5.2).
+  replies and rebook after a restore.
 
 ## 3. Publication, erasure and recovery
 

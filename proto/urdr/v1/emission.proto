@@ -3,6 +3,7 @@ syntax = "proto3";
 package urdr.v1;
 
 import "google/protobuf/timestamp.proto";
+import "urdr/v1/group.proto";
 
 option go_package = "github.com/mashiro/urdr/gen/urdr/v1;urdrv1";
 
@@ -13,6 +14,11 @@ option go_package = "github.com/mashiro/urdr/gen/urdr/v1;urdrv1";
 // A change of a contract that has events is an operation: Begin closes the
 // affected events and finds the end of every shard, and Activate or Abort opens
 // them again. The Cell runs one operation at a time.
+//
+// An operation can also hand the work of Views and Actions over to other
+// contracts and owners. FreezeGroups then ends the grants of the former owners,
+// MoveGroups checks and copies what they leave, and Activate installs the new
+// owners together with the contract.
 service CellEmissionService {
   // ReadEmission returns the active contract with the source and its epoch.
   rpc ReadEmission(ReadEmissionRequest) returns (ReadEmissionResponse);
@@ -26,6 +32,15 @@ service CellEmissionService {
   // RebuildClaims records one page of the claims that the new rules make for
   // stored events. AlreadyExists when two streams claim one value.
   rpc RebuildClaims(RebuildClaimsRequest) returns (RebuildClaimsResponse);
+  // FreezeGroups stops new grants and renewals of the groups that the operation
+  // changes, and then ends their grants. FailedPrecondition while one of them
+  // has work to finish, an effect without a known outcome or a grant that has
+  // not expired: call it again. The operation goes back to CLOSED, and the
+  // groups go on, when their last worker left something to finish.
+  rpc FreezeGroups(FreezeGroupsRequest) returns (FreezeGroupsResponse);
+  // MoveGroups copies one page of what the frozen groups have parked and skipped
+  // to those that split off.
+  rpc MoveGroups(MoveGroupsRequest) returns (MoveGroupsResponse);
   // ActivateEmission makes the new contract the active one and opens its events.
   // FailedPrecondition while an owner still has events before the change.
   rpc ActivateEmission(ActivateEmissionRequest) returns (ActivateEmissionResponse);
@@ -131,7 +146,9 @@ message ClaimGeneration {
 // RequiredProcessing is work that the business cannot omit. It stays in the
 // contract when its handler is gone from the code, until an operation ends it.
 message RequiredProcessing {
-  // The View or Action that owns the work, and the contract it registered.
+  // The View or Action that owns the work, and the contract it registered. The
+  // contract is empty when the last owner went back to a release without the
+  // handler. Nobody may store the events then.
   string subscriber = 1;
   string contract_id = 2;
   // Empty for a View.
@@ -166,8 +183,12 @@ message EmissionOperation {
     STAGE_CLOSING = 1;
     // The events are closed after the cut.
     STAGE_CLOSED = 2;
-    STAGE_ACTIVATED = 3;
-    STAGE_ABORTED = 4;
+    // The groups get no new grants. Some that they have can still be valid.
+    STAGE_FREEZING = 3;
+    // No grant of the groups is valid any more.
+    STAGE_FROZEN = 4;
+    STAGE_ACTIVATED = 5;
+    STAGE_ABORTED = 6;
   }
   // The caller chooses the ID. It never starts another operation.
   string id = 1;
@@ -192,7 +213,31 @@ message EmissionOperation {
   repeated string draining = 11;
   // The contract version since the operation ended.
   uint64 version = 12;
+  repeated GroupMove groups = 13;
+  // Where MoveGroups goes on, and whether it is done.
+  string move_cursor = 14;
+  bool moved = 15;
   google.protobuf.Timestamp begun_at = 90;
+}
+
+// GroupChange is what becomes of the work of one View or Action.
+message GroupChange {
+  string subscriber = 1;
+  // The contract that the group has afterwards.
+  GroupContract contract = 2;
+  // The Actions that take over some of its processing IDs, with their progress.
+  // None of them may exist yet.
+  repeated NewGroup split = 3;
+}
+message NewGroup {
+  string subscriber = 1;
+  GroupContract contract = 2;
+}
+
+// GroupMove is a GroupChange with the contract that it replaces.
+message GroupMove {
+  GroupChange change = 1;
+  string from_contract_id = 2;
 }
 
 // EmissionState is one version of what writers may do. It never changes.
@@ -237,6 +282,7 @@ message BeginEmissionChangeRequest {
   // The obligations that the business ends. A handler that is gone from
   // declared does not end one.
   repeated EndedProcessing ended = 4;
+  repeated GroupChange groups = 5;
 }
 message EndedProcessing {
   string subscriber = 1;
@@ -274,6 +320,22 @@ message RebuildClaimsResponse {
   EmissionOperation operation = 1;
 }
 
+message FreezeGroupsRequest {
+  EmissionStage stage = 1;
+}
+message FreezeGroupsResponse {
+  EmissionOperation operation = 1;
+}
+
+message MoveGroupsRequest {
+  EmissionStage stage = 1;
+  // The cursor of the operation. Another one changes nothing.
+  string cursor = 2;
+}
+message MoveGroupsResponse {
+  EmissionOperation operation = 1;
+}
+
 message ActivateEmissionRequest {
   EmissionStage stage = 1;
 }
@@ -295,7 +357,8 @@ message ViewState {
   // The subscriber of the generation that may be public. The first one that the
   // Cell accepted is, until a switch activates another one.
   string serving = 2;
-  // The Actions that wait for the View, sorted. They never leave.
+  // The Actions with a handler that waits for the View, sorted. A handover
+  // changes them together with the contracts.
   repeated string dependents = 3;
   // The switch that runs.
   string operation_id = 4;

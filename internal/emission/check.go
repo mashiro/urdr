@@ -106,6 +106,8 @@ type typeRules struct {
 	claims    map[string]bool
 	allClosed bool
 	closed    map[int32]bool
+	// ownerless names the work that nobody can do for a case.
+	ownerless map[int32]string
 }
 
 // Compile prepares a stored version for the checks of every write.
@@ -113,7 +115,7 @@ func Compile(state *v.EmissionState, contract *v.EmissionContract) *Definition {
 	d := &Definition{State: state, Contract: contract, types: map[string]*typeRules{},
 		namespaces: map[string]bool{}, closed: map[string]bool{}, generation: map[string]uint64{}}
 	for _, t := range contract.GetTypes() {
-		r := &typeRules{governed: true, rules: Rules(t), cases: map[int32]string{}, claims: map[string]bool{}, closed: map[int32]bool{}}
+		r := &typeRules{governed: true, rules: Rules(t), cases: map[int32]string{}, claims: map[string]bool{}, closed: map[int32]bool{}, ownerless: map[int32]string{}}
 		for _, c := range t.GetCases() {
 			r.cases[c.GetNumber()] = c.GetName()
 		}
@@ -122,6 +124,15 @@ func Compile(state *v.EmissionState, contract *v.EmissionContract) *Definition {
 			d.namespaces[c.GetNamespace()] = true
 		}
 		d.types[t.GetStreamType()] = r
+	}
+	for _, w := range contract.GetRequired() {
+		if w.GetContractId() != "" || w.GetUntilOperation() != 0 {
+			continue
+		}
+		t := find(contract, w.GetStreamType())
+		for _, n := range numbers(t, closing(t, w.GetCases())) {
+			d.types[w.GetStreamType()].ownerless[n] = work(w)
+		}
 	}
 	for _, c := range state.GetClosed() {
 		r := d.types[c.GetStreamType()]
@@ -215,6 +226,9 @@ func (d *Definition) CheckDecision(epoch string, r *v.CommitDecisionRequest) err
 		}
 		if t.closed[e.GetEventNumber()] {
 			return closed("the event " + e.GetEventCase() + " of " + typ)
+		}
+		if w := t.ownerless[e.GetEventNumber()]; w != "" {
+			return Refused("the event %q of the stream type %q requires %s, which no release handles now: hand the group over to a release that has the handler, or end its work", e.GetEventCase(), typ, w)
 		}
 	}
 	return nil
@@ -353,7 +367,7 @@ func Missing(active, declared *v.EmissionContract) []string {
 		}
 	}
 	for _, r := range declared.GetRequired() {
-		if held(active, r) == nil {
+		if len(pending(active, r)) > 0 {
 			out = append(out, "the required processing of "+work(r))
 		}
 	}
@@ -361,12 +375,29 @@ func Missing(active, declared *v.EmissionContract) []string {
 	return out
 }
 
-// held returns the obligation that holds now for the same work.
-func held(c *v.EmissionContract, r *v.RequiredProcessing) *v.RequiredProcessing {
+// held returns the obligations that hold now for the same work. There can be
+// one for each operation that added cases, and one for what nobody handles.
+func held(c *v.EmissionContract, r *v.RequiredProcessing) []*v.RequiredProcessing {
+	var out []*v.RequiredProcessing
 	for _, a := range c.GetRequired() {
 		if a.GetUntilOperation() == 0 && sameWork(a, r) {
-			return a
+			out = append(out, a)
 		}
 	}
-	return nil
+	return out
+}
+
+// pending returns the cases of r that have no owner in the contract yet.
+func pending(c *v.EmissionContract, r *v.RequiredProcessing) []string {
+	cases := slices.Clone(r.GetCases())
+	for _, a := range held(c, r) {
+		if a.GetContractId() != "" {
+			cases = without(cases, a.GetCases())
+		}
+	}
+	return cases
+}
+
+func without(names, other []string) []string {
+	return slices.DeleteFunc(slices.Clone(names), func(name string) bool { return slices.Contains(other, name) })
 }

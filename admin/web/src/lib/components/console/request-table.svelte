@@ -41,6 +41,11 @@
 							{#if r.evidence}<span class="text-muted-foreground block max-w-[20rem] truncate text-xs" title={r.evidence}
 									>{r.evidence}</span
 								>{/if}
+						{:else if r.kind === RequestKind.RECONCILE_SEND}
+							Reconcile a send {#if r.position}<a class="link text-muted-foreground font-mono" href={links.event(r.position)}>{r.position}</a>{/if}
+							{#if r.evidence}<span class="text-muted-foreground block max-w-[20rem] truncate text-xs" title={r.evidence}
+									>{r.evidence}</span
+								>{/if}
 						{:else if r.kind === RequestKind.HANDLER_VERSION}
 							Handler version {count(r.handlerVersion)}
 						{:else}

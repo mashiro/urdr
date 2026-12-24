@@ -40,40 +40,45 @@ func (p PendingEffects) After(rec *v.ClusterRecord, result *v.RecordEffectRespon
 		}
 		return p, nil
 	}
-	next := maps.Clone(p)
 	if r.HasDecision() {
-		if !ok {
-			return nil, damagedEffects()
-		}
-		e.Sends--
-		if e.Sends == 0 {
-			delete(next, pos)
-			return next, nil
-		}
-	} else {
-		if e.Sends == math.MaxUint64 {
-			return nil, damagedEffects()
-		}
-		if next == nil {
-			next = PendingEffects{}
-		}
-		if e.Sends == 0 {
-			e.Since = time.Now().UTC()
-		}
-		e.Stream, e.Version = recordStream(rec), rec.GetVersion()
-		e.Sends++
+		return p.resolved(pos)
 	}
+	if e.Sends == math.MaxUint64 {
+		return nil, damagedEffects()
+	}
+	next := maps.Clone(p)
+	if next == nil {
+		next = PendingEffects{}
+	}
+	if e.Sends == 0 {
+		e.Since = time.Now().UTC()
+	}
+	e.Stream, e.Version = recordStream(rec), rec.GetVersion()
+	e.Sends++
 	next[pos] = e
 	// Bound the lane even if the destination never recovers. Finishing a
 	// send can always free capacity.
-	if !r.HasDecision() {
-		data, err := json.Marshal(next)
-		if err != nil {
-			return nil, err
-		}
-		if len(data) > 48<<10 {
-			return nil, connect.NewError(connect.CodeResourceExhausted, "resolve pending sends on this shard before starting more")
-		}
+	data, err := json.Marshal(next)
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > 48<<10 {
+		return nil, connect.NewError(connect.CodeResourceExhausted, "resolve pending sends on this shard before starting more")
+	}
+	return next, nil
+}
+
+// resolved returns the index after one send at the position got its decision.
+func (p PendingEffects) resolved(pos string) (PendingEffects, error) {
+	e, ok := p[pos]
+	if !ok || e.Sends == 0 {
+		return nil, damagedEffects()
+	}
+	next := maps.Clone(p)
+	if e.Sends--; e.Sends == 0 {
+		delete(next, pos)
+	} else {
+		next[pos] = e
 	}
 	return next, nil
 }

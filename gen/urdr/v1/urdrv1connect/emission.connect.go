@@ -36,6 +36,12 @@ const (
 	// CellEmissionServiceRebuildClaimsProcedure is the procedure name of the CellEmissionService's
 	// RebuildClaims RPC.
 	CellEmissionServiceRebuildClaimsProcedure = "/urdr.v1.CellEmissionService/RebuildClaims"
+	// CellEmissionServiceFreezeGroupsProcedure is the procedure name of the CellEmissionService's
+	// FreezeGroups RPC.
+	CellEmissionServiceFreezeGroupsProcedure = "/urdr.v1.CellEmissionService/FreezeGroups"
+	// CellEmissionServiceMoveGroupsProcedure is the procedure name of the CellEmissionService's
+	// MoveGroups RPC.
+	CellEmissionServiceMoveGroupsProcedure = "/urdr.v1.CellEmissionService/MoveGroups"
 	// CellEmissionServiceActivateEmissionProcedure is the procedure name of the CellEmissionService's
 	// ActivateEmission RPC.
 	CellEmissionServiceActivateEmissionProcedure = "/urdr.v1.CellEmissionService/ActivateEmission"
@@ -98,6 +104,20 @@ var (
 			StreamType: connect.StreamTypeUnary,
 			Schema:     v1.File_urdr_v1_emission_proto.Services().ByName("CellEmissionService").Methods().ByName("RebuildClaims"),
 			Procedure:  CellEmissionServiceRebuildClaimsProcedure,
+		}
+	})
+	cellEmissionServiceFreezeGroupsSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_urdr_v1_emission_proto.Services().ByName("CellEmissionService").Methods().ByName("FreezeGroups"),
+			Procedure:  CellEmissionServiceFreezeGroupsProcedure,
+		}
+	})
+	cellEmissionServiceMoveGroupsSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_urdr_v1_emission_proto.Services().ByName("CellEmissionService").Methods().ByName("MoveGroups"),
+			Procedure:  CellEmissionServiceMoveGroupsProcedure,
 		}
 	})
 	cellEmissionServiceActivateEmissionSpec = sync.OnceValue(func() connect.Spec {
@@ -193,6 +213,15 @@ type CellEmissionServiceClient interface {
 	// RebuildClaims records one page of the claims that the new rules make for
 	// stored events. AlreadyExists when two streams claim one value.
 	RebuildClaims(context.Context, *v1.RebuildClaimsRequest) (*v1.RebuildClaimsResponse, error)
+	// FreezeGroups stops new grants and renewals of the groups that the operation
+	// changes, and then ends their grants. FailedPrecondition while one of them
+	// has work to finish, an effect without a known outcome or a grant that has
+	// not expired: call it again. The operation goes back to CLOSED, and the
+	// groups go on, when their last worker left something to finish.
+	FreezeGroups(context.Context, *v1.FreezeGroupsRequest) (*v1.FreezeGroupsResponse, error)
+	// MoveGroups copies one page of what the frozen groups have parked and skipped
+	// to those that split off.
+	MoveGroups(context.Context, *v1.MoveGroupsRequest) (*v1.MoveGroupsResponse, error)
 	// ActivateEmission makes the new contract the active one and opens its events.
 	// FailedPrecondition while an owner still has events before the change.
 	ActivateEmission(context.Context, *v1.ActivateEmissionRequest) (*v1.ActivateEmissionResponse, error)
@@ -250,6 +279,15 @@ type CellEmissionServiceHandler interface {
 	// RebuildClaims records one page of the claims that the new rules make for
 	// stored events. AlreadyExists when two streams claim one value.
 	RebuildClaims(context.Context, *v1.RebuildClaimsRequest) (*v1.RebuildClaimsResponse, error)
+	// FreezeGroups stops new grants and renewals of the groups that the operation
+	// changes, and then ends their grants. FailedPrecondition while one of them
+	// has work to finish, an effect without a known outcome or a grant that has
+	// not expired: call it again. The operation goes back to CLOSED, and the
+	// groups go on, when their last worker left something to finish.
+	FreezeGroups(context.Context, *v1.FreezeGroupsRequest) (*v1.FreezeGroupsResponse, error)
+	// MoveGroups copies one page of what the frozen groups have parked and skipped
+	// to those that split off.
+	MoveGroups(context.Context, *v1.MoveGroupsRequest) (*v1.MoveGroupsResponse, error)
 	// ActivateEmission makes the new contract the active one and opens its events.
 	// FailedPrecondition while an owner still has events before the change.
 	ActivateEmission(context.Context, *v1.ActivateEmissionRequest) (*v1.ActivateEmissionResponse, error)
@@ -296,6 +334,8 @@ func RegisterCellEmissionServiceHandler(server *connect.Server, svc CellEmission
 		connect.Method{Spec: cellEmissionServiceExtendEmissionSpec(), Handler: adapter.extendEmission},
 		connect.Method{Spec: cellEmissionServiceBeginEmissionChangeSpec(), Handler: adapter.beginEmissionChange},
 		connect.Method{Spec: cellEmissionServiceRebuildClaimsSpec(), Handler: adapter.rebuildClaims},
+		connect.Method{Spec: cellEmissionServiceFreezeGroupsSpec(), Handler: adapter.freezeGroups},
+		connect.Method{Spec: cellEmissionServiceMoveGroupsSpec(), Handler: adapter.moveGroups},
 		connect.Method{Spec: cellEmissionServiceActivateEmissionSpec(), Handler: adapter.activateEmission},
 		connect.Method{Spec: cellEmissionServiceAbortEmissionSpec(), Handler: adapter.abortEmission},
 		connect.Method{Spec: cellEmissionServiceReadViewSpec(), Handler: adapter.readView},
@@ -327,6 +367,14 @@ func (UnimplementedCellEmissionServiceHandler) BeginEmissionChange(context.Conte
 
 func (UnimplementedCellEmissionServiceHandler) RebuildClaims(context.Context, *v1.RebuildClaimsRequest) (*v1.RebuildClaimsResponse, error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.CellEmissionService.RebuildClaims is not implemented")
+}
+
+func (UnimplementedCellEmissionServiceHandler) FreezeGroups(context.Context, *v1.FreezeGroupsRequest) (*v1.FreezeGroupsResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.CellEmissionService.FreezeGroups is not implemented")
+}
+
+func (UnimplementedCellEmissionServiceHandler) MoveGroups(context.Context, *v1.MoveGroupsRequest) (*v1.MoveGroupsResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.CellEmissionService.MoveGroups is not implemented")
 }
 
 func (UnimplementedCellEmissionServiceHandler) ActivateEmission(context.Context, *v1.ActivateEmissionRequest) (*v1.ActivateEmissionResponse, error) {
@@ -404,6 +452,22 @@ func (c *cellEmissionServiceClient) BeginEmissionChange(ctx context.Context, req
 func (c *cellEmissionServiceClient) RebuildClaims(ctx context.Context, req *v1.RebuildClaimsRequest) (*v1.RebuildClaimsResponse, error) {
 	var res v1.RebuildClaimsResponse
 	if err := c.client.CallUnary(ctx, cellEmissionServiceRebuildClaimsSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *cellEmissionServiceClient) FreezeGroups(ctx context.Context, req *v1.FreezeGroupsRequest) (*v1.FreezeGroupsResponse, error) {
+	var res v1.FreezeGroupsResponse
+	if err := c.client.CallUnary(ctx, cellEmissionServiceFreezeGroupsSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *cellEmissionServiceClient) MoveGroups(ctx context.Context, req *v1.MoveGroupsRequest) (*v1.MoveGroupsResponse, error) {
+	var res v1.MoveGroupsResponse
+	if err := c.client.CallUnary(ctx, cellEmissionServiceMoveGroupsSpec(), req, &res); err != nil {
 		return nil, err
 	}
 	return &res, nil
@@ -541,6 +605,30 @@ func (h cellEmissionServiceHandler) rebuildClaims(ctx context.Context, _ connect
 		return err
 	}
 	res, err := h.svc.RebuildClaims(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h cellEmissionServiceHandler) freezeGroups(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.FreezeGroupsRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.FreezeGroups(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h cellEmissionServiceHandler) moveGroups(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.MoveGroupsRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.MoveGroups(ctx, &req)
 	if err != nil {
 		return err
 	}

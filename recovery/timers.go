@@ -4,17 +4,14 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
-	"path/filepath"
 	"strings"
 	"unicode/utf8"
 
 	"connectrpc.com/connect/v2"
-	"github.com/google/uuid"
 
 	"github.com/mashiro/urdr/store"
 )
@@ -152,21 +149,8 @@ func (f TimerFact) validate() error {
 }
 
 // Identity creates the ID with the first call.
-func (d TimerDirectory) Identity(ctx context.Context) (id string, err error) {
-	err = d.with(ctx, func(root *os.Root) error {
-		if found, err := readTimerFile(root, ledgerKey, &id); found || err != nil {
-			return err
-		}
-		if err := writeTimerFile(root, ledgerKey, uuid.NewString()); err != nil && !errors.Is(err, fs.ErrExist) {
-			return err
-		}
-		_, err := readTimerFile(root, ledgerKey, &id)
-		return err
-	})
-	if err == nil && id == "" {
-		err = damagedTimer()
-	}
-	return id, err
+func (d TimerDirectory) Identity(ctx context.Context) (string, error) {
+	return ledgerIdentity(ctx, string(d))
 }
 
 // ReserveTimer implements TimerLedger.
@@ -174,7 +158,7 @@ func (d TimerDirectory) ReserveTimer(ctx context.Context, r TimerRecord) error {
 	if err := r.validate(); err != nil {
 		return err
 	}
-	return d.with(ctx, func(root *os.Root) error {
+	return withLedger(ctx, string(d), func(root *os.Root) error {
 		return putTimer(root, timerKey(r.Source, r.Operation), timerEntry{Record: r})
 	})
 }
@@ -184,10 +168,10 @@ func (d TimerDirectory) RecordTimer(ctx context.Context, source, operation strin
 	if err := f.validate(); err != nil {
 		return err
 	}
-	return d.with(ctx, func(root *os.Root) error {
+	return withLedger(ctx, string(d), func(root *os.Root) error {
 		key := timerKey(source, operation)
 		var e timerEntry
-		found, err := readTimerFile(root, key, &e)
+		found, err := readLedgerFile(root, key, &e)
 		if err != nil {
 			return err
 		}
@@ -200,7 +184,7 @@ func (d TimerDirectory) RecordTimer(ctx context.Context, source, operation strin
 
 // Timer implements TimerLedger.
 func (d TimerDirectory) Timer(ctx context.Context, source, operation string) (h *TimerHistory, err error) {
-	err = d.with(ctx, func(root *os.Root) error {
+	err = withLedger(ctx, string(d), func(root *os.Root) error {
 		h, err = readTimer(root, timerKey(source, operation))
 		return err
 	})
@@ -210,7 +194,7 @@ func (d TimerDirectory) Timer(ctx context.Context, source, operation string) (h 
 // VisitTimers implements TimerLedger. A command that is scheduled during the
 // scan can be missing.
 func (d TimerDirectory) VisitTimers(ctx context.Context, visit func(TimerHistory) error) error {
-	return d.with(ctx, func(root *os.Root) error {
+	return withLedger(ctx, string(d), func(root *os.Root) error {
 		entries, err := fs.ReadDir(root.FS(), ".")
 		if err != nil {
 			return err
@@ -247,28 +231,13 @@ func (d TimerDirectory) VisitTimers(ctx context.Context, visit func(TimerHistory
 	})
 }
 
-func (d TimerDirectory) with(ctx context.Context, use func(*os.Root) error) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if !filepath.IsAbs(string(d)) {
-		return connect.NewError(connect.CodeInvalidArgument, "need an absolute directory for the timer ledger")
-	}
-	root, err := os.OpenRoot(string(d))
-	if err != nil {
-		return err
-	}
-	defer func() { _ = root.Close() }()
-	return use(root)
-}
-
 func damagedTimer() error {
 	return connect.NewError(connect.CodeDataLoss, "damaged entry in the timer ledger")
 }
 
 func readTimer(root *os.Root, key string) (*TimerHistory, error) {
 	var e timerEntry
-	found, err := readTimerFile(root, key, &e)
+	found, err := readLedgerFile(root, key, &e)
 	if err != nil || !found {
 		return nil, err
 	}
@@ -278,7 +247,7 @@ func readTimer(root *os.Root, key string) (*TimerHistory, error) {
 	h := &TimerHistory{TimerRecord: e.Record}
 	for _, step := range []TimerStep{TimerBooked, TimerCanceled, TimerFired, TimerDecided} {
 		var e timerEntry
-		found, err := readTimerFile(root, key+timerFiles[step], &e)
+		found, err := readLedgerFile(root, key+timerFiles[step], &e)
 		if err != nil {
 			return nil, err
 		}
@@ -307,12 +276,12 @@ func readTimer(root *os.Root, key string) (*TimerHistory, error) {
 // putTimer writes an entry once. An equal one that is there already is durable
 // when the call returns.
 func putTimer(root *os.Root, key string, e timerEntry) error {
-	err := writeTimerFile(root, key, e)
+	err := writeLedgerFile(root, key, e)
 	if !errors.Is(err, fs.ErrExist) {
 		return err
 	}
 	var old timerEntry
-	if found, err := readTimerFile(root, key, &old); err != nil {
+	if found, err := readLedgerFile(root, key, &old); err != nil {
 		return err
 	} else if !found {
 		return damagedTimer()
@@ -321,58 +290,4 @@ func putTimer(root *os.Root, key string, e timerEntry) error {
 		return connect.NewError(connect.CodeAlreadyExists, "the timer ledger already has something else about the scheduled command")
 	}
 	return nil
-}
-
-// writeTimerFile publishes a complete file in one step and syncs the directory,
-// also when the file is there already. A crash can leave a temporary file, which
-// readers ignore.
-func writeTimerFile(root *os.Root, key string, value any) error {
-	data, err := json.Marshal(value)
-	if err != nil {
-		return err
-	}
-	sum := sha256.Sum256(data)
-	temp := ".pending-" + uuid.NewString()
-	f, err := root.OpenFile(temp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = root.Remove(temp) }()
-	if _, err = f.Write(append(sum[:], data...)); err == nil {
-		err = f.Sync()
-	}
-	if err = errors.Join(err, f.Close()); err != nil {
-		return err
-	}
-	linked := root.Link(temp, key)
-	if linked != nil && !errors.Is(linked, fs.ErrExist) {
-		return linked
-	}
-	dir, err := root.Open(".")
-	if err != nil {
-		return err
-	}
-	defer func() { _ = dir.Close() }()
-	if err := dir.Sync(); err != nil {
-		return err
-	}
-	return linked
-}
-
-func readTimerFile(root *os.Root, key string, value any) (bool, error) {
-	b, err := root.ReadFile(key)
-	if errors.Is(err, fs.ErrNotExist) {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	if len(b) <= sha256.Size {
-		return false, damagedTimer()
-	}
-	sum := sha256.Sum256(b[sha256.Size:])
-	if !bytes.Equal(sum[:], b[:sha256.Size]) || json.Unmarshal(b[sha256.Size:], value) != nil {
-		return false, damagedTimer()
-	}
-	return true, nil
 }
