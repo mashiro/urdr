@@ -167,6 +167,8 @@ func (w *trackedWait[Tx]) judge(results map[string]map[string]ViewResult, positi
 		switch known[position] {
 		case ViewApplied:
 			return viewLook{status: AppliedAll}
+		case ViewErased:
+			return viewLook{status: AppliedDeleted}
 		case ViewOmitted:
 		default:
 			out.status = AppliedWaiting

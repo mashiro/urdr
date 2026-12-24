@@ -25,8 +25,8 @@ import (
 // the Cell's.
 //
 // The evidence of an event is one record under the View's name, the ID of its
-// generation and the event's position. It says ViewApplied or ViewOmitted and
-// never changes. Keep it as long as the generation.
+// generation and the event's position. It says ViewApplied or ViewOmitted, and only
+// an erasure of the stream changes it. Keep it as long as the generation.
 type ViewStore[Tx any] interface {
 	// Transact runs fn in one transaction. It commits when fn returns nil and
 	// otherwise rolls back and returns an error that wraps fn's. It may run fn
@@ -162,6 +162,9 @@ const (
 	ViewApplied ViewResult = iota + 1
 	// ViewOmitted says that the update will never commit.
 	ViewOmitted
+	// ViewErased says that the stream of the event was erased from the tables of
+	// the View. It replaces any other result, and nothing replaces it.
+	ViewErased
 )
 
 // ViewEvidence is what a ViewStore knows about a generation.

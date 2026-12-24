@@ -44,11 +44,21 @@ CREATE TABLE IF NOT EXISTS urdr_view_generations (
     PRIMARY KEY (view, generation)
 );
 
--- The final result of each event. A row never changes.
+-- The erasures that the tables of each View have taken in. A restore of this
+-- database loses the later ones, which then have to be applied again.
+CREATE TABLE IF NOT EXISTS urdr_view_erasures (
+    view text COLLATE "C" NOT NULL,
+    epoch text COLLATE "C" NOT NULL,
+    operation text COLLATE "C" NOT NULL,
+    PRIMARY KEY (view, epoch, operation)
+);
+
+-- The final result of each event. Only an erasure of its stream changes a row,
+-- which then stays, so that a late update does not bring the stream back.
 CREATE TABLE IF NOT EXISTS urdr_view_results (
     view text COLLATE "C" NOT NULL,
     generation_id text COLLATE "C" NOT NULL,
     position text COLLATE "C" NOT NULL,
-    result text NOT NULL CHECK (result IN ('applied', 'omitted')),
+    result text NOT NULL CHECK (result IN ('applied', 'omitted', 'erased')),
     PRIMARY KEY (view, generation_id, position)
 );

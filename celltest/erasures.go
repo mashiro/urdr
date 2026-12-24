@@ -326,9 +326,14 @@ func checkErasureUnfinished(t *testing.T, e *erasureCell) {
 	e.want("an erasure without required processing", second(e.beginErasure("one", "a", ignore("ship"))), refused)
 	e.must(e.commitAt("a", paid))
 
-	e.mustBeginErasure("one", "a", ignore("mail"), func(r *v.BeginErasureRequest) { r.SetSubscribers([]string{"new"}) })
+	// It could not start during the erasure, so nobody would ever be done.
+	e.want("an erasure that waits for a subscriber without a start", second(e.beginErasure("one", "a", func(r *v.BeginErasureRequest) { r.SetSubscribers([]string{"new", "ship"}) })), func(err error) bool {
+		return emission.IsDraining(err) && strings.Contains(err.Error(), "new") && !strings.Contains(err.Error(), "ship")
+	})
+	e.must(e.commitAt("a", paid)) // The refusal has closed nothing.
+	e.mustBeginErasure("one", "a", ignore("mail", "new"), func(r *v.BeginErasureRequest) { r.SetSubscribers([]string{"new", "ship"}) })
 	e.want("a decision", e.decide("one"), func(err error) bool {
-		return emission.IsDraining(err) && strings.Contains(err.Error(), "new") && strings.Contains(err.Error(), "ship") && !strings.Contains(err.Error(), "mail")
+		return emission.IsDraining(err) && strings.Contains(err.Error(), "ship") && !strings.Contains(err.Error(), "mail")
 	})
 	e.must(e.abortErasure("one"))
 	e.must(e.release("one"))

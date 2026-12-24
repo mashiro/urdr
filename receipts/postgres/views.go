@@ -32,7 +32,10 @@ var ViewSchema string
 //	list := urdr.NewTrackedView(app, "order-list", "v1", views)
 type Views struct{ pool *pgxpool.Pool }
 
-var _ urdr.ViewOmissionStore[pgx.Tx] = (*Views)(nil)
+var (
+	_ urdr.ViewOmissionStore[pgx.Tx] = (*Views)(nil)
+	_ urdr.ViewErasureStore[pgx.Tx]  = (*Views)(nil)
+)
 
 // NewViews returns the evidence in the tables of ViewSchema, which the pool's
 // search path must find.
@@ -225,6 +228,26 @@ func (s *Views) Omit(ctx context.Context, tx pgx.Tx, g urdr.ViewGeneration, posi
 	return viewResult(stored)
 }
 
+// Erase marks the positions as erased in every generation of the View. Lock keeps
+// out the updates that could claim one of them meanwhile.
+func (s *Views) Erase(ctx context.Context, tx pgx.Tx, view string, e urdr.ViewErasure) (generations []urdr.ViewGeneration, done bool, err error) {
+	recorded, err := tx.Exec(ctx, `INSERT INTO urdr_view_erasures (view, epoch, operation) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING`, view, e.Epoch, e.Operation)
+	if err != nil || recorded.RowsAffected() == 0 {
+		return nil, err == nil, err
+	}
+	if _, err := tx.Exec(ctx, `INSERT INTO urdr_view_results (view, generation_id, position, result)
+		SELECT $1, g.id, p.position, $3 FROM urdr_view_generations g, unnest($2::text[]) AS p (position) WHERE g.view = $1
+		ON CONFLICT (view, generation_id, position) DO UPDATE SET result = excluded.result`, view, e.Positions, resultNames[urdr.ViewErased]); err != nil {
+		return nil, false, err
+	}
+	rows, err := tx.Query(ctx, `SELECT view, generation, id, source, epoch, contract FROM urdr_view_generations WHERE view = $1 ORDER BY generation`, view)
+	if err != nil {
+		return nil, false, err
+	}
+	generations, err = pgx.CollectRows(rows, pgx.RowToStructByPos[urdr.ViewGeneration])
+	return generations, false, err
+}
+
 // Evidence reads the epoch of own's source, the View's public generation, the
 // generation of own's name and the results of the positions.
 func (s *Views) Evidence(ctx context.Context, tx pgx.Tx, own urdr.ViewGeneration, positions []string) (urdr.ViewEvidence, error) {
@@ -262,7 +285,7 @@ func (s *Views) Evidence(ctx context.Context, tx pgx.Tx, own urdr.ViewGeneration
 	return e, err
 }
 
-var resultNames = map[urdr.ViewResult]string{urdr.ViewApplied: "applied", urdr.ViewOmitted: "omitted"}
+var resultNames = map[urdr.ViewResult]string{urdr.ViewApplied: "applied", urdr.ViewOmitted: "omitted", urdr.ViewErased: "erased"}
 
 func viewResult(stored string) (urdr.ViewResult, error) {
 	for result, name := range resultNames {

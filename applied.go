@@ -229,6 +229,8 @@ func judge(positions []string, results map[string]ViewResult, passed bool) Appli
 	for _, pos := range positions {
 		switch results[pos] {
 		case ViewApplied:
+		case ViewErased:
+			return AppliedDeleted
 		case ViewOmitted:
 			if status != AppliedLost {
 				status = AppliedOmitted

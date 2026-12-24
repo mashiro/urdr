@@ -216,6 +216,16 @@ func (s *Service) BeginErasure(ctx context.Context, r *v.BeginErasureRequest) (*
 		if i := slices.IndexFunc(all.GetRunning(), func(r *v.RunningErasure) bool { return refOf(r) == ref }); i >= 0 {
 			return conflict("the operation %q erases the stream %s already", all.GetRunning()[i].GetOperationId(), ref)
 		}
+		followers, err := tx.Followers(ref)
+		if err != nil {
+			return err
+		}
+		// Nobody can start during the operation, so it would never end.
+		for _, name := range r.GetSubscribers() {
+			if !slices.Contains(followers, name) && !slices.Contains(r.GetIgnoredSubscribers(), name) {
+				return undrained("%q has not started yet, and could not start during the erasure: start it first", name)
+			}
+		}
 		for _, need := range contract.GetRequired() {
 			if need.GetStreamType() == ref.Type && need.GetUntilOperation() == 0 && slices.Contains(r.GetIgnoredSubscribers(), need.GetSubscriber()) {
 				return conflict("%s is required, so the erasure cannot ignore it", work(need))

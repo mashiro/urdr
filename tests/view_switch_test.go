@@ -155,7 +155,8 @@ func TestAViewSwitchesWhileItsStreamsGoOn(t *testing.T) {
 		run(t, r.app)
 		var writers sync.WaitGroup
 		stop := make(chan struct{})
-		var deposits, closed atomic.Int64
+		var deposits atomic.Int64
+		compared := 0
 		last := make([]string, 3)
 		for w := range last {
 			writers.Go(func() {
@@ -176,7 +177,6 @@ func TestAViewSwitchesWhileItsStreamsGoOn(t *testing.T) {
 							return
 						}
 					case connect.CodeOf(err) == connect.CodeUnavailable:
-						closed.Add(1)
 						if _, err := r.withdraw.Execute(ctx, testv1.WithdrawRequest_builder{AccountId: id, Amount: 0}.Build()); err != nil {
 							t.Error("another event was held back:", err)
 							return
@@ -192,7 +192,14 @@ func TestAViewSwitchesWhileItsStreamsGoOn(t *testing.T) {
 		for i, to := range []string{"v2", "v1", "v2"} { // There, back and there again.
 			id := fmt.Sprint("switch-", i)
 			op := r.begin(t, id, to)
-			if err := op.Complete(ctx, sameTotals); err != nil {
+			if err := op.Complete(ctx, func(ctx context.Context, tx pgx.Tx) error {
+				// Nothing new reaches the generations that are being compared.
+				if _, err := r.deposit.Execute(ctx, depositReq("0", 2)); connect.CodeOf(err) != connect.CodeUnavailable {
+					t.Error("a deposit during the comparison:", err)
+				}
+				compared++
+				return sameTotals(ctx, tx)
+			}); err != nil {
 				t.Fatal(err)
 			}
 			if err := op.Complete(ctx, sameTotals); err != nil {
@@ -207,8 +214,8 @@ func TestAViewSwitchesWhileItsStreamsGoOn(t *testing.T) {
 		}
 		close(stop)
 		writers.Wait()
-		if closed.Load() == 0 {
-			t.Error("no deposit met the closed event, so the test shows nothing")
+		if compared < 3 {
+			t.Error("the generations were compared", compared, "times")
 		}
 		final := r.put(t, "0", 5)
 		for _, token := range append(last, final) {
