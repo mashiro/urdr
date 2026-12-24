@@ -18,8 +18,8 @@ func TestPositionKeepsAnyOrderKey(t *testing.T) {
 		{Source: "orders", Shard: 0, Key: "\x00"},
 		{Source: "日本", Shard: 255, Key: strings.Repeat("\xff", 12)},
 		{Source: "a", Shard: 256, Key: "7:19"},
-		{Source: "a", Shard: 70_000, Key: strings.Repeat("k", 4096)},
-		{Source: "a", Shard: math.MaxInt32, Key: "/%.\n"},
+		{Source: strings.Repeat("s", store.MaxSource), Shard: store.MaxShards - 1, Key: strings.Repeat("k", store.MaxKey)},
+		{Source: "a", Shard: store.MaxShards - 1, Key: "/%.\n"},
 	} {
 		value := want.String()
 		if seen[value] {
@@ -71,7 +71,33 @@ func TestPositionRefusesDamage(t *testing.T) {
 	refuse("another source", other[:strings.LastIndexByte(other, '.')]+value[strings.LastIndexByte(value, '.'):])
 	refuse("no source", store.Position{Shard: 1, Key: "a"}.String())
 	refuse("no shard", store.Position{Source: "shop", Shard: -1, Key: "a"}.String())
-	refuse("shard too large", store.Position{Source: "shop", Shard: math.MaxInt32 + 1, Key: "a"}.String())
+	refuse("shard too large", store.Position{Source: "shop", Shard: store.MaxShards, Key: "a"}.String())
+	refuse("shard beyond any number", store.Position{Source: "shop", Shard: math.MaxInt, Key: "a"}.String())
+	refuse("key too long", store.Position{Source: "shop", Key: strings.Repeat("k", store.MaxKey+1)}.String())
+	refuse("source too long", store.Position{Source: strings.Repeat("s", store.MaxSource+1), Key: "a"}.String())
 	refuse("former format", "s1."+base64.RawURLEncoding.EncodeToString([]byte("shop"))+"."+base64.RawURLEncoding.EncodeToString([]byte("3:42")))
 	refuse("text", "3:42")
+}
+
+// A position is a part of keys that have limits of their own: a receipt is one
+// entry of a PostgreSQL index, and the state key of a step also holds the names
+// of the reactor and of the step.
+func TestTheLongestPositionFitsTheKeysThatHoldOne(t *testing.T) {
+	const indexEntry = 2704 - 16 // PostgreSQL allows so much, with a tuple header.
+	longest := store.Position{Source: strings.Repeat("s", store.MaxSource), Shard: store.MaxShards - 1, Key: strings.Repeat("k", store.MaxKey)}.String()
+	if step := len("step///") + 512 + len(longest) + store.MaxStepName; step > indexEntry {
+		t.Errorf("the state key of a step has up to %d bytes, and an index entry %d", step, indexEntry)
+	}
+}
+
+// Text from a client is refused before it is decoded.
+func TestParsePositionDoesNotDecodeLongText(t *testing.T) {
+	long := store.Position{Source: "shop", Key: strings.Repeat("k", 1<<20)}.String()
+	if n := testing.AllocsPerRun(10, func() {
+		if _, err := store.ParsePosition(long); err == nil {
+			t.Error("accepted a key of 1 MiB")
+		}
+	}); n > 2 {
+		t.Errorf("refusing long text allocates %v times", n)
+	}
 }

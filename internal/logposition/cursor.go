@@ -50,7 +50,7 @@ func (l Log) DecodeCursor(cursor string) (map[int]string, error) {
 		}
 		body = body[n:]
 		size, n := binary.Uvarint(body)
-		if n <= 0 || size == 0 || size > uint64(len(body)-n) {
+		if n <= 0 || size == 0 || size > uint64(min(len(body)-n, store.MaxKey)) {
 			return nil, invalid
 		}
 		out[int(shard)] = store.Position{Source: source, Shard: int(shard), Key: string(body[n : n+int(size)])}.String()

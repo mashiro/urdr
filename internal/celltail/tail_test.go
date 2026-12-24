@@ -16,7 +16,7 @@ import (
 )
 
 // sparseLog is a log of a store that does not exist. Its keys have gaps and
-// different lengths, and it has more shards than fit in an int16.
+// different lengths, and it has the most shards.
 type sparseLog struct {
 	logposition.Log
 	keys map[int][]string
@@ -24,7 +24,7 @@ type sparseLog struct {
 	cuts func([]*v.ReplayCut)
 }
 
-const farShard = 40_000
+const farShard = store.MaxShards - 1
 
 func newSparseLog() *sparseLog {
 	return &sparseLog{Log: logposition.New("shop", farShard+1), keys: map[int][]string{

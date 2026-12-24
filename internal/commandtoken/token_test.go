@@ -15,7 +15,7 @@ import (
 func ranges(source string) []commandtoken.Range {
 	return []commandtoken.Range{
 		commandtoken.Appended(store.StreamRef{Type: "cart", ID: "a"}, 3, 2, store.Position{Source: source, Key: "0:7"}.String()),
-		commandtoken.Appended(store.StreamRef{Type: "stock", ID: "日本"}, 1, 1, store.Position{Source: source, Shard: 70_000, Key: strings.Repeat("\xff", 300)}.String()),
+		commandtoken.Appended(store.StreamRef{Type: "stock", ID: "日本"}, 1, 1, store.Position{Source: source, Shard: store.MaxShards - 1, Key: strings.Repeat("\xff", store.MaxKey)}.String()),
 	}
 }
 

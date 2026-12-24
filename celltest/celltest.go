@@ -3,6 +3,7 @@ package celltest
 
 import (
 	"context"
+	"crypto/rand"
 	"fmt"
 	"strings"
 	"testing"
@@ -13,6 +14,8 @@ import (
 	"connectrpc.com/connect/v2"
 	"github.com/mashiro/urdr"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/internal/cellstate"
+	"github.com/mashiro/urdr/internal/logposition"
 	"github.com/mashiro/urdr/internal/testutil/tokens"
 	"github.com/mashiro/urdr/store"
 )
@@ -80,8 +83,9 @@ func checkBasic(t *testing.T, c urdr.Cell) {
 	if err := c.Check(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if c.Shards() < 1 {
-		t.Fatal("no shards")
+	// An HTTP client refuses a Cell that is beyond the limits of a position.
+	if log, err := logposition.Parse(c.PositionInfo()); err != nil || log.Shards() != c.Shards() {
+		t.Fatalf("the Cell has %d shards and describes them as %v, %v", c.Shards(), c.PositionInfo(), err)
 	}
 	t.Run("limits", func(t *testing.T) { checkLimits(t, c) })
 	ev := v.DecidedEvent_builder{EventCase: "added", Data: []byte{1}}.Build()
@@ -198,7 +202,7 @@ func checkKeys(t *testing.T, c urdr.Cell) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, key := range []string{at.Key[:len(at.Key)-1], at.Key + "\x00", "key", strings.Repeat("\xff", 400)} {
+	for _, key := range []string{at.Key[:len(at.Key)-1], at.Key + "\x00", "key", strings.Repeat("\xff", store.MaxKey)} {
 		bad := at
 		bad.Key = key
 		if j, err := c.ShardOf(bad.String()); key != "" && (err != nil || j != at.Shard) {
@@ -225,7 +229,7 @@ func checkKeys(t *testing.T, c urdr.Cell) {
 		}
 	}
 	// An event can be caused by one of any other storage.
-	cause := store.Position{Source: "another storage", Shard: 1 << 20, Key: strings.Repeat("\xff\x00", 200)}.String()
+	cause := store.Position{Source: strings.Repeat("s", store.MaxSource), Shard: store.MaxShards - 1, Key: strings.Repeat("\xff", store.MaxKey)}.String()
 	out, err := c.CommitDecision(ctx, v.CommitDecisionRequest_builder{StreamType: "caused", StreamId: "a", Command: "add", CommandId: "k", CausedBy: cause, Events: added}.Build())
 	if err != nil {
 		t.Fatal(err)
@@ -233,6 +237,14 @@ func checkKeys(t *testing.T, c urdr.Cell) {
 	got, err := c.ReadEvent(ctx, v.ReadEventRequest_builder{Position: tokens.End(t, out.GetToken())}.Build())
 	if err != nil || got.GetRecord().GetCausedBy() != cause {
 		t.Errorf("the cause became %q, %v; want %q", got.GetRecord().GetCausedBy(), err, cause)
+	}
+	// Random bytes, so that a storage cannot make the key smaller.
+	key := make([]byte, store.MaxKey)
+	_, _ = rand.Read(key)
+	longest := store.Position{Source: strings.Repeat(rand.Text(), store.MaxSource)[:store.MaxSource], Shard: store.MaxShards - 1, Key: string(key)}.String()
+	step := cellstate.StepPrefix(strings.Repeat("r", 512), longest) + strings.Repeat("s", store.MaxStepName)
+	if err := cellstate.Apply(ctx, c, 0, cellstate.Put(step, true, 0)); err != nil {
+		t.Errorf("the state key of a step with %d bytes: %v", len(step), err)
 	}
 }
 

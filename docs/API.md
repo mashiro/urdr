@@ -1099,6 +1099,13 @@ and the application suite in `tests/` for each adapter.
   by byte in the order of its events. There is no global event order. An
   adapter chooses its keys and its number of shards. Keys can have gaps and
   different lengths, and no code outside the adapter depends on them.
+- Every log has at most `store.MaxShards` (1024) shards, because workers and
+  operator lists visit each shard and a cursor can hold a position for each. A
+  source has at most `store.MaxSource` (512) bytes and a key at most
+  `store.MaxKey` (255). The longest position then has about 1,000 characters.
+  With the names of a reactor and a step, it still fits an index entry of
+  PostgreSQL, which holds at most 2,704 bytes. A client refuses a Cell or a
+  position beyond these limits. An adapter can have lower ones.
 - An adapter converts its keys and checks their size and range itself. It
   refuses a position with a key that it could not have issued with
   `InvalidArgument`, wherever a request uses one. It must accept
