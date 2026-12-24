@@ -10,6 +10,7 @@ import (
 	"go.opentelemetry.io/otel/metric"
 
 	"github.com/mashiro/urdr/internal/adminsvc"
+	"github.com/mashiro/urdr/internal/cellstate"
 )
 
 // Status summarizes the lag, failures, pauses, and overdue schedules of an App.
@@ -45,6 +46,33 @@ type Progress struct {
 	Paused  bool
 	// HandlerVersion is the version that receives events (WithHandlerVersion).
 	HandlerVersion uint64
+	Outstanding
+}
+
+// Outstanding tells what a reactor has not resolved, across all shards. The
+// times are zero when there is nothing.
+type Outstanding struct {
+	// Oldest is the position of the oldest event that is not resolved: one that
+	// the reactor has not passed, or one that waits in a parked stream. It was
+	// stored at OldestAt. Lag is its age.
+	Oldest   string
+	OldestAt time.Time
+	// FullShards have as many parked streams as WithMaxParked allows, so the
+	// next failure stops the shard. The first of them has since FullSince.
+	FullShards int
+	FullSince  time.Time
+	// Waiting is how many events wait for a View and did not fail.
+	Waiting      int
+	WaitingSince time.Time
+	// UnknownSends is how many tracked sends have no recorded decision. That
+	// includes the ones on their way. UnknownSince is when the first of them
+	// began, or one before it for the same event.
+	UnknownSends uint64
+	UnknownSince time.Time
+	// OperatorSkips is how many events an operator skipped and an
+	// acknowledgement has passed. A skip that has not taken effect, one after
+	// WithGiveUpAfter and an update that turned out to be applied do not count.
+	OperatorSkips uint64
 }
 
 // Status reads aggregate progress across all shards from storage.
@@ -71,7 +99,7 @@ func (a *App) cellProgress(ctx context.Context) ([]adminsvc.Progress, error) {
 	}
 	out := make([]adminsvc.Progress, len(ps))
 	for i, p := range ps {
-		out[i] = adminsvc.Progress{Source: p.Source, Name: p.Name, TotalEvents: p.TotalEvents, Behind: p.Behind, Lag: p.Lag, Paused: p.Paused, Parked: p.Parked, HandlerVersion: p.HandlerVersion}
+		out[i] = adminsvc.Progress{Source: p.Source, Name: p.Name, TotalEvents: p.TotalEvents, Behind: p.Behind, Lag: p.Lag, Paused: p.Paused, Parked: p.Parked, HandlerVersion: p.HandlerVersion, Standing: cellstate.Standing(p.Outstanding)}
 		if p.Stopped {
 			out[i].Halt(p.Err)
 		}
@@ -91,6 +119,7 @@ func progresses(ps []adminsvc.Progress) []Progress {
 			Parked:         p.Parked,
 			Paused:         p.Paused,
 			HandlerVersion: p.HandlerVersion,
+			Outstanding:    Outstanding(p.Standing),
 		}
 		if f := p.Failure; f.Name != "" {
 			out[i].Err = errors.New(f.Error)

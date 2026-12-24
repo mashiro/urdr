@@ -164,6 +164,7 @@ func progressMessages(ps []Progress) []*urdrv1.Progress {
 			b.Since, b.UpdatedAt = timestamppb.New(f.Since), timestamppb.New(f.UpdatedAt)
 		}
 		out[i] = b.Build()
+		p.Describe(out[i])
 	}
 	return out
 }
@@ -691,6 +692,7 @@ type Progress struct {
 	Failing        string
 	Paused         bool
 	HandlerVersion uint64
+	cellstate.Standing
 }
 
 func (s *Service) readEvent(ctx context.Context, reader Events, r store.Record) (*urdrv1.AdminEvent, error) {

@@ -11,6 +11,7 @@ import (
 
 	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/adminsvc"
+	"github.com/mashiro/urdr/internal/cellstate"
 	"github.com/mashiro/urdr/internal/celltail"
 	"github.com/mashiro/urdr/store"
 )
@@ -160,7 +161,9 @@ func (a *adminApp) CellStatus(ctx context.Context) (*urdrv1.GetStatusResponse, e
 		if !p.UpdatedAt.IsZero() {
 			item.UpdatedAt = timestamppb.New(p.UpdatedAt)
 		}
-		out.Reactors = append(out.Reactors, item.Build())
+		m := item.Build()
+		cellstate.Standing(p.Outstanding).Describe(m)
+		out.Reactors = append(out.Reactors, m)
 	}
 	return out.Build(), nil
 }

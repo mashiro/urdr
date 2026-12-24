@@ -265,7 +265,7 @@ func authorizeSkip(g *v.GroupContract, r *v.ApplyStateRequest, current map[strin
 		return ProtectedGroup()
 	}
 	f.Generation = r.GetGeneration()
-	f.markSkipped()
+	f.markSkipped(audit.Actor)
 	if change.GetDelete() || !bytes.Equal(change.GetValue(), Put(key, f, Any).GetValue()) {
 		return ProtectedGroup()
 	}

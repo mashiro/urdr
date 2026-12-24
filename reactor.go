@@ -204,7 +204,7 @@ func WithHandlerVersion(n int) ReactorOption {
 	return func(r *Reactor) { r.version = uint64(n) }
 }
 
-const giveUpActor = "urdr"
+const giveUpActor = cellstate.GiveUpActor
 
 type reactionHandler func(ctx context.Context, r store.Record, c *cause) error
 

@@ -87,8 +87,15 @@ func (c *Cluster) settle(k laneKey, s cellstate.Settlement) error {
 	if err != nil {
 		return err
 	}
-	_, err = c.applyState(v.ApplyStateRequest_builder{Shard: int32(k.shard), Changes: changes}.Build())
-	return err
+	skips, err := s.OperatorSkips()
+	if err != nil {
+		return err
+	}
+	if _, err = c.applyState(v.ApplyStateRequest_builder{Shard: int32(k.shard), Changes: changes}.Build()); err != nil {
+		return err
+	}
+	c.lanes[k].OperatorSkips += skips
+	return nil
 }
 
 // reader reads the events of a shard in (after, end], without deleted ones.
@@ -108,27 +115,22 @@ func (c *Cluster) reader(j int, after, end uint64) func(string) (*v.ClusterRecor
 	}
 }
 
-// held counts the unread events of parked streams and dates the oldest.
-func (c *Cluster) held(sub string, j int) (n uint64, oldest time.Time, err error) {
-	parks, err := c.parks(sub, j)
-	if err != nil {
-		return 0, time.Time{}, err
-	}
-	oldest = time.Now()
+// held counts the unread events of parked streams, and shows the first of each.
+func (c *Cluster) held(sub string, j int, parks cellstate.Parks, first func(string, time.Time)) (n uint64) {
 	ack := c.lanes[laneKey{sub, j}].ack
-	err = parks.Each(func(ref store.StreamRef, next uint64) error {
+	_ = parks.Each(func(ref store.StreamRef, next uint64) error {
 		for i, rec := range c.streams[ref][next-1:] {
 			if c.sequence(rec) > ack {
 				break
 			}
-			if at := time.UnixMicro(rec.GetRecordedMicros()); i == 0 && at.Before(oldest) {
-				oldest = at
+			if i == 0 {
+				first(rec.GetPosition(), time.UnixMicro(rec.GetRecordedMicros()))
 			}
 			n++
 		}
 		return nil
 	})
-	return n, oldest, err
+	return n
 }
 
 // ReadFailure returns an event the subscriber fails on.

@@ -49,7 +49,7 @@ func (g *gateway) indexDelivery(tx fdb.Transaction, j int, changes map[string]ce
 		if delta.Revoke {
 			l.Active = nil
 		}
-		l.Lane = delta.Apply(l.Lane)
+		l.Lane = delta.Apply(l.Lane, g.clockNow())
 		if l.Parked < 0 {
 			return gap()
 		}

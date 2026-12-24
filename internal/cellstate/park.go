@@ -3,6 +3,7 @@ package cellstate
 import (
 	"cmp"
 	"context"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -226,6 +227,7 @@ func (s Settlement) Changes() ([]*v.StateChange, error) {
 		if f.Stream != (store.StreamRef{}) {
 			if old.skips(f.Position) { // The operator skipped it during this grant.
 				f.Skipped, f.Stopped, f.RetryAt = []string{f.Position}, false, s.Now
+				f.ByOperator = old.byOperator(f.Skipped)
 			}
 			changes = append(changes, Put(ParkedKey(s.Name, f.Stream), f, Any))
 		}
@@ -250,7 +252,7 @@ func (s Settlement) Changes() ([]*v.StateChange, error) {
 		}
 		// The operator can have skipped the event during this grant.
 		if f.Position != "" && !old.skips(f.Position) {
-			f.Skipped, f.Stopped = ahead, false
+			f.Skipped, f.ByOperator, f.Stopped = ahead, old.byOperator(ahead), false
 			return append(changes, Put(Failing(s.Name), f, Any)), nil
 		}
 	}
@@ -261,7 +263,7 @@ func (s Settlement) Changes() ([]*v.StateChange, error) {
 	} else if passed || old.Position == "" {
 		next = Failure{RetryAt: s.Now}
 	}
-	next.Skipped = ahead
+	next.Skipped, next.ByOperator = ahead, old.byOperator(ahead)
 	switch {
 	case s.Current.GetVersion() == 0 || next.Position == old.Position && len(ahead) == len(old.Skipped):
 	case next.Position == "" && len(ahead) == 0:
@@ -270,6 +272,68 @@ func (s Settlement) Changes() ([]*v.StateChange, error) {
 		changes = append(changes, Put(Failing(s.Name), next, Any))
 	}
 	return changes, nil
+}
+
+// byOperator returns the ones that an operator skipped.
+func (f Failure) byOperator(positions []string) []string {
+	var out []string
+	for _, pos := range positions {
+		if slices.Contains(f.ByOperator, pos) {
+			out = append(out, pos)
+		}
+	}
+	return out
+}
+
+// OperatorSkips counts the events that an operator skipped and that this
+// acknowledgement passes. It leaves out one that is deleted, and one that the
+// worker parked and that waits there with its mark. Add them to the lane in the
+// transaction that ends the grant.
+func (s Settlement) OperatorSkips() (uint64, error) {
+	var old Failure
+	if s.Current.GetVersion() == 0 {
+		return 0, nil
+	}
+	if err := Decode(s.Current, &old); err != nil || len(old.ByOperator) == 0 {
+		return 0, err
+	}
+	parked := s.Request.GetPark()
+	resolved := func(*v.ClusterRecord) bool { return true }
+	if s.CatchUp != nil {
+		next := s.CatchUp.Through + 1
+		pos := s.Request.GetThroughPosition()
+		if len(parked) > 0 {
+			pos = parked[0].GetPosition()
+		}
+		if pos != "" {
+			rec, err := s.Read(pos)
+			if err != nil || rec == nil {
+				return 0, err
+			}
+			if next = rec.GetVersion(); len(parked) == 0 {
+				next++
+			}
+		}
+		resolved = func(rec *v.ClusterRecord) bool { return rec.GetVersion() < next }
+	}
+	var n uint64
+	for _, pos := range old.ByOperator {
+		if s.CatchUp == nil {
+			if passed, err := s.passes(pos); err != nil {
+				return 0, err
+			} else if !passed || slices.ContainsFunc(parked, func(p *v.ParkedEvent) bool { return p.GetPosition() == pos }) {
+				continue
+			}
+		}
+		rec, err := s.Read(pos)
+		if err != nil {
+			return 0, err
+		}
+		if rec != nil && resolved(rec) {
+			n++
+		}
+	}
+	return n, nil
 }
 
 // passes reports whether the checkpoint moves past the event at pos.

@@ -77,6 +77,10 @@ func checkActionSkip(t *testing.T, c urdr.Cell, required bool) {
 	if wins != 1 {
 		t.Fatalf("%d initial sends", wins)
 	}
+	first := outstanding(t, c, name)
+	if first.UnknownSends != 1 || time.Since(first.UnknownSince).Abs() > time.Minute {
+		t.Fatalf("a send without a decision: %+v", first)
+	}
 	for _, pos := range []string{"", r.GetSend().GetPosition()} {
 		_, err := c.Ack(ctx, v.AckRequest_builder{Subscriber: name, GrantId: id, ThroughPosition: pos}.Build())
 		if connect.CodeOf(err) != connect.CodeFailedPrecondition {
@@ -132,6 +136,9 @@ func checkActionSkip(t *testing.T, c urdr.Cell, required bool) {
 	if err != nil || !out.GetStarted() || out.GetRecord().GetAttempt() != 2 {
 		t.Fatalf("retry %v: %v", out, err)
 	}
+	if o := outstanding(t, c, name); o.UnknownSends != 1 || !o.UnknownSince.Equal(first.UnknownSince) {
+		t.Fatalf("another attempt of one send: %+v, before %+v", o, first)
+	}
 	fixed := r.GetSend().GetResend()
 	r.SetDecision(v.Decision_builder{Source: fixed.GetSource(), Epoch: fixed.GetEpoch(), Operation: fixed.GetOperation(), CommandId: fixed.GetCommandId(), InputDigest: fixed.GetInputDigest(), Outcome: v.Decision_OUTCOME_REJECTED}.Build())
 	refuse(r, connect.CodeAborted)
@@ -141,6 +148,9 @@ func checkActionSkip(t *testing.T, c urdr.Cell, required bool) {
 		if err != nil || out.GetStarted() || !proto.Equal(out.GetRecord().GetDecision(), r.GetDecision()) {
 			t.Fatalf("rejection %v: %v", out, err)
 		}
+	}
+	if o := outstanding(t, c, name); o.UnknownSends != 0 {
+		t.Fatalf("a decided send: %+v", o)
 	}
 	if required {
 		if _, err := c.SkipFailure(ctx, skip); connect.CodeOf(err) != connect.CodeFailedPrecondition {

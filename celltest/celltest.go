@@ -67,6 +67,7 @@ func Run(t *testing.T, open func(*testing.T) urdr.Cell) {
 			CheckRandomParking(t, c, seed, false)
 		}
 	})
+	t.Run("outstanding", func(t *testing.T) { checkOutstanding(t, open(t)) })
 	t.Run("requests", func(t *testing.T) { checkRequests(t, open(t)) })
 	t.Run("skip-gives-up", func(t *testing.T) { checkGiveUp(t, open(t)) })
 	t.Run("skips-ahead", func(t *testing.T) { checkSkipsAhead(t, open(t)) })

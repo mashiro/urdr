@@ -158,6 +158,9 @@ func (o Omission) change(ctx context.Context, c Storage, result recovery.SkipRes
 			changes = append(changes, audit.records()...)
 			f.Reservation = ""
 			f.Skipped = append(f.Skipped, pos)
+			if result == recovery.Omitted {
+				f.ByOperator = append(f.ByOperator, pos)
+			}
 			f.Stopped = false
 			f.RetryAt = f.UpdatedAt
 		}

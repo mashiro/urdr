@@ -208,6 +208,29 @@ message Progress {
   // The streams that wait for a failed event of theirs (ListParkedStreams).
   // Their events count in behind and lag.
   uint32 parked = 12;
+  // The opaque position of the oldest event that is not resolved: one the
+  // reactor has not passed, or one that waits in a parked stream. Empty when
+  // there is none. lag is its age.
+  string oldest = 90;
+  google.protobuf.Timestamp oldest_at = 91;
+  // The shards that have as many parked streams as the reactor allows
+  // (urdr.WithMaxParked), so that the next failure stops the shard, and since
+  // when the first of them has.
+  uint32 full_shards = 92;
+  google.protobuf.Timestamp full_since = 93;
+  // The events that wait for a View and did not fail, and since when the first
+  // of them does.
+  uint32 waiting = 94;
+  google.protobuf.Timestamp waiting_since = 95;
+  // The tracked sends without a recorded decision, and when the first of them
+  // began, or one before it for the same event. One that takes long may have
+  // been accepted (ListPendingSends).
+  uint64 unknown_sends = 96;
+  google.protobuf.Timestamp unknown_since = 97;
+  // The events that an operator skipped and an acknowledgement has passed. A
+  // skip that has not taken effect, one after urdr.WithGiveUpAfter and an
+  // update that turned out to be applied do not count.
+  uint64 operator_skips = 98;
 }
 
 message SkipFailedEventRequest {

@@ -15,6 +15,7 @@ import (
 	"github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
 	"github.com/mashiro/urdr/internal/cellatomic"
 	"github.com/mashiro/urdr/internal/cellepoch"
+	"github.com/mashiro/urdr/internal/cellstate"
 	"github.com/mashiro/urdr/internal/logposition"
 )
 
@@ -230,7 +231,7 @@ func (c *httpCell) SubscriberProgress(ctx context.Context, names []string) ([]Pr
 	out := make([]Progress, len(resp.GetSubscribers()))
 	for i, s := range resp.GetSubscribers() {
 		p := s.GetProgress()
-		item := Progress{Source: s.GetSource(), Name: p.GetName(), TotalEvents: p.GetTotalEvents(), Behind: p.GetBehind(), Lag: p.GetLag().AsDuration(), Parked: int(p.GetParked()), Stopped: p.GetStopped(), Failing: p.GetFailing(), Paused: p.GetPaused(), HandlerVersion: p.GetHandlerVersion()}
+		item := Progress{Source: s.GetSource(), Name: p.GetName(), TotalEvents: p.GetTotalEvents(), Behind: p.GetBehind(), Lag: p.GetLag().AsDuration(), Parked: int(p.GetParked()), Stopped: p.GetStopped(), Failing: p.GetFailing(), Paused: p.GetPaused(), HandlerVersion: p.GetHandlerVersion(), Outstanding: Outstanding(cellstate.StandingOf(p))}
 		if p.HasSince() {
 			item.Since = p.GetSince().AsTime()
 		}
