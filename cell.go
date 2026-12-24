@@ -21,6 +21,8 @@ type Cell interface {
 	io.Closer
 	urdrv1connect.ClusterServiceClient
 	Check(context.Context) error
+	// SubscriberProgress reads the progress of all named subscribers at one
+	// time, in the order of the names.
 	SubscriberProgress(context.Context, []string) ([]Progress, error)
 	CellSetup
 	CellSubscribers

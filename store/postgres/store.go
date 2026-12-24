@@ -108,7 +108,12 @@ func (s *database) IsUniqueViolation(err error) bool {
 	return errors.As(err, &pgErr) && pgErr.Code == "23505"
 }
 
+// isRetryableTxErr reports whether PostgreSQL surely rolled back a transaction
+// that can succeed when it runs again. A lost connection leaves that open.
 func isRetryableTxErr(err error) bool {
+	if errors.Is(err, errTablesInUse) {
+		return true
+	}
 	var pgErr *pgconn.PgError
 	return errors.As(err, &pgErr) && (pgErr.Code == "40001" || pgErr.Code == "40P01")
 }
@@ -137,30 +142,89 @@ const (
 // automatically retrying SQLSTATE 40001 serialization conflicts with jittered
 // exponential backoff.
 func (s *database) runTx(ctx context.Context, fn func(tx pgx.Tx) error) error {
-	return s.runObservedTx(ctx, fn, nil)
+	return retryTx(ctx, func() error { return s.tryTx(ctx, indexScansSQL, fn) })
 }
 
-// runObservedTx reports each attempt only after its commit or rollback finishes.
-func (s *database) runObservedTx(ctx context.Context, fn func(tx pgx.Tx) error, finished func(error, int, time.Duration)) error {
-	started, attempt := time.Now(), 0
+// tryTx is one attempt of runTx. The statements of setup travel with BEGIN.
+func (s *database) tryTx(ctx context.Context, setup string, fn func(tx pgx.Tx) error) error {
+	return pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{BeginQuery: beginSQL + "; " + setup}, fn)
+}
+
+// runTxLocking is runTx for a transaction that other work could fail in every
+// attempt. The first attempt runs beside that work. The one after a conflict
+// starts with lock, a LOCK statement that keeps the work out. If the tables are
+// in use for too long, the next attempt runs beside the work again. No attempt
+// keeps its locks for long if the process is gone.
+func (s *database) runTxLocking(ctx context.Context, lock string, fn func(tx pgx.Tx) error) error {
+	conflict := false
 	return retryTx(ctx, func() error {
-		attempt++
-		tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{BeginQuery: beginSQL + "; " + indexScansSQL})
+		var err error
+		if conflict {
+			err = s.tryLockedTx(ctx, lock, fn)
+		} else {
+			err = s.tryTx(ctx, indexScansSQL+"; "+limitIdleSQL, fn)
+		}
+		conflict = isRetryableTxErr(err) && !errors.Is(err, errTablesInUse)
+		return err
+	})
+}
+
+// While a transaction holds a table lock or waits for one, all later writers of
+// the table wait behind it. maxLockWait is the longest time it may wait for each
+// table. maxTxIdle is the longest time that a transaction of runTxLocking may
+// wait for the next statement of the process, which may be gone.
+const (
+	maxLockWait = 300 * time.Millisecond
+	maxTxIdle   = 2 * time.Second
+)
+
+// limitIdleSQL sets maxTxIdle for one transaction unless the session has a
+// stricter limit. It travels with BEGIN. Being a query, it takes the snapshot,
+// so it cannot come before a LOCK statement.
+var limitIdleSQL = fmt.Sprintf(`SELECT set_config('idle_in_transaction_session_timeout','%[1]d',true)
+ WHERE current_setting('idle_in_transaction_session_timeout')::interval NOT BETWEEN '1ms' AND '%[1]dms'`, maxTxIdle.Milliseconds())
+
+// errTablesInUse says that a transaction with a LOCK statement has given up
+// waiting. It has rolled back and changed nothing.
+var errTablesInUse = errors.New("postgres: another transaction uses the tables")
+
+// tryLockedTx is one attempt of a transaction that starts with lock. Its limits
+// end with it and leave stricter ones of the session as they are.
+func (s *database) tryLockedTx(ctx context.Context, lock string, fn func(tx pgx.Tx) error) error {
+	conn, err := s.pool.Acquire(ctx)
+	if err != nil {
+		return err
+	}
+	defer conn.Release()
+	// The transaction itself cannot read its settings with a query, which would
+	// take the snapshot before the locks.
+	var wait, idle int64
+	if err := conn.QueryRow(ctx, `SELECT least($1,min(nullif(setting::int8,0)) FILTER (WHERE name='lock_timeout')),
+ least($2,min(nullif(setting::int8,0)) FILTER (WHERE name='idle_in_transaction_session_timeout'))
+ FROM pg_settings WHERE name IN ('lock_timeout','idle_in_transaction_session_timeout')`,
+		once, maxLockWait.Milliseconds(), maxTxIdle.Milliseconds()).Scan(&wait, &idle); err != nil {
+		return err
+	}
+	begin := fmt.Sprintf("%s; %s; SET LOCAL lock_timeout = %d; SET LOCAL idle_in_transaction_session_timeout = %d", beginSQL, indexScansSQL, wait, idle)
+	return pgx.BeginTxFunc(ctx, conn, pgx.TxOptions{BeginQuery: begin}, func(tx pgx.Tx) error {
+		// LOCK takes no snapshot. It must come before every statement that does,
+		// or a change that commits during the wait fails this attempt.
+		_, err := tx.Exec(ctx, lock)
+		if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok && pgErr.Code == "55P03" {
+			return fmt.Errorf("%w: %w", errTablesInUse, err)
+		}
 		if err != nil {
 			return err
 		}
-		defer func() { _ = tx.Rollback(context.Background()) }()
-		err = fn(tx)
-		if err != nil {
-			_ = tx.Rollback(ctx)
-		} else {
-			err = tx.Commit(ctx)
-		}
-		if finished != nil {
-			finished(err, attempt, time.Since(started))
-		}
-		return err
+		return fn(tx)
 	})
+}
+
+// readTx gives several reads the same snapshot. It locks out no writer and is
+// never refused for a conflict, so it needs no retry. It takes more round trips
+// than one statement.
+func (s *database) readTx(ctx context.Context, fn func(tx pgx.Tx) error) error {
+	return pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, fn)
 }
 
 // once sends a statement without preparing it, as the first argument of a

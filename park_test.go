@@ -2,11 +2,13 @@ package urdr_test
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	"connectrpc.com/connect/v2"
 
@@ -29,6 +31,31 @@ func TestRandomParkingWithCrashes(t *testing.T) {
 				t.Fatal("a failure stays:", left, err)
 			}
 		})
+	}
+}
+
+// slowCell answers a wait after a delay, as a busy database does.
+type slowCell struct {
+	*urdrtest.Cluster
+	delay time.Duration
+}
+
+func (c slowCell) Passed(ctx context.Context, r *v.PassedRequest) (*v.PassedResponse, error) {
+	time.Sleep(c.delay)
+	return c.Cluster.Passed(ctx, r)
+}
+
+// The time that the test spends on its questions must not cost a worker its
+// grant. The fake clock makes that time the same in every run.
+func TestRandomParkingOnASlowCell(t *testing.T) {
+	for _, delay := range []time.Duration{20 * time.Millisecond, 80 * time.Millisecond, 300 * time.Millisecond} {
+		for seed := range uint64(12) {
+			t.Run(fmt.Sprint(delay, "/", seed), func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					celltest.CheckRandomParking(t, slowCell{urdrtest.NewCluster(), delay}, seed, false)
+				})
+			})
+		}
 	}
 }
 

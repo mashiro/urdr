@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"context"
+	"errors"
 
 	"connectrpc.com/connect/v2"
 	"github.com/jackc/pgx/v5"
@@ -19,6 +20,9 @@ func (c *cell) DeleteStream(ctx context.Context, r *v.DeleteStreamRequest) (*v.D
 	if err != nil {
 		if connect.CodeOf(err) == connect.CodeFailedPrecondition {
 			return nil, err
+		}
+		if errors.Is(err, errTablesInUse) {
+			return nil, connect.NewError(connect.CodeUnavailable, "stream not deleted: another transaction keeps the tables of urdr locked").WithCause(err)
 		}
 		return nil, storageError(err)
 	}

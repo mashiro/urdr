@@ -50,18 +50,28 @@ func newParker(t *testing.T, c urdr.Cell, sub string, streams int) *parker {
 
 func (p *parker) add(id string, events int) {
 	p.t.Helper()
-	ev := v.DecidedEvent_builder{EventCase: "added", Data: []byte{1}}.Build()
 	for range events {
-		p.heads[id]++
-		out, err := p.CommitDecision(p.t.Context(), v.CommitDecisionRequest_builder{
-			StreamType: "cart", StreamId: id, Command: "add", CommandId: fmt.Sprint(p.sub, p.heads[id]), ExpectedVersion: p.heads[id] - 1, Events: []*v.DecidedEvent{ev},
-		}.Build())
+		token, err := p.commit(p.t.Context(), id)
 		if err != nil {
 			p.t.Fatal(err)
 		}
-		p.tokens[id] = append(p.tokens[id], out.GetToken())
-		p.at[id] = append(p.at[id], tokens.End(p.t, out.GetToken()))
+		p.tokens[id] = append(p.tokens[id], token)
+		p.at[id] = append(p.at[id], tokens.End(p.t, token))
 	}
+}
+
+// commit appends an event without keeping its position. One goroutine at a time
+// may call it for a stream.
+func (p *parker) commit(ctx context.Context, id string) (string, error) {
+	out, err := p.CommitDecision(ctx, v.CommitDecisionRequest_builder{
+		StreamType: "cart", StreamId: id, Command: "add", CommandId: fmt.Sprint(p.sub, p.heads[id]+1), ExpectedVersion: p.heads[id],
+		Events: []*v.DecidedEvent{v.DecidedEvent_builder{EventCase: "added", Data: []byte{1}}.Build()},
+	}.Build())
+	if err != nil {
+		return "", err
+	}
+	p.heads[id]++
+	return out.GetToken(), nil
 }
 
 // pull returns nil without a grant.
@@ -450,7 +460,8 @@ func checkParkMany(t *testing.T, c urdr.Cell) {
 // CheckRandomParking runs workers that fail, stop halfway and answer late while
 // operators skip and pause. No event may be lost, hidden from a wait or handled
 // before an earlier one of its stream. With crashes, workers also vanish or
-// answer after their lease, which needs a test with a fake clock.
+// answer after their lease, which needs a test with a fake clock. Without them,
+// a worker that answers late keeps its grant, however slow the Cell is.
 func CheckRandomParking(t *testing.T, c urdr.Cell, seed uint64, crashes bool) {
 	t.Helper()
 	rng := rand.New(rand.NewPCG(seed, 7))
@@ -528,9 +539,27 @@ func CheckRandomParking(t *testing.T, c urdr.Cell, seed uint64, crashes bool) {
 			fail("ack: %v", err)
 		}
 	}
+	type held struct {
+		*v.PullDeliveryResponse
+		renewed time.Time
+	}
+	var late []held
+	// The questions below can take longer than a lease.
+	renew := func() {
+		for i, d := range late {
+			if crashes || time.Since(d.renewed) < 2*time.Second {
+				continue
+			}
+			late[i].renewed = time.Now()
+			if _, err := p.RenewGrant(ctx, v.RenewGrantRequest_builder{Subscriber: p.sub, GrantId: d.GetGrant().GetGrantId()}.Build()); err != nil {
+				fail("renew: %v", err)
+			}
+		}
+	}
 	check := func() {
 		for id, tokens := range p.tokens {
 			for i := range tokens {
+				renew()
 				if p.passed(id, i+1) && uint64(i+1) > done[id] {
 					fail("a wait for %s version %d passed, but only %d ran", id, i+1, done[id])
 				}
@@ -538,7 +567,6 @@ func CheckRandomParking(t *testing.T, c urdr.Cell, seed uint64, crashes bool) {
 		}
 	}
 	paused := false
-	var late []*v.PullDeliveryResponse
 	for range 60 {
 		switch n := rng.IntN(12); {
 		case n < 3:
@@ -546,15 +574,16 @@ func CheckRandomParking(t *testing.T, c urdr.Cell, seed uint64, crashes bool) {
 			p.add(id, events)
 			note("append %d to %s", events, id)
 		case n < 8:
+			at := time.Now()
 			if d := pull(); d != nil {
 				if rng.IntN(5) == 0 {
-					late = append(late, d)
+					late = append(late, held{d, at})
 				} else {
 					work(d, 30, crashes && rng.IntN(6) == 0)
 				}
 			}
 		case n == 8 && len(late) > 0:
-			work(late[0], 30, false)
+			work(late[0].PullDeliveryResponse, 30, false)
 			late = late[1:]
 		case n == 9:
 			f := p.failure(ctx, false)
@@ -580,8 +609,9 @@ func CheckRandomParking(t *testing.T, c urdr.Cell, seed uint64, crashes bool) {
 		}
 		check()
 	}
-	for _, d := range late {
-		work(d, 0, false)
+	for ; len(late) > 0; late = late[1:] {
+		renew()
+		work(late[0].PullDeliveryResponse, 0, false)
 	}
 	if !paused {
 		p.pause(true)

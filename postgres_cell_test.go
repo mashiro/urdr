@@ -13,6 +13,7 @@ import (
 	"github.com/mashiro/urdr/internal/testutil/tokens"
 	"github.com/mashiro/urdr/store/postgres"
 	"github.com/mashiro/urdr/store/postgres/postgrestest"
+	"github.com/mashiro/urdr/urdrtest"
 )
 
 func openPostgres(t *testing.T, pool *pgxpool.Pool, opts ...postgres.Option) urdr.Cell {
@@ -33,6 +34,11 @@ func TestPostgresCell(t *testing.T) {
 	testCell(t, func(t *testing.T) urdr.Cell {
 		return openPostgres(t, postgrestest.Pool(t), postgres.WithShards(4))
 	})
+}
+
+func TestDeletionOnABusyShard(t *testing.T) {
+	t.Run("memory", func(t *testing.T) { celltest.CheckDeleteBusy(t, urdrtest.NewCluster()) })
+	t.Run("postgres", func(t *testing.T) { celltest.CheckDeleteBusy(t, postgrestest.Open(t)) })
 }
 
 func legacyDatabase(t *testing.T) *pgxpool.Pool {

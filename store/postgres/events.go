@@ -685,10 +685,26 @@ func (s *database) recordedNow() time.Time {
 	return time.Now().UTC().Truncate(time.Microsecond)
 }
 
+// lockOutWriters lets the running transactions that write what a deletion reads
+// end and keeps out the next ones. Locking rows instead would not do: a worker
+// that changes a lane while the deletion waits for it fails the deletion once
+// more, and a new step on an index page that the deletion read conflicts with
+// it even if the step is of another stream. The mode also keeps out workers that
+// have only locked their lane, which would otherwise deadlock with the deletion.
+// Reads go on.
+//
+// Every transaction that writes several of these tables takes them in this
+// order: a worker its lane before its state, and a deletion both before the
+// stream.
+const lockOutWriters = `LOCK TABLE urdr_grants, urdr_cell_state, urdr_streams IN EXCLUSIVE MODE`
+
+// deleteStream can conflict with every change of a lane or of handler state and
+// with events on the same index page, so a shard that is never idle could fail
+// each attempt.
 func (s *database) deleteStream(ctx context.Context, r *v.DeleteStreamRequest, c *cell) error {
 	stream := cellatomic.Ref(r)
 	shard := s.shard(stream)
-	return s.runTx(ctx, func(tx pgx.Tx) error {
+	return s.runTxLocking(ctx, lockOutWriters, func(tx pgx.Tx) error {
 		var maxSeq int64
 		if err := tx.QueryRow(ctx, `
 			SELECT COALESCE(MAX(seq), 0) FROM urdr_events

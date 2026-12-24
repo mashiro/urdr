@@ -2,8 +2,12 @@ package celltest
 
 import (
 	"context"
+	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"connectrpc.com/connect/v2"
 
@@ -266,4 +270,113 @@ func cellDeleteRace(t *testing.T, c urdr.Cell) {
 		return
 	}
 	t.Fatalf("write = %v, delete = %v, history = %v", w, d, out)
+}
+
+// CheckDeleteBusy deletes parked streams while each subscriber keeps retrying
+// them, commands write to their shard and an operator skips a failure there.
+// The other streams of the shard lose nothing. It is apart from Run because a
+// deletion on FoundationDB can run out of time under this load.
+func CheckDeleteBusy(t *testing.T, c urdr.Cell) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	p := newParker(t, c, "busy", 6)
+	names := []string{"busy", "busy-index"}
+	if _, err := c.StartSubscriber(ctx, v.StartSubscriberRequest_builder{Subscriber: names[1], FromNow: new(true)}.Build()); err != nil {
+		t.Fatal(err)
+	}
+	live, kept, gone := p.streams[0], p.streams[1], p.streams[2:]
+	for _, id := range p.streams[1:] {
+		p.add(id, 1)
+	}
+
+	var mended atomic.Bool
+	handled := make([][]uint64, len(names)) // The versions of live.
+	working, stop := context.WithCancel(ctx)
+	var workers sync.WaitGroup
+	defer workers.Wait()
+	defer stop()
+	for i, name := range names {
+		workers.Go(func() {
+			for working.Err() == nil {
+				d, err := c.PullDelivery(ctx, v.PullDeliveryRequest_builder{Subscriber: name, MaxParked: uint32(len(p.streams))}.Build())
+				if err != nil || d.GetGrant().GetGrantId() == "" {
+					time.Sleep(time.Millisecond)
+					continue
+				}
+				r := v.AckRequest_builder{Subscriber: name, GrantId: d.GetGrant().GetGrantId(), MaxBackoffMillis: 1}
+				for n, rec := range d.GetGrant().GetRecords() {
+					switch {
+					case rec.GetStreamId() == live:
+						handled[i] = append(handled[i], rec.GetVersion())
+					case !mended.Load() && !slices.Contains(d.GetSkipped(), uint32(n)):
+						r.Park = append(r.Park, v.ParkedEvent_builder{Position: rec.GetPosition(), Error: "no address"}.Build())
+					}
+				}
+				_, _ = c.Ack(ctx, r.Build()) // Without it the events come again.
+			}
+		})
+	}
+	settled := func(parked int, behind uint64) {
+		t.Helper()
+		for {
+			ps, err := c.SubscriberProgress(ctx, names)
+			if err != nil {
+				t.Fatalf("waiting for %d parked streams and %d events: %v", parked, behind, err)
+			}
+			if !slices.ContainsFunc(ps, func(at urdr.Progress) bool { return at.Parked != parked || at.Behind != behind }) {
+				return
+			}
+			time.Sleep(time.Millisecond)
+		}
+	}
+	settled(1+len(gone), uint64(1+len(gone)))
+
+	skipped := p.at[kept][0]
+	var others, deletions sync.WaitGroup
+	deleted := make(chan struct{})
+	others.Go(func() {
+		for {
+			select {
+			case <-deleted:
+				return
+			default:
+			}
+			if _, err := p.commit(ctx, live); err != nil {
+				t.Error("add:", err)
+				return
+			}
+		}
+	})
+	others.Go(func() {
+		if _, err := p.skip(ctx, skipped); err != nil {
+			t.Error("skip:", err)
+		}
+	})
+	for _, id := range gone {
+		deletions.Go(func() {
+			if _, err := c.DeleteStream(ctx, v.DeleteStreamRequest_builder{StreamType: "cart", StreamId: id, IgnoredSubscribers: names}.Build()); err != nil {
+				t.Errorf("delete %s: %v", id, err)
+			}
+		})
+	}
+	deletions.Wait()
+	close(deleted)
+	others.Wait()
+	mended.Store(true)
+	settled(0, 0)
+	stop()
+	workers.Wait()
+	for i, name := range names {
+		last := uint64(0)
+		for _, version := range handled[i] {
+			if version > last+1 {
+				t.Fatalf("%s handled version %d after %d", name, version, last)
+			}
+			last = max(last, version)
+		}
+		if last != p.heads[live] {
+			t.Errorf("%s handled the stream that stays up to version %d, want %d", name, last, p.heads[live])
+		}
+	}
 }
