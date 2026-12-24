@@ -1,5 +1,9 @@
 # urdr — Specification (draft 3)
 
+This document describes the current contract. The
+[third-edition design proposal](design/README.md) also covers planned
+features and their [acceptance tests](design/EVIDENCE.md#reviews).
+
 urdr is a Go framework for building distributed CQRS + Event Sourcing
 applications easily, without having to think about the machinery.
 

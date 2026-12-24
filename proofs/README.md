@@ -60,8 +60,11 @@ atomic store operations. The Go tests exercise the adapters.
 
 ## Design checks
 
-These models also explore planned features, including tracked Views,
-contract changes and restore with a new epoch.
+These models also explore planned features in the
+[third-edition design proposal](../docs/design/README.md), including tracked
+Views, contract changes and restore with a new epoch. The
+[acceptance tests](../docs/design/EVIDENCE.md#reviews) describe which
+behaviors to check against the implementation.
 See [the specification](../docs/SPEC.md) for the current framework
 contract. Each model states its own assumptions. A proof about a model
 does not prove that the Go code, database or external service implements it.
