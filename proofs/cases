@@ -119,6 +119,22 @@ Erased-lost truthful
 Erased-normal 32 private truthful
 Erased-other truthful
 Erased-second private
+ErasureDependents-cut drained
+ErasureDependents-normal 155 drained void
+ErasureDependents-other drained
+ErasureDependents-unclosed drained
+ErasureDependents-void void
+ErasureDependents-writer drained
+Erasures-again once
+Erasures-early once
+Erasures-evidence erased
+Erasures-finish erased
+Erasures-join drained
+Erasures-late once
+Erasures-normal 1661 erased drained once
+Erasures-old erased
+Erasures-open drained
+Erasures-undrained drained
 Generations-apart agree
 Generations-clock outdated
 Generations-count outdated

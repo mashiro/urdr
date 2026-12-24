@@ -64,6 +64,7 @@ type database struct {
 	logs      [][]*v1.ClusterRecord
 	streams   map[store.StreamRef][]*v1.ClusterRecord
 	deleted   map[store.StreamRef]bool
+	closed    map[store.StreamRef]bool
 	snaps     map[snapKey]*v1.StreamSnapshot
 	retention time.Duration
 	now       func() time.Time
@@ -215,6 +216,7 @@ func NewClusterWithOptions(opts ClusterOptions) *Cluster {
 		logs:    make([][]*v1.ClusterRecord, shards),
 		streams: map[store.StreamRef][]*v1.ClusterRecord{},
 		deleted: map[store.StreamRef]bool{},
+		closed:  map[store.StreamRef]bool{},
 		snaps:   map[snapKey]*v1.StreamSnapshot{},
 		outs:    map[outcomeKey]savedOutcome{},
 		proofs:  map[[32]byte][]byte{},
@@ -958,6 +960,7 @@ func (c *Cluster) StartSubscriber(ctx context.Context, r *v1.StartSubscriberRequ
 			return nil, cellstate.SourceNotStarted(from)
 		}
 	}
+	replaying := !r.GetFromNow() && !c.started(sub)
 	before, accepted := c.deliveries.copy(), false
 	defer func() {
 		if !accepted {
@@ -1000,7 +1003,7 @@ func (c *Cluster) StartSubscriber(ctx context.Context, r *v1.StartSubscriberRequ
 			l.start = l.ack
 		}
 	}
-	if err := c.updateEmission(func(tx emission.Tx) error { return emission.Accept(tx, sub, r.GetContract(), r.GetRestoredOmissions()) }); err != nil {
+	if err := c.updateEmission(func(tx emission.Tx) error { return emission.Accept(tx, sub, r.GetContract(), r.GetRestoredOmissions(), replaying) }); err != nil {
 		return nil, err
 	}
 	accepted = true

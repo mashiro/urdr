@@ -14,12 +14,59 @@ import (
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/cellatomic"
 	"github.com/mashiro/urdr/internal/cellstate"
+	"github.com/mashiro/urdr/internal/emission"
 	"github.com/mashiro/urdr/store"
 )
 
 // The head is permanent. The shard has at most one temporary cursor.
 // Its original head keeps the remaining directory verifiable until cleanup.
 const deletedHead = "deleted"
+
+// A stream that an erasure has closed, and one that it has decided to erase,
+// keep their head in front of one of these marks. A head ends with a count of
+// decisions or events, which never reaches these letters, or with a word. A mark
+// can be added without a read of the head, so a stream that gets commands all the
+// time cannot hold it back.
+const (
+	closedMark  = " closing"
+	erasingMark = " erasing"
+)
+
+// markOf returns the mark of a head and the head without it. A stream without
+// a decision has none.
+func markOf(raw []byte) (emission.Mark, []byte) {
+	m := emission.Open
+	if head, ok := bytes.CutSuffix(raw, []byte(closedMark)); ok {
+		m, raw = emission.Closed, head
+	} else if head, ok := bytes.CutSuffix(raw, []byte(erasingMark)); ok {
+		m, raw = emission.Erased, head
+	}
+	if string(raw) == deletedHead {
+		m = emission.Erased
+	}
+	if m != emission.Open && len(raw) == 0 {
+		raw = nil
+	}
+	return m, raw[:len(raw):len(raw)]
+}
+
+// gone tells whether the stream is deleted. Its events can still be there.
+func gone(raw []byte) bool {
+	m, _ := markOf(raw)
+	return m == emission.Erased
+}
+
+// refusal tells why a stream takes no command.
+func refusal(ref store.StreamRef, raw []byte) error {
+	switch m, _ := markOf(raw); m {
+	case emission.Closed:
+		return emission.Closing(ref)
+	case emission.Erased:
+		return cellatomic.Deleted()
+	case emission.Open:
+	}
+	return nil
+}
 
 type deletion struct {
 	Ref       store.StreamRef
@@ -67,15 +114,30 @@ func (g *gateway) DeleteStream(ctx context.Context, r *v.DeleteStreamRequest) (*
 	if err := cellatomic.CheckDelete(r); err != nil {
 		return nil, err
 	}
-	ref := cellatomic.Ref(r)
+	if err := g.deleteStream(ctx, cellatomic.Ref(r), g.checkDelete(r)); err != nil {
+		return nil, err
+	}
+	return &v.DeleteStreamResponse{}, nil
+}
+
+func (g *gateway) checkDelete(r *v.DeleteStreamRequest) func(fdb.Transaction) error {
+	return func(tx fdb.Transaction) error {
+		t := &emissionTx{g: g, tx: tx}
+		if err := emission.CheckDelete(t, cellatomic.Ref(r)); err != nil {
+			return err
+		}
+		return t.Drained(r)
+	}
+}
+
+// deleteStream ends when the events are gone. check decides in the transaction
+// that marks the head.
+func (g *gateway) deleteStream(ctx context.Context, ref store.StreamRef, check func(fdb.Transaction) error) error {
 	j := g.shard(ref)
 	for {
-		d, err := g.beginDelete(ctx, r)
-		if err != nil {
-			return nil, err
-		}
-		if d == nil {
-			return &v.DeleteStreamResponse{}, nil
+		d, err := g.beginDelete(ctx, ref, check)
+		if err != nil || d == nil {
+			return err
 		}
 		for {
 			done, err := run(ctx, g.db.Transact, func(tx fdb.Transaction) (*bool, error) {
@@ -94,20 +156,19 @@ func (g *gateway) DeleteStream(ctx context.Context, r *v.DeleteStreamRequest) (*
 				return &finished, err
 			})
 			if err != nil {
-				return nil, err
+				return err
 			}
 			if *done {
 				break
 			}
 		}
 		if d.Ref == ref {
-			return &v.DeleteStreamResponse{}, nil
+			return nil
 		}
 	}
 }
 
-func (g *gateway) beginDelete(ctx context.Context, r *v.DeleteStreamRequest) (*deletion, error) {
-	ref := cellatomic.Ref(r)
+func (g *gateway) beginDelete(ctx context.Context, ref store.StreamRef, check func(fdb.Transaction) error) (*deletion, error) {
 	j := g.shard(ref)
 	return run(ctx, g.db.Transact, func(tx fdb.Transaction) (*deletion, error) {
 		running := g.checkRunning(tx, j)
@@ -115,7 +176,6 @@ func (g *gateway) beginDelete(ctx context.Context, r *v.DeleteStreamRequest) (*d
 		// so start them together.
 		head := g.streamKey("head", ref)
 		stored := tx.Get(head)
-		lanes := tx.Snapshot().GetRange(g.laneRange(j), fdb.RangeOptions{Mode: fdb.StreamingModeWantAll})
 		claims := tx.GetRange(tupleChildren(g.streamKey("owner", ref)), fdb.RangeOptions{Limit: 1})
 		if err := running(); err != nil {
 			return nil, err
@@ -123,21 +183,19 @@ func (g *gateway) beginDelete(ctx context.Context, r *v.DeleteStreamRequest) (*d
 		if d, err := g.pendingDelete(tx, j); err != nil || d != nil {
 			return d, err
 		}
-		raw := stored.MustGet()
+		_, raw := markOf(stored.MustGet())
 		if string(raw) == deletedHead {
 			return nil, nil
+		}
+		if err := check(tx); err != nil {
+			return nil, err
 		}
 		n, err := g.headNumber(raw)
 		if err != nil {
 			return nil, err
 		}
-		if n > 0 {
-			if err := g.checkSubscribers(tx, r, j, decodeStamp(raw), lanes); err != nil {
-				return nil, err
-			}
-			if len(claims.GetSliceOrPanic()) > 0 {
-				g.releaseClaims(tx, ref)
-			}
+		if n > 0 && len(claims.GetSliceOrPanic()) > 0 {
+			g.releaseClaims(tx, ref)
 		}
 		tx.Set(head, []byte(deletedHead))
 		snaps := tupleChildren(g.streamKey("snap", ref))
@@ -387,7 +445,7 @@ func (g *gateway) stepEvents(tx fdb.ReadTransaction, j int, r *v.ApplyStateReque
 // auditHead verifies live rows against the frozen directory even between
 // cleanup transactions. A remaining live row after cleanup is corruption.
 func (g *gateway) auditHead(tx fdb.ReadTransaction, ref store.StreamRef, raw []byte) ([]byte, error) {
-	if string(raw) != deletedHead {
+	if _, raw = markOf(raw); string(raw) != deletedHead {
 		return raw, nil
 	}
 	d, err := g.pendingDelete(tx, g.shard(ref))

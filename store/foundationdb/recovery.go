@@ -572,7 +572,7 @@ func (g *gateway) inspectOutcomes(ctx context.Context, j int) error {
 				}
 			}
 			head := s.head.MustGet()
-			if string(head) == deletedHead {
+			if gone(head) {
 				continue
 			}
 			n, err := g.headNumber(head)

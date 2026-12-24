@@ -123,6 +123,16 @@ func (e emissionStore) Update(ctx context.Context, fn func(emission.Tx) error) e
 	return err
 }
 
+// Exclude needs nothing more. A transaction that changes what another one has
+// read makes that one start over.
+func (e emissionStore) Exclude(ctx context.Context, fn func(emission.Tx) error) error {
+	return e.Update(ctx, fn)
+}
+
+func (e emissionStore) Sweep(ctx context.Context, ref store.StreamRef) error {
+	return e.g.deleteStream(ctx, ref, func(fdb.Transaction) error { return nil })
+}
+
 func (e emissionStore) DropClaims(ctx context.Context, namespace string) (bool, error) {
 	more := false
 	for j := range e.g.shards {
@@ -530,10 +540,76 @@ func (t *emissionTx) ComparePositions(a, b string) (int, bool) { return t.g.log.
 
 // Claim conflicts with the deletion of the stream.
 func (t *emissionTx) Claim(r *v.CommitAtomicRequest) error {
-	if string(t.tx.Get(t.g.streamKey("head", cellatomic.Ref(r.GetDecisions()[0]))).MustGet()) == deletedHead {
+	if gone(t.tx.Get(t.g.streamKey("head", cellatomic.Ref(r.GetDecisions()[0]))).MustGet()) {
 		return nil
 	}
 	return t.g.stageClaims(t.tx, r)
+}
+
+// Mark does not conflict with commands. Whoever changes a mark also changes a
+// record that this transaction has read, or deletes the stream, which stays so.
+func (t *emissionTx) Mark(ref store.StreamRef) (emission.Mark, error) {
+	m, _ := markOf(t.tx.Snapshot().Get(t.g.streamKey("head", ref)).MustGet())
+	return m, nil
+}
+
+func (t *emissionTx) SetMark(ref store.StreamRef, m emission.Mark) error {
+	key := t.g.streamKey("head", ref)
+	if m == emission.Closed {
+		t.tx.AppendIfFits(key, []byte(closedMark))
+		return nil
+	}
+	// No command moves the head of a closed stream.
+	_, head := markOf(t.tx.Get(key).MustGet())
+	switch {
+	case string(head) == deletedHead:
+		t.tx.Set(key, head)
+	case m == emission.Erased:
+		t.tx.Set(key, append(head, erasingMark...))
+	case head == nil:
+		t.tx.Clear(key)
+	default:
+		t.tx.Set(key, head)
+	}
+	return nil
+}
+
+// Followers reads the lanes without a conflict, because their workers write
+// them all the time. A subscriber that starts meanwhile reads the records that
+// an erasure writes, and conflicts with them.
+func (t *emissionTx) Followers(ref store.StreamRef) ([]string, error) {
+	prefix := t.g.key(t.g.shard(ref), "lane")
+	var names []string
+	for _, row := range t.tx.Snapshot().GetRange(tupleChildren(prefix), fdb.RangeOptions{Mode: fdb.StreamingModeWantAll}).GetSliceOrPanic() {
+		fields, err := tuple.Unpack(row.Key[len(prefix):])
+		if err != nil || len(fields) != 1 {
+			return nil, gap()
+		}
+		name, ok := fields[0].(string)
+		l, err := readLane(row.Value)
+		if err != nil || !ok {
+			return nil, gap()
+		}
+		if !l.Unstarted {
+			names = append(names, name)
+		}
+	}
+	return names, nil
+}
+
+func (t *emissionTx) Drained(r *v.DeleteStreamRequest) error {
+	ref := cellatomic.Ref(r)
+	j := t.g.shard(ref)
+	raw := t.tx.Get(t.g.streamKey("head", ref))
+	lanes := t.tx.Snapshot().GetRange(t.g.laneRange(j), fdb.RangeOptions{Mode: fdb.StreamingModeWantAll})
+	head, _, err := t.g.splitHead(raw.MustGet())
+	if err != nil {
+		return err
+	}
+	if n, err := t.g.headNumber(raw.MustGet()); err != nil || n == 0 {
+		return err
+	}
+	return t.g.checkSubscribers(t.tx, r, j, decodeStamp(head), lanes)
 }
 
 // admission is what one transaction reads to check decisions against the

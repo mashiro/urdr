@@ -30,7 +30,7 @@ func (g *gateway) ReadEvent(ctx context.Context, r *v.ReadEventRequest) (*v.Read
 		if _, err := g.decodeLogRow(j, g.key(j, "log"), fdb.KeyValue{Key: key, Value: raw}, rec); err != nil {
 			return nil, err
 		}
-		if !rec.HasEvent() || string(tx.Get(g.streamKey("head", streamRef(rec))).MustGet()) == deletedHead {
+		if !rec.HasEvent() || gone(tx.Get(g.streamKey("head", streamRef(rec))).MustGet()) {
 			return nil, connect.NewError(connect.CodeNotFound, "no event at position")
 		}
 		rec.SetPosition(r.GetPosition())

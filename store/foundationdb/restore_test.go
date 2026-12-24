@@ -1049,7 +1049,7 @@ func TestInspectChecksBothStreams(t *testing.T) {
 			if finish {
 				_, err = p.g.DeleteStream(t.Context(), r)
 			} else {
-				_, err = p.g.beginDelete(t.Context(), r)
+				_, err = p.g.beginDelete(t.Context(), cellatomic.Ref(r), p.g.checkDelete(r))
 			}
 			if err != nil {
 				panic(err)

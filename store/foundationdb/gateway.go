@@ -432,17 +432,17 @@ func (g *gateway) LookupDecision(ctx context.Context, r *v.LookupDecisionRequest
 		t.issued = time.Now()
 		data := prior.MustGet()
 		t.read = time.Now()
-		if cellatomic.WantsProof(r) && string(head.MustGet()) == deletedHead {
+		if cellatomic.WantsProof(r) && gone(head.MustGet()) {
 			if err := g.confirmErased(tx, r, []store.StreamRef{ref}); err != nil {
 				return nil, err
 			}
 		}
 		out, err := g.outcome(ref, data, r.GetCommand(), r.GetPayload(), r.GetPrepared())
-		if err == nil && out != nil && string(head.MustGet()) == deletedHead {
+		if err == nil && out != nil && gone(head.MustGet()) {
 			return nil, cellatomic.Erased(r, out.GetEpoch(), []uint64{out.GetVersion()}, len(out.GetRejection()) > 0)
 		}
 		if err == nil && out == nil {
-			if cellatomic.WantsProof(r) && string(head.MustGet()) == deletedHead {
+			if cellatomic.WantsProof(r) && gone(head.MustGet()) {
 				return nil, cellatomic.Deleted()
 			}
 			if err = cellatomic.CheckEpoch(r, g.log.Epoch()); err == nil {
@@ -571,7 +571,7 @@ func (g *gateway) compactPosition(rec *v.ClusterRecord) ([]byte, error) {
 }
 
 func binding(domain, source string, shards int) (fdb.Key, fdb.Key, []byte) {
-	config := tuple.Tuple{36, source, shards}
+	config := tuple.Tuple{39, source, shards}
 	return tuple.Tuple{"dense", "layout", domain}.Pack(), tuple.Tuple{"dense", "source", source}.Pack(), config.Pack()
 }
 
