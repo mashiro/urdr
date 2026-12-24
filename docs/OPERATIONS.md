@@ -331,6 +331,7 @@ Lookups in the namespace fail for that time. Other stream types go on.
 | The process stops, or its context ends | The events stay closed. Run the same code with the same ID. It goes on where it stopped |
 | The change must not go on | `App.AbortEmissionChange` with the ID, from either release. The old contract is active again |
 | `Complete` returns `AlreadyExists` | Two streams claim one value under the new rule. The operation is aborted. Change the data or the rule and use a new ID |
+| Commands or `Migrate` return `DataLoss` naming an emission record, or another version of the contract | A record of the contract is lost or damaged. Nothing wrong is stored meanwhile. Stop the writers and restore all records and control records of one backup together with the log |
 | `BeginEmissionChange` returns `FailedPrecondition` naming another operation | The Cell runs one at a time. Complete or abort that one |
 | `BeginEmissionChange` returns `FailedPrecondition` for the change itself | An event union cannot change, a stored case cannot change its number or name, and required processing cannot move to another owner |
 

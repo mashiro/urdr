@@ -667,7 +667,18 @@ func (s *database) recordedNow() time.Time {
 func (s *database) deleteStream(ctx context.Context, r *v.DeleteStreamRequest, c *cell) error {
 	stream := cellatomic.Ref(r)
 	shard := store.Shard(stream, s.shards)
+	again := false
 	return s.runTx(ctx, func(tx pgx.Tx) error {
+		// Workers that retry a failed event change its lane all the time, and
+		// each change can fail this transaction. After the first conflict, wait
+		// for them, also for one that has only locked its row so far. LOCK takes
+		// no snapshot, so the next statement sees their last change.
+		if again {
+			if _, err := tx.Exec(ctx, "LOCK TABLE urdr_grants IN EXCLUSIVE MODE"); err != nil {
+				return err
+			}
+		}
+		again = true
 		var maxSeq int64
 		if err := tx.QueryRow(ctx, `
 			SELECT COALESCE(MAX(seq), 0) FROM urdr_events
