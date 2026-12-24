@@ -26,6 +26,17 @@ start_fdb() {
     # The restore tests copy a domain from the first cluster to the second one,
     # which must assign higher versions.
     fdbcli -C /tmp/4501.cluster --timeout 30 --exec "writemode on; advanceversion 1000000000000"
+    # A read version can be available while recovery still stalls transactions.
+    # Wait for the new cluster to finish recovery before starting the tests.
+    local deadline=$((SECONDS + 45))
+    until fdbcli -C /tmp/4501.cluster --timeout 15 --exec "status json" |
+        grep -E '"name"[[:space:]]*:[[:space:]]*"fully_recovered"' >/dev/null; do
+        if ((SECONDS >= deadline)); then
+            echo "The second FoundationDB cluster did not finish recovery" >&2
+            return 1
+        fi
+        sleep 1
+    done
     export URDR_TEST_FDB_CLUSTER_FILE=/tmp/4500.cluster
     cp "$URDR_TEST_FDB_CLUSTER_FILE" /tmp/fdb.cluster
     export ROLE=native
