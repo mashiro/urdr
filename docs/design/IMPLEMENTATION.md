@@ -52,8 +52,11 @@ The [Quint models](../../proofs/README.md) check separate assumptions.
 - [x] §5.1. Register [fixed groups](../../group.go) and reject mismatched
   workers. Cover concurrent ownership, lost contracts and late starts in
   [Cell tests](../../celltest/groups.go).
-- [ ] §4.1. Bound attempts per destination. Verify strict shard order,
-  stream isolation and recovery at, below and above the parking limit.
+- [ ] §4.1. [Relays](../../cell_reaction.go) with parking disabled wait for
+  [each acceptance](../../tests/relay_test.go) before the next send on the
+  shard. [Parking tests](../../tests/parked_test.go) exercise isolation and
+  the full lane. Still bound attempts per destination and verify recovery
+  during a total outage.
 - [ ] §§4.3, 5.1. Keep late work from undoing a skip. Verify copied
   starts, mixed obligations, reservations and recorded prohibitions.
 - [ ] §§5.2–5.4. Replace and split owners with a durable boundary. Test

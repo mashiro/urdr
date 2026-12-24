@@ -759,6 +759,14 @@ urdr.ReactTo(fulfilment, orders, (*orderv1.OrderEvent).GetPlaced,
 - **Broker relay (`urdr.NewRelay`, `urdr.Publish`)**: publishes exposed
   streams to Kafka (`publish/kafka`) or Redis Streams (`publish/redis`)
   using sharded workers and the options of a reactor.
+  By default a relay can publish a batch and park a failing stream.
+  With `urdr.WithMaxParked(0)` the relay sends one message at a time per
+  shard. It waits for the publisher to accept each message before sending
+  the next, even for a different stream. A failure leaves the shard at the
+  confirmed prefix. Use the same setting on every worker for this relay.
+  A lost acknowledgement can repeat a send, and a call that outlives its
+  grant can arrive late. A receiver that needs ordering across retries
+  must also check the messages it accepts.
   Each `publish.Message` carries `Key`
   (`"<type>-<id>"`), `ID` (the event's position), `Value`
   (serialized `urdr.v1.Event`, which names the stream too), and headers (`urdr-stream-type`,

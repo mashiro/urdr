@@ -205,7 +205,10 @@ func (b *cellBatch) run(ctx context.Context, records []store.Record) (int, error
 		return 0, nil
 	}
 	start := 0
-	if b.r.relay != nil || b.r.batch != nil {
+	// A shard-ordered relay must hear back about each message before
+	// offering the next one. Use its individual handler below even when
+	// the Cell grants several streams together.
+	if b.r.batch != nil || (b.r.relay != nil && b.r.maxParked > 0) {
 		n, err := b.r.runRemoteBatch(ctx, records)
 		if err == nil || ctx.Err() != nil {
 			return len(records), err

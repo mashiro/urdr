@@ -355,7 +355,10 @@ it commits. Ordinary calls retain their lookup order.
   consumption.
 - **Relays**: publish events to Kafka (`publish/kafka`) or Redis Streams
   (`publish/redis`) per shard via `publish.Publisher`, at least once and
-  in per-stream order.
+  in per-stream order. With parking disabled a relay offers one message
+  at a time in shard order. A failed send blocks the remaining messages
+  on that shard until the failure is resolved or skipped. This orders
+  attempts within a grant. It cannot recall a send after a grant expires.
 
 ## 7. Snapshots
 

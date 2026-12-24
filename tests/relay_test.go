@@ -195,6 +195,52 @@ func TestARelayPublishesAnExposedStreamTypesTranslation(t *testing.T) {
 	}
 }
 
+func TestShardOrderedRelayWaitsForEachAcceptance(t *testing.T) {
+	t.Parallel()
+	f := newSingleShardFixture(t)
+	b := &broker{}
+	relay := urdr.NewRelay(f.app, "ordered", b, urdr.WithMaxParked(0))
+	urdr.Publish(relay, f.accounts)
+	f.migrate(t)
+
+	first := depositTo(t, f, "a", 1)
+	second := depositTo(t, f, "b", 1)
+	last := depositTo(t, f, "a", 1)
+	want := []string{endOf(t, first), endOf(t, second), endOf(t, last)}
+	b.refusing(func(messages []publish.Message) error {
+		if slices.Contains(ids(messages), want[1]) {
+			return errors.New("second message refused")
+		}
+		return nil
+	})
+	urdrtest.Run(t, f.app)
+	eventually(t, "only the accepted prefix advances", func() bool {
+		return relay.Err() != nil && passed(t, f.cell, "ordered", first)
+	})
+	if passed(t, f.cell, "ordered", second) || passed(t, f.cell, "ordered", last) {
+		t.Fatal("the relay acknowledged an unconfirmed message")
+	}
+	b.refusing(nil)
+	urdrtest.Settle(t, f.app)
+	if got := ids(b.messages()); !slices.Equal(got, want) {
+		t.Fatalf("accepted %v, want %v", got, want)
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for i, call := range b.calls {
+		// Only the refused message may repeat before the last send.
+		expected := want[1]
+		if i == 0 {
+			expected = want[0]
+		} else if i == len(b.calls)-1 {
+			expected = want[2]
+		}
+		if len(call) != 1 || call[0].ID != expected {
+			t.Errorf("call %d sent %v, want only %s", i, ids(call), expected)
+		}
+	}
+}
+
 func TestARelayPublishesAgainWhatItsPublisherDidNotTake(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

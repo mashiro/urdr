@@ -27,6 +27,8 @@ const publishTimeout = 30 * time.Second
 
 // NewRelay registers a broker relay on app. Its progress is stored under name, as
 // NewReactor's is. It publishes nothing until Publish names streams.
+// WithMaxParked(0) sends one message at a time per shard and waits for
+// acceptance before the next send.
 func NewRelay(app *App, name string, pub publish.Publisher, opts ...ReactorOption) *Relay {
 	if pub == nil {
 		panic(fmt.Sprintf("urdr: relay %q given a nil Publisher", name))
