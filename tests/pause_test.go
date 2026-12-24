@@ -374,8 +374,7 @@ func TestAResumedReactorGivesUpCountingFromItsResume(t *testing.T) {
 	paused := make(chan struct{})
 	f := newFixtureFor(db, func() urdr.Cell { return holdMailRetry{open(), paused} })
 	ctx := awaitCtx(t)
-	// Long enough for a slow machine to see the failure and pause before it ends.
-	const after = 2 * time.Second
+	const after = 300 * time.Millisecond
 	down := func(_ context.Context, r urdr.Reaction[*testv1.AccountEvent]) error {
 		if r.ID == "stuck" {
 			return errors.New("the mail server rejects it")

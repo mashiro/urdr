@@ -948,7 +948,8 @@ no new event for a state in memory. Commands, queries, handlers and changes of
 the emission contract get `Aborted`. This is no business decision, so nothing
 records it as one. `Check` and `/readyz` fail. Restart the process. The Cell
 itself answers `FailedPrecondition` with the reason `DATABASE_RESTORED`, which
-only a program that calls it without an App sees.
+also reaches callers of the subscription and admin services. An App waiting
+for a follower with `Await` returns `Aborted` with the same reason.
 
 A command that is under way in an old process stores nothing in the restored
 database. If an attempt before the restore lost its answer, the command may have

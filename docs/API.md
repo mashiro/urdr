@@ -2190,9 +2190,11 @@ until its deadline when the outcome is gone.
 
 The domain of these reasons is `urdr`. The errors reach a caller of a generated
 query with an `after` token, so a browser can read them too. A cursor from
-before a restore has the reason `CURSOR_RESTORED`. An App that must open the Cell
-again returns `Aborted` with `DATABASE_RESTORED`, and one that got work of a
-handler from before a restore `Aborted` with `EMISSION_RESTORED`. A tracked View
+before a restore has the reason `CURSOR_RESTORED`. When the process must reopen
+the Cell, commands, queries and `Await` return `Aborted` with `DATABASE_RESTORED`.
+The Cell, event subscription and admin event reads return `FailedPrecondition`
+with that reason. An App that got work of a handler from before a restore
+returns `Aborted` with `EMISSION_RESTORED`. A tracked View
 from before a restore gives `FailedPrecondition` with `VIEW_RESTORED`.
 `urdr.BeforeRestore` recognizes them all. To decide what to drop, look at the
 code or the reason: after `DATABASE_RESTORED` the token or cursor can still be

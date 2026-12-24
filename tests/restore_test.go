@@ -228,7 +228,10 @@ func TestEventIDsSurviveARestore(t *testing.T) {
 			_, subscribed := subscription.Receive()
 			_, looked := adminClientAt(admin.URL).GetEvent(ctx, urdrv1.GetEventRequest_builder{Position: all[3]}.Build())
 			_, watching := watch(t, adminClientAt(admin.URL), urdrv1.WatchEventsRequest_builder{Cursor: latest}.Build()).Receive()
-			for what, err := range map[string]error{"token": before.view.Await(ctx, res.Token), "cursor": subscribed, "cursor of a watch": watching, "position": looked} {
+			if err := before.view.Await(ctx, res.Token); connect.CodeOf(err) != connect.CodeAborted || !urdr.BeforeRestore(err) {
+				t.Errorf("awaiting a new token in the old process: %v", err)
+			}
+			for what, err := range map[string]error{"cursor": subscribed, "cursor of a watch": watching, "position": looked} {
 				if connect.CodeOf(err) != connect.CodeFailedPrecondition || !urdr.BeforeRestore(err) {
 					t.Errorf("a new %s in the old process: %v", what, err)
 				}
