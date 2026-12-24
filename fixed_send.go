@@ -61,6 +61,8 @@ type FixedSends struct {
 	to     []*v.FixedDestination
 	// lookup asks for decisions and sends nothing.
 	lookup bool
+	// probe asks for the decision before attempting the same fixed command.
+	probe  bool
 	closed bool
 	// err is the first send without a decision. The plan must not go on, as its
 	// later sends could depend on that decision.
@@ -130,6 +132,7 @@ func OnSend[S State[S, E], E, V proto.Message](action *Action, stream *Stream[S,
 			return connect.NewError(connect.CodeFailedPrecondition, "a fixed send needs its Action's delivery context")
 		}
 		sent := newFixedSends(ctx, a, a.sends.grant.cell, to)
+		sent.probe = action.r.destination.probing()
 		problem := sent.run(func() error { return plan.Send(sent, e) })
 		complete := problem == nil || errors.As(problem, new(skipError))
 		if problem == nil && plan.Then != nil {
@@ -278,7 +281,7 @@ func (c *RemoteCommand[C, R]) sendFixed(s *FixedSends, name string, item *string
 	if err != nil {
 		return nil, err
 	}
-	d, err := c.decide(ctx, request, s.lookup || former)
+	d, err := c.decide(ctx, request, s.lookup || former, s.probe)
 	if err != nil {
 		return nil, err
 	}
@@ -291,31 +294,34 @@ func (c *RemoteCommand[C, R]) sendFixed(s *FixedSends, name string, item *string
 }
 
 // decide returns the destination's decision about a prepared request.
-func (c *RemoteCommand[C, R]) decide(ctx context.Context, request C, lookup bool) (*v.Decision, error) {
-	if !lookup {
-		response, err := c.client.Execute(ctx, request)
-		if err == nil {
-			return decision.In(response), nil
+func (c *RemoteCommand[C, R]) decide(ctx context.Context, request C, lookupOnly, probe bool) (*v.Decision, error) {
+	if lookupOnly || probe {
+		d, err := c.client.Lookup(ctx, request)
+		if err != nil || d != nil {
+			return d, err
 		}
-		if d, found := decision.Of(err); found {
-			return d, nil
+		if lookupOnly {
+			// A command can still be on its way.
+			return nil, connect.Errorf(connect.CodeUnknown, "%s has no decision for the command, which may have been sent earlier", c.name)
 		}
-		// The destination can have erased the stream after it decided. Only the
-		// proof of that decision is left then.
-		if ReasonOf(err) != ReasonStreamDeleted {
-			return nil, err
-		}
+		// The destination answered. A delayed request and the retry
+		// have the same ID and are subject to the same contract.
+	}
+	response, err := c.client.Execute(ctx, request)
+	if err == nil {
+		return decision.In(response), nil
+	}
+	if d, found := decision.Of(err); found {
+		return d, nil
+	}
+	// The destination can have erased the stream after it decided. Only the
+	// proof of that decision is left then.
+	if ReasonOf(err) == ReasonStreamDeleted {
 		if d, found := c.client.Lookup(ctx, request); found == nil && d != nil {
 			return d, nil
 		}
-		return nil, err
 	}
-	d, err := c.client.Lookup(ctx, request)
-	if err == nil && d == nil {
-		// A command can still be on its way.
-		err = connect.Errorf(connect.CodeUnknown, "%s has no decision for the command, which may have been sent earlier", c.name)
-	}
-	return d, err
+	return nil, err
 }
 
 // UnresolvedSend is a delivered event for which a handler of OnSend has sends

@@ -356,6 +356,9 @@ RunningOperations-normal 270 reserved dated
 RunningOperations-release reserved
 RunningOperations-repeat reserved
 RunningOperations-stage dated
+SendProbe-failure answered
+SendProbe-normal 7 answered needed
+SendProbe-repeat needed
 SkipCounts-kind counted
 SkipCounts-normal 384 counted
 SkipCounts-parked counted

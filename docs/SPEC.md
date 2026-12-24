@@ -750,6 +750,10 @@ release wait in the same way before activation.
   concurrency. A worker returns untouched work or commits the finished
   prefix. The Cell rejects a release after expiry or replacement. A
   release alone cannot advance progress or exhaust a stream's retries.
+  During recovery, fixed sends first look up the command. An unanswered
+  lookup stops the send. A recorded decision supplies the result and only
+  a successful lookup without a decision allows a retry under the same ID.
+  The stricter lookup-only rules for restores and reconciliation still apply.
   Individual input failures still use the parking rules. A restart clears
   the budget. Delivery and deduplication must tolerate a repeated attempt.
 

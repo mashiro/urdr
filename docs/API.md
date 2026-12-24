@@ -1040,8 +1040,11 @@ urdr.ReactTo(fulfilment, orders, (*orderv1.OrderEvent).GetPlaced,
     broker failures for you. Use a different error for invalid input.
   - During an outage the worker acknowledges only completed work or
     returns its grant unchanged. It leaves a failed batch intact. The
-    pause applies to everyone sharing `d`. The next attempt uses real
-    work, so reconcile an unknown outcome before sending again.
+    pause applies to everyone sharing `d`. When an `OnSend` handler probes
+    for recovery, it looks up each fixed command first. If the lookup
+    fails, it sends nothing for that command. If the destination has
+    already decided, the handler uses its decision. Custom handlers must
+    reconcile unknown outcomes before sending again.
 - **Failure handling & operations**:
   - An individual input failure parks its stream. The later events of that stream wait, in
     order, and the reactor goes on with the other streams.

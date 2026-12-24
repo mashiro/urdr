@@ -481,3 +481,66 @@ func TestAFixedSendNeedsAFixedContract(t *testing.T) {
 	}()
 	urdr.OnSend(urdr.NewAction(src.app, "payments"), src.accounts, (*testv1.AccountEvent).GetDeposited, "pay", credit(trackedDeposit(depositEndpoint(t, dst))))
 }
+
+// The first send loses its reply. The destination stays down for one lookup.
+type probeBank struct {
+	urdrv1connect.CommandServiceClient
+	accepted      bool
+	sends, probes atomic.Int32
+	early         atomic.Bool
+}
+
+func (b *probeBank) ExecuteCommand(ctx context.Context, r *v.ExecuteCommandRequest) (*v.ExecuteCommandResponse, error) {
+	if b.sends.Add(1) == 1 {
+		if b.accepted {
+			if _, err := b.CommandServiceClient.ExecuteCommand(ctx, r); err != nil {
+				return nil, err
+			}
+		}
+		return nil, connect.NewError(connect.CodeUnavailable, "lost connection")
+	}
+	if b.probes.Load() < 2 {
+		b.early.Store(true)
+	}
+	return b.CommandServiceClient.ExecuteCommand(ctx, r)
+}
+
+func (b *probeBank) LookupCommand(ctx context.Context, r *v.LookupCommandRequest) (*v.LookupCommandResponse, error) {
+	if b.probes.Add(1) == 1 {
+		return nil, connect.NewError(connect.CodeUnavailable, "still down")
+	}
+	return b.CommandServiceClient.LookupCommand(ctx, r)
+}
+
+func TestAFixedSendProbesWithALookup(t *testing.T) {
+	for _, accepted := range []bool{true, false} {
+		t.Run(map[bool]string{true: "accepted", false: "missing"}[accepted], func(t *testing.T) {
+			t.Parallel()
+			ctx := awaitCtx(t)
+			src, dst := newFixture(t), newFixture(t)
+			dst.migrate(t)
+			bank := &probeBank{CommandServiceClient: depositEndpoint(t, dst), accepted: accepted}
+			action := urdr.NewAction(src.app, "payments", urdr.WithDestination(urdr.NewDestination(2, 100)))
+			urdr.OnSend(action, src.accounts, (*testv1.AccountEvent).GetDeposited, "pay", credit(fixedDeposit(t, bank)))
+			src.migrate(t)
+			cmd, err := src.deposit.Execute(ctx, depositReq("source", 7))
+			if err != nil {
+				t.Fatal(err)
+			}
+			urdrtest.Run(t, src.app)
+			if err := action.Await(ctx, cmd.Token); err != nil {
+				t.Fatal(err, action.Err())
+			}
+			want := int32(2)
+			if accepted {
+				want = 1
+			}
+			if bank.early.Load() || bank.sends.Load() != want || bank.probes.Load() != 2 {
+				t.Fatalf("%d sends, %d probes, sent before a successful lookup: %v", bank.sends.Load(), bank.probes.Load(), bank.early.Load())
+			}
+			if balance := accountBalance(t, dst.cell, "target"); balance != 7 {
+				t.Fatalf("balance %d", balance)
+			}
+		})
+	}
+}

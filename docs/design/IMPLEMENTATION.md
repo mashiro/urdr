@@ -199,7 +199,8 @@ The [Quint models](../../proofs/README.md) check separate assumptions.
   switch. The console shows all of it. [Cell tests](../../celltest/outstanding.go)
   run on all three Cells, with [handovers](../../celltest/handover_status.go).
   [Destination limits](../../destination.go) slow attempts during outages and
-  [restore concurrency in stages](../../destination_test.go).
+  [restore concurrency in stages](../../destination_test.go). Fixed sends
+  [probe with a lookup](../../proofs/protocol/SendProbe.qnt) after an outage.
   [Ledger checks](../../tests/ledger_status_test.go) compare the IDs of work,
   skip and timer ledgers. They do not scan the contents. The count of unknown
   sends covers tracked sends. [Fixed sends](../../tests/fixed_send_test.go)
