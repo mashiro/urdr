@@ -166,6 +166,27 @@ func checkRestoredErasures(t *testing.T, s Storage) {
 	if len(now.running()) != 0 {
 		t.Errorf("still running: %q", now.running())
 	}
+	now.shows("after the restore")
+	for id, want := range map[string][]string{
+		"before":   {"preparing by user:7", "decided by user:7", "erased by user:7"},
+		"decided":  {"preparing by user:7", "decided by user:7", "erased by "},
+		"aborting": {"preparing by user:7", "aborting by user:7", "aborted by "},
+		"gone":     {"preparing by user:7", "erased by "},
+		"released": {"preparing by user:7", "aborted by "},
+		"open":     {"preparing by user:7", "aborted by "},
+		"erased":   {"erased by "},
+		"aborted":  nil, // The backup never had it.
+	} {
+		log, _, err := cellstate.Requests(ctx, now, cellstate.RequestFilter{Operation: "op-" + id})
+		now.must(err)
+		var got []string
+		for _, e := range slices.Backward(log) {
+			got = append(got, e.Stage+" by "+e.Actor)
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("the history of the erasure of %s has %q, want %q", id, got, want)
+		}
+	}
 	for _, id := range streams[1:] {
 		want, stage := recovery.ErasureAborted, v.StreamErasure_STAGE_ABORTED
 		if slices.Contains([]string{"before", "decided", "gone", "erased"}, id) {

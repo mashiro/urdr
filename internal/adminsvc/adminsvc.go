@@ -491,6 +491,7 @@ var requestKinds = map[cellstate.RequestKind]urdrv1.RequestKind{
 	cellstate.RequestEmissionChange:      urdrv1.RequestKind_REQUEST_KIND_EMISSION_CHANGE,
 	cellstate.RequestGroupHandover:       urdrv1.RequestKind_REQUEST_KIND_GROUP_HANDOVER,
 	cellstate.RequestViewSwitch:          urdrv1.RequestKind_REQUEST_KIND_VIEW_SWITCH,
+	cellstate.RequestStreamErasure:       urdrv1.RequestKind_REQUEST_KIND_STREAM_ERASURE,
 	cellstate.RequestReconcileFixedSends: urdrv1.RequestKind_REQUEST_KIND_RECONCILE_FIXED_SENDS,
 }
 

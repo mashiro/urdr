@@ -187,7 +187,7 @@ The [Quint models](../../proofs/README.md) check separate assumptions.
   The [Cell tests](../../celltest/restore.go) also exercise stale grants,
   subscriptions and interrupted administration. Recovery depends on the
   operator preserving evidence outside the backups and fencing old processes.
-- [ ] §§8.2, 9.1. [List pending sends](../../internal/cellstate/outstanding.go)
+- [x] §§8.2, 9.1. [List pending sends](../../internal/cellstate/outstanding.go)
   by shard and key. The [status](../../internal/cellstate/standing.go) has the
   oldest unresolved event, full parking, waits for a View, unknown sends, passed
   operator skips, the [age and damage of the audit](../../store/foundationdb/operator.go)
@@ -195,8 +195,9 @@ The [Quint models](../../proofs/README.md) check separate assumptions.
   with handovers. It also tells whether the
   [ledgers](../../internal/adminsvc/ledgers.go) that the Cell requires answer.
   The [history](../../internal/cellstate/request.go) pages by target, time and
-  operation ID and has every stage of an emission change, a handover and a View
-  switch. The console shows all of it. [Cell tests](../../celltest/outstanding.go)
+  operation ID. It records emission changes, handovers, View switches and
+  [erasures](../../tests/erasure_test.go) at each stage.
+  The console shows these operations and their history. [Cell tests](../../celltest/outstanding.go)
   run on all three Cells, with [handovers](../../celltest/handover_status.go).
   [Destination limits](../../destination.go) slow attempts during outages and
   [restore concurrency in stages](../../destination_test.go). Fixed sends

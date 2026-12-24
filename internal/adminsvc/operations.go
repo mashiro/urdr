@@ -34,6 +34,10 @@ func Operations(ctx context.Context, c OperationsCell) ([]*v.RunningOperation, e
 	for _, o := range res.GetOmissions() {
 		out = append(out, v.RunningOperation_builder{Kind: v.RunningOperation_KIND_VIEW_OMISSION, Id: o.GetOperationId(), Stage: v.RunningOperation_STAGE_RESERVED, View: o.GetView(), BegunAt: o.GetBegunAt()}.Build())
 	}
+	for _, o := range res.GetErasures() {
+		out = append(out, v.RunningOperation_builder{Kind: v.RunningOperation_KIND_STREAM_ERASURE, Id: o.GetOperationId(), Stage: emission.ErasureStage(o),
+			BegunAt: o.GetBegunAt(), StreamType: o.GetStreamType(), StreamId: o.GetStreamId()}.Build())
+	}
 	slices.SortStableFunc(out, func(a, b *v.RunningOperation) int { return a.GetBegunAt().AsTime().Compare(b.GetBegunAt().AsTime()) })
 	return out, nil
 }

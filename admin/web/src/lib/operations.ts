@@ -6,7 +6,8 @@ const kinds: Record<Kind, string> = {
 	[Kind.EMISSION_CHANGE]: 'Emission change',
 	[Kind.VIEW_SWITCH]: 'View switch',
 	[Kind.VIEW_OMISSION]: 'View omission',
-	[Kind.GROUP_HANDOVER]: 'Handover'
+	[Kind.GROUP_HANDOVER]: 'Handover',
+	[Kind.STREAM_ERASURE]: 'Erasure'
 };
 
 const stages: Record<Stage, [name: string, about: string]> = {
@@ -19,7 +20,11 @@ const stages: Record<Stage, [name: string, about: string]> = {
 	[Stage.FROZEN]: ['frozen', 'No worker has events. What the reactors parked is copied to the ones that split off.'],
 	[Stage.MOVED]: ['moved', 'Everything is copied. The reactors stand still until the operation ends.'],
 	[Stage.ACTIVATED]: ['activated', 'The change is in force.'],
-	[Stage.ABORTED]: ['aborted', 'Everything is as before.']
+	[Stage.ABORTED]: ['aborted', 'Everything is as before.'],
+	[Stage.PREPARING]: ['preparing', 'The stream takes no commands. Its subscribers and Views get ready. It can still be aborted.'],
+	[Stage.ABORTING]: ['aborting', 'Nothing gets erased, but the stream is still closed. Call Abort again.'],
+	[Stage.DECIDED]: ['decided', 'It can only be completed. Something may not be erased yet.'],
+	[Stage.ERASED]: ['erased', 'The stream is gone from the Cell and its Views.']
 };
 
 export const kindName = (k: Kind): string => kinds[k] ?? kinds[Kind.UNSPECIFIED];

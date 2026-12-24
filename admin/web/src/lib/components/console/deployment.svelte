@@ -58,7 +58,7 @@ and the ledgers that it requires. It shows only what there is. -->
 							<Table.Cell class="max-w-[18rem] truncate font-mono" title={op.id}>
 								<a class="link" href={links.requests(undefined, op.id)}>{op.id}</a>
 							</Table.Cell>
-							<Table.Cell class="font-mono whitespace-normal">{op.view || op.groups.join(', ') || '–'}</Table.Cell>
+							<Table.Cell class="font-mono whitespace-normal">{op.view || op.groups.join(', ') || (op.streamType ? `${op.streamType}-${op.streamId}` : '–')}</Table.Cell>
 							<Table.Cell class="whitespace-normal">
 								<Badge variant="outline">{stageName(op.stage)}</Badge>
 								<span class="text-muted-foreground block text-xs">{stageAbout(op.stage)}</span>

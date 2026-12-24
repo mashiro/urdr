@@ -106,6 +106,8 @@ const (
 	OperationViewOmission   OperationKind = "view_omission"
 	// OperationGroupHandover is an emission change with WithReplace or WithSplit.
 	OperationGroupHandover OperationKind = "group_handover"
+	// OperationStreamErasure is one of Stream.BeginErasure.
+	OperationStreamErasure OperationKind = "stream_erasure"
 )
 
 // OperationStage is how far an operation has got.
@@ -130,6 +132,13 @@ const (
 	// StageMoved has copied everything. The groups stand still until the
 	// operation ends.
 	StageMoved OperationStage = "moved"
+	// StagePreparing has closed the stream of an erasure and waits for its
+	// subscribers and Views. The erasure can still be aborted.
+	StagePreparing OperationStage = "preparing"
+	// StageAborting has ruled out the erasure. The stream is still closed.
+	StageAborting OperationStage = "aborting"
+	// StageDecided cannot abort the erasure any more. Something is not erased yet.
+	StageDecided OperationStage = "decided"
 )
 
 // Operation is an operation on the deployment that has several stages.
@@ -145,6 +154,8 @@ type Operation struct {
 	// Groups are the ones of a handover: each one that changes, and then those
 	// that split off it.
 	Groups []string
+	// StreamType and StreamID name the stream of an erasure.
+	StreamType, StreamID string
 }
 
 // Progress summarizes a reactor or relay across all shards.
@@ -216,6 +227,7 @@ func (a *App) Status(ctx context.Context) (Status, error) {
 		out.Operations = append(out.Operations, Operation{
 			Kind: operationKind(op), ID: op.GetId(), Stage: operationStage(op),
 			Number: op.GetNumber(), View: op.GetView(), BegunAt: op.GetBegunAt().AsTime(), Groups: op.GetGroups(),
+			StreamType: op.GetStreamType(), StreamID: op.GetStreamId(),
 		})
 	}
 	for _, l := range st.Ledgers {

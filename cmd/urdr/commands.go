@@ -17,6 +17,7 @@ import (
 	ucli "github.com/urfave/cli/v3"
 
 	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/store"
 )
 
 func (c *cli) status(ctx context.Context, _ *ucli.Command) error {
@@ -97,13 +98,17 @@ func (c *cli) operations(running []*urdrv1.RunningOperation) error {
 	if _, err := fmt.Fprintln(c.stdout); err != nil {
 		return err
 	}
-	w := c.table("OPERATION", "ID", "STAGE", "NUMBER", "VIEW", "GROUPS", "BEGUN_AT")
+	w := c.table("OPERATION", "ID", "STAGE", "NUMBER", "VIEW", "GROUPS", "STREAM", "BEGUN_AT")
 	for _, op := range running {
 		var number any = ""
 		if op.GetNumber() > 0 {
 			number = op.GetNumber()
 		}
-		row(w, enumName(op.GetKind(), "KIND_"), op.GetId(), enumName(op.GetStage(), "STAGE_"), number, op.GetView(), strings.Join(op.GetGroups(), ","), timeText(op.GetBegunAt()))
+		stream := ""
+		if op.GetStreamType() != "" {
+			stream = store.StreamRef{Type: op.GetStreamType(), ID: op.GetStreamId()}.String()
+		}
+		row(w, enumName(op.GetKind(), "KIND_"), op.GetId(), enumName(op.GetStage(), "STAGE_"), number, op.GetView(), strings.Join(op.GetGroups(), ","), stream, timeText(op.GetBegunAt()))
 	}
 	return w.Flush()
 }

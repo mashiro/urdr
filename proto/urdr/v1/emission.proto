@@ -548,6 +548,9 @@ message ReadOperationsResponse {
   ViewSwitch view_switch = 2;
   // The omissions that are reserved, in the order of their reservation.
   repeated ViewOmission omissions = 3;
+  // The erasures that run, in the order of their beginning. One that holds back
+  // events of dependent Actions is only here.
+  repeated StreamErasure erasures = 90;
 }
 
 message ReserveOmissionRequest {
