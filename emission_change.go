@@ -83,8 +83,10 @@ func (a *App) BeginEmissionChange(ctx context.Context, operationID string, opts 
 // Keep the workers of the former release running until it returns. A handler
 // among them that stores events which the change has closed cannot finish, and
 // neither can the change: abort it. Complete logs what it waits for. When ctx
-// ends first, the error says so too, and the events stay closed: call Complete
-// again, or AbortEmissionChange.
+// ends first, or the server ends the call for its own deadline, the events stay
+// closed: call Complete again, or AbortEmissionChange. The error is
+// DeadlineExceeded or Canceled then, matches the one of the context, and says
+// what the Cell answered last.
 // Complete aborts the operation when the stored events do not allow it: it
 // returns AlreadyExists when two streams claim one value under the new rules,
 // and FailedPrecondition when this release cannot read an event that may have
@@ -92,7 +94,7 @@ func (a *App) BeginEmissionChange(ctx context.Context, operationID string, opts 
 func (c *EmissionChange) Complete(ctx context.Context) (err error) {
 	ctx, end := c.app.telemetry.start(ctx, "urdr.emission_complete", attribute.String("urdr.operation", c.op.GetId()))
 	defer func() { end(err) }()
-	var wait drainWait
+	var wait changeWait
 	for attempt := 1; ; attempt++ {
 		switch c.op.GetStage() {
 		case v.EmissionOperation_STAGE_ACTIVATED:
@@ -103,43 +105,58 @@ func (c *EmissionChange) Complete(ctx context.Context) (err error) {
 		case v.EmissionOperation_STAGE_UNSPECIFIED, v.EmissionOperation_STAGE_CLOSING, v.EmissionOperation_STAGE_CLOSED:
 		}
 		err := c.advance(ctx)
-		switch code := connect.CodeOf(err); {
-		case err == nil:
+		if err == nil {
 			attempt = 0
 			continue
+		}
+		if ended := contextEnd(ctx, err); ended != nil {
+			return wait.end(ended, false)
+		}
+		switch code := connect.CodeOf(err); {
 		case code == connect.CodeAlreadyExists || errors.As(err, new(unreadable)):
 			if abortErr := c.app.AbortEmissionChange(ctx, c.op.GetId()); abortErr != nil {
 				return fmt.Errorf("%w (and aborting the change: %w)", err, abortErr)
 			}
 			return err
 		case emission.IsChanged(err) || code != connect.CodeAborted && code != connect.CodeUnavailable && !emission.IsDraining(err):
-			return wait.explain(ctx, err)
+			return err
 		}
-		if emission.IsDraining(err) {
-			wait.observe(ctx, c, err)
-		}
+		wait.observe(ctx, c, err)
 		if !remoteRetry(ctx, attempt) {
-			return wait.explain(ctx, fmt.Errorf("%w: %w", ctx.Err(), err))
+			return wait.end(ctx.Err(), true)
 		}
-		if err := c.reload(ctx); err != nil && connect.CodeOf(err) != connect.CodeUnavailable {
-			return wait.explain(ctx, err)
+		if err := c.reload(ctx); err != nil {
+			if ended := contextEnd(ctx, err); ended != nil {
+				return wait.end(ended, true)
+			}
+			if connect.CodeOf(err) != connect.CodeUnavailable {
+				return err
+			}
 		}
 	}
 }
 
-// drainWait is what a change knows about the required processing that it waits
-// for. The processing can wait for the change in turn.
-type drainWait struct {
-	last            error
+// changeWait is why the last step of a change has to be tried again. When it
+// waits for required processing, that processing can wait for the change in turn.
+type changeWait struct {
+	// last is the last answer of the Cell, at the time since.
+	last  error
+	since time.Time
+	// failure is what holds back the processing of last.
 	failure         string
 	checked, logged time.Time
 }
 
-// observe looks for the failure that holds back the processing, and logs it
-// when it is new and from time to time.
-func (w *drainWait) observe(ctx context.Context, c *EmissionChange, err error) {
-	w.last = err
+// observe keeps the answer. If the change waits for processing, it looks for
+// the failure that holds it back, and logs it when it is new and from time to
+// time.
+func (w *changeWait) observe(ctx context.Context, c *EmissionChange, err error) {
 	now := time.Now()
+	w.last, w.since = err, now
+	if !emission.IsDraining(err) {
+		w.failure, w.checked = "", time.Time{}
+		return
+	}
 	if now.Sub(w.checked) < time.Second {
 		return
 	}
@@ -162,15 +179,40 @@ func (w *drainWait) observe(ctx context.Context, c *EmissionChange, err error) {
 	w.failure = failure
 }
 
-// explain adds what the change waited for to the error of a context that ended.
-func (w *drainWait) explain(ctx context.Context, err error) error {
-	if ctx.Err() == nil || w.last == nil {
-		return err
+// contextEnd returns the error of the context that ended a call, and nil if err is an
+// answer. The server can count the same deadline and end the call before the
+// context of the caller ends.
+func contextEnd(ctx context.Context, err error) error {
+	code := connect.CodeOf(err)
+	switch {
+	case code == connect.CodeDeadlineExceeded || errors.Is(err, context.DeadlineExceeded):
+		return context.DeadlineExceeded
+	case code == connect.CodeCanceled || errors.Is(err, context.Canceled):
+		return context.Canceled
+	case code == connect.CodeUnknown || code == connect.CodeUnavailable && !emission.IsClosed(err) && !emission.IsRefused(err):
+		return ctx.Err()
 	}
-	if w.failure != "" {
-		return fmt.Errorf("%w: %w: %s", ctx.Err(), w.last, w.failure)
+	return nil
+}
+
+// end returns the error of a context that ended, with what the change waited
+// for. Unless the Cell has just answered, that may be over by now.
+func (w *changeWait) end(ctxErr error, answered bool) error {
+	code := connect.CodeCanceled
+	if errors.Is(ctxErr, context.DeadlineExceeded) {
+		code = connect.CodeDeadlineExceeded
 	}
-	return fmt.Errorf("%w: %w", ctx.Err(), w.last)
+	why := ctxErr.Error()
+	if w.last != nil {
+		if !answered {
+			why += fmt.Sprintf(": the Cell did not answer the last call: its answer %v before was", time.Since(w.since).Round(time.Millisecond))
+		}
+		why += ": " + w.last.Error()
+		if w.failure != "" {
+			why += ": " + w.failure
+		}
+	}
+	return connect.NewError(code, why).WithCause(errors.Join(ctxErr, w.last))
 }
 
 // advance does the next step of the operation.

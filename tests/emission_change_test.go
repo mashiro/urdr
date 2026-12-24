@@ -4,17 +4,18 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"connectrpc.com/connect/v2"
 	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/proto"
 
 	"github.com/mashiro/urdr"
+	"github.com/mashiro/urdr/cluster"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/emission"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
@@ -282,34 +283,47 @@ func TestRebuildFindsAnUnknownStoredCase(t *testing.T) {
 	})
 }
 
-// A required handler that stores events of the stream type whose upcaster
-// changes cannot finish while they are closed. The change says so. Aborting it
-// lets the handler go on, and then another operation succeeds.
-// endingRead ends the context of its caller while it reads the contract.
+// endingRead ends the context of its caller at the first read of the contract
+// after the Cell has answered with a failure that seen accepts.
 type endingRead struct {
 	urdr.Cell
-	end atomic.Pointer[context.CancelFunc]
+	seen func(*v.DeliveryFailure) bool
+	end  context.CancelFunc
+	was  atomic.Bool
+}
+
+func (c *endingRead) ReadFailure(ctx context.Context, r *v.ReadFailureRequest) (*v.ReadFailureResponse, error) {
+	out, err := c.Cell.ReadFailure(ctx, r)
+	if err == nil && c.seen(out.GetFailure()) {
+		c.was.Store(true)
+	}
+	return out, err
 }
 
 func (c *endingRead) ReadEmission(ctx context.Context, r *v.ReadEmissionRequest) (*v.ReadEmissionResponse, error) {
-	if end := c.end.Swap(nil); end != nil {
-		(*end)()
+	if c.was.Swap(false) {
+		c.end()
 		return nil, ctx.Err()
 	}
 	return c.Cell.ReadEmission(ctx, r)
 }
 
+// A required handler that stores events of the stream type whose upcaster
+// changes cannot finish while they are closed. The change says so. Aborting it
+// lets the handler go on, and then another operation succeeds.
 func TestAbortingAChangeThatWaitsForItself(t *testing.T) {
 	onEveryTransport(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
 		ctx := awaitCtx(t)
-		reads := new(endingRead)
+		ending, cancel := context.WithCancel(ctx)
+		defer cancel()
 		release := func(upcast bool) *deployment {
 			r := open(func(c urdr.Cell) urdr.Cell {
 				if !upcast {
 					return c
 				}
-				reads.Cell = c
-				return reads
+				return &endingRead{Cell: c, end: cancel, seen: func(f *v.DeliveryFailure) bool {
+					return strings.Contains(f.GetError(), "is closed while the emission contract changes")
+				}}
 			})
 			receipts := urdr.NewAction(r.app, "receipts", urdr.WithRequiredProcessing())
 			urdr.On(receipts, r.accounts, (*testv1.AccountEvent).GetMoneyIn, "send-receipt", func(ctx context.Context, a urdr.ActionContext, _ *testv1.MoneyIn) error {
@@ -336,26 +350,12 @@ func TestAbortingAChangeThatWaitsForItself(t *testing.T) {
 			t.Fatal(err)
 		}
 		run(t, old.app)
-		for {
-			short, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
-			err := change.Complete(short)
-			cancel()
-			if !errors.Is(err, context.DeadlineExceeded) {
-				t.Fatal("the change did not wait:", err)
-			}
-			// It has the name of the group as soon as the Cell has refused the
-			// activation, and then the error of its handler.
-			if strings.Contains(err.Error(), `"receipts" fails at account-a version 1: `) && strings.Contains(err.Error(), "is closed while the emission contract changes") {
-				break
-			}
-			if ctx.Err() != nil {
-				t.Fatal("the error does not say why the handler fails:", err)
-			}
+		err = change.Complete(ending)
+		if !errors.Is(err, context.Canceled) || connect.CodeOf(err) != connect.CodeCanceled {
+			t.Fatal("the change did not wait:", err)
 		}
-		ending, cancel := context.WithCancel(ctx)
-		reads.end.Store(&cancel)
-		if err := change.Complete(ending); !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), `"receipts"`) {
-			t.Fatal("the error does not say what the change waited for:", err)
+		if !strings.Contains(err.Error(), `"receipts" fails at account-a version 1: `) || !strings.Contains(err.Error(), "is closed while the emission contract changes") {
+			t.Fatal("the error does not say why the handler fails:", err)
 		}
 		if got := old.notes(); len(got) != 0 {
 			t.Fatal("the handler was done during the change:", got)
@@ -373,4 +373,112 @@ func TestAbortingAChangeThatWaitsForItself(t *testing.T) {
 			t.Fatal("balance", res.State.Balance)
 		}
 	})
+}
+
+// answering replaces answers of the Cell to ActivateEmission.
+type answering struct {
+	urdr.Cell
+	calls  atomic.Int32
+	answer func(ctx context.Context, call int32, ask func() error) error
+}
+
+func (c *answering) ActivateEmission(ctx context.Context, r *v.ActivateEmissionRequest) (out *v.ActivateEmissionResponse, err error) {
+	err = c.answer(ctx, c.calls.Add(1), func() error {
+		out, err = c.Cell.ActivateEmission(ctx, r)
+		return err
+	})
+	return out, err
+}
+
+// The server can end a call while the context of the caller goes on, because
+// both count the same deadline or because of its own. The error is the same
+// then as when the context of the caller ends.
+func TestEndOfACompleteInTheServer(t *testing.T) {
+	const waits, noAnswer, contention = "has not handled every event before the change", "did not answer", "storage outcome unresolved"
+	after := func(n int32, last func(context.Context) error) func(context.Context, int32, func() error) error {
+		return func(ctx context.Context, call int32, ask func() error) error {
+			if call <= n {
+				return ask()
+			}
+			return last(ctx)
+		}
+	}
+	code := func(code connect.Code) func(context.Context) error {
+		return func(context.Context) error { return connect.NewError(code, "") }
+	}
+	for name, test := range map[string]struct {
+		answer     func(context.Context, int32, func() error) error
+		code       connect.Code
+		is         error
+		says       []string
+		saysNoneOf []string
+	}{
+		"deadline":          {after(2, code(connect.CodeDeadlineExceeded)), connect.CodeDeadlineExceeded, context.DeadlineExceeded, []string{`"receipts"`, waits, noAnswer}, nil},
+		"canceled":          {after(2, code(connect.CodeCanceled)), connect.CodeCanceled, context.Canceled, []string{`"receipts"`, waits, noAnswer}, nil},
+		"before any answer": {after(0, code(connect.CodeDeadlineExceeded)), connect.CodeDeadlineExceeded, context.DeadlineExceeded, nil, []string{"receipts", waits}},
+		// The processing may have ended since. The change does not claim that it
+		// still waits for it.
+		"the reason has changed": {func(_ context.Context, call int32, ask func() error) error {
+			switch call {
+			case 1:
+				return ask()
+			case 2:
+				return connect.NewError(connect.CodeUnavailable, contention)
+			default:
+				return connect.NewError(connect.CodeDeadlineExceeded, "")
+			}
+		}, connect.CodeDeadlineExceeded, context.DeadlineExceeded, []string{contention, noAnswer}, []string{"receipts", waits}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			for _, over := range []string{"direct", "http"} {
+				t.Run(over, func(t *testing.T) {
+					t.Parallel()
+					ctx := awaitCtx(t)
+					db, another := testStore(t)
+					open := func(cell urdr.Cell) *deployment {
+						if over == "http" {
+							srv := httptest.NewServer(cluster.Handler(cell))
+							t.Cleanup(srv.Close)
+							c, err := urdr.Connect(ctx, srv.URL, srv.Client())
+							if err != nil {
+								t.Fatal(err)
+							}
+							cell = c
+						}
+						return &deployment{fixture: newFixtureFor(db, func() urdr.Cell { return cell })}
+					}
+					old := open(another())
+					old.onMoney()
+					old.migrate(t)
+					if err := old.moneyIn()(ctx, "a"); err != nil {
+						t.Fatal(err)
+					}
+					next := open(&answering{Cell: another(), answer: test.answer})
+					next.onMoney()
+					next.accounts.Upcast("v1", centsInPlace)
+					change, err := next.app.BeginEmissionChange(ctx, "v1")
+					if err != nil {
+						t.Fatal(err)
+					}
+					err = change.Complete(ctx)
+					if connect.CodeOf(err) != test.code || !errors.Is(err, test.is) {
+						t.Errorf("%v has the code %v", err, connect.CodeOf(err))
+					}
+					for _, what := range test.says {
+						if !strings.Contains(err.Error(), what) {
+							t.Errorf("%q does not say %q", err, what)
+						}
+					}
+					for _, what := range test.saysNoneOf {
+						if strings.Contains(err.Error(), what) {
+							t.Errorf("%q says %q", err, what)
+						}
+					}
+					if err := old.app.AbortEmissionChange(ctx, "v1"); err != nil {
+						t.Error("the change has ended:", err)
+					}
+				})
+			}
+		})
+	}
 }

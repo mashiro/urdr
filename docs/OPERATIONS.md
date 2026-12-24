@@ -350,7 +350,8 @@ Lookups in the namespace fail for that time. Other stream types go on.
 | --- | --- |
 | The process stops, or its context ends | The events stay closed. Run the same code with the same ID. It goes on where it stopped |
 | The change must not go on | `App.AbortEmissionChange` with the ID, from either release. The old contract is active again |
-| `Complete` does not end, or ends with its context and an error that names a View or an Action | That one has not handled the events before the change. The error has its failure, if there is one. If the failure is that events are closed, abort as described above. Otherwise repair it |
+| `Complete` does not end, or ends with `DeadlineExceeded` or `Canceled` and names a View or an Action | That one has not handled the events before the change. The error has its failure, if there is one. If the failure is that events are closed, abort as described above. Otherwise repair it |
+| `Complete` ends with `DeadlineExceeded` or `Canceled` and says that the Cell did not answer the last call | The context ended, or the server ended the call for a deadline of its own. The error adds the last answer and its age. What it names may be over by now. Run the same code with the same ID |
 | `Complete` returns `AlreadyExists` | Two streams claim one value under the new rule. The operation is aborted. Change the data or the rule and use a new ID |
 | `Complete` returns `FailedPrecondition` naming a stored event | This release does not know the event and cannot tell what it claims. The operation is aborted. Use a release that knows the case, and a new ID |
 | Commands or `Migrate` return `DataLoss` naming an emission record, or another version of the contract | A record of the contract is lost or damaged. Nothing wrong is stored meanwhile. Stop the writers and restore all records and control records of one backup together with the log |
