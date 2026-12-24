@@ -22,10 +22,12 @@ import (
 )
 
 // conflict fails an attempt of a deletion that has its snapshot.
-func (b *busyShard) conflict() {
-	if _, err := b.pool.Exec(b.t.Context(), `UPDATE urdr_grants SET issued_at=clock_timestamp() WHERE name='mail'`); err != nil {
-		b.t.Error(err)
-	}
+func (b *busyShard) conflict(deletion *pgx.Conn) {
+	unhurried(b.t, deletion, func() {
+		if _, err := b.pool.Exec(b.t.Context(), `UPDATE urdr_grants SET issued_at=clock_timestamp() WHERE name='mail'`); err != nil {
+			b.t.Error(err)
+		}
+	})
 }
 
 // hold starts a transaction that keeps a lock until the test ends it.
@@ -155,9 +157,9 @@ func TestALostDeletionReleasesItsLocks(t *testing.T) {
 	}
 	loseLaneAfterATimeout := func(b *busyShard, r route) {
 		b.hold(`LOCK TABLE urdr_streams IN SHARE UPDATE EXCLUSIVE MODE`)
-		b.steps.read = func(attempt int, _ *pgx.Conn) {
+		b.steps.read = func(attempt int, conn *pgx.Conn) {
 			if attempt == 1 {
-				b.conflict()
+				b.conflict(conn)
 			}
 		}
 		loseLane(3)(b, r)
@@ -166,54 +168,66 @@ func TestALostDeletionReleasesItsLocks(t *testing.T) {
 		lose     func(*busyShard, route)
 		attempts int
 		next     func(*busyShard)
+		// waits tells that the deletion is lost during a wait, which has to be seen.
+		waits bool
 	}{
 		"while it has the locks": {attempts: 2, next: (*busyShard).delivers, lose: func(b *busyShard, r route) {
-			b.steps.read = func(attempt int, _ *pgx.Conn) {
+			b.steps.read = func(attempt int, conn *pgx.Conn) {
 				if attempt == 1 {
-					b.conflict()
+					b.conflict(conn)
 					return
 				}
 				close(r.lost)
 			}
 		}},
-		"while it waits for the locks": {attempts: 2, next: (*busyShard).delivers, lose: func(b *busyShard, r route) {
+		"while it waits for the locks": {attempts: 2, next: (*busyShard).delivers, waits: true, lose: func(b *busyShard, r route) {
 			worker := b.hold(`LOCK TABLE urdr_grants IN SHARE UPDATE EXCLUSIVE MODE`)
-			b.steps.read = func(attempt int, _ *pgx.Conn) {
+			b.steps.read = func(attempt int, conn *pgx.Conn) {
 				if attempt == 1 {
-					b.conflict()
+					b.conflict(conn)
 					b.pending.Go(func() {
-						if b.awaitWaiter(worker.Conn()) {
+						if b.sawWaiter(worker.Conn(), b.ended) {
 							close(r.lost)
 						}
 					})
 				}
 			}
 		}},
-		"with a lane in its first attempt, before a delivery": {loseLane(1), 1, (*busyShard).delivers},
-		"with a lane in its first attempt, before a deletion": {loseLane(1), 1, (*busyShard).deletes},
-		"with a lane after a lock timeout, before a delivery": {loseLaneAfterATimeout, 3, (*busyShard).delivers},
-		"with a lane after a lock timeout, before a deletion": {loseLaneAfterATimeout, 3, (*busyShard).deletes},
+		"with a lane in its first attempt, before a delivery": {lose: loseLane(1), attempts: 1, next: (*busyShard).delivers},
+		"with a lane in its first attempt, before a deletion": {lose: loseLane(1), attempts: 1, next: (*busyShard).deletes},
+		"with a lane after a lock timeout, before a delivery": {lose: loseLaneAfterATimeout, attempts: 3, next: (*busyShard).delivers},
+		"with a lane after a lock timeout, before a deletion": {lose: loseLaneAfterATimeout, attempts: 3, next: (*busyShard).deletes},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			b := newBusyShard(t)
-			r := b.through()
-			tc.lose(b, r)
-			ctx, cancel := context.WithCancel(t.Context())
-			defer cancel()
-			done := make(chan error, 1)
-			go func() { done <- b.removeWithin(ctx, "mail") }()
-			select {
-			case <-r.lost:
-			case err := <-done:
-				t.Fatal("the deletion ended before it was lost:", err)
-			}
-			b.goesOn()
-			tc.next(b)
-			cancel()
-			if err := <-done; !errors.Is(err, context.Canceled) || b.steps.attempts != tc.attempts {
-				t.Fatalf("deletion = %v after %d attempts, want attempt %d to be lost", err, b.steps.attempts, tc.attempts)
-			}
+			untilSeen(t, func(t *testing.T) bool {
+				b := newBusyShard(t)
+				r := b.through()
+				tc.lose(b, r)
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				done := make(chan error, 1)
+				go func() { done <- b.removeWithin(ctx, "mail") }()
+				select {
+				case <-r.lost:
+				case err := <-done:
+					if tc.waits && err == nil {
+						return false
+					}
+					t.Fatal("the deletion ended before it was lost:", err)
+				}
+				b.goesOn()
+				tc.next(b)
+				cancel()
+				err := <-done
+				if tc.waits && b.steps.attempts > tc.attempts {
+					return false
+				}
+				if !errors.Is(err, context.Canceled) || b.steps.attempts != tc.attempts {
+					t.Fatalf("deletion = %v after %d attempts, want attempt %d to be lost", err, b.steps.attempts, tc.attempts)
+				}
+				return true
+			})
 		})
 	}
 }
@@ -278,11 +292,11 @@ func TestWorkGoesOnWhileADeletionWaits(t *testing.T) {
 			vacuum := b.hold(`LOCK TABLE ` + table + ` IN SHARE UPDATE EXCLUSIVE MODE`)
 			var over bool
 			var mu sync.Mutex
-			b.steps.read = func(int, *pgx.Conn) {
+			b.steps.read = func(_ int, conn *pgx.Conn) {
 				mu.Lock()
 				defer mu.Unlock()
 				if !over {
-					b.conflict()
+					b.conflict(conn)
 				}
 			}
 			b.pending.Go(func() {
@@ -311,9 +325,9 @@ func TestADeletionFinishesDuringMaintenance(t *testing.T) {
 	t.Parallel()
 	b := newBusyShard(t)
 	b.hold(`LOCK TABLE urdr_streams IN SHARE UPDATE EXCLUSIVE MODE`)
-	b.steps.read = func(attempt int, _ *pgx.Conn) {
+	b.steps.read = func(attempt int, conn *pgx.Conn) {
 		if attempt == 1 {
-			b.conflict()
+			b.conflict(conn)
 		}
 	}
 	if err := b.remove("mail"); err != nil || b.steps.attempts != 3 {
@@ -329,7 +343,7 @@ func TestADeletionGivesUpWaiting(t *testing.T) {
 	b := newBusyShard(t)
 	b.hold(`LOCK TABLE urdr_streams IN SHARE UPDATE EXCLUSIVE MODE`)
 	b.limit("lock_timeout", "10ms")
-	b.steps.read = func(int, *pgx.Conn) { b.conflict() }
+	b.steps.read = func(_ int, conn *pgx.Conn) { b.conflict(conn) }
 	if err := b.remove("mail"); connect.CodeOf(err) != connect.CodeUnavailable || !strings.Contains(err.Error(), "not deleted") || b.steps.attempts != 20 {
 		t.Fatalf("deletion = %v after %d attempts, want Unavailable after 20", err, b.steps.attempts)
 	}
@@ -342,9 +356,9 @@ func TestADeletionDoesNotRepeatAnotherLockTimeout(t *testing.T) {
 	t.Parallel()
 	b := newBusyShard(t)
 	b.hold(`LOCK TABLE urdr_snapshots IN SHARE MODE`)
-	b.steps.read = func(attempt int, _ *pgx.Conn) {
+	b.steps.read = func(attempt int, conn *pgx.Conn) {
 		if attempt == 1 {
-			b.conflict()
+			b.conflict(conn)
 			return
 		}
 		b.pending.Go(b.goesOn)
@@ -395,7 +409,7 @@ func TestADeletionKeepsStricterLimits(t *testing.T) {
 			var locks, idles []string
 			b.steps.read = func(attempt int, conn *pgx.Conn) {
 				if attempt == 1 {
-					b.conflict()
+					b.conflict(conn)
 				}
 				lock, idle := read(conn)
 				locks, idles = append(locks, lock), append(idles, idle)
@@ -464,6 +478,7 @@ func TestOnlyADeletionLimitsItsIdleTime(t *testing.T) {
 // that leaves it with a lock on a table that a deletion locks.
 type firstLock struct {
 	deadlocks
+	t    *testing.T
 	pool *pgxpool.Pool
 	run  func(*pgx.Conn)
 }
@@ -488,7 +503,7 @@ func (f *firstLock) after(conn *pgx.Conn) {
 	if err == nil && locked {
 		run := f.run
 		f.run = nil
-		run(conn)
+		unhurried(f.t, conn, func() { run(conn) })
 	}
 }
 
@@ -544,7 +559,7 @@ func tableWriters() map[string]tableWriter {
 // run opens a Cell for the work and calls locked while the work has its first
 // table lock. It reports a deadlock of the work as an error.
 func (w tableWriter) run(b *busyShard, locked func(*pgx.Conn)) {
-	first := &firstLock{pool: b.pool}
+	first := &firstLock{t: b.t, pool: b.pool}
 	c, err := postgres.NewCell(b.t.Context(), another(b.t, b.pool, first), postgres.WithShards(1))
 	if err != nil {
 		b.t.Error(err)
@@ -569,46 +584,56 @@ func TestADeletionLocksInOneOrder(t *testing.T) {
 	for name, w := range tableWriters() {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			b := newBusyShard(t)
-			if w.prepare != nil {
-				if err := w.prepare(b); err != nil {
-					t.Fatal(err)
-				}
-			}
-			ready, start := make(chan struct{}), make(chan struct{})
-			b.steps.read = func(attempt int, _ *pgx.Conn) {
-				if attempt == 1 {
-					b.conflict()
-				}
-			}
-			b.steps.begin = func(attempt int, _ *pgx.Conn) {
-				if attempt == 2 {
-					close(ready)
-					<-start
-				}
-			}
-			b.pending.Go(func() {
-				let := sync.OnceFunc(func() { close(start) })
-				defer let()
-				select {
-				case <-ready:
-				case <-b.ended:
-					t.Error("the deletion ended in its first attempt")
-					return
-				}
-				w.run(b, func(conn *pgx.Conn) {
-					let()
-					b.awaitWaiter(conn)
-				})
-			})
-			if err := b.remove("mail"); err != nil {
-				t.Error("deletion:", err)
-			}
-			if n := b.steps.n.Load(); n != 0 {
-				t.Errorf("%d deadlocks, want none", n)
-			}
+			untilSeen(t, func(t *testing.T) bool { return meetsADeletion(t, w) })
 		})
 	}
+}
+
+// meetsADeletion lets w take its first table while a deletion asks for all.
+func meetsADeletion(t *testing.T, w tableWriter) bool {
+	b := newBusyShard(t)
+	if w.prepare != nil {
+		if err := w.prepare(b); err != nil {
+			t.Fatal(err)
+		}
+	}
+	seen := false
+	ready, start, gaveUp := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	b.steps.read = func(attempt int, conn *pgx.Conn) {
+		if attempt == 1 {
+			b.conflict(conn)
+		}
+	}
+	b.steps.begin = func(attempt int, _ *pgx.Conn) {
+		switch attempt {
+		case 2:
+			close(ready)
+			<-start
+		case 3:
+			close(gaveUp)
+		}
+	}
+	b.pending.Go(func() {
+		let := sync.OnceFunc(func() { close(start) })
+		defer let()
+		select {
+		case <-ready:
+		case <-b.ended:
+			t.Error("the deletion ended in its first attempt")
+			return
+		}
+		w.run(b, func(conn *pgx.Conn) {
+			let()
+			seen = b.sawWaiter(conn, gaveUp)
+		})
+	})
+	if err := b.remove("mail"); err != nil {
+		t.Error("deletion:", err)
+	}
+	if n := b.steps.n.Load(); n != 0 {
+		t.Errorf("%d deadlocks, want none", n)
+	}
+	return seen
 }
 
 // park gives a stream one event, which mail fails.

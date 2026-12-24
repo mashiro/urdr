@@ -822,14 +822,19 @@ transaction or statement that does the work, so a query fails also when it finds
 no new event for a state in memory. `Check` and `/readyz` fail. Restart the
 process.
 
-Such a process can still get a token, cursor or position that a new one issued,
-for example through a load balancer. It answers with the reason
-`DATABASE_RESTORED`, never that the token or cursor is from before the restore.
-`subscriber.Run` keeps its cursor then and tries again. A caller of `Await`
+An old process can receive a token, cursor or position that a new one issued,
+for example through a load balancer. The old process returns
+`DATABASE_RESTORED`. The token or cursor may still be valid.
+`subscriber.Run` keeps its cursor and tries again. A caller of `Await`
 should do the same with its token.
 
-The exception is a background poll that finds nothing to do without asking the
-database. In an old process it can go on to answer "none" for a while:
+On PostgreSQL, `Isolate` waits for transactions that are already writing.
+Later writers wait behind it. Each write either commits in the old epoch
+or fails. A [deletion](#deleting-a-stream-through-a-cell) that encountered
+a conflict before `Isolate` and retries after it fails and removes nothing.
+
+A background poll can sometimes answer without consulting the database.
+An old process can keep reporting no work during the intervals below.
 
 | Poll | How long |
 | --- | --- |
