@@ -348,13 +348,31 @@ func TestAReactionThatFailsAfterThePauseIsTriedAgainOnceResumed(t *testing.T) {
 	}
 }
 
+// holdMailRetry lets the Cell record the failure but keeps the single mail
+// worker from retrying before the test has paused it.
+type holdMailRetry struct {
+	urdr.Cell
+	paused <-chan struct{}
+}
+
+func (c holdMailRetry) Ack(ctx context.Context, r *urdrv1.AckRequest) (*urdrv1.AckResponse, error) {
+	resp, err := c.Cell.Ack(ctx, r)
+	if err == nil && r.GetSubscriber() == "mail" && len(r.GetPark()) > 0 {
+		select {
+		case <-c.paused:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	return resp, err
+}
+
 // WithGiveUpAfter counts from the first failure after the resume: the
 // time an event failed for before the pause, and the pause, do not count.
 func TestAResumedReactorGivesUpCountingFromItsResume(t *testing.T) {
-	resumeGiveUp(t, newFixtureOn(t, partitioned))
-}
-
-func resumeGiveUp(t *testing.T, f *fixture) {
+	db, open := testStore(t, partitioned...)
+	paused := make(chan struct{})
+	f := newFixtureFor(db, func() urdr.Cell { return holdMailRetry{open(), paused} })
 	ctx := awaitCtx(t)
 	const after = 300 * time.Millisecond
 	down := func(_ context.Context, r urdr.Reaction[*testv1.AccountEvent]) error {
@@ -386,6 +404,7 @@ func resumeGiveUp(t *testing.T, f *fixture) {
 	if err := mail.Pause(ctx); err != nil {
 		t.Fatal(err)
 	}
+	close(paused)
 	eventually(t, "the reactor that is not paused gives up on the event", func() bool { return skipped("clock") == 1 })
 	if n := skipped("mail"); n != 0 {
 		t.Fatalf("the paused reactor gave up on %d events, want none while it is paused", n)
