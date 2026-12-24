@@ -115,32 +115,79 @@ type boundCommand struct {
 	streamTypes []string
 }
 
-// seed registers the selected subscribers before any worker pulls. It stops at
-// the first one that fails, and returns it with the error.
-func (a *App) seed(ctx context.Context, start func(context.Context, string, ...attribute.KeyValue) (context.Context, func(error)), reactors []*Reactor) (failed *Reactor, err error) {
+// seedError is why a reactor could not be registered.
+type seedError struct {
+	r   *Reactor
+	err error
+}
+
+// seed registers the selected subscribers before any worker pulls. It returns
+// all those that wait for a source, or else the first other failure. The placed
+// ones have their position, and another call does not ask for it again.
+func (a *App) seed(ctx context.Context, start func(context.Context, string, ...attribute.KeyValue) (context.Context, func(error)), reactors []*Reactor, placed map[*Reactor]bool) (failed []seedError) {
 	if len(reactors) == 0 {
-		return nil, nil
+		return nil
 	}
 	names := make([]string, len(reactors))
 	for i, r := range reactors {
 		names[i] = r.name
 	}
 	ctx, end := start(ctx, "urdr.seed", attribute.StringSlice("urdr.reactors", names))
-	defer func() { end(err) }()
+	defer func() {
+		if len(failed) > 0 {
+			end(failed[0].err)
+		} else {
+			end(nil)
+		}
+	}()
 
+	place := func(r *Reactor) error {
+		if placed[r] {
+			return nil
+		}
+		var err error
+		if r.version == 0 {
+			err = r.seed(ctx)
+		} else {
+			_, err = a.cell.StartSubscriber(ctx, r.startRequest().Build())
+		}
+		if err == nil {
+			placed[r] = true
+		}
+		return err
+	}
 	// Copy positions before raising any version. The other way round, the new
 	// release could move a reactor on before its position is copied.
+	waiting := map[*Reactor]bool{}
 	for _, r := range copyOrder(reactors) {
-		if _, err := a.cell.StartSubscriber(ctx, r.startRequest().Build()); err != nil {
-			return r, err
+		if err := place(r); cellstate.WaitsForSource(err) {
+			waiting[r] = true
+			failed = append(failed, seedError{r, err})
+		} else if err != nil {
+			return []seedError{{r, err}}
 		}
+	}
+	if len(failed) > 0 {
+		// The process that has the source may itself wait for one of the others.
+		for _, r := range reactors {
+			if waiting[r] {
+				continue
+			}
+			if err := place(r); err != nil {
+				return []seedError{{r, err}}
+			}
+		}
+		return failed
 	}
 	for _, r := range reactors {
+		if r.version == 0 && placed[r] {
+			continue // Its place was all there is.
+		}
 		if err := r.seed(ctx); err != nil {
-			return r, err
+			return []seedError{{r, err}}
 		}
 	}
-	return nil, nil
+	return nil
 }
 
 func (r *Reactor) seed(ctx context.Context) error {
@@ -234,23 +281,28 @@ func (a *App) reactor(name string) *Reactor {
 func (a *App) seedForRun(ctx context.Context, c *runConfig) bool {
 	reactors := slices.DeleteFunc(slices.Clone(a.reactors), func(r *Reactor) bool { return !c.runs(r.asFollower()) })
 	refused := map[string]bool{}
+	placed := map[*Reactor]bool{}
 	for ctx.Err() == nil {
-		r, err := a.seed(ctx, a.telemetry.startRoot, reactors)
-		if err == nil {
+		failed := a.seed(ctx, a.telemetry.startRoot, reactors, placed)
+		if len(failed) == 0 {
 			return true
 		}
-		// A reactor that has not started waits for its source. Nobody in this
-		// process starts one that is refused.
-		if refusedForGood(err) || refused[r.start.reactor] && connect.CodeOf(err) == connect.CodeFailedPrecondition {
-			slog.ErrorContext(ctx, "urdr: not running a reactor that the Cell refuses; restart after repairing it", "reactor", r.name, "err", err)
-			r.setRefused(err)
-			refused[r.name] = true
-			Except(r.asFollower())(c)
-			reactors = slices.DeleteFunc(reactors, func(o *Reactor) bool { return o == r })
-			continue
+		left := len(reactors)
+		for _, f := range failed {
+			r, err := f.r, f.err
+			// A reactor that has not started waits for its source. Nobody in this
+			// process starts one that is refused.
+			if refusedForGood(err) || refused[r.start.reactor] && cellstate.WaitsForSource(err) {
+				slog.ErrorContext(ctx, "urdr: not running a reactor that the Cell refuses; restart after repairing it", "reactor", r.name, "err", err)
+				r.setRefused(err)
+				refused[r.name] = true
+				Except(r.asFollower())(c)
+				reactors = slices.DeleteFunc(reactors, func(o *Reactor) bool { return o == r })
+				continue
+			}
+			slog.WarnContext(ctx, "urdr: seeding reactors failed, retrying", "reactor", r.name, "err", err)
 		}
-		slog.WarnContext(ctx, "urdr: seeding reactors failed, retrying", "reactor", r.name, "err", err)
-		if !engine.Sleep(ctx, time.Second) {
+		if len(reactors) == left && !engine.Sleep(ctx, time.Second) {
 			break
 		}
 	}
@@ -271,8 +323,10 @@ func (a *App) Migrate(ctx context.Context) (err error) {
 	if err := a.cell.Migrate(ctx); err != nil {
 		return err
 	}
-	_, err = a.seed(ctx, a.telemetry.start, a.reactors)
-	return err
+	if failed := a.seed(ctx, a.telemetry.start, a.reactors, map[*Reactor]bool{}); len(failed) > 0 {
+		return failed[0].err
+	}
+	return nil
 }
 
 // Follower selects a group, reactor, relay or scheduler for Run.

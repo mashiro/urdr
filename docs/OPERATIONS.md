@@ -252,8 +252,12 @@ Cell finds invalid or damaged, and for a Reactor that has not started and
 copies its position from a group that was left out. The group's `Err`
 returns the reason and `urdr.stopped` is 1 in that process. Restart the
 process after the repair. Failures that can pass, such as an unreachable
-Cell or a source that has not started, are retried and hold back the start
-of the other groups of that `Run`.
+Cell or a source that has not started, are retried and hold back the workers
+of that `Run`. While it waits for a source, it still gives its other
+reactors and groups their place in the log, so that processes which copy
+from each other all start, in any order. It raises no handler version until
+every position it copies is there. It starts only what `Only` and `Except`
+select.
 
 If the error says that the Cell server does not support Views and Actions or
 does not know the contract, upgrade the server.
@@ -353,7 +357,12 @@ that an operator or `WithGiveUpAfter` skipped, even if `notifier` has not
 passed it yet.
 
 `Migrate` fails with `FailedPrecondition` if the named reactor has never
-started and the log has events. The order of events between the two
+started and the log has events. The other reactors of the App have their
+place then, and running it again goes on from there. `Migrate` and `Run`
+order the copy and the version only within the reactors they start. If
+`notifier` runs in another process than `receipts`, run `Migrate` with both
+registered before you start the release, or `notifier` can move on first
+and `receipts` misses those events. The order of events between the two
 reactors is no longer kept. Merging two reactors has no such step, because
 their positions differ.
 

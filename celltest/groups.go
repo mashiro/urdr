@@ -313,3 +313,55 @@ func checkGroups(t *testing.T, c urdr.Cell) {
 		t.Fatal("two processing IDs shared a key")
 	}
 }
+
+// checkGroupCrossSource runs two processes that each start a reactor from a
+// group of the other one. Neither may hold back what the other waits for, over
+// one step or several.
+func checkGroupCrossSource(t *testing.T, c urdr.Cell) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	if err := c.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	// Each reactor that copies names its source.
+	sources := map[string]string{"a": "", "b": "", "from-a": "a", "from-b": "b", "relay": "from-a", "end": "relay"}
+	release := func() (*urdr.App, map[string]*urdr.Reactor, *urdr.Command[tasks.Task, *task.CreateTaskRequest]) {
+		app := urdr.New(c)
+		s := urdr.NewStream[tasks.Task, *task.TaskEvent](app, "task")
+		all := map[string]*urdr.Reactor{}
+		for name, source := range sources {
+			opts := []urdr.ReactorOption{urdr.WithHandlerVersion(2)}
+			if source != "" {
+				opts = append(opts, urdr.WithStart(urdr.FromReactor(source)))
+			}
+			all[name] = urdr.NewReactor(app, name, opts...)
+			urdr.Observe(all[name], s, func(context.Context, urdr.Delivery[*task.TaskEvent]) error { return nil })
+		}
+		return app, all, task.NewTaskServiceCreateTaskCommand(s, tasks.Task.Create)
+	}
+	first, one, create := release()
+	second, two, _ := release()
+	write := func(id string) string {
+		t.Helper()
+		out, err := create.Execute(ctx, task.CreateTaskRequest_builder{TaskId: id, Title: "one"}.Build())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out.Token
+	}
+	before := write("before")
+	urdrtest.Run(t, first, urdr.Only(one["a"], one["from-b"], one["relay"]))
+	urdrtest.Run(t, second, urdr.Only(two["b"], two["from-a"], two["end"]))
+	for name := range sources {
+		if err := one[name].Await(ctx, before); err != nil && connect.CodeOf(err) != connect.CodeOutOfRange {
+			t.Fatal(name, err)
+		}
+	}
+	after := write("after")
+	for name := range sources {
+		if err := one[name].Await(ctx, after); err != nil {
+			t.Fatal(name, err)
+		}
+	}
+}

@@ -10,6 +10,7 @@ import (
 
 	"connectrpc.com/connect/v2"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/internal/cellatomic"
 )
 
 // RequestKind is the operator action a Request represents.
@@ -146,10 +147,16 @@ func VersionUnchanged() error {
 	return connect.NewError(connect.CodeFailedPrecondition, "subscriber has not started or is already at this handler version")
 }
 
+const sourceNotStartedReason = "SOURCE_NOT_STARTED"
+
 // SourceNotStarted refuses to copy a position that does not exist.
 func SourceNotStarted(name string) error {
-	return connect.Errorf(connect.CodeFailedPrecondition, "subscriber %q has not started, so there is no position to start from", name)
+	return cellatomic.WithReason(connect.Errorf(connect.CodeFailedPrecondition, "subscriber %q has not started, so there is no position to start from", name), sourceNotStartedReason)
 }
+
+// WaitsForSource reports whether err is that of SourceNotStarted. Another
+// process may start the source.
+func WaitsForSource(err error) bool { return cellatomic.HasReason(err, sourceNotStartedReason) }
 
 // Requests lists matching requests newest first.
 func Requests(ctx context.Context, c Storage, f RequestFilter) ([]Request, error) {

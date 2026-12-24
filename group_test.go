@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -399,4 +400,126 @@ func TestRefusedGroupIsReportedStopped(t *testing.T) {
 	if want := map[string]int64{"list": 1, "healthy": 0}; !maps.Equal(got, want) {
 		t.Errorf("urdr.stopped = %v, want %v", got, want)
 	}
+}
+
+// startRecorder keeps every registration that an App asks for.
+type startRecorder struct {
+	urdr.Cell
+	calls chan string
+}
+
+func (c startRecorder) StartSubscriber(ctx context.Context, r *v.StartSubscriberRequest) (*v.StartSubscriberResponse, error) {
+	out, err := c.Cell.StartSubscriber(ctx, r)
+	call := r.GetSubscriber()
+	if n := r.GetHandlerVersion(); n > 0 {
+		call += fmt.Sprintf("@%d", n)
+	}
+	if err != nil {
+		call += " failed"
+	}
+	c.calls <- call
+	return out, err
+}
+
+func (c startRecorder) want(t *testing.T, calls ...string) {
+	t.Helper()
+	got := make([]string, len(calls))
+	for i := range got {
+		select {
+		case got[i] = <-c.calls:
+		case <-t.Context().Done():
+			t.Fatalf("calls = %v, want %v", got[:i], calls)
+		}
+	}
+	if !slices.Equal(got, calls) {
+		t.Fatalf("calls = %v, want %v", got, calls)
+	}
+}
+
+// While Run waits for a source of another process, it gives the others their
+// place, once and without a new version. That one could move a source on before
+// its position is copied.
+func TestRunPlacesTheOthersWhileOneWaits(t *testing.T) {
+	cells(t, func(t *testing.T, cell urdr.Cell) {
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		c := startRecorder{cell, make(chan string, 64)}
+		app, s := taskApp(c)
+		reactor := func(name, from string, opts ...urdr.ReactorOption) *urdr.Reactor {
+			if from != "" {
+				opts = append(opts, urdr.WithStart(urdr.FromReactor(from)))
+			}
+			r := urdr.NewReactor(app, name, opts...)
+			observeNothing(r, s)
+			return r
+		}
+		version := urdr.WithHandlerVersion(2)
+		reactor("elsewhere", "")
+		list := urdr.NewView(app, "list")
+		observeNothing(list, s)
+		a, heir := reactor("a", "", version), reactor("heir", "a", version)
+		late, end := reactor("late", "elsewhere", version), reactor("end", "late")
+		token := createTask(t, s)
+		urdrtest.Run(t, app, urdr.Only(list, a, heir, late, end))
+		c.want(t, "a", "heir", "late failed", "end failed", "list")
+		c.want(t, "late failed", "end failed")
+		if _, err := cell.StartSubscriber(ctx, v.StartSubscriberRequest_builder{Subscriber: "elsewhere"}.Build()); err != nil {
+			t.Fatal(err)
+		}
+		for call := range c.calls {
+			if call == "late" {
+				break
+			}
+			if call != "late failed" && call != "end failed" {
+				t.Fatal("a retry repeats", call)
+			}
+		}
+		c.want(t, "end", "a@2", "heir@2", "late@2")
+		for _, r := range []*urdr.Reactor{a, heir, late, end} {
+			if err := r.Await(ctx, token); err != nil {
+				t.Error(err)
+			}
+		}
+		if n := len(c.calls); n != 0 {
+			t.Errorf("%d more calls, first %s", n, <-c.calls)
+		}
+
+		// Migrate has nothing to wait for and asks once, or twice for a version.
+		next, s := taskApp(c)
+		observeNothing(urdr.NewView(next, "list"), s)
+		observeNothing(urdr.NewReactor(next, "elsewhere"), s)
+		observeNothing(urdr.NewReactor(next, "late", version, urdr.WithStart(urdr.FromReactor("elsewhere"))), s)
+		observeNothing(urdr.NewReactor(next, "alone", version), s)
+		if err := next.Migrate(ctx); err != nil {
+			t.Fatal(err)
+		}
+		c.want(t, "elsewhere", "late", "list", "late@2", "alone@2")
+	})
+}
+
+// Separate programs migrate one after the other. A failed one still leaves what
+// the next one needs.
+func TestMigratePlacesTheOthersWhileOneWaits(t *testing.T) {
+	cells(t, func(t *testing.T, cell urdr.Cell) {
+		ctx := t.Context()
+		migrate := func(name, from string) error {
+			app, s := taskApp(cell)
+			observeNothing(urdr.NewReactor(app, name), s)
+			observeNothing(urdr.NewReactor(app, "from-"+from, urdr.WithStart(urdr.FromReactor(from))), s)
+			return app.Migrate(ctx)
+		}
+		app, s := taskApp(cell)
+		if err := app.Migrate(ctx); err != nil {
+			t.Fatal(err)
+		}
+		createTask(t, s)
+		if err := migrate("a", "b"); connect.CodeOf(err) != connect.CodeFailedPrecondition || cellstate.Incompatible(err) {
+			t.Fatalf("Migrate before its source = %v", err)
+		}
+		for _, names := range [][2]string{{"b", "a"}, {"a", "b"}} {
+			if err := migrate(names[0], names[1]); err != nil {
+				t.Fatal(names, err)
+			}
+		}
+	})
 }

@@ -31,6 +31,7 @@ func Run(t *testing.T, open func(*testing.T) urdr.Cell) {
 		t.Run("empty", func(t *testing.T) { checkGroupLateSource(t, open(t), false) })
 		t.Run("written", func(t *testing.T) { checkGroupLateSource(t, open(t), true) })
 	})
+	t.Run("group-cross-source", func(t *testing.T) { checkGroupCrossSource(t, open(t)) })
 	t.Run("handler-version", func(t *testing.T) { checkHandlerVersion(t, open(t)) })
 	t.Run("park", func(t *testing.T) { checkPark(t, open(t)) })
 	t.Run("park-deleted", func(t *testing.T) { checkParkDeleted(t, open(t)) })

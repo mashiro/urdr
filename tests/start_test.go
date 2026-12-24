@@ -67,7 +67,7 @@ func TestMigrateReadsPositionsBeforeItRaisesVersions(t *testing.T) {
 	if err := app.Migrate(awaitCtx(t)); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"first@0", "second@0", "third@0", "third@3", "second@0", "first@2"}
+	want := []string{"first@0", "second@0", "third@0", "third@3", "first@2"}
 	if !slices.Equal(order.starts, want) {
 		t.Errorf("starts = %v, want %v", order.starts, want)
 	}
