@@ -118,6 +118,13 @@ Lanes-normal 2510 relied goesOn
 Lanes-park relied
 Lanes-snapshot relied
 Lanes-tracked goesOn
+Omissions-again once
+Omissions-beside alone
+Omissions-depend needed
+Omissions-during alone
+Omissions-normal 93 once told alone needed
+Omissions-past needed
+Omissions-unasked needed
 OutcomeKeys-head independent
 OutcomeKeys-missing final
 OutcomeKeys-normal 17 final independent retained
@@ -176,6 +183,16 @@ Stamps-normal 810 atomic ordered resume
 Stamps-reset ordered
 Stamps-single 540
 Stamps-stampOnly resume
+Switches-blind evident
+Switches-erase compared
+Switches-forget final
+Switches-guess final
+Switches-hasty final
+Switches-late compared
+Switches-looked left
+Switches-normal 284872 final agreed compared left evident
+Switches-open left
+Switches-unlimited compared
 Tokens-forget inRange
 Tokens-last inRange
 Tokens-leftover covered

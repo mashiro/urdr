@@ -41,7 +41,9 @@ You can also pass a Cell directly to `urdr.New` or connect over HTTP.
   `ReplayBatch` rebuilds from history without moving live progress.
 - **[Tracked Views](docs/API.md#tracked-views)** commit each update together with
   evidence of it in the application's database. A query can wait for that
-  evidence and read in the snapshot that proves it.
+  evidence and read in the snapshot that proves it. An Action can wait
+  for it too, and another generation of the View can take over while commands go
+  on.
 - **Queries** read stream state or application data. A query can wait
   for the View or reactor to acknowledge a command token.
 - **[Actions](docs/API.md#views-and-actions)** deliver events to named handlers

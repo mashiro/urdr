@@ -229,6 +229,10 @@ func (b *cellBatch) run(ctx context.Context, records []store.Record) (int, error
 			start++
 		}
 	}
+	unmet := b.r.unmetWaits(ctx, records)
+	if ctx.Err() != nil {
+		return 0, ctx.Err()
+	}
 	// Give the first event the full lease. Once a prefix can be acknowledged,
 	// leave time to commit it even when the next handler blocks.
 	work := ctx
@@ -249,6 +253,18 @@ func (b *cellBatch) run(ctx context.Context, records []store.Record) (int, error
 		}
 		if work.Err() != nil {
 			return i, nil
+		}
+		if views := unmet[rec.Position]; views != nil {
+			ready, blocked, err := b.wait(work, rec, views)
+			if work.Err() != nil || blocked {
+				return i, nil
+			}
+			if err != nil {
+				return i, err
+			}
+			if !ready {
+				continue
+			}
 		}
 		c, err := b.r.applyCell(work, rec)
 		if err != nil {
@@ -292,14 +308,19 @@ func (b *cellBatch) failed(ctx context.Context, rec store.Record, cause error) (
 		}
 	}
 	b.errs = append(b.errs, eventErr{rec, cause})
-	event := v.ParkedEvent_builder{Position: pos, Error: errorText(cause.Error())}.Build()
+	return b.parkEvent(rec, v.ParkedEvent_builder{Position: pos, Error: errorText(cause.Error())}.Build()), nil
+}
+
+// parkEvent parks the stream of an event, or reports that the shard has to wait
+// for it because no more streams may be parked.
+func (b *cellBatch) parkEvent(rec store.Record, event *v.ParkedEvent) (blocked bool) {
 	if len(b.park) >= b.room {
 		b.blocked = event
-		return true, nil
+		return true
 	}
 	b.parked[rec.Stream] = true
 	b.park = append(b.park, event)
-	return false, nil
+	return false
 }
 
 // errorText bounds an error message to what every Cell can store.

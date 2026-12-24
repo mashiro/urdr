@@ -2514,8 +2514,10 @@ too. In the Cell, in metrics and in the console the group is named
 A new upcaster version also needs a change of the
 [emission contract](#emission-contract). Until that is complete, the new
 generation gets no events of the stream type, and afterwards the old one gets
-none. Queries read the old generation until you make the new one public, so new
-events are missing from them while it catches up.
+none. Queries read the old generation until you
+[make the new one public](#switching-the-public-generation), so new events are
+missing from them while it catches up. The old generation can never reach a cut
+with the new one, so use `BeginRebuild` and not `BeginSwitch` here.
 
 A tracked View cannot have `WithRequiredProcessing()`. `NewTrackedView` panics
 with it, because each generation is another owner and the obligation could not
@@ -2534,8 +2536,8 @@ the Cell no longer has, and evidence cannot tell. A generation therefore belongs
 to the epoch in which it was registered. After the Cell was
 [restored](OPERATIONS.md#restoring-an-earlier-state), queries, `Applied`,
 `Migrate` and the worker of an old generation fail with an error that
-`urdr.BeforeRestore` recognizes, in old processes and in new ones. Register the
-View under a new name with new tables.
+`urdr.BeforeRestore` recognizes, in old processes and in new ones. Register
+another generation with new tables and make it public with `BeginRebuild`.
 [Restoring the Cell under tracked Views](OPERATIONS.md#restoring-the-cell-under-tracked-views)
 has the steps.
 
@@ -2615,17 +2617,120 @@ example one whose tables were lost. Leave such a generation out of the release
 that [rebuilds the View](OPERATIONS.md#operating-tracked-views).
 
 The query notices a change of the public generation, also while it waits. The
-trouble of the other generation, such as a halted lane, does not reach it. urdr
-has no operator command yet to switch the public generation, remove an old
-one or skip a tracked update.
+trouble of the other generation, such as a halted lane, does not reach it. An
+operator cannot skip a tracked update yet.
+
+#### Switching the public generation
+
+A switch makes another generation public while commands, Views and Actions go on.
+Run both generations in the release, let the new one catch up, and make sure that
+every process with the query knows both (`WithGeneration`). Then one process or
+an administrative command calls:
+
+```go
+sw, err := v2.BeginSwitch(ctx, "order-list-v2")
+if err != nil {
+    return err
+}
+err = sw.Complete(ctx, func(ctx context.Context, tx pgx.Tx) error {
+    var before, after int
+    if err := tx.QueryRow(ctx, `SELECT (SELECT count(*) FROM order_list_v1),
+        (SELECT count(*) FROM order_list_v2)`).Scan(&before, &after); err != nil {
+        return err
+    }
+    if before != after {
+        return fmt.Errorf("the list has %d orders and would have %d", before, after)
+    }
+    return nil
+})
+```
+
+`BeginSwitch` finds a common cut of the log at which both generations stop.
+`Complete` waits until they and the Actions that need the public generation have
+handled what lies before it. It then calls the function with one snapshot in
+which both generations are at the cut. If that returns nil, the new generation
+becomes public in one transaction of the application's database, and the Cell
+follows. Commands and the other groups never stop. The two generations stand still
+from the cut to the end of the operation, so a query with a newer token waits
+until then. A query without a token reads the list as of the cut.
+
+Events for which an Action has [`WithPublicView`](#actions-that-wait-for-a-view)
+on this View are closed meanwhile. A command that would store one gets
+`Unavailable`.
+
+An error of the function aborts the switch for good, and the former generation
+goes on. The function decides what must be equal. Leave out what the new
+generation changes on purpose. An erasure in the View's tables while they are
+compared aborts the switch too.
+
+The operation ID names one switch forever. Every step can be repeated with it
+from any process, also after a crash or a lost answer. The Cell runs one operation
+at a time, those of `BeginEmissionChange` included. `Complete` without an end
+leaves the operation running. `AbortSwitch(ctx, id)` ends it as long as the new
+generation is not public. After that only `Complete` can.
+
+| Method of `TrackedView` | What it does |
+| --- | --- |
+| `BeginSwitch` | begins to replace the public generation by this one |
+| `BeginRebuild` | the same when the public one cannot go on: its tables or evidence are lost, the Cell was restored, or an upcaster was replaced |
+| `AbortSwitch` | ends either without its change |
+| `Retire` | ends a generation that is not public for good, so that its tables can be dropped |
+
+To go back, switch to the former generation. That needs its workers to keep
+running and the queries to know both generations. After `Retire` there is no way
+back. `BeginRebuild` compares nothing with the lost generation, so its function
+checks the new one alone. The Actions that need the public generation stop during
+a rebuild, because their evidence is gone, and go on with that of the new one under
+the same keys. If they have events left, the new one must have the same handlers,
+cases, revision and order, and start before the first of these events.
+
+The two databases never commit together. The record in the application's database
+decides, and the Cell keeps its limits until it has learned the decision.
+
+#### Actions that wait for a View
+
+An Action can depend on a View. A mail that links to the list should not go out
+before the list shows the order:
+
+```go
+urdr.On(notify, orders, (*shopv1.OrderEvent).GetConfirmed, "confirmation", sendMail,
+    urdr.WithPublicView(list))
+```
+
+`WithPublicView` calls the handler once a public generation has applied the event.
+`WithAppliedView` is satisfied by any of the generations that it names, whether
+public or not. Both take several generations of one View, so that a release can run
+through a switch: `urdr.WithPublicView(v2, v1)`. A handler can wait for several
+Views, with one option each. All conditions of an event are checked before its first
+handler runs.
+
+The check comes before the handler and is no lock. A generation can lose its place
+while the handler runs. A switch waits for the Actions with `WithPublicView`, but
+not for a handler whose grant expired.
+
+An event that waits gives back its grant. The worker, the grant and the connection
+are free for the View, so an App with one worker and one connection makes progress.
+The stream is parked, and its later events wait. Other streams go on, up to
+`WithMaxParked`. The event is checked again within two seconds.
+`Reactor.Parked` has `Waiting`, and the console and `urdr parked` say `waiting`.
+Waiting counts as no failure and ends no retry limit. An application's database
+that is away also makes events wait. An event that the View omitted, or whose
+evidence is lost, fails, because waiting cannot help.
+
+The Action has to start after the View or together with it, and the View must
+apply every event of the handler. Registration refuses it otherwise. The condition
+belongs to the contract of the group, so a running Action cannot get one. Give the
+handler a new Action for that, as for any other change of the contract.
 
 **Another database.** Implement `urdr.ViewStore` for its transaction type. The
 [source](../receipts/postgres/views.go) of `receipts/postgres` can serve as a
 sample. The interface says what each method guarantees. `Register` stores a
-generation without making it public, and `Publish` follows once the Cell has
-accepted it. `Advance` keeps the epoch in which the database accepts updates from
-a Cell. `Publish` and `Claim` must fail for a generation of another epoch, and
-lock both records against changes until the transaction ends. A snapshot must
+generation without making it public. `Lock` and `Save` read and change the
+`ViewAuthority` of a View, one record that says which generation is public,
+which are retired and how far a switch is. `Advance` keeps the epoch in which the
+database accepts updates from a Cell. `Claim` must fail for a generation of
+another epoch, or one that the authority does not let write, and hold both records
+against changes until the transaction ends. A snapshot must
 include every commit that finished before it began, so do not point it at a
 replica that lags behind.
 
@@ -2633,8 +2738,14 @@ The optional `urdr.ViewOmissionStore` extends `ViewStore` with `Omit`.
 In the public generation, `Omit` and `Claim` compete for the same record.
 The first transaction to commit decides the result. Retrying `Omit` returns
 that result, even if an update won. This is only the application database
-part of a skip. Never call it to skip a failed delivery. The Cell cannot
-yet reserve a tracked event or reconcile its progress with that decision.
+part of a skip. Never call it to skip a failed delivery. A Cell can reserve the
+omission against a switch and against new dependencies (`ReserveOmission`,
+`ReleaseOmission`), but no operator command combines the steps yet or
+reconciles the progress of the View with the decision.
+
+**Erasing data from the tables of a View.** Call `Lock` in the transaction that
+erases, add one to `Erasures` and `Save`. A switch that has compared the tables
+before is then aborted.
 
 The evidence takes one record per event and generation. Keep it as long as the
 generation's tables. The [orders example](../examples/orders/orders.go) shows a

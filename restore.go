@@ -27,7 +27,7 @@ func TokenExpired(err error) bool { return cellatomic.IsTokenExpired(err) }
 //   - Work that a handler or a schedule took before the restore and does through
 //     an App that was opened after it.
 //   - A generation of a tracked View. Its tables can hold events that are gone.
-//     Build the View again under a new name.
+//     Rebuild the View as a new generation (TrackedView.BeginRebuild).
 func BeforeRestore(err error) bool {
 	return cellatomic.IsTokenRestored(err) || cellatomic.IsCursorRestored(err) || cellatomic.IsRestored(err) || emission.IsRestored(err) || cellatomic.IsViewRestored(err)
 }

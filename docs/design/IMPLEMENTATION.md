@@ -66,9 +66,10 @@ The [Quint models](../../proofs/README.md) check separate assumptions.
   during a total outage.
 - [ ] §§4.3, 5.1. The [application store](../../receipts/postgres/views.go)
   can record an omission. [Concurrent transactions](../../receipts/postgres/views_test.go)
-  show that a late update cannot undo it. Operator skips still need Cell
-  reservations, checks on dependent work, a record outside the backup and
-  reconciliation of subscriber progress. Verify copied starts and mixed obligations.
+  show that a late update cannot undo it. The
+  [Cell reserves an omission](../../internal/emission/view.go) against switches
+  and dependent work. Operator skips still need the steps in between, a record
+  outside the backup and reconciliation of subscriber progress. Verify copied starts and mixed obligations.
 - [ ] §§5.2–5.4. Replace and split owners with a durable boundary. Test
   paused transfers, delayed releases, outstanding grants, parked work,
   rollback with old writers and changes in dependencies.
@@ -84,8 +85,15 @@ The [Quint models](../../proofs/README.md) check separate assumptions.
 
 ## 3. Publication, erasure and recovery
 
-- [ ] §§7.1–7.3. Check dependencies with one execution slot, verify a
-  common cut, publish and roll back generations, and recover a lost View.
+- [x] §§7.1–7.3. [Actions wait](../../view_wait.go) for a View without holding a
+  worker, a grant or a connection, which
+  [one worker and one connection](../../tests/view_wait_test.go) show.
+  [Switches](../../view_switch.go) find a common cut, compare, publish, go back
+  and replace a lost generation. [Cell tests](../../celltest/views.go) cover the
+  stages and [application tests](../../tests/view_switch_test.go) stop the
+  operation after every step, race the comparison and restore the Cell.
+  [Switches](../../proofs/protocol/Switches.qnt) and
+  [Omissions](../../proofs/protocol/Omissions.qnt) model the order.
 - [ ] §7.4. Coordinate erasure with dependencies and publication. Include
   other orders, a participant joining during erasure and interrupted work.
 - [ ] §8.1. Reconcile surviving evidence before reopening. Restore both

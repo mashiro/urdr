@@ -80,9 +80,9 @@ func (i *interrupted) Snapshot(ctx context.Context, fn func(pgx.Tx) error) error
 	return i.books.Snapshot(ctx, fn)
 }
 
-func (i *interrupted) Publish(ctx context.Context, tx pgx.Tx, g urdr.ViewGeneration) error {
-	i.before("publish")
-	return i.books.Publish(ctx, tx, g)
+func (i *interrupted) Save(ctx context.Context, tx pgx.Tx, view string, a urdr.ViewAuthority) error {
+	i.before("save")
+	return i.books.Save(ctx, tx, view, a)
 }
 
 // nth calls fn before the nth time that a step comes, counted from now.
@@ -109,7 +109,7 @@ func (b *books) evidence(t *testing.T) (positions []string) {
 
 func (b *books) publicViews(t *testing.T) (n int) {
 	t.Helper()
-	if err := b.pool.QueryRow(t.Context(), `SELECT count(*) FROM urdr_views`).Scan(&n); err != nil {
+	if err := b.pool.QueryRow(t.Context(), `SELECT count(public_id) FROM urdr_views`).Scan(&n); err != nil {
 		t.Fatal(err)
 	}
 	return n
@@ -378,7 +378,7 @@ func TestAnOldGenerationDoesNotBecomePublic(t *testing.T) {
 		b := newBooks(t)
 		var next *trackedProcess
 		db := &interrupted{b, func(string) {}}
-		// The transaction of Publish is the second one.
+		// The transaction that makes it public is the second one.
 		db.before = nth("transact", 2, func() { next = rebuilt(b, restore()).migrated(t) })
 		old := processOn(b, db, cell, "ledger", "v1", nil)
 		wantBefore(t, "Migrate", old.app.Migrate(awaitCtx(t)))

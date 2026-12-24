@@ -780,6 +780,18 @@ func (p *trackedProcess) wantNotPublic(t *testing.T, token string) {
 	}
 }
 
+// rebuild makes the generation public in place of one that is lost.
+func (p *trackedProcess) rebuild(t *testing.T) {
+	t.Helper()
+	op, err := p.view.BeginRebuild(t.Context(), "rebuild")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := op.Complete(awaitCtx(t), func(context.Context, pgx.Tx) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // Only a generation that the Cell accepted can become the public one. So the
 // restart of an old release does not take the place of the rebuilt one.
 func TestARebuiltGenerationReplacesALostOne(t *testing.T) {
@@ -809,6 +821,8 @@ func TestARebuiltGenerationReplacesALostOne(t *testing.T) {
 
 		next := process(b, cell, "v2", nil).migrated(t)
 		urdrtest.Run(t, next.app)
+		next.wantNotPublic(t, token) // It can still be empty.
+		next.rebuild(t)
 		next.wantList(t, "1", token, 12)
 		next.wantStatus(t, token, urdr.AppliedAll)
 		restarted.wantNotPublic(t, next.put(t, "1", 1))
@@ -844,6 +858,7 @@ func TestTheLostGenerationHoldsBackItsRelease(t *testing.T) {
 
 			next := process(b, cell, "v2", nil).migrated(t)
 			urdrtest.Run(t, next.app)
+			next.rebuild(t)
 			next.wantList(t, "1", token, 7)
 		})
 	}

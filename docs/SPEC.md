@@ -358,7 +358,9 @@ release wait in the same way before activation.
   never changes, and an event with one is never applied again. A store that
   supports omissions accepts them only for the public generation. An update
   and an omission compete for the same record. The first commit wins. The
-  Cell does not yet support operator skips for tracked Views. The stream's
+  Cell can reserve an omission, which excludes a switch, a new dependency and an
+  Action that still needs the event. It does not yet support operator skips for
+  tracked Views. The stream's
   current event, converted once from the stored bytes, decides whether the View
   applies it. The contract of a generation is immutable and covers the stream
   types, cases, conversion versions, revision and order. The application's database
@@ -372,9 +374,38 @@ release wait in the same way before activation.
   database has the new epoch, an old process can still commit there what the Cell
   had delivered to it. The two databases never commit together. The
   first generation that the Cell accepts becomes public, and a refused one never
-  does. Registration can be repeated after any interruption. An event whose case
+  does. Only an operation replaces it (see *Switching generations*). Registration can be repeated after any interruption. An event whose case
   a release does not know fails, unless the View selects other cases and the
   stream has no conversion. An ordinary View stores none of this.
+- **Switching generations**. An operation makes another generation of a tracked
+  View public. The application's database holds one record per View with the
+  public generation, the retired ones and the last operation. A transaction of
+  that database decides the operation, and the Cell follows once it has read the
+  committed decision. An operation has an ID and a number, and every step
+  compares them, the epoch and the stage in its transaction, so a late or
+  repeated step changes nothing.
+  1. *Close*. The Cell closes the events of the Actions that need the public
+     generation and gives neither generation new work.
+  2. *Cut*. In one snapshot the Cell finds the end of every shard. Both
+     generations go on up to there.
+  3. *Prepare*. Both have handled everything before the cut, and the Actions the
+     events that needed the former generation, with no stream parked.
+  4. *Freeze and compare*. The application's database takes the authority to
+     write from both, waits for running updates and lets the application compare
+     them in one snapshot.
+  5. *Publish*. One transaction makes the new generation public, unless the
+     operation was aborted or data was erased since the freeze. The Cell then
+     opens the events and both generations go on.
+
+  An abort is possible until the publication and restores everything. Switching
+  back is another operation. A generation is retired explicitly and never when an
+  Action still needs evidence that only older generations have. A *rebuild*
+  replaces a generation that is lost or can get no more events. It stops the
+  Actions that need the public generation instead of waiting for them. They go on
+  under the same processing IDs and need a generation with the same handlers that
+  has evidence of all their open events. A restore of the Cell in the middle
+  leaves an operation that can only be aborted. One operation runs per Cell,
+  together with those of the [emission contract](#emission-contract).
 - **First-class cross-stream uniqueness (`Unique`)**: declarative claims
   and releases bound to stream events (`Claim`, `Release`, `ReleaseAll`),
   committed with the command's events and outcome. A Cell limits each
@@ -433,6 +464,14 @@ release wait in the same way before activation.
   have the option, because each generation would be another owner. The contract
   proves that the owner is registered and has passed the events up to a cut.
   It does not prove that a handler wrote its data.
+- **Waiting for a View**. A handler of an Action can require that a tracked View
+  has applied the event, in the public generation or in any that the release
+  names. The condition is part of the immutable contract. Registration checks that
+  the View applies every event of the handler from the Action's start on. The
+  check reads the public generation and the evidence in one snapshot before the
+  handler runs and locks nothing afterwards. An event that waits gives back its
+  grant and parks its stream. It is looked at again within two seconds and never
+  counts as a failure. Evidence that is lost or an omitted update is one.
 - **Action keys** derive from the source-scoped event position, processing
   ID, effect name and optional item ID. An item can be any string. An empty
   item differs from none. Keys survive worker changes and retries. The
