@@ -41,6 +41,28 @@ func TestVerifyReturnsEveryRange(t *testing.T) {
 	}
 }
 
+func TestParseStopsAfterTwoRanges(t *testing.T) {
+	issuer := commandtoken.NewIssuer("shop", "epoch", make([]byte, 16))
+	first := ranges("shop")[0]
+	allocations := func(n int) float64 {
+		t.Helper()
+		extra := make([]commandtoken.Range, n)
+		for i := range extra {
+			extra[i] = first
+		}
+		token := issuer.Issue(issuer.Epoch(), extra...)
+		if _, err := commandtoken.Parse(token); connect.CodeOf(err) != connect.CodeInvalidArgument {
+			t.Fatalf("Parse with %d ranges returned %v", n, err)
+		}
+		return testing.AllocsPerRun(5, func() { _, _ = commandtoken.Parse(token) })
+	}
+	// Decoding the body takes one allocation regardless of its length.
+	// No extra range should cause the parser to build another position.
+	if short, long := allocations(3), allocations(32); long > short {
+		t.Fatalf("extra ranges increased allocations from %g to %g", short, long)
+	}
+}
+
 func TestVerifyRefusesWhatItDidNotIssue(t *testing.T) {
 	t.Parallel()
 	key := make([]byte, 16)

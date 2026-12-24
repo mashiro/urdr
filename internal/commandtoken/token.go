@@ -126,6 +126,11 @@ func Parse(token string) (Token, error) {
 	d := decoder{body: body}
 	t := Token{Source: d.text(), Epoch: d.text()}
 	for len(d.body) > 0 && !d.failed {
+		// Each position includes the source. Bound the number of copies
+		// before decoding another range from an unverified token.
+		if len(t.Ranges) == maxRanges {
+			return Token{}, bad
+		}
 		r := Range{Stream: store.StreamRef{Type: d.text(), ID: d.text()}, First: d.number(), Last: d.number()}
 		shard := d.number()
 		if r.First == 0 || r.Last < r.First || r.Last > math.MaxInt64 || shard > math.MaxInt32 {
@@ -134,7 +139,7 @@ func Parse(token string) (Token, error) {
 		r.Position = store.Position{Source: t.Source, Shard: int(shard), Key: d.text()}.String()
 		t.Ranges = append(t.Ranges, r)
 	}
-	if d.failed || len(t.Ranges) > maxRanges {
+	if d.failed {
 		return Token{}, bad
 	}
 	return t, nil
