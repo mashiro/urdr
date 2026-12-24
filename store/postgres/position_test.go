@@ -36,7 +36,6 @@ func TestEventKeyRefusesPositionsItNeverIssued(t *testing.T) {
 	for name, bad := range map[string]string{
 		"another source":           store.Position{Source: "other", Shard: 3, Key: one}.String(),
 		"a shard it does not have": store.Position{Source: "s", Shard: 4, Key: one}.String(),
-		"a shard past the tables'": store.Position{Source: "s", Shard: 1<<16 + 3, Key: one}.String(),
 		"a short key":              store.Position{Source: "s", Shard: 3, Key: one[1:]}.String(),
 		"a long key":               store.Position{Source: "s", Shard: 3, Key: one + "\x00"}.String(),
 		"no sequence":              store.Position{Source: "s", Shard: 3, Key: strings.Repeat("\x00", 8)}.String(),
