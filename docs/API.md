@@ -1777,8 +1777,16 @@ on with the rest, and the group's `Err` says what differs. `App.Status`
 shows what the Cell knows and not whether this process runs the group. See
 [operating fixed groups](OPERATIONS.md#operating-fixed-groups).
 
-All handlers are required. `WithGiveUpAfter` and `FromReactor` panic at
-registration. Returning `urdr.Skip` counts as a failure. Pause stops new
+Handlers are required by default. Returning `urdr.Skip` from a required
+handler counts as a failure. Pass `urdr.WithOptionalProcessing()` as the
+last argument of `urdr.On` to let just that handler return `urdr.Skip`
+successfully. This choice is part of the registration. It does not remove
+an existing emission obligation. For a new Action with
+`WithRequiredProcessing`, only the required handlers become obligations.
+
+The other handlers still run. If one fails or the Ack is lost, the optional
+handler can run again. A pending tracked send must still be resolved.
+`WithGiveUpAfter` and `FromReactor` panic at registration. Pause stops new
 grants and allows outstanding work to finish. Use a Reactor for workflows
 that need steps, commands, timers or mutable handler versions.
 

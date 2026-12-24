@@ -413,15 +413,18 @@ release wait in the same way before activation.
 
 - **Views and Actions** share the grant and checkpoint protocol below. A
   View updates an application-owned read model. An Action runs named
-  handlers in registration order for each event. All handlers are required.
+  handlers in registration order for each event. Handlers are required by
+  default. Only an Action handler declared with `WithOptionalProcessing`
+  can return `Skip` as success. It declines its own work, runs again on
+  redelivery and leaves every other handler responsible for its own work.
   Any failure retries the event, including earlier successful handlers.
   Fixed groups reject automatic give-up and copied starts. Only a tracked
   View that explicitly allows omissions accepts operator skips through
   its own API.
-  A handler returning `Skip` fails the event.
+  Returning `Skip` from a required handler fails the event.
 - **Registration**. The first start of each fixed group atomically binds its
   subscriber name, kind, code revision, batch mode, ordering policy, ordered
-  stream types, event unions, cases and processing IDs, and for a tracked View
+  stream types, event unions, cases, processing IDs and optionality, and for a tracked View
   the ID of its generation and how each stream converts stored events. Each Action
   processing ID belongs to one group in the Cell. Registration checks
   ownership, stores the contract and creates all lanes in the same

@@ -130,10 +130,22 @@ func (a ActionContext) effect(name, item string, variant uint64) string {
 	return idempotency.Key(a.position, a.processingID, item, variant, name)
 }
 
+// ActionOption sets a policy for one handler registered with On.
+type ActionOption func(*actionOptions)
+
+type actionOptions struct{ optional bool }
+
+// WithOptionalProcessing lets a handler decline its own work with Skip.
+// Other handlers still run. A retry can call this handler again. The
+// handler does not become an emission obligation with WithRequiredProcessing.
+func WithOptionalProcessing() ActionOption {
+	return func(o *actionOptions) { o.optional = true }
+}
+
 // On registers a handler for one event case. processingID identifies the
 // same work in every deployment of this Cell. Return nil only after the
 // destination confirms the effect. Delivery is at least once.
-func On[S State[S, E], E, V proto.Message](action *Action, stream *Stream[S, E], get func(E) V, processingID string, fn func(context.Context, ActionContext, V) error) {
+func On[S State[S, E], E, V proto.Message](action *Action, stream *Stream[S, E], get func(E) V, processingID string, fn func(context.Context, ActionContext, V) error, opts ...ActionOption) {
 	r := action.r
 	if stream.app != r.app || fn == nil || get == nil || !cellatomic.ValidName(processingID) {
 		panic("urdr: invalid action handler")
@@ -144,6 +156,12 @@ func On[S State[S, E], E, V proto.Message](action *Action, stream *Stream[S, E],
 	cases := []string{string(selectedCase(stream.oneof, get).Name())}
 	r.addGroupHandler(stream.typ, cases, processingID)
 	r.app.processors[processingID] = true
+	var o actionOptions
+	for _, opt := range opts {
+		opt(&o)
+	}
+	handlers := r.contract.GetHandlers()
+	handlers[len(handlers)-1].SetOptionalProcessing(o.optional)
 	react(r, stream, cases, func(ctx context.Context, re Reaction[E]) error {
 		e := get(re.Event)
 		if !e.ProtoReflect().IsValid() {
@@ -151,11 +169,17 @@ func On[S State[S, E], E, V proto.Message](action *Action, stream *Stream[S, E],
 		}
 		a := ActionContext{ID: re.ID, Type: re.Type, Version: re.Version, position: re.Position, processingID: processingID}
 		grant, _ := ctx.Value(actionGrantKey{}).(*actionGrant)
-		if grant == nil {
-			return fn(ctx, a, e)
+		if grant != nil {
+			a.sends = &actionSends{grant: grant}
 		}
-		a.sends = &actionSends{grant: grant}
-		return a.sends.close(fn(ctx, a, e))
+		err := fn(ctx, a, e)
+		if o.optional && errors.As(err, new(skipError)) {
+			err = nil
+		}
+		if a.sends != nil {
+			return a.sends.close(err)
+		}
+		return err
 	})
 }
 

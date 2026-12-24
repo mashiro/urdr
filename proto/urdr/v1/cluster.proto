@@ -458,6 +458,8 @@ message GroupHandler {
   // The rules that convert stored events before the cases are compared. Empty
   // without any. The Cell compares it and does not interpret it.
   string conversion = 50;
+  // The handler may decline its own work without skipping the event.
+  bool optional_processing = 62;
 }
 
 message StartSubscriberRequest {

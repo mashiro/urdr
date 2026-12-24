@@ -4604,14 +4604,15 @@ func (b0 GroupContract_builder) Build() *GroupContract {
 }
 
 type GroupHandler struct {
-	state                   protoimpl.MessageState `protogen:"opaque.v1"`
-	xxx_hidden_StreamType   string                 `protobuf:"bytes,1,opt,name=stream_type,json=streamType,proto3"`
-	xxx_hidden_EventUnion   string                 `protobuf:"bytes,2,opt,name=event_union,json=eventUnion,proto3"`
-	xxx_hidden_Cases        []string               `protobuf:"bytes,3,rep,name=cases,proto3"`
-	xxx_hidden_ProcessingId string                 `protobuf:"bytes,4,opt,name=processing_id,json=processingId,proto3"`
-	xxx_hidden_Conversion   string                 `protobuf:"bytes,50,opt,name=conversion,proto3"`
-	unknownFields           protoimpl.UnknownFields
-	sizeCache               protoimpl.SizeCache
+	state                         protoimpl.MessageState `protogen:"opaque.v1"`
+	xxx_hidden_StreamType         string                 `protobuf:"bytes,1,opt,name=stream_type,json=streamType,proto3"`
+	xxx_hidden_EventUnion         string                 `protobuf:"bytes,2,opt,name=event_union,json=eventUnion,proto3"`
+	xxx_hidden_Cases              []string               `protobuf:"bytes,3,rep,name=cases,proto3"`
+	xxx_hidden_ProcessingId       string                 `protobuf:"bytes,4,opt,name=processing_id,json=processingId,proto3"`
+	xxx_hidden_Conversion         string                 `protobuf:"bytes,50,opt,name=conversion,proto3"`
+	xxx_hidden_OptionalProcessing bool                   `protobuf:"varint,62,opt,name=optional_processing,json=optionalProcessing,proto3"`
+	unknownFields                 protoimpl.UnknownFields
+	sizeCache                     protoimpl.SizeCache
 }
 
 func (x *GroupHandler) Reset() {
@@ -4674,6 +4675,13 @@ func (x *GroupHandler) GetConversion() string {
 	return ""
 }
 
+func (x *GroupHandler) GetOptionalProcessing() bool {
+	if x != nil {
+		return x.xxx_hidden_OptionalProcessing
+	}
+	return false
+}
+
 func (x *GroupHandler) SetStreamType(v string) {
 	x.xxx_hidden_StreamType = v
 }
@@ -4694,6 +4702,10 @@ func (x *GroupHandler) SetConversion(v string) {
 	x.xxx_hidden_Conversion = v
 }
 
+func (x *GroupHandler) SetOptionalProcessing(v bool) {
+	x.xxx_hidden_OptionalProcessing = v
+}
+
 type GroupHandler_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
@@ -4705,6 +4717,8 @@ type GroupHandler_builder struct {
 	// The rules that convert stored events before the cases are compared. Empty
 	// without any. The Cell compares it and does not interpret it.
 	Conversion string
+	// The handler may decline its own work without skipping the event.
+	OptionalProcessing bool
 }
 
 func (b0 GroupHandler_builder) Build() *GroupHandler {
@@ -4716,6 +4730,7 @@ func (b0 GroupHandler_builder) Build() *GroupHandler {
 	x.xxx_hidden_Cases = b.Cases
 	x.xxx_hidden_ProcessingId = b.ProcessingId
 	x.xxx_hidden_Conversion = b.Conversion
+	x.xxx_hidden_OptionalProcessing = b.OptionalProcessing
 	return m0
 }
 
@@ -8478,7 +8493,7 @@ const file_urdr_v1_cluster_proto_rawDesc = "" +
 	"\n" +
 	"generation\x182 \x01(\tR\n" +
 	"generation\x12%\n" +
-	"\x0eallow_omission\x18= \x01(\bR\rallowOmission\"\xab\x01\n" +
+	"\x0eallow_omission\x18= \x01(\bR\rallowOmission\"\xdc\x01\n" +
 	"\fGroupHandler\x12\x1f\n" +
 	"\vstream_type\x18\x01 \x01(\tR\n" +
 	"streamType\x12\x1f\n" +
@@ -8488,7 +8503,8 @@ const file_urdr_v1_cluster_proto_rawDesc = "" +
 	"\rprocessing_id\x18\x04 \x01(\tR\fprocessingId\x12\x1e\n" +
 	"\n" +
 	"conversion\x182 \x01(\tR\n" +
-	"conversion\"\xaa\x02\n" +
+	"conversion\x12/\n" +
+	"\x13optional_processing\x18> \x01(\bR\x12optionalProcessing\"\xaa\x02\n" +
 	"\x16StartSubscriberRequest\x12\x1e\n" +
 	"\n" +
 	"subscriber\x18\x01 \x01(\tR\n" +

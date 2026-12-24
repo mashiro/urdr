@@ -65,6 +65,9 @@ func Registration(r *v.StartSubscriberRequest) (Contract, error) {
 		}
 		id := h.GetProcessingId()
 		if g.GetView() {
+			if h.GetOptionalProcessing() {
+				return invalid("only Action handlers can be optional")
+			}
 			if id != "" || seen[h.GetStreamType()] {
 				return invalid("handler %d has a processing ID or repeats a stream type", i+1)
 			}
@@ -141,6 +144,12 @@ func ContractID(g *v.GroupContract) string {
 	}
 	if g.GetAllowOmission() {
 		num(maxHandlers + 1)
+	}
+	for i, h := range g.GetHandlers() {
+		if h.GetOptionalProcessing() {
+			num(maxHandlers + 2)
+			num(i)
+		}
 	}
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:])
@@ -346,6 +355,7 @@ func differences(old, now *v.GroupContract) []string {
 		diff(what+"event union", a.GetEventUnion(), b.GetEventUnion())
 		diff(what+"processing ID", a.GetProcessingId(), b.GetProcessingId())
 		diff(what+"conversion", a.GetConversion(), b.GetConversion())
+		diff(what+"optional processing", a.GetOptionalProcessing(), b.GetOptionalProcessing())
 		// A union can have many cases. Name only those that differ.
 		if gone, added := without(a.GetCases(), b.GetCases()), without(b.GetCases(), a.GetCases()); len(gone)+len(added) > 0 {
 			out = append(out, fmt.Sprintf("%scases removed %s, added %s", what, brief(fmt.Sprint(gone)), brief(fmt.Sprint(added))))

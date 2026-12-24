@@ -397,8 +397,11 @@ select.
 If the error says that the Cell server does not support Views and Actions or
 does not know the contract, upgrade the server.
 
-Changing a handler version through the admin service and skipping a
-failure are disabled for fixed groups. Repair the cause and resume the
+The admin service cannot change a fixed group's handler version or skip
+a failed event for the group. An optional Action handler may decline
+only its own work. This is not a durable prohibition on a later delivery.
+For a tracked View see [operator skips](#operator-skips-for-tracked-views).
+For a required handler, repair the cause and resume the
 group. A pause does not cancel external writes already in flight. If a
 destination committed before a timeout, reconcile the original key.
 Starting over with a new processing ID creates new effects. Keep the

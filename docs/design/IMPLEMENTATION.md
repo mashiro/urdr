@@ -73,7 +73,9 @@ The [Quint models](../../proofs/README.md) check separate assumptions.
   failure, revoke the grant and record the winner [outside the backup](../../recovery/skips.go)
   before releasing work. [Tests](../../tests/view_skip_test.go) cover lost
   replies and restarts. Integrate checks on dependent Actions and generation
-  changes, then verify copied starts, restore and mixed obligations.
+  changes, then verify copied starts and restore. [Optional handlers](../../tests/group_test.go)
+  can decline their own work even when another handler is required.
+  Operator decisions and automatic give-up for optional Actions remain open.
 - [ ] §§5.2–5.4. Replace and split owners with a durable boundary. Test
   paused transfers, delayed releases, outstanding grants, parked work,
   rollback with old writers and changes in dependencies.
