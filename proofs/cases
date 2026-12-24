@@ -7,6 +7,10 @@ Decisions-cas fresh
 Decisions-dedup unique
 Decisions-latest original
 Decisions-normal 207 fresh unique original
+Duplicates-commit once
+Duplicates-error same
+Duplicates-normal 83 once same turns
+Duplicates-turn turns
 Domain-cursor covered
 Domain-id original
 Domain-normal 29 original covered
@@ -28,11 +32,20 @@ Parking-normal 1058 covered ordered
 Parking-overlap covered
 Parking-wait covered
 Resend-adopt proven
+Resend-cache current
 Resend-code proven
+Resend-deadline once
+Resend-early once
 Resend-epoch once
-Resend-normal 303 once fixed proven
+Resend-late once
+Resend-memory current
+Resend-normal 4866 once fixed proven quiet current honest
+Resend-probe quiet
+Resend-reprepare once
 Resend-retag once
 Resend-rule fixed
+Resend-silence honest
+Resend-vague honest
 Stamps-blind atomic
 Stamps-normal 810 atomic ordered resume
 Stamps-reset ordered
