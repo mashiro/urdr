@@ -24,8 +24,6 @@ if [[ $missing -ne 0 ]]; then exit 1; fi
 
 out=$(mktemp -d "${TMPDIR:-/tmp}/urdr-proofs-XXXXXXXX")
 trap 'rm -rf "$out"' EXIT
-# npm resolves the lockfile relative to the physical project directory.
-out=$(cd "$out" && pwd -P)
 export QUINT_HOME="$out"
 apalache=$(mise where http:apalache)
 dist="$out/apalache-dist-0.62.4/apalache"
@@ -36,6 +34,4 @@ ln -s "$apalache/lib" "$dist/lib"
 ln -s /usr/bin/false "$dist/bin/apalache-mc"
 evaluator=$(command -v quint_evaluator)
 ln -s "$evaluator" "$out/rust-evaluator-v0.8.0/quint_evaluator"
-cp package.json package-lock.json "$out/"
-npm ci --prefix "$out" --ignore-scripts --prefer-offline --no-audit --no-fund
 node check.mjs "$@"

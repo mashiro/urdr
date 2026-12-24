@@ -1,14 +1,18 @@
 # Quint models
 
+Run `mise install` at the repository root to install Quint and Node.js.
+With mise active in your shell, run `quint --version` or
+`quint typecheck proofs/protocol/Tokens.qnt` directly. Without shell
+activation, use `mise exec -- quint --version`.
+
 Run `mise run test:proofs` for all models. Both `mise run check` and CI
-use this task. To run specific models, use their paths relative to this
+use this task. To run specific models, use paths relative to this
 directory without the extension.
 
     mise run test:proofs protocol/Tokens design/Tokens induction/Prefix
 
-Quint is the source for every check. The task installs the locked Quint
-CLI in a temporary directory with npm. mise supplies Java, Apalache
-(including TLC) and the Quint evaluator. The task shares one Apalache
+The task uses the same Quint CLI. On the first run, mise installs Java,
+Apalache (including TLC) and the Quint evaluator. The task shares one Apalache
 server on the loopback interface across checks. The first run needs
 network access to install the tools. No database is needed.
 

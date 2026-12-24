@@ -160,14 +160,16 @@ CI runs `scripts/check-database-deps` on a runner without the client.
 
 Run `mise install` to install the development tools. [mise](https://mise.jdx.dev/)
 reads `mise.lock` on Linux and macOS (x64 and arm64). CI uses `--locked`. After
-changing `mise.toml`, run `mise lock` and commit the updated lockfile.
+changing `mise.toml`, run `mise lock` and commit the updated lockfile
+and any dependency locks under `.mise/locks/`.
 Use `mise lock --bump github:mashiro/otelop` to update otelop to the
 latest release. Docker Compose manages the databases in `compose.yaml`.
 [tools/sbx](tools/sbx/README.md) describes an optional Docker Sandbox, a
 Linux environment with these tools and its own Docker Engine.
 
 ```sh
-mise run check          # lint, generated code, console check, and default tests
+mise run check          # lint, generated code, console check, default tests and proofs
+mise run test:proofs    # verify the Quint models without a database
 mise run test           # runs tests against disposable PostgreSQL and Redis
 mise run test:cells     # run tests/ on all three Cells plus native FoundationDB tests
 mise run bench          # benchmarks on PostgreSQL

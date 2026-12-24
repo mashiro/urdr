@@ -39,8 +39,7 @@ if (!selected.length) {
 }
 for (const model of selected) assert(models.has(model), 'Unknown model ' + model)
 
-// Keep a checker alive across calls. Each task has its own port, working
-// directory, npm install and distribution of Apalache (which includes TLC).
+// Share a checker across calls. Each task has its own port and working directory.
 const socket = createServer().listen(0, '127.0.0.1')
 await once(socket, 'listening')
 const port = socket.address().port
@@ -73,7 +72,7 @@ process.on('exit', () => {
 for (const signal of ['SIGHUP', 'SIGINT', 'SIGTERM']) process.on(signal, () => process.exit(1))
 
 async function quint(args, status = 0, ...checks) {
-  const child = running = spawn(work + '/node_modules/.bin/quint', args, {
+  const child = running = spawn('quint', args, {
     cwd: work, detached: true, stdio: ['ignore', 'pipe', 'pipe'],
     env: { ...process.env, NO_COLOR: '1', TMPDIR: work },
   })
