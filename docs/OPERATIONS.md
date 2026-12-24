@@ -770,6 +770,11 @@ transaction or statement that does the work, so a query fails also when it finds
 no new event for a state in memory. `Check` and `/readyz` fail. Restart the
 process.
 
+On PostgreSQL, `Isolate` waits for the transactions that already write, and later
+writers wait behind it. Each write is part of the old epoch or fails. A
+[deletion](#deleting-a-stream-through-a-cell) that conflicted before `Isolate` and
+tries again after it also fails, and removes nothing.
+
 The exception is a background poll that finds nothing to do without asking the
 database. In an old process it can go on to answer "none" for a while:
 

@@ -27,7 +27,7 @@ Change the model in the same change as the protocol.
 | Model | Protocol | Go code | Tests |
 | --- | --- | --- | --- |
 | [Decisions](protocol/Decisions.qnt) | Two clients decide on one stream, conflict, retry and recover a lost reply. | `urdr.executeRemote`, `store/postgres.CommitAtomic`, `store/postgres.LookupDecision`, `store/foundationdb.CommitAtomic`, `store/foundationdb.LookupDecision` | `FuzzCommands`, `TestConcurrentReplay` |
-| [Grants](protocol/Grants.qnt) | Workers lease, handle and acknowledge a shard across an expired lease, a partial acknowledgement, a pause, a contract mismatch and a new handler version. | `internal/cellstate.Registration`, `urdr.deliverCell`, `store/postgres.PullDelivery`, `store/postgres.Ack`, `store/postgres.PauseSubscriber`, `store/postgres.SetHandlerVersion`, `store/foundationdb.PullDelivery`, `store/foundationdb.Ack`, `store/foundationdb.PauseSubscriber`, `store/foundationdb.SetHandlerVersion` | `FuzzDelivery`, `FuzzPostgresCell`, `FuzzFoundationDBCell` |
+| [Grants](protocol/Grants.qnt) | Workers lease, handle and acknowledge a shard across an expired lease, a partial acknowledgement, a pause, a contract mismatch and a new handler version. | `internal/cellstate.Registration`, `urdr.deliverCell`, `store/postgres.PullDelivery`, `store/postgres.Ack`, `store/postgres.PauseSubscriber`, `store/postgres.SetHandlerVersion`, `store/foundationdb.PullDelivery`, `store/foundationdb.Ack`, `store/foundationdb.PauseSubscriber`, `store/foundationdb.SetHandlerVersion` | `FuzzDelivery`, `FuzzPostgresCell`, `FuzzFoundationDBCell`, `TestExpiredGrants` |
 | [Halts](protocol/Halts.qnt) | An audit halts a damaged lane while an operator clears it and workers of other contracts ask for grants or register. The contract can get lost. | `store/foundationdb.auditLanes`, `store/foundationdb.subscriber`, `store/foundationdb.recordStart`, `store/foundationdb.StartSubscriber`, `store/foundationdb.PullDelivery`, `internal/cellstate.registered`, `internal/cellstate.Register` | `TestHaltedLaneKeepsItsGroup`, `TestClearedLaneWaitsForItsGroup`, `TestClearedReactorWaitsForItsRegistration`, `TestStartRecordOutlivesTheLanes`, `TestAuditLeavesARepairedLane` |
 | [Parking](protocol/Parking.qnt) | A failed event parks its stream. The shard goes on without it while retries bring the stream up to the checkpoint. | `urdr.deliverCell`, `internal/cellstate.Changes`, `store/postgres.pullParked`, `store/postgres.settleGrant`, `store/foundationdb.reserveParked`, `store/foundationdb.settle` | `TestRandomParkingWithCrashes`, `FuzzPostgresCell`, `FuzzFoundationDBCell` |
 | [Tokens](protocol/Tokens.qnt) | A subscriber starts from another one or from the end of the log, also again after an operator cleared its lane on one shard or on all, and a wait asks whether it handled everything that a command wrote. | `internal/cellstate.PassedStatus`, `internal/cellstate.Copy`, `store/postgres.Passed`, `store/postgres.StartSubscriber`, `store/foundationdb.Passed`, `store/foundationdb.StartSubscriber`, `store/foundationdb.forgetDelivery`, `store/postgres.createLanes` | `TestMemoryCell`, `FuzzPostgresCell`, `FuzzFoundationDBCell`, `TestLostCopies`, `TestClearedLaneForgetsItsFormerRange`, `TestClearedLaneRetriesFailures` |
@@ -82,8 +82,11 @@ the clock is ahead of any count of pauses, and a damaged marker is a lost one.
 None of the four covers an `Isolate` that stops between two subscribers,
 a marker that is damaged and not lost, polls that answer from memory, revoked grants, the epoch in HTTP
 requests, the query period of tokens, held schedules, the version of a
-FoundationDB cluster or the checks that compare a database with its recorded
-ends when it opens. Only Go tests cover those: `TestInterruptedIsolate`,
+FoundationDB cluster, the order in which PostgreSQL transactions lock tables, a
+restore between two attempts of a deletion or the checks that compare a database
+with its recorded ends when it opens. Only Go tests cover those:
+`TestInterruptedIsolate`, `TestWritersLockInOneOrder`,
+`TestARestoreRefusesARetriedDeletion`, `TestARestoreWaitsForALockedDeletion`,
 `TestIsolateWithDamagedControl`, `TestIsolateWithADamagedMarker`,
 `TestRestoreWakesPolls`, `TestStalePollOfALeasedShard`, `TestStaleSweep`,
 `TestRestore`, `TestRequestsWithoutAnEpoch`, `TestRequestsWithSeveralEpochs`,
