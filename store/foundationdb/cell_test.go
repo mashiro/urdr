@@ -2,6 +2,7 @@ package foundationdb
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -409,6 +410,74 @@ func TestAuditRenewal(t *testing.T) {
 	clk.Add(auditLifetime + time.Second)
 	if passed, err := c.Passed(ctx, req); err != nil || passed.GetStatus() != v.PassedResponse_STATUS_PASSED {
 		t.Fatal(passed, err)
+	}
+}
+
+// After a restart, any of these calls can come before the first pull. Clearing
+// the steps of acknowledged events starts with PassedEvent.
+func TestFirstCallRenewsTheAudit(t *testing.T) {
+	fdbtest.RequireClusters(t)
+	ctx := t.Context()
+	name := rand.Text()
+	clk := newTestClock(time.Now())
+	restart := func() *client {
+		t.Helper()
+		g, err := openGateway("/tmp/4500.cluster", name, name, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		g.setClock(clk.Now)
+		return g.client()
+	}
+	c := restart()
+	out, err := c.CommitDecision(ctx, decision("order", "write", 0, 1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	page, err := pullGrant(ctx, c, "reader")
+	if err != nil || len(page.GetRecords()) != 1 {
+		t.Fatal(page, err)
+	}
+	if _, err = c.Ack(ctx, v.AckRequest_builder{Subscriber: "reader", GrantId: page.GetGrantId()}.Build()); err != nil {
+		t.Fatal(err)
+	}
+	position := tokens.End(t, out.GetToken())
+	calls := map[string]func(c *client) (bool, error){
+		"PassedEvent": func(c *client) (bool, error) {
+			p, err := c.PassedEvent(ctx, v.PassedEventRequest_builder{Subscriber: "reader", Position: position}.Build())
+			return p.GetPassed(), err
+		},
+		"Passed": func(c *client) (bool, error) {
+			p, err := c.Passed(ctx, v.PassedRequest_builder{Subscriber: "reader", Token: out.GetToken()}.Build())
+			return p.GetStatus() == v.PassedResponse_STATUS_PASSED, err
+		},
+		"CaptureReplay": func(c *client) (bool, error) {
+			r, err := c.CaptureReplay(ctx, &v.CaptureReplayRequest{})
+			return len(r.GetCuts()) == 1, err
+		},
+		"ReadReplay": func(c *client) (bool, error) {
+			r, err := c.ReadReplay(ctx, v.ReadReplayRequest_builder{Source: name, EndPosition: position}.Build())
+			return len(r.GetRecords()) == 1, err
+		},
+	}
+	for call, first := range calls {
+		clk.Add(auditLifetime + time.Second)
+		if ok, err := first(restart()); err != nil || !ok {
+			t.Errorf("%s as the first call = %v, %v", call, ok, err)
+		}
+	}
+	// An audit that fails lets none of them answer.
+	if _, err := c.db.Transact(func(tx fdb.Transaction) (any, error) {
+		tx.Set(c.key(0, "counter"), []byte("corrupt"))
+		return nil, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for call, first := range calls {
+		clk.Add(auditLifetime + time.Second)
+		if ok, err := first(restart()); connect.CodeOf(err) != connect.CodeDataLoss || ok {
+			t.Errorf("%s after a failed audit = %v, %v, want DataLoss", call, ok, err)
+		}
 	}
 }
 

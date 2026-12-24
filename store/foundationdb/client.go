@@ -250,6 +250,15 @@ func (c *client) Passed(ctx context.Context, r *v.PassedRequest) (*v.PassedRespo
 	return c.gateway.Passed(ctx, r)
 }
 
+// PassedEvent can also come before the first pull, when a restarted App clears
+// the steps of acknowledged events.
+func (c *client) PassedEvent(ctx context.Context, r *v.PassedEventRequest) (*v.PassedEventResponse, error) {
+	if err := c.ensureAudit(ctx); err != nil {
+		return nil, err
+	}
+	return c.gateway.PassedEvent(ctx, r)
+}
+
 func (c *client) RenewGrant(ctx context.Context, r *v.RenewGrantRequest) (*v.RenewGrantResponse, error) {
 	if err := c.ensureAudit(ctx); err != nil {
 		return nil, err
