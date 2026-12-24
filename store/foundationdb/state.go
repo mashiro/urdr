@@ -187,20 +187,11 @@ func (g *gateway) ApplyState(ctx context.Context, r *v.ApplyStateRequest) (*v.Ap
 func (g *gateway) applyState(tx fdb.Transaction, r *v.ApplyStateRequest) (*v.ApplyStateResponse, error) {
 	j, keys := int(r.GetShard()), cellstate.Keys(r)
 	if name := r.GetSubscriber(); name != "" {
-		marker, err := g.readState(tx, 0, []string{cellstate.GenerationKey(name)})
+		control, err := g.readState(tx, 0, cellstate.SubscriberKeys(name))
 		if err != nil {
 			return nil, err
 		}
-		if r.HasGeneration() {
-			l, err := readLane(tx.Get(g.key(0, "lane", name)).MustGet())
-			if err != nil {
-				return nil, err
-			}
-			if l.ContractID != "" {
-				return nil, cellstate.ProtectedGroup()
-			}
-		}
-		if err := cellstate.CheckSubscriber(marker[0], r); err != nil {
+		if err := cellstate.CheckSubscriber(control[0], control[1], r); err != nil {
 			return nil, err
 		}
 	}

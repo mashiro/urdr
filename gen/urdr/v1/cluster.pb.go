@@ -3458,6 +3458,8 @@ func (b0 PullDeliveryResponse_builder) Build() *PullDeliveryResponse {
 
 // GroupContract pins the handlers before a View or Action can pull.
 // The order of handlers is significant. Worker count is local to each App.
+// The Cell stores it at the first registration to report what differs later.
+// A new field also needs a place in cellstate.ContractID.
 type GroupContract struct {
 	state                 protoimpl.MessageState `protogen:"opaque.v1"`
 	xxx_hidden_View       bool                   `protobuf:"varint,1,opt,name=view,proto3"`
@@ -3680,6 +3682,9 @@ type StartSubscriberRequest struct {
 	xxx_hidden_Start          isStartSubscriberRequest_Start `protobuf_oneof:"start"`
 	xxx_hidden_HandlerVersion uint64                         `protobuf:"varint,3,opt,name=handler_version,json=handlerVersion,proto3"`
 	xxx_hidden_Contract       *GroupContract                 `protobuf:"bytes,5,opt,name=contract,proto3"`
+	xxx_hidden_FromContractId *string                        `protobuf:"bytes,6,opt,name=from_contract_id,json=fromContractId,proto3,oneof"`
+	XXX_raceDetectHookData    protoimpl.RaceDetectHookData
+	XXX_presence              [1]uint32
 	unknownFields             protoimpl.UnknownFields
 	sizeCache                 protoimpl.SizeCache
 }
@@ -3748,6 +3753,16 @@ func (x *StartSubscriberRequest) GetContract() *GroupContract {
 	return nil
 }
 
+func (x *StartSubscriberRequest) GetFromContractId() string {
+	if x != nil {
+		if x.xxx_hidden_FromContractId != nil {
+			return *x.xxx_hidden_FromContractId
+		}
+		return ""
+	}
+	return ""
+}
+
 func (x *StartSubscriberRequest) SetSubscriber(v string) {
 	x.xxx_hidden_Subscriber = v
 }
@@ -3766,6 +3781,11 @@ func (x *StartSubscriberRequest) SetHandlerVersion(v uint64) {
 
 func (x *StartSubscriberRequest) SetContract(v *GroupContract) {
 	x.xxx_hidden_Contract = v
+}
+
+func (x *StartSubscriberRequest) SetFromContractId(v string) {
+	x.xxx_hidden_FromContractId = &v
+	protoimpl.X.SetPresent(&(x.XXX_presence[0]), 4, 5)
 }
 
 func (x *StartSubscriberRequest) HasStart() bool {
@@ -3798,6 +3818,13 @@ func (x *StartSubscriberRequest) HasContract() bool {
 	return x.xxx_hidden_Contract != nil
 }
 
+func (x *StartSubscriberRequest) HasFromContractId() bool {
+	if x == nil {
+		return false
+	}
+	return protoimpl.X.Present(&(x.XXX_presence[0]), 4)
+}
+
 func (x *StartSubscriberRequest) ClearStart() {
 	x.xxx_hidden_Start = nil
 }
@@ -3816,6 +3843,11 @@ func (x *StartSubscriberRequest) ClearFromSubscriber() {
 
 func (x *StartSubscriberRequest) ClearContract() {
 	x.xxx_hidden_Contract = nil
+}
+
+func (x *StartSubscriberRequest) ClearFromContractId() {
+	protoimpl.X.ClearPresent(&(x.XXX_presence[0]), 4)
+	x.xxx_hidden_FromContractId = nil
 }
 
 const StartSubscriberRequest_Start_not_set_case case_StartSubscriberRequest_Start = 0
@@ -3854,6 +3886,10 @@ type StartSubscriberRequest_builder struct {
 	// version changes nothing.
 	HandlerVersion uint64
 	Contract       *GroupContract
+	// The contract the App registers for from_subscriber, empty for a Reactor.
+	// A copy from a subscriber with another contract fails, because that
+	// position belongs to other handlers. Unset when the App does not know it.
+	FromContractId *string
 }
 
 func (b0 StartSubscriberRequest_builder) Build() *StartSubscriberRequest {
@@ -3869,6 +3905,10 @@ func (b0 StartSubscriberRequest_builder) Build() *StartSubscriberRequest {
 	}
 	x.xxx_hidden_HandlerVersion = b.HandlerVersion
 	x.xxx_hidden_Contract = b.Contract
+	if b.FromContractId != nil {
+		protoimpl.X.SetPresentNonAtomic(&(x.XXX_presence[0]), 4, 5)
+		x.xxx_hidden_FromContractId = b.FromContractId
+	}
 	return m0
 }
 
@@ -6735,7 +6775,7 @@ const file_urdr_v1_cluster_proto_rawDesc = "" +
 	"\vevent_union\x18\x02 \x01(\tR\n" +
 	"eventUnion\x12\x14\n" +
 	"\x05cases\x18\x03 \x03(\tR\x05cases\x12#\n" +
-	"\rprocessing_id\x18\x04 \x01(\tR\fprocessingId\"\xe6\x01\n" +
+	"\rprocessing_id\x18\x04 \x01(\tR\fprocessingId\"\xaa\x02\n" +
 	"\x16StartSubscriberRequest\x12\x1e\n" +
 	"\n" +
 	"subscriber\x18\x01 \x01(\tR\n" +
@@ -6743,8 +6783,10 @@ const file_urdr_v1_cluster_proto_rawDesc = "" +
 	"\bfrom_now\x18\x02 \x01(\bH\x00R\afromNow\x12)\n" +
 	"\x0ffrom_subscriber\x18\x04 \x01(\tH\x00R\x0efromSubscriber\x12'\n" +
 	"\x0fhandler_version\x18\x03 \x01(\x04R\x0ehandlerVersion\x122\n" +
-	"\bcontract\x18\x05 \x01(\v2\x16.urdr.v1.GroupContractR\bcontractB\a\n" +
-	"\x05start\"c\n" +
+	"\bcontract\x18\x05 \x01(\v2\x16.urdr.v1.GroupContractR\bcontract\x12-\n" +
+	"\x10from_contract_id\x18\x06 \x01(\tH\x01R\x0efromContractId\x88\x01\x01B\a\n" +
+	"\x05startB\x13\n" +
+	"\x11_from_contract_id\"c\n" +
 	"\x17StartSubscriberResponse\x12'\n" +
 	"\x0fhandler_version\x18\x01 \x01(\x04R\x0ehandlerVersion\x12\x1f\n" +
 	"\vcontract_id\x18\x02 \x01(\tR\n" +

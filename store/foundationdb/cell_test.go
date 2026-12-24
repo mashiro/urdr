@@ -34,7 +34,7 @@ func (c *testClock) Now() time.Time      { return time.Unix(0, c.ns.Load()) }
 func (c *testClock) Set(t time.Time)     { c.ns.Store(t.UnixNano()) }
 func (c *testClock) Add(d time.Duration) { c.ns.Add(int64(d)) }
 
-// openCart binds a two-shard cart gateway to one durable layout-20 database.
+// openCart binds a two-shard cart gateway to one durable layout-21 database.
 func openCart(path, domain, source string) (*gateway, error) {
 	return openGateway(path, domain, source, 2)
 }

@@ -71,12 +71,12 @@ func (g *gateway) SubscriberProgress(ctx context.Context, names []string) ([]urd
 			var version uint64
 			for j := range g.shards {
 				l, err := readLane(lanes[i][j].MustGet())
+				version = max(version, l.HandlerVersion)
 				if err != nil || l.Halted || !g.validLane(l, counts[j]) {
 					halted = true
 					continue
 				}
 				paused = paused || l.Paused
-				version = l.HandlerVersion
 				acked += l.Checkpoint
 				if l.Parked > 0 {
 					parked += l.Parked

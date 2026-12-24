@@ -113,21 +113,12 @@ func instant(t time.Time) *time.Time {
 func applyStateTx(ctx context.Context, tx pgx.Tx, r *v.ApplyStateRequest) error {
 	j, keys := r.GetShard(), cellstate.Keys(r)
 	if name := r.GetSubscriber(); name != "" {
-		k := cellstate.GenerationKey(name)
-		marker, err := readState(ctx, tx, 0, []string{k})
+		keys := cellstate.SubscriberKeys(name)
+		control, err := readState(ctx, tx, 0, keys)
 		if err != nil {
 			return err
 		}
-		if r.HasGeneration() {
-			var fixed bool
-			if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM urdr_grants WHERE name=$1 AND shard=0 AND contract_id<>'')`, name).Scan(&fixed); err != nil {
-				return err
-			}
-			if fixed {
-				return cellstate.ProtectedGroup()
-			}
-		}
-		if err := cellstate.CheckSubscriber(marker[k], r); err != nil {
+		if err := cellstate.CheckSubscriber(control[keys[0]], control[keys[1]], r); err != nil {
 			return err
 		}
 	}

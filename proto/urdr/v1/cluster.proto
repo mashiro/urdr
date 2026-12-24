@@ -305,6 +305,8 @@ message PullDeliveryResponse {
 
 // GroupContract pins the handlers before a View or Action can pull.
 // The order of handlers is significant. Worker count is local to each App.
+// The Cell stores it at the first registration to report what differs later.
+// A new field also needs a place in cellstate.ContractID.
 message GroupContract {
   bool view = 1;
   uint64 revision = 2;
@@ -337,6 +339,10 @@ message StartSubscriberRequest {
   // version changes nothing.
   uint64 handler_version = 3;
   GroupContract contract = 5;
+  // The contract the App registers for from_subscriber, empty for a Reactor.
+  // A copy from a subscriber with another contract fails, because that
+  // position belongs to other handlers. Unset when the App does not know it.
+  optional string from_contract_id = 6;
 }
 message StartSubscriberResponse {
   // The current version after this call.

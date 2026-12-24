@@ -11,24 +11,34 @@ import (
 
 // ReusedID identifies a mismatched request even across an RPC boundary.
 func ReusedID() *connect.Error {
-	err := connect.NewError(connect.CodeInvalidArgument, "command ID reused")
-	if d, e := connectproto.NewErrorDetail(&errdetails.ErrorInfo{Domain: idReusedDomain, Reason: idReusedReason}); e == nil {
-		return err.WithDetail(d)
-	}
-	return err
+	return WithReason(connect.NewError(connect.CodeInvalidArgument, "command ID reused"), idReusedReason)
 }
 
-// idReusedDomain and idReusedReason are the google.rpc.ErrorInfo of the
+// reasonDomain and idReusedReason are the google.rpc.ErrorInfo of the
 // error for a command id that was used for another command.
-const idReusedDomain, idReusedReason = "urdr", "COMMAND_ID_REUSED"
+const reasonDomain, idReusedReason = "urdr", "COMMAND_ID_REUSED"
 
 // IDReused reports whether err is that of a command sent under the
 // command id of another: the command was not decided on, and what was
 // recorded under the id is another command's. The detail it is told by
 // crosses an RPC.
 func IDReused(err error) bool {
+	return connect.CodeOf(err) == connect.CodeInvalidArgument && HasReason(err, idReusedReason)
+}
+
+// WithReason adds a detail that tells err from others of its code, also
+// across an RPC.
+func WithReason(err *connect.Error, reason string) *connect.Error {
+	if d, e := connectproto.NewErrorDetail(&errdetails.ErrorInfo{Domain: reasonDomain, Reason: reason}); e == nil {
+		return err.WithDetail(d)
+	}
+	return err
+}
+
+// HasReason reports whether err carries the reason of WithReason.
+func HasReason(err error, reason string) bool {
 	var ce *connect.Error
-	if !errors.As(err, &ce) || ce.Code() != connect.CodeInvalidArgument {
+	if !errors.As(err, &ce) {
 		return false
 	}
 	for _, detail := range ce.Details() {
@@ -36,7 +46,7 @@ func IDReused(err error) bool {
 			continue
 		}
 		info := new(errdetails.ErrorInfo)
-		if proto.Unmarshal(detail.Value, info) == nil && info.GetDomain() == idReusedDomain && info.GetReason() == idReusedReason {
+		if proto.Unmarshal(detail.Value, info) == nil && info.GetDomain() == reasonDomain && info.GetReason() == reason {
 			return true
 		}
 	}

@@ -1153,9 +1153,11 @@ urdr.On(notices, carts, (*cartv1.CartEvent).GetItemAdded, "item-added-notice",
 Here `inbox` is application code. It must accept the same key and request
 on a retry and return success for a completed duplicate. Use a stable
 destination and payload from the event. For several writes of the same
-kind use `a.ItemEffect("notice", itemID)` with a stable item ID. Do not
-use a loop index that may change on retry. `a.Position()` identifies the
-event. `a.ID`, `a.Type` and `a.Version` identify the stream and its version.
+kind use `a.ItemEffect("notice", itemID)` with a stable item ID. The item
+can be any string from the event, also an empty one. Equal items share a
+key. The effect name is a constant of up to 512 bytes, and an invalid one
+panics. Do not use a loop index that may change on retry. `a.Position()`
+identifies the event. `a.ID`, `a.Type` and `a.Version` identify the stream and its version.
 
 The processing ID (`"item-added-notice"`) is unique across Actions in
 one Cell. Register up to 256 handlers per group. Use generated case
@@ -1163,6 +1165,8 @@ getters with `On` and `ObserveTo`. Handlers of an Action run in order.
 A failure can repeat earlier effects. Give independent work separate
 groups. A View accepts one observer per stream type or a single batch
 observer. Use `urdrtest.React` to exercise either group without a database.
+Set `Envelope.Position` there for a handler that calls `Effect` or
+`ItemEffect`, since the key derives from it.
 
 A fixed group has an immutable registration. Use `WithHandlerVersion(n)`
 to declare a code revision, including changes to upcasting or destination
@@ -1172,7 +1176,19 @@ failed stream may be parked while others advance. Use `WithMaxParked(0)`
 to stop the entire shard at a failure. This choice is fixed. Positive
 parking limits, worker counts and retry delays can change. The Cell cannot detect changes
 inside Go functions. There is no operation to transfer a processing ID.
-See [operating fixed groups](OPERATIONS.md#operating-fixed-groups).
+
+The registration also names the event cases a handler takes. `On` and
+`ObserveTo` take one case. `Observe` and `ObserveBatch` take every case of
+the union, so adding a case to the `.proto` changes the registration of
+those Views. Give such a View a new name in the release that adds the case,
+and let it build its read model from the beginning. Adding a handler to a
+group also changes its registration. For another effect, add an Action with
+its own name, processing ID and `WithStart`.
+
+`Migrate` fails when a registration differs. `Run` leaves the group out, goes
+on with the rest, and the group's `Err` says what differs. `App.Status`
+shows what the Cell knows and not whether this process runs the group. See
+[operating fixed groups](OPERATIONS.md#operating-fixed-groups).
 
 All handlers are required. `WithGiveUpAfter` and `FromReactor` panic at
 registration. Returning `urdr.Skip` counts as a failure. Pause stops new

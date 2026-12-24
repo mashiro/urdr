@@ -2,6 +2,8 @@ package foundationdb_test
 
 import (
 	"context"
+	"crypto/rand"
+	"net/http/httptest"
 	"strconv"
 	"sync"
 	"testing"
@@ -13,6 +15,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/mashiro/urdr"
+	"github.com/mashiro/urdr/cluster"
 	task "github.com/mashiro/urdr/examples/starter/gen/tasks/v1"
 	"github.com/mashiro/urdr/examples/starter/tasks"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
@@ -112,6 +115,90 @@ func TestHaltedSubscriberProgress(t *testing.T) {
 	}
 	if p := ps[1]; p.Name != "healthy" || p.Stopped || p.Err != nil {
 		t.Fatalf("unaffected subscriber = %+v", p)
+	}
+}
+
+// One damaged lane must neither stop the App nor the other shards, also after a
+// restart and over HTTP.
+func TestAppRunsBesideAHaltedLane(t *testing.T) {
+	fdbtest.RequireClusters(t)
+	const file = "/tmp/4500.cluster"
+	db, err := fdb.OpenDatabase(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, over := range []string{"direct", "http"} {
+		t.Run(over, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+			defer cancel()
+			domain := rand.Text()
+			c, err := foundationdb.OpenDomain(file, domain, domain, 2)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cell := urdr.Cell(c)
+			if over == "http" {
+				srv := httptest.NewServer(cluster.Handler(c))
+				defer srv.Close()
+				if cell, err = urdr.Connect(ctx, srv.URL, srv.Client()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			open := func() (app *urdr.App, list, other *urdr.View, create *urdr.Command[tasks.Task, *task.CreateTaskRequest]) {
+				app = urdr.New(cell)
+				s := urdr.NewStream[tasks.Task, *task.TaskEvent](app, "task")
+				list, other = urdr.NewView(app, "list"), urdr.NewView(app, "other")
+				for _, view := range []*urdr.View{list, other} {
+					urdr.Observe(view, s, func(context.Context, urdr.Delivery[*task.TaskEvent]) error { return nil })
+				}
+				return app, list, other, task.NewTaskServiceCreateTaskCommand(s, tasks.Task.Create)
+			}
+			first, _, _, create := open()
+			if err := first.Migrate(ctx); err != nil {
+				t.Fatal(err)
+			}
+			var tokens [2]string
+			for tokens[0] == "" || tokens[1] == "" {
+				out, err := create.Execute(ctx, task.CreateTaskRequest_builder{TaskId: urdr.NewID(), Title: "one"}.Build())
+				if err != nil {
+					t.Fatal(err)
+				}
+				j, err := cell.ShardOf(out.Token)
+				if err != nil {
+					t.Fatal(err)
+				}
+				tokens[j] = out.Token
+			}
+			if _, err := db.Transact(func(tx fdb.Transaction) (any, error) {
+				tx.Set(tuple.Tuple{[]byte(domain), 0, "lane", "list"}, []byte("corrupt"))
+				return nil, nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if err := foundationdb.Audit(ctx, c); err != nil {
+				t.Fatal(err)
+			}
+			app, list, other, _ := open()
+			if err := app.Migrate(ctx); err != nil {
+				t.Fatal("a halted lane keeps the App from starting:", err)
+			}
+			urdrtest.Run(t, app)
+			for _, token := range tokens {
+				if err := other.Await(ctx, token); err != nil {
+					t.Error("the other View:", err)
+				}
+			}
+			if err := list.Await(ctx, tokens[1]); err != nil {
+				t.Error("the healthy shard:", err)
+			}
+			if err := list.Await(ctx, tokens[0]); connect.CodeOf(err) != connect.CodeDataLoss {
+				t.Errorf("the halted shard = %v, want DataLoss", err)
+			}
+			st, err := app.Status(ctx)
+			if err != nil || !st.Reactors[0].Stopped || st.Reactors[1].Stopped {
+				t.Errorf("status = %+v, %v", st, err)
+			}
+		})
 	}
 }
 

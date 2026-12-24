@@ -43,7 +43,8 @@ go run ./cmd/server
   `stream_type`, or what an event means. For a new shape, add a case, keep the old one and register
   an upcaster (the stream's `Upcast`). A `switch` over `WhichEvent()`
   names every case, as `Apply` does: the `exhaustive` linter reports one
-  that does not.
+  that does not. A View with `urdr.Observe` or `urdr.ObserveBatch` is bound to the cases it
+  started with: give it a new name and destination when you add one.
 - **A handler only decides** events from the state and the command.
   It may run more than once, so it does no I/O:
   what it needs from outside the task, a `urdr.Load` reads first and the

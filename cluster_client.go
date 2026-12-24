@@ -926,6 +926,12 @@ func (r *Reactor) pull(ctx context.Context) error {
 		records = append(records, record)
 	}
 	r.withdrawErrs(ctx)
+	if delivery.GetSuperseded() && r.contract != nil {
+		// The contract of a group never changes, so an operator cleared its
+		// lane. Only a new start may choose the position.
+		engine.Sleep(ctx, time.Second)
+		return connect.Errorf(connect.CodeFailedPrecondition, "group %q is no longer registered in the Cell: restart this process", r.name)
+	}
 	if delivery.GetSuperseded() {
 		if !r.superseded.Swap(true) {
 			slog.WarnContext(ctx, "urdr: the reactor is at another handler version; this process receives none of its events", "reactor", r.name, "handler_version", r.version)

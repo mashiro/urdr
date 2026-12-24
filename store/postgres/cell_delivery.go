@@ -456,8 +456,29 @@ func (c *cell) StartSubscriber(ctx context.Context, r *v.StartSubscriberRequest)
 SELECT coalesce(max(handler_version),0) FROM existing`
 	var current uint64
 	err = c.db.runTx(ctx, func(tx pgx.Tx) error {
+		// A concurrent registration conflicts with these reads.
+		stored, err := readState(ctx, tx, 0, []string{cellstate.ContractKey(name), cellstate.ContractKey(from)})
+		if err != nil {
+			return err
+		}
+		var started bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM urdr_grants WHERE name=$1 AND NOT unstarted)`, name).Scan(&started); err != nil {
+			return err
+		}
+		registration, err := contract.Register(stored[cellstate.ContractKey(name)], started)
+		if err != nil {
+			return err
+		}
+		if len(registration) > 0 {
+			if err := applyStateTx(ctx, tx, v.ApplyStateRequest_builder{Changes: registration}.Build()); err != nil {
+				return err
+			}
+		}
 		var shards []int16
-		if from != "" {
+		if from != "" && !started {
+			if err := cellstate.CheckSource(r, stored[cellstate.ContractKey(from)]); err != nil {
+				return err
+			}
 			// Check the source and copy its position from one snapshot.
 			var missing bool
 			if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM urdr_shards s
@@ -478,13 +499,6 @@ SELECT coalesce(max(handler_version),0) FROM existing`
 		if err := tx.QueryRow(ctx, start, name, r.GetFromNow(), from, contract.ID).Scan(&current); err != nil {
 			return err
 		}
-		var mismatch bool
-		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM urdr_grants WHERE name=$1 AND contract_id<>$2)`, name, contract.ID).Scan(&mismatch); err != nil {
-			return err
-		}
-		if mismatch {
-			return cellstate.ContractMismatch(name)
-		}
 		for _, id := range contract.Processors {
 			if _, err := tx.Exec(ctx, `INSERT INTO urdr_processors(processing_id,subscriber) VALUES ($1,$2) ON CONFLICT DO NOTHING`, id, name); err != nil {
 				return err
@@ -494,7 +508,7 @@ SELECT coalesce(max(handler_version),0) FROM existing`
 				return err
 			}
 			if owner != name {
-				return cellstate.AlreadyOwned(id)
+				return cellstate.AlreadyOwned(id, name, owner)
 			}
 		}
 		if len(shards) == 0 {
@@ -523,7 +537,7 @@ SELECT coalesce(max(handler_version),0) FROM existing`
 		}
 		return nil
 	})
-	if connect.CodeOf(err) == connect.CodeFailedPrecondition {
+	if code := connect.CodeOf(err); code == connect.CodeFailedPrecondition || code == connect.CodeDataLoss {
 		return nil, err
 	}
 	if err != nil {

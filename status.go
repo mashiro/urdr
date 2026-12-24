@@ -115,6 +115,10 @@ func (a *App) failingHere() map[localFollower]bool {
 		for k := range r.errs {
 			here[localFollower{k.source, r.name}] = true
 		}
+		// Run left it out before it could learn the source of an event.
+		if r.refused != nil {
+			here[localFollower{"", r.name}] = true
+		}
 		r.mu.Unlock()
 	}
 	return here
@@ -128,7 +132,7 @@ func (a *App) observeStatus(meter metric.Meter) {
 	lag, _ := meter.Float64ObservableGauge("urdr.lag", metric.WithUnit("s"),
 		metric.WithDescription("How long ago the oldest unread event was stored."))
 	stopped, _ := meter.Int64ObservableGauge("urdr.stopped",
-		metric.WithDescription("1 when a reactor is failing in this process."))
+		metric.WithDescription("1 when a reactor is failing or refused in this process."))
 	parked, _ := meter.Int64ObservableGauge("urdr.parked",
 		metric.WithDescription("Streams that wait for a failed event of theirs."))
 	paused, _ := meter.Int64ObservableGauge("urdr.paused",
@@ -162,7 +166,7 @@ func (a *App) observeStatus(meter metric.Meter) {
 				o.ObserveInt64(behind, int64(p.Behind), attrs)
 				o.ObserveFloat64(lag, p.Lag.Seconds(), attrs)
 				var s int64
-				if here[localFollower{p.Source, p.Name}] {
+				if here[localFollower{p.Source, p.Name}] || here[localFollower{"", p.Name}] {
 					s = 1
 				}
 				o.ObserveInt64(stopped, s, attrs)
