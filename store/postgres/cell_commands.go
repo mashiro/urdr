@@ -24,9 +24,9 @@ func storageError(err error) error {
 		return err
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 		return err
-	case errors.Is(err, store.ErrVersionConflict):
+	case errors.Is(err, errVersionConflict):
 		return connect.NewError(connect.CodeAborted, "stream version changed")
-	case errors.Is(err, store.ErrDeleted):
+	case errors.Is(err, errDeleted):
 		return connect.NewError(connect.CodeFailedPrecondition, "stream deleted")
 	default:
 		return connect.NewError(connect.CodeUnavailable, "stream storage unavailable")

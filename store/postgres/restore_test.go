@@ -293,7 +293,7 @@ func TestDuplicateOutcomeAfterRestore(t *testing.T) {
 	if err := r.Resume(ctx, approval(report)); err != nil {
 		t.Fatal(err)
 	}
-	unread := errors.Join(store.ErrDuplicateCommand, pgx.ErrNoRows)
+	unread := errors.Join(postgres.ErrDuplicateCommand, pgx.ErrNoRows)
 	for _, id := range []string{"stored", "missing"} {
 		if _, err := postgres.DuplicateOutcome(ctx, stale, unread, stream, id); !cellatomic.IsRestored(err) {
 			t.Errorf("a stale process reads the %s outcome = %v, want the restore", id, err)

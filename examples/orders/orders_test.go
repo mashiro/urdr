@@ -15,6 +15,7 @@ import (
 	"github.com/mashiro/urdr/examples/orders"
 	shopv1 "github.com/mashiro/urdr/examples/orders/gen/shop/v1"
 	"github.com/mashiro/urdr/examples/orders/gen/shop/v1/shopv1connect"
+	"github.com/mashiro/urdr/store/postgres"
 	"github.com/mashiro/urdr/store/postgres/postgrestest"
 	"github.com/mashiro/urdr/urdrtest"
 )
@@ -47,7 +48,7 @@ func TestOrders(t *testing.T) {
 	}
 	defer db.Close()
 	mail := &mailbox{sent: map[string]string{}}
-	app, server := orders.App(db, mail)(postgrestest.Open(t))
+	app, server := orders.App(db, mail)(postgrestest.Open(t, postgres.WithShards(4)))
 	if err := app.Migrate(ctx); err != nil {
 		t.Fatal(err)
 	}

@@ -22,8 +22,8 @@ import (
 // end, and under SERIALIZABLE such a read locks all of it.
 func TestAppendsToDifferentStreamsDoNotConflict(t *testing.T) {
 	t.Parallel()
-	one := func(ref store.StreamRef, v uint64) []store.Write {
-		return []store.Write{{Stream: ref, Expected: v, Events: []store.NewEvent{{Case: "added", Data: []byte("x")}}}}
+	one := func(ref store.StreamRef, v uint64) []postgres.StreamAppend {
+		return []postgres.StreamAppend{{Stream: ref, Expected: v, Events: []store.NewEvent{{Case: "added", Data: []byte("x")}}}}
 	}
 	paths := map[string]func(ctx context.Context, s *postgres.TestDatabase, ref, other store.StreamRef, v uint64) error{
 		"alone": func(ctx context.Context, s *postgres.TestDatabase, ref, _ store.StreamRef, v uint64) error {
@@ -107,23 +107,23 @@ func TestAnAppendExpectingEventsOfANewStreamWritesNothing(t *testing.T) {
 	events := []store.NewEvent{{Case: "added", Data: []byte("x")}}
 	for name, try := range map[string]func() error{
 		"alone": func() error {
-			_, err := s.AppendBatch(ctx, postgres.Append{Writes: []store.Write{{Stream: ref, Expected: 3, Events: events}}})
+			_, err := s.AppendBatch(ctx, postgres.Append{Writes: []postgres.StreamAppend{{Stream: ref, Expected: 3, Events: events}}})
 			return err
 		},
 		"several events": func() error {
-			_, err := s.AppendBatch(ctx, postgres.Append{Writes: []store.Write{{Stream: ref, Expected: 3, Events: append(events, events...)}}})
+			_, err := s.AppendBatch(ctx, postgres.Append{Writes: []postgres.StreamAppend{{Stream: ref, Expected: 3, Events: append(events, events...)}}})
 			return err
 		},
 		"with a key": func() error {
-			_, err := s.AppendBatch(ctx, postgres.Append{Writes: []store.Write{{Stream: ref, Expected: 3, Events: events}}, Outcome: &postgres.Outcome{Key: "k", Command: "add"}})
+			_, err := s.AppendBatch(ctx, postgres.Append{Writes: []postgres.StreamAppend{{Stream: ref, Expected: 3, Events: events}}, Outcome: &postgres.Outcome{Key: "k", Command: "add"}})
 			return err
 		},
 		"on two streams": func() error {
-			_, err := s.AppendBatch(ctx, postgres.Append{Writes: []store.Write{{Stream: other, Events: events}, {Stream: ref, Expected: 3, Events: events}}})
+			_, err := s.AppendBatch(ctx, postgres.Append{Writes: []postgres.StreamAppend{{Stream: other, Events: events}, {Stream: ref, Expected: 3, Events: events}}})
 			return err
 		},
 	} {
-		if err := try(); !errors.Is(err, store.ErrVersionConflict) {
+		if err := try(); !errors.Is(err, postgres.ErrVersionConflict) {
 			t.Errorf("%s: %v, want a version conflict", name, err)
 		}
 		var rows, commands int
@@ -135,12 +135,12 @@ func TestAnAppendExpectingEventsOfANewStreamWritesNothing(t *testing.T) {
 		}
 	}
 	// The stream is still new.
-	if _, err := s.AppendBatch(ctx, postgres.Append{Writes: []store.Write{{Stream: ref, Events: events}}}); err != nil {
+	if _, err := s.AppendBatch(ctx, postgres.Append{Writes: []postgres.StreamAppend{{Stream: ref, Events: events}}}); err != nil {
 		t.Fatal(err)
 	}
 	// And one at version 1 refuses version 0 and version 3 alike.
 	for _, v := range []uint64{0, 3} {
-		if _, err := s.AppendBatch(ctx, postgres.Append{Writes: []store.Write{{Stream: ref, Expected: v, Events: events}}}); !errors.Is(err, store.ErrVersionConflict) {
+		if _, err := s.AppendBatch(ctx, postgres.Append{Writes: []postgres.StreamAppend{{Stream: ref, Expected: v, Events: events}}}); !errors.Is(err, postgres.ErrVersionConflict) {
 			t.Errorf("expecting %d of a stream at 1: %v, want a version conflict", v, err)
 		}
 	}

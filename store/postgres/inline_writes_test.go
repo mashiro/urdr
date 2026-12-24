@@ -48,7 +48,7 @@ func TestTheOutcomeOfAnAppendToTwoStreamsNamesItsLastSequences(t *testing.T) {
 			}
 			key := fmt.Sprintf("k%d", i)
 			recs, err := s.AppendBatch(ctx, postgres.Append{
-				Writes: []store.Write{{Stream: a, Expected: va, Events: events(c.na)}, {Stream: b, Expected: vb, Events: events(c.nb)}},
+				Writes: []postgres.StreamAppend{{Stream: a, Expected: va, Events: events(c.na)}, {Stream: b, Expected: vb, Events: events(c.nb)}},
 				Outcome: &postgres.Outcome{Key: key, Command: "x.v1.Do", Streams: []postgres.StreamVersion{
 					{Stream: a, Version: va + uint64(c.na), Events: uint64(c.na)}, {Stream: b, Version: vb + uint64(c.nb), Events: uint64(c.nb)}}},
 			})
@@ -78,19 +78,19 @@ func TestTheOutcomeOfAnAppendToTwoStreamsNamesItsLastSequences(t *testing.T) {
 			}
 		}
 		// A stale second stream refuses the first stream's events too.
-		_, err := s.AppendBatch(ctx, postgres.Append{Writes: []store.Write{
+		_, err := s.AppendBatch(ctx, postgres.Append{Writes: []postgres.StreamAppend{
 			{Stream: a, Expected: 3, Events: events(1)}, {Stream: b, Expected: 4, Events: events(1)}}})
-		if !errors.Is(err, store.ErrVersionConflict) {
+		if !errors.Is(err, postgres.ErrVersionConflict) {
 			t.Errorf("%d shards: an append with a stale second stream = %v, want ErrVersionConflict", shards, err)
 		}
-		_, err = s.AppendBatch(ctx, postgres.Append{Writes: []store.Write{
+		_, err = s.AppendBatch(ctx, postgres.Append{Writes: []postgres.StreamAppend{
 			{Stream: a, Expected: 3, Events: events(1)}, {Stream: b, Expected: 4}}})
-		if !errors.Is(err, store.ErrVersionConflict) {
+		if !errors.Is(err, postgres.ErrVersionConflict) {
 			t.Errorf("%d shards: an append with a stale second stream without events = %v, want ErrVersionConflict", shards, err)
 		}
-		_, err = s.AppendBatch(ctx, postgres.Append{Writes: []store.Write{
+		_, err = s.AppendBatch(ctx, postgres.Append{Writes: []postgres.StreamAppend{
 			{Stream: a, Expected: 2, Events: events(1)}, {Stream: b, Expected: 5, Events: events(1)}}})
-		if !errors.Is(err, store.ErrVersionConflict) {
+		if !errors.Is(err, postgres.ErrVersionConflict) {
 			t.Fatal(err)
 		}
 		for stream, want := range map[store.StreamRef]int{a: 3, b: 5} {
@@ -98,7 +98,7 @@ func TestTheOutcomeOfAnAppendToTwoStreamsNamesItsLastSequences(t *testing.T) {
 				t.Errorf("%d shards: %v has %d events, %v; want %d", shards, stream, len(got), err, want)
 			}
 		}
-		recs, err := s.AppendBatch(ctx, postgres.Append{Writes: []store.Write{
+		recs, err := s.AppendBatch(ctx, postgres.Append{Writes: []postgres.StreamAppend{
 			{Stream: a, Expected: 3, Events: events(1)}, {Stream: b, Expected: 5}}})
 		if err != nil || len(recs) != 1 || recs[0].Version != 4 {
 			t.Errorf("%d shards: the append after the refused ones = %v, %v; want version 4 of the first stream", shards, recs, err)
@@ -115,7 +115,7 @@ func TestAnAppendWithATakenCommandIDLeavesItsOutcome(t *testing.T) {
 	a := store.StreamRef{Type: "cart", ID: "a"}
 	event := []store.NewEvent{{Case: "added", Data: []byte("x")}}
 	keyed := func(expected uint64, events []store.NewEvent) postgres.Append {
-		return postgres.Append{Writes: []store.Write{{Stream: a, Expected: expected, Events: events}},
+		return postgres.Append{Writes: []postgres.StreamAppend{{Stream: a, Expected: expected, Events: events}},
 			Outcome: &postgres.Outcome{Key: "k", Epoch: "e", Command: "x.v1.Do",
 				Streams: []postgres.StreamVersion{{Stream: a, Version: expected + uint64(len(events)), Events: uint64(len(events))}}}}
 	}
@@ -130,7 +130,7 @@ func TestAnAppendWithATakenCommandIDLeavesItsOutcome(t *testing.T) {
 	for i, events := range [][]store.NewEvent{event, nil, event, nil} {
 		calls.calls.Store(0)
 		_, err := s.AppendBatch(ctx, keyed(1, events))
-		if !errors.Is(err, store.ErrDuplicateCommand) {
+		if !errors.Is(err, postgres.ErrDuplicateCommand) {
 			t.Fatalf("an append of %d events with a taken command id = %v, want ErrDuplicateCommand", len(events), err)
 		}
 		// The refusal carries the outcome recorded under the id.

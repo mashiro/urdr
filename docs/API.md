@@ -1038,7 +1038,10 @@ app := urdr.New(cell,
   `postgrestest.Open(t)` or `postgrestest.Pool(t)` (package
   `store/postgres/postgrestest`) creates an isolated PostgreSQL
   database per test on `URDR_TEST_POSTGRES_URL` and drops it in
-  `t.Cleanup`. Use `urdrtest.Run(t, app)` and `urdrtest.Settle(t, app)`
+  `t.Cleanup`. Open accepts PostgreSQL options. For example,
+  `postgrestest.Open(t, postgres.WithShards(4))` keeps status checks
+  small while exercising multiple shards.
+  Use `urdrtest.Run(t, app)` and `urdrtest.Settle(t, app)`
   instead of sleeping. Use `redistest.Client(t)` + `redistest.Prefix(t)`
   for Redis publisher tests.
 
