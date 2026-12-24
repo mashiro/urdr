@@ -1,56 +1,76 @@
-package publish_test
+// Command checkapi rejects store types reachable through application APIs.
+package main
 
 import (
 	"go/importer"
 	"go/token"
 	"go/types"
 	"io"
+	"log"
 	"os"
 	"os/exec"
 	"strings"
-	"testing"
 )
 
-// A shared contract may use store internally. Applications must be able to
-// name every input and result without importing it, even through a type alias.
-func TestApplicationAPIHidesStoreTypes(t *testing.T) {
-	t.Parallel()
-	// Read the compiler's export data so inferred types are visible too.
-	out, err := exec.CommandContext(t.Context(), "go", "list", "-export", "-deps",
-		"-f", "{{.ImportPath}} {{.Export}}", "..", "../admin", "../celltest", "../cluster",
-		"../httpjson", "../otel", "../proto", "../subscriber", "../urdrtest", "./...").Output()
+const urdrModule = "github.com/mashiro/urdr"
+
+func main() {
+	log.SetFlags(0)
+	// Read current export data, including inferred types. Run as a linter
+	// because the Go test cache cannot track a subprocess's dependencies.
+	cmd := exec.Command("go", "list", "-export", "-deps", "-f", "{{.ImportPath}} {{.Export}}", "./...")
+	cmd.Stderr = os.Stderr
+	out, err := cmd.Output()
 	if err != nil {
-		if exit, ok := err.(*exec.ExitError); ok {
-			t.Fatalf("go list: %v\n%s", err, exit.Stderr)
-		}
-		t.Fatal(err)
+		log.Fatal(err)
 	}
 	archives := make(map[string]string)
+	var paths []string
 	for line := range strings.Lines(string(out)) {
 		path, file, _ := strings.Cut(strings.TrimSpace(line), " ")
 		archives[path] = file
+		if file != "" && applicationPackage(path) {
+			paths = append(paths, path)
+		}
 	}
 	imp := importer.ForCompiler(token.NewFileSet(), "gc", func(path string) (io.ReadCloser, error) {
 		return os.Open(archives[path])
 	})
-	for path := range archives {
-		if path != urdrModule && !strings.HasPrefix(path, urdrModule+"/") {
-			continue
-		}
-		if strings.Contains(path, "/internal/") || path == urdrModule+"/store" {
-			continue
-		}
+	ok := true
+	for _, path := range paths {
 		pkg, err := imp.Import(path)
 		if err != nil {
-			t.Fatal(err)
+			log.Fatal(err)
 		}
-		checkAPITypes(t, pkg)
+		if !checkAPITypes(pkg) {
+			ok = false
+		}
 	}
+	if !ok {
+		os.Exit(1)
+	}
+}
+
+func applicationPackage(path string) bool {
+	if path == urdrModule {
+		return true
+	}
+	local, ok := strings.CutPrefix(path, urdrModule+"/")
+	if !ok || strings.Contains(path, "/internal/") {
+		return false
+	}
+	top, _, _ := strings.Cut(local, "/")
+	switch top {
+	case "cmd", "examples", "receipts", "store", "tests", "tools":
+		return false
+	}
+	return true
 }
 
 // Follow types reachable from exported declarations, including unnamed
 // results, private aliases and promoted fields. Skip implementation state.
-func checkAPITypes(t *testing.T, pkg *types.Package) {
+func checkAPITypes(pkg *types.Package) bool {
+	ok := true
 	seen := make(map[types.Type]bool)
 	var visit func(string, types.Type)
 	visit = func(name string, typ types.Type) {
@@ -66,27 +86,39 @@ func checkAPITypes(t *testing.T, pkg *types.Package) {
 			}
 			owner := s.Obj().Pkg()
 			if owner != nil && owner.Path() == urdrModule+"/store" {
-				t.Errorf("%s.%s exposes %s", pkg.Path(), name, s)
-			}
-			if owner != pkg {
+				log.Printf("%s.%s exposes %s", pkg.Path(), name, s)
+				ok = false
 				return
 			}
-			if s.Obj().Exported() {
+			if owner == nil || owner != pkg && !strings.Contains(owner.Path(), "/internal/") {
+				return
+			}
+			if owner == pkg && s.Obj().Exported() {
 				name = s.Obj().Name()
 			}
 			for param := range s.TypeParams().TypeParams() {
 				visit(name, param)
 			}
-			for method := range s.Methods() {
-				if method.Exported() {
-					visit(name+"."+method.Name(), method.Type())
+			for method := range types.NewMethodSet(types.NewPointer(s)).Methods() {
+				if method.Obj().Exported() {
+					visit(name+"."+method.Obj().Name(), method.Obj().Type())
 				}
 			}
 			visit(name, s.Underlying())
 		case *types.Struct:
 			for field := range s.Fields() {
-				if field.Exported() || field.Embedded() {
+				if field.Exported() {
 					visit(name+"."+field.Name(), field.Type())
+				} else if field.Embedded() {
+					// A private embedded type only exposes promoted members.
+					// The method set above already includes its methods.
+					base := types.Unalias(field.Type())
+					if ptr, ok := base.(*types.Pointer); ok {
+						base = ptr.Elem()
+					}
+					if fields, ok := base.Underlying().(*types.Struct); ok {
+						visit(name, fields)
+					}
 				}
 			}
 		case *types.Interface:
@@ -95,8 +127,10 @@ func checkAPITypes(t *testing.T, pkg *types.Package) {
 					visit(name+"."+method.Name(), method.Type())
 				}
 			}
-			for embedded := range s.EmbeddedTypes() {
-				visit(name, embedded)
+			if !s.IsMethodSet() {
+				for embedded := range s.EmbeddedTypes() {
+					visit(name, embedded)
+				}
 			}
 		case *types.Signature:
 			for param := range s.TypeParams().TypeParams() {
@@ -126,4 +160,5 @@ func checkAPITypes(t *testing.T, pkg *types.Package) {
 			visit(name, pkg.Scope().Lookup(name).Type())
 		}
 	}
+	return ok
 }
