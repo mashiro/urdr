@@ -183,10 +183,11 @@ func invalidCellRequest() error {
 	return connect.NewError(connect.CodeInvalidArgument, "invalid cell request")
 }
 
-// purgeOutcomesSQL leaves an expired outcome for another minute. A copy of its
-// command that was in time (outcomeClaimSQL) then finds it, also when the copy
-// was slow. The time is now(), because PostgreSQL searches no index for the
-// volatile clock_timestamp().
+// purgeOutcomesSQL leaves an expired outcome for another minute
+// (cellatomic.ClockSkew). A copy of its command that was in time
+// (outcomeClaimSQL) then finds it, also when the copy was slow. The time is
+// now(), because PostgreSQL searches no index for the volatile
+// clock_timestamp().
 const purgeOutcomesSQL = `DELETE FROM urdr_commands WHERE ctid = ANY(ARRAY(
  SELECT ctid FROM urdr_commands WHERE expires_at <= now() - interval '1 minute' LIMIT 4096 FOR UPDATE SKIP LOCKED))`
 
