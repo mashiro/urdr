@@ -1103,9 +1103,11 @@ and the application suite in `tests/` for each adapter.
   operator lists visit each shard and a cursor can hold a position for each. A
   source has at most `store.MaxSource` (512) bytes and a key at most
   `store.MaxKey` (255). The longest position then has about 1,000 characters
-  and the longest cursor about 360,000. An index entry of PostgreSQL has at
-  most 2,704 bytes: a receipt fits, and so does the state of a step with the
-  longest names of a reactor and a step in ASCII. A client refuses a Cell or a
+  and the longest cursor about 360,000. A position becomes part of other keys,
+  whose length a database limits. A receipt is one position. The state key of a
+  step holds one between the names of the reactor and the step, where a `/` or
+  `%` takes three bytes and another character up to four. The names can
+  therefore need more room than the position. A client refuses a Cell or a
   position beyond these limits. An adapter can have lower ones.
 - An adapter converts its keys and checks their size and range itself. It
   refuses a position with a key that it could not have issued with

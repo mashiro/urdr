@@ -138,8 +138,8 @@ func TestTransactReturnsOtherErrorsAtOnce(t *testing.T) {
 	}
 }
 
-// The index of the receipts holds the whole position. Random bytes, because
-// PostgreSQL would compress others.
+// The index of the receipts holds the whole position, and PostgreSQL limits an
+// entry to 2704 bytes. Random bytes, because it would compress others.
 func TestTakeAcceptsTheLongestPosition(t *testing.T) {
 	t.Parallel()
 	r := postgres.New(open(t, `CREATE TABLE receipts (position text COLLATE "C" PRIMARY KEY)`), "receipts")

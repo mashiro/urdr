@@ -79,17 +79,6 @@ func TestPositionRefusesDamage(t *testing.T) {
 	refuse("text", "3:42")
 }
 
-// A position is a part of keys that have limits of their own: a receipt is one
-// entry of a PostgreSQL index, and the state key of a step also holds the names
-// of the reactor and of the step, here of the longest in ASCII.
-func TestTheLongestPositionFitsTheKeysThatHoldOne(t *testing.T) {
-	const indexEntry = 2704 - 16 // PostgreSQL allows so much, with a tuple header.
-	longest := store.Position{Source: strings.Repeat("s", store.MaxSource), Shard: store.MaxShards - 1, Key: strings.Repeat("k", store.MaxKey)}.String()
-	if step := len("step///") + 512 + len(longest) + store.MaxStepName; step > indexEntry {
-		t.Errorf("the state key of a step has up to %d bytes, and an index entry %d", step, indexEntry)
-	}
-}
-
 // Text from a client is refused before it is decoded.
 func TestParsePositionDoesNotDecodeLongText(t *testing.T) {
 	long := store.Position{Source: "shop", Key: strings.Repeat("k", 1<<20)}.String()

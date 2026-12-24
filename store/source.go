@@ -35,11 +35,11 @@ const (
 	// MaxSource is the largest number of bytes in the identity of a database,
 	// as in other names.
 	MaxSource = 512
-	// MaxKey is the largest number of bytes in the key of a position. The text
-	// of a position is part of other keys, and an index entry of PostgreSQL has
-	// at most 2704 bytes. A receipt holds one position. The state of a step also
-	// holds the names of the reactor and the step, and fits with the longest
-	// ones in ASCII.
+	// MaxKey is the largest number of bytes in the key of a position. With
+	// MaxSource it keeps the text of a position near a thousand characters.
+	// That text becomes part of other keys, whose length a database limits: a
+	// receipt is one position, and the state key of a step has one between the
+	// names of the reactor and the step.
 	MaxKey = 255
 )
 

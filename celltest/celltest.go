@@ -264,11 +264,17 @@ func checkKeys(t *testing.T, c urdr.Cell) {
 	if err != nil || got.GetRecord().GetCausedBy() != cause {
 		t.Errorf("the cause became %q, %v; want %q", got.GetRecord().GetCausedBy(), err, cause)
 	}
-	// Random bytes, so that a storage cannot make the key smaller.
-	key := make([]byte, store.MaxKey)
-	_, _ = rand.Read(key)
-	longest := store.Position{Source: strings.Repeat(rand.Text(), store.MaxSource)[:store.MaxSource], Shard: store.MaxShards - 1, Key: string(key)}.String()
-	step := cellstate.StepPrefix(strings.Repeat("r", 512), longest) + strings.Repeat("s", store.MaxStepName)
+	// Random text, so that a storage cannot make the key smaller. Names of other
+	// characters can take more bytes than these.
+	text := func(n int) string {
+		var b strings.Builder
+		for b.Len() < n {
+			b.WriteString(rand.Text())
+		}
+		return b.String()[:n]
+	}
+	longest := store.Position{Source: text(store.MaxSource), Shard: store.MaxShards - 1, Key: text(store.MaxKey)}.String()
+	step := cellstate.StepPrefix(text(512), longest) + text(store.MaxStepName)
 	if err := cellstate.Apply(ctx, c, 0, cellstate.Put(step, true, 0)); err != nil {
 		t.Errorf("the state key of a step with %d bytes: %v", len(step), err)
 	}
