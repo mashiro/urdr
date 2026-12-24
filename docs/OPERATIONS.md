@@ -143,8 +143,10 @@ be reused on redelivery, but a crash between the effect and saving the
 step can repeat it. A crash after Ack can leave unused step records.
 When a reactor with individual handlers starts, it scans its steps in
 the background, one shard at a time. It removes a step only after
-confirming that the checkpoint passed the event. A retired reactor or an interrupted scan can leave records
-until the reactor runs again or the stream is deleted.
+confirming that the checkpoint passed the event. A retired reactor or an
+interrupted scan can leave records until the reactor runs again or the stream
+is deleted. See [Steps after a deletion](#steps-after-a-deletion) for workers
+that are still running then.
 
 Timers and their due indexes share a shard chosen by the timer name.
 Every new name costs a persistent record. Canceling or firing removes
@@ -493,6 +495,20 @@ ID to finish cleanup. A subsequent deletion on that shard also resumes
 the sweep. A large backlog of uncollected steps or a long history can
 extend cleanup. Deletion cannot retract events already delivered to an
 application or erase copies in its read models, caches or backups.
+
+### Steps after a deletion
+
+A deletion erases the steps recorded for the stream. A worker of an ignored
+subscriber can still hold an event of it, and so can any worker whose lease ran
+out. Its handler goes on and can finish another step. The Cell does not store
+that step, and the handler gets its result without noticing. So no step of the
+stream is left once the deletion has succeeded, even if the handler then fails
+or its process stops. The side effect of the step has still happened.
+
+On FoundationDB, steps can remain after an interrupted deletion until it is
+repeated. On PostgreSQL, a worker that records steps of the stream without a
+pause can fail a deletion with `Unavailable`. Repeat it when the handler has
+ended.
 
 ### Cleaning up unique claims
 

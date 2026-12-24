@@ -151,8 +151,19 @@ func applyStateTx(ctx context.Context, tx pgx.Tx, r *v.ApplyStateRequest) error 
  WHERE name=$1 AND shard=$2`, name, j, delta.Failed, instant(delta.BlockedUntil), delta.Parked, instant(delta.RetryAt))
 	}
 	for _, k := range keys {
-		if e := next[k]; e == nil {
+		e := next[k]
+		if e == nil {
 			batch.Queue("DELETE FROM urdr_cell_state WHERE shard=$1 AND key=$2", j, k)
+			continue
+		}
+		event, err := store.ParseEventKey(cellstate.StepPosition(k))
+		if err == nil && event.Seq > 0 && int32(event.Shard) == j {
+			// A worker can record a step after the deletion of the event, and
+			// nothing would clean it up. The reads of both transactions keep
+			// a step from committing beside the deletion.
+			batch.Queue(`INSERT INTO urdr_cell_state(shard,key,version,value) SELECT $1,$2,$3,$4
+ WHERE EXISTS (SELECT 1 FROM urdr_events WHERE shard=$1 AND seq=$5)
+ ON CONFLICT(shard,key) DO UPDATE SET version=excluded.version,value=excluded.value`, j, k, e.GetVersion(), e.GetValue(), int64(event.Seq))
 		} else {
 			batch.Queue(`INSERT INTO urdr_cell_state(shard,key,version,value) VALUES($1,$2,$3,$4)
  ON CONFLICT(shard,key) DO UPDATE SET version=excluded.version,value=excluded.value`, j, k, e.GetVersion(), e.GetValue())

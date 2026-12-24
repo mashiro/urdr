@@ -2,6 +2,7 @@ package celltest
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strings"
 	"sync"
@@ -270,6 +271,53 @@ func cellDeleteRace(t *testing.T, c urdr.Cell) {
 		return
 	}
 	t.Fatalf("write = %v, delete = %v, history = %v", w, d, out)
+}
+
+// cellDeleteSteps records steps of an event before, during and after the deletion
+// of its stream, as a worker does that has not noticed it. None may be left,
+// because nothing cleans up for a handler that fails or a process that stops.
+func cellDeleteSteps(t *testing.T, c urdr.Cell) {
+	t.Helper()
+	ctx := t.Context()
+	if err := c.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 20 {
+		id := fmt.Sprint("gone", i)
+		out, err := c.CommitDecision(ctx, v.CommitDecisionRequest_builder{StreamType: "cart", StreamId: id, Command: "add", CommandId: id, Events: []*v.DecidedEvent{v.DecidedEvent_builder{EventCase: "item"}.Build()}}.Build())
+		if err != nil {
+			t.Fatal(err)
+		}
+		position := tokens.End(t, out.GetToken())
+		j, err := c.ShardOf(position)
+		if err != nil {
+			t.Fatal(err)
+		}
+		deleted := make(chan struct{})
+		done := make(chan error, 1)
+		go func() {
+			for n := range 6 {
+				if n == 5 {
+					<-deleted
+				}
+				key := cellstate.StepPrefix("mail", position) + fmt.Sprint(n)
+				if err := cellstate.Apply(ctx, c, j, cellstate.Put(key, "sent", 0)); err != nil {
+					done <- err
+					return
+				}
+			}
+			done <- nil
+		}()
+		_, err = c.DeleteStream(ctx, v.DeleteStreamRequest_builder{StreamType: "cart", StreamId: id}.Build())
+		close(deleted)
+		if step := <-done; err != nil || step != nil {
+			t.Fatalf("delete: %v, step: %v", err, step)
+		}
+		left, err := cellstate.Scan(ctx, c, j, cellstate.StepPrefix("mail", position), "", 100)
+		if err != nil || len(left) != 0 {
+			t.Fatalf("%d steps of a deleted event are left, %v", len(left), err)
+		}
+	}
 }
 
 // checkDeleteBusy deletes parked streams while each subscriber keeps retrying

@@ -171,9 +171,13 @@ their number and the earliest retry, so a shard without one reads no more
 than the lane. Every change to an entry also writes the lane, and the
 conflict read of the lane covers both. Only the [deletion of a
 stream](#deleting-streams) removes an entry alone. The lane then counts too
-many until the next grant, which reads the entries and corrects it. The
-transaction that creates a lane clears the entries of a former one, which an
-operator may have
+many, never too few. A worker that pulls a new event or a due retry reads
+the entries and corrects the number, and so does the first pull after a
+resume. If the subscriber has given up on its other parked streams and the
+shard gets no new event, the number stays too high for good. It holds
+nothing back, because progress, waits, copies and the room for more parked
+streams use the entries. The transaction that creates a lane clears the
+entries of a former one, which an operator may have
 [cleared](OPERATIONS.md#recovering-from-an-isolated-subscriber-lane-halt). A
 retry reads the events of its stream through the stream index, not by
 scanning the shard. Progress reads the entries only of shards with parked
@@ -229,14 +233,24 @@ deletion starts its reads together to keep that window short, and succeeds as
 soon as an attempt fits between two commands. Deletions on one shard take
 turns.
 
-Readers exclude the marked stream immediately. Cleanup checks outstanding
-step positions, then walks the frozen directory in transactions of at most
-32 log rows. It reads the steps without conflict tracking, because reactors
-record steps of other streams all the time. Each row becomes a digest of its
-exact key without event data. The last transaction removes the directory and
-cursor and clears the high bit. Audits count these tombstones and reject
+Readers exclude the marked stream immediately. Cleanup walks the frozen
+directory in transactions of at most 32 log rows. Each row becomes a digest of
+its exact key without event data. Audits count these tombstones and reject
 missing or misplaced ones. Replay and delivery advance across them without
-passing them to handlers. Repeat an interrupted deletion to finish it.
+passing them to handlers.
+
+Later transactions visit the steps of the shard, 32 at a time, and erase those
+whose event is a tombstone. They read the steps without conflict tracking,
+because reactors record steps of other streams all the time. The last one
+removes the directory and cursor and clears the high bit. Repeat an interrupted
+deletion to finish it.
+
+A worker can still hold an event of the stream and record a step of it. That
+transaction also reads the log row of the event, in parallel with the step, and
+conflicts with its removal. A step that commits first is there when the cleanup
+visits the steps. A later one is dropped, though the call succeeds and the
+handler gets its result. So no step of the stream is left once the deletion
+has succeeded, and none comes back.
 
 ## Write and delivery limits
 

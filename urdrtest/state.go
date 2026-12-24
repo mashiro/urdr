@@ -7,6 +7,7 @@ import (
 
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/cellstate"
+	"github.com/mashiro/urdr/store"
 )
 
 // GetState reads a snapshot of all requested entries.
@@ -90,11 +91,19 @@ func (c *Cluster) applyState(r *v.ApplyStateRequest) (*v.ApplyStateResponse, err
 		c.state[j] = map[string]*v.StateEntry{}
 	}
 	for k, e := range next {
-		if e == nil {
+		if e == nil || c.deletedStep(int(j), k) {
 			delete(c.state[j], k)
 		} else {
 			c.state[j][k] = e
 		}
 	}
 	return &v.ApplyStateResponse{}, nil
+}
+
+// deletedStep reports whether a key names a step of a deleted event. Nothing
+// would clean it up.
+func (c *Cluster) deletedStep(j int, key string) bool {
+	pos := cellstate.StepPosition(key)
+	event, err := store.ParseEventKey(pos)
+	return pos != "" && err == nil && int(event.Shard) == j && event.Seq <= uint64(len(c.logs[j])) && !c.logs[j][event.Seq-1].HasEvent()
 }

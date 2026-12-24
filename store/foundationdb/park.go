@@ -18,12 +18,14 @@ import (
 // parkRows starts a read of a subscriber's parked streams on one shard. Every
 // change to them also writes the lane, so its conflict read covers them. Only
 // the deletion of a stream removes one alone, and leaves the lane counting too
-// many until the next grant.
+// many. See cellstate.Lane for how long.
 func (g *gateway) parkRows(tx fdb.ReadTransaction, j int, name string) fdb.RangeResult {
 	return tx.GetRange(statePrefix(g.key(j, "state", cellstate.ParkedRoot(name))), fdb.RangeOptions{Mode: fdb.StreamingModeWantAll})
 }
 
-// recount corrects a lane that still counts streams deleted since.
+// recount corrects a lane that still counts streams deleted since. Every pull
+// that gets past the lane, and every acknowledgement that takes the next events,
+// has read the entries and calls it.
 func (l *lane) recount(p cellstate.Parks) {
 	if l.Parked = p.Len(); l.Parked == 0 {
 		l.RetryAt = time.Time{}

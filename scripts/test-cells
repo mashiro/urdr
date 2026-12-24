@@ -48,6 +48,9 @@ run_suite() {
             TestPullGoesOnAfterADamagedLane TestRecentEvents TestDeleteResumesStepSweep
             TestDeletionPassesBusyWorkers TestDeletionChecksWhatChangesMeanwhile
             TestDeletionMeetsAGrantOfItsStream TestDeletionGoesOnAfterAnUnknownResult
+            TestDeletionLeavesNoStep TestDeletionLeavesTheCountHigh
+            TestDeletionCountIsCorrectedByAnAcknowledgement TestDeletionRemovesALongFailure
+            TestDeletionBesideAClearedLane
             FuzzFoundationDBCell)
     fi
     echo "Testing $1"

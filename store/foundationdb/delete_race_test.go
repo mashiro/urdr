@@ -16,6 +16,7 @@ import (
 	"github.com/mashiro/urdr/internal/cellstate"
 	"github.com/mashiro/urdr/internal/testutil/fdbtest"
 	"github.com/mashiro/urdr/internal/testutil/tokens"
+	"github.com/mashiro/urdr/store"
 )
 
 // rival runs action in every attempt of a transaction, after its reads and
@@ -134,6 +135,48 @@ func (c *raceCell) ack(d *v.PullDeliveryResponse, park ...string) {
 	}
 }
 
+func (c *raceCell) lane(name string) lane {
+	c.t.Helper()
+	l, err := run(c.t.Context(), c.db.ReadTransact, func(tx fdb.ReadTransaction) (*lane, error) {
+		l, err := readLane(tx.Get(c.key(0, "lane", name)).MustGet())
+		return &l, err
+	})
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	return *l
+}
+
+// index starts a subscriber that may miss the events. It gives up on the
+// streams named at the first failure, so no retry brings it back to them.
+func (c *raceCell) index(park ...string) {
+	c.t.Helper()
+	if _, err := c.StartSubscriber(c.t.Context(), v.StartSubscriberRequest_builder{Subscriber: "index"}.Build()); err != nil {
+		c.t.Fatal(err)
+	}
+	r := ackRequest("index", c.pull("index"), park...)
+	r.SetMaxRetries(0)
+	if _, err := c.Ack(c.t.Context(), r); err != nil {
+		c.t.Fatal(err)
+	}
+}
+
+// rows counts the stored rows under a state key, with those of a long value.
+func (c *raceCell) rows(key string) int {
+	c.t.Helper()
+	n, err := run(c.t.Context(), c.db.ReadTransact, func(tx fdb.ReadTransaction) (*int, error) {
+		n := len(tx.GetRange(tupleChildren(c.key(0, "state", []byte(key))), fdb.RangeOptions{}).GetSliceOrPanic())
+		if tx.Get(c.key(0, "state", key)).MustGet() != nil {
+			n++
+		}
+		return &n, nil
+	})
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	return *n
+}
+
 func goneRequest() *v.DeleteStreamRequest {
 	return v.DeleteStreamRequest_builder{StreamType: "cart", StreamId: "gone", IgnoredSubscribers: []string{"mail", "index"}}.Build()
 }
@@ -178,12 +221,8 @@ func (c *raceCell) gone(others ...string) {
 		if handled != last {
 			c.t.Errorf("%s stopped at %q, want %q", name, handled, last)
 		}
-		l, err := run(ctx, c.db.ReadTransact, func(tx fdb.ReadTransaction) (*lane, error) {
-			l, err := readLane(tx.Get(c.key(0, "lane", name)).MustGet())
-			return &l, err
-		})
-		if err != nil || l.Parked != 0 || !l.RetryAt.IsZero() {
-			c.t.Errorf("lane of %s = %+v, %v, want no parked stream", name, l, err)
+		if l := c.lane(name); l.Parked != 0 || !l.RetryAt.IsZero() {
+			c.t.Errorf("lane of %s = %+v, want no parked stream", name, l)
 		}
 	}
 	if err := c.Audit(ctx); err != nil {
@@ -192,7 +231,8 @@ func (c *raceCell) gone(others ...string) {
 }
 
 // Every attempt to delete meets a write to each lane of the shard, a new
-// event, or a step. None of them may hold back the deletion.
+// event, or a step. None of them may hold back the deletion. The delete-busy
+// case of celltest puts load on a shard and can pass by chance without this.
 func TestDeletionPassesBusyWorkers(t *testing.T) {
 	for name, work := range map[string]func(*raceCell, *gateway, int) error{
 		"grants": func(c *raceCell, g *gateway, _ int) error {
@@ -466,4 +506,227 @@ func TestDeletionGoesOnAfterAnUnknownResult(t *testing.T) {
 			t.Fatal(err)
 		}
 	})
+}
+
+// A worker can record a step of an event until it notices the deletion, or after
+// its lease ran out. It may fail or stop then, and never clean up. No such step
+// may be left once the deletion returned.
+func TestDeletionLeavesNoStep(t *testing.T) {
+	put := func(c *raceCell, g *gateway, name, position, step string) {
+		c.t.Helper()
+		key := cellstate.StepPrefix(name, position) + step
+		value := strings.Repeat("x", 2*maxValue) // It takes several rows.
+		if _, err := g.ApplyState(c.t.Context(), v.ApplyStateRequest_builder{Changes: []*v.StateChange{cellstate.Put(key, value, 0)}}.Build()); err != nil {
+			c.t.Fatal(err)
+		}
+	}
+	// only expects the steps of the event at position, and no rows of others.
+	only := func(c *raceCell, position string, want int) {
+		c.t.Helper()
+		page, err := c.ScanState(c.t.Context(), v.ScanStateRequest_builder{Prefix: "step/", Limit: 1000}.Build())
+		if err != nil {
+			c.t.Fatal(err)
+		}
+		for _, e := range page.GetEntries() {
+			if cellstate.StepPosition(e.GetKey()) != position {
+				c.t.Errorf("step %s is left", e.GetKey())
+			}
+		}
+		if n := len(page.GetEntries()); n != want {
+			c.t.Errorf("%d steps are left, want %d", n, want)
+		}
+		if err := c.Audit(c.t.Context()); err != nil {
+			c.t.Error(err)
+		}
+	}
+	t.Run("during the deletion", func(t *testing.T) {
+		c := newRaceCell(t)
+		live := c.add("live")
+		// The cleanup needs more than one page.
+		for i := range deletePage + 1 {
+			key := cellstate.StepPrefix("mail", live) + fmt.Sprintf("%03d", i)
+			if err := cellstate.Apply(t.Context(), c.client(), 0, cellstate.Put(key, "x", 0)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		g, other := c.other(), c.other()
+		db := &rival{Transactor: g.db}
+		steps := 0
+		db.action = func(attempt int) error {
+			// The names come before and after the steps of the page.
+			for _, name := range []string{"a", "mail", "z"} {
+				put(c, other, name, c.position, fmt.Sprint(attempt))
+				steps++
+			}
+			return nil
+		}
+		g.db = db
+		if _, err := g.DeleteStream(t.Context(), goneRequest()); err != nil {
+			t.Fatal(err)
+		}
+		if db.attempts != db.committed || db.committed < 4 {
+			t.Errorf("%d attempts for %d transactions, want no conflict and several pages", db.attempts, db.committed)
+		}
+		only(c, live, deletePage+1)
+		put(c, other, "mail", c.position, "late")
+		only(c, live, deletePage+1)
+		for i := range steps/3 + 1 {
+			for _, name := range []string{"a", "mail", "z"} {
+				if n := c.rows(cellstate.StepPrefix(name, c.position) + fmt.Sprint(i)); n != 0 {
+					t.Errorf("step %d of %s keeps %d rows", i, name, n)
+				}
+			}
+		}
+	})
+	t.Run("written across the deletion", func(t *testing.T) {
+		c := newRaceCell(t)
+		g, writer := c.other(), c.other()
+		db := &rival{Transactor: writer.db, action: func(attempt int) error {
+			if attempt > 1 {
+				return nil
+			}
+			_, err := g.DeleteStream(t.Context(), goneRequest())
+			return err
+		}}
+		writer.db = db
+		put(c, writer, "mail", c.position, "sent")
+		if db.attempts < 2 {
+			t.Errorf("%d attempts, want a retry", db.attempts)
+		}
+		only(c, "", 0)
+	})
+}
+
+// The deletion leaves the lane counting a stream that it removed. Nothing may
+// take that number for the real one, for as long as it stays.
+func TestDeletionLeavesTheCountHigh(t *testing.T) {
+	for name, tc := range map[string]struct {
+		correct func(*raceCell)
+		room    uint32
+	}{
+		"until a new event": {func(c *raceCell) { c.add("live") }, 3},
+		// It retries the other stream, which has a room of its own.
+		"until a resume": {func(c *raceCell) {
+			for _, paused := range []bool{true, false} {
+				if _, err := c.PauseSubscriber(c.t.Context(), v.PauseSubscriberRequest_builder{Subscriber: "index", Paused: paused}.Build()); err != nil {
+					c.t.Fatal(err)
+				}
+			}
+		}, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := newRaceCell(t)
+			ctx := t.Context()
+			stuck := c.add("stuck")
+			c.index("gone", "stuck")
+			if _, err := c.DeleteStream(ctx, goneRequest()); err != nil {
+				t.Fatal(err)
+			}
+			for range 5 {
+				if d := c.pull("index"); d.GetGrant().GetGrantId() != "" {
+					t.Fatalf("granted %v without a new event or a retry", d)
+				}
+			}
+			if l := c.lane("index"); l.Parked != 2 {
+				t.Fatalf("the lane counts %d, and this test needs one too many", l.Parked)
+			}
+			ps, err := c.SubscriberProgress(ctx, []string{"index"})
+			if err != nil || ps[0].Parked != 1 || ps[0].Behind != 1 {
+				t.Errorf("progress = %+v, %v, want one parked stream with one event", ps, err)
+			}
+			list, err := cellstate.ListParked(ctx, c.client(), v.ListParkedRequest_builder{Subscriber: "index", Limit: 9}.Build())
+			if err != nil || len(list.GetStreams()) != 1 {
+				t.Errorf("parked streams = %v, %v, want one", list, err)
+			}
+			for position, want := range map[string]bool{c.position: true, stuck: false} {
+				out, err := c.PassedEvent(ctx, v.PassedEventRequest_builder{Subscriber: "index", Position: position}.Build())
+				if err != nil || out.GetPassed() != want {
+					t.Errorf("passed %s = %v, %v, want %v", position, out.GetPassed(), err, want)
+				}
+			}
+			from := "index"
+			if _, err := c.StartSubscriber(ctx, v.StartSubscriberRequest_builder{Subscriber: "copy", FromSubscriber: &from}.Build()); err != nil {
+				t.Fatal(err)
+			}
+			if l := c.lane("copy"); l.Parked != 1 {
+				t.Errorf("a copy counts %d parked streams, want 1", l.Parked)
+			}
+			tc.correct(c)
+			if d := c.pull("index"); len(d.GetGrant().GetRecords()) != 1 || d.GetParkRoom() != tc.room {
+				t.Errorf("grant = %v, want one event and room for %d parked streams", d, tc.room)
+			}
+			if l := c.lane("index"); l.Parked != 1 {
+				t.Errorf("the lane counts %d after a grant, want 1", l.Parked)
+			}
+		})
+	}
+}
+
+// An acknowledgement that takes the next events in its transaction corrects the
+// count like a pull.
+func TestDeletionCountIsCorrectedByAnAcknowledgement(t *testing.T) {
+	c := newRaceCell(t)
+	c.index("gone")
+	c.add("live")
+	d := c.pull("index")
+	if _, err := c.DeleteStream(t.Context(), goneRequest()); err != nil {
+		t.Fatal(err)
+	}
+	c.add("live")
+	next, err := c.gateway.ack(t.Context(), ackRequest("index", d), true)
+	if err != nil || len(next.GetRecords()) != 1 {
+		t.Fatalf("next grant = %v, %v, want one event", next, err)
+	}
+	if l := c.lane("index"); l.Parked != 0 {
+		t.Errorf("the lane counts %d parked streams, want none", l.Parked)
+	}
+}
+
+// A failure with a long error takes several rows.
+func TestDeletionRemovesALongFailure(t *testing.T) {
+	c := newRaceCell(t)
+	if _, err := c.StartSubscriber(t.Context(), v.StartSubscriberRequest_builder{Subscriber: "index"}.Build()); err != nil {
+		t.Fatal(err)
+	}
+	r := ackRequest("index", c.pull("index"), "gone")
+	r.GetPark()[0].SetError(strings.Repeat("x", 2*maxValue))
+	if _, err := c.Ack(t.Context(), r); err != nil {
+		t.Fatal(err)
+	}
+	key := cellstate.ParkedKey("index", store.StreamRef{Type: "cart", ID: "gone"})
+	if n := c.rows(key); n < 3 {
+		t.Fatalf("the failure has %d rows, and this test needs several", n)
+	}
+	if _, err := c.DeleteStream(t.Context(), goneRequest()); err != nil {
+		t.Fatal(err)
+	}
+	if n := c.rows(key); n != 0 {
+		t.Errorf("%d rows of the failure are left", n)
+	}
+	c.gone("index")
+}
+
+// An operator clears the lane of a subscriber that has read the stream, and it
+// starts again before the deletion commits. That equals a deletion before both,
+// so it may succeed. The new start then gets nothing of the stream.
+func TestDeletionBesideAClearedLane(t *testing.T) {
+	c := newRaceCell(t)
+	g, other := c.other(), c.other()
+	g.db = &rival{Transactor: g.db, action: func(attempt int) error {
+		if attempt > 1 {
+			return nil
+		}
+		if _, err := other.db.Transact(func(tx fdb.Transaction) (any, error) {
+			tx.Clear(other.key(0, "lane", "reader"))
+			return nil, nil
+		}); err != nil {
+			return err
+		}
+		_, err := other.StartSubscriber(t.Context(), v.StartSubscriberRequest_builder{Subscriber: "reader"}.Build())
+		return err
+	}}
+	if _, err := g.DeleteStream(t.Context(), goneRequest()); err != nil {
+		t.Fatal(err)
+	}
+	c.gone()
 }

@@ -204,6 +204,7 @@ func (g *gateway) applyState(tx fdb.Transaction, r *v.ApplyStateRequest) (*v.App
 			return nil, err
 		}
 	}
+	events := g.stepEvents(tx, j, r)
 	entries, err := g.readState(tx, j, keys)
 	if err != nil {
 		return nil, err
@@ -215,6 +216,11 @@ func (g *gateway) applyState(tx fdb.Transaction, r *v.ApplyStateRequest) (*v.App
 	next, err := cellstate.Update(current, r)
 	if err != nil {
 		return nil, err
+	}
+	for _, e := range events {
+		if isTombstone(e.event, e.row.MustGet()) {
+			delete(next, e.step)
+		}
 	}
 	for _, k := range keys {
 		if err := g.writeState(tx, j, k, current[k], next[k]); err != nil {

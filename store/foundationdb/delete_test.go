@@ -122,16 +122,18 @@ func TestDeleteResumesStepSweep(t *testing.T) {
 	if _, err := g.beginDelete(ctx, req); err != nil {
 		t.Fatal(err)
 	}
-	// Interrupt DeleteStream after the first committed page.
-	done, err := g.db.Transact(func(tx fdb.Transaction) (any, error) {
-		d, err := g.pendingDelete(tx, 0)
-		if err != nil || d == nil {
-			return nil, err
+	// Interrupt DeleteStream after the event and the first page of steps.
+	for range 2 {
+		done, err := g.db.Transact(func(tx fdb.Transaction) (any, error) {
+			d, err := g.pendingDelete(tx, 0)
+			if err != nil || d == nil {
+				return nil, err
+			}
+			return g.sweepDelete(tx, 0, d)
+		})
+		if err != nil || done != false {
+			t.Fatalf("sweep = %v, %v, want more steps", done, err)
 		}
-		return g.sweepDelete(tx, 0, d)
-	})
-	if err != nil || done != false {
-		t.Fatalf("first sweep = %v, %v, want more steps", done, err)
 	}
 	g = open()
 	pending := func() *deletion {
@@ -144,7 +146,7 @@ func TestDeleteResumesStepSweep(t *testing.T) {
 		}
 		return d
 	}
-	if d := pending(); d == nil || d.StepAfter != keep || d.StepsDone || d.After != 0 {
+	if d := pending(); d == nil || d.StepAfter != keep || d.After != 1 {
 		t.Fatalf("saved cursor = %+v, want to resume after %q", d, keep)
 	}
 	if _, err := g.DeleteStream(ctx, req); err != nil {
