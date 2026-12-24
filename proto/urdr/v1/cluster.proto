@@ -445,6 +445,8 @@ message GroupContract {
   // database that holds the data and the evidence of this generation, so that
   // the progress cannot continue over another place.
   string generation = 50;
+  // Only a tracked View with durable evidence can allow operator omissions.
+  bool allow_omission = 61;
 }
 
 message GroupHandler {
@@ -654,6 +656,8 @@ message ApplyStateRequest {
   optional uint64 generation = 4;
   // The epoch that the changes come from. When set, the call fails with
   // FailedPrecondition after a restore.
+  // A fixed View may reserve or resolve a failed position only under this contract.
+  string omission_contract = 61;
   string source_epoch = 30;
 }
 message ApplyStateResponse {}

@@ -195,3 +195,9 @@ Views-publish withheld
 Views-recheck truthful
 Views-reuse truthful
 Views-running settled
+Omissions-normal 11 revoked intent winner confirmed
+Omissions-live revoked
+Omissions-early intent
+Omissions-late winner
+Omissions-erase winner
+Omissions-release confirmed

@@ -37,6 +37,8 @@ const (
 	RequestKind_REQUEST_KIND_PAUSE RequestKind = 4
 	// SetReactorHandlerVersion, or urdr.Reactor.SetHandlerVersion.
 	RequestKind_REQUEST_KIND_HANDLER_VERSION RequestKind = 5
+	// Recovery of a View update that committed before an operator omission.
+	RequestKind_REQUEST_KIND_VIEW_APPLIED RequestKind = 6
 )
 
 // Enum value maps for RequestKind.
@@ -48,6 +50,7 @@ var (
 		3: "REQUEST_KIND_UNSCHEDULE",
 		4: "REQUEST_KIND_PAUSE",
 		5: "REQUEST_KIND_HANDLER_VERSION",
+		6: "REQUEST_KIND_VIEW_APPLIED",
 	}
 	RequestKind_value = map[string]int32{
 		"REQUEST_KIND_UNSPECIFIED":     0,
@@ -56,6 +59,7 @@ var (
 		"REQUEST_KIND_UNSCHEDULE":      3,
 		"REQUEST_KIND_PAUSE":           4,
 		"REQUEST_KIND_HANDLER_VERSION": 5,
+		"REQUEST_KIND_VIEW_APPLIED":    6,
 	}
 )
 
@@ -2375,17 +2379,18 @@ func (b0 ListRequestsResponse_builder) Build() *ListRequestsResponse {
 // A pause, a resume, a skip, an unschedule or a move to another handler
 // version, as recorded when it was done.
 type Request struct {
-	state                     protoimpl.MessageState `protogen:"opaque.v1"`
-	xxx_hidden_Id             uint64                 `protobuf:"varint,1,opt,name=id,proto3"`
-	xxx_hidden_Kind           RequestKind            `protobuf:"varint,2,opt,name=kind,proto3,enum=urdr.v1.RequestKind"`
-	xxx_hidden_Name           string                 `protobuf:"bytes,3,opt,name=name,proto3"`
-	xxx_hidden_Position       string                 `protobuf:"bytes,4,opt,name=position,proto3"`
-	xxx_hidden_Error          string                 `protobuf:"bytes,5,opt,name=error,proto3"`
-	xxx_hidden_Actor          string                 `protobuf:"bytes,6,opt,name=actor,proto3"`
-	xxx_hidden_RequestedAt    *timestamppb.Timestamp `protobuf:"bytes,7,opt,name=requested_at,json=requestedAt,proto3"`
-	xxx_hidden_HandlerVersion uint64                 `protobuf:"varint,8,opt,name=handler_version,json=handlerVersion,proto3"`
-	unknownFields             protoimpl.UnknownFields
-	sizeCache                 protoimpl.SizeCache
+	state                        protoimpl.MessageState `protogen:"opaque.v1"`
+	xxx_hidden_Id                uint64                 `protobuf:"varint,1,opt,name=id,proto3"`
+	xxx_hidden_Kind              RequestKind            `protobuf:"varint,2,opt,name=kind,proto3,enum=urdr.v1.RequestKind"`
+	xxx_hidden_Name              string                 `protobuf:"bytes,3,opt,name=name,proto3"`
+	xxx_hidden_Position          string                 `protobuf:"bytes,4,opt,name=position,proto3"`
+	xxx_hidden_Error             string                 `protobuf:"bytes,5,opt,name=error,proto3"`
+	xxx_hidden_Actor             string                 `protobuf:"bytes,6,opt,name=actor,proto3"`
+	xxx_hidden_RequestedAt       *timestamppb.Timestamp `protobuf:"bytes,7,opt,name=requested_at,json=requestedAt,proto3"`
+	xxx_hidden_HandlerVersion    uint64                 `protobuf:"varint,8,opt,name=handler_version,json=handlerVersion,proto3"`
+	xxx_hidden_OmissionOperation string                 `protobuf:"bytes,61,opt,name=omission_operation,json=omissionOperation,proto3"`
+	unknownFields                protoimpl.UnknownFields
+	sizeCache                    protoimpl.SizeCache
 }
 
 func (x *Request) Reset() {
@@ -2469,6 +2474,13 @@ func (x *Request) GetHandlerVersion() uint64 {
 	return 0
 }
 
+func (x *Request) GetOmissionOperation() string {
+	if x != nil {
+		return x.xxx_hidden_OmissionOperation
+	}
+	return ""
+}
+
 func (x *Request) SetId(v uint64) {
 	x.xxx_hidden_Id = v
 }
@@ -2499,6 +2511,10 @@ func (x *Request) SetRequestedAt(v *timestamppb.Timestamp) {
 
 func (x *Request) SetHandlerVersion(v uint64) {
 	x.xxx_hidden_HandlerVersion = v
+}
+
+func (x *Request) SetOmissionOperation(v string) {
+	x.xxx_hidden_OmissionOperation = v
 }
 
 func (x *Request) HasRequestedAt() bool {
@@ -2532,6 +2548,8 @@ type Request_builder struct {
 	RequestedAt *timestamppb.Timestamp
 	// The version SetReactorHandlerVersion selected.
 	HandlerVersion uint64
+	// Stable ID for an operator omission, including a recovered update.
+	OmissionOperation string
 }
 
 func (b0 Request_builder) Build() *Request {
@@ -2546,6 +2564,7 @@ func (b0 Request_builder) Build() *Request {
 	x.xxx_hidden_Actor = b.Actor
 	x.xxx_hidden_RequestedAt = b.RequestedAt
 	x.xxx_hidden_HandlerVersion = b.HandlerVersion
+	x.xxx_hidden_OmissionOperation = b.OmissionOperation
 	return m0
 }
 
@@ -4268,7 +4287,7 @@ const file_urdr_v1_admin_proto_rawDesc = "" +
 	"\x06before\x18\x02 \x01(\x04R\x06before\x12\x14\n" +
 	"\x05limit\x18\x03 \x01(\rR\x05limit\"D\n" +
 	"\x14ListRequestsResponse\x12,\n" +
-	"\brequests\x18\x01 \x03(\v2\x10.urdr.v1.RequestR\brequests\"\x87\x02\n" +
+	"\brequests\x18\x01 \x03(\v2\x10.urdr.v1.RequestR\brequests\"\xb6\x02\n" +
 	"\aRequest\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\x04R\x02id\x12(\n" +
 	"\x04kind\x18\x02 \x01(\x0e2\x14.urdr.v1.RequestKindR\x04kind\x12\x12\n" +
@@ -4277,7 +4296,8 @@ const file_urdr_v1_admin_proto_rawDesc = "" +
 	"\x05error\x18\x05 \x01(\tR\x05error\x12\x14\n" +
 	"\x05actor\x18\x06 \x01(\tR\x05actor\x12=\n" +
 	"\frequested_at\x18\a \x01(\v2\x1a.google.protobuf.TimestampR\vrequestedAt\x12'\n" +
-	"\x0fhandler_version\x18\b \x01(\x04R\x0ehandlerVersion\"\x83\x01\n" +
+	"\x0fhandler_version\x18\b \x01(\x04R\x0ehandlerVersion\x12-\n" +
+	"\x12omission_operation\x18= \x01(\tR\x11omissionOperation\"\x83\x01\n" +
 	"\x12ListStreamsRequest\x12\x1f\n" +
 	"\vstream_type\x18\x01 \x01(\tR\n" +
 	"streamType\x12\x1b\n" +
@@ -4354,14 +4374,15 @@ const file_urdr_v1_admin_proto_rawDesc = "" +
 	"\x04held\x18( \x01(\bR\x04held\"1\n" +
 	"\x1dCancelScheduledCommandRequest\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\" \n" +
-	"\x1eCancelScheduledCommandResponse*\xb9\x01\n" +
+	"\x1eCancelScheduledCommandResponse*\xd8\x01\n" +
 	"\vRequestKind\x12\x1c\n" +
 	"\x18REQUEST_KIND_UNSPECIFIED\x10\x00\x12\x17\n" +
 	"\x13REQUEST_KIND_RESUME\x10\x01\x12\x1c\n" +
 	"\x18REQUEST_KIND_SKIP_FAILED\x10\x02\x12\x1b\n" +
 	"\x17REQUEST_KIND_UNSCHEDULE\x10\x03\x12\x16\n" +
 	"\x12REQUEST_KIND_PAUSE\x10\x04\x12 \n" +
-	"\x1cREQUEST_KIND_HANDLER_VERSION\x10\x052\xc0\n" +
+	"\x1cREQUEST_KIND_HANDLER_VERSION\x10\x05\x12\x1d\n" +
+	"\x19REQUEST_KIND_VIEW_APPLIED\x10\x062\xc0\n" +
 	"\n" +
 	"\fAdminService\x12Q\n" +
 	"\x0eGetApplication\x12\x1e.urdr.v1.GetApplicationRequest\x1a\x1f.urdr.v1.GetApplicationResponse\x12B\n" +

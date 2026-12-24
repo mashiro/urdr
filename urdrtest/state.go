@@ -94,6 +94,10 @@ func (c *Cluster) applyState(r *v.ApplyStateRequest) (*v.ApplyStateResponse, err
 		if c.lanes[k] == nil {
 			c.lanes[k] = c.newLane(name)
 		}
+		if l := c.lanes[k]; delta.Revoke && l.active != nil {
+			delete(c.grants, l.active.id)
+			l.active = nil
+		}
 		c.lanes[k].Lane = delta.Apply(c.lanes[k].Lane)
 	}
 	if c.state[j] == nil {

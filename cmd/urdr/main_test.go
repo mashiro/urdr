@@ -153,7 +153,7 @@ func (f *fakeAdmin) ListRequests(ctx context.Context, req *urdrv1.ListRequestsRe
 	at := timestamppb.New(time.Date(2026, 10, 18, 1, 2, 3, 0, time.UTC))
 	return urdrv1.ListRequestsResponse_builder{Requests: []*urdrv1.Request{
 		urdrv1.Request_builder{Id: 2, Kind: urdrv1.RequestKind_REQUEST_KIND_SKIP_FAILED, Name: "mailer", Position: "1:7", Error: "bad amount",
-			Actor: "ops", RequestedAt: at}.Build(),
+			Actor: "ops", OmissionOperation: "omit-1", RequestedAt: at}.Build(),
 		urdrv1.Request_builder{Id: 1, Kind: urdrv1.RequestKind_REQUEST_KIND_HANDLER_VERSION, Name: "ledger",
 			RequestedAt: at}.Build(),
 	}}.Build(), nil
@@ -540,9 +540,9 @@ func TestRequestsListsTheRequests(t *testing.T) {
 		t.Fatalf("exit code %d: %s", code, stderr)
 	}
 	want := []string{
-		"ID KIND NAME POSITION HANDLER_VERSION ACTOR REQUESTED_AT ERROR",
-		"2 skip_failed mailer 1:7 - ops 2026-10-18T01:02:03Z bad amount",
-		"1 handler_version ledger - 0 - 2026-10-18T01:02:03Z -",
+		"ID KIND NAME POSITION HANDLER_VERSION OPERATION ACTOR REQUESTED_AT ERROR",
+		"2 skip_failed mailer 1:7 - omit-1 ops 2026-10-18T01:02:03Z bad amount",
+		"1 handler_version ledger - 0 - - 2026-10-18T01:02:03Z -",
 	}
 	if got := lines(stdout); strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Errorf("stdout =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))

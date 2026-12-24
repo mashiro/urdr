@@ -16,6 +16,7 @@ import (
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/cellatomic"
 	"github.com/mashiro/urdr/internal/cellstate"
+	"github.com/mashiro/urdr/recovery"
 	"github.com/mashiro/urdr/store"
 )
 
@@ -131,6 +132,7 @@ type ViewEvidence struct {
 type TrackedView[Tx any] struct {
 	group
 	db          ViewStore[Tx]
+	skips       recovery.SkipLedger
 	name        string
 	generation  string
 	projections map[string]projection[Tx]

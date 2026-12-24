@@ -291,6 +291,8 @@ message Request {
   google.protobuf.Timestamp requested_at = 7;
   // The version SetReactorHandlerVersion selected.
   uint64 handler_version = 8;
+  // Stable ID for an operator omission, including a recovered update.
+  string omission_operation = 61;
 }
 
 enum RequestKind {
@@ -305,6 +307,8 @@ enum RequestKind {
   REQUEST_KIND_PAUSE = 4;
   // SetReactorHandlerVersion, or urdr.Reactor.SetHandlerVersion.
   REQUEST_KIND_HANDLER_VERSION = 5;
+  // Recovery of a View update that committed before an operator omission.
+  REQUEST_KIND_VIEW_APPLIED = 6;
 }
 
 message ListStreamsRequest {

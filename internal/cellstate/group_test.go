@@ -194,3 +194,15 @@ func TestRegisteredTellsAnOlderServer(t *testing.T) {
 		}
 	}
 }
+
+func TestOmissionRequiresSubscriberGeneration(t *testing.T) {
+	n := uint64(1)
+	for _, r := range []*v.ApplyStateRequest{
+		v.ApplyStateRequest_builder{OmissionContract: "contract", Subscriber: "view"}.Build(),
+		v.ApplyStateRequest_builder{OmissionContract: "contract", Generation: &n}.Build(),
+	} {
+		if _, err := Update(nil, r); connect.CodeOf(err) != connect.CodeInvalidArgument {
+			t.Fatal(err)
+		}
+	}
+}

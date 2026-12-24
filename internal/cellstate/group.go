@@ -41,6 +41,8 @@ func Registration(r *v.StartSubscriberRequest) (Contract, error) {
 	switch {
 	case r.HasFromSubscriber() || r.GetHandlerVersion() != 0:
 		return invalid("a fixed group cannot copy progress or change its handler version")
+	case g.GetAllowOmission() && (!g.GetView() || g.GetGeneration() == ""):
+		return invalid("only a tracked View may allow omissions")
 	case n == 0:
 		return invalid("register a handler before starting it")
 	case n > maxHandlers:
@@ -136,6 +138,9 @@ func ContractID(g *v.GroupContract) string {
 			num(i + 1)
 			text(h.GetConversion())
 		}
+	}
+	if g.GetAllowOmission() {
+		num(maxHandlers + 1)
 	}
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:])
@@ -331,6 +336,7 @@ func differences(old, now *v.GroupContract) []string {
 	diff("revision", old.GetRevision(), now.GetRevision())
 	diff("order", order(old), order(now))
 	diff("batch", old.GetBatch(), now.GetBatch())
+	diff("operator omissions", old.GetAllowOmission(), now.GetAllowOmission())
 	diff("place in the application's database", old.GetGeneration(), now.GetGeneration())
 	diff("handler count", len(old.GetHandlers()), len(now.GetHandlers()))
 	for i := range min(len(old.GetHandlers()), len(now.GetHandlers())) {

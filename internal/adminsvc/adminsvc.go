@@ -328,6 +328,7 @@ func (s *Service) CancelScheduledCommand(ctx context.Context, req *urdrv1.Cancel
 }
 
 var requestKinds = map[cellstate.RequestKind]urdrv1.RequestKind{
+	cellstate.RequestViewApplied:    urdrv1.RequestKind_REQUEST_KIND_VIEW_APPLIED,
 	cellstate.RequestResume:         urdrv1.RequestKind_REQUEST_KIND_RESUME,
 	cellstate.RequestSkipFailed:     urdrv1.RequestKind_REQUEST_KIND_SKIP_FAILED,
 	cellstate.RequestUnschedule:     urdrv1.RequestKind_REQUEST_KIND_UNSCHEDULE,
@@ -337,14 +338,15 @@ var requestKinds = map[cellstate.RequestKind]urdrv1.RequestKind{
 
 func requestMessage(r cellstate.Request) *urdrv1.Request {
 	return urdrv1.Request_builder{
-		Id:             r.ID,
-		Kind:           requestKinds[r.Kind],
-		Name:           r.Name,
-		Position:       r.Position,
-		Error:          r.Error,
-		Actor:          r.Actor,
-		RequestedAt:    timestamppb.New(r.RequestedAt),
-		HandlerVersion: r.HandlerVersion,
+		Id:                r.ID,
+		Kind:              requestKinds[r.Kind],
+		OmissionOperation: r.OmissionOperation,
+		Name:              r.Name,
+		Position:          r.Position,
+		Error:             r.Error,
+		Actor:             r.Actor,
+		RequestedAt:       timestamppb.New(r.RequestedAt),
+		HandlerVersion:    r.HandlerVersion,
 	}.Build()
 }
 

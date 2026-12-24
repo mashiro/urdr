@@ -19,20 +19,22 @@ import (
 type RequestKind string
 
 const (
-	RequestResume     RequestKind = "resume"
-	RequestSkipFailed RequestKind = "skip_failed"
-	RequestPause      RequestKind = "pause"
-	RequestUnschedule RequestKind = "unschedule"
+	RequestViewApplied RequestKind = "view_applied"
+	RequestResume      RequestKind = "resume"
+	RequestSkipFailed  RequestKind = "skip_failed"
+	RequestPause       RequestKind = "pause"
+	RequestUnschedule  RequestKind = "unschedule"
 	// RequestHandlerVersion moves a reactor to another handler version.
 	RequestHandlerVersion RequestKind = "handler_version"
 )
 
 // Request is what an operator did, as recorded when it was done.
 type Request struct {
-	ID       uint64
-	Kind     RequestKind
-	Name     string
-	Position string
+	ID                uint64
+	Kind              RequestKind
+	OmissionOperation string `json:",omitempty"`
+	Name              string
+	Position          string
 	// Error is what a skipped event failed with.
 	Error       string `json:",omitempty"`
 	Actor       string
@@ -160,7 +162,15 @@ func CheckSubscriber(marker, contract *v.StateEntry, r *v.ApplyStateRequest, res
 		if err != nil {
 			return err
 		}
-		if err := CheckUnfixed(r.GetSubscriber(), contract, lanes); err != nil {
+		if id := r.GetOmissionContract(); id != "" {
+			g, err := registered(r.GetSubscriber(), contract, lanes)
+			if err != nil {
+				return err
+			}
+			if !g.GetAllowOmission() || !g.GetView() || g.GetGeneration() == "" || ContractID(g) != id {
+				return ProtectedGroup()
+			}
+		} else if err := CheckUnfixed(r.GetSubscriber(), contract, lanes); err != nil {
 			return err
 		}
 	}

@@ -504,8 +504,9 @@ databases that a restore affects. Keep that list yourself, and record it under
 the question `read-models`. These steps cover tracked Views alone. An ordinary
 View, `ApplyOnce` and `ObserveBatch` have no such check in their database.
 
-An operator cannot skip an event of a tracked View. Fix the handler in a way
-that keeps the contract, or build a new generation without the problem.
+By default, fix the handler without changing the contract or build a new
+generation. Only a generation registered with `AllowOmissions` can use the
+[operator procedure](#operator-skips-for-tracked-views).
 
 urdr cannot make another generation public yet. The first one that the Cell
 accepted stays public, and a new generation is for building and checking its
@@ -1714,3 +1715,36 @@ paused all the same.
 [Repair it](#recovering-from-an-isolated-subscriber-lane-halt) by hand, but
 start its processes only after `Resume`. The first delivery in the new epoch
 waits for one more audit.
+
+## Operator skips for tracked Views
+
+Use this only if missing the update is acceptable. Keep the operator tool
+private. Restrict access to both databases and the external ledger. For
+`recovery.SkipDirectory`, create a private directory at an absolute path
+shared by all operators. Its filesystem must support atomic hard links and
+durable file and directory sync. Keep the ledger outside both backup sets
+and retain all records. Losing a record can erase the only evidence that
+an omission was requested after a backup.
+
+1. Check the public generation and the failed position. Record a globally
+   unique operation ID, the actor and the position before starting. Never
+   reuse the ID for another request.
+2. Call `SkipFailed` on that View. The Cell pins the failure and revokes the
+   grant. The ledger must acknowledge preparation before the application
+   store attempts to prohibit the update. A worker already in its transaction
+   may still win. The application store decides which result committed.
+3. If a connection fails or a process stops, leave the failure in place.
+   Restore access and repeat with the same ID, actor and position. A failure
+   can stay pinned indefinitely. Do not clear it by hand. If the subscriber
+   is paused, resume it before retrying. If the ledger confirms that another
+   request owns the ID, the Cell releases this reservation without changing
+   the retry policy. Use a fresh ID only for the conflicting new request.
+4. Inspect the operation history. A recovered update counts as applied.
+   An operator skip counts as omitted. The worker can advance in either case.
+   A confirmed omission cannot be cancelled.
+
+After a restore, keep the affected workers stopped. Use `VisitSkips` to
+inventory the evidence, including preparing records. A preparing record
+does not prove that the application transaction failed. Reconcile it with
+the original generation's evidence before releasing work. The ledger does
+not automatically repair a restored database or authorize a new generation.

@@ -50,6 +50,9 @@ func Entries(keys []string, current map[string]*v.StateEntry) []*v.StateEntry {
 // Update stages changes in order. The caller commits only after every
 // condition holds against the snapshot and any preceding changes.
 func Update(current map[string]*v.StateEntry, r *v.ApplyStateRequest) (map[string]*v.StateEntry, error) {
+	if r.GetOmissionContract() != "" && (r.GetSubscriber() == "" || !r.HasGeneration()) {
+		return nil, connect.NewError(connect.CodeInvalidArgument, "an omission needs a subscriber and generation")
+	}
 	next := map[string]*v.StateEntry{}
 	for _, change := range r.GetChanges() {
 		k := change.GetKey()

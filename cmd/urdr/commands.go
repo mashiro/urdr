@@ -240,14 +240,14 @@ func (c *cli) requests(ctx context.Context, cmd *ucli.Command) error {
 	if c.json {
 		return c.printJSON(res, protojson.MarshalOptions{})
 	}
-	w := c.table("ID", "KIND", "NAME", "POSITION", "HANDLER_VERSION", "ACTOR", "REQUESTED_AT", "ERROR")
+	w := c.table("ID", "KIND", "NAME", "POSITION", "HANDLER_VERSION", "OPERATION", "ACTOR", "REQUESTED_AT", "ERROR")
 	for _, r := range res.GetRequests() {
 		kind := strings.ToLower(strings.TrimPrefix(r.GetKind().String(), "REQUEST_KIND_"))
 		version := ""
 		if r.GetKind() == urdrv1.RequestKind_REQUEST_KIND_HANDLER_VERSION {
 			version = fmt.Sprint(r.GetHandlerVersion())
 		}
-		row(w, r.GetId(), kind, r.GetName(), r.GetPosition(), version, r.GetActor(), timeText(r.GetRequestedAt()), r.GetError())
+		row(w, r.GetId(), kind, r.GetName(), r.GetPosition(), version, r.GetOmissionOperation(), r.GetActor(), timeText(r.GetRequestedAt()), r.GetError())
 	}
 	return w.Flush()
 }

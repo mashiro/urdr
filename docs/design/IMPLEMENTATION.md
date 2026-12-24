@@ -69,9 +69,11 @@ The [Quint models](../../proofs/README.md) check separate assumptions.
   [Cell contract](../../celltest/park.go) covers grant release.
 - [ ] §§4.3, 5.1. The [application store](../../receipts/postgres/views.go)
   can record an omission. [Concurrent transactions](../../receipts/postgres/views_test.go)
-  show that a late update cannot undo it. Operator skips still need Cell
-  reservations, checks on dependent work, a record outside the backup and
-  reconciliation of subscriber progress. Verify copied starts and mixed obligations.
+  show that a late update cannot undo it. [Operator skips](../../omission.go) reserve the
+  failure, revoke the grant and record the winner [outside the backup](../../recovery/skips.go)
+  before releasing work. [Tests](../../tests/view_skip_test.go) cover lost
+  replies and restarts. Integrate checks on dependent Actions and generation
+  changes, then verify copied starts, restore and mixed obligations.
 - [ ] §§5.2–5.4. Replace and split owners with a durable boundary. Test
   paused transfers, delayed releases, outstanding grants, parked work,
   rollback with old writers and changes in dependencies.

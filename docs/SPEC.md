@@ -358,7 +358,12 @@ release wait in the same way before activation.
   never changes, and an event with one is never applied again. A store that
   supports omissions accepts them only for the public generation. An update
   and an omission compete for the same record. The first commit wins. The
-  Cell does not yet support operator skips for tracked Views. The stream's
+  Cell accepts an operator skip only for an opted-in tracked View. It
+  reserves the failure and revokes the outstanding grant. Before requesting
+  an omission the operator records intent outside both databases. Only
+  after that ledger confirms the committed result may the Cell release
+  the failure and record the operation. Ordinary updates need no ledger
+  access. The stream's
   current event, converted once from the stored bytes, decides whether the View
   applies it. The contract of a generation is immutable and covers the stream
   types, cases, conversion versions, revision and order. The application's database
@@ -410,7 +415,9 @@ release wait in the same way before activation.
   View updates an application-owned read model. An Action runs named
   handlers in registration order for each event. All handlers are required.
   Any failure retries the event, including earlier successful handlers.
-  Fixed groups reject automatic give-up, operator skips and copied starts.
+  Fixed groups reject automatic give-up and copied starts. Only a tracked
+  View that explicitly allows omissions accepts operator skips through
+  its own API.
   A handler returning `Skip` fails the event.
 - **Registration**. The first start of each fixed group atomically binds its
   subscriber name, kind, code revision, batch mode, ordering policy, ordered

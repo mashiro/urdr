@@ -47,6 +47,9 @@ func (g *gateway) indexDelivery(tx fdb.Transaction, j int, current, next map[str
 			l.Generation = 1
 			l.Unstarted = true
 		}
+		if delta.Revoke {
+			l.Active = nil
+		}
 		l.Lane = delta.Apply(l.Lane)
 		if l.Parked < 0 {
 			return gap()

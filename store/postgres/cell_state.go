@@ -158,6 +158,9 @@ func (s *database) applyState(ctx context.Context, tx pgx.Tx, r *v.ApplyStateReq
 		if !delta.Known {
 			batch.Queue(seedLane, name, cellstate.GenerationKey(name), s.restored())
 		}
+		if delta.Revoke {
+			batch.Queue("UPDATE urdr_grants SET grant_id=NULL,end_seq=NULL,issued_at=NULL,expires_at=NULL,catch_up=NULL WHERE name=$1 AND shard=$2", name, j)
+		}
 		batch.Queue(`UPDATE urdr_grants SET failed=coalesce($3,failed),
  blocked_until=CASE WHEN $3 IS NULL THEN blocked_until ELSE $4 END,
  parked=parked+$5,retry_at=CASE WHEN parked+$5>0 THEN least(retry_at,$6) END

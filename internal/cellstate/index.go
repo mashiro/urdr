@@ -11,6 +11,7 @@ import (
 // DeliveryChange describes the effect of a state transaction on one
 // subscriber's lane.
 type DeliveryChange struct {
+	Revoke bool
 	Failed *bool
 	// BlockedUntil comes with Failed and is zero when nothing waits.
 	BlockedUntil time.Time
@@ -90,6 +91,7 @@ func DeliveryChanges(current, next map[string]*v.StateEntry) (map[string]Deliver
 				return nil, err
 			}
 		}
+		delta.Revoke = delta.Revoke || f.Reserved()
 		if key == Failing(name) {
 			failed := e != nil
 			delta.Failed, delta.BlockedUntil = &failed, f.RetryAt

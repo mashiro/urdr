@@ -2649,9 +2649,22 @@ replica that lags behind.
 The optional `urdr.ViewOmissionStore` extends `ViewStore` with `Omit`.
 In the public generation, `Omit` and `Claim` compete for the same record.
 The first transaction to commit decides the result. Retrying `Omit` returns
-that result, even if an update won. This is only the application database
-part of a skip. Never call it to skip a failed delivery. The Cell cannot
-yet reserve a tracked event or reconcile its progress with that decision.
+that result, even if an update won. Use the View to coordinate this with
+the Cell and a durable record outside both backups.
+
+Call `view.AllowOmissions(ledger)` before registration, only for a View whose
+events the business allows an operator to discard. Every process must agree
+on the option and use the same `recovery.SkipLedger`. For example, pass
+`recovery.SkipDirectory("/srv/urdr/skips")` on a shared, durable filesystem.
+See [operator skips](OPERATIONS.md#operator-skips-for-tracked-views).
+
+In a trusted operator tool, authenticate the caller and persist a fresh
+operation ID, the actor and the failed position. Call
+`view.SkipFailed(ctx, position, operationID, actor)` on the started public
+generation. Repeat the same call after an uncertain answer. `urdr.ViewApplied`
+means the update committed first. `urdr.ViewOmitted` means that generation
+can never apply the event. In both cases a worker still has to advance
+progress. Neither result tells you that a later event has been applied.
 
 The evidence takes one record per event and generation. Keep it as long as the
 generation's tables. The [orders example](../examples/orders/orders.go) shows a

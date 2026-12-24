@@ -4456,15 +4456,16 @@ func (b0 PullDeliveryResponse_builder) Build() *PullDeliveryResponse {
 // The Cell stores it at the first registration to report what differs later.
 // A new field also needs a place in cellstate.ContractID.
 type GroupContract struct {
-	state                 protoimpl.MessageState `protogen:"opaque.v1"`
-	xxx_hidden_View       bool                   `protobuf:"varint,1,opt,name=view,proto3"`
-	xxx_hidden_Revision   uint64                 `protobuf:"varint,2,opt,name=revision,proto3"`
-	xxx_hidden_Handlers   *[]*GroupHandler       `protobuf:"bytes,3,rep,name=handlers,proto3"`
-	xxx_hidden_ShardOrder bool                   `protobuf:"varint,4,opt,name=shard_order,json=shardOrder,proto3"`
-	xxx_hidden_Batch      bool                   `protobuf:"varint,5,opt,name=batch,proto3"`
-	xxx_hidden_Generation string                 `protobuf:"bytes,50,opt,name=generation,proto3"`
-	unknownFields         protoimpl.UnknownFields
-	sizeCache             protoimpl.SizeCache
+	state                    protoimpl.MessageState `protogen:"opaque.v1"`
+	xxx_hidden_View          bool                   `protobuf:"varint,1,opt,name=view,proto3"`
+	xxx_hidden_Revision      uint64                 `protobuf:"varint,2,opt,name=revision,proto3"`
+	xxx_hidden_Handlers      *[]*GroupHandler       `protobuf:"bytes,3,rep,name=handlers,proto3"`
+	xxx_hidden_ShardOrder    bool                   `protobuf:"varint,4,opt,name=shard_order,json=shardOrder,proto3"`
+	xxx_hidden_Batch         bool                   `protobuf:"varint,5,opt,name=batch,proto3"`
+	xxx_hidden_Generation    string                 `protobuf:"bytes,50,opt,name=generation,proto3"`
+	xxx_hidden_AllowOmission bool                   `protobuf:"varint,61,opt,name=allow_omission,json=allowOmission,proto3"`
+	unknownFields            protoimpl.UnknownFields
+	sizeCache                protoimpl.SizeCache
 }
 
 func (x *GroupContract) Reset() {
@@ -4536,6 +4537,13 @@ func (x *GroupContract) GetGeneration() string {
 	return ""
 }
 
+func (x *GroupContract) GetAllowOmission() bool {
+	if x != nil {
+		return x.xxx_hidden_AllowOmission
+	}
+	return false
+}
+
 func (x *GroupContract) SetView(v bool) {
 	x.xxx_hidden_View = v
 }
@@ -4560,6 +4568,10 @@ func (x *GroupContract) SetGeneration(v string) {
 	x.xxx_hidden_Generation = v
 }
 
+func (x *GroupContract) SetAllowOmission(v bool) {
+	x.xxx_hidden_AllowOmission = v
+}
+
 type GroupContract_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
@@ -4573,6 +4585,8 @@ type GroupContract_builder struct {
 	// database that holds the data and the evidence of this generation, so that
 	// the progress cannot continue over another place.
 	Generation string
+	// Only a tracked View with durable evidence can allow operator omissions.
+	AllowOmission bool
 }
 
 func (b0 GroupContract_builder) Build() *GroupContract {
@@ -4585,6 +4599,7 @@ func (b0 GroupContract_builder) Build() *GroupContract {
 	x.xxx_hidden_ShardOrder = b.ShardOrder
 	x.xxx_hidden_Batch = b.Batch
 	x.xxx_hidden_Generation = b.Generation
+	x.xxx_hidden_AllowOmission = b.AllowOmission
 	return m0
 }
 
@@ -6940,16 +6955,17 @@ func (b0 ScanStateResponse_builder) Build() *ScanStateResponse {
 }
 
 type ApplyStateRequest struct {
-	state                  protoimpl.MessageState `protogen:"opaque.v1"`
-	xxx_hidden_Shard       int32                  `protobuf:"varint,1,opt,name=shard,proto3"`
-	xxx_hidden_Changes     *[]*StateChange        `protobuf:"bytes,2,rep,name=changes,proto3"`
-	xxx_hidden_Subscriber  string                 `protobuf:"bytes,3,opt,name=subscriber,proto3"`
-	xxx_hidden_Generation  uint64                 `protobuf:"varint,4,opt,name=generation,proto3,oneof"`
-	xxx_hidden_SourceEpoch string                 `protobuf:"bytes,30,opt,name=source_epoch,json=sourceEpoch,proto3"`
-	XXX_raceDetectHookData protoimpl.RaceDetectHookData
-	XXX_presence           [1]uint32
-	unknownFields          protoimpl.UnknownFields
-	sizeCache              protoimpl.SizeCache
+	state                       protoimpl.MessageState `protogen:"opaque.v1"`
+	xxx_hidden_Shard            int32                  `protobuf:"varint,1,opt,name=shard,proto3"`
+	xxx_hidden_Changes          *[]*StateChange        `protobuf:"bytes,2,rep,name=changes,proto3"`
+	xxx_hidden_Subscriber       string                 `protobuf:"bytes,3,opt,name=subscriber,proto3"`
+	xxx_hidden_Generation       uint64                 `protobuf:"varint,4,opt,name=generation,proto3,oneof"`
+	xxx_hidden_OmissionContract string                 `protobuf:"bytes,61,opt,name=omission_contract,json=omissionContract,proto3"`
+	xxx_hidden_SourceEpoch      string                 `protobuf:"bytes,30,opt,name=source_epoch,json=sourceEpoch,proto3"`
+	XXX_raceDetectHookData      protoimpl.RaceDetectHookData
+	XXX_presence                [1]uint32
+	unknownFields               protoimpl.UnknownFields
+	sizeCache                   protoimpl.SizeCache
 }
 
 func (x *ApplyStateRequest) Reset() {
@@ -7007,6 +7023,13 @@ func (x *ApplyStateRequest) GetGeneration() uint64 {
 	return 0
 }
 
+func (x *ApplyStateRequest) GetOmissionContract() string {
+	if x != nil {
+		return x.xxx_hidden_OmissionContract
+	}
+	return ""
+}
+
 func (x *ApplyStateRequest) GetSourceEpoch() string {
 	if x != nil {
 		return x.xxx_hidden_SourceEpoch
@@ -7028,7 +7051,11 @@ func (x *ApplyStateRequest) SetSubscriber(v string) {
 
 func (x *ApplyStateRequest) SetGeneration(v uint64) {
 	x.xxx_hidden_Generation = v
-	protoimpl.X.SetPresent(&(x.XXX_presence[0]), 3, 5)
+	protoimpl.X.SetPresent(&(x.XXX_presence[0]), 3, 6)
+}
+
+func (x *ApplyStateRequest) SetOmissionContract(v string) {
+	x.xxx_hidden_OmissionContract = v
 }
 
 func (x *ApplyStateRequest) SetSourceEpoch(v string) {
@@ -7059,7 +7086,9 @@ type ApplyStateRequest_builder struct {
 	Generation *uint64
 	// The epoch that the changes come from. When set, the call fails with
 	// FailedPrecondition after a restore.
-	SourceEpoch string
+	// A fixed View may reserve or resolve a failed position only under this contract.
+	OmissionContract string
+	SourceEpoch      string
 }
 
 func (b0 ApplyStateRequest_builder) Build() *ApplyStateRequest {
@@ -7070,9 +7099,10 @@ func (b0 ApplyStateRequest_builder) Build() *ApplyStateRequest {
 	x.xxx_hidden_Changes = &b.Changes
 	x.xxx_hidden_Subscriber = b.Subscriber
 	if b.Generation != nil {
-		protoimpl.X.SetPresentNonAtomic(&(x.XXX_presence[0]), 3, 5)
+		protoimpl.X.SetPresentNonAtomic(&(x.XXX_presence[0]), 3, 6)
 		x.xxx_hidden_Generation = *b.Generation
 	}
+	x.xxx_hidden_OmissionContract = b.OmissionContract
 	x.xxx_hidden_SourceEpoch = b.SourceEpoch
 	return m0
 }
@@ -8437,7 +8467,7 @@ const file_urdr_v1_cluster_proto_rawDesc = "" +
 	"\n" +
 	"superseded\x18\x05 \x01(\bR\n" +
 	"superseded\x12\x1b\n" +
-	"\tpark_room\x18\x06 \x01(\rR\bparkRoom\"\xc9\x01\n" +
+	"\tpark_room\x18\x06 \x01(\rR\bparkRoom\"\xf0\x01\n" +
 	"\rGroupContract\x12\x12\n" +
 	"\x04view\x18\x01 \x01(\bR\x04view\x12\x1a\n" +
 	"\brevision\x18\x02 \x01(\x04R\brevision\x121\n" +
@@ -8447,7 +8477,8 @@ const file_urdr_v1_cluster_proto_rawDesc = "" +
 	"\x05batch\x18\x05 \x01(\bR\x05batch\x12\x1e\n" +
 	"\n" +
 	"generation\x182 \x01(\tR\n" +
-	"generation\"\xab\x01\n" +
+	"generation\x12%\n" +
+	"\x0eallow_omission\x18= \x01(\bR\rallowOmission\"\xab\x01\n" +
 	"\fGroupHandler\x12\x1f\n" +
 	"\vstream_type\x18\x01 \x01(\tR\n" +
 	"streamType\x12\x1f\n" +
@@ -8578,7 +8609,7 @@ const file_urdr_v1_cluster_proto_rawDesc = "" +
 	"\x05limit\x18\x04 \x01(\rR\x05limit\x12\x16\n" +
 	"\x06poller\x18\x05 \x01(\tR\x06poller\"B\n" +
 	"\x11ScanStateResponse\x12-\n" +
-	"\aentries\x18\x01 \x03(\v2\x13.urdr.v1.StateEntryR\aentries\"\xd0\x01\n" +
+	"\aentries\x18\x01 \x03(\v2\x13.urdr.v1.StateEntryR\aentries\"\xfd\x01\n" +
 	"\x11ApplyStateRequest\x12\x14\n" +
 	"\x05shard\x18\x01 \x01(\x05R\x05shard\x12.\n" +
 	"\achanges\x18\x02 \x03(\v2\x14.urdr.v1.StateChangeR\achanges\x12\x1e\n" +
@@ -8587,7 +8618,8 @@ const file_urdr_v1_cluster_proto_rawDesc = "" +
 	"subscriber\x12#\n" +
 	"\n" +
 	"generation\x18\x04 \x01(\x04H\x00R\n" +
-	"generation\x88\x01\x01\x12!\n" +
+	"generation\x88\x01\x01\x12+\n" +
+	"\x11omission_contract\x18= \x01(\tR\x10omissionContract\x12!\n" +
 	"\fsource_epoch\x18\x1e \x01(\tR\vsourceEpochB\r\n" +
 	"\v_generation\"\x14\n" +
 	"\x12ApplyStateResponse\"\x84\x01\n" +

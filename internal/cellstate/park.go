@@ -78,6 +78,9 @@ func (p Parks) Each(visit func(ref store.StreamRef, next uint64) error) error {
 // due returns when the stream may be retried, or false for never. A pause or
 // another handler version starts a generation, which retries every stream.
 func (f Failure) due(generation uint64) (time.Time, bool) {
+	if f.Reserved() {
+		return time.Time{}, false
+	}
 	if f.Generation != generation {
 		return time.Time{}, true
 	}
@@ -196,6 +199,9 @@ func (s Settlement) Changes() ([]*v.StateChange, error) {
 		if err := Decode(s.Current, &old); err != nil {
 			return nil, err
 		}
+	}
+	if old.Reserved() {
+		return nil, connect.NewError(connect.CodeAborted, "the operator reserved this failure")
 	}
 	parked, blocked := s.Request.GetPark(), s.Request.GetBlocked()
 	if s.CatchUp != nil {
