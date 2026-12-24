@@ -2,6 +2,7 @@
 	import PauseIcon from '@lucide/svelte/icons/pause';
 	import PlayIcon from '@lucide/svelte/icons/play';
 	import RefreshCwIcon from '@lucide/svelte/icons/refresh-cw';
+	import SnowflakeIcon from '@lucide/svelte/icons/snowflake';
 	import SkipForwardIcon from '@lucide/svelte/icons/skip-forward';
 	import { page } from '$app/state';
 	import { toast } from 'svelte-sonner';
@@ -11,6 +12,7 @@
 	import Empty from '#lib/components/console/empty.svelte';
 	import Failure from '#lib/components/console/failure.svelte';
 	import ProgressTable from '#lib/components/console/progress-table.svelte';
+	import Outstanding from '#lib/components/console/outstanding.svelte';
 	import Section from '#lib/components/console/section.svelte';
 	import * as Alert from '#lib/components/ui/alert/index.js';
 	import { Badge } from '#lib/components/ui/badge/index.js';
@@ -151,6 +153,18 @@
 			</Alert.Description>
 		</Alert.Root>
 	{/if}
+	{#if ps.some((p) => p.frozen)}
+		<Alert.Root>
+			<SnowflakeIcon />
+			<Alert.Title><span class="font-mono">{name}</span> is being handed over</Alert.Title>
+			<Alert.Description>
+				<p>
+					It gets no new events until the operation ends. If the process that ran it is gone, complete or abort it with
+					the same ID. <a class="link" href={links.requests(name)}>See its history</a>.
+				</p>
+			</Alert.Description>
+		</Alert.Root>
+	{/if}
 	{#if pause.error}<Failure error={pause.error} title="Pause failed" />{/if}
 	{#if resume.error}<Failure error={resume.error} title="Resume failed" />{/if}
 
@@ -197,6 +211,8 @@
 			<Empty>No process has recorded how far it is yet.</Empty>
 		{/if}
 	</Section>
+
+	{#each ps as p (p.name)}<Outstanding progress={p} />{/each}
 
 	{#if parked}
 		<Section title="Parked streams">

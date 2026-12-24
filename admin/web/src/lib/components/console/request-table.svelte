@@ -3,18 +3,26 @@
 	import * as Table from '#lib/components/ui/table/index.js';
 	import { clock, count } from '#lib/api.js';
 	import { links } from '#lib/links.js';
+	import { stageName } from '#lib/operations.js';
 	import { RequestKind, type Request } from '#gen/urdr/v1/admin_pb.js';
+
+	const operations: Partial<Record<RequestKind, string>> = {
+		[RequestKind.EMISSION_CHANGE]: 'Emission change',
+		[RequestKind.GROUP_HANDOVER]: 'Handover',
+		[RequestKind.VIEW_SWITCH]: 'View switch'
+	};
 
 	let { requests }: { requests: Request[] } = $props();
 </script>
 
 <div class="overflow-x-auto rounded-lg border">
-	<Table.Root class="min-w-[760px]">
+	<Table.Root class="min-w-[900px]">
 		<Table.Header class="bg-muted">
 			<Table.Row>
 				<Table.Head class="ps-4 text-end">Id</Table.Head>
 				<Table.Head>Kind</Table.Head>
 				<Table.Head>Name</Table.Head>
+				<Table.Head>Operation</Table.Head>
 				<Table.Head>Requested</Table.Head>
 				<Table.Head>By</Table.Head>
 				<Table.Head class="pe-4">Error</Table.Head>
@@ -27,7 +35,6 @@
 					<Table.Cell>
 						{#if r.kind === RequestKind.SKIP_FAILED || r.kind === RequestKind.VIEW_APPLIED}
 							{r.kind === RequestKind.VIEW_APPLIED ? 'Recovered update' : 'Skip'} {#if r.position}<a class="link text-muted-foreground font-mono" href={links.event(r.position)}>{r.position}</a>{/if}
-						{#if r.omissionOperation}<div class="font-mono text-xs">{r.omissionOperation}</div>{/if}
 						{:else if r.kind === RequestKind.PAUSE}
 							Pause
 						{:else if r.kind === RequestKind.RESUME}
@@ -48,11 +55,16 @@
 								>{/if}
 						{:else if r.kind === RequestKind.HANDLER_VERSION}
 							Handler version {count(r.handlerVersion)}
+						{:else if operations[r.kind]}
+							{operations[r.kind]}: {stageName(r.stage)}
 						{:else}
 							Unknown
 						{/if}
 					</Table.Cell>
-					<Table.Cell class="font-mono">{r.name}</Table.Cell>
+					<Table.Cell class="font-mono">{#if r.name}<a class="link" href={links.requests(r.name)}>{r.name}</a>{:else}–{/if}</Table.Cell>
+					<Table.Cell class="max-w-[16rem] truncate font-mono text-xs" title={r.operationId}>
+						{#if r.operationId}<a class="link" href={links.requests(undefined, r.operationId)}>{r.operationId}</a>{:else}–{/if}
+					</Table.Cell>
 					<Table.Cell>{clock(r.requestedAt)}</Table.Cell>
 					<Table.Cell>{r.actor || '–'}</Table.Cell>
 					<Table.Cell class="max-w-[32rem] truncate pe-4 font-mono text-xs" title={r.error}>{r.error || '–'}</Table.Cell>
