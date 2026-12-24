@@ -176,7 +176,7 @@ func TestIdleTimerScan(t *testing.T) {
 	cell := &struct {
 		*gateway
 		logposition.Log
-	}{&gateway{domain: "shop", shards: 64}, logposition.Versionstamp("src", 64)}
+	}{&gateway{domain: "shop", shards: 64}, logposition.New("src", 64)}
 	cell.polls.Store(queueKey{0, "due/"}, &queuePoll{watch: sleepingWatch{}})
 	ctx := t.Context()
 	ready := -1

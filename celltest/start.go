@@ -160,7 +160,7 @@ func checkStartByPull(t *testing.T, c urdr.Cell) {
 	ids := map[int]string{}
 	for i := 0; len(ids) < 2; i++ {
 		id := strconv.Itoa(i)
-		if j := int(store.Shard(store.StreamRef{Type: "cart", ID: id}, c.Shards())); (j == 1 || j == 2) && ids[j] == "" {
+		if j := store.Shard(store.StreamRef{Type: "cart", ID: id}, c.Shards()); (j == 1 || j == 2) && ids[j] == "" {
 			ids[j] = id
 		}
 	}

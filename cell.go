@@ -29,11 +29,19 @@ type Cell interface {
 	CellAtomic
 }
 
-// CellSetup initializes storage and interprets opaque event positions.
-// Only Migrate may perform I/O.
+// CellSetup initializes storage and interprets event positions, which are
+// opaque to applications. Only Migrate may perform I/O.
+//
+// A position is an encoded store.Position. A storage gives the events of a
+// shard keys that increase byte by byte in the order of the log. The keys need
+// not have one length or follow each other without gaps.
 type CellSetup interface {
 	Migrate(context.Context) error
+	// Shards returns the number of shards, from 1 to math.MaxInt32.
 	Shards() int
+	// ShardOf returns the shard of a position. It refuses one that is
+	// damaged, of another source or on a shard the log does not have. Whether
+	// the key is one the storage issued is checked where the position is used.
 	ShardOf(position string) (int, error)
 	// ComparePositions returns -1, 0 or 1 for positions on the same shard.
 	// Unrelated or invalid positions return ok=false.

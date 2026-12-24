@@ -75,7 +75,7 @@ func openGateway(path, domain, source string, shards int) (*gateway, error) {
 // openGatewayWithOptions binds a source and shard count to a domain with
 // optional gateway settings.
 func openGatewayWithOptions(path, domain, source string, shards int, opts ...Option) (*gateway, error) {
-	// Tokens and replica positions encode the shard in one byte.
+	// compactPosition writes the shard as one byte.
 	if shards < 1 || shards > 256 || !valid(domain) || !valid(source) {
 		return nil, errors.New("invalid layout")
 	}
@@ -186,7 +186,7 @@ func (g *gateway) key(j int, kind string, parts ...tuple.TupleElement) fdb.Key {
 	return append(tuple.Tuple{[]byte(g.domain), j, kind}, parts...).Pack()
 }
 
-func (g *gateway) shard(ref store.StreamRef) int { return int(store.Shard(ref, g.shards)) }
+func (g *gateway) shard(ref store.StreamRef) int { return store.Shard(ref, g.shards) }
 
 func (g *gateway) streamKey(kind tuple.TupleElement, ref store.StreamRef, parts ...tuple.TupleElement) fdb.Key {
 	return g.streamKeyAt(g.shard(ref), kind, ref, parts...)
@@ -443,7 +443,7 @@ func (g *gateway) validateDecision(r *v.CommitDecisionRequest) error {
 		return invalid()
 	}
 	if n > 0 {
-		if _, _, err := store.PositionSource(r.GetCausedBy()); err != nil {
+		if _, err := store.ParsePosition(r.GetCausedBy()); err != nil {
 			return connect.NewError(connect.CodeInvalidArgument, "invalid caused_by position")
 		}
 		if r.HasSnapshot() {
@@ -484,7 +484,7 @@ func (g *gateway) compactPosition(rec *v.ClusterRecord) ([]byte, error) {
 }
 
 func binding(domain, source string, shards int) (fdb.Key, fdb.Key, []byte) {
-	config := tuple.Tuple{23, source, shards}
+	config := tuple.Tuple{24, source, shards}
 	return tuple.Tuple{"dense", "layout", domain}.Pack(), tuple.Tuple{"dense", "source", source}.Pack(), config.Pack()
 }
 

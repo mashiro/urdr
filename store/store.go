@@ -15,7 +15,6 @@ const RecordTimeout = 5 * time.Second
 // Failure is a reactor failing on an event on a shard.
 type Failure struct {
 	Name      string
-	Key       EventKey
 	Error     string
 	Stopped   bool
 	Since     time.Time
@@ -52,7 +51,6 @@ const MaxStepName = 500
 // Step is a recorded reaction step result.
 type Step struct {
 	Reactor string
-	Key     EventKey
 	Name    string
 	Type    string
 	Data    []byte
@@ -101,7 +99,6 @@ var timerEscaper = strings.NewReplacer("%", "%25", "/", "%2F")
 // clock skew can change which update wins.
 type TimerChange struct {
 	Timer    string
-	Key      EventKey
 	StoredAt time.Time
 	Schedule *Scheduled
 }
@@ -202,8 +199,8 @@ type Snapshot struct {
 }
 
 // Collect gathers records from an iterator into a slice.
-func Collect(records iter.Seq2[Record, error]) ([]Record, error) {
-	var rs []Record
+func Collect[R any](records iter.Seq2[R, error]) ([]R, error) {
+	var rs []R
 	for r, err := range records {
 		if err != nil {
 			return nil, err
@@ -232,14 +229,13 @@ func (s StreamRef) String() string { return s.Type + "-" + s.ID }
 
 // Record is a stored event in the sharded log.
 type Record struct {
-	// RemotePosition carries an opaque remote delivery identity when there is no numeric sequence.
-	RemotePosition string
-	// Source is populated when a record crosses a database boundary.
-	Source  string
-	Stream  StreamRef
-	Version uint64
-	Shard   int16
-	Seq     uint64
+	// Position is the encoded Position of the event. It and Source are
+	// populated when a record crosses a database boundary.
+	Position string
+	Source   string
+	Stream   StreamRef
+	Version  uint64
+	Shard    int
 	// RecordedAt is the time of the event, by the clock of the process that
 	// appended it.
 	RecordedAt time.Time
@@ -256,39 +252,11 @@ type Record struct {
 	Decoded any
 }
 
-// Key returns the event's EventKey.
-func (r Record) Key() EventKey { return EventKey{Shard: r.Shard, Seq: r.Seq} }
-
-// Position returns the opaque identity of the event in its source database.
-func (r Record) Position() string {
-	if r.RemotePosition != "" {
-		return r.RemotePosition
-	}
-	if r.Source == "" {
-		return ""
-	}
-	return ScopePosition(r.Source, r.Key().String())
-}
-
 // NewEvent is an event to append.
 type NewEvent struct {
 	Case    string
 	Data    []byte
 	Decoded any
-}
-
-// Append is what a command appends atomically.
-type Append struct {
-	Writes  []Write
-	Uniques []UniqueOp
-	// Snapshots are stored with the events, each unless a newer version is
-	// already stored for its StateVersion, or
-	// not at all.
-	Snapshots    []SnapshotWrite
-	Outcome      *Outcome
-	Retention    time.Duration
-	TraceContext string
-	Metadata     Metadata
 }
 
 // SnapshotWrite is a snapshot an append stores with its events.
@@ -305,33 +273,8 @@ type Write struct {
 	Events   []NewEvent
 }
 
-// StreamVersion is where a command left one stream.
-type StreamVersion struct {
-	Stream  StreamRef
-	Version uint64
-	// Events is how many events the command appended to the stream. Seq is the
-	// sequence of the last one in its shard, or zero without events.
-	Events, Seq uint64
-}
-
-// Outcome is what a command with a command id decided.
-type Outcome struct {
-	// RequestHash binds an idempotency key to an immutable command payload.
-	RequestHash []byte
-	Key         string
-	Streams     []StreamVersion
-	Command     string
-	// Epoch is the epoch of the database at the commit.
-	Epoch     string
-	Rejection []byte
-}
-
 var (
-	ErrVersionConflict = errors.New("urdr: the stream has moved on")
-	// ErrUnconfirmed is what an inline callback returns when it was called
-	// before its append is confirmed and needs the records' sequences: it is
-	// then called again, once the append is confirmed.
-	ErrUnconfirmed      = errors.New("urdr: the append is not confirmed yet")
+	ErrVersionConflict  = errors.New("urdr: the stream has moved on")
 	ErrDuplicateCommand = errors.New("urdr: the command's key is already recorded")
 	ErrUnknownPosition  = errors.New("urdr: no event has the key")
 	ErrDeleted          = errors.New("urdr: the stream was deleted")
@@ -340,27 +283,8 @@ var (
 	ErrScheduled = errors.New("urdr: another command or time is scheduled with the key")
 )
 
-// DuplicateCommandError is ErrDuplicateCommand together with the outcome
-// recorded under the command's key, from a store that read it while it
-// refused the command: the caller needs no call to Outcome.
-type DuplicateCommandError struct{ Outcome Outcome }
-
-func (*DuplicateCommandError) Error() string { return ErrDuplicateCommand.Error() }
-
-// Is reports that the error is ErrDuplicateCommand.
-func (*DuplicateCommandError) Is(target error) bool { return target == ErrDuplicateCommand }
-
 // Worker is a live follower process and the groups it temporarily cannot serve.
 type Worker struct {
 	ID       string
 	Disabled []int
-}
-
-// FollowerPosition is a shard head and committed follower sequence from one snapshot.
-type FollowerPosition struct {
-	Shard     int16
-	Head, Seq uint64
-	// Paused tells that the follower was paused in the snapshot, on every
-	// shard: a reactor that is does not react from the position.
-	Paused bool
 }

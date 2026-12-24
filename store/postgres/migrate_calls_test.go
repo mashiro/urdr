@@ -74,22 +74,6 @@ func TestMigrateRefusesAnotherNumberOfShards(t *testing.T) {
 	if err := pool.QueryRow(ctx, `SELECT value FROM urdr_meta WHERE key = 'schema_version'`).Scan(&version); err != nil || version != "0" {
 		t.Fatalf("the refused migration left schema version %q, %v; want it untouched", version, err)
 	}
-	// The store of the database's number brings the schema up to date and
-	// keeps the database's identity.
-	var before, after string
-	if err := pool.QueryRow(ctx, `SELECT value FROM urdr_meta WHERE key = 'source_id'`).Scan(&before); err != nil {
-		t.Fatal(err)
-	}
-	s := postgres.NewTestDatabase(pool, postgres.WithShards(4))
-	if err := s.Migrate(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if after = s.TestSource(); after != before || before == "" {
-		t.Fatalf("the database's identity = %q after the migration, %q before", after, before)
-	}
-	if err := pool.QueryRow(ctx, `SELECT value FROM urdr_meta WHERE key = 'schema_version'`).Scan(&version); err != nil || version == "0" {
-		t.Fatalf("schema version after the migration = %q, %v", version, err)
-	}
 }
 
 // Two processes that migrate a new database with different numbers of
@@ -146,42 +130,32 @@ func TestMigratingANewDatabaseWithTwoNumbersOfShardsKeepsOne(t *testing.T) {
 	}
 }
 
-func TestMigrateBringsAnOlderDatabaseUpToDate(t *testing.T) {
+// A database of another schema version holds positions and state that this
+// version cannot read. It is refused and left as it was.
+func TestMigrateRefusesAnotherSchemaVersion(t *testing.T) {
 	t.Parallel()
-	ctx := t.Context()
-	pool := postgrestest.Pool(t)
-	s := postgres.NewTestDatabase(pool)
-	if err := s.Migrate(ctx); err != nil {
-		t.Fatal(err)
-	}
-	columns := func() int {
-		t.Helper()
-		var n int
-		if err := pool.QueryRow(ctx, `
-			SELECT count(*) FROM information_schema.columns
-			WHERE (table_name, column_name) IN (('urdr_commands', 'request_hash'), ('urdr_events', 'stored_at'))`).Scan(&n); err != nil {
-			t.Fatal(err)
-		}
-		return n
-	}
-	if n := columns(); n != 2 {
-		t.Fatalf("a new database has %d of the columns, want 2", n)
-	}
-	if _, err := pool.Exec(ctx, `
-		ALTER TABLE urdr_commands DROP COLUMN request_hash;
-		ALTER TABLE urdr_events DROP COLUMN stored_at;
-		UPDATE urdr_meta SET value = '0' WHERE key = 'schema_version'`); err != nil {
-		t.Fatal(err)
-	}
-	if err := postgres.NewTestDatabase(pool).Migrate(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if n := columns(); n != 2 {
-		t.Fatalf("the database brought up to date has %d of the columns, want 2", n)
-	}
-	a := keyedAppend("1", 0, "", "added")
-	if _, err := s.AppendBatch(ctx, a); err != nil {
-		t.Fatal(err)
+	for _, version := range []string{"0", "17", "1000"} {
+		t.Run(version, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			pool := postgrestest.Pool(t)
+			if err := postgres.NewTestDatabase(pool).Migrate(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := pool.Exec(ctx, `UPDATE urdr_meta SET value = $1 WHERE key = 'schema_version'`, version); err != nil {
+				t.Fatal(err)
+			}
+			for range 2 {
+				err := postgres.NewTestDatabase(pool).Migrate(ctx)
+				if err == nil || !strings.Contains(err.Error(), "schema version \""+version+"\"") {
+					t.Fatalf("Migrate of schema version %s = %v", version, err)
+				}
+			}
+			var kept string
+			if err := pool.QueryRow(ctx, `SELECT value FROM urdr_meta WHERE key = 'schema_version'`).Scan(&kept); err != nil || kept != version {
+				t.Fatalf("the refused migration left schema version %q, %v; want %q", kept, err, version)
+			}
+		})
 	}
 }
 

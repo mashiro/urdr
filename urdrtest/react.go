@@ -88,7 +88,7 @@ func React[S urdr.State[S, E], E proto.Message](t testing.TB, r urdr.ReactionTar
 	m := e.Metadata
 	effects := &reactionEffects{rejections: o.rejections, history: history}
 	res, err := engine.Runner(r)(t.Context(), stream, store.Record{
-		Source: "urdrtest", Stream: store.StreamRef{ID: e.ID}, Version: e.Version, RemotePosition: e.Position, RecordedAt: e.RecordedAt, Data: data,
+		Source: "urdrtest", Stream: store.StreamRef{ID: e.ID}, Version: e.Version, Position: e.Position, RecordedAt: e.RecordedAt, Data: data,
 		Metadata: store.Metadata{Command: m.Command, RunID: m.RunID, CausedBy: m.CausedBy, CorrelationID: m.CorrelationID, Actor: m.Actor},
 	}, effects, o.steps)
 	if errors.Is(err, engine.ErrNoHandler) {

@@ -1061,7 +1061,7 @@ need them — never in `urdr`, `store` or `publish`.
 | Package | Contents |
 | --- | --- |
 | `github.com/mashiro/urdr` | Core CQRS + ES API: `App`, `Stream`, `Command`, `Observe`, `ObserveTo`, `ObserveBatch`, `ApplyOnce`, `Receipts`, `NewTrackedView`, `ProjectBatch`, `AppliedQuery`, `ViewStore`, `Cell`, `CellSetup`, `CellSubscribers`, `CellInspect`, `CellState`, `CellAtomic`, `Connect`, `Run`, `RunContext`, `Config`, `Server`, `Unique`, `UniqueTx`, `Reactor`, `Relay`, `StateQuery`, `AwaitQuery`, `Awaiter`, `Paginate`, `ServeEvents`, `Expose`, `Authorized`, `AdminServer`, `WithCloser`, `ErrClosed` |
-| `github.com/mashiro/urdr/store` | Values shared by adapters including `StreamRef`, `Record`, `UniqueOp` and position helpers |
+| `github.com/mashiro/urdr/store` | Values shared by adapters including `StreamRef`, `Record`, `UniqueOp` and `Position`, the encoding that adapters share |
 | `github.com/mashiro/urdr/store/postgres` | PostgreSQL Cell (`pgx/v5`) with `Open`, `Driver`, `NewCell`, `Option`, `WithShards`, `WithOutcomeRetention` |
 | `github.com/mashiro/urdr/store/foundationdb` | FoundationDB cluster client (cgo and native client) with `Open`, `Driver`, `OpenDomain`, `Option` |
 | `github.com/mashiro/urdr/store/postgres/postgrestest` | Isolated per-test PostgreSQL database helper: `Open`, `Pool`, `URL` |
@@ -1094,9 +1094,15 @@ subscriber grants and inspection. The operational methods use the generated
 [storage messages](../proto/urdr/v1/cluster.proto). Run `celltest.Run(t, open)`
 and the application suite in `tests/` for each adapter.
 
-- A stream belongs to one shard. Positions increase within a shard and
-  identify their source. PostgreSQL allocates contiguous sequences.
-  FoundationDB assigns versionstamps. Neither supplies a global event order.
+- A stream belongs to one shard. A position is an encoded `store.Position`
+  with the source, the shard and a key. The keys of one shard increase byte
+  by byte in the order of its events. There is no global event order. An
+  adapter chooses its keys and its number of shards. Keys can have gaps and
+  different lengths, and no code outside the adapter depends on them.
+- An adapter converts its keys and checks their size and range itself. It
+  refuses a position with a key that it could not have issued with
+  `InvalidArgument`, wherever a request uses one. It must accept
+  a `caused_by` of any other storage.
 - A decision checks each stream's expected version and deletion marker,
   commits events, unique changes and snapshots together, and saves the
   resulting versions and token or the structured rejection. A repeated ID
@@ -1501,11 +1507,16 @@ the event or its stream is deleted. For `WithGiveUpAfter`, a worker passes the
 generation of its grant, so that a pause in between refuses the skip.
 The call also succeeds, without another record, when someone else skips the
 event at the same time.
-`Shards()` returns the log width. `ShardOf(position)` validates an event
-position and returns its shard. `ComparePositions(a, b)` returns -1, 0 or 1
-and true for positions on the same shard, or false for invalid or unrelated
-positions. These methods and `PositionInfo()`, which describes the log for
-the HTTP service, perform no I/O. Keep event positions opaque in applications.
+`Shards()` returns the log width. `ShardOf(position)` checks that a position
+is undamaged, of this source and on a shard of this log, and returns the
+shard. `ComparePositions(a, b)` returns -1, 0 or 1 and true for positions on
+the same shard, or false for invalid or unrelated positions. An HTTP client
+answers both locally from `PositionInfo()`, the source and the number of
+shards that it fetched when it connected. A client therefore works with any
+storage and contains no code of one. These methods perform no I/O. They do not
+tell whether the event exists or whether the storage issued the key. The Cell
+checks that when it uses the position. Keep event positions opaque in
+applications.
 To test a Cell implementation, pass `celltest.Run(t, open)` a function
 of type `func(*testing.T) urdr.Cell`. Each call must return a fresh Cell.
 Register cleanup with the supplied test's `t.Cleanup`.
@@ -1781,8 +1792,9 @@ deduplicate by `Delivery.Position`.
 Command tokens, subscription cursors, and event positions contain a persistent
 database source ID. `Await` and subscriptions reject what another database
 issued with `InvalidArgument`. Positions are opaque to applications, including
-failure positions. Local store rows and SQL spans still use shard/sequence
-coordinates. `store.LocalPosition` validates source identity. Separate read-model
+failure positions. Positions and cursors have a checksum, so a value that was
+cut or changed by accident is refused too. The checksum is no signature, and a
+position gives no right to read an event. Separate read-model
 databases need their own durable consumed-source checkpoints; local `Await` is not
 a cross-DB barrier.
 

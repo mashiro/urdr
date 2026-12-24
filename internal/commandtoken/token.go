@@ -75,15 +75,16 @@ func (i Issuer) Issue(epoch string, ranges ...Range) string {
 		if r.First > r.Last {
 			continue
 		}
-		local, err := store.LocalPosition(i.source, r.Position)
-		if err != nil || local == "" {
+		last, err := store.ParsePosition(r.Position)
+		if err != nil || last.Source != i.source {
 			panic("urdr: a token names an event of this database")
 		}
 		body = appendText(body, r.Stream.Type)
 		body = appendText(body, r.Stream.ID)
 		body = binary.AppendUvarint(body, r.First)
 		body = binary.AppendUvarint(body, r.Last)
-		body = appendText(body, local)
+		body = binary.AppendUvarint(body, uint64(last.Shard))
+		body = appendText(body, last.Key)
 	}
 	return i.sign(format + base64URL.EncodeToString(body))
 }
@@ -126,10 +127,11 @@ func Parse(token string) (Token, error) {
 	t := Token{Source: d.text(), Epoch: d.text()}
 	for len(d.body) > 0 && !d.failed {
 		r := Range{Stream: store.StreamRef{Type: d.text(), ID: d.text()}, First: d.number(), Last: d.number()}
-		r.Position = store.ScopePosition(t.Source, d.text())
-		if r.First == 0 || r.Last < r.First || r.Last > math.MaxInt64 {
+		shard := d.number()
+		if r.First == 0 || r.Last < r.First || r.Last > math.MaxInt64 || shard > math.MaxInt32 {
 			return Token{}, bad
 		}
+		r.Position = store.Position{Source: t.Source, Shard: int(shard), Key: d.text()}.String()
 		t.Ranges = append(t.Ranges, r)
 	}
 	if d.failed || len(t.Ranges) > maxRanges {

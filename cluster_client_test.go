@@ -71,8 +71,8 @@ func (*batchPullClient) PullDelivery(context.Context, *v1.PullDeliveryRequest) (
 	return v1.PullDeliveryResponse_builder{Grant: v1.PullResponse_builder{
 		GrantId: "grant",
 		Records: []*v1.ClusterRecord{
-			v1.ClusterRecord_builder{StreamType: "cart", Position: store.ScopePosition("src", "2:1")}.Build(),
-			v1.ClusterRecord_builder{StreamType: "cart", Position: store.ScopePosition("src", "2:2")}.Build(),
+			v1.ClusterRecord_builder{StreamType: "cart", Position: store.Position{Source: "src", Shard: 2, Key: "a"}.String()}.Build(),
+			v1.ClusterRecord_builder{StreamType: "cart", Position: store.Position{Source: "src", Shard: 2, Key: "ab"}.String()}.Build(),
 		},
 	}.Build()}.Build(), nil
 }
@@ -90,7 +90,7 @@ func TestRemoteBatchRetry(t *testing.T) {
 	var count int
 	var failure error
 	r.batch = func(_ context.Context, records []store.Record) (int, error) {
-		if len(records) != 2 || records[0].Seq != 1 || records[1].Seq != 2 {
+		if len(records) != 2 || records[0].Shard != 2 || records[0].Position == records[1].Position {
 			t.Fatalf("unexpected records: %+v", records)
 		}
 		return count, failure

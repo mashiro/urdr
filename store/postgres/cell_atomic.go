@@ -31,8 +31,8 @@ func (c *cell) CommitAtomic(ctx context.Context, req *v.CommitAtomicRequest) (*v
 	f := ds[0]
 	hash := sha256.Sum256(f.GetPayload())
 	key := decisionKey(cellatomic.Ref(f), f.GetCommandId(), f.GetEphemeralOutcome())
-	out := store.Outcome{Key: key, Epoch: c.tokens.Epoch(), Command: f.GetCommand(), RequestHash: hash[:], Rejection: f.GetRejection()}
-	a := store.Append{
+	out := outcome{Key: key, Epoch: c.tokens.Epoch(), Command: f.GetCommand(), RequestHash: hash[:], Rejection: f.GetRejection()}
+	a := appendRequest{
 		Outcome:      &out,
 		Retention:    c.retention(f.GetEphemeralOutcome()),
 		TraceContext: f.GetTraceParent(),
@@ -51,7 +51,7 @@ func (c *cell) CommitAtomic(ctx context.Context, req *v.CommitAtomicRequest) (*v
 			write.Events = append(write.Events, store.NewEvent{Case: ev.GetEventCase(), Data: sqlBytes(ev.GetData())})
 		}
 		a.Writes = append(a.Writes, write)
-		out.Streams = append(out.Streams, store.StreamVersion{Stream: ref, Version: write.Expected + uint64(len(write.Events)), Events: uint64(len(write.Events))})
+		out.Streams = append(out.Streams, streamVersion{Stream: ref, Version: write.Expected + uint64(len(write.Events)), Events: uint64(len(write.Events))})
 		if s := d.GetSnapshot(); s != nil && 8+len(s.GetData()) <= 64<<10 {
 			a.Snapshots = append(a.Snapshots, store.SnapshotWrite{Stream: ref, StateVersion: s.GetStateVersion(), Snapshot: store.Snapshot{Version: s.GetVersion(), Data: sqlBytes(s.GetData())}})
 		}
@@ -80,7 +80,7 @@ func (c *cell) CommitAtomic(ctx context.Context, req *v.CommitAtomicRequest) (*v
 	}
 	replayed := errors.Is(err, store.ErrDuplicateCommand)
 	if replayed {
-		var taken *store.DuplicateCommandError
+		var taken *duplicateCommandError
 		if errors.As(err, &taken) {
 			out = taken.Outcome
 		} else {
@@ -100,7 +100,7 @@ func (c *cell) CommitAtomic(ctx context.Context, req *v.CommitAtomicRequest) (*v
 	return c.atomicResponse(out, refs, f.GetCommand(), hash[:], replayed)
 }
 
-func (c *cell) atomicResponse(out store.Outcome, refs []store.StreamRef, name string, hash []byte, replayed bool) (*v.CommitAtomicResponse, error) {
+func (c *cell) atomicResponse(out outcome, refs []store.StreamRef, name string, hash []byte, replayed bool) (*v.CommitAtomicResponse, error) {
 	if name != out.Command || !bytes.Equal(hash, out.RequestHash) || len(out.Streams) != len(refs) {
 		return nil, cellatomic.ReusedID()
 	}
@@ -116,11 +116,10 @@ func (c *cell) atomicResponse(out store.Outcome, refs []store.StreamRef, name st
 
 // token names the events of a recorded outcome. It carries the epoch of the
 // commit, so that a replay after a restore does not look like a new command.
-func (c *cell) token(out store.Outcome) string {
+func (c *cell) token(out outcome) string {
 	written := make([]commandtoken.Range, len(out.Streams))
 	for i, s := range out.Streams {
-		last := store.EventKey{Shard: store.Shard(s.Stream, c.db.shards), Seq: s.Seq}
-		written[i] = commandtoken.Appended(s.Stream, s.Version, s.Events, store.ScopePosition(c.source, last.String()))
+		written[i] = commandtoken.Appended(s.Stream, s.Version, s.Events, c.position(c.db.shard(s.Stream), s.Seq))
 	}
 	return c.tokens.Issue(out.Epoch, written...)
 }

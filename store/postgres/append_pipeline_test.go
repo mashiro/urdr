@@ -88,7 +88,7 @@ func TestAppendBatchReusesConnectionAfterRollback(t *testing.T) {
 			if err := pool.QueryRow(ctx, "SELECT pg_backend_pid()").Scan(&before); err != nil {
 				t.Fatal(err)
 			}
-			a := store.Append{Writes: []store.Write{{Stream: store.StreamRef{Type: "cart", ID: "retry"}, Events: []store.NewEvent{{Case: "added", Data: []byte("event")}}}}}
+			a := postgres.Append{Writes: []store.Write{{Stream: store.StreamRef{Type: "cart", ID: "retry"}, Events: []store.NewEvent{{Case: "added", Data: []byte("event")}}}}}
 			records, err := s.AppendBatch(ctx, a)
 			if retryable && err != nil {
 				t.Fatal(err)
@@ -148,7 +148,7 @@ func TestAppendDoesNotPredicateLockOtherShards(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			a := store.Append{Writes: []store.Write{{Stream: store.StreamRef{Type: "cart", ID: "counter"}}}}
+			a := postgres.Append{Writes: []store.Write{{Stream: store.StreamRef{Type: "cart", ID: "counter"}}}}
 			for range events {
 				a.Writes[0].Events = append(a.Writes[0].Events, store.NewEvent{Case: "added", Data: []byte("event")})
 			}
@@ -194,11 +194,11 @@ func TestCommandClaimDoesNotPredicateLockOtherKeys(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a := store.Append{Writes: []store.Write{{Stream: store.StreamRef{Type: "cart", ID: "claimed"}, Events: []store.NewEvent{{Case: "added", Data: []byte("event")}}}}, Outcome: &store.Outcome{Key: "append"}}
+	a := postgres.Append{Writes: []store.Write{{Stream: store.StreamRef{Type: "cart", ID: "claimed"}, Events: []store.NewEvent{{Case: "added", Data: []byte("event")}}}}, Outcome: &postgres.Outcome{Key: "append"}}
 	if _, err := s.AppendBatch(ctx, a); err != nil {
 		t.Fatal(err)
 	}
-	a.Outcome = &store.Outcome{Key: "reject", Rejection: []byte("rejected")}
+	a.Outcome = &postgres.Outcome{Key: "reject", Rejection: []byte("rejected")}
 	a.Writes[0].Expected = 1
 	a.Writes[0].Events = nil
 	if _, err := s.AppendBatch(ctx, a); err != nil {
@@ -230,7 +230,7 @@ func TestKeyedNewStreamDoesNotPredicateLockOtherStreams(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a := store.Append{Writes: []store.Write{{Stream: store.StreamRef{Type: "cart", ID: "new"}, Events: []store.NewEvent{{Case: "created", Data: []byte("event")}}}}, Outcome: &store.Outcome{Key: "new"}}
+	a := postgres.Append{Writes: []store.Write{{Stream: store.StreamRef{Type: "cart", ID: "new"}, Events: []store.NewEvent{{Case: "created", Data: []byte("event")}}}}, Outcome: &postgres.Outcome{Key: "new"}}
 	if _, err := s.AppendBatch(ctx, a); err != nil {
 		t.Fatal(err)
 	}
@@ -263,14 +263,14 @@ func tracedStore(t *testing.T) (*postgres.TestDatabase, *appendCalls) {
 	return s, calls
 }
 
-func keyedAppend(id string, expected uint64, key string, cases ...string) store.Append {
+func keyedAppend(id string, expected uint64, key string, cases ...string) postgres.Append {
 	ref := store.StreamRef{Type: "cart", ID: id}
 	w := store.Write{Stream: ref, Expected: expected}
 	for _, c := range cases {
 		w.Events = append(w.Events, store.NewEvent{Case: c, Data: []byte(c)})
 	}
-	return store.Append{Writes: []store.Write{w}, Outcome: &store.Outcome{Key: key, Command: "x.v1.Do",
-		Streams: []store.StreamVersion{{Stream: ref, Version: expected + uint64(len(cases)), Events: uint64(len(cases))}}}}
+	return postgres.Append{Writes: []store.Write{w}, Outcome: &postgres.Outcome{Key: key, Command: "x.v1.Do",
+		Streams: []postgres.StreamVersion{{Stream: ref, Version: expected + uint64(len(cases)), Events: uint64(len(cases))}}}}
 }
 
 // A command with a command id sends its key claim, validation, sequence,
@@ -281,7 +281,7 @@ func TestKeyedAppendBoundsDatabaseCalls(t *testing.T) {
 	s, calls := tracedStore(t)
 	steps := []struct {
 		name   string
-		a      store.Append
+		a      postgres.Append
 		events int
 	}{
 		{"new stream", keyedAppend("1", 0, "k1", "added", "added"), 2},
@@ -292,7 +292,7 @@ func TestKeyedAppendBoundsDatabaseCalls(t *testing.T) {
 	withClaim.Uniques = []store.UniqueOp{{Namespace: "sku", Stream: withClaim.Writes[0].Stream, Claim: []string{"a"}}}
 	steps = append(steps, struct {
 		name   string
-		a      store.Append
+		a      postgres.Append
 		events int
 	}{"unique claims", withClaim, 1})
 	for _, step := range steps {
@@ -352,7 +352,7 @@ func TestKeyedAppendReportsItsOwnRefusal(t *testing.T) {
 	if _, err := s.AppendBatch(ctx, taken); err != nil {
 		t.Fatal(err)
 	}
-	claims := func(a store.Append) store.Append {
+	claims := func(a postgres.Append) postgres.Append {
 		a.Uniques = []store.UniqueOp{{Namespace: "sku", Stream: a.Writes[0].Stream, Claim: []string{"a"}}}
 		return a
 	}
@@ -364,7 +364,7 @@ func TestKeyedAppendReportsItsOwnRefusal(t *testing.T) {
 	}
 	for _, c := range []struct {
 		name string
-		a    store.Append
+		a    postgres.Append
 		want error
 	}{
 		{"recorded key", claims(keyedAppend("2", 0, "k1", "added")), store.ErrDuplicateCommand},
@@ -415,7 +415,7 @@ func TestStaleAppendWaitsForNoLock(t *testing.T) {
 	ctx := t.Context()
 	s, _ := tracedStore(t)
 	ref := store.StreamRef{Type: "cart", ID: "1"}
-	withWrites := func(a store.Append) store.Append {
+	withWrites := func(a postgres.Append) postgres.Append {
 		a.Uniques = []store.UniqueOp{{Namespace: "sku", Stream: ref, Claim: []string{"a"}, Release: []string{"b"}}}
 		return a
 	}
@@ -436,7 +436,7 @@ func TestStaleAppendWaitsForNoLock(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	claimsMore := func(a store.Append) store.Append {
+	claimsMore := func(a postgres.Append) postgres.Append {
 		a = withWrites(a)
 		a.Uniques[0].Claim = []string{"a", "c"}
 		a.Uniques[0].ReleaseAll = true
@@ -444,7 +444,7 @@ func TestStaleAppendWaitsForNoLock(t *testing.T) {
 	}
 	for _, c := range []struct {
 		name string
-		a    store.Append
+		a    postgres.Append
 	}{
 		{"with a command id", claimsMore(keyedAppend("1", 5, "k2", "added"))},
 		{"claimed as new", claimsMore(keyedAppend("1", 0, "k3", "added"))},
@@ -475,7 +475,7 @@ func TestRefusedAppendCommitsNothing(t *testing.T) {
 	if err := s.Migrate(ctx); err != nil {
 		t.Fatal(err)
 	}
-	writes := func(a store.Append, value string) store.Append {
+	writes := func(a postgres.Append, value string) postgres.Append {
 		ref := a.Writes[0].Stream
 		a.Uniques = []store.UniqueOp{{Namespace: "sku", Stream: ref, Claim: []string{value}}}
 		return a
@@ -502,7 +502,7 @@ func TestRefusedAppendCommitsNothing(t *testing.T) {
 	}
 	for _, c := range []struct {
 		name string
-		a    store.Append
+		a    postgres.Append
 		want error
 	}{
 		{"recorded key on a new stream", writes(keyedAppend("new", 0, "ok0", "added"), "dup"), store.ErrDuplicateCommand},
@@ -547,7 +547,7 @@ func TestACommandsBatchHasAStatementForItsIDItsStreamAndItsEvents(t *testing.T) 
 	s, calls := tracedStore(t)
 	for _, step := range []struct {
 		name string
-		a    store.Append
+		a    postgres.Append
 		want int64
 	}{
 		{"with an id", keyedAppend("1", 0, "k1", "added"), 5},

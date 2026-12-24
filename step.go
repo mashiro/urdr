@@ -277,7 +277,7 @@ func (c *cause) run(ctx context.Context, name, typ string, late bool, fn func(co
 	if data, err = fn(context.WithValue(ctx, stepKey{}, &stepScope{c: c, name: name, outer: outer})); err != nil {
 		return nil, store.Step{}, err
 	}
-	st = store.Step{Reactor: c.reactor, Key: c.key, Name: name, Type: typ, Data: data}
+	st = store.Step{Reactor: c.reactor, Name: name, Type: typ, Data: data}
 	if !late {
 		if st, err = c.record(ctx, st); err != nil {
 			return nil, store.Step{}, err
@@ -298,7 +298,7 @@ func (c *cause) keep(ctx context.Context) {
 	c.stepMu.Unlock()
 	for _, st := range late {
 		if _, err := c.record(ctx, st); err != nil {
-			slog.WarnContext(ctx, "urdr: recording a step of a reaction that did not finish failed; the step and those after it run again", "reactor", c.reactor, "position", c.eventRecord.Position(), "step", st.Name, "err", err)
+			slog.WarnContext(ctx, "urdr: recording a step of a reaction that did not finish failed; the step and those after it run again", "reactor", c.reactor, "position", c.eventRecord.Position, "step", st.Name, "err", err)
 			return
 		}
 	}

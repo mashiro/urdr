@@ -71,6 +71,17 @@ func (s *stubPullCluster) Ack(_ context.Context, r *v1.AckRequest) (*v1.AckRespo
 	return v1.AckResponse_builder{}.Build(), nil
 }
 
+// stubPosition is the nth event on shard 0 of a stubbed log.
+func stubPosition(n int) string {
+	return store.Position{Source: "src1", Key: fmt.Sprintf("%06d", n)}.String()
+}
+
+func stubPlace(position string) (n uint64) {
+	at, _ := store.ParsePosition(position)
+	_, _ = fmt.Sscanf(at.Key, "%d", &n)
+	return n
+}
+
 func mustTaskRecord(t *testing.T, pos string, ver uint64, title string) *v1.ClusterRecord {
 	t.Helper()
 	data, err := proto.Marshal(task.TaskEvent_builder{
@@ -83,7 +94,7 @@ func mustTaskRecord(t *testing.T, pos string, ver uint64, title string) *v1.Clus
 		StreamType: "task",
 		StreamId:   "1",
 		Version:    ver,
-		Position:   store.ScopePosition("src1", pos),
+		Position:   pos,
 		Event:      v1.DecidedEvent_builder{EventCase: "created", Data: data}.Build(),
 	}.Build()
 }
@@ -95,13 +106,13 @@ func TestRemoteObserveBatchFailureDoesNotAckOrBusyLoop(t *testing.T) {
 	}{
 		{
 			name:    "single_record",
-			records: []*v1.ClusterRecord{mustTaskRecord(t, "0:1", 1, "one")},
+			records: []*v1.ClusterRecord{mustTaskRecord(t, stubPosition(1), 1, "one")},
 		},
 		{
 			name: "multi_record",
 			records: []*v1.ClusterRecord{
-				mustTaskRecord(t, "0:1", 1, "one"),
-				mustTaskRecord(t, "0:2", 2, "two"),
+				mustTaskRecord(t, stubPosition(1), 1, "one"),
+				mustTaskRecord(t, stubPosition(2), 2, "two"),
 			},
 		},
 	} {
@@ -148,7 +159,7 @@ func TestRemoteObserveBatchFailureDoesNotAckOrBusyLoop(t *testing.T) {
 
 func TestRemoteObserveTracksErrorAndClearsOnRecovery(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		stub := &stubPullCluster{Cell: urdrtest.NewCluster(), records: []*v1.ClusterRecord{mustTaskRecord(t, "0:1", 1, "one")}}
+		stub := &stubPullCluster{Cell: urdrtest.NewCluster(), records: []*v1.ClusterRecord{mustTaskRecord(t, stubPosition(1), 1, "one")}}
 		app := urdr.New(stub)
 		stream := urdr.NewStream[tasks.Task, *task.TaskEvent](app, "task")
 		r := urdr.NewReactor(app, "single")
@@ -200,7 +211,7 @@ func TestRemoteObserveBatchDecodeErrorDoesNotAck(t *testing.T) {
 			StreamType: "task",
 			StreamId:   "1",
 			Version:    1,
-			Position:   store.ScopePosition("src1", "0:1"),
+			Position:   stubPosition(1),
 			Event:      v1.DecidedEvent_builder{EventCase: "created", Data: []byte{0xff, 0xff}}.Build(),
 		}.Build()
 		stub := &stubPullCluster{Cell: urdrtest.NewCluster(), records: []*v1.ClusterRecord{bad}}
@@ -273,7 +284,7 @@ func (s *stubRenewCluster) Ack(_ context.Context, req *v1.AckRequest) (*v1.AckRe
 
 func TestRemoteObserverRenewsGrantAndUpdatesAckID(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		stub := &stubRenewCluster{Cell: urdrtest.NewCluster(), records: []*v1.ClusterRecord{mustTaskRecord(t, "0:1", 1, "slow")}}
+		stub := &stubRenewCluster{Cell: urdrtest.NewCluster(), records: []*v1.ClusterRecord{mustTaskRecord(t, stubPosition(1), 1, "slow")}}
 		app := urdr.New(stub)
 		stream := urdr.NewStream[tasks.Task, *task.TaskEvent](app, "task")
 		r := urdr.NewReactor(app, "slow-sub")
@@ -309,7 +320,7 @@ func TestRemoteObserverRenewsGrantAndUpdatesAckID(t *testing.T) {
 
 func TestRemoteObserverCancelsBatchWhenRenewalAborts(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		stub := &stubRenewCluster{Cell: urdrtest.NewCluster(), records: []*v1.ClusterRecord{mustTaskRecord(t, "0:1", 1, "aborted")}, abortRenew: true}
+		stub := &stubRenewCluster{Cell: urdrtest.NewCluster(), records: []*v1.ClusterRecord{mustTaskRecord(t, stubPosition(1), 1, "aborted")}, abortRenew: true}
 		app := urdr.New(stub)
 		stream := urdr.NewStream[tasks.Task, *task.TaskEvent](app, "task")
 		r := urdr.NewReactor(app, "abort-sub")
@@ -433,7 +444,7 @@ func (s *stubHistoryReplayCluster) CommitDecision(_ context.Context, req *v1.Com
 	var lastPos string
 	for _, ev := range req.GetEvents() {
 		ver++
-		lastPos = store.ScopePosition("src1", fmt.Sprintf("0:%d", len(s.records)+1))
+		lastPos = stubPosition(len(s.records) + 1)
 		s.records = append(s.records, v1.ClusterRecord_builder{
 			StreamType: req.GetStreamType(),
 			StreamId:   req.GetStreamId(),
@@ -453,7 +464,7 @@ func (s *stubHistoryReplayCluster) CaptureReplay(_ context.Context, _ *v1.Captur
 		return v1.CaptureReplayResponse_builder{}.Build(), nil
 	}
 	return v1.CaptureReplayResponse_builder{Cuts: []*v1.ReplayCut{
-		v1.ReplayCut_builder{Source: "src1", Shard: 0, EndPosition: fmt.Sprintf("0:%d", len(s.records))}.Build(),
+		v1.ReplayCut_builder{Source: "src1", Shard: 0, EndPosition: stubPosition(len(s.records))}.Build(),
 	}}.Build(), nil
 }
 
@@ -462,15 +473,14 @@ func (s *stubHistoryReplayCluster) ReadReplay(_ context.Context, req *v1.ReadRep
 	defer s.mu.Unlock()
 	var after uint64
 	if req.GetAfterPosition() != "" {
-		k, _ := store.ParseEventKey(req.GetAfterPosition())
-		after = k.Seq
+		after = stubPlace(req.GetAfterPosition())
 	}
-	end, _ := store.ParseEventKey(req.GetEndPosition())
+	end := stubPlace(req.GetEndPosition())
 	var out []*v1.ClusterRecord
 	var last uint64
 	for i, r := range s.records {
 		seq := uint64(i + 1)
-		if seq <= after || seq > end.Seq {
+		if seq <= after || seq > end {
 			continue
 		}
 		out = append(out, r)
@@ -479,10 +489,10 @@ func (s *stubHistoryReplayCluster) ReadReplay(_ context.Context, req *v1.ReadRep
 			break
 		}
 	}
-	done := len(out) == 0 || last >= end.Seq
+	done := len(out) == 0 || last >= end
 	next := req.GetEndPosition()
 	if last > 0 {
-		next = fmt.Sprintf("0:%d", last)
+		next = stubPosition(int(last))
 	}
 	return v1.ReadReplayResponse_builder{Records: out, NextPosition: next, Done: done}.Build(), nil
 }
@@ -586,7 +596,7 @@ func (s *stubSnapshotCluster) CommitDecision(_ context.Context, req *v1.CommitDe
 	var lastPos string
 	for _, ev := range req.GetEvents() {
 		ver++
-		lastPos = store.ScopePosition("src1", fmt.Sprintf("0:%d", len(s.records)+1))
+		lastPos = stubPosition(len(s.records) + 1)
 		s.records = append(s.records, v1.ClusterRecord_builder{
 			StreamType: req.GetStreamType(),
 			StreamId:   req.GetStreamId(),
@@ -655,7 +665,7 @@ func TestRemoteObserverRetriesTransientRenewAndCancelsAtDeadline(t *testing.T) {
 	t.Run("recovers after transient failure", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			stub := &stubRenewCluster{Cell: urdrtest.NewCluster(),
-				records:        []*v1.ClusterRecord{mustTaskRecord(t, "0:1", 1, "transient")},
+				records:        []*v1.ClusterRecord{mustTaskRecord(t, stubPosition(1), 1, "transient")},
 				failRenewCount: 2, // first 2 attempts fail (t=4s, t=4.5s), 3rd succeeds (t=5s) well before 9s deadline
 			}
 			app := urdr.New(stub)
@@ -691,7 +701,7 @@ func TestRemoteObserverRetriesTransientRenewAndCancelsAtDeadline(t *testing.T) {
 	t.Run("cancels at grant deadline when renewals keep failing", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			stub := &stubRenewCluster{Cell: urdrtest.NewCluster(),
-				records:        []*v1.ClusterRecord{mustTaskRecord(t, "0:1", 1, "expired")},
+				records:        []*v1.ClusterRecord{mustTaskRecord(t, stubPosition(1), 1, "expired")},
 				failRenewCount: -1,
 			}
 			app := urdr.New(stub)
@@ -728,7 +738,7 @@ func TestRemoteObserverRetriesTransientRenewAndCancelsAtDeadline(t *testing.T) {
 func TestRemoteObserverStopsAtMaxGrantDuration(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		stub := &stubRenewCluster{Cell: urdrtest.NewCluster(),
-			records: []*v1.ClusterRecord{mustTaskRecord(t, "0:1", 1, "hung")},
+			records: []*v1.ClusterRecord{mustTaskRecord(t, stubPosition(1), 1, "hung")},
 		}
 		app := urdr.New(stub)
 		stream := urdr.NewStream[tasks.Task, *task.TaskEvent](app, "task")
@@ -823,8 +833,8 @@ func (f *flakyReplayCluster) ReadReplay(_ context.Context, req *v1.ReadReplayReq
 func TestRemoteReplayRetriesTransientUnavailable(t *testing.T) {
 	stub := &flakyReplayCluster{
 		records: []*v1.ClusterRecord{
-			mustTaskRecord(t, "0:1", 1, "first"),
-			mustTaskRecord(t, "0:2", 2, "second"),
+			mustTaskRecord(t, stubPosition(1), 1, "first"),
+			mustTaskRecord(t, stubPosition(2), 2, "second"),
 		},
 	}
 	app := urdr.New(stub)

@@ -153,13 +153,15 @@ it commits. Ordinary calls retain their lookup order.
 
 - Each stream type's events are one proto message with a `oneof` (a closed
   union), stored in binary protobuf so proto evolution rules apply.
-- **Sharded log**. Every event belongs to its stream's shard. PostgreSQL
-  assigns contiguous sequences within each shard. FoundationDB orders
-  events by versionstamp and ordinal. The log width is fixed at setup.
+- **Sharded log**. Every event belongs to its stream's shard. The storage
+  gives it an ordering key, and the keys of a shard increase in the order of
+  its events. The log width is fixed at setup.
 - **Event addressing**:
   - An opaque, source-scoped position identifies each event in history,
     delivery, failures, `caused_by` and admin inspection.
-    A consumer must preserve the whole position.
+    A consumer must preserve the whole position. It has the source, the
+    shard and the ordering key. What the key contains and how many shards
+    are possible is known only to the storage adapter.
   - Natural identity `(stream_type, stream_id, version)` is immutable
     across restores and used to derive idempotency keys.
   - An opaque command `Token` lets a query wait on only the shard(s) a
@@ -416,7 +418,7 @@ lane, and a successful Ack advances it only for a current unexpired grant.
 An expired grant allows redelivery. An application can expose either Cell
 with `cluster.Handler` and connect to it with `urdr.Connect`. Closing a Cell
 releases the resources it owns.
-Clients fetch the source identity, position format and shard
+Clients fetch the source identity and the shard
 count at connection time. They can compare positions within a shard and
 identify the shard of an event without contacting the server.
 The App can reuse an immutable prefix of the stream. A current read always

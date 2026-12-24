@@ -15,7 +15,6 @@ import (
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/cellatomic"
 	"github.com/mashiro/urdr/internal/cellstate"
-	"github.com/mashiro/urdr/internal/engine"
 	"github.com/mashiro/urdr/store"
 )
 
@@ -246,7 +245,7 @@ func ProjectBatch[Tx any, S State[S, E], E proto.Message](
 					return pending[Tx]{}, err
 				}
 				if taken {
-					positions = append(positions, rec.Position())
+					positions = append(positions, rec.Position)
 					events = append(events, envelope(rec, e))
 				}
 			}
@@ -361,7 +360,7 @@ func (t *TrackedView[Tx]) project(ctx context.Context, records []store.Record) (
 	err = t.r.handlerError(err)
 	tel.endReaction(ctx, span, who, int64(applied), err)
 	if err != nil {
-		return first, engine.ApplyError{Key: records[first].Key(), Err: err}
+		return first, err
 	}
 	return len(records), nil
 }

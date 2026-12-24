@@ -19,13 +19,56 @@ import (
 	"github.com/mashiro/urdr/store"
 )
 
+// appendRequest is what a command appends atomically.
+type appendRequest struct {
+	Writes  []store.Write
+	Uniques []store.UniqueOp
+	// Snapshots are stored with the events, each unless a newer version is
+	// already stored for its StateVersion, or not at all.
+	Snapshots    []store.SnapshotWrite
+	Outcome      *outcome
+	Retention    time.Duration
+	TraceContext string
+	Metadata     store.Metadata
+}
+
+// outcome is what a command with a command ID decided.
+type outcome struct {
+	// RequestHash binds an idempotency key to an immutable command payload.
+	RequestHash []byte
+	Key         string
+	Streams     []streamVersion
+	Command     string
+	// Epoch is the epoch of the database at the commit.
+	Epoch     string
+	Rejection []byte
+}
+
+// streamVersion is where a command left one stream.
+type streamVersion struct {
+	Stream  store.StreamRef
+	Version uint64
+	// Events is how many events the command appended to the stream. Seq is the
+	// sequence of the last one in its shard, or zero without events.
+	Events, Seq uint64
+}
+
+// duplicateCommandError is store.ErrDuplicateCommand with the outcome
+// recorded under the command's key, so that the caller need not read it.
+type duplicateCommandError struct{ Outcome outcome }
+
+func (*duplicateCommandError) Error() string { return store.ErrDuplicateCommand.Error() }
+
+// Is reports that the error is store.ErrDuplicateCommand.
+func (*duplicateCommandError) Is(target error) bool { return target == store.ErrDuplicateCommand }
+
 // Load streams a stream's events in version order (or newest first).
-func (s *database) Load(ctx context.Context, stream store.StreamRef, r store.Range) iter.Seq2[store.Record, error] {
-	return func(yield func(store.Record, error) bool) {
+func (s *database) Load(ctx context.Context, stream store.StreamRef, r store.Range) iter.Seq2[event, error] {
+	return func(yield func(event, error) bool) {
 		if r.After > math.MaxInt64 {
 			return
 		}
-		shard := store.Shard(stream, s.shards)
+		shard := s.shard(stream)
 		before := int64(0)
 		if r.Before > 0 && r.Before <= math.MaxInt64 {
 			before = int64(r.Before)
@@ -56,16 +99,16 @@ func (s *database) Load(ctx context.Context, stream store.StreamRef, r store.Ran
 		}
 		rows, err := s.pool.Query(ctx, q, args...)
 		if err != nil {
-			yield(store.Record{}, err)
+			yield(event{}, err)
 			return
 		}
 		defer rows.Close()
 		for rows.Next() {
-			rec := store.Record{Stream: stream, Shard: shard}
+			rec := event{Record: store.Record{Stream: stream, Shard: int(shard)}}
 			var ver, seq int64
 			if r.DataOnly {
 				if err := rows.Scan(&ver, &seq, &rec.Data, &rec.Case); err != nil {
-					yield(store.Record{}, err)
+					yield(event{}, err)
 					return
 				}
 			} else {
@@ -75,10 +118,10 @@ func (s *database) Load(ctx context.Context, stream store.StreamRef, r store.Ran
 					&rec.Metadata.Command, &rec.Metadata.RunID, &causedBy,
 					&rec.Metadata.CorrelationID, &rec.Metadata.Actor, &rec.TraceContext, &rec.StoredAt,
 				); err != nil {
-					yield(store.Record{}, err)
+					yield(event{}, err)
 					return
 				}
-				rec.Metadata.CausedBy = s.causePosition(causedBy)
+				rec.Metadata.CausedBy = causedBy
 			}
 			rec.Version = uint64(ver)
 			rec.Seq = uint64(seq)
@@ -87,17 +130,14 @@ func (s *database) Load(ctx context.Context, stream store.StreamRef, r store.Ran
 			}
 		}
 		if err := rows.Err(); err != nil {
-			yield(store.Record{}, err)
+			yield(event{}, err)
 		}
 	}
 }
 
 // Event returns the stored event at key.
-func (s *database) Event(ctx context.Context, key store.EventKey) (store.Record, error) {
-	if key.IsZero() {
-		return store.Record{}, store.ErrUnknownPosition
-	}
-	return s.scanRecord(s.pool.QueryRow(ctx, eventByKeySQL, key.Shard, int64(key.Seq)))
+func (s *database) Event(ctx context.Context, key eventKey) (event, error) {
+	return s.scanRecord(s.pool.QueryRow(ctx, eventByKeySQL, key.shard, int64(key.seq)))
 }
 
 const eventByKeySQL = `
@@ -106,18 +146,9 @@ const eventByKeySQL = `
 		FROM urdr_events
 		WHERE shard = $1 AND seq = $2`
 
-// causePosition binds older local event keys to the source read by Migrate.
-// Newer rows already preserve the triggering event's source.
-func (s *database) causePosition(cause string) string {
-	if source := s.source.Load(); source != nil && !strings.HasPrefix(cause, "s1.") {
-		return store.ScopePosition(*source, cause)
-	}
-	return cause
-}
-
 // scanRecord decodes the event columns shared by point reads and log batches.
-func (s *database) scanRecord(row pgx.Row) (store.Record, error) {
-	var rec store.Record
+func (s *database) scanRecord(row pgx.Row) (event, error) {
+	var rec event
 	var ver, seq int64
 	var causedBy string
 	err := row.Scan(
@@ -127,14 +158,14 @@ func (s *database) scanRecord(row pgx.Row) (store.Record, error) {
 		&rec.Metadata.CorrelationID, &rec.Metadata.Actor, &rec.TraceContext, &rec.StoredAt,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return store.Record{}, store.ErrUnknownPosition
+		return event{}, store.ErrUnknownPosition
 	}
 	if err != nil {
-		return store.Record{}, err
+		return event{}, err
 	}
 	rec.Version = uint64(ver)
 	rec.Seq = uint64(seq)
-	rec.Metadata.CausedBy = s.causePosition(causedBy)
+	rec.Metadata.CausedBy = causedBy
 	return rec, nil
 }
 
@@ -187,7 +218,7 @@ func (s *database) Streams(ctx context.Context, f store.StreamFilter) ([]store.S
 
 // LoadSnapshot returns a stream's snapshot for stateVersion at or before upTo.
 func (s *database) LoadSnapshot(ctx context.Context, stream store.StreamRef, stateVersion string, upTo uint64) (store.Snapshot, bool, error) {
-	shard := store.Shard(stream, s.shards)
+	shard := s.shard(stream)
 	upToArg := int64(0)
 	if upTo > 0 && upTo <= math.MaxInt64 {
 		upToArg = int64(upTo)
@@ -211,11 +242,11 @@ func (s *database) LoadSnapshot(ctx context.Context, stream store.StreamRef, sta
 
 // ReadHistoryPage atomically reads a stream's head version (when through is 0)
 // and up to limit events in (after, through] in a single lock-free MVCC snapshot.
-func (s *database) ReadHistoryPage(ctx context.Context, stream store.StreamRef, after, through uint64, limit int) (uint64, []store.Record, error) {
+func (s *database) ReadHistoryPage(ctx context.Context, stream store.StreamRef, after, through uint64, limit int) (uint64, []event, error) {
 	if after > math.MaxInt64 || through > math.MaxInt64 {
 		return 0, nil, errors.New("postgres: version out of range")
 	}
-	shard := store.Shard(stream, s.shards)
+	shard := s.shard(stream)
 	q := `
 		WITH head AS (
 			SELECT LEAST(NULLIF($5::INT8,0), COALESCE((
@@ -242,7 +273,7 @@ func (s *database) ReadHistoryPage(ctx context.Context, stream store.StreamRef, 
 	}
 	defer rows.Close()
 	var resolved uint64
-	var records []store.Record
+	var records []event
 	for rows.Next() {
 		var kind int16
 		var evCase string
@@ -255,14 +286,13 @@ func (s *database) ReadHistoryPage(ctx context.Context, stream store.StreamRef, 
 			resolved = uint64(ver)
 			continue
 		}
-		records = append(records, store.Record{
+		records = append(records, event{Seq: uint64(seq), Record: store.Record{
 			Stream:  stream,
-			Shard:   shard,
+			Shard:   int(shard),
 			Version: uint64(ver),
-			Seq:     uint64(seq),
 			Data:    data,
 			Case:    evCase,
-		})
+		}})
 	}
 	if err := rows.Err(); err != nil {
 		return 0, nil, err
@@ -456,13 +486,13 @@ const appendOutcomeSQL = `, cmd AS (
 // do. Stream rows are written in the order of the streams' types and ids and
 // sequences assigned in the order of the shards, so that commands on the
 // same streams or shards wait for each other in one order.
-func (s *database) AppendBatch(ctx context.Context, a store.Append) ([]store.Record, error) {
+func (s *database) AppendBatch(ctx context.Context, a appendRequest) ([]event, error) {
 	keyed := a.Outcome != nil && a.Outcome.Key != ""
 	shards := make([]int16, len(a.Writes))
 	checks := make([]int, len(a.Writes))
 	var writes []int
 	for i, w := range a.Writes {
-		shards[i], checks[i] = store.Shard(w.Stream, s.shards), i
+		shards[i], checks[i] = s.shard(w.Stream), i
 		if len(w.Events) > 0 {
 			writes = append(writes, i)
 		}
@@ -478,16 +508,16 @@ func (s *database) AppendBatch(ctx context.Context, a store.Append) ([]store.Rec
 	for n, i := range writes {
 		moved[n] = shards[i]
 	}
-	perWrite := make([][]store.Record, len(a.Writes))
+	perWrite := make([][]event, len(a.Writes))
 	at := s.recordedNow()
 	// records is the records of a write whose first event has the sequence
 	// first, or none yet when first is 0.
-	records := func(i int, first uint64, storedAt time.Time) []store.Record {
+	records := func(i int, first uint64, storedAt time.Time) []event {
 		w := a.Writes[i]
-		recs := make([]store.Record, len(w.Events))
+		recs := make([]event, len(w.Events))
 		for j, ev := range w.Events {
-			recs[j] = store.Record{Stream: w.Stream, Version: w.Expected + uint64(j) + 1,
-				Shard: shards[i], RecordedAt: at, StoredAt: storedAt,
+			recs[j].Record = store.Record{Stream: w.Stream, Version: w.Expected + uint64(j) + 1,
+				Shard: int(shards[i]), RecordedAt: at, StoredAt: storedAt,
 				Data: ev.Data, Case: ev.Case, TraceContext: a.TraceContext, Metadata: a.Metadata, Decoded: ev.Decoded}
 			if first > 0 {
 				recs[j].Seq = first + uint64(j)
@@ -539,7 +569,7 @@ func (s *database) AppendBatch(ctx context.Context, a store.Append) ([]store.Rec
 			}
 			queueUniques(batch, a.Uniques)
 			for _, w := range a.Snapshots {
-				batch.Queue(appendSnapshotSQL, store.Shard(w.Stream, s.shards), w.Stream.Type, w.Stream.ID, w.StateVersion, int64(w.Snapshot.Version), w.Snapshot.Data)
+				batch.Queue(appendSnapshotSQL, s.shard(w.Stream), w.Stream.Type, w.Stream.ID, w.StateVersion, int64(w.Snapshot.Version), w.Snapshot.Data)
 			}
 		}
 	}
@@ -612,7 +642,7 @@ func readAppendClaim(br pgx.BatchResults) error {
 		if err != nil {
 			return errors.Join(store.ErrDuplicateCommand, err)
 		}
-		return &store.DuplicateCommandError{Outcome: taken}
+		return &duplicateCommandError{Outcome: taken}
 	}
 	rows.Close()
 	return rows.Err()
@@ -657,7 +687,7 @@ func (s *database) recordedNow() time.Time {
 
 func (s *database) deleteStream(ctx context.Context, r *v.DeleteStreamRequest, c *cell) error {
 	stream := cellatomic.Ref(r)
-	shard := store.Shard(stream, s.shards)
+	shard := s.shard(stream)
 	return s.runTx(ctx, func(tx pgx.Tx) error {
 		var maxSeq int64
 		if err := tx.QueryRow(ctx, `
@@ -704,16 +734,16 @@ func (s *database) deleteStream(ctx context.Context, r *v.DeleteStreamRequest, c
 }
 
 // Outcome returns the recorded outcome for key within retention.
-func (s *database) Outcome(ctx context.Context, key string, retention time.Duration) (store.Outcome, bool, error) {
+func (s *database) Outcome(ctx context.Context, key string, retention time.Duration) (outcome, bool, error) {
 	o, recordedAt, err := scanOutcome(s.pool.QueryRow(ctx, `SELECT `+outcomeColumns+` FROM urdr_commands WHERE key = $1`, key))
 	if errors.Is(err, pgx.ErrNoRows) {
-		return store.Outcome{}, false, nil
+		return outcome{}, false, nil
 	}
 	if err != nil {
-		return store.Outcome{}, false, err
+		return outcome{}, false, err
 	}
 	if retention > 0 && time.Since(recordedAt) > retention {
-		return store.Outcome{}, false, nil
+		return outcome{}, false, nil
 	}
 	return o, true, nil
 }
@@ -722,13 +752,13 @@ const outcomeColumns = `key, stream_type, stream_id, second_type, second_id,
  version, second_ver, events, second_events, last_seq, second_seq, command, epoch, rejection, recorded_at, request_hash`
 
 // scanOutcome reads a row of outcomeColumns.
-func scanOutcome(row pgx.Row) (o store.Outcome, recordedAt time.Time, err error) {
-	var a, b store.StreamVersion
+func scanOutcome(row pgx.Row) (o outcome, recordedAt time.Time, err error) {
+	var a, b streamVersion
 	if err := row.Scan(&o.Key, &a.Stream.Type, &a.Stream.ID, &b.Stream.Type, &b.Stream.ID,
 		&a.Version, &b.Version, &a.Events, &b.Events, &a.Seq, &b.Seq, &o.Command, &o.Epoch, &o.Rejection, &recordedAt, &o.RequestHash); err != nil {
-		return store.Outcome{}, time.Time{}, err
+		return outcome{}, time.Time{}, err
 	}
-	for _, s := range []store.StreamVersion{a, b} {
+	for _, s := range []streamVersion{a, b} {
 		if s.Stream.Type != "" {
 			o.Streams = append(o.Streams, s)
 		}
@@ -771,8 +801,8 @@ func outcomeCutoff(retention time.Duration) *time.Time {
 // outcomeArgs returns o's columns without its sequences and time: key, the two
 // streams, their versions and numbers of events, command, epoch, rejection and
 // request hash.
-func outcomeArgs(o store.Outcome) []any {
-	var s [2]store.StreamVersion
+func outcomeArgs(o outcome) []any {
+	var s [2]streamVersion
 	copy(s[:], o.Streams)
 	return []any{o.Key, s[0].Stream.Type, s[0].Stream.ID, s[1].Stream.Type, s[1].Stream.ID, int64(s[0].Version), int64(s[1].Version),
 		int16(s[0].Events), int16(s[1].Events), o.Command, o.Epoch, o.Rejection, bytesOrEmpty(o.RequestHash)}
@@ -781,7 +811,7 @@ func outcomeArgs(o store.Outcome) []any {
 // queueOutcome queues the record of the outcome o of a command without
 // events at the transaction's time. It records nothing for a refused
 // command.
-func queueOutcome(batch *pgx.Batch, o store.Outcome) {
+func queueOutcome(batch *pgx.Batch, o outcome) {
 	batch.Queue(`
 		INSERT INTO urdr_commands (key, stream_type, stream_id, second_type, second_id,
 			 version, second_ver, events, second_events, command, epoch, rejection, request_hash, recorded_at)

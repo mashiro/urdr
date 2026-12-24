@@ -20,7 +20,6 @@ import (
 	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
-	"github.com/mashiro/urdr/internal/logcursor"
 	"github.com/mashiro/urdr/internal/logposition"
 	"github.com/mashiro/urdr/subscriber"
 )
@@ -144,7 +143,7 @@ func TestSubscriptionAfterAnUnknownPositionIsRefused(t *testing.T) {
 	ctx := awaitCtx(t)
 	client := eventClient(t, f)
 
-	stream, err := client.Subscribe(ctx, urdrv1.SubscribeRequest_builder{Cursor: logcursor.Cursor{0: 99}.Encode()}.Build())
+	stream, err := client.Subscribe(ctx, urdrv1.SubscribeRequest_builder{Cursor: unknownCursor(f.cell)}.Build())
 	if err != nil {
 		t.Fatal(err)
 	}

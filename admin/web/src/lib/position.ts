@@ -5,5 +5,5 @@ export function parsePosition(s: string): string | undefined {
 
 export function searchPosition(query: string): string | undefined {
 	const key = query.trim().replace(/^#/, '').trim();
-	return key.startsWith('s1.') ? key : undefined;
+	return key.startsWith('p1.') ? key : undefined;
 }

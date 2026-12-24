@@ -42,7 +42,7 @@ func bindCell(ctx context.Context, db *database) (urdr.Cell, error) {
 		return nil, err
 	}
 	c.source, c.tokens = *db.source.Load(), *db.tokens.Load()
-	c.Log = logposition.Sequence(c.source, db.shards)
+	c.Log = logposition.New(c.source, db.shards)
 	return c, nil
 }
 

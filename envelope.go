@@ -41,7 +41,7 @@ func envelope[E proto.Message](r store.Record, e E) Envelope[E] {
 		Type:       r.Stream.Type,
 		ID:         r.Stream.ID,
 		Version:    r.Version,
-		Position:   r.Position(),
+		Position:   r.Position,
 		RecordedAt: r.RecordedAt,
 		Metadata:   metadataOf(r.Metadata),
 		Event:      e,

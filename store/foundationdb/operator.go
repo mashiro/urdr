@@ -12,16 +12,11 @@ import (
 	"github.com/apple/foundationdb/bindings/go/src/fdb/tuple"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/cellinspect"
-	"github.com/mashiro/urdr/internal/logposition"
 	"github.com/mashiro/urdr/store"
 )
 
 func (g *gateway) ReadEvent(ctx context.Context, r *v.ReadEventRequest) (*v.ReadEventResponse, error) {
-	j, err := logposition.Versionstamp(g.source, g.shards).ShardOf(r.GetPosition())
-	if err != nil {
-		return nil, err
-	}
-	stamp, err := g.stamp(j, r.GetPosition())
+	j, stamp, err := g.place(r.GetPosition())
 	if err != nil {
 		return nil, err
 	}

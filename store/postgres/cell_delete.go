@@ -86,9 +86,9 @@ func (c *cell) deleteSteps(ctx context.Context, tx pgx.Tx, ref store.StreamRef, 
 		var seqs []int64
 		for _, key := range keys {
 			k, err := c.eventKey(cellstate.StepPosition(key))
-			if err == nil && k.Shard == j {
+			if err == nil && k.shard == j {
 				names = append(names, key)
-				seqs = append(seqs, int64(k.Seq))
+				seqs = append(seqs, int64(k.seq))
 			}
 		}
 		if len(names) > 0 {

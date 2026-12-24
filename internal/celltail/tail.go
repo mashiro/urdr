@@ -4,7 +4,6 @@ package celltail
 import (
 	"context"
 	"slices"
-	"strings"
 	"time"
 
 	"connectrpc.com/connect/v2"
@@ -47,7 +46,25 @@ func (t *Tail) Cursor() string {
 	return t.log.Cursor(t.positions)
 }
 
+// capture reads the ends of the shards, and up to limit latest events for an
+// operator.
 func (t *Tail) capture(ctx context.Context, limit uint32) ([]*v.ClusterRecord, error) {
+	records, err := t.readEnds(ctx, limit)
+	if err != nil {
+		return nil, err
+	}
+	for _, cut := range t.cuts {
+		if cut.GetEndPosition() == "" {
+			continue
+		}
+		if j, err := t.log.ShardOf(cut.GetEndPosition()); err != nil || j != int(cut.GetShard()) {
+			return nil, connect.NewError(connect.CodeDataLoss, "a shard ends at a position outside it")
+		}
+	}
+	return records, nil
+}
+
+func (t *Tail) readEnds(ctx context.Context, limit uint32) ([]*v.ClusterRecord, error) {
 	if t.operator {
 		out, err := t.cell.ReadLatest(ctx, v.ReadLatestRequest_builder{Limit: limit}.Build())
 		if err != nil {
@@ -124,6 +141,19 @@ func (t *Tail) page(ctx context.Context, req *v.ReadReplayRequest) (*v.ReadRepla
 	return out.GetPage(), nil
 }
 
+// within reports whether next comes after the position after and not after end,
+// all on the shard of end.
+func (t *Tail) within(after, next, end string) bool {
+	if cmp, ok := t.log.ComparePositions(next, end); !ok || cmp > 0 {
+		return false
+	}
+	if after == "" {
+		return true
+	}
+	cmp, ok := t.log.ComparePositions(after, next)
+	return ok && cmp < 0
+}
+
 func (t *Tail) Follow(ctx context.Context, send func(store.Record, string) error) error {
 	for ctx.Err() == nil {
 		for _, cut := range t.cuts {
@@ -142,7 +172,10 @@ func (t *Tail) Follow(ctx context.Context, send func(store.Record, string) error
 					if err != nil {
 						return err
 					}
-					t.positions[j] = rec.GetPosition()
+					if !t.within(t.positions[j], r.Position, cut.GetEndPosition()) {
+						return connect.NewError(connect.CodeDataLoss, "an event is out of place in the log")
+					}
+					t.positions[j] = r.Position
 					if err := send(r, t.Cursor()); err != nil {
 						return err
 					}
@@ -151,7 +184,7 @@ func (t *Tail) Follow(ctx context.Context, send func(store.Record, string) error
 				if page.GetDone() {
 					next = cut.GetEndPosition()
 				}
-				if next == "" || next == after {
+				if next == after || next != t.positions[j] && !t.within(t.positions[j], next, cut.GetEndPosition()) {
 					return connect.NewError(connect.CodeDataLoss, "tail made no progress")
 				}
 				t.positions[j] = next
@@ -167,20 +200,13 @@ func (t *Tail) Follow(ctx context.Context, send func(store.Record, string) error
 	return ctx.Err()
 }
 
-// Record retains the entire scoped identity for nonnumeric remote positions.
+// Record returns a record with the identity and the shard of a position.
 func Record(position string) (store.Record, error) {
-	source, pos, err := store.PositionSource(position)
-	if err != nil || pos == "" {
+	at, err := store.ParsePosition(position)
+	if err != nil || at.Key == "" {
 		return store.Record{}, connect.NewError(connect.CodeDataLoss, "invalid remote position")
 	}
-	if len(pos) == 15 && strings.HasPrefix(pos, "v1") && position == store.ScopePosition(source, pos) {
-		return store.Record{Source: source, RemotePosition: position, Shard: int16(pos[2])}, nil
-	}
-	key, err := store.ParseEventKey(pos)
-	if err != nil {
-		return store.Record{}, err
-	}
-	return store.Record{Source: source, Shard: key.Shard, Seq: key.Seq}, nil
+	return store.Record{Source: at.Source, Shard: at.Shard, Position: position}, nil
 }
 
 // Decode validates the position and stream type and unpacks a log entry.
@@ -201,8 +227,7 @@ func Decode(rec *v.ClusterRecord) (store.Record, error) {
 	record.Metadata.Actor = rec.GetActor()
 	record.TraceContext = rec.GetTraceParent()
 	if cb := rec.GetCausedBy(); cb != "" {
-		_, _, err := store.PositionSource(cb)
-		if err != nil {
+		if _, err := store.ParsePosition(cb); err != nil {
 			return store.Record{}, connect.NewError(connect.CodeDataLoss, "invalid caused_by position")
 		}
 		record.Metadata.CausedBy = cb

@@ -296,7 +296,7 @@ func TestRunningViewGoesOnBesideAClearedLane(t *testing.T) {
 				t.Helper()
 				for {
 					id := urdr.NewID()
-					if int(store.Shard(store.StreamRef{Type: "task", ID: id}, 2)) != j {
+					if store.Shard(store.StreamRef{Type: "task", ID: id}, 2) != j {
 						continue
 					}
 					out, err := create.Execute(ctx, task.CreateTaskRequest_builder{TaskId: id, Title: "one"}.Build())

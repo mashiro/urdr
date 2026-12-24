@@ -36,7 +36,7 @@ func (c *testClock) Now() time.Time      { return time.Unix(0, c.ns.Load()) }
 func (c *testClock) Set(t time.Time)     { c.ns.Store(t.UnixNano()) }
 func (c *testClock) Add(d time.Duration) { c.ns.Add(int64(d)) }
 
-// openCart binds a two-shard cart gateway to one durable layout-23 database.
+// openCart binds a two-shard cart gateway to one durable database.
 func openCart(path, domain, source string) (*gateway, error) {
 	return openGateway(path, domain, source, 2)
 }
@@ -661,7 +661,7 @@ func TestCommitDecisionContextAndValidation(t *testing.T) {
 			t.Fatalf("invalid caused_by %q = %v, want InvalidArgument", bad, err)
 		}
 	}
-	badCause.SetCausedBy(store.ScopePosition("remote", "v1\x07abcdefghijkl"))
+	badCause.SetCausedBy(store.Position{Source: "remote", Shard: 1 << 20, Key: "any key"}.String())
 	if _, err := g.CommitDecision(ctx, badCause); err != nil {
 		t.Fatalf("opaque caused_by: %v", err)
 	}

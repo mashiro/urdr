@@ -71,7 +71,7 @@ func withOrigin(ctx context.Context, o store.Origin) context.Context {
 
 func following(r store.Record) store.Origin {
 	return store.Origin{
-		CausedBy:      r.Position(),
+		CausedBy:      r.Position,
 		CorrelationID: r.Metadata.CorrelationID,
 		Actor:         r.Metadata.Actor,
 	}

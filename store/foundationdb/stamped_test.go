@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"encoding/binary"
 	"slices"
+	"strings"
 	"testing"
 
+	"connectrpc.com/connect/v2"
 	"github.com/apple/foundationdb/bindings/go/src/fdb/tuple"
 
 	v "github.com/mashiro/urdr/gen/urdr/v1"
@@ -15,7 +17,7 @@ import (
 // A directory block lists its newest decision first. Any range of versions
 // must get the stamps that the decisions' transactions gave them.
 func TestBlockPositions(t *testing.T) {
-	g := &gateway{source: "s", blockEntries: 8}
+	g := &gateway{source: "s", shards: 4, blockEntries: 8}
 	var block []byte
 	var stamps []tuple.Versionstamp
 	for i, events := range []int{2, 1, 4, 2} {
@@ -95,5 +97,33 @@ func TestDecisionIndexNeedsEveryDecision(t *testing.T) {
 	}
 	if d.absent(task, "other", 1) {
 		t.Error("a stream of another type borrowed the decisions")
+	}
+}
+
+func TestPlaceRefusesPositionsItNeverIssued(t *testing.T) {
+	g := &gateway{source: "s", shards: 4}
+	key := "\x00\x00\x00\x00\x00\x00\x01\x02\x00\x03\x00\x04"
+	good := store.Position{Source: "s", Shard: 3, Key: key}
+	if j, s, err := g.place(good.String()); err != nil || j != 3 || string(s.Bytes()) != key {
+		t.Fatalf("place = %d, %v, %v", j, s, err)
+	}
+	if got := g.position(3, []byte(key)); got != good.String() {
+		t.Fatalf("position = %s, want %s", got, good)
+	}
+	for name, bad := range map[string]store.Position{
+		"another source":           {Source: "other", Shard: 3, Key: key},
+		"a shard it does not have": {Source: "s", Shard: 4, Key: key},
+		"a short key":              {Source: "s", Shard: 3, Key: key[:11]},
+		"a long key":               {Source: "s", Shard: 3, Key: key + "\x00"},
+		"an uncommitted stamp":     {Source: "s", Shard: 3, Key: strings.Repeat("\xff", 10) + "\x00\x01"},
+	} {
+		if _, _, err := g.place(bad.String()); connect.CodeOf(err) != connect.CodeInvalidArgument {
+			t.Errorf("%s: %v, want InvalidArgument", name, err)
+		}
+	}
+	for _, bad := range []string{"", "bad", good.String() + "A"} {
+		if _, _, err := g.place(bad); connect.CodeOf(err) != connect.CodeInvalidArgument {
+			t.Errorf("%q: %v, want InvalidArgument", bad, err)
+		}
 	}
 }

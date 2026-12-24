@@ -18,19 +18,16 @@ func (c *Cluster) DeleteStream(ctx context.Context, r *v.DeleteStreamRequest) (*
 		return nil, err
 	}
 	ref := cellatomic.Ref(r)
-	j := int(store.Shard(ref, c.shards))
+	j := store.Shard(ref, c.shards)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	records := c.streams[ref]
 	if len(records) > 0 {
-		last, err := store.ParseEventKey(records[len(records)-1].GetPosition())
-		if err != nil {
-			return nil, err
-		}
+		last := c.sequence(records[len(records)-1])
 		unread := cellatomic.NewUnread(r)
 		for key, lane := range c.lanes {
 			if key.shard == j && !lane.unstarted {
-				unread[key.subscriber] = lane.ack < last.Seq || c.state[int32(j)][cellstate.ParkedKey(key.subscriber, ref)] != nil
+				unread[key.subscriber] = lane.ack < last || c.state[int32(j)][cellstate.ParkedKey(key.subscriber, ref)] != nil
 			}
 		}
 		if err := unread.Check(r.GetIgnoredSubscribers()); err != nil {
@@ -49,11 +46,7 @@ func (c *Cluster) DeleteStream(ctx context.Context, r *v.DeleteStreamRequest) (*
 		for _, rec := range records {
 			pos := rec.GetPosition()
 			gone[pos] = true
-			key, err := store.ParseEventKey(pos)
-			if err != nil {
-				return nil, err
-			}
-			c.logs[j][key.Seq-1] = v.ClusterRecord_builder{Position: pos}.Build()
+			c.logs[j][c.sequence(rec)-1] = v.ClusterRecord_builder{Position: pos}.Build()
 		}
 		for key := range c.state[int32(j)] {
 			if gone[cellstate.StepPosition(key)] {

@@ -23,6 +23,7 @@ func Run(t *testing.T, open func(*testing.T) urdr.Cell) {
 	t.Helper()
 	t.Run("add-type", func(t *testing.T) { checkAddType(t, open(t)) })
 	t.Run("basic", func(t *testing.T) { checkBasic(t, open(t)) })
+	t.Run("keys", func(t *testing.T) { checkKeys(t, open(t)) })
 	t.Run("delete-race", func(t *testing.T) { cellDeleteRace(t, open(t)) })
 	t.Run("delete-subscribers", func(t *testing.T) { cellDeleteSubscribers(t, open(t)) })
 	t.Run("delete", func(t *testing.T) { cellDelete(t, open(t)) })
@@ -165,17 +166,73 @@ func checkPositions(t *testing.T, c urdr.Cell, p, q string) {
 			t.Fatal(got, ok)
 		}
 	}
-	src, local, err := store.PositionSource(p)
+	at, err := store.ParsePosition(p)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, bad := range []string{"", "bad", store.ScopePosition(src+"x", local), store.ScopePosition(src, "bad")} {
+	foreign, beyond := at, at
+	foreign.Source += "x"
+	beyond.Shard = c.Shards()
+	for _, bad := range []string{"", "bad", foreign.String(), beyond.String(), p[:len(p)-1], p + "A"} {
 		if _, err := c.ShardOf(bad); connect.CodeOf(err) != connect.CodeInvalidArgument {
 			t.Fatal(bad, err)
 		}
 		if _, ok := c.ComparePositions(p, bad); ok {
 			t.Fatal(bad)
 		}
+	}
+}
+
+// checkKeys uses positions of this log whose keys the storage never issues. A
+// client cannot tell, so the Cell must refuse them.
+func checkKeys(t *testing.T, c urdr.Cell) {
+	t.Helper()
+	ctx := t.Context()
+	added := []*v.DecidedEvent{v.DecidedEvent_builder{EventCase: "added", Data: []byte{1}}.Build()}
+	first, err := c.CommitDecision(ctx, v.CommitDecisionRequest_builder{StreamType: "cart", StreamId: "a", Command: "add", CommandId: "k", Events: added}.Build())
+	if err != nil {
+		t.Fatal(err)
+	}
+	last := tokens.End(t, first.GetToken())
+	at, err := store.ParsePosition(last)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{at.Key[:len(at.Key)-1], at.Key + "\x00", "key", strings.Repeat("\xff", 400)} {
+		bad := at
+		bad.Key = key
+		if j, err := c.ShardOf(bad.String()); key != "" && (err != nil || j != at.Shard) {
+			t.Errorf("shard of the key %q = %d, %v", key, j, err)
+		}
+		replay := func(after, end string) error {
+			req := v.ReadReplayRequest_builder{Source: at.Source, Shard: int32(at.Shard), AfterPosition: after, EndPosition: end, Limit: 1}.Build()
+			_, err := c.ReadReplay(ctx, req)
+			_, latest := c.ReadLatest(ctx, v.ReadLatestRequest_builder{Page: req}.Build())
+			if connect.CodeOf(err) != connect.CodeOf(latest) {
+				t.Errorf("replay of the key %q fails with %v, and for an operator with %v", key, err, latest)
+			}
+			return err
+		}
+		_, read := c.ReadEvent(ctx, v.ReadEventRequest_builder{Position: bad.String()}.Build())
+		_, passed := c.PassedEvent(ctx, v.PassedEventRequest_builder{Subscriber: "keys", Position: bad.String()}.Build())
+		for call, err := range map[string]error{"ReadEvent": read, "PassedEvent": passed, "ReadReplay after": replay(bad.String(), last), "ReadReplay end": replay("", bad.String())} {
+			if key == "" && call == "ReadReplay after" {
+				continue // An empty position is the beginning.
+			}
+			if connect.CodeOf(err) != connect.CodeInvalidArgument {
+				t.Errorf("%s of the key %q: %v, want InvalidArgument", call, key, err)
+			}
+		}
+	}
+	// An event can be caused by one of any other storage.
+	cause := store.Position{Source: "another storage", Shard: 1 << 20, Key: strings.Repeat("\xff\x00", 200)}.String()
+	out, err := c.CommitDecision(ctx, v.CommitDecisionRequest_builder{StreamType: "caused", StreamId: "a", Command: "add", CommandId: "k", CausedBy: cause, Events: added}.Build())
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := c.ReadEvent(ctx, v.ReadEventRequest_builder{Position: tokens.End(t, out.GetToken())}.Build())
+	if err != nil || got.GetRecord().GetCausedBy() != cause {
+		t.Errorf("the cause became %q, %v; want %q", got.GetRecord().GetCausedBy(), err, cause)
 	}
 }
 

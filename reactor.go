@@ -69,7 +69,7 @@ type ReactorOption func(*Reactor)
 
 type workerShard struct {
 	source string
-	shard  int16
+	shard  int
 }
 
 // WithWorkers sets the number of concurrent Pull loops per reactor in this App (default one).
@@ -258,7 +258,6 @@ func reactionOf(c Cause) *cause {
 type cause struct {
 	eventRecord store.Record
 	reactor     string
-	key         store.EventKey
 	storedAt    time.Time
 	issued      int
 	origin      store.Origin
@@ -280,7 +279,7 @@ type cause struct {
 func (c *cause) nextKey() string {
 	c.issued++
 
-	return "reaction/" + idempotency.Key(c.eventRecord.Position(), c.reactor, "", uint64(c.issued), "command")
+	return "reaction/" + idempotency.Key(c.eventRecord.Position, c.reactor, "", uint64(c.issued), "command")
 }
 
 func (c *cause) changeTimer(command, id string, sc *store.Scheduled) {
@@ -288,7 +287,7 @@ func (c *cause) changeTimer(command, id string, sc *store.Scheduled) {
 	if c.timers == nil {
 		c.timers = map[string]store.TimerChange{}
 	}
-	c.timers[name] = store.TimerChange{Timer: name, Key: c.key, StoredAt: c.storedAt, Schedule: sc}
+	c.timers[name] = store.TimerChange{Timer: name, StoredAt: c.storedAt, Schedule: sc}
 }
 
 // React registers a handler for stream's events on reactor r. fn runs at least
@@ -622,7 +621,7 @@ func (r *Reactor) setStarting(err error) {
 func (r *Reactor) setErr(rec store.Record, err error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.errs[errKeyOf(rec)] = &reactionErr{err: err, position: rec.Position(), asked: time.Now()}
+	r.errs[errKeyOf(rec)] = &reactionErr{err: err, position: rec.Position, asked: time.Now()}
 }
 
 // clearErrs forgets the errors of the events that a grant is done with.
@@ -636,11 +635,11 @@ func (r *Reactor) clearErrs(records []store.Record, p cellProgress) {
 		if len(r.errs) == 0 {
 			return
 		}
-		again := slices.ContainsFunc(p.errs, func(f eventErr) bool { return f.rec.Position() == rec.Position() })
-		if e := r.errs[errKeyOf(rec)]; e != nil && e.position == rec.Position() && !again {
+		again := slices.ContainsFunc(p.errs, func(f eventErr) bool { return f.rec.Position == rec.Position })
+		if e := r.errs[errKeyOf(rec)]; e != nil && e.position == rec.Position && !again {
 			delete(r.errs, errKeyOf(rec))
 		}
-		if rec.Position() == p.through {
+		if rec.Position == p.through {
 			return
 		}
 	}
@@ -689,15 +688,15 @@ func (r *Reactor) paused(ctx context.Context) bool {
 
 func (r *Reactor) react(ctx context.Context, rec store.Record, effects engine.ReactionEffects, recorded map[string]store.Step) (c *cause, err error) {
 	if len(r.handlers[rec.Stream.Type]) == 0 {
-		return &cause{reactor: r.name, key: rec.Key(), storedAt: storedAt(rec)}, nil
+		return &cause{reactor: r.name, storedAt: storedAt(rec)}, nil
 	}
 	t := r.app.telemetry
 	who := reactorAttrs(r)
 	ctx, links := continuing(ctx, rec.TraceContext)
 	ctx, span := t.tracer.Start(ctx, "urdr.react "+r.name, trace.WithSpanKind(trace.SpanKindConsumer), trace.WithLinks(links...),
-		trace.WithAttributes(append(who, streamAttr(rec.Stream.String()), eventAttr(rec), positionAttr(rec.Position()))...))
+		trace.WithAttributes(append(who, streamAttr(rec.Stream.String()), eventAttr(rec), positionAttr(rec.Position))...))
 	defer func() { t.endReaction(ctx, span, who, 1, err) }()
-	c = &cause{eventRecord: rec, reactor: r.name, key: rec.Key(), storedAt: storedAt(rec), origin: following(rec), app: r.app, effects: effects}
+	c = &cause{eventRecord: rec, reactor: r.name, storedAt: storedAt(rec), origin: following(rec), app: r.app, effects: effects}
 	if recorded != nil {
 		c.steps, c.running, c.written = recorded, map[string]chan struct{}{}, len(recorded) > 0
 	}
@@ -705,7 +704,7 @@ func (r *Reactor) react(ctx context.Context, rec store.Record, effects engine.Re
 	for _, h := range r.handlers[rec.Stream.Type] {
 		err := r.handlerError(h(ctx, rec, c))
 		if se := (skipError{}); errors.As(err, &se) {
-			slog.ErrorContext(ctx, "urdr: a reaction gave up on an event", "reactor", r.name, "position", rec.Position(), "err", se.err)
+			slog.ErrorContext(ctx, "urdr: a reaction gave up on an event", "reactor", r.name, "position", rec.Position, "err", se.err)
 			if c.skipped == "" {
 				c.skipped = se.err.Error()
 			}
@@ -713,7 +712,7 @@ func (r *Reactor) react(ctx context.Context, rec store.Record, effects engine.Re
 		}
 		if err != nil {
 			c.keep(ctx)
-			return nil, engine.ApplyError{Key: rec.Key(), Err: fmt.Errorf("%s %s at %s (%s version %d): %w", r.kind(), r.name, rec.Key(), rec.Stream, rec.Version, err)}
+			return nil, fmt.Errorf("%s %s at %s (%s version %d): %w", r.kind(), r.name, rec.Position, rec.Stream, rec.Version, err)
 		}
 	}
 	return c, nil
