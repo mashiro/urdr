@@ -7,9 +7,11 @@ import (
 	"github.com/apple/foundationdb/bindings/go/src/fdb"
 	"github.com/apple/foundationdb/bindings/go/src/fdb/tuple"
 
+	"github.com/mashiro/urdr"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/commandtoken"
 	"github.com/mashiro/urdr/internal/testutil/fdbtest"
+	"github.com/mashiro/urdr/internal/testutil/restoretest"
 )
 
 // The commands of a packet share one stamp, so each outcome has to find its
@@ -56,6 +58,38 @@ func TestPacketTokens(t *testing.T) {
 	}
 }
 
+// startEpoch gives the domain a new epoch, as after a restore.
+func startEpoch(t *testing.T, g *gateway) {
+	t.Helper()
+	if _, err := g.db.Transact(func(tx fdb.Transaction) (any, error) {
+		fields, err := tuple.Unpack(tx.Get(identityKey(g.domain)).MustGet())
+		if err != nil {
+			return nil, err
+		}
+		fields[0] = "restored"
+		tx.Set(identityKey(g.domain), fields.Pack())
+		return nil, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestResendAfterARestore(t *testing.T) {
+	fdbtest.RequireClusters(t)
+	open := func() *gateway {
+		g, err := openGateway("/tmp/4500.cluster", "resend-restore", "resend-restore", 4)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return g
+	}
+	before := open()
+	restoretest.Check(t, before.client(), func() urdr.Cell {
+		startEpoch(t, before)
+		return open().client()
+	})
+}
+
 // A new epoch stands for a restored domain. A process that was open before
 // must stop, and a wait for an older command has no answer there.
 func TestEpoch(t *testing.T) {
@@ -74,17 +108,7 @@ func TestEpoch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := g.db.Transact(func(tx fdb.Transaction) (any, error) {
-		fields, err := tuple.Unpack(tx.Get(identityKey(g.domain)).MustGet())
-		if err != nil {
-			return nil, err
-		}
-		fields[0] = "restored"
-		tx.Set(identityKey(g.domain), fields.Pack())
-		return nil, nil
-	}); err != nil {
-		t.Fatal(err)
-	}
+	startEpoch(t, g)
 	if g.Check(ctx) == nil || g.Migrate(ctx) == nil {
 		t.Fatal("a process kept the old epoch")
 	}

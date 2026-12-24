@@ -1,0 +1,159 @@
+package urdr_test
+
+import (
+	"context"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"connectrpc.com/connect/v2"
+	"google.golang.org/protobuf/proto"
+
+	"github.com/mashiro/urdr"
+	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
+	"github.com/mashiro/urdr/urdrtest"
+)
+
+// TestAScheduledCommandOutlastsAConflict schedules a command that claims a
+// value of another stream. The conflict has the code of a rejection, but the
+// command was not decided and runs once the value is free.
+func TestAScheduledCommandOutlastsAConflict(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	f := newFixture(t)
+	urdr.ClaimUnique(urdr.NewUnique(f.app, "email"), f.accounts, func(e urdr.Envelope[*testv1.AccountEvent], tx *urdr.UniqueTx) {
+		if e.Event.HasOpened() {
+			tx.Claim(e.Event.GetOpened().GetEmail())
+		} else {
+			tx.ReleaseAll()
+		}
+	})
+	var decided atomic.Int32
+	claim := urdr.NewCommand(f.accounts, (*testv1.NoopRequest).GetAccountId,
+		func(a Account, ctx context.Context, r *testv1.NoopRequest) ([]*testv1.AccountEvent, error) {
+			decided.Add(1)
+			return a.OpenAccount(ctx, openReq(r.GetAccountId(), "taken@example.com"))
+		}, urdr.WithCommandID((*testv1.NoopRequest).GetCommandId, (*testv1.NoopRequest).SetCommandId))
+	f.migrate(t)
+	if _, err := f.open.Execute(ctx, openReq("owner", "taken@example.com")); err != nil {
+		t.Fatal(err)
+	}
+	urdrtest.Run(t, f.app)
+	if err := claim.ScheduleAt(ctx, "later", time.Now(), testv1.NoopRequest_builder{AccountId: "waiting"}.Build()); err != nil {
+		t.Fatal(err)
+	}
+	// The second run proves that the first conflict did not end the timer.
+	eventually(t, "the command is tried again", func() bool { return decided.Load() > 1 })
+	if _, err := f.deposit.Execute(ctx, depositReq("owner", 1)); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the command runs", func() bool {
+		_, version, err := f.accounts.State(ctx, "waiting")
+		return err == nil && version == 1
+	})
+	urdrtest.Settle(t, f.app)
+	if got := scheduled(t, f); got != 0 {
+		t.Errorf("%d timers are left", got)
+	}
+}
+
+// TestAPreparedRequestIsForExecute sends one where urdr names the command.
+func TestAPreparedRequestIsForExecute(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	f := newFixture(t)
+	sent := make(chan [3]error, 1)
+	urdr.React(urdr.NewReactor(f.app, "sender"), f.accounts, func(ctx context.Context, r urdr.Reaction[*testv1.AccountEvent]) error {
+		saved, err := f.withdraw.Prepare(ctx, withdrawReq("other", 1))
+		if err != nil {
+			return err
+		}
+		_, _, sendErr := f.withdraw.Send(ctx, r, saved)
+		sent <- [3]error{sendErr, f.withdraw.Schedule(ctx, r, "timer", r.RecordedAt, saved), f.withdraw.ScheduleAt(ctx, "timer", time.Now(), saved)}
+		return nil
+	})
+	f.migrate(t)
+	urdrtest.Run(t, f.app)
+	if _, err := f.deposit.Execute(ctx, depositReq("a", 1)); err != nil {
+		t.Fatal(err)
+	}
+	urdrtest.Settle(t, f.app)
+	for i, err := range <-sent {
+		if connect.CodeOf(err) != connect.CodeInvalidArgument {
+			t.Errorf("%s: %v, want InvalidArgument", [3]string{"Send", "Schedule", "ScheduleAt"}[i], err)
+		}
+	}
+}
+
+// TestADeliveredCommandKeepsItsTargets loses the response of a transfer that
+// an observer sends. Then the destination has other target rules for a while.
+func TestADeliveredCommandKeepsItsTargets(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	source, destination := newFixture(t), newFixture(t)
+	toB := testv1.RespondAccountServiceTransfer(transferTo(destination, "v1", (*testv1.TransferRequest).GetToId))
+	destination.migrate(t)
+	next := newFixtureFor(destination.db, destination.another)
+	toC := testv1.RespondAccountServiceTransfer(transferTo(next, "v2", func(*testv1.TransferRequest) string { return "c" }))
+	if _, err := destination.deposit.Execute(ctx, depositReq("a", 10)); err != nil {
+		t.Fatal(err)
+	}
+
+	var stage atomic.Int32
+	remote := testv1.NewAccountServiceTransferRemote(func(ctx context.Context, r *testv1.TransferRequest) (*testv1.TransferResponse, error) {
+		if stage.Load() == 1 {
+			return toC(ctx, r)
+		}
+		res, err := toB(ctx, r)
+		if err == nil && stage.CompareAndSwap(0, 1) {
+			return nil, errNoResponse
+		}
+		return res, err
+	})
+	refused := make(chan error, 1)
+	urdr.Observe(urdr.NewReactor(source.app, "sender", urdr.WithMaxBackoff(20*time.Millisecond)), source.accounts, func(ctx context.Context, d urdr.Delivery[*testv1.AccountEvent]) error {
+		_, rejected, err := remote.SendDelivery(ctx, d, "move", transferReq("a", "b", 3))
+		if rejected != nil {
+			t.Errorf("rejected with %v", rejected)
+		}
+		if err != nil && urdr.ReasonOf(err) != "" && stage.CompareAndSwap(1, 2) {
+			refused <- err
+		}
+		return err
+	})
+	source.migrate(t)
+	urdrtest.Run(t, source.app)
+	if _, err := source.deposit.Execute(ctx, depositReq("1", 1)); err != nil {
+		t.Fatal(err)
+	}
+	urdrtest.Settle(t, source.app)
+	wantReason(t, <-refused, urdr.ReasonTargetRulesChanged)
+	for id, want := range map[string]int64{"a": 7, "b": 3, "c": 0} {
+		if got := destination.balance(t, id); got != want {
+			t.Errorf("balance of %s = %d, want %d", id, got, want)
+		}
+	}
+}
+
+// TestALookupIsNoSecondAttempt looks a request up while it is undecided and
+// then executes it.
+func TestALookupIsNoSecondAttempt(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	f := newFixture(t)
+	f.migrate(t)
+	saved, err := f.deposit.Prepare(ctx, depositReq("a", 1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := proto.CloneOf(saved)
+	if d, err := f.deposit.Lookup(ctx, saved); d != nil || err != nil {
+		t.Fatalf("lookup = %v, %v", d, err)
+	}
+	if !proto.Equal(saved, before) || f.balance(t, "a") != 0 {
+		t.Error("the lookup changed the request or ran the command")
+	}
+	if _, err := f.deposit.Execute(ctx, saved); err != nil || f.balance(t, "a") != 1 {
+		t.Errorf("execute after a lookup: %v", err)
+	}
+}
