@@ -49,6 +49,8 @@ func TestApplicationBoundary(t *testing.T) {
 		`import "store"; type owner = store.Record; func Lookup() *owner`,
 		`import "state"; func Get() state.Wrapper`,
 		`import "state"; type helper = state.Helper; type Public struct{ helper }`,
+		`import "state"; type helper = state.Helper; func Get() struct{ helper }`,
+		`import "state"; type wrapper = state.Wrapper; type Public struct{ *wrapper }`,
 	} {
 		if checkAPITypes(build(path, "package feature; "+decl)) {
 			t.Errorf("missed a public store type in %s", decl)
@@ -57,7 +59,13 @@ func TestApplicationBoundary(t *testing.T) {
 	if !checkAPITypes(build(path, `package feature
 		import "state"
 		type runner = state.Runner
-		type Public struct { runner; data state.Wrapper }
+		type wrapper = state.Wrapper
+		type Public struct { runner; data state.Wrapper; wrapper; Value int }
+		type helper = state.Helper
+		type Shadow struct{ helper }
+		func (Shadow) Load() int
+		type Recursive struct{ *recursive }
+		type recursive struct{ *Recursive }
 	`)) {
 		t.Fatal("private implementation details are allowed")
 	}

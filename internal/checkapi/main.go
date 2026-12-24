@@ -99,28 +99,12 @@ func checkAPITypes(pkg *types.Package) bool {
 			for param := range s.TypeParams().TypeParams() {
 				visit(name, param)
 			}
-			for method := range types.NewMethodSet(types.NewPointer(s)).Methods() {
-				if method.Obj().Exported() {
-					visit(name+"."+method.Obj().Name(), method.Obj().Type())
-				}
+			visitMembers(name, s, visit)
+			if _, isStruct := s.Underlying().(*types.Struct); !isStruct {
+				visit(name, s.Underlying())
 			}
-			visit(name, s.Underlying())
 		case *types.Struct:
-			for field := range s.Fields() {
-				if field.Exported() {
-					visit(name+"."+field.Name(), field.Type())
-				} else if field.Embedded() {
-					// A private embedded type only exposes promoted members.
-					// The method set above already includes its methods.
-					base := types.Unalias(field.Type())
-					if ptr, ok := base.(*types.Pointer); ok {
-						base = ptr.Elem()
-					}
-					if fields, ok := base.Underlying().(*types.Struct); ok {
-						visit(name, fields)
-					}
-				}
-			}
+			visitMembers(name, s, visit)
 		case *types.Interface:
 			for method := range s.Methods() {
 				if method.Exported() {
@@ -161,4 +145,37 @@ func checkAPITypes(pkg *types.Package) bool {
 		}
 	}
 	return ok
+}
+
+// A private embedded type only exposes members that the outer type promotes.
+// Resolve each candidate on the outer type to respect shadowing and ambiguity.
+func visitMembers(name string, outer types.Type, visit func(string, types.Type)) {
+	for method := range types.NewMethodSet(types.NewPointer(outer)).Methods() {
+		if method.Obj().Exported() {
+			visit(name+"."+method.Obj().Name(), method.Obj().Type())
+		}
+	}
+	seen := make(map[*types.Struct]bool)
+	var fields func(types.Type)
+	fields = func(typ types.Type) {
+		if ptr, ok := types.Unalias(typ).(*types.Pointer); ok {
+			typ = ptr.Elem()
+		}
+		s, ok := typ.Underlying().(*types.Struct)
+		if !ok || seen[s] {
+			return
+		}
+		seen[s] = true
+		for field := range s.Fields() {
+			if field.Exported() {
+				obj, _, _ := types.LookupFieldOrMethod(outer, true, nil, field.Name())
+				if obj == field {
+					visit(name+"."+field.Name(), field.Type())
+				}
+			} else if field.Embedded() {
+				fields(field.Type())
+			}
+		}
+	}
+	fields(outer)
 }
