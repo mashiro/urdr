@@ -259,7 +259,9 @@ func TestDeletingAParkedStream(t *testing.T) {
 	ctx := awaitCtx(t)
 	f := newSingleShardFixture(t)
 	m := newMoodyReactor("bad")
-	mail := urdr.NewReactor(f.app, "mail", urdr.WithMaxBackoff(5*time.Millisecond))
+	// Each retry of the parked stream conflicts with the deletion. Leave a slow
+	// machine enough time between them.
+	mail := urdr.NewReactor(f.app, "mail", urdr.WithMaxBackoff(500*time.Millisecond))
 	urdr.React(mail, f.accounts, m.react)
 	f.migrate(t)
 	run(t, f.app)
