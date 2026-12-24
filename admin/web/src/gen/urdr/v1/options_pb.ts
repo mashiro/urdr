@@ -12,7 +12,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file urdr/v1/options.proto.
  */
 export const file_urdr_v1_options: GenFile = /*@__PURE__*/
-  fileDesc("ChV1cmRyL3YxL29wdGlvbnMucHJvdG8SB3VyZHIudjEiJAoNRXZlbnRzT3B0aW9ucxITCgtzdHJlYW1fdHlwZRgBIAEoCSJSCg1TdHJlYW1PcHRpb25zEhIKCGV4aXN0aW5nGAEgASgISAASDQoDbmV3GAIgASgISAASFgoMbmV3X2lmX2VtcHR5GAMgASgISABCBgoEcnVsZTo6Cgdjb21tYW5kEh4uZ29vZ2xlLnByb3RvYnVmLk1ldGhvZE9wdGlvbnMYsMkWIAEoCFIHY29tbWFuZDo2CgVxdWVyeRIeLmdvb2dsZS5wcm90b2J1Zi5NZXRob2RPcHRpb25zGLHJFiABKAhSBXF1ZXJ5OlEKBmV2ZW50cxIfLmdvb2dsZS5wcm90b2J1Zi5NZXNzYWdlT3B0aW9ucxiwyRYgASgLMhYudXJkci52MS5FdmVudHNPcHRpb25zUgZldmVudHM6TwoGc3RyZWFtEh0uZ29vZ2xlLnByb3RvYnVmLkZpZWxkT3B0aW9ucxiwyRYgASgLMhYudXJkci52MS5TdHJlYW1PcHRpb25zUgZzdHJlYW06PgoKY29tbWFuZF9pZBIdLmdvb2dsZS5wcm90b2J1Zi5GaWVsZE9wdGlvbnMYsckWIAEoCFIJY29tbWFuZElkOkoKEGV4cGVjdGVkX3ZlcnNpb24SHS5nb29nbGUucHJvdG9idWYuRmllbGRPcHRpb25zGLLJFiABKAhSD2V4cGVjdGVkVmVyc2lvbjo1CgVhZnRlchIdLmdvb2dsZS5wcm90b2J1Zi5GaWVsZE9wdGlvbnMYs8kWIAEoCFIFYWZ0ZXI6OQoHdmVyc2lvbhIdLmdvb2dsZS5wcm90b2J1Zi5GaWVsZE9wdGlvbnMYtMkWIAEoCFIHdmVyc2lvbjo1CgV0b2tlbhIdLmdvb2dsZS5wcm90b2J1Zi5GaWVsZE9wdGlvbnMYtckWIAEoCFIFdG9rZW5CLFoqZ2l0aHViLmNvbS9tYXNoaXJvL3VyZHIvZ2VuL3VyZHIvdjE7dXJkcnYxYgZwcm90bzM", [file_google_protobuf_descriptor]);
+  fileDesc("ChV1cmRyL3YxL29wdGlvbnMucHJvdG8SB3VyZHIudjEiJAoNRXZlbnRzT3B0aW9ucxITCgtzdHJlYW1fdHlwZRgBIAEoCSJSCg1TdHJlYW1PcHRpb25zEhIKCGV4aXN0aW5nGAEgASgISAASDQoDbmV3GAIgASgISAASFgoMbmV3X2lmX2VtcHR5GAMgASgISABCBgoEcnVsZTo6Cgdjb21tYW5kEh4uZ29vZ2xlLnByb3RvYnVmLk1ldGhvZE9wdGlvbnMYsMkWIAEoCFIHY29tbWFuZDo2CgVxdWVyeRIeLmdvb2dsZS5wcm90b2J1Zi5NZXRob2RPcHRpb25zGLHJFiABKAhSBXF1ZXJ5OlEKBmV2ZW50cxIfLmdvb2dsZS5wcm90b2J1Zi5NZXNzYWdlT3B0aW9ucxiwyRYgASgLMhYudXJkci52MS5FdmVudHNPcHRpb25zUgZldmVudHM6TwoGc3RyZWFtEh0uZ29vZ2xlLnByb3RvYnVmLkZpZWxkT3B0aW9ucxiwyRYgASgLMhYudXJkci52MS5TdHJlYW1PcHRpb25zUgZzdHJlYW06PgoKY29tbWFuZF9pZBIdLmdvb2dsZS5wcm90b2J1Zi5GaWVsZE9wdGlvbnMYsckWIAEoCFIJY29tbWFuZElkOkoKEGV4cGVjdGVkX3ZlcnNpb24SHS5nb29nbGUucHJvdG9idWYuRmllbGRPcHRpb25zGLLJFiABKAhSD2V4cGVjdGVkVmVyc2lvbjo1CgVhZnRlchIdLmdvb2dsZS5wcm90b2J1Zi5GaWVsZE9wdGlvbnMYs8kWIAEoCFIFYWZ0ZXI6OQoHdmVyc2lvbhIdLmdvb2dsZS5wcm90b2J1Zi5GaWVsZE9wdGlvbnMYtMkWIAEoCFIHdmVyc2lvbjo1CgV0b2tlbhIdLmdvb2dsZS5wcm90b2J1Zi5GaWVsZE9wdGlvbnMYtckWIAEoCFIFdG9rZW46OQoHYXBwbGllZBIdLmdvb2dsZS5wcm90b2J1Zi5GaWVsZE9wdGlvbnMYuskWIAEoCFIHYXBwbGllZEIsWipnaXRodWIuY29tL21hc2hpcm8vdXJkci9nZW4vdXJkci92MTt1cmRydjFiBnByb3RvMw", [file_google_protobuf_descriptor]);
 
 /**
  * How protoc-gen-urdr writes an event union.
@@ -100,7 +100,7 @@ export const command: GenExtension<MethodOptions, boolean> = /*@__PURE__*/
 
 /**
  * Marks an RPC as a query. Its request marks the stream whose state
- * answers it, or the token to await before an application index does.
+ * answers it, or the token to await before the application's tables do.
  *
  * @generated from extension: bool query = 369841;
  */
@@ -179,4 +179,15 @@ export const version: GenExtension<FieldOptions, boolean> = /*@__PURE__*/
  */
 export const token: GenExtension<FieldOptions, boolean> = /*@__PURE__*/
   extDesc(file_urdr_v1_options, 8);
+
+/**
+ * In a query's request without a stream, marks the string field that holds
+ * the token of the command whose events a tracked View must have applied
+ * (urdr.AppliedQuery). It is another promise than after's, which only waits
+ * until a reactor has passed the events.
+ *
+ * @generated from extension: bool applied = 369850;
+ */
+export const applied: GenExtension<FieldOptions, boolean> = /*@__PURE__*/
+  extDesc(file_urdr_v1_options, 9);
 
