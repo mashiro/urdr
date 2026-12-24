@@ -18,8 +18,10 @@ export const file_urdr_v1_cell: GenFile = /*@__PURE__*/
  * PositionInfo is all that a client needs to check, compare and resume from the
  * event positions of a Cell without another call. A position has the source, the
  * shard and a key. The events of one shard are in the order of their keys,
- * compared byte by byte. The key means nothing to a client: it can have any
- * length, and the keys of two successive events tell nothing about the distance.
+ * compared byte by byte. The key means nothing to a client: keys can have
+ * different lengths, and the keys of two successive events tell nothing about
+ * the distance. A source has up to 512 bytes, a key up to 255 and a log up to
+ * 1024 shards. A client refuses a Cell that claims more.
  *
  * @generated from message urdr.v1.PositionInfo
  */
