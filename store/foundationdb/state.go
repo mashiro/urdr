@@ -115,16 +115,20 @@ func (g *gateway) ScanState(ctx context.Context, r *v.ScanStateRequest) (*v.Scan
 // A sleeping watch can answer an idle poll without packing any keys.
 func (g *gateway) stateRange(r *v.ScanStateRequest) (fdb.KeyRange, error) {
 	j := int(r.GetShard())
-	prefix := g.key(j, "state", r.GetPrefix())
-	// Exclude the tuple string terminator to match arbitrary suffixes.
-	rng, err := fdb.PrefixRange(prefix[:len(prefix)-1])
-	if err != nil {
-		return fdb.KeyRange{}, err
-	}
+	rng := statePrefix(g.key(j, "state", r.GetPrefix()))
 	if r.GetAfter() >= r.GetPrefix() {
 		rng.Begin = append(g.key(j, "state", r.GetAfter()), 0)
 	}
 	return rng, nil
+}
+
+// statePrefix covers every key that goes on after the last string of prefix.
+func statePrefix(prefix fdb.Key) fdb.KeyRange {
+	rng, err := fdb.PrefixRange(prefix[:len(prefix)-1]) // Without the terminator.
+	if err != nil {
+		panic(err)
+	}
+	return rng
 }
 
 func (g *gateway) scanPage(tx fdb.ReadTransaction, r *v.ScanStateRequest, rng fdb.KeyRange) (*v.ScanStateResponse, error) {

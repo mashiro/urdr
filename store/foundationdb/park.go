@@ -18,13 +18,7 @@ import (
 // parkRows starts a read of a subscriber's parked streams on one shard. Every
 // change to them also writes the lane, so its conflict read covers them.
 func (g *gateway) parkRows(tx fdb.ReadTransaction, j int, name string) fdb.RangeResult {
-	prefix := g.key(j, "state", cellstate.ParkedRoot(name))
-	// The prefix ends before the terminator of the tuple string.
-	rng, err := fdb.PrefixRange(prefix[:len(prefix)-1])
-	if err != nil {
-		panic(err)
-	}
-	return tx.GetRange(rng, fdb.RangeOptions{Mode: fdb.StreamingModeWantAll})
+	return tx.GetRange(statePrefix(g.key(j, "state", cellstate.ParkedRoot(name))), fdb.RangeOptions{Mode: fdb.StreamingModeWantAll})
 }
 
 func (g *gateway) parks(tx fdb.ReadTransaction, j int, rows fdb.RangeResult) (cellstate.Parks, error) {

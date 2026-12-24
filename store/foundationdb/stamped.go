@@ -577,16 +577,39 @@ func (g *gateway) damaged(j int, raw []byte, tail uint64) bool {
 	if err != nil {
 		return true
 	}
-	if l.Halted {
+	return !l.Halted && !g.soundLane(j, l, tail)
+}
+
+// soundLane also decodes the positions that validLane leaves to later reads.
+func (g *gateway) soundLane(j int, l lane, tail uint64) bool {
+	if !g.validLane(l, tail) || (l.Checkpoint == 0) != (l.Position == "") {
 		return false
 	}
-	if !g.validLane(l, tail) || (l.Checkpoint == 0) != (l.Position == "") {
-		return true
-	}
 	if l.Checkpoint > 0 {
-		_, err = g.stamp(j, l.Position)
+		if _, err := g.stamp(j, l.Position); err != nil {
+			return false
+		}
 	}
-	return err != nil
+	if l.Start != "" {
+		if _, err := g.laneStart(j, l); err != nil {
+			return false
+		}
+	}
+	return true
+}
+
+// laneStart reads where a lane began. Its checkpoint never moves back, so it is
+// not before that.
+func (g *gateway) laneStart(j int, l lane) (tuple.Versionstamp, error) {
+	start, err := g.stamp(j, l.Start)
+	if err != nil {
+		return start, gap()
+	}
+	at, err := g.stamp(j, l.Position)
+	if err != nil || bytes.Compare(at.Bytes(), start.Bytes()) < 0 {
+		return start, gap()
+	}
+	return start, nil
 }
 
 func (g *gateway) publishAudit(ctx context.Context) (time.Time, error) {
@@ -715,9 +738,9 @@ func (g *gateway) reached(tx fdb.ReadTransaction, j int, name string, events com
 	// Generation is zero without a lane.
 	out := cellstate.Reached{Started: l.Generation != 0 && !l.Unstarted, Acknowledged: acknowledged}
 	if l.Start != "" {
-		start, err := g.stamp(j, l.Start)
+		start, err := g.laneStart(j, l)
 		if err != nil {
-			return out, gap()
+			return out, err
 		}
 		// One transaction gives the events of a range consecutive ordinals.
 		first := last

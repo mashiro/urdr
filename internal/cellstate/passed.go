@@ -12,8 +12,12 @@ import (
 // that this one started from. It stays after the stream catches up, because it
 // says which events before the start this subscriber gets.
 func InheritedKey(name string, ref store.StreamRef) string {
-	return "inherited/" + Component(name) + "/" + Component(ref.Type) + "/" + Component(ref.ID)
+	return InheritedRoot(name) + Component(ref.Type) + "/" + Component(ref.ID)
 }
+
+// InheritedRoot groups the streams that a subscriber took over parked on one
+// shard.
+func InheritedRoot(name string) string { return "inherited/" + Component(name) + "/" }
 
 // Inherited is the first version that the subscriber gets of a stream.
 type Inherited struct{ First uint64 }

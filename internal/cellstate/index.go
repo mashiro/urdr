@@ -18,6 +18,8 @@ type DeliveryChange struct {
 	// before RetryAt. It is zero when none is due.
 	Parked  int
 	RetryAt time.Time
+	// Known tells that one of the entries was stored before.
+	Known bool
 }
 
 // Lane is the part of a subscriber's lane that these changes keep.
@@ -76,6 +78,7 @@ func DeliveryChanges(current, next map[string]*v.StateEntry) (map[string]Deliver
 			changes = make(map[string]DeliveryChange)
 		}
 		delta := changes[name]
+		delta.Known = delta.Known || current[key].GetVersion() != 0
 		var f Failure
 		if e != nil {
 			if err := Decode(e, &f); err != nil {

@@ -3,9 +3,11 @@ package foundationdb_test
 import (
 	"context"
 	"crypto/rand"
+	"errors"
 	"net/http/httptest"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -124,16 +126,16 @@ func TestHaltedSubscriberProgress(t *testing.T) {
 func TestAppRunsBesideAHaltedLane(t *testing.T) {
 	fdbtest.RequireClusters(t)
 	const file = "/tmp/4500.cluster"
-	db, err := fdb.OpenDatabase(file)
-	if err != nil {
-		t.Fatal(err)
-	}
 	for _, over := range []string{"direct", "http"} {
 		t.Run(over, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 			defer cancel()
 			domain := rand.Text()
 			c, err := foundationdb.OpenDomain(file, domain, domain, 2)
+			if err != nil {
+				t.Fatal(err)
+			}
+			db, err := fdb.OpenDatabase(file)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -200,6 +202,137 @@ func TestAppRunsBesideAHaltedLane(t *testing.T) {
 				t.Errorf("status = %+v, %v", st, err)
 			}
 		})
+	}
+}
+
+// A View parks a stream and then loses its lane. After the documented recovery,
+// one more failure must not pass for a success, whether it comes at once or
+// with a later event.
+func TestClearedLaneRetriesFailures(t *testing.T) {
+	fdbtest.RequireClusters(t)
+	const file = "/tmp/4500.cluster"
+	for _, over := range []string{"direct", "http"} {
+		for _, later := range []bool{false, true} {
+			t.Run(over+" later="+strconv.FormatBool(later), func(t *testing.T) {
+				ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+				defer cancel()
+				domain := rand.Text()
+				c, err := foundationdb.OpenDomain(file, domain, domain, 1)
+				if err != nil {
+					t.Fatal(err)
+				}
+				db, err := fdb.OpenDatabase(file)
+				if err != nil {
+					t.Fatal(err)
+				}
+				cell := urdr.Cell(c)
+				if over == "http" {
+					srv := httptest.NewServer(cluster.Handler(c))
+					defer srv.Close()
+					if cell, err = urdr.Connect(ctx, srv.URL, srv.Client()); err != nil {
+						t.Fatal(err)
+					}
+				}
+				var failures, failed atomic.Int64 // Still to come, and seen.
+				applied := map[string]*atomic.Int64{"created": {}, "completed": {}}
+				retried := make(chan struct{}, 1)
+				open := func() (*urdr.App, *urdr.View, *urdr.Stream[tasks.Task, *task.TaskEvent]) {
+					app := urdr.New(cell)
+					s := urdr.NewStream[tasks.Task, *task.TaskEvent](app, "task")
+					list := urdr.NewView(app, "list", urdr.WithMaxBackoff(10*time.Millisecond))
+					urdr.Observe(list, s, func(_ context.Context, d urdr.Delivery[*task.TaskEvent]) error {
+						if failures.Add(-1) >= 0 {
+							if failed.Add(1) == 2 {
+								retried <- struct{}{}
+							}
+							return errors.New("destination down")
+						}
+						kind := "created"
+						if d.Event.GetCompleted() != nil {
+							kind = "completed"
+						}
+						applied[kind].Add(1)
+						return nil
+					})
+					return app, list, s
+				}
+				lane := func(raw []byte) {
+					t.Helper()
+					if _, err := db.Transact(func(tx fdb.Transaction) (any, error) {
+						key := tuple.Tuple{[]byte(domain), 0, "lane", "list"}
+						if raw == nil {
+							tx.Clear(key)
+						} else {
+							tx.Set(key, raw)
+						}
+						return nil, nil
+					}); err != nil {
+						t.Fatal(err)
+					}
+				}
+
+				first, _, s := open()
+				if err := first.Migrate(ctx); err != nil {
+					t.Fatal(err)
+				}
+				create, complete := task.NewTaskServiceCreateTaskCommand(s, tasks.Task.Create), task.NewTaskServiceCompleteTaskCommand(s, tasks.Task.Complete)
+				created, err := create.Execute(ctx, task.CreateTaskRequest_builder{TaskId: "1", Title: "one"}.Build())
+				if err != nil {
+					t.Fatal(err)
+				}
+				failures.Store(1 << 40)
+				run, stop := context.WithCancel(ctx)
+				done := make(chan struct{})
+				go func() { defer close(done); first.Run(run) }()
+				select {
+				case <-retried: // The second failure follows an Ack that parked the stream.
+				case <-ctx.Done():
+				}
+				stop()
+				<-done
+				lane([]byte("corrupt"))
+				if err := foundationdb.Audit(ctx, c); err != nil {
+					t.Fatal(err)
+				}
+				lane(nil)
+
+				second, list, _ := open()
+				failures.Store(1)
+				if later {
+					failures.Store(0)
+				}
+				if err := second.Migrate(ctx); err != nil {
+					t.Fatal(err)
+				}
+				urdrtest.Run(t, second)
+				await := func(kind, token string) {
+					t.Helper()
+					if err := list.Await(ctx, token); err != nil {
+						t.Fatal(kind, err)
+					}
+					if n := applied[kind].Load(); n != 1 {
+						t.Errorf("Await returned after %d applications of the %s event", n, kind)
+					}
+				}
+				await("created", created.Token)
+				if later {
+					failures.Store(1)
+				}
+				completed, err := complete.Execute(ctx, task.CompleteTaskRequest_builder{TaskId: "1"}.Build())
+				if err != nil {
+					t.Fatal(err)
+				}
+				await("completed", completed.Token)
+				urdrtest.Settle(t, second)
+				if n := failures.Load(); n >= 0 {
+					t.Error("the handler did not fail after the recovery")
+				}
+				st, err := second.Status(ctx)
+				if err != nil || st.Reactors[0].Parked != 0 || st.Reactors[0].Behind != 0 || st.Reactors[0].Stopped {
+					t.Errorf("status = %+v, %v", st, err)
+				}
+			})
+		}
 	}
 }
 

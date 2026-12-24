@@ -1,6 +1,7 @@
 package foundationdb
 
 import (
+	"connectrpc.com/connect/v2"
 	"github.com/apple/foundationdb/bindings/go/src/fdb"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/cellstate"
@@ -38,6 +39,11 @@ func (g *gateway) indexDelivery(tx fdb.Transaction, j int, current, next map[str
 			return err
 		}
 		if l.Generation == 0 {
+			// Only an operator who cleared the lane leaves failures without
+			// one. The next start clears them.
+			if delta.Known {
+				return connect.Errorf(connect.CodeFailedPrecondition, "subscriber %q has no position on shard %d: start it again", name, j)
+			}
 			l.Generation = 1
 			l.Unstarted = true
 		}

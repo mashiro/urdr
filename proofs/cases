@@ -33,7 +33,9 @@ Stamps-single pass
 Stamps-stampOnly Resume
 Tokens-forget InRange
 Tokens-last InRange
+Tokens-leftover Covered
 Tokens-normal pass
 Tokens-parked Covered
 Tokens-side Covered
 Tokens-start Covered
+Tokens-uncounted Covered

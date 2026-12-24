@@ -169,6 +169,9 @@ func (g *gateway) pullDelivery(ctx context.Context, r *v.PullDeliveryRequest, as
 	}
 	selected := start
 	out, err := run(ctx, g.db.Transact, func(tx fdb.Transaction) (*v.PullDeliveryResponse, error) {
+		// A damaged lane must not hide a grant of another shard, and an idle
+		// subscriber must not hide a damaged lane.
+		var damaged error
 		// When the first lane was ready last time, avoid sending reads to
 		// every storage range. The audit overlaps the initial probes.
 		probes := g.probeLanes(tx, name, start, cursor.initialProbes(count))
@@ -190,17 +193,20 @@ func (g *gateway) pullDelivery(ctx context.Context, r *v.PullDeliveryRequest, as
 			}
 			hint, err := readLane(probe.lane.MustGet())
 			if err != nil {
-				return nil, gap()
+				damaged = gap()
+				continue
 			}
 			// A halted lane may have lost the contract and version.
 			if hint.Halted {
-				return nil, errLaneHalted
+				damaged = errLaneHalted
+				continue
 			}
 			if hint.HandlerVersion != version || hint.ContractID != r.GetContractId() {
 				return supersededDelivery(), nil
 			}
 			if !g.validLane(hint, tail) {
-				return nil, gap()
+				damaged = gap()
+				continue
 			}
 			if !hint.available(tail, g.clockNow()) {
 				continue
@@ -213,11 +219,13 @@ func (g *gateway) pullDelivery(ctx context.Context, r *v.PullDeliveryRequest, as
 				rows = g.parkRows(tx.Snapshot(), j, name)
 			}
 			l, err := readLane(current.MustGet())
-			if err != nil || l.Generation == math.MaxUint64 {
-				return nil, gap()
+			if err != nil || l.Generation == math.MaxUint64 || !l.Halted && !g.soundLane(j, l, tail) {
+				damaged = gap()
+				continue
 			}
 			if l.Halted {
-				return nil, errLaneHalted
+				damaged = errLaneHalted
+				continue
 			}
 			if l.HandlerVersion != version || l.ContractID != r.GetContractId() {
 				return supersededDelivery(), nil
@@ -276,6 +284,9 @@ func (g *gateway) pullDelivery(ctx context.Context, r *v.PullDeliveryRequest, as
 				out.SetParkRoom(cellstate.Room(maxParked, l.Parked))
 			}
 			return out, err
+		}
+		if damaged != nil {
+			return nil, damaged
 		}
 		return v.PullDeliveryResponse_builder{Grant: &v.PullResponse{}}.Build(), nil
 	})
@@ -836,6 +847,9 @@ func (g *gateway) copyPositions(tx fdb.Transaction, r *v.StartSubscriberRequest,
 			}
 			continue
 		}
+		if g.damaged(j, raw, tail) {
+			return gap() // The audit has not halted it yet.
+		}
 		lanes[j].Checkpoint, lanes[j].Position, lanes[j].Start = source.Checkpoint, source.Position, source.Position
 		if source.Parked > 0 || source.Failed {
 			// This read conflicts with the deletion of a parked stream.
@@ -859,6 +873,8 @@ func (g *gateway) copyPositions(tx fdb.Transaction, r *v.StartSubscriberRequest,
 type subscriberLane struct {
 	lane
 	changed bool
+	// missing tells that no row is stored.
+	missing bool
 }
 
 // subscriberLanes conflict-reads every lane, with the missing ones unstarted,
@@ -892,7 +908,7 @@ func (g *gateway) subscriberLanes(tx fdb.Transaction, name string) ([]subscriber
 		if l.Unstarted || l.Halted {
 			l.Paused, l.HandlerVersion, l.Epoch = marker.GetPaused(), marker.GetHandlerVersion(), marker.GetGeneration()
 		}
-		lanes[j] = subscriberLane{lane: l}
+		lanes[j] = subscriberLane{lane: l, missing: raw == nil}
 	}
 	return lanes, control[1], nil
 }
@@ -915,9 +931,27 @@ func (g *gateway) startLanes(tx fdb.Transaction, name string, lanes []subscriber
 
 func (g *gateway) writeLanes(tx fdb.Transaction, name string, lanes []subscriberLane) {
 	for j, l := range lanes {
+		if l.changed && l.missing {
+			g.forgetDelivery(tx, j, name)
+		}
 		if l.changed {
 			tx.Set(g.key(j, "lane", name), encode(l.lane))
 		}
+	}
+}
+
+// forgetDelivery clears the failures, parked streams and inherited streams of a
+// subscriber on one shard. An operator who clears a lane leaves them behind.
+// They describe a position that is lost, so a new lane must not count them.
+// Steps stay, because their effects took place.
+func (g *gateway) forgetDelivery(tx fdb.Transaction, j int, name string) {
+	failing := cellstate.Failing(name)
+	tx.Clear(g.key(j, "state", failing))
+	tx.ClearRange(tupleChildren(g.key(j, "state", []byte(failing))))
+	for _, root := range []string{cellstate.ParkedRoot(name), cellstate.InheritedRoot(name)} {
+		// A long value goes on under the same key as a byte string.
+		tx.ClearRange(statePrefix(g.key(j, "state", root)))
+		tx.ClearRange(statePrefix(g.key(j, "state", []byte(root))))
 	}
 }
 

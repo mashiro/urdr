@@ -3,6 +3,7 @@ package urdr
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"slices"
 	"strings"
@@ -48,9 +49,10 @@ func (c *cause) recordCellStep(ctx context.Context, st store.Step) (store.Step, 
 }
 
 // recoverSteps finishes cleanup interrupted between a successful Ack and
-// ForgetSteps.
+// ForgetSteps. A shard whose lane is damaged keeps its steps for the operator.
 func (r *Reactor) recoverSteps(ctx context.Context) error {
 	cell := r.app.cell
+	var damaged error
 	for j := range cell.Shards() {
 		err := cellstate.Walk(ctx, cell, j, cellstate.StepRoot(r.name), func(e *v.StateEntry) error {
 			pos := cellstate.StepPosition(e.GetKey())
@@ -65,11 +67,13 @@ func (r *Reactor) recoverSteps(ctx context.Context) error {
 			}
 			return err
 		})
-		if err != nil {
-			return err
+		if connect.CodeOf(err) == connect.CodeDataLoss {
+			damaged = errors.Join(damaged, fmt.Errorf("shard %d: %w", j, err))
+		} else if err != nil {
+			return errors.Join(damaged, err)
 		}
 	}
-	return nil
+	return damaged
 }
 
 func (r *Reactor) applyCell(ctx context.Context, rec store.Record) (*cause, error) {

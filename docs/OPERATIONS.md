@@ -712,15 +712,18 @@ If an audit finds an inconsistent subscriber `lane` row, it marks only that
 subscriber's lane `Halted: true` so cell writes and unrelated subscribers
 keep running, while `Pull`, `RenewGrant`, `Ack`, and `Passed` for that
 subscriber and shard return `DataLoss`. The subscriber goes on with its
-other shards. `Migrate` and `Run` succeed. `App.Status` shows the subscriber
-as stopped.
+other shards. A worker that looks at every shard gets their events first, and
+`DataLoss` only when it finds none. A busy subscriber can therefore run
+without an error in the log. `Migrate` and `Run` succeed. `App.Status` shows
+the subscriber as stopped and `urdr.stopped` is 1, so alert on those.
 
-The halted lane counts as unread, so event deletion waits for it. It keeps
-the contract and handler version as far as the row was readable, and up to 4
-KiB of the damaged row in `Damaged`, base64-encoded. The contract of a View
-or Action also has its own record on shard zero. A damaged lane therefore
-never lets another contract, a skip or a handler version change through. To
-recover:
+The audit also checks where the lane started, because a wrong start could
+end a wait for an event that never arrived. The halted lane counts as unread,
+so event deletion waits for it. It keeps the contract and handler version as
+far as the row was readable, and up to 4 KiB of the damaged row in `Damaged`,
+base64-encoded. The contract of a View or Action also has its own record on
+shard zero. A damaged lane therefore never lets another contract, a skip or a
+handler version change through. To recover:
 
 1. Preserve the halted lane record and compare the subscriber's external
    receipts against the cell log.
@@ -734,7 +737,18 @@ for that shard alone. With `FromBeginning`, the default, the shard is
 delivered again from its first stored event, so the destination must still
 hold its receipts. With `FromNow`, the shard goes on after its newest event
 and the ones in between are never delivered. Check `WithStart` before you
-clear the lane. The pause and handler version stay.
+clear the lane. With `FromReactor`, the shard goes on where that reactor is
+at the time, with the streams it has parked. The pause and handler version
+stay.
+
+The new start also decides what a [command token](API.md#command-tokens)
+means for the shard. Until then `Await` waits. Afterwards it succeeds only
+for events that the subscriber got since. The start discards the failures,
+parked streams and skips of the former lane, so an event skipped before can
+be delivered again. A skip between the two steps fails with
+`FailedPrecondition`. Steps recorded for an event that was not acknowledged
+stay, and its next reaction does not run them again. After an acknowledged
+event, they are gone.
 
 Until that start, no worker receives a cleared shard of a View or Action,
 and its running processes report that the group is no longer registered. An

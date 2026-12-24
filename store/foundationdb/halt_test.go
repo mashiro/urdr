@@ -19,8 +19,8 @@ import (
 type haltCell struct {
 	*gateway
 	t *testing.T
-	// The position of the event and the token of its command, by shard.
-	positions, tokens [2]string
+	// The stream, the position of its event and the token, by shard.
+	ids, positions, tokens [2]string
 }
 
 func openHaltCell(t *testing.T) *haltCell {
@@ -42,7 +42,7 @@ func openHaltCell(t *testing.T) *haltCell {
 		if err != nil {
 			t.Fatal(err)
 		}
-		c.positions[j], c.tokens[j] = tokens.End(t, out.GetToken()), out.GetToken()
+		c.ids[j], c.positions[j], c.tokens[j] = id, tokens.End(t, out.GetToken()), out.GetToken()
 	}
 	c.audit()
 	return c
@@ -277,6 +277,135 @@ func TestClearedLaneStartsWhereItsRegistrationSays(t *testing.T) {
 				t.Errorf("the cleared shard = %v, %v, want nothing to read", d, err)
 			}
 		})
+	}
+}
+
+// A wrong start would tell a wait that the subscriber never gets an event, or
+// that it already did.
+func TestDamagedStartHaltsTheLane(t *testing.T) {
+	c := openHaltCell(t)
+	ctx := t.Context()
+	fromNow := true
+	if _, err := c.StartSubscriber(ctx, v.StartSubscriberRequest_builder{Subscriber: "mail", FromNow: &fromNow}.Build()); err != nil {
+		t.Fatal(err)
+	}
+	first := c.lane("mail")
+	out, err := c.CommitDecision(ctx, decision(c.ids[0], "k2", 1, 1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	second := tokens.End(t, out.GetToken())
+	d, err := c.pull(0, "mail", "", 0)
+	c.granted("the second event", d, err)
+	if _, err := c.Ack(ctx, v.AckRequest_builder{Subscriber: "mail", GrantId: d.GetGrant().GetGrantId()}.Build()); err != nil {
+		t.Fatal(err)
+	}
+	last := c.lane("mail")
+	if first.Start != c.positions[0] || last.Start != first.Start || last.Position != second {
+		t.Fatalf("the lane went from %+v to %+v", first, last)
+	}
+	passed := func() error {
+		_, err := c.Passed(ctx, v.PassedRequest_builder{Subscriber: "mail", Token: c.tokens[0]}.Build())
+		return err
+	}
+	for _, healthy := range []lane{first, last} {
+		c.set("mail", encode(healthy))
+		c.audit()
+		if l := c.lane("mail"); l.Halted || passed() != nil {
+			t.Errorf("a healthy lane was halted: %+v, %v", l, passed())
+		}
+	}
+	unread := first
+	unread.Checkpoint, unread.Position = 0, ""
+	for name, damage := range map[string]struct {
+		lane
+		start string
+	}{
+		"unreadable":           {last, "bad"},
+		"of another shard":     {last, c.positions[1]},
+		"after the checkpoint": {first, second},
+		"before any event":     {unread, first.Start},
+	} {
+		t.Run(name, func(t *testing.T) {
+			l := damage.lane
+			l.Start = damage.start
+			c.set("mail", encode(l))
+			c.want("Passed before the audit", passed(), connect.CodeDataLoss)
+			_, err := c.StartSubscriber(ctx, v.StartSubscriberRequest_builder{Subscriber: "copy", FromSubscriber: new("mail")}.Build())
+			c.want("a copy before the audit", err, connect.CodeDataLoss)
+			c.audit()
+			if l := c.lane("mail"); !l.Halted {
+				t.Errorf("the audit left %+v", l)
+			}
+			c.want("Passed after the audit", passed(), connect.CodeDataLoss)
+			_, err = c.StartSubscriber(ctx, v.StartSubscriberRequest_builder{Subscriber: "copy", FromSubscriber: new("mail")}.Build())
+			c.want("a copy after the audit", err, connect.CodeDataLoss)
+			if err := c.Check(ctx); err != nil {
+				t.Error("the Cell stopped:", err)
+			}
+		})
+	}
+}
+
+// A worker looks at every shard in one pull. Wherever it begins, a damaged lane
+// neither hides an event of another shard nor goes unnoticed.
+func TestPullGoesOnAfterADamagedLane(t *testing.T) {
+	fdbtest.RequireClusters(t)
+	const shards = 8
+	ctx := t.Context()
+	for damage, corrupt := range damages {
+		for _, audited := range []bool{false, true} {
+			t.Run(damage+" audited="+strconv.FormatBool(audited), func(t *testing.T) {
+				name := rand.Text()
+				g, err := openGateway("/tmp/4500.cluster", name, name, shards)
+				if err != nil {
+					t.Fatal(err)
+				}
+				c := &haltCell{gateway: g, t: t}
+				id := ""
+				for i := 0; id == "" || g.shard(store.StreamRef{Type: "cart", ID: id}) != 1; i++ {
+					id = strconv.Itoa(i)
+				}
+				contract := c.register("list", viewContract(1), 0)
+				c.set("list", corrupt(c.lane("list")))
+				c.audit()
+				if !audited {
+					c.set("list", corrupt(lane{Generation: 1, ContractID: contract}))
+				}
+				cursor := new(laneCursor)
+				g.turns.Store("list", cursor)
+				pull := func(start int, contract string) (*v.PullDeliveryResponse, error) {
+					cursor.turn.Store(uint64(start + shards - 1))
+					return c.pull(-1, "list", contract, 0)
+				}
+				for start := range shards {
+					for _, ready := range []bool{false, true} {
+						_, err := pull(start, contract)
+						c.want("an idle pull from shard "+strconv.Itoa(start), err, connect.CodeDataLoss)
+						version := uint64(2 * start)
+						if ready {
+							version++
+						}
+						if _, err := c.CommitDecision(ctx, decision(id, strconv.FormatUint(version, 10), version, 1)); err != nil {
+							t.Fatal(err)
+						}
+						cursor.firstReady.Store(ready)
+						d, err := pull(start, contract)
+						c.granted("a pull from shard "+strconv.Itoa(start), d, err)
+						if _, err := c.Ack(ctx, v.AckRequest_builder{Subscriber: "list", GrantId: d.GetGrant().GetGrantId()}.Build()); err != nil {
+							t.Fatal(err)
+						}
+					}
+					d, err := pull(start, "other")
+					c.superseded("a worker of another contract", d, err)
+				}
+				_, err = c.pull(0, "list", contract, 0)
+				c.want("a pull of the damaged shard", err, connect.CodeDataLoss)
+				if d, err := c.pull(1, "list", contract, 0); err != nil || d.GetGrant().GetGrantId() != "" {
+					t.Errorf("a pull of the other shard = %v, %v", d, err)
+				}
+			})
+		}
 	}
 }
 

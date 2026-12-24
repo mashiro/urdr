@@ -160,7 +160,9 @@ Each parked stream has one entry under the subscriber's failure key, with the
 first unread version, the failure and the next retry. The lane holds their
 number and the earliest retry, so a shard without one reads no more than the
 lane. Every change to an entry also writes the lane, and the conflict read of
-the lane covers both. A retry reads the events of its stream through the
+the lane covers both. The transaction that creates a lane clears the entries
+of a former one, which an operator may have [cleared](OPERATIONS.md#recovering-from-an-isolated-subscriber-lane-halt).
+A retry reads the events of its stream through the
 stream index, not by scanning the shard. Progress reads the entries only of
 shards with parked streams.
 
