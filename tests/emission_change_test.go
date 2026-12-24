@@ -198,6 +198,28 @@ func emailChanged(id string, permit *v.EmissionPermit) *v.CommitDecisionRequest 
 		Events: []*v.DecidedEvent{v.DecidedEvent_builder{EventCase: "email_changed", EventNumber: 99, Data: data}.Build()}}.Build()
 }
 
+// extendAccountEvents registers field 99 as a later release would.
+func extendAccountEvents(t *testing.T, cell urdr.Cell) *v.EmissionPermit {
+	t.Helper()
+	ctx := t.Context()
+	at, err := cell.ReadEmission(ctx, &v.ReadEmissionRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	later := proto.CloneOf(at.GetContract())
+	for _, typ := range later.GetTypes() {
+		if typ.GetStreamType() == "account" {
+			typ.SetCases(append(typ.GetCases(), v.EmissionCase_builder{Number: 99, Name: "email_changed"}.Build()))
+		}
+	}
+	out, err := cell.ExtendEmission(ctx, v.ExtendEmissionRequest_builder{SourceEpoch: at.GetSourceEpoch(), Declared: later}.Build())
+	if err != nil {
+		t.Fatal(err)
+	}
+	permits := emission.Permits(at.GetSourceEpoch(), out.GetState(), later)
+	return permits["account"]
+}
+
 // A release that went back does not know a case that a later one has stored. It
 // cannot tell which values that case claims, and closes nothing.
 func TestRebuildNeedsEveryCaseOfTheContract(t *testing.T) {
@@ -205,28 +227,14 @@ func TestRebuildNeedsEveryCaseOfTheContract(t *testing.T) {
 		ctx := awaitCtx(t)
 		old := open(nil)
 		old.migrate(t)
-		at, err := old.cell.ReadEmission(ctx, &v.ReadEmissionRequest{})
-		if err != nil {
-			t.Fatal(err)
-		}
-		later := proto.CloneOf(at.GetContract())
-		for _, typ := range later.GetTypes() {
-			if typ.GetStreamType() == "account" {
-				typ.SetCases(append(typ.GetCases(), v.EmissionCase_builder{Number: 99, Name: "email_changed"}.Build()))
-			}
-		}
-		out, err := old.cell.ExtendEmission(ctx, v.ExtendEmissionRequest_builder{SourceEpoch: at.GetSourceEpoch(), Declared: later}.Build())
-		if err != nil {
-			t.Fatal(err)
-		}
-		permits := emission.Permits(at.GetSourceEpoch(), out.GetState(), later)
-		if _, err := old.cell.CommitDecision(ctx, emailChanged("later", permits["account"])); err != nil {
+		permit := extendAccountEvents(t, old.cell)
+		if _, err := old.cell.CommitDecision(ctx, emailChanged("later", permit)); err != nil {
 			t.Fatal(err)
 		}
 
 		next := open(nil)
 		next.emails()
-		_, err = next.app.BeginEmissionChange(ctx, "emails")
+		_, err := next.app.BeginEmissionChange(ctx, "emails")
 		wantCode(t, err, connect.CodeFailedPrecondition)
 		if !strings.Contains(err.Error(), `"email_changed"`) {
 			t.Error("the error does not name the case:", err)

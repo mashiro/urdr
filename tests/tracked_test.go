@@ -1236,41 +1236,31 @@ func TestACandidatesTroubleStaysItsOwn(t *testing.T) {
 	}
 }
 
-// newerCase stores what a later release writes: a case that this one lacks.
-type newerCase struct {
-	urdr.Cell
-	on atomic.Bool
-	// name is the stored name of the case.
-	name string
-}
-
-func (c *newerCase) CommitDecision(ctx context.Context, r *urdrv1.CommitDecisionRequest) (*urdrv1.CommitDecisionResponse, error) {
-	if c.on.Load() {
-		for _, e := range r.GetEvents() {
-			e.SetData([]byte{0x9a, 0x06, 0x00}) // field 99, an empty message
-			e.SetEventCase(c.name)
-		}
-	}
-	return c.Cell.CommitDecision(ctx, r)
-}
-
-func (c *newerCase) put(t *testing.T, p *trackedProcess, id string) string {
+func storeNewerCase(t *testing.T, cell urdr.Cell, id string, permit *urdrv1.EmissionPermit) string {
 	t.Helper()
-	c.on.Store(true)
-	defer c.on.Store(false)
-	return p.put(t, id, 1)
+	req := emailChanged(id, permit)
+	if permit == nil {
+		// A historical writer used a known name for an unknown field.
+		// Only a Cell without an emission contract accepts it.
+		req.GetEvents()[0].SetEventCase("deposited")
+	}
+	out, err := cell.CommitDecision(t.Context(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out.GetToken()
 }
 
 func TestANewerCaseIsNoTargetOfOtherCases(t *testing.T) {
 	t.Parallel()
 	overBoth(t, func(t *testing.T, cell urdr.Cell) {
 		b := newBooks(t)
-		later := &newerCase{Cell: cell, name: "refunded"}
-		p := process(b, later, "v1", nil).migrated(t)
-		token := later.put(t, p, "1")
+		p := process(b, cell, "v1", nil).migrated(t)
+		permit := extendAccountEvents(t, cell)
+		token := storeNewerCase(t, cell, "1", permit)
 		// More than the streams that a shard may leave behind.
 		for i := range 40 {
-			later.put(t, p, fmt.Sprint("newer", i))
+			storeNewerCase(t, cell, fmt.Sprint("newer", i), permit)
 		}
 		urdrtest.Run(t, p.app)
 		p.wantList(t, "1", p.put(t, "1", 5), 5)
@@ -1290,16 +1280,23 @@ func TestANewerCaseWaitsForItsReaders(t *testing.T) {
 		options []urdr.ProjectOption[*testv1.AccountEvent]
 		upcast  bool
 	}{
-		"every case":                     {"refunded", nil, false},
-		"an upcaster could convert it":   {"refunded", movements(), true},
+		"every case":                     {"email_changed", nil, false},
+		"an upcaster could convert it":   {"email_changed", movements(), true},
 		"the stored name is a known one": {"deposited", movements(), false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			_, open := testStore(t)
 			b := newBooks(t)
-			later := &newerCase{Cell: open(), name: c.stored}
-			f := newFixtureFor(nil, func() urdr.Cell { return later })
+			cell := open()
+			if err := cell.Migrate(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			var token string
+			if c.stored == "deposited" {
+				token = storeNewerCase(t, cell, "1", nil)
+			}
+			f := newFixtureFor(nil, func() urdr.Cell { return cell })
 			view := urdr.NewTrackedView(f.app, "ledger", "v1", b, urdr.WithMaxBackoff(50*time.Millisecond))
 			if c.upcast {
 				f.accounts.Upcast("cents", depositsInCents)
@@ -1307,7 +1304,9 @@ func TestANewerCaseWaitsForItsReaders(t *testing.T) {
 			urdr.ProjectBatch(view, f.accounts, applyTo("v1"), c.options...)
 			p := &trackedProcess{fixture: f, books: b, view: view, query: urdr.AppliedQuery(view, (*testv1.ListLedgerRequest).GetAfter, readFrom("v1"))}
 			p.migrated(t)
-			token := later.put(t, p, "1")
+			if token == "" {
+				token = storeNewerCase(t, cell, "1", extendAccountEvents(t, cell))
+			}
 			urdrtest.Run(t, f.app)
 			wantFailure(t, view)
 			_, err := view.Applied(t.Context(), token)
