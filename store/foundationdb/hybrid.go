@@ -2,7 +2,6 @@ package foundationdb
 
 import (
 	"bytes"
-	"crypto/sha256"
 	"encoding/binary"
 	"math"
 	"sync/atomic"
@@ -117,18 +116,6 @@ func (g *gateway) positions(tx fdb.ReadTransaction, ref store.StreamRef, after u
 	return result, nil
 }
 
-func checkedBody(data []byte) []byte {
-	if len(data) < sha256.Size {
-		return nil
-	}
-	body := data[sha256.Size:]
-	hash := sha256.Sum256(body)
-	if !bytes.Equal(hash[:], data[:sha256.Size]) {
-		return nil
-	}
-	return body
-}
-
 func (g *gateway) blockPage(tx fdb.ReadTransaction, ref store.StreamRef, after, through uint64, raw []byte, prefetch func() map[uint64]*v.ClusterRecord, limit int) (*v.ReadHistoryResponse, error) {
 	stamps, err := g.positions(tx, ref, after, int(min(uint64(limit), through-after)), raw)
 	if err != nil {
@@ -160,10 +147,11 @@ func (g *gateway) blockPage(tx fdb.ReadTransaction, ref store.StreamRef, after, 
 			continue
 		}
 		rec := new(v.ClusterRecord)
-		if proto.Unmarshal(checkedBody(f.MustGet()), rec) != nil || !rec.HasEvent() || rec.GetPosition() != "" || streamRef(rec) != ref || rec.GetVersion() != after+uint64(i)+1 {
+		epoch, ok := decodeEvent(f.MustGet(), rec)
+		if !ok || streamRef(rec) != ref || rec.GetVersion() != after+uint64(i)+1 {
 			return nil, gap()
 		}
-		if err := g.checkEpoch(j, stamps[i].Bytes(), rec); err != nil {
+		if err := g.checkEpoch(j, stamps[i].Bytes(), epoch); err != nil {
 			return nil, err
 		}
 		rec.SetPosition(g.position(j, stamps[i].Bytes()))

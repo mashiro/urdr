@@ -138,7 +138,7 @@ reverse entry in the same transaction. Conflicting claims force a retry.
 A committed page leaves the next page at the front of the range. A watch
 on the wake counter suppresses idle database transactions.
 
-Cell state uses the shard prefix of layout 25. Timer entries and their
+Cell state uses the shard prefix of layout 26. Timer entries and their
 due indexes share the shard selected by the timer name. Steps and
 failures live on the event shard. A pause or resume updates the subscriber
 lanes and writes one generation marker and one audit entry on shard zero.
@@ -225,9 +225,21 @@ clears the high bit. Audits count these tombstones and reject missing
 or misplaced ones. Replay and delivery advance across them without
 passing them to handlers. Repeat an interrupted deletion to finish it.
 
+## Stored events
+
+A log row holds the hash of its other bytes, the epoch of the commit and the
+event. This format belongs to the adapter. The epoch is not part of the record
+that a client gets, which has it only inside the opaque position. Every read,
+replay, delivery and deletion, the audit and `Inspect` compare the stored epoch
+with the one that the domain's history has for the row's place in the log. A row
+without an epoch, with a damaged one or with the one of another place returns
+`DataLoss`, and the audit then halts the domain. An epoch that the process does
+not know returns `FailedPrecondition`, because the process can be from before a
+restore. In an isolated domain `Inspect` reports it as damage of the `log`.
+
 ## Write and delivery limits
 
-Open atomically binds layout 25, a durable source ID and 1–256 shards to the
+Open atomically binds layout 26, a durable source ID and 1–256 shards to the
 domain. It also stores the domain's epochs and the key that signs [command
 tokens](API.md#command-tokens). Every query and every write reads the current
 epoch, beside its other reads and at the same read version. That is one key of the
@@ -237,7 +249,7 @@ conflicts with a [restore](OPERATIONS.md#restoring-a-foundationdb-domain) that
 starts another one, also when it reuses an earlier read version. Changing the source or shard count fails on
 reopen. Adding a stream type with `urdr.NewStream` leaves the binding
 unchanged. Use a fresh domain and source for a new layout. There is no
-migration from layout 24 or earlier and no live resharding. Names and IDs must
+migration from layout 25 or earlier and no live resharding. Names and IDs must
 be nonempty UTF-8 of at most 512 bytes without NUL. If a previous build stored
 stream IDs containing NUL, rebuild the data in a fresh domain with valid IDs
 before upgrading. Such records fail delivery validation and can halt the domain

@@ -231,7 +231,7 @@ to inspect the entire log.
 
 Upgrade every HTTP Cell server and process with direct database access
 before registering Views or Actions. Older workers may ignore contract
-checks. Use a fresh FoundationDB domain and source for layout 25. On
+checks. Use a fresh FoundationDB domain and source for layout 26. On
 PostgreSQL, start with a new database. Existing reactor names cannot be
 reused for fixed groups.
 

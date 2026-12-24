@@ -834,22 +834,37 @@ func TestInspectFindsDamage(t *testing.T) {
 	logs := func(tx fdb.Transaction, j int) []fdb.KeyValue {
 		return tx.GetRange(tupleRange(g.key(j, "log")), fdb.RangeOptions{}).GetSliceOrPanic()
 	}
+	// recorded is the first row of the log with another epoch.
+	recorded := func(tx fdb.Transaction, epoch string) []byte {
+		rec := new(v.ClusterRecord)
+		if _, ok := decodeEvent(logs(tx, j)[0].Value, rec); !ok {
+			panic("no event")
+		}
+		raw, err := encodeEvent(epoch, rec)
+		if err != nil {
+			panic(err)
+		}
+		return raw
+	}
 	for want, damage := range map[string]func(fdb.Transaction){
 		"":        func(tx fdb.Transaction) {},
 		"log":     func(tx fdb.Transaction) { rows := logs(tx, j); tx.Set(rows[0].Key, []byte("bad")) },
 		"log row": func(tx fdb.Transaction) { rows := logs(tx, j); tx.Clear(rows[len(rows)-1].Key) },
 		"log epoch": func(tx fdb.Transaction) {
-			rows, rec := logs(tx, j), new(v.ClusterRecord)
-			if err := proto.Unmarshal(checkedBody(rows[0].Value), rec); err != nil {
-				panic(err)
-			}
-			rec.SetStoredEpoch("another")
-			raw, err := proto.Marshal(rec)
+			tx.Set(logs(tx, j)[0].Key, recorded(tx, "another"))
+		},
+		// The restore starts this epoch after every event of the backup.
+		"log epoch of now": func(tx fdb.Transaction) {
+			id, err := decodeIdentity(tx.Get(identityKey(s.domain)).MustGet())
 			if err != nil {
 				panic(err)
 			}
-			hash := sha256.Sum256(raw)
-			tx.Set(rows[0].Key, append(hash[:], raw...))
+			tx.Set(logs(tx, j)[0].Key, recorded(tx, id.epoch))
+		},
+		"log epoch missing": func(tx fdb.Transaction) {
+			row := logs(tx, j)[0]
+			body := row.Value[sha256.Size:]
+			tx.Set(row.Key, sealed([]byte{0}, body[1+int(body[0]):]))
 		},
 		"log count": func(tx fdb.Transaction) { tx.Clear(g.key(j, "counter")) },
 		"streams":   func(tx fdb.Transaction) { tx.Set(g.streamKey("head", ref), []byte("bad")) },

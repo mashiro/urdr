@@ -74,9 +74,6 @@ message ClusterRecord {
   string correlation_id = 10;
   string actor = 11;
   string trace_parent = 12;
-  // The epoch of the commit, only in an event that FoundationDB stores.
-  // The position tells it to clients.
-  string stored_epoch = 40;
 }
 
 message DecidedEvent {

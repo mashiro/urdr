@@ -55,7 +55,7 @@ run_suite() {
             TestSlowIsolate TestRestoreWakesPolls TestStalePollOfALeasedShard TestAStaleProcessKeepsOutcomes
             TestInspectChecksBothStreams TestOutcomeLimitOfAPair TestIsolateWithDamagedControl
             TestIsolateWithADamagedName TestIsolateWithALostMarker TestGenerations
-            TestReplayNeedsBothStreams
+            TestReplayNeedsBothStreams TestReadersCheckTheStoredEpoch TestEventLimit
             FuzzFoundationDBCell)
     fi
     echo "Testing $1"

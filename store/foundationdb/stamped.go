@@ -20,7 +20,6 @@ import (
 	"github.com/mashiro/urdr/internal/cellstate"
 	"github.com/mashiro/urdr/internal/commandtoken"
 	"github.com/mashiro/urdr/store"
-	"google.golang.org/protobuf/proto"
 )
 
 const (
@@ -74,8 +73,7 @@ func (g *gateway) stageRecord(tx fdb.Transaction, j int, ordinal uint16, data []
 	if err != nil {
 		return err
 	}
-	hash := sha256.Sum256(data)
-	tx.SetVersionstampedKey(fdb.Key(key), append(hash[:], data...))
+	tx.SetVersionstampedKey(fdb.Key(key), data)
 	return nil
 }
 
@@ -245,11 +243,11 @@ func (g *gateway) decodeLogRow(j int, prefix fdb.Key, row fdb.KeyValue, rec *v.C
 	if isTombstone(row.Key, row.Value) {
 		return decodeStamp(suffix[1:]), nil
 	}
-	row.Value = checkedBody(row.Value)
-	if proto.Unmarshal(row.Value, rec) != nil || !rec.HasEvent() || !validStream(streamRef(rec)) || g.shard(streamRef(rec)) != j || rec.GetVersion() == 0 || rec.GetPosition() != "" {
+	epoch, ok := decodeEvent(row.Value, rec)
+	if !ok || !validStream(streamRef(rec)) || g.shard(streamRef(rec)) != j || rec.GetVersion() == 0 {
 		return tuple.Versionstamp{}, gap()
 	}
-	return decodeStamp(suffix[1:]), g.checkEpoch(j, suffix[1:], rec)
+	return decodeStamp(suffix[1:]), g.checkEpoch(j, suffix[1:], epoch)
 }
 
 func (g *gateway) auditKey() fdb.Key { return tuple.Tuple{"audit", g.domain, g.source}.Pack() }
@@ -884,14 +882,13 @@ func (g *gateway) stageStamped(tx fdb.Transaction, j int, r *v.CommitDecisionReq
 			Actor:          r.GetActor(),
 			TraceParent:    r.GetTraceParent(),
 			Event:          event,
-			StoredEpoch:    g.log.Epoch(),
 		}.Build()
-		data, err := proto.Marshal(rec)
-		if size := len(data) + 32; size > maxValue {
-			return nil, connect.Errorf(connect.CodeInvalidArgument, "stored event size %d bytes exceeds limit %d", size, maxValue)
-		}
+		data, err := encodeEvent(g.log.Epoch(), rec)
 		if err != nil {
-			return nil, invalid()
+			return nil, err
+		}
+		if size := len(data); size > maxValue {
+			return nil, connect.Errorf(connect.CodeInvalidArgument, "stored event size %d bytes exceeds limit %d", size, maxValue)
 		}
 		if err := g.stageRecord(tx, j, base+uint16(i), data); err != nil {
 			return nil, err

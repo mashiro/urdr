@@ -35,7 +35,7 @@ func TestLayoutRejectsOlderBindings(t *testing.T) {
 		t.Fatal(err)
 	}
 	layout, _, _ := binding(g.domain, g.source, g.shards)
-	for _, version := range []int{18, 20, 21, 23} {
+	for _, version := range []int{18, 20, 21, 23, 25} {
 		_, err = g.db.Transact(func(tx fdb.Transaction) (any, error) {
 			tx.Set(layout, tuple.Tuple{version, g.source, g.shards}.Pack())
 			return nil, nil

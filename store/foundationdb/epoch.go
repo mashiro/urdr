@@ -167,16 +167,13 @@ func read[T any](ctx context.Context, g *gateway, fn func(fdb.ReadTransaction) (
 	})
 }
 
-// checkEpoch compares the epoch stored with an event to the place of the event,
-// and removes it from the record. The position tells it to clients.
-func (g *gateway) checkEpoch(j int, stamp []byte, rec *v.ClusterRecord) error {
-	epoch := rec.GetStoredEpoch()
-	rec.SetStoredEpoch("")
+// checkEpoch compares the epoch stored with an event to the place of the event.
+func (g *gateway) checkEpoch(j int, stamp []byte, epoch string) error {
 	want, ok := g.log.EpochAt(localStamp(j, stamp))
 	if ok && epoch == want {
 		return nil
 	}
-	if epoch != "" && !g.log.History().Has(epoch) {
+	if !g.log.History().Has(epoch) {
 		if g.inspecting {
 			// Nothing commits in an isolated domain, so no newer epoch did it.
 			return damage("shard %d has an event of the unknown epoch %q", j, epoch)
