@@ -160,17 +160,6 @@ type Metadata struct {
 	Origin
 }
 
-// Progress reports aggregate follower lag across all shards.
-type Progress struct {
-	// TotalEvents is the sum of events passed across all shards.
-	TotalEvents uint64
-	// Behind counts events not yet passed across all shards.
-	Behind uint64
-	// Oldest is the RecordedAt of the oldest unread event across all shards,
-	// or zero when caught up.
-	Oldest time.Time
-}
-
 // Activity summarizes recent events stored in the cluster.
 type Activity struct {
 	// TotalEvents is the sum of all shard sequence counters.
