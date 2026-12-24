@@ -91,9 +91,14 @@ Where tests go:
 - Behavior every Cell or publisher shares goes in `celltest` or
   `publish/publishtest`. Application-level cases go in `tests/`, which
   runs unchanged on PostgreSQL, memory and FoundationDB.
-- When changing how commands commit, grants move or stamps are ordered,
-  update the matching [Quint models](proofs/README.md) and their fault
-  cases in the same change. Keep Quint as the only model source.
+- Start protocol changes with [Quint](proofs/README.md), following
+  [the verification order](docs/design/EVIDENCE.md#5-order-of-verification-during-implementation).
+  Before writing Go tests or implementation, define the transitions and
+  invariants, check the normal model and remove each safeguard in turn.
+  Confirm that each fault produces the intended counterexample. Then
+  reproduce it with a failing Go test, implement the fix and refactor.
+  Keep the model, fault cases and Go changes together. Quint is the only
+  model source.
 - Do not add a check that neither `mise run check` nor CI runs.
 - Wait for background work with `urdrtest.Run` and `urdrtest.Settle`, not
   with sleeps.
