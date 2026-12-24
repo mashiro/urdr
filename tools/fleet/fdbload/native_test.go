@@ -122,6 +122,9 @@ func TestNative(t *testing.T) {
 		var out bytes.Buffer
 		d := driver{stage: name, apps: "127.0.0.1:18401,127.0.0.1:18401", rates: rates, status: t.TempDir(), fdbcli: "fdbcli",
 			lanes: lanes, seed: seed, base: base, warm: 50, window: time.Second, settle: 40 * time.Second, drain: 20 * time.Second, chunk: 3 * time.Second, out: &out}
+		if name == "D" {
+			d.carts = 1
+		}
 		if err := d.run(ctx, file, db); err != nil {
 			t.Fatal(name, err, out.String())
 		}
@@ -177,10 +180,20 @@ func TestNative(t *testing.T) {
 		t.Fatal(out)
 	}
 	answered = audit.Confirmed
+	// Simulate a lost answer in the preceding window. Select an operation
+	// with no replay, so only its saved decision can resolve it.
+	tag, err := db.Exec(ctx, "UPDATE attempts SET position='', version=0, response='unanswered',failure='lost answer' WHERE attempt=(SELECT min(attempt) FROM attempts WHERE stage='C' AND NOT skipped GROUP BY command HAVING count(*)=1 LIMIT 1)")
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatal(tag, err)
+	}
 	out, _ = stage("D", 0, over, 8, "50")
 	ok, _ = windows(t, out, 50)
-	if results(t, out, "GATE", &gate) != 1 || results(t, out, "AUDIT", &audit) != 1 || audit.Confirmed != answered+gate.Commands+ok || audit.Lost+audit.Invalid != 0 {
+	if results(t, out, "GATE", &gate) != 1 || results(t, out, "AUDIT", &audit) != 1 || audit.Unanswered != 1 || audit.Confirmed != answered+gate.Commands+ok || audit.Lost+audit.Invalid != 0 {
 		t.Fatal(out)
+	}
+	var version, units int
+	if err := db.QueryRow(ctx, "SELECT version, units FROM totals WHERE cart=$1", drive.ID(0)).Scan(&version, &units); err != nil || version < 2 || units != 2*version {
+		t.Fatalf("repeated updates: version %d, units %d, err %v", version, units, err)
 	}
 	cancel()
 	for range 2 {
@@ -192,16 +205,16 @@ func TestNative(t *testing.T) {
 
 type stalledWarmupClient struct{ rpc.LoadServiceClient }
 
-func (stalledWarmupClient) AddItem(context.Context, *load.AddItemRequest) (*load.AddItemResponse, error) {
+func (stalledWarmupClient) AddItem(_ context.Context, r *load.AddItemRequest) (*load.AddItemResponse, error) {
 	time.Sleep(3 * time.Second)
-	issuer := commandtoken.NewIssuer("source", "epoch", make([]byte, 16))
-	event := commandtoken.Appended(store.StreamRef{Type: "cart", ID: "id"}, 1, 1, store.Position{Source: "source", Epoch: "epoch", Key: "key"}.String())
+	issuer := commandtoken.NewIssuer(source, "epoch", make([]byte, 16))
+	event := commandtoken.Appended(store.StreamRef{Type: "cart", ID: r.GetCartId()}, 1, 1, store.Position{Source: source, Epoch: "epoch", Key: "key"}.String())
 	return load.AddItemResponse_builder{Version: 1, Token: issuer.Issue(issuer.Epoch(), time.Now().Add(time.Hour), event)}.Build(), nil
 }
 
 func TestWarmupExcludesUnsentCommands(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		d := driver{lanes: 1, warm: 1, settle: time.Second, chunk: 3 * time.Second, sent: map[string]string{}, clients: []rpc.LoadServiceClient{stalledWarmupClient{}}}
+		d := driver{lanes: 1, warm: 1, settle: time.Second, chunk: 3 * time.Second, source: source, epoch: "epoch", sent: map[operation]event{}, clients: []rpc.LoadServiceClient{stalledWarmupClient{}}}
 		gate, err := d.warmup(t.Context(), "")
 		if err != nil || gate.Failed != 0 || gate.Commands != 1 || gate.Unsent != 2 || len(d.sent) != 1 || d.next != 3 {
 			t.Fatalf("gate %+v, answered %d, next %d: %v", gate, len(d.sent), d.next, err)

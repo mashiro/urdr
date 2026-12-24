@@ -198,7 +198,7 @@ func (g *gateway) passFailure(tx fdb.Transaction, name string, j int, l *lane) e
 // held counts the parked streams and their unread events, and dates the oldest
 // if there is one. The versions of a stream count its events, so a long backlog
 // costs a few reads.
-func (g *gateway) held(tx fdb.ReadTransaction, j int, name string, l lane) (streams int, n uint64, oldest time.Time, err error) {
+func (g *gateway) held(tx fdb.ReadTransaction, j int, name string, l lane, visit func(*v.ClusterRecord)) (streams int, n uint64, oldest time.Time, err error) {
 	parks, err := g.parks(tx, j, g.parkRows(tx, j, name))
 	if err != nil {
 		return 0, 0, time.Time{}, err
@@ -211,6 +211,9 @@ func (g *gateway) held(tx fdb.ReadTransaction, j int, name string, l lane) (stre
 		first, _, err := g.heldPage(tx, j, l, ref, next, 1)
 		if err != nil {
 			return err
+		}
+		if visit != nil {
+			visit(first[0])
 		}
 		if at := time.UnixMicro(first[0].GetRecordedMicros()); oldest.IsZero() || at.Before(oldest) {
 			oldest = at

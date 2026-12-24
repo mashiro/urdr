@@ -147,9 +147,12 @@ The [Quint models](../../proofs/README.md) check separate assumptions.
 
 ## 4. Measurement and acceptance
 
-- [ ] [Measurement §4.1](EVIDENCE.md#measurement). Reconcile each attempt,
-  decision, log event and external receipt. Check every shard and unresolved
-  park through the final cut. Test repeated writes to the same cart.
+- [x] [Measurement §4.1](EVIDENCE.md#41-fix-the-load-generator-first). The
+  [driver](../../tools/fleet/fdbload/drive.go) records attempts separately
+  from decisions, checks the delivery cut on each shard and
+  [compares events with business updates](../../tools/fleet/fdbload/audit.go).
+  [Native tests](../../tools/fleet/fdbload/native_test.go) include a hot cart
+  and a lost answer. A request without a decision stays unconfirmed.
 - [ ] [Measurement §4.2](EVIDENCE.md#42-what-to-change-one-at-a-time).
   Compare control reads, delivery strategies, hot targets, unique claims,
   outage recovery and capacity changes independently. Record limits,

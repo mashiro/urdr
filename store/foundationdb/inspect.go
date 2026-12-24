@@ -19,8 +19,11 @@ import (
 // Inspector exposes diagnostics on a local FoundationDB cell.
 type Inspector interface {
 	Auditor
-	// Progress returns the event and acknowledgement counts for a subscriber.
-	Progress(subscriber string) (events, acknowledged uint64, err error)
+	// Progress reads the entire subscriber at one read version.
+	Progress(context.Context, string) ([]ShardProgress, error)
+	// DecisionEvents reads the log events of single-event commands. A nil
+	// entry means the outcome was absent at the time of the read.
+	DecisionEvents(context.Context, []PlacementSample) ([]*v.ClusterRecord, error)
 	// Placement returns the boundary count and key counts by category and storage team.
 	Placement(context.Context, string, []PlacementSample) (int, map[string]map[string]int, error)
 }
@@ -80,7 +83,7 @@ func (g *gateway) SubscriberProgress(ctx context.Context, names []string) ([]urd
 				unplaced = unplaced || !l.placed()
 				acked += l.Checkpoint
 				if l.Parked > 0 {
-					streams, held, oldest, err := g.held(tx, j, name, l)
+					streams, held, oldest, err := g.held(tx, j, name, l, nil)
 					if err != nil {
 						return nil, err
 					}
@@ -141,34 +144,128 @@ func (g *gateway) SubscriberProgress(ctx context.Context, names []string) ([]urd
 	return *out, nil
 }
 
-// Progress reads all shard counters and subscriber checkpoints at one read version.
-func (g *gateway) Progress(name string) (uint64, uint64, error) {
-	totals, err := read(context.Background(), g, func(tx fdb.ReadTransaction) (*[2]uint64, error) {
+// ShardProgress describes a fixed end of one shard and the work up to it.
+type ShardProgress struct {
+	Committed, Acked uint64
+	Blocked          bool
+	Oldest           string
+	RecordedMicros   int64
+}
+
+func (s *ShardProgress) pending(r *v.ClusterRecord) {
+	if s.Oldest == "" || s.RecordedMicros > r.GetRecordedMicros() {
+		s.Oldest, s.RecordedMicros = r.GetPosition(), r.GetRecordedMicros()
+	}
+}
+
+// Progress subtracts parked events even when the checkpoint reached the end.
+func (g *gateway) Progress(ctx context.Context, name string) ([]ShardProgress, error) {
+	out, err := read(ctx, g, func(tx fdb.ReadTransaction) (*[]ShardProgress, error) {
 		tails := make([]fdb.FutureByteSlice, g.shards)
 		lanes := make([]fdb.FutureByteSlice, g.shards)
 		for j := range g.shards {
 			tails[j] = tx.Get(g.key(j, "counter"))
 			lanes[j] = tx.Get(g.key(j, "lane", name))
 		}
-		var totals [2]uint64
+		progress := make([]ShardProgress, g.shards)
 		for j := range g.shards {
 			n, err := g.total(tails[j].MustGet())
 			if err != nil {
 				return nil, err
 			}
 			l, err := readLane(lanes[j].MustGet())
-			if err != nil || !g.validLane(l, n) {
+			if err != nil || !g.soundLane(j, l, n) || l.Halted {
 				return nil, gap()
 			}
-			totals[0] += n
-			totals[1] += l.Checkpoint
+			p := &progress[j]
+			p.Committed, p.Acked = n, l.Checkpoint
+			p.Blocked = !l.placed() || l.Active != nil || l.Failed || len(l.Effects) != 0
+			if l.Parked > 0 {
+				_, held, _, err := g.held(tx, j, name, l, p.pending)
+				if err != nil {
+					return nil, err
+				}
+				if held > p.Acked {
+					return nil, gap()
+				}
+				p.Acked -= held
+			}
+			if n > l.Checkpoint {
+				first, err := g.stampedPage(tx, j, l.Position, 1, false)
+				if err != nil {
+					return nil, err
+				}
+				if len(first) != 1 {
+					return nil, gap()
+				}
+				p.pending(first[0])
+			}
 		}
-		return &totals, nil
+		return &progress, nil
 	})
 	if err != nil {
-		return 0, 0, err
+		return nil, err
 	}
-	return totals[0], totals[1], nil
+	return *out, nil
+}
+
+// DecisionEvents verifies the stored decision and the actual event at its
+// stamp together. Fleet uses a fresh domain without deletion or collection.
+func (g *gateway) DecisionEvents(ctx context.Context, samples []PlacementSample) ([]*v.ClusterRecord, error) {
+	out, err := read(ctx, g, func(tx fdb.ReadTransaction) (*[]*v.ClusterRecord, error) {
+		reads := make([]fdb.FutureByteSlice, len(samples))
+		for i, s := range samples {
+			reads[i] = tx.Get(g.streamKey("outcome", s.Ref, s.CommandID))
+		}
+		parts := make([]outcomePart, len(samples))
+		keys := make([]fdb.Key, len(samples))
+		for i, s := range samples {
+			raw := reads[i].MustGet()
+			if raw == nil {
+				continue
+			}
+			o, err := parseOutcome(raw)
+			if err != nil {
+				return nil, err
+			}
+			if o.counts != [2]uint16{1, 0} || o.epoch != g.log.Epoch() {
+				return nil, gap()
+			}
+			ps, err := o.parts(s.Ref)
+			if err != nil || len(ps) != 1 {
+				return nil, gap()
+			}
+			parts[i] = ps[0]
+			keys[i] = g.key(g.shard(s.Ref), "log", ps[0].stamp)
+			reads[i] = tx.Get(keys[i])
+		}
+		events := make([]*v.ClusterRecord, len(samples))
+		for i, k := range keys {
+			if k == nil {
+				continue
+			}
+			r := new(v.ClusterRecord)
+			p := parts[i]
+			j := g.shard(p.ref)
+			raw := reads[i].MustGet()
+			if raw == nil {
+				return nil, gap()
+			}
+			if _, err := g.decodeLogRow(j, g.key(j, "log"), fdb.KeyValue{Key: k, Value: raw}, r); err != nil {
+				return nil, err
+			}
+			if !r.HasEvent() || streamRef(r) != p.ref || r.GetVersion() != p.version {
+				return nil, gap()
+			}
+			r.SetPosition(g.position(j, p.stamp.Bytes()))
+			events[i] = r
+		}
+		return &events, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return *out, nil
 }
 
 // Placement reports the teams holding sampled decisions and the keys written

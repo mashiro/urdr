@@ -172,6 +172,14 @@ Lanes-normal 2510 relied goesOn
 Lanes-park relied
 Lanes-snapshot relied
 Lanes-tracked goesOn
+LoadAudit-cart independent
+LoadAudit-checkpoint caught
+LoadAudit-count matched
+LoadAudit-duplicate once
+LoadAudit-epoch original
+LoadAudit-normal 50 original separate independent once matched decided caught
+LoadAudit-open decided
+LoadAudit-retry separate
 Omissions-early intent
 Omissions-erase winner
 Omissions-late winner

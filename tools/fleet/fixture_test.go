@@ -94,13 +94,14 @@ func TestVerify(t *testing.T) {
 		t.Fatal(r, err)
 	}
 	for name, bad := range map[string]string{
-		"missing stage": driverLog(f, 1),
-		"lost receipt":  strings.Replace(log, `"Lost":0`, `"Lost":1`, 1),
-		"unconfirmed":   log[:strings.LastIndex(log, "AUDIT B ")] + "AUDIT B \"unconfirmed\"\n",
-		"unsettled":     strings.Replace(log, `"Settled":true`, `"Settled":false`, 1),
-		"failed":        strings.Replace(log, `"Failed":0`, `"Failed":3`, 1),
-		"invalid":       strings.Replace(log, `"Invalid":0`, `"Invalid":2`, 1),
-		"stage failed":  driverLog(f, 1) + "FAILED B \"no roles\"\n",
+		"missing stage":    driverLog(f, 1),
+		"lost receipt":     strings.Replace(log, `"Lost":0`, `"Lost":1`, 1),
+		"missing decision": strings.Replace(log, `"Unconfirmed":0`, `"Unconfirmed":1`, 1),
+		"unconfirmed":      log[:strings.LastIndex(log, "AUDIT B ")] + "AUDIT B \"unconfirmed\"\n",
+		"unsettled":        strings.Replace(log, `"Settled":true`, `"Settled":false`, 1),
+		"failed":           strings.Replace(log, `"Failed":0`, `"Failed":3`, 1),
+		"invalid":          strings.Replace(log, `"Invalid":0`, `"Invalid":2`, 1),
+		"stage failed":     driverLog(f, 1) + "FAILED B \"no roles\"\n",
 	} {
 		if r, err = verify(f, bad); err == nil || len(r.Stages) == 0 {
 			t.Fatal("accepted", name)
