@@ -90,7 +90,8 @@ Where tests go:
   `publish/publishtest`. Application-level cases go in `tests/`, which
   runs unchanged on PostgreSQL, memory and FoundationDB.
 - When changing how commands commit, grants move or stamps are ordered,
-  change the matching [TLA+ model](proofs/README.md) too.
+  update the matching [Quint models](proofs/README.md) and their fault
+  cases in the same change. Keep Quint as the only model source.
 - Do not add a check that neither `mise run check` nor CI runs.
 - Wait for background work with `urdrtest.Run` and `urdrtest.Settle`, not
   with sleeps.

@@ -67,12 +67,12 @@ jobs:
 
   proofs:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 30
     steps:
       - *checkout
       - *mise
 
-      - name: Check the TLA+ models
+      - name: Verify the Quint models
         run: mise run test:proofs
 
   lint:

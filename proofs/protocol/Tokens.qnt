@@ -121,8 +121,8 @@ module Tokens {
   // One transaction reads the source's lane and creates the copy's. It clears
   // what a former lane left behind.
   action begin(at: int, from: int -> int): bool = {
-    def kept(name: str, old: int -> int): int -> int =
-      streams.mapBy(s => if (fault == name and from.get(s) == 0) old.get(s) else from.get(s))
+    def kept(stale: bool, old: int -> int): int -> int =
+      streams.mapBy(s => if (stale and from.get(s) == 0) old.get(s) else from.get(s))
     val added = streams.filter(s =>
       from.get(s) != 0 and not(fault == "uncounted" and parked.get("copy").get(s) != 0))
     all {
@@ -130,9 +130,9 @@ module Tokens {
       started' = true,
       start' = if (fault == "start") 0 else at,
       ack' = ack.set("copy", at),
-      parked' = parked.set("copy", kept("uncounted", parked.get("copy"))),
+      parked' = parked.set("copy", kept(fault == "uncounted", parked.get("copy"))),
       count' = count.set("copy", added.size()),
-      inherited' = kept("leftover", inherited),
+      inherited' = kept(fault == "leftover", inherited),
       gets' = events.filter(e =>
         e > at or (from.get(streamOf(e)) != 0 and e >= from.get(streamOf(e)))),
       handled' = handled,

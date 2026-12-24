@@ -209,7 +209,7 @@ commit `.github/workflows/actions.lock` with the workflow changes.
 
 For separate k6, application and database hosts, see the
 [EC2 Fleet and SSM developer CLI](tools/fleet/README.md).
-See [protocol models](proofs/README.md) for the TLA+ models and
+See [Quint models](proofs/README.md) for the protocol checks and design proofs, and
 [FoundationDB history](docs/FDB_HISTORY.md) for the original trials and replay instructions.
 
 `mise run load` runs [a dedicated k6 target](tests/load) on two fresh
