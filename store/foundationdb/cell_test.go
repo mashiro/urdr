@@ -208,8 +208,8 @@ func TestRecovery(t *testing.T) {
 	if _, e = g.copyAndAdvance(ctx, "copy", next); e != nil {
 		t.Fatal(e)
 	}
-	if rows := r.Read(ctx, store.StreamRef{Type: "cart", ID: "cart"}, 0, 257); len(rows) != 257 {
-		t.Fatal(len(rows))
+	if rows, err := r.Load(ctx, store.StreamRef{Type: "cart", ID: "cart"}, 0, 257); err != nil || len(rows) != 257 {
+		t.Fatal(len(rows), err)
 	}
 
 	page, e := g.ReadHistory(ctx, v.ReadHistoryRequest_builder{StreamType: "cart", StreamId: "cart", AfterVersion: 255}.Build())
@@ -368,15 +368,15 @@ func TestSourceScope(t *testing.T) {
 			if _, e = g.Ack(ctx, v.AckRequest_builder{Subscriber: "copy", GrantId: first.GetGrantId()}.Build()); connect.CodeOf(e) != connect.CodeAborted {
 				t.Fatal(e)
 			}
-			if rows := r.Read(ctx, store.StreamRef{Type: "cart", ID: "same"}, 0, 1); len(rows) != 0 {
-				t.Fatal("foreign history")
+			if rows, err := r.Load(ctx, store.StreamRef{Type: "cart", ID: "same"}, 0, 1); err != nil || len(rows) != 0 {
+				t.Fatal("checking for foreign history", rows, err)
 			}
 		}
 		if _, e = g.copyAndAdvance(ctx, "copy", p); e != nil {
 			t.Fatal(e)
 		}
-		if rows := r.Read(ctx, store.StreamRef{Type: "cart", ID: "same"}, 0, 1); !proto.Equal(rows[1], p.GetRecords()[0]) {
-			t.Fatal(rows)
+		if rows, err := r.Load(ctx, store.StreamRef{Type: "cart", ID: "same"}, 0, 1); err != nil || !proto.Equal(rows[1], p.GetRecords()[0]) {
+			t.Fatal(rows, err)
 		}
 	}
 }
@@ -529,9 +529,9 @@ func TestTypedPacket(t *testing.T) {
 	offset := 0
 	for i, cmd := range []*v.CommitDecisionRequest{a, b} {
 		ref := streamRef(cmd)
-		records := replica.Read(ctx, ref, 0, 5)
-		if len(records) != len(cmd.GetEvents()) {
-			t.Fatal(ref, records)
+		records, err := replica.Load(ctx, ref, 0, 5)
+		if err != nil || len(records) != len(cmd.GetEvents()) {
+			t.Fatal(ref, records, err)
 		}
 		for j := range cmd.GetEvents() {
 			rec := page.GetRecords()[offset]
