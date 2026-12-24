@@ -43,6 +43,9 @@ You can also pass a Cell directly to `urdr.New` or connect over HTTP.
   with stable keys for external writes. A View and an Action can share an
   App while keeping independent progress and retries.
 - **Unique** enforces cross-stream claims in the command transaction.
+- **[Emission contract](docs/API.md#emission-contract)**: the Cell checks in
+  the command transaction that a writer agrees with the other releases on
+  event cases, upcaster versions, claim rules and required processing.
 - **Reactors** for side effects and process managers: shard-native
   parallel execution (zero wasted log scanning), at-least-once delivery,
   named `Step` checkpoints, deterministic idempotency keys, timers,

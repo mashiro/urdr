@@ -136,12 +136,32 @@ reverse entry in the same transaction. Conflicting claims force a retry.
 A committed page leaves the next page at the front of the range. A watch
 on the wake counter suppresses idle database transactions.
 
-Cell state uses the shard prefix of layout 23. Timer entries and their
+Cell state uses the shard prefix of layout 24. Timer entries and their
 due indexes share the shard selected by the timer name. Steps and
 failures live on the event shard. A pause or resume updates the subscriber
 lanes and writes one generation marker and one audit entry on shard zero.
 It does not scan the failure records. A stale worker cannot restore a
 previous generation's failure.
+
+Each shard has a control record under `"emission"`: the domain's epoch, the
+version of the [emission contract](SPEC.md#emission-contract) and a stop
+mark. Every transaction that writes the shard reads it with conflict
+tracking. That is one read per shard, next to the reads that the transaction
+does anyway, and it needs no extra round trip. A packet of decisions reads
+the record of each of its shards. The contract itself is kept on shard zero,
+one entry per version in parts of at most 64 KiB. A version never changes,
+so a process reads each one once.
+
+A change of the contract writes the control records of all shards in one
+transaction, and so does an audit halt. Each write that has read the former
+record conflicts and runs again. A packet that starts at a reused read
+version reads old control records too. It cannot commit if one has changed
+since. When it finds a reason to refuse a decision, it runs again at a new
+read version before it answers.
+
+Claims that an operation rebuilt are stored under their own namespace name,
+which contains the number of the operation. Activation changes the
+number in the contract, so that all readers and writers move at once.
 
 Each lane stores the fixed group's contract ID. The contract itself is a
 state entry on shard zero that registration writes once. It decides
@@ -225,12 +245,12 @@ passing them to handlers. Repeat an interrupted deletion to finish it.
 
 ## Write and delivery limits
 
-Open atomically binds layout 23, a durable source ID and 1–256 shards to the
+Open atomically binds layout 24, a durable source ID and 1–256 shards to the
 domain. It also stores the domain's epoch and the key that signs [command
 tokens](API.md#command-tokens). Changing the source or shard count fails on
 reopen. Adding a stream type with `urdr.NewStream` leaves the binding
 unchanged. Use a fresh domain and source for a new layout. There is no
-migration from layout 22 or earlier and no live resharding. Names and IDs must
+migration from layout 23 or earlier and no live resharding. Names and IDs must
 be nonempty UTF-8 of at most 512 bytes without NUL. If a previous build stored
 stream IDs containing NUL, rebuild the data in a fresh domain with valid IDs
 before upgrading. Such records fail delivery validation and can halt the domain
@@ -276,19 +296,23 @@ of the token. It cannot make external effects atomic with the acknowledgement.
 
 Delivery RPCs renew the shared audit incrementally in parallel across shards
 from each shard's recorded `audit_cut` watermark, with proactive background
-renewal after 45 seconds and singleflight coalescing with exponential backoff
-on failure. Call `foundationdb.Audit(ctx, client)` to run an on-demand full
-audit from offset 0 across every shard. If audit renewal lags past the
-90-second validity window, delivery RPCs return retryable `Unavailable` until
-renewal succeeds. A detected shard log or directory integrity failure writes
-`"halt"` to the cell's audit key so `Check()` (`/readyz`), `CommitDecision`,
-and all delivery RPCs fail with `DataLoss`. A corrupt subscriber `lane` is
-isolated by marking only that subscriber lane halted without halting cell
-writes, unrelated subscribers or the subscriber's other shards. The audit
-reads the lane again in the transaction that halts it, so it never
-overwrites one repaired meanwhile. Stop writers, investigate and recover a
-consistent copy before clearing a cell halt (see [OPERATIONS.md](OPERATIONS.md#foundationdb-audit-and-recovery)).
-Never clear a halt to bypass verification.
+renewal after 45 seconds and singleflight coalescing with exponential
+backoff on failure. Call `foundationdb.Audit(ctx, client)` to run an
+on-demand full audit from offset 0 across every shard. If audit renewal lags
+past the 90-second validity window, delivery RPCs return retryable
+`Unavailable` until renewal succeeds. A detected shard log or directory
+integrity failure writes `"halt"` to the cell's audit key and the stop mark
+to the control record of every shard in one transaction, so `Check()`
+(`/readyz`), `CommitDecision`, and all delivery RPCs fail with `DataLoss`.
+Steps, timers and other state do not change either. A successful audit only
+extends the audit key and never touches a control record. A corrupt
+subscriber `lane` is isolated by marking only that subscriber lane halted
+without halting cell writes, unrelated subscribers or the subscriber's other
+shards. The audit reads the lane again in the transaction that halts it, so
+it never overwrites one repaired meanwhile. Stop writers, investigate and
+recover a consistent copy before clearing a cell halt (see
+[OPERATIONS.md](OPERATIONS.md#foundationdb-audit-and-recovery)). Never clear
+a halt to bypass verification.
 
 ## Where a decision spends its time
 

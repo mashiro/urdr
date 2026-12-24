@@ -231,7 +231,7 @@ to inspect the entire log.
 
 Upgrade every HTTP Cell server and process with direct database access
 before registering Views or Actions. Older workers may ignore contract
-checks. Use a fresh FoundationDB domain and source for layout 23. On
+checks. Use a fresh FoundationDB domain and source for layout 24. On
 PostgreSQL, start with a new database. Existing reactor names cannot be
 reused for fixed groups.
 
@@ -271,6 +271,12 @@ destination's deduplication records for as long as retries are possible.
 
 #### Adding an event case
 
+The first process of the new release adds the case to the
+[emission contract](API.md#emission-contract). Processes of the old release go
+on storing the other cases. If a View or Action of the new release requires
+processing for the case, it can be stored only after
+[an operation](#changing-the-emission-contract).
+
 A View registered with `Observe` or `ObserveBatch` takes every case of its
 event union. A release with one more case therefore needs a new View name:
 
@@ -291,6 +297,50 @@ Views registered with `ObserveTo` and Actions name one case each and are not
 affected. To react to the new case with an effect, add an Action with its
 own name and processing ID. Choose `WithStart(urdr.FromNow())` unless it
 should also act on stored events.
+
+### Changing the emission contract
+
+A release needs an operation when it changes the version of an upcaster or a
+claim rule, or the required processing, of a stream type that has events.
+`App.CheckEmission` returns what is missing. The operation closes events, so
+plan it for a time when commands of these types may fail for a while.
+
+1. Deploy the new release next to the old one, or run it as a job. Its
+   commands on the affected stream types fail with `Unavailable`, and its
+   reactors leave those events to the old release. Send traffic to the old
+   release until the change is active.
+2. Call `BeginEmissionChange` with a new ID and then `Complete`. The affected
+   events are closed for both releases. Clients get `Unavailable` and can
+   repeat the command with its ID.
+3. Leave the workers of the old release running. If the upcaster changes or
+   an obligation ends, `Complete` waits until each View and Action with
+   required processing there has handled the events before the change. A
+   paused one, a failing event or a parked stream holds it back, so repair
+   that or abort.
+4. When `Complete` returns, move the traffic to the new release and stop the
+   old one. Commands of the old release fail with `Unavailable` and its
+   reactors take no more events of a changed upcaster.
+
+The time that events are closed grows with the backlog of the required
+processing. If claim rules changed, it also grows with the number of stored
+events of the stream types with those claims, because each is read once.
+Lookups in the namespace fail for that time. Other stream types go on.
+
+| What happens | What to do |
+| --- | --- |
+| The process stops, or its context ends | The events stay closed. Run the same code with the same ID. It goes on where it stopped |
+| The change must not go on | `App.AbortEmissionChange` with the ID, from either release. The old contract is active again |
+| `Complete` returns `AlreadyExists` | Two streams claim one value under the new rule. The operation is aborted. Change the data or the rule and use a new ID |
+| `BeginEmissionChange` returns `FailedPrecondition` naming another operation | The Cell runs one at a time. Complete or abort that one |
+| `BeginEmissionChange` returns `FailedPrecondition` for the change itself | An event union cannot change, a stored case cannot change its number or name, and required processing cannot move to another owner |
+
+An ID belongs to its change for good. Going back after activation is another
+operation with a new ID, started from the old release. The rebuilt claims
+replace the old ones, which the Cell removes after the activation. If the
+process stops before that, some unused keys remain. They have no effect.
+
+A new stream type cannot be added while an operation runs. A process that
+registers one gets `Unavailable` for it until the operation ends.
 
 ### Changing the handlers of a reactor
 
@@ -505,6 +555,8 @@ ahead of its data.
 | `urdr_cell_state` | Versioned steps, timers and due indexes, failures, parked streams, requests and registry |
 | `urdr_unique` | Cross-stream claims and the generation of each claim |
 | `urdr_unique_generation` | Current generations, stream-wide invalidations and pending cleanup |
+| `urdr_emission` | Per-shard epoch and version of the [emission contract](API.md#emission-contract) |
+| `urdr_emission_records` | The versions of the contract and its operations |
 | `urdr_deleted`, `urdr_snapshots` | Deleted stream tombstones and snapshots |
 
 ### PostgreSQL backups
@@ -525,7 +577,18 @@ If you restore to a point in time before recent commits:
    ```
    This invalidates previously issued tokens/cursors without creating gaps in the
    contiguous log. Do not advance shard sequences artificially.
-2. **Restart all application processes** to clear cached source IDs and state.
+   Rotate the epoch as well, also when you keep the source identity:
+   ```sql
+   UPDATE urdr_meta SET value = gen_random_uuid()::text WHERE key = 'epoch';
+   ```
+   The next process that opens the database moves the control records of the
+   emission contract to the new epoch. The Cell then refuses decisions from
+   a process that still runs with the former one, and command tokens issued
+   before.
+2. **Restart all application processes** and Cell servers to clear cached
+   source IDs and state. An App that reaches the database through an HTTP
+   Cell server notices the new epoch with its next write or pull and drops
+   the state it kept. Until then its reads can return that state.
 3. **Subscribers** must deliberately reset to an appropriate checkpoint in the
    new source namespace and tolerate replay. Old-source positions are rejected.
 4. **External effects remain done.** Preserve recorded event `run_id`s and remote
@@ -827,19 +890,27 @@ the subscriber's contract and inspect the lanes on every shard.
 ### Recovering from a cell-wide audit halt
 
 If an audit finds shard log or directory corruption, it writes `"halt"` to
-`("audit", domain, source)`. `Check()` (`/readyz`), `CommitDecision`, and all
-delivery RPCs fail with `DataLoss`. Never clear `"halt"` to bypass
-verification. To recover:
+`("audit", domain, source)`. The same transaction sets the stop mark in the
+control record `(domain bytes, shard, "emission")` of every shard. `Check()`
+(`/readyz`), `CommitDecision`, and all delivery RPCs fail with `DataLoss`,
+and so do changes of steps and timers. A write that has read its control
+record before the halt does not commit after it. An audit that succeeds, a
+change of the emission contract and a new release never clear the mark.
+Clearing the audit key alone does not open the Cell. Never clear `"halt"` or
+a stop mark to bypass verification. To recover:
 
 1. Stop all writers and consumers for the halted cell.
 2. Preserve a backup/snapshot of the halted database for investigation.
 3. Restore the complete database from a verified consistent backup (or rebuild
    into a fresh source), and reconcile any external effects committed after
    the backup point.
-4. If restoring an earlier snapshot into the same database or intentionally
-   wiping a test/staging domain, clear both the domain prefix `(domain, ...)`
-   and its external audit keys `("audit", domain, source)` and
-   `("audit_cut", domain, source, *)` while traffic is stopped so stale
-   `audit_cut` watermarks do not mismatch the restored log.
+4. The control records are part of the domain and come back with it. If the
+   audit found one of them damaged, the halt replaced it by a stopped record
+   without its version. Take every control record from the same backup,
+   never a single one. If restoring an earlier snapshot into the same
+   database or intentionally wiping a test/staging domain, clear both the
+   domain prefix `(domain, ...)` and its external audit keys `("audit",
+   domain, source)` and `("audit_cut", domain, source, *)` while traffic is
+   stopped so stale `audit_cut` watermarks do not mismatch the restored log.
 5. Run `foundationdb.Audit(ctx, client)` against the restored database and
    confirm it returns `nil` before re-enabling traffic.
