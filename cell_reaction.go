@@ -332,12 +332,21 @@ func (a *App) runCellTimers(ctx context.Context) {
 	}()
 	for ctx.Err() == nil {
 		for j := range cell.Shards() {
-			err := cellstate.FireDue(ctx, cell, j, poller, func(n int) {
+			view, err := a.emissionNow(ctx)
+			if err != nil {
+				if ctx.Err() == nil {
+					slog.WarnContext(ctx, "urdr: processing cell timers", "err", err)
+				}
+				break
+			}
+			err = cellstate.FireDue(ctx, cell, j, poller, func(n int) {
 				if prior := observed[j]; prior != n {
 					observed[j] = n
 					a.overdue.Add(int64(n - prior))
 				}
-			}, func(sc store.Scheduled) bool { return a.engine.RunScheduled(ctx, sc) })
+			}, func(sc store.Scheduled) bool {
+				return a.engine.RunScheduled(context.WithValue(ctx, workOf{a}, view.epoch), sc)
+			})
 			if err != nil {
 				if !errors.Is(err, context.Canceled) && ctx.Err() == nil {
 					slog.WarnContext(ctx, "urdr: processing cell timers", "err", err)

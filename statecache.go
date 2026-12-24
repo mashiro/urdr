@@ -20,10 +20,13 @@ const (
 // missing tail from the Cell. ExecuteSpeculative can try a decision from
 // cached state before checking the stream version at commit.
 func WithStateCache(bytes int64) Option {
-	return func(a *App) { a.cache = newStateCache(bytes) }
+	return func(a *App) { a.cacheLimit = bytes }
 }
 
+// stateCache keeps the events of one epoch. After a restore the App starts a
+// new one, so that what a slow reader still puts into this one is never found.
 type stateCache struct {
+	epoch  string
 	shards [stateCacheShards]stateCacheShard
 }
 
@@ -56,12 +59,12 @@ type cachedState struct {
 
 func (c cachedState) version() uint64 { return c.base + uint64(len(c.events)) }
 
-func newStateCache(limit int64) *stateCache {
+func newStateCache(limit int64, epoch string) *stateCache {
 	if limit <= 0 {
 		return nil
 	}
 	perShard := limit / stateCacheShards
-	c := &stateCache{}
+	c := &stateCache{epoch: epoch}
 	for i := range c.shards {
 		c.shards[i] = stateCacheShard{
 			limit:   perShard,
@@ -205,21 +208,6 @@ func (c *stateCache) snapshotted(ref store.StreamRef, version uint64, snapshot [
 		events:   slices.Clone(cached.events[version-cached.base:]),
 	})
 	sh.set(entry)
-}
-
-// clear drops everything.
-func (c *stateCache) clear() {
-	if c == nil {
-		return
-	}
-	for i := range c.shards {
-		sh := &c.shards[i]
-		sh.mu.Lock()
-		sh.lru.Init()
-		clear(sh.streams)
-		sh.size = 0
-		sh.mu.Unlock()
-	}
 }
 
 // forgetStream drops all that is kept of the stream.

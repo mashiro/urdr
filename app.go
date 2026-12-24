@@ -31,7 +31,8 @@ type App struct {
 	cell         Cell
 	engine       *engine.Engine
 	telemetry    telemetry
-	cache        *stateCache
+	cacheLimit   int64
+	cache        atomic.Pointer[stateCache]
 	streams      map[string]protoreflect.OneofDescriptor
 	readables    []Readable
 	appenders    map[string]eventAppend
@@ -100,7 +101,7 @@ func New(cell Cell, opts ...Option) *App {
 		processors:   map[string]bool{},
 		uniques:      map[string]bool{},
 		claims:       map[string]func(context.Context, string, []string) ([]cellatomic.Key, error){},
-		cache:        newStateCache(defaultStateCache),
+		cacheLimit:   defaultStateCache,
 		emitted:      emissionKnown{turn: make(chan struct{}, 1)},
 	}
 	a.eventAppender = a.appendEvents
@@ -108,6 +109,7 @@ func New(cell Cell, opts ...Option) *App {
 	for _, opt := range opts {
 		opt(a)
 	}
+	a.cache.Store(newStateCache(a.cacheLimit, ""))
 	if a.engine.MaxAttempts < 1 {
 		panic(fmt.Sprintf("urdr: WithMaxAttempts(%d): a command is decided at least once", a.engine.MaxAttempts))
 	}

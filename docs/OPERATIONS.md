@@ -591,6 +591,11 @@ If you restore to a point in time before recent commits:
    source IDs and state. An App that reaches the database through an HTTP
    Cell server notices the new epoch with its next write or pull and drops
    the state it kept. Until then its reads can return that state.
+   A command that is under way decides again from the restored events. It
+   fails with `Aborted` instead if it depends on a former event: when it names
+   an expected version, or when a handler or a schedule of the former epoch
+   sent it. A caller that read a version before the restore has to read it
+   again before it sends another command with it.
 3. **Subscribers** must deliberately reset to an appropriate checkpoint in the
    new source namespace and tolerate replay. Old-source positions are rejected.
 4. **External effects remain done.** Preserve recorded event `run_id`s and remote

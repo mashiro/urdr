@@ -87,6 +87,8 @@ type emissionView struct {
 	// refused tells why this release cannot write a stream type.
 	refused map[string]error
 	read    time.Time
+	// cache keeps what this App has read of the epoch.
+	cache *stateCache
 }
 
 // emissionKnown keeps the last view. A stale one is never wrong for long,
@@ -139,12 +141,14 @@ func (a *App) readEmission(ctx context.Context, old *emissionView) (*emissionVie
 			return nil, err
 		}
 	}
-	view := &emissionView{epoch: epoch, version: state.GetVersion(), contract: contract, declared: declared,
-		permits: emission.Permits(epoch, state, declared), refused: refused, read: time.Now()}
-	if old != nil && old.epoch != epoch {
+	cache := a.cache.Load()
+	if cache != nil && cache.epoch != epoch {
 		// The Cell was restored. The streams may have other events now.
-		a.cache.clear()
+		cache = newStateCache(a.cacheLimit, epoch)
+		a.cache.Store(cache)
 	}
+	view := &emissionView{epoch: epoch, version: state.GetVersion(), contract: contract, declared: declared,
+		permits: emission.Permits(epoch, state, declared), refused: refused, read: time.Now(), cache: cache}
 	a.emitted.latest.Store(view)
 	return view, nil
 }
@@ -193,17 +197,54 @@ func (a *App) extendEmission(ctx context.Context) error {
 // maxContractChanges bounds how often one commit follows a new contract.
 const maxContractChanges = 8
 
-// underContract sends decisions with the contract that the App knows. When the
-// Cell has a later one, it sends them again: a decision depends on the stream's
-// version, which the Cell compares too, and on the rules of this release, which
-// do not change.
-func underContract[R any](ctx context.Context, a *App, decisions []*v.CommitDecisionRequest, send func() (R, error)) (R, error) {
+// Keys of a context.
+type (
+	// readUnder holds the *emissionView whose epoch the reads belong to.
+	readUnder struct{}
+	// workOf holds the epoch of the event or timer that commands of an App come
+	// from. A handler can also send commands to the Cell of another App.
+	workOf struct{ app *App }
+)
+
+// keptIn returns the cache for the reads of ctx.
+func (a *App) keptIn(ctx context.Context) *stateCache {
+	if view, ok := ctx.Value(readUnder{}).(*emissionView); ok {
+		return view.cache
+	}
+	return a.cache.Load()
+}
+
+// stillIn confirms that the Cell still has the epoch that the reads of ctx
+// belong to. Only a replayed outcome needs it: the Cell compares the epoch of
+// everything that it commits.
+func (a *App) stillIn(ctx context.Context) error {
+	view := ctx.Value(readUnder{}).(*emissionView)
+	now, err := a.cell.ReadEmission(ctx, &v.ReadEmissionRequest{})
+	if err != nil || now.GetSourceEpoch() == view.epoch {
+		return err
+	}
+	if _, err := a.readEmission(ctx, view); err != nil {
+		return err
+	}
+	return emission.Restored()
+}
+
+// underContract sends decisions that come from what the App read under view.
+// When the Cell has a later version of the contract, it sends them again: a
+// decision depends on the stream's version, which the Cell compares too, and on
+// the rules of this release, which do not change. It never sends them to
+// another epoch, where the stream can have other events at that version.
+func underContract[R any](ctx context.Context, a *App, view *emissionView, decisions []*v.CommitDecisionRequest, send func() (R, error)) (R, error) {
 	var none R
 	for changes := 0; ; changes++ {
-		view, err := a.emissionNow(ctx)
+		latest, err := a.emissionNow(ctx)
 		if err != nil {
 			return none, err
 		}
+		if latest.epoch != view.epoch {
+			return none, emission.Restored()
+		}
+		view = latest
 		for _, d := range decisions {
 			d.SetEmission(view.permits[d.GetStreamType()])
 		}
@@ -218,11 +259,7 @@ func underContract[R any](ctx context.Context, a *App, decisions []*v.CommitDeci
 				return none, readErr
 			}
 		}
-		if next.epoch != view.epoch {
-			// The state that the decisions come from may be gone.
-			return none, err
-		}
-		if next.version == view.version {
+		if next.epoch == view.epoch && next.version == view.version {
 			return none, next.because(err, decisions)
 		}
 	}

@@ -44,8 +44,7 @@ type historyPrefix struct {
 
 // keptBefore returns the longest prefix that is kept of the stream up to the
 // version through.
-func (s *Stream[S, E]) keptBefore(ref store.StreamRef, through uint64) (longest cachedState, ok bool) {
-	cache := s.app.cache
+func (s *Stream[S, E]) keptBefore(cache *stateCache, ref store.StreamRef, through uint64) (longest cachedState, ok bool) {
 	for _, key := range []store.StreamRef{ref, pinnedRef(ref)} {
 		kept, found := cache.get(key)
 		if !found {
@@ -74,7 +73,7 @@ func (s *Stream[S, E]) remoteFold(ctx context.Context, id string, through uint64
 	// Reuse only immutable events. Always ask the current owner for the
 	// head, even when this process was the last writer.
 	ref := s.ref(id)
-	cache := s.app.cache
+	cache := s.app.keptIn(ctx)
 	keep := cache != nil
 	key := ref
 	var kept cachedState
@@ -84,7 +83,7 @@ func (s *Stream[S, E]) remoteFold(ctx context.Context, id string, through uint64
 			kept, cached = cache.get(ref)
 		} else {
 			key = pinnedRef(ref)
-			kept, cached = s.keptBefore(ref, through)
+			kept, cached = s.keptBefore(cache, ref, through)
 		}
 		state, version, err = s.foldKept(id, kept)
 		if err != nil && through != 0 {
@@ -215,7 +214,10 @@ func (c *Command[S, C]) executeRemote(ctx context.Context, cmd C, refs []store.S
 	}
 	var input any
 	prepared := false
-	propose := len(refs) == 1 && len(hash) > 0 && c.load == nil && c.expected == nil && c.app.cache != nil && ctx.Value(proposalCommand{}) == c
+	propose := len(refs) == 1 && len(hash) > 0 && c.load == nil && c.expected == nil && c.app.cacheLimit > 0 && ctx.Value(proposalCommand{}) == c
+	// epoch is where the command has begun. After a restore, a command starts over
+	// from what the Cell has now, unless its caller took it from former events.
+	epoch, fromWork := ctx.Value(workOf{c.app}).(string)
 	var last error
 	for attempt := 0; attempt < c.app.engine.MaxAttempts; attempt++ {
 		observation.attempts = attempt + 1
@@ -223,12 +225,31 @@ func (c *Command[S, C]) executeRemote(ctx context.Context, cmd C, refs []store.S
 		if attempt > 0 && !refresh && !remoteRetry(ctx, attempt) {
 			return zero, ctx.Err()
 		}
-		foldCtx := ctx
+		// What this attempt reads and what it stores belong to one epoch.
+		view, err := c.app.emissionNow(ctx)
+		if err != nil {
+			last = err
+			if commitAgain(err) {
+				continue
+			}
+			return zero, err
+		}
+		if epoch == "" {
+			epoch = view.epoch
+		}
+		if view.epoch != epoch {
+			if expected != 0 || fromWork {
+				return zero, emission.Restored()
+			}
+			epoch, prepared = view.epoch, false
+		}
+		reading := context.WithValue(ctx, readUnder{}, view)
+		foldCtx := reading
 		if propose && attempt == 0 {
 			if err := ctx.Err(); err != nil {
 				return zero, err
 			}
-			foldCtx = context.WithValue(ctx, proposalRef{}, refs[0])
+			foldCtx = context.WithValue(reading, proposalRef{}, refs[0])
 		} else if len(refs) == 2 {
 			if attempt > 0 || len(hash) > 0 {
 				found, err := c.lookupPair(ctx, refs, key, hash, ephemeral)
@@ -241,14 +262,19 @@ func (c *Command[S, C]) executeRemote(ctx context.Context, cmd C, refs []store.S
 				}
 				if found.HasOutcome() {
 					var empty S
-					return c.atomicResult(ctx, refs, found.GetOutcome(), empty, attempt, observation)
+					res, err := c.atomicResult(reading, refs, found.GetOutcome(), empty, attempt, observation)
+					if emission.IsRestored(err) {
+						last = err
+						continue
+					}
+					return res, err
 				}
 			}
 		} else if attempt > 0 || len(hash) > 0 {
-			req := c.remoteLookupRequest(refs[0], key, hash, ephemeral, expected)
+			req := c.remoteLookupRequest(view.cache, refs[0], key, hash, ephemeral, expected)
 			lookup, err := c.app.cell.LookupDecision(ctx, req)
 			if err != nil && req.GetHistoryAfterVersion() > 0 && connect.CodeOf(err) == connect.CodeInvalidArgument {
-				c.app.cache.forget(refs[0])
+				view.cache.forget(refs[0])
 				req.SetHistoryAfterVersion(0)
 				lookup, err = c.app.cell.LookupDecision(ctx, req)
 			}
@@ -261,10 +287,15 @@ func (c *Command[S, C]) executeRemote(ctx context.Context, cmd C, refs []store.S
 			}
 			if lookup.HasOutcome() {
 				var empty S
-				return c.remoteResult(ctx, refs, lookup.GetOutcome(), empty, attempt, nil, observation)
+				res, err := c.remoteResult(reading, refs, lookup.GetOutcome(), empty, attempt, nil, observation)
+				if emission.IsRestored(err) {
+					last = err
+					continue
+				}
+				return res, err
 			}
 			if req.HasHistoryAfterVersion() && lookup.HasHistory() {
-				foldCtx = context.WithValue(ctx, historyPrefix{refs[0], req.GetHistoryAfterVersion()}, lookup.GetHistory())
+				foldCtx = context.WithValue(reading, historyPrefix{refs[0], req.GetHistoryAfterVersion()}, lookup.GetHistory())
 			}
 		}
 		if !prepared && c.load != nil && denial == nil {
@@ -305,7 +336,7 @@ func (c *Command[S, C]) executeRemote(ctx context.Context, cmd C, refs []store.S
 			err = denial
 		} else if stale {
 			if !staleDecides {
-				return c.staleResult(ctx, refs, key, hash, ephemeral, expected, attempt, observation)
+				return c.staleResult(reading, refs, key, hash, ephemeral, expected, attempt, observation)
 			}
 			err = connect.Errorf(connect.CodeFailedPrecondition, "%s is at version %d, not %d", refs[0], versions[0], expected)
 		} else if err = c.required(refs, versions); err == nil {
@@ -335,7 +366,7 @@ func (c *Command[S, C]) executeRemote(ctx context.Context, cmd C, refs []store.S
 				return zero, err
 			}
 			if atomic != nil {
-				out, err := underContract(ctx, c.app, atomic.GetDecisions(), func() (*v1.CommitAtomicResponse, error) {
+				out, err := underContract(ctx, c.app, view, atomic.GetDecisions(), func() (*v1.CommitAtomicResponse, error) {
 					return c.app.cell.CommitAtomic(ctx, atomic)
 				})
 				if err != nil {
@@ -346,13 +377,18 @@ func (c *Command[S, C]) executeRemote(ctx context.Context, cmd C, refs []store.S
 					return zero, err
 				}
 				observation.stale = stale
-				return c.atomicResult(ctx, refs, out, next, attempt, observation)
+				res, err := c.atomicResult(reading, refs, out, next, attempt, observation)
+				if emission.IsRestored(err) {
+					last = err
+					continue
+				}
+				return res, err
 			}
 		}
 		if len(events) > 0 {
 			snaps = c.setRemoteEvents(req, refs, versions, events[0], next)
 		}
-		out, err := underContract(ctx, c.app, []*v1.CommitDecisionRequest{req}, func() (*v1.CommitDecisionResponse, error) {
+		out, err := underContract(ctx, c.app, view, []*v1.CommitDecisionRequest{req}, func() (*v1.CommitDecisionResponse, error) {
 			return c.app.cell.CommitDecision(ctx, req)
 		})
 		if err != nil {
@@ -363,8 +399,13 @@ func (c *Command[S, C]) executeRemote(ctx context.Context, cmd C, refs []store.S
 			return zero, err
 		}
 		observation.stale = stale
-		c.app.cache.recordRemoteCommit(refs[0], versions[0], req, out, snaps)
-		return c.remoteResult(ctx, refs, out, next, attempt, nil, observation)
+		view.cache.recordRemoteCommit(refs[0], versions[0], req, out, snaps)
+		res, err := c.remoteResult(reading, refs, out, next, attempt, nil, observation)
+		if emission.IsRestored(err) {
+			last = err
+			continue
+		}
+		return res, err
 	}
 	return zero, last
 }
@@ -388,7 +429,7 @@ func (c *Command[S, C]) staleResult(ctx context.Context, refs []store.StreamRef,
 			return c.atomicResult(ctx, refs, found.GetOutcome(), empty, attempt, observation)
 		}
 	} else if len(hash) > 0 {
-		lookup, err := c.app.cell.LookupDecision(ctx, c.remoteLookupRequest(refs[0], key, hash, ephemeral, expected))
+		lookup, err := c.app.cell.LookupDecision(ctx, c.remoteLookupRequest(c.app.keptIn(ctx), refs[0], key, hash, ephemeral, expected))
 		if err != nil {
 			return Result[S]{}, err
 		}
@@ -401,7 +442,7 @@ func (c *Command[S, C]) staleResult(ctx context.Context, refs []store.StreamRef,
 	return Result[S]{}, connect.NewError(connect.CodeAborted, "unexpected stream version")
 }
 
-func (c *Command[S, C]) remoteLookupRequest(ref store.StreamRef, key string, hash []byte, ephemeral bool, expected uint64) *v1.LookupDecisionRequest {
+func (c *Command[S, C]) remoteLookupRequest(cache *stateCache, ref store.StreamRef, key string, hash []byte, ephemeral bool, expected uint64) *v1.LookupDecisionRequest {
 	req := v1.LookupDecisionRequest_builder{
 		StreamType: ref.Type, StreamId: ref.ID, Command: c.name,
 		CommandId: key, Payload: hash, EphemeralOutcome: ephemeral,
@@ -409,7 +450,7 @@ func (c *Command[S, C]) remoteLookupRequest(ref store.StreamRef, key string, has
 	if c.load != nil || expected != 0 {
 		return req
 	}
-	after := c.app.cache.prefixVersion(ref)
+	after := cache.prefixVersion(ref)
 	req.SetHistoryAfterVersion(after)
 	if after == 0 && len(c.kept) > 0 {
 		if sv := c.kept[0].snapshotStateVersion(); sv != "" {
@@ -488,6 +529,10 @@ func (c *Command[S, C]) remoteResult(ctx context.Context, refs []store.StreamRef
 		// catching up. Retry only the pinned read within the original budget.
 		for {
 			next, _, _, err = c.fold(ctx, refs, versions)
+			if err == nil {
+				// Neither the lookup nor a kept event tells the epoch of the outcome.
+				err = c.app.stillIn(ctx)
+			}
 			if err == nil {
 				break
 			}
@@ -985,7 +1030,7 @@ func (r *Reactor) pull(ctx context.Context) error {
 	}
 	var grantMu sync.Mutex
 	grantID := batch.GetGrantId()
-	batchCtx, cancelBatch := context.WithCancel(ctx)
+	batchCtx, cancelBatch := context.WithCancel(context.WithValue(ctx, workOf{r.app}, view.epoch))
 	defer cancelBatch()
 	var fatalErr atomic.Pointer[error]
 	stopRenew := r.startGrantRenewal(ctx, &grantMu, &grantID, cancelBatch, func(err error) {

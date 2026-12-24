@@ -17,11 +17,23 @@ const (
 	closedReason   = "EMISSION_CLOSED"
 	refusedReason  = "EMISSION_REFUSED"
 	drainingReason = "EMISSION_DRAINING"
+	restoredReason = "EMISSION_RESTORED"
 )
 
 // Changed asks the client to read the contract again.
 func Changed() error {
 	return cellatomic.WithReason(connect.NewError(connect.CodeAborted, "the emission contract has changed"), changedReason)
+}
+
+// Restored tells a caller that the Cell has gone back to a backup since it
+// read what its request comes from.
+func Restored() error {
+	return cellatomic.WithReason(connect.NewError(connect.CodeAborted, "the Cell was restored: read it again"), restoredReason)
+}
+
+// IsRestored reports whether the request comes from the former epoch.
+func IsRestored(err error) bool {
+	return connect.CodeOf(err) == connect.CodeAborted && cellatomic.HasReason(err, restoredReason)
 }
 
 // IsChanged reports whether the client has to read the contract again.

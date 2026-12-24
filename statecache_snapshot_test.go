@@ -10,7 +10,7 @@ import (
 // it, so that what is kept of a stream does not grow with the stream.
 func TestTheStateCacheKeepsASnapshotAndTheEventsAfterIt(t *testing.T) {
 	t.Parallel()
-	c := newStateCache(1 << 20)
+	c := newStateCache(1<<20, "")
 	ref := store.StreamRef{Type: "account", ID: "1"}
 	record := func(version uint64) store.Record {
 		return store.Record{Stream: ref, Version: version, Data: []byte{byte(version)}}

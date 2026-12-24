@@ -218,12 +218,20 @@ right to write.
 
 The Cell refuses a decision of another epoch or contract version, an event
 case that the contract does not have, a case whose name and number disagree,
-data that is not one message under the number of its case, a claim without a rule, and a writer whose upcaster or claim rules have
-another version. A refusal stores nothing, not even an outcome. A saved
-outcome is still returned to a retried command of the same epoch. Work is
-granted, acknowledged and recorded only on a shard that a halt has not
-stopped. An App reads the contract again when the Cell refuses its version,
-and sends the decision once more if its own rules still hold.
+data that is not one message under the number of its case, a claim without a
+rule, and a writer whose upcaster or claim rules have another version. A
+refusal stores nothing, not even an outcome. A saved outcome is still returned
+to a retried command of the same epoch. Work is granted, acknowledged and
+recorded only on a shard that a halt has not stopped. An App reads the
+contract again when the Cell refuses its version, and sends the decision once
+more if its own rules still hold.
+
+An App reads the state for a decision and sends the decision under one epoch.
+If the Cell was restored in between, the App never stores a decision that
+comes from the former events, even at the same stream version. It decides
+again from the restored events. A command with an expected version, and one
+that a handler or a schedule sent for a former event, fail with `Aborted`
+instead. A replayed outcome comes with the state of its own epoch.
 
 A stream type that no App has declared is not in the contract. The Cell stores
 its events as before.

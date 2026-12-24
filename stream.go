@@ -255,7 +255,7 @@ func (s *Stream[S, E]) keptAt(id string, version uint64) (state S, ok bool) {
 	if version == 0 || !s.cacheable() {
 		return state, false
 	}
-	kept, ok := s.app.cache.get(s.ref(id))
+	kept, ok := s.app.cache.Load().get(s.ref(id))
 	if !ok || kept.base > version || version > kept.version() {
 		return state, false
 	}
@@ -265,7 +265,7 @@ func (s *Stream[S, E]) keptAt(id string, version uint64) (state S, ok bool) {
 }
 
 func (s *Stream[S, E]) cacheable() bool {
-	return s.app.cache != nil
+	return s.app.cacheLimit > 0
 }
 
 // foldKept folds the state the cache keeps: its snapshot, when it has one,
@@ -297,7 +297,7 @@ func (s *Stream[S, E]) fold(ctx context.Context, id string, upTo uint64) (S, uin
 
 func (s *Stream[S, E]) seed(id string) {
 	if s.cacheable() {
-		s.app.cache.put(s.ref(id), cachedState{})
+		s.app.cache.Load().put(s.ref(id), cachedState{})
 	}
 }
 
@@ -418,7 +418,7 @@ func (s *Stream[S, E]) Delete(ctx context.Context, id string, opts ...DeleteOpti
 		StreamType: s.typ, StreamId: id, Reactors: followers, IgnoredSubscribers: o.ignored,
 	}.Build())
 	end(err)
-	s.app.cache.forgetStream(s.ref(id))
+	s.app.cache.Load().forgetStream(s.ref(id))
 	return err
 }
 
