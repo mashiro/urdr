@@ -3,10 +3,12 @@ package urdr
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	"google.golang.org/protobuf/proto"
 
 	v "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/internal/cellatomic"
 	"github.com/mashiro/urdr/store"
 )
 
@@ -64,6 +66,9 @@ func NewUnique(app *App, namespace string) *Unique {
 	if namespace == "" {
 		panic("urdr: NewUnique requires a non-empty namespace")
 	}
+	if !cellatomic.ValidNamespace(namespace) {
+		panic(fmt.Sprintf("urdr: invalid unique namespace %q", namespace))
+	}
 	if app.uniques[namespace] {
 		panic(fmt.Sprintf("urdr: unique namespace %q is already registered", namespace))
 	}
@@ -71,29 +76,51 @@ func NewUnique(app *App, namespace string) *Unique {
 	return &Unique{app: app, namespace: namespace}
 }
 
+// ClaimOption configures ClaimUnique.
+type ClaimOption func(*claimOptions)
+
+type claimOptions struct{ version string }
+
+// WithClaimVersion names what the function of ClaimUnique claims and releases.
+// Change it whenever the function does something else for an event. The Cell
+// keeps to one version, because every stream has to claim by the same rules.
+func WithClaimVersion(version string) ClaimOption {
+	if !cellatomic.ValidName(version) || len(version) > maxVersionName {
+		panic(fmt.Sprintf("urdr: WithClaimVersion requires a version (1-%d UTF-8 bytes)", maxVersionName))
+	}
+	return func(o *claimOptions) { o.version = version }
+}
+
 // ClaimUnique has fn say, for each event a command appends to stream, which
 // values to claim or release in the same transaction. The event is not stored
-// yet: only Type, ID, Version and Event of its Envelope are set. Events stored
-// before are not claimed for.
+// yet: only Type, ID, Version and Event of its Envelope are set. A stream type
+// has one function for each namespace.
+//
+// When stream has events, a new namespace, another version (WithClaimVersion)
+// or another version of Upcast takes effect by BeginEmissionChange, which runs
+// fn on the stored events and rebuilds the claims.
 func ClaimUnique[S State[S, E], E proto.Message](
 	u *Unique,
 	stream *Stream[S, E],
 	fn func(e Envelope[E], tx *UniqueTx),
+	opts ...ClaimOption,
 ) {
 	if stream.app != u.app {
 		panic("urdr: the unique namespace and stream must belong to the same App")
 	}
 	u.app.register("binding unique namespace " + u.namespace + " on stream " + stream.typ)
+	var o claimOptions
+	for _, opt := range opts {
+		opt(&o)
+	}
+	if slices.ContainsFunc(stream.rules.claims, func(r *v.ClaimRule) bool { return r.GetNamespace() == u.namespace }) {
+		panic(fmt.Sprintf("urdr: the stream type %q already claims in the unique namespace %q: use one function for all of its events", stream.typ, u.namespace))
+	}
+	stream.rules.claims = append(stream.rules.claims, v.ClaimRule_builder{Namespace: u.namespace, Version: o.version}.Build())
 	stream.uniques = append(stream.uniques, func(ref store.StreamRef, version uint64, ev store.NewEvent) (store.UniqueOp, bool, error) {
-		var msg E
-		if dec, ok := ev.Decoded.(E); ok {
-			msg = stream.current(dec)
-		} else {
-			var err error
-			msg, err = stream.decode(store.Record{Stream: ref, Version: version, Data: ev.Data, Case: ev.Case})
-			if err != nil {
-				return store.UniqueOp{}, false, err
-			}
+		msg, err := stream.decode(store.Record{Stream: ref, Version: version, Case: ev.Case, Data: ev.Data, Decoded: ev.Decoded})
+		if err != nil {
+			return store.UniqueOp{}, false, err
 		}
 		var utx UniqueTx
 		fn(Envelope[E]{Type: ref.Type, ID: ref.ID, Version: version, Event: msg}, &utx)
@@ -124,7 +151,7 @@ func (u *Unique) Lookup(ctx context.Context, value string) (string, bool, error)
 func (u *Unique) LookupStream(ctx context.Context, value string) (StreamRef, bool, error) {
 	res, err := u.app.cell.LookupUnique(ctx, v.LookupUniqueRequest_builder{Namespace: u.namespace, Value: value}.Build())
 	if err != nil || res.GetStreamType() == "" {
-		return StreamRef{}, false, err
+		return StreamRef{}, false, undecided(err)
 	}
 	return StreamRef{Type: res.GetStreamType(), ID: res.GetStreamId()}, true, nil
 }

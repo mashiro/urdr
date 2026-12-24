@@ -15,6 +15,7 @@ import (
 	"github.com/mashiro/urdr"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/cellstate"
+	"github.com/mashiro/urdr/internal/emission"
 	"github.com/mashiro/urdr/internal/logposition"
 	"github.com/mashiro/urdr/internal/testutil/tokens"
 	"github.com/mashiro/urdr/store"
@@ -30,6 +31,7 @@ func Run(t *testing.T, open func(*testing.T) urdr.Cell) {
 	t.Run("delete-race", func(t *testing.T) { cellDeleteRace(t, open(t)) })
 	t.Run("delete-subscribers", func(t *testing.T) { cellDeleteSubscribers(t, open(t)) })
 	t.Run("delete", func(t *testing.T) { cellDelete(t, open(t)) })
+	t.Run("emission", func(t *testing.T) { runEmission(t, open) })
 	t.Run("groups", func(t *testing.T) { checkGroups(t, open(t)) })
 	t.Run("group-late-source", func(t *testing.T) {
 		t.Run("empty", func(t *testing.T) { checkGroupLateSource(t, open(t), false) })
@@ -439,6 +441,25 @@ func checkState(t *testing.T, c urdr.Cell) {
 	}
 	if got := get(0, "step/b")[0]; got.GetVersion() != 0 || got.GetKey() != "step/b" {
 		t.Fatal(got)
+	}
+	// State from before a restore. The code differs from the one of a version
+	// that has changed, which a client reads and writes again.
+	info, err := c.ReadEmission(ctx, &v.ReadEmissionRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	from := func(epoch string) error {
+		_, err := c.ApplyState(ctx, v.ApplyStateRequest_builder{Changes: []*v.StateChange{put("step/epoch", nil, 0)}, SourceEpoch: epoch}.Build())
+		return err
+	}
+	if err := from("other"); connect.CodeOf(err) != connect.CodeFailedPrecondition || !emission.IsRestored(err) {
+		t.Fatal(err)
+	}
+	if got := get(0, "step/epoch")[0]; got.GetVersion() != 0 {
+		t.Fatal(got)
+	}
+	if err := from(info.GetSourceEpoch()); err != nil {
+		t.Fatal(err)
 	}
 	large := make([]byte, 150000)
 	large[149999] = 9

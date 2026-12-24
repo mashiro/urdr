@@ -58,6 +58,10 @@ run_suite() {
             TestReplayNeedsBothStreams TestReadersCheckTheStoredEpoch TestEventLimit
             TestLostCopies TestExpiredGrantsOnFoundationDB
             TestTrackedViewBranches
+            TestHaltConflictsWithEveryChange TestHintedPacketSeesTheCell TestAuditRenewalConflictsWithNothing TestLargeContract TestLostContract
+            TestWrittenConflictsWithTheFirstEvent TestHaltedLaneOfRequiredProcessing
+            TestChangeGoesOnBesideDelivery TestChangeConflictsWithWhatItReliesOn TestChangeWaitsForItsCut TestChangeLooksForParkedStreams TestChangeNamesTheDamagedRecord
+            TestChangeNamesTheEventCounter TestPausingAfterARepairAlignsTheLanes
             FuzzFoundationDBCell)
     fi
     echo "Testing $1"

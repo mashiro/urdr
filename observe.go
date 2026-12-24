@@ -16,6 +16,7 @@ import (
 // commands (Command.SendDelivery, RemoteCommand.SendDelivery).
 type EventDelivery interface {
 	deliveryMeta() (position, reactor string, stream store.StreamRef, version uint64, origin store.Origin)
+	deliveryWork() work
 }
 
 // Delivery is a committed event for an application-owned read model or saga.
@@ -24,7 +25,10 @@ type EventDelivery interface {
 type Delivery[E proto.Message] struct {
 	Envelope[E]
 	reactor string
+	work    work
 }
+
+func (d Delivery[E]) deliveryWork() work { return d.work }
 
 func (d Delivery[E]) deliveryMeta() (position, reactor string, stream store.StreamRef, version uint64, origin store.Origin) {
 	return d.Position, d.reactor, store.StreamRef{Type: d.Type, ID: d.ID}, d.Version, store.Origin{
@@ -88,7 +92,7 @@ func ObserveTo[S State[S, E], E, V proto.Message](
 	}
 	var cases []string
 	if r.contract != nil {
-		cases = []string{selectedCase(stream.oneof, get)}
+		cases = []string{string(selectedCase(stream.oneof, get).Name())}
 	} else {
 		cases = casesTaken(stream.oneof, get)
 	}
@@ -103,7 +107,7 @@ func ObserveTo[S State[S, E], E, V proto.Message](
 func observe[S State[S, E], E proto.Message](r *Reactor, stream *Stream[S, E], cases []string, apply func(context.Context, Delivery[E]) error) {
 	r.addGroupHandler(stream.typ, cases, "")
 	react(r, stream, cases, func(ctx context.Context, event Reaction[E]) error {
-		return apply(ctx, Delivery[E]{Envelope: event.Envelope, reactor: r.name})
+		return apply(ctx, Delivery[E]{Envelope: event.Envelope, reactor: r.name, work: r.app.workIn(ctx)})
 	})
 }
 
@@ -134,7 +138,7 @@ func ObserveBatch[S State[S, E], E proto.Message](target Observer, stream *Strea
 			if err != nil {
 				return first, err
 			}
-			d := Delivery[E]{Envelope: envelope(rec, event), reactor: r.name}
+			d := Delivery[E]{Envelope: envelope(rec, event), reactor: r.name, work: r.app.workIn(ctx)}
 			batch = append(batch, d)
 		}
 		if first < 0 {
@@ -173,5 +177,5 @@ func (s *Stream[S, E]) Replay(ctx context.Context, apply func(context.Context, D
 // ReplayBatch replays bounded batches through the initial shard heads.
 // The destination controls deduplication and publication of the rebuilt data.
 func (s *Stream[S, E]) ReplayBatch(ctx context.Context, apply func(context.Context, []Delivery[E]) error) error {
-	return s.remoteReplayBatch(ctx, apply)
+	return undecided(s.remoteReplayBatch(ctx, apply))
 }

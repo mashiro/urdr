@@ -14,10 +14,13 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/mashiro/urdr"
+	"github.com/mashiro/urdr/internal/emission"
 )
 
 type cell struct {
 	*binding
+	*emissionService
+	emission  *emissionStore
 	db        *database
 	nextPurge atomic.Int64
 	nextSweep atomic.Int64
@@ -38,6 +41,8 @@ func bindCell(ctx context.Context, db *database) (urdr.Cell, error) {
 		return nil, err
 	}
 	c.binding = db.bound.Load()
+	c.emission = &emissionStore{c: c}
+	c.emissionService = emission.NewService(c.emission)
 	return c, nil
 }
 

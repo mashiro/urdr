@@ -19,6 +19,7 @@ import (
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/cellatomic"
 	"github.com/mashiro/urdr/internal/commandtoken"
+	"github.com/mashiro/urdr/internal/emission"
 	"github.com/mashiro/urdr/internal/logposition"
 	"github.com/mashiro/urdr/store"
 )
@@ -35,6 +36,9 @@ const (
 )
 
 type gateway struct {
+	*emissionService
+	// known are the versions of the emission contract.
+	known              emission.Definitions
 	hint               *readHint
 	tail               *recentEvents
 	replica            replica
@@ -148,6 +152,7 @@ func newGateway(path, domain, source string, shards int, opts ...Option) (*gatew
 	if cfg.tokenLifetime > 0 {
 		g.tokenLifetime = cfg.tokenLifetime
 	}
+	g.emissionService = emission.NewService(emissionStore{g})
 	return g, nil
 }
 
@@ -184,6 +189,9 @@ func (g *gateway) bind(ctx context.Context) (identity, logposition.History, erro
 			tx.Set(owner, []byte(domain))
 			tx.Set(identityKey(domain), id.pack())
 			tx.Set(g.auditKey(), auditState{epoch: id.epoch}.pack())
+			for j := range shards {
+				tx.Set(g.controlKey(j), control{epoch: id.epoch, version: emission.FirstVersion}.pack())
+			}
 			return &bound{id, logposition.Started(id.epoch)}, nil
 		}
 		if !bytes.Equal(old, config) || string(name) != domain {
@@ -399,11 +407,10 @@ func (g *gateway) LookupDecision(ctx context.Context, r *v.LookupDecisionRequest
 		ref := streamRef(r)
 		j := g.shard(ref)
 		prior := tx.Get(g.streamKeyAt(j, "outcome", ref, r.GetCommandId()))
-		var head fdb.FutureByteSlice
+		head := tx.Get(g.streamKeyAt(j, "head", ref))
 		var snapF fdb.FutureByteSlice
 		sv := r.GetSnapshotStateVersion()
 		if r.HasHistoryAfterVersion() {
-			head = tx.Get(g.streamKeyAt(j, "head", ref))
 			if r.GetHistoryAfterVersion() == 0 && sv != "" && valid(sv) {
 				snapF = tx.Get(g.streamKeyAt(j, "snap", ref, sv))
 			}
@@ -412,7 +419,10 @@ func (g *gateway) LookupDecision(ctx context.Context, r *v.LookupDecisionRequest
 		data := prior.MustGet()
 		t.read = time.Now()
 		out, err := g.outcome(ref, data, r.GetCommand(), r.GetPayload())
-		if err != nil || out != nil || head == nil {
+		if err == nil && out != nil && string(head.MustGet()) == deletedHead {
+			return nil, cellatomic.Deleted()
+		}
+		if err != nil || out != nil || !r.HasHistoryAfterVersion() {
 			return v.LookupDecisionResponse_builder{Outcome: out}.Build(), err
 		}
 		raw := head.MustGet()
@@ -480,6 +490,9 @@ func (g *gateway) validateDecision(r *v.CommitDecisionRequest) error {
 	if err := cellatomic.CheckEvents(r); err != nil {
 		return err
 	}
+	if err := emission.CheckEpoch(g.log.Epoch(), r); err != nil {
+		return err
+	}
 	if size := decisionSize(r); size > 1<<20 {
 		return connect.Errorf(connect.CodeInvalidArgument, "decision size %d bytes exceeds limit %d", size, 1<<20)
 	}
@@ -508,7 +521,7 @@ func (g *gateway) compactPosition(rec *v.ClusterRecord) ([]byte, error) {
 }
 
 func binding(domain, source string, shards int) (fdb.Key, fdb.Key, []byte) {
-	config := tuple.Tuple{27, source, shards}
+	config := tuple.Tuple{28, source, shards}
 	return tuple.Tuple{"dense", "layout", domain}.Pack(), tuple.Tuple{"dense", "source", source}.Pack(), config.Pack()
 }
 
@@ -519,6 +532,10 @@ func (g *gateway) Check(ctx context.Context) error {
 		layoutKey, ownerKey, config := binding(g.domain, g.source, g.shards)
 		layout, owner, audit := tx.Get(layoutKey), tx.Get(ownerKey), tx.Get(g.auditKey())
 		identity := tx.Get(identityKey(g.domain))
+		controls := make([]fdb.FutureByteSlice, g.shards)
+		for j := range controls {
+			controls[j] = tx.Get(g.controlKey(j))
+		}
 		if !bytes.Equal(layout.MustGet(), config) || string(owner.MustGet()) != g.domain {
 			return nil, gap()
 		}
@@ -529,7 +546,15 @@ func (g *gateway) Check(ctx context.Context) error {
 		if err == nil && a.until == auditHalted {
 			err = errAuditHalted
 		}
-		return &struct{}{}, err
+		if err != nil {
+			return nil, err
+		}
+		for _, f := range controls {
+			if _, err := g.running(f.MustGet()); err != nil {
+				return nil, err
+			}
+		}
+		return &struct{}{}, nil
 	})
 	return err
 }

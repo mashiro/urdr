@@ -51,6 +51,9 @@ func (g *gateway) indexDelivery(tx fdb.Transaction, j int, current, next map[str
 		if l.Parked < 0 {
 			return gap()
 		}
+		if l.Unstarted || delta.Parked > 0 {
+			g.setBack(tx, j, name)
+		}
 		tx.Set(key, encodeLane(l))
 	}
 	return nil

@@ -43,7 +43,7 @@ func (c *Command[S, C]) atomicRequest(first *v.CommitDecisionRequest, refs []sto
 	for i, batch := range events {
 		var evs []*v.DecidedEvent
 		for _, ev := range batch {
-			evs = append(evs, v.DecidedEvent_builder{EventCase: ev.Case, Data: ev.Data}.Build())
+			evs = append(evs, v.DecidedEvent_builder{EventCase: ev.Case, EventNumber: ev.Number, Data: ev.Data}.Build())
 		}
 		ds[i].SetEvents(evs)
 		for _, w := range snapshots {

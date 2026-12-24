@@ -354,6 +354,11 @@ func TestEventUnionErrors(t *testing.T) {
 			again.Name, again.JsonName, again.Number = proto.String("again"), proto.String("again"), proto.Int32(9)
 			u.Field = append(u.Field, again)
 		}, "more than one of its events"},
+		"an event encoded as a group": {func(f *descriptorpb.FileDescriptorProto) {
+			f.Syntax, f.Edition = proto.String("editions"), descriptorpb.Edition_EDITION_2023.Enum()
+			message(f, "AccountEvent").GetField()[0].Options = &descriptorpb.FieldOptions{
+				Features: &descriptorpb.FeatureSet{MessageEncoding: descriptorpb.FeatureSet_DELIMITED.Enum()}}
+		}, "message_encoding"},
 		"a reserved name": {func(f *descriptorpb.FileDescriptorProto) {
 			message(f, "AccountEvent").Name = proto.String("Reset")
 		}, "a method of every message"},

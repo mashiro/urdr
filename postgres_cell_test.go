@@ -232,3 +232,33 @@ func TestReopenPostgresCellUpgradesGrants(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// A lost record of the active contract must not start the versions again: the
+// control rows would name a definition that writers have seen with other rules.
+func TestPostgresCellLosesTheContract(t *testing.T) {
+	ctx := t.Context()
+	pool := legacyDatabase(t)
+	c := openPostgres(t, pool)
+	extend := func(typ string) error {
+		state, err := c.ReadEmission(ctx, &v.ReadEmissionRequest{})
+		if err != nil {
+			return err
+		}
+		_, err = c.ExtendEmission(ctx, v.ExtendEmissionRequest_builder{SourceEpoch: state.GetSourceEpoch(), Declared: v.EmissionContract_builder{Types: []*v.EmissionType{
+			v.EmissionType_builder{StreamType: typ, EventUnion: "test.Event", Cases: []*v.EmissionCase{v.EmissionCase_builder{Number: 1, Name: "added"}.Build()}}.Build(),
+		}}.Build()}.Build())
+		return err
+	}
+	if err := extend("cart"); err != nil {
+		t.Fatal(err)
+	}
+	if err := extend("order"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, "DELETE FROM urdr_emission_records WHERE key='state'"); err != nil {
+		t.Fatal(err)
+	}
+	if err := extend("ticket"); connect.CodeOf(err) != connect.CodeDataLoss {
+		t.Fatal("the contract started again:", err)
+	}
+}

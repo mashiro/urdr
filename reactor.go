@@ -55,10 +55,12 @@ type Reactor struct {
 	// has the generation it names, and what to do when the Cell has accepted it.
 	// It is nil when contract is complete.
 	bind func(context.Context) (contract *v.GroupContract, accepted func(context.Context) error, err error)
+	// required makes the handlers of a group part of the emission contract.
+	required bool
 
 	mu   sync.Mutex
 	errs map[errKey]*reactionErr
-	// refused is why the last Run left the reactor out.
+	// refused is why this process gives the reactor no events.
 	refused error
 	// starting is why Run could not start the reactor yet.
 	starting error
@@ -204,10 +206,14 @@ func (*Reactor) follower() {}
 // effects of the old one.
 func NewReactor(app *App, name string, opts ...ReactorOption) *Reactor {
 	checkFollowerName(name)
-	return addReactor(app, name, opts...)
+	r := newReactor(app, name, opts...)
+	if r.required {
+		panic(fmt.Sprintf("urdr: WithRequiredProcessing on %q: only a View or an Action can own required processing", name))
+	}
+	return r
 }
 
-func addReactor(app *App, name string, opts ...ReactorOption) *Reactor {
+func newReactor(app *App, name string, opts ...ReactorOption) *Reactor {
 	app.addReactor(name)
 	r := &Reactor{
 		app:        app,
@@ -261,6 +267,7 @@ type cause struct {
 	storedAt    time.Time
 	issued      int
 	origin      store.Origin
+	work        work
 	timers      map[string]store.TimerChange
 	skipped     string
 	app         *App
@@ -472,7 +479,7 @@ type Parked struct {
 func (r *Reactor) Parked(ctx context.Context, after string, limit int) ([]Parked, string, error) {
 	page, err := r.app.cell.ListParked(ctx, v.ListParkedRequest_builder{Subscriber: r.name, After: after, Limit: pageLimit(limit)}.Build())
 	if err != nil {
-		return nil, "", err
+		return nil, "", undecided(err)
 	}
 	out := make([]Parked, len(page.GetStreams()))
 	for i, f := range page.GetStreams() {
@@ -529,14 +536,14 @@ func (r *Reactor) setHandlerVersion(ctx context.Context, version uint64) (err er
 	defer func() { end(err) }()
 
 	_, err = r.app.cell.SetHandlerVersion(ctx, v.SetHandlerVersionRequest_builder{Subscriber: r.name, HandlerVersion: version, Actor: ActorFrom(ctx)}.Build())
-	return err
+	return undecided(err)
 }
 
 // Err returns any error currently being retried by r in this process, also while
-// Run tries to start it. If the Cell refused the registration of r, so that Run
-// left it out, Err returns the refusal until the Cell accepts r. Err is about
-// this process alone: App.Status tells what the Cell knows, and another release
-// may be running r.
+// Run tries to start it. If r gets no events here, because the Cell refuses its
+// registration or the emission contract upcasts them in another way than this
+// release, Err returns that until it is over. Err is about this process alone:
+// App.Status tells what the Cell knows, and another release may be running r.
 func (r *Reactor) Err() error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -595,12 +602,13 @@ func errKeyOf(rec store.Record) errKey {
 	return errKey{workerShard{rec.Source, rec.Shard}, rec.Stream}
 }
 
-// setRefused records that Run leaves r out because of err. Run does not try to
-// start r any more, so the refusal replaces the last failure to start.
-func (r *Reactor) setRefused(err error) {
+// setRefused returns whether the reactor was not refused before.
+func (r *Reactor) setRefused(err error) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	first := r.refused == nil
 	r.refused, r.starting = err, nil
+	return first
 }
 
 // setAccepted records that the Cell registered r.
@@ -696,7 +704,7 @@ func (r *Reactor) react(ctx context.Context, rec store.Record, effects engine.Re
 	ctx, span := t.tracer.Start(ctx, "urdr.react "+r.name, trace.WithSpanKind(trace.SpanKindConsumer), trace.WithLinks(links...),
 		trace.WithAttributes(append(who, streamAttr(rec.Stream.String()), eventAttr(rec), positionAttr(rec.Position))...))
 	defer func() { t.endReaction(ctx, span, who, 1, err) }()
-	c = &cause{eventRecord: rec, reactor: r.name, storedAt: storedAt(rec), origin: following(rec), app: r.app, effects: effects}
+	c = &cause{eventRecord: rec, reactor: r.name, storedAt: storedAt(rec), origin: following(rec), work: r.app.workIn(ctx), app: r.app, effects: effects}
 	if recorded != nil {
 		c.steps, c.running, c.written = recorded, map[string]chan struct{}{}, len(recorded) > 0
 	}

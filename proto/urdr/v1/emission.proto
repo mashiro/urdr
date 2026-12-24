@@ -1,0 +1,248 @@
+syntax = "proto3";
+
+package urdr.v1;
+
+option go_package = "github.com/mashiro/urdr/gen/urdr/v1;urdrv1";
+
+// CellEmissionService controls which events writers may store. The Cell checks
+// every decision against the active contract in the transaction that commits
+// it. Each change of what writers may do makes a new contract version.
+//
+// A change of a contract that has events is an operation: Begin closes the
+// affected events and finds the end of every shard, and Activate or Abort opens
+// them again. The Cell runs one operation at a time.
+service CellEmissionService {
+  // ReadEmission returns the active contract with the source and its epoch.
+  rpc ReadEmission(ReadEmissionRequest) returns (ReadEmissionResponse);
+  // ExtendEmission adds the declared stream types, event cases and required
+  // processing that no stored event can contradict. It leaves out the rest,
+  // which needs an operation, and returns the contract that is then active.
+  rpc ExtendEmission(ExtendEmissionRequest) returns (ExtendEmissionResponse);
+  // BeginEmissionChange closes the events that the change affects. The other
+  // events of the Cell stay open. Repeating a call returns the operation.
+  rpc BeginEmissionChange(BeginEmissionChangeRequest) returns (BeginEmissionChangeResponse);
+  // RebuildClaims records one page of the claims that the new rules make for
+  // stored events. AlreadyExists when two streams claim one value.
+  rpc RebuildClaims(RebuildClaimsRequest) returns (RebuildClaimsResponse);
+  // ActivateEmission makes the new contract the active one and opens its events.
+  // FailedPrecondition while an owner still has events before the change.
+  rpc ActivateEmission(ActivateEmissionRequest) returns (ActivateEmissionResponse);
+  // AbortEmission opens the events again under the former contract.
+  rpc AbortEmission(AbortEmissionRequest) returns (AbortEmissionResponse);
+}
+
+// EmissionPermit is what a writer or worker believes about the contract. The
+// Cell compares it in the transaction that writes or grants work.
+message EmissionPermit {
+  // The epoch of the source that the contract was read from.
+  string source_epoch = 1;
+  // The contract version. Zero says that the client knows no contract. It can
+  // write only stream types that the contract does not have.
+  uint64 version = 2;
+  // Identifies the event union, conversion and claim rules that the writer uses
+  // for the stream type. Unset in a request for work.
+  string rules = 3;
+}
+
+// EmissionContract says which events writers may store and who must process
+// them. Its lists are sorted.
+message EmissionContract {
+  repeated EmissionType types = 1;
+  repeated RequiredProcessing required = 2;
+  // The namespaces whose claims were rebuilt.
+  repeated ClaimGeneration generations = 3;
+}
+
+// EmissionType is what every writer of a stream type agrees on.
+message EmissionType {
+  string stream_type = 1;
+  string event_union = 2;
+  // The version of the upcaster, or empty without one.
+  string conversion = 3;
+  repeated EmissionCase cases = 4;
+  // The upcaster may turn any case into any other. A rule for one case then
+  // holds for the whole stream type.
+  bool any_case = 5;
+  repeated ClaimRule claims = 6;
+}
+
+// EmissionCase is an event case as it is stored.
+message EmissionCase {
+  // The field number in the event union.
+  int32 number = 1;
+  string name = 2;
+  // The field numbers of the cases that the upcaster may turn it into. Empty
+  // when it stays what it is.
+  repeated int32 becomes = 3;
+}
+
+// ClaimRule is how a stream type claims values in a namespace.
+message ClaimRule {
+  string namespace = 1;
+  string version = 2;
+}
+
+// ClaimGeneration is the number of the operation that rebuilt a namespace.
+message ClaimGeneration {
+  string namespace = 1;
+  uint64 generation = 2;
+}
+
+// RequiredProcessing is work that the business cannot omit. It stays in the
+// contract when its handler is gone from the code, until an operation ends it.
+message RequiredProcessing {
+  // The View or Action that owns the work, and the contract it registered.
+  string subscriber = 1;
+  string contract_id = 2;
+  // Empty for a View.
+  string processing_id = 3;
+  string stream_type = 4;
+  // The names of the cases it handles, after conversion.
+  repeated string cases = 5;
+  // The operation whose cut starts the obligation. Zero when it starts with
+  // the first event of the stream type.
+  uint64 since_operation = 6;
+  // The operation whose cut ends the obligation. Zero while it holds.
+  uint64 until_operation = 7;
+}
+
+// ClosedEvents are the events of a stream type that nobody may store for now.
+message ClosedEvents {
+  string stream_type = 1;
+  // The field numbers of the stored cases. Empty closes the stream type.
+  repeated int32 numbers = 2;
+}
+
+// EmissionCut is the last event of a shard, or empty without one.
+message EmissionCut {
+  int32 shard = 1;
+  string position = 2;
+}
+
+message EmissionOperation {
+  enum Stage {
+    STAGE_UNSPECIFIED = 0;
+    // The events are closed. The cut is not known yet.
+    STAGE_CLOSING = 1;
+    // The events are closed after the cut.
+    STAGE_CLOSED = 2;
+    STAGE_ACTIVATED = 3;
+    STAGE_ABORTED = 4;
+  }
+  // The caller chooses the ID. It never starts another operation.
+  string id = 1;
+  // Operations count up. The number of the last one stays after it ended.
+  uint64 number = 2;
+  Stage stage = 3;
+  // Identifies the contract to activate.
+  string contract_id = 4;
+  repeated ClosedEvents closed = 5;
+  // The end of every shard after the events were closed. An event that a slow
+  // writer stored in time is at or before it.
+  repeated EmissionCut cut = 6;
+  // The namespaces to rebuild before activation. No one can claim, release or
+  // look up their values meanwhile.
+  repeated string namespaces = 7;
+  // The stream types whose events make claims there.
+  repeated string claiming_types = 8;
+  // Where RebuildClaims goes on, and whether it is done.
+  string rebuild_cursor = 9;
+  bool rebuilt = 10;
+  // Those that must have processed everything through the cut.
+  repeated string draining = 11;
+  // The contract version since the operation ended.
+  uint64 version = 12;
+}
+
+// EmissionState is one version of what writers may do. It never changes.
+message EmissionState {
+  uint64 version = 1;
+  // Identifies the active contract.
+  string contract_id = 2;
+  repeated ClosedEvents closed = 3;
+  repeated string closed_namespaces = 4;
+  // The number of the last operation, and its ID while it runs.
+  uint64 operation_number = 5;
+  string operation_id = 6;
+}
+
+message ReadEmissionRequest {
+  // Also return this operation.
+  string operation_id = 1;
+}
+message ReadEmissionResponse {
+  string source = 1;
+  string source_epoch = 2;
+  EmissionState state = 3;
+  EmissionContract contract = 4;
+  // Unset when the operation does not exist.
+  EmissionOperation operation = 5;
+}
+
+message ExtendEmissionRequest {
+  string source_epoch = 1;
+  // What the App registers. It can be a part of the Cell's contract.
+  EmissionContract declared = 2;
+}
+message ExtendEmissionResponse {
+  EmissionState state = 1;
+  EmissionContract contract = 2;
+}
+
+message BeginEmissionChangeRequest {
+  string source_epoch = 1;
+  string operation_id = 2;
+  EmissionContract declared = 3;
+  // The obligations that the business ends. A handler that is gone from
+  // declared does not end one.
+  repeated EndedProcessing ended = 4;
+}
+message EndedProcessing {
+  string subscriber = 1;
+  // Empty for a View.
+  string processing_id = 2;
+  string stream_type = 3;
+}
+message BeginEmissionChangeResponse {
+  EmissionOperation operation = 1;
+}
+
+// EmissionStage names a running operation. A stage never applies to another one.
+message EmissionStage {
+  string source_epoch = 1;
+  string operation_id = 2;
+  uint64 number = 3;
+}
+
+message StreamClaims {
+  string stream_type = 1;
+  string stream_id = 2;
+  string namespace = 3;
+  repeated string values = 4;
+}
+message RebuildClaimsRequest {
+  EmissionStage stage = 1;
+  // The cursor of the operation. Aborted when it has moved.
+  string cursor = 2;
+  // At most 256 values in total. Repeating a page changes nothing.
+  repeated StreamClaims claims = 3;
+  string next_cursor = 4;
+  bool done = 5;
+}
+message RebuildClaimsResponse {
+  EmissionOperation operation = 1;
+}
+
+message ActivateEmissionRequest {
+  EmissionStage stage = 1;
+}
+message ActivateEmissionResponse {
+  EmissionOperation operation = 1;
+}
+
+message AbortEmissionRequest {
+  EmissionStage stage = 1;
+}
+message AbortEmissionResponse {
+  EmissionOperation operation = 1;
+}

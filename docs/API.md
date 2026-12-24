@@ -171,6 +171,13 @@ Errors from a handler:
 - `Internal`, `Unknown`, `Aborted`, `Unavailable`, `Canceled`, and
   `DeadlineExceeded` are operational errors, not decisions, and are not
   recorded under `command_id`.
+- After the Cell was restored from a backup, every command of an App that was
+  opened before fails with `Aborted`, and `urdr.BeforeRestore(err)` is true. So
+  does a command that a handler sends for an event from before through a later
+  App, if that App can tell where it comes from. Open the App again, and read
+  again what the command depends on before you repeat it. [Old processes and
+  their work](OPERATIONS.md#old-processes-and-their-work) lists what an App
+  cannot tell.
 - Any other error reaches the client as `Internal` (keeping the original
   as cause for logs and traces) and is not recorded.
 - Returning `(nil, nil)` is a valid no-op that succeeds without appending
@@ -504,6 +511,13 @@ urdr.ClaimUnique(emails, accounts, func(e urdr.Envelope[*accountv1.AccountEvent]
 - Once a bulk release commits, another stream can claim any released
   value immediately. Deleting a stream releases all its namespaces.
   Neither operation waits for background removal of obsolete claims.
+- A stream type has one function per namespace. Registering another one
+  panics. The function gets events as the upcaster returns them.
+- Pass `urdr.WithClaimVersion("2")` after the function when it claims other
+  values than before for a stored event. The Cell then needs a
+  [change of the emission contract](#emission-contract), which rebuilds the
+  claims. This includes the first `ClaimUnique` for a stream type that has
+  events. The Cell cannot see a change inside the function.
 - `id, ok, err := emails.Lookup(ctx, "a@example.com")` and
   `ref, ok, err := emails.LookupStream(ctx, "a@example.com")` resolve an
   owner in O(1). `LookupStream` returns an `urdr.StreamRef` with the owner's
@@ -766,9 +780,29 @@ urdr.ReactTo(fulfilment, orders, (*orderv1.OrderEvent).GetPlaced,
 
 ## 8. Changing events and snapshots
 
-- **Upcasting**: `stream.Upcast(func(e E) E { ... })` transforms older
-  event cases on every read (commands, queries,
-  reactors, subscriptions) while leaving stored bytes immutable.
+- **Upcasting**: `stream.Upcast("2", func(e E) E { ... })` transforms older
+  event cases once on every read (commands, queries,
+  reactors, subscriptions) while leaving stored bytes immutable. The first
+  argument is the version of the function, a name of up to 255 bytes. Change
+  it with the function. Kept state and snapshots of another version are not
+  used. If the stream type has events, the new version needs a
+  [change of the emission contract](#emission-contract).
+- Say which cases an upcaster changes. A change of
+  [required processing](#emission-contract) then closes only the cases that
+  can turn into a required one, and not the whole stream type. Without an
+  option the upcaster may turn any case into any other:
+
+  ```go
+  // It changes only the content of events.
+  orders.Upcast("2", fillCurrency, urdr.WithSameCases)
+
+  // It also turns Placed into PlacedV2.
+  orders.Upcast("3", splitAddress,
+      urdr.WithCaseChange((*orderv1.OrderEvent).GetPlaced, (*orderv1.OrderEvent).GetPlacedV2))
+  ```
+
+  An event that the function changes into a case it does not declare fails to
+  decode.
 - **Snapshots**: `stream.SnapshotEvery(n, stateVersion)` persists state
   when a command crosses a multiple of `n`. The snapshot commits with
   the events. A history read can return the latest matching snapshot
@@ -776,7 +810,82 @@ urdr.ReactTo(fulfilment, orders, (*orderv1.OrderEvent).GetPlaced,
   and load only the remaining pages.
   Optional `stream.SnapshotWith(marshal, unmarshal)`
   replaces the default JSON encoding. Bump `stateVersion` whenever the
-  state type, encoding, or upcaster changes.
+  state type or encoding changes. A new version of the upcaster has its own
+  snapshots.
+
+### Emission contract
+
+A Cell keeps an [emission contract](SPEC.md#emission-contract): the event
+cases, upcaster versions, claim rules and required processing that all
+writers agree on. It refuses a write that does not follow the contract. urdr
+fills it from what your App registers, so most Apps need no code for it.
+`Migrate`, `Run` and the first command add new stream types and new event
+cases.
+
+Four changes need an operation if the stream type has events:
+
+| Change | Declared by |
+| --- | --- |
+| Another version of the upcaster | `Upcast(version, …)` |
+| Another version of a claim rule, or a new or removed rule | `ClaimUnique(…, urdr.WithClaimVersion(…))` |
+| A new handler that the contract requires | `urdr.WithRequiredProcessing()` on the View or Action |
+| The end of such an obligation | `urdr.WithEndedProcessing(…)` on the operation |
+
+Without the operation the new release runs, and logs a warning. Its commands
+that store events of that stream type fail with `Unavailable`. Its
+reactors leave events with another upcaster version to the former release.
+`app.CheckEmission(ctx)` adds what needs no operation and returns the rest as
+an error, so that a deployment can stop before it starts the new processes.
+
+Run the operation from the new release, for example in a job:
+
+```go
+change, err := app.BeginEmissionChange(ctx, "orders-currency-2026-12")
+if err != nil {
+    return err
+}
+return change.Complete(ctx)
+```
+
+- `BeginEmissionChange` closes the affected events for every writer.
+  Commands that would store them fail with `Unavailable` and can be retried.
+  All other events stay open.
+- `Complete` rebuilds the claims that change and activates the contract. If
+  the upcaster changes or an obligation ends, it first waits until the
+  required processing has handled the events stored before. A stream that this
+  processing has parked holds it back too, also when it is parked for a [later
+  event](OPERATIONS.md#changing-the-emission-contract). Keep the workers
+  of the former release running until it returns. A handler that has to store
+  an event that the change closes [cannot
+  finish](OPERATIONS.md#changing-the-emission-contract). Abort the change then.
+- The ID names the change for good. A job that restarts calls both functions
+  again with the same ID.
+- `app.AbortEmissionChange(ctx, id)` goes back to the former contract until
+  the change is active. `Complete` does so itself in two cases. It returns
+  `AlreadyExists` if two streams claim one value under the new rules, and
+  `FailedPrecondition` if this release cannot read a stored event that may
+  have claims.
+- To change a claim rule, the App registers every stream type that claims in
+  the namespace and knows all of their event cases. `BeginEmissionChange`
+  fails otherwise and closes nothing.
+
+See [changing the emission
+contract](OPERATIONS.md#changing-the-emission-contract) for the order of a
+rollout.
+
+`urdr.WithRequiredProcessing()` is for work that the business cannot omit:
+
+```go
+billing := urdr.NewAction(app, "billing", urdr.WithRequiredProcessing())
+urdr.On(billing, orders, (*orderv1.OrderEvent).GetPlaced, "charge", charge)
+```
+
+From then on the Cell stores `Placed` only while `charge` has an owner. A
+release that takes the handler out keeps the obligation, and the old name
+keeps its events. To end it, pass `urdr.WithEndedProcessing("billing",
+"charge", "order")` to `BeginEmissionChange`. The processing ID is empty for
+a View. The obligation cannot move to another View or Action. That needs a
+handover between their positions, which urdr does not have yet.
 
 ## 9. Telemetry, Status, and Administration
 
@@ -1128,6 +1237,12 @@ subscriber grants and inspection. The operational methods use the generated
   commits events, unique changes and snapshots together, and saves the
   resulting versions and token or the structured rejection. A repeated ID
   recovers that outcome. The first stream owns the ID for a pair.
+- Every shard has a control record with the epoch and the version of the
+  emission contract. Check it in each transaction that writes the shard, in
+  the order of the shards, and check the decision against that version. An App
+  sends what it knows in `CommitDecisionRequest.emission`. A decision without
+  it can store events only of stream types that the contract does not have.
+  `internal/emission` has the rules and the operation for every Cell.
 - History, inspection, replay and delivery pages can end early at a
   byte limit. Follow the continuation position or version even when
   fewer events arrive than requested. The last replay page continues at the
@@ -1215,6 +1330,8 @@ failed stream may be parked while others advance. Use `WithMaxParked(0)`
 to stop the entire shard at a failure. This choice is fixed. Positive
 parking limits, worker counts and retry delays can change. The Cell cannot detect changes
 inside Go functions. There is no operation to transfer a processing ID.
+Use `WithRequiredProcessing()` for work that no later release may leave out by
+mistake. See [Emission contract](#emission-contract).
 
 The registration also names the event cases a handler takes. `On` and
 `ObserveTo` take one case. `Observe` and `ObserveBatch` take every case of
@@ -1524,7 +1641,9 @@ or another worker's lease to expire. Omit the hint for an exact read.
 `ApplyState` checks and applies a list of changes on one shard in
 order, committing all or none. A condition of -1 accepts any version.
 A request can name a subscriber and require its generation. A pause, a
-resume or a new handler version advances the generation. An operator's change is recorded in the same transaction.
+resume or a new handler version advances the generation. A request can also
+name the epoch that its changes come from. After a restore it fails with
+`FailedPrecondition`. An operator's change is recorded in the same transaction.
 `SkipFailure` marks the failed event as skipped, records the operator's
 request and makes the shard or the parked stream due, in one transaction. The
 mark is part of the failure and goes with it, once the subscriber has passed
@@ -1889,13 +2008,24 @@ several stream types, each with one `ProjectBatch`. Events of one grant share a
 transaction and reach the handlers in shard order.
 
 **A generation never changes.** The third argument names it. It fixes the
-stream types, the event cases, whether each stream has an upcaster,
+stream types, the event cases, the version of each stream's upcaster,
 `WithHandlerVersion` and `WithMaxParked(0)`. A process that registers anything
 else is refused, also one that only answers queries. To change the handler, add
 a generation with tables of its own, which starts empty and reads the log from
 the beginning. urdr cannot see a change inside a Go function, an upcaster
-included, so use a new generation for that too. In the Cell, in metrics and in
-the console the group is named `order-list@v1`.
+included, so give an upcaster another version and use a new generation for that
+too. In the Cell, in metrics and in the console the group is named
+`order-list@v1`.
+
+A new upcaster version also needs a change of the
+[emission contract](#emission-contract). Until that is complete, the new
+generation gets no events of the stream type, and afterwards the old one gets
+none. Queries read the old generation until you make the new one public, so new
+events are missing from them while it catches up.
+
+A tracked View cannot have `WithRequiredProcessing()`. `NewTrackedView` panics
+with it, because each generation is another owner and the obligation could not
+move from one to the next.
 
 The first start stores the generation in the application's database under a
 random ID, and binds the View's progress in the Cell to that ID. After the Cell
@@ -2034,8 +2164,9 @@ until its deadline when the outcome is gone.
 
 The domain of these reasons is `urdr`. The errors reach a caller of a generated
 query with an `after` token, so a browser can read them too. A cursor from
-before a restore has the reason `CURSOR_RESTORED`, and a process that must open
-the Cell again gets `FailedPrecondition` with `DATABASE_RESTORED`. A tracked View
+before a restore has the reason `CURSOR_RESTORED`. An App that must open the Cell
+again returns `Aborted` with `DATABASE_RESTORED`, and one that got work of a
+handler from before a restore `Aborted` with `EMISSION_RESTORED`. A tracked View
 from before a restore gives `FailedPrecondition` with `VIEW_RESTORED`.
 `urdr.BeforeRestore` recognizes them all.
 

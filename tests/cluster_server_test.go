@@ -118,7 +118,7 @@ func TestRemoteHistoryTail(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { reads.Add(1); h.ServeHTTP(w, r) }))
 	defer srv.Close()
 	accounts := urdr.NewStream[Account, *testv1.AccountEvent](connectedApp(t, srv), "account")
-	accounts.Upcast(func(e *testv1.AccountEvent) *testv1.AccountEvent {
+	accounts.Upcast("v1", func(e *testv1.AccountEvent) *testv1.AccountEvent {
 		d := e.GetDeposited()
 		d.SetAmount(d.GetAmount() + 1)
 		return e

@@ -170,6 +170,11 @@ func NewTrackedView[Tx any](app *App, name, generation string, db ViewStore[Tx],
 	}
 	t := &TrackedView[Tx]{db: db, name: name, generation: generation, projections: map[string]projection[Tx]{}}
 	t.group = addGroup(app, name+"@"+generation, true, opts)
+	if t.r.required {
+		// Its contract in the Cell holds an ID that only the application's
+		// database gives out, so the emission contract cannot name it.
+		panic(fmt.Sprintf("urdr: WithRequiredProcessing on %q: a tracked View cannot own required processing", t.r.name))
+	}
 	t.log = sync.OnceValue(func() viewLog {
 		info := app.cell.PositionInfo()
 		l := viewLog{source: info.GetSource(), epoch: info.GetEpoch()}
@@ -199,7 +204,7 @@ func WithCase[E, V proto.Message](get func(E) V) ProjectOption[E] {
 		panic("urdr: WithCase needs a getter")
 	}
 	return func(o *projectOptions) {
-		o.cases = append(o.cases, func(oneof protoreflect.OneofDescriptor) string { return selectedCase(oneof, get) })
+		o.cases = append(o.cases, func(oneof protoreflect.OneofDescriptor) string { return string(selectedCase(oneof, get).Name()) })
 	}
 }
 

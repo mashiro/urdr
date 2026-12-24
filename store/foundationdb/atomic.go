@@ -63,6 +63,13 @@ func (g *gateway) LookupAtomic(ctx context.Context, r *v.LookupAtomicRequest) (*
 		if err != nil {
 			return nil, err
 		}
+		if out != nil {
+			for _, ref := range refs {
+				if string(tx.Get(g.streamKey("head", ref)).MustGet()) == deletedHead {
+					return nil, cellatomic.Deleted()
+				}
+			}
+		}
 		return v.LookupAtomicResponse_builder{Outcome: out}.Build(), nil
 	})
 }
@@ -97,25 +104,38 @@ func (g *gateway) CommitAtomic(ctx context.Context, r *v.CommitAtomicRequest) (*
 	out, err := run(ctx, g.db.Transact, func(tx fdb.Transaction) (*v.CommitAtomicResponse, error) {
 		future = nil
 		expires = g.tokenExpiry()
-		check := g.writable(tx)
+		admission := g.admit(tx, refs...)
 		old := tx.Get(key)
 		var heads [2]fdb.FutureByteSlice
 		for i, ref := range refs {
 			heads[i] = tx.Get(g.streamKey("head", ref))
 		}
-		if err := check(); err != nil {
+		c, err := admission.wait()
+		if err != nil {
 			return nil, err
 		}
-		if prior, err := g.atomicOutcome(refs, old.MustGet(), f.GetCommand(), f.GetPayload()); err != nil || prior != nil {
-			return prior, err
+		prior, err := g.atomicOutcome(refs, old.MustGet(), f.GetCommand(), f.GetPayload())
+		if err != nil {
+			return nil, err
+		}
+		for i := range refs {
+			if string(heads[i].MustGet()) == deletedHead {
+				return nil, cellatomic.Deleted()
+			}
+		}
+		if prior != nil {
+			return prior, nil
+		}
+		contract, err := g.contract(tx, c)
+		if err != nil {
+			return nil, err
+		}
+		if err := contract.Check(c.epoch, r); err != nil {
+			return nil, err
 		}
 		versions := make([]uint64, len(ds))
 		for i, d := range ds {
-			raw := heads[i].MustGet()
-			if string(raw) == deletedHead {
-				return nil, cellatomic.Deleted()
-			}
-			current, err := g.headNumber(raw)
+			current, err := g.headNumber(heads[i].MustGet())
 			if err != nil {
 				return nil, err
 			}
@@ -125,7 +145,7 @@ func (g *gateway) CommitAtomic(ctx context.Context, r *v.CommitAtomicRequest) (*
 			versions[i] = current + uint64(counts[i])
 		}
 		if len(r.GetUniques()) != 0 {
-			if err := g.stageClaims(tx, r); err != nil {
+			if err := g.stageClaims(tx, contract.Stored(r)); err != nil {
 				return nil, err
 			}
 		}

@@ -59,7 +59,7 @@ func addGroup(app *App, name string, view bool, opts []ReactorOption) group {
 	if !cellatomic.ValidName(name) {
 		panic("urdr: invalid group name")
 	}
-	r := addReactor(app, name, opts...)
+	r := newReactor(app, name, opts...)
 	if r.giveUpAfter != 0 || r.start.reactor != "" {
 		panic("urdr: a fixed group cannot give up or copy progress")
 	}
@@ -140,7 +140,7 @@ func On[S State[S, E], E, V proto.Message](action *Action, stream *Stream[S, E],
 	if r.app.processors[processingID] {
 		panic("urdr: duplicate processing ID " + processingID)
 	}
-	cases := []string{selectedCase(stream.oneof, get)}
+	cases := []string{string(selectedCase(stream.oneof, get).Name())}
 	r.addGroupHandler(stream.typ, cases, processingID)
 	r.app.processors[processingID] = true
 	react(r, stream, cases, func(ctx context.Context, re Reaction[E]) error {
@@ -154,8 +154,8 @@ func On[S State[S, E], E, V proto.Message](action *Action, stream *Stream[S, E],
 }
 
 // selectedCase returns the one case of a union that get returns.
-func selectedCase[E, V proto.Message](oneof protoreflect.OneofDescriptor, get func(E) V) string {
-	var cases []string
+func selectedCase[E, V proto.Message](oneof protoreflect.OneofDescriptor, get func(E) V) protoreflect.FieldDescriptor {
+	var selected protoreflect.FieldDescriptor
 	fields := oneof.Fields()
 	for i := range fields.Len() {
 		f := fields.Get(i)
@@ -166,14 +166,17 @@ func selectedCase[E, V proto.Message](oneof protoreflect.OneofDescriptor, get fu
 		if !ok {
 			panic("urdr: invalid case getter")
 		}
+		if taken && selected != nil {
+			panic("urdr: expected a getter for one event case")
+		}
 		if taken {
-			cases = append(cases, string(f.Name()))
+			selected = f
 		}
 	}
-	if len(cases) != 1 {
+	if selected == nil {
 		panic("urdr: expected a getter for one event case")
 	}
-	return cases[0]
+	return selected
 }
 
 func (r *Reactor) addGroupHandler(typ string, cases []string, processingID string) {

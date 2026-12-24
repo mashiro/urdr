@@ -17,6 +17,7 @@ import (
 	"github.com/mashiro/urdr/internal/cellatomic"
 	"github.com/mashiro/urdr/internal/cellstate"
 	"github.com/mashiro/urdr/internal/commandtoken"
+	"github.com/mashiro/urdr/internal/emission"
 	"github.com/mashiro/urdr/internal/logposition"
 	"github.com/mashiro/urdr/store"
 )
@@ -44,6 +45,8 @@ type Cluster struct {
 	positions
 	log    logposition.Log
 	tokens commandtoken.Issuer
+	*emissionService
+	known emission.Definitions
 	*database
 }
 
@@ -71,6 +74,10 @@ type database struct {
 	grants     map[string]laneKey
 	processors map[string]string
 	state      map[int32]map[string]*v1.StateEntry
+	// emission is what the control record of every shard says, and the records
+	// of the emission contract.
+	emission        uint64
+	emissionRecords map[string][]byte
 }
 
 type snapKey struct {
@@ -178,6 +185,8 @@ func NewClusterWithOptions(opts ClusterOptions) *Cluster {
 		lanes:   map[laneKey]*testLane{},
 		grants:  map[string]laneKey{},
 		state:   map[int32]map[string]*v1.StateEntry{},
+
+		emission: emission.FirstVersion, emissionRecords: map[string][]byte{},
 	}
 	return db.bind()
 }
@@ -185,12 +194,14 @@ func NewClusterWithOptions(opts ClusterOptions) *Cluster {
 // bind returns a Cluster that is valid until the next restore.
 func (d *database) bind() *Cluster {
 	log := logposition.New(d.source, d.shards, d.history)
-	return &Cluster{
+	c := &Cluster{
 		positions: log,
 		log:       log,
 		tokens:    commandtoken.NewIssuer(d.source, d.history.Current(), d.key),
 		database:  d,
 	}
+	c.emissionService = emission.NewService(emissions{c})
+	return c
 }
 
 // lock gives access to the database unless it was restored since c was bound.
@@ -338,6 +349,9 @@ func (c *Cluster) LookupDecision(ctx context.Context, req *v1.LookupDecisionRequ
 		if prior.second.Type != "" || prior.command != req.GetCommand() || !bytes.Equal(prior.hash[:], hash[:]) {
 			return nil, cellatomic.ReusedID()
 		}
+		if c.deleted[ref] {
+			return nil, cellatomic.Deleted()
+		}
 		out := oneDecision(prior.resp)
 		out.SetReplayed(true)
 		return v1.LookupDecisionResponse_builder{Outcome: out}.Build(), nil
@@ -389,7 +403,7 @@ func (c *Cluster) appendDecision(req *v1.CommitDecisionRequest) commandtoken.Ran
 			CorrelationId:  req.GetCorrelationId(),
 			Actor:          req.GetActor(),
 			TraceParent:    req.GetTraceParent(),
-			Event:          proto.CloneOf(ev),
+			Event:          proto.CloneOf(cellatomic.StoredEvent(ev)),
 		}.Build()
 		c.logs[shard] = append(c.logs[shard], rec)
 		c.streams[ref] = append(c.streams[ref], rec)
@@ -416,6 +430,9 @@ func (c *Cluster) PullDelivery(ctx context.Context, req *v1.PullDeliveryRequest)
 		return nil, err
 	}
 	defer c.mu.Unlock()
+	if err := emission.CheckVersion(c.Epoch(), c.emission, req.GetEmission()); err != nil {
+		return nil, err
+	}
 	if c.contractID(sub) != req.GetContractId() || c.handlerVersion(sub) != req.GetHandlerVersion() {
 		return v1.PullDeliveryResponse_builder{Grant: &v1.PullResponse{}, Superseded: true}.Build(), nil
 	}

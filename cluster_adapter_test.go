@@ -34,7 +34,7 @@ func (c unavailableCluster) Check(context.Context) error { return c.err }
 
 func TestNew(t *testing.T) {
 	offline := errors.New("offline")
-	app := urdr.New(unavailableCluster{err: offline})
+	app := urdr.New(unavailableCluster{Cell: urdrtest.NewCluster(), err: offline})
 	if err := app.Check(t.Context()); !errors.Is(err, offline) {
 		t.Fatalf("Check returned %v", err)
 	}
@@ -503,7 +503,7 @@ func (s *stubHistoryReplayCluster) ReadReplay(_ context.Context, req *v1.ReadRep
 }
 
 func TestRemoteHistoryReplayAndPostCommitCache(t *testing.T) {
-	stub := &stubHistoryReplayCluster{}
+	stub := &stubHistoryReplayCluster{Cell: urdrtest.NewCluster()}
 	app := urdr.New(stub)
 	stream := urdr.NewStream[tasks.Task, *task.TaskEvent](app, "task")
 	create := urdr.NewCommand(stream, (*task.CreateTaskRequest).GetTaskId, tasks.Task.Create)
@@ -618,7 +618,7 @@ func (s *stubSnapshotCluster) CommitDecision(_ context.Context, req *v1.CommitDe
 }
 
 func TestRemoteSnapshotPersistenceAndCorruptFallback(t *testing.T) {
-	stub := &stubSnapshotCluster{}
+	stub := &stubSnapshotCluster{Cell: urdrtest.NewCluster()}
 	writer := urdr.New(stub)
 	ws := urdr.NewStream[tasks.Task, *task.TaskEvent](writer, "task")
 	ws.SnapshotEvery(2, "task-v1")
@@ -781,7 +781,7 @@ func TestSnapshotEveryPanicsOnInvalidStateVersion(t *testing.T) {
 					t.Fatalf("SnapshotEvery(10, %q) did not panic", bad)
 				}
 			}()
-			app := urdr.New(unavailableCluster{})
+			app := urdr.New(unavailableCluster{Cell: urdrtest.NewCluster()})
 			s := urdr.NewStream[tasks.Task, *task.TaskEvent](app, "task")
 			s.SnapshotEvery(10, bad)
 		}()
@@ -841,6 +841,7 @@ func (f *flakyReplayCluster) ReadReplay(_ context.Context, req *v1.ReadReplayReq
 
 func TestRemoteReplayRetriesTransientUnavailable(t *testing.T) {
 	stub := &flakyReplayCluster{
+		Cell: urdrtest.NewCluster(),
 		records: []*v1.ClusterRecord{
 			mustTaskRecord(t, stubPosition(1), 1, "first"),
 			mustTaskRecord(t, stubPosition(2), 2, "second"),
@@ -883,7 +884,7 @@ func (s *rejectionCluster) CommitDecision(_ context.Context, req *v1.CommitDecis
 
 func TestRemoteRecordedRejection(t *testing.T) {
 	t.Parallel()
-	stub := new(rejectionCluster)
+	stub := &rejectionCluster{stubHistoryReplayCluster: stubHistoryReplayCluster{Cell: urdrtest.NewCluster()}}
 	stream := urdr.NewStream[tasks.Task, *task.TaskEvent](urdr.New(stub), "task")
 	rejection := connect.NewError(connect.CodeInvalidArgument, "bad").
 		WithDetail(&connect.ErrorDetail{Type: "A", Value: []byte{8, 1}}).
@@ -943,7 +944,7 @@ func (s *retrySnapshotCluster) CommitDecision(ctx context.Context, req *v1.Commi
 
 func TestRemoteRetryUsesCommittedPrefix(t *testing.T) {
 	t.Parallel()
-	stub := new(retrySnapshotCluster)
+	stub := &retrySnapshotCluster{stubSnapshotCluster: stubSnapshotCluster{Cell: urdrtest.NewCluster()}}
 	stream := urdr.NewStream[tasks.Task, *task.TaskEvent](urdr.New(stub), "task")
 	stream.SnapshotEvery(2, "task-v1")
 	create := urdr.NewCommand(stream, (*task.CreateTaskRequest).GetTaskId, tasks.Task.Create,

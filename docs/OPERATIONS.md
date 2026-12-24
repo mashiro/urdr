@@ -226,7 +226,7 @@ to inspect the entire log.
 
 Upgrade every HTTP Cell server and process with direct database access
 before registering Views or Actions. Older workers may ignore contract
-checks. Use a fresh FoundationDB domain and source for layout 27. On
+checks. Use a fresh FoundationDB domain and source for layout 28. On
 PostgreSQL, start with a new database. Existing reactor names cannot be
 reused for fixed groups.
 
@@ -388,6 +388,12 @@ an event that removes them and wait for the View before you delete the stream.
 
 #### Adding an event case
 
+The first process of the new release adds the case to the
+[emission contract](API.md#emission-contract). Processes of the old release go
+on storing the other cases. If a View or Action of the new release requires
+processing for the case, it can be stored only after
+[an operation](#changing-the-emission-contract).
+
 A View registered with `Observe` or `ObserveBatch` takes every case of its
 event union. A release with one more case therefore needs a new View name.
 [Tracked Views](#adding-an-event-case-to-a-tracked-view) have another procedure.
@@ -435,6 +441,89 @@ So for the second kind deploy the readers before anybody writes the case:
 3. Wait until `App.Status` shows the new View caught up, then switch reads to it.
 4. Release the commands that write the case. The old View passes it, and its
    queries answer `VIEW_NO_TARGETS` for such a command.
+
+### Changing the emission contract
+
+A release needs an operation when it changes the version of an upcaster or a
+claim rule, or the required processing, of a stream type that has events.
+`App.CheckEmission` returns what is missing. The operation closes events, so
+plan it for a time when commands of these types may fail for a while.
+
+1. Deploy the new release next to the old one, or run it as a job. Its
+   commands on the affected stream types fail with `Unavailable`, and its
+   reactors leave those events to the old release. Send traffic to the old
+   release until the change is active.
+2. Call `BeginEmissionChange` with a new ID and then `Complete`. The affected
+   events are closed for both releases. Clients get `Unavailable` and can
+   repeat the command with its ID.
+3. Leave the workers of the old release running. If the upcaster changes or
+   an obligation ends, `Complete` waits until each View and Action with
+   required processing there has handled the events before the change. A
+   paused one, a failing event or a parked stream holds it back, so repair
+   that or abort. This includes a stream that was parked for an event after
+   the change began, if its shard has events from before: the Cell only sees
+   that the stream is parked. `urdr parked <name>` lists them. The change goes
+   on when a retry has handled their events. `Complete` logs a warning with the
+   failure it finds, at once and every 30 seconds.
+4. When `Complete` returns, move the traffic to the new release and stop the
+   old one. Commands of the old release fail with `Unavailable` and its
+   reactors take no more events of a changed upcaster.
+
+**Required processing that stores closed events.** An Action can send a
+command that stores an event of the stream type that the change closes. While
+it has an event to handle from before the change, the two wait for each
+other: the command fails with `Unavailable`, and the change waits for the
+Action. `Complete` never ends then. Its warning names the Action and the
+closed events, with the error of the Action. To get out:
+
+1. Abort the operation. Nothing is lost: the events open again under the old
+   contract, and the Action repeats its command with the same ID.
+2. Let the workers of the old release catch up. Hold back the traffic that
+   causes this work, so that the Action has nothing left when the next
+   operation begins. `App.Status` shows how far behind it is.
+3. Begin another operation with a new ID.
+
+If the traffic cannot be held back, first release an Action with the same
+handlers that does not store events of this stream type while it handles
+them, for example one that schedules the command for later. Then change the
+upcaster in the release after it.
+
+The time that events are closed grows with the backlog of the required
+processing. If claim rules changed, it also grows with the number of stored
+events of the stream types with those claims, because each is read once.
+Lookups in the namespace fail for that time. Other stream types go on.
+
+| What happens | What to do |
+| --- | --- |
+| The process stops, or its context ends | The events stay closed. Run the same code with the same ID. It goes on where it stopped |
+| The change must not go on | `App.AbortEmissionChange` with the ID, from either release. The old contract is active again |
+| `Complete` does not end, or ends with `DeadlineExceeded` or `Canceled` and names a View or an Action | That one has not handled the events before the change, or it has a parked stream, which can also be for a later event. The error has its failure, if there is one. If the failure is that events are closed, abort as described above. Otherwise repair it |
+| `Complete` ends with `DeadlineExceeded` or `Canceled` and says that the Cell did not answer the last call | The context ended, or the server ended the call for a deadline of its own. The error adds the last answer and its age. What it names may be over by now. Run the same code with the same ID |
+| `BeginEmissionChange` or `Complete` returns `DataLoss` naming a View or an Action | The error ends with the names of its damaged records. [Repair those](#repairing-the-records-of-a-subscriber) and no others, also a lane without events, or abort the change |
+| `Complete` returns `AlreadyExists` | Two streams claim one value under the new rule. The operation is aborted. Change the data or the rule and use a new ID |
+| `Complete` returns `FailedPrecondition` naming a stored event | This release does not know the event and cannot tell what it claims. The operation is aborted. Use a release that knows the case, and a new ID |
+| Commands or `Migrate` return `DataLoss` naming an emission record, or another version of the contract | A record of the contract is lost or damaged. Nothing wrong is stored meanwhile. Stop the writers and restore all records and control records of one backup together with the log |
+| `BeginEmissionChange` returns `FailedPrecondition` naming another operation | The Cell runs one at a time. Complete or abort that one |
+| `BeginEmissionChange` returns `FailedPrecondition` for the change itself | An event union cannot change, a stored case cannot change its number or name, and required processing cannot move to another owner. A release that changes a claim rule has to register every stream type that claims in the namespace, with all of its cases. Nothing was closed |
+
+An ID belongs to its change for good. The rebuilt claims
+replace the old ones, which the Cell removes after the activation. If the
+process stops before that, some unused keys remain. They have no effect.
+
+**Going back.** After activation, going back to the old rules is another
+operation with a new ID. The old release can start it only if it knows every
+event case of the stream types whose upcaster or claim rules change. If the new
+release has added a case to one of them, `BeginEmissionChange` of the old
+release returns `FailedPrecondition` and closes nothing, also when no such event
+is stored: the old release cannot tell what these events hold or how to
+convert them. The new contract stays active, and the old release cannot store
+events of that stream type. To go back then, build a release that has the old
+rules and the new cases, and start the operation from it. When you plan a change
+that you may have to take back, add event cases in a release of their own,
+before or after it.
+
+A new stream type cannot be added while an operation runs. A process that
+registers one gets `Unavailable` for it until the operation ends.
 
 ### Changing the handlers of a reactor
 
@@ -693,6 +782,8 @@ ahead of its data.
 | `urdr_cell_state` | Versioned steps, timers and due indexes, failures, parked streams, requests and registry |
 | `urdr_unique` | Cross-stream claims and the generation of each claim |
 | `urdr_unique_generation` | Current generations, stream-wide invalidations and pending cleanup |
+| `urdr_emission` | Per-shard epoch and version of the [emission contract](API.md#emission-contract) |
+| `urdr_emission_records` | The versions of the contract and its operations |
 | `urdr_deleted`, `urdr_snapshots` | Deleted stream tombstones and snapshots |
 
 ### PostgreSQL backups
@@ -732,11 +823,12 @@ that lost the last commits.
    from before the first use does not know it, so urdr accepts it again, and two
    events can then get one ID. Nothing in the database can detect this.
    `Isolate` records where the old epoch ends on each shard, revokes all
-   grants and pauses all subscribers. From then on every process that opened
-   the database before fails with `FailedPrecondition`, and no App can open it.
+   grants and pauses all subscribers. From then on the database refuses every
+   process that opened it before, and no App can open it.
 4. **Inspect** it. The report has the number of events, the subscribers, the
-   held schedules and the problems found in the log, streams, outcomes and
-   progress. `Resume` refuses a database with problems. Repair it, or restore
+   held schedules and the problems found in the log, streams, outcomes,
+   progress and the records of the [emission contract](API.md#emission-contract).
+   `Resume` refuses a database with problems. Repair it, or restore
    another backup and start again with a new epoch.
 5. **Answer the questions** of the report from records outside the database.
    urdr cannot answer them and does not keep such records. It stores the answers
@@ -790,6 +882,7 @@ What the new epoch does to things from before it:
 | Cursors of subscriptions, watches and replays | Refused with `InvalidArgument`. `subscriber.Run` returns the error. |
 | Grants | Revoked. |
 | Command outcomes | Kept. A command sent again gets its first result and its old token. |
+| The emission contract | Kept. A change that was running at the time of the backup is running again, and its events stay closed. Complete it with the same ID, or abort it. |
 | Scheduled commands and timers | Held. They never run, and the console shows them as held. Cancel them, and schedule what is still due under another ID. The ID of a held one is refused until it is canceled. |
 | Subscribers | Paused, at the checkpoint of the backup. |
 | Generations of [tracked Views](#restoring-the-cell-under-tracked-views) | Closed with `FailedPrecondition`. Rebuild them under a new View name. |
@@ -816,11 +909,44 @@ A command whose outcome was lost runs again when a client repeats it. Before you
 start the Apps, find the commands sent after the backup in records that the
 restore did not change.
 
+A change of the emission contract that waits for
+[required processing](API.md#emission-contract) goes on only after you resumed
+that View or Action.
+
+#### Old processes and their work
+
 A process with an old connection or remote client can neither write nor read
 after `Isolate`, even if step 1 missed it. Each call checks the epoch in the
 transaction or statement that does the work, so a query fails also when it finds
-no new event for a state in memory. `Check` and `/readyz` fail. Restart the
-process.
+no new event for a state in memory. Commands, queries, handlers and changes of
+the emission contract get `Aborted`. This is no business decision, so nothing
+records it as one. `Check` and `/readyz` fail. Restart the process. The Cell
+itself answers `FailedPrecondition` with the reason `DATABASE_RESTORED`, which
+only a program that calls it without an App sees.
+
+A command that is under way in an old process stores nothing in the restored
+database. If an attempt before the restore lost its answer, the command may have
+succeeded, and the backup may have it or not. The App cannot tell and does not
+repeat it. When the caller sends it again with the same command ID to a new
+process, it gets the saved outcome if the backup has one. Otherwise the command
+is carried out.
+
+A handler from before the restore can also use another App, which was opened
+after it in the same process. That App refuses the work with `Aborted` if it can
+tell where it comes from: commands, timers, steps, `ScheduleAt` and
+`Unschedule`. It knows it through the context of the handler, and for `Send`,
+`SendAccepted`, `SendDelivery`, `Schedule` and `Step` also through the event that
+is passed to them. It cannot know it in these cases:
+
+- A handler calls `Execute` or `ScheduleAt` with a context that does not come
+  from its own.
+- A handler hands its input to another process, or to a goroutine with another
+  context.
+- A caller read the input before the restore, also through `Replay`.
+
+The App carries out such work in the restored database. Pass the context on, and
+stop all processes before the restore. Then no handler from before is left, and
+only callers outside can still have input from before.
 
 The exception is a background poll that finds nothing to do without asking the
 database. In an old process it can go on to answer "none" for a while:
@@ -1053,6 +1179,59 @@ scheduled maintenance job), call
 offset 0 in parallel and verifies every log digest, directory link, stream
 version, and subscriber lane.
 
+### Repairing the records of a subscriber
+
+A change of the emission contract depends on the lanes of a View or an
+Action and on the records of its registration. It checks them like a
+registration does, and returns `DataLoss` if one is damaged. The error ends
+with the names of all damaged records that it has found. Clearing a healthy
+lane loses its position, so repair only what the error names.
+
+| The error names | What to do |
+| --- | --- |
+| `the contract of subscriber …`, damaged or missing | Restore the state entry `contract/<subscriber>` of shard zero from a backup. Never clear it |
+| `the contract of subscriber … does not belong to every lane` | Either side can be damaged. Compare the field `ContractID` of all lanes and of the start record. If they all have one value, restore the state entry of the contract from a backup of this subscriber and leave the lanes alone. If a single lane differs from the others and the start record, that lane is damaged. Handle it like a halted one, for its shard only. If you cannot tell, use a new name |
+| `the state entry "generation/<subscriber>"` (FoundationDB) | Restore this entry of shard zero from a backup. It has the pause, the handler version and the generation, so take a backup in which these are the same as in the healthy lanes: `Paused`, `HandlerVersion` and `Epoch`. Then do step 5 |
+| `the start record of subscriber …` (FoundationDB) | Follow [its procedure](#recovering-a-damaged-subscriber-start-record) |
+| `the contract and the start record …` (FoundationDB) | They name different registrations, and no healthy lane tells which one is right. Restore both from one backup |
+| `the lane of subscriber … on shard …` is damaged (FoundationDB) | Follow [the next section](#recovering-from-an-isolated-subscriber-lane-halt), for the named shards only |
+| `the lane … does not fit the event counter of the shard` (FoundationDB) | Repair nothing yet. The audit in step 2 finds out which of the two is damaged, and halts the lane or the Cell |
+
+1. Stop the workers of that subscriber. Keep a copy of its lanes on every
+   shard and of the records above.
+2. On FoundationDB, run `foundationdb.Audit(ctx, client)`. Repeat
+   `BeginEmissionChange` or `Complete` with the same ID and read the end of
+   the error again.
+3. Repair in the order of the table: first the state entries, then the start
+   record, then the lanes. A cleared lane relies on the others when it starts
+   again.
+4. Register the subscriber again with `App.Migrate`. It compares the records
+   with the registration, and fails while they do not fit.
+5. After you restored the entry `generation/<subscriber>`, pause and resume the
+   subscriber once. If it is paused already and only some lanes are, pausing it
+   succeeds all the same. A lane that starts again takes its state from this
+   entry. If the entry was older than the healthy lanes, one shard would stay
+   paused, or keep an older handler version, and **nothing reports that**. One
+   pause and one resume give the entry and all lanes the same state in a new
+   generation.
+6. Repeat the call of step 2. It can name a record that it could not compare
+   before. When it names none, start the workers.
+
+Without a backup of the contract, abort the change and register the View or
+the Action under a new name.
+
+These answers are not `DataLoss`, and there is nothing to repair:
+
+- `… has not started` or `… has not handled` means that a subscriber is not
+  registered or has to go on. Run its release.
+- `… is a Reactor` means that the name belongs to a Reactor, which cannot be
+  required processing. Use another name.
+- `… a newer urdr version` means that a newer release registered the
+  subscriber. Use that release.
+
+The check cannot find a record that was replaced by an older copy of the same
+registration, or a lane that was rewritten with a matching checksum.
+
 ### Recovering from an isolated subscriber lane halt
 
 If an audit finds an inconsistent subscriber `lane` row, it marks only that
@@ -1065,6 +1244,19 @@ without an error in the log. `Migrate` and `Run` succeed. `App.Status` shows
 the subscriber as stopped and `urdr.stopped` is 1 in every process that
 registers it and runs, so alert on those. Both return to normal once the
 lane is repaired. `urdr.lag` leaves the halted shard out.
+
+If the contract does not have the
+[required processing](API.md#emission-contract) of that subscriber yet, it
+cannot get it while the lane is damaged. `Migrate` succeeds and logs what is
+missing, and all other commands go on. Events of a stream type that is new
+with this processing fail with `Unavailable`. `BeginEmissionChange` and
+`Complete` return `DataLoss` naming the subscriber. `Complete` also returns it
+for a subscriber whose processing the change waits for. An operation that has
+already begun keeps its events closed, so abort it or repair the lane. Repair
+is needed also when the halted shard has no events: the lane has lost where it
+started, and an event can arrive there at any time. Clear the lane and start
+the subscriber as described below. Without events there is nothing to deliver
+again.
 
 Every lane has a checksum and says where it started, also when that is the
 first event. A lane with a missing or changed field returns `DataLoss`
@@ -1136,10 +1328,12 @@ any backup, or use a new subscriber name.
 
 ### Recovering a damaged subscriber start record
 
-If registration, a pause or `Inspect` reports `DataLoss` naming the start record,
-check `(domain bytes, 0, "started", subscriber)`. A lane audit and
-`App.Status` can both look healthy while this record is unreadable. Workers
-with intact lanes may still deliver events.
+If registration, a pause, a change of the emission contract or `Inspect` reports
+`DataLoss` naming the start record, check
+`(domain bytes, 0, "started", subscriber)`. It is unreadable, or it names
+another registration than the contract and the healthy lanes. A lane audit
+and `App.Status` can both look healthy meanwhile. Workers with intact lanes
+may still deliver events.
 
 Stop all workers for that subscriber. Preserve the damaged record, check
 the subscriber's contract and inspect the lanes on every shard.
@@ -1157,21 +1351,25 @@ the subscriber's contract and inspect the lanes on every shard.
 ### Recovering from a cell-wide audit halt
 
 If an audit finds shard log or directory corruption, it writes a halt for the
-current epoch to `("audit", domain, source)`. `Check()` (`/readyz`),
-`CommitDecision`, and all delivery RPCs fail with `DataLoss`. Never edit this
-key to bypass verification. To recover:
+current epoch to `("audit", domain, source)`. The same transaction sets the
+stop mark in the control record `(domain bytes, shard, "emission")` of every
+shard. `Check()` (`/readyz`), `CommitDecision`, and all delivery RPCs fail with
+`DataLoss`, and so do changes of steps and timers. A write that has read its
+control record before the halt does not commit after it. An audit that
+succeeds, a change of the emission contract and a new release never clear the
+mark. Clearing the audit key alone does not open the Cell. Never edit this key
+or a stop mark to bypass verification. To recover:
 
 1. Stop all writers and consumers for the halted cell.
 2. Preserve a backup/snapshot of the halted database for investigation.
-3. Restore the domain from a verified backup with the procedure below, or
-   rebuild it under a new source.
+3. Restore the domain from a verified backup with the procedure below.
 
 ### Restoring a FoundationDB domain
 
 Follow [Restoring an earlier state](#restoring-an-earlier-state). A domain
 consists of these tuple ranges, and all must come from the same version:
 
-- `(domain bytes, ...)`
+- `(domain bytes, ...)`, which has the control records of the emission contract
 - `("audit", domain, ...)` and `("audit_cut", domain, ...)`
 - `("dense", "layout", domain)`, `("dense", "identity", domain)`,
   `("dense", "history", domain, ...)`, `("dense", "fence", domain)` and
@@ -1197,7 +1395,12 @@ where that is acceptable. The cluster recovers right after it, so the next
 A call that was only slow does nothing once another one has finished.
 
 `Isolate` ends the audit of the old epoch, a halt included, together with its
-`audit_cut` marks. `Inspect` reads the whole log again, also below them. A
+`audit_cut` marks. It also moves the control records to the new epoch and clears
+their stop marks. A damaged one stays as it is and is an `emission` problem. If
+the audit found a control record damaged, the halt replaced it by a stopped
+record without its version. Such a backup cannot be used: take one from before
+the damage, and never put back a single control record. `Inspect` reads the
+whole log again, also below the marks. A
 halted or damaged lane is a `progress` problem. So is a damaged
 [start record](#recovering-a-damaged-subscriber-start-record); the subscriber is
 paused all the same.

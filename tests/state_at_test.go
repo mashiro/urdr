@@ -86,7 +86,7 @@ func TestStateAtKeepsTheStateOfALongStream(t *testing.T) {
 	const n, every = 60, 5
 	f, cell := coldAccount(t, n, every)
 	decoded := 0
-	f.accounts.Upcast(func(e *testv1.AccountEvent) *testv1.AccountEvent {
+	f.accounts.Upcast("v1", func(e *testv1.AccountEvent) *testv1.AccountEvent {
 		decoded++
 		return e
 	})

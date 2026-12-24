@@ -14,6 +14,7 @@ import (
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/cellatomic"
 	"github.com/mashiro/urdr/internal/cellstate"
+	"github.com/mashiro/urdr/internal/emission"
 	"github.com/mashiro/urdr/internal/restore"
 )
 
@@ -78,9 +79,9 @@ func (s *database) createLanes(ctx context.Context, tx pgx.Tx, name string) erro
 }
 
 // pullLane reads the contract and the handler version of a subscriber, and
-// whether it has any lane.
+// whether it has any lane, and the version of the emission contract.
 const pullLane = `SELECT count(*)>0,coalesce(max(handler_version),0),
- coalesce(max(contract_id) FILTER (WHERE shard=0),'') FROM urdr_grants WHERE name=$1`
+ coalesce(max(contract_id) FILTER (WHERE shard=0),''),(SELECT version FROM urdr_emission WHERE shard=0) FROM urdr_grants WHERE name=$1`
 
 // Lock only the candidate subscriber lane. Appends never wait for a handler
 // and multiple workers can lease distinct shards of the same subscription.
@@ -168,15 +169,22 @@ func (c *cell) tryPull(ctx context.Context, r *v.PullDeliveryRequest) (d *v.Pull
 		d = v.PullDeliveryResponse_builder{Grant: &v.PullResponse{}}.Build()
 		var version uint64
 		var contract string
+		var permitted *int64
 		var known bool
-		if err := tx.QueryRow(ctx, pullLane, name).Scan(&known, &version, &contract); err != nil {
+		if err := tx.QueryRow(ctx, pullLane, name).Scan(&known, &version, &contract, &permitted); err != nil {
+			return err
+		}
+		if permitted == nil {
+			return errNoControl
+		}
+		if err := emission.CheckVersion(c.Epoch(), uint64(*permitted), r.GetEmission()); err != nil {
 			return err
 		}
 		if !known {
 			if err := c.db.createLanes(ctx, tx, name); err != nil {
 				return err
 			}
-			if err := tx.QueryRow(ctx, pullLane, name).Scan(&known, &version, &contract); err != nil {
+			if err := tx.QueryRow(ctx, pullLane, name).Scan(&known, &version, &contract, &permitted); err != nil {
 				return err
 			}
 		}
@@ -273,7 +281,7 @@ func (c *cell) tryPull(ctx context.Context, r *v.PullDeliveryRequest) (d *v.Pull
 		return nil
 	})
 	if err != nil {
-		if connect.CodeOf(err) == connect.CodeDataLoss {
+		if connect.CodeOf(err) == connect.CodeDataLoss || emission.IsChanged(err) {
 			return nil, false, false, err
 		}
 		return nil, false, false, storageError(err)

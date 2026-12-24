@@ -4,6 +4,7 @@ package restore
 import (
 	"cmp"
 	"encoding/json"
+	"errors"
 	"reflect"
 	"slices"
 
@@ -64,6 +65,16 @@ func NewReport(source string, h logposition.History, isolated bool) (*recovery.R
 		return nil, refuse("the storage is not isolated")
 	}
 	return &recovery.Report{Source: source, Epoch: h.Current(), Previous: h[len(h)-2].ID, Questions: recovery.Questions()}, nil
+}
+
+// Damage turns a DataLoss that a check has found into a problem of the report.
+// It returns any other error.
+func Damage(check string, err error) (recovery.Problem, error) {
+	e, ok := errors.AsType[*connect.Error](err)
+	if !ok || e.Code() != connect.CodeDataLoss {
+		return recovery.Problem{}, err
+	}
+	return recovery.Problem{Check: check, Detail: e.Message()}, nil
 }
 
 // Resumed reports whether an earlier call with the same approval already opened

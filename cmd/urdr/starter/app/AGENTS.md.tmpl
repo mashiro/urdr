@@ -41,8 +41,9 @@ go run ./cmd/server
 - **Stored events stay as written.** Add a field to an event or a case
   to `TaskEvent`; never change a field's or a case's number, the
   `stream_type`, or what an event means. For a new shape, add a case, keep the old one and register
-  an upcaster (the stream's `Upcast`). A `switch` over `WhichEvent()`
-  names every case, as `Apply` does: the `exhaustive` linter reports one
+  an upcaster (the stream's `Upcast`, with a version). Once the Cell has
+  tasks, another version of the upcaster or of a `ClaimUnique` rule also
+  needs `App.BeginEmissionChange`. A `switch` over `WhichEvent()` names every case, as `Apply` does: the `exhaustive` linter reports one
   that does not. A View with `urdr.Observe` or `urdr.ObserveBatch` is bound to the cases it
   started with: give it a new name and destination when you add one.
 - **A handler only decides** events from the state and the command.
