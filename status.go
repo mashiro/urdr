@@ -103,15 +103,11 @@ func progresses(ps []adminsvc.Progress) []Progress {
 	return out
 }
 
-// Check verifies connectivity to the event database. It fails when the Cell
-// now holds the log of another application than when the App first used it. The
-// App then refuses commands, until its process is restarted.
+// Check asks the Cell to check the binding and health of the database.
+// The Cell checks the source and epoch in the same operation so Close cannot
+// release the connection between a health check and a second identity read.
 func (a *App) Check(ctx context.Context) error {
-	if err := a.cell.Check(ctx); err != nil {
-		return undecided(err)
-	}
-	_, err := a.readIdentity(ctx)
-	return undecided(err)
+	return undecided(a.cell.Check(ctx))
 }
 
 type localFollower struct{ source, name string }

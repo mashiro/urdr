@@ -55,7 +55,7 @@ func (c *cell) Check(ctx context.Context) error {
 		return err
 	}
 	if source != c.source {
-		return errors.New("postgres: cell binding changed")
+		return cellatomic.SourceMismatch()
 	}
 	if epoch != c.Epoch() {
 		return cellatomic.Restored()

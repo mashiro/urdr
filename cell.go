@@ -23,6 +23,7 @@ import (
 type Cell interface {
 	io.Closer
 	urdrv1connect.ClusterServiceClient
+	// Check verifies connectivity, health and the binding to the original source and epoch.
 	Check(context.Context) error
 	// SubscriberProgress reads the progress of all named subscribers at one
 	// time, in the order of the names.

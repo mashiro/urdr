@@ -253,7 +253,7 @@ func TestAStaleProcessKeepsOutcomes(t *testing.T) {
 	if err := commit(open(), "a"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.pool.Exec(ctx, `UPDATE urdr_commands SET recorded_at=now()-interval '1 day'`); err != nil {
+	if _, err := s.pool.Exec(ctx, `UPDATE urdr_commands SET expires_at=now()-interval '1 day'`); err != nil {
 		t.Fatal(err)
 	}
 	// The first command of a process cleans up.
