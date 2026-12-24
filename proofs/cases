@@ -7,14 +7,17 @@ Decisions-cas fresh
 Decisions-dedup unique
 Decisions-latest original
 Decisions-normal 207 fresh unique original
-Duplicates-commit once
-Duplicates-error same
-Duplicates-normal 83 once same turns
-Duplicates-turn turns
 Domain-cursor covered
 Domain-id original
 Domain-normal 29 original covered
 Domain-resize original
+Duplicates-cancel informed
+Duplicates-commit once
+Duplicates-error same
+Duplicates-normal 1012 once same turns spared informed
+Duplicates-skip informed
+Duplicates-turn turns
+Duplicates-wait spared
 Grants-contract fenced
 Grants-early covered
 Grants-late fenced
@@ -32,15 +35,22 @@ Parking-normal 1058 covered ordered
 Parking-overlap covered
 Parking-wait covered
 Resend-adopt proven
+Resend-brief final
 Resend-cache current
+Resend-cellid once
+Resend-clock once
 Resend-code proven
 Resend-deadline once
 Resend-early once
 Resend-epoch once
+Resend-fallback once
+Resend-hasty honest
 Resend-late once
 Resend-memory current
-Resend-normal 4866 once fixed proven quiet current honest
+Resend-normal 64864 once fixed proven quiet current honest final counted private
+Resend-open private
 Resend-probe quiet
+Resend-question counted
 Resend-reprepare once
 Resend-retag once
 Resend-rule fixed
