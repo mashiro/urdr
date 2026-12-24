@@ -168,6 +168,9 @@ func CheckSubscriber(marker, contract *v.StateEntry, r *v.ApplyStateRequest, res
 		if err != nil {
 			return err
 		}
+		if slices.ContainsFunc(lanes, func(o Owner) bool { return o.Frozen }) {
+			return connect.Errorf(connect.CodeFailedPrecondition, "subscriber %q changes hands: wait for the change to end, or abort it", r.GetSubscriber())
+		}
 		if id := r.GetOmissionContract(); id != "" {
 			g, err := registered(r.GetSubscriber(), contract, lanes)
 			if err != nil {

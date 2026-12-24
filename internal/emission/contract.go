@@ -83,6 +83,18 @@ func closing(t *v.EmissionType, cases []string) *v.ClosedEvents {
 	return v.ClosedEvents_builder{StreamType: t.GetStreamType(), Numbers: numbers}.Build()
 }
 
+// numbers lists what the events close.
+func numbers(t *v.EmissionType, c *v.ClosedEvents) []int32 {
+	if len(c.GetNumbers()) > 0 {
+		return c.GetNumbers()
+	}
+	out := make([]int32, len(t.GetCases()))
+	for i, k := range t.GetCases() {
+		out[i] = k.GetNumber()
+	}
+	return out
+}
+
 func find(c *v.EmissionContract, typ string) *v.EmissionType {
 	i, ok := slices.BinarySearchFunc(c.GetTypes(), typ, func(t *v.EmissionType, typ string) int {
 		return cmp.Compare(t.GetStreamType(), typ)
@@ -117,7 +129,8 @@ func normalize(c *v.EmissionContract) {
 	}
 	slices.SortFunc(c.GetRequired(), func(a, b *v.RequiredProcessing) int {
 		return cmp.Or(cmp.Compare(a.GetSubscriber(), b.GetSubscriber()), cmp.Compare(a.GetProcessingId(), b.GetProcessingId()),
-			cmp.Compare(a.GetStreamType(), b.GetStreamType()), cmp.Compare(a.GetSinceOperation(), b.GetSinceOperation()))
+			cmp.Compare(a.GetStreamType(), b.GetStreamType()), cmp.Compare(a.GetSinceOperation(), b.GetSinceOperation()),
+			cmp.Compare(a.GetUntilOperation(), b.GetUntilOperation()), cmp.Compare(a.GetContractId(), b.GetContractId()))
 	})
 	slices.SortFunc(c.GetGenerations(), func(a, b *v.ClaimGeneration) int { return cmp.Compare(a.GetNamespace(), b.GetNamespace()) })
 }

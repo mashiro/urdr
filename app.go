@@ -321,8 +321,8 @@ func (a *App) reactor(name string) *Reactor {
 }
 
 // seedForRun seeds the reactors until all of them are ready or ctx ends. It
-// leaves out each one that is refused for good. A deployment that needs every
-// one of them calls Migrate before starting workers.
+// leaves out each one that is refused for good, or that stands by. A deployment
+// that needs every one of them calls Migrate before starting workers.
 func (a *App) seedForRun(ctx context.Context, reactors []*Reactor) bool {
 	defer func(all []*Reactor) {
 		for _, r := range all {
@@ -343,7 +343,11 @@ func (a *App) seedForRun(ctx context.Context, reactors []*Reactor) bool {
 			// process starts one that is refused.
 			if refusedForGood(err) || refused[r.start.reactor] && cellstate.WaitsForSource(err) {
 				r.setRefused(err)
-				slog.ErrorContext(ctx, "urdr: not running a reactor that the Cell refuses; restart after repairing it", "reactor", r.name, "err", err)
+				if r.standsBy(err) {
+					slog.WarnContext(ctx, "urdr: a group stands by until an operation gives it to this release; see App.BeginEmissionChange", "reactor", r.name, "err", err)
+				} else {
+					slog.ErrorContext(ctx, "urdr: not running a reactor that the Cell refuses; restart after repairing it", "reactor", r.name, "err", err)
+				}
 				refused[r.name] = true
 				reactors = slices.DeleteFunc(reactors, func(o *Reactor) bool { return o == r })
 				continue
@@ -366,6 +370,33 @@ func refusedForGood(err error) bool {
 	return cellstate.Incompatible(err) || code == connect.CodeInvalidArgument || code == connect.CodeDataLoss
 }
 
+// standsBy tells whether r can start after all, once an operation replaces the
+// contract that the Cell has for it, or takes a processing ID from another
+// group. The generation of a tracked View never comes back that way.
+func (r *Reactor) standsBy(err error) bool {
+	return r.contract != nil && r.bind == nil && cellstate.Incompatible(err)
+}
+
+// standBy waits until the Cell accepts r. It returns false when it never will.
+func (r *Reactor) standBy(ctx context.Context) bool {
+	for engine.Sleep(ctx, emissionRetry) {
+		err := r.seed(ctx)
+		switch {
+		case err == nil:
+			slog.InfoContext(ctx, "urdr: the group belongs to this release now", "reactor", r.name)
+			return true
+		case !refusedForGood(err):
+		case r.standsBy(err):
+			r.setRefused(err)
+		default:
+			r.setRefused(err)
+			slog.ErrorContext(ctx, "urdr: not running a reactor that the Cell refuses; restart after repairing it", "reactor", r.name, "err", err)
+			return false
+		}
+	}
+	return false
+}
+
 // Migrate initializes the event database, seeds new reactors and adds what the
 // App registers to the emission contract. It logs a warning about what needs an
 // operation (BeginEmissionChange), without which the rest of the App works.
@@ -378,12 +409,14 @@ func (a *App) Migrate(ctx context.Context) (err error) {
 	return undecided(a.extendEmission(ctx))
 }
 
-// prepare gives every reactor its position.
-func (a *App) prepare(ctx context.Context) error {
+// prepare gives every reactor its position, except those that an operation
+// starts.
+func (a *App) prepare(ctx context.Context, except ...*Reactor) error {
 	if err := a.cell.Migrate(ctx); err != nil {
 		return err
 	}
-	if failed := a.seed(ctx, a.telemetry.start, a.reactors, map[*Reactor]bool{}); len(failed) > 0 {
+	reactors := slices.DeleteFunc(slices.Clone(a.reactors), func(r *Reactor) bool { return slices.Contains(except, r) })
+	if failed := a.seed(ctx, a.telemetry.start, reactors, map[*Reactor]bool{}); len(failed) > 0 {
 		return failed[0].err
 	}
 	return nil

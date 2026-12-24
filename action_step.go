@@ -148,9 +148,22 @@ func (r *Reactor) collectActionStep(ctx context.Context, epoch, pos, key string)
 	return err
 }
 
-// recoverActionSteps scans once per shard at startup, including after a
-// lost Ack response. Other owners collect their own results.
-func (a *App) recoverActionSteps(ctx context.Context, owners map[string]*Reactor) {
+// recoverActionSteps scans once per shard for results that a lost response to
+// an Ack or a former owner has left. It runs when these reactors start, and when
+// one of them gets its processing IDs back. Others collect their own results.
+func (a *App) recoverActionSteps(ctx context.Context, reactors ...*Reactor) {
+	owners := map[string]*Reactor{}
+	for _, r := range reactors {
+		if r.contract == nil || r.contract.GetView() {
+			continue
+		}
+		for _, h := range r.contract.GetHandlers() {
+			owners[cellstate.ActionStepRoot(h.GetProcessingId())] = r
+		}
+	}
+	if len(owners) == 0 {
+		return
+	}
 	c := a.cell
 	for j := range c.Shards() {
 		err := cellstate.Walk(ctx, c, j, cellstate.ActionStepPrefix, func(e *v.StateEntry) error {

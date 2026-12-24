@@ -616,6 +616,13 @@ func (r *Reactor) setRefused(err error) bool {
 	return first
 }
 
+// refusal returns why this process gives r no events, or nil.
+func (r *Reactor) refusal() error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.refused
+}
+
 // setAccepted records that the Cell registered r.
 func (r *Reactor) setAccepted() {
 	r.mu.Lock()

@@ -548,8 +548,8 @@ type stepSpy struct {
 	puts, deletes atomic.Int32
 }
 
-func (s *stepSpy) ApplyState(ctx context.Context, r *v.ApplyStateRequest) (*v.ApplyStateResponse, error) {
-	for _, change := range r.GetChanges() {
+func (s *stepSpy) count(changes []*v.StateChange) {
+	for _, change := range changes {
 		if strings.HasPrefix(change.GetKey(), "step/") {
 			if change.GetDelete() {
 				s.deletes.Add(1)
@@ -558,7 +558,16 @@ func (s *stepSpy) ApplyState(ctx context.Context, r *v.ApplyStateRequest) (*v.Ap
 			}
 		}
 	}
+}
+
+func (s *stepSpy) ApplyState(ctx context.Context, r *v.ApplyStateRequest) (*v.ApplyStateResponse, error) {
+	s.count(r.GetChanges())
 	return s.Cell.ApplyState(ctx, r)
+}
+
+func (s *stepSpy) ApplyDelivery(ctx context.Context, r *v.ApplyDeliveryRequest) (*v.ApplyDeliveryResponse, error) {
+	s.count(r.GetChanges())
+	return s.Cell.ApplyDelivery(ctx, r)
 }
 
 func clearSteps(t *testing.T, c urdr.Cell) {

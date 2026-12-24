@@ -631,8 +631,9 @@ func (a *App) runRemote(ctx context.Context, c *runConfig) {
 			// It also needs the application's database, or a View that does. The
 			// others do not wait for that one.
 			wg.Go(func() {
-				if a.seedForRun(ctx, []*Reactor{r}) && c.has(r) {
+				if a.seedForRun(ctx, []*Reactor{r}) && (c.has(r) || r.standsBy(r.refusal()) && r.standBy(ctx)) {
 					r.startWorkers(ctx, &wg)
+					a.recoverActionSteps(ctx, r)
 				}
 			})
 		default:
@@ -644,18 +645,8 @@ func (a *App) runRemote(ctx context.Context, c *runConfig) {
 	}
 
 	wg.Go(func() { a.record(ctx, c) })
-	owners := map[string]*Reactor{}
-	for _, r := range reactors {
-		if r.contract == nil || r.contract.GetView() || !c.has(r) {
-			continue
-		}
-		for _, h := range r.contract.GetHandlers() {
-			owners[cellstate.ActionStepRoot(h.GetProcessingId())] = r
-		}
-	}
-	if len(owners) > 0 {
-		wg.Go(func() { a.recoverActionSteps(ctx, owners) })
-	}
+	running := slices.DeleteFunc(slices.Clone(reactors), func(r *Reactor) bool { return !c.has(r) })
+	wg.Go(func() { a.recoverActionSteps(ctx, running...) })
 
 	if len(a.uniques) > 0 {
 		wg.Go(func() { a.runUniqueSweep(ctx) })
@@ -665,6 +656,14 @@ func (a *App) runRemote(ctx context.Context, c *runConfig) {
 	}
 	for _, r := range reactors {
 		if !c.has(r) {
+			if c.runs(r.asFollower()) && r.standsBy(r.refusal()) {
+				wg.Go(func() {
+					if r.standBy(ctx) {
+						r.startWorkers(ctx, &wg)
+						a.recoverActionSteps(ctx, r)
+					}
+				})
+			}
 			continue
 		}
 		if r.contract == nil && len(r.handlers) != 0 && r.batch == nil && r.relay == nil {
@@ -1077,21 +1076,27 @@ func (r *Reactor) pull(ctx context.Context) error {
 	}
 	r.withdrawErrs(ctx)
 	if delivery.GetSuperseded() && r.contract != nil {
-		// The contract of a group never changes, so an operator cleared its
-		// lane. Only a new start may choose the position. The caller retries
-		// soon, because the other shards go on.
-		return connect.Errorf(connect.CodeFailedPrecondition, "group %q is no longer registered in the Cell: restart this process", r.name)
+		handed, err := r.handedOver(ctx, id)
+		if err != nil {
+			return err
+		}
+		if !handed {
+			// An operator cleared its lane. Only a new start may choose the
+			// position. The caller retries soon, because the other shards go on.
+			return connect.Errorf(connect.CodeFailedPrecondition, "group %q is no longer registered in the Cell: restart this process", r.name)
+		}
 	}
 	if delivery.GetSuperseded() {
 		if !r.superseded.Swap(true) {
-			slog.WarnContext(ctx, "urdr: the reactor is at another handler version; this process receives none of its events", "reactor", r.name, "handler_version", r.version)
+			slog.WarnContext(ctx, "urdr: the reactor belongs to another release or handler version; this process receives none of its events", "reactor", r.name, "handler_version", r.version)
 		}
-		// Keep asking: an operator can return to this version.
+		// Keep asking: it can return to this one.
 		engine.Sleep(ctx, time.Second)
 		return nil
 	}
 	if r.superseded.Swap(false) {
-		slog.InfoContext(ctx, "urdr: the reactor is back at this handler version", "reactor", r.name, "handler_version", r.version)
+		slog.InfoContext(ctx, "urdr: the reactor is back at this release and handler version", "reactor", r.name, "handler_version", r.version)
+		r.app.recoverActionSteps(ctx, r)
 	}
 	if batch.GetGrantId() == "" || len(records) == 0 {
 		remotePause(ctx)
@@ -1163,6 +1168,19 @@ func (r *Reactor) pull(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// handedOver tells whether an operation gave the group to another release, whose
+// contract is not the one with this ID.
+func (r *Reactor) handedOver(ctx context.Context, id string) (bool, error) {
+	out, err := r.app.cell.GetState(ctx, v1.GetStateRequest_builder{Keys: []string{cellstate.ContractKey(r.name)}}.Build())
+	if err != nil {
+		return false, err
+	}
+	if len(out.GetEntries()) != 1 {
+		return false, connect.NewError(connect.CodeDataLoss, "missing contract entry")
+	}
+	return cellstate.HandedOver(r.name, id, out.GetEntries()[0])
 }
 
 func (r *Reactor) ack(grant string, p cellProgress) *v1.AckRequest {

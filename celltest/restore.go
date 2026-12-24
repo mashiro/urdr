@@ -57,6 +57,7 @@ func RunRestore(t *testing.T, open func(*testing.T) Storage) {
 	t.Run("sends", func(t *testing.T) { checkRestoredSends(t, open(t)) })
 	t.Run("interrupted deletions", func(t *testing.T) { checkInterruptedDeletions(t, open(t)) })
 	t.Run("emission", func(t *testing.T) { checkRestoredEmission(t, open(t)) })
+	t.Run("handover", func(t *testing.T) { checkRestoredHandover(t, open(t)) })
 	t.Run("concurrent", func(t *testing.T) { checkIsolateConcurrent(t, open(t)) })
 }
 

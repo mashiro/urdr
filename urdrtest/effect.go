@@ -60,6 +60,35 @@ func (c *Cluster) RecordEffect(ctx context.Context, r *v.RecordEffectRequest) (*
 	return out, nil
 }
 
+// ApplyDelivery changes the steps of an event that a Reactor handles.
+func (c *Cluster) ApplyDelivery(ctx context.Context, r *v.ApplyDeliveryRequest) (*v.ApplyDeliveryResponse, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	steps, err := cellstate.DeliveredSteps(c, r)
+	if err != nil {
+		return nil, err
+	}
+	if err := emission.CheckState(c.Epoch(), r); err != nil {
+		return nil, err
+	}
+	if err := c.lock(); err != nil {
+		return nil, err
+	}
+	defer c.mu.Unlock()
+	_, granted, err := c.granted(r.GetSubscriber(), r.GetGrantId(), r.GetPosition())
+	if err != nil {
+		return nil, cellstate.StaleSteps(err)
+	}
+	if err := granted.CheckSteps(r.GetPosition()); err != nil {
+		return nil, err
+	}
+	if _, err := c.applyState(steps); err != nil {
+		return nil, err
+	}
+	return &v.ApplyDeliveryResponse{}, nil
+}
+
 // granted reads what allows the holder of a grant to act on one of its events.
 func (c *Cluster) granted(name, id, pos string) (j int32, out cellstate.Granted, err error) {
 	k, ok := c.grants[id]
@@ -81,7 +110,7 @@ func (c *Cluster) granted(name, id, pos string) (j int32, out cellstate.Granted,
 }
 
 // ReconcileEffect records what the destination of a send decided while its
-// subscriber is paused.
+// subscriber is paused or frozen.
 func (c *Cluster) ReconcileEffect(ctx context.Context, r *v.ReconcileEffectRequest) (*v.ReconcileEffectResponse, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -107,7 +136,7 @@ func (c *Cluster) ReconcileEffect(ctx context.Context, r *v.ReconcileEffectReque
 	}
 	key, marker := cellstate.EffectKey(send), cellstate.SendMarker(send)
 	out, change, err := cellstate.StoppedLane{
-		Stopped: l.paused, Granted: l.active != nil && time.Now().Before(l.active.expires),
+		Stopped: l.paused || l.frozen, Granted: l.active != nil && time.Now().Before(l.active.expires),
 		Generation: c.state[0][cellstate.GenerationKey(name)].GetVersion(), Effects: l.Effects,
 		Record: c.state[j][key], Marker: c.state[j][marker],
 	}.Reconcile(shard, r)

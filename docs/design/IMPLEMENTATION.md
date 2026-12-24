@@ -52,8 +52,10 @@ The [Quint models](../../proofs/README.md) check separate assumptions.
   new decisions, including rejections, and [changes](../../emission_change.go)
   can rebuild claims. [Cell tests](../../celltest/emission.go) and
   [packet tests](../../store/foundationdb/emission_test.go) exercise stale
-  writers, audit halts and mixed packets. The switch of required processing
-  to new owners still needs §5.
+  writers, audit halts and mixed packets. [Handovers](../../internal/emission/handover.go)
+  move required processing to new owners, and leave its events closed when the
+  new registration drops it ([rollback](../../celltest/handover.go)).
+  Dependencies in the contract still need §7.2.
 
 ## 2. Delivery, deployment and external effects
 
@@ -82,9 +84,21 @@ The [Quint models](../../proofs/README.md) check separate assumptions.
   check every matching handler and [exclude pending sends](../../celltest/effect.go).
   [Action skip recovery](../../action_skip.go) preserves prohibitions by
   processing ID [across a rollback](../../tests/action_skip_test.go).
-- [ ] §§5.2–5.4. Replace and split owners with a durable boundary. Test
-  paused transfers, delayed releases, outstanding grants, parked work,
-  rollback with old writers and changes in dependencies.
+- [ ] §§5.2–5.4. [Replace and split](../../internal/emission/handover.go)
+  groups on all three Cells, as stages of an [emission
+  change](../../emission_change.go). [Cell tests](../../celltest/handover.go)
+  stop at every stage and cover late workers and calls, parked streams across
+  pages, rollback with closed events and a restore in between. Steps, timers
+  and effects stay with their processing ID.
+  [Further tests](../../celltest/handover_rules.go) refuse a split of a shared
+  timer, make the former owner finish pending skips and sends, and turn
+  optional work into required work and back. [Application
+  tests](../../tests/handover_test.go) run both releases side by side. The
+  [model](../../proofs/protocol/Handover.qnt) has a counterexample for each
+  check. [Waits for a View](../../internal/emission/handover_waits.go) move
+  with their handler ([tests](../../celltest/handover_waits.go),
+  [model](../../proofs/protocol/Dependencies.qnt)). A split cannot be joined
+  again.
 - [ ] §§6.1–6.2. [Tracked Action sends](../../effect.go) record a prepared
   command and [fence attempts](../../internal/cellstate/effect.go) with the
   delivery grant. The [pending index](../../internal/cellstate/pending.go)
@@ -103,8 +117,7 @@ The [Quint models](../../proofs/README.md) check separate assumptions.
   [reservations](../../timer.go) keep their identity after a restore.
   [Cell tests](../../celltest/timer.go) race firing, cancellation and
   replacement, and changes with a skip of their event, and [application tests](../../tests/timer_owner_test.go) lose
-  replies and rebook after a restore. Still move timers with their handler
-  between groups (§5.2).
+  replies and rebook after a restore.
 
 ## 3. Publication, erasure and recovery
 

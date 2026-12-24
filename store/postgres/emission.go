@@ -14,6 +14,7 @@ import (
 	"github.com/mashiro/urdr/internal/cellatomic"
 	"github.com/mashiro/urdr/internal/cellstate"
 	"github.com/mashiro/urdr/internal/emission"
+	"github.com/mashiro/urdr/internal/restore"
 )
 
 type emissionService = emission.Service
@@ -167,19 +168,7 @@ func (t *emissionTx) Group(name string) (*v.GroupContract, error) {
 	// A registration can commit between the two reads. It stores the lanes and
 	// the contract at once, so read the lanes first: whoever finds them finds
 	// the contract too.
-	rows, err := t.tx.Query(t.ctx, "SELECT contract_id,NOT unstarted,count(*) FROM urdr_grants WHERE name=$1 GROUP BY 1,2", name)
-	if err != nil {
-		return nil, err
-	}
-	started := 0
-	owners, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (o cellstate.Owner, err error) {
-		var lanes int
-		err = row.Scan(&o.ContractID, &o.Started, &lanes)
-		if o.Started {
-			started += lanes
-		}
-		return o, err
-	})
+	owners, started, err := readOwners(t.ctx, t.tx, name)
 	if err != nil {
 		return nil, err
 	}
@@ -207,6 +196,112 @@ func (t *emissionTx) Handled(name string, ends []string) (done bool, err error) 
  LEFT JOIN urdr_grants g ON g.name=$1 AND g.shard=cut.n-1
  WHERE cut.seq>0 AND (g.name IS NULL OR g.unstarted OR g.checkpoint<cut.seq OR g.parked>0))`, name, seqs).Scan(&done)
 	return done, err
+}
+
+func (t *emissionTx) State(shard int, prefix, after string, limit int) ([]*v.StateEntry, error) {
+	return scanState(t.ctx, t.tx, "", int32(shard), prefix, after, limit)
+}
+
+func (t *emissionTx) Change(shard int, changes ...*v.StateChange) error {
+	return t.c.db.applyState(t.ctx, t.tx, v.ApplyStateRequest_builder{Shard: int32(shard), Changes: changes}.Build())
+}
+
+func (t *emissionTx) Known(name string) (known bool, err error) {
+	err = t.tx.QueryRow(t.ctx, `SELECT EXISTS(SELECT FROM urdr_grants WHERE name=$1)
+ OR EXISTS(SELECT FROM urdr_cell_state WHERE shard=0 AND key=ANY($2::text[]))`, name, cellstate.SubscriberKeys(name)).Scan(&known)
+	return known, err
+}
+
+// lockLanes keeps workers from the lanes of a group in the order of every
+// other transaction, before anything about them is read.
+func (t *emissionTx) lockLanes(name string) error {
+	var locked int
+	err := t.tx.QueryRow(t.ctx, `SELECT count(*) FROM (SELECT FROM urdr_grants WHERE name=$1 ORDER BY shard FOR UPDATE) g`, name).Scan(&locked)
+	if err == nil && locked != t.c.Shards() {
+		return connect.Errorf(connect.CodeDataLoss, "subscriber %q has no lane on some shard", name)
+	}
+	return err
+}
+
+func (t *emissionTx) SetLanes(name, contractID string, frozen bool) error {
+	if err := t.lockLanes(name); err != nil {
+		return err
+	}
+	if _, err := t.tx.Exec(t.ctx, `UPDATE urdr_grants SET contract_id=$2,frozen=$3,`+restartLane+` WHERE name=$1`, name, contractID, frozen); err != nil {
+		return err
+	}
+	return t.mark(name)
+}
+
+// mark starts a generation in which everything is as before.
+func (t *emissionTx) mark(name string) error {
+	var m cellstate.Marker
+	if err := t.tx.QueryRow(t.ctx, `SELECT bool_or(paused),max(handler_version) FROM urdr_grants WHERE name=$1`, name).Scan(&m.Paused, &m.HandlerVersion); err != nil {
+		return err
+	}
+	return t.c.db.mark(t.ctx, t.tx, cellstate.Mark(name, m), restore.Subscriber{Name: name, HandlerVersion: m.HandlerVersion})
+}
+
+func (t *emissionTx) Fence(name string) (ended bool, err error) {
+	if err := t.lockLanes(name); err != nil {
+		return false, err
+	}
+	if err := t.tx.QueryRow(t.ctx, `SELECT NOT EXISTS(SELECT FROM urdr_grants WHERE name=$1 AND grant_id IS NOT NULL AND expires_at>clock_timestamp())`, name).Scan(&ended); err != nil || !ended {
+		return false, err
+	}
+	_, err = t.tx.Exec(t.ctx, `UPDATE urdr_grants SET grant_id=NULL,end_seq=NULL,expires_at=NULL,catch_up=NULL WHERE name=$1`, name)
+	return err == nil, err
+}
+
+func (t *emissionTx) Unresolved(name string) (open bool, err error) {
+	err = t.tx.QueryRow(t.ctx, `SELECT EXISTS(SELECT FROM urdr_grants WHERE name=$1 AND pending_effects<>'{}')`, name).Scan(&open)
+	return open, err
+}
+
+func (t *emissionTx) Fork(from, to, contractID string) error {
+	tag, err := t.tx.Exec(t.ctx, `INSERT INTO urdr_grants(name,shard,checkpoint,start_seq,contract_id,unstarted,paused,frozen)
+ SELECT $2,shard,checkpoint,start_seq,$3,false,paused,true FROM urdr_grants WHERE name=$1 ORDER BY shard ON CONFLICT DO NOTHING`, from, to, contractID)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != int64(t.c.Shards()) {
+		// A registration came first. Its lanes were not in sight.
+		return connect.Errorf(connect.CodeAborted, "subscriber %q has just been registered", to)
+	}
+	return t.mark(to)
+}
+
+func (t *emissionTx) Drop(name string) error {
+	if err := t.lockLanes(name); err != nil {
+		return err
+	}
+	shards := make([]int16, t.c.Shards())
+	for j := range shards {
+		shards[j] = int16(j)
+	}
+	if _, err := t.tx.Exec(t.ctx, clearLanes, shards, leftBehind(name)); err != nil {
+		return err
+	}
+	if _, err := t.tx.Exec(t.ctx, `DELETE FROM urdr_cell_state WHERE shard=0 AND key=ANY($1::text[])`, cellstate.SubscriberKeys(name)); err != nil {
+		return err
+	}
+	_, err := t.tx.Exec(t.ctx, `DELETE FROM urdr_grants WHERE name=$1`, name)
+	return err
+}
+
+func (t *emissionTx) Owner(id string) (owner string, err error) {
+	err = t.tx.QueryRow(t.ctx, `SELECT coalesce((SELECT subscriber FROM urdr_processors WHERE processing_id=$1),'')`, id).Scan(&owner)
+	return owner, err
+}
+
+func (t *emissionTx) SetOwner(id, name string) error {
+	if name == "" {
+		_, err := t.tx.Exec(t.ctx, `DELETE FROM urdr_processors WHERE processing_id=$1`, id)
+		return err
+	}
+	_, err := t.tx.Exec(t.ctx, `INSERT INTO urdr_processors(processing_id,subscriber) VALUES($1,$2)
+ ON CONFLICT(processing_id) DO UPDATE SET subscriber=excluded.subscriber`, id, name)
+	return err
 }
 
 // Hold locks the lanes, so a pull that has not seen the limit starts over.

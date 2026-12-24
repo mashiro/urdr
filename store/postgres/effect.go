@@ -67,6 +67,34 @@ func (c *cell) RecordEffect(ctx context.Context, r *v.RecordEffectRequest) (*v.R
 	return result, nil
 }
 
+// ApplyDelivery changes the steps of an event that a Reactor handles.
+func (c *cell) ApplyDelivery(ctx context.Context, r *v.ApplyDeliveryRequest) (*v.ApplyDeliveryResponse, error) {
+	steps, err := cellstate.DeliveredSteps(c, r)
+	if err != nil {
+		return nil, err
+	}
+	if err := emission.CheckState(c.Epoch(), r); err != nil {
+		return nil, err
+	}
+	err = c.db.runTx(ctx, func(tx pgx.Tx) error {
+		_, granted, err := c.granted(ctx, tx, r.GetSubscriber(), r.GetGrantId(), r.GetPosition())
+		if err != nil {
+			return cellstate.StaleSteps(err)
+		}
+		if err := granted.CheckSteps(r.GetPosition()); err != nil {
+			return err
+		}
+		return c.db.applyState(ctx, tx, steps)
+	})
+	if err != nil {
+		if connect.CodeOf(err) != connect.CodeUnknown {
+			return nil, err
+		}
+		return nil, storageError(err)
+	}
+	return &v.ApplyDeliveryResponse{}, nil
+}
+
 // granted reads what allows the holder of a grant to act on one of its events.
 // The lock on the lane orders that with everything that ends the grant.
 func (c *cell) granted(ctx context.Context, tx pgx.Tx, name, id, pos string) (j int32, out cellstate.Granted, err error) {
@@ -106,7 +134,7 @@ func (c *cell) granted(ctx context.Context, tx pgx.Tx, name, id, pos string) (j 
 }
 
 // ReconcileEffect records what the destination of a send decided while its
-// subscriber is paused. The lock on the lane orders that with a resume.
+// subscriber is paused or frozen. The lock on the lane orders that with a resume.
 func (c *cell) ReconcileEffect(ctx context.Context, r *v.ReconcileEffectRequest) (*v.ReconcileEffectResponse, error) {
 	if err := cellstate.CheckReconcile(r); err != nil {
 		return nil, err
@@ -123,7 +151,7 @@ func (c *cell) ReconcileEffect(ctx context.Context, r *v.ReconcileEffectRequest)
 	var result *v.ReconcileEffectResponse
 	err = c.db.runTx(ctx, func(tx pgx.Tx) error {
 		var lane cellstate.StoppedLane
-		err := tx.QueryRow(ctx, `SELECT paused,coalesce(grant_id IS NOT NULL AND expires_at>clock_timestamp(),false),epoch,pending_effects
+		err := tx.QueryRow(ctx, `SELECT paused OR frozen,coalesce(grant_id IS NOT NULL AND expires_at>clock_timestamp(),false),epoch,pending_effects
  FROM urdr_grants WHERE name=$1 AND shard=$2 FOR UPDATE`, name, j).Scan(&lane.Stopped, &lane.Granted, &lane.Generation, &lane.Effects)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return cellstate.NoLane(name)

@@ -59,6 +59,30 @@ func (g *gateway) RecordEffect(ctx context.Context, r *v.RecordEffectRequest) (*
 	})
 }
 
+// ApplyDelivery changes the steps of an event that a Reactor handles.
+func (g *gateway) ApplyDelivery(ctx context.Context, r *v.ApplyDeliveryRequest) (*v.ApplyDeliveryResponse, error) {
+	steps, err := cellstate.DeliveredSteps(g.log, r)
+	if err != nil {
+		return nil, err
+	}
+	return mutate(ctx, g, func(tx fdb.Transaction) (*v.ApplyDeliveryResponse, error) {
+		if err := emission.CheckState(g.log.Epoch(), r); err != nil {
+			return nil, err
+		}
+		_, _, granted, err := g.granted(tx, r.GetSubscriber(), r.GetGrantId(), r.GetPosition())
+		if err != nil {
+			return nil, cellstate.StaleSteps(err)
+		}
+		if err := granted.CheckSteps(r.GetPosition()); err != nil {
+			return nil, err
+		}
+		if _, err := g.applyState(tx, steps); err != nil {
+			return nil, err
+		}
+		return &v.ApplyDeliveryResponse{}, nil
+	})
+}
+
 // granted reads what allows the holder of a grant to act on one of its events.
 // It conflicts with everything that ends the grant.
 func (g *gateway) granted(tx fdb.Transaction, name, id, pos string) (j int, l lane, out cellstate.Granted, err error) {
@@ -107,7 +131,7 @@ func (g *gateway) granted(tx fdb.Transaction, name, id, pos string) (j int, l la
 }
 
 // ReconcileEffect records what the destination of a send decided while its
-// subscriber is paused. Reading the lane conflicts with a resume.
+// subscriber is paused or frozen. Reading the lane conflicts with a resume.
 func (g *gateway) ReconcileEffect(ctx context.Context, r *v.ReconcileEffectRequest) (*v.ReconcileEffectResponse, error) {
 	if err := cellstate.CheckReconcile(r); err != nil {
 		return nil, err
@@ -140,7 +164,7 @@ func (g *gateway) ReconcileEffect(ctx context.Context, r *v.ReconcileEffectReque
 		}
 		out, change, err := cellstate.StoppedLane{
 			// The next grant waits as long for a clock that is behind.
-			Stopped: l.Paused, Granted: l.Active != nil && g.clockNow().Before(l.Active.Expires.Add(skew)),
+			Stopped: l.Paused || l.Frozen, Granted: l.Active != nil && g.clockNow().Before(l.Active.Expires.Add(skew)),
 			Generation: l.Epoch, Effects: l.Effects, Record: entries[0], Marker: entries[1],
 		}.Reconcile(j, r)
 		if err != nil || change == nil {

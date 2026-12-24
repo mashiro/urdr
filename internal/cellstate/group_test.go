@@ -1,6 +1,8 @@
 package cellstate
 
 import (
+	"encoding/json"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -9,6 +11,7 @@ import (
 	"google.golang.org/protobuf/reflect/protoreflect"
 
 	v "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/store"
 )
 
 func testContract() *v.GroupContract {
@@ -193,6 +196,87 @@ func TestRegisteredTellsAnOlderServer(t *testing.T) {
 	for id, want := range map[string]string{"": "does not support Views and Actions", "other": "same urdr version"} {
 		if err := c.Registered(id); !Incompatible(err) || !strings.Contains(err.Error(), want) {
 			t.Errorf("Registered(%q) = %v", id, err)
+		}
+	}
+}
+
+// A decision about a failure waits while the group changes hands, also when it
+// comes from an operator who may otherwise decide.
+func TestFrozenSubscriberTakesNoDecision(t *testing.T) {
+	r := v.ApplyStateRequest_builder{Subscriber: "mail", Generation: new(uint64(1))}.Build()
+	marker := v.StateEntry_builder{Version: 1, Value: []byte("{}")}.Build()
+	check := func(frozen bool) error {
+		return CheckSubscriber(marker, nil, r, false, func() ([]Owner, error) {
+			return []Owner{{Started: true}, {Started: true, Frozen: frozen}}, nil
+		}, nil, nil)
+	}
+	if err := check(false); err != nil {
+		t.Fatal(err)
+	}
+	if err := check(true); connect.CodeOf(err) != connect.CodeFailedPrecondition || !strings.Contains(err.Error(), "changes hands") {
+		t.Fatal(err)
+	}
+}
+
+// Only another contract tells a worker that an operation gave its group away.
+func TestHandedOver(t *testing.T) {
+	g := testContract()
+	entry := func(g *v.GroupContract) *v.StateEntry {
+		data, err := proto.Marshal(g)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v.StateEntry_builder{Version: 1, Value: data}.Build()
+	}
+	other, newer := testContract(), testContract()
+	other.SetRevision(g.GetRevision() + 1)
+	newer.ProtoReflect().SetUnknown([]byte{0x98, 0x06, 0x01})
+	for what, tc := range map[string]struct {
+		stored *v.StateEntry
+		want   bool
+		code   connect.Code
+	}{
+		"a cleared lane":             {entry(g), false, 0},
+		"a lost contract":            {nil, false, 0},
+		"another release":            {entry(other), true, 0},
+		"a newer version of urdr":    {entry(newer), true, 0},
+		"a contract that is damaged": {v.StateEntry_builder{Version: 1, Value: []byte("corrupt")}.Build(), false, connect.CodeDataLoss},
+	} {
+		got, err := HandedOver("notices", ContractID(g), tc.stored)
+		if got != tc.want || err != nil && connect.CodeOf(err) != tc.code || err == nil && tc.code != 0 {
+			t.Errorf("%s = %v, %v", what, got, err)
+		}
+	}
+}
+
+// A group that splits off gets the failures as they are. It tries again at
+// once, whatever its own generation is.
+func TestCopyEntry(t *testing.T) {
+	stream := store.StreamRef{Type: "order", ID: "a/b"}
+	for from, to := range map[string]string{
+		Failing("orders"):           Failing("mail/s"),
+		ParkedKey("orders", stream): ParkedKey("mail/s", stream),
+		Failing("orders-2"):         "",
+		StepRoot("orders") + "x":    "",
+	} {
+		f := Failure{Generation: 1, Position: "p", Error: "no", Failures: 3, Next: 7}
+		data, err := json.Marshal(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := CopyEntry(v.StateEntry_builder{Key: from, Version: 4, Value: data}.Build(), "orders", "mail/s")
+		if err != nil || got.GetKey() != to {
+			t.Fatalf("%s gives %v, %v", from, got, err)
+		}
+		if to == "" {
+			continue
+		}
+		var copied Failure
+		if err := json.Unmarshal(got.GetValue(), &copied); err != nil {
+			t.Fatal(err)
+		}
+		if f.Generation = 0; !reflect.DeepEqual(copied, f) {
+			t.Errorf("%s = %+v, want %+v", from, copied, f)
 		}
 	}
 }

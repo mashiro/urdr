@@ -194,7 +194,7 @@ func needsPublic(g *v.GroupContract, view string) []*v.GroupHandler {
 }
 
 // covers tells whether a generation applies every event for which a dependent
-// waits. Neither contract ever changes.
+// waits. Only a handover changes the contracts, and asks again.
 func covers(tx Tx, generation, name, view string, g *v.GroupContract) error {
 	owner, err := tx.Group(generation)
 	if err != nil {
@@ -424,12 +424,7 @@ func (s *Service) closeView(tx Tx, r *v.BeginViewSwitchRequest, op *v.ViewSwitch
 		}
 		op.SetDependents(append(op.GetDependents(), name))
 		for _, h := range handlers {
-			t := find(contract, h.GetStreamType())
-			if t == nil {
-				closed.shut(v.ClosedEvents_builder{StreamType: h.GetStreamType()}.Build())
-			} else if becomes(t, h.GetCases()) {
-				closed.shut(closing(t, h.GetCases()))
-			}
+			closed.shutHandler(contract, h)
 		}
 	}
 	op.SetClosed(closed.closed)

@@ -44,8 +44,11 @@ type lane struct {
 	Epoch     uint64 `json:",omitempty"`
 	Unstarted bool   `json:",omitempty"`
 	Paused    bool   `json:",omitempty"`
-	Halted    bool   `json:",omitempty"`
-	Damaged   []byte `json:",omitempty"`
+	// Frozen stops new grants and renewals while the group changes hands. It is
+	// the same on every lane.
+	Frozen  bool   `json:",omitempty"`
+	Halted  bool   `json:",omitempty"`
+	Damaged []byte `json:",omitempty"`
 	// HandlerVersion is the same on every lane of a subscriber.
 	HandlerVersion uint64 `json:",omitempty"`
 	ContractID     string `json:",omitempty"`
@@ -134,7 +137,7 @@ func halted(raw []byte) lane {
 	_ = json.NewDecoder(bytes.NewReader(raw)).Decode(&l) // Whatever is readable.
 	const most = 4 << 10
 	return lane{
-		Generation: max(l.Generation, 1), Epoch: l.Epoch, Paused: l.Paused,
+		Generation: max(l.Generation, 1), Epoch: l.Epoch, Paused: l.Paused, Frozen: l.Frozen,
 		HandlerVersion: l.HandlerVersion, ContractID: l.ContractID,
 		Halted: true, Damaged: raw[:min(len(raw), most)],
 	}
@@ -167,7 +170,7 @@ func (l lane) validWidth(tail, width uint64) bool {
 
 func (l lane) available(tail uint64, now time.Time) bool {
 	fresh, retry := l.Ready(l.Checkpoint < tail, now)
-	return !l.Paused && (fresh || retry) && (l.Active == nil || !now.Before(l.Active.Expires.Add(skew)))
+	return !l.Paused && !l.Frozen && (fresh || retry) && (l.Active == nil || !now.Before(l.Active.Expires.Add(skew)))
 }
 
 func (g *gateway) PullDelivery(ctx context.Context, r *v.PullDeliveryRequest) (*v.PullDeliveryResponse, error) {
@@ -544,6 +547,9 @@ func (g *gateway) changeGrant(ctx context.Context, name, id string, release bool
 		if release {
 			l.Active = nil
 		} else {
+			if l.Frozen {
+				return nil, connect.NewError(connect.CodeAborted, "the group changes hands")
+			}
 			if g.maxGrantAge > 0 && !l.Active.Issued.IsZero() && !now.Before(l.Active.Issued.Add(g.maxGrantAge)) {
 				return nil, connect.NewError(connect.CodeAborted, "grant max age reached")
 			}
@@ -653,7 +659,7 @@ func (g *gateway) ack(ctx context.Context, r *v.AckRequest, advance bool) (*v.Pu
 			if tail, e = reach(limit.MustGet(), tail); e != nil {
 				return nil, e
 			}
-			if !l.Paused && tail > l.Checkpoint {
+			if !l.Paused && !l.Frozen && tail > l.Checkpoint {
 				if l.Generation == math.MaxUint64 {
 					return nil, gap()
 				}
@@ -1064,7 +1070,7 @@ func (s subscriber) owners() []cellstate.Owner {
 }
 
 func (l lane) owner() cellstate.Owner {
-	return cellstate.Owner{ContractID: l.ContractID, Started: !l.Unstarted, Damaged: l.Halted}
+	return cellstate.Owner{ContractID: l.ContractID, Started: !l.Unstarted, Frozen: l.Frozen, Damaged: l.Halted}
 }
 
 // owner reads a stored lane. A damaged one had started.
@@ -1161,8 +1167,14 @@ func (g *gateway) readLanes(tx fdb.ReadTransaction, name string) []fdb.FutureByt
 func subscriberLanes(reads []fdb.FutureByteSlice, marker *v.GetStateResponse) []subscriberLane {
 	lanes := make([]subscriberLane, len(reads))
 	paused, version, epoch := marker.GetPaused(), marker.GetHandlerVersion(), marker.GetGeneration()
+	frozen := false
 	for _, f := range reads {
-		if l, err := readLane(f.MustGet()); err == nil && !l.Halted && l.Epoch > epoch && marker.GetGeneration() == 0 {
+		l, err := readLane(f.MustGet())
+		if err != nil || l.Halted {
+			continue
+		}
+		frozen = frozen || l.Frozen
+		if l.Epoch > epoch && marker.GetGeneration() == 0 {
 			paused, version, epoch = l.Paused, l.HandlerVersion, l.Epoch
 		}
 	}
@@ -1177,7 +1189,7 @@ func subscriberLanes(reads []fdb.FutureByteSlice, marker *v.GetStateResponse) []
 			l.Unstarted = true
 		}
 		if l.Unstarted || l.Halted {
-			l.Paused, l.HandlerVersion, l.Epoch = paused, version, epoch
+			l.Paused, l.Frozen, l.HandlerVersion, l.Epoch = paused, frozen, version, epoch
 		}
 		lanes[j] = subscriberLane{lane: l, missing: raw == nil}
 	}

@@ -375,7 +375,7 @@ to inspect the entire log.
 
 Upgrade every HTTP Cell server and process with direct database access
 before registering Views or Actions. Older workers may ignore contract
-checks. Use a fresh FoundationDB domain and source for layout 35. On
+checks. Use a fresh FoundationDB domain and source for layout 36. On
 PostgreSQL, start with a new database. Existing reactor names cannot be
 reused for fixed groups.
 
@@ -389,14 +389,17 @@ that of the process: the group kind, revision, order, batch mode, place in the
 application's database, and by handler the stream type, event union, cases,
 conversion and processing ID. It contains
 names from the application's code and no event data. Restore the matching
-registration or use a new name.
+registration, use a new name, or [hand the group
+over](#handing-a-view-or-an-action-over).
 
-`App.Run` logs the error, leaves that group out and runs the others. It does
-the same for a Reactor that uses the name of a View or Action, for a registration the
-Cell finds invalid or damaged, and for a Reactor that has not started and
-copies its position from a group that was left out. The group's `Err`
-returns the reason and `urdr.stopped` is 1 in that process. Restart the
-process after the repair. Failures that can pass, such as an unreachable
+`App.Run` logs the error, leaves that group out and runs the others. The
+group's `Err` returns the reason and `urdr.stopped` is 1 in that process. The
+process asks the Cell again every second, and starts the group once an
+operation gives it to this release. `Run` also leaves out a Reactor that uses
+the name of a View or Action, a registration the Cell finds invalid or
+damaged, and a Reactor that has not started and copies its position from a
+group that was left out. Restart the process after repairing one of these.
+Failures that can pass, such as an unreachable
 Cell or a source that has not started, are retried and hold back the workers
 of that `Run`. While it waits for a source, it still gives its other
 reactors and groups their place in the log, so that processes which copy
@@ -605,9 +608,12 @@ was omitted has failed, and only a rebuild of the View brings lost evidence back
 Such an Action stays a dependency of the View, also when no release has it any
 more. A switch waits for its open events and names it in the log, and `Retire`
 refuses to drop evidence that it needs. Events that match it go on being stored
-after it is gone. So if you replace the Action by one with another name, let the
-old one run beside it as long as you want to switch the View. urdr cannot remove
-an Action from the Cell yet.
+after it is gone. Before you give up the Action, [hand it
+over](#handing-a-view-or-an-action-over) to a release whose handler has no
+condition, or that leaves this handler out and names it in
+`WithEndedProcessing`. The View no longer waits for it then.
+`WithEndedProcessing` without the handover keeps the dependency. urdr cannot
+remove an Action from the Cell yet.
 
 The evidence grows by one row per event and generation. To remove a View with all
 its generations, stop
@@ -629,8 +635,10 @@ processing for the case, it can be stored only after
 [an operation](#changing-the-emission-contract).
 
 A View registered with `Observe` or `ObserveBatch` takes every case of its
-event union. A release with one more case therefore needs a new View name.
-[Tracked Views](#adding-an-event-case-to-a-tracked-view) have another procedure.
+event union. A release with one more case therefore [takes the View
+over](#handing-a-view-or-an-action-over), or uses a new View name to build the
+read model again. [Tracked Views](#adding-an-event-case-to-a-tracked-view) have
+another procedure. With a new name:
 
 1. In the release that adds the case, register the View under a new name
    with a new destination, for example `totals-2`. Keep the default start,
@@ -705,6 +713,54 @@ plan it for a time when commands of these types may fail for a while.
    reactors take no more events of a changed upcaster.
    [Rebuild](#rebuilding-a-lost-view) each tracked View of that stream type.
 
+#### Handing a View or an Action over
+
+A release that registers a View or an Action in another way takes it over with
+`urdr.WithReplace` or `urdr.WithSplit` on
+[an operation](API.md#handing-a-group-over). The steps above stay the same.
+
+1. Deploy the new release next to the old one. Its groups stand by, and
+   `urdr.stopped` is 1 for them. Do not run `Migrate` of the new release yet,
+   which fails.
+2. Run the operation. `Complete` stops the groups of the old release, waits for
+   its workers and activates the new ones. A crashed worker delays it until its
+   lease of 10 seconds is over.
+3. Run `Migrate` of the new release. Its processes that stand by start the
+   groups within a second or two. Stop the old release. Its workers have
+   stopped taking events by then.
+
+Between the freeze and the activation nobody works on these groups. If the
+process that runs `Complete` stops there, they stand still and `urdr.lag`
+grows. Run the same code with the same ID, or abort. Both work from any process
+and after a restore, which the operation survives.
+
+To go back, run an operation with `WithReplace` from the old release, with a new
+ID. If the new release has required work that the old one does not know, the
+new release has to handle what is stored, so keep it running. Afterwards
+commands that store such an event fail with `Unavailable` until a release with
+the handler takes the group over again, or an operation ends the work with
+`WithEndedProcessing`. A split cannot be undone this way, because a processing ID
+cannot go back into the group that it came from. To go back to the former code
+then, release it with both groups.
+
+Skips of failed events are refused with `FailedPrecondition` while the groups
+stand still. Skip before the operation or after it. Handlers that share timers
+with `WithTimersOf` cannot be split into two Actions. `BeginEmissionChange` says
+which ones and closes nothing. A switch of a View and a handover exclude each
+other, so finish or abort one before you begin the other.
+
+| `Complete` waits and says | What to do |
+| --- | --- |
+| A worker still has a grant | It is in a handler. Wait, or stop that process. Its lease ends 10 seconds later at most |
+| A View or an Action has sent a request without a known outcome | The old release has to find out, so leave it running and repair the [destination](#tracked-action-sends) |
+| A View or an Action has not handled the events before the change | Work of theirs ends, or its events are converted in another way. Repair or resume the old group |
+| An operator omits an event of a View | Repeat [the skip](#operator-skips-for-tracked-views) in the old release with the same ID until it has a result |
+| A View or an Action has a parked stream, and its new registration keeps the order of the shard | Repair the failure in the old release |
+
+If `Complete` or `AbortEmissionChange` returns `DataLoss` and names a View or an
+Action that changes hands, neither can go on before the record is
+[repaired](#repairing-the-records-of-a-subscriber).
+
 **Required processing that stores closed events.** An Action can send a
 command that stores an event of the stream type that the change closes. While
 it has an event to handle from before the change, the two wait for each
@@ -740,7 +796,7 @@ Lookups in the namespace fail for that time. Other stream types go on.
 | `Complete` returns `FailedPrecondition` naming a stored event | This release does not know the event and cannot tell what it claims. The operation is aborted. Use a release that knows the case, and a new ID |
 | Commands or `Migrate` return `DataLoss` naming an emission record, or another version of the contract | A record of the contract is lost or damaged. Nothing wrong is stored meanwhile. Stop the writers and restore all records and control records of one backup together with the log |
 | `BeginEmissionChange` returns `FailedPrecondition` naming another operation | The Cell runs one at a time. Complete or abort that one |
-| `BeginEmissionChange` returns `FailedPrecondition` for the change itself | An event union cannot change, a stored case cannot change its number or name, and required processing cannot move to another owner. A release that changes a claim rule has to register every stream type that claims in the namespace, with all of its cases. Nothing was closed |
+| `BeginEmissionChange` returns `FailedPrecondition` for the change itself | An event union cannot change, a stored case cannot change its number or name, and required processing moves only with [its group](#handing-a-view-or-an-action-over). A release that changes a claim rule has to register every stream type that claims in the namespace, with all of its cases. Nothing was closed |
 
 An ID belongs to its change for good. The rebuilt claims
 replace the old ones, which the Cell removes after the activation. If the
@@ -961,8 +1017,7 @@ evidence in a restore. Repeating a command under a new ID can repeat the work.
 Account for one permanent record per prepared decision, including rejections.
 The Cell writes it in the outcome transaction. The key is a 32-byte digest
 and the value is 41 or 49 bytes before database overhead. Shortening outcome
-retention does not remove these records. PostgreSQL schema 27 requires a
-new database. FoundationDB layout 35 requires a new domain and source.
+retention does not remove these records.
 
 ### Steps after a deletion
 
@@ -1032,7 +1087,7 @@ databases and backups together. Do not clear those markers.
 
 ### PostgreSQL schema version
 
-This version needs schema 19 and refuses a database of any other schema
+This version needs schema 28 and refuses a database of any other schema
 version without changing it. The positions that earlier versions stored, in
 `caused_by`, steps and failures, are written another way, and there is no
 conversion. Start with a new database. Keep the old database with the version
@@ -1541,14 +1596,18 @@ the source Cell and calls `RemoteCommand.ReconcileSend` with each row of
 `ListPendingSends`. Use the `RemoteCommand` and credentials that the Action
 sends with, and name the operator with `urdr.WithActor`.
 
-1. Pause the Action. After a restore it is already paused.
+1. Pause the Action. After a restore it is already paused. If a grant
+   issued before an ownership change has made a send during the freeze,
+   the freeze itself supplies the stop. Fetch fresh evidence after each
+   change of generation.
 2. Wait until its workers returned their grants. A worker that still handles
    an event keeps its grant, and one that crashed loses it after about ten
    seconds. Until then the call fails with FailedPrecondition.
 3. Call `ReconcileSend` for each pending send. It asks the destination for the
    recorded decision, and the Cell stores it if the pause, the send and its
    last attempt are still the same. Repeat the call if the answer is lost.
-4. Resume the Action. Its handler runs again, gets the recorded decisions
+4. Resume the Action or complete the handover. Its handler runs again,
+   gets the recorded decisions
    and finishes the rest of the event. Only then is the event acknowledged.
 
 | Error | Meaning |

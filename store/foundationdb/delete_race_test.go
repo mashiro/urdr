@@ -64,6 +64,8 @@ type raceCell struct {
 	// versions counts the events of each stream.
 	versions map[string]uint64
 	position string // Of the event of "gone".
+	// stage is of the change that splits "index".
+	stage *v.EmissionStage
 }
 
 func newRaceCell(t *testing.T) *raceCell {
@@ -161,6 +163,48 @@ func (c *raceCell) index(park ...string) {
 	if _, err := c.Ack(c.t.Context(), r); err != nil {
 		c.t.Fatal(err)
 	}
+}
+
+// freezeIndex starts to split "letters" off the Action "index", which has parked
+// "gone". The next step copies the parked stream.
+func (c *raceCell) freezeIndex() error {
+	c.t.Helper()
+	ctx := c.t.Context()
+	group := func(revision uint64, ids ...string) *v.GroupContract {
+		g := v.GroupContract_builder{Revision: revision}.Build()
+		for _, id := range ids {
+			g.SetHandlers(append(g.GetHandlers(), v.GroupHandler_builder{ProcessingId: id, StreamType: "cart", EventUnion: "shop.v1.Event", Cases: []string{"added"}}.Build()))
+		}
+		return g
+	}
+	whole := group(1, "index", "letters")
+	if _, err := c.StartSubscriber(ctx, v.StartSubscriberRequest_builder{Subscriber: "index", Contract: whole}.Build()); err != nil {
+		return err
+	}
+	d, err := c.PullDelivery(ctx, v.PullDeliveryRequest_builder{Subscriber: "index", ContractId: cellstate.ContractID(whole), MaxParked: 4}.Build())
+	if err != nil {
+		return err
+	}
+	if _, err := c.Ack(ctx, ackRequest("index", d, "gone")); err != nil {
+		return err
+	}
+	out, err := c.BeginEmissionChange(ctx, v.BeginEmissionChangeRequest_builder{
+		SourceEpoch: c.log.Epoch(), OperationId: "split", Declared: &v.EmissionContract{},
+		Groups: []*v.GroupChange{v.GroupChange_builder{
+			Subscriber: "index", Contract: group(2, "index"),
+			Split: []*v.NewGroup{v.NewGroup_builder{Subscriber: "letters", Contract: group(1, "letters")}.Build()},
+		}.Build()},
+	}.Build())
+	if err != nil {
+		return err
+	}
+	c.stage = v.EmissionStage_builder{SourceEpoch: c.log.Epoch(), OperationId: "split", Number: out.GetOperation().GetNumber()}.Build()
+	for range 2 {
+		if _, err := c.FreezeGroups(ctx, v.FreezeGroupsRequest_builder{Stage: c.stage}.Build()); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // rows counts the stored rows under a state key, with those of a long value.
@@ -318,6 +362,14 @@ func TestDeletionChecksWhatChangesMeanwhile(t *testing.T) {
 				return err
 			},
 			unread: "reader",
+		},
+		"a page of a split": {
+			before: func(c *raceCell, _ *gateway) error { return c.freezeIndex() },
+			meanwhile: func(c *raceCell, g *gateway) error {
+				_, err := g.MoveGroups(c.t.Context(), v.MoveGroupsRequest_builder{Stage: c.stage}.Build())
+				return err
+			},
+			unread: "letters",
 		},
 	} {
 		t.Run(name, func(t *testing.T) {

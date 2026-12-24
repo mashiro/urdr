@@ -1176,7 +1176,8 @@ fills it from what your App registers, so most Apps need no code for it.
 `Migrate`, `Run` and the first command add new stream types and new event
 cases.
 
-Four changes need an operation if the stream type has events:
+The first four of these changes need an operation if the stream type has
+events, and the last one always does:
 
 | Change | Declared by |
 | --- | --- |
@@ -1184,6 +1185,7 @@ Four changes need an operation if the stream type has events:
 | Another version of a claim rule, or a new or removed rule | `ClaimUnique(…, urdr.WithClaimVersion(…))` |
 | A new handler that the contract requires | `urdr.WithRequiredProcessing()` on the View or Action |
 | The end of such an obligation | `urdr.WithEndedProcessing(…)` on the operation |
+| Another registration of a View or an Action, or a split of an Action | `urdr.WithReplace(…)` or `urdr.WithSplit(…)` on the operation |
 
 Without the operation the new release runs, and logs a warning. Its commands
 that store events of that stream type fail with `Unavailable`. Its
@@ -1215,10 +1217,11 @@ return change.Complete(ctx)
 - The ID names the change for good. A job that restarts calls both functions
   again with the same ID.
 - `app.AbortEmissionChange(ctx, id)` goes back to the former contract until
-  the change is active. `Complete` does so itself in two cases. It returns
+  the change is active. `Complete` does so itself in three cases. It returns
   `AlreadyExists` if two streams claim one value under the new rules, and
   `FailedPrecondition` if this release cannot read a stored event that may
-  have claims.
+  have claims, or if another group has taken a name or a processing ID that a
+  [handover](#handing-a-group-over) needs.
 - To change a claim rule, the App registers every stream type that claims in
   the namespace and knows all of their event cases. `BeginEmissionChange`
   fails otherwise and closes nothing.
@@ -1238,8 +1241,77 @@ From then on the Cell stores `Placed` only while `charge` has an owner. A
 release that takes the handler out keeps the obligation, and the old name
 keeps its events. To end it, pass `urdr.WithEndedProcessing("billing",
 "charge", "order")` to `BeginEmissionChange`. The processing ID is empty for
-a View. The obligation cannot move to another View or Action. That needs a
-handover between their positions, which urdr does not have yet.
+a View. To give the work to another Action or to another registration of this
+one, hand the group over.
+
+#### Handing a group over
+
+A View or an Action keeps the registration of its first start. A release that
+changes its handlers, event cases, revision, order or batches takes the group
+over with an operation:
+
+```go
+billing := urdr.NewAction(app, "billing", urdr.WithRequiredProcessing(), urdr.WithHandlerVersion(2))
+urdr.On(billing, orders, (*orderv1.OrderEvent).GetPlaced, "charge", charge)
+urdr.On(billing, orders, (*orderv1.OrderEvent).GetCancelled, "refund", refund)
+
+change, err := app.BeginEmissionChange(ctx, "billing-2", urdr.WithReplace(billing))
+if err != nil {
+    return err
+}
+return change.Complete(ctx)
+```
+
+`urdr.WithSplit(billing, mail)` also moves the processing IDs that `mail`
+registers from `billing` to the new Action `mail`. Both go on where `billing`
+stopped. Each gets the streams that `billing` had parked.
+
+- The group keeps its position, its parked streams and the records of its
+  effects. An effect key contains the processing ID, so it stays the same.
+  Handlers that are new in the group get the events that the group has not
+  passed yet, and none from before.
+- `Complete` stops new grants, waits until the workers are done or their
+  grants have run out, and activates the new owner. The group handles nothing
+  meanwhile, but events are stored as usual unless something else in the change
+  closes them. It takes one lease at most after a worker has crashed.
+- A worker of the former release that goes on later cannot acknowledge, record
+  an effect or a step, or change a timer. It cannot be kept from a request that
+  it has already sent, so the destination still has to deduplicate.
+- An effect without a known outcome (`SendAction`) stays with the release that
+  sent it. `Complete` waits until that one has found out.
+- A skip that is recorded goes with the group. New skips are refused from the
+  moment that `Complete` stops the grants until the new owner is active.
+- Results of `ActionStep` and timers belong to the processing ID and go with
+  it. The new release reuses a recorded result for a parked event, so the step
+  has to keep its name and type.
+- Handlers that share timers through `WithTimersOf` stay in one Action.
+  `BeginEmissionChange` refuses a split that separates them, because the owner
+  of a timer checks the order of its changes in one group.
+- A condition on a [View](#actions-that-wait-for-a-view) goes with its handler.
+  An event that waits also waits in the new Action. A condition that the
+  handler did not have, or `WithPublicView` in place of `WithAppliedView`,
+  holds for the events after the change only, because the handler can have run
+  without it before. Its events are closed until the former release has handled
+  all that are stored.
+- A handler or an event case that the new registration leaves out has to be
+  named with `WithEndedProcessing`. Required work is different: without the
+  name, the former release handles what is stored, and then nobody can store
+  these events until a release takes the work up again. This is what going back
+  to an older release does. A handler of required work that becomes optional
+  counts as left out, so name it if the work may be omitted from now on. An
+  optional handler that becomes required obliges the events that are stored
+  after the change.
+- An Action splits only if it handles streams on their own. One with
+  `WithMaxParked(0)` keeps the order of a shard. A View cannot split. A View
+  cannot become an Action, and an event union cannot change.
+- One operation changes up to 16 groups, including those that split off.
+
+Processes of both releases can run all the time. A group stands by in `Run`
+while the Cell has another registration for it, and `Err` says so. It starts
+once an operation gives it to this release. The former release stops taking
+work then, and takes it up again if an operation gives the group back.
+`Migrate` fails before the handover, so run it afterwards. A tracked View
+changes by a new [generation](#tracked-views) instead.
 
 ## 9. Telemetry, Status, and Administration
 
@@ -1741,8 +1813,8 @@ delivery. The response includes the latest attempt number and its start
 time but no command data. It cannot prove that the destination received or
 rejected the command.
 
-While the Action is paused, also after a restore, an operator can record
-what the destination decided about a row:
+While the Action is paused or frozen for a handover, an operator can
+record the destination's decision for a row.
 
 ```go
 decision, err := bank.ReconcileSend(urdr.WithActor(ctx, "ops"), action, send)
@@ -1778,20 +1850,23 @@ Batch and single-event registration cannot be interchanged. By default a
 failed stream may be parked while others advance. Use `WithMaxParked(0)`
 to stop the entire shard at a failure. This choice is fixed. Positive
 parking limits, worker counts and retry delays can change. The Cell cannot detect changes
-inside Go functions. There is no operation to transfer a processing ID.
+inside Go functions. An operation can [hand a group
+over](#handing-a-group-over) to another registration.
 Use `WithRequiredProcessing()` for work that no later release may leave out by
 mistake. See [Emission contract](#emission-contract).
 
 The registration also names the event cases a handler takes. `On` and
 `ObserveTo` take one case. `Observe` and `ObserveBatch` take every case of
 the union, so adding a case to the `.proto` changes the registration of
-those Views. Give such a View a new name in the release that adds the case,
-and let it build its read model from the beginning. Adding a handler to a
-group also changes its registration. For another effect, add an Action with
-its own name, processing ID and `WithStart`.
+those Views. Hand such a View over in the release that adds the case. If its
+read model needs the former events again, give it a new name and let it build
+from the beginning. Adding a handler to a group also changes its
+registration. For another effect, it is simpler to add an Action with its own
+name, processing ID and `WithStart`.
 
-`Migrate` fails when a registration differs. `Run` leaves the group out, goes
-on with the rest, and the group's `Err` says what differs. `App.Status`
+`Migrate` fails when a registration differs. `Run` goes on with the rest,
+starts the group once an operation gives it to this release, and the group's
+`Err` says what differs until then. `App.Status`
 shows what the Cell knows and not whether this process runs the group. See
 [operating fixed groups](OPERATIONS.md#operating-fixed-groups).
 
@@ -1819,7 +1894,8 @@ to the Cell.
 Call `action.RecordSkips(recovery.SkipDirectory(path))` before startup
 to retain operator and automatic skips outside the backup. All owners
 of these processing IDs must use the same ledger. The registration fixes
-whether a ledger is required. Use `action.SkipFailed` with the exact
+whether a ledger is required. Both replacement owners and groups split
+from a protected Action must keep that setting. Use `action.SkipFailed` with the exact
 position. The admin service cannot supply this ledger and refuses the
 skip. Retry an interrupted operation with the same position and actor.
 After a restore, registration reads the ledger once and remembers the
@@ -2914,8 +2990,8 @@ evidence is lost, fails, because waiting cannot help.
 
 The Action has to start after the View or together with it, and the View must
 apply every event of the handler. Registration refuses it otherwise. The condition
-belongs to the contract of the group, so a running Action cannot get one. Give the
-handler a new Action for that, as for any other change of the contract.
+belongs to the contract of the group. To add one, change it or take it away,
+[hand the Action over](#handing-a-group-over).
 
 **Another database.** Implement `urdr.ViewStore` for its transaction type. The
 [source](../receipts/postgres/views.go) of `receipts/postgres` can serve as a

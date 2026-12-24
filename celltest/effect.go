@@ -23,6 +23,11 @@ func effectRequestOf(name, id, position, epoch, processingID string) *v.RecordEf
 	return v.RecordEffectRequest_builder{Subscriber: name, GrantId: id, SourceEpoch: epoch, Send: s}.Build()
 }
 
+func decided(s *v.EffectSend) *v.Decision {
+	fixed := s.GetResend()
+	return v.Decision_builder{Source: fixed.GetSource(), Epoch: fixed.GetEpoch(), Operation: fixed.GetOperation(), CommandId: fixed.GetCommandId(), InputDigest: fixed.GetInputDigest(), Outcome: v.Decision_OUTCOME_REJECTED}.Build()
+}
+
 func checkEffects(t *testing.T, c urdr.Cell) {
 	checkActionSkip(t, c, false)
 }
@@ -136,8 +141,7 @@ func checkActionSkip(t *testing.T, c urdr.Cell, required bool) {
 	if err != nil || !out.GetStarted() || out.GetRecord().GetAttempt() != 2 {
 		t.Fatalf("retry %v: %v", out, err)
 	}
-	fixed := r.GetSend().GetResend()
-	r.SetDecision(v.Decision_builder{Source: fixed.GetSource(), Epoch: fixed.GetEpoch(), Operation: fixed.GetOperation(), CommandId: fixed.GetCommandId(), InputDigest: fixed.GetInputDigest(), Outcome: v.Decision_OUTCOME_REJECTED}.Build())
+	r.SetDecision(decided(r.GetSend()))
 	refuse(r, connect.CodeAborted)
 	r.SetAfter(2)
 	for range 2 {

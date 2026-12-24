@@ -1,5 +1,6 @@
 ActionSkips-all scoped
 ActionSkips-blind intent
+ActionSkips-downgrade prohibited
 ActionSkips-early truthful
 ActionSkips-move prohibited
 ActionSkips-normal 16 intent truthful known prohibited scoped
@@ -52,6 +53,14 @@ Deletion-park clean
 Deletion-retry fresh
 Deletion-seen clean
 Deletion-start kept
+Dependencies-beside served
+Dependencies-drain fresh
+Dependencies-during served
+Dependencies-early needed
+Dependencies-keep exact
+Dependencies-names needed
+Dependencies-normal 691 needed served fresh exact
+Dependencies-open fresh
 Domain-cursor covered
 Domain-id original
 Domain-normal 29 original covered
@@ -131,6 +140,20 @@ Halts-normal 1500 owned kept reported
 Halts-order reported
 Halts-stale kept
 Halts-waits reported
+Handover-decide kept
+Handover-drop returned
+Handover-early kept
+Handover-effect finished
+Handover-grant stopped
+Handover-normal 6635 stopped alone finished kept returned named
+Handover-number named
+Handover-omission finished
+Handover-page kept
+Handover-pull alone
+Handover-recheck finished
+Handover-release returned
+Handover-required finished
+Handover-wait alone
 Holds-clear going
 Holds-copy held
 Holds-default held

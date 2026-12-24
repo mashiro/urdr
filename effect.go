@@ -246,7 +246,8 @@ func (c *RemoteCommand[C, R]) sendEffect(ctx context.Context, a ActionContext, n
 
 // ReconcileSend records what the destination decided about a send that
 // ListPendingSends returned, for an operator. Pause the Action first, or leave
-// it paused after a restore, and wait until its workers returned their grants.
+// it paused after a restore. A freeze for handover also stops new grants.
+// Wait until the workers have returned their grants.
 // Authenticate the operator before calling, and name them with WithActor.
 //
 // It asks the destination of c, which must be the RemoteCommand that the Action
@@ -266,7 +267,7 @@ func (c *RemoteCommand[C, R]) ReconcileSend(ctx context.Context, a *Action, send
 		return nil, err
 	}
 	key := cellstate.EffectPrefix + send.GetKey()
-	// The generation tells the Cell which pause this evidence is for.
+	// A pause and a handover freeze each advance the generation.
 	state, err := cell.GetState(ctx, v.GetStateRequest_builder{Shard: int32(j), Keys: []string{key}, Subscriber: a.r.name}.Build())
 	if err != nil {
 		return nil, undecided(err)

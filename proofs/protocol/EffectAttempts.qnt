@@ -24,7 +24,8 @@ module EffectAttempts {
   action expire = all { s.grant != 0, s' = { ...s, grant: 0 } }
   action revoke = all { not(s.paused), s.grant != 2, s' = { ...s, grant: 2 } }
 
-  // Each pause has its own number.
+  // Each stop has its own number, including the freeze before a handover.
+  // Here a pause represents either kind of stop for reconciliation.
   action pause = all {
     not(s.paused), s.pauses < 2,
     s' = { ...s, paused: true, pauses: s.pauses + 1 }
@@ -41,12 +42,15 @@ module EffectAttempts {
       verdict: if (lost) 0 else s.verdict }
   }
 
+  // A grant issued before a freeze can still send or finish. For an
+  // operator pause the Cell also refuses new attempts on that grant.
+  // Include both orderings by allowing the holder to finish here.
   action claim = {
     nondet after = Set(0, 1).oneOf()
     nondet targetID = Set(1, 2).oneOf()
     nondet owner = Set(1, 2).oneOf()
     all {
-      not(s.passed), not(s.paused), s.verdict == 0,
+      not(s.passed), s.verdict == 0,
       owner == s.grant or fault == "owner",
       not(s.restored) or fault == "backup",
       s.attempt == after or (fault == "again" and s.attempt == after + 1 and s.wins < 3),
@@ -64,7 +68,7 @@ module EffectAttempts {
     nondet number = Set(1, 2).oneOf()
     nondet outcome = Set(1, 2).oneOf()
     all {
-      s.attempt > 0, not(s.paused),
+      s.attempt > 0,
       owner == s.grant or fault == "stale",
       s.attempt == number or fault == "late",
       s.verdict == 0 or fault == "replace",
