@@ -146,8 +146,9 @@ reverse entry in the same transaction. Conflicting claims force a retry.
 A committed page leaves the next page at the front of the range. A watch
 on the wake counter suppresses idle database transactions.
 
-Cell state uses the shard prefix of layout 29. Timer entries and their
-due indexes share the shard selected by the timer name. Steps and
+Cell state uses the shard prefix of layout 30. A timer, its due index,
+its committed firings and the records of its reservations share the shard
+selected by the timer name. Steps and
 failures live on the event shard. A pause or resume updates the subscriber
 lanes and writes one generation marker and one audit entry on shard zero.
 It does not scan the failure records. A stale worker cannot restore a

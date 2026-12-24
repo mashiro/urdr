@@ -79,8 +79,15 @@ The [Quint models](../../proofs/README.md) check separate assumptions.
   Still cover the unacknowledged range for sends without a prior write,
   administrative reconciliation, destination erasure and recovery of lost
   evidence from outside the backup.
-- [ ] §6.3. Enforce one timer owner. Race direct reservations, firing,
-  cancellation and replacement. Reconcile their identities after restore.
+- [ ] §6.3. [One transaction](../../internal/cellstate/timer.go) orders the
+  changes of a timer by the versions of one stream and commits its firing.
+  Actions own timers by [processing ID](../../group.go), and
+  [reservations](../../timer.go) keep their identity after a restore.
+  [Cell tests](../../celltest/timer.go) race firing, cancellation and
+  replacement, and [application tests](../../tests/timer_owner_test.go) lose
+  replies and rebook after a restore. Still move timers with their handler
+  between groups (§5.2), and keep the evidence for a rebooking outside the
+  backup (§8.1).
 
 ## 3. Publication, erasure and recovery
 
