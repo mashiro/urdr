@@ -59,6 +59,107 @@ func checkGroupSource(t *testing.T, c urdr.Cell) {
 	}
 }
 
+// triedCell tells when the Cell has answered the first start of a subscriber.
+type triedCell struct {
+	urdr.Cell
+	name  string
+	tried chan error
+}
+
+func (c triedCell) StartSubscriber(ctx context.Context, r *v.StartSubscriberRequest) (*v.StartSubscriberResponse, error) {
+	out, err := c.Cell.StartSubscriber(ctx, r)
+	if r.GetSubscriber() == c.name {
+		select {
+		case c.tried <- err:
+		default:
+		}
+	}
+	return out, err
+}
+
+// checkGroupLateSource starts a reactor from a View that no process has started
+// yet. Waiting for the View repairs that, but not another subscriber under its
+// name.
+func checkGroupLateSource(t *testing.T, c urdr.Cell, written bool) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	if err := c.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	release := func(c urdr.Cell) (*urdr.App, *urdr.View, *urdr.Reactor, *urdr.Command[tasks.Task, *task.CreateTaskRequest]) {
+		app := urdr.New(c)
+		s := urdr.NewStream[tasks.Task, *task.TaskEvent](app, "task")
+		nothing := func(context.Context, urdr.Delivery[*task.TaskEvent]) error { return nil }
+		list := urdr.NewView(app, "list")
+		urdr.Observe(list, s, nothing)
+		heir := urdr.NewReactor(app, "heir", urdr.WithStart(urdr.FromReactor("list")))
+		urdr.Observe(heir, s, nothing)
+		return app, list, heir, task.NewTaskServiceCreateTaskCommand(s, tasks.Task.Create)
+	}
+	tried := triedCell{c, "heir", make(chan error, 1)}
+	first, _, heir, create := release(tried)
+	write := func(id string) string {
+		t.Helper()
+		out, err := create.Execute(ctx, task.CreateTaskRequest_builder{TaskId: id, Title: "one"}.Build())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out.Token
+	}
+	before := ""
+	if written {
+		before = write("before")
+	}
+
+	// A subscriber without a contract, started or not, under the same names.
+	copyFrom := func(name, from, contract string) error {
+		_, err := c.StartSubscriber(ctx, v.StartSubscriberRequest_builder{Subscriber: name, FromSubscriber: &from, FromContractId: &contract}.Build())
+		return err
+	}
+	if _, err := c.StartSubscriber(ctx, v.StartSubscriberRequest_builder{Subscriber: "reactor"}.Build()); err != nil {
+		t.Fatal(err)
+	}
+	if err := copyFrom("wrong", "reactor", "contract"); !cellstate.Incompatible(err) {
+		t.Errorf("copying a View from a reactor = %v, want an incompatible contract", err)
+	}
+	if _, err := c.PauseSubscriber(ctx, v.PauseSubscriberRequest_builder{Subscriber: "paused", Paused: true}.Build()); err != nil {
+		t.Fatal(err)
+	}
+	for _, from := range []string{"nobody", "paused"} {
+		for _, contract := range []string{"", "contract"} {
+			err := copyFrom("early-"+from+contract, from, contract)
+			if cellstate.Incompatible(err) || (connect.CodeOf(err) == connect.CodeFailedPrecondition) != written {
+				t.Errorf("copying contract %q from %s = %v", contract, from, err)
+			}
+		}
+	}
+
+	urdrtest.Run(t, first, urdr.Only(heir))
+	select {
+	case err := <-tried.tried:
+		if (err != nil) != written {
+			t.Errorf("the first start = %v", err)
+		}
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	second, list, _, _ := release(c)
+	urdrtest.Run(t, second, urdr.Only(list))
+	if err := list.Await(ctx, before); err != nil {
+		t.Fatal("list", err)
+	}
+	// The reactor has its place only after it started from the View.
+	if before != "" {
+		if err := heir.Await(ctx, before); err != nil && connect.CodeOf(err) != connect.CodeOutOfRange {
+			t.Fatal("heir", err, heir.Err())
+		}
+	}
+	if err := heir.Await(ctx, write("after")); err != nil {
+		t.Fatal("heir", err, heir.Err())
+	}
+}
+
 // checkGroupRace starts a name as a group and as a reactor at once. The stored
 // contract has to tell which one won.
 func checkGroupRace(t *testing.T, c urdr.Cell) {

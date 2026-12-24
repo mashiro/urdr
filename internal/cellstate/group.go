@@ -166,12 +166,16 @@ func (c Contract) Register(stored *v.StateEntry, started bool) ([]*v.StateChange
 
 // CheckSource refuses to copy the position of a subscriber that is not the
 // one the App registers under that name. The stored entry is that of its
-// ContractKey.
-func CheckSource(r *v.StartSubscriberRequest, stored *v.StateEntry) error {
+// ContractKey, and started tells whether the source has a position. One without
+// either can still become the right one.
+func CheckSource(r *v.StartSubscriberRequest, stored *v.StateEntry, started bool) error {
 	from := r.GetFromSubscriber()
 	g, err := readContract(from, stored)
 	if err != nil {
 		return err
+	}
+	if g == nil && !started {
+		return nil
 	}
 	if r.HasFromContractId() && r.GetFromContractId() != ContractID(g) {
 		return incompatible("subscriber %q cannot start from %q, which has a different contract in the Cell", r.GetSubscriber(), from)

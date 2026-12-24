@@ -1349,7 +1349,8 @@ export type StartSubscriberRequest = Message<"urdr.v1.StartSubscriberRequest"> &
   /**
    * The contract the App registers for from_subscriber, empty for a Reactor.
    * A copy from a subscriber with another contract fails, because that
-   * position belongs to other handlers. Unset when the App does not know it.
+   * position belongs to other handlers. A subscriber that has not started has
+   * neither, so the App can try again. Unset when the App does not know it.
    *
    * @generated from field: optional string from_contract_id = 6;
    */

@@ -484,6 +484,11 @@ func (c *cell) ReadReplay(ctx context.Context, r *v.ReadReplayRequest) (*v.ReadR
 	return v.ReadReplayResponse_builder{Records: records, NextPosition: next, Done: stop == end.Seq}.Build(), nil
 }
 
+func hasStarted(ctx context.Context, tx pgx.Tx, name string) (started bool, err error) {
+	err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM urdr_grants WHERE name=$1 AND NOT unstarted)`, name).Scan(&started)
+	return started, err
+}
+
 func (c *cell) StartSubscriber(ctx context.Context, r *v.StartSubscriberRequest) (*v.StartSubscriberResponse, error) {
 	name, version := r.GetSubscriber(), r.GetHandlerVersion()
 	if !validName(name) {
@@ -521,8 +526,8 @@ SELECT coalesce(max(handler_version),0) FROM existing`
 		if err != nil {
 			return err
 		}
-		var started bool
-		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM urdr_grants WHERE name=$1 AND NOT unstarted)`, name).Scan(&started); err != nil {
+		started, err := hasStarted(ctx, tx, name)
+		if err != nil {
 			return err
 		}
 		registration, err := contract.Register(stored[cellstate.ContractKey(name)], started)
@@ -536,7 +541,11 @@ SELECT coalesce(max(handler_version),0) FROM existing`
 		}
 		var shards []int16
 		if from != "" && !started {
-			if err := cellstate.CheckSource(r, stored[cellstate.ContractKey(from)]); err != nil {
+			fromStarted, err := hasStarted(ctx, tx, from)
+			if err != nil {
+				return err
+			}
+			if err := cellstate.CheckSource(r, stored[cellstate.ContractKey(from)], fromStarted); err != nil {
 				return err
 			}
 			// Check the source and copy its position from one snapshot.
@@ -550,7 +559,6 @@ SELECT coalesce(max(handler_version),0) FROM existing`
 			if missing {
 				return cellstate.SourceNotStarted(from)
 			}
-			var err error
 			shards, err = unstartedFailed(ctx, tx, name, from)
 			if err != nil {
 				return err

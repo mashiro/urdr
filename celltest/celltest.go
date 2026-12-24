@@ -27,6 +27,10 @@ func Run(t *testing.T, open func(*testing.T) urdr.Cell) {
 	t.Run("delete-subscribers", func(t *testing.T) { cellDeleteSubscribers(t, open(t)) })
 	t.Run("delete", func(t *testing.T) { cellDelete(t, open(t)) })
 	t.Run("groups", func(t *testing.T) { checkGroups(t, open(t)) })
+	t.Run("group-late-source", func(t *testing.T) {
+		t.Run("empty", func(t *testing.T) { checkGroupLateSource(t, open(t), false) })
+		t.Run("written", func(t *testing.T) { checkGroupLateSource(t, open(t), true) })
+	})
 	t.Run("handler-version", func(t *testing.T) { checkHandlerVersion(t, open(t)) })
 	t.Run("park", func(t *testing.T) { checkPark(t, open(t)) })
 	t.Run("park-deleted", func(t *testing.T) { checkParkDeleted(t, open(t)) })

@@ -686,14 +686,7 @@ func (g *gateway) StartSubscriber(ctx context.Context, r *v.StartSubscriberReque
 		}
 		copied := make([][]*v.StateChange, len(lanes))
 		if from != "" && slices.ContainsFunc(lanes, func(l subscriberLane) bool { return l.Unstarted }) {
-			source, err := g.readState(tx, 0, []string{cellstate.ContractKey(from)})
-			if err != nil {
-				return nil, err
-			}
-			if err := cellstate.CheckSource(r, source[0]); err != nil {
-				return nil, err
-			}
-			if err := g.copyPositions(tx, from, name, lanes, copied); err != nil {
+			if err := g.copyPositions(tx, r, lanes, copied); err != nil {
 				return nil, err
 			}
 		}
@@ -805,23 +798,31 @@ func (g *gateway) SetHandlerVersion(ctx context.Context, r *v.SetHandlerVersionR
 // copyPositions gives the unstarted lanes the checkpoints of another
 // subscriber. Its workers can go on acknowledging: any of its positions at
 // one read version will do. The events its parked streams wait for go along.
-func (g *gateway) copyPositions(tx fdb.Transaction, from, name string, lanes []subscriberLane, copied [][]*v.StateChange) error {
-	type read struct{ counter, lane fdb.FutureByteSlice }
-	reads := make([]read, len(lanes))
-	for j, l := range lanes {
-		if l.Unstarted {
-			reads[j] = read{tx.Snapshot().Get(g.key(j, "counter")), tx.Snapshot().Get(g.key(j, "lane", from))}
-		}
+func (g *gateway) copyPositions(tx fdb.Transaction, r *v.StartSubscriberRequest, lanes []subscriberLane, copied [][]*v.StateChange) error {
+	name, from := r.GetSubscriber(), r.GetFromSubscriber()
+	reads := g.probeLanes(tx, from, 0, len(lanes))
+	contract, err := g.readState(tx, 0, []string{cellstate.ContractKey(from)})
+	if err != nil {
+		return err
 	}
-	for j, r := range reads {
-		if r.lane == nil {
+	// A damaged lane had started.
+	started := slices.ContainsFunc(reads, func(p laneProbe) bool {
+		raw := p.lane.MustGet()
+		l, err := readLane(raw)
+		return raw != nil && (err != nil || !l.Unstarted)
+	})
+	if err := cellstate.CheckSource(r, contract[0], started); err != nil {
+		return err
+	}
+	for j, p := range reads {
+		if !lanes[j].Unstarted {
 			continue
 		}
-		tail, err := g.total(r.counter.MustGet())
+		tail, err := g.total(p.counter.MustGet())
 		if err != nil {
 			return err
 		}
-		raw := r.lane.MustGet()
+		raw := p.lane.MustGet()
 		source, err := readLane(raw)
 		if err != nil {
 			return err

@@ -774,7 +774,7 @@ func (c *Cluster) StartSubscriber(ctx context.Context, r *v1.StartSubscriberRequ
 		}
 	}
 	if from != "" && !c.started(sub) {
-		if err := cellstate.CheckSource(r, c.state[0][cellstate.ContractKey(from)]); err != nil {
+		if err := cellstate.CheckSource(r, c.state[0][cellstate.ContractKey(from)], c.started(from)); err != nil {
 			return nil, err
 		}
 	}
