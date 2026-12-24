@@ -77,7 +77,7 @@
 
 <PageHeader
 	title="Requests"
-	lead={`What operators did${name ? ` to ${name}` : ''}${operationId ? ` in the operation ${operationId}` : ''}, newest first. A change of the emission contract, a handover and a switch of a View have a request for each stage.`}
+	lead={`What operators did${name ? ` to ${name}` : ''}${operationId ? ` in the operation ${operationId}` : ''}, newest first. A change of the emission contract, a handover, a switch of a View and an erasure have a request for each stage.`}
 >
 	{#if name || operationId}<Button variant="outline" size="sm" href={links.requests()}>Show every request</Button>{/if}
 </PageHeader>
