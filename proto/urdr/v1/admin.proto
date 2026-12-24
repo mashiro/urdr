@@ -255,6 +255,8 @@ message ParkedStream {
   // When it is retried next, unless the reactor is paused; unset when it waits
   // for an operator.
   google.protobuf.Timestamp retry_at = 8;
+  // The event did not fail, but waits for a tracked View, which error names.
+  bool waiting = 9;
 }
 
 message ListRequestsRequest {

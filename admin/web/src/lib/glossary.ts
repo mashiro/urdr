@@ -9,7 +9,7 @@ export const glossary = {
 		'How many stored events a reactor has not passed yet. It catches up by itself unless it stopped, keeps failing or is paused.',
 	lag: 'How long ago the oldest event it has not passed was stored: how far behind the present it is.',
 	parked:
-		'Streams with a failed event. Their later events wait in order while the reactor goes on with the other streams.',
+		'Streams with an event that failed or waits for a View. Their later events wait in order while the reactor goes on with the other streams.',
 	reactor:
 		'A reactor reacts to events after they are stored, to send commands or reach other systems. It retries an event until its handler succeeds.',
 	workers:

@@ -106,6 +106,7 @@ func (f *fakeAdmin) ListParkedStreams(ctx context.Context, req *urdrv1.ListParke
 	return urdrv1.ListParkedStreamsResponse_builder{Streams: []*urdrv1.ParkedStream{
 		urdrv1.ParkedStream_builder{StreamType: "account", StreamId: "acc-1", Version: 7, Position: "1:7", Error: "bad amount", Failures: 3, Since: timestamppb.New(at), RetryAt: timestamppb.New(at.Add(time.Second))}.Build(),
 		urdrv1.ParkedStream_builder{StreamType: "account", StreamId: "acc-2", Version: 2}.Build(),
+		urdrv1.ParkedStream_builder{StreamType: "account", StreamId: "acc-3", Version: 4, Position: "2:9", Error: "the View has not applied it", Waiting: true}.Build(),
 	}}.Build(), nil
 }
 
@@ -355,7 +356,8 @@ func TestParkedListsTheStreams(t *testing.T) {
 	}
 	want := "TYPE ID VERSION POSITION FAILURES SINCE RETRY_AT ERROR\n" +
 		"account acc-1 7 1:7 3 2026-10-18T01:02:03Z 2026-10-18T01:02:04Z bad amount\n" +
-		"account acc-2 2 - 0 - - -"
+		"account acc-2 2 - 0 - - -\n" +
+		"account acc-3 4 2:9 waiting - - the View has not applied it"
 	if got := strings.Join(lines(stdout), "\n"); got != want {
 		t.Errorf("stdout =\n%s\nwant\n%s", got, want)
 	}
