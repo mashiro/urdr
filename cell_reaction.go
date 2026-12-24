@@ -112,6 +112,7 @@ type cellBatch struct {
 	park    []*v.ParkedEvent
 	blocked *v.ParkedEvent
 	errs    []eventErr
+	revoked bool
 	// skips counts the events that a handler or WithGiveUpAfter skipped.
 	skips int
 }
@@ -119,6 +120,7 @@ type cellBatch struct {
 // cellProgress is the outcome of a grant. An empty through acknowledges all of
 // it, or nothing with blocked.
 type cellProgress struct {
+	revoked bool
 	outage  error
 	through string
 	forget  []string
@@ -152,6 +154,9 @@ func (r *Reactor) deliverCell(ctx context.Context, records []store.Record, deliv
 		return cellProgress{}, err
 	}
 	n, err := b.run(ctx, active)
+	if b.revoked {
+		return cellProgress{revoked: true}, nil
+	}
 	var deferred error
 	if unavailable(err) && n < len(active) {
 		deferred = err
@@ -321,6 +326,12 @@ func (b *cellBatch) failed(ctx context.Context, rec store.Record, cause error) (
 		}
 		if gone {
 			slog.ErrorContext(ctx, "urdr: gave up on an event that keeps failing", "reactor", b.r.name, "position", pos, "after", d, "err", cause)
+			if b.r.contract != nil {
+				// An Action skip revoked this grant. Reacquire even the
+				// unacknowledged prefix before invoking another handler.
+				b.revoked = true
+				return true, nil
+			}
 			b.forget = append(b.forget, pos)
 			b.skips++
 			return false, nil

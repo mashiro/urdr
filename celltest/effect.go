@@ -20,12 +20,20 @@ func effectRequest(name, id, position, epoch string) *v.RecordEffectRequest {
 }
 
 func checkEffects(t *testing.T, c urdr.Cell) {
+	checkActionSkip(t, c, false)
+}
+
+func checkActionSkip(t *testing.T, c urdr.Cell, required bool) {
 	ctx := t.Context()
 	const name = "payments"
 	p := newParker(t, c, "events", 1)
 	group := v.GroupContract_builder{Handlers: []*v.GroupHandler{
-		v.GroupHandler_builder{StreamType: "cart", EventUnion: "cart.v1.CartEvent", Cases: []string{"added"}, ProcessingId: "send"}.Build(),
+		v.GroupHandler_builder{StreamType: "cart", EventUnion: "cart.v1.CartEvent", Cases: []string{"added"}, ProcessingId: "send", OptionalProcessing: true}.Build(),
+		v.GroupHandler_builder{StreamType: "cart", EventUnion: "cart.v1.CartEvent", Cases: []string{"removed"}, ProcessingId: "required"}.Build(),
 	}}.Build()
+	if required {
+		group.GetHandlers()[1].SetCases([]string{"added"})
+	}
 	sub, err := c.StartSubscriber(ctx, v.StartSubscriberRequest_builder{Subscriber: name, Contract: group, FromNow: new(true)}.Build())
 	if err != nil {
 		t.Fatal(err)
@@ -111,6 +119,10 @@ func checkEffects(t *testing.T, c urdr.Cell) {
 		t.Fatal("no catch-up grant")
 	}
 	r.SetGrantId(id)
+	skip := v.SkipFailureRequest_builder{Subscriber: name, Position: r.GetSend().GetPosition(), Actor: "operator"}.Build()
+	if _, err := c.SkipFailure(ctx, skip); connect.CodeOf(err) != connect.CodeFailedPrecondition {
+		t.Fatalf("skip with a pending send: %v", err)
+	}
 	_, err = c.Ack(ctx, v.AckRequest_builder{Subscriber: name, GrantId: id}.Build())
 	if connect.CodeOf(err) != connect.CodeFailedPrecondition {
 		t.Fatalf("catch-up with undecided send: %v", err)
@@ -130,9 +142,33 @@ func checkEffects(t *testing.T, c urdr.Cell) {
 			t.Fatalf("rejection %v: %v", out, err)
 		}
 	}
-	_, err = c.Ack(ctx, v.AckRequest_builder{Subscriber: name, GrantId: id}.Build())
+	if required {
+		if _, err := c.SkipFailure(ctx, skip); connect.CodeOf(err) != connect.CodeFailedPrecondition {
+			t.Fatalf("skipped required processing: %v", err)
+		}
+		if _, err := c.Ack(ctx, v.AckRequest_builder{Subscriber: name, GrantId: id}.Build()); err != nil {
+			t.Fatal(err)
+		}
+		refuse(r, connect.CodeAborted)
+		return
+	}
+	if _, err := c.SkipFailure(ctx, skip); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Ack(ctx, v.AckRequest_builder{Subscriber: name, GrantId: id}.Build()); connect.CodeOf(err) != connect.CodeAborted {
+		t.Fatalf("ack with a revoked grant: %v", err)
+	}
+	refuse(r, connect.CodeAborted)
+	after, err := c.PullDelivery(ctx, v.PullDeliveryRequest_builder{Subscriber: name, ContractId: sub.GetContractId(), MaxParked: 16}.Build())
+	if err != nil || len(after.GetSkipped()) != 1 || after.GetSkipped()[0] != 0 {
+		t.Fatalf("lost skip %v: %v", after, err)
+	}
+	late := effectRequest(name, after.GetGrant().GetGrantId(), skip.GetPosition(), c.Epoch())
+	late.GetSend().SetName("other")
+	late.GetSend().GetResend().SetCommandId(strings.TrimPrefix(cellstate.EffectKey(late.GetSend()), cellstate.EffectPrefix))
+	refuse(late, connect.CodeFailedPrecondition)
+	_, err = c.Ack(ctx, v.AckRequest_builder{Subscriber: name, GrantId: after.GetGrant().GetGrantId()}.Build())
 	if err != nil {
 		t.Fatal(err)
 	}
-	refuse(r, connect.CodeAborted)
 }

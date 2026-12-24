@@ -1786,7 +1786,20 @@ an existing emission obligation. For a new Action with
 
 The other handlers still run. If one fails or the Ack is lost, the optional
 handler can run again. A pending tracked send must still be resolved.
-`WithGiveUpAfter` and `FromReactor` panic at registration. Pause stops new
+For a failed event, `action.SkipFailed(ctx, position)` and the admin
+service can skip the event only if **all** handlers of its case in that
+Action are optional. A required handler for another case does not prevent
+a skip. Use `WithGiveUpAfter(d)` on the Action to make the same decision
+after repeated failures for at least `d`. The duration is part of the
+registration. A pending send blocks either operation.
+
+A skip revokes the grant. The next worker sees the mark, passes over the
+event and can repeat earlier work from the grant. A skip cannot retract
+an external write. The mark and operation history are local to the Cell.
+Keep an independent record before restoring a backup that could lose them.
+
+`WithGiveUpAfter` on a View and `FromReactor` on either kind of fixed
+group panic at registration. Pause stops new
 grants and allows outstanding work to finish. Use a Reactor for workflows
 that need steps, commands, timers or mutable handler versions.
 

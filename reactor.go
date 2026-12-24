@@ -86,7 +86,8 @@ func WithWorkers(n int) ReactorOption {
 	return func(r *Reactor) { r.workers = n }
 }
 
-// WithGiveUpAfter makes the reactor give up on an event after failing for d
+// WithGiveUpAfter makes a Reactor or Action give up after failing for d
+// (in an Action, only for events with exclusively optional handlers)
 // and records that with the last error, as SkipFailed does. Without it, the
 // reactor retries the event until it succeeds or is skipped, and the later
 // events of its stream wait.

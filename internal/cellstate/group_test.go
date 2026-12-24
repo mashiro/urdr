@@ -48,6 +48,8 @@ func TestContractIDCoversEveryField(t *testing.T) {
 				m.Set(f, protoreflect.ValueOfBool(!old.Bool()))
 			case f.Kind() == protoreflect.StringKind:
 				m.Set(f, protoreflect.ValueOfString(old.String()+"x"))
+			case f.Kind() == protoreflect.Int64Kind:
+				m.Set(f, protoreflect.ValueOfInt64(old.Int()+1))
 			case f.Kind() == protoreflect.Uint64Kind:
 				m.Set(f, protoreflect.ValueOfUint64(old.Uint()+1))
 			default:

@@ -79,6 +79,14 @@ func unresolvedEffect() error {
 	return connect.NewError(connect.CodeFailedPrecondition, "reconcile the pending send before passing its event")
 }
 
+// CanSkip checks the same lane that will lose its outstanding grant.
+func (p PendingEffects) CanSkip(pos string) error {
+	if _, ok := p[pos]; ok {
+		return unresolvedEffect()
+	}
+	return nil
+}
+
 // CanDelete protects even a subscriber the operator has chosen to ignore.
 func (p PendingEffects) CanDelete(ref store.StreamRef) error {
 	for _, e := range p {

@@ -196,20 +196,6 @@ func (g *gateway) ApplyState(ctx context.Context, r *v.ApplyStateRequest) (*v.Ap
 
 func (g *gateway) applyState(tx fdb.Transaction, r *v.ApplyStateRequest) (*v.ApplyStateResponse, error) {
 	j, keys := int(r.GetShard()), cellstate.Keys(r)
-	if name := r.GetSubscriber(); name != "" {
-		control, err := g.readState(tx, 0, cellstate.SubscriberKeys(name))
-		if err != nil {
-			return nil, err
-		}
-		owners := func() ([]cellstate.Owner, error) {
-			// An acknowledgement on another shard must not hold back a skip.
-			s, err := g.subscriber(tx.Snapshot(), name)
-			return s.owners(), err
-		}
-		if err := cellstate.CheckSubscriber(control[0], control[1], r, g.log.Restored(), owners); err != nil {
-			return nil, err
-		}
-	}
 	events := g.stepEvents(tx, j, r)
 	entries, err := g.readState(tx, j, keys)
 	if err != nil {
@@ -223,6 +209,24 @@ func (g *gateway) applyState(tx fdb.Transaction, r *v.ApplyStateRequest) (*v.App
 	if err != nil {
 		return nil, err
 	}
+	changes, err := cellstate.DeliveryChanges(current, next)
+	if err != nil {
+		return nil, err
+	}
+	if name := r.GetSubscriber(); name != "" {
+		control, err := g.readState(tx, 0, cellstate.SubscriberKeys(name))
+		if err != nil {
+			return nil, err
+		}
+		owners := func() ([]cellstate.Owner, error) {
+			// An acknowledgement on another shard must not hold back a skip.
+			s, err := g.subscriber(tx.Snapshot(), name)
+			return s.owners(), err
+		}
+		if err := cellstate.CheckSubscriber(control[0], control[1], r, g.log.Restored(), owners, current, changes); err != nil {
+			return nil, err
+		}
+	}
 	for _, e := range events {
 		if e.gone() {
 			delete(next, e.step)
@@ -233,7 +237,7 @@ func (g *gateway) applyState(tx fdb.Transaction, r *v.ApplyStateRequest) (*v.App
 			return nil, err
 		}
 	}
-	if err := g.indexDelivery(tx, j, current, next); err != nil {
+	if err := g.indexDelivery(tx, j, changes); err != nil {
 		return nil, err
 	}
 	g.wakeTimers(tx, j, keys)

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/mashiro/urdr"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
@@ -124,5 +125,29 @@ func TestOptionalityBelongsToTheActionContract(t *testing.T) {
 	register(next, urdr.WithOptionalProcessing())
 	if err := next.app.Migrate(t.Context()); err == nil {
 		t.Fatal("changed the skip policy without a switch")
+	}
+}
+
+func TestOptionalActionGivesUp(t *testing.T) {
+	t.Parallel()
+	ctx := awaitCtx(t)
+	f := newFixture(t)
+	a := urdr.NewAction(f.app, "notices", urdr.WithGiveUpAfter(time.Millisecond), urdr.WithMaxBackoff(10*time.Millisecond))
+	var calls atomic.Int32
+	urdr.On(a, f.accounts, (*testv1.AccountEvent).GetDeposited, "mail", func(context.Context, urdr.ActionContext, *testv1.Deposited) error {
+		calls.Add(1)
+		return errors.New("no address")
+	}, urdr.WithOptionalProcessing())
+	f.migrate(t)
+	out, err := f.deposit.Execute(ctx, depositReq("x", 1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	urdrtest.Run(t, f.app)
+	if err := a.Await(ctx, out.Token); err != nil {
+		t.Fatal(err, a.Err())
+	}
+	if calls.Load() < 2 {
+		t.Fatal("no retry before giving up")
 	}
 }

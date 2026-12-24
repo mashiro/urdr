@@ -333,7 +333,7 @@ func (s Settlement) failure(read func(string) (*v.ClusterRecord, error), old Fai
 	f := Failure{
 		Generation: s.Generation, Position: p.GetPosition(), Error: p.GetError(),
 		Since: s.Now, UpdatedAt: s.Now, Failures: 1,
-		Stream: recordStream(rec), Next: rec.GetVersion(),
+		Stream: recordStream(rec), Next: rec.GetVersion(), Case: rec.GetEvent().GetEventCase(),
 	}
 	if old.Position == f.Position && old.Generation == f.Generation {
 		f.Since, f.Failures = old.Since, old.Failures+1

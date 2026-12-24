@@ -53,8 +53,12 @@ func (c *cell) RecordEffect(ctx context.Context, r *v.RecordEffectRequest) (*v.R
 			return err
 		}
 		key := cellstate.EffectKey(r.GetSend())
-		entries, err := readState(ctx, tx, int32(j), []string{key})
+		failure := cellstate.Settlement{Name: r.GetSubscriber(), CatchUp: catch}.Key()
+		entries, err := readState(ctx, tx, int32(j), []string{key, failure})
 		if err != nil {
+			return err
+		}
+		if err := cellstate.CheckEffectDelivery(r, entries[failure]); err != nil {
 			return err
 		}
 		out, next, err := cellstate.RecordEffect(entries[key], r)

@@ -1106,6 +1106,10 @@ func (r *Reactor) pull(ctx context.Context) error {
 	progress, runErr := r.deliverCell(batchCtx, records, delivery)
 	stopRenew()
 	cancelBatch()
+	if progress.revoked {
+		r.app.telemetry.skipped.Add(ctx, 1, metric.WithAttributes(reactorAttrs(r)...))
+		return nil
+	}
 	if f := fatalErr.Load(); f != nil {
 		r.setErr(records[0], *f)
 		if runErr == nil || errors.Is(runErr, context.Canceled) {

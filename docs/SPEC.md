@@ -418,9 +418,14 @@ release wait in the same way before activation.
   can return `Skip` as success. It declines its own work, runs again on
   redelivery and leaves every other handler responsible for its own work.
   Any failure retries the event, including earlier successful handlers.
-  Fixed groups reject automatic give-up and copied starts. Only a tracked
-  View that explicitly allows omissions accepts operator skips through
-  its own API.
+  An Action can skip a failed event by operator request or a registered
+  give-up deadline only if every matching handler is optional and no send
+  at that position awaits a decision. One transaction records the skip
+  and revokes the grant. A later grant cannot reserve another send at
+  that position. The skip itself has no external recovery ledger yet.
+  Fixed groups reject copied starts. Views reject automatic give-up.
+  Only a tracked View that explicitly allows omissions accepts an operator
+  skip through its own API.
   Returning `Skip` from a required handler fails the event.
 - **Registration**. The first start of each fixed group atomically binds its
   subscriber name, kind, code revision, batch mode, ordering policy, ordered
@@ -434,7 +439,7 @@ release wait in the same way before activation.
   subscriber's lanes, is `DataLoss` and never a free name. `Migrate` fails on a mismatch. `Run` leaves the refused
   group or reactor out and runs the others. These checks assume trusted
   workers and a Cell server that supports fixed groups.
-- **Required processing**. `WithRequiredProcessing` makes the handlers of a
+- **Required processing**. `WithRequiredProcessing` makes the required handlers of a
   View or an Action part of the emission contract. A case that a handler
   requires can be stored only while the contract names an owner for it. For
   a stream type that has events, the obligation starts after the cut of an

@@ -60,8 +60,12 @@ func (g *gateway) RecordEffect(ctx context.Context, r *v.RecordEffectRequest) (*
 			return nil, err
 		}
 		key := cellstate.EffectKey(r.GetSend())
-		entries, err := g.readState(tx, j, []string{key})
+		failure := cellstate.Settlement{Name: name, CatchUp: ticket.CatchUp}.Key()
+		entries, err := g.readState(tx, j, []string{key, failure})
 		if err != nil {
+			return nil, err
+		}
+		if err := cellstate.CheckEffectDelivery(r, entries[1]); err != nil {
 			return nil, err
 		}
 		out, next, err := cellstate.RecordEffect(entries[0], r)

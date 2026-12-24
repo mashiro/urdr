@@ -48,7 +48,7 @@ func TestFixedGroupRegistration(t *testing.T) {
 		"empty ID":         func() { urdr.On(action, s, (*task.TaskEvent).GetCreated, "", fn) },
 		"invalid case":     func() { urdr.On(action, s, func(*task.TaskEvent) *task.Created { return nil }, "bad", fn) },
 		"copy":             func() { urdr.NewView(a, "copy", urdr.WithStart(urdr.FromReactor("list"))) },
-		"give up":          func() { urdr.NewAction(a, "optional", urdr.WithGiveUpAfter(time.Minute)) },
+		"give up":          func() { urdr.NewView(a, "cannot-give-up", urdr.WithGiveUpAfter(time.Minute)) },
 	} {
 		t.Run(name, func(t *testing.T) {
 			defer func() {

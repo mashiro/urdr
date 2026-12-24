@@ -41,6 +41,8 @@ func Registration(r *v.StartSubscriberRequest) (Contract, error) {
 	switch {
 	case r.HasFromSubscriber() || r.GetHandlerVersion() != 0:
 		return invalid("a fixed group cannot copy progress or change its handler version")
+	case g.GetGiveUpAfterNanos() < 0 || g.GetGiveUpAfterNanos() > 0 && g.GetView():
+		return invalid("only an Action can give up after a positive duration")
 	case g.GetAllowOmission() && (!g.GetView() || g.GetGeneration() == ""):
 		return invalid("only a tracked View may allow omissions")
 	case n == 0:
@@ -150,6 +152,10 @@ func ContractID(g *v.GroupContract) string {
 			num(maxHandlers + 2)
 			num(i)
 		}
+	}
+	if g.GetGiveUpAfterNanos() != 0 {
+		num(maxHandlers + 3)
+		b = binary.AppendVarint(b, g.GetGiveUpAfterNanos())
 	}
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:])
@@ -345,6 +351,7 @@ func differences(old, now *v.GroupContract) []string {
 	diff("revision", old.GetRevision(), now.GetRevision())
 	diff("order", order(old), order(now))
 	diff("batch", old.GetBatch(), now.GetBatch())
+	diff("give up after (ns)", old.GetGiveUpAfterNanos(), now.GetGiveUpAfterNanos())
 	diff("operator omissions", old.GetAllowOmission(), now.GetAllowOmission())
 	diff("place in the application's database", old.GetGeneration(), now.GetGeneration())
 	diff("handler count", len(old.GetHandlers()), len(now.GetHandlers()))
@@ -415,5 +422,5 @@ func AlreadyOwned(id, name, owner string) error {
 
 // ProtectedGroup rejects administrative changes that bypass the contract.
 func ProtectedGroup() error {
-	return connect.NewError(connect.CodeFailedPrecondition, "a fixed group does not support skipping or changing handler versions")
+	return connect.NewError(connect.CodeFailedPrecondition, "the registered group does not allow this operation")
 }

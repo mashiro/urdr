@@ -11,8 +11,9 @@ import (
 // DeliveryChange describes the effect of a state transaction on one
 // subscriber's lane.
 type DeliveryChange struct {
-	Revoke bool
-	Failed *bool
+	Revoke     bool
+	ActionSkip string
+	Failed     *bool
 	// BlockedUntil comes with Failed and is zero when nothing waits.
 	BlockedUntil time.Time
 	// Parked changes the number of parked streams. No written one is due

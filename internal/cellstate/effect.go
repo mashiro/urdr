@@ -69,6 +69,22 @@ func EffectOwner(r *v.RecordEffectRequest, contractID string, stored *v.StateEnt
 	return connect.NewError(connect.CodeFailedPrecondition, "the Action does not own this processing ID for the stream")
 }
 
+// CheckEffectDelivery also checks a fresh grant. It may include a
+// skipped position to let the worker advance past it without running it.
+func CheckEffectDelivery(r *v.RecordEffectRequest, failure *v.StateEntry) error {
+	if failure.GetVersion() == 0 {
+		return nil
+	}
+	var f Failure
+	if err := Decode(failure, &f); err != nil {
+		return err
+	}
+	if f.skips(r.GetSend().GetPosition()) {
+		return connect.NewError(connect.CodeFailedPrecondition, "this event was skipped")
+	}
+	return nil
+}
+
 // ReadEffect decodes one immutable request and its current attempt.
 func ReadEffect(e *v.StateEntry) (*v.EffectRecord, error) {
 	if e.GetVersion() == 0 && len(e.GetValue()) == 0 {

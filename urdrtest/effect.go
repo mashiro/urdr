@@ -43,6 +43,10 @@ func (c *Cluster) RecordEffect(ctx context.Context, r *v.RecordEffectRequest) (*
 		return nil, err
 	}
 	key := cellstate.EffectKey(r.GetSend())
+	failure := cellstate.Settlement{Name: k.subscriber, CatchUp: l.active.catchUp}.Key()
+	if err := cellstate.CheckEffectDelivery(r, c.state[int32(k.shard)][failure]); err != nil {
+		return nil, err
+	}
 	out, next, err := cellstate.RecordEffect(c.state[int32(k.shard)][key], r)
 	if next != nil {
 		pending, err := l.Effects.After(event, out)

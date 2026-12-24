@@ -35,6 +35,12 @@ type group struct {
 
 func (*group) follower() {}
 
+// SkipFailed asks the Cell to skip an event only if all its handlers in
+// this Action are optional and no send at the position is pending.
+func (a *Action) SkipFailed(ctx context.Context, position string) error {
+	return a.r.SkipFailed(ctx, position)
+}
+
 // Await waits until the group has handled every event of the command that
 // returned token, as Reactor.Await does. Filtered events count as handled.
 func (g group) Await(ctx context.Context, token string) error { return g.r.Await(ctx, token) }
@@ -60,10 +66,10 @@ func addGroup(app *App, name string, view bool, opts []ReactorOption) group {
 		panic("urdr: invalid group name")
 	}
 	r := newReactor(app, name, opts...)
-	if r.giveUpAfter != 0 || r.start.reactor != "" {
-		panic("urdr: a fixed group cannot give up or copy progress")
+	if view && r.giveUpAfter != 0 || r.start.reactor != "" {
+		panic("urdr: a View cannot give up and fixed groups cannot copy progress")
 	}
-	r.contract = v.GroupContract_builder{View: view, Revision: r.version, ShardOrder: r.maxParked == 0}.Build()
+	r.contract = v.GroupContract_builder{View: view, GiveUpAfterNanos: int64(r.giveUpAfter), Revision: r.version, ShardOrder: r.maxParked == 0}.Build()
 	r.version = 0
 	return group{r.reactionRunner, r}
 }
