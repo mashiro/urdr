@@ -176,8 +176,18 @@ func (f *Failure) markSkipped() {
 // next grant goes on after the event. The Cell has refused a position that it
 // could not have issued.
 func SkipFailure(ctx context.Context, c Storage, r *v.SkipFailureRequest) (*v.SkipFailureResponse, error) {
+	return skip(ctx, c, r, nil)
+}
+
+func skip(ctx context.Context, c Storage, r *v.SkipFailureRequest, op *actionSkip) (*v.SkipFailureResponse, error) {
 	name, pos := r.GetSubscriber(), r.GetPosition()
 	for {
+		if op != nil {
+			found, err := op.confirm(ctx, c)
+			if err != nil || found {
+				return v.SkipFailureResponse_builder{Position: pos}.Build(), err
+			}
+		}
 		f, j, entry, paused, err := failureAt(ctx, c, name, pos, true)
 		if err != nil {
 			return nil, err
@@ -192,17 +202,31 @@ func SkipFailure(ctx context.Context, c Storage, r *v.SkipFailureRequest) (*v.Sk
 			return nil, connect.NewError(connect.CodeAborted, "subscriber generation changed")
 		}
 		request := skipRequest(j, name, f, r.GetActor())
+		if op != nil {
+			if err := op.prepare(ctx, f); err != nil {
+				return nil, err
+			}
+		}
 		// The Cell recorded the failure, so by its clock that time has passed. The
 		// clock here can be ahead.
 		f.markSkipped()
 		changes := []*v.StateChange{Put(entry.GetKey(), f, int64(entry.GetVersion())), request.record()}
+		if op != nil {
+			changes = append(changes, Put(op.key(), op.record, 0))
+		}
 		_, err = c.ApplyState(ctx, v.ApplyStateRequest_builder{Shard: int32(j), Subscriber: name, Generation: &f.Generation, Changes: changes, SourceEpoch: r.GetSourceEpoch()}.Build())
 		done := v.SkipFailureResponse_builder{Position: f.Position}.Build()
 		if err == nil {
+			if op != nil {
+				return done, op.ledger.FinishActionSkip(ctx, op.record)
+			}
 			return done, nil
 		}
 		if connect.CodeOf(err) != connect.CodeAborted {
 			return nil, err
+		}
+		if op != nil {
+			continue
 		}
 		// The write may have taken effect all the same. A worker can have passed
 		// the event since, so only the record of the request tells.

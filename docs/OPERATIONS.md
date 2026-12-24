@@ -414,6 +414,17 @@ give-up deadline requires every matching handler to be optional. Resolve
 outstanding sends first. The skip and history commit together in the Cell.
 Before resuming after a restore, reconcile independent records of skips
 and external writes. A backup can predate both the skip and its history.
+With `Action.RecordSkips`, keep the shared skip directory outside the
+backup and fence writers before recovery. Use the Action API for manual
+skips. The admin service has no access to this ledger. If confirmation
+fails, repeat the call with the original actor and position against the
+original Cell. The operation can confirm an existing decision even after
+the worker has passed the event. An intent alone is inconclusive. If the
+Cell decision was lost, keep affected owners stopped until you can
+establish the outcome. Never replace the ledger with an empty directory.
+Registration scans its records, so allow for growth with the number of
+skips. Ordinary delivery uses the in-memory index.
+
 For a tracked View see [operator skips](#operator-skips-for-tracked-views).
 For a required handler, repair the cause and resume the
 group. A pause does not cancel external writes already in flight. If a

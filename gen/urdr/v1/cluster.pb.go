@@ -4683,6 +4683,7 @@ type GroupContract struct {
 	xxx_hidden_Generation       string                 `protobuf:"bytes,50,opt,name=generation,proto3"`
 	xxx_hidden_AllowOmission    bool                   `protobuf:"varint,61,opt,name=allow_omission,json=allowOmission,proto3"`
 	xxx_hidden_GiveUpAfterNanos int64                  `protobuf:"varint,63,opt,name=give_up_after_nanos,json=giveUpAfterNanos,proto3"`
+	xxx_hidden_DurableSkips     bool                   `protobuf:"varint,64,opt,name=durable_skips,json=durableSkips,proto3"`
 	unknownFields               protoimpl.UnknownFields
 	sizeCache                   protoimpl.SizeCache
 }
@@ -4770,6 +4771,13 @@ func (x *GroupContract) GetGiveUpAfterNanos() int64 {
 	return 0
 }
 
+func (x *GroupContract) GetDurableSkips() bool {
+	if x != nil {
+		return x.xxx_hidden_DurableSkips
+	}
+	return false
+}
+
 func (x *GroupContract) SetView(v bool) {
 	x.xxx_hidden_View = v
 }
@@ -4802,6 +4810,10 @@ func (x *GroupContract) SetGiveUpAfterNanos(v int64) {
 	x.xxx_hidden_GiveUpAfterNanos = v
 }
 
+func (x *GroupContract) SetDurableSkips(v bool) {
+	x.xxx_hidden_DurableSkips = v
+}
+
 type GroupContract_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
@@ -4819,6 +4831,8 @@ type GroupContract_builder struct {
 	AllowOmission bool
 	// How long an Action retries before skipping an event with only optional handlers.
 	GiveUpAfterNanos int64
+	// The Action records operator and automatic skips outside the backup.
+	DurableSkips bool
 }
 
 func (b0 GroupContract_builder) Build() *GroupContract {
@@ -4833,6 +4847,7 @@ func (b0 GroupContract_builder) Build() *GroupContract {
 	x.xxx_hidden_Generation = b.Generation
 	x.xxx_hidden_AllowOmission = b.AllowOmission
 	x.xxx_hidden_GiveUpAfterNanos = b.GiveUpAfterNanos
+	x.xxx_hidden_DurableSkips = b.DurableSkips
 	return m0
 }
 
@@ -10525,7 +10540,7 @@ const file_urdr_v1_cluster_proto_rawDesc = "" +
 	"\n" +
 	"superseded\x18\x05 \x01(\bR\n" +
 	"superseded\x12\x1b\n" +
-	"\tpark_room\x18\x06 \x01(\rR\bparkRoom\"\x9f\x02\n" +
+	"\tpark_room\x18\x06 \x01(\rR\bparkRoom\"\xc4\x02\n" +
 	"\rGroupContract\x12\x12\n" +
 	"\x04view\x18\x01 \x01(\bR\x04view\x12\x1a\n" +
 	"\brevision\x18\x02 \x01(\x04R\brevision\x121\n" +
@@ -10537,7 +10552,8 @@ const file_urdr_v1_cluster_proto_rawDesc = "" +
 	"generation\x182 \x01(\tR\n" +
 	"generation\x12%\n" +
 	"\x0eallow_omission\x18= \x01(\bR\rallowOmission\x12-\n" +
-	"\x13give_up_after_nanos\x18? \x01(\x03R\x10giveUpAfterNanos\"\xa6\x02\n" +
+	"\x13give_up_after_nanos\x18? \x01(\x03R\x10giveUpAfterNanos\x12#\n" +
+	"\rdurable_skips\x18@ \x01(\bR\fdurableSkips\"\xa6\x02\n" +
 	"\fGroupHandler\x12\x1f\n" +
 	"\vstream_type\x18\x01 \x01(\tR\n" +
 	"streamType\x12\x1f\n" +

@@ -78,7 +78,8 @@ The [Quint models](../../proofs/README.md) check separate assumptions.
   can decline their own work even when another handler is required.
   [Operator skips and automatic give-up](../../internal/cellstate/request.go)
   check every matching handler and [exclude pending sends](../../celltest/effect.go).
-  Restoring Action skips from outside the backup remains open.
+  [Action skip recovery](../../action_skip.go) preserves prohibitions by
+  processing ID [across a rollback](../../tests/action_skip_test.go).
 - [ ] §§5.2–5.4. Replace and split owners with a durable boundary. Test
   paused transfers, delayed releases, outstanding grants, parked work,
   rollback with old writers and changes in dependencies.

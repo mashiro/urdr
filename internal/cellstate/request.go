@@ -200,7 +200,11 @@ func CheckSubscriber(marker, contract *v.StateEntry, r *v.ApplyStateRequest, res
 // serializes the skip with the first reservation of an external send.
 func authorizeSkip(g *v.GroupContract, r *v.ApplyStateRequest, current map[string]*v.StateEntry, changes map[string]DeliveryChange) error {
 	name := r.GetSubscriber()
-	if g == nil || g.GetView() || len(r.GetChanges()) != 2 {
+	count := 2
+	if g.GetDurableSkips() {
+		count++
+	}
+	if g == nil || g.GetView() || len(r.GetChanges()) != count {
 		return ProtectedGroup()
 	}
 	change, history := r.GetChanges()[0], r.GetChanges()[1]
@@ -216,17 +220,8 @@ func authorizeSkip(g *v.GroupContract, r *v.ApplyStateRequest, current map[strin
 	if key != Failing(name) && key != ParkedKey(name, f.Stream) || f.Position == "" || f.Case == "" || f.Reserved() || f.skips(f.Position) {
 		return ProtectedGroup()
 	}
-	match := false
-	for _, h := range g.GetHandlers() {
-		if h.GetStreamType() != f.Stream.Type || !slices.Contains(h.GetCases(), f.Case) {
-			continue
-		}
-		if !h.GetOptionalProcessing() {
-			return ProtectedGroup()
-		}
-		match = true
-	}
-	if !match {
+	ids := skippable(g, f)
+	if len(ids) == 0 {
 		return ProtectedGroup()
 	}
 	var audit Request
@@ -234,6 +229,9 @@ func authorizeSkip(g *v.GroupContract, r *v.ApplyStateRequest, current map[strin
 		audit.Kind != RequestSkipFailed || audit.Name != name || audit.Position != f.Position ||
 		audit.Error != f.Error || history.GetKey() != audit.key() ||
 		history.GetIfVersion() != 0 || history.GetDelete() {
+		return ProtectedGroup()
+	}
+	if g.GetDurableSkips() && !validSkipDecision(r, f, audit, ids) {
 		return ProtectedGroup()
 	}
 	f.Generation = r.GetGeneration()

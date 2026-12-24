@@ -198,11 +198,17 @@ func On[S State[S, E], E, V proto.Message](action *Action, stream *Stream[S, E],
 	handlers := r.contract.GetHandlers()
 	handlers[len(handlers)-1].SetOptionalProcessing(o.optional)
 	r.addWaits(stream.typ, o.waits, func(rec store.Record) bool {
+		if r.prohibited(rec.Position, processingID) {
+			return false
+		}
 		// An event that this release cannot read fails in the handler.
 		e, err := stream.decode(rec)
 		return err == nil && get(e).ProtoReflect().IsValid()
 	})
 	react(r, stream, cases, func(ctx context.Context, re Reaction[E]) error {
+		if r.prohibited(re.Position, processingID) {
+			return nil
+		}
 		e := get(re.Event)
 		if !e.ProtoReflect().IsValid() {
 			return nil

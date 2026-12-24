@@ -458,7 +458,11 @@ release wait in the same way before activation.
   give-up deadline only if every matching handler is optional and no send
   at that position awaits a decision. One transaction records the skip
   and revokes the grant. A later grant cannot reserve another send at
-  that position. The skip itself has no external recovery ledger yet.
+  that position. With `RecordSkips`, the Action records intent outside
+  the backup first and confirms it after the Cell commits. After a restore,
+  a confirmed skip prevents delivery to those processing IDs at that
+  position, including under a new group name. An unresolved intent
+  prevents the affected group from starting.
   Fixed groups reject copied starts. Views reject automatic give-up.
   Only a tracked View that explicitly allows omissions accepts an operator
   skip through its own API.

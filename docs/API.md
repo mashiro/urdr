@@ -1798,8 +1798,18 @@ registration. A pending send blocks either operation.
 
 A skip revokes the grant. The next worker sees the mark, passes over the
 event and can repeat earlier work from the grant. A skip cannot retract
-an external write. The mark and operation history are local to the Cell.
-Keep an independent record before restoring a backup that could lose them.
+an external write. By default the mark and operation history are local
+to the Cell.
+
+Call `action.RecordSkips(recovery.SkipDirectory(path))` before startup
+to retain operator and automatic skips outside the backup. All owners
+of these processing IDs must use the same ledger. The registration fixes
+whether a ledger is required. Use `action.SkipFailed` with the exact
+position. The admin service cannot supply this ledger and refuses the
+skip. Retry an interrupted operation with the same position and actor.
+After a restore, registration reads the ledger once and remembers the
+confirmed positions for its processing IDs. A different handler at the
+same position can still run.
 
 `WithGiveUpAfter` on a View and `FromReactor` on either kind of fixed
 group panic at registration. Pause stops new

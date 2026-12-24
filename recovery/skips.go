@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"unicode/utf8"
 
@@ -55,8 +56,14 @@ type SkipLedger interface {
 // links and durable sync of files and directories. Never remove records.
 type SkipDirectory string
 
-type skipEntry struct {
-	Request ViewSkip
+type skipIdentity interface {
+	ViewSkip | ActionSkip
+	key() string
+	validate() error
+}
+
+type skipEntry[T skipIdentity] struct {
+	Request T
 	Result  SkipResult
 }
 
@@ -76,7 +83,7 @@ func (s ViewSkip) validate() error {
 
 // PrepareSkip binds the operation ID to one event of one generation.
 func (d SkipDirectory) PrepareSkip(ctx context.Context, s ViewSkip) error {
-	return d.write(ctx, s, Preparing)
+	return writeSkip(ctx, d, s, Preparing)
 }
 
 // FinishSkip fixes the result once for all recovery attempts.
@@ -84,7 +91,7 @@ func (d SkipDirectory) FinishSkip(ctx context.Context, s ViewSkip, r SkipResult)
 	if r != Applied && r != Omitted {
 		return connect.NewError(connect.CodeInvalidArgument, "expected a final View result")
 	}
-	return d.write(ctx, s, r)
+	return writeSkip(ctx, d, s, r)
 }
 
 func (d SkipDirectory) open() (*os.Root, error) {
@@ -94,7 +101,7 @@ func (d SkipDirectory) open() (*os.Root, error) {
 	return os.OpenRoot(string(d))
 }
 
-func (d SkipDirectory) write(ctx context.Context, s ViewSkip, r SkipResult) error {
+func writeSkip[T skipIdentity](ctx context.Context, d SkipDirectory, s T, r SkipResult) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -108,16 +115,16 @@ func (d SkipDirectory) write(ctx context.Context, s ViewSkip, r SkipResult) erro
 	defer func() { _ = root.Close() }()
 	key := s.key()
 	if r != Preparing {
-		original, err := readSkip(root, key)
+		original, err := readSkip[T](root, key)
 		if err != nil {
 			return err
 		}
-		if original.Request != s {
+		if !reflect.DeepEqual(original.Request, s) {
 			return skipConflict()
 		}
 		key += ".result"
 	}
-	e := skipEntry{s, r}
+	e := skipEntry[T]{s, r}
 	data, err := json.Marshal(e)
 	if err != nil {
 		return err
@@ -140,11 +147,11 @@ func (d SkipDirectory) write(ctx context.Context, s ViewSkip, r SkipResult) erro
 		return closeErr
 	}
 	if err = root.Link(temp, key); errors.Is(err, fs.ErrExist) {
-		existing, err := readSkip(root, key)
+		existing, err := readSkip[T](root, key)
 		if err != nil {
 			return err
 		}
-		if existing != e {
+		if !reflect.DeepEqual(existing, e) {
 			return skipConflict()
 		}
 	} else if err != nil {
@@ -163,18 +170,18 @@ func skipConflict() error {
 }
 func invalidSkip() error { return connect.NewError(connect.CodeDataLoss, "damaged skip ledger entry") }
 
-func readSkip(root *os.Root, key string) (skipEntry, error) {
+func readSkip[T skipIdentity](root *os.Root, key string) (skipEntry[T], error) {
 	b, err := root.ReadFile(key)
 	if err != nil {
-		return skipEntry{}, err
+		return skipEntry[T]{}, err
 	}
 	if len(b) <= sha256.Size {
-		return skipEntry{}, invalidSkip()
+		return skipEntry[T]{}, invalidSkip()
 	}
 	sum := sha256.Sum256(b[sha256.Size:])
-	var e skipEntry
+	var e skipEntry[T]
 	if !bytes.Equal(sum[:], b[:sha256.Size]) || json.Unmarshal(b[sha256.Size:], &e) != nil || e.Request.validate() != nil {
-		return skipEntry{}, invalidSkip()
+		return skipEntry[T]{}, invalidSkip()
 	}
 	expected := e.Request.key()
 	switch e.Result {
@@ -182,10 +189,10 @@ func readSkip(root *os.Root, key string) (skipEntry, error) {
 		expected += ".result"
 	case Preparing:
 	default:
-		return skipEntry{}, invalidSkip()
+		return skipEntry[T]{}, invalidSkip()
 	}
 	if key != expected {
-		return skipEntry{}, invalidSkip()
+		return skipEntry[T]{}, invalidSkip()
 	}
 	return e, nil
 }
@@ -193,6 +200,10 @@ func readSkip(root *os.Root, key string) (skipEntry, error) {
 // VisitSkips visits each operation once, including incomplete attempts.
 // Stop operators before recovery so that the set cannot change during a scan.
 func (d SkipDirectory) VisitSkips(ctx context.Context, visit func(ViewSkip, SkipResult) error) error {
+	return visitSkips(ctx, d, "skip-", visit)
+}
+
+func visitSkips[T skipIdentity](ctx context.Context, d SkipDirectory, prefix string, visit func(T, SkipResult) error) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -210,7 +221,7 @@ func (d SkipDirectory) VisitSkips(ctx context.Context, visit func(ViewSkip, Skip
 			return err
 		}
 		name := entry.Name()
-		if !strings.HasPrefix(name, "skip-") {
+		if !strings.HasPrefix(name, prefix) {
 			continue
 		}
 		if base, ok := strings.CutSuffix(name, ".result"); ok {
@@ -221,13 +232,13 @@ func (d SkipDirectory) VisitSkips(ctx context.Context, visit func(ViewSkip, Skip
 			}
 			continue
 		}
-		e, err := readSkip(root, name)
+		e, err := readSkip[T](root, name)
 		if err != nil {
 			return err
 		}
-		result, err := readSkip(root, name+".result")
+		result, err := readSkip[T](root, name+".result")
 		if err == nil {
-			if result.Request != e.Request {
+			if !reflect.DeepEqual(result.Request, e.Request) {
 				return invalidSkip()
 			}
 			e = result

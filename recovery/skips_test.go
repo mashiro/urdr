@@ -83,3 +83,57 @@ func TestViewSkipLedger(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestActionSkipLedger(t *testing.T) {
+	ctx := t.Context()
+	path := t.TempDir()
+	d := recovery.SkipDirectory(path)
+	s := recovery.ActionSkip{Source: "shop", Epoch: recovery.NewEpoch(), Operation: "../a", Group: "notices", Position: "first", Processing: []string{"mail", "sms"}, Actor: "alice"}
+	if err := d.FinishActionSkip(ctx, s); err == nil {
+		t.Fatal("confirmed before preparation")
+	}
+	for range 2 {
+		if err := d.PrepareActionSkip(ctx, s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	changed := s
+	changed.Processing = []string{"mail"}
+	if err := d.FinishActionSkip(ctx, changed); connect.CodeOf(err) != connect.CodeAlreadyExists {
+		t.Fatal(err)
+	}
+	for _, confirmed := range []bool{false, true, true} {
+		if confirmed {
+			if err := d.FinishActionSkip(ctx, s); err != nil {
+				t.Fatal(err)
+			}
+		}
+		count := 0
+		err := recovery.SkipDirectory(path).VisitActionSkips(ctx, func(got recovery.ActionSkip, done bool) error {
+			count++
+			if done != confirmed || got.Actor != "alice" || len(got.Processing) != 2 || got.Processing[1] != "sms" || got.Position != "first" || got.Operation != s.Operation || got.Epoch != s.Epoch {
+				t.Fatalf("got %+v, confirmed %v", got, done)
+			}
+			return nil
+		})
+		if err != nil || count != 1 {
+			t.Fatal(err, count)
+		}
+	}
+	if err := d.VisitSkips(ctx, func(recovery.ViewSkip, recovery.SkipResult) error {
+		t.Fatal("an Action skip appeared in a View")
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	files, err := os.ReadDir(path)
+	if err != nil || len(files) != 2 {
+		t.Fatal(err, files)
+	}
+	if err := os.WriteFile(path+"/"+files[0].Name(), []byte("broken"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.VisitActionSkips(ctx, func(recovery.ActionSkip, bool) error { return nil }); connect.CodeOf(err) != connect.CodeDataLoss {
+		t.Fatal(err)
+	}
+}

@@ -458,6 +458,8 @@ message GroupContract {
   bool allow_omission = 61;
   // How long an Action retries before skipping an event with only optional handlers.
   int64 give_up_after_nanos = 63;
+  // The Action records operator and automatic skips outside the backup.
+  bool durable_skips = 64;
 }
 
 message GroupHandler {

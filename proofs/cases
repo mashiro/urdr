@@ -1,3 +1,9 @@
+ActionSkips-all scoped
+ActionSkips-blind intent
+ActionSkips-early truthful
+ActionSkips-move prohibited
+ActionSkips-normal 16 intent truthful known prohibited scoped
+ActionSkips-unknown known
 ActionSteps-early kept
 ActionSteps-normal 10 fenced stable kept
 ActionSteps-overwrite stable

@@ -232,6 +232,9 @@ func (r *Reactor) seed(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	if err := r.loadActionSkips(ctx); err != nil {
+		return err
+	}
 	started, err := r.app.cell.StartSubscriber(ctx, request)
 	if err != nil {
 		return err

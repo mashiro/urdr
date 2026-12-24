@@ -159,25 +159,30 @@ func openTestCell(t *testing.T, shards int, retention, lifetime time.Duration, o
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := s.Isolate(t.Context(), recovery.NewEpoch()); err != nil {
-			t.Fatal(err)
-		}
-		report, err := s.Inspect(t.Context())
-		if err != nil {
-			t.Fatal(err)
-		}
-		a := recovery.Approval{Epoch: report.Epoch, Digest: report.Digest(), Operator: "test", Evidence: map[recovery.Question]string{}}
-		for _, q := range report.Questions {
-			a.Evidence[q] = "nothing was lost"
-		}
-		if err := s.Resume(t.Context(), a); err != nil {
-			t.Fatal(err)
-		}
+		resumeTestBackup(t, s)
 		c, err := reopen()
 		if err != nil {
 			t.Fatal(err)
 		}
 		return c
+	}
+}
+
+func resumeTestBackup(t *testing.T, s recovery.Storage) {
+	t.Helper()
+	if err := s.Isolate(t.Context(), recovery.NewEpoch()); err != nil {
+		t.Fatal(err)
+	}
+	report, err := s.Inspect(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := recovery.Approval{Epoch: report.Epoch, Digest: report.Digest(), Operator: "test", Evidence: map[recovery.Question]string{}}
+	for _, q := range report.Questions {
+		a.Evidence[q] = "nothing was lost"
+	}
+	if err := s.Resume(t.Context(), a); err != nil {
+		t.Fatal(err)
 	}
 }
 

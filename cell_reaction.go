@@ -377,7 +377,7 @@ func errorText(text string) string {
 // giveUp skips the event a grant retries, for WithGiveUpAfter. It reports false
 // when a pause or an operator came first. The event then fails like any other.
 func (b *cellBatch) giveUp(ctx context.Context, rec store.Record) (bool, error) {
-	_, err := b.r.app.cell.SkipFailure(ctx, v.SkipFailureRequest_builder{Subscriber: b.r.name, Position: rec.Position, Actor: giveUpActor, Generation: &b.generation, SourceEpoch: b.r.app.workIn(ctx).epoch}.Build())
+	err := b.r.requestSkip(ctx, v.SkipFailureRequest_builder{Subscriber: b.r.name, Position: rec.Position, Actor: giveUpActor, Generation: &b.generation, SourceEpoch: b.r.app.workIn(ctx).epoch}.Build())
 	if code := connect.CodeOf(err); code == connect.CodeAborted || code == connect.CodeFailedPrecondition {
 		return false, nil
 	}
@@ -385,7 +385,7 @@ func (b *cellBatch) giveUp(ctx context.Context, rec store.Record) (bool, error) 
 }
 
 func (r *Reactor) skipCell(ctx context.Context, pos string) error {
-	_, err := r.app.cell.SkipFailure(ctx, v.SkipFailureRequest_builder{Subscriber: r.name, Position: pos, Actor: ActorFrom(ctx)}.Build())
+	err := r.requestSkip(ctx, v.SkipFailureRequest_builder{Subscriber: r.name, Position: pos, Actor: ActorFrom(ctx)}.Build())
 	return undecided(err)
 }
 

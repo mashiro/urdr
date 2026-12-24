@@ -21,6 +21,7 @@ import (
 	"github.com/mashiro/urdr/internal/cellstate"
 	"github.com/mashiro/urdr/internal/engine"
 	"github.com/mashiro/urdr/internal/idempotency"
+	"github.com/mashiro/urdr/recovery"
 	"github.com/mashiro/urdr/store"
 )
 
@@ -51,12 +52,14 @@ type Reactor struct {
 	start       StartPosition
 	version     uint64
 	// superseded is what the last pull learned about version.
-	superseded atomic.Bool
-	relay      *Relay
-	owner      Follower
-	contract   *v.GroupContract
-	contractID atomic.Value
-	batch      func(context.Context, []store.Record) (int, error)
+	superseded    atomic.Bool
+	relay         *Relay
+	owner         Follower
+	contract      *v.GroupContract
+	contractID    atomic.Value
+	actionLedger  recovery.ActionSkipLedger
+	restoredSkips atomic.Pointer[skipIndex]
+	batch         func(context.Context, []store.Record) (int, error)
 	// bind returns the contract to register, once the application's database
 	// has the generation it names, and what to do when the Cell has accepted it.
 	// It is nil when contract is complete.
