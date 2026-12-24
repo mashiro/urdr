@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -14,6 +15,7 @@ import (
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/emission"
 	"github.com/mashiro/urdr/internal/testutil/fdbtest"
+	"github.com/mashiro/urdr/store"
 )
 
 // meanwhile runs something once between the reads of a transaction and its
@@ -380,6 +382,47 @@ func TestWrittenConflictsWithTheFirstEvent(t *testing.T) {
 		}))
 		if want := map[bool]int{false: 2, true: 1}[had]; c.mid.attempts != want || !answers[len(answers)-1] {
 			t.Errorf("with events before: %v, %d attempts answer %v, want %d", had, c.mid.attempts, answers, want)
+		}
+	}
+}
+
+// An erasure lists the Views that applied the stream. One that starts at the same
+// moment has to be on the list, while the work of the others must not hold the
+// erasure back.
+func TestFollowersConflictWithAStart(t *testing.T) {
+	c := openEmissionCell(t)
+	ctx := t.Context()
+	c.must(c.Migrate(ctx))
+	_, err := c.other.CommitDecision(ctx, decision("s", "1", 0, 1))
+	c.must(err)
+	start := func(name string) {
+		_, err := c.other.StartSubscriber(ctx, v.StartSubscriberRequest_builder{Subscriber: name}.Build())
+		c.must(err)
+	}
+	start("early")
+	c.must(c.Audit(ctx)) // A grant needs it.
+	ref := store.StreamRef{Type: "cart", ID: "s"}
+	for _, step := range []struct {
+		what     string
+		run      func()
+		attempts int
+		want     []string
+	}{
+		{"a start", func() { start("late") }, 2, []string{"early", "late"}},
+		{"a grant", func() {
+			_, err := c.other.PullDelivery(ctx, v.PullDeliveryRequest_builder{Subscriber: "early"}.Build())
+			c.must(err)
+		}, 1, []string{"early", "late"}},
+	} {
+		c.mid.attempts, c.mid.run = 0, step.run
+		var names []string
+		c.must(emissionStore{c.gateway}.Update(ctx, func(tx emission.Tx) (err error) {
+			names, err = tx.Followers(ref)
+			return errors.Join(err, tx.Put("test", []byte(step.what)))
+		}))
+		slices.Sort(names)
+		if c.mid.attempts != step.attempts || !slices.Equal(names, step.want) {
+			t.Errorf("%s: %d attempts found %q, want %d and %q", step.what, c.mid.attempts, names, step.attempts, step.want)
 		}
 	}
 }

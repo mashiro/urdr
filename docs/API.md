@@ -2791,6 +2791,13 @@ through `tx`. The evidence of the events changes in the same transaction, and
 - `Abort` opens the stream again. It fails once the operation is decided
   (`Decided`).
 
+A subscriber can still have an event whose handling sends a command to the same
+stream, for example an `Action` that writes back to it. The command waits for the
+end of the operation, and `Complete` waits for the subscriber. Neither goes on.
+Call `Abort`, let the subscriber finish and begin again with a new ID, or begin
+with `WithIgnoredSubscribers`. Better let the event that asks for the erasure be
+the last one that such an `Action` acts on.
+
 An operation outlives its process. `App.Erasures` returns the ones that run, and
 `App.Erasure(ctx, id)` finds one by its ID, also after its end. Repeating any
 call is safe.
@@ -2799,7 +2806,9 @@ If totals or other rows include the stream and cannot be corrected, pass
 `urdr.WithRebuildAfterErase()` and empty the tables. The View then has no public
 generation until [a rebuild](#switching-the-public-generation) publishes a new one. Before the
 decision, the operation holds back the events of the Actions that need the public
-generation and waits until they have handled the earlier ones.
+generation and waits until they have handled the earlier ones. A release that
+adds or removes the option cannot complete an operation that another one has
+decided. Complete it from the release that decided it.
 
 A backup from before an erasure still has the stream. An App with
 `urdr.WithErasureLedger` records every erasure in a `recovery.ErasureLedger`

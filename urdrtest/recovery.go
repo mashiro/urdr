@@ -200,7 +200,11 @@ func (d memoryRecovery) inspect() (*recovery.Report, error) {
 	}
 	missing, err := emission.InspectErasures(d.emissionRecord, d.history.Current())
 	if err != nil {
-		return nil, err
+		problem, err := restore.Damage("emission", err)
+		if err != nil {
+			return nil, err
+		}
+		missing = []recovery.Problem{problem}
 	}
 	r.Problems = append(r.Problems, missing...)
 	for _, entries := range d.state {

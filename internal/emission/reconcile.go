@@ -107,10 +107,25 @@ func (s *Service) compare(ctx context.Context, all []ledgerEntry) (undecided []s
 	if err != nil {
 		return nil, err
 	}
+	var needs []string
 	for _, op := range list.GetErasures() {
 		// One that was never prepared was never decided either.
-		if op.GetRecordedOutside() && decided(op) && !known[op.GetOperationId()] {
-			return nil, conflict("the ledger does not have the erasure %q, which the storage has decided: use the ledger of this Cell", op.GetOperationId())
+		if op.GetRecordedOutside() && decided(op) {
+			needs = append(needs, op.GetOperationId())
+		}
+	}
+	if err := s.store.Read(ctx, func(get Get) error {
+		all, err := readRunning(get)
+		if err == nil && all.GetLastErased() != "" {
+			needs = append(needs, all.GetLastErased())
+		}
+		return err
+	}); err != nil {
+		return nil, err
+	}
+	for _, id := range needs {
+		if !known[id] {
+			return nil, conflict("the ledger does not have the erasure %q, which the storage has decided: use the ledger of this Cell, not an old copy", id)
 		}
 	}
 	slices.Sort(undecided)

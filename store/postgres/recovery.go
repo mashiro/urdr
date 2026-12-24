@@ -389,7 +389,11 @@ func (r recoveryStorage) inspect(ctx context.Context, tx pgx.Tx, b *binding, iso
 	}
 	missing, err := emission.InspectErasures(emissionGet(ctx, tx, ""), b.Epoch())
 	if err != nil {
-		return nil, err
+		problem, err := restore.Damage("emission", err)
+		if err != nil {
+			return nil, err
+		}
+		missing = []recovery.Problem{problem}
 	}
 	report.Problems = append(report.Problems, missing...)
 	rows, err := tx.Query(ctx, `SELECT key,value FROM urdr_cell_state WHERE key LIKE $1`, cellstate.TimerPrefix+"%")

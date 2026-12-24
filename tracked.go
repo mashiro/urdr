@@ -118,7 +118,8 @@ type ViewAuthority struct {
 	// does not publish what it compared before.
 	Erasures uint64
 	// Reconciled is the last epoch of the Cell in which the tables took in the
-	// erasures that they could have missed.
+	// erasures that they could have missed. A View registers only when Evidence
+	// returns what Save got.
 	Reconciled string
 	// Switch is the last operation that changed Public, or the one that runs.
 	Switch ViewSwitchRecord
@@ -431,7 +432,7 @@ func (t *TrackedView[Tx]) register(ctx context.Context) (ViewGeneration, error) 
 	want := t.own()
 	want.ID = NewID()
 	var stored ViewGeneration
-	for {
+	for tried := false; ; tried = true {
 		behind := false
 		if err := t.db.Transact(ctx, func(tx Tx) error {
 			// This keeps out the workers from before a restore.
@@ -453,6 +454,9 @@ func (t *TrackedView[Tx]) register(ctx context.Context) (ViewGeneration, error) 
 		}
 		if !behind {
 			return stored, t.owns(stored)
+		}
+		if tried {
+			return ViewGeneration{}, fmt.Errorf("urdr: registering %s: the ViewStore must keep all of ViewAuthority, and return its Reconciled in ViewEvidence", t.r.name)
 		}
 		if err := t.eraseAgain(ctx); err != nil {
 			return ViewGeneration{}, fmt.Errorf("urdr: erasing from %s what was erased before the Cell was restored: %w", t.r.name, err)

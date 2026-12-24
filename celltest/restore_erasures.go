@@ -203,7 +203,7 @@ func checkForeignLedger(t *testing.T, s Storage) {
 	r := restored{s, t}
 	old := r.erasures(ledger)
 	old.extend(declare(orders()))
-	for _, id := range []string{"a", "b", "c"} {
+	for _, id := range []string{"a", "b", "c", "done"} {
 		old.must(old.commitAt(id, placed))
 	}
 	restore := s.Backup(t)
@@ -212,11 +212,18 @@ func checkForeignLedger(t *testing.T, s Storage) {
 	old.begin("a")
 	old.prepare("a")
 	old.decided("a")
+	old.begin("done")
+	old.prepare("done")
+	old.erased("done")
 
 	st := r.recovery()
 	old.must(st.Isolate(ctx, recovery.NewEpoch()))
 	empty := recovery.ErasureDirectory(t.TempDir())
 	wantCode(t, "a ledger without the decision", st.Reconcile(ctx, empty), connect.CodeFailedPrecondition)
+	stale := recovery.ErasureDirectory(t.TempDir())
+	old.must(stale.PrepareErasure(ctx, old.entry("a")))
+	old.must(stale.FinishErasure(ctx, old.entry("a"), recovery.ErasureDecided))
+	wantCode(t, "a ledger without the last erasure that ended", st.Reconcile(ctx, stale), connect.CodeFailedPrecondition)
 	opposite := recovery.ErasureDirectory(t.TempDir())
 	old.must(opposite.PrepareErasure(ctx, old.entry("a")))
 	old.must(opposite.FinishErasure(ctx, old.entry("a"), recovery.ErasureAborted))
@@ -247,5 +254,6 @@ func checkForeignLedger(t *testing.T, s Storage) {
 	now := back.erasures(ledger)
 	now.wantGone("a")
 	now.wantGone("b")
+	now.wantGone("done")
 	now.must(now.commitAt("c", paid))
 }

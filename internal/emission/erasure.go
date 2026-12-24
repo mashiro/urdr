@@ -594,6 +594,9 @@ func endErasure(tx Tx, op *v.StreamErasure, last v.StreamErasure_Stage) error {
 		return err
 	}
 	all.SetRunning(slices.DeleteFunc(all.GetRunning(), func(r *v.RunningErasure) bool { return r.GetOperationId() == op.GetOperationId() }))
+	if last == v.StreamErasure_STAGE_ERASED && op.GetRecordedOutside() {
+		all.SetLastErased(op.GetOperationId())
+	}
 	if err := save(tx, erasuresKey, all); err != nil {
 		return err
 	}

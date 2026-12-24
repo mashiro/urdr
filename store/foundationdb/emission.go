@@ -447,13 +447,15 @@ func (t *emissionTx) SetMark(ref store.StreamRef, m emission.Mark) error {
 	return nil
 }
 
-// Followers reads the lanes without a conflict, because their workers write
-// them all the time. A subscriber that starts meanwhile reads the records that
-// an erasure writes, and conflicts with them.
+// Followers conflicts with a subscriber that starts meanwhile. It does not with
+// the lanes of the started ones, because their workers write them all the time.
 func (t *emissionTx) Followers(ref store.StreamRef) ([]string, error) {
-	prefix := t.g.key(t.g.shard(ref), "lane")
+	j := t.g.shard(ref)
+	prefix := t.g.key(j, "lane")
+	// others is what is left of the range in which a subscriber can start.
+	others := t.g.laneRange(j)
 	var names []string
-	for _, row := range t.tx.Snapshot().GetRange(tupleChildren(prefix), fdb.RangeOptions{Mode: fdb.StreamingModeWantAll}).GetSliceOrPanic() {
+	for _, row := range t.tx.Snapshot().GetRange(others, fdb.RangeOptions{Mode: fdb.StreamingModeWantAll}).GetSliceOrPanic() {
 		fields, err := tuple.Unpack(row.Key[len(prefix):])
 		if err != nil || len(fields) != 1 {
 			return nil, gap()
@@ -463,11 +465,16 @@ func (t *emissionTx) Followers(ref store.StreamRef) ([]string, error) {
 		if err != nil || !ok {
 			return nil, gap()
 		}
-		if !l.Unstarted {
-			names = append(names, name)
+		if l.Unstarted {
+			continue
 		}
+		if err := t.tx.AddReadConflictRange(fdb.KeyRange{Begin: others.Begin, End: row.Key}); err != nil {
+			return nil, err
+		}
+		others.Begin = append(row.Key[:len(row.Key):len(row.Key)], 0)
+		names = append(names, name)
 	}
-	return names, nil
+	return names, t.tx.AddReadConflictRange(others)
 }
 
 func (t *emissionTx) Drained(r *v.DeleteStreamRequest) error {

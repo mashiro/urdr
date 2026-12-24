@@ -217,6 +217,8 @@ type Erasure struct {
 	app   *App
 	epoch string
 	op    *v.StreamErasure
+	// recorded is what this process has passed to the ledger.
+	recorded recovery.ErasureResult
 }
 
 // OperationID returns the ID that BeginErasure was given.
@@ -244,6 +246,11 @@ func (e *Erasure) Decided() bool {
 // App has passed the last event, subject to WithIgnoredSubscribers. It also keeps
 // out new subscribers that would still get events of this stream type and
 // switches of these Views, until it ends.
+//
+// An event that such a subscriber still has to handle can need a command on this
+// same stream, for example from an Action. That command waits for the end of the
+// operation, and the operation waits for the event. Then Abort, let the
+// subscriber finish and begin again, or name it with WithIgnoredSubscribers.
 //
 // operationID names the erasure for good. Calling again with it, from any
 // process, returns the same operation, also when it has ended.
@@ -394,6 +401,9 @@ func (e *Erasure) ref() store.StreamRef {
 // advance does all that this process can do in the stage of the operation.
 func (e *Erasure) advance(ctx context.Context) error {
 	cell := e.app.cell
+	if err := e.needsLedger(); err != nil {
+		return err
+	}
 	if !e.Decided() {
 		if err := e.each(ctx, v.ErasureParticipant_STATE_LISTED, func(view string, r *viewEraser, positions []string) (*v.StreamErasure, error) {
 			if err := r.run(ctx, e.op, positions, eraseTrial); err != nil {
@@ -416,12 +426,16 @@ func (e *Erasure) advance(ctx context.Context) error {
 		return nil
 	}
 	// Until this is recorded, a restore could bring back what is erased here.
-	if err := e.record(ctx, func(l recovery.ErasureLedger, entry recovery.Erasure) error {
+	if err := e.record(ctx, recovery.ErasureDecided, func(l recovery.ErasureLedger, entry recovery.Erasure) error {
 		return l.FinishErasure(ctx, entry, recovery.ErasureDecided)
 	}); err != nil {
 		return err
 	}
 	if err := e.each(ctx, v.ErasureParticipant_STATE_READY, func(view string, r *viewEraser, positions []string) (*v.StreamErasure, error) {
+		if slices.ContainsFunc(e.op.GetParticipants(), func(p *v.ErasureParticipant) bool { return p.GetView() == view && p.GetRebuild() != r.rebuild }) {
+			return nil, connect.Errorf(connect.CodeFailedPrecondition,
+				"the erasure %q was decided by a release that uses WithRebuildAfterErase differently for the View %q: call Complete from that release", e.OperationID(), view)
+		}
 		if err := r.run(ctx, e.op, positions, eraseNow); err != nil {
 			return nil, err
 		}
@@ -437,20 +451,27 @@ func (e *Erasure) advance(ctx context.Context) error {
 	return err
 }
 
-// record passes the entry of the operation to the ledger that the Cell says it
-// has.
-func (e *Erasure) record(ctx context.Context, write func(recovery.ErasureLedger, recovery.Erasure) error) error {
-	if !e.op.GetRecordedOutside() {
-		return nil
-	}
-	if e.app.ledger == nil {
+// needsLedger refuses to go on without the ledger that the Cell says there is.
+func (e *Erasure) needsLedger() error {
+	if e.op.GetRecordedOutside() && e.app.ledger == nil {
 		return errNoLedger()
+	}
+	return nil
+}
+
+// record passes the entry of the operation to the ledger, once for each result.
+func (e *Erasure) record(ctx context.Context, result recovery.ErasureResult, write func(recovery.ErasureLedger, recovery.Erasure) error) error {
+	if !e.op.GetRecordedOutside() || e.recorded == result {
+		return nil
 	}
 	entry := recovery.Erasure{Source: e.app.source, Epoch: e.op.GetEpoch(), Operation: e.OperationID(), StreamType: e.StreamType(), StreamID: e.StreamID()}
 	for _, p := range e.op.GetParticipants() {
 		entry.Views = append(entry.Views, p.GetView())
 	}
 	err := write(e.app.ledger, entry)
+	if err == nil {
+		e.recorded = result
+	}
 	if err == nil || ctx.Err() != nil {
 		return err
 	}
@@ -464,7 +485,7 @@ func errNoLedger() error {
 // prepare records the operation before anybody can decide it. It reports done
 // when another process has gone on meanwhile, so that the ledger has its end.
 func (e *Erasure) prepare(ctx context.Context) (done bool, err error) {
-	err = e.record(ctx, func(l recovery.ErasureLedger, entry recovery.Erasure) error { return l.PrepareErasure(ctx, entry) })
+	err = e.record(ctx, recovery.ErasurePreparing, func(l recovery.ErasureLedger, entry recovery.Erasure) error { return l.PrepareErasure(ctx, entry) })
 	if connect.CodeOf(err) != connect.CodeAlreadyExists {
 		return false, err
 	}
@@ -523,13 +544,16 @@ func (e *Erasure) Abort(ctx context.Context) (err error) {
 		err = undecided(err)
 		end(err)
 	}()
+	if err := e.needsLedger(); err != nil {
+		return err
+	}
 	aborted, err := e.app.cell.AbortErasure(ctx, v.AbortErasureRequest_builder{SourceEpoch: e.epoch, OperationId: e.OperationID()}.Build())
 	if err != nil {
 		return err
 	}
 	e.op = aborted.GetErasure()
 	// Nobody can decide it any more. The stream opens when a restore knows that too.
-	if err := e.record(ctx, func(l recovery.ErasureLedger, entry recovery.Erasure) error {
+	if err := e.record(ctx, recovery.ErasureAborted, func(l recovery.ErasureLedger, entry recovery.Erasure) error {
 		err := l.FinishErasure(ctx, entry, recovery.ErasureAborted)
 		if connect.CodeOf(err) != connect.CodeNotFound {
 			return err

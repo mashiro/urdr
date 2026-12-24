@@ -595,3 +595,51 @@ func (l *readOnly) FinishErasure(ctx context.Context, e recovery.Erasure, result
 	}
 	return l.ErasureLedger.FinishErasure(ctx, e, result)
 }
+
+// Another release may erase in another way, but not in the middle of an
+// operation that the Cell has decided about.
+func TestAnErasureKeepsItsWay(t *testing.T) {
+	t.Parallel()
+	_, open := testStore(t)
+	cell, ctx := open(), awaitCtx(t)
+	if err := cell.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	r := erasable(t, cell, "v1").migratedRelease(t)
+	ledger := &readOnly{ErasureLedger: recovery.ErasureDirectory(t.TempDir()), finish: errors.New("away")}
+	urdr.WithErasureLedger(ledger)(r.app)
+	run(t, r.app)
+	r.passed(t, r.put(t, "1", 7))
+	op := r.erase(t, "one", "1")
+	if err := op.Complete(ctx); !op.Decided() {
+		t.Fatal(err)
+	}
+	ledger.finish = nil
+	next := releaseOn(t, r.books, r.books, cell, r.sent, "v1").withErasure(eraseFrom, urdr.WithRebuildAfterErase())
+	urdr.WithErasureLedger(ledger)(next.app)
+	wantCode(t, next.erase(t, "one", "1").Complete(ctx), connect.CodeFailedPrecondition)
+	r.wantTotals(t, "1", 7, "v1")
+	if err := op.Complete(ctx); err != nil {
+		t.Fatal(err)
+	}
+	r.wantTotals(t, "1", 0, "v1")
+}
+
+// forgetful is an application's own ViewStore that does not know a field of the
+// authority.
+type forgetful struct{ *books }
+
+func (f forgetful) Save(ctx context.Context, tx pgx.Tx, view string, a urdr.ViewAuthority) error {
+	a.Reconciled = ""
+	return f.books.Save(ctx, tx, view, a)
+}
+
+func TestARegistrationNeedsTheWholeAuthority(t *testing.T) {
+	t.Parallel()
+	_, open := testStore(t)
+	b := newBooks(t)
+	p := processOn(b, forgetful{b}, open(), "ledger", "v1", nil)
+	if err := p.app.Migrate(awaitCtx(t)); err == nil || !strings.Contains(err.Error(), "Reconciled") {
+		t.Error("Migrate =", err)
+	}
+}

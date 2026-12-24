@@ -939,6 +939,9 @@ applies, because it would leave the rows of the View. Use
 - `Complete` logs whom it waits for. A paused or failing subscriber holds it back,
   as it holds back a deletion. Resume it, or abort and begin with
   `WithIgnoredSubscribers`.
+- An `Action` that sends a command to the stream itself cannot finish while the
+  stream is closed, and `Complete` waits for it forever. Abort, let it finish, and
+  begin again with a new ID.
 - A View that no running App has any more still takes part, because its tables can
   hold the stream. Run an App that has it and its `OnErase`.
 - If the application's database has lost the generation that the Cell serves, the
@@ -1162,11 +1165,16 @@ remove an entry. If it is lost, keep a restored database isolated.
 
 | Ledger | Isolated database | What happens |
 | --- | --- | --- |
-| `decided` | any | The stream is erased again. No subscriber is asked. |
-| `aborted` | any | The stream is open. |
+| `decided` | anything but aborted | The stream is erased again. No subscriber is asked. |
+| `aborted` | anything but decided | The stream is open. |
 | `preparing` | decided, or aborting | The ledger gets that result, and the database follows. |
 | `preparing` | anything else | Nobody knows. `Inspect` reports a problem and `Resume` refuses. |
-| nothing | decided | `Reconcile` refuses the ledger. It is not the one of this Cell. |
+| nothing | decided and still running, or the last one that erased its stream | `Reconcile` refuses the ledger. It is an old copy or the one of another Cell. |
+| the opposite | decided, erased or aborted | `Reconcile` refuses the ledger. |
+
+It does not notice when the ledger lacks an older erasure that the backup has.
+Such a stream stays erased in the Cell, but a View restored from before that
+erasure keeps it.
 
 Nothing was erased from a View before the ledger says `decided`. So for an
 unknown one you may choose either result. Ask whoever requested the erasure,

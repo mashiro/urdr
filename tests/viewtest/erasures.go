@@ -14,6 +14,7 @@ import (
 
 	"github.com/mashiro/urdr"
 	"github.com/mashiro/urdr/celltest"
+	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
 	"github.com/mashiro/urdr/internal/testutil/remotetest"
 	pgreceipts "github.com/mashiro/urdr/receipts/postgres"
@@ -170,6 +171,9 @@ func runErasures(t *testing.T, s celltest.Storage, http bool) {
 	}
 	refusedWith(t, "completing it without the ledger", found.Complete(ctx), "WithErasureLedger")
 	refusedWith(t, "aborting it without the ledger", found.Abort(ctx), "WithErasureLedger")
+	if now, err := cell.ReadErasure(ctx, urdrv1.ReadErasureRequest_builder{OperationId: "open"}.Build()); err != nil || now.GetErasure().GetStage() != urdrv1.StreamErasure_STAGE_PREPARING {
+		t.Error("a process without the ledger changed the operation:", now, err)
+	}
 	if err := unfinished.Abort(ctx); err != nil {
 		t.Error(err)
 	}
