@@ -137,15 +137,28 @@ const (
 // automatically retrying SQLSTATE 40001 serialization conflicts with jittered
 // exponential backoff.
 func (s *database) runTx(ctx context.Context, fn func(tx pgx.Tx) error) error {
-	return s.runObservedTx(ctx, fn, nil)
+	return s.runObservedTx(ctx, "", fn, nil)
+}
+
+// runTxLocking is runTx for a transaction that other work could fail in every
+// attempt. The first attempt runs beside that work. After a conflict, each one
+// starts with lock, a LOCK statement that keeps the work out.
+func (s *database) runTxLocking(ctx context.Context, lock string, fn func(tx pgx.Tx) error) error {
+	return s.runObservedTx(ctx, lock, fn, nil)
 }
 
 // runObservedTx reports each attempt only after its commit or rollback finishes.
-func (s *database) runObservedTx(ctx context.Context, fn func(tx pgx.Tx) error, finished func(error, int, time.Duration)) error {
+func (s *database) runObservedTx(ctx context.Context, lock string, fn func(tx pgx.Tx) error, finished func(error, int, time.Duration)) error {
 	started, attempt := time.Now(), 0
 	return retryTx(ctx, func() error {
 		attempt++
-		tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{BeginQuery: beginSQL + "; " + indexScansSQL})
+		begin := beginSQL + "; " + indexScansSQL
+		if attempt > 1 && lock != "" {
+			// LOCK takes no snapshot. It must come before every statement that
+			// does, or a change that commits during the wait fails this attempt.
+			begin += "; " + lock
+		}
+		tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{BeginQuery: begin})
 		if err != nil {
 			return err
 		}

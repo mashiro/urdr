@@ -457,9 +457,25 @@ subscriber, so repeat the choice for each affected stream.
 
 The check compares one position per subscriber on the affected shard. A
 subscriber on which the stream is parked also has unread events of it.
-PostgreSQL and memory may scan entries for other shards. A busy shard
-can cause deletion retries as workers advance. Normal appends and
-deliveries do no extra work for this check.
+PostgreSQL and memory may scan entries for other shards. Normal appends
+and deliveries do no extra work for this check. A busy shard can cause
+deletion retries as workers advance.
+
+On PostgreSQL, the effect on other work depends on whether the deletion
+conflicts with it:
+
+| | First attempt | Later attempts, after a conflict |
+| --- | --- | --- |
+| Commands with events, on every shard | Go on. Those on the stream itself can wait | Wait until the deletion ends |
+| Grants, acknowledgements, skips and pauses, on every shard | Go on. Those that change a parked lane of the stream wait | Wait until the deletion ends |
+| Queries and other reads | Go on | Go on |
+
+A later attempt first waits for the transactions that already write
+`urdr_grants` or `urdr_streams`. It then runs alone, usually for some
+milliseconds. Uncollected steps on the shard make it longer. Avoid leaving
+a transaction with changes to these tables open in a session of your own,
+since a waiting deletion also holds back the work behind it. A deletion whose
+context ends stops waiting and releases everything it holds.
 
 The entries of skipped events stay in `urdr requests`. Command outcomes
 retain their normal expiration policy.

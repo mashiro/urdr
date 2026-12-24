@@ -2,6 +2,8 @@ package postgres
 
 import (
 	"context"
+	"maps"
+	"slices"
 	"time"
 
 	"connectrpc.com/connect/v2"
@@ -138,7 +140,10 @@ func applyStateTx(ctx context.Context, tx pgx.Tx, r *v.ApplyStateRequest) error 
 	batch := new(pgx.Batch)
 	// Touch the lane even for a replacement with unchanged counts. A
 	// concurrent grant must serialize with every manual skip and failure.
-	for name, delta := range changes {
+	// A deletion changes the lanes of several subscribers. Another one on the
+	// same shard must take them in the same order.
+	for _, name := range slices.Sorted(maps.Keys(changes)) {
+		delta := changes[name]
 		batch.Queue(seedLane, name)
 		batch.Queue(`UPDATE urdr_grants SET failed=coalesce($3,failed),
  blocked_until=CASE WHEN $3 IS NULL THEN blocked_until ELSE $4 END,
