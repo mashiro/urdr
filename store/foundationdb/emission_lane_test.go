@@ -1,6 +1,7 @@
 package foundationdb
 
 import (
+	"bytes"
 	"fmt"
 	"strings"
 	"testing"
@@ -392,19 +393,66 @@ func TestChangeLooksForParkedStreams(t *testing.T) {
 	})
 }
 
-// A halted lane has lost its position, so the change cannot tell what the shard
-// has left, also when the shard has no event at all.
-func TestChangeNamesAHaltedLaneWithoutEvents(t *testing.T) {
-	c := openMailCell(t)
-	c.closed(true)
-	empty := c.key((c.shard(store.StreamRef{Type: "cart", ID: "a"})+1)%c.shards, "lane", "mail")
-	c.raw(func(tx fdb.Transaction) { tx.Set(empty, []byte("corrupt")) })
-	c.must(c.other.Audit(t.Context()))
-	err := c.activate()
-	if connect.CodeOf(err) != connect.CodeDataLoss || !strings.Contains(err.Error(), `"mail"`) || !strings.Contains(err.Error(), "without events") {
-		t.Error(err)
+// A damaged record of the subscriber stops the change, also on a shard without
+// events. The error has to tell a start record from a lane: clearing a healthy
+// lane loses its position.
+func TestChangeNamesTheDamagedRecord(t *testing.T) {
+	const startRecord, halted = "the start record of subscriber", "subscriber lane halted"
+	for _, tc := range []struct {
+		name          string
+		start, lane   bool
+		says, saysNot string
+	}{
+		{"start record", true, false, startRecord, halted},
+		{"lane without events", false, true, halted, startRecord},
+		// The start record comes first, because clearing the lane relies on it.
+		{"both", true, true, startRecord, halted},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := openMailCell(t)
+			c.closed(true)
+			started := c.key(0, "started", "mail")
+			empty := c.key((c.shard(store.StreamRef{Type: "cart", ID: "a"})+1)%c.shards, "lane", "mail")
+			var record, position []byte
+			c.raw(func(tx fdb.Transaction) {
+				record, position = tx.Get(started).MustGet(), tx.Get(c.laneKey()).MustGet()
+				if tc.start {
+					tx.Set(started, []byte("corrupt"))
+				}
+				if tc.lane {
+					tx.Set(empty, []byte("corrupt"))
+				}
+			})
+			c.must(c.other.Audit(t.Context()))
+			err := c.activate()
+			if connect.CodeOf(err) != connect.CodeDataLoss {
+				t.Fatal(err)
+			}
+			for text, want := range map[string]bool{tc.says: true, tc.saysNot: false, `"mail"`: true, "before you clear or repair anything": true, "without events": true} {
+				if strings.Contains(err.Error(), text) != want {
+					t.Errorf("%v: says %q = %v, want %v", err, text, !want, want)
+				}
+			}
+
+			// The recovery in docs/OPERATIONS.md keeps the healthy lanes.
+			c.raw(func(tx fdb.Transaction) {
+				switch {
+				case tc.start && tc.lane:
+					tx.Set(started, record)
+				case tc.start:
+					tx.Clear(started)
+				}
+				if tc.lane {
+					tx.Clear(empty)
+				}
+			})
+			c.must(c.start(mailGroup(1)))
+			c.raw(func(tx fdb.Transaction) {
+				if !bytes.Equal(tx.Get(c.laneKey()).MustGet(), position) || !bytes.Equal(tx.Get(started).MustGet(), record) {
+					t.Error("the recovery changed the healthy lane or did not bring the start record back")
+				}
+			})
+			c.must(c.activate())
+		})
 	}
-	c.raw(func(tx fdb.Transaction) { tx.Clear(empty) })
-	c.must(c.start(mailGroup(1)))
-	c.must(c.activate())
 }

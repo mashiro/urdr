@@ -342,7 +342,7 @@ func checkOwners(tx Tx, active, next *v.EmissionContract) error {
 func checkOwner(tx Tx, t *v.EmissionType, r *v.RequiredProcessing) error {
 	g, err := tx.Group(r.GetSubscriber())
 	if connect.CodeOf(err) == connect.CodeDataLoss {
-		return connect.Errorf(connect.CodeDataLoss, "%s is required, and its position is damaged: %v", work(r), err)
+		return connect.Errorf(connect.CodeDataLoss, "%s is required, and one of its records is damaged: %v. Find out which one before you clear or repair anything", work(r), err)
 	}
 	if err != nil {
 		return err
@@ -653,7 +653,7 @@ func ready(tx Tx, op *v.EmissionOperation, active, next *v.EmissionContract) err
 	for _, name := range op.GetDraining() {
 		g, err := tx.Group(name)
 		if connect.CodeOf(err) == connect.CodeDataLoss {
-			return connect.Errorf(connect.CodeDataLoss, "the position of %q is damaged on a shard: repair it, also on a shard without events, or abort the change: %v", name, err)
+			return connect.Errorf(connect.CodeDataLoss, "cannot tell whether %q is done, because one of its records is damaged: %v. Find out which one before you clear or repair anything, also on a shard without events, or abort the change", name, err)
 		}
 		if err != nil {
 			return err

@@ -48,7 +48,7 @@ run_suite() {
             TestPullGoesOnAfterADamagedLane TestRecentEvents TestDeleteResumesStepSweep
             TestHaltConflictsWithEveryChange TestHintedPacketSeesTheCell TestAuditRenewalConflictsWithNothing TestLargeContract TestLostContract
             TestWrittenConflictsWithTheFirstEvent TestHaltedLaneOfRequiredProcessing TestEmissionOfFormerEpoch
-            TestChangeGoesOnBesideDelivery TestChangeConflictsWithWhatItReliesOn TestChangeWaitsForItsCut TestChangeLooksForParkedStreams TestChangeNamesAHaltedLaneWithoutEvents
+            TestChangeGoesOnBesideDelivery TestChangeConflictsWithWhatItReliesOn TestChangeWaitsForItsCut TestChangeLooksForParkedStreams TestChangeNamesTheDamagedRecord
             FuzzFoundationDBCell)
     fi
     echo "Testing $1"
