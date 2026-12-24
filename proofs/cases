@@ -176,6 +176,14 @@ Stamps-normal 810 atomic ordered resume
 Stamps-reset ordered
 Stamps-single 540
 Stamps-stampOnly resume
+Timers-blind ended
+Timers-claim canceled
+Timers-clear holds
+Timers-forget once
+Timers-late canceled
+Timers-normal 18163 once canceled ended holds apart
+Timers-reuse canceled
+Timers-stale apart
 Tokens-forget inRange
 Tokens-last inRange
 Tokens-leftover covered
