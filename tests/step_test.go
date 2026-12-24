@@ -754,3 +754,48 @@ func TestSendInAStepsFunctionFailsTheReaction(t *testing.T) {
 		t.Errorf("balance = %d, want no deposit", got)
 	}
 }
+
+func TestActionUsesFirstStepResult(t *testing.T) {
+	t.Parallel()
+	ctx := awaitCtx(t)
+	f := newFixture(t)
+	a := urdr.NewAction(f.app, "payments")
+	var pay payments
+	var got receipts
+	var tries atomic.Int32
+	var mails atomic.Int32
+	for _, id := range []string{"invoice", "notify"} {
+		urdr.On(a, f.accounts, (*testv1.AccountEvent).GetDeposited, id, func(ctx context.Context, a urdr.ActionContext, _ *testv1.Deposited) error {
+			receipt, err := urdr.ActionStepResult(ctx, a, "charge", pay.charge)
+			if err != nil {
+				return err
+			}
+			got.add(receipt)
+			receipt, err = urdr.ActionStepResult(ctx, a, "charge", pay.charge, urdr.WithStepItem(""))
+			if err != nil {
+				return err
+			}
+			got.add(receipt)
+			if err := urdr.ActionStep(ctx, a, "mail", func(context.Context) error { mails.Add(1); return nil }); err != nil {
+				return err
+			}
+			if id == "notify" && tries.Add(1) == 1 {
+				return errors.New("retry the whole event")
+			}
+			return nil
+		})
+	}
+	f.migrate(t)
+	out, err := f.deposit.Execute(ctx, depositReq("x", 1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	urdrtest.Run(t, f.app)
+	if err := a.Await(ctx, out.Token); err != nil {
+		t.Fatal(err, a.Err())
+	}
+	expected := []string{"receipt-1", "receipt-2", "receipt-3", "receipt-4"}
+	if !slices.Equal(got.got(), append(expected, expected...)) || mails.Load() != 2 || pay.charges.Load() != 4 {
+		t.Fatal(got.got(), mails.Load(), pay.charges.Load())
+	}
+}

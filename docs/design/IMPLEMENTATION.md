@@ -87,6 +87,8 @@ The [Quint models](../../proofs/README.md) check separate assumptions.
   protects the source event from Ack and deletion until resolution.
   [Cell tests](../../celltest/effect.go) race senders and
   [application tests](../../tests/effect_test.go) lose both kinds of reply.
+  [Action steps](../../action_step.go) preserve a typed choice under the
+  processing ID. [Recovery tests](../../step_recovery_test.go) cover lost Ack.
   Still cover the unacknowledged range for sends without a prior write,
   administrative reconciliation, destination erasure and recovery of lost
   evidence from outside the backup.

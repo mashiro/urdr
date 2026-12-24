@@ -40,7 +40,7 @@ func (c *cell) RecordEffect(ctx context.Context, r *v.RecordEffectRequest) (*v.R
 			}
 			after, end = 0, after
 		}
-		event, err := c.eventReader(ctx, tx, j, after, end)(r.GetSend().GetPosition())
+		event, err := c.eventReader(ctx, tx, j, after, end)(cellstate.ActionPosition(r))
 		if err != nil {
 			return err
 		}
@@ -52,7 +52,7 @@ func (c *cell) RecordEffect(ctx context.Context, r *v.RecordEffectRequest) (*v.R
 		if err := cellstate.EffectOwner(r, id, stored[contract], event, catch); err != nil {
 			return err
 		}
-		key := cellstate.EffectKey(r.GetSend())
+		key := cellstate.ActionKey(r)
 		failure := cellstate.Settlement{Name: r.GetSubscriber(), CatchUp: catch}.Key()
 		entries, err := readState(ctx, tx, int32(j), []string{key, failure})
 		if err != nil {
@@ -64,6 +64,13 @@ func (c *cell) RecordEffect(ctx context.Context, r *v.RecordEffectRequest) (*v.R
 		out, next, err := cellstate.RecordEffect(entries[key], r)
 		result = out
 		if err != nil || next == nil {
+			return err
+		}
+		if r.HasStep() {
+			tag, err := tx.Exec(ctx, "INSERT INTO urdr_cell_state(shard,key,version,value) VALUES ($1,$2,1,$3) ON CONFLICT DO NOTHING", j, key, next.GetValue())
+			if err == nil && tag.RowsAffected() == 0 {
+				return connect.NewError(connect.CodeAborted, "another worker recorded the step")
+			}
 			return err
 		}
 		pending, err := effects.After(event, out)

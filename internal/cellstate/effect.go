@@ -29,8 +29,13 @@ func EffectKey(s *v.EffectSend) string {
 func CheckEffect(r *v.RecordEffectRequest) error {
 	s := r.GetSend()
 	fixed := s.GetResend()
-	if !cellatomic.ValidName(r.GetSubscriber()) || r.GetGrantId() == "" || len(r.GetGrantId()) > 8192 || r.GetSourceEpoch() == "" ||
-		!cellatomic.ValidName(s.GetProcessingId()) || !cellatomic.ValidName(s.GetName()) || s.GetPosition() == "" ||
+	if !cellatomic.ValidName(r.GetSubscriber()) || r.GetGrantId() == "" || len(r.GetGrantId()) > 8192 || r.GetSourceEpoch() == "" {
+		return connect.NewError(connect.CodeInvalidArgument, "missing delivery authority")
+	}
+	if r.HasStep() {
+		return checkStep(r)
+	}
+	if !cellatomic.ValidName(s.GetProcessingId()) || !cellatomic.ValidName(s.GetName()) || s.GetPosition() == "" ||
 		!cellatomic.ValidName(s.GetDestination()) || s.GetProcedure() == "" || len(s.GetRequest()) == 0 ||
 		fixed.GetSource() == "" || fixed.GetEpoch() == "" || fixed.GetOperation() == "" || fixed.GetTargetRules() == "" ||
 		len(fixed.GetInputDigest()) != 32 || fixed.GetCommandId() != EffectKey(s)[len(EffectPrefix):] ||
@@ -61,8 +66,12 @@ func EffectOwner(r *v.RecordEffectRequest, contractID string, stored *v.StateEnt
 	if ContractID(g) != contractID {
 		return ContractDamaged(r.GetSubscriber())
 	}
+	id := r.GetSend().GetProcessingId()
+	if r.HasStep() {
+		id = r.GetStep().GetProcessingId()
+	}
 	for _, h := range g.GetHandlers() {
-		if h.GetProcessingId() == r.GetSend().GetProcessingId() && h.GetStreamType() == rec.GetStreamType() {
+		if h.GetProcessingId() == id && h.GetStreamType() == rec.GetStreamType() {
 			return nil
 		}
 	}
@@ -79,7 +88,7 @@ func CheckEffectDelivery(r *v.RecordEffectRequest, failure *v.StateEntry) error 
 	if err := Decode(failure, &f); err != nil {
 		return err
 	}
-	if f.skips(r.GetSend().GetPosition()) {
+	if f.skips(ActionPosition(r)) {
 		return connect.NewError(connect.CodeFailedPrecondition, "this event was skipped")
 	}
 	return nil
@@ -108,6 +117,9 @@ func ReadEffect(e *v.StateEntry) (*v.EffectRecord, error) {
 // RecordEffect runs after the grant and ownership checks. A caller that lost
 // the reply to a successful start learns of the attempt but never wins it twice.
 func RecordEffect(current *v.StateEntry, r *v.RecordEffectRequest) (*v.RecordEffectResponse, *v.StateEntry, error) {
+	if r.HasStep() {
+		return recordStep(current, r)
+	}
 	record, err := ReadEffect(current)
 	if err != nil {
 		return nil, nil, err

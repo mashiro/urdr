@@ -643,6 +643,18 @@ func (a *App) runRemote(ctx context.Context, c *runConfig) {
 	}
 
 	wg.Go(func() { a.record(ctx, c) })
+	owners := map[string]*Reactor{}
+	for _, r := range reactors {
+		if r.contract == nil || r.contract.GetView() || !c.has(r) {
+			continue
+		}
+		for _, h := range r.contract.GetHandlers() {
+			owners[cellstate.ActionStepRoot(h.GetProcessingId())] = r
+		}
+	}
+	if len(owners) > 0 {
+		wg.Go(func() { a.recoverActionSteps(ctx, owners) })
+	}
 
 	if len(a.uniques) > 0 {
 		wg.Go(func() { a.runUniqueSweep(ctx) })
@@ -1095,8 +1107,9 @@ func (r *Reactor) pull(ctx context.Context) error {
 		}
 	})
 	defer stopRenew()
+	var grant *actionGrant
 	if r.contract != nil && !r.contract.GetView() {
-		grant := &actionGrant{cell: r.app.cell, subscriber: r.name, epoch: r.app.cell.Epoch(), id: func() string {
+		grant = &actionGrant{cell: r.app.cell, subscriber: r.name, epoch: r.app.cell.Epoch(), id: func() string {
 			grantMu.Lock()
 			defer grantMu.Unlock()
 			return grantID
@@ -1140,6 +1153,11 @@ func (r *Reactor) pull(ctx context.Context) error {
 	}
 	if progress.skips > 0 {
 		r.app.telemetry.skipped.Add(ctx, int64(progress.skips), metric.WithAttributes(reactorAttrs(r)...))
+	}
+	if grant != nil {
+		if err := grant.collect(ctx, r); err != nil {
+			return err
+		}
 	}
 	for _, pos := range progress.forget {
 		if err := cellstate.ForgetSteps(ctx, epochState{c, c.Epoch()}, r.name, pos); err != nil {

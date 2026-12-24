@@ -18,6 +18,7 @@ type actionGrant struct {
 	cell              Cell
 	subscriber, epoch string
 	id                func() string
+	steps             sync.Map // step key to position, for cleanup after an Ack
 }
 
 // Each invocation must resolve its own sends before it acknowledges the
@@ -120,6 +121,9 @@ func (g *actionGrant) read(ctx context.Context, s *v.EffectSend) (*v.EffectRecor
 func (c *RemoteCommand[C, R]) sendEffect(ctx context.Context, a ActionContext, name string, item *string, req C) (result *v.Decision, err error) {
 	if a.sends == nil || ctx.Value(actionGrantKey{}) != a.sends.grant {
 		return nil, connect.NewError(connect.CodeFailedPrecondition, "a tracked send needs its Action's delivery context")
+	}
+	if err := outsideSteps(ctx, "SendAction"); err != nil {
+		return nil, err
 	}
 	if !cellatomic.ValidName(name) || !req.ProtoReflect().IsValid() {
 		return nil, connect.NewError(connect.CodeInvalidArgument, "invalid effect name or command")

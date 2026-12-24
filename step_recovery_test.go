@@ -68,3 +68,54 @@ func TestStepRecoveryGoesOnBesideAHaltedLane(t *testing.T) {
 		}
 	})
 }
+
+type loseStepAck struct{ urdr.Cell }
+
+func (c loseStepAck) Ack(ctx context.Context, r *v.AckRequest) (*v.AckResponse, error) {
+	_, err := c.Cell.Ack(ctx, r)
+	if err != nil {
+		return nil, err
+	}
+	return nil, connect.NewError(connect.CodeUnavailable, "lost ack")
+}
+
+func TestActionStepCleanupAfterLostAck(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := urdrtest.NewClusterWithOptions(urdrtest.ClusterOptions{Shards: 1})
+		ctx := t.Context()
+		check := func(want int) {
+			t.Helper()
+			left, err := cellstate.Scan(ctx, c, 0, cellstate.ActionStepRoot("mail"), "", 10)
+			if err != nil || len(left) != want {
+				t.Fatalf("want %d steps, got %d (%v)", want, len(left), err)
+			}
+		}
+		for i, cell := range []urdr.Cell{loseStepAck{c}, c} {
+			app, s := taskApp(cell)
+			a := urdr.NewAction(app, "notifications")
+			urdr.On(a, s, (*task.TaskEvent).GetCreated, "mail", func(ctx context.Context, a urdr.ActionContext, _ *task.Created) error {
+				return urdr.ActionStep(ctx, a, "send", func(context.Context) error { return nil })
+			})
+			create := task.NewTaskServiceCreateTaskCommand(s, tasks.Task.Create)
+			if err := app.Migrate(ctx); err != nil {
+				t.Fatal(err)
+			}
+			run, cancel := context.WithCancel(ctx)
+			go app.Run(run)
+			synctest.Wait()
+			if i == 0 {
+				out, err := create.Execute(ctx, task.CreateTaskRequest_builder{TaskId: urdr.NewID(), Title: "test"}.Build())
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := a.Await(ctx, out.Token); err != nil {
+					t.Fatal(err)
+				}
+			}
+			synctest.Wait()
+			cancel()
+			synctest.Wait()
+			check(1 - i)
+		}
+	})
+}

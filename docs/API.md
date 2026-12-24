@@ -1800,8 +1800,23 @@ Keep an independent record before restoring a backup that could lose them.
 
 `WithGiveUpAfter` on a View and `FromReactor` on either kind of fixed
 group panic at registration. Pause stops new
-grants and allows outstanding work to finish. Use a Reactor for workflows
-that need steps, commands, timers or mutable handler versions.
+grants and allows outstanding work to finish. Use a Reactor for mutable handler versions.
+
+### Saving an Action's choice
+
+Call `urdr.ActionStepResult(ctx, a, "quote", quote, urdr.WithStepItem(sku))`
+with the handler context and its `ActionContext`. The function `quote`
+takes a context and returns a typed protobuf message and an error. Use
+the returned message to decide what to send. For work that returns only
+an error use `urdr.ActionStep`. Wait for the call to finish before returning
+from the handler. Keep sends and other steps outside the callback.
+
+Reuse the same step name, result type and item ID on each attempt.
+An empty item differs from omitting `WithStepItem`. A nil message records
+the empty message. The first successful write fixes the result, even if
+two attempts compute different answers. The stored step, including its
+identifiers, must fit in 64 KiB. Concurrent execution or a crash before
+that write can repeat the callback. Deduplicate external writes separately.
 
 ## Application-owned read models
 

@@ -45,7 +45,7 @@ start_fdb() {
 run_suite() {
     export URDR_TEST_CELL=$1
     local args=(./tests)
-    local required=(TestHandlerDecidesOnTheStreamsState TestActionFindsTheDecisionAfterRestart TestActionRetriesALostStartBeforeAcknowledging)
+    local required=(TestHandlerDecidesOnTheStreamsState TestActionFindsTheDecisionAfterRestart TestActionUsesFirstStepResult TestActionRetriesALostStartBeforeAcknowledging)
     if [[ $1 == foundationdb ]]; then
         start_fdb
         args=(./tests ./store/foundationdb . ./cluster ./tools/fleet/fdbload)

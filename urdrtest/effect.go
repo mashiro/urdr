@@ -34,7 +34,7 @@ func (c *Cluster) RecordEffect(ctx context.Context, r *v.RecordEffectRequest) (*
 	if l.active.catchUp != nil {
 		after, end = 0, l.ack
 	}
-	event, err := c.reader(k.shard, after, end)(r.GetSend().GetPosition())
+	event, err := c.reader(k.shard, after, end)(cellstate.ActionPosition(r))
 	if err != nil {
 		return nil, err
 	}
@@ -42,12 +42,19 @@ func (c *Cluster) RecordEffect(ctx context.Context, r *v.RecordEffectRequest) (*
 	if err := cellstate.EffectOwner(r, l.contract, contract, event, l.active.catchUp); err != nil {
 		return nil, err
 	}
-	key := cellstate.EffectKey(r.GetSend())
+	key := cellstate.ActionKey(r)
 	failure := cellstate.Settlement{Name: k.subscriber, CatchUp: l.active.catchUp}.Key()
 	if err := cellstate.CheckEffectDelivery(r, c.state[int32(k.shard)][failure]); err != nil {
 		return nil, err
 	}
 	out, next, err := cellstate.RecordEffect(c.state[int32(k.shard)][key], r)
+	if next != nil && r.HasStep() {
+		if c.state[int32(k.shard)] == nil {
+			c.state[int32(k.shard)] = map[string]*v.StateEntry{}
+		}
+		c.state[int32(k.shard)][key] = next
+		return out, nil
+	}
 	if next != nil {
 		pending, err := l.Effects.After(event, out)
 		if err != nil {

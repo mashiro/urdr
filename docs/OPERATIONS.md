@@ -264,6 +264,14 @@ pending. A crash before Ack leaves the whole grant eligible for redelivery after
 expiry. Deduplicate external effects by position. A completed step can
 be reused on redelivery, but a crash between the effect and saving the
 step can repeat it. A crash after Ack can leave unused step records.
+An Action reads a step through the Cell before computing it and makes a
+second call to record a new result. After Ack it checks passage and the
+owner's contract before removing the result. At startup an App with active
+Actions also scans Action steps once per shard to retry cleanup after a
+lost Ack. Results for parked events remain. If a restore lost a result for
+an inherited event, stop and reconcile the choice against independent
+evidence. A missing record does not prove the callback never ran.
+
 When a reactor with individual handlers starts, it scans its steps in
 the background, one shard at a time. It removes a step only after
 confirming that the checkpoint passed the event. A retired reactor or an

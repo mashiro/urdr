@@ -486,7 +486,12 @@ release wait in the same way before activation.
   event. It is folded from the events up to that version, so later events are
   never in it and a redelivery gets the same state while the handlers' code
   is the same. The state comes from the stream, not from a read model.
-- **Steps**. A named step records its result under the reactor, source-scoped
+- **Action steps**. The key combines the event position, processing ID,
+  step name and optional item. A live grant authorizes the first write.
+  Retries reuse that result and must ask for the same protobuf type.
+  A worker cannot compute a missing result for an event from a past epoch.
+  The owner can collect the result once it has passed the event.
+- **Reactor steps**. A named step records its result under the reactor, source-scoped
   event position and step name. Concurrent attempts can run an effect twice.
   The first recorded result wins. Step cleanup
   follows Ack, for a handled event and for a skipped one.

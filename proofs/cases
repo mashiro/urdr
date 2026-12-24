@@ -208,3 +208,8 @@ OptionalSkip-history recorded
 OptionalSkip-mixed optional
 OptionalSkip-normal 12 optional resolved revoked recorded closed
 OptionalSkip-pending resolved
+ActionSteps-early kept
+ActionSteps-normal 10 fenced stable kept
+ActionSteps-overwrite stable
+ActionSteps-rename kept
+ActionSteps-stale fenced

@@ -590,6 +590,17 @@ message EffectRecord {
   Decision decision = 3;
 }
 
+// ActionStep identifies one durable choice. An absent value reads the
+// result without reserving it. An empty value records an empty result.
+message ActionStep {
+  string position = 1;
+  string processing_id = 2;
+  string name = 3;
+  optional bytes item = 4;
+  string result_type = 5;
+  optional bytes value = 6;
+}
+
 message RecordEffectRequest {
   string subscriber = 1;
   string grant_id = 2;
@@ -598,9 +609,13 @@ message RecordEffectRequest {
   // Start after this attempt, or report its decision. Zero starts the first.
   uint64 after = 5;
   Decision decision = 6;
+  // Mutually exclusive with a send, attempt and decision.
+  ActionStep step = 7;
 }
 
 message RecordEffectResponse {
+  // A step request returns the stored choice, or no value for a miss.
+  optional bytes step_value = 3;
   EffectRecord record = 1;
   // Only the caller that advanced the attempt may send it.
   bool started = 2;

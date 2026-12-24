@@ -56,6 +56,9 @@ func Update(current map[string]*v.StateEntry, r *v.ApplyStateRequest) (map[strin
 	next := map[string]*v.StateEntry{}
 	for _, change := range r.GetChanges() {
 		k := change.GetKey()
+		if strings.HasPrefix(k, ActionStepPrefix) && !change.GetDelete() {
+			return nil, connect.NewError(connect.CodeFailedPrecondition, "Action steps require a delivery grant")
+		}
 		if strings.HasPrefix(k, EffectPrefix) || strings.HasPrefix(k, OutstandingPrefix) {
 			return nil, connect.NewError(connect.CodeFailedPrecondition, "effect records require a delivery grant")
 		}

@@ -48,7 +48,7 @@ func (g *gateway) RecordEffect(ctx context.Context, r *v.RecordEffectRequest) (*
 		if ticket.CatchUp != nil {
 			after, end = "", l.Position
 		}
-		event, err := g.grantReader(tx, j, nil, after, end)(r.GetSend().GetPosition())
+		event, err := g.grantReader(tx, j, nil, after, end)(cellstate.ActionPosition(r))
 		if err != nil {
 			return nil, err
 		}
@@ -59,7 +59,7 @@ func (g *gateway) RecordEffect(ctx context.Context, r *v.RecordEffectRequest) (*
 		if err := cellstate.EffectOwner(r, l.ContractID, contract[0], event, ticket.CatchUp); err != nil {
 			return nil, err
 		}
-		key := cellstate.EffectKey(r.GetSend())
+		key := cellstate.ActionKey(r)
 		failure := cellstate.Settlement{Name: name, CatchUp: ticket.CatchUp}.Key()
 		entries, err := g.readState(tx, j, []string{key, failure})
 		if err != nil {
@@ -71,6 +71,9 @@ func (g *gateway) RecordEffect(ctx context.Context, r *v.RecordEffectRequest) (*
 		out, next, err := cellstate.RecordEffect(entries[0], r)
 		if err != nil || next == nil {
 			return out, err
+		}
+		if r.HasStep() {
+			return out, g.writeState(tx, j, key, entries[0], next)
 		}
 		l.Effects, err = l.Effects.After(event, out)
 		if err != nil {
