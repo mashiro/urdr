@@ -333,7 +333,7 @@ event, its error and the next retry.
   `urdr skip <name> --event <position>`. The stream goes on after it, and the
   reactor never handles the event again. `urdr requests <name>` lists the
   skip with who did it and the last error, as it does for
-  `WithGiveUpAfter`.
+  `WithGiveUpAfter`. See [What operators did](#what-operators-did).
 - An event that a handler gives up on with `urdr.Skip` does not fail, so
   it is not listed. The log has its position and error. The counter
   `urdr.events.skipped` includes it. Alert on that counter if no event may be
@@ -353,6 +353,73 @@ that bound, and keeps the handler from being called for every stream. A lower
 bound stops earlier. A higher one lets more streams fail at a time. Every
 grant on the shard reads its parked streams, so a high bound with many
 parked streams makes delivery on that shard slower.
+
+### What is unresolved
+
+A position that a reactor has passed does not tell that everything before it is
+done. `urdr status`, `App.Status` and `AdminService.GetStatus` also show what is
+still open:
+
+| Shown | Metric | Meaning |
+| --- | --- | --- |
+| `OLDEST`, `OLDEST_AT` | `urdr.lag` (s) | The oldest event that the reactor has not passed or that waits in a parked stream |
+| `PARKED` | `urdr.parked` | Parked streams |
+| `FULL_SHARDS`, `FULL_SINCE` | `urdr.parked.full`, `urdr.parked.full.duration` (s) | Shards with as many parked streams as `WithMaxParked` allows. The next failure stops the shard. The time stays while one stream after the other is retried |
+| `WAITING`, `WAITING_SINCE` | `urdr.waiting`, `urdr.waiting.duration` (s) | Events that wait for a View. They have not failed |
+| `UNKNOWN_SENDS`, `UNKNOWN_SINCE` | `urdr.sends.unknown`, `urdr.sends.unknown.duration` (s) | Tracked sends without a recorded decision. `urdr pending-sends` lists them |
+| `OPERATOR_SKIPS` | `urdr.operator.skips` | Events that an operator skipped and an acknowledgement has passed |
+| `audit` | `urdr.audit`, `urdr.audit.age` (s) | The FoundationDB log audit, see below |
+| Operations | `urdr.operations`, `urdr.operations.duration` (s) | Changes of the emission contract, switches of a View and omissions that began and have not ended |
+
+The metrics have the name of the reactor, the source, and the state, kind or
+stage as labels. IDs, positions and error texts are only in the status.
+
+How to read them:
+
+- A send that is on its way also counts as unknown. Alert on the duration and
+  not on the count. `UNKNOWN_SINCE` is when the first send for the event began,
+  so it can be older than the attempt that is open.
+- `OPERATOR_SKIPS` counts an event once, when an acknowledgement has committed
+  that passes it. `urdr requests` has the skip from the moment of the request.
+  What `WithGiveUpAfter` skipped, an update that turned out to be applied and an
+  event that was deleted meanwhile do not count. The count is not evidence for a
+  reconciliation. Use the history of the requests for that. A restore takes both
+  back.
+- The limit for a full shard is the one of the worker that got the last events
+  of the shard. After a change of `WithMaxParked`, an idle shard keeps the old
+  one until it has new events.
+- `audit: stale` means that delivery waits for another audit, and the next pull
+  starts one. An App without a running worker becomes stale after 90 seconds,
+  which is no failure. `audit: damaged` means that the Cell has stopped. Only a
+  [restore](#restoring-a-foundationdb-domain) ends it. One damaged lane shows as
+  a stopped reactor instead, and the audit stays fresh. PostgreSQL and the memory
+  Cell need no audit and show none.
+- An operation stays listed when the process that ran it stops. Look at its
+  stage, then complete or abort it with the same ID. A `reserved` omission can
+  have taken effect in the application's database already. Run it again with its
+  ID. It finds out.
+- On FoundationDB, a reactor whose next events are all deleted can have events
+  behind and no oldest one. The next pull passes them.
+
+The times come from the clocks of the processes and the database that wrote them.
+Nothing responds to these numbers by itself.
+
+<a id="what-operators-did"></a>
+
+### What operators did
+
+`urdr requests` pages through the pauses, resumes, skips, changes of the handler
+version and decisions about scheduled commands, the newest first. Name a reactor
+or the key of a scheduled command to see its own. `--operation <id>` selects one
+omission, Action skip or scheduled command, and `--since` and `--until` a period.
+The last row has the `--before` of the next page. A page reads little more than
+it shows, however long the history is. Each entry commits with what it
+describes, and nothing removes it.
+
+The times are from the clocks of the processes that made the requests. A
+request of a process whose clock is behind can appear on a page that was read
+before. Changes of the emission contract and switches of a View are not in this
+history. Read them by the ID of the operation.
 
 ### A paused reactor
 

@@ -3,6 +3,7 @@ package cellstate
 import (
 	"cmp"
 	"context"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -226,6 +227,7 @@ func (s Settlement) Changes() ([]*v.StateChange, error) {
 		if f.Stream != (store.StreamRef{}) {
 			if old.skips(f.Position) { // The operator skipped it during this grant.
 				f.Skipped, f.Stopped, f.RetryAt = []string{f.Position}, false, s.Now
+				f.ByOperator = old.byOperator(f.Skipped)
 			}
 			changes = append(changes, Put(ParkedKey(s.Name, f.Stream), f, Any))
 		}
@@ -250,7 +252,7 @@ func (s Settlement) Changes() ([]*v.StateChange, error) {
 		}
 		// The operator can have skipped the event during this grant.
 		if f.Position != "" && !old.skips(f.Position) {
-			f.Skipped, f.Stopped = ahead, false
+			f.Skipped, f.ByOperator, f.Stopped = ahead, old.byOperator(ahead), false
 			return append(changes, Put(Failing(s.Name), f, Any)), nil
 		}
 	}
@@ -261,7 +263,7 @@ func (s Settlement) Changes() ([]*v.StateChange, error) {
 	} else if passed || old.Position == "" {
 		next = Failure{RetryAt: s.Now}
 	}
-	next.Skipped = ahead
+	next.Skipped, next.ByOperator = ahead, old.byOperator(ahead)
 	switch {
 	case s.Current.GetVersion() == 0 || next.Position == old.Position && len(ahead) == len(old.Skipped):
 	case next.Position == "" && len(ahead) == 0:
@@ -270,6 +272,76 @@ func (s Settlement) Changes() ([]*v.StateChange, error) {
 		changes = append(changes, Put(Failing(s.Name), next, Any))
 	}
 	return changes, nil
+}
+
+// byOperator returns the ones that an operator skipped.
+func (f Failure) byOperator(positions []string) []string {
+	var out []string
+	for _, pos := range positions {
+		if slices.Contains(f.ByOperator, pos) {
+			out = append(out, pos)
+		}
+	}
+	return out
+}
+
+// OperatorSkips counts the events that an operator skipped and that this
+// acknowledgement resolves. It leaves out a deleted one, and one that a parked
+// stream still holds. Add them to the lane in the transaction that ends the
+// grant.
+func (s Settlement) OperatorSkips() (uint64, error) {
+	var old Failure
+	if s.Current.GetVersion() == 0 {
+		return 0, nil
+	}
+	if err := Decode(s.Current, &old); err != nil || len(old.ByOperator) == 0 {
+		return 0, err
+	}
+	// The streams that are parked after it, by the version they go on with.
+	held := map[store.StreamRef]uint64{}
+	if s.CatchUp != nil {
+		held[s.CatchUp.Stream] = s.CatchUp.Through + 1
+		if pos := s.Request.GetThroughPosition(); pos != "" {
+			rec, err := s.Read(pos)
+			if err != nil || rec == nil {
+				return 0, err
+			}
+			held[s.CatchUp.Stream] = rec.GetVersion() + 1
+		}
+	}
+	for _, p := range s.Request.GetPark() {
+		if s.CatchUp != nil && old.skips(p.GetPosition()) {
+			return 0, nil // The entry stays, and all of its events come again.
+		}
+		rec, err := s.Read(p.GetPosition())
+		if err != nil {
+			return 0, err
+		}
+		if rec != nil {
+			held[recordStream(rec)] = rec.GetVersion()
+		}
+	}
+	var n uint64
+	for _, pos := range old.ByOperator {
+		if s.CatchUp == nil {
+			if passed, err := s.passes(pos); err != nil {
+				return 0, err
+			} else if !passed {
+				continue
+			}
+		}
+		rec, err := s.Read(pos)
+		if err != nil {
+			return 0, err
+		}
+		if rec == nil {
+			continue
+		}
+		if next, ok := held[recordStream(rec)]; !ok || rec.GetVersion() < next {
+			n++
+		}
+	}
+	return n, nil
 }
 
 // passes reports whether the checkpoint moves past the event at pos.

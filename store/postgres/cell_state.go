@@ -177,7 +177,8 @@ func (s *database) applyState(ctx context.Context, tx pgx.Tx, r *v.ApplyStateReq
 		}
 		batch.Queue(`UPDATE urdr_grants SET failed=coalesce($3,failed),
  blocked_until=CASE WHEN $3 IS NULL THEN blocked_until ELSE $4 END,
- parked=parked+$5,retry_at=CASE WHEN parked+$5>0 THEN least(retry_at,$6) END
+ parked=parked+$5,retry_at=CASE WHEN parked+$5>0 THEN least(retry_at,$6) END,
+ full_since=`+fullSince("park_limit", "parked+$5")+`
  WHERE name=$1 AND shard=$2`, name, j, delta.Failed, instant(delta.BlockedUntil), delta.Parked, instant(delta.RetryAt)).
 			Exec(func(tag pgconn.CommandTag) error {
 				// Only a lane that was lost leaves failures without one. The next

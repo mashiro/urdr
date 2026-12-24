@@ -148,6 +148,120 @@ message GetStatusResponse {
   repeated Progress reactors = 1;
   // Scheduled commands that are due and not yet run.
   uint32 overdue = 2;
+  AuditStatus audit = 90;
+  // The operations that began and have not ended, the oldest first. One whose
+  // process stopped stays here until someone completes or aborts it.
+  repeated RunningOperation operations = 91;
+  // The ledgers outside of every backup that the Cell requires.
+  repeated LedgerStatus ledgers = 92;
+}
+
+// LedgerStatus is a ledger with the evidence that a restore needs. The Cell
+// knows that it has to be there. Only a process that uses it can tell more.
+message LedgerStatus {
+  enum Kind {
+    KIND_UNSPECIFIED = 0;
+    // Scheduled commands (urdr.RecordTimers).
+    KIND_TIMERS = 1;
+    // Step results and tracked sends (urdr.Action.RecordWork).
+    KIND_WORK = 2;
+    // Action skips and tracked View omissions.
+    KIND_SKIPS = 3;
+  }
+  enum State {
+    STATE_UNSPECIFIED = 0;
+    // This process does not use the ledger or cannot ask who it is.
+    STATE_REQUIRED = 1;
+    // The ledger answers this process and is the one that the Cell requires.
+    STATE_READY = 2;
+    // The ledger does not answer this process. Work that needs it fails.
+    STATE_UNAVAILABLE = 3;
+    // This process has another ledger than the Cell requires, for example an
+    // empty directory in its place. Never go on with it.
+    STATE_OTHER = 4;
+    // Not every shard requires the ledger yet, so a change of a scheduled
+    // command can fail. Run App.Migrate to the end.
+    STATE_PARTIAL = 5;
+  }
+  Kind kind = 1;
+  State state = 2;
+  // The identity that the Cell requires.
+  string id = 3;
+  // The Actions and View generations that use it, for work and skips.
+  repeated string reactors = 4;
+}
+
+// AuditStatus tells whether the log audit of a Cell lets it deliver events. It
+// says nothing about one damaged lane (Progress.stopped).
+message AuditStatus {
+  enum State {
+    STATE_UNSPECIFIED = 0;
+    // The storage needs no audit.
+    STATE_NOT_REQUIRED = 1;
+    // No audit has succeeded since the Cell was created or restored.
+    STATE_PENDING = 2;
+    STATE_FRESH = 3;
+    // The last success has expired. Delivery waits for another one.
+    STATE_STALE = 4;
+    // An audit found damage. The Cell stops until it is restored.
+    STATE_DAMAGED = 5;
+  }
+  State state = 1;
+  // When the last success was published, and until when it lets the Cell
+  // deliver, by the clock of the process that ran it. Unset when there is none,
+  // and when the Cell is damaged.
+  google.protobuf.Timestamp succeeded_at = 2;
+  google.protobuf.Timestamp expires_at = 3;
+}
+
+// RunningOperation is an operation on the deployment that has several stages.
+message RunningOperation {
+  enum Kind {
+    KIND_UNSPECIFIED = 0;
+    // A change of the emission contract.
+    KIND_EMISSION_CHANGE = 1;
+    // A switch to another generation of a tracked View.
+    KIND_VIEW_SWITCH = 2;
+    // An operator rules out one update of a tracked View.
+    KIND_VIEW_OMISSION = 3;
+    // A change of the emission contract that also gives groups to other
+    // contracts or owners.
+    KIND_GROUP_HANDOVER = 4;
+  }
+  enum Stage {
+    STAGE_UNSPECIFIED = 0;
+    // The affected events are closed. The cut is not known yet.
+    STAGE_CLOSING = 1;
+    // The cut is known. Owners finish the work before it.
+    STAGE_CUT = 2;
+    // The application may publish the new generation.
+    STAGE_PREPARED = 3;
+    // The omission is reserved. Its effect may have been committed.
+    STAGE_RESERVED = 4;
+    // The groups get no new grants. A worker can finish the one that it has.
+    STAGE_FREEZING = 5;
+    // No grant of the groups is valid any more. What they parked and skipped is
+    // copied to the groups that split off.
+    STAGE_FROZEN = 6;
+    // Everything is copied. The groups stand still until the operation ends.
+    STAGE_MOVED = 7;
+    // The operation has ended with its change in force. Only the history has the
+    // last two stages.
+    STAGE_ACTIVATED = 8;
+    // The operation has ended, and everything is as before it.
+    STAGE_ABORTED = 9;
+  }
+  Kind kind = 1;
+  string id = 2;
+  Stage stage = 3;
+  // The number of a change or a switch.
+  uint64 number = 4;
+  // The View of a switch or an omission.
+  string view = 5;
+  google.protobuf.Timestamp begun_at = 6;
+  // The groups of a handover: each one that changes, and then those that split
+  // off it.
+  repeated string groups = 7;
 }
 
 message GetActivityRequest {
@@ -213,6 +327,31 @@ message Progress {
   // The streams that wait for a failed event of theirs (ListParkedStreams).
   // Their events count in behind and lag.
   uint32 parked = 12;
+  // The opaque position of the oldest event that is not resolved: one the
+  // reactor has not passed, or one that waits in a parked stream. Empty when
+  // there is none. lag is its age.
+  string oldest = 90;
+  google.protobuf.Timestamp oldest_at = 91;
+  // The shards that have as many parked streams as the reactor allows
+  // (urdr.WithMaxParked), so that the next failure stops the shard, and since
+  // when the first of them has.
+  uint32 full_shards = 92;
+  google.protobuf.Timestamp full_since = 93;
+  // The events that wait for a View and did not fail, and since when the first
+  // of them does.
+  uint32 waiting = 94;
+  google.protobuf.Timestamp waiting_since = 95;
+  // The tracked sends without a recorded decision, and when the first of them
+  // began, or one before it for the same event. One that takes long may have
+  // been accepted (ListPendingSends).
+  uint64 unknown_sends = 96;
+  google.protobuf.Timestamp unknown_since = 97;
+  // The events that an operator skipped and an acknowledgement has passed. A
+  // skip that has not taken effect, one after urdr.WithGiveUpAfter and an
+  // update that turned out to be applied do not count.
+  uint64 operator_skips = 98;
+  // A handover keeps the reactor from new events, until the operation ends.
+  bool frozen = 99;
 }
 
 message SkipFailedEventRequest {
@@ -286,25 +425,37 @@ message ParkedStream {
 }
 
 message ListRequestsRequest {
-  // The reactor's name; empty for every request.
+  // What the requests were about: the name of a reactor or a View, or the key of
+  // a scheduled command. Empty for every request.
   string name = 1;
-  // The id of the request after which to list, from the previous page's
-  // last; 0 from the newest.
+  // List the requests before the one with this id; 0 from the newest. Pass the
+  // next of the page before.
   uint64 before = 2;
-  // How many requests to list at most; 0 for 100.
+  // How many requests to list at most; 0 for 100, and no more than 1000.
   uint32 limit = 3;
+  // Only the requests of this operation.
+  string operation_id = 90;
+  // Only the requests made at or after since and before until, by the clock of
+  // the process that made each of them.
+  google.protobuf.Timestamp since = 91;
+  google.protobuf.Timestamp until = 92;
 }
 
 message ListRequestsResponse {
   repeated Request requests = 1;
+  // Pass it as before to go on; 0 on the last page. A page can end before its
+  // limit when its requests are large.
+  uint64 next = 90;
 }
 
 // What an operator did to a reactor, a scheduled command or a tracked send, as
 // recorded when it was done.
 message Request {
+  // Orders the requests by time. Two of one time have different ids.
   uint64 id = 1;
   RequestKind kind = 2;
-  // The reactor's name, or the key of the scheduled command it was about.
+  // The reactor's name, the key of the scheduled command or the View that it was
+  // about. Empty for a change of the emission contract.
   string name = 3;
   // The opaque position of the event that a skip gave up on, or that the
   // reconciled send belongs to.
@@ -322,8 +473,14 @@ message Request {
   // Why the operator said that RebookScheduledCommand is safe, or the command
   // ID of a reconciled send and what its destination decided.
   string evidence = 9;
-  // Stable ID for an operator omission, including a recovered update.
-  string omission_operation = 61;
+  // The operation that the request belongs to: the ID of the omission of a View
+  // update, the ID of an Action skip in its ledger or the key of a scheduled
+  // command, or the ID of a change, a handover or a switch. Empty when the
+  // request is the whole operation.
+  string operation_id = 90;
+  // The stage that the change, the handover or the switch has reached with this
+  // request.
+  RunningOperation.Stage stage = 91;
 }
 
 enum RequestKind {
@@ -346,6 +503,14 @@ enum RequestKind {
   REQUEST_KIND_VIEW_APPLIED = 6;
   // urdr.RemoteCommand.ReconcileSend; its name is the Action's.
   REQUEST_KIND_RECONCILE_SEND = 9;
+  // A change of the emission contract (urdr.App.BeginEmissionChange). It has an
+  // entry for each stage that it reached, like the next two.
+  REQUEST_KIND_EMISSION_CHANGE = 90;
+  // A change with urdr.WithReplace or urdr.WithSplit. Each group that it changes
+  // and each one that splits off has an entry.
+  REQUEST_KIND_GROUP_HANDOVER = 91;
+  // urdr.TrackedView.BeginSwitch or BeginRebuild.
+  REQUEST_KIND_VIEW_SWITCH = 92;
 }
 
 message ListStreamsRequest {

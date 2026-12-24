@@ -58,6 +58,7 @@ type Reactor struct {
 	contract      *v.GroupContract
 	contractID    atomic.Value
 	actionLedger  recovery.ActionSkipLedger
+	skipIdentity  func(context.Context) (string, error)
 	workLedger    recovery.WorkLedger
 	restoredSkips atomic.Pointer[skipIndex]
 	batch         func(context.Context, []store.Record) (int, error)
@@ -205,7 +206,7 @@ func WithHandlerVersion(n int) ReactorOption {
 	return func(r *Reactor) { r.version = uint64(n) }
 }
 
-const giveUpActor = "urdr"
+const giveUpActor = cellstate.GiveUpActor
 
 type reactionHandler func(ctx context.Context, r store.Record, c *cause) error
 

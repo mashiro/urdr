@@ -38,6 +38,11 @@ type fakeAdmin struct {
 	unknown bool
 	// statusErr is GetStatus's error, if any.
 	statusErr error
+	// GetStatus has them too.
+	audit      *urdrv1.AuditStatus
+	operations []*urdrv1.RunningOperation
+	ledgers    []*urdrv1.LedgerStatus
+	unresolved []*urdrv1.Progress
 
 	mu       sync.Mutex
 	calls    []string
@@ -60,11 +65,14 @@ func (f *fakeAdmin) GetStatus(ctx context.Context, _ *urdrv1.GetStatusRequest) (
 		return nil, f.statusErr
 	}
 	return urdrv1.GetStatusResponse_builder{
-		Reactors: []*urdrv1.Progress{
+		Reactors: append([]*urdrv1.Progress{
 			urdrv1.Progress_builder{Name: "mailer", TotalEvents: 15, Lag: durationpb.New(0)}.Build(),
 			urdrv1.Progress_builder{Name: "biller", TotalEvents: 14, Behind: 1, Lag: durationpb.New(time.Second), Paused: true}.Build(),
-		},
-		Overdue: 2,
+		}, f.unresolved...),
+		Overdue:    2,
+		Audit:      f.audit,
+		Operations: f.operations,
+		Ledgers:    f.ledgers,
 	}.Build(), nil
 }
 
@@ -164,10 +172,15 @@ func (f *fakeAdmin) GetEvent(ctx context.Context, req *urdrv1.GetEventRequest) (
 func (f *fakeAdmin) ListRequests(ctx context.Context, req *urdrv1.ListRequestsRequest) (*urdrv1.ListRequestsResponse, error) {
 	f.record(ctx, "ListRequests "+req.GetName())
 	at := timestamppb.New(time.Date(2026, 10, 18, 1, 2, 3, 0, time.UTC))
+	if req.GetOperationId() == "omit-1" && req.GetBefore() == 9 && req.GetSince().AsTime().Equal(at.AsTime()) && req.GetUntil().AsTime().Equal(at.AsTime().Add(time.Hour)) {
+		return urdrv1.ListRequestsResponse_builder{Next: 7}.Build(), nil
+	}
 	return urdrv1.ListRequestsResponse_builder{Requests: []*urdrv1.Request{
 		urdrv1.Request_builder{Id: 2, Kind: urdrv1.RequestKind_REQUEST_KIND_SKIP_FAILED, Name: "mailer", Position: "1:7", Error: "bad amount",
-			Actor: "ops", OmissionOperation: "omit-1", RequestedAt: at}.Build(),
+			Actor: "ops", OperationId: "omit-1", RequestedAt: at}.Build(),
 		urdrv1.Request_builder{Id: 1, Kind: urdrv1.RequestKind_REQUEST_KIND_HANDLER_VERSION, Name: "ledger",
+			RequestedAt: at}.Build(),
+		urdrv1.Request_builder{Id: 0, Kind: urdrv1.RequestKind_REQUEST_KIND_VIEW_SWITCH, Name: "list", OperationId: "s1", Stage: urdrv1.RunningOperation_STAGE_CUT,
 			RequestedAt: at}.Build(),
 	}}.Build(), nil
 }
@@ -285,6 +298,52 @@ func TestStatusPrintsATable(t *testing.T) {
 		"reactor mailer 15 0 0s 0 0 - - -",
 		"reactor biller 14 1 1s 0 0 paused - -",
 		"",
+		"scheduled commands overdue: 2",
+	}
+	if got := lines(stdout); strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Errorf("stdout =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+func TestStatusPrintsWhatIsUnresolved(t *testing.T) {
+	t.Parallel()
+	at := timestamppb.New(time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC))
+	const when = "2026-01-02T03:04:05Z"
+	addr := serve(t, &fakeAdmin{
+		unresolved: []*urdrv1.Progress{urdrv1.Progress_builder{Name: "list", TotalEvents: 15, Behind: 2, Lag: durationpb.New(time.Second),
+			Oldest: "p1", OldestAt: at, FullShards: 1, FullSince: at, Waiting: 2, WaitingSince: at, UnknownSends: 3, UnknownSince: at, OperatorSkips: 4, Frozen: true}.Build()},
+		audit: urdrv1.AuditStatus_builder{State: urdrv1.AuditStatus_STATE_STALE, SucceededAt: at, ExpiresAt: at}.Build(),
+		operations: []*urdrv1.RunningOperation{urdrv1.RunningOperation_builder{Kind: urdrv1.RunningOperation_KIND_VIEW_SWITCH, Id: "s1",
+			Stage: urdrv1.RunningOperation_STAGE_PREPARED, Number: 7, View: "list", BegunAt: at}.Build(),
+			urdrv1.RunningOperation_builder{Kind: urdrv1.RunningOperation_KIND_GROUP_HANDOVER, Id: "h1", Stage: urdrv1.RunningOperation_STAGE_FROZEN,
+				Number: 8, Groups: []string{"mail", "stock"}, BegunAt: at}.Build()},
+		ledgers: []*urdrv1.LedgerStatus{
+			urdrv1.LedgerStatus_builder{Kind: urdrv1.LedgerStatus_KIND_TIMERS, State: urdrv1.LedgerStatus_STATE_OTHER, Id: "ledger-1"}.Build(),
+			urdrv1.LedgerStatus_builder{Kind: urdrv1.LedgerStatus_KIND_WORK, State: urdrv1.LedgerStatus_STATE_READY, Id: "ledger-2", Reactors: []string{"mail", "stock"}}.Build(),
+		},
+	})
+	code, stdout, stderr := urdr(t, "--addr", addr, "status")
+	if code != 0 {
+		t.Fatalf("exit code %d: %s", code, stderr)
+	}
+	want := []string{
+		"KIND NAME EVENTS BEHIND LAG PARKED VERSION STATE FAILING ERROR",
+		"reactor mailer 15 0 0s 0 0 - - -",
+		"reactor biller 14 1 1s 0 0 paused - -",
+		"reactor list 15 2 1s 0 0 frozen - -",
+		"",
+		"NAME OLDEST OLDEST_AT FULL_SHARDS FULL_SINCE WAITING WAITING_SINCE UNKNOWN_SENDS UNKNOWN_SINCE OPERATOR_SKIPS",
+		"list p1 " + when + " 1 " + when + " 2 " + when + " 3 " + when + " 4",
+		"",
+		"OPERATION ID STAGE NUMBER VIEW GROUPS BEGUN_AT",
+		"view_switch s1 prepared 7 list - " + when,
+		"group_handover h1 frozen 8 - mail,stock " + when,
+		"",
+		"LEDGER STATE ID REACTORS",
+		"timers other ledger-1 -",
+		"work ready ledger-2 mail,stock",
+		"",
+		"audit: stale, last success " + when + ", valid until " + when,
 		"scheduled commands overdue: 2",
 	}
 	if got := lines(stdout); strings.Join(got, "\n") != strings.Join(want, "\n") {
@@ -582,12 +641,22 @@ func TestRequestsListsTheRequests(t *testing.T) {
 		t.Fatalf("exit code %d: %s", code, stderr)
 	}
 	want := []string{
-		"ID KIND NAME POSITION HANDLER_VERSION OPERATION ACTOR REQUESTED_AT ERROR",
-		"2 skip_failed mailer 1:7 - omit-1 ops 2026-10-18T01:02:03Z bad amount",
-		"1 handler_version ledger - 0 - - 2026-10-18T01:02:03Z -",
+		"ID KIND NAME POSITION HANDLER_VERSION OPERATION STAGE ACTOR REQUESTED_AT ERROR",
+		"2 skip_failed mailer 1:7 - omit-1 - ops 2026-10-18T01:02:03Z bad amount",
+		"1 handler_version ledger - 0 - - - 2026-10-18T01:02:03Z -",
+		"0 view_switch list - - s1 cut - 2026-10-18T01:02:03Z -",
 	}
 	if got := lines(stdout); strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Errorf("stdout =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+func TestRequestsSelectsAPage(t *testing.T) {
+	t.Parallel()
+	addr := serve(t, &fakeAdmin{})
+	code, stdout, stderr := urdr(t, "--addr", addr, "requests", "--operation", "omit-1", "--before", "9", "--since", "2026-10-18T01:02:03Z", "--until", "2026-10-18T02:02:03Z")
+	if got := lines(stdout); code != 0 || len(got) != 2 || got[1] != "--before 7" {
+		t.Errorf("exit code %d: %q, %s", code, got, stderr)
 	}
 }
 

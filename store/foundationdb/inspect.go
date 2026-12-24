@@ -66,7 +66,7 @@ func (g *gateway) SubscriberProgress(ctx context.Context, names []string) ([]urd
 		for i, name := range names {
 			var acked uint64
 			var parked int
-			var lag time.Duration
+			var standing cellstate.Standing
 			halted, paused, unplaced := false, false, false
 			var version uint64
 			missing := false
@@ -80,27 +80,40 @@ func (g *gateway) SubscriberProgress(ctx context.Context, names []string) ([]urd
 					continue
 				}
 				paused = paused || l.Paused
+				standing.Frozen = standing.Frozen || l.Frozen
 				unplaced = unplaced || !l.placed()
 				acked += l.Checkpoint
+				streams := 0
 				if l.Parked > 0 {
-					streams, held, oldest, err := g.held(tx, j, name, l, nil)
+					parks, err := g.parks(tx, j, g.parkRows(tx, j, name))
 					if err != nil {
 						return nil, err
 					}
+					held, err := g.held(tx, j, parks, l, standing.Event)
+					if err != nil {
+						return nil, err
+					}
+					streams = parks.Len()
 					parked += streams
 					acked -= held
-					if streams > 0 {
-						lag = max(lag, time.Since(oldest))
-					}
+					standing.Parks(parks)
 				}
-				if l.Checkpoint < counts[j] {
-					first, err := g.stampedPage(tx, j, l.Position, 1, false)
+				standing.Lane(l.Lane, streams)
+				if l.Failed {
+					entries, err := g.readState(tx, j, []string{cellstate.Failing(name)})
 					if err != nil {
 						return nil, err
 					}
-					if at := first[0].GetRecordedMicros(); at > 0 {
-						lag = max(lag, time.Since(time.UnixMicro(at)))
+					if err := standing.Failure(entries[0]); err != nil {
+						return nil, err
 					}
+				}
+				first, err := g.firstUnread(tx, j, l, counts[j])
+				if err != nil {
+					return nil, err
+				}
+				if first != nil {
+					standing.Event(first.GetPosition(), time.UnixMicro(first.GetRecordedMicros()))
 				}
 			}
 			if missing {
@@ -124,9 +137,9 @@ func (g *gateway) SubscriberProgress(ctx context.Context, names []string) ([]urd
 				Source:      g.source,
 				Name:        name,
 				TotalEvents: total,
-				Behind:      behind, Lag: lag,
+				Behind:      behind, Lag: standing.Lag(),
 				Stopped: halted, Paused: paused, Parked: parked,
-				HandlerVersion: version,
+				HandlerVersion: version, Outstanding: urdr.Outstanding(standing),
 			}
 			switch {
 			case halted:
@@ -152,9 +165,9 @@ type ShardProgress struct {
 	RecordedMicros   int64
 }
 
-func (s *ShardProgress) pending(r *v.ClusterRecord) {
-	if s.Oldest == "" || s.RecordedMicros > r.GetRecordedMicros() {
-		s.Oldest, s.RecordedMicros = r.GetPosition(), r.GetRecordedMicros()
+func (s *ShardProgress) pending(position string, at time.Time) {
+	if s.Oldest == "" || s.RecordedMicros > at.UnixMicro() {
+		s.Oldest, s.RecordedMicros = position, at.UnixMicro()
 	}
 }
 
@@ -181,7 +194,11 @@ func (g *gateway) Progress(ctx context.Context, name string) ([]ShardProgress, e
 			p.Committed, p.Acked = n, l.Checkpoint
 			p.Blocked = !l.placed() || l.Active != nil || l.Failed || len(l.Effects) != 0
 			if l.Parked > 0 {
-				_, held, _, err := g.held(tx, j, name, l, p.pending)
+				parks, err := g.parks(tx, j, g.parkRows(tx, j, name))
+				if err != nil {
+					return nil, err
+				}
+				held, err := g.held(tx, j, parks, l, p.pending)
 				if err != nil {
 					return nil, err
 				}
@@ -198,7 +215,7 @@ func (g *gateway) Progress(ctx context.Context, name string) ([]ShardProgress, e
 				if len(first) != 1 {
 					return nil, gap()
 				}
-				p.pending(first[0])
+				p.pending(first[0].GetPosition(), time.UnixMicro(first[0].GetRecordedMicros()))
 			}
 		}
 		return &progress, nil

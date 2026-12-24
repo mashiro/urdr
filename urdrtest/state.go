@@ -4,6 +4,7 @@ import (
 	"context"
 	"slices"
 	"strings"
+	"time"
 
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/cellstate"
@@ -107,7 +108,7 @@ func (c *Cluster) applyState(r *v.ApplyStateRequest) (*v.ApplyStateResponse, err
 			delete(c.grants, l.active.id)
 			l.active = nil
 		}
-		c.lanes[k].Lane = delta.Apply(c.lanes[k].Lane)
+		c.lanes[k].Lane = delta.Apply(c.lanes[k].Lane, time.Now())
 	}
 	if c.state[j] == nil {
 		c.state[j] = map[string]*v.StateEntry{}

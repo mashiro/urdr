@@ -8,6 +8,7 @@ import (
 
 	"connectrpc.com/connect/v2"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/timestamppb"
 
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/cellatomic"
@@ -446,8 +447,11 @@ func (s *Service) BeginEmissionChange(ctx context.Context, r *v.BeginEmissionCha
 				Closed: p.closed, ClosedNamespaces: p.rebuild, OperationNumber: state.GetOperationNumber() + 1, OperationId: id}.Build()
 			op = v.EmissionOperation_builder{Id: id, Number: next.GetOperationNumber(), Stage: v.EmissionOperation_STAGE_CLOSING,
 				ContractId: prepared, Closed: p.closed, Namespaces: p.rebuild, ClaimingTypes: p.claiming,
-				Rebuilt: len(p.claiming) == 0, Draining: p.draining, Groups: p.groups, Version: next.GetVersion()}.Build()
+				Rebuilt: len(p.claiming) == 0, Draining: p.draining, Groups: p.groups, Version: next.GetVersion(), BegunAt: timestamppb.Now()}.Build()
 			if err := save(tx, operationKey+id, op); err != nil {
+				return err
+			}
+			if err := recordChange(tx, op, v.RunningOperation_STAGE_UNSPECIFIED, r.GetActor()); err != nil {
 				return err
 			}
 			return install(tx, next)
@@ -459,7 +463,7 @@ func (s *Service) BeginEmissionChange(ctx context.Context, r *v.BeginEmissionCha
 	// The closure has committed. A slow writer is before the cut, or its
 	// transaction conflicts with the closure.
 	if op.GetStage() == v.EmissionOperation_STAGE_CLOSING {
-		op, err = s.stage(ctx, v.EmissionStage_builder{SourceEpoch: r.GetSourceEpoch(), OperationId: id, Number: op.GetNumber()}.Build(),
+		op, err = s.stage(ctx, v.EmissionStage_builder{SourceEpoch: r.GetSourceEpoch(), OperationId: id, Number: op.GetNumber(), Actor: r.GetActor()}.Build(),
 			func(tx Tx, _ *v.EmissionState, op *v.EmissionOperation) error {
 				if op.GetStage() != v.EmissionOperation_STAGE_CLOSING {
 					return nil
@@ -550,8 +554,9 @@ func running(op *v.EmissionOperation) bool {
 	return false
 }
 
-// stage runs fn on an operation after comparing the epoch, ID and number. A
-// late request of another operation changes nothing.
+// stage runs fn on an operation after comparing the epoch, ID and number, and
+// records a stage that fn stored. A late request of another operation changes
+// nothing.
 func (s *Service) stage(ctx context.Context, at *v.EmissionStage, fn func(Tx, *v.EmissionState, *v.EmissionOperation) error) (*v.EmissionOperation, error) {
 	if err := s.checkEpoch(at.GetSourceEpoch()); err != nil {
 		return nil, err
@@ -574,7 +579,11 @@ func (s *Service) stage(ctx context.Context, at *v.EmissionStage, fn func(Tx, *v
 		if !found || op.GetNumber() != at.GetNumber() {
 			return conflict("there is no operation %q with the number %d", at.GetOperationId(), at.GetNumber())
 		}
-		return fn(tx, state, op)
+		before := ChangeStage(op)
+		if err := fn(tx, state, op); err != nil {
+			return err
+		}
+		return recordChange(tx, op, before, at.GetActor())
 	})
 	if err != nil {
 		return nil, err

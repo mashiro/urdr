@@ -83,7 +83,7 @@ func checkGiveUp(t *testing.T, c urdr.Cell) {
 	}
 	var r cellstate.Request
 	history := p.entries("request/")
-	if err := cellstate.Decode(history[len(history)-1], &r); err != nil {
+	if err := cellstate.Decode(history[0], &r); err != nil {
 		t.Fatal(err)
 	}
 	if r.Kind != cellstate.RequestSkipFailed || r.Name != p.sub || r.Position != p.at[a][0] || r.Actor != "urdr" || r.Error != "broken" {

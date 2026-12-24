@@ -723,8 +723,8 @@ func (tx TimerTx) decide(n *v.TimerName, d *v.TimerDecision) (*v.ChangeTimerResp
 		return nil, nil, err
 	}
 	waits, firing := state.waits(operation), state.firing.found()
-	log := func(kind RequestKind) change {
-		return audit(tx.Shard, Request{Kind: kind, Name: operation, Actor: d.GetActor(), Evidence: d.GetEvidence()})
+	log := func(kind RequestKind) []change {
+		return audit(tx.Shard, Request{Kind: kind, Name: operation, Operation: operation, Actor: d.GetActor(), Evidence: d.GetEvidence()})
 	}
 	if b := state.booking.value; d.GetKind() == v.TimerDecision_KIND_REBOOK && b.State == v.TimerBooking_STATE_REBOOKED {
 		return v.ChangeTimerResponse_builder{OperationId: b.Successor}.Build(), nil, nil
@@ -737,7 +737,7 @@ func (tx TimerTx) decide(n *v.TimerName, d *v.TimerDecision) (*v.ChangeTimerResp
 		if err != nil {
 			return nil, nil, err
 		}
-		return v.ChangeTimerResponse_builder{OperationId: successor}.Build(), append(changes, log(RequestRebook)), nil
+		return v.ChangeTimerResponse_builder{OperationId: successor}.Build(), append(changes, log(RequestRebook)...), nil
 	}
 	if !waits && !firing {
 		return nil, nil, connect.Errorf(connect.CodeNotFound, "no command is scheduled with the key %q", operation)
@@ -754,7 +754,7 @@ func (tx TimerTx) decide(n *v.TimerName, d *v.TimerDecision) (*v.ChangeTimerResp
 		if err := state.next(n); err != nil {
 			return nil, nil, err
 		}
-		changes = append(changes, state.name.put(), log(RequestUnschedule))
+		changes = append(append(changes, state.name.put()), log(RequestUnschedule)...)
 		if state.booking.found() {
 			state.booking.value.State, state.booking.value.Generation = v.TimerBooking_STATE_CANCELED, state.name.value.Generation
 			state.booking.value.Ledger = tx.notes.ledger
@@ -767,12 +767,12 @@ func (tx TimerTx) decide(n *v.TimerName, d *v.TimerDecision) (*v.ChangeTimerResp
 		}
 		tx.canceled(state.firing.value, state.origin())
 		state.booking.value.Ledger = tx.notes.ledger
-		return out, append(state.finish(v.TimerBooking_STATE_GIVEN_UP), log(RequestGiveUpFiring)), nil
+		return out, append(state.finish(v.TimerBooking_STATE_GIVEN_UP), log(RequestGiveUpFiring)...), nil
 	case v.TimerDecision_KIND_LINK:
 		if !firing || !held {
 			return nil, nil, refused("only a committed firing from before a restore can be closed with its decision")
 		}
-		return out, append(state.finish(v.TimerBooking_STATE_FIRED), log(RequestRebook)), nil
+		return out, append(state.finish(v.TimerBooking_STATE_FIRED), log(RequestRebook)...), nil
 	case v.TimerDecision_KIND_REBOOK:
 		if !held {
 			return nil, nil, refused("the command is not from before a restore")
@@ -782,7 +782,7 @@ func (tx TimerTx) decide(n *v.TimerName, d *v.TimerDecision) (*v.ChangeTimerResp
 			return nil, nil, err
 		}
 		out.SetOperationId(successor)
-		return out, append(changes, log(RequestRebook)), nil
+		return out, append(changes, log(RequestRebook)...), nil
 	case v.TimerDecision_KIND_UNSPECIFIED:
 	}
 	return nil, nil, connect.NewError(connect.CodeInvalidArgument, "invalid timer decision")

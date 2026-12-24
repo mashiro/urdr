@@ -538,6 +538,7 @@ func (c *Cluster) PullDelivery(ctx context.Context, req *v1.PullDeliveryRequest)
 			continue
 		}
 		l.shardTurn = false
+		l.Lane = l.Limited(req.GetMaxParked(), now)
 		var recs []*v1.ClusterRecord
 		var end uint64
 		for {
@@ -863,27 +864,29 @@ func (c *Cluster) SubscriberProgress(ctx context.Context, subscribers []string) 
 	for i, sub := range subscribers {
 		var acked uint64
 		var parked int
-		var lag time.Duration
+		var standing cellstate.Standing
 		paused := c.paused(sub)
 		for j := range c.shards {
 			var checkpoint uint64
 			if l := c.lanes[laneKey{subscriber: sub, shard: j}]; l != nil {
 				acked += l.ack
 				checkpoint = l.ack
-				if l.Parked > 0 {
-					parked += l.Parked
-					held, oldest, err := c.held(sub, j)
-					if err != nil {
-						return nil, err
-					}
-					acked -= held
-					lag = max(lag, time.Since(oldest))
+				parks, err := c.parks(sub, j)
+				if err != nil {
+					return nil, err
+				}
+				parked += l.Parked
+				acked -= c.held(sub, j, parks, standing.Event)
+				standing.Lane(l.Lane, l.Parked)
+				standing.Frozen = standing.Frozen || l.frozen
+				standing.Parks(parks)
+				if err := standing.Failure(c.state[int32(j)][cellstate.Failing(sub)]); err != nil {
+					return nil, err
 				}
 			}
-			if checkpoint < uint64(len(c.logs[j])) {
-				if at := c.logs[j][checkpoint].GetRecordedMicros(); at > 0 {
-					lag = max(lag, time.Since(time.UnixMicro(at)))
-				}
+			unread := c.logs[j][checkpoint:]
+			if i := slices.IndexFunc(unread, (*v1.ClusterRecord).HasEvent); i >= 0 {
+				standing.Event(unread[i].GetPosition(), time.UnixMicro(unread[i].GetRecordedMicros()))
 			}
 		}
 		var behind uint64
@@ -894,8 +897,8 @@ func (c *Cluster) SubscriberProgress(ctx context.Context, subscribers []string) 
 			Source:      c.source,
 			Name:        sub,
 			TotalEvents: total,
-			Behind:      behind, Lag: lag, Paused: paused, Parked: parked,
-			HandlerVersion: c.handlerVersion(sub),
+			Behind:      behind, Lag: standing.Lag(), Paused: paused, Parked: parked,
+			HandlerVersion: c.handlerVersion(sub), Outstanding: urdr.Outstanding(standing),
 		}
 	}
 	return out, nil
@@ -1034,7 +1037,7 @@ func (c *Cluster) PauseSubscriber(ctx context.Context, r *v1.PauseSubscriberRequ
 		return nil, connect.NewError(connect.CodeFailedPrecondition, "subscriber already in requested state")
 	}
 	marker := cellstate.Marker{Paused: paused, HandlerVersion: c.handlerVersion(sub)}
-	if _, err := c.applyState(cellstate.Mark(sub, marker, cellstate.PauseAudit(sub, r.GetActor(), paused))); err != nil {
+	if _, err := c.applyState(cellstate.Mark(sub, marker, cellstate.PauseAudit(sub, r.GetActor(), paused)...)); err != nil {
 		return nil, err
 	}
 	for j := range c.logs {
@@ -1064,7 +1067,7 @@ func (c *Cluster) SetHandlerVersion(ctx context.Context, r *v1.SetHandlerVersion
 	if !c.started(sub) || c.handlerVersion(sub) == version {
 		return nil, cellstate.VersionUnchanged()
 	}
-	if err := c.moveVersion(sub, version, cellstate.VersionAudit(sub, r.GetActor(), version)); err != nil {
+	if err := c.moveVersion(sub, version, cellstate.VersionAudit(sub, r.GetActor(), version)...); err != nil {
 		return nil, err
 	}
 	return &v1.SetHandlerVersionResponse{}, nil

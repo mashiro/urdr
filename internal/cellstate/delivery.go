@@ -55,6 +55,10 @@ type Failure struct {
 	// not passed yet. A shard can have several: after a skip it can fail on
 	// an earlier event, of a stream that was parked before.
 	Skipped []string `json:",omitempty"`
+	// ByOperator holds the ones among Skipped that an operator skipped. A worker
+	// gave up on the others, or their update turned out to be applied, or another
+	// subscriber skipped them.
+	ByOperator []string `json:",omitempty"`
 	// Stream has unread events from version Next. Without an Error it is
 	// catching up.
 	Stream store.StreamRef `json:",omitzero"`
@@ -168,9 +172,15 @@ func (f Failure) active(generation uint64) bool {
 // skips reports whether the event at pos was skipped.
 func (f Failure) skips(pos string) bool { return slices.Contains(f.Skipped, pos) }
 
-func (f *Failure) markSkipped() {
+func (f *Failure) markSkipped(actor string) {
 	f.Skipped, f.Stopped, f.RetryAt = append(f.Skipped, f.Position), false, f.UpdatedAt
+	if actor != GiveUpActor {
+		f.ByOperator = append(f.ByOperator, f.Position)
+	}
 }
+
+// GiveUpActor is the actor of a skip that no operator asked for.
+const GiveUpActor = "urdr"
 
 // SkipFailure implements the call of a Cell that keeps its failures here. The
 // next grant goes on after the event. The Cell has refused a position that it
@@ -206,11 +216,12 @@ func skip(ctx context.Context, c Storage, r *v.SkipFailureRequest, op *actionSki
 			if err := op.prepare(ctx, f); err != nil {
 				return nil, err
 			}
+			request.Operation = op.record.Operation
 		}
 		// The Cell recorded the failure, so by its clock that time has passed. The
 		// clock here can be ahead.
-		f.markSkipped()
-		changes := []*v.StateChange{Put(entry.GetKey(), f, int64(entry.GetVersion())), request.record()}
+		f.markSkipped(r.GetActor())
+		changes := append([]*v.StateChange{Put(entry.GetKey(), f, int64(entry.GetVersion()))}, request.records()...)
 		if op != nil {
 			changes = append(changes, Put(op.key(), op.record, 0))
 		}

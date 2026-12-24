@@ -2,16 +2,19 @@ package cellstate
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"connectrpc.com/connect/v2"
+	"google.golang.org/protobuf/proto"
+
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/cellatomic"
 	"github.com/mashiro/urdr/store"
@@ -34,15 +37,22 @@ const (
 	RequestHandlerVersion RequestKind = "handler_version"
 	// RequestReconcileSend records what a destination decided about a send.
 	RequestReconcileSend RequestKind = "reconcile_send"
+	// The operations of several stages have a request for each stage.
+	RequestEmissionChange RequestKind = "emission_change"
+	RequestGroupHandover  RequestKind = "group_handover"
+	RequestViewSwitch     RequestKind = "view_switch"
 )
 
 // Request is what an operator did, as recorded when it was done.
 type Request struct {
-	ID                uint64
-	Kind              RequestKind
-	OmissionOperation string `json:",omitempty"`
-	Name              string
-	Position          string
+	ID   uint64
+	Kind RequestKind
+	// Operation is the operation that the request belongs to, if it has an ID.
+	Operation string `json:",omitempty"`
+	// Stage is the name of the stage that the operation reached.
+	Stage    string `json:",omitempty"`
+	Name     string
+	Position string
 	// Error is what a skipped event failed with.
 	Error string `json:",omitempty"`
 	// Evidence is why a RequestRebook is safe, as the operator said, or the
@@ -56,9 +66,12 @@ type Request struct {
 
 // RequestFilter selects operator requests.
 type RequestFilter struct {
-	Name   string
+	Name, Operation string
+	// Before is the ID of the request after which to go on, or zero.
 	Before uint64
-	Limit  int
+	// Since and Until bound the time of the requests. Until is exclusive.
+	Since, Until time.Time
+	Limit        uint32
 }
 
 // The low ten bits of the ID of a request hold its shard. More shards need more
@@ -68,18 +81,40 @@ const _ = uint(1<<10 - store.MaxShards)
 // stamped dates a request for shard j.
 func (r Request) stamped(j int) Request {
 	r.RequestedAt = time.Now().UTC()
-	r.ID = uint64(r.RequestedAt.UnixNano())&^1023 | uint64(j)
+	r.ID = requestID(r.RequestedAt, j)
 	return r
 }
 
-func (r Request) key() string { return fmt.Sprintf("request/%020d/%020d", r.ID>>10, r.ID) }
+func requestID(at time.Time, shard int) uint64 { return uint64(at.UnixNano())&^1023 | uint64(shard) }
 
-// record stores a stamped request. Conditional creation rejects a clock
+// Every request has an entry under each of these that applies to it. The entries
+// of one prefix are in order, the newest first.
+const (
+	requestPrefix     = "request/"
+	requestOfPrefix   = "request-of/" // and the name
+	requestByOpPrefix = "request-op/" // and the operation
+)
+
+func requestOrder(id uint64) string { return fmt.Sprintf("%020d", math.MaxUint64-id) }
+
+func (r Request) key() string { return requestPrefix + requestOrder(r.ID) }
+
+// records stores a stamped request. Conditional creation rejects a clock
 // collision without overwriting another operator's entry.
-func (r Request) record() *v.StateChange { return Put(r.key(), r, 0) }
+func (r Request) records() []*v.StateChange {
+	order := requestOrder(r.ID)
+	out := []*v.StateChange{Put(r.key(), r, 0)}
+	if r.Name != "" {
+		out = append(out, Put(requestOfPrefix+Component(r.Name)+"/"+order, r, 0))
+	}
+	if r.Operation != "" {
+		out = append(out, Put(requestByOpPrefix+Component(r.Operation)+"/"+order, r, 0))
+	}
+	return out
+}
 
 // audit records what an operator did in the transaction that did it.
-func audit(j int, r Request) *v.StateChange { return r.stamped(j).record() }
+func audit(j int, r Request) []*v.StateChange { return r.stamped(j).records() }
 
 // GenerationKey identifies the sole invalidation marker on shard zero.
 func GenerationKey(name string) string { return GenerationPrefix + Component(name) }
@@ -112,7 +147,7 @@ func Mark(name string, m Marker, audits ...*v.StateChange) *v.ApplyStateRequest 
 }
 
 // PauseAudit records who paused or resumed a subscriber.
-func PauseAudit(name, actor string, paused bool) *v.StateChange {
+func PauseAudit(name, actor string, paused bool) []*v.StateChange {
 	kind := RequestResume
 	if paused {
 		kind = RequestPause
@@ -122,14 +157,42 @@ func PauseAudit(name, actor string, paused bool) *v.StateChange {
 
 // PauseAudits records one operator action that paused several subscribers.
 func PauseAudits(actor string, names ...string) []*v.StateChange {
-	r := Request{Kind: RequestPause, Actor: actor}.stamped(0)
-	out := make([]*v.StateChange, len(names))
-	for i, name := range names {
-		r.Name = name
-		out[i] = r.record()
-		r.ID += 1024
+	return Request{Kind: RequestPause, Actor: actor}.each(time.Now().UTC(), names)
+}
+
+// step is the least time between two requests on one shard.
+const step = 1024 * time.Nanosecond
+
+// each records the request on shard zero for every target, one step apart.
+func (r Request) each(at time.Time, targets []string) []*v.StateChange {
+	var out []*v.StateChange
+	for _, name := range targets {
+		r.Name, r.RequestedAt, r.ID = name, at, requestID(at, 0)
+		out = append(out, r.records()...)
+		at = at.Add(step)
 	}
 	return out
+}
+
+// LatestStage is the prefix of the requests of an operation. The first entry is
+// the newest one.
+func LatestStage(operation string) string { return requestByOpPrefix + Component(operation) + "/" }
+
+// StageAudits records that an operation reached a stage, once for each target.
+// They come after the latest request of the operation, whatever the clock says,
+// so that the history has the stages in their order.
+func StageAudits(latest []*v.StateEntry, r Request, targets ...string) ([]*v.StateChange, error) {
+	at := time.Now().UTC()
+	if len(latest) > 0 {
+		var last Request
+		if err := Decode(latest[0], &last); err != nil {
+			return nil, err
+		}
+		if next := last.RequestedAt.Add(step); at.Before(next) {
+			at = next
+		}
+	}
+	return r.each(at, targets), nil
 }
 
 // skipRequest tells who gave up on a failed event of a shard, and why it failed.
@@ -138,7 +201,7 @@ func skipRequest(j int, name string, f Failure, actor string) Request {
 }
 
 // VersionAudit records who moved a subscriber to a handler version.
-func VersionAudit(name, actor string, version uint64) *v.StateChange {
+func VersionAudit(name, actor string, version uint64) []*v.StateChange {
 	return audit(0, Request{Kind: RequestHandlerVersion, Name: name, Actor: actor, HandlerVersion: version})
 }
 
@@ -206,14 +269,10 @@ func CheckSubscriber(marker, contract *v.StateEntry, r *v.ApplyStateRequest, res
 // serializes the skip with the first reservation of an external send.
 func authorizeSkip(g *v.GroupContract, r *v.ApplyStateRequest, current map[string]*v.StateEntry, changes map[string]DeliveryChange) error {
 	name := r.GetSubscriber()
-	count := 2
-	if g.GetSkipLedger() != "" {
-		count++
-	}
-	if g == nil || g.GetView() || len(r.GetChanges()) != count {
+	if g == nil || g.GetView() || len(r.GetChanges()) < 2 {
 		return ProtectedGroup()
 	}
-	change, history := r.GetChanges()[0], r.GetChanges()[1]
+	change, history := r.GetChanges()[0], r.GetChanges()[1:]
 	key := change.GetKey()
 	old := current[key]
 	if old.GetVersion() == 0 || change.GetIfVersion() != int64(old.GetVersion()) {
@@ -231,17 +290,24 @@ func authorizeSkip(g *v.GroupContract, r *v.ApplyStateRequest, current map[strin
 		return ProtectedGroup()
 	}
 	var audit Request
-	if err := json.Unmarshal(history.GetValue(), &audit); err != nil ||
-		audit.Kind != RequestSkipFailed || audit.Name != name || audit.Position != f.Position ||
-		audit.Error != f.Error || history.GetKey() != audit.key() ||
-		history.GetIfVersion() != 0 || history.GetDelete() {
+	if err := json.Unmarshal(history[0].GetValue(), &audit); err != nil ||
+		audit.Kind != RequestSkipFailed || audit.Name != name || audit.Position != f.Position || audit.Error != f.Error {
 		return ProtectedGroup()
 	}
-	if g.GetSkipLedger() != "" && !validSkipDecision(r, f, audit, ids) {
+	if g.GetSkipLedger() != "" {
+		last := len(history) - 1
+		if last == 0 || !validSkipDecision(r, history[last], f, audit, ids) {
+			return ProtectedGroup()
+		}
+		history = history[:last]
+	} else if audit.Operation != "" {
+		return ProtectedGroup()
+	}
+	if !slices.EqualFunc(history, audit.records(), func(a, b *v.StateChange) bool { return proto.Equal(a, b) }) {
 		return ProtectedGroup()
 	}
 	f.Generation = r.GetGeneration()
-	f.markSkipped()
+	f.markSkipped(audit.Actor)
 	if change.GetDelete() || !bytes.Equal(change.GetValue(), Put(key, f, Any).GetValue()) {
 		return ProtectedGroup()
 	}
@@ -285,28 +351,120 @@ func ViewNotStarted(name, view string) error {
 // ViewNotStarted. Another process may start what is missing.
 func WaitsForSource(err error) bool { return cellatomic.HasReason(err, sourceNotStartedReason) }
 
-// Requests lists matching requests newest first.
-func Requests(ctx context.Context, c Storage, f RequestFilter) ([]Request, error) {
-	var out []Request
-	for j := range c.Shards() {
-		err := Walk(ctx, c, j, "request/", func(e *v.StateEntry) error {
-			var r Request
-			if err := Decode(e, &r); err != nil {
-				return err
-			}
-			if f.Name != "" && f.Name != r.Name || f.Before != 0 && r.ID >= f.Before {
-				return nil
-			}
-			out = append(out, r)
-			return nil
-		})
+// prefix is where all requests are that the filter can select.
+func (f RequestFilter) prefix() string {
+	switch {
+	case f.Operation != "":
+		return requestByOpPrefix + Component(f.Operation) + "/"
+	case f.Name != "":
+		return requestOfPrefix + Component(f.Name) + "/"
+	}
+	return requestPrefix
+}
+
+func (f RequestFilter) selects(r Request) bool {
+	return (f.Name == "" || f.Name == r.Name) && (f.Since.IsZero() || !r.RequestedAt.Before(f.Since)) &&
+		(f.Until.IsZero() || r.RequestedAt.Before(f.Until))
+}
+
+// requestTail reads the requests of one shard, the newest first.
+type requestTail struct {
+	shard         int
+	prefix, after string
+	entries       []*v.StateEntry
+	head          Request // The first of entries.
+	done          bool
+}
+
+// fill reads the next entries when none is left.
+func (q *requestTail) fill(ctx context.Context, c Storage, limit int) error {
+	if len(q.entries) == 0 && !q.done {
+		entries, err := Scan(ctx, c, q.shard, q.prefix, q.after, limit)
 		if err != nil {
-			return nil, err
+			return err
+		}
+		q.entries, q.done = entries, len(entries) < limit
+	}
+	if len(q.entries) == 0 {
+		return nil
+	}
+	e := q.entries[0]
+	q.head = Request{}
+	if err := Decode(e, &q.head); err != nil {
+		return err
+	}
+	if e.GetKey() != q.prefix+requestOrder(q.head.ID) || e.GetKey() <= q.after {
+		return connect.NewError(connect.CodeDataLoss, "invalid operator request")
+	}
+	return nil
+}
+
+// Requests returns a page of the matching requests, the newest first, and what
+// to pass as Before for the next one. That is zero on the last page. A page
+// reads every shard, but of each shard little more than the page needs.
+func Requests(ctx context.Context, c Storage, f RequestFilter) ([]Request, uint64, error) {
+	if f.Limit > 1000 {
+		return nil, 0, connect.NewError(connect.CodeInvalidArgument, "request at most 1000 requests")
+	}
+	page := newPage(f.Limit)
+	before := f.Before
+	if !f.Until.IsZero() {
+		// The ID of a request has its time with less precision.
+		if end := requestID(f.Until, 0) + 1024; before == 0 || end < before {
+			before = end
 		}
 	}
-	slices.SortFunc(out, func(a, b Request) int { return cmp.Compare(b.ID, a.ID) })
-	if f.Limit > 0 && len(out) > f.Limit {
-		out = out[:f.Limit]
+	var since uint64
+	if !f.Since.IsZero() {
+		since = requestID(f.Since, 0)
 	}
-	return out, nil
+	limit := min(scanSize, page.left/c.Shards()+2)
+	tails := make([]*requestTail, c.Shards())
+	for j := range tails {
+		tails[j] = &requestTail{shard: j, prefix: f.prefix()}
+		if before != 0 {
+			tails[j].after = tails[j].prefix + requestOrder(before)
+		}
+	}
+	if err := eachTail(tails, func(q *requestTail) error { return q.fill(ctx, c, limit) }); err != nil {
+		return nil, 0, err
+	}
+	var out []Request
+	for {
+		var first *requestTail
+		for _, q := range tails {
+			if len(q.entries) > 0 && q.head.ID >= since && (first == nil || q.head.ID > first.head.ID) {
+				first = q
+			}
+		}
+		if first == nil {
+			return out, 0, nil
+		}
+		if f.selects(first.head) {
+			if !page.add(first.entries[0]) {
+				return out, out[len(out)-1].ID, nil
+			}
+			out = append(out, first.head)
+		}
+		first.after, first.entries = first.entries[0].GetKey(), first.entries[1:]
+		if err := first.fill(ctx, c, limit); err != nil {
+			return nil, 0, err
+		}
+	}
+}
+
+// eachTail starts the reads of a few shards at a time.
+func eachTail(tails []*requestTail, fn func(*requestTail) error) error {
+	n := min(len(tails), 8)
+	errs := make([]error, n)
+	var wg sync.WaitGroup
+	for i := range n {
+		wg.Go(func() {
+			for j := i; j < len(tails) && errs[i] == nil; j += n {
+				errs[i] = fn(tails[j])
+			}
+		})
+	}
+	wg.Wait()
+	return errors.Join(errs...)
 }

@@ -176,7 +176,7 @@ func (c *cell) ReconcileEffect(ctx context.Context, r *v.ReconcileEffectRequest)
 			j, key, change.Record.GetVersion(), change.Record.GetValue(), change.Effects, name, marker); err != nil {
 			return err
 		}
-		return c.db.applyState(ctx, tx, v.ApplyStateRequest_builder{Shard: int32(j), Changes: []*v.StateChange{change.Audit}}.Build())
+		return c.db.applyState(ctx, tx, v.ApplyStateRequest_builder{Shard: int32(j), Changes: change.Audit}.Build())
 	})
 	if err != nil {
 		if connect.CodeOf(err) != connect.CodeUnknown {

@@ -66,6 +66,10 @@ func TestOmittingAFailedUpdate(t *testing.T) {
 				t.Fatal(err)
 			}
 			p.migrated(t)
+			st, err := p.app.Status(ctx)
+			if err != nil || len(st.Ledgers) != 1 || st.Ledgers[0].Kind != urdr.LedgerSkips || st.Ledgers[0].State != urdr.LedgerReady {
+				t.Fatalf("View skip ledger: %+v, %v", st.Ledgers, err)
+			}
 			first := p.put(t, "a", 5)
 			second := p.put(t, "a", 7)
 			stop := run(t, p.app)

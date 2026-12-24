@@ -39,6 +39,7 @@ func (r *Reactor) pinSkips(ctx context.Context, ledger interface {
 		return connect.NewError(connect.CodeInvalidArgument, "invalid skip ledger identity")
 	}
 	r.contract.SetSkipLedger(id)
+	r.skipIdentity = ledger.Identity
 	return nil
 }
 

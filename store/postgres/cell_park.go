@@ -9,7 +9,6 @@ import (
 	"connectrpc.com/connect/v2"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/mashiro/urdr"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/cellatomic"
 	"github.com/mashiro/urdr/internal/cellstate"
@@ -18,6 +17,11 @@ import (
 
 // restartLane retries everything at once, for a new generation.
 const restartLane = `blocked_until=NULL,retry_at=CASE WHEN urdr_grants.parked>0 THEN clock_timestamp() END`
+
+// fullSince is cellstate.Lane.Filled.
+func fullSince(limit, parked string) string {
+	return `CASE WHEN ` + limit + `>0 AND ` + parked + `>=` + limit + ` THEN coalesce(full_since,clock_timestamp()) END`
+}
 
 func readParks(ctx context.Context, db stateReader, j int16, name string) (cellstate.Parks, error) {
 	root := cellstate.ParkedRoot(name)
@@ -150,7 +154,11 @@ func (c *cell) settleGrant(ctx context.Context, r *v.AckRequest) (*v.AckResponse
 		if err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `UPDATE urdr_grants SET checkpoint=$3,grant_id=NULL,end_seq=NULL,expires_at=NULL,catch_up=NULL WHERE name=$1 AND shard=$2`, name, j, through); err != nil || len(changes) == 0 {
+		skips, err := s.OperatorSkips()
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `UPDATE urdr_grants SET checkpoint=$3,grant_id=NULL,end_seq=NULL,expires_at=NULL,catch_up=NULL,operator_skips=operator_skips+$4 WHERE name=$1 AND shard=$2`, name, j, through, skips); err != nil || len(changes) == 0 {
 			return err
 		}
 		return c.db.applyState(ctx, tx, v.ApplyStateRequest_builder{Shard: int32(j), Changes: changes}.Build())
@@ -210,42 +218,30 @@ func holds(ctx context.Context, tx pgx.Tx, name string, key eventKey) (bool, err
 	return parks.Unread(rec.Build()), nil
 }
 
-// addHeld counts the unread events of parked streams and dates the oldest.
-func addHeld(ctx context.Context, tx pgx.Tx, p *urdr.Progress) error {
-	rows, err := tx.Query(ctx, `SELECT shard,checkpoint FROM urdr_grants WHERE name=$1 AND parked>0`, p.Name)
+// addHeld counts the unread events of parked streams, and shows the first of each.
+func (c *cell) addHeld(ctx context.Context, tx pgx.Tx, name string, l *laneStanding, s *cellstate.Standing) error {
+	parks, err := readParks(ctx, tx, l.shard, name)
 	if err != nil {
 		return err
 	}
-	type lane struct {
-		Shard      int16
-		Checkpoint uint64
-	}
-	lanes, err := pgx.CollectRows(rows, pgx.RowToStructByPos[lane])
-	if err != nil {
-		return err
-	}
-	for _, l := range lanes {
-		parks, err := readParks(ctx, tx, l.Shard, p.Name)
-		if err != nil {
-			return err
-		}
-		var types, ids []string
-		var next []int64
-		_ = parks.Each(func(ref store.StreamRef, version uint64) error {
-			types, ids, next = append(types, ref.Type), append(ids, ref.ID), append(next, int64(version))
-			return nil
-		})
-		var n uint64
-		var oldest *time.Time
-		if err := tx.QueryRow(ctx, `SELECT count(*),min(e.recorded_at)
+	s.Parks(parks)
+	var types, ids []string
+	var next []int64
+	_ = parks.Each(func(ref store.StreamRef, version uint64) error {
+		types, ids, next = append(types, ref.Type), append(ids, ref.ID), append(next, int64(version))
+		return nil
+	})
+	var n uint64
+	var oldest *time.Time
+	var seq *uint64
+	if err := tx.QueryRow(ctx, `SELECT count(*),min(e.recorded_at),(array_agg(e.seq ORDER BY e.recorded_at,e.seq))[1]
  FROM unnest($2::text[],$3::text[],$4::int8[]) p(type,id,next) JOIN urdr_events e
- ON e.shard=$1 AND e.stream_type=p.type AND e.stream_id=p.id AND e.version>=p.next AND e.seq<=$5`, l.Shard, types, ids, next, l.Checkpoint).Scan(&n, &oldest); err != nil {
-			return err
-		}
-		p.Behind += n
-		if oldest != nil {
-			p.Lag = max(p.Lag, time.Since(*oldest))
-		}
+ ON e.shard=$1 AND e.stream_type=p.type AND e.stream_id=p.id AND e.version>=p.next AND e.seq<=$5`, l.shard, types, ids, next, l.checkpoint).Scan(&n, &oldest, &seq); err != nil {
+		return err
+	}
+	l.behind += n
+	if seq != nil {
+		s.Event(c.at(l.shard, *seq), *oldest)
 	}
 	return nil
 }

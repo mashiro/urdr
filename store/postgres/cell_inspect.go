@@ -83,3 +83,11 @@ func (c *cell) ReadActivity(ctx context.Context, r *v.ReadActivityRequest) (*v.R
 	}
 	return out.Build(), nil
 }
+
+// ReadAudit reports that this storage needs none.
+func (c *cell) ReadAudit(ctx context.Context, _ *v.ReadAuditRequest) (*v.ReadAuditResponse, error) {
+	if err := c.inEpoch(ctx); err != nil {
+		return nil, err
+	}
+	return v.ReadAuditResponse_builder{Audit: v.AuditStatus_builder{State: v.AuditStatus_STATE_NOT_REQUIRED}.Build()}.Build(), nil
+}

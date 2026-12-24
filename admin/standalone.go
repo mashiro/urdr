@@ -132,8 +132,9 @@ func Standalone(s urdr.Cell, opts ...Option) http.Handler {
 
 // standalone is the application an AdminService reads from its database.
 type standalone struct {
-	cell  urdr.Cell
-	actor string
+	cell    urdr.Cell
+	actor   string
+	ledgers adminsvc.LedgerProbe
 }
 
 var _ adminsvc.CellApp = (*standalone)(nil)
@@ -162,14 +163,14 @@ func (a *standalone) CellStatus(ctx context.Context) (*urdrv1.GetStatusResponse,
 	for _, r := range app.GetReactors() {
 		names = append(names, r.GetName())
 	}
-	st, err := adminsvc.ReadCellStatus(ctx, a.cell, func() ([]adminsvc.Progress, error) {
+	st, err := adminsvc.ReadCellStatus(ctx, a.cell, &a.ledgers, func() ([]adminsvc.Progress, error) {
 		ps, err := a.cell.SubscriberProgress(ctx, names)
 		if err != nil {
 			return nil, err
 		}
 		out := make([]adminsvc.Progress, len(ps))
 		for i, p := range ps {
-			out[i] = adminsvc.Progress{Source: p.Source, Name: p.Name, TotalEvents: p.TotalEvents, Behind: p.Behind, Lag: p.Lag, Paused: p.Paused, Parked: p.Parked, HandlerVersion: p.HandlerVersion}
+			out[i] = adminsvc.Progress{Source: p.Source, Name: p.Name, TotalEvents: p.TotalEvents, Behind: p.Behind, Lag: p.Lag, Paused: p.Paused, Parked: p.Parked, HandlerVersion: p.HandlerVersion, Standing: cellstate.Standing(p.Outstanding)}
 			if p.Stopped {
 				out[i].Halt(p.Err)
 			}

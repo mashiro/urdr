@@ -334,7 +334,7 @@ func testPauseGeneration(t *testing.T, c urdr.Cell, message string) {
 			t.Fatal("old failure still active", f, err)
 		}
 	}
-	ops, err := cellstate.Requests(ctx, c, cellstate.RequestFilter{Name: sub})
+	ops, _, err := cellstate.Requests(ctx, c, cellstate.RequestFilter{Name: sub})
 	if err != nil || len(ops) != 2 || ops[0].Actor != "ops" || ops[0].Kind != cellstate.RequestResume || ops[1].Kind != cellstate.RequestPause {
 		t.Fatal(ops, err)
 	}

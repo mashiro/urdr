@@ -150,7 +150,7 @@ func newLedger(t *testing.T, cell urdr.Cell, generations ...string) *ledgerRelea
 func TestAViewSwitchesWhileItsStreamsGoOn(t *testing.T) {
 	t.Parallel()
 	overBoth(t, func(t *testing.T, cell urdr.Cell) {
-		ctx := awaitCtx(t)
+		ctx := urdr.WithActor(awaitCtx(t), "user:42")
 		r := newLedger(t, cell, "v1", "v2")
 		run(t, r.app)
 		var writers sync.WaitGroup
@@ -211,6 +211,8 @@ func TestAViewSwitchesWhileItsStreamsGoOn(t *testing.T) {
 				t.Error("the finished switch:", err)
 			}
 			wantCode(t, r.views[to].AbortSwitch(ctx, id), connect.CodeFailedPrecondition)
+			wantHistory(t, r.app, urdrv1.RequestKind_REQUEST_KIND_VIEW_SWITCH, id, "ledger", urdrv1.RunningOperation_STAGE_ACTIVATED,
+				urdrv1.RunningOperation_STAGE_PREPARED, urdrv1.RunningOperation_STAGE_CUT, urdrv1.RunningOperation_STAGE_CLOSING)
 		}
 		close(stop)
 		writers.Wait()

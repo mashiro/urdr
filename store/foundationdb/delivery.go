@@ -139,6 +139,7 @@ func halted(raw []byte) lane {
 	return lane{
 		Generation: max(l.Generation, 1), Epoch: l.Epoch, Paused: l.Paused, Frozen: l.Frozen,
 		HandlerVersion: l.HandlerVersion, ContractID: l.ContractID,
+		Lane:   cellstate.Lane{OperatorSkips: l.OperatorSkips},
 		Halted: true, Damaged: raw[:min(len(raw), most)],
 	}
 }
@@ -356,7 +357,7 @@ func (g *gateway) pullDelivery(ctx context.Context, r *v.PullDeliveryRequest, as
 				if parks, err = g.parks(tx.Snapshot(), j, rows); err != nil {
 					return nil, err
 				}
-				l.recount(parks)
+				l.recount(parks, g.clockNow())
 			}
 			now := g.clockNow()
 			fresh, retry := l.Ready(l.Checkpoint < end, now)
@@ -375,6 +376,7 @@ func (g *gateway) pullDelivery(ctx context.Context, r *v.PullDeliveryRequest, as
 				continue
 			}
 			l.ShardTurn = false
+			l.Lane = l.Limited(maxParked, g.clockNow())
 			p, err := g.reserve(tx, name, j, l, end, counter, parks)
 			if err != nil {
 				return nil, err
@@ -668,7 +670,7 @@ func (g *gateway) ack(ctx context.Context, r *v.AckRequest, advance bool) (*v.Pu
 					if parks, e = g.parks(tx.Snapshot(), ticket.Shard, g.parkRows(tx.Snapshot(), ticket.Shard, name)); e != nil {
 						return nil, e
 					}
-					l.recount(parks)
+					l.recount(parks, g.clockNow())
 				}
 				p, e := g.reserve(tx, name, ticket.Shard, l, tail, counter.MustGet(), parks)
 				if e != nil {
@@ -934,7 +936,7 @@ func (g *gateway) PauseSubscriber(ctx context.Context, r *v.PauseSubscriberReque
 			return nil, connect.NewError(connect.CodeFailedPrecondition, "subscriber already in requested state")
 		}
 		marker := cellstate.Marker{Paused: paused, HandlerVersion: lanes[0].HandlerVersion}
-		if err := g.mark(tx, name, lanes, marker, cellstate.PauseAudit(name, r.GetActor(), paused)); err != nil {
+		if err := g.mark(tx, name, lanes, marker, cellstate.PauseAudit(name, r.GetActor(), paused)...); err != nil {
 			return nil, err
 		}
 		g.writeLanes(tx, name, lanes)
@@ -964,7 +966,7 @@ func (g *gateway) SetHandlerVersion(ctx context.Context, r *v.SetHandlerVersionR
 		if !cellstate.Started(s.owners()) || lanes[0].HandlerVersion == version {
 			return nil, cellstate.VersionUnchanged()
 		}
-		if err := g.moveVersion(tx, name, lanes, version, cellstate.VersionAudit(name, r.GetActor(), version)); err != nil {
+		if err := g.moveVersion(tx, name, lanes, version, cellstate.VersionAudit(name, r.GetActor(), version)...); err != nil {
 			return nil, err
 		}
 		g.writeLanes(tx, name, lanes)

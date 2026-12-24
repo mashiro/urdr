@@ -19,6 +19,7 @@ import (
 	"google.golang.org/protobuf/reflect/protoreflect"
 
 	v "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/internal/adminsvc"
 	"github.com/mashiro/urdr/internal/cellatomic"
 	"github.com/mashiro/urdr/internal/cellstate"
 	"github.com/mashiro/urdr/internal/engine"
@@ -40,6 +41,7 @@ type App struct {
 	appenders    map[string]eventAppend
 	commands     map[string]boundCommand
 	reactorNames map[string]bool
+	ledgers      adminsvc.LedgerProbe
 	processors   map[string]bool
 	uniques      map[string]bool
 	reactors     []*Reactor
@@ -131,6 +133,8 @@ func New(cell Cell, opts ...Option) *App {
 	a.extend()
 	a.telemetry = newTelemetry(a.tracerProvider, a.meterProvider)
 
+	a.ledgers.Work = a.workLedger
+	a.ledgers.Skips = a.skipLedger
 	a.observeStatus(a.telemetry.meter)
 	return a
 }

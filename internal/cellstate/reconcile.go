@@ -40,7 +40,7 @@ type StoppedLane struct {
 type ReconciledEffect struct {
 	Record  *v.StateEntry
 	Effects PendingEffects
-	Audit   *v.StateChange
+	Audit   []*v.StateChange
 }
 
 // Reconcile records a decision for the last attempt of an unresolved send. It

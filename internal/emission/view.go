@@ -7,6 +7,7 @@ import (
 
 	"connectrpc.com/connect/v2"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/timestamppb"
 
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/cellatomic"
@@ -38,6 +39,8 @@ const (
 	viewKey     = "view/"
 	switchKey   = "switch/"
 	omissionKey = "omission/"
+	// reservedKey holds a v.OmissionList.
+	reservedKey = "reserved-omissions"
 )
 
 func readView(get Get, view string) (*v.ViewState, error) {
@@ -373,7 +376,7 @@ func (s *Service) BeginViewSwitch(ctx context.Context, r *v.BeginViewSwitchReque
 		return nil, err
 	}
 	if op.GetStage() == v.ViewSwitch_STAGE_CLOSING {
-		op, err = s.switchStage(ctx, v.EmissionStage_builder{SourceEpoch: r.GetSourceEpoch(), OperationId: op.GetId(), Number: op.GetNumber()}.Build(), cutView)
+		op, err = s.switchStage(ctx, v.EmissionStage_builder{SourceEpoch: r.GetSourceEpoch(), OperationId: op.GetId(), Number: op.GetNumber(), Actor: r.GetActor()}.Build(), cutView)
 		if err != nil {
 			return nil, err
 		}
@@ -454,7 +457,7 @@ func (s *Service) closeView(tx Tx, r *v.BeginViewSwitchRequest, op *v.ViewSwitch
 	number := max(state.GetOperationNumber(), r.GetAfterNumber()) + 1
 	_, epoch := s.store.Identity()
 	proto.Merge(op, v.ViewSwitch_builder{Id: r.GetOperationId(), Number: number, Stage: v.ViewSwitch_STAGE_CLOSING, View: r.GetView(), From: r.GetFrom(), To: r.GetTo(),
-		FromGeneration: from.GetGeneration(), ToGeneration: to.GetGeneration(), Rebuild: r.GetRebuild(), Epoch: epoch}.Build())
+		FromGeneration: from.GetGeneration(), ToGeneration: to.GetGeneration(), Rebuild: r.GetRebuild(), Epoch: epoch, BegunAt: timestamppb.Now()}.Build())
 	if err := checkOmissions(tx, view, r.GetTo()); err != nil {
 		return err
 	}
@@ -486,6 +489,9 @@ func (s *Service) closeView(tx Tx, r *v.BeginViewSwitchRequest, op *v.ViewSwitch
 		return err
 	}
 	if err := save(tx, switchKey+op.GetId(), op); err != nil {
+		return err
+	}
+	if err := recordSwitch(tx, op, v.RunningOperation_STAGE_UNSPECIFIED, r.GetActor()); err != nil {
 		return err
 	}
 	return install(tx, v.EmissionState_builder{Version: state.GetVersion() + 1, ContractId: state.GetContractId(), Closed: op.GetClosed(),
@@ -522,7 +528,7 @@ func cutView(tx Tx, op *v.ViewSwitch) error {
 	return save(tx, switchKey+op.GetId(), op)
 }
 
-// switchStage runs fn on an operation after comparing the epoch, ID and number.
+// switchStage is stage for a switch.
 func (s *Service) switchStage(ctx context.Context, at *v.EmissionStage, fn func(Tx, *v.ViewSwitch) error) (*v.ViewSwitch, error) {
 	if err := s.checkEpoch(at.GetSourceEpoch()); err != nil {
 		return nil, err
@@ -543,7 +549,11 @@ func (s *Service) switchStage(ctx context.Context, at *v.EmissionStage, fn func(
 		if !found || op.GetNumber() != at.GetNumber() {
 			return conflict("there is no switch %q with the number %d", at.GetOperationId(), at.GetNumber())
 		}
-		return fn(tx, op)
+		before := SwitchStage(op)
+		if err := fn(tx, op); err != nil {
+			return err
+		}
+		return recordSwitch(tx, op, before, at.GetActor())
 	})
 	if err != nil {
 		return nil, err
@@ -844,6 +854,10 @@ func (s *Service) ReserveOmission(ctx context.Context, r *v.ReserveOmissionReque
 		if err := saveView(tx, view); err != nil {
 			return err
 		}
+		if err := setReserved(tx, want.GetOperationId(), true); err != nil {
+			return err
+		}
+		want.SetBegunAt(timestamppb.Now())
 		return save(tx, omissionKey+want.GetOperationId(), want)
 	})
 	if err != nil {
@@ -876,6 +890,10 @@ func (s *Service) ReleaseOmission(ctx context.Context, r *v.ReleaseOmissionReque
 			if err := saveView(tx, view); err != nil {
 				return err
 			}
+			if err := setReserved(tx, want.GetOperationId(), false); err != nil {
+				return err
+			}
+			want.SetBegunAt(stored.GetBegunAt())
 		}
 		return save(tx, omissionKey+want.GetOperationId(), want)
 	})
@@ -883,6 +901,23 @@ func (s *Service) ReleaseOmission(ctx context.Context, r *v.ReleaseOmissionReque
 		return nil, err
 	}
 	return v.ReleaseOmissionResponse_builder{Omission: out}.Build(), nil
+}
+
+// setReserved keeps the list for ReadOperations, because storage finds a record
+// only by its ID.
+func setReserved(tx Tx, id string, reserved bool) error {
+	list := new(v.OmissionList)
+	if _, err := load(tx.Get, reservedKey, list); err != nil {
+		return err
+	}
+	ids := list.GetOperationIds()
+	if reserved {
+		ids = append(ids, id)
+	} else {
+		ids = slices.DeleteFunc(ids, func(other string) bool { return other == id })
+	}
+	list.SetOperationIds(ids)
+	return save(tx, reservedKey, list)
 }
 
 // omissionsOf returns what a generation omitted, or nil.

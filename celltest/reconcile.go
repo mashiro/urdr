@@ -194,7 +194,7 @@ func checkReconciled(t *testing.T, c urdr.Cell) {
 	if err != nil || progress[0].Behind == 0 || !progress[0].Paused {
 		t.Fatalf("progress %+v, %v, want the event unacknowledged and the Action paused", progress, err)
 	}
-	log, err := cellstate.Requests(ctx, c, cellstate.RequestFilter{Name: s.name})
+	log, _, err := cellstate.Requests(ctx, c, cellstate.RequestFilter{Name: s.name})
 	if err != nil {
 		t.Fatal(err)
 	}

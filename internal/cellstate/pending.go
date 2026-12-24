@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"maps"
 	"math"
+	"time"
 
 	"connectrpc.com/connect/v2"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
@@ -19,6 +20,9 @@ type pendingEvent struct {
 	Stream  store.StreamRef
 	Version uint64
 	Sends   uint64
+	// Since is when the first send of the event began. It stays while any of
+	// them has no decision.
+	Since time.Time
 }
 
 // After returns the index to commit with a changed effect. Only a first
@@ -45,6 +49,9 @@ func (p PendingEffects) After(rec *v.ClusterRecord, result *v.RecordEffectRespon
 	next := maps.Clone(p)
 	if next == nil {
 		next = PendingEffects{}
+	}
+	if e.Sends == 0 {
+		e.Since = time.Now().UTC()
 	}
 	e.Stream, e.Version = recordStream(rec), rec.GetVersion()
 	e.Sends++

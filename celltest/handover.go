@@ -51,6 +51,7 @@ func runHandover(t *testing.T, open func(*testing.T) urdr.Cell) {
 		"waits-end":   checkHandoverWaitsEnd,
 		"waits-add":   checkHandoverWaitsAdd,
 		"waits-view":  checkHandoverWaitsView,
+		"status":      checkHandoverStatus,
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -91,7 +92,7 @@ func replace(name string, g *v.GroupContract, split ...*v.NewGroup) *v.GroupChan
 }
 
 func (e *handoverCell) beginMove(id string, declared *v.EmissionContract, ended []*v.EndedProcessing, changes ...*v.GroupChange) (*v.EmissionOperation, error) {
-	out, err := e.BeginEmissionChange(e.t.Context(), v.BeginEmissionChangeRequest_builder{SourceEpoch: e.epoch, OperationId: id, Declared: declared, Ended: ended, Groups: changes}.Build())
+	out, err := e.BeginEmissionChange(e.t.Context(), v.BeginEmissionChangeRequest_builder{SourceEpoch: e.epoch, OperationId: id, Declared: declared, Ended: ended, Groups: changes, Actor: operator}.Build())
 	if err == nil {
 		e.read()
 	}

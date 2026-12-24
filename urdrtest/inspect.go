@@ -133,3 +133,15 @@ func (c *Cluster) ReadActivity(ctx context.Context, r *v.ReadActivityRequest) (*
 	}
 	return a.Result(total), nil
 }
+
+// ReadAudit reports that this storage needs none.
+func (c *Cluster) ReadAudit(ctx context.Context, _ *v.ReadAuditRequest) (*v.ReadAuditResponse, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if err := c.lock(); err != nil {
+		return nil, err
+	}
+	defer c.mu.Unlock()
+	return v.ReadAuditResponse_builder{Audit: v.AuditStatus_builder{State: v.AuditStatus_STATE_NOT_REQUIRED}.Build()}.Build(), nil
+}

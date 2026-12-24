@@ -43,6 +43,11 @@ func (c *recordedCell) ChangeTimer(ctx context.Context, r *v.ChangeTimerRequest)
 	return c.recorder.ChangeTimer(ctx, c.Cell, r)
 }
 
+// TimerLedger serves the admin service.
+func (c *recordedCell) TimerLedger(ctx context.Context) (string, error) {
+	return c.recorder.Ledger.Identity(ctx)
+}
+
 // RebookLost serves the admin service.
 func (c *recordedCell) RebookLost(ctx context.Context, key, actor, evidence string) (string, error) {
 	return c.recorder.RebookLost(ctx, c.Cell, key, actor, evidence)

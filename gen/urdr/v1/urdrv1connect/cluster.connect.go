@@ -94,6 +94,9 @@ const (
 	// CellInspectServiceReadActivityProcedure is the procedure name of the CellInspectService's
 	// ReadActivity RPC.
 	CellInspectServiceReadActivityProcedure = "/urdr.v1.CellInspectService/ReadActivity"
+	// CellInspectServiceReadAuditProcedure is the procedure name of the CellInspectService's ReadAudit
+	// RPC.
+	CellInspectServiceReadAuditProcedure = "/urdr.v1.CellInspectService/ReadAudit"
 	// CellStateServiceGetStateProcedure is the procedure name of the CellStateService's GetState RPC.
 	CellStateServiceGetStateProcedure = "/urdr.v1.CellStateService/GetState"
 	// CellStateServiceScanStateProcedure is the procedure name of the CellStateService's ScanState RPC.
@@ -913,6 +916,13 @@ var (
 			Procedure:  CellInspectServiceReadActivityProcedure,
 		}
 	})
+	cellInspectServiceReadAuditSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_urdr_v1_cluster_proto.Services().ByName("CellInspectService").Methods().ByName("ReadAudit"),
+			Procedure:  CellInspectServiceReadAuditProcedure,
+		}
+	})
 )
 
 // CellInspectServiceClient is a client for the urdr.v1.CellInspectService service.
@@ -921,6 +931,9 @@ type CellInspectServiceClient interface {
 	ReadLatest(context.Context, *v1.ReadLatestRequest) (*v1.ReadLatestResponse, error)
 	ListStreams(context.Context, *v1.Inspection_ListStreamsRequest) (*v1.Inspection_ListStreamsResponse, error)
 	ReadActivity(context.Context, *v1.ReadActivityRequest) (*v1.ReadActivityResponse, error)
+	// ReadAudit also answers while the audit is missing, has expired or stopped
+	// the Cell.
+	ReadAudit(context.Context, *v1.ReadAuditRequest) (*v1.ReadAuditResponse, error)
 }
 
 // NewCellInspectServiceClient constructs a client for the urdr.v1.CellInspectService service.
@@ -935,6 +948,9 @@ type CellInspectServiceHandler interface {
 	ReadLatest(context.Context, *v1.ReadLatestRequest) (*v1.ReadLatestResponse, error)
 	ListStreams(context.Context, *v1.Inspection_ListStreamsRequest) (*v1.Inspection_ListStreamsResponse, error)
 	ReadActivity(context.Context, *v1.ReadActivityRequest) (*v1.ReadActivityResponse, error)
+	// ReadAudit also answers while the audit is missing, has expired or stopped
+	// the Cell.
+	ReadAudit(context.Context, *v1.ReadAuditRequest) (*v1.ReadAuditResponse, error)
 }
 
 // RegisterCellInspectServiceHandler registers svc as the urdr.v1.CellInspectService implementation
@@ -946,6 +962,7 @@ func RegisterCellInspectServiceHandler(server *connect.Server, svc CellInspectSe
 		connect.Method{Spec: cellInspectServiceReadLatestSpec(), Handler: adapter.readLatest},
 		connect.Method{Spec: cellInspectServiceListStreamsSpec(), Handler: adapter.listStreams},
 		connect.Method{Spec: cellInspectServiceReadActivitySpec(), Handler: adapter.readActivity},
+		connect.Method{Spec: cellInspectServiceReadAuditSpec(), Handler: adapter.readAudit},
 	)
 }
 
@@ -966,6 +983,10 @@ func (UnimplementedCellInspectServiceHandler) ListStreams(context.Context, *v1.I
 
 func (UnimplementedCellInspectServiceHandler) ReadActivity(context.Context, *v1.ReadActivityRequest) (*v1.ReadActivityResponse, error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.CellInspectService.ReadActivity is not implemented")
+}
+
+func (UnimplementedCellInspectServiceHandler) ReadAudit(context.Context, *v1.ReadAuditRequest) (*v1.ReadAuditResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.CellInspectService.ReadAudit is not implemented")
 }
 
 type cellInspectServiceClient struct {
@@ -999,6 +1020,14 @@ func (c *cellInspectServiceClient) ListStreams(ctx context.Context, req *v1.Insp
 func (c *cellInspectServiceClient) ReadActivity(ctx context.Context, req *v1.ReadActivityRequest) (*v1.ReadActivityResponse, error) {
 	var res v1.ReadActivityResponse
 	if err := c.client.CallUnary(ctx, cellInspectServiceReadActivitySpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *cellInspectServiceClient) ReadAudit(ctx context.Context, req *v1.ReadAuditRequest) (*v1.ReadAuditResponse, error) {
+	var res v1.ReadAuditResponse
+	if err := c.client.CallUnary(ctx, cellInspectServiceReadAuditSpec(), req, &res); err != nil {
 		return nil, err
 	}
 	return &res, nil
@@ -1048,6 +1077,18 @@ func (h cellInspectServiceHandler) readActivity(ctx context.Context, _ connect.S
 		return err
 	}
 	res, err := h.svc.ReadActivity(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h cellInspectServiceHandler) readAudit(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.ReadAuditRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.ReadAudit(ctx, &req)
 	if err != nil {
 		return err
 	}

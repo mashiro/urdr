@@ -165,8 +165,16 @@ The [Quint models](../../proofs/README.md) check separate assumptions.
   branch, cancellation or give-up. Check old grants, reservations and unfinished
   administration.
 - [ ] §§8.2, 9.1. [List pending sends](../../internal/cellstate/outstanding.go)
-  by shard and key. Expose other outstanding work, stops and recovery procedures.
-  Bound history reads and account for retained evidence and contention.
+  by shard and key. The [status](../../internal/cellstate/standing.go) has the
+  oldest unresolved event, full parking, waits for a View, unknown sends, passed
+  operator skips, the [age and damage of the audit](../../store/foundationdb/operator.go)
+  and the stage of [running operations](../../internal/emission/operations.go).
+  The [history](../../internal/cellstate/request.go) pages by target, time and
+  operation ID. [Cell tests](../../celltest/outstanding.go) run on all three
+  Cells. Still open: automatic responses (concurrency limits, probes, separation
+  of a destination), emission changes and View switches in the history, erasure
+  and moves of a handler among the running operations, and the size and
+  contention of retained evidence. The console does not show the new values yet.
 
 ## 4. Measurement and acceptance
 

@@ -25,10 +25,11 @@ func (g *gateway) parkRows(tx fdb.ReadTransaction, j int, name string) fdb.Range
 // recount corrects a lane that still counts streams deleted since. Every pull
 // that gets past the lane, and every acknowledgement that takes the next events,
 // has read the entries and calls it.
-func (l *lane) recount(p cellstate.Parks) {
+func (l *lane) recount(p cellstate.Parks, now time.Time) {
 	if l.Parked = p.Len(); l.Parked == 0 {
 		l.RetryAt = time.Time{}
 	}
+	l.Lane = l.Filled(now)
 }
 
 // anyParked looks for one entry. The lane counts at least the streams that are
@@ -160,6 +161,14 @@ func (g *gateway) settle(tx fdb.Transaction, ticket grantToken, l lane, r *v.Ack
 	if err != nil || len(changes) == 0 {
 		return err
 	}
+	skips, err := s.OperatorSkips()
+	if err != nil {
+		return err
+	}
+	if skips > 0 {
+		l.OperatorSkips += skips
+		tx.Set(g.key(j, "lane", ticket.Subscriber), encodeLane(l))
+	}
 	_, err = g.applyState(tx, v.ApplyStateRequest_builder{Shard: int32(j), Changes: changes}.Build())
 	return err
 }
@@ -195,14 +204,10 @@ func (g *gateway) passFailure(tx fdb.Transaction, name string, j int, l *lane) e
 	return nil
 }
 
-// held counts the parked streams and their unread events, and dates the oldest
-// if there is one. The versions of a stream count its events, so a long backlog
+// held counts the unread events of parked streams, and shows the first of each.
+// The versions of a stream count its events, so a long backlog
 // costs a few reads.
-func (g *gateway) held(tx fdb.ReadTransaction, j int, name string, l lane, visit func(*v.ClusterRecord)) (streams int, n uint64, oldest time.Time, err error) {
-	parks, err := g.parks(tx, j, g.parkRows(tx, j, name))
-	if err != nil {
-		return 0, 0, time.Time{}, err
-	}
+func (g *gateway) held(tx fdb.ReadTransaction, j int, parks cellstate.Parks, l lane, show func(string, time.Time)) (n uint64, err error) {
 	err = parks.Each(func(ref store.StreamRef, next uint64) error {
 		last, err := g.lastHeld(tx, j, l, ref, next)
 		if err != nil {
@@ -212,16 +217,31 @@ func (g *gateway) held(tx fdb.ReadTransaction, j int, name string, l lane, visit
 		if err != nil {
 			return err
 		}
-		if visit != nil {
-			visit(first[0])
-		}
-		if at := time.UnixMicro(first[0].GetRecordedMicros()); oldest.IsZero() || at.Before(oldest) {
-			oldest = at
-		}
+		show(first[0].GetPosition(), time.UnixMicro(first[0].GetRecordedMicros()))
 		n += last - next + 1
 		return nil
 	})
-	return parks.Len(), n, oldest, err
+	return n, err
+}
+
+// firstUnread finds the first event after the checkpoint that is not deleted. It
+// gives up after some pages of deleted ones, which the next pull passes.
+func (g *gateway) firstUnread(tx fdb.ReadTransaction, j int, l lane, tail uint64) (*v.ClusterRecord, error) {
+	at, unread := l.Position, tail-l.Checkpoint
+	for _, n := range []uint64{1, 16, widePageSize, widePageSize} {
+		if n = min(n, unread); n == 0 {
+			break
+		}
+		records, err := g.stampedPage(tx, j, at, int(n), false)
+		if err != nil {
+			return nil, err
+		}
+		if i := slices.IndexFunc(records, (*v.ClusterRecord).HasEvent); i >= 0 {
+			return records[i], nil
+		}
+		at, unread = records[len(records)-1].GetPosition(), unread-uint64(len(records))
+	}
+	return nil, nil
 }
 
 // lastHeld finds the last version of a stream that the checkpoint has passed.

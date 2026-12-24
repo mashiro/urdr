@@ -66,6 +66,9 @@ const (
 	// CellEmissionServiceRetireViewProcedure is the procedure name of the CellEmissionService's
 	// RetireView RPC.
 	CellEmissionServiceRetireViewProcedure = "/urdr.v1.CellEmissionService/RetireView"
+	// CellEmissionServiceReadOperationsProcedure is the procedure name of the CellEmissionService's
+	// ReadOperations RPC.
+	CellEmissionServiceReadOperationsProcedure = "/urdr.v1.CellEmissionService/ReadOperations"
 	// CellEmissionServiceReserveOmissionProcedure is the procedure name of the CellEmissionService's
 	// ReserveOmission RPC.
 	CellEmissionServiceReserveOmissionProcedure = "/urdr.v1.CellEmissionService/ReserveOmission"
@@ -200,6 +203,13 @@ var (
 			Procedure:  CellEmissionServiceRetireViewProcedure,
 		}
 	})
+	cellEmissionServiceReadOperationsSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_urdr_v1_emission_proto.Services().ByName("CellEmissionService").Methods().ByName("ReadOperations"),
+			Procedure:  CellEmissionServiceReadOperationsProcedure,
+		}
+	})
 	cellEmissionServiceReserveOmissionSpec = sync.OnceValue(func() connect.Spec {
 		return connect.Spec{
 			StreamType: connect.StreamTypeUnary,
@@ -325,6 +335,8 @@ type CellEmissionServiceClient interface {
 	// RetireView ends a generation for good. FailedPrecondition for the one that
 	// the Actions depend on.
 	RetireView(context.Context, *v1.RetireViewRequest) (*v1.RetireViewResponse, error)
+	// ReadOperations returns the operations that began and have not ended.
+	ReadOperations(context.Context, *v1.ReadOperationsRequest) (*v1.ReadOperationsResponse, error)
 	// ReserveOmission keeps switches and new dependencies of a View out while an
 	// operator rules out one of its updates. FailedPrecondition while a switch
 	// runs, for a generation that is not the serving one, and while an Action
@@ -413,6 +425,8 @@ type CellEmissionServiceHandler interface {
 	// RetireView ends a generation for good. FailedPrecondition for the one that
 	// the Actions depend on.
 	RetireView(context.Context, *v1.RetireViewRequest) (*v1.RetireViewResponse, error)
+	// ReadOperations returns the operations that began and have not ended.
+	ReadOperations(context.Context, *v1.ReadOperationsRequest) (*v1.ReadOperationsResponse, error)
 	// ReserveOmission keeps switches and new dependencies of a View out while an
 	// operator rules out one of its updates. FailedPrecondition while a switch
 	// runs, for a generation that is not the serving one, and while an Action
@@ -468,6 +482,7 @@ func RegisterCellEmissionServiceHandler(server *connect.Server, svc CellEmission
 		connect.Method{Spec: cellEmissionServiceActivateViewSwitchSpec(), Handler: adapter.activateViewSwitch},
 		connect.Method{Spec: cellEmissionServiceAbortViewSwitchSpec(), Handler: adapter.abortViewSwitch},
 		connect.Method{Spec: cellEmissionServiceRetireViewSpec(), Handler: adapter.retireView},
+		connect.Method{Spec: cellEmissionServiceReadOperationsSpec(), Handler: adapter.readOperations},
 		connect.Method{Spec: cellEmissionServiceReserveOmissionSpec(), Handler: adapter.reserveOmission},
 		connect.Method{Spec: cellEmissionServiceReleaseOmissionSpec(), Handler: adapter.releaseOmission},
 		connect.Method{Spec: cellEmissionServiceBeginErasureSpec(), Handler: adapter.beginErasure},
@@ -539,6 +554,10 @@ func (UnimplementedCellEmissionServiceHandler) AbortViewSwitch(context.Context, 
 
 func (UnimplementedCellEmissionServiceHandler) RetireView(context.Context, *v1.RetireViewRequest) (*v1.RetireViewResponse, error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.CellEmissionService.RetireView is not implemented")
+}
+
+func (UnimplementedCellEmissionServiceHandler) ReadOperations(context.Context, *v1.ReadOperationsRequest) (*v1.ReadOperationsResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.CellEmissionService.ReadOperations is not implemented")
 }
 
 func (UnimplementedCellEmissionServiceHandler) ReserveOmission(context.Context, *v1.ReserveOmissionRequest) (*v1.ReserveOmissionResponse, error) {
@@ -696,6 +715,14 @@ func (c *cellEmissionServiceClient) AbortViewSwitch(ctx context.Context, req *v1
 func (c *cellEmissionServiceClient) RetireView(ctx context.Context, req *v1.RetireViewRequest) (*v1.RetireViewResponse, error) {
 	var res v1.RetireViewResponse
 	if err := c.client.CallUnary(ctx, cellEmissionServiceRetireViewSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *cellEmissionServiceClient) ReadOperations(ctx context.Context, req *v1.ReadOperationsRequest) (*v1.ReadOperationsResponse, error) {
+	var res v1.ReadOperationsResponse
+	if err := c.client.CallUnary(ctx, cellEmissionServiceReadOperationsSpec(), req, &res); err != nil {
 		return nil, err
 	}
 	return &res, nil
@@ -953,6 +980,18 @@ func (h cellEmissionServiceHandler) retireView(ctx context.Context, _ connect.Sp
 		return err
 	}
 	res, err := h.svc.RetireView(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h cellEmissionServiceHandler) readOperations(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.ReadOperationsRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.ReadOperations(ctx, &req)
 	if err != nil {
 		return err
 	}

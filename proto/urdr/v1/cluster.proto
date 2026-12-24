@@ -491,6 +491,14 @@ service CellInspectService {
   rpc ReadLatest(ReadLatestRequest) returns (ReadLatestResponse);
   rpc ListStreams(Inspection.ListStreamsRequest) returns (Inspection.ListStreamsResponse);
   rpc ReadActivity(ReadActivityRequest) returns (ReadActivityResponse);
+  // ReadAudit also answers while the audit is missing, has expired or stopped
+  // the Cell.
+  rpc ReadAudit(ReadAuditRequest) returns (ReadAuditResponse);
+}
+
+message ReadAuditRequest {}
+message ReadAuditResponse {
+  AuditStatus audit = 1;
 }
 
 message Inspection {

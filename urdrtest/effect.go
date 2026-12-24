@@ -143,7 +143,7 @@ func (c *Cluster) ReconcileEffect(ctx context.Context, r *v.ReconcileEffectReque
 	if err != nil || change == nil {
 		return out, err
 	}
-	if _, err := c.applyState(v.ApplyStateRequest_builder{Shard: j, Changes: []*v.StateChange{change.Audit}}.Build()); err != nil {
+	if _, err := c.applyState(v.ApplyStateRequest_builder{Shard: j, Changes: change.Audit}.Build()); err != nil {
 		return nil, err
 	}
 	l.Effects = change.Effects

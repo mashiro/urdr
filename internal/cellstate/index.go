@@ -38,6 +38,31 @@ type Lane struct {
 	Parked int `json:",omitempty"`
 	// RetryAt is zero when no parked stream is retried.
 	RetryAt time.Time `json:",omitzero"`
+	// ParkLimit is how many parked streams the worker with the last grant of the
+	// shard allows, and FullSince since when there are as many. It is zero while
+	// there are fewer.
+	ParkLimit uint32    `json:",omitempty"`
+	FullSince time.Time `json:",omitzero"`
+	// OperatorSkips counts the events that an operator skipped and an
+	// acknowledgement has passed.
+	OperatorSkips uint64 `json:",omitempty"`
+}
+
+// Limited returns the lane with the limit of the worker that gets a grant.
+func (l Lane) Limited(limit uint32, now time.Time) Lane {
+	l.ParkLimit = limit
+	return l.Filled(now)
+}
+
+// Filled returns the lane after a change of its parked streams or their limit.
+func (l Lane) Filled(now time.Time) Lane {
+	switch {
+	case l.ParkLimit == 0 || l.Parked < int(l.ParkLimit):
+		l.FullSince = time.Time{}
+	case l.FullSince.IsZero():
+		l.FullSince = now.UTC()
+	}
+	return l
 }
 
 // Ready reports whether a new event, or a retry, may be due. The parked
@@ -47,7 +72,7 @@ func (l Lane) Ready(unread bool, now time.Time) (fresh, retry bool) {
 }
 
 // Apply returns the lane after the change.
-func (d DeliveryChange) Apply(l Lane) Lane {
+func (d DeliveryChange) Apply(l Lane, now time.Time) Lane {
 	if d.Failed != nil {
 		l.Failed, l.BlockedUntil = *d.Failed, d.BlockedUntil
 	}
@@ -56,7 +81,7 @@ func (d DeliveryChange) Apply(l Lane) Lane {
 	if l.Parked == 0 {
 		l.RetryAt = time.Time{}
 	}
-	return l
+	return l.Filled(now)
 }
 
 // Restart makes a lane retry everything at once, for a new generation.

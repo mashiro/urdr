@@ -29,11 +29,20 @@ Applied-refused accepted
 Applied-separate together
 Applied-unpublished truthful
 Applied-wait truthful
+AuditAge-age damage
+AuditAge-expiry age
+AuditAge-normal 40 damage age
+AuditAge-renewal damage
 Cells-normal 289 pinned durable
 Cells-rebind pinned
 Cells-scope durable
 Checkpoint-early processed
 Checkpoint-normal 496 processed
+ClaimAudit-absent won
+ClaimAudit-both unique
+ClaimAudit-lost known
+ClaimAudit-normal 13 won unique matched known
+ClaimAudit-other matched
 DecisionProof-again closed
 DecisionProof-body minimal
 DecisionProof-normal 20 retained scoped minimal closed
@@ -206,11 +215,9 @@ Lanes-normal 2510 relied goesOn
 Lanes-park relied
 Lanes-snapshot relied
 Lanes-tracked goesOn
-ClaimAudit-absent won
-ClaimAudit-both unique
-ClaimAudit-lost known
-ClaimAudit-normal 13 won unique matched known
-ClaimAudit-other matched
+LedgerStatus-first whole
+LedgerStatus-identity same
+LedgerStatus-normal 21 whole same
 LoadAudit-cart independent
 LoadAudit-checkpoint caught
 LoadAudit-count matched
@@ -231,6 +238,10 @@ Omissions-live revoked
 Omissions-normal 13 closed revoked intent winner confirmed
 Omissions-release confirmed
 Omissions-retry closed
+OperationHistory-apart recorded
+OperationHistory-clock ordered
+OperationHistory-normal 433 recorded ordered
+OperationHistory-repeat recorded
 OptionalSkip-again closed
 OptionalSkip-grant revoked
 OptionalSkip-history recorded
@@ -249,13 +260,36 @@ Parking-mark covered
 Parking-normal 1058 covered ordered
 Parking-overlap covered
 Parking-wait covered
+ParkingFull-limit reported
+ParkingFull-normal 46 reported
+ParkingFull-retry reported
+ParkingFull-stays reported
 Queries-apart current
 Queries-normal 7351 current
 Queries-query current
 Queries-tail current
+RecoverOmissions-conflict consistent
+RecoverOmissions-copy truthful
+RecoverOmissions-drop kept
+RecoverOmissions-early kept
+RecoverOmissions-erase absent
+RecoverOmissions-live live
+RecoverOmissions-missing complete
+RecoverOmissions-normal 1560 known kept truthful consistent complete absent guarded reachable live decided released followed
+RecoverOmissions-publish followed
+RecoverOmissions-stuck released
+RecoverOmissions-swap kept
+RecoverOmissions-uncertain decided
+RecoverOmissions-unknown known
+RecoverOmissions-unmarked guarded
+RecoverOmissions-waiting reachable
 Relay-ack prefix
 Relay-batch ordered
 Relay-normal 16 ordered prefix
+RequestPages-again ordered
+RequestPages-normal 687 complete ordered
+RequestPages-shard complete
+RequestPages-time complete
 Resend-absent honest
 Resend-adopt proven
 Resend-brief final
@@ -282,21 +316,6 @@ Resend-silence honest
 Resend-unsettled final
 Resend-vague honest
 Resend-wait final
-RecoverOmissions-conflict consistent
-RecoverOmissions-copy truthful
-RecoverOmissions-drop kept
-RecoverOmissions-early kept
-RecoverOmissions-erase absent
-RecoverOmissions-live live
-RecoverOmissions-missing complete
-RecoverOmissions-normal 1560 known kept truthful consistent complete absent guarded reachable live decided released followed
-RecoverOmissions-publish followed
-RecoverOmissions-stuck released
-RecoverOmissions-swap kept
-RecoverOmissions-uncertain decided
-RecoverOmissions-unknown known
-RecoverOmissions-unmarked guarded
-RecoverOmissions-waiting reachable
 Reservations-again once
 Reservations-beside alone
 Reservations-depend needed
@@ -312,6 +331,15 @@ Restore-normal 120310 unique stable covered truthful fair
 Restore-order stable
 Restore-reuse unique
 Restore-token truthful
+RunningOperations-normal 270 reserved dated
+RunningOperations-release reserved
+RunningOperations-repeat reserved
+RunningOperations-stage dated
+SkipCounts-kind counted
+SkipCounts-normal 384 counted
+SkipCounts-parked counted
+SkipCounts-request counted
+SkipCounts-resend counted
 Stamps-blind atomic
 Stamps-normal 810 atomic ordered resume
 Stamps-reset ordered

@@ -178,7 +178,7 @@ func (g *gateway) ReconcileEffect(ctx context.Context, r *v.ReconcileEffectReque
 		if err := g.writeState(tx, j, marker, entries[1], nil); err != nil {
 			return nil, err
 		}
-		_, err = g.applyState(tx, v.ApplyStateRequest_builder{Shard: int32(j), Changes: []*v.StateChange{change.Audit}}.Build())
+		_, err = g.applyState(tx, v.ApplyStateRequest_builder{Shard: int32(j), Changes: change.Audit}.Build())
 		return out, err
 	})
 }

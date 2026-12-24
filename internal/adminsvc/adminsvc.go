@@ -21,6 +21,7 @@ import (
 	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
 	"github.com/mashiro/urdr/internal/cellstate"
+	"github.com/mashiro/urdr/internal/emission"
 	"github.com/mashiro/urdr/internal/engine"
 	"github.com/mashiro/urdr/recovery"
 	"github.com/mashiro/urdr/store"
@@ -160,10 +161,14 @@ func progressMessages(ps []Progress) []*urdrv1.Progress {
 			Paused:         p.Paused,
 			HandlerVersion: p.HandlerVersion,
 		}
-		if f.Name != "" {
-			b.Since, b.UpdatedAt = timestamppb.New(f.Since), timestamppb.New(f.UpdatedAt)
+		if !f.Since.IsZero() {
+			b.Since = timestamppb.New(f.Since)
+		}
+		if !f.UpdatedAt.IsZero() {
+			b.UpdatedAt = timestamppb.New(f.UpdatedAt)
 		}
 		out[i] = b.Build()
+		p.Describe(out[i])
 	}
 	return out
 }
@@ -249,23 +254,21 @@ func (s *Service) reactor(ctx context.Context, name string) error {
 	return nil
 }
 
-// defaultRequests is how many requests ListRequests lists without a limit.
-const defaultRequests = 100
-
 // ListRequests implements urdrv1connect.AdminServiceHandler.
 func (s *Service) ListRequests(ctx context.Context, req *urdrv1.ListRequestsRequest) (*urdrv1.ListRequestsResponse, error) {
-	limit := int(req.GetLimit())
-	if limit == 0 {
-		limit = defaultRequests
+	filter := cellstate.RequestFilter{Name: req.GetName(), Operation: req.GetOperationId(), Before: req.GetBefore(), Limit: req.GetLimit()}
+	if req.HasSince() {
+		filter.Since = req.GetSince().AsTime()
 	}
-	filter := cellstate.RequestFilter{Name: req.GetName(), Before: req.GetBefore(), Limit: limit}
-
-	ops, err := cellstate.Requests(ctx, s.cell, filter)
+	if req.HasUntil() {
+		filter.Until = req.GetUntil().AsTime()
+	}
+	page, next, err := cellstate.Requests(ctx, s.cell, filter)
 	if err != nil {
 		return nil, err
 	}
-	var out urdrv1.ListRequestsResponse_builder
-	for _, op := range ops {
+	out := urdrv1.ListRequestsResponse_builder{Next: next}
+	for _, op := range page {
 		out.Requests = append(out.Requests, requestMessage(op))
 	}
 	return out.Build(), nil
@@ -485,20 +488,24 @@ var requestKinds = map[cellstate.RequestKind]urdrv1.RequestKind{
 	cellstate.RequestPause:          urdrv1.RequestKind_REQUEST_KIND_PAUSE,
 	cellstate.RequestHandlerVersion: urdrv1.RequestKind_REQUEST_KIND_HANDLER_VERSION,
 	cellstate.RequestReconcileSend:  urdrv1.RequestKind_REQUEST_KIND_RECONCILE_SEND,
+	cellstate.RequestEmissionChange: urdrv1.RequestKind_REQUEST_KIND_EMISSION_CHANGE,
+	cellstate.RequestGroupHandover:  urdrv1.RequestKind_REQUEST_KIND_GROUP_HANDOVER,
+	cellstate.RequestViewSwitch:     urdrv1.RequestKind_REQUEST_KIND_VIEW_SWITCH,
 }
 
 func requestMessage(r cellstate.Request) *urdrv1.Request {
 	return urdrv1.Request_builder{
-		Id:                r.ID,
-		Kind:              requestKinds[r.Kind],
-		OmissionOperation: r.OmissionOperation,
-		Name:              r.Name,
-		Position:          r.Position,
-		Error:             r.Error,
-		Actor:             r.Actor,
-		RequestedAt:       timestamppb.New(r.RequestedAt),
-		HandlerVersion:    r.HandlerVersion,
-		Evidence:          r.Evidence,
+		Id:             r.ID,
+		Kind:           requestKinds[r.Kind],
+		OperationId:    r.Operation,
+		Stage:          emission.NamedStage(r.Stage),
+		Name:           r.Name,
+		Position:       r.Position,
+		Error:          r.Error,
+		Actor:          r.Actor,
+		RequestedAt:    timestamppb.New(r.RequestedAt),
+		HandlerVersion: r.HandlerVersion,
+		Evidence:       r.Evidence,
 	}.Build()
 }
 
@@ -689,6 +696,10 @@ func notReadable(streamType string) error {
 type Status struct {
 	Reactors []Progress
 	Overdue  int
+	// Audit and Operations are those of the Cell.
+	Audit      *urdrv1.AuditStatus
+	Operations []*urdrv1.RunningOperation
+	Ledgers    []*urdrv1.LedgerStatus
 }
 
 // Progress summarizes one reactor across all shards.
@@ -703,6 +714,7 @@ type Progress struct {
 	Failing        string
 	Paused         bool
 	HandlerVersion uint64
+	cellstate.Standing
 }
 
 func (s *Service) readEvent(ctx context.Context, reader Events, r store.Record) (*urdrv1.AdminEvent, error) {

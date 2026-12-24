@@ -1337,7 +1337,10 @@ changes by a new [generation](#tracked-views) instead.
   its turn on the stream.
 - **Status & health**: `app.Status(ctx)` returns aggregated `TotalEvents`,
   `Behind`, `Lag`, `Parked`, `Paused`, `HandlerVersion`, and `Err` (with `Failing`, the event's position) for
-  every reactor and relay. `app.Check()` checks database connectivity.
+  every reactor and relay. It also has what is
+  [unresolved](OPERATIONS.md#what-is-unresolved): the oldest open event, full
+  parking, events that wait for a View, sends without a known result, operator
+  skips, the state of the audit and the operations in progress. `app.Check()` checks database connectivity.
 - **Admin server & web console**:
   ```go
   urdr.AdminServer("127.0.0.1:9090",
@@ -1353,7 +1356,7 @@ changes by a new [generation](#tracked-views) instead.
   Application administration commands include
   `status`, `pause`, `resume`, `handler-version <reactor> <version>`,
   `skip [--event <position>]`,
-  `parked <name>`, `requests`, `scheduled`,
+  `parked <name>`, `requests [--operation <id>] [--since <time>] [--until <time>]`, `scheduled`,
   `unschedule [--give-up] <key>`, `rebook <key> --evidence <text>`, `evidence`, `streams`, `read`, `event <position>`, `state`,
   `watch [--cursor <tok>]`, `proto <dir>`, `new <dir>`.
 
