@@ -146,6 +146,12 @@ it commits. Ordinary calls retain their lookup order.
   outlives the stream. Explicit IDs are retained forever
   by default. A positive duration has a ten-second minimum. The lifetime
   of an internal result is one hour or the configured duration if shorter.
+- **Decisions after deletion**. The same transaction as a prepared decision
+  records a permanent fingerprint, committed versions and rejection bit.
+  The fingerprint binds the epoch, ordered targets, operation, ID, input and
+  deadline within the Cell. After either target is deleted the authorized
+  lookup can still reconcile the exact request. It returns no token or
+  rejection body. A restore can lose this evidence with the decision.
 - **Sending a request again**: a request can be prepared before its first
   send. It then holds the application's source, the epoch of its database, the
   operation, the rules that choose the streams, the command id, a digest of

@@ -14,6 +14,7 @@ import (
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/cellatomic"
 	"github.com/mashiro/urdr/internal/testutil/fdbtest"
+	"github.com/mashiro/urdr/store"
 )
 
 func TestNothingIsDecidedAfterItExpired(t *testing.T) {
@@ -172,4 +173,21 @@ func TestAnExpiredLookupLeavesAnotherCommandAlone(t *testing.T) {
 	if err := tx.Commit().Get(); err != nil {
 		t.Fatalf("new command: %v", err)
 	}
+}
+
+func TestErasedProof(t *testing.T) {
+	fdbtest.RequireClusters(t)
+	g, err := openGateway("/tmp/4500.cluster", t.Name(), t.Name(), 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	celltest.CheckErasedProof(t, g.client(), func(stream, id string) {
+		_, err := g.db.Transact(func(tx fdb.Transaction) (any, error) {
+			tx.Clear(g.streamKey("outcome", store.StreamRef{Type: "cart", ID: stream}, id))
+			return nil, nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	})
 }

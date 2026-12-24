@@ -925,6 +925,7 @@ func (g *gateway) stageStamped(tx fdb.Transaction, j int, r *v.CommitDecisionReq
 			return nil, err
 		}
 		out.SetEpoch(g.log.Epoch())
+		g.saveProof(tx, r, []store.StreamRef{ref}, []uint64{out.GetVersion()})
 		if expiresAt > 0 {
 			tx.Set(g.outcomeExpiryKey(j, expiresAt, ref, r.GetCommandId()), nil)
 		}

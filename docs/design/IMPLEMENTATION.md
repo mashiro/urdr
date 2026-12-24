@@ -19,8 +19,9 @@ The [Quint models](../../proofs/README.md) check separate assumptions.
   unrecorded conflict. [Resend tests](../../tests/resend_test.go) cover
   decisions on two streams and [Connect tests](../../tests/command_service_test.go)
   cover authorization and a change of destination. [Erasure](../../celltest/token.go)
-  permits reconciliation while the matching outcome remains. Durable proof
-  beyond its retention and recovery of interrupted sends still need §6.
+  and the [decision proof](../../internal/cellatomic/proof.go) permit
+  reconciliation after collection of ordinary outcomes. Recovery of
+  interrupted sends still needs §6.
 - [x] §3.2. Sign the [command ranges](../../internal/commandtoken/token.go).
   Check all written streams, subscription boundaries and inherited parked
   work in [Passed](../../internal/cellstate/passed.go).
@@ -90,7 +91,7 @@ The [Quint models](../../proofs/README.md) check separate assumptions.
   [Action steps](../../action_step.go) preserve a typed choice under the
   processing ID. [Recovery tests](../../step_recovery_test.go) cover lost Ack.
   Still cover the unacknowledged range for sends without a prior write,
-  administrative reconciliation, destination erasure and recovery of lost
+  administrative reconciliation and recovery of lost
   evidence from outside the backup.
 - [ ] §6.3. Enforce one timer owner. Race direct reservations, firing,
   cancellation and replacement. Reconcile their identities after restore.

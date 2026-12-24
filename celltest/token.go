@@ -432,3 +432,82 @@ func checkErasedDecision(t *testing.T, c urdr.Cell) {
 		}
 	}
 }
+
+// CheckErasedProof forgets the ordinary outcome after an erasure. Only
+// reconciliation of the exact prepared command may learn the decision.
+func CheckErasedProof(t *testing.T, c urdr.Cell, forget func(stream, id string)) {
+	t.Helper()
+	ctx := t.Context()
+	w := newWriter(t, c)
+	for _, shape := range []string{"one", "first", "second"} {
+		for _, rejected := range []bool{false, true} {
+			a := shape + strconv.FormatBool(rejected)
+			b := a + "-other"
+			n := 1
+			if rejected {
+				n = 0
+			}
+			w.commit(writes{a, 1})
+			ws := []writes{{a, n}}
+			if shape != "one" {
+				w.commit(writes{b, 1})
+				ws = append(ws, writes{b, n})
+			}
+			req := w.request(ws...)
+			first := req.GetDecisions()[0]
+			for _, d := range req.GetDecisions() {
+				d.SetPrepared(true)
+				d.SetEpoch(c.Epoch())
+				if rejected {
+					d.SetRejection([]byte("private"))
+				}
+			}
+			out, err := c.CommitAtomic(ctx, req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			target := a
+			if shape == "second" {
+				target = b
+			}
+			if _, err := c.DeleteStream(ctx, v.DeleteStreamRequest_builder{StreamType: "cart", StreamId: target}.Build()); err != nil {
+				t.Fatal(err)
+			}
+			forget(a, first.GetCommandId())
+			r := v.LookupDecisionRequest_builder{StreamType: "cart", StreamId: a, Command: "add", CommandId: first.GetCommandId(), Prepared: true, Epoch: c.Epoch()}.Build()
+			lookup := func() error {
+				if shape == "one" {
+					reply, err := c.LookupDecision(ctx, r)
+					if reply.HasOutcome() {
+						t.Fatal("replayed erased outcome")
+					}
+					return err
+				}
+				reply, err := c.LookupAtomic(ctx, v.LookupAtomicRequest_builder{First: r, SecondStreamType: "cart", SecondStreamId: b}.Build())
+				if reply.HasOutcome() {
+					t.Fatal("replayed erased pair")
+				}
+				return err
+			}
+			if proof := cellatomic.ErasedProof(lookup()); proof != nil {
+				t.Fatal("ordinary lookup returned a proof")
+			}
+			r.SetReconcileErased(true)
+			err = lookup()
+			p := cellatomic.ErasedProof(err)
+			if p == nil || p.GetEpoch() != c.Epoch() || p.GetRejected() != rejected || !slices.Equal(p.GetVersions(), out.GetVersions()) {
+				t.Errorf("%s: proof %v after forgetting the outcome: %v", a, p, err)
+			}
+			if shape == "first" {
+				other := v.LookupAtomicRequest_builder{First: r, SecondStreamType: "cart", SecondStreamId: b + "-other"}.Build()
+				if _, err := c.LookupAtomic(ctx, other); !cellatomic.IsDeleted(err) || cellatomic.ErasedProof(err) != nil {
+					t.Errorf("another second target: %v", err)
+				}
+			}
+			r.SetPayload([]byte("different"))
+			if err := lookup(); !cellatomic.IsDeleted(err) || cellatomic.ErasedProof(err) != nil {
+				t.Errorf("another request must stop without proof: %v", err)
+			}
+		}
+	}
+}

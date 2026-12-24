@@ -213,3 +213,11 @@ ActionSteps-normal 10 fenced stable kept
 ActionSteps-overwrite stable
 ActionSteps-rename kept
 ActionSteps-stale fenced
+DecisionProof-again closed
+DecisionProof-body minimal
+DecisionProof-normal 20 retained scoped minimal closed
+DecisionProof-public scoped
+DecisionProof-purge retained
+DecisionProof-second minimal
+DecisionProof-split retained
+DecisionProof-target scoped

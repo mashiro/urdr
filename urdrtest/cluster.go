@@ -67,6 +67,7 @@ type database struct {
 	retention  time.Duration
 	now        func() time.Time
 	outs       map[outcomeKey]savedOutcome
+	proofs     map[[32]byte][]byte
 	claims     map[cellatomic.Key]*claimGroup
 	groups     map[store.StreamRef]map[string]*claimGroup
 	stale      []map[string]*claimGroup
@@ -180,6 +181,7 @@ func NewClusterWithOptions(opts ClusterOptions) *Cluster {
 		deleted: map[store.StreamRef]bool{},
 		snaps:   map[snapKey]*v1.StreamSnapshot{},
 		outs:    map[outcomeKey]savedOutcome{},
+		proofs:  map[[32]byte][]byte{},
 		claims:  make(map[cellatomic.Key]*claimGroup),
 		groups:  make(map[store.StreamRef]map[string]*claimGroup),
 		lanes:   map[laneKey]*testLane{},

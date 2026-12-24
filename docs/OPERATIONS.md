@@ -373,7 +373,7 @@ to inspect the entire log.
 
 Upgrade every HTTP Cell server and process with direct database access
 before registering Views or Actions. Older workers may ignore contract
-checks. Use a fresh FoundationDB domain and source for layout 30. On
+checks. Use a fresh FoundationDB domain and source for layout 32. On
 PostgreSQL, start with a new database. Existing reactor names cannot be
 reused for fixed groups.
 
@@ -869,6 +869,20 @@ the sweep. A large backlog of uncollected steps or a long history can
 extend cleanup. Deletion cannot retract events already delivered to an
 application or erase copies in its read models, caches or backups.
 
+### Reconciling a prepared command after deletion
+
+Keep the exact prepared request, including its original deadline. An
+authorized `Lookup` can confirm the decision after either stream is erased,
+even after collection of the ordinary outcome. A missing proof cannot
+establish rejection. Stop and reconcile independently if the Cell has lost
+evidence in a restore. Repeating a command under a new ID can repeat the work.
+
+Account for one permanent record per prepared decision, including rejections.
+The Cell writes it in the outcome transaction. The key is a 32-byte digest
+and the value is 41 or 49 bytes before database overhead. Shortening outcome
+retention does not remove these records. PostgreSQL schema 24 requires a
+new database. FoundationDB layout 32 requires a new domain and source.
+
 ### Steps after a deletion
 
 A deletion erases the steps recorded for the stream. A worker of an ignored
@@ -957,6 +971,7 @@ ahead of its data.
 | `urdr_streams` | Per-stream latest version and update time |
 | `urdr_events` | All events, indexed by `(shard, stream_type, stream_id, version)` and `(shard, seq)` |
 | `urdr_commands` | Command deduplication outcomes, immutable request hashes and when each outcome may be forgotten |
+| `urdr_decision_proofs` | Permanent fingerprints and decisions for reconciling a prepared command after erasure |
 | `urdr_grants` | Subscriber checkpoints, control generations, failure flags, counts of parked streams, retry times and active grants |
 | `urdr_cell_state` | Versioned steps, timers and due indexes, failures, parked streams, requests and registry |
 | `urdr_unique` | Cross-stream claims and the generation of each claim |

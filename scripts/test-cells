@@ -64,7 +64,7 @@ run_suite() {
             TestAuditAfterRestore TestEpochsOfAPacket TestInspectFindsDamage TestOpenRefusesAMixedRestore
             TestTokenExpiry TestClearedLanesAfterRestore TestIsolateWithADamagedStartRecord
             TestSlowIsolate TestRestoreWakesPolls TestStalePollOfALeasedShard TestAStaleProcessKeepsOutcomes
-            TestInspectChecksBothStreams TestOutcomeLimitOfAPair TestIsolateWithDamagedControl
+            TestInspectChecksBothStreams TestOutcomeLimitOfAPair TestErasedProof TestIsolateWithDamagedControl
             TestIsolateWithADamagedName TestIsolateWithALostMarker TestGenerations
             TestReplayNeedsBothStreams TestReadersCheckTheStoredEpoch TestEventLimit
             TestLostCopies TestExpiredGrantsOnFoundationDB

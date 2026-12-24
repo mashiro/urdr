@@ -1625,7 +1625,10 @@ subscriber grants and inspection. The operational methods use the generated
   page leaves out an event, because keys have gaps.
 - After a stream is deleted, execution and ordinary outcome reads return
   `STREAM_DELETED`. For a matching prepared request, `Command.Lookup` can
-  still reconcile the decision while the record is retained. The Cell adds
+  still reconcile a prepared decision after either target is erased, even
+  after ordinary outcome retention. Keep the exact request with its original
+  deadline. An erased target with no matching record cannot prove that the
+  request failed. The Cell adds
   an `ErasedDecision` detail with only the epoch, versions and whether it
   rejected the request. Neither the token nor the rejection body is returned.
 - `Identity` returns the source, the epoch of the database and how long

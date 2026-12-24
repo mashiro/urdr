@@ -20,19 +20,30 @@ import (
 // of the command, or the ID was reused. An expired one counts only for the
 // prepared request that it is of, until ClockSkew has passed.
 func (c *Cluster) atomicOutcome(key outcomeKey, name string, hash [32]byte, second store.StreamRef, prepared bool, lookup *v.LookupDecisionRequest) (*v.CommitAtomicResponse, error) {
+	var missing error
+	if cellatomic.WantsProof(lookup) && (c.deleted[key.stream] || c.deleted[second]) {
+		missing = cellatomic.Deleted()
+		refs := []store.StreamRef{key.stream}
+		if second.Type != "" {
+			refs = append(refs, second)
+		}
+		if proof, ok := c.proofs[cellatomic.ProofKey(lookup, lookup.GetEpoch(), refs)]; ok {
+			return nil, cellatomic.ConfirmErased(lookup, refs, proof)
+		}
+	}
 	prior, ok := c.outs[key]
 	if !ok {
-		return nil, nil
+		return nil, missing
 	}
 	now := c.now()
 	expired := !prior.expires.IsZero() && !now.Before(prior.expires)
 	if expired && !now.Before(prior.expires.Add(cellatomic.ClockSkew)) {
 		delete(c.outs, key)
-		return nil, nil
+		return nil, missing
 	}
 	same := prior.command == name && prior.hash == hash && prior.second == second
 	if expired && (!same || !prepared) {
-		return nil, nil
+		return nil, missing
 	}
 	if !same {
 		return nil, cellatomic.ReusedID()
@@ -148,6 +159,14 @@ func (c *Cluster) CommitAtomic(ctx context.Context, r *v.CommitAtomicRequest) (*
 		written[i] = c.appendDecision(d)
 	}
 	out := v.CommitAtomicResponse_builder{Versions: versions, Token: c.tokens.Issue(c.Epoch(), commandtoken.Expiry(c.now(), c.lifetime), written...), Epoch: c.Epoch(), Rejection: slices.Clone(f.GetRejection())}.Build()
+	if f.GetPrepared() {
+		refs := []store.StreamRef{key.stream}
+		if len(ds) == 2 {
+			refs = append(refs, second)
+		}
+		k := cellatomic.ProofKey(f, c.Epoch(), refs)
+		c.proofs[k] = cellatomic.Proof(k, versions, len(f.GetRejection()) > 0)
+	}
 	c.outs[key] = savedOutcome{expires: expires, command: f.GetCommand(), hash: hash, second: second, resp: proto.CloneOf(out)}
 	return out, nil
 }
