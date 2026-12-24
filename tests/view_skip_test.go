@@ -62,7 +62,9 @@ func TestOmittingAFailedUpdate(t *testing.T) {
 			d := &lostSkipReply{SkipDirectory: recovery.SkipDirectory(t.TempDir())}
 			d.losePrepare.Store(true)
 			d.loseFinish.Store(true)
-			p.view.AllowOmissions(d)
+			if err := p.view.AllowOmissions(t.Context(), d); err != nil {
+				t.Fatal(err)
+			}
 			p.migrated(t)
 			first := p.put(t, "a", 5)
 			second := p.put(t, "a", 7)
@@ -89,7 +91,9 @@ func TestOmittingAFailedUpdate(t *testing.T) {
 				t.Fatal(err)
 			}
 			next := process(b, open(), "v1", nil, urdr.WithMaxParked(park))
-			next.view.AllowOmissions(d)
+			if err := next.view.AllowOmissions(t.Context(), d); err != nil {
+				t.Fatal(err)
+			}
 			next.migrated(t)
 			urdrtest.Run(t, next.app)
 			for range 2 {
@@ -135,7 +139,9 @@ func TestOperatorRecoversAnAppliedUpdate(t *testing.T) {
 			return applyTo("v1")(ctx, tx, events)
 		}, urdr.WithMaxRetries(0))
 		dir := recovery.SkipDirectory(t.TempDir())
-		p.view.AllowOmissions(dir)
+		if err := p.view.AllowOmissions(t.Context(), dir); err != nil {
+			t.Fatal(err)
+		}
 		p.migrated(t)
 		token := p.put(t, "a", 4)
 		urdrtest.Run(t, p.app)
@@ -197,7 +203,9 @@ func TestAnOmissionRevokesTheOutstandingRetry(t *testing.T) {
 		})
 		d := &lostSkipReply{SkipDirectory: recovery.SkipDirectory(t.TempDir())}
 		d.losePrepare.Store(true)
-		p.view.AllowOmissions(d)
+		if err := p.view.AllowOmissions(t.Context(), d); err != nil {
+			t.Fatal(err)
+		}
 		p.migrated(t)
 		token := p.put(t, "a", 4)
 		urdrtest.Run(t, p.app)
@@ -241,7 +249,9 @@ func TestNoOmissionsWhileBuilding(t *testing.T) {
 	})
 	d := &lostSkipReply{SkipDirectory: recovery.SkipDirectory(t.TempDir())}
 	d.losePrepare.Store(true)
-	candidate.view.AllowOmissions(d)
+	if err := candidate.view.AllowOmissions(t.Context(), d); err != nil {
+		t.Fatal(err)
+	}
 	candidate.migrated(t)
 	urdrtest.Run(t, candidate.app)
 	eventually(t, "failure while building", func() bool {
@@ -266,7 +276,9 @@ func TestConflictingLedgerEntryLeavesTheFailureAvailable(t *testing.T) {
 	if err := d.PrepareSkip(ctx, unrelated); err != nil {
 		t.Fatal(err)
 	}
-	p.view.AllowOmissions(d)
+	if err := p.view.AllowOmissions(t.Context(), d); err != nil {
+		t.Fatal(err)
+	}
 	p.migrated(t)
 	pos := endOf(t, p.put(t, "a", 5))
 	urdrtest.Run(t, p.app)
@@ -304,7 +316,9 @@ func TestAnActionWaitingForAnUpdatePreventsOmission(t *testing.T) {
 		p := process(newBooks(t), c, "v1", func(context.Context, pgx.Tx, []accountEnvelope) error {
 			return errors.New("poison")
 		}, urdr.WithMaxRetries(0))
-		p.view.AllowOmissions(recovery.SkipDirectory(t.TempDir()))
+		if err := p.view.AllowOmissions(t.Context(), recovery.SkipDirectory(t.TempDir())); err != nil {
+			t.Fatal(err)
+		}
 		a := urdr.NewAction(p.app, "notices", urdr.WithMaxParked(2))
 		urdr.On(a, p.accounts, (*testv1.AccountEvent).GetDeposited, "notice", func(context.Context, urdr.ActionContext, *testv1.Deposited) error { return nil }, urdr.WithPublicView(p.view))
 		p.migrated(t)
@@ -345,7 +359,9 @@ func TestInterruptedOmissionRelease(t *testing.T) {
 		ctx := awaitCtx(t)
 		c := &interruptedRelease{Cell: cell}
 		p := process(newBooks(t), c, "v1", func(context.Context, pgx.Tx, []accountEnvelope) error { return errors.New("poison") }, urdr.WithMaxRetries(0))
-		p.view.AllowOmissions(recovery.SkipDirectory(t.TempDir()))
+		if err := p.view.AllowOmissions(t.Context(), recovery.SkipDirectory(t.TempDir())); err != nil {
+			t.Fatal(err)
+		}
 		p.migrated(t)
 		pos := endOf(t, p.put(t, "a", 5))
 		skip := func(op string) (urdr.ViewResult, error) { return p.view.SkipFailed(ctx, pos, op, "actor") }

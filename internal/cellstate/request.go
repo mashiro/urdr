@@ -176,7 +176,7 @@ func CheckSubscriber(marker, contract *v.StateEntry, r *v.ApplyStateRequest, res
 			if err != nil {
 				return err
 			}
-			if !g.GetAllowOmission() || !g.GetView() || g.GetGeneration() == "" || ContractID(g) != id {
+			if g.GetSkipLedger() == "" || !g.GetView() || g.GetGeneration() == "" || ContractID(g) != id {
 				return ProtectedGroup()
 			}
 		} else if contract.GetVersion() != 0 {
@@ -207,7 +207,7 @@ func CheckSubscriber(marker, contract *v.StateEntry, r *v.ApplyStateRequest, res
 func authorizeSkip(g *v.GroupContract, r *v.ApplyStateRequest, current map[string]*v.StateEntry, changes map[string]DeliveryChange) error {
 	name := r.GetSubscriber()
 	count := 2
-	if g.GetDurableSkips() {
+	if g.GetSkipLedger() != "" {
 		count++
 	}
 	if g == nil || g.GetView() || len(r.GetChanges()) != count {
@@ -237,7 +237,7 @@ func authorizeSkip(g *v.GroupContract, r *v.ApplyStateRequest, current map[strin
 		history.GetIfVersion() != 0 || history.GetDelete() {
 		return ProtectedGroup()
 	}
-	if g.GetDurableSkips() && !validSkipDecision(r, f, audit, ids) {
+	if g.GetSkipLedger() != "" && !validSkipDecision(r, f, audit, ids) {
 		return ProtectedGroup()
 	}
 	f.Generation = r.GetGeneration()

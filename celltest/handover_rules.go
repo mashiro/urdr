@@ -74,21 +74,27 @@ func (e *handoverCell) left(name string, g *v.GroupContract) (skipped, handled [
 }
 
 func checkHandoverDurability(t *testing.T, e *handoverCell) {
-	saved := func(g *v.GroupContract) *v.GroupContract {
-		g.SetDurableSkips(true)
+	in := func(ledger string, g *v.GroupContract) *v.GroupContract {
+		g.SetSkipLedger(ledger)
 		return g
 	}
+	saved := func(g *v.GroupContract) *v.GroupContract { return in("skips", g) }
 	all := func(version uint64) *v.GroupContract {
 		return action(version, on("mail", "paid"), on("stock", "placed"))
 	}
 	e.must(e.start("orders", saved(all(1))))
+	e.want("a restart with another skip ledger", e.start("orders", in("other", all(1))), cellstate.Incompatible)
+	e.must(e.start("orders", saved(all(1))))
 	split := func(g *v.GroupContract) *v.GroupChange {
 		return replace("orders", saved(action(2, on("mail", "paid"))), v.NewGroup_builder{Subscriber: "stock", Contract: g}.Build())
 	}
-	for _, change := range []*v.GroupChange{replace("orders", all(2)), split(action(1, on("stock", "placed")))} {
+	for _, change := range []*v.GroupChange{
+		replace("orders", all(2)), split(action(1, on("stock", "placed"))),
+		replace("orders", in("other", all(2))), split(in("other", action(1, on("stock", "placed")))),
+	} {
 		_, err := e.beginMove("unsafe", declare(orders()), nil, change)
 		if !refused(err) {
-			t.Fatalf("removed durable skip protection: %v", err)
+			t.Fatalf("lost the skip ledger: %v", err)
 		}
 	}
 	_, err := e.beginMove("safe", declare(orders()), nil, split(saved(action(1, on("stock", "placed")))))
@@ -215,10 +221,14 @@ func checkHandoverOptional(t *testing.T, e *handoverCell) {
 // event. The former contract has to finish the omission.
 func checkHandoverOmission(t *testing.T, e *handoverCell) {
 	view := func(batch bool) *v.GroupContract {
-		return v.GroupContract_builder{View: true, Batch: batch, Generation: "first", AllowOmission: true, Handlers: []*v.GroupHandler{on("", "paid")}}.Build()
+		return v.GroupContract_builder{View: true, Batch: batch, Generation: "first", SkipLedger: "skips", Handlers: []*v.GroupHandler{on("", "paid")}}.Build()
 	}
 	one, two := view(false), view(true)
 	e.must(e.start("totals@v1", one))
+	swapped := view(true)
+	swapped.SetSkipLedger("other")
+	_, err := e.beginMove("swapped", declare(orders()), nil, replace("totals@v1", swapped))
+	e.want("a View with another skip ledger", err, refused)
 	e.place("a", 0, paid)
 	e.place("b", 0, paid)
 	failed := e.fail("totals@v1", one)
@@ -232,7 +242,7 @@ func checkHandoverOmission(t *testing.T, e *handoverCell) {
 	}
 	op := e.mustMove("two", declare(orders()), replace("totals@v1", two))
 	e.must(omit("a", recovery.Preparing))
-	_, err := e.freeze(op)
+	_, err = e.freeze(op)
 	e.want("a freeze beside a pending omission", err, emission.IsDraining)
 	e.must(omit("a", recovery.Omitted))
 	if out, err := e.freeze(op); err != nil || out.GetStage() != v.EmissionOperation_STAGE_FREEZING {

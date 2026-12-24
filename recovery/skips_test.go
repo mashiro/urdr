@@ -137,3 +137,22 @@ func TestActionSkipLedger(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestSkipLedgerIdentity(t *testing.T) {
+	path := t.TempDir()
+	id := func(dir string) string {
+		t.Helper()
+		out, err := recovery.SkipDirectory(dir).Identity(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	first := id(path)
+	if again := id(path); again != first {
+		t.Errorf("the identity changed from %q to %q", first, again)
+	}
+	if other := id(t.TempDir()); other == first {
+		t.Errorf("an empty ledger has the identity %q too", other)
+	}
+}

@@ -6,20 +6,40 @@ import (
 	"connectrpc.com/connect/v2"
 
 	v "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/internal/cellatomic"
 	"github.com/mashiro/urdr/internal/cellstate"
 	"github.com/mashiro/urdr/recovery"
 )
 
 // RecordSkips keeps operator and automatic skips outside the Cell backup.
-// Register the same ledger on every owner of these processing IDs.
-func (a *Action) RecordSkips(ledger recovery.ActionSkipLedger) {
+// Register the same ledger on every owner of these processing IDs. The
+// contract holds its identity, so the Cell refuses another one.
+func (a *Action) RecordSkips(ctx context.Context, ledger recovery.ActionSkipLedger) error {
 	r := a.r
 	r.app.register("recording skips for " + r.name)
 	if ledger == nil || r.actionLedger != nil {
 		panic("urdr: RecordSkips needs one ledger per Action")
 	}
+	if err := r.pinSkips(ctx, ledger); err != nil {
+		return err
+	}
 	r.actionLedger = ledger
-	r.contract.SetDurableSkips(true)
+	return nil
+}
+
+// pinSkips puts the identity of the skip ledger into the contract.
+func (r *Reactor) pinSkips(ctx context.Context, ledger interface {
+	Identity(context.Context) (string, error)
+}) error {
+	id, err := ledger.Identity(ctx)
+	if err != nil {
+		return err
+	}
+	if !cellatomic.ValidName(id) {
+		return connect.NewError(connect.CodeInvalidArgument, "invalid skip ledger identity")
+	}
+	r.contract.SetSkipLedger(id)
+	return nil
 }
 
 func (r *Reactor) requestSkip(ctx context.Context, req *v.SkipFailureRequest) error {

@@ -414,7 +414,9 @@ release wait in the same way before activation.
   accepts operator requests only for the public generation. Recovery can
   restore confirmed omissions into a private generation before publication. An update
   and an omission compete for the same record. The first commit wins. The
-  Cell accepts an operator skip only for an opted-in tracked View. It
+  Cell accepts an operator skip only for an opted-in tracked View. Its
+  contract fixes the identity of the ledger. Once the public generation has
+  one, the Cell refuses a new generation and a switch with another ledger. It
   first blocks generation changes and new dependencies and checks that
   no dependent Action needs the event. It reserves the failure and revokes the outstanding grant. Before requesting
   an omission the operator records intent outside both databases. Only
@@ -538,7 +540,9 @@ release wait in the same way before activation.
   at that position awaits a decision. One transaction records the skip
   and revokes the grant. A later grant cannot reserve another send at
   that position. With `RecordSkips`, the Action records intent outside
-  the backup first and confirms it after the Cell commits. After a restore,
+  the backup first and confirms it after the Cell commits. The contract
+  fixes the identity of that ledger. A restart, a replacement and a split
+  are refused with another one. After a restore,
   a confirmed skip prevents delivery to those processing IDs at that
   position, including under a new group name. An unresolved intent
   prevents the affected group from starting.

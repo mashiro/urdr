@@ -12,14 +12,18 @@ import (
 )
 
 // AllowOmissions opts this generation into operator skips. Call it before
-// starting the View, with a ledger outside both backup sets.
-func (t *TrackedView[Tx]) AllowOmissions(ledger recovery.SkipLedger) {
+// starting the View, with a ledger outside both backup sets. The contract
+// holds its identity, so later generations must use the same ledger.
+func (t *TrackedView[Tx]) AllowOmissions(ctx context.Context, ledger recovery.SkipLedger) error {
 	t.r.app.register("allowing omissions for " + t.r.name)
 	if _, ok := t.db.(ViewOmissionStore[Tx]); !ok || ledger == nil || t.skips != nil {
 		panic("urdr: allowing omissions requires a ViewOmissionStore and one skip ledger")
 	}
-	t.r.contract.SetAllowOmission(true)
+	if err := t.r.pinSkips(ctx, ledger); err != nil {
+		return err
+	}
 	t.skips = ledger
+	return nil
 }
 
 // SkipFailed resolves the failed event at position. Authenticate the operator

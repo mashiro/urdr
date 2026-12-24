@@ -91,19 +91,20 @@ func erasing(state *v.ViewState) error {
 
 // Accept checks a registration against the state of the tracked Views and keeps
 // what it changes there. The Cell calls it in the transaction that registers the
-// contract, after the lanes have a position. A subscriber is replaying when it
-// got one in this transaction that is not the present end.
-func Accept(tx Tx, name string, g *v.GroupContract, restored []string, replaying bool) error {
-	if len(restored) > 0 && (g.GetGeneration() == "" || !g.GetAllowOmission()) {
+// contract, after the lanes have a position. The registration is the first when
+// a lane got its position in this transaction.
+func Accept(tx Tx, r *v.StartSubscriberRequest, first bool) error {
+	name, g, restored := r.GetSubscriber(), r.GetContract(), r.GetRestoredOmissions()
+	if len(restored) > 0 && (g.GetGeneration() == "" || g.GetSkipLedger() == "") {
 		return invalid("only a tracked View with omissions can restore exclusions")
 	}
-	if replaying {
+	if first && !r.GetFromNow() {
 		if err := acceptDuring(tx, name, g); err != nil {
 			return err
 		}
 	}
 	if g.GetGeneration() != "" {
-		return acceptGeneration(tx, name, restored)
+		return acceptGeneration(tx, name, g, restored, first)
 	}
 	for _, view := range waitsOf(g) {
 		state, err := readView(tx.Get, view)
@@ -146,7 +147,7 @@ func Accept(tx Tx, name string, g *v.GroupContract, restored []string, replaying
 	return nil
 }
 
-func acceptGeneration(tx Tx, name string, restored []string) error {
+func acceptGeneration(tx Tx, name string, g *v.GroupContract, restored []string, first bool) error {
 	view, _, _ := cellstate.TrackedView(name)
 	state, err := readView(tx.Get, view)
 	if err != nil {
@@ -154,6 +155,18 @@ func acceptGeneration(tx Tx, name string, restored []string) error {
 	}
 	if slices.Contains(state.GetRetired(), name) {
 		return cellstate.Refused("%q is retired: use a new generation", name)
+	}
+	// A generation from before the public one had a ledger can restart, but
+	// not become public again.
+	if first && state != nil && state.GetServing() != name {
+		serving, err := tx.Group(state.GetServing())
+		// Only a new generation can replace one whose contract is damaged.
+		if err != nil && connect.CodeOf(err) != connect.CodeDataLoss {
+			return err
+		}
+		if !keepsSkips(serving, g) {
+			return cellstate.Refused("%q must keep the skip ledger of the public generation %q", name, state.GetServing())
+		}
 	}
 	if state != nil && len(restored) == 0 {
 		return nil
@@ -189,6 +202,12 @@ func acceptGeneration(tx Tx, name string, restored []string) error {
 		}
 	}
 	return saveView(tx, state)
+}
+
+// keepsSkips tells whether a contract has the skip ledger of the one before it.
+// Another ledger, even an empty one, hides the skips of the first.
+func keepsSkips(from, to *v.GroupContract) bool {
+	return from.GetSkipLedger() == "" || to.GetSkipLedger() == from.GetSkipLedger()
 }
 
 // waitsOf returns the Views that a contract waits for, without repetition.
@@ -428,6 +447,9 @@ func (s *Service) closeView(tx Tx, r *v.BeginViewSwitchRequest, op *v.ViewSwitch
 	from, err := tx.Group(r.GetFrom())
 	if err != nil && (!r.GetRebuild() || connect.CodeOf(err) != connect.CodeDataLoss) {
 		return err
+	}
+	if !keepsSkips(from, to) {
+		return conflict("%q does not have the skip ledger of %q: use a new generation with it", r.GetTo(), r.GetFrom())
 	}
 	number := max(state.GetOperationNumber(), r.GetAfterNumber()) + 1
 	_, epoch := s.store.Identity()

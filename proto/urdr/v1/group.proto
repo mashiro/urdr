@@ -19,14 +19,14 @@ message GroupContract {
   // database that holds the data and the evidence of this generation, so that
   // the progress cannot continue over another place.
   string generation = 50;
-  // Only a tracked View with durable evidence can allow operator omissions.
-  bool allow_omission = 61;
   // How long an Action retries before skipping an event with only optional handlers.
   int64 give_up_after_nanos = 63;
-  // The Action records operator and automatic skips outside the backup.
-  bool durable_skips = 64;
   // Identity of the external ledger for Step results and tracked sends.
   string work_ledger = 65;
+  // Identity of the external ledger for skipped events. An Action records its
+  // operator and automatic skips there. A tracked View with durable evidence
+  // allows operator omissions only with such a ledger.
+  string skip_ledger = 110;
 }
 
 message GroupHandler {

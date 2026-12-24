@@ -51,7 +51,9 @@ func TestDurableActionSkip(t *testing.T) {
 				opts = []urdr.ReactorOption{urdr.WithMaxRetries(0)}
 			}
 			a := urdr.NewAction(f.app, "notices", opts...)
-			a.RecordSkips(ledger)
+			if err := a.RecordSkips(t.Context(), ledger); err != nil {
+				t.Fatal(err)
+			}
 			urdr.On(a, f.accounts, (*testv1.AccountEvent).GetDeposited, "mail", func(context.Context, urdr.ActionContext, *testv1.Deposited) error { return errors.New("unavailable") }, urdr.WithOptionalProcessing())
 			f.migrate(t)
 			stop := run(t, f.app)
@@ -92,7 +94,9 @@ func TestDurableActionSkip(t *testing.T) {
 			}
 			next := newFixtureFor(nil, func() urdr.Cell { return after })
 			moved := urdr.NewAction(next.app, "new-notices", urdr.WithStart(urdr.FromBeginning()))
-			moved.RecordSkips(ledger)
+			if err := moved.RecordSkips(t.Context(), ledger); err != nil {
+				t.Fatal(err)
+			}
 			var n atomic.Int32
 			for _, id := range []string{"mail", "sms"} {
 				urdr.On(moved, next.accounts, (*testv1.AccountEvent).GetDeposited, id, func(context.Context, urdr.ActionContext, *testv1.Deposited) error {
@@ -135,11 +139,35 @@ func TestAnUnconfirmedSkipStopsOnlyItsOwnerAfterRestore(t *testing.T) {
 	for _, id := range []string{"sms", "mail"} {
 		next := newFixtureFor(nil, func() urdr.Cell { return after })
 		a := urdr.NewAction(next.app, id)
-		a.RecordSkips(ledger)
+		if err := a.RecordSkips(t.Context(), ledger); err != nil {
+			t.Fatal(err)
+		}
 		urdr.On(a, next.accounts, (*testv1.AccountEvent).GetDeposited, id, func(context.Context, urdr.ActionContext, *testv1.Deposited) error { return nil }, urdr.WithOptionalProcessing())
 		err := next.app.Migrate(ctx)
 		if id == "mail" && err == nil || id == "sms" && err != nil {
 			t.Fatal(id, err)
 		}
+	}
+}
+
+func TestAnotherSkipLedgerIsRefusedAfterARestore(t *testing.T) {
+	_, c, restart := openTestCell(t, 4, 0, 0)
+	path := t.TempDir()
+	migrate := func(c urdr.Cell, dir string) error {
+		f := newFixtureFor(nil, func() urdr.Cell { return c })
+		a := urdr.NewAction(f.app, "notices")
+		if err := a.RecordSkips(t.Context(), recovery.SkipDirectory(dir)); err != nil {
+			t.Fatal(err)
+		}
+		urdr.On(a, f.accounts, (*testv1.AccountEvent).GetDeposited, "mail", func(context.Context, urdr.ActionContext, *testv1.Deposited) error { return nil }, urdr.WithOptionalProcessing())
+		return f.app.Migrate(t.Context())
+	}
+	if err := migrate(c, path); err != nil {
+		t.Fatal(err)
+	}
+	after := restart(nil)
+	wantCode(t, migrate(after, t.TempDir()), connect.CodeFailedPrecondition)
+	if err := migrate(after, path); err != nil {
+		t.Fatal(err)
 	}
 }
