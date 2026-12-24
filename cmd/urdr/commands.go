@@ -372,14 +372,17 @@ func (c *cli) requests(ctx context.Context, cmd *ucli.Command) error {
 	if c.json {
 		return c.printJSON(res, protojson.MarshalOptions{})
 	}
-	w := c.table("ID", "KIND", "NAME", "POSITION", "HANDLER_VERSION", "OPERATION", "ACTOR", "REQUESTED_AT", "ERROR")
+	w := c.table("ID", "KIND", "NAME", "POSITION", "HANDLER_VERSION", "OPERATION", "STAGE", "ACTOR", "REQUESTED_AT", "ERROR")
 	for _, r := range res.GetRequests() {
 		kind := enumName(r.GetKind(), "REQUEST_KIND_")
-		version := ""
+		version, stage := "", ""
+		if r.GetStage() != urdrv1.RunningOperation_STAGE_UNSPECIFIED {
+			stage = enumName(r.GetStage(), "STAGE_")
+		}
 		if r.GetKind() == urdrv1.RequestKind_REQUEST_KIND_HANDLER_VERSION {
 			version = fmt.Sprint(r.GetHandlerVersion())
 		}
-		row(w, r.GetId(), kind, r.GetName(), r.GetPosition(), version, r.GetOperationId(), r.GetActor(), timeText(r.GetRequestedAt()), r.GetError())
+		row(w, r.GetId(), kind, r.GetName(), r.GetPosition(), version, r.GetOperationId(), stage, r.GetActor(), timeText(r.GetRequestedAt()), r.GetError())
 	}
 	if next := res.GetNext(); next != 0 {
 		row(w, "--before", next)

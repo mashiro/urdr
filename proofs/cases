@@ -186,6 +186,10 @@ Omissions-live revoked
 Omissions-normal 13 closed revoked intent winner confirmed
 Omissions-release confirmed
 Omissions-retry closed
+OperationHistory-apart recorded
+OperationHistory-clock ordered
+OperationHistory-normal 433 recorded ordered
+OperationHistory-repeat recorded
 OptionalSkip-again closed
 OptionalSkip-grant revoked
 OptionalSkip-history recorded

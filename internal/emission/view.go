@@ -335,7 +335,7 @@ func (s *Service) BeginViewSwitch(ctx context.Context, r *v.BeginViewSwitchReque
 		return nil, err
 	}
 	if op.GetStage() == v.ViewSwitch_STAGE_CLOSING {
-		op, err = s.switchStage(ctx, v.EmissionStage_builder{SourceEpoch: r.GetSourceEpoch(), OperationId: op.GetId(), Number: op.GetNumber()}.Build(), cutView)
+		op, err = s.switchStage(ctx, v.EmissionStage_builder{SourceEpoch: r.GetSourceEpoch(), OperationId: op.GetId(), Number: op.GetNumber(), Actor: r.GetActor()}.Build(), cutView)
 		if err != nil {
 			return nil, err
 		}
@@ -445,6 +445,9 @@ func (s *Service) closeView(tx Tx, r *v.BeginViewSwitchRequest, op *v.ViewSwitch
 	if err := save(tx, switchKey+op.GetId(), op); err != nil {
 		return err
 	}
+	if err := recordSwitch(tx, op, v.RunningOperation_STAGE_UNSPECIFIED, r.GetActor()); err != nil {
+		return err
+	}
 	return install(tx, v.EmissionState_builder{Version: state.GetVersion() + 1, ContractId: state.GetContractId(), Closed: op.GetClosed(),
 		OperationNumber: number, OperationId: op.GetId()}.Build())
 }
@@ -479,7 +482,7 @@ func cutView(tx Tx, op *v.ViewSwitch) error {
 	return save(tx, switchKey+op.GetId(), op)
 }
 
-// switchStage runs fn on an operation after comparing the epoch, ID and number.
+// switchStage is stage for a switch.
 func (s *Service) switchStage(ctx context.Context, at *v.EmissionStage, fn func(Tx, *v.ViewSwitch) error) (*v.ViewSwitch, error) {
 	if err := s.checkEpoch(at.GetSourceEpoch()); err != nil {
 		return nil, err
@@ -500,7 +503,11 @@ func (s *Service) switchStage(ctx context.Context, at *v.EmissionStage, fn func(
 		if !found || op.GetNumber() != at.GetNumber() {
 			return conflict("there is no switch %q with the number %d", at.GetOperationId(), at.GetNumber())
 		}
-		return fn(tx, op)
+		before := SwitchStage(op)
+		if err := fn(tx, op); err != nil {
+			return err
+		}
+		return recordSwitch(tx, op, before, at.GetActor())
 	})
 	if err != nil {
 		return nil, err

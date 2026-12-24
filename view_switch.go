@@ -93,7 +93,7 @@ func (t *TrackedView[Tx]) begin(ctx context.Context, id string, rebuild bool) (_
 		return nil, err
 	}
 	out, err := cell.BeginViewSwitch(ctx, v.BeginViewSwitchRequest_builder{SourceEpoch: now.GetSourceEpoch(), OperationId: id, View: t.name,
-		From: from, To: t.r.name, Rebuild: rebuild, AfterNumber: known.Switch.Number}.Build())
+		From: from, To: t.r.name, Rebuild: rebuild, AfterNumber: known.Switch.Number, Actor: ActorFrom(ctx)}.Build())
 	if err != nil {
 		return nil, err
 	}
@@ -173,8 +173,8 @@ func (s *ViewSwitch[Tx]) Complete(ctx context.Context, compare func(ctx context.
 	}
 }
 
-func (s *ViewSwitch[Tx]) stage() *v.EmissionStage {
-	return v.EmissionStage_builder{SourceEpoch: s.epoch, OperationId: s.op.GetId(), Number: s.op.GetNumber()}.Build()
+func (s *ViewSwitch[Tx]) stage(ctx context.Context) *v.EmissionStage {
+	return v.EmissionStage_builder{SourceEpoch: s.epoch, OperationId: s.op.GetId(), Number: s.op.GetNumber(), Actor: ActorFrom(ctx)}.Build()
 }
 
 // advance does the next step of the operation. After an error that says why the
@@ -184,13 +184,13 @@ func (s *ViewSwitch[Tx]) advance(ctx context.Context, compare func(context.Conte
 	switch s.op.GetStage() {
 	case v.ViewSwitch_STAGE_UNSPECIFIED, v.ViewSwitch_STAGE_CLOSING:
 		out, err := cell.BeginViewSwitch(ctx, v.BeginViewSwitchRequest_builder{SourceEpoch: s.epoch, OperationId: s.op.GetId(), View: s.op.GetView(),
-			From: s.op.GetFrom(), To: s.op.GetTo(), Rebuild: s.op.GetRebuild()}.Build())
+			From: s.op.GetFrom(), To: s.op.GetTo(), Rebuild: s.op.GetRebuild(), Actor: ActorFrom(ctx)}.Build())
 		if err == nil {
 			s.op = out.GetOperation()
 		}
 		return err
 	case v.ViewSwitch_STAGE_CUT:
-		out, err := cell.PrepareViewSwitch(ctx, v.PrepareViewSwitchRequest_builder{Stage: s.stage()}.Build())
+		out, err := cell.PrepareViewSwitch(ctx, v.PrepareViewSwitchRequest_builder{Stage: s.stage(ctx)}.Build())
 		if err == nil {
 			s.op = out.GetOperation()
 			return nil
@@ -210,7 +210,7 @@ func (s *ViewSwitch[Tx]) advance(ctx context.Context, compare func(context.Conte
 	if !published {
 		return s.giveUp(ctx, why)
 	}
-	out, err := cell.ActivateViewSwitch(ctx, v.ActivateViewSwitchRequest_builder{Stage: s.stage()}.Build())
+	out, err := cell.ActivateViewSwitch(ctx, v.ActivateViewSwitchRequest_builder{Stage: s.stage(ctx)}.Build())
 	if err == nil {
 		s.op = out.GetOperation()
 	}
@@ -438,7 +438,7 @@ func (t *TrackedView[Tx]) abort(ctx context.Context, epoch string, op *v.ViewSwi
 			return nil, refused
 		}
 	}
-	stage := v.EmissionStage_builder{SourceEpoch: epoch, OperationId: op.GetId(), Number: op.GetNumber()}.Build()
+	stage := v.EmissionStage_builder{SourceEpoch: epoch, OperationId: op.GetId(), Number: op.GetNumber(), Actor: ActorFrom(ctx)}.Build()
 	out, err := t.r.app.cell.AbortViewSwitch(ctx, v.AbortViewSwitchRequest_builder{Stage: stage}.Build())
 	if err != nil {
 		return nil, err

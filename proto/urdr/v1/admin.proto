@@ -240,6 +240,11 @@ message RunningOperation {
     STAGE_FROZEN = 6;
     // Everything is copied. The groups stand still until the operation ends.
     STAGE_MOVED = 7;
+    // The operation has ended with its change in force. Only the history has the
+    // last two stages.
+    STAGE_ACTIVATED = 8;
+    // The operation has ended, and everything is as before it.
+    STAGE_ABORTED = 9;
   }
   Kind kind = 1;
   string id = 2;
@@ -406,8 +411,8 @@ message ParkedStream {
 }
 
 message ListRequestsRequest {
-  // What the requests were about: the name of a reactor or the key of a
-  // scheduled command. Empty for every request.
+  // What the requests were about: the name of a reactor or a View, or the key of
+  // a scheduled command. Empty for every request.
   string name = 1;
   // List the requests before the one with this id; 0 from the newest. Pass the
   // next of the page before.
@@ -435,7 +440,8 @@ message Request {
   // Orders the requests by time. Two of one time have different ids.
   uint64 id = 1;
   RequestKind kind = 2;
-  // The reactor's name, or the key of the scheduled command it was about.
+  // The reactor's name, the key of the scheduled command or the View that it was
+  // about. Empty for a change of the emission contract.
   string name = 3;
   // The opaque position of the event that a skip gave up on, or that the
   // reconciled send belongs to.
@@ -455,8 +461,12 @@ message Request {
   string evidence = 9;
   // The operation that the request belongs to: the ID of the omission of a View
   // update, the ID of an Action skip in its ledger or the key of a scheduled
-  // command. Empty when the request is the whole operation.
+  // command, or the ID of a change, a handover or a switch. Empty when the
+  // request is the whole operation.
   string operation_id = 90;
+  // The stage that the change, the handover or the switch has reached with this
+  // request.
+  RunningOperation.Stage stage = 91;
 }
 
 enum RequestKind {
@@ -479,6 +489,14 @@ enum RequestKind {
   REQUEST_KIND_VIEW_APPLIED = 6;
   // urdr.RemoteCommand.ReconcileSend; its name is the Action's.
   REQUEST_KIND_RECONCILE_SEND = 9;
+  // A change of the emission contract (urdr.App.BeginEmissionChange). It has an
+  // entry for each stage that it reached, like the next two.
+  REQUEST_KIND_EMISSION_CHANGE = 90;
+  // A change with urdr.WithReplace or urdr.WithSplit. Each group that it changes
+  // and each one that splits off has an entry.
+  REQUEST_KIND_GROUP_HANDOVER = 91;
+  // urdr.TrackedView.BeginSwitch or BeginRebuild.
+  REQUEST_KIND_VIEW_SWITCH = 92;
 }
 
 message ListStreamsRequest {

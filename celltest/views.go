@@ -117,7 +117,7 @@ func (e *viewCell) wantWork(name string, events int) {
 }
 
 func (e *viewCell) beginSwitch(id, from, to string, rebuild bool) (*v.ViewSwitch, error) {
-	out, err := e.BeginViewSwitch(e.t.Context(), v.BeginViewSwitchRequest_builder{SourceEpoch: e.epoch, OperationId: id, View: "list", From: from, To: to, Rebuild: rebuild}.Build())
+	out, err := e.BeginViewSwitch(e.t.Context(), v.BeginViewSwitchRequest_builder{SourceEpoch: e.epoch, OperationId: id, View: "list", From: from, To: to, Rebuild: rebuild, Actor: operator}.Build())
 	return out.GetOperation(), err
 }
 
@@ -131,7 +131,7 @@ func (e *viewCell) mustSwitch(id, from, to string, rebuild bool) *v.ViewSwitch {
 }
 
 func (e *viewCell) stageOf(op *v.ViewSwitch) *v.EmissionStage {
-	return v.EmissionStage_builder{SourceEpoch: e.epoch, OperationId: op.GetId(), Number: op.GetNumber()}.Build()
+	return v.EmissionStage_builder{SourceEpoch: e.epoch, OperationId: op.GetId(), Number: op.GetNumber(), Actor: operator}.Build()
 }
 
 func (e *viewCell) prepare(op *v.ViewSwitch) error {

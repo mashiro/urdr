@@ -103,7 +103,7 @@ func (e *emissionCell) extend(declared *v.EmissionContract) {
 }
 
 func (e *emissionCell) begin(id string, declared *v.EmissionContract, ended ...*v.EndedProcessing) (*v.EmissionOperation, error) {
-	out, err := e.BeginEmissionChange(e.t.Context(), v.BeginEmissionChangeRequest_builder{SourceEpoch: e.epoch, OperationId: id, Declared: declared, Ended: ended}.Build())
+	out, err := e.BeginEmissionChange(e.t.Context(), v.BeginEmissionChangeRequest_builder{SourceEpoch: e.epoch, OperationId: id, Declared: declared, Ended: ended, Actor: operator}.Build())
 	return out.GetOperation(), err
 }
 
@@ -121,7 +121,7 @@ func (e *emissionCell) mustBegin(id string, declared *v.EmissionContract, ended 
 }
 
 func (e *emissionCell) at(op *v.EmissionOperation) *v.EmissionStage {
-	return v.EmissionStage_builder{SourceEpoch: e.epoch, OperationId: op.GetId(), Number: op.GetNumber()}.Build()
+	return v.EmissionStage_builder{SourceEpoch: e.epoch, OperationId: op.GetId(), Number: op.GetNumber(), Actor: operator}.Build()
 }
 
 func (e *emissionCell) activate(op *v.EmissionOperation) error {

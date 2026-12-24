@@ -2,6 +2,7 @@ package celltest
 
 import (
 	"slices"
+	"strings"
 	"testing"
 
 	"connectrpc.com/connect/v2"
@@ -60,5 +61,32 @@ func checkRequests(t *testing.T, c urdr.Cell) {
 	}
 	if _, _, err := cellstate.Requests(ctx, c, cellstate.RequestFilter{Limit: 1001}); connect.CodeOf(err) != connect.CodeInvalidArgument {
 		t.Fatal(err)
+	}
+}
+
+// operator names who asks for the stages of an operation.
+const operator = "user:7"
+
+// history compares what the Cell has recorded about an operation, as "kind name
+// stage", the oldest first.
+func history(t *testing.T, c urdr.Cell, operation string, want ...string) {
+	t.Helper()
+	log, _, err := cellstate.Requests(t.Context(), c, cellstate.RequestFilter{Operation: operation})
+	if err != nil {
+		t.Fatal(err)
+	}
+	slices.Reverse(log)
+	var got []string
+	for i, r := range log {
+		got = append(got, strings.Join(strings.Fields(string(r.Kind)+" "+r.Name+" "+r.Stage), " "))
+		if r.Actor != operator || r.Operation != operation {
+			t.Fatalf("request %+v of %q", r, operation)
+		}
+		if i > 0 && !r.RequestedAt.After(log[i-1].RequestedAt) {
+			t.Fatalf("%+v is not after %+v", r, log[i-1])
+		}
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("the history of %q has\n%s\nwant\n%s", operation, strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 }

@@ -283,6 +283,7 @@ message BeginEmissionChangeRequest {
   // declared does not end one.
   repeated EndedProcessing ended = 4;
   repeated GroupChange groups = 5;
+  string actor = 90;
 }
 message EndedProcessing {
   string subscriber = 1;
@@ -299,6 +300,8 @@ message EmissionStage {
   string source_epoch = 1;
   string operation_id = 2;
   uint64 number = 3;
+  // Who asks, for the history of the operator requests.
+  string actor = 90;
 }
 
 message StreamClaims {
@@ -443,6 +446,7 @@ message BeginViewSwitchRequest {
   // The last operation number that the application's database knows. A restored
   // Cell can have forgotten it, so the new number is greater than both.
   uint64 after_number = 7;
+  string actor = 90;
 }
 message BeginViewSwitchResponse {
   ViewSwitch operation = 1;

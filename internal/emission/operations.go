@@ -2,8 +2,10 @@ package emission
 
 import (
 	"context"
+	"strings"
 
 	v "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/internal/cellstate"
 )
 
 // ChangeKind tells whether an operation also hands groups over.
@@ -28,7 +30,11 @@ func ChangeStage(op *v.EmissionOperation) v.RunningOperation_Stage {
 			return v.RunningOperation_STAGE_MOVED
 		}
 		return v.RunningOperation_STAGE_FROZEN
-	case v.EmissionOperation_STAGE_UNSPECIFIED, v.EmissionOperation_STAGE_ACTIVATED, v.EmissionOperation_STAGE_ABORTED:
+	case v.EmissionOperation_STAGE_ACTIVATED:
+		return v.RunningOperation_STAGE_ACTIVATED
+	case v.EmissionOperation_STAGE_ABORTED:
+		return v.RunningOperation_STAGE_ABORTED
+	case v.EmissionOperation_STAGE_UNSPECIFIED:
 	}
 	return v.RunningOperation_STAGE_UNSPECIFIED
 }
@@ -42,7 +48,11 @@ func SwitchStage(op *v.ViewSwitch) v.RunningOperation_Stage {
 		return v.RunningOperation_STAGE_CUT
 	case v.ViewSwitch_STAGE_PREPARED:
 		return v.RunningOperation_STAGE_PREPARED
-	case v.ViewSwitch_STAGE_UNSPECIFIED, v.ViewSwitch_STAGE_ACTIVATED, v.ViewSwitch_STAGE_ABORTED:
+	case v.ViewSwitch_STAGE_ACTIVATED:
+		return v.RunningOperation_STAGE_ACTIVATED
+	case v.ViewSwitch_STAGE_ABORTED:
+		return v.RunningOperation_STAGE_ABORTED
+	case v.ViewSwitch_STAGE_UNSPECIFIED:
 	}
 	return v.RunningOperation_STAGE_UNSPECIFIED
 }
@@ -58,6 +68,47 @@ func ChangedGroups(op *v.EmissionOperation) []string {
 		}
 	}
 	return out
+}
+
+// recordChange adds to the history that an operation reached another stage than
+// before. The transaction that stores the stage calls it, so a repeated request
+// adds nothing.
+func recordChange(tx Tx, op *v.EmissionOperation, before v.RunningOperation_Stage, actor string) error {
+	kind, targets := cellstate.RequestEmissionChange, []string{""}
+	if ChangeKind(op) == v.RunningOperation_KIND_GROUP_HANDOVER {
+		kind, targets = cellstate.RequestGroupHandover, ChangedGroups(op)
+	}
+	return record(tx, kind, op.GetId(), before, ChangeStage(op), actor, targets...)
+}
+
+// recordSwitch is recordChange for a switch.
+func recordSwitch(tx Tx, op *v.ViewSwitch, before v.RunningOperation_Stage, actor string) error {
+	return record(tx, cellstate.RequestViewSwitch, op.GetId(), before, SwitchStage(op), actor, op.GetView())
+}
+
+func record(tx Tx, kind cellstate.RequestKind, operation string, before, now v.RunningOperation_Stage, actor string, targets ...string) error {
+	if before == now {
+		return nil
+	}
+	latest, err := tx.State(0, cellstate.LatestStage(operation), "", 1)
+	if err != nil {
+		return err
+	}
+	changes, err := cellstate.StageAudits(latest, cellstate.Request{Kind: kind, Operation: operation, Stage: StageName(now), Actor: actor}, targets...)
+	if err != nil {
+		return err
+	}
+	return tx.Change(0, changes...)
+}
+
+// StageName is the name of a stage in the history.
+func StageName(s v.RunningOperation_Stage) string {
+	return strings.ToLower(strings.TrimPrefix(s.String(), "STAGE_"))
+}
+
+// NamedStage is the stage with the name, or unspecified.
+func NamedStage(name string) v.RunningOperation_Stage {
+	return v.RunningOperation_Stage(v.RunningOperation_Stage_value["STAGE_"+strings.ToUpper(name)])
 }
 
 // ReadOperations returns the operations that began and have not ended.

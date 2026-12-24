@@ -45,21 +45,32 @@ const (
 	RequestKind_REQUEST_KIND_VIEW_APPLIED RequestKind = 6
 	// urdr.RemoteCommand.ReconcileSend; its name is the Action's.
 	RequestKind_REQUEST_KIND_RECONCILE_SEND RequestKind = 9
+	// A change of the emission contract (urdr.App.BeginEmissionChange). It has an
+	// entry for each stage that it reached, like the next two.
+	RequestKind_REQUEST_KIND_EMISSION_CHANGE RequestKind = 90
+	// A change with urdr.WithReplace or urdr.WithSplit. Each group that it changes
+	// and each one that splits off has an entry.
+	RequestKind_REQUEST_KIND_GROUP_HANDOVER RequestKind = 91
+	// urdr.TrackedView.BeginSwitch or BeginRebuild.
+	RequestKind_REQUEST_KIND_VIEW_SWITCH RequestKind = 92
 )
 
 // Enum value maps for RequestKind.
 var (
 	RequestKind_name = map[int32]string{
-		0: "REQUEST_KIND_UNSPECIFIED",
-		1: "REQUEST_KIND_RESUME",
-		2: "REQUEST_KIND_SKIP_FAILED",
-		3: "REQUEST_KIND_UNSCHEDULE",
-		7: "REQUEST_KIND_GIVE_UP_FIRING",
-		8: "REQUEST_KIND_REBOOK",
-		4: "REQUEST_KIND_PAUSE",
-		5: "REQUEST_KIND_HANDLER_VERSION",
-		6: "REQUEST_KIND_VIEW_APPLIED",
-		9: "REQUEST_KIND_RECONCILE_SEND",
+		0:  "REQUEST_KIND_UNSPECIFIED",
+		1:  "REQUEST_KIND_RESUME",
+		2:  "REQUEST_KIND_SKIP_FAILED",
+		3:  "REQUEST_KIND_UNSCHEDULE",
+		7:  "REQUEST_KIND_GIVE_UP_FIRING",
+		8:  "REQUEST_KIND_REBOOK",
+		4:  "REQUEST_KIND_PAUSE",
+		5:  "REQUEST_KIND_HANDLER_VERSION",
+		6:  "REQUEST_KIND_VIEW_APPLIED",
+		9:  "REQUEST_KIND_RECONCILE_SEND",
+		90: "REQUEST_KIND_EMISSION_CHANGE",
+		91: "REQUEST_KIND_GROUP_HANDOVER",
+		92: "REQUEST_KIND_VIEW_SWITCH",
 	}
 	RequestKind_value = map[string]int32{
 		"REQUEST_KIND_UNSPECIFIED":     0,
@@ -72,6 +83,9 @@ var (
 		"REQUEST_KIND_HANDLER_VERSION": 5,
 		"REQUEST_KIND_VIEW_APPLIED":    6,
 		"REQUEST_KIND_RECONCILE_SEND":  9,
+		"REQUEST_KIND_EMISSION_CHANGE": 90,
+		"REQUEST_KIND_GROUP_HANDOVER":  91,
+		"REQUEST_KIND_VIEW_SWITCH":     92,
 	}
 )
 
@@ -404,6 +418,11 @@ const (
 	RunningOperation_STAGE_FROZEN RunningOperation_Stage = 6
 	// Everything is copied. The groups stand still until the operation ends.
 	RunningOperation_STAGE_MOVED RunningOperation_Stage = 7
+	// The operation has ended with its change in force. Only the history has the
+	// last two stages.
+	RunningOperation_STAGE_ACTIVATED RunningOperation_Stage = 8
+	// The operation has ended, and everything is as before it.
+	RunningOperation_STAGE_ABORTED RunningOperation_Stage = 9
 )
 
 // Enum value maps for RunningOperation_Stage.
@@ -417,6 +436,8 @@ var (
 		5: "STAGE_FREEZING",
 		6: "STAGE_FROZEN",
 		7: "STAGE_MOVED",
+		8: "STAGE_ACTIVATED",
+		9: "STAGE_ABORTED",
 	}
 	RunningOperation_Stage_value = map[string]int32{
 		"STAGE_UNSPECIFIED": 0,
@@ -427,6 +448,8 @@ var (
 		"STAGE_FREEZING":    5,
 		"STAGE_FROZEN":      6,
 		"STAGE_MOVED":       7,
+		"STAGE_ACTIVATED":   8,
+		"STAGE_ABORTED":     9,
 	}
 )
 
@@ -3369,8 +3392,8 @@ func (x *ListRequestsRequest) ClearUntil() {
 type ListRequestsRequest_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
-	// What the requests were about: the name of a reactor or the key of a
-	// scheduled command. Empty for every request.
+	// What the requests were about: the name of a reactor or a View, or the key of
+	// a scheduled command. Empty for every request.
 	Name string
 	// List the requests before the one with this id; 0 from the newest. Pass the
 	// next of the page before.
@@ -3487,6 +3510,7 @@ type Request struct {
 	xxx_hidden_HandlerVersion uint64                 `protobuf:"varint,8,opt,name=handler_version,json=handlerVersion,proto3"`
 	xxx_hidden_Evidence       string                 `protobuf:"bytes,9,opt,name=evidence,proto3"`
 	xxx_hidden_OperationId    string                 `protobuf:"bytes,90,opt,name=operation_id,json=operationId,proto3"`
+	xxx_hidden_Stage          RunningOperation_Stage `protobuf:"varint,91,opt,name=stage,proto3,enum=urdr.v1.RunningOperation_Stage"`
 	unknownFields             protoimpl.UnknownFields
 	sizeCache                 protoimpl.SizeCache
 }
@@ -3586,6 +3610,13 @@ func (x *Request) GetOperationId() string {
 	return ""
 }
 
+func (x *Request) GetStage() RunningOperation_Stage {
+	if x != nil {
+		return x.xxx_hidden_Stage
+	}
+	return RunningOperation_STAGE_UNSPECIFIED
+}
+
 func (x *Request) SetId(v uint64) {
 	x.xxx_hidden_Id = v
 }
@@ -3626,6 +3657,10 @@ func (x *Request) SetOperationId(v string) {
 	x.xxx_hidden_OperationId = v
 }
 
+func (x *Request) SetStage(v RunningOperation_Stage) {
+	x.xxx_hidden_Stage = v
+}
+
 func (x *Request) HasRequestedAt() bool {
 	if x == nil {
 		return false
@@ -3643,7 +3678,8 @@ type Request_builder struct {
 	// Orders the requests by time. Two of one time have different ids.
 	Id   uint64
 	Kind RequestKind
-	// The reactor's name, or the key of the scheduled command it was about.
+	// The reactor's name, the key of the scheduled command or the View that it was
+	// about. Empty for a change of the emission contract.
 	Name string
 	// The opaque position of the event that a skip gave up on, or that the
 	// reconciled send belongs to.
@@ -3663,8 +3699,12 @@ type Request_builder struct {
 	Evidence string
 	// The operation that the request belongs to: the ID of the omission of a View
 	// update, the ID of an Action skip in its ledger or the key of a scheduled
-	// command. Empty when the request is the whole operation.
+	// command, or the ID of a change, a handover or a switch. Empty when the
+	// request is the whole operation.
 	OperationId string
+	// The stage that the change, the handover or the switch has reached with this
+	// request.
+	Stage RunningOperation_Stage
 }
 
 func (b0 Request_builder) Build() *Request {
@@ -3681,6 +3721,7 @@ func (b0 Request_builder) Build() *Request {
 	x.xxx_hidden_HandlerVersion = b.HandlerVersion
 	x.xxx_hidden_Evidence = b.Evidence
 	x.xxx_hidden_OperationId = b.OperationId
+	x.xxx_hidden_Stage = b.Stage
 	return m0
 }
 
@@ -6187,7 +6228,7 @@ const file_urdr_v1_admin_proto_rawDesc = "" +
 	"\rSTATE_PENDING\x10\x02\x12\x0f\n" +
 	"\vSTATE_FRESH\x10\x03\x12\x0f\n" +
 	"\vSTATE_STALE\x10\x04\x12\x11\n" +
-	"\rSTATE_DAMAGED\x10\x05\"\xa9\x04\n" +
+	"\rSTATE_DAMAGED\x10\x05\"\xd1\x04\n" +
 	"\x10RunningOperation\x122\n" +
 	"\x04kind\x18\x01 \x01(\x0e2\x1e.urdr.v1.RunningOperation.KindR\x04kind\x12\x0e\n" +
 	"\x02id\x18\x02 \x01(\tR\x02id\x125\n" +
@@ -6201,7 +6242,7 @@ const file_urdr_v1_admin_proto_rawDesc = "" +
 	"\x14KIND_EMISSION_CHANGE\x10\x01\x12\x14\n" +
 	"\x10KIND_VIEW_SWITCH\x10\x02\x12\x16\n" +
 	"\x12KIND_VIEW_OMISSION\x10\x03\x12\x17\n" +
-	"\x13KIND_GROUP_HANDOVER\x10\x04\"\x9f\x01\n" +
+	"\x13KIND_GROUP_HANDOVER\x10\x04\"\xc7\x01\n" +
 	"\x05Stage\x12\x15\n" +
 	"\x11STAGE_UNSPECIFIED\x10\x00\x12\x11\n" +
 	"\rSTAGE_CLOSING\x10\x01\x12\r\n" +
@@ -6210,7 +6251,9 @@ const file_urdr_v1_admin_proto_rawDesc = "" +
 	"\x0eSTAGE_RESERVED\x10\x04\x12\x12\n" +
 	"\x0eSTAGE_FREEZING\x10\x05\x12\x10\n" +
 	"\fSTAGE_FROZEN\x10\x06\x12\x0f\n" +
-	"\vSTAGE_MOVED\x10\a\"z\n" +
+	"\vSTAGE_MOVED\x10\a\x12\x13\n" +
+	"\x0fSTAGE_ACTIVATED\x10\b\x12\x11\n" +
+	"\rSTAGE_ABORTED\x10\t\"z\n" +
 	"\x12GetActivityRequest\x121\n" +
 	"\x06window\x18\x01 \x01(\v2\x19.google.protobuf.DurationR\x06window\x121\n" +
 	"\x06bucket\x18\x02 \x01(\v2\x19.google.protobuf.DurationR\x06bucket\"\x81\x02\n" +
@@ -6292,7 +6335,7 @@ const file_urdr_v1_admin_proto_rawDesc = "" +
 	"\x05until\x18\\ \x01(\v2\x1a.google.protobuf.TimestampR\x05until\"X\n" +
 	"\x14ListRequestsResponse\x12,\n" +
 	"\brequests\x18\x01 \x03(\v2\x10.urdr.v1.RequestR\brequests\x12\x12\n" +
-	"\x04next\x18Z \x01(\x04R\x04next\"\xc6\x02\n" +
+	"\x04next\x18Z \x01(\x04R\x04next\"\xfd\x02\n" +
 	"\aRequest\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\x04R\x02id\x12(\n" +
 	"\x04kind\x18\x02 \x01(\x0e2\x14.urdr.v1.RequestKindR\x04kind\x12\x12\n" +
@@ -6303,7 +6346,8 @@ const file_urdr_v1_admin_proto_rawDesc = "" +
 	"\frequested_at\x18\a \x01(\v2\x1a.google.protobuf.TimestampR\vrequestedAt\x12'\n" +
 	"\x0fhandler_version\x18\b \x01(\x04R\x0ehandlerVersion\x12\x1a\n" +
 	"\bevidence\x18\t \x01(\tR\bevidence\x12!\n" +
-	"\foperation_id\x18Z \x01(\tR\voperationId\"\x83\x01\n" +
+	"\foperation_id\x18Z \x01(\tR\voperationId\x125\n" +
+	"\x05stage\x18[ \x01(\x0e2\x1f.urdr.v1.RunningOperation.StageR\x05stage\"\x83\x01\n" +
 	"\x12ListStreamsRequest\x12\x1f\n" +
 	"\vstream_type\x18\x01 \x01(\tR\n" +
 	"streamType\x12\x1b\n" +
@@ -6422,7 +6466,7 @@ const file_urdr_v1_admin_proto_rawDesc = "" +
 	"\bposition\x18\x05 \x01(\tR\bposition\x12 \n" +
 	"\vdestination\x18\x06 \x01(\tR\vdestination\x12\x18\n" +
 	"\aattempt\x18\a \x01(\x04R\aattempt\x12=\n" +
-	"\fattempted_at\x18\b \x01(\v2\x1a.google.protobuf.TimestampR\vattemptedAt*\xb3\x02\n" +
+	"\fattempted_at\x18\b \x01(\v2\x1a.google.protobuf.TimestampR\vattemptedAt*\x94\x03\n" +
 	"\vRequestKind\x12\x1c\n" +
 	"\x18REQUEST_KIND_UNSPECIFIED\x10\x00\x12\x17\n" +
 	"\x13REQUEST_KIND_RESUME\x10\x01\x12\x1c\n" +
@@ -6433,7 +6477,10 @@ const file_urdr_v1_admin_proto_rawDesc = "" +
 	"\x12REQUEST_KIND_PAUSE\x10\x04\x12 \n" +
 	"\x1cREQUEST_KIND_HANDLER_VERSION\x10\x05\x12\x1d\n" +
 	"\x19REQUEST_KIND_VIEW_APPLIED\x10\x06\x12\x1f\n" +
-	"\x1bREQUEST_KIND_RECONCILE_SEND\x10\t*\xd9\x02\n" +
+	"\x1bREQUEST_KIND_RECONCILE_SEND\x10\t\x12 \n" +
+	"\x1cREQUEST_KIND_EMISSION_CHANGE\x10Z\x12\x1f\n" +
+	"\x1bREQUEST_KIND_GROUP_HANDOVER\x10[\x12\x1c\n" +
+	"\x18REQUEST_KIND_VIEW_SWITCH\x10\\*\xd9\x02\n" +
 	"\x17ScheduledCommandVerdict\x12)\n" +
 	"%SCHEDULED_COMMAND_VERDICT_UNSPECIFIED\x10\x00\x12%\n" +
 	"!SCHEDULED_COMMAND_VERDICT_UNFIRED\x10\x01\x12&\n" +
@@ -6579,63 +6626,64 @@ var file_urdr_v1_admin_proto_depIdxs = []int32{
 	36, // 38: urdr.v1.ListRequestsResponse.requests:type_name -> urdr.v1.Request
 	0,  // 39: urdr.v1.Request.kind:type_name -> urdr.v1.RequestKind
 	62, // 40: urdr.v1.Request.requested_at:type_name -> google.protobuf.Timestamp
-	39, // 41: urdr.v1.ListStreamsResponse.streams:type_name -> urdr.v1.StreamSummary
-	62, // 42: urdr.v1.StreamSummary.updated_at:type_name -> google.protobuf.Timestamp
-	48, // 43: urdr.v1.ReadStreamResponse.events:type_name -> urdr.v1.AdminEvent
-	48, // 44: urdr.v1.GetEventResponse.event:type_name -> urdr.v1.AdminEvent
-	48, // 45: urdr.v1.WatchEventsResponse.event:type_name -> urdr.v1.AdminEvent
-	65, // 46: urdr.v1.AdminEvent.event:type_name -> urdr.v1.Event
-	62, // 47: urdr.v1.ListScheduledCommandsRequest.after_next_at:type_name -> google.protobuf.Timestamp
-	51, // 48: urdr.v1.ListScheduledCommandsResponse.commands:type_name -> urdr.v1.ScheduledCommand
-	62, // 49: urdr.v1.ScheduledCommand.due_at:type_name -> google.protobuf.Timestamp
-	62, // 50: urdr.v1.ScheduledCommand.next_at:type_name -> google.protobuf.Timestamp
-	58, // 51: urdr.v1.ReviewScheduledCommandsResponse.commands:type_name -> urdr.v1.ScheduledCommandEvidence
-	1,  // 52: urdr.v1.ScheduledCommandEvidence.verdict:type_name -> urdr.v1.ScheduledCommandVerdict
-	61, // 53: urdr.v1.ListPendingSendsResponse.sends:type_name -> urdr.v1.PendingSend
-	62, // 54: urdr.v1.PendingSend.attempted_at:type_name -> google.protobuf.Timestamp
-	7,  // 55: urdr.v1.AdminService.GetApplication:input_type -> urdr.v1.GetApplicationRequest
-	14, // 56: urdr.v1.AdminService.GetStatus:input_type -> urdr.v1.GetStatusRequest
-	19, // 57: urdr.v1.AdminService.GetActivity:input_type -> urdr.v1.GetActivityRequest
-	23, // 58: urdr.v1.AdminService.SkipFailedEvent:input_type -> urdr.v1.SkipFailedEventRequest
-	25, // 59: urdr.v1.AdminService.PauseReactor:input_type -> urdr.v1.PauseReactorRequest
-	27, // 60: urdr.v1.AdminService.ResumeReactor:input_type -> urdr.v1.ResumeReactorRequest
-	29, // 61: urdr.v1.AdminService.SetReactorHandlerVersion:input_type -> urdr.v1.SetReactorHandlerVersionRequest
-	31, // 62: urdr.v1.AdminService.ListParkedStreams:input_type -> urdr.v1.ListParkedStreamsRequest
-	59, // 63: urdr.v1.AdminService.ListPendingSends:input_type -> urdr.v1.ListPendingSendsRequest
-	34, // 64: urdr.v1.AdminService.ListRequests:input_type -> urdr.v1.ListRequestsRequest
-	37, // 65: urdr.v1.AdminService.ListStreams:input_type -> urdr.v1.ListStreamsRequest
-	40, // 66: urdr.v1.AdminService.ReadStream:input_type -> urdr.v1.ReadStreamRequest
-	42, // 67: urdr.v1.AdminService.GetEvent:input_type -> urdr.v1.GetEventRequest
-	44, // 68: urdr.v1.AdminService.GetStreamState:input_type -> urdr.v1.GetStreamStateRequest
-	46, // 69: urdr.v1.AdminService.WatchEvents:input_type -> urdr.v1.WatchEventsRequest
-	49, // 70: urdr.v1.AdminService.ListScheduledCommands:input_type -> urdr.v1.ListScheduledCommandsRequest
-	52, // 71: urdr.v1.AdminService.CancelScheduledCommand:input_type -> urdr.v1.CancelScheduledCommandRequest
-	54, // 72: urdr.v1.AdminService.RebookScheduledCommand:input_type -> urdr.v1.RebookScheduledCommandRequest
-	56, // 73: urdr.v1.AdminService.ReviewScheduledCommands:input_type -> urdr.v1.ReviewScheduledCommandsRequest
-	8,  // 74: urdr.v1.AdminService.GetApplication:output_type -> urdr.v1.GetApplicationResponse
-	15, // 75: urdr.v1.AdminService.GetStatus:output_type -> urdr.v1.GetStatusResponse
-	20, // 76: urdr.v1.AdminService.GetActivity:output_type -> urdr.v1.GetActivityResponse
-	24, // 77: urdr.v1.AdminService.SkipFailedEvent:output_type -> urdr.v1.SkipFailedEventResponse
-	26, // 78: urdr.v1.AdminService.PauseReactor:output_type -> urdr.v1.PauseReactorResponse
-	28, // 79: urdr.v1.AdminService.ResumeReactor:output_type -> urdr.v1.ResumeReactorResponse
-	30, // 80: urdr.v1.AdminService.SetReactorHandlerVersion:output_type -> urdr.v1.SetReactorHandlerVersionResponse
-	32, // 81: urdr.v1.AdminService.ListParkedStreams:output_type -> urdr.v1.ListParkedStreamsResponse
-	60, // 82: urdr.v1.AdminService.ListPendingSends:output_type -> urdr.v1.ListPendingSendsResponse
-	35, // 83: urdr.v1.AdminService.ListRequests:output_type -> urdr.v1.ListRequestsResponse
-	38, // 84: urdr.v1.AdminService.ListStreams:output_type -> urdr.v1.ListStreamsResponse
-	41, // 85: urdr.v1.AdminService.ReadStream:output_type -> urdr.v1.ReadStreamResponse
-	43, // 86: urdr.v1.AdminService.GetEvent:output_type -> urdr.v1.GetEventResponse
-	45, // 87: urdr.v1.AdminService.GetStreamState:output_type -> urdr.v1.GetStreamStateResponse
-	47, // 88: urdr.v1.AdminService.WatchEvents:output_type -> urdr.v1.WatchEventsResponse
-	50, // 89: urdr.v1.AdminService.ListScheduledCommands:output_type -> urdr.v1.ListScheduledCommandsResponse
-	53, // 90: urdr.v1.AdminService.CancelScheduledCommand:output_type -> urdr.v1.CancelScheduledCommandResponse
-	55, // 91: urdr.v1.AdminService.RebookScheduledCommand:output_type -> urdr.v1.RebookScheduledCommandResponse
-	57, // 92: urdr.v1.AdminService.ReviewScheduledCommands:output_type -> urdr.v1.ReviewScheduledCommandsResponse
-	74, // [74:93] is the sub-list for method output_type
-	55, // [55:74] is the sub-list for method input_type
-	55, // [55:55] is the sub-list for extension type_name
-	55, // [55:55] is the sub-list for extension extendee
-	0,  // [0:55] is the sub-list for field type_name
+	6,  // 41: urdr.v1.Request.stage:type_name -> urdr.v1.RunningOperation.Stage
+	39, // 42: urdr.v1.ListStreamsResponse.streams:type_name -> urdr.v1.StreamSummary
+	62, // 43: urdr.v1.StreamSummary.updated_at:type_name -> google.protobuf.Timestamp
+	48, // 44: urdr.v1.ReadStreamResponse.events:type_name -> urdr.v1.AdminEvent
+	48, // 45: urdr.v1.GetEventResponse.event:type_name -> urdr.v1.AdminEvent
+	48, // 46: urdr.v1.WatchEventsResponse.event:type_name -> urdr.v1.AdminEvent
+	65, // 47: urdr.v1.AdminEvent.event:type_name -> urdr.v1.Event
+	62, // 48: urdr.v1.ListScheduledCommandsRequest.after_next_at:type_name -> google.protobuf.Timestamp
+	51, // 49: urdr.v1.ListScheduledCommandsResponse.commands:type_name -> urdr.v1.ScheduledCommand
+	62, // 50: urdr.v1.ScheduledCommand.due_at:type_name -> google.protobuf.Timestamp
+	62, // 51: urdr.v1.ScheduledCommand.next_at:type_name -> google.protobuf.Timestamp
+	58, // 52: urdr.v1.ReviewScheduledCommandsResponse.commands:type_name -> urdr.v1.ScheduledCommandEvidence
+	1,  // 53: urdr.v1.ScheduledCommandEvidence.verdict:type_name -> urdr.v1.ScheduledCommandVerdict
+	61, // 54: urdr.v1.ListPendingSendsResponse.sends:type_name -> urdr.v1.PendingSend
+	62, // 55: urdr.v1.PendingSend.attempted_at:type_name -> google.protobuf.Timestamp
+	7,  // 56: urdr.v1.AdminService.GetApplication:input_type -> urdr.v1.GetApplicationRequest
+	14, // 57: urdr.v1.AdminService.GetStatus:input_type -> urdr.v1.GetStatusRequest
+	19, // 58: urdr.v1.AdminService.GetActivity:input_type -> urdr.v1.GetActivityRequest
+	23, // 59: urdr.v1.AdminService.SkipFailedEvent:input_type -> urdr.v1.SkipFailedEventRequest
+	25, // 60: urdr.v1.AdminService.PauseReactor:input_type -> urdr.v1.PauseReactorRequest
+	27, // 61: urdr.v1.AdminService.ResumeReactor:input_type -> urdr.v1.ResumeReactorRequest
+	29, // 62: urdr.v1.AdminService.SetReactorHandlerVersion:input_type -> urdr.v1.SetReactorHandlerVersionRequest
+	31, // 63: urdr.v1.AdminService.ListParkedStreams:input_type -> urdr.v1.ListParkedStreamsRequest
+	59, // 64: urdr.v1.AdminService.ListPendingSends:input_type -> urdr.v1.ListPendingSendsRequest
+	34, // 65: urdr.v1.AdminService.ListRequests:input_type -> urdr.v1.ListRequestsRequest
+	37, // 66: urdr.v1.AdminService.ListStreams:input_type -> urdr.v1.ListStreamsRequest
+	40, // 67: urdr.v1.AdminService.ReadStream:input_type -> urdr.v1.ReadStreamRequest
+	42, // 68: urdr.v1.AdminService.GetEvent:input_type -> urdr.v1.GetEventRequest
+	44, // 69: urdr.v1.AdminService.GetStreamState:input_type -> urdr.v1.GetStreamStateRequest
+	46, // 70: urdr.v1.AdminService.WatchEvents:input_type -> urdr.v1.WatchEventsRequest
+	49, // 71: urdr.v1.AdminService.ListScheduledCommands:input_type -> urdr.v1.ListScheduledCommandsRequest
+	52, // 72: urdr.v1.AdminService.CancelScheduledCommand:input_type -> urdr.v1.CancelScheduledCommandRequest
+	54, // 73: urdr.v1.AdminService.RebookScheduledCommand:input_type -> urdr.v1.RebookScheduledCommandRequest
+	56, // 74: urdr.v1.AdminService.ReviewScheduledCommands:input_type -> urdr.v1.ReviewScheduledCommandsRequest
+	8,  // 75: urdr.v1.AdminService.GetApplication:output_type -> urdr.v1.GetApplicationResponse
+	15, // 76: urdr.v1.AdminService.GetStatus:output_type -> urdr.v1.GetStatusResponse
+	20, // 77: urdr.v1.AdminService.GetActivity:output_type -> urdr.v1.GetActivityResponse
+	24, // 78: urdr.v1.AdminService.SkipFailedEvent:output_type -> urdr.v1.SkipFailedEventResponse
+	26, // 79: urdr.v1.AdminService.PauseReactor:output_type -> urdr.v1.PauseReactorResponse
+	28, // 80: urdr.v1.AdminService.ResumeReactor:output_type -> urdr.v1.ResumeReactorResponse
+	30, // 81: urdr.v1.AdminService.SetReactorHandlerVersion:output_type -> urdr.v1.SetReactorHandlerVersionResponse
+	32, // 82: urdr.v1.AdminService.ListParkedStreams:output_type -> urdr.v1.ListParkedStreamsResponse
+	60, // 83: urdr.v1.AdminService.ListPendingSends:output_type -> urdr.v1.ListPendingSendsResponse
+	35, // 84: urdr.v1.AdminService.ListRequests:output_type -> urdr.v1.ListRequestsResponse
+	38, // 85: urdr.v1.AdminService.ListStreams:output_type -> urdr.v1.ListStreamsResponse
+	41, // 86: urdr.v1.AdminService.ReadStream:output_type -> urdr.v1.ReadStreamResponse
+	43, // 87: urdr.v1.AdminService.GetEvent:output_type -> urdr.v1.GetEventResponse
+	45, // 88: urdr.v1.AdminService.GetStreamState:output_type -> urdr.v1.GetStreamStateResponse
+	47, // 89: urdr.v1.AdminService.WatchEvents:output_type -> urdr.v1.WatchEventsResponse
+	50, // 90: urdr.v1.AdminService.ListScheduledCommands:output_type -> urdr.v1.ListScheduledCommandsResponse
+	53, // 91: urdr.v1.AdminService.CancelScheduledCommand:output_type -> urdr.v1.CancelScheduledCommandResponse
+	55, // 92: urdr.v1.AdminService.RebookScheduledCommand:output_type -> urdr.v1.RebookScheduledCommandResponse
+	57, // 93: urdr.v1.AdminService.ReviewScheduledCommands:output_type -> urdr.v1.ReviewScheduledCommandsResponse
+	75, // [75:94] is the sub-list for method output_type
+	56, // [56:75] is the sub-list for method input_type
+	56, // [56:56] is the sub-list for extension type_name
+	56, // [56:56] is the sub-list for extension extendee
+	0,  // [0:56] is the sub-list for field type_name
 }
 
 func init() { file_urdr_v1_admin_proto_init() }

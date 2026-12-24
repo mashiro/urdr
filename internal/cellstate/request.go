@@ -37,6 +37,10 @@ const (
 	RequestHandlerVersion RequestKind = "handler_version"
 	// RequestReconcileSend records what a destination decided about a send.
 	RequestReconcileSend RequestKind = "reconcile_send"
+	// The operations of several stages have a request for each stage.
+	RequestEmissionChange RequestKind = "emission_change"
+	RequestGroupHandover  RequestKind = "group_handover"
+	RequestViewSwitch     RequestKind = "view_switch"
 )
 
 // Request is what an operator did, as recorded when it was done.
@@ -45,8 +49,10 @@ type Request struct {
 	Kind RequestKind
 	// Operation is the operation that the request belongs to, if it has an ID.
 	Operation string `json:",omitempty"`
-	Name      string
-	Position  string
+	// Stage is the name of the stage that the operation reached.
+	Stage    string `json:",omitempty"`
+	Name     string
+	Position string
 	// Error is what a skipped event failed with.
 	Error string `json:",omitempty"`
 	// Evidence is why a RequestRebook is safe, as the operator said, or the
@@ -97,7 +103,10 @@ func (r Request) key() string { return requestPrefix + requestOrder(r.ID) }
 // collision without overwriting another operator's entry.
 func (r Request) records() []*v.StateChange {
 	order := requestOrder(r.ID)
-	out := []*v.StateChange{Put(r.key(), r, 0), Put(requestOfPrefix+Component(r.Name)+"/"+order, r, 0)}
+	out := []*v.StateChange{Put(r.key(), r, 0)}
+	if r.Name != "" {
+		out = append(out, Put(requestOfPrefix+Component(r.Name)+"/"+order, r, 0))
+	}
 	if r.Operation != "" {
 		out = append(out, Put(requestByOpPrefix+Component(r.Operation)+"/"+order, r, 0))
 	}
@@ -148,15 +157,42 @@ func PauseAudit(name, actor string, paused bool) []*v.StateChange {
 
 // PauseAudits records one operator action that paused several subscribers.
 func PauseAudits(actor string, names ...string) []*v.StateChange {
-	r := Request{Kind: RequestPause, Actor: actor}.stamped(0)
+	return Request{Kind: RequestPause, Actor: actor}.each(time.Now().UTC(), names)
+}
+
+// step is the least time between two requests on one shard.
+const step = 1024 * time.Nanosecond
+
+// each records the request on shard zero for every target, one step apart.
+func (r Request) each(at time.Time, targets []string) []*v.StateChange {
 	var out []*v.StateChange
-	for _, name := range names {
-		r.Name = name
+	for _, name := range targets {
+		r.Name, r.RequestedAt, r.ID = name, at, requestID(at, 0)
 		out = append(out, r.records()...)
-		r.RequestedAt = r.RequestedAt.Add(1024)
-		r.ID = requestID(r.RequestedAt, 0)
+		at = at.Add(step)
 	}
 	return out
+}
+
+// LatestStage is the prefix of the requests of an operation. The first entry is
+// the newest one.
+func LatestStage(operation string) string { return requestByOpPrefix + Component(operation) + "/" }
+
+// StageAudits records that an operation reached a stage, once for each target.
+// They come after the latest request of the operation, whatever the clock says,
+// so that the history has the stages in their order.
+func StageAudits(latest []*v.StateEntry, r Request, targets ...string) ([]*v.StateChange, error) {
+	at := time.Now().UTC()
+	if len(latest) > 0 {
+		var last Request
+		if err := Decode(latest[0], &last); err != nil {
+			return nil, err
+		}
+		if next := last.RequestedAt.Add(step); at.Before(next) {
+			at = next
+		}
+	}
+	return r.each(at, targets), nil
 }
 
 // skipRequest tells who gave up on a failed event of a shard, and why it failed.

@@ -21,6 +21,7 @@ import (
 	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
 	"github.com/mashiro/urdr/internal/cellstate"
+	"github.com/mashiro/urdr/internal/emission"
 	"github.com/mashiro/urdr/internal/engine"
 	"github.com/mashiro/urdr/recovery"
 	"github.com/mashiro/urdr/store"
@@ -478,6 +479,9 @@ var requestKinds = map[cellstate.RequestKind]urdrv1.RequestKind{
 	cellstate.RequestPause:          urdrv1.RequestKind_REQUEST_KIND_PAUSE,
 	cellstate.RequestHandlerVersion: urdrv1.RequestKind_REQUEST_KIND_HANDLER_VERSION,
 	cellstate.RequestReconcileSend:  urdrv1.RequestKind_REQUEST_KIND_RECONCILE_SEND,
+	cellstate.RequestEmissionChange: urdrv1.RequestKind_REQUEST_KIND_EMISSION_CHANGE,
+	cellstate.RequestGroupHandover:  urdrv1.RequestKind_REQUEST_KIND_GROUP_HANDOVER,
+	cellstate.RequestViewSwitch:     urdrv1.RequestKind_REQUEST_KIND_VIEW_SWITCH,
 }
 
 func requestMessage(r cellstate.Request) *urdrv1.Request {
@@ -485,6 +489,7 @@ func requestMessage(r cellstate.Request) *urdrv1.Request {
 		Id:             r.ID,
 		Kind:           requestKinds[r.Kind],
 		OperationId:    r.Operation,
+		Stage:          emission.NamedStage(r.Stage),
 		Name:           r.Name,
 		Position:       r.Position,
 		Error:          r.Error,

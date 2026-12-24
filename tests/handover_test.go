@@ -121,10 +121,19 @@ func TestSplitAction(t *testing.T) {
 		ledger := urdr.NewAction(next.app, "accounts")
 		urdr.On(ledger, next.accounts, (*testv1.AccountEvent).GetDeposited, "ledger", noting[*testv1.Deposited](next, "ledger"))
 		run(t, next.app)
-		if _, err := next.app.BeginEmissionChange(t.Context(), "split", urdr.WithSplit(ledger, mail)); connect.CodeOf(err) != connect.CodeUnavailable {
+		ctx := urdr.WithActor(awaitCtx(t), "user:42")
+		if _, err := next.app.BeginEmissionChange(ctx, "split", urdr.WithSplit(ledger, mail)); connect.CodeOf(err) != connect.CodeUnavailable {
 			t.Fatal(err)
 		}
-		changeEmission(t, next.app, "split", urdr.WithSplit(ledger, mail))
+		change, err := next.app.BeginEmissionChange(ctx, "split", urdr.WithSplit(ledger, mail))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := change.Complete(ctx); err != nil {
+			t.Fatal(err)
+		}
+		wantHistory(t, next.app, v.RequestKind_REQUEST_KIND_GROUP_HANDOVER, "split", "mail", v.RunningOperation_STAGE_ACTIVATED, v.RunningOperation_STAGE_MOVED,
+			v.RunningOperation_STAGE_FROZEN, v.RunningOperation_STAGE_FREEZING, v.RunningOperation_STAGE_CUT, v.RunningOperation_STAGE_CLOSING)
 		stop()
 		deposit(t, next.fixture, "later", 1)
 		urdrtest.Settle(t, next.app)

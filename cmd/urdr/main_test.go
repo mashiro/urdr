@@ -168,6 +168,8 @@ func (f *fakeAdmin) ListRequests(ctx context.Context, req *urdrv1.ListRequestsRe
 			Actor: "ops", OperationId: "omit-1", RequestedAt: at}.Build(),
 		urdrv1.Request_builder{Id: 1, Kind: urdrv1.RequestKind_REQUEST_KIND_HANDLER_VERSION, Name: "ledger",
 			RequestedAt: at}.Build(),
+		urdrv1.Request_builder{Id: 0, Kind: urdrv1.RequestKind_REQUEST_KIND_VIEW_SWITCH, Name: "list", OperationId: "s1", Stage: urdrv1.RunningOperation_STAGE_CUT,
+			RequestedAt: at}.Build(),
 	}}.Build(), nil
 }
 
@@ -616,9 +618,10 @@ func TestRequestsListsTheRequests(t *testing.T) {
 		t.Fatalf("exit code %d: %s", code, stderr)
 	}
 	want := []string{
-		"ID KIND NAME POSITION HANDLER_VERSION OPERATION ACTOR REQUESTED_AT ERROR",
-		"2 skip_failed mailer 1:7 - omit-1 ops 2026-10-18T01:02:03Z bad amount",
-		"1 handler_version ledger - 0 - - 2026-10-18T01:02:03Z -",
+		"ID KIND NAME POSITION HANDLER_VERSION OPERATION STAGE ACTOR REQUESTED_AT ERROR",
+		"2 skip_failed mailer 1:7 - omit-1 - ops 2026-10-18T01:02:03Z bad amount",
+		"1 handler_version ledger - 0 - - - 2026-10-18T01:02:03Z -",
+		"0 view_switch list - - s1 cut - 2026-10-18T01:02:03Z -",
 	}
 	if got := lines(stdout); strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Errorf("stdout =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))

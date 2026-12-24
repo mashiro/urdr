@@ -6,6 +6,7 @@ import (
 
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/adminsvc"
+	"github.com/mashiro/urdr/internal/cellstate"
 )
 
 // checkHandoverStatus follows what an operator sees of a split.
@@ -39,8 +40,17 @@ func checkHandoverStatus(t *testing.T, e *handoverCell) {
 	e.moved(op)
 	see(v.RunningOperation_STAGE_MOVED, "orders", "stock")
 	e.must(e.activate(op))
+	e.must(e.activate(op))
 	e.read()
 	e.still()
+	var want []string
+	for _, stage := range []string{"closing", "cut", "freezing", "frozen", "moved", "activated"} {
+		want = append(want, "group_handover orders "+stage, "group_handover stock "+stage)
+	}
+	history(t, e, "split", want...)
+	if log, _, err := cellstate.Requests(t.Context(), e, cellstate.RequestFilter{Name: "stock"}); err != nil || len(log) != 6 || log[0].Stage != "activated" {
+		t.Fatalf("the history of the new owner: %+v, %v", log, err)
+	}
 	if ops, err := adminsvc.Operations(t.Context(), e); err != nil || len(ops) != 0 {
 		t.Fatal("after the handover there runs", ops, err)
 	}

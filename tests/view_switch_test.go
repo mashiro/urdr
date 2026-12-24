@@ -150,7 +150,7 @@ func newLedger(t *testing.T, cell urdr.Cell, generations ...string) *ledgerRelea
 func TestAViewSwitchesWhileItsStreamsGoOn(t *testing.T) {
 	t.Parallel()
 	overBoth(t, func(t *testing.T, cell urdr.Cell) {
-		ctx := awaitCtx(t)
+		ctx := urdr.WithActor(awaitCtx(t), "user:42")
 		r := newLedger(t, cell, "v1", "v2")
 		run(t, r.app)
 		var writers sync.WaitGroup
@@ -190,9 +190,12 @@ func TestAViewSwitchesWhileItsStreamsGoOn(t *testing.T) {
 		eventually(t, "every account has a notice", func() bool { return len(r.sent.all()) > 10 })
 		for i, to := range []string{"v2", "v1", "v2"} { // There, back and there again.
 			id := fmt.Sprint("switch-", i)
-			op := r.begin(t, id, to)
+			op, err := r.views[to].BeginSwitch(ctx, id)
+			if err != nil {
+				t.Fatal(err)
+			}
 			// Do not rely on a writer being scheduled while deposits are closed.
-			_, err := r.deposit.Execute(ctx, depositReq("probe", 2))
+			_, err = r.deposit.Execute(ctx, depositReq("probe", 2))
 			wantCode(t, err, connect.CodeUnavailable)
 			if err := op.Complete(ctx, sameTotals); err != nil {
 				t.Fatal(err)
@@ -206,6 +209,8 @@ func TestAViewSwitchesWhileItsStreamsGoOn(t *testing.T) {
 				t.Error("the finished switch:", err)
 			}
 			wantCode(t, r.views[to].AbortSwitch(ctx, id), connect.CodeFailedPrecondition)
+			wantHistory(t, r.app, urdrv1.RequestKind_REQUEST_KIND_VIEW_SWITCH, id, "ledger", urdrv1.RunningOperation_STAGE_ACTIVATED,
+				urdrv1.RunningOperation_STAGE_PREPARED, urdrv1.RunningOperation_STAGE_CUT, urdrv1.RunningOperation_STAGE_CLOSING)
 		}
 		close(stop)
 		writers.Wait()

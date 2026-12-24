@@ -2119,6 +2119,7 @@ type BeginEmissionChangeRequest struct {
 	xxx_hidden_Declared    *EmissionContract      `protobuf:"bytes,3,opt,name=declared,proto3"`
 	xxx_hidden_Ended       *[]*EndedProcessing    `protobuf:"bytes,4,rep,name=ended,proto3"`
 	xxx_hidden_Groups      *[]*GroupChange        `protobuf:"bytes,5,rep,name=groups,proto3"`
+	xxx_hidden_Actor       string                 `protobuf:"bytes,90,opt,name=actor,proto3"`
 	unknownFields          protoimpl.UnknownFields
 	sizeCache              protoimpl.SizeCache
 }
@@ -2187,6 +2188,13 @@ func (x *BeginEmissionChangeRequest) GetGroups() []*GroupChange {
 	return nil
 }
 
+func (x *BeginEmissionChangeRequest) GetActor() string {
+	if x != nil {
+		return x.xxx_hidden_Actor
+	}
+	return ""
+}
+
 func (x *BeginEmissionChangeRequest) SetSourceEpoch(v string) {
 	x.xxx_hidden_SourceEpoch = v
 }
@@ -2205,6 +2213,10 @@ func (x *BeginEmissionChangeRequest) SetEnded(v []*EndedProcessing) {
 
 func (x *BeginEmissionChangeRequest) SetGroups(v []*GroupChange) {
 	x.xxx_hidden_Groups = &v
+}
+
+func (x *BeginEmissionChangeRequest) SetActor(v string) {
+	x.xxx_hidden_Actor = v
 }
 
 func (x *BeginEmissionChangeRequest) HasDeclared() bool {
@@ -2228,6 +2240,7 @@ type BeginEmissionChangeRequest_builder struct {
 	// declared does not end one.
 	Ended  []*EndedProcessing
 	Groups []*GroupChange
+	Actor  string
 }
 
 func (b0 BeginEmissionChangeRequest_builder) Build() *BeginEmissionChangeRequest {
@@ -2239,6 +2252,7 @@ func (b0 BeginEmissionChangeRequest_builder) Build() *BeginEmissionChangeRequest
 	x.xxx_hidden_Declared = b.Declared
 	x.xxx_hidden_Ended = &b.Ended
 	x.xxx_hidden_Groups = &b.Groups
+	x.xxx_hidden_Actor = b.Actor
 	return m0
 }
 
@@ -2402,6 +2416,7 @@ type EmissionStage struct {
 	xxx_hidden_SourceEpoch string                 `protobuf:"bytes,1,opt,name=source_epoch,json=sourceEpoch,proto3"`
 	xxx_hidden_OperationId string                 `protobuf:"bytes,2,opt,name=operation_id,json=operationId,proto3"`
 	xxx_hidden_Number      uint64                 `protobuf:"varint,3,opt,name=number,proto3"`
+	xxx_hidden_Actor       string                 `protobuf:"bytes,90,opt,name=actor,proto3"`
 	unknownFields          protoimpl.UnknownFields
 	sizeCache              protoimpl.SizeCache
 }
@@ -2452,6 +2467,13 @@ func (x *EmissionStage) GetNumber() uint64 {
 	return 0
 }
 
+func (x *EmissionStage) GetActor() string {
+	if x != nil {
+		return x.xxx_hidden_Actor
+	}
+	return ""
+}
+
 func (x *EmissionStage) SetSourceEpoch(v string) {
 	x.xxx_hidden_SourceEpoch = v
 }
@@ -2464,12 +2486,18 @@ func (x *EmissionStage) SetNumber(v uint64) {
 	x.xxx_hidden_Number = v
 }
 
+func (x *EmissionStage) SetActor(v string) {
+	x.xxx_hidden_Actor = v
+}
+
 type EmissionStage_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
 	SourceEpoch string
 	OperationId string
 	Number      uint64
+	// Who asks, for the history of the operator requests.
+	Actor string
 }
 
 func (b0 EmissionStage_builder) Build() *EmissionStage {
@@ -2479,6 +2507,7 @@ func (b0 EmissionStage_builder) Build() *EmissionStage {
 	x.xxx_hidden_SourceEpoch = b.SourceEpoch
 	x.xxx_hidden_OperationId = b.OperationId
 	x.xxx_hidden_Number = b.Number
+	x.xxx_hidden_Actor = b.Actor
 	return m0
 }
 
@@ -4037,6 +4066,7 @@ type BeginViewSwitchRequest struct {
 	xxx_hidden_To          string                 `protobuf:"bytes,5,opt,name=to,proto3"`
 	xxx_hidden_Rebuild     bool                   `protobuf:"varint,6,opt,name=rebuild,proto3"`
 	xxx_hidden_AfterNumber uint64                 `protobuf:"varint,7,opt,name=after_number,json=afterNumber,proto3"`
+	xxx_hidden_Actor       string                 `protobuf:"bytes,90,opt,name=actor,proto3"`
 	unknownFields          protoimpl.UnknownFields
 	sizeCache              protoimpl.SizeCache
 }
@@ -4115,6 +4145,13 @@ func (x *BeginViewSwitchRequest) GetAfterNumber() uint64 {
 	return 0
 }
 
+func (x *BeginViewSwitchRequest) GetActor() string {
+	if x != nil {
+		return x.xxx_hidden_Actor
+	}
+	return ""
+}
+
 func (x *BeginViewSwitchRequest) SetSourceEpoch(v string) {
 	x.xxx_hidden_SourceEpoch = v
 }
@@ -4143,6 +4180,10 @@ func (x *BeginViewSwitchRequest) SetAfterNumber(v uint64) {
 	x.xxx_hidden_AfterNumber = v
 }
 
+func (x *BeginViewSwitchRequest) SetActor(v string) {
+	x.xxx_hidden_Actor = v
+}
+
 type BeginViewSwitchRequest_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
@@ -4156,6 +4197,7 @@ type BeginViewSwitchRequest_builder struct {
 	// The last operation number that the application's database knows. A restored
 	// Cell can have forgotten it, so the new number is greater than both.
 	AfterNumber uint64
+	Actor       string
 }
 
 func (b0 BeginViewSwitchRequest_builder) Build() *BeginViewSwitchRequest {
@@ -4169,6 +4211,7 @@ func (b0 BeginViewSwitchRequest_builder) Build() *BeginViewSwitchRequest {
 	x.xxx_hidden_To = b.To
 	x.xxx_hidden_Rebuild = b.Rebuild
 	x.xxx_hidden_AfterNumber = b.AfterNumber
+	x.xxx_hidden_Actor = b.Actor
 	return m0
 }
 
@@ -5642,13 +5685,14 @@ const file_urdr_v1_emission_proto_rawDesc = "" +
 	"\bdeclared\x18\x02 \x01(\v2\x19.urdr.v1.EmissionContractR\bdeclared\"}\n" +
 	"\x16ExtendEmissionResponse\x12,\n" +
 	"\x05state\x18\x01 \x01(\v2\x16.urdr.v1.EmissionStateR\x05state\x125\n" +
-	"\bcontract\x18\x02 \x01(\v2\x19.urdr.v1.EmissionContractR\bcontract\"\xf7\x01\n" +
+	"\bcontract\x18\x02 \x01(\v2\x19.urdr.v1.EmissionContractR\bcontract\"\x8d\x02\n" +
 	"\x1aBeginEmissionChangeRequest\x12!\n" +
 	"\fsource_epoch\x18\x01 \x01(\tR\vsourceEpoch\x12!\n" +
 	"\foperation_id\x18\x02 \x01(\tR\voperationId\x125\n" +
 	"\bdeclared\x18\x03 \x01(\v2\x19.urdr.v1.EmissionContractR\bdeclared\x12.\n" +
 	"\x05ended\x18\x04 \x03(\v2\x18.urdr.v1.EndedProcessingR\x05ended\x12,\n" +
-	"\x06groups\x18\x05 \x03(\v2\x14.urdr.v1.GroupChangeR\x06groups\"w\n" +
+	"\x06groups\x18\x05 \x03(\v2\x14.urdr.v1.GroupChangeR\x06groups\x12\x14\n" +
+	"\x05actor\x18Z \x01(\tR\x05actor\"w\n" +
 	"\x0fEndedProcessing\x12\x1e\n" +
 	"\n" +
 	"subscriber\x18\x01 \x01(\tR\n" +
@@ -5657,11 +5701,12 @@ const file_urdr_v1_emission_proto_rawDesc = "" +
 	"\vstream_type\x18\x03 \x01(\tR\n" +
 	"streamType\"W\n" +
 	"\x1bBeginEmissionChangeResponse\x128\n" +
-	"\toperation\x18\x01 \x01(\v2\x1a.urdr.v1.EmissionOperationR\toperation\"m\n" +
+	"\toperation\x18\x01 \x01(\v2\x1a.urdr.v1.EmissionOperationR\toperation\"\x83\x01\n" +
 	"\rEmissionStage\x12!\n" +
 	"\fsource_epoch\x18\x01 \x01(\tR\vsourceEpoch\x12!\n" +
 	"\foperation_id\x18\x02 \x01(\tR\voperationId\x12\x16\n" +
-	"\x06number\x18\x03 \x01(\x04R\x06number\"\x82\x01\n" +
+	"\x06number\x18\x03 \x01(\x04R\x06number\x12\x14\n" +
+	"\x05actor\x18Z \x01(\tR\x05actor\"\x82\x01\n" +
 	"\fStreamClaims\x12\x1f\n" +
 	"\vstream_type\x18\x01 \x01(\tR\n" +
 	"streamType\x12\x1b\n" +
@@ -5742,7 +5787,7 @@ const file_urdr_v1_emission_proto_rawDesc = "" +
 	"\x10ReadViewResponse\x12!\n" +
 	"\fsource_epoch\x18\x01 \x01(\tR\vsourceEpoch\x12(\n" +
 	"\x05state\x18\x02 \x01(\v2\x12.urdr.v1.ViewStateR\x05state\x121\n" +
-	"\toperation\x18\x03 \x01(\v2\x13.urdr.v1.ViewSwitchR\toperation\"\xd3\x01\n" +
+	"\toperation\x18\x03 \x01(\v2\x13.urdr.v1.ViewSwitchR\toperation\"\xe9\x01\n" +
 	"\x16BeginViewSwitchRequest\x12!\n" +
 	"\fsource_epoch\x18\x01 \x01(\tR\vsourceEpoch\x12!\n" +
 	"\foperation_id\x18\x02 \x01(\tR\voperationId\x12\x12\n" +
@@ -5750,7 +5795,8 @@ const file_urdr_v1_emission_proto_rawDesc = "" +
 	"\x04from\x18\x04 \x01(\tR\x04from\x12\x0e\n" +
 	"\x02to\x18\x05 \x01(\tR\x02to\x12\x18\n" +
 	"\arebuild\x18\x06 \x01(\bR\arebuild\x12!\n" +
-	"\fafter_number\x18\a \x01(\x04R\vafterNumber\"L\n" +
+	"\fafter_number\x18\a \x01(\x04R\vafterNumber\x12\x14\n" +
+	"\x05actor\x18Z \x01(\tR\x05actor\"L\n" +
 	"\x17BeginViewSwitchResponse\x121\n" +
 	"\toperation\x18\x01 \x01(\v2\x13.urdr.v1.ViewSwitchR\toperation\"H\n" +
 	"\x18PrepareViewSwitchRequest\x12,\n" +

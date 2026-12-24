@@ -118,7 +118,7 @@ func (a *App) BeginEmissionChange(ctx context.Context, operationID string, opts 
 		err = undecided(err)
 		end(err)
 	}()
-	c := emissionChangeConfig{request: v.BeginEmissionChangeRequest_builder{OperationId: operationID}.Build()}
+	c := emissionChangeConfig{request: v.BeginEmissionChangeRequest_builder{OperationId: operationID, Actor: ActorFrom(ctx)}.Build()}
 	for _, opt := range opts {
 		opt(&c)
 	}
@@ -325,28 +325,28 @@ func (c *EmissionChange) advance(ctx context.Context) error {
 	}
 	handover := len(c.op.GetGroups()) > 0
 	if handover && c.op.GetStage() != v.EmissionOperation_STAGE_FROZEN {
-		out, err := c.app.cell.FreezeGroups(ctx, v.FreezeGroupsRequest_builder{Stage: c.stage()}.Build())
+		out, err := c.app.cell.FreezeGroups(ctx, v.FreezeGroupsRequest_builder{Stage: c.stage(ctx)}.Build())
 		if err == nil {
 			c.op = out.GetOperation()
 		}
 		return err
 	}
 	if handover && !c.op.GetMoved() {
-		out, err := c.app.cell.MoveGroups(ctx, v.MoveGroupsRequest_builder{Stage: c.stage(), Cursor: c.op.GetMoveCursor()}.Build())
+		out, err := c.app.cell.MoveGroups(ctx, v.MoveGroupsRequest_builder{Stage: c.stage(ctx), Cursor: c.op.GetMoveCursor()}.Build())
 		if err == nil {
 			c.op = out.GetOperation()
 		}
 		return err
 	}
-	out, err := c.app.cell.ActivateEmission(ctx, v.ActivateEmissionRequest_builder{Stage: c.stage()}.Build())
+	out, err := c.app.cell.ActivateEmission(ctx, v.ActivateEmissionRequest_builder{Stage: c.stage(ctx)}.Build())
 	if err == nil {
 		c.op = out.GetOperation()
 	}
 	return err
 }
 
-func (c *EmissionChange) stage() *v.EmissionStage {
-	return v.EmissionStage_builder{SourceEpoch: c.epoch, OperationId: c.op.GetId(), Number: c.op.GetNumber()}.Build()
+func (c *EmissionChange) stage(ctx context.Context) *v.EmissionStage {
+	return v.EmissionStage_builder{SourceEpoch: c.epoch, OperationId: c.op.GetId(), Number: c.op.GetNumber(), Actor: ActorFrom(ctx)}.Build()
 }
 
 // reload finds out what another process did, or a call whose answer got lost.
@@ -383,7 +383,7 @@ func (a *App) AbortEmissionChange(ctx context.Context, operationID string) (err 
 		return err
 	}
 	c := &EmissionChange{app: a, epoch: epoch, op: op}
-	if _, err := a.cell.AbortEmission(ctx, v.AbortEmissionRequest_builder{Stage: c.stage()}.Build()); err != nil {
+	if _, err := a.cell.AbortEmission(ctx, v.AbortEmissionRequest_builder{Stage: c.stage(ctx)}.Build()); err != nil {
 		return err
 	}
 	_, err = a.readEmission(ctx, a.emitted.latest.Load())
@@ -420,7 +420,7 @@ func (c *EmissionChange) claims(ctx context.Context) (*v.RebuildClaimsRequest, e
 			return nil, connect.NewError(connect.CodeDataLoss, "the cursor of the claims is damaged").WithCause(err)
 		}
 	}
-	req := v.RebuildClaimsRequest_builder{Stage: c.stage(), Cursor: c.op.GetRebuildCursor()}.Build()
+	req := v.RebuildClaimsRequest_builder{Stage: c.stage(ctx), Cursor: c.op.GetRebuildCursor()}.Build()
 	left, streams := claimPage, 0
 	next := func() (*v.RebuildClaimsRequest, error) {
 		data, err := json.Marshal(at)

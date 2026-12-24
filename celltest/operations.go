@@ -83,7 +83,9 @@ func checkOperations(t *testing.T, e *viewCell) {
 		t.Fatal("a repeated call moved the beginning to", again.AsTime())
 	}
 	e.must(e.abort(change))
+	e.must(e.abort(change))
 	idle("after the change")
+	history(t, e, "c1", "emission_change closing", "emission_change cut", "emission_change aborted")
 
 	e.dependents()
 	op := e.mustSwitch("s1", "list@v1", "list@v2", false)
@@ -97,8 +99,11 @@ func checkOperations(t *testing.T, e *viewCell) {
 	if s := read().GetViewSwitch(); s.GetStage() != v.ViewSwitch_STAGE_PREPARED || !s.GetBegunAt().AsTime().Equal(begun.AsTime()) {
 		t.Fatal("after the preparation there runs", s)
 	}
+	e.must(e.prepare(op))
+	e.must(e.abortView(op))
 	e.must(e.abortView(op))
 	idle("after the switch")
+	history(t, e, "s1", "view_switch list closing", "view_switch list cut", "view_switch list prepared", "view_switch list aborted")
 
 	e.place(paid)
 	grant := e.pull("list@v1").GetGrant()
