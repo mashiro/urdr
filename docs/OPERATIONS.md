@@ -425,6 +425,9 @@ original Cell. The operation can confirm an existing decision even after
 the worker has passed the event. An intent alone is inconclusive. If the
 Cell decision was lost, keep affected owners stopped until you can
 establish the outcome. Never replace the ledger with an empty directory.
+The contract holds the ledger's identity, so the Cell refuses another
+directory while it has the contract. See
+[what it cannot detect](#a-ledger-that-the-backup-does-not-name).
 Registration scans its records, so allow for growth with the number of
 skips. Ordinary delivery uses the in-memory index.
 
@@ -2179,6 +2182,33 @@ an omission was requested after a backup.
    fails, repeat the call even if the operation history shows the result.
    Only an actual omission limits the starting point of a new dependent
    Action. A cancelled operation cannot claim a later failure.
+
+### A ledger that the backup does not name
+
+A skip ledger has a stable identity, which the contract of an Action or of a
+tracked View fixes. A copy of the whole directory keeps it, so a ledger can move
+to another path. An empty directory gets a new one. After a restore the Cell
+refuses another ledger for the same Action, its replacement and the groups
+split from it, for the same generation, and for a generation that is new or takes
+over from the public one. Give the original ledger back then. A refused
+generation keeps its name in the application's database, so register the
+corrected release under a new one.
+
+The Cell compares only with the contracts it has. It cannot detect a wrong
+ledger in these cases:
+
+- The backup is from before the Action or the View was registered with a ledger.
+- The contract of the public generation is damaged.
+- A new group takes a processing ID that its former owner gave up.
+- The directory has the right identity but lacks records, for example after it
+  was itself restored from an older copy.
+
+Write down the path and the identity of each ledger and the time of its
+adoption outside the backups. Before you resume from a backup that is
+older, or in one of the other cases, check the configured ledger against that
+record by hand.
+
+### Recovering skips after a restore
 
 After a restore, keep the affected workers stopped. Use `VisitSkips` to
 inventory the evidence, including preparing records. A preparing record

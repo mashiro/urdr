@@ -710,7 +710,7 @@ SELECT max(handler_version) FROM urdr_grants WHERE name=$1`
 				return cellstate.AlreadyOwned(id, name, owner)
 			}
 		}
-		if err := emission.Accept(&emissionTx{emissionStore: c.emission, ctx: ctx, tx: tx}, name, r.GetContract(), r.GetRestoredOmissions(), started < c.db.shards && !r.GetFromNow()); err != nil {
+		if err := emission.Accept(&emissionTx{emissionStore: c.emission, ctx: ctx, tx: tx}, r, started < c.db.shards); err != nil {
 			return err
 		}
 		if len(shards) == 0 {

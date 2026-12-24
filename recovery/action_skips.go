@@ -22,6 +22,8 @@ type ActionSkip struct {
 // then records confirmation after the Cell commits. Keep it outside all backups.
 // An intent alone stops recovery until an operator determines the outcome.
 type ActionSkipLedger interface {
+	// Identity names this ledger for good. An empty replacement has another one.
+	Identity(context.Context) (string, error)
 	PrepareActionSkip(context.Context, ActionSkip) error
 	FinishActionSkip(context.Context, ActionSkip) error
 	VisitActionSkips(context.Context, func(ActionSkip, bool) error) error

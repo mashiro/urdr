@@ -962,7 +962,7 @@ func (c *Cluster) StartSubscriber(ctx context.Context, r *v1.StartSubscriberRequ
 			return nil, cellstate.SourceNotStarted(from)
 		}
 	}
-	replaying := !r.GetFromNow() && !c.started(sub)
+	first := !c.started(sub)
 	before, accepted := c.deliveries.copy(), false
 	defer func() {
 		if !accepted {
@@ -1006,7 +1006,7 @@ func (c *Cluster) StartSubscriber(ctx context.Context, r *v1.StartSubscriberRequ
 		}
 	}
 	if err := c.updateEmission(func(tx emission.Tx) error {
-		return emission.Accept(tx, sub, r.GetContract(), r.GetRestoredOmissions(), replaying)
+		return emission.Accept(tx, r, first)
 	}); err != nil {
 		return nil, err
 	}

@@ -3,7 +3,8 @@ ActionSkips-blind intent
 ActionSkips-downgrade prohibited
 ActionSkips-early truthful
 ActionSkips-move prohibited
-ActionSkips-normal 16 intent truthful known prohibited scoped
+ActionSkips-normal 28 intent truthful known prohibited scoped
+ActionSkips-swap prohibited
 ActionSkips-unknown known
 ActionSteps-early kept
 ActionSteps-normal 10 fenced stable kept
@@ -278,8 +279,10 @@ RecoverOmissions-early kept
 RecoverOmissions-erase absent
 RecoverOmissions-live live
 RecoverOmissions-missing complete
-RecoverOmissions-normal 547 known kept truthful consistent complete absent guarded reachable live decided released
+RecoverOmissions-normal 1560 known kept truthful consistent complete absent guarded reachable live decided released followed
+RecoverOmissions-publish followed
 RecoverOmissions-stuck released
+RecoverOmissions-swap kept
 RecoverOmissions-uncertain decided
 RecoverOmissions-unknown known
 RecoverOmissions-unmarked guarded

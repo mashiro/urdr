@@ -152,8 +152,8 @@ func (m *move) check() error {
 		return conflict("%q cannot change between a View and an Action", m.name())
 	case m.from.GetWorkLedger() != "" && now.GetWorkLedger() != m.from.GetWorkLedger():
 		return conflict("%q must keep its Action work ledger", m.name())
-	case m.from.GetDurableSkips() && !now.GetDurableSkips():
-		return conflict("%q must keep its durable skip ledger", m.name())
+	case !keepsSkips(m.from, now):
+		return conflict("%q must keep its skip ledger", m.name())
 	case m.from.GetGeneration() != now.GetGeneration():
 		return conflict("%q has its data in another place of the application's database, which a handover does not change", m.name())
 	case len(m.change.GetSplit()) == 0:
@@ -168,8 +168,8 @@ func (m *move) check() error {
 		if m.from.GetWorkLedger() != "" && g.GetContract().GetWorkLedger() != m.from.GetWorkLedger() {
 			return conflict("%q must keep the Action work ledger of %q", g.GetSubscriber(), m.name())
 		}
-		if m.from.GetDurableSkips() && !g.GetContract().GetDurableSkips() {
-			return conflict("%q must keep the durable skip ledger of %q", g.GetSubscriber(), m.name())
+		if !keepsSkips(m.from, g.GetContract()) {
+			return conflict("%q must keep the skip ledger of %q", g.GetSubscriber(), m.name())
 		}
 		if g.GetContract().GetView() || g.GetContract().GetShardOrder() {
 			return conflict("%q splits off %q, which is not an Action without shard order", m.name(), g.GetSubscriber())
@@ -494,7 +494,7 @@ func settled(tx Tx, state *v.EmissionState, op *v.EmissionOperation) error {
 		} else if open {
 			return waiting("%q has sent a request without a known outcome: only the release that sent it can finish the event", name)
 		}
-		if from.GetAllowOmission() {
+		if from.GetSkipLedger() != "" {
 			if pending, err := omitting(tx, name, len(op.GetCut())); err != nil {
 				return err
 			} else if pending {

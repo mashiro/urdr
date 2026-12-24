@@ -46,6 +46,8 @@ const (
 // may return AlreadyExists only if another identity permanently owns
 // this operation ID and the requested preparation has never succeeded.
 type SkipLedger interface {
+	// Identity names this ledger for good. An empty replacement has another one.
+	Identity(context.Context) (string, error)
 	PrepareSkip(context.Context, ViewSkip) error
 	FinishSkip(context.Context, ViewSkip, SkipResult) error
 	VisitSkips(context.Context, func(ViewSkip, SkipResult) error) error
@@ -55,6 +57,12 @@ type SkipLedger interface {
 // the backup set. All operators need the same filesystem, with atomic hard
 // links and durable sync of files and directories. Never remove records.
 type SkipDirectory string
+
+// Identity returns the stable identity of this directory. The first call
+// creates it, also in a directory that already has records.
+func (d SkipDirectory) Identity(ctx context.Context) (string, error) {
+	return ledgerIdentity(ctx, string(d))
+}
 
 type skipIdentity interface {
 	ViewSkip | ActionSkip

@@ -43,12 +43,10 @@ func Registration(r *v.StartSubscriberRequest) (Contract, error) {
 		return invalid("a fixed group cannot copy progress or change its handler version")
 	case g.GetWorkLedger() != "" && (g.GetView() || !cellatomic.ValidName(g.GetWorkLedger())):
 		return invalid("invalid Action work ledger")
-	case g.GetDurableSkips() && g.GetView():
-		return invalid("only an Action can keep an Action skip ledger")
+	case g.GetSkipLedger() != "" && (g.GetView() && g.GetGeneration() == "" || !cellatomic.ValidName(g.GetSkipLedger())):
+		return invalid("only an Action or a tracked View has a skip ledger, with a valid identity")
 	case g.GetGiveUpAfterNanos() < 0 || g.GetGiveUpAfterNanos() > 0 && g.GetView():
 		return invalid("only an Action can give up after a positive duration")
-	case g.GetAllowOmission() && (!g.GetView() || g.GetGeneration() == ""):
-		return invalid("only a tracked View may allow omissions")
 	case n == 0:
 		return invalid("register a handler before starting it")
 	case n > maxHandlers:
@@ -190,9 +188,6 @@ func ContractID(g *v.GroupContract) string {
 			text(h.GetConversion())
 		}
 	}
-	if g.GetAllowOmission() {
-		num(maxHandlers + 1)
-	}
 	for i, h := range g.GetHandlers() {
 		if h.GetOptionalProcessing() {
 			num(maxHandlers + 2)
@@ -221,8 +216,9 @@ func ContractID(g *v.GroupContract) string {
 			}
 		}
 	}
-	if g.GetDurableSkips() {
+	if g.GetSkipLedger() != "" {
 		num(maxHandlers + 6)
+		text(g.GetSkipLedger())
 	}
 	if g.GetWorkLedger() != "" {
 		num(maxHandlers + 7)
@@ -437,8 +433,7 @@ func differences(old, now *v.GroupContract) []string {
 	diff("batch", old.GetBatch(), now.GetBatch())
 	diff("give up after (ns)", old.GetGiveUpAfterNanos(), now.GetGiveUpAfterNanos())
 	diff("Action work ledger", old.GetWorkLedger(), now.GetWorkLedger())
-	diff("durable Action skips", old.GetDurableSkips(), now.GetDurableSkips())
-	diff("operator omissions", old.GetAllowOmission(), now.GetAllowOmission())
+	diff("skip ledger", old.GetSkipLedger(), now.GetSkipLedger())
 	diff("place in the application's database", old.GetGeneration(), now.GetGeneration())
 	diff("handler count", len(old.GetHandlers()), len(now.GetHandlers()))
 	for i := range min(len(old.GetHandlers()), len(now.GetHandlers())) {

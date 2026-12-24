@@ -83,7 +83,10 @@ The [Quint models](../../proofs/README.md) check separate assumptions.
   [Operator skips and automatic give-up](../../internal/cellstate/request.go)
   check every matching handler and [exclude pending sends](../../celltest/effect.go).
   [Action skip recovery](../../action_skip.go) preserves prohibitions by
-  processing ID [across a rollback](../../tests/action_skip_test.go).
+  processing ID [across a rollback](../../tests/action_skip_test.go). Contracts
+  [fix the identity of the skip ledger](../../celltest/views.go) for restarts,
+  replacements, splits and generations. A backup from before the ledger was
+  adopted cannot name it.
 - [ ] §§5.2–5.4. [Replace and split](../../internal/emission/handover.go)
   groups on all three Cells, as stages of an [emission
   change](../../emission_change.go). [Cell tests](../../celltest/handover.go)

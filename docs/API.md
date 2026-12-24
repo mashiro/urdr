@@ -1911,11 +1911,14 @@ event and can repeat earlier work from the grant. A skip cannot retract
 an external write. By default the mark and operation history are local
 to the Cell.
 
-Call `action.RecordSkips(recovery.SkipDirectory(path))` before startup
-to retain operator and automatic skips outside the backup. All owners
-of these processing IDs must use the same ledger. The registration fixes
-whether a ledger is required. Both replacement owners and groups split
-from a protected Action must keep that setting. Use `action.SkipFailed` with the exact
+Call `action.RecordSkips(ctx, recovery.SkipDirectory(path))` before startup
+to retain operator and automatic skips outside the backup, and check its
+error. All owners of these processing IDs must use the same ledger. The
+registration fixes the ledger's stable `Identity`. A restart, a
+replacement owner and a group split from a protected Action are refused
+with another ledger or without one. An Action without a ledger can adopt one
+in a replacement. The Cell cannot compare the ledger of a new group with
+that of a former owner that gave up a processing ID. Use `action.SkipFailed` with the exact
 position. The admin service cannot supply this ledger and refuses the
 skip. Retry an interrupted operation with the same position and actor.
 After a restore, registration reads the ledger once and remembers the
@@ -3032,11 +3035,14 @@ The first transaction to commit decides the result. Retrying `Omit` returns
 that result, even if an update won. Use the View to coordinate this with
 the Cell and a durable record outside both backups.
 
-Call `view.AllowOmissions(ledger)` before registration, only for a View whose
+Call `view.AllowOmissions(ctx, ledger)` before registration, only for a View whose
 events the business allows an operator to discard. Every process must agree
 on the option and use the same `recovery.SkipLedger`. For example, pass
 `recovery.SkipDirectory("/srv/urdr/skips")` on a shared, durable filesystem.
-Registration checks that ledger before starting workers. For a new
+Check the error of the call. Registration fixes the ledger's stable `Identity`
+and checks its records before starting workers. Once the public generation has a
+ledger, a new generation and a switch must keep the same one. This also
+refuses a way back to a generation from before the ledger. For a new
 generation after a Cell restore this option chooses exclusion of confirmed
 omissions. `RestoreOmission` can restore the prohibition while the tables
 are still private. It must preserve existing evidence and share the lock

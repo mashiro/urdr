@@ -47,7 +47,9 @@ func TestRecoverViewOmissions(t *testing.T) {
 		b := newBooks(t)
 		owner := func() *trackedProcess {
 			p := process(b, after, "v2", nil)
-			p.view.AllowOmissions(ledger)
+			if err := p.view.AllowOmissions(t.Context(), ledger); err != nil {
+				t.Fatal(err)
+			}
 			return p
 		}
 		if err := owner().app.Migrate(ctx); connect.CodeOf(err) != connect.CodeFailedPrecondition {
@@ -102,7 +104,9 @@ func TestRecoverOmissionsInTheSameGeneration(t *testing.T) {
 			b := newBooks(t)
 			ledger := recovery.SkipDirectory(t.TempDir())
 			p := process(b, c, "v1", nil)
-			p.view.AllowOmissions(ledger)
+			if err := p.view.AllowOmissions(t.Context(), ledger); err != nil {
+				t.Fatal(err)
+			}
 			p.migrated(t)
 			pos := endOf(t, p.put(t, "a", 5))
 			var id string
@@ -119,7 +123,9 @@ func TestRecoverOmissionsInTheSameGeneration(t *testing.T) {
 			// An erasure is final, whatever the operator did before.
 			b.exec(t, "INSERT INTO urdr_view_results (view, generation_id, position, result) VALUES ('ledger', $1, $2, 'erased')", id, pos)
 			erased := process(b, c, "v1", nil)
-			erased.view.AllowOmissions(ledger)
+			if err := erased.view.AllowOmissions(t.Context(), ledger); err != nil {
+				t.Fatal(err)
+			}
 			if err := erased.app.Migrate(ctx); err != nil {
 				t.Errorf("a View without the erased event: %v", err)
 			}
@@ -129,7 +135,9 @@ func TestRecoverOmissionsInTheSameGeneration(t *testing.T) {
 			}
 			b.exec(t, "DELETE FROM urdr_view_results WHERE position=$1", pos)
 			next := process(b, c, "v1", nil)
-			next.view.AllowOmissions(ledger)
+			if err := next.view.AllowOmissions(t.Context(), ledger); err != nil {
+				t.Fatal(err)
+			}
 			err := next.app.Migrate(ctx)
 			if result == recovery.Applied {
 				wantCode(t, err, connect.CodeFailedPrecondition)
@@ -144,7 +152,9 @@ func TestRecoverOmissionsInTheSameGeneration(t *testing.T) {
 			}
 			b.exec(t, "UPDATE urdr_view_results SET result='applied' WHERE position=$1", pos)
 			again := process(b, c, "v1", nil)
-			again.view.AllowOmissions(ledger)
+			if err := again.view.AllowOmissions(t.Context(), ledger); err != nil {
+				t.Fatal(err)
+			}
 			wantCode(t, again.app.Migrate(ctx), connect.CodeDataLoss)
 		})
 	}
@@ -158,7 +168,9 @@ func TestRecoverReservedOmission(t *testing.T) {
 		ledger := recovery.SkipDirectory(t.TempDir())
 		b := newBooks(t)
 		p := process(b, c, "v1", nil)
-		p.view.AllowOmissions(ledger)
+		if err := p.view.AllowOmissions(t.Context(), ledger); err != nil {
+			t.Fatal(err)
+		}
 		p.migrated(t)
 		var generation string
 		if err := b.pool.QueryRow(ctx, "SELECT id FROM urdr_view_generations WHERE view='ledger'").Scan(&generation); err != nil {
@@ -174,7 +186,9 @@ func TestRecoverReservedOmission(t *testing.T) {
 		after := restore()
 		owner := func() *trackedProcess {
 			next := process(b, after, "v2", nil)
-			next.view.AllowOmissions(ledger)
+			if err := next.view.AllowOmissions(t.Context(), ledger); err != nil {
+				t.Fatal(err)
+			}
 			return next
 		}
 		if err := owner().app.Migrate(ctx); connect.CodeOf(err) != connect.CodeFailedPrecondition {
@@ -188,6 +202,29 @@ func TestRecoverReservedOmission(t *testing.T) {
 		checkOmissions(t, after, "", true)
 		replacement := owner().migrated(t)
 		if _, err := replacement.view.BeginRebuild(ctx, "rebuild"); err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
+func TestAnotherSkipLedgerIsRefusedForANewGeneration(t *testing.T) {
+	overRestores(t, func(t *testing.T, c urdr.Cell, restore func() urdr.Cell) {
+		b := newBooks(t)
+		path := t.TempDir()
+		migrate := func(c urdr.Cell, version, dir string) error {
+			p := process(b, c, version, nil)
+			if err := p.view.AllowOmissions(t.Context(), recovery.SkipDirectory(dir)); err != nil {
+				t.Fatal(err)
+			}
+			return p.app.Migrate(t.Context())
+		}
+		if err := migrate(c, "v1", path); err != nil {
+			t.Fatal(err)
+		}
+		after := restore()
+		wantCode(t, migrate(after, "v2", t.TempDir()), connect.CodeFailedPrecondition)
+		// The refused contract stays with the name v2 in the application's database.
+		if err := migrate(after, "v3", path); err != nil {
 			t.Fatal(err)
 		}
 	})

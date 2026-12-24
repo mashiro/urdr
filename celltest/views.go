@@ -30,6 +30,7 @@ func runViews(t *testing.T, open func(*testing.T) urdr.Cell) {
 		"retire":           checkViewRetire,
 		"omission":         checkViewOmission,
 		"restore-omission": checkRestoredOmission,
+		"skip-ledger":      checkSkipLedger,
 		"waiting":          checkViewWaiting,
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -545,8 +546,8 @@ func checkViewRetire(t *testing.T, e *viewCell) {
 
 func checkRestoredOmission(t *testing.T, e *viewCell) {
 	one, two := generation("one", "paid"), generation("two", "paid")
-	one.SetAllowOmission(true)
-	two.SetAllowOmission(true)
+	one.SetSkipLedger("skips")
+	two.SetSkipLedger("skips")
 	e.must(e.start("list@v1", one, false))
 	e.must(e.start("mail", waiter("mail", true, "paid"), false))
 	e.place(paid)
@@ -567,6 +568,37 @@ func checkRestoredOmission(t *testing.T, e *viewCell) {
 	e.work("mail")
 	e.must(restore("list@v1", one))
 	e.mustSwitch("s2", "list@v1", "list@v2", false)
+}
+
+// checkSkipLedger gives generations a skip ledger, another one or none. From
+// the first public generation with one, only the same ledger can follow.
+func checkSkipLedger(t *testing.T, e *viewCell) {
+	in := func(id, ledger string) *v.GroupContract {
+		g := generation(id, "paid")
+		g.SetSkipLedger(ledger)
+		return g
+	}
+	e.must(e.start("list@v1", in("one", ""), false))
+	e.must(e.start("list@v2", in("two", "skips"), false))
+	e.must(e.start("list@v3", in("three", "other"), false))
+	op := e.mustSwitch("adopt", "list@v1", "list@v2", false)
+	e.must(e.prepare(op))
+	e.must(e.activateView(op))
+
+	e.want("a new generation with another ledger", e.start("list@v4", in("four", "other"), false), cellstate.Incompatible)
+	e.want("a new generation at the end with another ledger", e.start("list@v4", in("four", "other"), true), cellstate.Incompatible)
+	e.want("a new generation without the ledger", e.start("list@v4", in("four", ""), false), cellstate.Incompatible)
+	e.must(e.start("list@v4", in("four", "skips"), false))
+	// The generations from before go on until they retire.
+	e.must(e.start("list@v1", in("one", ""), false))
+	e.must(e.start("list@v3", in("three", "other"), false))
+	for i, to := range []string{"list@v1", "list@v3"} {
+		for _, rebuild := range []bool{false, true} {
+			_, err := e.beginSwitch(fmt.Sprint("swap", i, rebuild), "list@v2", to, rebuild)
+			e.want("a switch to "+to, err, refused)
+		}
+	}
+	e.mustSwitch("same", "list@v2", "list@v4", false)
 }
 
 func checkViewOmission(t *testing.T, e *viewCell) {
