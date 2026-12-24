@@ -290,7 +290,7 @@ func (s *Stream[S, E]) BeginErasure(ctx context.Context, id, operationID string,
 		return nil, err
 	}
 	out, err := s.app.cell.BeginErasure(ctx, v.BeginErasureRequest_builder{SourceEpoch: now.GetSourceEpoch(), OperationId: operationID,
-		StreamType: s.typ, StreamId: id, Subscribers: followers, IgnoredSubscribers: o.ignored,
+		StreamType: s.typ, StreamId: id, Actor: ActorFrom(ctx), Subscribers: followers, IgnoredSubscribers: o.ignored,
 		RecordedOutside: s.app.ledger != nil}.Build())
 	if err != nil {
 		return nil, err
@@ -424,7 +424,7 @@ func (e *Erasure) advance(ctx context.Context) error {
 		if done, err := e.prepare(ctx); err != nil || done {
 			return err
 		}
-		out, err := cell.DecideErasure(ctx, v.DecideErasureRequest_builder{SourceEpoch: e.epoch, OperationId: e.OperationID()}.Build())
+		out, err := cell.DecideErasure(ctx, v.DecideErasureRequest_builder{SourceEpoch: e.epoch, OperationId: e.OperationID(), Actor: ActorFrom(ctx)}.Build())
 		if err != nil {
 			return err
 		}
@@ -451,7 +451,7 @@ func (e *Erasure) advance(ctx context.Context) error {
 	}); err != nil {
 		return err
 	}
-	out, err := cell.FinishErasure(ctx, v.FinishErasureRequest_builder{SourceEpoch: e.epoch, OperationId: e.OperationID()}.Build())
+	out, err := cell.FinishErasure(ctx, v.FinishErasureRequest_builder{SourceEpoch: e.epoch, OperationId: e.OperationID(), Actor: ActorFrom(ctx)}.Build())
 	if err == nil {
 		e.op = out.GetErasure()
 	}
@@ -554,7 +554,7 @@ func (e *Erasure) Abort(ctx context.Context) (err error) {
 	if err := e.needsLedger(); err != nil {
 		return err
 	}
-	aborted, err := e.app.cell.AbortErasure(ctx, v.AbortErasureRequest_builder{SourceEpoch: e.epoch, OperationId: e.OperationID()}.Build())
+	aborted, err := e.app.cell.AbortErasure(ctx, v.AbortErasureRequest_builder{SourceEpoch: e.epoch, OperationId: e.OperationID(), Actor: ActorFrom(ctx)}.Build())
 	if err != nil {
 		return err
 	}
@@ -572,7 +572,7 @@ func (e *Erasure) Abort(ctx context.Context) (err error) {
 	}); err != nil {
 		return err
 	}
-	released, err := e.app.cell.ReleaseErasure(ctx, v.ReleaseErasureRequest_builder{SourceEpoch: e.epoch, OperationId: e.OperationID()}.Build())
+	released, err := e.app.cell.ReleaseErasure(ctx, v.ReleaseErasureRequest_builder{SourceEpoch: e.epoch, OperationId: e.OperationID(), Actor: ActorFrom(ctx)}.Build())
 	if err == nil {
 		e.op = released.GetErasure()
 	}

@@ -145,6 +145,13 @@ ErasureLedger-resumed gone
 ErasureLedger-served gone
 ErasureLedger-unconfirmed gone
 ErasureLedger-unrecorded gone
+ErasureProgress-again once
+ErasureProgress-decision honest
+ErasureProgress-normal 133 shown once honest
+ErasureProgress-release shown
+ErasureProgress-repeat once
+ErasureProgress-slot shown
+ErasureProgress-unknown honest
 ErasureTimers-firing settled
 ErasureTimers-kept settled
 ErasureTimers-moved settled

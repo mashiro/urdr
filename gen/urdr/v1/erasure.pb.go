@@ -9,6 +9,7 @@ package urdrv1
 import (
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
+	timestamppb "google.golang.org/protobuf/types/known/timestamppb"
 	reflect "reflect"
 	unsafe "unsafe"
 )
@@ -147,6 +148,7 @@ type StreamErasure struct {
 	xxx_hidden_CellErased         bool                   `protobuf:"varint,10,opt,name=cell_erased,json=cellErased,proto3"`
 	xxx_hidden_Number             uint64                 `protobuf:"varint,11,opt,name=number,proto3"`
 	xxx_hidden_DrainThrough       []string               `protobuf:"bytes,12,rep,name=drain_through,json=drainThrough,proto3"`
+	xxx_hidden_BegunAt            *timestamppb.Timestamp `protobuf:"bytes,90,opt,name=begun_at,json=begunAt,proto3"`
 	unknownFields                 protoimpl.UnknownFields
 	sizeCache                     protoimpl.SizeCache
 }
@@ -262,6 +264,13 @@ func (x *StreamErasure) GetDrainThrough() []string {
 	return nil
 }
 
+func (x *StreamErasure) GetBegunAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.xxx_hidden_BegunAt
+	}
+	return nil
+}
+
 func (x *StreamErasure) SetOperationId(v string) {
 	x.xxx_hidden_OperationId = v
 }
@@ -310,6 +319,21 @@ func (x *StreamErasure) SetDrainThrough(v []string) {
 	x.xxx_hidden_DrainThrough = v
 }
 
+func (x *StreamErasure) SetBegunAt(v *timestamppb.Timestamp) {
+	x.xxx_hidden_BegunAt = v
+}
+
+func (x *StreamErasure) HasBegunAt() bool {
+	if x == nil {
+		return false
+	}
+	return x.xxx_hidden_BegunAt != nil
+}
+
+func (x *StreamErasure) ClearBegunAt() {
+	x.xxx_hidden_BegunAt = nil
+}
+
 type StreamErasure_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
@@ -339,6 +363,7 @@ type StreamErasure_builder struct {
 	// The position on each shard through which these Actions have to be done.
 	// The first attempt to decide finds it.
 	DrainThrough []string
+	BegunAt      *timestamppb.Timestamp
 }
 
 func (b0 StreamErasure_builder) Build() *StreamErasure {
@@ -357,6 +382,7 @@ func (b0 StreamErasure_builder) Build() *StreamErasure {
 	x.xxx_hidden_CellErased = b.CellErased
 	x.xxx_hidden_Number = b.Number
 	x.xxx_hidden_DrainThrough = b.DrainThrough
+	x.xxx_hidden_BegunAt = b.BegunAt
 	return m0
 }
 
@@ -699,6 +725,7 @@ type BeginErasureRequest struct {
 	xxx_hidden_Subscribers        []string               `protobuf:"bytes,5,rep,name=subscribers,proto3"`
 	xxx_hidden_IgnoredSubscribers []string               `protobuf:"bytes,6,rep,name=ignored_subscribers,json=ignoredSubscribers,proto3"`
 	xxx_hidden_RecordedOutside    bool                   `protobuf:"varint,7,opt,name=recorded_outside,json=recordedOutside,proto3"`
+	xxx_hidden_Actor              string                 `protobuf:"bytes,90,opt,name=actor,proto3"`
 	unknownFields                 protoimpl.UnknownFields
 	sizeCache                     protoimpl.SizeCache
 }
@@ -777,6 +804,13 @@ func (x *BeginErasureRequest) GetRecordedOutside() bool {
 	return false
 }
 
+func (x *BeginErasureRequest) GetActor() string {
+	if x != nil {
+		return x.xxx_hidden_Actor
+	}
+	return ""
+}
+
 func (x *BeginErasureRequest) SetSourceEpoch(v string) {
 	x.xxx_hidden_SourceEpoch = v
 }
@@ -805,6 +839,10 @@ func (x *BeginErasureRequest) SetRecordedOutside(v bool) {
 	x.xxx_hidden_RecordedOutside = v
 }
 
+func (x *BeginErasureRequest) SetActor(v string) {
+	x.xxx_hidden_Actor = v
+}
+
 type BeginErasureRequest_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
@@ -815,6 +853,8 @@ type BeginErasureRequest_builder struct {
 	Subscribers        []string
 	IgnoredSubscribers []string
 	RecordedOutside    bool
+	// Who asks, for the history (urdr.WithActor).
+	Actor string
 }
 
 func (b0 BeginErasureRequest_builder) Build() *BeginErasureRequest {
@@ -828,6 +868,7 @@ func (b0 BeginErasureRequest_builder) Build() *BeginErasureRequest {
 	x.xxx_hidden_Subscribers = b.Subscribers
 	x.xxx_hidden_IgnoredSubscribers = b.IgnoredSubscribers
 	x.xxx_hidden_RecordedOutside = b.RecordedOutside
+	x.xxx_hidden_Actor = b.Actor
 	return m0
 }
 
@@ -1070,6 +1111,7 @@ type DecideErasureRequest struct {
 	state                  protoimpl.MessageState `protogen:"opaque.v1"`
 	xxx_hidden_SourceEpoch string                 `protobuf:"bytes,1,opt,name=source_epoch,json=sourceEpoch,proto3"`
 	xxx_hidden_OperationId string                 `protobuf:"bytes,2,opt,name=operation_id,json=operationId,proto3"`
+	xxx_hidden_Actor       string                 `protobuf:"bytes,90,opt,name=actor,proto3"`
 	unknownFields          protoimpl.UnknownFields
 	sizeCache              protoimpl.SizeCache
 }
@@ -1113,6 +1155,13 @@ func (x *DecideErasureRequest) GetOperationId() string {
 	return ""
 }
 
+func (x *DecideErasureRequest) GetActor() string {
+	if x != nil {
+		return x.xxx_hidden_Actor
+	}
+	return ""
+}
+
 func (x *DecideErasureRequest) SetSourceEpoch(v string) {
 	x.xxx_hidden_SourceEpoch = v
 }
@@ -1121,11 +1170,16 @@ func (x *DecideErasureRequest) SetOperationId(v string) {
 	x.xxx_hidden_OperationId = v
 }
 
+func (x *DecideErasureRequest) SetActor(v string) {
+	x.xxx_hidden_Actor = v
+}
+
 type DecideErasureRequest_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
 	SourceEpoch string
 	OperationId string
+	Actor       string
 }
 
 func (b0 DecideErasureRequest_builder) Build() *DecideErasureRequest {
@@ -1134,6 +1188,7 @@ func (b0 DecideErasureRequest_builder) Build() *DecideErasureRequest {
 	_, _ = b, x
 	x.xxx_hidden_SourceEpoch = b.SourceEpoch
 	x.xxx_hidden_OperationId = b.OperationId
+	x.xxx_hidden_Actor = b.Actor
 	return m0
 }
 
@@ -1362,6 +1417,7 @@ type FinishErasureRequest struct {
 	state                  protoimpl.MessageState `protogen:"opaque.v1"`
 	xxx_hidden_SourceEpoch string                 `protobuf:"bytes,1,opt,name=source_epoch,json=sourceEpoch,proto3"`
 	xxx_hidden_OperationId string                 `protobuf:"bytes,2,opt,name=operation_id,json=operationId,proto3"`
+	xxx_hidden_Actor       string                 `protobuf:"bytes,90,opt,name=actor,proto3"`
 	unknownFields          protoimpl.UnknownFields
 	sizeCache              protoimpl.SizeCache
 }
@@ -1405,6 +1461,13 @@ func (x *FinishErasureRequest) GetOperationId() string {
 	return ""
 }
 
+func (x *FinishErasureRequest) GetActor() string {
+	if x != nil {
+		return x.xxx_hidden_Actor
+	}
+	return ""
+}
+
 func (x *FinishErasureRequest) SetSourceEpoch(v string) {
 	x.xxx_hidden_SourceEpoch = v
 }
@@ -1413,11 +1476,16 @@ func (x *FinishErasureRequest) SetOperationId(v string) {
 	x.xxx_hidden_OperationId = v
 }
 
+func (x *FinishErasureRequest) SetActor(v string) {
+	x.xxx_hidden_Actor = v
+}
+
 type FinishErasureRequest_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
 	SourceEpoch string
 	OperationId string
+	Actor       string
 }
 
 func (b0 FinishErasureRequest_builder) Build() *FinishErasureRequest {
@@ -1426,6 +1494,7 @@ func (b0 FinishErasureRequest_builder) Build() *FinishErasureRequest {
 	_, _ = b, x
 	x.xxx_hidden_SourceEpoch = b.SourceEpoch
 	x.xxx_hidden_OperationId = b.OperationId
+	x.xxx_hidden_Actor = b.Actor
 	return m0
 }
 
@@ -1501,6 +1570,7 @@ type AbortErasureRequest struct {
 	state                  protoimpl.MessageState `protogen:"opaque.v1"`
 	xxx_hidden_SourceEpoch string                 `protobuf:"bytes,1,opt,name=source_epoch,json=sourceEpoch,proto3"`
 	xxx_hidden_OperationId string                 `protobuf:"bytes,2,opt,name=operation_id,json=operationId,proto3"`
+	xxx_hidden_Actor       string                 `protobuf:"bytes,90,opt,name=actor,proto3"`
 	unknownFields          protoimpl.UnknownFields
 	sizeCache              protoimpl.SizeCache
 }
@@ -1544,6 +1614,13 @@ func (x *AbortErasureRequest) GetOperationId() string {
 	return ""
 }
 
+func (x *AbortErasureRequest) GetActor() string {
+	if x != nil {
+		return x.xxx_hidden_Actor
+	}
+	return ""
+}
+
 func (x *AbortErasureRequest) SetSourceEpoch(v string) {
 	x.xxx_hidden_SourceEpoch = v
 }
@@ -1552,11 +1629,16 @@ func (x *AbortErasureRequest) SetOperationId(v string) {
 	x.xxx_hidden_OperationId = v
 }
 
+func (x *AbortErasureRequest) SetActor(v string) {
+	x.xxx_hidden_Actor = v
+}
+
 type AbortErasureRequest_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
 	SourceEpoch string
 	OperationId string
+	Actor       string
 }
 
 func (b0 AbortErasureRequest_builder) Build() *AbortErasureRequest {
@@ -1565,6 +1647,7 @@ func (b0 AbortErasureRequest_builder) Build() *AbortErasureRequest {
 	_, _ = b, x
 	x.xxx_hidden_SourceEpoch = b.SourceEpoch
 	x.xxx_hidden_OperationId = b.OperationId
+	x.xxx_hidden_Actor = b.Actor
 	return m0
 }
 
@@ -1640,6 +1723,7 @@ type ReleaseErasureRequest struct {
 	state                  protoimpl.MessageState `protogen:"opaque.v1"`
 	xxx_hidden_SourceEpoch string                 `protobuf:"bytes,1,opt,name=source_epoch,json=sourceEpoch,proto3"`
 	xxx_hidden_OperationId string                 `protobuf:"bytes,2,opt,name=operation_id,json=operationId,proto3"`
+	xxx_hidden_Actor       string                 `protobuf:"bytes,90,opt,name=actor,proto3"`
 	unknownFields          protoimpl.UnknownFields
 	sizeCache              protoimpl.SizeCache
 }
@@ -1683,6 +1767,13 @@ func (x *ReleaseErasureRequest) GetOperationId() string {
 	return ""
 }
 
+func (x *ReleaseErasureRequest) GetActor() string {
+	if x != nil {
+		return x.xxx_hidden_Actor
+	}
+	return ""
+}
+
 func (x *ReleaseErasureRequest) SetSourceEpoch(v string) {
 	x.xxx_hidden_SourceEpoch = v
 }
@@ -1691,11 +1782,16 @@ func (x *ReleaseErasureRequest) SetOperationId(v string) {
 	x.xxx_hidden_OperationId = v
 }
 
+func (x *ReleaseErasureRequest) SetActor(v string) {
+	x.xxx_hidden_Actor = v
+}
+
 type ReleaseErasureRequest_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
 	SourceEpoch string
 	OperationId string
+	Actor       string
 }
 
 func (b0 ReleaseErasureRequest_builder) Build() *ReleaseErasureRequest {
@@ -1704,6 +1800,7 @@ func (b0 ReleaseErasureRequest_builder) Build() *ReleaseErasureRequest {
 	_, _ = b, x
 	x.xxx_hidden_SourceEpoch = b.SourceEpoch
 	x.xxx_hidden_OperationId = b.OperationId
+	x.xxx_hidden_Actor = b.Actor
 	return m0
 }
 
@@ -2066,7 +2163,7 @@ var File_urdr_v1_erasure_proto protoreflect.FileDescriptor
 
 const file_urdr_v1_erasure_proto_rawDesc = "" +
 	"\n" +
-	"\x15urdr/v1/erasure.proto\x12\aurdr.v1\"\xd8\x04\n" +
+	"\x15urdr/v1/erasure.proto\x12\aurdr.v1\x1a\x1fgoogle/protobuf/timestamp.proto\"\x8f\x05\n" +
 	"\rStreamErasure\x12!\n" +
 	"\foperation_id\x18\x01 \x01(\tR\voperationId\x122\n" +
 	"\x05stage\x18\x02 \x01(\x0e2\x1c.urdr.v1.StreamErasure.StageR\x05stage\x12\x1f\n" +
@@ -2082,7 +2179,8 @@ const file_urdr_v1_erasure_proto_rawDesc = "" +
 	" \x01(\bR\n" +
 	"cellErased\x12\x16\n" +
 	"\x06number\x18\v \x01(\x04R\x06number\x12#\n" +
-	"\rdrain_through\x18\f \x03(\tR\fdrainThrough\"\x7f\n" +
+	"\rdrain_through\x18\f \x03(\tR\fdrainThrough\x125\n" +
+	"\bbegun_at\x18Z \x01(\v2\x1a.google.protobuf.TimestampR\abegunAt\"\x7f\n" +
 	"\x05Stage\x12\x15\n" +
 	"\x11STAGE_UNSPECIFIED\x10\x00\x12\x13\n" +
 	"\x0fSTAGE_PREPARING\x10\x01\x12\x12\n" +
@@ -2111,7 +2209,7 @@ const file_urdr_v1_erasure_proto_rawDesc = "" +
 	"\vstream_type\x18\x02 \x01(\tR\n" +
 	"streamType\x12\x1b\n" +
 	"\tstream_id\x18\x03 \x01(\tR\bstreamId\x12\x18\n" +
-	"\afollows\x18d \x03(\tR\afollows\"\x97\x02\n" +
+	"\afollows\x18d \x03(\tR\afollows\"\xad\x02\n" +
 	"\x13BeginErasureRequest\x12!\n" +
 	"\fsource_epoch\x18\x01 \x01(\tR\vsourceEpoch\x12!\n" +
 	"\foperation_id\x18\x02 \x01(\tR\voperationId\x12\x1f\n" +
@@ -2120,7 +2218,8 @@ const file_urdr_v1_erasure_proto_rawDesc = "" +
 	"\tstream_id\x18\x04 \x01(\tR\bstreamId\x12 \n" +
 	"\vsubscribers\x18\x05 \x03(\tR\vsubscribers\x12/\n" +
 	"\x13ignored_subscribers\x18\x06 \x03(\tR\x12ignoredSubscribers\x12)\n" +
-	"\x10recorded_outside\x18\a \x01(\bR\x0frecordedOutside\"H\n" +
+	"\x10recorded_outside\x18\a \x01(\bR\x0frecordedOutside\x12\x14\n" +
+	"\x05actor\x18Z \x01(\tR\x05actor\"H\n" +
 	"\x14BeginErasureResponse\x120\n" +
 	"\aerasure\x18\x01 \x01(\v2\x16.urdr.v1.StreamErasureR\aerasure\"\x89\x01\n" +
 	"\x13ReadyErasureRequest\x12!\n" +
@@ -2129,10 +2228,11 @@ const file_urdr_v1_erasure_proto_rawDesc = "" +
 	"\x04view\x18\x03 \x01(\tR\x04view\x12\x18\n" +
 	"\arebuild\x18\x04 \x01(\bR\arebuild\"H\n" +
 	"\x14ReadyErasureResponse\x120\n" +
-	"\aerasure\x18\x01 \x01(\v2\x16.urdr.v1.StreamErasureR\aerasure\"\\\n" +
+	"\aerasure\x18\x01 \x01(\v2\x16.urdr.v1.StreamErasureR\aerasure\"r\n" +
 	"\x14DecideErasureRequest\x12!\n" +
 	"\fsource_epoch\x18\x01 \x01(\tR\vsourceEpoch\x12!\n" +
-	"\foperation_id\x18\x02 \x01(\tR\voperationId\"I\n" +
+	"\foperation_id\x18\x02 \x01(\tR\voperationId\x12\x14\n" +
+	"\x05actor\x18Z \x01(\tR\x05actor\"I\n" +
 	"\x15DecideErasureResponse\x120\n" +
 	"\aerasure\x18\x01 \x01(\v2\x16.urdr.v1.StreamErasureR\aerasure\"q\n" +
 	"\x15ConfirmErasureRequest\x12!\n" +
@@ -2140,20 +2240,23 @@ const file_urdr_v1_erasure_proto_rawDesc = "" +
 	"\foperation_id\x18\x02 \x01(\tR\voperationId\x12\x12\n" +
 	"\x04view\x18\x03 \x01(\tR\x04view\"J\n" +
 	"\x16ConfirmErasureResponse\x120\n" +
-	"\aerasure\x18\x01 \x01(\v2\x16.urdr.v1.StreamErasureR\aerasure\"\\\n" +
+	"\aerasure\x18\x01 \x01(\v2\x16.urdr.v1.StreamErasureR\aerasure\"r\n" +
 	"\x14FinishErasureRequest\x12!\n" +
 	"\fsource_epoch\x18\x01 \x01(\tR\vsourceEpoch\x12!\n" +
-	"\foperation_id\x18\x02 \x01(\tR\voperationId\"I\n" +
+	"\foperation_id\x18\x02 \x01(\tR\voperationId\x12\x14\n" +
+	"\x05actor\x18Z \x01(\tR\x05actor\"I\n" +
 	"\x15FinishErasureResponse\x120\n" +
-	"\aerasure\x18\x01 \x01(\v2\x16.urdr.v1.StreamErasureR\aerasure\"[\n" +
+	"\aerasure\x18\x01 \x01(\v2\x16.urdr.v1.StreamErasureR\aerasure\"q\n" +
 	"\x13AbortErasureRequest\x12!\n" +
 	"\fsource_epoch\x18\x01 \x01(\tR\vsourceEpoch\x12!\n" +
-	"\foperation_id\x18\x02 \x01(\tR\voperationId\"H\n" +
+	"\foperation_id\x18\x02 \x01(\tR\voperationId\x12\x14\n" +
+	"\x05actor\x18Z \x01(\tR\x05actor\"H\n" +
 	"\x14AbortErasureResponse\x120\n" +
-	"\aerasure\x18\x01 \x01(\v2\x16.urdr.v1.StreamErasureR\aerasure\"]\n" +
+	"\aerasure\x18\x01 \x01(\v2\x16.urdr.v1.StreamErasureR\aerasure\"s\n" +
 	"\x15ReleaseErasureRequest\x12!\n" +
 	"\fsource_epoch\x18\x01 \x01(\tR\vsourceEpoch\x12!\n" +
-	"\foperation_id\x18\x02 \x01(\tR\voperationId\"J\n" +
+	"\foperation_id\x18\x02 \x01(\tR\voperationId\x12\x14\n" +
+	"\x05actor\x18Z \x01(\tR\x05actor\"J\n" +
 	"\x16ReleaseErasureResponse\x120\n" +
 	"\aerasure\x18\x01 \x01(\v2\x16.urdr.v1.StreamErasureR\aerasure\"7\n" +
 	"\x12ReadErasureRequest\x12!\n" +
@@ -2196,26 +2299,28 @@ var file_urdr_v1_erasure_proto_goTypes = []any{
 	(*ReadErasureResponse)(nil),    // 21: urdr.v1.ReadErasureResponse
 	(*ListErasuresRequest)(nil),    // 22: urdr.v1.ListErasuresRequest
 	(*ListErasuresResponse)(nil),   // 23: urdr.v1.ListErasuresResponse
+	(*timestamppb.Timestamp)(nil),  // 24: google.protobuf.Timestamp
 }
 var file_urdr_v1_erasure_proto_depIdxs = []int32{
 	0,  // 0: urdr.v1.StreamErasure.stage:type_name -> urdr.v1.StreamErasure.Stage
 	3,  // 1: urdr.v1.StreamErasure.participants:type_name -> urdr.v1.ErasureParticipant
-	1,  // 2: urdr.v1.ErasureParticipant.state:type_name -> urdr.v1.ErasureParticipant.State
-	5,  // 3: urdr.v1.RunningErasures.running:type_name -> urdr.v1.RunningErasure
-	2,  // 4: urdr.v1.BeginErasureResponse.erasure:type_name -> urdr.v1.StreamErasure
-	2,  // 5: urdr.v1.ReadyErasureResponse.erasure:type_name -> urdr.v1.StreamErasure
-	2,  // 6: urdr.v1.DecideErasureResponse.erasure:type_name -> urdr.v1.StreamErasure
-	2,  // 7: urdr.v1.ConfirmErasureResponse.erasure:type_name -> urdr.v1.StreamErasure
-	2,  // 8: urdr.v1.FinishErasureResponse.erasure:type_name -> urdr.v1.StreamErasure
-	2,  // 9: urdr.v1.AbortErasureResponse.erasure:type_name -> urdr.v1.StreamErasure
-	2,  // 10: urdr.v1.ReleaseErasureResponse.erasure:type_name -> urdr.v1.StreamErasure
-	2,  // 11: urdr.v1.ReadErasureResponse.erasure:type_name -> urdr.v1.StreamErasure
-	2,  // 12: urdr.v1.ListErasuresResponse.erasures:type_name -> urdr.v1.StreamErasure
-	13, // [13:13] is the sub-list for method output_type
-	13, // [13:13] is the sub-list for method input_type
-	13, // [13:13] is the sub-list for extension type_name
-	13, // [13:13] is the sub-list for extension extendee
-	0,  // [0:13] is the sub-list for field type_name
+	24, // 2: urdr.v1.StreamErasure.begun_at:type_name -> google.protobuf.Timestamp
+	1,  // 3: urdr.v1.ErasureParticipant.state:type_name -> urdr.v1.ErasureParticipant.State
+	5,  // 4: urdr.v1.RunningErasures.running:type_name -> urdr.v1.RunningErasure
+	2,  // 5: urdr.v1.BeginErasureResponse.erasure:type_name -> urdr.v1.StreamErasure
+	2,  // 6: urdr.v1.ReadyErasureResponse.erasure:type_name -> urdr.v1.StreamErasure
+	2,  // 7: urdr.v1.DecideErasureResponse.erasure:type_name -> urdr.v1.StreamErasure
+	2,  // 8: urdr.v1.ConfirmErasureResponse.erasure:type_name -> urdr.v1.StreamErasure
+	2,  // 9: urdr.v1.FinishErasureResponse.erasure:type_name -> urdr.v1.StreamErasure
+	2,  // 10: urdr.v1.AbortErasureResponse.erasure:type_name -> urdr.v1.StreamErasure
+	2,  // 11: urdr.v1.ReleaseErasureResponse.erasure:type_name -> urdr.v1.StreamErasure
+	2,  // 12: urdr.v1.ReadErasureResponse.erasure:type_name -> urdr.v1.StreamErasure
+	2,  // 13: urdr.v1.ListErasuresResponse.erasures:type_name -> urdr.v1.StreamErasure
+	14, // [14:14] is the sub-list for method output_type
+	14, // [14:14] is the sub-list for method input_type
+	14, // [14:14] is the sub-list for extension type_name
+	14, // [14:14] is the sub-list for extension extendee
+	0,  // [0:14] is the sub-list for field type_name
 }
 
 func init() { file_urdr_v1_erasure_proto_init() }

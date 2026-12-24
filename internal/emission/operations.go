@@ -2,6 +2,7 @@ package emission
 
 import (
 	"context"
+	"slices"
 	"strings"
 
 	v "github.com/mashiro/urdr/gen/urdr/v1"
@@ -57,6 +58,24 @@ func SwitchStage(op *v.ViewSwitch) v.RunningOperation_Stage {
 	return v.RunningOperation_STAGE_UNSPECIFIED
 }
 
+// ErasureStage is how far an erasure has got, as an operator sees it.
+func ErasureStage(op *v.StreamErasure) v.RunningOperation_Stage {
+	switch op.GetStage() {
+	case v.StreamErasure_STAGE_PREPARING:
+		return v.RunningOperation_STAGE_PREPARING
+	case v.StreamErasure_STAGE_ABORTING:
+		return v.RunningOperation_STAGE_ABORTING
+	case v.StreamErasure_STAGE_ABORTED:
+		return v.RunningOperation_STAGE_ABORTED
+	case v.StreamErasure_STAGE_DECIDED:
+		return v.RunningOperation_STAGE_DECIDED
+	case v.StreamErasure_STAGE_ERASED:
+		return v.RunningOperation_STAGE_ERASED
+	case v.StreamErasure_STAGE_UNSPECIFIED:
+	}
+	return v.RunningOperation_STAGE_UNSPECIFIED
+}
+
 // ChangedGroups names the groups of a handover: each one that changes, and then
 // those that split off it.
 func ChangedGroups(op *v.EmissionOperation) []string {
@@ -84,6 +103,11 @@ func recordChange(tx Tx, op *v.EmissionOperation, before v.RunningOperation_Stag
 // recordSwitch is recordChange for a switch.
 func recordSwitch(tx Tx, op *v.ViewSwitch, before v.RunningOperation_Stage, actor string) error {
 	return record(tx, cellstate.RequestViewSwitch, op.GetId(), before, SwitchStage(op), actor, op.GetView())
+}
+
+// recordErasure is recordChange for an erasure.
+func recordErasure(tx Tx, op *v.StreamErasure, before v.RunningOperation_Stage, actor string) error {
+	return record(tx, cellstate.RequestStreamErasure, op.GetOperationId(), before, ErasureStage(op), actor, refOf(op).String())
 }
 
 func record(tx Tx, kind cellstate.RequestKind, operation string, before, now v.RunningOperation_Stage, actor string, targets ...string) error {
@@ -121,7 +145,13 @@ func (s *Service) ReadOperations(ctx context.Context, _ *v.ReadOperationsRequest
 		if _, err := load(get, stateKey, state); err != nil {
 			return err
 		}
-		if id := state.GetOperationId(); id != "" {
+		erasures, err := runningErasures(get)
+		if err != nil {
+			return err
+		}
+		out.SetErasures(erasures)
+		// An erasure that holds back events is in the list already.
+		if id := state.GetOperationId(); id != "" && !slices.ContainsFunc(erasures, func(op *v.StreamErasure) bool { return op.GetOperationId() == id }) {
 			change, view := new(v.EmissionOperation), new(v.ViewSwitch)
 			if found, err := load(get, operationKey+id, change); err != nil {
 				return err

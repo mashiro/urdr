@@ -8,6 +8,7 @@ import (
 
 	"connectrpc.com/connect/v2"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/timestamppb"
 
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/cellatomic"
@@ -61,6 +62,24 @@ func readRunning(get Get) (*v.RunningErasures, error) {
 	all := new(v.RunningErasures)
 	_, err := load(get, erasuresKey, all)
 	return all, err
+}
+
+// runningErasures returns the operations that run, in the order of their
+// beginning.
+func runningErasures(get Get) ([]*v.StreamErasure, error) {
+	all, err := readRunning(get)
+	if err != nil {
+		return nil, err
+	}
+	var out []*v.StreamErasure
+	for _, r := range all.GetRunning() {
+		op := new(v.StreamErasure)
+		if found, err := load(get, erasureKey+r.GetOperationId(), op); err != nil || !found {
+			return nil, cmpErr(err, damaged(erasureKey+r.GetOperationId()))
+		}
+		out = append(out, op)
+	}
+	return out, nil
 }
 
 func refOf(op interface {
@@ -254,7 +273,7 @@ func (s *Service) BeginErasure(ctx context.Context, r *v.BeginErasureRequest) (*
 		}
 		_, epoch := s.store.Identity()
 		proto.Merge(op, v.StreamErasure_builder{OperationId: id, Stage: v.StreamErasure_STAGE_PREPARING, StreamType: ref.Type, StreamId: ref.ID, Epoch: epoch,
-			RecordedOutside: r.GetRecordedOutside(), Subscribers: r.GetSubscribers(), IgnoredSubscribers: r.GetIgnoredSubscribers()}.Build())
+			RecordedOutside: r.GetRecordedOutside(), Subscribers: r.GetSubscribers(), IgnoredSubscribers: r.GetIgnoredSubscribers(), BegunAt: timestamppb.Now()}.Build())
 		views, err := participants(tx, ref)
 		if err != nil {
 			return err
@@ -279,6 +298,9 @@ func (s *Service) BeginErasure(ctx context.Context, r *v.BeginErasureRequest) (*
 		all.SetRunning(append(all.GetRunning(), v.RunningErasure_builder{OperationId: id, StreamType: ref.Type, StreamId: ref.ID, Follows: all.GetEnded()}.Build()))
 		all.SetRecordedOutside(r.GetRecordedOutside())
 		if err := save(tx, erasuresKey, all); err != nil {
+			return err
+		}
+		if err := recordErasure(tx, op, v.RunningOperation_STAGE_UNSPECIFIED, r.GetActor()); err != nil {
 			return err
 		}
 		return saveErasure(tx, op)
@@ -469,7 +491,7 @@ func (s *Service) DecideErasure(ctx context.Context, r *v.DecideErasureRequest) 
 		return nil, err
 	}
 	if !decided(op) {
-		if op, err = s.erasure(ctx, r.GetSourceEpoch(), r.GetOperationId(), s.store.Exclude, s.decide); err != nil {
+		if op, err = s.erasure(ctx, r.GetSourceEpoch(), r.GetOperationId(), s.store.Exclude, func(tx Tx, op *v.StreamErasure) error { return s.decide(tx, op, r.GetActor()) }); err != nil {
 			return nil, err
 		}
 	}
@@ -493,7 +515,7 @@ func allAre(op *v.StreamErasure, state v.ErasureParticipant_State, lacks string)
 	return nil
 }
 
-func (s *Service) decide(tx Tx, op *v.StreamErasure) error {
+func (s *Service) decide(tx Tx, op *v.StreamErasure, actor string) error {
 	if decided(op) {
 		return nil
 	}
@@ -546,6 +568,9 @@ func (s *Service) decide(tx Tx, op *v.StreamErasure) error {
 		return err
 	}
 	op.SetStage(v.StreamErasure_STAGE_DECIDED)
+	if err := recordErasure(tx, op, v.RunningOperation_STAGE_PREPARING, actor); err != nil {
+		return err
+	}
 	return saveErasure(tx, op)
 }
 
@@ -596,7 +621,7 @@ func (s *Service) FinishErasure(ctx context.Context, r *v.FinishErasureRequest) 
 				return nil
 			}
 			op.SetCellErased(true)
-			return endErasure(tx, op, v.StreamErasure_STAGE_ERASED)
+			return endErasure(tx, op, v.StreamErasure_STAGE_ERASED, r.GetActor())
 		})
 		if err != nil {
 			return nil, err
@@ -605,8 +630,10 @@ func (s *Service) FinishErasure(ctx context.Context, r *v.FinishErasureRequest) 
 	return v.FinishErasureResponse_builder{Erasure: op}.Build(), nil
 }
 
-// endErasure lets go on what the operation kept out.
-func endErasure(tx Tx, op *v.StreamErasure, last v.StreamErasure_Stage) error {
+// endErasure lets go on what the operation kept out. A caller that repeats an
+// end adds nothing to the history.
+func endErasure(tx Tx, op *v.StreamErasure, last v.StreamErasure_Stage, actor string) error {
+	before := ErasureStage(op)
 	if err := openDependents(tx, op); err != nil {
 		return err
 	}
@@ -636,6 +663,9 @@ func endErasure(tx Tx, op *v.StreamErasure, last v.StreamErasure_Stage) error {
 		return err
 	}
 	op.SetStage(last)
+	if err := recordErasure(tx, op, before, actor); err != nil {
+		return err
+	}
 	return saveErasure(tx, op)
 }
 
@@ -649,6 +679,9 @@ func (s *Service) AbortErasure(ctx context.Context, r *v.AbortErasureRequest) (*
 			return nil
 		}
 		op.SetStage(v.StreamErasure_STAGE_ABORTING)
+		if err := recordErasure(tx, op, v.RunningOperation_STAGE_PREPARING, r.GetActor()); err != nil {
+			return err
+		}
 		return saveErasure(tx, op)
 	})
 	if err != nil {
@@ -666,7 +699,7 @@ func (s *Service) ReleaseErasure(ctx context.Context, r *v.ReleaseErasureRequest
 		if op.GetStage() != v.StreamErasure_STAGE_ABORTING {
 			return conflict("the erasure %q was not aborted", op.GetOperationId())
 		}
-		return release(tx, op)
+		return release(tx, op, r.GetActor())
 	})
 	if err != nil {
 		return nil, err
@@ -674,7 +707,7 @@ func (s *Service) ReleaseErasure(ctx context.Context, r *v.ReleaseErasureRequest
 	return v.ReleaseErasureResponse_builder{Erasure: op}.Build(), nil
 }
 
-func release(tx Tx, op *v.StreamErasure) error {
+func release(tx Tx, op *v.StreamErasure, actor string) error {
 	m, err := tx.Mark(refOf(op))
 	if err != nil {
 		return err
@@ -684,7 +717,7 @@ func release(tx Tx, op *v.StreamErasure) error {
 			return err
 		}
 	}
-	return endErasure(tx, op, v.StreamErasure_STAGE_ABORTED)
+	return endErasure(tx, op, v.StreamErasure_STAGE_ABORTED, actor)
 }
 
 // ReadErasure returns one operation, also after its end.
@@ -719,14 +752,9 @@ func (s *Service) ListErasures(ctx context.Context, _ *v.ListErasuresRequest) (*
 			return err
 		}
 		out = v.ListErasuresResponse_builder{SourceEpoch: epoch, RecordedOutside: all.GetRecordedOutside(), ReconciledEpoch: all.GetReconciledEpoch()}.Build()
-		for _, r := range all.GetRunning() {
-			op := new(v.StreamErasure)
-			if found, err := load(get, erasureKey+r.GetOperationId(), op); err != nil || !found {
-				return cmpErr(err, damaged(erasureKey+r.GetOperationId()))
-			}
-			out.SetErasures(append(out.GetErasures(), op))
-		}
-		return nil
+		erasures, err := runningErasures(get)
+		out.SetErasures(erasures)
+		return err
 	})
 	if err != nil {
 		return nil, err

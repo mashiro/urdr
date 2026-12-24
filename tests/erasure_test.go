@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"connectrpc.com/connect/v2"
 	"github.com/jackc/pgx/v5"
@@ -574,6 +575,66 @@ func TestAnErasureWaitsForItsLedger(t *testing.T) {
 	if got := ends(t, ledger); len(got) != 2 || got["one"] != recovery.ErasureAborted || got["two"] != recovery.ErasureDecided {
 		t.Errorf("the ledger has %v", got)
 	}
+}
+
+// Operators see an erasure while it runs, also one that holds back the events of
+// an Action, and afterwards what became of it.
+func TestTheStatusHasAnErasure(t *testing.T) {
+	t.Parallel()
+	_, open := testStore(t)
+	cell, ctx := open(), urdr.WithActor(awaitCtx(t), "user:42")
+	if err := cell.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	b := newBooks(t)
+	r := releaseOn(t, b, b, cell, &notices{keys: map[string]int{}}, "v1").withErasure(eraseFrom, urdr.WithRebuildAfterErase()).migratedRelease(t)
+	ledger := &readOnly{ErasureLedger: recovery.ErasureDirectory(t.TempDir()), finish: errors.New("away")}
+	urdr.WithErasureLedger(ledger)(r.app)
+	run(t, r.app)
+	r.passed(t, r.put(t, "1", 7))
+	runs := func(want ...urdr.OperationStage) {
+		t.Helper()
+		st, err := r.app.Status(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []urdr.OperationStage
+		for _, op := range st.Operations {
+			if op.Kind != urdr.OperationStreamErasure || op.ID != "one" || op.StreamType != "account" || op.StreamID != "1" || time.Since(op.BegunAt) > time.Minute {
+				t.Errorf("the status has %+v", op)
+			}
+			got = append(got, op.Stage)
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("the status has the stages %q, want %q", got, want)
+		}
+	}
+	op, err := r.accounts.BeginErasure(ctx, "1", "one")
+	if err != nil {
+		t.Fatal(err)
+	}
+	runs(urdr.StagePreparing)
+	if err := op.Complete(ctx); !op.Decided() {
+		t.Fatal(err)
+	}
+	runs(urdr.StageDecided)
+	ledger.finish = nil
+	if err := op.Complete(ctx); err != nil {
+		t.Fatal(err)
+	}
+	runs()
+	wantHistory(t, r.app, urdrv1.RequestKind_REQUEST_KIND_STREAM_ERASURE, "one", "account-1",
+		urdrv1.RunningOperation_STAGE_ERASED, urdrv1.RunningOperation_STAGE_DECIDED, urdrv1.RunningOperation_STAGE_PREPARING)
+
+	if op, err = r.accounts.BeginErasure(ctx, "2", "two"); err != nil {
+		t.Fatal(err)
+	}
+	if err := op.Abort(ctx); err != nil {
+		t.Fatal(err)
+	}
+	runs()
+	wantHistory(t, r.app, urdrv1.RequestKind_REQUEST_KIND_STREAM_ERASURE, "two", "account-2",
+		urdrv1.RunningOperation_STAGE_ABORTED, urdrv1.RunningOperation_STAGE_ABORTING, urdrv1.RunningOperation_STAGE_PREPARING)
 }
 
 // readOnly is a ledger that refuses some writes.

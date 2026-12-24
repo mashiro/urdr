@@ -266,7 +266,8 @@ func forgetTimer(tx Tx, epoch string, ref store.StreamRef, e *v.StateEntry) erro
 }
 
 // eraseAgain decides the operation without asking the subscribers, which had
-// handled the stream in the history that the restore ended.
+// handled the stream in the history that the restore ended. So the history of the
+// storage gets the end that happens here, without an actor, and no decision.
 func (s *Service) eraseAgain(ctx context.Context, e ledgerEntry) error {
 	ref := e.ref()
 	if op, err := s.recorded(ctx, e); err != nil || op.GetStage() == v.StreamErasure_STAGE_ERASED {
@@ -309,7 +310,7 @@ func (s *Service) eraseAgain(ctx context.Context, e ledgerEntry) error {
 			return err
 		}
 		op.SetCellErased(true)
-		return endErasure(tx, op, v.StreamErasure_STAGE_ERASED)
+		return endErasure(tx, op, v.StreamErasure_STAGE_ERASED, "")
 	})
 }
 
@@ -320,11 +321,11 @@ func (s *Service) abortAgain(ctx context.Context, e ledgerEntry) error {
 		case err != nil || op.GetStage() == v.StreamErasure_STAGE_ABORTED:
 			return err
 		case op.GetStage() == v.StreamErasure_STAGE_UNSPECIFIED:
-			// The storage never closed the stream for it.
+			// The storage never closed the stream for it, so its history has nothing.
 			op.SetStage(v.StreamErasure_STAGE_ABORTED)
 			return saveErasure(tx, op)
 		}
-		return release(tx, op)
+		return release(tx, op, "")
 	})
 }
 

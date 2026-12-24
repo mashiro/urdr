@@ -51,7 +51,7 @@ func runErasures(t *testing.T, open func(*testing.T) urdr.Cell) {
 type erasureCell struct{ *viewCell }
 
 func (e *erasureCell) beginErasure(op, id string, edit ...func(*v.BeginErasureRequest)) (*v.StreamErasure, error) {
-	r := v.BeginErasureRequest_builder{SourceEpoch: e.epoch, OperationId: op, StreamType: "order", StreamId: id}.Build()
+	r := v.BeginErasureRequest_builder{SourceEpoch: e.epoch, OperationId: op, StreamType: "order", StreamId: id, Actor: operator}.Build()
 	for _, f := range edit {
 		f(r)
 	}
@@ -74,7 +74,7 @@ func (e *erasureCell) ready(op, view string, rebuild bool) error {
 }
 
 func (e *erasureCell) decide(op string) error {
-	out, err := e.DecideErasure(e.t.Context(), v.DecideErasureRequest_builder{SourceEpoch: e.epoch, OperationId: op}.Build())
+	out, err := e.DecideErasure(e.t.Context(), v.DecideErasureRequest_builder{SourceEpoch: e.epoch, OperationId: op, Actor: operator}.Build())
 	if err == nil && out.GetErasure().GetStage() != v.StreamErasure_STAGE_DECIDED && out.GetErasure().GetStage() != v.StreamErasure_STAGE_ERASED {
 		e.t.Error("decided as", out)
 	}
@@ -101,7 +101,7 @@ func (e *erasureCell) confirm(op, view string) error {
 }
 
 func (e *erasureCell) finish(op string) error {
-	out, err := e.FinishErasure(e.t.Context(), v.FinishErasureRequest_builder{SourceEpoch: e.epoch, OperationId: op}.Build())
+	out, err := e.FinishErasure(e.t.Context(), v.FinishErasureRequest_builder{SourceEpoch: e.epoch, OperationId: op, Actor: operator}.Build())
 	if err == nil && (out.GetErasure().GetStage() != v.StreamErasure_STAGE_ERASED || !out.GetErasure().GetCellErased()) {
 		e.t.Error("finished as", out)
 	}
@@ -109,12 +109,12 @@ func (e *erasureCell) finish(op string) error {
 }
 
 func (e *erasureCell) abortErasure(op string) error {
-	_, err := e.AbortErasure(e.t.Context(), v.AbortErasureRequest_builder{SourceEpoch: e.epoch, OperationId: op}.Build())
+	_, err := e.AbortErasure(e.t.Context(), v.AbortErasureRequest_builder{SourceEpoch: e.epoch, OperationId: op, Actor: operator}.Build())
 	return err
 }
 
 func (e *erasureCell) release(op string) error {
-	_, err := e.ReleaseErasure(e.t.Context(), v.ReleaseErasureRequest_builder{SourceEpoch: e.epoch, OperationId: op}.Build())
+	_, err := e.ReleaseErasure(e.t.Context(), v.ReleaseErasureRequest_builder{SourceEpoch: e.epoch, OperationId: op, Actor: operator}.Build())
 	return err
 }
 
@@ -131,6 +131,26 @@ func (e *erasureCell) running() (ids []string) {
 		ids = append(ids, op.GetOperationId())
 	}
 	return ids
+}
+
+// shows compares the erasures among the running operations, as "ID stage", with
+// want. They hold nothing else that runs.
+func (e *erasureCell) shows(when string, want ...string) {
+	e.t.Helper()
+	out, err := e.ReadOperations(e.t.Context(), &v.ReadOperationsRequest{})
+	if err != nil || out.HasChange() || out.HasViewSwitch() || len(out.GetOmissions()) > 0 {
+		e.t.Fatalf("%s there runs %v, %v", when, out, err)
+	}
+	var got []string
+	for _, op := range out.GetErasures() {
+		got = append(got, op.GetOperationId()+" "+emission.StageName(emission.ErasureStage(op)))
+		if age := time.Since(op.GetBegunAt().AsTime()); age < -time.Minute || age > time.Minute {
+			e.t.Errorf("%s the erasure %q has begun at %v", when, op.GetOperationId(), op.GetBegunAt().AsTime())
+		}
+	}
+	if !slices.Equal(got, want) {
+		e.t.Errorf("%s there runs %q, want %q", when, got, want)
+	}
 }
 
 func (e *erasureCell) length(id string) uint64 {
@@ -170,6 +190,7 @@ func checkErasurePlain(t *testing.T, e *erasureCell) {
 		t.Error(op, e.running())
 	}
 	e.mustBeginErasure("one", "a")
+	e.shows("after the beginning", "one preparing")
 	e.want("the ID for another stream", second(e.beginErasure("one", "b")), refused)
 	e.want("another erasure of the stream", second(e.beginErasure("two", "a")), refused)
 	e.want("another epoch", second(e.beginErasure("two", "b", func(r *v.BeginErasureRequest) { r.SetSourceEpoch("other") })), emission.IsChanged)
@@ -187,6 +208,7 @@ func checkErasurePlain(t *testing.T, e *erasureCell) {
 	e.drain(r)
 	e.must(e.decide("one"))
 	e.must(e.decide("one"))
+	e.shows("after the decision", "one decided")
 	e.want("an abort after the decision", e.abortErasure("one"), refused)
 	e.want("a release after the decision", e.release("one"), refused)
 	e.want("a command after the decision", e.commit(e.order(orders(), "a", 3, paid)), cellatomic.IsDeleted)
@@ -206,6 +228,8 @@ func checkErasurePlain(t *testing.T, e *erasureCell) {
 	if again, err := e.beginErasure("one", "a"); err != nil || again.GetStage() != v.StreamErasure_STAGE_ERASED {
 		t.Error("the ID began again:", again, err)
 	}
+	e.shows("after the end")
+	history(t, e, "one", "stream_erasure order-a preparing", "stream_erasure order-a decided", "stream_erasure order-a erased")
 	e.want("an operation that never was", e.decide("none"), code(connect.CodeNotFound))
 
 	// A stream without events keeps its ID too.
@@ -293,6 +317,7 @@ func checkErasureAbort(t *testing.T, e *erasureCell) {
 	e.want("a release before the abort", e.release("one"), refused)
 	e.must(e.abortErasure("one"))
 	e.must(e.abortErasure("one"))
+	e.shows("after the abort", "one aborting")
 	for _, name := range []string{"list@v1", "list@v2", "mail", "stock"} {
 		e.wantWork(name, 1)
 	}
@@ -302,6 +327,8 @@ func checkErasureAbort(t *testing.T, e *erasureCell) {
 	e.must(e.release("one"))
 	e.must(e.release("one"))
 	e.must(e.abortErasure("one"))
+	e.shows("after the release")
+	history(t, e, "one", "stream_erasure order-a preparing", "stream_erasure order-a aborting", "stream_erasure order-a aborted")
 	e.want("a decision after the release", e.decide("one"), refused)
 	if again, err := e.beginErasure("one", "a"); err != nil || again.GetStage() != v.StreamErasure_STAGE_ABORTED {
 		t.Error("the ID began again:", again, err)
@@ -463,6 +490,7 @@ func checkErasureRebuild(t *testing.T, e *erasureCell) {
 	e.mustBeginErasure("two", "c")
 	e.must(e.ready("one", "list", true))
 	e.must(e.ready("one", "list", true))
+	e.shows("while one closes events", "one preparing", "two preparing")
 	e.want("another way to erase", e.ready("one", "list", false), refused)
 	e.want("a second operation that closes events", e.ready("two", "list", true), emission.IsClosed)
 	e.want("an event that needs the public generation", e.commitAt("b", placed), emission.IsClosed)

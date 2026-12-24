@@ -56,6 +56,8 @@ const (
 	RequestKind_REQUEST_KIND_GROUP_HANDOVER RequestKind = 91
 	// urdr.TrackedView.BeginSwitch or BeginRebuild.
 	RequestKind_REQUEST_KIND_VIEW_SWITCH RequestKind = 92
+	// urdr.Stream.BeginErasure; its name is the stream, as in "account-42".
+	RequestKind_REQUEST_KIND_STREAM_ERASURE RequestKind = 93
 )
 
 // Enum value maps for RequestKind.
@@ -75,6 +77,7 @@ var (
 		90: "REQUEST_KIND_EMISSION_CHANGE",
 		91: "REQUEST_KIND_GROUP_HANDOVER",
 		92: "REQUEST_KIND_VIEW_SWITCH",
+		93: "REQUEST_KIND_STREAM_ERASURE",
 	}
 	RequestKind_value = map[string]int32{
 		"REQUEST_KIND_UNSPECIFIED":           0,
@@ -91,6 +94,7 @@ var (
 		"REQUEST_KIND_EMISSION_CHANGE":       90,
 		"REQUEST_KIND_GROUP_HANDOVER":        91,
 		"REQUEST_KIND_VIEW_SWITCH":           92,
+		"REQUEST_KIND_STREAM_ERASURE":        93,
 	}
 )
 
@@ -362,6 +366,9 @@ const (
 	// A change of the emission contract that also gives groups to other
 	// contracts or owners.
 	RunningOperation_KIND_GROUP_HANDOVER RunningOperation_Kind = 4
+	// The erasure of a stream (urdr.Stream.BeginErasure). ListRunningErasures
+	// also has the Views that take part.
+	RunningOperation_KIND_STREAM_ERASURE RunningOperation_Kind = 5
 )
 
 // Enum value maps for RunningOperation_Kind.
@@ -372,6 +379,7 @@ var (
 		2: "KIND_VIEW_SWITCH",
 		3: "KIND_VIEW_OMISSION",
 		4: "KIND_GROUP_HANDOVER",
+		5: "KIND_STREAM_ERASURE",
 	}
 	RunningOperation_Kind_value = map[string]int32{
 		"KIND_UNSPECIFIED":     0,
@@ -379,6 +387,7 @@ var (
 		"KIND_VIEW_SWITCH":     2,
 		"KIND_VIEW_OMISSION":   3,
 		"KIND_GROUP_HANDOVER":  4,
+		"KIND_STREAM_ERASURE":  5,
 	}
 )
 
@@ -423,26 +432,39 @@ const (
 	RunningOperation_STAGE_FROZEN RunningOperation_Stage = 6
 	// Everything is copied. The groups stand still until the operation ends.
 	RunningOperation_STAGE_MOVED RunningOperation_Stage = 7
-	// The operation has ended with its change in force. Only the history has the
-	// last two stages.
+	// The operation has ended with its change in force. Only the history has this
+	// stage, STAGE_ABORTED and STAGE_ERASED.
 	RunningOperation_STAGE_ACTIVATED RunningOperation_Stage = 8
 	// The operation has ended, and everything is as before it.
 	RunningOperation_STAGE_ABORTED RunningOperation_Stage = 9
+	// The stream takes no commands. The erasure waits for its subscribers and
+	// Views and can still be aborted.
+	RunningOperation_STAGE_PREPARING RunningOperation_Stage = 10
+	// The erasure will never be decided. The stream is still closed.
+	RunningOperation_STAGE_ABORTING RunningOperation_Stage = 11
+	// The erasure cannot be aborted any more. Something is not erased yet.
+	RunningOperation_STAGE_DECIDED RunningOperation_Stage = 12
+	// The stream is erased from the Cell and from every View.
+	RunningOperation_STAGE_ERASED RunningOperation_Stage = 13
 )
 
 // Enum value maps for RunningOperation_Stage.
 var (
 	RunningOperation_Stage_name = map[int32]string{
-		0: "STAGE_UNSPECIFIED",
-		1: "STAGE_CLOSING",
-		2: "STAGE_CUT",
-		3: "STAGE_PREPARED",
-		4: "STAGE_RESERVED",
-		5: "STAGE_FREEZING",
-		6: "STAGE_FROZEN",
-		7: "STAGE_MOVED",
-		8: "STAGE_ACTIVATED",
-		9: "STAGE_ABORTED",
+		0:  "STAGE_UNSPECIFIED",
+		1:  "STAGE_CLOSING",
+		2:  "STAGE_CUT",
+		3:  "STAGE_PREPARED",
+		4:  "STAGE_RESERVED",
+		5:  "STAGE_FREEZING",
+		6:  "STAGE_FROZEN",
+		7:  "STAGE_MOVED",
+		8:  "STAGE_ACTIVATED",
+		9:  "STAGE_ABORTED",
+		10: "STAGE_PREPARING",
+		11: "STAGE_ABORTING",
+		12: "STAGE_DECIDED",
+		13: "STAGE_ERASED",
 	}
 	RunningOperation_Stage_value = map[string]int32{
 		"STAGE_UNSPECIFIED": 0,
@@ -455,6 +477,10 @@ var (
 		"STAGE_MOVED":       7,
 		"STAGE_ACTIVATED":   8,
 		"STAGE_ABORTED":     9,
+		"STAGE_PREPARING":   10,
+		"STAGE_ABORTING":    11,
+		"STAGE_DECIDED":     12,
+		"STAGE_ERASED":      13,
 	}
 )
 
@@ -1549,16 +1575,18 @@ func (b0 AuditStatus_builder) Build() *AuditStatus {
 
 // RunningOperation is an operation on the deployment that has several stages.
 type RunningOperation struct {
-	state              protoimpl.MessageState `protogen:"opaque.v1"`
-	xxx_hidden_Kind    RunningOperation_Kind  `protobuf:"varint,1,opt,name=kind,proto3,enum=urdr.v1.RunningOperation_Kind"`
-	xxx_hidden_Id      string                 `protobuf:"bytes,2,opt,name=id,proto3"`
-	xxx_hidden_Stage   RunningOperation_Stage `protobuf:"varint,3,opt,name=stage,proto3,enum=urdr.v1.RunningOperation_Stage"`
-	xxx_hidden_Number  uint64                 `protobuf:"varint,4,opt,name=number,proto3"`
-	xxx_hidden_View    string                 `protobuf:"bytes,5,opt,name=view,proto3"`
-	xxx_hidden_BegunAt *timestamppb.Timestamp `protobuf:"bytes,6,opt,name=begun_at,json=begunAt,proto3"`
-	xxx_hidden_Groups  []string               `protobuf:"bytes,7,rep,name=groups,proto3"`
-	unknownFields      protoimpl.UnknownFields
-	sizeCache          protoimpl.SizeCache
+	state                 protoimpl.MessageState `protogen:"opaque.v1"`
+	xxx_hidden_Kind       RunningOperation_Kind  `protobuf:"varint,1,opt,name=kind,proto3,enum=urdr.v1.RunningOperation_Kind"`
+	xxx_hidden_Id         string                 `protobuf:"bytes,2,opt,name=id,proto3"`
+	xxx_hidden_Stage      RunningOperation_Stage `protobuf:"varint,3,opt,name=stage,proto3,enum=urdr.v1.RunningOperation_Stage"`
+	xxx_hidden_Number     uint64                 `protobuf:"varint,4,opt,name=number,proto3"`
+	xxx_hidden_View       string                 `protobuf:"bytes,5,opt,name=view,proto3"`
+	xxx_hidden_BegunAt    *timestamppb.Timestamp `protobuf:"bytes,6,opt,name=begun_at,json=begunAt,proto3"`
+	xxx_hidden_Groups     []string               `protobuf:"bytes,7,rep,name=groups,proto3"`
+	xxx_hidden_StreamType string                 `protobuf:"bytes,90,opt,name=stream_type,json=streamType,proto3"`
+	xxx_hidden_StreamId   string                 `protobuf:"bytes,91,opt,name=stream_id,json=streamId,proto3"`
+	unknownFields         protoimpl.UnknownFields
+	sizeCache             protoimpl.SizeCache
 }
 
 func (x *RunningOperation) Reset() {
@@ -1635,6 +1663,20 @@ func (x *RunningOperation) GetGroups() []string {
 	return nil
 }
 
+func (x *RunningOperation) GetStreamType() string {
+	if x != nil {
+		return x.xxx_hidden_StreamType
+	}
+	return ""
+}
+
+func (x *RunningOperation) GetStreamId() string {
+	if x != nil {
+		return x.xxx_hidden_StreamId
+	}
+	return ""
+}
+
 func (x *RunningOperation) SetKind(v RunningOperation_Kind) {
 	x.xxx_hidden_Kind = v
 }
@@ -1663,6 +1705,14 @@ func (x *RunningOperation) SetGroups(v []string) {
 	x.xxx_hidden_Groups = v
 }
 
+func (x *RunningOperation) SetStreamType(v string) {
+	x.xxx_hidden_StreamType = v
+}
+
+func (x *RunningOperation) SetStreamId(v string) {
+	x.xxx_hidden_StreamId = v
+}
+
 func (x *RunningOperation) HasBegunAt() bool {
 	if x == nil {
 		return false
@@ -1688,6 +1738,9 @@ type RunningOperation_builder struct {
 	// The groups of a handover: each one that changes, and then those that split
 	// off it.
 	Groups []string
+	// The stream of an erasure.
+	StreamType string
+	StreamId   string
 }
 
 func (b0 RunningOperation_builder) Build() *RunningOperation {
@@ -1701,6 +1754,8 @@ func (b0 RunningOperation_builder) Build() *RunningOperation {
 	x.xxx_hidden_View = b.View
 	x.xxx_hidden_BegunAt = b.BegunAt
 	x.xxx_hidden_Groups = b.Groups
+	x.xxx_hidden_StreamType = b.StreamType
+	x.xxx_hidden_StreamId = b.StreamId
 	return m0
 }
 
@@ -6351,7 +6406,7 @@ const file_urdr_v1_admin_proto_rawDesc = "" +
 	"\rSTATE_PENDING\x10\x02\x12\x0f\n" +
 	"\vSTATE_FRESH\x10\x03\x12\x0f\n" +
 	"\vSTATE_STALE\x10\x04\x12\x11\n" +
-	"\rSTATE_DAMAGED\x10\x05\"\xd1\x04\n" +
+	"\rSTATE_DAMAGED\x10\x05\"\xf7\x05\n" +
 	"\x10RunningOperation\x122\n" +
 	"\x04kind\x18\x01 \x01(\x0e2\x1e.urdr.v1.RunningOperation.KindR\x04kind\x12\x0e\n" +
 	"\x02id\x18\x02 \x01(\tR\x02id\x125\n" +
@@ -6359,13 +6414,17 @@ const file_urdr_v1_admin_proto_rawDesc = "" +
 	"\x06number\x18\x04 \x01(\x04R\x06number\x12\x12\n" +
 	"\x04view\x18\x05 \x01(\tR\x04view\x125\n" +
 	"\bbegun_at\x18\x06 \x01(\v2\x1a.google.protobuf.TimestampR\abegunAt\x12\x16\n" +
-	"\x06groups\x18\a \x03(\tR\x06groups\"}\n" +
+	"\x06groups\x18\a \x03(\tR\x06groups\x12\x1f\n" +
+	"\vstream_type\x18Z \x01(\tR\n" +
+	"streamType\x12\x1b\n" +
+	"\tstream_id\x18[ \x01(\tR\bstreamId\"\x96\x01\n" +
 	"\x04Kind\x12\x14\n" +
 	"\x10KIND_UNSPECIFIED\x10\x00\x12\x18\n" +
 	"\x14KIND_EMISSION_CHANGE\x10\x01\x12\x14\n" +
 	"\x10KIND_VIEW_SWITCH\x10\x02\x12\x16\n" +
 	"\x12KIND_VIEW_OMISSION\x10\x03\x12\x17\n" +
-	"\x13KIND_GROUP_HANDOVER\x10\x04\"\xc7\x01\n" +
+	"\x13KIND_GROUP_HANDOVER\x10\x04\x12\x17\n" +
+	"\x13KIND_STREAM_ERASURE\x10\x05\"\x95\x02\n" +
 	"\x05Stage\x12\x15\n" +
 	"\x11STAGE_UNSPECIFIED\x10\x00\x12\x11\n" +
 	"\rSTAGE_CLOSING\x10\x01\x12\r\n" +
@@ -6376,7 +6435,12 @@ const file_urdr_v1_admin_proto_rawDesc = "" +
 	"\fSTAGE_FROZEN\x10\x06\x12\x0f\n" +
 	"\vSTAGE_MOVED\x10\a\x12\x13\n" +
 	"\x0fSTAGE_ACTIVATED\x10\b\x12\x11\n" +
-	"\rSTAGE_ABORTED\x10\t\"z\n" +
+	"\rSTAGE_ABORTED\x10\t\x12\x13\n" +
+	"\x0fSTAGE_PREPARING\x10\n" +
+	"\x12\x12\n" +
+	"\x0eSTAGE_ABORTING\x10\v\x12\x11\n" +
+	"\rSTAGE_DECIDED\x10\f\x12\x10\n" +
+	"\fSTAGE_ERASED\x10\r\"z\n" +
 	"\x12GetActivityRequest\x121\n" +
 	"\x06window\x18\x01 \x01(\v2\x19.google.protobuf.DurationR\x06window\x121\n" +
 	"\x06bucket\x18\x02 \x01(\v2\x19.google.protobuf.DurationR\x06bucket\"\x81\x02\n" +
@@ -6593,7 +6657,7 @@ const file_urdr_v1_admin_proto_rawDesc = "" +
 	"\bposition\x18\x05 \x01(\tR\bposition\x12 \n" +
 	"\vdestination\x18\x06 \x01(\tR\vdestination\x12\x18\n" +
 	"\aattempt\x18\a \x01(\x04R\aattempt\x12=\n" +
-	"\fattempted_at\x18\b \x01(\v2\x1a.google.protobuf.TimestampR\vattemptedAt*\xbc\x03\n" +
+	"\fattempted_at\x18\b \x01(\v2\x1a.google.protobuf.TimestampR\vattemptedAt*\xdd\x03\n" +
 	"\vRequestKind\x12\x1c\n" +
 	"\x18REQUEST_KIND_UNSPECIFIED\x10\x00\x12\x17\n" +
 	"\x13REQUEST_KIND_RESUME\x10\x01\x12\x1c\n" +
@@ -6608,7 +6672,8 @@ const file_urdr_v1_admin_proto_rawDesc = "" +
 	"\"REQUEST_KIND_RECONCILE_FIXED_SENDS\x10P\x12 \n" +
 	"\x1cREQUEST_KIND_EMISSION_CHANGE\x10Z\x12\x1f\n" +
 	"\x1bREQUEST_KIND_GROUP_HANDOVER\x10[\x12\x1c\n" +
-	"\x18REQUEST_KIND_VIEW_SWITCH\x10\\*\xd9\x02\n" +
+	"\x18REQUEST_KIND_VIEW_SWITCH\x10\\\x12\x1f\n" +
+	"\x1bREQUEST_KIND_STREAM_ERASURE\x10]*\xd9\x02\n" +
 	"\x17ScheduledCommandVerdict\x12)\n" +
 	"%SCHEDULED_COMMAND_VERDICT_UNSPECIFIED\x10\x00\x12%\n" +
 	"!SCHEDULED_COMMAND_VERDICT_UNFIRED\x10\x01\x12&\n" +

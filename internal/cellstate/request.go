@@ -43,6 +43,7 @@ const (
 	RequestEmissionChange RequestKind = "emission_change"
 	RequestGroupHandover  RequestKind = "group_handover"
 	RequestViewSwitch     RequestKind = "view_switch"
+	RequestStreamErasure  RequestKind = "stream_erasure"
 )
 
 // Request is what an operator did, as recorded when it was done.

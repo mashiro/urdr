@@ -227,6 +227,9 @@ message RunningOperation {
     // A change of the emission contract that also gives groups to other
     // contracts or owners.
     KIND_GROUP_HANDOVER = 4;
+    // The erasure of a stream (urdr.Stream.BeginErasure). ListRunningErasures
+    // also has the Views that take part.
+    KIND_STREAM_ERASURE = 5;
   }
   enum Stage {
     STAGE_UNSPECIFIED = 0;
@@ -245,11 +248,20 @@ message RunningOperation {
     STAGE_FROZEN = 6;
     // Everything is copied. The groups stand still until the operation ends.
     STAGE_MOVED = 7;
-    // The operation has ended with its change in force. Only the history has the
-    // last two stages.
+    // The operation has ended with its change in force. Only the history has this
+    // stage, STAGE_ABORTED and STAGE_ERASED.
     STAGE_ACTIVATED = 8;
     // The operation has ended, and everything is as before it.
     STAGE_ABORTED = 9;
+    // The stream takes no commands. The erasure waits for its subscribers and
+    // Views and can still be aborted.
+    STAGE_PREPARING = 10;
+    // The erasure will never be decided. The stream is still closed.
+    STAGE_ABORTING = 11;
+    // The erasure cannot be aborted any more. Something is not erased yet.
+    STAGE_DECIDED = 12;
+    // The stream is erased from the Cell and from every View.
+    STAGE_ERASED = 13;
   }
   Kind kind = 1;
   string id = 2;
@@ -262,6 +274,9 @@ message RunningOperation {
   // The groups of a handover: each one that changes, and then those that split
   // off it.
   repeated string groups = 7;
+  // The stream of an erasure.
+  string stream_type = 90;
+  string stream_id = 91;
 }
 
 message GetActivityRequest {
@@ -514,6 +529,8 @@ enum RequestKind {
   REQUEST_KIND_GROUP_HANDOVER = 91;
   // urdr.TrackedView.BeginSwitch or BeginRebuild.
   REQUEST_KIND_VIEW_SWITCH = 92;
+  // urdr.Stream.BeginErasure; its name is the stream, as in "account-42".
+  REQUEST_KIND_STREAM_ERASURE = 93;
 }
 
 message ListStreamsRequest {

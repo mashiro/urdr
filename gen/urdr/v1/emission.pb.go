@@ -5111,6 +5111,7 @@ type ReadOperationsResponse struct {
 	xxx_hidden_Change     *EmissionOperation     `protobuf:"bytes,1,opt,name=change,proto3"`
 	xxx_hidden_ViewSwitch *ViewSwitch            `protobuf:"bytes,2,opt,name=view_switch,json=viewSwitch,proto3"`
 	xxx_hidden_Omissions  *[]*ViewOmission       `protobuf:"bytes,3,rep,name=omissions,proto3"`
+	xxx_hidden_Erasures   *[]*StreamErasure      `protobuf:"bytes,90,rep,name=erasures,proto3"`
 	unknownFields         protoimpl.UnknownFields
 	sizeCache             protoimpl.SizeCache
 }
@@ -5163,6 +5164,15 @@ func (x *ReadOperationsResponse) GetOmissions() []*ViewOmission {
 	return nil
 }
 
+func (x *ReadOperationsResponse) GetErasures() []*StreamErasure {
+	if x != nil {
+		if x.xxx_hidden_Erasures != nil {
+			return *x.xxx_hidden_Erasures
+		}
+	}
+	return nil
+}
+
 func (x *ReadOperationsResponse) SetChange(v *EmissionOperation) {
 	x.xxx_hidden_Change = v
 }
@@ -5173,6 +5183,10 @@ func (x *ReadOperationsResponse) SetViewSwitch(v *ViewSwitch) {
 
 func (x *ReadOperationsResponse) SetOmissions(v []*ViewOmission) {
 	x.xxx_hidden_Omissions = &v
+}
+
+func (x *ReadOperationsResponse) SetErasures(v []*StreamErasure) {
+	x.xxx_hidden_Erasures = &v
 }
 
 func (x *ReadOperationsResponse) HasChange() bool {
@@ -5205,6 +5219,9 @@ type ReadOperationsResponse_builder struct {
 	ViewSwitch *ViewSwitch
 	// The omissions that are reserved, in the order of their reservation.
 	Omissions []*ViewOmission
+	// The erasures that run, in the order of their beginning. One that holds back
+	// events of dependent Actions is only here.
+	Erasures []*StreamErasure
 }
 
 func (b0 ReadOperationsResponse_builder) Build() *ReadOperationsResponse {
@@ -5214,6 +5231,7 @@ func (b0 ReadOperationsResponse_builder) Build() *ReadOperationsResponse {
 	x.xxx_hidden_Change = b.Change
 	x.xxx_hidden_ViewSwitch = b.ViewSwitch
 	x.xxx_hidden_Omissions = &b.Omissions
+	x.xxx_hidden_Erasures = &b.Erasures
 	return m0
 }
 
@@ -5870,12 +5888,13 @@ const file_urdr_v1_emission_proto_rawDesc = "" +
 	"\rSTAGE_ABORTED\x10\x03\"3\n" +
 	"\fOmissionList\x12#\n" +
 	"\roperation_ids\x18\x01 \x03(\tR\foperationIds\"\x17\n" +
-	"\x15ReadOperationsRequest\"\xb7\x01\n" +
+	"\x15ReadOperationsRequest\"\xeb\x01\n" +
 	"\x16ReadOperationsResponse\x122\n" +
 	"\x06change\x18\x01 \x01(\v2\x1a.urdr.v1.EmissionOperationR\x06change\x124\n" +
 	"\vview_switch\x18\x02 \x01(\v2\x13.urdr.v1.ViewSwitchR\n" +
 	"viewSwitch\x123\n" +
-	"\tomissions\x18\x03 \x03(\v2\x15.urdr.v1.ViewOmissionR\tomissions\"\xba\x01\n" +
+	"\tomissions\x18\x03 \x03(\v2\x15.urdr.v1.ViewOmissionR\tomissions\x122\n" +
+	"\berasures\x18Z \x03(\v2\x16.urdr.v1.StreamErasureR\berasures\"\xba\x01\n" +
 	"\x16ReserveOmissionRequest\x12!\n" +
 	"\fsource_epoch\x18\x01 \x01(\tR\vsourceEpoch\x12!\n" +
 	"\foperation_id\x18\x02 \x01(\tR\voperationId\x12\x1e\n" +
@@ -5996,24 +6015,25 @@ var file_urdr_v1_emission_proto_goTypes = []any{
 	(*ReleaseOmissionResponse)(nil),     // 58: urdr.v1.ReleaseOmissionResponse
 	(*timestamppb.Timestamp)(nil),       // 59: google.protobuf.Timestamp
 	(*GroupContract)(nil),               // 60: urdr.v1.GroupContract
-	(*BeginErasureRequest)(nil),         // 61: urdr.v1.BeginErasureRequest
-	(*ReadyErasureRequest)(nil),         // 62: urdr.v1.ReadyErasureRequest
-	(*DecideErasureRequest)(nil),        // 63: urdr.v1.DecideErasureRequest
-	(*ConfirmErasureRequest)(nil),       // 64: urdr.v1.ConfirmErasureRequest
-	(*FinishErasureRequest)(nil),        // 65: urdr.v1.FinishErasureRequest
-	(*AbortErasureRequest)(nil),         // 66: urdr.v1.AbortErasureRequest
-	(*ReleaseErasureRequest)(nil),       // 67: urdr.v1.ReleaseErasureRequest
-	(*ReadErasureRequest)(nil),          // 68: urdr.v1.ReadErasureRequest
-	(*ListErasuresRequest)(nil),         // 69: urdr.v1.ListErasuresRequest
-	(*BeginErasureResponse)(nil),        // 70: urdr.v1.BeginErasureResponse
-	(*ReadyErasureResponse)(nil),        // 71: urdr.v1.ReadyErasureResponse
-	(*DecideErasureResponse)(nil),       // 72: urdr.v1.DecideErasureResponse
-	(*ConfirmErasureResponse)(nil),      // 73: urdr.v1.ConfirmErasureResponse
-	(*FinishErasureResponse)(nil),       // 74: urdr.v1.FinishErasureResponse
-	(*AbortErasureResponse)(nil),        // 75: urdr.v1.AbortErasureResponse
-	(*ReleaseErasureResponse)(nil),      // 76: urdr.v1.ReleaseErasureResponse
-	(*ReadErasureResponse)(nil),         // 77: urdr.v1.ReadErasureResponse
-	(*ListErasuresResponse)(nil),        // 78: urdr.v1.ListErasuresResponse
+	(*StreamErasure)(nil),               // 61: urdr.v1.StreamErasure
+	(*BeginErasureRequest)(nil),         // 62: urdr.v1.BeginErasureRequest
+	(*ReadyErasureRequest)(nil),         // 63: urdr.v1.ReadyErasureRequest
+	(*DecideErasureRequest)(nil),        // 64: urdr.v1.DecideErasureRequest
+	(*ConfirmErasureRequest)(nil),       // 65: urdr.v1.ConfirmErasureRequest
+	(*FinishErasureRequest)(nil),        // 66: urdr.v1.FinishErasureRequest
+	(*AbortErasureRequest)(nil),         // 67: urdr.v1.AbortErasureRequest
+	(*ReleaseErasureRequest)(nil),       // 68: urdr.v1.ReleaseErasureRequest
+	(*ReadErasureRequest)(nil),          // 69: urdr.v1.ReadErasureRequest
+	(*ListErasuresRequest)(nil),         // 70: urdr.v1.ListErasuresRequest
+	(*BeginErasureResponse)(nil),        // 71: urdr.v1.BeginErasureResponse
+	(*ReadyErasureResponse)(nil),        // 72: urdr.v1.ReadyErasureResponse
+	(*DecideErasureResponse)(nil),       // 73: urdr.v1.DecideErasureResponse
+	(*ConfirmErasureResponse)(nil),      // 74: urdr.v1.ConfirmErasureResponse
+	(*FinishErasureResponse)(nil),       // 75: urdr.v1.FinishErasureResponse
+	(*AbortErasureResponse)(nil),        // 76: urdr.v1.AbortErasureResponse
+	(*ReleaseErasureResponse)(nil),      // 77: urdr.v1.ReleaseErasureResponse
+	(*ReadErasureResponse)(nil),         // 78: urdr.v1.ReadErasureResponse
+	(*ListErasuresResponse)(nil),        // 79: urdr.v1.ListErasuresResponse
 }
 var file_urdr_v1_emission_proto_depIdxs = []int32{
 	5,  // 0: urdr.v1.EmissionContract.types:type_name -> urdr.v1.EmissionType
@@ -6073,65 +6093,66 @@ var file_urdr_v1_emission_proto_depIdxs = []int32{
 	12, // 54: urdr.v1.ReadOperationsResponse.change:type_name -> urdr.v1.EmissionOperation
 	38, // 55: urdr.v1.ReadOperationsResponse.view_switch:type_name -> urdr.v1.ViewSwitch
 	51, // 56: urdr.v1.ReadOperationsResponse.omissions:type_name -> urdr.v1.ViewOmission
-	51, // 57: urdr.v1.ReserveOmissionResponse.omission:type_name -> urdr.v1.ViewOmission
-	51, // 58: urdr.v1.ReleaseOmissionResponse.omission:type_name -> urdr.v1.ViewOmission
-	17, // 59: urdr.v1.CellEmissionService.ReadEmission:input_type -> urdr.v1.ReadEmissionRequest
-	19, // 60: urdr.v1.CellEmissionService.ExtendEmission:input_type -> urdr.v1.ExtendEmissionRequest
-	21, // 61: urdr.v1.CellEmissionService.BeginEmissionChange:input_type -> urdr.v1.BeginEmissionChangeRequest
-	26, // 62: urdr.v1.CellEmissionService.RebuildClaims:input_type -> urdr.v1.RebuildClaimsRequest
-	28, // 63: urdr.v1.CellEmissionService.FreezeGroups:input_type -> urdr.v1.FreezeGroupsRequest
-	30, // 64: urdr.v1.CellEmissionService.MoveGroups:input_type -> urdr.v1.MoveGroupsRequest
-	32, // 65: urdr.v1.CellEmissionService.ActivateEmission:input_type -> urdr.v1.ActivateEmissionRequest
-	34, // 66: urdr.v1.CellEmissionService.AbortEmission:input_type -> urdr.v1.AbortEmissionRequest
-	39, // 67: urdr.v1.CellEmissionService.ReadView:input_type -> urdr.v1.ReadViewRequest
-	41, // 68: urdr.v1.CellEmissionService.BeginViewSwitch:input_type -> urdr.v1.BeginViewSwitchRequest
-	43, // 69: urdr.v1.CellEmissionService.PrepareViewSwitch:input_type -> urdr.v1.PrepareViewSwitchRequest
-	45, // 70: urdr.v1.CellEmissionService.ActivateViewSwitch:input_type -> urdr.v1.ActivateViewSwitchRequest
-	47, // 71: urdr.v1.CellEmissionService.AbortViewSwitch:input_type -> urdr.v1.AbortViewSwitchRequest
-	49, // 72: urdr.v1.CellEmissionService.RetireView:input_type -> urdr.v1.RetireViewRequest
-	53, // 73: urdr.v1.CellEmissionService.ReadOperations:input_type -> urdr.v1.ReadOperationsRequest
-	55, // 74: urdr.v1.CellEmissionService.ReserveOmission:input_type -> urdr.v1.ReserveOmissionRequest
-	57, // 75: urdr.v1.CellEmissionService.ReleaseOmission:input_type -> urdr.v1.ReleaseOmissionRequest
-	61, // 76: urdr.v1.CellEmissionService.BeginErasure:input_type -> urdr.v1.BeginErasureRequest
-	62, // 77: urdr.v1.CellEmissionService.ReadyErasure:input_type -> urdr.v1.ReadyErasureRequest
-	63, // 78: urdr.v1.CellEmissionService.DecideErasure:input_type -> urdr.v1.DecideErasureRequest
-	64, // 79: urdr.v1.CellEmissionService.ConfirmErasure:input_type -> urdr.v1.ConfirmErasureRequest
-	65, // 80: urdr.v1.CellEmissionService.FinishErasure:input_type -> urdr.v1.FinishErasureRequest
-	66, // 81: urdr.v1.CellEmissionService.AbortErasure:input_type -> urdr.v1.AbortErasureRequest
-	67, // 82: urdr.v1.CellEmissionService.ReleaseErasure:input_type -> urdr.v1.ReleaseErasureRequest
-	68, // 83: urdr.v1.CellEmissionService.ReadErasure:input_type -> urdr.v1.ReadErasureRequest
-	69, // 84: urdr.v1.CellEmissionService.ListErasures:input_type -> urdr.v1.ListErasuresRequest
-	18, // 85: urdr.v1.CellEmissionService.ReadEmission:output_type -> urdr.v1.ReadEmissionResponse
-	20, // 86: urdr.v1.CellEmissionService.ExtendEmission:output_type -> urdr.v1.ExtendEmissionResponse
-	23, // 87: urdr.v1.CellEmissionService.BeginEmissionChange:output_type -> urdr.v1.BeginEmissionChangeResponse
-	27, // 88: urdr.v1.CellEmissionService.RebuildClaims:output_type -> urdr.v1.RebuildClaimsResponse
-	29, // 89: urdr.v1.CellEmissionService.FreezeGroups:output_type -> urdr.v1.FreezeGroupsResponse
-	31, // 90: urdr.v1.CellEmissionService.MoveGroups:output_type -> urdr.v1.MoveGroupsResponse
-	33, // 91: urdr.v1.CellEmissionService.ActivateEmission:output_type -> urdr.v1.ActivateEmissionResponse
-	35, // 92: urdr.v1.CellEmissionService.AbortEmission:output_type -> urdr.v1.AbortEmissionResponse
-	40, // 93: urdr.v1.CellEmissionService.ReadView:output_type -> urdr.v1.ReadViewResponse
-	42, // 94: urdr.v1.CellEmissionService.BeginViewSwitch:output_type -> urdr.v1.BeginViewSwitchResponse
-	44, // 95: urdr.v1.CellEmissionService.PrepareViewSwitch:output_type -> urdr.v1.PrepareViewSwitchResponse
-	46, // 96: urdr.v1.CellEmissionService.ActivateViewSwitch:output_type -> urdr.v1.ActivateViewSwitchResponse
-	48, // 97: urdr.v1.CellEmissionService.AbortViewSwitch:output_type -> urdr.v1.AbortViewSwitchResponse
-	50, // 98: urdr.v1.CellEmissionService.RetireView:output_type -> urdr.v1.RetireViewResponse
-	54, // 99: urdr.v1.CellEmissionService.ReadOperations:output_type -> urdr.v1.ReadOperationsResponse
-	56, // 100: urdr.v1.CellEmissionService.ReserveOmission:output_type -> urdr.v1.ReserveOmissionResponse
-	58, // 101: urdr.v1.CellEmissionService.ReleaseOmission:output_type -> urdr.v1.ReleaseOmissionResponse
-	70, // 102: urdr.v1.CellEmissionService.BeginErasure:output_type -> urdr.v1.BeginErasureResponse
-	71, // 103: urdr.v1.CellEmissionService.ReadyErasure:output_type -> urdr.v1.ReadyErasureResponse
-	72, // 104: urdr.v1.CellEmissionService.DecideErasure:output_type -> urdr.v1.DecideErasureResponse
-	73, // 105: urdr.v1.CellEmissionService.ConfirmErasure:output_type -> urdr.v1.ConfirmErasureResponse
-	74, // 106: urdr.v1.CellEmissionService.FinishErasure:output_type -> urdr.v1.FinishErasureResponse
-	75, // 107: urdr.v1.CellEmissionService.AbortErasure:output_type -> urdr.v1.AbortErasureResponse
-	76, // 108: urdr.v1.CellEmissionService.ReleaseErasure:output_type -> urdr.v1.ReleaseErasureResponse
-	77, // 109: urdr.v1.CellEmissionService.ReadErasure:output_type -> urdr.v1.ReadErasureResponse
-	78, // 110: urdr.v1.CellEmissionService.ListErasures:output_type -> urdr.v1.ListErasuresResponse
-	85, // [85:111] is the sub-list for method output_type
-	59, // [59:85] is the sub-list for method input_type
-	59, // [59:59] is the sub-list for extension type_name
-	59, // [59:59] is the sub-list for extension extendee
-	0,  // [0:59] is the sub-list for field type_name
+	61, // 57: urdr.v1.ReadOperationsResponse.erasures:type_name -> urdr.v1.StreamErasure
+	51, // 58: urdr.v1.ReserveOmissionResponse.omission:type_name -> urdr.v1.ViewOmission
+	51, // 59: urdr.v1.ReleaseOmissionResponse.omission:type_name -> urdr.v1.ViewOmission
+	17, // 60: urdr.v1.CellEmissionService.ReadEmission:input_type -> urdr.v1.ReadEmissionRequest
+	19, // 61: urdr.v1.CellEmissionService.ExtendEmission:input_type -> urdr.v1.ExtendEmissionRequest
+	21, // 62: urdr.v1.CellEmissionService.BeginEmissionChange:input_type -> urdr.v1.BeginEmissionChangeRequest
+	26, // 63: urdr.v1.CellEmissionService.RebuildClaims:input_type -> urdr.v1.RebuildClaimsRequest
+	28, // 64: urdr.v1.CellEmissionService.FreezeGroups:input_type -> urdr.v1.FreezeGroupsRequest
+	30, // 65: urdr.v1.CellEmissionService.MoveGroups:input_type -> urdr.v1.MoveGroupsRequest
+	32, // 66: urdr.v1.CellEmissionService.ActivateEmission:input_type -> urdr.v1.ActivateEmissionRequest
+	34, // 67: urdr.v1.CellEmissionService.AbortEmission:input_type -> urdr.v1.AbortEmissionRequest
+	39, // 68: urdr.v1.CellEmissionService.ReadView:input_type -> urdr.v1.ReadViewRequest
+	41, // 69: urdr.v1.CellEmissionService.BeginViewSwitch:input_type -> urdr.v1.BeginViewSwitchRequest
+	43, // 70: urdr.v1.CellEmissionService.PrepareViewSwitch:input_type -> urdr.v1.PrepareViewSwitchRequest
+	45, // 71: urdr.v1.CellEmissionService.ActivateViewSwitch:input_type -> urdr.v1.ActivateViewSwitchRequest
+	47, // 72: urdr.v1.CellEmissionService.AbortViewSwitch:input_type -> urdr.v1.AbortViewSwitchRequest
+	49, // 73: urdr.v1.CellEmissionService.RetireView:input_type -> urdr.v1.RetireViewRequest
+	53, // 74: urdr.v1.CellEmissionService.ReadOperations:input_type -> urdr.v1.ReadOperationsRequest
+	55, // 75: urdr.v1.CellEmissionService.ReserveOmission:input_type -> urdr.v1.ReserveOmissionRequest
+	57, // 76: urdr.v1.CellEmissionService.ReleaseOmission:input_type -> urdr.v1.ReleaseOmissionRequest
+	62, // 77: urdr.v1.CellEmissionService.BeginErasure:input_type -> urdr.v1.BeginErasureRequest
+	63, // 78: urdr.v1.CellEmissionService.ReadyErasure:input_type -> urdr.v1.ReadyErasureRequest
+	64, // 79: urdr.v1.CellEmissionService.DecideErasure:input_type -> urdr.v1.DecideErasureRequest
+	65, // 80: urdr.v1.CellEmissionService.ConfirmErasure:input_type -> urdr.v1.ConfirmErasureRequest
+	66, // 81: urdr.v1.CellEmissionService.FinishErasure:input_type -> urdr.v1.FinishErasureRequest
+	67, // 82: urdr.v1.CellEmissionService.AbortErasure:input_type -> urdr.v1.AbortErasureRequest
+	68, // 83: urdr.v1.CellEmissionService.ReleaseErasure:input_type -> urdr.v1.ReleaseErasureRequest
+	69, // 84: urdr.v1.CellEmissionService.ReadErasure:input_type -> urdr.v1.ReadErasureRequest
+	70, // 85: urdr.v1.CellEmissionService.ListErasures:input_type -> urdr.v1.ListErasuresRequest
+	18, // 86: urdr.v1.CellEmissionService.ReadEmission:output_type -> urdr.v1.ReadEmissionResponse
+	20, // 87: urdr.v1.CellEmissionService.ExtendEmission:output_type -> urdr.v1.ExtendEmissionResponse
+	23, // 88: urdr.v1.CellEmissionService.BeginEmissionChange:output_type -> urdr.v1.BeginEmissionChangeResponse
+	27, // 89: urdr.v1.CellEmissionService.RebuildClaims:output_type -> urdr.v1.RebuildClaimsResponse
+	29, // 90: urdr.v1.CellEmissionService.FreezeGroups:output_type -> urdr.v1.FreezeGroupsResponse
+	31, // 91: urdr.v1.CellEmissionService.MoveGroups:output_type -> urdr.v1.MoveGroupsResponse
+	33, // 92: urdr.v1.CellEmissionService.ActivateEmission:output_type -> urdr.v1.ActivateEmissionResponse
+	35, // 93: urdr.v1.CellEmissionService.AbortEmission:output_type -> urdr.v1.AbortEmissionResponse
+	40, // 94: urdr.v1.CellEmissionService.ReadView:output_type -> urdr.v1.ReadViewResponse
+	42, // 95: urdr.v1.CellEmissionService.BeginViewSwitch:output_type -> urdr.v1.BeginViewSwitchResponse
+	44, // 96: urdr.v1.CellEmissionService.PrepareViewSwitch:output_type -> urdr.v1.PrepareViewSwitchResponse
+	46, // 97: urdr.v1.CellEmissionService.ActivateViewSwitch:output_type -> urdr.v1.ActivateViewSwitchResponse
+	48, // 98: urdr.v1.CellEmissionService.AbortViewSwitch:output_type -> urdr.v1.AbortViewSwitchResponse
+	50, // 99: urdr.v1.CellEmissionService.RetireView:output_type -> urdr.v1.RetireViewResponse
+	54, // 100: urdr.v1.CellEmissionService.ReadOperations:output_type -> urdr.v1.ReadOperationsResponse
+	56, // 101: urdr.v1.CellEmissionService.ReserveOmission:output_type -> urdr.v1.ReserveOmissionResponse
+	58, // 102: urdr.v1.CellEmissionService.ReleaseOmission:output_type -> urdr.v1.ReleaseOmissionResponse
+	71, // 103: urdr.v1.CellEmissionService.BeginErasure:output_type -> urdr.v1.BeginErasureResponse
+	72, // 104: urdr.v1.CellEmissionService.ReadyErasure:output_type -> urdr.v1.ReadyErasureResponse
+	73, // 105: urdr.v1.CellEmissionService.DecideErasure:output_type -> urdr.v1.DecideErasureResponse
+	74, // 106: urdr.v1.CellEmissionService.ConfirmErasure:output_type -> urdr.v1.ConfirmErasureResponse
+	75, // 107: urdr.v1.CellEmissionService.FinishErasure:output_type -> urdr.v1.FinishErasureResponse
+	76, // 108: urdr.v1.CellEmissionService.AbortErasure:output_type -> urdr.v1.AbortErasureResponse
+	77, // 109: urdr.v1.CellEmissionService.ReleaseErasure:output_type -> urdr.v1.ReleaseErasureResponse
+	78, // 110: urdr.v1.CellEmissionService.ReadErasure:output_type -> urdr.v1.ReadErasureResponse
+	79, // 111: urdr.v1.CellEmissionService.ListErasures:output_type -> urdr.v1.ListErasuresResponse
+	86, // [86:112] is the sub-list for method output_type
+	60, // [60:86] is the sub-list for method input_type
+	60, // [60:60] is the sub-list for extension type_name
+	60, // [60:60] is the sub-list for extension extendee
+	0,  // [0:60] is the sub-list for field type_name
 }
 
 func init() { file_urdr_v1_emission_proto_init() }

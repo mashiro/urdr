@@ -2,6 +2,8 @@ syntax = "proto3";
 
 package urdr.v1;
 
+import "google/protobuf/timestamp.proto";
+
 option go_package = "github.com/mashiro/urdr/gen/urdr/v1;urdrv1";
 
 // StreamErasure is one operation that erases a stream in the Cell and in every
@@ -49,6 +51,7 @@ message StreamErasure {
   // The position on each shard through which these Actions have to be done.
   // The first attempt to decide finds it.
   repeated string drain_through = 12;
+  google.protobuf.Timestamp begun_at = 90;
 }
 
 // ErasureParticipant is a tracked View with all of its generations, which are in
@@ -106,6 +109,8 @@ message BeginErasureRequest {
   repeated string subscribers = 5;
   repeated string ignored_subscribers = 6;
   bool recorded_outside = 7;
+  // Who asks, for the history (urdr.WithActor).
+  string actor = 90;
 }
 message BeginErasureResponse {
   StreamErasure erasure = 1;
@@ -124,6 +129,7 @@ message ReadyErasureResponse {
 message DecideErasureRequest {
   string source_epoch = 1;
   string operation_id = 2;
+  string actor = 90;
 }
 message DecideErasureResponse {
   StreamErasure erasure = 1;
@@ -141,6 +147,7 @@ message ConfirmErasureResponse {
 message FinishErasureRequest {
   string source_epoch = 1;
   string operation_id = 2;
+  string actor = 90;
 }
 message FinishErasureResponse {
   StreamErasure erasure = 1;
@@ -149,6 +156,7 @@ message FinishErasureResponse {
 message AbortErasureRequest {
   string source_epoch = 1;
   string operation_id = 2;
+  string actor = 90;
 }
 message AbortErasureResponse {
   StreamErasure erasure = 1;
@@ -157,6 +165,7 @@ message AbortErasureResponse {
 message ReleaseErasureRequest {
   string source_epoch = 1;
   string operation_id = 2;
+  string actor = 90;
 }
 message ReleaseErasureResponse {
   StreamErasure erasure = 1;

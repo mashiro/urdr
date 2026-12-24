@@ -50,6 +50,8 @@ func (c troubledCell) ReadOperations(context.Context, *v.ReadOperationsRequest) 
 	return v.ReadOperationsResponse_builder{
 		ViewSwitch: v.ViewSwitch_builder{Id: "secret-switch", Number: 7, View: "list", Stage: v.ViewSwitch_STAGE_PREPARED, BegunAt: at(0)}.Build(),
 		Omissions:  []*v.ViewOmission{omission("secret-1", time.Hour), omission("secret-2", 0)},
+		Erasures: []*v.StreamErasure{v.StreamErasure_builder{OperationId: "secret-3", StreamType: "account", StreamId: "secret-stream",
+			Stage: v.StreamErasure_STAGE_DECIDED, BegunAt: at(2 * time.Hour)}.Build()},
 	}.Build(), nil
 }
 
@@ -77,6 +79,7 @@ func TestStatusTellsWhatIsUnresolved(t *testing.T) {
 		t.Errorf("audit = %+v, want %+v", st.Audit, want)
 	}
 	operations := []urdr.Operation{
+		{Kind: urdr.OperationStreamErasure, ID: "secret-3", Stage: urdr.StageDecided, StreamType: "account", StreamID: "secret-stream", BegunAt: since.Add(-2 * time.Hour)},
 		{Kind: urdr.OperationViewOmission, ID: "secret-1", Stage: urdr.StageReserved, View: "list", BegunAt: since.Add(-time.Hour)},
 		{Kind: urdr.OperationViewSwitch, ID: "secret-switch", Stage: urdr.StagePrepared, Number: 7, View: "list", BegunAt: since},
 		{Kind: urdr.OperationViewOmission, ID: "secret-2", Stage: urdr.StageReserved, View: "list", BegunAt: since},
@@ -91,7 +94,7 @@ func TestStatusTellsWhatIsUnresolved(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.GetAudit().GetState() != v.AuditStatus_STATE_STALE || len(res.GetOperations()) != 3 || res.GetOperations()[1].GetNumber() != 7 ||
+	if res.GetAudit().GetState() != v.AuditStatus_STATE_STALE || len(res.GetOperations()) != 4 || res.GetOperations()[2].GetNumber() != 7 ||
 		len(res.GetReactors()) != 1 || res.GetReactors()[0].GetOperatorSkips() != 5 || res.GetReactors()[0].GetOldest() != "secret-position" {
 		t.Errorf("the admin server has %v", res)
 	}
@@ -118,6 +121,7 @@ func TestStatusTellsWhatIsUnresolved(t *testing.T) {
 		"urdr.audit{urdr.audit.state=damaged}":                                             0,
 		"urdr.operations{urdr.operation.kind=view_omission,urdr.operation.stage=reserved}": 2,
 		"urdr.operations{urdr.operation.kind=view_switch,urdr.operation.stage=prepared}":   1,
+		"urdr.operations{urdr.operation.kind=stream_erasure,urdr.operation.stage=decided}": 1,
 	} {
 		if got, ok := seen[name]; !ok || got != want {
 			t.Errorf("%s = %v, %v; want %v", name, got, ok, want)
