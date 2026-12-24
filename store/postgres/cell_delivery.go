@@ -44,25 +44,36 @@ var seedLane = `INSERT INTO urdr_grants(name,shard,unstarted,` + markedColumns +
  WHERE NOT EXISTS (SELECT FROM urdr_grants WHERE name=$1)
  ORDER BY shard ON CONFLICT DO NOTHING`
 
-// createLanes adds the lanes that a subscriber does not have on some shard. It
-// also clears the failures, parked streams and inherited streams there. A lane
-// that is lost leaves them behind. They describe a position that is lost too, so
-// a new lane must not count them. Steps stay, because their effects took place.
+// createLanes adds the lanes that a subscriber does not have on some shard.
 // Without a marker the other lanes say what the new ones have.
 var createLanes = `WITH others AS (
  SELECT max(epoch) AS epoch,max(handler_version) AS version,bool_or(paused) AS paused FROM urdr_grants WHERE name=$1
-), created AS (
- INSERT INTO urdr_grants(name,shard,unstarted,` + markedColumns + `)
+)
+INSERT INTO urdr_grants(name,shard,unstarted,` + markedColumns + `)
  SELECT $1,s.shard,true,` + markedLane("$2", "o.epoch,0", "o.version,0", "o.paused,$3") + ` FROM urdr_shards s CROSS JOIN others o
  WHERE NOT EXISTS (SELECT FROM urdr_grants g WHERE g.name=$1 AND g.shard=s.shard)
- ORDER BY s.shard ON CONFLICT DO NOTHING RETURNING shard
-)
-DELETE FROM urdr_cell_state s USING created c, unnest($4::text[]) k(key)
+ ORDER BY s.shard ON CONFLICT DO NOTHING RETURNING shard`
+
+// clearLanes deletes the failures, parked streams and inherited streams of a
+// subscriber on some shards.
+const clearLanes = `DELETE FROM urdr_cell_state s USING unnest($1::int2[]) c(shard), unnest($2::text[]) k(key)
  WHERE s.shard=c.shard AND (s.key=k.key OR s.key>k.key||'/' AND s.key<k.key||'0')` // '0' follows the slash.
 
+// createLanes also clears what a lost lane left behind. It describes a position
+// that is lost too, so a new lane must not count it. Steps stay, because their
+// effects took place. One statement for both would lock the state before the
+// lanes once its plan is cached, against the order of lockOutWriters.
 func (s *database) createLanes(ctx context.Context, tx pgx.Tx, name string) error {
+	rows, err := tx.Query(ctx, createLanes, name, cellstate.GenerationKey(name), s.restored())
+	if err != nil {
+		return err
+	}
+	created, err := pgx.CollectRows(rows, pgx.RowTo[int16])
+	if err != nil || len(created) == 0 {
+		return err
+	}
 	left := []string{cellstate.Failing(name), strings.TrimSuffix(cellstate.InheritedRoot(name), "/")}
-	_, err := tx.Exec(ctx, createLanes, name, cellstate.GenerationKey(name), s.restored(), left)
+	_, err = tx.Exec(ctx, clearLanes, created, left)
 	return err
 }
 
