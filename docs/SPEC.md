@@ -308,6 +308,7 @@ it commits. Ordinary calls retain their lookup order.
   event position and step name. Concurrent attempts can run an effect twice.
   The first recorded result wins. Step cleanup
   follows Ack, for a handled event and for a skipped one.
+  The Cell does not store a step of an event that is already deleted.
 - **Pausing**. A pause stops new grants on every shard. Work already granted
   may still finish and acknowledge. A pause or resume advances the failure
   generation, records the operator and updates the grant rows together.

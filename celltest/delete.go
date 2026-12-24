@@ -2,6 +2,7 @@ package celltest
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strings"
 	"sync"
@@ -272,11 +273,59 @@ func cellDeleteRace(t *testing.T, c urdr.Cell) {
 	t.Fatalf("write = %v, delete = %v, history = %v", w, d, out)
 }
 
-// CheckDeleteBusy deletes parked streams while each subscriber keeps retrying
-// them, commands write to their shard and an operator skips a failure there.
-// The other streams of the shard lose nothing. It is apart from Run because a
-// deletion on FoundationDB can run out of time under this load.
-func CheckDeleteBusy(t *testing.T, c urdr.Cell) {
+// cellDeleteSteps records steps of an event without a pause, also after the
+// deletion of its stream, as workers do that have not noticed it. They must not
+// hold back the deletion. None of the steps may be left, because nothing cleans
+// up for a handler that fails or a process that stops.
+func cellDeleteSteps(t *testing.T, c urdr.Cell) {
+	t.Helper()
+	ctx := t.Context()
+	if err := c.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 20 {
+		id := fmt.Sprint("gone", i)
+		out, err := c.CommitDecision(ctx, v.CommitDecisionRequest_builder{StreamType: "cart", StreamId: id, Command: "add", CommandId: id, Events: []*v.DecidedEvent{v.DecidedEvent_builder{EventCase: "item"}.Build()}}.Build())
+		if err != nil {
+			t.Fatal(err)
+		}
+		position := tokens.End(t, out.GetToken())
+		j, err := c.ShardOf(position)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var deleted atomic.Bool
+		var workers sync.WaitGroup
+		for w := range 4 {
+			workers.Go(func() {
+				for n, last := 0, false; !last; n++ {
+					last = deleted.Load()
+					key := cellstate.StepPrefix("mail", position) + fmt.Sprint(w, "-", n)
+					if err := cellstate.Apply(ctx, c, j, cellstate.Put(key, "sent", 0)); err != nil {
+						t.Error("step:", err)
+						return
+					}
+				}
+			})
+		}
+		_, err = c.DeleteStream(ctx, v.DeleteStreamRequest_builder{StreamType: "cart", StreamId: id}.Build())
+		deleted.Store(true)
+		workers.Wait()
+		if err != nil {
+			t.Fatal(err)
+		}
+		left, err := cellstate.Scan(ctx, c, j, cellstate.StepPrefix("mail", position), "", 100)
+		if err != nil || len(left) != 0 {
+			t.Fatalf("%d steps of a deleted event are left, %v", len(left), err)
+		}
+	}
+}
+
+// checkDeleteBusy deletes parked streams while each subscriber keeps retrying
+// them and records steps of another stream, commands write to their shard and
+// an operator skips a failure there. The other streams of the shard lose
+// nothing.
+func checkDeleteBusy(t *testing.T, c urdr.Cell) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
@@ -309,6 +358,10 @@ func CheckDeleteBusy(t *testing.T, c urdr.Cell) {
 					switch {
 					case rec.GetStreamId() == live:
 						handled[i] = append(handled[i], rec.GetVersion())
+						step := cellstate.Put(cellstate.StepPrefix(name, rec.GetPosition())+"mailed", "x", cellstate.Any)
+						if err := cellstate.Apply(ctx, c, 0, step); err != nil {
+							t.Error("step:", err)
+						}
 					case !mended.Load() && !slices.Contains(d.GetSkipped(), uint32(n)):
 						r.Park = append(r.Park, v.ParkedEvent_builder{Position: rec.GetPosition(), Error: "no address"}.Build())
 					}

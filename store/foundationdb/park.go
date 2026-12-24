@@ -15,9 +15,20 @@ import (
 )
 
 // parkRows starts a read of a subscriber's parked streams on one shard. Every
-// change to them also writes the lane, so its conflict read covers them.
+// change to them also writes the lane, so its conflict read covers them. Only
+// the deletion of a stream removes one alone, and leaves the lane counting too
+// many. See cellstate.Lane for how long.
 func (g *gateway) parkRows(tx fdb.ReadTransaction, j int, name string) fdb.RangeResult {
 	return tx.GetRange(statePrefix(g.key(j, "state", cellstate.ParkedRoot(name))), fdb.RangeOptions{Mode: fdb.StreamingModeWantAll})
+}
+
+// recount corrects a lane that still counts streams deleted since. Every pull
+// that gets past the lane, and every acknowledgement that takes the next events,
+// has read the entries and calls it.
+func (l *lane) recount(p cellstate.Parks) {
+	if l.Parked = p.Len(); l.Parked == 0 {
+		l.RetryAt = time.Time{}
+	}
 }
 
 func (g *gateway) parks(tx fdb.ReadTransaction, j int, rows fdb.RangeResult) (cellstate.Parks, error) {
@@ -88,6 +99,10 @@ func (g *gateway) reserveParked(tx fdb.Transaction, name string, j int, l lane, 
 	from := parks.Next(ref)
 	records, more, err := g.heldPage(tx.Snapshot(), j, l, ref, from, widePageSize)
 	if err != nil {
+		return nil, err
+	}
+	// The deletion of the stream does not write the lane.
+	if err := tx.AddReadConflictKey(g.key(j, "state", cellstate.ParkedKey(name, ref))); err != nil {
 		return nil, err
 	}
 	l.ShardTurn = true
@@ -208,14 +223,14 @@ func (g *gateway) passFailure(tx fdb.Transaction, name string, j int, l *lane) e
 	return nil
 }
 
-// held counts the unread events of parked streams and dates the oldest. The
-// versions of a stream count its events, so a long backlog costs a few reads.
-func (g *gateway) held(tx fdb.ReadTransaction, j int, name string, l lane) (n uint64, oldest time.Time, err error) {
+// held counts the parked streams and their unread events, and dates the oldest
+// if there is one. The versions of a stream count its events, so a long backlog
+// costs a few reads.
+func (g *gateway) held(tx fdb.ReadTransaction, j int, name string, l lane) (streams int, n uint64, oldest time.Time, err error) {
 	parks, err := g.parks(tx, j, g.parkRows(tx, j, name))
 	if err != nil {
-		return 0, time.Time{}, err
+		return 0, 0, time.Time{}, err
 	}
-	oldest = time.Now()
 	err = parks.Each(func(ref store.StreamRef, next uint64) error {
 		last, err := g.lastHeld(tx, j, l, ref, next)
 		if err != nil {
@@ -225,13 +240,13 @@ func (g *gateway) held(tx fdb.ReadTransaction, j int, name string, l lane) (n ui
 		if err != nil {
 			return err
 		}
-		if at := time.UnixMicro(first[0].GetRecordedMicros()); at.Before(oldest) {
+		if at := time.UnixMicro(first[0].GetRecordedMicros()); oldest.IsZero() || at.Before(oldest) {
 			oldest = at
 		}
 		n += last - next + 1
 		return nil
 	})
-	return n, oldest, err
+	return parks.Len(), n, oldest, err
 }
 
 // lastHeld finds the last version of a stream that the checkpoint has passed.

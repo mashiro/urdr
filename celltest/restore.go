@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -50,6 +51,8 @@ func RunRestore(t *testing.T, open func(*testing.T) Storage) {
 	t.Run("schedules", func(t *testing.T) { checkRestoredSchedules(t, open(t)) })
 	t.Run("polls", func(t *testing.T) { checkStalePolls(t, open(t)) })
 	t.Run("deletions", func(t *testing.T) { checkRestoredDeletions(t, open(t)) })
+	t.Run("steps", func(t *testing.T) { checkRestoredSteps(t, open(t)) })
+	t.Run("interrupted deletions", func(t *testing.T) { checkInterruptedDeletions(t, open(t)) })
 	t.Run("concurrent", func(t *testing.T) { checkIsolateConcurrent(t, open(t)) })
 }
 
@@ -1257,6 +1260,192 @@ func checkRestoredDeletions(t *testing.T, s Storage) {
 	wantCode(t, "writing to a deleted stream", err, connect.CodeFailedPrecondition)
 	if replay := w.replayed(); len(replay) != 3 || replay[gone] {
 		t.Fatalf("replay %v", replay)
+	}
+}
+
+// step records what a handler did for the event at a position.
+func (w *writer) step(shard int, position, value string) error {
+	return cellstate.Apply(w.t.Context(), w, shard, cellstate.Put(stepKey(position), value, cellstate.Any))
+}
+
+func stepKey(position string) string { return cellstate.StepPrefix("mail", position) + "sent" }
+
+// steps returns the values of the steps on a shard by their keys.
+func (w *writer) steps(shard int) map[string]string {
+	w.t.Helper()
+	entries, err := cellstate.Scan(w.t.Context(), w, shard, "step/", "", 100)
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	out := map[string]string{}
+	for _, e := range entries {
+		var value string
+		if err := cellstate.Decode(e, &value); err != nil {
+			w.t.Fatal(err)
+		}
+		out[e.GetKey()] = value
+	}
+	return out
+}
+
+// checkRestoredSteps deletes a stream with events from before and after a
+// restore. Only the steps of its own events go with it.
+func checkRestoredSteps(t *testing.T, s Storage) {
+	ctx := t.Context()
+	first := restored{s, t}.open()
+	a, b, _ := first.streams()
+	shard := store.Shard(store.StreamRef{Type: "cart", ID: a}, first.Shards())
+	record := func(w *writer, position, value string) {
+		t.Helper()
+		if err := w.step(shard, position, value); err != nil {
+			t.Fatal(value, err)
+		}
+	}
+	first.commit(writes{a, 1})
+	first.commit(writes{b, 1})
+	liveOld, goneOld := first.records(a)[0].GetPosition(), first.records(b)[0].GetPosition()
+	record(first, liveOld, "live")
+	record(first, goneOld, "gone")
+	restore := s.Backup(t)
+	// The restore removes these events. A later one can take their place.
+	first = restored{s, t}.open()
+	first.heads, first.next = map[string]uint64{a: 1}, 100
+	first.commit(writes{a, 3})
+	removed := positions(first.records(a))[1:]
+	record(first, removed[0], "removed")
+
+	r := restored{restore(), t}
+	stale := r.open()
+	r.restart()
+	w := r.open()
+	w.heads, w.next = map[string]uint64{b: 1}, 200
+	w.commit(writes{b, 1})
+	goneNew := w.records(b)[1].GetPosition()
+	want := map[string]string{stepKey(liveOld): "live", stepKey(goneOld): "gone"}
+	expect := func(when string) {
+		t.Helper()
+		if got := w.steps(shard); !maps.Equal(got, want) {
+			t.Fatalf("steps %s: %q, want %q", when, got, want)
+		}
+	}
+	expect("after the restore")
+
+	wantRestored(t, "a step of an old process", stale.step(shard, liveOld, "stale"))
+	_, err := stale.DeleteStream(ctx, v.DeleteStreamRequest_builder{StreamType: "cart", StreamId: b}.Build())
+	wantRestored(t, "a deletion of an old process", err)
+	expect("after an old process")
+
+	record(w, goneNew, "gone")
+	want[stepKey(goneNew)] = "gone"
+	// None of these belongs to an event of the log, so they are state like any
+	// other. The first one has the place of an event in another epoch.
+	at, err := store.ParsePosition(goneNew)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, change := range map[string]func(*store.Position){
+		"another epoch":  func(p *store.Position) { p.Epoch = first.Epoch() },
+		"another source": func(p *store.Position) { p.Source = "elsewhere" },
+		"a short key":    func(p *store.Position) { p.Key = "\xff" },
+		"a long key":     func(p *store.Position) { p.Key = strings.Repeat("\xff", 100) },
+	} {
+		p := at
+		change(&p)
+		record(w, p.String(), name)
+		want[stepKey(p.String())] = name
+	}
+	for _, position := range []string{"notes", removed[0]} {
+		record(w, position, position)
+		want[stepKey(position)] = position
+	}
+	expect("before the deletion")
+	// This one could be of an event, but the log has none there. The same place
+	// on another shard has nothing to do with this one.
+	at, err = store.ParsePosition(removed[2])
+	if err != nil {
+		t.Fatal(err)
+	}
+	at.Epoch = w.Epoch()
+	record(w, at.String(), "nowhere")
+	at.Shard = (shard + 1) % w.Shards()
+	record(w, at.String(), "another shard")
+	want[stepKey(at.String())] = "another shard"
+	expect("without an event")
+
+	if _, err := w.DeleteStream(ctx, v.DeleteStreamRequest_builder{StreamType: "cart", StreamId: b}.Build()); err != nil {
+		t.Fatal(err)
+	}
+	delete(want, stepKey(goneOld))
+	delete(want, stepKey(goneNew))
+	expect("after the deletion")
+	for _, position := range []string{goneOld, goneNew, liveOld} {
+		record(w, position, "later")
+	}
+	want[stepKey(liveOld)] = "later"
+	expect("of a worker that goes on")
+}
+
+// checkInterruptedDeletions isolates the storage while it deletes streams and a
+// worker records their steps. A process of the new epoch finishes what the
+// restore refused.
+func checkInterruptedDeletions(t *testing.T, s Storage) {
+	ctx := t.Context()
+	r := restored{s, t}
+	w := r.open()
+	const streams = 12
+	var ids, at []string
+	for i := range streams {
+		id := strconv.Itoa(i)
+		// More than one page of the cleanup.
+		w.commit(writes{id, 40})
+		ids, at = append(ids, id), append(at, w.records(id)[0].GetPosition())
+	}
+	shard := func(i int) int { return store.Shard(store.StreamRef{Type: "cart", ID: ids[i]}, w.Shards()) }
+	remove := func(w *writer, i int) error {
+		_, err := w.DeleteStream(ctx, v.DeleteStreamRequest_builder{StreamType: "cart", StreamId: ids[i]}.Build())
+		return err
+	}
+	errs := make([]error, streams)
+	var pending sync.WaitGroup
+	halfway := make(chan struct{})
+	pending.Go(func() {
+		for i := range ids {
+			if i == streams/2 {
+				close(halfway)
+			}
+			errs[i] = remove(w, i)
+		}
+	})
+	pending.Go(func() {
+		for i := range ids {
+			if err := w.step(shard(i), at[i], "sent"); err != nil && !cellatomic.IsRestored(err) {
+				t.Error("step:", err)
+			}
+		}
+	})
+	<-halfway
+	report, _ := r.restart()
+	pending.Wait()
+	if len(report.Problems) != 0 || report.Events != 40*streams {
+		t.Fatalf("report %+v", report)
+	}
+	next := r.open()
+	for i, err := range errs {
+		if err != nil {
+			wantRestored(t, "an interrupted deletion", err)
+		}
+		if err := remove(next, i); err != nil {
+			t.Fatal(err)
+		}
+		if left := next.steps(shard(i))[stepKey(at[i])]; left != "" {
+			t.Errorf("a step of the deleted stream %s is left after %v", ids[i], err)
+		}
+		_, err := next.ReadEvent(ctx, v.ReadEventRequest_builder{Position: at[i]}.Build())
+		wantCode(t, "a deleted event", err, connect.CodeNotFound)
+		wantRestored(t, "a late step", w.step(shard(i), at[i], "late"))
+	}
+	if err := next.Check(ctx); err != nil {
+		t.Error(err)
 	}
 }
 
