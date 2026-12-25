@@ -138,7 +138,7 @@ func (c *Cluster) CommitAtomic(ctx context.Context, r *v.CommitAtomicRequest) (*
 	if err := contract.Check(c.Epoch(), r); err != nil {
 		return nil, err
 	}
-	r = contract.Stored(r)
+	r, outdated := contract.Stored(r)
 	versions := make([]uint64, len(ds))
 	for i, d := range ds {
 		if c.deleted[cellatomic.Ref(d)] {
@@ -157,7 +157,7 @@ func (c *Cluster) CommitAtomic(ctx context.Context, r *v.CommitAtomicRequest) (*
 			return nil, err
 		}
 	}
-	c.applyRows(proto.CloneOf(r))
+	c.applyRows(proto.CloneOf(r), outdated)
 	written := make([]commandtoken.Range, len(ds))
 	for i, d := range ds {
 		written[i] = c.appendDecision(d)

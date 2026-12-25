@@ -33,6 +33,13 @@ service CellEmissionService {
   // RebuildClaims records one page of the claims that the new rules make for
   // stored events. AlreadyExists when two streams claim one value.
   rpc RebuildClaims(RebuildClaimsRequest) returns (RebuildClaimsResponse);
+  // StoreRows stores rows of a list that no command has made. It leaves out the
+  // row of a stream that has another version by now, which stays outdated. No
+  // command waits for it.
+  rpc StoreRows(StoreRowsRequest) returns (StoreRowsResponse);
+  // RetireLists forgets all other versions of the lists. A release that still
+  // has one registers it again and makes its rows from the events.
+  rpc RetireLists(RetireListsRequest) returns (RetireListsResponse);
   // FreezeGroups stops new grants and renewals of the groups that the operation
   // changes, and then ends their grants. FailedPrecondition while one of them
   // has work to finish, an effect without a known outcome or a grant that has
@@ -128,6 +135,10 @@ message EmissionPermit {
   // Identifies the event union, conversion and claim rules that the writer uses
   // for the stream type. Unset in a request for work.
   string rules = 3;
+  // Identifies the versions of the lists that the writer makes rows of. If the
+  // contract has others, the Cell does not take a row that the writer leaves out
+  // for unchanged.
+  string lists = 4;
 }
 
 // EmissionContract says which events writers may store and who must process
@@ -137,6 +148,25 @@ message EmissionContract {
   repeated RequiredProcessing required = 2;
   // The namespaces whose claims were rebuilt.
   repeated ClaimGeneration generations = 3;
+  // The versions of lists that the Cell keeps, side by side. Another version
+  // closes no event.
+  repeated ListVersion lists = 4;
+  // The last number that a version of a list got.
+  uint64 list_number = 5;
+}
+
+// ListVersion is a list of a stream type as one or more releases make it. A
+// command stores the rows of the versions that its release knows. For all others
+// the Cell records that the stream's row is outdated.
+message ListVersion {
+  string stream_type = 1;
+  string list = 2;
+  string version = 3;
+  // Tells the rows apart from those of an earlier registration. An App declares
+  // none.
+  uint64 number = 4;
+  // The rows of all events that were stored before are there.
+  bool ready = 5;
 }
 
 // EmissionType is what every writer of a stream type agrees on.
@@ -162,13 +192,10 @@ message EmissionCase {
   repeated int32 becomes = 3;
 }
 
-// ClaimRule is how a stream type claims values in a namespace, or which rows it
-// has in a list with this name.
+// ClaimRule is how a stream type claims values in a namespace.
 message ClaimRule {
   string namespace = 1;
   string version = 2;
-  // Whether it is a list. The Cell keeps its rows apart from claims.
-  bool list = 3;
 }
 
 // ClaimGeneration is the number of the operation that rebuilt a namespace.
@@ -352,15 +379,14 @@ message RebuildClaimsRequest {
   repeated StreamClaims claims = 3;
   string next_cursor = 4;
   bool done = 5;
-  // The rows of lists. They count as values. Their data has at most 4 MiB in
-  // total, counted for each index.
-  repeated StreamRow rows = 6;
 }
 // RowChange replaces what a list has of a stream. Nothing of the former row
 // stays.
 message RowChange {
   uint32 stream_index = 1;
+  // The Cell leaves out a list in a version that the contract does not have.
   string list = 2;
+  string version = 6;
   // Where to find the row, one key for each index of the list. A stream without
   // a row has none.
   repeated RowKey keys = 3;
@@ -377,10 +403,38 @@ message RowKey {
   string sort = 3;
 }
 message StreamRow {
-  string stream_type = 1;
-  string stream_id = 2;
+  string stream_id = 1;
+  // The version of the stream that the row is made from.
+  uint64 version = 2;
   RowChange row = 3;
 }
+message StoreRowsRequest {
+  string source_epoch = 1;
+  string stream_type = 2;
+  string list = 3;
+  string version = 4;
+  // They count as in a command.
+  repeated StreamRow rows = 5;
+  // Set when the rows are the next ones of the stored events.
+  RowFill fill = 6;
+}
+message RowFill {
+  // The cursor of the last response. The Cell stores nothing for another one.
+  string cursor = 1;
+  string next_cursor = 2;
+  bool done = 3;
+}
+message StoreRowsResponse {
+  // Where the next rows of the stored events start.
+  string cursor = 1;
+  bool ready = 2;
+}
+message RetireListsRequest {
+  string source_epoch = 1;
+  // The lists that stay, of the stream types it has.
+  EmissionContract declared = 2;
+}
+message RetireListsResponse {}
 message RebuildClaimsResponse {
   EmissionOperation operation = 1;
 }

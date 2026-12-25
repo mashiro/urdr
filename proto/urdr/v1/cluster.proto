@@ -1009,8 +1009,8 @@ message LookupUniqueResponse {
 
 message ListRowsRequest {
   string list = 1;
-  // The version of the list's rule. FailedPrecondition for another one, whose
-  // rows can look different.
+  // Unavailable for a version that the contract does not have, or whose rows of
+  // the stored events are not all there yet.
   string version = 2;
   // The index and the value to find.
   string index = 3;
@@ -1031,6 +1031,18 @@ message ListRowsResponse {
   // Whether there are rows after the last one. A page can end early because of
   // its size.
   bool more = 2;
+  // The streams whose rows are outdated, in the list as a whole and at the same
+  // moment as the rows. The caller makes their rows from this version of the
+  // stream and leaves out the ones in rows.
+  repeated OutdatedRow outdated = 3;
+  // There are more of them. rows is empty then: store the ones in outdated
+  // (StoreRows) and ask again.
+  bool more_outdated = 4;
+}
+message OutdatedRow {
+  string stream_id = 1;
+  // 0 for a stream without events, such as a deleted one.
+  uint64 version = 2;
 }
 message ListedRow {
   string stream_id = 1;

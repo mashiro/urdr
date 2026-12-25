@@ -119,7 +119,7 @@ func (g *gateway) commitStampedGroup(jobs []*job, holder *timing) groupResults {
 			}
 			// The other members may commit. What they write makes the reads of
 			// this one conflict with a newer contract.
-			if err := contract.CheckDecision(c.epoch, r); err != nil {
+			if err := contract.CheckAlone(c.epoch, r); err != nil {
 				answers[i].err = err
 				continue
 			}

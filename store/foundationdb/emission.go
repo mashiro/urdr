@@ -151,11 +151,7 @@ func (e emissionStore) DropClaims(ctx context.Context, namespace string) (bool, 
 				tx.Clear(row.Key)
 				tx.Clear(e.g.ownerKey(o, cellatomic.Key{Namespace: namespace, Value: value}))
 			}
-			left, err := e.g.dropRows(tx, j, namespace)
-			if err != nil {
-				return nil, err
-			}
-			return new(left || len(rows) == widePageSize), nil
+			return new(len(rows) == widePageSize), nil
 		})
 		if err != nil {
 			return false, err
@@ -552,10 +548,7 @@ func (t *emissionTx) Claim(r *v.CommitAtomicRequest) error {
 	if gone(t.tx.Get(t.g.streamKey("head", cellatomic.Ref(r.GetDecisions()[0]))).MustGet()) {
 		return nil
 	}
-	if err := t.g.stageClaims(t.tx, r); err != nil {
-		return err
-	}
-	return t.g.stageRows(t.tx, r)
+	return t.g.stageClaims(t.tx, r)
 }
 
 // Mark does not conflict with commands. Whoever changes a mark also changes a

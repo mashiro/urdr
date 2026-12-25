@@ -49,10 +49,7 @@ func (r eventRules) allows(from, to protoreflect.FieldDescriptor) bool {
 
 func (s *Stream[S, E]) declared() *v.EmissionType {
 	t := v.EmissionType_builder{StreamType: s.typ, EventUnion: string(s.oneof.Parent().FullName()),
-		Conversion: s.rules.conversion, AnyCase: s.rules.conversion != "" && s.rules.becomes == nil, Claims: slices.Clone(s.rules.claims)}
-	for _, l := range s.lists {
-		t.Claims = append(t.Claims, l.rule())
-	}
+		Conversion: s.rules.conversion, AnyCase: s.rules.conversion != "" && s.rules.becomes == nil, Claims: s.rules.claims}
 	fields := s.oneof.Fields()
 	for i := range fields.Len() {
 		n := int32(fields.Get(i).Number())
@@ -66,6 +63,9 @@ func (a *App) declared() (*v.EmissionContract, error) {
 	c := new(v.EmissionContract)
 	for _, declare := range a.emits {
 		c.SetTypes(append(c.GetTypes(), declare()))
+	}
+	for _, l := range a.lists {
+		c.SetLists(append(c.GetLists(), v.ListVersion_builder{StreamType: l.typ, List: l.name, Version: l.version()}.Build()))
 	}
 	for _, r := range a.reactors {
 		if !r.required {
@@ -92,7 +92,10 @@ type emissionView struct {
 	permits  map[string]*v.EmissionPermit
 	// refused tells why this release cannot write a stream type.
 	refused map[string]error
-	read    time.Time
+	// unsettled has the stream types of which the Cell keeps other lists than
+	// this release makes.
+	unsettled map[string]bool
+	read      time.Time
 }
 
 // emissionKnown keeps the last view. A stale one is never wrong for long,
@@ -146,7 +149,8 @@ func (a *App) readEmission(ctx context.Context, old *emissionView) (*emissionVie
 		}
 	}
 	view := &emissionView{version: state.GetVersion(), contract: contract, declared: declared,
-		permits: emission.Permits(epoch, state, declared), refused: refused, read: time.Now()}
+		permits: emission.Permits(epoch, state, declared), refused: refused,
+		unsettled: emission.OtherLists(contract, declared), read: time.Now()}
 	a.emitted.latest.Store(view)
 	return view, nil
 }

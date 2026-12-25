@@ -20,6 +20,7 @@ import (
 
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/adminsvc"
+	"github.com/mashiro/urdr/internal/cellatomic"
 	"github.com/mashiro/urdr/internal/cellstate"
 	"github.com/mashiro/urdr/internal/engine"
 	"github.com/mashiro/urdr/internal/operator"
@@ -45,14 +46,14 @@ type App struct {
 	ledgers      adminsvc.LedgerProbe
 	processors   map[string]bool
 	uniques      map[string]bool
-	lists        map[string]bool
+	lists        map[string]*listRows
 	reactors     []*reactor
 	erasers      map[eraserKey]*viewEraser
 	ledger       recovery.ErasureLedger
 	// emits declare the stream types to the emission contract.
 	emits []func() *v.EmissionType
 	// claims read what a stream holds under the rules of this release.
-	claims  map[string]func(ctx context.Context, id string, namespaces []string) (holding, error)
+	claims  map[string]func(ctx context.Context, id string, namespaces []string) ([]cellatomic.Key, error)
 	emitted emissionKnown
 
 	extensions     []Extension
@@ -120,8 +121,8 @@ func New(cell Cell, opts ...Option) *App {
 		reactorNames: map[string]bool{},
 		processors:   map[string]bool{},
 		uniques:      map[string]bool{},
-		lists:        map[string]bool{},
-		claims:       map[string]func(context.Context, string, []string) (holding, error){},
+		lists:        map[string]*listRows{},
+		claims:       map[string]func(context.Context, string, []string) ([]cellatomic.Key, error){},
 		cache:        newStateCache(defaultStateCache),
 		emitted:      emissionKnown{turn: make(chan struct{}, 1)},
 	}

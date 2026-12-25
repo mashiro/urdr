@@ -4,26 +4,31 @@ import (
 	"bytes"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
 
 	"connectrpc.com/connect/v2"
+	"google.golang.org/protobuf/proto"
 
 	v "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/internal/cellatomic"
 	"github.com/mashiro/urdr/internal/emission"
 )
 
-// listed declares orders with a list that is indexed by email.
-func listed(version string) *v.EmissionType {
-	return orders(func(o *v.EmissionType) {
-		o.SetClaims([]*v.ClaimRule{v.ClaimRule_builder{Namespace: "orders", Version: version, List: true}.Build()})
-	})
+// listed declares orders with a list, in the given versions.
+func listed(versions ...string) *v.EmissionContract {
+	c := declare(orders())
+	for _, version := range versions {
+		c.SetLists(append(c.GetLists(), v.ListVersion_builder{StreamType: "order", List: "orders", Version: version}.Build()))
+	}
+	return c
 }
 
 // orderRow is the row of an order, which has none without an email.
 func orderRow(stream int, email, data string) *v.RowChange {
-	r := v.RowChange_builder{StreamIndex: uint32(stream), List: "orders", Indexes: []string{"", "email"}}
+	r := v.RowChange_builder{StreamIndex: uint32(stream), List: "orders", Version: "1", Indexes: []string{"", "email"}}
 	if email != "" {
 		r.Data = []byte(data)
 		r.Keys = []*v.RowKey{v.RowKey_builder{}.Build(), v.RowKey_builder{Index: "email", Value: email}.Build()}
@@ -31,11 +36,33 @@ func orderRow(stream int, email, data string) *v.RowChange {
 	return r.Build()
 }
 
-func (e *emissionCell) put(t *v.EmissionType, id string, version uint64, row *v.RowChange) error {
-	_, err := e.CommitAtomic(e.t.Context(), v.CommitAtomicRequest_builder{
-		Decisions: []*v.CommitDecisionRequest{e.order(t, id, version, placed)}, Rows: []*v.RowChange{row},
-	}.Build())
+// follows gives decisions the permit of a release that has these lists.
+func (e *emissionCell) follows(lists *v.EmissionContract, ds ...*v.CommitDecisionRequest) {
+	for _, d := range ds {
+		d.SetEmission(emission.Permits(e.epoch, e.state, lists)[d.GetStreamType()])
+	}
+}
+
+// placeAs stores an event as a release that has these lists.
+func (e *emissionCell) placeAs(lists *v.EmissionContract, id string, version uint64, rows ...*v.RowChange) error {
+	d := e.order(orders(), id, version, placed)
+	e.follows(lists, d)
+	if len(rows) == 0 {
+		return e.commit(d)
+	}
+	_, err := e.CommitAtomic(e.t.Context(), v.CommitAtomicRequest_builder{Decisions: []*v.CommitDecisionRequest{d}, Rows: rows}.Build())
 	return err
+}
+
+func (e *emissionCell) put(id string, version uint64, row *v.RowChange) error {
+	return e.placeAs(listed("1"), id, version, row)
+}
+
+func (e *emissionCell) remove(id string) {
+	e.t.Helper()
+	if _, err := e.DeleteStream(e.t.Context(), v.DeleteStreamRequest_builder{StreamType: "order", StreamId: id}.Build()); err != nil {
+		e.t.Fatal(err)
+	}
 }
 
 func (e *emissionCell) page(version, email, after string, limit int) (*v.ListRowsResponse, error) {
@@ -60,36 +87,37 @@ func (e *emissionCell) wantRows(version, email string, want ...string) {
 	for _, r := range out.GetRows() {
 		got = append(got, r.GetStreamId()+"="+string(r.GetData()))
 	}
-	if !slices.Equal(got, want) || out.GetMore() {
+	if !slices.Equal(got, want) || out.GetMore() || len(out.GetOutdated()) > 0 {
 		e.t.Fatalf("the list by %q has %q, more %v, want %q", email, got, out.GetMore(), want)
 	}
 }
 
 // checkRows stores rows with the events that they come from.
 func checkRows(t *testing.T, e *emissionCell) {
-	e.extend(declare(listed("1")))
-	typ := listed("1")
+	e.extend(listed("1"))
 	e.wantRows("1", "")
-	e.must(e.put(typ, "b", 0, orderRow(0, "x@a", "b1")))
-	e.must(e.put(typ, "a", 0, orderRow(0, "x@a", "a1")))
+	e.must(e.put("b", 0, orderRow(0, "x@a", "b1")))
+	e.must(e.put("a", 0, orderRow(0, "x@a", "a1")))
 	e.wantRows("1", "", "a=a1", "b=b1")
 	e.wantRows("1", "x@a", "a=a1", "b=b1")
 
 	// A row leaves its former place.
-	e.must(e.put(typ, "a", 1, orderRow(0, "y@a", "a2")))
+	e.must(e.put("a", 1, orderRow(0, "y@a", "a2")))
 	e.wantRows("1", "", "a=a2", "b=b1")
 	e.wantRows("1", "x@a", "b=b1")
 	e.wantRows("1", "y@a", "a=a2")
-	e.must(e.put(typ, "a", 2, orderRow(0, "y@a", "a3")))
+	e.must(e.put("a", 2, orderRow(0, "y@a", "a3")))
 	e.wantRows("1", "y@a", "a=a3")
 
 	// A decision that is refused changes nothing.
-	e.want("a stale decision", e.put(typ, "a", 1, orderRow(0, "z@a", "late")), code(connect.CodeAborted))
+	e.want("a stale decision", e.put("a", 1, orderRow(0, "z@a", "late")), code(connect.CodeAborted))
 	e.wantRows("1", "z@a")
 	e.wantRows("1", "y@a", "a=a3")
 
 	// Repeating a command neither fails nor changes the row.
-	again := v.CommitAtomicRequest_builder{Decisions: []*v.CommitDecisionRequest{e.order(typ, "b", 1, placed)}, Rows: []*v.RowChange{orderRow(0, "x@a", "b2")}}.Build()
+	retried := e.order(orders(), "b", 1, placed)
+	e.follows(listed("1"), retried)
+	again := v.CommitAtomicRequest_builder{Decisions: []*v.CommitDecisionRequest{retried}, Rows: []*v.RowChange{orderRow(0, "x@a", "b2")}}.Build()
 	for range 2 {
 		if _, err := e.CommitAtomic(t.Context(), again); err != nil {
 			t.Fatal(err)
@@ -98,15 +126,16 @@ func checkRows(t *testing.T, e *emissionCell) {
 	}
 
 	// Without a row the stream is in no index, and it can come back.
-	e.must(e.put(typ, "a", 3, orderRow(0, "", "")))
+	e.must(e.put("a", 3, orderRow(0, "", "")))
 	e.wantRows("1", "", "b=b2")
 	e.wantRows("1", "y@a")
-	e.must(e.put(typ, "a", 4, orderRow(0, "y@a", "a5")))
+	e.must(e.put("a", 4, orderRow(0, "y@a", "a5")))
 	e.wantRows("1", "y@a", "a=a5")
 
 	// A command on two streams changes both rows.
-	pair := e.order(typ, "a", 5, placed)
-	second := e.order(typ, "b", 2, placed)
+	pair := e.order(orders(), "a", 5, placed)
+	second := e.order(orders(), "b", 2, placed)
+	e.follows(listed("1"), pair, second)
 	second.SetCommandId(pair.GetCommandId())
 	second.SetPayload(pair.GetPayload())
 	if _, err := e.CommitAtomic(t.Context(), v.CommitAtomicRequest_builder{Decisions: []*v.CommitDecisionRequest{pair, second},
@@ -123,37 +152,28 @@ func checkRows(t *testing.T, e *emissionCell) {
 
 	_, err := e.page("2", "", "", 0)
 	e.want("another version of the list", err, emission.IsRefused)
-	other := orderRow(0, "x@a", "c")
-	other.SetList("others")
-	e.want("a list that the stream type does not declare", e.put(typ, "c", 0, other), emission.IsRefused)
-	e.want("a claim in a list", func() error {
-		_, err := e.CommitAtomic(t.Context(), v.CommitAtomicRequest_builder{Decisions: []*v.CommitDecisionRequest{e.order(typ, "c", 0, placed)},
-			Uniques: []*v.UniqueChange{v.UniqueChange_builder{Namespace: "orders", Claim: []string{"x"}}.Build()}}.Build())
-		return err
-	}(), emission.IsRefused)
 	twice := orderRow(0, "x@a", "c")
 	twice.SetKeys(append(twice.GetKeys(), twice.GetKeys()[1]))
-	e.want("two keys in one index", e.put(typ, "c", 0, twice), code(connect.CodeInvalidArgument))
-	e.want("a row that is too large", e.put(typ, "c", 0, orderRow(0, "x@a", strings.Repeat("x", 64<<10+1))), code(connect.CodeResourceExhausted))
-	e.must(e.put(typ, "c", 0, orderRow(0, strings.Repeat("e", 512), strings.Repeat("x", 64<<10))))
+	e.want("two keys in one index", e.put("c", 0, twice), code(connect.CodeInvalidArgument))
+	e.want("a row that is too large", e.put("c", 0, orderRow(0, "x@a", strings.Repeat("x", 64<<10+1))), code(connect.CodeResourceExhausted))
+	e.must(e.put("c", 0, orderRow(0, strings.Repeat("e", 512), strings.Repeat("x", 64<<10))))
 }
 
 // checkRowPages goes through a list that changes between the pages.
 func checkRowPages(t *testing.T, e *emissionCell) {
-	e.extend(declare(listed("")))
-	typ := listed("")
+	e.extend(listed("1"))
 	big := strings.Repeat("x", 60<<10)
 	// The order is that of the bytes, whatever the locale of the database.
 	ids := []string{"B", "Z", "a", "a-1", "a1", "é"}
 	for _, id := range ids {
-		e.must(e.put(typ, id, 0, orderRow(0, "x@a", id)))
+		e.must(e.put(id, 0, orderRow(0, "x@a", id)))
 	}
-	e.must(e.put(typ, "a", 1, orderRow(0, "", "")))
-	e.must(e.put(typ, "b", 0, orderRow(0, "x@a/", "other")))
+	e.must(e.put("a", 1, orderRow(0, "", "")))
+	e.must(e.put("b", 0, orderRow(0, "x@a/", "other")))
 	walk := func(limit int, between func(page int)) (got []string) {
 		after := ""
 		for page := 1; ; page++ {
-			out, err := e.page("", "x@a", after, limit)
+			out, err := e.page("1", "x@a", after, limit)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -178,7 +198,7 @@ func checkRowPages(t *testing.T, e *emissionCell) {
 	// A row that goes behind the reader moves no other row out of its way.
 	got := walk(2, func(page int) {
 		if page == 1 {
-			e.must(e.put(typ, "B", 1, orderRow(0, "", "")))
+			e.must(e.put("B", 1, orderRow(0, "", "")))
 		}
 	})
 	if !slices.Equal(got, []string{"B", "Z", "a-1", "a1", "é"}) {
@@ -190,11 +210,11 @@ func checkRowPages(t *testing.T, e *emissionCell) {
 	for i := range 20 {
 		id := fmt.Sprintf("n%02d", i)
 		want = append(want, id)
-		e.must(e.put(typ, id, 0, orderRow(0, "big@a", big)))
+		e.must(e.put(id, 0, orderRow(0, "big@a", big)))
 	}
 	got, pages, after := nil, 0, ""
 	for more := true; more; pages++ {
-		out, err := e.page("", "big@a", after, 1000)
+		out, err := e.page("1", "big@a", after, 1000)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -213,17 +233,16 @@ func checkRowPages(t *testing.T, e *emissionCell) {
 
 // checkRowOrder goes through a list in the order of its sort values.
 func checkRowOrder(t *testing.T, e *emissionCell) {
-	e.extend(declare(listed("")))
-	typ := listed("")
+	e.extend(listed("1"))
 	put := func(id string, version uint64, sort string) {
 		t.Helper()
 		row := orderRow(0, "x@a", id+sort)
 		// The order can differ between the indexes.
 		row.GetKeys()[1].SetSort(sort)
-		e.must(e.put(typ, id, version, row))
+		e.must(e.put(id, version, row))
 	}
 	walk := func(limit int, descending bool, between func(page int)) (got []string) {
-		r := v.ListRowsRequest_builder{List: "orders", Index: "email", Value: "x@a", Descending: descending, Limit: int32(limit)}.Build()
+		r := v.ListRowsRequest_builder{List: "orders", Version: "1", Index: "email", Value: "x@a", Descending: descending, Limit: int32(limit)}.Build()
 		for page := 1; ; page++ {
 			out, err := e.ListRows(t.Context(), r)
 			if err != nil {
@@ -246,7 +265,7 @@ func checkRowOrder(t *testing.T, e *emissionCell) {
 	put("d", 0, "1")
 	put("e", 0, "10")
 	put("f", 0, "é")
-	e.wantRows("", "", "a=a3", "b=b1", "c=c", "d=d1", "e=e10", "f=fé")
+	e.wantRows("1", "", "a=a3", "b=b1", "c=c", "d=d1", "e=e10", "f=fé")
 	want := []string{"c", "b1", "d1", "e10", "a3", "fé"}
 	reversed := slices.Clone(want)
 	slices.Reverse(reversed)
@@ -280,63 +299,241 @@ func checkRowOrder(t *testing.T, e *emissionCell) {
 	}
 }
 
-// checkRowRebuild changes what the rows of stored events are.
-func checkRowRebuild(t *testing.T, e *emissionCell) {
-	e.extend(declare(orders()))
-	for _, id := range []string{"a", "b", "c"} {
-		e.must(e.commit(e.order(orders(), id, 0, placed)))
+// storeRows stores rows as "id=version" for each stream, whose data is
+// "id/version".
+func (e *emissionCell) storeRows(version string, fill *v.RowFill, rows ...string) (*v.StoreRowsResponse, error) {
+	r := v.StoreRowsRequest_builder{SourceEpoch: e.epoch, StreamType: "order", List: "orders", Version: version, Fill: fill}.Build()
+	for _, row := range rows {
+		id, at, _ := strings.Cut(row, "=")
+		n, err := strconv.ParseUint(at, 10, 64)
+		if err != nil {
+			e.t.Fatal(err)
+		}
+		change := orderRow(0, "x@a", id+"/"+at)
+		change.SetVersion(version)
+		r.SetRows(append(r.GetRows(), v.StreamRow_builder{StreamId: id, Version: n, Row: change}.Build()))
 	}
-	change := func(id, version string, rows map[string]string) *v.EmissionOperation {
+	return e.StoreRows(e.t.Context(), r)
+}
+
+// wantList compares the rows of a version and its outdated streams, each as
+// "id=version".
+func (e *emissionCell) wantList(version string, rows []string, outdated ...string) {
+	e.t.Helper()
+	out, err := e.page(version, "x@a", "", 0)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	var got, old []string
+	for _, r := range out.GetRows() {
+		got = append(got, string(r.GetData()))
+	}
+	for _, r := range out.GetOutdated() {
+		old = append(old, fmt.Sprint(r.GetStreamId(), "=", r.GetVersion()))
+	}
+	if !slices.Equal(got, rows) || !slices.Equal(old, outdated) || out.GetMore() || out.GetMoreOutdated() {
+		e.t.Fatalf("version %q has %q and outdated %q, want %q and %q", version, got, old, rows, outdated)
+	}
+}
+
+func fillRows(from, to string, done bool) *v.RowFill {
+	return v.RowFill_builder{Cursor: from, NextCursor: to, Done: done}.Build()
+}
+
+// checkRowVersions changes what the rows are while two releases store events.
+// No command waits or fails.
+func checkRowVersions(t *testing.T, e *emissionCell) {
+	stored := func(out *v.StoreRowsResponse, err error) func(cursor string, ready bool) {
 		t.Helper()
-		op := e.mustBegin(id, declare(listed(version)))
-		if !slices.Equal(op.GetNamespaces(), []string{"orders"}) || op.GetRebuilt() {
-			t.Fatal(op)
+		return func(cursor string, ready bool) {
+			t.Helper()
+			if err != nil || out.GetCursor() != cursor || out.GetReady() != ready {
+				t.Fatalf("%v, %v, want the cursor %q, ready %v", out, err, cursor, ready)
+			}
 		}
-		r := v.RebuildClaimsRequest_builder{Stage: e.at(op), Done: true}.Build()
-		for id, data := range rows {
-			r.SetRows(append(r.GetRows(), v.StreamRow_builder{StreamType: "order", StreamId: id, Row: orderRow(0, "x@a", data)}.Build()))
-		}
-		if _, err := e.DeleteStream(t.Context(), v.DeleteStreamRequest_builder{StreamType: "order", StreamId: "c"}.Build()); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := e.RebuildClaims(t.Context(), r); err != nil {
-			t.Fatal(err)
-		}
-		return op
 	}
-	op := change("first", "1", map[string]string{"a": "a1", "b": "b1", "c": "c1"})
+	old := listed()
+	e.extend(old)
+	for _, id := range []string{"a", "b", "c", "d"} {
+		e.must(e.placeAs(old, id, 0))
+	}
 	_, err := e.page("1", "", "", 0)
-	e.want("a list that is not there yet", err, emission.IsRefused)
-	e.must(e.activate(op))
-	e.read()
-	e.wantRows("1", "", "a=a1", "b=b1")
+	e.want("a list that nobody has declared", err, emission.IsRefused)
 
-	// The former rows answer until the new ones take over.
-	op = change("second", "2", map[string]string{"a": "a2"})
-	e.wantRows("1", "", "a=a1", "b=b1")
-	e.want("a row during the rebuild", e.put(listed("1"), "a", 1, orderRow(0, "x@a", "no")), emission.IsClosed)
-	e.must(e.activate(op))
-	e.read()
-	e.wantRows("2", "", "a=a2")
-	e.must(e.put(listed("2"), "b", 1, orderRow(0, "x@a", "b2")))
-	e.wantRows("2", "x@a", "a=a2", "b=b2")
+	one := listed("1")
+	e.extend(one)
 	_, err = e.page("1", "", "", 0)
-	e.want("the former version", err, emission.IsRefused)
+	e.want("a list without the stored events", err, code(connect.CodeUnavailable))
+	if emission.IsRefused(err) {
+		t.Fatal("the contract does not have the list")
+	}
+	stored(e.storeRows("1", nil))("", false)
 
-	// Aborting leaves the rows alone.
-	op = change("third", "3", map[string]string{"a": "a3"})
-	e.must(e.abort(op))
+	// The first page. "b" gets an event after its row was made, from a release
+	// without the list, and "a" from one with it.
+	e.must(e.placeAs(old, "b", 1))
+	e.must(e.placeAs(one, "a", 1, orderRow(0, "x@a", "a/2")))
+	stored(e.storeRows("1", fillRows("", "b", false), "a=1", "b=1"))("b", false)
+	stored(e.storeRows("1", fillRows("", "b", false), "a=2", "b=2"))("b", false) // It is late.
+	e.remove("c")
+	stored(e.storeRows("1", fillRows("b", "", true), "c=1", "d=1"))("", true)
 	e.read()
-	e.wantRows("2", "", "a=a2", "b=b2")
-	e.must(e.put(listed("2"), "a", 1, orderRow(0, "x@a", "a4")))
-	e.wantRows("2", "", "a=a4", "b=b2")
+	// Both rows that came late are outdated, also the one that a command has made.
+	e.wantList("1", []string{"a/2", "d/1"}, "a=2", "b=2")
+	stored(e.storeRows("1", nil, "a=2", "b=1"))("", true)
+	e.wantList("1", []string{"a/2", "d/1"}, "b=2")
+	stored(e.storeRows("1", nil, "b=2"))("", true)
+	e.wantList("1", []string{"a/2", "b/2", "d/1"})
+
+	// Two releases, each with its own version. "d" keeps its row in the former one.
+	two := listed("2")
+	e.extend(two)
+	for from, more := "", true; more; {
+		next := map[string]string{"": "a", "a": "b"}[from]
+		row := map[string]string{"": "a=2", "a": "b=2", "b": "d=1"}[from]
+		if _, err := e.storeRows("2", fillRows(from, next, next == ""), row); err != nil {
+			t.Fatal(err)
+		}
+		from, more = next, next != ""
+	}
+	e.read()
+	e.wantList("2", []string{"a/2", "b/2", "d/1"})
+	second := orderRow(0, "x@a", "a/3")
+	second.SetVersion("2")
+	e.must(e.placeAs(two, "a", 2, second))
+	e.must(e.placeAs(one, "b", 2, orderRow(0, "x@a", "b/3")))
+	e.wantList("1", []string{"a/2", "b/3", "d/1"}, "a=3")
+	e.wantList("2", []string{"a/3", "b/2", "d/1"}, "b=3")
+	// A release that knows both stores both. One that leaves out a row says that it
+	// stays as it is.
+	first := orderRow(0, "x@a", "d/2")
+	second = proto.CloneOf(second)
+	second.SetData([]byte("d/2"))
+	both := listed("1", "2")
+	e.must(e.placeAs(both, "d", 1, first, second))
+	e.must(e.placeAs(both, "d", 2))
+	e.wantList("1", []string{"a/2", "b/3", "d/2"}, "a=3")
+	e.wantList("2", []string{"a/3", "b/2", "d/2"}, "b=3")
+	// A pair marks both of its streams, and a decision without events none.
+	x, y := e.order(orders(), "a", 3, placed), e.order(orders(), "d", 3, placed)
+	y.SetCommandId(x.GetCommandId())
+	y.SetPayload(x.GetPayload())
+	e.follows(one, x, y)
+	if _, err := e.CommitAtomic(t.Context(), v.CommitAtomicRequest_builder{Decisions: []*v.CommitDecisionRequest{x, y}}.Build()); err != nil {
+		t.Fatal(err)
+	}
+	nothing := e.order(orders(), "e", 0)
+	e.follows(one, nothing)
+	e.must(e.commit(nothing))
+	e.wantList("2", []string{"a/3", "b/2", "d/2"}, "a=4", "b=3", "d=4")
+	e.remove("a")
+	stored(e.storeRows("2", nil, "a=0", "b=3", "d=4"))("", true)
+	e.wantList("2", []string{"b/3", "d/4"})
+
+	// The former version goes, and comes back when a process still has it.
+	retire := func(lists *v.EmissionContract) {
+		t.Helper()
+		if _, err := e.RetireLists(t.Context(), v.RetireListsRequest_builder{SourceEpoch: e.epoch, Declared: lists}.Build()); err != nil {
+			t.Fatal(err)
+		}
+		e.read()
+	}
+	retire(two)
+	_, err = e.page("1", "", "", 0)
+	e.want("a list that is retired", err, emission.IsRefused)
+	_, err = e.storeRows("1", nil, "b=3")
+	e.want("rows of a list that is retired", err, emission.IsRefused)
+	e.must(e.placeAs(one, "b", 3, orderRow(0, "x@a", "b/4")))
+	e.wantList("2", []string{"b/3", "d/4"}, "b=4")
+	e.extend(one)
+	stored(e.storeRows("1", fillRows("", "", true), "d=4"))("", true)
+	e.read()
+	e.wantList("1", []string{"d/4"})
+	e.wantList("2", []string{"b/3", "d/4"}, "b=4")
+
+	// One version too many replaces the oldest.
+	for _, version := range []string{"3", "4", "5"} {
+		e.extend(listed(version))
+	}
+	_, err = e.page("2", "", "", 0)
+	e.want("the oldest version", err, emission.IsRefused)
+	e.wantList("1", []string{"d/4"})
+	retire(listed())
+	if n := len(e.contract.GetLists()); n != 0 {
+		t.Fatalf("%d lists are left", n)
+	}
+	e.must(e.placeAs(old, "b", 4))
+}
+
+// checkRowOperation lets a list come while an operation runs.
+func checkRowOperation(t *testing.T, e *emissionCell) {
+	e.extend(listed())
+	e.must(e.placeAs(listed(), "a", 0))
+	owner := e.shipping("shipping", "paid")
+	op := e.mustBegin("require", declare(orders(), owner))
+	e.extend(listed("1"))
+	e.must(e.placeAs(listed(), "a", 1))
+	if _, err := e.storeRows("1", fillRows("", "", true), "a=2"); err != nil {
+		t.Fatal(err)
+	}
+	e.read()
+	e.wantList("1", []string{"a/2"})
+	e.drain(owner)
+	e.must(e.activate(op))
+	e.read()
+	e.wantList("1", []string{"a/2"})
+	e.must(e.placeAs(listed(), "a", 2))
+	e.wantList("1", []string{"a/2"}, "a=3")
+}
+
+// checkManyOutdated has more outdated rows than a page tells.
+func checkManyOutdated(t *testing.T, e *emissionCell) {
+	e.extend(listed("1"))
+	const n = cellatomic.MaxOutdated + 3
+	var wg sync.WaitGroup
+	for w := range 8 {
+		var ds []*v.CommitDecisionRequest
+		for i := w; i < n; i += 8 {
+			d := e.order(orders(), fmt.Sprintf("%03d", i), 0, placed)
+			e.follows(listed(), d)
+			ds = append(ds, d)
+		}
+		wg.Go(func() {
+			for _, d := range ds {
+				if _, err := e.CommitDecision(t.Context(), d); err != nil {
+					t.Error(err)
+				}
+			}
+		})
+	}
+	wg.Wait()
+	out, err := e.page("1", "", "", 0)
+	if err != nil || !out.GetMoreOutdated() || len(out.GetOutdated()) != cellatomic.MaxOutdated || len(out.GetRows()) != 0 {
+		t.Fatal(len(out.GetOutdated()), out.GetMoreOutdated(), err)
+	}
+	var rows []string
+	for _, r := range out.GetOutdated()[:cellatomic.MaxClaims/2] {
+		rows = append(rows, r.GetStreamId()+"=1")
+	}
+	if _, err := e.storeRows("1", nil, rows...); err != nil {
+		t.Fatal(err)
+	}
+	out, err = e.page("1", "", "", 0)
+	if err != nil || out.GetMoreOutdated() || len(out.GetOutdated()) != n-len(rows) || len(out.GetRows()) != 100 {
+		t.Fatal(len(out.GetOutdated()), len(out.GetRows()), err)
+	}
+	_, err = e.storeRows("1", nil, append(rows, "x=1")...)
+	e.want("too many rows", err, code(connect.CodeResourceExhausted))
+	_, err = e.storeRows("1", nil, "b=1", "a=1")
+	e.want("rows without an order", err, code(connect.CodeInvalidArgument))
+	_, err = e.storeRows("1", fillRows("a", "a", false))
+	e.want("a fill that goes nowhere", err, code(connect.CodeInvalidArgument))
 }
 
 // checkRowRace lets writers of other streams change one list at once. None of
 // them fails because of the others.
 func checkRowRace(t *testing.T, e *emissionCell) {
-	e.extend(declare(listed("")))
-	typ := listed("")
+	e.extend(listed("1"))
 	const writers, changes = 8, 12
 	var wg sync.WaitGroup
 	errs := make([]error, writers)
@@ -344,7 +541,9 @@ func checkRowRace(t *testing.T, e *emissionCell) {
 		requests := make([]*v.CommitAtomicRequest, changes)
 		for i := range requests {
 			email := fmt.Sprintf("%d@a", i%2)
-			requests[i] = v.CommitAtomicRequest_builder{Decisions: []*v.CommitDecisionRequest{e.order(typ, fmt.Sprint("s", w), uint64(i), placed)},
+			d := e.order(orders(), fmt.Sprint("s", w), uint64(i), placed)
+			e.follows(listed("1"), d)
+			requests[i] = v.CommitAtomicRequest_builder{Decisions: []*v.CommitDecisionRequest{d},
 				Rows: []*v.RowChange{orderRow(0, email, fmt.Sprint(i))}}.Build()
 		}
 		wg.Go(func() {
@@ -364,6 +563,6 @@ func checkRowRace(t *testing.T, e *emissionCell) {
 		}
 		want = append(want, fmt.Sprintf("s%d=%d", w, changes-1))
 	}
-	e.wantRows("", "0@a")
-	e.wantRows("", "1@a", want...)
+	e.wantRows("1", "0@a")
+	e.wantRows("1", "1@a", want...)
 }

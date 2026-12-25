@@ -261,6 +261,14 @@ Lanes-tracked goesOn
 LedgerStatus-first whole
 LedgerStatus-identity same
 LedgerStatus-normal 21 whole same
+ListVersions-apart moment
+ListVersions-blind exact
+ListVersions-cleared exact
+ListVersions-dropped exact
+ListVersions-normal 100243 exact moment
+ListVersions-reused exact
+ListVersions-unfilled exact
+ListVersions-unmarked exact
 Lists-gone exact
 Lists-late exact
 Lists-leak exact

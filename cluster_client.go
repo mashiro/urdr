@@ -654,6 +654,7 @@ func (a *App) runRemote(ctx context.Context, c *runConfig) {
 	if len(a.uniques) > 0 {
 		wg.Go(func() { a.runUniqueSweep(ctx) })
 	}
+	wg.Go(func() { a.keepLists(ctx) })
 	if c.runs(Schedules) && len(a.commands) > 0 {
 		wg.Go(func() { a.runCellTimers(ctx) })
 	}

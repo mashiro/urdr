@@ -149,6 +149,9 @@ func RunContext(ctx context.Context, cfg Config) (err error) {
 			return err
 		}
 	}
+	if err := app.prepareLists(ctx); err != nil {
+		return err
+	}
 	slog.InfoContext(ctx, "serving", "addr", env.addr)
 	return app.Serve(ctx, env.addr, serve...)
 }

@@ -6,8 +6,6 @@ import (
 	"maps"
 	"time"
 
-	"google.golang.org/protobuf/proto"
-
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/cellatomic"
 	"github.com/mashiro/urdr/internal/cellstate"
@@ -63,6 +61,9 @@ func (c *Cluster) updateEmission(fn func(emission.Tx) error) error {
 		case emission.Open:
 		}
 	}
+	for _, change := range tx.rows {
+		change()
+	}
 	c.emission = tx.version
 	maps.Copy(c.emissionRecords, tx.records)
 	return nil
@@ -91,7 +92,6 @@ func (e emissions) DropClaims(ctx context.Context, namespace string) (bool, erro
 	for _, groups := range e.c.groups {
 		delete(groups, namespace)
 	}
-	e.c.dropRows(func(k rowKey) bool { return k.list == namespace })
 	return false, nil
 }
 
@@ -101,6 +101,8 @@ type emissionTx struct {
 	version uint64
 	records map[string][]byte
 	marks   map[store.StreamRef]emission.Mark
+	// rows changes lists.
+	rows []func()
 	// before is what the subscribers had, if the transaction changed any.
 	before *deliveries
 }
@@ -281,11 +283,7 @@ func (tx *emissionTx) Claim(r *v.CommitAtomicRequest) error {
 	if tx.c.deleted[cellatomic.Ref(r.GetDecisions()[0])] {
 		return nil
 	}
-	if err := tx.c.applyClaims(r); err != nil {
-		return err
-	}
-	tx.c.applyRows(proto.CloneOf(r))
-	return nil
+	return tx.c.applyClaims(r)
 }
 
 func (tx *emissionTx) State(shard int, prefix, after string, limit int) ([]*v.StateEntry, error) {

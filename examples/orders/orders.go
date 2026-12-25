@@ -79,8 +79,8 @@ func App(mail Mail) func(urdr.Cell, ...urdr.Option) (*urdr.App, urdr.Server) {
 		app := urdr.New(cell, opts...)
 		orders := shopv1.NewOrderStream[Order](app)
 
-		// The Cell changes a row together with the order's events. To change what
-		// a row has, see ops.BeginEmissionChange.
+		// The Cell changes a row together with the order's events. If Row changes,
+		// pass urdr.WithListVersion.
 		list := urdr.NewList(orders, "orders", Order.Row)
 		byEmail := urdr.By(list, "email", (*shopv1.Order).GetEmail)
 

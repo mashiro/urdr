@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"log/slog"
 	"maps"
 	"reflect"
 	"slices"
@@ -19,7 +20,6 @@ import (
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/cellatomic"
 	"github.com/mashiro/urdr/internal/engine"
-	"github.com/mashiro/urdr/store"
 )
 
 // List has one row for each stream of a type, or none for some of them. The
@@ -31,9 +31,10 @@ import (
 // Descending). For anything else, such as totals over many streams or a search
 // for words, use a View and a database of the application.
 type List[R proto.Message] struct {
-	app     *App
+	rows    *listRows
 	name    string
 	version string
+	rules   func() string
 	order   order[R]
 	indexes []index[R]
 }
@@ -81,7 +82,8 @@ type listOptions[R proto.Message] struct {
 // WithListVersion names what the rows are. Change it whenever the function of
 // NewList, a function of By or of the order, or Apply gives something else for
 // the stored events. Nothing else tells the Cell that its rows are out of date.
-// An index that is added or removed is a new version by itself.
+// An index that is added or removed, a new event of the stream, and another
+// version of its upcaster or snapshots are a new version by themselves.
 func WithListVersion[R proto.Message](version string) ListOption[R] {
 	if !cellatomic.ValidName(version) || len(version) > maxListVersion {
 		panic(fmt.Sprintf("urdr: WithListVersion requires a version (1-%d UTF-8 bytes)", maxListVersion))
@@ -126,9 +128,11 @@ func sorted[R proto.Message, V SortValue](value func(R) V, descending bool) List
 // The rows are sorted by stream ID, unless Ascending or Descending says
 // otherwise. The list is stored under its name, so never change that.
 //
-// When the stream type has events, a new list or another version of one
-// (WithListVersion) takes effect by ops.BeginEmissionChange, which makes the
-// rows of the stored events.
+// A new list, or another version of one (WithListVersion), gets the rows of the
+// stored events while commands go on. urdr.Run waits for them before it serves.
+// Elsewhere App.Run makes them, or ops.PrepareLists, and until then a page is
+// Unavailable. The rows of the former release stay for its processes until
+// ops.RetireLists.
 func NewList[S State[S, E], E, R proto.Message](stream *Stream[S, E], name string, row func(state S, id string) R, opts ...ListOption[R]) *List[R] {
 	app := stream.app
 	app.register("registering list " + name)
@@ -137,26 +141,57 @@ func NewList[S State[S, E], E, R proto.Message](stream *Stream[S, E], name strin
 		panic(fmt.Sprintf("urdr: invalid list name %q", name))
 	case row == nil:
 		panic(fmt.Sprintf("urdr: the list %q needs a function that returns the row of a stream", name))
-	case app.uniques[name]:
-		panic(fmt.Sprintf("urdr: %q is the name of a unique namespace: a list needs a name of its own", name))
-	case app.lists[name]:
+	case app.lists[name] != nil:
 		panic(fmt.Sprintf("urdr: list %q is already registered", name))
 	}
 	descriptorOf[R]() // It panics unless R is a message.
 	o := optionsOf(opts)
-	app.lists[name] = true
-	l := &List[R]{app: app, name: name, version: o.version}
+	l := &List[R]{name: name, version: o.version, rules: stream.listRules}
 	if o.order != nil {
 		l.order = *o.order
 	}
-	stream.lists = append(stream.lists, streamList[S]{
-		name: name,
-		rule: func() *v.ClaimRule {
-			return v.ClaimRule_builder{Namespace: name, Version: l.versionOf(), List: true}.Build()
-		},
-		row: func(state S, id string) (*v.RowChange, error) { return l.change(row(state, id), id) },
-	})
+	l.rows = &listRows{app: app, typ: stream.typ, name: name, version: l.versionOf,
+		mostOfPage: func() int { return cellatomic.MaxClaims / (len(l.indexes) + 1) },
+		row: func(ctx context.Context, id string, version uint64) (*v.RowChange, uint64, error) {
+			switch version {
+			case 0:
+				return l.none(), 0, nil
+			case latest:
+				version = 0
+			}
+			state, at, err := stream.StateAt(ctx, id, version)
+			if connect.CodeOf(err) == connect.CodeNotFound || err == nil && at == 0 {
+				return l.none(), 0, nil // It has been deleted.
+			}
+			if err != nil {
+				return nil, 0, err
+			}
+			change, err := l.change(row(state, id), id)
+			if err != nil {
+				// No command could store this row, and nobody can change the events.
+				slog.WarnContext(ctx, "urdr: a stream is not in a list, because its row is invalid", "stream", stream.ref(id), "list", name, "err", err)
+				change = l.none()
+			}
+			return change, at, nil
+		}}
+	app.lists[name] = l.rows
+	stream.lists = append(stream.lists, func(state S, id string) (*v.RowChange, error) { return l.change(row(state, id), id) })
 	return l
+}
+
+// listRules identifies what the state of a stream comes from, as far as urdr
+// knows it. A release that does not know a case of the events makes other rows.
+func (s *Stream[S, E]) listRules() string {
+	h := sha256.New()
+	fmt.Fprintf(h, "%q %q", s.typ, s.snapshotStateVersion())
+	fields := s.oneof.Fields()
+	var cases []string
+	for i := range fields.Len() {
+		cases = append(cases, fmt.Sprintf(" %d %q", fields.Get(i).Number(), fields.Get(i).Name()))
+	}
+	slices.Sort(cases)
+	fmt.Fprintf(h, "%q %q", s.rules.conversion, cases)
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 func optionsOf[R proto.Message](opts []ListOption[R]) listOptions[R] {
@@ -172,7 +207,7 @@ func optionsOf[R proto.Message](opts []ListOption[R]) listOptions[R] {
 // value has at most 512 bytes. The rows have the order of the list, unless By
 // has another one.
 func By[R proto.Message, V ListValue](list *List[R], name string, value func(R) V, opts ...ListOption[R]) *Index[R, V] {
-	list.app.register("adding an index to list " + list.name)
+	list.rows.app.register("adding an index to list " + list.name)
 	o := optionsOf(opts)
 	switch {
 	case name == "" || !cellatomic.ValidIndex(name):
@@ -231,32 +266,39 @@ func (l *List[R]) page(ctx context.Context, index, value string, descending bool
 		}
 		req.SetAfter(v.RowPlace_builder{Sort: after.Sort, StreamId: after.ID}.Build())
 	}
-	out, err := underContract(ctx, l.app, nil, func() (*v.ListRowsResponse, error) { return l.app.cell.ListRows(ctx, req) })
-	if err != nil {
-		return Page[R]{}, undecided(err)
+	var rows []*v.ListedRow
+	var next *v.RowPlace
+	for {
+		out, made, err := l.rows.read(ctx, req)
+		if err != nil {
+			return Page[R]{}, undecided(err)
+		}
+		if rows, next = overlay(req, out, made); len(rows) > 0 || next == nil {
+			break
+		}
+		req.SetAfter(next)
 	}
-	page := Page[R]{Items: make([]R, len(out.GetRows()))}
+	page := Page[R]{Items: make([]R, len(rows))}
 	var none R
-	for i, r := range out.GetRows() {
+	for i, r := range rows {
 		page.Items[i] = none.ProtoReflect().New().Interface().(R)
 		if err := proto.Unmarshal(r.GetData(), page.Items[i]); err != nil {
 			return Page[R]{}, engine.Failure(fmt.Errorf("the row of %q in the list %q: %w", r.GetStreamId(), l.name, err))
 		}
 	}
-	if n := len(out.GetRows()); out.GetMore() && n > 0 {
-		last := out.GetRows()[n-1]
-		if page.Next, err = encodeToken(place{last.GetSort(), last.GetStreamId()}); err != nil {
+	if next != nil {
+		if page.Next, err = encodeToken(place{next.GetSort(), next.GetStreamId()}); err != nil {
 			return Page[R]{}, engine.Failure(err)
 		}
 	}
 	return page, nil
 }
 
-// versionOf returns the version of the rule. It has what the functions cannot
-// change without another registration.
+// versionOf returns the version of the rows. It has what changes them as far as
+// urdr can tell. The application names the rest (WithListVersion).
 func (l *List[R]) versionOf() string {
 	h := sha256.New()
-	fmt.Fprintf(h, "%q %q", descriptorOf[R]().FullName(), l.order.kind)
+	fmt.Fprintf(h, "%q %q %q", l.rules(), descriptorOf[R]().FullName(), l.order.kind)
 	indexes := map[string]index[R]{}
 	for _, i := range l.indexes {
 		indexes[i.name] = i
@@ -267,12 +309,18 @@ func (l *List[R]) versionOf() string {
 	return l.version + "#" + hex.EncodeToString(h.Sum(nil)[:8])
 }
 
-// change returns the row of a stream for the Cell.
-func (l *List[R]) change(row R, id string) (*v.RowChange, error) {
-	c := v.RowChange_builder{List: l.name, Indexes: []string{""}}.Build()
+// none is the change that takes a stream out of the list.
+func (l *List[R]) none() *v.RowChange {
+	c := v.RowChange_builder{List: l.name, Version: l.versionOf(), Indexes: []string{""}}.Build()
 	for _, i := range l.indexes {
 		c.SetIndexes(append(c.GetIndexes(), i.name))
 	}
+	return c
+}
+
+// change returns the row of a stream for the Cell.
+func (l *List[R]) change(row R, id string) (*v.RowChange, error) {
+	c := l.none()
 	if any(row) == nil || !row.ProtoReflect().IsValid() {
 		return c, nil
 	}
@@ -344,34 +392,4 @@ func truncate(s string) string {
 		n--
 	}
 	return s[:n]
-}
-
-// streamList is a List as its stream type sees it.
-type streamList[S any] struct {
-	name string
-	rule func() *v.ClaimRule
-	row  func(state S, id string) (*v.RowChange, error)
-}
-
-// rowChanges returns what a command changes in the lists of a stream: the rows
-// that differ between the two states. A stream without events has none.
-func (s *Stream[S, E]) rowChanges(ref store.StreamRef, before uint64, former, state S) ([]*v.RowChange, error) {
-	var changes []*v.RowChange
-	for _, l := range s.lists {
-		now, err := l.row(state, ref.ID)
-		if err != nil {
-			return nil, err
-		}
-		was := v.RowChange_builder{List: now.GetList(), Indexes: now.GetIndexes()}.Build()
-		if before > 0 {
-			// A former row that would be refused today is out of date anyway.
-			if row, err := l.row(former, ref.ID); err == nil {
-				was = row
-			}
-		}
-		if !proto.Equal(was, now) {
-			changes = append(changes, now)
-		}
-	}
-	return changes, nil
 }

@@ -48,6 +48,7 @@ func (d *database) copy() *database {
 		proofs: maps.Clone(d.proofs),
 		claims: make(map[cellatomic.Key]*claimGroup, len(d.claims)), groups: map[store.StreamRef]map[string]*claimGroup{},
 		rows:       maps.Clone(d.rows),
+		outdated:   maps.Clone(d.outdated),
 		deliveries: d.deliveries.copy(),
 		emission:   d.emission, emissionRecords: maps.Clone(d.emissionRecords),
 	}

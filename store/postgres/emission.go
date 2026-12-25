@@ -120,12 +120,7 @@ func (e *emissionStore) DropClaims(ctx context.Context, namespace string) (more 
 	err = e.update(ctx, func(tx pgx.Tx) error {
 		tag, err := tx.Exec(ctx, `DELETE FROM urdr_unique WHERE ctid IN (
  SELECT ctid FROM urdr_unique WHERE namespace=$1 LIMIT $2 FOR UPDATE)`, namespace, page)
-		if err != nil {
-			return err
-		}
-		rows, err := tx.Exec(ctx, `DELETE FROM urdr_rows WHERE ctid IN (
- SELECT ctid FROM urdr_rows WHERE list=$1 LIMIT $2 FOR UPDATE)`, namespace, page)
-		more = tag.RowsAffected() == page || rows.RowsAffected() == page
+		more = tag.RowsAffected() == page
 		return err
 	})
 	return more && err == nil, err
@@ -405,7 +400,6 @@ func (t *emissionTx) Claim(r *v.CommitAtomicRequest) error {
 	batch := new(pgx.Batch)
 	batch.Queue("SELECT set_config('urdr.append','true',true)")
 	queueUniques(batch, uniqueOps(r))
-	queueRows(batch, r)
 	if err := t.tx.SendBatch(t.ctx, batch).Close(); t.c.db.IsUniqueViolation(err) {
 		return connect.NewError(connect.CodeAlreadyExists, "value already claimed")
 	} else if err != nil {

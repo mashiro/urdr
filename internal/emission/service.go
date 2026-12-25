@@ -66,9 +66,13 @@ type Tx interface {
 	// Owner returns the group of a processing ID, or nothing. SetOwner changes it.
 	Owner(processingID string) (string, error)
 	SetOwner(processingID, name string) error
-	// Claim records the claims and rows of one stream in the namespaces as they are. It
+	// Claim records the claims of one stream in the namespaces as they are. It
 	// leaves out a stream that is deleted.
 	Claim(*v.CommitAtomicRequest) error
+	// StoreRow replaces the row of a stream if that has the version, and then it
+	// is not outdated any more. Otherwise it does nothing, or with mark it
+	// records that the row is outdated. row has the name of the stored list.
+	StoreRow(ref store.StreamRef, version uint64, row *v.RowChange, mark bool) error
 	Lanes
 	Streams
 }
@@ -85,8 +89,10 @@ type Store interface {
 	// Sweep erases what the Cell has of an Erased stream. It can go on where an
 	// earlier call stopped.
 	Sweep(ctx context.Context, ref store.StreamRef) error
-	// DropClaims removes a page of the claims or rows in a stored namespace.
+	// DropClaims removes a page of the claims in a stored namespace.
 	DropClaims(ctx context.Context, namespace string) (more bool, err error)
+	// DropRows removes a page of a stored list.
+	DropRows(ctx context.Context, list string) (more bool, err error)
 	// Identity returns the source and its epoch.
 	Identity() (source, epoch string)
 }
@@ -260,6 +266,9 @@ func (s *Service) ExtendEmission(ctx context.Context, r *v.ExtendEmissionRequest
 			if got, _, err := ContractID(next); err != nil || got != id {
 				return err // Something changed since. Store another contract first.
 			}
+			if err := retire(tx, active, next); err != nil {
+				return err
+			}
 			state = proto.CloneOf(state)
 			state.SetVersion(state.GetVersion() + 1)
 			state.SetContractId(id)
@@ -279,14 +288,26 @@ func extended(tx Tx, state *v.EmissionState, active, declared *v.EmissionContrac
 	if err != nil {
 		return nil, err
 	}
-	next, err := extension(active, declared, remembered(tx))
-	if err != nil || proto.Equal(next, active) {
-		return active, err
+	has := remembered(tx)
+	next, err := extension(active, declared, has)
+	if err != nil {
+		return nil, err
 	}
-	if state.GetOperationId() != "" {
+	waits := state.GetOperationId() != "" && !proto.Equal(next, active)
+	if waits {
+		next = proto.CloneOf(active)
+	}
+	// Lists have nothing to do with an operation.
+	if err := addLists(next, declared, has); err != nil {
+		return nil, err
+	}
+	switch {
+	case !proto.Equal(next, active):
+		return next, checkOwners(tx, active, next)
+	case waits:
 		return nil, closed("the emission contract")
 	}
-	return next, checkOwners(tx, active, next)
+	return active, nil
 }
 
 // owned leaves out the stream types with required processing that nobody owns
@@ -601,22 +622,8 @@ func (s *Service) RebuildClaims(ctx context.Context, r *v.RebuildClaimsRequest) 
 			return nil, invalid("a claim needs a stream and values")
 		}
 	}
-	copies := 0
-	for _, c := range r.GetRows() {
-		if !cellatomic.ValidStream(c.GetStreamType(), c.GetStreamId()) {
-			return nil, invalid("a row needs a stream")
-		}
-		if err := cellatomic.CheckRow(c.GetRow()); err != nil {
-			return nil, err
-		}
-		total += len(c.GetRow().GetIndexes())
-		copies += cellatomic.RowCopies(c.GetRow())
-	}
 	if total > cellatomic.MaxClaims {
 		return nil, cellatomic.ClaimLimit()
-	}
-	if copies > cellatomic.MaxRowCopies {
-		return nil, cellatomic.RowLimit()
 	}
 	if len(r.GetNextCursor()) > 4096 || !r.GetDone() && (r.GetNextCursor() == "" || r.GetNextCursor() == r.GetCursor()) {
 		return nil, invalid("a page of claims needs a new cursor")
@@ -641,21 +648,6 @@ func (s *Service) RebuildClaims(ctx context.Context, r *v.RebuildClaimsRequest) 
 				return connect.Errorf(connect.CodeAlreadyExists, "the stream %s-%s claims a value in the namespace %q that another stream has: change the data or the rule, and abort this operation",
 					c.GetStreamType(), c.GetStreamId(), c.GetNamespace())
 			} else if err != nil {
-				return err
-			}
-		}
-		for _, c := range r.GetRows() {
-			list := c.GetRow().GetList()
-			if !slices.Contains(op.GetNamespaces(), list) || !slices.Contains(op.GetClaimingTypes(), c.GetStreamType()) {
-				return invalid("the operation %q does not rebuild the list %q for the stream type %q", op.GetId(), list, c.GetStreamType())
-			}
-			row := proto.CloneOf(c.GetRow())
-			row.SetList(cellatomic.StoredNamespace(list, op.GetNumber()))
-			row.SetStreamIndex(0)
-			if err := tx.Claim(v.CommitAtomicRequest_builder{
-				Decisions: []*v.CommitDecisionRequest{v.CommitDecisionRequest_builder{StreamType: c.GetStreamType(), StreamId: c.GetStreamId()}.Build()},
-				Rows:      []*v.RowChange{row},
-			}.Build()); err != nil {
 				return err
 			}
 		}
@@ -720,7 +712,14 @@ func (s *Service) end(ctx context.Context, at *v.EmissionStage, last v.EmissionO
 			if err := giveUp(tx, moves, active, contract, op.GetNumber()); err != nil {
 				return err
 			}
-			next.SetContractId(op.GetContractId())
+			// The lists can have changed since the operation began.
+			contract.SetLists(active.GetLists())
+			contract.SetListNumber(active.GetListNumber())
+			id, err := keep(tx, contract)
+			if err != nil {
+				return err
+			}
+			next.SetContractId(id)
 			for _, ns := range op.GetNamespaces() {
 				drop = append(drop, cellatomic.StoredNamespace(ns, generationOf(active, ns)))
 			}

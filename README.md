@@ -32,6 +32,11 @@ You can also pass a Cell directly to `urdr.New` or connect over HTTP.
   `(shard, seq)`. Writes, Views, Actions and
   relays share one database across App instances.
 - **[Storage over HTTP](docs/API.md#independent-storage-service)**. Serve a Cell with `cluster.Handler` and connect with `urdr.Connect`.
+- **[Lists](docs/API.md#lists)**: `NewList` keeps a row for each stream, and
+  `By` finds and sorts the rows by their values. The Cell changes them in the
+  transaction that stores the events, so a page has every command that
+  returned. There is no table, no View and no token to wait for. Another version
+  of a list gets its rows while commands go on.
 - **Application-owned read models**: use `Observe` or `ObserveBatch` on
   a View. The application chooses its database, schema and indexes.
   Deduplicate by `Delivery.Position` and acknowledge after committing.
@@ -130,9 +135,16 @@ urdr.ObserveBatch(totals, carts, index.apply)
 The example restores its index on startup. A separate Action logs a
 notification for each addition. A retry can repeat the log with the same key.
 For a shared durable index, see the [load application](tests/load/target/server.go).
-It commits receipts and increments together in a separate database. The
-[orders example](examples/orders/orders.go) keeps an order list in a second
-database and proves that it is up to date before reading it.
+It commits receipts and increments together in a separate database.
+
+An order list by customer needs none of this. A `List` has the row of each
+stream as its last command left it, as in the
+[orders example](examples/orders/orders.go):
+
+```go
+list := urdr.NewList(orders, "orders", Order.Row)
+byEmail := urdr.By(list, "email", (*shopv1.Order).GetEmail)
+```
 
 ## Starting an application
 

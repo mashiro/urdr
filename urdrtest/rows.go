@@ -8,6 +8,7 @@ import (
 
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/cellatomic"
+	"github.com/mashiro/urdr/internal/emission"
 	"github.com/mashiro/urdr/store"
 )
 
@@ -18,15 +19,42 @@ type rowKey struct {
 }
 
 // applyRows replaces what each list has of the streams.
-func (c *Cluster) applyRows(r *v.CommitAtomicRequest) {
+func (c *Cluster) applyRows(r *v.CommitAtomicRequest, outdated []emission.Outdated) {
 	for _, row := range r.GetRows() {
-		k := rowKey{row.GetList(), cellatomic.Ref(r.GetDecisions()[row.GetStreamIndex()])}
-		if len(row.GetKeys()) == 0 {
-			delete(c.rows, k)
-		} else {
-			c.rows[k] = row
-		}
+		c.putRow(rowKey{row.GetList(), cellatomic.Ref(r.GetDecisions()[row.GetStreamIndex()])}, row)
 	}
+	for _, o := range outdated {
+		c.outdated[rowKey{o.List, cellatomic.Ref(r.GetDecisions()[o.Stream])}] = true
+	}
+}
+
+func (c *Cluster) putRow(k rowKey, row *v.RowChange) {
+	delete(c.outdated, k)
+	if len(row.GetKeys()) == 0 {
+		delete(c.rows, k)
+	} else {
+		c.rows[k] = row
+	}
+}
+
+func (tx *emissionTx) StoreRow(ref store.StreamRef, version uint64, row *v.RowChange, mark bool) error {
+	k, now := rowKey{row.GetList(), ref}, uint64(len(tx.c.streams[ref]))
+	switch {
+	case now == 0:
+		tx.rows = append(tx.rows, func() { tx.c.putRow(k, new(v.RowChange)) })
+	case now == version:
+		tx.rows = append(tx.rows, func() { tx.c.putRow(k, row) })
+	case mark:
+		tx.rows = append(tx.rows, func() { tx.c.outdated[k] = true })
+	}
+	return nil
+}
+
+func (e emissions) DropRows(ctx context.Context, list string) (bool, error) {
+	return false, e.Update(ctx, func(emission.Tx) error {
+		e.c.dropRows(func(k rowKey) bool { return k.list == list })
+		return nil
+	})
 }
 
 // ListRows returns a page of a list.
@@ -46,7 +74,7 @@ func (c *Cluster) ListRows(ctx context.Context, r *v.ListRowsRequest) (*v.ListRo
 	if err != nil {
 		return nil, err
 	}
-	list, err := contract.StoredList(r.GetList(), r.GetVersion())
+	typ, list, err := contract.List(r.GetList(), r.GetVersion())
 	if err != nil {
 		return nil, err
 	}
@@ -71,6 +99,18 @@ func (c *Cluster) ListRows(ctx context.Context, r *v.ListRowsRequest) (*v.ListRo
 	}
 	slices.SortFunc(rows, compare)
 	page := cellatomic.RowPage{Limit: limit}
+	var outdated []string
+	for k := range c.outdated {
+		if k.list == list {
+			outdated = append(outdated, k.ref.ID)
+		}
+	}
+	slices.Sort(outdated)
+	for _, id := range outdated {
+		if !page.AddOutdated(id, uint64(len(c.streams[store.StreamRef{Type: typ, ID: id}]))) {
+			return &page.Out, nil
+		}
+	}
 	for _, row := range rows {
 		if !page.Add(row.GetSort(), row.GetStreamId(), slices.Clone(row.GetData())) {
 			break
@@ -81,4 +121,5 @@ func (c *Cluster) ListRows(ctx context.Context, r *v.ListRowsRequest) (*v.ListRo
 
 func (c *Cluster) dropRows(of func(rowKey) bool) {
 	maps.DeleteFunc(c.rows, func(k rowKey, _ *v.RowChange) bool { return of(k) })
+	maps.DeleteFunc(c.outdated, func(k rowKey, _ bool) bool { return of(k) })
 }

@@ -22,12 +22,16 @@ const (
 	// MaxRowCopies limits what one transaction writes to lists. Each index has a
 	// copy of the row.
 	MaxRowCopies = 4 << 20
+	// MaxOutdated limits the outdated rows beside a page.
+	MaxOutdated = 256
 )
 
 // ValidRowValue checks a value to find or sort rows by. It can be empty.
 func ValidRowValue(s string) bool {
 	return len(s) <= 512 && !strings.ContainsRune(s, 0) && utf8.ValidString(s)
 }
+
+func validVersion(s string) bool { return s == "" || ValidName(s) }
 
 // ValidIndex checks the name of an index. The empty one has the whole list.
 func ValidIndex(s string) bool { return s == "" || ValidName(s) && len(s) <= 255 }
@@ -43,7 +47,7 @@ func RowLimit() error {
 // CheckRow validates the row of one stream.
 func CheckRow(r *v.RowChange) error {
 	n := len(r.GetIndexes())
-	if !ValidNamespace(r.GetList()) || n == 0 || n > MaxIndexes || len(r.GetKeys()) > n {
+	if !ValidNamespace(r.GetList()) || !validVersion(r.GetVersion()) || n == 0 || n > MaxIndexes || len(r.GetKeys()) > n {
 		return invalid()
 	}
 	if len(r.GetData()) > MaxRow {
@@ -77,7 +81,7 @@ func RowKey(r *v.RowChange, index string) *v.RowKey {
 
 // CheckList validates a request for a page and returns its size.
 func CheckList(r *v.ListRowsRequest) (int, error) {
-	if !ValidNamespace(r.GetList()) || !ValidIndex(r.GetIndex()) || !ValidRowValue(r.GetValue()) ||
+	if !ValidNamespace(r.GetList()) || !validVersion(r.GetVersion()) || !ValidIndex(r.GetIndex()) || !ValidRowValue(r.GetValue()) ||
 		r.HasAfter() && (!ValidRowValue(r.GetAfter().GetSort()) || !ValidName(r.GetAfter().GetStreamId())) || r.GetLimit() < 0 || r.GetLimit() > MaxRowPage {
 		return 0, invalid()
 	}
@@ -104,5 +108,16 @@ func (p *RowPage) Add(sort, id string, data []byte) bool {
 	}
 	p.bytes += len(data)
 	p.Out.SetRows(append(p.Out.GetRows(), v.ListedRow_builder{StreamId: id, Sort: sort, Data: data}.Build()))
+	return true
+}
+
+// AddOutdated appends the next outdated row. It returns false for the one that
+// is too many, and the page has no rows then.
+func (p *RowPage) AddOutdated(id string, version uint64) bool {
+	if len(p.Out.GetOutdated()) == MaxOutdated {
+		p.Out.SetMoreOutdated(true)
+		return false
+	}
+	p.Out.SetOutdated(append(p.Out.GetOutdated(), v.OutdatedRow_builder{StreamId: id, Version: version}.Build()))
 	return true
 }

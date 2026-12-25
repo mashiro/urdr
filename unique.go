@@ -72,9 +72,6 @@ func NewUnique(app *App, namespace string) *Unique {
 	if app.uniques[namespace] {
 		panic(fmt.Sprintf("urdr: unique namespace %q is already registered", namespace))
 	}
-	if app.lists[namespace] {
-		panic(fmt.Sprintf("urdr: %q is the name of a list: a unique namespace needs a name of its own", namespace))
-	}
 	app.uniques[namespace] = true
 	return &Unique{app: app, namespace: namespace}
 }

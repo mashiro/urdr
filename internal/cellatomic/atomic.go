@@ -126,12 +126,12 @@ func Validate(req *v.CommitAtomicRequest) error {
 		}
 	}
 	type target struct {
-		stream uint32
-		list   string
+		stream        uint32
+		list, version string
 	}
 	seen, copies := map[target]bool{}, 0
 	for _, r := range req.GetRows() {
-		t := target{r.GetStreamIndex(), r.GetList()}
+		t := target{r.GetStreamIndex(), r.GetList(), r.GetVersion()}
 		if int(t.stream) >= len(ds) || len(ds[t.stream].GetEvents()) == 0 || seen[t] {
 			return invalid()
 		}

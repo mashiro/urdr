@@ -51,9 +51,6 @@ func Rules(t *v.EmissionType) string {
 	for _, c := range t.GetClaims() {
 		text(c.GetNamespace())
 		text(c.GetVersion())
-		if c.GetList() {
-			text("list")
-		}
 	}
 	return hex.EncodeToString(h.Sum(nil)[:16])
 }
@@ -135,6 +132,7 @@ func normalize(c *v.EmissionContract) {
 			cmp.Compare(a.GetStreamType(), b.GetStreamType()), cmp.Compare(a.GetSinceOperation(), b.GetSinceOperation()),
 			cmp.Compare(a.GetUntilOperation(), b.GetUntilOperation()), cmp.Compare(a.GetContractId(), b.GetContractId()))
 	})
+	slices.SortFunc(c.GetLists(), compareLists)
 	slices.SortFunc(c.GetGenerations(), func(a, b *v.ClaimGeneration) int { return cmp.Compare(a.GetNamespace(), b.GetNamespace()) })
 }
 
@@ -155,7 +153,6 @@ func Normalize(declared *v.EmissionContract) (*v.EmissionContract, error) {
 	if len(c.GetGenerations()) > 0 {
 		return nil, invalid("only the Cell numbers the generations of claims")
 	}
-	lists := map[string]bool{}
 	for i, t := range c.GetTypes() {
 		if i > 0 && c.GetTypes()[i-1].GetStreamType() == t.GetStreamType() {
 			return nil, invalid("the contract has the stream type %q twice", t.GetStreamType())
@@ -163,13 +160,9 @@ func Normalize(declared *v.EmissionContract) (*v.EmissionContract, error) {
 		if err := checkType(t); err != nil {
 			return nil, err
 		}
-		for _, rule := range t.GetClaims() {
-			ns := rule.GetNamespace()
-			if used, ok := lists[ns]; ok && (used || rule.GetList()) {
-				return nil, invalid("the list %q needs a name that no other stream type uses for a list or for unique values", ns)
-			}
-			lists[ns] = rule.GetList()
-		}
+	}
+	if err := checkLists(c); err != nil {
+		return nil, err
 	}
 	for i, r := range c.GetRequired() {
 		if i > 0 && sameWork(c.GetRequired()[i-1], r) {

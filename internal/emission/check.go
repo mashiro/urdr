@@ -3,6 +3,7 @@ package emission
 import (
 	"cmp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"connectrpc.com/connect/v2"
@@ -96,17 +97,18 @@ type Definition struct {
 	namespaces map[string]bool
 	closed     map[string]bool
 	generation map[string]uint64
-	lists      map[string]string
+	// lists has the versions that the Cell keeps for each stream type, and
+	// listsID identifies them.
+	lists   map[string][]*v.ListVersion
+	listsID map[string]string
 }
 
 type typeRules struct {
 	// governed is unset for a stream type that only the running operation adds.
-	governed bool
-	rules    string
-	cases    map[int32]string
-	claims   map[string]bool
-	// lists has the version of the rule for each list.
-	lists     map[string]string
+	governed  bool
+	rules     string
+	cases     map[int32]string
+	claims    map[string]bool
 	allClosed bool
 	closed    map[int32]bool
 	// ownerless names the work that nobody can do for a case.
@@ -116,20 +118,15 @@ type typeRules struct {
 // Compile prepares a stored version for the checks of every write.
 func Compile(state *v.EmissionState, contract *v.EmissionContract) *Definition {
 	d := &Definition{State: state, Contract: contract, types: map[string]*typeRules{},
-		namespaces: map[string]bool{}, closed: map[string]bool{}, generation: map[string]uint64{}, lists: map[string]string{}}
+		namespaces: map[string]bool{}, closed: map[string]bool{}, generation: map[string]uint64{}}
 	for _, t := range contract.GetTypes() {
-		r := &typeRules{governed: true, rules: Rules(t), cases: map[int32]string{}, claims: map[string]bool{}, lists: map[string]string{}, closed: map[int32]bool{}, ownerless: map[int32]string{}}
+		r := &typeRules{governed: true, rules: Rules(t), cases: map[int32]string{}, claims: map[string]bool{}, closed: map[int32]bool{}, ownerless: map[int32]string{}}
 		for _, c := range t.GetCases() {
 			r.cases[c.GetNumber()] = c.GetName()
 		}
 		for _, c := range t.GetClaims() {
+			r.claims[c.GetNamespace()] = true
 			d.namespaces[c.GetNamespace()] = true
-			if c.GetList() {
-				r.lists[c.GetNamespace()] = c.GetVersion()
-				d.lists[c.GetNamespace()] = c.GetVersion()
-			} else {
-				r.claims[c.GetNamespace()] = true
-			}
 		}
 		d.types[t.GetStreamType()] = r
 	}
@@ -162,6 +159,7 @@ func Compile(state *v.EmissionState, contract *v.EmissionContract) *Definition {
 	for _, g := range contract.GetGenerations() {
 		d.generation[g.GetNamespace()] = g.GetGeneration()
 	}
+	d.lists, d.listsID = byType(contract.GetLists())
 	return d
 }
 
@@ -190,15 +188,14 @@ func CheckEpoch(epoch string, ds ...*v.CommitDecisionRequest) error {
 // version. The caller proves in the same transaction that the version is the
 // one of every shard that the command touches.
 func (d *Definition) Check(epoch string, r *v.CommitAtomicRequest) error {
-	ds := r.GetDecisions()
-	for _, w := range ds {
+	for _, w := range r.GetDecisions() {
 		if err := d.CheckDecision(epoch, w); err != nil {
 			return err
 		}
 	}
 	for _, u := range r.GetUniques() {
 		ns := u.GetNamespace()
-		w := ds[u.GetStreamIndex()]
+		w := r.GetDecisions()[u.GetStreamIndex()]
 		t := d.types[w.GetStreamType()]
 		if d.closed[ns] {
 			return closed("the namespace of unique values")
@@ -207,27 +204,17 @@ func (d *Definition) Check(epoch string, r *v.CommitAtomicRequest) error {
 			return Refused("the emission contract has no claim rule of the stream type %q for this namespace", w.GetStreamType())
 		}
 	}
-	for _, c := range r.GetRows() {
-		if err := d.checkRow(ds[c.GetStreamIndex()].GetStreamType(), c.GetList()); err != nil {
-			return err
-		}
-	}
 	return nil
 }
 
-func (d *Definition) checkRow(typ, list string) error {
-	if d.closed[list] {
-		return closed("the list " + list)
+// CheckAlone is CheckDecision for a path that stores nothing but the events. It
+// returns errOutdates if the command makes rows outdated.
+func (d *Definition) CheckAlone(epoch string, r *v.CommitDecisionRequest) error {
+	if err := d.CheckDecision(epoch, r); err != nil {
+		return err
 	}
-	t := d.types[typ]
-	governed := t != nil && t.governed
-	if governed {
-		if _, ok := t.lists[list]; ok {
-			return nil
-		}
-	}
-	if governed || d.namespaces[list] {
-		return Refused("the emission contract has no rule of the stream type %q for the list %q", typ, list)
+	if len(r.GetEvents()) > 0 && !d.knows(r) {
+		return errOutdates
 	}
 	return nil
 }
@@ -265,36 +252,20 @@ func (d *Definition) CheckDecision(epoch string, r *v.CommitDecisionRequest) err
 	return nil
 }
 
-// Stored returns the request with the namespaces of the active generations.
-func (d *Definition) Stored(r *v.CommitAtomicRequest) *v.CommitAtomicRequest {
-	if !slices.ContainsFunc(r.GetUniques(), func(u *v.UniqueChange) bool { return d.generation[u.GetNamespace()] != 0 }) &&
-		!slices.ContainsFunc(r.GetRows(), func(c *v.RowChange) bool { return d.generation[c.GetList()] != 0 }) {
-		return r
+// Stored returns the request with the namespaces of the active generations and
+// where the rows are, without the lists that the contract does not have. The
+// caller records the outdated ones in the same transaction.
+func (d *Definition) Stored(r *v.CommitAtomicRequest) (*v.CommitAtomicRequest, []Outdated) {
+	uniques := r.GetUniques()
+	if slices.ContainsFunc(uniques, func(u *v.UniqueChange) bool { return d.generation[u.GetNamespace()] != 0 }) {
+		uniques = make([]*v.UniqueChange, len(uniques))
+		for i, u := range r.GetUniques() {
+			uniques[i] = proto.CloneOf(u)
+			uniques[i].SetNamespace(cellatomic.StoredNamespace(u.GetNamespace(), d.generation[u.GetNamespace()]))
+		}
 	}
-	uniques := make([]*v.UniqueChange, len(r.GetUniques()))
-	for i, u := range r.GetUniques() {
-		uniques[i] = proto.CloneOf(u)
-		uniques[i].SetNamespace(cellatomic.StoredNamespace(u.GetNamespace(), d.generation[u.GetNamespace()]))
-	}
-	rows := make([]*v.RowChange, len(r.GetRows()))
-	for i, c := range r.GetRows() {
-		rows[i] = proto.CloneOf(c)
-		rows[i].SetList(cellatomic.StoredNamespace(c.GetList(), d.generation[c.GetList()]))
-	}
-	return v.CommitAtomicRequest_builder{Decisions: r.GetDecisions(), Uniques: uniques, Rows: rows}.Build()
-}
-
-// StoredList returns where the rows of a list are. While an operation rebuilds
-// the list, these are the former ones, which no event can change meanwhile.
-func (d *Definition) StoredList(list, version string) (string, error) {
-	current, ok := d.lists[list]
-	switch {
-	case !ok:
-		return "", Refused("the emission contract does not have the list %q", list)
-	case current != version:
-		return "", Refused("the list %q has the version %q in this Cell, not %q", list, current, version)
-	}
-	return cellatomic.StoredNamespace(list, d.generation[list]), nil
+	rows, outdated := d.storedRows(r)
+	return v.CommitAtomicRequest_builder{Decisions: r.GetDecisions(), Uniques: uniques, Rows: rows}.Build(), outdated
 }
 
 // LookupNamespace returns where to look up a value of the namespace.
@@ -308,8 +279,9 @@ func (d *Definition) LookupNamespace(namespace string) (string, error) {
 // Permits returns what an App sends with its writes of each stream type.
 func Permits(epoch string, state *v.EmissionState, declared *v.EmissionContract) map[string]*v.EmissionPermit {
 	permits := map[string]*v.EmissionPermit{}
+	_, lists := byType(declared.GetLists())
 	for _, t := range declared.GetTypes() {
-		permits[t.GetStreamType()] = v.EmissionPermit_builder{SourceEpoch: epoch, Version: state.GetVersion(), Rules: Rules(t)}.Build()
+		permits[t.GetStreamType()] = v.EmissionPermit_builder{SourceEpoch: epoch, Version: state.GetVersion(), Rules: Rules(t), Lists: lists[t.GetStreamType()]}.Build()
 	}
 	return permits
 }
@@ -414,6 +386,11 @@ func Missing(active, declared *v.EmissionContract) []string {
 			if !slices.ContainsFunc(a.GetCases(), func(k *v.EmissionCase) bool { return k.GetNumber() == c.GetNumber() }) {
 				out = append(out, "the event case "+c.GetName()+" of "+t.GetStreamType())
 			}
+		}
+	}
+	for _, l := range declared.GetLists() {
+		if find(active, l.GetStreamType()) != nil && findList(active.GetLists(), l) == nil {
+			out = append(out, "the list "+l.GetList()+" in the version "+strconv.Quote(l.GetVersion()))
 		}
 	}
 	for _, r := range declared.GetRequired() {

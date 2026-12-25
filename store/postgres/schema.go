@@ -19,7 +19,7 @@ import (
 )
 
 const statementsApart = "\n;\n"
-const schemaVersion = "37"
+const schemaVersion = "38"
 
 var schemaDDL = []string{
 	`CREATE TABLE IF NOT EXISTS urdr_meta (
@@ -158,6 +158,12 @@ var schemaDDL = []string{
 		PRIMARY KEY (stream_type, stream_id, list, idx)
 	)`,
 	`CREATE INDEX IF NOT EXISTS urdr_rows_page ON urdr_rows (list, idx, value, sort, stream_id)`,
+	// The streams whose row in a list is not the one of their events.
+	`CREATE TABLE IF NOT EXISTS urdr_row_marks (
+		list      TEXT NOT NULL,
+		stream_id TEXT COLLATE "C" NOT NULL,
+		PRIMARY KEY (list, stream_id)
+	)`,
 }
 
 // Migrate creates urdr's PostgreSQL tables, persists/verifies shard_count,

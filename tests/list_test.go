@@ -3,6 +3,7 @@ package urdr_test
 import (
 	"context"
 	"fmt"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -133,59 +134,113 @@ func TestAListHasEveryCommandThatReturned(t *testing.T) {
 }
 
 // A new list, another index and another version get the rows of the stored
-// events by an operation. A former release cannot read them.
+// events while every release goes on.
 func TestAListOfStoredEvents(t *testing.T) {
 	onEveryTransport(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
 		ctx := awaitCtx(t)
+		must := func(_ any, err error) {
+			t.Helper()
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		deposit := func(r *deployment, id string, amount int64) {
+			t.Helper()
+			must(r.deposit.Execute(ctx, testv1.DepositRequest_builder{AccountId: id, Amount: amount}.Build()))
+		}
 		old := open(nil)
-		// More rows than one page of the rebuild has.
+		// More rows than one transaction stores.
 		const n = 150
 		for i := range n {
 			urdrtest.Given(t, old.app, testv1.AccountStreamType, fmt.Sprintf("%03d", i),
 				testv1.Opened_builder{Email: fmt.Sprintf("%d@a", i%50)}.AccountEvent(), testv1.Deposited_builder{Amount: int64(i)}.AccountEvent())
-		}
-		change := func(id string, r *deployment) {
-			t.Helper()
-			if err := ops.CheckEmission(ctx, r.app); connect.CodeOf(err) != connect.CodeFailedPrecondition {
-				t.Fatalf("%s needs no change: %v", id, err)
-			}
-			op, err := ops.BeginEmissionChange(ctx, r.app, id)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := op.Complete(ctx); err != nil {
-				t.Fatal(err)
-			}
 		}
 		first := open(nil)
 		list, byEmail := newAccountList(first.fixture)
 		if _, err := list.Page(ctx, "", 1); connect.CodeOf(err) != connect.CodeUnavailable {
 			t.Fatalf("a list without its rows: %v, want unavailable", err)
 		}
-		change("first", first)
+		deposit(old, "007", 1)
+		deposit(first, "057", 1)
+		// Two processes make the rows.
+		other := open(nil)
+		newAccountList(other.fixture)
+		done := make(chan error)
+		go func() { done <- ops.PrepareLists(ctx, other.app) }()
+		must(nil, ops.PrepareLists(ctx, first.app))
+		must(nil, <-done)
 		page, err := list.Page(ctx, "", 1000)
 		if err != nil || len(page.Items) != n || page.Next != "" {
 			t.Fatal(len(page.Items), page.Next, err)
 		}
-		wantPages(t, with(byEmail.Page, "7@a"), "7@a 107", "7@a 57", "7@a 7")
+		wantPages(t, with(byEmail.Page, "7@a"), "7@a 107", "7@a 58", "7@a 8")
+
+		// The former release does not know the list.
+		deposit(old, "007", 1000)
+		wantPages(t, with(byEmail.Page, "7@a"), "7@a 1008", "7@a 107", "7@a 58")
+		must(old.open.Execute(ctx, openReq("new", "7@a")))
+		must(nil, old.accounts.Delete(ctx, "107"))
+		wantPages(t, with(byEmail.Page, "7@a"), "7@a 1008", "7@a 58", "7@a 0")
 
 		second := open(nil)
-		list, byEmail = newAccountList(second.fixture)
-		large := urdr.By(list, "large", func(r *accountRow) bool { return r.GetBalance() >= 148 })
-		change("an index", second)
-		wantPages(t, with(large.Page, true), "48@a 148", "49@a 149")
+		list2, byEmail2 := newAccountList(second.fixture, urdr.WithListVersion[*accountRow]("2"))
+		large := urdr.By(list2, "large", func(r *accountRow) bool { return r.GetBalance() >= 148 })
+		must(nil, ops.PrepareLists(ctx, second.app))
+		wantPages(t, with(large.Page, true), "7@a 1008", "48@a 148", "49@a 149")
+		deposit(first, "058", 1000)
+		deposit(second, "059", 1000)
+		deposit(old, "060", 1000)
+		wantPages(t, with(large.Page, true), "7@a 1008", "8@a 1058", "9@a 1059", "10@a 1060", "48@a 148", "49@a 149")
+		wantPages(t, with(byEmail.Page, "9@a"), "9@a 1059", "9@a 109", "9@a 9")
+		wantPages(t, with(byEmail.Page, "10@a"), "10@a 1060", "10@a 110", "10@a 10")
 
-		third := open(nil)
-		_, byEmail = newAccountList(third.fixture, urdr.WithListVersion[*accountRow]("2"))
-		change("a version", third)
-		wantPages(t, with(byEmail.Page, "7@a"), "7@a 107", "7@a 57", "7@a 7")
-		if _, err := list.Page(ctx, "", 1); connect.CodeOf(err) != connect.CodeUnavailable {
-			t.Fatalf("the former version: %v, want unavailable", err)
+		// A process that still needs the former version gets it back.
+		must(nil, ops.RetireLists(ctx, second.app))
+		wantPages(t, with(byEmail2.Page, "9@a"), "9@a 1059", "9@a 109", "9@a 9")
+		if _, err := byEmail.Page(ctx, "9@a", "", 1); connect.CodeOf(err) != connect.CodeUnavailable {
+			t.Fatalf("a list that was retired: %v, want unavailable", err)
 		}
-		if _, err := third.deposit.Execute(ctx, testv1.DepositRequest_builder{AccountId: "007", Amount: 100}.Build()); err != nil {
-			t.Fatal(err)
+		deposit(first, "009", 1)
+		must(nil, ops.PrepareLists(ctx, first.app))
+		wantPages(t, with(byEmail.Page, "9@a"), "9@a 1059", "9@a 109", "9@a 10")
+		wantPages(t, with(byEmail2.Page, "9@a"), "9@a 1059", "9@a 109", "9@a 10")
+	})
+}
+
+// A running App makes the rows that nobody asks for, also when they are too many
+// for a page.
+func TestARunningAppMakesTheRows(t *testing.T) {
+	onEveryTransport(t, func(t *testing.T, open func(func(urdr.Cell) urdr.Cell) *deployment) {
+		ctx := awaitCtx(t)
+		old, r := open(nil), open(nil)
+		list, _ := newAccountList(r.fixture)
+		if _, err := list.Page(ctx, "", 1); err != nil {
+			t.Fatalf("a list of a stream type without events: %v", err)
 		}
-		wantPages(t, with(byEmail.Page, "7@a"), "7@a 107", "7@a 107", "7@a 57")
+		const n = 300
+		for i := range n {
+			urdrtest.Given(t, old.app, testv1.AccountStreamType, fmt.Sprintf("%03d", i), testv1.Opened_builder{Email: "x@a"}.AccountEvent())
+		}
+		page, err := list.Page(ctx, "", 1000)
+		if err != nil || len(page.Items) != n {
+			t.Fatal(len(page.Items), err)
+		}
+		next := open(nil)
+		later, _ := newAccountList(next.fixture, urdr.WithListVersion[*accountRow]("2"))
+		urdrtest.Run(t, next.app)
+		for {
+			page, err := later.Page(ctx, "", 1000)
+			if err == nil && len(page.Items) == n {
+				return
+			}
+			if err == nil || connect.CodeOf(err) != connect.CodeUnavailable {
+				t.Fatal(len(page.Items), err)
+			}
+			if ctx.Err() != nil {
+				t.Fatal("the App has not made the rows")
+			}
+			runtime.Gosched()
+		}
 	})
 }
 
@@ -195,7 +250,7 @@ func TestMisusingAListPanics(t *testing.T) {
 	accounts := testv1.NewAccountStream[Account](app)
 	list := urdr.NewList(accounts, "accounts", Account.Row)
 	urdr.By(list, "email", (*accountRow).GetEmail)
-	urdr.NewUnique(app, "emails")
+	urdr.NewUnique(app, "accounts") // Unique values have names of their own.
 	for name, tc := range map[string]struct {
 		fn   func()
 		want string
@@ -203,8 +258,6 @@ func TestMisusingAListPanics(t *testing.T) {
 		"the same list":           {func() { urdr.NewList(accounts, "accounts", Account.Row) }, "already registered"},
 		"no name":                 {func() { urdr.NewList(accounts, "", Account.Row) }, "invalid list name"},
 		"no row":                  {func() { urdr.NewList[Account, *testv1.AccountEvent, *accountRow](accounts, "none", nil) }, "needs a function"},
-		"a unique namespace":      {func() { urdr.NewList(accounts, "emails", Account.Row) }, "unique namespace"},
-		"a list's name":           {func() { urdr.NewUnique(app, "accounts") }, "name of a list"},
 		"the same index":          {func() { urdr.By(list, "email", (*accountRow).GetEmail) }, "already has the index"},
 		"an index without a name": {func() { urdr.By(list, "", (*accountRow).GetEmail) }, "invalid index name"},
 		"a version of an index": {func() {

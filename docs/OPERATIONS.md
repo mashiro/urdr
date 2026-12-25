@@ -854,6 +854,30 @@ plan it for a time when commands of these types may fail for a while.
    groups take no more events of a changed upcaster.
    [Rebuild](#rebuilding-a-lost-view) each tracked View of that stream type.
 
+#### Changing a list
+
+A new `urdr.List`, or another version of one, closes nothing. The Cell keeps
+the rows of both releases side by side, and each release reads its own.
+
+1. Deploy the new release next to the old one. `urdr.Run` makes the rows of the
+   stored events before it serves, so a load balancer that waits for `/readyz`
+   sends no request too early. The time depends on the number of streams of the
+   type. To do it ahead of the deployment, call `ops.PrepareLists` in a job.
+   Several processes can do it at once, and one that stops loses nothing.
+2. While both releases run, a command stores the rows of its own release and
+   records that the stream's row in the other version is outdated. A reader makes such
+   rows from the events and stores them, so its page is still exact. This
+   costs time in proportion to the streams that changed since the last read.
+3. When no process of the old release is left, call `ops.RetireLists`. It
+   removes the versions and lists that this release does not have. Until then
+   every command records an outdated row for each of them, which takes some
+   space and time. If an old process is still there, or you go back to the old
+   release, its rows are made once more, and its pages are `Unavailable` until
+   then.
+
+The Cell keeps at most four versions of a list. A fifth one replaces the
+oldest.
+
 #### Handing a View or an Action over
 
 A release that registers a View or an Action in another way takes it over with
@@ -1151,7 +1175,7 @@ evidence in a restore. Repeating a command under a new ID can repeat the work.
 Account for one permanent record per prepared decision, including rejections.
 The Cell writes it in the outcome transaction. The key is a 32-byte digest
 and the value is 41 or 49 bytes before database overhead. Shortening outcome
-retention does not remove these records. PostgreSQL schema 37 requires a
+retention does not remove these records. PostgreSQL schema 38 requires a
 new database. FoundationDB layout 45 requires a new domain and source.
 
 ### Erasing a stream from tracked Views
@@ -1264,7 +1288,7 @@ databases and backups together. Do not clear those markers.
 
 ### PostgreSQL schema version
 
-This version needs schema 37 and refuses a database of any other schema
+This version needs schema 38 and refuses a database of any other schema
 version without changing it. The positions that earlier versions stored, in
 `caused_by`, steps and failures, are written another way, and there is no
 conversion. Start with a new database. Keep the old database with the version

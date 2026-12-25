@@ -6,6 +6,7 @@ import (
 	"time"
 
 	v "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/internal/emission"
 	"github.com/mashiro/urdr/store"
 )
 
@@ -94,6 +95,17 @@ func (g *gateway) commitPacketWithContexts(ctxs []context.Context, commands []*v
 			i := liveIdx[k]
 			out[i], errs[i] = a.out, a.err
 		}
+		var wg sync.WaitGroup
+		for _, i := range liveIdx {
+			if emission.IsOutdating(errs[i]) {
+				wg.Go(func() {
+					callCtx, cancel := context.WithTimeout(ctxs[i], packetTimeout)
+					defer cancel()
+					out[i], errs[i] = g.commitOutdating(callCtx, commands[i])
+				})
+			}
+		}
+		wg.Wait()
 	} else if len(liveJobs) == 1 {
 		i := liveIdx[0]
 		callCtx, cancel := context.WithTimeout(ctxs[i], packetTimeout)

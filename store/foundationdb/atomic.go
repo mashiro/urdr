@@ -177,15 +177,14 @@ func (g *gateway) CommitAtomic(ctx context.Context, r *v.CommitAtomicRequest) (*
 			}
 			versions[i] = current + uint64(counts[i])
 		}
-		if len(r.GetUniques()) != 0 {
-			if err := g.stageClaims(tx, contract.Stored(r)); err != nil {
+		stored, outdated := contract.Stored(r)
+		if len(stored.GetUniques()) != 0 {
+			if err := g.stageClaims(tx, stored); err != nil {
 				return nil, err
 			}
 		}
-		if len(r.GetRows()) != 0 {
-			if err := g.stageRows(tx, contract.Stored(r)); err != nil {
-				return nil, err
-			}
+		if err := g.stageRows(tx, stored, outdated); err != nil {
+			return nil, err
 		}
 		if counts[0]+counts[1] > 0 {
 			future = tx.GetVersionstamp()
