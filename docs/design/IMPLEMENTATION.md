@@ -182,6 +182,9 @@ The [Quint models](../../proofs/README.md) check separate assumptions.
   [either database or both](../../tests/viewtest/erasures.go).
   [RestoreWork](../../recovery/restore_work.go) restores a branch and the
   destination's [decision](../../tests/work_evidence_test.go) before reopening.
+  [Verdicts](../../recovery/work_review.go) account for events and Actions that
+  the backup does not have. A [model](../../proofs/protocol/WorkGaps.qnt) and
+  [Cell tests](../../celltest/restore_work.go) cover them.
   Registration checks [operator skips and automatic give-ups](../../tests/action_skip_test.go)
   and [View omissions](../../tests/view_recovery_test.go) before delivery.
   The [Cell tests](../../celltest/restore.go) also exercise stale grants,

@@ -1883,25 +1883,55 @@ scope to call `ConfirmWork(ctx, ledger, source, key)`. The key is the full
 and looks up the request. It never executes it. An unknown answer, a gap
 or conflicting evidence blocks recovery.
 
+Then list what the ledger has and the backup has no place for:
+
+```go
+open, err := recovery.ReviewWork(ctx, storage, ledger)
+```
+
+| Gap | Meaning | What to do |
+| --- | --- | --- |
+| `event-lost` | The restore removed the event. No Action gets it again. | Find out what the destination did, and correct the business state if the event has to exist. A client that repeats the lost command makes a new event and a new send. |
+| `unregistered` | No Action in the backup records this processing ID in the ledger. A release that registers it later gets the event again. | Check that the processing ID belongs to the release that you will deploy. If the send is open, call `ConfirmWork` first. |
+
+Record the result for each finding:
+
+```go
+err := recovery.ReconcileWork(ctx, ledger, finding, operator, evidence)
+```
+
+The verdict is a permanent entry of the ledger. It counts only while the
+storage has that gap and the ledger has that same choice, attempt or decision.
+After a further restore the verdict still holds, and nobody has to repeat it. Another
+backup that has the event ignores it. A decision that arrives after the verdict
+needs a new one. `ReconcileWork` then fails with `Aborted`, so review again.
+
+A verdict never hides evidence. RestoreWork installs the decision or Step of an
+unregistered Action, and its first delivery finds it instead of sending. An
+open send can be closed by a verdict only if its event is lost. Check with the
+destination before you do that: a delayed request can still arrive.
+
 Call `recovery.RestoreWork(ctx, storage, epoch, operation, ledger)` while
 isolated. Keep the same operation ID for retries. The first pass checks
-the history and records a digest per key in memory. The second checks
+the history, the gaps and the outcomes, and records a digest per key in
+memory. It changes nothing if one of them is unexplained. The second checks
 those digests and installs one key per transaction. No worker can use a
 partial import. Inspect again and approve the new digest only when all
-ledgers are complete. Keep the ledger fenced until Resume finishes.
+ledgers are complete. `Reconciled` in the report counts the entries that rest
+on a verdict. Keep the ledger fenced until Resume finishes.
 
-A split may put the processing ID in a different group in the backup.
-For a settled decision or Step, recovery checks the original contract
+A replacement or split may put the processing ID in a different group in the
+backup. For a settled decision or Step, recovery checks the original contract
 in the ledger and the owner in the backup. Both must bind the same
-processing ID and stream type to that ledger. All attempts of a single
-send must belong to the same owner and contract. An attempt still pending
-in the backup must also match that owner and contract.
+processing ID and stream type to that ledger. The next owner can be the first
+to copy the last attempt and the decision, if the ledger was unavailable
+before the handover. The send still belongs to the owner and contract of its
+first attempt. An attempt still pending in the backup must match them.
 
-Keep requests, Step results and decisions private. Include the ledger in
-your retention and erasure plan. A deleted event cannot become runnable
-by importing a Step. If the event fell outside the surviving log or the
-backup cannot establish the original contract, reconcile the affected
-work separately before reopening.
+Keep requests, Step results, decisions and verdicts private. Include the ledger
+in your retention and erasure plan. A deleted event cannot become runnable by
+importing a Step. If the backup contradicts the original contract, RestoreWork
+fails. Restore another backup or keep the storage isolated.
 
 ### Reconciling fixed sends
 

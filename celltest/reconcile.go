@@ -1,6 +1,7 @@
 package celltest
 
 import (
+	"cmp"
 	"testing"
 
 	"connectrpc.com/connect/v2"
@@ -15,6 +16,8 @@ import (
 type sending struct {
 	name, contract, processingID, grant string
 	send                                *v.EffectSend
+	// attempt is the last one, if it is not the first.
+	attempt uint64
 }
 
 func startSending(t *testing.T, c urdr.Cell, name, processingID string) *sending {
@@ -78,7 +81,7 @@ func (s *sending) finish(t *testing.T, c urdr.Cell, want *v.Decision) {
 	}
 	id := d.GetGrant().GetGrantId()
 	out, err := c.RecordEffect(t.Context(), v.RecordEffectRequest_builder{Subscriber: s.name, GrantId: id, SourceEpoch: c.Epoch(), Send: s.send}.Build())
-	if err != nil || out.GetStarted() || out.GetRecord().GetAttempt() != 1 || !proto.Equal(out.GetRecord().GetDecision(), want) {
+	if err != nil || out.GetStarted() || out.GetRecord().GetAttempt() != cmp.Or(s.attempt, 1) || !proto.Equal(out.GetRecord().GetDecision(), want) {
 		t.Fatalf("the owner read %v, %v, want the recorded decision", out, err)
 	}
 	if _, err := c.Ack(t.Context(), v.AckRequest_builder{Subscriber: s.name, GrantId: id}.Build()); err != nil {
