@@ -292,17 +292,9 @@ func (d memoryRecovery) getWork(j int, key string) (*v.StateEntry, error) {
 	return d.state[int32(j)][key], nil
 }
 
-func (d memoryRecovery) RestorePage(ctx context.Context, page recovery.WorkPage) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	if !d.isolated {
-		return restore.NotIsolated()
-	}
+func (d memoryRecovery) isolatedWork() cellstate.IsolatedWork {
 	c := d.bind()
-	change, err := cellstate.RepairWork(page, d.source, c.Epoch(), d.getWork, (&emissionTx{c: c}).Owner, func(pos string) (int, string, error) {
+	return cellstate.IsolatedWork{Log: c.log, State: d.getWork, Owner: (&emissionTx{c: c}).Owner, Event: func(pos string) (int, string, error) {
 		j, n, err := c.place(pos)
 		if err != nil {
 			return 0, "", err
@@ -315,7 +307,31 @@ func (d memoryRecovery) RestorePage(ctx context.Context, page recovery.WorkPage)
 			return j, "", nil
 		}
 		return j, rec.GetStreamType(), nil
-	})
+	}}
+}
+
+func (d memoryRecovery) CheckWork(ctx context.Context, w recovery.ActionWork) (recovery.WorkGap, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if !d.isolated {
+		return "", restore.NotIsolated()
+	}
+	return d.isolatedWork().CheckWork(w)
+}
+
+func (d memoryRecovery) RestorePage(ctx context.Context, page recovery.WorkPage) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if !d.isolated {
+		return restore.NotIsolated()
+	}
+	change, err := d.isolatedWork().RepairWork(page)
 	if err != nil || change == nil {
 		return err
 	}

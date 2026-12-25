@@ -218,6 +218,7 @@ func restoreActionWork(t *testing.T, moved bool) {
 	}
 }
 
+// movedAttempt has a decision that the next owner copied first.
 type movedAttempt struct{ recovery.WorkLedger }
 
 func (m movedAttempt) VisitWork(ctx context.Context, visit func(recovery.ActionWork) error) error {
@@ -298,8 +299,8 @@ func TestConfirmActionWork(t *testing.T) {
 		if _, err := remote.ConfirmWork(ctx, ledger, attempt.Source, attempt.Key); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := recovery.FindWork(ctx, movedAttempt{ledger}, attempt.Source, attempt.Key); connect.CodeOf(err) != connect.CodeDataLoss {
-			t.Fatalf("unresolved attempt crossed a move: %v", err)
+		if w, err := recovery.FindWork(ctx, movedAttempt{ledger}, attempt.Source, attempt.Key); err != nil || w.Subscriber != "former" || !w.Effect.HasDecision() {
+			t.Fatalf("the decision left the owner of its attempt: %q, %v", w.Subscriber, err)
 		}
 		if err := restore(); err != nil {
 			t.Fatal(err)
@@ -319,5 +320,158 @@ func TestConfirmActionWork(t *testing.T) {
 	defer func() { _ = current.Close() }()
 	if calls.calls.Load() != 1 || calls.lookups.Load() != 1 || accountBalance(t, dst.cell, "target") != 7 {
 		t.Fatalf("sent %d looked up %d", calls.calls.Load(), calls.lookups.Load())
+	}
+}
+
+// decisionOutage fails the copy of a decision while it is down.
+type decisionOutage struct {
+	recovery.WorkDirectory
+	down *atomic.Bool
+}
+
+func (d decisionOutage) RecordWork(ctx context.Context, w recovery.ActionWork) error {
+	if d.down.Load() && w.Effect.HasDecision() {
+		return errNoWorkLedger
+	}
+	return d.WorkDirectory.RecordWork(ctx, w)
+}
+
+// A backup can lack an event or an Action that the ledger knows, and a later
+// owner can be the first to copy a decision. None of that may close the Cell
+// for good, and no command may be sent again.
+func TestRestoreWorkWithGaps(t *testing.T) {
+	for name, tc := range map[string]struct {
+		// What happens after the backup.
+		loseReply, event, action, release bool
+		gap                               recovery.WorkGap
+		target                            int64
+	}{
+		"lost event":                    {event: true, gap: recovery.WorkEventLost, target: 15},
+		"unregistered Action":           {action: true, gap: recovery.WorkUnregistered, target: 14},
+		"decision copied by next owner": {release: true, target: 7},
+		"attempt open in the backup":    {release: true, loseReply: true, target: 7},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ctx := awaitCtx(t)
+			cell, dst := urdrtest.NewCluster(), newFixture(t)
+			dst.migrate(t)
+			calls := &loseEffectReply{CommandServiceClient: depositEndpoint(t, dst)}
+			if !tc.loseReply {
+				calls.calls.Store(1)
+			}
+			ledger := decisionOutage{recovery.WorkDirectory(t.TempDir()), new(atomic.Bool)}
+			answers := make(chan error, 100)
+			// release is one version of the application.
+			release := func(c urdr.Cell, second, next bool) (*fixture, []*urdr.Action) {
+				src := newFixtureFor(nil, func() urdr.Cell { return c })
+				var actions []*urdr.Action
+				add := func(name string) {
+					a := urdr.NewAction(src.app, name)
+					if err := a.RecordWork(ctx, ledger); err != nil {
+						t.Fatal(err)
+					}
+					urdr.On(a, src.accounts, (*testv1.AccountEvent).GetDeposited, "pay-"+name, func(ctx context.Context, a urdr.ActionContext, e *testv1.Deposited) error {
+						_, err := trackedDeposit(calls).SendAction(ctx, a, "credit", depositReq("target", e.GetAmount()))
+						answers <- err
+						return err
+					})
+					actions = append(actions, a)
+				}
+				add("payments")
+				if second {
+					add("points")
+				}
+				if next {
+					urdr.On(actions[0], src.accounts, (*testv1.AccountEvent).GetMoneyIn, "notes", func(context.Context, urdr.ActionContext, *testv1.MoneyIn) error { return nil })
+					changeEmission(t, src.app, "next", urdr.WithReplace(actions[0]))
+				}
+				src.migrate(t)
+				return src, actions
+			}
+			fail := func(app *urdr.App) {
+				t.Helper()
+				stop := run(t, app)
+				err := answer(ctx, answers)
+				stop()
+				if err == nil {
+					t.Fatal("the send did not fail")
+				}
+			}
+			src, _ := release(cell, false, false)
+			deposit(t, src, "source", 7)
+			if tc.loseReply {
+				fail(src.app)
+			}
+			backup := cell.Backup()
+			if tc.event {
+				deposit(t, src, "source", 8)
+			}
+			if tc.action {
+				src, _ = release(cell, true, false)
+			}
+			if tc.release {
+				ledger.down.Store(true)
+				src, _ = release(cell, false, false)
+				fail(src.app)
+				ledger.down.Store(false)
+				src, _ = release(cell, false, true)
+			}
+			stop := run(t, src.app)
+			urdrtest.Settle(t, src.app)
+			stop()
+			sent := calls.calls.Load()
+
+			restored := backup()
+			s := restored.Recovery(recovery.EpochDirectory(t.TempDir()))
+			defer func() { _ = s.Close() }()
+			epoch := recovery.NewEpoch()
+			if err := s.Isolate(ctx, epoch); err != nil {
+				t.Fatal(err)
+			}
+			restore := func() error { return recovery.RestoreWork(ctx, s, epoch, "gaps", ledger) }
+			if tc.gap != "" {
+				if err := restore(); connect.CodeOf(err) != connect.CodeFailedPrecondition {
+					t.Fatalf("restored an unexplained gap: %v", err)
+				}
+				open, err := recovery.ReviewWork(ctx, s, ledger)
+				if err != nil || len(open) != 1 || open[0].Gap != tc.gap || !open[0].Work.Effect.HasDecision() {
+					t.Fatalf("review %+v, %v, want one entry with %s", open, err, tc.gap)
+				}
+				if err := recovery.ReconcileWork(ctx, ledger, open[0], "ops", "case 12"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := restore(); err != nil {
+				t.Fatal(err)
+			}
+			report, err := s.Inspect(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			a := recovery.Approval{Epoch: epoch, Operator: "test", Digest: report.Digest(), Evidence: map[recovery.Question]string{}}
+			for _, q := range report.Questions {
+				a.Evidence[q] = "checked"
+			}
+			if err := s.Resume(ctx, a); err != nil {
+				t.Fatal(err)
+			}
+			current, err := restored.Reopen()
+			if err != nil {
+				t.Fatal(err)
+			}
+			after, actions := release(current, tc.action, false)
+			for _, a := range actions {
+				if err := a.Resume(ctx); err != nil {
+					t.Fatal(err)
+				}
+			}
+			stop = run(t, after.app)
+			defer stop()
+			urdrtest.Settle(t, after.app)
+			if n, got := calls.calls.Load(), accountBalance(t, dst.cell, "target"); n != sent || got != tc.target {
+				t.Errorf("%d sends after the restore, balance %d, want none and %d", n-sent, got, tc.target)
+			}
+		})
 	}
 }

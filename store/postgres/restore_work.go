@@ -19,6 +19,36 @@ func workState(ctx context.Context, tx pgx.Tx) cellstate.WorkState {
 	}
 }
 
+func isolatedWork(ctx context.Context, tx pgx.Tx, b *binding) cellstate.IsolatedWork {
+	return cellstate.IsolatedWork{Log: b.Log, State: workState(ctx, tx), Owner: (&emissionTx{ctx: ctx, tx: tx}).Owner, Event: func(position string) (int, string, error) {
+		k, err := b.eventKey(position)
+		if err != nil {
+			return 0, "", err
+		}
+		var typ string
+		err = tx.QueryRow(ctx, "SELECT stream_type FROM urdr_events WHERE shard=$1 AND seq=$2", k.shard, int64(k.seq)).Scan(&typ)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return int(k.shard), "", nil
+		}
+		return int(k.shard), typ, err
+	}}
+}
+
+func (r recoveryStorage) CheckWork(ctx context.Context, w recovery.ActionWork) (gap recovery.WorkGap, err error) {
+	err = pgx.BeginTxFunc(ctx, r.db.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		b, meta, err := r.identity(ctx, tx)
+		if err != nil {
+			return err
+		}
+		if meta["isolated"] == "" {
+			return restore.NotIsolated()
+		}
+		gap, err = isolatedWork(ctx, tx, b).CheckWork(w)
+		return err
+	})
+	return gap, err
+}
+
 func (r recoveryStorage) RestorePage(ctx context.Context, page recovery.WorkPage) error {
 	return r.tx(ctx, func(tx pgx.Tx) error {
 		b, meta, err := r.identity(ctx, tx)
@@ -28,18 +58,7 @@ func (r recoveryStorage) RestorePage(ctx context.Context, page recovery.WorkPage
 		if meta["isolated"] == "" {
 			return restore.NotIsolated()
 		}
-		change, err := cellstate.RepairWork(page, b.source, b.Epoch(), workState(ctx, tx), (&emissionTx{ctx: ctx, tx: tx}).Owner, func(position string) (int, string, error) {
-			k, err := b.eventKey(position)
-			if err != nil {
-				return 0, "", err
-			}
-			var typ string
-			err = tx.QueryRow(ctx, "SELECT stream_type FROM urdr_events WHERE shard=$1 AND seq=$2", k.shard, int64(k.seq)).Scan(&typ)
-			if errors.Is(err, pgx.ErrNoRows) {
-				return int(k.shard), "", nil
-			}
-			return int(k.shard), typ, err
-		})
+		change, err := isolatedWork(ctx, tx, b).RepairWork(page)
 		if err != nil || change == nil {
 			return err
 		}

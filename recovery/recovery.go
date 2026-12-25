@@ -60,6 +60,9 @@ type Storage interface {
 	// Timers visits what an isolated storage holds about scheduled commands, for
 	// ReviewTimers.
 	Timers(ctx context.Context, visit func(CellTimer) error) error
+	// CheckWork finds out whether the isolated storage has a place for an entry
+	// of a WorkLedger, and changes nothing. The gap is empty if it has one.
+	CheckWork(context.Context, ActionWork) (WorkGap, error)
 	// RestorePage applies one page prepared by RestoreWork during isolation.
 	RestorePage(context.Context, WorkPage) error
 	// Resume lets Cells open the storage again. It inspects the storage once

@@ -24,11 +24,16 @@ type ActionWork struct {
 	Ledger, Source, Subscriber, Contract, Key string
 	Step                                      *v.ActionStep
 	Effect                                    *v.EffectRecord
+	// Verdict is set on the entries of ReconcileWork. Such an entry repeats
+	// the last choice, attempt or decision that the operator knew.
+	Verdict *WorkVerdict
 }
 
 // WorkLedger must retain each fact outside the backup, durably and without
 // replacement. During recovery, fence writers and visit in stable order.
-// Group entries by key, in ascending attempt order with the decision last.
+// Group entries by key, in ascending attempt order with the decision after
+// the attempts and the verdicts last. A key can have a verdict for each gap
+// and each fact.
 type WorkLedger interface {
 	Identity(context.Context) (string, error)
 	RecordWork(context.Context, ActionWork) error
@@ -49,6 +54,7 @@ type workFile struct {
 	Ledger, Source, Subscriber, Contract, Key string
 	Step                                      bool
 	Data                                      []byte
+	Verdict                                   *WorkVerdict `json:",omitempty"`
 }
 
 func invalidWork() error {
@@ -80,6 +86,13 @@ func (w ActionWork) file() (string, workFile, error) {
 	if err != nil || p.Source != w.Source {
 		return "", workFile{}, invalidWork()
 	}
+	if w.Verdict != nil {
+		if !w.Verdict.valid() {
+			return "", workFile{}, invalidWork()
+		}
+		// The names of a directory are sorted, and these come last.
+		suffix = fmt.Sprintf("verdict-%s-%s", w.Verdict.Gap, suffix)
+	}
 	raw, err := (proto.MarshalOptions{Deterministic: true}).Marshal(message)
 	if err != nil {
 		return "", workFile{}, err
@@ -89,11 +102,11 @@ func (w ActionWork) file() (string, workFile, error) {
 	if err != nil {
 		return "", workFile{}, err
 	}
-	return name, workFile{Group: group, Ledger: w.Ledger, Source: w.Source, Subscriber: w.Subscriber, Contract: w.Contract, Key: w.Key, Step: w.Step != nil, Data: raw}, nil
+	return name, workFile{Group: group, Ledger: w.Ledger, Source: w.Source, Subscriber: w.Subscriber, Contract: w.Contract, Key: w.Key, Step: w.Step != nil, Data: raw, Verdict: w.Verdict}, nil
 }
 
 func (f workFile) decode(name string) (ActionWork, error) {
-	w := ActionWork{Group: new(v.GroupContract), Ledger: f.Ledger, Source: f.Source, Subscriber: f.Subscriber, Contract: f.Contract, Key: f.Key}
+	w := ActionWork{Group: new(v.GroupContract), Ledger: f.Ledger, Source: f.Source, Subscriber: f.Subscriber, Contract: f.Contract, Key: f.Key, Verdict: f.Verdict}
 	var message proto.Message
 	if f.Step {
 		w.Step = new(v.ActionStep)
@@ -145,11 +158,15 @@ func (d WorkDirectory) RecordWork(ctx context.Context, w ActionWork) error {
 		if !ok || old.Key != f.Key || old.Source != f.Source || old.Ledger != f.Ledger || old.Step != f.Step || !bytes.Equal(old.Data, f.Data) {
 			return invalidWork()
 		}
+		if w.Verdict != nil && *old.Verdict != *w.Verdict {
+			return connect.NewError(connect.CodeAlreadyExists, "the Action work ledger already has another verdict about this entry")
+		}
 		return nil
 	})
 }
 
-// VisitWork reads attempts in order within each key and the decision last.
+// VisitWork reads the attempts of each key in order, then its decision and
+// its verdicts.
 func (d WorkDirectory) VisitWork(ctx context.Context, visit func(ActionWork) error) error {
 	return withLedger(ctx, string(d), func(root *os.Root) error {
 		entries, err := fs.ReadDir(root.FS(), ".")

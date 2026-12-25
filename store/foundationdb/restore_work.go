@@ -22,42 +22,66 @@ func (g *gateway) workState(tx fdb.ReadTransaction) cellstate.WorkState {
 	}
 }
 
+func (g *gateway) isolatedWork(tx fdb.ReadTransaction, owner func(string) (string, error)) cellstate.IsolatedWork {
+	return cellstate.IsolatedWork{Log: g.log, State: g.workState(tx), Owner: owner, Event: func(pos string) (int, string, error) {
+		j, stamp, err := g.place(pos)
+		if err != nil {
+			return 0, "", err
+		}
+		key := g.key(j, "log", stamp)
+		raw := tx.Get(key).MustGet()
+		if raw == nil {
+			return 0, "", connect.NewError(connect.CodeDataLoss, "missing event for Action work")
+		}
+		rec := new(v.ClusterRecord)
+		if _, err := g.decodeLogRow(j, g.key(j, "log"), fdb.KeyValue{Key: key, Value: raw}, rec); err != nil {
+			return 0, "", err
+		}
+		if !rec.HasEvent() || string(tx.Get(g.streamKey("head", streamRef(rec))).MustGet()) == deletedHead {
+			return j, "", nil
+		}
+		return j, rec.GetStreamType(), nil
+	}}
+}
+
+// isolated checks that the storage is still in the epoch that r.bind read.
+func (g *gateway) isolated(tx fdb.ReadTransaction, b *bound) error {
+	now, err := g.identity(tx)
+	if err == nil && (now.id.state != domainIsolated || now.id.epoch != b.id.epoch) {
+		return restore.NotIsolated()
+	}
+	return err
+}
+
+func (r recoveryStorage) CheckWork(ctx context.Context, w recovery.ActionWork) (recovery.WorkGap, error) {
+	g, b, err := r.bind(ctx)
+	if err != nil {
+		return "", err
+	}
+	gap, err := run(ctx, g.db.ReadTransact, func(tx fdb.ReadTransaction) (*recovery.WorkGap, error) {
+		if err := g.isolated(tx, b); err != nil {
+			return nil, err
+		}
+		gap, err := g.isolatedWork(tx, func(id string) (string, error) { return g.processor(tx, id), nil }).CheckWork(w)
+		return &gap, err
+	})
+	if err != nil {
+		return "", err
+	}
+	return *gap, nil
+}
+
 func (r recoveryStorage) RestorePage(ctx context.Context, page recovery.WorkPage) error {
 	g, b, err := r.bind(ctx)
 	if err != nil {
 		return err
 	}
-	if b.id.state != domainIsolated {
-		return restore.NotIsolated()
-	}
 	_, err = mutate(ctx, g, func(tx fdb.Transaction) (*struct{}, error) {
-		now, err := g.identity(tx)
-		if err != nil {
+		if err := g.isolated(tx, b); err != nil {
 			return nil, err
 		}
-		if now.id.state != domainIsolated || now.id.epoch != b.id.epoch {
-			return nil, restore.NotIsolated()
-		}
 		get := g.workState(tx)
-		change, err := cellstate.RepairWork(page, g.source, b.id.epoch, get, (&emissionTx{g: g, tx: tx}).Owner, func(pos string) (int, string, error) {
-			j, stamp, err := g.place(pos)
-			if err != nil {
-				return 0, "", err
-			}
-			key := g.key(j, "log", stamp)
-			raw := tx.Get(key).MustGet()
-			if raw == nil {
-				return 0, "", connect.NewError(connect.CodeDataLoss, "missing event for Action work")
-			}
-			rec := new(v.ClusterRecord)
-			if _, err := g.decodeLogRow(j, g.key(j, "log"), fdb.KeyValue{Key: key, Value: raw}, rec); err != nil {
-				return 0, "", err
-			}
-			if !rec.HasEvent() || string(tx.Get(g.streamKey("head", streamRef(rec))).MustGet()) == deletedHead {
-				return j, "", nil
-			}
-			return j, rec.GetStreamType(), nil
-		})
+		change, err := g.isolatedWork(tx, (&emissionTx{g: g, tx: tx}).Owner).RepairWork(page)
 		if err != nil || change == nil {
 			return &struct{}{}, err
 		}

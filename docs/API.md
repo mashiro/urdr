@@ -1844,9 +1844,11 @@ ledger stops processing at that point. A Step function that writes to
 another system still needs its own idempotency key.
 
 During isolation, `bank.ConfirmWork(ctx, ledger, source, key)` can retrieve
-a lost reply from the original destination. Use
-`recovery.RestoreWork(ctx, storage, epoch, operation, ledger)` to restore
-the original choices and decisions. See [the recovery procedure](OPERATIONS.md#restore-action-work-from-a-ledger).
+a lost reply from the original destination. `recovery.ReviewWork` lists the
+entries whose event or Action the backup does not have, and
+`recovery.ReconcileWork` records in the ledger how an operator accounted for
+each. Use `recovery.RestoreWork(ctx, storage, epoch, operation, ledger)` to
+restore the original choices and decisions. See [the recovery procedure](OPERATIONS.md#restore-action-work-from-a-ledger).
 
 While the Action is paused or frozen for a handover, an operator can
 record the destination's decision for a row.

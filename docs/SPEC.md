@@ -614,6 +614,13 @@ release wait in the same way before activation.
   ledger to a digest of the evidence. Resume requires a complete import for
   each ledger in the surviving contracts. Operators must establish that
   the ledger covers the rollback interval and that writers have stopped.
+  A send keeps the owner and contract of its first attempt, also if the owner
+  after a handover copies its decision. An entry whose event the restore
+  removed, or whose Action the backup does not have, stops the import until an
+  operator records a verdict in the ledger. The storage confirms that gap in
+  the transaction that uses the verdict. While the backup has the event, an open
+  send also needs its decision, and the import installs the decision or Step
+  for whichever release registers the processing ID.
 
 - **Fixed Action sends** (`OnSend`) have no record before the send and none
   after a success. The registration fixes the destinations and their contracts,

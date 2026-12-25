@@ -2,11 +2,13 @@ package cellstate
 
 import (
 	"math"
+	"slices"
 
 	"connectrpc.com/connect/v2"
 	"google.golang.org/protobuf/proto"
 
 	v "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/internal/logposition"
 	"github.com/mashiro/urdr/recovery"
 )
 
@@ -39,7 +41,7 @@ func InspectWork(report *recovery.Report, name string, entry *v.StateEntry, get 
 		if err := Decode(mark, &review); err != nil {
 			return err
 		}
-		if review.Epoch != report.Epoch || review.Ledger != ledger || review.Done < 0 || review.Done > review.Count || review.Digest == "" {
+		if review.Epoch != report.Epoch || review.Ledger != ledger || review.Done < 0 || review.Done > review.Count || review.Reconciled < 0 || review.Reconciled > review.Done || review.Digest == "" {
 			return damagedEffects()
 		}
 	}
@@ -67,15 +69,97 @@ func workConflict() error {
 	return connect.NewError(connect.CodeFailedPrecondition, "Action work conflicts with the isolated backup")
 }
 
+// IsolatedWork reads what one transaction needs to place an entry of a ledger.
+type IsolatedWork struct {
+	Log   logposition.Log
+	State WorkState
+	// Owner returns the subscriber that has a processing ID, or "".
+	Owner func(processingID string) (string, error)
+	// Event returns the shard and stream type of a retained event. One that
+	// was deleted in the backup has an empty stream type.
+	Event func(position string) (int, string, error)
+}
+
+// workPlace is where the backup has room for an entry.
+type workPlace struct {
+	gap recovery.WorkGap
+	// shard and stream are those of the event, unless it is lost.
+	shard  int
+	stream string
+	// owner and contract are those of the backup, unless it has none.
+	owner    string
+	contract *v.GroupContract
+}
+
+func (c IsolatedWork) place(w recovery.ActionWork) (at workPlace, err error) {
+	req := v.RecordEffectRequest_builder{Subscriber: w.Subscriber, SourceEpoch: c.Log.Epoch(), GrantId: "recovery", Step: w.Step, Send: w.Effect.GetSend(), Decision: w.Effect.GetDecision()}.Build()
+	id := w.Effect.GetSend().GetProcessingId()
+	if w.Step != nil {
+		id = w.Step.GetProcessingId()
+	}
+	if CheckEffect(req) != nil || ActionKey(req) != w.Key || ContractID(w.Group) != w.Contract || w.Group.GetWorkLedger() != w.Ledger ||
+		!slices.ContainsFunc(w.Group.GetHandlers(), func(h *v.GroupHandler) bool { return h.GetProcessingId() == id }) {
+		return at, workConflict()
+	}
+	lost, err := c.Log.Lost(w.Position())
+	if err != nil {
+		return at, err
+	}
+	if lost {
+		at.gap = recovery.WorkEventLost
+		return at, nil
+	}
+	if at.shard, at.stream, err = c.Event(w.Position()); err != nil || at.stream == "" {
+		return at, err
+	}
+	// A split can put the processing ID in a different group on either
+	// side of the backup. Check both contracts against the same event and
+	// ledger. An unresolved attempt cannot cross a handover.
+	if !Processes(w.Group, id, at.stream) {
+		return at, workConflict()
+	}
+	if at.owner, err = c.Owner(id); err != nil {
+		return at, err
+	}
+	if at.owner == "" {
+		at.gap = recovery.WorkUnregistered
+		return at, nil
+	}
+	saved, err := c.State(0, ContractKey(at.owner))
+	if err != nil {
+		return at, err
+	}
+	if at.contract, err = readContract(at.owner, saved); err != nil {
+		return at, err
+	}
+	if !Processes(at.contract, id, at.stream) {
+		return at, workConflict()
+	}
+	switch at.contract.GetWorkLedger() {
+	case w.Ledger:
+	case "": // The Action began to record its work after the backup.
+		at.gap = recovery.WorkUnregistered
+	default:
+		return at, workConflict()
+	}
+	return at, nil
+}
+
+// CheckWork tells which gap the backup has for an entry.
+func (c IsolatedWork) CheckWork(w recovery.ActionWork) (recovery.WorkGap, error) {
+	at, err := c.place(w)
+	return at.gap, err
+}
+
 // RepairWork validates one page against the history, owner and previous pages.
-// An event deleted in the backup has an empty stream type.
-func RepairWork(page recovery.WorkPage, source, epoch string, get WorkState, owner func(string) (string, error), event func(string) (int, string, error)) (*WorkRepair, error) {
+func (c IsolatedWork) RepairWork(page recovery.WorkPage) (*WorkRepair, error) {
 	src, next := page.Review()
-	if src != source || next.Epoch != epoch || next.Operation == "" {
+	epoch := c.Log.Epoch()
+	if src != c.Log.PositionInfo().GetSource() || next.Epoch != epoch || next.Operation == "" {
 		return nil, workConflict()
 	}
 	key := reviewKey(epoch, next.Ledger)
-	mark, err := get(0, key)
+	mark, err := c.State(0, key)
 	if err != nil {
 		return nil, err
 	}
@@ -84,8 +168,8 @@ func RepairWork(page recovery.WorkPage, source, epoch string, get WorkState, own
 		if err := Decode(mark, &last); err != nil {
 			return nil, err
 		}
-		done := last.Done
-		last.Done = next.Done
+		done, reconciled := last.Done, last.Reconciled
+		last.Done, last.Reconciled = next.Done, 0
 		if last != next {
 			return nil, workConflict()
 		}
@@ -95,56 +179,32 @@ func RepairWork(page recovery.WorkPage, source, epoch string, get WorkState, own
 		if done+1 != next.Done {
 			return nil, workConflict()
 		}
+		next.Reconciled = reconciled
 	} else if next.Done > 1 {
 		return nil, workConflict()
 	}
-	change := &WorkRepair{Progress: v.StateEntry_builder{Key: key, Version: mark.GetVersion() + 1, Value: Put(key, next, Any).GetValue()}.Build()}
-	if next.Count == 0 {
-		return change, nil
-	}
+	var at workPlace
 	w := page.Entry()
-	step, record := w.Step, w.Effect
-	req := v.RecordEffectRequest_builder{Subscriber: w.Subscriber, SourceEpoch: epoch, GrantId: "recovery", Step: step, Send: record.GetSend(), Decision: record.GetDecision()}.Build()
-	if CheckEffect(req) != nil || ActionKey(req) != w.Key || w.Ledger != next.Ledger {
-		return nil, workConflict()
+	if next.Count > 0 {
+		if w.Ledger != next.Ledger {
+			return nil, workConflict()
+		}
+		if at, err = c.place(w); err != nil {
+			return nil, err
+		}
+		if at.gap != "" {
+			if !page.Reconciled(at.gap) {
+				return nil, workConflict()
+			}
+			next.Reconciled++
+		}
 	}
-	j, stream, err := event(w.Position())
-	if err != nil {
-		return nil, err
-	}
-	if stream == "" {
+	change := &WorkRepair{Shard: at.shard, Progress: v.StateEntry_builder{Key: key, Version: mark.GetVersion() + 1, Value: Put(key, next, Any).GetValue()}.Build()}
+	if at.stream == "" {
 		return change, nil
 	}
-	change.Shard = j
-	// A split can put the processing ID in a different group on either
-	// side of the backup. Check both contracts against the same event and
-	// ledger. An unresolved attempt cannot cross a handover.
-	id := record.GetSend().GetProcessingId()
-	if step != nil {
-		id = step.GetProcessingId()
-	}
-	if ContractID(w.Group) != w.Contract || w.Group.GetWorkLedger() != w.Ledger || !Processes(w.Group, id, stream) {
-		return nil, workConflict()
-	}
-	name, err := owner(id)
-	if err != nil {
-		return nil, err
-	}
-	if name == "" {
-		return nil, workConflict()
-	}
-	saved, err := get(0, ContractKey(name))
-	if err != nil {
-		return nil, err
-	}
-	g, err := readContract(name, saved)
-	if err != nil {
-		return nil, err
-	}
-	if g.GetWorkLedger() != w.Ledger || !Processes(g, id, stream) {
-		return nil, workConflict()
-	}
-	old, err := get(j, w.Key)
+	step, record := w.Step, w.Effect
+	old, err := c.State(at.shard, w.Key)
 	if err != nil {
 		return nil, err
 	}
@@ -167,13 +227,13 @@ func RepairWork(page recovery.WorkPage, source, epoch string, get WorkState, own
 		if err != nil {
 			return nil, err
 		}
-		open, err := get(j, SendMarker(record.GetSend()))
+		open, err := c.State(at.shard, SendMarker(record.GetSend()))
 		if err != nil {
 			return nil, err
 		}
 		if prior != nil && !prior.HasDecision() {
 			var pending outstanding
-			if name != w.Subscriber || ContractID(g) != w.Contract || !proto.Equal(prior.GetSend(), record.GetSend()) || prior.GetAttempt() > record.GetAttempt() ||
+			if at.owner != w.Subscriber || ContractID(at.contract) != w.Contract || !proto.Equal(prior.GetSend(), record.GetSend()) || prior.GetAttempt() > record.GetAttempt() ||
 				Decode(open, &pending) != nil || pending.Subscriber != w.Subscriber || pending.Attempt != prior.GetAttempt() {
 				return nil, workConflict()
 			}

@@ -501,7 +501,12 @@ func (t *emissionTx) limit(names []string, at func(shard int) ([]byte, error)) e
 }
 
 func (t *emissionTx) Owner(id string) (string, error) {
-	return string(t.tx.Get(t.g.key(0, "processor", id)).MustGet()), nil
+	return t.g.processor(t.tx, id), nil
+}
+
+// processor returns the subscriber that has a processing ID, or "".
+func (g *gateway) processor(tx fdb.ReadTransaction, id string) string {
+	return string(tx.Get(g.key(0, "processor", id)).MustGet())
 }
 
 func (t *emissionTx) SetOwner(id, name string) error {

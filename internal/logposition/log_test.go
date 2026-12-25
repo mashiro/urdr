@@ -357,3 +357,31 @@ func TestDescriptionCarriesTheHistory(t *testing.T) {
 		}
 	}
 }
+
+func TestLostEvents(t *testing.T) {
+	// The second restore kept nothing of the second epoch on shard 1.
+	log := logposition.New("shop", 2, logposition.Started("first").Restored("second", []string{"c", "c"}).Restored("third", []string{"f", "c"}))
+	at := func(epoch string, shard int, key string) string {
+		return store.Position{Source: "shop", Epoch: epoch, Shard: shard, Key: key}.String()
+	}
+	for name, tc := range map[string]struct {
+		position      string
+		lost, invalid bool
+	}{
+		"kept":                        {position: at("first", 0, "c")},
+		"kept in the second epoch":    {position: at("second", 0, "e")},
+		"removed":                     {position: at("first", 0, "d"), lost: true},
+		"removed where another epoch": {position: at("second", 1, "d"), lost: true},
+		"an epoch after the backup":   {position: at("other", 0, "a"), lost: true},
+		"before its epoch began":      {position: at("second", 0, "b"), invalid: true},
+		"in the epoch without events": {position: at("third", 0, "g"), invalid: true},
+		"another shard count":         {position: at("other", 2, "a"), invalid: true},
+		"another source":              {position: store.Position{Source: "store", Epoch: "other", Key: "a"}.String(), invalid: true},
+		"text that is not a position": {position: "bad", invalid: true},
+	} {
+		lost, err := log.Lost(tc.position)
+		if lost != tc.lost || (connect.CodeOf(err) == connect.CodeInvalidArgument) != tc.invalid || (err != nil) != tc.invalid {
+			t.Errorf("%s: lost %v, %v", name, lost, err)
+		}
+	}
+}

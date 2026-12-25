@@ -254,11 +254,14 @@ LoadAudit-epoch original
 LoadAudit-normal 50 original separate independent once matched decided caught
 LoadAudit-open decided
 LoadAudit-retry separate
+MovedWork-copy original
 MovedWork-id stable
+MovedWork-last fenced
 MovedWork-ledger bound
 MovedWork-name follows
-MovedWork-normal 32 bound stable fenced follows
+MovedWork-normal 64 bound stable fenced follows original
 MovedWork-pending fenced
+MovedWork-strict follows
 Omissions-early intent
 Omissions-erase winner
 Omissions-late winner
@@ -430,3 +433,11 @@ WorkEvidence-normal 93 before recorded known retained complete consistent bound 
 WorkEvidence-older complete
 WorkEvidence-omit retained
 WorkEvidence-unknown known
+WorkGaps-drop kept
+WorkGaps-forget known
+WorkGaps-ignore explained
+WorkGaps-late open
+WorkGaps-normal 34 explained known kept once open
+WorkGaps-resend once
+WorkGaps-trust explained
+WorkGaps-unknown known

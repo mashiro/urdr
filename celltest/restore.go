@@ -55,6 +55,7 @@ func RunRestore(t *testing.T, open func(*testing.T) Storage) {
 	t.Run("deletions", func(t *testing.T) { checkRestoredDeletions(t, open(t)) })
 	t.Run("steps", func(t *testing.T) { checkRestoredSteps(t, open(t)) })
 	t.Run("sends", func(t *testing.T) { checkRestoredSends(t, open(t)) })
+	t.Run("work gaps", func(t *testing.T) { checkRestoredWorkGaps(t, open(t)) })
 	t.Run("fixed sends", func(t *testing.T) { checkRestoredFixedSends(t, open(t)) })
 	t.Run("fixed erasure", func(t *testing.T) { checkRestoredFixedErasure(t, open(t)) })
 	t.Run("interrupted deletions", func(t *testing.T) { checkInterruptedDeletions(t, open(t)) })

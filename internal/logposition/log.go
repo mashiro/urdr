@@ -195,6 +195,25 @@ func (l Log) Place(value string) (store.Position, error) {
 	return p, nil
 }
 
+// Lost reports whether a restore removed the event of a position, for a log
+// without events in its current epoch. The backup may never have heard of the
+// epoch of that event, if it began after the backup.
+func (l Log) Lost(value string) (bool, error) {
+	p, err := store.ParsePosition(value)
+	invalid := connect.NewError(connect.CodeInvalidArgument, "invalid position for cell")
+	if err != nil || p.Key == "" || p.Source != l.source || p.Shard >= l.shards || p.Epoch == l.Epoch() {
+		return false, invalid
+	}
+	i := slices.IndexFunc(l.history, func(e Epoch) bool { return e.ID == p.Epoch })
+	if i < 0 {
+		return true, nil
+	}
+	if i > 0 && p.Key <= l.history[i-1].Ends[p.Shard] {
+		return false, invalid
+	}
+	return p.Key > l.history[i].Ends[p.Shard], nil
+}
+
 // ShardOf returns the shard of a position in this log.
 func (l Log) ShardOf(value string) (int, error) {
 	p, err := l.Place(value)
